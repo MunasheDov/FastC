@@ -1,0 +1,6 @@
+infoapp
+libinfoapp_app.so
+libinfoapp_app.so.tmp
+*.o
+*.so
+*.tmp
