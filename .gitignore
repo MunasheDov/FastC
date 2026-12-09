@@ -1,4 +1,8 @@
 infoapp
+infoapp_tcc
+infoapp_gcc
+infoapp_clang
+infoapp_jit
 libinfoapp_app.so
 libinfoapp_app.so.tmp
 *.o
