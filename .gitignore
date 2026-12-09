@@ -3,6 +3,9 @@ infoapp_tcc
 infoapp_gcc
 infoapp_clang
 infoapp_jit
+live_platform
+live_platform_infoapp
+ctl
 libinfoapp_app.so
 libinfoapp_app.so.tmp
 *.o

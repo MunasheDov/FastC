@@ -1,4 +1,4 @@
-.PHONY: tcc gcc clang jit run-jit clean
+.PHONY: tcc gcc clang jit run-jit platform platform-infoapp ctl run-infoapp run-demo clean
 
 TCC   ?= $(HOME)/.local/bin/tcc
 GCC   ?= gcc
@@ -31,5 +31,23 @@ jit:
 run-jit: jit
 	./infoapp_jit
 
+# Reusable app-agnostic platform runtime (zero InfoApp coupling!)
+platform:
+	$(GCC) -O0 -rdynamic -DUSE_LIBTCC_JIT -Ivendor/unravel -Ivendor/c_deps -Isdk -I$(HOME)/.local/include -o live_platform platform/platform.c vendor/c_deps/microui.c $(UNRAVEL_SRCS) $(HOME)/.local/lib/libtcc.a $(LIBS) -ldl
+
+# Platform binary linked with InfoApp's optional native sysinfo extension
+platform-infoapp:
+	$(GCC) -O0 -rdynamic -DUSE_LIBTCC_JIT -Ivendor/unravel -Ivendor/c_deps -Isdk -Iapps/infoapp -I$(HOME)/.local/include -o live_platform_infoapp platform/platform.c vendor/c_deps/microui.c apps/infoapp/sysinfo_ext.c apps/infoapp/sysinfo.c $(UNRAVEL_SRCS) $(HOME)/.local/lib/libtcc.a $(LIBS) -ldl
+
+# Tiny portable UDP control client (compiles in ~5 ms with tcc)
+ctl:
+	$(TCC) -o ctl tools/ctl.c
+
+run-infoapp: platform-infoapp ctl
+	./live_platform_infoapp --app apps/infoapp
+
+run-demo: platform ctl
+	./live_platform --app apps/demo
+
 clean:
-	rm -f infoapp_tcc infoapp_gcc infoapp_clang infoapp_jit
+	rm -f infoapp_tcc infoapp_gcc infoapp_clang infoapp_jit live_platform live_platform_infoapp ctl

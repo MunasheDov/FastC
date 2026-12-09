@@ -1,0 +1,51 @@
+LIVE-C AGENT DEVELOPMENT PLATFORM (AGENTS.txt)
+==============================================
+This repo provides a 5 ms in-memory C JIT application platform built for tight
+agent-driven iteration while a human watches the live desktop window.
+
+1. QUICK START (3 COMMANDS)
+---------------------------
+Build the reusable platform + UDP control CLI (`ctl`):
+  make -f Makefile.c platform ctl
+
+Launch any app plugin (default UDP port 9876 on 127.0.0.1):
+  ./live_platform --app apps/demo &
+  ./ctl help
+
+(For apps with native host extensions like InfoApp, build with APP_EXT_SRCS:
+  make -f Makefile.c platform-infoapp && ./live_platform_infoapp --app apps/infoapp &)
+
+2. CREATING A NEW APP PLUGIN
+----------------------------
+Create `apps/<name>/app_state.h` and `apps/<name>/app.c` (see `apps/demo/`):
+  - `app_state.h`: Pure-data Dependable C `typedef struct { ... } AppState;`.
+    Adding, removing, reordering, or changing field types is automatically
+    migrated live across reloads via Unravel/Marshal (~0.11 ms)!
+  - `app.c`: 100% libc-free C (include ONLY `"plugin_api.h"` and `"app_state.h"`).
+    Use `sdk/base.h` (`Arena`, `Temp`, `String8`, `StrBuf`, `Min`/`Max`/`Clamp`)
+    and `microui` (`mu_*`). Export:
+      U32 app_api_version(void);
+      U64 app_state_size(void);
+      void app_init(void *state, mu_Context *ctx, const HostAPI *host);
+      void app_reloaded(void *state, mu_Context *ctx, const HostAPI *host);
+      FrameOutput app_step(void *state, Arena *arena, mu_Context *ctx, FrameInput in);
+      void app_shutdown(void *state);
+
+3. FAST AGENT ITERATION LOOP (NO RESTARTS)
+------------------------------------------
+After editing `apps/<name>/app.c` or `app_state.h`:
+  ./ctl reload                   # ~5 ms compile + Marshal migrate + crash replay
+  ./ctl warnings                 # async clang -Wall -Wextra -Wshadow -Wconversion
+  ./ctl dump state               # live Marshal print of AppState
+  ./ctl dump layout text         # microui text coordinates (token-efficient)
+  ./ctl screenshot /tmp/ui.png   # direct PNG readable by vision tools
+  ./ctl eval '<C statements>'    # ~1.4 ms in-memory C assertion / stress test
+
+4. SAFETY GUARANTEES (ON BY DEFAULT)
+------------------------------------
+  - libtcc `-b` array/pointer bounds checking + exact file:line backtraces.
+  - Double-buffered `mprotect` frame arenas (dangling frame pointers fault immediately).
+  - Automatic rollback of BOTH code and AppState on any trap + crash-frame replay.
+  - Neutral in-app diagnostic popup for the human; plain-text replies + log
+    (/tmp/infoapp_jit_status.log) for the agent. Never uses JSON.
+  - Run `./live_platform --usage` or `./ctl help <cmd>` for exact command syntax.
