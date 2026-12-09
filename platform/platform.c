@@ -664,6 +664,29 @@ static char *read_schema_for_marshal(const char *path) {
     size_t got = fread(b, 1, (size_t)n, f);
     b[got] = '\0';
     fclose(f);
+    /* Strip C comments so marshal_parser_from_c_code() never hangs on inline struct comments */
+    for (size_t i = 0; i < got; i++) {
+        if (b[i] == '/' && i + 1 < got && b[i + 1] == '*') {
+            b[i] = ' ';
+            b[i + 1] = ' ';
+            i += 2;
+            while (i < got) {
+                if (b[i] == '*' && i + 1 < got && b[i + 1] == '/') {
+                    b[i] = ' ';
+                    b[i + 1] = ' ';
+                    i++;
+                    break;
+                }
+                if (b[i] != '\n') b[i] = ' ';
+                i++;
+            }
+        } else if (b[i] == '/' && i + 1 < got && b[i + 1] == '/') {
+            while (i < got && b[i] != '\n') {
+                b[i] = ' ';
+                i++;
+            }
+        }
+    }
     char *s = strstr(b, "typedef struct");
     if (s) {
         s += 8; /* strip "typedef " so marshal_parser_from_c_code parses "struct { ... } AppState;" */
