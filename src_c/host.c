@@ -10,7 +10,11 @@
 #include <ucontext.h>
 #include <dlfcn.h>
 #include <pthread.h>
+#include <poll.h>
+#include <fcntl.h>
 #include <sys/mman.h>
+#include <sys/socket.h>
+#include <sys/un.h>
 #include <sys/stat.h>
 
 #include <X11/Xlib.h>
@@ -832,6 +836,96 @@ static void render_clang_badge(int win_w, int win_h) {
     gl_draw_text(&g_font_reg, bx + 7.0f, by + 4.0f, sz, txt, fg);
 }
 
+/* ---- Option C: Unix Domain Socket RPC (/tmp/infoapp.sock) + Format 4 Handlers ---- */
+static int         g_ctl_sock_fd   = -1;
+static const char *g_ctl_sock_path = "/tmp/infoapp.sock";
+
+static int ctl_sock_init(const char *path) {
+    if (!path || !path[0]) return -1;
+    unlink(path);
+    int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+    if (fd < 0) return -1;
+    struct sockaddr_un addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sun_family = AF_UNIX;
+    snprintf(addr.sun_path, sizeof(addr.sun_path), "%s", path);
+    if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) < 0 || listen(fd, 8) < 0) {
+        close(fd);
+        return -1;
+    }
+    return fd;
+}
+
+static int save_framebuffer_ppm(const char *path, int w, int h) {
+    if (!path || !path[0] || w <= 0 || h <= 0) return 0;
+    size_t row_bytes = (size_t)w * 3;
+    unsigned char *pix = (unsigned char *)malloc(row_bytes * (size_t)h);
+    if (!pix) return 0;
+    glPixelStorei(GL_PACK_ALIGNMENT, 1);
+    glReadPixels(0, 0, w, h, GL_RGB, GL_UNSIGNED_BYTE, pix);
+    FILE *f = fopen(path, "wb");
+    if (!f) { free(pix); return 0; }
+    fprintf(f, "P6\n%d %d\n255\n", w, h);
+    for (int y = h - 1; y >= 0; y--) {
+        fwrite(pix + (size_t)y * row_bytes, 1, row_bytes, f);
+    }
+    fclose(f);
+    free(pix);
+    return 1;
+}
+
+static void ctl_write_layout_dump(FILE *out, mu_Context *ctx) {
+    int count = 0;
+    mu_Command *cmd = NULL;
+    while (mu_next_command(ctx, &cmd)) {
+        if (cmd->type == MU_COMMAND_RECT || cmd->type == MU_COMMAND_TEXT || cmd->type == MU_COMMAND_CLIP) count++;
+    }
+    fprintf(out, "OK cmds=%d\n", count);
+    cmd = NULL;
+    while (mu_next_command(ctx, &cmd)) {
+        if (cmd->type == MU_COMMAND_RECT) {
+            mu_Rect r = cmd->rect.rect;
+            mu_Color c = cmd->rect.color;
+            fprintf(out, "  rect %d %d %d %d #%02x%02x%02x\n", r.x, r.y, r.w, r.h, c.r, c.g, c.b);
+        } else if (cmd->type == MU_COMMAND_TEXT) {
+            fprintf(out, "  text %d %d %s\n", cmd->text.pos.x, cmd->text.pos.y, cmd->text.str);
+        } else if (cmd->type == MU_COMMAND_CLIP) {
+            mu_Rect r = cmd->clip.rect;
+            fprintf(out, "  clip %d %d %d %d\n", r.x, r.y, r.w, r.h);
+        }
+    }
+    fprintf(out, "END\n");
+}
+
+static void ctl_write_state_dump(FILE *out, const char *schema, const void *state) {
+    if (!schema || !state) {
+        fprintf(out, "ERR no_state\n");
+        return;
+    }
+    MarshalHandleHeader *from = marshal_parser_from_c_code((char *)schema, 0, TRUE);
+    MarshalHandleHeader *to   = marshal_parser_from_c_code((char *)schema, 0, FALSE);
+    if (!from || !to) {
+        if (from) marshal_handle_free(from);
+        if (to)   marshal_handle_free(to);
+        fprintf(out, "ERR marshal_parse_failed\n");
+        return;
+    }
+    void *cache = marshal_transform_create(from, to, TRUE, FALSE);
+    if (!cache || !marshal_transform(cache, from, to, (uint8 *)state, NULL)) {
+        if (cache) marshal_transform_destroy(cache);
+        marshal_handle_free(from);
+        marshal_handle_free(to);
+        fprintf(out, "ERR marshal_transform_failed\n");
+        return;
+    }
+    marshal_transform_destroy(cache);
+    marshal_handle_free(from);
+    fprintf(out, "OK\n");
+    marshal_print(to, out, FALSE);
+    fprintf(out, "END\n");
+    marshal_handle_free(to);
+}
+
 /* ---- libtcc In-Memory JIT Compiler (zero process spawn, zero .so on disk) ---- */
 #ifdef USE_LIBTCC_JIT
 typedef void (*TccBoundNewRegionFn)(void *p, size_t size);
@@ -949,6 +1043,10 @@ int main(int argc, char **argv) {
 #endif
         }
         else if (strcmp(argv[i], "--status-out") == 0 && i + 1 < argc) status_out_path = argv[++i];
+        else if (strcmp(argv[i], "--ctl-sock") == 0 && i + 1 < argc) g_ctl_sock_path = argv[++i];
+    }
+    if (!jit_bench_only) {
+        g_ctl_sock_fd = ctl_sock_init(g_ctl_sock_path);
     }
     if (status_out_path) {
         g_status_path = status_out_path;
@@ -1426,9 +1524,241 @@ int main(int argc, char **argv) {
             glXSwapBuffers(g_dpy, g_win);
         }
 
+        /* Option C: Handle synchronous RPC commands on /tmp/infoapp.sock */
+        if (g_ctl_sock_fd >= 0) {
+            int cfd;
+            while ((cfd = accept4(g_ctl_sock_fd, NULL, NULL, SOCK_CLOEXEC)) >= 0) {
+                int wfd = fcntl(cfd, F_DUPFD_CLOEXEC, 0);
+                FILE *rfp = fdopen(cfd, "r");
+                FILE *cfp = (wfd >= 0) ? fdopen(wfd, "w") : NULL;
+                if (!rfp || !cfp) {
+                    if (rfp) fclose(rfp); else close(cfd);
+                    if (cfp) fclose(cfp); else if (wfd >= 0) close(wfd);
+                    continue;
+                }
+                char cmd_line[512];
+                while (fgets(cmd_line, sizeof(cmd_line), rfp)) {
+                    size_t clen = strlen(cmd_line);
+                    while (clen > 0 && (cmd_line[clen - 1] == '\n' || cmd_line[clen - 1] == '\r')) cmd_line[--clen] = '\0';
+                    if (clen == 0) continue;
+
+                    if (strcmp(cmd_line, "ping") == 0) {
+                        fprintf(cfp, "OK pong gen=%d bounds=%d overlay=%d\n",
+                                active_gen,
+#ifdef USE_LIBTCC_JIT
+                                g_use_bounds,
+#else
+                                0,
+#endif
+                                g_overlay.active);
+                    } else if (strcmp(cmd_line, "dump layout") == 0) {
+                        ctl_write_layout_dump(cfp, &g_mu_ctx);
+                    } else if (strcmp(cmd_line, "dump state") == 0) {
+                        ctl_write_state_dump(cfp, state_schema, app_state);
+                    } else if (strncmp(cmd_line, "set section ", 12) == 0) {
+                        int sec = atoi(cmd_line + 12);
+                        if (sec >= 0 && sec < 8) {
+                            ((AppState *)app_state)->active_section = sec;
+                            ((AppState *)app_state)->reset_scroll = 1;
+                            ((AppState *)app_state)->redraw_frames = 2;
+                            in.has_events = 1;
+                            force_redraw = 1;
+                            fprintf(cfp, "OK section=%d\n", sec);
+                        } else {
+                            fprintf(cfp, "ERR invalid_section\n");
+                        }
+                    } else if (strncmp(cmd_line, "set font ", 9) == 0) {
+                        float fpx = (float)atof(cmd_line + 9);
+                        if (fpx >= 12.0f && fpx <= 28.0f) {
+                            ((AppState *)app_state)->font_px = fpx;
+                            ((AppState *)app_state)->redraw_frames = 2;
+                            in.has_events = 1;
+                            force_redraw = 1;
+                            fprintf(cfp, "OK font_px=%.0f\n", fpx);
+                        } else {
+                            fprintf(cfp, "ERR invalid_font\n");
+                        }
+                    } else if (strncmp(cmd_line, "input click ", 12) == 0) {
+                        int cx = 0, cy = 0;
+                        if (sscanf(cmd_line + 12, "%d %d", &cx, &cy) == 2) {
+                            mp.x = (float)cx; mp.y = (float)cy;
+                            mu_input_mousemove(&g_mu_ctx, cx, cy);
+                            mu_input_mousedown(&g_mu_ctx, cx, cy, MU_MOUSE_LEFT);
+                            mu_input_mouseup(&g_mu_ctx, cx, cy, MU_MOUSE_LEFT);
+                            in.has_events = 1;
+                            force_redraw = 1;
+                            fprintf(cfp, "OK click=%d,%d\n", cx, cy);
+                        } else {
+                            fprintf(cfp, "ERR bad_click_args\n");
+                        }
+                    } else if (strncmp(cmd_line, "input scroll ", 13) == 0) {
+                        float sx = 0, sy = 0;
+                        if (sscanf(cmd_line + 13, "%f %f", &sx, &sy) == 2) {
+                            in.wheel_x += sx; in.wheel_y += sy;
+                            in.has_events = 1;
+                            force_redraw = 1;
+                            fprintf(cfp, "OK scroll=%.1f,%.1f\n", sx, sy);
+                        } else {
+                            fprintf(cfp, "ERR bad_scroll_args\n");
+                        }
+                    } else if (strncmp(cmd_line, "screenshot ", 11) == 0) {
+                        const char *out_path = cmd_line + 11;
+                        /* Render a fresh frame immediately so screenshot reflects latest set/input commands */
+                        in.screen_w = win_w; in.screen_h = win_h; in.mouse_pos = mp; in.has_events = 1;
+                        ((AppState *)app_state)->redraw_frames = 2;
+                        int p_idx = g_frame_arena_idx;
+                        g_frame_arena_idx ^= 1;
+                        mprotect(g_frame_arenas[g_frame_arena_idx], g_frame_arena_al, PROT_READ | PROT_WRITE);
+                        mprotect(g_frame_arenas[p_idx],             g_frame_arena_al, PROT_NONE);
+                        frame_arena = arena_from_buffer(g_frame_arenas[g_frame_arena_idx], FRAME_ARENA_SIZE);
+                        FrameOutput sout = procs.step((AppState *)app_state, g_sysinfo_ptr, &frame_arena, &g_mu_ctx, in);
+                        if (sout.did_draw) {
+                            render_mu_commands(&g_mu_ctx, win_w, win_h, sout.font_px);
+                            render_overlays(&sout, mp, win_w, win_h);
+                            render_clang_badge(win_w, win_h);
+                            render_crash_overlay(win_w, win_h);
+                            glXSwapBuffers(g_dpy, g_win);
+                        }
+                        if (save_framebuffer_ppm(out_path, win_w, win_h)) {
+                            fprintf(cfp, "OK path=%s w=%d h=%d\n", out_path, win_w, win_h);
+                        } else {
+                            fprintf(cfp, "ERR screenshot_failed\n");
+                        }
+                    } else if (strcmp(cmd_line, "reload") == 0) {
+#ifdef USE_LIBTCC_JIT
+                        struct stat st_app, st_state;
+                        int state_changed = (stat("src_c/app_state.h", &st_state) == 0 && !timespec_eq(st_state.st_mtim, g_state_mtim));
+                        if (stat("src_c/app.c", &st_app) == 0) g_app_mtim = st_app.st_mtim;
+                        if (state_changed) g_state_mtim = st_state.st_mtim;
+                        AppProcs next_procs;
+                        double compile_ms = 0.0;
+                        if (jit_compile_app(&next_procs, &compile_ms)) {
+                            prev_procs = procs; prev_gen = active_gen;
+                            free(prev_state_backup);
+                            prev_state_backup = malloc((size_t)app_state_sz);
+                            if (prev_state_backup) memcpy(prev_state_backup, app_state, (size_t)app_state_sz);
+                            prev_state_sz = app_state_sz;
+                            free(prev_state_schema);
+                            prev_state_schema = state_schema ? strdup(state_schema) : NULL;
+
+                            int migrated = 0; double migrate_ms = 0.0;
+                            U64 next_sz = next_procs.state_size();
+                            if (state_changed || next_sz != app_state_sz) {
+                                char *next_schema = read_schema_for_marshal("src_c/app_state.h");
+                                void *next_state  = calloc(1, (size_t)next_sz);
+                                if (migrate_app_state_marshal(state_schema, app_state, next_schema, next_state, next_sz, &migrate_ms)) {
+                                    free(app_state); free(state_schema);
+                                    app_state = next_state; app_state_sz = next_sz; state_schema = next_schema;
+                                    migrated = 1;
+                                } else { free(next_state); free(next_schema); }
+                            }
+                            procs = next_procs; active_gen = g_tcc_count;
+                            register_jit_bounds(active_gen, app_state, app_state_sz, g_sysinfo_ptr, &g_mu_ctx, &host_api, &frame_arena);
+                            start_bg_clang_check(active_gen);
+
+                            int crashed = 0, repro_fixed = 0;
+                            g_bt_count = 0; g_bt_msg[0] = '\0';
+                            if (tcc_setjmp(g_tcc_states[active_gen - 1], g_tcc_jmp, NULL) == 0) {
+                                procs.reloaded((AppState *)app_state, g_sysinfo_ptr, &g_mu_ctx, &host_api);
+                                if (has_crash_repro && repro_state) {
+                                    void *test_state = calloc(1, (size_t)app_state_sz);
+                                    if (repro_state_sz == app_state_sz && (!repro_schema || !state_schema || strcmp(repro_schema, state_schema) == 0))
+                                        memcpy(test_state, repro_state, (size_t)app_state_sz);
+                                    else
+                                        migrate_app_state_marshal(repro_schema, repro_state, state_schema, test_state, app_state_sz, NULL);
+                                    register_jit_bounds(active_gen, test_state, app_state_sz, NULL, NULL, NULL, NULL);
+                                    (void)procs.step((AppState *)test_state, g_sysinfo_ptr, &frame_arena, &g_mu_ctx, repro_input);
+                                    free(test_state);
+                                    has_crash_repro = 0;
+                                    repro_fixed = 1;
+                                    g_overlay.active = 0;
+                                } else {
+                                    /* Run one immediate step so any crash is caught synchronously before replying */
+                                    in.screen_w = win_w; in.screen_h = win_h; in.mouse_pos = mp; in.has_events = 1;
+                                    if (app_state_sz > pre_step_cap) {
+                                        free(pre_step_state); pre_step_state = malloc((size_t)app_state_sz); pre_step_cap = app_state_sz;
+                                    }
+                                    if (pre_step_state) memcpy(pre_step_state, app_state, (size_t)app_state_sz);
+                                    (void)procs.step((AppState *)app_state, g_sysinfo_ptr, &frame_arena, &g_mu_ctx, in);
+                                    g_overlay.active = 0;
+                                    force_redraw = 1;
+                                }
+                            } else {
+                                crashed = 1;
+                                if (pre_step_state && !has_crash_repro) {
+                                    free(repro_state); repro_state = malloc((size_t)app_state_sz);
+                                    if (repro_state) {
+                                        memcpy(repro_state, pre_step_state, (size_t)app_state_sz);
+                                        repro_state_sz = app_state_sz;
+                                        free(repro_schema); repro_schema = state_schema ? strdup(state_schema) : NULL;
+                                        repro_input = in; has_crash_repro = 1;
+                                    }
+                                }
+                                record_and_emit_runtime_crash(active_gen, prev_gen);
+                                if (prev_procs.step && prev_state_backup) {
+                                    procs = prev_procs; active_gen = prev_gen;
+                                    free(app_state); app_state = malloc((size_t)prev_state_sz);
+                                    memcpy(app_state, prev_state_backup, (size_t)prev_state_sz);
+                                    app_state_sz = prev_state_sz;
+                                    free(state_schema); state_schema = prev_state_schema ? strdup(prev_state_schema) : NULL;
+                                    register_jit_bounds(active_gen, app_state, app_state_sz, g_sysinfo_ptr, &g_mu_ctx, &host_api, &frame_arena);
+                                    procs.reloaded((AppState *)app_state, g_sysinfo_ptr, &g_mu_ctx, &host_api);
+                                }
+                                force_redraw = 1;
+                            }
+                            if (!crashed) {
+                                char line[256];
+                                snprintf(line, sizeof(line),
+                                         "COMPILE_OK gen=%d compile_ms=%.2f bounds=%d state_migrated=%d migrate_ms=%.2f state_bytes=%lu repro_fixed=%d",
+                                         active_gen, compile_ms, g_use_bounds, migrated, migrate_ms, (unsigned long)app_state_sz, repro_fixed);
+                                emit_status_line(line);
+                                fprintf(cfp, "OK gen=%d compile_ms=%.2f bounds=%d state_migrated=%d migrate_ms=%.2f state_bytes=%lu repro_fixed=%d\n",
+                                        active_gen, compile_ms, g_use_bounds, migrated, migrate_ms, (unsigned long)app_state_sz, repro_fixed);
+                            } else {
+                                fprintf(cfp, "ERR runtime_crash gen=%d rolled_back_to=%d loc=%s:%d msg=%s\n",
+                                        g_overlay.failed_gen, g_overlay.kept_gen,
+                                        g_overlay.src_file[0] ? g_overlay.src_file : "?", g_overlay.src_line, g_overlay.summary);
+                                for (int bi = 0; bi < g_overlay.bt_count; bi++) fprintf(cfp, "  %s\n", g_overlay.bt_lines[bi]);
+                                fprintf(cfp, "END\n");
+                            }
+                        } else {
+                            populate_compile_error_overlay(g_tcc_count + 1, active_gen, g_jit_err_buf);
+                            force_redraw = 1;
+                            fprintf(cfp, "ERR compile_error gen=%d kept_gen=%d loc=%s:%d\n",
+                                    g_tcc_count + 1, active_gen,
+                                    g_overlay.src_file[0] ? g_overlay.src_file : "?", g_overlay.src_line);
+                            for (int bi = 0; bi < g_overlay.bt_count; bi++) fprintf(cfp, "  %s\n", g_overlay.bt_lines[bi]);
+                            fprintf(cfp, "END\n");
+                        }
+#else
+                        fprintf(cfp, "ERR jit_disabled\n");
+#endif
+                    } else {
+                        fprintf(cfp, "ERR unknown_cmd\n");
+                    }
+                    fflush(cfp);
+                }
+                fclose(cfp);
+                fclose(rfp);
+            }
+        }
+
         double elapsed = now_sec() - frame_t0;
         if (elapsed < 0.016) {
-            usleep((useconds_t)((0.016 - elapsed) * 1e6));
+            int wait_ms = (int)((0.016 - elapsed) * 1000.0);
+            if (wait_ms > 0) {
+                struct pollfd pfds[2];
+                int nfds = 0;
+                pfds[nfds].fd = ConnectionNumber(g_dpy);
+                pfds[nfds].events = POLLIN;
+                nfds++;
+                if (g_ctl_sock_fd >= 0) {
+                    pfds[nfds].fd = g_ctl_sock_fd;
+                    pfds[nfds].events = POLLIN;
+                    nfds++;
+                }
+                poll(pfds, (nfds_t)nfds, wait_ms);
+            }
         }
     }
 
@@ -1440,6 +1770,10 @@ int main(int argc, char **argv) {
     free(pre_step_state);
     free(repro_state);
     free(repro_schema);
+    if (g_ctl_sock_fd >= 0) {
+        close(g_ctl_sock_fd);
+        unlink(g_ctl_sock_path);
+    }
     if (g_sysinfo_ptr)     munmap(g_sysinfo_ptr, g_sysinfo_total);
     if (g_frame_arenas[0]) munmap(g_frame_arenas[0], g_frame_arena_tot);
     if (g_frame_arenas[1]) munmap(g_frame_arenas[1], g_frame_arena_tot);
