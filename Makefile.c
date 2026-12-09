@@ -5,7 +5,7 @@ GCC   ?= gcc
 CLANG ?= clang
 
 INC := -Ivendor/unravel -Ivendor/c_deps -Isrc_c
-LIBS := -lX11 -lGL -lm
+LIBS := -lX11 -lGL -lm -lpthread
 
 UNRAVEL_SRCS := $(shell ls vendor/unravel/marshal_*.c | grep -vE '(test|demo|deprecated|old|generated|main|micro|orderd)') \
                 vendor/unravel/marshal_generated_convert.c \

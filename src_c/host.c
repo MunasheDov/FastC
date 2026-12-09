@@ -9,6 +9,8 @@
 #include <setjmp.h>
 #include <ucontext.h>
 #include <dlfcn.h>
+#include <pthread.h>
+#include <sys/mman.h>
 #include <sys/stat.h>
 
 #include <X11/Xlib.h>
@@ -398,7 +400,7 @@ static void populate_compile_error_overlay(int failed_gen, int kept_gen, const c
     g_overlay.failed_gen = failed_gen;
     g_overlay.kept_gen = kept_gen;
     snprintf(g_overlay.title, sizeof(g_overlay.title),
-             "COMPILE ERROR   (gen %d  ->  kept gen %d)", failed_gen, kept_gen);
+             "COMPILE DIAGNOSTIC   (gen %d  ->  kept gen %d)", failed_gen, kept_gen);
 
     /* Split error lines and extract first file:line for source snippet */
     const char *p = err_text ? err_text : "Unknown compile error";
@@ -464,17 +466,17 @@ static void render_crash_overlay(int win_w, int win_h) {
     float by = floorf(((float)win_h - box_h) * 0.5f);
 
     mu_Color accent = g_overlay.is_runtime_crash
-        ? (mu_Color){185, 52, 52, 255}
-        : (mu_Color){196, 126, 36, 255};
+        ? (mu_Color){ 86, 138, 198, 255}
+        : (mu_Color){126, 138, 156, 255};
     mu_Color hdr_bg = g_overlay.is_runtime_crash
-        ? (mu_Color){115, 30, 34, 255}
-        : (mu_Color){118, 76, 22, 255};
+        ? (mu_Color){ 40,  50,  64, 255}
+        : (mu_Color){ 44,  48,  56, 255};
 
     /* Window body + border */
     gl_draw_rect(bx, by, box_w, box_h, (mu_Color){26, 29, 35, 252});
     gl_draw_rect(bx, by, box_w, hdr_h, hdr_bg);
     gl_draw_rect_outline(bx, by, box_w, box_h, accent);
-    gl_draw_text(&g_font_bold, bx + pad, by + 9.0f, font_sz, g_overlay.title, (mu_Color){245, 247, 250, 255});
+    gl_draw_text(&g_font_bold, bx + pad, by + 9.0f, font_sz, g_overlay.title, (mu_Color){236, 240, 246, 255});
 
     /* Close button [x] */
     float cb_w = 28.0f, cb_h = 22.0f;
@@ -482,15 +484,15 @@ static void render_crash_overlay(int win_w, int win_h) {
     float cb_y = by + (hdr_h - cb_h) * 0.5f;
     g_overlay.close_btn_x = cb_x; g_overlay.close_btn_y = cb_y;
     g_overlay.close_btn_w = cb_w; g_overlay.close_btn_h = cb_h;
-    gl_draw_rect(cb_x, cb_y, cb_w, cb_h, (mu_Color){0, 0, 0, 70});
-    gl_draw_rect_outline(cb_x, cb_y, cb_w, cb_h, (mu_Color){230, 230, 230, 120});
-    gl_draw_text(&g_font_bold, cb_x + 9.0f, cb_y + 3.0f, small_sz, "x", (mu_Color){240, 240, 240, 255});
+    gl_draw_rect(cb_x, cb_y, cb_w, cb_h, (mu_Color){0, 0, 0, 55});
+    gl_draw_rect_outline(cb_x, cb_y, cb_w, cb_h, (mu_Color){160, 170, 185, 110});
+    gl_draw_text(&g_font_bold, cb_x + 9.0f, cb_y + 3.0f, small_sz, "x", (mu_Color){220, 226, 234, 255});
 
     float cy = by + hdr_h + pad;
     float inner_w = box_w - pad * 2.0f;
 
     /* Summary line */
-    gl_draw_text(&g_font_bold, bx + pad, cy, font_sz, g_overlay.summary, (mu_Color){245, 200, 195, 255});
+    gl_draw_text(&g_font_bold, bx + pad, cy, font_sz, g_overlay.summary, (mu_Color){224, 230, 238, 255});
     cy += 26.0f;
 
     /* Source code context box */
@@ -499,17 +501,17 @@ static void render_crash_overlay(int win_w, int win_h) {
         gl_draw_rect_outline(bx + pad, cy, inner_w, snippet_h, (mu_Color){58, 63, 72, 255});
         char src_hdr[300];
         snprintf(src_hdr, sizeof(src_hdr), "Source: %s:%d", g_overlay.src_file, g_overlay.src_line);
-        gl_draw_text(&g_font_bold, bx + pad + 10.0f, cy + 5.0f, small_sz, src_hdr, (mu_Color){130, 185, 245, 255});
+        gl_draw_text(&g_font_bold, bx + pad + 10.0f, cy + 5.0f, small_sz, src_hdr, (mu_Color){140, 184, 232, 255});
         float sy = cy + 26.0f;
         for (int i = 0; i < g_overlay.snippet_count; i++) {
             int is_hit = (g_overlay.snippet_line_no[i] == g_overlay.src_line);
             if (is_hit) {
-                gl_draw_rect(bx + pad + 1.0f, sy - 1.0f, inner_w - 2.0f, line_h, (mu_Color){165, 42, 42, 95});
-                gl_draw_rect(bx + pad + 1.0f, sy - 1.0f, 3.0f, line_h, (mu_Color){235, 80, 80, 255});
+                gl_draw_rect(bx + pad + 1.0f, sy - 1.0f, inner_w - 2.0f, line_h, (mu_Color){72, 130, 200, 56});
+                gl_draw_rect(bx + pad + 1.0f, sy - 1.0f, 3.0f, line_h, (mu_Color){96, 162, 232, 255});
             }
             char lbuf[300];
             snprintf(lbuf, sizeof(lbuf), "%s%4d | %s", is_hit ? "> " : "  ", g_overlay.snippet_line_no[i], g_overlay.snippet[i]);
-            mu_Color lc = is_hit ? (mu_Color){255, 235, 235, 255} : (mu_Color){175, 182, 194, 255};
+            mu_Color lc = is_hit ? (mu_Color){240, 244, 250, 255} : (mu_Color){168, 176, 188, 255};
             gl_draw_text(is_hit ? &g_font_bold : &g_font_reg, bx + pad + 8.0f, sy + 2.0f, small_sz, lbuf, lc);
             sy += line_h;
         }
@@ -522,10 +524,10 @@ static void render_crash_overlay(int win_w, int win_h) {
         gl_draw_rect_outline(bx + pad, cy, inner_w, bt_h, (mu_Color){58, 63, 72, 255});
         gl_draw_text(&g_font_bold, bx + pad + 10.0f, cy + 5.0f, small_sz,
                      g_overlay.is_runtime_crash ? "Stack Trace:" : "Compiler Diagnostics:",
-                     (mu_Color){130, 185, 245, 255});
+                     (mu_Color){140, 184, 232, 255});
         float ty = cy + 26.0f;
         for (int i = 0; i < shown_bt; i++) {
-            mu_Color tc = (i == 0) ? (mu_Color){245, 220, 175, 255} : (mu_Color){195, 202, 214, 255};
+            mu_Color tc = (i == 0) ? (mu_Color){232, 237, 244, 255} : (mu_Color){178, 186, 198, 255};
             gl_draw_text(&g_font_reg, bx + pad + 10.0f, ty + 2.0f, small_sz, g_overlay.bt_lines[i], tc);
             ty += line_h;
         }
@@ -555,6 +557,10 @@ static char    g_bt_msg[128];
 #ifdef USE_LIBTCC_JIT
 static int tcc_bt_cb(void *udata, void *pc, const char *file, int line, const char *func, const char *msg) {
     (void)udata;
+    /* Deduplicate second pass when -b BCHECK is followed by generic RUNTIME ERROR */
+    if (g_bt_msg[0] && strncmp(g_bt_msg, "BCHECK:", 7) == 0 && msg && strncmp(msg, "RUNTIME ERROR", 13) == 0) {
+        return 0;
+    }
     if (msg && msg[0] && !g_bt_msg[0]) {
         snprintf(g_bt_msg, sizeof(g_bt_msg), "%s", msg);
     }
@@ -578,7 +584,7 @@ static void record_and_emit_runtime_crash(int failed_gen, int rolled_back_gen) {
     g_overlay.failed_gen = failed_gen;
     g_overlay.kept_gen = rolled_back_gen;
     snprintf(g_overlay.title, sizeof(g_overlay.title),
-             "RUNTIME CRASH   (gen %d  ->  rolled back to gen %d)", failed_gen, rolled_back_gen);
+             "CAUGHT TRAP   (gen %d  ->  rolled back to gen %d)", failed_gen, rolled_back_gen);
 
     const char *fault_msg = g_bt_msg[0] ? g_bt_msg : "Runtime exception";
     const char *hit_file = NULL;
@@ -689,14 +695,169 @@ static int migrate_app_state_marshal(
     return ok ? 1 : 0;
 }
 
+/* ---- Virtual Memory Guard Pages, Double-Buffered Frame Arena & Read-Only SystemInfo ---- */
+#define FRAME_ARENA_SIZE (256 * 1024)
+
+static void *vm_alloc_guarded(size_t payload_bytes, size_t *out_payload_aligned, size_t *out_total_bytes) {
+    long ps = sysconf(_SC_PAGESIZE);
+    size_t page = ps > 0 ? (size_t)ps : 4096;
+    size_t aligned = (payload_bytes + page - 1) & ~(page - 1);
+    size_t total = aligned + page; /* trailing PROT_NONE guard page */
+    void *mem = mmap(NULL, total, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (mem == MAP_FAILED) return NULL;
+    mprotect((unsigned char *)mem + aligned, page, PROT_NONE);
+    if (out_payload_aligned) *out_payload_aligned = aligned;
+    if (out_total_bytes)     *out_total_bytes     = total;
+    return mem;
+}
+
+static SystemInfo *g_sysinfo_ptr      = NULL;
+static size_t      g_sysinfo_aligned  = 0;
+static size_t      g_sysinfo_total    = 0;
+static U8         *g_frame_arenas[2]  = { NULL, NULL };
+static size_t      g_frame_arena_al   = 0;
+static size_t      g_frame_arena_tot  = 0;
+static int         g_frame_arena_idx  = 0;
+
+static void sysinfo_lock_ro(void) {
+    if (g_sysinfo_ptr) mprotect(g_sysinfo_ptr, g_sysinfo_aligned, PROT_READ);
+}
+static void sysinfo_unlock_rw(void) {
+    if (g_sysinfo_ptr) mprotect(g_sysinfo_ptr, g_sysinfo_aligned, PROT_READ | PROT_WRITE);
+}
+
+static void host_collect_static(SystemInfo *info) {
+    sysinfo_unlock_rw();
+    sysinfo_collect_static(info);
+    sysinfo_lock_ro();
+}
+static void host_poll_cpu_fast(SystemInfo *info) {
+    sysinfo_unlock_rw();
+    sysinfo_poll_cpu_fast(info);
+    sysinfo_lock_ro();
+}
+static void host_poll_live(SystemInfo *info, double dt_seconds) {
+    sysinfo_unlock_rw();
+    sysinfo_poll_live(info, dt_seconds);
+    sysinfo_lock_ro();
+}
+static void host_free_sysinfo(SystemInfo *info) {
+    sysinfo_unlock_rw();
+    sysinfo_free(info);
+}
+
+/* ---- Background Clang Static Checker (non-blocking pthread) ---- */
+static pthread_mutex_t g_clang_mu = PTHREAD_MUTEX_INITIALIZER;
+static int             g_clang_done = 0;
+static int             g_clang_warns = 0;
+static int             g_clang_errs = 0;
+static int             g_clang_gen = 0;
+static volatile int    g_clang_dirty_redraw = 0;
+
+static void *bg_clang_worker(void *arg) {
+    int gen = (int)(intptr_t)arg;
+    FILE *p = popen("clang -fsyntax-only -Wall -Wextra -Wshadow -Wconversion "
+                    "-Ivendor/unravel -Ivendor/c_deps -Isrc_c src_c/app.c 2>&1", "r");
+    if (!p) return NULL;
+    int warns = 0, errs = 0;
+    char line[512];
+    char sample[1024] = "";
+    size_t slen = 0;
+    while (fgets(line, sizeof(line), p)) {
+        if (strstr(line, ": warning:")) {
+            warns++;
+            if (slen + strlen(line) + 4 < sizeof(sample)) {
+                slen += (size_t)snprintf(sample + slen, sizeof(sample) - slen, "  %s", line);
+            }
+        } else if (strstr(line, ": error:")) {
+            errs++;
+            if (slen + strlen(line) + 4 < sizeof(sample)) {
+                slen += (size_t)snprintf(sample + slen, sizeof(sample) - slen, "  %s", line);
+            }
+        }
+    }
+    pclose(p);
+
+    pthread_mutex_lock(&g_clang_mu);
+    if (gen >= g_clang_gen) {
+        g_clang_gen   = gen;
+        g_clang_warns = warns;
+        g_clang_errs  = errs;
+        g_clang_done  = 1;
+        g_clang_dirty_redraw = 1;
+    }
+    pthread_mutex_unlock(&g_clang_mu);
+
+    FILE *outs[2] = { stdout, g_status_fp };
+    for (int o = 0; o < 2; o++) {
+        if (!outs[o]) continue;
+        fprintf(outs[o], "STATIC_CHECK gen=%d warnings=%d errors=%d\n", gen, warns, errs);
+        if (sample[0]) fputs(sample, outs[o]);
+        fflush(outs[o]);
+    }
+    return NULL;
+}
+
+static void start_bg_clang_check(int gen) {
+    pthread_t th;
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+    if (pthread_create(&th, &attr, bg_clang_worker, (void *)(intptr_t)gen) == 0) {
+        /* detached */
+    }
+    pthread_attr_destroy(&attr);
+}
+
+static void render_clang_badge(int win_w, int win_h) {
+    pthread_mutex_lock(&g_clang_mu);
+    int done = g_clang_done, w = g_clang_warns, e = g_clang_errs;
+    pthread_mutex_unlock(&g_clang_mu);
+    if (!done) return;
+
+    char txt[64];
+    if (e > 0)      snprintf(txt, sizeof(txt), "clang: %d err, %d warn", e, w);
+    else if (w > 0) snprintf(txt, sizeof(txt), "clang: %d warn", w);
+    else            snprintf(txt, sizeof(txt), "clang: clean");
+
+    float sz = 12.0f;
+    float tw = host_measure_text(0, sz, txt, (int)strlen(txt));
+    float bw = ceilf(tw + 14.0f), bh = 20.0f;
+    float bx = (float)win_w - bw - 10.0f;
+    float by = (float)win_h - bh - 8.0f;
+    mu_Color border = (e > 0 || w > 0) ? (mu_Color){92, 128, 172, 220} : (mu_Color){58, 63, 72, 200};
+    mu_Color fg     = (e > 0 || w > 0) ? (mu_Color){206, 220, 238, 255} : (mu_Color){145, 155, 168, 220};
+    gl_draw_rect(bx, by, bw, bh, (mu_Color){22, 25, 30, 225});
+    gl_draw_rect_outline(bx, by, bw, bh, border);
+    gl_draw_text(&g_font_reg, bx + 7.0f, by + 4.0f, sz, txt, fg);
+}
+
 /* ---- libtcc In-Memory JIT Compiler (zero process spawn, zero .so on disk) ---- */
 #ifdef USE_LIBTCC_JIT
-static TCCState       *g_tcc_states[128];
-static int             g_tcc_count = 0;
-static struct timespec g_app_mtim  = {0, 0};
-static struct timespec g_state_mtim = {0, 0};
-static char            g_jit_err_buf[4096];
-static size_t          g_jit_err_len = 0;
+typedef void (*TccBoundNewRegionFn)(void *p, size_t size);
+static TCCState           *g_tcc_states[128];
+static TccBoundNewRegionFn g_tcc_bound_reg[128];
+static int                 g_tcc_count = 0;
+static int                 g_use_bounds = 1;
+static struct timespec     g_app_mtim  = {0, 0};
+static struct timespec     g_state_mtim = {0, 0};
+static char                g_jit_err_buf[4096];
+static size_t              g_jit_err_len = 0;
+
+static void register_jit_bounds(int gen, void *app_state, U64 app_state_sz,
+                                SystemInfo *sysinfo, mu_Context *mu_ctx,
+                                const HostAPI *host_api, Arena *frame_arena) {
+    if (!g_use_bounds || gen <= 0 || gen > g_tcc_count) return;
+    TccBoundNewRegionFn reg = g_tcc_bound_reg[gen - 1];
+    if (!reg) return;
+    if (app_state && app_state_sz > 0) reg(app_state, (size_t)app_state_sz);
+    if (sysinfo)                       reg(sysinfo, sizeof(SystemInfo));
+    if (mu_ctx)                        reg(mu_ctx, sizeof(mu_Context));
+    if (host_api)                      reg((void *)host_api, sizeof(HostAPI));
+    if (frame_arena)                   reg(frame_arena, sizeof(Arena));
+    if (g_frame_arenas[0])             reg(g_frame_arenas[0], FRAME_ARENA_SIZE);
+    if (g_frame_arenas[1])             reg(g_frame_arenas[1], FRAME_ARENA_SIZE);
+}
 
 static void tcc_err_cb(void *opaque, const char *msg) {
     (void)opaque;
@@ -724,7 +885,7 @@ static int jit_compile_app(AppProcs *procs, double *out_ms) {
     if (!s) return 0;
 
     tcc_set_error_func(s, NULL, tcc_err_cb);
-    tcc_set_options(s, "-g -bt 16");
+    tcc_set_options(s, g_use_bounds ? "-b -bt 16" : "-g -bt 16");
     tcc_set_backtrace_func(s, NULL, tcc_bt_cb);
     tcc_set_output_type(s, TCC_OUTPUT_MEMORY);
     tcc_add_include_path(s, "vendor/unravel");
@@ -764,7 +925,11 @@ static int jit_compile_app(AppProcs *procs, double *out_ms) {
         return 0;
     }
 
-    if (g_tcc_count < 128) g_tcc_states[g_tcc_count++] = s;
+    if (g_tcc_count < 128) {
+        g_tcc_states[g_tcc_count]    = s;
+        g_tcc_bound_reg[g_tcc_count] = (TccBoundNewRegionFn)tcc_get_symbol(s, "__bound_new_region");
+        g_tcc_count++;
+    }
     double ms = (now_sec() - t0) * 1000.0;
     if (out_ms) *out_ms = ms;
     return 1;
@@ -772,14 +937,17 @@ static int jit_compile_app(AppProcs *procs, double *out_ms) {
 #endif
 
 static mu_Context g_mu_ctx;
-static SystemInfo g_sysinfo;
-static U8         g_frame_arena_mem[256 * 1024];
 
 int main(int argc, char **argv) {
     int jit_bench_only = 0;
     const char *status_out_path = NULL;
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--jit-bench") == 0) jit_bench_only = 1;
+        else if (strcmp(argv[i], "--no-bounds") == 0) {
+#ifdef USE_LIBTCC_JIT
+            g_use_bounds = 0;
+#endif
+        }
         else if (strcmp(argv[i], "--status-out") == 0 && i + 1 < argc) status_out_path = argv[++i];
     }
     if (status_out_path) {
@@ -871,16 +1039,26 @@ int main(int argc, char **argv) {
     HostAPI host_api = {
         .measure_text   = host_measure_text,
         .set_clipboard  = host_set_clipboard,
-        .collect_static = sysinfo_collect_static,
-        .poll_cpu_fast  = sysinfo_poll_cpu_fast,
-        .poll_live      = sysinfo_poll_live,
-        .free_sysinfo   = sysinfo_free,
+        .collect_static = host_collect_static,
+        .poll_cpu_fast  = host_poll_cpu_fast,
+        .poll_live      = host_poll_live,
+        .free_sysinfo   = host_free_sysinfo,
         .math_powf      = host_math_powf,
         .math_cbrtf     = host_math_cbrtf,
         .math_expf      = host_math_expf,
     };
 
-    Arena frame_arena = arena_from_buffer(g_frame_arena_mem, sizeof(g_frame_arena_mem));
+    /* Allocate VM-guarded SystemInfo + double-buffered flipping frame arenas */
+    g_sysinfo_ptr     = (SystemInfo *)vm_alloc_guarded(sizeof(SystemInfo), &g_sysinfo_aligned, &g_sysinfo_total);
+    g_frame_arenas[0] = (U8 *)vm_alloc_guarded(FRAME_ARENA_SIZE, &g_frame_arena_al, &g_frame_arena_tot);
+    g_frame_arenas[1] = (U8 *)vm_alloc_guarded(FRAME_ARENA_SIZE, NULL, NULL);
+    if (!g_sysinfo_ptr || !g_frame_arenas[0] || !g_frame_arenas[1]) {
+        fprintf(stderr, "host: vm_alloc_guarded failed\n");
+        return 1;
+    }
+    mprotect(g_frame_arenas[1], g_frame_arena_al, PROT_NONE);
+    Arena frame_arena = arena_from_buffer(g_frame_arenas[0], FRAME_ARENA_SIZE);
+
     U64   app_state_sz = procs.state_size();
     void *app_state    = calloc(1, (size_t)app_state_sz);
     char *state_schema = read_schema_for_marshal("src_c/app_state.h");
@@ -889,7 +1067,21 @@ int main(int argc, char **argv) {
     U64   prev_state_sz     = 0;
     char *prev_state_schema = NULL;
 
-    procs.init((AppState *)app_state, &g_sysinfo, &g_mu_ctx, &host_api);
+    /* Deterministic crash-frame repro state (Casey's looped live editing) */
+    void      *repro_state    = NULL;
+    U64        repro_state_sz = 0;
+    char      *repro_schema   = NULL;
+    FrameInput repro_input;
+    memset(&repro_input, 0, sizeof(repro_input));
+    int        has_crash_repro = 0;
+    void      *pre_step_state  = malloc((size_t)app_state_sz);
+    U64        pre_step_cap    = app_state_sz;
+
+#ifdef USE_LIBTCC_JIT
+    register_jit_bounds(active_gen, app_state, app_state_sz, g_sysinfo_ptr, &g_mu_ctx, &host_api, &frame_arena);
+    start_bg_clang_check(active_gen);
+#endif
+    procs.init((AppState *)app_state, g_sysinfo_ptr, &g_mu_ctx, &host_api);
 
     int running = 1;
     Vec2 mp = {0, 0};
@@ -1043,16 +1235,58 @@ int main(int argc, char **argv) {
 
                     procs = next_procs;
                     active_gen = g_tcc_count;
+                    register_jit_bounds(active_gen, app_state, app_state_sz, g_sysinfo_ptr, &g_mu_ctx, &host_api, &frame_arena);
+                    start_bg_clang_check(active_gen);
+
                     g_bt_count = 0;
                     g_bt_msg[0] = '\0';
                     if (tcc_setjmp(g_tcc_states[active_gen - 1], g_tcc_jmp, NULL) == 0) {
-                        procs.reloaded((AppState *)app_state, &g_sysinfo, &g_mu_ctx, &host_api);
+                        procs.reloaded((AppState *)app_state, g_sysinfo_ptr, &g_mu_ctx, &host_api);
                         char line[256];
                         snprintf(line, sizeof(line),
-                                 "COMPILE_OK gen=%d compile_ms=%.2f state_migrated=%d migrate_ms=%.2f state_bytes=%lu",
-                                 active_gen, compile_ms, migrated, migrate_ms, (unsigned long)app_state_sz);
+                                 "COMPILE_OK gen=%d compile_ms=%.2f bounds=%d state_migrated=%d migrate_ms=%.2f state_bytes=%lu",
+                                 active_gen, compile_ms, g_use_bounds, migrated, migrate_ms, (unsigned long)app_state_sz);
                         emit_status_line(line);
-                        pending_clear_overlay = 1;
+
+                        /* If we recorded a crashing frame, replay it immediately on the new code! */
+                        if (has_crash_repro && repro_state) {
+                            void *test_state = calloc(1, (size_t)app_state_sz);
+                            if (repro_state_sz == app_state_sz && (!repro_schema || !state_schema || strcmp(repro_schema, state_schema) == 0)) {
+                                memcpy(test_state, repro_state, (size_t)app_state_sz);
+                            } else {
+                                migrate_app_state_marshal(repro_schema, repro_state, state_schema, test_state, app_state_sz, NULL);
+                            }
+                            register_jit_bounds(active_gen, test_state, app_state_sz, NULL, NULL, NULL, NULL);
+                            g_bt_count = 0;
+                            g_bt_msg[0] = '\0';
+                            if (tcc_setjmp(g_tcc_states[active_gen - 1], g_tcc_jmp, NULL) == 0) {
+                                (void)procs.step((AppState *)test_state, g_sysinfo_ptr, &frame_arena, &g_mu_ctx, repro_input);
+                                has_crash_repro = 0;
+                                char rline[128];
+                                snprintf(rline, sizeof(rline), "CRASH_REPRO_FIXED gen=%d", active_gen);
+                                emit_status_line(rline);
+                                pending_clear_overlay = 1;
+                            } else {
+                                pending_clear_overlay = 0;
+                                record_and_emit_runtime_crash(active_gen, prev_gen);
+                                if (prev_procs.step && prev_state_backup) {
+                                    procs = prev_procs;
+                                    active_gen = prev_gen;
+                                    free(app_state);
+                                    app_state = malloc((size_t)prev_state_sz);
+                                    memcpy(app_state, prev_state_backup, (size_t)prev_state_sz);
+                                    app_state_sz = prev_state_sz;
+                                    free(state_schema);
+                                    state_schema = prev_state_schema ? strdup(prev_state_schema) : NULL;
+                                    register_jit_bounds(active_gen, app_state, app_state_sz, g_sysinfo_ptr, &g_mu_ctx, &host_api, &frame_arena);
+                                    procs.reloaded((AppState *)app_state, g_sysinfo_ptr, &g_mu_ctx, &host_api);
+                                }
+                                force_redraw = 1;
+                            }
+                            free(test_state);
+                        } else {
+                            pending_clear_overlay = 1;
+                        }
                         in.has_events = 1;
                     } else {
                         pending_clear_overlay = 0;
@@ -1066,7 +1300,8 @@ int main(int argc, char **argv) {
                             app_state_sz = prev_state_sz;
                             free(state_schema);
                             state_schema = prev_state_schema ? strdup(prev_state_schema) : NULL;
-                            procs.reloaded((AppState *)app_state, &g_sysinfo, &g_mu_ctx, &host_api);
+                            register_jit_bounds(active_gen, app_state, app_state_sz, g_sysinfo_ptr, &g_mu_ctx, &host_api, &frame_arena);
+                            procs.reloaded((AppState *)app_state, g_sysinfo_ptr, &g_mu_ctx, &host_api);
                         }
                         force_redraw = 1;
                         in.has_events = 1;
@@ -1103,10 +1338,29 @@ int main(int argc, char **argv) {
         in.screen_w = win_w;
         in.screen_h = win_h;
         in.mouse_pos = mp;
+        if (g_clang_dirty_redraw) {
+            g_clang_dirty_redraw = 0;
+            force_redraw = 1;
+        }
         if (force_redraw) {
             in.has_events = 1;
             force_redraw = 0;
         }
+
+        /* Double-buffered mprotect frame arena: lock previous frame PROT_NONE to catch dangling pointers! */
+        int prev_arena_idx = g_frame_arena_idx;
+        g_frame_arena_idx ^= 1;
+        mprotect(g_frame_arenas[g_frame_arena_idx], g_frame_arena_al, PROT_READ | PROT_WRITE);
+        mprotect(g_frame_arenas[prev_arena_idx],    g_frame_arena_al, PROT_NONE);
+        frame_arena = arena_from_buffer(g_frame_arenas[g_frame_arena_idx], FRAME_ARENA_SIZE);
+
+        /* Snapshot AppState before step() so if it crashes we can replay this exact frame after fix */
+        if (app_state_sz > pre_step_cap) {
+            free(pre_step_state);
+            pre_step_state = malloc((size_t)app_state_sz);
+            pre_step_cap = app_state_sz;
+        }
+        if (pre_step_state) memcpy(pre_step_state, app_state, (size_t)app_state_sz);
 
         FrameOutput out;
         memset(&out, 0, sizeof(out));
@@ -1114,7 +1368,7 @@ int main(int argc, char **argv) {
         g_bt_count = 0;
         g_bt_msg[0] = '\0';
         if (tcc_setjmp(g_tcc_states[active_gen - 1], g_tcc_jmp, NULL) == 0) {
-            out = procs.step((AppState *)app_state, &g_sysinfo, &frame_arena, &g_mu_ctx, in);
+            out = procs.step((AppState *)app_state, g_sysinfo_ptr, &frame_arena, &g_mu_ctx, in);
             if (pending_clear_overlay) {
                 pending_clear_overlay = 0;
                 if (g_overlay.active) {
@@ -1124,6 +1378,19 @@ int main(int argc, char **argv) {
             }
         } else {
             pending_clear_overlay = 0;
+            /* Save crashing (AppState, FrameInput) for automatic replay on next reload */
+            if (pre_step_state) {
+                free(repro_state);
+                repro_state = malloc((size_t)app_state_sz);
+                if (repro_state) {
+                    memcpy(repro_state, pre_step_state, (size_t)app_state_sz);
+                    repro_state_sz = app_state_sz;
+                    free(repro_schema);
+                    repro_schema = state_schema ? strdup(state_schema) : NULL;
+                    repro_input = in;
+                    has_crash_repro = 1;
+                }
+            }
             record_and_emit_runtime_crash(active_gen, prev_gen);
             if (prev_procs.step && prev_state_backup) {
                 procs = prev_procs;
@@ -1134,14 +1401,17 @@ int main(int argc, char **argv) {
                 app_state_sz = prev_state_sz;
                 free(state_schema);
                 state_schema = prev_state_schema ? strdup(prev_state_schema) : NULL;
-                procs.reloaded((AppState *)app_state, &g_sysinfo, &g_mu_ctx, &host_api);
+                register_jit_bounds(active_gen, app_state, app_state_sz, g_sysinfo_ptr, &g_mu_ctx, &host_api, &frame_arena);
+                procs.reloaded((AppState *)app_state, g_sysinfo_ptr, &g_mu_ctx, &host_api);
                 /* Immediately render the rolled-back frame + new crash popup */
-                out = procs.step((AppState *)app_state, &g_sysinfo, &frame_arena, &g_mu_ctx, in);
+                out = procs.step((AppState *)app_state, g_sysinfo_ptr, &frame_arena, &g_mu_ctx, in);
             }
             force_redraw = 1;
         }
 #else
-        out = procs.step((AppState *)app_state, &g_sysinfo, &frame_arena, &g_mu_ctx, in);
+        (void)repro_state; (void)repro_state_sz; (void)repro_schema;
+        (void)repro_input; (void)has_crash_repro;
+        out = procs.step((AppState *)app_state, g_sysinfo_ptr, &frame_arena, &g_mu_ctx, in);
 #endif
 
         if (out.did_draw) {
@@ -1151,6 +1421,7 @@ int main(int argc, char **argv) {
             }
             render_mu_commands(&g_mu_ctx, win_w, win_h, out.font_px);
             render_overlays(&out, mp, win_w, win_h);
+            render_clang_badge(win_w, win_h);
             render_crash_overlay(win_w, win_h);
             glXSwapBuffers(g_dpy, g_win);
         }
@@ -1161,11 +1432,17 @@ int main(int argc, char **argv) {
         }
     }
 
-    procs.shutdown((AppState *)app_state, &g_sysinfo);
+    procs.shutdown((AppState *)app_state, g_sysinfo_ptr);
     free(app_state);
     free(state_schema);
     free(prev_state_backup);
     free(prev_state_schema);
+    free(pre_step_state);
+    free(repro_state);
+    free(repro_schema);
+    if (g_sysinfo_ptr)     munmap(g_sysinfo_ptr, g_sysinfo_total);
+    if (g_frame_arenas[0]) munmap(g_frame_arenas[0], g_frame_arena_tot);
+    if (g_frame_arenas[1]) munmap(g_frame_arenas[1], g_frame_arena_tot);
     if (g_status_fp) fclose(g_status_fp);
 #ifdef USE_LIBTCC_JIT
     for (int i = 0; i < g_tcc_count; i++) tcc_delete(g_tcc_states[i]);
