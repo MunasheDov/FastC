@@ -938,7 +938,67 @@ static void print_cli_usage(FILE *fp) {
         "  --jit-bench         Run 4 in-memory JIT compiles and exit\n"
         "  --help, --usage     Print this compact index and exit\n"
         "UDP COMMANDS (use `./ctl help` or send `help` to 127.0.0.1:<port>):\n"
-        "  ping | reload | eval <C> | input click|scroll | screenshot <path.png> | dump state|layout | warnings | help [cmd]\n");
+        "  ping | reload | eval <C> | input click|scroll|key | screenshot <path.png> | dump state|layout | warnings | help [cmd]\n");
+}
+
+static int keysym_to_keycode(KeySym ks) {
+    if (ks >= XK_a && ks <= XK_z) return (int)('a' + (ks - XK_a));
+    if (ks >= XK_A && ks <= XK_Z) return (int)('a' + (ks - XK_A));
+    if (ks >= XK_0 && ks <= XK_9) return (int)('0' + (ks - XK_0));
+    switch (ks) {
+        case XK_Left:      return KEY_LEFT;
+        case XK_Right:     return KEY_RIGHT;
+        case XK_Up:        return KEY_UP;
+        case XK_Down:      return KEY_DOWN;
+        case XK_space:     return KEY_SPACE;
+        case XK_Return:
+        case XK_KP_Enter:  return KEY_ENTER;
+        case XK_Escape:    return KEY_ESCAPE;
+        case XK_BackSpace: return KEY_BACKSPACE;
+        case XK_Tab:       return KEY_TAB;
+        case XK_Shift_L:
+        case XK_Shift_R:   return KEY_SHIFT;
+        case XK_Control_L:
+        case XK_Control_R: return KEY_CTRL;
+        case XK_Alt_L:
+        case XK_Alt_R:     return KEY_ALT;
+        default:           return KEY_NONE;
+    }
+}
+
+static int keyname_to_keycode(const char *name) {
+    if (!name || !name[0]) return KEY_NONE;
+    if (name[1] == '\0') {
+        char c = name[0];
+        if (c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 'a');
+        if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) return (int)(unsigned char)c;
+        if (c == ' ') return KEY_SPACE;
+        return KEY_NONE;
+    }
+    if (strcasecmp(name, "left") == 0)      return KEY_LEFT;
+    if (strcasecmp(name, "right") == 0)     return KEY_RIGHT;
+    if (strcasecmp(name, "up") == 0)        return KEY_UP;
+    if (strcasecmp(name, "down") == 0)      return KEY_DOWN;
+    if (strcasecmp(name, "space") == 0)     return KEY_SPACE;
+    if (strcasecmp(name, "enter") == 0 || strcasecmp(name, "return") == 0) return KEY_ENTER;
+    if (strcasecmp(name, "esc") == 0 || strcasecmp(name, "escape") == 0)   return KEY_ESCAPE;
+    if (strcasecmp(name, "backspace") == 0) return KEY_BACKSPACE;
+    if (strcasecmp(name, "tab") == 0)       return KEY_TAB;
+    if (strcasecmp(name, "shift") == 0)     return KEY_SHIFT;
+    if (strcasecmp(name, "ctrl") == 0)      return KEY_CTRL;
+    if (strcasecmp(name, "alt") == 0)       return KEY_ALT;
+    return KEY_NONE;
+}
+
+static void key_mask_set(U32 mask[4], int k) {
+    if (k > 0 && k < 128) mask[k >> 5] |= (1u << (k & 31));
+}
+static void key_mask_clear(U32 mask[4], int k) {
+    if (k > 0 && k < 128) mask[k >> 5] &= ~(1u << (k & 31));
+}
+static int key_mask_get(const U32 mask[4], int k) {
+    if (k <= 0 || k >= 128) return 0;
+    return (mask[k >> 5] & (1u << (k & 31))) != 0;
 }
 
 static void ctl_write_help(FILE *out, const char *topic) {
@@ -950,6 +1010,7 @@ static void ctl_write_help(FILE *out, const char *topic) {
             "  eval <C snippet>         Compile & run C inside live app (st, arena, ctx, host, procs, in, out)\n"
             "  input click <x> <y>      Inject left mouse click at window coordinates\n"
             "  input scroll <dx> <dy>   Inject scroll wheel delta\n"
+            "  input key <name>         Inject key press (left,right,up,down,space,enter,esc,shift,a-z,0-9)\n"
             "  screenshot <path.png>    Render fresh frame and save PNG (or PPM if .ppm)\n"
             "  dump state               Marshal print of live AppState fields\n"
             "  dump layout [all|text|rects]  Dump microui draw commands (default: all)\n"
@@ -967,7 +1028,7 @@ static void ctl_write_help(FILE *out, const char *topic) {
     } else if (strcmp(topic, "dump") == 0) {
         fprintf(out, "OK cmd=dump\n  syntax: dump state | dump layout [all|text|rects]\n  example: dump layout text\nEND\n");
     } else if (strcmp(topic, "input") == 0) {
-        fprintf(out, "OK cmd=input\n  syntax: input click <x:int> <y:int> | input scroll <dx:float> <dy:float>\n  example: input click 80 140\nEND\n");
+        fprintf(out, "OK cmd=input\n  syntax: input click <x:int> <y:int> | input scroll <dx:float> <dy:float> | input key <name>\n  example: input key left\nEND\n");
     } else if (strcmp(topic, "warnings") == 0) {
         fprintf(out, "OK cmd=warnings\n  syntax: warnings\n  reply:  OK gen=<N> warnings=<W> errors=<E> (+ indented clang diagnostics) END\nEND\n");
     } else if (strcmp(topic, "ping") == 0) {
@@ -1367,7 +1428,7 @@ int main(int argc, char **argv) {
     XSetWindowAttributes swa;
     memset(&swa, 0, sizeof(swa));
     swa.colormap = XCreateColormap(g_dpy, RootWindow(g_dpy, vi->screen), vi->visual, AllocNone);
-    swa.event_mask = ExposureMask | KeyPressMask | KeyReleaseMask |
+    swa.event_mask = ExposureMask | KeyPressMask | KeyReleaseMask | FocusChangeMask |
                      ButtonPressMask | ButtonReleaseMask | PointerMotionMask | StructureNotifyMask;
 
     int win_w = 1280, win_h = 800;
@@ -1442,6 +1503,9 @@ int main(int argc, char **argv) {
     Vec2 mp = {0, 0};
     double prev_t = now_sec();
     double reload_accum = 0.0;
+    U32 held_keys[4] = {0, 0, 0, 0};
+    U32 pending_keys_pressed[4] = {0, 0, 0, 0};
+    float pending_wheel_x = 0.0f, pending_wheel_y = 0.0f;
 
     while (running) {
         double frame_t0 = now_sec();
@@ -1452,6 +1516,19 @@ int main(int argc, char **argv) {
         FrameInput in;
         memset(&in, 0, sizeof(in));
         in.dt = dt;
+        memcpy(in.keys_down, held_keys, sizeof(held_keys));
+        if (pending_keys_pressed[0] | pending_keys_pressed[1] | pending_keys_pressed[2] | pending_keys_pressed[3]) {
+            memcpy(in.keys_pressed, pending_keys_pressed, sizeof(pending_keys_pressed));
+            memset(pending_keys_pressed, 0, sizeof(pending_keys_pressed));
+            in.has_events = 1;
+        }
+        if (pending_wheel_x != 0.0f || pending_wheel_y != 0.0f) {
+            in.wheel_x += pending_wheel_x;
+            in.wheel_y += pending_wheel_y;
+            pending_wheel_x = 0.0f;
+            pending_wheel_y = 0.0f;
+            in.has_events = 1;
+        }
 
         while (XPending(g_dpy)) {
             XEvent ev;
@@ -1516,8 +1593,36 @@ int main(int argc, char **argv) {
                         if (ks == XK_Left)       in.nav_back = 1;
                         else if (ks == XK_Right) in.nav_forward = 1;
                     }
+                    int kc = keysym_to_keycode(ks);
+                    if (kc != KEY_NONE) {
+                        if (!key_mask_get(held_keys, kc)) key_mask_set(in.keys_pressed, kc);
+                        key_mask_set(held_keys, kc);
+                        key_mask_set(in.keys_down, kc);
+                    }
                     break;
                 }
+                case KeyRelease: {
+                    /* Filter X11 auto-repeat synthetic KeyRelease+KeyPress pairs */
+                    if (XEventsQueued(g_dpy, QueuedAfterReading)) {
+                        XEvent next_ev;
+                        XPeekEvent(g_dpy, &next_ev);
+                        if (next_ev.type == KeyPress && next_ev.xkey.time == ev.xkey.time &&
+                            next_ev.xkey.keycode == ev.xkey.keycode) {
+                            break;
+                        }
+                    }
+                    KeySym ks = XLookupKeysym(&ev.xkey, 0);
+                    int kc = keysym_to_keycode(ks);
+                    if (kc != KEY_NONE) {
+                        key_mask_clear(held_keys, kc);
+                        key_mask_clear(in.keys_down, kc);
+                    }
+                    break;
+                }
+                case FocusOut:
+                    memset(held_keys, 0, sizeof(held_keys));
+                    memset(in.keys_down, 0, sizeof(in.keys_down));
+                    break;
                 case SelectionRequest: {
                     XSelectionRequestEvent *req = &ev.xselectionrequest;
                     XEvent resp;
@@ -1867,10 +1972,22 @@ int main(int argc, char **argv) {
                         } else if (strncmp(cmd_line, "input scroll ", 13) == 0) {
                             float sx = 0, sy = 0;
                             if (sscanf(cmd_line + 13, "%f %f", &sx, &sy) == 2) {
-                                in.wheel_x += sx; in.wheel_y += sy;
-                                in.has_events = 1; force_redraw = 1;
+                                pending_wheel_x += sx; pending_wheel_y += sy;
+                                force_redraw = 1;
                                 fprintf(cfp, "OK scroll=%.1f,%.1f\n", sx, sy);
                             } else fprintf(cfp, "ERR bad_args cmd=input_scroll expected=\"input scroll <dx:float> <dy:float>\" hint=\"help input\"\n");
+                        } else if (strncmp(cmd_line, "input key ", 10) == 0) {
+                            char kname[32] = "";
+                            if (sscanf(cmd_line + 10, "%31s", kname) == 1) {
+                                int kc = keyname_to_keycode(kname);
+                                if (kc != KEY_NONE) {
+                                    key_mask_set(pending_keys_pressed, kc);
+                                    force_redraw = 1;
+                                    fprintf(cfp, "OK key=%s code=%d\n", kname, kc);
+                                } else {
+                                    fprintf(cfp, "ERR unknown_key got=%s valid=left,right,up,down,space,enter,esc,backspace,tab,shift,ctrl,alt,a-z,0-9\n", kname);
+                                }
+                            } else fprintf(cfp, "ERR bad_args cmd=input_key expected=\"input key <name>\" hint=\"help input\"\n");
                         } else if (strncmp(cmd_line, "screenshot ", 11) == 0) {
                             const char *out_path = cmd_line + 11;
                             in.screen_w = win_w; in.screen_h = win_h; in.mouse_pos = mp; in.has_events = 1;

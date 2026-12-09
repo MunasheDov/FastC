@@ -30,6 +30,24 @@ typedef struct {
     void *(*get_extension)(const char *name);
 } HostAPI;
 
+/* Freestanding key codes (0..127) for FrameInput.keys_down / keys_pressed */
+enum {
+    KEY_NONE      = 0,
+    KEY_LEFT      = 1,
+    KEY_RIGHT     = 2,
+    KEY_UP        = 3,
+    KEY_DOWN      = 4,
+    KEY_BACKSPACE = 8,
+    KEY_TAB       = 9,
+    KEY_ENTER     = 13,
+    KEY_SHIFT     = 16,
+    KEY_CTRL      = 17,
+    KEY_ALT       = 18,
+    KEY_ESCAPE    = 27,
+    KEY_SPACE     = 32
+    /* Printable ASCII '0'..'9' (48..57) and 'a'..'z' (97..122) use their ASCII values */
+};
+
 /* Interchangeable InputPort payload fed from X11, UDP, crash-replay, or eval C snippets */
 typedef struct {
     S32   screen_w;
@@ -46,7 +64,19 @@ typedef struct {
     S32   ctrl_held;
     S32   has_events;
     S32   resized;
+    U32   keys_down[4];     /* 128-bit bitmask of currently held keys */
+    U32   keys_pressed[4];  /* 128-bit bitmask of keys freshly pressed this frame */
 } FrameInput;
+
+internal inline B32 input_key_down(const FrameInput *in, S32 key) {
+    if (!in || key <= 0 || key >= 128) return 0;
+    return (in->keys_down[key >> 5] & (1u << (key & 31))) != 0;
+}
+
+internal inline B32 input_key_pressed(const FrameInput *in, S32 key) {
+    if (!in || key <= 0 || key >= 128) return 0;
+    return (in->keys_pressed[key >> 5] & (1u << (key & 31))) != 0;
+}
 
 /* Interchangeable OutputPort metadata returned by plugin step() */
 typedef struct {
