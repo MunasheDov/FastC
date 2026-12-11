@@ -1,35 +1,44 @@
-.PHONY: build app host check release run test clean
+.PHONY: all platform ctl run-demo clean
 
-ODIN ?= odin
-COLLECTIONS := -collection:deps=vendor
-DEFINES := -define:KARL2D_AUDIO_BACKEND=nil
+TCC   ?= $(HOME)/.local/bin/tcc
+GCC   ?= gcc
+CLANG ?= clang
 
-# Fast daily build: builds host once (if missing) and always rebuilds the reloadable app DLL.
-build: infoapp app
+LIBS := -lX11 -lGL -lm -lpthread
 
-infoapp:
-	$(ODIN) build src $(COLLECTIONS) $(DEFINES) -o:none -out:infoapp
+UNRAVEL_SRCS := $(shell ls vendor/unravel/marshal_*.c | grep -vE '(test|demo|deprecated|old|generated|main|micro|orderd)') \
+                vendor/unravel/marshal_generated_convert.c \
+                vendor/unravel/marshal_generated_convert2.c \
+                vendor/unravel/marshal_generated_access_api.c \
+                vendor/unravel/marshal_code_gen_test.c \
+                vendor/unravel/f_text.c
+UNRAVEL_OBJS := $(patsubst vendor/unravel/%.c,build/unravel/%.o,$(UNRAVEL_SRCS))
+UNRAVEL_LIB  := build/libunravel.a
 
-host:
-	$(ODIN) build src $(COLLECTIONS) $(DEFINES) -o:none -out:infoapp
+BACKEND_SRC   ?= platform/backend_x11_gl.c
+PLATFORM_SRCS := platform/platform.c platform/jit_host.c platform/ctl_server.c $(BACKEND_SRC)
+PLATFORM_INC  := -Ivendor/unravel -Ivendor/c_deps -Isdk -Iplatform -I$(HOME)/.local/include
 
-app:
-	$(ODIN) build src/ui $(COLLECTIONS) -build-mode:shared -o:none -out:libinfoapp_app.so.tmp
-	mv -f libinfoapp_app.so.tmp libinfoapp_app.so
+# Build Unravel once quietly into a static library so platform rebuilds are sub-second & warning-clean
+build/unravel/%.o: vendor/unravel/%.c
+	@mkdir -p build/unravel
+	@$(GCC) -O0 -w -Ivendor/unravel -c $< -o $@
 
-check:
-	$(ODIN) check src/ui $(COLLECTIONS) -no-entry-point
-	$(ODIN) check src $(COLLECTIONS) $(DEFINES)
+$(UNRAVEL_LIB): $(UNRAVEL_OBJS)
+	@ar rcs $@ $^
 
-release:
-	$(ODIN) build src $(COLLECTIONS) $(DEFINES) -o:speed -out:infoapp
-	$(ODIN) build src/ui $(COLLECTIONS) -build-mode:shared -o:speed -out:libinfoapp_app.so
+# Reusable app-agnostic platform runtime (libtcc JIT, -b bounds, Marshal migration)
+platform: $(UNRAVEL_LIB)
+	$(GCC) -O0 -Wall -Wextra -rdynamic -DUSE_LIBTCC_JIT $(PLATFORM_INC) -o live_platform $(PLATFORM_SRCS) vendor/c_deps/microui.c $(UNRAVEL_LIB) $(HOME)/.local/lib/libtcc.a $(LIBS) -ldl
 
-run: build
-	./infoapp
+# Tiny portable UDP control client (compiles in ~5 ms with tcc)
+ctl:
+	$(TCC) -o ctl tools/ctl.c
 
-test:
-	$(ODIN) test src/sysinfo $(COLLECTIONS) -o:none
+all: platform ctl
+
+run-demo: platform ctl
+	./live_platform --app apps/demo
 
 clean:
-	rm -f infoapp libinfoapp_app.so
+	rm -rf build live_platform ctl
