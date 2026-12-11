@@ -87,15 +87,26 @@ global const RGB PIECE_COLORS[7] = {
 };
 
 /* ============================ Text Measurement ============================ */
+/* Pass the full font tag through (cast to S32) so SMALL/LARGE/TITLE keep
+   their backend scales (0.8x/1.35x/1.75x); collapsing to bold==1 loses them
+   and breaks centering/layout for those tags. */
 internal int tetris_text_w(mu_Font font, const char *str, int len) {
     if (!g_host || !str) return 0;
     if (len < 0) len = (int)cstring8_length(str);
-    return (int)f32_ceil(g_host->measure_text(font == FONT_BOLD_TAG, g_font_px, str, len));
+    return (int)f32_ceil(g_host->measure_text((S32)(usize)font, g_font_px, str, len));
+}
+
+internal float tetris_font_scale(mu_Font font) {
+    switch ((S32)(usize)font) {
+        case 2: return 0.80f; /* FONT_SMALL_TAG */
+        case 3: return 1.35f; /* FONT_LARGE_TAG */
+        case 4: return 1.75f; /* FONT_TITLE_TAG */
+        default: return 1.00f;
+    }
 }
 
 internal int tetris_text_h(mu_Font font) {
-    (void)font;
-    return (int)f32_ceil(g_font_px);
+    return (int)f32_ceil(g_font_px * tetris_font_scale(font));
 }
 
 /* ============================ RNG & 7-Bag ============================ */
@@ -424,8 +435,8 @@ internal void draw_ghost_block(mu_Context *ctx, S32 x, S32 y, S32 sz, RGB col) {
     S32 pad = (sz >= 18) ? 2 : 1;
     mu_Rect r = mu_rect(x + pad, y + pad, sz - pad * 2, sz - pad * 2);
     if (r.w < 2 || r.h < 2) return;
-    mu_draw_rect(ctx, r, color_rgb(col, 42));
-    mu_draw_box(ctx, r, color_rgb(col, 170));
+    mu_draw_rect(ctx, r, color_rgb(col, 72));
+    mu_draw_box(ctx, r, color_rgb(col, 230));
 }
 
 internal void draw_mini_piece(mu_Context *ctx, S32 type, mu_Rect box, B32 dimmed) {
@@ -444,8 +455,8 @@ internal void draw_mini_piece(mu_Context *ctx, S32 type, mu_Rect box, B32 dimmed
     }
     S32 pw = max_x - min_x + 1;
     S32 ph = max_y - min_y + 1;
-    S32 cell = Min((box.w - 16) / 4, (box.h - 12) / 2);
-    cell = Clamp(10, cell, 22);
+    S32 cell = Min((box.w - 12) / Max(pw, 1), (box.h - 8) / Max(ph, 1));
+    cell = Clamp(10, cell, 26);
     S32 ox = box.x + (box.w - pw * cell) / 2;
     S32 oy = box.y + (box.h - ph * cell) / 2;
 
@@ -470,10 +481,15 @@ internal void draw_centered_text(mu_Context *ctx, mu_Font font, const char *str,
 internal void draw_panel_box(mu_Context *ctx, mu_Rect r, const char *title) {
     mu_draw_rect(ctx, r, mu_color(24, 28, 38, 255));
     mu_draw_box(ctx, r, mu_color(58, 66, 86, 255));
+    /* Soft outer shadow lifts panels off the background. */
+    mu_draw_rect(ctx, mu_rect(r.x + 3, r.y + r.h, r.w, 3), mu_color(0, 0, 0, 70));
     if (title && title[0]) {
-        mu_Rect hdr = mu_rect(r.x + 1, r.y + 1, r.w - 2, 26);
+        mu_Rect hdr = mu_rect(r.x + 1, r.y + 1, r.w - 2, 28);
         mu_draw_rect(ctx, hdr, mu_color(33, 39, 54, 255));
-        draw_centered_text(ctx, FONT_BOLD_TAG, title, hdr, mu_color(175, 190, 220, 255));
+        /* Letter-spaced feel via small tag; centered in the header band. */
+        draw_centered_text(ctx, FONT_SMALL_TAG, title, hdr, mu_color(175, 190, 220, 255));
+        mu_draw_rect(ctx, mu_rect(r.x + 10, hdr.y + hdr.h, r.w - 20, 1),
+                     mu_color(48, 57, 78, 255));
     }
 }
 
@@ -685,17 +701,26 @@ FrameOutput app_step(void *raw, Arena *arena, mu_Context *ctx, FrameInput in, In
         /* Background */
         mu_draw_rect(ctx, mu_rect(0, 0, in.screen_w, in.screen_h), mu_color(15, 18, 25, 255));
 
-        /* Compute responsive board cell size */
-        S32 top_margin = 56;
-        S32 bot_margin = 28;
+        /* Compute responsive board cell size. Fit BOTH axes so the full
+           three-column playfield (side panels included) stays on screen on
+           narrow windows instead of clipping the sidebars. */
+        S32 top_margin = 64;
+        S32 bot_margin = 20;
         S32 avail_h = in.screen_h - top_margin - bot_margin;
+        S32 gap = 22;
+        /* Side width from cell below; first bound cell by height, then by
+           the width left for board + 2*gap + 2*side(=6*cell clamped). */
         S32 cell = avail_h / BOARD_VIS_H;
-        cell = Clamp(16, cell, 36);
-
+        cell = Clamp(14, cell, 36);
+        S32 side_w0 = Clamp(170, cell * 6, 220);
+        S32 width_budget = in.screen_w - 24 - 2 * gap - 2 * side_w0;
+        if (width_budget < cell * BOARD_W) {
+            cell = Max(12, width_budget / BOARD_W);
+            side_w0 = Clamp(140, cell * 6, 220);
+        }
         S32 board_px_w = cell * BOARD_W;
         S32 board_px_h = cell * BOARD_VIS_H;
-        S32 side_w = Clamp(170, cell * 6, 220);
-        S32 gap = 22;
+        S32 side_w = side_w0;
         S32 total_w = side_w + gap + board_px_w + gap + side_w;
 
         S32 start_x = (in.screen_w - total_w) / 2;
@@ -704,9 +729,11 @@ FrameOutput app_step(void *raw, Arena *arena, mu_Context *ctx, FrameInput in, In
         S32 board_y = top_margin + (avail_h - board_px_h) / 2;
         if (board_y < top_margin) board_y = top_margin;
 
-        /* Top Title Header */
-        mu_Rect title_r = mu_rect(board_x, 12, board_px_w, 34);
-        draw_centered_text(ctx, FONT_BOLD_TAG, "TETRIS", title_r, mu_color(235, 242, 255, 255));
+        /* Top Title Header: title-scale type, centered over the playfield.
+           Also surfaces the window title host-side (out.window_title). */
+        out.window_title = "FastC Tetris";
+        mu_Rect title_r = mu_rect(board_x, 8, board_px_w, 44);
+        draw_centered_text(ctx, FONT_TITLE_TAG, "TETRIS", title_r, mu_color(235, 242, 255, 255));
 
         /* ==================== LEFT SIDEBAR: HOLD + STATS + CONTROLS ==================== */
         S32 left_x = start_x;
@@ -720,12 +747,12 @@ FrameOutput app_step(void *raw, Arena *arena, mu_Context *ctx, FrameInput in, In
             draw_centered_text(ctx, NULL, "C / Shift", inner, mu_color(95, 106, 130, 255));
         }
 
-        /* Stats panel */
-        mu_Rect stats_r = mu_rect(left_x, hold_r.y + hold_r.h + 16, side_w, 224);
+        /* Stats panel (height hugs its five rows) */
+        mu_Rect stats_r = mu_rect(left_x, hold_r.y + hold_r.h + 16, side_w, 218);
         draw_panel_box(ctx, stats_r, "STATS");
         {
-            S32 sy = stats_r.y + 38;
-            S32 row_h = 36;
+            S32 sy = stats_r.y + 42;
+            S32 row_h = 35;
             global const char *LABELS[5] = { "SCORE", "BEST", "LEVEL", "LINES", "COMBO" };
             S32 vals[5];
             vals[0] = st->score;
@@ -748,9 +775,10 @@ FrameOutput app_step(void *raw, Arena *arena, mu_Context *ctx, FrameInput in, In
             }
         }
 
-        /* Controls panel */
+        /* Controls panel: fixed hug-height (header + 7 rows) so no dead
+           space; below it a small hint line (new input API: mouse + prev). */
         S32 ctrl_y = stats_r.y + stats_r.h + 16;
-        S32 ctrl_h = (board_y + board_px_h) - ctrl_y;
+        S32 ctrl_h = 34 + 7 * 25 + 10;
         if (ctrl_h >= 120) {
             mu_Rect ctrl_r = mu_rect(left_x, ctrl_y, side_w, ctrl_h);
             draw_panel_box(ctx, ctrl_r, "CONTROLS");
@@ -760,10 +788,9 @@ FrameOutput app_step(void *raw, Arena *arena, mu_Context *ctx, FrameInput in, In
             global const char *ACTS[7] = {
                 "Move", "Rotate CW", "Rotate CCW", "Soft Drop", "Hard Drop", "Hold", "Pause / New"
             };
-            S32 hy = ctrl_r.y + 34;
-            S32 step_y = (ctrl_h - 42) / 7;
-            step_y = Clamp(18, step_y, 26);
-            for (S32 i = 0; i < 7 && hy + i * step_y + 16 <= ctrl_r.y + ctrl_r.h; i++) {
+            S32 hy = ctrl_r.y + 38;
+            S32 step_y = 25;
+            for (S32 i = 0; i < 7; i++) {
                 mu_draw_text(ctx, FONT_BOLD_TAG, KEYS[i], -1,
                              mu_vec2(ctrl_r.x + 12, hy + i * step_y),
                              mu_color(195, 208, 232, 255));
@@ -771,6 +798,15 @@ FrameOutput app_step(void *raw, Arena *arena, mu_Context *ctx, FrameInput in, In
                 mu_draw_text(ctx, NULL, ACTS[i], -1,
                              mu_vec2(ctrl_r.x + ctrl_r.w - 12 - aw, hy + i * step_y),
                              mu_color(130, 144, 175, 255));
+            }
+            /* Input hint: mouse wheel + buttons now reach the app directly. */
+            S32 hint_y = ctrl_r.y + ctrl_r.h + 10;
+            if (hint_y + 18 <= board_y + board_px_h) {
+                const char *hint = "Wheel / mouse buttons also work";
+                S32 hw = (S32)tetris_text_w(FONT_SMALL_TAG, hint, -1);
+                mu_draw_text(ctx, FONT_SMALL_TAG, hint, -1,
+                             mu_vec2(ctrl_r.x + (ctrl_r.w - hw) / 2, hint_y),
+                             mu_color(110, 122, 148, 255));
             }
         }
 
@@ -855,16 +891,26 @@ FrameOutput app_step(void *raw, Arena *arena, mu_Context *ctx, FrameInput in, In
         /* Paused / Game Over overlay */
         if (st->paused || st->game_over) {
             mu_draw_rect(ctx, mu_rect(board_x, board_y, board_px_w, board_px_h), mu_color(10, 12, 18, 185));
-            mu_Rect card = mu_rect(board_x + 24, board_y + board_px_h / 2 - 58, board_px_w - 48, 116);
+            mu_Rect card = mu_rect(board_x + 24, board_y + board_px_h / 2 - 62, board_px_w - 48, 124);
             mu_draw_rect(ctx, card, mu_color(26, 31, 44, 245));
             mu_draw_box(ctx, card, st->game_over ? mu_color(238, 75, 88, 255) : mu_color(100, 160, 255, 255));
-            draw_centered_text(ctx, FONT_BOLD_TAG,
+            draw_centered_text(ctx, FONT_TITLE_TAG,
                                st->game_over ? "GAME OVER" : "PAUSED",
-                               mu_rect(card.x, card.y + 16, card.w, 34),
+                               mu_rect(card.x, card.y + 10, card.w, 40),
                                st->game_over ? mu_color(245, 95, 105, 255) : mu_color(130, 190, 255, 255));
+            if (st->game_over) {
+                StrBuf sb = sb_from_arena(arena, 64);
+                sb_cstr(&sb, "Score ");
+                sb_s64(&sb, st->score);
+                sb_cstr(&sb, "  Best ");
+                sb_s64(&sb, st->high_score);
+                draw_centered_text(ctx, FONT_BOLD_TAG, sb_cstr_out(&sb),
+                                   mu_rect(card.x, card.y + 52, card.w, 26),
+                                   mu_color(246, 211, 45, 255));
+            }
             draw_centered_text(ctx, NULL,
                                st->game_over ? "Press Enter or R to restart" : "Press P or Esc to resume",
-                               mu_rect(card.x, card.y + 58, card.w, 30),
+                               mu_rect(card.x, card.y + 84, card.w, 28),
                                mu_color(190, 200, 220, 255));
         }
 

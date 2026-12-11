@@ -12,9 +12,18 @@ global F32 g_font_px = 18.0f;
 internal int demo_text_w(mu_Font font, const char *str, int len) {
     if (!g_host || !str) return 0;
     if (len < 0) len = (int)cstring8_length(str);
-    return (int)f32_ceil(g_host->measure_text(font == FONT_BOLD_TAG, g_font_px, str, len));
+    return (int)f32_ceil(g_host->measure_text((S32)(usize)font, g_font_px, str, len));
 }
-internal int demo_text_h(mu_Font font) { (void)font; return (int)f32_ceil(g_font_px); }
+internal int demo_text_h(mu_Font font) {
+    F32 scale = 1.0f;
+    switch ((S32)(usize)font) {
+        case 2: scale = 0.80f; break;
+        case 3: scale = 1.35f; break;
+        case 4: scale = 1.75f; break;
+        default: break;
+    }
+    return (int)f32_ceil(g_font_px * scale);
+}
 
 U32 app_api_version(void) { return PLATFORM_PLUGIN_API_VERSION; }
 U64 app_state_size(void)  { return (U64)sizeof(AppState); }
