@@ -50,7 +50,8 @@ typedef struct {
     S32   (*load_file)(const char *name, void *buf, U64 cap, U64 *out_size);
 } HostAPI;
 
-/* Freestanding key codes (0..127) for FrameInput.keys_down / keys_pressed */
+/* Freestanding key codes (0..127). Printable ASCII uses its ASCII value:
+   'a'..'z' (97..122), '0'..'9' (48..57), SPACE = 32, etc. */
 enum {
     KEY_NONE      = 0,
     KEY_LEFT      = 1,
@@ -65,40 +66,143 @@ enum {
     KEY_ALT       = 18,
     KEY_ESCAPE    = 27,
     KEY_SPACE     = 32
-    /* Printable ASCII '0'..'9' (48..57) and 'a'..'z' (97..122) use their ASCII values */
 };
 
-/* Interchangeable InputPort payload fed from X11, UDP, crash-replay, or eval C snippets */
+/* Mouse buttons (bit indices into FrameInput.mouse_held/went_down/went_up) */
+enum {
+    MOUSE_BUTTON_NONE   = 0,
+    MOUSE_BUTTON_LEFT   = 1,
+    MOUSE_BUTTON_RIGHT  = 2,
+    MOUSE_BUTTON_MIDDLE = 3
+};
+
+/* Modifier bits in FrameInput.modifiers (held set, either side) */
+enum {
+    MODIFIER_NONE  = 0,
+    MODIFIER_SHIFT = 1,
+    MODIFIER_CTRL  = 2,
+    MODIFIER_ALT   = 4
+};
+
+#define HOST_TEXT_INPUT_MAX 64
+
+/*
+ * Interchangeable InputPort payload, prefilled by the host once per frame
+ * from X11, UDP injection, crash-replay, or eval snippets, then passed by
+ * value to app_step. Naming follows karl2d (`key_went_down`, `key_is_held`,
+ * `mouse_button_went_down`, `get_mouse_wheel_delta`, `get_typed_runes`...):
+ * the *_went_* / mouse-delta fields are precomputed host-side deltas against
+ * the previous frame (see input_key_went_down() etc. below); plugins never
+ * need their own prev-frame bookkeeping.
+ *
+ * LAYOUT RULE (Marshal): this struct is also described by a Marshal schema
+ * (see host/input_schema.h / `dump input`) used for inspection and
+ * old->new migration. Marshal lays fields out packed with NO padding, so
+ * this struct must stay alignment-free in C too: all 4-byte fields first
+ * (the sole U64, time_ns, sits at offset 16), byte flags last, and explicit
+ * `reserved` tail padding so packed size == C sizeof. Insert new 4-byte
+ * fields before the U8 flag block and shrink `reserved` accordingly.
+ */
 typedef struct {
     U32   struct_size;
     S32   screen_w;
     S32   screen_h;
     F32   dt;
-    U64   time_ns;          /* monotonic nanoseconds since platform start */
-    Vec2  mouse_pos;
-    S32   nav_back;
-    S32   nav_forward;
-    S32   font_inc;
-    S32   font_dec;
-    S32   font_reset;
-    F32   wheel_x;
-    F32   wheel_y;
-    S32   ctrl_held;
-    S32   has_events;
-    S32   resized;
-    U32   keys_down[4];     /* 128-bit bitmask of currently held keys */
-    U32   keys_pressed[4];  /* 128-bit bitmask of keys freshly pressed this frame */
+    U64   time_ns;          /* monotonic ns since host start; offset 16 keeps C==packed Marshal layout */
+    F32   mouse_x;
+    F32   mouse_y;
+    F32   mouse_dx;         /* movement since previous frame (pixels) */
+    F32   mouse_dy;
+    F32   wheel_x;          /* wheel clicks this frame (get_mouse_wheel_delta_horizontal) */
+    F32   wheel_y;          /* wheel clicks this frame, +up (get_mouse_wheel_delta) */
+    U32   keys_held[4];     /* 128-bit mask: currently held keys */
+    U32   keys_went_down[4];/* 128-bit mask: pressed this frame (no OS repeat) */
+    U32   keys_went_up[4];  /* 128-bit mask: released this frame */
+    U32   keys_repeat[4];   /* 128-bit mask: OS auto-repeat fired this frame */
+    U32   mouse_held;       /* bitmask of MOUSE_BUTTON_* currently held */
+    U32   mouse_went_down;  /* bitmask pressed this frame */
+    U32   mouse_went_up;    /* bitmask released this frame */
+    U32   modifiers;        /* bitmask of MODIFIER_* currently held */
+    U8    text[HOST_TEXT_INPUT_MAX]; /* typed runes this frame (UTF-8/ASCII), NUL-padded */
+    U32   text_len;         /* valid bytes in text[] (<= HOST_TEXT_INPUT_MAX) */
+    U8    has_events;
+    U8    resized;
+    U8    nav_back;
+    U8    nav_forward;
+    U8    font_inc;
+    U8    font_dec;
+    U8    font_reset;
+    U8    reserved[5];      /* explicit tail padding: packed Marshal size == sizeof(FrameInput) */
 } FrameInput;
 
-internal inline B32 input_key_down(const FrameInput *in, S32 key) {
-    if (!in || key <= 0 || key >= 128) return 0;
-    return (in->keys_down[key >> 5] & (1u << (key & 31))) != 0;
+/* Borrowed previous-frame snapshot for user-computed deltas (keyboard/mouse
+   went-up are precomputed; use this only for custom comparisons, e.g.
+   "mouse moved since last frame" -> in->mouse_dx already answers it).
+   Host keeps it valid until the next step; never cached across reloads. */
+typedef const FrameInput *InputPrev;
+
+internal inline B32 input_bit_test(const U32 mask[4], S32 key) {
+    if (key <= 0 || key >= 128) return 0;
+    return (mask[key >> 5] & (1u << (key & 31))) != 0;
 }
 
-internal inline B32 input_key_pressed(const FrameInput *in, S32 key) {
-    if (!in || key <= 0 || key >= 128) return 0;
-    return (in->keys_pressed[key >> 5] & (1u << (key & 31))) != 0;
+/* karl2d-style queries. `in` is the current prefilled frame; `prev` is the
+   host-retained previous frame (may be NULL on the very first frame). */
+internal inline B32 key_is_held(const FrameInput *in, S32 key) {
+    return in ? input_bit_test(in->keys_held, key) : 0;
 }
+internal inline B32 key_went_down(const FrameInput *in, S32 key) {
+    return in ? input_bit_test(in->keys_went_down, key) : 0;
+}
+internal inline B32 key_went_up(const FrameInput *in, S32 key) {
+    return in ? input_bit_test(in->keys_went_up, key) : 0;
+}
+internal inline B32 key_repeat(const FrameInput *in, S32 key) {
+    return in ? input_bit_test(in->keys_repeat, key) : 0;
+}
+internal inline B32 mouse_button_is_held(const FrameInput *in, S32 button) {
+    if (!in || button <= 0 || button > 3) return 0;
+    return (in->mouse_held & (1u << button)) != 0;
+}
+internal inline B32 mouse_button_went_down(const FrameInput *in, S32 button) {
+    if (!in || button <= 0 || button > 3) return 0;
+    return (in->mouse_went_down & (1u << button)) != 0;
+}
+internal inline B32 mouse_button_went_up(const FrameInput *in, S32 button) {
+    if (!in || button <= 0 || button > 3) return 0;
+    return (in->mouse_went_up & (1u << button)) != 0;
+}
+internal inline Vec2 get_mouse_position(const FrameInput *in) {
+    Vec2 v; v.x = 0.0f; v.y = 0.0f;
+    if (in) { v.x = in->mouse_x; v.y = in->mouse_y; }
+    return v;
+}
+internal inline Vec2 get_mouse_delta(const FrameInput *in) {
+    Vec2 v; v.x = 0.0f; v.y = 0.0f;
+    if (in) { v.x = in->mouse_dx; v.y = in->mouse_dy; }
+    return v;
+}
+internal inline F32 get_mouse_wheel_delta(const FrameInput *in) {
+    return in ? in->wheel_y : 0.0f;
+}
+internal inline F32 get_mouse_wheel_delta_horizontal(const FrameInput *in) {
+    return in ? in->wheel_x : 0.0f;
+}
+/* Typed runes this frame (ASCII/UTF-8 bytes). Valid only for this frame. */
+internal inline const U8 *get_typed_runes(const FrameInput *in, U32 *out_len) {
+    if (out_len) *out_len = 0;
+    if (!in) return NULL;
+    if (out_len) *out_len = Min(in->text_len, (U32)HOST_TEXT_INPUT_MAX);
+    return in->text;
+}
+internal inline B32 get_held_modifier_ctrl(const FrameInput *in) {
+    return in ? ((in->modifiers & MODIFIER_CTRL) != 0) : 0;
+}
+
+/* Legacy aliases (previous FrameInput spelling). Kept so existing plugins
+   keep compiling; new code should use the karl2d names above. */
+internal inline B32 input_key_down(const FrameInput *in, S32 key) { return key_is_held(in, key); }
+internal inline B32 input_key_pressed(const FrameInput *in, S32 key) { return key_went_down(in, key); }
 
 /* Interchangeable OutputPort metadata returned by plugin step() */
 typedef struct {
@@ -118,7 +222,7 @@ typedef struct {
     U64         (*state_size)(void);
     void        (*init)(void *state, mu_Context *ctx, const HostAPI *host);
     void        (*reloaded)(void *state, mu_Context *ctx, const HostAPI *host);
-    FrameOutput (*step)(void *state, Arena *frame_arena, mu_Context *ctx, FrameInput input);
+    FrameOutput (*step)(void *state, Arena *frame_arena, mu_Context *ctx, FrameInput input, InputPrev prev);
     void        (*shutdown)(void *state);
 } PluginProcs;
 

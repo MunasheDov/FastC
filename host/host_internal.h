@@ -14,6 +14,7 @@
 
 #include "plugin_api.h"
 #include "platform_ext.h"
+#include "input_schema.h"
 
 #ifdef USE_LIBTCC_JIT
 #include <libtcc.h>
@@ -77,6 +78,8 @@ typedef struct {
     U64         repro_state_sz;
     char       *repro_schema;
     FrameInput  repro_input;
+    FrameInput  repro_prev_input;
+    int         has_repro_prev_input;
     int         has_crash_repro;
     void       *pre_step_state;
     U64         pre_step_cap;
@@ -98,12 +101,35 @@ typedef struct {
     /* Input state shared between backend & ctl_server */
     int         running;
     int         force_redraw;
-    Vec2        mouse_pos;
+    Vec2        mouse_pos;        /* current persistent mouse position */
+    FrameInput  prev_input;       /* previous frame snapshot (deltas for plugins) */
+    int         has_prev_input;
     U32         held_keys[4];
-    U32         pending_keys_pressed[4];
+    U32         pending_keys_down[4];
+    U32         pending_keys_up[4];
+    U32         pending_mouse_down;
+    U32         pending_mouse_up;
+    U32         held_mouse;
+    U32         pending_keys_repeat[4];
+    U32         pending_nav_back;
+    U32         pending_nav_forward;
+    U32         pending_font_inc;
+    U32         pending_font_dec;
+    U32         pending_font_reset;
+    U32         pending_resized;
     float       pending_wheel_x;
     float       pending_wheel_y;
+    U8          pending_text[HOST_TEXT_INPUT_MAX];
+    U32         pending_text_len;
     U64         start_time_ns;
+
+    /* Persistent step scratch: by-value FrameInput/FrameOutput cross the JIT
+       boundary on every step. libtcc -b checks struct copies against
+       registered regions, so stack locals (whose addresses shift with the
+       call signature) trap spuriously; these fixed slots are registered
+       once per gen instead. Single-threaded frame loop => no reentrancy. */
+    FrameInput  step_in_scratch;
+    FrameOutput step_out_scratch;
 
     /* Diagnostics */
     CrashOverlay overlay;
@@ -158,8 +184,16 @@ void  jit_register_bounds(int gen, void *state, U64 sz, mu_Context *ctx, const H
 int   jit_compile_app(PluginProcs *out_procs, double *out_ms);
 int   jit_reload_app(int force, int *out_cached, int *out_crashed, int *out_repro_fixed,
                      int *out_migrated, double *out_compile_ms, double *out_migrate_ms);
-FrameOutput jit_safe_step(FrameInput in, int *out_crashed);
-void  jit_eval_c_snippet(const char *snippet, FILE *reply, FrameInput *in);
+FrameOutput jit_safe_step(FrameInput in, InputPrev prev, int *out_crashed);
+void        input_prefill_frame(FrameInput *in, float dt);
+FrameInput *input_step_scratch_in(void);
+FrameOutput *input_step_scratch_out(void);
+void        input_commit_frame(const FrameInput *in);
+void        input_append_text(FrameInput *in, const char *txt, int tlen);
+char       *input_schema_for_marshal(void);
+int         input_migrate_frame_marshal(const char *old_schema, const void *old_in,
+                                        FrameInput *out_in, double *out_ms);
+void  jit_eval_c_snippet(const char *snippet, FILE *reply, FrameInput *in, InputPrev prev);
 void  jit_shutdown_all(void);
 const char *jit_last_error(void);
 int   jit_total_gens(void);
@@ -167,7 +201,7 @@ int   jit_total_gens(void);
 /* ---- ctl_server.c (UDP RPC server) ---- */
 int   ctl_server_init(int port);
 int   ctl_server_fd(void);
-void  ctl_server_poll(FrameInput *in_template);
+void  ctl_server_poll(FrameInput *in_template, InputPrev prev);
 void  ctl_server_shutdown(void);
 void  ctl_write_help(FILE *out, const char *topic);
 void  ctl_print_cli_usage(FILE *fp);
@@ -176,7 +210,7 @@ void  ctl_print_cli_usage(FILE *fp);
 int   backend_init(int headless, int win_w, int win_h);
 void  backend_shutdown(void);
 int   backend_event_fd(void);
-void  backend_pump_events(FrameInput *in);
+void  backend_pump_events(void);
 void  backend_set_cursor_hand(int hand);
 void  backend_set_window_title(const char *title);
 void  backend_present(mu_Context *ctx, const FrameOutput *out, Vec2 mp, int win_w, int win_h);

@@ -26,7 +26,7 @@ update.
 
 Remedies:
   A1 (preferred, trivial): Stop caching. Pass host explicitly.
-     app_step already receives only (state, arena, ctx, in) — extend
+     app_step already receives only (state, arena, ctx, in, prev) — extend
      PluginProcs.step to take `const HostAPI *host`, or stash host once
      in AppState-adjacent host-owned slot. Removes the global entirely.
      Pattern: Lua/Unity-style "host services injected per frame" and

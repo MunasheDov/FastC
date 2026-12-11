@@ -415,6 +415,122 @@ int jit_migrate_state_marshal(const char *old_schema, const void *old_state,
     return ok;
 }
 
+/* ---- FrameInput Prefill (single snapshot path for live/step/replay) ---- */
+static int input_mask_nonzero(const U32 mask[4]) {
+    return (mask[0] | mask[1] | mask[2] | mask[3]) != 0;
+}
+
+static void input_clear_pending(void) {
+    memset(g_rt.pending_keys_down, 0, sizeof(g_rt.pending_keys_down));
+    memset(g_rt.pending_keys_up, 0, sizeof(g_rt.pending_keys_up));
+    memset(g_rt.pending_keys_repeat, 0, sizeof(g_rt.pending_keys_repeat));
+    g_rt.pending_mouse_down = 0;
+    g_rt.pending_mouse_up = 0;
+    g_rt.pending_nav_back = 0;
+    g_rt.pending_nav_forward = 0;
+    g_rt.pending_font_inc = 0;
+    g_rt.pending_font_dec = 0;
+    g_rt.pending_font_reset = 0;
+    g_rt.pending_resized = 0;
+    g_rt.pending_wheel_x = 0.0f;
+    g_rt.pending_wheel_y = 0.0f;
+    memset(g_rt.pending_text, 0, sizeof(g_rt.pending_text));
+    g_rt.pending_text_len = 0;
+}
+
+void input_append_text(FrameInput *in, const char *txt, int tlen) {
+    if (!in || !txt || tlen <= 0) return;
+    U32 room = (U32)HOST_TEXT_INPUT_MAX - Min(in->text_len, (U32)HOST_TEXT_INPUT_MAX);
+    U32 n = Min((U32)tlen, room);
+    if (n == 0) return;
+    memcpy(in->text + in->text_len, txt, n);
+    in->text_len += n;
+    if (in->text_len < (U32)HOST_TEXT_INPUT_MAX) in->text[in->text_len] = '\0';
+    in->has_events = 1;
+}
+
+void input_prefill_frame(FrameInput *in, float dt) {
+    if (!in) return;
+    FrameInput *prev = g_rt.has_prev_input ? &g_rt.prev_input : NULL;
+
+    in->struct_size = (U32)sizeof(FrameInput);
+    in->screen_w = g_rt.win_w;
+    in->screen_h = g_rt.win_h;
+    in->dt = dt;
+    in->time_ns = platform_now_ns() - g_rt.start_time_ns;
+    in->mouse_x = g_rt.mouse_pos.x;
+    in->mouse_y = g_rt.mouse_pos.y;
+    in->mouse_dx = prev ? (in->mouse_x - prev->mouse_x) : 0.0f;
+    in->mouse_dy = prev ? (in->mouse_y - prev->mouse_y) : 0.0f;
+
+    /* Merge queued ctl/backend-edge events, then consume them exactly once. */
+    for (int i = 0; i < 4; i++) {
+        in->keys_went_down[i] |= g_rt.pending_keys_down[i];
+        in->keys_went_up[i] |= g_rt.pending_keys_up[i];
+        in->keys_repeat[i] |= g_rt.pending_keys_repeat[i];
+    }
+    in->mouse_went_down |= g_rt.pending_mouse_down;
+    in->mouse_went_up |= g_rt.pending_mouse_up;
+    if (g_rt.pending_nav_back) in->nav_back = 1;
+    if (g_rt.pending_nav_forward) in->nav_forward = 1;
+    if (g_rt.pending_font_inc) in->font_inc = 1;
+    if (g_rt.pending_font_dec) in->font_dec = 1;
+    if (g_rt.pending_font_reset) in->font_reset = 1;
+    if (g_rt.pending_resized) in->resized = 1;
+    in->wheel_x += g_rt.pending_wheel_x;
+    in->wheel_y += g_rt.pending_wheel_y;
+    if (g_rt.pending_text_len > 0) {
+        input_append_text(in, (const char *)g_rt.pending_text, (int)g_rt.pending_text_len);
+    }
+    input_clear_pending();
+
+    memcpy(in->keys_held, g_rt.held_keys, sizeof(in->keys_held));
+    in->mouse_held = g_rt.held_mouse;
+    in->modifiers = 0;
+    if (platform_key_mask_get(in->keys_held, KEY_SHIFT)) in->modifiers |= MODIFIER_SHIFT;
+    if (platform_key_mask_get(in->keys_held, KEY_CTRL))  in->modifiers |= MODIFIER_CTRL;
+    if (platform_key_mask_get(in->keys_held, KEY_ALT))   in->modifiers |= MODIFIER_ALT;
+
+    if (input_mask_nonzero(in->keys_went_down) || input_mask_nonzero(in->keys_went_up) ||
+        input_mask_nonzero(in->keys_repeat) || in->mouse_went_down || in->mouse_went_up ||
+        in->wheel_x != 0.0f || in->wheel_y != 0.0f || in->text_len > 0 ||
+        in->nav_back || in->nav_forward || in->font_inc || in->font_dec || in->font_reset ||
+        in->resized ||
+        in->mouse_dx != 0.0f || in->mouse_dy != 0.0f) {
+        in->has_events = 1;
+    }
+    if (g_rt.force_redraw) in->has_events = 1;
+}
+
+void input_commit_frame(const FrameInput *in) {
+    if (!in) return;
+    g_rt.prev_input = *in;
+    g_rt.has_prev_input = 1;
+}
+
+FrameInput *input_step_scratch_in(void) { return &g_rt.step_in_scratch; }
+FrameOutput *input_step_scratch_out(void) { return &g_rt.step_out_scratch; }
+
+char *input_schema_for_marshal(void) {
+    return input_schema_render();
+}
+
+int input_migrate_frame_marshal(const char *old_schema, const void *old_in,
+                                FrameInput *out_in, double *out_ms) {
+    if (!out_in) return 0;
+    memset(out_in, 0, sizeof(*out_in));
+    if (!old_schema || !old_in) return 0;
+    char *new_schema = input_schema_render();
+    if (!new_schema) return 0;
+    /* Marshal mem->mem leaves brand-new fields uninitialized, so the zeroed
+       destination above is also the migration default-fill. */
+    int ok = jit_migrate_state_marshal(old_schema, old_in, new_schema, out_in,
+                                       (U64)sizeof(FrameInput), out_ms);
+    free(new_schema);
+    if (ok) out_in->struct_size = (U32)sizeof(FrameInput);
+    return ok;
+}
+
 /* ---- Background Clang Static Checker ---- */
 static void *bg_clang_worker(void *arg) {
     int gen = *(int *)arg;
@@ -540,6 +656,34 @@ static int tcc_bt_cb(void *udata, void *pc, const char *file, int line, const ch
     return g_bt_count < MAX_BT_FRAMES ? 1 : 0;
 }
 
+/* Explicit-sret call into a plugin step: libtcc -b memmove-checks the
+   callee's "return out" copy against registered regions. A plain
+   `*outp = step(...)` lets the host compiler materialize an UNREGISTERED
+   stack temp as the sret destination (traps: "invalid pointer ... in
+   memmove dest"). Passing dest explicitly (&g_rt.step_out_scratch,
+   registered) avoids it. */
+typedef void (*StepSretFn)(FrameOutput *dest, void *state, Arena *arena,
+                           mu_Context *ctx, FrameInput input, InputPrev prev);
+
+/* Intentional SysV sret spelling of PluginProcs.step (see StepSretFn note). */
+#if defined(__clang__)
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wcast-function-type"
+#elif defined(__GNUC__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wcast-function-type"
+#endif
+static void call_step_sret(FrameOutput *dest, void *state, Arena *arena,
+                           mu_Context *ctx, FrameInput input, InputPrev prev,
+                           void *step_fn) {
+    ((StepSretFn)step_fn)(dest, state, arena, ctx, input, prev);
+}
+#if defined(__clang__)
+#pragma clang diagnostic pop
+#elif defined(__GNUC__)
+#pragma GCC diagnostic pop
+#endif
+
 static void register_jit_bounds_state(TccBoundNewRegionFn reg, void *app_state, U64 app_state_sz,
                                       mu_Context *mu_ctx, const HostAPI *host_api, Arena *frame_arena) {
     if (!g_rt.use_bounds || !reg) return;
@@ -553,6 +697,10 @@ static void register_jit_bounds_state(TccBoundNewRegionFn reg, void *app_state, 
     if (mu_ctx)               reg(mu_ctx, sizeof(mu_Context));
     if (host_api)             reg((void *)host_api, sizeof(HostAPI));
     if (frame_arena)          reg(frame_arena, sizeof(Arena));
+    /* Persistent step scratch (by-value FrameInput in / FrameOutput sret out):
+       libtcc -b memmove-checks these copies; stack locals trap spuriously. */
+    reg(&g_rt.step_in_scratch, sizeof(FrameInput));
+    reg(&g_rt.step_out_scratch, sizeof(FrameOutput));
     if (g_rt.frame_arenas[0]) reg(g_rt.frame_arenas[0], FRAME_ARENA_SIZE);
     if (g_rt.frame_arenas[1]) reg(g_rt.frame_arenas[1], FRAME_ARENA_SIZE);
 }
@@ -748,7 +896,12 @@ int jit_reload_app(int force, int *out_cached, int *out_crashed, int *out_repro_
                                           test_state, g_rt.app_state_sz, NULL);
             }
             jit_register_bounds(g_rt.active_gen, test_state, g_rt.app_state_sz, NULL, NULL, NULL);
-            (void)g_rt.procs.step(test_state, &g_rt.frame_arena, &g_rt.mu_ctx, g_rt.repro_input);
+            g_rt.step_in_scratch = g_rt.repro_input;
+            memset(&g_rt.step_out_scratch, 0, sizeof(g_rt.step_out_scratch));
+            call_step_sret(&g_rt.step_out_scratch, test_state, &g_rt.frame_arena,
+                           &g_rt.mu_ctx, g_rt.step_in_scratch,
+                           g_rt.has_repro_prev_input ? (InputPrev)&g_rt.repro_prev_input : NULL,
+                           (void *)g_rt.procs.step);
             free(test_state);
             g_rt.has_crash_repro = 0;
             repro_fixed = 1;
@@ -778,10 +931,11 @@ int jit_reload_app(int force, int *out_cached, int *out_crashed, int *out_repro_
     return 1;
 }
 
-FrameOutput jit_safe_step(FrameInput in, int *out_crashed) {
+FrameOutput jit_safe_step(FrameInput in, InputPrev prev, int *out_crashed) {
     if (out_crashed) *out_crashed = 0;
-    FrameOutput out;
-    memset(&out, 0, sizeof(out));
+    g_rt.step_in_scratch = in;
+    FrameOutput *outp = &g_rt.step_out_scratch;
+    memset(outp, 0, sizeof(*outp));
 
     jit_host_swap_arena();
     if (g_rt.app_state_sz > g_rt.pre_step_cap) {
@@ -795,7 +949,8 @@ FrameOutput jit_safe_step(FrameInput in, int *out_crashed) {
     g_bt_count = 0;
     g_bt_msg[0] = '\0';
     if (sl && tcc_setjmp(sl->state, g_tcc_jmp, NULL) == 0) {
-        out = g_rt.procs.step(g_rt.app_state, &g_rt.frame_arena, &g_rt.mu_ctx, in);
+        call_step_sret(outp, g_rt.app_state, &g_rt.frame_arena, &g_rt.mu_ctx, g_rt.step_in_scratch, prev,
+                       (void *)g_rt.procs.step);
     } else {
         if (out_crashed) *out_crashed = 1;
         if (g_rt.pre_step_state) {
@@ -807,23 +962,26 @@ FrameOutput jit_safe_step(FrameInput in, int *out_crashed) {
                 free(g_rt.repro_schema);
                 g_rt.repro_schema = g_rt.state_schema ? strdup(g_rt.state_schema) : NULL;
                 g_rt.repro_input = in;
+                g_rt.repro_prev_input = prev ? *prev : in;
+                g_rt.has_repro_prev_input = prev ? 1 : 0;
                 g_rt.has_crash_repro = 1;
             }
         }
         jit_record_and_emit_crash(g_rt.active_gen, g_rt.prev_gen);
         rollback_to_prev();
         if (g_rt.procs.step) {
-            out = g_rt.procs.step(g_rt.app_state, &g_rt.frame_arena, &g_rt.mu_ctx, in);
+            call_step_sret(outp, g_rt.app_state, &g_rt.frame_arena, &g_rt.mu_ctx, g_rt.step_in_scratch, prev,
+                           (void *)g_rt.procs.step);
         }
         g_rt.force_redraw = 1;
     }
-    return out;
+    return *outp;
 }
 
 typedef void (*EvalEntryFn)(void *st, Arena *arena, mu_Context *ctx, const HostAPI *host,
-                            PluginProcs *procs, FrameInput *in, StrBuf *out);
+                            PluginProcs *procs, FrameInput *in, InputPrev prev, StrBuf *out);
 
-void jit_eval_c_snippet(const char *snippet, FILE *reply, FrameInput *in) {
+void jit_eval_c_snippet(const char *snippet, FILE *reply, FrameInput *in, InputPrev prev) {
     double t0 = platform_now_sec();
     g_jit_err_buf[0] = '\0';
     g_jit_err_len = 0;
@@ -849,8 +1007,8 @@ void jit_eval_c_snippet(const char *snippet, FILE *reply, FrameInput *in) {
              "#include \"plugin_api.h\"\n"
              "#include \"app_state.h\"\n"
              "void eval_entry(AppState *st, Arena *arena, mu_Context *ctx, const HostAPI *host, "
-             "PluginProcs *procs, FrameInput *in, StrBuf *out) {\n"
-             "  (void)st; (void)arena; (void)ctx; (void)host; (void)procs; (void)in; (void)out;\n"
+             "PluginProcs *procs, FrameInput *in, InputPrev prev, StrBuf *out) {\n"
+             "  (void)st; (void)arena; (void)ctx; (void)host; (void)procs; (void)in; (void)prev; (void)out;\n"
              "%s\n"
              "}\n", snippet);
 
@@ -878,13 +1036,14 @@ void jit_eval_c_snippet(const char *snippet, FILE *reply, FrameInput *in) {
                                   &g_rt.mu_ctx, &g_rt.host_api, &g_rt.frame_arena);
         reg(&g_rt.procs, sizeof(PluginProcs));
         reg(in, sizeof(FrameInput));
+        if (prev) reg((void *)prev, sizeof(FrameInput));
         reg(&out_sb, sizeof(StrBuf));
         reg(out_mem, sizeof(out_mem));
     }
 
     g_bt_count = 0; g_bt_msg[0] = '\0';
     if (tcc_setjmp(s, g_tcc_jmp, NULL) == 0) {
-        entry(g_rt.app_state, &g_rt.frame_arena, &g_rt.mu_ctx, &g_rt.host_api, &g_rt.procs, in, &out_sb);
+        entry(g_rt.app_state, &g_rt.frame_arena, &g_rt.mu_ctx, &g_rt.host_api, &g_rt.procs, in, prev, &out_sb);
         double ms = (platform_now_sec() - t0) * 1000.0;
         fprintf(reply, "OK eval_ms=%.2f\n", ms);
         if (out_sb.len > 0) {

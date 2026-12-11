@@ -1,6 +1,6 @@
 .PHONY: all fastc run-demo run-tetris clean
 
-GCC   ?= gcc
+CC    = clang
 CLANG ?= clang
 
 LIBS := -lX11 -lGL -lm -lpthread
@@ -21,7 +21,7 @@ HOST_INC     := -Ithird_party/unravel -Ithird_party/microui -Ithird_party/stb -I
 # Build Unravel once quietly into a static library so host rebuilds are sub-second & warning-clean
 build/unravel/%.o: third_party/unravel/%.c
 	@mkdir -p build/unravel
-	@$(GCC) -O0 -w -Ithird_party/unravel -c $< -o $@
+	@$(CC) -O0 -w -Ithird_party/unravel -c $< -o $@
 
 $(UNRAVEL_LIB): $(UNRAVEL_OBJS)
 	@ar rcs $@ $^
@@ -29,7 +29,7 @@ $(UNRAVEL_LIB): $(UNRAVEL_OBJS)
 # Single binary: host (`bin/fastc --app ...`) + control client (`bin/fastc ctl ...`)
 fastc: $(UNRAVEL_LIB)
 	@mkdir -p bin
-	$(GCC) -O0 -Wall -Wextra -rdynamic -DUSE_LIBTCC_JIT $(HOST_INC) -o bin/fastc $(HOST_SRCS) third_party/microui/microui.c $(UNRAVEL_LIB) $(HOME)/.local/lib/libtcc.a $(LIBS) -ldl
+	$(CC) -O0 -Wall -Wextra -rdynamic -DUSE_LIBTCC_JIT $(HOST_INC) -o bin/fastc $(HOST_SRCS) third_party/microui/microui.c $(UNRAVEL_LIB) $(HOME)/.local/lib/libtcc.a $(LIBS) -ldl
 
 all: fastc
 

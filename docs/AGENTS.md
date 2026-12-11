@@ -30,13 +30,18 @@ Read `include/plugin_api.h` and `apps/demo/app.c` first. Create two files:
       U64 app_state_size(void);
       void app_init(void *state, mu_Context *ctx, const HostAPI *host);
       void app_reloaded(void *state, mu_Context *ctx, const HostAPI *host);
-      FrameOutput app_step(void *state, Arena *arena, mu_Context *ctx, FrameInput in);
+      FrameOutput app_step(void *state, Arena *arena, mu_Context *ctx, FrameInput in, InputPrev prev);
       void app_shutdown(void *state);
 
 Built-in HostAPI & FrameInput highlights:
-  - Keyboard + text: `input_key_down(&in, k)`, `input_key_pressed(&in, k)`
-    (`KEY_LEFT/RIGHT/UP/DOWN/SPACE/ENTER/ESCAPE/SHIFT` or `'a'..'z'`, `'0'..'9'`),
-    plus X11 text input wired to `mu_textbox`.
+  - Input (prefilled per frame, karl2d vocabulary): `key_is_held(&in,k)`,
+    `key_went_down(&in,k)`, `key_went_up(&in,k)`, `key_repeat(&in,k)`,
+    `mouse_button_is_held/went_down/went_up(&in, MOUSE_BUTTON_*)`,
+    `get_mouse_position/delta(&in)`, `get_mouse_wheel_delta[_horizontal](&in)`,
+    `get_typed_runes(&in,&len)` (`KEY_LEFT/RIGHT/UP/DOWN/SPACE/ENTER/ESCAPE/SHIFT`
+    or `'a'..'z'`, `'0'..'9'`). `prev` is the host-retained previous frame
+    (NULL on frame 1). Text also feeds microui `mu_textbox`. Inspect with
+    `bin/fastc ctl dump input`.
   - Multi-size fonts: `FONT_REGULAR_TAG`, `FONT_BOLD_TAG`, `FONT_SMALL_TAG`,
     `FONT_LARGE_TAG`, `FONT_TITLE_TAG` (pass `(S32)(usize)font` to `host->measure_text`).
   - RGBA textures: `host->upload_texture(id, w, h, rgba)` drawn via
@@ -53,10 +58,11 @@ Edit `app.c` or `app_state.h`, then drive the running app without restarting:
   2. `bin/fastc ctl warnings`                Async `clang -Wall -Wextra -Wshadow -Wconversion` check
   3. `bin/fastc ctl dump layout text|rects`  Exact pixel coords of drawn text/rects (cheap; check before screenshots)
   4. `bin/fastc ctl screenshot /tmp/ui.png`  Fresh framebuffer PNG for visual inspection
-  5. `bin/fastc ctl eval '<C statements>'`   ~1.4 ms in-memory C assertions/state setup (`st, arena, ctx, host, procs, in, out`)
+  5. `bin/fastc ctl eval '<C statements>'`   ~1.4 ms in-memory C assertions/state setup (`st, arena, ctx, host, procs, in, prev, out`)
   6. `bin/fastc ctl step <N> [dt_ms]`        Run N deterministic frames immediately (no sleep races)
-  7. `bin/fastc ctl input key|keydown|keyup <k>` / `click <x> <y>` / `scroll <dx> <dy>`
-  8. `bin/fastc ctl dump state [field]`      Live Marshal dump of `AppState` (optional field filter)
+  7. `bin/fastc ctl input key|keydown|keyup <k>` / `click|mousedown|mouseup <x> <y>` / `scroll <dx> <dy>` / `text <str>`
+  8. `bin/fastc ctl dump state [field]`      Live Marshal dump of `AppState` (optional field substring filter)
+     `bin/fastc ctl dump input`             Live Marshal dump of last completed `FrameInput`
   9. Batch commands by separating lines in one UDP packet, or send `0x01` + binary Marshal packet.
 
 4. SAFETY GUARANTEES (ON BY DEFAULT)

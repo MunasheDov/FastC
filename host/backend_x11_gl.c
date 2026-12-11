@@ -605,12 +605,20 @@ int backend_event_fd(void) {
     return (!g_headless && g_dpy) ? ConnectionNumber(g_dpy) : -1;
 }
 
-void backend_pump_events(FrameInput *in) {
+static int backend_mouse_button_index(unsigned int button) {
+    if (button == 1) return MOUSE_BUTTON_LEFT;
+    if (button == 2) return MOUSE_BUTTON_MIDDLE;
+    if (button == 3) return MOUSE_BUTTON_RIGHT;
+    return MOUSE_BUTTON_NONE;
+}
+
+void backend_pump_events(void) {
     if (g_headless || !g_dpy) return;
     while (XPending(g_dpy)) {
         XEvent ev;
         XNextEvent(g_dpy, &ev);
-        in->has_events = 1;
+        /* FrameInput is constructed by input_prefill_frame() after this pump:
+           backend only updates persistent state + pending edge queues. */
         switch (ev.type) {
             case ClientMessage:
                 if ((Atom)ev.xclient.data.l[0] == g_wm_delete) g_rt.running = 0;
@@ -619,7 +627,7 @@ void backend_pump_events(FrameInput *in) {
                 if (ev.xconfigure.width != g_rt.win_w || ev.xconfigure.height != g_rt.win_h) {
                     g_rt.win_w = ev.xconfigure.width;
                     g_rt.win_h = ev.xconfigure.height;
-                    in->resized = 1;
+                    g_rt.pending_resized = 1;
                 }
                 break;
             case MotionNotify:
@@ -627,7 +635,7 @@ void backend_pump_events(FrameInput *in) {
                 g_rt.mouse_pos.y = (float)ev.xmotion.y;
                 mu_input_mousemove(&g_rt.mu_ctx, ev.xmotion.x, ev.xmotion.y);
                 break;
-            case ButtonPress:
+            case ButtonPress: {
                 g_rt.mouse_pos.x = (float)ev.xbutton.x;
                 g_rt.mouse_pos.y = (float)ev.xbutton.y;
                 if (g_rt.overlay.active && ev.xbutton.button == 1 &&
@@ -639,20 +647,45 @@ void backend_pump_events(FrameInput *in) {
                     g_rt.force_redraw = 1;
                     break;
                 }
-                if (ev.xbutton.button == 1) mu_input_mousedown(&g_rt.mu_ctx, ev.xbutton.x, ev.xbutton.y, MU_MOUSE_LEFT);
-                else if (ev.xbutton.button == 2) mu_input_mousedown(&g_rt.mu_ctx, ev.xbutton.x, ev.xbutton.y, MU_MOUSE_MIDDLE);
-                else if (ev.xbutton.button == 3) mu_input_mousedown(&g_rt.mu_ctx, ev.xbutton.x, ev.xbutton.y, MU_MOUSE_RIGHT);
-                else if (ev.xbutton.button == 4) in->wheel_y += 1.0f;
-                else if (ev.xbutton.button == 5) in->wheel_y -= 1.0f;
-                else if (ev.xbutton.button == 8) in->nav_back = 1;
-                else if (ev.xbutton.button == 9) in->nav_forward = 1;
-                if (ev.xbutton.state & ControlMask) in->ctrl_held = 1;
+                int btn = backend_mouse_button_index(ev.xbutton.button);
+                if (btn != MOUSE_BUTTON_NONE) {
+                    U32 bit = 1u << btn;
+                    if (ev.xbutton.button == 1) mu_input_mousedown(&g_rt.mu_ctx, ev.xbutton.x, ev.xbutton.y, MU_MOUSE_LEFT);
+                    else if (ev.xbutton.button == 2) mu_input_mousedown(&g_rt.mu_ctx, ev.xbutton.x, ev.xbutton.y, MU_MOUSE_MIDDLE);
+                    else if (ev.xbutton.button == 3) mu_input_mousedown(&g_rt.mu_ctx, ev.xbutton.x, ev.xbutton.y, MU_MOUSE_RIGHT);
+                    if ((g_rt.held_mouse & bit) == 0) g_rt.pending_mouse_down |= bit;
+                    g_rt.held_mouse |= bit;
+                } else if (ev.xbutton.button == 4) {
+                    g_rt.pending_wheel_y += 1.0f;
+                    mu_input_scroll(&g_rt.mu_ctx, 0, 1);
+                } else if (ev.xbutton.button == 5) {
+                    g_rt.pending_wheel_y -= 1.0f;
+                    mu_input_scroll(&g_rt.mu_ctx, 0, -1);
+                } else if (ev.xbutton.button == 6) {
+                    g_rt.pending_wheel_x -= 1.0f;
+                    mu_input_scroll(&g_rt.mu_ctx, -1, 0);
+                } else if (ev.xbutton.button == 7) {
+                    g_rt.pending_wheel_x += 1.0f;
+                    mu_input_scroll(&g_rt.mu_ctx, 1, 0);
+                } else if (ev.xbutton.button == 8) g_rt.pending_nav_back = 1;
+                else if (ev.xbutton.button == 9) g_rt.pending_nav_forward = 1;
+                if (ev.xbutton.state & ControlMask) platform_key_mask_set(g_rt.held_keys, KEY_CTRL);
+                if (ev.xbutton.state & Mod1Mask) platform_key_mask_set(g_rt.held_keys, KEY_ALT);
+                if (ev.xbutton.state & ShiftMask) platform_key_mask_set(g_rt.held_keys, KEY_SHIFT);
                 break;
-            case ButtonRelease:
-                if (ev.xbutton.button == 1) mu_input_mouseup(&g_rt.mu_ctx, ev.xbutton.x, ev.xbutton.y, MU_MOUSE_LEFT);
-                else if (ev.xbutton.button == 2) mu_input_mouseup(&g_rt.mu_ctx, ev.xbutton.x, ev.xbutton.y, MU_MOUSE_MIDDLE);
-                else if (ev.xbutton.button == 3) mu_input_mouseup(&g_rt.mu_ctx, ev.xbutton.x, ev.xbutton.y, MU_MOUSE_RIGHT);
+            }
+            case ButtonRelease: {
+                int btn = backend_mouse_button_index(ev.xbutton.button);
+                if (btn != MOUSE_BUTTON_NONE) {
+                    U32 bit = 1u << btn;
+                    if (ev.xbutton.button == 1) mu_input_mouseup(&g_rt.mu_ctx, ev.xbutton.x, ev.xbutton.y, MU_MOUSE_LEFT);
+                    else if (ev.xbutton.button == 2) mu_input_mouseup(&g_rt.mu_ctx, ev.xbutton.x, ev.xbutton.y, MU_MOUSE_MIDDLE);
+                    else if (ev.xbutton.button == 3) mu_input_mouseup(&g_rt.mu_ctx, ev.xbutton.x, ev.xbutton.y, MU_MOUSE_RIGHT);
+                    if ((g_rt.held_mouse & bit) != 0) g_rt.pending_mouse_up |= bit;
+                    g_rt.held_mouse &= ~bit;
+                }
                 break;
+            }
             case KeyPress: {
                 KeySym ks = XLookupKeysym(&ev.xkey, 0);
                 if (ks == XK_Escape && g_rt.overlay.active) {
@@ -663,31 +696,39 @@ void backend_pump_events(FrameInput *in) {
                 int ctrl = (ev.xkey.state & ControlMask) != 0;
                 int alt  = (ev.xkey.state & Mod1Mask) != 0;
                 if (ctrl) {
-                    in->ctrl_held = 1;
-                    if (ks == XK_equal || ks == XK_plus) in->font_inc = 1;
-                    else if (ks == XK_minus)             in->font_dec = 1;
-                    else if (ks == XK_0)                 in->font_reset = 1;
+                    if (ks == XK_equal || ks == XK_plus) g_rt.pending_font_inc = 1;
+                    else if (ks == XK_minus)             g_rt.pending_font_dec = 1;
+                    else if (ks == XK_0)                 g_rt.pending_font_reset = 1;
                 }
                 if (alt) {
-                    if (ks == XK_Left)       in->nav_back = 1;
-                    else if (ks == XK_Right) in->nav_forward = 1;
+                    if (ks == XK_Left)       g_rt.pending_nav_back = 1;
+                    else if (ks == XK_Right) g_rt.pending_nav_forward = 1;
                 }
                 int mk = keysym_to_mu_key(ks);
                 if (mk) mu_input_keydown(&g_rt.mu_ctx, mk);
+                int kc = keysym_to_keycode(ks);
+                int is_repeat = 0;
+                if (kc != KEY_NONE) {
+                    is_repeat = platform_key_mask_get(g_rt.held_keys, kc) != 0;
+                    if (!is_repeat) platform_key_mask_set(g_rt.pending_keys_down, kc);
+                    else platform_key_mask_set(g_rt.pending_keys_repeat, kc);
+                    platform_key_mask_set(g_rt.held_keys, kc);
+                }
                 if (!ctrl && !alt) {
                     char txt[16];
                     int tlen = XLookupString(&ev.xkey, txt, (int)sizeof(txt) - 1, NULL, NULL);
                     if (tlen > 0 && (unsigned char)txt[0] >= 32 && (unsigned char)txt[0] < 127) {
                         txt[tlen] = '\0';
                         mu_input_text(&g_rt.mu_ctx, txt);
+                        U32 room = (U32)HOST_TEXT_INPUT_MAX - g_rt.pending_text_len;
+                        U32 n = Min((U32)tlen, room);
+                        if (n > 0) {
+                            memcpy(g_rt.pending_text + g_rt.pending_text_len, txt, n);
+                            g_rt.pending_text_len += n;
+                        }
                     }
                 }
-                int kc = keysym_to_keycode(ks);
-                if (kc != KEY_NONE) {
-                    if (!platform_key_mask_get(g_rt.held_keys, kc)) platform_key_mask_set(in->keys_pressed, kc);
-                    platform_key_mask_set(g_rt.held_keys, kc);
-                    platform_key_mask_set(in->keys_down, kc);
-                }
+                (void)is_repeat;
                 break;
             }
             case KeyRelease: {
@@ -704,14 +745,15 @@ void backend_pump_events(FrameInput *in) {
                 if (mk) mu_input_keyup(&g_rt.mu_ctx, mk);
                 int kc = keysym_to_keycode(ks);
                 if (kc != KEY_NONE) {
+                    if (platform_key_mask_get(g_rt.held_keys, kc))
+                        platform_key_mask_set(g_rt.pending_keys_up, kc);
                     platform_key_mask_clear(g_rt.held_keys, kc);
-                    platform_key_mask_clear(in->keys_down, kc);
                 }
                 break;
             }
             case FocusOut:
                 memset(g_rt.held_keys, 0, sizeof(g_rt.held_keys));
-                memset(in->keys_down, 0, sizeof(in->keys_down));
+                g_rt.held_mouse = 0;
                 break;
             case SelectionRequest: {
                 XSelectionRequestEvent *req = &ev.xselectionrequest;

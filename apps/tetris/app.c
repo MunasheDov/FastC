@@ -489,17 +489,17 @@ internal void update_game(AppState *st, const FrameInput *in) {
     }
 
     /* Global hotkeys */
-    if (input_key_pressed(in, 'r')) {
+    if (key_went_down(in, 'r')) {
         reset_game(st);
         return;
     }
     if (st->game_over) {
-        if (input_key_pressed(in, KEY_ENTER) || input_key_pressed(in, KEY_SPACE)) {
+        if (key_went_down(in, KEY_ENTER) || key_went_down(in, KEY_SPACE)) {
             reset_game(st);
         }
         return;
     }
-    if (input_key_pressed(in, 'p') || input_key_pressed(in, KEY_ESCAPE)) {
+    if (key_went_down(in, 'p') || key_went_down(in, KEY_ESCAPE)) {
         st->paused = !st->paused;
         return;
     }
@@ -515,29 +515,29 @@ internal void update_game(AppState *st, const FrameInput *in) {
     }
 
     /* Hold piece */
-    if (input_key_pressed(in, 'c') || input_key_pressed(in, KEY_SHIFT)) {
+    if (key_went_down(in, 'c') || key_went_down(in, KEY_SHIFT)) {
         do_hold(st);
     }
 
     /* Rotation */
-    if (input_key_pressed(in, KEY_UP) || input_key_pressed(in, 'x') || input_key_pressed(in, 'w')) {
+    if (key_went_down(in, KEY_UP) || key_went_down(in, 'x') || key_went_down(in, 'w')) {
         try_rotate(st, 1);
     }
-    if (input_key_pressed(in, 'z')) {
+    if (key_went_down(in, 'z')) {
         try_rotate(st, -1);
     }
 
     /* Hard drop */
-    if (input_key_pressed(in, KEY_SPACE)) {
+    if (key_went_down(in, KEY_SPACE)) {
         do_hard_drop(st);
         return;
     }
 
     /* Horizontal movement + DAS/ARR */
-    B32 press_left  = input_key_pressed(in, KEY_LEFT)  || input_key_pressed(in, 'a');
-    B32 press_right = input_key_pressed(in, KEY_RIGHT) || input_key_pressed(in, 'd');
-    B32 down_left   = input_key_down(in, KEY_LEFT)     || input_key_down(in, 'a');
-    B32 down_right  = input_key_down(in, KEY_RIGHT)    || input_key_down(in, 'd');
+    B32 press_left  = key_went_down(in, KEY_LEFT)  || key_went_down(in, 'a');
+    B32 press_right = key_went_down(in, KEY_RIGHT) || key_went_down(in, 'd');
+    B32 down_left   = key_is_held(in, KEY_LEFT)     || key_is_held(in, 'a');
+    B32 down_right  = key_is_held(in, KEY_RIGHT)    || key_is_held(in, 'd');
 
     if (press_left) {
         try_move(st, -1, 0);
@@ -574,8 +574,8 @@ internal void update_game(AppState *st, const FrameInput *in) {
     }
 
     /* Soft drop */
-    B32 press_down = input_key_pressed(in, KEY_DOWN) || input_key_pressed(in, 's');
-    B32 hold_down  = input_key_down(in, KEY_DOWN)    || input_key_down(in, 's');
+    B32 press_down = key_went_down(in, KEY_DOWN) || key_went_down(in, 's');
+    B32 hold_down  = key_is_held(in, KEY_DOWN)    || key_is_held(in, 's');
     if (press_down) {
         if (try_move(st, 0, 1)) {
             st->score += 1;
@@ -651,7 +651,8 @@ void app_reloaded(void *raw, mu_Context *ctx, const HostAPI *host) {
     }
 }
 
-FrameOutput app_step(void *raw, Arena *arena, mu_Context *ctx, FrameInput in) {
+FrameOutput app_step(void *raw, Arena *arena, mu_Context *ctx, FrameInput in, InputPrev prev) {
+    (void)prev;
     AppState *st = (AppState *)raw;
     FrameOutput out;
     MemoryZeroStruct(&out);

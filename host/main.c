@@ -163,26 +163,12 @@ int main(int argc, char **argv) {
         if (dt > 0.1f) dt = 0.1f;
         prev_t = frame_t0;
 
+        backend_pump_events();
+
         FrameInput in;
         memset(&in, 0, sizeof(in));
-        in.struct_size = (U32)sizeof(FrameInput);
-        in.dt          = dt;
-        in.time_ns     = platform_now_ns() - g_rt.start_time_ns;
-        memcpy(in.keys_down, g_rt.held_keys, sizeof(g_rt.held_keys));
-        if (g_rt.pending_keys_pressed[0] | g_rt.pending_keys_pressed[1] |
-            g_rt.pending_keys_pressed[2] | g_rt.pending_keys_pressed[3]) {
-            memcpy(in.keys_pressed, g_rt.pending_keys_pressed, sizeof(g_rt.pending_keys_pressed));
-            memset(g_rt.pending_keys_pressed, 0, sizeof(g_rt.pending_keys_pressed));
-            in.has_events = 1;
-        }
-        if (g_rt.pending_wheel_x != 0.0f || g_rt.pending_wheel_y != 0.0f) {
-            in.wheel_x += g_rt.pending_wheel_x;
-            in.wheel_y += g_rt.pending_wheel_y;
-            g_rt.pending_wheel_x = g_rt.pending_wheel_y = 0.0f;
-            in.has_events = 1;
-        }
-
-        backend_pump_events(&in);
+        input_prefill_frame(&in, dt);
+        InputPrev prev = g_rt.has_prev_input ? (InputPrev)&g_rt.prev_input : NULL;
 
         if (!g_rt.no_watch) {
             reload_accum += (double)dt;
@@ -199,21 +185,19 @@ int main(int argc, char **argv) {
             g_rt.force_redraw = 1;
         }
 
-        in.screen_w  = g_rt.win_w;
-        in.screen_h  = g_rt.win_h;
-        in.mouse_pos = g_rt.mouse_pos;
         if (g_rt.force_redraw) {
             in.has_events = 1;
             g_rt.force_redraw = 0;
         }
 
         int step_crashed = 0;
-        FrameOutput out = jit_safe_step(in, &step_crashed);
+        FrameOutput out = jit_safe_step(in, prev, &step_crashed);
         if (out.did_draw) {
             backend_present(&g_rt.mu_ctx, &out, g_rt.mouse_pos, g_rt.win_w, g_rt.win_h);
         }
+        input_commit_frame(&in);
 
-        ctl_server_poll(&in);
+        ctl_server_poll(&in, prev);
 
         double elapsed = platform_now_sec() - frame_t0;
         if (elapsed < 0.016) {

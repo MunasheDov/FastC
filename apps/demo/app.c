@@ -42,7 +42,8 @@ void app_reloaded(void *raw, mu_Context *ctx, const HostAPI *host) {
     st->redraw_frames = 2;
 }
 
-FrameOutput app_step(void *raw, Arena *arena, mu_Context *ctx, FrameInput in) {
+FrameOutput app_step(void *raw, Arena *arena, mu_Context *ctx, FrameInput in, InputPrev prev) {
+    (void)prev;
     AppState *st = (AppState *)raw;
     FrameOutput out;
     MemoryZeroStruct(&out);

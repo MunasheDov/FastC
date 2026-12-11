@@ -94,8 +94,8 @@ void ctl_print_cli_usage(FILE *fp) {
         "  --jit-bench         Run 4 in-memory JIT compiles and exit\n"
         "  --help, --usage     Print this compact index and exit\n"
         "UDP COMMANDS (use `bin/fastc ctl help` or send `help` to 127.0.0.1:<port>):\n"
-        "  ping | reload [force] | step <N> [dt_ms] | eval <C> | input click|scroll|key|keydown|keyup\n"
-        "  screenshot <path.png> | dump state [field] | dump layout [all|text|rects] | warnings | help [cmd]\n");
+        "  ping | reload [force] | step <N> [dt_ms] | eval <C> | input click|mousedown|mouseup|scroll|key|keydown|keyup|text\n"
+        "  screenshot <path.png> | dump state [field] | dump input | dump layout [all|text|rects] | warnings | help [cmd]\n");
 }
 
 void ctl_write_help(FILE *out, const char *topic) {
@@ -106,11 +106,14 @@ void ctl_write_help(FILE *out, const char *topic) {
             "  reload [force]                Compile app.c (+ Marshal migrate + crash replay); skips if unchanged\n"
             "  step <N> [dt_ms]              Run N deterministic frames immediately (default dt=16.67ms)\n"
             "  eval <C snippet>              Compile & run C inside live app (st, arena, ctx, host, procs, in, out)\n"
-            "  input click <x> <y>           Inject left mouse click at window coordinates\n"
-            "  input scroll <dx> <dy>        Inject scroll wheel delta\n"
+            "  input click <x> <y>           Inject left mouse click (went_down+went_up) at window coordinates\n"
+            "  input mousedown|mouseup <x> <y> Inject left mouse press / release (held state persists)\n"
+            "  input scroll <dx> <dy>        Inject scroll wheel delta (also forwarded to microui)\n"
             "  input key|keydown|keyup <k>   Inject key tap, hold, or release (left,right,up,down,space,enter,esc,shift,a-z,0-9)\n"
+            "  input text <str>              Inject typed runes for this frame (get_typed_runes / microui textbox)\n"
             "  screenshot <path.png>         Render fresh frame and save PNG (or PPM if .ppm)\n"
             "  dump state [field]            Marshal print of live AppState (optional field substring filter)\n"
+            "  dump input                    Marshal print of last completed FrameInput snapshot\n"
             "  dump layout [all|text|rects]  Dump microui draw commands with exact pixel coords\n"
             "  warnings                      Return latest async clang -Wall/-Wextra/-Wshadow/-Wconversion check\n"
             "  help <cmd>                    Detailed syntax and example for a single command\n"
@@ -126,9 +129,9 @@ void ctl_write_help(FILE *out, const char *topic) {
     } else if (strcmp(topic, "screenshot") == 0) {
         fprintf(out, "OK cmd=screenshot\n  syntax: screenshot <path.png|path.ppm>\n  reply:  OK path=<path> w=<w> h=<h>\n  example: screenshot /tmp/view.png\nEND\n");
     } else if (strcmp(topic, "dump") == 0) {
-        fprintf(out, "OK cmd=dump\n  syntax: dump state [field] | dump layout [all|text|rects]\n  example: dump layout text\nEND\n");
+        fprintf(out, "OK cmd=dump\n  syntax: dump state [field] | dump input | dump layout [all|text|rects]\n  example: dump layout text\nEND\n");
     } else if (strcmp(topic, "input") == 0) {
-        fprintf(out, "OK cmd=input\n  syntax: input click <x> <y> | input scroll <dx> <dy> | input key|keydown|keyup <name>\n  example: input key left\nEND\n");
+        fprintf(out, "OK cmd=input\n  syntax: input click <x> <y> | input mousedown|mouseup <x> <y> | input scroll <dx> <dy> | input key|keydown|keyup <name> | input text <str>\n  example: input key left\nEND\n");
     } else if (strcmp(topic, "warnings") == 0) {
         fprintf(out, "OK cmd=warnings\n  syntax: warnings\n  reply:  OK gen=<N> warnings=<W> errors=<E> done=<0|1> (+ clang diagnostics) END\nEND\n");
     } else if (strcmp(topic, "ping") == 0) {
@@ -272,7 +275,7 @@ static void ctl_write_state_dump(FILE *out, const char *schema, const void *stat
 }
 
 /* ---- Main UDP Poll & Dispatch ---- */
-void ctl_server_poll(FrameInput *in_template) {
+void ctl_server_poll(FrameInput *in_template, InputPrev prev) {
     if (g_udp_fd < 0) return;
 
     static char pkt_buf[65536];
@@ -308,8 +311,9 @@ void ctl_server_poll(FrameInput *in_template) {
 #ifdef USE_LIBTCC_JIT
             in_template->screen_w = g_rt.win_w;
             in_template->screen_h = g_rt.win_h;
-            in_template->mouse_pos = g_rt.mouse_pos;
-            jit_eval_c_snippet(pkt_buf + 5, cfp, in_template);
+            in_template->mouse_x = g_rt.mouse_pos.x;
+            in_template->mouse_y = g_rt.mouse_pos.y;
+            jit_eval_c_snippet(pkt_buf + 5, cfp, in_template, prev);
             g_rt.force_redraw = 1;
 #else
             fprintf(cfp, "ERR jit_disabled\n");
@@ -361,28 +365,10 @@ void ctl_server_poll(FrameInput *in_template) {
                         for (int si = 0; si < steps; si++) {
                             FrameInput sin;
                             memset(&sin, 0, sizeof(sin));
-                            sin.struct_size = (U32)sizeof(FrameInput);
-                            sin.screen_w = g_rt.win_w;
-                            sin.screen_h = g_rt.win_h;
-                            sin.dt = dt_ms * 0.001f;
-                            sin.time_ns = platform_now_ns() - g_rt.start_time_ns;
-                            sin.mouse_pos = g_rt.mouse_pos;
-                            memcpy(sin.keys_down, g_rt.held_keys, sizeof(g_rt.held_keys));
-                            if (si == 0) {
-                                if (g_rt.pending_keys_pressed[0] | g_rt.pending_keys_pressed[1] |
-                                    g_rt.pending_keys_pressed[2] | g_rt.pending_keys_pressed[3]) {
-                                    memcpy(sin.keys_pressed, g_rt.pending_keys_pressed, sizeof(g_rt.pending_keys_pressed));
-                                    memset(g_rt.pending_keys_pressed, 0, sizeof(g_rt.pending_keys_pressed));
-                                    sin.has_events = 1;
-                                }
-                                if (g_rt.pending_wheel_x != 0.0f || g_rt.pending_wheel_y != 0.0f) {
-                                    sin.wheel_x = g_rt.pending_wheel_x;
-                                    sin.wheel_y = g_rt.pending_wheel_y;
-                                    g_rt.pending_wheel_x = g_rt.pending_wheel_y = 0.0f;
-                                    sin.has_events = 1;
-                                }
-                            }
-                            last_out = jit_safe_step(sin, &crashed);
+                            input_prefill_frame(&sin, dt_ms * 0.001f);
+                            InputPrev sprev = g_rt.has_prev_input ? (InputPrev)&g_rt.prev_input : NULL;
+                            last_out = jit_safe_step(sin, sprev, &crashed);
+                            input_commit_frame(&sin);
                             if (crashed) break;
                         }
                         if (last_out.did_draw && !g_rt.headless) {
@@ -398,6 +384,36 @@ void ctl_server_poll(FrameInput *in_template) {
                             fprintf(cfp, "OK steps=%d dt_ms=%.2f\n", steps, dt_ms);
                         }
                     }
+                } else if (strncmp(cmd_line, "input mousedown ", 16) == 0) {
+                    int cx = 0, cy = 0;
+                    if (sscanf(cmd_line + 16, "%d %d", &cx, &cy) == 2) {
+                        g_rt.mouse_pos.x = (float)cx;
+                        g_rt.mouse_pos.y = (float)cy;
+                        mu_input_mousemove(&g_rt.mu_ctx, cx, cy);
+                        mu_input_mousedown(&g_rt.mu_ctx, cx, cy, MU_MOUSE_LEFT);
+                        if ((g_rt.held_mouse & (1u << MOUSE_BUTTON_LEFT)) == 0)
+                            g_rt.pending_mouse_down |= (1u << MOUSE_BUTTON_LEFT);
+                        g_rt.held_mouse |= (1u << MOUSE_BUTTON_LEFT);
+                        g_rt.force_redraw = 1;
+                        fprintf(cfp, "OK mousedown=%d,%d\n", cx, cy);
+                    } else {
+                        fprintf(cfp, "ERR bad_args cmd=input_mousedown expected=\"input mousedown <x:int> <y:int>\" hint=\"help input\"\n");
+                    }
+                } else if (strncmp(cmd_line, "input mouseup ", 14) == 0) {
+                    int cx = 0, cy = 0;
+                    if (sscanf(cmd_line + 14, "%d %d", &cx, &cy) == 2) {
+                        g_rt.mouse_pos.x = (float)cx;
+                        g_rt.mouse_pos.y = (float)cy;
+                        mu_input_mousemove(&g_rt.mu_ctx, cx, cy);
+                        mu_input_mouseup(&g_rt.mu_ctx, cx, cy, MU_MOUSE_LEFT);
+                        if ((g_rt.held_mouse & (1u << MOUSE_BUTTON_LEFT)) != 0)
+                            g_rt.pending_mouse_up |= (1u << MOUSE_BUTTON_LEFT);
+                        g_rt.held_mouse &= ~(1u << MOUSE_BUTTON_LEFT);
+                        g_rt.force_redraw = 1;
+                        fprintf(cfp, "OK mouseup=%d,%d\n", cx, cy);
+                    } else {
+                        fprintf(cfp, "ERR bad_args cmd=input_mouseup expected=\"input mouseup <x:int> <y:int>\" hint=\"help input\"\n");
+                    }
                 } else if (strncmp(cmd_line, "input click ", 12) == 0) {
                     int cx = 0, cy = 0;
                     if (sscanf(cmd_line + 12, "%d %d", &cx, &cy) == 2) {
@@ -406,6 +422,8 @@ void ctl_server_poll(FrameInput *in_template) {
                         mu_input_mousemove(&g_rt.mu_ctx, cx, cy);
                         mu_input_mousedown(&g_rt.mu_ctx, cx, cy, MU_MOUSE_LEFT);
                         mu_input_mouseup(&g_rt.mu_ctx, cx, cy, MU_MOUSE_LEFT);
+                        g_rt.pending_mouse_down |= (1u << MOUSE_BUTTON_LEFT);
+                        g_rt.pending_mouse_up |= (1u << MOUSE_BUTTON_LEFT);
                         g_rt.force_redraw = 1;
                         fprintf(cfp, "OK click=%d,%d\n", cx, cy);
                     } else {
@@ -426,7 +444,7 @@ void ctl_server_poll(FrameInput *in_template) {
                     if (sscanf(cmd_line + 10, "%31s", kname) == 1) {
                         int kc = platform_keyname_to_keycode(kname);
                         if (kc != KEY_NONE) {
-                            platform_key_mask_set(g_rt.pending_keys_pressed, kc);
+                            platform_key_mask_set(g_rt.pending_keys_down, kc);
                             g_rt.force_redraw = 1;
                             fprintf(cfp, "OK key=%s code=%d\n", kname, kc);
                         } else {
@@ -441,7 +459,7 @@ void ctl_server_poll(FrameInput *in_template) {
                         int kc = platform_keyname_to_keycode(kname);
                         if (kc != KEY_NONE) {
                             if (!platform_key_mask_get(g_rt.held_keys, kc))
-                                platform_key_mask_set(g_rt.pending_keys_pressed, kc);
+                                platform_key_mask_set(g_rt.pending_keys_down, kc);
                             platform_key_mask_set(g_rt.held_keys, kc);
                             g_rt.force_redraw = 1;
                             fprintf(cfp, "OK keydown=%s code=%d\n", kname, kc);
@@ -456,6 +474,8 @@ void ctl_server_poll(FrameInput *in_template) {
                     if (sscanf(cmd_line + 12, "%31s", kname) == 1) {
                         int kc = platform_keyname_to_keycode(kname);
                         if (kc != KEY_NONE) {
+                            if (platform_key_mask_get(g_rt.held_keys, kc))
+                                platform_key_mask_set(g_rt.pending_keys_up, kc);
                             platform_key_mask_clear(g_rt.held_keys, kc);
                             g_rt.force_redraw = 1;
                             fprintf(cfp, "OK keyup=%s code=%d\n", kname, kc);
@@ -465,19 +485,43 @@ void ctl_server_poll(FrameInput *in_template) {
                     } else {
                         fprintf(cfp, "ERR bad_args cmd=input_keyup expected=\"input keyup <name>\"\n");
                     }
+                } else if (strncmp(cmd_line, "input text ", 11) == 0) {
+                    const char *txt = cmd_line + 11;
+                    int tlen = (int)strlen(txt);
+                    U32 room = (U32)HOST_TEXT_INPUT_MAX - g_rt.pending_text_len;
+                    U32 n = Min((U32)tlen, room);
+                    if (n > 0) {
+                        memcpy(g_rt.pending_text + g_rt.pending_text_len, txt, n);
+                        g_rt.pending_text_len += n;
+                    }
+                    char nbuf[HOST_TEXT_INPUT_MAX + 1];
+                    memcpy(nbuf, txt, n);
+                    nbuf[n] = '\0';
+                    if (n > 0) mu_input_text(&g_rt.mu_ctx, nbuf);
+                    g_rt.force_redraw = 1;
+                    fprintf(cfp, "OK text_len=%u queued=%u\n", (unsigned)tlen, (unsigned)n);
+                } else if (strcmp(cmd_line, "dump input") == 0 || strncmp(cmd_line, "dump input ", 11) == 0) {
+                    char *schema = input_schema_for_marshal();
+                    if (!schema || !input_schema_layout_matches((unsigned)sizeof(FrameInput))) {
+                        fprintf(cfp, "ERR input_layout_mismatch packed=%u c=%u\n",
+                                schema ? input_schema_packed_size() : 0u, (unsigned)sizeof(FrameInput));
+                    } else {
+                        const char *filter = (cmd_line[10] == ' ') ? cmd_line + 11 : NULL;
+                        ctl_write_state_dump(cfp, schema,
+                                             g_rt.has_prev_input ? (const void *)&g_rt.prev_input
+                                                                 : (const void *)in_template, filter);
+                    }
+                    free(schema);
                 } else if (strncmp(cmd_line, "screenshot ", 11) == 0) {
                     const char *out_path = cmd_line + 11;
                     FrameInput sin;
                     memset(&sin, 0, sizeof(sin));
-                    sin.struct_size = (U32)sizeof(FrameInput);
-                    sin.screen_w = g_rt.win_w;
-                    sin.screen_h = g_rt.win_h;
-                    sin.time_ns  = platform_now_ns() - g_rt.start_time_ns;
-                    sin.mouse_pos = g_rt.mouse_pos;
+                    input_prefill_frame(&sin, g_rt.has_prev_input ? g_rt.prev_input.dt : 0.016f);
+                    InputPrev sprev = g_rt.has_prev_input ? (InputPrev)&g_rt.prev_input : NULL;
                     sin.has_events = 1;
-                    memcpy(sin.keys_down, g_rt.held_keys, sizeof(g_rt.held_keys));
                     int crashed = 0;
-                    FrameOutput sout = jit_safe_step(sin, &crashed);
+                    FrameOutput sout = jit_safe_step(sin, sprev, &crashed);
+                    input_commit_frame(&sin);
                     if (sout.did_draw) {
                         backend_present(&g_rt.mu_ctx, &sout, g_rt.mouse_pos, g_rt.win_w, g_rt.win_h);
                     }
