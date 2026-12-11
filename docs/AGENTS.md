@@ -63,7 +63,11 @@ Edit `app.c` or `app_state.h`, then drive the running app without restarting:
   7. `bin/fastc ctl input key|keydown|keyup <k>` / `click|mousedown|mouseup <x> <y>` / `scroll <dx> <dy>` / `text <str>`
   8. `bin/fastc ctl dump state [field]`      Live Marshal dump of `AppState` (optional field substring filter)
      `bin/fastc ctl dump input`             Live Marshal dump of last completed `FrameInput`
-  9. Batch commands by separating lines in one UDP packet, or send `0x01` + binary Marshal packet.
+  9. Batch commands in ONE packet (atomic, ordered, replied together):
+     `printf 'input key left\nstep 1 16.67\ndump input\n' | bin/fastc ctl --batch`
+     (or send `0x01` + binary Marshal packet). Prefer --batch over chaining
+     separate `ctl` invocations with `&&` — queued input is consumed exactly
+     once, so chained calls observe already-consumed (quiet) frames.
 
 4. SAFETY GUARANTEES (ON BY DEFAULT)
 ------------------------------------
