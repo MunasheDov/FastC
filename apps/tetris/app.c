@@ -9,24 +9,23 @@
  *   C / Shift               : Hold piece
  *   P / Esc                 : Pause / Resume
  *   R / Enter (on Game Over): New game
+ *
+ * No #defines: structural sizes (board/queue/preview) are spelled as literals
+ * matching app_state.h array sizes; gameplay tunables live in AppState
+ * (cfg_*, initialized in reset_game, migrated/inspectable live).
  */
 
 #include "plugin_api.h"
 #include "app_state.h"
 
-#define BOARD_W          10
-#define BOARD_H          22
-#define BOARD_HIDDEN     2
-#define BOARD_VIS_H      (BOARD_H - BOARD_HIDDEN)
-#define QUEUE_CAP        14
-#define NEXT_PREVIEW_N   4
-
-#define DAS_DELAY        0.150f
-#define ARR_RATE         0.040f
-#define SOFT_DROP_RATE   0.040f
-#define LOCK_DELAY       0.500f
-#define MAX_LOCK_RESETS  15
-#define CLEAR_FLASH_DUR  0.180f
+/* Structural sizes — MUST match app_state.h (board[220]=10x22, queue[14]).
+   Kept as named consts (not macros) so app.c stays #define-free. */
+global const S32 BOARD_W          = 10;
+global const S32 BOARD_H          = 22;
+global const S32 BOARD_HIDDEN     = 2;
+global const S32 BOARD_VIS_H      = 20; /* BOARD_H - BOARD_HIDDEN */
+global const S32 QUEUE_CAP        = 14;
+global const S32 NEXT_PREVIEW_N   = 4;
 
 global const HostAPI *g_host = NULL;
 global F32 g_font_px = 16.0f;
@@ -204,6 +203,14 @@ internal void reset_game(AppState *st) {
     st->high_score = best;
     st->rng_state = seed ^ 0x9E3779B9u;
     st->font_px = fpx;
+    /* Gameplay tunables: defaults on (re)start; preserved across hot reload
+       by Marshal migration (appended fields zero-fill, refilled below). */
+    st->cfg_das_delay        = 0.150f;
+    st->cfg_arr_rate         = 0.040f;
+    st->cfg_soft_drop_rate   = 0.040f;
+    st->cfg_lock_delay       = 0.500f;
+    st->cfg_max_lock_resets  = 15;
+    st->cfg_clear_flash_dur  = 0.180f;
     st->hold_type = -1;
     st->level = 1;
     st->combo = -1;
@@ -218,7 +225,7 @@ internal B32 try_move(AppState *st, S32 dx, S32 dy) {
     if (piece_fits(st, st->cur_type, st->cur_rot, st->cur_x + dx, st->cur_y + dy)) {
         st->cur_x += dx;
         st->cur_y += dy;
-        if (dy == 0 && st->is_grounded && st->lock_resets < MAX_LOCK_RESETS) {
+        if (dy == 0 && st->is_grounded && st->lock_resets < st->cfg_max_lock_resets) {
             st->lock_timer = 0.0f;
             st->lock_resets++;
         }
@@ -241,7 +248,7 @@ internal B32 try_rotate(AppState *st, S32 dir) {
             st->cur_rot = new_rot;
             st->cur_x += kx;
             st->cur_y += ky;
-            if (st->is_grounded && st->lock_resets < MAX_LOCK_RESETS) {
+            if (st->is_grounded && st->lock_resets < st->cfg_max_lock_resets) {
                 st->lock_timer = 0.0f;
                 st->lock_resets++;
             }
@@ -350,7 +357,7 @@ internal void lock_piece(AppState *st) {
     if (count > 0) {
         st->clear_row_mask = mask;
         st->clear_count = count;
-        st->clear_timer = CLEAR_FLASH_DUR;
+        st->clear_timer = st->cfg_clear_flash_dur;
     } else {
         st->combo = -1;
         st->hold_used = 0;
@@ -567,19 +574,19 @@ internal void update_game(AppState *st, const FrameInput *in) {
         st->arr_timer = 0.0f;
     } else if (st->das_dir == -1 && down_left) {
         st->das_timer += dt;
-        if (st->das_timer >= DAS_DELAY) {
+        if (st->das_timer >= st->cfg_das_delay) {
             st->arr_timer += dt;
-            while (st->arr_timer >= ARR_RATE) {
-                st->arr_timer -= ARR_RATE;
+            while (st->arr_timer >= st->cfg_arr_rate) {
+                st->arr_timer -= st->cfg_arr_rate;
                 if (!try_move(st, -1, 0)) break;
             }
         }
     } else if (st->das_dir == 1 && down_right) {
         st->das_timer += dt;
-        if (st->das_timer >= DAS_DELAY) {
+        if (st->das_timer >= st->cfg_das_delay) {
             st->arr_timer += dt;
-            while (st->arr_timer >= ARR_RATE) {
-                st->arr_timer -= ARR_RATE;
+            while (st->arr_timer >= st->cfg_arr_rate) {
+                st->arr_timer -= st->cfg_arr_rate;
                 if (!try_move(st, 1, 0)) break;
             }
         }
@@ -601,8 +608,8 @@ internal void update_game(AppState *st, const FrameInput *in) {
         st->soft_timer = 0.0f;
     } else if (hold_down) {
         st->soft_timer += dt;
-        while (st->soft_timer >= SOFT_DROP_RATE) {
-            st->soft_timer -= SOFT_DROP_RATE;
+        while (st->soft_timer >= st->cfg_soft_drop_rate) {
+            st->soft_timer -= st->cfg_soft_drop_rate;
             if (try_move(st, 0, 1)) {
                 st->score += 1;
                 if (st->score > st->high_score) st->high_score = st->score;
@@ -632,7 +639,7 @@ internal void update_game(AppState *st, const FrameInput *in) {
     } else {
         st->is_grounded = 1;
         st->lock_timer += dt;
-        if (st->lock_timer >= LOCK_DELAY) {
+        if (st->lock_timer >= st->cfg_lock_delay) {
             lock_piece(st);
         }
     }
@@ -662,6 +669,14 @@ void app_reloaded(void *raw, mu_Context *ctx, const HostAPI *host) {
     ctx->text_width = tetris_text_w;
     ctx->text_height = tetris_text_h;
     if (st->font_px <= 0.0f) st->font_px = 16.0f;
+    /* Appended cfg_* fields zero-fill on first migration; refill defaults
+       only when unset (never clobber live-tweaked values). */
+    if (st->cfg_das_delay <= 0.0f)        st->cfg_das_delay = 0.150f;
+    if (st->cfg_arr_rate <= 0.0f)         st->cfg_arr_rate = 0.040f;
+    if (st->cfg_soft_drop_rate <= 0.0f)   st->cfg_soft_drop_rate = 0.040f;
+    if (st->cfg_lock_delay <= 0.0f)       st->cfg_lock_delay = 0.500f;
+    if (st->cfg_max_lock_resets <= 0)     st->cfg_max_lock_resets = 15;
+    if (st->cfg_clear_flash_dur <= 0.0f)  st->cfg_clear_flash_dur = 0.180f;
     if (!st->initialized || st->level <= 0) {
         reset_game(st);
     }
