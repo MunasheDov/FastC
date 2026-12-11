@@ -10,22 +10,20 @@
  *   P / Esc                 : Pause / Resume
  *   R / Enter (on Game Over): New game
  *
- * No #defines: structural sizes (board/queue/preview) are spelled as literals
- * matching app_state.h array sizes; gameplay tunables live in AppState
- * (cfg_*, initialized in reset_game, migrated/inspectable live).
+ * No #defines: board geometry and gameplay tunables live in AppState
+ * (cfg_board and cfg fields, initialized in reset_game, migrated and
+ * inspectable live, resizable at runtime within array capacity). Only
+ * array maxima remain compile-time literals in app_state.h.
  */
 
 #include "plugin_api.h"
 #include "app_state.h"
 
-/* Structural sizes — MUST match app_state.h (board[220]=10x22, queue[14]).
-   Kept as named consts (not macros) so app.c stays #define-free. */
-global const S32 BOARD_W          = 10;
-global const S32 BOARD_H          = 22;
-global const S32 BOARD_HIDDEN     = 2;
-global const S32 BOARD_VIS_H      = 20; /* BOARD_H - BOARD_HIDDEN */
-global const S32 QUEUE_CAP        = 14;
-global const S32 NEXT_PREVIEW_N   = 4;
+/* Array maxima — MUST match app_state.h capacities (board[640], queue[32]).
+   Live dimensions are AppState.cfg_board_* (see board_* helpers below). */
+global const S32 BOARD_MAX_W      = 20;
+global const S32 BOARD_MAX_H      = 32;
+global const S32 QUEUE_CAP        = 32;
 
 global const HostAPI *g_host = NULL;
 global F32 g_font_px = 16.0f;
@@ -134,6 +132,8 @@ internal void bag_refill(AppState *st) {
     }
 }
 
+internal void spawn_piece(AppState *st, S32 type);
+
 internal S32 bag_pop(AppState *st) {
     if (st->queue_len <= 0) bag_refill(st);
     S32 piece = st->queue[0];
@@ -143,6 +143,84 @@ internal S32 bag_pop(AppState *st) {
     st->queue_len--;
     bag_refill(st);
     return piece;
+}
+
+/* ============================ Live Board Geometry ============================ */
+/* Dimensions are AppState fields (cfg_board_*), defaulted in reset_game and
+   refilled in app_reloaded when zero (fresh migration). board_apply_resize()
+   is the ONLY path that re-lays-out cells; it clamps to capacity, keeps the
+   visible stack bottom-anchored, and resets transient piece/clear state. */
+internal S32 board_w(const AppState *st) { return Clamp(4, st->cfg_board_w, BOARD_MAX_W); }
+internal S32 board_h(const AppState *st) { return Clamp(6, st->cfg_board_h, BOARD_MAX_H); }
+internal S32 board_hidden(const AppState *st) {
+    S32 h = board_h(st);
+    return Clamp(0, st->cfg_board_hidden, h - 4);
+}
+internal S32 board_vis_h(const AppState *st) { return board_h(st) - board_hidden(st); }
+internal S32 next_preview(const AppState *st) { return Clamp(1, st->cfg_next_preview, 8); }
+
+internal void board_cfg_defaults(AppState *st) {
+    if (st->cfg_board_w <= 0) st->cfg_board_w = 10;
+    if (st->cfg_board_h <= 0) st->cfg_board_h = 22;
+    /* Zero-filled migration reads as 0 hidden rows; treat 0 as unset only
+       for the untouched default board (explicit 0 after a resize sticks
+       because cfg_board_vis_h is then already maintained > 0 alongside). */
+    if (st->cfg_board_hidden <= 0 && st->cfg_board_vis_h <= 0) st->cfg_board_hidden = 2;
+    else if (st->cfg_board_hidden < 0) st->cfg_board_hidden = 2;
+    if (st->cfg_board_vis_h <= 0) st->cfg_board_vis_h = st->cfg_board_h - st->cfg_board_hidden;
+    if (st->cfg_next_preview <= 0) st->cfg_next_preview = 4;
+    st->cfg_board_w = board_w(st);
+    st->cfg_board_h = board_h(st);
+    st->cfg_board_hidden = board_hidden(st);
+    st->cfg_board_vis_h = board_vis_h(st);
+    st->cfg_next_preview = next_preview(st);
+}
+
+/* Re-layout board cells for new dims (bottom-anchored copy, clamped).
+   Resets live piece/clear/hold-adjacent transient state; score/lines/level
+   and the input queue survive. Caller must clamp st->cfg_* first or rely on
+   board_cfg_defaults() having run. Returns 1 if geometry changed. */
+internal B32 board_apply_resize(AppState *st, S32 new_w, S32 new_h, S32 new_hidden) {
+    S32 old_w = board_w(st), old_h = board_h(st), old_hidden = board_hidden(st);
+    new_w = Clamp(4, new_w, BOARD_MAX_W);
+    new_h = Clamp(6, new_h, BOARD_MAX_H);
+    new_hidden = Clamp(0, new_hidden, new_h - 4);
+    if (new_w == old_w && new_h == old_h && new_hidden == old_hidden) return 0;
+
+    U8 next[640];
+    for (S32 i = 0; i < 640; i++) next[i] = 0;
+    S32 copy_w = Min(old_w, new_w);
+    S32 copy_h = Min(old_h, new_h);
+    for (S32 y = 0; y < copy_h; y++) {
+        S32 sy = new_h - 1 - (old_h - 1 - y); /* bottom-anchor both boards */
+        if (sy < 0) continue;
+        for (S32 x = 0; x < copy_w; x++) {
+            next[sy * new_w + x] = st->board[y * old_w + x];
+        }
+    }
+    for (S32 i = 0; i < 640; i++) st->board[i] = next[i];
+
+    st->cfg_board_w = new_w;
+    st->cfg_board_h = new_h;
+    st->cfg_board_hidden = new_hidden;
+    st->cfg_board_vis_h = new_h - new_hidden;
+
+    /* Transient state referenced the old geometry: reset it. */
+    st->clear_row_mask = 0;
+    st->clear_count = 0;
+    st->clear_timer = 0.0f;
+    st->fall_timer = 0.0f;
+    st->lock_timer = 0.0f;
+    st->lock_resets = 0;
+    st->is_grounded = 0;
+    st->das_dir = 0;
+    st->das_timer = 0.0f;
+    st->arr_timer = 0.0f;
+    st->soft_timer = 0.0f;
+    if (!st->game_over) {
+        spawn_piece(st, bag_pop(st));
+    }
+    return 1;
 }
 
 /* ============================ Board & Piece Logic ============================ */
@@ -160,8 +238,8 @@ internal B32 piece_fits(const AppState *st, S32 type, S32 rot, S32 px, S32 py) {
             if (!piece_cell(type, rot, rx, ry)) continue;
             S32 bx = px + rx;
             S32 by = py + ry;
-            if (bx < 0 || bx >= BOARD_W || by >= BOARD_H) return 0;
-            if (by >= 0 && st->board[by * BOARD_W + bx] != 0) return 0;
+            if (bx < 0 || bx >= board_w(st) || by >= board_h(st)) return 0;
+            if (by >= 0 && st->board[by * board_w(st) + bx] != 0) return 0;
         }
     }
     return 1;
@@ -181,7 +259,9 @@ internal F32 gravity_interval(S32 level) {
 internal void spawn_piece(AppState *st, S32 type) {
     st->cur_type = type;
     st->cur_rot = 0;
-    st->cur_x = (type == 1) ? 4 : 3;
+    /* Center the 4-wide spawn box on the live board width (O is 2-wide at
+       cols 1..2 of its box, hence +1). */
+    st->cur_x = (board_w(st) - 4) / 2 + ((type == 1) ? 1 : 0);
     st->cur_y = 0;
     st->fall_timer = 0.0f;
     st->lock_timer = 0.0f;
@@ -198,11 +278,20 @@ internal void reset_game(AppState *st) {
     S32 best = st->high_score;
     U32 seed = st->rng_state ? st->rng_state : 0x5EED1234u;
     F32 fpx = (st->font_px > 0.0f) ? st->font_px : 16.0f;
+    /* Preserve live geometry across restarts (board size survives New Game;
+       change it explicitly via eval cfg_board_*). */
+    S32 keep_w = st->cfg_board_w, keep_h = st->cfg_board_h;
+    S32 keep_hidden = st->cfg_board_hidden, keep_preview = st->cfg_next_preview;
 
     MemoryZeroStruct(st);
     st->high_score = best;
     st->rng_state = seed ^ 0x9E3779B9u;
     st->font_px = fpx;
+    st->cfg_board_w = keep_w;
+    st->cfg_board_h = keep_h;
+    st->cfg_board_hidden = keep_hidden;
+    st->cfg_next_preview = keep_preview;
+    board_cfg_defaults(st);
     /* Gameplay tunables: defaults on (re)start; preserved across hot reload
        by Marshal migration (appended fields zero-fill, refilled below). */
     st->cfg_das_delay        = 0.150f;
@@ -267,19 +356,20 @@ internal S32 compute_ghost_y(const AppState *st) {
 }
 
 internal void commit_line_clear(AppState *st) {
-    S32 dst_y = BOARD_H - 1;
-    for (S32 y = BOARD_H - 1; y >= 0; y--) {
+    S32 bw = board_w(st), bh = board_h(st);
+    S32 dst_y = bh - 1;
+    for (S32 y = bh - 1; y >= 0; y--) {
         if ((st->clear_row_mask & (1u << y)) != 0u) continue;
         if (dst_y != y) {
-            for (S32 x = 0; x < BOARD_W; x++) {
-                st->board[dst_y * BOARD_W + x] = st->board[y * BOARD_W + x];
+            for (S32 x = 0; x < bw; x++) {
+                st->board[dst_y * bw + x] = st->board[y * bw + x];
             }
         }
         dst_y--;
     }
     while (dst_y >= 0) {
-        for (S32 x = 0; x < BOARD_W; x++) {
-            st->board[dst_y * BOARD_W + x] = 0;
+        for (S32 x = 0; x < bw; x++) {
+            st->board[dst_y * bw + x] = 0;
         }
         dst_y--;
     }
@@ -326,9 +416,9 @@ internal void lock_piece(AppState *st) {
             if (!piece_cell(st->cur_type, st->cur_rot, rx, ry)) continue;
             S32 bx = st->cur_x + rx;
             S32 by = st->cur_y + ry;
-            if (bx >= 0 && bx < BOARD_W && by >= 0 && by < BOARD_H) {
-                st->board[by * BOARD_W + bx] = (U8)(st->cur_type + 1);
-                if (by >= BOARD_HIDDEN) any_visible = 1;
+            if (bx >= 0 && bx < board_w(st) && by >= 0 && by < board_h(st)) {
+                st->board[by * board_w(st) + bx] = (U8)(st->cur_type + 1);
+                if (by >= board_hidden(st)) any_visible = 1;
             }
         }
     }
@@ -343,10 +433,10 @@ internal void lock_piece(AppState *st) {
     /* Check for full rows */
     U32 mask = 0u;
     S32 count = 0;
-    for (S32 y = 0; y < BOARD_H; y++) {
+    for (S32 y = 0; y < board_h(st); y++) {
         B32 full = 1;
-        for (S32 x = 0; x < BOARD_W; x++) {
-            if (st->board[y * BOARD_W + x] == 0) { full = 0; break; }
+        for (S32 x = 0; x < board_w(st); x++) {
+            if (st->board[y * board_w(st) + x] == 0) { full = 0; break; }
         }
         if (full) {
             mask |= (1u << y);
@@ -677,6 +767,10 @@ void app_reloaded(void *raw, mu_Context *ctx, const HostAPI *host) {
     if (st->cfg_lock_delay <= 0.0f)       st->cfg_lock_delay = 0.500f;
     if (st->cfg_max_lock_resets <= 0)     st->cfg_max_lock_resets = 15;
     if (st->cfg_clear_flash_dur <= 0.0f)  st->cfg_clear_flash_dur = 0.180f;
+    /* First migration after adding cfg_board_*: zero-filled dims get
+       defaults and the (previously 10x22-laid-out, now 640-capacity) board
+       is re-laid out once. Idempotent afterwards. */
+    board_cfg_defaults(st);
     if (!st->initialized || st->level <= 0) {
         reset_game(st);
     }
@@ -692,6 +786,21 @@ FrameOutput app_step(void *raw, Arena *arena, mu_Context *ctx, FrameInput in, In
     if (in.font_inc)   st->font_px = Clamp(12.0f, st->font_px + 2.0f, 26.0f);
     if (in.font_dec)   st->font_px = Clamp(12.0f, st->font_px - 2.0f, 26.0f);
     if (in.font_reset) st->font_px = 16.0f;
+
+    /* Live board resize: if cfg_board_* were changed (eval), re-layout now
+       on the step thread (single-writer, -b safe). Clamp first so garbage
+       values can never index outside capacity. */
+    {
+        S32 tw = Clamp(4, st->cfg_board_w, BOARD_MAX_W);
+        S32 th = Clamp(6, st->cfg_board_h, BOARD_MAX_H);
+        S32 thid = Clamp(0, st->cfg_board_hidden, th - 4);
+        st->cfg_board_w = tw;
+        st->cfg_board_h = th;
+        st->cfg_board_hidden = thid;
+        st->cfg_board_vis_h = th - thid;
+        st->cfg_next_preview = Clamp(1, st->cfg_next_preview, 8);
+        (void)board_apply_resize(st, tw, th, thid); /* no-op when unchanged */
+    }
 
     update_game(st, &in);
 
@@ -725,16 +834,17 @@ FrameOutput app_step(void *raw, Arena *arena, mu_Context *ctx, FrameInput in, In
         S32 gap = 22;
         /* Side width from cell below; first bound cell by height, then by
            the width left for board + 2*gap + 2*side(=6*cell clamped). */
-        S32 cell = avail_h / BOARD_VIS_H;
+        S32 bw = board_w(st), bh = board_h(st), bhidden = board_hidden(st), bvis = board_vis_h(st);
+        S32 cell = avail_h / Max(bvis, 1);
         cell = Clamp(14, cell, 36);
         S32 side_w0 = Clamp(170, cell * 6, 220);
         S32 width_budget = in.screen_w - 24 - 2 * gap - 2 * side_w0;
-        if (width_budget < cell * BOARD_W) {
-            cell = Max(12, width_budget / BOARD_W);
+        if (width_budget < cell * bw) {
+            cell = Max(12, width_budget / Max(bw, 1));
             side_w0 = Clamp(140, cell * 6, 220);
         }
-        S32 board_px_w = cell * BOARD_W;
-        S32 board_px_h = cell * BOARD_VIS_H;
+        S32 board_px_w = cell * bw;
+        S32 board_px_h = cell * bvis;
         S32 side_w = side_w0;
         S32 total_w = side_w + gap + board_px_w + gap + side_w;
 
@@ -831,25 +941,25 @@ FrameOutput app_step(void *raw, Arena *arena, mu_Context *ctx, FrameInput in, In
         mu_draw_box(ctx, frame_r, mu_color(84, 98, 130, 255));
 
         /* Subtle playfield grid */
-        for (S32 gx = 1; gx < BOARD_W; gx++) {
+        for (S32 gx = 1; gx < bw; gx++) {
             mu_draw_rect(ctx, mu_rect(board_x + gx * cell, board_y, 1, board_px_h),
                          mu_color(30, 36, 48, 255));
         }
-        for (S32 gy = 1; gy < BOARD_VIS_H; gy++) {
+        for (S32 gy = 1; gy < bvis; gy++) {
             mu_draw_rect(ctx, mu_rect(board_x, board_y + gy * cell, board_px_w, 1),
                          mu_color(30, 36, 48, 255));
         }
 
         /* Locked blocks */
-        for (S32 y = BOARD_HIDDEN; y < BOARD_H; y++) {
+        for (S32 y = bhidden; y < bh; y++) {
             B32 flashing = (st->clear_timer > 0.0f) && ((st->clear_row_mask & (1u << y)) != 0u);
-            S32 sy = board_y + (y - BOARD_HIDDEN) * cell;
+            S32 sy = board_y + (y - bhidden) * cell;
             if (flashing) {
                 mu_draw_rect(ctx, mu_rect(board_x, sy, board_px_w, cell), mu_color(245, 248, 255, 220));
                 continue;
             }
-            for (S32 x = 0; x < BOARD_W; x++) {
-                U8 v = st->board[y * BOARD_W + x];
+            for (S32 x = 0; x < bw; x++) {
+                U8 v = st->board[y * bw + x];
                 if (v >= 1 && v <= 7) {
                     draw_bevel_block(ctx, board_x + x * cell, sy, cell, PIECE_COLORS[v - 1], 0);
                 }
@@ -866,9 +976,9 @@ FrameOutput app_step(void *raw, Arena *arena, mu_Context *ctx, FrameInput in, In
                         if (!piece_cell(st->cur_type, st->cur_rot, rx, ry)) continue;
                         S32 bx = st->cur_x + rx;
                         S32 by = gy + ry;
-                        if (by >= BOARD_HIDDEN && by < BOARD_H && bx >= 0 && bx < BOARD_W) {
+                        if (by >= bhidden && by < bh && bx >= 0 && bx < bw) {
                             draw_ghost_block(ctx, board_x + bx * cell,
-                                             board_y + (by - BOARD_HIDDEN) * cell, cell, col);
+                                             board_y + (by - bhidden) * cell, cell, col);
                         }
                     }
                 }
@@ -878,9 +988,9 @@ FrameOutput app_step(void *raw, Arena *arena, mu_Context *ctx, FrameInput in, In
                     if (!piece_cell(st->cur_type, st->cur_rot, rx, ry)) continue;
                     S32 bx = st->cur_x + rx;
                     S32 by = st->cur_y + ry;
-                    if (by >= BOARD_HIDDEN && by < BOARD_H && bx >= 0 && bx < BOARD_W) {
+                    if (by >= bhidden && by < bh && bx >= 0 && bx < bw) {
                         draw_bevel_block(ctx, board_x + bx * cell,
-                                         board_y + (by - BOARD_HIDDEN) * cell, cell, col, 0);
+                                         board_y + (by - bhidden) * cell, cell, col, 0);
                     }
                 }
             }
@@ -931,10 +1041,11 @@ FrameOutput app_step(void *raw, Arena *arena, mu_Context *ctx, FrameInput in, In
 
         /* ==================== RIGHT SIDEBAR: NEXT QUEUE + BUTTONS ==================== */
         S32 right_x = board_x + board_px_w + gap;
-        S32 next_h = 34 + NEXT_PREVIEW_N * 74;
+        S32 next_n = next_preview(st);
+        S32 next_h = 34 + next_n * 74;
         mu_Rect next_r = mu_rect(right_x, board_y, side_w, next_h);
         draw_panel_box(ctx, next_r, "NEXT");
-        for (S32 i = 0; i < NEXT_PREVIEW_N && i < st->queue_len; i++) {
+        for (S32 i = 0; i < next_n && i < st->queue_len; i++) {
             mu_Rect slot = mu_rect(next_r.x + 6, next_r.y + 32 + i * 74, next_r.w - 12, 68);
             if (i > 0) {
                 mu_draw_rect(ctx, mu_rect(slot.x + 8, slot.y - 3, slot.w - 16, 1), mu_color(42, 48, 66, 255));
