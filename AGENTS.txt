@@ -1,29 +1,31 @@
 LIVE-C AGENT DEVELOPMENT PLATFORM (AGENTS.txt)
 ==============================================
-This repo provides a 5 ms in-memory C JIT application platform built for tight
-agent-driven iteration while a human watches the live desktop window.
+A 3-5 ms in-memory C JIT app platform for tight live iteration while a human
+watches the desktop window.
 
-1. QUICK START (3 COMMANDS)
----------------------------
-Build the reusable platform + UDP control CLI (`ctl`):
+1. QUICK START
+--------------
+Build the platform and UDP control CLI (`ctl`):
   make -f Makefile.c platform ctl
 
-Launch any app plugin (default UDP port 9876 on 127.0.0.1):
-  ./live_platform --app apps/demo &
+Start the host ONCE and keep it running (only restart if you edit platform/ or sdk/):
+  ./live_platform --app apps/<name> &
   ./ctl help
 
-(For apps with native host extensions like InfoApp, build with APP_EXT_SRCS:
-  make -f Makefile.c platform-infoapp && ./live_platform_infoapp --app apps/infoapp &)
+Useful host flags: `--size WxH`, `--headless` (no X11, for CI/agent tests),
+`--no-watch` (disable 100ms auto-reload), `--udp-port <N>`, `--jit-bench`.
 
-2. CREATING A NEW APP PLUGIN
-----------------------------
-Create `apps/<name>/app_state.h` and `apps/<name>/app.c` (see `apps/demo/`):
-  - `app_state.h`: Pure-data Dependable C `typedef struct { ... } AppState;`.
-    Adding, removing, reordering, or changing field types is automatically
-    migrated live across reloads via Unravel/Marshal (~0.11 ms)!
+2. WRITING A PLUGIN (`apps/<name>/`)
+------------------------------------
+Read `sdk/plugin_api.h` and `apps/demo/app.c` first. Create two files:
+  - `app_state.h`: Pure-data `typedef struct { ... } AppState;` using flat
+    Dependable C types (`int32`, `uint32`, `uint8`, `float`, `double`, 1D fixed
+    arrays). No pointers or `#define` macros inside the struct. Schema changes
+    migrate live across reloads via Unravel/Marshal (~0.1 ms).
   - `app.c`: 100% libc-free C (include ONLY `"plugin_api.h"` and `"app_state.h"`).
     Use `sdk/base.h` (`Arena`, `Temp`, `String8`, `StrBuf`, `Min`/`Max`/`Clamp`)
-    and `microui` (`mu_*`). Export:
+    and `microui` (`mu_draw_rect`, `mu_draw_box`, `mu_draw_text`, `mu_draw_icon`,
+    `mu_button`, `mu_textbox`, etc.). Export:
       U32 app_api_version(void);
       U64 app_state_size(void);
       void app_init(void *state, mu_Context *ctx, const HostAPI *host);
@@ -31,21 +33,35 @@ Create `apps/<name>/app_state.h` and `apps/<name>/app.c` (see `apps/demo/`):
       FrameOutput app_step(void *state, Arena *arena, mu_Context *ctx, FrameInput in);
       void app_shutdown(void *state);
 
-3. FAST AGENT ITERATION LOOP (NO RESTARTS)
-------------------------------------------
-After editing `apps/<name>/app.c` or `app_state.h`:
-  ./ctl reload                   # ~5 ms compile + Marshal migrate + crash replay
-  ./ctl warnings                 # async clang -Wall -Wextra -Wshadow -Wconversion
-  ./ctl dump state               # live Marshal print of AppState
-  ./ctl dump layout text         # microui text coordinates (token-efficient)
-  ./ctl screenshot /tmp/ui.png   # direct PNG readable by vision tools
-  ./ctl eval '<C statements>'    # ~1.4 ms in-memory C assertion / stress test
+Built-in HostAPI & FrameInput highlights:
+  - Keyboard + text: `input_key_down(&in, k)`, `input_key_pressed(&in, k)`
+    (`KEY_LEFT/RIGHT/UP/DOWN/SPACE/ENTER/ESCAPE/SHIFT` or `'a'..'z'`, `'0'..'9'`),
+    plus X11 text input wired to `mu_textbox`.
+  - Multi-size fonts: `FONT_REGULAR_TAG`, `FONT_BOLD_TAG`, `FONT_SMALL_TAG`,
+    `FONT_LARGE_TAG`, `FONT_TITLE_TAG` (pass `(S32)(usize)font` to `host->measure_text`).
+  - RGBA textures: `host->upload_texture(id, w, h, rgba)` drawn via
+    `mu_draw_icon(ctx, MU_ICON_TEX(id), rect, tint)`.
+  - Time, RNG & saves: `in.dt`, `in.time_ns`, `host->rng_seed()`,
+    `host->save_file` / `host->load_file` (scoped to `<app_dir>/.save/`),
+    and `out.window_title`.
+
+3. LIVE ITERATION TOOLKIT (SORTED BY UTILITY)
+---------------------------------------------
+Edit `app.c` or `app_state.h`, then drive the running app without restarting:
+  1. `./ctl reload`                  Synchronous ~3 ms compile + Marshal migrate + crash replay
+                                     (skips if unchanged; use `reload force` to force)
+  2. `./ctl warnings`                Async `clang -Wall -Wextra -Wshadow -Wconversion` check
+  3. `./ctl dump layout text|rects`  Exact pixel coords of drawn text/rects (cheap; check before screenshots)
+  4. `./ctl screenshot /tmp/ui.png`  Fresh framebuffer PNG for visual inspection
+  5. `./ctl eval '<C statements>'`   ~1.4 ms in-memory C assertions/state setup (`st, arena, ctx, host, procs, in, out`)
+  6. `./ctl step <N> [dt_ms]`        Run N deterministic frames immediately (no sleep races)
+  7. `./ctl input key|keydown|keyup <k>` / `click <x> <y>` / `scroll <dx> <dy>`
+  8. `./ctl dump state [field]`      Live Marshal dump of `AppState` (optional field filter)
+  9. Batch commands by separating lines in one UDP packet, or send `0x01` + binary Marshal packet.
 
 4. SAFETY GUARANTEES (ON BY DEFAULT)
 ------------------------------------
   - libtcc `-b` array/pointer bounds checking + exact file:line backtraces.
   - Double-buffered `mprotect` frame arenas (dangling frame pointers fault immediately).
   - Automatic rollback of BOTH code and AppState on any trap + crash-frame replay.
-  - Neutral in-app diagnostic popup for the human; plain-text replies + log
-    (/tmp/infoapp_jit_status.log) for the agent. Never uses JSON.
-  - Run `./live_platform --usage` or `./ctl help <cmd>` for exact command syntax.
+  - Plain-text replies + log (`/tmp/live_platform.log`), never JSON.

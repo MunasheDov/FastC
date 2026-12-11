@@ -1,6 +1,6 @@
 /*
  * ctl - Tiny portable UDP control client for live_platform (compiles with tcc in ~5 ms).
- * Usage: ./ctl [--port <N>] <command...>
+ * Usage: ./ctl [--port <N>] [--timeout <sec>] <command...>
  */
 
 #include <stdio.h>
@@ -16,21 +16,24 @@ static void print_usage(FILE *fp) {
     fprintf(fp,
         "ctl - UDP control client for live_platform (127.0.0.1)\n"
         "USAGE:\n"
-        "  ./ctl [--port <port>] <command...>\n"
+        "  ./ctl [--port <port>] [--timeout <sec>] <command...>\n"
         "  ./ctl --usage | --help\n"
         "EXAMPLES:\n"
         "  ./ctl help\n"
         "  ./ctl ping\n"
         "  ./ctl reload\n"
-        "  ./ctl eval 'sb_cstr(out, \"counter=\"); sb_s64(out, st->counter);'\n"
-        "  ./ctl screenshot /tmp/frame.png\n"
-        "  ./ctl dump state\n"
+        "  ./ctl warnings\n"
         "  ./ctl dump layout text\n"
-        "  ./ctl warnings\n");
+        "  ./ctl screenshot /tmp/frame.png\n"
+        "  ./ctl eval 'sb_cstr(out, \"score=\"); sb_s64(out, st->score);'\n"
+        "  ./ctl step 30 16.67\n"
+        "  ./ctl input key left\n"
+        "  ./ctl dump state score\n");
 }
 
 int main(int argc, char **argv) {
     int port = 9876;
+    int timeout_sec = 2;
     int arg_start = 1;
     if (argc < 2) { print_usage(stderr); return 2; }
 
@@ -40,6 +43,10 @@ int main(int argc, char **argv) {
             return 0;
         } else if (strcmp(argv[i], "--port") == 0 && i + 1 < argc) {
             port = atoi(argv[++i]);
+            arg_start = i + 1;
+        } else if (strcmp(argv[i], "--timeout") == 0 && i + 1 < argc) {
+            timeout_sec = atoi(argv[++i]);
+            if (timeout_sec < 1) timeout_sec = 1;
             arg_start = i + 1;
         } else {
             arg_start = i;
@@ -61,7 +68,7 @@ int main(int argc, char **argv) {
 
     int fd = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
     if (fd < 0) { perror("socket"); return 1; }
-    struct timeval tv = { 2, 0 };
+    struct timeval tv = { timeout_sec, 0 };
     setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
 
     struct sockaddr_in addr;
@@ -80,7 +87,9 @@ int main(int argc, char **argv) {
     ssize_t got = recvfrom(fd, reply, sizeof(reply) - 1, 0, NULL, NULL);
     close(fd);
     if (got < 0) {
-        fprintf(stderr, "ERR timeout port=%d hint=\"is live_platform running on 127.0.0.1:%d?\"\n", port, port);
+        fprintf(stderr,
+                "ERR timeout after=%ds port=%d hint=\"live_platform may not be running or may be blocked; check /tmp/live_platform.log\"\n",
+                timeout_sec, port);
         return 1;
     }
     reply[got] = '\0';

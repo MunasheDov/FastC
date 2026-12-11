@@ -1,0 +1,188 @@
+#ifndef PLATFORM_INTERNAL_H
+#define PLATFORM_INTERNAL_H
+
+#define _GNU_SOURCE
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <math.h>
+#include <time.h>
+#include <unistd.h>
+#include <setjmp.h>
+#include <pthread.h>
+#include <sys/stat.h>
+
+#include "plugin_api.h"
+#include "platform_ext.h"
+
+#ifdef USE_LIBTCC_JIT
+#include <libtcc.h>
+#endif
+
+#define FRAME_ARENA_SIZE  MB(4)
+#define MAX_BT_FRAMES     16
+#define MAX_SNIPPET_LINES 5
+
+typedef struct {
+    int   active;
+    int   is_runtime_crash;
+    int   failed_gen;
+    int   kept_gen;
+    char  title[128];
+    char  summary[256];
+    char  src_file[256];
+    int   src_line;
+    char  snippet[MAX_SNIPPET_LINES][256];
+    int   snippet_line_no[MAX_SNIPPET_LINES];
+    int   snippet_count;
+    char  bt_lines[MAX_BT_FRAMES][256];
+    int   bt_count;
+    float close_btn_x, close_btn_y, close_btn_w, close_btn_h;
+} CrashOverlay;
+
+typedef struct {
+    const char *name;
+    void       *vtable;
+    usize       vtable_size;
+    void       *extra_region;
+    usize       extra_size;
+} HostExtension;
+
+typedef struct {
+    /* Config */
+    char  app_dir[256];
+    char  app_c_path[320];
+    char  app_state_path[320];
+    int   udp_port;
+    int   headless;
+    int   no_watch;
+    int   use_bounds;
+    int   win_w;
+    int   win_h;
+
+    /* Live plugin & state */
+    PluginProcs procs;
+    PluginProcs prev_procs;
+    int         active_gen;
+    int         prev_gen;
+    void       *app_state;
+    U64         app_state_sz;
+    char       *state_schema;
+    void       *prev_state_backup;
+    U64         prev_state_sz;
+    char       *prev_state_schema;
+
+    /* Crash replay */
+    void       *repro_state;
+    U64         repro_state_sz;
+    char       *repro_schema;
+    FrameInput  repro_input;
+    int         has_crash_repro;
+    void       *pre_step_state;
+    U64         pre_step_cap;
+
+    /* Guarded double-buffered frame arena */
+    U8         *frame_arenas[2];
+    size_t      frame_arena_al;
+    size_t      frame_arena_tot;
+    int         frame_arena_idx;
+    Arena       frame_arena;
+    U8          _bcheck_pad0[16]; /* keep libtcc -b one-past-end regions disjoint */
+
+    /* UI & HostAPI */
+    mu_Context  mu_ctx;
+    U8          _bcheck_pad1[16];
+    HostAPI     host_api;
+    U8          _bcheck_pad2[16];
+
+    /* Input state shared between backend & ctl_server */
+    int         running;
+    int         force_redraw;
+    Vec2        mouse_pos;
+    U32         held_keys[4];
+    U32         pending_keys_pressed[4];
+    float       pending_wheel_x;
+    float       pending_wheel_y;
+    U64         start_time_ns;
+
+    /* Diagnostics */
+    CrashOverlay overlay;
+    FILE       *status_fp;
+    const char *status_path;
+
+    /* Background clang check */
+    pthread_mutex_t clang_mu;
+    int             clang_done;
+    int             clang_warns;
+    int             clang_errs;
+    int             clang_gen;
+    char            clang_sample[2048];
+    volatile int    clang_dirty_redraw;
+
+    /* File mtimes for live watch & reload dedup */
+    struct timespec app_mtim;
+    struct timespec state_mtim;
+
+    /* Extension registry */
+    HostExtension extensions[16];
+    int           extension_count;
+} PlatformRuntime;
+
+extern PlatformRuntime g_rt;
+
+/* ---- Utility ---- */
+double platform_now_sec(void);
+U64    platform_now_ns(void);
+void   platform_emit_status(const char *line);
+int    platform_timespec_eq(struct timespec a, struct timespec b);
+void   platform_key_mask_set(U32 mask[4], int k);
+void   platform_key_mask_clear(U32 mask[4], int k);
+int    platform_key_mask_get(const U32 mask[4], int k);
+int    platform_keyname_to_keycode(const char *name);
+int    platform_levenshtein(const char *a, const char *b);
+const char *platform_suggest(const char *got, const char *const *candidates, int count);
+
+/* ---- jit_host.c (OS-agnostic JIT, bounds, Marshal, clang, eval, VM arenas) ---- */
+void  jit_host_init_arenas(void);
+void  jit_host_shutdown_arenas(void);
+void  jit_host_swap_arena(void);
+void  jit_host_init_host_api(void);
+char *jit_read_schema_for_marshal(const char *path);
+int   jit_migrate_state_marshal(const char *old_schema, const void *old_state,
+                                const char *new_schema, void *new_state, U64 new_size,
+                                double *out_ms);
+void  jit_start_bg_clang(int gen);
+void  jit_populate_compile_error(int failed_gen, int kept_gen, const char *err_text);
+void  jit_record_and_emit_crash(int failed_gen, int rolled_back_gen);
+void  jit_register_bounds(int gen, void *state, U64 sz, mu_Context *ctx, const HostAPI *host, Arena *arena);
+int   jit_compile_app(PluginProcs *out_procs, double *out_ms);
+int   jit_reload_app(int force, int *out_cached, int *out_crashed, int *out_repro_fixed,
+                     int *out_migrated, double *out_compile_ms, double *out_migrate_ms);
+FrameOutput jit_safe_step(FrameInput in, int *out_crashed);
+void  jit_eval_c_snippet(const char *snippet, FILE *reply, FrameInput *in);
+void  jit_shutdown_all(void);
+const char *jit_last_error(void);
+int   jit_total_gens(void);
+
+/* ---- ctl_server.c (UDP RPC server) ---- */
+int   ctl_server_init(int port);
+int   ctl_server_fd(void);
+void  ctl_server_poll(FrameInput *in_template);
+void  ctl_server_shutdown(void);
+void  ctl_write_help(FILE *out, const char *topic);
+void  ctl_print_cli_usage(FILE *fp);
+
+/* ---- backend_x11_gl.c (Window, GL, Fonts, Textures, Input, Screenshots, Headless) ---- */
+int   backend_init(int headless, int win_w, int win_h);
+void  backend_shutdown(void);
+int   backend_event_fd(void);
+void  backend_pump_events(FrameInput *in);
+void  backend_set_cursor_hand(int hand);
+void  backend_set_window_title(const char *title);
+void  backend_present(mu_Context *ctx, const FrameOutput *out, Vec2 mp, int win_w, int win_h);
+int   backend_save_screenshot(const char *path, int win_w, int win_h);
+float backend_measure_text(int32 font_tag, float font_px, const char *text, int32 len);
+void  backend_set_clipboard(const char *text);
+S32   backend_upload_texture(S32 tex_id, S32 w, S32 h, const U8 *rgba);
+
+#endif /* PLATFORM_INTERNAL_H */

@@ -1,0 +1,743 @@
+#include "platform_internal.h"
+#include <X11/Xlib.h>
+#include <X11/Xutil.h>
+#include <X11/Xatom.h>
+#include <X11/keysym.h>
+#include <X11/cursorfont.h>
+#include <GL/gl.h>
+#include <GL/glx.h>
+
+#define STB_TRUETYPE_IMPLEMENTATION
+#include "stb_truetype.h"
+#define STB_IMAGE_WRITE_IMPLEMENTATION
+#include "stb_image_write.h"
+
+#include "atlas.inl"
+
+/* ---- Multi-size Font Atlas (5 independent slots so per-call font tags never thrash) ---- */
+#define FONT_ATLAS_W 512
+#define FONT_ATLAS_H 512
+#define FONT_SLOTS   5
+
+typedef struct {
+    unsigned char   *ttf_data;
+    stbtt_bakedchar  cdata[96];
+    GLuint           tex;
+    float            baked_px;
+    float            ascent;
+} BakedFont;
+
+static unsigned char *g_ttf_reg_buf  = NULL;
+static unsigned char *g_ttf_bold_buf = NULL;
+static BakedFont      g_fonts[FONT_SLOTS]; /* 0:reg, 1:bold, 2:small, 3:large, 4:title(bold) */
+static GLuint         g_mu_atlas_tex = 0;
+
+/* ---- Custom RGBA Texture Slots (1..HOST_MAX_TEXTURES) ---- */
+typedef struct {
+    GLuint tex;
+    int    w;
+    int    h;
+} UserTex;
+
+static UserTex g_user_tex[HOST_MAX_TEXTURES + 1];
+
+/* ---- X11 / GLX State ---- */
+static int        g_headless   = 0;
+static Display   *g_dpy        = NULL;
+static Window     g_win        = 0;
+static GLXContext g_glc        = NULL;
+static Atom       g_wm_delete  = 0;
+static Atom       g_atom_clip, g_atom_utf8, g_atom_targets, g_atom_string;
+static Cursor     g_cur_def    = 0;
+static Cursor     g_cur_hand   = 0;
+static int        g_last_hand  = -1;
+static char       g_clip_text[1024];
+static char       g_last_title[256];
+
+static unsigned char *load_file_bytes(const char *path) {
+    FILE *f = fopen(path, "rb");
+    if (!f) return NULL;
+    fseek(f, 0, SEEK_END);
+    long sz = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    if (sz <= 0) { fclose(f); return NULL; }
+    unsigned char *buf = (unsigned char *)malloc((size_t)sz);
+    if (!buf) { fclose(f); return NULL; }
+    if (fread(buf, 1, (size_t)sz, f) != (size_t)sz) { free(buf); fclose(f); return NULL; }
+    fclose(f);
+    return buf;
+}
+
+static float font_tag_scale(int32 tag) {
+    switch (tag) {
+        case 2:  return 0.80f; /* FONT_SMALL_TAG */
+        case 3:  return 1.35f; /* FONT_LARGE_TAG */
+        case 4:  return 1.75f; /* FONT_TITLE_TAG */
+        default: return 1.00f; /* REGULAR / BOLD */
+    }
+}
+
+static BakedFont *font_for_tag(int32 tag) {
+    if (tag < 0 || tag >= FONT_SLOTS) tag = 0;
+    if (!g_fonts[tag].ttf_data) return &g_fonts[0];
+    return &g_fonts[tag];
+}
+
+static void bake_font(BakedFont *bf, float px) {
+    if (!bf->ttf_data) return;
+    px = floorf(px + 0.5f);
+    if (px < 8.0f) px = 8.0f;
+    if (px > 64.0f) px = 64.0f;
+    if (bf->baked_px == px) return;
+    bf->baked_px = px;
+
+    unsigned char *alpha = (unsigned char *)calloc(FONT_ATLAS_W * FONT_ATLAS_H, 1);
+    if (!alpha) return;
+    stbtt_BakeFontBitmap(bf->ttf_data, 0, px, alpha, FONT_ATLAS_W, FONT_ATLAS_H, 32, 96, bf->cdata);
+
+    stbtt_fontinfo info;
+    if (stbtt_InitFont(&info, bf->ttf_data, 0)) {
+        int asc, desc, lg;
+        stbtt_GetFontVMetrics(&info, &asc, &desc, &lg);
+        bf->ascent = floorf(asc * stbtt_ScaleForPixelHeight(&info, px) + 0.5f);
+    } else {
+        bf->ascent = floorf(px * 0.8f);
+    }
+
+    if (!g_headless) {
+        unsigned char *rgba = (unsigned char *)malloc(FONT_ATLAS_W * FONT_ATLAS_H * 4);
+        if (rgba) {
+            for (int i = 0; i < FONT_ATLAS_W * FONT_ATLAS_H; i++) {
+                rgba[i * 4 + 0] = 255;
+                rgba[i * 4 + 1] = 255;
+                rgba[i * 4 + 2] = 255;
+                rgba[i * 4 + 3] = alpha[i];
+            }
+            if (!bf->tex) glGenTextures(1, &bf->tex);
+            glBindTexture(GL_TEXTURE_2D, bf->tex);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, FONT_ATLAS_W, FONT_ATLAS_H, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+            free(rgba);
+        }
+    }
+    free(alpha);
+}
+
+static void init_fonts(void) {
+    static const char *reg_paths[] = {
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+        "/usr/share/fonts/truetype/freefont/FreeSans.ttf",
+        NULL
+    };
+    static const char *bold_paths[] = {
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+        "/usr/share/fonts/truetype/freefont/FreeSansBold.ttf",
+        NULL
+    };
+    for (int i = 0; reg_paths[i] && !g_ttf_reg_buf; i++)   g_ttf_reg_buf  = load_file_bytes(reg_paths[i]);
+    for (int i = 0; bold_paths[i] && !g_ttf_bold_buf; i++) g_ttf_bold_buf = load_file_bytes(bold_paths[i]);
+    if (!g_ttf_bold_buf) g_ttf_bold_buf = g_ttf_reg_buf;
+
+    g_fonts[0].ttf_data = g_ttf_reg_buf;  /* REGULAR */
+    g_fonts[1].ttf_data = g_ttf_bold_buf; /* BOLD    */
+    g_fonts[2].ttf_data = g_ttf_reg_buf;  /* SMALL   */
+    g_fonts[3].ttf_data = g_ttf_reg_buf;  /* LARGE   */
+    g_fonts[4].ttf_data = g_ttf_bold_buf; /* TITLE   */
+
+    if (!g_headless) {
+        unsigned char *rgba = (unsigned char *)malloc(ATLAS_WIDTH * ATLAS_HEIGHT * 4);
+        if (rgba) {
+            for (int i = 0; i < ATLAS_WIDTH * ATLAS_HEIGHT; i++) {
+                rgba[i * 4 + 0] = 255;
+                rgba[i * 4 + 1] = 255;
+                rgba[i * 4 + 2] = 255;
+                rgba[i * 4 + 3] = atlas_texture[i];
+            }
+            glGenTextures(1, &g_mu_atlas_tex);
+            glBindTexture(GL_TEXTURE_2D, g_mu_atlas_tex);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, ATLAS_WIDTH, ATLAS_HEIGHT, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+            free(rgba);
+        }
+    }
+}
+
+float backend_measure_text(int32 font_tag, float font_px, const char *text, int32 len) {
+    if (!text || len <= 0) return 0.0f;
+    float px = font_px * font_tag_scale(font_tag);
+    BakedFont *bf = font_for_tag(font_tag);
+    bake_font(bf, px);
+    if (!bf->ttf_data) return (float)len * (px * 0.55f);
+    float w = 0.0f;
+    for (int32 i = 0; i < len && text[i]; i++) {
+        unsigned char ch = (unsigned char)text[i];
+        if (ch >= 32 && ch < 128) w += bf->cdata[ch - 32].xadvance;
+    }
+    return w;
+}
+
+S32 backend_upload_texture(S32 tex_id, S32 w, S32 h, const U8 *rgba) {
+    if (tex_id < 1 || tex_id > HOST_MAX_TEXTURES || w <= 0 || h <= 0 || !rgba) return 0;
+    UserTex *ut = &g_user_tex[tex_id];
+    ut->w = w;
+    ut->h = h;
+    if (!g_headless) {
+        if (!ut->tex) glGenTextures(1, &ut->tex);
+        glBindTexture(GL_TEXTURE_2D, ut->tex);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+    }
+    return tex_id;
+}
+
+void backend_set_clipboard(const char *text) {
+    if (!text) return;
+    snprintf(g_clip_text, sizeof(g_clip_text), "%s", text);
+    if (g_dpy && g_win) {
+        XSetSelectionOwner(g_dpy, g_atom_clip, g_win, CurrentTime);
+        XFlush(g_dpy);
+    }
+}
+
+void backend_set_cursor_hand(int hand) {
+    if (g_headless || !g_dpy || !g_win) return;
+    if (hand != g_last_hand) {
+        g_last_hand = hand;
+        XDefineCursor(g_dpy, g_win, hand ? g_cur_hand : g_cur_def);
+    }
+}
+
+void backend_set_window_title(const char *title) {
+    if (g_headless || !g_dpy || !g_win || !title || !title[0]) return;
+    if (strcmp(g_last_title, title) != 0) {
+        snprintf(g_last_title, sizeof(g_last_title), "%s", title);
+        XStoreName(g_dpy, g_win, g_last_title);
+    }
+}
+
+/* ---- OpenGL Rendering ---- */
+static void gl_draw_rect(float x, float y, float w, float h, mu_Color c) {
+    glDisable(GL_TEXTURE_2D);
+    glColor4ub(c.r, c.g, c.b, c.a);
+    glBegin(GL_QUADS);
+    glVertex2f(x,     y);
+    glVertex2f(x + w, y);
+    glVertex2f(x + w, y + h);
+    glVertex2f(x,     y + h);
+    glEnd();
+}
+
+static void gl_draw_rect_outline(float x, float y, float w, float h, mu_Color c) {
+    gl_draw_rect(x,         y,         w, 1, c);
+    gl_draw_rect(x,         y + h - 1, w, 1, c);
+    gl_draw_rect(x,         y,         1, h, c);
+    gl_draw_rect(x + w - 1, y,         1, h, c);
+}
+
+static void gl_draw_text(int32 font_tag, float x, float y, float font_px, const char *str, mu_Color c) {
+    if (!str || !str[0]) return;
+    float px_sz = font_px * font_tag_scale(font_tag);
+    BakedFont *bf = font_for_tag(font_tag);
+    bake_font(bf, px_sz);
+    if (!bf->ttf_data) return;
+    glEnable(GL_TEXTURE_2D);
+    glBindTexture(GL_TEXTURE_2D, bf->tex);
+    glColor4ub(c.r, c.g, c.b, c.a);
+    float px = floorf(x);
+    float py = floorf(y) + bf->ascent;
+    glBegin(GL_QUADS);
+    for (const unsigned char *p = (const unsigned char *)str; *p; p++) {
+        if (*p < 32 || *p >= 128) continue;
+        stbtt_aligned_quad q;
+        stbtt_GetBakedQuad(bf->cdata, FONT_ATLAS_W, FONT_ATLAS_H, *p - 32, &px, &py, &q, 1);
+        glTexCoord2f(q.s0, q.t0); glVertex2f(q.x0, q.y0);
+        glTexCoord2f(q.s1, q.t0); glVertex2f(q.x1, q.y0);
+        glTexCoord2f(q.s1, q.t1); glVertex2f(q.x1, q.y1);
+        glTexCoord2f(q.s0, q.t1); glVertex2f(q.x0, q.y1);
+    }
+    glEnd();
+}
+
+static void render_mu_commands(mu_Context *ctx, int win_w, int win_h, float font_px) {
+    glViewport(0, 0, win_w, win_h);
+    glMatrixMode(GL_PROJECTION);
+    glLoadIdentity();
+    glOrtho(0, win_w, win_h, 0, -1, 1);
+    glMatrixMode(GL_MODELVIEW);
+    glLoadIdentity();
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    glEnable(GL_SCISSOR_TEST);
+    glScissor(0, 0, win_w, win_h);
+
+    glClearColor(23.0f / 255.0f, 25.0f / 255.0f, 29.0f / 255.0f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+
+    mu_Command *cmd = NULL;
+    while (mu_next_command(ctx, &cmd)) {
+        switch (cmd->type) {
+            case MU_COMMAND_CLIP: {
+                mu_Rect r = cmd->clip.rect;
+                if (r.w >= 0x1000000 || r.h >= 0x1000000) {
+                    glScissor(0, 0, win_w, win_h);
+                } else {
+                    glScissor(r.x, win_h - (r.y + r.h), r.w, r.h);
+                }
+                break;
+            }
+            case MU_COMMAND_RECT: {
+                mu_Rect r = cmd->rect.rect;
+                gl_draw_rect((float)r.x, (float)r.y, (float)r.w, (float)r.h, cmd->rect.color);
+                break;
+            }
+            case MU_COMMAND_TEXT: {
+                int32 tag = (int32)(usize)cmd->text.font;
+                gl_draw_text(tag, (float)cmd->text.pos.x, (float)cmd->text.pos.y,
+                             font_px, cmd->text.str, cmd->text.color);
+                break;
+            }
+            case MU_COMMAND_ICON: {
+                if (cmd->icon.id >= MU_ICON_TEX_BASE && cmd->icon.id <= MU_ICON_TEX_BASE + HOST_MAX_TEXTURES) {
+                    int tid = cmd->icon.id - MU_ICON_TEX_BASE;
+                    UserTex *ut = &g_user_tex[tid];
+                    if (ut->tex) {
+                        mu_Rect r = cmd->icon.rect;
+                        glEnable(GL_TEXTURE_2D);
+                        glBindTexture(GL_TEXTURE_2D, ut->tex);
+                        glColor4ub(cmd->icon.color.r, cmd->icon.color.g, cmd->icon.color.b, cmd->icon.color.a);
+                        glBegin(GL_QUADS);
+                        glTexCoord2f(0.0f, 0.0f); glVertex2f((float)r.x,         (float)r.y);
+                        glTexCoord2f(1.0f, 0.0f); glVertex2f((float)(r.x + r.w), (float)r.y);
+                        glTexCoord2f(1.0f, 1.0f); glVertex2f((float)(r.x + r.w), (float)(r.y + r.h));
+                        glTexCoord2f(0.0f, 1.0f); glVertex2f((float)r.x,         (float)(r.y + r.h));
+                        glEnd();
+                    }
+                    break;
+                }
+                mu_Rect src = atlas[cmd->icon.id];
+                mu_Rect r = cmd->icon.rect;
+                float x = floorf((float)(r.x + (r.w - src.w) / 2));
+                float y = floorf((float)(r.y + (r.h - src.h) / 2));
+                float u0 = (float)src.x / ATLAS_WIDTH, v0 = (float)src.y / ATLAS_HEIGHT;
+                float u1 = (float)(src.x + src.w) / ATLAS_WIDTH, v1 = (float)(src.y + src.h) / ATLAS_HEIGHT;
+                glEnable(GL_TEXTURE_2D);
+                glBindTexture(GL_TEXTURE_2D, g_mu_atlas_tex);
+                glColor4ub(cmd->icon.color.r, cmd->icon.color.g, cmd->icon.color.b, cmd->icon.color.a);
+                glBegin(GL_QUADS);
+                glTexCoord2f(u0, v0); glVertex2f(x, y);
+                glTexCoord2f(u1, v0); glVertex2f(x + src.w, y);
+                glTexCoord2f(u1, v1); glVertex2f(x + src.w, y + src.h);
+                glTexCoord2f(u0, v1); glVertex2f(x, y + src.h);
+                glEnd();
+                break;
+            }
+        }
+    }
+    glDisable(GL_SCISSOR_TEST);
+}
+
+static void render_overlays(const FrameOutput *out, Vec2 mp, int win_w, int win_h) {
+    if (out->tooltip_text && out->tooltip_text[0]) {
+        float sz = out->font_px - 1.0f;
+        if (sz < 12.0f) sz = 12.0f;
+        float tw = backend_measure_text(0, sz, out->tooltip_text, (int32)strlen(out->tooltip_text));
+        float bw = ceilf(tw + 20.0f), bh = ceilf(sz + 12.0f);
+        float x = floorf(mp.x + 14.0f), y = floorf(mp.y + 18.0f);
+        if (x + bw > win_w - 6) x = floorf(mp.x - bw - 10.0f);
+        if (y + bh > win_h - 6) y = floorf(mp.y - bh - 10.0f);
+        if (x < 6) x = 6;
+        if (y < 6) y = 6;
+        gl_draw_rect(x, y, bw, bh, (mu_Color){31, 34, 39, 250});
+        gl_draw_rect_outline(x, y, bw, bh, (mu_Color){58, 63, 72, 255});
+        gl_draw_text(0, x + 10.0f, y + 6.0f, sz, out->tooltip_text, (mu_Color){228, 233, 240, 255});
+    }
+
+    if (out->copy_toast_timer > 0.0f) {
+        float af = out->copy_toast_timer / 0.45f;
+        if (af > 1.0f) af = 1.0f;
+        uint8 a = (uint8)(af * 240.0f);
+        float drift = (1.1f - out->copy_toast_timer) * 24.0f;
+        float sz = out->font_px - 1.0f;
+        if (sz < 12.0f) sz = 12.0f;
+        float tw = backend_measure_text(0, sz, "Copied!", 7);
+        float bw = ceilf(tw + 20.0f), bh = ceilf(sz + 10.0f);
+        float x = floorf(out->copy_toast_pos.x + 12.0f);
+        float y = floorf(out->copy_toast_pos.y - bh - 8.0f - drift);
+        gl_draw_rect(x, y, bw, bh, (mu_Color){31, 34, 39, a});
+        gl_draw_rect_outline(x, y, bw, bh, (mu_Color){58, 63, 72, a});
+        gl_draw_text(0, x + 10.0f, y + 5.0f, sz, "Copied!", (mu_Color){228, 233, 240, a});
+    }
+}
+
+static void render_clang_badge(int win_w, int win_h) {
+    pthread_mutex_lock(&g_rt.clang_mu);
+    int done = g_rt.clang_done, warns = g_rt.clang_warns, errs = g_rt.clang_errs;
+    pthread_mutex_unlock(&g_rt.clang_mu);
+    if (!done) return;
+
+    char badge[64];
+    mu_Color fg = {152, 160, 174, 215};
+    if (errs > 0) {
+        snprintf(badge, sizeof(badge), "clang: %d err, %d warn", errs, warns);
+        fg = (mu_Color){224, 152, 146, 235};
+    } else if (warns > 0) {
+        snprintf(badge, sizeof(badge), "clang: %d warn", warns);
+        fg = (mu_Color){226, 198, 134, 235};
+    } else {
+        snprintf(badge, sizeof(badge), "clang: clean");
+    }
+    float sz = 12.0f;
+    float tw = backend_measure_text(0, sz, badge, (int32)strlen(badge));
+    float bw = ceilf(tw + 16.0f), bh = 22.0f;
+    float x = floorf((float)win_w - bw - 10.0f), y = floorf((float)win_h - bh - 8.0f);
+    gl_draw_rect(x, y, bw, bh, (mu_Color){28, 31, 37, 225});
+    gl_draw_rect_outline(x, y, bw, bh, (mu_Color){58, 63, 72, 220});
+    gl_draw_text(0, x + 8.0f, y + 4.0f, sz, badge, fg);
+}
+
+static void render_crash_overlay(int win_w, int win_h) {
+    CrashOverlay *ov = &g_rt.overlay;
+    if (!ov->active) return;
+
+    gl_draw_rect(0, 0, (float)win_w, (float)win_h, (mu_Color){14, 16, 20, 170});
+    float pw = (float)win_w - 100.0f;
+    if (pw > 880.0f) pw = 880.0f;
+    if (pw < 420.0f) pw = (float)win_w - 32.0f;
+    int bt_show = ov->bt_count > 6 ? 6 : ov->bt_count;
+    float ph = 112.0f + (ov->snippet_count > 0 ? (float)(ov->snippet_count * 21 + 28) : 0.0f)
+               + (bt_show > 0 ? (float)(bt_show * 19 + 28) : 0.0f) + 34.0f;
+    if (ph > (float)win_h - 48.0f) ph = (float)win_h - 48.0f;
+    float px = floorf(((float)win_w - pw) * 0.5f);
+    float py = floorf(((float)win_h - ph) * 0.5f);
+
+    gl_draw_rect(px, py, pw, ph, (mu_Color){28, 31, 37, 250});
+    gl_draw_rect_outline(px, py, pw, ph, (mu_Color){74, 80, 92, 255});
+    gl_draw_rect(px, py, pw, 38.0f, (mu_Color){38, 42, 50, 255});
+    gl_draw_rect(px, py + 38.0f, pw, 1.0f, (mu_Color){62, 68, 78, 255});
+    gl_draw_text(1, px + 16.0f, py + 11.0f, 15.0f, ov->title, (mu_Color){232, 236, 242, 255});
+
+    float cbx = px + pw - 86.0f, cby = py + 7.0f, cbw = 74.0f, cbh = 24.0f;
+    ov->close_btn_x = cbx; ov->close_btn_y = cby; ov->close_btn_w = cbw; ov->close_btn_h = cbh;
+    gl_draw_rect(cbx, cby, cbw, cbh, (mu_Color){50, 55, 65, 255});
+    gl_draw_rect_outline(cbx, cby, cbw, cbh, (mu_Color){86, 92, 105, 255});
+    gl_draw_text(0, cbx + 10.0f, cby + 5.0f, 13.0f, "Dismiss", (mu_Color){216, 222, 230, 255});
+
+    float y = py + 50.0f;
+    gl_draw_text(1, px + 16.0f, y, 14.0f, ov->summary, (mu_Color){222, 226, 232, 255});
+    y += 26.0f;
+
+    if (ov->snippet_count > 0) {
+        char hdr[320];
+        snprintf(hdr, sizeof(hdr), "Source (%s:%d)", ov->src_file, ov->src_line);
+        gl_draw_text(0, px + 16.0f, y, 13.0f, hdr, (mu_Color){154, 162, 176, 255});
+        y += 20.0f;
+        float box_h = (float)(ov->snippet_count * 21 + 10);
+        gl_draw_rect(px + 16.0f, y, pw - 32.0f, box_h, (mu_Color){20, 22, 26, 255});
+        gl_draw_rect_outline(px + 16.0f, y, pw - 32.0f, box_h, (mu_Color){52, 56, 65, 255});
+        float sy = y + 5.0f;
+        for (int i = 0; i < ov->snippet_count; i++) {
+            int is_hit = (ov->snippet_line_no[i] == ov->src_line);
+            if (is_hit) gl_draw_rect(px + 17.0f, sy - 1.0f, pw - 34.0f, 20.0f, (mu_Color){54, 60, 72, 255});
+            char ln[300];
+            snprintf(ln, sizeof(ln), "%s %4d | %.220s", is_hit ? ">" : " ", ov->snippet_line_no[i], ov->snippet[i]);
+            gl_draw_text(is_hit ? 1 : 0, px + 24.0f, sy + 2.0f, 13.0f, ln,
+                         is_hit ? (mu_Color){242, 245, 250, 255} : (mu_Color){174, 180, 190, 255});
+            sy += 21.0f;
+        }
+        y += box_h + 12.0f;
+    }
+
+    if (bt_show > 0) {
+        gl_draw_text(0, px + 16.0f, y, 13.0f, ov->is_runtime_crash ? "Call stack" : "Compiler output",
+                     (mu_Color){154, 162, 176, 255});
+        y += 20.0f;
+        for (int i = 0; i < bt_show; i++) {
+            gl_draw_text(0, px + 24.0f, y, 13.0f, ov->bt_lines[i], (mu_Color){184, 190, 200, 255});
+            y += 19.0f;
+        }
+    }
+    gl_draw_text(0, px + 16.0f, py + ph - 24.0f, 12.0f,
+                 "App rolled back to last working generation. Press Esc or Dismiss, or save a fix to auto-clear.",
+                 (mu_Color){142, 148, 160, 255});
+}
+
+void backend_present(mu_Context *ctx, const FrameOutput *out, Vec2 mp, int win_w, int win_h) {
+    if (g_headless) return;
+    if (out->window_title && out->window_title[0]) {
+        backend_set_window_title(out->window_title);
+    }
+    backend_set_cursor_hand(out->want_hand_cursor);
+    render_mu_commands(ctx, win_w, win_h, out->font_px > 0.0f ? out->font_px : 16.0f);
+    render_overlays(out, mp, win_w, win_h);
+    render_clang_badge(win_w, win_h);
+    render_crash_overlay(win_w, win_h);
+    glXSwapBuffers(g_dpy, g_win);
+}
+
+int backend_save_screenshot(const char *path, int w, int h) {
+    if (g_headless || !path || !path[0] || w <= 0 || h <= 0) return 0;
+    size_t row_bytes = (size_t)w * 3;
+    unsigned char *pix = (unsigned char *)malloc(row_bytes * (size_t)h);
+    if (!pix) return 0;
+    glPixelStorei(GL_PACK_ALIGNMENT, 1);
+    glReadPixels(0, 0, w, h, GL_RGB, GL_UNSIGNED_BYTE, pix);
+
+    size_t plen = strlen(path);
+    int is_ppm = (plen >= 4 && strcmp(path + plen - 4, ".ppm") == 0);
+    int ok = 0;
+    if (is_ppm) {
+        FILE *f = fopen(path, "wb");
+        if (f) {
+            fprintf(f, "P6\n%d %d\n255\n", w, h);
+            for (int y = h - 1; y >= 0; y--) fwrite(pix + (size_t)y * row_bytes, 1, row_bytes, f);
+            fclose(f);
+            ok = 1;
+        }
+    } else {
+        stbi_flip_vertically_on_write(1);
+        ok = stbi_write_png(path, w, h, 3, pix, w * 3) != 0;
+    }
+    free(pix);
+    return ok;
+}
+
+/* ---- X11 Input Mapping ---- */
+static int keysym_to_keycode(KeySym ks) {
+    if (ks >= XK_a && ks <= XK_z) return (int)('a' + (ks - XK_a));
+    if (ks >= XK_A && ks <= XK_Z) return (int)('a' + (ks - XK_A));
+    if (ks >= XK_0 && ks <= XK_9) return (int)('0' + (ks - XK_0));
+    switch (ks) {
+        case XK_Left:      return KEY_LEFT;
+        case XK_Right:     return KEY_RIGHT;
+        case XK_Up:        return KEY_UP;
+        case XK_Down:      return KEY_DOWN;
+        case XK_space:     return KEY_SPACE;
+        case XK_Return:
+        case XK_KP_Enter:  return KEY_ENTER;
+        case XK_Escape:    return KEY_ESCAPE;
+        case XK_BackSpace: return KEY_BACKSPACE;
+        case XK_Tab:       return KEY_TAB;
+        case XK_Shift_L:
+        case XK_Shift_R:   return KEY_SHIFT;
+        case XK_Control_L:
+        case XK_Control_R: return KEY_CTRL;
+        case XK_Alt_L:
+        case XK_Alt_R:     return KEY_ALT;
+        default:           return KEY_NONE;
+    }
+}
+
+static int keysym_to_mu_key(KeySym ks) {
+    switch (ks) {
+        case XK_Shift_L:   case XK_Shift_R:   return MU_KEY_SHIFT;
+        case XK_Control_L: case XK_Control_R: return MU_KEY_CTRL;
+        case XK_Alt_L:     case XK_Alt_R:     return MU_KEY_ALT;
+        case XK_BackSpace:                    return MU_KEY_BACKSPACE;
+        case XK_Return:    case XK_KP_Enter:  return MU_KEY_RETURN;
+        default:                              return 0;
+    }
+}
+
+/* ---- Backend Lifecycle & Event Pump ---- */
+int backend_init(int headless, int win_w, int win_h) {
+    g_headless = headless;
+    if (headless) {
+        init_fonts();
+        return 1;
+    }
+
+    g_dpy = XOpenDisplay(NULL);
+    if (!g_dpy) { fprintf(stderr, "host: XOpenDisplay failed (use --headless if no display)\n"); return 0; }
+
+    int att[] = { GLX_RGBA, GLX_DEPTH_SIZE, 24, GLX_DOUBLEBUFFER, None };
+    XVisualInfo *vi = glXChooseVisual(g_dpy, 0, att);
+    if (!vi) { fprintf(stderr, "host: glXChooseVisual failed\n"); return 0; }
+
+    XSetWindowAttributes swa;
+    memset(&swa, 0, sizeof(swa));
+    swa.colormap = XCreateColormap(g_dpy, RootWindow(g_dpy, vi->screen), vi->visual, AllocNone);
+    swa.event_mask = ExposureMask | KeyPressMask | KeyReleaseMask | FocusChangeMask |
+                     ButtonPressMask | ButtonReleaseMask | PointerMotionMask | StructureNotifyMask;
+
+    g_win = XCreateWindow(g_dpy, RootWindow(g_dpy, vi->screen), 0, 0, (unsigned)win_w, (unsigned)win_h,
+                          0, vi->depth, InputOutput, vi->visual, CWColormap | CWEventMask, &swa);
+    XFree(vi);
+    snprintf(g_last_title, sizeof(g_last_title), "Live-C Platform (%.200s)", g_rt.app_dir);
+    XStoreName(g_dpy, g_win, g_last_title);
+
+    g_wm_delete = XInternAtom(g_dpy, "WM_DELETE_WINDOW", False);
+    XSetWMProtocols(g_dpy, g_win, &g_wm_delete, 1);
+    g_atom_clip    = XInternAtom(g_dpy, "CLIPBOARD", False);
+    g_atom_utf8    = XInternAtom(g_dpy, "UTF8_STRING", False);
+    g_atom_targets = XInternAtom(g_dpy, "TARGETS", False);
+    g_atom_string  = XA_STRING;
+
+    XMapWindow(g_dpy, g_win);
+    g_glc = glXCreateContext(g_dpy, glXChooseVisual(g_dpy, 0, att), NULL, GL_TRUE);
+    glXMakeCurrent(g_dpy, g_win, g_glc);
+
+    g_cur_def  = XCreateFontCursor(g_dpy, XC_left_ptr);
+    g_cur_hand = XCreateFontCursor(g_dpy, XC_hand2);
+    g_last_hand = -1;
+
+    init_fonts();
+    return 1;
+}
+
+void backend_shutdown(void) {
+    if (!g_headless && g_dpy) {
+        if (g_glc) glXDestroyContext(g_dpy, g_glc);
+        if (g_win) XDestroyWindow(g_dpy, g_win);
+        XCloseDisplay(g_dpy);
+        g_dpy = NULL; g_win = 0; g_glc = NULL;
+    }
+    if (g_ttf_bold_buf && g_ttf_bold_buf != g_ttf_reg_buf) free(g_ttf_bold_buf);
+    free(g_ttf_reg_buf);
+    g_ttf_reg_buf = g_ttf_bold_buf = NULL;
+}
+
+int backend_event_fd(void) {
+    return (!g_headless && g_dpy) ? ConnectionNumber(g_dpy) : -1;
+}
+
+void backend_pump_events(FrameInput *in) {
+    if (g_headless || !g_dpy) return;
+    while (XPending(g_dpy)) {
+        XEvent ev;
+        XNextEvent(g_dpy, &ev);
+        in->has_events = 1;
+        switch (ev.type) {
+            case ClientMessage:
+                if ((Atom)ev.xclient.data.l[0] == g_wm_delete) g_rt.running = 0;
+                break;
+            case ConfigureNotify:
+                if (ev.xconfigure.width != g_rt.win_w || ev.xconfigure.height != g_rt.win_h) {
+                    g_rt.win_w = ev.xconfigure.width;
+                    g_rt.win_h = ev.xconfigure.height;
+                    in->resized = 1;
+                }
+                break;
+            case MotionNotify:
+                g_rt.mouse_pos.x = (float)ev.xmotion.x;
+                g_rt.mouse_pos.y = (float)ev.xmotion.y;
+                mu_input_mousemove(&g_rt.mu_ctx, ev.xmotion.x, ev.xmotion.y);
+                break;
+            case ButtonPress:
+                g_rt.mouse_pos.x = (float)ev.xbutton.x;
+                g_rt.mouse_pos.y = (float)ev.xbutton.y;
+                if (g_rt.overlay.active && ev.xbutton.button == 1 &&
+                    g_rt.mouse_pos.x >= g_rt.overlay.close_btn_x &&
+                    g_rt.mouse_pos.x <= g_rt.overlay.close_btn_x + g_rt.overlay.close_btn_w &&
+                    g_rt.mouse_pos.y >= g_rt.overlay.close_btn_y &&
+                    g_rt.mouse_pos.y <= g_rt.overlay.close_btn_y + g_rt.overlay.close_btn_h) {
+                    g_rt.overlay.active = 0;
+                    g_rt.force_redraw = 1;
+                    break;
+                }
+                if (ev.xbutton.button == 1) mu_input_mousedown(&g_rt.mu_ctx, ev.xbutton.x, ev.xbutton.y, MU_MOUSE_LEFT);
+                else if (ev.xbutton.button == 2) mu_input_mousedown(&g_rt.mu_ctx, ev.xbutton.x, ev.xbutton.y, MU_MOUSE_MIDDLE);
+                else if (ev.xbutton.button == 3) mu_input_mousedown(&g_rt.mu_ctx, ev.xbutton.x, ev.xbutton.y, MU_MOUSE_RIGHT);
+                else if (ev.xbutton.button == 4) in->wheel_y += 1.0f;
+                else if (ev.xbutton.button == 5) in->wheel_y -= 1.0f;
+                else if (ev.xbutton.button == 8) in->nav_back = 1;
+                else if (ev.xbutton.button == 9) in->nav_forward = 1;
+                if (ev.xbutton.state & ControlMask) in->ctrl_held = 1;
+                break;
+            case ButtonRelease:
+                if (ev.xbutton.button == 1) mu_input_mouseup(&g_rt.mu_ctx, ev.xbutton.x, ev.xbutton.y, MU_MOUSE_LEFT);
+                else if (ev.xbutton.button == 2) mu_input_mouseup(&g_rt.mu_ctx, ev.xbutton.x, ev.xbutton.y, MU_MOUSE_MIDDLE);
+                else if (ev.xbutton.button == 3) mu_input_mouseup(&g_rt.mu_ctx, ev.xbutton.x, ev.xbutton.y, MU_MOUSE_RIGHT);
+                break;
+            case KeyPress: {
+                KeySym ks = XLookupKeysym(&ev.xkey, 0);
+                if (ks == XK_Escape && g_rt.overlay.active) {
+                    g_rt.overlay.active = 0;
+                    g_rt.force_redraw = 1;
+                    break;
+                }
+                int ctrl = (ev.xkey.state & ControlMask) != 0;
+                int alt  = (ev.xkey.state & Mod1Mask) != 0;
+                if (ctrl) {
+                    in->ctrl_held = 1;
+                    if (ks == XK_equal || ks == XK_plus) in->font_inc = 1;
+                    else if (ks == XK_minus)             in->font_dec = 1;
+                    else if (ks == XK_0)                 in->font_reset = 1;
+                }
+                if (alt) {
+                    if (ks == XK_Left)       in->nav_back = 1;
+                    else if (ks == XK_Right) in->nav_forward = 1;
+                }
+                int mk = keysym_to_mu_key(ks);
+                if (mk) mu_input_keydown(&g_rt.mu_ctx, mk);
+                if (!ctrl && !alt) {
+                    char txt[16];
+                    int tlen = XLookupString(&ev.xkey, txt, (int)sizeof(txt) - 1, NULL, NULL);
+                    if (tlen > 0 && (unsigned char)txt[0] >= 32 && (unsigned char)txt[0] < 127) {
+                        txt[tlen] = '\0';
+                        mu_input_text(&g_rt.mu_ctx, txt);
+                    }
+                }
+                int kc = keysym_to_keycode(ks);
+                if (kc != KEY_NONE) {
+                    if (!platform_key_mask_get(g_rt.held_keys, kc)) platform_key_mask_set(in->keys_pressed, kc);
+                    platform_key_mask_set(g_rt.held_keys, kc);
+                    platform_key_mask_set(in->keys_down, kc);
+                }
+                break;
+            }
+            case KeyRelease: {
+                if (XEventsQueued(g_dpy, QueuedAfterReading)) {
+                    XEvent next_ev;
+                    XPeekEvent(g_dpy, &next_ev);
+                    if (next_ev.type == KeyPress && next_ev.xkey.time == ev.xkey.time &&
+                        next_ev.xkey.keycode == ev.xkey.keycode) {
+                        break;
+                    }
+                }
+                KeySym ks = XLookupKeysym(&ev.xkey, 0);
+                int mk = keysym_to_mu_key(ks);
+                if (mk) mu_input_keyup(&g_rt.mu_ctx, mk);
+                int kc = keysym_to_keycode(ks);
+                if (kc != KEY_NONE) {
+                    platform_key_mask_clear(g_rt.held_keys, kc);
+                    platform_key_mask_clear(in->keys_down, kc);
+                }
+                break;
+            }
+            case FocusOut:
+                memset(g_rt.held_keys, 0, sizeof(g_rt.held_keys));
+                memset(in->keys_down, 0, sizeof(in->keys_down));
+                break;
+            case SelectionRequest: {
+                XSelectionRequestEvent *req = &ev.xselectionrequest;
+                XEvent resp;
+                memset(&resp, 0, sizeof(resp));
+                resp.xselection.type = SelectionNotify;
+                resp.xselection.display = req->display;
+                resp.xselection.requestor = req->requestor;
+                resp.xselection.selection = req->selection;
+                resp.xselection.target = req->target;
+                resp.xselection.time = req->time;
+                resp.xselection.property = None;
+                Atom prop = req->property != None ? req->property : req->target;
+                if (req->target == g_atom_targets) {
+                    Atom tgts[3] = { g_atom_targets, g_atom_utf8, g_atom_string };
+                    XChangeProperty(req->display, req->requestor, prop, XA_ATOM, 32, PropModeReplace, (unsigned char *)tgts, 3);
+                    resp.xselection.property = prop;
+                } else if (req->target == g_atom_utf8 || req->target == g_atom_string) {
+                    XChangeProperty(req->display, req->requestor, prop, req->target, 8, PropModeReplace,
+                                    (unsigned char *)g_clip_text, (int)strlen(g_clip_text));
+                    resp.xselection.property = prop;
+                }
+                XSendEvent(req->display, req->requestor, False, 0, &resp);
+                XFlush(req->display);
+                break;
+            }
+        }
+    }
+}

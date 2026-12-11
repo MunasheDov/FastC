@@ -1,0 +1,913 @@
+#include "platform_internal.h"
+#include <dlfcn.h>
+#include <fcntl.h>
+#include <sys/mman.h>
+#include "marshal.h"
+
+/* Weak defaults so apps without native host extensions link with zero extra files */
+__attribute__((weak)) void platform_init_app_extensions(void) {}
+__attribute__((weak)) void platform_shutdown_app_extensions(void) {}
+
+/* ---- Timing & Status ---- */
+double platform_now_sec(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (double)ts.tv_sec + (double)ts.tv_nsec * 1e-9;
+}
+
+U64 platform_now_ns(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (U64)ts.tv_sec * 1000000000ULL + (U64)ts.tv_nsec;
+}
+
+void platform_emit_status(const char *line) {
+    fputs(line, stdout);
+    fputc('\n', stdout);
+    fflush(stdout);
+    if (g_rt.status_fp) {
+        fputs(line, g_rt.status_fp);
+        fputc('\n', g_rt.status_fp);
+        fflush(g_rt.status_fp);
+    }
+}
+
+int platform_timespec_eq(struct timespec a, struct timespec b) {
+    return a.tv_sec == b.tv_sec && a.tv_nsec == b.tv_nsec;
+}
+
+/* ---- HostAPI Services (Math, RNG, Scoped Persistence, Extensions) ---- */
+static float host_math_powf(float x, float y) { return powf(x, y); }
+static float host_math_cbrtf(float x)         { return cbrtf(x); }
+static float host_math_expf(float x)          { return expf(x); }
+
+static U64 host_rng_seed(void) {
+    U64 v = 0;
+    int fd = open("/dev/urandom", O_RDONLY);
+    if (fd >= 0) {
+        ssize_t n = read(fd, &v, sizeof(v));
+        close(fd);
+        if (n == (ssize_t)sizeof(v) && v != 0) return v;
+    }
+    v = platform_now_ns() ^ ((U64)(usize)&g_rt << 17) ^ ((U64)getpid() * 0x9E3779B97F4A7C15ULL);
+    return v ? v : 0xA341316C5EED1234ULL;
+}
+
+static int sanitize_save_name(const char *name) {
+    if (!name || !name[0]) return 0;
+    for (const char *p = name; *p; p++) {
+        char c = *p;
+        int ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                 (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.';
+        if (!ok) return 0;
+    }
+    if (strstr(name, "..") != NULL) return 0;
+    return 1;
+}
+
+static S32 host_save_file(const char *name, const void *data, U64 size) {
+    if (!sanitize_save_name(name) || (!data && size > 0)) return 0;
+    char dir[384], path[512];
+    snprintf(dir, sizeof(dir), "%s/.save", g_rt.app_dir);
+    mkdir(dir, 0755);
+    snprintf(path, sizeof(path), "%s/%s", dir, name);
+    FILE *f = fopen(path, "wb");
+    if (!f) return 0;
+    size_t written = size > 0 ? fwrite(data, 1, (size_t)size, f) : 0;
+    fclose(f);
+    return (written == (size_t)size) ? 1 : 0;
+}
+
+static S32 host_load_file(const char *name, void *buf, U64 cap, U64 *out_size) {
+    if (out_size) *out_size = 0;
+    if (!sanitize_save_name(name) || !buf || cap == 0) return 0;
+    char path[512];
+    snprintf(path, sizeof(path), "%s/.save/%s", g_rt.app_dir, name);
+    FILE *f = fopen(path, "rb");
+    if (!f) return 0;
+    size_t got = fread(buf, 1, (size_t)cap, f);
+    fclose(f);
+    if (out_size) *out_size = (U64)got;
+    return 1;
+}
+
+/* ---- VM Guard Pages & Extension Registry ---- */
+static void *vm_alloc_guarded(size_t payload_bytes, size_t *out_payload_aligned, size_t *out_total_bytes) {
+    size_t page = (size_t)sysconf(_SC_PAGESIZE);
+    size_t aligned = (payload_bytes + page - 1) & ~(page - 1);
+    size_t total = aligned + page;
+    void *base = mmap(NULL, total, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (base == MAP_FAILED) return NULL;
+    mprotect((U8 *)base + aligned, page, PROT_NONE);
+    if (out_payload_aligned) *out_payload_aligned = aligned;
+    if (out_total_bytes)     *out_total_bytes     = total;
+    return base;
+}
+
+void *platform_vm_alloc_guarded(usize payload_bytes, usize *out_aligned, usize *out_total) {
+    size_t al = 0, tot = 0;
+    void *p = vm_alloc_guarded((size_t)payload_bytes, &al, &tot);
+    if (out_aligned) *out_aligned = (usize)al;
+    if (out_total)   *out_total   = (usize)tot;
+    return p;
+}
+
+void platform_vm_protect(void *ptr, usize aligned_bytes, int writable) {
+    if (!ptr || aligned_bytes == 0) return;
+    mprotect(ptr, (size_t)aligned_bytes, writable ? (PROT_READ | PROT_WRITE) : PROT_READ);
+}
+
+void platform_vm_free_guarded(void *ptr, usize total_bytes) {
+    if (ptr && total_bytes > 0) munmap(ptr, (size_t)total_bytes);
+}
+
+void platform_register_extension(const char *name, void *ext_vtable, usize vtable_size,
+                                 void *extra_region, usize extra_size) {
+    if (!name || g_rt.extension_count >= 16) return;
+    HostExtension *e = &g_rt.extensions[g_rt.extension_count++];
+    e->name         = name;
+    e->vtable       = ext_vtable;
+    e->vtable_size  = vtable_size;
+    e->extra_region = extra_region;
+    e->extra_size   = extra_size;
+}
+
+static void *host_get_extension(const char *name) {
+    if (!name) return NULL;
+    for (int i = 0; i < g_rt.extension_count; i++) {
+        if (strcmp(g_rt.extensions[i].name, name) == 0) return g_rt.extensions[i].vtable;
+    }
+    return NULL;
+}
+
+void jit_host_init_arenas(void) {
+    g_rt.frame_arenas[0] = (U8 *)vm_alloc_guarded(FRAME_ARENA_SIZE, &g_rt.frame_arena_al, &g_rt.frame_arena_tot);
+    g_rt.frame_arenas[1] = (U8 *)vm_alloc_guarded(FRAME_ARENA_SIZE, &g_rt.frame_arena_al, &g_rt.frame_arena_tot);
+    if (g_rt.frame_arenas[1]) mprotect(g_rt.frame_arenas[1], g_rt.frame_arena_al, PROT_NONE);
+    g_rt.frame_arena_idx = 0;
+    g_rt.frame_arena = arena_from_buffer(g_rt.frame_arenas[0], FRAME_ARENA_SIZE);
+}
+
+void jit_host_shutdown_arenas(void) {
+    if (g_rt.frame_arenas[0]) munmap(g_rt.frame_arenas[0], g_rt.frame_arena_tot);
+    if (g_rt.frame_arenas[1]) munmap(g_rt.frame_arenas[1], g_rt.frame_arena_tot);
+    g_rt.frame_arenas[0] = g_rt.frame_arenas[1] = NULL;
+}
+
+void jit_host_swap_arena(void) {
+    int prev_idx = g_rt.frame_arena_idx;
+    g_rt.frame_arena_idx ^= 1;
+    mprotect(g_rt.frame_arenas[g_rt.frame_arena_idx], g_rt.frame_arena_al, PROT_READ | PROT_WRITE);
+    mprotect(g_rt.frame_arenas[prev_idx],             g_rt.frame_arena_al, PROT_NONE);
+    g_rt.frame_arena = arena_from_buffer(g_rt.frame_arenas[g_rt.frame_arena_idx], FRAME_ARENA_SIZE);
+}
+
+void jit_host_init_host_api(void) {
+    memset(&g_rt.host_api, 0, sizeof(g_rt.host_api));
+    g_rt.host_api.api_version    = PLATFORM_PLUGIN_API_VERSION;
+    g_rt.host_api.struct_size    = (U32)sizeof(HostAPI);
+    g_rt.host_api.measure_text   = backend_measure_text;
+    g_rt.host_api.set_clipboard  = backend_set_clipboard;
+    g_rt.host_api.math_powf      = host_math_powf;
+    g_rt.host_api.math_cbrtf     = host_math_cbrtf;
+    g_rt.host_api.math_expf      = host_math_expf;
+    g_rt.host_api.get_extension  = host_get_extension;
+    g_rt.host_api.upload_texture = backend_upload_texture;
+    g_rt.host_api.rng_seed       = host_rng_seed;
+    g_rt.host_api.save_file      = host_save_file;
+    g_rt.host_api.load_file      = host_load_file;
+}
+
+/* ---- Crash / Compile-Error Diagnostics ---- */
+typedef struct {
+    void *pc;
+    char  file[256];
+    int   line;
+    char  func[128];
+    char  msg[128];
+} BtFrame;
+
+static jmp_buf g_tcc_jmp;
+static BtFrame g_bt_frames[MAX_BT_FRAMES];
+static int     g_bt_count = 0;
+static char    g_bt_msg[128];
+
+static void load_source_snippet(CrashOverlay *ov, const char *file, int target_line) {
+    ov->src_file[0] = '\0';
+    ov->src_line = 0;
+    ov->snippet_count = 0;
+    if (!file || !file[0] || target_line <= 0) return;
+
+    snprintf(ov->src_file, sizeof(ov->src_file), "%s", file);
+    ov->src_line = target_line;
+
+    FILE *f = fopen(file, "rb");
+    if (!f) return;
+    int start_ln = target_line > 2 ? target_line - 2 : 1;
+    int end_ln   = target_line + 2;
+    char line_buf[512];
+    int cur = 0;
+    while (fgets(line_buf, sizeof(line_buf), f)) {
+        cur++;
+        if (cur >= start_ln && cur <= end_ln && ov->snippet_count < MAX_SNIPPET_LINES) {
+            size_t len = strlen(line_buf);
+            while (len > 0 && (line_buf[len - 1] == '\n' || line_buf[len - 1] == '\r')) line_buf[--len] = '\0';
+            char clean[256];
+            size_t w = 0;
+            for (size_t i = 0; i < len && w + 1 < sizeof(clean); i++) {
+                if (line_buf[i] == '\t') {
+                    for (int t = 0; t < 4 && w + 1 < sizeof(clean); t++) clean[w++] = ' ';
+                } else {
+                    clean[w++] = line_buf[i];
+                }
+            }
+            clean[w] = '\0';
+            snprintf(ov->snippet[ov->snippet_count], sizeof(ov->snippet[0]), "%s", clean);
+            ov->snippet_line_no[ov->snippet_count] = cur;
+            ov->snippet_count++;
+        }
+        if (cur > end_ln) break;
+    }
+    fclose(f);
+}
+
+void jit_populate_compile_error(int failed_gen, int kept_gen, const char *err_text) {
+    CrashOverlay *ov = &g_rt.overlay;
+    memset(ov, 0, sizeof(*ov));
+    ov->active = 1;
+    ov->is_runtime_crash = 0;
+    ov->failed_gen = failed_gen;
+    ov->kept_gen = kept_gen;
+    snprintf(ov->title, sizeof(ov->title),
+             "COMPILE DIAGNOSTIC   (gen %d  ->  kept gen %d)", failed_gen, kept_gen);
+
+    const char *p = err_text ? err_text : "Unknown compile error";
+    char first_file[256] = "";
+    int first_line = 0;
+    while (*p && ov->bt_count < MAX_BT_FRAMES) {
+        const char *nl = strchr(p, '\n');
+        size_t n = nl ? (size_t)(nl - p) : strlen(p);
+        if (n > 0) {
+            if (n >= sizeof(ov->bt_lines[0])) n = sizeof(ov->bt_lines[0]) - 1;
+            memcpy(ov->bt_lines[ov->bt_count], p, n);
+            ov->bt_lines[ov->bt_count][n] = '\0';
+            if (first_line == 0) {
+                const char *c1 = strchr(ov->bt_lines[ov->bt_count], ':');
+                if (c1 && c1 > ov->bt_lines[ov->bt_count]) {
+                    int ln = atoi(c1 + 1);
+                    if (ln > 0 && strstr(ov->bt_lines[ov->bt_count], "error:")) {
+                        size_t fn = (size_t)(c1 - ov->bt_lines[ov->bt_count]);
+                        if (fn >= sizeof(first_file)) fn = sizeof(first_file) - 1;
+                        memcpy(first_file, ov->bt_lines[ov->bt_count], fn);
+                        first_file[fn] = '\0';
+                        first_line = ln;
+                        snprintf(ov->summary, sizeof(ov->summary), "%s", ov->bt_lines[ov->bt_count]);
+                    }
+                }
+            }
+            ov->bt_count++;
+        }
+        if (!nl) break;
+        p = nl + 1;
+    }
+    if (!ov->summary[0] && ov->bt_count > 0) {
+        snprintf(ov->summary, sizeof(ov->summary), "%s", ov->bt_lines[0]);
+    }
+    if (first_line > 0) load_source_snippet(ov, first_file, first_line);
+}
+
+void jit_record_and_emit_crash(int failed_gen, int rolled_back_gen) {
+    CrashOverlay *ov = &g_rt.overlay;
+    memset(ov, 0, sizeof(*ov));
+    ov->active = 1;
+    ov->is_runtime_crash = 1;
+    ov->failed_gen = failed_gen;
+    ov->kept_gen = rolled_back_gen;
+    snprintf(ov->title, sizeof(ov->title),
+             "CAUGHT TRAP   (gen %d  ->  rolled back to gen %d)", failed_gen, rolled_back_gen);
+
+    const char *fault_msg = g_bt_msg[0] ? g_bt_msg : "Runtime exception";
+    const char *hit_file = NULL;
+    int hit_line = 0;
+    const char *hit_func = NULL;
+
+    for (int i = 0; i < g_bt_count && i < MAX_BT_FRAMES; i++) {
+        BtFrame *fr = &g_bt_frames[i];
+        if (!hit_file && fr->file[0] && fr->line > 0) {
+            hit_file = fr->file;
+            hit_line = fr->line;
+            hit_func = fr->func[0] ? fr->func : "?";
+        }
+        if (fr->file[0] && fr->line > 0) {
+            snprintf(ov->bt_lines[ov->bt_count++], sizeof(ov->bt_lines[0]),
+                     "#%d  %.64s()  at %.120s:%d  (%p)",
+                     i, fr->func[0] ? fr->func : "?", fr->file, fr->line, fr->pc);
+        } else {
+            Dl_info dli;
+            if (dladdr(fr->pc, &dli) && dli.dli_sname) {
+                long off = (char *)fr->pc - (char *)dli.dli_saddr;
+                snprintf(ov->bt_lines[ov->bt_count++], sizeof(ov->bt_lines[0]),
+                         "#%d  %.160s+0x%lx  (%p)", i, dli.dli_sname, (unsigned long)off, fr->pc);
+            } else {
+                snprintf(ov->bt_lines[ov->bt_count++], sizeof(ov->bt_lines[0]),
+                         "#%d  %.160s  (%p)", i, fr->func[0] ? fr->func : "jit_frame", fr->pc);
+            }
+        }
+    }
+
+    if (hit_file && hit_line > 0) {
+        snprintf(ov->summary, sizeof(ov->summary),
+                 "%.80s  in %.48s()  at %.96s:%d", fault_msg, hit_func, hit_file, hit_line);
+        load_source_snippet(ov, hit_file, hit_line);
+    } else {
+        snprintf(ov->summary, sizeof(ov->summary), "%.240s", fault_msg);
+    }
+
+    FILE *outs[2] = { stderr, g_rt.status_fp };
+    for (int o = 0; o < 2; o++) {
+        FILE *fp = outs[o];
+        if (!fp) continue;
+        fprintf(fp, "RUNTIME_CRASH gen=%d rolled_back_to=%d loc=%s:%d func=%s msg=%s\n",
+                failed_gen, rolled_back_gen,
+                hit_file ? hit_file : "?", hit_line,
+                hit_func ? hit_func : "?", fault_msg);
+        for (int k = 0; k < ov->snippet_count; k++) {
+            if (ov->snippet_line_no[k] == hit_line) {
+                fprintf(fp, "  src: %s\n", ov->snippet[k]);
+                break;
+            }
+        }
+        for (int i = 0; i < ov->bt_count; i++) {
+            fprintf(fp, "  %s\n", ov->bt_lines[i]);
+        }
+        fflush(fp);
+    }
+}
+
+/* ---- Unravel / Marshal AppState Live Schema Migration ---- */
+char *jit_read_schema_for_marshal(const char *path) {
+    FILE *f = fopen(path, "rb");
+    if (!f) return NULL;
+    fseek(f, 0, SEEK_END);
+    long n = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    if (n <= 0) { fclose(f); return NULL; }
+    char *b = (char *)malloc((size_t)n + 1);
+    if (!b) { fclose(f); return NULL; }
+    size_t got = fread(b, 1, (size_t)n, f);
+    b[got] = '\0';
+    fclose(f);
+    /* Strip C comments so marshal_parser_from_c_code() never hangs on inline struct comments */
+    for (size_t i = 0; i < got; i++) {
+        if (b[i] == '/' && i + 1 < got && b[i + 1] == '*') {
+            b[i] = ' ';
+            b[i + 1] = ' ';
+            i += 2;
+            while (i < got) {
+                if (b[i] == '*' && i + 1 < got && b[i + 1] == '/') {
+                    b[i] = ' ';
+                    b[i + 1] = ' ';
+                    i++;
+                    break;
+                }
+                if (b[i] != '\n') b[i] = ' ';
+                i++;
+            }
+        } else if (b[i] == '/' && i + 1 < got && b[i + 1] == '/') {
+            while (i < got && b[i] != '\n') {
+                b[i] = ' ';
+                i++;
+            }
+        }
+    }
+    char *s = strstr(b, "typedef struct");
+    if (s) {
+        s += 8;
+        memmove(b, s, strlen(s) + 1);
+    }
+    return b;
+}
+
+int jit_migrate_state_marshal(const char *old_schema, const void *old_state,
+                              const char *new_schema, void *new_state, U64 new_size,
+                              double *out_ms) {
+    double t0 = platform_now_sec();
+    memset(new_state, 0, (size_t)new_size);
+    if (!old_schema || !new_schema || !old_state) return 0;
+
+    MarshalHandleHeader *from = marshal_parser_from_c_code((char *)old_schema, 0, TRUE);
+    MarshalHandleHeader *to   = marshal_parser_from_c_code((char *)new_schema, 0, TRUE);
+    if (!from || !to) {
+        if (from) marshal_handle_free(from);
+        if (to)   marshal_handle_free(to);
+        return 0;
+    }
+
+    int ok = 0;
+    void *cache = marshal_transform_create(from, to, TRUE, TRUE);
+    if (cache) {
+        ok = marshal_transform(cache, from, to, (uint8 *)old_state, (uint8 *)new_state) ? 1 : 0;
+        marshal_transform_destroy(cache);
+    }
+    marshal_handle_free(from);
+    marshal_handle_free(to);
+    if (out_ms) *out_ms = (platform_now_sec() - t0) * 1000.0;
+    return ok;
+}
+
+/* ---- Background Clang Static Checker ---- */
+static void *bg_clang_worker(void *arg) {
+    int gen = *(int *)arg;
+    free(arg);
+    char cmd[1024];
+    snprintf(cmd, sizeof(cmd),
+             "clang -fsyntax-only -Wall -Wextra -Wshadow -Wconversion "
+             "-Ivendor/unravel -Ivendor/c_deps -Isdk -I%s %s 2>&1",
+             g_rt.app_dir, g_rt.app_c_path);
+    FILE *fp = popen(cmd, "r");
+    if (!fp) return NULL;
+    int warns = 0, errs = 0;
+    char sample[2048];
+    size_t slen = 0;
+    sample[0] = '\0';
+    char line[512];
+    while (fgets(line, sizeof(line), fp)) {
+        if (strstr(line, "warning:")) warns++;
+        if (strstr(line, "error:"))   errs++;
+        if ((strstr(line, "warning:") || strstr(line, "error:")) && slen + 2 < sizeof(sample)) {
+            size_t n = strlen(line);
+            size_t avail = sizeof(sample) - 1 - slen;
+            if (n > avail) n = avail;
+            memcpy(sample + slen, line, n);
+            slen += n;
+            sample[slen] = '\0';
+        }
+    }
+    pclose(fp);
+
+    pthread_mutex_lock(&g_rt.clang_mu);
+    if (gen >= g_rt.clang_gen) {
+        g_rt.clang_gen   = gen;
+        g_rt.clang_warns = warns;
+        g_rt.clang_errs  = errs;
+        g_rt.clang_done  = 1;
+        snprintf(g_rt.clang_sample, sizeof(g_rt.clang_sample), "%s", sample);
+        g_rt.clang_dirty_redraw = 1;
+    }
+    pthread_mutex_unlock(&g_rt.clang_mu);
+
+    char msg[128];
+    snprintf(msg, sizeof(msg), "STATIC_CHECK gen=%d warnings=%d errors=%d", gen, warns, errs);
+    platform_emit_status(msg);
+    if (sample[0] && g_rt.status_fp) {
+        fputs(sample, g_rt.status_fp);
+        fflush(g_rt.status_fp);
+    }
+    return NULL;
+}
+
+void jit_start_bg_clang(int gen) {
+    pthread_mutex_lock(&g_rt.clang_mu);
+    g_rt.clang_gen  = gen;
+    g_rt.clang_done = 0;
+    pthread_mutex_unlock(&g_rt.clang_mu);
+    int *arg = (int *)malloc(sizeof(int));
+    if (!arg) return;
+    *arg = gen;
+    pthread_t th;
+    if (pthread_create(&th, NULL, bg_clang_worker, arg) == 0) {
+        pthread_detach(th);
+    } else {
+        free(arg);
+    }
+}
+
+/* ---- libtcc In-Memory JIT Compiler (Auto-GC of old TCCStates) ---- */
+#ifdef USE_LIBTCC_JIT
+typedef void (*TccBoundNewRegionFn)(void *p, size_t size);
+
+typedef struct {
+    int                 gen;
+    TCCState           *state;
+    TccBoundNewRegionFn bound_reg;
+} JitSlot;
+
+/* Keep only 2 live slots: active_gen and prev_gen (for instant rollback), freeing older ones! */
+static JitSlot g_slots[2] = { {0, NULL, NULL}, {0, NULL, NULL} };
+static int     g_next_gen = 0;
+static char    g_jit_err_buf[4096];
+static size_t  g_jit_err_len = 0;
+
+static JitSlot *find_slot(int gen) {
+    if (gen <= 0) return NULL;
+    for (int i = 0; i < 2; i++) {
+        if (g_slots[i].gen == gen && g_slots[i].state) return &g_slots[i];
+    }
+    return NULL;
+}
+
+static void store_new_slot(int gen, TCCState *s, TccBoundNewRegionFn reg) {
+    /* Replace whichever slot is NOT the current active_gen (so active_gen becomes rollback slot) */
+    int target = 0;
+    if (g_slots[0].gen == g_rt.active_gen && g_rt.active_gen > 0) target = 1;
+    if (g_slots[target].state) {
+        tcc_delete(g_slots[target].state);
+    }
+    g_slots[target].gen       = gen;
+    g_slots[target].state     = s;
+    g_slots[target].bound_reg = reg;
+}
+
+const char *jit_last_error(void) { return g_jit_err_buf; }
+int jit_total_gens(void) { return g_next_gen; }
+
+static int tcc_bt_cb(void *udata, void *pc, const char *file, int line, const char *func, const char *msg) {
+    (void)udata;
+    if (g_bt_msg[0] && strncmp(g_bt_msg, "BCHECK:", 7) == 0 && msg && strncmp(msg, "RUNTIME ERROR", 13) == 0) {
+        return 0;
+    }
+    if (msg && msg[0] && !g_bt_msg[0]) {
+        snprintf(g_bt_msg, sizeof(g_bt_msg), "%s", msg);
+    }
+    if (g_bt_count < MAX_BT_FRAMES) {
+        BtFrame *fr = &g_bt_frames[g_bt_count++];
+        fr->pc = pc;
+        snprintf(fr->file, sizeof(fr->file), "%s", file ? file : "");
+        fr->line = line;
+        snprintf(fr->func, sizeof(fr->func), "%s", func ? func : "");
+        snprintf(fr->msg, sizeof(fr->msg), "%s", msg ? msg : "");
+    }
+    return g_bt_count < MAX_BT_FRAMES ? 1 : 0;
+}
+
+static void register_jit_bounds_state(TccBoundNewRegionFn reg, void *app_state, U64 app_state_sz,
+                                      mu_Context *mu_ctx, const HostAPI *host_api, Arena *frame_arena) {
+    if (!g_rt.use_bounds || !reg) return;
+    if (app_state && app_state_sz > 0) reg(app_state, (size_t)app_state_sz);
+    for (int i = 0; i < g_rt.extension_count; i++) {
+        if (g_rt.extensions[i].vtable && g_rt.extensions[i].vtable_size > 0)
+            reg(g_rt.extensions[i].vtable, (size_t)g_rt.extensions[i].vtable_size);
+        if (g_rt.extensions[i].extra_region && g_rt.extensions[i].extra_size > 0)
+            reg(g_rt.extensions[i].extra_region, (size_t)g_rt.extensions[i].extra_size);
+    }
+    if (mu_ctx)               reg(mu_ctx, sizeof(mu_Context));
+    if (host_api)             reg((void *)host_api, sizeof(HostAPI));
+    if (frame_arena)          reg(frame_arena, sizeof(Arena));
+    if (g_rt.frame_arenas[0]) reg(g_rt.frame_arenas[0], FRAME_ARENA_SIZE);
+    if (g_rt.frame_arenas[1]) reg(g_rt.frame_arenas[1], FRAME_ARENA_SIZE);
+}
+
+void jit_register_bounds(int gen, void *state, U64 sz, mu_Context *ctx, const HostAPI *host, Arena *arena) {
+    JitSlot *sl = find_slot(gen);
+    if (!sl) return;
+    register_jit_bounds_state(sl->bound_reg, state, sz, ctx, host, arena);
+}
+
+static void bind_host_mu_symbols(TCCState *s) {
+    #define SYM(fn) tcc_add_symbol(s, #fn, (const void *)(fn))
+    SYM(mu_init); SYM(mu_begin); SYM(mu_end); SYM(mu_set_focus);
+    SYM(mu_get_id); SYM(mu_push_id); SYM(mu_pop_id);
+    SYM(mu_push_clip_rect); SYM(mu_pop_clip_rect); SYM(mu_get_clip_rect);
+    SYM(mu_get_current_container); SYM(mu_get_container);
+    SYM(mu_input_scroll); SYM(mu_draw_rect); SYM(mu_draw_box);
+    SYM(mu_draw_text); SYM(mu_draw_icon);
+    SYM(mu_draw_control_frame); SYM(mu_draw_control_text);
+    SYM(mu_layout_row); SYM(mu_layout_width); SYM(mu_layout_height);
+    SYM(mu_layout_begin_column); SYM(mu_layout_end_column);
+    SYM(mu_layout_set_next); SYM(mu_layout_next); SYM(mu_update_control);
+    SYM(mu_text); SYM(mu_label); SYM(mu_button_ex); SYM(mu_checkbox);
+    SYM(mu_textbox_ex); SYM(mu_slider_ex); SYM(mu_number_ex);
+    SYM(mu_header_ex); SYM(mu_begin_treenode_ex); SYM(mu_end_treenode);
+    SYM(mu_begin_window_ex); SYM(mu_end_window);
+    SYM(mu_open_popup); SYM(mu_begin_popup); SYM(mu_end_popup);
+    SYM(mu_begin_panel_ex); SYM(mu_end_panel);
+    SYM(mu_next_command);
+    #undef SYM
+}
+
+static void tcc_err_cb(void *opaque, const char *msg) {
+    (void)opaque;
+    if (g_jit_err_len + 2 < sizeof(g_jit_err_buf)) {
+        if (g_jit_err_len > 0) g_jit_err_buf[g_jit_err_len++] = '\n';
+        size_t n = strlen(msg);
+        size_t avail = sizeof(g_jit_err_buf) - 1 - g_jit_err_len;
+        if (n > avail) n = avail;
+        memcpy(g_jit_err_buf + g_jit_err_len, msg, n);
+        g_jit_err_len += n;
+        g_jit_err_buf[g_jit_err_len] = '\0';
+    }
+}
+
+int jit_compile_app(PluginProcs *procs, double *out_ms) {
+    double t0 = platform_now_sec();
+    g_jit_err_buf[0] = '\0';
+    g_jit_err_len = 0;
+
+    TCCState *s = tcc_new();
+    if (!s) return 0;
+
+    tcc_set_error_func(s, NULL, tcc_err_cb);
+    tcc_set_options(s, g_rt.use_bounds ? "-b -bt 16" : "-g -bt 16");
+    tcc_set_backtrace_func(s, NULL, tcc_bt_cb);
+    tcc_set_output_type(s, TCC_OUTPUT_MEMORY);
+    tcc_add_include_path(s, "vendor/unravel");
+    tcc_add_include_path(s, "vendor/c_deps");
+    tcc_add_include_path(s, "sdk");
+    tcc_add_include_path(s, g_rt.app_dir);
+    tcc_set_lib_path(s, "/home/munashe/.local/lib/tcc");
+    bind_host_mu_symbols(s);
+
+    if (tcc_add_file(s, g_rt.app_c_path) == -1 || tcc_relocate(s) < 0) {
+        if (out_ms) *out_ms = (platform_now_sec() - t0) * 1000.0;
+        tcc_delete(s);
+        return 0;
+    }
+
+    procs->api_version = tcc_get_symbol(s, "app_api_version");
+    procs->state_size  = tcc_get_symbol(s, "app_state_size");
+    procs->init        = tcc_get_symbol(s, "app_init");
+    procs->reloaded    = tcc_get_symbol(s, "app_reloaded");
+    procs->step        = tcc_get_symbol(s, "app_step");
+    procs->shutdown    = tcc_get_symbol(s, "app_shutdown");
+
+    if (!procs->state_size || !procs->init || !procs->reloaded || !procs->step || !procs->shutdown) {
+        tcc_delete(s);
+        return 0;
+    }
+    if (procs->api_version && procs->api_version() != PLATFORM_PLUGIN_API_VERSION) {
+        snprintf(g_jit_err_buf, sizeof(g_jit_err_buf), "plugin api_version mismatch (%u != %u)",
+                 procs->api_version(), PLATFORM_PLUGIN_API_VERSION);
+        tcc_delete(s);
+        return 0;
+    }
+
+    g_next_gen++;
+    TccBoundNewRegionFn reg = (TccBoundNewRegionFn)tcc_get_symbol(s, "__bound_new_region");
+    store_new_slot(g_next_gen, s, reg);
+    if (out_ms) *out_ms = (platform_now_sec() - t0) * 1000.0;
+    return 1;
+}
+
+static void rollback_to_prev(void) {
+    if (!g_rt.prev_procs.step || !g_rt.prev_state_backup) return;
+    g_rt.procs = g_rt.prev_procs;
+    g_rt.active_gen = g_rt.prev_gen;
+    free(g_rt.app_state);
+    g_rt.app_state = malloc((size_t)g_rt.prev_state_sz);
+    memcpy(g_rt.app_state, g_rt.prev_state_backup, (size_t)g_rt.prev_state_sz);
+    g_rt.app_state_sz = g_rt.prev_state_sz;
+    free(g_rt.state_schema);
+    g_rt.state_schema = g_rt.prev_state_schema ? strdup(g_rt.prev_state_schema) : NULL;
+    jit_register_bounds(g_rt.active_gen, g_rt.app_state, g_rt.app_state_sz,
+                        &g_rt.mu_ctx, &g_rt.host_api, &g_rt.frame_arena);
+    g_rt.procs.reloaded(g_rt.app_state, &g_rt.mu_ctx, &g_rt.host_api);
+}
+
+int jit_reload_app(int force, int *out_cached, int *out_crashed, int *out_repro_fixed,
+                   int *out_migrated, double *out_compile_ms, double *out_migrate_ms) {
+    if (out_cached)      *out_cached = 0;
+    if (out_crashed)     *out_crashed = 0;
+    if (out_repro_fixed) *out_repro_fixed = 0;
+    if (out_migrated)    *out_migrated = 0;
+    if (out_compile_ms)  *out_compile_ms = 0.0;
+    if (out_migrate_ms)  *out_migrate_ms = 0.0;
+
+    struct stat st_app, st_state;
+    int have_app   = (stat(g_rt.app_c_path, &st_app) == 0);
+    int have_state = (stat(g_rt.app_state_path, &st_state) == 0);
+    int app_changed   = have_app   && !platform_timespec_eq(st_app.st_mtim, g_rt.app_mtim);
+    int state_changed = have_state && !platform_timespec_eq(st_state.st_mtim, g_rt.state_mtim);
+
+    if (!force && !app_changed && !state_changed && !g_rt.has_crash_repro) {
+        if (out_cached) *out_cached = 1;
+        return 1;
+    }
+    if (have_app)   g_rt.app_mtim   = st_app.st_mtim;
+    if (have_state) g_rt.state_mtim = st_state.st_mtim;
+
+    PluginProcs next_procs;
+    double compile_ms = 0.0;
+    if (!jit_compile_app(&next_procs, &compile_ms)) {
+        jit_populate_compile_error(g_next_gen + 1, g_rt.active_gen, g_jit_err_buf);
+        g_rt.force_redraw = 1;
+        return 0;
+    }
+    if (out_compile_ms) *out_compile_ms = compile_ms;
+
+    /* Snapshot known-good code & AppState for crash rollback */
+    g_rt.prev_procs = g_rt.procs;
+    g_rt.prev_gen   = g_rt.active_gen;
+    free(g_rt.prev_state_backup);
+    g_rt.prev_state_backup = malloc((size_t)g_rt.app_state_sz);
+    if (g_rt.prev_state_backup) memcpy(g_rt.prev_state_backup, g_rt.app_state, (size_t)g_rt.app_state_sz);
+    g_rt.prev_state_sz = g_rt.app_state_sz;
+    free(g_rt.prev_state_schema);
+    g_rt.prev_state_schema = g_rt.state_schema ? strdup(g_rt.state_schema) : NULL;
+
+    int migrated = 0;
+    double migrate_ms = 0.0;
+    U64 next_sz = next_procs.state_size();
+    if (state_changed || next_sz != g_rt.app_state_sz) {
+        char *next_schema = jit_read_schema_for_marshal(g_rt.app_state_path);
+        void *next_state  = calloc(1, (size_t)next_sz);
+        if (jit_migrate_state_marshal(g_rt.state_schema, g_rt.app_state, next_schema, next_state, next_sz, &migrate_ms)) {
+            free(g_rt.app_state);
+            free(g_rt.state_schema);
+            g_rt.app_state    = next_state;
+            g_rt.app_state_sz = next_sz;
+            g_rt.state_schema = next_schema;
+            migrated          = 1;
+        } else {
+            free(next_state);
+            free(next_schema);
+        }
+    }
+    if (out_migrated)   *out_migrated = migrated;
+    if (out_migrate_ms) *out_migrate_ms = migrate_ms;
+
+    g_rt.procs = next_procs;
+    g_rt.active_gen = g_next_gen;
+    jit_register_bounds(g_rt.active_gen, g_rt.app_state, g_rt.app_state_sz,
+                        &g_rt.mu_ctx, &g_rt.host_api, &g_rt.frame_arena);
+    jit_start_bg_clang(g_rt.active_gen);
+
+    JitSlot *sl = find_slot(g_rt.active_gen);
+    g_bt_count = 0;
+    g_bt_msg[0] = '\0';
+    int crashed = 0, repro_fixed = 0;
+    if (sl && tcc_setjmp(sl->state, g_tcc_jmp, NULL) == 0) {
+        g_rt.procs.reloaded(g_rt.app_state, &g_rt.mu_ctx, &g_rt.host_api);
+        if (g_rt.has_crash_repro && g_rt.repro_state) {
+            void *test_state = calloc(1, (size_t)g_rt.app_state_sz);
+            if (g_rt.repro_state_sz == g_rt.app_state_sz &&
+                (!g_rt.repro_schema || !g_rt.state_schema || strcmp(g_rt.repro_schema, g_rt.state_schema) == 0)) {
+                memcpy(test_state, g_rt.repro_state, (size_t)g_rt.app_state_sz);
+            } else {
+                jit_migrate_state_marshal(g_rt.repro_schema, g_rt.repro_state, g_rt.state_schema,
+                                          test_state, g_rt.app_state_sz, NULL);
+            }
+            jit_register_bounds(g_rt.active_gen, test_state, g_rt.app_state_sz, NULL, NULL, NULL);
+            (void)g_rt.procs.step(test_state, &g_rt.frame_arena, &g_rt.mu_ctx, g_rt.repro_input);
+            free(test_state);
+            g_rt.has_crash_repro = 0;
+            repro_fixed = 1;
+            g_rt.overlay.active = 0;
+        } else {
+            g_rt.overlay.active = 0;
+            g_rt.force_redraw = 1;
+        }
+    } else {
+        crashed = 1;
+        jit_record_and_emit_crash(g_rt.active_gen, g_rt.prev_gen);
+        rollback_to_prev();
+        g_rt.force_redraw = 1;
+    }
+
+    if (out_crashed)     *out_crashed = crashed;
+    if (out_repro_fixed) *out_repro_fixed = repro_fixed;
+
+    if (!crashed) {
+        char line[256];
+        snprintf(line, sizeof(line),
+                 "COMPILE_OK gen=%d compile_ms=%.2f bounds=%d state_migrated=%d migrate_ms=%.2f state_bytes=%lu repro_fixed=%d",
+                 g_rt.active_gen, compile_ms, g_rt.use_bounds, migrated, migrate_ms,
+                 (unsigned long)g_rt.app_state_sz, repro_fixed);
+        platform_emit_status(line);
+    }
+    return 1;
+}
+
+FrameOutput jit_safe_step(FrameInput in, int *out_crashed) {
+    if (out_crashed) *out_crashed = 0;
+    FrameOutput out;
+    memset(&out, 0, sizeof(out));
+
+    jit_host_swap_arena();
+    if (g_rt.app_state_sz > g_rt.pre_step_cap) {
+        free(g_rt.pre_step_state);
+        g_rt.pre_step_state = malloc((size_t)g_rt.app_state_sz);
+        g_rt.pre_step_cap = g_rt.app_state_sz;
+    }
+    if (g_rt.pre_step_state) memcpy(g_rt.pre_step_state, g_rt.app_state, (size_t)g_rt.app_state_sz);
+
+    JitSlot *sl = find_slot(g_rt.active_gen);
+    g_bt_count = 0;
+    g_bt_msg[0] = '\0';
+    if (sl && tcc_setjmp(sl->state, g_tcc_jmp, NULL) == 0) {
+        out = g_rt.procs.step(g_rt.app_state, &g_rt.frame_arena, &g_rt.mu_ctx, in);
+    } else {
+        if (out_crashed) *out_crashed = 1;
+        if (g_rt.pre_step_state) {
+            free(g_rt.repro_state);
+            g_rt.repro_state = malloc((size_t)g_rt.app_state_sz);
+            if (g_rt.repro_state) {
+                memcpy(g_rt.repro_state, g_rt.pre_step_state, (size_t)g_rt.app_state_sz);
+                g_rt.repro_state_sz = g_rt.app_state_sz;
+                free(g_rt.repro_schema);
+                g_rt.repro_schema = g_rt.state_schema ? strdup(g_rt.state_schema) : NULL;
+                g_rt.repro_input = in;
+                g_rt.has_crash_repro = 1;
+            }
+        }
+        jit_record_and_emit_crash(g_rt.active_gen, g_rt.prev_gen);
+        rollback_to_prev();
+        if (g_rt.procs.step) {
+            out = g_rt.procs.step(g_rt.app_state, &g_rt.frame_arena, &g_rt.mu_ctx, in);
+        }
+        g_rt.force_redraw = 1;
+    }
+    return out;
+}
+
+typedef void (*EvalEntryFn)(void *st, Arena *arena, mu_Context *ctx, const HostAPI *host,
+                            PluginProcs *procs, FrameInput *in, StrBuf *out);
+
+void jit_eval_c_snippet(const char *snippet, FILE *reply, FrameInput *in) {
+    double t0 = platform_now_sec();
+    g_jit_err_buf[0] = '\0';
+    g_jit_err_len = 0;
+
+    TCCState *s = tcc_new();
+    if (!s) { fprintf(reply, "ERR eval_tcc_new_failed\n"); return; }
+
+    tcc_set_error_func(s, NULL, tcc_err_cb);
+    tcc_set_options(s, g_rt.use_bounds ? "-b -bt 8" : "-g -bt 8");
+    tcc_set_backtrace_func(s, NULL, tcc_bt_cb);
+    tcc_set_output_type(s, TCC_OUTPUT_MEMORY);
+    tcc_add_include_path(s, "vendor/unravel");
+    tcc_add_include_path(s, "vendor/c_deps");
+    tcc_add_include_path(s, "sdk");
+    tcc_add_include_path(s, g_rt.app_dir);
+    tcc_set_lib_path(s, "/home/munashe/.local/lib/tcc");
+    bind_host_mu_symbols(s);
+
+    size_t src_cap = strlen(snippet) + 512;
+    char *src = (char *)malloc(src_cap);
+    snprintf(src, src_cap,
+             "#include \"plugin_api.h\"\n"
+             "#include \"app_state.h\"\n"
+             "void eval_entry(AppState *st, Arena *arena, mu_Context *ctx, const HostAPI *host, "
+             "PluginProcs *procs, FrameInput *in, StrBuf *out) {\n"
+             "  (void)st; (void)arena; (void)ctx; (void)host; (void)procs; (void)in; (void)out;\n"
+             "%s\n"
+             "}\n", snippet);
+
+    if (tcc_compile_string(s, src) == -1 || tcc_relocate(s) < 0) {
+        double ms = (platform_now_sec() - t0) * 1000.0;
+        fprintf(reply, "ERR eval_compile_error eval_ms=%.2f\n%s\nEND\n", ms, g_jit_err_buf);
+        free(src);
+        tcc_delete(s);
+        return;
+    }
+    free(src);
+
+    EvalEntryFn entry = (EvalEntryFn)tcc_get_symbol(s, "eval_entry");
+    if (!entry) {
+        fprintf(reply, "ERR eval_no_entry\n");
+        tcc_delete(s);
+        return;
+    }
+
+    char out_mem[8192];
+    StrBuf out_sb = sb_from_buf(out_mem, sizeof(out_mem));
+    TccBoundNewRegionFn reg = (TccBoundNewRegionFn)tcc_get_symbol(s, "__bound_new_region");
+    if (reg) {
+        register_jit_bounds_state(reg, g_rt.app_state, g_rt.app_state_sz,
+                                  &g_rt.mu_ctx, &g_rt.host_api, &g_rt.frame_arena);
+        reg(&g_rt.procs, sizeof(PluginProcs));
+        reg(in, sizeof(FrameInput));
+        reg(&out_sb, sizeof(StrBuf));
+        reg(out_mem, sizeof(out_mem));
+    }
+
+    g_bt_count = 0; g_bt_msg[0] = '\0';
+    if (tcc_setjmp(s, g_tcc_jmp, NULL) == 0) {
+        entry(g_rt.app_state, &g_rt.frame_arena, &g_rt.mu_ctx, &g_rt.host_api, &g_rt.procs, in, &out_sb);
+        double ms = (platform_now_sec() - t0) * 1000.0;
+        fprintf(reply, "OK eval_ms=%.2f\n", ms);
+        if (out_sb.len > 0) {
+            fwrite(out_sb.buf, 1, (size_t)out_sb.len, reply);
+            if (out_sb.buf[out_sb.len - 1] != '\n') fputc('\n', reply);
+        }
+        fprintf(reply, "END\n");
+    } else {
+        double ms = (platform_now_sec() - t0) * 1000.0;
+        fprintf(reply, "ERR eval_trap eval_ms=%.2f msg=%s\n", ms, g_bt_msg[0] ? g_bt_msg : "trap");
+        for (int i = 0; i < g_bt_count; i++) {
+            fprintf(reply, "  #%d %s() at %s:%d\n", i, g_bt_frames[i].func, g_bt_frames[i].file, g_bt_frames[i].line);
+        }
+        fprintf(reply, "END\n");
+    }
+    tcc_delete(s);
+}
+
+void jit_shutdown_all(void) {
+    for (int i = 0; i < 2; i++) {
+        if (g_slots[i].state) {
+            tcc_delete(g_slots[i].state);
+            g_slots[i].state = NULL;
+            g_slots[i].gen = 0;
+        }
+    }
+}
+#endif

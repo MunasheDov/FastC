@@ -11,3 +11,5 @@ libinfoapp_app.so.tmp
 *.o
 *.so
 *.tmp
+build/
+apps/*/.save/
