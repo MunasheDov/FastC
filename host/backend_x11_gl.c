@@ -1,4 +1,4 @@
-#include "platform_internal.h"
+#include "host_internal.h"
 #include <X11/Xlib.h>
 #include <X11/Xutil.h>
 #include <X11/Xatom.h>

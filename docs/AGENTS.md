@@ -1,29 +1,29 @@
-LIVE-C AGENT DEVELOPMENT PLATFORM (AGENTS.txt)
+FASTC — LIVE-C AGENT DEVELOPMENT PLATFORM
 ==============================================
 A 3-5 ms in-memory C JIT app platform for tight live iteration while a human
 watches the desktop window.
 
 1. QUICK START
 --------------
-Build the platform and UDP control CLI (`ctl`):
-  make -f Makefile.c platform ctl
+Build the single `fastc` binary (host + `fastc ctl` client):
+  make fastc
 
-Start the host ONCE and keep it running (only restart if you edit platform/ or sdk/):
-  ./live_platform --app apps/<name> &
-  ./ctl help
+Start the host ONCE and keep it running (only restart if you edit host/ or include/):
+  ./bin/fastc --app apps/<name> &
+  bin/fastc ctl help
 
 Useful host flags: `--size WxH`, `--headless` (no X11, for CI/agent tests),
 `--no-watch` (disable 100ms auto-reload), `--udp-port <N>`, `--jit-bench`.
 
 2. WRITING A PLUGIN (`apps/<name>/`)
 ------------------------------------
-Read `sdk/plugin_api.h` and `apps/demo/app.c` first. Create two files:
+Read `include/plugin_api.h` and `apps/demo/app.c` first. Create two files:
   - `app_state.h`: Pure-data `typedef struct { ... } AppState;` using flat
     Dependable C types (`int32`, `uint32`, `uint8`, `float`, `double`, 1D fixed
     arrays). No pointers or `#define` macros inside the struct. Schema changes
     migrate live across reloads via Unravel/Marshal (~0.1 ms).
   - `app.c`: 100% libc-free C (include ONLY `"plugin_api.h"` and `"app_state.h"`).
-    Use `sdk/base.h` (`Arena`, `Temp`, `String8`, `StrBuf`, `Min`/`Max`/`Clamp`)
+    Use `include/base.h` (`Arena`, `Temp`, `String8`, `StrBuf`, `Min`/`Max`/`Clamp`)
     and `microui` (`mu_draw_rect`, `mu_draw_box`, `mu_draw_text`, `mu_draw_icon`,
     `mu_button`, `mu_textbox`, etc.). Export:
       U32 app_api_version(void);
@@ -48,15 +48,15 @@ Built-in HostAPI & FrameInput highlights:
 3. LIVE ITERATION TOOLKIT (SORTED BY UTILITY)
 ---------------------------------------------
 Edit `app.c` or `app_state.h`, then drive the running app without restarting:
-  1. `./ctl reload`                  Synchronous ~3 ms compile + Marshal migrate + crash replay
+  1. `bin/fastc ctl reload`                  Synchronous ~3 ms compile + Marshal migrate + crash replay
                                      (skips if unchanged; use `reload force` to force)
-  2. `./ctl warnings`                Async `clang -Wall -Wextra -Wshadow -Wconversion` check
-  3. `./ctl dump layout text|rects`  Exact pixel coords of drawn text/rects (cheap; check before screenshots)
-  4. `./ctl screenshot /tmp/ui.png`  Fresh framebuffer PNG for visual inspection
-  5. `./ctl eval '<C statements>'`   ~1.4 ms in-memory C assertions/state setup (`st, arena, ctx, host, procs, in, out`)
-  6. `./ctl step <N> [dt_ms]`        Run N deterministic frames immediately (no sleep races)
-  7. `./ctl input key|keydown|keyup <k>` / `click <x> <y>` / `scroll <dx> <dy>`
-  8. `./ctl dump state [field]`      Live Marshal dump of `AppState` (optional field filter)
+  2. `bin/fastc ctl warnings`                Async `clang -Wall -Wextra -Wshadow -Wconversion` check
+  3. `bin/fastc ctl dump layout text|rects`  Exact pixel coords of drawn text/rects (cheap; check before screenshots)
+  4. `bin/fastc ctl screenshot /tmp/ui.png`  Fresh framebuffer PNG for visual inspection
+  5. `bin/fastc ctl eval '<C statements>'`   ~1.4 ms in-memory C assertions/state setup (`st, arena, ctx, host, procs, in, out`)
+  6. `bin/fastc ctl step <N> [dt_ms]`        Run N deterministic frames immediately (no sleep races)
+  7. `bin/fastc ctl input key|keydown|keyup <k>` / `click <x> <y>` / `scroll <dx> <dy>`
+  8. `bin/fastc ctl dump state [field]`      Live Marshal dump of `AppState` (optional field filter)
   9. Batch commands by separating lines in one UDP packet, or send `0x01` + binary Marshal packet.
 
 4. SAFETY GUARANTEES (ON BY DEFAULT)
@@ -64,4 +64,4 @@ Edit `app.c` or `app_state.h`, then drive the running app without restarting:
   - libtcc `-b` array/pointer bounds checking + exact file:line backtraces.
   - Double-buffered `mprotect` frame arenas (dangling frame pointers fault immediately).
   - Automatic rollback of BOTH code and AppState on any trap + crash-frame replay.
-  - Plain-text replies + log (`/tmp/live_platform.log`), never JSON.
+  - Plain-text replies + log (`/tmp/fastc.log`), never JSON.

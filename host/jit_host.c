@@ -1,4 +1,4 @@
-#include "platform_internal.h"
+#include "host_internal.h"
 #include <dlfcn.h>
 #include <fcntl.h>
 #include <sys/mman.h>
@@ -422,7 +422,7 @@ static void *bg_clang_worker(void *arg) {
     char cmd[1024];
     snprintf(cmd, sizeof(cmd),
              "clang -fsyntax-only -Wall -Wextra -Wshadow -Wconversion "
-             "-Ivendor/unravel -Ivendor/c_deps -Isdk -I%s %s 2>&1",
+             "-Ithird_party/unravel -Ithird_party/microui -Ithird_party/stb -Iinclude -I%s %s 2>&1",
              g_rt.app_dir, g_rt.app_c_path);
     FILE *fp = popen(cmd, "r");
     if (!fp) return NULL;
@@ -610,9 +610,10 @@ int jit_compile_app(PluginProcs *procs, double *out_ms) {
     tcc_set_options(s, g_rt.use_bounds ? "-b -bt 16" : "-g -bt 16");
     tcc_set_backtrace_func(s, NULL, tcc_bt_cb);
     tcc_set_output_type(s, TCC_OUTPUT_MEMORY);
-    tcc_add_include_path(s, "vendor/unravel");
-    tcc_add_include_path(s, "vendor/c_deps");
-    tcc_add_include_path(s, "sdk");
+    tcc_add_include_path(s, "third_party/unravel");
+    tcc_add_include_path(s, "third_party/microui");
+    tcc_add_include_path(s, "third_party/stb");
+    tcc_add_include_path(s, "include");
     tcc_add_include_path(s, g_rt.app_dir);
     tcc_set_lib_path(s, "/home/munashe/.local/lib/tcc");
     bind_host_mu_symbols(s);
@@ -834,9 +835,10 @@ void jit_eval_c_snippet(const char *snippet, FILE *reply, FrameInput *in) {
     tcc_set_options(s, g_rt.use_bounds ? "-b -bt 8" : "-g -bt 8");
     tcc_set_backtrace_func(s, NULL, tcc_bt_cb);
     tcc_set_output_type(s, TCC_OUTPUT_MEMORY);
-    tcc_add_include_path(s, "vendor/unravel");
-    tcc_add_include_path(s, "vendor/c_deps");
-    tcc_add_include_path(s, "sdk");
+    tcc_add_include_path(s, "third_party/unravel");
+    tcc_add_include_path(s, "third_party/microui");
+    tcc_add_include_path(s, "third_party/stb");
+    tcc_add_include_path(s, "include");
     tcc_add_include_path(s, g_rt.app_dir);
     tcc_set_lib_path(s, "/home/munashe/.local/lib/tcc");
     bind_host_mu_symbols(s);

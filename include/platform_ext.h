@@ -5,7 +5,7 @@
 
 /*
  * Platform extension registration hooks (called by optional app-specific C files
- * linked into the host binary, keeping platform/ 100% app-agnostic).
+ * linked into the host binary, keeping host/ 100% app-agnostic).
  */
 extern void *platform_vm_alloc_guarded(usize payload_bytes, usize *out_aligned, usize *out_total);
 extern void  platform_vm_protect(void *ptr, usize aligned_bytes, int writable);

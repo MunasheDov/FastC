@@ -43,7 +43,7 @@ Workflow B: Option C Unix Domain Socket (/tmp/infoapp.sock + poll() wakeup)
   Test 4b (dump layout microui rects/text/clips)   :    0.10 ms  (zero edits)
 
 Workflow C: Reusable Plugin Platform + Portable UDP (127.0.0.1) + On-the-Fly C eval
-  ./live_platform --app apps/demo (on-the-fly eval):    1.36 ms  (compile + bounds-checked run)
+  bin/fastc --app apps/demo (on-the-fly eval):    1.36 ms  (compile + bounds-checked run)
   Test 1 (Edit -> UDP reload -> OK)                :   11.76 ms  (best 7.53 ms, -b bounds ON)
   Test 2 (Trap -> Crash -> Fix -> CRASH_REPRO_FIX) :   52.03 ms  (best 43.16 ms)
   Test 3 (C eval 8-frame headless layout audit)    :   17.25 ms  (1078 mu cmds audited, 2.15 ms/frame)

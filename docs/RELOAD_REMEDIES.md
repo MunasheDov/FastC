@@ -103,7 +103,7 @@ update requires distinguishing "state" (must migrate) from "code"
 (replaced). Smalltalk images and Lisp "pour folle" traditions cheat by
 making everything persistent (the image IS the state); C has no image,
 so the discipline must be explicit. Fleury's Arena/Temp pattern in
-sdk/base.h already encodes "transient vs persistent allocation" —
+include/base.h already encodes "transient vs persistent allocation" —
 globals bypass that taxonomy entirely.
 
 Remedies:
@@ -113,7 +113,7 @@ Remedies:
      MASKS, KICKS_*, PIECE_COLORS) are fine and idiomatic; mutable
      globals are the bug. Report as STATIC_CHECK warnings=MUTABLE_GLOBAL.
      This follows the "make illegal states unrepresentable / detectable"
-     line from the Dependable C philosophy already in sdk/: restrict
+     line from the Dependable C philosophy already in include/: restrict
      the language subset so migration is total.
   C2: Provide a blessed escape hatch: a host-owned `AppScratch` region
      (like extensions' extra_region) for caches that legitimately want

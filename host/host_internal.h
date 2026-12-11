@@ -1,5 +1,5 @@
-#ifndef PLATFORM_INTERNAL_H
-#define PLATFORM_INTERNAL_H
+#ifndef HOST_INTERNAL_H
+#define HOST_INTERNAL_H
 
 #define _GNU_SOURCE
 #include <stdio.h>
@@ -185,4 +185,4 @@ float backend_measure_text(int32 font_tag, float font_px, const char *text, int3
 void  backend_set_clipboard(const char *text);
 S32   backend_upload_texture(S32 tex_id, S32 w, S32 h, const U8 *rgba);
 
-#endif /* PLATFORM_INTERNAL_H */
+#endif /* HOST_INTERNAL_H */

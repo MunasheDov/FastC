@@ -1,12 +1,13 @@
 /*
- * Live-C Platform Entry Point (~200 LOC).
+ * FastC Host Entry Point (~250 LOC).
  * Orchestrates modular layers:
- *   - platform/jit_host.c       : libtcc JIT, -b bounds, Marshal migration, crash replay, clang check
- *   - platform/ctl_server.c     : Localhost UDP RPC server (text + binary Marshal + C eval)
- *   - platform/backend_x11_gl.c : Window, OpenGL, multi-size fonts, RGBA textures, X11 input, headless
+ *   - host/jit_host.c       : libtcc JIT, -b bounds, Marshal migration, crash replay, clang check
+ *   - host/ctl_server.c     : Localhost UDP RPC server (text + binary Marshal + C eval)
+ *   - host/backend_x11_gl.c : Window, OpenGL, multi-size fonts, RGBA textures, X11 input, headless
+ *   - ctl/main.c            : `fastc ctl ...` UDP control client (same binary)
  */
 
-#include "platform_internal.h"
+#include "host_internal.h"
 #include <poll.h>
 #include <signal.h>
 
@@ -17,7 +18,12 @@ static void handle_sigint(int sig) {
     g_rt.running = 0;
 }
 
+int ctl_main(int argc, char **argv);
+
 int main(int argc, char **argv) {
+    if (argc >= 2 && strcmp(argv[1], "ctl") == 0) {
+        return ctl_main(argc - 1, argv + 1);
+    }
     memset(&g_rt, 0, sizeof(g_rt));
     pthread_mutex_init(&g_rt.clang_mu, NULL);
     snprintf(g_rt.app_dir, sizeof(g_rt.app_dir), "apps/demo");
@@ -25,7 +31,7 @@ int main(int argc, char **argv) {
     g_rt.use_bounds  = 1;
     g_rt.win_w       = 1280;
     g_rt.win_h       = 800;
-    g_rt.status_path = "/tmp/live_platform.log";
+    g_rt.status_path = "/tmp/fastc.log";
     g_rt.running     = 1;
 
     int jit_bench_only = 0;
@@ -73,7 +79,7 @@ int main(int argc, char **argv) {
     snprintf(g_rt.app_c_path,     sizeof(g_rt.app_c_path),     "%s/app.c",       g_rt.app_dir);
     snprintf(g_rt.app_state_path, sizeof(g_rt.app_state_path), "%s/app_state.h", g_rt.app_dir);
 
-    g_rt.status_path = status_out_path ? status_out_path : "/tmp/live_platform.log";
+    g_rt.status_path = status_out_path ? status_out_path : "/tmp/fastc.log";
     g_rt.status_fp   = fopen(g_rt.status_path, "w");
 
     signal(SIGINT,  handle_sigint);

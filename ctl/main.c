@@ -1,6 +1,6 @@
 /*
- * ctl - Tiny portable UDP control client for live_platform (compiles with tcc in ~5 ms).
- * Usage: ./ctl [--port <N>] [--timeout <sec>] <command...>
+ * fastc ctl - UDP control client for the FastC host (same binary).
+ * Usage: bin/fastc ctl [--port <N>] [--timeout <sec>] <command...>
  */
 
 #include <stdio.h>
@@ -14,24 +14,24 @@
 
 static void print_usage(FILE *fp) {
     fprintf(fp,
-        "ctl - UDP control client for live_platform (127.0.0.1)\n"
+        "fastc ctl - UDP control client for FastC host (127.0.0.1)\n"
         "USAGE:\n"
-        "  ./ctl [--port <port>] [--timeout <sec>] <command...>\n"
-        "  ./ctl --usage | --help\n"
+        "  bin/fastc ctl [--port <port>] [--timeout <sec>] <command...>\n"
+        "  bin/fastc ctl --usage | --help\n"
         "EXAMPLES:\n"
-        "  ./ctl help\n"
-        "  ./ctl ping\n"
-        "  ./ctl reload\n"
-        "  ./ctl warnings\n"
-        "  ./ctl dump layout text\n"
-        "  ./ctl screenshot /tmp/frame.png\n"
-        "  ./ctl eval 'sb_cstr(out, \"score=\"); sb_s64(out, st->score);'\n"
-        "  ./ctl step 30 16.67\n"
-        "  ./ctl input key left\n"
-        "  ./ctl dump state score\n");
+        "  bin/fastc ctl help\n"
+        "  bin/fastc ctl ping\n"
+        "  bin/fastc ctl reload\n"
+        "  bin/fastc ctl warnings\n"
+        "  bin/fastc ctl dump layout text\n"
+        "  bin/fastc ctl screenshot /tmp/frame.png\n"
+        "  bin/fastc ctl eval 'sb_cstr(out, \"score=\"); sb_s64(out, st->score);'\n"
+        "  bin/fastc ctl step 30 16.67\n"
+        "  bin/fastc ctl input key left\n"
+        "  bin/fastc ctl dump state score\n");
 }
 
-int main(int argc, char **argv) {
+int ctl_main(int argc, char **argv) {
     int port = 9876;
     int timeout_sec = 2;
     int arg_start = 1;
@@ -88,7 +88,7 @@ int main(int argc, char **argv) {
     close(fd);
     if (got < 0) {
         fprintf(stderr,
-                "ERR timeout after=%ds port=%d hint=\"live_platform may not be running or may be blocked; check /tmp/live_platform.log\"\n",
+                "ERR timeout after=%ds port=%d hint=\"fastc host may not be running or may be blocked; check /tmp/fastc.log\"\n",
                 timeout_sec, port);
         return 1;
     }

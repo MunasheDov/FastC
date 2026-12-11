@@ -1,6 +1,6 @@
 /*
  * Minimal 100% libc-free demo plugin (~75 LOC) proving the reusable platform
- * runs any app via: ./platform --app apps/demo
+ * runs any app via: bin/fastc --app apps/demo
  */
 
 #include "plugin_api.h"

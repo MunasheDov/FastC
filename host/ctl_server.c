@@ -1,4 +1,4 @@
-#include "platform_internal.h"
+#include "host_internal.h"
 #include <fcntl.h>
 #include <sys/socket.h>
 #include <netinet/in.h>
@@ -78,21 +78,22 @@ const char *platform_suggest(const char *got, const char *const *candidates, int
 
 void ctl_print_cli_usage(FILE *fp) {
     fprintf(fp,
-        "live_platform - Live-C libtcc JIT application host (5 ms reloads, -b bounds, UDP RPC)\n"
+        "fastc - FastC libtcc JIT application host (5 ms reloads, -b bounds, UDP RPC)\n"
         "USAGE:\n"
-        "  ./live_platform [--app <dir>] [--udp-port <port>] [--size <WxH>] [--headless]\n"
-        "                  [--no-watch] [--no-bounds] [--status-out <path>] [--jit-bench] [--help]\n"
+        "  bin/fastc [--app <dir>] [--udp-port <port>] [--size <WxH>] [--headless]\n"
+        "            [--no-watch] [--no-bounds] [--status-out <path>] [--jit-bench] [--help]\n"
+        "  bin/fastc ctl [--port <port>] [--timeout <sec>] <command...>\n"
         "FLAGS:\n"
         "  --app <dir>         Plugin directory containing app.c and app_state.h (default: apps/demo)\n"
         "  --udp-port <port>   Localhost UDP control port on 127.0.0.1 (default: 9876, 0=disable)\n"
         "  --size <WxH>        Initial window / virtual viewport size (default: 1280x800)\n"
         "  --headless          Run without X11/GL window (for CI / agent-only testing)\n"
-        "  --no-watch          Disable 100ms file-watcher auto-reload (use `./ctl reload` explicitly)\n"
+        "  --no-watch          Disable 100ms file-watcher auto-reload (use `fastc ctl reload` explicitly)\n"
         "  --no-bounds         Disable libtcc -b bounds checking (default: ON)\n"
-        "  --status-out <path> Plain-text status/crash log file (default: /tmp/live_platform.log)\n"
+        "  --status-out <path> Plain-text status/crash log file (default: /tmp/fastc.log)\n"
         "  --jit-bench         Run 4 in-memory JIT compiles and exit\n"
         "  --help, --usage     Print this compact index and exit\n"
-        "UDP COMMANDS (use `./ctl help` or send `help` to 127.0.0.1:<port>):\n"
+        "UDP COMMANDS (use `bin/fastc ctl help` or send `help` to 127.0.0.1:<port>):\n"
         "  ping | reload [force] | step <N> [dt_ms] | eval <C> | input click|scroll|key|keydown|keyup\n"
         "  screenshot <path.png> | dump state [field] | dump layout [all|text|rects] | warnings | help [cmd]\n");
 }

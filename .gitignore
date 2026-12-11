@@ -1,7 +1,6 @@
-/live_platform
-/ctl
 *.o
 *.so
 *.tmp
 /build/
+/bin/
 apps/*/.save/

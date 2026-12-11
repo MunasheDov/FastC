@@ -1,5 +1,5 @@
-#ifndef INFOAPP_BASE_H
-#define INFOAPP_BASE_H
+#ifndef FASTC_BASE_H
+#define FASTC_BASE_H
 
 /*
  * Freestanding, zero-libc-header base layer.
@@ -339,4 +339,4 @@ internal inline const char *sb_cstr_out(StrBuf *sb) {
     return sb->buf ? (const char *)sb->buf : "";
 }
 
-#endif /* INFOAPP_BASE_H */
+#endif /* FASTC_BASE_H */

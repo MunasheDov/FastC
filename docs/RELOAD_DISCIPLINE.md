@@ -1,12 +1,12 @@
 LIVE-C PLATFORM — HOT-RELOAD DISCIPLINE / AGENT GOTCHAS
 ========================================================
-Notes from tracing platform/jit_host.c + ctl_server.c against
+Notes from tracing host/jit_host.c + ctl_server.c against
 apps/tetris (branch app/tetris) and apps/demo (current tree).
 Companion to AGENTS.txt and BENCHMARKS.txt.
 
 1. HOW RELOAD ACTUALLY WORKS
 ----------------------------
-jit_reload_app() (platform/jit_host.c):
+jit_reload_app() (host/jit_host.c):
   - jit_compile_app() builds a FRESH TCCState (tcc_new -> tcc_add_file ->
     tcc_relocate). Two TCCStates are kept resident: active gen + prev gen
     (rollback slot). Older slots are tcc_delete()'d.
@@ -19,7 +19,7 @@ jit_reload_app() (platform/jit_host.c):
   - Bounds (-b) are re-registered for the new gen: app_state, mu_ctx,
     host_api, frame arena, extension vtables.
   - procs.reloaded(state, &mu_ctx, &host_api) is called under tcc_setjmp.
-    app_init() runs exactly ONCE, at process start (platform.c).
+    app_init() runs exactly ONCE, at process start (host/main.c).
 
 So mutable state must live in AppState, and app_reloaded() is where all
 rebinding happens:
@@ -78,7 +78,7 @@ D. Pointer / string / nested field inside AppState
 ---------------
 Fault catching covers libtcc -b bounds traps (tcc_setjmp + backtrace
 callback) and frame-arena dangling pointers (mprotect PROT_NONE on the
-inactive 4 MB arena). There is NO SIGSEGV handler in platform/ (only
+inactive 4 MB arena). There is NO SIGSEGV handler in host/ (only
 SIGINT/SIGTERM). A wild dereference that is not -b-instrumented — e.g.
 through a cached raw pointer held in a global, or in host-compiled
 extension code — can still take the whole host down. "Reload never
@@ -86,7 +86,7 @@ wedges the host" holds for instrumented accesses only.
 
 4. AGENT WORKFLOW COSTS (BENCHMARKS.txt, Workflow C: UDP platform)
 ------------------------------------------------------------------
-  Edit -> ./ctl reload -> OK           : ~11.8 ms median (7.5 best)
+  Edit -> bin/fastc ctl reload -> OK           : ~11.8 ms median (7.5 best)
   Trap -> crash -> fix -> REPRO_FIXED  : ~52.0 ms median (43.2 best)
   dump state (live Marshal print)      : ~0.15 ms
   dump layout text|rects               : ~0.07 ms
