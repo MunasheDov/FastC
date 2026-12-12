@@ -83,12 +83,14 @@ Prospero (in ~/.config/prospero/prospero.ini):
 Project `.mcp.json` in the repo root (Claude Code style):
   {"mcpServers": {"fastc": {"command": "bin/fastc", "args": ["mcp"]}}}
 
-Tools: fastc_ping, fastc_reload, fastc_step, fastc_eval, fastc_screenshot,
-fastc_dump_state/input/layout, fastc_warnings, fastc_input_key/click/scroll/
-text, fastc_batch. With no host reachable, initialize/tools/list still work
-and calls return isError "host not reachable". Trust note: fastc_eval and
-fastc_batch can mutate live AppState — leave the server untrusted (asks
-first) unless the session is yours alone.
+Tools (bare names; harnesses expose them namespaced, e.g. Prospero's
+mcp__fastc__ping): ping, reload, step, eval, screenshot, dump_state,
+dump_input, dump_layout, warnings, input_key, input_click, input_scroll,
+input_text, batch. Legacy fastc_-prefixed spellings still dispatch.
+With no host reachable, initialize/tools/list still work and calls return
+isError "host not reachable". Trust note: eval and batch can mutate live
+AppState — leave the server untrusted (asks first) unless the session is
+yours alone.
 
 4. SAFETY GUARANTEES (ON BY DEFAULT)
 ------------------------------------

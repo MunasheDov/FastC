@@ -10,10 +10,10 @@
  * returned as MCP text content. If no host answers, the call returns an
  * isError result saying so (initialize/tools still work).
  *
- * Tools: fastc_ping, fastc_reload, fastc_step, fastc_eval, fastc_screenshot,
- *        fastc_dump_state, fastc_dump_input, fastc_dump_layout,
- *        fastc_warnings, fastc_input_key, fastc_input_click,
- *        fastc_input_scroll, fastc_input_text, fastc_batch
+ * Tools (bare names; harness exposes as mcp__fastc__<tool>): ping, reload,
+ *        step, eval, screenshot, dump_state, dump_input, dump_layout,
+ *        warnings, input_key, input_click, input_scroll, input_text, batch.
+ *        Legacy fastc_-prefixed spellings are accepted as aliases.
  */
 
 #include <stdio.h>
@@ -221,20 +221,20 @@ static int host_call(const char *packet, char *reply, size_t cap, char *errbuf, 
 static void send_tools_list(FILE *fp, const char *id_json) {
     fprintf(fp,
         "{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"tools\":["
-        "{\"name\":\"fastc_ping\",\"description\":\"Ping the running FastC host (app, gen, bounds, headless, overlay).\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}},"
-        "{\"name\":\"fastc_reload\",\"description\":\"Hot-reload the app plugin (JIT compile + Marshal migrate + crash replay).\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"force\":{\"type\":\"boolean\",\"description\":\"Force recompile even if unchanged.\"}}}},"
-        "{\"name\":\"fastc_step\",\"description\":\"Run N deterministic frames immediately (no sleep races).\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"frames\":{\"type\":\"integer\",\"description\":\"Frames to run (1..600).\"},\"dt_ms\":{\"type\":\"number\",\"description\":\"Frame dt in ms (default 16.67).\"}},\"required\":[\"frames\"]}},"
-        "{\"name\":\"fastc_eval\",\"description\":\"Compile and run C inside the live app (vars: st, arena, ctx, host, procs, in, prev, out). Mutates live state.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"code\":{\"type\":\"string\",\"description\":\"C statements; append output with sb_cstr(out,...)/sb_s64(out,...).\"}},\"required\":[\"code\"]}},"
-        "{\"name\":\"fastc_screenshot\",\"description\":\"Render a fresh frame and save a PNG (or PPM). Windowed host only.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"Output path, e.g. /tmp/frame.png\"}},\"required\":[\"path\"]}},"
-        "{\"name\":\"fastc_dump_state\",\"description\":\"Marshal dump of live AppState (optional substring field filter).\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"field\":{\"type\":\"string\",\"description\":\"Optional field substring filter.\"}}}},"
-        "{\"name\":\"fastc_dump_input\",\"description\":\"Marshal dump of last completed FrameInput (optional substring filter).\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"field\":{\"type\":\"string\",\"description\":\"Optional field substring filter.\"}}}},"
-        "{\"name\":\"fastc_dump_layout\",\"description\":\"Dump microui draw commands with exact pixel coords (cheap; check before screenshots).\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"mode\":{\"type\":\"string\",\"description\":\"all | text | rects (default all).\"}}}},"
-        "{\"name\":\"fastc_warnings\",\"description\":\"Latest async clang warnings check for the active app.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}},"
-        "{\"name\":\"fastc_input_key\",\"description\":\"Inject a key tap/hold/release. Consumed on the next frame.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"action\":{\"type\":\"string\",\"description\":\"key (tap) | keydown (hold) | keyup (release).\"},\"key\":{\"type\":\"string\",\"description\":\"left,right,up,down,space,enter,esc,backspace,tab,shift,ctrl,alt,a-z,0-9\"}},\"required\":[\"action\",\"key\"]}},"
-        "{\"name\":\"fastc_input_click\",\"description\":\"Inject a left mouse click (went_down+went_up in one frame, or held with mousedown/mouseup).\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"x\":{\"type\":\"integer\"},\"y\":{\"type\":\"integer\"},\"action\":{\"type\":\"string\",\"description\":\"click (default) | mousedown | mouseup.\"}},\"required\":[\"x\",\"y\"]}},"
-        "{\"name\":\"fastc_input_scroll\",\"description\":\"Inject a scroll wheel delta (also forwarded to microui).\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"dx\":{\"type\":\"number\"},\"dy\":{\"type\":\"number\"}},\"required\":[\"dx\",\"dy\"]}},"
-        "{\"name\":\"fastc_input_text\",\"description\":\"Inject typed runes for the next frame (get_typed_runes / microui textbox).\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"text\":{\"type\":\"string\"}},\"required\":[\"text\"]}},"
-        "{\"name\":\"fastc_batch\",\"description\":\"Send several newline-separated ctl commands as ONE atomic packet (eval not allowed inside).\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"commands\":{\"type\":\"string\",\"description\":\"Newline-separated ctl commands.\"}},\"required\":[\"commands\"]}}"
+        "{\"name\":\"ping\",\"description\":\"Ping the running FastC host (app, gen, bounds, headless, overlay).\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}},"
+        "{\"name\":\"reload\",\"description\":\"Hot-reload the app plugin (JIT compile + Marshal migrate + crash replay).\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"force\":{\"type\":\"boolean\",\"description\":\"Force recompile even if unchanged.\"}}}},"
+        "{\"name\":\"step\",\"description\":\"Run N deterministic frames immediately (no sleep races).\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"frames\":{\"type\":\"integer\",\"description\":\"Frames to run (1..600).\"},\"dt_ms\":{\"type\":\"number\",\"description\":\"Frame dt in ms (default 16.67).\"}},\"required\":[\"frames\"]}},"
+        "{\"name\":\"eval\",\"description\":\"Compile and run C inside the live app (vars: st, arena, ctx, host, procs, in, prev, out). Mutates live state.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"code\":{\"type\":\"string\",\"description\":\"C statements; append output with sb_cstr(out,...)/sb_s64(out,...).\"}},\"required\":[\"code\"]}},"
+        "{\"name\":\"screenshot\",\"description\":\"Render a fresh frame and save a PNG (or PPM). Windowed host only.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"Output path, e.g. /tmp/frame.png\"}},\"required\":[\"path\"]}},"
+        "{\"name\":\"dump_state\",\"description\":\"Marshal dump of live AppState (optional substring field filter).\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"field\":{\"type\":\"string\",\"description\":\"Optional field substring filter.\"}}}},"
+        "{\"name\":\"dump_input\",\"description\":\"Marshal dump of last completed FrameInput (optional substring filter).\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"field\":{\"type\":\"string\",\"description\":\"Optional field substring filter.\"}}}},"
+        "{\"name\":\"dump_layout\",\"description\":\"Dump microui draw commands with exact pixel coords (cheap; check before screenshots).\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"mode\":{\"type\":\"string\",\"description\":\"all | text | rects (default all).\"}}}},"
+        "{\"name\":\"warnings\",\"description\":\"Latest async clang warnings check for the active app.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}},"
+        "{\"name\":\"input_key\",\"description\":\"Inject a key tap/hold/release. Consumed on the next frame.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"action\":{\"type\":\"string\",\"description\":\"key (tap) | keydown (hold) | keyup (release).\"},\"key\":{\"type\":\"string\",\"description\":\"left,right,up,down,space,enter,esc,backspace,tab,shift,ctrl,alt,a-z,0-9\"}},\"required\":[\"action\",\"key\"]}},"
+        "{\"name\":\"input_click\",\"description\":\"Inject a left mouse click (went_down+went_up in one frame, or held with mousedown/mouseup).\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"x\":{\"type\":\"integer\"},\"y\":{\"type\":\"integer\"},\"action\":{\"type\":\"string\",\"description\":\"click (default) | mousedown | mouseup.\"}},\"required\":[\"x\",\"y\"]}},"
+        "{\"name\":\"input_scroll\",\"description\":\"Inject a scroll wheel delta (also forwarded to microui).\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"dx\":{\"type\":\"number\"},\"dy\":{\"type\":\"number\"}},\"required\":[\"dx\",\"dy\"]}},"
+        "{\"name\":\"input_text\",\"description\":\"Inject typed runes for the next frame (get_typed_runes / microui textbox).\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"text\":{\"type\":\"string\"}},\"required\":[\"text\"]}},"
+        "{\"name\":\"batch\",\"description\":\"Send several newline-separated ctl commands as ONE atomic packet (eval not allowed inside).\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"commands\":{\"type\":\"string\",\"description\":\"Newline-separated ctl commands.\"}},\"required\":[\"commands\"]}}"
         "]}}\n",
         id_json);
     fflush(fp);
@@ -243,6 +243,11 @@ static void send_tools_list(FILE *fp, const char *id_json) {
 static void handle_tool_call(FILE *fp, const char *id_json, const char *params) {
     char name[96] = "";
     json_get_string(params, "name", name, sizeof(name));
+    /* Tools are advertised bare (ping, reload, ...); Prospero exposes them as
+       mcp__fastc__<tool>. Accept the legacy fastc_-prefixed spelling too so
+       hardcoded clients keep working. */
+    const char *tool = name;
+    if (strncmp(tool, "fastc_", 6) == 0) tool += 6;
 
     /* Arguments object: find "arguments" -- tools are flat, so searching the
        whole params object for argument keys is safe for our tool set. */
@@ -250,14 +255,14 @@ static void handle_tool_call(FILE *fp, const char *id_json, const char *params) 
     char reply[65536];
     char errbuf[512];
 
-    if (strcmp(name, "fastc_ping") == 0) {
+    if (strcmp(tool, "ping") == 0) {
         packet[0] = '\0';
         snprintf(packet, sizeof(packet), "ping");
-    } else if (strcmp(name, "fastc_reload") == 0) {
+    } else if (strcmp(tool, "reload") == 0) {
         int force = 0;
         json_get_bool(params, "force", &force);
         snprintf(packet, sizeof(packet), force ? "reload force" : "reload");
-    } else if (strcmp(name, "fastc_step") == 0) {
+    } else if (strcmp(tool, "step") == 0) {
         long frames = 1;
         double dt = 16.6667;
         if (!json_get_long(params, "frames", &frames) || frames < 1) frames = 1;
@@ -265,7 +270,7 @@ static void handle_tool_call(FILE *fp, const char *id_json, const char *params) 
         json_get_double(params, "dt_ms", &dt);
         if (dt <= 0.0) dt = 16.6667;
         snprintf(packet, sizeof(packet), "step %ld %.4f", frames, dt);
-    } else if (strcmp(name, "fastc_eval") == 0) {
+    } else if (strcmp(tool, "eval") == 0) {
         static char code[8192 + 4096];
         code[0] = '\0';
         if (!json_get_string(params, "code", code, sizeof(code)) || !code[0]) {
@@ -281,35 +286,35 @@ static void handle_tool_call(FILE *fp, const char *id_json, const char *params) 
         }
         tool_text_result(fp, id_json, reply, strncmp(reply, "ERR", 3) == 0);
         return;
-    } else if (strcmp(name, "fastc_screenshot") == 0) {
+    } else if (strcmp(tool, "screenshot") == 0) {
         char path[1024] = "";
         if (!json_get_string(params, "path", path, sizeof(path)) || !path[0]) {
             tool_text_result(fp, id_json, "ERR missing required string argument: path", 1);
             return;
         }
         snprintf(packet, sizeof(packet), "screenshot %s", path);
-    } else if (strcmp(name, "fastc_dump_state") == 0) {
+    } else if (strcmp(tool, "dump_state") == 0) {
         char field[256] = "";
         if (json_get_string(params, "field", field, sizeof(field)) && field[0])
             snprintf(packet, sizeof(packet), "dump state %s", field);
         else
             snprintf(packet, sizeof(packet), "dump state");
-    } else if (strcmp(name, "fastc_dump_input") == 0) {
+    } else if (strcmp(tool, "dump_input") == 0) {
         char field[256] = "";
         if (json_get_string(params, "field", field, sizeof(field)) && field[0])
             snprintf(packet, sizeof(packet), "dump input %s", field);
         else
             snprintf(packet, sizeof(packet), "dump input");
-    } else if (strcmp(name, "fastc_dump_layout") == 0) {
+    } else if (strcmp(tool, "dump_layout") == 0) {
         char mode[32] = "all";
         json_get_string(params, "mode", mode, sizeof(mode));
         if (strcmp(mode, "text") == 0 || strcmp(mode, "rects") == 0 || strcmp(mode, "all") == 0)
             snprintf(packet, sizeof(packet), "dump layout %s", mode);
         else
             snprintf(packet, sizeof(packet), "dump layout");
-    } else if (strcmp(name, "fastc_warnings") == 0) {
+    } else if (strcmp(tool, "warnings") == 0) {
         snprintf(packet, sizeof(packet), "warnings");
-    } else if (strcmp(name, "fastc_input_key") == 0) {
+    } else if (strcmp(tool, "input_key") == 0) {
         char action[32] = "key", key[64] = "";
         json_get_string(params, "action", action, sizeof(action));
         if (!json_get_string(params, "key", key, sizeof(key)) || !key[0]) {
@@ -322,7 +327,7 @@ static void handle_tool_call(FILE *fp, const char *id_json, const char *params) 
             tool_text_result(fp, id_json, "ERR invalid action (want key|keydown|keyup)", 1);
             return;
         }
-    } else if (strcmp(name, "fastc_input_click") == 0) {
+    } else if (strcmp(tool, "input_click") == 0) {
         long x = 0, y = 0;
         char action[32] = "click";
         if (!json_get_long(params, "x", &x) || !json_get_long(params, "y", &y)) {
@@ -336,14 +341,14 @@ static void handle_tool_call(FILE *fp, const char *id_json, const char *params) 
             tool_text_result(fp, id_json, "ERR invalid action (want click|mousedown|mouseup)", 1);
             return;
         }
-    } else if (strcmp(name, "fastc_input_scroll") == 0) {
+    } else if (strcmp(tool, "input_scroll") == 0) {
         double dx = 0.0, dy = 0.0;
         if (!json_get_double(params, "dx", &dx) || !json_get_double(params, "dy", &dy)) {
             tool_text_result(fp, id_json, "ERR missing required number arguments: dx, dy", 1);
             return;
         }
         snprintf(packet, sizeof(packet), "input scroll %.4f %.4f", dx, dy);
-    } else if (strcmp(name, "fastc_input_text") == 0) {
+    } else if (strcmp(tool, "input_text") == 0) {
         char text[4096] = "";
         if (!json_get_string(params, "text", text, sizeof(text))) {
             tool_text_result(fp, id_json, "ERR missing required string argument: text", 1);
@@ -352,7 +357,7 @@ static void handle_tool_call(FILE *fp, const char *id_json, const char *params) 
         /* Newlines would split into extra commands; strip them. */
         for (char *p = text; *p; p++) if (*p == '\n' || *p == '\r') *p = ' ';
         snprintf(packet, sizeof(packet), "input text %s", text);
-    } else if (strcmp(name, "fastc_batch") == 0) {
+    } else if (strcmp(tool, "batch") == 0) {
         static char cmds[8192 + 4096];
         cmds[0] = '\0';
         if (!json_get_string(params, "commands", cmds, sizeof(cmds)) || !cmds[0]) {
