@@ -56,10 +56,16 @@ void ctl_write_help(FILE *out, const char *topic) {
         fprintf(out, "OK cmd=input\n  syntax: input click <x> <y> | input mousedown|mouseup <x> <y> | input scroll <dx> <dy> | input key|keydown|keyup <name> | input text <str>\n  example: input key left\nEND\n");
     } else if (strcmp(topic, "warnings") == 0) {
         fprintf(out, "OK cmd=warnings\n  syntax: warnings\n  reply:  OK gen=<N> warnings=<W> errors=<E> done=<0|1> (+ clang diagnostics) END\nEND\n");
+    } else if (strcmp(topic, "status") == 0) {
+        fprintf(out, "OK cmd=status\n  syntax: status\n  reply:  OK phase=.. split=.. guest=.. overlay=.. gen=.. history=.. (see also ping)\nEND\n");
+    } else if (strcmp(topic, "guest_kill") == 0 || strcmp(topic, "guest_restart") == 0) {
+        fprintf(out, "OK cmd=guest\n  syntax: guest_kill [grace_ms] | guest_restart [noreplay]\n  reply:  OK guest_killed/guest_restarted ...\nEND\n");
+    } else if (strcmp(topic, "host_stop") == 0 || strcmp(topic, "host_kill") == 0) {
+        fprintf(out, "OK cmd=host\n  syntax: host_stop | host_kill\n  reply:  OK host_stopping / (kill: no reply guarantee)\nEND\n");
     } else if (strcmp(topic, "ping") == 0) {
         fprintf(out, "OK cmd=ping\n  syntax: ping\n  reply:  OK pong app=<dir> gen=<N> bounds=<0|1> headless=<0|1> overlay=<0|1>\nEND\n");
     } else {
-        static const char *const CMDS[] = {"ping","reload","step","eval","input","screenshot","dump","warnings","probe","help"};
+        static const char *const CMDS[] = {"ping","status","guest_kill","guest_restart","host_stop","host_kill","reload","step","eval","input","screenshot","dump","warnings","probe","help"};
         const char *sug = platform_suggest(topic, CMDS, 9);
         fprintf(out, "ERR unknown_topic got=%s%s%s valid=ping,reload,step,eval,input,screenshot,dump,warnings,help\n",
                 topic, sug ? " did_you_mean=" : "", sug ? sug : "");
@@ -292,6 +298,50 @@ int cmd_execute_line(char *cmd_line, FILE *reply, FrameInput *in_template, Input
 if (strcmp(cmd_line, "ping") == 0) {
         fprintf(reply, "OK pong app=%s gen=%d bounds=%d headless=%d overlay=%d\n",
                 g_rt.app_dir, g_rt.active_gen, g_rt.use_bounds, g_rt.headless, g_rt.overlay.active);
+    } else if (strcmp(cmd_line, "status") == 0) {
+        const char *phase = g_rt.guest_dead ? "guest_dead" : (g_rt.overlay.active ? "overlay" : "running");
+        fprintf(reply, "OK phase=%s app=%s split=%d guest_alive=%d guest_pid=%d gen=%d overlay=%d headless=%d bounds=%d history=%d history_total=%llu stopping=%d mcp_stdio=%d\n",
+                phase, g_rt.app_dir, g_rt.split_mode,
+                host_supervisor_alive(), (int)g_rt.guest_pid, g_rt.active_gen,
+                g_rt.overlay.active, g_rt.headless, g_rt.use_bounds,
+                g_rt.history_len, (unsigned long long)g_rt.history_total,
+                g_rt.host_stop_requested, g_rt.mcp_stdio_on);
+        if (g_rt.overlay.active && g_rt.overlay.summary[0])
+            fprintf(reply, "  overlay: %s\n", g_rt.overlay.summary);
+    } else if (strncmp(cmd_line, "guest_kill", 10) == 0) {
+        if (!g_rt.split_mode) {
+            fprintf(reply, "ERR guest_kill requires --split (in-process app cannot be killed separately)\n");
+        } else {
+            long grace = 200;
+            sscanf(cmd_line + 10, "%ld", &grace);
+            if (grace < 0) grace = 0;
+            if (grace > 5000) grace = 5000;
+            int killed = host_supervisor_kill_guest((int)grace);
+            fprintf(reply, "OK guest_killed=%d grace_ms=%ld (reload to respawn)\n", killed, grace);
+        }
+    } else if (strncmp(cmd_line, "guest_restart", 13) == 0) {
+        if (!g_rt.split_mode) {
+            fprintf(reply, "ERR guest_restart requires --split\n");
+        } else {
+            int noreplay = strstr(cmd_line + 13, "noreplay") != NULL;
+            if (host_supervisor_alive()) host_supervisor_kill_guest(200);
+            int saved_len = g_rt.history_len;
+            if (noreplay) { g_rt.history_len = 0; g_rt.history_head = 0; g_rt.history_total = 0; }
+            if (host_supervisor_respawn_with_replay() == 0) {
+                g_rt.overlay.active = 0;
+                fprintf(reply, "OK guest_restarted replayed=%d\n", noreplay ? 0 : saved_len);
+            } else {
+                fprintf(reply, "ERR guest_restart_failed\n");
+            }
+        }
+    } else if (strcmp(cmd_line, "host_stop") == 0) {
+        g_rt.host_stop_requested = 1;
+        g_rt.running = 0;
+        fprintf(reply, "OK host_stopping (graceful; guest terminated first)\n");
+    } else if (strcmp(cmd_line, "host_kill") == 0) {
+        fprintf(reply, "OK host_kill (immediate exit, no cleanup)\n");
+        fflush(reply);
+        _exit(70);
     } else if (strcmp(cmd_line, "help") == 0 || strcmp(cmd_line, "usage") == 0) {
         ctl_write_help(reply, NULL);
     } else if (strncmp(cmd_line, "help ", 5) == 0) {
@@ -624,7 +674,7 @@ if (strcmp(cmd_line, "ping") == 0) {
         fprintf(reply, "ERR jit_disabled\n");
 #endif
     } else {
-        static const char *const CMDS[] = {"ping","reload","step","eval","input","screenshot","dump","warnings","help"};
+        static const char *const CMDS[] = {"ping","status","guest_kill","guest_restart","host_stop","host_kill","reload","step","eval","input","screenshot","dump","warnings","probe","help"};
         char first_tok[64] = "";
         sscanf(cmd_line, "%63s", first_tok);
         const char *sug = platform_suggest(first_tok, CMDS, 9);

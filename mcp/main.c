@@ -213,6 +213,11 @@ static void send_tools_list(FILE *fp, const char *id_json) {
         "{\"name\":\"input_scroll\",\"description\":\"Inject a scroll wheel delta (also forwarded to microui).\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"dx\":{\"type\":\"number\"},\"dy\":{\"type\":\"number\"}},\"required\":[\"dx\",\"dy\"]}},"
         "{\"name\":\"input_text\",\"description\":\"Inject typed runes for the next frame (get_typed_runes / microui textbox).\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"text\":{\"type\":\"string\"}},\"required\":[\"text\"]}},"
         "{\"name\":\"batch\",\"description\":\"Send several newline-separated ctl commands as ONE atomic packet (eval not allowed inside).\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"commands\":{\"type\":\"string\",\"description\":\"Newline-separated ctl commands.\"}},\"required\":[\"commands\"]}},"
+        "{\"name\":\"status\",\"description\":\"Lifecycle snapshot: phase, split/guest liveness, gen, overlay, history depth.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}},"
+        "{\"name\":\"guest_kill\",\"description\":\"Terminate the Guest subprocess (split mode). Host stays up.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"grace_ms\":{\"type\":\"integer\",\"description\":\"SIGTERM grace before SIGKILL (default 200).\"}}}}},"
+        "{\"name\":\"guest_restart\",\"description\":\"Kill + respawn Guest, replaying input history (noreplay=1 skips).\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"noreplay\":{\"type\":\"boolean\"}}}}},"
+        "{\"name\":\"host_stop\",\"description\":\"Graceful host shutdown (replies, then exits). Rare: only when work is done.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}},"
+        "{\"name\":\"host_kill\",\"description\":\"Emergency immediate host exit, no cleanup. Last resort.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}},"
         "{\"name\":\"probe_set\",\"description\":\"Upload a read-only probe (C statements; return nonzero to record a hit). Fires after every step; hits land in the status log.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"slot\":{\"type\":\"integer\",\"description\":\"Slot 0..7.\"},\"code\":{\"type\":\"string\",\"description\":\"Probe body; use st/in/prev/out. Return 1 on hit.\"},\"max_hits\":{\"type\":\"integer\",\"description\":\"Auto-disable after N hits (0=unlimited).\"}},\"required\":[\"slot\",\"code\"]}},"
         "{\"name\":\"probe_list\",\"description\":\"List probe slots, hit counts, and last hit text.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}},"
         "{\"name\":\"probe_clear\",\"description\":\"Clear one probe slot (or all when slot omitted).\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"slot\":{\"type\":\"integer\"}}}}" 
@@ -354,6 +359,20 @@ static void handle_tool_call(FILE *fp, const char *id_json, const char *params) 
         long slot = -1;
         if (json_get_long(params, "slot", &slot)) snprintf(packet, sizeof(packet), "probe clear %ld", slot);
         else snprintf(packet, sizeof(packet), "probe clear");
+    } else if (strcmp(tool, "status") == 0) {
+        snprintf(packet, sizeof(packet), "status");
+    } else if (strcmp(tool, "guest_kill") == 0) {
+        long grace = 200;
+        json_get_long(params, "grace_ms", &grace);
+        snprintf(packet, sizeof(packet), "guest_kill %ld", grace);
+    } else if (strcmp(tool, "guest_restart") == 0) {
+        int nr = 0;
+        json_get_bool(params, "noreplay", &nr);
+        snprintf(packet, sizeof(packet), nr ? "guest_restart noreplay" : "guest_restart");
+    } else if (strcmp(tool, "host_stop") == 0) {
+        snprintf(packet, sizeof(packet), "host_stop");
+    } else if (strcmp(tool, "host_kill") == 0) {
+        snprintf(packet, sizeof(packet), "host_kill");
     } else if (strcmp(tool, "batch") == 0) {
         static char cmds[8192 + 4096];
         cmds[0] = '\0';

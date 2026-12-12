@@ -839,6 +839,37 @@ int host_supervisor_respawn_with_replay(void) {
     return 0;
 }
 
+/* Emergency Guest termination from the frame loop: SIGTERM, grace, SIGKILL.
+   Marks the Guest dead and raises the crash overlay WITHOUT a CrashReport
+   (operator-initiated). Returns 1 if a guest was killed. */
+int host_supervisor_kill_guest(int grace_ms) {
+    if (g_rt.guest_pid <= 0) return 0;
+    kill(g_rt.guest_pid, SIGTERM);
+    int st = 0;
+    int reaped = 0;
+    for (int waited = 0; waited < grace_ms && !reaped; waited += 10) {
+        usleep(10000);
+        if (waitpid(g_rt.guest_pid, &st, WNOHANG) == g_rt.guest_pid) reaped = 1;
+    }
+    if (!reaped) {
+        kill(g_rt.guest_pid, SIGKILL);
+        waitpid(g_rt.guest_pid, &st, 0);
+    }
+    if (g_rt.guest_ipc_fd >= 0) { close(g_rt.guest_ipc_fd); g_rt.guest_ipc_fd = -1; }
+    CrashOverlay *ov = &g_rt.overlay;
+    memset(ov, 0, sizeof(*ov));
+    ov->active = 1;
+    ov->is_runtime_crash = 1;
+    ov->failed_gen = g_rt.active_gen;
+    ov->kept_gen = g_rt.active_gen;
+    snprintf(ov->title, sizeof(ov->title), "GUEST KILLED (operator)");
+    snprintf(ov->summary, sizeof(ov->summary), "Guest terminated via guest_kill; use reload to respawn");
+    g_rt.guest_dead = 1;
+    g_rt.guest_respawn_pending = 1;
+    platform_emit_status("GUEST_KILLED");
+    return 1;
+}
+
 void host_supervisor_shutdown(void) {
     if (g_rt.guest_ipc_fd >= 0) {
         ipc_send(g_rt.guest_ipc_fd, GMSG_SHUTDOWN, NULL, 0);

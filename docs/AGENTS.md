@@ -8,7 +8,10 @@ watches the desktop window.
 Build the single `fastc` binary (host + stdio MCP):
   make fastc
 
-Start the host ONCE and keep it running (only restart if you edit host/ or include/):
+Start the host ONCE and keep it running — it is a persistent workbench, not
+a per-test process. Restart it ONLY when you edit platform code (host/,
+include/, mcp/, backend). Plugin edits (apps/<name>/) never need a host
+restart: they hot-reload in place.
   ./bin/fastc --app apps/<name> --mcp-stdio &
   (MCP tools appear in your harness; no ctl client anymore — UDP removed)
 
@@ -72,6 +75,13 @@ Via MCP tools (host launched with --mcp-stdio; namespaced mcp__fastc__*):
      every step (`return 1` = hit; `out` text goes to status log). Slots 0..7,
      optional max_hits budget. In split mode probes live Guest-side and
      reload-respawn clears them (re-upload after recovery).
+Lifecycle (keep the host running; restart only for platform changes):
+  - `status`                   Phase/liveness snapshot (guest pid, gen, history)
+  - `guest_kill [grace_ms]`    Kill Guest only (split mode); Host stays up
+  - `guest_restart [noreplay]` Respawn Guest + replay history to crashpoint
+  - `host_stop`                Graceful Host shutdown — end of session ONLY
+  - `host_kill`                Immediate Host exit, no cleanup — last resort
+Never stop/kill the host for app-level issues: use guest_restart/reload.
 
 TRANSPORT LAYERING
 ------------------
@@ -102,7 +112,8 @@ Project `.mcp.json` in the repo root (Claude Code style):
   {"mcpServers": {"fastc": {"command": "bin/fastc", "args": ["mcp"]}}}
 
 Tools (bare names; harnesses expose them namespaced, e.g. Prospero's
-mcp__fastc__ping): ping, reload, step, eval, screenshot, dump_state,
+mcp__fastc__ping): ping, status, guest_kill, guest_restart, host_stop,
+host_kill, reload, step, eval, screenshot, dump_state,
 dump_input, dump_layout, warnings, input_key, input_click, input_scroll,
 input_text, batch, probe_set, probe_list, probe_clear. Legacy
 fastc_-prefixed spellings still dispatch.
