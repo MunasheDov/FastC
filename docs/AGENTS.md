@@ -16,7 +16,7 @@ restart: they hot-reload in place.
   (MCP tools appear in your harness; no ctl client anymore — UDP removed)
 
 Useful host flags: `--size WxH`, `--headless` (no X11, for CI/agent tests),
-`--no-watch` (disable 100ms auto-reload), `--mcp-stdio`, `--split`, `--jit-bench`.
+`--no-watch` (disable 100ms auto-reload), `--stdio`, `--split`, `--jit-bench`.
 
 2. WRITING A PLUGIN (`apps/<name>/`)
 ------------------------------------
@@ -65,7 +65,7 @@ Built-in HostAPI & FrameInput highlights:
 3. LIVE ITERATION TOOLKIT (SORTED BY UTILITY)
 ---------------------------------------------
 Edit `app.c` or `app_state.h`, then drive the running app without restarting:
-Via MCP tools (host launched with --mcp-stdio; namespaced mcp__fastc__*):
+Via --stdio text verbs (host launched with --stdio):
   1. `reload`                  Synchronous ~3 ms compile + Marshal migrate + crash replay
                                      (skips if unchanged; use force variant to force)
   2. `warnings`                Async `clang -Wall -Wextra -Wshadow -Wconversion` check
@@ -104,42 +104,32 @@ Never stop/kill the host for app-level issues: use guest_restart/reload.
 TRANSPORT LAYERING
 ------------------
 All control execution funnels through ONE transport-agnostic core
-(host/cmd_core.c: cmd_execute_packet/line/eval/marshal). Adapters are thin:
-  - MCP direct (mcp/main.c): `--mcp-stdio` on the host itself; stdio lines
-    queue and execute on the frame loop via the same core (status lines go
-    to stderr so stdout stays pure JSON-RPC)
-  - MCP standalone (mcp/main.c): `bin/fastc mcp` with no host attached
-    (initialize/tools work; app-needing calls return guidance errors)
-  - UDP transport was REMOVED (2026-12 cleanup); re-add as an adapter later
-    if wanted — cmd_core dispatch is untouched by transport choice
+(host/cmd_core.c: cmd_execute_packet/line/eval/marshal). Transports:
+  - stdio plain text (host/stdio_transport.c): `--stdio` on the host; newline commands
+    in, verbatim replies out terminated by a single END line. ';' batches
+    commands on one line. A comms thread answers bare status/ping from an
+    atomic snapshot (works while wedged); everything else queues to the
+    frame loop.
+  - MCP and UDP transports were REMOVED (2026-12). Re-add as adapters
+    later if wanted — cmd_core dispatch is untouched by transport choice.
 Swap/add transports by writing an adapter; never duplicate dispatch.
 
-MCP MODE (`fastc mcp`, stdio only)
-------------------------------------
-Preferred: launch the host itself with `--mcp-stdio` and point the client
-at THE HOST's stdio (one process):
-  ./bin/fastc --app apps/<name> --mcp-stdio
-`bin/fastc mcp` alone starts a standalone server with no app attached
-(tools/list works; live tools return "no host attached" guidance).
+STDIO PROTOCOL (least surprise)
+-------------------------------
+  request : one command per line:  status␊  step 30 16.67␊  probe list␊
+            ';' separates commands:  input key left; step 1; dump input␊
+  response: cmd_core text, terminated by a line containing only: END
+  EOF     : Ctrl-D / closed pipe ends input (host keeps running its app).
 
-Prospero (in ~/.config/prospero/prospero.ini):
-  [mcp fastc]
-  command = /home/munashe/Projects/FastC_DevTest/bin/fastc mcp
+Drive it with a FIFO the agent writes to directly (no shell hops):
+  mkfifo /tmp/fastc-in.fifo
+  ./bin/fastc --split --app apps/<name> --stdio < /tmp/fastc-in.fifo > /tmp/fastc-out.txt &
+  # agent: write lines to /tmp/fastc-in.fifo, read /tmp/fastc-out.txt
+Or one-shot:  printf 'status\nstep 5\n' | ./bin/fastc --stdio --app apps/<name>
 
-Project `.mcp.json` in the repo root (Claude Code style):
-  {"mcpServers": {"fastc": {"command": "bin/fastc", "args": ["mcp"]}}}
-
-Tools (bare names; harnesses expose them namespaced, e.g. Prospero's
-mcp__fastc__ping): ping, status, guest_kill, guest_restart, host_stop,
-host_kill, reload, step, eval, screenshot, dump_state,
-dump_input, dump_layout, warnings, input_key, input_click, input_scroll,
-input_text, batch, audio_stats, audio_tone, audio_dump_wav,
-probe_set, probe_list, probe_clear. Legacy
-fastc_-prefixed spellings still dispatch.
-With no host attached (standalone), initialize/tools/list still work and
-live calls return isError guidance. Trust note: eval and batch can mutate live
-AppState — leave the server untrusted (asks first) unless the session is
-yours alone.
+Verbs: ping, status, guest_kill, guest_restart, host_stop, host_kill,
+reload, step, eval, screenshot, dump state/input/layout, warnings,
+audio_stats/tone/dump, input key/click/scroll/text, probe set/list/clear.
 
 4. SAFETY GUARANTEES (ON BY DEFAULT)
 ------------------------------------

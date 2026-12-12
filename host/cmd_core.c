@@ -145,10 +145,10 @@ const char *platform_suggest(const char *got, const char *const *candidates, int
 /* ---- CLI usage (host --help) ---- */
 void ctl_print_cli_usage(FILE *fp) {
     fprintf(fp,
-        "fastc - FastC libtcc JIT application host (5 ms reloads, -b bounds, MCP control)\n"
+        "fastc - FastC libtcc JIT application host (5 ms reloads, -b bounds, plain-text stdio control)\n"
         "USAGE:\n"
         "  bin/fastc [--app <dir>] [--size <WxH>] [--headless]\n"
-        "            [--no-watch] [--no-bounds] [--status-out <path>] [--jit-bench] [--mcp-stdio] [--split] [--help]\n"
+        "            [--no-watch] [--no-bounds] [--status-out <path>] [--jit-bench] [--stdio] [--split] [--help]\n"
         "FLAGS:\n"
         "  --app <dir>         Plugin directory containing app.c and app_state.h (default: apps/demo)\n"
         "  --size <WxH>        Initial window / virtual viewport size (default: 1280x800)\n"
@@ -157,12 +157,12 @@ void ctl_print_cli_usage(FILE *fp) {
         "  --no-bounds         Disable libtcc -b bounds checking (default: ON)\n"
         "  --status-out <path> Plain-text status/crash log file (default: /tmp/fastc.log)\n"
         "  --jit-bench         Run 4 in-memory JIT compiles and exit\n"
-        "  --mcp-stdio         Serve MCP tools on stdin/stdout (direct, frame-loop executed)\n"
+        "  --stdio             Plain-text command transport on stdin/stdout (frame-loop executed)\n"
         "  --split             Run the app in a supervised Guest subprocess (DEFAULT)\n"
         "  --no-split          Legacy in-process mode (no Guest process)\n"
         "  --help, --usage     Print this compact index and exit\n"
-        "CONTROL: MCP tools (ping, reload, step, eval, screenshot, dump_*, warnings, input\n"
-        "  `bin/fastc ctl --batch` over UDP was removed; use MCP (see docs/AGENTS.md).\n");
+        "CONTROL: --stdio text verbs (ping, status, reload, step, eval, screenshot, dump_*), warnings, input\n"
+        "  MCP and UDP were removed; use --stdio lines (see docs/AGENTS.md).\n");
 }
 
 /* ---- Layout & State Dumps ---- */

@@ -5,7 +5,7 @@
  *   - host/cmd_core.c       : transport-agnostic command execution (all verbs)
  *   - host/backend_x11_gl.c : Window, OpenGL, multi-size fonts, RGBA textures, X11 input, headless
  *   - host/guest.c          : Host/Guest split (supervisor + guest entry)
- *   - mcp/main.c            : `fastc mcp ...` stdio MCP server (direct, in-process)
+ *   - host/stdio_transport.c            : plain-text stdio transport (--stdio, comms thread)
  */
 
 #include "host_internal.h"
@@ -19,7 +19,6 @@ static void handle_sigint(int sig) {
     g_rt.running = 0;
 }
 
-int mcp_main(int argc, char **argv);
 
 static int flag_value(int argc, char **argv, const char *name, const char **out) {
     for (int i = 1; i + 1 < argc; i++)
@@ -32,9 +31,6 @@ static int flag_present(int argc, char **argv, const char *name) {
 }
 
 int main(int argc, char **argv) {
-    if (argc >= 2 && strcmp(argv[1], "mcp") == 0) {
-        return mcp_main(argc - 1, argv + 1);
-    }
     if (flag_present(argc, argv, "--guest")) {
         const char *app_dir = "apps/demo";
         const char *ipc_s = NULL, *crash_s = NULL;
@@ -60,7 +56,7 @@ int main(int argc, char **argv) {
     const char *status_out_path = NULL;
     static const char *const CLI_FLAGS[] = {
         "--app", "--size", "--headless", "--no-watch",
-        "--no-bounds", "--status-out", "--jit-bench", "--mcp-stdio", "--split", "--no-split", "--help", "--usage"
+        "--no-bounds", "--status-out", "--jit-bench", "--stdio", "--mcp-stdio", "--split", "--no-split", "--help", "--usage"
     };
 
     for (int i = 1; i < argc; i++) {
@@ -69,7 +65,7 @@ int main(int argc, char **argv) {
             return 0;
         } else if (strcmp(argv[i], "--jit-bench") == 0) {
             jit_bench_only = 1;
-        } else if (strcmp(argv[i], "--mcp-stdio") == 0) {
+        } else if (strcmp(argv[i], "--stdio") == 0 || strcmp(argv[i], "--mcp-stdio") == 0) {
             mcp_stdio_on = 1;
         } else if (strcmp(argv[i], "--split") == 0) {
             split_on = 1;
