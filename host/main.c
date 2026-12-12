@@ -229,11 +229,27 @@ split_ready:
                 (void)jit_reload_app(0, &cached, &crashed, &repro_fixed, &migrated, &cms, &mms);
             }
         } else if (!g_rt.no_watch && g_rt.split_mode) {
-            /* Split mode: Host notices mtime changes Guest-side via the
-               reload verb path; watcher forwarding arrives with the verb
-               (agent/human reload). No in-process JIT exists Host-side. */
-            reload_accum += dt;
-            if (reload_accum >= 0.10) reload_accum = 0.0;
+            /* Split mode: Host watches mtimes and forwards reloads to the
+               Guest (which owns the JIT). Same 100ms cadence/dedup as the
+               in-process path; Guest replies are logged, not shown. */
+            reload_accum += (double)dt;
+            if (reload_accum >= 0.10) {
+                reload_accum = 0.0;
+                struct stat st_app, st_state;
+                int have_app = (stat(g_rt.app_c_path, &st_app) == 0);
+                int have_state = (stat(g_rt.app_state_path, &st_state) == 0);
+                int changed = 0;
+                if (have_app && !platform_timespec_eq(st_app.st_mtim, g_rt.app_mtim)) changed = 1;
+                if (have_state && !platform_timespec_eq(st_state.st_mtim, g_rt.state_mtim)) changed = 1;
+                if (changed && host_supervisor_alive()) {
+                    char rbuf[65536];
+                    if (host_supervisor_rpc("reload", rbuf, sizeof(rbuf))) {
+                        fprintf(stderr, "[watch] guest reload: %s", rbuf);
+                        if (have_app) g_rt.app_mtim = st_app.st_mtim;
+                        if (have_state) g_rt.state_mtim = st_state.st_mtim;
+                    }
+                }
+            }
         }
 
         if (g_rt.clang_dirty_redraw) {
