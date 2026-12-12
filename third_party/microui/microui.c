@@ -1206,3 +1206,107 @@ void mu_end_panel(mu_Context *ctx) {
   mu_pop_clip_rect(ctx);
   pop_container(ctx);
 }
+
+/* ================= FastC additions: rect_cut + widget pack ================= */
+
+mu_Rect mu_rect_inset(mu_Rect r, int n) {
+  r.x += n; r.y += n; r.w -= 2 * n; r.h -= 2 * n;
+  if (r.w < 0) r.w = 0;
+  if (r.h < 0) r.h = 0;
+  return r;
+}
+
+mu_Rect mu_rect_cut_top(mu_Rect *rest, int h) {
+  mu_Rect piece = mu_rect(rest->x, rest->y, rest->w, h);
+  rest->y += h; rest->h -= h;
+  if (rest->h < 0) rest->h = 0;
+  return piece;
+}
+
+mu_Rect mu_rect_cut_bottom(mu_Rect *rest, int h) {
+  mu_Rect piece = mu_rect(rest->x, rest->y + rest->h - h, rest->w, h);
+  rest->h -= h;
+  if (rest->h < 0) rest->h = 0;
+  return piece;
+}
+
+mu_Rect mu_rect_cut_left(mu_Rect *rest, int w) {
+  mu_Rect piece = mu_rect(rest->x, rest->y, w, rest->h);
+  rest->x += w; rest->w -= w;
+  if (rest->w < 0) rest->w = 0;
+  return piece;
+}
+
+mu_Rect mu_rect_cut_right(mu_Rect *rest, int w) {
+  mu_Rect piece = mu_rect(rest->x + rest->w - w, rest->y, w, rest->h);
+  rest->w -= w;
+  if (rest->w < 0) rest->w = 0;
+  return piece;
+}
+
+mu_Rect mu_rect_cut_top_gap(mu_Rect *rest, int h, int gap) {
+  mu_Rect piece = mu_rect_cut_top(rest, h);
+  rest->y += gap; rest->h -= gap;
+  if (rest->h < 0) rest->h = 0;
+  return piece;
+}
+
+mu_Rect mu_rect_cut_bottom_gap(mu_Rect *rest, int h, int gap) {
+  mu_Rect piece = mu_rect_cut_bottom(rest, h);
+  rest->h -= gap;
+  if (rest->h < 0) rest->h = 0;
+  return piece;
+}
+
+mu_Rect mu_rect_cut_left_gap(mu_Rect *rest, int w, int gap) {
+  mu_Rect piece = mu_rect_cut_left(rest, w);
+  rest->x += gap; rest->w -= gap;
+  if (rest->w < 0) rest->w = 0;
+  return piece;
+}
+
+mu_Rect mu_rect_cut_right_gap(mu_Rect *rest, int w, int gap) {
+  mu_Rect piece = mu_rect_cut_right(rest, w);
+  rest->w -= gap;
+  if (rest->w < 0) rest->w = 0;
+  return piece;
+}
+
+mu_Rect mu_rect_column(mu_Rect r, int n, int index) {
+  if (n <= 0) n = 1;
+  int colw = r.w / n;
+  int x = r.x + index * colw;
+  int w = (index == n - 1) ? (r.x + r.w - x) : colw;
+  return mu_rect(x, r.y, w, r.h);
+}
+
+void mu_progress(mu_Context *ctx, float frac, const char *label) {
+  mu_Rect r = mu_layout_next(ctx);
+  if (frac < 0.0f) frac = 0.0f;
+  if (frac > 1.0f) frac = 1.0f;
+  mu_draw_control_frame(ctx, 0, r, MU_COLOR_PANELBG, 0);
+  mu_draw_rect(ctx, mu_rect(r.x + 1, r.y + 1, (int)((r.w - 2) * frac), r.h - 2),
+               ctx->style->colors[MU_COLOR_BUTTON]);
+  if (label) mu_draw_control_text(ctx, label, r, MU_COLOR_TEXT, MU_OPT_ALIGNCENTER);
+}
+
+void mu_separator(mu_Context *ctx) {
+  mu_Rect r = mu_layout_next(ctx);
+  int line_y = r.y + r.h / 2;
+  mu_draw_rect(ctx, mu_rect(r.x, line_y, r.w, 1),
+               ctx->style->colors[MU_COLOR_BORDER]);
+}
+
+int mu_button_ex2(mu_Context *ctx, const char *label, int icon, int opt) {
+  /* icon<0 means "no icon" (mu_button_ex tests `if (icon)`, so -1 would
+     draw atlas icon -1 — garbage UVs). Normalize here. */
+  return mu_button_ex(ctx, label, icon < 0 ? 0 : icon, opt);
+}
+
+int mu_labeled_slider(mu_Context *ctx, const char *label, mu_Real *value,
+                      mu_Real low, mu_Real high, mu_Real step, const char *fmt) {
+  /* One layout row: [label 90px][slider flex][value via fmt in slider] */
+  mu_layout_row(ctx, 2, (int[]){ 90, -1 }, 0);
+  mu_label(ctx, label);
+  return mu_slider_ex(ctx, value, low, high, step, fmt, 0);
+}

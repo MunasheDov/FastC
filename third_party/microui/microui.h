@@ -293,4 +293,39 @@ void mu_end_popup(mu_Context *ctx);
 void mu_begin_panel_ex(mu_Context *ctx, const char *name, int opt);
 void mu_end_panel(mu_Context *ctx);
 
+/* ---- FastC additions: rect_cut layout + widget pack (raddbg-inspired) ----
+ * rect_cut carves a strip off one edge of *rest, returning the strip rect
+ * (the piece you lay out next) and shrinking *rest in place. Compose:
+ *   mu_Rect r = root, piece;
+ *   piece = mu_rect_cut_top(&r, 28);      // header
+ *   piece = mu_rect_cut_left(&r, 210);    // sidebar
+ *   piece = mu_rect_cut_bottom(&r, 36);   // footer
+ *   piece = mu_rect_cut_right(&r, 180);   // rail; r is now the remainder
+ * Insets/gaps: mu_rect_inset(r, n) shrinks all sides by n;
+ * mu_rect_cut_*_gap cuts strip + leaves gap px of dead space in *rest.
+ * All are pure rect math (no ctx), safe in any layout pass. */
+mu_Rect mu_rect_inset(mu_Rect r, int n);
+mu_Rect mu_rect_cut_top(mu_Rect *rest, int h);
+mu_Rect mu_rect_cut_bottom(mu_Rect *rest, int h);
+mu_Rect mu_rect_cut_left(mu_Rect *rest, int w);
+mu_Rect mu_rect_cut_right(mu_Rect *rest, int w);
+mu_Rect mu_rect_cut_top_gap(mu_Rect *rest, int h, int gap);
+mu_Rect mu_rect_cut_bottom_gap(mu_Rect *rest, int h, int gap);
+mu_Rect mu_rect_cut_left_gap(mu_Rect *rest, int w, int gap);
+mu_Rect mu_rect_cut_right_gap(mu_Rect *rest, int w, int gap);
+/* Split *rest into n equal columns (returns col `index`, 0-based). */
+mu_Rect mu_rect_column(mu_Rect r, int n, int index);
+
+/* Widget pack (immediate mode; use with mu_layout_* or explicit rects):
+ * mu_progress: filled bar 0..1 with optional centered label (label may be NULL).
+ * mu_separator: 1px horizontal rule across current layout width.
+ * mu_button_ex2: button with explicit icon+label (icon<0 = none).
+ * mu_labeled_slider: "Label [slider] value" row in one layout row.
+ * mu_tooltip_at: late tooltip shown when rect hovered (call after widgets). */
+void mu_progress(mu_Context *ctx, float frac, const char *label);
+void mu_separator(mu_Context *ctx);
+int mu_button_ex2(mu_Context *ctx, const char *label, int icon, int opt);
+int mu_labeled_slider(mu_Context *ctx, const char *label, mu_Real *value,
+                      mu_Real low, mu_Real high, mu_Real step, const char *fmt);
+
 #endif

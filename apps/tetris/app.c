@@ -924,24 +924,28 @@ FrameOutput app_step(void *raw, Arena *arena, mu_Context *ctx, FrameInput in, In
         mu_Rect title_r = mu_rect(board_x, 8, board_px_w, 44);
         draw_centered_text(ctx, FONT_TITLE_TAG, "TETRIS", title_r, mu_color(235, 242, 255, 255));
 
-        /* ==================== LEFT SIDEBAR: HOLD + STATS + CONTROLS ==================== */
+        /* ==================== LEFT SIDEBAR: HOLD + STATS + CONTROLS ====================
+           Carved top-to-bottom with rect_cut (see microui.h). */
         S32 left_x = start_x;
-        mu_Rect hold_r = mu_rect(left_x, board_y, side_w, 114);
+        mu_Rect side = mu_rect(left_x, board_y, side_w, board_px_h);
+        mu_Rect hold_r = mu_rect_cut_top_gap(&side, 114, 16);
         draw_panel_box(ctx, hold_r, "HOLD");
         if (st->hold_type >= 0) {
-            mu_Rect inner = mu_rect(hold_r.x + 4, hold_r.y + 30, hold_r.w - 8, hold_r.h - 34);
+            mu_Rect inner = mu_rect_inset(mu_rect_cut_top(&hold_r, 30), 0);
+            inner = mu_rect_cut_top(&hold_r, hold_r.h - 4);
+            inner.x += 4; inner.w -= 8;
             draw_mini_piece(ctx, st->hold_type, inner, st->hold_used);
         } else {
             mu_Rect inner = mu_rect(hold_r.x, hold_r.y + 30, hold_r.w, hold_r.h - 34);
             draw_centered_text(ctx, NULL, "C / Shift", inner, mu_color(95, 106, 130, 255));
         }
 
-        /* Stats panel (height hugs its five rows) */
-        mu_Rect stats_r = mu_rect(left_x, hold_r.y + hold_r.h + 16, side_w, 218);
+        /* Stats panel (height hugs its rows + level progress) */
+        mu_Rect stats_r = mu_rect_cut_top_gap(&side, 242, 16);
         draw_panel_box(ctx, stats_r, "STATS");
         {
-            S32 sy = stats_r.y + 42;
-            S32 row_h = 35;
+            mu_Rect body = stats_r;
+            mu_rect_cut_top(&body, 42); /* header */
             global const char *LABELS[5] = { "SCORE", "BEST", "LEVEL", "LINES", "COMBO" };
             S32 vals[5];
             vals[0] = st->score;
@@ -951,8 +955,9 @@ FrameOutput app_step(void *raw, Arena *arena, mu_Context *ctx, FrameInput in, In
             vals[4] = (st->combo > 0) ? st->combo : 0;
 
             for (S32 i = 0; i < 5; i++) {
+                mu_Rect row = mu_rect_cut_top(&body, 35);
                 mu_draw_text(ctx, NULL, LABELS[i], -1,
-                             mu_vec2(stats_r.x + 14, sy + i * row_h),
+                             mu_vec2(row.x + 14, row.y + 4),
                              mu_color(130, 144, 175, 255));
                 StrBuf sb = sb_from_arena(arena, 32);
                 sb_s64(&sb, vals[i]);
@@ -960,16 +965,30 @@ FrameOutput app_step(void *raw, Arena *arena, mu_Context *ctx, FrameInput in, In
                 S32 vw = (S32)tetris_text_w(FONT_BOLD_TAG, vstr, -1);
                 mu_Color vcol = (i == 0) ? mu_color(246, 211, 45, 255) : mu_color(235, 242, 255, 255);
                 mu_draw_text(ctx, FONT_BOLD_TAG, vstr, -1,
-                             mu_vec2(stats_r.x + stats_r.w - 14 - vw, sy + i * row_h), vcol);
+                             mu_vec2(row.x + row.w - 14 - vw, row.y + 4), vcol);
+                /* Thin separator under each stat row except the last. */
+                if (i < 4) {
+                    mu_draw_rect(ctx, mu_rect(row.x + 12, row.y + 31, row.w - 24, 1),
+                                 mu_color(36, 42, 58, 255));
+                }
+            }
+            /* Level progress: lines into next level (10 per level). */
+            {
+                F32 frac = (F32)(st->lines % 10) / 10.0f;
+                mu_Rect track = mu_rect_cut_top(&body, 16);
+                track = mu_rect_inset(track, 0);
+                track.x += 14; track.w -= 28;
+                mu_draw_rect(ctx, track, mu_color(28, 33, 46, 255));
+                mu_draw_rect(ctx, mu_rect(track.x, track.y, (S32)(track.w * frac), track.h),
+                             mu_color(70, 60, 140, 255));
+                mu_draw_box(ctx, track, mu_color(58, 66, 86, 255));
             }
         }
 
-        /* Controls panel: fixed hug-height (header + 7 rows) so no dead
-           space; below it a small hint line (new input API: mouse + prev). */
-        S32 ctrl_y = stats_r.y + stats_r.h + 16;
+        /* Controls panel: carved from sidebar remainder, hug-height. */
         S32 ctrl_h = 34 + 7 * 25 + 10;
         if (ctrl_h >= 120) {
-            mu_Rect ctrl_r = mu_rect(left_x, ctrl_y, side_w, ctrl_h);
+            mu_Rect ctrl_r = mu_rect_cut_top(&side, ctrl_h);
             draw_panel_box(ctx, ctrl_r, "CONTROLS");
             global const char *KEYS[7] = {
                 "Left / Right", "Up / X / W", "Z", "Down / S", "Space", "C / Shift", "P / R"
@@ -1107,7 +1126,8 @@ FrameOutput app_step(void *raw, Arena *arena, mu_Context *ctx, FrameInput in, In
         S32 right_x = board_x + board_px_w + gap;
         S32 next_n = next_preview(st);
         S32 next_h = 34 + next_n * 74;
-        mu_Rect next_r = mu_rect(right_x, board_y, side_w, next_h);
+        mu_Rect rcol = mu_rect(right_x, board_y, side_w, board_px_h);
+        mu_Rect next_r = mu_rect_cut_top_gap(&rcol, next_h, 18);
         draw_panel_box(ctx, next_r, "NEXT");
         for (S32 i = 0; i < next_n && i < st->queue_len; i++) {
             mu_Rect slot = mu_rect(next_r.x + 6, next_r.y + 32 + i * 74, next_r.w - 12, 68);
@@ -1120,11 +1140,11 @@ FrameOutput app_step(void *raw, Arena *arena, mu_Context *ctx, FrameInput in, In
         /* Clickable buttons below NEXT panel */
         S32 btn_y = next_r.y + next_r.h + 18;
         mu_layout_set_next(ctx, mu_rect(right_x, btn_y, side_w, 36), 0);
-        if (mu_button(ctx, st->paused ? "Resume (P)" : "Pause (P)")) {
+        if (mu_button_ex2(ctx, st->paused ? "Resume (P)" : "Pause (P)", -1, 0)) {
             if (!st->game_over) st->paused = !st->paused;
         }
         mu_layout_set_next(ctx, mu_rect(right_x, btn_y + 46, side_w, 36), 0);
-        if (mu_button(ctx, "New Game (R)")) {
+        if (mu_button_ex2(ctx, "New Game (R)", -1, 0)) {
             reset_game(st);
         }
 
