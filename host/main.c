@@ -5,6 +5,7 @@
  *   - host/ctl_server.c     : Localhost UDP RPC server (text + binary Marshal + C eval)
  *   - host/backend_x11_gl.c : Window, OpenGL, multi-size fonts, RGBA textures, X11 input, headless
  *   - ctl/main.c            : `fastc ctl ...` UDP control client (same binary)
+ *   - mcp/main.c            : `fastc mcp ...` stdio MCP server proxying to a running host
  */
 
 #include "host_internal.h"
@@ -19,10 +20,14 @@ static void handle_sigint(int sig) {
 }
 
 int ctl_main(int argc, char **argv);
+int mcp_main(int argc, char **argv);
 
 int main(int argc, char **argv) {
     if (argc >= 2 && strcmp(argv[1], "ctl") == 0) {
         return ctl_main(argc - 1, argv + 1);
+    }
+    if (argc >= 2 && strcmp(argv[1], "mcp") == 0) {
+        return mcp_main(argc - 1, argv + 1);
     }
     memset(&g_rt, 0, sizeof(g_rt));
     pthread_mutex_init(&g_rt.clang_mu, NULL);

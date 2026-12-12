@@ -84,6 +84,7 @@ void ctl_print_cli_usage(FILE *fp) {
         "            [--no-watch] [--no-bounds] [--status-out <path>] [--jit-bench] [--help]\n"
         "  bin/fastc ctl [--port <port>] [--timeout <sec>] <command...>\n"
         "  bin/fastc ctl [--port <port>] [--timeout <sec>] --batch   (commands on stdin, one per line)\n"
+        "  bin/fastc mcp [--port <port>] [--timeout <sec>]          (stdio MCP server proxying to this host)\n"
         "FLAGS:\n"
         "  --app <dir>         Plugin directory containing app.c and app_state.h (default: apps/demo)\n"
         "  --udp-port <port>   Localhost UDP control port on 127.0.0.1 (default: 9876, 0=disable)\n"

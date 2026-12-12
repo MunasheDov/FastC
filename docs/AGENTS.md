@@ -69,6 +69,27 @@ Edit `app.c` or `app_state.h`, then drive the running app without restarting:
      separate `ctl` invocations with `&&` — queued input is consumed exactly
      once, so chained calls observe already-consumed (quiet) frames.
 
+MCP MODE (`fastc mcp`, stdio only)
+------------------------------------
+`bin/fastc mcp [--port <N>] [--timeout <sec>]` is a separate stdio MCP
+server that PROXIES every tool call to the running host over UDP (the host
+itself never speaks MCP — its stdout carries status lines). Start the host
+first (`./bin/fastc --app apps/<name> &`), then point an MCP client at:
+
+Prospero (in ~/.config/prospero/prospero.ini):
+  [mcp fastc]
+  command = /home/munashe/Projects/FastC_DevTest/bin/fastc mcp
+
+Project `.mcp.json` in the repo root (Claude Code style):
+  {"mcpServers": {"fastc": {"command": "bin/fastc", "args": ["mcp"]}}}
+
+Tools: fastc_ping, fastc_reload, fastc_step, fastc_eval, fastc_screenshot,
+fastc_dump_state/input/layout, fastc_warnings, fastc_input_key/click/scroll/
+text, fastc_batch. With no host reachable, initialize/tools/list still work
+and calls return isError "host not reachable". Trust note: fastc_eval and
+fastc_batch can mutate live AppState — leave the server untrusted (asks
+first) unless the session is yours alone.
+
 4. SAFETY GUARANTEES (ON BY DEFAULT)
 ------------------------------------
   - libtcc `-b` array/pointer bounds checking + exact file:line backtraces.
