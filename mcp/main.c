@@ -208,13 +208,26 @@ static int udp_exchange(const char *packet, size_t packet_len, char *reply, size
     return (int)got;
 }
 
-/* Forward one ctl packet; on failure fill errbuf and return 0. */
-static int host_call(const char *packet, char *reply, size_t cap, char *errbuf, size_t ecap) {
+/* Transport callback: how a tool call reaches command execution.
+   - proxy mode (default): UDP packet to a separately running host.
+   - direct mode (--direct, host-integrated): host/cmd_core.c in-process;
+     implemented in the direct section below (frame-loop polled). */
+typedef int (*McpTransportFn)(const char *packet, char *reply, size_t cap,
+                              char *errbuf, size_t ecap);
+
+static int transport_udp(const char *packet, char *reply, size_t cap, char *errbuf, size_t ecap) {
     if (udp_exchange(packet, strlen(packet), reply, cap) >= 0) return 1;
     snprintf(errbuf, ecap,
              "ERR fastc host not reachable on 127.0.0.1:%d (is bin/fastc --app ... running? log: /tmp/fastc.log)",
              g_port);
     return 0;
+}
+
+static McpTransportFn g_transport = transport_udp;
+
+/* Forward one ctl packet; on failure fill errbuf and return 0. */
+static int host_call(const char *packet, char *reply, size_t cap, char *errbuf, size_t ecap) {
+    return g_transport(packet, reply, cap, errbuf, ecap);
 }
 
 /* ---- Tools ---- */
@@ -386,11 +399,60 @@ static void handle_tool_call(FILE *fp, const char *id_json, const char *params) 
 
 static void mcp_print_usage(FILE *fp) {
     fprintf(fp,
-        "fastc mcp - stdio MCP server proxying to the running FastC host (127.0.0.1)\n"
+        "fastc mcp - stdio MCP server (transport adapters over host/cmd_core.c)\n"
         "USAGE:\n"
-        "  bin/fastc mcp [--port <port>] [--timeout <sec>]\n"
-        "Speaks newline-delimited JSON-RPC on stdin/stdout; diagnostics on stderr.\n"
-        "The host must be running separately (bin/fastc --app apps/<name>).\n");
+        "  bin/fastc mcp [--port <port>] [--timeout <sec>]   proxy to a running host (UDP)\n"
+        "  bin/fastc --mcp-stdio                            in-process, executed on the frame loop\n"
+        "Speaks newline-delimited JSON-RPC on stdin/stdout; diagnostics on stderr.\n");
+}
+
+/* Handle one JSON-RPC request line; writes any response to `out`.
+   Shared by proxy mode (blocking stdin loop) and direct mode (queued). */
+static void mcp_handle_line(char *line, FILE *out) {
+    char id_json[256];
+    json_get_id(line, id_json, sizeof(id_json));
+
+    char method[128] = "";
+    json_get_string(line, "method", method, sizeof(method));
+
+    if (strcmp(method, "initialize") == 0) {
+        char proto[64] = MCP_PROTOCOL_FALLBACK;
+        char want[64] = "";
+        const char *pp = json_find_key(line, "protocolVersion");
+        if (pp) {
+            json_skip_ws(&pp);
+            if (*pp == '"') {
+                json_get_string(line, "protocolVersion", want, sizeof(want));
+                if (want[0]) snprintf(proto, sizeof(proto), "%s", want);
+            }
+        }
+        fprintf(out,
+            "{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{"
+            "\"protocolVersion\":\"%s\","
+            "\"capabilities\":{\"tools\":{}},"
+            "\"serverInfo\":{\"name\":\"%s\",\"version\":\"%s\"}}}\n",
+            id_json, proto, MCP_SERVER_NAME, MCP_SERVER_VERSION);
+        fflush(out);
+    } else if (strcmp(method, "notifications/initialized") == 0 ||
+               strncmp(method, "notifications/", 14) == 0) {
+        /* Notifications have no response. */
+    } else if (strcmp(method, "ping") == 0) {
+        rpc_result(out, id_json, "{}");
+    } else if (strcmp(method, "tools/list") == 0) {
+        send_tools_list(out, id_json);
+    } else if (strcmp(method, "tools/call") == 0) {
+        const char *params = json_find_key(line, "params");
+        handle_tool_call(out, id_json, params ? params : line);
+    } else if (method[0] == '\0') {
+        if (strcmp(id_json, "null") != 0 && !json_find_key(line, "result") &&
+            !json_find_key(line, "error")) {
+            rpc_error(out, id_json, -32600, "Invalid Request: missing method");
+        }
+    } else {
+        char msg[256];
+        snprintf(msg, sizeof(msg), "Method not found: %s", method);
+        rpc_error(out, id_json, -32601, msg);
+    }
 }
 
 int mcp_main(int argc, char **argv) {
@@ -410,69 +472,100 @@ int mcp_main(int argc, char **argv) {
         }
     }
 
-    fprintf(stderr, "fastc mcp: serving on stdio, host=127.0.0.1:%d\n", g_port);
+    fprintf(stderr, "fastc mcp: serving on stdio (proxy), host=127.0.0.1:%d\n", g_port);
 
     char *line = NULL;
     size_t cap = 0;
     ssize_t nread;
-    int initialized = 0;
     while ((nread = getline(&line, &cap, stdin)) > 0) {
-        /* Trim trailing newline for parsing; keep one object per line. */
         while (nread > 0 && (line[nread - 1] == '\n' || line[nread - 1] == '\r')) line[--nread] = '\0';
         if (nread == 0) continue;
-
-        char id_json[256];
-        json_get_id(line, id_json, sizeof(id_json));
-
-        char method[128] = "";
-        json_get_string(line, "method", method, sizeof(method));
-
-        if (strcmp(method, "initialize") == 0) {
-            char proto[64] = MCP_PROTOCOL_FALLBACK;
-            char want[64] = "";
-            /* Echo the client's requested protocol when present. */
-            const char *pp = json_find_key(line, "protocolVersion");
-            if (pp) {
-                json_skip_ws(&pp);
-                if (*pp == '"') {
-                    /* re-extract via string helper on the whole line */
-                    json_get_string(line, "protocolVersion", want, sizeof(want));
-                    if (want[0]) snprintf(proto, sizeof(proto), "%s", want);
-                }
-            }
-            fprintf(stdout,
-                "{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{"
-                "\"protocolVersion\":\"%s\","
-                "\"capabilities\":{\"tools\":{}},"
-                "\"serverInfo\":{\"name\":\"%s\",\"version\":\"%s\"}}}\n",
-                id_json, proto, MCP_SERVER_NAME, MCP_SERVER_VERSION);
-            fflush(stdout);
-            initialized = 1;
-        } else if (strcmp(method, "notifications/initialized") == 0 ||
-                   strncmp(method, "notifications/", 14) == 0) {
-            /* Notifications have no response. */
-            continue;
-        } else if (strcmp(method, "ping") == 0) {
-            rpc_result(stdout, id_json, "{}");
-        } else if (strcmp(method, "tools/list") == 0) {
-            send_tools_list(stdout, id_json);
-        } else if (strcmp(method, "tools/call") == 0) {
-            const char *params = json_find_key(line, "params");
-            handle_tool_call(stdout, id_json, params ? params : line);
-        } else if (method[0] == '\0') {
-            /* Response from client or malformed: ignore silently unless it
-               carries an id we mistook for a request. */
-            if (strcmp(id_json, "null") != 0 && !json_find_key(line, "result") &&
-                !json_find_key(line, "error")) {
-                rpc_error(stdout, id_json, -32600, "Invalid Request: missing method");
-            }
-        } else {
-            char msg[256];
-            snprintf(msg, sizeof(msg), "Method not found: %s", method);
-            rpc_error(stdout, id_json, -32601, msg);
-        }
-        (void)initialized;
+        mcp_handle_line(line, stdout);
     }
     free(line);
     return 0;
 }
+
+/* ================= Direct (in-process) transport =================
+ * Enabled with --mcp-stdio on the host. stdin lines are queued (never
+ * executed inline — stdin may be a pipe read by the poll below); the host
+ * frame loop drains the queue via mcp_stdio_poll(), executing tool calls
+ * through host/cmd_core.c on the step thread. Responses go to stdout. */
+#include <poll.h>
+#include <fcntl.h>
+#include "host_internal.h"
+
+static int g_direct_ready = 0;
+
+static int transport_direct(const char *packet, char *reply, size_t cap, char *errbuf, size_t ecap) {
+    (void)errbuf; (void)ecap;
+    /* Capture cmd_execute_packet output via a memory stream. */
+    char *rbuf = NULL;
+    size_t rlen = 0;
+    FILE *mf = open_memstream(&rbuf, &rlen);
+    if (!mf) return 0;
+    FrameInput *in = &g_rt.step_in_scratch;
+    InputPrev prev = g_rt.has_prev_input ? (InputPrev)&g_rt.prev_input : NULL;
+    /* cmd_execute_packet takes a mutable packet copy for eval/text paths;
+       packet here is const tool text — copy it. */
+    char *copy = strdup(packet);
+    if (!copy) { fclose(mf); free(rbuf); return 0; }
+    cmd_execute_packet(copy, strlen(copy), in, prev, mf);
+    free(copy);
+    fclose(mf);
+    if (!rbuf) rbuf = strdup("");
+    snprintf(reply, cap, "%s", rbuf);
+    free(rbuf);
+    return 1;
+}
+
+int mcp_stdio_init(int direct) {
+    (void)direct;
+    int fl = fcntl(STDIN_FILENO, F_GETFL, 0);
+    if (fl >= 0) fcntl(STDIN_FILENO, F_SETFL, fl | O_NONBLOCK);
+    g_transport = transport_direct;
+    g_direct_ready = 1;
+    fprintf(stderr, "fastc mcp: direct stdio transport active (frame-loop executed)\n");
+    return 0;
+}
+
+int mcp_stdio_fd(void) { return STDIN_FILENO; }
+
+void mcp_stdio_poll(FrameInput *in_template, InputPrev prev) {
+    (void)in_template; (void)prev;
+    if (!g_direct_ready) return;
+    static char *partial = NULL;
+    static size_t partial_len = 0, partial_cap = 0;
+    char chunk[8192];
+    for (;;) {
+        struct pollfd pfd;
+        pfd.fd = STDIN_FILENO; pfd.events = POLLIN; pfd.revents = 0;
+        if (poll(&pfd, 1, 0) <= 0) break;
+        ssize_t r = read(STDIN_FILENO, chunk, sizeof(chunk));
+        if (r <= 0) break;
+        if (partial_len + (size_t)r + 1 > partial_cap) {
+            partial_cap = (partial_len + (size_t)r + 1) * 2;
+            partial = (char *)realloc(partial, partial_cap);
+            if (!partial) return;
+        }
+        memcpy(partial + partial_len, chunk, (size_t)r);
+        partial_len += (size_t)r;
+        partial[partial_len] = '\0';
+        /* Drain complete lines (MCP stdio = one JSON object per line). */
+        char *nl;
+        while ((nl = strchr(partial, '\n')) != NULL) {
+            size_t linelen = (size_t)(nl - partial);
+            while (linelen > 0 && partial[linelen - 1] == '\r') linelen--;
+            partial[linelen] = '\0';
+            if (linelen > 0) mcp_handle_line(partial, stdout);
+            size_t rest = partial_len - ((size_t)(nl - partial) + 1);
+            memmove(partial, nl + 1, rest);
+            partial_len = rest;
+            partial[partial_len] = '\0';
+            if (rest == 0) break;
+        }
+        if (r < (ssize_t)sizeof(chunk)) break;
+    }
+}
+
+void mcp_stdio_shutdown(void) { g_direct_ready = 0; }

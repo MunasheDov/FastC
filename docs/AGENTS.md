@@ -69,12 +69,27 @@ Edit `app.c` or `app_state.h`, then drive the running app without restarting:
      separate `ctl` invocations with `&&` — queued input is consumed exactly
      once, so chained calls observe already-consumed (quiet) frames.
 
+TRANSPORT LAYERING
+------------------
+All control execution funnels through ONE transport-agnostic core
+(host/cmd_core.c: cmd_execute_packet/line/eval/marshal). Adapters are thin:
+  - UDP (host/ctl_server.c): socket I/O only — `bin/fastc ctl ...` / `--batch`
+  - MCP proxy (mcp/main.c): separate `bin/fastc mcp` process forwarding
+    tool calls as ctl packets to a running host
+  - MCP direct (mcp/main.c): `--mcp-stdio` on the host itself; stdio lines
+    queue and execute on the frame loop via the same core (status lines go
+    to stderr so stdout stays pure JSON-RPC)
+Swap/add transports by writing an adapter; never duplicate dispatch.
+
 MCP MODE (`fastc mcp`, stdio only)
 ------------------------------------
-`bin/fastc mcp [--port <N>] [--timeout <sec>]` is a separate stdio MCP
-server that PROXIES every tool call to the running host over UDP (the host
-itself never speaks MCP — its stdout carries status lines). Start the host
-first (`./bin/fastc --app apps/<name> &`), then point an MCP client at:
+Two transports, same tools (see TRANSPORT LAYERING above):
+  - Proxy: `bin/fastc mcp` speaks MCP on stdio and forwards to a separately
+    running host over UDP. Start the host first, then point a client at it.
+  - Direct: launch the host itself with `--mcp-stdio` and point the client
+    at THE HOST's stdio (one process, no UDP hop):
+      ./bin/fastc --app apps/<name> --mcp-stdio
+    Prefer direct for agent loops (no socket, no second process).
 
 Prospero (in ~/.config/prospero/prospero.ini):
   [mcp fastc]

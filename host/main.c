@@ -40,10 +40,11 @@ int main(int argc, char **argv) {
     g_rt.running     = 1;
 
     int jit_bench_only = 0;
+    int mcp_stdio_on = 0;
     const char *status_out_path = NULL;
     static const char *const CLI_FLAGS[] = {
         "--app", "--udp-port", "--size", "--headless", "--no-watch",
-        "--no-bounds", "--status-out", "--jit-bench", "--help", "--usage"
+        "--no-bounds", "--status-out", "--jit-bench", "--mcp-stdio", "--help", "--usage"
     };
 
     for (int i = 1; i < argc; i++) {
@@ -52,6 +53,8 @@ int main(int argc, char **argv) {
             return 0;
         } else if (strcmp(argv[i], "--jit-bench") == 0) {
             jit_bench_only = 1;
+        } else if (strcmp(argv[i], "--mcp-stdio") == 0) {
+            mcp_stdio_on = 1;
         } else if (strcmp(argv[i], "--no-bounds") == 0) {
             g_rt.use_bounds = 0;
         } else if (strcmp(argv[i], "--headless") == 0) {
@@ -121,6 +124,10 @@ int main(int argc, char **argv) {
         if (ctl_server_init(g_rt.udp_port) < 0) {
             fprintf(stderr, "WARN udp_bind_failed port=%d\n", g_rt.udp_port);
         }
+    }
+    if (mcp_stdio_on) {
+        g_rt.mcp_stdio_on = 1; /* before any status emission below */
+        mcp_stdio_init(1);
     }
 
 #ifdef USE_LIBTCC_JIT
@@ -203,12 +210,13 @@ int main(int argc, char **argv) {
         input_commit_frame(&in);
 
         ctl_server_poll(&in, prev);
+        if (mcp_stdio_on) mcp_stdio_poll(&in, prev);
 
         double elapsed = platform_now_sec() - frame_t0;
         if (elapsed < 0.016) {
             int wait_ms = (int)((0.016 - elapsed) * 1000.0);
             if (wait_ms > 0) {
-                struct pollfd pfds[2];
+                struct pollfd pfds[3];
                 int nfds = 0;
                 int bfd = backend_event_fd();
                 if (bfd >= 0) {
@@ -219,6 +227,11 @@ int main(int argc, char **argv) {
                 int ufd = ctl_server_fd();
                 if (ufd >= 0) {
                     pfds[nfds].fd = ufd;
+                    pfds[nfds].events = POLLIN;
+                    nfds++;
+                }
+                if (mcp_stdio_on) {
+                    pfds[nfds].fd = mcp_stdio_fd();
                     pfds[nfds].events = POLLIN;
                     nfds++;
                 }

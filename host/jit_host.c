@@ -22,9 +22,10 @@ U64 platform_now_ns(void) {
 }
 
 void platform_emit_status(const char *line) {
-    fputs(line, stdout);
-    fputc('\n', stdout);
-    fflush(stdout);
+    FILE *dst = g_rt.mcp_stdio_on ? stderr : stdout;
+    fputs(line, dst);
+    fputc('\n', dst);
+    fflush(dst);
     if (g_rt.status_fp) {
         fputs(line, g_rt.status_fp);
         fputc('\n', g_rt.status_fp);

@@ -15,7 +15,7 @@ UNRAVEL_OBJS := $(patsubst third_party/unravel/%.c,build/unravel/%.o,$(UNRAVEL_S
 UNRAVEL_LIB  := build/libunravel.a
 
 BACKEND_SRC  ?= host/backend_x11_gl.c
-HOST_SRCS    := host/main.c host/jit_host.c host/ctl_server.c ctl/main.c mcp/main.c $(BACKEND_SRC)
+HOST_SRCS    := host/main.c host/jit_host.c host/ctl_server.c host/cmd_core.c ctl/main.c mcp/main.c $(BACKEND_SRC)
 HOST_INC     := -Ithird_party/unravel -Ithird_party/microui -Ithird_party/stb -Iinclude -Ihost -I$(HOME)/.local/include
 
 # Build Unravel once quietly into a static library so host rebuilds are sub-second & warning-clean

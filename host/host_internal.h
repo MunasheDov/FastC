@@ -132,6 +132,7 @@ typedef struct {
     FrameOutput step_out_scratch;
 
     /* Diagnostics */
+    int         mcp_stdio_on;     /* stdout is JSON-RPC; status goes to stderr */
     CrashOverlay overlay;
     FILE       *status_fp;
     const char *status_path;
@@ -205,6 +206,18 @@ void  ctl_server_poll(FrameInput *in_template, InputPrev prev);
 void  ctl_server_shutdown(void);
 void  ctl_write_help(FILE *out, const char *topic);
 void  ctl_print_cli_usage(FILE *fp);
+
+/* ---- cmd_core.c (transport-agnostic command execution) ---- */
+int   cmd_execute_packet(const char *packet, size_t len, FrameInput *in_template, InputPrev prev, FILE *reply);
+int   cmd_execute_line(char *cmd_line, FILE *reply, FrameInput *in_template, InputPrev prev);
+int   cmd_execute_eval(const char *code, FILE *reply, FrameInput *in, InputPrev prev);
+int   cmd_execute_marshal(const unsigned char *data, size_t len, FILE *reply);
+
+/* ---- mcp/main.c (stdio MCP transport; direct mode runs in the host) ---- */
+int   mcp_stdio_init(int direct);
+int   mcp_stdio_fd(void);
+void  mcp_stdio_poll(FrameInput *in_template, InputPrev prev);
+void  mcp_stdio_shutdown(void);
 
 /* ---- backend_x11_gl.c (Window, GL, Fonts, Textures, Input, Screenshots, Headless) ---- */
 int   backend_init(int headless, int win_w, int win_h);
