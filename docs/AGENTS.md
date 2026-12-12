@@ -121,10 +121,16 @@ STDIO PROTOCOL (least surprise)
   response: cmd_core text, terminated by a line containing only: END
   EOF     : Ctrl-D / closed pipe ends input (host keeps running its app).
 
-Drive it with a FIFO the agent writes to directly (no shell hops):
+Persistent host (recommended agent workflow): launch ONCE as a long-lived
+job; it self-opens the FIFO RDWR so writer churn never EOFs it:
+  tools/run-host.sh apps/<name>            # or manually:
   mkfifo /tmp/fastc-in.fifo
-  ./bin/fastc --split --app apps/<name> --stdio < /tmp/fastc-in.fifo > /tmp/fastc-out.txt &
-  # agent: write lines to /tmp/fastc-in.fifo, read /tmp/fastc-out.txt
+  ./bin/fastc --split --app apps/<name> --stdio-fifo /tmp/fastc-in.fifo \
+      > /tmp/fastc-out.txt 2> /tmp/fastc-host.err &
+  # drive from any later shell/agent call (separate processes fine):
+  printf 'status\nstep 30 16.67\n' >> /tmp/fastc-in.fifo; cat /tmp/fastc-out.txt
+WARNING: never use generic file-write tools on the FIFO path — they unlink
+and recreate it as a regular file, orphaning the host. Use shell appends.
 Or one-shot:  printf 'status\nstep 5\n' | ./bin/fastc --stdio --app apps/<name>
 
 Verbs: ping, status, guest_kill, guest_restart, host_stop, host_kill,

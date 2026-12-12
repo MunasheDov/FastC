@@ -51,12 +51,13 @@ int main(int argc, char **argv) {
 
     int jit_bench_only = 0;
     int mcp_stdio_on = 0;
+    const char *stdio_fifo = NULL;
     int split_on = 1; /* default: supervised Guest (see docs/HOST_GUEST.md) */
     int split_off = 0;
     const char *status_out_path = NULL;
     static const char *const CLI_FLAGS[] = {
         "--app", "--size", "--headless", "--no-watch",
-        "--no-bounds", "--status-out", "--jit-bench", "--stdio", "--mcp-stdio", "--split", "--no-split", "--help", "--usage"
+        "--no-bounds", "--status-out", "--jit-bench", "--stdio", "--stdio-fifo", "--mcp-stdio", "--split", "--no-split", "--help", "--usage"
     };
 
     for (int i = 1; i < argc; i++) {
@@ -67,6 +68,9 @@ int main(int argc, char **argv) {
             jit_bench_only = 1;
         } else if (strcmp(argv[i], "--stdio") == 0 || strcmp(argv[i], "--mcp-stdio") == 0) {
             mcp_stdio_on = 1;
+        } else if (strcmp(argv[i], "--stdio-fifo") == 0 && i + 1 < argc) {
+            mcp_stdio_on = 1;
+            stdio_fifo = argv[++i];
         } else if (strcmp(argv[i], "--split") == 0) {
             split_on = 1;
         } else if (strcmp(argv[i], "--no-split") == 0) {
@@ -140,6 +144,10 @@ int main(int argc, char **argv) {
 
     if (mcp_stdio_on) {
         g_rt.mcp_stdio_on = 1; /* before any status emission below */
+        if (stdio_fifo && stdio_open_fifo_path(stdio_fifo) < 0) {
+            fprintf(stderr, "ERR stdio_fifo_open_failed path=%s\n", stdio_fifo);
+            return 1;
+        }
         mcp_stdio_init(1);
     }
 
