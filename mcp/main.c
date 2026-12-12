@@ -201,7 +201,7 @@ static void send_tools_list(FILE *fp, const char *id_json) {
         "{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"tools\":["
         "{\"name\":\"ping\",\"description\":\"Ping the running FastC host (app, gen, bounds, headless, overlay).\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}},"
         "{\"name\":\"reload\",\"description\":\"Hot-reload the app plugin (JIT compile + Marshal migrate + crash replay).\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"force\":{\"type\":\"boolean\",\"description\":\"Force recompile even if unchanged.\"}}}},"
-        "{\"name\":\"step\",\"description\":\"Run N deterministic frames immediately (no sleep races).\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"frames\":{\"type\":\"integer\",\"description\":\"Frames to run (1..600).\"},\"dt_ms\":{\"type\":\"number\",\"description\":\"Frame dt in ms (default 16.67).\"}},\"required\":[\"frames\"]}},"
+        "{\"name\":\"step\",\"description\":\"Run N deterministic frames immediately (no sleep races).\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"frames\":{\"type\":\"integer\",\"description\":\"Frames to run (1..6000; fast replay).\"},\"dt_ms\":{\"type\":\"number\",\"description\":\"Frame dt in ms (default 16.67).\"}},\"required\":[\"frames\"]}},"
         "{\"name\":\"eval\",\"description\":\"Compile and run C inside the live app (vars: st, arena, ctx, host, procs, in, prev, out). Mutates live state.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"code\":{\"type\":\"string\",\"description\":\"C statements; append output with sb_cstr(out,...)/sb_s64(out,...).\"}},\"required\":[\"code\"]}},"
         "{\"name\":\"screenshot\",\"description\":\"Render a fresh frame and save a PNG (or PPM). Windowed host only.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"Output path, e.g. /tmp/frame.png\"}},\"required\":[\"path\"]}},"
         "{\"name\":\"dump_state\",\"description\":\"Marshal dump of live AppState (optional substring field filter).\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"field\":{\"type\":\"string\",\"description\":\"Optional field substring filter.\"}}}},"
@@ -212,7 +212,10 @@ static void send_tools_list(FILE *fp, const char *id_json) {
         "{\"name\":\"input_click\",\"description\":\"Inject a left mouse click (went_down+went_up in one frame, or held with mousedown/mouseup).\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"x\":{\"type\":\"integer\"},\"y\":{\"type\":\"integer\"},\"action\":{\"type\":\"string\",\"description\":\"click (default) | mousedown | mouseup.\"}},\"required\":[\"x\",\"y\"]}},"
         "{\"name\":\"input_scroll\",\"description\":\"Inject a scroll wheel delta (also forwarded to microui).\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"dx\":{\"type\":\"number\"},\"dy\":{\"type\":\"number\"}},\"required\":[\"dx\",\"dy\"]}},"
         "{\"name\":\"input_text\",\"description\":\"Inject typed runes for the next frame (get_typed_runes / microui textbox).\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"text\":{\"type\":\"string\"}},\"required\":[\"text\"]}},"
-        "{\"name\":\"batch\",\"description\":\"Send several newline-separated ctl commands as ONE atomic packet (eval not allowed inside).\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"commands\":{\"type\":\"string\",\"description\":\"Newline-separated ctl commands.\"}},\"required\":[\"commands\"]}}"
+        "{\"name\":\"batch\",\"description\":\"Send several newline-separated ctl commands as ONE atomic packet (eval not allowed inside).\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"commands\":{\"type\":\"string\",\"description\":\"Newline-separated ctl commands.\"}},\"required\":[\"commands\"]}},"
+        "{\"name\":\"probe_set\",\"description\":\"Upload a read-only probe (C statements; return nonzero to record a hit). Fires after every step; hits land in the status log.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"slot\":{\"type\":\"integer\",\"description\":\"Slot 0..7.\"},\"code\":{\"type\":\"string\",\"description\":\"Probe body; use st/in/prev/out. Return 1 on hit.\"},\"max_hits\":{\"type\":\"integer\",\"description\":\"Auto-disable after N hits (0=unlimited).\"}},\"required\":[\"slot\",\"code\"]}},"
+        "{\"name\":\"probe_list\",\"description\":\"List probe slots, hit counts, and last hit text.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}},"
+        "{\"name\":\"probe_clear\",\"description\":\"Clear one probe slot (or all when slot omitted).\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"slot\":{\"type\":\"integer\"}}}}" 
         "]}}\n",
         id_json);
     fflush(fp);
@@ -335,6 +338,22 @@ static void handle_tool_call(FILE *fp, const char *id_json, const char *params) 
         /* Newlines would split into extra commands; strip them. */
         for (char *p = text; *p; p++) if (*p == '\n' || *p == '\r') *p = ' ';
         snprintf(packet, sizeof(packet), "input text %s", text);
+    } else if (strcmp(tool, "probe_set") == 0) {
+        long slot = -1, max_hits = 0;
+        char code[8192] = "";
+        if (!json_get_long(params, "slot", &slot) || !json_get_string(params, "code", code, sizeof(code)) || !code[0]) {
+            tool_text_result(fp, id_json, "ERR probe_set needs slot (0..7) and code", 1);
+            return;
+        }
+        json_get_long(params, "max_hits", &max_hits);
+        for (char *q = code; *q; q++) if (*q == '\n') *q = ' ';
+        snprintf(packet, sizeof(packet), "probe set %ld %ld %s", slot, max_hits, code);
+    } else if (strcmp(tool, "probe_list") == 0) {
+        snprintf(packet, sizeof(packet), "probe list");
+    } else if (strcmp(tool, "probe_clear") == 0) {
+        long slot = -1;
+        if (json_get_long(params, "slot", &slot)) snprintf(packet, sizeof(packet), "probe clear %ld", slot);
+        else snprintf(packet, sizeof(packet), "probe clear");
     } else if (strcmp(tool, "batch") == 0) {
         static char cmds[8192 + 4096];
         cmds[0] = '\0';
@@ -360,15 +379,6 @@ static void handle_tool_call(FILE *fp, const char *id_json, const char *params) 
         return;
     }
     tool_text_result(fp, id_json, reply, strncmp(reply, "ERR", 3) == 0);
-}
-
-static void mcp_print_usage(FILE *fp) {
-    fprintf(fp,
-        "fastc mcp - stdio MCP server (direct transport via host/cmd_core.c)\n"
-        "USAGE:\n"
-        "  bin/fastc mcp                                    standalone stdio server (no host attached)\n"
-        "  bin/fastc --mcp-stdio --app <dir>                host-integrated (preferred; frame-loop executed)\n"
-        "Speaks newline-delimited JSON-RPC on stdin/stdout; diagnostics on stderr.\n");
 }
 
 /* Handle one JSON-RPC request line; writes any response to `out`.
@@ -420,30 +430,15 @@ static void mcp_handle_line(char *line, FILE *out) {
     }
 }
 
+/* Standalone entry point removed in the UDP-strip cleanup: the only
+   supported MCP mode is host-integrated (--mcp-stdio). This stub keeps
+   old launch lines failing loudly with guidance instead of silently. */
 int mcp_main(int argc, char **argv) {
-    for (int i = 1; i < argc; i++) {
-        if (strcmp(argv[i], "--help") == 0 || strcmp(argv[i], "--usage") == 0 || strcmp(argv[i], "-h") == 0) {
-            mcp_print_usage(stdout);
-            return 0;
-        } else {
-            fprintf(stderr, "fastc mcp: unknown argument %s\n", argv[i]);
-            mcp_print_usage(stderr);
-            return 2;
-        }
-    }
-
-    fprintf(stderr, "fastc mcp: serving on stdio (standalone; launch host with --mcp-stdio for live tools)\n");
-
-    char *line = NULL;
-    size_t cap = 0;
-    ssize_t nread;
-    while ((nread = getline(&line, &cap, stdin)) > 0) {
-        while (nread > 0 && (line[nread - 1] == '\n' || line[nread - 1] == '\r')) line[--nread] = '\0';
-        if (nread == 0) continue;
-        mcp_handle_line(line, stdout);
-    }
-    free(line);
-    return 0;
+    (void)argc; (void)argv;
+    fprintf(stderr,
+        "fastc mcp: standalone mode removed; launch the host with --mcp-stdio\n"
+        "  ./bin/fastc --app apps/<name> --mcp-stdio\n");
+    return 2;
 }
 
 /* ================= Direct (in-process) transport =================

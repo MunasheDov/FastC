@@ -290,6 +290,7 @@ split_ready:
     }
 
     if (g_rt.split_mode) host_supervisor_shutdown();
+    probes_shutdown_all();
     if (g_rt.procs.shutdown && g_rt.app_state) g_rt.procs.shutdown(g_rt.app_state);
     platform_shutdown_app_extensions();
     free(g_rt.app_state);

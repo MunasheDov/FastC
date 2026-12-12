@@ -397,6 +397,7 @@ int guest_run(int ipc_fd, int crash_fd, const char *app_dir) {
                 } else {
                     ipc_send(ipc_fd, GMSG_FRAME, NULL, 0);
                 }
+                probe_fire_all(&cur, prev, g_rt.history_total);
                 input_commit_frame(&cur);
                 break;
             }

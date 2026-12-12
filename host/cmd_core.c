@@ -50,6 +50,8 @@ void ctl_write_help(FILE *out, const char *topic) {
         fprintf(out, "OK cmd=screenshot\n  syntax: screenshot <path.png|path.ppm>\n  reply:  OK path=<path> w=<w> h=<h>\n  example: screenshot /tmp/view.png\nEND\n");
     } else if (strcmp(topic, "dump") == 0) {
         fprintf(out, "OK cmd=dump\n  syntax: dump state [field] | dump input | dump layout [all|text|rects]\n  example: dump layout text\nEND\n");
+    } else if (strcmp(topic, "probe") == 0) {
+        fprintf(out, "OK cmd=probe\n  syntax: probe set <slot:0..7> <max_hits> <C statements returning B32> | probe list | probe clear [slot]\n  vars:   AppState *st, FrameInput *in, InputPrev prev, StrBuf *out (append hit text)\n  example: probe set 0 5 if (st->score > 1000) { sb_cstr(out, \"score high\"); return 1; }\nEND\n");
     } else if (strcmp(topic, "input") == 0) {
         fprintf(out, "OK cmd=input\n  syntax: input click <x> <y> | input mousedown|mouseup <x> <y> | input scroll <dx> <dy> | input key|keydown|keyup <name> | input text <str>\n  example: input key left\nEND\n");
     } else if (strcmp(topic, "warnings") == 0) {
@@ -57,7 +59,7 @@ void ctl_write_help(FILE *out, const char *topic) {
     } else if (strcmp(topic, "ping") == 0) {
         fprintf(out, "OK cmd=ping\n  syntax: ping\n  reply:  OK pong app=<dir> gen=<N> bounds=<0|1> headless=<0|1> overlay=<0|1>\nEND\n");
     } else {
-        static const char *const CMDS[] = {"ping","reload","step","eval","input","screenshot","dump","warnings","help"};
+        static const char *const CMDS[] = {"ping","reload","step","eval","input","screenshot","dump","warnings","probe","help"};
         const char *sug = platform_suggest(topic, CMDS, 9);
         fprintf(out, "ERR unknown_topic got=%s%s%s valid=ping,reload,step,eval,input,screenshot,dump,warnings,help\n",
                 topic, sug ? " did_you_mean=" : "", sug ? sug : "");
@@ -139,7 +141,6 @@ void ctl_print_cli_usage(FILE *fp) {
         "USAGE:\n"
         "  bin/fastc [--app <dir>] [--size <WxH>] [--headless]\n"
         "            [--no-watch] [--no-bounds] [--status-out <path>] [--jit-bench] [--mcp-stdio] [--split] [--help]\n"
-        "  bin/fastc mcp                                    (standalone stdio MCP server)\n"
         "FLAGS:\n"
         "  --app <dir>         Plugin directory containing app.c and app_state.h (default: apps/demo)\n"
         "  --size <WxH>        Initial window / virtual viewport size (default: 1280x800)\n"
@@ -324,12 +325,12 @@ if (strcmp(cmd_line, "ping") == 0) {
         if (cmd_line[4] == ' ') {
             int got = sscanf(cmd_line + 5, "%d %f", &steps, &dt_ms);
             if (got < 1) {
-                fprintf(reply, "ERR bad_args cmd=step expected=\"step <frames:1..600> [dt_ms:float]\"\n");
+                fprintf(reply, "ERR bad_args cmd=step expected=\"step <frames:1..6000> [dt_ms:float]\"\n");
                 steps = 0;
             }
         }
         if (steps > 0) {
-            if (steps > 600) steps = 600;
+            if (steps > 6000) steps = 6000; /* fast deterministic replay headroom */
             if (dt_ms <= 0.0f) dt_ms = 16.6667f;
             int crashed = 0;
             FrameOutput last_out;
@@ -346,6 +347,7 @@ if (strcmp(cmd_line, "ping") == 0) {
                             } else {
                                 last_out = jit_safe_step(sin, sprev, &crashed);
                             }
+                if (!g_rt.split_mode) probe_fire_all(&sin, sprev, g_rt.history_total);
                 input_commit_frame(&sin);
                 if (crashed) break;
             }
@@ -361,6 +363,66 @@ if (strcmp(cmd_line, "ping") == 0) {
             } else {
                 fprintf(reply, "OK steps=%d dt_ms=%.2f\n", steps, dt_ms);
             }
+        }
+    } else if (g_rt.split_mode && !g_rt.is_guest && strncmp(cmd_line, "probe ", 6) == 0 &&
+               (strncmp(cmd_line + 6, "list", 4) == 0 || strncmp(cmd_line + 6, "clear", 5) == 0)) {
+        /* Probe registry lives Guest-side in split mode; forward verbatim. */
+        char rbuf[65536];
+        if (host_supervisor_rpc(cmd_line, rbuf, sizeof(rbuf))) fputs(rbuf, reply);
+        else fprintf(reply, "ERR guest_unavailable\n");
+    } else if (strncmp(cmd_line, "probe ", 6) == 0) {
+        /* probe set <slot> <max_hits> <C statements...> | probe list | probe clear [slot] */
+        char sub[32] = "";
+        if (sscanf(cmd_line + 6, "%31s", sub) != 1) {
+            fprintf(reply, "ERR bad_args cmd=probe expected=\"probe set <slot> <max_hits> <code> | probe list | probe clear [slot]\"\n");
+        } else if (strcmp(sub, "list") == 0) {
+            int any = 0;
+            for (int i = 0; i < PROBE_SLOTS; i++) {
+                ProbeSlot *ps = &g_probes[i];
+                if (!ps->active && ps->hits == 0) continue;
+                any = 1;
+                fprintf(reply, "slot=%d active=%d hits=%d max=%d last_frame=%llu last_hit=%s\n",
+                        i, ps->active, ps->hits, ps->max_hits,
+                        (unsigned long long)ps->last_frame, ps->last_hit);
+            }
+            if (!any) fprintf(reply, "(no probes)\n");
+            fprintf(reply, "END\n");
+        } else if (strcmp(sub, "clear") == 0) {
+            int slot = -1;
+            sscanf(cmd_line + 6, "%*s %d", &slot);
+            if (slot >= 0) { probe_clear(slot); fprintf(reply, "OK probe_clear slot=%d\n", slot); }
+            else { probes_shutdown_all(); fprintf(reply, "OK probe_clear_all\n"); }
+        } else if (strcmp(sub, "set") == 0) {
+            int slot = -1, max_hits = 0;
+            const char *rest = cmd_line + 6 + 3; /* past "set" */
+            while (*rest == ' ') rest++;
+            char *endp = NULL;
+            long sv = strtol(rest, &endp, 10);
+            if (endp == rest) {
+                fprintf(reply, "ERR bad_args cmd=probe_set expected=\"probe set <slot> <max_hits> <code>\"\n");
+            } else {
+                slot = (int)sv;
+                rest = endp;
+                while (*rest == ' ') rest++;
+                long mh = strtol(rest, &endp, 10);
+                if (endp != rest) { max_hits = (int)mh; rest = endp; }
+                while (*rest == ' ') rest++;
+                if (g_rt.split_mode && !g_rt.is_guest) {
+                    char pkt[16384];
+                    snprintf(pkt, sizeof(pkt), "probe set %d %d %s", slot, max_hits, rest);
+                    char rbuf[65536];
+                    if (host_supervisor_rpc(pkt, rbuf, sizeof(rbuf))) fputs(rbuf, reply);
+                    else fprintf(reply, "ERR guest_unavailable\n");
+                } else {
+                    char err[512] = "";
+                    if (probe_set(slot, rest, max_hits, err, sizeof(err)))
+                        fprintf(reply, "OK probe_set slot=%d max_hits=%d\n", slot, max_hits);
+                    else
+                        fprintf(reply, "%s\n", err);
+                }
+            }
+        } else {
+            fprintf(reply, "ERR unknown_probe_sub got=%s valid=set,list,clear hint=\"help probe\"\n", sub);
         }
     } else if (strncmp(cmd_line, "input mousedown ", 16) == 0) {
         int cx = 0, cy = 0;

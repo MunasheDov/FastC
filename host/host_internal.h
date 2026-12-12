@@ -225,6 +225,27 @@ int   cmd_execute_line(char *cmd_line, FILE *reply, FrameInput *in_template, Inp
 int   cmd_execute_eval(const char *code, FILE *reply, FrameInput *in, InputPrev prev);
 int   cmd_execute_marshal(const unsigned char *data, size_t len, FILE *reply);
 
+/* ---- probes (host/probes.c): read-only code upload, fired per step ---- */
+#define PROBE_SLOTS 8
+#define PROBE_SRC_MAX 8192
+#define PROBE_OUT_MAX 4096
+typedef struct {
+    int   active;
+    int   slot;
+    int   max_hits;      /* 0 = unlimited */
+    int   hits;
+    char  src[PROBE_SRC_MAX];
+    void *tcc_state;     /* TCCState* (owned; deleted on clear/replace) */
+    void *entry;         /* ProbeEntryFn */
+    char  last_hit[PROBE_OUT_MAX];
+    U64   last_frame;
+} ProbeSlot;
+extern ProbeSlot g_probes[PROBE_SLOTS];
+int   probe_set(int slot, const char *code, int max_hits, char *err, size_t ecap);
+int   probe_clear(int slot);
+void  probe_fire_all(const FrameInput *in, InputPrev prev, U64 frame_no);
+void  probes_shutdown_all(void);
+
 /* ---- guest.c (Host supervisor + Guest entry) ---- */
 int   guest_run(int ipc_fd, int crash_fd, const char *app_dir);
 int   host_supervisor_init(const char *self_exe, const char *app_dir);

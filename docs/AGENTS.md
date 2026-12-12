@@ -68,6 +68,10 @@ Via MCP tools (host launched with --mcp-stdio; namespaced mcp__fastc__*):
      (atomic, ordered, replied together). Prefer batch over separate calls —
      queued input is consumed exactly once, so separate calls observe
      already-consumed (quiet) frames.
+ 10. `probe_set/list/clear`    Upload read-only observer C that fires after
+     every step (`return 1` = hit; `out` text goes to status log). Slots 0..7,
+     optional max_hits budget. In split mode probes live Guest-side and
+     reload-respawn clears them (re-upload after recovery).
 
 TRANSPORT LAYERING
 ------------------
@@ -100,7 +104,8 @@ Project `.mcp.json` in the repo root (Claude Code style):
 Tools (bare names; harnesses expose them namespaced, e.g. Prospero's
 mcp__fastc__ping): ping, reload, step, eval, screenshot, dump_state,
 dump_input, dump_layout, warnings, input_key, input_click, input_scroll,
-input_text, batch. Legacy fastc_-prefixed spellings still dispatch.
+input_text, batch, probe_set, probe_list, probe_clear. Legacy
+fastc_-prefixed spellings still dispatch.
 With no host attached (standalone), initialize/tools/list still work and
 live calls return isError guidance. Trust note: eval and batch can mutate live
 AppState — leave the server untrusted (asks first) unless the session is

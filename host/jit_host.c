@@ -746,6 +746,8 @@ void jit_register_bounds(int gen, void *state, U64 sz, mu_Context *ctx, const Ho
     register_jit_bounds_state(sl->bound_reg, state, sz, ctx, host, arena);
 }
 
+void bind_probe_mu_symbols(TCCState *s);
+
 static void bind_host_mu_symbols(TCCState *s) {
     #define SYM(fn) tcc_add_symbol(s, #fn, (const void *)(fn))
     SYM(mu_init); SYM(mu_begin); SYM(mu_end); SYM(mu_set_focus);
@@ -767,6 +769,9 @@ static void bind_host_mu_symbols(TCCState *s) {
     SYM(mu_next_command);
     #undef SYM
 }
+
+/* Probe compilation binds the same host symbols (host/probes.c). */
+void bind_probe_mu_symbols(TCCState *s) { bind_host_mu_symbols(s); }
 
 static void tcc_err_cb(void *opaque, const char *msg) {
     (void)opaque;
