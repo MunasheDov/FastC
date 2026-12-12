@@ -555,7 +555,7 @@ internal void draw_bevel_block(mu_Context *ctx, S32 x, S32 y, S32 sz, RGB col, B
         c.g = (U8)((S32)c.g / 2 + 24);
         c.b = (U8)((S32)c.b / 2 + 28);
     }
-    S32 pad = (sz >= 18) ? 1 : 0;
+    S32 pad = 0; /* flush cells: bevels meet edge-to-edge, no gaps */
     S32 bx = x + pad;
     S32 by = y + pad;
     S32 bw = sz - pad * 2;
