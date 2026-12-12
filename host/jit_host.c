@@ -642,6 +642,20 @@ int jit_migrate_state_marshal(const char *old_schema, const void *old_state,
     return ok;
 }
 
+/* Publish the comms-readable status snapshot. Called by the frame loop;
+   the MCP reader thread answers status/ping from these atomics even when
+   the loop is wedged inside app_step. */
+void host_publish_status_snapshot(void) {
+    int phase = g_rt.guest_dead ? 2 : (g_rt.overlay.active ? 3 : 0);
+    __atomic_store_n(&g_rt.snap_phase, phase, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_rt.snap_gen, g_rt.active_gen, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_rt.snap_overlay, g_rt.overlay.active, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_rt.snap_guest_alive,
+                     g_rt.split_mode ? (host_supervisor_alive() ? 1 : 0) : 1, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_rt.snap_frame, g_rt.history_total, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_rt.snap_phase_since_ns, platform_now_ns(), __ATOMIC_RELAXED);
+}
+
 /* ---- FrameInput Prefill (single snapshot path for live/step/replay) ---- */
 static int input_mask_nonzero(const U32 mask[4]) {
     return (mask[0] | mask[1] | mask[2] | mask[3]) != 0;

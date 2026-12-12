@@ -264,6 +264,7 @@ split_ready:
             backend_present(&g_rt.mu_ctx, &out, g_rt.mouse_pos, g_rt.win_w, g_rt.win_h);
         }
         input_commit_frame(&in);
+        host_publish_status_snapshot();
 
         if (mcp_stdio_on) mcp_stdio_poll(&in, prev);
 

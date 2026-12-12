@@ -493,13 +493,119 @@ static int transport_direct(const char *packet, char *reply, size_t cap, char *e
     return 1;
 }
 
+/* ---- Comms thread: reads stdin, answers status-class locally from the
+   atomic snapshot, queues everything else for the frame loop. The frame
+   loop (mcp_stdio_poll) drains the queue and executes via cmd_core, so
+   only ONE thread ever touches PlatformRuntime. stdout writes are
+   serialized by g_out_mu (reader-thread fast replies vs loop replies). */
+#include <pthread.h>
+static pthread_mutex_t g_out_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_mutex_t g_q_mu = PTHREAD_MUTEX_INITIALIZER;
+#define MCP_QUEUE_MAX 64
+static char *g_queue[MCP_QUEUE_MAX];
+static int g_q_head = 0, g_q_tail = 0, g_q_count = 0;
+static volatile int g_reader_stop = 0;
+static pthread_t g_reader_thr;
+static int g_reader_started = 0;
+
+/* Fast-path: can this line be answered without the frame loop?
+   initialize/notifications/ping/tools/list + tools/call ping/status. */
+static int mcp_try_fast_reply(char *line) {
+    char method[128] = "";
+    json_get_string(line, "method", method, sizeof(method));
+    char id_json[256];
+    json_get_id(line, id_json, sizeof(id_json));
+
+    /* Build reply into a memory stream, then single locked write. */
+    char *rbuf = NULL; size_t rlen = 0;
+    FILE *mf = open_memstream(&rbuf, &rlen);
+    if (!mf) return 0;
+
+    if (strcmp(method, "initialize") == 0 || strcmp(method, "ping") == 0 ||
+        strcmp(method, "tools/list") == 0 ||
+        strncmp(method, "notifications/", 14) == 0) {
+        mcp_handle_line(line, mf);
+    } else if (strcmp(method, "tools/call") == 0) {
+        char tname[96] = "";
+        json_get_string(line, "name", tname, sizeof(tname));
+        if (strcmp(tname, "ping") == 0 || strcmp(tname, "status") == 0 ||
+            strcmp(tname, "fastc_ping") == 0 || strcmp(tname, "fastc_status") == 0) {
+            /* Answer from the atomic snapshot — safe while loop is wedged. */
+            int phase = __atomic_load_n(&g_rt.snap_phase, __ATOMIC_RELAXED);
+            int gen = __atomic_load_n(&g_rt.snap_gen, __ATOMIC_RELAXED);
+            int ov = __atomic_load_n(&g_rt.snap_overlay, __ATOMIC_RELAXED);
+            int alive = __atomic_load_n(&g_rt.snap_guest_alive, __ATOMIC_RELAXED);
+            uint64 frame = __atomic_load_n(&g_rt.snap_frame, __ATOMIC_RELAXED);
+            U64 now = platform_now_ns();
+            U64 since = __atomic_load_n(&g_rt.snap_phase_since_ns, __ATOMIC_RELAXED);
+            double age_ms = since ? (double)(now - since) / 1e6 : 0.0;
+            const char *phases[] = { "running", "stepping", "guest_dead", "overlay" };
+            char text[1024];
+            if (tname[0] == 'f') { /* legacy fastc_ prefix */ }
+            if (strstr(tname, "status")) {
+                snprintf(text, sizeof(text),
+                         "OK phase=%s app=%s split=%d guest_alive=%d gen=%d overlay=%d frame=%llu phase_age_ms=%.1f headless=%d bounds=%d stopping=%d mcp_stdio=1\n",
+                         phases[phase & 3], g_rt.app_dir, g_rt.split_mode, alive, gen, ov,
+                         (unsigned long long)frame, age_ms, g_rt.headless, g_rt.use_bounds,
+                         g_rt.host_stop_requested);
+            } else {
+                snprintf(text, sizeof(text),
+                         "OK pong app=%s gen=%d bounds=%d headless=%d overlay=%d (comms-thread)\n",
+                         g_rt.app_dir, gen, g_rt.use_bounds, g_rt.headless, ov);
+            }
+            tool_text_result(mf, id_json, text, 0);
+        } else {
+            fclose(mf); free(rbuf);
+            return 0; /* needs frame loop */
+        }
+    } else {
+        fclose(mf); free(rbuf);
+        return 0; /* unknown/notification: queue it (handle_line replies) */
+    }
+    fclose(mf);
+    if (rbuf && rlen > 0) {
+        /* rbuf lines already end with \n */
+        pthread_mutex_lock(&g_out_mu);
+        fwrite(rbuf, 1, rlen, stdout);
+        fflush(stdout);
+        pthread_mutex_unlock(&g_out_mu);
+    }
+    free(rbuf);
+    return 1;
+}
+
+static void *mcp_reader_main(void *arg) {
+    (void)arg;
+    char *line = NULL;
+    size_t cap = 0;
+    ssize_t nread;
+    while (!g_reader_stop && (nread = getline(&line, &cap, stdin)) > 0) {
+        while (nread > 0 && (line[nread - 1] == '\n' || line[nread - 1] == '\r')) line[--nread] = '\0';
+        if (nread == 0) continue;
+        if (mcp_try_fast_reply(line)) continue;
+        pthread_mutex_lock(&g_q_mu);
+        if (g_q_count < MCP_QUEUE_MAX) {
+            g_queue[g_q_tail] = strdup(line);
+            g_q_tail = (g_q_tail + 1) % MCP_QUEUE_MAX;
+            g_q_count++;
+        }
+        pthread_mutex_unlock(&g_q_mu);
+    }
+    free(line);
+    return NULL;
+}
+
 int mcp_stdio_init(int direct) {
     (void)direct;
-    int fl = fcntl(STDIN_FILENO, F_GETFL, 0);
-    if (fl >= 0) fcntl(STDIN_FILENO, F_SETFL, fl | O_NONBLOCK);
+    /* NOTE: stdin stays BLOCKING now (reader thread owns it). */
     g_transport = transport_direct;
     g_direct_ready = 1;
-    fprintf(stderr, "fastc mcp: direct stdio transport active (frame-loop executed)\n");
+    g_reader_stop = 0;
+    if (pthread_create(&g_reader_thr, NULL, mcp_reader_main, NULL) == 0) {
+        pthread_detach(g_reader_thr);
+        g_reader_started = 1;
+    }
+    fprintf(stderr, "fastc mcp: direct stdio transport active (comms thread + frame-loop queue)\n");
     return 0;
 }
 
@@ -508,38 +614,39 @@ int mcp_stdio_fd(void) { return STDIN_FILENO; }
 void mcp_stdio_poll(FrameInput *in_template, InputPrev prev) {
     (void)in_template; (void)prev;
     if (!g_direct_ready) return;
-    static char *partial = NULL;
-    static size_t partial_len = 0, partial_cap = 0;
-    char chunk[8192];
     for (;;) {
-        struct pollfd pfd;
-        pfd.fd = STDIN_FILENO; pfd.events = POLLIN; pfd.revents = 0;
-        if (poll(&pfd, 1, 0) <= 0) break;
-        ssize_t r = read(STDIN_FILENO, chunk, sizeof(chunk));
-        if (r <= 0) break;
-        if (partial_len + (size_t)r + 1 > partial_cap) {
-            partial_cap = (partial_len + (size_t)r + 1) * 2;
-            partial = (char *)realloc(partial, partial_cap);
-            if (!partial) return;
+        char *line = NULL;
+        pthread_mutex_lock(&g_q_mu);
+        if (g_q_count > 0) {
+            line = g_queue[g_q_head];
+            g_queue[g_q_head] = NULL;
+            g_q_head = (g_q_head + 1) % MCP_QUEUE_MAX;
+            g_q_count--;
         }
-        memcpy(partial + partial_len, chunk, (size_t)r);
-        partial_len += (size_t)r;
-        partial[partial_len] = '\0';
-        /* Drain complete lines (MCP stdio = one JSON object per line). */
-        char *nl;
-        while ((nl = strchr(partial, '\n')) != NULL) {
-            size_t linelen = (size_t)(nl - partial);
-            while (linelen > 0 && partial[linelen - 1] == '\r') linelen--;
-            partial[linelen] = '\0';
-            if (linelen > 0) mcp_handle_line(partial, stdout);
-            size_t rest = partial_len - ((size_t)(nl - partial) + 1);
-            memmove(partial, nl + 1, rest);
-            partial_len = rest;
-            partial[partial_len] = '\0';
-            if (rest == 0) break;
+        pthread_mutex_unlock(&g_q_mu);
+        if (!line) break;
+        /* Execute under out lock so replies never interleave with fast-path. */
+        char *rbuf = NULL; size_t rlen = 0;
+        FILE *mf = open_memstream(&rbuf, &rlen);
+        if (mf) {
+            mcp_handle_line(line, mf);
+            fclose(mf);
+            if (rbuf && rlen > 0) {
+                pthread_mutex_lock(&g_out_mu);
+                fwrite(rbuf, 1, rlen, stdout);
+                fflush(stdout);
+                pthread_mutex_unlock(&g_out_mu);
+            }
+            free(rbuf);
         }
-        if (r < (ssize_t)sizeof(chunk)) break;
+        free(line);
     }
 }
 
-void mcp_stdio_shutdown(void) { g_direct_ready = 0; }
+void mcp_stdio_shutdown(void) {
+    g_direct_ready = 0;
+    g_reader_stop = 1;
+    /* Reader thread is detached and blocked in getline; process exit
+       reclaims it. Drain queue best-effort. */
+    if (g_reader_started) { /* no join: host is exiting anyway */ }
+}

@@ -154,6 +154,14 @@ typedef struct {
     /* Diagnostics */
     int         mcp_stdio_on;     /* stdout is JSON-RPC; status goes to stderr */
     int         host_stop_requested; /* graceful stop deferred to frame boundary */
+    /* Atomic status snapshot (comms-thread readable; frame loop publishes).
+       Plain int32/uint64 fields updated with __atomic stores only. */
+    volatile int32  snap_phase;       /* 0 running, 1 stepping, 2 guest_dead, 3 overlay */
+    volatile int32  snap_gen;
+    volatile int32  snap_overlay;
+    volatile int32  snap_guest_alive;
+    volatile uint64 snap_frame;       /* history_total at publish */
+    volatile uint64 snap_phase_since_ns;
     CrashOverlay overlay;
     FILE       *status_fp;
     const char *status_path;
@@ -271,6 +279,7 @@ int   mcp_stdio_init(int direct);
 int   mcp_stdio_fd(void);
 void  mcp_stdio_poll(FrameInput *in_template, InputPrev prev);
 void  mcp_stdio_shutdown(void);
+void  host_publish_status_snapshot(void);
 
 /* ---- backend_x11_gl.c (Window, GL, Fonts, Textures, Input, Screenshots, Headless) ---- */
 int   backend_init(int headless, int win_w, int win_h);
