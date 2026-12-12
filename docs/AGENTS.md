@@ -55,9 +55,12 @@ Built-in HostAPI & FrameInput highlights:
   - Audio: `host->audio_push(f32 interleaved, frames, channels)`,
     `host->audio_tone(freq_hz, ms, vol)`, `host->audio_stats(&AudioStats)`.
     Introspect headlessly via MCP `audio_stats` (backend, peak/RMS,
-    32-band spectrum), `audio_tone` self-test, `audio_dump_wav` (last ~2s
-    as .wav for offline checks). Linux: ALSA (real output); Windows/WASM:
-    analysis-only stubs with identical API shape.
+    32-band spectrum, xruns), `audio_tone` self-test, `audio_dump_wav`
+    (last ~2s as .wav for offline checks). Linux: ALSA (real output);
+    Windows/WASM: analysis-only stubs with identical API shape.
+  - Standalone export: `make export APP=<name>` (native) and
+    `make wasm APP=<name>` (freestanding wasm32, no emscripten; JS host page
+    in export/wasm_host.js). Zero IPC/TCC in either.
 
 3. LIVE ITERATION TOOLKIT (SORTED BY UTILITY)
 ---------------------------------------------

@@ -1,4 +1,4 @@
-.PHONY: all fastc run-demo run-tetris export clean
+.PHONY: all fastc run-demo run-tetris export wasm clean
 
 CC    = clang
 CLANG ?= clang
@@ -45,6 +45,21 @@ APP ?= demo
 export:
 	@mkdir -p bin
 	$(CC) -O0 -Wall -Wextra $(HOST_INC) -Iapps/$(APP) -o bin/$(APP)-standalone export/main.c apps/$(APP)/app.c host/backend_x11_gl.c host/jit_host.c host/cmd_core.c host/probes.c host/audio.c host/guest.c third_party/microui/microui.c $(UNRAVEL_LIB) $(LIBS) -ldl -lasound
+
+# Freestanding WASM export (clang wasm32, no emscripten/wasi sysroot):
+#   make wasm APP=tetris   ->   bin/<app>.wasm (+ export/wasm_host.js to run)
+WASM_CC ?= clang
+wasm:
+	@mkdir -p bin
+	$(WASM_CC) --target=wasm32 -nostdlib -ffreestanding -fno-builtin -O2 -Wall \
+	  -Iexport/wasm-shim -Iinclude -Ihost -Ithird_party/microui -Ithird_party/unravel -Ithird_party/stb -Iapps/$(APP) \
+	  -Wl,--no-entry -Wl,--export=fastc_init -Wl,--export=fastc_frame \
+	  -Wl,--export=fastc_state_size -Wl,--export=fastc_shutdown \
+	  -Wl,--export=fastc_inject_key -Wl,--export=fastc_inject_mouse \
+	  -Wl,--export=fastc_inject_text -Wl,--export=fastc_inject_wheel -Wl,--export=fastc_resize \
+	  -Wl,--export=memory -Wl,--allow-undefined \
+	  -o bin/$(APP).wasm export/wasm_main.c export/backend_wasm.c export/freestanding.c export/wasm-shim.c \
+	     apps/$(APP)/app.c third_party/microui/microui.c
 
 clean:
 	rm -rf build bin
