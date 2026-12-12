@@ -150,6 +150,10 @@ int main(int argc, char **argv) {
     host.rng_seed = rng_seed_fn;
     host.save_file = save_file_fn;
     host.load_file = load_file_fn;
+    host.audio_push = host_audio_push;
+    host.audio_tone = host_audio_tone;
+    host.audio_stats = host_audio_stats;
+    audio_init();
 
     U64 state_sz = app_state_size();
     void *state = calloc(1, (size_t)state_sz);

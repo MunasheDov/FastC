@@ -12,7 +12,9 @@
 #include <pthread.h>
 #include <sys/stat.h>
 #include <sys/types.h>
+#if defined(__linux__) || defined(__APPLE__)
 #include <sys/mman.h>
+#endif
 
 #include "plugin_api.h"
 #include "platform_ext.h"
@@ -203,6 +205,13 @@ void  jit_host_init_arenas(void);
 void  jit_host_shutdown_arenas(void);
 void  jit_host_swap_arena(void);
 void  jit_host_init_host_api(void);
+/* ---- audio.c ---- */
+int   audio_init(void);
+void  audio_shutdown(void);
+S32   host_audio_push(const F32 *samples, S32 frames, S32 channels);
+S32   host_audio_tone(F32 freq_hz, S32 duration_ms, F32 volume);
+S32   host_audio_stats(AudioStats *out);
+int   audio_dump_wav(const char *path);
 char *jit_read_schema_for_marshal(const char *path);
 int   jit_validate_app_contract(char *err, size_t ecap);
 int   jit_migrate_state_marshal(const char *old_schema, const void *old_state,

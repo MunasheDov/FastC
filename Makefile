@@ -15,7 +15,7 @@ UNRAVEL_OBJS := $(patsubst third_party/unravel/%.c,build/unravel/%.o,$(UNRAVEL_S
 UNRAVEL_LIB  := build/libunravel.a
 
 BACKEND_SRC  ?= host/backend_x11_gl.c
-HOST_SRCS    := host/main.c host/jit_host.c host/cmd_core.c host/probes.c host/guest.c mcp/main.c $(BACKEND_SRC)
+HOST_SRCS    := host/main.c host/jit_host.c host/cmd_core.c host/probes.c host/audio.c host/guest.c mcp/main.c $(BACKEND_SRC)
 HOST_INC     := -Ithird_party/unravel -Ithird_party/microui -Ithird_party/stb -Iinclude -Ihost -I$(HOME)/.local/include
 
 # Build Unravel once quietly into a static library so host rebuilds are sub-second & warning-clean
@@ -29,7 +29,7 @@ $(UNRAVEL_LIB): $(UNRAVEL_OBJS)
 # Single binary: host (`bin/fastc --app ...`), MCP proxy (`bin/fastc mcp ...`)
 fastc: $(UNRAVEL_LIB)
 	@mkdir -p bin
-	$(CC) -O0 -Wall -Wextra -rdynamic -DUSE_LIBTCC_JIT $(HOST_INC) -o bin/fastc $(HOST_SRCS) third_party/microui/microui.c $(UNRAVEL_LIB) $(HOME)/.local/lib/libtcc.a $(LIBS) -ldl
+	$(CC) -O0 -Wall -Wextra -rdynamic -DUSE_LIBTCC_JIT $(HOST_INC) -o bin/fastc $(HOST_SRCS) third_party/microui/microui.c $(UNRAVEL_LIB) $(HOME)/.local/lib/libtcc.a $(LIBS) -ldl -lasound
 
 all: fastc
 
@@ -44,7 +44,7 @@ run-tetris: fastc
 APP ?= demo
 export:
 	@mkdir -p bin
-	$(CC) -O0 -Wall -Wextra $(HOST_INC) -Iapps/$(APP) -o bin/$(APP)-standalone export/main.c apps/$(APP)/app.c host/backend_x11_gl.c host/jit_host.c host/cmd_core.c host/probes.c host/guest.c third_party/microui/microui.c $(UNRAVEL_LIB) $(LIBS) -ldl
+	$(CC) -O0 -Wall -Wextra $(HOST_INC) -Iapps/$(APP) -o bin/$(APP)-standalone export/main.c apps/$(APP)/app.c host/backend_x11_gl.c host/jit_host.c host/cmd_core.c host/probes.c host/audio.c host/guest.c third_party/microui/microui.c $(UNRAVEL_LIB) $(LIBS) -ldl -lasound
 
 clean:
 	rm -rf build bin

@@ -52,6 +52,12 @@ Built-in HostAPI & FrameInput highlights:
   - Time, RNG & saves: `in.dt`, `in.time_ns`, `host->rng_seed()`,
     `host->save_file` / `host->load_file` (scoped to `<app_dir>/.save/`),
     and `out.window_title`.
+  - Audio: `host->audio_push(f32 interleaved, frames, channels)`,
+    `host->audio_tone(freq_hz, ms, vol)`, `host->audio_stats(&AudioStats)`.
+    Introspect headlessly via MCP `audio_stats` (backend, peak/RMS,
+    32-band spectrum), `audio_tone` self-test, `audio_dump_wav` (last ~2s
+    as .wav for offline checks). Linux: ALSA (real output); Windows/WASM:
+    analysis-only stubs with identical API shape.
 
 3. LIVE ITERATION TOOLKIT (SORTED BY UTILITY)
 ---------------------------------------------
@@ -124,7 +130,8 @@ Tools (bare names; harnesses expose them namespaced, e.g. Prospero's
 mcp__fastc__ping): ping, status, guest_kill, guest_restart, host_stop,
 host_kill, reload, step, eval, screenshot, dump_state,
 dump_input, dump_layout, warnings, input_key, input_click, input_scroll,
-input_text, batch, probe_set, probe_list, probe_clear. Legacy
+input_text, batch, audio_stats, audio_tone, audio_dump_wav,
+probe_set, probe_list, probe_clear. Legacy
 fastc_-prefixed spellings still dispatch.
 With no host attached (standalone), initialize/tools/list still work and
 live calls return isError guidance. Trust note: eval and batch can mutate live

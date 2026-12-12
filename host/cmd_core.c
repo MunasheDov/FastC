@@ -54,6 +54,8 @@ void ctl_write_help(FILE *out, const char *topic) {
         fprintf(out, "OK cmd=probe\n  syntax: probe set <slot:0..7> <max_hits> <C statements returning B32> | probe list | probe clear [slot]\n  vars:   AppState *st, FrameInput *in, InputPrev prev, StrBuf *out (append hit text)\n  example: probe set 0 5 if (st->score > 1000) { sb_cstr(out, \"score high\"); return 1; }\nEND\n");
     } else if (strcmp(topic, "input") == 0) {
         fprintf(out, "OK cmd=input\n  syntax: input click <x> <y> | input mousedown|mouseup <x> <y> | input scroll <dx> <dy> | input key|keydown|keyup <name> | input text <str>\n  example: input key left\nEND\n");
+    } else if (strcmp(topic, "audio_stats") == 0 || strcmp(topic, "audio_tone") == 0 || strcmp(topic, "audio_dump") == 0) {
+        fprintf(out, "OK cmd=audio\n  syntax: audio_stats | audio_tone <hz> <ms> <vol> | audio_dump <path.wav>\nEND\n");
     } else if (strcmp(topic, "warnings") == 0) {
         fprintf(out, "OK cmd=warnings\n  syntax: warnings\n  reply:  OK gen=<N> warnings=<W> errors=<E> done=<0|1> (+ clang diagnostics) END\nEND\n");
     } else if (strcmp(topic, "status") == 0) {
@@ -65,7 +67,7 @@ void ctl_write_help(FILE *out, const char *topic) {
     } else if (strcmp(topic, "ping") == 0) {
         fprintf(out, "OK cmd=ping\n  syntax: ping\n  reply:  OK pong app=<dir> gen=<N> bounds=<0|1> headless=<0|1> overlay=<0|1>\nEND\n");
     } else {
-        static const char *const CMDS[] = {"ping","status","guest_kill","guest_restart","host_stop","host_kill","reload","step","eval","input","screenshot","dump","warnings","probe","help"};
+        static const char *const CMDS[] = {"ping","status","guest_kill","guest_restart","host_stop","host_kill","reload","step","eval","input","screenshot","dump","warnings","audio_stats","audio_tone","audio_dump","probe","help"};
         const char *sug = platform_suggest(topic, CMDS, 9);
         fprintf(out, "ERR unknown_topic got=%s%s%s valid=ping,reload,step,eval,input,screenshot,dump,warnings,help\n",
                 topic, sug ? " did_you_mean=" : "", sug ? sug : "");
@@ -347,6 +349,27 @@ if (strcmp(cmd_line, "ping") == 0) {
         ctl_write_help(reply, NULL);
     } else if (strncmp(cmd_line, "help ", 5) == 0) {
         ctl_write_help(reply, cmd_line + 5);
+    } else if (strcmp(cmd_line, "audio_stats") == 0) {
+        AudioStats as;
+        memset(&as, 0, sizeof(as));
+        host_audio_stats(&as);
+        const char *bn[] = {"none","alsa","pulse","wasapi","wasm","null"};
+        fprintf(reply, "OK backend=%s running=%d sample_rate=%d channels=%d pushed=%llu dropped=%llu clips=%llu peak=%.3f rms=%.3f\n",
+                bn[as.backend_id <= 5 ? as.backend_id : 5], as.running, as.sample_rate, as.channels,
+                (unsigned long long)as.frames_pushed, (unsigned long long)as.frames_dropped,
+                (unsigned long long)as.clips, as.peak, as.rms);
+        fprintf(reply, "spectrum:");
+        for (int i = 0; i < 32; i++) fprintf(reply, " %.2f", as.spectrum[i]);
+        fprintf(reply, "\nEND\n");
+    } else if (strncmp(cmd_line, "audio_tone ", 11) == 0) {
+        float f = 440.0f; int ms = 250; float v = 0.5f;
+        sscanf(cmd_line + 11, "%f %d %f", &f, &ms, &v);
+        S32 pushed = host_audio_tone(f, ms, v);
+        fprintf(reply, "OK audio_tone freq=%.1f ms=%d vol=%.2f frames=%d\n", f, ms, v, pushed);
+    } else if (strncmp(cmd_line, "audio_dump ", 11) == 0) {
+        const char *path = cmd_line + 11;
+        if (audio_dump_wav(path)) fprintf(reply, "OK audio_dump path=%s\n", path);
+        else fprintf(reply, "ERR audio_dump_failed path=%s\n", path);
     } else if (strcmp(cmd_line, "warnings") == 0) {
         pthread_mutex_lock(&g_rt.clang_mu);
         fprintf(reply, "OK gen=%d warnings=%d errors=%d done=%d\n",
@@ -675,7 +698,7 @@ if (strcmp(cmd_line, "ping") == 0) {
         fprintf(reply, "ERR jit_disabled\n");
 #endif
     } else {
-        static const char *const CMDS[] = {"ping","status","guest_kill","guest_restart","host_stop","host_kill","reload","step","eval","input","screenshot","dump","warnings","probe","help"};
+        static const char *const CMDS[] = {"ping","status","guest_kill","guest_restart","host_stop","host_kill","reload","step","eval","input","screenshot","dump","warnings","audio_stats","audio_tone","audio_dump","probe","help"};
         char first_tok[64] = "";
         sscanf(cmd_line, "%63s", first_tok);
         const char *sug = platform_suggest(first_tok, CMDS, 9);

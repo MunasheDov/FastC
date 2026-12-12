@@ -179,6 +179,10 @@ void jit_host_init_host_api(void) {
     g_rt.host_api.rng_seed       = host_rng_seed;
     g_rt.host_api.save_file      = host_save_file;
     g_rt.host_api.load_file      = host_load_file;
+    g_rt.host_api.audio_push     = host_audio_push;
+    g_rt.host_api.audio_tone     = host_audio_tone;
+    g_rt.host_api.audio_stats    = host_audio_stats;
+    audio_init();
 }
 
 /* ---- Crash / Compile-Error Diagnostics ---- */

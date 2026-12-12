@@ -218,6 +218,9 @@ static void send_tools_list(FILE *fp, const char *id_json) {
         "{\"name\":\"guest_restart\",\"description\":\"Kill + respawn Guest, replaying input history (noreplay=1 skips).\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"noreplay\":{\"type\":\"boolean\"}}}}},"
         "{\"name\":\"host_stop\",\"description\":\"Graceful host shutdown (replies, then exits). Rare: only when work is done.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}},"
         "{\"name\":\"host_kill\",\"description\":\"Emergency immediate host exit, no cleanup. Last resort.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}},"
+        "{\"name\":\"audio_stats\",\"description\":\"Audio introspection: backend, pushed/dropped/clips, peak/RMS + 32-band spectrum. Works headless (null backend still analyzes).\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}},"
+        "{\"name\":\"audio_tone\",\"description\":\"Play a test tone (sine blip) through the audio path.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"freq_hz\":{\"type\":\"number\",\"default\":440},\"duration_ms\":{\"type\":\"integer\",\"default\":250},\"volume\":{\"type\":\"number\",\"default\":0.5}}}},"
+        "{\"name\":\"audio_dump_wav\",\"description\":\"Dump last ~2s of mixed output as WAV (offline check with sox/python).\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"Output .wav path.\"}},\"required\":[\"path\"]}},"
         "{\"name\":\"probe_set\",\"description\":\"Upload a read-only probe (C statements; return nonzero to record a hit). Fires after every step; hits land in the status log.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"slot\":{\"type\":\"integer\",\"description\":\"Slot 0..7.\"},\"code\":{\"type\":\"string\",\"description\":\"Probe body; use st/in/prev/out. Return 1 on hit.\"},\"max_hits\":{\"type\":\"integer\",\"description\":\"Auto-disable after N hits (0=unlimited).\"}},\"required\":[\"slot\",\"code\"]}},"
         "{\"name\":\"probe_list\",\"description\":\"List probe slots, hit counts, and last hit text.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}},"
         "{\"name\":\"probe_clear\",\"description\":\"Clear one probe slot (or all when slot omitted).\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"slot\":{\"type\":\"integer\"}}}}" 
@@ -373,6 +376,21 @@ static void handle_tool_call(FILE *fp, const char *id_json, const char *params) 
         snprintf(packet, sizeof(packet), "host_stop");
     } else if (strcmp(tool, "host_kill") == 0) {
         snprintf(packet, sizeof(packet), "host_kill");
+    } else if (strcmp(tool, "audio_stats") == 0) {
+        snprintf(packet, sizeof(packet), "audio_stats");
+    } else if (strcmp(tool, "audio_tone") == 0) {
+        double f = 440.0, v = 0.5; long ms = 250;
+        json_get_double(params, "freq_hz", &f);
+        json_get_long(params, "duration_ms", &ms);
+        json_get_double(params, "volume", &v);
+        snprintf(packet, sizeof(packet), "audio_tone %.1f %ld %.3f", f, ms, v);
+    } else if (strcmp(tool, "audio_dump_wav") == 0) {
+        char path[1024] = "";
+        if (!json_get_string(params, "path", path, sizeof(path)) || !path[0]) {
+            tool_text_result(fp, id_json, "ERR missing required string argument: path", 1);
+            return;
+        }
+        snprintf(packet, sizeof(packet), "audio_dump %s", path);
     } else if (strcmp(tool, "batch") == 0) {
         static char cmds[8192 + 4096];
         cmds[0] = '\0';

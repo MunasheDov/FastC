@@ -23,11 +23,28 @@
 #define MU_ICON_TEX_BASE 100
 #define MU_ICON_TEX(id)  (MU_ICON_TEX_BASE + (id))
 #define HOST_MAX_TEXTURES 32
+#define HOST_AUDIO_SAMPLE_RATE 48000
+#define HOST_AUDIO_CHANNELS 2
 
 typedef struct {
     F32 x;
     F32 y;
 } Vec2;
+
+/* Audio introspection snapshot (host-filled; see audio_stats tool). */
+typedef struct {
+    U32   struct_size;
+    S32   sample_rate;
+    S32   channels;
+    U64   frames_pushed;
+    U64   frames_dropped;
+    U64   clips;
+    F32   peak;
+    F32   rms;
+    F32   spectrum[32];     /* log-band energies 20Hz..20kHz, 0..~1 */
+    U32   backend_id;       /* 0 none, 1 alsa, 2 pulse, 3 wasapi, 4 wasm, 5 null */
+    U32   running;          /* backend stream active */
+} AudioStats;
 
 /* Generic host services provided to every app plugin */
 typedef struct {
@@ -48,7 +65,16 @@ typedef struct {
     /* Scoped persistence under <app_dir>/.save/<name> (returns 1 on success, 0 on error) */
     S32   (*save_file)(const char *name, const void *data, U64 size);
     S32   (*load_file)(const char *name, void *buf, U64 cap, U64 *out_size);
+    /* Audio (appended API; check struct_size before use in old plugins).
+       Samples are float32 interleaved in [-1,1] (clipped by host).
+       audio_push returns frames accepted. audio_tone is a convenience
+       oscillator blip (sine, 10% fade in/out). agent introspection via
+       the audio_stats MCP tool (see docs/AGENTS.md). */
+    S32   (*audio_push)(const F32 *samples, S32 frames, S32 channels);
+    S32   (*audio_tone)(F32 freq_hz, S32 duration_ms, F32 volume);
+    S32   (*audio_stats)(AudioStats *out_stats);
 } HostAPI;
+
 
 /* Freestanding key codes (0..127). Printable ASCII uses its ASCII value:
    'a'..'z' (97..122), '0'..'9' (48..57), SPACE = 32, etc. */
