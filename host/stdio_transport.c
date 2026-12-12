@@ -93,10 +93,24 @@ static void *mcp_reader_main(void *arg) {
         if (nread == 0) continue;
         if (stdio_try_fast_reply(line)) continue;
         /* ';' separates commands on one line; each becomes a queued line.
-           The frame-loop drain appends a single END after the batch. */
+           Exempt `eval ...` lines: C bodies need their semicolons intact.
+           (Multi-statement eval: put it all after one `eval ` on one line.) */
         {
             char *save = NULL;
-            char *seg = strtok_r(line, ";", &save);
+            char *seg = NULL;
+            const char *trim = line;
+            while (*trim == ' ' || *trim == '\t') trim++;
+            if (strncmp(trim, "eval ", 5) == 0 || strcmp(trim, "eval") == 0) {
+                pthread_mutex_lock(&g_q_mu);
+                if (g_q_count < MCP_QUEUE_MAX) {
+                    g_queue[g_q_tail] = strdup(line);
+                    g_q_tail = (g_q_tail + 1) % MCP_QUEUE_MAX;
+                    g_q_count++;
+                }
+                pthread_mutex_unlock(&g_q_mu);
+                continue;
+            }
+            seg = strtok_r(line, ";", &save);
             pthread_mutex_lock(&g_q_mu);
             while (seg) {
                 while (*seg == ' ' || *seg == '\t') seg++;
