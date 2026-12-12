@@ -15,7 +15,7 @@ UNRAVEL_OBJS := $(patsubst third_party/unravel/%.c,build/unravel/%.o,$(UNRAVEL_S
 UNRAVEL_LIB  := build/libunravel.a
 
 BACKEND_SRC  ?= host/backend_x11_gl.c
-HOST_SRCS    := host/main.c host/jit_host.c host/ctl_server.c host/cmd_core.c host/guest.c ctl/main.c mcp/main.c $(BACKEND_SRC)
+HOST_SRCS    := host/main.c host/jit_host.c host/cmd_core.c host/guest.c mcp/main.c $(BACKEND_SRC)
 HOST_INC     := -Ithird_party/unravel -Ithird_party/microui -Ithird_party/stb -Iinclude -Ihost -I$(HOME)/.local/include
 
 # Build Unravel once quietly into a static library so host rebuilds are sub-second & warning-clean
@@ -26,7 +26,7 @@ build/unravel/%.o: third_party/unravel/%.c
 $(UNRAVEL_LIB): $(UNRAVEL_OBJS)
 	@ar rcs $@ $^
 
-# Single binary: host (`bin/fastc --app ...`) + control client (`bin/fastc ctl ...`)
+# Single binary: host (`bin/fastc --app ...`), MCP proxy (`bin/fastc mcp ...`)
 fastc: $(UNRAVEL_LIB)
 	@mkdir -p bin
 	$(CC) -O0 -Wall -Wextra -rdynamic -DUSE_LIBTCC_JIT $(HOST_INC) -o bin/fastc $(HOST_SRCS) third_party/microui/microui.c $(UNRAVEL_LIB) $(HOME)/.local/lib/libtcc.a $(LIBS) -ldl

@@ -1,14 +1,14 @@
 /*
- * fastc mcp - stdio MCP server proxying to the running FastC host over UDP.
+ * fastc mcp - stdio MCP server (direct, in-process transport).
  *
- * Usage: bin/fastc mcp [--port <N>] [--timeout <sec>]
+ * Two entry points, one protocol:
+ *   bin/fastc mcp             standalone stdio server (no host; tools that
+ *                             need a live app return isError guidance)
+ *   bin/fastc --mcp-stdio     host-integrated: stdin lines execute on the
+ *                             frame loop via host/cmd_core.c (preferred)
  *
  * Speaks newline-delimited JSON-RPC 2.0 (MCP stdio transport): one JSON
- * object per line on stdin, one per line on stdout. Diagnostics go to
- * stderr only. The host itself is untouched: every tool call is forwarded
- * as a ctl text/batch packet to 127.0.0.1:<port> and the reply text is
- * returned as MCP text content. If no host answers, the call returns an
- * isError result saying so (initialize/tools still work).
+ * object per line on stdin, one per line on stdout. Diagnostics -> stderr.
  *
  * Tools (bare names; harness exposes as mcp__fastc__<tool>): ping, reload,
  *        step, eval, screenshot, dump_state, dump_input, dump_layout,
@@ -21,17 +21,10 @@
 #include <string.h>
 #include <ctype.h>
 #include <unistd.h>
-#include <sys/socket.h>
-#include <sys/time.h>
-#include <netinet/in.h>
-#include <arpa/inet.h>
 
 #define MCP_SERVER_NAME "fastc"
 #define MCP_SERVER_VERSION "1.0.0"
 #define MCP_PROTOCOL_FALLBACK "2024-11-05"
-
-static int g_port = 9876;
-static int g_timeout_sec = 5;
 
 /* ---- JSON output helpers (stdout must stay pure JSON-RPC) ---- */
 static void json_escape_print(FILE *fp, const char *s) {
@@ -182,50 +175,22 @@ static void json_get_id(const char *obj, char *buf, size_t cap) {
     if (n == 0) snprintf(buf, cap, "null");
 }
 
-/* ---- UDP forwarding to the running host ---- */
-static int udp_exchange(const char *packet, size_t packet_len, char *reply, size_t reply_cap) {
-    int fd = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
-    if (fd < 0) return -1;
-    struct timeval tv;
-    tv.tv_sec = g_timeout_sec;
-    tv.tv_usec = 0;
-    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
-
-    struct sockaddr_in addr;
-    memset(&addr, 0, sizeof(addr));
-    addr.sin_family = AF_INET;
-    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    addr.sin_port = htons((uint16_t)g_port);
-
-    if (sendto(fd, packet, packet_len, 0, (struct sockaddr *)&addr, sizeof(addr)) < 0) {
-        close(fd);
-        return -1;
-    }
-    ssize_t got = recvfrom(fd, reply, reply_cap - 1, 0, NULL, NULL);
-    close(fd);
-    if (got < 0) return -1;
-    reply[got] = '\0';
-    return (int)got;
-}
-
 /* Transport callback: how a tool call reaches command execution.
-   - proxy mode (default): UDP packet to a separately running host.
-   - direct mode (--direct, host-integrated): host/cmd_core.c in-process;
-     implemented in the direct section below (frame-loop polled). */
+   Standalone (no host): always errors with guidance. Direct mode
+   (--mcp-stdio on the host) swaps in transport_direct (see below). */
 typedef int (*McpTransportFn)(const char *packet, char *reply, size_t cap,
                               char *errbuf, size_t ecap);
 
-static int transport_udp(const char *packet, char *reply, size_t cap, char *errbuf, size_t ecap) {
-    if (udp_exchange(packet, strlen(packet), reply, cap) >= 0) return 1;
+static int transport_nohost(const char *packet, char *reply, size_t cap, char *errbuf, size_t ecap) {
+    (void)packet; (void)reply; (void)cap;
     snprintf(errbuf, ecap,
-             "ERR fastc host not reachable on 127.0.0.1:%d (is bin/fastc --app ... running? log: /tmp/fastc.log)",
-             g_port);
+             "ERR no FastC host attached to this MCP server (launch the host with --mcp-stdio)");
     return 0;
 }
 
-static McpTransportFn g_transport = transport_udp;
+static McpTransportFn g_transport = transport_nohost;
 
-/* Forward one ctl packet; on failure fill errbuf and return 0. */
+/* Forward one command packet; on failure fill errbuf and return 0. */
 static int host_call(const char *packet, char *reply, size_t cap, char *errbuf, size_t ecap) {
     return g_transport(packet, reply, cap, errbuf, ecap);
 }
@@ -399,10 +364,10 @@ static void handle_tool_call(FILE *fp, const char *id_json, const char *params) 
 
 static void mcp_print_usage(FILE *fp) {
     fprintf(fp,
-        "fastc mcp - stdio MCP server (transport adapters over host/cmd_core.c)\n"
+        "fastc mcp - stdio MCP server (direct transport via host/cmd_core.c)\n"
         "USAGE:\n"
-        "  bin/fastc mcp [--port <port>] [--timeout <sec>]   proxy to a running host (UDP)\n"
-        "  bin/fastc --mcp-stdio                            in-process, executed on the frame loop\n"
+        "  bin/fastc mcp                                    standalone stdio server (no host attached)\n"
+        "  bin/fastc --mcp-stdio --app <dir>                host-integrated (preferred; frame-loop executed)\n"
         "Speaks newline-delimited JSON-RPC on stdin/stdout; diagnostics on stderr.\n");
 }
 
@@ -460,11 +425,6 @@ int mcp_main(int argc, char **argv) {
         if (strcmp(argv[i], "--help") == 0 || strcmp(argv[i], "--usage") == 0 || strcmp(argv[i], "-h") == 0) {
             mcp_print_usage(stdout);
             return 0;
-        } else if (strcmp(argv[i], "--port") == 0 && i + 1 < argc) {
-            g_port = atoi(argv[++i]);
-        } else if (strcmp(argv[i], "--timeout") == 0 && i + 1 < argc) {
-            g_timeout_sec = atoi(argv[++i]);
-            if (g_timeout_sec < 1) g_timeout_sec = 1;
         } else {
             fprintf(stderr, "fastc mcp: unknown argument %s\n", argv[i]);
             mcp_print_usage(stderr);
@@ -472,7 +432,7 @@ int mcp_main(int argc, char **argv) {
         }
     }
 
-    fprintf(stderr, "fastc mcp: serving on stdio (proxy), host=127.0.0.1:%d\n", g_port);
+    fprintf(stderr, "fastc mcp: serving on stdio (standalone; launch host with --mcp-stdio for live tools)\n");
 
     char *line = NULL;
     size_t cap = 0;

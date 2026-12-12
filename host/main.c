@@ -2,10 +2,10 @@
  * FastC Host Entry Point (~250 LOC).
  * Orchestrates modular layers:
  *   - host/jit_host.c       : libtcc JIT, -b bounds, Marshal migration, crash replay, clang check
- *   - host/ctl_server.c     : Localhost UDP RPC server (text + binary Marshal + C eval)
+ *   - host/cmd_core.c       : transport-agnostic command execution (all verbs)
  *   - host/backend_x11_gl.c : Window, OpenGL, multi-size fonts, RGBA textures, X11 input, headless
- *   - ctl/main.c            : `fastc ctl ...` UDP control client (same binary)
- *   - mcp/main.c            : `fastc mcp ...` stdio MCP server proxying to a running host
+ *   - host/guest.c          : Host/Guest split (supervisor + guest entry)
+ *   - mcp/main.c            : `fastc mcp ...` stdio MCP server (direct, in-process)
  */
 
 #include "host_internal.h"
@@ -19,7 +19,6 @@ static void handle_sigint(int sig) {
     g_rt.running = 0;
 }
 
-int ctl_main(int argc, char **argv);
 int mcp_main(int argc, char **argv);
 
 static int flag_value(int argc, char **argv, const char *name, const char **out) {
@@ -33,9 +32,6 @@ static int flag_present(int argc, char **argv, const char *name) {
 }
 
 int main(int argc, char **argv) {
-    if (argc >= 2 && strcmp(argv[1], "ctl") == 0) {
-        return ctl_main(argc - 1, argv + 1);
-    }
     if (argc >= 2 && strcmp(argv[1], "mcp") == 0) {
         return mcp_main(argc - 1, argv + 1);
     }
@@ -51,7 +47,6 @@ int main(int argc, char **argv) {
     memset(&g_rt, 0, sizeof(g_rt));
     pthread_mutex_init(&g_rt.clang_mu, NULL);
     snprintf(g_rt.app_dir, sizeof(g_rt.app_dir), "apps/demo");
-    g_rt.udp_port    = 9876;
     g_rt.use_bounds  = 1;
     g_rt.win_w       = 1280;
     g_rt.win_h       = 800;
@@ -64,7 +59,7 @@ int main(int argc, char **argv) {
     int split_off = 0;
     const char *status_out_path = NULL;
     static const char *const CLI_FLAGS[] = {
-        "--app", "--udp-port", "--size", "--headless", "--no-watch",
+        "--app", "--size", "--headless", "--no-watch",
         "--no-bounds", "--status-out", "--jit-bench", "--mcp-stdio", "--split", "--no-split", "--help", "--usage"
     };
 
@@ -88,8 +83,6 @@ int main(int argc, char **argv) {
             g_rt.no_watch = 1;
         } else if (strcmp(argv[i], "--status-out") == 0 && i + 1 < argc) {
             status_out_path = argv[++i];
-        } else if (strcmp(argv[i], "--udp-port") == 0 && i + 1 < argc) {
-            g_rt.udp_port = atoi(argv[++i]);
         } else if (strcmp(argv[i], "--size") == 0 && i + 1 < argc) {
             int w = 0, h = 0;
             if (sscanf(argv[++i], "%dx%d", &w, &h) == 2 && w >= 200 && h >= 200) {
@@ -148,11 +141,6 @@ int main(int argc, char **argv) {
     jit_host_init_host_api();
     g_rt.start_time_ns = platform_now_ns();
 
-    if (g_rt.udp_port > 0) {
-        if (ctl_server_init(g_rt.udp_port) < 0) {
-            fprintf(stderr, "WARN udp_bind_failed port=%d\n", g_rt.udp_port);
-        }
-    }
     if (mcp_stdio_on) {
         g_rt.mcp_stdio_on = 1; /* before any status emission below */
         mcp_stdio_init(1);
@@ -160,7 +148,7 @@ int main(int argc, char **argv) {
 
     if (split_on && !split_off) {
         /* Host/Guest split: spawn + supervise Guest (see docs/HOST_GUEST.md).
-           Runs AFTER udp/mcp init so Host transports stay live even if the
+           Runs AFTER mcp init so Host transports stay live even if the
            Guest dies. Skips in-process JIT init below. */
         char self_exe[512];
         ssize_t el = readlink("/proc/self/exe", self_exe, sizeof(self_exe) - 1);
@@ -185,7 +173,6 @@ int main(int argc, char **argv) {
     double init_ms = 0.0;
     if (!jit_compile_app(&g_rt.procs, &init_ms)) {
         fprintf(stderr, "Initial libtcc JIT compile of %s failed:\n%s\n", g_rt.app_c_path, jit_last_error());
-        ctl_server_shutdown();
         jit_host_shutdown_arenas();
         platform_shutdown_app_extensions();
         backend_shutdown();
@@ -277,7 +264,6 @@ split_ready:
         }
         input_commit_frame(&in);
 
-        ctl_server_poll(&in, prev);
         if (mcp_stdio_on) mcp_stdio_poll(&in, prev);
 
         double elapsed = platform_now_sec() - frame_t0;
@@ -289,12 +275,6 @@ split_ready:
                 int bfd = backend_event_fd();
                 if (bfd >= 0) {
                     pfds[nfds].fd = bfd;
-                    pfds[nfds].events = POLLIN;
-                    nfds++;
-                }
-                int ufd = ctl_server_fd();
-                if (ufd >= 0) {
-                    pfds[nfds].fd = ufd;
                     pfds[nfds].events = POLLIN;
                     nfds++;
                 }
@@ -319,7 +299,7 @@ split_ready:
     free(g_rt.pre_step_state);
     free(g_rt.repro_state);
     free(g_rt.repro_schema);
-    ctl_server_shutdown();
+    if (mcp_stdio_on) mcp_stdio_shutdown();
     jit_host_shutdown_arenas();
     jit_shutdown_all();
     backend_shutdown();

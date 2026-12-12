@@ -57,7 +57,6 @@ typedef struct {
     char  app_dir[256];
     char  app_c_path[320];
     char  app_state_path[320];
-    int   udp_port;
     int   headless;
     int   no_watch;
     int   use_bounds;
@@ -101,7 +100,7 @@ typedef struct {
     HostAPI     host_api;
     U8          _bcheck_pad2[16];
 
-    /* Input state shared between backend & ctl_server */
+    /* Input state shared between backend, cmd_core & transports */
     int         running;
     int         force_redraw;
     Vec2        mouse_pos;        /* current persistent mouse position */
@@ -216,11 +215,7 @@ void  jit_shutdown_all(void);
 const char *jit_last_error(void);
 int   jit_total_gens(void);
 
-/* ---- ctl_server.c (UDP RPC server) ---- */
-int   ctl_server_init(int port);
-int   ctl_server_fd(void);
-void  ctl_server_poll(FrameInput *in_template, InputPrev prev);
-void  ctl_server_shutdown(void);
+/* ---- cmd_core.c help/usage (transport-neutral) ---- */
 void  ctl_write_help(FILE *out, const char *topic);
 void  ctl_print_cli_usage(FILE *fp);
 

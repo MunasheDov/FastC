@@ -22,7 +22,9 @@ U64 platform_now_ns(void) {
 }
 
 void platform_emit_status(const char *line) {
-    FILE *dst = g_rt.mcp_stdio_on ? stderr : stdout;
+    /* Guest stdout is inherited by the Host (JSON-RPC pipe in direct mode);
+       Guests always report status on stderr. */
+    FILE *dst = (g_rt.mcp_stdio_on || g_rt.is_guest) ? stderr : stdout;
     fputs(line, dst);
     fputc('\n', dst);
     fflush(dst);

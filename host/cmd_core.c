@@ -2,9 +2,8 @@
  * cmd_core.c - Transport-agnostic command execution (the internal API).
  *
  * Every control surface funnels here:
- *   - UDP text/batch packets   (host/ctl_server.c, socket I/O only)
  *   - MCP stdio tools          (mcp/main.c, in-process direct transport)
- *   - future transports        (add an adapter; do not touch dispatch)
+ *   - future transports        (add an adapter; do not touch dispatch; UDP removed 2026-12)
  *
  * Packet framing (three shapes, dispatched by cmd_execute_packet):
  *   0x01 + Marshal bytes  -> cmd_execute_marshal (state injection)
@@ -63,6 +62,97 @@ void ctl_write_help(FILE *out, const char *topic) {
         fprintf(out, "ERR unknown_topic got=%s%s%s valid=ping,reload,step,eval,input,screenshot,dump,warnings,help\n",
                 topic, sug ? " did_you_mean=" : "", sug ? sug : "");
     }
+}
+
+/* ---- Key mask & suggestion helpers (shared by backend + dispatch) ---- */
+void platform_key_mask_set(U32 mask[4], int k) {
+    if (k > 0 && k < 128) mask[k >> 5] |= (1u << (k & 31));
+}
+void platform_key_mask_clear(U32 mask[4], int k) {
+    if (k > 0 && k < 128) mask[k >> 5] &= ~(1u << (k & 31));
+}
+int platform_key_mask_get(const U32 mask[4], int k) {
+    if (k <= 0 || k >= 128) return 0;
+    return (mask[k >> 5] & (1u << (k & 31))) != 0;
+}
+
+int platform_keyname_to_keycode(const char *name) {
+    if (!name || !name[0]) return KEY_NONE;
+    if (name[1] == '\0') {
+        char c = name[0];
+        if (c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 'a');
+        if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) return (int)(unsigned char)c;
+        if (c == ' ') return KEY_SPACE;
+        return KEY_NONE;
+    }
+    if (strcasecmp(name, "left") == 0)      return KEY_LEFT;
+    if (strcasecmp(name, "right") == 0)     return KEY_RIGHT;
+    if (strcasecmp(name, "up") == 0)        return KEY_UP;
+    if (strcasecmp(name, "down") == 0)      return KEY_DOWN;
+    if (strcasecmp(name, "space") == 0)     return KEY_SPACE;
+    if (strcasecmp(name, "enter") == 0 || strcasecmp(name, "return") == 0) return KEY_ENTER;
+    if (strcasecmp(name, "esc") == 0 || strcasecmp(name, "escape") == 0)   return KEY_ESCAPE;
+    if (strcasecmp(name, "backspace") == 0) return KEY_BACKSPACE;
+    if (strcasecmp(name, "tab") == 0)       return KEY_TAB;
+    if (strcasecmp(name, "shift") == 0)     return KEY_SHIFT;
+    if (strcasecmp(name, "ctrl") == 0)      return KEY_CTRL;
+    if (strcasecmp(name, "alt") == 0)       return KEY_ALT;
+    return KEY_NONE;
+}
+
+int platform_levenshtein(const char *a, const char *b) {
+    int la = (int)strlen(a), lb = (int)strlen(b);
+    if (la > 63) la = 63;
+    if (lb > 63) lb = 63;
+    int prev[64], cur[64];
+    for (int j = 0; j <= lb; j++) prev[j] = j;
+    for (int i = 1; i <= la; i++) {
+        cur[0] = i;
+        for (int j = 1; j <= lb; j++) {
+            int cost = (a[i - 1] == b[j - 1]) ? 0 : 1;
+            int del = prev[j] + 1;
+            int ins = cur[j - 1] + 1;
+            int sub = prev[j - 1] + cost;
+            int m = del < ins ? del : ins;
+            cur[j] = m < sub ? m : sub;
+        }
+        memcpy(prev, cur, (size_t)(lb + 1) * sizeof(int));
+    }
+    return prev[lb];
+}
+
+const char *platform_suggest(const char *got, const char *const *candidates, int count) {
+    if (!got || !got[0]) return NULL;
+    const char *best = NULL;
+    int best_d = 3;
+    for (int i = 0; i < count; i++) {
+        int d = platform_levenshtein(got, candidates[i]);
+        if (d < best_d) { best_d = d; best = candidates[i]; }
+    }
+    return best;
+}
+
+/* ---- CLI usage (host --help) ---- */
+void ctl_print_cli_usage(FILE *fp) {
+    fprintf(fp,
+        "fastc - FastC libtcc JIT application host (5 ms reloads, -b bounds, MCP control)\n"
+        "USAGE:\n"
+        "  bin/fastc [--app <dir>] [--size <WxH>] [--headless]\n"
+        "            [--no-watch] [--no-bounds] [--status-out <path>] [--jit-bench] [--mcp-stdio] [--split] [--help]\n"
+        "  bin/fastc mcp                                    (standalone stdio MCP server)\n"
+        "FLAGS:\n"
+        "  --app <dir>         Plugin directory containing app.c and app_state.h (default: apps/demo)\n"
+        "  --size <WxH>        Initial window / virtual viewport size (default: 1280x800)\n"
+        "  --headless          Run without X11/GL window (for CI / agent-only testing)\n"
+        "  --no-watch          Disable 100ms file-watcher auto-reload\n"
+        "  --no-bounds         Disable libtcc -b bounds checking (default: ON)\n"
+        "  --status-out <path> Plain-text status/crash log file (default: /tmp/fastc.log)\n"
+        "  --jit-bench         Run 4 in-memory JIT compiles and exit\n"
+        "  --mcp-stdio         Serve MCP tools on stdin/stdout (direct, frame-loop executed)\n"
+        "  --split             Run the app in a supervised Guest subprocess\n"
+        "  --help, --usage     Print this compact index and exit\n"
+        "CONTROL: MCP tools (ping, reload, step, eval, screenshot, dump_*, warnings, input\n"
+        "  `bin/fastc ctl --batch` over UDP was removed; use MCP (see docs/AGENTS.md).\n");
 }
 
 /* ---- Layout & State Dumps ---- */

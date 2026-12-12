@@ -2,11 +2,11 @@
  * guest.c - Host/Guest split: Guest process + Host supervisor.
  *
  * Guest (--guest): runs the JIT host logic (compile/step/eval/reload) with
- * no window/UDP. Reads framed IPC on a socketpair, replies with frames.
+ * no window/transports. Reads framed IPC on a socketpair, replies with frames.
  * On bounds trap or fatal signal it writes CrashReport (shared memfd) and
  * _exit(75) — never recovers in place.
  *
- * Host (--split): spawns Guest, owns backend/UDP/MCP, pumps X11, records
+ * Host (--split): spawns Guest, owns backend/MCP, pumps X11, records
  * input history, forwards commands via cmd_core shims, renders wire mu
  * commands, detects Guest death (EOF/timeout), shows crash overlay,
  * respawns + restores AppState + replays history to the crashpoint.

@@ -88,7 +88,7 @@ enum {
 
 /*
  * Interchangeable InputPort payload, prefilled by the host once per frame
- * from X11, UDP injection, crash-replay, or eval snippets, then passed by
+ * from X11, MCP input injection, crash-replay, or eval snippets, then passed by
  * value to app_step. Naming follows karl2d (`key_went_down`, `key_is_held`,
  * `mouse_button_went_down`, `get_mouse_wheel_delta`, `get_typed_runes`...):
  * the *_went_* / mouse-delta fields are precomputed host-side deltas against
@@ -199,10 +199,7 @@ internal inline B32 get_held_modifier_ctrl(const FrameInput *in) {
     return in ? ((in->modifiers & MODIFIER_CTRL) != 0) : 0;
 }
 
-/* Legacy aliases (previous FrameInput spelling). Kept so existing plugins
-   keep compiling; new code should use the karl2d names above. */
-internal inline B32 input_key_down(const FrameInput *in, S32 key) { return key_is_held(in, key); }
-internal inline B32 input_key_pressed(const FrameInput *in, S32 key) { return key_went_down(in, key); }
+/* (Legacy input_key_down/input_key_pressed aliases removed in the UDP-strip cleanup; use key_is_held/key_went_down.) */
 
 /* Interchangeable OutputPort metadata returned by plugin step() */
 typedef struct {

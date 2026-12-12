@@ -5,15 +5,15 @@ watches the desktop window.
 
 1. QUICK START
 --------------
-Build the single `fastc` binary (host + `fastc ctl` client):
+Build the single `fastc` binary (host + stdio MCP):
   make fastc
 
 Start the host ONCE and keep it running (only restart if you edit host/ or include/):
-  ./bin/fastc --app apps/<name> &
-  bin/fastc ctl help
+  ./bin/fastc --app apps/<name> --mcp-stdio &
+  (MCP tools appear in your harness; no ctl client anymore — UDP removed)
 
 Useful host flags: `--size WxH`, `--headless` (no X11, for CI/agent tests),
-`--no-watch` (disable 100ms auto-reload), `--udp-port <N>`, `--jit-bench`.
+`--no-watch` (disable 100ms auto-reload), `--mcp-stdio`, `--split`, `--jit-bench`.
 
 2. WRITING A PLUGIN (`apps/<name>/`)
 ------------------------------------
@@ -41,7 +41,7 @@ Built-in HostAPI & FrameInput highlights:
     `get_typed_runes(&in,&len)` (`KEY_LEFT/RIGHT/UP/DOWN/SPACE/ENTER/ESCAPE/SHIFT`
     or `'a'..'z'`, `'0'..'9'`). `prev` is the host-retained previous frame
     (NULL on frame 1). Text also feeds microui `mu_textbox`. Inspect with
-    `bin/fastc ctl dump input`.
+    the `dump_input` MCP tool.
   - Multi-size fonts: `FONT_REGULAR_TAG`, `FONT_BOLD_TAG`, `FONT_SMALL_TAG`,
     `FONT_LARGE_TAG`, `FONT_TITLE_TAG` (pass `(S32)(usize)font` to `host->measure_text`).
   - RGBA textures: `host->upload_texture(id, w, h, rgba)` drawn via
@@ -53,43 +53,42 @@ Built-in HostAPI & FrameInput highlights:
 3. LIVE ITERATION TOOLKIT (SORTED BY UTILITY)
 ---------------------------------------------
 Edit `app.c` or `app_state.h`, then drive the running app without restarting:
-  1. `bin/fastc ctl reload`                  Synchronous ~3 ms compile + Marshal migrate + crash replay
-                                     (skips if unchanged; use `reload force` to force)
-  2. `bin/fastc ctl warnings`                Async `clang -Wall -Wextra -Wshadow -Wconversion` check
-  3. `bin/fastc ctl dump layout text|rects`  Exact pixel coords of drawn text/rects (cheap; check before screenshots)
-  4. `bin/fastc ctl screenshot /tmp/ui.png`  Fresh framebuffer PNG for visual inspection
-  5. `bin/fastc ctl eval '<C statements>'`   ~1.4 ms in-memory C assertions/state setup (`st, arena, ctx, host, procs, in, prev, out`)
-  6. `bin/fastc ctl step <N> [dt_ms]`        Run N deterministic frames immediately (no sleep races)
-  7. `bin/fastc ctl input key|keydown|keyup <k>` / `click|mousedown|mouseup <x> <y>` / `scroll <dx> <dy>` / `text <str>`
-  8. `bin/fastc ctl dump state [field]`      Live Marshal dump of `AppState` (optional field substring filter)
-     `bin/fastc ctl dump input`             Live Marshal dump of last completed `FrameInput`
-  9. Batch commands in ONE packet (atomic, ordered, replied together):
-     `printf 'input key left\nstep 1 16.67\ndump input\n' | bin/fastc ctl --batch`
-     (or send `0x01` + binary Marshal packet). Prefer --batch over chaining
-     separate `ctl` invocations with `&&` — queued input is consumed exactly
-     once, so chained calls observe already-consumed (quiet) frames.
+Via MCP tools (host launched with --mcp-stdio; namespaced mcp__fastc__*):
+  1. `reload`                  Synchronous ~3 ms compile + Marshal migrate + crash replay
+                                     (skips if unchanged; use force variant to force)
+  2. `warnings`                Async `clang -Wall -Wextra -Wshadow -Wconversion` check
+  3. `dump_layout text|rects`  Exact pixel coords of drawn text/rects (cheap; check before screenshots)
+  4. `screenshot /tmp/ui.png`  Fresh framebuffer PNG for visual inspection
+  5. `eval '<C statements>'`   ~1.4 ms in-memory C assertions/state setup (`st, arena, ctx, host, procs, in, prev, out`)
+  6. `step <N> [dt_ms]`        Run N deterministic frames immediately (no sleep races)
+  7. `input_key/click/scroll/text`  Inject keyboard/mouse/text for the next frame
+  8. `dump_state [field]`      Live Marshal dump of `AppState` (optional field substring filter)
+     `dump_input`              Live Marshal dump of last completed `FrameInput`
+  9. `batch`                   Several newline-separated commands in ONE call
+     (atomic, ordered, replied together). Prefer batch over separate calls —
+     queued input is consumed exactly once, so separate calls observe
+     already-consumed (quiet) frames.
 
 TRANSPORT LAYERING
 ------------------
 All control execution funnels through ONE transport-agnostic core
 (host/cmd_core.c: cmd_execute_packet/line/eval/marshal). Adapters are thin:
-  - UDP (host/ctl_server.c): socket I/O only — `bin/fastc ctl ...` / `--batch`
-  - MCP proxy (mcp/main.c): separate `bin/fastc mcp` process forwarding
-    tool calls as ctl packets to a running host
   - MCP direct (mcp/main.c): `--mcp-stdio` on the host itself; stdio lines
     queue and execute on the frame loop via the same core (status lines go
     to stderr so stdout stays pure JSON-RPC)
+  - MCP standalone (mcp/main.c): `bin/fastc mcp` with no host attached
+    (initialize/tools work; app-needing calls return guidance errors)
+  - UDP transport was REMOVED (2026-12 cleanup); re-add as an adapter later
+    if wanted — cmd_core dispatch is untouched by transport choice
 Swap/add transports by writing an adapter; never duplicate dispatch.
 
 MCP MODE (`fastc mcp`, stdio only)
 ------------------------------------
-Two transports, same tools (see TRANSPORT LAYERING above):
-  - Proxy: `bin/fastc mcp` speaks MCP on stdio and forwards to a separately
-    running host over UDP. Start the host first, then point a client at it.
-  - Direct: launch the host itself with `--mcp-stdio` and point the client
-    at THE HOST's stdio (one process, no UDP hop):
-      ./bin/fastc --app apps/<name> --mcp-stdio
-    Prefer direct for agent loops (no socket, no second process).
+Preferred: launch the host itself with `--mcp-stdio` and point the client
+at THE HOST's stdio (one process):
+  ./bin/fastc --app apps/<name> --mcp-stdio
+`bin/fastc mcp` alone starts a standalone server with no app attached
+(tools/list works; live tools return "no host attached" guidance).
 
 Prospero (in ~/.config/prospero/prospero.ini):
   [mcp fastc]
@@ -102,8 +101,8 @@ Tools (bare names; harnesses expose them namespaced, e.g. Prospero's
 mcp__fastc__ping): ping, reload, step, eval, screenshot, dump_state,
 dump_input, dump_layout, warnings, input_key, input_click, input_scroll,
 input_text, batch. Legacy fastc_-prefixed spellings still dispatch.
-With no host reachable, initialize/tools/list still work and calls return
-isError "host not reachable". Trust note: eval and batch can mutate live
+With no host attached (standalone), initialize/tools/list still work and
+live calls return isError guidance. Trust note: eval and batch can mutate live
 AppState — leave the server untrusted (asks first) unless the session is
 yours alone.
 

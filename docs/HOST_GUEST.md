@@ -7,11 +7,11 @@ or dead.
 ## Processes
 
 - **Host** (`bin/fastc --app <dir>`, default): owns X11 window/GL via
-  `backend_x11_gl`, input pumping + prefill/history, UDP + MCP-direct
+  `backend_x11_gl`, input pumping + prefill/history, MCP-direct
   transports (via `cmd_core`), crash overlay, Guest lifecycle, replay.
   Never executes plugin code.
 - **Guest** (`bin/fastc --guest --app <dir>`): owns libtcc JIT, AppState,
-  step/eval execution, Marshal migration, clang check. No window, no UDP.
+  step/eval execution, Marshal migration, clang check. No window/transports.
   Spawned by the Host; communicates over a `socketpair` inherited fd.
 
 Mode selection: `--split` (default ON when built with USE_LIBTCC_JIT? No —
@@ -83,7 +83,7 @@ reading the report.
   - EOF/timeout -> GuestDead: read CrashReport, fill CrashOverlay, emit
     status + push `ERR guest_crash` handling into cmd path (agent sees it
     via next ping/dump or immediate status log), keep window alive showing
-    overlay. UDP/MCP stay responsive (Host thread never blocked — poll
+    overlay. MCP stays responsive (Host thread never blocked — poll
     timeout bounds each wait).
 - On overlay dismiss or `reload` verb: respawn Guest, push last-known-good
   AppState via MSG_STATE_PUSH, replay history from respawn snapshot to
