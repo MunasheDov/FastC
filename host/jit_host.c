@@ -194,6 +194,10 @@ static jmp_buf g_tcc_jmp;
 static BtFrame g_bt_frames[MAX_BT_FRAMES];
 static int     g_bt_count = 0;
 static char    g_bt_msg[128];
+/* JIT compile diagnostics (declared early: reflection probe reuses them). */
+static char    g_jit_err_buf[4096];
+static size_t  g_jit_err_len = 0;
+static void tcc_err_cb(void *opaque, const char *msg);
 
 /* Guest crash-report backtrace snapshot (host/guest.c CrashReport). */
 int guest_bt_snapshot(char out[][128], int max) {
@@ -405,6 +409,210 @@ char *jit_read_schema_for_marshal(const char *path) {
         memmove(b, s, strlen(s) + 1);
     }
     return b;
+}
+
+/* ---- Reflection checks: Dependable-C / Marshal contract (compile-time) ----
+ * Two layers, both cheap enough for the ~3ms reload budget:
+ *  1. Schema-text rules on app_state.h (the raw file, pre-comment-strip):
+ *     no pointers, no #define, no nested user structs, flat known types only.
+ *  2. tcc size probe: compile a TU that includes plugin_api+app_state and
+ *     returns sizeof(AppState); compare against Marshal's packed layout
+ *     size. Mismatch (padding) means mem->mem migration would corrupt —
+ *     reject before any JIT'd step runs. */
+static int schema_text_is_valid(const char *path, char *err, size_t ecap) {
+    FILE *f = fopen(path, "rb");
+    if (!f) { snprintf(err, ecap, "schema_unreadable: %s", path); return 0; }
+    fseek(f, 0, SEEK_END);
+    long n = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    if (n <= 0 || n > 65536) { fclose(f); snprintf(err, ecap, "schema_size"); return 0; }
+    char *b = (char *)malloc((size_t)n + 1);
+    if (!b) { fclose(f); snprintf(err, ecap, "schema_oom"); return 0; }
+    size_t got = fread(b, 1, (size_t)n, f);
+    fclose(f);
+    b[got] = '\0';
+    /* Comments stripped copy for the pointer scan (pointers in comments OK). */
+    char *clean = strdup(b);
+    if (clean) {
+        for (size_t i = 0; clean[i]; i++) {
+            if (clean[i] == '/' && clean[i + 1] == '*') {
+                clean[i] = ' '; clean[i + 1] = ' '; i += 2;
+                while (clean[i]) {
+                    if (clean[i] == '*' && clean[i + 1] == '/') { clean[i] = ' '; clean[i + 1] = ' '; i++; break; }
+                    if (clean[i] != '\n') clean[i] = ' ';
+                    i++;
+                }
+            } else if (clean[i] == '/' && clean[i + 1] == '/') {
+                while (clean[i] && clean[i] != '\n') clean[i++] = ' ';
+            }
+        }
+    }
+    const char *scan = clean ? clean : b;
+    int ok = 1;
+    /* #define inside the header makes sizes non-reproducible for Marshal. */
+    if (strstr(scan, "#define") || strstr(scan, "#include")) {
+        snprintf(err, ecap, "schema_has_preprocessor (no #define/#include in app_state.h)");
+        ok = 0;
+    }
+    /* A '*' outside comments means a pointer member. */
+    if (ok) {
+        if (strchr(scan, '*')) {
+            snprintf(err, ecap, "schema_has_pointer (AppState must be flat Dependable-C data)");
+            ok = 0;
+        }
+    }
+    /* Exactly one struct typedef; member types from the flat allowlist. */
+    if (ok) {
+        static const char *allowed[] = {
+            "int8","int16","int32","int64","uint8","uint16","uint32","uint64",
+            "float","double","int","uint","char","short","long","unsigned","signed",
+            "bool","boolean","real32","real64","bound8","bound16","bound32","bound64", NULL
+        };
+        char *body = strstr(scan, "typedef struct");
+        if (!body) { snprintf(err, ecap, "schema_no_typedef"); ok = 0; }
+        else {
+            char *open = strchr(body, '{');
+            char *close = open ? strchr(open, '}') : NULL;
+            if (!open || !close) { snprintf(err, ecap, "schema_unbalanced"); ok = 0; }
+            else {
+                /* Nested struct/union/enum keywords inside the body are out. */
+                char saved = *close; *close = '\0';
+                const char *nested_kw[] = { "struct ", "union ", "enum ", NULL };
+                for (int k = 0; nested_kw[k] && ok; k++) {
+                    if (strstr(open, nested_kw[k])) {
+                        snprintf(err, ecap, "schema_nested_type (keyword: %s)", nested_kw[k]);
+                        ok = 0;
+                    }
+                }
+                /* Member type words must be allowlisted. */
+                if (ok) {
+                    char *copy = strdup(open);
+                    char *save = NULL;
+                    for (char *line = strtok_r(copy, ";\n", &save); line && ok; line = strtok_r(NULL, ";\n", &save)) {
+                        char word[64] = "";
+                        /* Skip the opening-brace remnant and blank lines. */
+                        while (*line == ' ' || *line == '\t' || *line == '\r' || *line == '{') line++;
+                        if (!*line) continue;
+                        if (sscanf(line, "%63s", word) != 1) continue;
+                        if (strcmp(word, "{") == 0) continue;
+                        /* strip trailing [array] already split by sscanf %s */
+                        int found = 0;
+                        for (int a = 0; allowed[a]; a++) if (strcmp(word, allowed[a]) == 0) { found = 1; break; }
+                        if (!found) {
+                            snprintf(err, ecap, "schema_bad_type '%s' (Dependable-C flat types only)", word);
+                            ok = 0;
+                        }
+                    }
+                    free(copy);
+                }
+                *close = saved;
+            }
+        }
+    }
+    free(clean);
+    free(b);
+    return ok;
+}
+
+static int tcc_size_probe(U64 *out_size, char *err, size_t ecap) {
+#ifdef USE_LIBTCC_JIT
+    TCCState *s = tcc_new();
+    if (!s) { snprintf(err, ecap, "probe_tcc_new_failed"); return 0; }
+    tcc_set_error_func(s, NULL, tcc_err_cb);
+    tcc_set_output_type(s, TCC_OUTPUT_MEMORY);
+    tcc_add_include_path(s, "third_party/unravel");
+    tcc_add_include_path(s, "third_party/microui");
+    tcc_add_include_path(s, "third_party/stb");
+    tcc_add_include_path(s, "include");
+    tcc_add_include_path(s, g_rt.app_dir);
+    const char *src =
+        "#include \"plugin_api.h\"\n"
+        "#include \"app_state.h\"\n"
+        "unsigned long probe_state_size(void) { return (unsigned long)sizeof(AppState); }\n";
+    if (tcc_compile_string(s, src) == -1 || tcc_relocate(s) < 0) {
+        snprintf(err, ecap, "probe_compile_failed: %s", g_jit_err_buf);
+        tcc_delete(s);
+        return 0;
+    }
+    typedef unsigned long (*SizeFn)(void);
+    SizeFn fn = (SizeFn)tcc_get_symbol(s, "probe_state_size");
+    if (!fn) { snprintf(err, ecap, "probe_no_symbol"); tcc_delete(s); return 0; }
+    *out_size = (U64)fn();
+    tcc_delete(s);
+    return 1;
+#else
+    (void)out_size;
+    snprintf(err, ecap, "probe_requires_jit");
+    return 0;
+#endif
+}
+
+/* Full contract check for the current app. Returns 1 + fills err on failure. */
+int jit_validate_app_contract(char *err, size_t ecap) {
+    if (!schema_text_is_valid(g_rt.app_state_path, err, ecap)) return 0;
+    U64 c_size = 0;
+    if (!tcc_size_probe(&c_size, err, ecap)) return 0;
+    /* Marshal packed size from schema text (same parse as migration). */
+    char *schema = jit_read_schema_for_marshal(g_rt.app_state_path);
+    if (!schema) { snprintf(err, ecap, "schema_unreadable"); return 0; }
+    MarshalHandleHeader *to = marshal_parser_from_c_code(schema, 0, TRUE);
+    if (!to) { snprintf(err, ecap, "schema_parse_failed"); free(schema); return 0; }
+    /* Packed size: walk members via marshal layout sizeof helper. */
+    /* marshal_parser_from_c_code packs; total = transform of zero buffer size
+       is not exposed directly, so compute from the schema words instead. */
+    unsigned int packed = 0;
+    {
+        static const struct { const char *name; unsigned int sz; } kinds[] = {
+            {"int8",1},{"uint8",1},{"int16",2},{"uint16",2},{"int32",4},{"uint32",4},
+            {"int64",8},{"uint64",8},{"float",4},{"double",8},{"char",1},{"short",2},{"long",8},
+            {"int",4},{"uint",4},{"unsigned",4},{"signed",4},{"bool",1},{"boolean",1},
+            {"real32",4},{"real64",8},{"bound8",1},{"bound16",2},{"bound32",4},{"bound64",8},
+            {NULL,0}
+        };
+        char *copy = strdup(schema);
+        char *open = copy ? strchr(copy, '{') : NULL;
+        char *close = open ? strchr(open, '}') : NULL;
+        if (open && close) {
+            *close = '\0';
+            char *save = NULL;
+            for (char *stmt = strtok_r(open, ";\n", &save); stmt; stmt = strtok_r(NULL, ";\n", &save)) {
+                char ty[64] = "", nm[64] = "";
+                /* "type name" or "type name[N]" */
+                char *bracket = strchr(stmt, '[');
+                unsigned int count = 1;
+                if (bracket) {
+                    count = (unsigned int)strtoul(bracket + 1, NULL, 10);
+                    *bracket = '\0';
+                }
+                if (sscanf(stmt, "%63s %63s", ty, nm) < 1) continue;
+                unsigned int sz = 0;
+                for (int k = 0; kinds[k].name; k++)
+                    if (strcmp(ty, kinds[k].name) == 0) { sz = kinds[k].sz; break; }
+                /* "unsigned int x" / "signed long x" two-word types. */
+                if (sz == 0) {
+                    char ty2[64] = "";
+                    if (sscanf(stmt, "%63s %63s %63s", ty, ty2, nm) >= 2) {
+                        if (strcmp(ty2, "int") == 0) sz = 4;
+                        else if (strcmp(ty2, "short") == 0) sz = 2;
+                        else if (strcmp(ty2, "long") == 0) sz = 8;
+                        else if (strcmp(ty2, "char") == 0) sz = 1;
+                    }
+                }
+                packed += sz * count;
+                if (sz == 0) { /* unknown type: let text check have caught it */ }
+            }
+        }
+        free(copy);
+    }
+    marshal_handle_free(to);
+    free(schema);
+    if ((U64)packed != c_size) {
+        snprintf(err, ecap,
+                 "schema_layout_mismatch packed=%u c_sizeof=%llu (padding corrupts Marshal migration; reorder fields)",
+                 packed, (unsigned long long)c_size);
+        return 0;
+    }
+    return 1;
 }
 
 int jit_migrate_state_marshal(const char *old_schema, const void *old_state,
@@ -630,8 +838,6 @@ typedef struct {
 /* Keep only 2 live slots: active_gen and prev_gen (for instant rollback), freeing older ones! */
 static JitSlot g_slots[2] = { {0, NULL, NULL}, {0, NULL, NULL} };
 static int     g_next_gen = 0;
-static char    g_jit_err_buf[4096];
-static size_t  g_jit_err_len = 0;
 
 static JitSlot *find_slot(int gen) {
     if (gen <= 0) return NULL;
@@ -790,6 +996,18 @@ int jit_compile_app(PluginProcs *procs, double *out_ms) {
     double t0 = platform_now_sec();
     g_jit_err_buf[0] = '\0';
     g_jit_err_len = 0;
+
+    /* Reflection contract check BEFORE compiling the app: bad schemas fail
+       here with a precise message instead of trapping mid-step. */
+    {
+        char verr[512] = "";
+        if (!jit_validate_app_contract(verr, sizeof(verr))) {
+            snprintf(g_jit_err_buf, sizeof(g_jit_err_buf), "CONTRACT: %s", verr);
+            g_jit_err_len = (int)strlen(g_jit_err_buf);
+            if (out_ms) *out_ms = (platform_now_sec() - t0) * 1000.0;
+            return 0;
+        }
+    }
 
     TCCState *s = tcc_new();
     if (!s) return 0;
@@ -1111,4 +1329,31 @@ void jit_shutdown_all(void) {
         }
     }
 }
-#endif
+#endif /* USE_LIBTCC_JIT */
+
+#ifndef USE_LIBTCC_JIT
+/* Export builds (no libtcc): stubs so cmd_core links without the JIT. */
+int jit_compile_app(PluginProcs *procs, double *out_ms) {
+    (void)procs; (void)out_ms;
+    snprintf(g_jit_err_buf, sizeof(g_jit_err_buf), "jit_disabled (export build)");
+    return 0;
+}
+int jit_reload_app(int force, int *out_cached, int *out_crashed, int *out_repro_fixed,
+                   int *out_migrated, double *out_compile_ms, double *out_migrate_ms) {
+    (void)force; (void)out_cached; (void)out_crashed; (void)out_repro_fixed;
+    (void)out_migrated; (void)out_compile_ms; (void)out_migrate_ms;
+    return 0;
+}
+FrameOutput jit_safe_step(FrameInput in, InputPrev prev, int *out_crashed) {
+    (void)in; (void)prev;
+    if (out_crashed) *out_crashed = 1;
+    FrameOutput out;
+    memset(&out, 0, sizeof(out));
+    return out;
+}
+void jit_eval_c_snippet(const char *snippet, FILE *reply, FrameInput *in, InputPrev prev) {
+    (void)snippet; (void)in; (void)prev;
+    fprintf(reply, "ERR jit_disabled (export build)\nEND\n");
+}
+void jit_shutdown_all(void) {}
+#endif /* !USE_LIBTCC_JIT */

@@ -192,6 +192,7 @@ void  jit_host_shutdown_arenas(void);
 void  jit_host_swap_arena(void);
 void  jit_host_init_host_api(void);
 char *jit_read_schema_for_marshal(const char *path);
+int   jit_validate_app_contract(char *err, size_t ecap);
 int   jit_migrate_state_marshal(const char *old_schema, const void *old_state,
                                 const char *new_schema, void *new_state, U64 new_size,
                                 double *out_ms);

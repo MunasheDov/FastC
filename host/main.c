@@ -55,7 +55,7 @@ int main(int argc, char **argv) {
 
     int jit_bench_only = 0;
     int mcp_stdio_on = 0;
-    int split_on = 0;
+    int split_on = 1; /* default: supervised Guest (see docs/HOST_GUEST.md) */
     int split_off = 0;
     const char *status_out_path = NULL;
     static const char *const CLI_FLAGS[] = {
@@ -75,6 +75,7 @@ int main(int argc, char **argv) {
             split_on = 1;
         } else if (strcmp(argv[i], "--no-split") == 0) {
             split_off = 1;
+            split_on = 0;
         } else if (strcmp(argv[i], "--no-bounds") == 0) {
             g_rt.use_bounds = 0;
         } else if (strcmp(argv[i], "--headless") == 0) {

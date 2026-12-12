@@ -25,7 +25,7 @@ ProbeSlot g_probes[PROBE_SLOTS];
 typedef B32 (*ProbeEntryFn)(void *st, Arena *arena, mu_Context *ctx, const HostAPI *host,
                             PluginProcs *procs, FrameInput *in, InputPrev prev, StrBuf *out);
 
-extern void bind_host_mu_symbols_fwd(TCCState *s);
+/* bind_probe_mu_symbols is defined in jit_host.c (JIT builds only). */
 
 int probe_set(int slot, const char *code, int max_hits, char *err, size_t ecap) {
     if (slot < 0 || slot >= PROBE_SLOTS) {

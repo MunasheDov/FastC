@@ -156,7 +156,8 @@ void ctl_print_cli_usage(FILE *fp) {
         "  --status-out <path> Plain-text status/crash log file (default: /tmp/fastc.log)\n"
         "  --jit-bench         Run 4 in-memory JIT compiles and exit\n"
         "  --mcp-stdio         Serve MCP tools on stdin/stdout (direct, frame-loop executed)\n"
-        "  --split             Run the app in a supervised Guest subprocess\n"
+        "  --split             Run the app in a supervised Guest subprocess (DEFAULT)\n"
+        "  --no-split          Legacy in-process mode (no Guest process)\n"
         "  --help, --usage     Print this compact index and exit\n"
         "CONTROL: MCP tools (ping, reload, step, eval, screenshot, dump_*, warnings, input\n"
         "  `bin/fastc ctl --batch` over UDP was removed; use MCP (see docs/AGENTS.md).\n");

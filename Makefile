@@ -1,4 +1,4 @@
-.PHONY: all fastc run-demo run-tetris clean
+.PHONY: all fastc run-demo run-tetris export clean
 
 CC    = clang
 CLANG ?= clang
@@ -38,6 +38,13 @@ run-demo: fastc
 
 run-tetris: fastc
 	./bin/fastc --app apps/tetris
+
+# Standalone export: link the app directly (no libtcc/IPC/agent code).
+# Usage: make export APP=tetris   ->   bin/tetris-standalone
+APP ?= demo
+export:
+	@mkdir -p bin
+	$(CC) -O0 -Wall -Wextra $(HOST_INC) -Iapps/$(APP) -o bin/$(APP)-standalone export/main.c apps/$(APP)/app.c host/backend_x11_gl.c host/jit_host.c host/cmd_core.c host/probes.c host/guest.c third_party/microui/microui.c $(UNRAVEL_LIB) $(LIBS) -ldl
 
 clean:
 	rm -rf build bin
