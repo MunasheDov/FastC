@@ -146,6 +146,10 @@ typedef struct {
     int         history_len;      /* valid entries (ring, oldest first) */
     int         history_head;     /* next write index */
     U64         history_total;    /* frames ever recorded */
+    unsigned char *state_snapshot; /* last serialized AppState (Guest blob) */
+    size_t      state_snapshot_len;
+    U64         state_snapshot_frame; /* history_total when snapshot taken */
+    U64         frames_since_snapshot;
 
     /* Diagnostics */
     int         mcp_stdio_on;     /* stdout is JSON-RPC; status goes to stderr */

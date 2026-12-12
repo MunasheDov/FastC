@@ -17,9 +17,11 @@ enum {
     GMSG_GENERIC     = 5,  /* Host->Guest: ctl line text -> GMSG_REPLY */
     GMSG_STATE_PUSH  = 6,  /* Host->Guest: Marshal-serialized AppState bytes */
     GMSG_SHUTDOWN    = 7,  /* Host->Guest: exit cleanly */
+    GMSG_SNAPSHOT    = 8,  /* Host->Guest: serialize AppState -> GMSG_STATE_BLOB */
     GMSG_FRAME       = 64, /* Guest->Host: FrameWire (below) */
     GMSG_REPLY       = 65, /* Guest->Host: text reply */
     GMSG_STATUS      = 66, /* Guest->Host: status line (COMPILE_OK etc.) */
+    GMSG_STATE_BLOB  = 68, /* Guest->Host: Marshal-serialized AppState bytes */
 };
 
 #define GMSG_MAX_PAYLOAD (16u * 1024u * 1024u)

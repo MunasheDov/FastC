@@ -472,6 +472,30 @@ int guest_run(int ipc_fd, int crash_fd, const char *app_dir) {
                 ipc_send(ipc_fd, GMSG_REPLY, "OK state_pushed\n", (uint32)strlen("OK state_pushed\n"));
                 break;
             }
+            case GMSG_SNAPSHOT: {
+                /* Serialize live AppState (memory layout -> Marshal handle). */
+                MarshalHandleHeader *from = marshal_parser_from_c_code(g_rt.state_schema, 0, TRUE);
+                MarshalHandleHeader *to = from ? marshal_parser_from_c_code(g_rt.state_schema, 0, FALSE) : NULL;
+                int ok = 0;
+                if (from && to) {
+                    void *cache = marshal_transform_create(from, to, TRUE, FALSE);
+                    if (cache && marshal_transform(cache, from, to, (uint8 *)g_rt.app_state, NULL)) {
+                        size_t need = marshal_handle_write_buffer_size(to);
+                        unsigned char *blob = (unsigned char *)malloc(need ? need : 1);
+                        if (blob) {
+                            marshal_handle_write_buffer(to, blob);
+                            ipc_send(ipc_fd, GMSG_STATE_BLOB, blob, (uint32)need);
+                            ok = 1;
+                        }
+                        free(blob);
+                    }
+                    if (cache) marshal_transform_destroy(cache);
+                }
+                if (from) marshal_handle_free(from);
+                if (to) marshal_handle_free(to);
+                if (!ok) ipc_send(ipc_fd, GMSG_STATE_BLOB, NULL, 0);
+                break;
+            }
             case GMSG_SHUTDOWN:
                 free(payload);
                 _exit(0);
@@ -682,6 +706,17 @@ static int read_crash_status(void) {
     return -1;
 }
 
+static void host_capture_snapshot(void) {
+    if (ipc_send_timeout(g_rt.guest_ipc_fd, GMSG_SNAPSHOT, NULL, 0, 1000) < 0) return;
+    uint32 t = 0, l = 0; unsigned char *pl = NULL;
+    if (ipc_recv_timeout(g_rt.guest_ipc_fd, &t, &pl, &l, 2000) < 0 || t != GMSG_STATE_BLOB) { free(pl); return; }
+    free(g_rt.state_snapshot);
+    g_rt.state_snapshot = pl;
+    g_rt.state_snapshot_len = l;
+    g_rt.state_snapshot_frame = g_rt.history_total;
+    g_rt.frames_since_snapshot = 0;
+}
+
 int host_supervisor_step(const FrameInput *in, InputPrev prev, FrameOutput *out, int *crashed) {
     (void)prev;
     if (crashed) *crashed = 0;
@@ -689,6 +724,9 @@ int host_supervisor_step(const FrameInput *in, InputPrev prev, FrameOutput *out,
     if (!host_supervisor_alive()) { if (crashed) *crashed = 1; return -1; }
 
     host_supervisor_note_frame(in);
+    /* Snapshot cadence is evaluated AFTER the step below (post-state), so
+       snapshot_frame == history_total exactly at capture; tail replay then
+       starts strictly after the snapshot frame. */
     if (ipc_send_timeout(g_rt.guest_ipc_fd, GMSG_PREFILL, in, (uint32)sizeof(*in), g_step_timeout_ms) < 0 ||
         ipc_send_timeout(g_rt.guest_ipc_fd, GMSG_STEP, NULL, 0, g_step_timeout_ms) < 0) {
         goto dead;
@@ -734,6 +772,8 @@ int host_supervisor_step(const FrameInput *in, InputPrev prev, FrameOutput *out,
             mu_pop_clip_rect(&g_rt.mu_ctx); /* pop seed: mu_end expects 0 */
             mu_end(&g_rt.mu_ctx);
         }
+        /* Post-step snapshot cadence: state now includes frame `in`. */
+        if (g_rt.frames_since_snapshot++ >= 60 || !g_rt.state_snapshot) host_capture_snapshot();
         return 0;
     }
 dead: {
@@ -799,30 +839,36 @@ int host_supervisor_respawn_with_replay(void) {
     if (spawn_guest() < 0) return -1;
     g_rt.guest_respawn_pending = 0;
 
-    /* Restore last-known-good AppState if we have a serialized snapshot.
-       Host keeps prev_state_backup (memory layout) from legacy path; in
-       split mode we serialize via Marshal mem->marshal here. */
-    if (g_rt.prev_state_backup && g_rt.prev_state_sz > 0 && g_rt.state_schema) {
-        MarshalHandleHeader *from = marshal_parser_from_c_code(g_rt.state_schema, 0, TRUE);
-        MarshalHandleHeader *to = marshal_parser_from_c_code(g_rt.state_schema, 0, FALSE);
-        if (from && to) {
-            void *cache = marshal_transform_create(from, to, TRUE, FALSE);
-            if (cache) {
-                /* transform to serialized via temp handle buffer: use
-                   marshal_transform with NULL dest header trick is not
-                   available for raw buffers here; fall back to memory
-                   push is unsupported in v1 — log and continue fresh. */
-                marshal_transform_destroy(cache);
-            }
+    /* Restore exact AppState from the last periodic snapshot, then replay
+       only the tail since that snapshot (usually <60 frames). Falls back to
+       full-history replay from fresh state when no snapshot exists. */
+    int replay_from = 0;
+    if (g_rt.state_snapshot && g_rt.state_snapshot_len > 0) {
+        ipc_send_timeout(g_rt.guest_ipc_fd, GMSG_STATE_PUSH, g_rt.state_snapshot,
+                         (uint32)g_rt.state_snapshot_len, 2000);
+        uint32 t = 0, l = 0; unsigned char *pl = NULL;
+        if (ipc_recv_timeout(g_rt.guest_ipc_fd, &t, &pl, &l, 2000) == 0 && t == GMSG_REPLY) {
+            /* Guest applied serialized->memory + reloaded(). */
+            U64 tail = g_rt.history_total > g_rt.state_snapshot_frame
+                           ? g_rt.history_total - g_rt.state_snapshot_frame : 0;
+            replay_from = (int)tail;
+            char line[256];
+            snprintf(line, sizeof(line), "GUEST_RESTORED snapshot_frame=%llu tail=%llu",
+                     (unsigned long long)g_rt.state_snapshot_frame, (unsigned long long)tail);
+            platform_emit_status(line);
         }
-        if (from) marshal_handle_free(from);
-        if (to) marshal_handle_free(to);
-        platform_emit_status("GUEST_RESTORE skipped: serialized snapshot unavailable in v1 (replaying inputs from fresh state)");
+        free(pl);
+    } else {
+        platform_emit_status("GUEST_RESTORE none (replaying full history from fresh state)");
     }
 
-    /* Replay history (discard frames) to approach crashpoint. */
+    /* Replay tail (or full history when unrestored) to the crashpoint. */
     int n = g_rt.history_len;
+    int skip = replay_from;
+    if (skip > n) skip = n;
     int start = (g_rt.history_head - n + INPUT_HISTORY_MAX) % INPUT_HISTORY_MAX;
+    start = (start + skip) % INPUT_HISTORY_MAX;
+    n -= skip;
     for (int i = 0; i < n; i++) {
         FrameInput *hin = &g_rt.history_ring[(start + i) % INPUT_HISTORY_MAX];
         FrameOutput tmp; int crashed = 0;

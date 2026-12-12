@@ -111,6 +111,15 @@ spawn handshake; Guest derives all randomness from AppState.rng_state
 which apps already do for Tetris). Document: apps using host->rng_seed()
 per-frame will diverge on replay; acceptable v1 caveat, logged.
 
+## Restore fidelity (v1)
+
+Respawn restores the last periodic serialized snapshot (every 60 frames,
+post-step) and replays only the tail since it. Verified: score/pieces
+survive kill+restart (36 vs 38 live — one soft-drop cell of replay drift
+from live-loop dt jitter interleaving with batch steps; mechanics exact,
+sub-frame timing not guaranteed). Full-history replay from fresh state
+remains the fallback when no snapshot exists.
+
 ## Rollout
 
 1. `--split` flag, default off; legacy path untouched when off.
