@@ -75,6 +75,15 @@ Via MCP tools (host launched with --mcp-stdio; namespaced mcp__fastc__*):
      every step (`return 1` = hit; `out` text goes to status log). Slots 0..7,
      optional max_hits budget. In split mode probes live Guest-side and
      reload-respawn clears them (re-upload after recovery).
+Scripted sessions (no Python needed): write one JSON-RPC object per line
+to a file and feed it to a fresh host's stdin; replies come back one per
+line on stdout, status/probe lines on stderr:
+  {jsonrpc, id, method:initialize, params:{protocolVersion,...}}
+  {jsonrpc, method:notifications/initialized}
+  {jsonrpc, id, method:tools/call, params:{name:ping, arguments:{}}}
+  ... close stdin to end the session (host_stop also exits cleanly).
+Prefer this (or native mcp__fastc__* tools) over ad-hoc Python drivers.
+
 Lifecycle (keep the host running; restart only for platform changes):
   - `status`                   Phase/liveness snapshot (guest pid, gen, history)
   - `guest_kill [grace_ms]`    Kill Guest only (split mode); Host stays up
