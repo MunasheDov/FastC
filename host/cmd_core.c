@@ -354,10 +354,10 @@ if (strcmp(cmd_line, "ping") == 0) {
         memset(&as, 0, sizeof(as));
         host_audio_stats(&as);
         const char *bn[] = {"none","alsa","pulse","wasapi","wasm","null"};
-        fprintf(reply, "OK backend=%s running=%d sample_rate=%d channels=%d pushed=%llu dropped=%llu clips=%llu peak=%.3f rms=%.3f\n",
+        fprintf(reply, "OK backend=%s running=%d sample_rate=%d channels=%d pushed=%llu dropped=%llu xruns=%llu clips=%llu peak=%.3f rms=%.3f\n",
                 bn[as.backend_id <= 5 ? as.backend_id : 5], as.running, as.sample_rate, as.channels,
                 (unsigned long long)as.frames_pushed, (unsigned long long)as.frames_dropped,
-                (unsigned long long)as.clips, as.peak, as.rms);
+                (unsigned long long)as.xruns, (unsigned long long)as.clips, as.peak, as.rms);
         fprintf(reply, "spectrum:");
         for (int i = 0; i < 32; i++) fprintf(reply, " %.2f", as.spectrum[i]);
         fprintf(reply, "\nEND\n");

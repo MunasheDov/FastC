@@ -38,6 +38,7 @@ typedef struct {
     S32   channels;
     U64   frames_pushed;
     U64   frames_dropped;
+    U64   xruns;            /* backend underruns/overflows (silence-primed) */
     U64   clips;
     F32   peak;
     F32   rms;

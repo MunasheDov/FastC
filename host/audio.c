@@ -36,6 +36,7 @@ typedef struct {
     U64 ring_pos;      /* next write frame index */
     U64 frames_pushed;
     U64 frames_dropped;
+    U64 xruns;
     U64 clips;
     F32 peak;          /* decaying peak */
     F32 spectrum[32];
@@ -127,30 +128,54 @@ static int alsa_open(void) {
     if (!dev) dev = "default";
     snd_pcm_t *pcm = NULL;
     if (snd_pcm_open(&pcm, dev, SND_PCM_STREAM_PLAYBACK, 0) < 0) return 0;
-    snd_pcm_uframes_t bufsize = 4096;
+    /* Generous buffering (250ms period / 1s buffer): the producer is a
+       60Hz frame loop with IPC jitter; tight params xrun on any stall.
+       Latency here is irrelevant for blips/UI SFX. */
     if (snd_pcm_set_params(pcm, SND_PCM_FORMAT_FLOAT_LE,
                            SND_PCM_ACCESS_RW_INTERLEAVED,
-                           HOST_AUDIO_CHANNELS, HOST_AUDIO_SAMPLE_RATE, 1, 100000) < 0) {
+                           HOST_AUDIO_CHANNELS, HOST_AUDIO_SAMPLE_RATE, 1, 250000) < 0) {
         snd_pcm_close(pcm);
         return 0;
     }
-    (void)bufsize;
     g_alsa = pcm;
     return 1;
 }
 
 static void audio_backend_write(const F32 *samples, S32 frames) {
-    if (!g_alsa) return;
-    snd_pcm_sframes_t avail = snd_pcm_avail(g_alsa);
-    if (avail < 0) { snd_pcm_recover(g_alsa, (int)avail, 0); avail = 0; }
-    if ((snd_pcm_uframes_t)frames > (snd_pcm_uframes_t)avail) {
-        /* Drop excess rather than block the frame loop. */
-        g_audio.frames_dropped += (U64)(frames - (S32)avail);
-        frames = (S32)avail;
-        if (frames <= 0) return;
+    if (!g_alsa) {
+        g_audio.frames_dropped += (U64)(frames > 0 ? frames : 0);
+        return;
     }
-    snd_pcm_sframes_t w = snd_pcm_writei(g_alsa, samples, (snd_pcm_uframes_t)frames);
-    if (w < 0) snd_pcm_recover(g_alsa, (int)w, 0);
+    /* Fill free space incrementally; on underrun, pad with silence up to a
+       small priming level instead of dropping audio or blocking. */
+    static const F32 silence[512 * 2];
+    S32 written = 0;
+    int guard = 0;
+    while (written < frames && guard++ < 8) {
+        snd_pcm_sframes_t avail = snd_pcm_avail(g_alsa);
+        if (avail < 0) {
+            g_audio.xruns++;
+            /* Recover (prepare/restart), then prime with silence so the
+               next period has data. Guarded: writei may itself return
+               -EPIPE on a just-recovered stream; loop guard bounds it. */
+            if (snd_pcm_recover(g_alsa, (int)avail, 0) == 0) {
+                snd_pcm_writei(g_alsa, silence, 512);
+            }
+            continue;
+        }
+        if (avail == 0) break; /* full: drop remainder (counted) */
+        S32 chunk = frames - written;
+        if (chunk > (S32)avail) chunk = (S32)avail;
+        snd_pcm_sframes_t w = snd_pcm_writei(g_alsa, samples + (size_t)written * HOST_AUDIO_CHANNELS,
+                                             (snd_pcm_uframes_t)chunk);
+        if (w < 0) {
+            if (snd_pcm_recover(g_alsa, (int)w, 0) < 0) break;
+            continue;
+        }
+        written += (S32)w;
+        if (w < chunk) break;
+    }
+    if (written < frames) g_audio.frames_dropped += (U64)(frames - written);
 }
 
 static void audio_backend_close(void) {
@@ -287,6 +312,7 @@ S32 host_audio_stats(AudioStats *out) {
     audio_analyze();
     out->frames_pushed = g_audio.frames_pushed;
     out->frames_dropped = g_audio.frames_dropped;
+    out->xruns = g_audio.xruns;
     out->clips = g_audio.clips;
     out->peak = g_audio.peak;
     /* RMS recomputed cheaply from spectrum band 0 is misleading; compute direct. */
