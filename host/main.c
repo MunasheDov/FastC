@@ -22,12 +22,31 @@ static void handle_sigint(int sig) {
 int ctl_main(int argc, char **argv);
 int mcp_main(int argc, char **argv);
 
+static int flag_value(int argc, char **argv, const char *name, const char **out) {
+    for (int i = 1; i + 1 < argc; i++)
+        if (strcmp(argv[i], name) == 0) { *out = argv[i + 1]; return 1; }
+    return 0;
+}
+static int flag_present(int argc, char **argv, const char *name) {
+    for (int i = 1; i < argc; i++) if (strcmp(argv[i], name) == 0) return 1;
+    return 0;
+}
+
 int main(int argc, char **argv) {
     if (argc >= 2 && strcmp(argv[1], "ctl") == 0) {
         return ctl_main(argc - 1, argv + 1);
     }
     if (argc >= 2 && strcmp(argv[1], "mcp") == 0) {
         return mcp_main(argc - 1, argv + 1);
+    }
+    if (flag_present(argc, argv, "--guest")) {
+        const char *app_dir = "apps/demo";
+        const char *ipc_s = NULL, *crash_s = NULL;
+        flag_value(argc, argv, "--app", &app_dir);
+        flag_value(argc, argv, "--ipc-fd", &ipc_s);
+        flag_value(argc, argv, "--crash-fd", &crash_s);
+        if (!ipc_s) { fprintf(stderr, "guest: --ipc-fd required\n"); return 2; }
+        return guest_run(atoi(ipc_s), crash_s ? atoi(crash_s) : -1, app_dir);
     }
     memset(&g_rt, 0, sizeof(g_rt));
     pthread_mutex_init(&g_rt.clang_mu, NULL);
@@ -41,10 +60,12 @@ int main(int argc, char **argv) {
 
     int jit_bench_only = 0;
     int mcp_stdio_on = 0;
+    int split_on = 0;
+    int split_off = 0;
     const char *status_out_path = NULL;
     static const char *const CLI_FLAGS[] = {
         "--app", "--udp-port", "--size", "--headless", "--no-watch",
-        "--no-bounds", "--status-out", "--jit-bench", "--mcp-stdio", "--help", "--usage"
+        "--no-bounds", "--status-out", "--jit-bench", "--mcp-stdio", "--split", "--no-split", "--help", "--usage"
     };
 
     for (int i = 1; i < argc; i++) {
@@ -55,6 +76,10 @@ int main(int argc, char **argv) {
             jit_bench_only = 1;
         } else if (strcmp(argv[i], "--mcp-stdio") == 0) {
             mcp_stdio_on = 1;
+        } else if (strcmp(argv[i], "--split") == 0) {
+            split_on = 1;
+        } else if (strcmp(argv[i], "--no-split") == 0) {
+            split_off = 1;
         } else if (strcmp(argv[i], "--no-bounds") == 0) {
             g_rt.use_bounds = 0;
         } else if (strcmp(argv[i], "--headless") == 0) {
@@ -92,6 +117,9 @@ int main(int argc, char **argv) {
 
     signal(SIGINT,  handle_sigint);
     signal(SIGTERM, handle_sigint);
+    /* Split mode: writing to a dead Guest's socket must return EPIPE, never
+       kill the Host with SIGPIPE. */
+    signal(SIGPIPE, SIG_IGN);
 
 #ifdef USE_LIBTCC_JIT
     if (jit_bench_only) {
@@ -130,6 +158,25 @@ int main(int argc, char **argv) {
         mcp_stdio_init(1);
     }
 
+    if (split_on && !split_off) {
+        /* Host/Guest split: spawn + supervise Guest (see docs/HOST_GUEST.md).
+           Runs AFTER udp/mcp init so Host transports stay live even if the
+           Guest dies. Skips in-process JIT init below. */
+        char self_exe[512];
+        ssize_t el = readlink("/proc/self/exe", self_exe, sizeof(self_exe) - 1);
+        if (el > 0) {
+            self_exe[el] = '\0';
+            if (host_supervisor_init(self_exe, g_rt.app_dir) < 0) {
+                fprintf(stderr, "ERR split_spawn_failed\n");
+                return 1;
+            }
+        } else {
+            fprintf(stderr, "ERR split_self_exe_unavailable\n");
+            return 1;
+        }
+        goto split_ready;
+    }
+
 #ifdef USE_LIBTCC_JIT
     struct stat init_st;
     if (stat(g_rt.app_c_path, &init_st) == 0)     g_rt.app_mtim   = init_st.st_mtim;
@@ -166,6 +213,9 @@ int main(int argc, char **argv) {
     jit_start_bg_clang(g_rt.active_gen);
     g_rt.procs.init(g_rt.app_state, &g_rt.mu_ctx, &g_rt.host_api);
 
+split_ready:
+    ;
+
     double prev_t = platform_now_sec();
     double reload_accum = 0.0;
 
@@ -182,7 +232,7 @@ int main(int argc, char **argv) {
         input_prefill_frame(&in, dt);
         InputPrev prev = g_rt.has_prev_input ? (InputPrev)&g_rt.prev_input : NULL;
 
-        if (!g_rt.no_watch) {
+        if (!g_rt.no_watch && !g_rt.split_mode) {
             reload_accum += (double)dt;
             if (reload_accum >= 0.10) {
                 reload_accum = 0.0;
@@ -190,6 +240,12 @@ int main(int argc, char **argv) {
                 double cms = 0.0, mms = 0.0;
                 (void)jit_reload_app(0, &cached, &crashed, &repro_fixed, &migrated, &cms, &mms);
             }
+        } else if (!g_rt.no_watch && g_rt.split_mode) {
+            /* Split mode: Host notices mtime changes Guest-side via the
+               reload verb path; watcher forwarding arrives with the verb
+               (agent/human reload). No in-process JIT exists Host-side. */
+            reload_accum += dt;
+            if (reload_accum >= 0.10) reload_accum = 0.0;
         }
 
         if (g_rt.clang_dirty_redraw) {
@@ -203,7 +259,19 @@ int main(int argc, char **argv) {
         }
 
         int step_crashed = 0;
-        FrameOutput out = jit_safe_step(in, prev, &step_crashed);
+        FrameOutput out;
+        memset(&out, 0, sizeof(out));
+        if (g_rt.split_mode) {
+            host_supervisor_step(&in, prev, &out, &step_crashed);
+            /* Guest mu commands were replayed into Host mu_Context by the
+               supervisor; present them. (backend_present also renders
+               overlays/tooltip from `out`.) */
+            if (g_rt.guest_respawn_pending && !g_rt.overlay.active) {
+                /* respawn requested via overlay close / reload verb path */
+            }
+        } else {
+            out = jit_safe_step(in, prev, &step_crashed);
+        }
         if (out.did_draw) {
             backend_present(&g_rt.mu_ctx, &out, g_rt.mouse_pos, g_rt.win_w, g_rt.win_h);
         }
@@ -241,6 +309,7 @@ int main(int argc, char **argv) {
         }
     }
 
+    if (g_rt.split_mode) host_supervisor_shutdown();
     if (g_rt.procs.shutdown && g_rt.app_state) g_rt.procs.shutdown(g_rt.app_state);
     platform_shutdown_app_extensions();
     free(g_rt.app_state);

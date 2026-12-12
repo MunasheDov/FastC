@@ -173,6 +173,14 @@ int cmd_execute_marshal(const unsigned char *data, size_t len, FILE *reply) {
 
 /* ---- Core: eval (live in-app C snippet) ---- */
 int cmd_execute_eval(const char *code, FILE *reply, FrameInput *in, InputPrev prev) {
+    if (g_rt.split_mode) {
+        char packet[16384];
+        snprintf(packet, sizeof(packet), "eval %s", code);
+        char rbuf[65536];
+        if (host_supervisor_rpc(packet, rbuf, sizeof(rbuf))) fputs(rbuf, reply);
+        else fprintf(reply, "ERR guest_unavailable\n");
+        return 1;
+    }
 #ifdef USE_LIBTCC_JIT
     in->screen_w = g_rt.win_w;
     in->screen_h = g_rt.win_h;
@@ -204,6 +212,12 @@ if (strcmp(cmd_line, "ping") == 0) {
         if (g_rt.clang_sample[0]) fputs(g_rt.clang_sample, reply);
         fprintf(reply, "END\n");
         pthread_mutex_unlock(&g_rt.clang_mu);
+    } else if (g_rt.split_mode && (strncmp(cmd_line, "dump state", 10) == 0 ||
+                                     strncmp(cmd_line, "dump layout", 11) == 0)) {
+        /* State/layout live in the Guest; forward the line verbatim. */
+        char rbuf[65536];
+        if (host_supervisor_rpc(cmd_line, rbuf, sizeof(rbuf))) fputs(rbuf, reply);
+        else fprintf(reply, "ERR guest_unavailable\n");
     } else if (strcmp(cmd_line, "dump layout") == 0 || strcmp(cmd_line, "dump layout all") == 0) {
         ctl_write_layout_dump(reply, &g_rt.mu_ctx, 0);
     } else if (strcmp(cmd_line, "dump layout text") == 0) {
@@ -235,7 +249,13 @@ if (strcmp(cmd_line, "ping") == 0) {
                 memset(&sin, 0, sizeof(sin));
                 input_prefill_frame(&sin, dt_ms * 0.001f);
                 InputPrev sprev = g_rt.has_prev_input ? (InputPrev)&g_rt.prev_input : NULL;
-                last_out = jit_safe_step(sin, sprev, &crashed);
+                if (g_rt.split_mode) {
+                                FrameOutput so;
+                                if (host_supervisor_step(&sin, sprev, &so, &crashed) < 0) { last_out = so; break; }
+                                last_out = so;
+                            } else {
+                                last_out = jit_safe_step(sin, sprev, &crashed);
+                            }
                 input_commit_frame(&sin);
                 if (crashed) break;
             }
@@ -388,7 +408,12 @@ if (strcmp(cmd_line, "ping") == 0) {
         InputPrev sprev = g_rt.has_prev_input ? (InputPrev)&g_rt.prev_input : NULL;
         sin.has_events = 1;
         int crashed = 0;
-        FrameOutput sout = jit_safe_step(sin, sprev, &crashed);
+        FrameOutput sout;
+                    if (g_rt.split_mode) {
+                        if (host_supervisor_step(&sin, sprev, &sout, &crashed) < 0) sout.did_draw = 0;
+                    } else {
+                        sout = jit_safe_step(sin, sprev, &crashed);
+                    }
         input_commit_frame(&sin);
         if (sout.did_draw) {
             backend_present(&g_rt.mu_ctx, &sout, g_rt.mouse_pos, g_rt.win_w, g_rt.win_h);
@@ -404,7 +429,26 @@ if (strcmp(cmd_line, "ping") == 0) {
         int force = (strcmp(cmd_line, "reload force") == 0);
         int cached = 0, crashed = 0, repro_fixed = 0, migrated = 0;
         double compile_ms = 0.0, migrate_ms = 0.0;
-        if (jit_reload_app(force, &cached, &crashed, &repro_fixed, &migrated, &compile_ms, &migrate_ms)) {
+        if (g_rt.split_mode) {
+                        if (!host_supervisor_alive()) {
+                            /* Recovery path: respawn Guest + replay history,
+                               then clear the crash overlay. */
+                            if (host_supervisor_respawn_with_replay() == 0) {
+                                g_rt.overlay.active = 0;
+                                fprintf(reply, "OK guest_respawned replayed=%d gen=%d\n",
+                                        g_rt.history_len, g_rt.active_gen);
+                            } else {
+                                fprintf(reply, "ERR guest_respawn_failed\n");
+                            }
+                        } else {
+                            /* Live Guest reloads itself; Host mirrors reply. */
+                            char rpkt[64]; snprintf(rpkt, sizeof(rpkt), "%s", force ? "reload force" : "reload");
+                            char rbuf[65536];
+                            if (host_supervisor_rpc(rpkt, rbuf, sizeof(rbuf))) fputs(rbuf, reply);
+                            else fprintf(reply, "ERR guest_unavailable\n");
+                        }
+                    }
+                    else if (jit_reload_app(force, &cached, &crashed, &repro_fixed, &migrated, &compile_ms, &migrate_ms)) {
             if (!crashed) {
                 fprintf(reply, "OK gen=%d compile_ms=%.2f cached=%d bounds=%d state_migrated=%d migrate_ms=%.2f state_bytes=%lu repro_fixed=%d\n",
                         g_rt.active_gen, compile_ms, cached, g_rt.use_bounds, migrated, migrate_ms,

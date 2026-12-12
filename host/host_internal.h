@@ -11,10 +11,13 @@
 #include <setjmp.h>
 #include <pthread.h>
 #include <sys/stat.h>
+#include <sys/types.h>
+#include <sys/mman.h>
 
 #include "plugin_api.h"
 #include "platform_ext.h"
 #include "input_schema.h"
+#include "guest_ipc.h"
 
 #ifdef USE_LIBTCC_JIT
 #include <libtcc.h>
@@ -131,6 +134,20 @@ typedef struct {
     FrameInput  step_in_scratch;
     FrameOutput step_out_scratch;
 
+    /* Host/Guest split (--split): Host supervises a Guest subprocess. */
+    int         split_mode;
+    int         is_guest;
+    int         guest_ipc_fd;     /* socketpair fd (both sides) */
+    pid_t       guest_pid;
+    int         guest_memfd;      /* CrashReport backing fd */
+    CrashReport *crash_report;    /* shared mapping */
+    int         guest_dead;
+    int         guest_respawn_pending;
+    FrameInput  history_ring[INPUT_HISTORY_MAX];
+    int         history_len;      /* valid entries (ring, oldest first) */
+    int         history_head;     /* next write index */
+    U64         history_total;    /* frames ever recorded */
+
     /* Diagnostics */
     int         mcp_stdio_on;     /* stdout is JSON-RPC; status goes to stderr */
     CrashOverlay overlay;
@@ -212,6 +229,19 @@ int   cmd_execute_packet(const char *packet, size_t len, FrameInput *in_template
 int   cmd_execute_line(char *cmd_line, FILE *reply, FrameInput *in_template, InputPrev prev);
 int   cmd_execute_eval(const char *code, FILE *reply, FrameInput *in, InputPrev prev);
 int   cmd_execute_marshal(const unsigned char *data, size_t len, FILE *reply);
+
+/* ---- guest.c (Host supervisor + Guest entry) ---- */
+int   guest_run(int ipc_fd, int crash_fd, const char *app_dir);
+int   host_supervisor_init(const char *self_exe, const char *app_dir);
+int   host_supervisor_step(const FrameInput *in, InputPrev prev, FrameOutput *out, int *crashed);
+int   host_supervisor_rpc(const char *packet, char *reply, size_t cap);
+int   host_supervisor_alive(void);
+void  host_supervisor_shutdown(void);
+void  host_supervisor_note_frame(const FrameInput *in);
+int   host_supervisor_respawn_with_replay(void);
+void  crash_report_write_signal(int sig);
+void  crash_report_write_bounds(const char *file, int line, const char *func, const char *msg);
+void  guest_install_crash_handlers(void);
 
 /* ---- mcp/main.c (stdio MCP transport; direct mode runs in the host) ---- */
 int   mcp_stdio_init(int direct);

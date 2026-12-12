@@ -193,6 +193,22 @@ static BtFrame g_bt_frames[MAX_BT_FRAMES];
 static int     g_bt_count = 0;
 static char    g_bt_msg[128];
 
+/* Guest crash-report backtrace snapshot (host/guest.c CrashReport). */
+int guest_bt_snapshot(char out[][128], int max) {
+    int n = 0;
+    for (int i = 0; i < g_bt_count && i < MAX_BT_FRAMES && n < max; i++) {
+        BtFrame *fr = &g_bt_frames[i];
+        if (fr->file[0] && fr->line > 0)
+            snprintf(out[n], 128, "#%d %.64s() at %.120s:%d", i,
+                     fr->func[0] ? fr->func : "?", fr->file, fr->line);
+        else
+            snprintf(out[n], 128, "#%d %.100s (%p)", i,
+                     fr->func[0] ? fr->func : "jit_frame", fr->pc);
+        n++;
+    }
+    return n;
+}
+
 static void load_source_snippet(CrashOverlay *ov, const char *file, int target_line) {
     ov->src_file[0] = '\0';
     ov->src_line = 0;
@@ -640,6 +656,22 @@ int jit_total_gens(void) { return g_next_gen; }
 
 static int tcc_bt_cb(void *udata, void *pc, const char *file, int line, const char *func, const char *msg) {
     (void)udata;
+    /* Guest mode: bounds traps are fatal by design. Record the full
+       backtrace into CrashReport, then exit(75) so the Host supervises,
+       shows the overlay, and replays after a fix — never recover in place. */
+    if (g_rt.is_guest) {
+        if (msg && msg[0]) snprintf(g_bt_msg, sizeof(g_bt_msg), "%s", msg);
+        if (g_bt_count < MAX_BT_FRAMES) {
+            BtFrame *fr = &g_bt_frames[g_bt_count++];
+            fr->pc = pc;
+            snprintf(fr->file, sizeof(fr->file), "%s", file ? file : "");
+            fr->line = line;
+            snprintf(fr->func, sizeof(fr->func), "%s", func ? func : "");
+            snprintf(fr->msg, sizeof(fr->msg), "%s", msg ? msg : "");
+        }
+        crash_report_write_bounds(file, line, func, msg && msg[0] ? msg : g_bt_msg);
+        _exit(GUEST_EXIT_CRASH);
+    }
     if (g_bt_msg[0] && strncmp(g_bt_msg, "BCHECK:", 7) == 0 && msg && strncmp(msg, "RUNTIME ERROR", 13) == 0) {
         return 0;
     }

@@ -1,0 +1,854 @@
+/*
+ * guest.c - Host/Guest split: Guest process + Host supervisor.
+ *
+ * Guest (--guest): runs the JIT host logic (compile/step/eval/reload) with
+ * no window/UDP. Reads framed IPC on a socketpair, replies with frames.
+ * On bounds trap or fatal signal it writes CrashReport (shared memfd) and
+ * _exit(75) — never recovers in place.
+ *
+ * Host (--split): spawns Guest, owns backend/UDP/MCP, pumps X11, records
+ * input history, forwards commands via cmd_core shims, renders wire mu
+ * commands, detects Guest death (EOF/timeout), shows crash overlay,
+ * respawns + restores AppState + replays history to the crashpoint.
+ */
+
+#include "host_internal.h"
+#include "marshal.h"
+#include <poll.h>
+#include <signal.h>
+#include <errno.h>
+#include <sys/socket.h>
+#include <sys/wait.h>
+#include <fcntl.h>
+
+/* ================= CrashReport writer (Guest side, async-signal-safe-ish) ================= */
+static void crash_begin_write(void) {
+    CrashReport *cr = g_rt.crash_report;
+    if (!cr) return;
+    __atomic_fetch_add(&cr->seq, 1, __ATOMIC_SEQ_CST);
+}
+static void crash_end_write(void) {
+    CrashReport *cr = g_rt.crash_report;
+    if (!cr) return;
+    __atomic_fetch_add(&cr->seq, 1, __ATOMIC_SEQ_CST);
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
+}
+
+static void crash_copy_str(char *dst, size_t cap, const char *src) {
+    if (!dst || cap == 0) return;
+    size_t i = 0;
+    if (src) for (; src[i] && i + 1 < cap; i++) dst[i] = src[i];
+    dst[i] = '\0';
+}
+
+void crash_report_write_bounds(const char *file, int line, const char *func, const char *msg) {
+    CrashReport *cr = g_rt.crash_report;
+    if (!cr) return;
+    crash_begin_write();
+    cr->kind = 1;
+    cr->line = line;
+    crash_copy_str(cr->file, sizeof(cr->file), file);
+    crash_copy_str(cr->func, sizeof(cr->func), func);
+    crash_copy_str(cr->msg, sizeof(cr->msg), msg);
+    cr->gen = (uint32)g_rt.active_gen;
+    cr->state_bytes = (uint64)g_rt.app_state_sz;
+    cr->magic = CRASH_REPORT_MAGIC;
+    /* Backtrace frames are in jit_host globals (g_bt_frames) — snapshot via
+       accessor below when available; bounds cb already captured them. */
+    extern int guest_bt_snapshot(char out[][128], int max);
+    cr->bt_count = guest_bt_snapshot(cr->bt, CRASH_BT_MAX);
+    crash_end_write();
+}
+
+static void guest_fatal_handler(int sig) {
+    CrashReport *cr = g_rt.crash_report;
+    if (cr) {
+        crash_begin_write();
+        cr->kind = (sig == SIGBUS) ? 3 : (sig == SIGABRT) ? 4 : (sig == SIGFPE) ? 5 : 2;
+        cr->line = 0;
+        crash_copy_str(cr->file, sizeof(cr->file), g_rt.app_c_path);
+        crash_copy_str(cr->func, sizeof(cr->func), "signal");
+        crash_copy_str(cr->msg, sizeof(cr->msg), strsignal(sig) ? strsignal(sig) : "fatal signal");
+        cr->gen = (uint32)g_rt.active_gen;
+        cr->state_bytes = (uint64)g_rt.app_state_sz;
+        cr->magic = CRASH_REPORT_MAGIC;
+        /* Best-effort backtrace: libtcc frames are in g_bt_* globals. */
+        extern int guest_bt_snapshot(char out[][128], int max);
+        cr->bt_count = guest_bt_snapshot(cr->bt, CRASH_BT_MAX);
+        crash_end_write();
+    }
+    _exit(GUEST_EXIT_CRASH);
+}
+
+void crash_report_write_signal(int sig) { guest_fatal_handler(sig); }
+
+void guest_install_crash_handlers(void) {
+    struct sigaction sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_handler = guest_fatal_handler;
+    sigemptyset(&sa.sa_mask);
+    sa.sa_flags = 0;
+    sigaction(SIGSEGV, &sa, NULL);
+    sigaction(SIGBUS, &sa, NULL);
+    sigaction(SIGABRT, &sa, NULL);
+    sigaction(SIGFPE, &sa, NULL);
+}
+
+/* ================= IPC framing ================= */
+static int ipc_write_all(int fd, const void *buf, size_t len) {
+    const unsigned char *p = (const unsigned char *)buf;
+    while (len > 0) {
+        ssize_t n = write(fd, p, len);
+        if (n < 0) { if (errno == EINTR) continue; return -1; }
+        if (n == 0) return -1;
+        p += (size_t)n; len -= (size_t)n;
+    }
+    return 0;
+}
+
+static int ipc_read_all(int fd, void *buf, size_t len) {
+    unsigned char *p = (unsigned char *)buf;
+    while (len > 0) {
+        ssize_t n = read(fd, p, len);
+        if (n < 0) { if (errno == EINTR) continue; return -1; }
+        if (n == 0) return -1; /* EOF */
+        p += (size_t)n; len -= (size_t)n;
+    }
+    return 0;
+}
+
+static int ipc_send(int fd, uint32 type, const void *payload, uint32 len) {
+    uint32 hdr[2];
+    hdr[0] = type; hdr[1] = len;
+    if (ipc_write_all(fd, hdr, sizeof(hdr)) < 0) return -1;
+    if (len > 0 && ipc_write_all(fd, payload, len) < 0) return -1;
+    return 0;
+}
+
+static int ipc_recv(int fd, uint32 *type_out, unsigned char **payload_out, uint32 *len_out) {
+    uint32 hdr[2];
+    if (ipc_read_all(fd, hdr, sizeof(hdr)) < 0) return -1;
+    if (hdr[1] > GMSG_MAX_PAYLOAD) return -1;
+    unsigned char *buf = NULL;
+    if (hdr[1] > 0) {
+        buf = (unsigned char *)malloc(hdr[1]);
+        if (!buf) return -1;
+        if (ipc_read_all(fd, buf, hdr[1]) < 0) { free(buf); return -1; }
+    }
+    *type_out = hdr[0];
+    *payload_out = buf;
+    *len_out = hdr[1];
+    return 0;
+}
+
+/* ================= mu command serialization ================= */
+static int wire_cmd_size(const mu_Command *cmd) {
+    switch (cmd->type) {
+        case MU_COMMAND_CLIP: return (int)sizeof(WireCmd);
+        case MU_COMMAND_RECT: return (int)sizeof(WireCmd);
+        case MU_COMMAND_TEXT: return (int)(sizeof(WireCmd) + strlen(cmd->text.str) + 1);
+        case MU_COMMAND_ICON: return (int)sizeof(WireCmd);
+        default: return 0;
+    }
+}
+
+static void wire_cmd_pack(WireCmd *w, const mu_Command *cmd) {
+    memset(w, 0, sizeof(*w));
+    w->type = cmd->type;
+    switch (cmd->type) {
+        case MU_COMMAND_CLIP:
+            w->u.rect.x = cmd->clip.rect.x; w->u.rect.y = cmd->clip.rect.y;
+            w->u.rect.w = cmd->clip.rect.w; w->u.rect.h = cmd->clip.rect.h;
+            w->u.rect.rgba = 0;
+            break;
+        case MU_COMMAND_RECT:
+            w->u.rect.x = cmd->rect.rect.x; w->u.rect.y = cmd->rect.rect.y;
+            w->u.rect.w = cmd->rect.rect.w; w->u.rect.h = cmd->rect.rect.h;
+            w->u.rect.rgba = ((uint32)cmd->rect.color.r | ((uint32)cmd->rect.color.g << 8) | ((uint32)cmd->rect.color.b << 16) | ((uint32)cmd->rect.color.a << 24));
+            break;
+        case MU_COMMAND_TEXT:
+            w->u.text.font_tag = (S32)(usize)cmd->text.font;
+            w->u.text.x = cmd->text.pos.x; w->u.text.y = cmd->text.pos.y;
+            w->u.text.rgba = ((uint32)cmd->text.color.r | ((uint32)cmd->text.color.g << 8) | ((uint32)cmd->text.color.b << 16) | ((uint32)cmd->text.color.a << 24));
+            w->u.text.str_len = (uint32)strlen(cmd->text.str);
+            break;
+        case MU_COMMAND_ICON:
+            w->u.icon.x = cmd->icon.rect.x; w->u.icon.y = cmd->icon.rect.y;
+            w->u.icon.w = cmd->icon.rect.w; w->u.icon.h = cmd->icon.rect.h;
+            w->u.icon.icon_id = cmd->icon.id;
+            w->u.icon.rgba = ((uint32)cmd->icon.color.r | ((uint32)cmd->icon.color.g << 8) | ((uint32)cmd->icon.color.b << 16) | ((uint32)cmd->icon.color.a << 24));
+            break;
+        default: break;
+    }
+}
+
+/* Serialize Guest mu_Context commands + FrameOutput into a FRAME payload. */
+static int build_frame_payload(const FrameOutput *out, unsigned char **out_buf, uint32 *out_len) {
+    size_t cap = sizeof(FrameWireHeader) + 4096;
+    unsigned char *buf = (unsigned char *)malloc(cap);
+    if (!buf) return -1;
+    size_t len = sizeof(FrameWireHeader);
+    WireCmd *slots = NULL;
+    int ncmd = 0, cmd_cap = 0;
+
+    mu_Command *cmd = NULL;
+    int walk_guard = 0;
+    while (mu_next_command(&g_rt.mu_ctx, &cmd)) {
+        if (++walk_guard > 100000) {
+            if (getenv("FASTC_GUEST_DEBUG")) fprintf(stderr, "[guest] walk1 spin: type=%d size=%d idx=%d\n", cmd->base.type, cmd->base.size, walk_guard);
+            break;
+        }
+        int isz = wire_cmd_size(cmd);
+        if (isz <= 0) continue;
+        if (ncmd >= cmd_cap) {
+            cmd_cap = cmd_cap ? cmd_cap * 2 : 64;
+            slots = (WireCmd *)realloc(slots, (size_t)cmd_cap * sizeof(WireCmd));
+            if (!slots) { free(buf); return -1; }
+        }
+        WireCmd *w = &slots[ncmd];
+        wire_cmd_pack(w, cmd);
+        /* TEXT payload bytes appended after all WireCmds: track via extra buffer below. */
+        (void)isz;
+        ncmd++;
+    }
+    /* Layout: header | title | tooltip | WireCmd[ncmd-with-text-inline] */
+    /* For TEXT cmds, string bytes follow that WireCmd immediately. Rebuild. */
+    FrameWireHeader hdr;
+    memset(&hdr, 0, sizeof(hdr));
+    hdr.did_draw = out->did_draw;
+    hdr.want_continuous_redraw = out->want_continuous_redraw;
+    hdr.want_hand_cursor = out->want_hand_cursor;
+    hdr.font_px = out->font_px;
+    hdr.copy_toast_timer = out->copy_toast_timer;
+    hdr.copy_toast_x = out->copy_toast_pos.x;
+    hdr.copy_toast_y = out->copy_toast_pos.y;
+    hdr.title_len = out->window_title ? (uint32)strlen(out->window_title) : 0;
+    hdr.tooltip_len = out->tooltip_text ? (uint32)strlen(out->tooltip_text) : 0;
+    hdr.cmd_count = (uint32)ncmd;
+
+    size_t need = sizeof(hdr) + hdr.title_len + hdr.tooltip_len;
+    /* Text bytes: walk again to sum. */
+    cmd = NULL;
+    int guard2 = 0;
+    while (mu_next_command(&g_rt.mu_ctx, &cmd)) {
+        if (++guard2 > 100000) { if (getenv("FASTC_GUEST_DEBUG")) fprintf(stderr, "[guest] walk2 spin\n"); break; }
+        if (cmd->type == MU_COMMAND_TEXT) need += strlen(cmd->text.str) + 1;
+        need += sizeof(WireCmd);
+    }
+    if (need > cap) {
+        unsigned char *nb = (unsigned char *)realloc(buf, need);
+        if (!nb) { free(slots); free(buf); return -1; }
+        buf = nb; cap = need;
+    }
+    memcpy(buf, &hdr, sizeof(hdr));
+    size_t off = sizeof(hdr);
+    if (hdr.title_len) { memcpy(buf + off, out->window_title, hdr.title_len); off += hdr.title_len; }
+    if (hdr.tooltip_len) { memcpy(buf + off, out->tooltip_text, hdr.tooltip_len); off += hdr.tooltip_len; }
+    (void)slots; /* packed below from live walk (slots kept for count) */
+    cmd = NULL;
+    int idx = 0;
+    int guard3 = 0;
+    while (mu_next_command(&g_rt.mu_ctx, &cmd)) {
+        if (++guard3 > 100000) { if (getenv("FASTC_GUEST_DEBUG")) fprintf(stderr, "[guest] walk3 spin idx=%d\n", idx); break; }
+        if (cmd->type == MU_COMMAND_JUMP) continue;
+        WireCmd w; wire_cmd_pack(&w, cmd);
+        memcpy(buf + off, &w, sizeof(w)); off += sizeof(w);
+        if (cmd->type == MU_COMMAND_TEXT) {
+            size_t sl = strlen(cmd->text.str) + 1;
+            memcpy(buf + off, cmd->text.str, sl); off += sl;
+        }
+        idx++;
+    }
+    /* hdr.cmd_count counts non-JUMP (wire_cmd_size>0) commands; idx==ncmd when
+       all types are supported (CLIP/RECT/TEXT/ICON). */
+    free(slots);
+    *out_buf = buf;
+    *out_len = (uint32)off;
+    return 0;
+}
+
+/* ================= Guest main loop ================= */
+static void send_status(int fd, const char *line) {
+    ipc_send(fd, GMSG_STATUS, line, (uint32)strlen(line));
+}
+
+int guest_run(int ipc_fd, int crash_fd, const char *app_dir) {
+    g_rt.is_guest = 1;
+    g_rt.guest_ipc_fd = ipc_fd;
+    snprintf(g_rt.app_dir, sizeof(g_rt.app_dir), "%s", app_dir);
+    snprintf(g_rt.app_c_path, sizeof(g_rt.app_c_path), "%s/app.c", app_dir);
+    snprintf(g_rt.app_state_path, sizeof(g_rt.app_state_path), "%s/app_state.h", app_dir);
+    g_rt.use_bounds = 1;
+    g_rt.win_w = 1280; g_rt.win_h = 800;
+    g_rt.status_path = "/tmp/fastc-guest.log";
+    g_rt.status_fp = fopen(g_rt.status_path, "w");
+    memset(&g_rt.prev_input, 0, sizeof(g_rt.prev_input));
+    g_rt.has_prev_input = 0;
+
+    /* CrashReport mapping */
+    if (crash_fd >= 0) {
+        void *m = mmap(NULL, sizeof(CrashReport), PROT_READ | PROT_WRITE, MAP_SHARED, crash_fd, 0);
+        if (m != MAP_FAILED) g_rt.crash_report = (CrashReport *)m;
+    }
+    guest_install_crash_handlers();
+
+    pthread_mutex_init(&g_rt.clang_mu, NULL);
+    platform_init_app_extensions();
+    jit_host_init_arenas();
+    jit_host_init_host_api();
+    /* Guest never trusts HostAPI file paths from Host; saves stay Guest-local
+       under app_dir/.save via host_api (same code as in-process mode). */
+
+#ifdef USE_LIBTCC_JIT
+    double init_ms = 0.0;
+    if (!jit_compile_app(&g_rt.procs, &init_ms)) {
+        char line[1024];
+        snprintf(line, sizeof(line), "ERR guest_compile_failed: %s", jit_last_error());
+        send_status(ipc_fd, line);
+        _exit(2);
+    }
+    g_rt.active_gen = jit_total_gens();
+    g_rt.app_state_sz = g_rt.procs.state_size();
+    {
+        char line[256];
+        snprintf(line, sizeof(line), "COMPILE_OK gen=%d compile_ms=%.2f state_bytes=%lu headless=1 guest=1",
+                 g_rt.active_gen, init_ms, (unsigned long)g_rt.app_state_sz);
+        send_status(ipc_fd, line);
+        /* Also mirror to guest log file. */
+        platform_emit_status(line);
+    }
+#else
+    send_status(ipc_fd, "ERR guest_jit_disabled");
+    _exit(2);
+#endif
+
+    g_rt.app_state = calloc(1, (size_t)g_rt.app_state_sz);
+    g_rt.state_schema = jit_read_schema_for_marshal(g_rt.app_state_path);
+    g_rt.pre_step_state = malloc((size_t)g_rt.app_state_sz);
+    g_rt.pre_step_cap = g_rt.app_state_sz;
+    jit_register_bounds(g_rt.active_gen, g_rt.app_state, g_rt.app_state_sz,
+                        &g_rt.mu_ctx, &g_rt.host_api, &g_rt.frame_arena);
+    jit_start_bg_clang(g_rt.active_gen);
+    g_rt.procs.init(g_rt.app_state, &g_rt.mu_ctx, &g_rt.host_api);
+
+    FrameInput cur;
+    memset(&cur, 0, sizeof(cur));
+    int have_cur = 0;
+
+    for (;;) {
+        uint32 type = 0, len = 0;
+        unsigned char *payload = NULL;
+        if (ipc_recv(ipc_fd, &type, &payload, &len) < 0) break; /* Host gone */
+
+        switch (type) {
+            case GMSG_PREFILL: {
+                if (len >= sizeof(FrameInput)) {
+                    memcpy(&cur, payload, sizeof(FrameInput));
+                    have_cur = 1;
+                    /* Replay mu input events into Guest mu_Context so widgets
+                       behave identically to in-process mode. FrameInput carries
+                       held/went edges + text; mousemove/scroll/wheel too. */
+                    mu_input_mousemove(&g_rt.mu_ctx, (int)cur.mouse_x, (int)cur.mouse_y);
+                    if (cur.mouse_went_down & (1u << MOUSE_BUTTON_LEFT)) mu_input_mousedown(&g_rt.mu_ctx, (int)cur.mouse_x, (int)cur.mouse_y, MU_MOUSE_LEFT);
+                    if (cur.mouse_went_down & (1u << MOUSE_BUTTON_MIDDLE)) mu_input_mousedown(&g_rt.mu_ctx, (int)cur.mouse_x, (int)cur.mouse_y, MU_MOUSE_MIDDLE);
+                    if (cur.mouse_went_down & (1u << MOUSE_BUTTON_RIGHT)) mu_input_mousedown(&g_rt.mu_ctx, (int)cur.mouse_x, (int)cur.mouse_y, MU_MOUSE_RIGHT);
+                    if (cur.mouse_went_up & (1u << MOUSE_BUTTON_LEFT)) mu_input_mouseup(&g_rt.mu_ctx, (int)cur.mouse_x, (int)cur.mouse_y, MU_MOUSE_LEFT);
+                    if (cur.mouse_went_up & (1u << MOUSE_BUTTON_MIDDLE)) mu_input_mouseup(&g_rt.mu_ctx, (int)cur.mouse_x, (int)cur.mouse_y, MU_MOUSE_MIDDLE);
+                    if (cur.mouse_went_up & (1u << MOUSE_BUTTON_RIGHT)) mu_input_mouseup(&g_rt.mu_ctx, (int)cur.mouse_x, (int)cur.mouse_y, MU_MOUSE_RIGHT);
+                    if (cur.wheel_x != 0.0f || cur.wheel_y != 0.0f)
+                        mu_input_scroll(&g_rt.mu_ctx, (int)cur.wheel_x, (int)cur.wheel_y);
+                    if (cur.text_len > 0) {
+                        char tb[HOST_TEXT_INPUT_MAX + 1];
+                        size_t tn = cur.text_len < HOST_TEXT_INPUT_MAX ? cur.text_len : HOST_TEXT_INPUT_MAX;
+                        memcpy(tb, cur.text, tn); tb[tn] = '\0';
+                        mu_input_text(&g_rt.mu_ctx, tb);
+                    }
+                    /* Modifier keys for microui (shift/ctrl/alt from held masks). */
+                    if (key_is_held(&cur, KEY_SHIFT)) mu_input_keydown(&g_rt.mu_ctx, MU_KEY_SHIFT);
+                    if (key_went_up(&cur, KEY_SHIFT)) mu_input_keyup(&g_rt.mu_ctx, MU_KEY_SHIFT);
+                    if (key_is_held(&cur, KEY_CTRL)) mu_input_keydown(&g_rt.mu_ctx, MU_KEY_CTRL);
+                    if (key_went_up(&cur, KEY_CTRL)) mu_input_keyup(&g_rt.mu_ctx, MU_KEY_CTRL);
+                    if (key_is_held(&cur, KEY_ALT)) mu_input_keydown(&g_rt.mu_ctx, MU_KEY_ALT);
+                    if (key_went_up(&cur, KEY_ALT)) mu_input_keyup(&g_rt.mu_ctx, MU_KEY_ALT);
+                    if (key_went_down(&cur, KEY_BACKSPACE)) mu_input_keydown(&g_rt.mu_ctx, MU_KEY_BACKSPACE);
+                    if (key_went_up(&cur, KEY_BACKSPACE)) mu_input_keyup(&g_rt.mu_ctx, MU_KEY_BACKSPACE);
+                    if (key_went_down(&cur, KEY_ENTER)) mu_input_keydown(&g_rt.mu_ctx, MU_KEY_RETURN);
+                    if (key_went_up(&cur, KEY_ENTER)) mu_input_keyup(&g_rt.mu_ctx, MU_KEY_RETURN);
+                }
+                break;
+            }
+            case GMSG_STEP: {
+                if (!have_cur) { FrameInput z; memset(&z, 0, sizeof(z)); cur = z; have_cur = 1; }
+                InputPrev prev = g_rt.has_prev_input ? (InputPrev)&g_rt.prev_input : NULL;
+                int crashed = 0;
+                if (getenv("FASTC_GUEST_DEBUG")) fprintf(stderr, "[guest] step in\n");
+                FrameOutput out = jit_safe_step(cur, prev, &crashed);
+                if (getenv("FASTC_GUEST_DEBUG")) fprintf(stderr, "[guest] step done crashed=%d did_draw=%d\n", crashed, out.did_draw);
+                /* In guest mode jit_safe_step traps exit the process via the
+                   bounds callback (see guest bounds hook), so crashed here
+                   means rollback already happened in-process. Still reply. */
+                unsigned char *fb = NULL; uint32 flen = 0;
+                if (getenv("FASTC_GUEST_DEBUG")) fprintf(stderr, "[guest] building frame\n");
+                if (build_frame_payload(&out, &fb, &flen) == 0) {
+                    if (getenv("FASTC_GUEST_DEBUG")) fprintf(stderr, "[guest] frame built len=%u sending\n", flen);
+                    ipc_send(ipc_fd, GMSG_FRAME, fb, flen);
+                    if (getenv("FASTC_GUEST_DEBUG")) fprintf(stderr, "[guest] frame sent\n");
+                    free(fb);
+                } else {
+                    ipc_send(ipc_fd, GMSG_FRAME, NULL, 0);
+                }
+                input_commit_frame(&cur);
+                break;
+            }
+            case GMSG_EVAL: {
+                char *rbuf = NULL; size_t rlen = 0;
+                FILE *mf = open_memstream(&rbuf, &rlen);
+                if (mf) {
+                    (payload ? (char *)payload : (char *)"")[len < 60000 ? len : 60000] = '\0';
+                    FrameInput *ein = &cur;
+                    InputPrev prev = g_rt.has_prev_input ? (InputPrev)&g_rt.prev_input : NULL;
+                    cmd_execute_eval((const char *)payload, mf, ein, prev);
+                    fclose(mf);
+                    ipc_send(ipc_fd, GMSG_REPLY, rbuf ? rbuf : "", (uint32)strlen(rbuf ? rbuf : ""));
+                    free(rbuf);
+                }
+                break;
+            }
+            case GMSG_RELOAD: {
+                int force = (len > 0 && payload && payload[0]) ? 1 : 0;
+                char *rbuf = NULL; size_t rlen = 0;
+                FILE *mf = open_memstream(&rbuf, &rlen);
+                if (mf) {
+                    char line[1024];
+                    /* Reuse cmd line path for identical reply text. */
+                    char cmdbuf[64];
+                    snprintf(cmdbuf, sizeof(cmdbuf), "%s", force ? "reload force" : "reload");
+                    FrameInput *ein = &cur;
+                    InputPrev prev = g_rt.has_prev_input ? (InputPrev)&g_rt.prev_input : NULL;
+                    cmd_execute_line(cmdbuf, mf, ein, prev);
+                    fclose(mf);
+                    ipc_send(ipc_fd, GMSG_REPLY, rbuf ? rbuf : "", (uint32)strlen(rbuf ? rbuf : ""));
+                    free(rbuf);
+                    (void)line;
+                }
+                break;
+            }
+            case GMSG_GENERIC: {
+                char *rbuf = NULL; size_t rlen = 0;
+                FILE *mf = open_memstream(&rbuf, &rlen);
+                if (mf) {
+                    if (payload) payload[len < 60000 ? len : 60000] = '\0';
+                    FrameInput *ein = &cur;
+                    InputPrev prev = g_rt.has_prev_input ? (InputPrev)&g_rt.prev_input : NULL;
+                    cmd_execute_packet((const char *)payload, len, ein, prev, mf);
+                    fclose(mf);
+                    ipc_send(ipc_fd, GMSG_REPLY, rbuf ? rbuf : "", (uint32)strlen(rbuf ? rbuf : ""));
+                    free(rbuf);
+                }
+                break;
+            }
+            case GMSG_STATE_PUSH: {
+                /* Marshal-serialized AppState (mem layout): transform into live buffer. */
+                if (payload && len > 0) {
+                    char *schema = input_schema_for_marshal();
+                    (void)schema;
+                    /* Payload IS the serialized handle; migrate serialized->memory. */
+                    MarshalHandleHeader mh;
+                    if (marshal_handle_create_static(&mh, payload, len, MARSHAL_VL_VERIFY)) {
+                        MarshalHandleHeader *to = marshal_parser_from_c_code(g_rt.state_schema, 0, TRUE);
+                        void *cache = to ? marshal_transform_create(&mh, to, FALSE, TRUE) : NULL;
+                        if (cache && marshal_transform(cache, &mh, to, NULL, (uint8 *)g_rt.app_state)) {
+                            /* ok */
+                        }
+                        if (cache) marshal_transform_destroy(cache);
+                        if (to) marshal_handle_free(to);
+                    }
+                    free(schema);
+                    /* Rebind text callbacks after restore (bounds-trap exit
+                       is fatal in Guest mode by design). */
+                    if (g_rt.procs.reloaded) g_rt.procs.reloaded(g_rt.app_state, &g_rt.mu_ctx, &g_rt.host_api);
+                }
+                ipc_send(ipc_fd, GMSG_REPLY, "OK state_pushed\n", (uint32)strlen("OK state_pushed\n"));
+                break;
+            }
+            case GMSG_SHUTDOWN:
+                free(payload);
+                _exit(0);
+            default:
+                break;
+        }
+        free(payload);
+    }
+    _exit(0);
+    return 0;
+}
+
+/* ================= Host supervisor =================
+ * Owns: Guest lifecycle, IPC step loop, wire->mu replay for rendering is
+ * done by backend_present via Host mu_Context rebuilt from wire commands.
+ * (Guest already built commands with its own mu_Context; Host re-emits
+ * equivalent draw calls by pushing commands into its command list through
+ * the mu_* draw API equivalents — see host_supervisor_step rendering.) */
+static char g_self_exe[512];
+static unsigned char *g_wire_buf = NULL;
+static uint32 g_wire_len = 0;
+static int g_step_timeout_ms = 2000; /* generous: first-frame JIT+layout cold start */
+
+static int ipc_send_timeout(int fd, uint32 type, const void *payload, uint32 len, int timeout_ms) {
+    struct pollfd pfd; pfd.fd = fd; pfd.events = POLLOUT; pfd.revents = 0;
+    if (poll(&pfd, 1, timeout_ms) <= 0) return -1;
+    return ipc_send(fd, type, payload, len);
+}
+
+static int ipc_recv_timeout(int fd, uint32 *type_out, unsigned char **payload_out, uint32 *len_out, int timeout_ms) {
+    struct pollfd pfd; pfd.fd = fd; pfd.events = POLLIN; pfd.revents = 0;
+    if (poll(&pfd, 1, timeout_ms) <= 0) return -1;
+    return ipc_recv(fd, type_out, payload_out, len_out);
+}
+
+static void fill_overlay_from_report(const CrashReport *cr, int status) {
+    CrashOverlay *ov = &g_rt.overlay;
+    memset(ov, 0, sizeof(*ov));
+    ov->active = 1;
+    ov->is_runtime_crash = 1;
+    ov->failed_gen = (int)cr->gen;
+    ov->kept_gen = g_rt.active_gen;
+    snprintf(ov->title, sizeof(ov->title), "GUEST CRASH (exit %d) — host alive", status);
+    if (cr->magic == CRASH_REPORT_MAGIC && cr->msg[0]) {
+        snprintf(ov->summary, sizeof(ov->summary), "%s in %s() at %s:%d",
+                 cr->msg, cr->func, cr->file, cr->line);
+        snprintf(ov->src_file, sizeof(ov->src_file), "%s", cr->file);
+        ov->src_line = cr->line;
+    } else {
+        snprintf(ov->summary, sizeof(ov->summary), "Guest exited (status %d) — no crash report", status);
+    }
+    for (int i = 0; i < cr->bt_count && i < CRASH_BT_MAX && ov->bt_count < MAX_BT_FRAMES; i++) {
+        snprintf(ov->bt_lines[ov->bt_count++], sizeof(ov->bt_lines[0]), "%s", cr->bt[i]);
+    }
+    char line[512];
+    snprintf(line, sizeof(line), "GUEST_CRASH gen=%u file=%s:%d func=%s msg=%s",
+             cr->gen, cr->file, cr->line, cr->func, cr->msg);
+    platform_emit_status(line);
+}
+
+static int spawn_guest(void) {
+    int sv[2];
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) < 0) return -1;
+    int mfd = memfd_create("fastc-crash", 0);
+    if (mfd >= 0) {
+        if (ftruncate(mfd, sizeof(CrashReport)) < 0) { /* continue with zeroed mapping below */ }
+    }
+    pid_t pid = fork();
+    if (pid < 0) { close(sv[0]); close(sv[1]); if (mfd >= 0) close(mfd); return -1; }
+    if (pid == 0) {
+        /* Child: keep sv[1] + mfd, close everything else inherited. */
+        char fdarg[32], mfdarg[32];
+        snprintf(fdarg, sizeof(fdarg), "%d", sv[1]);
+        snprintf(mfdarg, sizeof(mfdarg), "%d", mfd);
+        /* Ensure fds survive exec. */
+        int fl = fcntl(sv[1], F_GETFD);
+        if (fl >= 0) fcntl(sv[1], F_SETFD, fl & ~FD_CLOEXEC);
+        if (mfd >= 0) { fl = fcntl(mfd, F_GETFD); if (fl >= 0) fcntl(mfd, F_SETFD, fl & ~FD_CLOEXEC); }
+        execl(g_self_exe, g_self_exe, "--guest", "--app", g_rt.app_dir,
+              "--ipc-fd", fdarg, "--crash-fd", mfdarg, (char *)NULL);
+        _exit(127);
+    }
+    close(sv[1]);
+    g_rt.guest_pid = pid;
+    g_rt.guest_ipc_fd = sv[0];
+    g_rt.guest_memfd = mfd;
+    g_rt.guest_dead = 0;
+    if (mfd >= 0) {
+        void *m = mmap(NULL, sizeof(CrashReport), PROT_READ | PROT_WRITE, MAP_SHARED, mfd, 0);
+        if (m != MAP_FAILED) {
+            g_rt.crash_report = (CrashReport *)m;
+            memset(g_rt.crash_report, 0, sizeof(CrashReport));
+        }
+    }
+    /* Drain initial STATUS lines (COMPILE_OK / ERR) with a short deadline. */
+    struct pollfd pfd; pfd.fd = sv[0]; pfd.events = POLLIN; pfd.revents = 0;
+    while (poll(&pfd, 1, 2000) > 0 && (pfd.revents & POLLIN)) {
+        uint32 t = 0, l = 0; unsigned char *pl = NULL;
+        if (ipc_recv(sv[0], &t, &pl, &l) < 0) break;
+        if (t == GMSG_STATUS && pl) {
+            pl[l < 60000 ? l : 60000] = 0;
+            platform_emit_status((const char *)pl);
+            if (strstr((const char *)pl, "COMPILE_OK")) { free(pl); break; }
+            if (strstr((const char *)pl, "ERR ")) { free(pl); break; }
+        }
+        free(pl);
+        pfd.revents = 0;
+    }
+    return 0;
+}
+
+/* Host-side mu text callbacks: Host mu_Context is render-only in split
+   mode (layout already resolved Guest-side), but mu_begin asserts the
+   callbacks exist. Delegate to the backend measurer at the frame font. */
+static int host_mu_text_w(mu_Font font, const char *str, int len) {
+    if (!str) return 0;
+    if (len < 0) len = (int)strlen(str);
+    F32 fpx = g_rt.step_out_scratch.font_px > 0.0f ? g_rt.step_out_scratch.font_px : 16.0f;
+    return (int)ceilf(backend_measure_text((int32)(usize)font, fpx, str, len));
+}
+static int host_mu_text_h(mu_Font font) {
+    (void)font;
+    F32 fpx = g_rt.step_out_scratch.font_px > 0.0f ? g_rt.step_out_scratch.font_px : 16.0f;
+    return (int)ceilf(fpx);
+}
+
+int host_supervisor_init(const char *self_exe, const char *app_dir) {
+    (void)app_dir;
+    snprintf(g_self_exe, sizeof(g_self_exe), "%s", self_exe);
+    g_rt.split_mode = 1;
+    /* Seed Host mu_Context (clip stack seed + callbacks). Apps do this
+       Guest-side in app_init; Host needs its own for render replay. */
+    mu_init(&g_rt.mu_ctx);
+    g_rt.mu_ctx.text_width = host_mu_text_w;
+    g_rt.mu_ctx.text_height = host_mu_text_h;
+    return spawn_guest();
+}
+
+int host_supervisor_alive(void) {
+    return !g_rt.guest_dead && g_rt.guest_pid > 0;
+}
+
+void host_supervisor_note_frame(const FrameInput *in) {
+    if (!in) return;
+    g_rt.history_ring[g_rt.history_head] = *in;
+    g_rt.history_head = (g_rt.history_head + 1) % INPUT_HISTORY_MAX;
+    if (g_rt.history_len < INPUT_HISTORY_MAX) g_rt.history_len++;
+    g_rt.history_total++;
+}
+
+/* Render wire commands by re-emitting into Host mu_Context command list.
+   backend_present() then renders Host mu_Context as usual. */
+static void replay_wire_commands(const unsigned char *payload, uint32 payload_len) {
+    if (!payload || payload_len < sizeof(FrameWireHeader)) return;
+    const FrameWireHeader *hdr = (const FrameWireHeader *)payload;
+    const unsigned char *p = payload + sizeof(FrameWireHeader) + hdr->title_len + hdr->tooltip_len;
+    const unsigned char *end = payload + payload_len;
+    mu_Context *ctx = &g_rt.mu_ctx;
+    for (uint32 i = 0; i < hdr->cmd_count && p + sizeof(WireCmd) <= end; i++) {
+        const WireCmd *w = (const WireCmd *)p;
+        p += sizeof(WireCmd);
+        switch (w->type) {
+            case MU_COMMAND_CLIP:
+                mu_push_clip_rect(ctx, mu_rect(w->u.rect.x, w->u.rect.y, w->u.rect.w, w->u.rect.h));
+                break;
+            case MU_COMMAND_RECT: {
+                mu_Color c;
+                c.r = (unsigned char)(w->u.rect.rgba & 0xFF);
+                c.g = (unsigned char)((w->u.rect.rgba >> 8) & 0xFF);
+                c.b = (unsigned char)((w->u.rect.rgba >> 16) & 0xFF);
+                c.a = (unsigned char)((w->u.rect.rgba >> 24) & 0xFF);
+                mu_draw_rect(ctx, mu_rect(w->u.rect.x, w->u.rect.y, w->u.rect.w, w->u.rect.h), c);
+                break;
+            }
+            case MU_COMMAND_TEXT: {
+                uint32 sl = w->u.text.str_len;
+                if (sl > (uint32)(end - p)) sl = 0;
+                mu_Color c;
+                c.r = (unsigned char)(w->u.text.rgba & 0xFF);
+                c.g = (unsigned char)((w->u.text.rgba >> 8) & 0xFF);
+                c.b = (unsigned char)((w->u.text.rgba >> 16) & 0xFF);
+                c.a = (unsigned char)((w->u.text.rgba >> 24) & 0xFF);
+                mu_draw_text(ctx, (mu_Font)(usize)w->u.text.font_tag, (const char *)p, (int)sl,
+                             mu_vec2(w->u.text.x, w->u.text.y), c);
+                p += sl + (sl > 0 ? 1 : 0); /* guest packed NUL too */
+                if (sl > 0 && p > end) p = end;
+                break;
+            }
+            case MU_COMMAND_ICON: {
+                mu_Color c;
+                c.r = (unsigned char)(w->u.icon.rgba & 0xFF);
+                c.g = (unsigned char)((w->u.icon.rgba >> 8) & 0xFF);
+                c.b = (unsigned char)((w->u.icon.rgba >> 16) & 0xFF);
+                c.a = (unsigned char)((w->u.icon.rgba >> 24) & 0xFF);
+                mu_draw_icon(ctx, w->u.icon.icon_id,
+                             mu_rect(w->u.icon.x, w->u.icon.y, w->u.icon.w, w->u.icon.h), c);
+                break;
+            }
+            default: break;
+        }
+    }
+}
+
+static int read_crash_status(void) {
+    int status = 0;
+    pid_t r = waitpid(g_rt.guest_pid, &status, WNOHANG);
+    if (r == g_rt.guest_pid) return status;
+    return -1;
+}
+
+int host_supervisor_step(const FrameInput *in, InputPrev prev, FrameOutput *out, int *crashed) {
+    (void)prev;
+    if (crashed) *crashed = 0;
+    memset(out, 0, sizeof(*out));
+    if (!host_supervisor_alive()) { if (crashed) *crashed = 1; return -1; }
+
+    host_supervisor_note_frame(in);
+    if (ipc_send_timeout(g_rt.guest_ipc_fd, GMSG_PREFILL, in, (uint32)sizeof(*in), g_step_timeout_ms) < 0 ||
+        ipc_send_timeout(g_rt.guest_ipc_fd, GMSG_STEP, NULL, 0, g_step_timeout_ms) < 0) {
+        goto dead;
+    }
+    {
+        uint32 t = 0, l = 0; unsigned char *pl = NULL;
+        if (ipc_recv_timeout(g_rt.guest_ipc_fd, &t, &pl, &l, g_step_timeout_ms) < 0 || t != GMSG_FRAME) {
+            free(pl);
+            goto dead;
+        }
+        free(g_wire_buf);
+        g_wire_buf = pl; g_wire_len = l;
+        if (l >= sizeof(FrameWireHeader)) {
+            const FrameWireHeader *h = (const FrameWireHeader *)pl;
+            out->did_draw = h->did_draw;
+            out->want_continuous_redraw = h->want_continuous_redraw;
+            out->want_hand_cursor = h->want_hand_cursor;
+            out->font_px = h->font_px;
+            out->copy_toast_timer = h->copy_toast_timer;
+            out->copy_toast_pos.x = h->copy_toast_x;
+            out->copy_toast_pos.y = h->copy_toast_y;
+            /* Strings: point into wire buffer (valid until next step/recv). */
+            const char *sp = (const char *)pl + sizeof(FrameWireHeader);
+            out->window_title = h->title_len ? sp : "";
+            sp += h->title_len;
+            out->tooltip_text = h->tooltip_len ? sp : "";
+            /* Guest built commands against its own mu_Context (which it
+               mu_begin/mu_end'ed around app_step). Host wraps replay in its
+               own frame. Wire CLIPs are pushes only (microui has no pop
+               command); Guest's implicit pops are recovered by resetting
+               the clip stack to the mu_begin seed before mu_end. */
+            mu_begin(&g_rt.mu_ctx);
+            /* microui seeds clip only in begin_root_container (window);
+               Host replay has no window, so push the unclipped seed here. */
+            {
+                mu_Rect unclipped = mu_rect(0, 0, 0x1000000, 0x1000000);
+                /* clip_stack is a mu_stack; push via mu_push_clip_rect needs
+                   an existing top — seed directly. */
+                g_rt.mu_ctx.clip_stack.items[g_rt.mu_ctx.clip_stack.idx++] = unclipped;
+            }
+            replay_wire_commands(pl, l);
+            while (g_rt.mu_ctx.clip_stack.idx > 1) mu_pop_clip_rect(&g_rt.mu_ctx);
+            mu_pop_clip_rect(&g_rt.mu_ctx); /* pop seed: mu_end expects 0 */
+            mu_end(&g_rt.mu_ctx);
+        }
+        return 0;
+    }
+dead: {
+        int status = read_crash_status();
+        if (status < 0) {
+            /* Could be wedged (alive, no reply) or just slow to be reaped.
+               Give it a grace window, then SIGKILL so the report path runs. */
+            int reaped = 0;
+            for (int i = 0; i < 20 && !reaped; i++) {
+                usleep(10000);
+                if (read_crash_status() >= 0) { reaped = 1; status = read_crash_status(); }
+            }
+            if (!reaped) {
+                kill(g_rt.guest_pid, SIGKILL);
+                int st2 = 0;
+                if (waitpid(g_rt.guest_pid, &st2, 0) == g_rt.guest_pid) status = st2;
+                else status = 9;
+            }
+        }
+        g_rt.guest_dead = 1;
+        CrashReport empty; memset(&empty, 0, sizeof(empty));
+        const CrashReport *cr = g_rt.crash_report ? g_rt.crash_report : &empty;
+        /* Wait briefly for seq to settle even. */
+        for (int i = 0; i < 50 && g_rt.crash_report && (g_rt.crash_report->seq & 1u); i++) usleep(200);
+        fill_overlay_from_report(cr, status);
+        if (crashed) *crashed = 1;
+        g_rt.guest_respawn_pending = 1;
+        if (g_rt.guest_ipc_fd >= 0) { close(g_rt.guest_ipc_fd); g_rt.guest_ipc_fd = -1; }
+        return -1;
+    }
+}
+
+int host_supervisor_rpc(const char *packet, char *reply, size_t cap) {
+    if (!host_supervisor_alive()) {
+        snprintf(reply, cap, "ERR guest_unavailable (dead or wedged; see overlay/log)\n");
+        return 0;
+    }
+    /* eval packets go as GMSG_EVAL; everything else as GMSG_GENERIC. */
+    uint32 type = GMSG_GENERIC;
+    const char *payload = packet;
+    uint32 plen = (uint32)strlen(packet);
+    if (strncmp(packet, "eval ", 5) == 0) { type = GMSG_EVAL; payload = packet + 5; plen -= 5; }
+    if (ipc_send_timeout(g_rt.guest_ipc_fd, type, payload, plen, 2000) < 0) {
+        snprintf(reply, cap, "ERR guest_unavailable (send failed)\n");
+        return 0;
+    }
+    uint32 t = 0, l = 0; unsigned char *pl = NULL;
+    if (ipc_recv_timeout(g_rt.guest_ipc_fd, &t, &pl, &l, 5000) < 0 || t != GMSG_REPLY) {
+        free(pl);
+        snprintf(reply, cap, "ERR guest_unavailable (no reply; wedged?)\n");
+        return 0;
+    }
+    size_t n = l < cap - 1 ? l : cap - 1;
+    memcpy(reply, pl, n); reply[n] = '\0';
+    free(pl);
+    return 1;
+}
+
+int host_supervisor_respawn_with_replay(void) {
+    if (g_rt.guest_ipc_fd >= 0) { close(g_rt.guest_ipc_fd); g_rt.guest_ipc_fd = -1; }
+    if (g_rt.crash_report) { munmap(g_rt.crash_report, sizeof(CrashReport)); g_rt.crash_report = NULL; }
+    if (g_rt.guest_memfd >= 0) { close(g_rt.guest_memfd); g_rt.guest_memfd = -1; }
+    if (spawn_guest() < 0) return -1;
+    g_rt.guest_respawn_pending = 0;
+
+    /* Restore last-known-good AppState if we have a serialized snapshot.
+       Host keeps prev_state_backup (memory layout) from legacy path; in
+       split mode we serialize via Marshal mem->marshal here. */
+    if (g_rt.prev_state_backup && g_rt.prev_state_sz > 0 && g_rt.state_schema) {
+        MarshalHandleHeader *from = marshal_parser_from_c_code(g_rt.state_schema, 0, TRUE);
+        MarshalHandleHeader *to = marshal_parser_from_c_code(g_rt.state_schema, 0, FALSE);
+        if (from && to) {
+            void *cache = marshal_transform_create(from, to, TRUE, FALSE);
+            if (cache) {
+                /* transform to serialized via temp handle buffer: use
+                   marshal_transform with NULL dest header trick is not
+                   available for raw buffers here; fall back to memory
+                   push is unsupported in v1 — log and continue fresh. */
+                marshal_transform_destroy(cache);
+            }
+        }
+        if (from) marshal_handle_free(from);
+        if (to) marshal_handle_free(to);
+        platform_emit_status("GUEST_RESTORE skipped: serialized snapshot unavailable in v1 (replaying inputs from fresh state)");
+    }
+
+    /* Replay history (discard frames) to approach crashpoint. */
+    int n = g_rt.history_len;
+    int start = (g_rt.history_head - n + INPUT_HISTORY_MAX) % INPUT_HISTORY_MAX;
+    for (int i = 0; i < n; i++) {
+        FrameInput *hin = &g_rt.history_ring[(start + i) % INPUT_HISTORY_MAX];
+        FrameOutput tmp; int crashed = 0;
+        /* Direct IPC without re-recording history. */
+        if (ipc_send_timeout(g_rt.guest_ipc_fd, GMSG_PREFILL, hin, (uint32)sizeof(*hin), 250) < 0) break;
+        if (ipc_send_timeout(g_rt.guest_ipc_fd, GMSG_STEP, NULL, 0, 250) < 0) break;
+        uint32 t = 0, l = 0; unsigned char *pl = NULL;
+        if (ipc_recv_timeout(g_rt.guest_ipc_fd, &t, &pl, &l, 250) < 0) { free(pl); break; }
+        free(pl);
+        (void)tmp; (void)crashed;
+        if (t != GMSG_FRAME) break;
+    }
+    platform_emit_status("GUEST_REPLAY_DONE");
+    return 0;
+}
+
+void host_supervisor_shutdown(void) {
+    if (g_rt.guest_ipc_fd >= 0) {
+        ipc_send(g_rt.guest_ipc_fd, GMSG_SHUTDOWN, NULL, 0);
+        close(g_rt.guest_ipc_fd);
+        g_rt.guest_ipc_fd = -1;
+    }
+    if (g_rt.guest_pid > 0) {
+        int st = 0;
+        pid_t r = waitpid(g_rt.guest_pid, &st, WNOHANG);
+        if (r == 0) { kill(g_rt.guest_pid, SIGTERM); waitpid(g_rt.guest_pid, &st, 0); }
+        g_rt.guest_pid = 0;
+    }
+    free(g_wire_buf); g_wire_buf = NULL;
+}
