@@ -428,6 +428,8 @@ static void mcp_handle_line(char *line, FILE *out) {
     json_get_string(line, "method", method, sizeof(method));
 
     if (strcmp(method, "initialize") == 0) {
+        /* Negotiate: echo the client's version only when known/supported,
+           else fall back. Some strict clients reject unknown echoes. */
         char proto[64] = MCP_PROTOCOL_FALLBACK;
         char want[64] = "";
         const char *pp = json_find_key(line, "protocolVersion");
@@ -435,13 +437,16 @@ static void mcp_handle_line(char *line, FILE *out) {
             json_skip_ws(&pp);
             if (*pp == '"') {
                 json_get_string(line, "protocolVersion", want, sizeof(want));
-                if (want[0]) snprintf(proto, sizeof(proto), "%s", want);
+                if (strcmp(want, "2024-11-05") == 0 || strcmp(want, "2025-03-26") == 0 ||
+                    strcmp(want, "2025-06-18") == 0 || strcmp(want, "2025-11-25") == 0) {
+                    snprintf(proto, sizeof(proto), "%s", want);
+                }
             }
         }
         fprintf(out,
             "{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{"
             "\"protocolVersion\":\"%s\","
-            "\"capabilities\":{\"tools\":{}},"
+            "\"capabilities\":{\"tools\":{\"listChanged\":false}},"
             "\"serverInfo\":{\"name\":\"%s\",\"version\":\"%s\"}}}\n",
             id_json, proto, MCP_SERVER_NAME, MCP_SERVER_VERSION);
         fflush(out);
