@@ -133,6 +133,7 @@ internal void bag_refill(AppState *st) {
 }
 
 internal void spawn_piece(AppState *st, S32 type);
+internal void sfx_gameover(AppState *st);
 
 internal S32 bag_pop(AppState *st) {
     if (st->queue_len <= 0) bag_refill(st);
@@ -270,6 +271,7 @@ internal void spawn_piece(AppState *st, S32 type) {
 
     if (!piece_fits(st, st->cur_type, st->cur_rot, st->cur_x, st->cur_y)) {
         st->game_over = 1;
+        sfx_gameover(st);
         if (st->score > st->high_score) st->high_score = st->score;
     }
 }
@@ -300,6 +302,15 @@ internal void reset_game(AppState *st) {
     st->cfg_lock_delay       = 0.500f;
     st->cfg_max_lock_resets  = 15;
     st->cfg_clear_flash_dur  = 0.180f;
+    /* SFX volumes (0 = muted; tweak live via eval cfg_vol_*). */
+    st->cfg_vol_move     = 0.15f;
+    st->cfg_vol_rotate   = 0.20f;
+    st->cfg_vol_drop     = 0.35f;
+    st->cfg_vol_lock     = 0.25f;
+    st->cfg_vol_clear    = 0.40f;
+    st->cfg_vol_gameover = 0.40f;
+    st->cfg_vol_hold     = 0.20f;
+    st->sfx_frames = 0;
     st->hold_type = -1;
     st->level = 1;
     st->combo = -1;
@@ -308,6 +319,40 @@ internal void reset_game(AppState *st) {
     bag_refill(st);
     S32 first = bag_pop(st);
     spawn_piece(st, first);
+}
+
+/* ---- SFX (audio_tone blips; volumes in AppState, 0 = mute) ---- */
+internal void sfx_tone(AppState *st, F32 vol, F32 freq, S32 ms) {
+    (void)st;
+    if (!g_host || !g_host->audio_tone || vol <= 0.0f) return;
+    if (vol > 1.0f) vol = 1.0f;
+    g_host->audio_tone(freq, ms, vol);
+}
+internal void sfx_move(AppState *st) {
+    /* Rate-limit lateral ticks to ~every 3 frames (DAS walk). */
+    if (st->sfx_frames < 3) return;
+    st->sfx_frames = 0;
+    sfx_tone(st, st->cfg_vol_move, 220.0f, 30);
+}
+internal void sfx_rotate(AppState *st) { sfx_tone(st, st->cfg_vol_rotate, 330.0f, 40); }
+internal void sfx_hold(AppState *st) { sfx_tone(st, st->cfg_vol_hold, 520.0f, 50); }
+internal void sfx_drop(AppState *st) {
+    sfx_tone(st, st->cfg_vol_drop, 110.0f, 90);
+    sfx_tone(st, st->cfg_vol_drop * 0.6f, 82.0f, 120);
+}
+internal void sfx_lock(AppState *st) { sfx_tone(st, st->cfg_vol_lock, 180.0f, 45); }
+internal void sfx_clear(AppState *st, S32 lines) {
+    /* Ascending arpeggio scaled by lines cleared (1..4). */
+    static const F32 NOTES[4] = { 523.25f, 659.25f, 783.99f, 1046.5f };
+    S32 n = Clamp(0, lines, 4);
+    for (S32 i = 0; i < n; i++)
+        sfx_tone(st, st->cfg_vol_clear, NOTES[i], 70);
+    if (lines >= 4) sfx_tone(st, st->cfg_vol_clear, 1318.5f, 120);
+}
+internal void sfx_gameover(AppState *st) {
+    sfx_tone(st, st->cfg_vol_gameover, 392.0f, 160);
+    sfx_tone(st, st->cfg_vol_gameover, 311.0f, 160);
+    sfx_tone(st, st->cfg_vol_gameover, 233.0f, 280);
 }
 
 internal B32 try_move(AppState *st, S32 dx, S32 dy) {
@@ -380,6 +425,7 @@ internal void commit_line_clear(AppState *st) {
     st->clear_timer = 0.0f;
 
     if (cleared > 0) {
+        sfx_clear(st, cleared);
         global const S32 BASE_PTS[5] = { 0, 100, 300, 500, 800 };
         S32 pts = BASE_PTS[Clamp(0, cleared, 4)] * st->level;
         B32 is_tetris = (cleared == 4);
@@ -426,6 +472,7 @@ internal void lock_piece(AppState *st) {
 
     if (!any_visible) {
         st->game_over = 1;
+        sfx_gameover(st);
         if (st->score > st->high_score) st->high_score = st->score;
         return;
     }
@@ -445,10 +492,12 @@ internal void lock_piece(AppState *st) {
     }
 
     if (count > 0) {
+        sfx_lock(st);
         st->clear_row_mask = mask;
         st->clear_count = count;
         st->clear_timer = st->cfg_clear_flash_dur;
     } else {
+        sfx_lock(st);
         st->combo = -1;
         st->hold_used = 0;
         S32 next = bag_pop(st);
@@ -592,6 +641,7 @@ internal void draw_panel_box(mu_Context *ctx, mu_Rect r, const char *title) {
 
 /* ============================ Simulation Step ============================ */
 internal void update_game(AppState *st, const FrameInput *in) {
+    st->sfx_frames++;
     F32 dt = in->dt;
     if (dt < 0.0f) dt = 0.0f;
     if (dt > 0.05f) dt = 0.05f;
@@ -630,19 +680,21 @@ internal void update_game(AppState *st, const FrameInput *in) {
     /* Hold piece */
     if (key_went_down(in, 'c') || key_went_down(in, KEY_SHIFT)) {
         do_hold(st);
+        sfx_hold(st);
     }
 
     /* Rotation */
     if (key_went_down(in, KEY_UP) || key_went_down(in, 'x') || key_went_down(in, 'w')) {
-        try_rotate(st, 1);
+        if (try_rotate(st, 1)) sfx_rotate(st);
     }
     if (key_went_down(in, 'z')) {
-        try_rotate(st, -1);
+        if (try_rotate(st, -1)) sfx_rotate(st);
     }
 
     /* Hard drop */
     if (key_went_down(in, KEY_SPACE)) {
         do_hard_drop(st);
+        sfx_drop(st);
         return;
     }
 
@@ -653,12 +705,12 @@ internal void update_game(AppState *st, const FrameInput *in) {
     B32 down_right  = key_is_held(in, KEY_RIGHT)    || key_is_held(in, 'd');
 
     if (press_left) {
-        try_move(st, -1, 0);
+        if (try_move(st, -1, 0)) sfx_move(st);
         st->das_dir = -1;
         st->das_timer = 0.0f;
         st->arr_timer = 0.0f;
     } else if (press_right) {
-        try_move(st, 1, 0);
+        if (try_move(st, 1, 0)) sfx_move(st);
         st->das_dir = 1;
         st->das_timer = 0.0f;
         st->arr_timer = 0.0f;
@@ -669,6 +721,7 @@ internal void update_game(AppState *st, const FrameInput *in) {
             while (st->arr_timer >= st->cfg_arr_rate) {
                 st->arr_timer -= st->cfg_arr_rate;
                 if (!try_move(st, -1, 0)) break;
+                sfx_move(st);
             }
         }
     } else if (st->das_dir == 1 && down_right) {
@@ -678,6 +731,7 @@ internal void update_game(AppState *st, const FrameInput *in) {
             while (st->arr_timer >= st->cfg_arr_rate) {
                 st->arr_timer -= st->cfg_arr_rate;
                 if (!try_move(st, 1, 0)) break;
+                sfx_move(st);
             }
         }
     } else {
@@ -767,6 +821,16 @@ void app_reloaded(void *raw, mu_Context *ctx, const HostAPI *host) {
     if (st->cfg_lock_delay <= 0.0f)       st->cfg_lock_delay = 0.500f;
     if (st->cfg_max_lock_resets <= 0)     st->cfg_max_lock_resets = 15;
     if (st->cfg_clear_flash_dur <= 0.0f)  st->cfg_clear_flash_dur = 0.180f;
+    /* SFX volumes: zero-fill on first migration after append. NOTE: an
+       explicit 0 (muted) is indistinguishable from unset here — muting a
+       channel therefore takes effect only until the next reload. */
+    if (st->cfg_vol_move <= 0.0f)     st->cfg_vol_move = 0.15f;
+    if (st->cfg_vol_rotate <= 0.0f)   st->cfg_vol_rotate = 0.20f;
+    if (st->cfg_vol_drop <= 0.0f)     st->cfg_vol_drop = 0.35f;
+    if (st->cfg_vol_lock <= 0.0f)     st->cfg_vol_lock = 0.25f;
+    if (st->cfg_vol_clear <= 0.0f)    st->cfg_vol_clear = 0.40f;
+    if (st->cfg_vol_gameover <= 0.0f) st->cfg_vol_gameover = 0.40f;
+    if (st->cfg_vol_hold <= 0.0f)     st->cfg_vol_hold = 0.20f;
     /* First migration after adding cfg_board_*: zero-filled dims get
        defaults and the (previously 10x22-laid-out, now 640-capacity) board
        is re-laid out once. Idempotent afterwards. */

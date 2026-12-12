@@ -296,6 +296,14 @@ int guest_run(int ipc_fd, int crash_fd, const char *app_dir) {
     platform_init_app_extensions();
     jit_host_init_arenas();
     jit_host_init_host_api();
+    /* Guest audio is forwarded to the Host (which owns the device):
+       replace local tone/push with IPC-emitting shims. */
+    {
+        extern S32 guest_audio_tone_fwd(F32 freq, S32 ms, F32 vol);
+        extern S32 guest_audio_push_fwd(const F32 *s, S32 frames, S32 ch);
+        g_rt.host_api.audio_tone = guest_audio_tone_fwd;
+        g_rt.host_api.audio_push = guest_audio_push_fwd;
+    }
     /* Guest never trusts HostAPI file paths from Host; saves stay Guest-local
        under app_dir/.save via host_api (same code as in-process mode). */
 
@@ -733,9 +741,28 @@ int host_supervisor_step(const FrameInput *in, InputPrev prev, FrameOutput *out,
     }
     {
         uint32 t = 0, l = 0; unsigned char *pl = NULL;
-        if (ipc_recv_timeout(g_rt.guest_ipc_fd, &t, &pl, &l, g_step_timeout_ms) < 0 || t != GMSG_FRAME) {
-            free(pl);
-            goto dead;
+        /* Guest emits AUDIO (and STATUS) inline during app_step, before
+           FRAME. Accept+dispatch those while awaiting the frame. */
+        for (;;) {
+            if (ipc_recv_timeout(g_rt.guest_ipc_fd, &t, &pl, &l, g_step_timeout_ms) < 0) {
+                free(pl);
+                goto dead;
+            }
+            if (t == GMSG_FRAME) break;
+            if (t == GMSG_AUDIO && pl && l >= 20) {
+                struct { F32 freq; int32 ms; F32 vol; int32 frames; int32 channels; } ah;
+                memcpy(&ah, pl, sizeof(ah));
+                if (ah.freq < 0.0f && ah.frames > 0 && ah.channels >= 1 && ah.channels <= 2 &&
+                    l >= sizeof(ah) + (size_t)ah.frames * (size_t)ah.channels * sizeof(F32)) {
+                    host_audio_push((const F32 *)(pl + sizeof(ah)), ah.frames, ah.channels);
+                } else if (ah.freq > 0.0f) {
+                    host_audio_tone(ah.freq, ah.ms, ah.vol);
+                }
+            } else if (t == GMSG_STATUS && pl) {
+                pl[l < 60000 ? l : 60000] = 0;
+                platform_emit_status((const char *)pl);
+            }
+            free(pl); pl = NULL;
         }
         free(g_wire_buf);
         g_wire_buf = pl; g_wire_len = l;
@@ -771,6 +798,27 @@ int host_supervisor_step(const FrameInput *in, InputPrev prev, FrameOutput *out,
             while (g_rt.mu_ctx.clip_stack.idx > 1) mu_pop_clip_rect(&g_rt.mu_ctx);
             mu_pop_clip_rect(&g_rt.mu_ctx); /* pop seed: mu_end expects 0 */
             mu_end(&g_rt.mu_ctx);
+        }
+        /* Drain any Guest audio events queued during the step. */
+        for (;;) {
+            struct pollfd apfd; apfd.fd = g_rt.guest_ipc_fd; apfd.events = POLLIN; apfd.revents = 0;
+            if (poll(&apfd, 1, 0) <= 0 || !(apfd.revents & POLLIN)) break;
+            uint32 at = 0, al = 0; unsigned char *apl = NULL;
+            if (ipc_recv(g_rt.guest_ipc_fd, &at, &apl, &al) < 0) { free(apl); break; }
+            if (at == GMSG_AUDIO && apl && al >= 20) {
+                struct { F32 freq; int32 ms; F32 vol; int32 frames; int32 channels; } ah;
+                memcpy(&ah, apl, sizeof(ah));
+                if (ah.freq < 0.0f && ah.frames > 0 && ah.channels >= 1 && ah.channels <= 2 &&
+                    al >= sizeof(ah) + (size_t)ah.frames * (size_t)ah.channels * sizeof(F32)) {
+                    host_audio_push((const F32 *)(apl + sizeof(ah)), ah.frames, ah.channels);
+                } else if (ah.freq > 0.0f) {
+                    host_audio_tone(ah.freq, ah.ms, ah.vol);
+                }
+            } else if (at == GMSG_FRAME) {
+                /* Late frame (should not happen in sync step): stash as wire. */
+                free(g_wire_buf); g_wire_buf = apl; apl = NULL; g_wire_len = al;
+            }
+            free(apl);
         }
         /* Post-step snapshot cadence: state now includes frame `in`. */
         if (g_rt.frames_since_snapshot++ >= 60 || !g_rt.state_snapshot) host_capture_snapshot();
@@ -929,4 +977,29 @@ void host_supervisor_shutdown(void) {
         g_rt.guest_pid = 0;
     }
     free(g_wire_buf); g_wire_buf = NULL;
+}
+
+
+/* ================= Guest audio forwarding (IPC to Host) ================= */
+/* Wire payload: {float freq; int32 ms; float vol; int32 frames; int32 channels;
+   float samples[frames*channels]} — freq<0 means raw push (no tone gen). */
+int guest_audio_tone_fwd(F32 freq, S32 ms, F32 vol) {
+    struct { F32 freq; int32 ms; F32 vol; int32 frames; int32 channels; } hdr;
+    hdr.freq = freq; hdr.ms = ms; hdr.vol = vol; hdr.frames = 0; hdr.channels = 0;
+    if (ipc_send(g_rt.guest_ipc_fd, GMSG_AUDIO, &hdr, (uint32)sizeof(hdr)) < 0) return 0;
+    return ms > 0 ? (S32)((double)ms * 0.001 * HOST_AUDIO_SAMPLE_RATE) : 0;
+}
+
+int guest_audio_push_fwd(const F32 *s, S32 frames, S32 ch) {
+    if (!s || frames <= 0) return 0;
+    struct { F32 freq; int32 ms; F32 vol; int32 frames; int32 channels; } hdr;
+    hdr.freq = -1.0f; hdr.ms = 0; hdr.vol = 0.0f; hdr.frames = frames; hdr.channels = ch;
+    size_t bytes = (size_t)frames * (size_t)ch * sizeof(F32);
+    unsigned char *buf = (unsigned char *)malloc(sizeof(hdr) + bytes);
+    if (!buf) return 0;
+    memcpy(buf, &hdr, sizeof(hdr));
+    memcpy(buf + sizeof(hdr), s, bytes);
+    int ok = ipc_send(g_rt.guest_ipc_fd, GMSG_AUDIO, buf, (uint32)(sizeof(hdr) + bytes)) == 0;
+    free(buf);
+    return ok ? frames : 0;
 }

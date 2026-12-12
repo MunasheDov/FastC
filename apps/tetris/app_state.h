@@ -91,4 +91,15 @@ typedef struct {
     int32  cfg_board_hidden;     /* hidden spawn rows (default 2) */
     int32  cfg_board_vis_h;      /* visible rows = h - hidden (maintained host-side) */
     int32  cfg_next_preview;     /* NEXT panel entries (default 4, max 8) */
+
+    /* SFX state (appended; defaults in reset_game/app_reloaded).
+       Volumes are 0..1 multipliers on audio_tone blips (0 = muted). */
+    float  cfg_vol_move;         /* lateral move tick (default 0.15) */
+    float  cfg_vol_rotate;       /* rotate tick (default 0.20) */
+    float  cfg_vol_drop;         /* hard-drop thud (default 0.35) */
+    float  cfg_vol_lock;         /* lock click (default 0.25) */
+    float  cfg_vol_clear;        /* line-clear jingle base (default 0.40) */
+    float  cfg_vol_gameover;     /* game-over descend (default 0.40) */
+    float  cfg_vol_hold;         /* hold swap tick (default 0.20) */
+    int32  sfx_frames;           /* frames since last move tick (rate limit) */
 } AppState;

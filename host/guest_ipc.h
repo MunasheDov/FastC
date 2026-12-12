@@ -18,6 +18,7 @@ enum {
     GMSG_STATE_PUSH  = 6,  /* Host->Guest: Marshal-serialized AppState bytes */
     GMSG_SHUTDOWN    = 7,  /* Host->Guest: exit cleanly */
     GMSG_SNAPSHOT    = 8,  /* Host->Guest: serialize AppState -> GMSG_STATE_BLOB */
+    GMSG_AUDIO       = 9,  /* Guest->Host: {float freq; int32 ms; float vol; int32 frames; float samples[]} tone blip or raw push */
     GMSG_FRAME       = 64, /* Guest->Host: FrameWire (below) */
     GMSG_REPLY       = 65, /* Guest->Host: text reply */
     GMSG_STATUS      = 66, /* Guest->Host: status line (COMPILE_OK etc.) */
