@@ -19,6 +19,7 @@ enum {
     GMSG_SHUTDOWN    = 7,  /* Host->Guest: exit cleanly */
     GMSG_SNAPSHOT    = 8,  /* Host->Guest: serialize AppState -> GMSG_STATE_BLOB */
     GMSG_AUDIO       = 9,  /* Guest->Host: {float freq; int32 ms; float vol; int32 frames; float samples[]} tone blip or raw push */
+    GMSG_RESTORE     = 10, /* Host->Guest: AppSettingsSnapshot + serialized AppState */
     GMSG_FRAME       = 64, /* Guest->Host: FrameWire (below) */
     GMSG_REPLY       = 65, /* Guest->Host: text reply */
     GMSG_STATUS      = 66, /* Guest->Host: status line (COMPILE_OK etc.) */
@@ -27,12 +28,21 @@ enum {
 
 #define GMSG_MAX_PAYLOAD (16u * 1024u * 1024u)
 
+/* Pointer-free desired settings, serialized alongside each AppState snapshot. */
+typedef struct {
+    char title[256];
+    F32 font_size;
+    Vec2 window_size;
+} AppSettingsSnapshot;
+
 /* FrameOutput as sent on the wire: pointers become (len,bytes) inline. */
 typedef struct {
     S32  did_draw;
     S32  want_continuous_redraw;
     S32  want_hand_cursor;
     F32  font_px;
+    F32  window_width;
+    F32  window_height;
     F32  copy_toast_timer;
     F32  copy_toast_x;
     F32  copy_toast_y;
@@ -40,6 +50,10 @@ typedef struct {
     U32  tooltip_len;
     U32  cmd_count;
     U32  reserved;
+    S32  clang_done;                /* diagnostic badge snapshot */
+    S32  clang_gen;
+    S32  clang_warns;
+    S32  clang_errs;
 } FrameWireHeader;
 /* Payload after header: title bytes, tooltip bytes, then cmd_count WireCmds. */
 

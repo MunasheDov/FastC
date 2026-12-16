@@ -102,4 +102,8 @@ typedef struct {
     float  cfg_vol_gameover;     /* game-over descend (default 0.40) */
     float  cfg_vol_hold;         /* hold swap tick (default 0.20) */
     int32  sfx_frames;           /* frames since last move tick (rate limit) */
+    /* Last applied geometry distinguishes live edits from the board layout. */
+    int32  applied_board_w;
+    int32  applied_board_h;
+    int32  applied_board_hidden;
 } AppState;

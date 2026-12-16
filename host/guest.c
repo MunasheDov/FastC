@@ -182,86 +182,77 @@ static void wire_cmd_pack(WireCmd *w, const mu_Command *cmd) {
     }
 }
 
-/* Serialize Guest mu_Context commands + FrameOutput into a FRAME payload. */
+/* Serialize Guest mu_Context commands + FrameOutput into a FRAME payload.
+   Single exact pass: count and pack the same supported commands, growing
+   the output as needed. Earlier multi-walk counting could diverge when
+   jump/unsupported entries were present, truncating later panels. */
 static int build_frame_payload(const FrameOutput *out, unsigned char **out_buf, uint32 *out_len) {
-    size_t cap = sizeof(FrameWireHeader) + 4096;
+    size_t cap = sizeof(FrameWireHeader) + 64 * 1024;
     unsigned char *buf = (unsigned char *)malloc(cap);
     if (!buf) return -1;
-    size_t len = sizeof(FrameWireHeader);
-    WireCmd *slots = NULL;
-    int ncmd = 0, cmd_cap = 0;
 
-    mu_Command *cmd = NULL;
-    int walk_guard = 0;
-    while (mu_next_command(&g_rt.mu_ctx, &cmd)) {
-        if (++walk_guard > 100000) {
-            if (getenv("FASTC_GUEST_DEBUG")) fprintf(stderr, "[guest] walk1 spin: type=%d size=%d idx=%d\n", cmd->base.type, cmd->base.size, walk_guard);
-            break;
-        }
-        int isz = wire_cmd_size(cmd);
-        if (isz <= 0) continue;
-        if (ncmd >= cmd_cap) {
-            cmd_cap = cmd_cap ? cmd_cap * 2 : 64;
-            slots = (WireCmd *)realloc(slots, (size_t)cmd_cap * sizeof(WireCmd));
-            if (!slots) { free(buf); return -1; }
-        }
-        WireCmd *w = &slots[ncmd];
-        wire_cmd_pack(w, cmd);
-        /* TEXT payload bytes appended after all WireCmds: track via extra buffer below. */
-        (void)isz;
-        ncmd++;
-    }
-    /* Layout: header | title | tooltip | WireCmd[ncmd-with-text-inline] */
-    /* For TEXT cmds, string bytes follow that WireCmd immediately. Rebuild. */
     FrameWireHeader hdr;
     memset(&hdr, 0, sizeof(hdr));
+    pthread_mutex_lock(&g_rt.clang_mu);
+    hdr.clang_done = g_rt.clang_done;
+    hdr.clang_gen = g_rt.clang_gen;
+    hdr.clang_warns = g_rt.clang_warns;
+    hdr.clang_errs = g_rt.clang_errs;
+    pthread_mutex_unlock(&g_rt.clang_mu);
     hdr.did_draw = out->did_draw;
     hdr.want_continuous_redraw = out->want_continuous_redraw;
     hdr.want_hand_cursor = out->want_hand_cursor;
     hdr.font_px = out->font_px;
+    hdr.window_width = out->window_size.x;
+    hdr.window_height = out->window_size.y;
     hdr.copy_toast_timer = out->copy_toast_timer;
     hdr.copy_toast_x = out->copy_toast_pos.x;
     hdr.copy_toast_y = out->copy_toast_pos.y;
-    hdr.title_len = out->window_title ? (uint32)strlen(out->window_title) : 0;
-    hdr.tooltip_len = out->tooltip_text ? (uint32)strlen(out->tooltip_text) : 0;
-    hdr.cmd_count = (uint32)ncmd;
+    hdr.title_len = out->window_title ? (uint32)strlen(out->window_title) + 1 : 0;
+    hdr.tooltip_len = out->tooltip_text ? (uint32)strlen(out->tooltip_text) + 1 : 0;
 
-    size_t need = sizeof(hdr) + hdr.title_len + hdr.tooltip_len;
-    /* Text bytes: walk again to sum. */
-    cmd = NULL;
-    int guard2 = 0;
-    while (mu_next_command(&g_rt.mu_ctx, &cmd)) {
-        if (++guard2 > 100000) { if (getenv("FASTC_GUEST_DEBUG")) fprintf(stderr, "[guest] walk2 spin\n"); break; }
-        if (cmd->type == MU_COMMAND_TEXT) need += strlen(cmd->text.str) + 1;
-        need += sizeof(WireCmd);
+    size_t initial = sizeof(hdr) + (size_t)hdr.title_len + hdr.tooltip_len;
+    if (initial > cap) {
+        unsigned char *grown = realloc(buf, initial);
+        if (!grown) { free(buf); return -1; }
+        buf = grown; cap = initial;
     }
-    if (need > cap) {
-        unsigned char *nb = (unsigned char *)realloc(buf, need);
-        if (!nb) { free(slots); free(buf); return -1; }
-        buf = nb; cap = need;
-    }
-    memcpy(buf, &hdr, sizeof(hdr));
     size_t off = sizeof(hdr);
     if (hdr.title_len) { memcpy(buf + off, out->window_title, hdr.title_len); off += hdr.title_len; }
     if (hdr.tooltip_len) { memcpy(buf + off, out->tooltip_text, hdr.tooltip_len); off += hdr.tooltip_len; }
-    (void)slots; /* packed below from live walk (slots kept for count) */
-    cmd = NULL;
-    int idx = 0;
-    int guard3 = 0;
+
+    mu_Command *cmd = NULL;
+    int guard = 0;
+    uint32 ncmd = 0;
     while (mu_next_command(&g_rt.mu_ctx, &cmd)) {
-        if (++guard3 > 100000) { if (getenv("FASTC_GUEST_DEBUG")) fprintf(stderr, "[guest] walk3 spin idx=%d\n", idx); break; }
-        if (cmd->type == MU_COMMAND_JUMP) continue;
-        WireCmd w; wire_cmd_pack(&w, cmd);
-        memcpy(buf + off, &w, sizeof(w)); off += sizeof(w);
-        if (cmd->type == MU_COMMAND_TEXT) {
-            size_t sl = strlen(cmd->text.str) + 1;
-            memcpy(buf + off, cmd->text.str, sl); off += sl;
+        if (++guard > 100000) {
+            if (getenv("FASTC_GUEST_DEBUG")) fprintf(stderr, "[guest] walk spin: type=%d size=%d idx=%u\n", cmd->base.type, cmd->base.size, ncmd);
+            break;
         }
-        idx++;
+        int isz = wire_cmd_size(cmd);
+        if (isz <= 0) continue;
+        size_t text_bytes = (cmd->type == MU_COMMAND_TEXT) ? strlen(cmd->text.str) + 1 : 0;
+        size_t needed = off + sizeof(WireCmd) + text_bytes;
+        if (needed > cap) {
+            size_t ncap = cap * 2;
+            while (ncap < needed) ncap *= 2;
+            unsigned char *nb = (unsigned char *)realloc(buf, ncap);
+            if (!nb) { free(buf); return -1; }
+            buf = nb; cap = ncap;
+        }
+        WireCmd w;
+        wire_cmd_pack(&w, cmd);
+        memcpy(buf + off, &w, sizeof(w));
+        off += sizeof(w);
+        if (text_bytes) {
+            memcpy(buf + off, cmd->text.str, text_bytes);
+            off += text_bytes;
+        }
+        ncmd++;
     }
-    /* hdr.cmd_count counts non-JUMP (wire_cmd_size>0) commands; idx==ncmd when
-       all types are supported (CLIP/RECT/TEXT/ICON). */
-    free(slots);
+
+    hdr.cmd_count = ncmd;
+    memcpy(buf, &hdr, sizeof(hdr));
     *out_buf = buf;
     *out_len = (uint32)off;
     return 0;
@@ -280,6 +271,10 @@ int guest_run(int ipc_fd, int crash_fd, const char *app_dir) {
     snprintf(g_rt.app_state_path, sizeof(g_rt.app_state_path), "%s/app_state.h", app_dir);
     g_rt.use_bounds = 1;
     g_rt.win_w = 1280; g_rt.win_h = 800;
+    /* Load the same font metrics as the windowed Host, without creating GL.
+       Otherwise layout uses the fallback width while Host draws real glyphs. */
+    g_rt.headless = 1;
+    if (!backend_init(1, g_rt.win_w, g_rt.win_h)) return 1;
     g_rt.status_path = "/tmp/fastc-guest.log";
     g_rt.status_fp = fopen(g_rt.status_path, "w");
     memset(&g_rt.prev_input, 0, sizeof(g_rt.prev_input));
@@ -456,18 +451,32 @@ int guest_run(int ipc_fd, int crash_fd, const char *app_dir) {
                 }
                 break;
             }
+            case GMSG_RESTORE:
             case GMSG_STATE_PUSH: {
+                int restored = 0;
+                AppSettingsSnapshot settings;
+                unsigned char *state_payload = payload;
+                uint32 state_len = len;
+                if (type == GMSG_RESTORE) {
+                    if (len <= sizeof(settings)) {
+                        ipc_send(ipc_fd, GMSG_REPLY, "ERR invalid_snapshot\n", 21);
+                        break;
+                    }
+                    memcpy(&settings, payload, sizeof(settings));
+                    state_payload += sizeof(settings);
+                    state_len -= sizeof(settings);
+                }
                 /* Marshal-serialized AppState (mem layout): transform into live buffer. */
                 if (payload && len > 0) {
                     char *schema = input_schema_for_marshal();
                     (void)schema;
                     /* Payload IS the serialized handle; migrate serialized->memory. */
                     MarshalHandleHeader mh;
-                    if (marshal_handle_create_static(&mh, payload, len, MARSHAL_VL_VERIFY)) {
+                    if (marshal_handle_create_static(&mh, state_payload, state_len, MARSHAL_VL_VERIFY)) {
                         MarshalHandleHeader *to = marshal_parser_from_c_code(g_rt.state_schema, 0, TRUE);
                         void *cache = to ? marshal_transform_create(&mh, to, FALSE, TRUE) : NULL;
                         if (cache && marshal_transform(cache, &mh, to, NULL, (uint8 *)g_rt.app_state)) {
-                            /* ok */
+                            restored = 1;
                         }
                         if (cache) marshal_transform_destroy(cache);
                         if (to) marshal_handle_free(to);
@@ -475,9 +484,11 @@ int guest_run(int ipc_fd, int crash_fd, const char *app_dir) {
                     free(schema);
                     /* Rebind text callbacks after restore (bounds-trap exit
                        is fatal in Guest mode by design). */
-                    if (g_rt.procs.reloaded) g_rt.procs.reloaded(g_rt.app_state, &g_rt.mu_ctx, &g_rt.host_api);
+                    if (restored && type == GMSG_RESTORE) jit_settings_restore(&settings);
+                    if (restored && g_rt.procs.reloaded) g_rt.procs.reloaded(g_rt.app_state, &g_rt.mu_ctx, &g_rt.host_api);
                 }
-                ipc_send(ipc_fd, GMSG_REPLY, "OK state_pushed\n", (uint32)strlen("OK state_pushed\n"));
+                const char *result = restored ? "OK state_pushed\n" : "ERR state_restore_failed\n";
+                ipc_send(ipc_fd, GMSG_REPLY, result, (uint32)strlen(result));
                 break;
             }
             case GMSG_SNAPSHOT: {
@@ -489,10 +500,11 @@ int guest_run(int ipc_fd, int crash_fd, const char *app_dir) {
                     void *cache = marshal_transform_create(from, to, TRUE, FALSE);
                     if (cache && marshal_transform(cache, from, to, (uint8 *)g_rt.app_state, NULL)) {
                         size_t need = marshal_handle_write_buffer_size(to);
-                        unsigned char *blob = (unsigned char *)malloc(need ? need : 1);
+                        unsigned char *blob = (unsigned char *)malloc(need + sizeof(AppSettingsSnapshot));
                         if (blob) {
-                            marshal_handle_write_buffer(to, blob);
-                            ipc_send(ipc_fd, GMSG_STATE_BLOB, blob, (uint32)need);
+                            memcpy(blob, &g_rt.committed_settings, sizeof(AppSettingsSnapshot));
+                            marshal_handle_write_buffer(to, blob + sizeof(AppSettingsSnapshot));
+                            ipc_send(ipc_fd, GMSG_STATE_BLOB, blob, (uint32)(need + sizeof(AppSettingsSnapshot)));
                             ok = 1;
                         }
                         free(blob);
@@ -505,6 +517,8 @@ int guest_run(int ipc_fd, int crash_fd, const char *app_dir) {
                 break;
             }
             case GMSG_SHUTDOWN:
+                if (g_rt.procs.shutdown) g_rt.procs.shutdown(g_rt.app_state);
+                fastc_shutdown(&g_rt.app);
                 free(payload);
                 _exit(0);
             default:
@@ -512,6 +526,8 @@ int guest_run(int ipc_fd, int crash_fd, const char *app_dir) {
         }
         free(payload);
     }
+    if (g_rt.procs.shutdown) g_rt.procs.shutdown(g_rt.app_state);
+    fastc_shutdown(&g_rt.app);
     _exit(0);
     return 0;
 }
@@ -659,37 +675,63 @@ void host_supervisor_note_frame(const FrameInput *in) {
 static void replay_wire_commands(const unsigned char *payload, uint32 payload_len) {
     if (!payload || payload_len < sizeof(FrameWireHeader)) return;
     const FrameWireHeader *hdr = (const FrameWireHeader *)payload;
-    const unsigned char *p = payload + sizeof(FrameWireHeader) + hdr->title_len + hdr->tooltip_len;
+    size_t strings_len = (size_t)hdr->title_len + hdr->tooltip_len;
+    if (strings_len > payload_len - sizeof(FrameWireHeader)) return;
+    const unsigned char *p = payload + sizeof(FrameWireHeader) + strings_len;
     const unsigned char *end = payload + payload_len;
     mu_Context *ctx = &g_rt.mu_ctx;
-    for (uint32 i = 0; i < hdr->cmd_count && p + sizeof(WireCmd) <= end; i++) {
-        const WireCmd *w = (const WireCmd *)p;
+    for (uint32 i = 0; i < hdr->cmd_count && (size_t)(end - p) >= sizeof(WireCmd); i++) {
+        /* Inline strings need not leave the next record aligned. */
+        WireCmd record;
+        memcpy(&record, p, sizeof(record));
+        const WireCmd *w = &record;
         p += sizeof(WireCmd);
         switch (w->type) {
-            case MU_COMMAND_CLIP:
-                mu_push_clip_rect(ctx, mu_rect(w->u.rect.x, w->u.rect.y, w->u.rect.w, w->u.rect.h));
+            case MU_COMMAND_CLIP: {
+                /* Wire CLIP entries are absolute renderer scissor states
+                   (microui mu_set_clip: rect clips around partially-clipped
+                   text/icon, unclipped reset after). Emit them verbatim so
+                   backend_present() sets glScissor exactly as non-split
+                   rendering would. Never push/intersect onto the Host clip
+                   stack: the old push-replay left a stale panel clip as
+                   the top, and mu_draw_rect then re-clipped (shrunk or
+                   dropped) every later sibling panel — the missing
+                   Sequencer. Rect/text/icon below are likewise verbatim:
+                   the Guest already clipped them against its own stack. */
+                mu_set_clip(ctx, mu_rect(w->u.rect.x, w->u.rect.y, w->u.rect.w, w->u.rect.h));
                 break;
+            }
             case MU_COMMAND_RECT: {
                 mu_Color c;
                 c.r = (unsigned char)(w->u.rect.rgba & 0xFF);
                 c.g = (unsigned char)((w->u.rect.rgba >> 8) & 0xFF);
                 c.b = (unsigned char)((w->u.rect.rgba >> 16) & 0xFF);
                 c.a = (unsigned char)((w->u.rect.rgba >> 24) & 0xFF);
-                mu_draw_rect(ctx, mu_rect(w->u.rect.x, w->u.rect.y, w->u.rect.w, w->u.rect.h), c);
+                /* Verbatim: Guest already clipped this rect. Calling
+                   mu_draw_rect here would re-intersect against the Host
+                   replay clip and can erase sibling panels. */
+                mu_Command *cmd = mu_push_command(ctx, MU_COMMAND_RECT, sizeof(mu_RectCommand));
+                cmd->rect.rect = mu_rect(w->u.rect.x, w->u.rect.y, w->u.rect.w, w->u.rect.h);
+                cmd->rect.color = c;
                 break;
             }
             case MU_COMMAND_TEXT: {
                 uint32 sl = w->u.text.str_len;
-                if (sl > (uint32)(end - p)) sl = 0;
+                /* Every text record includes a NUL, even for empty text.
+                   Reject truncated records rather than desynchronizing replay. */
+                if (sl >= (uint32)(end - p) || p[sl] != '\0') return;
                 mu_Color c;
                 c.r = (unsigned char)(w->u.text.rgba & 0xFF);
                 c.g = (unsigned char)((w->u.text.rgba >> 8) & 0xFF);
                 c.b = (unsigned char)((w->u.text.rgba >> 16) & 0xFF);
                 c.a = (unsigned char)((w->u.text.rgba >> 24) & 0xFF);
-                mu_draw_text(ctx, (mu_Font)(usize)w->u.text.font_tag, (const char *)p, (int)sl,
-                             mu_vec2(w->u.text.x, w->u.text.y), c);
-                p += sl + (sl > 0 ? 1 : 0); /* guest packed NUL too */
-                if (sl > 0 && p > end) p = end;
+                mu_Command *cmd = mu_push_command(ctx, MU_COMMAND_TEXT, sizeof(mu_TextCommand) + (int)sl);
+                memcpy(cmd->text.str, p, sl);
+                cmd->text.str[sl] = '\0';
+                cmd->text.pos = mu_vec2(w->u.text.x, w->u.text.y);
+                cmd->text.color = c;
+                cmd->text.font = (mu_Font)(usize)w->u.text.font_tag;
+                p += (size_t)sl + 1; /* guest packed NUL too */
                 break;
             }
             case MU_COMMAND_ICON: {
@@ -698,8 +740,10 @@ static void replay_wire_commands(const unsigned char *payload, uint32 payload_le
                 c.g = (unsigned char)((w->u.icon.rgba >> 8) & 0xFF);
                 c.b = (unsigned char)((w->u.icon.rgba >> 16) & 0xFF);
                 c.a = (unsigned char)((w->u.icon.rgba >> 24) & 0xFF);
-                mu_draw_icon(ctx, w->u.icon.icon_id,
-                             mu_rect(w->u.icon.x, w->u.icon.y, w->u.icon.w, w->u.icon.h), c);
+                mu_Command *cmd = mu_push_command(ctx, MU_COMMAND_ICON, sizeof(mu_IconCommand));
+                cmd->icon.id = w->u.icon.icon_id;
+                cmd->icon.rect = mu_rect(w->u.icon.x, w->u.icon.y, w->u.icon.w, w->u.icon.h);
+                cmd->icon.color = c;
                 break;
             }
             default: break;
@@ -718,6 +762,7 @@ static void host_capture_snapshot(void) {
     if (ipc_send_timeout(g_rt.guest_ipc_fd, GMSG_SNAPSHOT, NULL, 0, 1000) < 0) return;
     uint32 t = 0, l = 0; unsigned char *pl = NULL;
     if (ipc_recv_timeout(g_rt.guest_ipc_fd, &t, &pl, &l, 2000) < 0 || t != GMSG_STATE_BLOB) { free(pl); return; }
+    if (l <= sizeof(AppSettingsSnapshot)) { free(pl); return; }
     free(g_rt.state_snapshot);
     g_rt.state_snapshot = pl;
     g_rt.state_snapshot_len = l;
@@ -768,10 +813,18 @@ int host_supervisor_step(const FrameInput *in, InputPrev prev, FrameOutput *out,
         g_wire_buf = pl; g_wire_len = l;
         if (l >= sizeof(FrameWireHeader)) {
             const FrameWireHeader *h = (const FrameWireHeader *)pl;
+            pthread_mutex_lock(&g_rt.clang_mu);
+            g_rt.clang_done = h->clang_done;
+            g_rt.clang_gen = h->clang_gen;
+            g_rt.clang_warns = h->clang_warns;
+            g_rt.clang_errs = h->clang_errs;
+            pthread_mutex_unlock(&g_rt.clang_mu);
             out->did_draw = h->did_draw;
             out->want_continuous_redraw = h->want_continuous_redraw;
             out->want_hand_cursor = h->want_hand_cursor;
             out->font_px = h->font_px;
+            out->window_size.x = h->window_width;
+            out->window_size.y = h->window_height;
             out->copy_toast_timer = h->copy_toast_timer;
             out->copy_toast_pos.x = h->copy_toast_x;
             out->copy_toast_pos.y = h->copy_toast_y;
@@ -782,21 +835,11 @@ int host_supervisor_step(const FrameInput *in, InputPrev prev, FrameOutput *out,
             out->tooltip_text = h->tooltip_len ? sp : "";
             /* Guest built commands against its own mu_Context (which it
                mu_begin/mu_end'ed around app_step). Host wraps replay in its
-               own frame. Wire CLIPs are pushes only (microui has no pop
-               command); Guest's implicit pops are recovered by resetting
-               the clip stack to the mu_begin seed before mu_end. */
+               own frame. Guest rect/text commands are already clipped by
+               the Guest; wire CLIP entries are absolute scissor resets. */
             mu_begin(&g_rt.mu_ctx);
-            /* microui seeds clip only in begin_root_container (window);
-               Host replay has no window, so push the unclipped seed here. */
-            {
-                mu_Rect unclipped = mu_rect(0, 0, 0x1000000, 0x1000000);
-                /* clip_stack is a mu_stack; push via mu_push_clip_rect needs
-                   an existing top — seed directly. */
-                g_rt.mu_ctx.clip_stack.items[g_rt.mu_ctx.clip_stack.idx++] = unclipped;
-            }
+            /* Replay emits renderer commands, never layout clip-stack ops. */
             replay_wire_commands(pl, l);
-            while (g_rt.mu_ctx.clip_stack.idx > 1) mu_pop_clip_rect(&g_rt.mu_ctx);
-            mu_pop_clip_rect(&g_rt.mu_ctx); /* pop seed: mu_end expects 0 */
             mu_end(&g_rt.mu_ctx);
         }
         /* Drain any Guest audio events queued during the step. */
@@ -892,14 +935,14 @@ int host_supervisor_respawn_with_replay(void) {
        full-history replay from fresh state when no snapshot exists. */
     int replay_from = 0;
     if (g_rt.state_snapshot && g_rt.state_snapshot_len > 0) {
-        ipc_send_timeout(g_rt.guest_ipc_fd, GMSG_STATE_PUSH, g_rt.state_snapshot,
+        ipc_send_timeout(g_rt.guest_ipc_fd, GMSG_RESTORE, g_rt.state_snapshot,
                          (uint32)g_rt.state_snapshot_len, 2000);
         uint32 t = 0, l = 0; unsigned char *pl = NULL;
-        if (ipc_recv_timeout(g_rt.guest_ipc_fd, &t, &pl, &l, 2000) == 0 && t == GMSG_REPLY) {
+        if (ipc_recv_timeout(g_rt.guest_ipc_fd, &t, &pl, &l, 2000) == 0 && t == GMSG_REPLY && l >= 3 && memcmp(pl, "OK ", 3) == 0) {
             /* Guest applied serialized->memory + reloaded(). */
             U64 tail = g_rt.history_total > g_rt.state_snapshot_frame
                            ? g_rt.history_total - g_rt.state_snapshot_frame : 0;
-            replay_from = (int)tail;
+            replay_from = tail < (U64)g_rt.history_len ? g_rt.history_len - (int)tail : 0;
             char line[256];
             snprintf(line, sizeof(line), "GUEST_RESTORED snapshot_frame=%llu tail=%llu",
                      (unsigned long long)g_rt.state_snapshot_frame, (unsigned long long)tail);

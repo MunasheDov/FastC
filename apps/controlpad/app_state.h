@@ -15,7 +15,7 @@ typedef struct {
     int32  clicks;           /* button press counter */
     int32  frames;           /* frames rendered since init */
 
-    /* Text input buffer (mu_textbox writes here) */
+    /* Text input buffer (ui_textbox writes here) */
     uint8  note[64];
     int32  note_len;
 
@@ -32,4 +32,5 @@ typedef struct {
     float  seq_timer;        /* seconds accumulator */
     float  seq_bpm;          /* 40..240 (default 120) */
     int32  seq_selected;     /* click-selected step for pitch editing 0..15 */
+    int32  initialized;      /* setup defaults applied; no runtime pointers */
 } AppState;

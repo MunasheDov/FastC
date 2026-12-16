@@ -235,12 +235,14 @@ typedef struct {
     S32         want_hand_cursor;
     F32         font_px;
     const char *window_title;
+    Vec2        window_size; /* desired pixels; nonpositive dimensions mean no request */
     const char *tooltip_text;
     F32         copy_toast_timer;
     Vec2        copy_toast_pos;
 } FrameOutput;
 
-/* Standard entry points exported by every app plugin (app.c) */
+struct App;
+/* Legacy entries plus optional FastC entry points, populated by the host. */
 typedef struct {
     U32         (*api_version)(void);
     U64         (*state_size)(void);
@@ -248,6 +250,8 @@ typedef struct {
     void        (*reloaded)(void *state, mu_Context *ctx, const HostAPI *host);
     FrameOutput (*step)(void *state, Arena *frame_arena, mu_Context *ctx, FrameInput input, InputPrev prev);
     void        (*shutdown)(void *state);
+    void        (*setup)(struct App *app, void *state);
+    void        (*draw)(struct App *app, void *state);
 } PluginProcs;
 
 #endif /* PLATFORM_PLUGIN_API_H */

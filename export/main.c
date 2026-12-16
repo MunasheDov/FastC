@@ -2,7 +2,7 @@
  * export/main.c - Standalone export runtime ("platform_min").
  *
  * Links an app's app.c DIRECTLY (no libtcc, no IPC, no MCP/UDP/agent code):
- * the app's app_init/app_step/app_shutdown symbols are called in-process.
+ * guest_adapter.c bridges setup/draw to the runtime entry points in-process.
  * Reuses the X11/GL backend + HostAPI services (measure/clipboard/rng/
  * scoped saves) with a minimal frame loop. Build with:
  *   make export APP=tetris        ->  bin/<app>-standalone
@@ -38,7 +38,6 @@ extern S32   backend_upload_texture(S32 tex_id, S32 w, S32 h, const U8 *rgba);
 extern U32 app_api_version(void);
 extern U64 app_state_size(void);
 extern void app_init(void *state, mu_Context *ctx, const HostAPI *host);
-extern void app_reloaded(void *state, mu_Context *ctx, const HostAPI *host);
 extern FrameOutput app_step(void *state, Arena *arena, mu_Context *ctx, FrameInput in, InputPrev prev);
 extern void app_shutdown(void *state);
 

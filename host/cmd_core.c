@@ -33,6 +33,7 @@ void ctl_write_help(FILE *out, const char *topic) {
             "  --batch (client-side)         Send many newline-separated commands in ONE packet (atomic, ordered)\n"
             "  screenshot <path.png>         Render fresh frame and save PNG (or PPM if .ppm)\n"
             "  dump state [field]            Marshal print of live AppState (optional field substring filter)\n"
+            "  dump settings                 Desired title, text size and window size\n"
             "  dump input                    Marshal print of last completed FrameInput snapshot\n"
             "  dump layout [all|text|rects]  Dump microui draw commands with exact pixel coords\n"
             "  warnings                      Return latest async clang -Wall/-Wextra/-Wshadow/-Wconversion check\n"
@@ -49,7 +50,7 @@ void ctl_write_help(FILE *out, const char *topic) {
     } else if (strcmp(topic, "screenshot") == 0) {
         fprintf(out, "OK cmd=screenshot\n  syntax: screenshot <path.png|path.ppm>\n  reply:  OK path=<path> w=<w> h=<h>\n  example: screenshot /tmp/view.png\nEND\n");
     } else if (strcmp(topic, "dump") == 0) {
-        fprintf(out, "OK cmd=dump\n  syntax: dump state [field] | dump input | dump layout [all|text|rects]\n  example: dump layout text\nEND\n");
+        fprintf(out, "OK cmd=dump\n  syntax: dump state [field] | dump settings | dump input | dump layout [all|text|rects]\n  example: dump layout text\nEND\n");
     } else if (strcmp(topic, "probe") == 0) {
         fprintf(out, "OK cmd=probe\n  syntax: probe set <slot:0..7> <max_hits> <C statements returning B32> | probe list | probe clear [slot]\n  vars:   AppState *st, FrameInput *in, InputPrev prev, StrBuf *out (append hit text)\n  example: probe set 0 5 if (st->score > 1000) { sb_cstr(out, \"score high\"); return 1; }\nEND\n");
     } else if (strcmp(topic, "input") == 0) {
@@ -378,7 +379,8 @@ if (strcmp(cmd_line, "ping") == 0) {
         fprintf(reply, "END\n");
         pthread_mutex_unlock(&g_rt.clang_mu);
     } else if (g_rt.split_mode && (strncmp(cmd_line, "dump state", 10) == 0 ||
-                                     strncmp(cmd_line, "dump layout", 11) == 0)) {
+                                     strncmp(cmd_line, "dump layout", 11) == 0 ||
+                                     strcmp(cmd_line, "dump settings") == 0)) {
         /* State/layout live in the Guest; forward the line verbatim. */
         char rbuf[65536];
         if (host_supervisor_rpc(cmd_line, rbuf, sizeof(rbuf))) fputs(rbuf, reply);
@@ -389,6 +391,10 @@ if (strcmp(cmd_line, "ping") == 0) {
         ctl_write_layout_dump(reply, &g_rt.mu_ctx, 1);
     } else if (strcmp(cmd_line, "dump layout rects") == 0) {
         ctl_write_layout_dump(reply, &g_rt.mu_ctx, 2);
+    } else if (strcmp(cmd_line, "dump settings") == 0) {
+        const AppSettingsSnapshot *s = &g_rt.committed_settings;
+        fprintf(reply, "OK settings\nwindow.title=%s\nwindow.size=%.9g,%.9g\ntext.size=%.9g\nEND\n",
+                s->title, s->window_size.x, s->window_size.y, s->font_size);
     } else if (strcmp(cmd_line, "dump state") == 0) {
         ctl_write_state_dump(reply, g_rt.state_schema, g_rt.app_state, NULL);
     } else if (strncmp(cmd_line, "dump state ", 11) == 0) {

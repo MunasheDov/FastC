@@ -16,7 +16,7 @@
 #include <sys/mman.h>
 #endif
 
-#include "plugin_api.h"
+#include "fastc.h"
 #include "platform_ext.h"
 #include "input_schema.h"
 #include "guest_ipc.h"
@@ -66,6 +66,9 @@ typedef struct {
     int   win_h;
 
     /* Live plugin & state */
+    App         app; /* runtime/settings; never part of migrated AppState */
+    char        app_title[256];
+    AppSettingsSnapshot committed_settings;
     PluginProcs procs;
     PluginProcs prev_procs;
     int         active_gen;
@@ -201,6 +204,8 @@ int    platform_levenshtein(const char *a, const char *b);
 const char *platform_suggest(const char *got, const char *const *candidates, int count);
 
 /* ---- jit_host.c (OS-agnostic JIT, bounds, Marshal, clang, eval, VM arenas) ---- */
+void  jit_settings_commit(void);
+void  jit_settings_restore(const AppSettingsSnapshot *settings);
 void  jit_host_init_arenas(void);
 void  jit_host_shutdown_arenas(void);
 void  jit_host_swap_arena(void);

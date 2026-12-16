@@ -1,0 +1,245 @@
+/* Keyed, host-owned UI. Microui is only a command encoder here. */
+#include "fastc.h"
+#include <stdlib.h>
+#include <stdio.h>
+#include <stdarg.h>
+#include <string.h>
+
+#define UI_MAX_WIDGETS 1024
+#define UI_MAX_SCOPES 64
+#define UI_TEXT_BYTES 65536
+
+typedef struct UINode {
+    UIWidget w;
+    unsigned long long key;
+    int parent, row, interactive;
+    int first_child, last_child, next_sibling;
+    F32 natural[2];
+    mu_Rect rect, clip;
+    UISignal signal;
+    F32 progress;
+} UINode;
+typedef struct { unsigned long long key; mu_Rect rect, clip; U32 flags; } UICache;
+struct UIStorage {
+    mu_Context *ctx;
+    UINode nodes[UI_MAX_WIDGETS];
+    UICache previous[UI_MAX_WIDGETS];
+    int count, previous_count, parent, depth, stack[UI_MAX_SCOPES];
+    int sizes, text_used, valid_previous;
+    UISize widths[UI_MAX_SCOPES], heights[UI_MAX_SCOPES];
+    char strings[UI_TEXT_BYTES];
+    unsigned long long active, focus, hover;
+    int screen_w, screen_h;
+};
+void fastc_register_bounds(App *app, void (*reg)(void *, usize)) {
+    if (app && app->ui && reg) reg(app->ui, sizeof(*app->ui));
+}
+UISize ui_px(F32 v) { UISize s = {UI_SIZE_PX,v}; return s; }
+UISize ui_fill(void) { UISize s = {UI_SIZE_FILL,1}; return s; }
+UISize ui_percent(F32 v) { UISize s = {UI_SIZE_PERCENT,v}; return s; }
+UISize ui_text_size(void) { UISize s = {UI_SIZE_TEXT,0}; return s; }
+UISize ui_children_size(void) { UISize s = {UI_SIZE_CHILDREN,0}; return s; }
+static F32 positive(F32 x) { return x > 0 ? x : 0; }
+static mu_Rect intersect(mu_Rect a, mu_Rect b) {
+    int x=Max(a.x,b.x), y=Max(a.y,b.y);
+    return mu_rect(x,y,Max(0,Min(a.x+a.w,b.x+b.w)-x),Max(0,Min(a.y+a.h,b.y+b.h)-y));
+}
+static int inside(mu_Rect r, F32 x, F32 y) { return x>=r.x && y>=r.y && x<r.x+r.w && y<r.y+r.h; }
+static unsigned long long hash_key(unsigned long long seed, const char *s) {
+    unsigned long long h=seed?seed:1469598103934665603ULL;
+    h*=1099511628211ULL; /* Separate path components, including empty keys. */
+    for (; s && *s; ++s) { h^=(U8)*s; h*=1099511628211ULL; }
+    return h?h:1;
+}
+static void ui_fail(const char *message) { fprintf(stderr,"FastC UI: %s\n",message); abort(); }
+static UINode *node(UIWidget *w) { return (UINode *)w; }
+static UINode *build(App *app, const char *key, int row, int interactive) {
+    UIStorage *u=app->ui;
+    if (!u || !u->count) ui_fail("build outside an initialized frame");
+    if (u->count>=UI_MAX_WIDGETS) ui_fail("widget capacity exceeded");
+    UINode *n=&u->nodes[u->count++]; memset(n,0,sizeof(*n));
+    UINode *parent=&u->nodes[u->parent];
+    int index=u->count-1;
+    if(parent->last_child) u->nodes[parent->last_child].next_sibling=index;
+    else parent->first_child=index;
+    parent->last_child=index;
+    n->parent=u->parent; n->row=row; n->interactive=interactive; n->progress=-1;
+    n->key=hash_key(u->nodes[u->parent].key,key);
+    n->w.width=row>=0?ui_children_size():ui_text_size();
+    n->w.height=row>=0?ui_children_size():ui_text_size();
+    n->w.gap=6; n->w.padding=interactive?6:0;
+    n->w.color=mu_color(235,235,235,255); n->w.background=mu_color(55,59,66,255);
+    if (interactive) n->w.flags=UI_INTERACTIVE|UI_DRAW_BACKGROUND;
+    if (u->sizes) { n->w.width=u->widths[u->sizes-1]; n->w.height=u->heights[u->sizes-1]; }
+    if (u->valid_previous && interactive) {
+        n->signal.hovered=u->hover==n->key;
+        n->signal.pressed=n->signal.hovered && mouse_button_went_down(&app->input,MOUSE_BUTTON_LEFT);
+        if (n->signal.pressed) { u->active=n->key; u->focus=n->key; }
+        n->signal.held=u->active==n->key && mouse_button_is_held(&app->input,MOUSE_BUTTON_LEFT);
+        n->signal.clicked=u->active==n->key && n->signal.hovered && mouse_button_went_up(&app->input,MOUSE_BUTTON_LEFT);
+    }
+    return n;
+}
+static const char *format_text(App *a,const char *fmt,va_list ap) {
+    UIStorage *u=a->ui; int left=UI_TEXT_BYTES-u->text_used;
+    if (left<1) return "";
+    char *p=u->strings+u->text_used;
+    int n=vsnprintf(p,(size_t)left,fmt?fmt:"",ap);
+    if (n<0) { *p=0; n=0; }
+    u->text_used+=Min(n,left-1)+1; return p;
+}
+UIWidget *ui_column(App *a,const char *key) { UINode *n=build(a,key,0,0); return n?&n->w:NULL; }
+UIWidget *ui_row(App *a,const char *key) { UINode *n=build(a,key,1,0); return n?&n->w:NULL; }
+UIWidget *ui_label(App *a,const char *key,const char *fmt,...) {
+    UINode *n=build(a,key,-1,0); if (!n) return NULL;
+    va_list ap; va_start(ap,fmt); n->w.text=format_text(a,fmt,ap); va_end(ap); return &n->w;
+}
+UIWidget *ui_button(App *a,const char *key,const char *fmt,...) {
+    UINode *n=build(a,key,-1,1); if (!n) return NULL;
+    va_list ap; va_start(ap,fmt); n->w.text=format_text(a,fmt,ap); va_end(ap); return &n->w;
+}
+void ui_begin(App *a,UIWidget *w) {
+    UIStorage *u=a->ui; if (!u || !w || u->depth>=UI_MAX_SCOPES) ui_fail("invalid or excessive widget scope");
+    u->stack[u->depth++]=u->parent; u->parent=(int)(node(w)-u->nodes);
+}
+void ui_end(App *a) { UIStorage *u=a->ui; if (u && u->depth) u->parent=u->stack[--u->depth]; }
+void ui_push_size(App *a,UISize w,UISize h) { UIStorage *u=a->ui; if(!u || u->sizes>=UI_MAX_SCOPES) ui_fail("size scope capacity exceeded"); { u->widths[u->sizes]=w; u->heights[u->sizes++]=h; } }
+void ui_pop_size(App *a) { if(a->ui && a->ui->sizes) --a->ui->sizes; }
+UISignal ui_signal(App *a,UIWidget *w) { UISignal s={0}; (void)a; return w && !(w->flags&UI_DISABLED)?node(w)->signal:s; }
+B32 ui_clicked(App *a,UIWidget *w) { return ui_signal(a,w).clicked; }
+UIWidget *ui_checkbox(App *a,const char *key,B32 *v,const char *label) {
+    UIWidget *w=ui_button(a,key,"%s %s",*v?"[x]":"[ ]",label);
+    if(ui_clicked(a,w)) { *v=!*v; node(w)->signal.changed=1; } return w;
+}
+UIWidget *ui_slider(App *a,const char *key,F32 *v,F32 low,F32 high) {
+    UIWidget *w=ui_button(a,key,"%.2f",(double)*v); if(!w) return NULL;
+    if (!a->ui->sizes) w->width=ui_px(180);
+    UINode *n=node(w);
+    if(n->signal.held || n->signal.pressed) {
+        for(int i=0;i<a->ui->previous_count;i++) if(a->ui->previous[i].key==n->key) {
+            mu_Rect r=a->ui->previous[i].rect;
+            F32 t=r.w>0?(a->input.mouse_x-r.x)/(F32)r.w:0;
+            F32 next=low+Clamp(0,t,1)*(high-low);
+            n->signal.changed=next!=*v; *v=next; break;
+        }
+    }
+    n->progress=high>low?Clamp(0,(*v-low)/(high-low),1):0; return w;
+}
+UIWidget *ui_progress(App *a,const char *key,F32 v) {
+    UIWidget *w=ui_label(a,key,""); if(w) { w->flags|=UI_DRAW_BACKGROUND; w->width=ui_px(180); w->height=ui_px(20); node(w)->progress=Clamp(0,v,1); } return w;
+}
+UIWidget *ui_textbox(App *a,const char *key,char *buf,S32 cap) {
+    if(!buf || cap<=0) ui_fail("textbox requires a buffer and positive capacity");
+    int length=0; while(length<cap && buf[length]) length++;
+    if(length==cap) ui_fail("textbox buffer is not terminated within capacity");
+    UIWidget *w=ui_button(a,key,"%s",buf); if(!w) return NULL;
+    if(!a->ui->sizes) w->width=ui_px(220);
+    int enabled=1;
+    for(int i=0;i<a->ui->previous_count;i++) if(a->ui->previous[i].key==node(w)->key) { enabled=!(a->ui->previous[i].flags&UI_DISABLED); break; }
+    if(a->ui->focus==node(w)->key && enabled) {
+        int len=(int)strlen(buf);
+        if((key_went_down(&a->input,KEY_BACKSPACE)||key_repeat(&a->input,KEY_BACKSPACE)) && len) {
+            do { --len; } while(len && ((U8)buf[len]&0xc0)==0x80); buf[len]=0; node(w)->signal.changed=1;
+        }
+        U32 bytes=Min(a->input.text_len,(U32)HOST_TEXT_INPUT_MAX);
+        for(U32 i=0;i<bytes;) {
+            U8 ch=(U8)a->input.text[i];
+            U32 size=ch<0x80?1:ch>=0xc2 && ch<=0xdf?2:ch>=0xe0 && ch<=0xef?3:ch>=0xf0 && ch<=0xf4?4:0;
+            if(!size || ch<32 || ch==127) { i++; continue; }
+            if(i+size>bytes) break;
+            int valid=1;
+            for(U32 j=1;j<size;j++) if(((U8)a->input.text[i+j]&0xc0)!=0x80) valid=0;
+            if(size>=3) { U8 second=(U8)a->input.text[i+1]; if((ch==0xe0 && second<0xa0)||(ch==0xed && second>=0xa0)||(ch==0xf0 && second<0x90)||(ch==0xf4 && second>=0x90)) valid=0; }
+            if(!valid) { i++; continue; }
+            if(size>(U32)(cap-1-len)) break;
+            memcpy(buf+len,a->input.text+i,size); len+=(int)size; i+=size; node(w)->signal.changed=1;
+        }
+        buf[len]=0; w->text=buf;
+        if(key_went_down(&a->input,KEY_ESCAPE)) a->ui->focus=0;
+    } return w;
+}
+static F32 intrinsic(App *a,int idx,int axis) {
+    UINode *n=&a->ui->nodes[idx]; UISize s=axis?n->w.height:n->w.width;
+    F32 text=0;
+    if(n->w.text && *n->w.text) text=axis?a->text.size:(a->host && a->host->measure_text?a->host->measure_text(0,a->text.size,n->w.text,(S32)strlen(n->w.text)):(F32)strlen(n->w.text)*a->text.size*.55f);
+    F32 children=0; int count=0;
+    for(int i=n->first_child;i;i=a->ui->nodes[i].next_sibling) {
+        F32 v=intrinsic(a,i,axis); if(axis==(n->row?0:1)) children+=v; else children=Max(children,v); count++;
+    }
+    if(count>1 && axis==(n->row?0:1)) children+=(count-1)*positive(n->w.gap);
+    F32 v=s.kind==UI_SIZE_PX?s.value:((s.kind==UI_SIZE_TEXT?text:Max(text,children))+2*positive(n->w.padding));
+    n->natural[axis]=positive(v); return n->natural[axis];
+}
+static F32 resolve(UISize s,F32 natural,F32 available) {
+    if(s.kind==UI_SIZE_PX) return positive(s.value);
+    if(s.kind==UI_SIZE_PERCENT) return positive(available*s.value);
+    if(s.kind==UI_SIZE_FILL) return positive(available);
+    return natural;
+}
+static void layout(App *a,int idx,mu_Rect rect,mu_Rect clip) {
+    UIStorage *u=a->ui; UINode *n=&u->nodes[idx]; n->rect=rect; n->clip=intersect(rect,clip);
+    int pad=(int)positive(n->w.padding), axis=n->row?0:1, count=0, fills=0;
+    mu_Rect inner=mu_rect(rect.x+pad,rect.y+pad,Max(0,rect.w-2*pad),Max(0,rect.h-2*pad));
+    F32 available=axis?inner.h:inner.w, used=0;
+    for(int i=n->first_child;i;i=u->nodes[i].next_sibling) {
+        UINode *c=&u->nodes[i]; UISize s=axis?c->w.height:c->w.width;
+        count++; if(s.kind==UI_SIZE_FILL) fills++; else used+=resolve(s,c->natural[axis],available);
+    }
+    used+=Max(0,count-1)*positive(n->w.gap); F32 share=fills?positive(available-used)/fills:0, cursor=axis?inner.y:inner.x;
+    for(int i=n->first_child;i;i=u->nodes[i].next_sibling) {
+        UINode *c=&u->nodes[i]; F32 w=resolve(c->w.width,c->natural[0],inner.w), h=resolve(c->w.height,c->natural[1],inner.h);
+        if(axis==0 && c->w.width.kind==UI_SIZE_FILL) w=share;
+        if(axis==1 && c->w.height.kind==UI_SIZE_FILL) h=share;
+        mu_Rect r=mu_rect(axis?inner.x:(int)cursor,axis?(int)cursor:inner.y,(int)w,(int)h);
+        layout(a,i,r,intersect(n->clip,inner)); cursor+=(axis?h:w)+positive(n->w.gap);
+    }
+}
+void fastc_init(App *a,mu_Context *ctx,const HostAPI *host) {
+    memset(a,0,sizeof(*a)); a->host=host; a->text.size=18; a->window.title="FastC";
+    a->ui=(UIStorage *)calloc(1,sizeof(UIStorage)); if(!a->ui) ui_fail("allocation failed"); a->ui->ctx=ctx;
+}
+void fastc_reset_ui(App *a) { if(a->ui) { mu_Context *ctx=a->ui->ctx; memset(a->ui,0,sizeof(*a->ui)); a->ui->ctx=ctx; } }
+void fastc_shutdown(App *a) { free(a->ui); a->ui=NULL; }
+void fastc_begin(App *a,FrameInput *in,Arena *arena) {
+    (void)arena; if(in) a->input=*in; UIStorage *u=a->ui; if(!u) return;
+    u->valid_previous=u->previous_count>0 && !a->input.resized && u->screen_w==a->input.screen_w && u->screen_h==a->input.screen_h;
+    u->hover=0;
+    if(!u->valid_previous) u->active=0;
+    if(u->valid_previous) for(int i=u->previous_count-1;i>=0;i--) {
+        UICache *c=&u->previous[i];
+        if((c->flags&UI_INTERACTIVE) && !(c->flags&UI_DISABLED) && inside(c->clip,a->input.mouse_x,a->input.mouse_y)) { u->hover=c->key; break; }
+    }
+    if(mouse_button_went_down(&a->input,MOUSE_BUTTON_LEFT)) { u->active=0; if(!u->hover) u->focus=0; }
+    u->count=1; u->parent=0; u->depth=u->sizes=u->text_used=0;
+    memset(&u->nodes[0],0,sizeof(UINode)); u->nodes[0].key=1469598103934665603ULL;
+    u->nodes[0].parent=-1; u->nodes[0].w.padding=10; u->nodes[0].w.gap=6; u->nodes[0].progress=-1;
+}
+FrameOutput fastc_end(App *a) {
+    if(!(a->text.size>0)) a->text.size=18;
+    FrameOutput out={0}; out.did_draw=1; out.want_continuous_redraw=1; out.font_px=a->text.size; out.window_title=a->window.title;
+    out.window_size=a->window.size;
+    UIStorage *u=a->ui; if(!u) return out;
+    intrinsic(a,0,0); intrinsic(a,0,1);
+    mu_Rect screen=mu_rect(0,0,Max(0,a->input.screen_w),Max(0,a->input.screen_h)); layout(a,0,screen,screen);
+    mu_Context *ctx=u->ctx;
+    if(ctx) { mu_begin(ctx); ctx->clip_stack.items[0]=screen; ctx->clip_stack.idx=1; mu_draw_rect(ctx,screen,mu_color(27,29,34,255)); }
+    u->previous_count=0;
+    for(int i=1;i<u->count;i++) {
+        UINode *n=&u->nodes[i];
+        UICache *c=&u->previous[u->previous_count++]; c->key=n->key; c->rect=n->rect; c->clip=n->clip; c->flags=n->w.flags;
+        if(n->w.flags&UI_DISABLED) { if(u->active==n->key) u->active=0; if(u->focus==n->key) u->focus=0; }
+        if(n->signal.hovered && !(n->w.flags&UI_DISABLED)) out.want_hand_cursor=1;
+        if(!ctx || n->clip.w<=0 || n->clip.h<=0) continue;
+        mu_push_clip_rect(ctx,n->clip);
+        mu_Color bg=n->w.background;
+        if(n->signal.hovered && !(n->w.flags&UI_DISABLED)) { bg.r=(U8)Min(255,bg.r+20); bg.g=(U8)Min(255,bg.g+20); bg.b=(U8)Min(255,bg.b+20); }
+        if(n->w.flags&UI_DRAW_BACKGROUND) mu_draw_rect(ctx,n->rect,bg);
+        if(n->progress>=0) { mu_Rect r=n->rect; r.w=(int)(r.w*n->progress); mu_draw_rect(ctx,r,mu_color(55,112,165,255)); }
+        if(n->w.text && *n->w.text) mu_draw_text(ctx,FONT_REGULAR_TAG,n->w.text,-1,mu_vec2(n->rect.x+(int)n->w.padding,n->rect.y+(int)n->w.padding),n->w.color);
+        mu_pop_clip_rect(ctx);
+    }
+    if(ctx) { mu_pop_clip_rect(ctx); mu_end(ctx); }
+    if(mouse_button_went_up(&a->input,MOUSE_BUTTON_LEFT) || !mouse_button_is_held(&a->input,MOUSE_BUTTON_LEFT)) u->active=0;
+    u->screen_w=a->input.screen_w; u->screen_h=a->input.screen_h;
+    return out;
+}

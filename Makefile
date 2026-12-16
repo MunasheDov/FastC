@@ -15,7 +15,7 @@ UNRAVEL_OBJS := $(patsubst third_party/unravel/%.c,build/unravel/%.o,$(UNRAVEL_S
 UNRAVEL_LIB  := build/libunravel.a
 
 BACKEND_SRC  ?= host/backend_x11_gl.c
-HOST_SRCS    := host/main.c host/jit_host.c host/cmd_core.c host/probes.c host/audio.c host/guest.c host/stdio_transport.c $(BACKEND_SRC)
+HOST_SRCS    := host/main.c host/jit_host.c host/cmd_core.c host/probes.c host/audio.c host/guest.c host/stdio_transport.c host/ui.c $(BACKEND_SRC)
 HOST_INC     := -Ithird_party/unravel -Ithird_party/microui -Ithird_party/stb -Iinclude -Ihost -I$(HOME)/.local/include
 
 # Build Unravel once quietly into a static library so host rebuilds are sub-second & warning-clean
@@ -33,6 +33,20 @@ fastc: $(UNRAVEL_LIB)
 
 all: fastc
 
+.PHONY: test-render
+test-render:
+	@mkdir -p build
+	$(CC) -O0 -Wall -Wextra -ffunction-sections -fdata-sections $(HOST_INC) \
+	  tests/guest_render_test.c third_party/microui/microui.c \
+	  -Wl,--gc-sections -lm -o build/guest-render-test
+	./build/guest-render-test
+
+.PHONY: test-ui
+test-ui:
+	@mkdir -p build
+	$(CC) -O0 -Wall -Wextra $(HOST_INC) tests/ui_test.c host/ui.c third_party/microui/microui.c -lm -o build/ui-test
+	./build/ui-test
+
 run-demo: fastc
 	./bin/fastc --app apps/demo
 
@@ -44,7 +58,7 @@ run-tetris: fastc
 APP ?= demo
 export:
 	@mkdir -p bin
-	$(CC) -O0 -Wall -Wextra $(HOST_INC) -Iapps/$(APP) -o bin/$(APP)-standalone export/main.c apps/$(APP)/app.c host/backend_x11_gl.c host/jit_host.c host/cmd_core.c host/probes.c host/audio.c host/guest.c third_party/microui/microui.c $(UNRAVEL_LIB) $(LIBS) -ldl -lasound
+	$(CC) -O0 -Wall -Wextra $(HOST_INC) -Iapps/$(APP) -o bin/$(APP)-standalone export/main.c export/guest_adapter.c host/ui.c host/stdio_transport.c apps/$(APP)/app.c host/backend_x11_gl.c host/jit_host.c host/cmd_core.c host/probes.c host/audio.c host/guest.c third_party/microui/microui.c $(UNRAVEL_LIB) $(LIBS) -ldl -lasound
 
 # Freestanding WASM export (clang wasm32, no emscripten/wasi sysroot):
 #   make wasm APP=tetris   ->   bin/<app>.wasm (+ export/wasm_host.js to run)
@@ -59,7 +73,7 @@ wasm:
 	  -Wl,--export=fastc_inject_text -Wl,--export=fastc_inject_wheel -Wl,--export=fastc_resize \
 	  -Wl,--export=memory -Wl,--allow-undefined \
 	  -o bin/$(APP).wasm export/wasm_main.c export/backend_wasm.c export/freestanding.c export/wasm-shim.c \
-	     apps/$(APP)/app.c third_party/microui/microui.c
+	     apps/$(APP)/app.c export/guest_adapter.c host/ui.c third_party/microui/microui.c
 
 clean:
 	rm -rf build bin

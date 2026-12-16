@@ -53,6 +53,7 @@ static Cursor     g_cur_hand   = 0;
 static int        g_last_hand  = -1;
 static char       g_clip_text[1024];
 static char       g_last_title[256];
+static int        g_desired_w, g_desired_h;
 
 static unsigned char *load_file_bytes(const char *path) {
     FILE *f = fopen(path, "rb");
@@ -471,6 +472,20 @@ void backend_present(mu_Context *ctx, const FrameOutput *out, Vec2 mp, int win_w
     if (out->window_title && out->window_title[0]) {
         backend_set_window_title(out->window_title);
     }
+    /* Cache requests, not observed geometry: leave subsequent user resizes alone.
+       Bound conversion to X11's 16-bit dimensions (also rejects NaN/infinity). */
+    int desired_w = 0, desired_h = 0;
+    if (out->window_size.x > 0.0f && out->window_size.x <= 65535.0f &&
+        out->window_size.y > 0.0f && out->window_size.y <= 65535.0f) {
+        desired_w = Max(1, (int)out->window_size.x);
+        desired_h = Max(1, (int)out->window_size.y);
+    }
+    if (desired_w != g_desired_w || desired_h != g_desired_h) {
+        g_desired_w = desired_w;
+        g_desired_h = desired_h;
+        if (desired_w && desired_h && (desired_w != win_w || desired_h != win_h))
+            XResizeWindow(g_dpy, g_win, (unsigned)desired_w, (unsigned)desired_h);
+    }
     backend_set_cursor_hand(out->want_hand_cursor);
     render_mu_commands(ctx, win_w, win_h, out->font_px > 0.0f ? out->font_px : 16.0f);
     render_overlays(out, mp, win_w, win_h);
@@ -546,6 +561,7 @@ static int keysym_to_mu_key(KeySym ks) {
 /* ---- Backend Lifecycle & Event Pump ---- */
 int backend_init(int headless, int win_w, int win_h) {
     g_headless = headless;
+    g_desired_w = g_desired_h = 0;
     if (headless) {
         init_fonts();
         return 1;
@@ -590,6 +606,7 @@ int backend_init(int headless, int win_w, int win_h) {
 }
 
 void backend_shutdown(void) {
+    g_desired_w = g_desired_h = 0;
     if (!g_headless && g_dpy) {
         if (g_glc) glXDestroyContext(g_dpy, g_glc);
         if (g_win) XDestroyWindow(g_dpy, g_win);
@@ -614,12 +631,31 @@ static int backend_mouse_button_index(unsigned int button) {
 
 void backend_pump_events(void) {
     if (g_headless || !g_dpy) return;
+    /* Authoritative geometry sync: ConfigureNotify can be missed/coalesced
+       (and split-mode Guests never see X11 at all), so re-read the actual
+       window size each pump. Cheap (cached by server) and always right. */
+    {
+        XWindowAttributes xa;
+        if (g_win != None && XGetWindowAttributes(g_dpy, g_win, &xa)) {
+            if (xa.width != g_rt.win_w || xa.height != g_rt.win_h) {
+                g_rt.win_w = xa.width;
+                g_rt.win_h = xa.height;
+                g_rt.pending_resized = 1;
+            }
+        }
+    }
     while (XPending(g_dpy)) {
         XEvent ev;
         XNextEvent(g_dpy, &ev);
         /* FrameInput is constructed by input_prefill_frame() after this pump:
            backend only updates persistent state + pending edge queues. */
         switch (ev.type) {
+            case Expose:
+                /* Event-driven apps may have stopped drawing before the WM
+                   maps/unobscures the window. Its framebuffer must be repainted
+                   even when no input or size change accompanies exposure. */
+                g_rt.force_redraw = 1;
+                break;
             case ClientMessage:
                 if ((Atom)ev.xclient.data.l[0] == g_wm_delete) g_rt.running = 0;
                 break;

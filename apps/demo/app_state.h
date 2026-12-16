@@ -1,9 +1,7 @@
-/* Pure-data Marshal-migratable state for the tiny Demo plugin */
-
+/* User-owned persistent data; Marshal schema/ABI adapters are host-generated.
+ * Window settings, font configuration, and UI runtime live in the host context.
+ */
 typedef struct {
-    int32  counter;
-    int32  step_size;
-    float  font_px;
-    int32  accent_idx;
-    int32  redraw_frames;
+    int32 counter;
+    int32 step_size;
 } AppState;

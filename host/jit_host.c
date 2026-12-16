@@ -8,6 +8,24 @@
 __attribute__((weak)) void platform_init_app_extensions(void) {}
 __attribute__((weak)) void platform_shutdown_app_extensions(void) {}
 
+void jit_settings_restore(const AppSettingsSnapshot *settings) {
+    g_rt.committed_settings = *settings;
+    g_rt.committed_settings.title[255] = 0;
+    memcpy(g_rt.app_title, g_rt.committed_settings.title, sizeof(g_rt.app_title));
+    g_rt.app.window.title = g_rt.app_title;
+    g_rt.app.window.size = settings->window_size;
+    g_rt.app.text.size = settings->font_size;
+}
+
+void jit_settings_commit(void) {
+    AppSettingsSnapshot settings = {0};
+    snprintf(settings.title, sizeof(settings.title), "%s",
+             g_rt.app.window.title ? g_rt.app.window.title : "FastC");
+    settings.window_size = g_rt.app.window.size;
+    settings.font_size = g_rt.app.text.size;
+    jit_settings_restore(&settings);
+}
+
 /* ---- Timing & Status ---- */
 double platform_now_sec(void) {
     struct timespec ts;
@@ -853,22 +871,27 @@ typedef struct {
     TccBoundNewRegionFn bound_reg;
 } JitSlot;
 
-/* Keep only 2 live slots: active_gen and prev_gen (for instant rollback), freeing older ones! */
-static JitSlot g_slots[2] = { {0, NULL, NULL}, {0, NULL, NULL} };
+/* Active, rollback, and an uncommitted candidate. Failed migration must not evict rollback code. */
+static JitSlot g_slots[3] = { {0, NULL, NULL}, {0, NULL, NULL}, {0, NULL, NULL} };
 static int     g_next_gen = 0;
 
 static JitSlot *find_slot(int gen) {
     if (gen <= 0) return NULL;
-    for (int i = 0; i < 2; i++) {
+    for (int i = 0; i < 3; i++) {
         if (g_slots[i].gen == gen && g_slots[i].state) return &g_slots[i];
     }
     return NULL;
 }
 
 static void store_new_slot(int gen, TCCState *s, TccBoundNewRegionFn reg) {
-    /* Replace whichever slot is NOT the current active_gen (so active_gen becomes rollback slot) */
     int target = 0;
-    if (g_slots[0].gen == g_rt.active_gen && g_rt.active_gen > 0) target = 1;
+    for (int i = 0; i < 3; i++) {
+        if (!g_slots[i].state ||
+            (g_slots[i].gen != g_rt.active_gen && g_slots[i].gen != g_rt.prev_gen)) {
+            target = i;
+            break;
+        }
+    }
     if (g_slots[target].state) {
         tcc_delete(g_slots[target].state);
     }
@@ -943,6 +966,9 @@ static void call_step_sret(FrameOutput *dest, void *state, Arena *arena,
 #pragma GCC diagnostic pop
 #endif
 
+/* UIStorage is opaque: the UI implementation registers its own allocation. */
+extern void fastc_register_bounds(App *app, void (*reg)(void *, usize));
+
 static void register_jit_bounds_state(TccBoundNewRegionFn reg, void *app_state, U64 app_state_sz,
                                       mu_Context *mu_ctx, const HostAPI *host_api, Arena *frame_arena) {
     if (!g_rt.use_bounds || !reg) return;
@@ -953,6 +979,9 @@ static void register_jit_bounds_state(TccBoundNewRegionFn reg, void *app_state, 
         if (g_rt.extensions[i].extra_region && g_rt.extensions[i].extra_size > 0)
             reg(g_rt.extensions[i].extra_region, (size_t)g_rt.extensions[i].extra_size);
     }
+    fastc_register_bounds(&g_rt.app, reg);
+    reg(&g_rt.app, sizeof(g_rt.app));
+    reg(g_rt.app_title, sizeof(g_rt.app_title));
     if (mu_ctx)               reg(mu_ctx, sizeof(mu_Context));
     if (host_api)             reg((void *)host_api, sizeof(HostAPI));
     if (frame_arena)          reg(frame_arena, sizeof(Arena));
@@ -974,6 +1003,10 @@ void bind_probe_mu_symbols(TCCState *s);
 
 static void bind_host_mu_symbols(TCCState *s) {
     #define SYM(fn) tcc_add_symbol(s, #fn, (const void *)(fn))
+    SYM(ui_px); SYM(ui_fill); SYM(ui_percent); SYM(ui_text_size); SYM(ui_children_size);
+    SYM(ui_column); SYM(ui_row); SYM(ui_button); SYM(ui_label); SYM(ui_checkbox);
+    SYM(ui_slider); SYM(ui_textbox); SYM(ui_progress); SYM(ui_begin); SYM(ui_end);
+    SYM(ui_push_size); SYM(ui_pop_size); SYM(ui_signal); SYM(ui_clicked);
     SYM(mu_init); SYM(mu_begin); SYM(mu_end); SYM(mu_set_focus);
     SYM(mu_get_id); SYM(mu_push_id); SYM(mu_pop_id);
     SYM(mu_push_clip_rect); SYM(mu_pop_clip_rect); SYM(mu_get_clip_rect);
@@ -1010,6 +1043,46 @@ static void tcc_err_cb(void *opaque, const char *msg) {
     }
 }
 
+/* Native bridges keep runtime ownership out of app-authored state. */
+static void fastc_keep_title(void) {
+    jit_settings_commit();
+}
+static int fastc_text_width(mu_Font font, const char *text, int len) {
+    if (len < 0) len = (int)strlen(text);
+    return (int)g_rt.host_api.measure_text((S32)(usize)font, g_rt.app.text.size, text, len);
+}
+static int fastc_text_height(mu_Font font) { (void)font; return (int)g_rt.app.text.size; }
+static void fastc_prepare_context(mu_Context *ctx) {
+    mu_init(ctx);
+    ctx->text_width = fastc_text_width;
+    ctx->text_height = fastc_text_height;
+}
+static void fastc_plugin_init(void *state, mu_Context *ctx, const HostAPI *host) {
+    fastc_prepare_context(ctx);
+    fastc_init(&g_rt.app, ctx, host);
+    jit_register_bounds(g_rt.active_gen, state, g_rt.app_state_sz, ctx, host, &g_rt.frame_arena);
+    if (g_rt.procs.setup) g_rt.procs.setup(&g_rt.app, state);
+    fastc_keep_title();
+}
+static void fastc_plugin_reload(void *state, mu_Context *ctx, const HostAPI *host) {
+    (void)state;
+    if (!g_rt.app.ui) fastc_init(&g_rt.app, ctx, host);
+    fastc_prepare_context(ctx);
+    fastc_reset_ui(&g_rt.app);
+    jit_register_bounds(g_rt.active_gen, state, g_rt.app_state_sz, ctx, host, &g_rt.frame_arena);
+}
+static FrameOutput fastc_plugin_step(void *state, Arena *arena, mu_Context *ctx,
+                                    FrameInput input, InputPrev prev) {
+    (void)ctx; (void)prev;
+    fastc_begin(&g_rt.app, &input, arena);
+    g_rt.procs.draw(&g_rt.app, state);
+    FrameOutput out = fastc_end(&g_rt.app);
+    jit_settings_commit();
+    out.window_title = g_rt.app_title;
+    return out;
+}
+static void fastc_plugin_shutdown(void *state) { (void)state; fastc_shutdown(&g_rt.app); }
+
 int jit_compile_app(PluginProcs *procs, double *out_ms) {
     double t0 = platform_now_sec();
     g_jit_err_buf[0] = '\0';
@@ -1042,12 +1115,16 @@ int jit_compile_app(PluginProcs *procs, double *out_ms) {
     tcc_set_lib_path(s, "/home/munashe/.local/lib/tcc");
     bind_host_mu_symbols(s);
 
-    if (tcc_add_file(s, g_rt.app_c_path) == -1 || tcc_relocate(s) < 0) {
+    if (tcc_add_file(s, g_rt.app_c_path) == -1 ||
+        tcc_compile_string(s, "#include \"plugin_api.h\"\n#include \"app_state.h\"\n"
+                              "U64 fastc_generated_state_size(void) { return sizeof(AppState); }\n") == -1 ||
+        tcc_relocate(s) < 0) {
         if (out_ms) *out_ms = (platform_now_sec() - t0) * 1000.0;
         tcc_delete(s);
         return 0;
     }
 
+    memset(procs, 0, sizeof(*procs));
     procs->api_version = tcc_get_symbol(s, "app_api_version");
     procs->state_size  = tcc_get_symbol(s, "app_state_size");
     procs->init        = tcc_get_symbol(s, "app_init");
@@ -1055,6 +1132,15 @@ int jit_compile_app(PluginProcs *procs, double *out_ms) {
     procs->step        = tcc_get_symbol(s, "app_step");
     procs->shutdown    = tcc_get_symbol(s, "app_shutdown");
 
+    procs->draw = tcc_get_symbol(s, "draw");
+    procs->setup = tcc_get_symbol(s, "setup");
+    if (procs->draw && !procs->step) {
+        procs->state_size = tcc_get_symbol(s, "fastc_generated_state_size");
+        procs->init = fastc_plugin_init;
+        procs->reloaded = fastc_plugin_reload;
+        procs->step = fastc_plugin_step;
+        procs->shutdown = fastc_plugin_shutdown;
+    }
     if (!procs->state_size || !procs->init || !procs->reloaded || !procs->step || !procs->shutdown) {
         tcc_delete(s);
         return 0;
@@ -1119,6 +1205,27 @@ int jit_reload_app(int force, int *out_cached, int *out_crashed, int *out_repro_
     }
     if (out_compile_ms) *out_compile_ms = compile_ms;
 
+    int migrated = 0;
+    double migrate_ms = 0.0;
+    U64 next_sz = next_procs.state_size();
+    char *next_schema = jit_read_schema_for_marshal(g_rt.app_state_path);
+    void *next_state = NULL;
+    int schema_changed = !next_schema || !g_rt.state_schema ||
+                         strcmp(next_schema, g_rt.state_schema) != 0;
+    if (schema_changed || next_sz != g_rt.app_state_sz) {
+        next_state = next_sz ? calloc(1, (size_t)next_sz) : NULL;
+        if (!next_state || !next_schema ||
+            !jit_migrate_state_marshal(g_rt.state_schema, g_rt.app_state,
+                                      next_schema, next_state, next_sz, &migrate_ms)) {
+            free(next_state);
+            free(next_schema);
+            snprintf(g_jit_err_buf, sizeof(g_jit_err_buf), "MIGRATION: candidate rejected; active state unchanged");
+            jit_populate_compile_error(g_next_gen, g_rt.active_gen, g_jit_err_buf);
+            g_rt.force_redraw = 1;
+            return 0;
+        }
+        migrated = 1;
+    }
     /* Snapshot known-good code & AppState for crash rollback */
     g_rt.prev_procs = g_rt.procs;
     g_rt.prev_gen   = g_rt.active_gen;
@@ -1129,23 +1236,14 @@ int jit_reload_app(int force, int *out_cached, int *out_crashed, int *out_repro_
     free(g_rt.prev_state_schema);
     g_rt.prev_state_schema = g_rt.state_schema ? strdup(g_rt.state_schema) : NULL;
 
-    int migrated = 0;
-    double migrate_ms = 0.0;
-    U64 next_sz = next_procs.state_size();
-    if (state_changed || next_sz != g_rt.app_state_sz) {
-        char *next_schema = jit_read_schema_for_marshal(g_rt.app_state_path);
-        void *next_state  = calloc(1, (size_t)next_sz);
-        if (jit_migrate_state_marshal(g_rt.state_schema, g_rt.app_state, next_schema, next_state, next_sz, &migrate_ms)) {
-            free(g_rt.app_state);
-            free(g_rt.state_schema);
-            g_rt.app_state    = next_state;
-            g_rt.app_state_sz = next_sz;
-            g_rt.state_schema = next_schema;
-            migrated          = 1;
-        } else {
-            free(next_state);
-            free(next_schema);
-        }
+    if (migrated) {
+        free(g_rt.app_state);
+        free(g_rt.state_schema);
+        g_rt.app_state = next_state;
+        g_rt.app_state_sz = next_sz;
+        g_rt.state_schema = next_schema;
+    } else {
+        free(next_schema);
     }
     if (out_migrated)   *out_migrated = migrated;
     if (out_migrate_ms) *out_migrate_ms = migrate_ms;
@@ -1188,6 +1286,7 @@ int jit_reload_app(int force, int *out_cached, int *out_crashed, int *out_repro_
         }
     } else {
         crashed = 1;
+        jit_settings_restore(&g_rt.committed_settings);
         jit_record_and_emit_crash(g_rt.active_gen, g_rt.prev_gen);
         rollback_to_prev();
         g_rt.force_redraw = 1;
@@ -1228,6 +1327,7 @@ FrameOutput jit_safe_step(FrameInput in, InputPrev prev, int *out_crashed) {
         call_step_sret(outp, g_rt.app_state, &g_rt.frame_arena, &g_rt.mu_ctx, g_rt.step_in_scratch, prev,
                        (void *)g_rt.procs.step);
     } else {
+        jit_settings_restore(&g_rt.committed_settings);
         if (out_crashed) *out_crashed = 1;
         if (g_rt.pre_step_state) {
             free(g_rt.repro_state);
@@ -1255,7 +1355,7 @@ FrameOutput jit_safe_step(FrameInput in, InputPrev prev, int *out_crashed) {
 }
 
 typedef void (*EvalEntryFn)(void *st, Arena *arena, mu_Context *ctx, const HostAPI *host,
-                            PluginProcs *procs, FrameInput *in, InputPrev prev, StrBuf *out);
+                            PluginProcs *procs, FrameInput *in, InputPrev prev, StrBuf *out, App *app);
 
 void jit_eval_c_snippet(const char *snippet, FILE *reply, FrameInput *in, InputPrev prev) {
     double t0 = platform_now_sec();
@@ -1280,10 +1380,10 @@ void jit_eval_c_snippet(const char *snippet, FILE *reply, FrameInput *in, InputP
     size_t src_cap = strlen(snippet) + 512;
     char *src = (char *)malloc(src_cap);
     snprintf(src, src_cap,
-             "#include \"plugin_api.h\"\n"
+             "#include \"fastc.h\"\n"
              "#include \"app_state.h\"\n"
              "void eval_entry(AppState *st, Arena *arena, mu_Context *ctx, const HostAPI *host, "
-             "PluginProcs *procs, FrameInput *in, InputPrev prev, StrBuf *out) {\n"
+             "PluginProcs *procs, FrameInput *in, InputPrev prev, StrBuf *out, App *app) {\n"
              "  (void)st; (void)arena; (void)ctx; (void)host; (void)procs; (void)in; (void)prev; (void)out;\n"
              "%s\n"
              "}\n", snippet);
@@ -1319,7 +1419,8 @@ void jit_eval_c_snippet(const char *snippet, FILE *reply, FrameInput *in, InputP
 
     g_bt_count = 0; g_bt_msg[0] = '\0';
     if (tcc_setjmp(s, g_tcc_jmp, NULL) == 0) {
-        entry(g_rt.app_state, &g_rt.frame_arena, &g_rt.mu_ctx, &g_rt.host_api, &g_rt.procs, in, prev, &out_sb);
+        entry(g_rt.app_state, &g_rt.frame_arena, &g_rt.mu_ctx, &g_rt.host_api, &g_rt.procs, in, prev, &out_sb, &g_rt.app);
+        jit_settings_commit();
         double ms = (platform_now_sec() - t0) * 1000.0;
         fprintf(reply, "OK eval_ms=%.2f\n", ms);
         if (out_sb.len > 0) {
@@ -1329,6 +1430,7 @@ void jit_eval_c_snippet(const char *snippet, FILE *reply, FrameInput *in, InputP
         fprintf(reply, "END\n");
     } else {
         double ms = (platform_now_sec() - t0) * 1000.0;
+        jit_settings_restore(&g_rt.committed_settings);
         fprintf(reply, "ERR eval_trap eval_ms=%.2f msg=%s\n", ms, g_bt_msg[0] ? g_bt_msg : "trap");
         for (int i = 0; i < g_bt_count; i++) {
             fprintf(reply, "  #%d %s() at %s:%d\n", i, g_bt_frames[i].func, g_bt_frames[i].file, g_bt_frames[i].line);
@@ -1339,7 +1441,7 @@ void jit_eval_c_snippet(const char *snippet, FILE *reply, FrameInput *in, InputP
 }
 
 void jit_shutdown_all(void) {
-    for (int i = 0; i < 2; i++) {
+    for (int i = 0; i < 3; i++) {
         if (g_slots[i].state) {
             tcc_delete(g_slots[i].state);
             g_slots[i].state = NULL;

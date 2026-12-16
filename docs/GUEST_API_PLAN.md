@@ -1,6 +1,6 @@
 # Guest API and UI redesign plan
 
-Status: proposed API, not implemented. The rewritten apps/demo is an executable-design target and intentionally will not build with the current host API.
+Status: first single-app implementation integrated. Demo, ControlPad, and Tetris use setup/draw and the new UI. The broader multi-plugin/shared-memory architecture in HOT_RELOAD_ARCHITECTURE.md is a separate future milestone, not implemented here.
 
 ## 1. State and ownership
 - AppState is ordinary user-defined persistent data. Marshal supplies schema-driven migration, snapshots, inspection, and editing.
@@ -16,25 +16,29 @@ Status: proposed API, not implemented. The rewritten apps/demo is an executable-
 
 ## 3. Box-first UI core, widget-first ergonomics
 - Replace microui incrementally with a keyed widget tree rebuilt each frame.
-- Use a substantial UIWidget description struct for layout, style, content, and interaction flags.
-- Constructor-like helpers return prefilled descriptions for labels, buttons, rows, columns, and panels; authors can edit fields before submission.
-- Keep computed geometry and retained interaction bookkeeping separate from descriptions.
+- Use a substantial editable UIWidget struct for layout, style, content, and interaction flags.
+- Constructor-like builders take App * directly, create/retrieve keyed widgets in UI-owned storage, attach them to the current parent, and return prefilled UIWidget * pointers. No stack-local descriptions, ui_add submission, or app->ui plumbing in guest code.
+- The host owns frame arenas, formatted-text storage, cleanup, and retained keyed interaction state. Authors neither allocate widgets nor reset arenas.
+- Treat returned widget pointers as frame-scoped handles; never persist them in Marshal-managed AppState, regardless of internal caching.
+- Keep computed geometry and retained interaction bookkeeping separate from author-editable settings. Fields may be edited after construction until layout resolution. Signals use previously resolved geometry; specify first-frame and resize behavior explicitly.
 - Support fixed, content-sized, percentage, and flexible sizing. Specify constraint resolution, overflow, and interaction/layout timing explicitly.
 - Stable keys are separate from visible labels and scoped by parents.
+- Scoped defaults reduce repetitive widget setup: ui_push_size(app, width, height) applies to subsequently built widgets until ui_pop_size(app), restoring previous defaults. Explicit widget field edits override these defaults.
+- ui_clicked(app, widget) is shorthand for ui_signal(app, widget).clicked. Builders still return editable pointers; simple button actions can inline construction without local variables.
 
 Example target API:
 
 ```c
 void draw(App *app, AppState *state) {
-    UIWidget button = ui_button("Increment");
-    button.width = ui_px(140);
-    if (ui_add(app->ui, "increment", &button).clicked) {
+    UIWidget *button = ui_button(app, "increment", "Increment");
+    button->width = ui_px(140);
+    if (ui_signal(app, button).clicked) {
         state->counter++;
     }
 }
 ```
 
-For the demo prototype, App exposes settings as app->window and app->text; ui_begin/ui_end establish parent scopes using the same editable descriptions. ui_labelf formats text into UI-owned frame storage. These spellings remain provisional. Submission copies descriptions and consumes/copies their text for the frame; stack-local descriptions must be safe.
+For the demo prototype, App exposes settings as app->window and app->text. ui_column(app, key) and ui_row(app, key) return editable container pointers like other builders. ui_begin(app, container)/ui_end(app) explicitly establish parent scopes; scoped convenience macros can be added later. ui_label(app, key, format, ...) formats text into host-owned frame storage. All UI operations take App * directly (pure value helpers such as ui_px need no context). These spellings remain provisional.
 
 ## 4. Marshal tooling
 - Present user state and separately described host settings together in inspection tools.
@@ -49,5 +53,12 @@ For the demo prototype, App exposes settings as app->window and app->text; ui_be
 - Compare split/non-split screenshots and interaction behavior; preserve native/WASM export capability.
 - Remove microui and FrameOutput plumbing after replacement coverage is verified.
 
-## Immediate milestone
-Save and commit this plan first. Then rewrite apps/demo against the proposed API without implementing compatibility shims or the new host API. Keep that rewrite visibly marked as intentionally non-building until the platform catches up.
+## Implementation status and remaining work
+- JIT generates state-size metadata; setup is optional, draw required. Legacy ABI remains supported internally. Native/WASM exports use a shared adapter.
+- Marshal still accepts the existing restricted flat, pointer-free AppState schema; this change does not promise arbitrary pointer graphs. Settings use a separate fixed snapshot, not yet a generated Marshal settings inspector.
+- `dump settings` and eval's `App *app` expose settings. Successful frames commit settings; snapshots carry them alongside AppState. Titles are copied into owned storage (255-byte limit).
+- UI uses host-managed fixed-capacity frame storage and keyed previous geometry. Layout is independent of microui; microui remains solely as a transitional command encoder/renderer and for legacy compatibility. FrameOutput is now internal to new guest code.
+- UI limits: 1,023 authored widgets, 64 scopes, 64 KiB frame text; no scrolling, wrapping, selection/IME, keyboard focus navigation, or virtualization yet. Text editing supports UTF-8 append/backspace. Editors apply changes during construction using previous geometry; disabled state must be established in the preceding frame to suppress construction-time edits.
+- ControlPad and Tetris retain core behavior but have simplified visual presentation; Tetris hold/next previews are text rather than miniature blocks.
+- New API window-size requests apply in X11; browser canvas sizing remains browser-owned. Native exports build. WASM sources compile, but linking could not be validated locally because wasm-ld-14 is missing.
+- Still deferred: generated settings reflection/editor, optional typed reload hook, event-driven scheduling, full microui removal, rich textbox/navigation/scrolling, and the separate multi-plugin architecture.

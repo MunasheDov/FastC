@@ -11,6 +11,38 @@
 #include "host_internal.h"
 #include <poll.h>
 #include <signal.h>
+#include <limits.h>
+
+/* The JIT and clang checker use project-relative include paths. Resolve
+   caller-owned paths before switching to the executable's project root. */
+static int startup_paths(int argc, char **argv) {
+    char exe[PATH_MAX], root[PATH_MAX], cwd[PATH_MAX];
+    ssize_t n = readlink("/proc/self/exe", exe, sizeof(exe) - 1);
+    if (n <= 0 || !getcwd(cwd, sizeof(cwd))) return 0;
+    exe[n] = '\0';
+    char *slash = strrchr(exe, '/');
+    if (!slash) return 0;
+    *slash = '\0';
+    snprintf(root, sizeof(root), "%s/..", exe);
+    char resolved[PATH_MAX];
+    if (!realpath(root, resolved)) return 0;
+    for (int i = 1; i + 1 < argc; ++i) {
+        int app = strcmp(argv[i], "--app") == 0;
+        if (!app && strcmp(argv[i], "--status-out") != 0 &&
+            strcmp(argv[i], "--stdio-fifo") != 0) continue;
+        ++i;
+        if (argv[i][0] == '/') continue;
+        char path[PATH_MAX];
+        snprintf(path, sizeof(path), "%s/%s", cwd, argv[i]);
+        /* Existing caller-relative apps win; otherwise accept project-relative
+           apps/demo from bin/ as well as the default project-relative app. */
+        if (app && access(path, F_OK) != 0)
+            snprintf(path, sizeof(path), "%s/%s", resolved, argv[i]);
+        argv[i] = strdup(path);
+        if (!argv[i]) return 0;
+    }
+    return chdir(resolved) == 0;
+}
 
 PlatformRuntime g_rt;
 
@@ -31,6 +63,10 @@ static int flag_present(int argc, char **argv, const char *name) {
 }
 
 int main(int argc, char **argv) {
+    if (!startup_paths(argc, argv)) {
+        fprintf(stderr, "ERR project_root_unavailable (expected fastc in project/bin)\n");
+        return 2;
+    }
     if (flag_present(argc, argv, "--guest")) {
         const char *app_dir = "apps/demo";
         const char *ipc_s = NULL, *crash_s = NULL;
@@ -105,6 +141,11 @@ int main(int argc, char **argv) {
 
     snprintf(g_rt.app_c_path,     sizeof(g_rt.app_c_path),     "%s/app.c",       g_rt.app_dir);
     snprintf(g_rt.app_state_path, sizeof(g_rt.app_state_path), "%s/app_state.h", g_rt.app_dir);
+
+    if (access(g_rt.app_c_path, R_OK) != 0 || access(g_rt.app_state_path, R_OK) != 0) {
+        fprintf(stderr, "ERR app_not_found path=%s (requires readable app.c and app_state.h)\n", g_rt.app_dir);
+        return 2;
+    }
 
     g_rt.status_path = status_out_path ? status_out_path : "/tmp/fastc.log";
     g_rt.status_fp   = fopen(g_rt.status_path, "w");
@@ -314,6 +355,7 @@ split_ready:
     if (g_rt.split_mode) host_supervisor_shutdown();
     probes_shutdown_all();
     if (g_rt.procs.shutdown && g_rt.app_state) g_rt.procs.shutdown(g_rt.app_state);
+    fastc_shutdown(&g_rt.app);
     platform_shutdown_app_extensions();
     free(g_rt.app_state);
     free(g_rt.state_schema);

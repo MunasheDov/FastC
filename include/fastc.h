@@ -1,0 +1,67 @@
+#ifndef FASTC_H
+#define FASTC_H
+#include "plugin_api.h"
+
+/* Persistent desired settings; runtime state is never part of AppState. */
+typedef struct { const char *title; Vec2 size; } AppWindowSettings;
+typedef struct { F32 size; } AppTextSettings;
+typedef struct UIStorage UIStorage;
+typedef struct App {
+    AppWindowSettings window;
+    AppTextSettings text;
+    FrameInput input;
+    const HostAPI *host;
+    UIStorage *ui;
+} App;
+
+typedef enum { UI_SIZE_PX, UI_SIZE_FILL, UI_SIZE_PERCENT, UI_SIZE_TEXT, UI_SIZE_CHILDREN } UISizeKind;
+typedef struct { UISizeKind kind; F32 value; } UISize;
+typedef struct { B32 hovered, pressed, held, clicked, changed; } UISignal;
+enum { UI_DRAW_BACKGROUND = 1, UI_INTERACTIVE = 2, UI_DISABLED = 4 };
+/* Limits: 1023 authored widgets, 64 nested scopes/defaults, 64 KiB formatted
+ * text per frame. Widget/scope exhaustion and invalid textbox buffers fail
+ * deterministically with a diagnostic and abort; formatted text truncates.
+ * Match scope operations and keep below the nesting limit.
+ * Textbox is append/backspace-only (no selection, cursor navigation or IME).
+ * Built-in value editors apply input during construction; UI_DISABLED must
+ * have been set on the preceding frame to suppress those edits.
+ * Editable frame-scoped description. Geometry and identity stay UI-owned.
+ * Percent uses 0..1. Fill shares remaining main-axis space equally; on the
+ * cross axis it fills the parent. Fixed/content overflow is clipped, not shrunk.
+ * Content-sized parents treat fill/percent children as intrinsic-sized. */
+typedef struct UIWidget {
+    UISize width, height;
+    F32 padding, gap;
+    mu_Color color, background;
+    const char *text;
+    U32 flags;
+} UIWidget;
+
+UISize ui_px(F32 value);
+UISize ui_fill(void);
+UISize ui_percent(F32 fraction);
+UISize ui_text_size(void);
+UISize ui_children_size(void);
+UIWidget *ui_column(App *, const char *key);
+UIWidget *ui_row(App *, const char *key);
+UIWidget *ui_button(App *, const char *key, const char *format, ...);
+UIWidget *ui_label(App *, const char *key, const char *format, ...);
+UIWidget *ui_checkbox(App *, const char *key, B32 *value, const char *label);
+UIWidget *ui_slider(App *, const char *key, F32 *value, F32 minimum, F32 maximum);
+UIWidget *ui_textbox(App *, const char *key, char *buffer, S32 capacity);
+UIWidget *ui_progress(App *, const char *key, F32 fraction);
+void ui_begin(App *, UIWidget *);
+void ui_end(App *);
+void ui_push_size(App *, UISize width, UISize height);
+void ui_pop_size(App *);
+/* Signals use last frame's clipped geometry. New keys and resize frames do
+ * not interact. Click means press then release inside the same stable key.
+ * Keys must be unique within a parent; signals are idempotent within a frame. */
+UISignal ui_signal(App *, UIWidget *);
+B32 ui_clicked(App *, UIWidget *);
+void fastc_init(App *, mu_Context *, const HostAPI *);
+void fastc_begin(App *, FrameInput *, Arena *);
+FrameOutput fastc_end(App *);
+void fastc_reset_ui(App *);
+void fastc_shutdown(App *);
+#endif
