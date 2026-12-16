@@ -304,11 +304,14 @@ if (strcmp(cmd_line, "ping") == 0) {
                 g_rt.app_dir, g_rt.active_gen, g_rt.use_bounds, g_rt.headless, g_rt.overlay.active);
     } else if (strcmp(cmd_line, "status") == 0) {
         const char *phase = g_rt.guest_dead ? "guest_dead" : (g_rt.overlay.active ? "overlay" : "running");
-        fprintf(reply, "OK phase=%s app=%s split=%d guest_alive=%d guest_pid=%d gen=%d overlay=%d headless=%d bounds=%d history=%d history_total=%llu stopping=%d mcp_stdio=%d\n",
+        fprintf(reply, "OK phase=%s app=%s split=%d guest_alive=%d guest_pid=%d gen=%d overlay=%d headless=%d bounds=%d history=%d history_total=%llu committed_tick=%llu recovery_error_stage=%s recovery_error_tick=%llu stopping=%d mcp_stdio=%d\n",
                 phase, g_rt.app_dir, g_rt.split_mode,
                 host_supervisor_alive(), (int)g_rt.guest_pid, g_rt.active_gen,
                 g_rt.overlay.active, g_rt.headless, g_rt.use_bounds,
                 g_rt.history_len, (unsigned long long)g_rt.history_total,
+                (unsigned long long)g_rt.committed_tick,
+                g_rt.recovery_error_stage[0] ? g_rt.recovery_error_stage : "none",
+                (unsigned long long)g_rt.recovery_error_tick,
                 g_rt.host_stop_requested, g_rt.mcp_stdio_on);
         if (g_rt.overlay.active && g_rt.overlay.summary[0])
             fprintf(reply, "  overlay: %s\n", g_rt.overlay.summary);
@@ -330,12 +333,16 @@ if (strcmp(cmd_line, "ping") == 0) {
             int noreplay = strstr(cmd_line + 13, "noreplay") != NULL;
             if (host_supervisor_alive()) host_supervisor_kill_guest(200);
             int saved_len = g_rt.history_len;
-            if (noreplay) { g_rt.history_len = 0; g_rt.history_head = 0; g_rt.history_total = 0; }
+            if (noreplay) { g_rt.history_len = 0; g_rt.history_head = 0; g_rt.history_total = 0; g_rt.committed_tick = 0; }
             if (host_supervisor_respawn_with_replay() == 0) {
                 g_rt.overlay.active = 0;
                 fprintf(reply, "OK guest_restarted replayed=%d\n", noreplay ? 0 : saved_len);
             } else {
-                fprintf(reply, "ERR guest_restart_failed\n");
+                fprintf(reply, "ERR guest_restart_failed stage=%s tick=%llu committed_tick=%llu history_total=%llu\n",
+                        g_rt.recovery_error_stage[0] ? g_rt.recovery_error_stage : "unknown",
+                        (unsigned long long)g_rt.recovery_error_tick,
+                        (unsigned long long)g_rt.committed_tick,
+                        (unsigned long long)g_rt.history_total);
             }
         }
     } else if (strcmp(cmd_line, "host_stop") == 0) {
@@ -670,7 +677,11 @@ if (strcmp(cmd_line, "ping") == 0) {
                                 fprintf(reply, "OK guest_respawned replayed=%d gen=%d\n",
                                         g_rt.history_len, g_rt.active_gen);
                             } else {
-                                fprintf(reply, "ERR guest_respawn_failed\n");
+                                fprintf(reply, "ERR guest_respawn_failed stage=%s tick=%llu committed_tick=%llu history_total=%llu\n",
+                        g_rt.recovery_error_stage[0] ? g_rt.recovery_error_stage : "unknown",
+                        (unsigned long long)g_rt.recovery_error_tick,
+                        (unsigned long long)g_rt.committed_tick,
+                        (unsigned long long)g_rt.history_total);
                             }
                         } else {
                             /* Live Guest reloads itself; Host mirrors reply. */

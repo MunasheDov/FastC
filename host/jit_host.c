@@ -675,6 +675,10 @@ void host_publish_status_snapshot(void) {
     __atomic_store_n(&g_rt.snap_guest_alive,
                      g_rt.split_mode ? (host_supervisor_alive() ? 1 : 0) : 1, __ATOMIC_RELAXED);
     __atomic_store_n(&g_rt.snap_frame, g_rt.history_total, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_rt.snap_committed_tick, g_rt.committed_tick, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_rt.snap_recovery_error_tick, g_rt.recovery_error_tick, __ATOMIC_RELAXED);
+    for (size_t i = 0; i < sizeof(g_rt.snap_recovery_error_stage); i++)
+        __atomic_store_n(&g_rt.snap_recovery_error_stage[i], g_rt.recovery_error_stage[i], __ATOMIC_RELAXED);
     __atomic_store_n(&g_rt.snap_phase_since_ns, platform_now_ns(), __ATOMIC_RELAXED);
 }
 
@@ -1159,19 +1163,23 @@ int jit_compile_app(PluginProcs *procs, double *out_ms) {
     return 1;
 }
 
+static AppSettingsSnapshot g_prev_settings;
+
 static void rollback_to_prev(void) {
-    if (!g_rt.prev_procs.step || !g_rt.prev_state_backup) return;
+    if (!g_rt.prev_procs.step || !g_rt.prev_state_backup || g_rt.prev_gen == g_rt.active_gen) return;
     g_rt.procs = g_rt.prev_procs;
     g_rt.active_gen = g_rt.prev_gen;
     free(g_rt.app_state);
-    g_rt.app_state = malloc((size_t)g_rt.prev_state_sz);
-    memcpy(g_rt.app_state, g_rt.prev_state_backup, (size_t)g_rt.prev_state_sz);
+    g_rt.app_state = g_rt.prev_state_backup;
+    g_rt.prev_state_backup = NULL;
     g_rt.app_state_sz = g_rt.prev_state_sz;
     free(g_rt.state_schema);
-    g_rt.state_schema = g_rt.prev_state_schema ? strdup(g_rt.prev_state_schema) : NULL;
+    g_rt.state_schema = g_rt.prev_state_schema;
+    g_rt.prev_state_schema = NULL;
+    jit_settings_restore(&g_prev_settings);
     jit_register_bounds(g_rt.active_gen, g_rt.app_state, g_rt.app_state_sz,
                         &g_rt.mu_ctx, &g_rt.host_api, &g_rt.frame_arena);
-    g_rt.procs.reloaded(g_rt.app_state, &g_rt.mu_ctx, &g_rt.host_api);
+    /* Recovery restores data only: never invoke unprotected plugin callbacks. */
 }
 
 int jit_reload_app(int force, int *out_cached, int *out_crashed, int *out_repro_fixed,
@@ -1226,15 +1234,27 @@ int jit_reload_app(int force, int *out_cached, int *out_crashed, int *out_repro_
         }
         migrated = 1;
     }
-    /* Snapshot known-good code & AppState for crash rollback */
+    /* Do not publish a candidate without a complete rollback snapshot. */
+    void *backup = malloc((size_t)g_rt.app_state_sz);
+    char *backup_schema = g_rt.state_schema ? strdup(g_rt.state_schema) : NULL;
+    if (!backup || (g_rt.state_schema && !backup_schema)) {
+        free(backup);
+        free(backup_schema);
+        if (migrated) free(next_state);
+        free(next_schema);
+        snprintf(g_jit_err_buf, sizeof(g_jit_err_buf), "rollback snapshot allocation failed");
+        jit_populate_compile_error(g_next_gen, g_rt.active_gen, g_jit_err_buf);
+        return 0;
+    }
+    memcpy(backup, g_rt.app_state, (size_t)g_rt.app_state_sz);
+    g_prev_settings = g_rt.committed_settings;
     g_rt.prev_procs = g_rt.procs;
     g_rt.prev_gen   = g_rt.active_gen;
     free(g_rt.prev_state_backup);
-    g_rt.prev_state_backup = malloc((size_t)g_rt.app_state_sz);
-    if (g_rt.prev_state_backup) memcpy(g_rt.prev_state_backup, g_rt.app_state, (size_t)g_rt.app_state_sz);
+    g_rt.prev_state_backup = backup;
     g_rt.prev_state_sz = g_rt.app_state_sz;
     free(g_rt.prev_state_schema);
-    g_rt.prev_state_schema = g_rt.state_schema ? strdup(g_rt.state_schema) : NULL;
+    g_rt.prev_state_schema = backup_schema;
 
     if (migrated) {
         free(g_rt.app_state);
@@ -1257,17 +1277,26 @@ int jit_reload_app(int force, int *out_cached, int *out_crashed, int *out_repro_
     JitSlot *sl = find_slot(g_rt.active_gen);
     g_bt_count = 0;
     g_bt_msg[0] = '\0';
+    AppSettingsSnapshot reload_settings = g_rt.committed_settings;
+    void *volatile test_state = NULL;
     int crashed = 0, repro_fixed = 0;
     if (sl && tcc_setjmp(sl->state, g_tcc_jmp, NULL) == 0) {
         g_rt.procs.reloaded(g_rt.app_state, &g_rt.mu_ctx, &g_rt.host_api);
         if (g_rt.has_crash_repro && g_rt.repro_state) {
-            void *test_state = calloc(1, (size_t)g_rt.app_state_sz);
+            test_state = calloc(1, (size_t)g_rt.app_state_sz);
+            if (!test_state) {
+                snprintf(g_bt_msg, sizeof(g_bt_msg), "replay allocation failed");
+                longjmp(g_tcc_jmp, 1);
+            }
             if (g_rt.repro_state_sz == g_rt.app_state_sz &&
                 (!g_rt.repro_schema || !g_rt.state_schema || strcmp(g_rt.repro_schema, g_rt.state_schema) == 0)) {
                 memcpy(test_state, g_rt.repro_state, (size_t)g_rt.app_state_sz);
             } else {
-                jit_migrate_state_marshal(g_rt.repro_schema, g_rt.repro_state, g_rt.state_schema,
-                                          test_state, g_rt.app_state_sz, NULL);
+                if (!jit_migrate_state_marshal(g_rt.repro_schema, g_rt.repro_state, g_rt.state_schema,
+                                               test_state, g_rt.app_state_sz, NULL)) {
+                    snprintf(g_bt_msg, sizeof(g_bt_msg), "replay migration failed");
+                    longjmp(g_tcc_jmp, 1);
+                }
             }
             jit_register_bounds(g_rt.active_gen, test_state, g_rt.app_state_sz, NULL, NULL, NULL);
             g_rt.step_in_scratch = g_rt.repro_input;
@@ -1277,6 +1306,7 @@ int jit_reload_app(int force, int *out_cached, int *out_crashed, int *out_repro_
                            g_rt.has_repro_prev_input ? (InputPrev)&g_rt.repro_prev_input : NULL,
                            (void *)g_rt.procs.step);
             free(test_state);
+            test_state = NULL;
             g_rt.has_crash_repro = 0;
             repro_fixed = 1;
             g_rt.overlay.active = 0;
@@ -1286,7 +1316,8 @@ int jit_reload_app(int force, int *out_cached, int *out_crashed, int *out_repro_
         }
     } else {
         crashed = 1;
-        jit_settings_restore(&g_rt.committed_settings);
+        free(test_state);
+        jit_settings_restore(&reload_settings);
         jit_record_and_emit_crash(g_rt.active_gen, g_rt.prev_gen);
         rollback_to_prev();
         g_rt.force_redraw = 1;
@@ -1312,13 +1343,20 @@ FrameOutput jit_safe_step(FrameInput in, InputPrev prev, int *out_crashed) {
     FrameOutput *outp = &g_rt.step_out_scratch;
     memset(outp, 0, sizeof(*outp));
 
-    jit_host_swap_arena();
-    if (g_rt.app_state_sz > g_rt.pre_step_cap) {
-        free(g_rt.pre_step_state);
-        g_rt.pre_step_state = malloc((size_t)g_rt.app_state_sz);
+    AppSettingsSnapshot pre_settings = g_rt.committed_settings;
+    if (g_rt.app_state_sz > g_rt.pre_step_cap || !g_rt.pre_step_state) {
+        void *backup = realloc(g_rt.pre_step_state, (size_t)g_rt.app_state_sz);
+        if (!backup) {
+            if (out_crashed) *out_crashed = 1;
+            snprintf(g_rt.recovery_error_stage, sizeof(g_rt.recovery_error_stage), "step_snapshot");
+            g_rt.recovery_error_tick = g_rt.history_total;
+            return *outp;
+        }
+        g_rt.pre_step_state = backup;
         g_rt.pre_step_cap = g_rt.app_state_sz;
     }
-    if (g_rt.pre_step_state) memcpy(g_rt.pre_step_state, g_rt.app_state, (size_t)g_rt.app_state_sz);
+    memcpy(g_rt.pre_step_state, g_rt.app_state, (size_t)g_rt.app_state_sz);
+    jit_host_swap_arena();
 
     JitSlot *sl = find_slot(g_rt.active_gen);
     g_bt_count = 0;
@@ -1327,28 +1365,25 @@ FrameOutput jit_safe_step(FrameInput in, InputPrev prev, int *out_crashed) {
         call_step_sret(outp, g_rt.app_state, &g_rt.frame_arena, &g_rt.mu_ctx, g_rt.step_in_scratch, prev,
                        (void *)g_rt.procs.step);
     } else {
-        jit_settings_restore(&g_rt.committed_settings);
+        jit_settings_restore(&pre_settings);
         if (out_crashed) *out_crashed = 1;
-        if (g_rt.pre_step_state) {
-            free(g_rt.repro_state);
-            g_rt.repro_state = malloc((size_t)g_rt.app_state_sz);
-            if (g_rt.repro_state) {
-                memcpy(g_rt.repro_state, g_rt.pre_step_state, (size_t)g_rt.app_state_sz);
-                g_rt.repro_state_sz = g_rt.app_state_sz;
-                free(g_rt.repro_schema);
-                g_rt.repro_schema = g_rt.state_schema ? strdup(g_rt.state_schema) : NULL;
-                g_rt.repro_input = in;
-                g_rt.repro_prev_input = prev ? *prev : in;
-                g_rt.has_repro_prev_input = prev ? 1 : 0;
-                g_rt.has_crash_repro = 1;
-            }
-        }
-        jit_record_and_emit_crash(g_rt.active_gen, g_rt.prev_gen);
+        /* Transfer the captured bytes: preserving the fault needs no allocation. */
+        free(g_rt.repro_state);
+        g_rt.repro_state = g_rt.pre_step_state;
+        g_rt.pre_step_state = NULL;
+        g_rt.pre_step_cap = 0;
+        g_rt.repro_state_sz = g_rt.app_state_sz;
+        free(g_rt.repro_schema);
+        g_rt.repro_schema = g_rt.state_schema ? strdup(g_rt.state_schema) : NULL;
+        g_rt.repro_input = in;
+        g_rt.repro_prev_input = prev ? *prev : in;
+        g_rt.has_repro_prev_input = prev ? 1 : 0;
+        g_rt.has_crash_repro = 1;
+        memcpy(g_rt.app_state, g_rt.repro_state, (size_t)g_rt.app_state_sz);
+        int failed_gen = g_rt.active_gen;
         rollback_to_prev();
-        if (g_rt.procs.step) {
-            call_step_sret(outp, g_rt.app_state, &g_rt.frame_arena, &g_rt.mu_ctx, g_rt.step_in_scratch, prev,
-                           (void *)g_rt.procs.step);
-        }
+        jit_record_and_emit_crash(failed_gen, g_rt.active_gen);
+        memset(outp, 0, sizeof(*outp));
         g_rt.force_redraw = 1;
     }
     return *outp;

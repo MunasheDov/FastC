@@ -1,0 +1,39 @@
+# FastC: start here
+
+FastC runs editable C apps in a supervised Guest. Keep the Host alive while changing an app. Default split mode provides process crash isolation, not a security sandbox.
+
+## Discover only what you need
+1. `bin/fastc --usage`: launch options.
+2. Stdio `help`: command index; `help <command>`: syntax and examples.
+3. `apps/demo/app.c`: minimal current guest API; `apps/controlpad/app.c`: broader widget/audio example.
+4. `include/fastc.h`: widget API and lifetime/limit contracts.
+5. `docs/RECOVERY_CONTRACT.md`: recovery guarantees and limits.
+
+A uniform `usage [topic]` protocol alias and a concise all-features reference plugin are planned; they are not available yet. Do not infer commands from architecture proposals.
+
+## Run and iterate
+Build with `make fastc`. Launch `bin/fastc --app apps/demo --stdio-fifo <absolute-session-fifo>` (use a session-owned temporary path). The Host opens the FIFO RDWR; send text by shell append, never replace the FIFO with a file-writing tool.
+
+Commands are plain text, one per line; replies end with `END`. Semicolons batch commands on a line (eval bodies are exempt).
+
+- `status`: liveness, attempted/committed progress, fault context.
+- Edit app code/state, then `reload`; `warnings` for diagnostics.
+- `dump state`, `dump settings`, `dump input`: inspect before guessing.
+- `dump layout text`: geometry; `screenshot <absolute-path.png>`: visual verification.
+- `input click 50 70; step 1; dump state`: ordered input/action/inspection.
+- `help eval`, `help probe`: advanced debugging, only when needed.
+- `guest_restart`: snapshot/replay recovery; `host_stop`: finish the session.
+
+Guest files use `fastc.h`, an ordinary flat pointer-free `AppState` in `app_state.h`, optional `setup(App *, AppState *)`, and `draw(App *, AppState *)`. The host supplies fonts, widget storage, presentation, and schema/ABI plumbing. Widget pointers are frame-scoped; persistent data belongs in AppState. Setup is not rerun on hot reload. Inspect the examples rather than copying the older microui lifecycle.
+
+## Current versus planned architecture
+Current: single app; Guest-side JIT compilation; Host-owned OS window/audio and input history; serialized snapshots; shared renderer command protocol. Recovery is not a complete log of eval mutations or external effects.
+
+Next: prove Host compilation and sealed-module loading, then transactional single-plugin activation. Shared committed state, multi-plugin manifests/commands, and restrictive sandboxing follow separately. `HOT_RELOAD_ARCHITECTURE.md` is a target design, not implemented behavior.
+
+## Agent onboarding acceptance criteria
+- A small feature-tour plugin demonstrating settings, persistent state, layout/styles, interaction/input, audio and service requests; group advanced facilities rather than burdening the minimal demo.
+- Keep the example synchronized with executable smoke tests and feature-specific help.
+- Every public entry point offers a concise usage/index and topic detail. CLI `--usage` and protocol `usage [topic]` must agree with implemented capabilities.
+- Unknown commands return a suggestion and discovery hint. Avoid dumping long documentation on normal success.
+- Document build/reload/inspect/recover/export paths and their actual limitations; no speculative APIs presented as working.

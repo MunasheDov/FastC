@@ -60,6 +60,12 @@ static int stdio_try_fast_reply(char *line) {
     int ov = __atomic_load_n(&g_rt.snap_overlay, __ATOMIC_RELAXED);
     int alive = __atomic_load_n(&g_rt.snap_guest_alive, __ATOMIC_RELAXED);
     uint64 frame = __atomic_load_n(&g_rt.snap_frame, __ATOMIC_RELAXED);
+    uint64 committed = __atomic_load_n(&g_rt.snap_committed_tick, __ATOMIC_RELAXED);
+    uint64 error_tick = __atomic_load_n(&g_rt.snap_recovery_error_tick, __ATOMIC_RELAXED);
+    char error_stage[32];
+    for (size_t i = 0; i < sizeof(error_stage) - 1; i++)
+        error_stage[i] = __atomic_load_n(&g_rt.snap_recovery_error_stage[i], __ATOMIC_RELAXED);
+    error_stage[sizeof(error_stage) - 1] = 0;
     U64 now = platform_now_ns();
     U64 since = __atomic_load_n(&g_rt.snap_phase_since_ns, __ATOMIC_RELAXED);
     double age_ms = since ? (double)(now - since) / 1e6 : 0.0;
@@ -67,9 +73,10 @@ static int stdio_try_fast_reply(char *line) {
     char text[1024];
     if (is_status) {
         snprintf(text, sizeof(text),
-                 "OK phase=%s app=%s split=%d guest_alive=%d gen=%d overlay=%d frame=%llu phase_age_ms=%.1f headless=%d bounds=%d stopping=%d stdio=1\nEND\n",
+                 "OK phase=%s app=%s split=%d guest_alive=%d gen=%d overlay=%d frame=%llu history_total=%llu committed_tick=%llu recovery_error_stage=%s recovery_error_tick=%llu phase_age_ms=%.1f headless=%d bounds=%d stopping=%d stdio=1\nEND\n",
                  phases[phase & 3], g_rt.app_dir, g_rt.split_mode, alive, gen, ov,
-                 (unsigned long long)frame, age_ms, g_rt.headless, g_rt.use_bounds,
+                 (unsigned long long)frame, (unsigned long long)frame, (unsigned long long)committed,
+                 error_stage[0] ? error_stage : "none", (unsigned long long)error_tick, age_ms, g_rt.headless, g_rt.use_bounds,
                  g_rt.host_stop_requested);
     } else {
         snprintf(text, sizeof(text),

@@ -33,6 +33,10 @@ fastc: $(UNRAVEL_LIB)
 
 all: fastc
 
+.PHONY: test-recovery
+test-recovery: fastc
+	python3 tests/recovery_test.py
+
 .PHONY: test-render
 test-render:
 	@mkdir -p build

@@ -150,7 +150,10 @@ typedef struct {
     FrameInput  history_ring[INPUT_HISTORY_MAX];
     int         history_len;      /* valid entries (ring, oldest first) */
     int         history_head;     /* next write index */
-    U64         history_total;    /* frames ever recorded */
+    U64         history_total;    /* attempted ticks, including a faulting input */
+    U64         committed_tick;   /* last validated successful tick */
+    char        recovery_error_stage[32];
+    U64         recovery_error_tick;
     unsigned char *state_snapshot; /* last serialized AppState (Guest blob) */
     size_t      state_snapshot_len;
     U64         state_snapshot_frame; /* history_total when snapshot taken */
@@ -166,6 +169,9 @@ typedef struct {
     volatile int32  snap_overlay;
     volatile int32  snap_guest_alive;
     volatile uint64 snap_frame;       /* history_total at publish */
+    volatile uint64 snap_committed_tick;
+    volatile uint64 snap_recovery_error_tick;
+    volatile char snap_recovery_error_stage[32];
     volatile uint64 snap_phase_since_ns;
     CrashOverlay overlay;
     FILE       *status_fp;

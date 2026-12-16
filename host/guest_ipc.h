@@ -19,7 +19,7 @@ enum {
     GMSG_SHUTDOWN    = 7,  /* Host->Guest: exit cleanly */
     GMSG_SNAPSHOT    = 8,  /* Host->Guest: serialize AppState -> GMSG_STATE_BLOB */
     GMSG_AUDIO       = 9,  /* Guest->Host: {float freq; int32 ms; float vol; int32 frames; float samples[]} tone blip or raw push */
-    GMSG_RESTORE     = 10, /* Host->Guest: AppSettingsSnapshot + serialized AppState */
+    GMSG_RESTORE     = 10, /* Host->Guest: GuestSnapshotHeader + serialized AppState */
     GMSG_FRAME       = 64, /* Guest->Host: FrameWire (below) */
     GMSG_REPLY       = 65, /* Guest->Host: text reply */
     GMSG_STATUS      = 66, /* Guest->Host: status line (COMPILE_OK etc.) */
@@ -34,6 +34,19 @@ typedef struct {
     F32 font_size;
     Vec2 window_size;
 } AppSettingsSnapshot;
+
+/* Internal recovery envelope; no pointers or public App ABI changes. */
+#define GUEST_SNAPSHOT_MAGIC 0x47534e50u
+#define GUEST_SNAPSHOT_VERSION 1u
+typedef struct {
+    U32 magic;
+    U32 version;
+    U64 committed_tick;
+    U32 has_prev_input;
+    U32 reserved;
+    FrameInput prev_input;
+    AppSettingsSnapshot settings;
+} GuestSnapshotHeader;
 
 /* FrameOutput as sent on the wire: pointers become (len,bytes) inline. */
 typedef struct {

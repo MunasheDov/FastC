@@ -98,7 +98,7 @@ void guest_install_crash_handlers(void) {
 static int ipc_write_all(int fd, const void *buf, size_t len) {
     const unsigned char *p = (const unsigned char *)buf;
     while (len > 0) {
-        ssize_t n = write(fd, p, len);
+        ssize_t n = send(fd, p, len, MSG_NOSIGNAL);
         if (n < 0) { if (errno == EINTR) continue; return -1; }
         if (n == 0) return -1;
         p += (size_t)n; len -= (size_t)n;
@@ -131,10 +131,11 @@ static int ipc_recv(int fd, uint32 *type_out, unsigned char **payload_out, uint3
     if (hdr[1] > GMSG_MAX_PAYLOAD) return -1;
     unsigned char *buf = NULL;
     if (hdr[1] > 0) {
-        buf = (unsigned char *)malloc(hdr[1]);
+        buf = (unsigned char *)malloc((size_t)hdr[1] + 1);
         if (!buf) return -1;
         if (ipc_read_all(fd, buf, hdr[1]) < 0) { free(buf); return -1; }
     }
+    if (buf) buf[hdr[1]] = 0;
     *type_out = hdr[0];
     *payload_out = buf;
     *len_out = hdr[1];
@@ -387,9 +388,9 @@ int guest_run(int ipc_fd, int crash_fd, const char *app_dir) {
                 if (getenv("FASTC_GUEST_DEBUG")) fprintf(stderr, "[guest] step in\n");
                 FrameOutput out = jit_safe_step(cur, prev, &crashed);
                 if (getenv("FASTC_GUEST_DEBUG")) fprintf(stderr, "[guest] step done crashed=%d did_draw=%d\n", crashed, out.did_draw);
-                /* In guest mode jit_safe_step traps exit the process via the
-                   bounds callback (see guest bounds hook), so crashed here
-                   means rollback already happened in-process. Still reply. */
+                /* Never publish a commit for a trapped/rolled-back step. */
+                if (crashed) _exit(GUEST_EXIT_CRASH);
+                probe_fire_all(&cur, prev, g_rt.committed_tick + 1);
                 unsigned char *fb = NULL; uint32 flen = 0;
                 if (getenv("FASTC_GUEST_DEBUG")) fprintf(stderr, "[guest] building frame\n");
                 if (build_frame_payload(&out, &fb, &flen) == 0) {
@@ -400,8 +401,8 @@ int guest_run(int ipc_fd, int crash_fd, const char *app_dir) {
                 } else {
                     ipc_send(ipc_fd, GMSG_FRAME, NULL, 0);
                 }
-                probe_fire_all(&cur, prev, g_rt.history_total);
                 input_commit_frame(&cur);
+                g_rt.committed_tick++;
                 break;
             }
             case GMSG_EVAL: {
@@ -454,17 +455,28 @@ int guest_run(int ipc_fd, int crash_fd, const char *app_dir) {
             case GMSG_RESTORE:
             case GMSG_STATE_PUSH: {
                 int restored = 0;
-                AppSettingsSnapshot settings;
+                GuestSnapshotHeader snapshot;
                 unsigned char *state_payload = payload;
                 uint32 state_len = len;
                 if (type == GMSG_RESTORE) {
-                    if (len <= sizeof(settings)) {
+                    if (len <= sizeof(snapshot)) {
                         ipc_send(ipc_fd, GMSG_REPLY, "ERR invalid_snapshot\n", 21);
                         break;
                     }
-                    memcpy(&settings, payload, sizeof(settings));
-                    state_payload += sizeof(settings);
-                    state_len -= sizeof(settings);
+                    memcpy(&snapshot, payload, sizeof(snapshot));
+                    if (snapshot.magic != GUEST_SNAPSHOT_MAGIC ||
+                        snapshot.version != GUEST_SNAPSHOT_VERSION ||
+                        snapshot.has_prev_input > 1 ||
+                        snapshot.prev_input.text_len > HOST_TEXT_INPUT_MAX ||
+                        !memchr(snapshot.settings.title, 0, sizeof(snapshot.settings.title)) ||
+                        !isfinite(snapshot.settings.font_size) ||
+                        !isfinite(snapshot.settings.window_size.x) ||
+                        !isfinite(snapshot.settings.window_size.y)) {
+                        ipc_send(ipc_fd, GMSG_REPLY, "ERR invalid_snapshot\n", 21);
+                        break;
+                    }
+                    state_payload += sizeof(snapshot);
+                    state_len -= sizeof(snapshot);
                 }
                 /* Marshal-serialized AppState (mem layout): transform into live buffer. */
                 if (payload && len > 0) {
@@ -484,7 +496,13 @@ int guest_run(int ipc_fd, int crash_fd, const char *app_dir) {
                     free(schema);
                     /* Rebind text callbacks after restore (bounds-trap exit
                        is fatal in Guest mode by design). */
-                    if (restored && type == GMSG_RESTORE) jit_settings_restore(&settings);
+                    if (restored && type == GMSG_RESTORE) {
+                        jit_settings_restore(&snapshot.settings);
+                        g_rt.prev_input = snapshot.prev_input;
+                        g_rt.has_prev_input = (int)snapshot.has_prev_input;
+                        g_rt.committed_tick = snapshot.committed_tick;
+                        have_cur = 0;
+                    }
                     if (restored && g_rt.procs.reloaded) g_rt.procs.reloaded(g_rt.app_state, &g_rt.mu_ctx, &g_rt.host_api);
                 }
                 const char *result = restored ? "OK state_pushed\n" : "ERR state_restore_failed\n";
@@ -500,11 +518,19 @@ int guest_run(int ipc_fd, int crash_fd, const char *app_dir) {
                     void *cache = marshal_transform_create(from, to, TRUE, FALSE);
                     if (cache && marshal_transform(cache, from, to, (uint8 *)g_rt.app_state, NULL)) {
                         size_t need = marshal_handle_write_buffer_size(to);
-                        unsigned char *blob = (unsigned char *)malloc(need + sizeof(AppSettingsSnapshot));
+                        unsigned char *blob = (unsigned char *)malloc(need + sizeof(GuestSnapshotHeader));
                         if (blob) {
-                            memcpy(blob, &g_rt.committed_settings, sizeof(AppSettingsSnapshot));
-                            marshal_handle_write_buffer(to, blob + sizeof(AppSettingsSnapshot));
-                            ipc_send(ipc_fd, GMSG_STATE_BLOB, blob, (uint32)(need + sizeof(AppSettingsSnapshot)));
+                            GuestSnapshotHeader snapshot;
+                            memset(&snapshot, 0, sizeof(snapshot));
+                            snapshot.magic = GUEST_SNAPSHOT_MAGIC;
+                            snapshot.version = GUEST_SNAPSHOT_VERSION;
+                            snapshot.committed_tick = g_rt.committed_tick;
+                            snapshot.has_prev_input = g_rt.has_prev_input;
+                            snapshot.prev_input = g_rt.prev_input;
+                            snapshot.settings = g_rt.committed_settings;
+                            memcpy(blob, &snapshot, sizeof(snapshot));
+                            marshal_handle_write_buffer(to, blob + sizeof(snapshot));
+                            ipc_send(ipc_fd, GMSG_STATE_BLOB, blob, (uint32)(need + sizeof(GuestSnapshotHeader)));
                             ok = 1;
                         }
                         free(blob);
@@ -544,15 +570,123 @@ static uint32 g_wire_len = 0;
 static int g_step_timeout_ms = 2000; /* generous: first-frame JIT+layout cold start */
 
 static int ipc_send_timeout(int fd, uint32 type, const void *payload, uint32 len, int timeout_ms) {
-    struct pollfd pfd; pfd.fd = fd; pfd.events = POLLOUT; pfd.revents = 0;
-    if (poll(&pfd, 1, timeout_ms) <= 0) return -1;
-    return ipc_send(fd, type, payload, len);
+    uint32 hdr[2] = {type, len};
+    const unsigned char *parts[2] = {(const unsigned char *)hdr, payload};
+    size_t sizes[2] = {sizeof(hdr), len};
+    U64 deadline = platform_now_ns() + (U64)timeout_ms * 1000000;
+    for (int i = 0; i < 2; i++) {
+        while (sizes[i]) {
+            U64 now = platform_now_ns();
+            if (now >= deadline) return -1;
+            struct pollfd f = {fd, POLLOUT, 0};
+            int r = poll(&f, 1, (int)((deadline-now+999999)/1000000));
+            if (r < 0 && errno == EINTR) continue;
+            if (r <= 0) return -1;
+            ssize_t n = send(fd, parts[i], sizes[i], MSG_DONTWAIT | MSG_NOSIGNAL);
+            if (n < 0 && (errno == EINTR || errno == EAGAIN)) continue;
+            if (n <= 0) return -1;
+            parts[i] += n; sizes[i] -= (size_t)n;
+        }
+    }
+    return 0;
+}
+
+static int ipc_read_deadline(int fd, void *dst, size_t size, U64 deadline) {
+    unsigned char *p = dst;
+    while (size) {
+        U64 now = platform_now_ns();
+        if (now >= deadline) return -1;
+        int ms = (int)((deadline - now + 999999) / 1000000);
+        struct pollfd f = {fd, POLLIN, 0};
+        int r = poll(&f, 1, ms);
+        if (r < 0 && errno == EINTR) continue;
+        if (r <= 0) return -1;
+        ssize_t n = recv(fd, p, size, MSG_DONTWAIT);
+        if (n < 0 && (errno == EINTR || errno == EAGAIN)) continue;
+        if (n <= 0) return -1;
+        p += n; size -= (size_t)n;
+    }
+    return 0;
 }
 
 static int ipc_recv_timeout(int fd, uint32 *type_out, unsigned char **payload_out, uint32 *len_out, int timeout_ms) {
-    struct pollfd pfd; pfd.fd = fd; pfd.events = POLLIN; pfd.revents = 0;
-    if (poll(&pfd, 1, timeout_ms) <= 0) return -1;
-    return ipc_recv(fd, type_out, payload_out, len_out);
+    U64 deadline = platform_now_ns() + (U64)timeout_ms * 1000000;
+    uint32 hdr[2];
+    *payload_out = NULL;
+    if (ipc_read_deadline(fd, hdr, sizeof(hdr), deadline) < 0 || hdr[1] > GMSG_MAX_PAYLOAD) return -1;
+    unsigned char *buf = malloc((size_t)hdr[1] + 1);
+    if (!buf) return -1;
+    if (ipc_read_deadline(fd, buf, hdr[1], deadline) < 0) { free(buf); return -1; }
+    buf[hdr[1]] = 0;
+    *type_out = hdr[0]; *len_out = hdr[1]; *payload_out = buf;
+    return 0;
+}
+
+/* Validate completely before exposing strings or issuing renderer commands. */
+static int validate_frame(const unsigned char *p, uint32 len) {
+    if (!p || len < sizeof(FrameWireHeader)) return 0;
+    FrameWireHeader h;
+    memcpy(&h, p, sizeof(h));
+    size_t off = sizeof(h), used = 0;
+    U32 lengths[2] = {h.title_len, h.tooltip_len};
+    for (int i = 0; i < 2; i++) {
+        size_t n = lengths[i];
+        if (n > len - off || (n && p[off+n-1] != 0)) return 0;
+        off += n;
+    }
+    if (!isfinite(h.font_px) || !isfinite(h.window_width) || !isfinite(h.window_height)) return 0;
+    for (U32 i = 0; i < h.cmd_count; i++) {
+        WireCmd w;
+        if (sizeof(w) > len - off) return 0;
+        memcpy(&w, p + off, sizeof(w)); off += sizeof(w);
+        size_t n;
+        switch (w.type) {
+            case MU_COMMAND_CLIP: n = sizeof(mu_ClipCommand); break;
+            case MU_COMMAND_RECT: n = sizeof(mu_RectCommand); break;
+            case MU_COMMAND_ICON: n = sizeof(mu_IconCommand); break;
+            case MU_COMMAND_TEXT:
+                if (w.u.text.str_len >= len - off || p[off+w.u.text.str_len] != 0) return 0;
+                n = sizeof(mu_TextCommand) + (size_t)w.u.text.str_len;
+                off += (size_t)w.u.text.str_len + 1;
+                break;
+            default: return 0;
+        }
+        /* mu_push_command rounds sizes to pointer alignment. Reserve room
+           for mu_begin/end bookkeeping as well as the decoded commands. */
+        used += (n + sizeof(void *) - 1) & ~(sizeof(void *) - 1);
+        if (used + 256 >= sizeof(g_rt.mu_ctx.command_list.items)) return 0;
+    }
+    return off == len;
+}
+
+/* Inline effects are drained in both paths. Replay suppresses audio only:
+   filesystem/network effects are not a deterministic replay guarantee. */
+static int wait_frame(unsigned char **payload, uint32 *len, int replay) {
+    U64 deadline = platform_now_ns() + (U64)g_step_timeout_ms * 1000000;
+    for (;;) {
+        U64 now = platform_now_ns();
+        if (now >= deadline) return -1;
+        uint32 t, l; unsigned char *pl = NULL;
+        if (ipc_recv_timeout(g_rt.guest_ipc_fd, &t, &pl, &l,
+                             (int)((deadline-now+999999)/1000000)) < 0) return -1;
+        if (t == GMSG_FRAME) {
+            if (!validate_frame(pl, l)) { free(pl); return -1; }
+            *payload = pl; *len = l; return 0;
+        }
+        if (t == GMSG_STATUS) platform_emit_status((char *)pl);
+        else if (t == GMSG_AUDIO) {
+            struct { F32 freq; int32 ms; F32 vol; int32 frames; int32 channels; } ah;
+            if (l < sizeof(ah)) { free(pl); return -1; }
+            memcpy(&ah, pl, sizeof(ah));
+            if (!replay) {
+                if (ah.freq < 0 && ah.frames > 0 && ah.channels >= 1 && ah.channels <= 2 &&
+                    (size_t)ah.frames <= (l-sizeof(ah))/sizeof(F32)/(size_t)ah.channels)
+                    host_audio_push((F32 *)(pl+sizeof(ah)), ah.frames, ah.channels);
+                else if (ah.freq > 0) host_audio_tone(ah.freq, ah.ms, ah.vol);
+            }
+        } else { free(pl); return -1; }
+        free(pl);
+    }
 }
 
 static void fill_overlay_from_report(const CrashReport *cr, int status) {
@@ -618,17 +752,17 @@ static int spawn_guest(void) {
     struct pollfd pfd; pfd.fd = sv[0]; pfd.events = POLLIN; pfd.revents = 0;
     while (poll(&pfd, 1, 2000) > 0 && (pfd.revents & POLLIN)) {
         uint32 t = 0, l = 0; unsigned char *pl = NULL;
-        if (ipc_recv(sv[0], &t, &pl, &l) < 0) break;
+        if (ipc_recv_timeout(sv[0], &t, &pl, &l, 2000) < 0) return -1;
         if (t == GMSG_STATUS && pl) {
             pl[l < 60000 ? l : 60000] = 0;
             platform_emit_status((const char *)pl);
-            if (strstr((const char *)pl, "COMPILE_OK")) { free(pl); break; }
-            if (strstr((const char *)pl, "ERR ")) { free(pl); break; }
+            if (strstr((const char *)pl, "COMPILE_OK")) { free(pl); return 0; }
+            if (strstr((const char *)pl, "ERR ")) { free(pl); return -1; }
         }
         free(pl);
         pfd.revents = 0;
     }
-    return 0;
+    return -1;
 }
 
 /* Host-side mu text callbacks: Host mu_Context is render-only in split
@@ -762,11 +896,15 @@ static void host_capture_snapshot(void) {
     if (ipc_send_timeout(g_rt.guest_ipc_fd, GMSG_SNAPSHOT, NULL, 0, 1000) < 0) return;
     uint32 t = 0, l = 0; unsigned char *pl = NULL;
     if (ipc_recv_timeout(g_rt.guest_ipc_fd, &t, &pl, &l, 2000) < 0 || t != GMSG_STATE_BLOB) { free(pl); return; }
-    if (l <= sizeof(AppSettingsSnapshot)) { free(pl); return; }
+    if (l <= sizeof(GuestSnapshotHeader)) { free(pl); return; }
+    GuestSnapshotHeader snapshot;
+    memcpy(&snapshot, pl, sizeof(snapshot));
+    if (snapshot.magic != GUEST_SNAPSHOT_MAGIC || snapshot.version != GUEST_SNAPSHOT_VERSION ||
+        snapshot.committed_tick != g_rt.committed_tick) { free(pl); return; }
     free(g_rt.state_snapshot);
     g_rt.state_snapshot = pl;
     g_rt.state_snapshot_len = l;
-    g_rt.state_snapshot_frame = g_rt.history_total;
+    g_rt.state_snapshot_frame = g_rt.committed_tick;
     g_rt.frames_since_snapshot = 0;
 }
 
@@ -785,30 +923,8 @@ int host_supervisor_step(const FrameInput *in, InputPrev prev, FrameOutput *out,
         goto dead;
     }
     {
-        uint32 t = 0, l = 0; unsigned char *pl = NULL;
-        /* Guest emits AUDIO (and STATUS) inline during app_step, before
-           FRAME. Accept+dispatch those while awaiting the frame. */
-        for (;;) {
-            if (ipc_recv_timeout(g_rt.guest_ipc_fd, &t, &pl, &l, g_step_timeout_ms) < 0) {
-                free(pl);
-                goto dead;
-            }
-            if (t == GMSG_FRAME) break;
-            if (t == GMSG_AUDIO && pl && l >= 20) {
-                struct { F32 freq; int32 ms; F32 vol; int32 frames; int32 channels; } ah;
-                memcpy(&ah, pl, sizeof(ah));
-                if (ah.freq < 0.0f && ah.frames > 0 && ah.channels >= 1 && ah.channels <= 2 &&
-                    l >= sizeof(ah) + (size_t)ah.frames * (size_t)ah.channels * sizeof(F32)) {
-                    host_audio_push((const F32 *)(pl + sizeof(ah)), ah.frames, ah.channels);
-                } else if (ah.freq > 0.0f) {
-                    host_audio_tone(ah.freq, ah.ms, ah.vol);
-                }
-            } else if (t == GMSG_STATUS && pl) {
-                pl[l < 60000 ? l : 60000] = 0;
-                platform_emit_status((const char *)pl);
-            }
-            free(pl); pl = NULL;
-        }
+        uint32 l = 0; unsigned char *pl = NULL;
+        if (wait_frame(&pl, &l, 0) < 0) goto dead;
         free(g_wire_buf);
         g_wire_buf = pl; g_wire_len = l;
         if (l >= sizeof(FrameWireHeader)) {
@@ -842,27 +958,7 @@ int host_supervisor_step(const FrameInput *in, InputPrev prev, FrameOutput *out,
             replay_wire_commands(pl, l);
             mu_end(&g_rt.mu_ctx);
         }
-        /* Drain any Guest audio events queued during the step. */
-        for (;;) {
-            struct pollfd apfd; apfd.fd = g_rt.guest_ipc_fd; apfd.events = POLLIN; apfd.revents = 0;
-            if (poll(&apfd, 1, 0) <= 0 || !(apfd.revents & POLLIN)) break;
-            uint32 at = 0, al = 0; unsigned char *apl = NULL;
-            if (ipc_recv(g_rt.guest_ipc_fd, &at, &apl, &al) < 0) { free(apl); break; }
-            if (at == GMSG_AUDIO && apl && al >= 20) {
-                struct { F32 freq; int32 ms; F32 vol; int32 frames; int32 channels; } ah;
-                memcpy(&ah, apl, sizeof(ah));
-                if (ah.freq < 0.0f && ah.frames > 0 && ah.channels >= 1 && ah.channels <= 2 &&
-                    al >= sizeof(ah) + (size_t)ah.frames * (size_t)ah.channels * sizeof(F32)) {
-                    host_audio_push((const F32 *)(apl + sizeof(ah)), ah.frames, ah.channels);
-                } else if (ah.freq > 0.0f) {
-                    host_audio_tone(ah.freq, ah.ms, ah.vol);
-                }
-            } else if (at == GMSG_FRAME) {
-                /* Late frame (should not happen in sync step): stash as wire. */
-                free(g_wire_buf); g_wire_buf = apl; apl = NULL; g_wire_len = al;
-            }
-            free(apl);
-        }
+        g_rt.committed_tick = g_rt.history_total;
         /* Post-step snapshot cadence: state now includes frame `in`. */
         if (g_rt.frames_since_snapshot++ >= 60 || !g_rt.state_snapshot) host_capture_snapshot();
         return 0;
@@ -875,7 +971,8 @@ dead: {
             int reaped = 0;
             for (int i = 0; i < 20 && !reaped; i++) {
                 usleep(10000);
-                if (read_crash_status() >= 0) { reaped = 1; status = read_crash_status(); }
+                int st = read_crash_status();
+                if (st >= 0) { reaped = 1; status = st; }
             }
             if (!reaped) {
                 kill(g_rt.guest_pid, SIGKILL);
@@ -884,6 +981,7 @@ dead: {
                 else status = 9;
             }
         }
+        g_rt.guest_pid = 0;
         g_rt.guest_dead = 1;
         CrashReport empty; memset(&empty, 0, sizeof(empty));
         const CrashReport *cr = g_rt.crash_report ? g_rt.crash_report : &empty;
@@ -923,55 +1021,90 @@ int host_supervisor_rpc(const char *packet, char *reply, size_t cap) {
     return 1;
 }
 
+static int recovery_failed(const char *stage, U64 tick) {
+    snprintf(g_rt.recovery_error_stage, sizeof(g_rt.recovery_error_stage), "%s", stage);
+    g_rt.recovery_error_tick = tick;
+    int status = 0;
+    if (g_rt.guest_pid > 0) {
+        if (waitpid(g_rt.guest_pid, &status, WNOHANG) == 0) {
+            kill(g_rt.guest_pid, SIGKILL);
+            while (waitpid(g_rt.guest_pid, &status, 0) < 0 && errno == EINTR) {}
+        }
+        g_rt.guest_pid = 0;
+    }
+    if (g_rt.guest_ipc_fd >= 0) { close(g_rt.guest_ipc_fd); g_rt.guest_ipc_fd = -1; }
+    g_rt.guest_dead = 1;
+    g_rt.guest_respawn_pending = 1;
+    CrashReport empty = {0};
+    fill_overlay_from_report(g_rt.crash_report ? g_rt.crash_report : &empty, status);
+    char line[256];
+    snprintf(line, sizeof(line), "GUEST_RECOVERY_FAILED stage=%s tick=%llu committed=%llu",
+             stage, (unsigned long long)tick, (unsigned long long)g_rt.committed_tick);
+    platform_emit_status(line);
+    snprintf(g_rt.overlay.title, sizeof(g_rt.overlay.title), "GUEST RECOVERY FAILED");
+    snprintf(g_rt.overlay.summary, sizeof(g_rt.overlay.summary), "%s", line);
+    return -1;
+}
+
 int host_supervisor_respawn_with_replay(void) {
+    U64 base = g_rt.state_snapshot ? g_rt.state_snapshot_frame : 0;
+    U64 target = g_rt.history_total;
+    g_rt.recovery_error_stage[0] = 0;
+    g_rt.recovery_error_tick = 0;
+    if (base > target || target - base > (U64)g_rt.history_len)
+        return recovery_failed("history_gap", base + 1);
+    if (g_rt.guest_pid > 0) {
+        int st;
+        if (waitpid(g_rt.guest_pid, &st, WNOHANG) == 0) {
+            kill(g_rt.guest_pid, SIGKILL);
+            while (waitpid(g_rt.guest_pid, &st, 0) < 0 && errno == EINTR) {}
+        }
+        g_rt.guest_pid = 0;
+    }
     if (g_rt.guest_ipc_fd >= 0) { close(g_rt.guest_ipc_fd); g_rt.guest_ipc_fd = -1; }
     if (g_rt.crash_report) { munmap(g_rt.crash_report, sizeof(CrashReport)); g_rt.crash_report = NULL; }
     if (g_rt.guest_memfd >= 0) { close(g_rt.guest_memfd); g_rt.guest_memfd = -1; }
-    if (spawn_guest() < 0) return -1;
-    g_rt.guest_respawn_pending = 0;
-
-    /* Restore exact AppState from the last periodic snapshot, then replay
-       only the tail since that snapshot (usually <60 frames). Falls back to
-       full-history replay from fresh state when no snapshot exists. */
-    int replay_from = 0;
-    if (g_rt.state_snapshot && g_rt.state_snapshot_len > 0) {
-        ipc_send_timeout(g_rt.guest_ipc_fd, GMSG_RESTORE, g_rt.state_snapshot,
-                         (uint32)g_rt.state_snapshot_len, 2000);
+    if (spawn_guest() < 0) return recovery_failed("spawn", base);
+    if (g_rt.state_snapshot) {
+        GuestSnapshotHeader snapshot;
+        if (g_rt.state_snapshot_len <= sizeof(snapshot) || g_rt.state_snapshot_len > GMSG_MAX_PAYLOAD)
+            return recovery_failed("restore", base);
+        memcpy(&snapshot, g_rt.state_snapshot, sizeof(snapshot));
+        if (snapshot.committed_tick != base ||
+            ipc_send_timeout(g_rt.guest_ipc_fd, GMSG_RESTORE, g_rt.state_snapshot,
+                             (uint32)g_rt.state_snapshot_len, 2000) < 0)
+            return recovery_failed("restore", base);
         uint32 t = 0, l = 0; unsigned char *pl = NULL;
-        if (ipc_recv_timeout(g_rt.guest_ipc_fd, &t, &pl, &l, 2000) == 0 && t == GMSG_REPLY && l >= 3 && memcmp(pl, "OK ", 3) == 0) {
-            /* Guest applied serialized->memory + reloaded(). */
-            U64 tail = g_rt.history_total > g_rt.state_snapshot_frame
-                           ? g_rt.history_total - g_rt.state_snapshot_frame : 0;
-            replay_from = tail < (U64)g_rt.history_len ? g_rt.history_len - (int)tail : 0;
-            char line[256];
-            snprintf(line, sizeof(line), "GUEST_RESTORED snapshot_frame=%llu tail=%llu",
-                     (unsigned long long)g_rt.state_snapshot_frame, (unsigned long long)tail);
-            platform_emit_status(line);
+        int ok = ipc_recv_timeout(g_rt.guest_ipc_fd, &t, &pl, &l, 2000) == 0 &&
+                 t == GMSG_REPLY && l == strlen("OK state_pushed\n") &&
+                 memcmp(pl, "OK state_pushed\n", l) == 0;
+        free(pl);
+        if (!ok) return recovery_failed("restore", base);
+        char line[256];
+        snprintf(line, sizeof(line), "GUEST_RESTORED snapshot_frame=%llu tail=%llu",
+                 (unsigned long long)base, (unsigned long long)(target-base));
+        platform_emit_status(line);
+    } else platform_emit_status("GUEST_RESTORE none (replaying full history from fresh state)");
+
+    int n = (int)(target - base);
+    int start = (g_rt.history_head - n + INPUT_HISTORY_MAX) % INPUT_HISTORY_MAX;
+    g_rt.committed_tick = base;
+    for (int i = 0; i < n; i++) {
+        U64 tick = base + (U64)i + 1;
+        FrameInput *hin = &g_rt.history_ring[(start+i) % INPUT_HISTORY_MAX];
+        unsigned char *pl = NULL; uint32 l = 0;
+        if (ipc_send_timeout(g_rt.guest_ipc_fd, GMSG_PREFILL, hin, sizeof(*hin), g_step_timeout_ms) < 0 ||
+            ipc_send_timeout(g_rt.guest_ipc_fd, GMSG_STEP, NULL, 0, g_step_timeout_ms) < 0 ||
+            wait_frame(&pl, &l, 1) < 0) {
+            free(pl);
+            const char *stage = g_rt.crash_report && g_rt.crash_report->magic == CRASH_REPORT_MAGIC
+                                  ? "reproduced_crash" : "replay";
+            return recovery_failed(stage, tick);
         }
         free(pl);
-    } else {
-        platform_emit_status("GUEST_RESTORE none (replaying full history from fresh state)");
+        g_rt.committed_tick = tick;
     }
-
-    /* Replay tail (or full history when unrestored) to the crashpoint. */
-    int n = g_rt.history_len;
-    int skip = replay_from;
-    if (skip > n) skip = n;
-    int start = (g_rt.history_head - n + INPUT_HISTORY_MAX) % INPUT_HISTORY_MAX;
-    start = (start + skip) % INPUT_HISTORY_MAX;
-    n -= skip;
-    for (int i = 0; i < n; i++) {
-        FrameInput *hin = &g_rt.history_ring[(start + i) % INPUT_HISTORY_MAX];
-        FrameOutput tmp; int crashed = 0;
-        /* Direct IPC without re-recording history. */
-        if (ipc_send_timeout(g_rt.guest_ipc_fd, GMSG_PREFILL, hin, (uint32)sizeof(*hin), 250) < 0) break;
-        if (ipc_send_timeout(g_rt.guest_ipc_fd, GMSG_STEP, NULL, 0, 250) < 0) break;
-        uint32 t = 0, l = 0; unsigned char *pl = NULL;
-        if (ipc_recv_timeout(g_rt.guest_ipc_fd, &t, &pl, &l, 250) < 0) { free(pl); break; }
-        free(pl);
-        (void)tmp; (void)crashed;
-        if (t != GMSG_FRAME) break;
-    }
+    g_rt.guest_respawn_pending = 0;
     platform_emit_status("GUEST_REPLAY_DONE");
     return 0;
 }
@@ -1001,6 +1134,7 @@ int host_supervisor_kill_guest(int grace_ms) {
     ov->kept_gen = g_rt.active_gen;
     snprintf(ov->title, sizeof(ov->title), "GUEST KILLED (operator)");
     snprintf(ov->summary, sizeof(ov->summary), "Guest terminated via guest_kill; use reload to respawn");
+    g_rt.guest_pid = 0;
     g_rt.guest_dead = 1;
     g_rt.guest_respawn_pending = 1;
     platform_emit_status("GUEST_KILLED");
