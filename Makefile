@@ -36,9 +36,10 @@ all: fastc
 .PHONY: test-modules
 test-modules:
 	@mkdir -p build
-	$(CC) -Wall -Wextra -I$(HOME)/.local/include tools/module_probe.c $(HOME)/.local/lib/libtcc.a -ldl -lm -lpthread -o build/module-probe
+	$(CC) -Wall -Wextra -rdynamic -I$(HOME)/.local/include tools/module_probe.c $(HOME)/.local/lib/libtcc.a -Wl,--no-as-needed -latomic -ldl -lm -lpthread -o build/module-probe
 	./build/module-probe
-	./build/module-probe --bounds
+	FASTC_BOUNDS_OBJECT=$(HOME)/.local/lib/tcc/bcheck.o FASTC_BACKTRACE_OBJECT=$(HOME)/.local/lib/tcc/bt-exe.o ./build/module-probe --bounds
+	@FASTC_BOUNDS_OBJECT=$(HOME)/.local/lib/tcc/bcheck.o FASTC_BACKTRACE_OBJECT=$(HOME)/.local/lib/tcc/bt-exe.o FASTC_PROBE_FAULT=1 ./build/module-probe --bounds; result=$$?; test $$result -eq 75
 
 .PHONY: test-recovery
 test-recovery: fastc

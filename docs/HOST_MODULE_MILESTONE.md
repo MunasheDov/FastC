@@ -18,7 +18,9 @@ See WORKFLOW.md. Implement protocol `usage [topic]`, a concise feature-tour plug
 ## Initial probe results
 `tools/module_probe.c` / `make test-modules` compile a TCC_OUTPUT_DLL into a sealed memfd and load it only in a forked child. The uninstrumented module loads and updates caller-owned state successfully. With `-b`, dlopen fails: `undefined symbol: __bound_ptr_indir4`. The bounds runtime is not automatically linked/exported into this standalone loader. This is a dependency-integration blocker, not proof that bounded shared modules are impossible.
 
-Production migration is paused at this gate. The probe does not yet implement exec isolation, SCM_RIGHTS transfer, generation switching, descriptor rejection, or latency measurements. Do not mistake the initial successful uninstrumented load for the full milestone. Next investigation is explicit bounds-runtime linkage/registration and trap reporting, preserving bounds guarantees rather than disabling them.
+Follow-up: explicitly linking bcheck.o and bt-exe.o into the module, exporting a fail-stop tcc_backtrace bridge from the runner, and loading libatomic resolves the missing symbols. Both ordinary and bounds-enabled tick execution pass. A runtime-indexed stack-array overflow terminates the child with the expected exit 75. Directly linking bcheck.o into the system-linked runner failed (non-PIE relocations and unwind metadata); module-side TCC linkage works.
+
+Production migration remains paused at the full gate. The probe does not yet implement exec isolation, SCM_RIGHTS transfer, generation switching, descriptor rejection, or latency measurements. The fault bridge intentionally reports only a generic failure, not source-level backtraces; caller-owned region registration and false-negative bounds cases still need testing. Do not mistake the successful instrumented load for the full milestone.
 
 ## Gate
 If libtcc cannot generate/load suitable modules with required instrumentation, report the concrete failure and choose an explicit alternative (e.g. clang modules) before replacing the working JIT path. Keep proof artifacts isolated from production until this gate passes.
