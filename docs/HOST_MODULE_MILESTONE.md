@@ -20,7 +20,9 @@ See WORKFLOW.md. Implement protocol `usage [topic]`, a concise feature-tour plug
 
 Follow-up: explicitly linking bcheck.o and bt-exe.o into the module, exporting a fail-stop tcc_backtrace bridge from the runner, and loading libatomic resolves the missing symbols. Both ordinary and bounds-enabled tick execution pass. A runtime-indexed stack-array overflow terminates the child with the expected exit 75. Directly linking bcheck.o into the system-linked runner failed (non-PIE relocations and unwind metadata); module-side TCC linkage works.
 
-Production migration remains paused at the full gate. The probe does not yet implement exec isolation, SCM_RIGHTS transfer, generation switching, descriptor rejection, or latency measurements. The fault bridge intentionally reports only a generic failure, not source-level backtraces; caller-owned region registration and false-negative bounds cases still need testing. Do not mistake the successful instrumented load for the full milestone.
+The probe now execs a fresh runner, transfers sealed module FDs via SCM_RIGHTS over SOCK_SEQPACKET, validates seals and a data ABI version, registers caller-owned state with each module's bounds runtime, activates two generations while retaining state, and rejects an incompatible third generation while continuing the active one. make test-modules passes both instrumented and uninstrumented sequences plus expected bounds-fault exit 75.
+
+Production migration remains paused at the full gate. The fault bridge reports only a generic failure, not source-level backtraces. Full descriptor validation, compile/load failure injection, timing measurements, and false-negative bounds cases remain. The probe is not a security sandbox; dlopen constructors execute in the runner. UDP is out of scope: ordinary stdio remains the only public control transport.
 
 ## Gate
 If libtcc cannot generate/load suitable modules with required instrumentation, report the concrete failure and choose an explicit alternative (e.g. clang modules) before replacing the working JIT path. Keep proof artifacts isolated from production until this gate passes.
