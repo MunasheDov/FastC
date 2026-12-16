@@ -296,7 +296,6 @@ void  guest_install_crash_handlers(void);
 
 /* ---- mcp/main.c (stdio MCP transport; direct mode runs in the host) ---- */
 int   mcp_stdio_init(int direct);
-int   stdio_open_fifo_path(const char *path);
 int   mcp_stdio_fd(void);
 void  mcp_stdio_poll(FrameInput *in_template, InputPrev prev);
 void  mcp_stdio_shutdown(void);

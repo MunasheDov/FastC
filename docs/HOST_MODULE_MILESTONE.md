@@ -15,5 +15,10 @@ Host-owned committed state/settings and offline inspection; multi-plugin descrip
 ## Onboarding alongside the transition
 See WORKFLOW.md. Implement protocol `usage [topic]`, a concise feature-tour plugin, and executable smoke tests. Keep the minimal demo minimal. Help describes current behavior, not the target architecture. All public surfaces should support progressive discovery rather than requiring agents to load the entire codebase.
 
+## Initial probe results
+`tools/module_probe.c` / `make test-modules` compile a TCC_OUTPUT_DLL into a sealed memfd and load it only in a forked child. The uninstrumented module loads and updates caller-owned state successfully. With `-b`, dlopen fails: `undefined symbol: __bound_ptr_indir4`. The bounds runtime is not automatically linked/exported into this standalone loader. This is a dependency-integration blocker, not proof that bounded shared modules are impossible.
+
+Production migration is paused at this gate. The probe does not yet implement exec isolation, SCM_RIGHTS transfer, generation switching, descriptor rejection, or latency measurements. Do not mistake the initial successful uninstrumented load for the full milestone. Next investigation is explicit bounds-runtime linkage/registration and trap reporting, preserving bounds guarantees rather than disabling them.
+
 ## Gate
 If libtcc cannot generate/load suitable modules with required instrumentation, report the concrete failure and choose an explicit alternative (e.g. clang modules) before replacing the working JIT path. Keep proof artifacts isolated from production until this gate passes.

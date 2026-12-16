@@ -33,6 +33,13 @@ fastc: $(UNRAVEL_LIB)
 
 all: fastc
 
+.PHONY: test-modules
+test-modules:
+	@mkdir -p build
+	$(CC) -Wall -Wextra -I$(HOME)/.local/include tools/module_probe.c $(HOME)/.local/lib/libtcc.a -ldl -lm -lpthread -o build/module-probe
+	./build/module-probe
+	./build/module-probe --bounds
+
 .PHONY: test-recovery
 test-recovery: fastc
 	python3 tests/recovery_test.py

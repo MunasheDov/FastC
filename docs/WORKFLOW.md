@@ -9,10 +9,10 @@ FastC runs editable C apps in a supervised Guest. Keep the Host alive while chan
 4. `include/fastc.h`: widget API and lifetime/limit contracts.
 5. `docs/RECOVERY_CONTRACT.md`: recovery guarantees and limits.
 
-A uniform `usage [topic]` protocol alias and a concise all-features reference plugin are planned; they are not available yet. Do not infer commands from architecture proposals.
+`usage [topic]` aliases `help [topic]`. `apps/features/app.c` is the concise feature tour (settings, state, layout, widgets, input and explicit audio). Advanced services remain discoverable through help/API headers. Do not infer commands from architecture proposals.
 
 ## Run and iterate
-Build with `make fastc`. Launch `bin/fastc --app apps/demo --stdio-fifo <absolute-session-fifo>` (use a session-owned temporary path). The Host opens the FIFO RDWR; send text by shell append, never replace the FIFO with a file-writing tool.
+Build with `make fastc`. Launch `bin/fastc --app apps/demo --stdio`, or `tools/run-host.sh apps/demo`. Commands use ordinary stdin, replies stdout, diagnostics stderr. A persistent controller retains its stdin pipe. EOF ends command intake but leaves the GUI running; send `host_stop` for explicit shutdown. No named-pipe ownership or automatic stdin reopening.
 
 Commands are plain text, one per line; replies end with `END`. Semicolons batch commands on a line (eval bodies are exempt).
 

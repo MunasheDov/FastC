@@ -355,6 +355,8 @@ if (strcmp(cmd_line, "ping") == 0) {
         _exit(70);
     } else if (strcmp(cmd_line, "help") == 0 || strcmp(cmd_line, "usage") == 0) {
         ctl_write_help(reply, NULL);
+    } else if (strncmp(cmd_line, "usage ", 6) == 0) {
+        ctl_write_help(reply, cmd_line + 6);
     } else if (strncmp(cmd_line, "help ", 5) == 0) {
         ctl_write_help(reply, cmd_line + 5);
     } else if (strcmp(cmd_line, "audio_stats") == 0) {

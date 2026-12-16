@@ -1,0 +1,40 @@
+/* Feature tour: persistent data, settings, layout, widgets, input and audio.
+ * Discover tooling with `usage`, `usage dump`, `usage input`, `usage eval`.
+ * Widgets are frame-scoped. Only AppState is Marshal-migrated on reload.
+ */
+#include "fastc.h"
+#include "app_state.h"
+
+void setup(App *app, AppState *state) {
+    app->window.title = "FastC feature tour";
+    app->window.size = (Vec2){800, 600};
+    app->text.size = 18;
+    state->gain = 0.5f;
+    state->enabled = 1;
+}
+
+void draw(App *app, AppState *state) {
+    UIWidget *root = ui_column(app, "root");
+    root->width = ui_fill();
+    root->padding = 12;
+    ui_begin(app, root);
+    ui_label(app, "title", "FastC feature tour");
+    ui_label(app, "input", "Pointer %.0f, %.0f | dt %.3f",
+             app->input.mouse_x, app->input.mouse_y, app->input.dt);
+    UIWidget *row = ui_row(app, "actions");
+    ui_begin(app, row);
+    ui_push_size(app, ui_px(160), ui_px(32));
+    if (ui_clicked(app, ui_button(app, "count", "Clicks: %d", state->clicks)))
+        state->clicks++;
+    if (ui_clicked(app, ui_button(app, "tone", "Play tone")) && state->enabled)
+        app->host->audio_tone(440, 120, state->gain);
+    ui_pop_size(app);
+    ui_end(app);
+    ui_checkbox(app, "enabled", &state->enabled, "Enable audio");
+    UIWidget *gain = ui_slider(app, "gain", &state->gain, 0, 1);
+    gain->width = ui_percent(0.75f);
+    ui_textbox(app, "note", state->note, sizeof(state->note));
+    ui_progress(app, "level", state->gain);
+    ui_label(app, "help", "Inspect: dump state / dump settings / dump layout text");
+    ui_end(app);
+}

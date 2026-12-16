@@ -1,145 +1,25 @@
-FASTC — LIVE-C AGENT DEVELOPMENT PLATFORM
-==============================================
-A 3-5 ms in-memory C JIT app platform for tight live iteration while a human
-watches the desktop window.
+# FastC agent workflow
 
-1. QUICK START
---------------
-Build the single `fastc` binary (host + stdio MCP):
-  make fastc
+Read WORKFLOW.md first; use `bin/fastc --usage` and protocol `usage [topic]` for progressive discovery. Current APIs are in include/fastc.h; apps/demo is minimal, apps/features is the feature tour, and apps/controlpad demonstrates more UI/audio.
 
-Start the host ONCE and keep it running — it is a persistent workbench, not
-a per-test process. Restart it ONLY when you edit platform code (host/,
-include/, mcp/, backend). Plugin edits (apps/<name>/) never need a host
-restart: they hot-reload in place.
-  ./bin/fastc --app apps/<name> --mcp-stdio &
-  (MCP tools appear in your harness; no ctl client anymore — UDP removed)
+## Build and run
+`make fastc`; launch `tools/run-host.sh apps/demo` or `bin/fastc --app apps/demo --stdio`. Keep a persistent Host for app iteration; restart for platform changes, not guest edits. A controller holds ordinary stdin open. Replies use stdout; diagnostics stderr. EOF stops input, not the GUI; `host_stop` ends the session. There is no FIFO ownership/reopening, MCP, or UDP transport.
 
-Useful host flags: `--size WxH`, `--headless` (no X11, for CI/agent tests),
-`--no-watch` (disable 100ms auto-reload), `--stdio`, `--split`, `--jit-bench`.
+## Guest code
+Use fastc.h and app_state.h. AppState is flat pointer-free Marshal-compatible data. Export optional setup(App *, AppState *) and draw(App *, AppState *). No manual ABI size/version exports, globals for fonts, or microui initialization. UI helpers accept App * and return frame-scoped widget pointers. Host settings are separate from AppState. Setup is not rerun on hot reload. See GUEST_API_PLAN.md for current limits.
 
-2. WRITING A PLUGIN (`apps/<name>/`)
-------------------------------------
-Read `include/plugin_api.h` and `apps/demo/app.c` first. Create two files:
-  - `app_state.h`: Pure-data `typedef struct { ... } AppState;` using flat
-    Dependable C types (`int32`, `uint32`, `uint8`, `float`, `double`, 1D fixed
-    arrays). No pointers or `#define` macros inside the struct. Schema changes
-    migrate live across reloads via Unravel/Marshal (~0.1 ms).
-  - `app.c`: 100% libc-free C (include ONLY `"plugin_api.h"` and `"app_state.h"`).
-    Use `include/base.h` (`Arena`, `Temp`, `String8`, `StrBuf`, `Min`/`Max`/`Clamp`)
-    and `microui` (`mu_draw_rect`, `mu_draw_box`, `mu_draw_text`, `mu_draw_icon`,
-    `mu_button`, `mu_textbox`, etc.). Export:
-      U32 app_api_version(void);
-      U64 app_state_size(void);
-      void app_init(void *state, mu_Context *ctx, const HostAPI *host);
-      void app_reloaded(void *state, mu_Context *ctx, const HostAPI *host);
-      FrameOutput app_step(void *state, Arena *arena, mu_Context *ctx, FrameInput in, InputPrev prev);
-      void app_shutdown(void *state);
+## Inspect and iterate
+- `reload [force]`: compile/migrate without restarting Host.
+- `warnings`: clang diagnostics.
+- `dump state`, `dump settings`, `dump input`: inspect before guessing.
+- `dump layout text`: geometry before screenshot; `screenshot <absolute-path.png>` captures via the app.
+- `input click 50 70; step 1; dump state`: ordered operations. Commands are plain text, replies END-terminated. Use semicolons for batching; eval bodies contain C semicolons and are exempt.
+- `usage eval`, `usage probe`: advanced debugging. Eval exposes typed state and App context; probes must remain observers.
+- `guest_restart`: recovery; `status`: liveness and attempted/committed progress.
 
-Built-in HostAPI & FrameInput highlights:
-  - Input (prefilled per frame, karl2d vocabulary): `key_is_held(&in,k)`,
-    `key_went_down(&in,k)`, `key_went_up(&in,k)`, `key_repeat(&in,k)`,
-    `mouse_button_is_held/went_down/went_up(&in, MOUSE_BUTTON_*)`,
-    `get_mouse_position/delta(&in)`, `get_mouse_wheel_delta[_horizontal](&in)`,
-    `get_typed_runes(&in,&len)` (`KEY_LEFT/RIGHT/UP/DOWN/SPACE/ENTER/ESCAPE/SHIFT`
-    or `'a'..'z'`, `'0'..'9'`). `prev` is the host-retained previous frame
-    (NULL on frame 1). Text also feeds microui `mu_textbox`. Inspect with
-    the `dump_input` MCP tool.
-  - Multi-size fonts: `FONT_REGULAR_TAG`, `FONT_BOLD_TAG`, `FONT_SMALL_TAG`,
-    `FONT_LARGE_TAG`, `FONT_TITLE_TAG` (pass `(S32)(usize)font` to `host->measure_text`).
-  - RGBA textures: `host->upload_texture(id, w, h, rgba)` drawn via
-    `mu_draw_icon(ctx, MU_ICON_TEX(id), rect, tint)`.
-  - Time, RNG & saves: `in.dt`, `in.time_ns`, `host->rng_seed()`,
-    `host->save_file` / `host->load_file` (scoped to `<app_dir>/.save/`),
-    and `out.window_title`.
-  - Audio: `host->audio_push(f32 interleaved, frames, channels)`,
-    `host->audio_tone(freq_hz, ms, vol)`, `host->audio_stats(&AudioStats)`.
-    Introspect headlessly via MCP `audio_stats` (backend, peak/RMS,
-    32-band spectrum, xruns), `audio_tone` self-test, `audio_dump_wav`
-    (last ~2s as .wav for offline checks). Linux: ALSA (real output);
-    Windows/WASM: analysis-only stubs with identical API shape.
-  - Standalone export: `make export APP=<name>` (native) and
-    `make wasm APP=<name>` (freestanding wasm32, no emscripten; JS host page
-    in export/wasm_host.js). Zero IPC/TCC in either.
+All transport commands funnel through host/cmd_core.c. Never duplicate dispatch in adapters. Commands and protocol help must stay synchronized. Unknown commands should provide discovery hints.
 
-3. LIVE ITERATION TOOLKIT (SORTED BY UTILITY)
----------------------------------------------
-Edit `app.c` or `app_state.h`, then drive the running app without restarting:
-Via --stdio text verbs (host launched with --stdio):
-  1. `reload`                  Synchronous ~3 ms compile + Marshal migrate + crash replay
-                                     (skips if unchanged; use force variant to force)
-  2. `warnings`                Async `clang -Wall -Wextra -Wshadow -Wconversion` check
-  3. `dump_layout text|rects`  Exact pixel coords of drawn text/rects (cheap; check before screenshots)
-  4. `screenshot /tmp/ui.png`  Fresh framebuffer PNG for visual inspection
-  5. `eval '<C statements>'`   ~1.4 ms in-memory C assertions/state setup (`st, arena, ctx, host, procs, in, prev, out`)
-  6. `step <N> [dt_ms]`        Run N deterministic frames immediately (no sleep races)
-  7. `input_key/click/scroll/text`  Inject keyboard/mouse/text for the next frame
-  8. `dump_state [field]`      Live Marshal dump of `AppState` (optional field substring filter)
-     `dump_input`              Live Marshal dump of last completed `FrameInput`
-  9. `batch`                   Several newline-separated commands in ONE call
-     (atomic, ordered, replied together). Prefer batch over separate calls —
-     queued input is consumed exactly once, so separate calls observe
-     already-consumed (quiet) frames.
- 10. `probe_set/list/clear`    Upload read-only observer C that fires after
-     every step (`return 1` = hit; `out` text goes to status log). Slots 0..7,
-     optional max_hits budget. In split mode probes live Guest-side and
-     reload-respawn clears them (re-upload after recovery).
-Scripted sessions (no Python needed): write one JSON-RPC object per line
-to a file and feed it to a fresh host's stdin; replies come back one per
-line on stdout, status/probe lines on stderr:
-  {jsonrpc, id, method:initialize, params:{protocolVersion,...}}
-  {jsonrpc, method:notifications/initialized}
-  {jsonrpc, id, method:tools/call, params:{name:ping, arguments:{}}}
-  ... close stdin to end the session (host_stop also exits cleanly).
-Prefer this (or native mcp__fastc__* tools) over ad-hoc Python drivers.
+## Verification and safety
+Run make test-ui, test-render, and test-recovery after relevant changes. Use native export with make export APP=demo; WASM requires its linker toolchain. Bounds checking and process isolation aid debugging, but are not a security sandbox. Read RECOVERY_CONTRACT.md: replay does not reproduce arbitrary eval mutations or roll back external effects. Do not advertise universal crash recovery.
 
-Lifecycle (keep the host running; restart only for platform changes):
-  - `status`                   Phase/liveness snapshot (guest pid, gen, history)
-  - `guest_kill [grace_ms]`    Kill Guest only (split mode); Host stays up
-  - `guest_restart [noreplay]` Respawn Guest + replay history to crashpoint
-  - `host_stop`                Graceful Host shutdown — end of session ONLY
-  - `host_kill`                Immediate Host exit, no cleanup — last resort
-Never stop/kill the host for app-level issues: use guest_restart/reload.
-
-TRANSPORT LAYERING
-------------------
-All control execution funnels through ONE transport-agnostic core
-(host/cmd_core.c: cmd_execute_packet/line/eval/marshal). Transports:
-  - stdio plain text (host/stdio_transport.c): `--stdio` on the host; newline commands
-    in, verbatim replies out terminated by a single END line. ';' batches
-    commands on one line. A comms thread answers bare status/ping from an
-    atomic snapshot (works while wedged); everything else queues to the
-    frame loop.
-  - MCP and UDP transports were REMOVED (2026-12). Re-add as adapters
-    later if wanted — cmd_core dispatch is untouched by transport choice.
-Swap/add transports by writing an adapter; never duplicate dispatch.
-
-STDIO PROTOCOL (least surprise)
--------------------------------
-  request : one command per line:  status␊  step 30 16.67␊  probe list␊
-            ';' separates commands:  input key left; step 1; dump input␊
-  response: cmd_core text, terminated by a line containing only: END
-  EOF     : Ctrl-D / closed pipe ends input (host keeps running its app).
-
-Persistent host (recommended agent workflow): launch ONCE as a long-lived
-job; it self-opens the FIFO RDWR so writer churn never EOFs it:
-  tools/run-host.sh apps/<name>            # or manually:
-  mkfifo /tmp/fastc-in.fifo
-  ./bin/fastc --split --app apps/<name> --stdio-fifo /tmp/fastc-in.fifo \
-      > /tmp/fastc-out.txt 2> /tmp/fastc-host.err &
-  # drive from any later shell/agent call (separate processes fine):
-  printf 'status\nstep 30 16.67\n' >> /tmp/fastc-in.fifo; cat /tmp/fastc-out.txt
-WARNING: never use generic file-write tools on the FIFO path — they unlink
-and recreate it as a regular file, orphaning the host. Use shell appends.
-Or one-shot:  printf 'status\nstep 5\n' | ./bin/fastc --stdio --app apps/<name>
-
-Verbs: ping, status, guest_kill, guest_restart, host_stop, host_kill,
-reload, step, eval, screenshot, dump state/input/layout, warnings,
-audio_stats/tone/dump, input key/click/scroll/text, probe set/list/clear.
-
-4. SAFETY GUARANTEES (ON BY DEFAULT)
-------------------------------------
-  - libtcc `-b` array/pointer bounds checking + exact file:line backtraces.
-  - Double-buffered `mprotect` frame arenas (dangling frame pointers fault immediately).
-  - Automatic rollback of BOTH code and AppState on any trap + crash-frame replay.
-  - Plain-text replies + log (`/tmp/fastc.log`), never JSON.
+HOT_RELOAD_ARCHITECTURE.md is a target design, not implemented behavior. HOST_MODULE_MILESTONE.md records the next loading boundary and feasibility gate. Keep current behavior and future proposals clearly separated.

@@ -5,10 +5,9 @@
  * several commands on one line. Replies are cmd_core text terminated by a
  * single "END" line. EOF (Ctrl-D / closed pipe) ends input. Bare
  * "status"/"ping" lines are answered by the comms thread from the atomic
- * snapshot (works while the frame loop is wedged). Drive via FIFO:
- *   mkfifo /tmp/fastc-in.fifo
- *   ./bin/fastc --split --app apps/<name> --stdio < /tmp/fastc-in.fifo > /tmp/fastc-out.txt &
- *   echo 'status' > /tmp/fastc-in.fifo   (agent write tool can do this directly)
+ * snapshot (works while the frame loop is wedged). Use ordinary stdin:
+ *   printf 'usage\nstep 3\nhost_stop\n' | bin/fastc --stdio
+ * A persistent controller keeps its pipe open. EOF ends input, not the GUI.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -145,52 +144,8 @@ static void *mcp_reader_main(void *arg) {
     return NULL;
 }
 
-/* If stdin is a FIFO, reopen it O_RDWR and dup onto fd 0: the host then
-   holds a write end itself, so writers attaching/detaching (agent write
-   calls, shell redirections) NEVER deliver EOF to the reader thread.
-   Sessions survive arbitrary writer churn; only host_stop ends them. */
-static void stdio_open_fifo_rdwr(void) {
-    struct stat st;
-    if (fstat(STDIN_FILENO, &st) < 0) return;
-    if (!S_ISFIFO(st.st_mode)) return;
-    int fd = open("/tmp/fastc-in.fifo", O_RDWR);
-    if (fd >= 0 && fd != STDIN_FILENO) {
-        dup2(fd, STDIN_FILENO);
-        close(fd);
-    }
-    /* Also try the conventional path when stdin came from a redirected
-       anonymous pipe/FIFO with a different name: /proc/self/fd/0 link. */
-    char target[512];
-    ssize_t n = readlink("/proc/self/fd/0", target, sizeof(target) - 1);
-    if (n > 0) {
-        target[n] = '\0';
-        int fd2 = open(target, O_RDWR);
-        if (fd2 >= 0 && fd2 != STDIN_FILENO) {
-            dup2(fd2, STDIN_FILENO);
-            close(fd2);
-        }
-    }
-}
-
-/* Explicit FIFO ownership (--stdio-fifo <path>): open RDWR in the host
-   itself and dup onto stdin, so launch never blocks waiting for a writer
-   and writer churn never EOFs the session. */
-static int g_fifo_fd = -1;
-int stdio_open_fifo_path(const char *path) {
-    if (!path || !path[0]) return 0;
-    int fd = open(path, O_RDWR);
-    if (fd < 0) return -1;
-    if (fd != STDIN_FILENO) {
-        dup2(fd, STDIN_FILENO);
-        close(fd);
-    }
-    g_fifo_fd = STDIN_FILENO;
-    return 0;
-}
-
 int mcp_stdio_init(int direct) {
     (void)direct;
-    if (g_fifo_fd < 0) stdio_open_fifo_rdwr();
     /* NOTE: stdin stays BLOCKING now (reader thread owns it). */
     g_direct_ready = 1;
     g_reader_stop = 0;
@@ -202,7 +157,8 @@ int mcp_stdio_init(int direct) {
     return 0;
 }
 
-int mcp_stdio_fd(void) { return STDIN_FILENO; }
+/* The reader owns stdin; never poll it from the frame thread (EOF spins). */
+int mcp_stdio_fd(void) { return -1; }
 
 void mcp_stdio_poll(FrameInput *in_template, InputPrev prev) {
     (void)in_template; (void)prev;
