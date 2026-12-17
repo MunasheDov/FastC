@@ -158,7 +158,7 @@ static int find_bar(App *app, AppState *st, const ProjectView *v, int columns, i
         if (bytes || (erase && n)) {
             undo_push(app,q,sizeof(st->query));
             if (st->find_all) n = 0;
-            else if (erase) n = picker_step(q,n,-1);
+            else if (erase) n = modal_utf8_step(q,n,-1);
             st->find_all = 0;
             for (int i = 0; i < bytes && n < 255;) {
                 U8 c = app->input.text[i];
@@ -275,7 +275,7 @@ static void source_custom_draw(App *app, mu_Rect bounds, void *data) {
         for (int c = 0; c < cells; ++c) {
             int bp = bpos[c];
             U8 ch = (U8)text[bp];
-            bpos[c + 1] = ch < 0x80 ? bp + 1 : picker_step(text, bp, 1);
+            bpos[c + 1] = ch < 0x80 ? bp + 1 : modal_utf8_step(text, bp, 1);
         }
         int ti = tok_find_index(d->len - map[0]);
         int c = 0, spans = 0;

@@ -8,85 +8,26 @@ static void floating(App *app, UIWidget *w, int width, int height, int pad, mu_C
     w->y = ((int)app->input.screen_h-height)/2;
 }
 
-/* Cursor positions are byte offsets at UTF-8 boundaries. */
-static int picker_step(const char *path, int at, int dir) {
-    if (dir < 0 && at) {
-        --at;
-        while (at && (path[at]&0xc0) == 0x80) --at;
-    } else if (dir > 0 && path[at]) {
-        ++at;
-        while ((path[at]&0xc0) == 0x80) ++at;
-    }
-    return at;
-}
-
 static int picker_edit(App *app, AppState *st) {
-    char *path = (char *)st->path;
-    int len = (int)cstring8_length(path);
-    int pos = Clamp(0,st->edit_cursor,len);
-    int ctrl = key_is_held(&app->input,KEY_CTRL);
-    int dir = pressed(app,KEY_RIGHT)-pressed(app,KEY_LEFT);
-    int changed = 0;
-    if (ctrl && pressed(app,'c') && st->select_all && app->host->set_clipboard)
-        app->host->set_clipboard(path);
-    if (ctrl && (pressed(app,'l') || pressed(app,'a'))) {
-        st->select_all = len != 0;
-        pos = len;
-        st->choice = -1;
-    } else if (dir) {
-        if (st->select_all || ctrl) pos = dir < 0 ? 0 : len;
-        else pos = picker_step(path,pos,dir);
-        st->select_all = 0;
-        st->choice = -1;
-    }
-    if (pressed(app,KEY_BACKSPACE) && (pos || st->select_all || ctrl)) {
-        undo_push(app,path,sizeof(st->path));
-        if (ctrl) {
-            pos = len;
-            while (pos > 1 && path[pos-1] == '/') --pos;
-            while (pos && path[pos-1] != '/') --pos;
-            path[pos] = 0;
-        } else if (st->select_all) {
-            pos = path[0] = 0;
-        } else {
-            int prev = picker_step(path,pos,-1);
-            MemoryMove(path+prev,path+pos,(U64)(len-pos+1));
-            pos = prev;
-        }
-        len = (int)cstring8_length(path);
-        st->select_all = 0;
-        changed = 1;
-    }
-    if (changed) st->failed = 0;
-    int bytes = (int)Min(app->input.text_len,(U32)HOST_TEXT_INPUT_MAX);
-    const U8 *text = (const U8 *)app->input.text;
-    for (int i = 0; i < bytes;) {
-        U8 c = text[i];
-        if (c < 32 || (c >= 127 && c < 194) || c > 244) { ++i; continue; }
-        int n = c < 128 ? 1 : c < 224 ? 2 : c < 240 ? 3 : 4;
-        if (i+n > bytes) break;
-        int j = 1;
-        while (j < n && (text[i+j]&0xc0) == 0x80) ++j;
-        if (j != n) { i += j; continue; }
-        if (!changed) undo_push(app,path,sizeof(st->path));
-        if (st->select_all) {
-            path[0] = 0;
-            pos = len = st->select_all = 0;
-        }
-        if (len+n >= (int)sizeof(st->path)) { st->failed = 3; break; }
-        MemoryMove(path+pos+n,path+pos,(U64)(len-pos+1));
-        MemoryMove(path+pos,text+i,(U64)n);
-        pos += n;
-        len += n;
-        i += n;
-        changed = 1;
-        st->failed = 0;
-    }
-    st->edit_cursor = pos;
+    ModalLineEdit edit = {
+        .buffer = (char *)st->path,
+        .capacity = (int)sizeof(st->path),
+        .cursor = &st->edit_cursor,
+        .select_all = &st->select_all,
+        .record_undo = 1,
+        .skip_text_input = 0,
+        .allow_copy = 1,
+        .word_break_on_space = 0,
+    };
+    int changed = modal_edit_line(app, &edit);
+    if (edit.moved_cursor) st->choice = -1;
     if (changed) {
+        int len = (int)cstring8_length((char *)st->path);
+        st->failed = 0;
         st->choice = len ? -1 : 0;
         st->picker_first = 0;
     }
+    if (edit.overflowed) st->failed = 3;
     return changed;
 }
 
@@ -95,14 +36,14 @@ static void picker_field(App *app, AppState *st, int width) {
     int pos = st->edit_cursor, start = pos;
     float cell = app->text.size*FONT_MONO_ADVANCE;
     int room = Max(1,(int)((float)(width-16)/cell));
-    while (start && room-- > 0) start = picker_step(path,start,-1);
+    while (start && room-- > 0) start = modal_utf8_step(path,start,-1);
     UIWidget *field = ui_row(app,"path");
     style(field,0,30,6,st->select_all ? ACTIVE_BG : SUNKEN_BG);
     field->flags |= UI_INTERACTIVE | UI_SUNKEN;
     if (!st->pending && ui_clicked(app,field)) {
         int cells = (int)((app->input.mouse_x-(float)((app->input.screen_w-width)/2+6))/cell+0.5f);
         pos = start;
-        while (path[pos] && cells-- > 0) pos = picker_step(path,pos,1);
+        while (path[pos] && cells-- > 0) pos = modal_utf8_step(path,pos,1);
         st->edit_cursor = pos;
         st->select_all = 0;
         st->choice = -1;

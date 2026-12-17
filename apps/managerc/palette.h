@@ -402,67 +402,17 @@ static void palette_rebuild_matches(const AppState *state, const ProjectView *vi
 }
 
 static int palette_edit_query(App *app, AppState *state, int skip_text_input) {
-    char *query = (char *)state->palette_query;
-    int length = (int)cstring8_length(query);
-    int position = Clamp(0, state->palette_cursor, length);
-    int ctrl = key_is_held(&app->input, KEY_CTRL);
-    int direction = pressed(app, KEY_RIGHT) - pressed(app, KEY_LEFT);
-    int changed = 0;
-
-    if (ctrl && (pressed(app, 'a') || pressed(app, 'l'))) {
-        state->palette_select_all = length != 0;
-        position = length;
-    } else if (direction) {
-        if (state->palette_select_all || ctrl) position = direction < 0 ? 0 : length;
-        else position = picker_step(query, position, direction);
-        state->palette_select_all = 0;
-    }
-
-    if (pressed(app, KEY_BACKSPACE) && (position > 0 || state->palette_select_all || ctrl)) {
-        if (ctrl) {
-            position = length;
-            while (position > 0 && (query[position - 1] == ' ' || query[position - 1] == '/')) --position;
-            while (position > 0 && query[position - 1] != ' ' && query[position - 1] != '/') --position;
-            query[position] = '\0';
-        } else if (state->palette_select_all) {
-            position = 0;
-            query[0] = '\0';
-        } else {
-            int previous = picker_step(query, position, -1);
-            MemoryMove(query + previous, query + position, (U64)(length - position + 1));
-            position = previous;
-        }
-        length = (int)cstring8_length(query);
-        state->palette_select_all = 0;
-        changed = 1;
-    }
-
-    if (!skip_text_input) {
-        int byte_count = (int)Min(app->input.text_len, (U32)HOST_TEXT_INPUT_MAX);
-        const U8 *text = (const U8 *)app->input.text;
-        for (int index = 0; index < byte_count;) {
-            U8 lead = text[index];
-            if (lead < 32 || (lead >= 127 && lead < 194) || lead > 244) { ++index; continue; }
-            int width = lead < 128 ? 1 : lead < 224 ? 2 : lead < 240 ? 3 : 4;
-            if (index + width > byte_count) break;
-            int valid = 1;
-            while (valid < width && (text[index + valid] & 0xc0) == 0x80) ++valid;
-            if (valid != width) { index += valid; continue; }
-            if (state->palette_select_all) {
-                query[0] = '\0';
-                position = length = state->palette_select_all = 0;
-            }
-            if (length + width >= (int)sizeof(state->palette_query)) break;
-            MemoryMove(query + position + width, query + position, (U64)(length - position + 1));
-            MemoryMove(query + position, text + index, (U64)width);
-            position += width;
-            length += width;
-            index += width;
-            changed = 1;
-        }
-    }
-
-    state->palette_cursor = position;
+    ModalLineEdit edit = {
+        .buffer = (char *)state->palette_query,
+        .capacity = (int)sizeof(state->palette_query),
+        .cursor = &state->palette_cursor,
+        .select_all = &state->palette_select_all,
+        .record_undo = 0,
+        .skip_text_input = skip_text_input,
+        .allow_copy = 0,
+        .word_break_on_space = 1,
+    };
+    int changed = modal_edit_line(app, &edit);
     if (changed) {
         state->palette_choice = 0;
         state->palette_first = 0;
@@ -635,7 +585,7 @@ static void palette_draw(App *app, AppState *state, const ProjectAPI *api) {
     int start = position;
     float cell = app->text.size * FONT_MONO_ADVANCE;
     int room = Max(1, (int)((float)(width - 38) / cell));
-    while (start && room-- > 0) start = picker_step(query, start, -1);
+    while (start && room-- > 0) start = modal_utf8_step(query, start, -1);
 
     UIWidget *field = ui_row(app, "palette_input");
     style(field, 0, 30, 6, state->palette_select_all ? ACTIVE_BG : SUNKEN_BG);

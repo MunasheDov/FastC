@@ -201,6 +201,7 @@ static void files(App *app, AppState *st, const ProjectAPI *api, int width, int 
     range->color = MUTED_FG;
 }
 
+#include "modal_input.h"
 #include "picker.h"
 #include "tokenize.h"
 #include "source.h"

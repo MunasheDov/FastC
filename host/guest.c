@@ -30,6 +30,11 @@
 #include <ucontext.h>
 #endif
 
+enum {
+    PROJECT_COMMAND_QUEUE_MAX = 8,
+    PROJECT_COMMAND_BUFFER_MAX = 16384,
+};
+
 /* The Guest writes staging before its IPC acknowledgement and cannot start
    another step until the Host sends it. The committed copy is never shared. */
 typedef struct {
@@ -39,7 +44,10 @@ typedef struct {
     /* Sidecar to GMSG_STATE_BLOB / GMSG_RESTORE, never in the disk blob. */
     size_t undo_bytes;
     _Alignas(16) unsigned char undo[GMSG_MAX_PAYLOAD];
-    char project_command[8192]; /* last request staged with the frame */
+    unsigned project_command_count;
+    unsigned project_command_used;
+    unsigned project_command_offsets[PROJECT_COMMAND_QUEUE_MAX];
+    char project_command_buffer[PROJECT_COMMAND_BUFFER_MAX];
     U64 tick;
     int gen;
     size_t bytes;
@@ -66,10 +74,17 @@ static ProjectView guest_view;
 static int accepting_request;
 
 static void defer_project_request(const char *command) {
-    GuestShared *sh = (GuestShared *)g_rt.crash_report;
-    if (!accepting_request || !sh || !command) return;
-    size_t n = strnlen(command, sizeof(sh->project_command));
-    if (n && n < sizeof(sh->project_command)) memcpy(sh->project_command, command, n + 1);
+    GuestShared *shared = (GuestShared *)g_rt.crash_report;
+    if (!accepting_request || !shared || !command || !*command) return;
+    if (shared->project_command_count >= PROJECT_COMMAND_QUEUE_MAX) return;
+    size_t available = PROJECT_COMMAND_BUFFER_MAX - shared->project_command_used;
+    if (available <= 1) return;
+    size_t length = strnlen(command, available);
+    if (length == 0 || length >= available) return;
+    unsigned offset = shared->project_command_used;
+    memcpy(shared->project_command_buffer + offset, command, length + 1);
+    shared->project_command_offsets[shared->project_command_count++] = offset;
+    shared->project_command_used = offset + (unsigned)(length + 1);
 }
 
 static const ProjectAPI guest_project = { &guest_view, defer_project_request };
@@ -258,6 +273,7 @@ static const char *signal_name_safe(int sig) {
         case SIGBUS:  return "SIGBUS (bus error)";
         case SIGABRT: return "SIGABRT (aborted)";
         case SIGFPE:  return "SIGFPE (arithmetic exception)";
+        case SIGILL:  return "SIGILL (illegal instruction or bounds trap)";
         default:      return "fatal signal";
     }
 }
@@ -294,7 +310,7 @@ static void guest_fatal_sigaction(int sig, siginfo_t *si, void *uctx) {
         (void)uctx;
 #endif
         crash_begin_write();
-        cr->kind = (sig == SIGBUS) ? 3 : (sig == SIGABRT) ? 4 : (sig == SIGFPE) ? 5 : 2;
+        cr->kind = (sig == SIGBUS) ? 3 : (sig == SIGABRT) ? 4 : (sig == SIGFPE) ? 5 : (sig == SIGILL) ? 6 : 2;
         cr->sig = sig;
         cr->si_code = si ? si->si_code : 0;
         cr->line = 0;
@@ -358,6 +374,7 @@ void guest_install_crash_handlers(void) {
     sigaction(SIGBUS, &sa, NULL);
     sigaction(SIGABRT, &sa, NULL);
     sigaction(SIGFPE, &sa, NULL);
+    sigaction(SIGILL, &sa, NULL);
 }
 
 /* ================= IPC framing ================= */
@@ -629,7 +646,9 @@ int guest_run(int ipc_fd, int crash_fd, const char *app_dir) {
                 int crashed = 0;
                 if (getenv("FASTC_GUEST_DEBUG")) fprintf(stderr, "[guest] step in\n");
                 if (g_rt.host_api.project) {
-                    ((GuestShared *)g_rt.crash_report)->project_command[0] = 0;
+                    GuestShared *shared = (GuestShared *)g_rt.crash_report;
+                    shared->project_command_count = 0;
+                    shared->project_command_used = 0;
                     accepting_request = 1;
                 }
                 ((GuestShared *)g_rt.crash_report)->clipboard_pending = 0;
@@ -990,6 +1009,7 @@ static const char *crash_kind_name(int kind) {
         case 3:  return "SIGBUS";
         case 4:  return "SIGABRT";
         case 5:  return "SIGFPE";
+        case 6:  return "SIGILL";
         default: return "exit";
     }
 }
@@ -1086,6 +1106,9 @@ static const char *describe_si_code(int sig, int code) {
     } else if (sig == SIGBUS) {
         if (code == BUS_ADRALN) return "misaligned access (BUS_ADRALN)";
         if (code == BUS_ADRERR) return "invalid physical address (BUS_ADRERR)";
+    } else if (sig == SIGILL) {
+        if (code == ILL_ILLOPN) return "illegal operand or sanitizer trap (ILL_ILLOPN)";
+        if (code == ILL_ILLOPC) return "illegal opcode or sanitizer trap (ILL_ILLOPC)";
     }
     return NULL;
 }
@@ -1683,15 +1706,29 @@ int host_supervisor_step(const FrameInput *in, InputPrev prev, FrameOutput *out,
 #ifdef USE_LIBTCC_JIT
         if (version) {
             bind_version(&projects.cursor, version);
-            /* Only a successful live commit consumes a deferred command.
-               Replay never dispatches, and every step clears the staging slot. */
-            const GuestShared *sh = (const GuestShared *)g_rt.crash_report;
-            char command[sizeof(sh->project_command)];
-            memcpy(command, sh->project_command, sizeof(command));
-            if (*command && memchr(command, 0, sizeof(command))) {
-                fastc_prof_begin("project_request");
-                project_request(command);
-                fastc_prof_end();
+            /* Only a successful live commit consumes queued commands.
+               Replay never dispatches, and every step resets the queue. */
+            const GuestShared *shared = (const GuestShared *)g_rt.crash_report;
+            unsigned command_count = shared->project_command_count;
+            unsigned command_used = shared->project_command_used;
+            if (command_count > PROJECT_COMMAND_QUEUE_MAX) command_count = PROJECT_COMMAND_QUEUE_MAX;
+            if (command_used > PROJECT_COMMAND_BUFFER_MAX) command_used = PROJECT_COMMAND_BUFFER_MAX;
+            if (command_count > 0 && command_used > 0) {
+                unsigned offsets[PROJECT_COMMAND_QUEUE_MAX];
+                char buffer[PROJECT_COMMAND_BUFFER_MAX];
+                memcpy(offsets, shared->project_command_offsets, command_count * sizeof(offsets[0]));
+                memcpy(buffer, shared->project_command_buffer, command_used);
+                for (unsigned index = 0; index < command_count; ++index) {
+                    unsigned offset = offsets[index];
+                    if (offset >= command_used) continue;
+                    size_t limit = command_used - offset;
+                    const char *command = buffer + offset;
+                    if (*command && memchr(command, 0, limit)) {
+                        fastc_prof_begin("project_request");
+                        project_request(command);
+                        fastc_prof_end();
+                    }
+                }
             }
         }
 #endif
