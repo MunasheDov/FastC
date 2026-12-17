@@ -1,10 +1,11 @@
 /* Hashless two-tree immediate UI (sibling-walk correspondence + monotonic
- * lifetime handles). Microui is only a transitional command encoder here. */
-#include "fastc.h"
+ * lifetime handles) emitting directly into FastC's pointer-free DrawStream. */
 #include <stdlib.h>
 #include <stdio.h>
 #include <stdarg.h>
 #include <string.h>
+#define DRAW_STREAM_OPS
+#include "fastc.h"
 
 #define UI_MAX_WIDGETS 1024
 #define UI_MAX_SCOPES 64
@@ -75,7 +76,7 @@ typedef struct {
 
 struct UIStorage {
     Undo undo;
-    mu_Context *ctx;
+    DrawStream *ds;
     UIOverlay overlays[UI_MAX_OVERLAYS];
     int overlay_count;
     int overlay_text_used;
@@ -131,56 +132,29 @@ void app_text(App *a, F32 x, F32 y, mu_Rect clip, mu_Color color, U32 flags, con
 }
 
 static mu_Rect intersect(mu_Rect a, mu_Rect b);
-static int rect_eq(mu_Rect a, mu_Rect b) {
-    return a.x == b.x && a.y == b.y && a.w == b.w && a.h == b.h;
-}
 
 static void draw_range(UIStorage *u, int first, mu_Rect screen) {
-    mu_Context *ctx = u->ctx;
-    if (first == u->overlay_count || screen.w <= 0 || screen.h <= 0) return;
-    /* Match mu_push_command's alignment and strict capacity check. Text
-     * commands may have reset the renderer clip to microui's default. */
-    const int align = (int)__alignof__(mu_Command);
-    const int clip_size = ((int)sizeof(mu_ClipCommand) + align - 1) & ~(align - 1);
-    const int sdf_size = ((int)sizeof(mu_SDFCommand) + align - 1) & ~(align - 1);
-    if (ctx->command_list.idx + clip_size >= MU_COMMANDLIST_SIZE) return;
-    mu_Rect active_clip = screen;
-    mu_set_clip(ctx, active_clip);
+    DrawStream *ds = u->ds;
+    if (!ds || first == u->overlay_count || screen.w <= 0 || screen.h <= 0) return;
+    draw_stream_set_clip(ds, screen);
     for (int i = first; i < u->overlay_count; i++) {
         UIOverlay *ov = &u->overlays[i];
         if (ov->kind == 0) {
             AppRect *r = &ov->u.rect;
             if (!(r->w > 0 && r->h > 0)) continue;
-            int need = sdf_size + (rect_eq(active_clip, screen) ? 0 : clip_size);
-            if (ctx->command_list.idx + need >= MU_COMMANDLIST_SIZE) break;
-            if (!rect_eq(active_clip, screen)) {
-                mu_set_clip(ctx, screen);
-                active_clip = screen;
-            }
-            mu_Command *cmd = mu_push_command(ctx, MU_COMMAND_SDF, (int)sizeof(mu_SDFCommand));
-            cmd->sdf.rect = *r;
+            draw_stream_set_clip(ds, screen);
+            draw_stream_sdf_raw(ds, *r);
         } else if (ov->kind == 1 && ov->u.text.text && ov->u.text.text[0]) {
             mu_Rect tc = (ov->u.text.clip.w > 0 && ov->u.text.clip.h > 0)
                              ? intersect(ov->u.text.clip, screen)
                              : screen;
             if (tc.w <= 0 || tc.h <= 0) continue;
-            int len = (int)strlen(ov->u.text.text);
-            int raw_sz = (int)sizeof(mu_TextCommand) + len;
-            int txt_sz = (raw_sz + align - 1) & ~(align - 1);
-            int need = txt_sz + (rect_eq(active_clip, tc) ? 0 : clip_size);
-            if (ctx->command_list.idx + need >= MU_COMMANDLIST_SIZE) break;
-            if (!rect_eq(active_clip, tc)) {
-                mu_set_clip(ctx, tc);
-                active_clip = tc;
-            }
-            mu_Command *cmd = mu_push_command(ctx, MU_COMMAND_TEXT, raw_sz);
-            memcpy(cmd->text.str, ov->u.text.text, (size_t)len);
-            cmd->text.str[len] = '\0';
-            cmd->text.pos = mu_vec2((int)ov->u.text.x, (int)ov->u.text.y);
-            cmd->text.color = ov->u.text.color;
-            cmd->text.font = (ov->u.text.flags & UI_MONO) ? FONT_MONO_TAG
-                           : (ov->u.text.flags & UI_BOLD) ? FONT_BOLD_TAG
-                           : FONT_REGULAR_TAG;
+            S32 ftag = (ov->u.text.flags & UI_MONO) ? FONT_MONO_ID
+                     : (ov->u.text.flags & UI_BOLD) ? 1
+                     : 0;
+            draw_stream_set_clip(ds, tc);
+            draw_stream_text_raw(ds, ftag, mu_vec2((int)ov->u.text.x, (int)ov->u.text.y),
+                                 ov->u.text.color, ov->u.text.text, -1);
         }
     }
 }
@@ -612,17 +586,6 @@ static mu_Color shade_rgb(mu_Color c, int delta) {
                     (U8)Clamp(0, (int)c.b + delta, 255), c.a);
 }
 
-static void push_sdf_cmd(mu_Context *ctx, mu_Rect clip, AppRect rect) {
-    if (!ctx || !(rect.w > 0 && rect.h > 0) || clip.w <= 0 || clip.h <= 0) return;
-    const int align = (int)__alignof__(mu_Command);
-    const int clip_sz = ((int)sizeof(mu_ClipCommand) + align - 1) & ~(align - 1);
-    const int size = ((int)sizeof(mu_SDFCommand) + align - 1) & ~(align - 1);
-    if (ctx->command_list.idx + clip_sz + size >= MU_COMMANDLIST_SIZE) return;
-    mu_set_clip(ctx, clip);
-    mu_Command *cmd = mu_push_command(ctx, MU_COMMAND_SDF, (int)sizeof(mu_SDFCommand));
-    cmd->sdf.rect = rect;
-}
-
 static F32 measure_str(App *a, const UIWidget *w, const char *s, int len) {
     if (!s || len <= 0) return 0.0f;
     if (a->host && a->host->measure_text)
@@ -630,14 +593,14 @@ static F32 measure_str(App *a, const UIWidget *w, const char *s, int len) {
     return (F32)len * a->text.size * ((w->flags & UI_MONO) ? FONT_MONO_ADVANCE : 0.55f);
 }
 
-static void draw_widget_text(App *a, mu_Context *ctx, const UINode *n) {
+static void draw_widget_text(App *a, DrawStream *ds, const UINode *n) {
     const char *s = n->w.text;
     if (!s || !*s) return;
     int pad = (int)n->w.padding;
     int tx = n->rect.x + pad;
     int th = (int)a->text.size;
     int ty = n->rect.y + Max(0, (n->rect.h - th) / 2);
-    mu_Font font = widget_font(&n->w);
+    S32 ftag = (S32)(usize)widget_font(&n->w);
 
     if (n->w.flags & UI_ELLIPSIS) {
         F32 avail = (F32)(n->rect.w - 2 * pad);
@@ -655,11 +618,11 @@ static void draw_widget_text(App *a, mu_Context *ctx, const UINode *n) {
             int cp = Min(fit, (int)sizeof(tmp) - 5);
             if (cp > 0) memcpy(tmp, s, (size_t)cp);
             memcpy(tmp + cp, ell, 4);
-            mu_draw_text(ctx, font, tmp, -1, mu_vec2(tx, ty), n->w.color);
+            draw_stream_text(ds, ftag, mu_vec2(tx, ty), n->w.color, tmp, cp + 3);
             return;
         }
     }
-    mu_draw_text(ctx, font, s, -1, mu_vec2(tx, ty), n->w.color);
+    draw_stream_text(ds, ftag, mu_vec2(tx, ty), n->w.color, s, -1);
 }
 
 /* Iterative bottom-up intrinsic sizing: parent < child holds for every node. */
@@ -743,22 +706,22 @@ static void layout_all(App *a, mu_Rect screen) {
     }
 }
 
-void fastc_init(App *a, mu_Context *ctx, const HostAPI *host) {
+void fastc_init(App *a, DrawStream *ds, const HostAPI *host) {
     memset(a, 0, sizeof(*a));
     a->host = host; a->text.size = 18; a->window.title = "FastC";
     a->ui = (UIStorage *)calloc(1, sizeof(UIStorage));
     if (!a->ui) ui_fail("allocation failed");
-    a->ui->ctx = ctx;
+    a->ui->ds = ds;
     a->ui->next_lifetime = 1;
 }
 
 void fastc_reset_ui(App *a) {
     if (a->ui) {
         free(a->ui->undo.data);
-        mu_Context *ctx = a->ui->ctx;
+        DrawStream *ds = a->ui->ds;
         U64 next = a->ui->next_lifetime ? a->ui->next_lifetime : 1;
         memset(a->ui, 0, sizeof(*a->ui));
-        a->ui->ctx = ctx;
+        a->ui->ds = ds;
         a->ui->next_lifetime = next;
     }
 }
@@ -848,12 +811,12 @@ FrameOutput fastc_end(App *a) {
     mu_Rect screen = mu_rect(0, 0, Max(0, a->input.screen_w), Max(0, a->input.screen_h));
     layout_all(a, screen);
 
-    mu_Context *ctx = u->ctx;
-    if (ctx) {
-        mu_begin(ctx);
-        ctx->clip_stack.items[0] = screen;
-        ctx->clip_stack.idx = 1;
-        mu_draw_rect(ctx, screen, mu_color(27, 29, 34, 255));
+    DrawStream *ds = u->ds;
+    if (ds) {
+        draw_stream_reset(ds);
+        draw_stream_push_clip(ds, screen);
+        draw_stream_set_clip(ds, screen);
+        draw_stream_rect(ds, screen, mu_color(27, 29, 34, 255));
     }
 
     cur->paint_count = 0;
@@ -875,7 +838,7 @@ FrameOutput fastc_end(App *a) {
                 if (u->dropdown_open && u->dropdown_open == n->lifetime) dropdown_alive = 1;
             }
             if (n->signal.hovered && !(n->w.flags & UI_DISABLED)) out.want_hand_cursor = 1;
-            if (!ctx || n->clip.w <= 0 || n->clip.h <= 0) continue;
+            if (!ds || n->clip.w <= 0 || n->clip.h <= 0) continue;
             int disabled = (n->w.flags & UI_DISABLED) != 0;
             int hovered  = n->signal.hovered && !disabled;
             int pressed  = n->signal.held && !disabled;
@@ -885,14 +848,13 @@ FrameOutput fastc_end(App *a) {
             if (n->w.flags & UI_SHADOW) {
                 F32 sr = (n->w.radius > 0.0f ? n->w.radius : 4.0f) + 2.0f;
                 mu_Color sc = mu_color(0, 0, 0, 130);
-                push_sdf_cmd(ctx, screen, (AppRect){
+                draw_stream_sdf(ds, screen, (AppRect){
                     (F32)n->rect.x - 3.0f, (F32)n->rect.y + 4.0f,
                     (F32)n->rect.w + 6.0f, (F32)n->rect.h + 6.0f,
                     {sc, sc, sc, sc}, {sr, sr, sr, sr}, 0.0f, 7.0f
                 });
-                mu_set_clip(ctx, screen);
             }
-            mu_push_clip_rect(ctx, n->clip);
+            draw_stream_push_clip(ds, n->clip);
             mu_Color bg = n->w.background;
             if (hovered) {
                 int lift = styled ? 12 : 20;
@@ -911,7 +873,7 @@ FrameOutput fastc_end(App *a) {
                         top = shade_rgb(bg, -5);
                         bot = shade_rgb(bg, +3);
                     }
-                    push_sdf_cmd(ctx, n->clip, (AppRect){
+                    draw_stream_sdf(ds, n->clip, (AppRect){
                         (F32)n->rect.x, (F32)n->rect.y, (F32)n->rect.w, (F32)n->rect.h,
                         {top, top, bot, bot}, {rad, rad, rad, rad}, 0.0f, 0.75f
                     });
@@ -919,12 +881,11 @@ FrameOutput fastc_end(App *a) {
                 mu_Color bc = n->w.border;
                 if (bc.a > 0) {
                     if (hovered) bc = shade_rgb(bc, +16);
-                    push_sdf_cmd(ctx, n->clip, (AppRect){
+                    draw_stream_sdf(ds, n->clip, (AppRect){
                         (F32)n->rect.x, (F32)n->rect.y, (F32)n->rect.w, (F32)n->rect.h,
                         {bc, bc, bc, bc}, {rad, rad, rad, rad}, 1.0f, 0.65f
                     });
                 }
-                mu_set_clip(ctx, screen);
             } else if (styled) {
                 /* Classic desktop tactile bevel + 1px crisp chamfered border using the
                  * fast batched vertical-gradient quad path (0 SDF shader switches). */
@@ -942,22 +903,19 @@ FrameOutput fastc_end(App *a) {
                         /* Fast vertical gradient interior via 0-radius SDF fast path. */
                         mu_Rect ir = intersect(mu_rect(r.x + 1, r.y + 1, r.w - 2, r.h - 2), n->clip);
                         if (ir.w > 0 && ir.h > 0) {
-                            const int align = (int)__alignof__(mu_Command);
-                            const int sz = ((int)sizeof(mu_SDFCommand) + align - 1) & ~(align - 1);
-                            if (ctx->command_list.idx + sz < MU_COMMANDLIST_SIZE) {
-                                mu_Command *cmd = mu_push_command(ctx, MU_COMMAND_SDF, (int)sizeof(mu_SDFCommand));
-                                cmd->sdf.rect = (AppRect){
-                                    (F32)ir.x, (F32)ir.y, (F32)ir.w, (F32)ir.h,
-                                    {top, top, bot, bot}, {0}, 0.0f, 1.0f
-                                };
-                            }
+                            if (ds->active_clip_valid && !ds__rect_contains(ds->active_clip, ir))
+                                draw_stream_set_clip(ds, screen);
+                            draw_stream_sdf_raw(ds, (AppRect){
+                                (F32)ir.x, (F32)ir.y, (F32)ir.w, (F32)ir.h,
+                                {top, top, bot, bot}, {0}, 0.0f, 1.0f
+                            });
                         }
                         if ((n->w.flags & UI_RAISED) && !pressed && !disabled && r.w > 4 && r.h > 4) {
                             mu_Color hi = mu_color(255, 255, 255, hovered ? 26 : 16);
-                            mu_draw_rect(ctx, mu_rect(r.x + 2, r.y + 1, r.w - 4, 1), hi);
+                            draw_stream_rect(ds, mu_rect(r.x + 2, r.y + 1, r.w - 4, 1), hi);
                         }
                     } else {
-                        mu_draw_rect(ctx, r, bg);
+                        draw_stream_rect(ds, r, bg);
                     }
                 }
                 mu_Color bc = n->w.border;
@@ -970,25 +928,25 @@ FrameOutput fastc_end(App *a) {
                 if (bc.a > 0 && r.w > 2 && r.h > 2) {
                     if (hovered && n->w.border.a > 0) bc = shade_rgb(bc, +18);
                     int ch = (n->w.flags & (UI_RAISED | UI_SUNKEN)) ? 1 : 0; /* subtle 1px corner chamfer */
-                    mu_draw_rect(ctx, mu_rect(r.x + ch, r.y, r.w - 2 * ch, 1), bc);
-                    mu_draw_rect(ctx, mu_rect(r.x + ch, r.y + r.h - 1, r.w - 2 * ch, 1), bc);
-                    mu_draw_rect(ctx, mu_rect(r.x, r.y + ch, 1, r.h - 2 * ch), bc);
-                    mu_draw_rect(ctx, mu_rect(r.x + r.w - 1, r.y + ch, 1, r.h - 2 * ch), bc);
+                    draw_stream_rect(ds, mu_rect(r.x + ch, r.y, r.w - 2 * ch, 1), bc);
+                    draw_stream_rect(ds, mu_rect(r.x + ch, r.y + r.h - 1, r.w - 2 * ch, 1), bc);
+                    draw_stream_rect(ds, mu_rect(r.x, r.y + ch, 1, r.h - 2 * ch), bc);
+                    draw_stream_rect(ds, mu_rect(r.x + r.w - 1, r.y + ch, 1, r.h - 2 * ch), bc);
                 }
             } else {
-                if (n->w.flags & UI_DRAW_BACKGROUND) mu_draw_rect(ctx, n->rect, bg);
+                if (n->w.flags & UI_DRAW_BACKGROUND) draw_stream_rect(ds, n->rect, bg);
             }
             if (n->progress >= 0) {
                 mu_Rect r = n->rect;
                 r.w = (int)(r.w * n->progress);
-                mu_draw_rect(ctx, r, mu_color(55, 112, 165, 255));
+                draw_stream_rect(ds, r, mu_color(55, 112, 165, 255));
             }
             if (n->w.text && *n->w.text)
-                draw_widget_text(a, ctx, n);
+                draw_widget_text(a, ds, n);
             if (n->kind == UI_KIND_TEXTBOX && u->focus == n->lifetime) {
                 mu_Rect line = n->rect;
                 line.y += line.h - 2; line.h = 2;
-                mu_draw_rect(ctx, line, mu_color(100, 185, 255, 255));
+                draw_stream_rect(ds, line, mu_color(100, 185, 255, 255));
             }
             if (n->w.custom_draw) {
                 int first = u->overlay_count;
@@ -997,12 +955,12 @@ FrameOutput fastc_end(App *a) {
                 draw_range(u, first, n->clip);
                 u->overlay_count = first;
                 u->overlay_text_used = first_text;
-                mu_set_clip(ctx, screen);
+                draw_stream_set_clip(ds, screen);
             }
-            mu_pop_clip_rect(ctx);
+            draw_stream_pop_clip(ds);
         }
     }
-    if (ctx) { draw_range(u, 0, screen); mu_pop_clip_rect(ctx); mu_end(ctx); }
+    if (ds) { draw_range(u, 0, screen); draw_stream_pop_clip(ds); }
 
     if (!active_alive) u->active = 0;
     if (!focus_alive) u->focus = 0;

@@ -5,7 +5,7 @@
 
 ProbeSlot g_probes[PROBE_SLOTS];
 
-typedef B32 (*ProbeEntryFn)(const void *st, Arena *arena, mu_Context *ctx, const HostAPI *host,
+typedef B32 (*ProbeEntryFn)(const void *st, Arena *arena, DrawStream *ds, const HostAPI *host,
                             PluginProcs *procs, const FrameInput *in, InputPrev prev, StrBuf *out);
 
 #ifdef USE_LIBTCC_JIT
@@ -23,9 +23,9 @@ static char *probe_source(const char *code) {
     snprintf(src, cap,
              "#include \"fastc.h\"\n"
              "#include \"app_state.h\"\n"
-             "B32 probe_entry(const AppState *st, Arena *arena, mu_Context *ctx, const HostAPI *host, "
+             "B32 probe_entry(const AppState *st, Arena *arena, DrawStream *ds, const HostAPI *host, "
              "PluginProcs *procs, const FrameInput *in, InputPrev prev, StrBuf *out) {\n"
-             "  (void)arena; (void)ctx; (void)host; (void)procs;\n"
+             "  (void)arena; (void)ds; (void)host; (void)procs;\n"
              "%s\n"
              "}\n", code);
 
@@ -105,14 +105,13 @@ int probe_set(int slot, const char *code, int max_hits, char *err, size_t ecap) 
     tcc_set_options(s, g_rt.use_bounds ? "-b -bt 8" : "-g -bt 8");
     tcc_set_output_type(s, TCC_OUTPUT_MEMORY);
     tcc_add_include_path(s, "third_party/unravel");
-    tcc_add_include_path(s, "third_party/microui");
     tcc_add_include_path(s, "third_party/stb");
     tcc_add_include_path(s, "include");
     tcc_add_include_path(s, g_rt.app_dir);
     tcc_set_lib_path(s, "/home/munashe/.local/lib/tcc");
     {
-        extern void bind_probe_mu_symbols(TCCState *s);
-        bind_probe_mu_symbols(s);
+        extern void bind_probe_host_symbols(TCCState *s);
+        bind_probe_host_symbols(s);
     }
 
     char *src = probe_source(code);
@@ -186,7 +185,7 @@ void probe_fire_all(const FrameInput *in, InputPrev prev, U64 frame_no) {
                 : (RegFn)tcc_get_symbol((TCCState *)ps->tcc_state, "__bound_new_region");
             if (reg && g_rt.use_bounds) {
                 reg(g_rt.app_state, (size_t)g_rt.app_state_sz);
-                reg(&g_rt.mu_ctx, sizeof(mu_Context));
+                reg(&g_rt.draw_stream, sizeof(DrawStream));
                 reg((void *)&g_rt.host_api, sizeof(HostAPI));
                 reg(&g_rt.frame_arena, sizeof(Arena));
                 reg(&g_rt.procs, sizeof(PluginProcs));
@@ -199,7 +198,7 @@ void probe_fire_all(const FrameInput *in, InputPrev prev, U64 frame_no) {
 #endif
         B32 hit = 0;
         /* Guest mode: traps exit via crash callback (fatal by design). */
-        hit = fn(g_rt.app_state, &g_rt.frame_arena, &g_rt.mu_ctx, &g_rt.host_api,
+        hit = fn(g_rt.app_state, &g_rt.frame_arena, &g_rt.draw_stream, &g_rt.host_api,
                  &g_rt.procs, in, prev, &out_sb);
         if (hit) {
             ps->hits++;

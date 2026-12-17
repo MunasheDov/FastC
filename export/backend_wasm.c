@@ -53,31 +53,38 @@ static unsigned int pack_rgba(mu_Color c) {
            ((unsigned int)c.b << 16) | ((unsigned int)c.a << 24);
 }
 
-void backend_present(mu_Context *ctx, const FrameOutput *out, Vec2 mp, int win_w, int win_h) {
+void backend_present(const DrawStream *ds, const FrameOutput *out, Vec2 mp, int win_w, int win_h) {
     (void)mp; (void)win_w; (void)win_h;
     if (out && out->window_title && out->window_title[0]) {
         wasm_js_set_title(out->window_title);
     }
-    /* (debug title hook removed) */
-    mu_Command *cmd = NULL;
-    while (mu_next_command(ctx, &cmd)) {
+    if (!ds) return;
+    for (U32 i = 0; i < ds->cmd_count; ++i) {
+        const DrawCmd *cmd = &ds->cmds[i];
         switch (cmd->type) {
-            case MU_COMMAND_CLIP:
-                wasm_js_clip(cmd->clip.rect.x, cmd->clip.rect.y,
-                                               cmd->clip.rect.w, cmd->clip.rect.h);
+            case DRAW_CMD_CLIP:
+                wasm_js_clip(cmd->u.clip.rect.x, cmd->u.clip.rect.y,
+                             cmd->u.clip.rect.w, cmd->u.clip.rect.h);
                 break;
-            case MU_COMMAND_RECT:
-                wasm_js_present_rect(cmd->rect.rect.x, cmd->rect.rect.y,
-                                         cmd->rect.rect.w, cmd->rect.rect.h,
-                                         pack_rgba(cmd->rect.color));
+            case DRAW_CMD_RECT:
+                wasm_js_present_rect(cmd->u.rect.rect.x, cmd->u.rect.rect.y,
+                                     cmd->u.rect.rect.w, cmd->u.rect.rect.h,
+                                     pack_rgba(cmd->u.rect.color));
                 break;
-            case MU_COMMAND_TEXT:
-                wasm_js_present_text(cmd->text.pos.x, cmd->text.pos.y,
-                                         (int)strlen(cmd->text.str), cmd->text.str,
-                                         pack_rgba(cmd->text.color));
+            case DRAW_CMD_SDF:
+                wasm_js_present_rect((int)cmd->u.sdf.rect.x, (int)cmd->u.sdf.rect.y,
+                                     (int)cmd->u.sdf.rect.w, (int)cmd->u.sdf.rect.h,
+                                     pack_rgba(cmd->u.sdf.rect.colors[0]));
                 break;
-            case MU_COMMAND_ICON:
-                /* Texture/atlas icons need the JS atlas upload (v1: skip). */
+            case DRAW_CMD_TEXT: {
+                const char *s = draw_stream_text_str(ds, cmd);
+                wasm_js_present_text(cmd->u.text.pos.x, cmd->u.text.pos.y,
+                                     (int)cmd->u.text.text_len, s,
+                                     pack_rgba(cmd->u.text.color));
+                break;
+            }
+            case DRAW_CMD_ICON:
+                /* Texture icons need the JS atlas upload (v1: skip). */
                 break;
             default: break;
         }
@@ -147,14 +154,12 @@ void wasm_inject_text(const char *s, int len) {
         memcpy(g_rt.pending_text + g_rt.pending_text_len, s, n);
         g_rt.pending_text_len += n;
     }
-    mu_input_text(&g_rt.mu_ctx, s);
 }
 
 __attribute__((export_name("fastc_inject_wheel")))
 void wasm_inject_wheel(float dx, float dy) {
     g_rt.pending_wheel_x += dx;
     g_rt.pending_wheel_y += dy;
-    mu_input_scroll(&g_rt.mu_ctx, (int)dx, (int)dy);
 }
 
 __attribute__((export_name("fastc_resize")))

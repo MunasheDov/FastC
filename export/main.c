@@ -30,15 +30,15 @@ extern int   backend_init(int headless, int win_w, int win_h);
 extern void  backend_shutdown(void);
 extern void  backend_pump_events(void);
 extern int   backend_event_fd(void);
-extern void  backend_present(mu_Context *ctx, const FrameOutput *out, Vec2 mp, int win_w, int win_h);
+extern void  backend_present(const DrawStream *ds, const FrameOutput *out, Vec2 mp, int win_w, int win_h);
 extern float backend_measure_text(int32 font_tag, float font_px, const char *text, int32 len);
 extern void  backend_set_clipboard(const char *text);
 extern S32   backend_upload_texture(S32 tex_id, S32 w, S32 h, const U8 *rgba);
 
 extern U32 app_api_version(void);
 extern U64 app_state_size(void);
-extern void app_init(void *state, mu_Context *ctx, const HostAPI *host);
-extern FrameOutput app_step(void *state, Arena *arena, mu_Context *ctx, FrameInput in, InputPrev prev);
+extern void app_init(void *state, DrawStream *ds, const HostAPI *host);
+extern FrameOutput app_step(void *state, Arena *arena, DrawStream *ds, FrameInput in, InputPrev prev);
 extern void app_shutdown(void *state);
 
 static volatile int g_running = 1;
@@ -169,7 +169,8 @@ int main(int argc, char **argv) {
     snprintf(g_rt.app_state_path, sizeof(g_rt.app_state_path), "%s/app_state.h", g_app_dir);
     pthread_mutex_init(&g_rt.clang_mu, NULL);
 
-    mu_Context *mu = &g_rt.mu_ctx;
+    DrawStream *ds = &g_rt.draw_stream;
+    draw_stream_init(ds);
     Arena *arena = &g_rt.frame_arena;
     static unsigned char arena_mem[4 * 1024 * 1024];
     *arena = arena_from_buffer(arena_mem, sizeof(arena_mem));
@@ -177,7 +178,7 @@ int main(int argc, char **argv) {
     signal(SIGINT, on_sig);
     signal(SIGTERM, on_sig);
 
-    app_init(state, mu, &host);
+    app_init(state, ds, &host);
 
     double prev_t = now_sec();
 
@@ -197,10 +198,10 @@ int main(int argc, char **argv) {
         InputPrev prev = g_rt.has_prev_input ? (InputPrev)&g_rt.prev_input : NULL;
 
         *arena = arena_from_buffer(arena_mem, sizeof(arena_mem));
-        FrameOutput out = app_step(state, arena, mu, in, prev);
+        FrameOutput out = app_step(state, arena, ds, in, prev);
         if (out.did_draw) {
             Vec2 mp; mp.x = in.mouse_x; mp.y = in.mouse_y;
-            backend_present(mu, &out, mp, win_w, win_h);
+            backend_present(ds, &out, mp, win_w, win_h);
         }
         input_commit_frame(&in);
 
@@ -221,6 +222,7 @@ int main(int argc, char **argv) {
     }
 
     app_shutdown(state);
+    draw_stream_free(ds);
     free(state);
     backend_shutdown();
     (void)argc;

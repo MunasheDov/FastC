@@ -75,7 +75,7 @@ typedef struct {
 /* Payload after header: title bytes, tooltip bytes, then cmd_count WireCmds. */
 
 typedef struct {
-    S32 type; /* MU_COMMAND_* */
+    S32 type; /* DRAW_CMD_* */
     union {
         struct { S32 x, y, w, h; U32 rgba; } rect;          /* CLIP + RECT */
         struct { S32 font_tag; S32 x, y; U32 rgba; U32 str_len; } text;

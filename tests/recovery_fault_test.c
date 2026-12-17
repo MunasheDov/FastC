@@ -93,7 +93,6 @@ static int compile_demo_module(void) {
     assert(tcc_add_include_path(s, "apps/demo") == 0);
     assert(tcc_add_include_path(s, "include") == 0);
     assert(tcc_add_include_path(s, "third_party/unravel") == 0);
-    assert(tcc_add_include_path(s, "third_party/microui") == 0);
     assert(tcc_add_include_path(s, "third_party/stb") == 0);
     char src[1024];
     snprintf(src, sizeof(src),

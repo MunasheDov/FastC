@@ -8,7 +8,7 @@
 
 #include "base.h"
 #include "dependable_c.h"
-#include "microui.h"
+#include "draw_stream.h"
 
 #define PLATFORM_PLUGIN_API_VERSION 1
 
@@ -256,9 +256,9 @@ struct App;
 typedef struct {
     U32         (*api_version)(void);
     U64         (*state_size)(void);
-    void        (*init)(void *state, mu_Context *ctx, const HostAPI *host);
-    void        (*reloaded)(void *state, mu_Context *ctx, const HostAPI *host);
-    FrameOutput (*step)(void *state, Arena *frame_arena, mu_Context *ctx, FrameInput input, InputPrev prev);
+    void        (*init)(void *state, DrawStream *ds, const HostAPI *host);
+    void        (*reloaded)(void *state, DrawStream *ds, const HostAPI *host);
+    FrameOutput (*step)(void *state, Arena *frame_arena, DrawStream *ds, FrameInput input, InputPrev prev);
     void        (*shutdown)(void *state);
     void        (*setup)(struct App *app, void *state);
     void        (*on_reload)(struct App *app, void *state);

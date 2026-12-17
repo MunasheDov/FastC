@@ -5,7 +5,7 @@
  * Zero libm dependency (safe in split-mode TCC Guests and freestanding WASM). */
 
 #include "base.h"
-#include "microui.h"
+#include "draw_stream.h"
 
 typedef struct {
     F32 L, a, b;

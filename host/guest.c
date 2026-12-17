@@ -104,6 +104,16 @@ const ProjectView *host_project_view(void) {
     return projects.cursor ? &projects.cursor->view : NULL;
 }
 
+int host_project_needs_redraw(void) {
+#ifdef USE_LIBTCC_JIT
+    if (!projects.initial) return 0;
+    const ProjectView *v = project_current();
+    return v && (!projects.cursor || projects.cursor->view.revision != v->revision);
+#else
+    return 0;
+#endif
+}
+
 #ifdef USE_LIBTCC_JIT
 static ProjectVersion *latest_version(void) {
     const ProjectView *view = project_current();
@@ -397,40 +407,32 @@ static int ipc_recv(int fd, uint32 *type_out, unsigned char **payload_out, uint3
     return 0;
 }
 
-/* ================= mu command serialization ================= */
-static int wire_cmd_size(const mu_Command *cmd) {
-    switch (cmd->type) {
-        case MU_COMMAND_CLIP: return (int)sizeof(WireCmd);
-        case MU_COMMAND_RECT: return (int)sizeof(WireCmd);
-        case MU_COMMAND_TEXT: return (int)(sizeof(WireCmd) + strlen(cmd->text.str) + 1);
-        case MU_COMMAND_SDF:
-        case MU_COMMAND_ICON: return (int)sizeof(WireCmd);
-        default: return 0;
-    }
-}
-
-static void wire_cmd_pack(WireCmd *w, const mu_Command *cmd) {
+/* ================= DrawStream command serialization ================= */
+static int wire_cmd_pack(WireCmd *w, const DrawCmd *cmd, const DrawStream *ds) {
     memset(w, 0, sizeof(*w));
     w->type = cmd->type;
     switch (cmd->type) {
-        case MU_COMMAND_CLIP:
-            w->u.rect.x = cmd->clip.rect.x; w->u.rect.y = cmd->clip.rect.y;
-            w->u.rect.w = cmd->clip.rect.w; w->u.rect.h = cmd->clip.rect.h;
+        case DRAW_CMD_CLIP:
+            w->u.rect.x = cmd->u.clip.rect.x; w->u.rect.y = cmd->u.clip.rect.y;
+            w->u.rect.w = cmd->u.clip.rect.w; w->u.rect.h = cmd->u.clip.rect.h;
             w->u.rect.rgba = 0;
-            break;
-        case MU_COMMAND_RECT:
-            w->u.rect.x = cmd->rect.rect.x; w->u.rect.y = cmd->rect.rect.y;
-            w->u.rect.w = cmd->rect.rect.w; w->u.rect.h = cmd->rect.rect.h;
-            w->u.rect.rgba = ((uint32)cmd->rect.color.r | ((uint32)cmd->rect.color.g << 8) | ((uint32)cmd->rect.color.b << 16) | ((uint32)cmd->rect.color.a << 24));
-            break;
-        case MU_COMMAND_TEXT:
-            w->u.text.font_tag = (S32)(usize)cmd->text.font;
-            w->u.text.x = cmd->text.pos.x; w->u.text.y = cmd->text.pos.y;
-            w->u.text.rgba = ((uint32)cmd->text.color.r | ((uint32)cmd->text.color.g << 8) | ((uint32)cmd->text.color.b << 16) | ((uint32)cmd->text.color.a << 24));
-            w->u.text.str_len = (uint32)strlen(cmd->text.str);
-            break;
-        case MU_COMMAND_SDF: {
-            const mu_SDFRect *r = &cmd->sdf.rect;
+            return 1;
+        case DRAW_CMD_RECT:
+            w->u.rect.x = cmd->u.rect.rect.x; w->u.rect.y = cmd->u.rect.rect.y;
+            w->u.rect.w = cmd->u.rect.rect.w; w->u.rect.h = cmd->u.rect.rect.h;
+            w->u.rect.rgba = ((uint32)cmd->u.rect.color.r | ((uint32)cmd->u.rect.color.g << 8) |
+                              ((uint32)cmd->u.rect.color.b << 16) | ((uint32)cmd->u.rect.color.a << 24));
+            return 1;
+        case DRAW_CMD_TEXT:
+            (void)ds;
+            w->u.text.font_tag = cmd->u.text.font_tag;
+            w->u.text.x = cmd->u.text.pos.x; w->u.text.y = cmd->u.text.pos.y;
+            w->u.text.rgba = ((uint32)cmd->u.text.color.r | ((uint32)cmd->u.text.color.g << 8) |
+                              ((uint32)cmd->u.text.color.b << 16) | ((uint32)cmd->u.text.color.a << 24));
+            w->u.text.str_len = cmd->u.text.text_len;
+            return 1;
+        case DRAW_CMD_SDF: {
+            const mu_SDFRect *r = &cmd->u.sdf.rect;
             w->u.sdf.x = r->x; w->u.sdf.y = r->y;
             w->u.sdf.w = r->w; w->u.sdf.h = r->h;
             for (int i = 0; i < 4; ++i) {
@@ -440,22 +442,20 @@ static void wire_cmd_pack(WireCmd *w, const mu_Command *cmd) {
             }
             w->u.sdf.border = r->border;
             w->u.sdf.softness = r->softness;
-            break;
+            return 1;
         }
-        case MU_COMMAND_ICON:
-            w->u.icon.x = cmd->icon.rect.x; w->u.icon.y = cmd->icon.rect.y;
-            w->u.icon.w = cmd->icon.rect.w; w->u.icon.h = cmd->icon.rect.h;
-            w->u.icon.icon_id = cmd->icon.id;
-            w->u.icon.rgba = ((uint32)cmd->icon.color.r | ((uint32)cmd->icon.color.g << 8) | ((uint32)cmd->icon.color.b << 16) | ((uint32)cmd->icon.color.a << 24));
-            break;
-        default: break;
+        case DRAW_CMD_ICON:
+            w->u.icon.x = cmd->u.icon.rect.x; w->u.icon.y = cmd->u.icon.rect.y;
+            w->u.icon.w = cmd->u.icon.rect.w; w->u.icon.h = cmd->u.icon.rect.h;
+            w->u.icon.icon_id = cmd->u.icon.id;
+            w->u.icon.rgba = ((uint32)cmd->u.icon.color.r | ((uint32)cmd->u.icon.color.g << 8) |
+                              ((uint32)cmd->u.icon.color.b << 16) | ((uint32)cmd->u.icon.color.a << 24));
+            return 1;
+        default: return 0;
     }
 }
 
-/* Serialize Guest mu_Context commands + FrameOutput into a FRAME payload.
-   Single exact pass: count and pack the same supported commands, growing
-   the output as needed. Earlier multi-walk counting could diverge when
-   jump/unsupported entries were present, truncating later panels. */
+/* Serialize Guest DrawStream commands + FrameOutput into a FRAME payload. */
 static int build_frame_payload(const FrameOutput *out, unsigned char **out_buf, uint32 *out_len) {
     size_t cap = sizeof(FrameWireHeader) + 64 * 1024;
     unsigned char *buf = (unsigned char *)malloc(cap);
@@ -491,17 +491,14 @@ static int build_frame_payload(const FrameOutput *out, unsigned char **out_buf, 
     if (hdr.title_len) { memcpy(buf + off, out->window_title, hdr.title_len); off += hdr.title_len; }
     if (hdr.tooltip_len) { memcpy(buf + off, out->tooltip_text, hdr.tooltip_len); off += hdr.tooltip_len; }
 
-    mu_Command *cmd = NULL;
-    int guard = 0;
+    const DrawStream *ds = &g_rt.draw_stream;
     uint32 ncmd = 0;
-    while (mu_next_command(&g_rt.mu_ctx, &cmd)) {
-        if (++guard > 100000) {
-            if (getenv("FASTC_GUEST_DEBUG")) fprintf(stderr, "[guest] walk spin: type=%d size=%d idx=%u\n", cmd->base.type, cmd->base.size, ncmd);
-            break;
-        }
-        int isz = wire_cmd_size(cmd);
-        if (isz <= 0) continue;
-        size_t text_bytes = (cmd->type == MU_COMMAND_TEXT) ? strlen(cmd->text.str) + 1 : 0;
+    for (U32 i = 0; i < ds->cmd_count; ++i) {
+        const DrawCmd *cmd = &ds->cmds[i];
+        WireCmd w;
+        if (!wire_cmd_pack(&w, cmd, ds)) continue;
+        const char *str = (cmd->type == DRAW_CMD_TEXT) ? draw_stream_text_str(ds, cmd) : NULL;
+        size_t text_bytes = (cmd->type == DRAW_CMD_TEXT) ? ((size_t)cmd->u.text.text_len + 1u) : 0u;
         size_t needed = off + sizeof(WireCmd) + text_bytes;
         if (needed > cap) {
             size_t ncap = cap * 2;
@@ -510,12 +507,11 @@ static int build_frame_payload(const FrameOutput *out, unsigned char **out_buf, 
             if (!nb) { free(buf); return -1; }
             buf = nb; cap = ncap;
         }
-        WireCmd w;
-        wire_cmd_pack(&w, cmd);
         memcpy(buf + off, &w, sizeof(w));
         off += sizeof(w);
         if (text_bytes) {
-            memcpy(buf + off, cmd->text.str, text_bytes);
+            if (cmd->u.text.text_len > 0) memcpy(buf + off, str, cmd->u.text.text_len);
+            buf[off + cmd->u.text.text_len] = '\0';
             off += text_bytes;
         }
         ncmd++;
@@ -619,35 +615,6 @@ int guest_run(int ipc_fd, int crash_fd, const char *app_dir) {
                 if (len >= sizeof(FrameInput)) {
                     memcpy(&cur, payload, sizeof(FrameInput));
                     have_cur = 1;
-                    /* Replay mu input events into Guest mu_Context so widgets
-                       behave identically to in-process mode. FrameInput carries
-                       held/went edges + text; mousemove/scroll/wheel too. */
-                    mu_input_mousemove(&g_rt.mu_ctx, (int)cur.mouse_x, (int)cur.mouse_y);
-                    if (cur.mouse_went_down & (1u << MOUSE_BUTTON_LEFT)) mu_input_mousedown(&g_rt.mu_ctx, (int)cur.mouse_x, (int)cur.mouse_y, MU_MOUSE_LEFT);
-                    if (cur.mouse_went_down & (1u << MOUSE_BUTTON_MIDDLE)) mu_input_mousedown(&g_rt.mu_ctx, (int)cur.mouse_x, (int)cur.mouse_y, MU_MOUSE_MIDDLE);
-                    if (cur.mouse_went_down & (1u << MOUSE_BUTTON_RIGHT)) mu_input_mousedown(&g_rt.mu_ctx, (int)cur.mouse_x, (int)cur.mouse_y, MU_MOUSE_RIGHT);
-                    if (cur.mouse_went_up & (1u << MOUSE_BUTTON_LEFT)) mu_input_mouseup(&g_rt.mu_ctx, (int)cur.mouse_x, (int)cur.mouse_y, MU_MOUSE_LEFT);
-                    if (cur.mouse_went_up & (1u << MOUSE_BUTTON_MIDDLE)) mu_input_mouseup(&g_rt.mu_ctx, (int)cur.mouse_x, (int)cur.mouse_y, MU_MOUSE_MIDDLE);
-                    if (cur.mouse_went_up & (1u << MOUSE_BUTTON_RIGHT)) mu_input_mouseup(&g_rt.mu_ctx, (int)cur.mouse_x, (int)cur.mouse_y, MU_MOUSE_RIGHT);
-                    if (cur.wheel_x != 0.0f || cur.wheel_y != 0.0f)
-                        mu_input_scroll(&g_rt.mu_ctx, (int)cur.wheel_x, (int)cur.wheel_y);
-                    if (cur.text_len > 0) {
-                        char tb[HOST_TEXT_INPUT_MAX + 1];
-                        size_t tn = cur.text_len < HOST_TEXT_INPUT_MAX ? cur.text_len : HOST_TEXT_INPUT_MAX;
-                        memcpy(tb, cur.text, tn); tb[tn] = '\0';
-                        mu_input_text(&g_rt.mu_ctx, tb);
-                    }
-                    /* Modifier keys for microui (shift/ctrl/alt from held masks). */
-                    if (key_is_held(&cur, KEY_SHIFT)) mu_input_keydown(&g_rt.mu_ctx, MU_KEY_SHIFT);
-                    if (key_went_up(&cur, KEY_SHIFT)) mu_input_keyup(&g_rt.mu_ctx, MU_KEY_SHIFT);
-                    if (key_is_held(&cur, KEY_CTRL)) mu_input_keydown(&g_rt.mu_ctx, MU_KEY_CTRL);
-                    if (key_went_up(&cur, KEY_CTRL)) mu_input_keyup(&g_rt.mu_ctx, MU_KEY_CTRL);
-                    if (key_is_held(&cur, KEY_ALT)) mu_input_keydown(&g_rt.mu_ctx, MU_KEY_ALT);
-                    if (key_went_up(&cur, KEY_ALT)) mu_input_keyup(&g_rt.mu_ctx, MU_KEY_ALT);
-                    if (key_went_down(&cur, KEY_BACKSPACE)) mu_input_keydown(&g_rt.mu_ctx, MU_KEY_BACKSPACE);
-                    if (key_went_up(&cur, KEY_BACKSPACE)) mu_input_keyup(&g_rt.mu_ctx, MU_KEY_BACKSPACE);
-                    if (key_went_down(&cur, KEY_ENTER)) mu_input_keydown(&g_rt.mu_ctx, MU_KEY_RETURN);
-                    if (key_went_up(&cur, KEY_ENTER)) mu_input_keyup(&g_rt.mu_ctx, MU_KEY_RETURN);
                 }
                 break;
             }
@@ -781,7 +748,7 @@ int guest_run(int ipc_fd, int crash_fd, const char *app_dir) {
                     free(schema);
                     /* Rebind text callbacks and reset UI caches before restoring
                        the checkpoint undo sidecar (reloaded clears UI/undo). */
-                    if (restored && g_rt.procs.reloaded) g_rt.procs.reloaded(g_rt.app_state, &g_rt.mu_ctx, &g_rt.host_api);
+                    if (restored && g_rt.procs.reloaded) g_rt.procs.reloaded(g_rt.app_state, &g_rt.draw_stream, &g_rt.host_api);
                     if (restored && type == GMSG_RESTORE) {
                         GuestShared *sh = (GuestShared *)g_rt.crash_report;
                         size_t n = sh->undo_bytes;
@@ -933,7 +900,8 @@ static int validate_frame(const unsigned char *p, uint32 len) {
     if (!p || len < sizeof(FrameWireHeader)) return 0;
     FrameWireHeader h;
     memcpy(&h, p, sizeof(h));
-    size_t off = sizeof(h), used = 0;
+    if (h.cmd_count > DRAW_STREAM_MAX_CMDS) return 0;
+    size_t off = sizeof(h), text_used = 0;
     U32 lengths[2] = {h.title_len, h.tooltip_len};
     for (int i = 0; i < 2; i++) {
         size_t n = lengths[i];
@@ -945,11 +913,12 @@ static int validate_frame(const unsigned char *p, uint32 len) {
         WireCmd w;
         if (sizeof(w) > len - off) return 0;
         memcpy(&w, p + off, sizeof(w)); off += sizeof(w);
-        size_t n;
         switch (w.type) {
-            case MU_COMMAND_CLIP: n = sizeof(mu_ClipCommand); break;
-            case MU_COMMAND_RECT: n = sizeof(mu_RectCommand); break;
-            case MU_COMMAND_SDF:
+            case DRAW_CMD_CLIP:
+            case DRAW_CMD_RECT:
+            case DRAW_CMD_ICON:
+                break;
+            case DRAW_CMD_SDF:
                 if (!isfinite(w.u.sdf.x) || !isfinite(w.u.sdf.y) ||
                     !isfinite(w.u.sdf.w) || w.u.sdf.w <= 0 ||
                     !isfinite(w.u.sdf.h) || w.u.sdf.h <= 0 ||
@@ -957,20 +926,15 @@ static int validate_frame(const unsigned char *p, uint32 len) {
                     !isfinite(w.u.sdf.softness) || w.u.sdf.softness < 0) return 0;
                 for (int j = 0; j < 4; ++j)
                     if (!isfinite(w.u.sdf.radii[j]) || w.u.sdf.radii[j] < 0) return 0;
-                n = sizeof(mu_SDFCommand);
                 break;
-            case MU_COMMAND_ICON: n = sizeof(mu_IconCommand); break;
-            case MU_COMMAND_TEXT:
+            case DRAW_CMD_TEXT:
                 if (w.u.text.str_len >= len - off || p[off+w.u.text.str_len] != 0) return 0;
-                n = sizeof(mu_TextCommand) + (size_t)w.u.text.str_len;
+                text_used += (size_t)w.u.text.str_len + 1u;
+                if (text_used > DRAW_STREAM_MAX_TEXT) return 0;
                 off += (size_t)w.u.text.str_len + 1;
                 break;
             default: return 0;
         }
-        /* mu_push_command rounds sizes to pointer alignment. Reserve room
-           for mu_begin/end bookkeeping as well as the decoded commands. */
-        used += (n + sizeof(void *) - 1) & ~(sizeof(void *) - 1);
-        if (used + 256 >= sizeof(g_rt.mu_ctx.command_list.items)) return 0;
     }
     return off == len;
 }
@@ -1524,30 +1488,11 @@ static int spawn_guest(void) {
 static int spawn_guest(void) { return -1; }
 #endif
 
-/* Host-side mu text callbacks: Host mu_Context is render-only in split
-   mode (layout already resolved Guest-side), but mu_begin asserts the
-   callbacks exist. Delegate to the backend measurer at the frame font. */
-static int host_mu_text_w(mu_Font font, const char *str, int len) {
-    if (!str) return 0;
-    if (len < 0) len = (int)strlen(str);
-    F32 fpx = g_rt.step_out_scratch.font_px > 0.0f ? g_rt.step_out_scratch.font_px : 16.0f;
-    return (int)ceilf(backend_measure_text((int32)(usize)font, fpx, str, len));
-}
-static int host_mu_text_h(mu_Font font) {
-    (void)font;
-    F32 fpx = g_rt.step_out_scratch.font_px > 0.0f ? g_rt.step_out_scratch.font_px : 16.0f;
-    return (int)ceilf(fpx);
-}
-
 int host_supervisor_init(const char *self_exe, const char *app_dir) {
     (void)app_dir;
     snprintf(g_self_exe, sizeof(g_self_exe), "%s", self_exe);
     g_rt.split_mode = 1;
-    /* Seed Host mu_Context (clip stack seed + callbacks). Apps do this
-       Guest-side in app_init; Host needs its own for render replay. */
-    mu_init(&g_rt.mu_ctx);
-    g_rt.mu_ctx.text_width = host_mu_text_w;
-    g_rt.mu_ctx.text_height = host_mu_text_h;
+    draw_stream_init(&g_rt.draw_stream);
     if (spawn_guest() < 0) return -1;
     if (!commit_stage(0, 1)) return -1;
     bind_version(&projects.cursor, projects.initial);
@@ -1573,8 +1518,8 @@ void host_supervisor_note_frame(const FrameInput *in) {
     g_rt.history_total++;
 }
 
-/* Render wire commands by re-emitting into Host mu_Context command list.
-   backend_present() then renders Host mu_Context as usual. */
+/* Replay wire commands verbatim into Host DrawStream.
+   backend_present() then renders Host DrawStream directly. */
 static void replay_wire_commands(const unsigned char *payload, uint32 payload_len) {
     if (!payload || payload_len < sizeof(FrameWireHeader)) return;
     const FrameWireHeader *hdr = (const FrameWireHeader *)payload;
@@ -1582,7 +1527,8 @@ static void replay_wire_commands(const unsigned char *payload, uint32 payload_le
     if (strings_len > payload_len - sizeof(FrameWireHeader)) return;
     const unsigned char *p = payload + sizeof(FrameWireHeader) + strings_len;
     const unsigned char *end = payload + payload_len;
-    mu_Context *ctx = &g_rt.mu_ctx;
+    DrawStream *ds = &g_rt.draw_stream;
+    draw_stream_reset(ds);
     for (uint32 i = 0; i < hdr->cmd_count && (size_t)(end - p) >= sizeof(WireCmd); i++) {
         /* Inline strings need not leave the next record aligned. */
         WireCmd record;
@@ -1590,77 +1536,44 @@ static void replay_wire_commands(const unsigned char *payload, uint32 payload_le
         const WireCmd *w = &record;
         p += sizeof(WireCmd);
         switch (w->type) {
-            case MU_COMMAND_CLIP: {
-                /* Wire CLIP entries are absolute renderer scissor states
-                   (microui mu_set_clip: rect clips around partially-clipped
-                   text/icon, unclipped reset after). Emit them verbatim so
-                   backend_present() sets glScissor exactly as non-split
-                   rendering would. Never push/intersect onto the Host clip
-                   stack: the old push-replay left a stale panel clip as
-                   the top, and mu_draw_rect then re-clipped (shrunk or
-                   dropped) every later sibling panel — the missing
-                   Sequencer. Rect/text/icon below are likewise verbatim:
-                   the Guest already clipped them against its own stack. */
-                mu_set_clip(ctx, mu_rect(w->u.rect.x, w->u.rect.y, w->u.rect.w, w->u.rect.h));
+            case DRAW_CMD_CLIP:
+                draw_stream_clip_raw(ds, mu_rect(w->u.rect.x, w->u.rect.y, w->u.rect.w, w->u.rect.h));
                 break;
-            }
-            case MU_COMMAND_SDF: {
-                mu_Command *cmd = mu_push_command(ctx, MU_COMMAND_SDF, sizeof(mu_SDFCommand));
-                mu_SDFRect *r = &cmd->sdf.rect;
-                r->x = w->u.sdf.x; r->y = w->u.sdf.y;
-                r->w = w->u.sdf.w; r->h = w->u.sdf.h;
+            case DRAW_CMD_SDF: {
+                mu_SDFRect r;
+                r.x = w->u.sdf.x; r.y = w->u.sdf.y;
+                r.w = w->u.sdf.w; r.h = w->u.sdf.h;
                 for (int j = 0; j < 4; ++j) {
                     U32 c = w->u.sdf.rgba[j];
-                    r->colors[j] = mu_color(c & 255, (c >> 8) & 255, (c >> 16) & 255, c >> 24);
-                    r->radii[j] = w->u.sdf.radii[j];
+                    r.colors[j] = mu_color(c & 255, (c >> 8) & 255, (c >> 16) & 255, c >> 24);
+                    r.radii[j] = w->u.sdf.radii[j];
                 }
-                r->border = w->u.sdf.border;
-                r->softness = w->u.sdf.softness;
+                r.border = w->u.sdf.border;
+                r.softness = w->u.sdf.softness;
+                draw_stream_sdf_raw(ds, r);
                 break;
             }
-            case MU_COMMAND_RECT: {
-                mu_Color c;
-                c.r = (unsigned char)(w->u.rect.rgba & 0xFF);
-                c.g = (unsigned char)((w->u.rect.rgba >> 8) & 0xFF);
-                c.b = (unsigned char)((w->u.rect.rgba >> 16) & 0xFF);
-                c.a = (unsigned char)((w->u.rect.rgba >> 24) & 0xFF);
-                /* Verbatim: Guest already clipped this rect. Calling
-                   mu_draw_rect here would re-intersect against the Host
-                   replay clip and can erase sibling panels. */
-                mu_Command *cmd = mu_push_command(ctx, MU_COMMAND_RECT, sizeof(mu_RectCommand));
-                cmd->rect.rect = mu_rect(w->u.rect.x, w->u.rect.y, w->u.rect.w, w->u.rect.h);
-                cmd->rect.color = c;
+            case DRAW_CMD_RECT: {
+                mu_Color c = mu_color(w->u.rect.rgba & 0xFF, (w->u.rect.rgba >> 8) & 0xFF,
+                                      (w->u.rect.rgba >> 16) & 0xFF, (w->u.rect.rgba >> 24) & 0xFF);
+                draw_stream_rect_raw(ds, mu_rect(w->u.rect.x, w->u.rect.y, w->u.rect.w, w->u.rect.h), c);
                 break;
             }
-            case MU_COMMAND_TEXT: {
+            case DRAW_CMD_TEXT: {
                 uint32 sl = w->u.text.str_len;
-                /* Every text record includes a NUL, even for empty text.
-                   Reject truncated records rather than desynchronizing replay. */
                 if (sl >= (uint32)(end - p) || p[sl] != '\0') return;
-                mu_Color c;
-                c.r = (unsigned char)(w->u.text.rgba & 0xFF);
-                c.g = (unsigned char)((w->u.text.rgba >> 8) & 0xFF);
-                c.b = (unsigned char)((w->u.text.rgba >> 16) & 0xFF);
-                c.a = (unsigned char)((w->u.text.rgba >> 24) & 0xFF);
-                mu_Command *cmd = mu_push_command(ctx, MU_COMMAND_TEXT, sizeof(mu_TextCommand) + (int)sl);
-                memcpy(cmd->text.str, p, sl);
-                cmd->text.str[sl] = '\0';
-                cmd->text.pos = mu_vec2(w->u.text.x, w->u.text.y);
-                cmd->text.color = c;
-                cmd->text.font = (mu_Font)(usize)w->u.text.font_tag;
-                p += (size_t)sl + 1; /* guest packed NUL too */
+                mu_Color c = mu_color(w->u.text.rgba & 0xFF, (w->u.text.rgba >> 8) & 0xFF,
+                                      (w->u.text.rgba >> 16) & 0xFF, (w->u.text.rgba >> 24) & 0xFF);
+                draw_stream_text_raw(ds, w->u.text.font_tag, mu_vec2(w->u.text.x, w->u.text.y),
+                                     c, (const char *)p, (S32)sl);
+                p += (size_t)sl + 1;
                 break;
             }
-            case MU_COMMAND_ICON: {
-                mu_Color c;
-                c.r = (unsigned char)(w->u.icon.rgba & 0xFF);
-                c.g = (unsigned char)((w->u.icon.rgba >> 8) & 0xFF);
-                c.b = (unsigned char)((w->u.icon.rgba >> 16) & 0xFF);
-                c.a = (unsigned char)((w->u.icon.rgba >> 24) & 0xFF);
-                mu_Command *cmd = mu_push_command(ctx, MU_COMMAND_ICON, sizeof(mu_IconCommand));
-                cmd->icon.id = w->u.icon.icon_id;
-                cmd->icon.rect = mu_rect(w->u.icon.x, w->u.icon.y, w->u.icon.w, w->u.icon.h);
-                cmd->icon.color = c;
+            case DRAW_CMD_ICON: {
+                mu_Color c = mu_color(w->u.icon.rgba & 0xFF, (w->u.icon.rgba >> 8) & 0xFF,
+                                      (w->u.icon.rgba >> 16) & 0xFF, (w->u.icon.rgba >> 24) & 0xFF);
+                draw_stream_icon_raw(ds, w->u.icon.icon_id,
+                                     mu_rect(w->u.icon.x, w->u.icon.y, w->u.icon.w, w->u.icon.h), c);
                 break;
             }
             default: break;
@@ -1743,14 +1656,7 @@ int host_supervisor_step(const FrameInput *in, InputPrev prev, FrameOutput *out,
             out->window_title = h->title_len ? sp : "";
             sp += h->title_len;
             out->tooltip_text = h->tooltip_len ? sp : "";
-            /* Guest built commands against its own mu_Context (which it
-               mu_begin/mu_end'ed around app_step). Host wraps replay in its
-               own frame. Guest rect/text commands are already clipped by
-               the Guest; wire CLIP entries are absolute scissor resets. */
-            mu_begin(&g_rt.mu_ctx);
-            /* Replay emits renderer commands, never layout clip-stack ops. */
             replay_wire_commands(pl, l);
-            mu_end(&g_rt.mu_ctx);
         }
         g_rt.committed_tick = g_rt.history_total;
 #ifdef USE_LIBTCC_JIT
@@ -2115,9 +2021,7 @@ int host_switch_app(const char *canonical_path) {
     g_rt.active_gen = 0;
     g_rt.has_crash_repro = g_rt.has_repro_prev_input = 0;
     memset(&g_rt.overlay, 0, sizeof(g_rt.overlay));
-    mu_init(&g_rt.mu_ctx);
-    g_rt.mu_ctx.text_width = host_mu_text_w;
-    g_rt.mu_ctx.text_height = host_mu_text_h;
+    draw_stream_reset(&g_rt.draw_stream);
     strcpy(g_rt.app_dir, dir);
     snprintf(g_rt.app_c_path, sizeof(g_rt.app_c_path), "%s/app.c", dir);
     snprintf(g_rt.app_state_path, sizeof(g_rt.app_state_path), "%s/app_state.h", dir);

@@ -574,7 +574,6 @@ static int tcc_size_probe(U64 *out_size, char *err, size_t ecap) {
     tcc_set_error_func(s, NULL, tcc_err_cb);
     tcc_set_output_type(s, TCC_OUTPUT_MEMORY);
     tcc_add_include_path(s, "third_party/unravel");
-    tcc_add_include_path(s, "third_party/microui");
     tcc_add_include_path(s, "third_party/stb");
     tcc_add_include_path(s, "include");
     tcc_add_include_path(s, g_rt.app_dir);
@@ -837,7 +836,7 @@ static void *bg_clang_worker(void *arg) {
     char cmd[1024];
     snprintf(cmd, sizeof(cmd),
              "clang -fsyntax-only -Wall -Wextra -Wshadow -Wconversion "
-             "-Ithird_party/unravel -Ithird_party/microui -Ithird_party/stb -Iinclude -I%s %s 2>&1",
+             "-Ithird_party/unravel -Ithird_party/stb -Iinclude -I%s %s 2>&1",
              g_rt.app_dir, g_rt.app_c_path);
     FILE *fp = popen(cmd, "r");
     if (!fp) return NULL;
@@ -986,7 +985,7 @@ static int tcc_bt_cb(void *udata, void *pc, const char *file, int line, const ch
    memmove dest"). Passing dest explicitly (&g_rt.step_out_scratch,
    registered) avoids it. */
 typedef void (*StepSretFn)(FrameOutput *dest, void *state, Arena *arena,
-                           mu_Context *ctx, FrameInput input, InputPrev prev);
+                           DrawStream *ds, FrameInput input, InputPrev prev);
 
 /* Intentional SysV sret spelling of PluginProcs.step (see StepSretFn note). */
 #if defined(__clang__)
@@ -997,9 +996,9 @@ typedef void (*StepSretFn)(FrameOutput *dest, void *state, Arena *arena,
 #pragma GCC diagnostic ignored "-Wcast-function-type"
 #endif
 static void call_step_sret(FrameOutput *dest, void *state, Arena *arena,
-                           mu_Context *ctx, FrameInput input, InputPrev prev,
+                           DrawStream *ds, FrameInput input, InputPrev prev,
                            void *step_fn) {
-    ((StepSretFn)step_fn)(dest, state, arena, ctx, input, prev);
+    ((StepSretFn)step_fn)(dest, state, arena, ds, input, prev);
 }
 #if defined(__clang__)
 #pragma clang diagnostic pop
@@ -1011,7 +1010,7 @@ static void call_step_sret(FrameOutput *dest, void *state, Arena *arena,
 extern void fastc_register_bounds(App *app, void (*reg)(void *, usize));
 
 static void register_jit_bounds_state(TccBoundNewRegionFn reg, void *app_state, U64 app_state_sz,
-                                      mu_Context *mu_ctx, const HostAPI *host_api, Arena *frame_arena) {
+                                      DrawStream *ds, const HostAPI *host_api, Arena *frame_arena) {
     if (!g_rt.use_bounds || !reg) return;
     if (app_state && app_state_sz > 0) reg(app_state, (size_t)app_state_sz);
     for (int i = 0; i < g_rt.extension_count; i++) {
@@ -1023,7 +1022,7 @@ static void register_jit_bounds_state(TccBoundNewRegionFn reg, void *app_state, 
     fastc_register_bounds(&g_rt.app, reg);
     reg(&g_rt.app, sizeof(g_rt.app));
     reg(g_rt.app_title, sizeof(g_rt.app_title));
-    if (mu_ctx)               reg(mu_ctx, sizeof(mu_Context));
+    if (ds)                   reg(ds, sizeof(DrawStream));
     if (host_api) reg((void *)host_api, sizeof(HostAPI));
     if (host_api && host_api->project) {
         reg((void *)host_api->project, sizeof(ProjectAPI));
@@ -1038,19 +1037,19 @@ static void register_jit_bounds_state(TccBoundNewRegionFn reg, void *app_state, 
     if (g_rt.frame_arenas[1]) reg(g_rt.frame_arenas[1], FRAME_ARENA_SIZE);
 }
 
-void jit_register_bounds(int gen, void *state, U64 sz, mu_Context *ctx, const HostAPI *host, Arena *arena) {
+void jit_register_bounds(int gen, void *state, U64 sz, DrawStream *ds, const HostAPI *host, Arena *arena) {
     if (g_rt.is_guest) {
-        register_jit_bounds_state(guest_bound_reg, state, sz, ctx, host, arena);
+        register_jit_bounds_state(guest_bound_reg, state, sz, ds, host, arena);
         return;
     }
     JitSlot *sl = find_slot(gen);
     if (!sl) return;
-    register_jit_bounds_state(sl->bound_reg, state, sz, ctx, host, arena);
+    register_jit_bounds_state(sl->bound_reg, state, sz, ds, host, arena);
 }
 
-void bind_probe_mu_symbols(TCCState *s);
+void bind_probe_host_symbols(TCCState *s);
 
-static void bind_host_mu_symbols(TCCState *s) {
+static void bind_host_ui_symbols(TCCState *s) {
     #define SYM(fn) tcc_add_symbol(s, #fn, (const void *)(fn))
     SYM(ui_px); SYM(ui_fill); SYM(ui_percent); SYM(ui_text_size); SYM(ui_children_size);
     SYM(ui_column); SYM(ui_row); SYM(ui_button); SYM(ui_label); SYM(ui_checkbox);
@@ -1059,28 +1058,11 @@ static void bind_host_mu_symbols(TCCState *s) {
     SYM(ui_slider); SYM(ui_textbox); SYM(ui_dropdown); SYM(ui_focus); SYM(ui_progress); SYM(ui_begin); SYM(ui_end);
     SYM(ui_push_size); SYM(ui_pop_size); SYM(ui_signal); SYM(ui_clicked);
     SYM(ui_handle); SYM(ui_handle_alive);
-    SYM(mu_init); SYM(mu_begin); SYM(mu_end); SYM(mu_set_focus);
-    SYM(mu_get_id); SYM(mu_push_id); SYM(mu_pop_id);
-    SYM(mu_push_clip_rect); SYM(mu_pop_clip_rect); SYM(mu_get_clip_rect);
-    SYM(mu_get_current_container); SYM(mu_get_container);
-    SYM(mu_input_scroll); SYM(mu_draw_rect); SYM(mu_draw_box);
-    SYM(mu_draw_text); SYM(mu_draw_icon);
-    SYM(mu_draw_control_frame); SYM(mu_draw_control_text);
-    SYM(mu_layout_row); SYM(mu_layout_width); SYM(mu_layout_height);
-    SYM(mu_layout_begin_column); SYM(mu_layout_end_column);
-    SYM(mu_layout_set_next); SYM(mu_layout_next); SYM(mu_update_control);
-    SYM(mu_text); SYM(mu_label); SYM(mu_button_ex); SYM(mu_checkbox);
-    SYM(mu_textbox_ex); SYM(mu_slider_ex); SYM(mu_number_ex);
-    SYM(mu_header_ex); SYM(mu_begin_treenode_ex); SYM(mu_end_treenode);
-    SYM(mu_begin_window_ex); SYM(mu_end_window);
-    SYM(mu_open_popup); SYM(mu_begin_popup); SYM(mu_end_popup);
-    SYM(mu_begin_panel_ex); SYM(mu_end_panel);
-    SYM(mu_next_command);
     #undef SYM
 }
 
 /* Probe compilation binds the same host symbols (host/probes.c). */
-void bind_probe_mu_symbols(TCCState *s) { bind_host_mu_symbols(s); }
+void bind_probe_host_symbols(TCCState *s) { bind_host_ui_symbols(s); }
 
 static void tcc_err_cb(void *opaque, const char *msg) {
     (void)opaque;
@@ -1099,35 +1081,25 @@ static void tcc_err_cb(void *opaque, const char *msg) {
 static void fastc_keep_title(void) {
     jit_settings_commit();
 }
-static int fastc_text_width(mu_Font font, const char *text, int len) {
-    if (len < 0) len = (int)strlen(text);
-    return (int)g_rt.host_api.measure_text((S32)(usize)font, g_rt.app.text.size, text, len);
-}
-static int fastc_text_height(mu_Font font) { (void)font; return (int)g_rt.app.text.size; }
-static void fastc_prepare_context(mu_Context *ctx) {
-    mu_init(ctx);
-    ctx->text_width = fastc_text_width;
-    ctx->text_height = fastc_text_height;
-}
-static void fastc_plugin_init(void *state, mu_Context *ctx, const HostAPI *host) {
-    fastc_prepare_context(ctx);
-    fastc_init(&g_rt.app, ctx, host);
+static void fastc_plugin_init(void *state, DrawStream *ds, const HostAPI *host) {
+    draw_stream_reset(ds);
+    fastc_init(&g_rt.app, ds, host);
     undo_bind(&g_rt.app,state,g_rt.app_state_sz);
-    jit_register_bounds(g_rt.active_gen, state, g_rt.app_state_sz, ctx, host, &g_rt.frame_arena);
+    jit_register_bounds(g_rt.active_gen, state, g_rt.app_state_sz, ds, host, &g_rt.frame_arena);
     if (g_rt.procs.setup) g_rt.procs.setup(&g_rt.app, state);
     fastc_keep_title();
 }
-static void fastc_plugin_reload(void *state, mu_Context *ctx, const HostAPI *host) {
+static void fastc_plugin_reload(void *state, DrawStream *ds, const HostAPI *host) {
     (void)state;
-    if (!g_rt.app.ui) fastc_init(&g_rt.app, ctx, host);
-    fastc_prepare_context(ctx);
+    if (!g_rt.app.ui) fastc_init(&g_rt.app, ds, host);
+    draw_stream_reset(ds);
     fastc_reset_ui(&g_rt.app);
     undo_bind(&g_rt.app,state,g_rt.app_state_sz);
-    jit_register_bounds(g_rt.active_gen, state, g_rt.app_state_sz, ctx, host, &g_rt.frame_arena);
+    jit_register_bounds(g_rt.active_gen, state, g_rt.app_state_sz, ds, host, &g_rt.frame_arena);
 }
-static FrameOutput fastc_plugin_step(void *state, Arena *arena, mu_Context *ctx,
+static FrameOutput fastc_plugin_step(void *state, Arena *arena, DrawStream *ds,
                                     FrameInput input, InputPrev prev) {
-    (void)ctx; (void)prev;
+    (void)ds; (void)prev;
     fastc_begin(&g_rt.app, &input, arena);
     g_rt.procs.draw(&g_rt.app, state);
     FrameOutput out = fastc_end(&g_rt.app);
@@ -1226,9 +1198,9 @@ int jit_activate_module(int fd, const char *schema, int initial, char *err, size
     g_rt.app_state = state;
     g_rt.app_state_sz = bytes;
     g_rt.state_schema = copy;
-    if (initial) next.init(state, &g_rt.mu_ctx, &g_rt.host_api);
+    if (initial) next.init(state, &g_rt.draw_stream, &g_rt.host_api);
     else {
-        next.reloaded(state, &g_rt.mu_ctx, &g_rt.host_api);
+        next.reloaded(state, &g_rt.draw_stream, &g_rt.host_api);
         if (next.on_reload) { next.on_reload(&g_rt.app, state); jit_settings_commit(); }
     }
     release_module(old_handle, old_fd);
@@ -1268,12 +1240,11 @@ int jit_compile_app(PluginProcs *procs, double *out_ms) {
     tcc_set_backtrace_func(s, NULL, tcc_bt_cb);
     tcc_set_output_type(s, TCC_OUTPUT_MEMORY);
     tcc_add_include_path(s, "third_party/unravel");
-    tcc_add_include_path(s, "third_party/microui");
     tcc_add_include_path(s, "third_party/stb");
     tcc_add_include_path(s, "include");
     tcc_add_include_path(s, g_rt.app_dir);
     tcc_set_lib_path(s, "/home/munashe/.local/lib/tcc");
-    bind_host_mu_symbols(s);
+    bind_host_ui_symbols(s);
 
     if (tcc_add_file(s, g_rt.app_c_path) == -1 ||
         tcc_compile_string(s, "#include \"plugin_api.h\"\n#include \"app_state.h\"\n"
@@ -1335,7 +1306,7 @@ static void rollback_to_prev(void) {
     g_rt.prev_state_schema = NULL;
     jit_settings_restore(&g_prev_settings);
     jit_register_bounds(g_rt.active_gen, g_rt.app_state, g_rt.app_state_sz,
-                        &g_rt.mu_ctx, &g_rt.host_api, &g_rt.frame_arena);
+                        &g_rt.draw_stream, &g_rt.host_api, &g_rt.frame_arena);
     /* Recovery restores data only: never invoke unprotected plugin callbacks. */
 }
 
@@ -1428,7 +1399,7 @@ int jit_reload_app(int force, int *out_cached, int *out_crashed, int *out_repro_
     g_rt.procs = next_procs;
     g_rt.active_gen = g_next_gen;
     jit_register_bounds(g_rt.active_gen, g_rt.app_state, g_rt.app_state_sz,
-                        &g_rt.mu_ctx, &g_rt.host_api, &g_rt.frame_arena);
+                        &g_rt.draw_stream, &g_rt.host_api, &g_rt.frame_arena);
     jit_start_bg_clang(g_rt.active_gen);
 
     JitSlot *sl = find_slot(g_rt.active_gen);
@@ -1438,7 +1409,7 @@ int jit_reload_app(int force, int *out_cached, int *out_crashed, int *out_repro_
     void *volatile test_state = NULL;
     int crashed = 0, repro_fixed = 0;
     if (sl && tcc_setjmp(sl->state, g_tcc_jmp, NULL) == 0) {
-        g_rt.procs.reloaded(g_rt.app_state, &g_rt.mu_ctx, &g_rt.host_api);
+        g_rt.procs.reloaded(g_rt.app_state, &g_rt.draw_stream, &g_rt.host_api);
         if (g_rt.procs.on_reload) { g_rt.procs.on_reload(&g_rt.app, g_rt.app_state); jit_settings_commit(); }
         if (g_rt.has_crash_repro && g_rt.repro_state) {
             test_state = calloc(1, (size_t)g_rt.app_state_sz);
@@ -1460,7 +1431,7 @@ int jit_reload_app(int force, int *out_cached, int *out_crashed, int *out_repro_
             g_rt.step_in_scratch = g_rt.repro_input;
             memset(&g_rt.step_out_scratch, 0, sizeof(g_rt.step_out_scratch));
             call_step_sret(&g_rt.step_out_scratch, test_state, &g_rt.frame_arena,
-                           &g_rt.mu_ctx, g_rt.step_in_scratch,
+                           &g_rt.draw_stream, g_rt.step_in_scratch,
                            g_rt.has_repro_prev_input ? (InputPrev)&g_rt.repro_prev_input : NULL,
                            (void *)g_rt.procs.step);
             free(test_state);
@@ -1507,7 +1478,7 @@ FrameOutput jit_safe_step(FrameInput in, InputPrev prev, int *out_crashed) {
             return *outp;
         }
         jit_host_swap_arena();
-        *outp = fastc_plugin_step(g_rt.app_state, &g_rt.frame_arena, &g_rt.mu_ctx, in, prev);
+        *outp = fastc_plugin_step(g_rt.app_state, &g_rt.frame_arena, &g_rt.draw_stream, in, prev);
         return *outp;
     }
 
@@ -1530,7 +1501,7 @@ FrameOutput jit_safe_step(FrameInput in, InputPrev prev, int *out_crashed) {
     g_bt_count = 0;
     g_bt_msg[0] = '\0';
     if (sl && tcc_setjmp(sl->state, g_tcc_jmp, NULL) == 0) {
-        call_step_sret(outp, g_rt.app_state, &g_rt.frame_arena, &g_rt.mu_ctx, g_rt.step_in_scratch, prev,
+        call_step_sret(outp, g_rt.app_state, &g_rt.frame_arena, &g_rt.draw_stream, g_rt.step_in_scratch, prev,
                        (void *)g_rt.procs.step);
     } else {
         jit_settings_restore(&pre_settings);
@@ -1557,7 +1528,7 @@ FrameOutput jit_safe_step(FrameInput in, InputPrev prev, int *out_crashed) {
     return *outp;
 }
 
-typedef void (*EvalEntryFn)(void *st, Arena *arena, mu_Context *ctx, const HostAPI *host,
+typedef void (*EvalEntryFn)(void *st, Arena *arena, DrawStream *ds, const HostAPI *host,
                             PluginProcs *procs, FrameInput *in, InputPrev prev, StrBuf *out, App *app);
 
 void jit_eval_c_snippet(const char *snippet, FILE *reply, FrameInput *in, InputPrev prev) {
@@ -1574,21 +1545,20 @@ void jit_eval_c_snippet(const char *snippet, FILE *reply, FrameInput *in, InputP
     tcc_set_backtrace_func(s, NULL, tcc_bt_cb);
     tcc_set_output_type(s, TCC_OUTPUT_MEMORY);
     tcc_add_include_path(s, "third_party/unravel");
-    tcc_add_include_path(s, "third_party/microui");
     tcc_add_include_path(s, "third_party/stb");
     tcc_add_include_path(s, "include");
     tcc_add_include_path(s, g_rt.app_dir);
     tcc_set_lib_path(s, "/home/munashe/.local/lib/tcc");
-    bind_host_mu_symbols(s);
+    bind_host_ui_symbols(s);
 
     size_t src_cap = strlen(snippet) + 512;
     char *src = (char *)malloc(src_cap);
     snprintf(src, src_cap,
              "#include \"fastc.h\"\n"
              "#include \"app_state.h\"\n"
-             "void eval_entry(AppState *st, Arena *arena, mu_Context *ctx, const HostAPI *host, "
+             "void eval_entry(AppState *st, Arena *arena, DrawStream *ds, const HostAPI *host, "
              "PluginProcs *procs, FrameInput *in, InputPrev prev, StrBuf *out, App *app) {\n"
-             "  (void)st; (void)arena; (void)ctx; (void)host; (void)procs; (void)in; (void)prev; (void)out;\n"
+             "  (void)st; (void)arena; (void)ds; (void)host; (void)procs; (void)in; (void)prev; (void)out;\n"
              "%s\n"
              "}\n", snippet);
 
@@ -1613,7 +1583,7 @@ void jit_eval_c_snippet(const char *snippet, FILE *reply, FrameInput *in, InputP
     TccBoundNewRegionFn reg = (TccBoundNewRegionFn)tcc_get_symbol(s, "__bound_new_region");
     if (reg) {
         register_jit_bounds_state(reg, g_rt.app_state, g_rt.app_state_sz,
-                                  &g_rt.mu_ctx, &g_rt.host_api, &g_rt.frame_arena);
+                                  &g_rt.draw_stream, &g_rt.host_api, &g_rt.frame_arena);
         reg(&g_rt.procs, sizeof(PluginProcs));
         reg(in, sizeof(FrameInput));
         if (prev) reg((void *)prev, sizeof(FrameInput));
@@ -1623,7 +1593,7 @@ void jit_eval_c_snippet(const char *snippet, FILE *reply, FrameInput *in, InputP
 
     g_bt_count = 0; g_bt_msg[0] = '\0';
     if (tcc_setjmp(s, g_tcc_jmp, NULL) == 0) {
-        entry(g_rt.app_state, &g_rt.frame_arena, &g_rt.mu_ctx, &g_rt.host_api, &g_rt.procs, in, prev, &out_sb, &g_rt.app);
+        entry(g_rt.app_state, &g_rt.frame_arena, &g_rt.draw_stream, &g_rt.host_api, &g_rt.procs, in, prev, &out_sb, &g_rt.app);
         jit_settings_commit();
         double ms = (platform_now_sec() - t0) * 1000.0;
         fprintf(reply, "OK eval_ms=%.2f\n", ms);

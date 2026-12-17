@@ -75,7 +75,6 @@ int module_compile(const char *app_dir, const char *probe_source, int bounds,
              tcc_add_include_path(s, app_dir) == 0 &&
              tcc_add_include_path(s, "include") == 0 &&
              tcc_add_include_path(s, "third_party/unravel") == 0 &&
-             tcc_add_include_path(s, "third_party/microui") == 0 &&
              tcc_add_include_path(s, "third_party/stb") == 0 &&
              tcc_compile_string(s, source) == 0;
     free(source);

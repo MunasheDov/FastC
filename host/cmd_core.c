@@ -234,27 +234,32 @@ static void ctl_write_widget_dump(FILE *out) {
     fprintf(out, "END\n");
 }
 
-static void ctl_write_layout_dump(FILE *out, mu_Context *ctx, int mode) {
+static void ctl_write_layout_dump(FILE *out, const DrawStream *ds, int mode) {
     int count = 0;
-    mu_Command *cmd = NULL;
-    while (mu_next_command(ctx, &cmd)) {
-        if ((mode == 0 && (cmd->type == MU_COMMAND_RECT || cmd->type == MU_COMMAND_TEXT || cmd->type == MU_COMMAND_CLIP)) ||
-            (mode == 1 && cmd->type == MU_COMMAND_TEXT) ||
-            (mode == 2 && cmd->type == MU_COMMAND_RECT)) count++;
+    if (ds) {
+        for (U32 i = 0; i < ds->cmd_count; ++i) {
+            S32 t = ds->cmds[i].type;
+            if ((mode == 0 && (t == DRAW_CMD_RECT || t == DRAW_CMD_TEXT || t == DRAW_CMD_CLIP)) ||
+                (mode == 1 && t == DRAW_CMD_TEXT) ||
+                (mode == 2 && t == DRAW_CMD_RECT)) count++;
+        }
     }
     fprintf(out, "OK commands=%d\n", count);
-    cmd = NULL;
-    while (mu_next_command(ctx, &cmd)) {
-        if (cmd->type == MU_COMMAND_CLIP && mode == 0) {
-            mu_Rect r = cmd->clip.rect;
-            fprintf(out, "CLIP %d %d %d %d\n", r.x, r.y, r.w, r.h);
-        } else if (cmd->type == MU_COMMAND_RECT && (mode == 0 || mode == 2)) {
-            mu_Rect r = cmd->rect.rect;
-            mu_Color c = cmd->rect.color;
-            fprintf(out, "RECT %d %d %d %d rgba=%u,%u,%u,%u\n", r.x, r.y, r.w, r.h, c.r, c.g, c.b, c.a);
-        } else if (cmd->type == MU_COMMAND_TEXT && (mode == 0 || mode == 1)) {
-            fprintf(out, "TEXT %d %d font=%lu \"%s\"\n",
-                    cmd->text.pos.x, cmd->text.pos.y, (unsigned long)(usize)cmd->text.font, cmd->text.str);
+    if (ds) {
+        for (U32 i = 0; i < ds->cmd_count; ++i) {
+            const DrawCmd *cmd = &ds->cmds[i];
+            if (cmd->type == DRAW_CMD_CLIP && mode == 0) {
+                mu_Rect r = cmd->u.clip.rect;
+                fprintf(out, "CLIP %d %d %d %d\n", r.x, r.y, r.w, r.h);
+            } else if (cmd->type == DRAW_CMD_RECT && (mode == 0 || mode == 2)) {
+                mu_Rect r = cmd->u.rect.rect;
+                mu_Color c = cmd->u.rect.color;
+                fprintf(out, "RECT %d %d %d %d rgba=%u,%u,%u,%u\n", r.x, r.y, r.w, r.h, c.r, c.g, c.b, c.a);
+            } else if (cmd->type == DRAW_CMD_TEXT && (mode == 0 || mode == 1)) {
+                fprintf(out, "TEXT %d %d font=%d \"%s\"\n",
+                        cmd->u.text.pos.x, cmd->u.text.pos.y, cmd->u.text.font_tag,
+                        draw_stream_text_str(ds, cmd));
+            }
         }
     }
     fprintf(out, "END\n");
@@ -660,11 +665,11 @@ int cmd_execute_line(char *cmd_line, FILE *reply, FrameInput *in_template, Input
                 (unsigned long long)g_rt.app_state_sz, g_rt.use_bounds,
                 caps[0] ? caps : "none", g_rt.app_dir);
     } else if (strcmp(cmd_line, "dump layout") == 0 || strcmp(cmd_line, "dump layout all") == 0) {
-        ctl_write_layout_dump(reply, &g_rt.mu_ctx, 0);
+        ctl_write_layout_dump(reply, &g_rt.draw_stream, 0);
     } else if (strcmp(cmd_line, "dump layout text") == 0) {
-        ctl_write_layout_dump(reply, &g_rt.mu_ctx, 1);
+        ctl_write_layout_dump(reply, &g_rt.draw_stream, 1);
     } else if (strcmp(cmd_line, "dump layout rects") == 0) {
-        ctl_write_layout_dump(reply, &g_rt.mu_ctx, 2);
+        ctl_write_layout_dump(reply, &g_rt.draw_stream, 2);
     } else if (strcmp(cmd_line, "dump layout widgets") == 0) {
         ctl_write_widget_dump(reply);
     } else if (strncmp(cmd_line, "widget_rect ", 12) == 0) {
@@ -772,7 +777,7 @@ int cmd_execute_line(char *cmd_line, FILE *reply, FrameInput *in_template, Input
                     if (crashed) break;
                 }
                 if (last_out.did_draw && !g_rt.headless) {
-                    backend_present(&g_rt.mu_ctx, &last_out, g_rt.mouse_pos, g_rt.win_w, g_rt.win_h);
+                    backend_present(&g_rt.draw_stream, &last_out, g_rt.mouse_pos, g_rt.win_w, g_rt.win_h);
                 }
                 if (last_out.want_continuous_redraw) g_rt.force_redraw = 1;
                 if (crashed) {
@@ -855,7 +860,6 @@ int cmd_execute_line(char *cmd_line, FILE *reply, FrameInput *in_template, Input
         if (sscanf(cmd_line + 11, "%d %d", &cx, &cy) == 2) {
             g_rt.mouse_pos.x = (float)cx;
             g_rt.mouse_pos.y = (float)cy;
-            mu_input_mousemove(&g_rt.mu_ctx, cx, cy);
             g_rt.force_redraw = 1;
             fprintf(reply, "OK move=%d,%d\n", cx, cy);
         } else {
@@ -891,7 +895,6 @@ int cmd_execute_line(char *cmd_line, FILE *reply, FrameInput *in_template, Input
             if (found) {
                 g_rt.mouse_pos.x = (float)cx;
                 g_rt.mouse_pos.y = (float)cy;
-                mu_input_mousemove(&g_rt.mu_ctx, cx, cy);
                 g_rt.force_redraw = 1;
                 fprintf(reply, "OK hover_widget=%s pos=%d,%d\n", key, cx, cy);
             } else {
@@ -903,8 +906,6 @@ int cmd_execute_line(char *cmd_line, FILE *reply, FrameInput *in_template, Input
         if (sscanf(cmd_line + 16, "%d %d", &cx, &cy) == 2) {
             g_rt.mouse_pos.x = (float)cx;
             g_rt.mouse_pos.y = (float)cy;
-            mu_input_mousemove(&g_rt.mu_ctx, cx, cy);
-            mu_input_mousedown(&g_rt.mu_ctx, cx, cy, MU_MOUSE_LEFT);
             if ((g_rt.held_mouse & (1u << MOUSE_BUTTON_LEFT)) == 0)
                 g_rt.pending_mouse_down |= (1u << MOUSE_BUTTON_LEFT);
             g_rt.held_mouse |= (1u << MOUSE_BUTTON_LEFT);
@@ -918,8 +919,6 @@ int cmd_execute_line(char *cmd_line, FILE *reply, FrameInput *in_template, Input
         if (sscanf(cmd_line + 14, "%d %d", &cx, &cy) == 2) {
             g_rt.mouse_pos.x = (float)cx;
             g_rt.mouse_pos.y = (float)cy;
-            mu_input_mousemove(&g_rt.mu_ctx, cx, cy);
-            mu_input_mouseup(&g_rt.mu_ctx, cx, cy, MU_MOUSE_LEFT);
             if ((g_rt.held_mouse & (1u << MOUSE_BUTTON_LEFT)) != 0)
                 g_rt.pending_mouse_up |= (1u << MOUSE_BUTTON_LEFT);
             g_rt.held_mouse &= ~(1u << MOUSE_BUTTON_LEFT);
@@ -958,9 +957,6 @@ int cmd_execute_line(char *cmd_line, FILE *reply, FrameInput *in_template, Input
             if (found) {
                 g_rt.mouse_pos.x = (float)cx;
                 g_rt.mouse_pos.y = (float)cy;
-                mu_input_mousemove(&g_rt.mu_ctx, cx, cy);
-                mu_input_mousedown(&g_rt.mu_ctx, cx, cy, MU_MOUSE_LEFT);
-                mu_input_mouseup(&g_rt.mu_ctx, cx, cy, MU_MOUSE_LEFT);
                 g_rt.pending_mouse_down |= (1u << MOUSE_BUTTON_LEFT);
                 g_rt.pending_mouse_up |= (1u << MOUSE_BUTTON_LEFT);
                 g_rt.force_redraw = 1;
@@ -974,9 +970,6 @@ int cmd_execute_line(char *cmd_line, FILE *reply, FrameInput *in_template, Input
         if (sscanf(cmd_line + 13, "%d %d", &cx, &cy) == 2) {
             g_rt.mouse_pos.x = (float)cx;
             g_rt.mouse_pos.y = (float)cy;
-            mu_input_mousemove(&g_rt.mu_ctx, cx, cy);
-            mu_input_mousedown(&g_rt.mu_ctx, cx, cy, MU_MOUSE_RIGHT);
-            mu_input_mouseup(&g_rt.mu_ctx, cx, cy, MU_MOUSE_RIGHT);
             g_rt.pending_mouse_down |= (1u << MOUSE_BUTTON_RIGHT);
             g_rt.pending_mouse_up |= (1u << MOUSE_BUTTON_RIGHT);
             g_rt.force_redraw = 1;
@@ -1003,9 +996,6 @@ int cmd_execute_line(char *cmd_line, FILE *reply, FrameInput *in_template, Input
         if (sscanf(cmd_line + 12, "%d %d", &cx, &cy) == 2) {
             g_rt.mouse_pos.x = (float)cx;
             g_rt.mouse_pos.y = (float)cy;
-            mu_input_mousemove(&g_rt.mu_ctx, cx, cy);
-            mu_input_mousedown(&g_rt.mu_ctx, cx, cy, MU_MOUSE_LEFT);
-            mu_input_mouseup(&g_rt.mu_ctx, cx, cy, MU_MOUSE_LEFT);
             g_rt.pending_mouse_down |= (1u << MOUSE_BUTTON_LEFT);
             g_rt.pending_mouse_up |= (1u << MOUSE_BUTTON_LEFT);
             g_rt.force_redraw = 1;
@@ -1078,10 +1068,6 @@ int cmd_execute_line(char *cmd_line, FILE *reply, FrameInput *in_template, Input
             memcpy(g_rt.pending_text + g_rt.pending_text_len, txt, n);
             g_rt.pending_text_len += n;
         }
-        char nbuf[HOST_TEXT_INPUT_MAX + 1];
-        memcpy(nbuf, txt, n);
-        nbuf[n] = '\0';
-        if (n > 0) mu_input_text(&g_rt.mu_ctx, nbuf);
         g_rt.force_redraw = 1;
         fprintf(reply, "OK text_len=%u queued=%u\n", (unsigned)tlen, (unsigned)n);
     } else if (strcmp(cmd_line, "dump input") == 0 || strncmp(cmd_line, "dump input ", 11) == 0) {
@@ -1112,7 +1098,7 @@ int cmd_execute_line(char *cmd_line, FILE *reply, FrameInput *in_template, Input
                     }
         input_commit_frame(&sin);
         if (sout.did_draw) {
-            backend_present(&g_rt.mu_ctx, &sout, g_rt.mouse_pos, g_rt.win_w, g_rt.win_h);
+            backend_present(&g_rt.draw_stream, &sout, g_rt.mouse_pos, g_rt.win_w, g_rt.win_h);
         }
         if (backend_save_screenshot(out_path, g_rt.win_w, g_rt.win_h)) {
             fprintf(reply, "OK path=%s w=%d h=%d\n", out_path, g_rt.win_w, g_rt.win_h);

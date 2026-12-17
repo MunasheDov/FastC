@@ -17,6 +17,7 @@ void setup(App *app, AppState *st) {
     (void)st;
     app->window.title = "FastC Project Manager";
     app->window.size = (Vec2){1160,800};
+    app->window.event_driven = 1;
     app->text.size = 14;
 }
 
@@ -409,5 +410,7 @@ void draw(App *app, AppState *st) {
     rev->color = DIM_FG;
     ui_end(app);
     if (st->modal) dialog(app,st,api);
+    app->window.event_driven = (st->files_velocity == 0.0f && st->source_velocity == 0.0f &&
+                                !st->pending && st->drag == 0);
     ui_end(app);
 }

@@ -241,9 +241,9 @@ int main(int argc, char **argv) {
     g_rt.pre_step_cap   = g_rt.app_state_sz;
 
     jit_register_bounds(g_rt.active_gen, g_rt.app_state, g_rt.app_state_sz,
-                        &g_rt.mu_ctx, &g_rt.host_api, &g_rt.frame_arena);
+                        &g_rt.draw_stream, &g_rt.host_api, &g_rt.frame_arena);
     jit_start_bg_clang(g_rt.active_gen);
-    g_rt.procs.init(g_rt.app_state, &g_rt.mu_ctx, &g_rt.host_api);
+    g_rt.procs.init(g_rt.app_state, &g_rt.draw_stream, &g_rt.host_api);
 
 split_ready:
     ;
@@ -251,6 +251,7 @@ split_ready:
     double prev_t = platform_now_sec();
     double reload_accum = 0.0;
     int want_redraw = 1;
+    int settle_frames = 0;
 
     while (g_rt.running) {
         double frame_t0 = platform_now_sec();
@@ -269,7 +270,7 @@ split_ready:
         if (g_rt.timeline_paused || launcher_visible()) {
             if (launcher_visible()) {
                 FrameOutput blank = {0};
-                backend_present(&g_rt.mu_ctx, &blank, g_rt.mouse_pos, g_rt.win_w, g_rt.win_h);
+                backend_present(&g_rt.draw_stream, &blank, g_rt.mouse_pos, g_rt.win_w, g_rt.win_h);
             }
             host_publish_status_snapshot();
             if (mcp_stdio_on) mcp_stdio_poll(&in, prev);
@@ -312,7 +313,11 @@ split_ready:
             g_rt.clang_dirty_redraw = 0;
             g_rt.force_redraw = 1;
         }
+        if (g_rt.split_mode && host_supervisor_alive() && host_project_needs_redraw()) {
+            g_rt.force_redraw = 1;
+        }
 
+        int had_input_events = in.has_events;
         if (g_rt.force_redraw) {
             in.has_events = 1;
             want_redraw = 1;
@@ -320,24 +325,37 @@ split_ready:
         }
 
         int presented = 0;
-        if (want_redraw || in.has_events || g_rt.overlay.active) {
+        if (want_redraw || settle_frames > 0 || in.has_events || g_rt.overlay.active) {
             int step_crashed = 0;
             FrameOutput out;
             memset(&out, 0, sizeof(out));
             if (g_rt.split_mode) {
                 host_supervisor_step(&in, prev, &out, &step_crashed);
-                /* Guest mu commands were replayed into Host mu_Context by the
-                   supervisor; present them. (backend_present also renders
-                   overlays/tooltip from `out`.) */
                 if (g_rt.guest_respawn_pending && !g_rt.overlay.active) {
                     /* respawn requested via overlay close / reload verb path */
                 }
             } else {
                 out = jit_safe_step(in, prev, &step_crashed);
             }
-            if (!step_crashed) want_redraw = out.want_continuous_redraw ? 1 : 0;
+            if (!step_crashed) {
+                want_redraw = out.want_continuous_redraw ? 1 : 0;
+                if (want_redraw) {
+                    settle_frames = 0;
+                } else if (had_input_events && !g_rt.headless) {
+                    /* Immediate-mode settle pass after interactive input so
+                       post-click state transitions repaint before sleeping. */
+                    settle_frames = 1;
+                } else if (settle_frames > 0) {
+                    settle_frames--;
+                }
+                if (g_rt.split_mode && host_project_needs_redraw()) {
+                    g_rt.force_redraw = 1;
+                }
+            } else {
+                settle_frames = 0;
+            }
             if (out.did_draw) {
-                backend_present(&g_rt.mu_ctx, &out, g_rt.mouse_pos, g_rt.win_w, g_rt.win_h);
+                backend_present(&g_rt.draw_stream, &out, g_rt.mouse_pos, g_rt.win_w, g_rt.win_h);
                 presented = 1;
             }
             input_commit_frame(&in);
@@ -347,28 +365,34 @@ split_ready:
         if (mcp_stdio_on) mcp_stdio_poll(&in, prev);
 
         /* When VSync paced a presented frame and continuous redraw is active,
-         * glXSwapBuffers already synced to vblank (no extra poll sleep). */
-        int vsync_paced = presented && want_redraw && backend_has_vsync();
+         * glXSwapBuffers already synced to vblank (no extra poll sleep).
+         * When an event-driven app is idle, sleep in poll() up to the watch /
+         * project-refresh cadence and wake immediately on X11 or stdio input. */
+        int active_loop = want_redraw || settle_frames > 0 || g_rt.force_redraw || g_rt.overlay.active;
+        int vsync_paced = presented && active_loop && backend_has_vsync();
         double elapsed = platform_now_sec() - frame_t0;
-        if (!vsync_paced && elapsed < 0.016) {
-            int wait_ms = (int)((0.016 - elapsed) * 1000.0);
-            if (wait_ms > 0) {
-                struct pollfd pfds[3];
-                int nfds = 0;
-                int bfd = backend_event_fd();
-                if (bfd >= 0) {
-                    pfds[nfds].fd = bfd;
-                    pfds[nfds].events = POLLIN;
-                    nfds++;
-                }
-                if (mcp_stdio_on) {
-                    pfds[nfds].fd = mcp_stdio_fd();
-                    pfds[nfds].events = POLLIN;
-                    nfds++;
-                }
-                if (nfds > 0) poll(pfds, (nfds_t)nfds, wait_ms);
-                else usleep((useconds_t)(wait_ms * 1000));
+        int wait_ms = 0;
+        if (!active_loop) {
+            wait_ms = !g_rt.no_watch ? 100 : 150;
+        } else if (!vsync_paced && elapsed < 0.016) {
+            wait_ms = (int)((0.016 - elapsed) * 1000.0);
+        }
+        if (wait_ms > 0) {
+            struct pollfd pfds[3];
+            int nfds = 0;
+            int bfd = backend_event_fd();
+            if (bfd >= 0) {
+                pfds[nfds].fd = bfd;
+                pfds[nfds].events = POLLIN;
+                nfds++;
             }
+            if (mcp_stdio_on) {
+                pfds[nfds].fd = mcp_stdio_fd();
+                pfds[nfds].events = POLLIN;
+                nfds++;
+            }
+            if (nfds > 0) poll(pfds, (nfds_t)nfds, wait_ms);
+            else usleep((useconds_t)(wait_ms * 1000));
         }
     }
 
@@ -377,6 +401,7 @@ split_ready:
     probes_shutdown_all();
     if (g_rt.procs.shutdown && g_rt.app_state) g_rt.procs.shutdown(g_rt.app_state);
     fastc_shutdown(&g_rt.app);
+    draw_stream_free(&g_rt.draw_stream);
     platform_shutdown_app_extensions();
     free(g_rt.app_state);
     free(g_rt.state_schema);

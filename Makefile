@@ -17,7 +17,7 @@ UNRAVEL_LIB  := build/libunravel.a
 
 BACKEND_SRC  ?= host/backend_x11_gl.c
 HOST_SRCS    := host/main.c host/jit_host.c host/cmd_core.c host/probes.c host/audio.c host/guest.c host/stdio_transport.c host/ui.c $(BACKEND_SRC)
-HOST_INC     := -Ithird_party/unravel -Ithird_party/microui -Ithird_party/stb -Iinclude -Ihost -I$(HOME)/.local/include $(FT_CFLAGS)
+HOST_INC     := -Ithird_party/unravel -Ithird_party/stb -Iinclude -Ihost -I$(HOME)/.local/include $(FT_CFLAGS)
 
 # Build Unravel once quietly into a static library so host rebuilds are sub-second & warning-clean
 build/unravel/%.o: third_party/unravel/%.c
@@ -30,14 +30,14 @@ $(UNRAVEL_LIB): $(UNRAVEL_OBJS)
 # Single binary: host (`bin/fastc --app ...`), MCP proxy (`bin/fastc mcp ...`)
 fastc: $(UNRAVEL_LIB)
 	@mkdir -p bin
-	$(CC) -O0 -Wall -Wextra -rdynamic -DUSE_LIBTCC_JIT -DFASTC_TCC_DIR='"$(HOME)/.local/lib/tcc"' $(HOST_INC) -o bin/fastc $(HOST_SRCS) host/modules.c host/launcher.c host/project.c host/project_store.c -Wl,--no-as-needed -latomic third_party/microui/microui.c $(UNRAVEL_LIB) $(HOME)/.local/lib/libtcc.a $(LIBS) -ldl -lasound
+	$(CC) -O0 -Wall -Wextra -rdynamic -DUSE_LIBTCC_JIT -DFASTC_TCC_DIR='"$(HOME)/.local/lib/tcc"' $(HOST_INC) -o bin/fastc $(HOST_SRCS) host/modules.c host/launcher.c host/project.c host/project_store.c -Wl,--no-as-needed -latomic $(UNRAVEL_LIB) $(HOME)/.local/lib/libtcc.a $(LIBS) -ldl -lasound
 
 all: fastc
 
 .PHONY: test-modules
 test-modules:
 	@mkdir -p build
-	$(CC) -Wall -Wextra -rdynamic $(HOST_INC) tools/module_probe.c host/ui.c third_party/microui/microui.c $(HOME)/.local/lib/libtcc.a -Wl,--no-as-needed -latomic -ldl -lm -lpthread -o build/module-probe
+	$(CC) -Wall -Wextra -rdynamic $(HOST_INC) tools/module_probe.c host/ui.c $(HOME)/.local/lib/libtcc.a -Wl,--no-as-needed -latomic -ldl -lm -lpthread -o build/module-probe
 	./build/module-probe
 	FASTC_PROBE_DEMO=1 timeout 10 ./build/module-probe
 	FASTC_PROBE_DEMO=1 FASTC_BOUNDS_OBJECT=$(HOME)/.local/lib/tcc/bcheck.o FASTC_BACKTRACE_OBJECT=$(HOME)/.local/lib/tcc/bt-exe.o timeout 10 ./build/module-probe --bounds
@@ -60,14 +60,14 @@ test-project: fastc
 test-render:
 	@mkdir -p build
 	$(CC) -O0 -Wall -Wextra -ffunction-sections -fdata-sections $(HOST_INC) \
-	  tests/guest_render_test.c third_party/microui/microui.c \
+	  tests/guest_render_test.c \
 	  -Wl,--gc-sections -lm -o build/guest-render-test
 	./build/guest-render-test
 
 .PHONY: test-ui test-treemap
 test-ui:
 	@mkdir -p build
-	$(CC) -O0 -Wall -Wextra $(HOST_INC) tests/ui_test.c host/ui.c third_party/microui/microui.c -lm -o build/ui-test
+	$(CC) -O0 -Wall -Wextra $(HOST_INC) tests/ui_test.c host/ui.c -lm -o build/ui-test
 	./build/ui-test
 
 test-treemap:
@@ -86,7 +86,7 @@ run-tetris: fastc
 APP ?= demo
 export:
 	@mkdir -p bin
-	$(CC) -O0 -Wall -Wextra $(HOST_INC) -Iapps/$(APP) -o bin/$(APP)-standalone export/main.c export/guest_adapter.c host/ui.c host/stdio_transport.c apps/$(APP)/app.c host/backend_x11_gl.c host/jit_host.c host/cmd_core.c host/probes.c host/audio.c host/guest.c third_party/microui/microui.c $(UNRAVEL_LIB) $(LIBS) -ldl -lasound
+	$(CC) -O0 -Wall -Wextra $(HOST_INC) -Iapps/$(APP) -o bin/$(APP)-standalone export/main.c export/guest_adapter.c host/ui.c host/stdio_transport.c apps/$(APP)/app.c host/backend_x11_gl.c host/jit_host.c host/cmd_core.c host/probes.c host/audio.c host/guest.c $(UNRAVEL_LIB) $(LIBS) -ldl -lasound
 
 # Freestanding WASM export (clang wasm32, no emscripten/wasi sysroot):
 #   make wasm APP=tetris   ->   bin/<app>.wasm (+ export/wasm_host.js to run)
@@ -94,14 +94,14 @@ WASM_CC ?= clang
 wasm:
 	@mkdir -p bin
 	$(WASM_CC) --target=wasm32 -nostdlib -ffreestanding -fno-builtin -O2 -Wall \
-	  -Iexport/wasm-shim -Iinclude -Ihost -Ithird_party/microui -Ithird_party/unravel -Ithird_party/stb -Iapps/$(APP) \
+	  -Iexport/wasm-shim -Iinclude -Ihost -Ithird_party/unravel -Ithird_party/stb -Iapps/$(APP) \
 	  -Wl,--no-entry -Wl,--export=fastc_init -Wl,--export=fastc_frame \
 	  -Wl,--export=fastc_state_size -Wl,--export=fastc_shutdown \
 	  -Wl,--export=fastc_inject_key -Wl,--export=fastc_inject_mouse \
 	  -Wl,--export=fastc_inject_text -Wl,--export=fastc_inject_wheel -Wl,--export=fastc_resize \
 	  -Wl,--export=memory -Wl,--allow-undefined \
 	  -o bin/$(APP).wasm export/wasm_main.c export/backend_wasm.c export/freestanding.c export/wasm-shim.c \
-	     apps/$(APP)/app.c export/guest_adapter.c host/ui.c third_party/microui/microui.c
+	     apps/$(APP)/app.c export/guest_adapter.c host/ui.c
 
 clean:
 	rm -rf build bin

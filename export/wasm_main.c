@@ -9,7 +9,7 @@
  *
  * Build (see Makefile wasm-export):
  *   clang --target=wasm32 -nostdlib -ffreestanding -O2 \
- *     -Iinclude -Ihost -Ithird_party/microui -Ithird_party/unravel -Ithird_party/stb \
+ *     -Iinclude -Ihost -Ithird_party/unravel -Ithird_party/stb \
  *     -Wl,--export=fastc_init -Wl,--export=fastc_frame ...
  *
  * libc gaps filled by export/freestanding.c (malloc/free/memcpy/clock stubs
@@ -20,15 +20,15 @@
 
 extern U32 app_api_version(void);
 extern U64 app_state_size(void);
-extern void app_init(void *state, mu_Context *ctx, const HostAPI *host);
-extern FrameOutput app_step(void *state, Arena *arena, mu_Context *ctx, FrameInput in, InputPrev prev);
+extern void app_init(void *state, DrawStream *ds, const HostAPI *host);
+extern FrameOutput app_step(void *state, Arena *arena, DrawStream *ds, FrameInput in, InputPrev prev);
 extern void app_shutdown(void *state);
 
 PlatformRuntime g_rt;
 
 static HostAPI g_host_api;
 static void *g_state = NULL;
-static mu_Context *g_mu = NULL;
+static DrawStream *g_ds = NULL;
 static Arena *g_arena = NULL;
 static int g_inited = 0;
 static double g_last_ms = 0.0;
@@ -163,11 +163,12 @@ int fastc_init_wasm(int win_w, int win_h) {
     U64 sz = app_state_size();
     g_state = calloc(1, (size_t)sz);
     if (!g_state) return 0;
-    g_mu = &g_rt.mu_ctx;
+    g_ds = &g_rt.draw_stream;
+    draw_stream_init(g_ds);
     g_arena = &g_rt.frame_arena;
     static unsigned char arena_mem[4 * 1024 * 1024];
     *g_arena = arena_from_buffer(arena_mem, sizeof(arena_mem));
-    app_init(g_state, g_mu, &g_host_api);
+    app_init(g_state, g_ds, &g_host_api);
     g_last_ms = host_now_ms();
     g_inited = 1;
     return 1;
@@ -184,10 +185,10 @@ int fastc_frame_wasm(float dt_ms) {
     InputPrev prev = g_rt.has_prev_input ? (InputPrev)&g_rt.prev_input : NULL;
     *g_arena = arena_from_buffer(g_arena->base, g_arena->cap);
     /* arenas: rewind by reconstructing from base/cap */
-    FrameOutput out = app_step(g_state, g_arena, g_mu, in, prev);
+    FrameOutput out = app_step(g_state, g_arena, g_ds, in, prev);
     if (out.did_draw) {
         Vec2 mp; mp.x = in.mouse_x; mp.y = in.mouse_y;
-        backend_present(g_mu, &out, mp, g_rt.win_w, g_rt.win_h);
+        backend_present(g_ds, &out, mp, g_rt.win_w, g_rt.win_h);
     }
     g_rt.prev_input = in;
     g_rt.has_prev_input = 1;
@@ -203,6 +204,7 @@ unsigned int fastc_state_size_wasm(void) {
 __attribute__((export_name("fastc_shutdown")))
 void fastc_shutdown_wasm(void) {
     if (g_inited && g_state) app_shutdown(g_state);
+    if (g_ds) draw_stream_free(g_ds);
     backend_shutdown();
     g_inited = 0;
 }

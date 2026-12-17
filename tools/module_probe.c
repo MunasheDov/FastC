@@ -1,18 +1,19 @@
 /* Module feasibility gate. The compiler process never loads candidate code. */
 #define _GNU_SOURCE
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 #include <libtcc.h>
+#define DRAW_STREAM_OPS
 #include "fastc.h"
 #include "../apps/demo/app_state.h"
 extern void fastc_register_bounds(App *, void (*)(void *, usize));
-#include <stdio.h>
-#include <stdlib.h>
 #include <unistd.h>
 #include <sys/mman.h>
 #include <sys/wait.h>
 #include <sys/socket.h>
 #include <fcntl.h>
 #include <dlfcn.h>
-#include <string.h>
 #include <assert.h>
 #include <time.h>
 #include <sys/time.h>
@@ -70,19 +71,12 @@ static int receive(int sock,int *generation) {
     int fd;memcpy(&fd,CMSG_DATA(c),sizeof(fd));return fd;
 }
 /* Run real guest callbacks and the native UI encoder, without a display. */
-static int width(mu_Font f, const char *s, int len) {
-    (void)f;
-    return 9 * (len < 0 ? (int)strlen(s) : len);
-}
-static int height(mu_Font f) { (void)f; return 18; }
 static int demo_runner(int sock, int bounds) {
-    static mu_Context ctx;
+    static DrawStream ds;
     static App app __attribute__((aligned(64)));
     static AppState state __attribute__((aligned(64)));
-    mu_init(&ctx);
-    ctx.text_width = width;
-    ctx.text_height = height;
-    fastc_init(&app, &ctx, NULL);
+    draw_stream_init(&ds);
+    fastc_init(&app, &ds, NULL);
     void *active = NULL;
     int active_fd = -1;
     char title[64] = {0};
@@ -126,10 +120,9 @@ static int demo_runner(int sock, int bounds) {
         }
         char expected[32];
         snprintf(expected, sizeof(expected), "Counter: %d ", gen + 1);
-        mu_Command *cmd = NULL;
         int found = 0;
-        while (mu_next_command(&ctx, &cmd))
-            if (cmd->type == MU_COMMAND_TEXT && strstr(cmd->text.str, expected)) found = 1;
+        for (U32 ci = 0; ci < ds.cmd_count; ++ci)
+            if (ds.cmds[ci].type == DRAW_CMD_TEXT && strstr(draw_stream_text_str(&ds, &ds.cmds[ci]), expected)) found = 1;
         if (!found || state.counter != gen + 1 || state.step_size != 1) {
             fprintf(stderr,
                     "demo_runner: gen=%d expected counter=%d step_size=1 text=\"%s\" after click at (%.0f,%.0f), got counter=%d step_size=%d text_found=%d (ensure + Increment covers (50,70))\n",
@@ -140,6 +133,7 @@ static int demo_runner(int sock, int bounds) {
         if (send(sock, &state.counter, sizeof(state.counter), MSG_NOSIGNAL) != sizeof(state.counter)) return 28;
     }
     fastc_shutdown(&app);
+    draw_stream_free(&ds);
     dlclose(active); close(active_fd);
     return 0;
 }
@@ -196,7 +190,6 @@ static int compile_module(int bounds,int version,int increment) {
     if (getenv("FASTC_PROBE_DEMO")) {
         tcc_add_include_path(s,"include");
         tcc_add_include_path(s,"third_party/unravel");
-        tcc_add_include_path(s,"third_party/microui");
         tcc_add_include_path(s,"apps/demo");
         snprintf(src,sizeof(src),"#include \"app.c\"\nstruct Descriptor {unsigned abi,descriptor_size,state_size;}; const struct Descriptor module_descriptor={1,sizeof(struct Descriptor),sizeof(AppState)};\n");
     }

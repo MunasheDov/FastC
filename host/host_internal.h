@@ -17,6 +17,7 @@
 #include <sys/mman.h>
 #endif
 
+#define DRAW_STREAM_OPS
 #include "fastc.h"
 #include "platform_ext.h"
 #include "input_schema.h"
@@ -109,7 +110,7 @@ typedef struct {
     U8          _bcheck_pad0[16]; /* keep libtcc -b one-past-end regions disjoint */
 
     /* UI & HostAPI */
-    mu_Context  mu_ctx;
+    DrawStream  draw_stream;
     U8          _bcheck_pad1[16];
     HostAPI     host_api;
     U8          _bcheck_pad2[16];
@@ -249,7 +250,7 @@ void  jit_start_bg_clang(int gen);
 void  jit_populate_compile_error(int failed_gen, int kept_gen, const char *err_text);
 void  jit_load_source_snippet(CrashOverlay *ov, const char *file, int target_line);
 void  jit_record_and_emit_crash(int failed_gen, int rolled_back_gen);
-void  jit_register_bounds(int gen, void *state, U64 sz, mu_Context *ctx, const HostAPI *host, Arena *arena);
+void  jit_register_bounds(int gen, void *state, U64 sz, DrawStream *ds, const HostAPI *host, Arena *arena);
 int   jit_compile_app(PluginProcs *out_procs, double *out_ms);
 int schema_text_is_valid(const char *path, char *err, size_t ecap);
 int jit_activate_module(int fd, const char *schema, int initial, char *err, size_t cap);
@@ -317,6 +318,7 @@ int   host_supervisor_step(const FrameInput *in, InputPrev prev, FrameOutput *ou
 int   host_supervisor_rpc(const char *packet, char *reply, size_t cap);
 int   host_supervisor_alive(void);
 const ProjectView *host_project_view(void);
+int   host_project_needs_redraw(void);
 int host_timeline_seek(U64 target);
 int host_switch_app(const char *canonical_path);
 int host_save_blob(void);
@@ -363,7 +365,7 @@ int   backend_has_vsync(void);
 void  backend_pump_events(void);
 void  backend_set_cursor_hand(int hand);
 void  backend_set_window_title(const char *title);
-void  backend_present(mu_Context *ctx, const FrameOutput *out, Vec2 mp, int win_w, int win_h);
+void  backend_present(const DrawStream *ds, const FrameOutput *out, Vec2 mp, int win_w, int win_h);
 int   backend_save_screenshot(const char *path, int win_w, int win_h);
 float backend_measure_text(int32 font_tag, float font_px, const char *text, int32 len);
 void  backend_set_clipboard(const char *text);

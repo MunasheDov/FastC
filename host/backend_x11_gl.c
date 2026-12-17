@@ -21,7 +21,6 @@
 #define STB_IMAGE_WRITE_IMPLEMENTATION
 #include "stb_image_write.h"
 
-#include "atlas.inl"
 #include "backend_x11_sdf.h"
 
 /* ---- Multi-size Font Atlas (6 independent slots so per-call font tags never thrash) ---- */
@@ -77,7 +76,6 @@ static size_t         g_ttf_bold_sz  = 0;
 static unsigned char *g_ttf_mono_buf = NULL;
 static size_t         g_ttf_mono_sz  = 0;
 static BakedFont      g_fonts[FONT_SLOTS]; /* 0:reg, 1:med/bold, 2:small, 3:large, 4:title(bold), 5:mono */
-static GLuint         g_mu_atlas_tex = 0;
 
 /* ---- Custom RGBA Texture Slots (1..HOST_MAX_TEXTURES) ---- */
 typedef struct {
@@ -419,24 +417,6 @@ static void init_fonts(void) {
         g_ft_fallback_px = 0.0f;
     }
 #endif
-
-    if (!g_headless) {
-        unsigned char *rgba = (unsigned char *)malloc(ATLAS_WIDTH * ATLAS_HEIGHT * 4);
-        if (rgba) {
-            for (int i = 0; i < ATLAS_WIDTH * ATLAS_HEIGHT; i++) {
-                rgba[i * 4 + 0] = 255;
-                rgba[i * 4 + 1] = 255;
-                rgba[i * 4 + 2] = 255;
-                rgba[i * 4 + 3] = atlas_texture[i];
-            }
-            glGenTextures(1, &g_mu_atlas_tex);
-            glBindTexture(GL_TEXTURE_2D, g_mu_atlas_tex);
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, ATLAS_WIDTH, ATLAS_HEIGHT, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
-            free(rgba);
-        }
-    }
 }
 
 float backend_measure_text(int32 font_tag, float font_px, const char *text, int32 len) {
@@ -670,50 +650,53 @@ static void begin_frame(int win_w, int win_h) {
     glClear(GL_COLOR_BUFFER_BIT);
 }
 
-static void render_mu_commands(mu_Context *ctx, int win_w, int win_h, float font_px) {
+static void render_draw_stream(const DrawStream *ds, int win_w, int win_h, float font_px) {
     begin_frame(win_w, win_h);
-    mu_Command *cmd = NULL;
-    while (mu_next_command(ctx, &cmd)) {
-        if (cmd->type != MU_COMMAND_RECT && cmd->type != MU_COMMAND_SDF) render_flush_all();
+    if (!ds) {
+        glDisable(GL_SCISSOR_TEST);
+        return;
+    }
+    for (U32 i = 0; i < ds->cmd_count; ++i) {
+        const DrawCmd *cmd = &ds->cmds[i];
+        if (cmd->type != DRAW_CMD_RECT && cmd->type != DRAW_CMD_SDF) render_flush_all();
         switch (cmd->type) {
-            case MU_COMMAND_SDF:
-                if (sdf_is_flat_vgrad(&cmd->sdf.rect)) {
-                    const mu_SDFRect *r = &cmd->sdf.rect;
+            case DRAW_CMD_SDF:
+                if (sdf_is_flat_vgrad(&cmd->u.sdf.rect)) {
+                    const mu_SDFRect *r = &cmd->u.sdf.rect;
                     gl_draw_rect_grad(r->x, r->y, r->w, r->h, r->colors[0], r->colors[2]);
                 } else {
                     if (g_solid_count) solid_flush();
-                    sdf_push(cmd->sdf.rect);
+                    sdf_push(cmd->u.sdf.rect);
                 }
                 break;
-            case MU_COMMAND_CLIP: {
-                mu_Rect r = cmd->clip.rect;
-                if (r.w >= 0x1000000 || r.h >= 0x1000000) {
+            case DRAW_CMD_CLIP: {
+                mu_Rect r = cmd->u.clip.rect;
+                if (r.w >= DRAW_STREAM_UNCLIPPED || r.h >= DRAW_STREAM_UNCLIPPED) {
                     glScissor(0, 0, win_w, win_h);
                 } else {
                     glScissor(r.x, win_h - (r.y + r.h), r.w, r.h);
                 }
                 break;
             }
-            case MU_COMMAND_RECT: {
-                mu_Rect r = cmd->rect.rect;
-                gl_draw_rect((float)r.x, (float)r.y, (float)r.w, (float)r.h, cmd->rect.color);
+            case DRAW_CMD_RECT: {
+                mu_Rect r = cmd->u.rect.rect;
+                gl_draw_rect((float)r.x, (float)r.y, (float)r.w, (float)r.h, cmd->u.rect.color);
                 break;
             }
-            case MU_COMMAND_TEXT: {
-                int32 tag = (int32)(usize)cmd->text.font;
-                gl_draw_text(tag, (float)cmd->text.pos.x, (float)cmd->text.pos.y,
-                             font_px, cmd->text.str, cmd->text.color);
+            case DRAW_CMD_TEXT: {
+                gl_draw_text(cmd->u.text.font_tag, (float)cmd->u.text.pos.x, (float)cmd->u.text.pos.y,
+                             font_px, draw_stream_text_str(ds, cmd), cmd->u.text.color);
                 break;
             }
-            case MU_COMMAND_ICON: {
-                if (cmd->icon.id >= MU_ICON_TEX_BASE && cmd->icon.id <= MU_ICON_TEX_BASE + HOST_MAX_TEXTURES) {
-                    int tid = cmd->icon.id - MU_ICON_TEX_BASE;
+            case DRAW_CMD_ICON: {
+                if (cmd->u.icon.id >= MU_ICON_TEX_BASE && cmd->u.icon.id <= MU_ICON_TEX_BASE + HOST_MAX_TEXTURES) {
+                    int tid = cmd->u.icon.id - MU_ICON_TEX_BASE;
                     UserTex *ut = &g_user_tex[tid];
                     if (ut->tex) {
-                        mu_Rect r = cmd->icon.rect;
+                        mu_Rect r = cmd->u.icon.rect;
                         glEnable(GL_TEXTURE_2D);
                         glBindTexture(GL_TEXTURE_2D, ut->tex);
-                        glColor4ub(cmd->icon.color.r, cmd->icon.color.g, cmd->icon.color.b, cmd->icon.color.a);
+                        glColor4ub(cmd->u.icon.color.r, cmd->u.icon.color.g, cmd->u.icon.color.b, cmd->u.icon.color.a);
                         glBegin(GL_QUADS);
                         glTexCoord2f(0.0f, 0.0f); glVertex2f((float)r.x,         (float)r.y);
                         glTexCoord2f(1.0f, 0.0f); glVertex2f((float)(r.x + r.w), (float)r.y);
@@ -721,23 +704,7 @@ static void render_mu_commands(mu_Context *ctx, int win_w, int win_h, float font
                         glTexCoord2f(0.0f, 1.0f); glVertex2f((float)r.x,         (float)(r.y + r.h));
                         glEnd();
                     }
-                    break;
                 }
-                mu_Rect src = atlas[cmd->icon.id];
-                mu_Rect r = cmd->icon.rect;
-                float x = floorf((float)(r.x + (r.w - src.w) / 2));
-                float y = floorf((float)(r.y + (r.h - src.h) / 2));
-                float u0 = (float)src.x / ATLAS_WIDTH, v0 = (float)src.y / ATLAS_HEIGHT;
-                float u1 = (float)(src.x + src.w) / ATLAS_WIDTH, v1 = (float)(src.y + src.h) / ATLAS_HEIGHT;
-                glEnable(GL_TEXTURE_2D);
-                glBindTexture(GL_TEXTURE_2D, g_mu_atlas_tex);
-                glColor4ub(cmd->icon.color.r, cmd->icon.color.g, cmd->icon.color.b, cmd->icon.color.a);
-                glBegin(GL_QUADS);
-                glTexCoord2f(u0, v0); glVertex2f(x, y);
-                glTexCoord2f(u1, v0); glVertex2f(x + src.w, y);
-                glTexCoord2f(u1, v1); glVertex2f(x + src.w, y + src.h);
-                glTexCoord2f(u0, v1); glVertex2f(x, y + src.h);
-                glEnd();
                 break;
             }
         }
@@ -922,7 +889,7 @@ static void render_launcher(int w, int h) {
 }
 #endif
 
-void backend_present(mu_Context *ctx, const FrameOutput *out, Vec2 mp, int win_w, int win_h) {
+void backend_present(const DrawStream *ds, const FrameOutput *out, Vec2 mp, int win_w, int win_h) {
     if (g_headless) return;
 #ifdef USE_LIBTCC_JIT
     if (launcher_visible()) {
@@ -950,7 +917,7 @@ void backend_present(mu_Context *ctx, const FrameOutput *out, Vec2 mp, int win_w
             XResizeWindow(g_dpy, g_win, (unsigned)desired_w, (unsigned)desired_h);
     }
     backend_set_cursor_hand(out->want_hand_cursor);
-    render_mu_commands(ctx, win_w, win_h, out->font_px > 0.0f ? out->font_px : 16.0f);
+    render_draw_stream(ds, win_w, win_h, out->font_px > 0.0f ? out->font_px : 16.0f);
     render_overlays(out, mp, win_w, win_h);
     render_clang_badge(win_w, win_h);
     render_crash_overlay(win_w, win_h);
@@ -1013,17 +980,6 @@ static int keysym_to_keycode(KeySym ks) {
         case XK_Alt_L:
         case XK_Alt_R:     return KEY_ALT;
         default:           return KEY_NONE;
-    }
-}
-
-static int keysym_to_mu_key(KeySym ks) {
-    switch (ks) {
-        case XK_Shift_L:   case XK_Shift_R:   return MU_KEY_SHIFT;
-        case XK_Control_L: case XK_Control_R: return MU_KEY_CTRL;
-        case XK_Alt_L:     case XK_Alt_R:     return MU_KEY_ALT;
-        case XK_BackSpace:                    return MU_KEY_BACKSPACE;
-        case XK_Return:    case XK_KP_Enter:  return MU_KEY_RETURN;
-        default:                              return 0;
     }
 }
 
@@ -1138,7 +1094,6 @@ void backend_shutdown(void) {
     free(g_ttf_reg_buf);
     memset(g_fonts, 0, sizeof(g_fonts));
     memset(g_user_tex, 0, sizeof(g_user_tex));
-    g_mu_atlas_tex = 0;
     g_ttf_reg_buf = g_ttf_bold_buf = NULL;
 }
 
@@ -1167,10 +1122,6 @@ static void launch_clear_input(void) {
     g_rt.pending_font_inc = g_rt.pending_font_dec = g_rt.pending_font_reset = 0;
     g_rt.pending_wheel_x = g_rt.pending_wheel_y = 0;
     g_rt.pending_text_len = 0;
-    mu_Context *ctx = &g_rt.mu_ctx;
-    ctx->mouse_down = ctx->mouse_pressed = ctx->key_down = ctx->key_pressed = 0;
-    ctx->scroll_delta = (mu_Vec2){0, 0};
-    ctx->input_text[0] = 0;
 }
 
 static int launch_key_down(XKeyEvent *key, KeySym ks) {
@@ -1219,13 +1170,6 @@ static void queue_text(const unsigned char *text, size_t len) {
     size_t n = text_prefix(text, len, HOST_TEXT_INPUT_MAX - g_rt.pending_text_len);
     memcpy(g_rt.pending_text + g_rt.pending_text_len, text, n);
     g_rt.pending_text_len += (U32)n;
-
-    mu_Context *ctx = &g_rt.mu_ctx;
-    char buf[sizeof(ctx->input_text)];
-    n = text_prefix(text, len, sizeof(buf) - 1 - strlen(ctx->input_text));
-    memcpy(buf, text, n);
-    buf[n] = 0;
-    if (n) mu_input_text(ctx, buf);
 }
 
 static void request_paste(Atom target, Time time) {
@@ -1325,7 +1269,6 @@ void backend_pump_events(void) {
 #endif
                 g_rt.mouse_pos.x = (float)ev.xmotion.x;
                 g_rt.mouse_pos.y = (float)ev.xmotion.y;
-                mu_input_mousemove(&g_rt.mu_ctx, ev.xmotion.x, ev.xmotion.y);
                 break;
             case ButtonPress: {
 #ifdef USE_LIBTCC_JIT
@@ -1348,23 +1291,16 @@ void backend_pump_events(void) {
                 int btn = backend_mouse_button_index(ev.xbutton.button);
                 if (btn != MOUSE_BUTTON_NONE) {
                     U32 bit = 1u << btn;
-                    if (ev.xbutton.button == 1) mu_input_mousedown(&g_rt.mu_ctx, ev.xbutton.x, ev.xbutton.y, MU_MOUSE_LEFT);
-                    else if (ev.xbutton.button == 2) mu_input_mousedown(&g_rt.mu_ctx, ev.xbutton.x, ev.xbutton.y, MU_MOUSE_MIDDLE);
-                    else if (ev.xbutton.button == 3) mu_input_mousedown(&g_rt.mu_ctx, ev.xbutton.x, ev.xbutton.y, MU_MOUSE_RIGHT);
                     if ((g_rt.held_mouse & bit) == 0) g_rt.pending_mouse_down |= bit;
                     g_rt.held_mouse |= bit;
                 } else if (ev.xbutton.button == 4) {
                     g_rt.pending_wheel_y += 1.0f;
-                    mu_input_scroll(&g_rt.mu_ctx, 0, 1);
                 } else if (ev.xbutton.button == 5) {
                     g_rt.pending_wheel_y -= 1.0f;
-                    mu_input_scroll(&g_rt.mu_ctx, 0, -1);
                 } else if (ev.xbutton.button == 6) {
                     g_rt.pending_wheel_x -= 1.0f;
-                    mu_input_scroll(&g_rt.mu_ctx, -1, 0);
                 } else if (ev.xbutton.button == 7) {
                     g_rt.pending_wheel_x += 1.0f;
-                    mu_input_scroll(&g_rt.mu_ctx, 1, 0);
                 } else if (ev.xbutton.button == 8) g_rt.pending_nav_back = 1;
                 else if (ev.xbutton.button == 9) g_rt.pending_nav_forward = 1;
                 if (ev.xbutton.state & ControlMask) platform_key_mask_set(g_rt.held_keys, KEY_CTRL);
@@ -1379,9 +1315,6 @@ void backend_pump_events(void) {
 #ifdef USE_LIBTCC_JIT
                     if (launcher_visible() || !(g_rt.held_mouse & bit)) break;
 #endif
-                    if (ev.xbutton.button == 1) mu_input_mouseup(&g_rt.mu_ctx, ev.xbutton.x, ev.xbutton.y, MU_MOUSE_LEFT);
-                    else if (ev.xbutton.button == 2) mu_input_mouseup(&g_rt.mu_ctx, ev.xbutton.x, ev.xbutton.y, MU_MOUSE_MIDDLE);
-                    else if (ev.xbutton.button == 3) mu_input_mouseup(&g_rt.mu_ctx, ev.xbutton.x, ev.xbutton.y, MU_MOUSE_RIGHT);
                     if ((g_rt.held_mouse & bit) != 0) g_rt.pending_mouse_up |= bit;
                     g_rt.held_mouse &= ~bit;
                 }
@@ -1409,8 +1342,6 @@ void backend_pump_events(void) {
                     if (ks == XK_Left)       g_rt.pending_nav_back = 1;
                     else if (ks == XK_Right) g_rt.pending_nav_forward = 1;
                 }
-                int mk = keysym_to_mu_key(ks);
-                if (mk) mu_input_keydown(&g_rt.mu_ctx, mk);
                 int kc = keysym_to_keycode(ks);
                 int is_repeat = 0;
                 if (kc != KEY_NONE) {
@@ -1446,8 +1377,6 @@ void backend_pump_events(void) {
                 }
 #endif
                 KeySym ks = XLookupKeysym(&ev.xkey, 0);
-                int mk = keysym_to_mu_key(ks);
-                if (mk) mu_input_keyup(&g_rt.mu_ctx, mk);
                 int kc = keysym_to_keycode(ks);
                 if (kc != KEY_NONE) {
                     if (platform_key_mask_get(g_rt.held_keys, kc))

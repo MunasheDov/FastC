@@ -336,6 +336,11 @@ with tempfile.TemporaryDirectory() as tmp:
 
                     cmd('project select test.c')
                     cmd('step 1')
+                    assert 'window.event_driven=1' in cmd('dump settings')
+                    idle_before = re.search(r'committed_tick=(\d+)', cmd('status')).group(1)
+                    time.sleep(.25)
+                    idle_after = re.search(r'committed_tick=(\d+)', cmd('status')).group(1)
+                    assert idle_after == idle_before, (idle_before, idle_after)
                 else:
                     src.unlink()
                     time.sleep(.3)

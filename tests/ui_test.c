@@ -1,11 +1,11 @@
-#include "fastc.h"
 #include <assert.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#define DRAW_STREAM_OPS
+#include "fastc.h"
 extern int fastc_ui_duplicate_count(const App *a);
 extern int fastc_find_widget_center(const App *a, const char *query, int *out_x, int *out_y);
-static int width(mu_Font f,const char *s,int len) { (void)f; if(len<0) { len=0; while(s[len])len++; } return len*9; }
-static int height(mu_Font f) { (void)f; return 18; }
 static UIWidget *scene(App *a) {
     UIWidget *col=ui_column(a,"column"); col->width=ui_fill();
     ui_begin(a,col); UIWidget *row=ui_row(a,"row"); row->width=ui_fill();
@@ -153,24 +153,30 @@ static void two_tree_identity(void) {
 int main(void) {
     history();
     two_tree_identity();
-    static mu_Context ctx; mu_init(&ctx); ctx.text_width=width; ctx.text_height=height;
-    App a; fastc_init(&a,&ctx,NULL); assert(a.text.size==18);
+    static DrawStream ds; draw_stream_init(&ds);
+    App a; fastc_init(&a,&ds,NULL); assert(a.text.size==18);
     FrameInput in={0}; in.screen_w=320; in.screen_h=240; in.mouse_x=20; in.mouse_y=20;
     fastc_begin(&a,&in,NULL); UIWidget *b=scene(&a); assert(!ui_signal(&a,b).hovered); fastc_end(&a);
-    mu_Command *cmd=NULL; int rects=0;
-    while(mu_next_command(&ctx,&cmd)) if(cmd->type==MU_COMMAND_RECT) { if(cmd->rect.rect.y==10 && cmd->rect.rect.h==32) { assert(cmd->rect.rect.w==147); rects++; } }
+    int rects=0;
+    for(U32 i=0;i<ds.cmd_count;i++) {
+        const DrawCmd *cmd=&ds.cmds[i];
+        if(cmd->type==DRAW_CMD_RECT && cmd->u.rect.rect.y==10 && cmd->u.rect.rect.h==32) {
+            assert(cmd->u.rect.rect.w==147); rects++;
+        }
+    }
     assert(rects==2);
     int calls=0, seen=0;
     fastc_begin(&a,&in,NULL); b=scene(&a);
     b->custom_draw=paint; b->draw_data=&calls;
     assert(app_rect(&a,0,0,4,4,mu_color(1,2,3,255)));
     fastc_end(&a);
-    mu_Rect clip={0}; cmd=NULL;
-    while(mu_next_command(&ctx,&cmd)) {
-        if(cmd->type==MU_COMMAND_CLIP) clip=cmd->clip.rect;
-        if(cmd->type==MU_COMMAND_SDF) {
+    mu_Rect clip={0};
+    for(U32 i=0;i<ds.cmd_count;i++) {
+        const DrawCmd *cmd=&ds.cmds[i];
+        if(cmd->type==DRAW_CMD_CLIP) clip=cmd->u.clip.rect;
+        if(cmd->type==DRAW_CMD_SDF) {
             assert(clip.w==(seen?320:147));
-            assert(cmd->sdf.rect.w==(seen?4:320));
+            assert(cmd->u.sdf.rect.w==(seen?4:320));
             seen++;
         }
     }
@@ -216,14 +222,15 @@ int main(void) {
     ui_end(&a);
     ui_button(&a,"behind","Behind");
     fastc_end(&a);
-    int mono=0, flow=0; cmd=NULL;
-    while(mu_next_command(&ctx,&cmd)) {
-        if(cmd->type==MU_COMMAND_RECT && cmd->rect.rect.x==2) {
-            assert(cmd->rect.rect.y==3 && cmd->rect.rect.w==20); mono++;
+    int mono=0, flow=0;
+    for(U32 i=0;i<ds.cmd_count;i++) {
+        const DrawCmd *cmd=&ds.cmds[i];
+        if(cmd->type==DRAW_CMD_RECT && cmd->u.rect.rect.x==2) {
+            assert(cmd->u.rect.rect.y==3 && cmd->u.rect.rect.w==20); mono++;
         }
-        if(cmd->type==MU_COMMAND_TEXT) {
-            if(cmd->text.font==FONT_MONO_TAG) { assert(flow); mono++; }
-            else { assert(cmd->text.pos.y==16); flow++; }
+        if(cmd->type==DRAW_CMD_TEXT) {
+            if(cmd->u.text.font_tag==FONT_MONO_ID) { assert(flow); mono++; }
+            else { assert(cmd->u.text.pos.y==16); flow++; }
         }
     }
     assert(mono==2 && flow==1);
@@ -231,8 +238,8 @@ int main(void) {
     assert(!ui_signal(&a,ui_button(&a,"behind","Behind")).hovered);
     ui_focus(&a,ui_textbox(&a,"focus",text,sizeof(text)));
     fastc_end(&a);
-    int underline=0; cmd=NULL;
-    while(mu_next_command(&ctx,&cmd)) if(cmd->type==MU_COMMAND_RECT && cmd->rect.rect.h==2) underline++;
+    int underline=0;
+    for(U32 i=0;i<ds.cmd_count;i++) if(ds.cmds[i].type==DRAW_CMD_RECT && ds.cmds[i].u.rect.rect.h==2) underline++;
     assert(underline==1);
     fastc_begin(&a,&in,NULL);
     ui_textbox(&a,"focus",text,sizeof(text)); assert(text[0]=='x');
@@ -249,12 +256,13 @@ int main(void) {
     for(int i=1;i<2048;i++) assert(app_rect(&a,i,0,2,2,color));
     assert(!app_rect(&a,0,0,1,1,color));
     fastc_end(&a);
-    int count=0; cmd=NULL; clip=(mu_Rect){0};
-    while(mu_next_command(&ctx,&cmd)) {
-        if(cmd->type==MU_COMMAND_CLIP) clip=cmd->clip.rect;
-        if(cmd->type!=MU_COMMAND_SDF) continue;
+    int count=0; clip=(mu_Rect){0};
+    for(U32 i=0;i<ds.cmd_count;i++) {
+        const DrawCmd *cmd=&ds.cmds[i];
+        if(cmd->type==DRAW_CMD_CLIP) clip=cmd->u.clip.rect;
+        if(cmd->type!=DRAW_CMD_SDF) continue;
         assert(clip.x==0 && clip.y==0 && clip.w==320 && clip.h==240);
-        AppRect v=cmd->sdf.rect;
+        AppRect v=cmd->u.sdf.rect;
         if(!count) {
             assert(v.x==-2.5f && v.w==60 && v.colors[2].g==55);
             assert(v.radii[3]==9 && v.border==3 && v.softness==2);
@@ -266,12 +274,13 @@ int main(void) {
     fastc_begin(&a,&in,NULL);
     app_text(&a,12,18,mu_rect(10,10,80,24),color,UI_MONO,"tile %d",42);
     fastc_end(&a);
-    int saw_text=0; cmd=NULL; clip=(mu_Rect){0};
-    while(mu_next_command(&ctx,&cmd)) {
-        if(cmd->type==MU_COMMAND_CLIP) clip=cmd->clip.rect;
-        if(cmd->type==MU_COMMAND_TEXT && strcmp(cmd->text.str,"tile 42")==0) {
+    int saw_text=0; clip=(mu_Rect){0};
+    for(U32 i=0;i<ds.cmd_count;i++) {
+        const DrawCmd *cmd=&ds.cmds[i];
+        if(cmd->type==DRAW_CMD_CLIP) clip=cmd->u.clip.rect;
+        if(cmd->type==DRAW_CMD_TEXT && strcmp(draw_stream_text_str(&ds,cmd),"tile 42")==0) {
             assert(clip.x==10 && clip.y==10 && clip.w==80 && clip.h==24);
-            assert(cmd->text.font==FONT_MONO_TAG);
+            assert(cmd->u.text.font_tag==FONT_MONO_ID);
             saw_text++;
         }
     }
@@ -348,11 +357,12 @@ int main(void) {
     }
 
     fastc_begin(&a,&in,NULL); fastc_end(&a);
-    cmd=NULL; while(mu_next_command(&ctx,&cmd)) assert(cmd->type!=MU_COMMAND_SDF);
+    for(U32 i=0;i<ds.cmd_count;i++) assert(ds.cmds[i].type!=DRAW_CMD_SDF);
     fastc_shutdown(&a); assert(!a.ui);
-    /* Full supported capacity, without the independent renderer command limit. */
-    fastc_init(&a,NULL,NULL); fastc_begin(&a,&in,NULL);
+    /* Full 1023 widget capacity with live DrawStream (no 256 KiB microui cap). */
+    fastc_init(&a,&ds,NULL); fastc_begin(&a,&in,NULL);
     for(int i=0;i<1023;i++) { char key[24]; snprintf(key,sizeof(key),"item-%d",i); assert(ui_label(&a,key,"item")); }
     fastc_end(&a); fastc_shutdown(&a);
+    draw_stream_free(&ds);
     puts("ui tests passed"); return 0;
 }

@@ -115,7 +115,7 @@ void undo_commit(App *);
 void undo_bind(App *, void *state, usize size);
 usize undo_save(App *, void *dst, usize capacity);
 int undo_load(App *, const void *src, usize size);
-void fastc_init(App *, mu_Context *, const HostAPI *);
+void fastc_init(App *, DrawStream *, const HostAPI *);
 void fastc_begin(App *, FrameInput *, Arena *);
 FrameOutput fastc_end(App *);
 void fastc_reset_ui(App *);
