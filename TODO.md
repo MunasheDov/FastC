@@ -7,15 +7,15 @@ Prioritized roadmap items deferred while we upgrade UI visual quality and text r
 - [x] Upgrade UI styling & rendering primitives (tactile `UI_RAISED`/`UI_SUNKEN` bevels, crisp 1px chamfered borders, subtle drop shadows on floating menus/modals, vertical text centering, UTF-8 ellipsis truncation, and batched vertical-gradient `GL_QUADS`).
 - [x] Polish ManagerC chrome & Tufte data-display hierarchy (cohesive spacing, aligned toolbar controls, crisp splitter grips, and clean empty/readout strips).
 
-## 1. ManagerC Git History & Activity/Diff Color Lenses
-- [ ] Host-owned, revision-bound Git metadata service (`host/git.c` or extension): churn/heat, recency/age, uncommitted working-tree diff status, and author ownership.
-- [ ] Plug Git lenses into ManagerC's live-preview `Color` dropdown (`File type` | `Directory` | `Activity heat` | `Recency` | `Git diff`) using `include/oklab.h`.
-- [ ] Persist per-project treemap preferences (hidden relative paths, `Bins: On/Off`, `Folders: On/Off`, `Metric`, `Color`) in `host/project_store.c`.
-- [ ] Raise or paginate `PROJECT_TREE_MAX` so large repos (e.g., Unity projects like `Ramshackle`) don't hit the 2,048-node cap.
+## 1. Completed: ManagerC Git History & Activity/Diff Color Lenses
+- [x] Host-owned, revision-bound Git metadata service (`host/git.c`): branch, working-tree diff status, recent commit count/activity heat, recency timestamps, and primary authors on a non-blocking background worker thread.
+- [x] Plug Git lenses into ManagerC's live-preview `Color` dropdown (`File type` | `Directory` | `Activity heat` | `Recency` | `Git diff`) using precomputed Oklab ramps and cached filetype/directory colors.
+- [x] Persist per-project treemap preferences (hidden relative paths, `Bins: On/Off`, `Folders: On/Off`, `Metric`, `Color`) in `host/project_store.c`.
+- [x] Raise `PROJECT_TREE_MAX` to 16,384 nodes (512 KiB names pool) with compact static BFS scan scratch and lazy per-tile coloring so large repos (e.g., `Ramshackle` at 6,002 nodes) load without truncation.
 
-## 2. Typed Command Palette & Action Replay
-- [ ] `Ctrl+Shift+P` command palette discovering typed commands from descriptors (hide/show filters, zoom targets, metric/color switches, source toggle, file jump).
-- [ ] Emit the same recorded typed actions from hotkeys, clicks, and palette choices for deterministic replay and agent ergonomics.
+## 2. Completed: Quick-Jump & Typed Command Palette
+- [x] `Ctrl+P` fuzzy Quick-Jump over all project files and folders backed by native `-O2` path builder and fuzzy ranker (`host/text_ops.c`).
+- [x] `Ctrl+Shift+P` typed command palette discovering commands from descriptors (metric/color with same-frame live preview, hide/show filters, zoom targets, source toggle, open project) sharing a unified undoable command dispatcher with hotkeys and toolbar buttons.
 
 ## 3. Multi-Plugin Runtime & Manifests
 - [ ] Host multiple co-loaded plugins from a manifest (building on `ModuleDescriptor` ABI v2 + `plugins` command) with independent hot-reload, copy-out state reads, and typed inbox/outbox commands.
