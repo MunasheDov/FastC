@@ -23,6 +23,55 @@
 #include <sys/wait.h>
 #include <fcntl.h>
 
+/* The Guest writes staging before its IPC acknowledgement and cannot start
+   another step until the Host sends it. The committed copy is never shared. */
+typedef struct {
+    CrashReport crash;
+    U64 tick;
+    int gen;
+    size_t bytes;
+    unsigned char data[GMSG_MAX_PAYLOAD];
+} GuestShared;
+static char runner_schema[65537];
+static struct {
+    char schema[65537];
+    U64 tick;
+    int gen;
+    size_t bytes;
+    _Alignas(16) unsigned char data[GMSG_MAX_PAYLOAD];
+} committed;
+
+static void stage_state(U64 tick) {
+    GuestShared *sh = (GuestShared *)g_rt.crash_report;
+    if (!sh || g_rt.app_state_sz > sizeof(sh->data)) _exit(2);
+    memcpy(sh->data, g_rt.app_state, g_rt.app_state_sz);
+    sh->bytes = g_rt.app_state_sz;
+    sh->gen = g_rt.active_gen;
+    sh->tick = tick;
+}
+
+static int commit_stage(U64 tick, int new_schema) {
+    const GuestShared *sh = (const GuestShared *)g_rt.crash_report;
+    if (!sh || sh->tick != tick || sh->gen != g_rt.active_gen || !sh->bytes ||
+        sh->bytes > sizeof(committed.data) || (!new_schema && sh->bytes != committed.bytes)) return 0;
+    if (new_schema) strcpy(committed.schema, runner_schema);
+    committed.tick = tick;
+    committed.gen = sh->gen;
+    committed.bytes = sh->bytes;
+    memcpy(committed.data, sh->data, committed.bytes);
+    return 1;
+}
+
+int host_committed_view(const char **schema, const void **state, size_t *bytes, U64 *tick, int *gen) {
+    if (!committed.bytes) return 0;
+    *schema = committed.schema;
+    *state = committed.data;
+    *bytes = committed.bytes;
+    *tick = committed.tick;
+    *gen = committed.gen;
+    return 1;
+}
+
 /* ================= CrashReport writer (Guest side, async-signal-safe-ish) ================= */
 static void crash_begin_write(void) {
     CrashReport *cr = g_rt.crash_report;
@@ -285,7 +334,7 @@ int guest_run(int ipc_fd, int crash_fd, const char *app_dir) {
 
     /* CrashReport mapping */
     if (crash_fd >= 0) {
-        void *m = mmap(NULL, sizeof(CrashReport), PROT_READ | PROT_WRITE, MAP_SHARED, crash_fd, 0);
+        void *m = mmap(NULL, sizeof(GuestShared), PROT_READ | PROT_WRITE, MAP_SHARED, crash_fd, 0);
         if (m != MAP_FAILED) g_rt.crash_report = (CrashReport *)m;
     }
     guest_install_crash_handlers();
@@ -318,6 +367,7 @@ int guest_run(int ipc_fd, int crash_fd, const char *app_dir) {
         _exit(2);
     }
     free(schema);
+    stage_state(0);
     snprintf(status, sizeof(status), "COMPILE_OK gen=%d state_bytes=%lu headless=1 guest=1",
              g_rt.active_gen, (unsigned long)g_rt.app_state_sz);
     send_status(ipc_fd, status);
@@ -387,6 +437,7 @@ int guest_run(int ipc_fd, int crash_fd, const char *app_dir) {
                 if (getenv("FASTC_GUEST_DEBUG")) fprintf(stderr, "[guest] building frame\n");
                 if (build_frame_payload(&out, &fb, &flen) == 0) {
                     if (getenv("FASTC_GUEST_DEBUG")) fprintf(stderr, "[guest] frame built len=%u sending\n", flen);
+                    stage_state(g_rt.committed_tick + 1);
                     ipc_send(ipc_fd, GMSG_FRAME, fb, flen);
                     if (getenv("FASTC_GUEST_DEBUG")) fprintf(stderr, "[guest] frame sent\n");
                     free(fb);
@@ -407,6 +458,7 @@ int guest_run(int ipc_fd, int crash_fd, const char *app_dir) {
                 if (type == GMSG_MODULE) {
                     U64 start = platform_now_ns();
                     if (jit_activate_module(fd, (char *)payload, 0, err, sizeof(err))) {
+                        stage_state(g_rt.committed_tick);
                         /* Probe code embeds the previous AppState layout. */
                         for (int i = 0; i < PROBE_SLOTS; i++) probe_clear(i);
                         snprintf(line, sizeof(line), "OK gen=%d cached=0 bounds=%d state_migrated=1 migrate_ms=%.2f state_bytes=%lu repro_fixed=0\n",
@@ -503,6 +555,7 @@ int guest_run(int ipc_fd, int crash_fd, const char *app_dir) {
                     }
                     if (restored && g_rt.procs.reloaded) g_rt.procs.reloaded(g_rt.app_state, &g_rt.mu_ctx, &g_rt.host_api);
                 }
+                if (restored) stage_state(g_rt.committed_tick);
                 const char *result = restored ? "OK state_pushed\n" : "ERR state_restore_failed\n";
                 ipc_send(ipc_fd, GMSG_REPLY, result, (uint32)strlen(result));
                 break;
@@ -718,7 +771,7 @@ static void fill_overlay_from_report(const CrashReport *cr, int status) {
 static int compile_app_module(char **schema, char *err, size_t cap) {
     if (!schema_text_is_valid(g_rt.app_state_path, err, cap)) return -1;
     *schema = jit_read_schema_for_marshal(g_rt.app_state_path);
-    if (!*schema || !**schema || strlen(*schema) > GMSG_MAX_PAYLOAD) {
+    if (!*schema || !**schema || strlen(*schema) >= sizeof(runner_schema)) {
         snprintf(err, cap, "missing or invalid AppState schema");
         free(*schema);
         *schema = NULL;
@@ -749,9 +802,11 @@ static int spawn_guest(void) {
         return -1;
     }
     int mfd = memfd_create("fastc-crash", 0);
-    if (mfd >= 0) {
-        if (ftruncate(mfd, sizeof(CrashReport)) < 0) { /* continue with zeroed mapping below */ }
+    if (mfd < 0 || ftruncate(mfd, sizeof(GuestShared)) < 0) {
+        if (mfd >= 0) close(mfd);
+        free(schema); close(fd); close(sv[0]); close(sv[1]); return -1;
     }
+    strcpy(runner_schema, schema);
     pid_t pid = fork();
     if (pid < 0) { free(schema); close(fd); close(sv[0]); close(sv[1]); if (mfd >= 0) close(mfd); return -1; }
     if (pid == 0) {
@@ -774,10 +829,10 @@ static int spawn_guest(void) {
     g_rt.guest_memfd = mfd;
     g_rt.guest_dead = 0;
     if (mfd >= 0) {
-        void *m = mmap(NULL, sizeof(CrashReport), PROT_READ | PROT_WRITE, MAP_SHARED, mfd, 0);
+        void *m = mmap(NULL, sizeof(GuestShared), PROT_READ | PROT_WRITE, MAP_SHARED, mfd, 0);
         if (m != MAP_FAILED) {
             g_rt.crash_report = (CrashReport *)m;
-            memset(g_rt.crash_report, 0, sizeof(CrashReport));
+
         }
     }
     int sent = send_candidate(sv[0], GMSG_MODULE, schema, (uint32)strlen(schema), fd);
@@ -828,7 +883,8 @@ int host_supervisor_init(const char *self_exe, const char *app_dir) {
     mu_init(&g_rt.mu_ctx);
     g_rt.mu_ctx.text_width = host_mu_text_w;
     g_rt.mu_ctx.text_height = host_mu_text_h;
-    return spawn_guest();
+    if (spawn_guest() < 0) return -1;
+    return commit_stage(0, 1) ? 0 : -1;
 }
 
 int host_supervisor_alive(void) {
@@ -964,6 +1020,7 @@ int host_supervisor_step(const FrameInput *in, InputPrev prev, FrameOutput *out,
     {
         uint32 l = 0; unsigned char *pl = NULL;
         if (wait_frame(&pl, &l, 0) < 0) goto dead;
+        if (!commit_stage(g_rt.history_total, 0)) { free(pl); goto dead; }
         free(g_wire_buf);
         g_wire_buf = pl; g_wire_len = l;
         if (l >= sizeof(FrameWireHeader)) {
@@ -1040,6 +1097,7 @@ int host_supervisor_rpc(const char *packet, char *reply, size_t cap) {
     }
     int reload = !strcmp(packet, "reload") || !strcmp(packet, "reload force");
     int sent;
+    char candidate_schema[sizeof(runner_schema)];
 #ifdef USE_LIBTCC_JIT
     char err[4096] = "";
     if (reload) {
@@ -1049,6 +1107,7 @@ int host_supervisor_rpc(const char *packet, char *reply, size_t cap) {
             snprintf(reply, cap, "ERR compile_error kept_gen=%d %s\n", g_rt.active_gen, err);
             return 1;
         }
+        strcpy(candidate_schema, schema);
         sent = send_candidate(g_rt.guest_ipc_fd, GMSG_MODULE, schema, (uint32)strlen(schema), fd);
         free(schema);
     } else if (!strncmp(packet, "probe set ", 10)) {
@@ -1088,6 +1147,13 @@ int host_supervisor_rpc(const char *packet, char *reply, size_t cap) {
         return 0;
     }
     if (reload && sscanf((char *)pl, "OK gen=%d", &g_rt.active_gen) == 1) {
+        strcpy(runner_schema, candidate_schema);
+        if (!commit_stage(g_rt.committed_tick, 1)) {
+            free(pl);
+            snprintf(reply, cap, "ERR invalid_state_stage\n");
+            shutdown(g_rt.guest_ipc_fd, SHUT_RDWR);
+            return 0;
+        }
 #ifdef USE_LIBTCC_JIT
         jit_start_bg_clang(g_rt.active_gen);
 #endif
@@ -1140,7 +1206,7 @@ int host_supervisor_respawn_with_replay(void) {
         g_rt.guest_pid = 0;
     }
     if (g_rt.guest_ipc_fd >= 0) { close(g_rt.guest_ipc_fd); g_rt.guest_ipc_fd = -1; }
-    if (g_rt.crash_report) { munmap(g_rt.crash_report, sizeof(CrashReport)); g_rt.crash_report = NULL; }
+    if (g_rt.crash_report) { munmap(g_rt.crash_report, sizeof(GuestShared)); g_rt.crash_report = NULL; }
     if (g_rt.guest_memfd >= 0) { close(g_rt.guest_memfd); g_rt.guest_memfd = -1; }
     if (spawn_guest() < 0) return recovery_failed("spawn", base);
     if (g_rt.state_snapshot) {
@@ -1166,7 +1232,7 @@ int host_supervisor_respawn_with_replay(void) {
 
     int n = (int)(target - base);
     int start = (g_rt.history_head - n + INPUT_HISTORY_MAX) % INPUT_HISTORY_MAX;
-    g_rt.committed_tick = base;
+    /* Do not publish intermediate replay progress. */
     for (int i = 0; i < n; i++) {
         U64 tick = base + (U64)i + 1;
         FrameInput *hin = &g_rt.history_ring[(start+i) % INPUT_HISTORY_MAX];
@@ -1180,8 +1246,9 @@ int host_supervisor_respawn_with_replay(void) {
             return recovery_failed(stage, tick);
         }
         free(pl);
-        g_rt.committed_tick = tick;
     }
+    if (!commit_stage(target, 1)) return recovery_failed("state_stage", target);
+    g_rt.committed_tick = target;
     g_rt.guest_respawn_pending = 0;
     platform_emit_status("GUEST_REPLAY_DONE");
     return 0;

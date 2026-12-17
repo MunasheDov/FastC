@@ -88,6 +88,12 @@ def values(h):
     fields = dict(re.findall(r'(\w+) = (\d+)', h.ok('dump state')))
     return tuple(int(fields[k]) for k in ('ticks', 'presses', 'releases', 'held', 'audio'))
 
+def inspect_state(h, state, command='inspect'):
+    header, body = h.ok(command).split('\n', 1)
+    assert re.search(r'\btick=\d+ gen=\d+\b', header), header
+    assert body == state.split('\n', 1)[1], body
+    return header
+
 def normal(directory):
     h = Host(directory)
     try:
@@ -127,7 +133,9 @@ def normal(directory):
             (directory / 'app_state.h').write_text(STATE.replace('int ticks;', 'int added; int ticks; uint8 exact[256];'))
             h.ok('reload force')
             assert values(h)[0] == baseline[0] + 1
-            assert 'added = 0' in h.ok('dump state')
+            migrated = h.ok('dump state')
+            assert 'added = 0' in migrated
+            inspect_state(h, migrated, 'inspect state')
         finally:
             (directory / 'app.c').write_text(APP)
             (directory / 'app_state.h').write_text(STATE)
@@ -143,8 +151,10 @@ def crash(directory, split):
         reply = h.command('step 1')
         assert 'ERR ' in reply and 'DONE' not in reply, reply
         if split:
+            committed = inspect_state(h, state)
             reply = h.command('guest_restart')
             assert 'ERR ' in reply and 'DONE' not in reply, reply
+            assert inspect_state(h, state, 'inspect state') == committed
         else:
             assert h.ok('dump state') == state, 'failed frame leaked partial state'
     finally:

@@ -5,6 +5,7 @@ This describes the current single-app runtime, not the proposed multi-plugin san
 ## Progress and commit
 - `history_total` counts attempted split-mode ticks, including the faulting input.
 - `committed_tick` advances only after the Host receives a structurally valid complete frame. Guest probes run before frame publication.
+- `inspect [state]` reads the Host's private committed AppState and schema without contacting the Guest. The Guest stages complete bytes in shared memory before acknowledgement. The Host publishes on setup, successful reload, validated frame, or complete recovery, never on partial replay. This is not a dump of fault-time writes.
 - Snapshots contain Marshal AppState, pointer-free owned settings, committed tick, and previous-input state. Guest process death does not preserve its private allocations.
 - Fault-time writes are not a clean recovery baseline. Restore the latest valid snapshot and replay the required recorded inputs, or start from setup only when complete history is available.
 

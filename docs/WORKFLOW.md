@@ -29,7 +29,7 @@ Guest files use `fastc.h`, an ordinary flat pointer-free `AppState` in `app_stat
 ## Current versus planned architecture
 Current: single app; default split mode uses Host-compiled sealed Linux modules, Guest-side loading and Marshal migration, Host-owned window/audio and input history, and serialized snapshots. `--no-split` retains the in-process JIT. Recovery is not a complete log of external effects.
 
-Next: Host-side inspection after Guest death. Shared committed state, multi-plugin manifests/commands, and restrictive sandboxing follow separately. `HOT_RELOAD_ARCHITECTURE.md` is a target design, not implemented behavior.
+Use `inspect state` for the Host's last committed AppState, even after Guest death. Inline fields must fit the original Marshal codec (256 bytes per field); split larger arrays explicitly. Multi-plugin manifests/commands and restrictive sandboxing remain future work. `HOT_RELOAD_ARCHITECTURE.md` is a target design, not implemented behavior.
 
 ## Agent onboarding acceptance criteria
 - A small feature-tour plugin demonstrating settings, persistent state, layout/styles, interaction/input, audio and service requests; group advanced facilities rather than burdening the minimal demo.

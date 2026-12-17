@@ -20,7 +20,7 @@
 void ctl_write_help(FILE *out, const char *topic) {
     if (!topic || !topic[0]) {
         fprintf(out,
-            "OK commands=ping,reload,step,eval,input,screenshot,dump,warnings,help\n"
+            "OK commands=ping,reload,step,eval,input,screenshot,dump,inspect,warnings,help\n"
             "  ping                          Check liveness, active app, gen, bounds, headless, overlay\n"
             "  reload [force]                Compile app.c and migrate state; split always rebuilds\n"
             "  step <N> [dt_ms]              Run N deterministic frames immediately (default dt=16.67ms)\n"
@@ -33,6 +33,7 @@ void ctl_write_help(FILE *out, const char *topic) {
             "  probe set/list/clear          Observer snippets; usage probe for syntax\n"
             "  screenshot <path.png>         Render fresh frame and save PNG (or PPM if .ppm)\n"
             "  dump state [field]            Marshal print of live AppState (optional field substring filter)\n"
+            "  inspect [state]               Host committed AppState with tick and generation\n"
             "  dump settings                 Desired title, text size and window size\n"
             "  dump input                    Marshal print of last completed FrameInput snapshot\n"
             "  dump layout [all|text|rects]  Dump microui draw commands with exact pixel coords\n"
@@ -49,6 +50,8 @@ void ctl_write_help(FILE *out, const char *topic) {
         fprintf(out, "OK cmd=eval\n  syntax: eval <C statements> (--no-split only)\n  vars:   AppState *st, Arena *arena, mu_Context *ctx, const HostAPI *host, PluginProcs *procs, FrameInput *in, StrBuf *out\n  example: eval sb_cstr(out, \"score=\"); sb_s64(out, st->score);\nEND\n");
     } else if (strcmp(topic, "screenshot") == 0) {
         fprintf(out, "OK cmd=screenshot\n  syntax: screenshot <path.png|path.ppm>\n  reply:  OK path=<path> w=<w> h=<h>\n  example: screenshot /tmp/view.png\nEND\n");
+    } else if (strcmp(topic, "inspect") == 0) {
+        fprintf(out, "OK cmd=inspect\n  syntax: inspect [state]\n  reply:  Host committed AppState with tick and generation, without contacting Guest\n  example: inspect state\nEND\n");
     } else if (strcmp(topic, "dump") == 0) {
         fprintf(out, "OK cmd=dump\n  syntax: dump state [field] | dump settings | dump input | dump layout [all|text|rects]\n  example: dump layout text\nEND\n");
     } else if (strcmp(topic, "probe") == 0) {
@@ -68,9 +71,9 @@ void ctl_write_help(FILE *out, const char *topic) {
     } else if (strcmp(topic, "ping") == 0) {
         fprintf(out, "OK cmd=ping\n  syntax: ping\n  reply:  OK pong app=<dir> gen=<N> bounds=<0|1> headless=<0|1> overlay=<0|1>\nEND\n");
     } else {
-        static const char *const CMDS[] = {"ping","status","guest_kill","guest_restart","host_stop","host_kill","reload","step","eval","input","screenshot","dump","warnings","audio_stats","audio_tone","audio_dump","probe","help"};
+        static const char *const CMDS[] = {"ping","status","guest_kill","guest_restart","host_stop","host_kill","reload","step","eval","input","screenshot","dump","inspect","warnings","audio_stats","audio_tone","audio_dump","probe","help"};
         const char *sug = platform_suggest(topic, CMDS, 9);
-        fprintf(out, "ERR unknown_topic got=%s%s%s valid=ping,reload,step,eval,input,screenshot,dump,warnings,help\n",
+        fprintf(out, "ERR unknown_topic got=%s%s%s valid=ping,reload,step,eval,input,screenshot,dump,inspect,warnings,help\n",
                 topic, sug ? " did_you_mean=" : "", sug ? sug : "");
     }
 }
@@ -162,7 +165,7 @@ void ctl_print_cli_usage(FILE *fp) {
         "  --split             Run the app in a supervised Guest subprocess (DEFAULT)\n"
         "  --no-split          Legacy in-process mode (no Guest process)\n"
         "  --help, --usage     Print this compact index and exit\n"
-        "CONTROL: --stdio text verbs (ping, status, reload, step, eval, screenshot, dump_*), warnings, input\n"
+        "CONTROL: --stdio text verbs (ping, status, reload, step, eval, screenshot, inspect, dump_*), warnings, input\n"
         "  MCP and UDP were removed; use --stdio lines (see docs/AGENTS.md).\n");
 }
 
@@ -193,7 +196,7 @@ static void ctl_write_layout_dump(FILE *out, mu_Context *ctx, int mode) {
     fprintf(out, "END\n");
 }
 
-static void ctl_write_state_dump(FILE *out, const char *schema, const void *state, const char *field_filter) {
+static void ctl_write_state_dump(FILE *out, const char *schema, const void *state, const char *field_filter, const char *header) {
     if (!schema || !state) {
         fprintf(out, "ERR no_state\n");
         return;
@@ -244,7 +247,7 @@ static void ctl_write_state_dump(FILE *out, const char *schema, const void *stat
             fprintf(out, "ERR memstream_failed\n");
         }
     } else {
-        fprintf(out, "OK\n");
+        fprintf(out, "%s\n", header);
         marshal_print(to, out, FALSE);
         fprintf(out, "END\n");
     }
@@ -387,6 +390,20 @@ if (strcmp(cmd_line, "ping") == 0) {
         if (g_rt.clang_sample[0]) fputs(g_rt.clang_sample, reply);
         fprintf(reply, "END\n");
         pthread_mutex_unlock(&g_rt.clang_mu);
+    } else if (strcmp(cmd_line, "inspect") == 0 || strcmp(cmd_line, "inspect state") == 0) {
+        const char *schema;
+        const void *state;
+        size_t bytes;
+        U64 tick;
+        int gen;
+        if (host_committed_view(&schema, &state, &bytes, &tick, &gen)) {
+            char header[128];
+            snprintf(header, sizeof(header), "OK inspect state tick=%llu gen=%d bytes=%zu",
+                     (unsigned long long)tick, gen, bytes);
+            ctl_write_state_dump(reply, schema, state, NULL, header);
+        } else {
+            fprintf(reply, "ERR no_committed_state\n");
+        }
     } else if (g_rt.split_mode && (strncmp(cmd_line, "dump state", 10) == 0 ||
                                      strncmp(cmd_line, "dump layout", 11) == 0 ||
                                      strcmp(cmd_line, "dump settings") == 0)) {
@@ -405,9 +422,9 @@ if (strcmp(cmd_line, "ping") == 0) {
         fprintf(reply, "OK settings\nwindow.title=%s\nwindow.size=%.9g,%.9g\ntext.size=%.9g\nEND\n",
                 s->title, s->window_size.x, s->window_size.y, s->font_size);
     } else if (strcmp(cmd_line, "dump state") == 0) {
-        ctl_write_state_dump(reply, g_rt.state_schema, g_rt.app_state, NULL);
+        ctl_write_state_dump(reply, g_rt.state_schema, g_rt.app_state, NULL, "OK");
     } else if (strncmp(cmd_line, "dump state ", 11) == 0) {
-        ctl_write_state_dump(reply, g_rt.state_schema, g_rt.app_state, cmd_line + 11);
+        ctl_write_state_dump(reply, g_rt.state_schema, g_rt.app_state, cmd_line + 11, "OK");
     } else if (strncmp(cmd_line, "step ", 5) == 0 || strcmp(cmd_line, "step") == 0) {
         int steps = 1;
         float dt_ms = 16.6667f;
@@ -638,7 +655,7 @@ if (strcmp(cmd_line, "ping") == 0) {
             const char *filter = (cmd_line[10] == ' ') ? cmd_line + 11 : NULL;
             ctl_write_state_dump(reply, schema,
                                  g_rt.has_prev_input ? (const void *)&g_rt.prev_input
-                                                     : (const void *)in_template, filter);
+                                                     : (const void *)in_template, filter, "OK");
         }
         free(schema);
     } else if (strncmp(cmd_line, "screenshot ", 11) == 0) {
@@ -717,11 +734,11 @@ if (strcmp(cmd_line, "ping") == 0) {
         fprintf(reply, "ERR jit_disabled\n");
 #endif
     } else {
-        static const char *const CMDS[] = {"ping","status","guest_kill","guest_restart","host_stop","host_kill","reload","step","eval","input","screenshot","dump","warnings","audio_stats","audio_tone","audio_dump","probe","help"};
+        static const char *const CMDS[] = {"ping","status","guest_kill","guest_restart","host_stop","host_kill","reload","step","eval","input","screenshot","dump","inspect","warnings","audio_stats","audio_tone","audio_dump","probe","help"};
         char first_tok[64] = "";
         sscanf(cmd_line, "%63s", first_tok);
         const char *sug = platform_suggest(first_tok, CMDS, 9);
-        fprintf(reply, "ERR unknown_cmd got=%s%s%s valid=ping,reload,step,eval,input,screenshot,dump,warnings,help hint=\"help\"\n",
+        fprintf(reply, "ERR unknown_cmd got=%s%s%s valid=ping,reload,step,eval,input,screenshot,dump,inspect,warnings,help hint=\"help\"\n",
                 first_tok, sug ? " did_you_mean=" : "", sug ? sug : "");
     }
     return 1;
