@@ -43,6 +43,7 @@ typedef struct UIWidget {
     /* UI_FLOATING: screen origin, ui_px width and height, outside parent
      * flow and clip. Floating subtrees paint above normal widgets. */
     int x, y;
+    int scroll_y; /* Pixel offset of column children within the parent clip. */
 } UIWidget;
 
 /* Screen-space overlays, drawn after widgets in submission order. Colors and

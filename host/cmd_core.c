@@ -29,7 +29,7 @@ void ctl_write_help(FILE *out, const char *topic) {
             "  input click <x> <y>           Inject left mouse click (went_down+went_up) at window coordinates\n"
             "  input mousedown|mouseup <x> <y> Inject left mouse press / release (held state persists)\n"
             "  input scroll <dx> <dy>        Inject scroll wheel delta (also forwarded to microui)\n"
-            "  input key|keydown|keyup <k>   Inject key tap, hold, or release (left,right,up,down,space,enter,esc,shift,a-z,0-9)\n"
+            "  input key|keydown|keyup <k>   Inject key tap, hold, or release (left,right,up,down,pageup,pagedown,home,end,delete,space,enter,esc,backspace,tab,shift,ctrl,alt,a-z,0-9)\n"
             "  input text <str>              Inject typed runes for this frame (get_typed_runes / microui textbox)\n"
             "  probe set/list/clear          Observer snippets; usage probe for syntax\n"
             "  screenshot <path.png>         Render fresh frame and save PNG (or PPM if .ppm)\n"
@@ -116,6 +116,11 @@ int platform_keyname_to_keycode(const char *name) {
     if (strcasecmp(name, "right") == 0)     return KEY_RIGHT;
     if (strcasecmp(name, "up") == 0)        return KEY_UP;
     if (strcasecmp(name, "down") == 0)      return KEY_DOWN;
+    if (strcasecmp(name, "pageup") == 0)      return KEY_PAGEUP;
+    if (strcasecmp(name, "pagedown") == 0)    return KEY_PAGEDOWN;
+    if (strcasecmp(name, "home") == 0)        return KEY_HOME;
+    if (strcasecmp(name, "end") == 0)         return KEY_END;
+    if (strcasecmp(name, "delete") == 0)      return KEY_DELETE;
     if (strcasecmp(name, "space") == 0)     return KEY_SPACE;
     if (strcasecmp(name, "enter") == 0 || strcasecmp(name, "return") == 0) return KEY_ENTER;
     if (strcasecmp(name, "esc") == 0 || strcasecmp(name, "escape") == 0)   return KEY_ESCAPE;
@@ -745,7 +750,7 @@ int cmd_execute_line(char *cmd_line, FILE *reply, FrameInput *in_template, Input
                 g_rt.force_redraw = 1;
                 fprintf(reply, "OK key=%s code=%d\n", kname, kc);
             } else {
-                fprintf(reply, "ERR unknown_key got=%s valid=left,right,up,down,space,enter,esc,backspace,tab,shift,ctrl,alt,a-z,0-9\n", kname);
+                fprintf(reply, "ERR unknown_key got=%s valid=left,right,up,down,pageup,pagedown,home,end,delete,space,enter,esc,backspace,tab,shift,ctrl,alt,a-z,0-9\n", kname);
             }
         } else {
             fprintf(reply, "ERR bad_args cmd=input_key expected=\"input key <name>\" hint=\"help input\"\n");

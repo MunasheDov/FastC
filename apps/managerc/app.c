@@ -1,7 +1,7 @@
 #include "fastc.h"
 #include "project_view.h"
 #include "app_state.h"
-#include "source.h"
+
 
 #define PANEL_BG (mu_Color){19,22,28,255}
 #define EDGE_BG (mu_Color){48,54,65,255}
@@ -73,7 +73,7 @@ static void files(App *app, AppState *st, const ProjectAPI *api, int height, int
     int rows = Clamp(1,(height-56)/24,96);
     int last = Max(0,count-rows);
     int move = 0, activate = 0;
-    if (!locked) {
+    if (!locked && !st->source_focus) {
         up |= pressed(app,KEY_BACKSPACE) || pressed(app,KEY_LEFT);
         move = pressed(app,KEY_DOWN)-pressed(app,KEY_UP);
         activate = key_went_down(&app->input,KEY_ENTER) || key_went_down(&app->input,KEY_RIGHT);
@@ -85,17 +85,29 @@ static void files(App *app, AppState *st, const ProjectAPI *api, int height, int
         send_path(api,"cd ",target);
         st->cursor = st->files_offset = activate = move = 0;
     }
-    if (hovered && app->input.wheel_y != 0) {
-        int step = (int)(app->input.wheel_y*3);
-        if (!step) step = app->input.wheel_y > 0 ? 1 : -1;
-        st->files_offset -= step;
+    if (!locked) {
+        float speed = st->files_velocity;
+        float wheel = hovered ? app->input.wheel_y : 0;
+        if (speed * wheel > 0) speed = 0;
+        speed -= wheel * 800;
+        float next = speed * .09f / (.09f + Clamp(0.f,app->input.dt,.1f));
+        if (next > -1 && next < 1) next = 0;
+        st->files_px += (speed-next)*.09f;
+        st->files_velocity = next;
+        int whole = (int)(st->files_px/24);
+        if (st->files_px < (float)(whole*24)) --whole;
+        st->files_offset += whole;
+        st->files_px -= (float)(whole*24);
     }
+    if (move || activate || root || up || st->files_offset < 0 || st->files_offset >= last)
+        st->files_px = st->files_velocity = 0;
     st->cursor = Clamp(0,st->cursor+move,Max(0,count-1));
     if (move || activate) st->files_offset = Clamp(st->cursor-rows+1,st->files_offset,st->cursor);
     st->files_offset = Clamp(0,st->files_offset,last);
-    int first = st->files_offset, end = Min(count,first+rows);
+    int first = st->files_offset, end = Min(count,first+rows+2);
     UIWidget *list = ui_column(app,"list");
     style(list,0,0,0,PANEL_BG);
+    list->scroll_y = (int)st->files_px;
     ui_begin(app,list);
     if (!count) ui_label(app,"empty","  Empty folder")->color = MUTED_FG;
     for (int i = first; i < end; ++i) {
@@ -114,8 +126,8 @@ static void files(App *app, AppState *st, const ProjectAPI *api, int height, int
         if (locked) b->flags |= UI_DISABLED;
         if (ui_clicked(app,b) || (activate && i == st->cursor && (folder || !pressed(app,KEY_RIGHT)))) {
             send_path(api,folder ? "cd " : "select ",sb_str(&buf));
-            if (folder) st->cursor = st->files_offset = 0;
-            else { st->cursor = i; st->source_offset = 0; }
+            if (folder) { st->cursor = st->files_offset = 0; st->files_px = st->files_velocity = 0; }
+            else { st->cursor = i; st->source_offset = 0; st->source_px = st->source_velocity = 0; }
             activate = 0;
         }
     }
@@ -125,93 +137,8 @@ static void files(App *app, AppState *st, const ProjectAPI *api, int height, int
     range->color = MUTED_FG;
 }
 
-static void floating(App *app, UIWidget *w, int width, int height, int pad, mu_Color bg) {
-    style(w,width,height,pad,bg);
-    w->flags |= UI_FLOATING;
-    w->x = ((int)app->input.screen_w-width)/2;
-    w->y = ((int)app->input.screen_h-height)/2;
-}
-
-static void dialog(App *app, AppState *st, const ProjectAPI *api) {
-    const ProjectView *v = api->view;
-    int sw = app->input.screen_w, sh = app->input.screen_h;
-    int width = Clamp(1,sw-20,620), height = Clamp(1,sh-20,368);
-    floating(app,ui_column(app,"shade"),sw,sh,0,(mu_Color){0,3,9,174});
-    UIWidget *frame = ui_column(app,"frame");
-    floating(app,frame,width,height,1,EDGE_BG);
-    ui_begin(app,frame);
-    UIWidget *box = ui_column(app,"dialog");
-    style(box,0,0,12,PANEL_BG);
-    box->gap = 6;
-    ui_begin(app,box);
-    band(app,"title",26,0);
-    UIWidget *title = ui_label(app,"title","Open project");
-    style(title,0,26,4,PANEL_BG);
-    int cancel = action(app,ui_button(app,"cancel","Cancel  Esc"),98,0,0);
-    int enter = action(app,ui_button(app,"submit","Open"),58,1,st->pending);
-    ui_end(app);
-    char *path = (char *)st->path;
-    UIWidget *edit = ui_textbox(app,"path",path,sizeof(st->path));
-    style(edit,0,30,6,EDGE_BG);
-    ui_focus(app,edit);
-    int changed = ui_signal(app,edit).changed;
-    int recent = !path[0];
-    if (changed) { st->choice = recent ? 0 : -1; st->failed = 0; }
-    int count = recent ? v->recent_count : (cstr_match(path,v->query) ? v->suggestion_count : 0);
-    int delta = pressed(app,KEY_DOWN)-pressed(app,KEY_UP);
-    if (st->choice >= count) st->choice = recent ? 0 : -1;
-    if (count && delta) {
-        if (st->choice < 0) st->choice = delta > 0 ? 0 : count-1;
-        else st->choice = (st->choice+delta+count)%count;
-    }
-    const char *hint = recent ? "Recent projects    Up/Down to select   Enter to open" : "Folders    Tab to complete    Enter to open";
-    if (st->failed) hint = st->failed == 2 ? "Path too long to edit. Press Enter to open." : v->status;
-    UIWidget *meta = ui_label(app,"hint","%s",hint);
-    style(meta,0,22,2,PANEL_BG);
-    meta->color = MUTED_FG;
-    int rows = Max(1,(height-122)/30);
-    int first = Max(0,st->choice-rows+1);
-    int tab = key_went_down(&app->input,KEY_TAB);
-    for (int i = first; i < Min(count,first+rows); ++i) {
-        const char *item = recent ? v->recent[i] : v->suggestions[i];
-        String8 s = str8_cstring(item);
-        while (s.size > 1 && s.str[s.size-1] == '/') --s.size;
-        int base = s.size > 1 ? basename_at(s) : 0;
-        UIWidget *b = ui_button(app,item,"%.*s    %.*s",(int)s.size-base,item+base,base,item);
-        if (action(app,b,0,i == st->choice,st->pending)) {
-            st->choice = i;
-            if (recent) enter = 1;
-            else tab = 1;
-        }
-    }
-    ui_end(app);
-    ui_end(app);
-    if (cancel || key_went_down(&app->input,KEY_ESCAPE)) { st->modal = 0; return; }
-    if (st->pending) return;
-    const char *choice = path;
-    if (count && (tab || st->choice >= 0)) {
-        int index = Max(0,st->choice);
-        choice = recent ? v->recent[index] : v->suggestions[index];
-    }
-    if (enter || key_went_down(&app->input,KEY_ENTER)) {
-        if (*choice) {
-            st->open_revision = v->revision;
-            st->pending = 1;
-            send_path(api,"open ",str8_cstring(choice));
-        }
-        return;
-    }
-    if (tab && count) {
-        if (cstring8_length(choice) >= sizeof(st->path)) { st->failed = 2; return; }
-        StrBuf buf = sb_from_buf(path,sizeof(st->path));
-        sb_cstr(&buf,choice);
-        if (buf.len && path[buf.len-1] != '/') sb_char(&buf,'/');
-        st->choice = -1;
-        st->failed = 0;
-        changed = 1;
-    }
-    if (changed) send_path(api,"complete ",str8_cstring(path));
-}
+#include "source.h"
+#include "picker.h"
 
 void draw(App *app, AppState *st) {
     const ProjectAPI *api = app->host ? app->host->project : 0;
@@ -240,13 +167,16 @@ void draw(App *app, AppState *st) {
     path->color = MUTED_FG;
     ui_end(app);
     if (!st->modal && (open || recent || (key_is_held(&app->input,KEY_CTRL) && key_went_down(&app->input,'o')))) {
-        st->modal = 1;
+        st->picker_init = st->modal = 1;
         st->path[0] = st->choice = st->failed = 0;
     }
     int width = app->input.screen_w;
     int height = Max(1,(int)app->input.screen_h-82);
     int split = Min(332,Max(1,width/3));
     int inside = !st->modal && app->input.mouse_y >= 47 && app->input.mouse_y < (float)(47+height);
+    if (inside && mouse_button_went_down(&app->input,MOUSE_BUTTON_LEFT))
+        st->source_focus = app->input.mouse_x > (float)(10+split);
+    if (!st->modal && pressed(app,KEY_TAB)) st->source_focus = !st->source_focus;
     UIWidget *body = ui_row(app,"workspace");
     style(body,0,0,0,EDGE_BG);
     body->gap = 1;
@@ -264,7 +194,7 @@ void draw(App *app, AppState *st) {
     ui_end(app);
     ui_end(app);
     band(app,"footer",24,0);
-    UIWidget *status = ui_label(app,"status"," %s",*v->status ? v->status : "Up/Down  Navigate     Enter  Open     Wheel  Scroll");
+    UIWidget *status = ui_label(app,"status"," %s",*v->status ? v->status : "Tab  Switch pane     PgUp/PgDn  Scroll     Home/End  Jump");
     style(status,0,24,4,PANEL_BG);
     status->color = MUTED_FG;
     UIWidget *rev = ui_label(app,"revision","rev %llu  ",v->revision);

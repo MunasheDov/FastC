@@ -96,6 +96,11 @@ enum {
     KEY_SHIFT     = 16,
     KEY_CTRL      = 17,
     KEY_ALT       = 18,
+    KEY_PAGEUP    = 19,
+    KEY_PAGEDOWN  = 20,
+    KEY_HOME      = 21,
+    KEY_END       = 22,
+    KEY_DELETE    = 23,
     KEY_ESCAPE    = 27,
     KEY_SPACE     = 32
 };

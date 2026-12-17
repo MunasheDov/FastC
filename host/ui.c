@@ -228,7 +228,7 @@ static void layout(App *a,int idx,mu_Rect rect,mu_Rect clip) {
         if(c->w.flags&UI_FLOATING) continue;
         count++; if(s.kind==UI_SIZE_FILL) fills++; else used+=resolve(s,c->natural[axis],available);
     }
-    used+=Max(0,count-1)*positive(n->w.gap); F32 share=fills?positive(available-used)/fills:0, cursor=axis?inner.y:inner.x;
+    used+=Max(0,count-1)*positive(n->w.gap); F32 share=fills?positive(available-used)/fills:0, cursor=axis?inner.y-n->w.scroll_y:inner.x;
     for(int i=n->first_child;i;i=u->nodes[i].next_sibling) {
         UINode *c=&u->nodes[i];
         c->floating=n->floating || (c->w.flags&UI_FLOATING);

@@ -607,6 +607,11 @@ static int keysym_to_keycode(KeySym ks) {
         case XK_Right:     return KEY_RIGHT;
         case XK_Up:        return KEY_UP;
         case XK_Down:      return KEY_DOWN;
+        case XK_Page_Up:   return KEY_PAGEUP;
+        case XK_Page_Down: return KEY_PAGEDOWN;
+        case XK_Home:      return KEY_HOME;
+        case XK_End:       return KEY_END;
+        case XK_Delete:    return KEY_DELETE;
         case XK_space:     return KEY_SPACE;
         case XK_Return:
         case XK_KP_Enter:  return KEY_ENTER;
@@ -910,6 +915,7 @@ void backend_pump_events(void) {
                 int ctrl = (ev.xkey.state & ControlMask) != 0;
                 int alt  = (ev.xkey.state & Mod1Mask) != 0;
                 if (ctrl) {
+                    platform_key_mask_set(g_rt.held_keys, KEY_CTRL);
                     if (ks == XK_equal || ks == XK_plus) g_rt.pending_font_inc = 1;
                     else if (ks == XK_minus)             g_rt.pending_font_dec = 1;
                     else if (ks == XK_0)                 g_rt.pending_font_reset = 1;

@@ -9,4 +9,14 @@ typedef struct {
     int32 failed;
     int32 reserved;
     uint64 open_revision;
+    float source_px;
+    float source_velocity;
+    float files_px;
+    float files_velocity;
+    int32 source_focus;
+    int32 edit_cursor;
+    int32 select_all;
+    int32 picker_first;
+    int32 picker_init;
+    int32 padding;
 } AppState;
