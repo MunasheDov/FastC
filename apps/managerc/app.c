@@ -220,22 +220,9 @@ static void files(App *app, AppState *st, const ProjectAPI *api,
 #include "tokenize.h"
 #include "source.h"
 #include "treemap_view.h"
+#include "diff_view.h"
+#include "table_view.h"
 #include "palette.h"
-
-static PaneHeaderAction placeholder_pane(App *app, AppState *st, int pane_index,
-                                         const char *subtitle, int locked) {
-    pane_header_begin(app, st, pane_index, locked);
-    UIWidget *sp = ui_label(app, "ph_sp", "");
-    sp->width = ui_fill();
-    PaneHeaderAction act = pane_header_end(app, st, pane_index, locked);
-    UIWidget *body = ui_column(app, "ph_body");
-    style(body, 0, 0, 12, SUNKEN_BG);
-    ui_begin(app, body);
-    UIWidget *lbl = ui_label(app, "ph_lbl", "%s", subtitle);
-    lbl->color = MUTED_FG;
-    ui_end(app);
-    return act;
-}
 
 static void sync_tokens(AppState *st, const ProjectView *v) {
     int len = v->selected[0] ? (int)v->length : 0;
@@ -511,9 +498,9 @@ void draw(App *app, AppState *st) {
             } else if (live_view == VIEW_SOURCE) {
                 act = source(app, st, v, node, px, py, pw, ph, pane_hov, workspace_locked);
             } else if (live_view == VIEW_GIT_DIFF) {
-                act = placeholder_pane(app, st, node, "Git Diff view", workspace_locked);
+                act = diff_view_pane(app, st, api, node, px, py, pw, ph, pane_hov, workspace_locked);
             } else if (live_view == VIEW_METRICS_TABLE) {
-                act = placeholder_pane(app, st, node, "Metrics Table view", workspace_locked);
+                act = table_view_pane(app, st, api, node, px, py, pw, ph, pane_hov, workspace_locked);
             } else {
                 files(app, st, api, px, py, pw, ph, pane_hov, workspace_locked, 1, node, &act);
             }

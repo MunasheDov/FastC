@@ -461,6 +461,68 @@ with tempfile.TemporaryDirectory() as tmp:
                     cmd('input key enter')
                     cmd('step 1')
                     assert int(state_fields()['treemap_zoom']) > 0, state_fields()
+                    cmd('input click-widget tm_crumb_root')
+                    cmd('step 1')
+
+                    # Exercise multi-pane split tree, live-preview View switcher, side-by-side Treemaps,
+                    # Git Diff view, and sortable Metrics Table view.
+                    def state_array(name):
+                        out = cmd('dump state ' + name)
+                        m = re.search(r'\{([^}]*)\}', out)
+                        assert m, (name, out)
+                        return [x.strip() for x in m.group(1).split(',')]
+
+                    assert state_fields()['pane_leaf_count'] == '1', state_fields()
+                    cmd('input click-widget p0_view')
+                    cmd('step 1')
+                    cmd('input hover-widget p0_view:Git Diff')
+                    cmd('step 1')
+                    assert state_array('pane_preview_view')[0] == '2', state_array('pane_preview_view')
+                    cmd('input hover-widget p0_view:Metrics Table')
+                    cmd('step 1')
+                    assert state_array('pane_preview_view')[0] == '3', state_array('pane_preview_view')
+                    tbl_preview = cmd('dump layout text')
+                    assert 'sorted by Lines' in tbl_preview, tbl_preview
+                    cmd('input key esc')
+                    cmd('step 1')
+                    assert state_array('pane_preview_view')[0] == '0', state_array('pane_preview_view')
+
+                    # Split right -> side-by-side independent Treemaps with contrasting lenses.
+                    cmd('input click-widget p0_split_h')
+                    cmd('step 1')
+                    assert state_fields()['pane_leaf_count'] == '2', state_fields()
+                    assert state_array('pane_color')[0] == '4' and state_array('pane_color')[2] == '0', state_array('pane_color')
+                    # Secondary Treemap switches independently via its own inline live-preview Color dropdown.
+                    cmd('input click-widget p2_color')
+                    cmd('step 1')
+                    cmd('input click-widget p2_color:Coupling')
+                    cmd('step 1')
+                    assert state_array('pane_color')[0] == '4' and state_array('pane_color')[2] == '5', state_array('pane_color')
+                    # Switch right pane (slot 2) to Metrics Table and sort by Fan-In (column 3).
+                    cmd('input click-widget p2_view')
+                    cmd('step 1')
+                    cmd('input click-widget p2_view:Metrics Table')
+                    cmd('step 1')
+                    assert state_array('pane_view')[2] == '3', state_array('pane_view')
+                    cmd('input click-widget p2_col_3')
+                    cmd('step 1')
+                    assert state_array('pane_sort_col')[2] == '3', state_array('pane_sort_col')
+                    assert 'sorted by In' in cmd('dump layout text')
+                    # Split right pane vertically -> Git Diff view on bottom-right.
+                    cmd('input click-widget p2_split_v')
+                    cmd('step 1')
+                    assert state_fields()['pane_leaf_count'] == '3', state_fields()
+                    cmd('project select hot.c')
+                    cmd('project diff-sync')
+                    cmd('step 1')
+                    diff_ui = cmd('dump layout text')
+                    assert 'diff --git a/hot.c b/hot.c' in diff_ui and '+  return 3;' in diff_ui and '-  return 2;' in diff_ui, diff_ui
+                    # Close the bottom-right pane and undo it back.
+                    cmd('input click-widget p4_close')
+                    cmd('step 1')
+                    assert state_fields()['pane_leaf_count'] == '2', state_fields()
+                    chord('z')
+                    assert state_fields()['pane_leaf_count'] == '3', state_fields()
 
                     # Typing '>' in Quick-Jump switches to Command Palette; live preview + Esc revert + Enter commit + Undo.
                     chord('p')

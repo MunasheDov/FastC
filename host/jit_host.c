@@ -1062,6 +1062,7 @@ static void bind_host_ui_symbols(TCCState *s) {
     SYM(prof_begin); SYM(prof_end);
     SYM(fastc_lex_c); SYM(fastc_index_lines); SYM(fastc_wrap_prefix);
     SYM(fastc_fuzzy_score); SYM(fastc_fuzzy_rank_pool); SYM(fastc_build_relpaths);
+    SYM(fastc_sort_u32_pairs); SYM(fastc_sort_pool_strings);
     SYM(fastc_treemap_layout_tree);
     #undef SYM
 }

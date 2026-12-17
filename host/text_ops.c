@@ -449,3 +449,123 @@ S32 fastc_build_relpaths(const S32 *parents, const U32 *name_offsets, const U16 
     }
     return count;
 }
+
+static S32 compare_u32_pair(S32 left_index, U32 left_key, S32 right_index, U32 right_key, S32 descending) {
+    if (left_key != right_key) {
+        S32 cmp = left_key < right_key ? -1 : 1;
+        return descending ? -cmp : cmp;
+    }
+    return left_index < right_index ? -1 : (left_index > right_index ? 1 : 0);
+}
+
+void fastc_sort_u32_pairs(S32 *indices, const U32 *keys, S32 count, S32 descending) {
+    if (!indices || !keys || count <= 1) return;
+    for (S32 start = count / 2 - 1; start >= 0; --start) {
+        S32 root = start;
+        while (root * 2 + 1 < count) {
+            S32 child = root * 2 + 1;
+            S32 swap_index = root;
+            if (compare_u32_pair(indices[swap_index], keys[indices[swap_index]],
+                                 indices[child], keys[indices[child]], descending) < 0) {
+                swap_index = child;
+            }
+            if (child + 1 < count &&
+                compare_u32_pair(indices[swap_index], keys[indices[swap_index]],
+                                 indices[child + 1], keys[indices[child + 1]], descending) < 0) {
+                swap_index = child + 1;
+            }
+            if (swap_index == root) break;
+            S32 temp = indices[root];
+            indices[root] = indices[swap_index];
+            indices[swap_index] = temp;
+            root = swap_index;
+        }
+    }
+    for (S32 end = count - 1; end > 0; --end) {
+        S32 temp = indices[end];
+        indices[end] = indices[0];
+        indices[0] = temp;
+        S32 root = 0;
+        while (root * 2 + 1 < end) {
+            S32 child = root * 2 + 1;
+            S32 swap_index = root;
+            if (compare_u32_pair(indices[swap_index], keys[indices[swap_index]],
+                                 indices[child], keys[indices[child]], descending) < 0) {
+                swap_index = child;
+            }
+            if (child + 1 < end &&
+                compare_u32_pair(indices[swap_index], keys[indices[swap_index]],
+                                 indices[child + 1], keys[indices[child + 1]], descending) < 0) {
+                swap_index = child + 1;
+            }
+            if (swap_index == root) break;
+            S32 swap_temp = indices[root];
+            indices[root] = indices[swap_index];
+            indices[swap_index] = swap_temp;
+            root = swap_index;
+        }
+    }
+}
+
+static S32 compare_pool_string(S32 left_index, S32 right_index, const char *pool,
+                               const U32 *offsets, S32 offset_count, S32 descending) {
+    const char *left_text = (left_index >= 0 && left_index < offset_count) ? (pool + offsets[left_index]) : "";
+    const char *right_text = (right_index >= 0 && right_index < offset_count) ? (pool + offsets[right_index]) : "";
+    while (*left_text && *left_text == *right_text) {
+        left_text++;
+        right_text++;
+    }
+    S32 cmp = (S32)(U8)*left_text - (S32)(U8)*right_text;
+    if (cmp != 0) return descending ? -cmp : cmp;
+    return left_index < right_index ? -1 : (left_index > right_index ? 1 : 0);
+}
+
+void fastc_sort_pool_strings(S32 *indices, S32 count, const char *pool, const U32 *offsets,
+                             S32 offset_count, S32 descending) {
+    if (!indices || !pool || !offsets || count <= 1 || offset_count <= 0) return;
+    for (S32 start = count / 2 - 1; start >= 0; --start) {
+        S32 root = start;
+        while (root * 2 + 1 < count) {
+            S32 child = root * 2 + 1;
+            S32 swap_index = root;
+            if (compare_pool_string(indices[swap_index], indices[child],
+                                    pool, offsets, offset_count, descending) < 0) {
+                swap_index = child;
+            }
+            if (child + 1 < count &&
+                compare_pool_string(indices[swap_index], indices[child + 1],
+                                    pool, offsets, offset_count, descending) < 0) {
+                swap_index = child + 1;
+            }
+            if (swap_index == root) break;
+            S32 temp = indices[root];
+            indices[root] = indices[swap_index];
+            indices[swap_index] = temp;
+            root = swap_index;
+        }
+    }
+    for (S32 end = count - 1; end > 0; --end) {
+        S32 temp = indices[end];
+        indices[end] = indices[0];
+        indices[0] = temp;
+        S32 root = 0;
+        while (root * 2 + 1 < end) {
+            S32 child = root * 2 + 1;
+            S32 swap_index = root;
+            if (compare_pool_string(indices[swap_index], indices[child],
+                                    pool, offsets, offset_count, descending) < 0) {
+                swap_index = child;
+            }
+            if (child + 1 < end &&
+                compare_pool_string(indices[swap_index], indices[child + 1],
+                                    pool, offsets, offset_count, descending) < 0) {
+                swap_index = child + 1;
+            }
+            if (swap_index == root) break;
+            S32 swap_temp = indices[root];
+            indices[root] = indices[swap_index];
+            indices[swap_index] = swap_temp;
+            root = swap_index;
+        }
+    }
+}

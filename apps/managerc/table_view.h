@@ -1,0 +1,410 @@
+#ifndef MANAGERC_TABLE_VIEW_H
+#define MANAGERC_TABLE_VIEW_H
+
+#include "fastc_text.h"
+
+enum {
+    TABLE_COL_FILE = 0,
+    TABLE_COL_LINES = 1,
+    TABLE_COL_COMMITS = 2,
+    TABLE_COL_FAN_IN = 3,
+    TABLE_COL_FAN_OUT = 4,
+    TABLE_COL_BYTES = 5,
+    TABLE_COL_CODE = 6,
+    TABLE_COL_STMTS = 7,
+    TABLE_COL_STATUS = 8,
+    TABLE_COL_COUNT = 9,
+    TABLE_ROW_PITCH = 22,
+    TABLE_HEADER_H = 26,
+};
+
+static const char *const TABLE_COL_LABELS[TABLE_COL_COUNT] = {
+    "File",
+    "Lines",
+    "Cmt",
+    "In",
+    "Out",
+    "Bytes",
+    "Code",
+    "Stmts",
+    "Git",
+};
+
+static const int TABLE_COL_WIDTHS[TABLE_COL_COUNT] = {
+    0,  /* File fills remaining space */
+    56,
+    46,
+    38,
+    40,
+    64,
+    54,
+    54,
+    64,
+};
+
+typedef struct {
+    unsigned long long revision;
+    int sort_col;
+    int sort_desc;
+    int row_count;
+    unsigned max_sort_value;
+    S32 rows[PROJECT_TREE_MAX];
+    U32 sort_keys[PROJECT_TREE_MAX];
+    S32 scratch_parents[PROJECT_TREE_MAX];
+    U32 scratch_name_offsets[PROJECT_TREE_MAX];
+    U16 scratch_name_lengths[PROJECT_TREE_MAX];
+    U32 path_offset[PROJECT_TREE_MAX];
+    U16 path_length[PROJECT_TREE_MAX];
+    char path_pool[1024 * 1024];
+    unsigned long long path_revision;
+    int path_count;
+} MetricsTableCache;
+
+typedef struct {
+    const ProjectView *view;
+    int first_row;
+    int row_count;
+    int sort_col;
+    int hover_row;
+    int selected_node;
+    int file_col_w;
+    int show_cols;
+} TableDrawContext;
+
+static MetricsTableCache g_table_cache;
+static TableDrawContext g_table_draw[PANE_MAX];
+
+static void table_ensure_paths(const ProjectView *view) {
+    if (!view || view->tree_count <= 0) {
+        g_table_cache.path_count = 0;
+        return;
+    }
+    if (g_table_cache.path_revision == view->tree_revision &&
+        g_table_cache.path_count == view->tree_count) {
+        return;
+    }
+    int count = Min(view->tree_count, PROJECT_TREE_MAX);
+    for (int index = 0; index < count; ++index) {
+        g_table_cache.scratch_parents[index] = view->tree[index].parent;
+        g_table_cache.scratch_name_offsets[index] = view->tree[index].name_off;
+        g_table_cache.scratch_name_lengths[index] = view->tree[index].name_len;
+    }
+    g_table_cache.path_count = fastc_build_relpaths(
+        g_table_cache.scratch_parents,
+        g_table_cache.scratch_name_offsets,
+        g_table_cache.scratch_name_lengths,
+        view->tree_names,
+        PROJECT_TREE_NAMES_MAX,
+        count,
+        g_table_cache.path_offset,
+        g_table_cache.path_length,
+        g_table_cache.path_pool,
+        (U32)sizeof(g_table_cache.path_pool));
+    g_table_cache.path_revision = view->tree_revision;
+}
+
+static unsigned table_node_sort_value(const ProjectTreeNode *node, int column) {
+    switch (column) {
+        case TABLE_COL_LINES:   return node->lines;
+        case TABLE_COL_CODE:    return node->code_lines;
+        case TABLE_COL_STMTS:   return node->statements;
+        case TABLE_COL_BYTES:   return node->bytes;
+        case TABLE_COL_COMMITS: return node->git_commits;
+        case TABLE_COL_FAN_IN:  return node->fan_in;
+        case TABLE_COL_FAN_OUT: return node->fan_out;
+        case TABLE_COL_STATUS:  return node->git_status;
+        default:                return 0;
+    }
+}
+
+/* Sort file rows via native -O2 hardened heapsort (zero recursion). */
+static void table_rebuild(const ProjectView *view, int sort_col, int sort_desc) {
+    if (!view || view->tree_count <= 1) {
+        g_table_cache.row_count = 0;
+        g_table_cache.max_sort_value = 0;
+        return;
+    }
+    table_ensure_paths(view);
+    if (g_table_cache.revision == view->tree_revision &&
+        g_table_cache.sort_col == sort_col &&
+        g_table_cache.sort_desc == sort_desc) {
+        return;
+    }
+
+    prof_begin("table_sort");
+    int count = 0;
+    unsigned max_val = 0;
+    int limit = Min(view->tree_count, g_table_cache.path_count);
+    for (int index = 1; index < limit; ++index) {
+        if (view->tree[index].is_dir) continue;
+        g_table_cache.rows[count++] = index;
+        if (sort_col != TABLE_COL_FILE) {
+            unsigned value = table_node_sort_value(&view->tree[index], sort_col);
+            g_table_cache.sort_keys[index] = value;
+            if (value > max_val) max_val = value;
+        }
+    }
+
+    if (sort_col == TABLE_COL_FILE) {
+        fastc_sort_pool_strings(g_table_cache.rows, count, g_table_cache.path_pool,
+                                g_table_cache.path_offset, g_table_cache.path_count, sort_desc);
+    } else {
+        fastc_sort_u32_pairs(g_table_cache.rows, g_table_cache.sort_keys, count, sort_desc);
+    }
+
+    g_table_cache.revision = view->tree_revision;
+    g_table_cache.sort_col = sort_col;
+    g_table_cache.sort_desc = sort_desc;
+    g_table_cache.row_count = count;
+    g_table_cache.max_sort_value = max_val;
+    prof_end();
+}
+
+static void table_compute_columns(int content_width, int *out_file_w, int *out_show_cols) {
+    int fixed = 0;
+    int show = TABLE_COL_COUNT;
+    for (int col = 1; col < TABLE_COL_COUNT; ++col) fixed += TABLE_COL_WIDTHS[col];
+    while (show > 3 && content_width - fixed < 120) {
+        show--;
+        fixed -= TABLE_COL_WIDTHS[show];
+    }
+    *out_show_cols = show;
+    *out_file_w = Max(80, content_width - fixed);
+}
+
+static void table_custom_draw(App *app, mu_Rect bounds, void *data) {
+    prof_begin("table_custom_draw");
+    const TableDrawContext *ctx = (const TableDrawContext *)data;
+    if (!ctx || !ctx->view || bounds.w <= 0 || bounds.h <= 0) { prof_end(); return; }
+
+    const ProjectView *view = ctx->view;
+    app_rect(app, (F32)bounds.x, (F32)bounds.y, (F32)bounds.w, (F32)bounds.h, SUNKEN_BG);
+    if (ctx->row_count <= 0) {
+        app_text(app, (F32)(bounds.x + 14), (F32)(bounds.y + 14), bounds, MUTED_FG, 0, "No files in project");
+        prof_end();
+        return;
+    }
+
+    int visible = Min(96, (bounds.h + TABLE_ROW_PITCH - 1) / TABLE_ROW_PITCH);
+    int first = Clamp(0, ctx->first_row, Max(0, ctx->row_count - 1));
+    int last = Min(ctx->row_count, first + visible);
+    int text_y_off = Max(0, (TABLE_ROW_PITCH - (int)app->text.size) / 2);
+    mu_Color zebra_bg = (mu_Color){18, 22, 28, 255};
+    mu_Color hover_bg = (mu_Color){32, 39, 50, 255};
+    mu_Color bar_col  = oklch_to_srgb(0.32f, 0.062f, tm_deg_to_rad(242.0f), 255);
+
+    int col_x[TABLE_COL_COUNT];
+    int col_w[TABLE_COL_COUNT];
+    col_x[0] = bounds.x;
+    col_w[0] = ctx->file_col_w;
+    for (int col = 1; col < ctx->show_cols; ++col) {
+        col_x[col] = col_x[col - 1] + col_w[col - 1];
+        col_w[col] = TABLE_COL_WIDTHS[col];
+    }
+
+    /* Pass 1: zebra striping, active sort column inline data bars, hover & selection fills. */
+    for (int row = first; row < last; ++row) {
+        int node_index = g_table_cache.rows[row];
+        F32 ry = (F32)(bounds.y + (row - first) * TABLE_ROW_PITCH);
+        if (node_index == ctx->selected_node) {
+            app_rect(app, (F32)bounds.x, ry, (F32)bounds.w, (F32)TABLE_ROW_PITCH, ACTIVE_BG);
+        } else if (row == ctx->hover_row) {
+            app_rect(app, (F32)bounds.x, ry, (F32)bounds.w, (F32)TABLE_ROW_PITCH, hover_bg);
+        } else if (row & 1) {
+            app_rect(app, (F32)bounds.x, ry, (F32)bounds.w, (F32)TABLE_ROW_PITCH, zebra_bg);
+        }
+
+        /* Tufte proportional data bar inside the sorted numeric column. */
+        if (ctx->sort_col >= TABLE_COL_LINES && ctx->sort_col < ctx->show_cols &&
+            ctx->sort_col != TABLE_COL_STATUS && g_table_cache.max_sort_value > 0 &&
+            node_index != ctx->selected_node) {
+            unsigned val = table_node_sort_value(&view->tree[node_index], ctx->sort_col);
+            if (val > 0) {
+                F32 frac = (F32)val / (F32)g_table_cache.max_sort_value;
+                F32 bw = Clamp(2.0f, frac * (F32)(col_w[ctx->sort_col] - 6), (F32)(col_w[ctx->sort_col] - 6));
+                app_rect(app, (F32)(col_x[ctx->sort_col] + 3), ry + 3.0f, bw, (F32)(TABLE_ROW_PITCH - 6), bar_col);
+            }
+        }
+    }
+
+    /* Pass 2: file paths and tabular quantitative readouts. */
+    for (int row = first; row < last; ++row) {
+        int node_index = g_table_cache.rows[row];
+        const ProjectTreeNode *node = &view->tree[node_index];
+        F32 ry = (F32)(bounds.y + (row - first) * TABLE_ROW_PITCH + text_y_off);
+        int selected = (node_index == ctx->selected_node);
+        mu_Color fg = selected ? (mu_Color){246, 250, 255, 255} : LIGHT_FG;
+        mu_Color num_fg = selected ? (mu_Color){236, 244, 255, 255} : MUTED_FG;
+
+        const char *relpath = g_table_cache.path_pool + g_table_cache.path_offset[node_index];
+        mu_Rect fclip = mu_rect(col_x[0] + 6, (int)ry - 2, Max(0, col_w[0] - 12), TABLE_ROW_PITCH);
+        app_text(app, (F32)(col_x[0] + 8), ry, fclip, fg, 0, "%s", relpath);
+
+        for (int col = 1; col < ctx->show_cols; ++col) {
+            mu_Rect cclip = mu_rect(col_x[col] + 2, (int)ry - 2, Max(0, col_w[col] - 4), TABLE_ROW_PITCH);
+            mu_Color ccol = (col == ctx->sort_col) ? fg : num_fg;
+            char cell_text[32];
+            if (col == TABLE_COL_BYTES) {
+                tm_format_metric(node->bytes, METRIC_BYTES, cell_text, sizeof(cell_text));
+            } else if (col == TABLE_COL_STATUS) {
+                if (node->git_status == PROJECT_GIT_NONE) {
+                    cell_text[0] = '-';
+                    cell_text[1] = '\0';
+                    ccol = DIM_FG;
+                } else {
+                    const char *label = git_status_label(node->git_status);
+                    StrBuf sb = sb_from_buf(cell_text, sizeof(cell_text));
+                    sb_cstr(&sb, label);
+                    if (!selected) {
+                        ccol = node->git_status == PROJECT_GIT_ADDED ? (mu_Color){146, 224, 168, 255}
+                             : node->git_status == PROJECT_GIT_UNTRACKED ? (mu_Color){142, 196, 248, 255}
+                             : (mu_Color){242, 200, 132, 255};
+                    }
+                }
+            } else {
+                unsigned value = table_node_sort_value(node, col);
+                StrBuf sb = sb_from_buf(cell_text, sizeof(cell_text));
+                sb_u64(&sb, (U64)value);
+                if (value == 0 && !selected) ccol = DIM_FG;
+            }
+            app_text(app, (F32)(col_x[col] + 6), ry, cclip, ccol, UI_MONO, "%s", cell_text);
+        }
+    }
+    prof_end();
+}
+
+static PaneHeaderAction table_view_pane(App *app, AppState *state, const ProjectAPI *api,
+                                        int pane_index, int pane_x, int pane_y,
+                                        int width, int height, int hovered, int locked) {
+    const ProjectView *view = api->view;
+    int sort_col = Clamp(0, state->pane_sort_col[pane_index], TABLE_COL_COUNT - 1);
+    int sort_desc = state->pane_sort_desc[pane_index] != 0;
+    table_rebuild(view, sort_col, sort_desc);
+
+    /* 1. Unified 32px pane header. */
+    pane_header_begin(app, state, pane_index, locked);
+    char key[64];
+    pane_make_key(key, pane_index, "tbl_info");
+    UIWidget *info = ui_label(app, key, " %d files  \xc2\xb7  sorted by %s %s",
+                              g_table_cache.row_count,
+                              TABLE_COL_LABELS[sort_col],
+                              sort_desc ? "\xe2\x96\xbe" : "\xe2\x96\xb4");
+    style(info, 0, 24, 4, CHROME_BG);
+    info->flags |= UI_ELLIPSIS;
+    info->color = MUTED_FG;
+    PaneHeaderAction header_action = pane_header_end(app, state, pane_index, locked);
+
+    /* 2. Sortable column header row (26px). */
+    int content_w = Max(1, width - Bar);
+    int file_w = 0, show_cols = TABLE_COL_COUNT;
+    table_compute_columns(content_w, &file_w, &show_cols);
+
+    pane_make_key(key, pane_index, "tbl_cols");
+    UIWidget *col_row = ui_row(app, key);
+    style(col_row, 0, TABLE_HEADER_H, 0, CHROME_BG);
+    col_row->gap = 0;
+    ui_begin(app, col_row);
+    for (int col = 0; col < show_cols; ++col) {
+        char ckey[64];
+        StrBuf kb = sb_from_buf(ckey, sizeof(ckey));
+        sb_char(&kb, 'p');
+        sb_u64(&kb, (U64)(U32)pane_index);
+        sb_cstr(&kb, "_col_");
+        sb_u64(&kb, (U64)(U32)col);
+        int active = (col == sort_col);
+        UIWidget *btn = active
+            ? ui_button(app, ckey, " %s %s", TABLE_COL_LABELS[col], sort_desc ? "\xe2\x96\xbe" : "\xe2\x96\xb4")
+            : ui_button(app, ckey, " %s", TABLE_COL_LABELS[col]);
+        style(btn, col == 0 ? file_w : TABLE_COL_WIDTHS[col], TABLE_HEADER_H, 4,
+              active ? (mu_Color){38, 46, 58, 255} : CHROME_BG);
+        if (active) btn->flags |= UI_BOLD;
+        btn->color = active ? LIGHT_FG : MUTED_FG;
+        if (locked) btn->flags |= UI_DISABLED;
+        if (ui_clicked(app, btn)) {
+            undo_push(app, &state->pane_sort_col[pane_index], sizeof(state->pane_sort_col[pane_index]));
+            undo_push(app, &state->pane_sort_desc[pane_index], sizeof(state->pane_sort_desc[pane_index]));
+            if (state->pane_sort_col[pane_index] == col) {
+                state->pane_sort_desc[pane_index] = !state->pane_sort_desc[pane_index];
+            } else {
+                state->pane_sort_col[pane_index] = col;
+                state->pane_sort_desc[pane_index] = (col == TABLE_COL_FILE) ? 0 : 1;
+            }
+            state->pane_scroll[pane_index] = 0;
+            undo_commit(app);
+        }
+    }
+    pane_make_key(key, pane_index, "tbl_cpad");
+    UIWidget *cpad = ui_label(app, key, "");
+    style(cpad, Bar, TABLE_HEADER_H, 0, CHROME_BG);
+    ui_end(app);
+
+    /* 3. Virtualized table rows + click-to-select + scrollbar. */
+    int body_top = pane_y + PANE_HEADER_HEIGHT + TABLE_HEADER_H;
+    int viewport_h = Max(1, height - PANE_HEADER_HEIGHT - TABLE_HEADER_H);
+    int visible_rows = Max(1, viewport_h / TABLE_ROW_PITCH);
+    int max_scroll = Max(0, g_table_cache.row_count - visible_rows);
+    if (!locked && hovered && app->input.wheel_y != 0.0f) {
+        state->pane_scroll[pane_index] -= (int)(app->input.wheel_y * 4.0f);
+    }
+    state->pane_scroll[pane_index] = Clamp(0, state->pane_scroll[pane_index], max_scroll);
+
+    int hover_row = -1;
+    int mx = (int)app->input.mouse_x;
+    int my = (int)app->input.mouse_y;
+    if (!locked && hovered && mx >= pane_x && mx < pane_x + content_w &&
+        my >= body_top && my < body_top + viewport_h) {
+        int candidate = state->pane_scroll[pane_index] + (my - body_top) / TABLE_ROW_PITCH;
+        if (candidate >= 0 && candidate < g_table_cache.row_count) hover_row = candidate;
+    }
+
+    if (hover_row >= 0 && mouse_button_went_down(&app->input, MOUSE_BUTTON_LEFT)) {
+        int node_index = g_table_cache.rows[hover_row];
+        const char *relpath = g_table_cache.path_pool + g_table_cache.path_offset[node_index];
+        if (*relpath) {
+            send_path(api, "select ", str8_cstring(relpath));
+            state->anchor = state->caret = state->finding = 0;
+            state->source_offset = 0;
+            state->source_px = state->source_velocity = 0;
+        }
+        int dbl = (node_index == state->treemap_last_click && state->treemap_click_age < 0.45f);
+        state->treemap_last_click = node_index;
+        state->treemap_click_age = 0.0f;
+        if (dbl && !state->show_source) {
+            pane_ensure_source_open(app, state, Max(1, (int)app->input.screen_w - 20 - state->split - Divider));
+        }
+    }
+
+    int total_px = g_table_cache.row_count * TABLE_ROW_PITCH;
+    int limit = Max(0, total_px - viewport_h);
+    int thumb_size = limit ? Min(viewport_h, Max(28, (int)((float)viewport_h * viewport_h / Max(1, total_px)))) : viewport_h;
+    int travel = viewport_h - thumb_size;
+    int thumb_top = (limit && max_scroll > 0) ? (int)((float)travel * state->pane_scroll[pane_index] / (float)max_scroll + 0.5f) : 0;
+    Thumb thumb = { thumb_top, thumb_size, 0 };
+
+    g_table_draw[pane_index] = (TableDrawContext){
+        .view = view,
+        .first_row = state->pane_scroll[pane_index],
+        .row_count = g_table_cache.row_count,
+        .sort_col = sort_col,
+        .hover_row = hover_row,
+        .selected_node = tm_find_by_relpath(view, view->selected),
+        .file_col_w = file_w,
+        .show_cols = show_cols,
+    };
+
+    pane_make_key(key, pane_index, "tbl_body");
+    UIWidget *body = ui_row(app, key);
+    style(body, 0, 0, 0, SUNKEN_BG);
+    ui_begin(app, body);
+    pane_make_key(key, pane_index, "tbl_canvas");
+    UIWidget *canvas = ui_column(app, key);
+    canvas->width = canvas->height = ui_fill();
+    canvas->custom_draw = table_custom_draw;
+    canvas->draw_data = &g_table_draw[pane_index];
+    scrollbar(app, thumb);
+    ui_end(app);
+
+    return header_action;
+}
+
+#endif /* MANAGERC_TABLE_VIEW_H */

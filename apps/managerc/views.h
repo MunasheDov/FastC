@@ -172,11 +172,6 @@ static int pane_find_view(const AppState *state, int view_kind) {
 }
 
 static int pane_primary_treemap(const AppState *state) {
-    if (state->active_pane >= 0 && state->active_pane < PANE_MAX &&
-        state->pane_kind[state->active_pane] == PANE_LEAF &&
-        state->pane_view[state->active_pane] == VIEW_TREEMAP) {
-        return state->active_pane;
-    }
     return pane_find_view(state, VIEW_TREEMAP);
 }
 
@@ -506,7 +501,7 @@ static void pane_header_begin(App *app, AppState *state, int pane_index, int loc
     S32 live_view = state->pane_view[pane_index];
     UIWidget *dropdown = ui_dropdown(app, view_key, &state->pane_view[pane_index], &live_view,
                                      VIEW_LABELS, VIEW_KIND_COUNT);
-    style(dropdown, 108, 24, 6, EDGE_BG);
+    style(dropdown, 122, 24, 6, EDGE_BG);
     if (locked) dropdown->flags |= UI_DISABLED;
     state->pane_preview_view[pane_index] = live_view;
 }

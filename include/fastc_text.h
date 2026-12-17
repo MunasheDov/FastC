@@ -45,5 +45,8 @@ S32 fastc_fuzzy_rank_pool(const char *query, S32 query_length,
 S32 fastc_build_relpaths(const S32 *parents, const U32 *name_offsets, const U16 *name_lengths,
                          const char *names_pool, U32 names_cap, S32 count,
                          U32 *out_offsets, U16 *out_lengths, char *out_pool, U32 out_cap);
+void fastc_sort_u32_pairs(S32 *indices, const U32 *keys, S32 count, S32 descending);
+void fastc_sort_pool_strings(S32 *indices, S32 count, const char *pool, const U32 *offsets,
+                             S32 offset_count, S32 descending);
 
 #endif /* FASTC_TEXT_H */
