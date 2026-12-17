@@ -1,6 +1,7 @@
 #include "fastc.h"
 #include <assert.h>
 #include <stdio.h>
+extern int fastc_ui_duplicate_count(const App *a);
 static int width(mu_Font f,const char *s,int len) { (void)f; if(len<0) { len=0; while(s[len])len++; } return len*9; }
 static int height(mu_Font f) { (void)f; return 18; }
 static UIWidget *scene(App *a) {
@@ -70,8 +71,86 @@ static void history(void) {
     assert(undo_load(a,NULL,0)); shortcut(a,'y',0); assert(!s.check);
     fastc_shutdown(a);
 }
+static void two_tree_identity(void) {
+    App app, *a = &app;
+    fastc_init(a, NULL, NULL);
+    FrameInput in = {0};
+    in.screen_w = 320; in.screen_h = 240;
+
+    /* 1. Stable appearance inherits lifetime; conditional insertion before sibling preserves sibling lifetime. */
+    fastc_begin(a, &in, NULL);
+    UIHandle h_ok1 = ui_handle(a, ui_button(a, "ok", "OK"));
+    UIHandle h_cancel1 = ui_handle(a, ui_button(a, "cancel", "Cancel"));
+    assert(h_ok1.id && h_cancel1.id && h_ok1.id != h_cancel1.id);
+    assert(ui_handle_alive(a, h_ok1) && ui_handle_alive(a, h_cancel1));
+    fastc_end(a);
+
+    B32 extra = 0;
+    fastc_begin(a, &in, NULL);
+    UIHandle h_ok2 = ui_handle(a, ui_button(a, "ok", "OK"));
+    UIHandle h_extra = ui_handle(a, ui_checkbox(a, "extra", &extra, "Extra"));
+    UIHandle h_cancel2 = ui_handle(a, ui_button(a, "cancel", "Cancel"));
+    assert(h_ok2.id == h_ok1.id && h_cancel2.id == h_cancel1.id);
+    assert(h_extra.id != h_ok1.id && h_extra.id != h_cancel1.id);
+    fastc_end(a);
+
+    /* 2. Reordered siblings still match prior nodes via wrapped scan. */
+    fastc_begin(a, &in, NULL);
+    UIHandle h_cancel3 = ui_handle(a, ui_button(a, "cancel", "Cancel"));
+    UIHandle h_ok3 = ui_handle(a, ui_button(a, "ok", "OK"));
+    assert(h_cancel3.id == h_cancel1.id && h_ok3.id == h_ok1.id);
+    assert(!ui_handle_alive(a, h_extra));
+    fastc_end(a);
+
+    /* 3. Disappearance clears focus and recreation mints a fresh lifetime (no stale focus leak). */
+    char buf[16] = "";
+    fastc_begin(a, &in, NULL);
+    UIWidget *tb1 = ui_textbox(a, "name", buf, sizeof(buf));
+    UIHandle h_tb1 = ui_handle(a, tb1);
+    ui_focus(a, tb1);
+    fastc_end(a);
+
+    /* Frame where textbox disappears. */
+    fastc_begin(a, &in, NULL);
+    ui_label(a, "gone", "Gone");
+    fastc_end(a);
+    assert(!ui_handle_alive(a, h_tb1));
+
+    /* Frame where textbox with identical key reappears while typing 'z': must NOT receive 'z'! */
+    in.text_len = 1; in.text[0] = 'z';
+    fastc_begin(a, &in, NULL);
+    UIWidget *tb2 = ui_textbox(a, "name", buf, sizeof(buf));
+    UIHandle h_tb2 = ui_handle(a, tb2);
+    assert(h_tb2.id != h_tb1.id && buf[0] == '\0');
+    fastc_end(a);
+    in.text_len = 0;
+
+    /* 4. Kind mismatch with same local key mints fresh lifetime; same key in different parents stay distinct. */
+    fastc_begin(a, &in, NULL);
+    UIHandle h_btn_same = ui_handle(a, ui_button(a, "name", "Now Button"));
+    assert(h_btn_same.id != h_tb2.id);
+    UIWidget *p1 = ui_row(a, "p1"); ui_begin(a, p1);
+    UIHandle h_p1_item = ui_handle(a, ui_button(a, "item", "Item"));
+    ui_end(a);
+    UIWidget *p2 = ui_row(a, "p2"); ui_begin(a, p2);
+    UIHandle h_p2_item = ui_handle(a, ui_button(a, "item", "Item"));
+    ui_end(a);
+    assert(h_p1_item.id != h_p2_item.id && fastc_ui_duplicate_count(a) == 0);
+    fastc_end(a);
+
+    /* 5. Duplicate sibling key under same parent is diagnosed cleanly. */
+    fastc_begin(a, &in, NULL);
+    ui_button(a, "dup", "First");
+    ui_button(a, "dup", "Second");
+    assert(fastc_ui_duplicate_count(a) == 1);
+    fastc_end(a);
+
+    fastc_shutdown(a);
+}
+
 int main(void) {
     history();
+    two_tree_identity();
     static mu_Context ctx; mu_init(&ctx); ctx.text_width=width; ctx.text_height=height;
     App a; fastc_init(&a,&ctx,NULL); assert(a.text.size==18);
     FrameInput in={0}; in.screen_w=320; in.screen_h=240; in.mouse_x=20; in.mouse_y=20;

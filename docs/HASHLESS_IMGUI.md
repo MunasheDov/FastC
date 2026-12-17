@@ -47,6 +47,6 @@ A second, monotonically increasing sequence identifies one continuous appearance
 - Loops require extra item identity. Preserve index/order separately for transitions and stacking. In a sortable ManagerC view use a stable file ID for identity and row number for order, not vice versa.
 - Speaker reports roughly 10k elements as a useful test scale, not a guarantee. Profile glyph measurement and text layout, cache repeated measurements, exploit monospace where appropriate. Compare fat contiguous nodes with splitting hot/cold fields or structure-of-arrays before optimizing.
 
-## FastC decision still open
+## FastC decision (resolved)
 
-[RAD Debugger UI](https://github.com/EpicGamesExt/raddebugger/blob/master/src/ui/ui_core.c) uses seeded key hashes, cached boxes and key-based navigation. Hashing and lifetime IDs are independent choices. Compare current keys, keys plus lifetime handles, and paired trees. Test stable frames, conditional insertion, same-label siblings, large reversed and virtualized lists, focus after disappearance, reparenting, reload and rewind. Measure comparisons, bytes copied, text costs and frame latency. Persistent selection belongs to the application model, not a transient row. Don't infer Ryan Fleury's retrospective preferences from source alone.
+FastC adopted Anton's hashless two-tree simultaneous-walk model with monotonic lifetime handles (`UIHandle`) in `host/ui.c` (`UITree trees[2]`, parent-scoped cursor matching by `(kind, local_key)` without string hashing, monotonic `lifetime` IDs for hover/active/focus/undo ownership, disappearance-safe focus clearing, and sibling duplicate diagnostics). Future localization/multi-language labels will remain table/spreadsheet-driven outside widget identity.

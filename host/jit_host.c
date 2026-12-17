@@ -1056,6 +1056,7 @@ static void bind_host_mu_symbols(TCCState *s) {
     SYM(undo_push); SYM(undo_commit);
     SYM(ui_slider); SYM(ui_textbox); SYM(ui_focus); SYM(ui_progress); SYM(ui_begin); SYM(ui_end);
     SYM(ui_push_size); SYM(ui_pop_size); SYM(ui_signal); SYM(ui_clicked);
+    SYM(ui_handle); SYM(ui_handle_alive);
     SYM(mu_init); SYM(mu_begin); SYM(mu_end); SYM(mu_set_focus);
     SYM(mu_get_id); SYM(mu_push_id); SYM(mu_pop_id);
     SYM(mu_push_clip_rect); SYM(mu_pop_clip_rect); SYM(mu_get_clip_rect);

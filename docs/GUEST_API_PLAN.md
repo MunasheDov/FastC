@@ -1,6 +1,6 @@
 # Guest API and UI redesign plan
 
-Open identity decision: compare RAD-style keyed lookup with [Hashless ImGui](HASHLESS_IMGUI.md) sibling matching and separate lifetime handles before changing focus or capture. Drawing primitives are independent of this choice.
+Identity decision (resolved): adopted Anton's [Hashless ImGui](HASHLESS_IMGUI.md) two-tree simultaneous-walk sibling matching with monotonic `UIHandle` lifetime IDs in `host/ui.c`. Drawing primitives remain independent of identity.
 
 Status: first single-app implementation integrated. Demo, ControlPad, and Tetris use setup/draw and the new UI. The broader multi-plugin/shared-memory architecture in HOT_RELOAD_ARCHITECTURE.md is a separate future milestone, not implemented here.
 

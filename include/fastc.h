@@ -17,6 +17,8 @@ typedef struct App {
 typedef enum { UI_SIZE_PX, UI_SIZE_FILL, UI_SIZE_PERCENT, UI_SIZE_TEXT, UI_SIZE_CHILDREN } UISizeKind;
 typedef struct { UISizeKind kind; F32 value; } UISize;
 typedef struct { B32 hovered, pressed, held, clicked, changed; } UISignal;
+/* Monotonic per-appearance handle inherited across matched two-tree frames. */
+typedef struct { U64 id; } UIHandle;
 enum { UI_DRAW_BACKGROUND = 1, UI_INTERACTIVE = 2, UI_DISABLED = 4, UI_MONO = 8, UI_FLOATING = 16 };
 /* Limits: 1023 authored widgets, 64 nested scopes/defaults, 64 KiB formatted
  * text per frame. Widget/scope exhaustion and invalid textbox buffers fail
@@ -72,11 +74,13 @@ void ui_begin(App *, UIWidget *);
 void ui_end(App *);
 void ui_push_size(App *, UISize width, UISize height);
 void ui_pop_size(App *);
-/* Signals use last frame's clipped geometry. New keys and resize frames do
- * not interact. Click fires on press (clicked is an alias for pressed).
- * Keys must be unique within a parent; signals are idempotent within a frame. */
+/* Signals use last frame's clipped geometry matched via two-tree sibling walk.
+ * New appearances and resize frames do not interact. Click fires on press
+ * (clicked aliases pressed). Local keys should be unique per kind within a parent. */
 UISignal ui_signal(App *, UIWidget *);
 B32 ui_clicked(App *, UIWidget *);
+UIHandle ui_handle(App *, UIWidget *);
+B32 ui_handle_alive(App *, UIHandle);
 /* Push state ranges BEFORE mutation, commit after the entire action. Only
  * ranges within the bound state are tracked. Editors automatically group
  * checkbox presses, slider drags and textbox typing. Ctrl+Z undoes; Ctrl+Y
