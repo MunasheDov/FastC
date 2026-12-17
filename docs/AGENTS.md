@@ -6,7 +6,7 @@ Read WORKFLOW.md first; use `bin/fastc --usage` and protocol `usage [topic]` for
 `make fastc`; launch `tools/run-host.sh apps/demo` or `bin/fastc --app apps/demo --stdio`. Keep a persistent Host for app iteration; restart for platform changes, not guest edits. A controller holds ordinary stdin open. Replies use stdout; diagnostics stderr. EOF stops input, not the GUI; `host_stop` ends the session. There is no FIFO ownership/reopening, MCP, or UDP transport.
 
 ## Guest code
-Use fastc.h and app_state.h. AppState is flat pointer-free Marshal-compatible data. Export optional setup(App *, AppState *) and draw(App *, AppState *). No manual ABI size/version exports, globals for fonts, or microui initialization. UI helpers accept App * and return frame-scoped widget pointers. Host settings are separate from AppState. Setup is not rerun on hot reload. See GUEST_API_PLAN.md for current limits.
+Use fastc.h and app_state.h. AppState is flat pointer-free Marshal-compatible data. Export optional setup(App *, AppState *) and draw(App *, AppState *). No manual ABI size/version exports, globals for fonts, or microui initialization. Recursion is banned: always use iterative traversals with explicit bounded limits. UI helpers accept App * and return frame-scoped widget pointers. Host settings are separate from AppState. Setup is not rerun on hot reload. See GUEST_API_PLAN.md for current limits. For UI and data display, follow Edward Tufte's *The Visual Display of Quantitative Information* (high data-ink ratio, minimal chrome/chartjunk, proportional visual encodings, direct labeling, and restrained purposeful color), and ensure dropdowns always preview live on hover.
 
 ## Inspect and iterate
 - `reload [force]`: compile/migrate without restarting Host.

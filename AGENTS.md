@@ -48,7 +48,16 @@ Notes:
 
 ## 5. Guest rules & verification
 - Apps define flat POD `AppState` in `app_state.h`, plus optional `setup(App *, AppState *)` and required `draw(App *, AppState *)` in `app.c` (`#include "fastc.h"`).
+- **No recursion:** Recursion is banned; always write tree/graph/layout traversals iteratively with explicit bounded stacks and limits.
 - `ui_clicked` fires on press. Use `undo_push(app, ptr, size)` before mutating `AppState`.
 - `make test-modules` tests `apps/demo` across two generations with a fixed click at `(50, 70)` on `+ Increment` (keep the `+ Increment` button covering `(50, 70)`).
-- Full test suite: `make test-ui test-render test-recovery test-project test-modules`.
+- Full test suite: `make test-ui test-treemap test-render test-recovery test-project test-modules`.
 - Deeper docs (only if needed): `docs/WORKFLOW.md`, `docs/RECOVERY_CONTRACT.md`, `include/fastc.h`.
+
+## 6. UI & data display style
+- Use Edward Tufte's *The Visual Display of Quantitative Information* as the guiding inspiration for UI design and data display:
+  - **Maximize data-ink ratio:** Spend pixels on real data, not decorative borders, heavy chrome, or chartjunk.
+  - **Proportional integrity:** Areas, lengths, and scales must match the underlying quantities honestly (no distorted proportions).
+  - **Direct labeling & layering:** Label data directly where readable instead of relying on detached legends; use subtle value/luminance contrast and hairline separation rather than loud boxes.
+  - **High density, restrained color:** Favor muted neutral backgrounds with purposeful, low-saturation accents reserved for meaningful distinctions or active selection.
+  - **Live-preview dropdowns:** Dropdowns must always update live — hovering (or keyboard-highlighting) an option immediately updates the display to preview what it will look like if selected, reverting cleanly on cancel/Esc.

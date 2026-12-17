@@ -63,11 +63,16 @@ test-render:
 	  -Wl,--gc-sections -lm -o build/guest-render-test
 	./build/guest-render-test
 
-.PHONY: test-ui
+.PHONY: test-ui test-treemap
 test-ui:
 	@mkdir -p build
 	$(CC) -O0 -Wall -Wextra $(HOST_INC) tests/ui_test.c host/ui.c third_party/microui/microui.c -lm -o build/ui-test
 	./build/ui-test
+
+test-treemap:
+	@mkdir -p build
+	$(CC) -O0 -Wall -Wextra $(HOST_INC) tests/treemap_test.c -lm -o build/treemap-test
+	./build/treemap-test
 
 run-demo: fastc
 	./bin/fastc --app apps/demo
