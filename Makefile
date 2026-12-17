@@ -35,7 +35,7 @@ $(TEXT_OPS_OBJ): host/text_ops.c include/fastc_text.h
 # Single binary: host (`bin/fastc --app ...`), MCP proxy (`bin/fastc mcp ...`)
 fastc: $(UNRAVEL_LIB) $(TEXT_OPS_OBJ)
 	@mkdir -p bin
-	$(CC) -O0 -Wall -Wextra -rdynamic -DUSE_LIBTCC_JIT -DFASTC_TCC_DIR='"$(HOME)/.local/lib/tcc"' $(HOST_INC) -o bin/fastc $(HOST_SRCS) $(TEXT_OPS_OBJ) host/modules.c host/launcher.c host/project.c host/project_store.c -Wl,--no-as-needed -latomic $(UNRAVEL_LIB) $(HOME)/.local/lib/libtcc.a $(LIBS) -ldl -lasound
+	$(CC) -O0 -Wall -Wextra -rdynamic -DUSE_LIBTCC_JIT -DFASTC_TCC_DIR='"$(HOME)/.local/lib/tcc"' $(HOST_INC) -o bin/fastc $(HOST_SRCS) $(TEXT_OPS_OBJ) host/modules.c host/launcher.c host/project.c host/project_store.c host/git.c -Wl,--no-as-needed -latomic $(UNRAVEL_LIB) $(HOME)/.local/lib/libtcc.a $(LIBS) -ldl -lasound
 
 all: fastc prof-dump
 

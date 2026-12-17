@@ -474,6 +474,12 @@ int cmd_execute_line(char *cmd_line, FILE *reply, FrameInput *in_template, Input
             for (int i = 0; i < v->prefs.hidden_count && i < PROJECT_HIDDEN_MAX; ++i)
                 fprintf(reply,"HIDDEN %s\n",v->prefs.hidden_paths[i]);
         }
+        else if (!strcmp(op,"git")) {
+            fprintf(reply,"OK available=%d scanning=%d branch=%s max_commits=%u modified=%d added=%d untracked=%d conflicts=%d authors=%d\n",
+                    v->git_available,v->git_scanning,v->git_branch,v->git_max_commits,
+                    v->git_modified_files,v->git_added_files,v->git_untracked_files,
+                    v->git_conflict_files,v->git_author_count);
+        }
         else if (g_rt.timeline_paused || !host_supervisor_alive()) fprintf(reply,"ERR project_not_live\n");
         else if (project_request(op)) fprintf(reply,"OK project_updated next_tick=1\n");
         else fprintf(reply,"ERR project %s\n",project_current()->status);

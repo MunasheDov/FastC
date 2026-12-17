@@ -1,6 +1,7 @@
 #define _XOPEN_SOURCE 700
 #include "project.h"
 #include "project_store.h"
+#include "git.h"
 #include "fastc_prof.h"
 
 #include <dirent.h>
@@ -19,6 +20,32 @@
 static ProjectView current, next;
 static long long deadline;
 static int poll_error;
+static unsigned long long applied_git_sequence;
+static uint64_t last_git_stamp;
+
+static uint64_t compute_git_stamp(const char *root)
+{
+    if (!root || !*root) return 0;
+    static const char *const probes[3] = { ".git", ".git/HEAD", ".git/index" };
+    uint64_t stamp = 14695981039346656037ULL;
+    for (int index = 0; index < 3; ++index) {
+        char probe_path[2048];
+        if (snprintf(probe_path, sizeof probe_path, "%s/%s", root, probes[index]) >= (int)sizeof probe_path)
+            continue;
+        struct stat entry_stat;
+        if (stat(probe_path, &entry_stat) == 0) {
+            uint64_t values[3] = {
+                (uint64_t)entry_stat.st_mtim.tv_sec,
+                (uint64_t)entry_stat.st_mtim.tv_nsec,
+                (uint64_t)entry_stat.st_size,
+            };
+            for (int field = 0; field < 3; ++field) {
+                stamp = (stamp ^ values[field]) * 1099511628211ULL;
+            }
+        }
+    }
+    return stamp;
+}
 
 /* Open-addressed file metrics cache keyed by (dev, ino) so refresh polls
  * skip unchanged files on large repositories. */
@@ -656,7 +683,20 @@ static int fail(const char *message)
 static void publish(void)
 {
     fastc_prof_begin("project_publish");
+    int git_changed = (current.git_revision == 0 ||
+                       next.git_available != current.git_available ||
+                       next.git_scanning != current.git_scanning ||
+                       next.git_max_commits != current.git_max_commits ||
+                       next.git_oldest_commit != current.git_oldest_commit ||
+                       next.git_newest_commit != current.git_newest_commit ||
+                       next.git_modified_files != current.git_modified_files ||
+                       next.git_added_files != current.git_added_files ||
+                       next.git_untracked_files != current.git_untracked_files ||
+                       next.git_conflict_files != current.git_conflict_files ||
+                       next.git_author_count != current.git_author_count ||
+                       strcmp(next.git_branch, current.git_branch) != 0);
     int tree_changed = (current.tree_revision == 0 ||
+                        git_changed ||
                         next.tree_count != current.tree_count ||
                         next.tree_truncated != current.tree_truncated ||
                         next.tree_names_used != current.tree_names_used ||
@@ -671,6 +711,7 @@ static void publish(void)
     next.revision = current.revision + 1;
     next.tree_revision = tree_changed ? (current.tree_revision + 1) : current.tree_revision;
     next.source_revision = source_changed ? (current.source_revision + 1) : current.source_revision;
+    next.git_revision = git_changed ? (current.git_revision + 1) : current.git_revision;
     current = next;
     fastc_prof_end();
 }
@@ -796,6 +837,10 @@ static int open_project(const char *path, int initial)
     load_hue_rules();
     project_store_load_preferences(next.root, &next.prefs);
     next.prefs_revision = current.prefs_revision + 1;
+    applied_git_sequence = 0;
+    last_git_stamp = compute_git_stamp(next.root);
+    git_service_set_root(next.root);
+    next.git_scanning = 1;
     char selected[1024] = "";
     int saved = project_store_load(next.root, selected);
     if (!saved && initial) strcpy(selected, "apps/demo/app.c");
@@ -823,11 +868,21 @@ static void refresh(void)
     }
     scan_tree();
     load_hue_rules();
+    git_service_apply(&next, &applied_git_sequence);
     if (*current.selected && !read_source(current.selected)) {
         next.length = 0;
         memset(next.source, 0, sizeof next.source);
         error = 1;
         strcpy(next.status, "Selected source unavailable");
+    }
+    uint64_t git_stamp = compute_git_stamp(next.root);
+    int files_changed = (next.tree_count != current.tree_count ||
+                         next.tree_names_used != current.tree_names_used ||
+                         next.length != current.length ||
+                         (next.tree_count > 0 && memcmp(next.tree, current.tree, (size_t)next.tree_count * sizeof(ProjectTreeNode)) != 0));
+    if (git_stamp != last_git_stamp || (current.git_available && files_changed)) {
+        last_git_stamp = git_stamp;
+        git_service_request_refresh();
     }
     /* Keep request diagnostics until the underlying view changes. */
     if (!error && !poll_error && !*next.status) {
@@ -849,6 +904,11 @@ const ProjectView *project_current(void)
         char paths[8][1024];
         if ((project_store_recent(paths) <= 0 || !open_project(paths[0], 0)) &&
             !open_project(".", 1)) fail("Cannot open working directory");
+    } else if (*current.root && git_service_has_update(applied_git_sequence)) {
+        next = current;
+        git_service_apply(&next, &applied_git_sequence);
+        if (memcmp(&next, &current, sizeof next)) publish();
+        return &current;
     } else if (ms < deadline) return &current;
     else if (*current.root) refresh();
     deadline = ms + (current.tree_count >= 512 ? 2000 : 200);
@@ -967,6 +1027,11 @@ int project_request(const char *command)
         next.prefs = updated;
         if (!project_store_save_preferences(next.root, &next.prefs))
             strcpy(next.status, "Could not save project preferences");
+    } else if (!strcmp(command, "git-refresh")) {
+        git_service_request_refresh();
+    } else if (!strcmp(command, "git-sync")) {
+        git_service_sync(3000);
+        git_service_apply(&next, &applied_git_sequence);
     } else return fail("Unknown project request");
     publish();
     return 1;

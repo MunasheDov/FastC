@@ -7,6 +7,15 @@
 #define PROJECT_HUE_RULES_MAX 64
 #define PROJECT_HIDDEN_MAX 32
 #define PROJECT_HIDDEN_PATH_MAX 256
+#define PROJECT_GIT_AUTHORS_MAX 64
+
+enum {
+    PROJECT_GIT_NONE = 0,
+    PROJECT_GIT_MODIFIED = 1,
+    PROJECT_GIT_ADDED = 2,
+    PROJECT_GIT_UNTRACKED = 3,
+    PROJECT_GIT_CONFLICT = 4,
+};
 
 typedef struct {
     int loaded;
@@ -36,6 +45,12 @@ typedef struct {
     unsigned lines;
     unsigned code_lines;
     unsigned statements;
+    unsigned char git_status;
+    unsigned char reserved_pad;
+    unsigned short git_commits;
+    unsigned short git_author_index;
+    unsigned short git_dirty_files;
+    unsigned git_last_commit;
 } ProjectTreeNode;
 
 typedef struct {
@@ -43,6 +58,7 @@ typedef struct {
     unsigned long long tree_revision;
     unsigned long long source_revision;
     unsigned long long prefs_revision;
+    unsigned long long git_revision;
     char root[1024], directory[1024], selected[1024], status[256];
     int recent_count, entry_count;
     char recent[8][1024];
@@ -61,6 +77,19 @@ typedef struct {
     int hue_rule_count;
     ProjectHueRule hue_rules[PROJECT_HUE_RULES_MAX];
     ProjectPreferences prefs;
+    int git_available;
+    int git_scanning;
+    char git_branch[64];
+    unsigned git_now;
+    unsigned git_max_commits;
+    unsigned git_oldest_commit;
+    unsigned git_newest_commit;
+    int git_modified_files;
+    int git_added_files;
+    int git_untracked_files;
+    int git_conflict_files;
+    int git_author_count;
+    char git_authors[PROJECT_GIT_AUTHORS_MAX][48];
 } ProjectView;
 /* Requests: complete <path prefix>, open <root>, cd <relative directory>,
  * select <relative file>, prefs <metric> <color> <wrappers> <binaries>[\t<hidden>...]. */
