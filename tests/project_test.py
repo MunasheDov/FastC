@@ -327,12 +327,17 @@ with tempfile.TemporaryDirectory() as tmp:
                     colors = cmd('project colors')
                     assert 'HUE .c 15.0' in colors and 'HUE .zig 125.0 0.140' in colors, colors
 
+                    # Leave distinct treemap preferences saved and verify persistence in run 1.
+                    cmd(f'input rclick {sub_x} {sub_y}')
+                    cmd('step 1')
+                    cmd('input click-widget binaries_toggle')
+                    cmd('step 1')
                     cmd('input click-widget wrappers_toggle')
                     cmd('step 1')
-                    assert state_fields()['hide_wrappers'] == '1', state_fields()
-                    cmd('input click-widget wrappers_toggle')
                     cmd('step 1')
-                    assert state_fields()['hide_wrappers'] == '0', state_fields()
+                    prefs_info = cmd('project prefs')
+                    assert 'loaded=1 metric=3 color_mode=1 hide_wrappers=1 hide_binaries=1 hidden=1' in prefs_info, prefs_info
+                    assert 'HIDDEN sub\n' in prefs_info, prefs_info
 
                     cmd('project select test.c')
                     cmd('step 1')
@@ -342,6 +347,10 @@ with tempfile.TemporaryDirectory() as tmp:
                     idle_after = re.search(r'committed_tick=(\d+)', cmd('status')).group(1)
                     assert idle_after == idle_before, (idle_before, idle_after)
                 else:
+                    restored = state_fields()
+                    assert restored['metric'] == '3' and restored['color_mode'] == '1', restored
+                    assert restored['hide_wrappers'] == '1' and restored['hide_binaries'] == '1', restored
+                    assert restored['hidden_count'] == '1', restored
                     src.unlink()
                     time.sleep(.3)
                     assert 'unavailable' in cmd('project status')

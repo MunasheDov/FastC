@@ -5,6 +5,18 @@
 #define PROJECT_TREE_DEPTH_MAX 24
 #define PROJECT_TREE_NAMES_MAX 524288
 #define PROJECT_HUE_RULES_MAX 64
+#define PROJECT_HIDDEN_MAX 32
+#define PROJECT_HIDDEN_PATH_MAX 256
+
+typedef struct {
+    int loaded;
+    int metric;
+    int color_mode;
+    int hide_wrappers;
+    int hide_binaries;
+    int hidden_count;
+    char hidden_paths[PROJECT_HIDDEN_MAX][PROJECT_HIDDEN_PATH_MAX];
+} ProjectPreferences;
 
 typedef struct {
     char ext[24];    /* lowercase extension (".c") or exact basename ("makefile") */
@@ -30,6 +42,7 @@ typedef struct {
     unsigned long long revision;
     unsigned long long tree_revision;
     unsigned long long source_revision;
+    unsigned long long prefs_revision;
     char root[1024], directory[1024], selected[1024], status[256];
     int recent_count, entry_count;
     char recent[8][1024];
@@ -47,8 +60,10 @@ typedef struct {
     char tree_names[PROJECT_TREE_NAMES_MAX];
     int hue_rule_count;
     ProjectHueRule hue_rules[PROJECT_HUE_RULES_MAX];
+    ProjectPreferences prefs;
 } ProjectView;
-/* Requests: complete <path prefix>, open <root>, cd <relative directory>, select <relative file>. */
+/* Requests: complete <path prefix>, open <root>, cd <relative directory>,
+ * select <relative file>, prefs <metric> <color> <wrappers> <binaries>[\t<hidden>...]. */
 typedef struct {
     const ProjectView *view;
     void (*request)(const char *command);

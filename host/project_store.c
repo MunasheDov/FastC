@@ -171,3 +171,146 @@ int project_store_recent(char paths[8][1024]) {
     closedir(d);
     return count;
 }
+
+static void preferences_filename(const char *root, char name[40]) {
+    unsigned long long hash = 14695981039346656037ULL;
+    while (*root) hash = (hash ^ (unsigned char)*root++) * 1099511628211ULL;
+    snprintf(name, 40, "prefs-%016llx.conf", hash);
+}
+
+static int valid_hidden_path(const char *path) {
+    if (!path || !*path || path[0] == '/') return 0;
+    size_t length = 0;
+    while (path[length]) {
+        unsigned char byte = (unsigned char)path[length];
+        if (byte < 32 || byte == 127) return 0;
+        if (length + 1 >= PROJECT_HIDDEN_PATH_MAX) return 0;
+        if (path[length] == '.' && path[length + 1] == '.' &&
+            (length == 0 || path[length - 1] == '/') &&
+            (path[length + 2] == '\0' || path[length + 2] == '/'))
+            return 0;
+        length++;
+    }
+    return length > 0;
+}
+
+static int clamp_int(int value, int low, int high) {
+    if (value < low) return low;
+    if (value > high) return high;
+    return value;
+}
+
+static int write_all(int file_descriptor, const char *buffer, size_t length) {
+    size_t written = 0;
+    while (written < length) {
+        ssize_t count = write(file_descriptor, buffer + written, length - written);
+        if (count < 0 && errno == EINTR) continue;
+        if (count <= 0) return 0;
+        written += (size_t)count;
+    }
+    return 1;
+}
+
+int project_store_save_preferences(const char *root, const ProjectPreferences *preferences) {
+    char canonical_root[1024];
+    char state_directory[PATH_MAX];
+    char temp_path[PATH_MAX];
+    char destination_path[PATH_MAX];
+    char file_name[40];
+    if (!preferences || !canonical(root, canonical_root) || !directory(state_directory, 1)) return 0;
+    preferences_filename(canonical_root, file_name);
+    if (snprintf(destination_path, sizeof destination_path, "%s/%s", state_directory, file_name) >= PATH_MAX ||
+        snprintf(temp_path, sizeof temp_path, "%s/.prefs-XXXXXX", state_directory) >= PATH_MAX)
+        return 0;
+
+    char output[16384];
+    int used = snprintf(output, sizeof output,
+                        "root=%s\nmetric=%d\ncolor_mode=%d\nhide_wrappers=%d\nhide_binaries=%d\n",
+                        canonical_root,
+                        clamp_int(preferences->metric, 0, 3),
+                        clamp_int(preferences->color_mode, 0, 4),
+                        preferences->hide_wrappers ? 1 : 0,
+                        preferences->hide_binaries ? 1 : 0);
+    if (used < 0 || (size_t)used >= sizeof output) return 0;
+
+    int hidden_count = clamp_int(preferences->hidden_count, 0, PROJECT_HIDDEN_MAX);
+    for (int index = 0; index < hidden_count; ++index) {
+        if (!valid_hidden_path(preferences->hidden_paths[index])) continue;
+        int added = snprintf(output + used, sizeof output - (size_t)used,
+                             "hidden=%s\n", preferences->hidden_paths[index]);
+        if (added < 0 || (size_t)(used + added) >= sizeof output) return 0;
+        used += added;
+    }
+
+    int file_descriptor = mkstemp(temp_path);
+    if (file_descriptor < 0) return 0;
+    int ok = write_all(file_descriptor, output, (size_t)used);
+    if (close(file_descriptor) || !ok || rename(temp_path, destination_path)) {
+        unlink(temp_path);
+        return 0;
+    }
+    return 1;
+}
+
+int project_store_load_preferences(const char *root, ProjectPreferences *preferences) {
+    if (!preferences) return 0;
+    memset(preferences, 0, sizeof *preferences);
+
+    char canonical_root[1024];
+    char state_directory[PATH_MAX];
+    char file_path[PATH_MAX];
+    char file_name[40];
+    if (!canonical(root, canonical_root) || !directory(state_directory, 0)) return 0;
+    preferences_filename(canonical_root, file_name);
+    if (snprintf(file_path, sizeof file_path, "%s/%s", state_directory, file_name) >= PATH_MAX)
+        return 0;
+
+    int file_descriptor = open(file_path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+    if (file_descriptor < 0) return 0;
+    struct stat file_stat;
+    char buffer[16384];
+    size_t total = 0;
+    int ok = !fstat(file_descriptor, &file_stat) && S_ISREG(file_stat.st_mode) &&
+             file_stat.st_uid == geteuid() && file_stat.st_size > 0 &&
+             file_stat.st_size < (off_t)sizeof buffer;
+    while (ok && total + 1 < sizeof buffer) {
+        ssize_t count = read(file_descriptor, buffer + total, sizeof buffer - 1 - total);
+        if (count < 0 && errno == EINTR) continue;
+        if (count <= 0) break;
+        total += (size_t)count;
+    }
+    close(file_descriptor);
+    if (!ok || total == 0) return 0;
+    buffer[total] = '\0';
+
+    ProjectPreferences parsed = {0};
+    int root_matched = 0;
+    char *cursor = buffer;
+    while (*cursor) {
+        char *line_end = strchr(cursor, '\n');
+        if (line_end) *line_end = '\0';
+        if (!strncmp(cursor, "root=", 5)) {
+            root_matched = !strcmp(cursor + 5, canonical_root);
+        } else if (!strncmp(cursor, "metric=", 7)) {
+            parsed.metric = clamp_int(atoi(cursor + 7), 0, 3);
+        } else if (!strncmp(cursor, "color_mode=", 11)) {
+            parsed.color_mode = clamp_int(atoi(cursor + 11), 0, 4);
+        } else if (!strncmp(cursor, "hide_wrappers=", 14)) {
+            parsed.hide_wrappers = atoi(cursor + 14) != 0;
+        } else if (!strncmp(cursor, "hide_binaries=", 14)) {
+            parsed.hide_binaries = atoi(cursor + 14) != 0;
+        } else if (!strncmp(cursor, "hidden=", 7)) {
+            const char *hidden = cursor + 7;
+            if (parsed.hidden_count < PROJECT_HIDDEN_MAX && valid_hidden_path(hidden)) {
+                size_t length = strlen(hidden);
+                memcpy(parsed.hidden_paths[parsed.hidden_count++], hidden, length + 1);
+            }
+        }
+        if (!line_end) break;
+        cursor = line_end + 1;
+    }
+    if (!root_matched) return 0;
+    parsed.loaded = 1;
+    *preferences = parsed;
+    return 1;
+}

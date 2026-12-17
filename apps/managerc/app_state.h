@@ -55,4 +55,6 @@ typedef struct {
     int32 nav_hist[32];
     int32 nav_len;
     int32 nav_pos;
+    uint64 applied_prefs_revision;
+    uint64 synced_prefs_hash;
 } AppState;

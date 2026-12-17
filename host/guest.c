@@ -39,7 +39,7 @@ typedef struct {
     /* Sidecar to GMSG_STATE_BLOB / GMSG_RESTORE, never in the disk blob. */
     size_t undo_bytes;
     _Alignas(16) unsigned char undo[GMSG_MAX_PAYLOAD];
-    char project_command[2048]; /* last request staged with the frame */
+    char project_command[8192]; /* last request staged with the frame */
     U64 tick;
     int gen;
     size_t bytes;

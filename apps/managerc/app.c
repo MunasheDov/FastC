@@ -249,6 +249,7 @@ void draw(App *app, AppState *st) {
             st->nav_pos = 0;
         }
     }
+    treemap_preferences_hydrate(st, v);
     band(app,"toolbar",36,6);
     int open = action(app,ui_button(app,"open","Open  Ctrl+O"),108,1,st->modal);
     int recent = action(app,ui_button(app,"recent","Recent"),64,0,st->modal);
@@ -410,6 +411,7 @@ void draw(App *app, AppState *st) {
     rev->color = DIM_FG;
     ui_end(app);
     if (st->modal) dialog(app,st,api);
+    treemap_preferences_flush(st, api);
     app->window.event_driven = (st->files_velocity == 0.0f && st->source_velocity == 0.0f &&
                                 !st->pending && st->drag == 0);
     ui_end(app);

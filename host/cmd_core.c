@@ -467,6 +467,13 @@ int cmd_execute_line(char *cmd_line, FILE *reply, FrameInput *in_template, Input
             for (int i = 0; i < v->hue_rule_count; ++i)
                 fprintf(reply,"HUE %s %.1f %.3f\n",v->hue_rules[i].ext,v->hue_rules[i].hue_deg,v->hue_rules[i].chroma);
         }
+        else if (!strcmp(op,"prefs")) {
+            fprintf(reply,"OK loaded=%d metric=%d color_mode=%d hide_wrappers=%d hide_binaries=%d hidden=%d\n",
+                    v->prefs.loaded,v->prefs.metric,v->prefs.color_mode,
+                    v->prefs.hide_wrappers,v->prefs.hide_binaries,v->prefs.hidden_count);
+            for (int i = 0; i < v->prefs.hidden_count && i < PROJECT_HIDDEN_MAX; ++i)
+                fprintf(reply,"HIDDEN %s\n",v->prefs.hidden_paths[i]);
+        }
         else if (g_rt.timeline_paused || !host_supervisor_alive()) fprintf(reply,"ERR project_not_live\n");
         else if (project_request(op)) fprintf(reply,"OK project_updated next_tick=1\n");
         else fprintf(reply,"ERR project %s\n",project_current()->status);

@@ -794,6 +794,8 @@ static int open_project(const char *path, int initial)
     if (!browse("")) return 0;
     scan_tree();
     load_hue_rules();
+    project_store_load_preferences(next.root, &next.prefs);
+    next.prefs_revision = current.prefs_revision + 1;
     char selected[1024] = "";
     int saved = project_store_load(next.root, selected);
     if (!saved && initial) strcpy(selected, "apps/demo/app.c");
@@ -894,6 +896,49 @@ static void complete(const char *query)
     free(full);
 }
 
+static int parse_preferences_command(const char *arguments, ProjectPreferences *preferences)
+{
+    ProjectPreferences parsed = {0};
+    const char *cursor = arguments;
+    int values[4];
+    for (int index = 0; index < 4; ++index) {
+        while (*cursor == ' ') cursor++;
+        if (!*cursor) return 0;
+        char *end = NULL;
+        errno = 0;
+        long number = strtol(cursor, &end, 10);
+        if (errno || end == cursor || (*end != ' ' && *end != '\t' && *end != '\0')) return 0;
+        values[index] = (int)number;
+        cursor = end;
+    }
+    parsed.loaded = 1;
+    parsed.metric = values[0] < 0 ? 0 : (values[0] > 3 ? 3 : values[0]);
+    parsed.color_mode = values[1] < 0 ? 0 : (values[1] > 4 ? 4 : values[1]);
+    parsed.hide_wrappers = values[2] != 0;
+    parsed.hide_binaries = values[3] != 0;
+
+    while (*cursor == ' ') cursor++;
+    while (*cursor == '\t') {
+        cursor++;
+        const char *segment_end = strchr(cursor, '\t');
+        size_t segment_length = segment_end ? (size_t)(segment_end - cursor) : strlen(cursor);
+        if (segment_length > 0 && segment_length < PROJECT_HIDDEN_PATH_MAX &&
+            parsed.hidden_count < PROJECT_HIDDEN_MAX) {
+            char candidate[PROJECT_HIDDEN_PATH_MAX];
+            memcpy(candidate, cursor, segment_length);
+            candidate[segment_length] = '\0';
+            if (candidate[0] != '/') {
+                memcpy(parsed.hidden_paths[parsed.hidden_count++], candidate, segment_length + 1);
+            }
+        }
+        if (!segment_end) break;
+        cursor = segment_end;
+    }
+
+    *preferences = parsed;
+    return 1;
+}
+
 int project_request(const char *command)
 {
     if (!current.revision) project_current();
@@ -915,6 +960,13 @@ int project_request(const char *command)
     } else if (!strncmp(command, "select ", 7)) {
         if (!read_source(command + 7)) return fail("Cannot read text file within project");
         persist();
+    } else if (!strncmp(command, "prefs ", 6)) {
+        ProjectPreferences updated;
+        if (!parse_preferences_command(command + 6, &updated))
+            return fail("Invalid project preferences");
+        next.prefs = updated;
+        if (!project_store_save_preferences(next.root, &next.prefs))
+            strcpy(next.status, "Could not save project preferences");
     } else return fail("Unknown project request");
     publish();
     return 1;

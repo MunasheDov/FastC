@@ -393,6 +393,80 @@ static U64 tm_hidden_signature(const AppState *st) {
     return h;
 }
 
+static U64 treemap_preferences_signature(const AppState *state, const ProjectView *view) {
+    U64 hash = 0xcbf29ce484222325ULL;
+    hash = (hash ^ (U64)(U32)state->metric) * 0x100000001b3ULL;
+    hash = (hash ^ (U64)(U32)state->color_mode) * 0x100000001b3ULL;
+    hash = (hash ^ (U64)(U32)(state->hide_wrappers != 0)) * 0x100000001b3ULL;
+    hash = (hash ^ (U64)(U32)(state->hide_binaries != 0)) * 0x100000001b3ULL;
+    int hidden_count = Clamp(0, state->hidden_count, TM_HIDDEN_MAX);
+    hash = (hash ^ (U64)(U32)hidden_count) * 0x100000001b3ULL;
+    for (int index = 0; index < hidden_count; ++index) {
+        char relative_path[PROJECT_HIDDEN_PATH_MAX];
+        int length = tm_relpath(view, state->hidden_nodes[index], relative_path, sizeof(relative_path));
+        for (int pos = 0; pos < length; ++pos) {
+            hash = (hash ^ (U64)(U8)relative_path[pos]) * 0x100000001b3ULL;
+        }
+        hash = (hash ^ 0xffULL) * 0x100000001b3ULL;
+    }
+    return hash;
+}
+
+static void treemap_preferences_hydrate(AppState *state, const ProjectView *view) {
+    if (!view || view->prefs_revision == 0 || view->prefs_revision == state->applied_prefs_revision) return;
+    if (view->prefs.loaded) {
+        state->metric = Clamp(0, view->prefs.metric, METRIC_COUNT - 1);
+        state->preview_metric = state->metric;
+        state->color_mode = Clamp(0, view->prefs.color_mode, COLOR_MODE_COUNT - 1);
+        state->preview_color = state->color_mode;
+        state->hide_wrappers = view->prefs.hide_wrappers != 0;
+        state->hide_binaries = view->prefs.hide_binaries != 0;
+        state->hidden_count = 0;
+        int saved_count = Clamp(0, view->prefs.hidden_count, PROJECT_HIDDEN_MAX);
+        for (int index = 0; index < saved_count && state->hidden_count < TM_HIDDEN_MAX; ++index) {
+            int node_index = tm_find_by_relpath(view, view->prefs.hidden_paths[index]);
+            if (node_index > 0 && !tm_is_hidden(state, node_index)) {
+                state->hidden_nodes[state->hidden_count++] = node_index;
+            }
+        }
+    } else {
+        state->hidden_count = 0;
+    }
+    state->applied_prefs_revision = view->prefs_revision;
+    state->synced_prefs_hash = treemap_preferences_signature(state, view);
+}
+
+static void treemap_preferences_flush(AppState *state, const ProjectAPI *api) {
+    if (!api || !api->view || !api->request || state->pending || state->modal) return;
+    const ProjectView *view = api->view;
+    if (view->prefs_revision == 0 || view->prefs_revision != state->applied_prefs_revision) return;
+    U64 current_hash = treemap_preferences_signature(state, view);
+    if (current_hash == state->synced_prefs_hash) return;
+
+    char command[8192];
+    StrBuf buffer = sb_from_buf(command, sizeof(command));
+    sb_cstr(&buffer, "prefs ");
+    sb_u64(&buffer, (U64)(U32)Clamp(0, state->metric, METRIC_COUNT - 1));
+    sb_char(&buffer, ' ');
+    sb_u64(&buffer, (U64)(U32)Clamp(0, state->color_mode, COLOR_MODE_COUNT - 1));
+    sb_char(&buffer, ' ');
+    sb_u64(&buffer, (U64)(U32)(state->hide_wrappers != 0));
+    sb_char(&buffer, ' ');
+    sb_u64(&buffer, (U64)(U32)(state->hide_binaries != 0));
+
+    int hidden_count = Clamp(0, state->hidden_count, TM_HIDDEN_MAX);
+    for (int index = 0; index < hidden_count; ++index) {
+        char relative_path[PROJECT_HIDDEN_PATH_MAX];
+        int length = tm_relpath(view, state->hidden_nodes[index], relative_path, sizeof(relative_path));
+        if (length > 0 && buffer.len + (U64)length + 2 < sizeof(command)) {
+            sb_char(&buffer, '\t');
+            sb_cstr(&buffer, relative_path);
+        }
+    }
+    api->request(command);
+    state->synced_prefs_hash = current_hash;
+}
+
 /* Assign top-level directory group rank & sub-depth iteratively under zoom root. */
 static void tm_assign_dir_groups(const ProjectView *v, int zoom) {
     int n = v->tree_count;
