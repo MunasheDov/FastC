@@ -40,7 +40,7 @@ build/treemap_ops.o: host/treemap_ops.c include/treemap.h
 # Single binary: host (`bin/fastc --app ...`), MCP proxy (`bin/fastc mcp ...`)
 fastc: $(UNRAVEL_LIB) $(KERNEL_OBJS)
 	@mkdir -p bin
-	$(CC) -O0 -Wall -Wextra -rdynamic -DUSE_LIBTCC_JIT -DFASTC_TCC_DIR='"$(HOME)/.local/lib/tcc"' $(HOST_INC) -o bin/fastc $(HOST_SRCS) $(KERNEL_OBJS) host/modules.c host/launcher.c host/project.c host/project_store.c host/git.c -Wl,--no-as-needed -latomic $(UNRAVEL_LIB) $(HOME)/.local/lib/libtcc.a $(LIBS) -ldl -lasound
+	$(CC) -O0 -Wall -Wextra -rdynamic -DUSE_LIBTCC_JIT -DFASTC_TCC_DIR='"$(HOME)/.local/lib/tcc"' $(HOST_INC) -o bin/fastc $(HOST_SRCS) $(KERNEL_OBJS) host/modules.c host/launcher.c host/project.c host/project_store.c host/git.c host/lanes.c -Wl,--no-as-needed -latomic $(UNRAVEL_LIB) $(HOME)/.local/lib/libtcc.a $(LIBS) -ldl -lasound
 
 all: fastc prof-dump
 

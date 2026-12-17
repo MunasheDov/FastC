@@ -1014,8 +1014,13 @@ static void tm_custom_draw(App *app, mu_Rect bounds, void *data) {
 
     if (tm->tile_count == 0) {
         const char *mname = METRIC_LABELS[Clamp(0, tm->metric, METRIC_COUNT - 1)];
-        app_text(app, (F32)(bounds.x + 14), (F32)(bounds.y + 16), bounds,
-                 MUTED_FG, 0, "No visible files with %s > 0 in this folder", mname);
+        if (v->tree_scanning) {
+            app_text(app, (F32)(bounds.x + 14), (F32)(bounds.y + 16), bounds,
+                     MUTED_FG, 0, "Scanning file metrics in parallel\xe2\x80\xa6");
+        } else {
+            app_text(app, (F32)(bounds.x + 14), (F32)(bounds.y + 16), bounds,
+                     MUTED_FG, 0, "No visible files with %s > 0 in this folder", mname);
+        }
         prof_end();
         return;
     }
@@ -1240,9 +1245,10 @@ static void treemap_pane(App *app, AppState *st, const ProjectAPI *api,
     int is_preview = (live_metric != st->metric) || (live_color != st->color_mode);
     char total_buf[48];
     tm_format_metric((unsigned)g_tm.root_total, live_metric, total_buf, sizeof(total_buf));
-    UIWidget *summary = ui_label(app, "tm_summary", "%d files  \xc2\xb7  %s%s%s",
+    UIWidget *summary = ui_label(app, "tm_summary", "%d files  \xc2\xb7  %s%s%s%s",
                                  g_tm.file_count, total_buf,
                                  is_preview ? "  [preview]" : "",
+                                 v->tree_scanning ? "  [scanning\xe2\x80\xa6]" : "",
                                  v->tree_truncated ? "  [capped]" : "");
     summary->width = ui_text_size();
     summary->height = ui_px(24);

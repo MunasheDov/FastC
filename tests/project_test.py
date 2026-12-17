@@ -464,6 +464,18 @@ with tempfile.TemporaryDirectory() as tmp:
                     assert state_fields()['metric'] == '2', state_fields()
                     chord('z')
                     assert state_fields()['metric'] != '2', state_fields()
+
+                    # Exercise two-phase SPMD background metric scan (>32 uncached files).
+                    batch_root = Path(tmp) / 'batch project'
+                    batch_root.mkdir()
+                    for idx in range(48):
+                        (batch_root / f'mod_{idx:02d}.c').write_text(f'int f{idx}(void) {{\n  return {idx};\n}}\n')
+                    cmd('project open ' + str(batch_root))
+                    cmd('project tree-sync')
+                    cmd('step 1')
+                    batch_tree = cmd('project tree')
+                    assert 'tree_count=49 truncated=0 scanning=0' in batch_tree, batch_tree
+                    assert 'lines=144 code_lines=144 statements=48' in batch_tree, batch_tree
             finally:
                 p.terminate()
                 p.wait(timeout=4)

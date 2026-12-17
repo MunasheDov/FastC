@@ -2,12 +2,14 @@
 #include "project.h"
 #include "project_store.h"
 #include "git.h"
+#include "lanes.h"
 #include "fastc_prof.h"
 
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -117,39 +119,66 @@ static int is_stmt_keyword(const char *w, int n)
     return 0;
 }
 
-/* Single linear pass over a file (bounded at 1 MiB) computing binary flag,
- * total lines, non-blank/non-comment code lines, and C/H statement count. */
-static void measure_file(int dir_fd, const char *name, const struct stat *st,
-                         unsigned char *out_binary, unsigned *out_lines,
-                         unsigned *out_code_lines, unsigned *out_statements)
+static int metric_cache_lookup(uint64_t dev, uint64_t ino,
+                               int64_t mtime_sec, int64_t mtime_nsec, uint64_t size,
+                               unsigned char *out_binary, unsigned *out_lines,
+                               unsigned *out_code_lines, unsigned *out_statements)
 {
-    uint64_t dev = (uint64_t)st->st_dev;
-    uint64_t ino = (uint64_t)st->st_ino;
-    int64_t msec = (int64_t)st->st_mtim.tv_sec;
-    int64_t mnsec = (int64_t)st->st_mtim.tv_nsec;
-    uint64_t sz = st->st_size > 0 ? (uint64_t)st->st_size : 0;
-
     uint32_t slot = metric_hash(dev, ino);
     for (int probe = 0; probe < 16; ++probe) {
-        MetricCacheEntry *e = &metric_cache[(slot + (uint32_t)probe) & (METRIC_CACHE_CAP - 1)];
-        if (e->valid && e->dev == dev && e->ino == ino) {
-            if (e->mtime_sec == msec && e->mtime_nsec == mnsec && e->size == sz) {
-                *out_binary = e->is_binary;
-                *out_lines = e->lines;
-                *out_code_lines = e->code_lines;
-                *out_statements = e->statements;
-                return;
+        MetricCacheEntry *entry = &metric_cache[(slot + (uint32_t)probe) & (METRIC_CACHE_CAP - 1)];
+        if (entry->valid && entry->dev == dev && entry->ino == ino) {
+            if (entry->mtime_sec == mtime_sec && entry->mtime_nsec == mtime_nsec && entry->size == size) {
+                *out_binary = entry->is_binary;
+                *out_lines = entry->lines;
+                *out_code_lines = entry->code_lines;
+                *out_statements = entry->statements;
+                return 1;
             }
+            return 0;
+        }
+    }
+    return 0;
+}
+
+static void metric_cache_store(uint64_t dev, uint64_t ino,
+                               int64_t mtime_sec, int64_t mtime_nsec, uint64_t size,
+                               unsigned char is_binary, unsigned lines,
+                               unsigned code_lines, unsigned statements)
+{
+    uint32_t slot = metric_hash(dev, ino);
+    MetricCacheEntry *destination = &metric_cache[slot];
+    for (int probe = 0; probe < 16; ++probe) {
+        MetricCacheEntry *entry = &metric_cache[(slot + (uint32_t)probe) & (METRIC_CACHE_CAP - 1)];
+        if (!entry->valid || (entry->dev == dev && entry->ino == ino)) {
+            destination = entry;
             break;
         }
     }
+    *destination = (MetricCacheEntry){
+        .dev = dev,
+        .ino = ino,
+        .mtime_sec = mtime_sec,
+        .mtime_nsec = mtime_nsec,
+        .size = size,
+        .valid = 1,
+        .is_binary = is_binary,
+        .lines = lines,
+        .code_lines = code_lines,
+        .statements = statements,
+    };
+}
 
+/* Reentrant single linear pass over an open file descriptor (bounded at 1 MiB)
+ * computing binary flag, lines, non-blank/non-comment code lines, and C statements. */
+static void measure_file_fd(int fd, const char *name,
+                            unsigned char *out_binary, unsigned *out_lines,
+                            unsigned *out_code_lines, unsigned *out_statements)
+{
     *out_binary = 0;
     *out_lines = 0;
     *out_code_lines = 0;
     *out_statements = 0;
-
-    int fd = openat(dir_fd, name, O_RDONLY | O_NONBLOCK | O_NOFOLLOW);
     if (fd < 0) return;
 
     int lang = classify_lang(name);
@@ -350,19 +379,261 @@ static void measure_file(int dir_fd, const char *name, const struct stat *st,
     *out_lines = lines;
     *out_code_lines = code_lines;
     *out_statements = statements;
+}
 
-    /* Store in cache (first matching or empty slot, else overwrite primary). */
-    MetricCacheEntry *dst = &metric_cache[slot];
-    for (int probe = 0; probe < 16; ++probe) {
-        MetricCacheEntry *e = &metric_cache[(slot + (uint32_t)probe) & (METRIC_CACHE_CAP - 1)];
-        if (!e->valid || (e->dev == dev && e->ino == ino)) { dst = e; break; }
+typedef struct {
+    int node_index;
+    unsigned path_offset;
+    unsigned name_offset;
+    uint64_t dev;
+    uint64_t ino;
+    int64_t mtime_sec;
+    int64_t mtime_nsec;
+    uint64_t size;
+    unsigned char is_binary;
+    unsigned lines;
+    unsigned code_lines;
+    unsigned statements;
+} MetricWorkItem;
+
+typedef struct {
+    unsigned long long generation;
+    char root[1024];
+    int count;
+    MetricWorkItem *items;
+    char *path_pool;
+    size_t path_pool_used;
+    size_t path_pool_capacity;
+} MetricBatch;
+
+static pthread_mutex_t metric_mutex = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t metric_request_condition = PTHREAD_COND_INITIALIZER;
+static pthread_cond_t metric_done_condition = PTHREAD_COND_INITIALIZER;
+static pthread_t metric_coordinator_thread;
+static LanePool *metric_lane_pool = NULL;
+static int metric_worker_started = 0;
+static int metric_worker_stopping = 0;
+static int metric_worker_busy = 0;
+static unsigned long long metric_requested_generation = 0;
+static unsigned long long metric_completed_generation = 0;
+static unsigned long long applied_metric_generation = 0;
+static MetricBatch *queued_metric_batch = NULL;
+static MetricBatch *completed_metric_batch = NULL;
+
+static void metric_batch_free(MetricBatch *batch)
+{
+    if (!batch) return;
+    free(batch->items);
+    free(batch->path_pool);
+    free(batch);
+}
+
+static MetricBatch *metric_batch_create(const char *root, unsigned long long generation)
+{
+    MetricBatch *batch = (MetricBatch *)calloc(1, sizeof(*batch));
+    if (!batch) return NULL;
+    batch->generation = generation;
+    snprintf(batch->root, sizeof batch->root, "%s", root ? root : "");
+    batch->items = (MetricWorkItem *)malloc(sizeof(MetricWorkItem) * PROJECT_TREE_MAX);
+    batch->path_pool_capacity = 256 * 1024;
+    batch->path_pool = (char *)malloc(batch->path_pool_capacity);
+    if (!batch->items || !batch->path_pool) {
+        metric_batch_free(batch);
+        return NULL;
     }
-    *dst = (MetricCacheEntry){
-        .dev = dev, .ino = ino,
-        .mtime_sec = msec, .mtime_nsec = mnsec, .size = sz,
-        .valid = 1, .is_binary = *out_binary,
-        .lines = lines, .code_lines = code_lines, .statements = statements,
+    return batch;
+}
+
+static int metric_batch_add(MetricBatch *batch, int node_index,
+                            const char *directory_path, size_t directory_path_length,
+                            const char *name, size_t name_length, const struct stat *entry_stat)
+{
+    if (!batch || batch->count >= PROJECT_TREE_MAX) return 0;
+    size_t full_length = directory_path_length + 1 + name_length;
+    size_t needed = batch->path_pool_used + full_length + 1;
+    if (needed > batch->path_pool_capacity) {
+        size_t new_capacity = batch->path_pool_capacity * 2;
+        while (new_capacity < needed) new_capacity *= 2;
+        if (new_capacity > 8 * 1024 * 1024) return 0;
+        char *grown = (char *)realloc(batch->path_pool, new_capacity);
+        if (!grown) return 0;
+        batch->path_pool = grown;
+        batch->path_pool_capacity = new_capacity;
+    }
+    unsigned path_offset = (unsigned)batch->path_pool_used;
+    memcpy(batch->path_pool + path_offset, directory_path, directory_path_length);
+    batch->path_pool[path_offset + directory_path_length] = '/';
+    memcpy(batch->path_pool + path_offset + directory_path_length + 1, name, name_length + 1);
+    batch->path_pool_used = needed;
+
+    batch->items[batch->count++] = (MetricWorkItem){
+        .node_index = node_index,
+        .path_offset = path_offset,
+        .name_offset = path_offset + (unsigned)(directory_path_length + 1),
+        .dev = (uint64_t)entry_stat->st_dev,
+        .ino = (uint64_t)entry_stat->st_ino,
+        .mtime_sec = (int64_t)entry_stat->st_mtim.tv_sec,
+        .mtime_nsec = (int64_t)entry_stat->st_mtim.tv_nsec,
+        .size = entry_stat->st_size > 0 ? (uint64_t)entry_stat->st_size : 0,
     };
+    return 1;
+}
+
+static void metric_lane_task(void *user_data)
+{
+    MetricBatch *batch = (MetricBatch *)user_data;
+    LaneRange range = lane_range((size_t)batch->count);
+    fastc_prof_begin("metric_lane_measure");
+    for (size_t index = range.first; index < range.one_past_last; ++index) {
+        MetricWorkItem *item = &batch->items[index];
+        const char *full_path = batch->path_pool + item->path_offset;
+        const char *file_name = batch->path_pool + item->name_offset;
+        int fd = open(full_path, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC);
+        if (fd >= 0) {
+            measure_file_fd(fd, file_name,
+                            &item->is_binary, &item->lines,
+                            &item->code_lines, &item->statements);
+        }
+    }
+    fastc_prof_end();
+    lane_sync();
+}
+
+static void *metric_coordinator_main(void *argument)
+{
+    (void)argument;
+    fastc_prof_thread_name("MetricScan0");
+    pthread_mutex_lock(&metric_mutex);
+    for (;;) {
+        while (!metric_worker_stopping && !queued_metric_batch) {
+            pthread_cond_wait(&metric_request_condition, &metric_mutex);
+        }
+        if (metric_worker_stopping) break;
+        MetricBatch *batch = queued_metric_batch;
+        queued_metric_batch = NULL;
+        metric_worker_busy = 1;
+        pthread_mutex_unlock(&metric_mutex);
+
+        fastc_prof_begin("metric_spmd_batch");
+        lane_pool_run(metric_lane_pool, metric_lane_task, batch);
+        fastc_prof_end();
+
+        pthread_mutex_lock(&metric_mutex);
+        metric_batch_free(completed_metric_batch);
+        completed_metric_batch = batch;
+        metric_completed_generation = batch->generation;
+        if (!queued_metric_batch) {
+            metric_worker_busy = 0;
+            pthread_cond_broadcast(&metric_done_condition);
+        }
+    }
+    metric_worker_busy = 0;
+    pthread_cond_broadcast(&metric_done_condition);
+    pthread_mutex_unlock(&metric_mutex);
+    fastc_prof_flush();
+    return NULL;
+}
+
+static void metric_worker_shutdown(void)
+{
+    pthread_mutex_lock(&metric_mutex);
+    if (!metric_worker_started) {
+        metric_batch_free(queued_metric_batch);
+        metric_batch_free(completed_metric_batch);
+        queued_metric_batch = NULL;
+        completed_metric_batch = NULL;
+        pthread_mutex_unlock(&metric_mutex);
+        return;
+    }
+    metric_worker_stopping = 1;
+    pthread_cond_broadcast(&metric_request_condition);
+    pthread_mutex_unlock(&metric_mutex);
+
+    pthread_join(metric_coordinator_thread, NULL);
+
+    pthread_mutex_lock(&metric_mutex);
+    metric_worker_started = 0;
+    metric_batch_free(queued_metric_batch);
+    metric_batch_free(completed_metric_batch);
+    queued_metric_batch = NULL;
+    completed_metric_batch = NULL;
+    lane_pool_destroy(metric_lane_pool);
+    metric_lane_pool = NULL;
+    pthread_mutex_unlock(&metric_mutex);
+}
+
+static void metric_worker_dispatch(MetricBatch *batch)
+{
+    pthread_mutex_lock(&metric_mutex);
+    if (!metric_worker_started) {
+        metric_worker_stopping = 0;
+        metric_lane_pool = lane_pool_create(0);
+        if (pthread_create(&metric_coordinator_thread, NULL, metric_coordinator_main, NULL) == 0) {
+            metric_worker_started = 1;
+            atexit(metric_worker_shutdown);
+        }
+    }
+    if (!metric_worker_started) {
+        pthread_mutex_unlock(&metric_mutex);
+        metric_lane_task(batch);
+        pthread_mutex_lock(&metric_mutex);
+        metric_batch_free(completed_metric_batch);
+        completed_metric_batch = batch;
+        metric_completed_generation = batch->generation;
+        metric_worker_busy = 0;
+        pthread_mutex_unlock(&metric_mutex);
+        return;
+    }
+    metric_batch_free(queued_metric_batch);
+    queued_metric_batch = batch;
+    metric_requested_generation = batch->generation;
+    metric_worker_busy = 1;
+    pthread_cond_signal(&metric_request_condition);
+    pthread_mutex_unlock(&metric_mutex);
+}
+
+static int metric_worker_has_update(void)
+{
+    pthread_mutex_lock(&metric_mutex);
+    int ready = (completed_metric_batch != NULL &&
+                 completed_metric_batch->generation != applied_metric_generation);
+    pthread_mutex_unlock(&metric_mutex);
+    return ready;
+}
+
+static int metric_worker_is_scanning(void)
+{
+    pthread_mutex_lock(&metric_mutex);
+    int scanning = metric_worker_busy || queued_metric_batch != NULL;
+    pthread_mutex_unlock(&metric_mutex);
+    return scanning;
+}
+
+static int metric_worker_sync(int timeout_milliseconds)
+{
+    pthread_mutex_lock(&metric_mutex);
+    if (!metric_worker_started) {
+        pthread_mutex_unlock(&metric_mutex);
+        return 1;
+    }
+    struct timespec wait_until;
+    clock_gettime(CLOCK_REALTIME, &wait_until);
+    long long add_ns = (long long)timeout_milliseconds * 1000000LL;
+    wait_until.tv_sec += add_ns / 1000000000LL;
+    wait_until.tv_nsec += add_ns % 1000000000LL;
+    if (wait_until.tv_nsec >= 1000000000LL) {
+        wait_until.tv_sec += 1;
+        wait_until.tv_nsec -= 1000000000LL;
+    }
+    while (!metric_worker_stopping &&
+           (metric_worker_busy || queued_metric_batch != NULL ||
+            metric_completed_generation < metric_requested_generation)) {
+        if (pthread_cond_timedwait(&metric_done_condition, &metric_mutex, &wait_until) == ETIMEDOUT)
+            break;
+    }
+    int finished = (!metric_worker_busy && queued_metric_batch == NULL);
+    pthread_mutex_unlock(&metric_mutex);
+    return finished;
 }
 
 typedef struct {
@@ -397,15 +668,81 @@ static DirectoryQueueEntry scan_directory_queue[PROJECT_TREE_MAX];
 static char scan_directory_paths[SCAN_PATH_POOL_MAX];
 static ScanChild scan_children[SCAN_CHILDREN_MAX];
 
-/* Iterative breadth-first scan builds a parent < child tree in next.tree[]
- * and rolls up directory totals in a reverse pass. */
-static void scan_tree(void)
+static void aggregate_tree_directories(ProjectView *view)
+{
+    for (int index = 0; index < view->tree_count; ++index) {
+        if (view->tree[index].is_dir) {
+            view->tree[index].bytes = 0;
+            view->tree[index].lines = 0;
+            view->tree[index].code_lines = 0;
+            view->tree[index].statements = 0;
+        }
+    }
+    for (int index = view->tree_count - 1; index > 0; --index) {
+        int parent_index = view->tree[index].parent;
+        if (parent_index >= 0 && parent_index < view->tree_count) {
+            view->tree[parent_index].bytes = sat_add_u32(view->tree[parent_index].bytes, view->tree[index].bytes);
+            view->tree[parent_index].lines = sat_add_u32(view->tree[parent_index].lines, view->tree[index].lines);
+            view->tree[parent_index].code_lines = sat_add_u32(view->tree[parent_index].code_lines, view->tree[index].code_lines);
+            view->tree[parent_index].statements = sat_add_u32(view->tree[parent_index].statements, view->tree[index].statements);
+        }
+    }
+}
+
+static unsigned long long next_tree_scan_generation = 0;
+
+static int apply_completed_metrics(ProjectView *view)
+{
+    pthread_mutex_lock(&metric_mutex);
+    MetricBatch *batch = completed_metric_batch;
+    if (!batch || batch->generation == applied_metric_generation) {
+        pthread_mutex_unlock(&metric_mutex);
+        return 0;
+    }
+    completed_metric_batch = NULL;
+    applied_metric_generation = batch->generation;
+    int still_scanning = metric_worker_busy || queued_metric_batch != NULL;
+    pthread_mutex_unlock(&metric_mutex);
+
+    fastc_prof_begin("project_apply_metrics");
+    for (int index = 0; index < batch->count; ++index) {
+        const MetricWorkItem *item = &batch->items[index];
+        metric_cache_store(item->dev, item->ino, item->mtime_sec, item->mtime_nsec, item->size,
+                           item->is_binary, item->lines, item->code_lines, item->statements);
+    }
+
+    int applied_to_view = 0;
+    if (view && !strcmp(view->root, batch->root)) {
+        for (int index = 0; index < batch->count; ++index) {
+            const MetricWorkItem *item = &batch->items[index];
+            if (item->node_index > 0 && item->node_index < view->tree_count &&
+                !view->tree[item->node_index].is_dir) {
+                ProjectTreeNode *node = &view->tree[item->node_index];
+                node->is_binary = item->is_binary;
+                node->lines = item->lines;
+                node->code_lines = item->code_lines;
+                node->statements = item->statements;
+            }
+        }
+        aggregate_tree_directories(view);
+        view->tree_scanning = still_scanning;
+        applied_to_view = 1;
+    }
+    metric_batch_free(batch);
+    fastc_prof_end();
+    return applied_to_view;
+}
+
+/* Two-phase iterative BFS tree scan: Phase 1 stats all nodes and populates
+ * cached metrics immediately; Phase 2 fans >32 uncached files across SPMD lanes. */
+static void scan_tree(int allow_async_dispatch)
 {
     fastc_prof_begin("project_scan_tree");
     memset(next.tree, 0, sizeof next.tree);
     memset(next.tree_names, 0, sizeof next.tree_names);
     next.tree_count = 0;
     next.tree_truncated = 0;
+    next.tree_scanning = 0;
     next.tree_names_used = 1;
     if (!*next.root) { fastc_prof_end(); return; }
 
@@ -418,6 +755,9 @@ static void scan_tree(void)
         .is_dir = 1,
     };
     next.tree_count = 1;
+
+    MetricBatch *pending_batch = NULL;
+    unsigned long long scan_generation = ++next_tree_scan_generation;
 
     int queue_head = 0;
     int queue_tail = 0;
@@ -517,25 +857,59 @@ static void scan_tree(void)
                     next.tree_truncated = 1;
                 }
             } else {
-                uint64_t file_size = scan_children[index].st.st_size > 0
-                                     ? (uint64_t)scan_children[index].st.st_size : 0;
+                const struct stat *file_stat = &scan_children[index].st;
+                uint64_t file_size = file_stat->st_size > 0 ? (uint64_t)file_stat->st_size : 0;
                 node->bytes = file_size > UINT_MAX ? UINT_MAX : (unsigned)file_size;
-                measure_file(directory_fd, scan_children[index].name, &scan_children[index].st,
-                             &node->is_binary, &node->lines, &node->code_lines, &node->statements);
+                if (!metric_cache_lookup((uint64_t)file_stat->st_dev, (uint64_t)file_stat->st_ino,
+                                         (int64_t)file_stat->st_mtim.tv_sec,
+                                         (int64_t)file_stat->st_mtim.tv_nsec, file_size,
+                                         &node->is_binary, &node->lines,
+                                         &node->code_lines, &node->statements)) {
+                    if (!pending_batch) pending_batch = metric_batch_create(next.root, scan_generation);
+                    if (pending_batch) {
+                        metric_batch_add(pending_batch, node_index,
+                                         directory_path, directory_path_length,
+                                         scan_children[index].name, name_length, file_stat);
+                    }
+                }
             }
         }
         closedir(directory);
     }
 
-    for (int index = next.tree_count - 1; index > 0; --index) {
-        int parent_index = next.tree[index].parent;
-        if (parent_index >= 0 && parent_index < next.tree_count) {
-            next.tree[parent_index].bytes = sat_add_u32(next.tree[parent_index].bytes, next.tree[index].bytes);
-            next.tree[parent_index].lines = sat_add_u32(next.tree[parent_index].lines, next.tree[index].lines);
-            next.tree[parent_index].code_lines = sat_add_u32(next.tree[parent_index].code_lines, next.tree[index].code_lines);
-            next.tree[parent_index].statements = sat_add_u32(next.tree[parent_index].statements, next.tree[index].statements);
+    if (pending_batch && pending_batch->count > 0) {
+        if (pending_batch->count <= 32) {
+            for (int index = 0; index < pending_batch->count; ++index) {
+                MetricWorkItem *item = &pending_batch->items[index];
+                const char *full_path = pending_batch->path_pool + item->path_offset;
+                const char *file_name = pending_batch->path_pool + item->name_offset;
+                int fd = open(full_path, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC);
+                if (fd >= 0) {
+                    measure_file_fd(fd, file_name,
+                                    &item->is_binary, &item->lines,
+                                    &item->code_lines, &item->statements);
+                }
+                metric_cache_store(item->dev, item->ino, item->mtime_sec, item->mtime_nsec, item->size,
+                                   item->is_binary, item->lines, item->code_lines, item->statements);
+                ProjectTreeNode *node = &next.tree[item->node_index];
+                node->is_binary = item->is_binary;
+                node->lines = item->lines;
+                node->code_lines = item->code_lines;
+                node->statements = item->statements;
+            }
+            metric_batch_free(pending_batch);
+        } else if (allow_async_dispatch) {
+            next.tree_scanning = 1;
+            metric_worker_dispatch(pending_batch);
+        } else {
+            next.tree_scanning = 1;
+            metric_batch_free(pending_batch);
         }
+    } else {
+        metric_batch_free(pending_batch);
     }
+
+    aggregate_tree_directories(&next);
     fastc_prof_end();
 }
 
@@ -699,6 +1073,7 @@ static void publish(void)
                         git_changed ||
                         next.tree_count != current.tree_count ||
                         next.tree_truncated != current.tree_truncated ||
+                        next.tree_scanning != current.tree_scanning ||
                         next.tree_names_used != current.tree_names_used ||
                         next.hue_rule_count != current.hue_rule_count ||
                         (next.tree_count > 0 && memcmp(next.tree, current.tree, (size_t)next.tree_count * sizeof(ProjectTreeNode)) != 0) ||
@@ -833,7 +1208,7 @@ static int open_project(const char *path, int initial)
     strcpy(next.root, root);
     free(root);
     if (!browse("")) return 0;
-    scan_tree();
+    scan_tree(1);
     load_hue_rules();
     project_store_load_preferences(next.root, &next.prefs);
     next.prefs_revision = current.prefs_revision + 1;
@@ -866,7 +1241,9 @@ static void refresh(void)
         error = 1;
         strcpy(next.status, "Directory unavailable");
     }
-    scan_tree();
+    int allow_async = !metric_worker_is_scanning();
+    scan_tree(allow_async);
+    if (!allow_async) next.tree_scanning = 1;
     load_hue_rules();
     git_service_apply(&next, &applied_git_sequence);
     if (*current.selected && !read_source(current.selected)) {
@@ -904,9 +1281,12 @@ const ProjectView *project_current(void)
         char paths[8][1024];
         if ((project_store_recent(paths) <= 0 || !open_project(paths[0], 0)) &&
             !open_project(".", 1)) fail("Cannot open working directory");
-    } else if (*current.root && git_service_has_update(applied_git_sequence)) {
+    } else if (*current.root && (metric_worker_has_update() || git_service_has_update(applied_git_sequence))) {
         next = current;
-        git_service_apply(&next, &applied_git_sequence);
+        apply_completed_metrics(&next);
+        if (git_service_has_update(applied_git_sequence)) {
+            git_service_apply(&next, &applied_git_sequence);
+        }
         if (memcmp(&next, &current, sizeof next)) publish();
         return &current;
     } else if (ms < deadline) return &current;
@@ -1032,6 +1412,9 @@ int project_request(const char *command)
     } else if (!strcmp(command, "git-sync")) {
         git_service_sync(3000);
         git_service_apply(&next, &applied_git_sequence);
+    } else if (!strcmp(command, "tree-sync")) {
+        metric_worker_sync(5000);
+        apply_completed_metrics(&next);
     } else return fail("Unknown project request");
     publish();
     return 1;
