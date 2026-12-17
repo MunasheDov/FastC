@@ -12,7 +12,7 @@
 typedef struct UINode {
     UIWidget w;
     unsigned long long key;
-    int parent, row, interactive;
+    int parent, row, textbox, floating;
     int first_child, last_child, next_sibling;
     F32 natural[2];
     mu_Rect rect, clip;
@@ -90,7 +90,7 @@ static UINode *build(App *app, const char *key, int row, int interactive) {
     if(parent->last_child) u->nodes[parent->last_child].next_sibling=index;
     else parent->first_child=index;
     parent->last_child=index;
-    n->parent=u->parent; n->row=row; n->interactive=interactive; n->progress=-1;
+    n->parent=u->parent; n->row=row; n->progress=-1;
     n->key=hash_key(u->nodes[u->parent].key,key);
     n->w.width=row>=0?ui_children_size():ui_text_size();
     n->w.height=row>=0?ui_children_size():ui_text_size();
@@ -155,12 +155,16 @@ UIWidget *ui_slider(App *a,const char *key,F32 *v,F32 low,F32 high) {
 UIWidget *ui_progress(App *a,const char *key,F32 v) {
     UIWidget *w=ui_label(a,key,""); if(w) { w->flags|=UI_DRAW_BACKGROUND; w->width=ui_px(180); w->height=ui_px(20); node(w)->progress=Clamp(0,v,1); } return w;
 }
+void ui_focus(App *a,UIWidget *w) {
+    a->ui->focus=w && node(w)->textbox && !(w->flags&UI_DISABLED)?node(w)->key:0;
+}
 UIWidget *ui_textbox(App *a,const char *key,char *buf,S32 cap) {
     if(!buf || cap<=0) ui_fail("textbox requires a buffer and positive capacity");
     int length=0; while(length<cap && buf[length]) length++;
     if(length==cap) ui_fail("textbox buffer is not terminated within capacity");
     UIWidget *w=ui_button(a,key,"%s",buf); if(!w) return NULL;
     if(!a->ui->sizes) w->width=ui_px(220);
+    node(w)->textbox=1;
     int enabled=1;
     for(int i=0;i<a->ui->previous_count;i++) if(a->ui->previous[i].key==node(w)->key) { enabled=!(a->ui->previous[i].flags&UI_DISABLED); break; }
     if(a->ui->focus==node(w)->key && enabled) {
@@ -185,13 +189,24 @@ UIWidget *ui_textbox(App *a,const char *key,char *buf,S32 cap) {
         if(key_went_down(&a->input,KEY_ESCAPE)) a->ui->focus=0;
     } return w;
 }
+static mu_Font widget_font(const UIWidget *w) {
+    return (w->flags&UI_MONO)?FONT_MONO_TAG:FONT_REGULAR_TAG;
+}
 static F32 intrinsic(App *a,int idx,int axis) {
     UINode *n=&a->ui->nodes[idx]; UISize s=axis?n->w.height:n->w.width;
     F32 text=0;
-    if(n->w.text && *n->w.text) text=axis?a->text.size:(a->host && a->host->measure_text?a->host->measure_text(0,a->text.size,n->w.text,(S32)strlen(n->w.text)):(F32)strlen(n->w.text)*a->text.size*.55f);
+    if(n->w.text && (*n->w.text || n->textbox)) {
+        int len=(int)strlen(n->w.text);
+        if(axis) text=a->text.size;
+        else if(a->host && a->host->measure_text)
+            text=a->host->measure_text((S32)(usize)widget_font(&n->w),a->text.size,n->w.text,len);
+        else text=len*a->text.size*((n->w.flags&UI_MONO)?FONT_MONO_ADVANCE:.55f);
+    }
     F32 children=0; int count=0;
     for(int i=n->first_child;i;i=a->ui->nodes[i].next_sibling) {
-        F32 v=intrinsic(a,i,axis); if(axis==(n->row?0:1)) children+=v; else children=Max(children,v); count++;
+        F32 v=intrinsic(a,i,axis);
+        if(a->ui->nodes[i].w.flags&UI_FLOATING) continue;
+        if(axis==(n->row?0:1)) children+=v; else children=Max(children,v); count++;
     }
     if(count>1 && axis==(n->row?0:1)) children+=(count-1)*positive(n->w.gap);
     F32 v=s.kind==UI_SIZE_PX?s.value:((s.kind==UI_SIZE_TEXT?text:Max(text,children))+2*positive(n->w.padding));
@@ -210,11 +225,20 @@ static void layout(App *a,int idx,mu_Rect rect,mu_Rect clip) {
     F32 available=axis?inner.h:inner.w, used=0;
     for(int i=n->first_child;i;i=u->nodes[i].next_sibling) {
         UINode *c=&u->nodes[i]; UISize s=axis?c->w.height:c->w.width;
+        if(c->w.flags&UI_FLOATING) continue;
         count++; if(s.kind==UI_SIZE_FILL) fills++; else used+=resolve(s,c->natural[axis],available);
     }
     used+=Max(0,count-1)*positive(n->w.gap); F32 share=fills?positive(available-used)/fills:0, cursor=axis?inner.y:inner.x;
     for(int i=n->first_child;i;i=u->nodes[i].next_sibling) {
-        UINode *c=&u->nodes[i]; F32 w=resolve(c->w.width,c->natural[0],inner.w), h=resolve(c->w.height,c->natural[1],inner.h);
+        UINode *c=&u->nodes[i];
+        c->floating=n->floating || (c->w.flags&UI_FLOATING);
+        if(c->w.flags&UI_FLOATING) {
+            if(c->w.width.kind!=UI_SIZE_PX || c->w.height.kind!=UI_SIZE_PX)
+                ui_fail("floating widgets require pixel width and height");
+            layout(a,i,mu_rect(c->w.x,c->w.y,(int)c->natural[0],(int)c->natural[1]),u->nodes[0].clip);
+            continue;
+        }
+        F32 w=resolve(c->w.width,c->natural[0],inner.w), h=resolve(c->w.height,c->natural[1],inner.h);
         if(axis==0 && c->w.width.kind==UI_SIZE_FILL) w=share;
         if(axis==1 && c->w.height.kind==UI_SIZE_FILL) h=share;
         mu_Rect r=mu_rect(axis?inner.x:(int)cursor,axis?(int)cursor:inner.y,(int)w,(int)h);
@@ -235,6 +259,7 @@ void fastc_begin(App *a,FrameInput *in,Arena *arena) {
     if(u->valid_previous) for(int i=u->previous_count-1;i>=0;i--) {
         UICache *c=&u->previous[i];
         if((c->flags&UI_INTERACTIVE) && !(c->flags&UI_DISABLED) && inside(c->clip,a->input.mouse_x,a->input.mouse_y)) { u->hover=c->key; break; }
+        if((c->flags&UI_FLOATING) && inside(c->clip,a->input.mouse_x,a->input.mouse_y)) break;
     }
     if(mouse_button_went_down(&a->input,MOUSE_BUTTON_LEFT)) { u->active=0; if(!u->hover) u->focus=0; }
     u->overlay_count=0; u->count=1; u->parent=0; u->depth=u->sizes=u->text_used=0;
@@ -251,8 +276,10 @@ FrameOutput fastc_end(App *a) {
     mu_Context *ctx=u->ctx;
     if(ctx) { mu_begin(ctx); ctx->clip_stack.items[0]=screen; ctx->clip_stack.idx=1; mu_draw_rect(ctx,screen,mu_color(27,29,34,255)); }
     u->previous_count=0;
-    for(int i=1;i<u->count;i++) {
+    /* Keep paint and reverse hit-test order identical. */
+    for(int layer=0;layer<2;layer++) for(int i=1;i<u->count;i++) {
         UINode *n=&u->nodes[i];
+        if(n->floating!=layer) continue;
         UICache *c=&u->previous[u->previous_count++]; c->key=n->key; c->rect=n->rect; c->clip=n->clip; c->flags=n->w.flags;
         if(n->w.flags&UI_DISABLED) { if(u->active==n->key) u->active=0; if(u->focus==n->key) u->focus=0; }
         if(n->signal.hovered && !(n->w.flags&UI_DISABLED)) out.want_hand_cursor=1;
@@ -262,7 +289,12 @@ FrameOutput fastc_end(App *a) {
         if(n->signal.hovered && !(n->w.flags&UI_DISABLED)) { bg.r=(U8)Min(255,bg.r+20); bg.g=(U8)Min(255,bg.g+20); bg.b=(U8)Min(255,bg.b+20); }
         if(n->w.flags&UI_DRAW_BACKGROUND) mu_draw_rect(ctx,n->rect,bg);
         if(n->progress>=0) { mu_Rect r=n->rect; r.w=(int)(r.w*n->progress); mu_draw_rect(ctx,r,mu_color(55,112,165,255)); }
-        if(n->w.text && *n->w.text) mu_draw_text(ctx,FONT_REGULAR_TAG,n->w.text,-1,mu_vec2(n->rect.x+(int)n->w.padding,n->rect.y+(int)n->w.padding),n->w.color);
+        if(n->w.text && *n->w.text) mu_draw_text(ctx,widget_font(&n->w),n->w.text,-1,mu_vec2(n->rect.x+(int)n->w.padding,n->rect.y+(int)n->w.padding),n->w.color);
+        if(n->textbox && u->focus==n->key) {
+            mu_Rect line=n->rect;
+            line.y+=line.h-2; line.h=2;
+            mu_draw_rect(ctx,line,mu_color(100,185,255,255));
+        }
         if(n->w.custom_draw) {
             int first=u->overlay_count;
             n->w.custom_draw(a,n->rect,n->w.draw_data);

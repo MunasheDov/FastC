@@ -396,8 +396,9 @@ int cmd_execute_line(char *cmd_line, FILE *reply, FrameInput *in_template, Input
         op += strspn(op, " \t");
         if (!v || g_rt.is_guest) fprintf(reply,"ERR requires_managerc_split\n");
         else if (!*op || !strcmp(op,"status"))
-            fprintf(reply,"OK revision=%llu bytes=%u status=%s\nroot=%s\ndirectory=%s\nselected=%s\n",
-                    v->revision,v->length,v->status,v->root,v->directory,v->selected);
+            fprintf(reply,"OK revision=%llu bytes=%u status=%s\nroot=%s\ndirectory=%s\nselected=%s\nsuggestions=%d first=%s\nopen_result=%d\n",
+                    v->revision,v->length,v->status,v->root,v->directory,v->selected,
+                    v->suggestion_count,v->suggestions[0],v->open_result);
         else if (g_rt.timeline_paused || !host_supervisor_alive()) fprintf(reply,"ERR project_not_live\n");
         else if (project_request(op)) fprintf(reply,"OK project_updated next_tick=1\n");
         else fprintf(reply,"ERR project %s\n",project_current()->status);

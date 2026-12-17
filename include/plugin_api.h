@@ -18,6 +18,9 @@
 #define FONT_SMALL_TAG   ((mu_Font)(usize)2)
 #define FONT_LARGE_TAG   ((mu_Font)(usize)3)
 #define FONT_TITLE_TAG   ((mu_Font)(usize)4)
+#define FONT_MONO_ID     5
+#define FONT_MONO_TAG    ((mu_Font)(usize)FONT_MONO_ID)
+#define FONT_MONO_ADVANCE 0.625f /* 10 px at 16 px */
 
 /* Custom RGBA texture icon IDs: pass MU_ICON_TEX(tex_id) to mu_draw_icon() */
 #define MU_ICON_TEX_BASE 100
@@ -52,7 +55,7 @@ typedef struct {
 typedef struct {
     U32   api_version;
     U32   struct_size;
-    /* font_tag: 0=regular, 1=bold, 2=small (0.8x), 3=large (1.35x), 4=title (1.75x bold) */
+    /* font_tag: 0=regular, 1=bold, 2=small (0.8x), 3=large (1.35x), 4=title (1.75x bold), 5=mono */
     F32   (*measure_text)(S32 font_tag, F32 font_px, const char *text, S32 len);
     void  (*set_clipboard)(const char *text);
     F32   (*math_powf)(F32 x, F32 y);

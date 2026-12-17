@@ -69,6 +69,39 @@ int main(void) {
     in.text_len=1; in.text[0]='x';
     fastc_begin(&a,&in,NULL); b=ui_textbox(&a,"edit",text,sizeof(text));
     assert(!ui_signal(&a,b).changed && text[3]==0); fastc_end(&a);
+    fastc_reset_ui(&a); a.text.size=16;
+    fastc_begin(&a,&in,NULL);
+    UIWidget *modal=ui_column(&a,"modal");
+    modal->flags|=UI_FLOATING; modal->x=2; modal->y=3;
+    modal->width=ui_px(120); modal->height=ui_px(40);
+    ui_begin(&a,modal);
+    b=ui_label(&a,"mono","Wi"); b->flags|=UI_MONO|UI_DRAW_BACKGROUND;
+    ui_end(&a);
+    ui_button(&a,"behind","Behind");
+    fastc_end(&a);
+    int mono=0, flow=0; cmd=NULL;
+    while(mu_next_command(&ctx,&cmd)) {
+        if(cmd->type==MU_COMMAND_RECT && cmd->rect.rect.x==2) {
+            assert(cmd->rect.rect.y==3 && cmd->rect.rect.w==20); mono++;
+        }
+        if(cmd->type==MU_COMMAND_TEXT) {
+            if(cmd->text.font==FONT_MONO_TAG) { assert(flow); mono++; }
+            else { assert(cmd->text.pos.y==16); flow++; }
+        }
+    }
+    assert(mono==2 && flow==1);
+    fastc_begin(&a,&in,NULL);
+    assert(!ui_signal(&a,ui_button(&a,"behind","Behind")).hovered);
+    ui_focus(&a,ui_textbox(&a,"focus",text,sizeof(text)));
+    fastc_end(&a);
+    int underline=0; cmd=NULL;
+    while(mu_next_command(&ctx,&cmd)) if(cmd->type==MU_COMMAND_RECT && cmd->rect.rect.h==2) underline++;
+    assert(underline==1);
+    fastc_begin(&a,&in,NULL);
+    ui_textbox(&a,"focus",text,sizeof(text)); assert(text[0]=='x');
+    ui_focus(&a,NULL); fastc_end(&a);
+    fastc_begin(&a,&in,NULL);
+    ui_textbox(&a,"focus",text,sizeof(text)); assert(!text[1]); fastc_end(&a);
     mu_Color color=mu_color(1,2,3,255);
     assert(!app_rect(&a,0,0,1,1,color));
     fastc_begin(&a,&in,NULL);

@@ -17,7 +17,7 @@ typedef struct App {
 typedef enum { UI_SIZE_PX, UI_SIZE_FILL, UI_SIZE_PERCENT, UI_SIZE_TEXT, UI_SIZE_CHILDREN } UISizeKind;
 typedef struct { UISizeKind kind; F32 value; } UISize;
 typedef struct { B32 hovered, pressed, held, clicked, changed; } UISignal;
-enum { UI_DRAW_BACKGROUND = 1, UI_INTERACTIVE = 2, UI_DISABLED = 4 };
+enum { UI_DRAW_BACKGROUND = 1, UI_INTERACTIVE = 2, UI_DISABLED = 4, UI_MONO = 8, UI_FLOATING = 16 };
 /* Limits: 1023 authored widgets, 64 nested scopes/defaults, 64 KiB formatted
  * text per frame. Widget/scope exhaustion and invalid textbox buffers fail
  * deterministically with a diagnostic and abort; formatted text truncates.
@@ -40,6 +40,9 @@ typedef struct UIWidget {
      * outlive draw() through fastc_end; never pass a draw-local address. */
     void (*custom_draw)(App *, mu_Rect bounds, void *data);
     void *draw_data;
+    /* UI_FLOATING: screen origin, ui_px width and height, outside parent
+     * flow and clip. Floating subtrees paint above normal widgets. */
+    int x, y;
 } UIWidget;
 
 /* Screen-space overlays, drawn after widgets in submission order. Colors and
@@ -61,6 +64,8 @@ UIWidget *ui_label(App *, const char *key, const char *format, ...);
 UIWidget *ui_checkbox(App *, const char *key, B32 *value, const char *label);
 UIWidget *ui_slider(App *, const char *key, F32 *value, F32 minimum, F32 maximum);
 UIWidget *ui_textbox(App *, const char *key, char *buffer, S32 capacity);
+/* Focus a current-frame textbox for subsequent input; NULL clears focus. */
+void ui_focus(App *, UIWidget *);
 UIWidget *ui_progress(App *, const char *key, F32 fraction);
 void ui_begin(App *, UIWidget *);
 void ui_end(App *);

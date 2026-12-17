@@ -200,15 +200,64 @@ const ProjectView *project_current(void)
     return &current;
 }
 
+/* Keep the first eight matches in lexical order, independent of readdir order. */
+static void complete(const char *query)
+{
+    next.open_result = 0;
+    next.suggestion_count = 0;
+    memset(next.suggestions, 0, sizeof next.suggestions);
+    memset(next.query, 0, sizeof next.query);
+    if (snprintf(next.query, sizeof next.query, "%s", query) >= (int)sizeof next.query) return;
+
+    const char *slash = strrchr(query, '/');
+    const char *prefix = slash ? slash + 1 : query;
+    int base = (int)(prefix - query);
+    int length = (int)strlen(prefix);
+    char parent[256] = ".";
+    if (base) snprintf(parent, sizeof parent, "%.*s", base, query);
+    char *full = realpath(parent, NULL);
+    if (!full) return;
+    DIR *dir = opendir(full);
+    if (dir) {
+        struct dirent *entry;
+        while ((entry = readdir(dir))) {
+            const char *name = entry->d_name;
+            if (strncmp(name, prefix, length) || !strcmp(name, ".") || !strcmp(name, "..")) continue;
+            struct stat st;
+            if (fstatat(dirfd(dir), name, &st, 0) || !S_ISDIR(st.st_mode)) continue;
+            char path[1024];
+            int n = snprintf(path, sizeof path, "%s%s%s/", full, full[1] ? "/" : "", name);
+            if (n < 0 || n >= (int)sizeof path) continue;
+            int i = 0;
+            while (i < next.suggestion_count && strcmp(next.suggestions[i], path) < 0) ++i;
+            if (i == 8) continue;
+            if (next.suggestion_count < 8) ++next.suggestion_count;
+            for (int j = next.suggestion_count - 1; j > i; --j)
+                strcpy(next.suggestions[j], next.suggestions[j - 1]);
+            strcpy(next.suggestions[i], path);
+        }
+        closedir(dir);
+    }
+    free(full);
+}
+
 int project_request(const char *command)
 {
     if (!current.revision) project_current();
     if (!command) return fail("Missing project request");
-    if (!strncmp(command, "open ", 5))
-        return open_project(command + 5, 0) || fail("Cannot open project directory");
+    if (!strncmp(command, "open ", 5) || !strcmp(command, "open")) {
+        if (command[4] && open_project(command + 5, 0)) {
+            current.open_result = 1;
+            return 1;
+        }
+        current.open_result = -1;
+        return fail("Cannot open project directory");
+    }
     next = current;
     memset(next.status, 0, sizeof next.status);
-    if (!strncmp(command, "cd ", 3)) {
+    if (!strncmp(command, "complete ", 9) || !strcmp(command, "complete")) {
+        complete(command[8] ? command + 9 : "");
+    } else if (!strncmp(command, "cd ", 3)) {
         if (!browse(command + 3)) return fail("Cannot browse directory within project");
     } else if (!strncmp(command, "select ", 7)) {
         if (!read_source(command + 7)) return fail("Cannot read text file within project");

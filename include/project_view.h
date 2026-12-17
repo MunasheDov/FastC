@@ -9,8 +9,12 @@ typedef struct {
     struct { char name[256]; int directory; } entries[512];
     unsigned length;
     char source[PROJECT_SOURCE_MAX+1];
+    int suggestion_count;
+    char suggestions[8][1024];
+    char query[256];
+    int open_result;
 } ProjectView;
-/* Requests: open <root>, cd <relative directory>, select <relative file>. */
+/* Requests: complete <path prefix>, open <root>, cd <relative directory>, select <relative file>. */
 typedef struct {
     const ProjectView *view;
     void (*request)(const char *command);

@@ -16,10 +16,10 @@
 #include "atlas.inl"
 #include "backend_x11_sdf.h"
 
-/* ---- Multi-size Font Atlas (5 independent slots so per-call font tags never thrash) ---- */
+/* ---- Multi-size Font Atlas (6 independent slots so per-call font tags never thrash) ---- */
 #define FONT_ATLAS_W 512
 #define FONT_ATLAS_H 512
-#define FONT_SLOTS   5
+#define FONT_SLOTS   (FONT_MONO_ID + 1)
 
 typedef struct {
     unsigned char   *ttf_data;
@@ -31,7 +31,8 @@ typedef struct {
 
 static unsigned char *g_ttf_reg_buf  = NULL;
 static unsigned char *g_ttf_bold_buf = NULL;
-static BakedFont      g_fonts[FONT_SLOTS]; /* 0:reg, 1:bold, 2:small, 3:large, 4:title(bold) */
+static unsigned char *g_ttf_mono_buf = NULL;
+static BakedFont      g_fonts[FONT_SLOTS]; /* 0:reg, 1:bold, 2:small, 3:large, 4:title(bold), 5:mono */
 static GLuint         g_mu_atlas_tex = 0;
 
 /* ---- Custom RGBA Texture Slots (1..HOST_MAX_TEXTURES) ---- */
@@ -98,6 +99,9 @@ static void bake_font(BakedFont *bf, float px) {
     if (!alpha) return;
     stbtt_BakeFontBitmap(bf->ttf_data, 0, px, alpha, FONT_ATLAS_W, FONT_ATLAS_H, 32, 96, bf->cdata);
 
+    if (bf == &g_fonts[FONT_MONO_ID]) {
+        for (int i = 0; i < 96; ++i) bf->cdata[i].xadvance = px * FONT_MONO_ADVANCE;
+    }
     stbtt_fontinfo info;
     if (stbtt_InitFont(&info, bf->ttf_data, 0)) {
         int asc, desc, lg;
@@ -134,6 +138,13 @@ static void init_fonts(void) {
         "/usr/share/fonts/truetype/freefont/FreeSans.ttf",
         NULL
     };
+    static const char *mono_paths[] = {
+        "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
+        "/usr/share/fonts/truetype/liberation2/LiberationMono-Regular.ttf",
+        "/usr/share/fonts/truetype/freefont/FreeMono.ttf",
+        NULL
+    };
+    for (int i = 0; mono_paths[i] && !g_ttf_mono_buf; ++i) g_ttf_mono_buf = load_file_bytes(mono_paths[i]);
     static const char *bold_paths[] = {
         "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
         "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
@@ -144,6 +155,7 @@ static void init_fonts(void) {
     for (int i = 0; bold_paths[i] && !g_ttf_bold_buf; i++) g_ttf_bold_buf = load_file_bytes(bold_paths[i]);
     if (!g_ttf_bold_buf) g_ttf_bold_buf = g_ttf_reg_buf;
 
+    g_fonts[FONT_MONO_ID].ttf_data = g_ttf_mono_buf ? g_ttf_mono_buf : g_ttf_reg_buf;
     g_fonts[0].ttf_data = g_ttf_reg_buf;  /* REGULAR */
     g_fonts[1].ttf_data = g_ttf_bold_buf; /* BOLD    */
     g_fonts[2].ttf_data = g_ttf_reg_buf;  /* SMALL   */
@@ -696,6 +708,8 @@ void backend_shutdown(void) {
         g_dpy = NULL; g_win = 0; g_glc = NULL;
     }
     if (g_ttf_bold_buf && g_ttf_bold_buf != g_ttf_reg_buf) free(g_ttf_bold_buf);
+    free(g_ttf_mono_buf);
+    g_ttf_mono_buf = NULL;
     free(g_ttf_reg_buf);
     memset(g_fonts, 0, sizeof(g_fonts));
     memset(g_user_tex, 0, sizeof(g_user_tex));
