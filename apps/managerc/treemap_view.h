@@ -862,7 +862,7 @@ static void tm_rebuild_layout(App *app, const ProjectView *v, const AppState *st
             g_tm.tile_border[i] = g_tm.node_border[ni];
             g_tm.tile_label[i][0] = '\0';
             g_tm.tile_sub[i][0] = '\0';
-            if (t->header_h >= 14.0f && w >= 40.0f) {
+            if (t->header_h >= 14.0f && w >= 24.0f) {
                 char full_hdr[128];
                 StrBuf hb = sb_from_buf(full_hdr, sizeof(full_hdr));
                 sb_cstr(&hb, name);
@@ -890,7 +890,7 @@ static void tm_rebuild_layout(App *app, const ProjectView *v, const AppState *st
             g_tm.tile_fill[i] = g_tm.node_fill[ni];
             if (!recolor_only) {
                 g_tm.tile_label[i][0] = '\0';
-                if (w >= 40.0f && h >= 20.0f) {
+                if (w >= 24.0f && h >= 20.0f) {
                     if (g_tm.node_name_w[ni] < 0.0f) {
                         int name_length = (int)cstring8_length(name);
                         g_tm.node_name_w[ni] = (app->host && app->host->measure_text)
@@ -959,16 +959,14 @@ static void tm_fit_ellipsis_fast(App *app, const char *src, U32 flags, F32 known
                  ? app->host->measure_text(ftag, app->text.size, src, len)
                  : (F32)len * app->text.size * 0.55f;
     }
-    if (full_w <= max_w + 0.5f || max_w <= 12.0f) {
+    if (max_w <= 12.0f) return;
+    if (full_w <= max_w + 0.5f) {
         MemoryMove(out, src, (U64)len);
         out[len] = '\0';
         return;
     }
     F32 avail = max_w - ew;
-    if (avail <= 0.0f) {
-        out[0] = '\xe2'; out[1] = '\x80'; out[2] = '\xa6'; out[3] = '\0';
-        return;
-    }
+    if (avail <= 0.0f) return;
     /* Interpolated initial guess hits within 1-2 chars on the first probe. */
     int est = (int)((F32)len * (avail / full_w));
     est = Clamp(0, est, len);
@@ -995,7 +993,12 @@ static void tm_fit_ellipsis_fast(App *app, const char *src, U32 flags, F32 known
     }
     while (lo > 0 && ((U8)src[lo] & 0xc0) == 0x80) --lo;
     if (lo > cap - 4) lo = cap - 4;
-    if (lo > 0) MemoryMove(out, src, (U64)lo);
+    int kept_chars = 0;
+    for (int idx = 0; idx < lo; ++idx) {
+        if (((U8)src[idx] & 0xc0) != 0x80) kept_chars++;
+    }
+    if (kept_chars < 4) return;
+    MemoryMove(out, src, (U64)lo);
     out[lo + 0] = '\xe2';
     out[lo + 1] = '\x80';
     out[lo + 2] = '\xa6';
@@ -1090,7 +1093,7 @@ static void tm_custom_draw(App *app, mu_Rect bounds, void *data) {
         F32 y = t->y;
         F32 w = t->w > 2.0f ? t->w - 1.0f : t->w;
         F32 h = t->h > 2.0f ? t->h - 1.0f : t->h;
-        if (w < 40.0f || h < 18.0f) continue;
+        if (w < 24.0f || h < 18.0f) continue;
 
         int is_sel = (!pn->is_dir && t->node_index == tm->selected_node);
         int is_hov = (t->node_index == tm->hover_node);
