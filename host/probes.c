@@ -53,7 +53,8 @@ int probe_install_module(int slot, int max_hits, int fd, char *err, size_t cap) 
     handle = module_open(fd, err, cap);
     if (!handle) goto fail;
     const ModuleDescriptor *desc = dlsym(handle, "fastc_descriptor");
-    if (!desc || desc->abi != FASTC_MODULE_ABI || desc->state_size != g_rt.app_state_sz ||
+    if (!desc || desc->abi != FASTC_MODULE_ABI || desc->descriptor_size != sizeof(*desc) ||
+        desc->state_size != g_rt.app_state_sz ||
         desc->app_size != sizeof(App) || desc->bounds != (unsigned)!!g_rt.use_bounds) {
         snprintf(err, cap, "ERR probe_descriptor_mismatch slot=%d", slot);
         goto fail;

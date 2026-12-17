@@ -1164,8 +1164,8 @@ int jit_activate_module(int fd, const char *schema, int initial, char *err, size
     handle = module_open(fd, err, cap);
     if (!handle) goto fail;
     const ModuleDescriptor *desc = dlsym(handle, "fastc_descriptor");
-    if (!desc || desc->abi != FASTC_MODULE_ABI || desc->app_size != sizeof(App) ||
-        !desc->state_size || desc->bounds > 1) {
+    if (!desc || desc->abi != FASTC_MODULE_ABI || desc->descriptor_size != sizeof(*desc) ||
+        desc->app_size != sizeof(App) || !desc->state_size || desc->bounds > 1) {
         snprintf(err, cap, "invalid fastc_descriptor or incompatible module ABI");
         goto fail;
     }
@@ -1214,6 +1214,8 @@ int jit_activate_module(int fd, const char *schema, int initial, char *err, size
     guest_module_fd = fd;
     guest_bound_reg = reg;
     module_bounds(handle, &g_rt.guest_mod_load, &g_rt.guest_mod_lo, &g_rt.guest_mod_hi);
+    snprintf(g_rt.plugin_name, sizeof(g_rt.plugin_name), "%.*s", (int)sizeof(g_rt.plugin_name) - 1, desc->name);
+    g_rt.plugin_caps = desc->capabilities | (next.setup ? MODULE_CAP_SETUP : 0u);
     g_rt.use_bounds = desc->bounds;
     g_rt.procs = next;
     g_rt.active_gen = ++g_next_gen;

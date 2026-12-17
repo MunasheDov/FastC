@@ -39,7 +39,7 @@ void draw(App *app, AppState *st) {
 '''
 
 class Host:
-    def __init__(self, directory, split=True, bounds=True):
+    def __init__(self, directory, split=True, bounds=True, env=None):
         self.directory = directory
         parent, child = socket.socketpair()
         self.sock = parent
@@ -50,7 +50,10 @@ class Host:
                 '--status-out', str(directory / 'status.log')]
         if not bounds:
             args.append('--no-bounds')
-        self.proc = subprocess.Popen(args, cwd=ROOT, stdin=child,
+        proc_env = dict(os.environ)
+        if env:
+            proc_env.update(env)
+        self.proc = subprocess.Popen(args, cwd=ROOT, stdin=child, env=proc_env,
             stdout=subprocess.PIPE, stderr=self.log, start_new_session=True)
         child.close()
     def command(self, text):
@@ -120,6 +123,8 @@ def normal(directory):
         assert values(h)[2] == before[2] + 1
         status = h.ok('status')
         assert 'committed_tick=' in status and 'recovery_error_stage=none' in status
+        plugs = h.ok('plugins')
+        assert 'OK plugins=1' in plugs and 'abi=2' in plugs and 'caps=setup,bounds' in plugs, plugs
         assert 'eval_disabled_in_split' in h.command('eval st->ticks = 0;')
         h.ok('probe set 0 1 sb_cstr(out, "observed"); return st->ticks > 0;')
         h.ok('step 1')
@@ -392,6 +397,24 @@ void draw(App *app, AppState *st) {
         (directory / 'app_state.h').write_text(STATE)
         (directory / 'app.c').write_text(APP)
 
+def history_gap(directory):
+    (directory / 'app_state.h').write_text('typedef struct AppState { int ticks; } AppState;\n')
+    (directory / 'app.c').write_text('''#include "fastc.h"
+#include "app_state.h"
+void draw(App *app, AppState *st) { (void)app; st->ticks++; }
+''')
+    h = Host(directory, split=True, env={'FASTC_SNAPSHOT_INTERVAL': '2000'})
+    try:
+        # Initial snapshot is captured on tick 1; stepping 1205 frames overflows INPUT_HISTORY_MAX (1200).
+        h.ok('step 1205')
+        reply = h.command('guest_restart')
+        assert 'ERR guest_restart_failed stage=history_gap' in reply, reply
+        assert 'recovery_error_stage=history_gap' in h.ok('status')
+    finally:
+        h.close()
+        (directory / 'app_state.h').write_text(STATE)
+        (directory / 'app.c').write_text(APP)
+
 def main():
     SCRATCH.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='recovery-', dir=SCRATCH) as tmp:
@@ -400,6 +423,7 @@ def main():
         (directory / 'app.c').write_text(APP)
         normal(directory)
         undo_split(directory)
+        history_gap(directory)
         # Autonomous ticks also advance between commands. Change on every tick.
         (directory / 'app.c').write_text('''#include "fastc.h"
 #include "app_state.h"

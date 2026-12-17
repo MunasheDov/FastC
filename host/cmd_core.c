@@ -37,6 +37,7 @@ void ctl_write_help(FILE *out, const char *topic) {
             "  dump state [field]            Marshal print of live AppState (optional field substring filter)\n"
             "  project                       ManagerC source selection and status (usage project)\n"
             "  apps [show|index]             List, toggle Ctrl+P or switch app (graphical split)\n"
+            "  plugins                       List active loaded plugin descriptors, ABI, and capabilities\n"
             "  timeline                      pause, rewind [tick], replay [tick], resume (usage timeline)\n"
             "  diff [state]                  Changes between last two committed split ticks\n"
             "  inspect [state]               Host committed AppState with tick and generation\n"
@@ -61,6 +62,8 @@ void ctl_write_help(FILE *out, const char *topic) {
         fprintf(out,"OK cmd=project\n  project status | project open <root> | project cd <relative-dir> | project select <relative-file>\n  ManagerC split only. Changes visible on next live tick.\nEND\n");
     } else if (!strcmp(topic, "apps")) {
         fprintf(out,"OK cmd=apps\n  apps lists apps; apps show toggles Ctrl+P; apps <index> queues switch.\nEND\n");
+    } else if (!strcmp(topic, "plugins")) {
+        fprintf(out,"OK cmd=plugins\n  syntax: plugins\n  reply:  OK plugins=<N> + PLUGIN slot=.. name=.. abi=.. gen=.. state_bytes=.. bounds=.. caps=.. app=..\nEND\n");
     } else if (!strcmp(topic, "timeline") || !strcmp(topic, "pause") || !strcmp(topic, "rewind") || !strcmp(topic, "replay") || !strcmp(topic, "resume")) {
         fprintf(out, "OK cmd=timeline\n  timeline | pause | rewind [absolute_tick] | replay [absolute_tick] | resume\n  Split only. Rewind defaults to snapshot; replay defaults to tip. Both leave execution paused.\n  Resume discards future inputs after cursor. Inspect with inspect state.\nEND\n");
     } else if (!strcmp(topic, "diff")) {
@@ -618,11 +621,21 @@ int cmd_execute_line(char *cmd_line, FILE *reply, FrameInput *in_template, Input
         }
     } else if (g_rt.split_mode && (strncmp(cmd_line, "dump state", 10) == 0 ||
                                      strncmp(cmd_line, "dump layout", 11) == 0 ||
-                                     strcmp(cmd_line, "dump settings") == 0)) {
-        /* State/layout live in the Guest; forward the line verbatim. */
+                                     strcmp(cmd_line, "dump settings") == 0 ||
+                                     strcmp(cmd_line, "plugins") == 0)) {
+        /* State/layout/plugin metadata live in the Guest; forward verbatim. */
         char rbuf[65536];
         if (host_supervisor_rpc(cmd_line, rbuf, sizeof(rbuf))) fputs(rbuf, reply);
         else fprintf(reply, "ERR guest_unavailable\n");
+    } else if (strcmp(cmd_line, "plugins") == 0) {
+        char caps[64] = "";
+        if (g_rt.plugin_caps & 1u) strcat(caps, "setup");
+        if (g_rt.plugin_caps & 2u) { if (caps[0]) strcat(caps, ","); strcat(caps, "on_reload"); }
+        if (g_rt.use_bounds || (g_rt.plugin_caps & 4u)) { if (caps[0]) strcat(caps, ","); strcat(caps, "bounds"); }
+        fprintf(reply, "OK plugins=1\nPLUGIN slot=0 name=%s abi=2 gen=%d state_bytes=%llu bounds=%d caps=%s app=%s\nEND\n",
+                g_rt.plugin_name[0] ? g_rt.plugin_name : "app", g_rt.active_gen,
+                (unsigned long long)g_rt.app_state_sz, g_rt.use_bounds,
+                caps[0] ? caps : "none", g_rt.app_dir);
     } else if (strcmp(cmd_line, "dump layout") == 0 || strcmp(cmd_line, "dump layout all") == 0) {
         ctl_write_layout_dump(reply, &g_rt.mu_ctx, 0);
     } else if (strcmp(cmd_line, "dump layout text") == 0) {

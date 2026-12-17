@@ -4,9 +4,15 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define FASTC_MODULE_ABI 1
+#define FASTC_MODULE_ABI 2
+enum {
+    MODULE_CAP_SETUP     = 1u << 0,
+    MODULE_CAP_ON_RELOAD = 1u << 1,
+    MODULE_CAP_BOUNDS    = 1u << 2,
+};
 typedef struct ModuleDescriptor {
-    unsigned abi, state_size, app_size, bounds;
+    unsigned abi, descriptor_size, state_size, app_size, bounds, capabilities;
+    char name[64];
 } ModuleDescriptor;
 
 typedef struct ModuleLocation {

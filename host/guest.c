@@ -1765,7 +1765,10 @@ int host_supervisor_step(const FrameInput *in, InputPrev prev, FrameOutput *out,
         }
 #endif
         /* Post-step snapshot cadence: state now includes frame `in`. */
-        if (g_rt.frames_since_snapshot++ >= 60 || !g_rt.state_snapshot) host_capture_snapshot();
+        U64 snap_every = 60;
+        const char *env_snap = getenv("FASTC_SNAPSHOT_INTERVAL");
+        if (env_snap && atoi(env_snap) > 0) snap_every = (U64)atoi(env_snap);
+        if (g_rt.frames_since_snapshot++ >= snap_every || !g_rt.state_snapshot) host_capture_snapshot();
         return 0;
     }
 dead: {

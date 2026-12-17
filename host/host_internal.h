@@ -204,6 +204,8 @@ typedef struct {
     uintptr_t guest_mod_load;
     uintptr_t guest_mod_lo;
     uintptr_t guest_mod_hi;
+    char      plugin_name[64];
+    U32       plugin_caps;
 
     /* Extension registry */
     HostExtension extensions[16];

@@ -28,15 +28,38 @@ static void diagnostic(void *opaque, const char *text) {
     snprintf(d->buf + used, d->cap - used, "%s%s", used ? "\n" : "", text);
 }
 
+static void module_basename(const char *dir, char *out, size_t cap) {
+    if (!cap) return;
+    out[0] = '\0';
+    if (!dir || !dir[0]) { snprintf(out, cap, "app"); return; }
+    size_t len = strlen(dir);
+    while (len > 1 && dir[len - 1] == '/') len--;
+    const char *base = dir;
+    for (size_t i = 0; i < len; i++) if (dir[i] == '/') base = dir + i + 1;
+    size_t n = (size_t)((dir + len) - base);
+    if (n >= cap) n = cap - 1;
+    size_t w = 0;
+    for (size_t i = 0; i < n && w + 1 < cap; i++) {
+        char c = base[i];
+        if (c == '"' || c == '\\' || c < 32 || c > 126) c = '_';
+        out[w++] = c;
+    }
+    out[w] = '\0';
+    if (!out[0]) snprintf(out, cap, "app");
+}
+
 int module_compile(const char *app_dir, const char *probe_source, int bounds,
                    char *err, size_t cap) {
     Diagnostics d = {err, cap};
     if (err && cap) *err = 0;
+    char mod_name[64];
+    module_basename(probe_source ? "probe" : app_dir, mod_name, sizeof(mod_name));
     char *source = NULL;
     if (asprintf(&source, "%s\n\n"
-                 "typedef struct { unsigned abi,state_size,app_size,bounds; } ModuleDescriptor;\n"
-                 "const ModuleDescriptor fastc_descriptor = {%d,sizeof(AppState),sizeof(App),%d};\n",
-                 probe_source ? probe_source : "#include <app.c>", FASTC_MODULE_ABI, !!bounds) < 0) {
+                 "typedef struct { unsigned abi,descriptor_size,state_size,app_size,bounds,capabilities; char name[64]; } ModuleDescriptor;\n"
+                 "const ModuleDescriptor fastc_descriptor = {%d,(unsigned)sizeof(ModuleDescriptor),(unsigned)sizeof(AppState),(unsigned)sizeof(App),%d,%u,\"%s\"};\n",
+                 probe_source ? probe_source : "#include <app.c>", FASTC_MODULE_ABI, !!bounds,
+                 bounds ? MODULE_CAP_BOUNDS : 0u, mod_name) < 0) {
         diagnostic(&d, "Cannot allocate module source");
         return -1;
     }

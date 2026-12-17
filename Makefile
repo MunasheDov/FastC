@@ -46,6 +46,9 @@ test-modules:
 
 .PHONY: test-recovery
 test-recovery: fastc
+	@mkdir -p build
+	$(CC) -O0 -Wall -Wextra $(HOST_INC) tests/recovery_fault_test.c $(HOME)/.local/lib/libtcc.a -ldl -lm -lpthread -o build/recovery-fault-test
+	./build/recovery-fault-test
 	python3 tests/recovery_test.py
 
 .PHONY: test-project
