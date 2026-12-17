@@ -57,4 +57,11 @@ typedef struct {
     int32 nav_pos;
     uint64 applied_prefs_revision;
     uint64 synced_prefs_hash;
+    uint8 palette_query[256];
+    int32 palette_cursor;
+    int32 palette_choice;
+    int32 palette_first;
+    int32 palette_select_all;
+    int32 palette_init;
+    int32 palette_matches;
 } AppState;

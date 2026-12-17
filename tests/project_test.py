@@ -372,6 +372,11 @@ with tempfile.TemporaryDirectory() as tmp:
                     (git_root / 'hot.c').write_text('int hot(void) {\n  return 2;\n}\n' * 12)
                     git('add', 'hot.c')
                     git('commit', '-m', 'Second change')
+                    pkg = git_root / 'engine'
+                    pkg.mkdir()
+                    (pkg / 'renderer.c').write_text('void draw_scene(void) {}\n' * 6)
+                    git('add', 'engine/renderer.c')
+                    git('commit', '-m', 'Add engine renderer')
                     # Leave 1 modified, 1 staged new, and 1 untracked file.
                     (git_root / 'hot.c').write_text('int hot(void) {\n  return 3;\n}\n' * 14)
                     (git_root / 'staged.c').write_text('int staged(void) {\n  return 4;\n}\n' * 10)
@@ -408,6 +413,57 @@ with tempfile.TemporaryDirectory() as tmp:
                     cmd('input click-widget color_mode:Git diff')
                     cmd('step 1')
                     assert state_fields()['color_mode'] == '4', state_fields()
+
+                    # Exercise Ctrl+P Quick-Jump: fuzzy file jump + folder zoom + '>' switch to commands.
+                    chord('p')
+                    assert state_fields()['modal'] == '2', state_fields()
+                    cmd('input text rend')
+                    cmd('step 1')
+                    assert int(state_fields()['palette_matches']) >= 1, state_fields()
+                    cmd('input key enter')
+                    cmd('step 1')
+                    cmd('step 1')
+                    assert state_fields()['modal'] == '0'
+                    assert 'selected=engine/renderer.c' in cmd('project status')
+
+                    # Quick-Jump to directory zooms treemap into engine/.
+                    chord('p')
+                    cmd('input text engine')
+                    cmd('step 1')
+                    cmd('input key enter')
+                    cmd('step 1')
+                    assert int(state_fields()['treemap_zoom']) > 0, state_fields()
+
+                    # Typing '>' in Quick-Jump switches to Command Palette; live preview + Esc revert + Enter commit + Undo.
+                    chord('p')
+                    cmd('input text >recency')
+                    cmd('step 1')
+                    st_cp = state_fields()
+                    assert st_cp['modal'] == '3' and st_cp['color_mode'] == '4' and st_cp['preview_color'] == '3', st_cp
+                    cmd('input key esc')
+                    cmd('step 1')
+                    st_esc = state_fields()
+                    assert st_esc['modal'] == '0' and st_esc['color_mode'] == '4' and st_esc['preview_color'] == '4', st_esc
+
+                    # Ctrl+Shift+P Command Palette commits Zoom to Project Root and Metric: Statements (with undo).
+                    chord('p', shift=True)
+                    assert state_fields()['modal'] == '3', state_fields()
+                    cmd('input text zoom root')
+                    cmd('step 1')
+                    cmd('input key enter')
+                    cmd('step 1')
+                    assert state_fields()['treemap_zoom'] == '0', state_fields()
+
+                    chord('p', shift=True)
+                    cmd('input text statements')
+                    cmd('step 1')
+                    st_mp = state_fields()
+                    assert st_mp['preview_metric'] == '2' and st_mp['metric'] != '2', st_mp
+                    cmd('input key enter')
+                    cmd('step 1')
+                    assert state_fields()['metric'] == '2', state_fields()
+                    chord('z')
+                    assert state_fields()['metric'] != '2', state_fields()
             finally:
                 p.terminate()
                 p.wait(timeout=4)

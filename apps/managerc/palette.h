@@ -1,0 +1,747 @@
+#ifndef MANAGERC_PALETTE_H
+#define MANAGERC_PALETTE_H
+
+#include "fastc_text.h"
+
+enum {
+    MODAL_NONE = 0,
+    MODAL_OPEN_PROJECT = 1,
+    MODAL_QUICK_JUMP = 2,
+    MODAL_COMMAND_PALETTE = 3,
+};
+
+typedef enum {
+    CMD_NONE = 0,
+    CMD_SET_METRIC,
+    CMD_SET_COLOR_MODE,
+    CMD_TOGGLE_SOURCE,
+    CMD_TOGGLE_WRAPPERS,
+    CMD_TOGGLE_BINARIES,
+    CMD_SHOW_ALL_HIDDEN,
+    CMD_HIDE_SELECTED_FILE,
+    CMD_HIDE_CURRENT_FOLDER,
+    CMD_UNHIDE_SLOT,
+    CMD_ZOOM_ROOT,
+    CMD_NAV_BACK,
+    CMD_NAV_FORWARD,
+    CMD_OPEN_PROJECT,
+    CMD_QUICK_JUMP,
+    CMD_FIND_IN_FILE,
+    CMD_REFRESH_GIT,
+} ManagerCommandId;
+
+typedef struct {
+    ManagerCommandId id;
+    S32 argument;
+    const char *title;
+    const char *shortcut;
+} ManagerCommandSpec;
+
+static const ManagerCommandSpec STATIC_COMMANDS[] = {
+    { CMD_SET_METRIC,          METRIC_LINES,        "Metric: Lines",                   "" },
+    { CMD_SET_METRIC,          METRIC_CODE_LINES,   "Metric: Code lines",              "" },
+    { CMD_SET_METRIC,          METRIC_STATEMENTS,   "Metric: Statements",              "" },
+    { CMD_SET_METRIC,          METRIC_BYTES,        "Metric: Bytes",                   "" },
+    { CMD_SET_COLOR_MODE,      COLOR_FILE_TYPE,     "Color: File type",                "" },
+    { CMD_SET_COLOR_MODE,      COLOR_DIRECTORY,     "Color: Directory",                "" },
+    { CMD_SET_COLOR_MODE,      COLOR_ACTIVITY_HEAT, "Color: Activity heat",            "" },
+    { CMD_SET_COLOR_MODE,      COLOR_RECENCY,       "Color: Recency",                  "" },
+    { CMD_SET_COLOR_MODE,      COLOR_GIT_DIFF,      "Color: Git diff",                 "" },
+    { CMD_TOGGLE_SOURCE,       0,                   "View: Toggle Source Pane",        "Ctrl+E" },
+    { CMD_TOGGLE_WRAPPERS,     0,                   "View: Toggle Folder Wrappers",    "" },
+    { CMD_TOGGLE_BINARIES,     0,                   "View: Toggle Binary Files",       "" },
+    { CMD_ZOOM_ROOT,           0,                   "Navigation: Zoom to Project Root","" },
+    { CMD_NAV_BACK,            0,                   "Navigation: Back",                "Alt+Left" },
+    { CMD_NAV_FORWARD,         0,                   "Navigation: Forward",             "Alt+Right" },
+    { CMD_SHOW_ALL_HIDDEN,     0,                   "Filter: Show All Hidden Items",   "" },
+    { CMD_HIDE_SELECTED_FILE,  0,                   "Filter: Hide Selected File",      "" },
+    { CMD_HIDE_CURRENT_FOLDER, 0,                   "Filter: Hide Current Folder",     "" },
+    { CMD_QUICK_JUMP,          0,                   "Jump: Go to File or Folder",      "Ctrl+P" },
+    { CMD_FIND_IN_FILE,        0,                   "Source: Find in File",            "Ctrl+F" },
+    { CMD_OPEN_PROJECT,        0,                   "Project: Open Project",           "Ctrl+O" },
+    { CMD_REFRESH_GIT,         0,                   "Project: Refresh Git Metadata",   "" },
+};
+
+enum {
+    PALETTE_MAX_RESULTS = 64,
+    PALETTE_PATH_POOL_MAX = 1024 * 1024,
+    PALETTE_DYNAMIC_CMD_MAX = 64,
+};
+
+typedef struct {
+    S32 score;
+    S32 node_index;
+    ManagerCommandId command_id;
+    S32 argument;
+    U8 is_dir;
+    char title[128];
+    char subtitle[128];
+    char shortcut[24];
+} PaletteResult;
+
+typedef struct {
+    unsigned long long path_tree_revision;
+    int path_count;
+    S32 scratch_parents[PROJECT_TREE_MAX];
+    U32 scratch_name_offsets[PROJECT_TREE_MAX];
+    U16 scratch_name_lengths[PROJECT_TREE_MAX];
+    U32 path_offset[PROJECT_TREE_MAX];
+    U16 path_length[PROJECT_TREE_MAX];
+    char path_pool[PALETTE_PATH_POOL_MAX];
+
+    int query_modal;
+    unsigned long long query_tree_revision;
+    U64 query_hidden_sig;
+    char cached_query[256];
+
+    int match_count;
+    PaletteResult matches[PALETTE_MAX_RESULTS];
+    int mouse_choice;
+    F32 last_mouse_x;
+    F32 last_mouse_y;
+} PaletteCache;
+
+static PaletteCache g_palette;
+
+static void palette_open(AppState *state, int modal_mode) {
+    state->modal = modal_mode;
+    state->palette_init = 1;
+    state->palette_query[0] = '\0';
+    state->palette_cursor = 0;
+    state->palette_choice = 0;
+    state->palette_first = 0;
+    state->palette_select_all = 0;
+    state->palette_matches = 0;
+    g_palette.mouse_choice = -1;
+    g_palette.query_modal = 0;
+}
+
+static int node_is_descendant(const ProjectView *view, int node_index, int ancestor_index) {
+    if (!view || ancestor_index <= 0) return 1;
+    int current = node_index;
+    int guard = 0;
+    while (current > 0 && current < view->tree_count && guard++ < PROJECT_TREE_DEPTH_MAX + 2) {
+        if (current == ancestor_index) return 1;
+        int parent = view->tree[current].parent;
+        if (parent < 0 || parent >= current) break;
+        current = parent;
+    }
+    return 0;
+}
+
+static void manager_jump_to_node(App *app, AppState *state, const ProjectAPI *api, int node_index) {
+    const ProjectView *view = api->view;
+    if (!view || node_index < 0 || node_index >= view->tree_count) return;
+    if (view->tree[node_index].is_dir) {
+        tm_navigate(app, state, api, node_index);
+        return;
+    }
+    char relative_path[1024];
+    if (tm_relpath(view, node_index, relative_path, sizeof(relative_path)) > 0) {
+        send_path(api, "select ", str8_cstring(relative_path));
+        state->anchor = state->caret = state->finding = 0;
+        state->source_offset = 0;
+        state->source_px = state->source_velocity = 0;
+    }
+    if (state->treemap_zoom > 0 && !node_is_descendant(view, node_index, state->treemap_zoom)) {
+        int parent = view->tree[node_index].parent;
+        tm_navigate(app, state, api, parent >= 0 ? parent : 0);
+    }
+}
+
+static void manager_execute_command(App *app, AppState *state, const ProjectAPI *api,
+                                    ManagerCommandId command_id, S32 argument) {
+    const ProjectView *view = api->view;
+    switch (command_id) {
+        case CMD_SET_METRIC: {
+            S32 clamped = Clamp(0, argument, METRIC_COUNT - 1);
+            if (state->metric != clamped) {
+                undo_push(app, &state->metric, sizeof(state->metric));
+                state->metric = clamped;
+                state->preview_metric = clamped;
+                undo_commit(app);
+            }
+        } break;
+        case CMD_SET_COLOR_MODE: {
+            S32 clamped = Clamp(0, argument, COLOR_MODE_COUNT - 1);
+            if (state->color_mode != clamped) {
+                undo_push(app, &state->color_mode, sizeof(state->color_mode));
+                state->color_mode = clamped;
+                state->preview_color = clamped;
+                undo_commit(app);
+            }
+        } break;
+        case CMD_TOGGLE_SOURCE: {
+            undo_push(app, &state->show_source, sizeof(state->show_source));
+            state->show_source = !state->show_source;
+            undo_commit(app);
+            if (!state->show_source) {
+                state->source_focus = 0;
+                state->finding = 0;
+            }
+        } break;
+        case CMD_TOGGLE_WRAPPERS: {
+            undo_push(app, &state->hide_wrappers, sizeof(state->hide_wrappers));
+            state->hide_wrappers = !state->hide_wrappers;
+            undo_commit(app);
+        } break;
+        case CMD_TOGGLE_BINARIES: {
+            undo_push(app, &state->hide_binaries, sizeof(state->hide_binaries));
+            state->hide_binaries = !state->hide_binaries;
+            undo_commit(app);
+        } break;
+        case CMD_SHOW_ALL_HIDDEN: {
+            tm_unhide_all(app, state);
+        } break;
+        case CMD_HIDE_SELECTED_FILE: {
+            int node_index = tm_find_by_relpath(view, view->selected);
+            if (node_index > 0) tm_hide_node(app, state, node_index);
+        } break;
+        case CMD_HIDE_CURRENT_FOLDER: {
+            if (state->treemap_zoom > 0 && state->treemap_zoom < view->tree_count) {
+                int target = state->treemap_zoom;
+                int parent = view->tree[target].parent;
+                tm_navigate(app, state, api, parent >= 0 ? parent : 0);
+                tm_hide_node(app, state, target);
+            }
+        } break;
+        case CMD_UNHIDE_SLOT: {
+            tm_unhide_at(app, state, argument);
+        } break;
+        case CMD_ZOOM_ROOT: {
+            tm_navigate(app, state, api, 0);
+        } break;
+        case CMD_NAV_BACK: {
+            tm_nav_step(app, state, api, -1);
+        } break;
+        case CMD_NAV_FORWARD: {
+            tm_nav_step(app, state, api, +1);
+        } break;
+        case CMD_OPEN_PROJECT: {
+            state->picker_init = 1;
+            state->modal = MODAL_OPEN_PROJECT;
+            state->path[0] = state->choice = state->failed = 0;
+        } break;
+        case CMD_QUICK_JUMP: {
+            palette_open(state, MODAL_QUICK_JUMP);
+        } break;
+        case CMD_FIND_IN_FILE: {
+            if (!state->show_source) {
+                undo_push(app, &state->show_source, sizeof(state->show_source));
+                state->show_source = 1;
+                undo_commit(app);
+            }
+            state->finding = 1;
+            state->find_all = 1;
+            state->source_focus = 1;
+        } break;
+        case CMD_REFRESH_GIT: {
+            if (api->request) api->request("git-refresh");
+        } break;
+        default: break;
+    }
+}
+
+/* Build flat relative paths for every tree node iteratively using parent < child order. */
+static void palette_ensure_paths(const ProjectView *view) {
+    if (!view || view->tree_count <= 0) {
+        g_palette.path_count = 0;
+        return;
+    }
+    if (g_palette.path_tree_revision == view->tree_revision && g_palette.path_count == view->tree_count)
+        return;
+
+    prof_begin("palette_build_paths");
+    int count = view->tree_count;
+    if (count > PROJECT_TREE_MAX) count = PROJECT_TREE_MAX;
+    for (int index = 0; index < count; ++index) {
+        g_palette.scratch_parents[index] = view->tree[index].parent;
+        g_palette.scratch_name_offsets[index] = view->tree[index].name_off;
+        g_palette.scratch_name_lengths[index] = view->tree[index].name_len;
+    }
+    g_palette.path_count = fastc_build_relpaths(
+        g_palette.scratch_parents,
+        g_palette.scratch_name_offsets,
+        g_palette.scratch_name_lengths,
+        view->tree_names,
+        PROJECT_TREE_NAMES_MAX,
+        count,
+        g_palette.path_offset,
+        g_palette.path_length,
+        g_palette.path_pool,
+        PALETTE_PATH_POOL_MAX);
+    g_palette.path_tree_revision = view->tree_revision;
+    prof_end();
+}
+
+static void palette_insert_result(const PaletteResult *candidate) {
+    int count = g_palette.match_count;
+    if (count == PALETTE_MAX_RESULTS && candidate->score <= g_palette.matches[count - 1].score)
+        return;
+    int insert_at = count < PALETTE_MAX_RESULTS ? count : count - 1;
+    while (insert_at > 0 && candidate->score > g_palette.matches[insert_at - 1].score) {
+        g_palette.matches[insert_at] = g_palette.matches[insert_at - 1];
+        insert_at--;
+    }
+    g_palette.matches[insert_at] = *candidate;
+    if (count < PALETTE_MAX_RESULTS) g_palette.match_count = count + 1;
+}
+
+static void palette_rebuild_matches(const AppState *state, const ProjectView *view) {
+    const char *query = (const char *)state->palette_query;
+    U64 hidden_sig = tm_hidden_signature(state);
+    if (g_palette.query_modal == state->modal &&
+        g_palette.query_tree_revision == view->tree_revision &&
+        g_palette.query_hidden_sig == hidden_sig &&
+        cstr_match(query, g_palette.cached_query)) {
+        return;
+    }
+
+    prof_begin("palette_score");
+    g_palette.query_modal = state->modal;
+    g_palette.query_tree_revision = view->tree_revision;
+    g_palette.query_hidden_sig = hidden_sig;
+    StrBuf qcopy = sb_from_buf(g_palette.cached_query, sizeof(g_palette.cached_query));
+    sb_cstr(&qcopy, query);
+    g_palette.match_count = 0;
+
+    S32 query_len = (S32)cstring8_length(query);
+
+    if (state->modal == MODAL_QUICK_JUMP) {
+        palette_ensure_paths(view);
+        S32 ranked_indices[PALETTE_MAX_RESULTS];
+        S32 ranked_scores[PALETTE_MAX_RESULTS];
+        S32 ranked_count = fastc_fuzzy_rank_pool(
+            query, query_len,
+            g_palette.path_pool, g_palette.path_offset, g_palette.path_length,
+            g_palette.path_count,
+            ranked_indices, ranked_scores, PALETTE_MAX_RESULTS);
+        for (S32 rank = 0; rank < ranked_count; ++rank) {
+            int index = ranked_indices[rank];
+            unsigned path_len = g_palette.path_length[index];
+            const char *path = g_palette.path_pool + g_palette.path_offset[index];
+            const ProjectTreeNode *node = &view->tree[index];
+
+            PaletteResult item = {0};
+            item.score = ranked_scores[rank];
+            item.node_index = index;
+            item.is_dir = node->is_dir;
+
+            const char *name = tm_node_name(view, index);
+            StrBuf title = sb_from_buf(item.title, sizeof(item.title));
+            sb_cstr(&title, name);
+            if (node->is_dir) sb_char(&title, '/');
+
+            int base = basename_at(str8((U8 *)path, path_len));
+            if (base > 1) {
+                StrBuf sub = sb_from_buf(item.subtitle, sizeof(item.subtitle));
+                sb_str8(&sub, str8((U8 *)path, (U64)(base - 1)));
+            }
+            if (view->git_available && node->git_status != PROJECT_GIT_NONE) {
+                StrBuf tag = sb_from_buf(item.shortcut, sizeof(item.shortcut));
+                sb_cstr(&tag, git_status_label(node->git_status));
+            } else {
+                tm_format_metric(tm_node_metric(node, state->metric), state->metric,
+                                 item.shortcut, sizeof(item.shortcut));
+            }
+            g_palette.matches[g_palette.match_count++] = item;
+        }
+    } else if (state->modal == MODAL_COMMAND_PALETTE) {
+        int static_count = (int)(sizeof(STATIC_COMMANDS) / sizeof(STATIC_COMMANDS[0]));
+        for (int index = 0; index < static_count; ++index) {
+            const ManagerCommandSpec *spec = &STATIC_COMMANDS[index];
+            if (spec->id == CMD_SHOW_ALL_HIDDEN && state->hidden_count <= 0) continue;
+            if (spec->id == CMD_HIDE_CURRENT_FOLDER && state->treemap_zoom <= 0) continue;
+            if (spec->id == CMD_HIDE_SELECTED_FILE && !view->selected[0]) continue;
+            if (spec->id == CMD_ZOOM_ROOT && state->treemap_zoom <= 0) continue;
+            if (spec->id == CMD_NAV_BACK && state->nav_pos <= 0) continue;
+            if (spec->id == CMD_NAV_FORWARD && state->nav_pos + 1 >= state->nav_len) continue;
+            if (spec->id == CMD_REFRESH_GIT && !view->git_available) continue;
+
+            S32 title_len = (S32)cstring8_length(spec->title);
+            S32 score = fastc_fuzzy_score(query, query_len, spec->title, title_len);
+            if (score < 0) continue;
+            if (query_len == 0) score = 2000 - index * 4;
+
+            PaletteResult item = {0};
+            item.score = score;
+            item.node_index = -1;
+            item.command_id = spec->id;
+            item.argument = spec->argument;
+            StrBuf title = sb_from_buf(item.title, sizeof(item.title));
+            sb_cstr(&title, spec->title);
+            StrBuf shortcut = sb_from_buf(item.shortcut, sizeof(item.shortcut));
+            sb_cstr(&shortcut, spec->shortcut);
+            palette_insert_result(&item);
+        }
+
+        int hidden_count = Clamp(0, state->hidden_count, TM_HIDDEN_MAX);
+        for (int slot = 0; slot < hidden_count; ++slot) {
+            int hidden_node = state->hidden_nodes[slot];
+            if (hidden_node <= 0 || hidden_node >= view->tree_count) continue;
+            char label[128];
+            StrBuf lb = sb_from_buf(label, sizeof(label));
+            sb_cstr(&lb, "Filter: Unhide ");
+            sb_cstr(&lb, tm_node_name(view, hidden_node));
+            if (view->tree[hidden_node].is_dir) sb_char(&lb, '/');
+            S32 score = fastc_fuzzy_score(query, query_len, label, (S32)lb.len);
+            if (score < 0) continue;
+            if (query_len == 0) score = 1800 - slot * 4;
+
+            PaletteResult item = {0};
+            item.score = score;
+            item.node_index = hidden_node;
+            item.command_id = CMD_UNHIDE_SLOT;
+            item.argument = slot;
+            StrBuf title = sb_from_buf(item.title, sizeof(item.title));
+            sb_cstr(&title, label);
+            palette_insert_result(&item);
+        }
+    }
+    prof_end();
+}
+
+static int palette_edit_query(App *app, AppState *state, int skip_text_input) {
+    char *query = (char *)state->palette_query;
+    int length = (int)cstring8_length(query);
+    int position = Clamp(0, state->palette_cursor, length);
+    int ctrl = key_is_held(&app->input, KEY_CTRL);
+    int direction = pressed(app, KEY_RIGHT) - pressed(app, KEY_LEFT);
+    int changed = 0;
+
+    if (ctrl && (pressed(app, 'a') || pressed(app, 'l'))) {
+        state->palette_select_all = length != 0;
+        position = length;
+    } else if (direction) {
+        if (state->palette_select_all || ctrl) position = direction < 0 ? 0 : length;
+        else position = picker_step(query, position, direction);
+        state->palette_select_all = 0;
+    }
+
+    if (pressed(app, KEY_BACKSPACE) && (position > 0 || state->palette_select_all || ctrl)) {
+        if (ctrl) {
+            position = length;
+            while (position > 0 && (query[position - 1] == ' ' || query[position - 1] == '/')) --position;
+            while (position > 0 && query[position - 1] != ' ' && query[position - 1] != '/') --position;
+            query[position] = '\0';
+        } else if (state->palette_select_all) {
+            position = 0;
+            query[0] = '\0';
+        } else {
+            int previous = picker_step(query, position, -1);
+            MemoryMove(query + previous, query + position, (U64)(length - position + 1));
+            position = previous;
+        }
+        length = (int)cstring8_length(query);
+        state->palette_select_all = 0;
+        changed = 1;
+    }
+
+    if (!skip_text_input) {
+        int byte_count = (int)Min(app->input.text_len, (U32)HOST_TEXT_INPUT_MAX);
+        const U8 *text = (const U8 *)app->input.text;
+        for (int index = 0; index < byte_count;) {
+            U8 lead = text[index];
+            if (lead < 32 || (lead >= 127 && lead < 194) || lead > 244) { ++index; continue; }
+            int width = lead < 128 ? 1 : lead < 224 ? 2 : lead < 240 ? 3 : 4;
+            if (index + width > byte_count) break;
+            int valid = 1;
+            while (valid < width && (text[index + valid] & 0xc0) == 0x80) ++valid;
+            if (valid != width) { index += valid; continue; }
+            if (state->palette_select_all) {
+                query[0] = '\0';
+                position = length = state->palette_select_all = 0;
+            }
+            if (length + width >= (int)sizeof(state->palette_query)) break;
+            MemoryMove(query + position + width, query + position, (U64)(length - position + 1));
+            MemoryMove(query + position, text + index, (U64)width);
+            position += width;
+            length += width;
+            index += width;
+            changed = 1;
+        }
+    }
+
+    state->palette_cursor = position;
+    if (changed) {
+        state->palette_choice = 0;
+        state->palette_first = 0;
+        g_palette.mouse_choice = -1;
+    }
+    return changed;
+}
+
+static void palette_activate_match(App *app, AppState *state, const ProjectAPI *api, int index) {
+    if (index < 0 || index >= g_palette.match_count) return;
+    PaletteResult chosen = g_palette.matches[index];
+    int modal_mode = state->modal;
+    state->modal = MODAL_NONE;
+    g_palette.mouse_choice = -1;
+    if (modal_mode == MODAL_QUICK_JUMP) {
+        manager_jump_to_node(app, state, api, chosen.node_index);
+    } else if (modal_mode == MODAL_COMMAND_PALETTE) {
+        manager_execute_command(app, state, api, chosen.command_id, chosen.argument);
+    }
+}
+
+/* Process palette keyboard input and apply live preview before treemap_pane draws. */
+static void palette_update_input(App *app, AppState *state, const ProjectAPI *api,
+                                 S32 *live_metric, S32 *live_color) {
+    if (state->modal != MODAL_QUICK_JUMP && state->modal != MODAL_COMMAND_PALETTE) return;
+    const ProjectView *view = api->view;
+
+    if (key_went_down(&app->input, KEY_ESCAPE)) {
+        state->modal = MODAL_NONE;
+        g_palette.mouse_choice = -1;
+        return;
+    }
+
+    int first_frame = state->palette_init;
+    if (first_frame) {
+        state->palette_init = 0;
+        g_palette.last_mouse_x = app->input.mouse_x;
+        g_palette.last_mouse_y = app->input.mouse_y;
+    }
+
+    palette_edit_query(app, state, first_frame);
+
+    /* Typing '>' at the start of Quick-Jump switches directly into Command Palette. */
+    if (state->modal == MODAL_QUICK_JUMP && state->palette_query[0] == '>') {
+        char *query = (char *)state->palette_query;
+        int length = (int)cstring8_length(query);
+        MemoryMove(query, query + 1, (U64)length);
+        state->palette_cursor = Max(0, state->palette_cursor - 1);
+        state->modal = MODAL_COMMAND_PALETTE;
+        state->palette_choice = 0;
+        state->palette_first = 0;
+        g_palette.mouse_choice = -1;
+    }
+
+    palette_rebuild_matches(state, view);
+    state->palette_matches = g_palette.match_count;
+
+    int count = g_palette.match_count;
+    int delta = pressed(app, KEY_DOWN) - pressed(app, KEY_UP);
+    if (count > 0) {
+        state->palette_choice = Clamp(0, state->palette_choice, count - 1);
+        if (delta != 0) {
+            state->palette_choice = (state->palette_choice + delta + count) % count;
+            g_palette.mouse_choice = -1;
+        }
+    } else {
+        state->palette_choice = 0;
+    }
+
+    if (key_went_down(&app->input, KEY_ENTER) && count > 0) {
+        int active = (g_palette.mouse_choice >= 0 && g_palette.mouse_choice < count)
+                     ? g_palette.mouse_choice : state->palette_choice;
+        palette_activate_match(app, state, api, active);
+        *live_metric = state->metric;
+        *live_color = state->color_mode;
+        state->preview_metric = *live_metric;
+        state->preview_color = *live_color;
+        return;
+    }
+
+    /* Live preview for Metric and Color commands while browsing Command Palette. */
+    if (state->modal == MODAL_COMMAND_PALETTE && count > 0) {
+        int active = (g_palette.mouse_choice >= 0 && g_palette.mouse_choice < count)
+                     ? g_palette.mouse_choice : state->palette_choice;
+        const PaletteResult *highlighted = &g_palette.matches[active];
+        if (highlighted->command_id == CMD_SET_METRIC) {
+            *live_metric = Clamp(0, highlighted->argument, METRIC_COUNT - 1);
+            state->preview_metric = *live_metric;
+        } else if (highlighted->command_id == CMD_SET_COLOR_MODE) {
+            *live_color = Clamp(0, highlighted->argument, COLOR_MODE_COUNT - 1);
+            state->preview_color = *live_color;
+        }
+    }
+}
+
+static int palette_command_is_active(const AppState *state, const PaletteResult *item) {
+    if (item->command_id == CMD_SET_METRIC) return state->metric == item->argument;
+    if (item->command_id == CMD_SET_COLOR_MODE) return state->color_mode == item->argument;
+    if (item->command_id == CMD_TOGGLE_SOURCE) return state->show_source != 0;
+    if (item->command_id == CMD_TOGGLE_WRAPPERS) return state->hide_wrappers == 0;
+    if (item->command_id == CMD_TOGGLE_BINARIES) return state->hide_binaries == 0;
+    return 0;
+}
+
+static void palette_draw(App *app, AppState *state, const ProjectAPI *api) {
+    if (state->modal != MODAL_QUICK_JUMP && state->modal != MODAL_COMMAND_PALETTE) return;
+    int is_commands = (state->modal == MODAL_COMMAND_PALETTE);
+    int screen_w = app->input.screen_w;
+    int screen_h = app->input.screen_h;
+    int width = Clamp(300, screen_w - 40, 620);
+    int count = g_palette.match_count;
+    int visible_rows = Clamp(0, (screen_h - 160) / 28, Min(count, 10));
+    int height = Clamp(110, screen_h - 60, 114 + visible_rows * 28);
+    int frame_x = (screen_w - width) / 2;
+    int frame_y = Clamp(46, screen_h / 9, Max(46, screen_h - height - 20));
+
+    int active = (g_palette.mouse_choice >= 0 && g_palette.mouse_choice < count)
+                 ? g_palette.mouse_choice : state->palette_choice;
+    if (visible_rows > 0) {
+        state->palette_first = Clamp(0, Clamp(state->palette_choice - visible_rows + 1,
+                                              state->palette_first, state->palette_choice),
+                                     count - visible_rows);
+    } else {
+        state->palette_first = 0;
+    }
+
+    int mouse_moved = (app->input.mouse_x != g_palette.last_mouse_x ||
+                       app->input.mouse_y != g_palette.last_mouse_y);
+    g_palette.last_mouse_x = app->input.mouse_x;
+    g_palette.last_mouse_y = app->input.mouse_y;
+
+    /* Lighter scrim in Command Palette so live-previewed treemap changes stay legible. */
+    UIWidget *shade = ui_column(app, "palette_shade");
+    style(shade, screen_w, screen_h, 0, is_commands ? (mu_Color){0, 3, 9, 92} : (mu_Color){0, 3, 9, 148});
+    shade->flags |= UI_FLOATING | UI_INTERACTIVE;
+    shade->x = 0;
+    shade->y = 0;
+
+    UIWidget *frame = ui_column(app, "palette_frame");
+    style(frame, width, height, 1, SEAM_BG);
+    frame->flags |= UI_FLOATING | UI_SHADOW;
+    frame->x = frame_x;
+    frame->y = frame_y;
+    frame->radius = 5.0f;
+    frame->border = (mu_Color){76, 88, 108, 255};
+    ui_begin(app, frame);
+
+    UIWidget *box = ui_column(app, "palette_box");
+    style(box, 0, 0, 10, PANEL_BG);
+    box->radius = 4.0f;
+    box->gap = 5;
+    ui_begin(app, box);
+
+    UIWidget *header = ui_row(app, "palette_hdr");
+    style(header, 0, 24, 0, PANEL_BG);
+    header->gap = 6;
+    ui_begin(app, header);
+    UIWidget *title = ui_label(app, "palette_title", "%s",
+                               is_commands ? "Command Palette" : "Go to File or Folder");
+    style(title, 0, 24, 2, PANEL_BG);
+    title->flags |= UI_BOLD;
+    int switch_mode = action(app, ui_button(app, "palette_switch",
+                                            is_commands ? "Files  Ctrl+P" : "Commands  >"),
+                             112, 0, 0);
+    int close_btn = action(app, ui_button(app, "palette_close", "Esc"), 44, 0, 0);
+    ui_end(app);
+
+    const char *query = (const char *)state->palette_query;
+    int position = Clamp(0, state->palette_cursor, (int)cstring8_length(query));
+    int start = position;
+    float cell = app->text.size * FONT_MONO_ADVANCE;
+    int room = Max(1, (int)((float)(width - 38) / cell));
+    while (start && room-- > 0) start = picker_step(query, start, -1);
+
+    UIWidget *field = ui_row(app, "palette_input");
+    style(field, 0, 30, 6, state->palette_select_all ? ACTIVE_BG : SUNKEN_BG);
+    field->flags |= UI_SUNKEN;
+    ui_begin(app, field);
+    if (is_commands) {
+        UIWidget *prompt = ui_label(app, "palette_prompt", "> ");
+        prompt->flags |= UI_MONO | UI_BOLD;
+        prompt->width = ui_text_size();
+        prompt->color = (mu_Color){142, 196, 248, 255};
+    }
+    if (position > start) {
+        UIWidget *left = ui_label(app, "palette_prefix", "%.*s", position - start, query + start);
+        left->flags |= UI_MONO;
+        left->width = ui_text_size();
+        left->color = LIGHT_FG;
+    }
+    style(ui_column(app, "palette_caret"), 2, 18, 0, LIGHT_FG);
+    UIWidget *right = ui_label(app, "palette_suffix", "%s",
+                               *query ? (query + position)
+                                      : (is_commands ? "Type a command (hover or Up/Down previews)"
+                                                     : "Type a file or folder name (> for commands)"));
+    right->flags |= UI_MONO | UI_ELLIPSIS;
+    right->color = *query ? LIGHT_FG : MUTED_FG;
+    ui_end(app);
+
+    UIWidget *meta = ui_label(app, "palette_meta", "%d %s    \xc2\xb7    Up/Down select    Enter run    Esc close",
+                              count, count == 1 ? "match" : "matches");
+    style(meta, 0, 18, 2, PANEL_BG);
+    meta->color = MUTED_FG;
+
+    int clicked_index = -1;
+    int hovered_index = -1;
+    for (int row = 0; row < visible_rows; ++row) {
+        int index = state->palette_first + row;
+        const PaletteResult *item = &g_palette.matches[index];
+        int is_selected = (index == active);
+
+        char row_key[32];
+        StrBuf kb = sb_from_buf(row_key, sizeof(row_key));
+        sb_cstr(&kb, "palette_row_");
+        sb_u64(&kb, (U64)(U32)row);
+
+        char row_text[256];
+        StrBuf tb = sb_from_buf(row_text, sizeof(row_text));
+        if (is_commands) {
+            sb_cstr(&tb, palette_command_is_active(state, item) ? "\xe2\x9c\x93 " : "  ");
+            sb_cstr(&tb, item->title);
+            if (item->shortcut[0]) {
+                sb_cstr(&tb, "   [");
+                sb_cstr(&tb, item->shortcut);
+                sb_char(&tb, ']');
+            }
+        } else {
+            sb_cstr(&tb, item->is_dir ? "\xe2\x96\xb8 " : "  ");
+            sb_cstr(&tb, item->title);
+            if (item->subtitle[0]) {
+                sb_cstr(&tb, "   \xc2\xb7   ");
+                sb_cstr(&tb, item->subtitle);
+            }
+            if (item->shortcut[0]) {
+                sb_cstr(&tb, "   (");
+                sb_cstr(&tb, item->shortcut);
+                sb_char(&tb, ')');
+            }
+        }
+
+        UIWidget *button = ui_button(app, row_key, "%s", row_text);
+        style(button, 0, 24, 6, is_selected ? ACTIVE_BG : EDGE_BG);
+        button->flags |= UI_ELLIPSIS;
+        if (!is_commands && item->is_dir && !is_selected) {
+            button->color = (mu_Color){142, 196, 248, 255};
+        }
+        UISignal signal = ui_signal(app, button);
+        if (signal.hovered) hovered_index = index;
+        if (ui_clicked(app, button)) clicked_index = index;
+    }
+
+    ui_end(app);
+    ui_end(app);
+
+    if (mouse_moved && hovered_index >= 0) {
+        g_palette.mouse_choice = hovered_index;
+    }
+    if (close_btn) {
+        state->modal = MODAL_NONE;
+        g_palette.mouse_choice = -1;
+        return;
+    }
+    if (switch_mode) {
+        palette_open(state, is_commands ? MODAL_QUICK_JUMP : MODAL_COMMAND_PALETTE);
+        return;
+    }
+    if (clicked_index >= 0) {
+        palette_activate_match(app, state, api, clicked_index);
+        return;
+    }
+    if (mouse_button_went_down(&app->input, MOUSE_BUTTON_LEFT)) {
+        F32 mx = app->input.mouse_x;
+        F32 my = app->input.mouse_y;
+        if (mx < (F32)frame_x || mx >= (F32)(frame_x + width) ||
+            my < (F32)frame_y || my >= (F32)(frame_y + height)) {
+            state->modal = MODAL_NONE;
+            g_palette.mouse_choice = -1;
+        }
+    }
+}
+
+#endif /* MANAGERC_PALETTE_H */

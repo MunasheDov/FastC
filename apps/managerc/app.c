@@ -130,9 +130,8 @@ static void scrollbar(App *app, Thumb t) {
     ui_end(app);
 }
 
-static void files(App *app, AppState *st, const ProjectAPI *api, int width, int height, int hovered) {
+static void files(App *app, AppState *st, const ProjectAPI *api, int width, int height, int hovered, int locked) {
     const ProjectView *v = api->view;
-    int locked = st->modal;
     String8 dir = str8_cstring(v->directory);
     band(app,"navigation",32,4);
     int root = action(app,ui_button(app,"root","Root"),48,0,locked);
@@ -206,6 +205,7 @@ static void files(App *app, AppState *st, const ProjectAPI *api, int width, int 
 #include "tokenize.h"
 #include "source.h"
 #include "treemap_view.h"
+#include "palette.h"
 
 static void sync_tokens(AppState *st, const ProjectView *v) {
     int len = v->selected[0] ? (int)v->length : 0;
@@ -281,15 +281,19 @@ void draw(App *app, AppState *st) {
     ui_end(app);
 
     if (!st->modal && (toggle_src || (key_is_held(&app->input,KEY_CTRL) && key_went_down(&app->input,'e')))) {
-        undo_push(app,&st->show_source,sizeof(st->show_source));
-        st->show_source = !st->show_source;
-        undo_commit(app);
-        if (!st->show_source) { st->source_focus = 0; st->finding = 0; }
+        manager_execute_command(app, st, api, CMD_TOGGLE_SOURCE, 0);
     }
     if (!st->modal && (open || recent || (key_is_held(&app->input,KEY_CTRL) && key_went_down(&app->input,'o')))) {
-        st->picker_init = st->modal = 1;
-        st->path[0] = st->choice = st->failed = 0;
+        manager_execute_command(app, st, api, CMD_OPEN_PROJECT, 0);
     }
+    int modal_was_open = st->modal != MODAL_NONE;
+    if (st->modal != MODAL_OPEN_PROJECT && key_is_held(&app->input, KEY_CTRL) && key_went_down(&app->input, 'p')) {
+        int want_mode = key_is_held(&app->input, KEY_SHIFT) ? MODAL_COMMAND_PALETTE : MODAL_QUICK_JUMP;
+        palette_open(st, want_mode);
+    }
+    palette_update_input(app, st, api, &live_metric, &live_color);
+    int workspace_locked = modal_was_open || (st->modal != MODAL_NONE);
+
     int width = app->input.screen_w;
     int height = Max(1,(int)app->input.screen_h-82);
     int inner_w = Max(1,width-20);
@@ -305,7 +309,7 @@ void draw(App *app, AppState *st) {
         tm_w = Max(1,remain-Divider-src_w);
     }
 
-    int inside = !st->modal && app->input.mouse_y >= 47 && app->input.mouse_y < (float)(47+height);
+    int inside = !workspace_locked && app->input.mouse_y >= 47 && app->input.mouse_y < (float)(47+height);
     int mx = (int)app->input.mouse_x;
     int down = mouse_button_went_down(&app->input,MOUSE_BUTTON_LEFT);
     if (st->modal || (!down && !mouse_button_is_held(&app->input,MOUSE_BUTTON_LEFT))) {
@@ -351,27 +355,27 @@ void draw(App *app, AppState *st) {
     if (inside && down && !divider && !divider2) {
         st->source_focus = st->show_source && mx >= 10+split+Divider+tm_w+Divider;
     }
-    if (!st->modal && pressed(app,KEY_TAB) && st->show_source) st->source_focus = !st->source_focus;
-    if (!st->modal && key_is_held(&app->input,KEY_CTRL) && pressed(app,'f')) {
-        if (!st->show_source) {
-            st->show_source = 1;
+    if (!workspace_locked && pressed(app,KEY_TAB) && st->show_source) st->source_focus = !st->source_focus;
+    if (!workspace_locked && key_is_held(&app->input,KEY_CTRL) && pressed(app,'f')) {
+        int was_shown = st->show_source;
+        manager_execute_command(app, st, api, CMD_FIND_IN_FILE, 0);
+        if (!was_shown && st->show_source) {
             int src_max = Max(1,remain-Divider-200);
             int src_min = Min(200,src_max);
             src_w = Clamp(src_min,st->source_split ? st->source_split : Max(src_min,remain*42/100),src_max);
             tm_w = Max(1,remain-Divider-src_w);
         }
-        st->finding = st->find_all = st->source_focus = 1;
     }
 
     UIWidget *body = ui_row(app,"workspace");
     style(body,0,0,0,SEAM_BG);
     body->gap = 0;
-    if (st->modal) body->flags |= UI_DISABLED;
+    if (workspace_locked) body->flags |= UI_DISABLED;
     ui_begin(app,body);
     UIWidget *left = ui_column(app,"files");
     style(left,split,0,0,PANEL_BG);
     ui_begin(app,left);
-    files(app,st,api,split,height,inside && mx >= 10 && mx < div1_x);
+    files(app,st,api,split,height,inside && mx >= 10 && mx < div1_x,workspace_locked);
     ui_end(app);
     g_div1_hot = divider || st->drag == SplitDrag;
     UIWidget *div1 = ui_column(app,"divider");
@@ -382,7 +386,7 @@ void draw(App *app, AppState *st) {
     UIWidget *center = ui_column(app,"treemap");
     style(center,st->show_source ? tm_w : 0,0,0,PANEL_BG);
     ui_begin(app,center);
-    treemap_pane(app,st,api,10+split+Divider,47,tm_w,height,live_metric,live_color,!st->modal && !st->drag);
+    treemap_pane(app,st,api,10+split+Divider,47,tm_w,height,live_metric,live_color,!workspace_locked && !st->drag);
     ui_end(app);
 
     if (st->show_source) {
@@ -400,7 +404,7 @@ void draw(App *app, AppState *st) {
     }
     ui_end(app);
     band(app,"footer",24,0);
-    UIWidget *status = ui_label(app,"status"," %s",*v->status ? v->status : "Ctrl+E Source  \xc2\xb7  Ctrl+F Find  \xc2\xb7  Right-click / H Hide tile (Shift: folder)  \xc2\xb7  Mouse Back/Fwd History");
+    UIWidget *status = ui_label(app,"status"," %s",*v->status ? v->status : "Ctrl+P Jump  \xc2\xb7  Ctrl+Shift+P Commands  \xc2\xb7  Ctrl+E Source  \xc2\xb7  Ctrl+F Find  \xc2\xb7  Right-click / H Hide");
     style(status,0,24,6,CHROME_BG);
     status->flags |= UI_ELLIPSIS;
     status->color = MUTED_FG;
@@ -410,9 +414,16 @@ void draw(App *app, AppState *st) {
     rev->padding = 6;
     rev->color = DIM_FG;
     ui_end(app);
-    if (st->modal) dialog(app,st,api);
+    int palette_needs_settle = 0;
+    if (st->modal == MODAL_OPEN_PROJECT) {
+        dialog(app, st, api);
+    } else if (st->modal == MODAL_QUICK_JUMP || st->modal == MODAL_COMMAND_PALETTE) {
+        int prev_mouse_choice = g_palette.mouse_choice;
+        palette_draw(app, st, api);
+        palette_needs_settle = (g_palette.mouse_choice != prev_mouse_choice);
+    }
     treemap_preferences_flush(st, api);
     app->window.event_driven = (st->files_velocity == 0.0f && st->source_velocity == 0.0f &&
-                                !st->pending && st->drag == 0);
+                                !st->pending && st->drag == 0 && !palette_needs_settle);
     ui_end(app);
 }
