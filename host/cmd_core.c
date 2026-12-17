@@ -184,7 +184,8 @@ void ctl_print_cli_usage(FILE *fp) {
         "fastc - FastC libtcc JIT application host (5 ms reloads, -b bounds, plain-text stdio control)\n"
         "USAGE:\n"
         "  bin/fastc [--app <dir>] [--size <WxH>] [--headless]\n"
-        "            [--no-watch] [--no-bounds] [--status-out <path>] [--jit-bench] [--stdio] [--split] [--help]\n"
+        "            [--no-watch] [--no-bounds] [--status-out <path>] [--jit-bench] [--no-stdio] [--split] [--help]\n"
+        "  bin/fastc ctl [--pid <pid>] [command...]\n"
         "FLAGS:\n"
         "  --app <dir>         Plugin directory containing app.c and app_state.h (default: apps/demo)\n"
         "  --size <WxH>        Initial window / virtual viewport size (default: 1280x800)\n"
@@ -194,12 +195,11 @@ void ctl_print_cli_usage(FILE *fp) {
         "  --no-bounds         Disable libtcc -b bounds checking (default: ON)\n"
         "  --status-out <path> Plain-text status/crash log file (default: /tmp/fastc.log)\n"
         "  --jit-bench         Run 4 in-memory JIT compiles and exit\n"
-        "  --stdio             Plain-text command transport on stdin/stdout (frame-loop executed)\n"
+        "  --stdio / --no-stdio Enable (DEFAULT) or disable stdin/stdout + live control socket transport\n"
         "  --split             Run the app in a supervised Guest subprocess (DEFAULT)\n"
         "  --no-split          Legacy in-process mode (no Guest process)\n"
         "  --help, --usage     Print this compact index and exit\n"
-        "CONTROL: --stdio text verbs (ping, status, reload, step, eval, screenshot, inspect, dump_*), warnings, input\n"
-        "  MCP and UDP were removed; use --stdio lines (see docs/AGENTS.md).\n");
+        "CONTROL: plain-text verbs on stdin or `bin/fastc ctl` (ping, status, reload, step, eval, inspect, dump_*)\n");
 }
 
 /* ---- Layout & State Dumps ---- */

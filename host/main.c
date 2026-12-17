@@ -62,6 +62,9 @@ static int flag_present(int argc, char **argv, const char *name) {
 }
 
 int main(int argc, char **argv) {
+    if (argc >= 2 && strcmp(argv[1], "ctl") == 0) {
+        return fastc_ctl_client_main(argc, argv);
+    }
     if (!startup_paths(argc, argv)) {
         fprintf(stderr, "ERR project_root_unavailable (expected fastc in project/bin)\n");
         return 2;
@@ -85,13 +88,13 @@ int main(int argc, char **argv) {
     g_rt.running     = 1;
 
     int jit_bench_only = 0;
-    int mcp_stdio_on = 0;
+    int mcp_stdio_on = 1;
     int split_on = 1; /* default: supervised Guest (see docs/HOST_GUEST.md) */
     int split_off = 0, fresh = 0, explicit_app = 0;
     const char *status_out_path = NULL;
     static const char *const CLI_FLAGS[] = {
         "--app", "--fresh", "--size", "--headless", "--no-watch",
-        "--no-bounds", "--status-out", "--jit-bench", "--stdio", "--mcp-stdio", "--split", "--no-split", "--help", "--usage"
+        "--no-bounds", "--status-out", "--jit-bench", "--stdio", "--no-stdio", "--mcp-stdio", "--split", "--no-split", "--help", "--usage"
     };
 
     for (int i = 1; i < argc; i++) {
@@ -104,6 +107,8 @@ int main(int argc, char **argv) {
             fresh = 1;
         } else if (strcmp(argv[i], "--stdio") == 0 || strcmp(argv[i], "--mcp-stdio") == 0) {
             mcp_stdio_on = 1;
+        } else if (strcmp(argv[i], "--no-stdio") == 0) {
+            mcp_stdio_on = 0;
 
         } else if (strcmp(argv[i], "--split") == 0) {
             split_on = 1;

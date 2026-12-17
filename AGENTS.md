@@ -13,9 +13,10 @@ Send newline-separated commands (or `;`-batched on one line) and finish with `ho
 printf "step 1\ndump layout text\nhost_stop\n" | ./bin/fastc --app apps/demo --headless --no-watch --stdio 2>/dev/null
 ```
 Notes:
-- Always pass `--headless --no-watch --stdio` for scripted inspection/testing.
+- Stdio transport is enabled by default (`--no-stdio` disables it); pass `--headless --no-watch` for scripted inspection/testing.
+- To interrogate an already-open windowed instance, run `./bin/fastc ctl [--pid <pid>] "<cmd>"` (connects to `~/.local/state/fastc/ctl.sock`).
 - Keep stderr (`2>&1` or a log file) only if you need `COMPILE_OK`/`GUEST_CRASH` status lines; all command replies go to stdout.
-- To keep one Host alive across edits, run `./bin/fastc --app apps/<name> --headless --no-watch --stdio` in a background process (or pipe), edit `app.c`, then send `reload` (which recompiles and respawns if the Guest died) instead of restarting the Host.
+- To keep one Host alive across edits, run `./bin/fastc --app apps/<name> --headless --no-watch` in a background process (or pipe), edit `app.c`, then send `reload` (which recompiles and respawns if the Guest died) instead of restarting the Host.
 
 ## 3. Core commands
 | Command | Purpose |

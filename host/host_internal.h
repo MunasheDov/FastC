@@ -351,11 +351,12 @@ void  crash_report_write_bounds_ex(const char *file, int line, const char *func,
 void  host_format_fault_report(FILE *out, const char *header_line);
 void  guest_install_crash_handlers(void);
 
-/* ---- mcp/main.c (stdio MCP transport; direct mode runs in the host) ---- */
+/* ---- host/stdio_transport.c (default stdio + live Unix control socket) ---- */
 int   mcp_stdio_init(int direct);
 int   mcp_stdio_fd(void);
 void  mcp_stdio_poll(FrameInput *in_template, InputPrev prev);
 void  mcp_stdio_shutdown(void);
+int   fastc_ctl_client_main(int argc, char **argv);
 void  host_publish_status_snapshot(void);
 
 /* ---- backend_x11_gl.c (Window, GL, Fonts, Textures, Input, Screenshots, Headless) ---- */
