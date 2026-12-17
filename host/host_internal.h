@@ -359,6 +359,7 @@ void  host_publish_status_snapshot(void);
 int   backend_init(int headless, int win_w, int win_h);
 void  backend_shutdown(void);
 int   backend_event_fd(void);
+int   backend_has_vsync(void);
 void  backend_pump_events(void);
 void  backend_set_cursor_hand(int hand);
 void  backend_set_window_title(const char *title);

@@ -38,8 +38,8 @@ typedef struct UIWidget {
     const char *text;
     U32 flags;
     /* Called after layout for visible widgets, before children. Only submit
-     * app_rect draws (screen coordinates, clipped to the widget). Data must
-     * outlive draw() through fastc_end; never pass a draw-local address. */
+     * app_rect / app_text draws (screen coordinates, clipped to the widget).
+     * Data must outlive draw() through fastc_end; never pass a draw-local address. */
     void (*custom_draw)(App *, mu_Rect bounds, void *data);
     void *draw_data;
     /* UI_FLOATING: screen origin, ui_px width and height, outside parent
@@ -48,12 +48,16 @@ typedef struct UIWidget {
     int scroll_y; /* Pixel offset of column children within the parent clip. */
 } UIWidget;
 
-/* Screen-space overlays, drawn after widgets in submission order. Colors and
- * radii run TL, TR, BR, BL. Zero border fills. Edit until fastc_end only.
- * Returns NULL outside a frame or after 1024 submissions. If the command
- * buffer fills, remaining overlays are omitted. */
+/* Screen-space overlays, drawn after widgets in submission order (or inside
+ * custom_draw, clipped to the widget). Colors and radii run TL, TR, BR, BL.
+ * Zero border fills. Edit until fastc_end only. Returns NULL outside a frame
+ * or after 2048 submissions. If the command buffer fills, remaining overlays
+ * are omitted. */
 typedef mu_SDFRect AppRect;
 AppRect *app_rect(App *, F32 x, F32 y, F32 w, F32 h, mu_Color color);
+/* Clipped text overlay in submission order with app_rect. Pass zero-area clip
+ * to inherit the active screen/custom_draw clip. */
+void app_text(App *, F32 x, F32 y, mu_Rect clip, mu_Color color, U32 flags, const char *format, ...);
 
 UISize ui_px(F32 value);
 UISize ui_fill(void);
@@ -67,6 +71,11 @@ UIWidget *ui_label(App *, const char *key, const char *format, ...);
 UIWidget *ui_checkbox(App *, const char *key, B32 *value, const char *label);
 UIWidget *ui_slider(App *, const char *key, F32 *value, F32 minimum, F32 maximum);
 UIWidget *ui_textbox(App *, const char *key, char *buffer, S32 capacity);
+/* Live-preview dropdown: *value is committed [0..count-1]. While open, hovering
+ * or arrow-keying an option sets *preview immediately without mutating *value;
+ * click/Enter commits *value (with undo), Escape/click-outside cancels. */
+UIWidget *ui_dropdown(App *, const char *key, S32 *value, S32 *preview,
+                      const char *const *options, S32 count);
 /* Focus a current-frame textbox for subsequent input; NULL clears focus. */
 void ui_focus(App *, UIWidget *);
 UIWidget *ui_progress(App *, const char *key, F32 fraction);

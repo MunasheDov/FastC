@@ -54,6 +54,9 @@ static Atom       g_atom_clip, g_atom_utf8, g_atom_targets, g_atom_string;
 static Cursor     g_cur_def    = 0;
 static Cursor     g_cur_hand   = 0;
 static int        g_last_hand  = -1;
+static int        g_vsync_active = 0;
+
+int backend_has_vsync(void) { return g_vsync_active; }
 static Atom       g_atom_paste, g_paste_target;
 static Time       g_paste_time;
 static char      *g_clip_text  = NULL;
@@ -258,8 +261,52 @@ void backend_set_window_title(const char *title) {
 }
 
 /* ---- OpenGL Rendering ---- */
+/* Fast-path batch for flat axis-aligned solid rectangles: bypasses the SDF
+ * fragment shader (huge win on software/VM GL like llvmpipe) while keeping
+ * exact submission order relative to rounded SDF rects, clips, and text. */
+#define SOLID_BATCH_CAP 2048
+typedef struct { float x, y, w, h; mu_Color c; } SolidQuad;
+static SolidQuad g_solid_quads[SOLID_BATCH_CAP];
+static int       g_solid_count = 0;
+
+static void solid_flush(void) {
+    if (!g_solid_count) return;
+    glDisable(GL_TEXTURE_2D);
+    glBegin(GL_QUADS);
+    for (int i = 0; i < g_solid_count; ++i) {
+        const SolidQuad *q = &g_solid_quads[i];
+        glColor4ub(q->c.r, q->c.g, q->c.b, q->c.a);
+        glVertex2f(q->x,        q->y);
+        glVertex2f(q->x + q->w, q->y);
+        glVertex2f(q->x + q->w, q->y + q->h);
+        glVertex2f(q->x,        q->y + q->h);
+    }
+    glEnd();
+    g_solid_count = 0;
+}
+
+static void render_flush_all(void) {
+    solid_flush();
+    sdf_flush();
+}
+
 static void gl_draw_rect(float x, float y, float w, float h, mu_Color c) {
-    sdf_push((mu_SDFRect){ .x = x, .y = y, .w = w, .h = h, .colors = {c, c, c, c} });
+    if (!(w > 0.0f && h > 0.0f)) return;
+    if (g_sdf.count) sdf_flush();
+    if (g_solid_count == SOLID_BATCH_CAP) solid_flush();
+    g_solid_quads[g_solid_count++] = (SolidQuad){ x, y, w, h, c };
+}
+
+static int sdf_is_flat_solid(const mu_SDFRect *r) {
+    if (r->border > 0.0f) return 0;
+    if (r->radii[0] > 0.0f || r->radii[1] > 0.0f || r->radii[2] > 0.0f || r->radii[3] > 0.0f)
+        return 0;
+    mu_Color c0 = r->colors[0];
+    for (int i = 1; i < 4; ++i) {
+        mu_Color ci = r->colors[i];
+        if (ci.r != c0.r || ci.g != c0.g || ci.b != c0.b || ci.a != c0.a) return 0;
+    }
+    return 1;
 }
 
 static void gl_draw_rect_outline(float x, float y, float w, float h, mu_Color c) {
@@ -270,7 +317,7 @@ static void gl_draw_rect_outline(float x, float y, float w, float h, mu_Color c)
 }
 
 static void gl_draw_text(int32 font_tag, float x, float y, float font_px, const char *str, mu_Color c) {
-    sdf_flush(); /* Overlay rectangles precede their labels. */
+    render_flush_all(); /* Overlay rectangles precede their labels. */
     if (!str || !str[0]) return;
     float px_sz = font_px * font_tag_scale(font_tag);
     BakedFont *bf = font_for_tag(font_tag);
@@ -314,10 +361,16 @@ static void render_mu_commands(mu_Context *ctx, int win_w, int win_h, float font
     begin_frame(win_w, win_h);
     mu_Command *cmd = NULL;
     while (mu_next_command(ctx, &cmd)) {
-        if (cmd->type != MU_COMMAND_RECT && cmd->type != MU_COMMAND_SDF) sdf_flush();
+        if (cmd->type != MU_COMMAND_RECT && cmd->type != MU_COMMAND_SDF) render_flush_all();
         switch (cmd->type) {
             case MU_COMMAND_SDF:
-                sdf_push(cmd->sdf.rect);
+                if (sdf_is_flat_solid(&cmd->sdf.rect)) {
+                    const mu_SDFRect *r = &cmd->sdf.rect;
+                    gl_draw_rect(r->x, r->y, r->w, r->h, r->colors[0]);
+                } else {
+                    if (g_solid_count) solid_flush();
+                    sdf_push(cmd->sdf.rect);
+                }
                 break;
             case MU_COMMAND_CLIP: {
                 mu_Rect r = cmd->clip.rect;
@@ -376,7 +429,7 @@ static void render_mu_commands(mu_Context *ctx, int win_w, int win_h, float font
             }
         }
     }
-    sdf_flush();
+    render_flush_all();
     glDisable(GL_SCISSOR_TEST);
 }
 
@@ -588,7 +641,7 @@ void backend_present(mu_Context *ctx, const FrameOutput *out, Vec2 mp, int win_w
     render_overlays(out, mp, win_w, win_h);
     render_clang_badge(win_w, win_h);
     render_crash_overlay(win_w, win_h);
-    sdf_flush();
+    render_flush_all();
     glXSwapBuffers(g_dpy, g_win);
 }
 
@@ -697,6 +750,24 @@ int backend_init(int headless, int win_w, int win_h) {
     if (!sdf_init()) {
         fprintf(stderr, "host: SDF renderer setup failed\n");
         goto fail;
+    }
+    /* Enable VSync (swap interval = 1) when GLX swap control is available. */
+    g_vsync_active = 0;
+    {
+        typedef void (*SwapExtFn)(Display *, GLXDrawable, int);
+        typedef int  (*SwapMesaFn)(unsigned int);
+        typedef int  (*SwapSgiFn)(int);
+        SwapExtFn  fn_ext  = (SwapExtFn)glXGetProcAddressARB((const GLubyte *)"glXSwapIntervalEXT");
+        SwapMesaFn fn_mesa = (SwapMesaFn)glXGetProcAddressARB((const GLubyte *)"glXSwapIntervalMESA");
+        SwapSgiFn  fn_sgi  = (SwapSgiFn)glXGetProcAddressARB((const GLubyte *)"glXSwapIntervalSGI");
+        if (fn_ext) {
+            fn_ext(g_dpy, g_win, 1);
+            g_vsync_active = 1;
+        } else if (fn_mesa && fn_mesa(1) == 0) {
+            g_vsync_active = 1;
+        } else if (fn_sgi && fn_sgi(1) == 0) {
+            g_vsync_active = 1;
+        }
     }
     snprintf(g_last_title, sizeof(g_last_title), "Live-C Platform (%.200s)", g_rt.app_dir);
     XStoreName(g_dpy, g_win, g_last_title);

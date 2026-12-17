@@ -9,6 +9,8 @@
 #define UI_MAX_WIDGETS 1024
 #define UI_MAX_SCOPES 64
 #define UI_TEXT_BYTES 65536
+#define UI_MAX_OVERLAYS 2048
+#define UI_OVERLAY_TEXT_BYTES 32768
 
 typedef enum {
     UI_KIND_ROOT = 0,
@@ -20,7 +22,22 @@ typedef enum {
     UI_KIND_SLIDER,
     UI_KIND_TEXTBOX,
     UI_KIND_PROGRESS,
+    UI_KIND_DROPDOWN,
 } UIKind;
+
+typedef struct {
+    U8 kind; /* 0 = rect, 1 = text */
+    union {
+        AppRect rect;
+        struct {
+            F32 x, y;
+            mu_Rect clip;
+            mu_Color color;
+            U32 flags;
+            const char *text;
+        } text;
+    } u;
+} UIOverlay;
 
 typedef struct UINode {
     UIWidget w;
@@ -59,8 +76,10 @@ typedef struct {
 struct UIStorage {
     Undo undo;
     mu_Context *ctx;
-    AppRect overlays[1024];
+    UIOverlay overlays[UI_MAX_OVERLAYS];
     int overlay_count;
+    int overlay_text_used;
+    char overlay_strings[UI_OVERLAY_TEXT_BYTES];
     UITree trees[2];
     int cur, in_frame;
     UIScope scopes[UI_MAX_SCOPES];
@@ -68,6 +87,8 @@ struct UIStorage {
     UISize widths[UI_MAX_SCOPES], heights[UI_MAX_SCOPES];
     char strings[UI_TEXT_BYTES];
     U64 next_lifetime, active, focus, hover;
+    U64 dropdown_open;
+    S32 dropdown_kbd;
     int screen_w, screen_h;
 };
 
@@ -79,28 +100,86 @@ void fastc_register_bounds(App *app, void (*reg)(void *, usize)) {
 
 AppRect *app_rect(App *a, F32 x, F32 y, F32 w, F32 h, mu_Color color) {
     UIStorage *u = a->ui;
-    if (!u || !u->in_frame || u->overlay_count >= 1024) return NULL;
-    AppRect *r = &u->overlays[u->overlay_count++];
-    *r = (AppRect){x, y, w, h, {color, color, color, color}, {0}, 0, 1};
-    return r;
+    if (!u || !u->in_frame || u->overlay_count >= UI_MAX_OVERLAYS) return NULL;
+    UIOverlay *ov = &u->overlays[u->overlay_count++];
+    ov->kind = 0;
+    ov->u.rect = (AppRect){x, y, w, h, {color, color, color, color}, {0}, 0, 1};
+    return &ov->u.rect;
+}
+
+void app_text(App *a, F32 x, F32 y, mu_Rect clip, mu_Color color, U32 flags, const char *fmt, ...) {
+    UIStorage *u = a ? a->ui : NULL;
+    if (!u || !u->in_frame || u->overlay_count >= UI_MAX_OVERLAYS) return;
+    int left = UI_OVERLAY_TEXT_BYTES - u->overlay_text_used;
+    if (left < 2) return;
+    char *dst = u->overlay_strings + u->overlay_text_used;
+    va_list ap;
+    va_start(ap, fmt);
+    int n = vsnprintf(dst, (size_t)left, fmt ? fmt : "", ap);
+    va_end(ap);
+    if (n <= 0) { *dst = '\0'; return; }
+    int used = Min(n, left - 1);
+    u->overlay_text_used += used + 1;
+    UIOverlay *ov = &u->overlays[u->overlay_count++];
+    ov->kind = 1;
+    ov->u.text.x = x;
+    ov->u.text.y = y;
+    ov->u.text.clip = clip;
+    ov->u.text.color = color;
+    ov->u.text.flags = flags;
+    ov->u.text.text = dst;
+}
+
+static mu_Rect intersect(mu_Rect a, mu_Rect b);
+static int rect_eq(mu_Rect a, mu_Rect b) {
+    return a.x == b.x && a.y == b.y && a.w == b.w && a.h == b.h;
 }
 
 static void draw_range(UIStorage *u, int first, mu_Rect screen) {
     mu_Context *ctx = u->ctx;
-    if (first == u->overlay_count || !screen.w || !screen.h) return;
+    if (first == u->overlay_count || screen.w <= 0 || screen.h <= 0) return;
     /* Match mu_push_command's alignment and strict capacity check. Text
      * commands may have reset the renderer clip to microui's default. */
-    const int align = __alignof__(mu_Command);
-    const int clip_size = (sizeof(mu_ClipCommand) + align - 1) & ~(align - 1);
-    const int size = (sizeof(mu_SDFCommand) + align - 1) & ~(align - 1);
-    if (ctx->command_list.idx + clip_size + size >= MU_COMMANDLIST_SIZE) return;
-    mu_set_clip(ctx, screen);
+    const int align = (int)__alignof__(mu_Command);
+    const int clip_size = ((int)sizeof(mu_ClipCommand) + align - 1) & ~(align - 1);
+    const int sdf_size = ((int)sizeof(mu_SDFCommand) + align - 1) & ~(align - 1);
+    if (ctx->command_list.idx + clip_size >= MU_COMMANDLIST_SIZE) return;
+    mu_Rect active_clip = screen;
+    mu_set_clip(ctx, active_clip);
     for (int i = first; i < u->overlay_count; i++) {
-        AppRect *r = &u->overlays[i];
-        if (!(r->w > 0 && r->h > 0)) continue;
-        if (ctx->command_list.idx + size >= MU_COMMANDLIST_SIZE) break;
-        mu_Command *cmd = mu_push_command(ctx, MU_COMMAND_SDF, size);
-        cmd->sdf.rect = *r;
+        UIOverlay *ov = &u->overlays[i];
+        if (ov->kind == 0) {
+            AppRect *r = &ov->u.rect;
+            if (!(r->w > 0 && r->h > 0)) continue;
+            int need = sdf_size + (rect_eq(active_clip, screen) ? 0 : clip_size);
+            if (ctx->command_list.idx + need >= MU_COMMANDLIST_SIZE) break;
+            if (!rect_eq(active_clip, screen)) {
+                mu_set_clip(ctx, screen);
+                active_clip = screen;
+            }
+            mu_Command *cmd = mu_push_command(ctx, MU_COMMAND_SDF, (int)sizeof(mu_SDFCommand));
+            cmd->sdf.rect = *r;
+        } else if (ov->kind == 1 && ov->u.text.text && ov->u.text.text[0]) {
+            mu_Rect tc = (ov->u.text.clip.w > 0 && ov->u.text.clip.h > 0)
+                             ? intersect(ov->u.text.clip, screen)
+                             : screen;
+            if (tc.w <= 0 || tc.h <= 0) continue;
+            int len = (int)strlen(ov->u.text.text);
+            int raw_sz = (int)sizeof(mu_TextCommand) + len;
+            int txt_sz = (raw_sz + align - 1) & ~(align - 1);
+            int need = txt_sz + (rect_eq(active_clip, tc) ? 0 : clip_size);
+            if (ctx->command_list.idx + need >= MU_COMMANDLIST_SIZE) break;
+            if (!rect_eq(active_clip, tc)) {
+                mu_set_clip(ctx, tc);
+                active_clip = tc;
+            }
+            mu_Command *cmd = mu_push_command(ctx, MU_COMMAND_TEXT, raw_sz);
+            memcpy(cmd->text.str, ov->u.text.text, (size_t)len);
+            cmd->text.str[len] = '\0';
+            cmd->text.pos = mu_vec2((int)ov->u.text.x, (int)ov->u.text.y);
+            cmd->text.color = ov->u.text.color;
+            cmd->text.font = (ov->u.text.flags & UI_MONO) ? FONT_MONO_TAG : FONT_REGULAR_TAG;
+        }
     }
 }
 
@@ -196,7 +275,8 @@ static UINode *build(App *app, UIKind kind, const char *key, int row, int intera
     if (interactive) n->w.flags = UI_INTERACTIVE | UI_DRAW_BACKGROUND;
     if (u->sizes) { n->w.width = u->widths[u->sizes - 1]; n->w.height = u->heights[u->sizes - 1]; }
 
-    if (u->valid_previous && interactive && n->prev_match >= 0) {
+    int was_interactive = interactive || (n->prev_match >= 0 && (prev->nodes[n->prev_match].w.flags & UI_INTERACTIVE));
+    if (u->valid_previous && was_interactive && n->prev_match >= 0) {
         n->signal.hovered = (u->hover == n->lifetime);
         n->signal.pressed = n->signal.hovered && mouse_button_went_down(&app->input, MOUSE_BUTTON_LEFT);
         if (n->signal.pressed) { u->active = n->lifetime; u->focus = n->lifetime; }
@@ -357,33 +437,190 @@ UIWidget *ui_textbox(App *a, const char *key, char *buf, S32 cap) {
     return w;
 }
 
+static mu_Font widget_font(const UIWidget *w);
+
+UIWidget *ui_dropdown(App *a, const char *key, S32 *value, S32 *preview,
+                      const char *const *options, S32 count) {
+    if (!value || !options || count <= 0) ui_fail("dropdown requires valid value and options");
+    *value = Clamp(0, *value, count - 1);
+    UIStorage *u = a->ui;
+    UINode *n = build(a, UI_KIND_DROPDOWN, key, -1, 1);
+    UIWidget *w = &n->w;
+    if (!u->sizes) w->width = ui_px(150);
+
+    int enabled = 1;
+    if (n->prev_match >= 0)
+        enabled = !(prev_tree(u)->nodes[n->prev_match].w.flags & UI_DISABLED);
+    int is_open = enabled && (u->dropdown_open == n->lifetime);
+    int just_opened = 0;
+
+    if (n->signal.pressed && enabled) {
+        if (is_open) {
+            u->dropdown_open = 0;
+            u->dropdown_kbd = -1;
+            is_open = 0;
+        } else {
+            u->dropdown_open = n->lifetime;
+            u->dropdown_kbd = -1;
+            is_open = 1;
+            just_opened = 1;
+        }
+    }
+
+    S32 live = *value;
+    if (is_open && key_went_down(&a->input, KEY_ESCAPE)) {
+        u->dropdown_open = 0;
+        u->dropdown_kbd = -1;
+        is_open = 0;
+    }
+
+    if (is_open) {
+        mu_Rect tr = (n->prev_match >= 0) ? prev_tree(u)->nodes[n->prev_match].rect
+                                          : mu_rect(10, 40, 150, 26);
+        int row_h = Max(24, (int)a->text.size + 10);
+        F32 max_tw = 0;
+        for (S32 i = 0; i < count; i++) {
+            const char *opt = options[i] ? options[i] : "";
+            int len = (int)strlen(opt);
+            F32 tw = (a->host && a->host->measure_text)
+                         ? a->host->measure_text((S32)(usize)FONT_REGULAR_TAG, a->text.size, opt, len)
+                         : (F32)len * a->text.size * 0.58f;
+            if (tw > max_tw) max_tw = tw;
+        }
+        int pop_w = Max(tr.w, (int)max_tw + 28);
+        if (u->screen_w > 16 && pop_w > u->screen_w - 8) pop_w = u->screen_w - 8;
+        int pop_h = count * row_h + 2;
+        int pop_x = tr.x;
+        if (u->screen_w > 0 && pop_x + pop_w > u->screen_w - 4) pop_x = Max(4, u->screen_w - pop_w - 4);
+        int pop_y = tr.y + tr.h + 2;
+        if (u->screen_h > 0 && pop_y + pop_h > u->screen_h - 4 && tr.y - pop_h - 2 >= 4)
+            pop_y = tr.y - pop_h - 2;
+
+        char pop_key[64];
+        snprintf(pop_key, sizeof(pop_key), "%s__menu", key ? key : "dd");
+        UIWidget *popup = ui_column(a, pop_key);
+        popup->flags |= UI_FLOATING | UI_DRAW_BACKGROUND;
+        popup->x = pop_x;
+        popup->y = pop_y;
+        popup->width = ui_px((F32)pop_w);
+        popup->height = ui_px((F32)pop_h);
+        popup->padding = 1;
+        popup->gap = 0;
+        popup->background = mu_color(56, 63, 74, 255);
+        ui_begin(a, popup);
+
+        S32 hovered_idx = -1, clicked_idx = -1;
+        int any_opt_pressed = 0;
+        UIWidget *opt_widgets[64];
+        S32 tracked = count < 64 ? count : 64;
+
+        for (S32 i = 0; i < count; i++) {
+            const char *opt = options[i] ? options[i] : "";
+            char opt_key[64];
+            snprintf(opt_key, sizeof(opt_key), "%s:%s", key ? key : "dd", opt);
+            UIWidget *item = ui_button(a, opt_key, "%s", opt);
+            item->width = ui_fill();
+            item->height = ui_px((F32)row_h);
+            item->padding = 5;
+            item->color = mu_color(227, 233, 242, 255);
+            item->background = (i == *value) ? mu_color(32, 64, 108, 255) : mu_color(20, 23, 29, 255);
+            if (i < tracked) opt_widgets[i] = item;
+            UISignal sig = ui_signal(a, item);
+            if (sig.hovered) hovered_idx = i;
+            if (sig.pressed) { clicked_idx = i; any_opt_pressed = 1; }
+        }
+        ui_end(a);
+
+        if (key_went_down(&a->input, KEY_DOWN) || key_repeat(&a->input, KEY_DOWN))
+            u->dropdown_kbd = (u->dropdown_kbd < 0 ? *value : u->dropdown_kbd + 1) % count;
+        if (key_went_down(&a->input, KEY_UP) || key_repeat(&a->input, KEY_UP))
+            u->dropdown_kbd = (u->dropdown_kbd < 0 ? *value : u->dropdown_kbd + count - 1) % count;
+
+        if (hovered_idx >= 0) {
+            u->dropdown_kbd = -1;
+            live = hovered_idx;
+        } else if (u->dropdown_kbd >= 0 && u->dropdown_kbd < count) {
+            live = u->dropdown_kbd;
+        } else {
+            live = *value;
+        }
+
+        if (key_went_down(&a->input, KEY_ENTER)) {
+            clicked_idx = live;
+        }
+
+        if (live >= 0 && live < tracked && live != hovered_idx) {
+            opt_widgets[live]->background = mu_color(42, 76, 124, 255);
+        }
+
+        int closing = 0;
+        if (clicked_idx >= 0) {
+            if (clicked_idx != *value) {
+                undo_push(a, value, sizeof(*value));
+                *value = clicked_idx;
+                undo_commit(a);
+                n->signal.changed = 1;
+            }
+            live = *value;
+            u->dropdown_open = 0;
+            u->dropdown_kbd = -1;
+            closing = 1;
+        } else if (!just_opened && mouse_button_went_down(&a->input, MOUSE_BUTTON_LEFT) &&
+                   !n->signal.pressed && !any_opt_pressed) {
+            live = *value;
+            u->dropdown_open = 0;
+            u->dropdown_kbd = -1;
+            closing = 1;
+        }
+
+        if (closing) {
+            popup->width = ui_px(0);
+            popup->height = ui_px(0);
+            popup->flags &= ~UI_DRAW_BACKGROUND;
+            popup->flags |= UI_DISABLED;
+            for (S32 i = 0; i < tracked; i++) opt_widgets[i]->flags |= UI_DISABLED;
+            is_open = 0;
+        }
+    }
+
+    if (preview) *preview = live;
+    const char *label = options[live] ? options[live] : "";
+    widget_text(a, w, "%s  %s", label, is_open ? "^" : "v");
+    return w;
+}
+
 static mu_Font widget_font(const UIWidget *w) {
     return (w->flags & UI_MONO) ? FONT_MONO_TAG : FONT_REGULAR_TAG;
 }
 
-static F32 intrinsic(App *a, int idx, int axis) {
+/* Iterative bottom-up intrinsic sizing: parent < child holds for every node. */
+static void intrinsic_all(App *a, int axis) {
     UITree *cur = cur_tree(a->ui);
-    UINode *n = &cur->nodes[idx];
-    UISize s = axis ? n->w.height : n->w.width;
-    F32 text = 0;
-    if (n->w.text && (*n->w.text || n->kind == UI_KIND_TEXTBOX)) {
-        int len = (int)strlen(n->w.text);
-        if (axis) text = a->text.size;
-        else if (a->host && a->host->measure_text)
-            text = a->host->measure_text((S32)(usize)widget_font(&n->w), a->text.size, n->w.text, len);
-        else text = len * a->text.size * ((n->w.flags & UI_MONO) ? FONT_MONO_ADVANCE : .55f);
+    for (int idx = cur->count - 1; idx >= 0; --idx) {
+        UINode *n = &cur->nodes[idx];
+        UISize s = axis ? n->w.height : n->w.width;
+        F32 text = 0;
+        if (n->w.text && (*n->w.text || n->kind == UI_KIND_TEXTBOX)) {
+            int len = (int)strlen(n->w.text);
+            if (axis) text = a->text.size;
+            else if (a->host && a->host->measure_text)
+                text = a->host->measure_text((S32)(usize)widget_font(&n->w), a->text.size, n->w.text, len);
+            else text = len * a->text.size * ((n->w.flags & UI_MONO) ? FONT_MONO_ADVANCE : .55f);
+        }
+        F32 children = 0;
+        int count = 0;
+        for (int i = n->first_child; i; i = cur->nodes[i].next_sibling) {
+            if (cur->nodes[i].w.flags & UI_FLOATING) continue;
+            F32 v = cur->nodes[i].natural[axis];
+            if (axis == (n->row ? 0 : 1)) children += v;
+            else children = Max(children, v);
+            count++;
+        }
+        if (count > 1 && axis == (n->row ? 0 : 1)) children += (count - 1) * positive(n->w.gap);
+        F32 v = s.kind == UI_SIZE_PX ? s.value
+                                     : ((s.kind == UI_SIZE_TEXT ? text : Max(text, children)) + 2 * positive(n->w.padding));
+        n->natural[axis] = positive(v);
     }
-    F32 children = 0; int count = 0;
-    for (int i = n->first_child; i; i = cur->nodes[i].next_sibling) {
-        F32 v = intrinsic(a, i, axis);
-        if (cur->nodes[i].w.flags & UI_FLOATING) continue;
-        if (axis == (n->row ? 0 : 1)) children += v; else children = Max(children, v);
-        count++;
-    }
-    if (count > 1 && axis == (n->row ? 0 : 1)) children += (count - 1) * positive(n->w.gap);
-    F32 v = s.kind == UI_SIZE_PX ? s.value : ((s.kind == UI_SIZE_TEXT ? text : Max(text, children)) + 2 * positive(n->w.padding));
-    n->natural[axis] = positive(v);
-    return n->natural[axis];
 }
 
 static F32 resolve(UISize s, F32 natural, F32 available) {
@@ -393,41 +630,47 @@ static F32 resolve(UISize s, F32 natural, F32 available) {
     return natural;
 }
 
-static void layout(App *a, int idx, mu_Rect rect, mu_Rect clip) {
+/* Iterative top-down layout: parent < child holds for every node. */
+static void layout_all(App *a, mu_Rect screen) {
     UIStorage *u = a->ui;
     UITree *cur = cur_tree(u);
-    UINode *n = &cur->nodes[idx];
-    n->rect = rect;
-    n->clip = intersect(rect, clip);
-    int pad = (int)positive(n->w.padding), axis = n->row ? 0 : 1, count = 0, fills = 0;
-    mu_Rect inner = mu_rect(rect.x + pad, rect.y + pad, Max(0, rect.w - 2 * pad), Max(0, rect.h - 2 * pad));
-    F32 available = axis ? inner.h : inner.w, used = 0;
-    for (int i = n->first_child; i; i = cur->nodes[i].next_sibling) {
-        UINode *c = &cur->nodes[i];
-        UISize s = axis ? c->w.height : c->w.width;
-        if (c->w.flags & UI_FLOATING) continue;
-        count++;
-        if (s.kind == UI_SIZE_FILL) fills++; else used += resolve(s, c->natural[axis], available);
-    }
-    used += Max(0, count - 1) * positive(n->w.gap);
-    F32 share = fills ? positive(available - used) / fills : 0;
-    F32 cursor = axis ? inner.y - n->w.scroll_y : inner.x;
-    for (int i = n->first_child; i; i = cur->nodes[i].next_sibling) {
-        UINode *c = &cur->nodes[i];
-        c->floating = n->floating || (c->w.flags & UI_FLOATING);
-        if (c->w.flags & UI_FLOATING) {
-            if (c->w.width.kind != UI_SIZE_PX || c->w.height.kind != UI_SIZE_PX)
-                ui_fail("floating widgets require pixel width and height");
-            layout(a, i, mu_rect(c->w.x, c->w.y, (int)c->natural[0], (int)c->natural[1]), cur->nodes[0].clip);
-            continue;
+    cur->nodes[0].rect = screen;
+    cur->nodes[0].clip = screen;
+    for (int idx = 0; idx < cur->count; ++idx) {
+        UINode *n = &cur->nodes[idx];
+        mu_Rect rect = n->rect;
+        int pad = (int)positive(n->w.padding), axis = n->row ? 0 : 1, count = 0, fills = 0;
+        mu_Rect inner = mu_rect(rect.x + pad, rect.y + pad, Max(0, rect.w - 2 * pad), Max(0, rect.h - 2 * pad));
+        F32 available = axis ? inner.h : inner.w, used = 0;
+        for (int i = n->first_child; i; i = cur->nodes[i].next_sibling) {
+            UINode *c = &cur->nodes[i];
+            UISize s = axis ? c->w.height : c->w.width;
+            if (c->w.flags & UI_FLOATING) continue;
+            count++;
+            if (s.kind == UI_SIZE_FILL) fills++; else used += resolve(s, c->natural[axis], available);
         }
-        F32 w = resolve(c->w.width, c->natural[0], inner.w);
-        F32 h = resolve(c->w.height, c->natural[1], inner.h);
-        if (axis == 0 && c->w.width.kind == UI_SIZE_FILL) w = share;
-        if (axis == 1 && c->w.height.kind == UI_SIZE_FILL) h = share;
-        mu_Rect r = mu_rect(axis ? inner.x : (int)cursor, axis ? (int)cursor : inner.y, (int)w, (int)h);
-        layout(a, i, r, intersect(n->clip, inner));
-        cursor += (axis ? h : w) + positive(n->w.gap);
+        used += Max(0, count - 1) * positive(n->w.gap);
+        F32 share = fills ? positive(available - used) / fills : 0;
+        F32 cursor = axis ? inner.y - n->w.scroll_y : inner.x;
+        mu_Rect child_clip = intersect(n->clip, inner);
+        for (int i = n->first_child; i; i = cur->nodes[i].next_sibling) {
+            UINode *c = &cur->nodes[i];
+            c->floating = n->floating || (c->w.flags & UI_FLOATING);
+            if (c->w.flags & UI_FLOATING) {
+                if (c->w.width.kind != UI_SIZE_PX || c->w.height.kind != UI_SIZE_PX)
+                    ui_fail("floating widgets require pixel width and height");
+                c->rect = mu_rect(c->w.x, c->w.y, (int)c->natural[0], (int)c->natural[1]);
+                c->clip = intersect(c->rect, cur->nodes[0].clip);
+                continue;
+            }
+            F32 w = resolve(c->w.width, c->natural[0], inner.w);
+            F32 h = resolve(c->w.height, c->natural[1], inner.h);
+            if (axis == 0 && c->w.width.kind == UI_SIZE_FILL) w = share;
+            if (axis == 1 && c->w.height.kind == UI_SIZE_FILL) h = share;
+            c->rect = mu_rect(axis ? inner.x : (int)cursor, axis ? (int)cursor : inner.y, (int)w, (int)h);
+            c->clip = intersect(c->rect, child_clip);
+            cursor += (axis ? h : w) + positive(n->w.gap);
+        }
     }
 }
 
@@ -492,6 +735,7 @@ void fastc_begin(App *a, FrameInput *in, Arena *arena) {
     }
 
     u->overlay_count = 0;
+    u->overlay_text_used = 0;
     u->depth = 0;
     u->sizes = 0;
     u->text_used = 0;
@@ -530,10 +774,10 @@ FrameOutput fastc_end(App *a) {
     if (!u || !u->in_frame) return out;
 
     UITree *cur = cur_tree(u);
-    intrinsic(a, 0, 0);
-    intrinsic(a, 0, 1);
+    intrinsic_all(a, 0);
+    intrinsic_all(a, 1);
     mu_Rect screen = mu_rect(0, 0, Max(0, a->input.screen_w), Max(0, a->input.screen_h));
-    layout(a, 0, screen, screen);
+    layout_all(a, screen);
 
     mu_Context *ctx = u->ctx;
     if (ctx) {
@@ -544,7 +788,7 @@ FrameOutput fastc_end(App *a) {
     }
 
     cur->paint_count = 0;
-    int active_alive = 0, focus_alive = 0;
+    int active_alive = 0, focus_alive = 0, dropdown_alive = 0;
     /* Keep paint and reverse hit-test order identical. */
     for (int layer = 0; layer < 2; layer++) {
         for (int i = 1; i < cur->count; i++) {
@@ -555,9 +799,11 @@ FrameOutput fastc_end(App *a) {
             if (n->w.flags & UI_DISABLED) {
                 if (u->active == n->lifetime) u->active = 0;
                 if (u->focus == n->lifetime) u->focus = 0;
+                if (u->dropdown_open == n->lifetime) { u->dropdown_open = 0; u->dropdown_kbd = -1; }
             } else {
                 if (u->active && u->active == n->lifetime) active_alive = 1;
                 if (u->focus && u->focus == n->lifetime) focus_alive = 1;
+                if (u->dropdown_open && u->dropdown_open == n->lifetime) dropdown_alive = 1;
             }
             if (n->signal.hovered && !(n->w.flags & UI_DISABLED)) out.want_hand_cursor = 1;
             if (!ctx || n->clip.w <= 0 || n->clip.h <= 0) continue;
@@ -584,9 +830,11 @@ FrameOutput fastc_end(App *a) {
             }
             if (n->w.custom_draw) {
                 int first = u->overlay_count;
+                int first_text = u->overlay_text_used;
                 n->w.custom_draw(a, n->rect, n->w.draw_data);
                 draw_range(u, first, n->clip);
                 u->overlay_count = first;
+                u->overlay_text_used = first_text;
                 mu_set_clip(ctx, screen);
             }
             mu_pop_clip_rect(ctx);
@@ -596,6 +844,7 @@ FrameOutput fastc_end(App *a) {
 
     if (!active_alive) u->active = 0;
     if (!focus_alive) u->focus = 0;
+    if (!dropdown_alive) { u->dropdown_open = 0; u->dropdown_kbd = -1; }
     if (mouse_button_went_up(&a->input, MOUSE_BUTTON_LEFT) || !mouse_button_is_held(&a->input, MOUSE_BUTTON_LEFT))
         u->active = 0;
     if (u->undo.owner && u->undo.owner != (u->undo.slider ? u->active : u->focus)) undo_commit(a);

@@ -319,6 +319,7 @@ split_ready:
             g_rt.force_redraw = 0;
         }
 
+        int presented = 0;
         if (want_redraw || in.has_events || g_rt.overlay.active) {
             int step_crashed = 0;
             FrameOutput out;
@@ -337,6 +338,7 @@ split_ready:
             if (!step_crashed) want_redraw = out.want_continuous_redraw ? 1 : 0;
             if (out.did_draw) {
                 backend_present(&g_rt.mu_ctx, &out, g_rt.mouse_pos, g_rt.win_w, g_rt.win_h);
+                presented = 1;
             }
             input_commit_frame(&in);
         }
@@ -344,8 +346,11 @@ split_ready:
 
         if (mcp_stdio_on) mcp_stdio_poll(&in, prev);
 
+        /* When VSync paced a presented frame and continuous redraw is active,
+         * glXSwapBuffers already synced to vblank (no extra poll sleep). */
+        int vsync_paced = presented && want_redraw && backend_has_vsync();
         double elapsed = platform_now_sec() - frame_t0;
-        if (elapsed < 0.016) {
+        if (!vsync_paced && elapsed < 0.016) {
             int wait_ms = (int)((0.016 - elapsed) * 1000.0);
             if (wait_ms > 0) {
                 struct pollfd pfds[3];

@@ -1,7 +1,9 @@
 #include "fastc.h"
 #include <assert.h>
 #include <stdio.h>
+#include <string.h>
 extern int fastc_ui_duplicate_count(const App *a);
+extern int fastc_find_widget_center(const App *a, const char *query, int *out_x, int *out_y);
 static int width(mu_Font f,const char *s,int len) { (void)f; if(len<0) { len=0; while(s[len])len++; } return len*9; }
 static int height(mu_Font f) { (void)f; return 18; }
 static UIWidget *scene(App *a) {
@@ -244,7 +246,7 @@ int main(void) {
     AppRect *r=app_rect(&a,-2.5f,8,60,30,color);
     assert(r && r->colors[3].b==3 && r->border==0);
     r->colors[2].g=55; r->radii[3]=9; r->border=3; r->softness=2;
-    for(int i=1;i<1024;i++) assert(app_rect(&a,i,0,2,2,color));
+    for(int i=1;i<2048;i++) assert(app_rect(&a,i,0,2,2,color));
     assert(!app_rect(&a,0,0,1,1,color));
     fastc_end(&a);
     int count=0; cmd=NULL; clip=(mu_Rect){0};
@@ -259,7 +261,92 @@ int main(void) {
         } else assert(v.x==count);
         count++;
     }
-    assert(count==1024);
+    assert(count==2048);
+    /* app_text clipped overlay */
+    fastc_begin(&a,&in,NULL);
+    app_text(&a,12,18,mu_rect(10,10,80,24),color,UI_MONO,"tile %d",42);
+    fastc_end(&a);
+    int saw_text=0; cmd=NULL; clip=(mu_Rect){0};
+    while(mu_next_command(&ctx,&cmd)) {
+        if(cmd->type==MU_COMMAND_CLIP) clip=cmd->clip.rect;
+        if(cmd->type==MU_COMMAND_TEXT && strcmp(cmd->text.str,"tile 42")==0) {
+            assert(clip.x==10 && clip.y==10 && clip.w==80 && clip.h==24);
+            assert(cmd->text.font==FONT_MONO_TAG);
+            saw_text++;
+        }
+    }
+    assert(saw_text==1);
+
+    /* ui_dropdown: live preview on hover, Escape cancel, click commit + undo/redo. */
+    {
+        static const char *const opts[4] = {"Lines", "Code lines", "Statements", "Bytes"};
+        struct { S32 metric; } dd_state = {0};
+        S32 preview = -1;
+        undo_bind(&a, &dd_state, sizeof(dd_state));
+        in = (FrameInput){.screen_w=320, .screen_h=240};
+        /* Frame 1: initial closed layout. */
+        fastc_begin(&a,&in,NULL);
+        UIWidget *dd = ui_dropdown(&a,"metric",&dd_state.metric,&preview,opts,4);
+        dd->width = ui_px(140); dd->height = ui_px(26);
+        assert(dd_state.metric == 0 && preview == 0);
+        fastc_end(&a);
+        int tx = 0, ty = 0;
+        assert(fastc_find_widget_center(&a,"metric",&tx,&ty));
+
+        /* Frame 2: click trigger to open dropdown. */
+        in = (FrameInput){.screen_w=320, .screen_h=240, .mouse_x=(F32)tx, .mouse_y=(F32)ty, .mouse_went_down=1u<<MOUSE_BUTTON_LEFT};
+        fastc_begin(&a,&in,NULL);
+        dd = ui_dropdown(&a,"metric",&dd_state.metric,&preview,opts,4);
+        dd->width = ui_px(140); dd->height = ui_px(26);
+        assert(dd_state.metric == 0 && preview == 0);
+        fastc_end(&a);
+        int ox = 0, oy = 0;
+        assert(fastc_find_widget_center(&a,"metric:Bytes",&ox,&oy));
+
+        /* Frame 3: hover "Bytes" option -> live preview updates to 3 without committing! */
+        in = (FrameInput){.screen_w=320, .screen_h=240, .mouse_x=(F32)ox, .mouse_y=(F32)oy};
+        fastc_begin(&a,&in,NULL);
+        dd = ui_dropdown(&a,"metric",&dd_state.metric,&preview,opts,4);
+        dd->width = ui_px(140); dd->height = ui_px(26);
+        assert(dd_state.metric == 0 && preview == 3);
+        fastc_end(&a);
+
+        /* Frame 4: press Escape -> closes and reverts preview back to committed 0. */
+        in = (FrameInput){.screen_w=320, .screen_h=240, .mouse_x=(F32)ox, .mouse_y=(F32)oy};
+        in.keys_went_down[KEY_ESCAPE/32] |= 1u << (KEY_ESCAPE%32);
+        fastc_begin(&a,&in,NULL);
+        dd = ui_dropdown(&a,"metric",&dd_state.metric,&preview,opts,4);
+        dd->width = ui_px(140); dd->height = ui_px(26);
+        assert(dd_state.metric == 0 && preview == 0);
+        fastc_end(&a);
+        assert(!fastc_find_widget_center(&a,"metric:Bytes",&ox,&oy));
+
+        /* Frame 5: re-open and click "Statements" -> commits 2 with undo support. */
+        in = (FrameInput){.screen_w=320, .screen_h=240, .mouse_x=(F32)tx, .mouse_y=(F32)ty, .mouse_went_down=1u<<MOUSE_BUTTON_LEFT};
+        fastc_begin(&a,&in,NULL);
+        dd = ui_dropdown(&a,"metric",&dd_state.metric,&preview,opts,4);
+        dd->width = ui_px(140); dd->height = ui_px(26);
+        fastc_end(&a);
+        assert(fastc_find_widget_center(&a,"metric:Statements",&ox,&oy));
+
+        in = (FrameInput){.screen_w=320, .screen_h=240, .mouse_x=(F32)ox, .mouse_y=(F32)oy, .mouse_went_down=1u<<MOUSE_BUTTON_LEFT};
+        fastc_begin(&a,&in,NULL);
+        dd = ui_dropdown(&a,"metric",&dd_state.metric,&preview,opts,4);
+        dd->width = ui_px(140); dd->height = ui_px(26);
+        assert(ui_signal(&a, dd).changed);
+        assert(dd_state.metric == 2 && preview == 2);
+        fastc_end(&a);
+
+        /* Frame 6: Ctrl+Z undoes dropdown selection back to 0. */
+        in = (FrameInput){.screen_w=320, .screen_h=240, .modifiers=MODIFIER_CTRL};
+        in.keys_went_down['z'/32] |= 1u << ('z'%32);
+        fastc_begin(&a,&in,NULL);
+        dd = ui_dropdown(&a,"metric",&dd_state.metric,&preview,opts,4);
+        dd->width = ui_px(140); dd->height = ui_px(26);
+        assert(dd_state.metric == 0 && preview == 0);
+        fastc_end(&a);
+    }
+
     fastc_begin(&a,&in,NULL); fastc_end(&a);
     cmd=NULL; while(mu_next_command(&ctx,&cmd)) assert(cmd->type!=MU_COMMAND_SDF);
     fastc_shutdown(&a); assert(!a.ui);
