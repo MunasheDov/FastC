@@ -257,6 +257,12 @@ split_ready:
         input_prefill_frame(&in, dt);
         InputPrev prev = g_rt.has_prev_input ? (InputPrev)&g_rt.prev_input : NULL;
 
+        if (g_rt.timeline_paused) {
+            host_publish_status_snapshot();
+            if (mcp_stdio_on) mcp_stdio_poll(&in, prev);
+            usleep(10000);
+            continue;
+        }
         if (!g_rt.no_watch && !g_rt.split_mode) {
             reload_accum += (double)dt;
             if (reload_accum >= 0.10) {

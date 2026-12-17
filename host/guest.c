@@ -1211,6 +1211,25 @@ static int recovery_failed(const char *stage, U64 tick) {
     return -1;
 }
 
+static int replay_range(U64 base, U64 target, int restore);
+
+int host_timeline_seek(U64 target) {
+    int restore = target < g_rt.committed_tick;
+    U64 base = restore ? g_rt.state_snapshot_frame : g_rt.committed_tick;
+    if (!host_supervisor_alive() || !g_rt.state_snapshot || target < base ||
+        target > g_rt.history_total || g_rt.history_total - base > (U64)g_rt.history_len) return -1;
+    g_rt.timeline_paused = 1;
+    if (target == g_rt.committed_tick) return 0;
+    if (replay_range(base, target, restore) < 0) {
+        g_rt.timeline_paused = 0;
+        return -1;
+    }
+    int index = (g_rt.history_head + INPUT_HISTORY_MAX - 1 - (int)(g_rt.history_total-target)) % INPUT_HISTORY_MAX;
+    g_rt.prev_input = g_rt.history_ring[index];
+    g_rt.has_prev_input = 1;
+    return 0;
+}
+
 int host_supervisor_respawn_with_replay(void) {
     U64 base = g_rt.state_snapshot ? g_rt.state_snapshot_frame : 0;
     U64 target = g_rt.history_total;
@@ -1230,7 +1249,11 @@ int host_supervisor_respawn_with_replay(void) {
     if (g_rt.crash_report) { munmap(g_rt.crash_report, sizeof(GuestShared)); g_rt.crash_report = NULL; }
     if (g_rt.guest_memfd >= 0) { close(g_rt.guest_memfd); g_rt.guest_memfd = -1; }
     if (spawn_guest() < 0) return recovery_failed("spawn", base);
-    if (g_rt.state_snapshot) {
+    return replay_range(base, target, 1);
+}
+
+static int replay_range(U64 base, U64 target, int restore) {
+    if (restore && g_rt.state_snapshot) {
         GuestSnapshotHeader snapshot;
         if (g_rt.state_snapshot_len <= sizeof(snapshot) || g_rt.state_snapshot_len > GMSG_MAX_PAYLOAD)
             return recovery_failed("restore", base);
@@ -1249,10 +1272,10 @@ int host_supervisor_respawn_with_replay(void) {
         snprintf(line, sizeof(line), "GUEST_RESTORED snapshot_frame=%llu tail=%llu",
                  (unsigned long long)base, (unsigned long long)(target-base));
         platform_emit_status(line);
-    } else platform_emit_status("GUEST_RESTORE none (replaying full history from fresh state)");
+    } else if (restore) platform_emit_status("GUEST_RESTORE none (replaying full history from fresh state)");
 
     int n = (int)(target - base);
-    int start = (g_rt.history_head - n + INPUT_HISTORY_MAX) % INPUT_HISTORY_MAX;
+    int start = (g_rt.history_head - (int)(g_rt.history_total - base) + INPUT_HISTORY_MAX) % INPUT_HISTORY_MAX;
     /* Do not publish intermediate replay progress. */
     for (int i = 0; i < n; i++) {
         U64 tick = base + (U64)i + 1;

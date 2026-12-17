@@ -33,6 +33,7 @@ void ctl_write_help(FILE *out, const char *topic) {
             "  probe set/list/clear          Observer snippets; usage probe for syntax\n"
             "  screenshot <path.png>         Render fresh frame and save PNG (or PPM if .ppm)\n"
             "  dump state [field]            Marshal print of live AppState (optional field substring filter)\n"
+            "  timeline                      pause, rewind [tick], replay [tick], resume (usage timeline)\n"
             "  diff [state]                  Changes between last two committed split ticks\n"
             "  inspect [state]               Host committed AppState with tick and generation\n"
             "  dump settings                 Desired title, text size and window size\n"
@@ -51,6 +52,8 @@ void ctl_write_help(FILE *out, const char *topic) {
         fprintf(out, "OK cmd=eval\n  syntax: eval <C statements> (--no-split only)\n  vars:   AppState *st, Arena *arena, mu_Context *ctx, const HostAPI *host, PluginProcs *procs, FrameInput *in, StrBuf *out\n  example: eval sb_cstr(out, \"score=\"); sb_s64(out, st->score);\nEND\n");
     } else if (strcmp(topic, "screenshot") == 0) {
         fprintf(out, "OK cmd=screenshot\n  syntax: screenshot <path.png|path.ppm>\n  reply:  OK path=<path> w=<w> h=<h>\n  example: screenshot /tmp/view.png\nEND\n");
+    } else if (!strcmp(topic, "timeline") || !strcmp(topic, "pause") || !strcmp(topic, "rewind") || !strcmp(topic, "replay") || !strcmp(topic, "resume")) {
+        fprintf(out, "OK cmd=timeline\n  timeline | pause | rewind [absolute_tick] | replay [absolute_tick] | resume\n  Split only. Rewind defaults to snapshot; replay defaults to tip. Both leave execution paused.\n  Resume discards future inputs after cursor. Inspect with inspect state.\nEND\n");
     } else if (!strcmp(topic, "diff")) {
         fprintf(out, "OK cmd=diff\n  syntax: diff [state]\n  Compare adjacent split ticks, including array elements. Reload and recovery reset the baseline.\nEND\n");
     } else if (strcmp(topic, "inspect") == 0) {
@@ -376,7 +379,40 @@ int cmd_execute_eval(const char *code, FILE *reply, FrameInput *in, InputPrev pr
 /* ---- Core: one text verb line (mutable buffer; offsets into it are used) ---- */
 int cmd_execute_line(char *cmd_line, FILE *reply, FrameInput *in_template, InputPrev prev) {
     (void)prev;
-if (strcmp(cmd_line, "ping") == 0) {
+    char verb[24] = "", arg[32] = "", extra;
+    int argc = sscanf(cmd_line, "%23s %31s %c", verb, arg, &extra);
+    int rewind_cmd = !strcmp(verb, "rewind"), replay = !strcmp(verb, "replay");
+    if (rewind_cmd || replay || !strcmp(verb, "pause") || !strcmp(verb, "resume") || !strcmp(verb, "timeline")) {
+        if (!g_rt.split_mode) { fprintf(reply, "ERR timeline_requires_split\n"); return 1; }
+        U64 cursor = g_rt.committed_tick, tip = g_rt.history_total;
+        if (argc > 2 || (argc == 2 && ((!rewind_cmd && !replay) || strspn(arg, "0123456789") != strlen(arg)))) {
+            fprintf(reply, "ERR usage_timeline\n"); return 1;
+        }
+        if (strcmp(verb, "timeline")) {
+            if (!strcmp(verb, "resume")) {
+                if (!g_rt.timeline_paused) { fprintf(reply, "ERR not_paused\n"); return 1; }
+                int discard = (int)(tip - cursor);
+                g_rt.history_head = (g_rt.history_head + INPUT_HISTORY_MAX - discard) % INPUT_HISTORY_MAX;
+                g_rt.history_len -= discard;
+                g_rt.history_total = cursor;
+                g_rt.timeline_paused = 0;
+            } else {
+                U64 target = argc == 2 ? strtoull(arg, NULL, 10) : rewind_cmd ? g_rt.state_snapshot_frame : replay ? tip : cursor;
+                if ((rewind_cmd && target > cursor) || (replay && target < cursor) || host_timeline_seek(target)) {
+                    fprintf(reply, "ERR timeline_seek_failed\n"); return 1;
+                }
+            }
+        }
+        fprintf(reply, "OK timeline paused=%d base=%llu cursor=%llu tip=%llu\n", g_rt.timeline_paused,
+                (unsigned long long)g_rt.state_snapshot_frame, (unsigned long long)g_rt.committed_tick,
+                (unsigned long long)g_rt.history_total);
+        return 1;
+    }
+    if (g_rt.timeline_paused && (!strcmp(verb,"step") || !strcmp(verb,"reload") || !strcmp(verb,"input") ||
+        !strcmp(verb,"guest_restart") || !strcmp(verb,"guest_kill"))) {
+        fprintf(reply, "ERR timeline_paused\n"); return 1;
+    }
+    if (strcmp(cmd_line, "ping") == 0) {
         fprintf(reply, "OK pong app=%s gen=%d bounds=%d headless=%d overlay=%d\n",
                 g_rt.app_dir, g_rt.active_gen, g_rt.use_bounds, g_rt.headless, g_rt.overlay.active);
     } else if (strcmp(cmd_line, "status") == 0) {

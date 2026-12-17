@@ -23,6 +23,7 @@ Commands are plain text, one per line; replies end with `END`. Semicolons batch 
 - `dump layout text`: geometry; `screenshot <absolute-path.png>`: visual verification.
 - `input click 50 70; step 1; dump state`: ordered input/action/inspection.
 - `usage probe`: Host-compiled observers. Put `probe set 0 1 return st->counter > 0;` on its own line. Reinstall after reload or restart. `eval` is available only in `--no-split`.
+- `timeline` shows snapshot base, cursor and tip. `pause` stops autonomous ticks and watch reload. `rewind [tick]` restores from the latest snapshot; `replay [tick]` advances through recorded input. Targets are absolute, defaulting to base and tip respectively. Both leave execution paused. Use `inspect` for state, not screenshots: replay does not present frames. `resume` discards any remaining future, so replay to tip first to keep it. Split only; external effects and transient UI caches are not rewound.
 - `guest_restart`: snapshot/replay recovery; `host_stop`: finish the session.
 
 Guest files use `fastc.h`, an ordinary flat pointer-free `AppState` in `app_state.h`, optional `setup(App *, AppState *)`, and `draw(App *, AppState *)`. The host supplies fonts, widget storage, presentation, and schema/ABI plumbing. Widget pointers are frame-scoped; persistent data belongs in AppState. Setup is not rerun on hot reload. Inspect the examples rather than copying the older microui lifecycle.

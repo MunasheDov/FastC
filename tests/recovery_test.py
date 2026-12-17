@@ -181,6 +181,21 @@ void draw(App *app, AppState *st) { st->ticks++; st->values[1] = -st->ticks; }
             assert f'ticks: {tick-1} -> {tick}' in changes, changes
             assert f'values[1]: {1-tick} -> {-tick}' in changes, changes
             assert 'values[0]' not in changes
+            b = h.ok('pause')
+            base, tip = map(int, re.search(r'base=(\d+) cursor=\d+ tip=(\d+)', b).groups())
+            saved = h.ok('inspect')
+            assert 'ERR' in h.command('step 1')
+            assert 'ERR' in h.command(f'rewind {base-1}')
+            assert f'cursor={base} tip={tip}' in h.ok('rewind')
+            assert f'ticks = {base}\n' in h.ok('inspect')
+            h.ok(f'replay {base+1}')
+            assert f'ticks = {base+1}\n' in h.ok('inspect')
+            h.ok('replay')
+            assert h.ok('inspect') == saved
+            h.ok('rewind')
+            assert f'cursor={base} tip={base}' in h.ok('resume')
+            h.ok('step 2')
+            h.ok('guest_restart')
         finally:
             h.close()
         crash(directory, True)
