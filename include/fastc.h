@@ -3,7 +3,7 @@
 #include "plugin_api.h"
 
 /* Persistent desired settings; runtime state is never part of AppState. */
-typedef struct { const char *title; Vec2 size; } AppWindowSettings;
+typedef struct { const char *title; Vec2 size; B32 event_driven; } AppWindowSettings;
 typedef struct { F32 size; } AppTextSettings;
 typedef struct UIStorage UIStorage;
 typedef struct App {

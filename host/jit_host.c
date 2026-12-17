@@ -15,6 +15,7 @@ void jit_settings_restore(const AppSettingsSnapshot *settings) {
     memcpy(g_rt.app_title, g_rt.committed_settings.title, sizeof(g_rt.app_title));
     g_rt.app.window.title = g_rt.app_title;
     g_rt.app.window.size = settings->window_size;
+    g_rt.app.window.event_driven = settings->event_driven;
     g_rt.app.text.size = settings->font_size;
 }
 
@@ -23,6 +24,7 @@ void jit_settings_commit(void) {
     snprintf(settings.title, sizeof(settings.title), "%s",
              g_rt.app.window.title ? g_rt.app.window.title : "FastC");
     settings.window_size = g_rt.app.window.size;
+    settings.event_driven = g_rt.app.window.event_driven ? 1 : 0;
     settings.font_size = g_rt.app.text.size;
     jit_settings_restore(&settings);
 }
@@ -1173,7 +1175,7 @@ int jit_activate_module(int fd, const char *schema, int initial, char *err, size
         .state_size = guest_state_size, .init = fastc_plugin_init,
         .reloaded = fastc_plugin_reload, .step = fastc_plugin_step,
         .shutdown = fastc_plugin_shutdown, .draw = dlsym(handle, "draw"),
-        .setup = dlsym(handle, "setup")
+        .setup = dlsym(handle, "setup"), .on_reload = dlsym(handle, "on_reload")
     };
     TccBoundNewRegionFn reg = desc->bounds ? dlsym(handle, "__bound_new_region") : NULL;
     if (!next.draw || (desc->bounds && !reg)) {
@@ -1215,7 +1217,9 @@ int jit_activate_module(int fd, const char *schema, int initial, char *err, size
     guest_bound_reg = reg;
     module_bounds(handle, &g_rt.guest_mod_load, &g_rt.guest_mod_lo, &g_rt.guest_mod_hi);
     snprintf(g_rt.plugin_name, sizeof(g_rt.plugin_name), "%.*s", (int)sizeof(g_rt.plugin_name) - 1, desc->name);
-    g_rt.plugin_caps = desc->capabilities | (next.setup ? MODULE_CAP_SETUP : 0u);
+    g_rt.plugin_caps = desc->capabilities |
+                       (next.setup ? MODULE_CAP_SETUP : 0u) |
+                       (next.on_reload ? MODULE_CAP_ON_RELOAD : 0u);
     g_rt.use_bounds = desc->bounds;
     g_rt.procs = next;
     g_rt.active_gen = ++g_next_gen;
@@ -1223,7 +1227,10 @@ int jit_activate_module(int fd, const char *schema, int initial, char *err, size
     g_rt.app_state_sz = bytes;
     g_rt.state_schema = copy;
     if (initial) next.init(state, &g_rt.mu_ctx, &g_rt.host_api);
-    else next.reloaded(state, &g_rt.mu_ctx, &g_rt.host_api);
+    else {
+        next.reloaded(state, &g_rt.mu_ctx, &g_rt.host_api);
+        if (next.on_reload) { next.on_reload(&g_rt.app, state); jit_settings_commit(); }
+    }
     release_module(old_handle, old_fd);
     free(old_state);
     free(old_schema);
@@ -1287,6 +1294,7 @@ int jit_compile_app(PluginProcs *procs, double *out_ms) {
 
     procs->draw = tcc_get_symbol(s, "draw");
     procs->setup = tcc_get_symbol(s, "setup");
+    procs->on_reload = tcc_get_symbol(s, "on_reload");
     if (procs->draw && !procs->step) {
         procs->state_size = tcc_get_symbol(s, "fastc_generated_state_size");
         procs->init = fastc_plugin_init;
@@ -1431,6 +1439,7 @@ int jit_reload_app(int force, int *out_cached, int *out_crashed, int *out_repro_
     int crashed = 0, repro_fixed = 0;
     if (sl && tcc_setjmp(sl->state, g_tcc_jmp, NULL) == 0) {
         g_rt.procs.reloaded(g_rt.app_state, &g_rt.mu_ctx, &g_rt.host_api);
+        if (g_rt.procs.on_reload) { g_rt.procs.on_reload(&g_rt.app, g_rt.app_state); jit_settings_commit(); }
         if (g_rt.has_crash_repro && g_rt.repro_state) {
             test_state = calloc(1, (size_t)g_rt.app_state_sz);
             if (!test_state) {

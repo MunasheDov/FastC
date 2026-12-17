@@ -415,6 +415,59 @@ void draw(App *app, AppState *st) { (void)app; st->ticks++; }
         (directory / 'app_state.h').write_text(STATE)
         (directory / 'app.c').write_text(APP)
 
+def guest_api_polish(directory):
+    (directory / 'app_state.h').write_text(
+        'typedef struct AppState { int draws; int reloads; } AppState;\n'
+    )
+    (directory / 'app.c').write_text('''#include "fastc.h"
+#include "app_state.h"
+void setup(App *app, AppState *st) {
+    (void)st;
+    app->window.title = "Event Driven";
+    app->window.event_driven = 1;
+    app->text.size = 19;
+}
+void on_reload(App *app, AppState *st) {
+    (void)app;
+    st->reloads++;
+}
+void draw(App *app, AppState *st) {
+    (void)app;
+    st->draws++;
+}
+''')
+    h = Host(directory, split=True)
+    try:
+        def fields():
+            return dict(re.findall(r'(\w+) = (-?\d+)', h.ok('dump state')))
+        assert 'caps=setup,on_reload,bounds' in h.ok('plugins')
+        h.ok('step 1')
+        before = int(fields()['draws'])
+        assert int(fields()['reloads']) == 0
+        # Event-driven app must stay idle without autonomous ticks.
+        time.sleep(0.15)
+        assert int(fields()['draws']) == before, 'event_driven app spun while idle'
+        # Explicit step advances exactly once.
+        h.ok('step 1')
+        assert int(fields()['draws']) == before + 1
+        # Live settings editing via set settings.
+        s = h.ok('set settings text.size 24')
+        assert 'text.size=24' in s and 'window.event_driven=1' in s, s
+        s = h.ok('set settings window.size 900,700')
+        assert 'window.size=900,700' in s, s
+        s = h.ok('set settings window.title "Edited Title"')
+        assert 'window.title=Edited Title' in s, s
+        assert 'ERR invalid_setting' in h.command('set settings text.size -5')
+        # on_reload fires on hot reload, not on guest_restart.
+        h.ok('reload force')
+        assert int(fields()['reloads']) == 1
+        h.ok('guest_restart')
+        assert int(fields()['reloads']) == 1
+    finally:
+        h.close()
+        (directory / 'app_state.h').write_text(STATE)
+        (directory / 'app.c').write_text(APP)
+
 def main():
     SCRATCH.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='recovery-', dir=SCRATCH) as tmp:
@@ -424,6 +477,7 @@ def main():
         normal(directory)
         undo_split(directory)
         history_gap(directory)
+        guest_api_polish(directory)
         # Autonomous ticks also advance between commands. Change on every tick.
         (directory / 'app.c').write_text('''#include "fastc.h"
 #include "app_state.h"

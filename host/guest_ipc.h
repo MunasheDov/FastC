@@ -36,6 +36,7 @@ typedef struct {
     char title[256];
     F32 font_size;
     Vec2 window_size;
+    B32 event_driven;
 } AppSettingsSnapshot;
 
 /* Internal recovery envelope; no pointers or public App ABI changes. */

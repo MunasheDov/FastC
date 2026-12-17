@@ -261,6 +261,7 @@ typedef struct {
     FrameOutput (*step)(void *state, Arena *frame_arena, mu_Context *ctx, FrameInput input, InputPrev prev);
     void        (*shutdown)(void *state);
     void        (*setup)(struct App *app, void *state);
+    void        (*on_reload)(struct App *app, void *state);
     void        (*draw)(struct App *app, void *state);
 } PluginProcs;
 

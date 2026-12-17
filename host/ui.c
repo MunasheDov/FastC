@@ -522,7 +522,7 @@ FrameOutput fastc_end(App *a) {
     if (!(a->text.size > 0)) a->text.size = 18;
     FrameOutput out = {0};
     out.did_draw = 1;
-    out.want_continuous_redraw = 1;
+    out.want_continuous_redraw = !a->window.event_driven;
     out.font_px = a->text.size;
     out.window_title = a->window.title;
     out.window_size = a->window.size;

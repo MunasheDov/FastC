@@ -42,7 +42,8 @@ void ctl_write_help(FILE *out, const char *topic) {
             "  diff [state]                  Changes between last two committed split ticks\n"
             "  inspect [state]               Host committed AppState with tick and generation\n"
             "  fault                         Symbolized location, memory/signal analysis, source snippet, and backtrace\n"
-            "  dump settings                 Desired title, text size and window size\n"
+            "  dump settings                 Desired title, text size, window size, event_driven\n"
+            "  set settings <k> <val>        Edit live App settings (text.size, window.size, window.title, window.event_driven)\n"
             "  dump input                    Marshal print of last completed FrameInput snapshot\n"
             "  dump layout [all|text|rects|widgets] Dump draw commands or interactive widget keys/hitboxes\n"
             "  warnings                      Return latest async clang -Wall/-Wextra/-Wshadow/-Wconversion check\n"
@@ -74,6 +75,8 @@ void ctl_write_help(FILE *out, const char *topic) {
         fprintf(out, "OK cmd=fault\n  syntax: fault\n  reply:  OK fault none | OK fault kind=.. loc=file:line func=.. (+ msg, analysis, trigger, code snippet, symbolized backtrace)\nEND\n");
     } else if (strcmp(topic, "dump") == 0) {
         fprintf(out, "OK cmd=dump\n  syntax: dump state [field] | dump settings | dump input | dump layout [all|text|rects|widgets]\n  example: dump layout widgets\nEND\n");
+    } else if (strcmp(topic, "set") == 0) {
+        fprintf(out, "OK cmd=set\n  syntax: set settings <text.size|window.size|window.title|window.event_driven> <value>\n  example: set settings text.size 22\nEND\n");
     } else if (strcmp(topic, "probe") == 0) {
         fprintf(out, "OK cmd=probe\n  syntax: probe set <slot:0..7> <max_hits> <C statements returning B32> | probe list | probe clear [slot]\n  vars:   AppState *st, FrameInput *in, InputPrev prev, StrBuf *out (append hit text)\n  example: probe set 0 5 if (st->score > 1000) { sb_cstr(out, \"score high\"); return 1; }\nEND\n");
     } else if (strcmp(topic, "input") == 0) {
@@ -622,11 +625,14 @@ int cmd_execute_line(char *cmd_line, FILE *reply, FrameInput *in_template, Input
     } else if (g_rt.split_mode && (strncmp(cmd_line, "dump state", 10) == 0 ||
                                      strncmp(cmd_line, "dump layout", 11) == 0 ||
                                      strcmp(cmd_line, "dump settings") == 0 ||
+                                     strncmp(cmd_line, "set settings ", 13) == 0 ||
                                      strcmp(cmd_line, "plugins") == 0)) {
-        /* State/layout/plugin metadata live in the Guest; forward verbatim. */
+        /* State/layout/settings/plugin metadata live in the Guest; forward verbatim. */
         char rbuf[65536];
-        if (host_supervisor_rpc(cmd_line, rbuf, sizeof(rbuf))) fputs(rbuf, reply);
-        else fprintf(reply, "ERR guest_unavailable\n");
+        if (host_supervisor_rpc(cmd_line, rbuf, sizeof(rbuf))) {
+            if (strncmp(cmd_line, "set settings ", 13) == 0) g_rt.force_redraw = 1;
+            fputs(rbuf, reply);
+        } else fprintf(reply, "ERR guest_unavailable\n");
     } else if (strcmp(cmd_line, "plugins") == 0) {
         char caps[64] = "";
         if (g_rt.plugin_caps & 1u) strcat(caps, "setup");
@@ -653,8 +659,59 @@ int cmd_execute_line(char *cmd_line, FILE *reply, FrameInput *in_template, Input
             fprintf(reply, "ERR widget_not_found key=%s\n", q);
     } else if (strcmp(cmd_line, "dump settings") == 0) {
         const AppSettingsSnapshot *s = &g_rt.committed_settings;
-        fprintf(reply, "OK settings\nwindow.title=%s\nwindow.size=%.9g,%.9g\ntext.size=%.9g\nEND\n",
-                s->title, s->window_size.x, s->window_size.y, s->font_size);
+        fprintf(reply, "OK settings\nwindow.title=%s\nwindow.size=%.9g,%.9g\nwindow.event_driven=%d\ntext.size=%.9g\nEND\n",
+                s->title, s->window_size.x, s->window_size.y, s->event_driven ? 1 : 0, s->font_size);
+    } else if (strncmp(cmd_line, "set settings ", 13) == 0) {
+        const char *p = cmd_line + 13;
+        while (*p == ' ' || *p == '\t') p++;
+        char field[64] = "";
+        int consumed = 0;
+        if (sscanf(p, "%63s%n", field, &consumed) != 1) {
+            fprintf(reply, "ERR bad_args cmd=set_settings expected=\"set settings <field> <value>\" hint=\"help set\"\n");
+        } else {
+            const char *val = p + consumed;
+            while (*val == ' ' || *val == '\t') val++;
+            int ok = 0;
+            if (strcmp(field, "text.size") == 0) {
+                char *end = NULL;
+                float px = strtof(val, &end);
+                if (end != val && isfinite(px) && px >= 6.0f && px <= 128.0f) {
+                    g_rt.app.text.size = px;
+                    ok = 1;
+                }
+            } else if (strcmp(field, "window.size") == 0) {
+                float w = 0, h = 0;
+                if ((sscanf(val, "%f,%f", &w, &h) == 2 || sscanf(val, "%f %f", &w, &h) == 2) &&
+                    isfinite(w) && isfinite(h) && w >= 0.0f && h >= 0.0f && w <= 16384.0f && h <= 16384.0f) {
+                    g_rt.app.window.size = (Vec2){w, h};
+                    ok = 1;
+                }
+            } else if (strcmp(field, "window.title") == 0 && val[0]) {
+                char title[256];
+                size_t len = strlen(val);
+                if (len >= 2 && val[0] == '"' && val[len - 1] == '"') { val++; len -= 2; }
+                if (len >= sizeof(title)) len = sizeof(title) - 1;
+                memcpy(title, val, len);
+                title[len] = '\0';
+                memcpy(g_rt.app_title, title, len + 1);
+                g_rt.app.window.title = g_rt.app_title;
+                ok = 1;
+            } else if (strcmp(field, "window.event_driven") == 0) {
+                if (!strcmp(val, "0") || !strcmp(val, "1")) {
+                    g_rt.app.window.event_driven = (val[0] == '1');
+                    ok = 1;
+                }
+            }
+            if (ok) {
+                jit_settings_commit();
+                g_rt.force_redraw = 1;
+                const AppSettingsSnapshot *s = &g_rt.committed_settings;
+                fprintf(reply, "OK settings\nwindow.title=%s\nwindow.size=%.9g,%.9g\nwindow.event_driven=%d\ntext.size=%.9g\nEND\n",
+                        s->title, s->window_size.x, s->window_size.y, s->event_driven ? 1 : 0, s->font_size);
+            } else {
+                fprintf(reply, "ERR invalid_setting field=%s valid=text.size,window.size,window.title,window.event_driven\n", field);
+            }
+        }
     } else if (strcmp(cmd_line, "dump state") == 0) {
         ctl_write_state_dump(reply, g_rt.state_schema, g_rt.app_state, NULL, "OK");
     } else if (strncmp(cmd_line, "dump state ", 11) == 0) {
@@ -700,7 +757,7 @@ int cmd_execute_line(char *cmd_line, FILE *reply, FrameInput *in_template, Input
                 if (last_out.did_draw && !g_rt.headless) {
                     backend_present(&g_rt.mu_ctx, &last_out, g_rt.mouse_pos, g_rt.win_w, g_rt.win_h);
                 }
-                g_rt.force_redraw = 1;
+                if (last_out.want_continuous_redraw) g_rt.force_redraw = 1;
                 if (crashed) {
                     char hdr[512];
                     snprintf(hdr, sizeof(hdr), "ERR runtime_crash gen=%d rolled_back_to=%d kind=%s loc=%s:%d func=%s tick=%llu",

@@ -27,7 +27,7 @@ Commands are plain text, one per line; replies end with `END`. Semicolons batch 
 - `status`: liveness, attempted/committed progress, fault context (adds `hint=fault` when an overlay/fault is active).
 - `fault`: symbolized file/line, memory/signal analysis (region, byte overshoot, nearest `AppState` field, `si_code`), triggering tick/input, 5-line source snippet, and module call stack for the active fault (also embedded directly in `ERR runtime_crash` and `reproduced_crash` replies).
 - Edit app code/state, then `reload`; `warnings` for diagnostics.
-- `dump state`, `dump settings`, `dump input`: inspect before guessing.
+- `dump state`, `dump settings`, `set settings <field> <value>`, `dump input`, `plugins`: inspect and adjust before guessing.
 - `diff state`: compare the last two committed split ticks, including autonomous frames. Only changed fields and array elements appear. Reload and successful recovery start a fresh baseline.
 - `dump layout widgets` (interactive widget keys, hitboxes, centers, labels) or `dump layout text` (geometry); `screenshot <absolute-path.png>`: visual verification.
 - `input click-widget <key|label>; step 1; dump state` (or `input click 50 70; step 1`): ordered input/action/inspection.

@@ -250,6 +250,7 @@ split_ready:
 
     double prev_t = platform_now_sec();
     double reload_accum = 0.0;
+    int want_redraw = 1;
 
     while (g_rt.running) {
         double frame_t0 = platform_now_sec();
@@ -314,27 +315,31 @@ split_ready:
 
         if (g_rt.force_redraw) {
             in.has_events = 1;
+            want_redraw = 1;
             g_rt.force_redraw = 0;
         }
 
-        int step_crashed = 0;
-        FrameOutput out;
-        memset(&out, 0, sizeof(out));
-        if (g_rt.split_mode) {
-            host_supervisor_step(&in, prev, &out, &step_crashed);
-            /* Guest mu commands were replayed into Host mu_Context by the
-               supervisor; present them. (backend_present also renders
-               overlays/tooltip from `out`.) */
-            if (g_rt.guest_respawn_pending && !g_rt.overlay.active) {
-                /* respawn requested via overlay close / reload verb path */
+        if (want_redraw || in.has_events || g_rt.overlay.active) {
+            int step_crashed = 0;
+            FrameOutput out;
+            memset(&out, 0, sizeof(out));
+            if (g_rt.split_mode) {
+                host_supervisor_step(&in, prev, &out, &step_crashed);
+                /* Guest mu commands were replayed into Host mu_Context by the
+                   supervisor; present them. (backend_present also renders
+                   overlays/tooltip from `out`.) */
+                if (g_rt.guest_respawn_pending && !g_rt.overlay.active) {
+                    /* respawn requested via overlay close / reload verb path */
+                }
+            } else {
+                out = jit_safe_step(in, prev, &step_crashed);
             }
-        } else {
-            out = jit_safe_step(in, prev, &step_crashed);
+            if (!step_crashed) want_redraw = out.want_continuous_redraw ? 1 : 0;
+            if (out.did_draw) {
+                backend_present(&g_rt.mu_ctx, &out, g_rt.mouse_pos, g_rt.win_w, g_rt.win_h);
+            }
+            input_commit_frame(&in);
         }
-        if (out.did_draw) {
-            backend_present(&g_rt.mu_ctx, &out, g_rt.mouse_pos, g_rt.win_w, g_rt.win_h);
-        }
-        input_commit_frame(&in);
         host_publish_status_snapshot();
 
         if (mcp_stdio_on) mcp_stdio_poll(&in, prev);
