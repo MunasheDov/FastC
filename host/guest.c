@@ -220,6 +220,7 @@ static int wire_cmd_size(const mu_Command *cmd) {
         case MU_COMMAND_CLIP: return (int)sizeof(WireCmd);
         case MU_COMMAND_RECT: return (int)sizeof(WireCmd);
         case MU_COMMAND_TEXT: return (int)(sizeof(WireCmd) + strlen(cmd->text.str) + 1);
+        case MU_COMMAND_SDF:
         case MU_COMMAND_ICON: return (int)sizeof(WireCmd);
         default: return 0;
     }
@@ -245,6 +246,19 @@ static void wire_cmd_pack(WireCmd *w, const mu_Command *cmd) {
             w->u.text.rgba = ((uint32)cmd->text.color.r | ((uint32)cmd->text.color.g << 8) | ((uint32)cmd->text.color.b << 16) | ((uint32)cmd->text.color.a << 24));
             w->u.text.str_len = (uint32)strlen(cmd->text.str);
             break;
+        case MU_COMMAND_SDF: {
+            const mu_SDFRect *r = &cmd->sdf.rect;
+            w->u.sdf.x = r->x; w->u.sdf.y = r->y;
+            w->u.sdf.w = r->w; w->u.sdf.h = r->h;
+            for (int i = 0; i < 4; ++i) {
+                mu_Color c = r->colors[i];
+                w->u.sdf.rgba[i] = c.r | ((U32)c.g << 8) | ((U32)c.b << 16) | ((U32)c.a << 24);
+                w->u.sdf.radii[i] = r->radii[i];
+            }
+            w->u.sdf.border = r->border;
+            w->u.sdf.softness = r->softness;
+            break;
+        }
         case MU_COMMAND_ICON:
             w->u.icon.x = cmd->icon.rect.x; w->u.icon.y = cmd->icon.rect.y;
             w->u.icon.w = cmd->icon.rect.w; w->u.icon.h = cmd->icon.rect.h;
@@ -717,6 +731,16 @@ static int validate_frame(const unsigned char *p, uint32 len) {
         switch (w.type) {
             case MU_COMMAND_CLIP: n = sizeof(mu_ClipCommand); break;
             case MU_COMMAND_RECT: n = sizeof(mu_RectCommand); break;
+            case MU_COMMAND_SDF:
+                if (!isfinite(w.u.sdf.x) || !isfinite(w.u.sdf.y) ||
+                    !isfinite(w.u.sdf.w) || w.u.sdf.w <= 0 ||
+                    !isfinite(w.u.sdf.h) || w.u.sdf.h <= 0 ||
+                    !isfinite(w.u.sdf.border) || w.u.sdf.border < 0 ||
+                    !isfinite(w.u.sdf.softness) || w.u.sdf.softness < 0) return 0;
+                for (int j = 0; j < 4; ++j)
+                    if (!isfinite(w.u.sdf.radii[j]) || w.u.sdf.radii[j] < 0) return 0;
+                n = sizeof(mu_SDFCommand);
+                break;
             case MU_COMMAND_ICON: n = sizeof(mu_IconCommand); break;
             case MU_COMMAND_TEXT:
                 if (w.u.text.str_len >= len - off || p[off+w.u.text.str_len] != 0) return 0;
@@ -949,6 +973,20 @@ static void replay_wire_commands(const unsigned char *payload, uint32 payload_le
                    Sequencer. Rect/text/icon below are likewise verbatim:
                    the Guest already clipped them against its own stack. */
                 mu_set_clip(ctx, mu_rect(w->u.rect.x, w->u.rect.y, w->u.rect.w, w->u.rect.h));
+                break;
+            }
+            case MU_COMMAND_SDF: {
+                mu_Command *cmd = mu_push_command(ctx, MU_COMMAND_SDF, sizeof(mu_SDFCommand));
+                mu_SDFRect *r = &cmd->sdf.rect;
+                r->x = w->u.sdf.x; r->y = w->u.sdf.y;
+                r->w = w->u.sdf.w; r->h = w->u.sdf.h;
+                for (int j = 0; j < 4; ++j) {
+                    U32 c = w->u.sdf.rgba[j];
+                    r->colors[j] = mu_color(c & 255, (c >> 8) & 255, (c >> 16) & 255, c >> 24);
+                    r->radii[j] = w->u.sdf.radii[j];
+                }
+                r->border = w->u.sdf.border;
+                r->softness = w->u.sdf.softness;
                 break;
             }
             case MU_COMMAND_RECT: {

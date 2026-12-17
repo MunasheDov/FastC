@@ -40,6 +40,7 @@ enum {
   MU_COMMAND_RECT,
   MU_COMMAND_TEXT,
   MU_COMMAND_ICON,
+  MU_COMMAND_SDF,
   MU_COMMAND_MAX
 };
 
@@ -116,7 +117,15 @@ typedef struct { int x, y, w, h; } mu_Rect;
 typedef struct { unsigned char r, g, b, a; } mu_Color;
 typedef struct { mu_Id id; int last_update; } mu_PoolItem;
 
+typedef struct {
+  float x, y, w, h;
+  mu_Color colors[4]; /* TL, TR, BR, BL */
+  float radii[4];     /* TL, TR, BR, BL */
+  float border, softness;
+} mu_SDFRect;
+
 typedef struct { int type, size; } mu_BaseCommand;
+typedef struct { mu_BaseCommand base; mu_SDFRect rect; } mu_SDFCommand;
 typedef struct { mu_BaseCommand base; void *dst; } mu_JumpCommand;
 typedef struct { mu_BaseCommand base; mu_Rect rect; } mu_ClipCommand;
 typedef struct { mu_BaseCommand base; mu_Rect rect; mu_Color color; } mu_RectCommand;
@@ -131,6 +140,7 @@ typedef union {
   mu_RectCommand rect;
   mu_TextCommand text;
   mu_IconCommand icon;
+  mu_SDFCommand sdf;
 } mu_Command;
 
 typedef struct {

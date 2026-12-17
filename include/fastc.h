@@ -37,6 +37,13 @@ typedef struct UIWidget {
     U32 flags;
 } UIWidget;
 
+/* Screen-space overlays, drawn after widgets in submission order. Colors and
+ * radii run TL, TR, BR, BL. Zero border fills. Edit until fastc_end only.
+ * Returns NULL outside a frame or after 1024 submissions. If the command
+ * buffer fills, remaining overlays are omitted. */
+typedef mu_SDFRect AppRect;
+AppRect *app_rect(App *, F32 x, F32 y, F32 w, F32 h, mu_Color color);
+
 UISize ui_px(F32 value);
 UISize ui_fill(void);
 UISize ui_percent(F32 fraction);

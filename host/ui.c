@@ -22,6 +22,8 @@ typedef struct UINode {
 typedef struct { unsigned long long key; mu_Rect rect, clip; U32 flags; } UICache;
 struct UIStorage {
     mu_Context *ctx;
+    AppRect overlays[1024];
+    int overlay_count;
     UINode nodes[UI_MAX_WIDGETS];
     UICache previous[UI_MAX_WIDGETS];
     int count, previous_count, parent, depth, stack[UI_MAX_SCOPES];
@@ -33,6 +35,31 @@ struct UIStorage {
 };
 void fastc_register_bounds(App *app, void (*reg)(void *, usize)) {
     if (app && app->ui && reg) reg(app->ui, sizeof(*app->ui));
+}
+AppRect *app_rect(App *a,F32 x,F32 y,F32 w,F32 h,mu_Color color) {
+    UIStorage *u=a->ui;
+    if(!u || !u->count || u->overlay_count>=1024) return NULL;
+    AppRect *r=&u->overlays[u->overlay_count++];
+    *r=(AppRect){x,y,w,h,{color,color,color,color},{0},0,1};
+    return r;
+}
+static void draw_overlays(UIStorage *u,mu_Rect screen) {
+    mu_Context *ctx=u->ctx;
+    if(!u->overlay_count || !screen.w || !screen.h) return;
+    /* Match mu_push_command's alignment and strict capacity check. Text
+     * commands may have reset the renderer clip to microui's default. */
+    const int align=__alignof__(mu_Command);
+    const int clip_size=(sizeof(mu_ClipCommand)+align-1)&~(align-1);
+    const int size=(sizeof(mu_SDFCommand)+align-1)&~(align-1);
+    if(ctx->command_list.idx+clip_size+size>=MU_COMMANDLIST_SIZE) return;
+    mu_set_clip(ctx,screen);
+    for(int i=0;i<u->overlay_count;i++) {
+        AppRect *r=&u->overlays[i];
+        if(!(r->w>0 && r->h>0)) continue;
+        if(ctx->command_list.idx+size>=MU_COMMANDLIST_SIZE) break;
+        mu_Command *cmd=mu_push_command(ctx,MU_COMMAND_SDF,size);
+        cmd->sdf.rect=*r;
+    }
 }
 UISize ui_px(F32 v) { UISize s = {UI_SIZE_PX,v}; return s; }
 UISize ui_fill(void) { UISize s = {UI_SIZE_FILL,1}; return s; }
@@ -210,7 +237,7 @@ void fastc_begin(App *a,FrameInput *in,Arena *arena) {
         if((c->flags&UI_INTERACTIVE) && !(c->flags&UI_DISABLED) && inside(c->clip,a->input.mouse_x,a->input.mouse_y)) { u->hover=c->key; break; }
     }
     if(mouse_button_went_down(&a->input,MOUSE_BUTTON_LEFT)) { u->active=0; if(!u->hover) u->focus=0; }
-    u->count=1; u->parent=0; u->depth=u->sizes=u->text_used=0;
+    u->overlay_count=0; u->count=1; u->parent=0; u->depth=u->sizes=u->text_used=0;
     memset(&u->nodes[0],0,sizeof(UINode)); u->nodes[0].key=1469598103934665603ULL;
     u->nodes[0].parent=-1; u->nodes[0].w.padding=10; u->nodes[0].w.gap=6; u->nodes[0].progress=-1;
 }
@@ -238,7 +265,8 @@ FrameOutput fastc_end(App *a) {
         if(n->w.text && *n->w.text) mu_draw_text(ctx,FONT_REGULAR_TAG,n->w.text,-1,mu_vec2(n->rect.x+(int)n->w.padding,n->rect.y+(int)n->w.padding),n->w.color);
         mu_pop_clip_rect(ctx);
     }
-    if(ctx) { mu_pop_clip_rect(ctx); mu_end(ctx); }
+    if(ctx) { draw_overlays(u,screen); mu_pop_clip_rect(ctx); mu_end(ctx); }
+    u->count=0;
     if(mouse_button_went_up(&a->input,MOUSE_BUTTON_LEFT) || !mouse_button_is_held(&a->input,MOUSE_BUTTON_LEFT)) u->active=0;
     u->screen_w=a->input.screen_w; u->screen_h=a->input.screen_h;
     return out;

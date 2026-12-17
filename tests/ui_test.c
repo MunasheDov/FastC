@@ -49,6 +49,31 @@ int main(void) {
     in.text_len=1; in.text[0]='x';
     fastc_begin(&a,&in,NULL); b=ui_textbox(&a,"edit",text,sizeof(text));
     assert(!ui_signal(&a,b).changed && text[3]==0); fastc_end(&a);
+    mu_Color color=mu_color(1,2,3,255);
+    assert(!app_rect(&a,0,0,1,1,color));
+    fastc_begin(&a,&in,NULL);
+    ui_label(&a,"clip","Clipped")->width=ui_px(3);
+    AppRect *r=app_rect(&a,-2.5f,8,60,30,color);
+    assert(r && r->colors[3].b==3 && r->border==0);
+    r->colors[2].g=55; r->radii[3]=9; r->border=3; r->softness=2;
+    for(int i=1;i<1024;i++) assert(app_rect(&a,i,0,2,2,color));
+    assert(!app_rect(&a,0,0,1,1,color));
+    fastc_end(&a);
+    int count=0; cmd=NULL; mu_Rect clip={0};
+    while(mu_next_command(&ctx,&cmd)) {
+        if(cmd->type==MU_COMMAND_CLIP) clip=cmd->clip.rect;
+        if(cmd->type!=MU_COMMAND_SDF) continue;
+        assert(clip.x==0 && clip.y==0 && clip.w==320 && clip.h==240);
+        AppRect v=cmd->sdf.rect;
+        if(!count) {
+            assert(v.x==-2.5f && v.w==60 && v.colors[2].g==55);
+            assert(v.radii[3]==9 && v.border==3 && v.softness==2);
+        } else assert(v.x==count);
+        count++;
+    }
+    assert(count==1024);
+    fastc_begin(&a,&in,NULL); fastc_end(&a);
+    cmd=NULL; while(mu_next_command(&ctx,&cmd)) assert(cmd->type!=MU_COMMAND_SDF);
     fastc_shutdown(&a); assert(!a.ui);
     /* Full supported capacity, without the independent renderer command limit. */
     fastc_init(&a,NULL,NULL); fastc_begin(&a,&in,NULL);

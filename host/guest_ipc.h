@@ -78,6 +78,12 @@ typedef struct {
         struct { S32 x, y, w, h; U32 rgba; } rect;          /* CLIP + RECT */
         struct { S32 font_tag; S32 x, y; U32 rgba; U32 str_len; } text;
         struct { S32 x, y, w, h; S32 icon_id; U32 rgba; } icon;
+        struct {
+            F32 x, y, w, h;
+            U32 rgba[4]; /* TL, TR, BR, BL */
+            F32 radii[4];
+            F32 border, softness;
+        } sdf;
     } u;
 } WireCmd;
 

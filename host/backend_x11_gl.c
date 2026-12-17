@@ -4,6 +4,7 @@
 #include <X11/Xatom.h>
 #include <X11/keysym.h>
 #include <X11/cursorfont.h>
+#define GL_GLEXT_PROTOTYPES 1
 #include <GL/gl.h>
 #include <GL/glx.h>
 
@@ -13,6 +14,7 @@
 #include "stb_image_write.h"
 
 #include "atlas.inl"
+#include "backend_x11_sdf.h"
 
 /* ---- Multi-size Font Atlas (5 independent slots so per-call font tags never thrash) ---- */
 #define FONT_ATLAS_W 512
@@ -223,14 +225,7 @@ void backend_set_window_title(const char *title) {
 
 /* ---- OpenGL Rendering ---- */
 static void gl_draw_rect(float x, float y, float w, float h, mu_Color c) {
-    glDisable(GL_TEXTURE_2D);
-    glColor4ub(c.r, c.g, c.b, c.a);
-    glBegin(GL_QUADS);
-    glVertex2f(x,     y);
-    glVertex2f(x + w, y);
-    glVertex2f(x + w, y + h);
-    glVertex2f(x,     y + h);
-    glEnd();
+    sdf_push((mu_SDFRect){ .x = x, .y = y, .w = w, .h = h, .colors = {c, c, c, c} });
 }
 
 static void gl_draw_rect_outline(float x, float y, float w, float h, mu_Color c) {
@@ -241,6 +236,7 @@ static void gl_draw_rect_outline(float x, float y, float w, float h, mu_Color c)
 }
 
 static void gl_draw_text(int32 font_tag, float x, float y, float font_px, const char *str, mu_Color c) {
+    sdf_flush(); /* Overlay rectangles precede their labels. */
     if (!str || !str[0]) return;
     float px_sz = font_px * font_tag_scale(font_tag);
     BakedFont *bf = font_for_tag(font_tag);
@@ -281,7 +277,11 @@ static void render_mu_commands(mu_Context *ctx, int win_w, int win_h, float font
 
     mu_Command *cmd = NULL;
     while (mu_next_command(ctx, &cmd)) {
+        if (cmd->type != MU_COMMAND_RECT && cmd->type != MU_COMMAND_SDF) sdf_flush();
         switch (cmd->type) {
+            case MU_COMMAND_SDF:
+                sdf_push(cmd->sdf.rect);
+                break;
             case MU_COMMAND_CLIP: {
                 mu_Rect r = cmd->clip.rect;
                 if (r.w >= 0x1000000 || r.h >= 0x1000000) {
@@ -339,6 +339,7 @@ static void render_mu_commands(mu_Context *ctx, int win_w, int win_h, float font
             }
         }
     }
+    sdf_flush();
     glDisable(GL_SCISSOR_TEST);
 }
 
@@ -491,6 +492,7 @@ void backend_present(mu_Context *ctx, const FrameOutput *out, Vec2 mp, int win_w
     render_overlays(out, mp, win_w, win_h);
     render_clang_badge(win_w, win_h);
     render_crash_overlay(win_w, win_h);
+    sdf_flush();
     glXSwapBuffers(g_dpy, g_win);
 }
 
@@ -571,8 +573,8 @@ int backend_init(int headless, int win_w, int win_h) {
     if (!g_dpy) { fprintf(stderr, "host: XOpenDisplay failed (use --headless if no display)\n"); return 0; }
 
     int att[] = { GLX_RGBA, GLX_DEPTH_SIZE, 24, GLX_DOUBLEBUFFER, None };
-    XVisualInfo *vi = glXChooseVisual(g_dpy, 0, att);
-    if (!vi) { fprintf(stderr, "host: glXChooseVisual failed\n"); return 0; }
+    XVisualInfo *vi = glXChooseVisual(g_dpy, DefaultScreen(g_dpy), att);
+    if (!vi) { fprintf(stderr, "host: glXChooseVisual failed\n"); goto fail; }
 
     XSetWindowAttributes swa;
     memset(&swa, 0, sizeof(swa));
@@ -582,7 +584,19 @@ int backend_init(int headless, int win_w, int win_h) {
 
     g_win = XCreateWindow(g_dpy, RootWindow(g_dpy, vi->screen), 0, 0, (unsigned)win_w, (unsigned)win_h,
                           0, vi->depth, InputOutput, vi->visual, CWColormap | CWEventMask, &swa);
+    XFreeColormap(g_dpy, swa.colormap);
+    /* Legacy GLX requests a backwards-compatible context; validate the
+       actual version and profile before using any modern entry points. */
+    g_glc = glXCreateContext(g_dpy, vi, NULL, GL_TRUE);
     XFree(vi);
+    if (!g_win || !g_glc || !glXMakeCurrent(g_dpy, g_win, g_glc)) {
+        fprintf(stderr, "host: GLX context setup failed\n");
+        goto fail;
+    }
+    if (!sdf_init()) {
+        fprintf(stderr, "host: SDF renderer setup failed\n");
+        goto fail;
+    }
     snprintf(g_last_title, sizeof(g_last_title), "Live-C Platform (%.200s)", g_rt.app_dir);
     XStoreName(g_dpy, g_win, g_last_title);
 
@@ -594,8 +608,6 @@ int backend_init(int headless, int win_w, int win_h) {
     g_atom_string  = XA_STRING;
 
     XMapWindow(g_dpy, g_win);
-    g_glc = glXCreateContext(g_dpy, glXChooseVisual(g_dpy, 0, att), NULL, GL_TRUE);
-    glXMakeCurrent(g_dpy, g_win, g_glc);
 
     g_cur_def  = XCreateFontCursor(g_dpy, XC_left_ptr);
     g_cur_hand = XCreateFontCursor(g_dpy, XC_hand2);
@@ -603,11 +615,19 @@ int backend_init(int headless, int win_w, int win_h) {
 
     init_fonts();
     return 1;
+
+fail:
+    backend_shutdown();
+    return 0;
 }
 
 void backend_shutdown(void) {
     g_desired_w = g_desired_h = 0;
     if (!g_headless && g_dpy) {
+        if (g_glc && glXGetCurrentContext() == g_glc) {
+            sdf_shutdown();
+            glXMakeCurrent(g_dpy, None, NULL);
+        }
         if (g_glc) glXDestroyContext(g_dpy, g_glc);
         if (g_win) XDestroyWindow(g_dpy, g_win);
         XCloseDisplay(g_dpy);
@@ -615,6 +635,9 @@ void backend_shutdown(void) {
     }
     if (g_ttf_bold_buf && g_ttf_bold_buf != g_ttf_reg_buf) free(g_ttf_bold_buf);
     free(g_ttf_reg_buf);
+    memset(g_fonts, 0, sizeof(g_fonts));
+    memset(g_user_tex, 0, sizeof(g_user_tex));
+    g_mu_atlas_tex = 0;
     g_ttf_reg_buf = g_ttf_bold_buf = NULL;
 }
 

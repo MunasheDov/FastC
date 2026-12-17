@@ -28,6 +28,9 @@ Commands are plain text, one per line; replies end with `END`. Semicolons batch 
 
 Guest files use `fastc.h`, an ordinary flat pointer-free `AppState` in `app_state.h`, optional `setup(App *, AppState *)`, and `draw(App *, AppState *)`. The host supplies fonts, widget storage, presentation, and schema/ABI plumbing. Widget pointers are frame-scoped; persistent data belongs in AppState. Setup is not rerun on hot reload. Inspect the examples rather than copying the older microui lifecycle.
 
+## Drawing rectangles
+Linux graphical sessions require OpenGL 3.3 compatibility; headless sessions need no GL context. During `draw`, call `AppRect *r = app_rect(app, x, y, w, h, mu_color(80, 120, 220, 255));`. Check for NULL (1,024 submissions per frame). Edit `r->colors[4]` and `r->radii[4]` in TL, TR, BR, BL order, `border` for an inward outline and `softness` for edge smoothing. Never persist the pointer. These are screen-clipped overlays after widgets, in submission order, subject to command buffer capacity. See `apps/features/app.c`.
+
 ## Current versus planned architecture
 Current: single app; default split mode uses Host-compiled sealed Linux modules, Guest-side loading and Marshal migration, Host-owned window/audio and input history, and serialized snapshots. `--no-split` retains the in-process JIT. Recovery is not a complete log of external effects.
 
