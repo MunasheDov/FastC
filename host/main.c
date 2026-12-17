@@ -87,10 +87,10 @@ int main(int argc, char **argv) {
     int jit_bench_only = 0;
     int mcp_stdio_on = 0;
     int split_on = 1; /* default: supervised Guest (see docs/HOST_GUEST.md) */
-    int split_off = 0;
+    int split_off = 0, fresh = 0, explicit_app = 0;
     const char *status_out_path = NULL;
     static const char *const CLI_FLAGS[] = {
-        "--app", "--size", "--headless", "--no-watch",
+        "--app", "--fresh", "--size", "--headless", "--no-watch",
         "--no-bounds", "--status-out", "--jit-bench", "--stdio", "--mcp-stdio", "--split", "--no-split", "--help", "--usage"
     };
 
@@ -100,6 +100,8 @@ int main(int argc, char **argv) {
             return 0;
         } else if (strcmp(argv[i], "--jit-bench") == 0) {
             jit_bench_only = 1;
+        } else if (!strcmp(argv[i], "--fresh")) {
+            fresh = 1;
         } else if (strcmp(argv[i], "--stdio") == 0 || strcmp(argv[i], "--mcp-stdio") == 0) {
             mcp_stdio_on = 1;
 
@@ -126,6 +128,7 @@ int main(int argc, char **argv) {
                 return 2;
             }
         } else if (strcmp(argv[i], "--app") == 0 && i + 1 < argc) {
+            explicit_app = 1;
             snprintf(g_rt.app_dir, sizeof(g_rt.app_dir), "%s", argv[++i]);
         } else {
             const char *sug = platform_suggest(argv[i], CLI_FLAGS, (int)ArrayCount(CLI_FLAGS));
@@ -135,6 +138,8 @@ int main(int argc, char **argv) {
         }
     }
 
+    int launch = split_on && !split_off && !g_rt.headless && !jit_bench_only;
+    if (launch) launcher_init(explicit_app, fresh);
     snprintf(g_rt.app_c_path,     sizeof(g_rt.app_c_path),     "%s/app.c",       g_rt.app_dir);
     snprintf(g_rt.app_state_path, sizeof(g_rt.app_state_path), "%s/app_state.h", g_rt.app_dir);
 
@@ -192,7 +197,9 @@ int main(int argc, char **argv) {
         ssize_t el = readlink("/proc/self/exe", self_exe, sizeof(self_exe) - 1);
         if (el > 0) {
             self_exe[el] = '\0';
-            if (host_supervisor_init(self_exe, g_rt.app_dir) < 0) {
+            int started = host_supervisor_init(self_exe, g_rt.app_dir) == 0;
+            if (launch) launcher_started(started);
+            if (!started && !launch) {
                 fprintf(stderr, "ERR split_spawn_failed\n");
                 return 1;
             }
@@ -251,13 +258,18 @@ split_ready:
         prev_t = frame_t0;
 
         backend_pump_events();
+        if (launch) launcher_poll();
 
         FrameInput in;
         memset(&in, 0, sizeof(in));
         input_prefill_frame(&in, dt);
         InputPrev prev = g_rt.has_prev_input ? (InputPrev)&g_rt.prev_input : NULL;
 
-        if (g_rt.timeline_paused) {
+        if (g_rt.timeline_paused || launcher_visible()) {
+            if (launcher_visible()) {
+                FrameOutput blank = {0};
+                backend_present(&g_rt.mu_ctx, &blank, g_rt.mouse_pos, g_rt.win_w, g_rt.win_h);
+            }
             host_publish_status_snapshot();
             if (mcp_stdio_on) mcp_stdio_poll(&in, prev);
             usleep(10000);
@@ -350,6 +362,7 @@ split_ready:
         }
     }
 
+    if (launch) launcher_save();
     if (g_rt.split_mode) host_supervisor_shutdown();
     probes_shutdown_all();
     if (g_rt.procs.shutdown && g_rt.app_state) g_rt.procs.shutdown(g_rt.app_state);

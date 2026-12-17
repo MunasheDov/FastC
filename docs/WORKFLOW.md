@@ -2,6 +2,11 @@
 
 FastC runs editable C apps in a supervised Guest. Keep the Host alive while changing an app. Default split mode provides process crash isolation, not a security sandbox.
 
+## Pick up where you left off
+Run `bin/fastc` or `tools/run-host.sh` without an app to reopen the last successful graphical split app (initially demo). Ctrl+P lists recent apps followed by direct `apps/` children with readable `app.c` and `app_state.h`. Use arrows and Enter, click, or Escape. Discovery does not guarantee compilation. Stdio: `apps`, `apps show`, `apps <index>`.
+
+`--app` overrides selection. `--fresh` skips restoring on startup but still saves afterwards. Project-local recents and per-app Marshal snapshots live under XDG state storage. Checkpoints run every five seconds and on switch or graceful shutdown; paused timelines are not saved. Expect to lose recent changes on abrupt exit. Resume restores state and settings after setup, not input, history, or external effects. Headless and no-split sessions do not auto-resume.
+
 ## Discover only what you need
 1. `bin/fastc --usage`: launch options.
 2. Stdio `help`: command index; `help <command>`: syntax and examples.

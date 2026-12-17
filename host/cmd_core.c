@@ -33,6 +33,7 @@ void ctl_write_help(FILE *out, const char *topic) {
             "  probe set/list/clear          Observer snippets; usage probe for syntax\n"
             "  screenshot <path.png>         Render fresh frame and save PNG (or PPM if .ppm)\n"
             "  dump state [field]            Marshal print of live AppState (optional field substring filter)\n"
+            "  apps [show|index]             List, toggle Ctrl+P or switch app (graphical split)\n"
             "  timeline                      pause, rewind [tick], replay [tick], resume (usage timeline)\n"
             "  diff [state]                  Changes between last two committed split ticks\n"
             "  inspect [state]               Host committed AppState with tick and generation\n"
@@ -52,6 +53,8 @@ void ctl_write_help(FILE *out, const char *topic) {
         fprintf(out, "OK cmd=eval\n  syntax: eval <C statements> (--no-split only)\n  vars:   AppState *st, Arena *arena, mu_Context *ctx, const HostAPI *host, PluginProcs *procs, FrameInput *in, StrBuf *out\n  example: eval sb_cstr(out, \"score=\"); sb_s64(out, st->score);\nEND\n");
     } else if (strcmp(topic, "screenshot") == 0) {
         fprintf(out, "OK cmd=screenshot\n  syntax: screenshot <path.png|path.ppm>\n  reply:  OK path=<path> w=<w> h=<h>\n  example: screenshot /tmp/view.png\nEND\n");
+    } else if (!strcmp(topic, "apps")) {
+        fprintf(out,"OK cmd=apps\n  apps lists apps; apps show toggles Ctrl+P; apps <index> queues switch.\nEND\n");
     } else if (!strcmp(topic, "timeline") || !strcmp(topic, "pause") || !strcmp(topic, "rewind") || !strcmp(topic, "replay") || !strcmp(topic, "resume")) {
         fprintf(out, "OK cmd=timeline\n  timeline | pause | rewind [absolute_tick] | replay [absolute_tick] | resume\n  Split only. Rewind defaults to snapshot; replay defaults to tip. Both leave execution paused.\n  Resume discards future inputs after cursor. Inspect with inspect state.\nEND\n");
     } else if (!strcmp(topic, "diff")) {
@@ -163,6 +166,7 @@ void ctl_print_cli_usage(FILE *fp) {
         "  --app <dir>         Plugin directory containing app.c and app_state.h (default: apps/demo)\n"
         "  --size <WxH>        Initial window / virtual viewport size (default: 1280x800)\n"
         "  --headless          Run without X11/GL window (for CI / agent-only testing)\n"
+        "  --fresh             Skip saved state on graphical split startup (Ctrl+P selects apps)\n"
         "  --no-watch          Disable 100ms file-watcher auto-reload\n"
         "  --no-bounds         Disable libtcc -b bounds checking (default: ON)\n"
         "  --status-out <path> Plain-text status/crash log file (default: /tmp/fastc.log)\n"
@@ -381,6 +385,23 @@ int cmd_execute_line(char *cmd_line, FILE *reply, FrameInput *in_template, Input
     (void)prev;
     char verb[24] = "", arg[32] = "", extra;
     int argc = sscanf(cmd_line, "%23s %31s %c", verb, arg, &extra);
+#ifdef USE_LIBTCC_JIT
+    if (!strcmp(verb, "apps")) {
+        if (g_rt.headless || !g_rt.split_mode || g_rt.is_guest) fprintf(reply, "ERR graphical_split_only\n");
+        else if (argc == 1) {
+            launcher_refresh();
+            fprintf(reply, "OK apps=%d\n", launcher_count());
+            for (int i=0;i<launcher_count();i++) fprintf(reply,"%d %s\n",i,launcher_path(i));
+        } else if (argc == 2 && !strcmp(arg,"show")) {
+            launcher_toggle();
+            fprintf(reply,"OK visible=%d\n",launcher_visible());
+        } else if (argc == 2 && strspn(arg,"0123456789")==strlen(arg) && strtoul(arg,NULL,10)<(unsigned)launcher_count()) {
+            launcher_select(atoi(arg));
+            fprintf(reply,"OK switch_queued\n");
+        } else fprintf(reply,"ERR usage_apps\n");
+        return 1;
+    }
+#endif
     int rewind_cmd = !strcmp(verb, "rewind"), replay = !strcmp(verb, "replay");
     if (rewind_cmd || replay || !strcmp(verb, "pause") || !strcmp(verb, "resume") || !strcmp(verb, "timeline")) {
         if (!g_rt.split_mode) { fprintf(reply, "ERR timeline_requires_split\n"); return 1; }

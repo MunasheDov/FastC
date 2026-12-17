@@ -260,7 +260,7 @@ static void gl_draw_text(int32 font_tag, float x, float y, float font_px, const 
     glEnd();
 }
 
-static void render_mu_commands(mu_Context *ctx, int win_w, int win_h, float font_px) {
+static void begin_frame(int win_w, int win_h) {
     glViewport(0, 0, win_w, win_h);
     glMatrixMode(GL_PROJECTION);
     glLoadIdentity();
@@ -274,7 +274,10 @@ static void render_mu_commands(mu_Context *ctx, int win_w, int win_h, float font
 
     glClearColor(23.0f / 255.0f, 25.0f / 255.0f, 29.0f / 255.0f, 1.0f);
     glClear(GL_COLOR_BUFFER_BIT);
+}
 
+static void render_mu_commands(mu_Context *ctx, int win_w, int win_h, float font_px) {
+    begin_frame(win_w, win_h);
     mu_Command *cmd = NULL;
     while (mu_next_command(ctx, &cmd)) {
         if (cmd->type != MU_COMMAND_RECT && cmd->type != MU_COMMAND_SDF) sdf_flush();
@@ -468,8 +471,67 @@ static void render_crash_overlay(int win_w, int win_h) {
                  (mu_Color){142, 148, 160, 255});
 }
 
+#ifdef USE_LIBTCC_JIT
+enum { LAUNCH_ROW = 44 };
+static int launch_index, launch_first;
+static unsigned char launch_keys[256];
+
+/* Drawing and hit testing share the same resize-aware viewport. */
+static mu_Rect launch_list(int w, int h) {
+    int width = Max(1, Min(820, w - 32));
+    int rows = Max(1, Min(12, (h - 136) / LAUNCH_ROW));
+    int n = launcher_count();
+    launch_index = Max(0, Min(launch_index, n - 1));
+    launch_first = Max(0, Min(launch_first, n - rows));
+    launch_first = Max(launch_index - rows + 1, Min(launch_first, launch_index));
+    return (mu_Rect){(w - width) / 2, (h - rows * LAUNCH_ROW) / 2, width, rows * LAUNCH_ROW};
+}
+
+static void render_launcher(int w, int h) {
+    mu_Rect list = launch_list(w, h);
+    mu_Color fg = {234, 239, 248, 255}, muted = {166, 181, 201, 255};
+    int n = launcher_count();
+    char title[80];
+    snprintf(title, sizeof(title), "Open app    %d / %d", n ? launch_index + 1 : 0, n);
+    begin_frame(w, h);
+    gl_draw_rect(list.x, list.y - 48, list.w, list.h + 96, (mu_Color){31, 35, 43, 255});
+    gl_draw_text(1, list.x + 12, list.y - 36, 21, title, fg);
+    glScissor(list.x, h - list.y - list.h, list.w, list.h);
+    if (!n) gl_draw_text(0, list.x + 12, list.y + 12, 15, "No apps found", muted);
+    for (int row = 0; row < list.h / LAUNCH_ROW && launch_first + row < n; ++row) {
+        int i = launch_first + row, y = list.y + row * LAUNCH_ROW;
+        const char *path = launcher_path(i);
+        const char *base = strrchr(path, '/');
+        if (i == launch_index)
+            gl_draw_rect(list.x, y, list.w, LAUNCH_ROW, (mu_Color){47, 79, 119, 255});
+        int x = list.x + 12;
+        if (launcher_recent(i)) {
+            gl_draw_text(0, x, y + 5, 15, "Recent", (mu_Color){133, 214, 188, 255});
+            x += 56;
+        }
+        gl_draw_text(1, x, y + 4, 17, base ? base + 1 : path, fg);
+        gl_draw_text(0, list.x + 12, y + 24, 15, path, muted);
+    }
+    glDisable(GL_SCISSOR_TEST);
+    const char *error = launcher_error();
+    int y = list.y + list.h + 14;
+    if (error && *error)
+        gl_draw_text(0, list.x + 12, y, 15, error, (mu_Color){255, 155, 144, 255});
+    else
+        gl_draw_text(0, list.x + 12, y, 15, "Arrows / wheel: navigate     Enter / click: open     Esc / Ctrl+P: close", muted);
+}
+#endif
+
 void backend_present(mu_Context *ctx, const FrameOutput *out, Vec2 mp, int win_w, int win_h) {
     if (g_headless) return;
+#ifdef USE_LIBTCC_JIT
+    if (launcher_visible()) {
+        backend_set_cursor_hand(0);
+        render_launcher(win_w, win_h);
+        glXSwapBuffers(g_dpy, g_win);
+        return;
+    }
+#endif
     if (out->window_title && out->window_title[0]) {
         backend_set_window_title(out->window_title);
     }
@@ -652,6 +714,67 @@ static int backend_mouse_button_index(unsigned int button) {
     return MOUSE_BUTTON_NONE;
 }
 
+#ifdef USE_LIBTCC_JIT
+/* The Ctrl press and other pending edges can precede P in this same pump.
+   Discard both input channels, retaining window events such as resize. */
+static void launch_clear_input(void) {
+    memset(g_rt.held_keys, 0, sizeof(g_rt.held_keys));
+    memset(g_rt.pending_keys_down, 0, sizeof(g_rt.pending_keys_down));
+    memset(g_rt.pending_keys_up, 0, sizeof(g_rt.pending_keys_up));
+    memset(g_rt.pending_keys_repeat, 0, sizeof(g_rt.pending_keys_repeat));
+    g_rt.held_mouse = g_rt.pending_mouse_down = g_rt.pending_mouse_up = 0;
+    g_rt.pending_nav_back = g_rt.pending_nav_forward = 0;
+    g_rt.pending_font_inc = g_rt.pending_font_dec = g_rt.pending_font_reset = 0;
+    g_rt.pending_wheel_x = g_rt.pending_wheel_y = 0;
+    g_rt.pending_text_len = 0;
+    mu_Context *ctx = &g_rt.mu_ctx;
+    ctx->mouse_down = ctx->mouse_pressed = ctx->key_down = ctx->key_pressed = 0;
+    ctx->scroll_delta = (mu_Vec2){0, 0};
+    ctx->input_text[0] = 0;
+}
+
+static int launch_key(XKeyEvent *key, KeySym ks) {
+    int toggle = (key->state & ControlMask) && (ks == XK_p || ks == XK_P);
+    int repeat = launch_keys[key->keycode];
+    if (!toggle && !launcher_visible()) return repeat;
+    launch_keys[key->keycode] = 1;
+    g_rt.force_redraw = 1;
+    if (toggle || ks == XK_Escape) {
+        if (!repeat) {
+            launch_clear_input();
+            launcher_toggle();
+            launch_index = launch_first = 0;
+        }
+    } else if (ks == XK_Up || ks == XK_Left) {
+        launch_index = Max(0, launch_index - 1);
+    } else if (ks == XK_Down || ks == XK_Right) {
+        launch_index = Min(launch_index + 1, Max(0, launcher_count() - 1));
+    } else if (!repeat && (ks == XK_Return || ks == XK_KP_Enter) && launch_index < launcher_count()) {
+        launcher_select(launch_index);
+    }
+    return 1;
+}
+
+static void launch_button(XButtonEvent *button) {
+    mu_Rect list = launch_list(g_rt.win_w, g_rt.win_h);
+    int n = launcher_count();
+    g_rt.force_redraw = 1;
+    if (button->button == Button4 || button->button == Button5) {
+        int rows = list.h / LAUNCH_ROW;
+        int delta = button->button == Button4 ? -3 : 3;
+        launch_first = Max(0, Min(launch_first + delta, n - rows));
+        launch_index = Max(launch_first, Min(launch_index, launch_first + rows - 1));
+    } else if (button->button == Button1 && button->x >= list.x && button->x < list.x + list.w &&
+               button->y >= list.y && button->y < list.y + list.h) {
+        int i = launch_first + (button->y - list.y) / LAUNCH_ROW;
+        if (i < n) {
+            launch_index = i;
+            launcher_select(i);
+        }
+    }
+}
+#endif
+
 void backend_pump_events(void) {
     if (g_headless || !g_dpy) return;
     /* Authoritative geometry sync: ConfigureNotify can be missed/coalesced
@@ -667,6 +790,9 @@ void backend_pump_events(void) {
             }
         }
     }
+#ifdef USE_LIBTCC_JIT
+    if (launcher_visible()) launch_clear_input();
+#endif
     while (XPending(g_dpy)) {
         XEvent ev;
         XNextEvent(g_dpy, &ev);
@@ -690,11 +816,20 @@ void backend_pump_events(void) {
                 }
                 break;
             case MotionNotify:
+#ifdef USE_LIBTCC_JIT
+                if (launcher_visible()) break;
+#endif
                 g_rt.mouse_pos.x = (float)ev.xmotion.x;
                 g_rt.mouse_pos.y = (float)ev.xmotion.y;
                 mu_input_mousemove(&g_rt.mu_ctx, ev.xmotion.x, ev.xmotion.y);
                 break;
             case ButtonPress: {
+#ifdef USE_LIBTCC_JIT
+                if (launcher_visible()) {
+                    launch_button(&ev.xbutton);
+                    break;
+                }
+#endif
                 g_rt.mouse_pos.x = (float)ev.xbutton.x;
                 g_rt.mouse_pos.y = (float)ev.xbutton.y;
                 if (g_rt.overlay.active && ev.xbutton.button == 1 &&
@@ -737,6 +872,9 @@ void backend_pump_events(void) {
                 int btn = backend_mouse_button_index(ev.xbutton.button);
                 if (btn != MOUSE_BUTTON_NONE) {
                     U32 bit = 1u << btn;
+#ifdef USE_LIBTCC_JIT
+                    if (launcher_visible() || !(g_rt.held_mouse & bit)) break;
+#endif
                     if (ev.xbutton.button == 1) mu_input_mouseup(&g_rt.mu_ctx, ev.xbutton.x, ev.xbutton.y, MU_MOUSE_LEFT);
                     else if (ev.xbutton.button == 2) mu_input_mouseup(&g_rt.mu_ctx, ev.xbutton.x, ev.xbutton.y, MU_MOUSE_MIDDLE);
                     else if (ev.xbutton.button == 3) mu_input_mouseup(&g_rt.mu_ctx, ev.xbutton.x, ev.xbutton.y, MU_MOUSE_RIGHT);
@@ -747,6 +885,9 @@ void backend_pump_events(void) {
             }
             case KeyPress: {
                 KeySym ks = XLookupKeysym(&ev.xkey, 0);
+#ifdef USE_LIBTCC_JIT
+                if (launch_key(&ev.xkey, ks)) break;
+#endif
                 if (ks == XK_Escape && g_rt.overlay.active) {
                     g_rt.overlay.active = 0;
                     g_rt.force_redraw = 1;
@@ -799,6 +940,12 @@ void backend_pump_events(void) {
                         break;
                     }
                 }
+#ifdef USE_LIBTCC_JIT
+                if (launcher_visible() || launch_keys[ev.xkey.keycode]) {
+                    launch_keys[ev.xkey.keycode] = 0;
+                    break;
+                }
+#endif
                 KeySym ks = XLookupKeysym(&ev.xkey, 0);
                 int mk = keysym_to_mu_key(ks);
                 if (mk) mu_input_keyup(&g_rt.mu_ctx, mk);
@@ -811,6 +958,9 @@ void backend_pump_events(void) {
                 break;
             }
             case FocusOut:
+#ifdef USE_LIBTCC_JIT
+                memset(launch_keys, 0, sizeof(launch_keys));
+#endif
                 memset(g_rt.held_keys, 0, sizeof(g_rt.held_keys));
                 g_rt.held_mouse = 0;
                 break;

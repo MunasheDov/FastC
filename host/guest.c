@@ -1384,6 +1384,91 @@ void host_supervisor_shutdown(void) {
 }
 
 
+static void reset_session_input(void) {
+    /* Clear the contiguous input fields, including pending backend events. */
+    memset((unsigned char *)&g_rt + offsetof(PlatformRuntime, mouse_pos), 0,
+           offsetof(PlatformRuntime, start_time_ns) - offsetof(PlatformRuntime, mouse_pos));
+    g_rt.start_time_ns = platform_now_ns();
+    memset(&g_rt.step_in_scratch, 0, sizeof(g_rt.step_in_scratch));
+    memset(&g_rt.step_out_scratch, 0, sizeof(g_rt.step_out_scratch));
+    g_rt.history_head = g_rt.history_len = 0;
+    g_rt.history_total = g_rt.committed_tick = 0;
+    g_rt.timeline_paused = 0;
+    g_rt.force_redraw = 1;
+}
+
+int host_switch_app(const char *canonical_path) {
+    if (!canonical_path || !*canonical_path || strlen(canonical_path) >= sizeof(g_rt.app_dir) ||
+        !g_self_exe[0] || g_rt.is_guest) return 0;
+    char dir[sizeof(g_rt.app_dir)];
+    strcpy(dir, canonical_path);
+    host_supervisor_shutdown();
+    g_wire_len = 0;
+    probes_shutdown_all();
+    reset_session_input();
+    free(committed.pair);
+    memset(&committed, 0, sizeof(committed));
+    runner_schema[0] = 0;
+    free(g_rt.state_snapshot);
+    g_rt.state_snapshot = NULL;
+    g_rt.state_snapshot_len = 0;
+    g_rt.state_snapshot_frame = g_rt.frames_since_snapshot = 0;
+    g_rt.active_gen = 0;
+    g_rt.has_crash_repro = g_rt.has_repro_prev_input = 0;
+    memset(&g_rt.overlay, 0, sizeof(g_rt.overlay));
+    mu_init(&g_rt.mu_ctx);
+    g_rt.mu_ctx.text_width = host_mu_text_w;
+    g_rt.mu_ctx.text_height = host_mu_text_h;
+    strcpy(g_rt.app_dir, dir);
+    snprintf(g_rt.app_c_path, sizeof(g_rt.app_c_path), "%s/app.c", dir);
+    snprintf(g_rt.app_state_path, sizeof(g_rt.app_state_path), "%s/app_state.h", dir);
+    g_rt.app_mtim = g_rt.state_mtim = (struct timespec){0};
+    return host_supervisor_respawn_with_replay() == 0;
+}
+
+int host_resume_blob(const void *data, size_t len) {
+    GuestSnapshotHeader header;
+    if (!data || len <= sizeof(header) || len > GMSG_MAX_PAYLOAD ||
+        !host_supervisor_alive() || g_rt.history_total || g_rt.committed_tick) return 0;
+    memcpy(&header, data, sizeof(header));
+    if (header.magic != GUEST_SNAPSHOT_MAGIC || header.version != GUEST_SNAPSHOT_VERSION) return 0;
+    unsigned char *copy = malloc(len);
+    if (!copy) return 0;
+    header.committed_tick = header.has_prev_input = 0;
+    memset(&header.prev_input, 0, sizeof(header.prev_input));
+    memcpy(copy, &header, sizeof(header));
+    memcpy(copy + sizeof(header), (const unsigned char *)data + sizeof(header), len - sizeof(header));
+
+    /* Keep the original baseline available for recovery if restore fails. */
+    unsigned char *old = g_rt.state_snapshot;
+    size_t old_len = g_rt.state_snapshot_len;
+    g_rt.state_snapshot = copy;
+    g_rt.state_snapshot_len = len;
+    if (replay_range(0, 0, 1) < 0) {
+        g_rt.state_snapshot = old;
+        g_rt.state_snapshot_len = old_len;
+        free(copy);
+        /* A rejected disk save must not strand an otherwise usable app. */
+        if (host_supervisor_respawn_with_replay() == 0)
+            memset(&g_rt.overlay, 0, sizeof(g_rt.overlay));
+        return 0;
+    }
+    free(old);
+    reset_session_input();
+    g_rt.state_snapshot_frame = g_rt.frames_since_snapshot = 0;
+    /* Capture the current schema and any changes made by reloaded(). */
+    host_capture_snapshot();
+    return 1;
+}
+
+int host_save_blob(void) {
+    if (!committed.bytes || committed.tick != g_rt.committed_tick) return 0;
+    if ((!g_rt.state_snapshot || g_rt.state_snapshot_frame != committed.tick) && host_supervisor_alive())
+        host_capture_snapshot();
+    return g_rt.state_snapshot && g_rt.state_snapshot_len > sizeof(GuestSnapshotHeader) &&
+           g_rt.state_snapshot_frame == committed.tick;
+}
+
 /* ================= Guest audio forwarding (IPC to Host) ================= */
 /* Wire payload: {float freq; int32 ms; float vol; int32 frames; int32 channels;
    float samples[frames*channels]} — freq<0 means raw push (no tone gen). */
