@@ -26,7 +26,9 @@
 #include <sys/socket.h>
 #include <sys/wait.h>
 #include <fcntl.h>
+#include <sys/mman.h>
 #if defined(__linux__)
+#include <linux/falloc.h>
 #include <ucontext.h>
 #endif
 
@@ -70,7 +72,94 @@ static void stage_clipboard(const char *text) {
     sh->clipboard_pending = 1;
 }
 
-static ProjectView guest_view;
+_Static_assert(offsetof(ProjectView, tree_count) == PROJECT_META_PAGE_BYTES,
+               "ProjectView tree section must begin on a 4096-byte page boundary");
+_Static_assert(sizeof(ProjectView) <= PROJECT_VIEW_MAP_BYTES,
+               "ProjectView must fit inside PROJECT_VIEW_MAP_BYTES");
+
+enum {
+    PROJECT_SWAP_META = 1u,
+    PROJECT_SWAP_TREE = 2u,
+    PROJECT_META_POOL_SLOTS = 256u,
+    PROJECT_TREE_POOL_SLOTS = 32u,
+    PROJECT_FD_MARKER = 'P',
+};
+
+typedef struct {
+    uint32 meta_slots;
+    uint32 tree_slots;
+} ProjectPoolsMsg;
+
+typedef struct {
+    uint32 flags;
+    uint32 meta_slot;
+    uint32 tree_slot;
+    uint32 reserved;
+} ProjectSwapMsg;
+
+static int ipc_send_fd(int socket_fd, int file_descriptor) {
+    union {
+        struct cmsghdr align;
+        unsigned char bytes[CMSG_SPACE(sizeof(int))];
+    } control = {0};
+    char marker = PROJECT_FD_MARKER;
+    struct iovec io = { .iov_base = &marker, .iov_len = 1 };
+    struct msghdr message = {
+        .msg_iov = &io,
+        .msg_iovlen = 1,
+        .msg_control = control.bytes,
+        .msg_controllen = sizeof(control.bytes),
+    };
+    struct cmsghdr *header = CMSG_FIRSTHDR(&message);
+    header->cmsg_level = SOL_SOCKET;
+    header->cmsg_type = SCM_RIGHTS;
+    header->cmsg_len = CMSG_LEN(sizeof(int));
+    memcpy(CMSG_DATA(header), &file_descriptor, sizeof(int));
+    ssize_t sent;
+    do sent = sendmsg(socket_fd, &message, MSG_NOSIGNAL); while (sent < 0 && errno == EINTR);
+    return sent == 1 ? 0 : -1;
+}
+
+static int ipc_recv_fd(int socket_fd) {
+    union {
+        struct cmsghdr align;
+        unsigned char bytes[CMSG_SPACE(sizeof(int))];
+    } control = {0};
+    char marker = 0;
+    struct iovec io = { .iov_base = &marker, .iov_len = 1 };
+    struct msghdr message = {
+        .msg_iov = &io,
+        .msg_iovlen = 1,
+        .msg_control = control.bytes,
+        .msg_controllen = sizeof(control.bytes),
+    };
+    ssize_t received;
+    do received = recvmsg(socket_fd, &message, MSG_CMSG_CLOEXEC); while (received < 0 && errno == EINTR);
+    if (received != 1) return -1;
+    int bad = (marker != PROJECT_FD_MARKER) || (message.msg_flags & (MSG_TRUNC | MSG_CTRUNC));
+    int fd = -1;
+    for (struct cmsghdr *header = CMSG_FIRSTHDR(&message); header; header = CMSG_NXTHDR(&message, header)) {
+        if (header->cmsg_level != SOL_SOCKET || header->cmsg_type != SCM_RIGHTS) {
+            bad = 1;
+            continue;
+        }
+        for (size_t offset = 0; CMSG_LEN(offset + sizeof(int)) <= header->cmsg_len; offset += sizeof(int)) {
+            int candidate;
+            memcpy(&candidate, CMSG_DATA(header) + offset, sizeof(int));
+            if (fd < 0) fd = candidate;
+            else { close(candidate); bad = 1; }
+        }
+    }
+    if (!bad && fd >= 0) return fd;
+    if (fd >= 0) close(fd);
+    return -1;
+}
+
+static unsigned char *guest_view_map = NULL;
+static int guest_meta_ro_fd = -1;
+static int guest_tree_ro_fd = -1;
+static uint32 guest_meta_slots = 0;
+static uint32 guest_tree_slots = 0;
 static int accepting_request;
 
 static void defer_project_request(const char *command) {
@@ -87,12 +176,140 @@ static void defer_project_request(const char *command) {
     shared->project_command_used = offset + (unsigned)(length + 1);
 }
 
-static const ProjectAPI guest_project = { &guest_view, defer_project_request };
+static ProjectAPI guest_project = { NULL, defer_project_request };
 
-static void install_project(const unsigned char *data, uint32 len) {
-    if (len != sizeof(guest_view)) _exit(2);
-    memcpy(&guest_view, data, len);
+static void install_project_pools(int ipc_fd, const unsigned char *data, uint32 length) {
+    if (length != sizeof(ProjectPoolsMsg)) _exit(2);
+    ProjectPoolsMsg msg;
+    memcpy(&msg, data, sizeof(msg));
+    int meta_fd = ipc_recv_fd(ipc_fd);
+    int tree_fd = ipc_recv_fd(ipc_fd);
+    if (meta_fd < 0 || tree_fd < 0 || msg.meta_slots == 0 || msg.tree_slots == 0) _exit(2);
+    if (guest_meta_ro_fd >= 0) close(guest_meta_ro_fd);
+    if (guest_tree_ro_fd >= 0) close(guest_tree_ro_fd);
+    guest_meta_ro_fd = meta_fd;
+    guest_tree_ro_fd = tree_fd;
+    guest_meta_slots = msg.meta_slots;
+    guest_tree_slots = msg.tree_slots;
+    if (!guest_view_map) {
+        void *reserved = mmap(NULL, PROJECT_VIEW_MAP_BYTES, PROT_READ,
+                              MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (reserved == MAP_FAILED) _exit(2);
+        guest_view_map = (unsigned char *)reserved;
+        guest_project.view = (const ProjectView *)guest_view_map;
+    }
     g_rt.host_api.project = &guest_project;
+}
+
+static void install_project_swap(const unsigned char *data, uint32 length) {
+    if (length != sizeof(ProjectSwapMsg) || !guest_view_map ||
+        guest_meta_ro_fd < 0 || guest_tree_ro_fd < 0) _exit(2);
+    ProjectSwapMsg msg;
+    memcpy(&msg, data, sizeof(msg));
+    if (msg.flags & PROJECT_SWAP_META) {
+        if (msg.meta_slot >= guest_meta_slots) _exit(2);
+        off_t offset = (off_t)msg.meta_slot * (off_t)PROJECT_META_PAGE_BYTES;
+        if (mmap(guest_view_map, PROJECT_META_PAGE_BYTES, PROT_READ,
+                 MAP_SHARED | MAP_FIXED, guest_meta_ro_fd, offset) == MAP_FAILED) _exit(2);
+    }
+    if (msg.flags & PROJECT_SWAP_TREE) {
+        if (msg.tree_slot >= guest_tree_slots) _exit(2);
+        off_t offset = (off_t)msg.tree_slot * (off_t)PROJECT_TREE_PAGE_BYTES;
+        if (mmap(guest_view_map + PROJECT_META_PAGE_BYTES, PROJECT_TREE_PAGE_BYTES, PROT_READ,
+                 MAP_SHARED | MAP_FIXED, guest_tree_ro_fd, offset) == MAP_FAILED) _exit(2);
+    }
+    g_rt.host_api.project = &guest_project;
+}
+
+typedef struct {
+    int rw_fd;
+    int ro_fd;
+    unsigned char *rw_map;
+    size_t slot_bytes;
+    unsigned slot_count;
+    unsigned *slot_refs;
+} PageSlotPool;
+
+#ifdef USE_LIBTCC_JIT
+static int page_pool_init(PageSlotPool *pool, const char *name, size_t slot_bytes, unsigned slot_count) {
+    if (pool->rw_fd >= 0) return 1;
+    size_t total_bytes = slot_bytes * slot_count;
+    int rw_fd = memfd_create(name, MFD_CLOEXEC);
+    if (rw_fd < 0 || ftruncate(rw_fd, (off_t)total_bytes) != 0) {
+        if (rw_fd >= 0) close(rw_fd);
+        return 0;
+    }
+    char proc_path[64];
+    snprintf(proc_path, sizeof proc_path, "/proc/self/fd/%d", rw_fd);
+    int ro_fd = open(proc_path, O_RDONLY | O_CLOEXEC);
+    if (ro_fd < 0) {
+        close(rw_fd);
+        return 0;
+    }
+    void *mapped = mmap(NULL, total_bytes, PROT_READ | PROT_WRITE, MAP_SHARED, rw_fd, 0);
+    unsigned *refs = (unsigned *)calloc(slot_count, sizeof(unsigned));
+    if (mapped == MAP_FAILED || !refs) {
+        if (mapped != MAP_FAILED) munmap(mapped, total_bytes);
+        free(refs);
+        close(ro_fd);
+        close(rw_fd);
+        return 0;
+    }
+    pool->rw_fd = rw_fd;
+    pool->ro_fd = ro_fd;
+    pool->rw_map = (unsigned char *)mapped;
+    pool->slot_bytes = slot_bytes;
+    pool->slot_count = slot_count;
+    pool->slot_refs = refs;
+    return 1;
+}
+
+static void page_pool_shutdown(PageSlotPool *pool) {
+    if (pool->rw_map) munmap(pool->rw_map, pool->slot_bytes * pool->slot_count);
+    free(pool->slot_refs);
+    if (pool->ro_fd >= 0) close(pool->ro_fd);
+    if (pool->rw_fd >= 0) close(pool->rw_fd);
+    pool->rw_fd = -1;
+    pool->ro_fd = -1;
+    pool->rw_map = NULL;
+    pool->slot_refs = NULL;
+    pool->slot_count = 0;
+}
+#else
+static void page_pool_shutdown(PageSlotPool *pool) { (void)pool; }
+#endif
+
+#ifdef USE_LIBTCC_JIT
+static int page_pool_alloc(PageSlotPool *pool, const void *source, size_t copy_bytes, unsigned *out_slot) {
+    if (!pool || pool->rw_fd < 0 || copy_bytes > pool->slot_bytes) return 0;
+    for (unsigned slot = 0; slot < pool->slot_count; ++slot) {
+        if (pool->slot_refs[slot] == 0) {
+            unsigned char *destination = pool->rw_map + (size_t)slot * pool->slot_bytes;
+            memcpy(destination, source, copy_bytes);
+            if (copy_bytes < pool->slot_bytes) {
+                memset(destination + copy_bytes, 0, pool->slot_bytes - copy_bytes);
+            }
+            pool->slot_refs[slot] = 1;
+            *out_slot = slot;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static void page_pool_retain(PageSlotPool *pool, unsigned slot) {
+    if (pool && pool->slot_refs && slot < pool->slot_count) pool->slot_refs[slot]++;
+}
+#endif
+
+static void page_pool_release(PageSlotPool *pool, unsigned slot) {
+    if (!pool || !pool->slot_refs || slot >= pool->slot_count || pool->slot_refs[slot] == 0) return;
+    if (--pool->slot_refs[slot] == 0) {
+#if defined(__linux__) && defined(FALLOC_FL_PUNCH_HOLE)
+        fallocate(pool->rw_fd, FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE,
+                  (off_t)slot * (off_t)pool->slot_bytes, (off_t)pool->slot_bytes);
+#endif
+    }
 }
 
 /* Each ring slot owns a reference, so truncating the input ring and writing
@@ -100,30 +317,80 @@ static void install_project(const unsigned char *data, uint32 len) {
    independently: its own input can age out while the entire tail still fits. */
 typedef struct {
     unsigned refs;
-    ProjectView view;
-} ProjectVersion;
-static struct {
-    ProjectVersion *initial, *checkpoint, *cursor;
-    struct { U64 tick; ProjectVersion *version; } ring[INPUT_HISTORY_MAX];
-    int sent;
     U64 revision;
-} projects;
+    U64 tree_revision;
+    unsigned meta_slot;
+    unsigned tree_slot;
+} ProjectVersion;
+
+static struct {
+    PageSlotPool meta_pool;
+    PageSlotPool tree_pool;
+    unsigned char *host_view_map;
+    unsigned host_mapped_meta_slot;
+    unsigned host_mapped_tree_slot;
+    int host_view_bound;
+    ProjectVersion *initial, *checkpoint, *cursor, *latest;
+    struct { U64 tick; ProjectVersion *version; } ring[INPUT_HISTORY_MAX];
+    int pools_sent;
+    int sent;
+    U64 sent_revision;
+    U64 sent_tree_revision;
+    unsigned sent_meta_slot;
+    unsigned sent_tree_slot;
+} projects = {
+    .meta_pool = { .rw_fd = -1, .ro_fd = -1 },
+    .tree_pool = { .rw_fd = -1, .ro_fd = -1 },
+};
+
+static void host_sync_view_map(const ProjectVersion *version) {
+    if (!version || projects.meta_pool.ro_fd < 0 || projects.tree_pool.ro_fd < 0) return;
+    if (!projects.host_view_map) {
+        void *reserved = mmap(NULL, PROJECT_VIEW_MAP_BYTES, PROT_READ,
+                              MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (reserved == MAP_FAILED) return;
+        projects.host_view_map = (unsigned char *)reserved;
+        projects.host_view_bound = 0;
+    }
+    if (!projects.host_view_bound || projects.host_mapped_meta_slot != version->meta_slot) {
+        off_t offset = (off_t)version->meta_slot * (off_t)PROJECT_META_PAGE_BYTES;
+        if (mmap(projects.host_view_map, PROJECT_META_PAGE_BYTES, PROT_READ,
+                 MAP_SHARED | MAP_FIXED, projects.meta_pool.ro_fd, offset) != MAP_FAILED) {
+            projects.host_mapped_meta_slot = version->meta_slot;
+        }
+    }
+    if (!projects.host_view_bound || projects.host_mapped_tree_slot != version->tree_slot) {
+        off_t offset = (off_t)version->tree_slot * (off_t)PROJECT_TREE_PAGE_BYTES;
+        if (mmap(projects.host_view_map + PROJECT_META_PAGE_BYTES, PROJECT_TREE_PAGE_BYTES, PROT_READ,
+                 MAP_SHARED | MAP_FIXED, projects.tree_pool.ro_fd, offset) != MAP_FAILED) {
+            projects.host_mapped_tree_slot = version->tree_slot;
+        }
+    }
+    projects.host_view_bound = 1;
+}
 
 static void bind_version(ProjectVersion **slot, ProjectVersion *version) {
     if (version) version->refs++;
-    if (*slot && !--(*slot)->refs) free(*slot);
+    if (*slot && !--(*slot)->refs) {
+        page_pool_release(&projects.meta_pool, (*slot)->meta_slot);
+        page_pool_release(&projects.tree_pool, (*slot)->tree_slot);
+        free(*slot);
+    }
     *slot = version;
+    if (slot == &projects.cursor && version) host_sync_view_map(version);
 }
 
 const ProjectView *host_project_view(void) {
-    return projects.cursor ? &projects.cursor->view : NULL;
+    if (!projects.cursor) return NULL;
+    host_sync_view_map(projects.cursor);
+    return projects.host_view_bound ? (const ProjectView *)projects.host_view_map : NULL;
 }
 
 int host_project_needs_redraw(void) {
 #ifdef USE_LIBTCC_JIT
     if (!projects.initial) return 0;
     const ProjectView *v = project_current();
-    return v && (!projects.cursor || projects.cursor->view.revision != v->revision);
+    return v && (!projects.cursor || projects.cursor->revision != v->revision);
 #else
     return 0;
 #endif
@@ -133,10 +400,48 @@ int host_project_needs_redraw(void) {
 static ProjectVersion *latest_version(void) {
     const ProjectView *view = project_current();
     if (!view) return NULL;
-    if (projects.cursor && projects.cursor->view.revision == view->revision) return projects.cursor;
-    ProjectVersion *v = malloc(sizeof(*v));
-    if (v) { v->refs = 0; v->view = *view; }
-    return v;
+    if (projects.latest && projects.latest->revision == view->revision) return projects.latest;
+    if (projects.cursor && projects.cursor->revision == view->revision) return projects.cursor;
+    if (!page_pool_init(&projects.meta_pool, "fastc-project-meta",
+                        PROJECT_META_PAGE_BYTES, PROJECT_META_POOL_SLOTS) ||
+        !page_pool_init(&projects.tree_pool, "fastc-project-tree",
+                        PROJECT_TREE_PAGE_BYTES, PROJECT_TREE_POOL_SLOTS)) {
+        return NULL;
+    }
+
+    unsigned meta_slot = 0;
+    unsigned tree_slot = 0;
+    if (!page_pool_alloc(&projects.meta_pool, view, sizeof(ProjectViewMetaLayout), &meta_slot))
+        return NULL;
+
+    ProjectVersion *reuse_source = projects.latest ? projects.latest : projects.cursor;
+    if (reuse_source && reuse_source->tree_revision == view->tree_revision) {
+        tree_slot = reuse_source->tree_slot;
+        page_pool_retain(&projects.tree_pool, tree_slot);
+    } else {
+        const unsigned char *tree_source = (const unsigned char *)view + PROJECT_META_PAGE_BYTES;
+        size_t tree_copy_bytes = sizeof(ProjectView) - PROJECT_META_PAGE_BYTES;
+        if (!page_pool_alloc(&projects.tree_pool, tree_source, tree_copy_bytes, &tree_slot)) {
+            page_pool_release(&projects.meta_pool, meta_slot);
+            return NULL;
+        }
+    }
+
+    ProjectVersion *version = (ProjectVersion *)malloc(sizeof(*version));
+    if (!version) {
+        page_pool_release(&projects.meta_pool, meta_slot);
+        page_pool_release(&projects.tree_pool, tree_slot);
+        return NULL;
+    }
+    *version = (ProjectVersion){
+        .refs = 0,
+        .revision = view->revision,
+        .tree_revision = view->tree_revision,
+        .meta_slot = meta_slot,
+        .tree_slot = tree_slot,
+    };
+    bind_version(&projects.latest, version);
+    return version;
 }
 #endif
 
@@ -595,8 +900,13 @@ int guest_run(int ipc_fd, int crash_fd, const char *app_dir) {
     uint32 first_type, first_len;
     unsigned char *schema = NULL;
     if (ipc_recv(ipc_fd, &first_type, &schema, &first_len) < 0) _exit(2);
+    if (first_type == GMSG_PROJECT_POOLS) {
+        install_project_pools(ipc_fd, schema, first_len);
+        free(schema);
+        if (ipc_recv(ipc_fd, &first_type, &schema, &first_len) < 0) _exit(2);
+    }
     if (first_type == GMSG_PROJECT) {
-        install_project(schema, first_len);
+        install_project_swap(schema, first_len);
         free(schema);
         if (ipc_recv(ipc_fd, &first_type, &schema, &first_len) < 0) _exit(2);
     }
@@ -629,9 +939,12 @@ int guest_run(int ipc_fd, int crash_fd, const char *app_dir) {
         if (ipc_recv(ipc_fd, &type, &payload, &len) < 0) break; /* Host gone */
 
         switch (type) {
+            case GMSG_PROJECT_POOLS:
+                install_project_pools(ipc_fd, payload, len);
+                break;
             case GMSG_PROJECT:
                 if (!g_rt.host_api.project) _exit(2);
-                install_project(payload, len);
+                install_project_swap(payload, len);
                 break;
             case GMSG_PREFILL: {
                 if (len >= sizeof(FrameInput)) {
@@ -886,14 +1199,48 @@ static int ipc_send_timeout(int fd, uint32 type, const void *payload, uint32 len
 }
 
 static int send_project(ProjectVersion *version) {
-    if (!version || (projects.sent && projects.revision == version->view.revision)) return 0;
+    if (!version) return 0;
+    if (!projects.pools_sent) {
+        ProjectPoolsMsg pools_msg = {
+            .meta_slots = projects.meta_pool.slot_count,
+            .tree_slots = projects.tree_pool.slot_count,
+        };
+        if (ipc_send_timeout(g_rt.guest_ipc_fd, GMSG_PROJECT_POOLS,
+                             &pools_msg, sizeof(pools_msg), g_step_timeout_ms) < 0 ||
+            ipc_send_fd(g_rt.guest_ipc_fd, projects.meta_pool.ro_fd) < 0 ||
+            ipc_send_fd(g_rt.guest_ipc_fd, projects.tree_pool.ro_fd) < 0) {
+            return -1;
+        }
+        projects.pools_sent = 1;
+    }
+
+    uint32 flags = 0;
+    if (!projects.sent || projects.sent_revision != version->revision ||
+        projects.sent_meta_slot != version->meta_slot) {
+        flags |= PROJECT_SWAP_META;
+    }
+    if (!projects.sent || projects.sent_tree_revision != version->tree_revision ||
+        projects.sent_tree_slot != version->tree_slot) {
+        flags |= PROJECT_SWAP_TREE;
+    }
+    if (flags == 0) return 0;
+
     fastc_prof_begin("send_project");
-    int rc = ipc_send_timeout(g_rt.guest_ipc_fd, GMSG_PROJECT, &version->view,
-                              sizeof(version->view), g_step_timeout_ms);
+    ProjectSwapMsg swap_msg = {
+        .flags = flags,
+        .meta_slot = version->meta_slot,
+        .tree_slot = version->tree_slot,
+        .reserved = 0,
+    };
+    int rc = ipc_send_timeout(g_rt.guest_ipc_fd, GMSG_PROJECT, &swap_msg,
+                              sizeof(swap_msg), g_step_timeout_ms);
     fastc_prof_end();
     if (rc < 0) return -1;
     projects.sent = 1;
-    projects.revision = version->view.revision;
+    projects.sent_revision = version->revision;
+    projects.sent_tree_revision = version->tree_revision;
+    projects.sent_meta_slot = version->meta_slot;
+    projects.sent_tree_slot = version->tree_slot;
     return 0;
 }
 
@@ -1443,6 +1790,7 @@ static int send_candidate(int sock, uint32 type, const void *data, uint32 len, i
 }
 
 static int spawn_guest(void) {
+    projects.pools_sent = 0;
     projects.sent = 0;
     if (!projects.initial) {
         char manager[PATH_MAX], app[PATH_MAX];
@@ -2046,7 +2394,17 @@ void host_supervisor_shutdown(void) {
     bind_version(&projects.initial, NULL);
     bind_version(&projects.checkpoint, NULL);
     bind_version(&projects.cursor, NULL);
+    bind_version(&projects.latest, NULL);
     for (int i = 0; i < INPUT_HISTORY_MAX; ++i) bind_version(&projects.ring[i].version, NULL);
+    if (projects.host_view_map) {
+        munmap(projects.host_view_map, PROJECT_VIEW_MAP_BYTES);
+        projects.host_view_map = NULL;
+        projects.host_view_bound = 0;
+    }
+    page_pool_shutdown(&projects.meta_pool);
+    page_pool_shutdown(&projects.tree_pool);
+    projects.pools_sent = 0;
+    projects.sent = 0;
     free(g_wire_buf); g_wire_buf = NULL;
 #ifdef USE_LIBTCC_JIT
     module_artifact_clear();

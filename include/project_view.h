@@ -53,43 +53,56 @@ typedef struct {
     unsigned git_last_commit;
 } ProjectTreeNode;
 
+#define PROJECT_META_PAGE_BYTES (108u * 4096u)
+#define PROJECT_TREE_PAGE_BYTES (324u * 4096u)
+#define PROJECT_VIEW_MAP_BYTES  (PROJECT_META_PAGE_BYTES + PROJECT_TREE_PAGE_BYTES)
+
+#define PROJECT_VIEW_META_FIELDS \
+    unsigned long long revision; \
+    unsigned long long tree_revision; \
+    unsigned long long source_revision; \
+    unsigned long long prefs_revision; \
+    unsigned long long git_revision; \
+    char root[1024], directory[1024], selected[1024], status[256]; \
+    int recent_count, entry_count; \
+    char recent[8][1024]; \
+    struct { char name[256]; int directory; } entries[512]; \
+    unsigned length; \
+    char source[PROJECT_SOURCE_MAX+1]; \
+    int suggestion_count; \
+    char suggestions[8][1024]; \
+    char query[256]; \
+    int open_result; \
+    int hue_rule_count; \
+    ProjectHueRule hue_rules[PROJECT_HUE_RULES_MAX]; \
+    ProjectPreferences prefs; \
+    int git_available; \
+    int git_scanning; \
+    char git_branch[64]; \
+    unsigned git_now; \
+    unsigned git_max_commits; \
+    unsigned git_oldest_commit; \
+    unsigned git_newest_commit; \
+    int git_modified_files; \
+    int git_added_files; \
+    int git_untracked_files; \
+    int git_conflict_files; \
+    int git_author_count; \
+    char git_authors[PROJECT_GIT_AUTHORS_MAX][48];
+
 typedef struct {
-    unsigned long long revision;
-    unsigned long long tree_revision;
-    unsigned long long source_revision;
-    unsigned long long prefs_revision;
-    unsigned long long git_revision;
-    char root[1024], directory[1024], selected[1024], status[256];
-    int recent_count, entry_count;
-    char recent[8][1024];
-    struct { char name[256]; int directory; } entries[512];
-    unsigned length;
-    char source[PROJECT_SOURCE_MAX+1];
-    int suggestion_count;
-    char suggestions[8][1024];
-    char query[256];
-    int open_result;
+    PROJECT_VIEW_META_FIELDS
+} ProjectViewMetaLayout;
+
+typedef struct {
+    PROJECT_VIEW_META_FIELDS
+    unsigned char meta_page_padding[PROJECT_META_PAGE_BYTES - sizeof(ProjectViewMetaLayout)];
     int tree_count;
     int tree_truncated;
+    int tree_scanning;
     unsigned tree_names_used;
     ProjectTreeNode tree[PROJECT_TREE_MAX];
     char tree_names[PROJECT_TREE_NAMES_MAX];
-    int hue_rule_count;
-    ProjectHueRule hue_rules[PROJECT_HUE_RULES_MAX];
-    ProjectPreferences prefs;
-    int git_available;
-    int git_scanning;
-    char git_branch[64];
-    unsigned git_now;
-    unsigned git_max_commits;
-    unsigned git_oldest_commit;
-    unsigned git_newest_commit;
-    int git_modified_files;
-    int git_added_files;
-    int git_untracked_files;
-    int git_conflict_files;
-    int git_author_count;
-    char git_authors[PROJECT_GIT_AUTHORS_MAX][48];
 } ProjectView;
 /* Requests: complete <path prefix>, open <root>, cd <relative directory>,
  * select <relative file>, prefs <metric> <color> <wrappers> <binaries>[\t<hidden>...]. */
