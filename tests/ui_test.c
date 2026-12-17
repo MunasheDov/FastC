@@ -15,7 +15,63 @@ static void paint(App *a, mu_Rect bounds, void *data) {
     (*(int *)data)++;
     assert(app_rect(a,0,0,320,240,mu_color(1,2,3,255)));
 }
+static void shortcut(App *a,int key,int shift) {
+    FrameInput in={0}; in.screen_w=320; in.screen_h=240;
+    in.modifiers=MODIFIER_CTRL|(shift?MODIFIER_SHIFT:0);
+    in.keys_went_down[key/32]=1u<<(key%32);
+    fastc_begin(a,&in,NULL); fastc_end(a);
+}
+static void history(void) {
+    App app,*a=&app; fastc_init(a,NULL,NULL);
+    struct State { int x,y,z; F32 value; char text[8]; B32 check; } s={0};
+    undo_bind(a,&s,sizeof s);
+    undo_push(a,&s.y,sizeof s.y); s.y=2;
+    undo_push(a,&s.x,2*sizeof(int)); s.x=1;
+    usize bytes=undo_save(a,NULL,0);
+    undo_push(a,&s,sizeof(int)); s.x=3;
+    assert(undo_save(a,NULL,0)==bytes);
+    undo_push(a,&s.z,sizeof s.z); undo_commit(a); s.z=42;
+    shortcut(a,'z',0); assert(!s.x && !s.y && s.z==42);
+    undo_push(a,&s.x,sizeof s.x); undo_commit(a); /* no-op preserves redo */
+    U8 snapshot[256]; bytes=undo_save(a,NULL,0);
+    assert(bytes<sizeof snapshot && !undo_save(a,snapshot,bytes-1));
+    assert(undo_save(a,snapshot,bytes)==bytes);
+    fastc_reset_ui(a); undo_bind(a,&s,sizeof s); shortcut(a,'y',0); assert(!s.x);
+    fastc_reset_ui(a); assert(undo_load(a,snapshot,bytes));
+    undo_bind(a,&s,sizeof s); assert(!undo_load(a,snapshot,bytes-1));
+    snapshot[bytes-1]^=1; assert(!undo_load(a,snapshot,bytes));
+    shortcut(a,'z',1); assert(s.x==3 && s.y==2 && s.z==42);
+    shortcut(a,'z',0);
+    undo_push(a,&s.y,sizeof s.y); s.y=4; undo_commit(a);
+    shortcut(a,'y',0); assert(!s.x && s.y==4);
+    FrameInput in={0}; in.screen_w=320; in.screen_h=240;
+    fastc_begin(a,&in,NULL); ui_focus(a,ui_textbox(a,"t",s.text,sizeof s.text)); fastc_end(a);
+    in.text_len=1;
+    for(int i=0;i<2;i++) {
+        in.text[0]='a'+i; fastc_begin(a,&in,NULL);
+        ui_textbox(a,"t",s.text,sizeof s.text); fastc_end(a);
+    }
+    assert(s.text[1]=='b'); shortcut(a,'z',0); assert(!s.text[0]);
+    shortcut(a,'y',0); assert(s.text[1]=='b');
+    in.text_len=0; in.mouse_y=20;
+    for(int i=0;i<4;i++) {
+        in.mouse_x=10+i*45; in.mouse_went_down=i==1?2:0;
+        in.mouse_held=i==1 || i==2?2:0; in.mouse_went_up=i==3?2:0;
+        fastc_begin(a,&in,NULL); ui_slider(a,"s",&s.value,0,1); fastc_end(a);
+    }
+    assert(s.value==.5f); shortcut(a,'z',0); assert(!s.value);
+    shortcut(a,'y',0); assert(s.value==.5f);
+    in.mouse_x=15; in.mouse_went_up=0;
+    for(int i=0;i<2;i++) {
+        in.mouse_went_down=i*2;
+        fastc_begin(a,&in,NULL); ui_checkbox(a,"c",&s.check,"check"); fastc_end(a);
+    }
+    assert(s.check); shortcut(a,'z',0); assert(!s.check);
+    assert(undo_load(a,NULL,0)); shortcut(a,'y',0); assert(!s.check);
+    fastc_shutdown(a);
+}
 int main(void) {
+    history();
     static mu_Context ctx; mu_init(&ctx); ctx.text_width=width; ctx.text_height=height;
     App a; fastc_init(&a,&ctx,NULL); assert(a.text.size==18);
     FrameInput in={0}; in.screen_w=320; in.screen_h=240; in.mouse_x=20; in.mouse_y=20;
@@ -39,9 +95,9 @@ int main(void) {
     }
     assert(calls==1 && seen==2);
     in.mouse_went_down=2; in.mouse_held=2;
-    fastc_begin(&a,&in,NULL); b=scene(&a); assert(ui_signal(&a,b).pressed); assert(!ui_clicked(&a,b)); fastc_end(&a);
+    fastc_begin(&a,&in,NULL); b=scene(&a); assert(ui_signal(&a,b).pressed); assert(ui_clicked(&a,b)); assert(ui_clicked(&a,b)); fastc_end(&a);
     in.mouse_went_down=0; in.mouse_held=0; in.mouse_went_up=2;
-    fastc_begin(&a,&in,NULL); b=scene(&a); assert(ui_clicked(&a,b)); assert(ui_clicked(&a,b)); fastc_end(&a);
+    fastc_begin(&a,&in,NULL); b=scene(&a); assert(!ui_clicked(&a,b)); fastc_end(&a);
     in.resized=1; fastc_begin(&a,&in,NULL); b=scene(&a); assert(!ui_signal(&a,b).hovered); fastc_end(&a);
     fastc_reset_ui(&a); in.resized=0; fastc_begin(&a,&in,NULL); b=scene(&a); assert(!ui_clicked(&a,b)); fastc_end(&a);
     /* Disabled widgets neither click nor retain capture. */

@@ -25,9 +25,10 @@
 #include <libtcc.h>
 #endif
 
-#define FRAME_ARENA_SIZE  MB(4)
-#define MAX_BT_FRAMES     16
-#define MAX_SNIPPET_LINES 5
+#define FRAME_ARENA_SIZE   MB(4)
+#define HOST_CLIPBOARD_MAX MB(1)
+#define MAX_BT_FRAMES      16
+#define MAX_SNIPPET_LINES  5
 
 typedef struct {
     int   active;

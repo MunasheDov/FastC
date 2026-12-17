@@ -31,12 +31,34 @@
    another step until the Host sends it. The committed copy is never shared. */
 typedef struct {
     CrashReport crash;
+    int clipboard_pending;
+    char clipboard[HOST_CLIPBOARD_MAX];
+    /* Sidecar to GMSG_STATE_BLOB / GMSG_RESTORE, never in the disk blob. */
+    size_t undo_bytes;
+    _Alignas(16) unsigned char undo[GMSG_MAX_PAYLOAD];
     char project_command[2048]; /* last request staged with the frame */
     U64 tick;
     int gen;
     size_t bytes;
-    unsigned char data[GMSG_MAX_PAYLOAD];
+    _Alignas(16) unsigned char data[GMSG_MAX_PAYLOAD];
 } GuestShared;
+extern usize undo_save(App *, void *, usize);
+extern int undo_load(App *, const void *, usize);
+
+static struct {
+    unsigned char *data;
+    size_t bytes;
+} checkpoint_undo;
+
+static void stage_clipboard(const char *text) {
+    GuestShared *sh = (GuestShared *)g_rt.crash_report;
+    if (!sh || !text) return;
+    size_t n = strnlen(text, sizeof(sh->clipboard));
+    if (n == sizeof(sh->clipboard)) return;
+    memcpy(sh->clipboard, text, n + 1);
+    sh->clipboard_pending = 1;
+}
+
 static ProjectView guest_view;
 static int accepting_request;
 
@@ -436,6 +458,7 @@ int guest_run(int ipc_fd, int crash_fd, const char *app_dir) {
     platform_init_app_extensions();
     jit_host_init_arenas();
     jit_host_init_host_api();
+    g_rt.host_api.set_clipboard = stage_clipboard;
     /* Guest audio is forwarded to the Host (which owns the device):
        replace local tone/push with IPC-emitting shims. */
     {
@@ -534,6 +557,7 @@ int guest_run(int ipc_fd, int crash_fd, const char *app_dir) {
                     ((GuestShared *)g_rt.crash_report)->project_command[0] = 0;
                     accepting_request = 1;
                 }
+                ((GuestShared *)g_rt.crash_report)->clipboard_pending = 0;
                 FrameOutput out = jit_safe_step(cur, prev, &crashed);
                 accepting_request = 0;
                 if (getenv("FASTC_GUEST_DEBUG")) fprintf(stderr, "[guest] step done crashed=%d did_draw=%d\n", crashed, out.did_draw);
@@ -566,6 +590,7 @@ int guest_run(int ipc_fd, int crash_fd, const char *app_dir) {
                     U64 start = platform_now_ns();
                     if (jit_activate_module(fd, (char *)payload, 0, err, sizeof(err))) {
                         stage_state(g_rt.committed_tick);
+                        undo_load(&g_rt.app, NULL, 0);
                         /* Probe code embeds the previous AppState layout. */
                         for (int i = 0; i < PROBE_SLOTS; i++) probe_clear(i);
                         snprintf(line, sizeof(line), "OK gen=%d cached=0 bounds=%d state_migrated=1 migrate_ms=%.2f state_bytes=%lu repro_fixed=0\n",
@@ -651,8 +676,14 @@ int guest_run(int ipc_fd, int crash_fd, const char *app_dir) {
                         if (to) marshal_handle_free(to);
                     }
                     free(schema);
-                    /* Rebind text callbacks after restore (bounds-trap exit
-                       is fatal in Guest mode by design). */
+                    /* Rebind text callbacks and reset UI caches before restoring
+                       the checkpoint undo sidecar (reloaded clears UI/undo). */
+                    if (restored && g_rt.procs.reloaded) g_rt.procs.reloaded(g_rt.app_state, &g_rt.mu_ctx, &g_rt.host_api);
+                    if (restored && type == GMSG_RESTORE) {
+                        GuestShared *sh = (GuestShared *)g_rt.crash_report;
+                        size_t n = sh->undo_bytes;
+                        restored = n <= sizeof(sh->undo) && undo_load(&g_rt.app, n ? sh->undo : NULL, n);
+                    }
                     if (restored && type == GMSG_RESTORE) {
                         jit_settings_restore(&snapshot.settings);
                         g_rt.prev_input = snapshot.prev_input;
@@ -660,7 +691,6 @@ int guest_run(int ipc_fd, int crash_fd, const char *app_dir) {
                         g_rt.committed_tick = snapshot.committed_tick;
                         have_cur = 0;
                     }
-                    if (restored && g_rt.procs.reloaded) g_rt.procs.reloaded(g_rt.app_state, &g_rt.mu_ctx, &g_rt.host_api);
                 }
                 if (restored) stage_state(g_rt.committed_tick);
                 const char *result = restored ? "OK state_pushed\n" : "ERR state_restore_failed\n";
@@ -677,7 +707,11 @@ int guest_run(int ipc_fd, int crash_fd, const char *app_dir) {
                     if (cache && marshal_transform(cache, from, to, (uint8 *)g_rt.app_state, NULL)) {
                         size_t need = marshal_handle_write_buffer_size(to);
                         unsigned char *blob = (unsigned char *)malloc(need + sizeof(GuestSnapshotHeader));
-                        if (blob) {
+                        GuestShared *sh = (GuestShared *)g_rt.crash_report;
+                        size_t n = undo_save(&g_rt.app, NULL, 0);
+                        if (blob && n <= sizeof(sh->undo) &&
+                            (!n || undo_save(&g_rt.app, sh->undo, n) == n)) {
+                            sh->undo_bytes = n;
                             GuestSnapshotHeader snapshot;
                             memset(&snapshot, 0, sizeof(snapshot));
                             snapshot.magic = GUEST_SNAPSHOT_MAGIC;
@@ -1154,6 +1188,15 @@ static void host_capture_snapshot(void) {
     memcpy(&snapshot, pl, sizeof(snapshot));
     if (snapshot.magic != GUEST_SNAPSHOT_MAGIC || snapshot.version != GUEST_SNAPSHOT_VERSION ||
         snapshot.committed_tick != g_rt.committed_tick) { free(pl); return; }
+    const GuestShared *sh = (const GuestShared *)g_rt.crash_report;
+    size_t n = sh->undo_bytes;
+    if (n > sizeof(sh->undo)) { free(pl); return; }
+    unsigned char *history = n ? malloc(n) : NULL;
+    if (n && !history) { free(pl); return; }
+    if (n) memcpy(history, sh->undo, n);
+    free(checkpoint_undo.data);
+    checkpoint_undo.data = history;
+    checkpoint_undo.bytes = n;
     free(g_rt.state_snapshot);
     g_rt.state_snapshot = pl;
     g_rt.state_snapshot_len = l;
@@ -1183,6 +1226,9 @@ int host_supervisor_step(const FrameInput *in, InputPrev prev, FrameOutput *out,
         uint32 l = 0; unsigned char *pl = NULL;
         if (wait_frame(&pl, &l, 0) < 0) goto dead;
         if (!commit_stage(g_rt.history_total, 0)) { free(pl); goto dead; }
+        const GuestShared *stage = (const GuestShared *)g_rt.crash_report;
+        if (stage->clipboard_pending && memchr(stage->clipboard, 0, sizeof(stage->clipboard)))
+            backend_set_clipboard(stage->clipboard);
         free(g_wire_buf);
         g_wire_buf = pl; g_wire_len = l;
         if (l >= sizeof(FrameWireHeader)) {
@@ -1320,6 +1366,12 @@ int host_supervisor_rpc(const char *packet, char *reply, size_t cap) {
         return 0;
     }
     if (reload && sscanf((char *)pl, "OK gen=%d", &g_rt.active_gen) == 1) {
+        /* Never fall back to the previous module's checkpoint if capture fails. */
+        free(g_rt.state_snapshot);
+        g_rt.state_snapshot = NULL;
+        g_rt.state_snapshot_len = 0;
+        free(checkpoint_undo.data);
+        memset(&checkpoint_undo, 0, sizeof(checkpoint_undo));
         strcpy(runner_schema, candidate_schema);
         if (!commit_stage(g_rt.committed_tick, 1)) {
             free(pl);
@@ -1413,6 +1465,9 @@ static int replay_range(U64 base, U64 target, int restore) {
         if (g_rt.state_snapshot_len <= sizeof(snapshot) || g_rt.state_snapshot_len > GMSG_MAX_PAYLOAD)
             return recovery_failed("restore", base);
         memcpy(&snapshot, g_rt.state_snapshot, sizeof(snapshot));
+        GuestShared *sh = (GuestShared *)g_rt.crash_report;
+        sh->undo_bytes = checkpoint_undo.bytes;
+        if (checkpoint_undo.bytes) memcpy(sh->undo, checkpoint_undo.data, checkpoint_undo.bytes);
         if (snapshot.committed_tick != base ||
             ipc_send_timeout(g_rt.guest_ipc_fd, GMSG_RESTORE, g_rt.state_snapshot,
                              (uint32)g_rt.state_snapshot_len, 2000) < 0)
@@ -1538,6 +1593,8 @@ int host_switch_app(const char *canonical_path) {
     free(committed.pair);
     memset(&committed, 0, sizeof(committed));
     runner_schema[0] = 0;
+    free(checkpoint_undo.data);
+    memset(&checkpoint_undo, 0, sizeof(checkpoint_undo));
     free(g_rt.state_snapshot);
     g_rt.state_snapshot = NULL;
     g_rt.state_snapshot_len = 0;
@@ -1571,9 +1628,12 @@ int host_resume_blob(const void *data, size_t len) {
     /* Keep the original baseline available for recovery if restore fails. */
     unsigned char *old = g_rt.state_snapshot;
     size_t old_len = g_rt.state_snapshot_len;
+    size_t old_undo_bytes = checkpoint_undo.bytes;
+    checkpoint_undo.bytes = 0;
     g_rt.state_snapshot = copy;
     g_rt.state_snapshot_len = len;
     if (replay_range(0, 0, 1) < 0) {
+        checkpoint_undo.bytes = old_undo_bytes;
         g_rt.state_snapshot = old;
         g_rt.state_snapshot_len = old_len;
         free(copy);

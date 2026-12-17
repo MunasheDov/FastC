@@ -20,7 +20,14 @@ typedef struct UINode {
     F32 progress;
 } UINode;
 typedef struct { unsigned long long key; mu_Rect rect, clip; U32 flags; } UICache;
+typedef struct {
+    U8 *state, *data;
+    usize size, capacity, cursor, end, used;
+    U64 owner;
+    int slider;
+} Undo;
 struct UIStorage {
+    Undo undo;
     mu_Context *ctx;
     AppRect overlays[1024];
     int overlay_count;
@@ -33,6 +40,7 @@ struct UIStorage {
     unsigned long long active, focus, hover;
     int screen_w, screen_h;
 };
+#include "undo.h"
 void fastc_register_bounds(App *app, void (*reg)(void *, usize)) {
     if (app && app->ui && reg) reg(app->ui, sizeof(*app->ui));
 }
@@ -103,7 +111,7 @@ static UINode *build(App *app, const char *key, int row, int interactive) {
         n->signal.pressed=n->signal.hovered && mouse_button_went_down(&app->input,MOUSE_BUTTON_LEFT);
         if (n->signal.pressed) { u->active=n->key; u->focus=n->key; }
         n->signal.held=u->active==n->key && mouse_button_is_held(&app->input,MOUSE_BUTTON_LEFT);
-        n->signal.clicked=u->active==n->key && n->signal.hovered && mouse_button_went_up(&app->input,MOUSE_BUTTON_LEFT);
+        n->signal.clicked=n->signal.pressed;
     }
     return n;
 }
@@ -134,12 +142,20 @@ void ui_push_size(App *a,UISize w,UISize h) { UIStorage *u=a->ui; if(!u || u->si
 void ui_pop_size(App *a) { if(a->ui && a->ui->sizes) --a->ui->sizes; }
 UISignal ui_signal(App *a,UIWidget *w) { UISignal s={0}; (void)a; return w && !(w->flags&UI_DISABLED)?node(w)->signal:s; }
 B32 ui_clicked(App *a,UIWidget *w) { return ui_signal(a,w).clicked; }
+static void widget_text(App *a,UIWidget *w,const char *fmt,...) {
+    va_list ap; va_start(ap,fmt); w->text=format_text(a,fmt,ap); va_end(ap);
+}
 UIWidget *ui_checkbox(App *a,const char *key,B32 *v,const char *label) {
-    UIWidget *w=ui_button(a,key,"%s %s",*v?"[x]":"[ ]",label);
-    if(ui_clicked(a,w)) { *v=!*v; node(w)->signal.changed=1; } return w;
+    UIWidget *w=&build(a,key,-1,1)->w;
+    if(ui_clicked(a,w)) {
+        undo_push(a,v,sizeof(*v)); *v=!*v; undo_commit(a);
+        node(w)->signal.changed=1;
+    }
+    widget_text(a,w,"%s %s",*v?"[x]":"[ ]",label);
+    return w;
 }
 UIWidget *ui_slider(App *a,const char *key,F32 *v,F32 low,F32 high) {
-    UIWidget *w=ui_button(a,key,"%.2f",(double)*v); if(!w) return NULL;
+    UIWidget *w=&build(a,key,-1,1)->w;
     if (!a->ui->sizes) w->width=ui_px(180);
     UINode *n=node(w);
     if(n->signal.held || n->signal.pressed) {
@@ -147,9 +163,14 @@ UIWidget *ui_slider(App *a,const char *key,F32 *v,F32 low,F32 high) {
             mu_Rect r=a->ui->previous[i].rect;
             F32 t=r.w>0?(a->input.mouse_x-r.x)/(F32)r.w:0;
             F32 next=low+Clamp(0,t,1)*(high-low);
-            n->signal.changed=next!=*v; *v=next; break;
+            if(next!=*v) {
+                undo_track(a,n->key,1,v,sizeof(*v));
+                n->signal.changed=1; *v=next;
+            }
+            break;
         }
     }
+    widget_text(a,w,"%.2f",(double)*v);
     n->progress=high>low?Clamp(0,(*v-low)/(high-low),1):0; return w;
 }
 UIWidget *ui_progress(App *a,const char *key,F32 v) {
@@ -168,8 +189,9 @@ UIWidget *ui_textbox(App *a,const char *key,char *buf,S32 cap) {
     int enabled=1;
     for(int i=0;i<a->ui->previous_count;i++) if(a->ui->previous[i].key==node(w)->key) { enabled=!(a->ui->previous[i].flags&UI_DISABLED); break; }
     if(a->ui->focus==node(w)->key && enabled) {
-        int len=(int)strlen(buf);
+        int len=length;
         if((key_went_down(&a->input,KEY_BACKSPACE)||key_repeat(&a->input,KEY_BACKSPACE)) && len) {
+            undo_track(a,node(w)->key,0,buf,cap);
             do { --len; } while(len && ((U8)buf[len]&0xc0)==0x80); buf[len]=0; node(w)->signal.changed=1;
         }
         U32 bytes=Min(a->input.text_len,(U32)HOST_TEXT_INPUT_MAX);
@@ -183,9 +205,11 @@ UIWidget *ui_textbox(App *a,const char *key,char *buf,S32 cap) {
             if(size>=3) { U8 second=(U8)a->input.text[i+1]; if((ch==0xe0 && second<0xa0)||(ch==0xed && second>=0xa0)||(ch==0xf0 && second<0x90)||(ch==0xf4 && second>=0x90)) valid=0; }
             if(!valid) { i++; continue; }
             if(size>(U32)(cap-1-len)) break;
+            if(!node(w)->signal.changed) undo_track(a,node(w)->key,0,buf,cap);
             memcpy(buf+len,a->input.text+i,size); len+=(int)size; i+=size; node(w)->signal.changed=1;
         }
         buf[len]=0; w->text=buf;
+        if(key_went_down(&a->input,KEY_ENTER)) undo_commit(a);
         if(key_went_down(&a->input,KEY_ESCAPE)) a->ui->focus=0;
     } return w;
 }
@@ -249,10 +273,11 @@ void fastc_init(App *a,mu_Context *ctx,const HostAPI *host) {
     memset(a,0,sizeof(*a)); a->host=host; a->text.size=18; a->window.title="FastC";
     a->ui=(UIStorage *)calloc(1,sizeof(UIStorage)); if(!a->ui) ui_fail("allocation failed"); a->ui->ctx=ctx;
 }
-void fastc_reset_ui(App *a) { if(a->ui) { mu_Context *ctx=a->ui->ctx; memset(a->ui,0,sizeof(*a->ui)); a->ui->ctx=ctx; } }
-void fastc_shutdown(App *a) { free(a->ui); a->ui=NULL; }
+void fastc_reset_ui(App *a) { if(a->ui) { free(a->ui->undo.data); mu_Context *ctx=a->ui->ctx; memset(a->ui,0,sizeof(*a->ui)); a->ui->ctx=ctx; } }
+void fastc_shutdown(App *a) { if(a->ui) free(a->ui->undo.data); free(a->ui); a->ui=NULL; }
 void fastc_begin(App *a,FrameInput *in,Arena *arena) {
     (void)arena; if(in) a->input=*in; UIStorage *u=a->ui; if(!u) return;
+    undo_shortcuts(a);
     u->valid_previous=u->previous_count>0 && !a->input.resized && u->screen_w==a->input.screen_w && u->screen_h==a->input.screen_h;
     u->hover=0;
     if(!u->valid_previous) u->active=0;
@@ -261,7 +286,8 @@ void fastc_begin(App *a,FrameInput *in,Arena *arena) {
         if((c->flags&UI_INTERACTIVE) && !(c->flags&UI_DISABLED) && inside(c->clip,a->input.mouse_x,a->input.mouse_y)) { u->hover=c->key; break; }
         if((c->flags&UI_FLOATING) && inside(c->clip,a->input.mouse_x,a->input.mouse_y)) break;
     }
-    if(mouse_button_went_down(&a->input,MOUSE_BUTTON_LEFT)) { u->active=0; if(!u->hover) u->focus=0; }
+    if(mouse_button_went_down(&a->input,MOUSE_BUTTON_LEFT)) { u->active=0; u->focus=u->hover;
+        if(u->undo.owner) undo_commit(a); }
     u->overlay_count=0; u->count=1; u->parent=0; u->depth=u->sizes=u->text_used=0;
     memset(&u->nodes[0],0,sizeof(UINode)); u->nodes[0].key=1469598103934665603ULL;
     u->nodes[0].parent=-1; u->nodes[0].w.padding=10; u->nodes[0].w.gap=6; u->nodes[0].progress=-1;
@@ -307,6 +333,8 @@ FrameOutput fastc_end(App *a) {
     if(ctx) { draw_range(u,0,screen); mu_pop_clip_rect(ctx); mu_end(ctx); }
     u->count=0;
     if(mouse_button_went_up(&a->input,MOUSE_BUTTON_LEFT) || !mouse_button_is_held(&a->input,MOUSE_BUTTON_LEFT)) u->active=0;
+    if(u->undo.owner && u->undo.owner!=(u->undo.slider?u->active:u->focus)) undo_commit(a);
+    if(!u->undo.owner && !mouse_button_is_held(&a->input,MOUSE_BUTTON_LEFT)) undo_commit(a);
     u->screen_w=a->input.screen_w; u->screen_h=a->input.screen_h;
     return out;
 }

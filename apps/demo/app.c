@@ -31,13 +31,16 @@ void draw(App *app, AppState *state) {
     /* Scoped defaults apply to widgets built here, not the row itself. */
     ui_push_size(app, ui_px(button_width), ui_px(32));
 
-    if (ui_clicked(app, ui_button(app, "increment", "+ Increment"))) {
+    if (ui_signal(app, ui_button(app, "increment", "+ Increment")).pressed) {
+        undo_push(app, &state->counter, sizeof(state->counter));
         state->counter += state->step_size;
     }
-    if (ui_clicked(app, ui_button(app, "decrement", "- Decrement"))) {
+    if (ui_signal(app, ui_button(app, "decrement", "- Decrement")).pressed) {
+        undo_push(app, &state->counter, sizeof(state->counter));
         state->counter -= state->step_size;
     }
-    if (ui_clicked(app, ui_button(app, "reset", "Reset"))) {
+    if (ui_signal(app, ui_button(app, "reset", "Reset")).pressed && state->counter != 0) {
+        undo_push(app, &state->counter, sizeof(state->counter));
         state->counter = 0;
     }
 

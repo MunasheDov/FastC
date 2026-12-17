@@ -42,9 +42,14 @@ void draw(App *app, AppState *st) {
     FrameInput *in = &app->input;
     const mu_Color accents[5] = {{70,130,245,255}, {46,205,140,255}, {240,170,60,255}, {230,80,120,255}, {170,110,240,255}};
     st->frames++;
-    if (in->font_inc) st->font_px = Clamp(12, st->font_px + 2, 26);
-    if (in->font_dec) st->font_px = Clamp(12, st->font_px - 2, 26);
-    if (in->font_reset) st->font_px = 18;
+    F32 font_px = st->font_px;
+    if (in->font_inc) font_px = Clamp(12, font_px + 2, 26);
+    if (in->font_dec) font_px = Clamp(12, font_px - 2, 26);
+    if (in->font_reset) font_px = 18;
+    if (font_px != st->font_px) {
+        undo_push(app, &st->font_px, sizeof(st->font_px));
+        st->font_px = font_px;
+    }
     app->text.size = st->font_px;
     st->accent_idx = Clamp(0, st->accent_idx, 4);
     st->seq_selected = Clamp(0, st->seq_selected, 15);
@@ -74,7 +79,11 @@ void draw(App *app, AppState *st) {
         char key[3] = {'a', (char)('0'+i), 0};
         UIWidget *swatch = ui_button(app, key, "%s%d", st->accent_idx == i ? "* " : "", i + 1);
         if (swatch) { swatch->width = ui_fill(); swatch->background = accents[i]; }
-        if (ui_clicked(app, swatch)) { st->accent_idx = i; st->clicks++; }
+        if (ui_signal(app, swatch).pressed) {
+            if (st->accent_idx != i) undo_push(app, &st->accent_idx, sizeof(st->accent_idx));
+            st->accent_idx = i;
+            st->clicks++;
+        }
     }
     ui_end(app);
     ui_label(app, "stats", "Frames %d   Clicks %d   Accent %d   Toggles %d", st->frames, st->clicks, st->accent_idx, st->toggles);
@@ -87,20 +96,34 @@ void draw(App *app, AppState *st) {
         B32 value = (st->toggles >> i) & 1;
         UIWidget *check = ui_checkbox(app, names[i], &value, names[i]);
         if (check) check->width = ui_fill();
-        if (ui_signal(app, check).changed) st->clicks++;
-        st->toggles = (st->toggles & ~(1 << i)) | (value << i);
+        if (ui_signal(app, check).changed) {
+            undo_push(app, &st->toggles, sizeof(st->toggles));
+            st->toggles = (st->toggles & ~(1 << i)) | (value << i);
+            st->clicks++;
+        }
     }
     ui_end(app);
     st->note[63] = 0;
     ui_textbox(app, "note", (char *)st->note, sizeof(st->note));
     st->note_len = (S32)cstring8_length((char *)st->note);
     pad_row(app, "actions");
-    if (ui_clicked(app, ui_button(app, "tone", "Play tone"))) {
+    if (ui_signal(app, ui_button(app, "tone", "Play tone")).pressed) {
         st->clicks++;
         if ((st->toggles & 1) && app->host && app->host->audio_tone) app->host->audio_tone(st->tone_freq, (S32)st->tone_ms, st->vol_master);
     }
-    if (ui_clicked(app, ui_button(app, "accent", "Accent++"))) { st->accent_idx = (st->accent_idx + 1) % 5; st->clicks++; }
-    if (ui_clicked(app, ui_button(app, "reset", "Reset note"))) { MemoryZero(st->note, sizeof(st->note)); st->note_len = 0; st->clicks++; }
+    if (ui_signal(app, ui_button(app, "accent", "Accent++")).pressed) {
+        undo_push(app, &st->accent_idx, sizeof(st->accent_idx));
+        st->accent_idx = (st->accent_idx + 1) % 5;
+        st->clicks++;
+    }
+    if (ui_signal(app, ui_button(app, "reset", "Reset note")).pressed) {
+        if (st->note_len) {
+            undo_push(app, st->note, sizeof(st->note));
+            MemoryZero(st->note, sizeof(st->note));
+            st->note_len = 0;
+        }
+        st->clicks++;
+    }
     ui_end(app);
     ui_progress(app, "progress", st->progress);
     ui_label(app, "sequencer", "SEQUENCER - click a step to toggle/select");
@@ -112,19 +135,38 @@ void draw(App *app, AppState *st) {
             step->width = ui_fill();
             step->background = st->seq_playing && st->seq_step == i ? mu_color(235,242,255,255) : st->seq_on[i] ? accents[st->accent_idx] : mu_color(38,44,60,255);
         }
-        if (ui_clicked(app, step)) { st->seq_on[i] = !st->seq_on[i]; st->seq_selected = i; st->clicks++; }
+        if (ui_signal(app, step).pressed) {
+            undo_push(app, &st->seq_on[i], sizeof(st->seq_on[i]));
+            undo_push(app, &st->seq_selected, sizeof(st->seq_selected));
+            st->seq_on[i] = !st->seq_on[i];
+            st->seq_selected = i;
+            st->clicks++;
+        }
     }
     ui_end(app);
     pad_slider(app, "bpm", "BPM", &st->seq_bpm, 40, 240);
     pad_row(app, "transport");
-    if (ui_clicked(app, ui_button(app, "play", "%s", st->seq_playing ? "Stop" : "Play"))) {
+    if (ui_signal(app, ui_button(app, "play", "%s", st->seq_playing ? "Stop" : "Play")).pressed) {
         st->seq_playing = !st->seq_playing;
         if (st->seq_playing) { st->seq_step = 15; st->seq_timer = 15.0f / st->seq_bpm; }
         st->clicks++;
     }
-    if (ui_clicked(app, ui_button(app, "minus", "Pitch -"))) { st->seq_note[st->seq_selected] = Max(0, st->seq_note[st->seq_selected] - 1); st->clicks++; }
-    ui_label(app, "pitch", "%d", st->seq_note[st->seq_selected]);
-    if (ui_clicked(app, ui_button(app, "plus", "Pitch +"))) { st->seq_note[st->seq_selected] = Min(127, st->seq_note[st->seq_selected] + 1); st->clicks++; }
+    S32 *pitch = &st->seq_note[st->seq_selected];
+    if (ui_signal(app, ui_button(app, "minus", "Pitch -")).pressed) {
+        if (*pitch > 0) {
+            undo_push(app, pitch, sizeof(*pitch));
+            (*pitch)--;
+        }
+        st->clicks++;
+    }
+    ui_label(app, "pitch", "%d", *pitch);
+    if (ui_signal(app, ui_button(app, "plus", "Pitch +")).pressed) {
+        if (*pitch < 127) {
+            undo_push(app, pitch, sizeof(*pitch));
+            (*pitch)++;
+        }
+        st->clicks++;
+    }
     ui_end(app);
     ui_end(app);
 }

@@ -40,9 +40,11 @@ void draw(App *app, AppState *state) {
     UIWidget *row = ui_row(app, "actions");
     ui_begin(app, row);
     ui_push_size(app, ui_px(160), ui_px(32));
-    if (ui_clicked(app, ui_button(app, "count", "Clicks: %d", state->clicks)))
+    if (ui_signal(app, ui_button(app, "count", "Clicks: %d", state->clicks)).pressed) {
+        undo_push(app, &state->clicks, sizeof(state->clicks));
         state->clicks++;
-    if (ui_clicked(app, ui_button(app, "tone", "Play tone")) && state->enabled)
+    }
+    if (ui_signal(app, ui_button(app, "tone", "Play tone")).pressed && state->enabled)
         app->host->audio_tone(440, 120, state->gain);
     ui_pop_size(app);
     ui_end(app);

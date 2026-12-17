@@ -54,8 +54,19 @@ static Atom       g_atom_clip, g_atom_utf8, g_atom_targets, g_atom_string;
 static Cursor     g_cur_def    = 0;
 static Cursor     g_cur_hand   = 0;
 static int        g_last_hand  = -1;
-static char       g_clip_text[1024];
+static Atom       g_atom_paste, g_paste_target;
+static Time       g_paste_time;
+static char      *g_clip_text  = NULL;
+static size_t     g_clip_len   = 0;
+static size_t     g_clip_cap   = 0;
 static char       g_last_title[256];
+
+/* Both input queues and clipboard limits must never split a UTF-8 sequence. */
+static size_t text_prefix(const unsigned char *text, size_t len, size_t room) {
+    if (len <= room) return len;
+    while (room && (text[room] & 0xc0) == 0x80) --room;
+    return room;
+}
 static int        g_desired_w, g_desired_h;
 
 static unsigned char *load_file_bytes(const char *path) {
@@ -212,7 +223,18 @@ S32 backend_upload_texture(S32 tex_id, S32 w, S32 h, const U8 *rgba) {
 
 void backend_set_clipboard(const char *text) {
     if (!text) return;
-    snprintf(g_clip_text, sizeof(g_clip_text), "%s", text);
+    size_t raw_len = strnlen(text, HOST_CLIPBOARD_MAX);
+    size_t len = text_prefix((const unsigned char *)text, raw_len, HOST_CLIPBOARD_MAX - 1);
+    if (len + 1 > g_clip_cap) {
+        size_t cap = len + 1;
+        char *buf = (char *)realloc(g_clip_text, cap);
+        if (!buf) return;
+        g_clip_text = buf;
+        g_clip_cap = cap;
+    }
+    memcpy(g_clip_text, text, len);
+    g_clip_text[len] = '\0';
+    g_clip_len = len;
     if (g_dpy && g_win) {
         XSetSelectionOwner(g_dpy, g_atom_clip, g_win, CurrentTime);
         XFlush(g_dpy);
@@ -685,6 +707,7 @@ int backend_init(int headless, int win_w, int win_h) {
     g_atom_utf8    = XInternAtom(g_dpy, "UTF8_STRING", False);
     g_atom_targets = XInternAtom(g_dpy, "TARGETS", False);
     g_atom_string  = XA_STRING;
+    g_atom_paste   = XInternAtom(g_dpy, "FASTC_PASTE", False);
 
     XMapWindow(g_dpy, g_win);
 
@@ -701,6 +724,10 @@ fail:
 }
 
 void backend_shutdown(void) {
+    g_paste_target = None;
+    free(g_clip_text);
+    g_clip_text = NULL;
+    g_clip_len = g_clip_cap = 0;
     g_desired_w = g_desired_h = 0;
     if (!g_headless && g_dpy) {
         if (g_glc && glXGetCurrentContext() == g_glc) {
@@ -737,6 +764,7 @@ static int backend_mouse_button_index(unsigned int button) {
 /* The Ctrl press and other pending edges can precede P in this same pump.
    Discard both input channels, retaining window events such as resize. */
 static void launch_clear_input(void) {
+    g_paste_target = None;
     memset(g_rt.held_keys, 0, sizeof(g_rt.held_keys));
     memset(g_rt.pending_keys_down, 0, sizeof(g_rt.pending_keys_down));
     memset(g_rt.pending_keys_up, 0, sizeof(g_rt.pending_keys_up));
@@ -752,7 +780,7 @@ static void launch_clear_input(void) {
     ctx->input_text[0] = 0;
 }
 
-static int launch_key(XKeyEvent *key, KeySym ks) {
+static int launch_key_down(XKeyEvent *key, KeySym ks) {
     int toggle = (key->state & ControlMask) && (ks == XK_p || ks == XK_P);
     int repeat = launch_keys[key->keycode];
     if (!toggle && !launcher_visible()) return repeat;
@@ -793,6 +821,70 @@ static void launch_button(XButtonEvent *button) {
     }
 }
 #endif
+
+static void queue_text(const unsigned char *text, size_t len) {
+    size_t n = text_prefix(text, len, HOST_TEXT_INPUT_MAX - g_rt.pending_text_len);
+    memcpy(g_rt.pending_text + g_rt.pending_text_len, text, n);
+    g_rt.pending_text_len += (U32)n;
+
+    mu_Context *ctx = &g_rt.mu_ctx;
+    char buf[sizeof(ctx->input_text)];
+    n = text_prefix(text, len, sizeof(buf) - 1 - strlen(ctx->input_text));
+    memcpy(buf, text, n);
+    buf[n] = 0;
+    if (n) mu_input_text(ctx, buf);
+}
+
+static void request_paste(Atom target, Time time) {
+    g_paste_target = target;
+    g_paste_time = time;
+    XDeleteProperty(g_dpy, g_win, g_atom_paste);
+    XConvertSelection(g_dpy, g_atom_clip, target, g_atom_paste, g_win, time);
+    XFlush(g_dpy);
+}
+
+static void receive_paste(const XSelectionEvent *ev) {
+    if (ev->requestor != g_win || ev->selection != g_atom_clip) return;
+    if (!g_paste_target || ev->target != g_paste_target || ev->time != g_paste_time) {
+        if (!g_paste_target && ev->property == g_atom_paste)
+            XDeleteProperty(g_dpy, g_win, g_atom_paste);
+        return;
+    }
+    g_paste_target = None;
+    if (ev->property == None && ev->target == g_atom_utf8) {
+        request_paste(g_atom_string, ev->time);
+        return;
+    }
+    if (ev->property != g_atom_paste) return;
+
+    Atom type;
+    int format;
+    unsigned long count, remaining;
+    unsigned char *data = NULL;
+    /* One extra word for UTF-8 lookahead; no incremental transfers. */
+    if (XGetWindowProperty(g_dpy, g_win, g_atom_paste, 0, HOST_TEXT_INPUT_MAX / 4 + 1,
+                           False, ev->target, &type, &format, &count, &remaining, &data) == Success &&
+        type == ev->target && format == 8 && data && count) {
+        size_t len = 0;
+        while (len < count && data[len]) ++len;
+        if (type == XA_STRING) {
+            unsigned char utf8[2 * (HOST_TEXT_INPUT_MAX + 4)];
+            size_t n = 0;
+            for (size_t i = 0; i < len; ++i) {
+                unsigned char c = data[i];
+                if (c < 128) utf8[n++] = c;
+                else {
+                    utf8[n++] = 0xc0 | (c >> 6);
+                    utf8[n++] = 0x80 | (c & 63);
+                }
+            }
+            queue_text(utf8, n);
+        } else queue_text(data, len);
+        g_rt.force_redraw = 1;
+    }
+    if (data) XFree(data);
+    XDeleteProperty(g_dpy, g_win, g_atom_paste);
+}
 
 void backend_pump_events(void) {
     if (g_headless || !g_dpy) return;
@@ -905,7 +997,7 @@ void backend_pump_events(void) {
             case KeyPress: {
                 KeySym ks = XLookupKeysym(&ev.xkey, 0);
 #ifdef USE_LIBTCC_JIT
-                if (launch_key(&ev.xkey, ks)) break;
+                if (launch_key_down(&ev.xkey, ks)) break;
 #endif
                 if (ks == XK_Escape && g_rt.overlay.active) {
                     g_rt.overlay.active = 0;
@@ -934,21 +1026,15 @@ void backend_pump_events(void) {
                     else platform_key_mask_set(g_rt.pending_keys_repeat, kc);
                     platform_key_mask_set(g_rt.held_keys, kc);
                 }
+                if (ctrl && !alt && !is_repeat && (ks == XK_v || ks == XK_V))
+                    request_paste(g_atom_utf8, ev.xkey.time);
                 if (!ctrl && !alt) {
                     char txt[16];
                     int tlen = XLookupString(&ev.xkey, txt, (int)sizeof(txt) - 1, NULL, NULL);
                     if (tlen > 0 && (unsigned char)txt[0] >= 32 && (unsigned char)txt[0] < 127) {
-                        txt[tlen] = '\0';
-                        mu_input_text(&g_rt.mu_ctx, txt);
-                        U32 room = (U32)HOST_TEXT_INPUT_MAX - g_rt.pending_text_len;
-                        U32 n = Min((U32)tlen, room);
-                        if (n > 0) {
-                            memcpy(g_rt.pending_text + g_rt.pending_text_len, txt, n);
-                            g_rt.pending_text_len += n;
-                        }
+                        queue_text((const unsigned char *)txt, (size_t)tlen);
                     }
                 }
-                (void)is_repeat;
                 break;
             }
             case KeyRelease: {
@@ -977,7 +1063,11 @@ void backend_pump_events(void) {
                 }
                 break;
             }
+            case SelectionNotify:
+                receive_paste(&ev.xselection);
+                break;
             case FocusOut:
+                g_paste_target = None;
 #ifdef USE_LIBTCC_JIT
                 memset(launch_keys, 0, sizeof(launch_keys));
 #endif
@@ -986,6 +1076,7 @@ void backend_pump_events(void) {
                 break;
             case SelectionRequest: {
                 XSelectionRequestEvent *req = &ev.xselectionrequest;
+                if (req->selection != g_atom_clip || req->owner != g_win) break;
                 XEvent resp;
                 memset(&resp, 0, sizeof(resp));
                 resp.xselection.type = SelectionNotify;
@@ -1001,8 +1092,13 @@ void backend_pump_events(void) {
                     XChangeProperty(req->display, req->requestor, prop, XA_ATOM, 32, PropModeReplace, (unsigned char *)tgts, 3);
                     resp.xselection.property = prop;
                 } else if (req->target == g_atom_utf8 || req->target == g_atom_string) {
+                    long max_words = XExtendedMaxRequestSize(req->display);
+                    if (max_words <= 0) max_words = XMaxRequestSize(req->display);
+                    size_t limit = max_words > 64 ? (size_t)(max_words - 64) * 4 : 0;
+                    const unsigned char *src = (const unsigned char *)(g_clip_text ? g_clip_text : "");
+                    size_t n = text_prefix(src, g_clip_len, limit);
                     XChangeProperty(req->display, req->requestor, prop, req->target, 8, PropModeReplace,
-                                    (unsigned char *)g_clip_text, (int)strlen(g_clip_text));
+                                    src, (int)n);
                     resp.xselection.property = prop;
                 }
                 XSendEvent(req->display, req->requestor, False, 0, &resp);

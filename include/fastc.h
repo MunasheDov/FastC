@@ -73,10 +73,22 @@ void ui_end(App *);
 void ui_push_size(App *, UISize width, UISize height);
 void ui_pop_size(App *);
 /* Signals use last frame's clipped geometry. New keys and resize frames do
- * not interact. Click means press then release inside the same stable key.
+ * not interact. Click fires on press (clicked is an alias for pressed).
  * Keys must be unique within a parent; signals are idempotent within a frame. */
 UISignal ui_signal(App *, UIWidget *);
 B32 ui_clicked(App *, UIWidget *);
+/* Push state ranges BEFORE mutation, commit after the entire action. Only
+ * ranges within the bound state are tracked. Editors automatically group
+ * checkbox presses, slider drags and textbox typing. Ctrl+Z undoes; Ctrl+Y
+ * or Ctrl+Shift+Z redoes. Reset history when changing state layouts. */
+void undo_push(App *, void *block, usize size);
+void undo_commit(App *);
+/* Host: bind before fastc_begin. Save history separately from state; NULL
+ * queries size, short buffers return 0. Load returns nonzero on success;
+ * (NULL, 0) clears history. */
+void undo_bind(App *, void *state, usize size);
+usize undo_save(App *, void *dst, usize capacity);
+int undo_load(App *, const void *src, usize size);
 void fastc_init(App *, mu_Context *, const HostAPI *);
 void fastc_begin(App *, FrameInput *, Arena *);
 FrameOutput fastc_end(App *);

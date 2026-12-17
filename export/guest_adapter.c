@@ -38,6 +38,7 @@ FrameOutput app_step(void *state, Arena *arena, mu_Context *ctx,
                      FrameInput in, InputPrev prev) {
     (void)ctx;
     (void)prev;
+    undo_bind(&guest, state, sizeof(AppState));
     fastc_begin(&guest, &in, arena);
     draw(&guest, (AppState *)state);
     return fastc_end(&guest);

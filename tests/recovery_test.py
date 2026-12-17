@@ -161,6 +161,85 @@ def crash(directory, split):
     finally:
         h.close()
 
+def undo_split(directory):
+    (directory / 'app_state.h').write_text(
+        'typedef struct AppState { int value; int extra; } AppState;\n'
+    )
+    (directory / 'app.c').write_text('''#include "fastc.h"
+#include "app_state.h"
+void draw(App *app, AppState *st) {
+    if (key_went_down(&app->input, '1')) {
+        undo_push(app, &st->value, sizeof(st->value));
+        st->value += 10;
+        undo_commit(app);
+    }
+    if (key_went_down(&app->input, '2')) {
+        undo_push(app, &st->value, sizeof(st->value));
+        st->value += 100;
+        undo_commit(app);
+    }
+}
+''')
+    h = Host(directory, True)
+    try:
+        def val():
+            return int(re.search(r'value = (-?\d+)', h.ok('dump state'))[1])
+        def chord(key, shift=False):
+            h.ok('input keydown ctrl')
+            if shift:
+                h.ok('input keydown shift')
+            h.ok('input key ' + key)
+            h.ok('step 1')
+            if shift:
+                h.ok('input keyup shift')
+            h.ok('input keyup ctrl')
+            h.ok('step 1')
+
+        # Pre-checkpoint edits, cross checkpoint boundary, then post-checkpoint edit.
+        h.ok('input key 1'); h.ok('step 1')
+        h.ok('input key 2'); h.ok('step 1')
+        assert val() == 110
+        h.ok('step 64')
+        h.ok('input key 1'); h.ok('step 1')
+        assert val() == 120
+
+        # Restart restores checkpoint + undo sidecar and replays post-checkpoint input.
+        h.ok('guest_restart')
+        assert val() == 120
+        chord('z')
+        assert val() == 110, 'post-checkpoint undo failed after guest_restart'
+        chord('z')
+        assert val() == 10, 'pre-checkpoint undo failed after guest_restart'
+        chord('z')
+        assert val() == 0
+        chord('y')
+        assert val() == 10
+        chord('z', shift=True)
+        assert val() == 110
+
+        # Pause/rewind/replay preserves checkpoint undo sidecar.
+        h.ok('pause')
+        h.ok('rewind')
+        h.ok('replay')
+        h.ok('resume')
+        assert val() == 110
+        chord('z')
+        assert val() == 10
+
+        # Reload clears undo history; new edits after reload still undo cleanly.
+        h.ok('reload force')
+        assert val() == 10
+        chord('z')
+        assert val() == 10, 'undo history survived reload'
+        h.ok('input key 2'); h.ok('step 1')
+        assert val() == 110
+        chord('z')
+        assert val() == 10
+    finally:
+        h.close()
+        (directory / 'app_state.h').write_text(STATE)
+        (directory / 'app.c').write_text(APP)
+
 def main():
     SCRATCH.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='recovery-', dir=SCRATCH) as tmp:
@@ -168,6 +247,7 @@ def main():
         (directory / 'app_state.h').write_text(STATE)
         (directory / 'app.c').write_text(APP)
         normal(directory)
+        undo_split(directory)
         # Autonomous ticks also advance between commands. Change on every tick.
         (directory / 'app.c').write_text('''#include "fastc.h"
 #include "app_state.h"

@@ -204,6 +204,8 @@ internal void spawn_piece(App *app, AppState *st, S32 type) {
 }
 
 internal void reset_game(App *app, AppState *st) {
+    /* Only explicit restarts are reversible, not setup or gameplay ticks. */
+    if (st->initialized) undo_push(app, st, sizeof(*st));
     S32 best = st->high_score;
     U32 seed = st->rng_state ? st->rng_state : 0x5EED1234u;
     F32 fpx = (st->font_px > 0.0f) ? st->font_px : 16.0f;
@@ -528,7 +530,7 @@ internal void update_game(App *app, AppState *st, const FrameInput *in) {
     if (key_went_down(in, KEY_UP) || key_went_down(in, 'x') || key_went_down(in, 'w')) {
         if (try_rotate(app, st, 1)) sfx_rotate(app, st);
     }
-    if (key_went_down(in, 'z')) {
+    if (!get_held_modifier_ctrl(in) && key_went_down(in, 'z')) {
         if (try_rotate(app, st, -1)) sfx_rotate(app, st);
     }
 
@@ -655,9 +657,14 @@ internal mu_Color piece_color(S32 type, B32 dim) {
 /* Flat colored cells replace the old canvas bevels and overlay drawing. */
 void draw(App *app, AppState *st) {
     FrameInput *in = &app->input;
-    if (in->font_inc) st->font_px = Clamp(12, st->font_px + 2, 26);
-    if (in->font_dec) st->font_px = Clamp(12, st->font_px - 2, 26);
-    if (in->font_reset) st->font_px = 16;
+    F32 font_px = st->font_px;
+    if (in->font_inc) font_px = Clamp(12, font_px + 2, 26);
+    if (in->font_dec) font_px = Clamp(12, font_px - 2, 26);
+    if (in->font_reset) font_px = 16;
+    if (font_px != st->font_px) {
+        undo_push(app, &st->font_px, sizeof(st->font_px));
+        st->font_px = font_px;
+    }
     app->text.size = st->font_px;
     S32 target_w = Clamp(4, st->cfg_board_w, 20);
     S32 target_h = Clamp(6, st->cfg_board_h, 32);
@@ -723,8 +730,8 @@ void draw(App *app, AppState *st) {
         const char *banners[6] = {"", "SINGLE", "DOUBLE", "TRIPLE", "TETRIS", "B2B TETRIS"};
         ui_label(app, "banner", "%s x%d", banners[Clamp(0,st->banner_kind,5)], st->banner_combo + 1);
     }
-    if (ui_clicked(app, ui_button(app, "pause", "%s", st->paused ? "Resume" : "Pause"))) st->paused = !st->paused;
-    if (ui_clicked(app, ui_button(app, "restart", "New game"))) reset_game(app, st);
+    if (ui_signal(app, ui_button(app, "pause", "%s", st->paused ? "Resume" : "Pause")).pressed) st->paused = !st->paused;
+    if (ui_signal(app, ui_button(app, "restart", "New game")).pressed) reset_game(app, st);
     ui_label(app, "keys1", "Arrows / A,D: move");
     ui_label(app, "keys2", "Up / X / W, Z: rotate");
     ui_label(app, "keys3", "Down / S: soft drop");

@@ -1037,6 +1037,7 @@ static void bind_host_mu_symbols(TCCState *s) {
     SYM(ui_px); SYM(ui_fill); SYM(ui_percent); SYM(ui_text_size); SYM(ui_children_size);
     SYM(ui_column); SYM(ui_row); SYM(ui_button); SYM(ui_label); SYM(ui_checkbox);
     SYM(app_rect);
+    SYM(undo_push); SYM(undo_commit);
     SYM(ui_slider); SYM(ui_textbox); SYM(ui_focus); SYM(ui_progress); SYM(ui_begin); SYM(ui_end);
     SYM(ui_push_size); SYM(ui_pop_size); SYM(ui_signal); SYM(ui_clicked);
     SYM(mu_init); SYM(mu_begin); SYM(mu_end); SYM(mu_set_focus);
@@ -1092,6 +1093,7 @@ static void fastc_prepare_context(mu_Context *ctx) {
 static void fastc_plugin_init(void *state, mu_Context *ctx, const HostAPI *host) {
     fastc_prepare_context(ctx);
     fastc_init(&g_rt.app, ctx, host);
+    undo_bind(&g_rt.app,state,g_rt.app_state_sz);
     jit_register_bounds(g_rt.active_gen, state, g_rt.app_state_sz, ctx, host, &g_rt.frame_arena);
     if (g_rt.procs.setup) g_rt.procs.setup(&g_rt.app, state);
     fastc_keep_title();
@@ -1101,6 +1103,7 @@ static void fastc_plugin_reload(void *state, mu_Context *ctx, const HostAPI *hos
     if (!g_rt.app.ui) fastc_init(&g_rt.app, ctx, host);
     fastc_prepare_context(ctx);
     fastc_reset_ui(&g_rt.app);
+    undo_bind(&g_rt.app,state,g_rt.app_state_sz);
     jit_register_bounds(g_rt.active_gen, state, g_rt.app_state_sz, ctx, host, &g_rt.frame_arena);
 }
 static FrameOutput fastc_plugin_step(void *state, Arena *arena, mu_Context *ctx,
