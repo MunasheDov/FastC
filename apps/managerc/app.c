@@ -130,22 +130,36 @@ static void scrollbar(App *app, Thumb t) {
     ui_end(app);
 }
 
-static void files(App *app, AppState *st, const ProjectAPI *api, int width, int height, int hovered, int locked) {
+#include "views.h"
+
+static void files(App *app, AppState *st, const ProjectAPI *api,
+                  int pane_x, int pane_y, int width, int height,
+                  int hovered, int locked, int include_pane_header,
+                  int pane_index, PaneHeaderAction *out_action) {
     const ProjectView *v = api->view;
     String8 dir = str8_cstring(v->directory);
-    band(app,"navigation",32,4);
+    if (include_pane_header) {
+        pane_header_begin(app, st, pane_index, locked);
+    } else {
+        band(app,"navigation",32,4);
+    }
     int root = action(app,ui_button(app,"root","Root"),48,0,locked);
     int up = action(app,ui_button(app,"up","Up"),36,0,locked);
     UIWidget *cwd = ui_label(app,"dir","/%s",v->directory);
     style(cwd,0,24,6,CHROME_BG);
     cwd->flags |= UI_ELLIPSIS;
     cwd->color = MUTED_FG;
-    ui_end(app);
+    if (include_pane_header) {
+        PaneHeaderAction act = pane_header_end(app, st, pane_index, locked);
+        if (out_action) *out_action = act;
+    } else {
+        ui_end(app);
+    }
     int count = v->entry_count;
     int rows = Clamp(1,(height-56)/24,96);
 
     int move = 0, activate = 0;
-    if (!locked && !st->source_focus) {
+    if (!locked && !st->source_focus && !include_pane_header) {
         up |= pressed(app,KEY_BACKSPACE) || pressed(app,KEY_LEFT);
         move = pressed(app,KEY_DOWN)-pressed(app,KEY_UP);
         activate = key_went_down(&app->input,KEY_ENTER) || key_went_down(&app->input,KEY_RIGHT);
@@ -160,7 +174,7 @@ static void files(App *app, AppState *st, const ProjectAPI *api, int width, int 
     if (move || activate || root || up) st->files_px = st->files_velocity = 0;
     st->cursor = Clamp(0,st->cursor+move,Max(0,count-1));
     if (move || activate) st->files_offset = Clamp(st->cursor-rows+1,st->files_offset,st->cursor);
-    Thumb thumb = scroll(app,st,FilesDrag,10+width,81,Max(1,height-56),count*24,24,
+    Thumb thumb = scroll(app,st,FilesDrag,pane_x+width,pane_y+34,Max(1,height-56),count*24,24,
                          hovered,&st->files_offset,&st->files_px,&st->files_velocity);
     UIWidget *area = ui_row(app,"area");
     style(area,0,0,0,PANEL_BG);
@@ -208,6 +222,21 @@ static void files(App *app, AppState *st, const ProjectAPI *api, int width, int 
 #include "treemap_view.h"
 #include "palette.h"
 
+static PaneHeaderAction placeholder_pane(App *app, AppState *st, int pane_index,
+                                         const char *subtitle, int locked) {
+    pane_header_begin(app, st, pane_index, locked);
+    UIWidget *sp = ui_label(app, "ph_sp", "");
+    sp->width = ui_fill();
+    PaneHeaderAction act = pane_header_end(app, st, pane_index, locked);
+    UIWidget *body = ui_column(app, "ph_body");
+    style(body, 0, 0, 12, SUNKEN_BG);
+    ui_begin(app, body);
+    UIWidget *lbl = ui_label(app, "ph_lbl", "%s", subtitle);
+    lbl->color = MUTED_FG;
+    ui_end(app);
+    return act;
+}
+
 static void sync_tokens(AppState *st, const ProjectView *v) {
     int len = v->selected[0] ? (int)v->length : 0;
     tok_rebuild(v);
@@ -237,6 +266,7 @@ void draw(App *app, AppState *st) {
     }
     const ProjectView *v = api->view;
     sync_tokens(st, v);
+    pane_ensure_init(st);
     if (st->pending && v->revision != st->open_revision && v->open_result) {
         st->pending = 0;
         st->failed = v->open_result < 0;
@@ -248,9 +278,19 @@ void draw(App *app, AppState *st) {
             st->hidden_count = 0;
             st->nav_len = 0;
             st->nav_pos = 0;
+            for (int index = 0; index < PANE_MAX; ++index) {
+                st->pane_zoom[index] = 0;
+                st->pane_scroll[index] = 0;
+            }
         }
     }
     treemap_preferences_hydrate(st, v);
+    int primary_tm = pane_primary_treemap(st);
+    if (primary_tm >= 0 && primary_tm < PANE_MAX) {
+        st->pane_metric[primary_tm] = st->metric;
+        st->pane_color[primary_tm] = st->color_mode;
+        st->pane_zoom[primary_tm] = st->treemap_zoom;
+    }
     band(app,"toolbar",36,6);
     int open = action(app,ui_button(app,"open","Open  Ctrl+O"),108,1,st->modal);
     int recent = action(app,ui_button(app,"recent","Recent"),64,0,st->modal);
@@ -302,71 +342,96 @@ void draw(App *app, AppState *st) {
     int split = Clamp(minimum,st->split ? st->split : Min(280,width/4),maximum);
     int remain = Max(1,inner_w-split-Divider);
 
-    int src_w = 0, tm_w = remain;
-    if (st->show_source) {
-        int src_max = Max(1,remain-Divider-200);
-        int src_min = Min(200,src_max);
-        src_w = Clamp(src_min,st->source_split ? st->source_split : Max(src_min,remain*42/100),src_max);
-        tm_w = Max(1,remain-Divider-src_w);
-    }
-
     int inside = !workspace_locked && app->input.mouse_y >= 47 && app->input.mouse_y < (float)(47+height);
     int mx = (int)app->input.mouse_x;
+    int my = (int)app->input.mouse_y;
     int down = mouse_button_went_down(&app->input,MOUSE_BUTTON_LEFT);
     if (st->modal || (!down && !mouse_button_is_held(&app->input,MOUSE_BUTTON_LEFT))) {
         if (st->drag == SplitDrag || st->drag == SourceSplitDrag) undo_commit(app);
         st->drag = 0;
+        st->pane_drag_node = -1;
     }
     int div1_x = 10+split;
-    int div2_x = 10+split+Divider+tm_w;
+    int ws_x = div1_x + Divider;
+    pane_compute_layout(st, ws_x, 47, remain, height);
+
     int divider = inside && mx >= div1_x && mx < div1_x+Divider;
-    int divider2 = st->show_source && inside && mx >= div2_x && mx < div2_x+Divider;
+    int hit_split_node = -1;
+    for (int index = 0; index < g_workspace.split_count; ++index) {
+        int snode = g_workspace.split_order[index];
+        if (inside &&
+            mx >= g_workspace.div_x[snode] && mx < g_workspace.div_x[snode] + g_workspace.div_w[snode] &&
+            my >= g_workspace.div_y[snode] && my < g_workspace.div_y[snode] + g_workspace.div_h[snode]) {
+            hit_split_node = snode;
+            break;
+        }
+    }
+
     if (divider && down) {
         st->drag = SplitDrag;
         st->grab = mx-split;
         undo_push(app,&st->split,sizeof(st->split));
-    } else if (divider2 && down) {
+    } else if (hit_split_node >= 0 && down) {
         st->drag = SourceSplitDrag;
-        st->grab = (width-10-mx)-src_w;
-        undo_push(app,&st->source_split,sizeof(st->source_split));
+        st->pane_drag_node = hit_split_node;
+        undo_push(app, &st->pane_ratio[hit_split_node], sizeof(st->pane_ratio[hit_split_node]));
+        undo_push(app, &st->source_split, sizeof(st->source_split));
     }
+
     if (st->drag == SplitDrag) {
         int next = Clamp(minimum,mx-st->grab,maximum);
         if (next != split) {
             split = st->split = next;
             remain = Max(1,inner_w-split-Divider);
-            if (st->show_source) {
-                int src_max = Max(1,remain-Divider-200);
-                int src_min = Min(200,src_max);
-                src_w = Clamp(src_min,st->source_split ? st->source_split : Max(src_min,remain*42/100),src_max);
-                tm_w = Max(1,remain-Divider-src_w);
-            } else {
-                tm_w = remain;
-            }
+            div1_x = 10+split;
+            ws_x = div1_x + Divider;
+            pane_compute_layout(st, ws_x, 47, remain, height);
         }
-    } else if (st->drag == SourceSplitDrag && st->show_source) {
-        int src_max = Max(1,remain-Divider-200);
-        int src_min = Min(200,src_max);
-        int next = Clamp(src_min,(width-10-mx)-st->grab,src_max);
-        if (next != src_w) {
-            src_w = st->source_split = next;
-            tm_w = Max(1,remain-Divider-src_w);
+    } else if (st->drag == SourceSplitDrag && st->pane_drag_node >= 0 && st->pane_drag_node < PANE_MAX) {
+        int snode = st->pane_drag_node;
+        int skind = st->pane_kind[snode];
+        if (skind == PANE_SPLIT_H) {
+            int usable = Max(2, g_workspace.rect_w[snode] - Divider);
+            int rel_x = mx - g_workspace.rect_x[snode] - Divider / 2;
+            st->pane_ratio[snode] = Clamp(0.15f, (float)rel_x / (float)usable, 0.85f);
+            int right_child = st->pane_right[snode];
+            if (snode == st->pane_root && right_child >= 0 && right_child < PANE_MAX &&
+                st->pane_kind[right_child] == PANE_LEAF && st->pane_view[right_child] == VIEW_SOURCE) {
+                int left_w = (int)((float)usable * st->pane_ratio[snode] + 0.5f);
+                st->source_split = Max(200, usable - left_w);
+            }
+            pane_compute_layout(st, ws_x, 47, remain, height);
+        } else if (skind == PANE_SPLIT_V) {
+            int usable = Max(2, g_workspace.rect_h[snode] - Divider);
+            int rel_y = my - g_workspace.rect_y[snode] - Divider / 2;
+            st->pane_ratio[snode] = Clamp(0.15f, (float)rel_y / (float)usable, 0.85f);
+            pane_compute_layout(st, ws_x, 47, remain, height);
         }
     }
-    if (inside && down && !divider && !divider2) {
-        st->source_focus = st->show_source && mx >= 10+split+Divider+tm_w+Divider;
+
+    if (inside && down && !divider && hit_split_node < 0) {
+        if (mx < div1_x) {
+            st->source_focus = 0;
+        } else {
+            for (int index = 0; index < g_workspace.leaf_count; ++index) {
+                int leaf = g_workspace.leaf_order[index];
+                if (mx >= g_workspace.rect_x[leaf] && mx < g_workspace.rect_x[leaf] + g_workspace.rect_w[leaf] &&
+                    my >= g_workspace.rect_y[leaf] && my < g_workspace.rect_y[leaf] + g_workspace.rect_h[leaf]) {
+                    st->active_pane = leaf;
+                    st->source_focus = (st->pane_view[leaf] == VIEW_SOURCE);
+                    break;
+                }
+            }
+        }
     }
     if (!workspace_locked && pressed(app,KEY_TAB) && st->show_source) st->source_focus = !st->source_focus;
     if (!workspace_locked && key_is_held(&app->input,KEY_CTRL) && pressed(app,'f')) {
-        int was_shown = st->show_source;
         manager_execute_command(app, st, api, CMD_FIND_IN_FILE, 0);
-        if (!was_shown && st->show_source) {
-            int src_max = Max(1,remain-Divider-200);
-            int src_min = Min(200,src_max);
-            src_w = Clamp(src_min,st->source_split ? st->source_split : Max(src_min,remain*42/100),src_max);
-            tm_w = Max(1,remain-Divider-src_w);
-        }
+        pane_compute_layout(st, ws_x, 47, remain, height);
     }
+
+    primary_tm = pane_primary_treemap(st);
+    tm_release_stale_slots(st);
 
     UIWidget *body = ui_row(app,"workspace");
     style(body,0,0,0,SEAM_BG);
@@ -376,7 +441,7 @@ void draw(App *app, AppState *st) {
     UIWidget *left = ui_column(app,"files");
     style(left,split,0,0,PANEL_BG);
     ui_begin(app,left);
-    files(app,st,api,split,height,inside && mx >= 10 && mx < div1_x,workspace_locked);
+    files(app,st,api,10,47,split,height,inside && mx >= 10 && mx < div1_x,workspace_locked,0,-1,0);
     ui_end(app);
     g_div1_hot = divider || st->drag == SplitDrag;
     UIWidget *div1 = ui_column(app,"divider");
@@ -384,26 +449,101 @@ void draw(App *app, AppState *st) {
     div1->custom_draw = splitter_draw;
     div1->draw_data = &g_div1_hot;
 
-    UIWidget *center = ui_column(app,"treemap");
-    style(center,st->show_source ? tm_w : 0,0,0,PANEL_BG);
-    ui_begin(app,center);
-    treemap_pane(app,st,api,10+split+Divider,47,tm_w,height,live_metric,live_color,!workspace_locked && !st->drag);
-    ui_end(app);
+    /* Strictly iterative post-order UI emission of the arbitrary binary split tree. */
+    int pending_action_pane = -1;
+    PaneHeaderAction pending_action = {0};
+    int emit_node[PANE_MAX * 4];
+    U8 emit_phase[PANE_MAX * 4];
+    int emit_top = 0;
+    emit_node[emit_top] = st->pane_root;
+    emit_phase[emit_top] = 0;
+    emit_top++;
 
-    if (st->show_source) {
-        g_div2_hot = divider2 || st->drag == SourceSplitDrag;
-        UIWidget *div2 = ui_column(app,"source_divider");
-        style(div2,Divider,0,0,PANEL_BG);
-        div2->custom_draw = splitter_draw;
-        div2->draw_data = &g_div2_hot;
-        UIWidget *right = ui_column(app,"source");
-        style(right,0,0,0,SUNKEN_BG);
-        ui_begin(app,right);
-        int src_left = 10+split+Divider+tm_w+Divider;
-        source(app,st,v,src_w,height,inside && mx >= src_left && mx < width-10);
-        ui_end(app);
+    int emit_guard = 0;
+    while (emit_top > 0 && emit_guard++ < PANE_MAX * 8) {
+        int node = emit_node[--emit_top];
+        U8 phase = emit_phase[emit_top];
+        if (node < 0 || node >= PANE_MAX) continue;
+        int kind = st->pane_kind[node];
+
+        if (phase == 2) {
+            ui_end(app);
+            continue;
+        }
+        if (phase == 1) {
+            char dkey[64];
+            pane_make_key(dkey, node, "div");
+            int is_vert = (kind == PANE_SPLIT_H);
+            g_pane_splitter_draws[node] = (PaneSplitterDraw){
+                .hot = (hit_split_node == node) || (st->drag == SourceSplitDrag && st->pane_drag_node == node),
+                .vertical = is_vert,
+            };
+            UIWidget *div_widget = ui_column(app, dkey);
+            style(div_widget, is_vert ? Divider : g_workspace.rect_w[node],
+                  is_vert ? g_workspace.rect_h[node] : Divider, 0, PANEL_BG);
+            div_widget->custom_draw = pane_splitter_draw;
+            div_widget->draw_data = &g_pane_splitter_draws[node];
+            continue;
+        }
+
+        if (kind == PANE_LEAF) {
+            int px = g_workspace.rect_x[node];
+            int py = g_workspace.rect_y[node];
+            int pw = g_workspace.rect_w[node];
+            int ph = g_workspace.rect_h[node];
+            int pane_hov = inside && mx >= px && mx < px + pw && my >= py && my < py + ph;
+            int live_view = Clamp(0, st->pane_preview_view[node], VIEW_KIND_COUNT - 1);
+            if (live_view != st->pane_view[node]) {
+                /* Keep live preview synced until pane_header_begin refreshes it. */
+            }
+            char pkey[64];
+            pane_make_key(pkey, node, "leaf");
+            UIWidget *leaf_box = ui_column(app, pkey);
+            style(leaf_box, pw, ph, 0, live_view == VIEW_SOURCE ? SUNKEN_BG : PANEL_BG);
+            ui_begin(app, leaf_box);
+            PaneHeaderAction act = {0};
+            if (live_view == VIEW_TREEMAP) {
+                int is_prim = (node == primary_tm);
+                int tm_metric = is_prim ? live_metric : st->pane_metric[node];
+                int tm_color = is_prim ? live_color : st->pane_color[node];
+                act = treemap_pane(app, st, api, node, is_prim, px, py, pw, ph,
+                                   tm_metric, tm_color, !workspace_locked && !st->drag, workspace_locked);
+            } else if (live_view == VIEW_SOURCE) {
+                act = source(app, st, v, node, px, py, pw, ph, pane_hov, workspace_locked);
+            } else if (live_view == VIEW_GIT_DIFF) {
+                act = placeholder_pane(app, st, node, "Git Diff view", workspace_locked);
+            } else if (live_view == VIEW_METRICS_TABLE) {
+                act = placeholder_pane(app, st, node, "Metrics Table view", workspace_locked);
+            } else {
+                files(app, st, api, px, py, pw, ph, pane_hov, workspace_locked, 1, node, &act);
+            }
+            ui_end(app);
+            if ((act.split_h || act.split_v || act.close_pane) && pending_action_pane < 0) {
+                pending_action_pane = node;
+                pending_action = act;
+            }
+        } else if (kind == PANE_SPLIT_H || kind == PANE_SPLIT_V) {
+            char skey[64];
+            pane_make_key(skey, node, "split");
+            UIWidget *split_box = (kind == PANE_SPLIT_H) ? ui_row(app, skey) : ui_column(app, skey);
+            style(split_box, g_workspace.rect_w[node], g_workspace.rect_h[node], 0, SEAM_BG);
+            split_box->gap = 0;
+            ui_begin(app, split_box);
+            if (emit_top + 4 <= PANE_MAX * 4) {
+                emit_node[emit_top] = node;                    emit_phase[emit_top] = 2; emit_top++;
+                emit_node[emit_top] = st->pane_right[node];    emit_phase[emit_top] = 0; emit_top++;
+                emit_node[emit_top] = node;                    emit_phase[emit_top] = 1; emit_top++;
+                emit_node[emit_top] = st->pane_left[node];     emit_phase[emit_top] = 0; emit_top++;
+            }
+        }
     }
     ui_end(app);
+
+    if (pending_action_pane >= 0) {
+        pane_apply_header_action(app, st, pending_action_pane, pending_action);
+    } else {
+        pane_sync_flags(st);
+    }
     band(app,"footer",24,0);
     UIWidget *status = ui_label(app,"status"," %s",*v->status ? v->status : "Ctrl+P Jump  \xc2\xb7  Ctrl+Shift+P Commands  \xc2\xb7  Ctrl+E Source  \xc2\xb7  Ctrl+F Find  \xc2\xb7  Right-click / H Hide");
     style(status,0,24,6,CHROME_BG);

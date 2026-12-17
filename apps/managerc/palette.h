@@ -28,6 +28,11 @@ typedef enum {
     CMD_QUICK_JUMP,
     CMD_FIND_IN_FILE,
     CMD_REFRESH_GIT,
+    CMD_PANE_SPLIT_RIGHT,
+    CMD_PANE_SPLIT_DOWN,
+    CMD_PANE_CLOSE,
+    CMD_PANE_COMPARE_TREEMAPS,
+    CMD_PANE_SET_VIEW,
 } ManagerCommandId;
 
 typedef struct {
@@ -59,8 +64,17 @@ static const ManagerCommandSpec STATIC_COMMANDS[] = {
     { CMD_HIDE_CURRENT_FOLDER, 0,                   "Filter: Hide Current Folder",     "" },
     { CMD_QUICK_JUMP,          0,                   "Jump: Go to File or Folder",      "Ctrl+P" },
     { CMD_FIND_IN_FILE,        0,                   "Source: Find in File",            "Ctrl+F" },
-    { CMD_OPEN_PROJECT,        0,                   "Project: Open Project",           "Ctrl+O" },
-    { CMD_REFRESH_GIT,         0,                   "Project: Refresh Git Metadata",   "" },
+    { CMD_OPEN_PROJECT,          0,                   "Project: Open Project",           "Ctrl+O" },
+    { CMD_REFRESH_GIT,           0,                   "Project: Refresh Git Metadata",   "" },
+    { CMD_PANE_SPLIT_RIGHT,      0,                   "Pane: Split Right",               "" },
+    { CMD_PANE_SPLIT_DOWN,       0,                   "Pane: Split Down",                "" },
+    { CMD_PANE_CLOSE,            0,                   "Pane: Close Active Pane",         "" },
+    { CMD_PANE_COMPARE_TREEMAPS, 0,                   "Pane: Compare Two Treemaps",      "" },
+    { CMD_PANE_SET_VIEW,         VIEW_TREEMAP,        "Pane: View Treemap",              "" },
+    { CMD_PANE_SET_VIEW,         VIEW_SOURCE,         "Pane: View Source",               "" },
+    { CMD_PANE_SET_VIEW,         VIEW_GIT_DIFF,       "Pane: View Git Diff",             "" },
+    { CMD_PANE_SET_VIEW,         VIEW_METRICS_TABLE,  "Pane: View Metrics Table",        "" },
+    { CMD_PANE_SET_VIEW,         VIEW_FILES,          "Pane: View Files",                "" },
 };
 
 enum {
@@ -173,13 +187,13 @@ static void manager_execute_command(App *app, AppState *state, const ProjectAPI 
             }
         } break;
         case CMD_TOGGLE_SOURCE: {
-            undo_push(app, &state->show_source, sizeof(state->show_source));
-            state->show_source = !state->show_source;
-            undo_commit(app);
-            if (!state->show_source) {
-                state->source_focus = 0;
-                state->finding = 0;
-            }
+            int width = (int)app->input.screen_w;
+            int inner_w = Max(1, width - 20);
+            int maximum = Max(1, inner_w - Divider - 220);
+            int minimum = Min(120, maximum);
+            int split = Clamp(minimum, state->split ? state->split : Min(280, width / 4), maximum);
+            int remain = Max(1, inner_w - split - Divider);
+            pane_toggle_source_view(app, state, remain);
         } break;
         case CMD_TOGGLE_WRAPPERS: {
             undo_push(app, &state->hide_wrappers, sizeof(state->hide_wrappers));
@@ -227,17 +241,68 @@ static void manager_execute_command(App *app, AppState *state, const ProjectAPI 
             palette_open(state, MODAL_QUICK_JUMP);
         } break;
         case CMD_FIND_IN_FILE: {
-            if (!state->show_source) {
-                undo_push(app, &state->show_source, sizeof(state->show_source));
-                state->show_source = 1;
-                undo_commit(app);
-            }
+            int width = (int)app->input.screen_w;
+            int inner_w = Max(1, width - 20);
+            int maximum = Max(1, inner_w - Divider - 220);
+            int minimum = Min(120, maximum);
+            int split = Clamp(minimum, state->split ? state->split : Min(280, width / 4), maximum);
+            int remain = Max(1, inner_w - split - Divider);
+            pane_ensure_source_open(app, state, remain);
             state->finding = 1;
             state->find_all = 1;
             state->source_focus = 1;
         } break;
         case CMD_REFRESH_GIT: {
             if (api->request) api->request("git-refresh");
+        } break;
+        case CMD_PANE_SPLIT_RIGHT: {
+            pane_ensure_init(state);
+            int target = state->active_pane;
+            int next_view = state->pane_view[target] == VIEW_TREEMAP ? VIEW_TREEMAP : VIEW_SOURCE;
+            int created = pane_split_node(app, state, target, PANE_SPLIT_H, next_view, 0.5f);
+            if (created >= 0 && next_view == VIEW_TREEMAP) {
+                state->pane_color[created] = (state->pane_color[target] == COLOR_FILE_TYPE)
+                                             ? COLOR_ACTIVITY_HEAT : COLOR_FILE_TYPE;
+            }
+        } break;
+        case CMD_PANE_SPLIT_DOWN: {
+            pane_ensure_init(state);
+            int target = state->active_pane;
+            int next_view = state->pane_view[target] == VIEW_TREEMAP ? VIEW_METRICS_TABLE : VIEW_GIT_DIFF;
+            pane_split_node(app, state, target, PANE_SPLIT_V, next_view, 0.55f);
+        } break;
+        case CMD_PANE_CLOSE: {
+            pane_ensure_init(state);
+            pane_close_leaf(app, state, state->active_pane);
+        } break;
+        case CMD_PANE_COMPARE_TREEMAPS: {
+            pane_ensure_init(state);
+            int target = state->active_pane;
+            if (state->pane_view[target] != VIEW_TREEMAP) {
+                pane_undo_push(app, state);
+                state->pane_view[target] = VIEW_TREEMAP;
+                state->pane_preview_view[target] = VIEW_TREEMAP;
+                pane_sync_flags(state);
+                undo_commit(app);
+            }
+            int created = pane_split_node(app, state, target, PANE_SPLIT_H, VIEW_TREEMAP, 0.5f);
+            if (created >= 0) {
+                state->pane_color[created] = (state->pane_color[target] == COLOR_FILE_TYPE)
+                                             ? COLOR_ACTIVITY_HEAT : COLOR_FILE_TYPE;
+            }
+        } break;
+        case CMD_PANE_SET_VIEW: {
+            pane_ensure_init(state);
+            int target = state->active_pane;
+            S32 clamped = Clamp(0, argument, VIEW_KIND_COUNT - 1);
+            if (target >= 0 && target < PANE_MAX && state->pane_kind[target] == PANE_LEAF &&
+                state->pane_view[target] != clamped) {
+                pane_undo_push(app, state);
+                state->pane_view[target] = clamped;
+                state->pane_preview_view[target] = clamped;
+                pane_sync_flags(state);
+                undo_commit(app);
+            }
         } break;
         default: break;
     }

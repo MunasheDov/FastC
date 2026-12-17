@@ -317,8 +317,10 @@ static void source_custom_draw(App *app, mu_Rect bounds, void *data) {
     prof_end();
 }
 
-static void source(App *app, AppState *st, const ProjectView *v,
-                   int width, int height, int hovered) {
+static PaneHeaderAction source(App *app, AppState *st, const ProjectView *v,
+                               int pane_index, int pane_x, int pane_y,
+                               int width, int height, int hovered, int locked) {
+    PaneHeaderAction header_action = {0};
     int len = v->selected[0] ? (int)v->length : 0;
     tok_rebuild(v);
     if (st->tok_revision != v->source_revision || !len) {
@@ -343,21 +345,24 @@ static void source(App *app, AppState *st, const ProjectView *v,
     prof_end();
     int viewport = Max(1,height-Header);
     int match = -1;
-    if (st->finding) match = find_bar(app,st,v,columns,total);
-    else {
+    if (st->finding) {
+        match = find_bar(app,st,v,columns,total);
+    } else {
+        pane_header_begin(app, st, pane_index, locked);
         UIWidget *file = len
             ? ui_label(app,"file"," %s  \xc2\xb7  %d tok (%d kw, %d id, %d num, %d str, %d cmt, %d pp)",
                        v->selected, st->tok_total, st->tok_keywords, st->tok_idents,
                        st->tok_numbers, st->tok_strings, st->tok_comments, st->tok_preproc)
             : ui_label(app,"file"," Select a file to inspect");
-        style(file,0,Header,8,CHROME_BG);
+        style(file,0,24,6,CHROME_BG);
         file->flags |= UI_ELLIPSIS | UI_BOLD;
         file->color = len ? LIGHT_FG : MUTED_FG;
+        header_action = pane_header_end(app, st, pane_index, locked);
     }
-    int right = app->input.screen_w-10, top = 47+Header;
-    int x = (int)app->input.mouse_x-(right-width+gutter), y = (int)app->input.mouse_y-top;
+    int right = pane_x + width, top = pane_y + Header;
+    int x = (int)app->input.mouse_x-(pane_x+gutter), y = (int)app->input.mouse_y-top;
     int pos = st->source_offset*Pitch+(int)st->source_px;
-    if (!st->modal) {
+    if (!locked) {
         int page = pressed(app,KEY_PAGEDOWN)-pressed(app,KEY_PAGEUP);
         int line = st->source_focus ? pressed(app,KEY_DOWN)-pressed(app,KEY_UP) : 0;
         int home = pressed(app,KEY_HOME), last = pressed(app,KEY_END);
@@ -389,11 +394,11 @@ static void source(App *app, AppState *st, const ProjectView *v,
         if (mouse_button_went_down(&app->input,MOUSE_BUTTON_LEFT)) st->anchor = at;
         st->caret = at;
     }
-    if (!st->modal && st->source_focus && key_is_held(&app->input,KEY_CTRL)) {
+    if (!locked && st->source_focus && key_is_held(&app->input,KEY_CTRL)) {
         if (!st->finding && pressed(app,'a')) { st->anchor = 0; st->caret = len; }
     }
     int lo = Min(st->anchor,st->caret), hi = Max(st->anchor,st->caret);
-    if (!st->modal && st->source_focus && key_is_held(&app->input,KEY_CTRL) && pressed(app,'c') &&
+    if (!locked && st->source_focus && key_is_held(&app->input,KEY_CTRL) && pressed(app,'c') &&
         lo >= 0 && hi <= len && hi > lo && app->host->set_clipboard) {
         static char text[PROJECT_SOURCE_MAX+1];
         MemoryMove(text,v->source+lo,hi-lo);
@@ -414,4 +419,5 @@ static void source(App *app, AppState *st, const ProjectView *v,
     canvas->draw_data = &g_src_draw;
     scrollbar(app,thumb);
     ui_end(app);
+    return header_action;
 }
