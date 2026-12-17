@@ -25,7 +25,8 @@ enum {
     COLOR_ACTIVITY_HEAT = 2,
     COLOR_RECENCY = 3,
     COLOR_GIT_DIFF = 4,
-    COLOR_MODE_COUNT = 5,
+    COLOR_COUPLING = 5,
+    COLOR_MODE_COUNT = 6,
 };
 
 static const char *const COLOR_LABELS[COLOR_MODE_COUNT] = {
@@ -34,6 +35,7 @@ static const char *const COLOR_LABELS[COLOR_MODE_COUNT] = {
     "Activity heat",
     "Recency",
     "Git diff",
+    "Coupling",
 };
 
 enum {
@@ -71,6 +73,7 @@ typedef struct {
     int palettes_initialized;
     mu_Color heat_ramp[TREEMAP_COLOR_LUT_SIZE];
     mu_Color recency_ramp[TREEMAP_COLOR_LUT_SIZE];
+    mu_Color coupling_ramp[TREEMAP_COLOR_LUT_SIZE];
     mu_Color git_diff_colors[5];
     FileTypeColorSlot filetype_color_cache[TREEMAP_COLOR_CACHE_CAP];
     DirectoryColorSlot directory_color_cache[TREEMAP_COLOR_CACHE_CAP];
@@ -275,6 +278,26 @@ static void treemap_init_palettes(void) {
     g_tm.git_diff_colors[PROJECT_GIT_ADDED]     = oklch_to_srgb(0.54f, 0.135f, tm_deg_to_rad(152.0f), 255);
     g_tm.git_diff_colors[PROJECT_GIT_UNTRACKED] = oklch_to_srgb(0.52f, 0.115f, tm_deg_to_rad(226.0f), 255);
     g_tm.git_diff_colors[PROJECT_GIT_CONFLICT]  = oklch_to_srgb(0.54f, 0.175f, tm_deg_to_rad(28.0f), 255);
+
+    /* Coupling ramp: isolated slate -> cool blue -> violet -> hub coral. */
+    Oklab coupling_stops[4] = {
+        oklab_from_lch(0.30f, 0.015f, tm_deg_to_rad(252.0f)),
+        oklab_from_lch(0.41f, 0.072f, tm_deg_to_rad(222.0f)),
+        oklab_from_lch(0.51f, 0.135f, tm_deg_to_rad(315.0f)),
+        oklab_from_lch(0.59f, 0.170f, tm_deg_to_rad(15.0f)),
+    };
+    for (int index = 0; index < TREEMAP_COLOR_LUT_SIZE; ++index) {
+        F32 position = (F32)index / (F32)(TREEMAP_COLOR_LUT_SIZE - 1);
+        Oklab sample;
+        if (position <= 0.33f) {
+            sample = oklab_mix_struct(coupling_stops[0], coupling_stops[1], position / 0.33f);
+        } else if (position <= 0.68f) {
+            sample = oklab_mix_struct(coupling_stops[1], coupling_stops[2], (position - 0.33f) / 0.35f);
+        } else {
+            sample = oklab_mix_struct(coupling_stops[2], coupling_stops[3], (position - 0.68f) / 0.32f);
+        }
+        g_tm.coupling_ramp[index] = oklab_to_srgb(sample, 255);
+    }
 }
 
 static const char *git_status_label(unsigned char status) {
@@ -350,6 +373,16 @@ static mu_Color tm_file_base_color(const ProjectView *v, const ProjectTreeNode *
         if (!v || !v->git_available) return g_tm.git_diff_colors[PROJECT_GIT_NONE];
         int status = Clamp(0, (int)n->git_status, PROJECT_GIT_CONFLICT);
         return g_tm.git_diff_colors[status];
+    }
+
+    if (color_mode == COLOR_COUPLING) {
+        unsigned max_score = v ? (v->max_fan_in * 2u + v->max_fan_out) : 0u;
+        unsigned score = (unsigned)n->fan_in * 2u + (unsigned)n->fan_out;
+        if (max_score == 0u || score == 0u) return g_tm.coupling_ramp[0];
+        F32 ratio = oklab__log2f(1.0f + (F32)score) / oklab__log2f(1.0f + (F32)max_score);
+        int bucket = Clamp(1, (int)(Clamp(0.0f, ratio, 1.0f) * (F32)(TREEMAP_COLOR_LUT_SIZE - 1) + 0.5f),
+                           TREEMAP_COLOR_LUT_SIZE - 1);
+        return g_tm.coupling_ramp[bucket];
     }
 
     if (color_mode == COLOR_DIRECTORY) {
@@ -911,6 +944,15 @@ static void tm_rebuild_layout(App *app, const ProjectView *v, const AppState *st
                                         g_tm.tile_sub[i], (int)sizeof(g_tm.tile_sub[i]));
                 } else if (color_mode == COLOR_GIT_DIFF && v->git_available && pn->git_status != PROJECT_GIT_NONE) {
                     sb_cstr(&sb, git_status_label(pn->git_status));
+                } else if (color_mode == COLOR_COUPLING) {
+                    if (pn->fan_in == 0 && pn->fan_out == 0) {
+                        sb_cstr(&sb, "isolated");
+                    } else {
+                        sb_u64(&sb, (U64)pn->fan_in);
+                        sb_cstr(&sb, " in \xc2\xb7 ");
+                        sb_u64(&sb, (U64)pn->fan_out);
+                        sb_cstr(&sb, " out");
+                    }
                 } else {
                     char mtxt[32];
                     tm_format_metric((unsigned)t->weight, metric, mtxt, sizeof(mtxt));
@@ -1400,6 +1442,13 @@ static void treemap_pane(App *app, AppState *st, const ProjectAPI *api,
         sb_cstr(&rb, btxt);
         sb_cstr(&rb, " ("); sb_u64(&rb, (U64)(U32)(pct10 / 10)); sb_char(&rb, '.');
         sb_u64(&rb, (U64)(U32)(pct10 % 10)); sb_cstr(&rb, "%)");
+        if (in->fan_in > 0 || in->fan_out > 0 || live_color == COLOR_COUPLING) {
+            sb_cstr(&rb, "   \xc2\xb7   ");
+            sb_u64(&rb, (U64)in->fan_in);
+            sb_cstr(&rb, " in / ");
+            sb_u64(&rb, (U64)in->fan_out);
+            sb_cstr(&rb, " out");
+        }
 
         if (v->git_available) {
             sb_cstr(&rb, "   \xc2\xb7   ");
@@ -1426,7 +1475,7 @@ static void treemap_pane(App *app, AppState *st, const ProjectAPI *api,
         info->color = g_tm.hover_node >= 0 ? LIGHT_FG : MUTED_FG;
     } else {
         const char *fallback = " Click folder: zoom  \xc2\xb7  Right-click / H: hide  \xc2\xb7  Mouse Back/Fwd: history";
-        if (live_color >= COLOR_ACTIVITY_HEAT && !v->git_available) {
+        if (live_color >= COLOR_ACTIVITY_HEAT && live_color <= COLOR_GIT_DIFF && !v->git_available) {
             fallback = v->git_scanning ? " Scanning Git history\xe2\x80\xa6" : " Not a Git repository";
         }
         UIWidget *hint = ui_label(app, "tm_info", "%s", fallback);

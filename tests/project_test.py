@@ -365,20 +365,21 @@ with tempfile.TemporaryDirectory() as tmp:
                         subprocess.run(['git', '-C', str(git_root), *args], check=True,
                                        env=git_env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                     git('init')
-                    (git_root / 'hot.c').write_text('int hot(void) {\n  return 1;\n}\n' * 8)
-                    (git_root / 'cold.c').write_text('int cold(void) {\n  return 0;\n}\n' * 8)
-                    git('add', 'hot.c', 'cold.c')
+                    (git_root / 'util.h').write_text('int util_add(int a, int b);\n' * 10)
+                    (git_root / 'hot.c').write_text('#include "util.h"\nint hot(void) {\n  return 1;\n}\n' * 8)
+                    (git_root / 'cold.c').write_text('#include "util.h"\nint cold(void) {\n  return 0;\n}\n' * 8)
+                    git('add', 'util.h', 'hot.c', 'cold.c')
                     git('commit', '-m', 'Initial commit')
-                    (git_root / 'hot.c').write_text('int hot(void) {\n  return 2;\n}\n' * 12)
+                    (git_root / 'hot.c').write_text('#include "util.h"\nint hot(void) {\n  return 2;\n}\n' * 12)
                     git('add', 'hot.c')
                     git('commit', '-m', 'Second change')
                     pkg = git_root / 'engine'
                     pkg.mkdir()
-                    (pkg / 'renderer.c').write_text('void draw_scene(void) {}\n' * 6)
+                    (pkg / 'renderer.c').write_text('#include "../util.h"\nvoid draw_scene(void) {}\n' * 6)
                     git('add', 'engine/renderer.c')
                     git('commit', '-m', 'Add engine renderer')
                     # Leave 1 modified, 1 staged new, and 1 untracked file.
-                    (git_root / 'hot.c').write_text('int hot(void) {\n  return 3;\n}\n' * 14)
+                    (git_root / 'hot.c').write_text('#include "util.h"\nint hot(void) {\n  return 3;\n}\n' * 14)
                     (git_root / 'staged.c').write_text('int staged(void) {\n  return 4;\n}\n' * 10)
                     git('add', 'staged.c')
                     (git_root / 'scratch.c').write_text('int scratch(void) {\n  return 5;\n}\n' * 10)
@@ -386,11 +387,15 @@ with tempfile.TemporaryDirectory() as tmp:
                     cmd('project open ' + str(git_root))
                     cmd('project git-sync')
                     cmd('step 1')
+                    tree_info = cmd('project tree')
+                    assert 'max_fan_in=3 max_fan_out=1' in tree_info, tree_info
+                    assert any(p.name.startswith('metrics-') and p.name.endswith('.bin')
+                               for p in (Path(tmp) / 'state' / 'managerc').iterdir())
                     git_info = cmd('project git')
                     assert 'available=1 scanning=0' in git_info, git_info
                     assert 'max_commits=2 modified=1 added=1 untracked=1 conflicts=0 authors=1' in git_info, git_info
 
-                    # Live-preview Activity heat (2), Recency (3), Git diff (4) and Esc revert.
+                    # Live-preview Activity heat (2), Recency (3), Git diff (4), Coupling (5) and Esc revert.
                     cmd('input click-widget color_mode')
                     cmd('step 1')
                     cmd('input hover-widget color_mode:Activity heat')
@@ -405,6 +410,11 @@ with tempfile.TemporaryDirectory() as tmp:
                     assert state_fields()['preview_color'] == '4', state_fields()
                     diff_txt = cmd('dump layout text')
                     assert 'Modified' in diff_txt and 'Added' in diff_txt and 'Untracked' in diff_txt, diff_txt
+                    cmd('input hover-widget color_mode:Coupling')
+                    cmd('step 1')
+                    assert state_fields()['preview_color'] == '5', state_fields()
+                    coupling_txt = cmd('dump layout text')
+                    assert '3 in' in coupling_txt and '1 out' in coupling_txt, coupling_txt
                     cmd('input key esc')
                     cmd('step 1')
                     assert state_fields()['preview_color'] == state_fields()['color_mode']
