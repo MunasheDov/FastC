@@ -27,7 +27,11 @@ void ctl_write_help(FILE *out, const char *topic) {
             "  step <N> [dt_ms]              Run N deterministic frames immediately (default dt=16.67ms)\n"
             "  eval <C snippet>              Only --no-split; use probe set for split observers\n"
             "  input click <x> <y>           Inject left mouse click (went_down+went_up) at window coordinates\n"
+            "  input rclick <x> <y>          Inject right mouse click at window coordinates\n"
             "  input click-widget <key|lbl>  Resolve live widget center by key or label and inject left click\n"
+            "  input move <x> <y>            Move mouse pointer to window coordinates (hover/preview)\n"
+            "  input hover-widget <key|lbl>  Resolve live widget center by key or label and move pointer there\n"
+            "  input nav back|forward        Inject mouse Back/Forward navigation event (buttons 8/9, Alt+Left/Right)\n"
             "  input mousedown|mouseup <x> <y> Inject left mouse press / release (held state persists)\n"
             "  input scroll <dx> <dy>        Inject scroll wheel delta (also forwarded to microui)\n"
             "  input key|keydown|keyup <k>   Inject key tap, hold, or release (left,right,up,down,pageup,pagedown,home,end,delete,space,enter,esc,backspace,tab,shift,ctrl,alt,a-z,0-9)\n"
@@ -80,7 +84,7 @@ void ctl_write_help(FILE *out, const char *topic) {
     } else if (strcmp(topic, "probe") == 0) {
         fprintf(out, "OK cmd=probe\n  syntax: probe set <slot:0..7> <max_hits> <C statements returning B32> | probe list | probe clear [slot]\n  vars:   AppState *st, FrameInput *in, InputPrev prev, StrBuf *out (append hit text)\n  example: probe set 0 5 if (st->score > 1000) { sb_cstr(out, \"score high\"); return 1; }\nEND\n");
     } else if (strcmp(topic, "input") == 0) {
-        fprintf(out, "OK cmd=input\n  syntax: input click <x> <y> | input click-widget <key|label> | input mousedown|mouseup <x> <y> | input scroll <dx> <dy> | input key|keydown|keyup <name> | input text <str>\n  example: input click-widget increment\nEND\n");
+        fprintf(out, "OK cmd=input\n  syntax: input click <x> <y> | input click-widget <key|label> | input move <x> <y> | input hover-widget <key|label> | input mousedown|mouseup <x> <y> | input scroll <dx> <dy> | input key|keydown|keyup <name> | input text <str>\n  example: input click-widget increment\nEND\n");
     } else if (strcmp(topic, "audio_stats") == 0 || strcmp(topic, "audio_tone") == 0 || strcmp(topic, "audio_dump") == 0) {
         fprintf(out, "OK cmd=audio\n  syntax: audio_stats | audio_tone <hz> <ms> <vol> | audio_dump <path.wav>\nEND\n");
     } else if (strcmp(topic, "warnings") == 0) {
@@ -445,6 +449,19 @@ int cmd_execute_line(char *cmd_line, FILE *reply, FrameInput *in_template, Input
             fprintf(reply,"OK revision=%llu bytes=%u status=%s\nroot=%s\ndirectory=%s\nselected=%s\nsuggestions=%d first=%s\nopen_result=%d\n",
                     v->revision,v->length,v->status,v->root,v->directory,v->selected,
                     v->suggestion_count,v->suggestions[0],v->open_result);
+        else if (!strcmp(op,"tree")) {
+            unsigned tb = v->tree_count > 0 ? v->tree[0].bytes : 0;
+            unsigned tl = v->tree_count > 0 ? v->tree[0].lines : 0;
+            unsigned tc = v->tree_count > 0 ? v->tree[0].code_lines : 0;
+            unsigned ts = v->tree_count > 0 ? v->tree[0].statements : 0;
+            fprintf(reply,"OK tree_count=%d truncated=%d bytes=%u lines=%u code_lines=%u statements=%u\n",
+                    v->tree_count,v->tree_truncated,tb,tl,tc,ts);
+        }
+        else if (!strcmp(op,"colors")) {
+            fprintf(reply,"OK hue_rules=%d\n",v->hue_rule_count);
+            for (int i = 0; i < v->hue_rule_count; ++i)
+                fprintf(reply,"HUE %s %.1f %.3f\n",v->hue_rules[i].ext,v->hue_rules[i].hue_deg,v->hue_rules[i].chroma);
+        }
         else if (g_rt.timeline_paused || !host_supervisor_alive()) fprintf(reply,"ERR project_not_live\n");
         else if (project_request(op)) fprintf(reply,"OK project_updated next_tick=1\n");
         else fprintf(reply,"ERR project %s\n",project_current()->status);
@@ -833,6 +850,54 @@ int cmd_execute_line(char *cmd_line, FILE *reply, FrameInput *in_template, Input
         } else {
             fprintf(reply, "ERR unknown_probe_sub got=%s valid=set,list,clear hint=\"help probe\"\n", sub);
         }
+    } else if (strncmp(cmd_line, "input move ", 11) == 0) {
+        int cx = 0, cy = 0;
+        if (sscanf(cmd_line + 11, "%d %d", &cx, &cy) == 2) {
+            g_rt.mouse_pos.x = (float)cx;
+            g_rt.mouse_pos.y = (float)cy;
+            mu_input_mousemove(&g_rt.mu_ctx, cx, cy);
+            g_rt.force_redraw = 1;
+            fprintf(reply, "OK move=%d,%d\n", cx, cy);
+        } else {
+            fprintf(reply, "ERR bad_args cmd=input_move expected=\"input move <x:int> <y:int>\" hint=\"help input\"\n");
+        }
+    } else if (strncmp(cmd_line, "input hover-widget ", 19) == 0) {
+        const char *raw = cmd_line + 19;
+        while (*raw == ' ' || *raw == '\t') raw++;
+        char key[128] = "";
+        size_t len = strlen(raw);
+        while (len > 0 && (raw[len - 1] == ' ' || raw[len - 1] == '\t')) len--;
+        if (len >= 2 && raw[0] == '"' && raw[len - 1] == '"') { raw++; len -= 2; }
+        if (len >= sizeof(key)) len = sizeof(key) - 1;
+        memcpy(key, raw, len);
+        key[len] = '\0';
+        if (!key[0]) {
+            fprintf(reply, "ERR bad_args cmd=input_hover_widget expected=\"input hover-widget <key|label>\" hint=\"dump layout widgets\"\n");
+        } else if (g_rt.split_mode && !host_supervisor_alive()) {
+            fprintf(reply, "ERR guest_dead gen=%d loc=%s:%d (use \"fault\" for report or \"reload\" to respawn)\n",
+                    g_rt.overlay.failed_gen ? g_rt.overlay.failed_gen : g_rt.active_gen,
+                    g_rt.overlay.src_file[0] ? g_rt.overlay.src_file : "?",
+                    g_rt.overlay.src_line);
+        } else {
+            int cx = 0, cy = 0, found = 0;
+            if (g_rt.split_mode) {
+                char pkt[160], rbuf[256];
+                snprintf(pkt, sizeof(pkt), "widget_rect %s", key);
+                if (host_supervisor_rpc(pkt, rbuf, sizeof(rbuf)) && sscanf(rbuf, "OK x=%d y=%d", &cx, &cy) == 2)
+                    found = 1;
+            } else {
+                found = fastc_find_widget_center(&g_rt.app, key, &cx, &cy);
+            }
+            if (found) {
+                g_rt.mouse_pos.x = (float)cx;
+                g_rt.mouse_pos.y = (float)cy;
+                mu_input_mousemove(&g_rt.mu_ctx, cx, cy);
+                g_rt.force_redraw = 1;
+                fprintf(reply, "OK hover_widget=%s pos=%d,%d\n", key, cx, cy);
+            } else {
+                fprintf(reply, "ERR widget_not_found key=%s hint=\"dump layout widgets\"\n", key);
+            }
+        }
     } else if (strncmp(cmd_line, "input mousedown ", 16) == 0) {
         int cx = 0, cy = 0;
         if (sscanf(cmd_line + 16, "%d %d", &cx, &cy) == 2) {
@@ -903,6 +968,35 @@ int cmd_execute_line(char *cmd_line, FILE *reply, FrameInput *in_template, Input
             } else {
                 fprintf(reply, "ERR widget_not_found key=%s hint=\"dump layout widgets\"\n", key);
             }
+        }
+    } else if (strncmp(cmd_line, "input rclick ", 13) == 0) {
+        int cx = 0, cy = 0;
+        if (sscanf(cmd_line + 13, "%d %d", &cx, &cy) == 2) {
+            g_rt.mouse_pos.x = (float)cx;
+            g_rt.mouse_pos.y = (float)cy;
+            mu_input_mousemove(&g_rt.mu_ctx, cx, cy);
+            mu_input_mousedown(&g_rt.mu_ctx, cx, cy, MU_MOUSE_RIGHT);
+            mu_input_mouseup(&g_rt.mu_ctx, cx, cy, MU_MOUSE_RIGHT);
+            g_rt.pending_mouse_down |= (1u << MOUSE_BUTTON_RIGHT);
+            g_rt.pending_mouse_up |= (1u << MOUSE_BUTTON_RIGHT);
+            g_rt.force_redraw = 1;
+            fprintf(reply, "OK rclick=%d,%d\n", cx, cy);
+        } else {
+            fprintf(reply, "ERR bad_args cmd=input_rclick expected=\"input rclick <x:int> <y:int>\" hint=\"help input\"\n");
+        }
+    } else if (strncmp(cmd_line, "input nav ", 10) == 0) {
+        const char *dir = cmd_line + 10;
+        while (*dir == ' ' || *dir == '\t') dir++;
+        if (strcmp(dir, "back") == 0) {
+            g_rt.pending_nav_back = 1;
+            g_rt.force_redraw = 1;
+            fprintf(reply, "OK nav=back\n");
+        } else if (strcmp(dir, "forward") == 0) {
+            g_rt.pending_nav_forward = 1;
+            g_rt.force_redraw = 1;
+            fprintf(reply, "OK nav=forward\n");
+        } else {
+            fprintf(reply, "ERR bad_args cmd=input_nav expected=\"input nav back|forward\" hint=\"help input\"\n");
         }
     } else if (strncmp(cmd_line, "input click ", 12) == 0) {
         int cx = 0, cy = 0;

@@ -58,7 +58,7 @@ static int basename_at(String8 s) {
     return i;
 }
 
-enum { Bar = 16, Divider = 8, FilesDrag = 1, SourceDrag, SplitDrag, SelectDrag };
+enum { Bar = 16, Divider = 8, FilesDrag = 1, SourceDrag, SplitDrag, SelectDrag, SourceSplitDrag };
 typedef struct { int top, size; } Thumb;
 
 static Thumb scroll(App *app, AppState *st, int id, int right, int y, int view,
@@ -175,6 +175,23 @@ static void files(App *app, AppState *st, const ProjectAPI *api, int width, int 
 #include "picker.h"
 #include "tokenize.h"
 #include "source.h"
+#include "treemap_view.h"
+
+static void sync_tokens(AppState *st, const ProjectView *v) {
+    int len = v->selected[0] ? (int)v->length : 0;
+    tok_rebuild(v);
+    if (st->tok_revision != v->revision || !len) {
+        st->tok_revision = len ? v->revision : 0;
+        st->tok_total    = g_tokens.stats.total;
+        st->tok_keywords = g_tokens.stats.keywords;
+        st->tok_idents   = g_tokens.stats.idents;
+        st->tok_numbers  = g_tokens.stats.numbers;
+        st->tok_strings  = g_tokens.stats.strings;
+        st->tok_comments = g_tokens.stats.comments;
+        st->tok_preproc  = g_tokens.stats.preproc;
+        st->tok_punct    = g_tokens.stats.punct;
+    }
+}
 
 void draw(App *app, AppState *st) {
     const ProjectAPI *api = app->host ? app->host->project : 0;
@@ -188,12 +205,18 @@ void draw(App *app, AppState *st) {
         return;
     }
     const ProjectView *v = api->view;
+    sync_tokens(st, v);
     if (st->pending && v->revision != st->open_revision && v->open_result) {
         st->pending = 0;
         st->failed = v->open_result < 0;
         if (!st->failed) {
             st->anchor = st->caret = st->finding = 0;
             st->modal = st->cursor = st->files_offset = st->source_offset = 0;
+            st->treemap_zoom = 0;
+            st->treemap_hover = -1;
+            st->hidden_count = 0;
+            st->nav_len = 0;
+            st->nav_pos = 0;
         }
     }
     band(app,"toolbar",36,5);
@@ -202,36 +225,112 @@ void draw(App *app, AppState *st) {
     UIWidget *path = ui_label(app,"root","%s",v->root);
     style(path,0,26,5,PANEL_BG);
     path->color = MUTED_FG;
+    UIWidget *clbl = ui_label(app,"color_lbl","Color");
+    clbl->width = ui_text_size();
+    clbl->height = ui_px(26);
+    clbl->padding = 5;
+    clbl->color = MUTED_FG;
+    S32 live_color = st->color_mode;
+    UIWidget *cdd = ui_dropdown(app,"color_mode",&st->color_mode,&live_color,COLOR_LABELS,COLOR_MODE_COUNT);
+    style(cdd,112,26,5,EDGE_BG);
+    if (st->modal) cdd->flags |= UI_DISABLED;
+    st->preview_color = live_color;
+    UIWidget *mlbl = ui_label(app,"metric_lbl","Metric");
+    mlbl->width = ui_text_size();
+    mlbl->height = ui_px(26);
+    mlbl->padding = 5;
+    mlbl->color = MUTED_FG;
+    S32 live_metric = st->metric;
+    UIWidget *mdd = ui_dropdown(app,"metric",&st->metric,&live_metric,METRIC_LABELS,METRIC_COUNT);
+    style(mdd,126,26,5,EDGE_BG);
+    if (st->modal) mdd->flags |= UI_DISABLED;
+    st->preview_metric = live_metric;
+    int toggle_src = action(app,ui_button(app,"source_toggle",st->show_source ? "Source: On" : "Source"),92,st->show_source,st->modal);
     ui_end(app);
+
+    if (!st->modal && (toggle_src || (key_is_held(&app->input,KEY_CTRL) && key_went_down(&app->input,'e')))) {
+        undo_push(app,&st->show_source,sizeof(st->show_source));
+        st->show_source = !st->show_source;
+        undo_commit(app);
+        if (!st->show_source) { st->source_focus = 0; st->finding = 0; }
+    }
     if (!st->modal && (open || recent || (key_is_held(&app->input,KEY_CTRL) && key_went_down(&app->input,'o')))) {
         st->picker_init = st->modal = 1;
         st->path[0] = st->choice = st->failed = 0;
     }
     int width = app->input.screen_w;
     int height = Max(1,(int)app->input.screen_h-82);
-    int maximum = Max(1,width-20-Divider-180), minimum = Min(120,maximum);
-    int split = Clamp(minimum,st->split ? st->split : Min(332,width/3),maximum);
+    int inner_w = Max(1,width-20);
+    int maximum = Max(1,inner_w-Divider-220), minimum = Min(120,maximum);
+    int split = Clamp(minimum,st->split ? st->split : Min(280,width/4),maximum);
+    int remain = Max(1,inner_w-split-Divider);
+
+    int src_w = 0, tm_w = remain;
+    if (st->show_source) {
+        int src_max = Max(1,remain-Divider-200);
+        int src_min = Min(200,src_max);
+        src_w = Clamp(src_min,st->source_split ? st->source_split : Max(src_min,remain*42/100),src_max);
+        tm_w = Max(1,remain-Divider-src_w);
+    }
+
     int inside = !st->modal && app->input.mouse_y >= 47 && app->input.mouse_y < (float)(47+height);
     int mx = (int)app->input.mouse_x;
     int down = mouse_button_went_down(&app->input,MOUSE_BUTTON_LEFT);
     if (st->modal || (!down && !mouse_button_is_held(&app->input,MOUSE_BUTTON_LEFT))) {
-        if (st->drag == SplitDrag) undo_commit(app);
+        if (st->drag == SplitDrag || st->drag == SourceSplitDrag) undo_commit(app);
         st->drag = 0;
     }
-    int divider = inside && mx >= 10+split && mx < 10+split+Divider;
+    int div1_x = 10+split;
+    int div2_x = 10+split+Divider+tm_w;
+    int divider = inside && mx >= div1_x && mx < div1_x+Divider;
+    int divider2 = st->show_source && inside && mx >= div2_x && mx < div2_x+Divider;
     if (divider && down) {
         st->drag = SplitDrag;
         st->grab = mx-split;
         undo_push(app,&st->split,sizeof(st->split));
+    } else if (divider2 && down) {
+        st->drag = SourceSplitDrag;
+        st->grab = (width-10-mx)-src_w;
+        undo_push(app,&st->source_split,sizeof(st->source_split));
     }
     if (st->drag == SplitDrag) {
         int next = Clamp(minimum,mx-st->grab,maximum);
-        if (next != split) split = st->split = next;
+        if (next != split) {
+            split = st->split = next;
+            remain = Max(1,inner_w-split-Divider);
+            if (st->show_source) {
+                int src_max = Max(1,remain-Divider-200);
+                int src_min = Min(200,src_max);
+                src_w = Clamp(src_min,st->source_split ? st->source_split : Max(src_min,remain*42/100),src_max);
+                tm_w = Max(1,remain-Divider-src_w);
+            } else {
+                tm_w = remain;
+            }
+        }
+    } else if (st->drag == SourceSplitDrag && st->show_source) {
+        int src_max = Max(1,remain-Divider-200);
+        int src_min = Min(200,src_max);
+        int next = Clamp(src_min,(width-10-mx)-st->grab,src_max);
+        if (next != src_w) {
+            src_w = st->source_split = next;
+            tm_w = Max(1,remain-Divider-src_w);
+        }
     }
-    if (inside && down && !divider) st->source_focus = mx >= 10+split+Divider;
-    if (!st->modal && pressed(app,KEY_TAB)) st->source_focus = !st->source_focus;
-    if (!st->modal && key_is_held(&app->input,KEY_CTRL) && pressed(app,'f'))
+    if (inside && down && !divider && !divider2) {
+        st->source_focus = st->show_source && mx >= 10+split+Divider+tm_w+Divider;
+    }
+    if (!st->modal && pressed(app,KEY_TAB) && st->show_source) st->source_focus = !st->source_focus;
+    if (!st->modal && key_is_held(&app->input,KEY_CTRL) && pressed(app,'f')) {
+        if (!st->show_source) {
+            st->show_source = 1;
+            int src_max = Max(1,remain-Divider-200);
+            int src_min = Min(200,src_max);
+            src_w = Clamp(src_min,st->source_split ? st->source_split : Max(src_min,remain*42/100),src_max);
+            tm_w = Max(1,remain-Divider-src_w);
+        }
         st->finding = st->find_all = st->source_focus = 1;
+    }
+
     UIWidget *body = ui_row(app,"workspace");
     style(body,0,0,0,EDGE_BG);
     body->gap = 0;
@@ -240,17 +339,28 @@ void draw(App *app, AppState *st) {
     UIWidget *left = ui_column(app,"files");
     style(left,split,0,0,PANEL_BG);
     ui_begin(app,left);
-    files(app,st,api,split,height,inside && app->input.mouse_x >= 0 && app->input.mouse_x < (float)(10+split));
+    files(app,st,api,split,height,inside && mx >= 10 && mx < div1_x);
     ui_end(app);
     style(ui_column(app,"divider"),Divider,0,0,divider || st->drag == SplitDrag ? ACTIVE_BG : EDGE_BG);
-    UIWidget *right = ui_column(app,"source");
-    style(right,0,0,0,(mu_Color){12,14,18,255});
-    ui_begin(app,right);
-    source(app,st,v,Max(1,width-split-20-Divider),height,inside && app->input.mouse_x >= (float)(10+split+Divider) && app->input.mouse_x < (float)(width-10));
+
+    UIWidget *center = ui_column(app,"treemap");
+    style(center,st->show_source ? tm_w : 0,0,0,PANEL_BG);
+    ui_begin(app,center);
+    treemap_pane(app,st,api,10+split+Divider,47,tm_w,height,live_metric,live_color,!st->modal && !st->drag);
     ui_end(app);
+
+    if (st->show_source) {
+        style(ui_column(app,"source_divider"),Divider,0,0,divider2 || st->drag == SourceSplitDrag ? ACTIVE_BG : EDGE_BG);
+        UIWidget *right = ui_column(app,"source");
+        style(right,0,0,0,(mu_Color){12,14,18,255});
+        ui_begin(app,right);
+        int src_left = 10+split+Divider+tm_w+Divider;
+        source(app,st,v,src_w,height,inside && mx >= src_left && mx < width-10);
+        ui_end(app);
+    }
     ui_end(app);
     band(app,"footer",24,0);
-    UIWidget *status = ui_label(app,"status"," %s",*v->status ? v->status : "Tab  Switch pane     Ctrl+F  Find     Ctrl+C  Copy     PgUp/PgDn  Scroll");
+    UIWidget *status = ui_label(app,"status"," %s",*v->status ? v->status : "Ctrl+E  Source   |   Ctrl+F  Find   |   Right-click / H  Hide file/folder (Shift: parent dir)   |   Mouse Back/Fwd  History");
     style(status,0,24,4,PANEL_BG);
     status->color = MUTED_FG;
     UIWidget *rev = ui_label(app,"revision","rev %llu  ",v->revision);

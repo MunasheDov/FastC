@@ -5,6 +5,8 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -16,6 +18,619 @@
 static ProjectView current, next;
 static long long deadline;
 static int poll_error;
+
+/* Fixed-size open-addressed file metrics cache keyed by (dev, ino) so
+ * 200ms refresh polls skip re-reading unchanged files. */
+#define METRIC_CACHE_CAP 4096
+typedef struct {
+    uint64_t dev, ino;
+    int64_t mtime_sec, mtime_nsec;
+    uint64_t size;
+    unsigned char valid;
+    unsigned char is_binary;
+    unsigned lines, code_lines, statements;
+} MetricCacheEntry;
+static MetricCacheEntry metric_cache[METRIC_CACHE_CAP];
+
+static uint32_t metric_hash(uint64_t dev, uint64_t ino)
+{
+    uint64_t h = (dev * 0x9e3779b97f4a7c15ULL) ^ (ino * 0xbf58476d1ce4e5b9ULL);
+    h ^= h >> 30;
+    h *= 0xbf58476d1ce4e5b9ULL;
+    h ^= h >> 27;
+    return (uint32_t)(h & (METRIC_CACHE_CAP - 1));
+}
+
+static int ext_eq(const char *ext, const char *lit)
+{
+    if (!ext) return 0;
+    while (*ext && *lit) {
+        char a = *ext++, b = *lit++;
+        if (a >= 'A' && a <= 'Z') a = (char)(a - 'A' + 'a');
+        if (a != b) return 0;
+    }
+    return *ext == 0 && *lit == 0;
+}
+
+static int classify_lang(const char *name)
+{
+    /* 0 = plain text, 1 = C/H (statements + C comments), 2 = C-like comments, 3 = # comments */
+    const char *dot = strrchr(name, '.');
+    if (!dot) {
+        if (!strcmp(name, "Makefile") || !strcmp(name, "makefile") || !strcmp(name, "GNUmakefile"))
+            return 3;
+        return 0;
+    }
+    if (ext_eq(dot, ".c") || ext_eq(dot, ".h") || ext_eq(dot, ".cc") ||
+        ext_eq(dot, ".cpp") || ext_eq(dot, ".cxx") || ext_eq(dot, ".hpp"))
+        return 1;
+    if (ext_eq(dot, ".js") || ext_eq(dot, ".ts") || ext_eq(dot, ".java") ||
+        ext_eq(dot, ".rs") || ext_eq(dot, ".go") || ext_eq(dot, ".zig") || ext_eq(dot, ".glsl"))
+        return 2;
+    if (ext_eq(dot, ".py") || ext_eq(dot, ".sh") || ext_eq(dot, ".mk") ||
+        ext_eq(dot, ".toml") || ext_eq(dot, ".yaml") || ext_eq(dot, ".yml") || ext_eq(dot, ".cmake"))
+        return 3;
+    return 0;
+}
+
+static int is_ident_char(unsigned char c)
+{
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+           (c >= '0' && c <= '9') || c == '_';
+}
+
+static int is_stmt_keyword(const char *w, int n)
+{
+    if (n == 2) return !memcmp(w, "if", 2) || !memcmp(w, "do", 2);
+    if (n == 3) return !memcmp(w, "for", 3);
+    if (n == 4) return !memcmp(w, "case", 4);
+    if (n == 5) return !memcmp(w, "while", 5);
+    if (n == 6) return !memcmp(w, "switch", 6);
+    return 0;
+}
+
+/* Single linear pass over a file (bounded at 1 MiB) computing binary flag,
+ * total lines, non-blank/non-comment code lines, and C/H statement count. */
+static void measure_file(int dir_fd, const char *name, const struct stat *st,
+                         unsigned char *out_binary, unsigned *out_lines,
+                         unsigned *out_code_lines, unsigned *out_statements)
+{
+    uint64_t dev = (uint64_t)st->st_dev;
+    uint64_t ino = (uint64_t)st->st_ino;
+    int64_t msec = (int64_t)st->st_mtim.tv_sec;
+    int64_t mnsec = (int64_t)st->st_mtim.tv_nsec;
+    uint64_t sz = st->st_size > 0 ? (uint64_t)st->st_size : 0;
+
+    uint32_t slot = metric_hash(dev, ino);
+    for (int probe = 0; probe < 8; ++probe) {
+        MetricCacheEntry *e = &metric_cache[(slot + (uint32_t)probe) & (METRIC_CACHE_CAP - 1)];
+        if (e->valid && e->dev == dev && e->ino == ino) {
+            if (e->mtime_sec == msec && e->mtime_nsec == mnsec && e->size == sz) {
+                *out_binary = e->is_binary;
+                *out_lines = e->lines;
+                *out_code_lines = e->code_lines;
+                *out_statements = e->statements;
+                return;
+            }
+            break;
+        }
+    }
+
+    *out_binary = 0;
+    *out_lines = 0;
+    *out_code_lines = 0;
+    *out_statements = 0;
+
+    int fd = openat(dir_fd, name, O_RDONLY | O_NONBLOCK | O_NOFOLLOW);
+    if (fd < 0) return;
+
+    int lang = classify_lang(name);
+    int c_comments = (lang == 1 || lang == 2);
+    int hash_comments = (lang == 3);
+    int count_stmts = (lang == 1);
+
+    unsigned lines = 0, code_lines = 0, statements = 0;
+    int in_block_comment = 0, in_line_comment = 0, in_preproc = 0;
+    int in_string = 0, escape = 0, line_has_code = 0, line_start = 1;
+    int prev_slash = 0, prev_star = 0, prev_backslash = 0;
+    int for_pending = 0, for_paren_depth = 0;
+    char word[16];
+    int word_len = 0;
+    size_t scanned = 0;
+    int ended_with_nl = 1;
+    unsigned char buf[8192];
+    enum { SCAN_CAP = 1024 * 1024 };
+
+    while (scanned < SCAN_CAP) {
+        size_t want = sizeof buf;
+        if (scanned + want > SCAN_CAP) want = SCAN_CAP - scanned;
+        ssize_t n = read(fd, buf, want);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) break;
+
+        if (scanned < 4096) {
+            size_t check = (size_t)n;
+            if (scanned + check > 4096) check = 4096 - scanned;
+            if (memchr(buf, 0, check)) {
+                *out_binary = 1;
+                lines = code_lines = statements = 0;
+                scanned = 0;
+                break;
+            }
+        }
+        scanned += (size_t)n;
+        ended_with_nl = (buf[n - 1] == '\n');
+
+        for (ssize_t i = 0; i < n; ++i) {
+            unsigned char c = buf[i];
+            if (c == '\n') {
+                lines++;
+                if (line_has_code) code_lines++;
+                if (count_stmts && word_len > 0) {
+                    if (is_stmt_keyword(word, word_len)) {
+                        statements++;
+                        if (word_len == 3 && !memcmp(word, "for", 3)) for_pending = 1;
+                    }
+                    word_len = 0;
+                }
+                line_has_code = 0;
+                in_line_comment = 0;
+                if (!prev_backslash) in_preproc = 0;
+                in_string = 0;
+                escape = 0;
+                prev_slash = 0;
+                prev_star = 0;
+                prev_backslash = 0;
+                line_start = 1;
+                continue;
+            }
+            if (c == '\r') continue;
+
+            if (in_line_comment) continue;
+            if (in_block_comment) {
+                if (prev_star && c == '/') {
+                    in_block_comment = 0;
+                    prev_star = 0;
+                } else {
+                    prev_star = (c == '*');
+                }
+                continue;
+            }
+            if (in_string) {
+                line_has_code = 1;
+                if (escape) {
+                    escape = 0;
+                } else if (c == '\\') {
+                    escape = 1;
+                } else if (c == (unsigned char)in_string) {
+                    in_string = 0;
+                }
+                prev_backslash = (c == '\\');
+                continue;
+            }
+            if (c_comments && prev_slash) {
+                prev_slash = 0;
+                if (c == '/') {
+                    in_line_comment = 1;
+                    word_len = 0;
+                    continue;
+                }
+                if (c == '*') {
+                    in_block_comment = 1;
+                    prev_star = 0;
+                    word_len = 0;
+                    continue;
+                }
+                line_has_code = 1;
+            }
+
+            if (c == ' ' || c == '\t' || c == '\f' || c == '\v') {
+                if (count_stmts && !in_preproc && word_len > 0) {
+                    if (is_stmt_keyword(word, word_len)) {
+                        statements++;
+                        if (word_len == 3 && !memcmp(word, "for", 3)) for_pending = 1;
+                    }
+                    word_len = 0;
+                }
+                prev_backslash = 0;
+                continue;
+            }
+
+            if (line_start) {
+                line_start = 0;
+                if (hash_comments && c == '#') {
+                    in_line_comment = 1;
+                    continue;
+                }
+                if (count_stmts && c == '#') {
+                    in_preproc = 1;
+                    line_has_code = 1;
+                    prev_backslash = 0;
+                    continue;
+                }
+            }
+
+            if (hash_comments && c == '#') {
+                in_line_comment = 1;
+                continue;
+            }
+            if (c_comments && c == '/') {
+                if (count_stmts && !in_preproc && word_len > 0) {
+                    if (is_stmt_keyword(word, word_len)) {
+                        statements++;
+                        if (word_len == 3 && !memcmp(word, "for", 3)) for_pending = 1;
+                    }
+                    word_len = 0;
+                }
+                prev_slash = 1;
+                prev_backslash = 0;
+                continue;
+            }
+
+            line_has_code = 1;
+            if (c == '"' || c == '\'') {
+                if (count_stmts && !in_preproc && word_len > 0) {
+                    if (is_stmt_keyword(word, word_len)) {
+                        statements++;
+                        if (word_len == 3 && !memcmp(word, "for", 3)) for_pending = 1;
+                    }
+                    word_len = 0;
+                }
+                in_string = c;
+                escape = 0;
+                prev_backslash = 0;
+                continue;
+            }
+
+            if (count_stmts && !in_preproc) {
+                if (is_ident_char(c)) {
+                    if (word_len < (int)sizeof word) word[word_len++] = (char)c;
+                    else word_len = (int)sizeof word;
+                } else {
+                    if (word_len > 0) {
+                        if (is_stmt_keyword(word, word_len)) {
+                            statements++;
+                            if (word_len == 3 && !memcmp(word, "for", 3)) for_pending = 1;
+                        }
+                        word_len = 0;
+                    }
+                    if (c == '(') {
+                        if (for_pending) { for_paren_depth = 1; for_pending = 0; }
+                        else if (for_paren_depth > 0) for_paren_depth++;
+                    } else if (c == ')') {
+                        if (for_paren_depth > 0) for_paren_depth--;
+                    } else if (c == ';') {
+                        for_pending = 0;
+                        if (for_paren_depth == 0) statements++;
+                    } else {
+                        for_pending = 0;
+                    }
+                }
+            }
+            prev_backslash = (c == '\\');
+        }
+    }
+    close(fd);
+
+    if (!*out_binary && scanned > 0 && !ended_with_nl) {
+        lines++;
+        if (line_has_code) code_lines++;
+        if (count_stmts && !in_preproc && word_len > 0 && is_stmt_keyword(word, word_len))
+            statements++;
+    }
+
+    *out_lines = lines;
+    *out_code_lines = code_lines;
+    *out_statements = statements;
+
+    /* Store in cache (first matching or empty slot, else overwrite primary). */
+    MetricCacheEntry *dst = &metric_cache[slot];
+    for (int probe = 0; probe < 8; ++probe) {
+        MetricCacheEntry *e = &metric_cache[(slot + (uint32_t)probe) & (METRIC_CACHE_CAP - 1)];
+        if (!e->valid || (e->dev == dev && e->ino == ino)) { dst = e; break; }
+    }
+    *dst = (MetricCacheEntry){
+        .dev = dev, .ino = ino,
+        .mtime_sec = msec, .mtime_nsec = mnsec, .size = sz,
+        .valid = 1, .is_binary = *out_binary,
+        .lines = lines, .code_lines = code_lines, .statements = statements,
+    };
+}
+
+typedef struct {
+    char name[256];
+    int is_dir;
+    struct stat st;
+} ScanChild;
+
+static int compare_scan_children(const void *a, const void *b)
+{
+    const ScanChild *l = (const ScanChild *)a;
+    const ScanChild *r = (const ScanChild *)b;
+    if (l->is_dir != r->is_dir) return r->is_dir - l->is_dir;
+    return strcmp(l->name, r->name);
+}
+
+static unsigned sat_add_u32(unsigned a, unsigned b)
+{
+    return (UINT_MAX - a < b) ? UINT_MAX : a + b;
+}
+
+/* Strictly iterative bounded directory scan (no recursion).
+ * Builds flat parent<child tree in next.tree[] and aggregates directory totals. */
+static void scan_tree(void)
+{
+    memset(next.tree, 0, sizeof next.tree);
+    memset(next.tree_names, 0, sizeof next.tree_names);
+    next.tree_count = 0;
+    next.tree_truncated = 0;
+    next.tree_names_used = 1; /* offset 0 is "" for root */
+    if (!*next.root) return;
+
+    next.tree[0] = (ProjectTreeNode){
+        .parent = -1,
+        .first_child = -1,
+        .next_sibling = -1,
+        .name_off = 0,
+        .name_len = 0,
+        .is_dir = 1,
+    };
+    next.tree_count = 1;
+
+    typedef struct {
+        int node_idx;
+        int depth;
+        char path[2048];
+    } DirWork;
+
+    DirWork *queue = (DirWork *)malloc(sizeof(DirWork) * PROJECT_TREE_MAX);
+    ScanChild *children = (ScanChild *)malloc(sizeof(ScanChild) * 512);
+    if (!queue || !children) {
+        free(queue);
+        free(children);
+        return;
+    }
+
+    int q_head = 0, q_tail = 0;
+    queue[q_tail].node_idx = 0;
+    queue[q_tail].depth = 0;
+    snprintf(queue[q_tail].path, sizeof queue[q_tail].path, "%s", next.root);
+    q_tail++;
+
+    while (q_head < q_tail) {
+        int parent_idx = queue[q_head].node_idx;
+        int depth = queue[q_head].depth;
+        char dir_path[2048];
+        memcpy(dir_path, queue[q_head].path, sizeof dir_path);
+        q_head++;
+
+        if (depth >= PROJECT_TREE_DEPTH_MAX) {
+            next.tree_truncated = 1;
+            continue;
+        }
+
+        DIR *dir = opendir(dir_path);
+        if (!dir) continue;
+        int dfd = dirfd(dir);
+        int nchild = 0;
+
+        for (;;) {
+            struct dirent *entry = readdir(dir);
+            if (!entry) break;
+            const char *name = entry->d_name;
+            if (!strcmp(name, ".") || !strcmp(name, "..") || strlen(name) >= 256) continue;
+            struct stat st;
+            if (fstatat(dfd, name, &st, AT_SYMLINK_NOFOLLOW)) continue;
+            int is_dir = S_ISDIR(st.st_mode) != 0;
+            int is_reg = S_ISREG(st.st_mode) != 0;
+            if (!is_dir && !is_reg) continue;
+            /* Skip .git and all hidden dot-directories (e.g. .managerc_tucache). */
+            if (is_dir && name[0] == '.') continue;
+            if (nchild == 512) {
+                next.tree_truncated = 1;
+                break;
+            }
+            strcpy(children[nchild].name, name);
+            children[nchild].is_dir = is_dir;
+            children[nchild].st = st;
+            nchild++;
+        }
+
+        qsort(children, (size_t)nchild, sizeof children[0], compare_scan_children);
+
+        int prev_sib = -1;
+        for (int i = 0; i < nchild; ++i) {
+            size_t nlen = strlen(children[i].name);
+            if (next.tree_count >= PROJECT_TREE_MAX ||
+                next.tree_names_used + nlen + 1 > PROJECT_TREE_NAMES_MAX) {
+                next.tree_truncated = 1;
+                break;
+            }
+            int idx = next.tree_count++;
+            unsigned noff = next.tree_names_used;
+            memcpy(next.tree_names + noff, children[i].name, nlen + 1);
+            next.tree_names_used += (unsigned)(nlen + 1);
+
+            ProjectTreeNode *node = &next.tree[idx];
+            node->parent = parent_idx;
+            node->first_child = -1;
+            node->next_sibling = -1;
+            node->name_off = noff;
+            node->name_len = (unsigned short)nlen;
+            node->is_dir = (unsigned char)children[i].is_dir;
+
+            if (prev_sib < 0) next.tree[parent_idx].first_child = idx;
+            else next.tree[prev_sib].next_sibling = idx;
+            prev_sib = idx;
+
+            if (children[i].is_dir) {
+                if (q_tail < PROJECT_TREE_MAX) {
+                    int plen = snprintf(queue[q_tail].path, sizeof queue[q_tail].path,
+                                        "%s/%s", dir_path, children[i].name);
+                    if (plen > 0 && plen < (int)sizeof queue[q_tail].path) {
+                        queue[q_tail].node_idx = idx;
+                        queue[q_tail].depth = depth + 1;
+                        q_tail++;
+                    }
+                }
+            } else {
+                uint64_t sz = children[i].st.st_size > 0 ? (uint64_t)children[i].st.st_size : 0;
+                node->bytes = sz > UINT_MAX ? UINT_MAX : (unsigned)sz;
+                measure_file(dfd, children[i].name, &children[i].st,
+                             &node->is_binary, &node->lines, &node->code_lines, &node->statements);
+            }
+        }
+        closedir(dir);
+    }
+
+    free(children);
+    free(queue);
+
+    /* Iterative bottom-up folder aggregation (parent < child holds from BFS). */
+    for (int i = next.tree_count - 1; i > 0; --i) {
+        int p = next.tree[i].parent;
+        if (p >= 0 && p < next.tree_count) {
+            next.tree[p].bytes = sat_add_u32(next.tree[p].bytes, next.tree[i].bytes);
+            next.tree[p].lines = sat_add_u32(next.tree[p].lines, next.tree[i].lines);
+            next.tree[p].code_lines = sat_add_u32(next.tree[p].code_lines, next.tree[i].code_lines);
+            next.tree[p].statements = sat_add_u32(next.tree[p].statements, next.tree[i].statements);
+        }
+    }
+}
+
+static float wrap_hue_deg(float deg)
+{
+    if (!(deg == deg) || deg > 1e6f || deg < -1e6f) return 0.0f;
+    while (deg < 0.0f) deg += 360.0f;
+    while (deg >= 360.0f) deg -= 360.0f;
+    return deg;
+}
+
+static void hue_rule_set(const char *raw_key, float hue_deg, float chroma)
+{
+    if (!raw_key || !*raw_key) return;
+    char key[24];
+    size_t len = 0;
+    while (raw_key[len] && len + 1 < sizeof key) {
+        unsigned char c = (unsigned char)raw_key[len];
+        if (c >= 'A' && c <= 'Z') c = (unsigned char)(c - 'A' + 'a');
+        key[len++] = (char)c;
+    }
+    key[len] = '\0';
+    if (!len) return;
+    hue_deg = wrap_hue_deg(hue_deg);
+    if (!(chroma == chroma) || chroma < 0.0f) chroma = 0.0f;
+    if (chroma > 0.30f) chroma = 0.30f;
+
+    for (int i = 0; i < next.hue_rule_count; ++i) {
+        if (!strcmp(next.hue_rules[i].ext, key)) {
+            next.hue_rules[i].hue_deg = hue_deg;
+            next.hue_rules[i].chroma = chroma;
+            return;
+        }
+    }
+    if (next.hue_rule_count >= PROJECT_HUE_RULES_MAX) return;
+    ProjectHueRule *r = &next.hue_rules[next.hue_rule_count++];
+    memcpy(r->ext, key, len + 1);
+    r->hue_deg = hue_deg;
+    r->chroma = chroma;
+}
+
+/* Parse simple `key = hue_deg [chroma]` lines (# comments, blank lines ignored). */
+static void load_hue_config_file(const char *path)
+{
+    if (!path || !*path) return;
+    int fd = open(path, O_RDONLY | O_NONBLOCK | O_NOFOLLOW);
+    if (fd < 0) return;
+    struct stat st;
+    char buf[8192];
+    size_t total = 0;
+    int ok = !fstat(fd, &st) && S_ISREG(st.st_mode);
+    while (ok && total + 1 < sizeof buf) {
+        ssize_t n = read(fd, buf + total, sizeof buf - 1 - total);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) break;
+        total += (size_t)n;
+    }
+    close(fd);
+    if (!ok || total == 0) return;
+    buf[total] = '\0';
+
+    const char *p = buf;
+    while (*p) {
+        const char *line_end = strchr(p, '\n');
+        size_t llen = line_end ? (size_t)(line_end - p) : strlen(p);
+        char line[256];
+        size_t copy = llen < sizeof line - 1 ? llen : sizeof line - 1;
+        memcpy(line, p, copy);
+        line[copy] = '\0';
+        p = line_end ? line_end + 1 : p + llen;
+
+        char *hash = strchr(line, '#');
+        if (hash) *hash = '\0';
+        char *eq = strchr(line, '=');
+        if (!eq) continue;
+        *eq = '\0';
+        char *k = line;
+        while (*k == ' ' || *k == '\t' || *k == '\r') k++;
+        size_t klen = strlen(k);
+        while (klen > 0 && (k[klen - 1] == ' ' || k[klen - 1] == '\t' || k[klen - 1] == '\r'))
+            k[--klen] = '\0';
+        if (!klen) continue;
+
+        float deg = 0.0f, chroma = 0.0f;
+        int parsed = sscanf(eq + 1, " %f %f", &deg, &chroma);
+        if (parsed >= 1) hue_rule_set(k, deg, parsed >= 2 ? chroma : 0.0f);
+    }
+}
+
+static void load_hue_rules(void)
+{
+    memset(next.hue_rules, 0, sizeof next.hue_rules);
+    next.hue_rule_count = 0;
+
+    /* Built-in Oklch hue defaults (degrees). Overridable via config files. */
+    hue_rule_set(".c",        248.0f, 0.112f);
+    hue_rule_set(".cc",       248.0f, 0.112f);
+    hue_rule_set(".cpp",      248.0f, 0.112f);
+    hue_rule_set(".cxx",      248.0f, 0.112f);
+    hue_rule_set(".h",        194.0f, 0.102f);
+    hue_rule_set(".hpp",      194.0f, 0.102f);
+    hue_rule_set(".py",       148.0f, 0.108f);
+    hue_rule_set(".sh",       148.0f, 0.108f);
+    hue_rule_set(".mk",       148.0f, 0.108f);
+    hue_rule_set("makefile",  148.0f, 0.108f);
+    hue_rule_set(".md",        68.0f, 0.104f);
+    hue_rule_set(".txt",       68.0f, 0.104f);
+    hue_rule_set(".json",     306.0f, 0.105f);
+    hue_rule_set(".toml",     306.0f, 0.105f);
+    hue_rule_set(".yaml",     306.0f, 0.105f);
+    hue_rule_set(".yml",      306.0f, 0.105f);
+    hue_rule_set(".rs",        32.0f, 0.112f);
+    hue_rule_set(".go",       216.0f, 0.108f);
+    hue_rule_set(".js",        92.0f, 0.105f);
+    hue_rule_set(".ts",       232.0f, 0.110f);
+
+    /* User global config: $XDG_CONFIG_HOME/managerc/colors.conf or ~/.config/managerc/colors.conf */
+    char cfg_path[2048];
+    const char *xdg = getenv("XDG_CONFIG_HOME");
+    if (xdg && *xdg == '/') {
+        if (snprintf(cfg_path, sizeof cfg_path, "%s/managerc/colors.conf", xdg) < (int)sizeof cfg_path)
+            load_hue_config_file(cfg_path);
+    } else {
+        const char *home = getenv("HOME");
+        if (home && *home == '/') {
+            if (snprintf(cfg_path, sizeof cfg_path, "%s/.config/managerc/colors.conf", home) < (int)sizeof cfg_path)
+                load_hue_config_file(cfg_path);
+        }
+    }
+
+    /* Project-local override: <project_root>/.managerc_colors */
+    if (*next.root) {
+        if (snprintf(cfg_path, sizeof cfg_path, "%s/.managerc_colors", next.root) < (int)sizeof cfg_path)
+            load_hue_config_file(cfg_path);
+    }
+}
 
 static int fail(const char *message)
 {
@@ -145,6 +760,8 @@ static int open_project(const char *path, int initial)
     strcpy(next.root, root);
     free(root);
     if (!browse("")) return 0;
+    scan_tree();
+    load_hue_rules();
     char selected[1024] = "";
     int saved = project_store_load(next.root, selected);
     if (!saved && initial) strcpy(selected, "apps/demo/app.c");
@@ -169,6 +786,8 @@ static void refresh(void)
         error = 1;
         strcpy(next.status, "Directory unavailable");
     }
+    scan_tree();
+    load_hue_rules();
     if (*current.selected && !read_source(current.selected)) {
         next.length = 0;
         memset(next.source, 0, sizeof next.source);

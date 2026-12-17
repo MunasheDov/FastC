@@ -1,0 +1,937 @@
+#ifndef MANAGERC_TREEMAP_VIEW_H
+#define MANAGERC_TREEMAP_VIEW_H
+
+#include "treemap.h"
+#include "oklab.h"
+
+enum {
+    METRIC_LINES = 0,
+    METRIC_CODE_LINES = 1,
+    METRIC_STATEMENTS = 2,
+    METRIC_BYTES = 3,
+    METRIC_COUNT = 4,
+};
+
+static const char *const METRIC_LABELS[METRIC_COUNT] = {
+    "Lines",
+    "Code lines",
+    "Statements",
+    "Bytes",
+};
+
+enum {
+    COLOR_FILE_TYPE = 0,
+    COLOR_DIRECTORY = 1,
+    COLOR_MODE_COUNT = 2,
+};
+
+static const char *const COLOR_LABELS[COLOR_MODE_COUNT] = {
+    "File type",
+    "Directory",
+};
+
+enum { TM_HIDDEN_MAX = 32, TM_NAV_MAX = 32 };
+
+typedef struct {
+    unsigned long long revision;
+    const ProjectView *view;
+    int zoom;
+    int metric;
+    int color_mode;
+    int hide_wrappers;
+    int hide_binaries;
+    U64 hidden_sig;
+    int selected_node;
+    int hover_node;
+    int canvas_x, canvas_y, canvas_w, canvas_h;
+    int tile_count;
+    int file_count;
+    F64 root_total;
+    U8 hidden_mask[PROJECT_TREE_MAX];
+    int dir_group_rank[PROJECT_TREE_MAX]; /* top-level dir index under zoom (-1 if root file) */
+    int dir_sub_depth[PROJECT_TREE_MAX];  /* nesting depth beneath top-level dir */
+    TreemapNode nodes[PROJECT_TREE_MAX];
+    TreemapTile tiles[PROJECT_TREE_MAX];
+    mu_Color tile_fill[PROJECT_TREE_MAX];
+    mu_Color tile_hdr[PROJECT_TREE_MAX];
+    mu_Color tile_border[PROJECT_TREE_MAX];
+    F64 agg_weights[PROJECT_TREE_MAX];
+    S32 visit_order[PROJECT_TREE_MAX];
+    S32 order_scratch[PROJECT_TREE_MAX];
+    TreemapItem items[PROJECT_TREE_MAX];
+    TreemapRect rects[PROJECT_TREE_MAX];
+    TreemapWorkFrame work[PROJECT_TREE_MAX];
+} TreemapCache;
+
+static TreemapCache g_tm;
+
+static const char *tm_node_name(const ProjectView *v, int idx) {
+    if (!v || idx < 0 || idx >= v->tree_count) return "";
+    unsigned off = v->tree[idx].name_off;
+    if (off >= PROJECT_TREE_NAMES_MAX) return "";
+    return v->tree_names + off;
+}
+
+static unsigned tm_node_metric(const ProjectTreeNode *n, int metric) {
+    if (!n) return 0;
+    switch (metric) {
+        case METRIC_CODE_LINES: return n->code_lines;
+        case METRIC_STATEMENTS: return n->statements;
+        case METRIC_BYTES:      return n->bytes;
+        default:                return n->lines;
+    }
+}
+
+/* Reconstruct project-relative path iteratively by walking parent pointers. */
+static int tm_relpath(const ProjectView *v, int idx, char *out, int cap) {
+    if (!out || cap <= 0) return 0;
+    out[0] = '\0';
+    if (!v || idx <= 0 || idx >= v->tree_count) return 0;
+
+    int chain[PROJECT_TREE_DEPTH_MAX + 2];
+    int depth = 0;
+    int cur = idx;
+    while (cur > 0 && cur < v->tree_count && depth < PROJECT_TREE_DEPTH_MAX + 2) {
+        chain[depth++] = cur;
+        int p = v->tree[cur].parent;
+        if (p < 0 || p >= cur) break;
+        cur = p;
+    }
+
+    StrBuf sb = sb_from_buf(out, (U64)cap);
+    for (int i = depth - 1; i >= 0; --i) {
+        if (i < depth - 1) sb_char(&sb, '/');
+        sb_cstr(&sb, tm_node_name(v, chain[i]));
+    }
+    return (int)sb.len;
+}
+
+static int tm_find_by_relpath(const ProjectView *v, const char *rel) {
+    if (!v || v->tree_count <= 0) return -1;
+    if (!rel || !*rel) return 0;
+    int cur = 0;
+    const char *p = rel;
+    while (*p && cur >= 0 && cur < v->tree_count) {
+        while (*p == '/') p++;
+        if (!*p) break;
+        const char *slash = p;
+        while (*slash && *slash != '/') slash++;
+        int seg_len = (int)(slash - p);
+        int found = -1;
+        for (int c = v->tree[cur].first_child; c >= 0 && c < v->tree_count; c = v->tree[c].next_sibling) {
+            const ProjectTreeNode *cn = &v->tree[c];
+            if ((int)cn->name_len == seg_len) {
+                const char *cname = tm_node_name(v, c);
+                int match = 1;
+                for (int k = 0; k < seg_len; ++k) {
+                    if (cname[k] != p[k]) { match = 0; break; }
+                }
+                if (match) { found = c; break; }
+            }
+        }
+        if (found < 0) return -1;
+        cur = found;
+        p = slash;
+    }
+    return cur;
+}
+
+/* Extract lowercase filetype key: extension from last '.' (".c", ".gitignore")
+ * or full lowercase basename when no '.' is present ("makefile"). */
+static void tm_filetype_key(const char *name, char out[24]) {
+    out[0] = '\0';
+    if (!name || !*name) return;
+    int len = (int)cstring8_length(name);
+    int dot = -1;
+    for (int i = len - 1; i >= 0; --i) {
+        if (name[i] == '.') { dot = i; break; }
+    }
+    const char *src = (dot >= 0) ? (name + dot) : name;
+    int j = 0;
+    while (src[j] && j < 23) {
+        char c = src[j];
+        if (c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 'a');
+        out[j++] = c;
+    }
+    out[j] = '\0';
+}
+
+/* Deterministic stable hue [0, 360) for any filetype not present in config. */
+static F32 tm_stable_hue_deg(const char *key) {
+    U64 h = 0xcbf29ce484222325ULL;
+    for (const char *p = key; p && *p; ++p) {
+        h ^= (U64)(U8)(*p);
+        h *= 0x100000001b3ULL;
+    }
+    h ^= h >> 30; h *= 0xbf58476d1ce4e5b9ULL;
+    h ^= h >> 27; h *= 0x94d049bb133111ebULL;
+    h ^= h >> 31;
+    return (F32)(h % 36000ULL) * 0.01f;
+}
+
+static F32 tm_deg_to_rad(F32 deg) {
+    return deg * 0.017453292519943295f;
+}
+
+/* Directory hue in Oklch: golden-angle spaced around the perceptual wheel so
+ * sibling subsystems stay maximally distinguishable with uniform lightness. */
+static F32 tm_dir_hue_rad(int group_rank, int sub_depth) {
+    /* Start at ~235 deg (rich cobalt), step by golden angle (~137.508 deg). */
+    F32 base_deg = 235.0f + (F32)group_rank * 137.508f + (F32)Min(sub_depth, 4) * 14.0f;
+    return tm_deg_to_rad(base_deg);
+}
+
+/* Rich, perceptually uniform Oklab/Oklch colors for file tiles. */
+static mu_Color tm_file_base_color(const ProjectView *v, const ProjectTreeNode *n,
+                                   const char *name, int node_idx, int color_mode) {
+    if (color_mode == COLOR_DIRECTORY) {
+        int rank = (node_idx >= 0 && node_idx < PROJECT_TREE_MAX) ? g_tm.dir_group_rank[node_idx] : -1;
+        int sdep = (node_idx >= 0 && node_idx < PROJECT_TREE_MAX) ? g_tm.dir_sub_depth[node_idx] : 0;
+        if (rank < 0) {
+            /* Direct files at the zoom root: clean cool neutral slate. */
+            return oklch_to_srgb(0.45f, 0.032f, tm_deg_to_rad(252.0f), 255);
+        }
+        F32 hue = tm_dir_hue_rad(rank, sdep);
+        F32 L = Clamp(0.38f, 0.48f - (F32)Min(sdep, 4) * 0.018f, 0.54f);
+        F32 C = n->is_binary ? 0.055f : 0.112f;
+        return oklch_to_srgb(L, C, hue, 255);
+    }
+
+    /* File-type mode: consult config hue_rules first, then deterministic stable fallback hue. */
+    char key[24];
+    tm_filetype_key(name, key);
+    if (v && key[0]) {
+        int rcnt = Clamp(0, v->hue_rule_count, PROJECT_HUE_RULES_MAX);
+        for (int i = 0; i < rcnt; ++i) {
+            if (cstr_match(key, v->hue_rules[i].ext)) {
+                F32 hue_deg = v->hue_rules[i].hue_deg;
+                F32 chroma  = v->hue_rules[i].chroma > 0.0f ? v->hue_rules[i].chroma : 0.105f;
+                F32 L       = n->is_binary ? 0.41f : 0.475f;
+                return oklch_to_srgb(L, chroma, tm_deg_to_rad(hue_deg), 255);
+            }
+        }
+    }
+    F32 stable_deg = tm_stable_hue_deg(key[0] ? key : name);
+    if (n->is_binary) {
+        return oklch_to_srgb(0.37f, 0.032f, tm_deg_to_rad(stable_deg), 255);
+    }
+    return oklch_to_srgb(0.475f, 0.102f, tm_deg_to_rad(stable_deg), 255);
+}
+
+static void tm_dir_wrapper_colors(int node_idx, int depth, int color_mode, int is_hov,
+                                  mu_Color *out_body, mu_Color *out_hdr, mu_Color *out_border) {
+    mu_Color body, hdr, border;
+    if (color_mode == COLOR_DIRECTORY) {
+        int rank = (node_idx >= 0 && node_idx < PROJECT_TREE_MAX) ? g_tm.dir_group_rank[node_idx] : 0;
+        int sdep = (node_idx >= 0 && node_idx < PROJECT_TREE_MAX) ? g_tm.dir_sub_depth[node_idx] : 0;
+        if (rank < 0) rank = 0;
+        F32 hue = tm_dir_hue_rad(rank, sdep);
+        F32 d = (F32)Min(depth, 5);
+        body   = oklch_to_srgb(0.24f + d * 0.022f, 0.036f, hue, 255);
+        hdr    = oklch_to_srgb(0.32f + d * 0.020f, 0.068f, hue, 255);
+        border = oklch_to_srgb(0.48f + d * 0.015f, 0.088f, hue, 255);
+    } else {
+        F32 d = (F32)Min(depth, 5);
+        body   = oklch_to_srgb(0.22f + d * 0.026f, 0.016f, tm_deg_to_rad(255.0f), 255);
+        hdr    = oklch_to_srgb(0.30f + d * 0.024f, 0.026f, tm_deg_to_rad(250.0f), 255);
+        border = oklch_to_srgb(0.45f + d * 0.020f, 0.036f, tm_deg_to_rad(248.0f), 255);
+    }
+    if (is_hov) {
+        hdr    = oklab_adjust(hdr, +0.08f, 1.25f);
+        border = oklab_adjust(border, +0.16f, 1.30f);
+    }
+    *out_body = body;
+    *out_hdr = hdr;
+    *out_border = border;
+}
+
+static void tm_format_metric(unsigned val, int metric, char *out, int cap) {
+    StrBuf sb = sb_from_buf(out, (U64)cap);
+    if (metric == METRIC_BYTES) {
+        if (val >= 1024u * 1024u) {
+            unsigned mb10 = (unsigned)(((U64)val * 10u) / (1024u * 1024u));
+            sb_u64(&sb, mb10 / 10u); sb_char(&sb, '.'); sb_u64(&sb, mb10 % 10u); sb_cstr(&sb, " MB");
+        } else if (val >= 1024u) {
+            unsigned kb10 = (unsigned)(((U64)val * 10u) / 1024u);
+            sb_u64(&sb, kb10 / 10u); sb_char(&sb, '.'); sb_u64(&sb, kb10 % 10u); sb_cstr(&sb, " KB");
+        } else {
+            sb_u64(&sb, val); sb_cstr(&sb, " B");
+        }
+        return;
+    }
+    const char *unit = metric == METRIC_CODE_LINES ? " code"
+                     : metric == METRIC_STATEMENTS ? " stmt"
+                     : " ln";
+    if (val >= 10000u) {
+        unsigned k10 = val / 100u;
+        sb_u64(&sb, k10 / 10u); sb_char(&sb, '.'); sb_u64(&sb, k10 % 10u); sb_char(&sb, 'k'); sb_cstr(&sb, unit);
+    } else {
+        sb_u64(&sb, val); sb_cstr(&sb, unit);
+    }
+}
+
+/* Navigation history helpers (bounded stack of TM_NAV_MAX entries). */
+static void tm_sync_files_dir(AppState *st, const ProjectAPI *api, int node_idx) {
+    const ProjectView *v = api->view;
+    if (node_idx <= 0 || node_idx >= v->tree_count) {
+        send_path(api, "cd ", str8_lit("."));
+    } else {
+        char rel[1024];
+        if (tm_relpath(v, node_idx, rel, sizeof(rel)) > 0)
+            send_path(api, "cd ", str8_cstring(rel));
+    }
+    st->cursor = st->files_offset = 0;
+    st->files_px = st->files_velocity = 0;
+}
+
+static void tm_nav_ensure_init(AppState *st) {
+    if (st->nav_len <= 0 || st->nav_len > TM_NAV_MAX) {
+        st->nav_hist[0] = st->treemap_zoom;
+        st->nav_len = 1;
+        st->nav_pos = 0;
+    } else {
+        st->nav_pos = Clamp(0, st->nav_pos, st->nav_len - 1);
+    }
+}
+
+static void tm_navigate(App *app, AppState *st, const ProjectAPI *api, int target_zoom) {
+    const ProjectView *v = api->view;
+    if (target_zoom < 0 || target_zoom >= v->tree_count) target_zoom = 0;
+    tm_nav_ensure_init(st);
+    if (target_zoom == st->treemap_zoom) return;
+
+    undo_push(app, &st->treemap_zoom, sizeof(st->treemap_zoom));
+    undo_push(app, st->nav_hist, sizeof(st->nav_hist));
+    undo_push(app, &st->nav_len, sizeof(st->nav_len));
+    undo_push(app, &st->nav_pos, sizeof(st->nav_pos));
+
+    st->nav_len = st->nav_pos + 1;
+    if (st->nav_len >= TM_NAV_MAX) {
+        for (int i = 1; i < TM_NAV_MAX; ++i) st->nav_hist[i - 1] = st->nav_hist[i];
+        st->nav_len = TM_NAV_MAX - 1;
+    }
+    st->nav_hist[st->nav_len++] = target_zoom;
+    st->nav_pos = st->nav_len - 1;
+    st->treemap_zoom = target_zoom;
+    undo_commit(app);
+
+    tm_sync_files_dir(st, api, target_zoom);
+}
+
+static void tm_nav_step(App *app, AppState *st, const ProjectAPI *api, int dir) {
+    const ProjectView *v = api->view;
+    tm_nav_ensure_init(st);
+    int next_pos = st->nav_pos + dir;
+    if (next_pos < 0 || next_pos >= st->nav_len) return;
+    int target = st->nav_hist[next_pos];
+    if (target < 0 || target >= v->tree_count || !v->tree[target].is_dir) target = 0;
+
+    undo_push(app, &st->treemap_zoom, sizeof(st->treemap_zoom));
+    undo_push(app, &st->nav_pos, sizeof(st->nav_pos));
+    st->nav_pos = next_pos;
+    st->treemap_zoom = target;
+    undo_commit(app);
+
+    tm_sync_files_dir(st, api, target);
+}
+
+static int tm_is_hidden(const AppState *st, int node_idx) {
+    int cnt = Clamp(0, st->hidden_count, TM_HIDDEN_MAX);
+    for (int i = 0; i < cnt; ++i) {
+        if (st->hidden_nodes[i] == node_idx) return 1;
+    }
+    return 0;
+}
+
+static void tm_hide_node(App *app, AppState *st, int node_idx) {
+    if (node_idx <= 0 || node_idx == st->treemap_zoom) return;
+    if (tm_is_hidden(st, node_idx)) return;
+    int cnt = Clamp(0, st->hidden_count, TM_HIDDEN_MAX);
+    if (cnt >= TM_HIDDEN_MAX) return;
+    undo_push(app, &st->hidden_count, sizeof(st->hidden_count));
+    undo_push(app, st->hidden_nodes, sizeof(st->hidden_nodes));
+    st->hidden_nodes[cnt] = node_idx;
+    st->hidden_count = cnt + 1;
+    undo_commit(app);
+}
+
+static void tm_unhide_at(App *app, AppState *st, int slot) {
+    int cnt = Clamp(0, st->hidden_count, TM_HIDDEN_MAX);
+    if (slot < 0 || slot >= cnt) return;
+    undo_push(app, &st->hidden_count, sizeof(st->hidden_count));
+    undo_push(app, st->hidden_nodes, sizeof(st->hidden_nodes));
+    for (int i = slot + 1; i < cnt; ++i) st->hidden_nodes[i - 1] = st->hidden_nodes[i];
+    st->hidden_count = cnt - 1;
+    undo_commit(app);
+}
+
+static void tm_unhide_all(App *app, AppState *st) {
+    if (st->hidden_count <= 0) return;
+    undo_push(app, &st->hidden_count, sizeof(st->hidden_count));
+    undo_push(app, st->hidden_nodes, sizeof(st->hidden_nodes));
+    st->hidden_count = 0;
+    undo_commit(app);
+}
+
+static U64 tm_hidden_signature(const AppState *st) {
+    int cnt = Clamp(0, st->hidden_count, TM_HIDDEN_MAX);
+    U64 h = 0xcbf29ce484222325ULL ^ (U64)(U32)cnt;
+    for (int i = 0; i < cnt; ++i) {
+        h ^= (U64)(U32)st->hidden_nodes[i];
+        h *= 0x100000001b3ULL;
+    }
+    return h;
+}
+
+/* Assign top-level directory group rank & sub-depth iteratively under zoom root. */
+static void tm_assign_dir_groups(const ProjectView *v, int zoom) {
+    int n = v->tree_count;
+    if (n > PROJECT_TREE_MAX) n = PROJECT_TREE_MAX;
+    for (int i = 0; i < n; ++i) {
+        g_tm.dir_group_rank[i] = -1;
+        g_tm.dir_sub_depth[i] = 0;
+    }
+    if (zoom < 0 || zoom >= n) return;
+
+    int rank = 0;
+    int head = 0, tail = 0;
+    for (int c = v->tree[zoom].first_child; c >= 0 && c < n; c = v->tree[c].next_sibling) {
+        if (g_tm.hidden_mask[c]) continue;
+        if (v->tree[c].is_dir) {
+            g_tm.dir_group_rank[c] = rank++;
+            g_tm.dir_sub_depth[c] = 0;
+            if (tail < n) g_tm.visit_order[tail++] = c;
+        }
+    }
+    while (head < tail) {
+        int u = g_tm.visit_order[head++];
+        int urank = g_tm.dir_group_rank[u];
+        int udep = g_tm.dir_sub_depth[u];
+        for (int c = v->tree[u].first_child; c >= 0 && c < n; c = v->tree[c].next_sibling) {
+            if (g_tm.hidden_mask[c]) continue;
+            g_tm.dir_group_rank[c] = urank;
+            g_tm.dir_sub_depth[c] = v->tree[c].is_dir ? udep + 1 : udep;
+            if (v->tree[c].is_dir && tail < n) g_tm.visit_order[tail++] = c;
+        }
+    }
+}
+
+static void tm_rebuild_layout(const ProjectView *v, const AppState *st,
+                              int zoom, int metric, int color_mode,
+                              int hide_wrappers, int hide_binaries,
+                              int cx, int cy, int cw, int ch) {
+    if (!v || v->tree_count <= 0 || cw <= 4 || ch <= 4) {
+        g_tm.tile_count = 0;
+        g_tm.file_count = 0;
+        g_tm.root_total = 0.0;
+        return;
+    }
+    if (zoom < 0 || zoom >= v->tree_count) zoom = 0;
+    U64 hsig = tm_hidden_signature(st);
+
+    if (g_tm.view == v && g_tm.revision == v->revision && g_tm.zoom == zoom &&
+        g_tm.metric == metric && g_tm.color_mode == color_mode &&
+        g_tm.hide_wrappers == hide_wrappers && g_tm.hide_binaries == hide_binaries &&
+        g_tm.hidden_sig == hsig &&
+        g_tm.canvas_x == cx && g_tm.canvas_y == cy &&
+        g_tm.canvas_w == cw && g_tm.canvas_h == ch) {
+        return;
+    }
+
+    g_tm.view = v;
+    g_tm.revision = v->revision;
+    g_tm.zoom = zoom;
+    g_tm.metric = metric;
+    g_tm.color_mode = color_mode;
+    g_tm.hide_wrappers = hide_wrappers;
+    g_tm.hide_binaries = hide_binaries;
+    g_tm.hidden_sig = hsig;
+    g_tm.canvas_x = cx;
+    g_tm.canvas_y = cy;
+    g_tm.canvas_w = cw;
+    g_tm.canvas_h = ch;
+
+    int n = v->tree_count;
+    if (n > PROJECT_TREE_MAX) n = PROJECT_TREE_MAX;
+    for (int i = 0; i < n; ++i) g_tm.hidden_mask[i] = 0;
+    int hcnt = Clamp(0, st->hidden_count, TM_HIDDEN_MAX);
+    for (int i = 0; i < hcnt; ++i) {
+        int hi = st->hidden_nodes[i];
+        if (hi > 0 && hi < n && hi != zoom) g_tm.hidden_mask[hi] = 1;
+    }
+
+    tm_assign_dir_groups(v, zoom);
+
+    for (int i = 0; i < n; ++i) {
+        const ProjectTreeNode *pn = &v->tree[i];
+        F64 w = 0.0;
+        if (!pn->is_dir) {
+            int allow_bin = (!hide_binaries && metric == METRIC_BYTES);
+            if (!pn->is_binary || allow_bin)
+                w = (F64)tm_node_metric(pn, metric);
+        }
+        g_tm.nodes[i] = (TreemapNode){
+            .id = (U64)(U32)i,
+            .parent = pn->parent,
+            .first_child = pn->first_child,
+            .next_sibling = pn->next_sibling,
+            .is_dir = pn->is_dir != 0,
+            .self_weight = w,
+        };
+    }
+
+    TreemapTreeScratch sc = {
+        .agg_weights = g_tm.agg_weights,
+        .visit_order = g_tm.visit_order,
+        .order_scratch = g_tm.order_scratch,
+        .items = g_tm.items,
+        .rects = g_tm.rects,
+        .work = g_tm.work,
+        .work_cap = PROJECT_TREE_MAX,
+    };
+    TreemapConfig cfg = {
+        .header_h = 21.0f,
+        .inset = 3.0f,
+        .min_size = 8.0f,
+        .max_depth = 8,
+        .flat_files = hide_wrappers != 0,
+        .hidden = g_tm.hidden_mask,
+    };
+    g_tm.tile_count = treemap_layout_tree(g_tm.nodes, n, zoom,
+                                          (F32)cx, (F32)cy, (F32)cw, (F32)ch,
+                                          cfg, g_tm.tiles, PROJECT_TREE_MAX, &sc);
+    g_tm.root_total = (zoom >= 0 && zoom < n) ? g_tm.agg_weights[zoom] : 0.0;
+
+    /* Count visible non-zero, non-hidden files in the zoomed subtree iteratively. */
+    int files = 0;
+    int head = 0, tail = 0;
+    g_tm.visit_order[tail++] = zoom;
+    while (head < tail) {
+        int u = g_tm.visit_order[head++];
+        if (!v->tree[u].is_dir && g_tm.nodes[u].self_weight > 0.0) files++;
+        for (int c = v->tree[u].first_child; c >= 0 && c < n; c = v->tree[c].next_sibling) {
+            if (g_tm.hidden_mask[c]) continue;
+            if (tail < n) g_tm.visit_order[tail++] = c;
+        }
+    }
+    g_tm.file_count = files;
+
+    /* Precompute per-tile Oklab/Oklch base colors once per layout/mode change. */
+    for (int i = 0; i < g_tm.tile_count; ++i) {
+        const TreemapTile *t = &g_tm.tiles[i];
+        if (t->node_index < 0 || t->node_index >= n) continue;
+        const ProjectTreeNode *pn = &v->tree[t->node_index];
+        if (pn->is_dir) {
+            tm_dir_wrapper_colors(t->node_index, t->depth, color_mode, 0,
+                                  &g_tm.tile_fill[i], &g_tm.tile_hdr[i], &g_tm.tile_border[i]);
+        } else {
+            g_tm.tile_fill[i] = tm_file_base_color(v, pn, tm_node_name(v, t->node_index),
+                                                   t->node_index, color_mode);
+        }
+    }
+}
+
+static int tm_hit_test(F32 mx, F32 my, int *out_header_hit) {
+    if (out_header_hit) *out_header_hit = 0;
+    for (int i = g_tm.tile_count - 1; i >= 0; --i) {
+        const TreemapTile *t = &g_tm.tiles[i];
+        if (mx >= t->x && mx < t->x + t->w && my >= t->y && my < t->y + t->h) {
+            if (t->is_dir && t->header_h > 0.0f && my < t->y + t->header_h && out_header_hit)
+                *out_header_hit = 1;
+            return i;
+        }
+    }
+    return -1;
+}
+
+/* Two-pass renderer: Pass 1 submits ALL solid rectangles in one unbroken GL batch;
+ * Pass 2 submits ALL clipped text labels (zero interleaved shader/scissor flushes). */
+static void tm_custom_draw(App *app, mu_Rect bounds, void *data) {
+    TreemapCache *tm = (TreemapCache *)data;
+    if (!tm || !tm->view) return;
+    const ProjectView *v = tm->view;
+
+    app_rect(app, (F32)bounds.x, (F32)bounds.y, (F32)bounds.w, (F32)bounds.h,
+             (mu_Color){12, 15, 20, 255});
+
+    if (tm->tile_count == 0) {
+        const char *mname = METRIC_LABELS[Clamp(0, tm->metric, METRIC_COUNT - 1)];
+        app_text(app, (F32)(bounds.x + 14), (F32)(bounds.y + 16), bounds,
+                 MUTED_FG, 0, "No visible files with %s > 0 in this folder", mname);
+        return;
+    }
+
+    /* Pass 1: all wrapper frames, headers, file fills, and Oklab hover/selection hairlines. */
+    for (int i = 0; i < tm->tile_count; ++i) {
+        const TreemapTile *t = &tm->tiles[i];
+        if (t->node_index < 0 || t->node_index >= v->tree_count) continue;
+        const ProjectTreeNode *pn = &v->tree[t->node_index];
+        const char *name = tm_node_name(v, t->node_index);
+
+        F32 x = t->x;
+        F32 y = t->y;
+        F32 w = t->w > 2.0f ? t->w - 1.0f : t->w;
+        F32 h = t->h > 2.0f ? t->h - 1.0f : t->h;
+        if (w < 1.0f || h < 1.0f) continue;
+
+        int is_sel = (!pn->is_dir && t->node_index == tm->selected_node);
+        int is_hov = (t->node_index == tm->hover_node);
+
+        if (pn->is_dir) {
+            mu_Color body   = tm->tile_fill[i];
+            mu_Color hdr    = tm->tile_hdr[i];
+            mu_Color border = tm->tile_border[i];
+            if (is_hov) {
+                hdr    = oklab_adjust(hdr, +0.08f, 1.25f);
+                border = oklab_adjust(border, +0.16f, 1.30f);
+            }
+            /* Outer 1px distinct wrapper frame, interior fill, and dedicated header strip. */
+            app_rect(app, x, y, w, h, border);
+            if (w > 2.0f && h > 2.0f) {
+                app_rect(app, x + 1.0f, y + 1.0f, w - 2.0f, h - 2.0f, body);
+            }
+            if (t->header_h >= 12.0f && w > 2.0f && h > t->header_h + 1.0f) {
+                app_rect(app, x + 1.0f, y + 1.0f, w - 2.0f, t->header_h - 1.0f, hdr);
+                app_rect(app, x + 1.0f, y + t->header_h, w - 2.0f, 1.0f, border);
+            }
+        } else {
+            mu_Color fill = tm->tile_fill[i];
+            if (is_sel) {
+                fill = oklab_lerp(fill, (mu_Color){72, 152, 246, 255}, 0.50f);
+            }
+            if (is_hov) {
+                fill = oklab_adjust(fill, +0.09f, 1.18f);
+            }
+            app_rect(app, x, y, w, h, fill);
+
+            if (is_sel || is_hov) {
+                mu_Color edge = is_sel ? oklab_lerp(fill, (mu_Color){220, 238, 255, 255}, 0.65f)
+                                       : oklab_adjust(fill, +0.24f, 1.10f);
+                app_rect(app, x, y, w, 1.0f, edge);
+                app_rect(app, x, y + h - 1.0f, w, 1.0f, edge);
+                app_rect(app, x, y, 1.0f, h, edge);
+                app_rect(app, x + w - 1.0f, y, 1.0f, h, edge);
+            }
+        }
+    }
+
+    /* Pass 2: all direct clipped labels (folders + files). */
+    for (int i = 0; i < tm->tile_count; ++i) {
+        const TreemapTile *t = &tm->tiles[i];
+        if (t->node_index < 0 || t->node_index >= v->tree_count) continue;
+        const ProjectTreeNode *pn = &v->tree[t->node_index];
+        const char *name = tm_node_name(v, t->node_index);
+
+        F32 x = t->x;
+        F32 y = t->y;
+        F32 w = t->w > 2.0f ? t->w - 1.0f : t->w;
+        F32 h = t->h > 2.0f ? t->h - 1.0f : t->h;
+        if (w < 40.0f || h < 18.0f) continue;
+
+        int is_sel = (!pn->is_dir && t->node_index == tm->selected_node);
+        int is_hov = (t->node_index == tm->hover_node);
+
+        if (pn->is_dir) {
+            if (t->header_h >= 14.0f) {
+                mu_Rect hclip = mu_rect((int)x + 4, (int)y + 1, Max(0, (int)w - 8), Max(0, (int)t->header_h - 1));
+                mu_Color hcol = is_hov ? (mu_Color){248, 250, 255, 255} : (mu_Color){216, 224, 236, 255};
+                if (w >= 120.0f) {
+                    char mtxt[32];
+                    tm_format_metric((unsigned)t->weight, tm->metric, mtxt, sizeof(mtxt));
+                    app_text(app, x + 5.0f, y + 3.0f, hclip, hcol, 0, "%s/  %s", name, mtxt);
+                } else {
+                    app_text(app, x + 5.0f, y + 3.0f, hclip, hcol, 0, "%s/", name);
+                }
+            }
+        } else {
+            if (h >= 20.0f) {
+                mu_Rect tclip = mu_rect((int)x + 3, (int)y + 2, Max(0, (int)w - 6), Max(0, (int)h - 4));
+                mu_Color fg = (is_sel || is_hov) ? (mu_Color){250, 252, 255, 255} : (mu_Color){234, 239, 246, 255};
+                app_text(app, x + 5.0f, y + 4.0f, tclip, fg, 0, "%s", name);
+                if (w >= 58.0f && h >= 38.0f) {
+                    char mtxt[32];
+                    tm_format_metric((unsigned)t->weight, tm->metric, mtxt, sizeof(mtxt));
+                    int pct = (tm->root_total > 0.0) ? (int)((t->weight * 100.0 / tm->root_total) + 0.5) : 0;
+                    mu_Color sub = (is_sel || is_hov) ? (mu_Color){218, 232, 248, 255} : (mu_Color){186, 198, 214, 255};
+                    if (w >= 110.0f && pct > 0)
+                        app_text(app, x + 5.0f, y + 21.0f, tclip, sub, 0, "%s (%d%%)", mtxt, pct);
+                    else
+                        app_text(app, x + 5.0f, y + 21.0f, tclip, sub, 0, "%s", mtxt);
+                }
+            }
+        }
+    }
+}
+
+static void treemap_pane(App *app, AppState *st, const ProjectAPI *api,
+                         int x, int y, int width, int height,
+                         int live_metric, int live_color, int can_interact) {
+    const ProjectView *v = api->view;
+    if (st->treemap_zoom < 0 || st->treemap_zoom >= v->tree_count) st->treemap_zoom = 0;
+    tm_nav_ensure_init(st);
+
+    /* Handle mouse Back/Forward buttons (X11 8/9) and Alt+Left/Right. */
+    if (!st->modal) {
+        if (app->input.nav_back) tm_nav_step(app, st, api, -1);
+        if (app->input.nav_forward) tm_nav_step(app, st, api, +1);
+    }
+
+    /* 1. Navigation (< >) + Breadcrumbs + Wrappers toggle + Quantitative summary strip (30px). */
+    band(app, "tm_header", 30, 3);
+    int can_back = st->nav_pos > 0;
+    int can_fwd  = st->nav_pos + 1 < st->nav_len;
+
+    UIWidget *back_btn = ui_button(app, "tm_back", "<");
+    back_btn->width = ui_px(26);
+    back_btn->height = ui_px(24);
+    back_btn->padding = 4;
+    back_btn->background = EDGE_BG;
+    back_btn->color = can_back ? LIGHT_FG : (mu_Color){86, 94, 108, 255};
+    if (st->modal || !can_back) back_btn->flags |= UI_DISABLED;
+    if (ui_clicked(app, back_btn)) tm_nav_step(app, st, api, -1);
+
+    UIWidget *fwd_btn = ui_button(app, "tm_forward", ">");
+    fwd_btn->width = ui_px(26);
+    fwd_btn->height = ui_px(24);
+    fwd_btn->padding = 4;
+    fwd_btn->background = EDGE_BG;
+    fwd_btn->color = can_fwd ? LIGHT_FG : (mu_Color){86, 94, 108, 255};
+    if (st->modal || !can_fwd) fwd_btn->flags |= UI_DISABLED;
+    if (ui_clicked(app, fwd_btn)) tm_nav_step(app, st, api, +1);
+
+    int chain[PROJECT_TREE_DEPTH_MAX + 2];
+    int depth = 0;
+    int cur = st->treemap_zoom;
+    while (cur > 0 && cur < v->tree_count && depth < PROJECT_TREE_DEPTH_MAX + 2) {
+        chain[depth++] = cur;
+        int p = v->tree[cur].parent;
+        if (p < 0 || p >= cur) break;
+        cur = p;
+    }
+
+    const char *root_base = v->root;
+    String8 rs = str8_cstring(v->root);
+    int rpos = basename_at(rs);
+    if (rpos > 0 && v->root[rpos]) root_base = v->root + rpos;
+
+    UIWidget *rb = ui_button(app, "tm_crumb_root", "%s", *root_base ? root_base : "/");
+    rb->width = ui_text_size();
+    rb->height = ui_px(24);
+    rb->padding = 4;
+    rb->background = depth == 0 ? PANEL_BG : EDGE_BG;
+    rb->color = depth == 0 ? LIGHT_FG : MUTED_FG;
+    if (st->modal) rb->flags |= UI_DISABLED;
+    if (ui_clicked(app, rb) && st->treemap_zoom != 0) tm_navigate(app, st, api, 0);
+
+    for (int i = depth - 1; i >= 0; --i) {
+        int node_i = chain[i];
+        char key[48];
+        StrBuf kb = sb_from_buf(key, sizeof(key));
+        sb_cstr(&kb, "tm_crumb_");
+        sb_u64(&kb, (U64)(U32)node_i);
+        UIWidget *cb = ui_button(app, key, "/ %s", tm_node_name(v, node_i));
+        cb->width = ui_text_size();
+        cb->height = ui_px(24);
+        cb->padding = 4;
+        cb->background = i == 0 ? PANEL_BG : EDGE_BG;
+        cb->color = i == 0 ? LIGHT_FG : MUTED_FG;
+        if (st->modal) cb->flags |= UI_DISABLED;
+        if (ui_clicked(app, cb) && st->treemap_zoom != node_i) tm_navigate(app, st, api, node_i);
+    }
+
+    UIWidget *spacer = ui_label(app, "tm_sp", "");
+    spacer->width = ui_fill();
+
+    /* Toggle showing binaries (applies in Bytes mode) and nested folder wrappers. */
+    UIWidget *bin_btn = ui_button(app, "binaries_toggle", st->hide_binaries ? "Bins: Off" : "Bins: On");
+    bin_btn->width = ui_px(76);
+    bin_btn->height = ui_px(24);
+    bin_btn->padding = 4;
+    bin_btn->background = st->hide_binaries ? ACTIVE_BG : EDGE_BG;
+    bin_btn->color = LIGHT_FG;
+    if (st->modal) bin_btn->flags |= UI_DISABLED;
+    if (ui_clicked(app, bin_btn)) {
+        undo_push(app, &st->hide_binaries, sizeof(st->hide_binaries));
+        st->hide_binaries = !st->hide_binaries;
+        undo_commit(app);
+    }
+
+    UIWidget *wrap_btn = ui_button(app, "wrappers_toggle", st->hide_wrappers ? "Folders: Off" : "Folders: On");
+    wrap_btn->width = ui_px(92);
+    wrap_btn->height = ui_px(24);
+    wrap_btn->padding = 4;
+    wrap_btn->background = st->hide_wrappers ? ACTIVE_BG : EDGE_BG;
+    wrap_btn->color = LIGHT_FG;
+    if (st->modal) wrap_btn->flags |= UI_DISABLED;
+    if (ui_clicked(app, wrap_btn)) {
+        undo_push(app, &st->hide_wrappers, sizeof(st->hide_wrappers));
+        st->hide_wrappers = !st->hide_wrappers;
+        undo_commit(app);
+    }
+
+    int hidden_bar_h = (st->hidden_count > 0) ? 28 : 0;
+    int hdr_h = 30, readout_h = 26;
+    int cx = x + 4;
+    int cy = y + hdr_h + hidden_bar_h + 4;
+    int cw = Max(1, width - 8);
+    int ch = Max(1, height - hdr_h - hidden_bar_h - readout_h - 8);
+    tm_rebuild_layout(v, st, st->treemap_zoom, live_metric, live_color,
+                      st->hide_wrappers, st->hide_binaries, cx, cy, cw, ch);
+    st->treemap_tiles = g_tm.tile_count;
+
+    int is_preview = (live_metric != st->metric) || (live_color != st->color_mode);
+    char total_buf[48];
+    tm_format_metric((unsigned)g_tm.root_total, live_metric, total_buf, sizeof(total_buf));
+    UIWidget *summary = ui_label(app, "tm_summary", "%d files  |  %s%s%s",
+                                 g_tm.file_count, total_buf,
+                                 is_preview ? "  [preview]" : "",
+                                 v->tree_truncated ? "  [capped]" : "");
+    summary->width = ui_text_size();
+    summary->height = ui_px(24);
+    summary->padding = 4;
+    summary->color = is_preview ? (mu_Color){145, 198, 252, 255} : MUTED_FG;
+    ui_end(app);
+
+    /* 1b. Hidden directories restore bar (only visible when >= 1 directory is hidden). */
+    if (st->hidden_count > 0) {
+        band(app, "tm_hidden_bar", hidden_bar_h, 3);
+        UIWidget *hlbl = ui_label(app, "tm_hlbl", "Hidden:");
+        hlbl->width = ui_text_size();
+        hlbl->height = ui_px(22);
+        hlbl->padding = 3;
+        hlbl->color = MUTED_FG;
+
+        int hcnt = Clamp(0, st->hidden_count, TM_HIDDEN_MAX);
+        int remove_slot = -1;
+        for (int i = 0; i < hcnt; ++i) {
+            int hnode = st->hidden_nodes[i];
+            int valid = (hnode > 0 && hnode < v->tree_count);
+            const char *hname = valid ? tm_node_name(v, hnode) : "?";
+            int is_dir = valid && v->tree[hnode].is_dir;
+            char key[48];
+            StrBuf kb = sb_from_buf(key, sizeof(key));
+            sb_cstr(&kb, "tm_unhide_");
+            sb_u64(&kb, (U64)(U32)hnode);
+            UIWidget *chip = ui_button(app, key, "%s%s x", hname, is_dir ? "/" : "");
+            chip->width = ui_text_size();
+            chip->height = ui_px(22);
+            chip->padding = 3;
+            chip->background = EDGE_BG;
+            chip->color = LIGHT_FG;
+            if (st->modal) chip->flags |= UI_DISABLED;
+            if (ui_clicked(app, chip)) remove_slot = i;
+        }
+        UIWidget *hsp = ui_label(app, "tm_hsp", "");
+        hsp->width = ui_fill();
+        UIWidget *show_all = ui_button(app, "tm_show_all", "Show all");
+        show_all->width = ui_text_size();
+        show_all->height = ui_px(22);
+        show_all->padding = 3;
+        show_all->background = EDGE_BG;
+        show_all->color = LIGHT_FG;
+        if (st->modal) show_all->flags |= UI_DISABLED;
+        int clear_all = ui_clicked(app, show_all);
+        ui_end(app);
+
+        if (clear_all) tm_unhide_all(app, st);
+        else if (remove_slot >= 0) tm_unhide_at(app, st, remove_slot);
+    }
+
+    /* 2. Treemap Canvas widget (custom_draw with 2-pass batched rects + clipped labels). */
+    g_tm.selected_node = tm_find_by_relpath(v, v->selected);
+
+    UIWidget *canvas = ui_column(app, "tm_canvas");
+    canvas->width = ui_fill();
+    canvas->height = ui_fill();
+    canvas->padding = 4;
+    canvas->flags |= UI_DRAW_BACKGROUND | UI_INTERACTIVE;
+    canvas->background = (mu_Color){12, 15, 20, 255};
+    canvas->custom_draw = tm_custom_draw;
+    canvas->draw_data = &g_tm;
+
+    st->treemap_click_age += Clamp(0.0f, app->input.dt, 0.1f);
+    if (st->treemap_click_age > 10.0f) st->treemap_click_age = 10.0f;
+
+    int canvas_hov = can_interact && ui_signal(app, canvas).hovered;
+    int hover_tile = -1, header_hit = 0;
+    F32 mx = app->input.mouse_x, my = app->input.mouse_y;
+    if (canvas_hov && mx >= (F32)cx && mx < (F32)(cx + cw) &&
+        my >= (F32)cy && my < (F32)(cy + ch)) {
+        hover_tile = tm_hit_test(mx, my, &header_hit);
+    }
+    g_tm.hover_node = (hover_tile >= 0) ? g_tm.tiles[hover_tile].node_index : -1;
+    st->treemap_hover = g_tm.hover_node;
+
+    /* Right-click (or 'h' while hovering) hides the hovered tile (file OR directory);
+     * Shift+Right-click (or Shift+H) on a file hides its parent directory. */
+    if (canvas_hov && hover_tile >= 0 &&
+        (mouse_button_went_down(&app->input, MOUSE_BUTTON_RIGHT) ||
+         (!st->source_focus && !st->finding && key_went_down(&app->input, 'h')))) {
+        const TreemapTile *ht = &g_tm.tiles[hover_tile];
+        int target = ht->node_index;
+        if (!ht->is_dir && key_is_held(&app->input, KEY_SHIFT) &&
+            target > 0 && target < v->tree_count && v->tree[target].parent > 0) {
+            target = v->tree[target].parent;
+        }
+        if (target > 0 && target != st->treemap_zoom) {
+            tm_hide_node(app, st, target);
+        }
+    }
+
+    if (canvas_hov && hover_tile >= 0 && mouse_button_went_down(&app->input, MOUSE_BUTTON_LEFT)) {
+        const TreemapTile *ht = &g_tm.tiles[hover_tile];
+        int nidx = ht->node_index;
+        int dbl = (nidx == st->treemap_last_click && st->treemap_click_age < 0.45f);
+        st->treemap_last_click = nidx;
+        st->treemap_click_age = 0.0f;
+
+        if (ht->is_dir) {
+            if (header_hit || dbl) tm_navigate(app, st, api, nidx);
+        } else {
+            char rel[1024];
+            if (tm_relpath(v, nidx, rel, sizeof(rel)) > 0) {
+                send_path(api, "select ", str8_cstring(rel));
+                st->anchor = st->caret = st->finding = 0;
+                st->source_offset = 0;
+                st->source_px = st->source_velocity = 0;
+            }
+            if (dbl && !st->show_source) {
+                undo_push(app, &st->show_source, sizeof(st->show_source));
+                st->show_source = 1;
+                undo_commit(app);
+                st->source_focus = 1;
+            }
+        }
+    }
+
+    /* 3. Inline quantitative readout bar. */
+    band(app, "tm_readout", readout_h, 0);
+    int inspect_idx = g_tm.hover_node >= 0 ? g_tm.hover_node : g_tm.selected_node;
+    if (inspect_idx >= 0 && inspect_idx < v->tree_count) {
+        const ProjectTreeNode *in = &v->tree[inspect_idx];
+        char rpath[1024];
+        if (inspect_idx == 0) {
+            StrBuf sb = sb_from_buf(rpath, sizeof(rpath));
+            sb_cstr(&sb, *root_base ? root_base : "/");
+        } else {
+            tm_relpath(v, inspect_idx, rpath, sizeof(rpath));
+        }
+        char btxt[32];
+        tm_format_metric(in->bytes, METRIC_BYTES, btxt, sizeof(btxt));
+        unsigned mval = tm_node_metric(in, live_metric);
+        int pct10 = (g_tm.root_total > 0.0) ? (int)((F64)mval * 1000.0 / g_tm.root_total + 0.5) : 0;
+        UIWidget *info = ui_label(app, "tm_info", " %s%s   |   %u lines, %u code, %u stmts, %s   (%d.%d%%)",
+                                  rpath, in->is_dir ? "/" : "",
+                                  in->lines, in->code_lines, in->statements, btxt,
+                                  pct10 / 10, pct10 % 10);
+        style(info, 0, readout_h, 4, PANEL_BG);
+        info->color = g_tm.hover_node >= 0 ? LIGHT_FG : MUTED_FG;
+    } else {
+        UIWidget *hint = ui_label(app, "tm_info", " Click folder: zoom  |  Right-click / H: hide file/folder  |  Shift+RClick: hide parent dir  |  Mouse Back/Fwd: history");
+        style(hint, 0, readout_h, 4, PANEL_BG);
+        hint->color = MUTED_FG;
+    }
+    ui_end(app);
+}
+
+#endif /* MANAGERC_TREEMAP_VIEW_H */

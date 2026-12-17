@@ -1,6 +1,31 @@
 #ifndef FASTC_PROJECT_VIEW_H
 #define FASTC_PROJECT_VIEW_H
 #define PROJECT_SOURCE_MAX 262144
+#define PROJECT_TREE_MAX 2048
+#define PROJECT_TREE_DEPTH_MAX 16
+#define PROJECT_TREE_NAMES_MAX 65536
+#define PROJECT_HUE_RULES_MAX 64
+
+typedef struct {
+    char ext[24];    /* lowercase extension (".c") or exact basename ("makefile") */
+    float hue_deg;   /* Oklch hue in degrees [0, 360) */
+    float chroma;    /* > 0 overrides default chroma; 0 uses default */
+} ProjectHueRule;
+
+typedef struct {
+    int parent;          /* -1 for root (index 0); parent < self invariant */
+    int first_child;     /* -1 if none */
+    int next_sibling;    /* -1 if none */
+    unsigned name_off;   /* NUL-terminated basename offset inside tree_names */
+    unsigned short name_len;
+    unsigned char is_dir;
+    unsigned char is_binary;
+    unsigned bytes;
+    unsigned lines;
+    unsigned code_lines;
+    unsigned statements;
+} ProjectTreeNode;
+
 typedef struct {
     unsigned long long revision;
     char root[1024], directory[1024], selected[1024], status[256];
@@ -13,6 +38,13 @@ typedef struct {
     char suggestions[8][1024];
     char query[256];
     int open_result;
+    int tree_count;
+    int tree_truncated;
+    unsigned tree_names_used;
+    ProjectTreeNode tree[PROJECT_TREE_MAX];
+    char tree_names[PROJECT_TREE_NAMES_MAX];
+    int hue_rule_count;
+    ProjectHueRule hue_rules[PROJECT_HUE_RULES_MAX];
 } ProjectView;
 /* Requests: complete <path prefix>, open <root>, cd <relative directory>, select <relative file>. */
 typedef struct {
