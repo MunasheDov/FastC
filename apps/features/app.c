@@ -13,6 +13,22 @@ void setup(App *app, AppState *state) {
     state->enabled = 1;
 }
 
+static void preview(App *app, mu_Rect bounds, void *data) {
+    AppState *state = data;
+    float width = ((float)bounds.w - 16) * 0.5f;
+    /* Gain morphs the corners and the thickness of the matching outline. */
+    for (int i = 0; i < 2; ++i) {
+        AppRect *r = app_rect(app, (float)bounds.x + (width+16)*(float)i, (float)bounds.y, width, (float)bounds.h, (mu_Color){49,205,205,255});
+        if (!r) break;
+        r->colors[1] = (mu_Color){104,99,255,255};
+        r->colors[2] = (mu_Color){246,93,151,255};
+        r->colors[3] = (mu_Color){255,185,88,255};
+        r->radii[0] = r->radii[2] = 8 + 44*state->gain;
+        r->radii[1] = r->radii[3] = 8;
+        if (i) r->border = 2 + 10*state->gain;
+    }
+}
+
 void draw(App *app, AppState *state) {
     UIWidget *root = ui_column(app, "root");
     root->width = ui_fill();
@@ -36,17 +52,10 @@ void draw(App *app, AppState *state) {
     ui_textbox(app, "note", state->note, sizeof(state->note));
     ui_progress(app, "level", state->gain);
     ui_label(app, "help", "Inspect: dump state / dump settings / dump layout text");
+    UIWidget *panel = ui_row(app, "preview");
+    panel->width = ui_percent(0.75f);
+    panel->height = ui_px(112);
+    panel->custom_draw = preview;
+    panel->draw_data = state;
     ui_end(app);
-
-    /* Gain morphs the corners and the thickness of the matching outline. */
-    for (int i = 0; i < 2; ++i) {
-        AppRect *r = app_rect(app, 22 + 208*i, 340, 192, 112, (mu_Color){49,205,205,255});
-        if (!r) break;
-        r->colors[1] = (mu_Color){104,99,255,255};
-        r->colors[2] = (mu_Color){246,93,151,255};
-        r->colors[3] = (mu_Color){255,185,88,255};
-        r->radii[0] = r->radii[2] = 8 + 44*state->gain;
-        r->radii[1] = r->radii[3] = 8;
-        if (i) r->border = 2 + 10*state->gain;
-    }
 }

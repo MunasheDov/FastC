@@ -10,6 +10,11 @@ static UIWidget *scene(App *a) {
     UIWidget *b=ui_button(a,"button","Button %d",1); ui_button(a,"other","Other");
     ui_pop_size(a); ui_end(a); ui_end(a); return b;
 }
+static void paint(App *a, mu_Rect bounds, void *data) {
+    assert(bounds.x==10 && bounds.y==10 && bounds.w==147 && bounds.h==32);
+    (*(int *)data)++;
+    assert(app_rect(a,0,0,320,240,mu_color(1,2,3,255)));
+}
 int main(void) {
     static mu_Context ctx; mu_init(&ctx); ctx.text_width=width; ctx.text_height=height;
     App a; fastc_init(&a,&ctx,NULL); assert(a.text.size==18);
@@ -18,6 +23,21 @@ int main(void) {
     mu_Command *cmd=NULL; int rects=0;
     while(mu_next_command(&ctx,&cmd)) if(cmd->type==MU_COMMAND_RECT) { if(cmd->rect.rect.y==10 && cmd->rect.rect.h==32) { assert(cmd->rect.rect.w==147); rects++; } }
     assert(rects==2);
+    int calls=0, seen=0;
+    fastc_begin(&a,&in,NULL); b=scene(&a);
+    b->custom_draw=paint; b->draw_data=&calls;
+    assert(app_rect(&a,0,0,4,4,mu_color(1,2,3,255)));
+    fastc_end(&a);
+    mu_Rect clip={0}; cmd=NULL;
+    while(mu_next_command(&ctx,&cmd)) {
+        if(cmd->type==MU_COMMAND_CLIP) clip=cmd->clip.rect;
+        if(cmd->type==MU_COMMAND_SDF) {
+            assert(clip.w==(seen?320:147));
+            assert(cmd->sdf.rect.w==(seen?4:320));
+            seen++;
+        }
+    }
+    assert(calls==1 && seen==2);
     in.mouse_went_down=2; in.mouse_held=2;
     fastc_begin(&a,&in,NULL); b=scene(&a); assert(ui_signal(&a,b).pressed); assert(!ui_clicked(&a,b)); fastc_end(&a);
     in.mouse_went_down=0; in.mouse_held=0; in.mouse_went_up=2;
@@ -59,7 +79,7 @@ int main(void) {
     for(int i=1;i<1024;i++) assert(app_rect(&a,i,0,2,2,color));
     assert(!app_rect(&a,0,0,1,1,color));
     fastc_end(&a);
-    int count=0; cmd=NULL; mu_Rect clip={0};
+    int count=0; cmd=NULL; clip=(mu_Rect){0};
     while(mu_next_command(&ctx,&cmd)) {
         if(cmd->type==MU_COMMAND_CLIP) clip=cmd->clip.rect;
         if(cmd->type!=MU_COMMAND_SDF) continue;

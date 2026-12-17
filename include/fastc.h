@@ -35,6 +35,11 @@ typedef struct UIWidget {
     mu_Color color, background;
     const char *text;
     U32 flags;
+    /* Called after layout for visible widgets, before children. Only submit
+     * app_rect draws (screen coordinates, clipped to the widget). Data must
+     * outlive draw() through fastc_end; never pass a draw-local address. */
+    void (*custom_draw)(App *, mu_Rect bounds, void *data);
+    void *draw_data;
 } UIWidget;
 
 /* Screen-space overlays, drawn after widgets in submission order. Colors and
