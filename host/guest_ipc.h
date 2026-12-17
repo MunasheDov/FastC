@@ -24,6 +24,7 @@ enum {
     GMSG_PROBE_MODULE = 12, /* int32[2] slot, max_hits, then marker + fd */
     GMSG_PROJECT     = 13, /* Host->Guest: ProjectSwapMsg (zero-copy page slot swap) */
     GMSG_PROJECT_POOLS = 14, /* Host->Guest: ProjectPoolsMsg + 2 O_RDONLY memfd FDs via SCM_RIGHTS */
+    GMSG_AUX_PLUGIN  = 15, /* Host->Guest: AuxPluginMsgHeader + schema, then module_send marker + fd */
     GMSG_FRAME       = 64, /* Guest->Host: FrameWire (below) */
     GMSG_REPLY       = 65, /* Guest->Host: text reply */
     GMSG_STATUS      = 66, /* Guest->Host: status line (COMPILE_OK etc.) */
@@ -31,6 +32,13 @@ enum {
 };
 
 #define GMSG_MAX_PAYLOAD (16u * 1024u * 1024u)
+
+typedef struct {
+    S32 slot;
+    S32 is_reload;
+    char name[64];
+    char dir[512];
+} AuxPluginMsgHeader;
 
 /* Pointer-free desired settings, serialized alongside each AppState snapshot. */
 typedef struct {

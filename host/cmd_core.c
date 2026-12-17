@@ -17,6 +17,9 @@
 #include "host_internal.h"
 #include "marshal.h"
 #include "project.h"
+#ifdef USE_LIBTCC_JIT
+#include "plugins.h"
+#endif
 
 void ctl_write_help(FILE *out, const char *topic) {
     if (!topic || !topic[0]) {
@@ -56,7 +59,7 @@ void ctl_write_help(FILE *out, const char *topic) {
         return;
     }
     if (strcmp(topic, "reload") == 0) {
-        fprintf(out, "OK cmd=reload\n  syntax: reload [force]\n  reply:  OK gen=<N> compile_ms=<ms> cached=<0|1> bounds=<0|1> state_migrated=<0|1> migrate_ms=<ms> state_bytes=<B> repro_fixed=<0|1>\n  errors: ERR compile_error ... END | ERR runtime_crash ... END\nEND\n");
+        fprintf(out, "OK cmd=reload\n  syntax: reload [force] | reload plugin <name>\n  reply:  OK gen=<N> compile_ms=<ms> cached=<0|1> bounds=<0|1> state_migrated=<0|1> migrate_ms=<ms> state_bytes=<B> repro_fixed=<0|1>\n  errors: ERR compile_error ... END | ERR runtime_crash ... END\nEND\n");
     } else if (strcmp(topic, "step") == 0) {
         fprintf(out, "OK cmd=step\n  syntax: step <frames:1..600> [dt_ms:float]\n  reply:  OK steps=<N> dt_ms=<ms>\n  example: step 60 16.67\nEND\n");
     } else if (strcmp(topic, "eval") == 0) {
@@ -678,14 +681,13 @@ int cmd_execute_line(char *cmd_line, FILE *reply, FrameInput *in_template, Input
             fputs(rbuf, reply);
         } else fprintf(reply, "ERR guest_unavailable\n");
     } else if (strcmp(cmd_line, "plugins") == 0) {
-        char caps[64] = "";
-        if (g_rt.plugin_caps & 1u) strcat(caps, "setup");
-        if (g_rt.plugin_caps & 2u) { if (caps[0]) strcat(caps, ","); strcat(caps, "on_reload"); }
-        if (g_rt.use_bounds || (g_rt.plugin_caps & 4u)) { if (caps[0]) strcat(caps, ","); strcat(caps, "bounds"); }
-        fprintf(reply, "OK plugins=1\nPLUGIN slot=0 name=%s abi=2 gen=%d state_bytes=%llu bounds=%d caps=%s app=%s\nEND\n",
+#ifdef USE_LIBTCC_JIT
+        plugins_format_list(reply);
+#else
+        fprintf(reply, "OK plugins=1\nPLUGIN slot=0 name=%s abi=2 gen=%d state_bytes=%llu bounds=%d caps=none app=%s\nEND\n",
                 g_rt.plugin_name[0] ? g_rt.plugin_name : "app", g_rt.active_gen,
-                (unsigned long long)g_rt.app_state_sz, g_rt.use_bounds,
-                caps[0] ? caps : "none", g_rt.app_dir);
+                (unsigned long long)g_rt.app_state_sz, g_rt.use_bounds, g_rt.app_dir);
+#endif
     } else if (strcmp(cmd_line, "dump layout") == 0 || strcmp(cmd_line, "dump layout all") == 0) {
         ctl_write_layout_dump(reply, &g_rt.draw_stream, 0);
     } else if (strcmp(cmd_line, "dump layout text") == 0) {
@@ -1128,6 +1130,20 @@ int cmd_execute_line(char *cmd_line, FILE *reply, FrameInput *in_template, Input
             fprintf(reply, "ERR screenshot_failed path=%s%s\n", out_path,
                     g_rt.headless ? " reason=headless_no_gl" : "");
         }
+    } else if (strncmp(cmd_line, "reload plugin ", 14) == 0) {
+#ifdef USE_LIBTCC_JIT
+        if (!g_rt.split_mode) {
+            fprintf(reply, "ERR reload_plugin_requires_split\n");
+        } else if (!host_supervisor_alive()) {
+            fprintf(reply, "ERR guest_unavailable\n");
+        } else {
+            char rbuf[65536];
+            if (host_supervisor_rpc(cmd_line, rbuf, sizeof(rbuf))) fputs(rbuf, reply);
+            else fprintf(reply, "ERR guest_unavailable\n");
+        }
+#else
+        fprintf(reply, "ERR jit_disabled\n");
+#endif
     } else if (strcmp(cmd_line, "reload") == 0 || strcmp(cmd_line, "reload force") == 0) {
 #ifdef USE_LIBTCC_JIT
         int force = (strcmp(cmd_line, "reload force") == 0);

@@ -19,6 +19,9 @@
 #include "project.h"
 #endif
 #include "modules.h"
+#ifdef USE_LIBTCC_JIT
+#include "plugins.h"
+#endif
 #include <limits.h>
 #include <poll.h>
 #include <signal.h>
@@ -966,6 +969,9 @@ int guest_run(int ipc_fd, int crash_fd, const char *app_dir) {
                 }
                 ((GuestShared *)g_rt.crash_report)->clipboard_pending = 0;
                 fastc_prof_begin("guest_step");
+#ifdef USE_LIBTCC_JIT
+                plugins_tick_all(&g_rt.host_api);
+#endif
                 FrameOutput out = jit_safe_step(cur, prev, &crashed);
                 fastc_prof_end();
                 accepting_request = 0;
@@ -992,6 +998,36 @@ int guest_run(int ipc_fd, int crash_fd, const char *app_dir) {
                 break;
             }
 #ifdef USE_LIBTCC_JIT
+            case GMSG_AUX_PLUGIN: {
+                int fd = module_receive(ipc_fd);
+                if (fd < 0) _exit(2);
+                char line[1200];
+                err[0] = 0;
+                if (!payload || len <= sizeof(AuxPluginMsgHeader)) {
+                    close(fd);
+                    snprintf(line, sizeof(line), "ERR invalid_aux_plugin_msg\n");
+                } else {
+                    AuxPluginMsgHeader hdr;
+                    memcpy(&hdr, payload, sizeof(hdr));
+                    hdr.name[sizeof(hdr.name) - 1] = '\0';
+                    hdr.dir[sizeof(hdr.dir) - 1] = '\0';
+                    const char *schema_text = (const char *)(payload + sizeof(hdr));
+                    int gen = 0, migrated = 0;
+                    size_t bytes = 0;
+                    if (plugins_activate_slot(hdr.slot, hdr.name, hdr.dir, fd, schema_text,
+                                              hdr.is_reload, &g_rt.host_api,
+                                              &gen, &bytes, &migrated, err, sizeof(err))) {
+                        snprintf(line, sizeof(line),
+                                 "OK plugin=%s slot=%d gen=%d state_migrated=%d state_bytes=%zu\n",
+                                 hdr.name, hdr.slot, gen, migrated, bytes);
+                    } else {
+                        snprintf(line, sizeof(line), "ERR aux_activation_failed plugin=%s %s\n",
+                                 hdr.name, err);
+                    }
+                }
+                ipc_send(ipc_fd, GMSG_REPLY, line, (uint32)strlen(line));
+                break;
+            }
             case GMSG_MODULE:
             case GMSG_PROBE_MODULE: {
                 int fd = module_receive(ipc_fd);
@@ -1156,6 +1192,9 @@ int guest_run(int ipc_fd, int crash_fd, const char *app_dir) {
     }
 shutdown_guest:
     if (g_rt.procs.shutdown) g_rt.procs.shutdown(g_rt.app_state);
+#ifdef USE_LIBTCC_JIT
+    plugins_shutdown_all();
+#endif
     fastc_shutdown(&g_rt.app);
 #ifdef USE_LIBTCC_JIT
     jit_close_module();
@@ -1515,6 +1554,8 @@ static void format_fault_analysis(const CrashReport *cr, char *out, size_t cap) 
     if (cr->kind == 2 || cr->kind == 3) {
         if (cr->fault_addr == 0) {
             snprintf(addr_desc, sizeof(addr_desc), "addr=0x0 (NULL dereference)");
+        } else if (cr->fault_addr == (uint64)-2) {
+            snprintf(addr_desc, sizeof(addr_desc), "addr=0xfffffffffffffffe (TCC bounds INVALID_POINTER on out-of-bounds access)");
         } else if (cr->fault_addr < 4096) {
             snprintf(addr_desc, sizeof(addr_desc), "addr=0x%llx (NULL+%llu struct/array offset)",
                      (unsigned long long)cr->fault_addr, (unsigned long long)cr->fault_addr);
@@ -1766,6 +1807,96 @@ static void fill_overlay_from_report(const CrashReport *cr, int status) {
 }
 
 #ifdef USE_LIBTCC_JIT
+static PluginManifestEntry host_manifest[FASTC_AUX_PLUGINS_MAX];
+static int host_manifest_count = 0;
+
+static int compile_plugin_dir(const char *plugin_dir, char **schema, char *err, size_t cap) {
+    char state_path[1024];
+    if (snprintf(state_path, sizeof state_path, "%s/app_state.h", plugin_dir) >= (int)sizeof state_path) {
+        snprintf(err, cap, "plugin path too long");
+        return -1;
+    }
+    if (!schema_text_is_valid(state_path, err, cap)) return -1;
+    *schema = jit_read_schema_for_marshal(state_path);
+    if (!*schema || !**schema || strlen(*schema) >= sizeof(runner_schema)) {
+        snprintf(err, cap, "missing or invalid AppState schema in %s", state_path);
+        free(*schema);
+        *schema = NULL;
+        return -1;
+    }
+    int fd = module_compile(plugin_dir, NULL, g_rt.use_bounds, err, cap);
+    if (fd < 0) { free(*schema); *schema = NULL; }
+    return fd;
+}
+
+static int send_candidate(int sock, uint32 type, const void *data, uint32 len, int fd);
+
+static int send_aux_plugin_slot(int sock, int slot, const PluginManifestEntry *entry,
+                                int is_reload, char *reply_buf, size_t reply_cap,
+                                char *err, size_t err_cap) {
+    char *schema = NULL;
+    int fd = compile_plugin_dir(entry->dir, &schema, err, err_cap);
+    if (fd < 0) return -1;
+
+    size_t schema_len = strlen(schema) + 1;
+    size_t total = sizeof(AuxPluginMsgHeader) + schema_len;
+    unsigned char *packet = (unsigned char *)malloc(total);
+    if (!packet) {
+        free(schema);
+        close(fd);
+        snprintf(err, err_cap, "out of memory sending aux plugin");
+        return -1;
+    }
+    AuxPluginMsgHeader hdr;
+    memset(&hdr, 0, sizeof hdr);
+    hdr.slot = slot;
+    hdr.is_reload = is_reload;
+    snprintf(hdr.name, sizeof hdr.name, "%s", entry->name);
+    snprintf(hdr.dir, sizeof hdr.dir, "%s", entry->dir);
+    memcpy(packet, &hdr, sizeof hdr);
+    memcpy(packet + sizeof hdr, schema, schema_len);
+    free(schema);
+
+    int sent = send_candidate(sock, GMSG_AUX_PLUGIN, packet, (uint32)total, fd);
+    free(packet);
+    close(fd);
+    if (sent < 0) {
+        snprintf(err, err_cap, "failed sending aux plugin %s", entry->name);
+        return -1;
+    }
+
+    uint32 t = 0, l = 0;
+    unsigned char *pl = NULL;
+    if (ipc_recv_timeout(sock, &t, &pl, &l, 5000) < 0 || t != GMSG_REPLY || !pl) {
+        free(pl);
+        snprintf(err, err_cap, "no reply loading aux plugin %s", entry->name);
+        return -1;
+    }
+    if (reply_buf && reply_cap > 0) {
+        size_t copy = l < reply_cap - 1 ? l : reply_cap - 1;
+        memcpy(reply_buf, pl, copy);
+        reply_buf[copy] = '\0';
+    }
+    int ok = strncmp((const char *)pl, "OK ", 3) == 0;
+    if (!ok) snprintf(err, err_cap, "%.*s", (int)(l < 512 ? l : 512), (const char *)pl);
+    free(pl);
+    return ok ? 0 : -1;
+}
+
+static int load_manifest_plugins(int sock) {
+    host_manifest_count = plugins_parse_manifest(g_rt.app_dir, host_manifest, FASTC_AUX_PLUGINS_MAX);
+    for (int index = 0; index < host_manifest_count; ++index) {
+        char err[1024] = "";
+        char reply[512] = "";
+        if (send_aux_plugin_slot(sock, index + 1, &host_manifest[index], 0,
+                                 reply, sizeof reply, err, sizeof err) < 0) {
+            platform_emit_status(err);
+            return -1;
+        }
+    }
+    return 0;
+}
+
 static int compile_app_module(char **schema, char *err, size_t cap) {
     if (!schema_text_is_valid(g_rt.app_state_path, err, cap)) return -1;
     *schema = jit_read_schema_for_marshal(g_rt.app_state_path);
@@ -1857,6 +1988,7 @@ static int spawn_guest(void) {
             if (sscanf((char *)pl, "COMPILE_OK gen=%d", &g_rt.active_gen) == 1) {
                 module_artifact_retain(g_rt.active_gen, fd);
                 free(pl);
+                if (load_manifest_plugins(sv[0]) < 0) return -1;
                 jit_start_bg_clang(g_rt.active_gen);
                 return 0;
             }
@@ -2135,6 +2267,26 @@ int host_supervisor_rpc(const char *packet, char *reply, size_t cap) {
     char candidate_schema[sizeof(runner_schema)];
 #ifdef USE_LIBTCC_JIT
     char err[4096] = "";
+    if (!strncmp(packet, "reload plugin ", 14)) {
+        char pname[64] = "";
+        if (sscanf(packet + 14, "%63s", pname) != 1) {
+            snprintf(reply, cap, "ERR bad_args cmd=reload_plugin\n");
+            return 1;
+        }
+        int found = -1;
+        for (int index = 0; index < host_manifest_count; ++index) {
+            if (!strcmp(host_manifest[index].name, pname)) { found = index; break; }
+        }
+        if (found < 0) {
+            snprintf(reply, cap, "ERR unknown_plugin name=%s\n", pname);
+            return 1;
+        }
+        if (send_aux_plugin_slot(g_rt.guest_ipc_fd, found + 1, &host_manifest[found], 1,
+                                 reply, cap, err, sizeof err) < 0) {
+            snprintf(reply, cap, "ERR plugin_reload_failed plugin=%s %s\n", pname, err);
+        }
+        return 1;
+    }
     if (reload) {
         char *schema;
         int fd = compile_app_module(&schema, err, sizeof(err));

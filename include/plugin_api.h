@@ -79,6 +79,12 @@ typedef struct {
     S32   (*audio_tone)(F32 freq_hz, S32 duration_ms, F32 volume);
     S32   (*audio_stats)(AudioStats *out_stats);
     const ProjectAPI *project;
+    /* Co-loaded manifest plugin runtime (safe copy-out state reads and messaging). */
+    S32   (*plugin_count)(void);
+    S32   (*plugin_state_copy)(const char *name, void *dst, U64 cap, U64 *out_size);
+    S32   (*plugin_send)(const char *name, const char *command);
+    S32   (*plugin_publish)(const char *sender_name, const char *message);
+    S32   (*plugin_poll_outbox)(const char *name, char *dst, U64 cap);
 } HostAPI;
 
 

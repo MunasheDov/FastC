@@ -4,6 +4,9 @@
 #include <sys/mman.h>
 #include "marshal.h"
 #include "modules.h"
+#ifdef USE_LIBTCC_JIT
+#include "plugins.h"
+#endif
 #include "treemap.h"
 
 /* Weak defaults so apps without native host extensions link with zero extra files */
@@ -204,6 +207,13 @@ void jit_host_init_host_api(void) {
     g_rt.host_api.audio_push     = host_audio_push;
     g_rt.host_api.audio_tone     = host_audio_tone;
     g_rt.host_api.audio_stats    = host_audio_stats;
+#ifdef USE_LIBTCC_JIT
+    g_rt.host_api.plugin_count   = plugins_api_count;
+    g_rt.host_api.plugin_state_copy = plugins_api_state_copy;
+    g_rt.host_api.plugin_send    = plugins_api_send;
+    g_rt.host_api.plugin_publish = plugins_api_publish;
+    g_rt.host_api.plugin_poll_outbox = plugins_api_poll_outbox;
+#endif
     audio_init();
 }
 
