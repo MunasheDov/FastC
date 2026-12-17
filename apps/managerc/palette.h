@@ -330,7 +330,6 @@ static void palette_rebuild_matches(const AppState *state, const ProjectView *vi
             const char *name = tm_node_name(view, index);
             StrBuf title = sb_from_buf(item.title, sizeof(item.title));
             sb_cstr(&title, name);
-            if (node->is_dir) sb_char(&title, '/');
 
             int base = basename_at(str8((U8 *)path, path_len));
             if (base > 1) {
@@ -383,7 +382,6 @@ static void palette_rebuild_matches(const AppState *state, const ProjectView *vi
             StrBuf lb = sb_from_buf(label, sizeof(label));
             sb_cstr(&lb, "Filter: Unhide ");
             sb_cstr(&lb, tm_node_name(view, hidden_node));
-            if (view->tree[hidden_node].is_dir) sb_char(&lb, '/');
             S32 score = fastc_fuzzy_score(query, query_len, label, (S32)lb.len);
             if (score < 0) continue;
             if (query_len == 0) score = 1800 - slot * 4;

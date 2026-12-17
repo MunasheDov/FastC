@@ -252,9 +252,9 @@ with tempfile.TemporaryDirectory() as tmp:
                     cmd(f'input move {cx} {cy}')
                     cmd('step 1')
                     assert int(state_fields()['treemap_hover']) >= 0, state_fields()
-                    # Click folder header of "sub/" to zoom in, then test mouse Back/Forward nav history.
+                    # Click folder header of "sub" to zoom in, then test mouse Back/Forward nav history.
                     layout_txt = cmd('dump layout text')
-                    sm = re.search(r'TEXT (\d+) (\d+) font=\d+ "sub/', layout_txt)
+                    sm = re.search(r'TEXT (\d+) (\d+) font=1 "sub(?:  |")', layout_txt)
                     assert sm, layout_txt
                     sub_x, sub_y = int(sm.group(1)) + 10, int(sm.group(2)) + 6
                     cmd(f'input click {sub_x} {sub_y}')

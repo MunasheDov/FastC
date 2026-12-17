@@ -866,7 +866,6 @@ static void tm_rebuild_layout(App *app, const ProjectView *v, const AppState *st
                 char full_hdr[128];
                 StrBuf hb = sb_from_buf(full_hdr, sizeof(full_hdr));
                 sb_cstr(&hb, name);
-                sb_char(&hb, '/');
                 if (w >= 120.0f) {
                     if (color_mode == COLOR_GIT_DIFF && v->git_available && pn->git_dirty_files > 0) {
                         sb_cstr(&hb, "  \xc2\xb7  ");
@@ -1279,13 +1278,13 @@ static void treemap_pane(App *app, AppState *st, const ProjectAPI *api,
             StrBuf kb = sb_from_buf(key, sizeof(key));
             sb_cstr(&kb, "tm_unhide_");
             sb_u64(&kb, (U64)(U32)hnode);
-            UIWidget *chip = ui_button(app, key, "%s%s  \xc3\x97", hname, is_dir ? "/" : "");
+            UIWidget *chip = ui_button(app, key, "%s  \xc3\x97", hname);
             chip->width = ui_text_size();
             chip->height = ui_px(22);
             chip->padding = 6;
             chip->flags |= UI_RAISED;
             chip->background = EDGE_BG;
-            chip->color = LIGHT_FG;
+            chip->color = is_dir ? (mu_Color){142, 196, 248, 255} : LIGHT_FG;
             if (st->modal) chip->flags |= UI_DISABLED;
             if (ui_clicked(app, chip)) remove_slot = i;
         }
@@ -1394,7 +1393,6 @@ static void treemap_pane(App *app, AppState *st, const ProjectAPI *api,
         StrBuf rb = sb_from_buf(readout_text, sizeof(readout_text));
         sb_char(&rb, ' ');
         sb_cstr(&rb, rpath);
-        if (in->is_dir) sb_char(&rb, '/');
         sb_cstr(&rb, "   \xc2\xb7   ");
         sb_u64(&rb, (U64)in->lines); sb_cstr(&rb, " lines  \xc2\xb7  ");
         sb_u64(&rb, (U64)in->code_lines); sb_cstr(&rb, " code  \xc2\xb7  ");
