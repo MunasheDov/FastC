@@ -354,6 +354,60 @@ with tempfile.TemporaryDirectory() as tmp:
                     src.unlink()
                     time.sleep(.3)
                     assert 'unavailable' in cmd('project status')
+
+                    # Exercise Git metadata service and live-preview Git color lenses on a real repository.
+                    git_root = Path(tmp) / 'git repo'
+                    git_root.mkdir()
+                    git_env = dict(os.environ,
+                                   GIT_AUTHOR_NAME='Alice', GIT_AUTHOR_EMAIL='alice@example.com',
+                                   GIT_COMMITTER_NAME='Alice', GIT_COMMITTER_EMAIL='alice@example.com')
+                    def git(*args):
+                        subprocess.run(['git', '-C', str(git_root), *args], check=True,
+                                       env=git_env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                    git('init')
+                    (git_root / 'hot.c').write_text('int hot(void) {\n  return 1;\n}\n' * 8)
+                    (git_root / 'cold.c').write_text('int cold(void) {\n  return 0;\n}\n' * 8)
+                    git('add', 'hot.c', 'cold.c')
+                    git('commit', '-m', 'Initial commit')
+                    (git_root / 'hot.c').write_text('int hot(void) {\n  return 2;\n}\n' * 12)
+                    git('add', 'hot.c')
+                    git('commit', '-m', 'Second change')
+                    # Leave 1 modified, 1 staged new, and 1 untracked file.
+                    (git_root / 'hot.c').write_text('int hot(void) {\n  return 3;\n}\n' * 14)
+                    (git_root / 'staged.c').write_text('int staged(void) {\n  return 4;\n}\n' * 10)
+                    git('add', 'staged.c')
+                    (git_root / 'scratch.c').write_text('int scratch(void) {\n  return 5;\n}\n' * 10)
+
+                    cmd('project open ' + str(git_root))
+                    cmd('project git-sync')
+                    cmd('step 1')
+                    git_info = cmd('project git')
+                    assert 'available=1 scanning=0' in git_info, git_info
+                    assert 'max_commits=2 modified=1 added=1 untracked=1 conflicts=0 authors=1' in git_info, git_info
+
+                    # Live-preview Activity heat (2), Recency (3), Git diff (4) and Esc revert.
+                    cmd('input click-widget color_mode')
+                    cmd('step 1')
+                    cmd('input hover-widget color_mode:Activity heat')
+                    cmd('step 1')
+                    assert state_fields()['preview_color'] == '2', state_fields()
+                    assert 'commits' in cmd('dump layout text')
+                    cmd('input hover-widget color_mode:Recency')
+                    cmd('step 1')
+                    assert state_fields()['preview_color'] == '3', state_fields()
+                    cmd('input hover-widget color_mode:Git diff')
+                    cmd('step 1')
+                    assert state_fields()['preview_color'] == '4', state_fields()
+                    diff_txt = cmd('dump layout text')
+                    assert 'Modified' in diff_txt and 'Added' in diff_txt and 'Untracked' in diff_txt, diff_txt
+                    cmd('input key esc')
+                    cmd('step 1')
+                    assert state_fields()['preview_color'] == state_fields()['color_mode']
+                    cmd('input click-widget color_mode')
+                    cmd('step 1')
+                    cmd('input click-widget color_mode:Git diff')
+                    cmd('step 1')
+                    assert state_fields()['color_mode'] == '4', state_fields()
             finally:
                 p.terminate()
                 p.wait(timeout=4)

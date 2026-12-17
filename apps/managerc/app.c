@@ -264,7 +264,7 @@ void draw(App *app, AppState *st) {
     clbl->color = MUTED_FG;
     S32 live_color = st->color_mode;
     UIWidget *cdd = ui_dropdown(app,"color_mode",&st->color_mode,&live_color,COLOR_LABELS,COLOR_MODE_COUNT);
-    style(cdd,112,24,8,EDGE_BG);
+    style(cdd,126,24,8,EDGE_BG);
     if (st->modal) cdd->flags |= UI_DISABLED;
     st->preview_color = live_color;
     UIWidget *mlbl = ui_label(app,"metric_lbl","Metric");

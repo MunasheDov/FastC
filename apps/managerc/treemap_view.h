@@ -22,15 +22,39 @@ static const char *const METRIC_LABELS[METRIC_COUNT] = {
 enum {
     COLOR_FILE_TYPE = 0,
     COLOR_DIRECTORY = 1,
-    COLOR_MODE_COUNT = 2,
+    COLOR_ACTIVITY_HEAT = 2,
+    COLOR_RECENCY = 3,
+    COLOR_GIT_DIFF = 4,
+    COLOR_MODE_COUNT = 5,
 };
 
 static const char *const COLOR_LABELS[COLOR_MODE_COUNT] = {
     "File type",
     "Directory",
+    "Activity heat",
+    "Recency",
+    "Git diff",
 };
 
-enum { TM_HIDDEN_MAX = 32, TM_NAV_MAX = 32, TREEMAP_TILE_CAP = 4096 };
+enum {
+    TM_HIDDEN_MAX = 32,
+    TM_NAV_MAX = 32,
+    TREEMAP_TILE_CAP = 4096,
+    TREEMAP_COLOR_LUT_SIZE = 65,
+    TREEMAP_COLOR_CACHE_CAP = 64,
+};
+
+typedef struct {
+    U64 key_hash;
+    unsigned long long revision;
+    mu_Color color;
+} FileTypeColorSlot;
+
+typedef struct {
+    U32 key;
+    U8 valid;
+    mu_Color color;
+} DirectoryColorSlot;
 
 typedef struct {
     unsigned long long revision;
@@ -44,6 +68,12 @@ typedef struct {
     F32 font_px;
     F32 ellipsis_w_reg;
     F32 ellipsis_w_bold;
+    int palettes_initialized;
+    mu_Color heat_ramp[TREEMAP_COLOR_LUT_SIZE];
+    mu_Color recency_ramp[TREEMAP_COLOR_LUT_SIZE];
+    mu_Color git_diff_colors[5];
+    FileTypeColorSlot filetype_color_cache[TREEMAP_COLOR_CACHE_CAP];
+    DirectoryColorSlot directory_color_cache[TREEMAP_COLOR_CACHE_CAP];
     int selected_node;
     int hover_node;
     int canvas_x, canvas_y, canvas_w, canvas_h;
@@ -183,33 +213,187 @@ static F32 tm_deg_to_rad(F32 deg) {
     return deg * 0.017453292519943295f;
 }
 
-/* Directory hue in Oklch: golden-angle spaced around the perceptual wheel so
- * sibling subsystems stay maximally distinguishable with uniform lightness. */
 static F32 tm_dir_hue_rad(int group_rank, int sub_depth) {
-    /* Start at ~235 deg (rich cobalt), step by golden angle (~137.508 deg). */
     F32 base_deg = 235.0f + (F32)group_rank * 137.508f + (F32)Min(sub_depth, 4) * 14.0f;
     return tm_deg_to_rad(base_deg);
+}
+
+static Oklab oklab_mix_struct(Oklab first, Oklab second, F32 amount) {
+    return (Oklab){
+        .L = first.L + (second.L - first.L) * amount,
+        .a = first.a + (second.a - first.a) * amount,
+        .b = first.b + (second.b - first.b) * amount,
+    };
+}
+
+static void treemap_init_palettes(void) {
+    if (g_tm.palettes_initialized) return;
+    g_tm.palettes_initialized = 1;
+
+    /* Activity heat ramp: recessed cool slate -> indigo-teal -> amber -> vermilion. */
+    Oklab heat_stops[4] = {
+        oklab_from_lch(0.31f, 0.016f, tm_deg_to_rad(250.0f)),
+        oklab_from_lch(0.41f, 0.072f, tm_deg_to_rad(225.0f)),
+        oklab_from_lch(0.55f, 0.135f, tm_deg_to_rad(74.0f)),
+        oklab_from_lch(0.60f, 0.175f, tm_deg_to_rad(32.0f)),
+    };
+    for (int index = 0; index < TREEMAP_COLOR_LUT_SIZE; ++index) {
+        F32 position = (F32)index / (F32)(TREEMAP_COLOR_LUT_SIZE - 1);
+        Oklab sample;
+        if (position <= 0.33f) {
+            sample = oklab_mix_struct(heat_stops[0], heat_stops[1], position / 0.33f);
+        } else if (position <= 0.68f) {
+            sample = oklab_mix_struct(heat_stops[1], heat_stops[2], (position - 0.33f) / 0.35f);
+        } else {
+            sample = oklab_mix_struct(heat_stops[2], heat_stops[3], (position - 0.68f) / 0.32f);
+        }
+        g_tm.heat_ramp[index] = oklab_to_srgb(sample, 255);
+    }
+
+    /* Recency ramp: ancient deep graphite -> slate-blue -> steel-teal -> fresh emerald. */
+    Oklab recency_stops[4] = {
+        oklab_from_lch(0.29f, 0.014f, tm_deg_to_rad(255.0f)),
+        oklab_from_lch(0.38f, 0.048f, tm_deg_to_rad(238.0f)),
+        oklab_from_lch(0.48f, 0.095f, tm_deg_to_rad(194.0f)),
+        oklab_from_lch(0.58f, 0.135f, tm_deg_to_rad(158.0f)),
+    };
+    for (int index = 0; index < TREEMAP_COLOR_LUT_SIZE; ++index) {
+        F32 position = (F32)index / (F32)(TREEMAP_COLOR_LUT_SIZE - 1);
+        Oklab sample;
+        if (position <= 0.34f) {
+            sample = oklab_mix_struct(recency_stops[0], recency_stops[1], position / 0.34f);
+        } else if (position <= 0.68f) {
+            sample = oklab_mix_struct(recency_stops[1], recency_stops[2], (position - 0.34f) / 0.34f);
+        } else {
+            sample = oklab_mix_struct(recency_stops[2], recency_stops[3], (position - 0.68f) / 0.32f);
+        }
+        g_tm.recency_ramp[index] = oklab_to_srgb(sample, 255);
+    }
+
+    g_tm.git_diff_colors[PROJECT_GIT_NONE]      = oklch_to_srgb(0.30f, 0.014f, tm_deg_to_rad(250.0f), 255);
+    g_tm.git_diff_colors[PROJECT_GIT_MODIFIED]  = oklch_to_srgb(0.56f, 0.145f, tm_deg_to_rad(76.0f), 255);
+    g_tm.git_diff_colors[PROJECT_GIT_ADDED]     = oklch_to_srgb(0.54f, 0.135f, tm_deg_to_rad(152.0f), 255);
+    g_tm.git_diff_colors[PROJECT_GIT_UNTRACKED] = oklch_to_srgb(0.52f, 0.115f, tm_deg_to_rad(226.0f), 255);
+    g_tm.git_diff_colors[PROJECT_GIT_CONFLICT]  = oklch_to_srgb(0.54f, 0.175f, tm_deg_to_rad(28.0f), 255);
+}
+
+static const char *git_status_label(unsigned char status) {
+    switch (status) {
+        case PROJECT_GIT_MODIFIED:  return "Modified";
+        case PROJECT_GIT_ADDED:     return "Added";
+        case PROJECT_GIT_UNTRACKED: return "Untracked";
+        case PROJECT_GIT_CONFLICT:  return "Conflict";
+        default:                    return "Clean";
+    }
+}
+
+static void format_relative_age(unsigned now_seconds, unsigned commit_seconds, char *output, int capacity) {
+    StrBuf buffer = sb_from_buf(output, (U64)capacity);
+    if (commit_seconds == 0) {
+        sb_cstr(&buffer, "uncommitted");
+        return;
+    }
+    unsigned age = now_seconds > commit_seconds ? (now_seconds - commit_seconds) : 0;
+    if (age < 90u) {
+        sb_cstr(&buffer, "just now");
+    } else if (age < 3600u) {
+        sb_u64(&buffer, (U64)(age / 60u));
+        sb_cstr(&buffer, "m ago");
+    } else if (age < 86400u) {
+        sb_u64(&buffer, (U64)(age / 3600u));
+        sb_cstr(&buffer, "h ago");
+    } else if (age < 86400u * 30u) {
+        sb_u64(&buffer, (U64)(age / 86400u));
+        sb_cstr(&buffer, "d ago");
+    } else if (age < 86400u * 365u) {
+        sb_u64(&buffer, (U64)(age / (86400u * 30u)));
+        sb_cstr(&buffer, "mo ago");
+    } else {
+        sb_u64(&buffer, (U64)(age / (86400u * 365u)));
+        sb_cstr(&buffer, "y ago");
+    }
 }
 
 /* Rich, perceptually uniform Oklab/Oklch colors for file tiles. */
 static mu_Color tm_file_base_color(const ProjectView *v, const ProjectTreeNode *n,
                                    const char *name, int node_idx, int color_mode) {
+    treemap_init_palettes();
+
+    if (color_mode == COLOR_ACTIVITY_HEAT) {
+        if (!v || !v->git_available || v->git_max_commits == 0 || n->git_commits == 0) {
+            return g_tm.heat_ramp[0];
+        }
+        F32 ratio = oklab__log2f(1.0f + (F32)n->git_commits) /
+                    oklab__log2f(1.0f + (F32)v->git_max_commits);
+        int bucket = Clamp(1, (int)(Clamp(0.0f, ratio, 1.0f) * (F32)(TREEMAP_COLOR_LUT_SIZE - 1) + 0.5f),
+                           TREEMAP_COLOR_LUT_SIZE - 1);
+        return g_tm.heat_ramp[bucket];
+    }
+
+    if (color_mode == COLOR_RECENCY) {
+        if (!v || !v->git_available) return g_tm.recency_ramp[0];
+        if (n->git_last_commit == 0) {
+            if (n->git_status == PROJECT_GIT_UNTRACKED || n->git_status == PROJECT_GIT_ADDED)
+                return g_tm.recency_ramp[TREEMAP_COLOR_LUT_SIZE - 1];
+            return g_tm.recency_ramp[0];
+        }
+        unsigned age_seconds = v->git_now > n->git_last_commit ? (v->git_now - n->git_last_commit) : 0;
+        F32 age_hours = (F32)age_seconds * (1.0f / 3600.0f);
+        /* Log scale from 0 hours (1.0) to 1 year (0.0) so hours/days/weeks stay distinct. */
+        F32 freshness = 1.0f - (oklab__log2f(1.0f + age_hours) / oklab__log2f(1.0f + 24.0f * 365.0f));
+        int bucket = Clamp(0, (int)(Clamp(0.0f, freshness, 1.0f) * (F32)(TREEMAP_COLOR_LUT_SIZE - 1) + 0.5f),
+                           TREEMAP_COLOR_LUT_SIZE - 1);
+        return g_tm.recency_ramp[bucket];
+    }
+
+    if (color_mode == COLOR_GIT_DIFF) {
+        if (!v || !v->git_available) return g_tm.git_diff_colors[PROJECT_GIT_NONE];
+        int status = Clamp(0, (int)n->git_status, PROJECT_GIT_CONFLICT);
+        return g_tm.git_diff_colors[status];
+    }
+
     if (color_mode == COLOR_DIRECTORY) {
         int rank = (node_idx >= 0 && node_idx < PROJECT_TREE_MAX) ? g_tm.dir_group_rank[node_idx] : -1;
         int sdep = (node_idx >= 0 && node_idx < PROJECT_TREE_MAX) ? g_tm.dir_sub_depth[node_idx] : 0;
         if (rank < 0) {
-            /* Direct files at the zoom root: clean cool neutral slate. */
             return oklch_to_srgb(0.45f, 0.032f, tm_deg_to_rad(252.0f), 255);
         }
-        F32 hue = tm_dir_hue_rad(rank, sdep);
-        F32 L = Clamp(0.38f, 0.48f - (F32)Min(sdep, 4) * 0.018f, 0.54f);
+        int clamped_depth = Min(sdep, 4);
+        U32 cache_key = ((U32)(rank + 1) << 4) | ((U32)clamped_depth << 1) | (U32)(n->is_binary != 0);
+        U32 cache_slot = (cache_key * 2654435761u) & (TREEMAP_COLOR_CACHE_CAP - 1);
+        if (g_tm.directory_color_cache[cache_slot].valid &&
+            g_tm.directory_color_cache[cache_slot].key == cache_key) {
+            return g_tm.directory_color_cache[cache_slot].color;
+        }
+        F32 hue = tm_dir_hue_rad(rank, clamped_depth);
+        F32 L = Clamp(0.38f, 0.48f - (F32)clamped_depth * 0.018f, 0.54f);
         F32 C = n->is_binary ? 0.055f : 0.112f;
-        return oklch_to_srgb(L, C, hue, 255);
+        mu_Color color = oklch_to_srgb(L, C, hue, 255);
+        g_tm.directory_color_cache[cache_slot] = (DirectoryColorSlot){
+            .key = cache_key, .valid = 1, .color = color
+        };
+        return color;
     }
 
     /* File-type mode: consult config hue_rules first, then deterministic stable fallback hue. */
     char key[24];
     tm_filetype_key(name, key);
+    const char *lookup_key = key[0] ? key : name;
+    U64 key_hash = 0xcbf29ce484222325ULL ^ (U64)(n->is_binary != 0);
+    for (const char *cursor = lookup_key; cursor && *cursor; ++cursor) {
+        key_hash ^= (U64)(U8)(*cursor);
+        key_hash *= 0x100000001b3ULL;
+    }
+    unsigned long long view_rev = v ? v->tree_revision : 0;
+    U32 cache_slot = (U32)(key_hash & (TREEMAP_COLOR_CACHE_CAP - 1));
+    if (g_tm.filetype_color_cache[cache_slot].revision == view_rev &&
+        g_tm.filetype_color_cache[cache_slot].key_hash == key_hash &&
+        view_rev != 0) {
+        return g_tm.filetype_color_cache[cache_slot].color;
+    }
+
+    mu_Color resolved;
+    int matched = 0;
     if (v && key[0]) {
         int rcnt = Clamp(0, v->hue_rule_count, PROJECT_HUE_RULES_MAX);
         for (int i = 0; i < rcnt; ++i) {
@@ -217,19 +401,27 @@ static mu_Color tm_file_base_color(const ProjectView *v, const ProjectTreeNode *
                 F32 hue_deg = v->hue_rules[i].hue_deg;
                 F32 chroma  = v->hue_rules[i].chroma > 0.0f ? v->hue_rules[i].chroma : 0.105f;
                 F32 L       = n->is_binary ? 0.41f : 0.475f;
-                return oklch_to_srgb(L, chroma, tm_deg_to_rad(hue_deg), 255);
+                resolved = oklch_to_srgb(L, chroma, tm_deg_to_rad(hue_deg), 255);
+                matched = 1;
+                break;
             }
         }
     }
-    F32 stable_deg = tm_stable_hue_deg(key[0] ? key : name);
-    if (n->is_binary) {
-        return oklch_to_srgb(0.37f, 0.032f, tm_deg_to_rad(stable_deg), 255);
+    if (!matched) {
+        F32 stable_deg = tm_stable_hue_deg(lookup_key);
+        resolved = n->is_binary
+                   ? oklch_to_srgb(0.37f, 0.032f, tm_deg_to_rad(stable_deg), 255)
+                   : oklch_to_srgb(0.475f, 0.102f, tm_deg_to_rad(stable_deg), 255);
     }
-    return oklch_to_srgb(0.475f, 0.102f, tm_deg_to_rad(stable_deg), 255);
+    g_tm.filetype_color_cache[cache_slot] = (FileTypeColorSlot){
+        .key_hash = key_hash, .revision = view_rev, .color = resolved
+    };
+    return resolved;
 }
 
-static void tm_dir_wrapper_colors(int node_idx, int depth, int color_mode, int is_hov,
+static void tm_dir_wrapper_colors(const ProjectView *v, int node_idx, int depth, int color_mode, int is_hov,
                                   mu_Color *out_body, mu_Color *out_hdr, mu_Color *out_border) {
+    treemap_init_palettes();
     mu_Color body, hdr, border;
     if (color_mode == COLOR_DIRECTORY) {
         int rank = (node_idx >= 0 && node_idx < PROJECT_TREE_MAX) ? g_tm.dir_group_rank[node_idx] : 0;
@@ -240,6 +432,14 @@ static void tm_dir_wrapper_colors(int node_idx, int depth, int color_mode, int i
         body   = oklch_to_srgb(0.24f + d * 0.022f, 0.036f, hue, 255);
         hdr    = oklch_to_srgb(0.32f + d * 0.020f, 0.068f, hue, 255);
         border = oklch_to_srgb(0.48f + d * 0.015f, 0.088f, hue, 255);
+    } else if (color_mode == COLOR_GIT_DIFF && v && v->git_available &&
+               node_idx >= 0 && node_idx < v->tree_count && v->tree[node_idx].git_dirty_files > 0) {
+        F32 d = (F32)Min(depth, 5);
+        int status = Clamp(0, (int)v->tree[node_idx].git_status, PROJECT_GIT_CONFLICT);
+        mu_Color accent = g_tm.git_diff_colors[status];
+        body   = oklab_lerp(oklch_to_srgb(0.22f + d * 0.022f, 0.014f, tm_deg_to_rad(252.0f), 255), accent, 0.14f);
+        hdr    = oklab_lerp(oklch_to_srgb(0.30f + d * 0.020f, 0.022f, tm_deg_to_rad(250.0f), 255), accent, 0.34f);
+        border = oklab_lerp(oklch_to_srgb(0.45f + d * 0.018f, 0.030f, tm_deg_to_rad(248.0f), 255), accent, 0.55f);
     } else {
         F32 d = (F32)Min(depth, 5);
         body   = oklch_to_srgb(0.22f + d * 0.026f, 0.016f, tm_deg_to_rad(255.0f), 255);
@@ -517,32 +717,21 @@ static void tm_rebuild_layout(App *app, const ProjectView *v, const AppState *st
     U64 hsig = tm_hidden_signature(st);
     F32 fpx = app->text.size;
 
-    int data_dirty = (g_tm.view != v || g_tm.revision != v->tree_revision || g_tm.zoom != zoom ||
-                      g_tm.metric != metric || g_tm.color_mode != color_mode ||
-                      g_tm.hide_binaries != hide_binaries || g_tm.hidden_sig != hsig ||
-                      g_tm.font_px != fpx);
-    int layout_dirty = data_dirty || (g_tm.hide_wrappers != hide_wrappers ||
+    int geometry_dirty = (g_tm.view != v || g_tm.revision != v->tree_revision || g_tm.zoom != zoom ||
+                          g_tm.metric != metric || g_tm.hide_binaries != hide_binaries ||
+                          g_tm.hidden_sig != hsig);
+    int layout_dirty = geometry_dirty || (g_tm.hide_wrappers != hide_wrappers ||
                        g_tm.canvas_x != cx || g_tm.canvas_y != cy ||
                        g_tm.canvas_w != cw || g_tm.canvas_h != ch);
-    if (!layout_dirty) return;
+    int color_dirty = layout_dirty || (g_tm.color_mode != color_mode || g_tm.font_px != fpx);
+    if (!color_dirty) return;
 
     prof_begin("tm_rebuild_layout");
     int n = v->tree_count;
     if (n > PROJECT_TREE_MAX) n = PROJECT_TREE_MAX;
 
-    /* Level 1 (content-addressed): weights, Oklab/Oklch colors, and full name widths.
-       Completely skipped during split-divider drag! */
-    if (data_dirty) {
-        prof_begin("tm_data_colors");
-        g_tm.view = v;
-        g_tm.revision = v->tree_revision;
-        g_tm.zoom = zoom;
-        g_tm.metric = metric;
-        g_tm.color_mode = color_mode;
-        g_tm.hide_binaries = hide_binaries;
-        g_tm.hidden_sig = hsig;
+    if (g_tm.font_px != fpx || g_tm.view != v) {
         g_tm.font_px = fpx;
-
         const char *ell = "\xe2\x80\xa6";
         if (app->host && app->host->measure_text) {
             g_tm.ellipsis_w_reg  = app->host->measure_text((S32)(usize)FONT_REGULAR_TAG, fpx, ell, 3);
@@ -550,6 +739,19 @@ static void tm_rebuild_layout(App *app, const ProjectView *v, const AppState *st
         } else {
             g_tm.ellipsis_w_reg = g_tm.ellipsis_w_bold = fpx * 0.65f;
         }
+        for (int i = 0; i < n; ++i) g_tm.node_name_w[i] = -1.0f;
+    }
+
+    /* Level 1 (content-addressed geometry): weights and directory groups.
+       Skipped during split-divider drags and Color-mode live previews. */
+    if (geometry_dirty) {
+        prof_begin("tm_data_colors");
+        g_tm.view = v;
+        g_tm.revision = v->tree_revision;
+        g_tm.zoom = zoom;
+        g_tm.metric = metric;
+        g_tm.hide_binaries = hide_binaries;
+        g_tm.hidden_sig = hsig;
 
         for (int i = 0; i < n; ++i) g_tm.hidden_mask[i] = 0;
         int hcnt = Clamp(0, st->hidden_count, TM_HIDDEN_MAX);
@@ -578,7 +780,6 @@ static void tm_rebuild_layout(App *app, const ProjectView *v, const AppState *st
             };
         }
 
-        /* Count visible files and invalidate cached colors/widths for lazy fill per emitted tile. */
         int files = 0;
         int head = 0, tail = 0;
         g_tm.visit_order[tail++] = zoom;
@@ -599,44 +800,52 @@ static void tm_rebuild_layout(App *app, const ProjectView *v, const AppState *st
         prof_end();
     }
 
-    g_tm.hide_wrappers = hide_wrappers;
-    g_tm.canvas_x = cx;
-    g_tm.canvas_y = cy;
-    g_tm.canvas_w = cw;
-    g_tm.canvas_h = ch;
+    if (layout_dirty) {
+        g_tm.hide_wrappers = hide_wrappers;
+        g_tm.canvas_x = cx;
+        g_tm.canvas_y = cy;
+        g_tm.canvas_w = cw;
+        g_tm.canvas_h = ch;
 
-    TreemapTreeScratch sc = {
-        .agg_weights = g_tm.agg_weights,
-        .visit_order = g_tm.visit_order,
-        .order_scratch = g_tm.order_scratch,
-        .items = g_tm.items,
-        .rects = g_tm.rects,
-        .work = g_tm.work,
-        .work_cap = PROJECT_TREE_MAX,
-    };
-    TreemapConfig cfg = {
-        .header_h = 21.0f,
-        .inset = 3.0f,
-        .min_size = 8.0f,
-        .max_depth = 8,
-        .flat_files = hide_wrappers != 0,
-        .hidden = g_tm.hidden_mask,
-    };
-    prof_begin("tm_squarify");
-    g_tm.tile_count = treemap_layout_tree(g_tm.nodes, n, zoom,
-                                          (F32)cx, (F32)cy, (F32)cw, (F32)ch,
-                                          cfg, g_tm.tiles, TREEMAP_TILE_CAP, &sc);
-    prof_end();
-    g_tm.root_total = (zoom >= 0 && zoom < n) ? g_tm.agg_weights[zoom] : 0.0;
+        TreemapTreeScratch sc = {
+            .agg_weights = g_tm.agg_weights,
+            .visit_order = g_tm.visit_order,
+            .order_scratch = g_tm.order_scratch,
+            .items = g_tm.items,
+            .rects = g_tm.rects,
+            .work = g_tm.work,
+            .work_cap = PROJECT_TREE_MAX,
+        };
+        TreemapConfig cfg = {
+            .header_h = 21.0f,
+            .inset = 3.0f,
+            .min_size = 8.0f,
+            .max_depth = 8,
+            .flat_files = hide_wrappers != 0,
+            .hidden = g_tm.hidden_mask,
+        };
+        prof_begin("tm_squarify");
+        g_tm.tile_count = treemap_layout_tree(g_tm.nodes, n, zoom,
+                                              (F32)cx, (F32)cy, (F32)cw, (F32)ch,
+                                              cfg, g_tm.tiles, TREEMAP_TILE_CAP, &sc);
+        prof_end();
+        g_tm.root_total = (zoom >= 0 && zoom < n) ? g_tm.agg_weights[zoom] : 0.0;
+    }
 
-    /* Level 2 (viewport-dependent): O(1) cached color copy + fast ellipsis labels. */
+    int recolor_only = !layout_dirty && (g_tm.color_mode != color_mode);
+    g_tm.color_mode = color_mode;
+
+    /* Level 2 (viewport + color pass): cached colors and ellipsis labels for emitted tiles. */
     prof_begin("tm_colors_labels");
     for (int i = 0; i < g_tm.tile_count; ++i) {
         const TreemapTile *t = &g_tm.tiles[i];
-        g_tm.tile_label[i][0] = '\0';
-        g_tm.tile_sub[i][0] = '\0';
         int ni = t->node_index;
-        if (ni < 0 || ni >= n) continue;
+        if (ni < 0 || ni >= n) {
+            g_tm.tile_label[i][0] = '\0';
+            g_tm.tile_sub[i][0] = '\0';
+            continue;
+        }
+        if (recolor_only) g_tm.node_color_ready[ni] = 0;
         const ProjectTreeNode *pn = &v->tree[ni];
         const char *name = tm_node_name(v, ni);
         F32 w = t->w > 2.0f ? t->w - 1.0f : t->w;
@@ -644,23 +853,31 @@ static void tm_rebuild_layout(App *app, const ProjectView *v, const AppState *st
         if (pn->is_dir) {
             if (!g_tm.node_color_ready[ni]) {
                 int dep = (ni == zoom) ? 0 : g_tm.dir_sub_depth[ni] + 1;
-                tm_dir_wrapper_colors(ni, dep, color_mode, 0,
+                tm_dir_wrapper_colors(v, ni, dep, color_mode, 0,
                                       &g_tm.node_fill[ni], &g_tm.node_hdr[ni], &g_tm.node_border[ni]);
                 g_tm.node_color_ready[ni] = 1;
             }
             g_tm.tile_fill[i]   = g_tm.node_fill[ni];
             g_tm.tile_hdr[i]    = g_tm.node_hdr[ni];
             g_tm.tile_border[i] = g_tm.node_border[ni];
+            g_tm.tile_label[i][0] = '\0';
+            g_tm.tile_sub[i][0] = '\0';
             if (t->header_h >= 14.0f && w >= 40.0f) {
                 char full_hdr[128];
                 StrBuf hb = sb_from_buf(full_hdr, sizeof(full_hdr));
                 sb_cstr(&hb, name);
                 sb_char(&hb, '/');
                 if (w >= 120.0f) {
-                    char mtxt[32];
-                    tm_format_metric((unsigned)t->weight, metric, mtxt, sizeof(mtxt));
-                    sb_cstr(&hb, "  \xc2\xb7  ");
-                    sb_cstr(&hb, mtxt);
+                    if (color_mode == COLOR_GIT_DIFF && v->git_available && pn->git_dirty_files > 0) {
+                        sb_cstr(&hb, "  \xc2\xb7  ");
+                        sb_u64(&hb, (U64)pn->git_dirty_files);
+                        sb_cstr(&hb, " dirty");
+                    } else {
+                        char mtxt[32];
+                        tm_format_metric((unsigned)t->weight, metric, mtxt, sizeof(mtxt));
+                        sb_cstr(&hb, "  \xc2\xb7  ");
+                        sb_cstr(&hb, mtxt);
+                    }
                 }
                 tm_fit_ellipsis_fast(app, full_hdr, UI_BOLD, -1.0f, g_tm.ellipsis_w_bold,
                                      w - 10.0f, g_tm.tile_label[i], (int)sizeof(g_tm.tile_label[i]));
@@ -671,20 +888,34 @@ static void tm_rebuild_layout(App *app, const ProjectView *v, const AppState *st
                 g_tm.node_color_ready[ni] = 1;
             }
             g_tm.tile_fill[i] = g_tm.node_fill[ni];
-            if (w >= 40.0f && h >= 20.0f) {
-                if (g_tm.node_name_w[ni] < 0.0f) {
-                    int name_length = (int)cstring8_length(name);
-                    g_tm.node_name_w[ni] = (app->host && app->host->measure_text)
-                                           ? app->host->measure_text((S32)(usize)FONT_REGULAR_TAG, fpx, name, name_length)
-                                           : (F32)name_length * fpx * 0.55f;
+            if (!recolor_only) {
+                g_tm.tile_label[i][0] = '\0';
+                if (w >= 40.0f && h >= 20.0f) {
+                    if (g_tm.node_name_w[ni] < 0.0f) {
+                        int name_length = (int)cstring8_length(name);
+                        g_tm.node_name_w[ni] = (app->host && app->host->measure_text)
+                                               ? app->host->measure_text((S32)(usize)FONT_REGULAR_TAG, fpx, name, name_length)
+                                               : (F32)name_length * fpx * 0.55f;
+                    }
+                    tm_fit_ellipsis_fast(app, name, 0, g_tm.node_name_w[ni], g_tm.ellipsis_w_reg,
+                                         w - 10.0f, g_tm.tile_label[i], (int)sizeof(g_tm.tile_label[i]));
                 }
-                tm_fit_ellipsis_fast(app, name, 0, g_tm.node_name_w[ni], g_tm.ellipsis_w_reg,
-                                     w - 10.0f, g_tm.tile_label[i], (int)sizeof(g_tm.tile_label[i]));
-                if (w >= 58.0f && h >= 38.0f) {
+            }
+            g_tm.tile_sub[i][0] = '\0';
+            if (w >= 58.0f && h >= 38.0f) {
+                StrBuf sb = sb_from_buf(g_tm.tile_sub[i], sizeof(g_tm.tile_sub[i]));
+                if (color_mode == COLOR_ACTIVITY_HEAT && v->git_available) {
+                    sb_u64(&sb, (U64)pn->git_commits);
+                    sb_cstr(&sb, pn->git_commits == 1 ? " commit" : " commits");
+                } else if (color_mode == COLOR_RECENCY && v->git_available) {
+                    format_relative_age(v->git_now, pn->git_last_commit,
+                                        g_tm.tile_sub[i], (int)sizeof(g_tm.tile_sub[i]));
+                } else if (color_mode == COLOR_GIT_DIFF && v->git_available && pn->git_status != PROJECT_GIT_NONE) {
+                    sb_cstr(&sb, git_status_label(pn->git_status));
+                } else {
                     char mtxt[32];
                     tm_format_metric((unsigned)t->weight, metric, mtxt, sizeof(mtxt));
                     int pct = (g_tm.root_total > 0.0) ? (int)((t->weight * 100.0 / g_tm.root_total) + 0.5) : 0;
-                    StrBuf sb = sb_from_buf(g_tm.tile_sub[i], sizeof(g_tm.tile_sub[i]));
                     sb_cstr(&sb, mtxt);
                     if (w >= 110.0f && pct > 0) {
                         sb_cstr(&sb, " (");
@@ -1133,7 +1364,7 @@ static void treemap_pane(App *app, AppState *st, const ProjectAPI *api,
         }
     }
 
-    /* 3. Inline quantitative readout bar. */
+    /* 3. Inline quantitative readout bar (with Git metadata when available). */
     band(app, "tm_readout", readout_h, 0);
     int inspect_idx = g_tm.hover_node >= 0 ? g_tm.hover_node : g_tm.selected_node;
     if (inspect_idx >= 0 && inspect_idx < v->tree_count) {
@@ -1149,18 +1380,94 @@ static void treemap_pane(App *app, AppState *st, const ProjectAPI *api,
         tm_format_metric(in->bytes, METRIC_BYTES, btxt, sizeof(btxt));
         unsigned mval = tm_node_metric(in, live_metric);
         int pct10 = (g_tm.root_total > 0.0) ? (int)((F64)mval * 1000.0 / g_tm.root_total + 0.5) : 0;
-        UIWidget *info = ui_label(app, "tm_info", " %s%s   \xc2\xb7   %u lines  \xc2\xb7  %u code  \xc2\xb7  %u stmts  \xc2\xb7  %s   (%d.%d%%)",
-                                  rpath, in->is_dir ? "/" : "",
-                                  in->lines, in->code_lines, in->statements, btxt,
-                                  pct10 / 10, pct10 % 10);
+
+        char readout_text[1408];
+        StrBuf rb = sb_from_buf(readout_text, sizeof(readout_text));
+        sb_char(&rb, ' ');
+        sb_cstr(&rb, rpath);
+        if (in->is_dir) sb_char(&rb, '/');
+        sb_cstr(&rb, "   \xc2\xb7   ");
+        sb_u64(&rb, (U64)in->lines); sb_cstr(&rb, " lines  \xc2\xb7  ");
+        sb_u64(&rb, (U64)in->code_lines); sb_cstr(&rb, " code  \xc2\xb7  ");
+        sb_u64(&rb, (U64)in->statements); sb_cstr(&rb, " stmts  \xc2\xb7  ");
+        sb_cstr(&rb, btxt);
+        sb_cstr(&rb, " ("); sb_u64(&rb, (U64)(U32)(pct10 / 10)); sb_char(&rb, '.');
+        sb_u64(&rb, (U64)(U32)(pct10 % 10)); sb_cstr(&rb, "%)");
+
+        if (v->git_available) {
+            sb_cstr(&rb, "   \xc2\xb7   ");
+            sb_u64(&rb, (U64)in->git_commits);
+            sb_cstr(&rb, in->git_commits == 1 ? " commit" : " commits");
+            if (in->git_last_commit > 0) {
+                char age_text[32];
+                format_relative_age(v->git_now, in->git_last_commit, age_text, sizeof(age_text));
+                sb_cstr(&rb, "  \xc2\xb7  ");
+                sb_cstr(&rb, age_text);
+            }
+            if (in->git_author_index > 0 && in->git_author_index <= v->git_author_count) {
+                sb_cstr(&rb, "  \xc2\xb7  ");
+                sb_cstr(&rb, v->git_authors[in->git_author_index - 1]);
+            }
+            if (in->git_status != PROJECT_GIT_NONE) {
+                sb_cstr(&rb, "  \xc2\xb7  ");
+                sb_cstr(&rb, git_status_label(in->git_status));
+            }
+        }
+        UIWidget *info = ui_label(app, "tm_info", "%s", readout_text);
         style(info, 0, readout_h, 6, PANEL_BG);
         info->flags |= UI_ELLIPSIS;
         info->color = g_tm.hover_node >= 0 ? LIGHT_FG : MUTED_FG;
     } else {
-        UIWidget *hint = ui_label(app, "tm_info", " Click folder: zoom  \xc2\xb7  Right-click / H: hide file/folder  \xc2\xb7  Shift+RClick: hide parent dir  \xc2\xb7  Mouse Back/Fwd: history");
+        const char *fallback = " Click folder: zoom  \xc2\xb7  Right-click / H: hide  \xc2\xb7  Mouse Back/Fwd: history";
+        if (live_color >= COLOR_ACTIVITY_HEAT && !v->git_available) {
+            fallback = v->git_scanning ? " Scanning Git history\xe2\x80\xa6" : " Not a Git repository";
+        }
+        UIWidget *hint = ui_label(app, "tm_info", "%s", fallback);
         style(hint, 0, readout_h, 6, PANEL_BG);
         hint->flags |= UI_ELLIPSIS;
         hint->color = MUTED_FG;
+    }
+    if (v->git_available || v->git_scanning) {
+        char git_summary[128];
+        StrBuf gb = sb_from_buf(git_summary, sizeof(git_summary));
+        if (v->git_available) {
+            sb_cstr(&gb, "git:");
+            sb_cstr(&gb, *v->git_branch ? v->git_branch : "HEAD");
+            int dirty_total = v->git_modified_files + v->git_added_files +
+                              v->git_untracked_files + v->git_conflict_files;
+            if (dirty_total > 0) {
+                if (v->git_modified_files > 0) {
+                    sb_cstr(&gb, "  \xc2\xb7  ");
+                    sb_u64(&gb, (U64)(U32)v->git_modified_files);
+                    sb_cstr(&gb, " mod");
+                }
+                if (v->git_added_files > 0) {
+                    sb_cstr(&gb, "  \xc2\xb7  ");
+                    sb_u64(&gb, (U64)(U32)v->git_added_files);
+                    sb_cstr(&gb, " add");
+                }
+                if (v->git_untracked_files > 0) {
+                    sb_cstr(&gb, "  \xc2\xb7  ");
+                    sb_u64(&gb, (U64)(U32)v->git_untracked_files);
+                    sb_cstr(&gb, " new");
+                }
+                if (v->git_conflict_files > 0) {
+                    sb_cstr(&gb, "  \xc2\xb7  ");
+                    sb_u64(&gb, (U64)(U32)v->git_conflict_files);
+                    sb_cstr(&gb, " conflict");
+                }
+            } else {
+                sb_cstr(&gb, "  \xc2\xb7  clean");
+            }
+            sb_cstr(&gb, "  ");
+        } else {
+            sb_cstr(&gb, "git: scanning\xe2\x80\xa6  ");
+        }
+        UIWidget *git_badge = ui_label(app, "tm_git_badge", "%s", git_summary);
+        git_badge->width = ui_text_size();
+        git_badge->height = ui_px(readout_h);
+        git_badge->padding = 6;
+        git_badge->color = v->git_available ? MUTED_FG : DIM_FG;
     }
     ui_end(app);
 }
