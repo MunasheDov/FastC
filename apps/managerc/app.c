@@ -138,21 +138,53 @@ static void files(App *app, AppState *st, const ProjectAPI *api,
                   int pane_index, PaneHeaderAction *out_action) {
     const ProjectView *v = api->view;
     String8 dir = str8_cstring(v->directory);
+    int root = 0, up = 0;
     if (include_pane_header) {
-        pane_header_begin(app, st, pane_index, locked);
-    } else {
-        band(app,"navigation",32,4);
-    }
-    int root = action(app,ui_button(app,"root","Root"),48,0,locked);
-    int up = action(app,ui_button(app,"up","Up"),36,0,locked);
-    UIWidget *cwd = ui_label(app,"dir","/%s",v->directory);
-    style(cwd,0,24,6,CHROME_BG);
-    cwd->flags |= UI_ELLIPSIS;
-    cwd->color = MUTED_FG;
-    if (include_pane_header) {
-        PaneHeaderAction act = pane_header_end(app, st, pane_index, locked);
+        int inline_splits = pane_show_inline_splits(width);
+        int nav_needed = 48 + 4 + 36 + 4;
+        int show_nav = inline_splits && (pane_middle_budget(st, width, 0) >= nav_needed);
+        int has_view_overflow = !show_nav;
+        pane_header_begin(app, st, pane_index, width, locked);
+        if (show_nav) {
+            UIWidget *root_btn = ui_button(app,"root","Root");
+            root_btn->tooltip = "Return to project root directory";
+            root = action(app,root_btn,48,0,locked);
+            UIWidget *up_btn = ui_button(app,"up","Up");
+            up_btn->tooltip = dir.size ? "Go to parent directory" : "Already at project root";
+            up = action(app,up_btn,36,0,locked || !dir.size);
+        }
+        UIWidget *cwd = ui_label(app,"dir","/%s",v->directory);
+        style(cwd,0,24,6,CHROME_BG);
+        cwd->flags &= ~UI_DRAW_BACKGROUND;
+        cwd->flags |= UI_ELLIPSIS;
+        cwd->color = MUTED_FG;
+        ui_tooltip(app, cwd, "Current folder: /%s", v->directory);
+        PaneHeaderAction act = pane_header_end(app, st, pane_index, width, locked, has_view_overflow);
+        if (act.overflow_open) {
+            int ov_items = (!show_nav ? 2 : 0) + (!act.inline_splits ? 2 : 0);
+            if (ov_items < 1) ov_items = 1;
+            PaneOverflowMenu ov = pane_overflow_begin(app, pane_index, pane_x, pane_y, width, ov_items);
+            if (!show_nav) {
+                if (pane_overflow_item(app, &ov, "ov_root", "Go to project root", 0, !dir.size)) root = 1;
+                if (pane_overflow_item(app, &ov, "ov_up", "Go to parent folder", 0, !dir.size)) up = 1;
+            }
+            pane_overflow_end(app, st, &ov, &act);
+        }
         if (out_action) *out_action = act;
     } else {
+        band(app,"navigation",32,4);
+        int compact_nav = width < 150;
+        UIWidget *root_btn = ui_button(app,"root","Root");
+        root_btn->tooltip = "Return to project root directory";
+        root = action(app,root_btn,compact_nav ? 40 : 48,0,locked);
+        UIWidget *up_btn = ui_button(app,"up","Up");
+        up_btn->tooltip = dir.size ? "Go to parent directory" : "Already at project root";
+        up = action(app,up_btn,compact_nav ? 30 : 36,0,locked || !dir.size);
+        UIWidget *cwd = ui_label(app,"dir","/%s",v->directory);
+        style(cwd,0,24,6,CHROME_BG);
+        cwd->flags |= UI_ELLIPSIS;
+        cwd->color = MUTED_FG;
+        ui_tooltip(app, cwd, "Current folder: /%s", v->directory);
         ui_end(app);
     }
     int count = v->entry_count;
@@ -251,6 +283,8 @@ void draw(App *app, AppState *st) {
         ui_end(app);
         return;
     }
+    g_pane_overflow_just_opened = 0;
+    if (st->modal) g_pane_overflow_open = -1;
     const ProjectView *v = api->view;
     sync_tokens(st, v);
     pane_ensure_init(st);
@@ -278,34 +312,55 @@ void draw(App *app, AppState *st) {
         st->pane_color[primary_tm] = st->color_mode;
         st->pane_zoom[primary_tm] = st->treemap_zoom;
     }
+    int toolbar_w = app->input.screen_w;
+    int compact_tb = toolbar_w < 860;
+    int narrow_tb = toolbar_w < 640;
     band(app,"toolbar",36,6);
-    int open = action(app,ui_button(app,"open","Open  Ctrl+O"),108,1,st->modal);
-    int recent = action(app,ui_button(app,"recent","Recent"),64,0,st->modal);
+    UIWidget *open_btn = ui_button(app,"open",compact_tb ? "Open" : "Open  Ctrl+O");
+    open_btn->tooltip = "Open a project folder (Ctrl+O)";
+    int open = action(app,open_btn,compact_tb ? 56 : 108,1,st->modal);
+    int recent = 0;
+    if (!narrow_tb) {
+        UIWidget *recent_btn = ui_button(app,"recent","Recent");
+        recent_btn->tooltip = "Switch to a recently opened project (Ctrl+O)";
+        recent = action(app,recent_btn,64,0,st->modal);
+    }
     UIWidget *path = ui_label(app,"root","%s",v->root);
     style(path,0,24,6,CHROME_BG);
     path->flags |= UI_ELLIPSIS;
     path->color = MUTED_FG;
-    UIWidget *clbl = ui_label(app,"color_lbl","Color");
-    clbl->width = ui_text_size();
-    clbl->height = ui_px(24);
-    clbl->padding = 4;
-    clbl->color = MUTED_FG;
+    ui_tooltip(app, path, "Project root: %s", v->root);
+    if (!compact_tb) {
+        UIWidget *clbl = ui_label(app,"color_lbl","Color");
+        clbl->width = ui_text_size();
+        clbl->height = ui_px(24);
+        clbl->padding = 4;
+        clbl->color = MUTED_FG;
+    }
     S32 live_color = st->color_mode;
     UIWidget *cdd = ui_dropdown(app,"color_mode",&st->color_mode,&live_color,COLOR_LABELS,COLOR_MODE_COUNT);
-    style(cdd,126,24,8,EDGE_BG);
+    style(cdd,narrow_tb ? 104 : (compact_tb ? 114 : 126),24,8,EDGE_BG);
+    cdd->tooltip = "Treemap color lens\nHover options for live preview";
     if (st->modal) cdd->flags |= UI_DISABLED;
     st->preview_color = live_color;
-    UIWidget *mlbl = ui_label(app,"metric_lbl","Metric");
-    mlbl->width = ui_text_size();
-    mlbl->height = ui_px(24);
-    mlbl->padding = 4;
-    mlbl->color = MUTED_FG;
+    if (!compact_tb) {
+        UIWidget *mlbl = ui_label(app,"metric_lbl","Metric");
+        mlbl->width = ui_text_size();
+        mlbl->height = ui_px(24);
+        mlbl->padding = 4;
+        mlbl->color = MUTED_FG;
+    }
     S32 live_metric = st->metric;
     UIWidget *mdd = ui_dropdown(app,"metric",&st->metric,&live_metric,METRIC_LABELS,METRIC_COUNT);
-    style(mdd,126,24,8,EDGE_BG);
+    style(mdd,narrow_tb ? 96 : (compact_tb ? 110 : 126),24,8,EDGE_BG);
+    mdd->tooltip = "Treemap tile area metric\nHover options for live preview";
     if (st->modal) mdd->flags |= UI_DISABLED;
     st->preview_metric = live_metric;
-    int toggle_src = action(app,ui_button(app,"source_toggle",st->show_source ? "Source: On" : "Source"),90,st->show_source,st->modal);
+    UIWidget *src_btn = ui_button(app,"source_toggle",
+                                  narrow_tb ? (st->show_source ? "Src: On" : "Src")
+                                            : (st->show_source ? "Source: On" : "Source"));
+    src_btn->tooltip = "Show or hide Source viewer pane (Ctrl+E)";
+    int toggle_src = action(app,src_btn,narrow_tb ? 64 : 90,st->show_source,st->modal);
     ui_end(app);
 
     if (!st->modal && (toggle_src || (key_is_held(&app->input,KEY_CTRL) && key_went_down(&app->input,'e')))) {
@@ -541,6 +596,8 @@ void draw(App *app, AppState *st) {
     rev->height = ui_px(24);
     rev->padding = 6;
     rev->color = DIM_FG;
+    ui_tooltip(app, rev, "Snapshot revision %llu\ntree rev %llu  ·  source rev %llu  ·  diff rev %llu",
+               v->revision, v->tree_revision, v->source_revision, v->diff_revision);
     ui_end(app);
     int palette_needs_settle = 0;
     if (st->modal == MODAL_OPEN_PROJECT) {

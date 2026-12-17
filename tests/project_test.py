@@ -555,6 +555,74 @@ with tempfile.TemporaryDirectory() as tmp:
                     chord('z')
                     assert state_fields()['metric'] != '2', state_fields()
 
+                    # Exercise tooltip dwell, narrow pane header overflow, and dynamic visible-line source gutter.
+                    cmd('input hover-widget open')
+                    cmd('step 2 250')
+                    tip = cmd('dump tooltip')
+                    assert 'Open a project folder' in tip, tip
+
+                    long_file = git_root / 'long_lines.c'
+                    long_file.write_text(''.join(f'int line_var_{i} = {i};\n' for i in range(1, 1205)))
+                    cmd('project select long_lines.c')
+                    cmd('step 2')
+                    cmd('input click-widget p2_view')
+                    cmd('step 1')
+                    cmd('input click-widget p2_view:Source')
+                    cmd('step 2')
+                    # Click inside source pane to give it keyboard focus for Home/End.
+                    src_widgets = cmd('dump layout widgets')
+                    m_p2 = re.search(r'WIDGET "p2_view" x=(\d+) y=(\d+)', src_widgets)
+                    assert m_p2, src_widgets
+                    src_x = int(m_p2.group(1)) + 40
+                    src_y = int(m_p2.group(2)) + 60
+                    cmd(f'input click {src_x} {src_y}')
+                    cmd('step 1')
+
+                    def source_gutter_span():
+                        txt = cmd('dump layout text')
+                        rows = {}
+                        for ln in txt.splitlines():
+                            m = re.match(r'TEXT (\d+) (\d+) font=5 "([^"]*)"', ln)
+                            if not m:
+                                continue
+                            rx, ry, label = int(m.group(1)), int(m.group(2)), m.group(3)
+                            if rx >= int(m_p2.group(1)) - 12:
+                                rows.setdefault(ry, []).append((rx, label))
+                        for ry in sorted(rows):
+                            items = sorted(rows[ry])
+                            if len(items) >= 2 and items[0][1].strip().isdigit() and 'int ' in items[1][1]:
+                                return items[1][0] - items[0][0], int(items[0][1].strip())
+                        raise AssertionError(f'no source line row found: {rows}')
+
+                    cmd('input key home')
+                    cmd('step 2')
+                    span_top, line_top = source_gutter_span()
+                    assert line_top < 100 and span_top == 40, (span_top, line_top)
+
+                    cmd('input key end')
+                    cmd('step 2')
+                    span_bot, line_bot = source_gutter_span()
+                    assert line_bot >= 1000 and span_bot == 58, (span_bot, line_bot)
+
+                    cmd('input key home')
+                    cmd('step 2')
+                    span_back, line_back = source_gutter_span()
+                    assert line_back < 100 and span_back == 40, (span_back, line_back)
+
+                    # Split the source pane horizontally twice -> narrow panes collapse splits into overflow '⋯'.
+                    cmd('input click-widget p2_split_h')
+                    cmd('step 2')
+                    cmd('input click-widget p2_split_h')
+                    cmd('step 2')
+                    ov_widgets = cmd('dump layout widgets')
+                    assert 'WIDGET "p2_more"' in ov_widgets and 'WIDGET "p0_more"' in ov_widgets, ov_widgets
+                    cmd('input click-widget p2_more')
+                    cmd('step 1')
+                    ov_menu = cmd('dump layout widgets')
+                    assert 'WIDGET "p2_ov_split_h"' in ov_menu and 'WIDGET "p2_ov_split_v"' in ov_menu, ov_menu
+                    cmd('input key esc')
+                    cmd('step 1')
+
                     # Exercise two-phase SPMD background metric scan (>32 uncached files).
                     batch_root = Path(tmp) / 'batch project'
                     batch_root.mkdir()

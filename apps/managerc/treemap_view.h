@@ -1207,6 +1207,15 @@ static void tm_pane_zoom(App *app, AppState *st, const ProjectAPI *api,
     undo_commit(app);
 }
 
+static F32 tm_measure_ui_text(App *app, const char *text, int bold) {
+    if (!text || !text[0]) return 0.0f;
+    int len = (int)cstring8_length(text);
+    if (app->host && app->host->measure_text) {
+        return app->host->measure_text(bold ? 1 : 0, app->text.size, text, len);
+    }
+    return (F32)len * app->text.size * 0.56f;
+}
+
 static PaneHeaderAction treemap_pane(App *app, AppState *st, const ProjectAPI *api,
                                      int pane_index, int is_primary,
                                      int x, int y, int width, int height,
@@ -1233,35 +1242,6 @@ static PaneHeaderAction treemap_pane(App *app, AppState *st, const ProjectAPI *a
     int pane_live_metric = live_metric;
     int pane_live_color = live_color;
 
-    /* 1. Unified 32px pane header: View switcher + Nav/Breadcrumbs + Controls + Split/Close. */
-    pane_header_begin(app, st, pane_index, locked);
-
-    char wkey[64];
-    if (is_primary) {
-        int can_back = st->nav_pos > 0;
-        int can_fwd  = st->nav_pos + 1 < st->nav_len;
-
-        UIWidget *back_btn = ui_button(app, "tm_back", "\xe2\x80\xb9");
-        back_btn->width = ui_px(24);
-        back_btn->height = ui_px(24);
-        back_btn->padding = 8;
-        back_btn->flags |= UI_RAISED;
-        back_btn->background = EDGE_BG;
-        back_btn->color = can_back ? LIGHT_FG : DIM_FG;
-        if (locked || !can_back) back_btn->flags |= UI_DISABLED;
-        if (ui_clicked(app, back_btn)) tm_nav_step(app, st, api, -1);
-
-        UIWidget *fwd_btn = ui_button(app, "tm_forward", "\xe2\x80\xba");
-        fwd_btn->width = ui_px(24);
-        fwd_btn->height = ui_px(24);
-        fwd_btn->padding = 8;
-        fwd_btn->flags |= UI_RAISED;
-        fwd_btn->background = EDGE_BG;
-        fwd_btn->color = can_fwd ? LIGHT_FG : DIM_FG;
-        if (locked || !can_fwd) fwd_btn->flags |= UI_DISABLED;
-        if (ui_clicked(app, fwd_btn)) tm_nav_step(app, st, api, +1);
-    }
-
     int chain[PROJECT_TREE_DEPTH_MAX + 2];
     int depth = 0;
     int cur = cur_zoom;
@@ -1276,68 +1256,213 @@ static PaneHeaderAction treemap_pane(App *app, AppState *st, const ProjectAPI *a
     String8 rs = str8_cstring(v->root);
     int rpos = basename_at(rs);
     if (rpos > 0 && v->root[rpos]) root_base = v->root + rpos;
+    const char *root_label = *root_base ? root_base : "/";
 
-    tm_widget_key(wkey, is_primary, pane_index, "tm_crumb_root");
-    UIWidget *rb = ui_button(app, wkey, "%s", *root_base ? root_base : "/");
-    rb->width = ui_text_size();
-    rb->height = ui_px(24);
-    rb->padding = 5;
-    if (depth > 0) rb->flags |= UI_RAISED;
-    else rb->flags |= UI_BOLD;
-    rb->background = depth == 0 ? CHROME_BG : EDGE_BG;
-    rb->color = depth == 0 ? LIGHT_FG : MUTED_FG;
-    if (locked) rb->flags |= UI_DISABLED;
-    if (ui_clicked(app, rb) && cur_zoom != 0) tm_pane_zoom(app, st, api, pane_index, is_primary, 0);
-
+    int full_crumbs_w = (int)tm_measure_ui_text(app, root_label, depth == 0) + 12;
     for (int i = depth - 1; i >= 0; --i) {
-        int node_i = chain[i];
-        char ckey[64];
-        StrBuf kb = sb_from_buf(ckey, sizeof(ckey));
-        if (!is_primary) {
-            sb_char(&kb, 'p');
-            sb_u64(&kb, (U64)(U32)pane_index);
-            sb_char(&kb, '_');
-        }
-        sb_cstr(&kb, "tm_crumb_");
-        sb_u64(&kb, (U64)(U32)node_i);
-        UIWidget *cb = ui_button(app, ckey, "/ %s", tm_node_name(v, node_i));
-        cb->width = ui_text_size();
-        cb->height = ui_px(24);
-        cb->padding = 5;
-        if (i > 0) cb->flags |= UI_RAISED;
-        else cb->flags |= UI_BOLD;
-        cb->background = i == 0 ? CHROME_BG : EDGE_BG;
-        cb->color = i == 0 ? LIGHT_FG : MUTED_FG;
-        if (locked) cb->flags |= UI_DISABLED;
-        if (ui_clicked(app, cb) && cur_zoom != node_i) tm_pane_zoom(app, st, api, pane_index, is_primary, node_i);
+        const char *cname = tm_node_name(v, chain[i]);
+        full_crumbs_w += 4 + (int)tm_measure_ui_text(app, cname, i == 0) + 24;
     }
 
-    tm_widget_key(wkey, is_primary, pane_index, "tm_sp");
-    UIWidget *spacer = ui_label(app, wkey, "");
-    spacer->width = ui_fill();
+    /* Plan which middle controls fit cleanly in the header budget; overflow the rest to '...'. */
+    int nav_w = is_primary ? 56 : 0; /* Back (24) + gap (4) + Fwd (24) + gap (4) */
+    int toggles_w = is_primary ? (72 + 4 + 88 + 4) : 0;
+    int sec_color_w = !is_primary ? (110 + 4) : 0;
+    int sec_metric_w = !is_primary ? (96 + 4) : 0;
+    int inline_splits = pane_show_inline_splits(width);
+    int budget_no_ov = pane_middle_budget(st, width, 0);
+    int all_req_w = nav_w + full_crumbs_w + toggles_w + sec_color_w + sec_metric_w;
+    int has_view_overflow = 0;
+    int show_nav = 0;
+    int show_toggles = 0;
+    int show_sec_color = 0;
+    int show_sec_metric = 0;
+    int show_full_crumbs = 0;
+    int show_compact_crumb = 0;
+    int avail_middle = 0;
+    int used_middle = 0;
+
+    if (inline_splits && all_req_w <= budget_no_ov) {
+        avail_middle = budget_no_ov;
+        show_nav = is_primary;
+        show_toggles = is_primary;
+        show_sec_color = !is_primary;
+        show_sec_metric = !is_primary;
+        show_full_crumbs = 1;
+        used_middle = all_req_w;
+    } else {
+        has_view_overflow = 1;
+        avail_middle = pane_middle_budget(st, width, 1);
+        if (is_primary) {
+            if (used_middle + nav_w <= avail_middle) {
+                show_nav = 1;
+                used_middle += nav_w;
+            }
+            if (used_middle + toggles_w <= avail_middle) {
+                show_toggles = 1;
+                used_middle += toggles_w;
+            }
+        } else {
+            if (used_middle + sec_color_w <= avail_middle) {
+                show_sec_color = 1;
+                used_middle += sec_color_w;
+            }
+            if (used_middle + sec_metric_w <= avail_middle) {
+                show_sec_metric = 1;
+                used_middle += sec_metric_w;
+            }
+        }
+        int crumb_room = avail_middle - used_middle;
+        if (crumb_room >= full_crumbs_w) {
+            show_full_crumbs = 1;
+            used_middle += full_crumbs_w;
+        } else if (crumb_room >= 56) {
+            show_compact_crumb = 1;
+            used_middle = avail_middle;
+        }
+    }
+
+    /* 1. Unified 32px pane header: View switcher + Nav/Breadcrumbs + Controls + Overflow/Split/Close. */
+    pane_header_begin(app, st, pane_index, width, locked);
+
+    char wkey[64];
+    int can_back = is_primary && st->nav_pos > 0;
+    int can_fwd  = is_primary && st->nav_pos + 1 < st->nav_len;
+    if (show_nav) {
+        UIWidget *back_btn = ui_button(app, "tm_back", "\xe2\x80\xb9");
+        back_btn->width = ui_px(24);
+        back_btn->height = ui_px(24);
+        back_btn->padding = 8;
+        back_btn->flags |= UI_RAISED;
+        back_btn->background = EDGE_BG;
+        back_btn->color = can_back ? LIGHT_FG : DIM_FG;
+        back_btn->tooltip = can_back ? "Back to previous folder\nAlt+Left or Mouse Back"
+                                     : "No previous folder in history";
+        if (locked || !can_back) back_btn->flags |= UI_DISABLED;
+        if (ui_clicked(app, back_btn)) tm_nav_step(app, st, api, -1);
+
+        UIWidget *fwd_btn = ui_button(app, "tm_forward", "\xe2\x80\xba");
+        fwd_btn->width = ui_px(24);
+        fwd_btn->height = ui_px(24);
+        fwd_btn->padding = 8;
+        fwd_btn->flags |= UI_RAISED;
+        fwd_btn->background = EDGE_BG;
+        fwd_btn->color = can_fwd ? LIGHT_FG : DIM_FG;
+        fwd_btn->tooltip = can_fwd ? "Forward to next folder\nAlt+Right or Mouse Forward"
+                                   : "No forward folder in history";
+        if (locked || !can_fwd) fwd_btn->flags |= UI_DISABLED;
+        if (ui_clicked(app, fwd_btn)) tm_nav_step(app, st, api, +1);
+    }
+
+    if (show_full_crumbs) {
+        tm_widget_key(wkey, is_primary, pane_index, "tm_crumb_root");
+        UIWidget *rb = ui_button(app, wkey, "%s", root_label);
+        rb->width = ui_text_size();
+        rb->height = ui_px(24);
+        rb->padding = 5;
+        if (depth > 0) {
+            rb->flags |= UI_RAISED;
+            rb->background = EDGE_BG;
+            rb->color = MUTED_FG;
+            ui_tooltip(app, rb, "Zoom out to project root\n%s", v->root);
+        } else {
+            rb->flags &= ~UI_DRAW_BACKGROUND;
+            rb->flags |= UI_BOLD;
+            rb->color = LIGHT_FG;
+            ui_tooltip(app, rb, "Project root\n%s", v->root);
+        }
+        if (locked) rb->flags |= UI_DISABLED;
+        if (ui_clicked(app, rb) && cur_zoom != 0) tm_pane_zoom(app, st, api, pane_index, is_primary, 0);
+
+        for (int i = depth - 1; i >= 0; --i) {
+            int node_i = chain[i];
+            char ckey[64];
+            StrBuf kb = sb_from_buf(ckey, sizeof(ckey));
+            if (!is_primary) {
+                sb_char(&kb, 'p');
+                sb_u64(&kb, (U64)(U32)pane_index);
+                sb_char(&kb, '_');
+            }
+            sb_cstr(&kb, "tm_crumb_");
+            sb_u64(&kb, (U64)(U32)node_i);
+            const char *cname = tm_node_name(v, node_i);
+            UIWidget *cb = ui_button(app, ckey, "/ %s", cname);
+            cb->width = ui_text_size();
+            cb->height = ui_px(24);
+            cb->padding = 5;
+            if (i > 0) {
+                cb->flags |= UI_RAISED;
+                cb->background = EDGE_BG;
+                cb->color = MUTED_FG;
+                ui_tooltip(app, cb, "Zoom to folder %s", cname);
+            } else {
+                cb->flags &= ~UI_DRAW_BACKGROUND;
+                cb->flags |= UI_BOLD;
+                cb->color = LIGHT_FG;
+                char cur_path[512];
+                tm_relpath(v, node_i, cur_path, sizeof(cur_path));
+                ui_tooltip(app, cb, "Current zoomed folder\n%s", cur_path);
+            }
+            if (locked) cb->flags |= UI_DISABLED;
+            if (ui_clicked(app, cb) && cur_zoom != node_i) tm_pane_zoom(app, st, api, pane_index, is_primary, node_i);
+        }
+
+        tm_widget_key(wkey, is_primary, pane_index, "tm_sp");
+        UIWidget *spacer = ui_label(app, wkey, "");
+        spacer->width = ui_fill();
+    } else if (show_compact_crumb) {
+        const char *compact_label = depth > 0 ? tm_node_name(v, chain[0]) : root_label;
+        tm_widget_key(wkey, is_primary, pane_index, "tm_crumb_root");
+        UIWidget *rb = ui_button(app, wkey, "%s%s", depth > 0 ? "\xe2\x80\xa6 / " : "", compact_label);
+        rb->width = ui_fill();
+        rb->height = ui_px(24);
+        rb->padding = 4;
+        rb->flags |= UI_ELLIPSIS | UI_BOLD;
+        rb->flags &= ~UI_DRAW_BACKGROUND;
+        rb->color = LIGHT_FG;
+        if (depth > 0) {
+            char cur_path[512];
+            tm_relpath(v, cur_zoom, cur_path, sizeof(cur_path));
+            ui_tooltip(app, rb, "%s\nClick to return to project root", cur_path);
+        } else {
+            ui_tooltip(app, rb, "Project root\n%s", v->root);
+        }
+        if (locked) rb->flags |= UI_DISABLED;
+        if (ui_clicked(app, rb) && cur_zoom != 0) tm_pane_zoom(app, st, api, pane_index, is_primary, 0);
+    } else {
+        tm_widget_key(wkey, is_primary, pane_index, "tm_sp");
+        UIWidget *spacer = ui_label(app, wkey, "");
+        spacer->width = ui_fill();
+    }
 
     if (!is_primary) {
         /* Independent live-preview Color & Metric dropdowns for side-by-side comparison. */
         S32 sec_color = Clamp(0, st->pane_color[pane_index], COLOR_MODE_COUNT - 1);
         S32 sec_metric = Clamp(0, st->pane_metric[pane_index], METRIC_COUNT - 1);
-        pane_make_key(wkey, pane_index, "color");
-        UIWidget *scdd = ui_dropdown(app, wkey, &st->pane_color[pane_index], &sec_color,
-                                     COLOR_LABELS, COLOR_MODE_COUNT);
-        style(scdd, 110, 24, 6, EDGE_BG);
-        if (locked) scdd->flags |= UI_DISABLED;
-        pane_live_color = sec_color;
+        if (show_sec_color) {
+            pane_make_key(wkey, pane_index, "color");
+            UIWidget *scdd = ui_dropdown(app, wkey, &st->pane_color[pane_index], &sec_color,
+                                         COLOR_LABELS, COLOR_MODE_COUNT);
+            style(scdd, 110, 24, 6, EDGE_BG);
+            scdd->tooltip = "Pane color lens\nHover options for live preview";
+            if (locked) scdd->flags |= UI_DISABLED;
+            pane_live_color = sec_color;
+        } else {
+            pane_live_color = st->pane_color[pane_index];
+        }
 
-        if (width >= 420) {
+        if (show_sec_metric) {
             pane_make_key(wkey, pane_index, "metric");
             UIWidget *smdd = ui_dropdown(app, wkey, &st->pane_metric[pane_index], &sec_metric,
                                          METRIC_LABELS, METRIC_COUNT);
             style(smdd, 96, 24, 6, EDGE_BG);
+            smdd->tooltip = "Pane area metric\nHover options for live preview";
             if (locked) smdd->flags |= UI_DISABLED;
             pane_live_metric = sec_metric;
         } else {
             pane_live_metric = st->pane_metric[pane_index];
         }
-    } else {
+    } else if (show_toggles) {
         /* Toggle showing binaries (applies in Bytes mode) and nested folder wrappers. */
         UIWidget *bin_btn = ui_button(app, "binaries_toggle", st->hide_binaries ? "Bins: Off" : "Bins: On");
         bin_btn->width = ui_px(72);
@@ -1347,6 +1472,8 @@ static PaneHeaderAction treemap_pane(App *app, AppState *st, const ProjectAPI *a
         bin_btn->background = st->hide_binaries ? ACTIVE_BG : EDGE_BG;
         if (st->hide_binaries) bin_btn->border = (mu_Color){84,142,216,255};
         bin_btn->color = LIGHT_FG;
+        bin_btn->tooltip = st->hide_binaries ? "Binary files hidden\nClick to include binaries in Bytes mode"
+                                             : "Binary files shown in Bytes mode\nClick to hide all binaries";
         if (locked) bin_btn->flags |= UI_DISABLED;
         if (ui_clicked(app, bin_btn)) {
             undo_push(app, &st->hide_binaries, sizeof(st->hide_binaries));
@@ -1362,6 +1489,8 @@ static PaneHeaderAction treemap_pane(App *app, AppState *st, const ProjectAPI *a
         wrap_btn->background = st->hide_wrappers ? ACTIVE_BG : EDGE_BG;
         if (st->hide_wrappers) wrap_btn->border = (mu_Color){84,142,216,255};
         wrap_btn->color = LIGHT_FG;
+        wrap_btn->tooltip = st->hide_wrappers ? "Flat file view (folder wrappers hidden)\nClick to group files in folders"
+                                              : "Nested folder frames enabled\nClick to flatten all files";
         if (locked) wrap_btn->flags |= UI_DISABLED;
         if (ui_clicked(app, wrap_btn)) {
             undo_push(app, &st->hide_wrappers, sizeof(st->hide_wrappers));
@@ -1385,7 +1514,7 @@ static PaneHeaderAction treemap_pane(App *app, AppState *st, const ProjectAPI *a
                      ? ((pane_live_metric != st->metric) || (pane_live_color != st->color_mode))
                      : ((pane_live_metric != st->pane_metric[pane_index]) ||
                         (pane_live_color != st->pane_color[pane_index]));
-    if (width >= 600) {
+    if (!has_view_overflow && (avail_middle - used_middle) >= 145) {
         char total_buf[48];
         tm_format_metric((unsigned)tm->root_total, pane_live_metric, total_buf, sizeof(total_buf));
         tm_widget_key(wkey, is_primary, pane_index, "tm_summary");
@@ -1398,9 +1527,71 @@ static PaneHeaderAction treemap_pane(App *app, AppState *st, const ProjectAPI *a
         summary->height = ui_px(24);
         summary->padding = 4;
         summary->color = is_preview ? (mu_Color){145, 198, 252, 255} : MUTED_FG;
+        ui_tooltip(app, summary, "%d visible files totaling %s", tm->file_count, total_buf);
     }
 
-    PaneHeaderAction header_action = pane_header_end(app, st, pane_index, locked);
+    PaneHeaderAction header_action = pane_header_end(app, st, pane_index, width, locked, has_view_overflow);
+
+    if (header_action.overflow_open) {
+        int ov_items = 0;
+        if (is_primary && !show_nav) ov_items += 2;
+        if (cur_zoom != 0 && !show_full_crumbs) ov_items += 1;
+        if (is_primary && !show_toggles) ov_items += 2;
+        if (!is_primary && !show_sec_color) ov_items += 1;
+        if (!is_primary && !show_sec_metric) ov_items += 1;
+        if (!header_action.inline_splits) ov_items += 2;
+        if (ov_items < 1) ov_items = 1;
+        PaneOverflowMenu ov = pane_overflow_begin(app, pane_index, x, y, width, ov_items);
+        if (is_primary && !show_nav) {
+            if (pane_overflow_item(app, &ov, "ov_back", "\xe2\x80\xb9  Back folder", 0, !can_back))
+                tm_nav_step(app, st, api, -1);
+            if (pane_overflow_item(app, &ov, "ov_fwd", "\xe2\x80\xba  Forward folder", 0, !can_fwd))
+                tm_nav_step(app, st, api, +1);
+        }
+        if (cur_zoom != 0 && !show_full_crumbs) {
+            if (pane_overflow_item(app, &ov, "ov_root", "Zoom to project root", 0, 0))
+                tm_pane_zoom(app, st, api, pane_index, is_primary, 0);
+        }
+        if (is_primary && !show_toggles) {
+            if (pane_overflow_item(app, &ov, "ov_bins",
+                                   st->hide_binaries ? "Binaries: Off (show)" : "Binaries: On (hide)",
+                                   st->hide_binaries, 0)) {
+                undo_push(app, &st->hide_binaries, sizeof(st->hide_binaries));
+                st->hide_binaries = !st->hide_binaries;
+                undo_commit(app);
+            }
+            if (pane_overflow_item(app, &ov, "ov_wrap",
+                                   st->hide_wrappers ? "Folders: Off (show)" : "Folders: On (hide)",
+                                   st->hide_wrappers, 0)) {
+                undo_push(app, &st->hide_wrappers, sizeof(st->hide_wrappers));
+                st->hide_wrappers = !st->hide_wrappers;
+                undo_commit(app);
+            }
+        }
+        if (!is_primary && !show_sec_color) {
+            char clab[64];
+            StrBuf cb = sb_from_buf(clab, sizeof(clab));
+            sb_cstr(&cb, "Color: ");
+            sb_cstr(&cb, COLOR_LABELS[Clamp(0, st->pane_color[pane_index], COLOR_MODE_COUNT - 1)]);
+            if (pane_overflow_item(app, &ov, "ov_color", clab, 0, 0)) {
+                undo_push(app, &st->pane_color[pane_index], sizeof(st->pane_color[pane_index]));
+                st->pane_color[pane_index] = (st->pane_color[pane_index] + 1) % COLOR_MODE_COUNT;
+                undo_commit(app);
+            }
+        }
+        if (!is_primary && !show_sec_metric) {
+            char mlab[64];
+            StrBuf mb = sb_from_buf(mlab, sizeof(mlab));
+            sb_cstr(&mb, "Metric: ");
+            sb_cstr(&mb, METRIC_LABELS[Clamp(0, st->pane_metric[pane_index], METRIC_COUNT - 1)]);
+            if (pane_overflow_item(app, &ov, "ov_metric", mlab, 0, 0)) {
+                undo_push(app, &st->pane_metric[pane_index], sizeof(st->pane_metric[pane_index]));
+                st->pane_metric[pane_index] = (st->pane_metric[pane_index] + 1) % METRIC_COUNT;
+                undo_commit(app);
+            }
+        }
+        pane_overflow_end(app, st, &ov, &header_action);
+    }
 
     /* 1b. Hidden items restore bar (only visible on primary pane when >= 1 item is hidden). */
     if (show_hidden_bar) {
@@ -1429,6 +1620,7 @@ static PaneHeaderAction treemap_pane(App *app, AppState *st, const ProjectAPI *a
             chip->flags |= UI_RAISED;
             chip->background = EDGE_BG;
             chip->color = is_dir ? (mu_Color){142, 196, 248, 255} : LIGHT_FG;
+            ui_tooltip(app, chip, "Restore hidden %s %s", is_dir ? "folder" : "file", hname);
             if (locked) chip->flags |= UI_DISABLED;
             if (ui_clicked(app, chip)) remove_slot = i;
         }
@@ -1441,6 +1633,7 @@ static PaneHeaderAction treemap_pane(App *app, AppState *st, const ProjectAPI *a
         show_all->flags |= UI_RAISED;
         show_all->background = EDGE_BG;
         show_all->color = LIGHT_FG;
+        show_all->tooltip = "Restore all hidden files and folders";
         if (locked) show_all->flags |= UI_DISABLED;
         int clear_all = ui_clicked(app, show_all);
         ui_end(app);
@@ -1577,6 +1770,28 @@ static PaneHeaderAction treemap_pane(App *app, AppState *st, const ProjectAPI *a
         style(info, 0, readout_h, 6, PANEL_BG);
         info->flags |= UI_ELLIPSIS;
         info->color = tm->hover_node >= 0 ? LIGHT_FG : MUTED_FG;
+        ui_tooltip(app, info, "%s", readout_text + 1);
+        if (can_interact && tm->hover_node >= 0 && g_pane_overflow_open < 0) {
+            if (v->git_available) {
+                char age_text[32];
+                age_text[0] = '\0';
+                if (in->git_last_commit > 0) {
+                    format_relative_age(v->git_now, in->git_last_commit, age_text, sizeof(age_text));
+                }
+                ui_set_tooltip(app, "%s\n%u lines  \xc2\xb7  %u code  \xc2\xb7  %u stmts  \xc2\xb7  %s (%d.%d%%)\n%u %s%s%s%s%s  \xc2\xb7  %u in / %u out",
+                               rpath, in->lines, in->code_lines, in->statements, btxt,
+                               pct10 / 10, pct10 % 10,
+                               in->git_commits, in->git_commits == 1 ? "commit" : "commits",
+                               age_text[0] ? "  \xc2\xb7  " : "", age_text,
+                               in->git_status != PROJECT_GIT_NONE ? "  \xc2\xb7  " : "",
+                               in->git_status != PROJECT_GIT_NONE ? git_status_label(in->git_status) : "",
+                               in->fan_in, in->fan_out);
+            } else {
+                ui_set_tooltip(app, "%s\n%u lines  \xc2\xb7  %u code  \xc2\xb7  %u stmts  \xc2\xb7  %s (%d.%d%%)\n%u in / %u out",
+                               rpath, in->lines, in->code_lines, in->statements, btxt,
+                               pct10 / 10, pct10 % 10, in->fan_in, in->fan_out);
+            }
+        }
     } else {
         const char *fallback = " Click folder: zoom  \xc2\xb7  Right-click / H: hide  \xc2\xb7  Mouse Back/Fwd: history";
         if (pane_live_color >= COLOR_ACTIVITY_HEAT && pane_live_color <= COLOR_GIT_DIFF && !v->git_available) {
@@ -1588,7 +1803,7 @@ static PaneHeaderAction treemap_pane(App *app, AppState *st, const ProjectAPI *a
         hint->flags |= UI_ELLIPSIS;
         hint->color = MUTED_FG;
     }
-    if (is_primary && (v->git_available || v->git_scanning)) {
+    if (is_primary && width >= 300 && (v->git_available || v->git_scanning)) {
         char git_summary[128];
         StrBuf gb = sb_from_buf(git_summary, sizeof(git_summary));
         if (v->git_available) {

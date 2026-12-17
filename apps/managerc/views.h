@@ -483,17 +483,59 @@ static void pane_make_key(char out[64], int pane_index, const char *suffix) {
     sb_cstr(&buffer, suffix);
 }
 
+static int g_pane_header_active[PANE_MAX];
+static int g_pane_overflow_open = -1;
+static int g_pane_overflow_just_opened = 0;
+
+static void pane_header_draw(App *app, mu_Rect bounds, void *data) {
+    int active = data ? *(const int *)data : 0;
+    mu_Color background = active ? (mu_Color){34, 40, 50, 255} : (mu_Color){27, 31, 39, 255};
+    app_rect(app, (F32)bounds.x, (F32)bounds.y, (F32)bounds.w, (F32)bounds.h, background);
+    if (active) {
+        app_rect(app, (F32)bounds.x, (F32)bounds.y, (F32)bounds.w, 2.0f, (mu_Color){78, 140, 218, 255});
+    }
+    app_rect(app, (F32)bounds.x, (F32)(bounds.y + bounds.h - 1), (F32)bounds.w, 1.0f, SEAM_BG);
+}
+
+static int pane_view_dropdown_width(int pane_width) {
+    if (pane_width >= 300) return 118;
+    if (pane_width >= 210) return 94;
+    return 74;
+}
+
+static int pane_show_inline_splits(int pane_width) {
+    return pane_width >= 230;
+}
+
+static int pane_right_controls_width(const AppState *state, int pane_width, int include_overflow) {
+    int button_count = 0;
+    if (include_overflow) button_count++;
+    if (pane_show_inline_splits(pane_width)) button_count += 2;
+    if (state->pane_leaf_count > 1) button_count++;
+    if (button_count <= 0) return 0;
+    return button_count * 24 + (button_count - 1) * 4;
+}
+
+static int pane_middle_budget(const AppState *state, int pane_width, int include_overflow) {
+    int inner_width = Max(0, pane_width - 8);
+    int left_width = pane_view_dropdown_width(pane_width);
+    int right_width = pane_right_controls_width(state, pane_width, include_overflow);
+    int gaps = right_width > 0 ? 8 : 4;
+    return Max(0, inner_width - left_width - right_width - gaps);
+}
+
 /* Compact 32px Tufte pane header: live-preview View switcher on the left,
- * view-specific content in the middle, Split R / Split D / Close on the right. */
-static void pane_header_begin(App *app, AppState *state, int pane_index, int locked) {
+ * view-specific content in the middle, and responsive Split / Overflow / Close on the right. */
+static void pane_header_begin(App *app, AppState *state, int pane_index, int pane_width, int locked) {
     char key[64];
     pane_make_key(key, pane_index, "hdr");
     UIWidget *row = ui_row(app, key);
     style(row, 0, PANE_HEADER_HEIGHT, 4, CHROME_BG);
-    row->gap = 5;
-    if (state->active_pane == pane_index && state->pane_leaf_count > 1) {
-        row->border = (mu_Color){68, 128, 206, 255};
-    }
+    row->flags &= ~UI_DRAW_BACKGROUND;
+    row->gap = 4;
+    g_pane_header_active[pane_index] = (state->active_pane == pane_index && state->pane_leaf_count > 1);
+    row->custom_draw = pane_header_draw;
+    row->draw_data = &g_pane_header_active[pane_index];
     ui_begin(app, row);
 
     char view_key[64];
@@ -501,7 +543,8 @@ static void pane_header_begin(App *app, AppState *state, int pane_index, int loc
     S32 live_view = state->pane_view[pane_index];
     UIWidget *dropdown = ui_dropdown(app, view_key, &state->pane_view[pane_index], &live_view,
                                      VIEW_LABELS, VIEW_KIND_COUNT);
-    style(dropdown, 122, 24, 6, EDGE_BG);
+    style(dropdown, pane_view_dropdown_width(pane_width), 24, 6, EDGE_BG);
+    dropdown->tooltip = "Switch pane view\nHover options for live preview";
     if (locked) dropdown->flags |= UI_DISABLED;
     state->pane_preview_view[pane_index] = live_view;
 }
@@ -510,31 +553,67 @@ typedef struct {
     int split_h;
     int split_v;
     int close_pane;
+    int overflow_open;
+    int inline_splits;
 } PaneHeaderAction;
 
-static PaneHeaderAction pane_header_end(App *app, AppState *state, int pane_index, int locked) {
-    PaneHeaderAction result = {0};
-    int can_split = (pane_alloc_slot(state, -1) >= 0);
-    if (can_split) {
-        int second_slot = pane_alloc_slot(state, pane_alloc_slot(state, -1));
-        can_split = second_slot >= 0;
-    }
-    char key[64];
-    pane_make_key(key, pane_index, "split_h");
-    UIWidget *split_h = ui_button(app, key, "|");
-    style(split_h, 24, 24, 4, EDGE_BG);
-    split_h->flags |= UI_RAISED;
-    split_h->color = can_split ? LIGHT_FG : DIM_FG;
-    if (locked || !can_split) split_h->flags |= UI_DISABLED;
-    if (ui_clicked(app, split_h)) result.split_h = 1;
+static int pane_can_split(const AppState *state) {
+    int first_slot = pane_alloc_slot(state, -1);
+    if (first_slot < 0) return 0;
+    return pane_alloc_slot(state, first_slot) >= 0;
+}
 
-    pane_make_key(key, pane_index, "split_v");
-    UIWidget *split_v = ui_button(app, key, "\xe2\x80\x94");
-    style(split_v, 24, 24, 4, EDGE_BG);
-    split_v->flags |= UI_RAISED;
-    split_v->color = can_split ? LIGHT_FG : DIM_FG;
-    if (locked || !can_split) split_v->flags |= UI_DISABLED;
-    if (ui_clicked(app, split_v)) result.split_v = 1;
+static PaneHeaderAction pane_header_end(App *app, AppState *state, int pane_index,
+                                        int pane_width, int locked, int has_view_overflow) {
+    PaneHeaderAction result = {0};
+    int inline_splits = pane_show_inline_splits(pane_width);
+    result.inline_splits = inline_splits;
+    int can_split = pane_can_split(state);
+    int show_overflow = has_view_overflow || !inline_splits;
+    if (locked || !show_overflow) {
+        if (g_pane_overflow_open == pane_index) g_pane_overflow_open = -1;
+    }
+
+    char key[64];
+    if (show_overflow) {
+        pane_make_key(key, pane_index, "more");
+        int is_open = (g_pane_overflow_open == pane_index);
+        UIWidget *more_btn = ui_button(app, key, "\xe2\x8b\xaf");
+        style(more_btn, 24, 24, 4, is_open ? ACTIVE_BG : EDGE_BG);
+        more_btn->flags |= UI_RAISED;
+        if (is_open) more_btn->border = (mu_Color){84, 142, 216, 255};
+        more_btn->color = LIGHT_FG;
+        more_btn->tooltip = "More pane actions";
+        if (locked) more_btn->flags |= UI_DISABLED;
+        if (ui_clicked(app, more_btn)) {
+            if (is_open) {
+                g_pane_overflow_open = -1;
+            } else {
+                g_pane_overflow_open = pane_index;
+                g_pane_overflow_just_opened = 1;
+            }
+        }
+    }
+
+    if (inline_splits) {
+        pane_make_key(key, pane_index, "split_h");
+        UIWidget *split_h = ui_button(app, key, "|");
+        style(split_h, 24, 24, 4, EDGE_BG);
+        split_h->flags |= UI_RAISED;
+        split_h->color = can_split ? LIGHT_FG : DIM_FG;
+        split_h->tooltip = can_split ? "Split pane right" : "Maximum pane count reached";
+        if (locked || !can_split) split_h->flags |= UI_DISABLED;
+        if (ui_clicked(app, split_h)) result.split_h = 1;
+
+        pane_make_key(key, pane_index, "split_v");
+        UIWidget *split_v = ui_button(app, key, "\xe2\x80\x94");
+        style(split_v, 24, 24, 4, EDGE_BG);
+        split_v->flags |= UI_RAISED;
+        split_v->color = can_split ? LIGHT_FG : DIM_FG;
+        split_v->tooltip = can_split ? "Split pane down" : "Maximum pane count reached";
+        if (locked || !can_split) split_v->flags |= UI_DISABLED;
+        if (ui_clicked(app, split_v)) result.split_v = 1;
+    }
 
     if (state->pane_leaf_count > 1) {
         pane_make_key(key, pane_index, "close");
@@ -542,11 +621,104 @@ static PaneHeaderAction pane_header_end(App *app, AppState *state, int pane_inde
         style(close_btn, 24, 24, 4, EDGE_BG);
         close_btn->flags |= UI_RAISED;
         close_btn->color = MUTED_FG;
+        close_btn->tooltip = "Close pane";
         if (locked) close_btn->flags |= UI_DISABLED;
-        if (ui_clicked(app, close_btn)) result.close_pane = 1;
+        if (ui_clicked(app, close_btn)) {
+            if (g_pane_overflow_open == pane_index) g_pane_overflow_open = -1;
+            result.close_pane = 1;
+        }
     }
     ui_end(app);
+
+    if (g_pane_overflow_open == pane_index && key_went_down(&app->input, KEY_ESCAPE)) {
+        g_pane_overflow_open = -1;
+    }
+    result.overflow_open = (g_pane_overflow_open == pane_index) && show_overflow && !locked;
     return result;
+}
+
+typedef struct {
+    int popup_x, popup_y, popup_w, popup_h;
+    int any_clicked;
+    int pane_index;
+} PaneOverflowMenu;
+
+static PaneOverflowMenu pane_overflow_begin(App *app, int pane_index, int pane_x, int pane_y,
+                                            int pane_w, int item_count) {
+    int row_h = 26;
+    int pad = 4;
+    int pop_w = 184;
+    int pop_h = item_count * row_h + Max(0, item_count - 1) * 2 + pad * 2;
+    int screen_w = Max(1, app->input.screen_w);
+    int screen_h = Max(1, app->input.screen_h);
+    int pop_x = pane_x + pane_w - pop_w - 4;
+    if (pop_x + pop_w > screen_w - 6) pop_x = screen_w - pop_w - 6;
+    if (pop_x < 6) pop_x = 6;
+    int pop_y = pane_y + PANE_HEADER_HEIGHT + 2;
+    if (pop_y + pop_h > screen_h - 6) pop_y = Max(6, screen_h - pop_h - 6);
+
+    char key[64];
+    pane_make_key(key, pane_index, "overflow_menu");
+    UIWidget *popup = ui_column(app, key);
+    popup->flags |= UI_FLOATING | UI_DRAW_BACKGROUND | UI_SHADOW;
+    popup->x = pop_x;
+    popup->y = pop_y;
+    popup->width = ui_px((F32)pop_w);
+    popup->height = ui_px((F32)pop_h);
+    popup->padding = (F32)pad;
+    popup->gap = 2;
+    popup->radius = 4.0f;
+    popup->background = (mu_Color){24, 28, 36, 255};
+    popup->border = (mu_Color){66, 76, 92, 255};
+    ui_begin(app, popup);
+
+    return (PaneOverflowMenu){
+        .popup_x = pop_x, .popup_y = pop_y, .popup_w = pop_w, .popup_h = pop_h,
+        .any_clicked = 0, .pane_index = pane_index,
+    };
+}
+
+static int pane_overflow_item(App *app, PaneOverflowMenu *menu, const char *suffix,
+                              const char *label, int active, int disabled) {
+    char key[64];
+    pane_make_key(key, menu->pane_index, suffix);
+    UIWidget *btn = ui_button(app, key, "%s", label);
+    btn->width = ui_fill();
+    btn->height = ui_px(26);
+    btn->padding = 6;
+    btn->radius = 2.5f;
+    btn->flags |= UI_ELLIPSIS;
+    btn->background = active ? (mu_Color){38, 72, 118, 255} : (mu_Color){24, 28, 36, 255};
+    btn->color = disabled ? DIM_FG : (active ? (mu_Color){244, 248, 255, 255} : LIGHT_FG);
+    if (disabled) btn->flags |= UI_DISABLED;
+    int clicked = ui_clicked(app, btn);
+    if (clicked) menu->any_clicked = 1;
+    return clicked;
+}
+
+static void pane_overflow_end(App *app, const AppState *state, PaneOverflowMenu *menu,
+                              PaneHeaderAction *header_action) {
+    if (!header_action->inline_splits) {
+        int can_split = pane_can_split(state);
+        if (pane_overflow_item(app, menu, "ov_split_h", "Split right   |", 0, !can_split)) {
+            header_action->split_h = 1;
+        }
+        if (pane_overflow_item(app, menu, "ov_split_v", "Split down   \xe2\x80\x94", 0, !can_split)) {
+            header_action->split_v = 1;
+        }
+    }
+    ui_end(app);
+
+    int mx = (int)app->input.mouse_x;
+    int my = (int)app->input.mouse_y;
+    int inside_popup = mx >= menu->popup_x && mx < menu->popup_x + menu->popup_w &&
+                       my >= menu->popup_y && my < menu->popup_y + menu->popup_h;
+    if (menu->any_clicked) {
+        g_pane_overflow_open = -1;
+    } else if (!g_pane_overflow_just_opened &&
+               mouse_button_went_down(&app->input, MOUSE_BUTTON_LEFT) && !inside_popup) {
+        g_pane_overflow_open = -1;
+    }
 }
 
 static void pane_apply_header_action(App *app, AppState *state, int pane_index, PaneHeaderAction act) {

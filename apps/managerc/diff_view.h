@@ -134,11 +134,25 @@ static void diff_custom_draw(App *app, mu_Rect bounds, void *data) {
     int visible = Min(96, (bounds.h + DIFF_ROW_PITCH - 1) / DIFF_ROW_PITCH);
     int first = Clamp(0, ctx->first_row, Max(0, ctx->row_count - 1));
     int last = Min(ctx->row_count, first + visible);
-    int gutter_w = 50;
+    int max_visible_line = Max(1, last);
+    int digits = 1;
+    for (int value = max_visible_line; value >= 10; value /= 10) ++digits;
+    int cell_px = Max(6, (int)(ctx->cell + 0.99f));
+    int gutter_pad_left = 6;
+    int gutter_pad_right = 8;
+    int gutter_w = gutter_pad_left + digits * cell_px + gutter_pad_right;
+    int text_pad_left = 14;
+    if (bounds.w < gutter_w + text_pad_left + 48) {
+        gutter_w = 0;
+        text_pad_left = 8;
+    }
     int text_y_off = Max(0, (DIFF_ROW_PITCH - (int)app->text.size) / 2);
     mu_Rect no_clip = mu_rect(0, 0, 0, 0);
 
-    app_rect(app, (F32)bounds.x, (F32)bounds.y, (F32)gutter_w, (F32)bounds.h, (mu_Color){19, 23, 30, 255});
+    if (gutter_w > 0) {
+        app_rect(app, (F32)bounds.x, (F32)bounds.y, (F32)gutter_w, (F32)bounds.h, (mu_Color){19, 23, 30, 255});
+        app_rect(app, (F32)(bounds.x + gutter_w - 1), (F32)bounds.y, 1.0f, (F32)bounds.h, (mu_Color){38, 45, 56, 255});
+    }
 
     /* Pass 1: tinted row backgrounds and left accent stripes. */
     for (int row = first; row < last; ++row) {
@@ -157,10 +171,12 @@ static void diff_custom_draw(App *app, mu_Rect bounds, void *data) {
     }
 
     /* Pass 2: line indices and monospace diff lines under one shared clip. */
-    int max_chars = Clamp(8, (int)((bounds.w - gutter_w - 10) / Max(4.0f, ctx->cell)) + 2, 240);
+    int max_chars = Clamp(8, (int)((bounds.w - gutter_w - text_pad_left - 8) / Max(4.0f, ctx->cell)) + 2, 240);
     for (int row = first; row < last; ++row) {
         F32 ry = (F32)(bounds.y + (row - first) * DIFF_ROW_PITCH + text_y_off);
-        app_text(app, (F32)(bounds.x + 4), ry, no_clip, DIM_FG, UI_MONO, "%4d", row + 1);
+        if (gutter_w > 0) {
+            app_text(app, (F32)(bounds.x + gutter_pad_left), ry, no_clip, DIM_FG, UI_MONO, "%*d", digits, row + 1);
+        }
 
         int start = g_diff_idx.line_off[row];
         int end = g_diff_idx.line_off[row + 1];
@@ -190,9 +206,46 @@ static void diff_custom_draw(App *app, mu_Rect bounds, void *data) {
                     : kind == 3 ? g_diff_fg_hunk
                     : kind == 4 ? LIGHT_FG
                     : (mu_Color){194, 204, 218, 255};
-        app_text(app, (F32)(bounds.x + gutter_w + 8), ry, no_clip, fg, UI_MONO, "%s", expanded);
+        app_text(app, (F32)(bounds.x + gutter_w + text_pad_left), ry, no_clip, fg, UI_MONO, "%s", expanded);
     }
     prof_end();
+}
+
+static void diff_toggle_scope(App *app, AppState *state, const ProjectAPI *api, int pane_index) {
+    const ProjectView *view = api->view;
+    undo_push(app, &state->diff_all_files, sizeof(state->diff_all_files));
+    state->diff_all_files = !state->diff_all_files;
+    state->pane_scroll[pane_index] = 0;
+    undo_commit(app);
+    if (state->diff_all_files) {
+        if (api->request) api->request("diff");
+    } else if (*view->selected) {
+        send_path(api, "diff ", str8_cstring(view->selected));
+    }
+}
+
+static void diff_jump_hunk(AppState *state, int pane_index, int direction) {
+    if (g_diff_idx.hunk_count <= 0) return;
+    int current_row = state->pane_scroll[pane_index];
+    if (direction < 0) {
+        int target = g_diff_idx.hunk_lines[0];
+        for (int index = g_diff_idx.hunk_count - 1; index >= 0; --index) {
+            if (g_diff_idx.hunk_lines[index] < current_row) {
+                target = g_diff_idx.hunk_lines[index];
+                break;
+            }
+        }
+        state->pane_scroll[pane_index] = target;
+    } else {
+        int target = g_diff_idx.hunk_lines[g_diff_idx.hunk_count - 1];
+        for (int index = 0; index < g_diff_idx.hunk_count; ++index) {
+            if (g_diff_idx.hunk_lines[index] > current_row) {
+                target = g_diff_idx.hunk_lines[index];
+                break;
+            }
+        }
+        state->pane_scroll[pane_index] = target;
+    }
 }
 
 static PaneHeaderAction diff_view_pane(App *app, AppState *state, const ProjectAPI *api,
@@ -211,37 +264,64 @@ static PaneHeaderAction diff_view_pane(App *app, AppState *state, const ProjectA
         }
     }
 
-    /* 1. Unified 32px pane header: View switcher + Scope toggle + Stats + Hunk nav + Split/Close. */
-    pane_header_begin(app, state, pane_index, locked);
+    int inline_splits = pane_show_inline_splits(width);
+    int budget_no_ov = pane_middle_budget(state, width, 0);
+    int scope_w = 98;
+    int hunks_w = 58 + 4 + 58;
+    int all_req_w = scope_w + 4 + hunks_w + 8;
+    int has_view_overflow = 0;
+    int show_scope = 0;
+    int show_hunks = 0;
+    int show_stats = 0;
 
-    char key[64];
-    pane_make_key(key, pane_index, "diff_scope");
-    UIWidget *scope_btn = ui_button(app, key, state->diff_all_files ? "All changes" : "Selected file");
-    style(scope_btn, 98, 24, 6, state->diff_all_files ? ACTIVE_BG : EDGE_BG);
-    scope_btn->flags |= UI_RAISED;
-    if (state->diff_all_files) scope_btn->border = (mu_Color){84, 142, 216, 255};
-    if (locked) scope_btn->flags |= UI_DISABLED;
-    if (ui_clicked(app, scope_btn)) {
-        undo_push(app, &state->diff_all_files, sizeof(state->diff_all_files));
-        state->diff_all_files = !state->diff_all_files;
-        state->pane_scroll[pane_index] = 0;
-        undo_commit(app);
-        if (state->diff_all_files) {
-            if (api->request) api->request("diff");
-        } else if (*view->selected) {
-            send_path(api, "diff ", str8_cstring(view->selected));
+    if (inline_splits && budget_no_ov >= all_req_w) {
+        show_scope = 1;
+        show_hunks = 1;
+        show_stats = (budget_no_ov - all_req_w) >= 90;
+    } else {
+        has_view_overflow = 1;
+        int avail = pane_middle_budget(state, width, 1);
+        int used = 0;
+        if (used + scope_w <= avail) {
+            show_scope = 1;
+            used += scope_w + 4;
         }
+        if (used + hunks_w <= avail) {
+            show_hunks = 1;
+            used += hunks_w + 4;
+        }
+        show_stats = (avail - used) >= 90;
     }
 
-    if (width >= 440) {
+    /* 1. Unified 32px pane header: View switcher + Scope toggle + Stats + Hunk nav + Overflow/Split/Close. */
+    pane_header_begin(app, state, pane_index, width, locked);
+
+    char key[64];
+    if (show_scope) {
+        pane_make_key(key, pane_index, "diff_scope");
+        UIWidget *scope_btn = ui_button(app, key, state->diff_all_files ? "All changes" : "Selected file");
+        style(scope_btn, scope_w, 24, 6, state->diff_all_files ? ACTIVE_BG : EDGE_BG);
+        scope_btn->flags |= UI_RAISED;
+        if (state->diff_all_files) scope_btn->border = (mu_Color){84, 142, 216, 255};
+        scope_btn->tooltip = state->diff_all_files
+            ? "Showing all uncommitted repository changes\nClick to show only the selected file"
+            : "Showing diff for the selected file\nClick to show all repository changes";
+        if (locked) scope_btn->flags |= UI_DISABLED;
+        if (ui_clicked(app, scope_btn)) diff_toggle_scope(app, state, api, pane_index);
+    }
+
+    if (show_stats) {
         pane_make_key(key, pane_index, "diff_stats");
         UIWidget *stats = ui_label(app, key, " +%d  -%d  \xc2\xb7  %d hunks%s",
                                    g_diff_idx.added_lines, g_diff_idx.removed_lines,
                                    g_diff_idx.hunk_count,
                                    view->diff_truncated ? " [128K cap]" : "");
         style(stats, 0, 24, 4, CHROME_BG);
+        stats->flags &= ~UI_DRAW_BACKGROUND;
         stats->flags |= UI_ELLIPSIS;
         stats->color = MUTED_FG;
+        ui_tooltip(app, stats, "+%d added, -%d removed across %d hunks",
+                   g_diff_idx.added_lines, g_diff_idx.removed_lines, g_diff_idx.hunk_count);
     } else {
         pane_make_key(key, pane_index, "diff_sp");
         UIWidget *sp = ui_label(app, key, "");
@@ -249,43 +329,47 @@ static PaneHeaderAction diff_view_pane(App *app, AppState *state, const ProjectA
     }
 
     int has_hunks = g_diff_idx.hunk_count > 0;
-    pane_make_key(key, pane_index, "hunk_prev");
-    UIWidget *prev_btn = ui_button(app, key, "\xe2\x80\xb9 Hunk");
-    style(prev_btn, 58, 24, 5, EDGE_BG);
-    prev_btn->flags |= UI_RAISED;
-    prev_btn->color = has_hunks ? LIGHT_FG : DIM_FG;
-    if (locked || !has_hunks) prev_btn->flags |= UI_DISABLED;
-    if (ui_clicked(app, prev_btn)) {
-        int current_row = state->pane_scroll[pane_index];
-        int target = g_diff_idx.hunk_lines[0];
-        for (int index = g_diff_idx.hunk_count - 1; index >= 0; --index) {
-            if (g_diff_idx.hunk_lines[index] < current_row) {
-                target = g_diff_idx.hunk_lines[index];
-                break;
-            }
-        }
-        state->pane_scroll[pane_index] = target;
+    if (show_hunks) {
+        pane_make_key(key, pane_index, "hunk_prev");
+        UIWidget *prev_btn = ui_button(app, key, "\xe2\x80\xb9 Hunk");
+        style(prev_btn, 58, 24, 5, EDGE_BG);
+        prev_btn->flags |= UI_RAISED;
+        prev_btn->color = has_hunks ? LIGHT_FG : DIM_FG;
+        prev_btn->tooltip = has_hunks ? "Jump to previous diff hunk" : "No diff hunks available";
+        if (locked || !has_hunks) prev_btn->flags |= UI_DISABLED;
+        if (ui_clicked(app, prev_btn)) diff_jump_hunk(state, pane_index, -1);
+
+        pane_make_key(key, pane_index, "hunk_next");
+        UIWidget *next_btn = ui_button(app, key, "Hunk \xe2\x80\xba");
+        style(next_btn, 58, 24, 5, EDGE_BG);
+        next_btn->flags |= UI_RAISED;
+        next_btn->color = has_hunks ? LIGHT_FG : DIM_FG;
+        next_btn->tooltip = has_hunks ? "Jump to next diff hunk" : "No diff hunks available";
+        if (locked || !has_hunks) next_btn->flags |= UI_DISABLED;
+        if (ui_clicked(app, next_btn)) diff_jump_hunk(state, pane_index, +1);
     }
 
-    pane_make_key(key, pane_index, "hunk_next");
-    UIWidget *next_btn = ui_button(app, key, "Hunk \xe2\x80\xba");
-    style(next_btn, 58, 24, 5, EDGE_BG);
-    next_btn->flags |= UI_RAISED;
-    next_btn->color = has_hunks ? LIGHT_FG : DIM_FG;
-    if (locked || !has_hunks) next_btn->flags |= UI_DISABLED;
-    if (ui_clicked(app, next_btn)) {
-        int current_row = state->pane_scroll[pane_index];
-        int target = g_diff_idx.hunk_lines[g_diff_idx.hunk_count - 1];
-        for (int index = 0; index < g_diff_idx.hunk_count; ++index) {
-            if (g_diff_idx.hunk_lines[index] > current_row) {
-                target = g_diff_idx.hunk_lines[index];
-                break;
+    PaneHeaderAction header_action = pane_header_end(app, state, pane_index, width, locked, has_view_overflow);
+
+    if (header_action.overflow_open) {
+        int ov_items = (!show_scope ? 1 : 0) + (!show_hunks ? 2 : 0) + (!header_action.inline_splits ? 2 : 0);
+        if (ov_items < 1) ov_items = 1;
+        PaneOverflowMenu ov = pane_overflow_begin(app, pane_index, pane_x, pane_y, width, ov_items);
+        if (!show_scope) {
+            if (pane_overflow_item(app, &ov, "ov_scope",
+                                   state->diff_all_files ? "Scope: Selected file" : "Scope: All changes",
+                                   state->diff_all_files, 0)) {
+                diff_toggle_scope(app, state, api, pane_index);
             }
         }
-        state->pane_scroll[pane_index] = target;
+        if (!show_hunks) {
+            if (pane_overflow_item(app, &ov, "ov_hunk_prev", "\xe2\x80\xb9  Previous hunk", 0, !has_hunks))
+                diff_jump_hunk(state, pane_index, -1);
+            if (pane_overflow_item(app, &ov, "ov_hunk_next", "\xe2\x80\xba  Next hunk", 0, !has_hunks))
+                diff_jump_hunk(state, pane_index, +1);
+        }
+        pane_overflow_end(app, state, &ov, &header_action);
     }
-
-    PaneHeaderAction header_action = pane_header_end(app, state, pane_index, locked);
 
     /* 2. Dirty file quick-switcher strip (only shown when dirty files exist). */
     int dirty_nodes[8];
@@ -326,6 +410,7 @@ static PaneHeaderAction diff_view_pane(App *app, AppState *state, const ProjectA
                         : st_code == PROJECT_GIT_ADDED ? (mu_Color){146, 224, 168, 255}
                         : st_code == PROJECT_GIT_UNTRACKED ? (mu_Color){142, 196, 248, 255}
                         : (mu_Color){242, 200, 132, 255};
+            ui_tooltip(app, chip, "%s (%s)\nClick to inspect file diff", relpath, git_status_label(st_code));
             if (locked) chip->flags |= UI_DISABLED;
             if (ui_clicked(app, chip)) {
                 state->diff_all_files = 0;

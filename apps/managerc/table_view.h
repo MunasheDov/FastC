@@ -273,6 +273,18 @@ static void table_custom_draw(App *app, mu_Rect bounds, void *data) {
     prof_end();
 }
 
+static const char *const TABLE_COL_TOOLTIPS[TABLE_COL_COUNT] = {
+    "Sort by relative file path",
+    "Sort by total line count",
+    "Sort by Git commit count (recent 500 commits)",
+    "Sort by fan-in (files importing or including this file)",
+    "Sort by fan-out (in-project files imported by this file)",
+    "Sort by file size in bytes",
+    "Sort by non-blank, non-comment code lines",
+    "Sort by C/H statement count",
+    "Sort by working-tree Git status",
+};
+
 static PaneHeaderAction table_view_pane(App *app, AppState *state, const ProjectAPI *api,
                                         int pane_index, int pane_x, int pane_y,
                                         int width, int height, int hovered, int locked) {
@@ -282,7 +294,7 @@ static PaneHeaderAction table_view_pane(App *app, AppState *state, const Project
     table_rebuild(view, sort_col, sort_desc);
 
     /* 1. Unified 32px pane header. */
-    pane_header_begin(app, state, pane_index, locked);
+    pane_header_begin(app, state, pane_index, width, locked);
     char key[64];
     pane_make_key(key, pane_index, "tbl_info");
     UIWidget *info = ui_label(app, key, " %d files  \xc2\xb7  sorted by %s %s",
@@ -290,9 +302,18 @@ static PaneHeaderAction table_view_pane(App *app, AppState *state, const Project
                               TABLE_COL_LABELS[sort_col],
                               sort_desc ? "\xe2\x96\xbe" : "\xe2\x96\xb4");
     style(info, 0, 24, 4, CHROME_BG);
+    info->flags &= ~UI_DRAW_BACKGROUND;
     info->flags |= UI_ELLIPSIS;
     info->color = MUTED_FG;
-    PaneHeaderAction header_action = pane_header_end(app, state, pane_index, locked);
+    ui_tooltip(app, info, "%d files  \xc2\xb7  sorted by %s (%s)",
+               g_table_cache.row_count, TABLE_COL_LABELS[sort_col],
+               sort_desc ? "descending" : "ascending");
+    PaneHeaderAction header_action = pane_header_end(app, state, pane_index, width, locked, 0);
+
+    if (header_action.overflow_open) {
+        PaneOverflowMenu ov = pane_overflow_begin(app, pane_index, pane_x, pane_y, width, 2);
+        pane_overflow_end(app, state, &ov, &header_action);
+    }
 
     /* 2. Sortable column header row (26px). */
     int content_w = Max(1, width - Bar);
@@ -319,6 +340,7 @@ static PaneHeaderAction table_view_pane(App *app, AppState *state, const Project
               active ? (mu_Color){38, 46, 58, 255} : CHROME_BG);
         if (active) btn->flags |= UI_BOLD;
         btn->color = active ? LIGHT_FG : MUTED_FG;
+        btn->tooltip = TABLE_COL_TOOLTIPS[col];
         if (locked) btn->flags |= UI_DISABLED;
         if (ui_clicked(app, btn)) {
             undo_push(app, &state->pane_sort_col[pane_index], sizeof(state->pane_sort_col[pane_index]));
@@ -348,13 +370,45 @@ static PaneHeaderAction table_view_pane(App *app, AppState *state, const Project
     }
     state->pane_scroll[pane_index] = Clamp(0, state->pane_scroll[pane_index], max_scroll);
 
+    int total_px = g_table_cache.row_count * TABLE_ROW_PITCH;
+    int limit = Max(0, total_px - viewport_h);
+    int thumb_size = limit ? Min(viewport_h, Max(28, (int)((float)viewport_h * viewport_h / Max(1, total_px)))) : viewport_h;
+    int travel = viewport_h - thumb_size;
+    int thumb_top = (limit && max_scroll > 0) ? (int)((float)travel * state->pane_scroll[pane_index] / (float)max_scroll + 0.5f) : 0;
+    Thumb thumb = { thumb_top, thumb_size, 0 };
+
+    pane_make_key(key, pane_index, "tbl_body");
+    UIWidget *body = ui_row(app, key);
+    style(body, 0, 0, 0, SUNKEN_BG);
+    ui_begin(app, body);
+    pane_make_key(key, pane_index, "tbl_canvas");
+    UIWidget *canvas = ui_column(app, key);
+    canvas->width = canvas->height = ui_fill();
+    canvas->flags |= UI_INTERACTIVE;
+    canvas->custom_draw = table_custom_draw;
+    canvas->draw_data = &g_table_draw[pane_index];
+    scrollbar(app, thumb);
+    ui_end(app);
+
+    int canvas_hov = !locked && hovered && g_pane_overflow_open < 0 && ui_signal(app, canvas).hovered;
     int hover_row = -1;
     int mx = (int)app->input.mouse_x;
     int my = (int)app->input.mouse_y;
-    if (!locked && hovered && mx >= pane_x && mx < pane_x + content_w &&
+    if (canvas_hov && mx >= pane_x && mx < pane_x + content_w &&
         my >= body_top && my < body_top + viewport_h) {
         int candidate = state->pane_scroll[pane_index] + (my - body_top) / TABLE_ROW_PITCH;
         if (candidate >= 0 && candidate < g_table_cache.row_count) hover_row = candidate;
+    }
+
+    if (hover_row >= 0) {
+        int node_index = g_table_cache.rows[hover_row];
+        const ProjectTreeNode *node = &view->tree[node_index];
+        const char *relpath = g_table_cache.path_pool + g_table_cache.path_offset[node_index];
+        char byte_buf[32];
+        tm_format_metric(node->bytes, METRIC_BYTES, byte_buf, sizeof(byte_buf));
+        ui_set_tooltip(app, "%s\n%u lines  \xc2\xb7  %u code  \xc2\xb7  %u stmts  \xc2\xb7  %s\n%u commits  \xc2\xb7  %u in / %u out",
+                       relpath, node->lines, node->code_lines, node->statements, byte_buf,
+                       node->git_commits, node->fan_in, node->fan_out);
     }
 
     if (hover_row >= 0 && mouse_button_went_down(&app->input, MOUSE_BUTTON_LEFT)) {
@@ -374,13 +428,6 @@ static PaneHeaderAction table_view_pane(App *app, AppState *state, const Project
         }
     }
 
-    int total_px = g_table_cache.row_count * TABLE_ROW_PITCH;
-    int limit = Max(0, total_px - viewport_h);
-    int thumb_size = limit ? Min(viewport_h, Max(28, (int)((float)viewport_h * viewport_h / Max(1, total_px)))) : viewport_h;
-    int travel = viewport_h - thumb_size;
-    int thumb_top = (limit && max_scroll > 0) ? (int)((float)travel * state->pane_scroll[pane_index] / (float)max_scroll + 0.5f) : 0;
-    Thumb thumb = { thumb_top, thumb_size, 0 };
-
     g_table_draw[pane_index] = (TableDrawContext){
         .view = view,
         .first_row = state->pane_scroll[pane_index],
@@ -391,18 +438,6 @@ static PaneHeaderAction table_view_pane(App *app, AppState *state, const Project
         .file_col_w = file_w,
         .show_cols = show_cols,
     };
-
-    pane_make_key(key, pane_index, "tbl_body");
-    UIWidget *body = ui_row(app, key);
-    style(body, 0, 0, 0, SUNKEN_BG);
-    ui_begin(app, body);
-    pane_make_key(key, pane_index, "tbl_canvas");
-    UIWidget *canvas = ui_column(app, key);
-    canvas->width = canvas->height = ui_fill();
-    canvas->custom_draw = table_custom_draw;
-    canvas->draw_data = &g_table_draw[pane_index];
-    scrollbar(app, thumb);
-    ui_end(app);
 
     return header_action;
 }

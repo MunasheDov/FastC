@@ -60,7 +60,17 @@ static int source_row(SourceCursor *s, int columns, char *out, int *remaining) {
      recording byte offset, expanded column width, and ASCII flag.
    - Stage 2 (on wrap-width change during split drag): sum O(lines) integer
      wrap counts into g_line_prefix[], never re-scanning the source bytes. */
-enum { Header = 32, Pitch = 20, MaxCols = 240, MaxLines = 65536 };
+enum {
+    Header = 32,
+    Pitch = 20,
+    MaxCols = 240,
+    MaxLines = 65536,
+    SourceGutterPadLeft = 6,
+    SourceGutterPadRight = 8,
+    SourceTextPad = 14,
+    SourceTextPadNoGutter = 10,
+    SourceTopPad = 6,
+};
 
 typedef struct {
     unsigned long long revision;
@@ -125,6 +135,40 @@ static SourceCursor source_seek(int row, int columns) {
     return s;
 }
 
+static int source_line_for_row(int row) {
+    int nlines = g_src_idx.line_count;
+    if (nlines <= 0 || row <= 0) return 1;
+    if (row >= g_src_idx.total_rows) return nlines;
+    int lo = 0, hi = nlines - 1;
+    while (lo < hi) {
+        int mid = (lo + hi + 1) >> 1;
+        if (g_src_idx.line_prefix[mid] <= row) lo = mid;
+        else hi = mid - 1;
+    }
+    return lo + 1;
+}
+
+static int source_count_digits(int value) {
+    int digits = 1;
+    for (int v = Max(1, value); v >= 10; v /= 10) ++digits;
+    return digits;
+}
+
+static void source_compute_geometry(int width, float cell, int digits,
+                                    int *out_gutter, int *out_text_pad, int *out_columns) {
+    int cell_px = Max(6, (int)(cell + 0.99f));
+    int gutter = SourceGutterPadLeft + digits * cell_px + SourceGutterPadRight;
+    int text_pad = SourceTextPad;
+    if (width < gutter + text_pad + 50 + Bar) {
+        gutter = 0;
+        text_pad = SourceTextPadNoGutter;
+    }
+    int usable_w = Max(1, width - gutter - text_pad - Bar - 8);
+    *out_gutter = gutter;
+    *out_text_pad = text_pad;
+    *out_columns = Clamp(1, (int)((float)usable_w / Max(4.0f, cell)), MaxCols);
+}
+
 static int source_row_for_byte(int byte_off, int columns) {
     const ProjectView *v = g_src_idx.view;
     int nlines = g_src_idx.line_count;
@@ -147,7 +191,7 @@ static int source_row_for_byte(int byte_off, int columns) {
     return row;
 }
 
-static int find_bar(App *app, AppState *st, const ProjectView *v, int columns, int rows) {
+static int find_bar(App *app, AppState *st, const ProjectView *v, int width, int columns, int rows) {
     char *q = (char *)st->query;
     int n = (int)cstring8_length(q), len = rows ? (int)v->length : 0;
     int ctrl = key_is_held(&app->input,KEY_CTRL);
@@ -173,10 +217,18 @@ static int find_bar(App *app, AppState *st, const ProjectView *v, int columns, i
     }
     band(app,"find",Header,3);
     UIWidget *field = ui_button(app,"query","Find: %s|",q);
+    field->tooltip = "Type to search in file\nEnter: next  ·  Shift+Enter: previous  ·  Esc: close";
     if (action(app,field,0,st->find_all,st->modal)) st->find_all = st->source_focus = 1;
-    int prev = action(app,ui_button(app,"prev","Prev"),48,0,st->modal);
-    int next = action(app,ui_button(app,"next","Next"),48,0,st->modal);
-    int close = action(app,ui_button(app,"close","X"),26,0,st->modal);
+    int compact = width < 280;
+    UIWidget *prev_btn = ui_button(app,"prev",compact ? "\xe2\x80\xb9" : "Prev");
+    prev_btn->tooltip = "Previous match (Shift+Enter)";
+    int prev = action(app,prev_btn,compact ? 26 : 48,0,st->modal);
+    UIWidget *next_btn = ui_button(app,"next",compact ? "\xe2\x80\xba" : "Next");
+    next_btn->tooltip = "Next match (Enter)";
+    int next = action(app,next_btn,compact ? 26 : 48,0,st->modal);
+    UIWidget *close_btn = ui_button(app,"close","\xc3\x97");
+    close_btn->tooltip = "Close find bar (Esc)";
+    int close = action(app,close_btn,26,0,st->modal);
     ui_end(app);
     if (st->modal) return -1;
     if (close || pressed(app,KEY_ESCAPE)) st->finding = 0;
@@ -204,6 +256,7 @@ typedef struct {
     int len;
     int digits;
     int gutter;
+    int text_pad;
     int columns;
     int first;
     int total;
@@ -212,10 +265,11 @@ typedef struct {
     F32 cell;
 } SourceDrawCtx;
 
-static SourceDrawCtx g_src_draw;
+static SourceDrawCtx g_src_draw[PANE_MAX];
+static int g_src_last_digits[PANE_MAX];
 
 /* Single-canvas custom_draw (raddbg rd_code_slice pattern):
-   Pass 1 emits gutter + selection rects in one unbroken quad batch;
+   Pass 1 emits gutter + separator + selection rects in one unbroken quad batch;
    Pass 2 emits all line numbers + syntax-colored mono spans under one shared
    pane clip so backend_x11_gl batches the entire code viewport into one draw call. */
 static void source_custom_draw(App *app, mu_Rect bounds, void *data) {
@@ -225,13 +279,15 @@ static void source_custom_draw(App *app, mu_Rect bounds, void *data) {
 
     app_rect(app, (F32)bounds.x, (F32)bounds.y, (F32)bounds.w, (F32)bounds.h, SUNKEN_BG);
     if (d->gutter > 0) {
-        app_rect(app, (F32)bounds.x, (F32)bounds.y, (F32)d->gutter, (F32)bounds.h, (mu_Color){19, 23, 30, 255});
+        app_rect(app, (F32)bounds.x, (F32)bounds.y, (F32)d->gutter, (F32)bounds.h, (mu_Color){18, 22, 29, 255});
+        app_rect(app, (F32)(bounds.x + d->gutter - 1), (F32)bounds.y, 1.0f, (F32)bounds.h, (mu_Color){38, 45, 56, 255});
     }
     if (d->total <= 0) { prof_end(); return; }
 
-    int rows = Min(64, (bounds.h + d->shift + Pitch - 1) / Pitch);
+    int rows = Min(128, (bounds.h - SourceTopPad + d->shift + Pitch - 1) / Pitch);
     int th = (int)app->text.size;
     int y_text_off = Max(0, (Pitch - th) / 2);
+    int text_origin_x = bounds.x + d->gutter + d->text_pad;
     mu_Rect no_clip = mu_rect(0, 0, 0, 0); /* inherit widget bounds clip */
 
     /* Pass 1: selection highlight rects (if any selection exists). */
@@ -245,9 +301,9 @@ static void source_custom_draw(App *app, mu_Rect bounds, void *data) {
             while (a < cells && d->len - map[a] < d->lo) ++a;
             while (b < cells && d->len - map[b] < d->hi) ++b;
             if (a < b) {
-                F32 rx = (F32)(bounds.x + d->gutter) + (F32)((int)(a * d->cell));
+                F32 rx = (F32)text_origin_x + (F32)((int)(a * d->cell));
                 F32 rw = (F32)((int)(b * d->cell + 0.5f) - (int)(a * d->cell));
-                F32 ry = (F32)(bounds.y + i * Pitch - d->shift);
+                F32 ry = (F32)(bounds.y + SourceTopPad + i * Pitch - d->shift);
                 if (rw < 1.0f) rw = 1.0f;
                 app_rect(app, rx, ry, rw, (F32)Pitch, ACTIVE_BG);
             }
@@ -260,9 +316,10 @@ static void source_custom_draw(App *app, mu_Rect bounds, void *data) {
     char text[4 * MaxCols + 1];
     int bpos[MaxCols + 1];
     for (int i = 0; i < rows && d->first + i < d->total; ++i) {
-        F32 ry = (F32)(bounds.y + i * Pitch - d->shift + y_text_off);
+        F32 ry = (F32)(bounds.y + SourceTopPad + i * Pitch - d->shift + y_text_off);
         if (d->gutter > 0 && end.column == 0) {
-            app_text(app, (F32)bounds.x, ry, no_clip, DIM_FG, UI_MONO, " %*d", d->digits, end.line);
+            app_text(app, (F32)(bounds.x + SourceGutterPadLeft), ry, no_clip, DIM_FG, UI_MONO,
+                     "%*d", d->digits, end.line);
         }
         int cells = source_row(&end, d->columns, text, map);
         if (!cells) continue;
@@ -306,7 +363,7 @@ static void source_custom_draw(App *app, mu_Rect bounds, void *data) {
             }
             int blen = bpos[run_end] - bpos[c];
             if (blen > 0) {
-                F32 tx = (F32)(bounds.x + d->gutter + (int)(c * d->cell));
+                F32 tx = (F32)(text_origin_x + (int)(c * d->cell));
                 mu_Color col = sel ? (mu_Color){244, 248, 255, 255} : tok_color(kind);
                 app_text(app, tx, ry, no_clip, col, UI_MONO, "%.*s", blen, text + bpos[c]);
             }
@@ -334,57 +391,131 @@ static PaneHeaderAction source(App *app, AppState *st, const ProjectView *v,
         st->tok_preproc  = g_tokens.stats.preproc;
         st->tok_punct    = g_tokens.stats.punct;
     }
-    int digits = 1;
-    for (int i = len; i >= 10; i /= 10) ++digits;
-    int gutter = (digits+2)*10;
-    if (width < gutter+50+Bar) gutter = 0;
-    float cell = app->text.size*FONT_MONO_ADVANCE;
-    int columns = Clamp(1,(int)((width-gutter-Bar-4)/cell),MaxCols);
+    float cell = app->text.size * FONT_MONO_ADVANCE;
+    int last_digits = (pane_index >= 0 && pane_index < PANE_MAX && g_src_last_digits[pane_index] > 0)
+                      ? g_src_last_digits[pane_index] : 2;
+    int digits = Clamp(1, last_digits, 6);
+    int gutter = 0, text_pad = SourceTextPad, columns = 1;
+    source_compute_geometry(width, cell, digits, &gutter, &text_pad, &columns);
     prof_begin("source_index");
-    int total = len ? source_index(v,columns) : 0;
+    int total = len ? source_index(v, columns) : 0;
     prof_end();
-    int viewport = Max(1,height-Header);
+    int viewport = Max(1, height - Header);
+    int content_view = Max(1, viewport - SourceTopPad);
     int match = -1;
     if (st->finding) {
-        match = find_bar(app,st,v,columns,total);
+        match = find_bar(app, st, v, width, columns, total);
     } else {
-        pane_header_begin(app, st, pane_index, locked);
+        pane_header_begin(app, st, pane_index, width, locked);
         UIWidget *file = len
             ? ui_label(app,"file"," %s  \xc2\xb7  %d tok (%d kw, %d id, %d num, %d str, %d cmt, %d pp)",
                        v->selected, st->tok_total, st->tok_keywords, st->tok_idents,
                        st->tok_numbers, st->tok_strings, st->tok_comments, st->tok_preproc)
             : ui_label(app,"file"," Select a file to inspect");
-        style(file,0,24,6,CHROME_BG);
+        style(file, 0, 24, 6, CHROME_BG);
+        file->flags &= ~UI_DRAW_BACKGROUND;
         file->flags |= UI_ELLIPSIS | UI_BOLD;
         file->color = len ? LIGHT_FG : MUTED_FG;
-        header_action = pane_header_end(app, st, pane_index, locked);
+        if (len) {
+            ui_tooltip(app, file, "%s\n%d lines  \xc2\xb7  %d tokens (%d kw, %d id, %d num, %d str, %d cmt, %d pp)",
+                       v->selected, g_src_idx.line_count, st->tok_total, st->tok_keywords,
+                       st->tok_idents, st->tok_numbers, st->tok_strings, st->tok_comments, st->tok_preproc);
+        }
+        header_action = pane_header_end(app, st, pane_index, width, locked, 0);
+        if (header_action.overflow_open) {
+            PaneOverflowMenu ov = pane_overflow_begin(app, pane_index, pane_x, pane_y, width, 2);
+            pane_overflow_end(app, st, &ov, &header_action);
+        }
     }
     int right = pane_x + width, top = pane_y + Header;
-    int x = (int)app->input.mouse_x-(pane_x+gutter), y = (int)app->input.mouse_y-top;
-    int pos = st->source_offset*Pitch+(int)st->source_px;
+    int y = (int)app->input.mouse_y - (top + SourceTopPad);
+    int pos = st->source_offset * Pitch + (int)st->source_px;
     if (!locked) {
         int page = pressed(app,KEY_PAGEDOWN)-pressed(app,KEY_PAGEUP);
         int line = st->source_focus ? pressed(app,KEY_DOWN)-pressed(app,KEY_UP) : 0;
         int home = pressed(app,KEY_HOME), last = pressed(app,KEY_END);
-        if (hovered && y >= 0 && app->input.mouse_x < right-Bar && !st->drag &&
-            mouse_button_went_down(&app->input,MOUSE_BUTTON_LEFT)) st->drag = SelectDrag;
         if (match >= 0 || home || last || page || line || st->drag == SelectDrag) {
-            pos += (page*Max(1,viewport/Pitch-1)+line)*Pitch;
+            pos += (page*Max(1,content_view/Pitch-1)+line)*Pitch;
             if (home || last) pos = home ? 0 : total*Pitch;
-            if (match >= 0) pos = Max(0,match-viewport/Pitch/2)*Pitch;
-            if (st->drag == SelectDrag) pos += y < 0 ? -Pitch : y >= viewport ? Pitch : 0;
+            if (match >= 0) pos = Max(0,match-content_view/Pitch/2)*Pitch;
+            if (st->drag == SelectDrag) pos += y < 0 ? -Pitch : y >= content_view ? Pitch : 0;
             st->source_offset = pos/Pitch;
             st->source_px = (float)(pos%Pitch);
             st->source_velocity = 0;
         }
     }
-    Thumb thumb = scroll(app,st,SourceDrag,right,top,viewport,total*Pitch,Pitch,hovered,
+    Thumb thumb = scroll(app,st,SourceDrag,right,top,viewport,total*Pitch + SourceTopPad,Pitch,hovered,
                          &st->source_offset,&st->source_px,&st->source_velocity);
     int shift = (int)st->source_px;
     int first = st->source_offset;
+
+    /* Adjust gutter width to fit only the maximum line number currently visible. */
+    if (len && total > 0) {
+        int prev_digits = digits;
+        int visible_rows = Max(1, (content_view + shift + Pitch - 1) / Pitch);
+        int last_visible_row = Clamp(0, first + visible_rows - 1, Max(0, total - 1));
+        int max_visible_line = source_line_for_row(last_visible_row);
+        int exact_digits = source_count_digits(max_visible_line);
+        if (exact_digits != digits) {
+            for (int pass = 0; pass < 2; ++pass) {
+                digits = exact_digits;
+                source_compute_geometry(width, cell, digits, &gutter, &text_pad, &columns);
+                total = source_index(v, columns);
+                if (match >= 0 && st->anchor >= 0 && st->anchor <= len) {
+                    int updated_match = source_row_for_byte(st->anchor, columns);
+                    int centered_px = Max(0, updated_match - content_view / Pitch / 2) * Pitch;
+                    st->source_offset = centered_px / Pitch;
+                    st->source_px = (float)(centered_px % Pitch);
+                }
+                int total_px = total * Pitch + SourceTopPad;
+                int max_px = Max(0, total_px - viewport);
+                float cur_px = Clamp(0.0f, st->source_offset * Pitch + st->source_px, (float)max_px);
+                st->source_offset = (int)cur_px / Pitch;
+                st->source_px = cur_px - st->source_offset * Pitch;
+                shift = (int)st->source_px;
+                first = st->source_offset;
+                int size = max_px ? Min(viewport, Max(28, (int)((float)viewport * viewport / total_px))) : viewport;
+                int travel = viewport - size;
+                thumb.size = size;
+                thumb.top = max_px ? (int)(travel * cur_px / max_px + 0.5f) : 0;
+
+                /* Prevent 2-cycle flicker when shrinking digits unwraps a larger line into view. */
+                visible_rows = Max(1, (content_view + shift + Pitch - 1) / Pitch);
+                last_visible_row = Clamp(0, first + visible_rows - 1, Max(0, total - 1));
+                int recheck_digits = source_count_digits(source_line_for_row(last_visible_row));
+                if (recheck_digits <= digits) break;
+                exact_digits = recheck_digits;
+            }
+            (void)prev_digits;
+        }
+        if (pane_index >= 0 && pane_index < PANE_MAX) g_src_last_digits[pane_index] = digits;
+    } else {
+        digits = 1;
+        source_compute_geometry(width, cell, digits, &gutter, &text_pad, &columns);
+        if (pane_index >= 0 && pane_index < PANE_MAX) g_src_last_digits[pane_index] = 1;
+    }
+
+    int draw_slot = Clamp(0, pane_index, PANE_MAX - 1);
+    UIWidget *body = ui_row(app,"workspace");
+    style(body,0,0,0,SUNKEN_BG);
+    ui_begin(app,body);
+    UIWidget *canvas = ui_column(app,"lines");
+    canvas->width = canvas->height = ui_fill();
+    canvas->flags |= UI_INTERACTIVE;
+    canvas->custom_draw = source_custom_draw;
+    canvas->draw_data = &g_src_draw[draw_slot];
+    scrollbar(app,thumb);
+    ui_end(app);
+
+    int canvas_hov = !locked && hovered && g_pane_overflow_open < 0 && ui_signal(app, canvas).hovered;
+    if (canvas_hov && !st->drag && mouse_button_went_down(&app->input, MOUSE_BUTTON_LEFT)) {
+        st->drag = SelectDrag;
+    }
+
+    int x = (int)app->input.mouse_x - (pane_x + gutter + text_pad);
     int map[MaxCols+1];
     if (st->drag == SelectDrag && total) {
-        int row = first+(Clamp(0,y,viewport-1)+shift)/Pitch;
+        int row = first + (Clamp(0, y, content_view - 1) + shift) / Pitch;
         int at = len;
         if (row < total) {
             SourceCursor hit = source_seek(row,columns);
@@ -405,19 +536,10 @@ static PaneHeaderAction source(App *app, AppState *st, const ProjectView *v,
         text[hi-lo] = 0;
         app->host->set_clipboard(text);
     }
-    g_src_draw = (SourceDrawCtx){
-        .view = v, .len = len, .digits = digits, .gutter = gutter,
+    g_src_draw[draw_slot] = (SourceDrawCtx){
+        .view = v, .len = len, .digits = digits, .gutter = gutter, .text_pad = text_pad,
         .columns = columns, .first = first, .total = total, .shift = shift,
         .lo = lo, .hi = hi, .cell = cell,
     };
-    UIWidget *body = ui_row(app,"workspace");
-    style(body,0,0,0,SUNKEN_BG);
-    ui_begin(app,body);
-    UIWidget *canvas = ui_column(app,"lines");
-    canvas->width = canvas->height = ui_fill();
-    canvas->custom_draw = source_custom_draw;
-    canvas->draw_data = &g_src_draw;
-    scrollbar(app,thumb);
-    ui_end(app);
     return header_action;
 }
