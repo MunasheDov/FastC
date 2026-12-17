@@ -509,21 +509,33 @@ int schema_text_is_valid(const char *path, char *err, size_t ecap) {
                 }
                 /* Member type words must be allowlisted. */
                 if (ok) {
-                    char *copy = strdup(open);
+                    char *copy = strdup(open + 1);
                     char *save = NULL;
-                    for (char *line = strtok_r(copy, ";\n", &save); line && ok; line = strtok_r(NULL, ";\n", &save)) {
+                    for (char *line = strtok_r(copy, ";", &save); line && ok; line = strtok_r(NULL, ";", &save)) {
                         char word[64] = "";
                         /* Skip the opening-brace remnant and blank lines. */
                         while (*line == ' ' || *line == '\t' || *line == '\r' || *line == '{') line++;
                         if (!*line) continue;
                         if (sscanf(line, "%63s", word) != 1) continue;
                         if (strcmp(word, "{") == 0) continue;
-                        /* strip trailing [array] already split by sscanf %s */
-                        int found = 0;
-                        for (int a = 0; allowed[a]; a++) if (strcmp(word, allowed[a]) == 0) { found = 1; break; }
-                        if (!found) {
+                        /* Same order as allowed[]. Marshal stores inline bytes - 1 in uint8. */
+                        static const unsigned widths[] = {1,2,4,8,1,2,4,8,4,8,4,4,1,2,8,4,4,1,1,4,8,1,2,4,8};
+                        int a = 0;
+                        while (allowed[a] && strcmp(word, allowed[a])) a++;
+                        if (!allowed[a]) {
                             snprintf(err, ecap, "schema_bad_type '%s' (Dependable-C flat types only)", word);
                             ok = 0;
+                        } else if (strchr(line, '[')) {
+                            char name[128], extra;
+                            unsigned long count;
+                            if (sscanf(line, "%*s %127[a-zA-Z0-9_] [ %lu ] %c", name, &count, &extra) != 2 ||
+                                !count || !strchr(line, ']') || strchr(line, ',')) {
+                                snprintf(err, ecap, "schema_invalid_array (one fixed array per declaration)");
+                                ok = 0;
+                            } else if (count > 256 / widths[a]) {
+                                snprintf(err, ecap, "schema_field_too_large %s (Marshal limit 256 bytes, max %u elements)", name, 256 / widths[a]);
+                                ok = 0;
+                            }
                         }
                     }
                     free(copy);

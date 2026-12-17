@@ -338,16 +338,12 @@ typedef enum{
 
 
 
-/* An expanded type with a zero high byte is otherwise noncanonical.
- * Use it to signal a little-endian uint32 element count before the name. */
-#define MARSHAL_MEMBER_WIDE(d) (((d)[MARSHAL_MPLO_HEADER] & (1 << MARSHAL_MPEB_TYPE_EXPANDED)) && (d)[MARSHAL_MPLO_TYPE + 1] == 0)
-#define MARSHAL_STRUCT_MEMBER_NAME(d) (&(d)[MARSHAL_MPLO_NAME + (((d)[MARSHAL_MPLO_HEADER] >> MARSHAL_MPEB_TYPE_EXPANDED) & 1) + (MARSHAL_MEMBER_WIDE(d) ? 4 : 0)])
+#define MARSHAL_STRUCT_MEMBER_NAME(d) (&(d)[MARSHAL_MPLO_NAME + (((d)[MARSHAL_MPLO_HEADER] >> MARSHAL_MPEB_TYPE_EXPANDED) & 1)])
 
 //#define MARSHAL_STRUCT_MEMBER_TYPE(d) ((((uint32)(d)[MARSHAL_MPLO_TYPE_LOW] >> 6) & 3) | (((uint32)(d)[MARSHAL_MPLO_TYPE_HIGH] << 2)))
 //#define MARSHAL_STRUCT_MEMBER_TYPE_WRITE(d, t) do{(d)[MARSHAL_MPLO_TYPE_LOW] = ((d)[MARSHAL_MPLO_TYPE_LOW] & ~(3 << 6)) | ((((t)) & 3) << 6); (d)[MARSHAL_MPLO_TYPE_HIGH] = (t) >> 2;}while(FALSE)
 #define MARSHAL_STRUCT_MEMBER_SIZE(d)  ((size_t)(d)[MARSHAL_MPLO_MEMBER_SIZE] | (((size_t)(d)[MARSHAL_MPLO_MEMBER_SIZE] << (8 - MARSHAL_MPEB_EXTENDED_MEMBER_SIZE)) & (3 << 8)))
-#define MARSHAL_STRUCT_MEMBER_SIZE_OF(d) (MARSHAL_MEMBER_WIDE(d) ? marshal_member_wide_size(d) : (size_t)(d)[MARSHAL_MPLO_VECTOR] + 1)
-extern size_t marshal_member_wide_size(const uint8 *data);
+#define MARSHAL_STRUCT_MEMBER_SIZE_OF(d)  ((size_t)((d)[MARSHAL_MPLO_VECTOR]) + 1)
 #define MARSHAL_STRUCT_MEMBER_MIN_SIZE (3 + 4)
 
 

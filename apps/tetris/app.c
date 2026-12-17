@@ -19,6 +19,11 @@
 #include "fastc.h"
 #include "app_state.h"
 
+/* Preserve const and lvalue access without crossing array boundaries.
+   Pass only side-effect-free indices. */
+#define CELL(s, i) (*((i) < 256 ? &(s)->board[i] : (i) < 512 ? \
+                      &(s)->board_mid[(i)-256] : &(s)->board_end[(i)-512]))
+
 /* ============================ RNG & 7-Bag ============================ */
 internal U32 xorshift32(U32 *state) {
     U32 x = *state;
@@ -109,10 +114,10 @@ internal B32 board_apply_resize(App *app, AppState *st, S32 new_w, S32 new_h, S3
         S32 sy = new_h - old_h + y; /* bottom-anchor both boards */
         if (sy < 0) continue;
         for (S32 x = 0; x < copy_w; x++) {
-            next[sy * new_w + x] = st->board[y * old_w + x];
+            next[sy * new_w + x] = CELL(st, y * old_w + x);
         }
     }
-    for (S32 i = 0; i < 640; i++) st->board[i] = next[i];
+    for (S32 i = 0; i < 640; i++) CELL(st, i) = next[i];
 
     st->cfg_board_w = new_w;
     st->cfg_board_h = new_h;
@@ -162,7 +167,7 @@ internal B32 piece_fits(App *app, const AppState *st, S32 type, S32 rot, S32 px,
             S32 bx = px + rx;
             S32 by = py + ry;
             if (bx < 0 || bx >= board_w(app, st) || by >= board_h(app, st)) return 0;
-            if (by >= 0 && st->board[by * board_w(app, st) + bx] != 0) return 0;
+            if (by >= 0 && CELL(st, by * board_w(app, st) + bx) != 0) return 0;
         }
     }
     return 1;
@@ -352,14 +357,14 @@ internal void commit_line_clear(App *app, AppState *st) {
         if ((st->clear_row_mask & (1u << y)) != 0u) continue;
         if (dst_y != y) {
             for (S32 x = 0; x < bw; x++) {
-                st->board[dst_y * bw + x] = st->board[y * bw + x];
+                CELL(st, dst_y * bw + x) = CELL(st, y * bw + x);
             }
         }
         dst_y--;
     }
     while (dst_y >= 0) {
         for (S32 x = 0; x < bw; x++) {
-            st->board[dst_y * bw + x] = 0;
+            CELL(st, dst_y * bw + x) = 0;
         }
         dst_y--;
     }
@@ -408,7 +413,7 @@ internal void lock_piece(App *app, AppState *st) {
             S32 bx = st->cur_x + rx;
             S32 by = st->cur_y + ry;
             if (bx >= 0 && bx < board_w(app, st) && by >= 0 && by < board_h(app, st)) {
-                st->board[by * board_w(app, st) + bx] = (U8)(st->cur_type + 1);
+                CELL(st, by * board_w(app, st) + bx) = (U8)(st->cur_type + 1);
                 if (by >= board_hidden(app, st)) any_visible = 1;
             }
         }
@@ -428,7 +433,7 @@ internal void lock_piece(App *app, AppState *st) {
     for (S32 y = 0; y < board_h(app, st); y++) {
         B32 full = 1;
         for (S32 x = 0; x < board_w(app, st); x++) {
-            if (st->board[y * board_w(app, st) + x] == 0) { full = 0; break; }
+            if (CELL(st, y * board_w(app, st) + x) == 0) { full = 0; break; }
         }
         if (full) {
             mask |= (1u << y);
@@ -687,7 +692,7 @@ void draw(App *app, AppState *st) {
         ui_begin(app, row);
         for (S32 x = 0; x < board_w(app, st); x++) {
             char ck[4] = {'c', (char)('A' + x), 0};
-            S32 value = st->board[y * board_w(app, st) + x];
+            S32 value = CELL(st, y * board_w(app, st) + x);
             mu_Color color = value ? piece_color(value - 1, 0) : mu_color(24,28,38,255);
             if (!st->game_over && st->clear_timer <= 0) {
                 if (piece_cell(st->cur_type, st->cur_rot, x - st->cur_x, y - ghost)) color = piece_color(st->cur_type, 1);

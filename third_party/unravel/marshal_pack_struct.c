@@ -206,45 +206,6 @@ size_t marshal_struct_validate(uint8 *data, size_t size, boolean silent)
 
 
 
-size_t marshal_member_wide_size(const uint8 *data)
-{
-	const uint8 *v = data + MARSHAL_MPLO_NAME + 1;
-	uint32 count = v[0] | ((uint32)v[1] << 8) | ((uint32)v[2] << 16) | ((uint32)v[3] << 24);
-	return (size_t)count << marshal_type_shift[data[MARSHAL_MPLO_TYPE]];
-}
-
-static boolean marshal_member_needs_wide(MarshalTypeID type, uint32 vector)
-{
-	return type < MARSHAL_TYPE_CUSTOM_ID_START && vector > (256u >> marshal_type_shift[type]);
-}
-
-static uint8 *marshal_member_pack_prefix(uint8 *data, MarshalTypeID type, uint32 vector)
-{
-	uint8 *d = data + MARSHAL_MPLO_TYPE;
-	boolean wide = marshal_member_needs_wide(type, vector);
-	data[0] = 0;
-	if(type < MARSHAL_TYPE_CUSTOM_ID_START)
-		data[2] = (uint8)((vector << marshal_type_shift[type]) - 1);
-	else if((type & MARSHAL_TYPE_CUSTOM_ID_MASK) <= MARSHAL_TYPE_CUSTOM_ID_OFFSET_UNION)
-		data[2] = sizeof(MarshalAllocationID) - 1;
-	else
-		data[2] = 0;
-	*d++ = (uint8)type;
-	if(type > 255 || wide)
-	{
-		data[0] |= 1 << MARSHAL_MPEB_TYPE_EXPANDED;
-		*d++ = (uint8)(type >> 8);
-	}
-	if(wide)
-	{
-		*d++ = (uint8)vector;
-		*d++ = (uint8)(vector >> 8);
-		*d++ = (uint8)(vector >> 16);
-		*d++ = (uint8)(vector >> 24);
-	}
-	return d;
-}
-
 size_t marshal_member_pack(uint8 *data, MarshalTypeID type, uint32 vector, char *name, uint32 unit, MarshalStructMemberRange *range, void *default_value, char *comment)
 {
 	size_t size, type_size, array_size;
@@ -279,7 +240,24 @@ size_t marshal_member_pack(uint8 *data, MarshalTypeID type, uint32 vector, char 
 	}
 #endif
 
-	d = marshal_member_pack_prefix(data, type, vector);
+	data[0] = 0;
+
+	
+	if(type < MARSHAL_TYPE_CUSTOM_ID_START)
+		data[2] = (uint8)((vector << marshal_type_shift[type]) - 1);
+	else if((type & MARSHAL_TYPE_CUSTOM_ID_MASK) <= MARSHAL_TYPE_CUSTOM_ID_OFFSET_UNION)
+		data[2] = sizeof(MarshalAllocationID) - 1;
+	else
+		data[2] = sizeof(uint8) - 1;
+	d = &data[3];
+	if(type > 255)
+	{
+		d[0] = (uint8)(type & 0xFF);
+		d[1] = (uint8)((type >> 8) & 0xFF);
+		d += 2;
+		data[0] |= 1 << MARSHAL_MPEB_TYPE_EXPANDED;
+	}else
+		*d++ = (uint8)type;
 	for(i = 0; name[i] != '\0' && i < MARSHAL_LIMIT_NAME_SIZE_MAX - 1; i++)
 		*d++ = name[i];
 	while(i++ < 3)
@@ -397,7 +375,23 @@ size_t marshal_member_pack_new(uint8 *data, MarshalStructMember *member)
 	}
 #endif
 
-	d = marshal_member_pack_prefix(data, member->type, member->vector);
+	data[0] = 0;
+
+	d = &data[2];
+	if(member->type < MARSHAL_TYPE_CUSTOM_ID_START)
+		*d++ = (uint8)((member->vector << marshal_type_shift[member->type]) - 1);
+	else if((member->type & MARSHAL_TYPE_CUSTOM_ID_MASK) <= MARSHAL_TYPE_CUSTOM_ID_OFFSET_UNION)
+		*d++ = sizeof(MarshalAllocationID) - 1;
+	else
+		*d++ = sizeof(uint8) - 1;
+	if(member->type > 255)
+	{
+		d[0] = (uint8)(member->type & 0xFF);
+		d[1] = (uint8)((member->type >> 8) & 0xFF);
+		d += 2;
+		data[0] |= 1 << MARSHAL_MPEB_TYPE_EXPANDED;
+	} else
+		*d++ = (uint8)member->type;
 	for(i = 0; member->name[i] != '\0' && i < MARSHAL_LIMIT_NAME_SIZE_MAX - 1; i++)
 		*d++ = member->name[i];
 	while(i++ < 3)
@@ -488,7 +482,7 @@ size_t marshal_member_pack_sizeof(MarshalTypeID type, uint32 vector, char *name,
 	size_t size, type_size;
 	uint i;
 	size = MARSHAL_MPLO_NAME;
-	size += marshal_member_needs_wide(type, vector) ? 5 : (type > 255);
+	size += type > 255;
 	for(i = 0; name[i] != '\0' && i < MARSHAL_LIMIT_NAME_SIZE_MAX - 1; i++);
 	size += 4; 
 	if(i > 3)
@@ -534,7 +528,7 @@ size_t marshal_member_pack_sizeof_new(MarshalStructMember *member)
 	size_t size, type_size;
 	uint i;
 	size = MARSHAL_MPLO_NAME;
-	size += marshal_member_needs_wide(member->type, member->vector) ? 5 : (member->type > 255);
+	size += member->type > 255;
 	for(i = 0; member->name[i] != '\0' && i < MARSHAL_LIMIT_NAME_SIZE_MAX - 1; i++);
 	size += 4;
 	if(i > 3)
@@ -591,12 +585,7 @@ size_t marshal_member_unpack(uint8 *data, MarshalTypeID *type, uint32 *vector, c
 	{
 		*type = (MarshalTypeID)*d++;
 		*type |= (MarshalTypeID)*d++ << 8;
-		if(MARSHAL_MEMBER_WIDE(data))
-		{
-			*vector = data_size >> marshal_type_shift[*type];
-			d += 4;
-		}else
-			data_size = 1;
+		data_size = 1;
 	}else
 	{
 		*type = (MarshalTypeID)*d++;
@@ -688,13 +677,8 @@ size_t marshal_member_unpack_new(uint8 *data, MarshalStructMember *member)
 	{
 		member->type = (MarshalTypeID)*d++;
 		member->type |= (MarshalTypeID)*d++ << 8;
-		if(MARSHAL_MEMBER_WIDE(data))
-		{
-			member->vector = data_size >> marshal_type_shift[member->type];
-			d += 4;
-		}else
-			data_size = 1;
-	}else
+		data_size = 1;
+	} else
 	{
 		member->type = (MarshalTypeID)*d++;
 		if(member->type < MARSHAL_TYPE_CUSTOM_ID_START)
@@ -810,7 +794,7 @@ uint32 marshal_struct_compatibility_score(uint8 *data_from, uint8 *data_to)
 		{
 			type_from = (MarshalTypeID)data_from[MARSHAL_MPLO_TYPE];
 			type_from |= (MarshalTypeID)data_from[MARSHAL_MPLO_TYPE + 1] << 8;
-			name_from = (char *)MARSHAL_STRUCT_MEMBER_NAME(data_from);
+			name_from = (char *)&data_from[MARSHAL_MPLO_NAME + 1];
 		} else
 		{
 			type_from = (MarshalTypeID)data_from[MARSHAL_MPLO_TYPE];
@@ -849,7 +833,7 @@ uint32 marshal_struct_compatibility_score(uint8 *data_from, uint8 *data_to)
 			{
 				type_to = (MarshalTypeID)data_to[MARSHAL_MPLO_TYPE];
 				type_to |= (MarshalTypeID)data_to[MARSHAL_MPLO_TYPE + 1] << 8;
-				name_to = (char *)MARSHAL_STRUCT_MEMBER_NAME(data_to);
+				name_to = (char *)&data_to[MARSHAL_MPLO_NAME + 1];
 			}else
 			{
 				type_to = (MarshalTypeID)data_to[MARSHAL_MPLO_TYPE];

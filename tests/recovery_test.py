@@ -121,7 +121,10 @@ def normal(directory):
             h.ok('step 1')
             assert values(h)[0] == baseline[0] + 1
             (directory / 'app.c').write_text(APP)
-            (directory / 'app_state.h').write_text(STATE.replace('int ticks;', 'int added; int ticks;'))
+            for field in ('uint8 oversized[257]', 'int32 oversized[65]'):
+                (directory / 'app_state.h').write_text(STATE.replace('int ticks;', field + '; int ticks;'))
+                assert 'schema_field_too_large oversized' in h.command('reload force')
+            (directory / 'app_state.h').write_text(STATE.replace('int ticks;', 'int added; int ticks; uint8 exact[256];'))
             h.ok('reload force')
             assert values(h)[0] == baseline[0] + 1
             assert 'added = 0' in h.ok('dump state')

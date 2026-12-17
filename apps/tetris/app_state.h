@@ -18,7 +18,10 @@ typedef struct {
     /* Board cells, row-major at LIVE width (cfg_board_w). Capacity is the
        max board (20x32=640); only w*h cells are live. Default 10x22 with
        2 hidden spawn rows (cfg_board_hidden). */
-    uint8  board[640];
+    /* Marshal inline members are limited to 256 bytes each. */
+    uint8 board[256];
+    uint8 board_mid[256];
+    uint8 board_end[128];
 
     /* Active falling piece */
     int32  cur_type;        /* 0..6: I, O, T, S, Z, J, L */
