@@ -16,6 +16,7 @@
 
 #include "host_internal.h"
 #include "marshal.h"
+#include "project.h"
 
 void ctl_write_help(FILE *out, const char *topic) {
     if (!topic || !topic[0]) {
@@ -33,6 +34,7 @@ void ctl_write_help(FILE *out, const char *topic) {
             "  probe set/list/clear          Observer snippets; usage probe for syntax\n"
             "  screenshot <path.png>         Render fresh frame and save PNG (or PPM if .ppm)\n"
             "  dump state [field]            Marshal print of live AppState (optional field substring filter)\n"
+            "  project                       ManagerC source selection and status (usage project)\n"
             "  apps [show|index]             List, toggle Ctrl+P or switch app (graphical split)\n"
             "  timeline                      pause, rewind [tick], replay [tick], resume (usage timeline)\n"
             "  diff [state]                  Changes between last two committed split ticks\n"
@@ -53,6 +55,8 @@ void ctl_write_help(FILE *out, const char *topic) {
         fprintf(out, "OK cmd=eval\n  syntax: eval <C statements> (--no-split only)\n  vars:   AppState *st, Arena *arena, mu_Context *ctx, const HostAPI *host, PluginProcs *procs, FrameInput *in, StrBuf *out\n  example: eval sb_cstr(out, \"score=\"); sb_s64(out, st->score);\nEND\n");
     } else if (strcmp(topic, "screenshot") == 0) {
         fprintf(out, "OK cmd=screenshot\n  syntax: screenshot <path.png|path.ppm>\n  reply:  OK path=<path> w=<w> h=<h>\n  example: screenshot /tmp/view.png\nEND\n");
+    } else if (!strcmp(topic, "project")) {
+        fprintf(out,"OK cmd=project\n  project status | project open <root> | project cd <relative-dir> | project select <relative-file>\n  ManagerC split only. Changes visible on next live tick.\nEND\n");
     } else if (!strcmp(topic, "apps")) {
         fprintf(out,"OK cmd=apps\n  apps lists apps; apps show toggles Ctrl+P; apps <index> queues switch.\nEND\n");
     } else if (!strcmp(topic, "timeline") || !strcmp(topic, "pause") || !strcmp(topic, "rewind") || !strcmp(topic, "replay") || !strcmp(topic, "resume")) {
@@ -386,6 +390,19 @@ int cmd_execute_line(char *cmd_line, FILE *reply, FrameInput *in_template, Input
     char verb[24] = "", arg[32] = "", extra;
     int argc = sscanf(cmd_line, "%23s %31s %c", verb, arg, &extra);
 #ifdef USE_LIBTCC_JIT
+    if (!strcmp(verb, "project")) {
+        const ProjectView *v = host_project_view();
+        const char *op = cmd_line + 7;
+        op += strspn(op, " \t");
+        if (!v || g_rt.is_guest) fprintf(reply,"ERR requires_managerc_split\n");
+        else if (!*op || !strcmp(op,"status"))
+            fprintf(reply,"OK revision=%llu bytes=%u status=%s\nroot=%s\ndirectory=%s\nselected=%s\n",
+                    v->revision,v->length,v->status,v->root,v->directory,v->selected);
+        else if (g_rt.timeline_paused || !host_supervisor_alive()) fprintf(reply,"ERR project_not_live\n");
+        else if (project_request(op)) fprintf(reply,"OK project_updated next_tick=1\n");
+        else fprintf(reply,"ERR project %s\n",project_current()->status);
+        return 1;
+    }
     if (!strcmp(verb, "apps")) {
         if (g_rt.headless || !g_rt.split_mode || g_rt.is_guest) fprintf(reply, "ERR graphical_split_only\n");
         else if (argc == 1) {

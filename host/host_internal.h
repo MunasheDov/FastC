@@ -292,6 +292,7 @@ int   host_supervisor_init(const char *self_exe, const char *app_dir);
 int   host_supervisor_step(const FrameInput *in, InputPrev prev, FrameOutput *out, int *crashed);
 int   host_supervisor_rpc(const char *packet, char *reply, size_t cap);
 int   host_supervisor_alive(void);
+const ProjectView *host_project_view(void);
 int host_timeline_seek(U64 target);
 int host_switch_app(const char *canonical_path);
 int host_save_blob(void);

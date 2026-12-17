@@ -22,6 +22,7 @@ enum {
     GMSG_RESTORE     = 10, /* Host->Guest: GuestSnapshotHeader + serialized AppState */
     GMSG_MODULE      = 11, /* normalized schema, then module_send marker + fd */
     GMSG_PROBE_MODULE = 12, /* int32[2] slot, max_hits, then marker + fd */
+    GMSG_PROJECT     = 13, /* Host->Guest: ProjectView on revision change */
     GMSG_FRAME       = 64, /* Guest->Host: FrameWire (below) */
     GMSG_REPLY       = 65, /* Guest->Host: text reply */
     GMSG_STATUS      = 66, /* Guest->Host: status line (COMPILE_OK etc.) */

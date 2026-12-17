@@ -14,6 +14,10 @@
 
 #include "host_internal.h"
 #include "marshal.h"
+#include "project_view.h"
+#ifdef USE_LIBTCC_JIT
+#include "project.h"
+#endif
 #include "modules.h"
 #include <limits.h>
 #include <poll.h>
@@ -27,11 +31,65 @@
    another step until the Host sends it. The committed copy is never shared. */
 typedef struct {
     CrashReport crash;
+    char project_command[2048]; /* last request staged with the frame */
     U64 tick;
     int gen;
     size_t bytes;
     unsigned char data[GMSG_MAX_PAYLOAD];
 } GuestShared;
+static ProjectView guest_view;
+static int accepting_request;
+
+static void defer_project_request(const char *command) {
+    GuestShared *sh = (GuestShared *)g_rt.crash_report;
+    if (!accepting_request || !sh || !command) return;
+    size_t n = strnlen(command, sizeof(sh->project_command));
+    if (n && n < sizeof(sh->project_command)) memcpy(sh->project_command, command, n + 1);
+}
+
+static const ProjectAPI guest_project = { &guest_view, defer_project_request };
+
+static void install_project(const unsigned char *data, uint32 len) {
+    if (len != sizeof(guest_view)) _exit(2);
+    memcpy(&guest_view, data, len);
+    g_rt.host_api.project = &guest_project;
+}
+
+/* Each ring slot owns a reference, so truncating the input ring and writing
+   a branch replaces exactly the corresponding versions. Pin the checkpoint
+   independently: its own input can age out while the entire tail still fits. */
+typedef struct {
+    unsigned refs;
+    ProjectView view;
+} ProjectVersion;
+static struct {
+    ProjectVersion *initial, *checkpoint, *cursor;
+    struct { U64 tick; ProjectVersion *version; } ring[INPUT_HISTORY_MAX];
+    int sent;
+    U64 revision;
+} projects;
+
+static void bind_version(ProjectVersion **slot, ProjectVersion *version) {
+    if (version) version->refs++;
+    if (*slot && !--(*slot)->refs) free(*slot);
+    *slot = version;
+}
+
+const ProjectView *host_project_view(void) {
+    return projects.cursor ? &projects.cursor->view : NULL;
+}
+
+#ifdef USE_LIBTCC_JIT
+static ProjectVersion *latest_version(void) {
+    const ProjectView *view = project_current();
+    if (!view) return NULL;
+    if (projects.cursor && projects.cursor->view.revision == view->revision) return projects.cursor;
+    ProjectVersion *v = malloc(sizeof(*v));
+    if (v) { v->refs = 0; v->view = *view; }
+    return v;
+}
+#endif
+
 static char runner_schema[65537];
 static struct {
     char schema[65537];
@@ -392,8 +450,13 @@ int guest_run(int ipc_fd, int crash_fd, const char *app_dir) {
 #ifdef USE_LIBTCC_JIT
     uint32 first_type, first_len;
     unsigned char *schema = NULL;
-    if (ipc_recv(ipc_fd, &first_type, &schema, &first_len) < 0 ||
-        first_type != GMSG_MODULE || !first_len) _exit(2);
+    if (ipc_recv(ipc_fd, &first_type, &schema, &first_len) < 0) _exit(2);
+    if (first_type == GMSG_PROJECT) {
+        install_project(schema, first_len);
+        free(schema);
+        if (ipc_recv(ipc_fd, &first_type, &schema, &first_len) < 0) _exit(2);
+    }
+    if (first_type != GMSG_MODULE || !first_len) _exit(2);
     int module_fd = module_receive(ipc_fd);
     char err[1024] = "module receive failed", status[1152];
     if (module_fd < 0 || !jit_activate_module(module_fd, (char *)schema, 1, err, sizeof(err))) {
@@ -422,6 +485,10 @@ int guest_run(int ipc_fd, int crash_fd, const char *app_dir) {
         if (ipc_recv(ipc_fd, &type, &payload, &len) < 0) break; /* Host gone */
 
         switch (type) {
+            case GMSG_PROJECT:
+                if (!g_rt.host_api.project) _exit(2);
+                install_project(payload, len);
+                break;
             case GMSG_PREFILL: {
                 if (len >= sizeof(FrameInput)) {
                     memcpy(&cur, payload, sizeof(FrameInput));
@@ -463,7 +530,12 @@ int guest_run(int ipc_fd, int crash_fd, const char *app_dir) {
                 InputPrev prev = g_rt.has_prev_input ? (InputPrev)&g_rt.prev_input : NULL;
                 int crashed = 0;
                 if (getenv("FASTC_GUEST_DEBUG")) fprintf(stderr, "[guest] step in\n");
+                if (g_rt.host_api.project) {
+                    ((GuestShared *)g_rt.crash_report)->project_command[0] = 0;
+                    accepting_request = 1;
+                }
                 FrameOutput out = jit_safe_step(cur, prev, &crashed);
+                accepting_request = 0;
                 if (getenv("FASTC_GUEST_DEBUG")) fprintf(stderr, "[guest] step done crashed=%d did_draw=%d\n", crashed, out.did_draw);
                 /* Never publish a commit for a trapped/rolled-back step. */
                 if (crashed) _exit(GUEST_EXIT_CRASH);
@@ -679,6 +751,15 @@ static int ipc_send_timeout(int fd, uint32 type, const void *payload, uint32 len
     return 0;
 }
 
+static int send_project(ProjectVersion *version) {
+    if (!version || (projects.sent && projects.revision == version->view.revision)) return 0;
+    if (ipc_send_timeout(g_rt.guest_ipc_fd, GMSG_PROJECT, &version->view,
+                         sizeof(version->view), g_step_timeout_ms) < 0) return -1;
+    projects.sent = 1;
+    projects.revision = version->view.revision;
+    return 0;
+}
+
 static int ipc_read_deadline(int fd, void *dst, size_t size, U64 deadline) {
     unsigned char *p = dst;
     while (size) {
@@ -837,6 +918,14 @@ static int send_candidate(int sock, uint32 type, const void *data, uint32 len, i
 }
 
 static int spawn_guest(void) {
+    projects.sent = 0;
+    if (!projects.initial) {
+        char manager[PATH_MAX], app[PATH_MAX];
+        if (realpath("apps/managerc", manager) && realpath(g_rt.app_dir, app) && !strcmp(manager, app)) {
+            bind_version(&projects.initial, latest_version());
+            if (!projects.initial) return -1;
+        }
+    }
     int sv[2];
     if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) < 0) return -1;
     char err[4096] = "", *schema;
@@ -880,6 +969,7 @@ static int spawn_guest(void) {
 
         }
     }
+    if (send_project(projects.initial) < 0) { free(schema); close(fd); return -1; }
     int sent = send_candidate(sv[0], GMSG_MODULE, schema, (uint32)strlen(schema), fd);
     free(schema);
     if (sent < 0) return -1;
@@ -929,7 +1019,9 @@ int host_supervisor_init(const char *self_exe, const char *app_dir) {
     g_rt.mu_ctx.text_width = host_mu_text_w;
     g_rt.mu_ctx.text_height = host_mu_text_h;
     if (spawn_guest() < 0) return -1;
-    return commit_stage(0, 1) ? 0 : -1;
+    if (!commit_stage(0, 1)) return -1;
+    bind_version(&projects.cursor, projects.initial);
+    return 0;
 }
 
 int host_supervisor_alive(void) {
@@ -938,6 +1030,13 @@ int host_supervisor_alive(void) {
 
 void host_supervisor_note_frame(const FrameInput *in) {
     if (!in) return;
+#ifdef USE_LIBTCC_JIT
+    if (projects.initial) {
+        int slot = g_rt.history_head;
+        projects.ring[slot].tick = g_rt.history_total + 1;
+        bind_version(&projects.ring[slot].version, latest_version());
+    }
+#endif
     g_rt.history_ring[g_rt.history_head] = *in;
     g_rt.history_head = (g_rt.history_head + 1) % INPUT_HISTORY_MAX;
     if (g_rt.history_len < INPUT_HISTORY_MAX) g_rt.history_len++;
@@ -1059,6 +1158,7 @@ static void host_capture_snapshot(void) {
     g_rt.state_snapshot = pl;
     g_rt.state_snapshot_len = l;
     g_rt.state_snapshot_frame = g_rt.committed_tick;
+    bind_version(&projects.checkpoint, projects.cursor);
     g_rt.frames_since_snapshot = 0;
 }
 
@@ -1068,7 +1168,10 @@ int host_supervisor_step(const FrameInput *in, InputPrev prev, FrameOutput *out,
     memset(out, 0, sizeof(*out));
     if (!host_supervisor_alive()) { if (crashed) *crashed = 1; return -1; }
 
+    int slot = g_rt.history_head;
     host_supervisor_note_frame(in);
+    ProjectVersion *version = projects.ring[slot].version;
+    if (projects.initial && (!version || send_project(version) < 0)) goto dead;
     /* Snapshot cadence is evaluated AFTER the step below (post-state), so
        snapshot_frame == history_total exactly at capture; tail replay then
        starts strictly after the snapshot frame. */
@@ -1108,6 +1211,17 @@ int host_supervisor_step(const FrameInput *in, InputPrev prev, FrameOutput *out,
             mu_end(&g_rt.mu_ctx);
         }
         g_rt.committed_tick = g_rt.history_total;
+#ifdef USE_LIBTCC_JIT
+        if (version) {
+            bind_version(&projects.cursor, version);
+            /* Only a successful live commit consumes a deferred command.
+               Replay never dispatches, and every step clears the staging slot. */
+            const GuestShared *sh = (const GuestShared *)g_rt.crash_report;
+            char command[sizeof(sh->project_command)];
+            memcpy(command, sh->project_command, sizeof(command));
+            if (*command && memchr(command, 0, sizeof(command))) project_request(command);
+        }
+#endif
         /* Post-step snapshot cadence: state now includes frame `in`. */
         if (g_rt.frames_since_snapshot++ >= 60 || !g_rt.state_snapshot) host_capture_snapshot();
         return 0;
@@ -1270,7 +1384,7 @@ int host_timeline_seek(U64 target) {
 
 int host_supervisor_respawn_with_replay(void) {
     U64 base = g_rt.state_snapshot ? g_rt.state_snapshot_frame : 0;
-    U64 target = g_rt.history_total;
+    U64 target = projects.initial && g_rt.timeline_paused ? g_rt.committed_tick : g_rt.history_total;
     g_rt.recovery_error_stage[0] = 0;
     g_rt.recovery_error_tick = 0;
     if (base > target || target - base > (U64)g_rt.history_len)
@@ -1291,6 +1405,9 @@ int host_supervisor_respawn_with_replay(void) {
 }
 
 static int replay_range(U64 base, U64 target, int restore) {
+    ProjectVersion *version = !restore ? projects.cursor : base ? projects.checkpoint : projects.initial;
+    if (projects.initial && !version) return recovery_failed("project_history_gap", base);
+    if (send_project(version) < 0) return recovery_failed("project_transfer", base);
     if (restore && g_rt.state_snapshot) {
         GuestSnapshotHeader snapshot;
         if (g_rt.state_snapshot_len <= sizeof(snapshot) || g_rt.state_snapshot_len > GMSG_MAX_PAYLOAD)
@@ -1317,7 +1434,14 @@ static int replay_range(U64 base, U64 target, int restore) {
     /* Do not publish intermediate replay progress. */
     for (int i = 0; i < n; i++) {
         U64 tick = base + (U64)i + 1;
-        FrameInput *hin = &g_rt.history_ring[(start+i) % INPUT_HISTORY_MAX];
+        int slot = (start+i) % INPUT_HISTORY_MAX;
+        FrameInput *hin = &g_rt.history_ring[slot];
+        if (projects.initial) {
+            version = projects.ring[slot].version;
+            if (!version || projects.ring[slot].tick != tick)
+                return recovery_failed("project_history_gap", tick);
+            if (send_project(version) < 0) return recovery_failed("project_transfer", tick);
+        }
         unsigned char *pl = NULL; uint32 l = 0;
         if (ipc_send_timeout(g_rt.guest_ipc_fd, GMSG_PREFILL, hin, sizeof(*hin), g_step_timeout_ms) < 0 ||
             ipc_send_timeout(g_rt.guest_ipc_fd, GMSG_STEP, NULL, 0, g_step_timeout_ms) < 0 ||
@@ -1330,6 +1454,7 @@ static int replay_range(U64 base, U64 target, int restore) {
         free(pl);
     }
     if (!commit_stage(target, 1)) return recovery_failed("state_stage", target);
+    bind_version(&projects.cursor, version);
     g_rt.committed_tick = target;
     g_rt.guest_respawn_pending = 0;
     platform_emit_status("GUEST_REPLAY_DONE");
@@ -1380,6 +1505,10 @@ void host_supervisor_shutdown(void) {
         if (r == 0) { kill(g_rt.guest_pid, SIGTERM); waitpid(g_rt.guest_pid, &st, 0); }
         g_rt.guest_pid = 0;
     }
+    bind_version(&projects.initial, NULL);
+    bind_version(&projects.checkpoint, NULL);
+    bind_version(&projects.cursor, NULL);
+    for (int i = 0; i < INPUT_HISTORY_MAX; ++i) bind_version(&projects.ring[i].version, NULL);
     free(g_wire_buf); g_wire_buf = NULL;
 }
 

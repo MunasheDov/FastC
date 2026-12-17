@@ -1006,7 +1006,11 @@ static void register_jit_bounds_state(TccBoundNewRegionFn reg, void *app_state, 
     reg(&g_rt.app, sizeof(g_rt.app));
     reg(g_rt.app_title, sizeof(g_rt.app_title));
     if (mu_ctx)               reg(mu_ctx, sizeof(mu_Context));
-    if (host_api)             reg((void *)host_api, sizeof(HostAPI));
+    if (host_api) reg((void *)host_api, sizeof(HostAPI));
+    if (host_api && host_api->project) {
+        reg((void *)host_api->project, sizeof(ProjectAPI));
+        if (host_api->project->view) reg((void *)host_api->project->view, sizeof(ProjectView));
+    }
     if (frame_arena)          reg(frame_arena, sizeof(Arena));
     /* Persistent step scratch (by-value FrameInput in / FrameOutput sret out):
        libtcc -b memmove-checks these copies; stack locals trap spuriously. */

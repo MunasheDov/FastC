@@ -47,6 +47,7 @@ typedef struct {
     U32   running;          /* backend stream active */
 } AudioStats;
 
+#include "project_view.h"
 /* Generic host services provided to every app plugin */
 typedef struct {
     U32   api_version;
@@ -74,6 +75,7 @@ typedef struct {
     S32   (*audio_push)(const F32 *samples, S32 frames, S32 channels);
     S32   (*audio_tone)(F32 freq_hz, S32 duration_ms, F32 volume);
     S32   (*audio_stats)(AudioStats *out_stats);
+    const ProjectAPI *project;
 } HostAPI;
 
 
