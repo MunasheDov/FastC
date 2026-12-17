@@ -4,6 +4,7 @@
 #include <sys/mman.h>
 #include "marshal.h"
 #include "modules.h"
+#include "treemap.h"
 
 /* Weak defaults so apps without native host extensions link with zero extra files */
 __attribute__((weak)) void platform_init_app_extensions(void) {}
@@ -1061,6 +1062,7 @@ static void bind_host_ui_symbols(TCCState *s) {
     SYM(prof_begin); SYM(prof_end);
     SYM(fastc_lex_c); SYM(fastc_index_lines); SYM(fastc_wrap_prefix);
     SYM(fastc_fuzzy_score); SYM(fastc_fuzzy_rank_pool); SYM(fastc_build_relpaths);
+    SYM(fastc_treemap_layout_tree);
     #undef SYM
 }
 

@@ -825,9 +825,9 @@ static void tm_rebuild_layout(App *app, const ProjectView *v, const AppState *st
             .hidden = g_tm.hidden_mask,
         };
         prof_begin("tm_squarify");
-        g_tm.tile_count = treemap_layout_tree(g_tm.nodes, n, zoom,
-                                              (F32)cx, (F32)cy, (F32)cw, (F32)ch,
-                                              cfg, g_tm.tiles, TREEMAP_TILE_CAP, &sc);
+        g_tm.tile_count = fastc_treemap_layout_tree(g_tm.nodes, n, zoom,
+                                                    (F32)cx, (F32)cy, (F32)cw, (F32)ch,
+                                                    cfg, g_tm.tiles, TREEMAP_TILE_CAP, &sc);
         prof_end();
         g_tm.root_total = (zoom >= 0 && zoom < n) ? g_tm.agg_weights[zoom] : 0.0;
     }
