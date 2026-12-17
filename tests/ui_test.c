@@ -150,6 +150,18 @@ static void two_tree_identity(void) {
     fastc_shutdown(a);
 }
 
+static void large_canvas_draw(App *app, mu_Rect bounds, void *data) {
+    (void)data;
+    mu_Color fill = mu_color(40, 80, 120, 255);
+    mu_Color fg = mu_color(240, 240, 240, 255);
+    for (int i = 0; i < 3000; ++i) {
+        assert(app_rect(app, (F32)(bounds.x + (i % 100)), (F32)(bounds.y + (i / 100)), 2, 2, fill) != NULL);
+    }
+    for (int i = 0; i < 500; ++i) {
+        app_text(app, (F32)(bounds.x + 4), (F32)(bounds.y + 4), bounds, fg, 0, "file_%d.c", i);
+    }
+}
+
 int main(void) {
     history();
     two_tree_identity();
@@ -285,6 +297,21 @@ int main(void) {
         }
     }
     assert(saw_text==1);
+
+    /* Large custom_draw (>2048 rects followed by 500 labels) flushes into growable DrawStream. */
+    fastc_begin(&a, &in, NULL);
+    UIWidget *big_canvas = ui_column(&a, "big_canvas");
+    big_canvas->width = ui_fill();
+    big_canvas->height = ui_fill();
+    big_canvas->custom_draw = large_canvas_draw;
+    fastc_end(&a);
+    int canvas_sdfs = 0, canvas_texts = 0;
+    for (U32 i = 0; i < ds.cmd_count; ++i) {
+        if (ds.cmds[i].type == DRAW_CMD_SDF) canvas_sdfs++;
+        else if (ds.cmds[i].type == DRAW_CMD_TEXT) canvas_texts++;
+    }
+    assert(canvas_sdfs == 3000);
+    assert(canvas_texts == 500);
 
     /* ui_dropdown: live preview on hover, Escape cancel, click commit + undo/redo. */
     {

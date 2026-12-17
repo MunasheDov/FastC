@@ -86,6 +86,10 @@ struct UIStorage {
     int overlay_count;
     int overlay_text_used;
     char overlay_strings[UI_OVERLAY_TEXT_BYTES];
+    int in_custom_draw;
+    int custom_first;
+    int custom_first_text;
+    mu_Rect custom_clip;
     UITree trees[2];
     int cur, in_frame;
     UIScope scopes[UI_MAX_SCOPES];
@@ -104,9 +108,24 @@ void fastc_register_bounds(App *app, void (*reg)(void *, usize)) {
     if (app && app->ui && reg) reg(app->ui, sizeof(*app->ui));
 }
 
+static mu_Rect intersect(mu_Rect a, mu_Rect b);
+static void draw_range(UIStorage *u, int first, mu_Rect screen);
+
+static void flush_custom_overlays(UIStorage *u) {
+    if (!u || !u->in_custom_draw) return;
+    draw_range(u, u->custom_first, u->custom_clip);
+    u->overlay_count = u->custom_first;
+    u->overlay_text_used = u->custom_first_text;
+}
+
 AppRect *app_rect(App *a, F32 x, F32 y, F32 w, F32 h, mu_Color color) {
     UIStorage *u = a->ui;
-    if (!u || !u->in_frame || u->overlay_count >= UI_MAX_OVERLAYS) return NULL;
+    if (!u || !u->in_frame) return NULL;
+    if (u->overlay_count >= UI_MAX_OVERLAYS) {
+        if (!u->in_custom_draw) return NULL;
+        flush_custom_overlays(u);
+        if (u->overlay_count >= UI_MAX_OVERLAYS) return NULL;
+    }
     UIOverlay *ov = &u->overlays[u->overlay_count++];
     ov->kind = 0;
     ov->u.rect = (AppRect){x, y, w, h, {color, color, color, color}, {0}, 0, 1};
@@ -115,7 +134,29 @@ AppRect *app_rect(App *a, F32 x, F32 y, F32 w, F32 h, mu_Color color) {
 
 void app_text(App *a, F32 x, F32 y, mu_Rect clip, mu_Color color, U32 flags, const char *fmt, ...) {
     UIStorage *u = a ? a->ui : NULL;
-    if (!u || !u->in_frame || u->overlay_count >= UI_MAX_OVERLAYS) return;
+    if (!u || !u->in_frame) return;
+    if (u->in_custom_draw && u->ds) {
+        flush_custom_overlays(u);
+        if (u->custom_clip.w <= 0 || u->custom_clip.h <= 0) return;
+        mu_Rect text_clip = (clip.w > 0 && clip.h > 0)
+                            ? intersect(clip, u->custom_clip)
+                            : u->custom_clip;
+        if (text_clip.w <= 0 || text_clip.h <= 0) return;
+        char formatted[512];
+        va_list args;
+        va_start(args, fmt);
+        int length = vsnprintf(formatted, sizeof(formatted), fmt ? fmt : "", args);
+        va_end(args);
+        if (length <= 0) return;
+        if (length >= (int)sizeof(formatted)) length = (int)sizeof(formatted) - 1;
+        S32 font_tag = (flags & UI_MONO) ? FONT_MONO_ID
+                     : (flags & UI_BOLD) ? 1
+                     : 0;
+        draw_stream_set_clip(u->ds, text_clip);
+        draw_stream_text_raw(u->ds, font_tag, mu_vec2((int)x, (int)y), color, formatted, length);
+        return;
+    }
+    if (u->overlay_count >= UI_MAX_OVERLAYS) return;
     int left = UI_OVERLAY_TEXT_BYTES - u->overlay_text_used;
     if (left < 2) return;
     char *dst = u->overlay_strings + u->overlay_text_used;
@@ -135,8 +176,6 @@ void app_text(App *a, F32 x, F32 y, mu_Rect clip, mu_Color color, U32 flags, con
     ov->u.text.flags = flags;
     ov->u.text.text = dst;
 }
-
-static mu_Rect intersect(mu_Rect a, mu_Rect b);
 
 static void draw_range(UIStorage *u, int first, mu_Rect screen) {
     DrawStream *ds = u->ds;
@@ -960,10 +999,13 @@ FrameOutput fastc_end(App *a) {
                 ui_prof_begin("ui_custom_draw");
                 int first = u->overlay_count;
                 int first_text = u->overlay_text_used;
+                u->in_custom_draw = 1;
+                u->custom_first = first;
+                u->custom_first_text = first_text;
+                u->custom_clip = n->clip;
                 n->w.custom_draw(a, n->rect, n->w.draw_data);
-                draw_range(u, first, n->clip);
-                u->overlay_count = first;
-                u->overlay_text_used = first_text;
+                flush_custom_overlays(u);
+                u->in_custom_draw = 0;
                 draw_stream_set_clip(ds, screen);
                 ui_prof_end();
             }
