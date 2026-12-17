@@ -1,6 +1,9 @@
 /* Module feasibility gate. The compiler process never loads candidate code. */
 #define _GNU_SOURCE
 #include <libtcc.h>
+#include "fastc.h"
+#include "../apps/demo/app_state.h"
+extern void fastc_register_bounds(App *, void (*)(void *, usize));
 #include <stdio.h>
 #include <stdlib.h>
 #include <unistd.h>
@@ -66,8 +69,77 @@ static int receive(int sock,int *generation) {
     if(msg.msg_flags&(MSG_TRUNC|MSG_CTRUNC)||!c||c->cmsg_level!=SOL_SOCKET||c->cmsg_type!=SCM_RIGHTS||c->cmsg_len!=CMSG_LEN(sizeof(int)))return -1;
     int fd;memcpy(&fd,CMSG_DATA(c),sizeof(fd));return fd;
 }
+/* Run real guest callbacks and the native UI encoder, without a display. */
+static int width(mu_Font f, const char *s, int len) {
+    (void)f;
+    return 9 * (len < 0 ? (int)strlen(s) : len);
+}
+static int height(mu_Font f) { (void)f; return 18; }
+static int demo_runner(int sock, int bounds) {
+    static mu_Context ctx;
+    static App app __attribute__((aligned(64)));
+    static AppState state __attribute__((aligned(64)));
+    mu_init(&ctx);
+    ctx.text_width = width;
+    ctx.text_height = height;
+    fastc_init(&app, &ctx, NULL);
+    void *active = NULL;
+    int active_fd = -1;
+    char title[64] = {0};
+    for (int gen = 0; gen < 2; ++gen) {
+        int id, fd = receive(sock, &id);
+        if (fd < 0 || id != gen || fcntl(fd, F_GET_SEALS) !=
+            (F_SEAL_WRITE|F_SEAL_SEAL|F_SEAL_GROW|F_SEAL_SHRINK)) return 21;
+        char path[64];
+        snprintf(path, sizeof(path), "/proc/self/fd/%d", fd);
+        void *module = dlopen(path, RTLD_NOW|RTLD_LOCAL);
+        if (!module) { fprintf(stderr, "%s\n", dlerror()); return 22; }
+        const ModuleDescriptor *desc = dlsym(module, "module_descriptor");
+        void (*setup)(App *, AppState *) = dlsym(module, "setup");
+        void (*draw)(App *, AppState *) = dlsym(module, "draw");
+        if (!desc || desc->abi != 1 || desc->descriptor_size != sizeof(*desc) ||
+            desc->state_size != sizeof(state) || !draw || !setup) return 23;
+        active_generation = gen;
+        if (bounds) {
+            void (*reg)(void *, usize) = dlsym(module, "__bound_new_region");
+            if (!reg) return 24;
+            reg(&app, sizeof(app)); reg(&state, sizeof(state));
+            fastc_register_bounds(&app, reg);
+        }
+        if (!active) {
+            setup(&app, &state);
+            if (!app.window.title || strcmp(app.window.title, "Counter")) return 25;
+            snprintf(title, sizeof(title), "%s", app.window.title);
+            app.window.title = title;
+        } else {
+            fastc_reset_ui(&app);
+            dlclose(active); close(active_fd);
+        }
+        active = module; active_fd = fd;
+        FrameInput in = {.screen_w=800, .screen_h=600, .mouse_x=50, .mouse_y=70};
+        for (int frame = 0; frame < 3; ++frame) {
+            in.mouse_went_down = in.mouse_went_up = frame == 1 ? 1u << MOUSE_BUTTON_LEFT : 0;
+            fastc_begin(&app, &in, NULL);
+            draw(&app, &state);
+            FrameOutput out = fastc_end(&app);
+            if (!out.did_draw || strcmp(out.window_title, "Counter")) return 26;
+        }
+        char expected[32];
+        snprintf(expected, sizeof(expected), "Counter: %d ", gen + 1);
+        mu_Command *cmd = NULL;
+        int found = 0;
+        while (mu_next_command(&ctx, &cmd))
+            if (cmd->type == MU_COMMAND_TEXT && strstr(cmd->text.str, expected)) found = 1;
+        if (!found || state.counter != gen + 1 || state.step_size != 1) return 27;
+        if (send(sock, &state.counter, sizeof(state.counter), MSG_NOSIGNAL) != sizeof(state.counter)) return 28;
+    }
+    fastc_shutdown(&app);
+    dlclose(active); close(active_fd);
+    return 0;
+}
 static int runner(int sock,int bounds) {
     fault_socket=sock;
+    if (getenv("FASTC_PROBE_DEMO")) return demo_runner(sock, bounds);
     void *active=NULL; int active_fd=-1,(*tick)(int*)=NULL; int state=40;
     for(int i=0;i<5;i++) {
         int generation,fd=receive(sock,&generation);if(fd<0)return 10;
@@ -115,6 +187,13 @@ static int compile_module(int bounds,int version,int increment) {
     TCCState *s=tcc_new();if(!s){close(fd);return -1;}
     tcc_set_error_func(s,NULL,diagnostic);tcc_set_options(s,bounds?"-b -fPIC":"-fPIC");tcc_set_output_type(s,TCC_OUTPUT_DLL);
     const char *runtime=getenv("FASTC_BOUNDS_OBJECT"),*bt=getenv("FASTC_BACKTRACE_OBJECT");
+    if (getenv("FASTC_PROBE_DEMO")) {
+        tcc_add_include_path(s,"include");
+        tcc_add_include_path(s,"third_party/unravel");
+        tcc_add_include_path(s,"third_party/microui");
+        tcc_add_include_path(s,"apps/demo");
+        snprintf(src,sizeof(src),"#include \"app.c\"\nstruct Descriptor {unsigned abi,descriptor_size,state_size;}; const struct Descriptor module_descriptor={1,sizeof(struct Descriptor),sizeof(AppState)};\n");
+    }
     int ok=tcc_compile_string(s,src)==0;
     if(bounds)ok=ok&&runtime&&bt&&tcc_add_file(s,runtime)==0&&tcc_add_file(s,bt)==0;
     ok=ok&&tcc_output_file(s,path)==0;tcc_delete(s);
@@ -123,7 +202,7 @@ static int compile_module(int bounds,int version,int increment) {
 }
 int main(int argc,char **argv) {
     if(argc==4&&!strcmp(argv[1],"--runner"))return runner(atoi(argv[2]),atoi(argv[3]));
-    if(argc>1&&!strcmp(argv[1],"--usage")){puts("module-probe [--bounds]: sealed modules over SCM_RIGHTS to exec runner; generation/ABI rejection tests.\nBounds requires FASTC_BOUNDS_OBJECT and FASTC_BACKTRACE_OBJECT. FASTC_PROBE_FAULT=stack|state tests fail-stop exit 75.");return 0;}
+    if(argc>1&&!strcmp(argv[1],"--usage")){puts("module-probe [--bounds]: sealed modules over SCM_RIGHTS to exec runner; generation/ABI rejection tests.\nBounds requires FASTC_BOUNDS_OBJECT and FASTC_BACKTRACE_OBJECT. FASTC_PROBE_FAULT=stack|state tests fail-stop exit 75. FASTC_PROBE_DEMO=1 runs two generations of apps/demo headlessly.");return 0;}
     int bounds=argc>1&&!strcmp(argv[1],"--bounds"),sv[2];
     if(socketpair(AF_UNIX,SOCK_SEQPACKET,0,sv))return 1;
     pid_t child=fork();if(child<0)return 2;
@@ -133,6 +212,22 @@ int main(int argc,char **argv) {
     setsockopt(sv[0],SOL_SOCKET,SO_RCVTIMEO,&timeout,sizeof(timeout));
     setsockopt(sv[0],SOL_SOCKET,SO_SNDTIMEO,&timeout,sizeof(timeout));
     int active_fd=-1;
+    if (getenv("FASTC_PROBE_DEMO")) {
+        for (int i=0; i<2; ++i) {
+            int fd=compile_module(bounds,1,0), count=0;
+            if (fd<0 || transfer(sv[0],fd,i)<0) return 29;
+            close(fd);
+            if (recv(sv[0],&count,sizeof(count),0)!=sizeof(count) || count!=i+1) {
+                int status; waitpid(child,&status,0);
+                fprintf(stderr,"demo failed generation=%d status=%d\n",i,status);
+                return 30;
+            }
+            printf("demo generation=%d counter=%d bounds=%d\n",i,count,bounds);
+        }
+        close(sv[0]);
+        int status;
+        return waitpid(child,&status,0)==child && status==0 ? 0 : 31;
+    }
     for(int i=0;i<5;i++){
         if(i==2)assert(compile_module(bounds,1,6)<0); /* compiler error leaves runner untouched */
         double start=milliseconds();

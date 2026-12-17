@@ -36,8 +36,10 @@ all: fastc
 .PHONY: test-modules
 test-modules:
 	@mkdir -p build
-	$(CC) -Wall -Wextra -rdynamic -I$(HOME)/.local/include tools/module_probe.c $(HOME)/.local/lib/libtcc.a -Wl,--no-as-needed -latomic -ldl -lm -lpthread -o build/module-probe
+	$(CC) -Wall -Wextra -rdynamic $(HOST_INC) tools/module_probe.c host/ui.c third_party/microui/microui.c $(HOME)/.local/lib/libtcc.a -Wl,--no-as-needed -latomic -ldl -lm -lpthread -o build/module-probe
 	./build/module-probe
+	FASTC_PROBE_DEMO=1 timeout 10 ./build/module-probe
+	FASTC_PROBE_DEMO=1 FASTC_BOUNDS_OBJECT=$(HOME)/.local/lib/tcc/bcheck.o FASTC_BACKTRACE_OBJECT=$(HOME)/.local/lib/tcc/bt-exe.o timeout 10 ./build/module-probe --bounds
 	FASTC_BOUNDS_OBJECT=$(HOME)/.local/lib/tcc/bcheck.o FASTC_BACKTRACE_OBJECT=$(HOME)/.local/lib/tcc/bt-exe.o ./build/module-probe --bounds
 	@FASTC_BOUNDS_OBJECT=$(HOME)/.local/lib/tcc/bcheck.o FASTC_BACKTRACE_OBJECT=$(HOME)/.local/lib/tcc/bt-exe.o FASTC_PROBE_FAULT=stack ./build/module-probe --bounds; result=$$?; test $$result -eq 75
 	@FASTC_BOUNDS_OBJECT=$(HOME)/.local/lib/tcc/bcheck.o FASTC_BACKTRACE_OBJECT=$(HOME)/.local/lib/tcc/bt-exe.o FASTC_PROBE_FAULT=state ./build/module-probe --bounds; result=$$?; test $$result -eq 75
