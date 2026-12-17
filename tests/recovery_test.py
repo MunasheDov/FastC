@@ -28,6 +28,7 @@ void draw(App *app, AppState *st) {
  st->releases += key_went_up(&app->input, 'a');
  if (app->input.dt < 0.12f || app->input.dt > 0.13f) return;
  st->ticks++;
+ st->values[1] = -st->ticks;
  st->held += key_is_held(&app->input, 'a');
  app->text.size = 17 + st->ticks % 9;
  app->window.size.x = 640 + st->ticks;
@@ -167,6 +168,21 @@ def main():
         (directory / 'app_state.h').write_text(STATE)
         (directory / 'app.c').write_text(APP)
         normal(directory)
+        # Autonomous ticks also advance between commands. Change on every tick.
+        (directory / 'app.c').write_text('''#include "fastc.h"
+#include "app_state.h"
+void draw(App *app, AppState *st) { st->ticks++; st->values[1] = -st->ticks; }
+''')
+        h = Host(directory)
+        try:
+            h.ok('step 3')
+            changes = h.ok('diff state')
+            tick = int(re.search(r'to=(\d+)', changes)[1])
+            assert f'ticks: {tick-1} -> {tick}' in changes, changes
+            assert f'values[1]: {1-tick} -> {-tick}' in changes, changes
+            assert 'values[0]' not in changes
+        finally:
+            h.close()
         crash(directory, True)
         crash(directory, False)
     print('recovery integration: PASS')

@@ -291,6 +291,7 @@ int   host_supervisor_init(const char *self_exe, const char *app_dir);
 int   host_supervisor_step(const FrameInput *in, InputPrev prev, FrameOutput *out, int *crashed);
 int   host_supervisor_rpc(const char *packet, char *reply, size_t cap);
 int   host_supervisor_alive(void);
+const unsigned char *host_previous_state(void);
 int host_committed_view(const char **schema, const void **state, size_t *bytes, U64 *tick, int *gen);
 int   host_supervisor_kill_guest(int grace_ms);
 void  host_supervisor_shutdown(void);

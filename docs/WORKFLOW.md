@@ -19,6 +19,7 @@ Commands are plain text, one per line; replies end with `END`. Semicolons batch 
 - `status`: liveness, attempted/committed progress, fault context.
 - Edit app code/state, then `reload`; `warnings` for diagnostics.
 - `dump state`, `dump settings`, `dump input`: inspect before guessing.
+- `diff state`: compare the last two committed split ticks, including autonomous frames. Only changed fields and array elements appear. Reload and successful recovery start a fresh baseline.
 - `dump layout text`: geometry; `screenshot <absolute-path.png>`: visual verification.
 - `input click 50 70; step 1; dump state`: ordered input/action/inspection.
 - `usage probe`: Host-compiled observers. Put `probe set 0 1 return st->counter > 0;` on its own line. Reinstall after reload or restart. `eval` is available only in `--no-split`.

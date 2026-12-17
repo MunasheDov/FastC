@@ -38,7 +38,9 @@ static struct {
     U64 tick;
     int gen;
     size_t bytes;
-    _Alignas(16) unsigned char data[GMSG_MAX_PAYLOAD];
+    unsigned char *pair, *data, *previous;
+    size_t capacity;
+    int adjacent;
 } committed;
 
 static void stage_state(U64 tick) {
@@ -53,13 +55,32 @@ static void stage_state(U64 tick) {
 static int commit_stage(U64 tick, int new_schema) {
     const GuestShared *sh = (const GuestShared *)g_rt.crash_report;
     if (!sh || sh->tick != tick || sh->gen != g_rt.active_gen || !sh->bytes ||
-        sh->bytes > sizeof(committed.data) || (!new_schema && sh->bytes != committed.bytes)) return 0;
+        sh->bytes > sizeof(sh->data) || (!new_schema && sh->bytes != committed.bytes)) return 0;
+    /* Rotate buffers rather than copy a second time. A new activation or
+       recovery starts a baseline, not an adjacent simulation step. */
+    if (sh->bytes > committed.capacity) {
+        unsigned char *pair = malloc(2 * sh->bytes);
+        if (!pair) return 0;
+        free(committed.pair);
+        committed.pair = pair;
+        committed.data = pair;
+        committed.previous = pair + sh->bytes;
+        committed.capacity = sh->bytes;
+    }
+    committed.adjacent = !new_schema && tick == committed.tick + 1;
+    unsigned char *tmp = committed.previous;
+    committed.previous = committed.data;
+    committed.data = tmp;
     if (new_schema) strcpy(committed.schema, runner_schema);
     committed.tick = tick;
     committed.gen = sh->gen;
     committed.bytes = sh->bytes;
     memcpy(committed.data, sh->data, committed.bytes);
     return 1;
+}
+
+const unsigned char *host_previous_state(void) {
+    return committed.adjacent ? committed.previous : NULL;
 }
 
 int host_committed_view(const char **schema, const void **state, size_t *bytes, U64 *tick, int *gen) {

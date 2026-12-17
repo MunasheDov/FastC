@@ -20,7 +20,7 @@
 void ctl_write_help(FILE *out, const char *topic) {
     if (!topic || !topic[0]) {
         fprintf(out,
-            "OK commands=ping,reload,step,eval,input,screenshot,dump,inspect,warnings,help\n"
+            "OK commands=ping,reload,step,eval,input,screenshot,dump,inspect,diff,warnings,help\n"
             "  ping                          Check liveness, active app, gen, bounds, headless, overlay\n"
             "  reload [force]                Compile app.c and migrate state; split always rebuilds\n"
             "  step <N> [dt_ms]              Run N deterministic frames immediately (default dt=16.67ms)\n"
@@ -33,6 +33,7 @@ void ctl_write_help(FILE *out, const char *topic) {
             "  probe set/list/clear          Observer snippets; usage probe for syntax\n"
             "  screenshot <path.png>         Render fresh frame and save PNG (or PPM if .ppm)\n"
             "  dump state [field]            Marshal print of live AppState (optional field substring filter)\n"
+            "  diff [state]                  Changes between last two committed split ticks\n"
             "  inspect [state]               Host committed AppState with tick and generation\n"
             "  dump settings                 Desired title, text size and window size\n"
             "  dump input                    Marshal print of last completed FrameInput snapshot\n"
@@ -50,6 +51,8 @@ void ctl_write_help(FILE *out, const char *topic) {
         fprintf(out, "OK cmd=eval\n  syntax: eval <C statements> (--no-split only)\n  vars:   AppState *st, Arena *arena, mu_Context *ctx, const HostAPI *host, PluginProcs *procs, FrameInput *in, StrBuf *out\n  example: eval sb_cstr(out, \"score=\"); sb_s64(out, st->score);\nEND\n");
     } else if (strcmp(topic, "screenshot") == 0) {
         fprintf(out, "OK cmd=screenshot\n  syntax: screenshot <path.png|path.ppm>\n  reply:  OK path=<path> w=<w> h=<h>\n  example: screenshot /tmp/view.png\nEND\n");
+    } else if (!strcmp(topic, "diff")) {
+        fprintf(out, "OK cmd=diff\n  syntax: diff [state]\n  Compare adjacent split ticks, including array elements. Reload and recovery reset the baseline.\nEND\n");
     } else if (strcmp(topic, "inspect") == 0) {
         fprintf(out, "OK cmd=inspect\n  syntax: inspect [state]\n  reply:  Host committed AppState with tick and generation, without contacting Guest\n  example: inspect state\nEND\n");
     } else if (strcmp(topic, "dump") == 0) {
@@ -71,9 +74,9 @@ void ctl_write_help(FILE *out, const char *topic) {
     } else if (strcmp(topic, "ping") == 0) {
         fprintf(out, "OK cmd=ping\n  syntax: ping\n  reply:  OK pong app=<dir> gen=<N> bounds=<0|1> headless=<0|1> overlay=<0|1>\nEND\n");
     } else {
-        static const char *const CMDS[] = {"ping","status","guest_kill","guest_restart","host_stop","host_kill","reload","step","eval","input","screenshot","dump","inspect","warnings","audio_stats","audio_tone","audio_dump","probe","help"};
+        static const char *const CMDS[] = {"ping","status","guest_kill","guest_restart","host_stop","host_kill","reload","step","eval","input","screenshot","dump","inspect","diff","warnings","audio_stats","audio_tone","audio_dump","probe","help"};
         const char *sug = platform_suggest(topic, CMDS, 9);
-        fprintf(out, "ERR unknown_topic got=%s%s%s valid=ping,reload,step,eval,input,screenshot,dump,inspect,warnings,help\n",
+        fprintf(out, "ERR unknown_topic got=%s%s%s valid=ping,reload,step,eval,input,screenshot,dump,inspect,diff,warnings,help\n",
                 topic, sug ? " did_you_mean=" : "", sug ? sug : "");
     }
 }
@@ -194,6 +197,77 @@ static void ctl_write_layout_dump(FILE *out, mu_Context *ctx, int mode) {
         }
     }
     fprintf(out, "END\n");
+}
+
+static void diff_value(FILE *out, MarshalTypeID type, const unsigned char *p, size_t width) {
+#define VALUE(id, T, fmt) case MARSHAL_TYPE_##id: { T v; memcpy(&v, p, sizeof(v)); fprintf(out, fmt, v); break; }
+    switch (type) {
+        VALUE(INT8, signed char, "%d")
+        VALUE(INT16, short, "%d")
+        VALUE(INT32, int, "%d")
+        VALUE(INT64, long long, "%lld")
+        VALUE(UINT8, unsigned char, "%u")
+        VALUE(UINT16, unsigned short, "%u")
+        VALUE(UINT32, unsigned, "%u")
+        VALUE(UINT64, unsigned long long, "%llu")
+        VALUE(REAL32, float, "%.9g")
+        VALUE(REAL64, double, "%.17g")
+        default:
+            fputs("0x", out);
+            while (width) fprintf(out, "%02x", p[--width]);
+    }
+#undef VALUE
+}
+
+static void ctl_write_diff(FILE *out) {
+    const char *schema;
+    const void *state;
+    size_t bytes, offset = 0, total = 0, pos = 0;
+    U64 tick;
+    int gen;
+    const unsigned char *before = host_previous_state();
+    if (!before || !host_committed_view(&schema, &state, &bytes, &tick, &gen)) {
+        fprintf(out, "ERR no_adjacent_commits\n");
+        return;
+    }
+    const unsigned char *after = state;
+    MarshalHandleHeader *h = marshal_parser_from_c_code((char *)schema, 0, TRUE);
+    MarshalStructMembersHandle handle;
+    uint count = 0;
+    if (h) marshal_struct_iterator(h, &offset, NULL, NULL, &total, NULL, &count, &handle);
+    MarshalStructMember *fields = count ? calloc(count, sizeof(*fields)) : NULL;
+    if (!fields || total != bytes) goto invalid;
+    marshal_struct_members(handle, fields, count, 0);
+    /* Validate the complete packed layout before emitting a success header. */
+    for (uint i = 0; i < count; i++) {
+        size_t width = marshal_type_sizeof(h, fields[i].type);
+        if (!width || !fields[i].vector || fields[i].vector > (bytes-pos)/width) goto invalid;
+        pos += width * fields[i].vector;
+    }
+    if (pos != bytes) goto invalid;
+    fprintf(out, "OK diff from=%llu to=%llu gen=%d\n", (unsigned long long)(tick-1), (unsigned long long)tick, gen);
+    pos = 0;
+    for (uint i = 0; i < count; i++) {
+        MarshalStructMember *m = fields+i;
+        size_t width = marshal_type_sizeof(h, m->type);
+        for (uint j = 0; j < m->vector; j++, pos += width) {
+            if (!memcmp(before+pos, after+pos, width)) continue;
+            fputs(m->name, out);
+            if (m->vector > 1) fprintf(out, "[%u]", j);
+            fputs(": ", out);
+            diff_value(out, m->type, before+pos, width);
+            fputs(" -> ", out);
+            diff_value(out, m->type, after+pos, width);
+            fputc('\n', out);
+        }
+    }
+    free(fields);
+    marshal_handle_free(h);
+    return;
+invalid:
+    free(fields);
+    if (h) marshal_handle_free(h);
+    fprintf(out, "ERR invalid_diff_layout\n");
 }
 
 static void ctl_write_state_dump(FILE *out, const char *schema, const void *state, const char *field_filter, const char *header) {
@@ -390,6 +464,8 @@ if (strcmp(cmd_line, "ping") == 0) {
         if (g_rt.clang_sample[0]) fputs(g_rt.clang_sample, reply);
         fprintf(reply, "END\n");
         pthread_mutex_unlock(&g_rt.clang_mu);
+    } else if (!strcmp(cmd_line, "diff") || !strcmp(cmd_line, "diff state")) {
+        ctl_write_diff(reply);
     } else if (strcmp(cmd_line, "inspect") == 0 || strcmp(cmd_line, "inspect state") == 0) {
         const char *schema;
         const void *state;
@@ -734,11 +810,11 @@ if (strcmp(cmd_line, "ping") == 0) {
         fprintf(reply, "ERR jit_disabled\n");
 #endif
     } else {
-        static const char *const CMDS[] = {"ping","status","guest_kill","guest_restart","host_stop","host_kill","reload","step","eval","input","screenshot","dump","inspect","warnings","audio_stats","audio_tone","audio_dump","probe","help"};
+        static const char *const CMDS[] = {"ping","status","guest_kill","guest_restart","host_stop","host_kill","reload","step","eval","input","screenshot","dump","inspect","diff","warnings","audio_stats","audio_tone","audio_dump","probe","help"};
         char first_tok[64] = "";
         sscanf(cmd_line, "%63s", first_tok);
         const char *sug = platform_suggest(first_tok, CMDS, 9);
-        fprintf(reply, "ERR unknown_cmd got=%s%s%s valid=ping,reload,step,eval,input,screenshot,dump,inspect,warnings,help hint=\"help\"\n",
+        fprintf(reply, "ERR unknown_cmd got=%s%s%s valid=ping,reload,step,eval,input,screenshot,dump,inspect,diff,warnings,help hint=\"help\"\n",
                 first_tok, sug ? " did_you_mean=" : "", sug ? sug : "");
     }
     return 1;
