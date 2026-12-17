@@ -48,6 +48,10 @@ test-modules:
 test-recovery: fastc
 	python3 tests/recovery_test.py
 
+.PHONY: test-project
+test-project: fastc
+	python3 tests/project_test.py
+
 .PHONY: test-render
 test-render:
 	@mkdir -p build

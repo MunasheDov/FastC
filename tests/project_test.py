@@ -1,5 +1,5 @@
 """Integration check: run after make fastc."""
-import os, subprocess, tempfile, time
+import os, re, subprocess, tempfile, time
 from pathlib import Path
 
 with tempfile.TemporaryDirectory() as tmp:
@@ -7,6 +7,9 @@ with tempfile.TemporaryDirectory() as tmp:
     root.mkdir()
     src = root / 'test.c'
     src.write_text('abc')
+    big = root / 'search.c'
+    big_text = 'alpha\nbeta\nalpha\n' + ('0123456789abcdef\n' * 150) + 'omega\n'
+    big.write_text(big_text)
     for run in range(2):
         with subprocess.Popen(['bin/fastc','--app','apps/managerc','--stdio','--headless','--no-watch',
                                '--status-out',tmp+'/status'], env=dict(os.environ, XDG_STATE_HOME=tmp+'/state'),
@@ -19,6 +22,16 @@ with tempfile.TemporaryDirectory() as tmp:
                     result += reply
                 assert result.startswith(expected), (line,result)
                 return result
+            def state_fields():
+                return dict(re.findall(r'(\w+) = (-?\d+)', cmd('dump state')))
+            def chord(key, shift=False):
+                cmd('input keydown ctrl')
+                if shift: cmd('input keydown shift')
+                cmd('input key ' + key)
+                cmd('step 1')
+                if shift: cmd('input keyup shift')
+                cmd('input keyup ctrl')
+                cmd('step 1')
             try:
                 if not run:
                     cmd('project open '+str(root))
@@ -66,6 +79,71 @@ with tempfile.TemporaryDirectory() as tmp:
                     assert cmd('project status') == before
                     cmd('replay')
                     assert cmd('project status') == after
+                    cmd('resume')
+
+                    # Exercise ManagerC find bar, text selection, copy (>1 KiB), and split drag + undo.
+                    cmd('project select search.c')
+                    cmd('step 1')
+                    assert ('bytes=%d' % len(big_text)) in cmd('project status')
+                    chord('f')
+                    st = state_fields()
+                    assert st['finding'] == '1' and st['source_focus'] == '1', st
+                    cmd('input text alpha')
+                    cmd('step 1')
+                    st = state_fields()
+                    assert (st['anchor'], st['caret']) == ('0', '5'), st
+                    cmd('input key enter')
+                    cmd('step 1')
+                    st = state_fields()
+                    assert (st['anchor'], st['caret']) == ('11', '16'), st
+                    cmd('input keydown shift')
+                    cmd('input key enter')
+                    cmd('step 1')
+                    cmd('input keyup shift')
+                    cmd('step 1')
+                    st = state_fields()
+                    assert (st['anchor'], st['caret']) == ('0', '5'), st
+                    cmd('input key esc')
+                    cmd('step 1')
+                    assert state_fields()['finding'] == '0'
+
+                    # Select all + Ctrl+C on >2 KiB file, then mouse drag selection.
+                    chord('a')
+                    st = state_fields()
+                    assert st['anchor'] == '0' and int(st['caret']) == len(big_text), st
+                    chord('c')
+                    inp = dict(re.findall(r'(\w+) = (-?\d+)', cmd('dump input')))
+                    win_w = int(inp.get('screen_w', '1160'))
+                    default_split = min(332, win_w // 3)
+                    src_x1 = 10 + default_split + 8 + 70
+                    src_x2 = src_x1 + 50
+                    src_y = 47 + 32 + 10
+                    cmd(f'input mousedown {src_x1} {src_y}')
+                    cmd('step 1')
+                    cmd(f'input mousedown {src_x2} {src_y}')
+                    cmd('step 1')
+                    cmd(f'input mouseup {src_x2} {src_y}')
+                    cmd('step 1')
+                    st = state_fields()
+                    assert st['anchor'] != st['caret'] and 0 <= int(st['anchor']) < int(st['caret']) < len(big_text), st
+
+                    # Drag split divider and undo/redo the resize.
+                    div_x = 10 + default_split + 2
+                    cmd(f'input mousedown {div_x} 120')
+                    cmd('step 1')
+                    cmd(f'input mousedown {div_x + 60} 120')
+                    cmd('step 1')
+                    cmd(f'input mouseup {div_x + 60} 120')
+                    cmd('step 1')
+                    assert int(state_fields()['split']) == default_split + 60
+                    chord('z')
+                    assert int(state_fields()['split']) == 0
+                    chord('y')
+                    assert int(state_fields()['split']) == default_split + 60
+
+                    # Restore test.c as persisted selection for run 1.
+                    cmd('project select test.c')
+                    cmd('step 1')
                 else:
                     src.unlink()
                     time.sleep(.3)

@@ -4,3 +4,5 @@
 /build/
 /bin/
 apps/*/.save/
+.managerc_tucache/
+codebase_index.marshal

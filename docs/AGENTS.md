@@ -20,6 +20,6 @@ Use fastc.h and app_state.h. AppState is flat pointer-free Marshal-compatible da
 All transport commands funnel through host/cmd_core.c. Never duplicate dispatch in adapters. Commands and protocol help must stay synchronized. Unknown commands should provide discovery hints.
 
 ## Verification and safety
-Run make test-ui, test-render, and test-recovery after relevant changes. Use native export with make export APP=demo; WASM requires its linker toolchain. Bounds checking and process isolation aid debugging, but are not a security sandbox. Read RECOVERY_CONTRACT.md: replay does not reproduce arbitrary eval mutations or roll back external effects. Do not advertise universal crash recovery.
+Run make test-ui, test-render, test-recovery, and test-project after relevant changes. Use native export with make export APP=demo; WASM requires its linker toolchain. Bounds checking and process isolation aid debugging, but are not a security sandbox. Read RECOVERY_CONTRACT.md: replay does not reproduce arbitrary eval mutations or roll back external effects. Do not advertise universal crash recovery.
 
 HOT_RELOAD_ARCHITECTURE.md is a target design, not implemented behavior. HOST_MODULE_MILESTONE.md records the next loading boundary and feasibility gate. Keep current behavior and future proposals clearly separated.

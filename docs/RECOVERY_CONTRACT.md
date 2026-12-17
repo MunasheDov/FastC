@@ -6,7 +6,7 @@ This describes the current single-app runtime, not the proposed multi-plugin san
 - `history_total` counts attempted split-mode ticks, including the faulting input.
 - `committed_tick` advances only after the Host receives a structurally valid complete frame. Guest probes run before frame publication.
 - `inspect [state]` reads the Host's private committed AppState and schema without contacting the Guest. The Guest stages complete bytes in shared memory before acknowledgement. The Host publishes on setup, successful reload, validated frame, or complete recovery, never on partial replay. This is not a dump of fault-time writes.
-- Snapshots contain Marshal AppState, pointer-free owned settings, committed tick, and previous-input state. Guest process death does not preserve its private allocations.
+- Snapshots contain Marshal AppState, pointer-free owned settings, committed tick, and previous-input state, paired with an in-memory undo-history sidecar (separate from disk blobs) that is restored on `guest_restart`/`rewind`/`replay` and cleared on hot reload. Guest process death does not preserve its private allocations.
 - Fault-time writes are not a clean recovery baseline. Restore the latest valid snapshot and replay the required recorded inputs, or start from setup only when complete history is available.
 
 ## Recovery outcomes
@@ -27,6 +27,6 @@ Bounds-trapped execution restores pre-step state/settings or rolls back to the r
 - Settings and state commits do not turn arbitrary native execution into a security sandbox.
 
 ## Verification
-Run `make test-recovery`, `make test-ui`, and `make test-render`.
+Run `make test-recovery`, `make test-project`, `make test-ui`, and `make test-render`.
 
-Recovery integration tests cover exact snapshot/tail state and settings, audio-producing replay, keyboard edges and held state, deterministic fault reproduction, and no-split rollback after partial writes. History exhaustion, malformed restore messages, and direct previous-input snapshot inspection still need dedicated fault-injection tests. UI tests also pass ASan/UBSan.
+Recovery integration tests cover exact snapshot/tail state and settings, split-mode undo checkpoint/restore/replay and reload reset, audio-producing replay, keyboard edges and held state, deterministic fault reproduction, and no-split rollback after partial writes. History exhaustion, malformed restore messages, and direct previous-input snapshot inspection still need dedicated fault-injection tests. UI tests also pass ASan/UBSan.

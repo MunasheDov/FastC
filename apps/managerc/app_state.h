@@ -18,5 +18,14 @@ typedef struct {
     int32 select_all;
     int32 picker_first;
     int32 picker_init;
-    int32 padding;
+    int32 split;
+    int32 drag;
+    int32 grab;
+    int32 anchor;
+    int32 caret;
+    int32 finding;
+    int32 find_all;
+    uint8 query[256];
+    uint8 last_query[256];
+    uint8 last_path[256];
 } AppState;

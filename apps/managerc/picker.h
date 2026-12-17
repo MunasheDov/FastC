@@ -27,6 +27,8 @@ static int picker_edit(App *app, AppState *st) {
     int ctrl = key_is_held(&app->input,KEY_CTRL);
     int dir = pressed(app,KEY_RIGHT)-pressed(app,KEY_LEFT);
     int changed = 0;
+    if (ctrl && pressed(app,'c') && st->select_all && app->host->set_clipboard)
+        app->host->set_clipboard(path);
     if (ctrl && (pressed(app,'l') || pressed(app,'a'))) {
         st->select_all = len != 0;
         pos = len;
@@ -38,6 +40,7 @@ static int picker_edit(App *app, AppState *st) {
         st->choice = -1;
     }
     if (pressed(app,KEY_BACKSPACE) && (pos || st->select_all || ctrl)) {
+        undo_push(app,path,sizeof(st->path));
         if (ctrl) {
             pos = len;
             while (pos > 1 && path[pos-1] == '/') --pos;
@@ -57,7 +60,7 @@ static int picker_edit(App *app, AppState *st) {
     if (changed) st->failed = 0;
     int bytes = (int)Min(app->input.text_len,(U32)HOST_TEXT_INPUT_MAX);
     const U8 *text = (const U8 *)app->input.text;
-    for (int i = 0; !ctrl && i < bytes;) {
+    for (int i = 0; i < bytes;) {
         U8 c = text[i];
         if (c < 32 || (c >= 127 && c < 194) || c > 244) { ++i; continue; }
         int n = c < 128 ? 1 : c < 224 ? 2 : c < 240 ? 3 : 4;
@@ -65,6 +68,7 @@ static int picker_edit(App *app, AppState *st) {
         int j = 1;
         while (j < n && (text[i+j]&0xc0) == 0x80) ++j;
         if (j != n) { i += j; continue; }
+        if (!changed) undo_push(app,path,sizeof(st->path));
         if (st->select_all) {
             path[0] = 0;
             pos = len = st->select_all = 0;
@@ -126,7 +130,14 @@ static void dialog(App *app, AppState *st, const ProjectAPI *api) {
         st->edit_cursor = (int)cstring8_length(path);
         st->choice = *path ? -1 : 0;
     }
+    int restored = !cstr_match(path,(char *)st->last_path);
+    if (restored) {
+        st->edit_cursor = (int)cstring8_length(path);
+        st->choice = *path ? -1 : 0;
+        st->select_all = st->failed = 0;
+    }
     int changed = !st->pending && picker_edit(app,st);
+    if (changed) undo_commit(app);
     int recent = !*path;
     int count = recent ? v->recent_count : (cstr_match(path,v->query) ? v->suggestion_count : 0);
     int delta = st->pending ? 0 : pressed(app,KEY_DOWN)-pressed(app,KEY_UP);
@@ -207,14 +218,17 @@ static void dialog(App *app, AppState *st, const ProjectAPI *api) {
             st->failed = 2;
             return;
         }
+        undo_push(app,path,sizeof(st->path));
         MemoryMove(path,choice,(U64)len);
         if (slash) path[len++] = '/';
         path[len] = 0;
+        undo_commit(app);
         st->edit_cursor = len;
         st->choice = -1;
         st->picker_first = st->select_all = st->failed = 0;
         changed = 1;
     }
-    if (changed) send_path(api,"complete ",str8_cstring(path));
+    MemoryMove(st->last_path,path,sizeof(st->path));
+    if (changed || restored) send_path(api,"complete ",str8_cstring(path));
 }
 #endif
