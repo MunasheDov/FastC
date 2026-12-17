@@ -1,6 +1,7 @@
 #ifndef FASTC_PROJECT_VIEW_H
 #define FASTC_PROJECT_VIEW_H
 #define PROJECT_SOURCE_MAX 262144
+#define PROJECT_DIFF_MAX 131072
 #define PROJECT_TREE_MAX 16384
 #define PROJECT_TREE_DEPTH_MAX 24
 #define PROJECT_TREE_NAMES_MAX 524288
@@ -55,7 +56,7 @@ typedef struct {
     unsigned short fan_out;
 } ProjectTreeNode;
 
-#define PROJECT_META_PAGE_BYTES (108u * 4096u)
+#define PROJECT_META_PAGE_BYTES (140u * 4096u)
 #define PROJECT_TREE_PAGE_BYTES (340u * 4096u)
 #define PROJECT_VIEW_MAP_BYTES  (PROJECT_META_PAGE_BYTES + PROJECT_TREE_PAGE_BYTES)
 
@@ -65,6 +66,7 @@ typedef struct {
     unsigned long long source_revision; \
     unsigned long long prefs_revision; \
     unsigned long long git_revision; \
+    unsigned long long diff_revision; \
     char root[1024], directory[1024], selected[1024], status[256]; \
     int recent_count, entry_count; \
     char recent[8][1024]; \
@@ -92,7 +94,12 @@ typedef struct {
     int git_author_count; \
     char git_authors[PROJECT_GIT_AUTHORS_MAX][48]; \
     unsigned max_fan_in; \
-    unsigned max_fan_out;
+    unsigned max_fan_out; \
+    int diff_scanning; \
+    int diff_truncated; \
+    char diff_target[1024]; \
+    unsigned diff_length; \
+    char diff_text[PROJECT_DIFF_MAX + 1];
 
 typedef struct {
     PROJECT_VIEW_META_FIELDS

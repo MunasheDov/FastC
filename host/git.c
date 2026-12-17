@@ -70,6 +70,28 @@ static int git_scanning_active = 0;
 
 static GitSnapshot published_snapshot;
 
+typedef struct {
+    unsigned long long sequence;
+    char root[1024];
+    char target[1024];
+    int truncated;
+    unsigned length;
+    char text[PROJECT_DIFF_MAX + 1];
+} GitDiffSnapshot;
+
+static pthread_mutex_t git_diff_mutex = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t git_diff_request_condition = PTHREAD_COND_INITIALIZER;
+static pthread_cond_t git_diff_done_condition = PTHREAD_COND_INITIALIZER;
+static pthread_t git_diff_thread;
+static int git_diff_started = 0;
+static int git_diff_stopping = 0;
+static int git_diff_scanning_active = 0;
+static char requested_diff_root[1024];
+static char requested_diff_target[1024];
+static unsigned long long requested_diff_generation = 0;
+static unsigned long long completed_diff_generation = 0;
+static GitDiffSnapshot published_diff;
+
 static uint64_t hash_bytes(const char *bytes, size_t length) {
     uint64_t hash = 14695981039346656037ULL;
     for (size_t index = 0; index < length; ++index) {
@@ -767,21 +789,317 @@ int git_service_sync(int timeout_milliseconds) {
     return done;
 }
 
-void git_service_shutdown(void) {
-    pthread_mutex_lock(&git_mutex);
-    if (!git_worker_started) {
-        snapshot_free(&published_snapshot);
-        pthread_mutex_unlock(&git_mutex);
+static int valid_diff_relative_path(const char *path) {
+    if (!path || !*path) return 1;
+    if (path[0] == '/') return 0;
+    const char *cursor = path;
+    while (*cursor) {
+        if (cursor[0] == '.' && cursor[1] == '.' &&
+            (cursor[2] == '/' || cursor[2] == '\0') &&
+            (cursor == path || cursor[-1] == '/')) {
+            return 0;
+        }
+        cursor++;
+    }
+    return 1;
+}
+
+static void synthesize_untracked_diff(const char *root, const char *relative_path,
+                                      GitDiffSnapshot *output) {
+    char full_path[2048];
+    if (snprintf(full_path, sizeof full_path, "%s/%s", root, relative_path) >= (int)sizeof full_path)
+        return;
+    int fd = open(full_path, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0) return;
+    struct stat file_stat;
+    if (fstat(fd, &file_stat) != 0 || !S_ISREG(file_stat.st_mode)) {
+        close(fd);
         return;
     }
-    git_worker_stopping = 1;
-    pthread_cond_broadcast(&git_request_condition);
-    pthread_mutex_unlock(&git_mutex);
 
-    pthread_join(git_worker_thread, NULL);
+    char *raw = (char *)malloc(PROJECT_DIFF_MAX);
+    if (!raw) {
+        close(fd);
+        return;
+    }
+    size_t raw_length = 0;
+    int file_truncated = 0;
+    while (raw_length < PROJECT_DIFF_MAX) {
+        ssize_t count = read(fd, raw + raw_length, PROJECT_DIFF_MAX - raw_length);
+        if (count < 0 && errno == EINTR) continue;
+        if (count <= 0) break;
+        raw_length += (size_t)count;
+    }
+    if (raw_length == PROJECT_DIFF_MAX) {
+        char probe_byte = 0;
+        if (read(fd, &probe_byte, 1) > 0) file_truncated = 1;
+    }
+    close(fd);
 
+    size_t binary_probe = raw_length < 4096 ? raw_length : 4096;
+    if (binary_probe > 0 && memchr(raw, 0, binary_probe) != NULL) {
+        int written = snprintf(output->text, sizeof output->text,
+                               "diff --git a/%s b/%s\nnew binary file (untracked)\n",
+                               relative_path, relative_path);
+        output->length = written > 0 ? (unsigned)written : 0;
+        free(raw);
+        return;
+    }
+
+    unsigned line_count = 0;
+    for (size_t index = 0; index < raw_length; ++index) {
+        if (raw[index] == '\n') line_count++;
+    }
+    if (raw_length > 0 && raw[raw_length - 1] != '\n') line_count++;
+
+    size_t used = 0;
+    int header_len = snprintf(output->text, sizeof output->text,
+                              "diff --git a/%s b/%s\nnew file (untracked)\n--- /dev/null\n+++ b/%s\n@@ -0,0 +1,%u @@\n",
+                              relative_path, relative_path, relative_path, line_count);
+    if (header_len < 0 || (size_t)header_len >= PROJECT_DIFF_MAX) {
+        free(raw);
+        return;
+    }
+    used = (size_t)header_len;
+
+    size_t cursor = 0;
+    while (cursor < raw_length) {
+        size_t line_start = cursor;
+        while (cursor < raw_length && raw[cursor] != '\n') cursor++;
+        size_t line_length = cursor - line_start;
+        int has_newline = (cursor < raw_length && raw[cursor] == '\n');
+        if (has_newline) cursor++;
+        if (used + 1 + line_length + 1 >= PROJECT_DIFF_MAX) {
+            output->truncated = 1;
+            break;
+        }
+        output->text[used++] = '+';
+        if (line_length > 0) {
+            memcpy(output->text + used, raw + line_start, line_length);
+            used += line_length;
+        }
+        output->text[used++] = '\n';
+    }
+    if (file_truncated) output->truncated = 1;
+    output->text[used] = '\0';
+    output->length = (unsigned)used;
+    free(raw);
+}
+
+static void fetch_git_diff(const char *root, const char *relative_path, GitDiffSnapshot *output) {
+    fastc_prof_begin("git_fetch_diff");
+    memset(output, 0, sizeof *output);
+    snprintf(output->root, sizeof output->root, "%s", root ? root : "");
+    snprintf(output->target, sizeof output->target, "%s", relative_path ? relative_path : "");
+    if (!root || !*root || !valid_diff_relative_path(relative_path)) {
+        fastc_prof_end();
+        return;
+    }
+
+    char *buffer = NULL;
+    size_t length = 0;
+    const char *path_arg = (relative_path && *relative_path) ? relative_path : ".";
+    const char *head_diff_args[] = {
+        "git", "--no-optional-locks", "-C", root,
+        "diff", "HEAD", "--no-color", "--unified=3", "--", path_arg, NULL
+    };
+    int exit_code = run_git_command(head_diff_args, &buffer, &length,
+                                    PROJECT_DIFF_MAX + 1, GIT_COMMAND_TIMEOUT_MS);
+    if (exit_code != 0) {
+        free(buffer);
+        buffer = NULL;
+        length = 0;
+        const char *work_diff_args[] = {
+            "git", "--no-optional-locks", "-C", root,
+            "diff", "--no-color", "--unified=3", "--", path_arg, NULL
+        };
+        exit_code = run_git_command(work_diff_args, &buffer, &length,
+                                    PROJECT_DIFF_MAX + 1, GIT_COMMAND_TIMEOUT_MS);
+        if ((exit_code != 0 || length == 0)) {
+            free(buffer);
+            buffer = NULL;
+            length = 0;
+            const char *cached_diff_args[] = {
+                "git", "--no-optional-locks", "-C", root,
+                "diff", "--cached", "--no-color", "--unified=3", "--", path_arg, NULL
+            };
+            exit_code = run_git_command(cached_diff_args, &buffer, &length,
+                                        PROJECT_DIFF_MAX + 1, GIT_COMMAND_TIMEOUT_MS);
+        }
+    }
+
+    if (buffer && length > 0) {
+        if (length >= PROJECT_DIFF_MAX) {
+            output->truncated = 1;
+            length = PROJECT_DIFF_MAX;
+            while (length > 0 && buffer[length - 1] != '\n') length--;
+        }
+        memcpy(output->text, buffer, length);
+        output->text[length] = '\0';
+        output->length = (unsigned)length;
+        free(buffer);
+        fastc_prof_end();
+        return;
+    }
+    free(buffer);
+
+    if (relative_path && *relative_path) {
+        char *ls_buffer = NULL;
+        size_t ls_length = 0;
+        const char *ls_args[] = {
+            "git", "--no-optional-locks", "-C", root,
+            "ls-files", "--error-unmatch", "--", relative_path, NULL
+        };
+        int tracked = run_git_command(ls_args, &ls_buffer, &ls_length, 512, GIT_COMMAND_TIMEOUT_MS);
+        free(ls_buffer);
+        if (tracked != 0) {
+            synthesize_untracked_diff(root, relative_path, output);
+        }
+    }
+    fastc_prof_end();
+}
+
+static void *git_diff_worker_main(void *argument) {
+    (void)argument;
+    fastc_prof_thread_name("GitDiffWorker");
+    pthread_mutex_lock(&git_diff_mutex);
+    for (;;) {
+        while (!git_diff_stopping && completed_diff_generation == requested_diff_generation) {
+            pthread_cond_wait(&git_diff_request_condition, &git_diff_mutex);
+        }
+        if (git_diff_stopping) break;
+
+        unsigned long long target_generation = requested_diff_generation;
+        char root_copy[1024];
+        char target_copy[1024];
+        memcpy(root_copy, requested_diff_root, sizeof root_copy);
+        memcpy(target_copy, requested_diff_target, sizeof target_copy);
+        git_diff_scanning_active = 1;
+        pthread_mutex_unlock(&git_diff_mutex);
+
+        GitDiffSnapshot *built = (GitDiffSnapshot *)calloc(1, sizeof(*built));
+        if (built && root_copy[0]) {
+            fetch_git_diff(root_copy, target_copy, built);
+        }
+
+        pthread_mutex_lock(&git_diff_mutex);
+        unsigned long long next_sequence = published_diff.sequence + 1;
+        if (built && !strcmp(root_copy, requested_diff_root) &&
+            !strcmp(target_copy, requested_diff_target)) {
+            published_diff = *built;
+            published_diff.sequence = next_sequence;
+        }
+        free(built);
+        completed_diff_generation = target_generation;
+        if (completed_diff_generation == requested_diff_generation) {
+            git_diff_scanning_active = 0;
+            pthread_cond_broadcast(&git_diff_done_condition);
+        }
+    }
+    git_diff_scanning_active = 0;
+    pthread_cond_broadcast(&git_diff_done_condition);
+    pthread_mutex_unlock(&git_diff_mutex);
+    fastc_prof_flush();
+    return NULL;
+}
+
+static void ensure_diff_worker_started_locked(void) {
+    if (git_diff_started) return;
+    git_diff_stopping = 0;
+    if (pthread_create(&git_diff_thread, NULL, git_diff_worker_main, NULL) == 0) {
+        git_diff_started = 1;
+    }
+}
+
+void git_service_request_diff(const char *root, const char *relative_path) {
+    pthread_mutex_lock(&git_diff_mutex);
+    ensure_diff_worker_started_locked();
+    snprintf(requested_diff_root, sizeof requested_diff_root, "%s", root ? root : "");
+    snprintf(requested_diff_target, sizeof requested_diff_target, "%s", relative_path ? relative_path : "");
+    requested_diff_generation++;
+    git_diff_scanning_active = requested_diff_root[0] != '\0';
+    pthread_cond_signal(&git_diff_request_condition);
+    pthread_mutex_unlock(&git_diff_mutex);
+}
+
+int git_service_has_diff_update(unsigned long long applied_diff_sequence) {
+    pthread_mutex_lock(&git_diff_mutex);
+    int updated = (published_diff.sequence != applied_diff_sequence &&
+                   published_diff.root[0] != '\0' &&
+                   !strcmp(published_diff.root, requested_diff_root));
+    pthread_mutex_unlock(&git_diff_mutex);
+    return updated;
+}
+
+void git_service_apply_diff(ProjectView *view, unsigned long long *applied_diff_sequence) {
+    if (!view) return;
+    pthread_mutex_lock(&git_diff_mutex);
+    view->diff_scanning = git_diff_scanning_active;
+    if (published_diff.root[0] && !strcmp(published_diff.root, view->root)) {
+        if (applied_diff_sequence) *applied_diff_sequence = published_diff.sequence;
+        snprintf(view->diff_target, sizeof view->diff_target, "%s", published_diff.target);
+        view->diff_truncated = published_diff.truncated;
+        view->diff_length = published_diff.length;
+        if (published_diff.length > 0) {
+            memcpy(view->diff_text, published_diff.text, published_diff.length + 1);
+        } else {
+            view->diff_text[0] = '\0';
+        }
+    } else {
+        view->diff_target[0] = '\0';
+        view->diff_truncated = 0;
+        view->diff_length = 0;
+        view->diff_text[0] = '\0';
+    }
+    pthread_mutex_unlock(&git_diff_mutex);
+}
+
+int git_service_sync_diff(int timeout_milliseconds) {
+    pthread_mutex_lock(&git_diff_mutex);
+    if (!git_diff_started) {
+        pthread_mutex_unlock(&git_diff_mutex);
+        return 1;
+    }
+    struct timespec deadline;
+    clock_gettime(CLOCK_REALTIME, &deadline);
+    long long add_ns = (long long)timeout_milliseconds * 1000000LL;
+    deadline.tv_sec += add_ns / 1000000000LL;
+    deadline.tv_nsec += add_ns % 1000000000LL;
+    if (deadline.tv_nsec >= 1000000000LL) {
+        deadline.tv_sec += 1;
+        deadline.tv_nsec -= 1000000000LL;
+    }
+    while (!git_diff_stopping && completed_diff_generation < requested_diff_generation) {
+        int rc = pthread_cond_timedwait(&git_diff_done_condition, &git_diff_mutex, &deadline);
+        if (rc == ETIMEDOUT) break;
+    }
+    int done = (completed_diff_generation >= requested_diff_generation);
+    pthread_mutex_unlock(&git_diff_mutex);
+    return done;
+}
+
+void git_service_shutdown(void) {
     pthread_mutex_lock(&git_mutex);
-    git_worker_started = 0;
+    if (git_worker_started) {
+        git_worker_stopping = 1;
+        pthread_cond_broadcast(&git_request_condition);
+        pthread_mutex_unlock(&git_mutex);
+        pthread_join(git_worker_thread, NULL);
+        pthread_mutex_lock(&git_mutex);
+        git_worker_started = 0;
+    }
     snapshot_free(&published_snapshot);
     pthread_mutex_unlock(&git_mutex);
+
+    pthread_mutex_lock(&git_diff_mutex);
+    if (git_diff_started) {
+        git_diff_stopping = 1;
+        pthread_cond_broadcast(&git_diff_request_condition);
+        pthread_mutex_unlock(&git_diff_mutex);
+        pthread_join(git_diff_thread, NULL);
+        pthread_mutex_lock(&git_diff_mutex);
+        git_diff_started = 0;
+    }
+    memset(&published_diff, 0, sizeof published_diff);
+    pthread_mutex_unlock(&git_diff_mutex);
 }

@@ -480,6 +480,15 @@ int cmd_execute_line(char *cmd_line, FILE *reply, FrameInput *in_template, Input
                     v->git_modified_files,v->git_added_files,v->git_untracked_files,
                     v->git_conflict_files,v->git_author_count);
         }
+        else if (!strcmp(op,"diff-status")) {
+            fprintf(reply,"OK diff_rev=%llu scanning=%d truncated=%d bytes=%u target=%s\n",
+                    v->diff_revision,v->diff_scanning,v->diff_truncated,v->diff_length,v->diff_target);
+            if (v->diff_length > 0) {
+                unsigned preview = v->diff_length < 4096u ? v->diff_length : 4096u;
+                fwrite(v->diff_text, 1, preview, reply);
+                if (v->diff_text[preview - 1] != '\n') fputc('\n', reply);
+            }
+        }
         else if (g_rt.timeline_paused || !host_supervisor_alive()) fprintf(reply,"ERR project_not_live\n");
         else if (project_request(op)) fprintf(reply,"OK project_updated next_tick=1\n");
         else fprintf(reply,"ERR project %s\n",project_current()->status);

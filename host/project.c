@@ -23,6 +23,7 @@ static ProjectView current, next;
 static long long deadline;
 static int poll_error;
 static unsigned long long applied_git_sequence;
+static unsigned long long applied_diff_sequence;
 static uint64_t last_git_stamp;
 
 static uint64_t compute_git_stamp(const char *root)
@@ -1548,10 +1549,17 @@ static void publish(void)
                           next.length != current.length ||
                           strcmp(next.selected, current.selected) != 0 ||
                           (next.length > 0 && memcmp(next.source, current.source, next.length) != 0));
+    int diff_changed = (current.diff_revision == 0 ||
+                        next.diff_scanning != current.diff_scanning ||
+                        next.diff_truncated != current.diff_truncated ||
+                        next.diff_length != current.diff_length ||
+                        strcmp(next.diff_target, current.diff_target) != 0 ||
+                        (next.diff_length > 0 && memcmp(next.diff_text, current.diff_text, next.diff_length) != 0));
     next.revision = current.revision + 1;
     next.tree_revision = tree_changed ? (current.tree_revision + 1) : current.tree_revision;
     next.source_revision = source_changed ? (current.source_revision + 1) : current.source_revision;
     next.git_revision = git_changed ? (current.git_revision + 1) : current.git_revision;
+    next.diff_revision = diff_changed ? (current.diff_revision + 1) : current.diff_revision;
     current = next;
     fastc_prof_end();
 }
@@ -1679,6 +1687,7 @@ static int open_project(const char *path, int initial)
     project_store_load_preferences(next.root, &next.prefs);
     next.prefs_revision = current.prefs_revision + 1;
     applied_git_sequence = 0;
+    applied_diff_sequence = 0;
     last_git_stamp = compute_git_stamp(next.root);
     git_service_set_root(next.root);
     next.git_scanning = 1;
@@ -1688,6 +1697,10 @@ static int open_project(const char *path, int initial)
     if (*selected && !read_source(selected)) {
         memset(next.source, 0, sizeof next.source);
         if (saved) strcpy(next.status, "Saved source unavailable");
+    }
+    if (last_git_stamp != 0) {
+        git_service_request_diff(next.root, next.selected);
+        next.diff_scanning = 1;
     }
     persist();
     publish();
@@ -1712,6 +1725,7 @@ static void refresh(void)
     if (!allow_async) next.tree_scanning = 1;
     load_hue_rules();
     git_service_apply(&next, &applied_git_sequence);
+    git_service_apply_diff(&next, &applied_diff_sequence);
     if (*current.selected && !read_source(current.selected)) {
         next.length = 0;
         memset(next.source, 0, sizeof next.source);
@@ -1726,6 +1740,10 @@ static void refresh(void)
     if (git_stamp != last_git_stamp || (current.git_available && files_changed)) {
         last_git_stamp = git_stamp;
         git_service_request_refresh();
+        if (current.git_available || git_stamp != 0) {
+            git_service_request_diff(next.root, *current.diff_target ? current.diff_target : next.selected);
+            next.diff_scanning = 1;
+        }
     }
     /* Keep request diagnostics until the underlying view changes. */
     if (!error && !poll_error && !*next.status) {
@@ -1747,11 +1765,16 @@ const ProjectView *project_current(void)
         char paths[8][1024];
         if ((project_store_recent(paths) <= 0 || !open_project(paths[0], 0)) &&
             !open_project(".", 1)) fail("Cannot open working directory");
-    } else if (*current.root && (metric_worker_has_update() || git_service_has_update(applied_git_sequence))) {
+    } else if (*current.root && (metric_worker_has_update() ||
+                                 git_service_has_update(applied_git_sequence) ||
+                                 git_service_has_diff_update(applied_diff_sequence))) {
         next = current;
         apply_completed_metrics(&next);
         if (git_service_has_update(applied_git_sequence)) {
             git_service_apply(&next, &applied_git_sequence);
+        }
+        if (git_service_has_diff_update(applied_diff_sequence)) {
+            git_service_apply_diff(&next, &applied_diff_sequence);
         }
         if (memcmp(&next, &current, sizeof next)) publish();
         return &current;
@@ -1865,7 +1888,22 @@ int project_request(const char *command)
         if (!browse(command + 3)) return fail("Cannot browse directory within project");
     } else if (!strncmp(command, "select ", 7)) {
         if (!read_source(command + 7)) return fail("Cannot read text file within project");
+        if (next.git_available) {
+            git_service_request_diff(next.root, next.selected);
+            next.diff_scanning = 1;
+        }
         persist();
+    } else if (!strcmp(command, "diff") || !strncmp(command, "diff ", 5)) {
+        const char *raw_target = command[4] ? command + 5 : "";
+        char path[2048], normalized[1024] = "";
+        if (*raw_target && !resolve(raw_target, path, normalized))
+            return fail("Cannot diff path outside project");
+        git_service_request_diff(next.root, normalized);
+        snprintf(next.diff_target, sizeof next.diff_target, "%s", normalized);
+        next.diff_scanning = 1;
+    } else if (!strcmp(command, "diff-sync")) {
+        git_service_sync_diff(3000);
+        git_service_apply_diff(&next, &applied_diff_sequence);
     } else if (!strncmp(command, "prefs ", 6)) {
         ProjectPreferences updated;
         if (!parse_preferences_command(command + 6, &updated))

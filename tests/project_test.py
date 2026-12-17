@@ -395,6 +395,24 @@ with tempfile.TemporaryDirectory() as tmp:
                     assert 'available=1 scanning=0' in git_info, git_info
                     assert 'max_commits=2 modified=1 added=1 untracked=1 conflicts=0 authors=1' in git_info, git_info
 
+                    # Exercise Host async git diff service (modified, untracked, and repo-wide).
+                    cmd('project diff hot.c')
+                    cmd('project diff-sync')
+                    cmd('step 1')
+                    hot_diff = cmd('project diff-status')
+                    assert 'scanning=0' in hot_diff and 'target=hot.c' in hot_diff, hot_diff
+                    assert 'return 3;' in hot_diff and 'return 2;' in hot_diff, hot_diff
+                    cmd('project diff scratch.c')
+                    cmd('project diff-sync')
+                    cmd('step 1')
+                    untracked_diff = cmd('project diff-status')
+                    assert 'new file (untracked)' in untracked_diff and '+int scratch(void)' in untracked_diff, untracked_diff
+                    cmd('project diff')
+                    cmd('project diff-sync')
+                    cmd('step 1')
+                    repo_diff = cmd('project diff-status')
+                    assert 'target=\n' in repo_diff and 'hot.c' in repo_diff and 'staged.c' in repo_diff, repo_diff
+
                     # Live-preview Activity heat (2), Recency (3), Git diff (4), Coupling (5) and Esc revert.
                     cmd('input click-widget color_mode')
                     cmd('step 1')
