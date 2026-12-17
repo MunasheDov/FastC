@@ -39,15 +39,18 @@ void draw(App *app, AppState *st) {
 '''
 
 class Host:
-    def __init__(self, directory, split=True):
+    def __init__(self, directory, split=True, bounds=True):
         self.directory = directory
         parent, child = socket.socketpair()
         self.sock = parent
         self.buf = b''
         self.log = open(directory / ('split.log' if split else 'local.log'), 'wb')
-        self.proc = subprocess.Popen([str(ROOT / 'bin/fastc'), '--app', str(directory),
-            '--headless', '--no-watch', '--stdio', '--split' if split else '--no-split',
-            '--status-out', str(directory / 'status.log')], cwd=ROOT, stdin=child,
+        args = [str(ROOT / 'bin/fastc'), '--app', str(directory),
+                '--headless', '--no-watch', '--stdio', '--split' if split else '--no-split',
+                '--status-out', str(directory / 'status.log')]
+        if not bounds:
+            args.append('--no-bounds')
+        self.proc = subprocess.Popen(args, cwd=ROOT, stdin=child,
             stdout=subprocess.PIPE, stderr=self.log, start_new_session=True)
         child.close()
     def command(self, text):
@@ -147,19 +150,135 @@ def crash(directory, split):
     (directory / 'app.c').write_text(APP.replace('if (st->crash)', 'if (st->ticks == 4)'))
     h = Host(directory, split)
     try:
+        assert 'OK fault none' in h.ok('fault')
         h.ok('step 3')
         state = h.ok('dump state')
         reply = h.command('step 1')
         assert 'ERR ' in reply and 'DONE' not in reply, reply
+        assert 'app.c:15' in reply and 'func=draw' in reply and 'kind=bounds' in reply, reply
+        assert '^bcheck.c^' not in reply, reply
+        assert '>   15 |' in reply, reply
         if split:
+            assert 'region=AppState (32B)' in reply and 'last_field=values[2]' in reply, reply
+            assert '#0 draw() at ' in reply and 'app.c:15' in reply, reply
+            assert 'guest_run' not in reply, reply
+            assert 'hint=fault' in h.ok('status')
+            fault_reply = h.ok('fault')
+            assert 'OK fault kind=bounds' in fault_reply and 'app.c:15' in fault_reply, fault_reply
+            assert 'region=AppState (32B)' in fault_reply and '>   15 |' in fault_reply, fault_reply
             committed = inspect_state(h, state)
             reply = h.command('guest_restart')
             assert 'ERR ' in reply and 'DONE' not in reply, reply
+            assert 'region=AppState (32B)' in reply and '>   15 |' in reply, reply
             assert inspect_state(h, state, 'inspect state') == committed
         else:
             assert h.ok('dump state') == state, 'failed frame leaked partial state'
     finally:
         h.close()
+
+def fault_diagnostics(directory):
+    (directory / 'app_state.h').write_text(
+        'typedef struct AppState { int mode; int count; } AppState;\n'
+    )
+    # 1) Nested helper stack-array bounds fault + post-reload gen 2 symbolization.
+    src_v1 = (
+        '#include "fastc.h"\n'
+        '#include "app_state.h"\n'
+        'static int stack_helper(int idx) {\n'
+        '    int local[2] = {1, 2};\n'
+        '    return local[idx];\n'  # line 5
+        '}\n'
+        'void draw(App *app, AppState *st) {\n'
+        '    if (key_went_down(&app->input, \'s\')) {\n'
+        '        st->count = stack_helper(10);\n'  # line 9
+        '    }\n'
+        '}\n'
+    )
+    (directory / 'app.c').write_text(src_v1)
+    h = Host(directory, split=True, bounds=True)
+    try:
+        h.ok('input key s')
+        reply = h.command('step 1')
+        assert 'ERR runtime_crash' in reply and 'kind=bounds' in reply, reply
+        assert 'app.c:5' in reply and 'func=stack_helper' in reply, reply
+        assert 'region=local/other (8B) access=4B offset=+40 (+32B past end)' in reply, reply
+        assert 'keys_down=s' in reply, reply
+        assert '>    5 |' in reply, reply
+        assert '#0 stack_helper() at ' in reply and 'app.c:5' in reply, reply
+        assert '#1 draw() at ' in reply and 'app.c:9' in reply, reply
+        assert 'jit_safe_step' not in reply, reply
+    finally:
+        h.close()
+
+    # 2) Post-reload gen 2 symbolization: shift lines and verify gen 2 reports NEW line.
+    src_v2 = (
+        '#include "fastc.h"\n'
+        '#include "app_state.h"\n'
+        'void draw(App *app, AppState *st) {\n'
+        '    st->count++;\n'
+        '}\n'
+    )
+    src_v3 = (
+        '#include "fastc.h"\n'
+        '#include "app_state.h"\n'
+        '/* padding 1 */\n'
+        '/* padding 2 */\n'
+        '/* padding 3 */\n'
+        'static int div_helper(int d) {\n'
+        '    volatile int num = 42;\n'
+        '    return num / d;\n'  # line 8
+        '}\n'
+        'void draw(App *app, AppState *st) {\n'
+        '    if (key_went_down(&app->input, \'f\')) {\n'
+        '        st->count = div_helper(0);\n'  # line 12
+        '    }\n'
+        '}\n'
+    )
+    (directory / 'app.c').write_text(src_v2)
+    h = Host(directory, split=True, bounds=True)
+    try:
+        h.ok('step 1')
+        (directory / 'app.c').write_text(src_v3)
+        assert 'OK gen=2' in h.ok('reload force')
+        h.ok('input key f')
+        reply = h.command('step 1')
+        assert 'ERR runtime_crash gen=2' in reply and 'kind=SIGFPE' in reply, reply
+        assert 'app.c:8' in reply and 'func=div_helper' in reply, reply
+        assert 'integer divide by zero (FPE_INTDIV)' in reply, reply
+        assert '>    8 |' in reply, reply
+        assert '#0 div_helper() at ' in reply and 'app.c:8' in reply, reply
+        assert '#1 draw() at ' in reply and 'app.c:12' in reply, reply
+    finally:
+        h.close()
+
+    # 3) SIGSEGV NULL+offset dereference with --no-bounds (verifies -g without -b).
+    src_segv = (
+        '#include "fastc.h"\n'
+        '#include "app_state.h"\n'
+        'static int deref_null(volatile int *p) {\n'
+        '    return p[4];\n'  # line 4
+        '}\n'
+        'void draw(App *app, AppState *st) {\n'
+        '    if (key_went_down(&app->input, \'n\')) {\n'
+        '        st->count = deref_null((volatile int *)0);\n'  # line 8
+        '    }\n'
+        '}\n'
+    )
+    (directory / 'app.c').write_text(src_segv)
+    h = Host(directory, split=True, bounds=False)
+    try:
+        h.ok('input key n')
+        reply = h.command('step 1')
+        assert 'ERR runtime_crash' in reply and 'kind=SIGSEGV' in reply, reply
+        assert 'app.c:4' in reply and 'func=deref_null' in reply, reply
+        assert 'SEGV_MAPERR' in reply and 'NULL+16' in reply, reply
+        assert '>    4 |' in reply, reply
+        assert '#0 deref_null() at ' in reply and 'app.c:4' in reply, reply
+        assert '#1 draw() at ' in reply and 'app.c:8' in reply, reply
+    finally:
+        h.close()
+        (directory / 'app_state.h').write_text(STATE)
+        (directory / 'app.c').write_text(APP)
 
 def undo_split(directory):
     (directory / 'app_state.h').write_text(
@@ -280,6 +399,7 @@ void draw(App *app, AppState *st) { st->ticks++; st->values[1] = -st->ticks; }
             h.close()
         crash(directory, True)
         crash(directory, False)
+        fault_diagnostics(directory)
     print('recovery integration: PASS')
 
 if __name__ == '__main__':

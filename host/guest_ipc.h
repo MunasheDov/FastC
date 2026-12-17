@@ -91,16 +91,39 @@ typedef struct {
 /* CrashReport: memfd shared between Host (reader) and Guest (writer). */
 #define CRASH_BT_MAX 16
 typedef struct {
+    uint64 module_offset;      /* PC - module_load_base when is_module != 0 */
+    uint64 raw_pc;             /* raw guest PC for fallback display */
+    char   func[64];           /* best-effort dli_sname (bounds) or empty (signal) */
+    char   file[128];          /* filled if known locally */
+    int32  line;               /* filled if known locally */
+    int32  is_module;          /* 1 = inside active guest module */
+} CrashFrame;
+
+typedef struct {
     volatile uint32 seq;       /* odd=writing, even=stable */
     int32  kind;               /* 1 bounds, 2 SIGSEGV, 3 SIGBUS, 4 SIGABRT, 5 SIGFPE */
+    int32  sig;                /* raw signal number (0 for bounds) */
+    int32  si_code;            /* siginfo si_code (e.g. SEGV_MAPERR, FPE_INTDIV) */
     int32  line;
-    char   file[128];
+    char   file[256];
     char   func[64];
-    char   msg[256];
+    char   msg[384];
+    CrashFrame frames[CRASH_BT_MAX];
+    int32  frame_count;
     char   bt[CRASH_BT_MAX][128];
     int32  bt_count;
     uint32 gen;
-    uint64 state_bytes;
+    uint64 tick;               /* Guest in-progress tick (committed_tick + 1) */
+    uint64 fault_addr;         /* si_addr for signals, or parsed BCHECK pointer */
+    uint64 access_size;        /* parsed BCHECK access size (0 if unknown) */
+    uint64 region_lo;          /* parsed BCHECK region start (0 if unknown) */
+    uint64 region_hi;          /* parsed BCHECK region end (0 if unknown) */
+    uint64 state_addr;         /* Guest &AppState */
+    uint64 state_bytes;        /* sizeof(AppState) */
+    uint64 app_addr;           /* Guest &App */
+    uint64 app_bytes;          /* sizeof(App) */
+    uint64 arena_addr;         /* Guest frame_arena.base */
+    uint64 arena_bytes;        /* Guest frame_arena.cap */
     uint32 magic;              /* 0x43... 'CRSH' set by Guest on first write */
 } CrashReport;
 

@@ -24,7 +24,8 @@ Build with `make fastc`. Launch `bin/fastc --app apps/demo --stdio`, or `tools/r
 
 Commands are plain text, one per line; replies end with `END`. Semicolons batch commands on a line (eval bodies are exempt).
 
-- `status`: liveness, attempted/committed progress, fault context.
+- `status`: liveness, attempted/committed progress, fault context (adds `hint=fault` when an overlay/fault is active).
+- `fault`: symbolized file/line, memory/signal analysis (region, byte overshoot, nearest `AppState` field, `si_code`), triggering tick/input, 5-line source snippet, and module call stack for the active fault (also embedded directly in `ERR runtime_crash` and `reproduced_crash` replies).
 - Edit app code/state, then `reload`; `warnings` for diagnostics.
 - `dump state`, `dump settings`, `dump input`: inspect before guessing.
 - `diff state`: compare the last two committed split ticks, including autonomous frames. Only changed fields and array elements appear. Reload and successful recovery start a fresh baseline.

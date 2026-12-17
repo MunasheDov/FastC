@@ -4,8 +4,12 @@
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <link.h>
+#include <poll.h>
+#include <signal.h>
 #include <stdarg.h>
 #include <sys/socket.h>
+#include <sys/wait.h>
 
 #define MODULE_SEALS (F_SEAL_WRITE | F_SEAL_GROW | F_SEAL_SHRINK | F_SEAL_SEAL)
 #define MODULE_MARKER 'M'
@@ -43,7 +47,7 @@ int module_compile(const char *app_dir, const char *probe_source, int bounds,
         return -1;
     }
     tcc_set_error_func(s, &d, diagnostic);
-    tcc_set_options(s, bounds ? "-b -fPIC" : "-fPIC");
+    tcc_set_options(s, bounds ? "-g -b -fPIC" : "-g -fPIC");
     int ok = tcc_set_output_type(s, TCC_OUTPUT_DLL) == 0 &&
              tcc_add_include_path(s, app_dir) == 0 &&
              tcc_add_include_path(s, "include") == 0 &&
@@ -139,27 +143,301 @@ void *module_open(int fd, char *err, size_t cap) {
     return handle;
 }
 
+typedef struct {
+    uintptr_t load_base;
+    uintptr_t lo;
+    uintptr_t hi;
+    int       found;
+} ModuleSpan;
+
+static int module_phdr_cb(struct dl_phdr_info *info, size_t size, void *data) {
+    (void)size;
+    ModuleSpan *span = (ModuleSpan *)data;
+    if ((uintptr_t)info->dlpi_addr != span->load_base) return 0;
+    for (int i = 0; i < info->dlpi_phnum; i++) {
+        const ElfW(Phdr) *ph = &info->dlpi_phdr[i];
+        if (ph->p_type != PT_LOAD || ph->p_memsz == 0) continue;
+        uintptr_t seg_lo = (uintptr_t)info->dlpi_addr + (uintptr_t)ph->p_vaddr;
+        uintptr_t seg_hi = seg_lo + (uintptr_t)ph->p_memsz;
+        if (!span->found || seg_lo < span->lo) span->lo = seg_lo;
+        if (!span->found || seg_hi > span->hi) span->hi = seg_hi;
+        span->found = 1;
+    }
+    return span->found;
+}
+
+int module_bounds(void *handle, uintptr_t *load_base, uintptr_t *lo, uintptr_t *hi) {
+    if (load_base) *load_base = 0;
+    if (lo) *lo = 0;
+    if (hi) *hi = 0;
+    if (!handle) return 0;
+    struct link_map *lm = NULL;
+    if (dlinfo(handle, RTLD_DI_LINKMAP, &lm) != 0 || !lm) return 0;
+    ModuleSpan span = { .load_base = (uintptr_t)lm->l_addr };
+    dl_iterate_phdr(module_phdr_cb, &span);
+    if (!span.found) return 0;
+    if (load_base) *load_base = span.load_base;
+    if (lo) *lo = span.lo;
+    if (hi) *hi = span.hi;
+    return 1;
+}
+
+/* ---- Host-side sealed module artifact table + external symbolizer ---- */
+#define MODULE_ARTIFACT_MAX 8
+static struct {
+    int gen;
+    int fd;
+} g_artifacts[MODULE_ARTIFACT_MAX];
+static int g_artifact_count = 0;
+
+void module_artifact_retain(int gen, int fd) {
+    if (fd < 0) return;
+    if (gen <= 0) { close(fd); return; }
+    for (int i = 0; i < g_artifact_count; i++) {
+        if (g_artifacts[i].gen == gen) {
+            if (g_artifacts[i].fd >= 0 && g_artifacts[i].fd != fd) close(g_artifacts[i].fd);
+            g_artifacts[i].fd = fd;
+            return;
+        }
+    }
+    if (g_artifact_count == MODULE_ARTIFACT_MAX) {
+        if (g_artifacts[0].fd >= 0) close(g_artifacts[0].fd);
+        memmove(&g_artifacts[0], &g_artifacts[1], (MODULE_ARTIFACT_MAX - 1) * sizeof(g_artifacts[0]));
+        g_artifact_count--;
+    }
+    g_artifacts[g_artifact_count].gen = gen;
+    g_artifacts[g_artifact_count].fd  = fd;
+    g_artifact_count++;
+}
+
+void module_artifact_clear(void) {
+    for (int i = 0; i < g_artifact_count; i++) {
+        if (g_artifacts[i].fd >= 0) close(g_artifacts[i].fd);
+    }
+    g_artifact_count = 0;
+}
+
+int module_artifact_fd(int gen) {
+    for (int i = g_artifact_count - 1; i >= 0; i--) {
+        if (g_artifacts[i].gen == gen) return g_artifacts[i].fd;
+    }
+    return -1;
+}
+
+static size_t read_pipe_bounded(int fd, char *buf, size_t cap, int timeout_ms) {
+    size_t used = 0;
+    U64 deadline = platform_now_ns() + (U64)timeout_ms * 1000000ULL;
+    while (used + 1 < cap) {
+        U64 now = platform_now_ns();
+        if (now >= deadline) break;
+        struct pollfd pfd = { .fd = fd, .events = POLLIN };
+        int wait_ms = (int)((deadline - now + 999999ULL) / 1000000ULL);
+        int rc = poll(&pfd, 1, wait_ms);
+        if (rc < 0) { if (errno == EINTR) continue; break; }
+        if (rc == 0) break;
+        ssize_t n = read(fd, buf + used, cap - 1 - used);
+        if (n < 0) { if (errno == EINTR) continue; break; }
+        if (n == 0) break;
+        used += (size_t)n;
+    }
+    buf[used] = '\0';
+    return used;
+}
+
+static int parse_addr2line_pair(const char **cursor, ModuleLocation *loc) {
+    const char *p = *cursor;
+    if (!p || !*p) return 0;
+    const char *nl1 = strchr(p, '\n');
+    if (!nl1) return 0;
+    const char *line2 = nl1 + 1;
+    const char *nl2 = strchr(line2, '\n');
+    size_t flen = (size_t)(nl1 - p);
+    while (flen > 0 && p[flen - 1] == '\r') flen--;
+    size_t slen = nl2 ? (size_t)(nl2 - line2) : strlen(line2);
+    while (slen > 0 && line2[slen - 1] == '\r') slen--;
+    *cursor = nl2 ? (nl2 + 1) : (line2 + slen);
+
+    if (flen > 0 && !(flen == 2 && p[0] == '?' && p[1] == '?')) {
+        size_t n = flen < sizeof(loc->func) - 1 ? flen : sizeof(loc->func) - 1;
+        memcpy(loc->func, p, n);
+        loc->func[n] = '\0';
+    }
+    /* Strip trailing " (discriminator N)" emitted by GNU binutils. */
+    char src[320];
+    size_t sc = slen < sizeof(src) - 1 ? slen : sizeof(src) - 1;
+    memcpy(src, line2, sc);
+    src[sc] = '\0';
+    char *disc = strstr(src, " (discriminator ");
+    if (disc) *disc = '\0';
+    char *colon = strrchr(src, ':');
+    if (!colon || colon == src) return 1;
+    int ln = atoi(colon + 1);
+    *colon = '\0';
+    if (ln > 0 && strcmp(src, "??") != 0) {
+        snprintf(loc->file, sizeof(loc->file), "%s", src);
+        loc->line = ln;
+    }
+    return 1;
+}
+
+int module_symbolize(int gen, const uint64_t *offsets, int count, ModuleLocation *out) {
+    if (!offsets || !out || count <= 0) return 0;
+    if (count > CRASH_BT_MAX) count = CRASH_BT_MAX;
+    memset(out, 0, (size_t)count * sizeof(*out));
+    int mod_fd = module_artifact_fd(gen);
+    if (mod_fd < 0) return 0;
+
+    int pipefd[2];
+    if (pipe2(pipefd, O_CLOEXEC) < 0) return 0;
+
+    char hex_args[CRASH_BT_MAX][24];
+    for (int i = 0; i < count; i++) {
+        snprintf(hex_args[i], sizeof(hex_args[i]), "0x%llx", (unsigned long long)offsets[i]);
+    }
+
+    pid_t pid = fork();
+    if (pid < 0) {
+        close(pipefd[0]); close(pipefd[1]);
+        return 0;
+    }
+    if (pid == 0) {
+        close(pipefd[0]);
+        int devnull = open("/dev/null", O_RDWR);
+        if (devnull >= 0) {
+            dup2(devnull, STDIN_FILENO);
+            dup2(devnull, STDERR_FILENO);
+            if (devnull > 2) close(devnull);
+        }
+        dup2(pipefd[1], STDOUT_FILENO);
+        if (pipefd[1] > 2) close(pipefd[1]);
+        /* dup() creates an inheritable fd (FD_CLOEXEC cleared) for addr2line. */
+        int sym_fd = dup(mod_fd);
+        if (sym_fd < 0) _exit(127);
+        char fd_path[64];
+        snprintf(fd_path, sizeof(fd_path), "/proc/self/fd/%d", sym_fd);
+        char *argv[5 + CRASH_BT_MAX];
+        int argc = 0;
+        argv[argc++] = "addr2line";
+        argv[argc++] = "-f";
+        argv[argc++] = "-e";
+        argv[argc++] = fd_path;
+        for (int i = 0; i < count; i++) argv[argc++] = hex_args[i];
+        argv[argc] = NULL;
+        execvp("addr2line", argv);
+        _exit(127);
+    }
+
+    close(pipefd[1]);
+    char output[16384];
+    size_t n = read_pipe_bounded(pipefd[0], output, sizeof(output), 500);
+    close(pipefd[0]);
+
+    int status = 0;
+    pid_t waited = waitpid(pid, &status, WNOHANG);
+    if (waited == 0) {
+        kill(pid, SIGKILL);
+        while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+    } else if (waited < 0) {
+        while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+    }
+    if (!n || !WIFEXITED(status) || WEXITSTATUS(status) != 0) return 0;
+
+    const char *cur = output;
+    int resolved = 0;
+    for (int i = 0; i < count; i++) {
+        if (!parse_addr2line_pair(&cur, &out[i])) break;
+        if (out[i].line > 0 || out[i].func[0]) resolved++;
+    }
+    return resolved;
+}
+
+static const char *strip_tcc_prefix(const char *msg) {
+    if (!msg) return "";
+    if (msg[0] == '^') {
+        const char *end = strchr(msg + 1, '^');
+        if (end && end[1]) return end + 1;
+    }
+    return msg;
+}
+
+static void parse_bcheck_details(const char *msg, uint64 *fault_addr, uint64 *access_size,
+                                 uint64 *region_lo, uint64 *region_hi) {
+    *fault_addr = *access_size = *region_lo = *region_hi = 0;
+    if (!msg) return;
+    const char *p = strstr(msg, "0x");
+    if (p) {
+        char *end = NULL;
+        *fault_addr = (uint64)strtoull(p, &end, 16);
+        p = end;
+    }
+    const char *sz = strstr(msg, "(size ");
+    if (sz) *access_size = (uint64)strtoull(sz + 6, NULL, 10);
+    const char *reg = strstr(msg, "region (0x");
+    if (!reg) reg = strstr(msg, "(0x");
+    if (reg) {
+        const char *lo_s = strstr(reg, "0x");
+        if (lo_s) {
+            char *end = NULL;
+            *region_lo = (uint64)strtoull(lo_s, &end, 16);
+            if (end && end[0] == '.' && end[1] == '.') {
+                *region_hi = (uint64)strtoull(end + 2, NULL, 16);
+            }
+        }
+    }
+}
+
 /* Exported by the executable for bcheck.o. This is not a signal handler. */
 void tcc_backtrace(const char *format, ...) {
-    char message[512];
+    char raw[512];
     va_list args;
     va_start(args, format);
-    vsnprintf(message, sizeof(message), format, args);
+    vsnprintf(raw, sizeof(raw), format, args);
     va_end(args);
-    const char *func = "bounds";
+    const char *clean = strip_tcc_prefix(raw);
+
+    uint64 fault_addr = 0, access_size = 0, region_lo = 0, region_hi = 0;
+    parse_bcheck_details(clean, &fault_addr, &access_size, &region_lo, &region_hi);
+
+    CrashFrame frames[CRASH_BT_MAX];
+    memset(frames, 0, sizeof(frames));
+    int frame_count = 0;
+    const char *primary_func = "bounds";
+    int have_primary = 0;
+
     /* TCC emits frame pointers; skip the checked runtime's own frames. */
     void **frame = __builtin_frame_address(0);
-    for (int i = 0; frame && i < 12; ++i) {
-        Dl_info info;
-        if (dladdr((char *)frame[1] - 1, &info) && info.dli_sname &&
-            strncmp(info.dli_sname, "__bound_", 8)) {
-            func = info.dli_sname;
-            break;
+    uintptr_t mod_load = g_rt.guest_mod_load;
+    uintptr_t mod_lo   = g_rt.guest_mod_lo;
+    uintptr_t mod_hi   = g_rt.guest_mod_hi;
+    for (int i = 0; frame && i < 32 && frame_count < CRASH_BT_MAX; ++i) {
+        uintptr_t ret = (uintptr_t)frame[1];
+        if (ret > 0) {
+            uintptr_t pc = ret - 1;
+            Dl_info info = {0};
+            int have_dl = dladdr((void *)pc, &info) != 0;
+            const char *sname = (have_dl && info.dli_sname) ? info.dli_sname : NULL;
+            int is_runtime = sname && (!strncmp(sname, "__bound_", 8) || !strcmp(sname, "tcc_backtrace"));
+            if (!is_runtime) {
+                int in_mod = (mod_hi > mod_lo && pc >= mod_lo && pc < mod_hi);
+                CrashFrame *cf = &frames[frame_count++];
+                cf->raw_pc = (uint64)pc;
+                cf->is_module = in_mod;
+                if (in_mod) cf->module_offset = (uint64)(pc - mod_load);
+                if (sname) snprintf(cf->func, sizeof(cf->func), "%s", sname);
+                if (!have_primary && (in_mod || sname)) {
+                    primary_func = sname ? sname : "bounds";
+                    have_primary = 1;
+                }
+            }
         }
-        unsigned long step = (unsigned long)frame[0] - (unsigned long)frame;
+        uintptr_t next = (uintptr_t)frame[0];
+        if (!next || (next & (sizeof(void *) - 1)) != 0) break;
+        uintptr_t step = next - (uintptr_t)frame;
         if (step < 2 * sizeof(void *) || step > 65536) break;
-        frame = frame[0];
+        frame = (void **)next;
     }
-    crash_report_write_bounds(g_rt.app_c_path, 0, func, message);
+    crash_report_write_bounds_ex(g_rt.app_c_path, 0, primary_func, clean,
+                                 fault_addr, access_size, region_lo, region_hi,
+                                 frames, frame_count);
     _exit(GUEST_EXIT_CRASH);
 }

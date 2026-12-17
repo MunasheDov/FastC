@@ -238,16 +238,22 @@ int guest_bt_snapshot(char out[][128], int max) {
     return n;
 }
 
-static void load_source_snippet(CrashOverlay *ov, const char *file, int target_line) {
+void jit_load_source_snippet(CrashOverlay *ov, const char *file, int target_line) {
     ov->src_file[0] = '\0';
     ov->src_line = 0;
     ov->snippet_count = 0;
     if (!file || !file[0] || target_line <= 0) return;
 
-    snprintf(ov->src_file, sizeof(ov->src_file), "%s", file);
+    char resolved[512];
+    const char *open_path = file;
+    FILE *f = fopen(open_path, "rb");
+    if (!f && file[0] != '/' && g_rt.app_dir[0]) {
+        snprintf(resolved, sizeof(resolved), "%s/%s", g_rt.app_dir, file);
+        f = fopen(resolved, "rb");
+        if (f) open_path = resolved;
+    }
+    snprintf(ov->src_file, sizeof(ov->src_file), "%s", open_path);
     ov->src_line = target_line;
-
-    FILE *f = fopen(file, "rb");
     if (!f) return;
     int start_ln = target_line > 2 ? target_line - 2 : 1;
     int end_ln   = target_line + 2;
@@ -284,6 +290,7 @@ void jit_populate_compile_error(int failed_gen, int kept_gen, const char *err_te
     ov->is_runtime_crash = 0;
     ov->failed_gen = failed_gen;
     ov->kept_gen = kept_gen;
+    snprintf(ov->kind, sizeof(ov->kind), "compile");
     snprintf(ov->title, sizeof(ov->title),
              "COMPILE DIAGNOSTIC   (gen %d  ->  kept gen %d)", failed_gen, kept_gen);
 
@@ -319,7 +326,7 @@ void jit_populate_compile_error(int failed_gen, int kept_gen, const char *err_te
     if (!ov->summary[0] && ov->bt_count > 0) {
         snprintf(ov->summary, sizeof(ov->summary), "%s", ov->bt_lines[0]);
     }
-    if (first_line > 0) load_source_snippet(ov, first_file, first_line);
+    if (first_line > 0) jit_load_source_snippet(ov, first_file, first_line);
 }
 
 void jit_record_and_emit_crash(int failed_gen, int rolled_back_gen) {
@@ -329,10 +336,17 @@ void jit_record_and_emit_crash(int failed_gen, int rolled_back_gen) {
     ov->is_runtime_crash = 1;
     ov->failed_gen = failed_gen;
     ov->kept_gen = rolled_back_gen;
+    ov->tick = g_rt.history_total;
     snprintf(ov->title, sizeof(ov->title),
              "CAUGHT TRAP   (gen %d  ->  rolled back to gen %d)", failed_gen, rolled_back_gen);
 
     const char *fault_msg = g_bt_msg[0] ? g_bt_msg : "Runtime exception";
+    if (fault_msg[0] == '^') {
+        const char *end = strchr(fault_msg + 1, '^');
+        if (end && end[1]) fault_msg = end + 1;
+    }
+    snprintf(ov->kind, sizeof(ov->kind), "%s",
+             strncmp(fault_msg, "BCHECK:", 7) == 0 ? "bounds" : "runtime");
     const char *hit_file = NULL;
     int hit_line = 0;
     const char *hit_func = NULL;
@@ -361,12 +375,14 @@ void jit_record_and_emit_crash(int failed_gen, int rolled_back_gen) {
         }
     }
 
+    if (hit_func) snprintf(ov->func, sizeof(ov->func), "%s", hit_func);
+    snprintf(ov->raw_msg, sizeof(ov->raw_msg), "%s", fault_msg);
     if (hit_file && hit_line > 0) {
         snprintf(ov->summary, sizeof(ov->summary),
-                 "%.80s  in %.48s()  at %.96s:%d", fault_msg, hit_func, hit_file, hit_line);
-        load_source_snippet(ov, hit_file, hit_line);
+                 "%.240s in %.48s() at %.80s:%d", fault_msg, hit_func, hit_file, hit_line);
+        jit_load_source_snippet(ov, hit_file, hit_line);
     } else {
-        snprintf(ov->summary, sizeof(ov->summary), "%.240s", fault_msg);
+        snprintf(ov->summary, sizeof(ov->summary), "%.360s", fault_msg);
     }
 
     FILE *outs[2] = { stderr, g_rt.status_fp };
@@ -1128,6 +1144,7 @@ static void release_module(void *handle, int fd) {
 void jit_close_module(void) {
     if (!guest_module) return;
     g_rt.procs = (PluginProcs){0};
+    g_rt.guest_mod_load = g_rt.guest_mod_lo = g_rt.guest_mod_hi = 0;
     guest_bound_reg = NULL;
     release_module(guest_module, guest_module_fd);
     guest_module = NULL;
@@ -1195,6 +1212,7 @@ int jit_activate_module(int fd, const char *schema, int initial, char *err, size
     guest_module = handle;
     guest_module_fd = fd;
     guest_bound_reg = reg;
+    module_bounds(handle, &g_rt.guest_mod_load, &g_rt.guest_mod_lo, &g_rt.guest_mod_hi);
     g_rt.use_bounds = desc->bounds;
     g_rt.procs = next;
     g_rt.active_gen = ++g_next_gen;

@@ -1,6 +1,6 @@
 # Host-compiled single-plugin Guest
 
-Default Linux split mode now uses the Host compiler and sealed module transfer for apps and probes. The Guest validates descriptors and migrates state before replacing the active module. Compile errors retain the active generation. Reload rebuilds even without `force` and clears probes. Eval remains exclusive to `--no-split`. Production bounds reports may lack source lines; the probe's external symbolizer is not yet integrated. This is crash isolation, not a sandbox.
+Default Linux split mode now uses the Host compiler and sealed module transfer for apps and probes. The Guest validates descriptors and migrates state before replacing the active module. Compile errors retain the active generation. Reload rebuilds even without `force` and clears probes. Eval remains exclusive to `--no-split`. Production split bounds and fatal signal reports (SIGSEGV, SIGFPE, SIGBUS, SIGABRT) now retain generation-indexed sealed module FDs on the Host and symbolize module-relative call stacks externally via bounded `addr2line` (`fork`/`exec`/`poll`, no shell), enriching faults with source snippets, region/AppState-field analysis, and triggering input context (`fault` command and `ERR runtime_crash`). This is crash isolation, not a sandbox.
 
 ## Sequence
 1. Keep the tested recovery work as a separate checkpoint.

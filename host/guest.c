@@ -26,6 +26,9 @@
 #include <sys/socket.h>
 #include <sys/wait.h>
 #include <fcntl.h>
+#if defined(__linux__)
+#include <ucontext.h>
+#endif
 
 /* The Guest writes staging before its IPC acknowledgement and cannot start
    another step until the Host sends it. The committed copy is never shared. */
@@ -193,53 +196,153 @@ static void crash_copy_str(char *dst, size_t cap, const char *src) {
     dst[i] = '\0';
 }
 
-void crash_report_write_bounds(const char *file, int line, const char *func, const char *msg) {
+static void crash_populate_regions(CrashReport *cr) {
+    cr->gen         = (uint32)g_rt.active_gen;
+    cr->tick        = g_rt.committed_tick + 1;
+    cr->state_addr  = (uint64)(uintptr_t)g_rt.app_state;
+    cr->state_bytes = (uint64)g_rt.app_state_sz;
+    cr->app_addr    = (uint64)(uintptr_t)&g_rt.app;
+    cr->app_bytes   = (uint64)sizeof(g_rt.app);
+    cr->arena_addr  = (uint64)(uintptr_t)g_rt.frame_arena.base;
+    cr->arena_bytes = (uint64)g_rt.frame_arena.cap;
+}
+
+void crash_report_write_bounds_ex(const char *file, int line, const char *func, const char *msg,
+                                  uint64 fault_addr, uint64 access_size,
+                                  uint64 region_lo, uint64 region_hi,
+                                  const CrashFrame *frames, int frame_count) {
     CrashReport *cr = g_rt.crash_report;
     if (!cr) return;
     crash_begin_write();
     cr->kind = 1;
+    cr->sig = 0;
+    cr->si_code = 0;
     cr->line = line;
     crash_copy_str(cr->file, sizeof(cr->file), file);
     crash_copy_str(cr->func, sizeof(cr->func), func);
     crash_copy_str(cr->msg, sizeof(cr->msg), msg);
-    cr->gen = (uint32)g_rt.active_gen;
-    cr->state_bytes = (uint64)g_rt.app_state_sz;
-    cr->magic = CRASH_REPORT_MAGIC;
-    /* Backtrace frames are in jit_host globals (g_bt_frames) — snapshot via
-       accessor below when available; bounds cb already captured them. */
+    cr->fault_addr  = fault_addr;
+    cr->access_size = access_size;
+    cr->region_lo   = region_lo;
+    cr->region_hi   = region_hi;
+    crash_populate_regions(cr);
+    cr->frame_count = 0;
+    if (frames && frame_count > 0) {
+        int n = frame_count < CRASH_BT_MAX ? frame_count : CRASH_BT_MAX;
+        memcpy(cr->frames, frames, (size_t)n * sizeof(CrashFrame));
+        cr->frame_count = n;
+    }
     extern int guest_bt_snapshot(char out[][128], int max);
     cr->bt_count = guest_bt_snapshot(cr->bt, CRASH_BT_MAX);
+    cr->magic = CRASH_REPORT_MAGIC;
     crash_end_write();
 }
 
-static void guest_fatal_handler(int sig) {
+void crash_report_write_bounds(const char *file, int line, const char *func, const char *msg) {
+    crash_report_write_bounds_ex(file, line, func, msg, 0, 0, 0, 0, NULL, 0);
+}
+
+static const char *signal_name_safe(int sig) {
+    switch (sig) {
+        case SIGSEGV: return "SIGSEGV (segmentation fault)";
+        case SIGBUS:  return "SIGBUS (bus error)";
+        case SIGABRT: return "SIGABRT (aborted)";
+        case SIGFPE:  return "SIGFPE (arithmetic exception)";
+        default:      return "fatal signal";
+    }
+}
+
+static void record_signal_frame(CrashFrame *cf, uintptr_t pc, uintptr_t mod_load,
+                                uintptr_t mod_lo, uintptr_t mod_hi) {
+    cf->raw_pc = (uint64)pc;
+    cf->func[0] = '\0';
+    cf->file[0] = '\0';
+    cf->line = 0;
+    if (mod_hi > mod_lo && pc >= mod_lo && pc < mod_hi) {
+        cf->is_module = 1;
+        cf->module_offset = (uint64)(pc - mod_load);
+    } else {
+        cf->is_module = 0;
+        cf->module_offset = 0;
+    }
+}
+
+static void guest_fatal_sigaction(int sig, siginfo_t *si, void *uctx) {
     CrashReport *cr = g_rt.crash_report;
     if (cr) {
+        uintptr_t mod_load = g_rt.guest_mod_load;
+        uintptr_t mod_lo   = g_rt.guest_mod_lo;
+        uintptr_t mod_hi   = g_rt.guest_mod_hi;
+        uintptr_t rip = 0, rbp = 0;
+#if defined(__linux__) && defined(__x86_64__)
+        if (uctx) {
+            const ucontext_t *uc = (const ucontext_t *)uctx;
+            rip = (uintptr_t)uc->uc_mcontext.gregs[REG_RIP];
+            rbp = (uintptr_t)uc->uc_mcontext.gregs[REG_RBP];
+        }
+#else
+        (void)uctx;
+#endif
         crash_begin_write();
         cr->kind = (sig == SIGBUS) ? 3 : (sig == SIGABRT) ? 4 : (sig == SIGFPE) ? 5 : 2;
+        cr->sig = sig;
+        cr->si_code = si ? si->si_code : 0;
         cr->line = 0;
         crash_copy_str(cr->file, sizeof(cr->file), g_rt.app_c_path);
         crash_copy_str(cr->func, sizeof(cr->func), "signal");
-        crash_copy_str(cr->msg, sizeof(cr->msg), strsignal(sig) ? strsignal(sig) : "fatal signal");
-        cr->gen = (uint32)g_rt.active_gen;
-        cr->state_bytes = (uint64)g_rt.app_state_sz;
+        crash_copy_str(cr->msg, sizeof(cr->msg), signal_name_safe(sig));
+        cr->fault_addr = si ? (uint64)(uintptr_t)si->si_addr : 0;
+        cr->access_size = 0;
+        cr->region_lo = 0;
+        cr->region_hi = 0;
+        crash_populate_regions(cr);
+        cr->frame_count = 0;
+        cr->bt_count = 0;
+        if (rip) {
+            record_signal_frame(&cr->frames[0], rip, mod_load, mod_lo, mod_hi);
+            cr->frame_count = 1;
+        }
         cr->magic = CRASH_REPORT_MAGIC;
-        /* Best-effort backtrace: libtcc frames are in g_bt_* globals. */
-        extern int guest_bt_snapshot(char out[][128], int max);
-        cr->bt_count = guest_bt_snapshot(cr->bt, CRASH_BT_MAX);
+        /* Commit frame 0 BEFORE walking callers in case RBP is corrupt. */
         crash_end_write();
+
+        void **frame = (void **)rbp;
+        for (int i = 0; frame && i < CRASH_BT_MAX - 1 && cr->frame_count < CRASH_BT_MAX; i++) {
+            uintptr_t faddr = (uintptr_t)frame;
+            if (faddr < 4096 || (faddr & (sizeof(void *) - 1)) != 0) break;
+            uintptr_t next = (uintptr_t)frame[0];
+            uintptr_t ret  = (uintptr_t)frame[1];
+            if (ret > 1) {
+                crash_begin_write();
+                record_signal_frame(&cr->frames[cr->frame_count], ret - 1, mod_load, mod_lo, mod_hi);
+                cr->frame_count++;
+                crash_end_write();
+            }
+            if (!next || (next & (sizeof(void *) - 1)) != 0) break;
+            uintptr_t step = next - faddr;
+            if (step < 2 * sizeof(void *) || step > 65536) break;
+            frame = (void **)next;
+        }
     }
     _exit(GUEST_EXIT_CRASH);
 }
 
-void crash_report_write_signal(int sig) { guest_fatal_handler(sig); }
+void crash_report_write_signal(int sig) { guest_fatal_sigaction(sig, NULL, NULL); }
+
+static unsigned char g_guest_altstack[32768];
 
 void guest_install_crash_handlers(void) {
+    stack_t ss;
+    ss.ss_sp = g_guest_altstack;
+    ss.ss_size = sizeof(g_guest_altstack);
+    ss.ss_flags = 0;
+    sigaltstack(&ss, NULL);
+
     struct sigaction sa;
     memset(&sa, 0, sizeof(sa));
-    sa.sa_handler = guest_fatal_handler;
+    sa.sa_sigaction = guest_fatal_sigaction;
     sigemptyset(&sa.sa_mask);
-    sa.sa_flags = 0;
+    sa.sa_flags = SA_SIGINFO | SA_ONSTACK;
     sigaction(SIGSEGV, &sa, NULL);
     sigaction(SIGBUS, &sa, NULL);
     sigaction(SIGABRT, &sa, NULL);
@@ -902,28 +1005,414 @@ static int wait_frame(unsigned char **payload, uint32 *len, int replay) {
     }
 }
 
+static const char *crash_kind_name(int kind) {
+    switch (kind) {
+        case 1:  return "bounds";
+        case 2:  return "SIGSEGV";
+        case 3:  return "SIGBUS";
+        case 4:  return "SIGABRT";
+        case 5:  return "SIGFPE";
+        default: return "exit";
+    }
+}
+
+static void describe_appstate_field(const char *schema, uint64 state_bytes, int64 off,
+                                    char *out, size_t cap) {
+    if (!out || !cap) return;
+    out[0] = '\0';
+    if (!schema || !schema[0] || state_bytes == 0) return;
+    MarshalHandleHeader *h = marshal_parser_from_c_code((char *)schema, 0, TRUE);
+    if (!h) return;
+    size_t offset = 0, total = 0;
+    uint count = 0;
+    MarshalStructMembersHandle mh;
+    marshal_struct_iterator(h, &offset, NULL, NULL, &total, NULL, &count, &mh);
+    if (count == 0 || total != (size_t)state_bytes) { marshal_handle_free(h); return; }
+    MarshalStructMember *fields = (MarshalStructMember *)calloc(count, sizeof(*fields));
+    if (!fields) { marshal_handle_free(h); return; }
+    marshal_struct_members(mh, fields, count, 0);
+
+    size_t pos = 0;
+    const MarshalStructMember *picked = NULL;
+    size_t picked_lo = 0, picked_hi = 0, picked_elem = 0;
+    const char *label = "field";
+    for (uint i = 0; i < count; i++) {
+        size_t w = marshal_type_sizeof(h, fields[i].type);
+        if (!w || !fields[i].vector || fields[i].vector > ((size_t)state_bytes - pos) / w) {
+            picked = NULL;
+            break;
+        }
+        size_t lo = pos;
+        size_t hi = pos + w * fields[i].vector;
+        if (off >= (int64)lo && off < (int64)hi) {
+            picked = &fields[i]; picked_lo = lo; picked_hi = hi; picked_elem = w;
+            label = "field";
+            break;
+        }
+        if (off < 0 && i == 0) {
+            picked = &fields[i]; picked_lo = lo; picked_hi = hi; picked_elem = w;
+            label = "first_field";
+            break;
+        }
+        if (off >= (int64)state_bytes && i + 1 == count) {
+            picked = &fields[i]; picked_lo = lo; picked_hi = hi; picked_elem = w;
+            label = "last_field";
+        }
+        pos = hi;
+    }
+    if (picked) {
+        if (picked->vector > 1) {
+            if (!strcmp(label, "field") && picked_elem > 0) {
+                size_t idx = (size_t)(off - (int64)picked_lo) / picked_elem;
+                snprintf(out, cap, "%s=%s[%zu/%u] @%zu..%zu",
+                         label, picked->name, idx, (unsigned)picked->vector, picked_lo, picked_hi);
+            } else {
+                snprintf(out, cap, "%s=%s[%u] @%zu..%zu",
+                         label, picked->name, (unsigned)picked->vector, picked_lo, picked_hi);
+            }
+        } else {
+            snprintf(out, cap, "%s=%s @%zu..%zu", label, picked->name, picked_lo, picked_hi);
+        }
+    }
+    free(fields);
+    marshal_handle_free(h);
+}
+
+static const char *match_known_region(const CrashReport *cr, uint64 lo, uint64 hi,
+                                      uint64 *base_out, uint64 *size_out) {
+    struct { const char *name; uint64 addr; uint64 sz; } known[3] = {
+        { "AppState",   cr->state_addr, cr->state_bytes },
+        { "App",        cr->app_addr,   cr->app_bytes   },
+        { "FrameArena", cr->arena_addr, cr->arena_bytes },
+    };
+    for (int i = 0; i < 3; i++) {
+        if (!known[i].addr || !known[i].sz) continue;
+        uint64 klo = known[i].addr, khi = klo + known[i].sz - 1;
+        if (lo >= klo && hi <= khi) {
+            if (base_out) *base_out = klo;
+            if (size_out) *size_out = known[i].sz;
+            return known[i].name;
+        }
+    }
+    return NULL;
+}
+
+static const char *describe_si_code(int sig, int code) {
+    if (sig == SIGSEGV) {
+        if (code == SEGV_MAPERR) return "unmapped address (SEGV_MAPERR)";
+        if (code == SEGV_ACCERR) return "permission denied (SEGV_ACCERR)";
+    } else if (sig == SIGFPE) {
+        if (code == FPE_INTDIV) return "integer divide by zero (FPE_INTDIV)";
+        if (code == FPE_INTOVF) return "integer overflow (FPE_INTOVF)";
+        if (code == FPE_FLTDIV) return "floating-point divide by zero (FPE_FLTDIV)";
+    } else if (sig == SIGBUS) {
+        if (code == BUS_ADRALN) return "misaligned access (BUS_ADRALN)";
+        if (code == BUS_ADRERR) return "invalid physical address (BUS_ADRERR)";
+    }
+    return NULL;
+}
+
+static void format_fault_analysis(const CrashReport *cr, char *out, size_t cap) {
+    if (!out || !cap) return;
+    out[0] = '\0';
+    if (!cr || cr->magic != CRASH_REPORT_MAGIC) return;
+
+    if (cr->kind == 1) {
+        if (cr->region_lo && cr->region_hi >= cr->region_lo) {
+            uint64 reg_size = cr->region_hi - cr->region_lo + 1;
+            uint64 kbase = 0, ksize = 0;
+            const char *rname = match_known_region(cr, cr->region_lo, cr->region_hi, &kbase, &ksize);
+            if (!rname) rname = "local/other";
+            int64 off = (int64)(cr->fault_addr - cr->region_lo);
+            char oob[96] = "";
+            if (cr->fault_addr > cr->region_hi) {
+                uint64 past = cr->fault_addr - (cr->region_hi + 1);
+                snprintf(oob, sizeof(oob), "+%lluB past end", (unsigned long long)past);
+            } else if (cr->fault_addr < cr->region_lo) {
+                uint64 before = cr->region_lo - cr->fault_addr;
+                snprintf(oob, sizeof(oob), "-%lluB before start", (unsigned long long)before);
+            } else if (cr->access_size > 0 && cr->fault_addr + cr->access_size - 1 > cr->region_hi) {
+                uint64 past = (cr->fault_addr + cr->access_size - 1) - cr->region_hi;
+                snprintf(oob, sizeof(oob), "straddles end by %lluB", (unsigned long long)past);
+            }
+            char fhint[128] = "";
+            if (!strcmp(rname, "AppState")) {
+                describe_appstate_field(runner_schema, cr->state_bytes,
+                                        (int64)(cr->fault_addr - cr->state_addr), fhint, sizeof(fhint));
+            }
+            if (fhint[0] && oob[0])
+                snprintf(out, cap, "region=%s (%lluB) access=%lluB offset=%+lld (%s; %s)",
+                         rname, (unsigned long long)reg_size, (unsigned long long)cr->access_size,
+                         (long long)off, oob, fhint);
+            else if (oob[0])
+                snprintf(out, cap, "region=%s (%lluB) access=%lluB offset=%+lld (%s)",
+                         rname, (unsigned long long)reg_size, (unsigned long long)cr->access_size,
+                         (long long)off, oob);
+            else
+                snprintf(out, cap, "region=%s (%lluB) access=%lluB offset=%+lld",
+                         rname, (unsigned long long)reg_size, (unsigned long long)cr->access_size,
+                         (long long)off);
+        } else if (cr->fault_addr < 4096) {
+            snprintf(out, cap, "invalid/NULL pointer 0x%llx (access=%lluB)",
+                     (unsigned long long)cr->fault_addr, (unsigned long long)cr->access_size);
+        } else {
+            snprintf(out, cap, "invalid pointer 0x%llx (access=%lluB)",
+                     (unsigned long long)cr->fault_addr, (unsigned long long)cr->access_size);
+        }
+        return;
+    }
+
+    const char *reason = describe_si_code(cr->sig, cr->si_code);
+    char addr_desc[160] = "";
+    if (cr->kind == 2 || cr->kind == 3) {
+        if (cr->fault_addr == 0) {
+            snprintf(addr_desc, sizeof(addr_desc), "addr=0x0 (NULL dereference)");
+        } else if (cr->fault_addr < 4096) {
+            snprintf(addr_desc, sizeof(addr_desc), "addr=0x%llx (NULL+%llu struct/array offset)",
+                     (unsigned long long)cr->fault_addr, (unsigned long long)cr->fault_addr);
+        } else {
+            const char *near = NULL;
+            int64 rel = 0;
+            uint64 rsz = 0;
+            struct { const char *name; uint64 addr; uint64 sz; } known[3] = {
+                { "AppState",   cr->state_addr, cr->state_bytes },
+                { "App",        cr->app_addr,   cr->app_bytes   },
+                { "FrameArena", cr->arena_addr, cr->arena_bytes },
+            };
+            for (int i = 0; i < 3; i++) {
+                if (!known[i].addr || !known[i].sz) continue;
+                int64 d = (int64)(cr->fault_addr - known[i].addr);
+                if (d >= -(int64)MB(1) && d <= (int64)(known[i].sz + MB(1))) {
+                    near = known[i].name; rel = d; rsz = known[i].sz;
+                    break;
+                }
+            }
+            if (near) {
+                snprintf(addr_desc, sizeof(addr_desc), "addr=0x%llx (%s%+lld, region=%lluB)",
+                         (unsigned long long)cr->fault_addr, near, (long long)rel, (unsigned long long)rsz);
+            } else {
+                snprintf(addr_desc, sizeof(addr_desc), "addr=0x%llx", (unsigned long long)cr->fault_addr);
+            }
+        }
+    }
+    if (reason && addr_desc[0]) snprintf(out, cap, "%s; %s", reason, addr_desc);
+    else if (reason) snprintf(out, cap, "%s", reason);
+    else if (addr_desc[0]) snprintf(out, cap, "%s", addr_desc);
+}
+
+static void format_trigger_context(U64 tick, char *out, size_t cap) {
+    if (!out || !cap) return;
+    out[0] = '\0';
+    if (g_rt.history_len <= 0 || g_rt.history_total == 0) {
+        if (tick) snprintf(out, cap, "tick=%llu", (unsigned long long)tick);
+        return;
+    }
+    int last = (g_rt.history_head + INPUT_HISTORY_MAX - 1) % INPUT_HISTORY_MAX;
+    const FrameInput *in = &g_rt.history_ring[last];
+    U64 t = tick ? tick : g_rt.history_total;
+    int pos = snprintf(out, cap, "tick=%llu dt=%.1fms", (unsigned long long)t, (double)in->dt * 1000.0);
+    int any = 0;
+    if (in->mouse_went_down || in->mouse_went_up || in->mouse_held) {
+        pos += snprintf(out + pos, pos < (int)cap ? cap - (size_t)pos : 0,
+                        " mouse=(%.0f,%.0f) down=0x%x held=0x%x",
+                        (double)in->mouse_x, (double)in->mouse_y,
+                        (unsigned)in->mouse_went_down, (unsigned)in->mouse_held);
+        any = 1;
+    }
+    if (in->wheel_x != 0.0f || in->wheel_y != 0.0f) {
+        pos += snprintf(out + pos, pos < (int)cap ? cap - (size_t)pos : 0,
+                        " wheel=(%.1f,%.1f)", (double)in->wheel_x, (double)in->wheel_y);
+        any = 1;
+    }
+    char keys[48] = "";
+    size_t kw = 0;
+    for (int k = 1; k < 128 && kw + 4 < sizeof(keys); k++) {
+        if (!platform_key_mask_get(in->keys_went_down, k)) continue;
+        if (kw) keys[kw++] = ',';
+        if (k >= 33 && k <= 126) keys[kw++] = (char)k;
+        else kw += (size_t)snprintf(keys + kw, sizeof(keys) - kw, "#%d", k);
+    }
+    if (kw) {
+        keys[kw] = '\0';
+        pos += snprintf(out + pos, pos < (int)cap ? cap - (size_t)pos : 0, " keys_down=%s", keys);
+        any = 1;
+    }
+    if (in->text_len > 0) {
+        U32 n = in->text_len < 24 ? in->text_len : 24;
+        pos += snprintf(out + pos, pos < (int)cap ? cap - (size_t)pos : 0, " text=\"%.*s\"", (int)n, (const char *)in->text);
+        any = 1;
+    }
+    if (in->resized) {
+        pos += snprintf(out + pos, pos < (int)cap ? cap - (size_t)pos : 0,
+                        " resized=%dx%d", in->screen_w, in->screen_h);
+        any = 1;
+    }
+    if (!any) {
+        snprintf(out + pos, pos < (int)cap ? cap - (size_t)pos : 0, " input=none");
+    }
+}
+
+void host_format_fault_report(FILE *out, const char *header_line) {
+    const CrashOverlay *ov = &g_rt.overlay;
+    if (header_line && header_line[0]) fprintf(out, "%s\n", header_line);
+    if (ov->raw_msg[0]) fprintf(out, "  msg: %s\n", ov->raw_msg);
+    else if (ov->summary[0]) fprintf(out, "  msg: %s\n", ov->summary);
+    if (ov->analysis[0]) fprintf(out, "  analysis: %s\n", ov->analysis);
+    if (ov->trigger[0]) fprintf(out, "  trigger: %s\n", ov->trigger);
+    if (ov->snippet_count > 0) {
+        fprintf(out, "  code:\n");
+        for (int i = 0; i < ov->snippet_count; i++) {
+            int ln = ov->snippet_line_no[i];
+            fprintf(out, "  %s %4d | %s\n",
+                    ln == ov->src_line ? ">" : " ", ln, ov->snippet[i]);
+        }
+    }
+    if (ov->bt_count > 0) {
+        fprintf(out, "  bt:\n");
+        int limit = ov->bt_count < 8 ? ov->bt_count : 8;
+        for (int i = 0; i < limit; i++) {
+            fprintf(out, "    %s\n", ov->bt_lines[i]);
+        }
+    }
+    if (ov->is_runtime_crash) {
+        if (ov->src_file[0] && ov->src_line > 0)
+            fprintf(out, "  next: inspect state | diff state | edit %s:%d then reload\n",
+                    ov->src_file, ov->src_line);
+        else
+            fprintf(out, "  next: inspect state | diff state | edit %s then reload\n",
+                    g_rt.app_c_path[0] ? g_rt.app_c_path : "app.c");
+    }
+}
+
 static void fill_overlay_from_report(const CrashReport *cr, int status) {
     CrashOverlay *ov = &g_rt.overlay;
     memset(ov, 0, sizeof(*ov));
     ov->active = 1;
     ov->is_runtime_crash = 1;
-    ov->failed_gen = (int)cr->gen;
+    ov->failed_gen = (cr && cr->gen) ? (int)cr->gen : g_rt.active_gen;
     ov->kept_gen = g_rt.active_gen;
+    ov->tick = (cr && cr->tick) ? cr->tick : g_rt.history_total;
+    snprintf(ov->kind, sizeof(ov->kind), "%s",
+             (cr && cr->magic == CRASH_REPORT_MAGIC) ? crash_kind_name(cr->kind) : "exit");
     snprintf(ov->title, sizeof(ov->title), "GUEST CRASH (exit %d) — host alive", status);
-    if (cr->magic == CRASH_REPORT_MAGIC && cr->msg[0]) {
-        snprintf(ov->summary, sizeof(ov->summary), "%s in %s() at %s:%d",
-                 cr->msg, cr->func, cr->file, cr->line);
-        snprintf(ov->src_file, sizeof(ov->src_file), "%s", cr->file);
-        ov->src_line = cr->line;
+
+    const char *best_file = (cr && cr->file[0]) ? cr->file : g_rt.app_c_path;
+    const char *best_func = (cr && cr->func[0]) ? cr->func : "?";
+    int best_line = (cr && cr->line > 0) ? cr->line : 0;
+
+    if (cr && cr->magic == CRASH_REPORT_MAGIC) {
+        int fc = cr->frame_count;
+        if (fc > CRASH_BT_MAX) fc = CRASH_BT_MAX;
+#ifdef USE_LIBTCC_JIT
+        uint64 mod_offs[CRASH_BT_MAX];
+        int mod_idx[CRASH_BT_MAX];
+        int mod_count = 0;
+        ModuleLocation locs[CRASH_BT_MAX];
+        memset(locs, 0, sizeof(locs));
+        for (int i = 0; i < fc; i++) {
+            if (cr->frames[i].is_module && cr->frames[i].module_offset != 0) {
+                mod_offs[mod_count] = cr->frames[i].module_offset;
+                mod_idx[mod_count]  = i;
+                mod_count++;
+            }
+        }
+        ModuleLocation sym_by_frame[CRASH_BT_MAX];
+        memset(sym_by_frame, 0, sizeof(sym_by_frame));
+        if (mod_count > 0) {
+            int gen_for_sym = cr->gen ? (int)cr->gen : g_rt.active_gen;
+            module_symbolize(gen_for_sym, mod_offs, mod_count, locs);
+            for (int m = 0; m < mod_count; m++) {
+                sym_by_frame[mod_idx[m]] = locs[m];
+            }
+        }
+#endif
+        int have_primary = 0;
+        int saw_module = 0;
+        for (int i = 0; i < fc && ov->bt_count < MAX_BT_FRAMES; i++) {
+            const CrashFrame *cf = &cr->frames[i];
+            /* Stop once the call stack leaves the guest module into Host/Guest harness frames. */
+            if (saw_module && !cf->is_module) break;
+            if (cf->is_module) saw_module = 1;
+            const char *fn = cf->func[0] ? cf->func : "?";
+            const char *fl = cf->file[0] ? cf->file : "";
+            int ln = cf->line;
+#ifdef USE_LIBTCC_JIT
+            if (sym_by_frame[i].func[0]) fn = sym_by_frame[i].func;
+            if (sym_by_frame[i].file[0] && sym_by_frame[i].line > 0) {
+                fl = sym_by_frame[i].file;
+                ln = sym_by_frame[i].line;
+            }
+#endif
+            if (!have_primary && cf->is_module && (ln > 0 || (fn[0] && strcmp(fn, "?") != 0))) {
+                if (fl[0] && ln > 0) { best_file = fl; best_line = ln; }
+                if (fn[0] && strcmp(fn, "?") != 0) best_func = fn;
+                have_primary = 1;
+            }
+            if (cf->is_module) {
+                if (fl[0] && ln > 0)
+                    snprintf(ov->bt_lines[ov->bt_count++], sizeof(ov->bt_lines[0]),
+                             "#%d %.64s() at %.120s:%d (mod+0x%llx)",
+                             i, fn, fl, ln, (unsigned long long)cf->module_offset);
+                else
+                    snprintf(ov->bt_lines[ov->bt_count++], sizeof(ov->bt_lines[0]),
+                             "#%d %.64s() (mod+0x%llx)",
+                             i, fn, (unsigned long long)cf->module_offset);
+            } else {
+                if (fl[0] && ln > 0)
+                    snprintf(ov->bt_lines[ov->bt_count++], sizeof(ov->bt_lines[0]),
+                             "#%d %.64s() at %.120s:%d (0x%llx)",
+                             i, fn, fl, ln, (unsigned long long)cf->raw_pc);
+                else if (fn[0] && strcmp(fn, "?") != 0)
+                    snprintf(ov->bt_lines[ov->bt_count++], sizeof(ov->bt_lines[0]),
+                             "#%d %.120s (0x%llx)", i, fn, (unsigned long long)cf->raw_pc);
+                else
+                    snprintf(ov->bt_lines[ov->bt_count++], sizeof(ov->bt_lines[0]),
+                             "#%d 0x%llx", i, (unsigned long long)cf->raw_pc);
+            }
+        }
+        if (ov->bt_count == 0) {
+            for (int i = 0; i < cr->bt_count && i < CRASH_BT_MAX && ov->bt_count < MAX_BT_FRAMES; i++) {
+                snprintf(ov->bt_lines[ov->bt_count++], sizeof(ov->bt_lines[0]), "%s", cr->bt[i]);
+            }
+        }
+
+        snprintf(ov->func, sizeof(ov->func), "%s", best_func);
+        if (best_file[0] && best_line > 0) {
+            jit_load_source_snippet(ov, best_file, best_line);
+        } else {
+            snprintf(ov->src_file, sizeof(ov->src_file), "%s", best_file);
+            ov->src_line = best_line;
+        }
+        format_fault_analysis(cr, ov->analysis, sizeof(ov->analysis));
+        format_trigger_context(ov->tick, ov->trigger, sizeof(ov->trigger));
+
+        const char *msg = cr->msg[0] ? cr->msg : crash_kind_name(cr->kind);
+        snprintf(ov->raw_msg, sizeof(ov->raw_msg), "%s", msg);
+        if (ov->src_line > 0)
+            snprintf(ov->summary, sizeof(ov->summary), "%.220s in %.48s() at %.90s:%d",
+                     msg, ov->func, ov->src_file, ov->src_line);
+        else
+            snprintf(ov->summary, sizeof(ov->summary), "%.220s in %.48s() at %.90s",
+                     msg, ov->func, ov->src_file);
     } else {
         snprintf(ov->summary, sizeof(ov->summary), "Guest exited (status %d) — no crash report", status);
+        format_trigger_context(ov->tick, ov->trigger, sizeof(ov->trigger));
     }
-    for (int i = 0; i < cr->bt_count && i < CRASH_BT_MAX && ov->bt_count < MAX_BT_FRAMES; i++) {
-        snprintf(ov->bt_lines[ov->bt_count++], sizeof(ov->bt_lines[0]), "%s", cr->bt[i]);
+
+    char line[768];
+    if (ov->analysis[0]) {
+        snprintf(line, sizeof(line), "GUEST_CRASH gen=%d kind=%s tick=%llu loc=%s:%d func=%s analysis=\"%s\" msg=%s",
+                 ov->failed_gen, ov->kind, (unsigned long long)ov->tick,
+                 ov->src_file[0] ? ov->src_file : "?", ov->src_line,
+                 ov->func[0] ? ov->func : "?", ov->analysis,
+                 (cr && cr->msg[0]) ? cr->msg : ov->summary);
+    } else {
+        snprintf(line, sizeof(line), "GUEST_CRASH gen=%d kind=%s tick=%llu loc=%s:%d func=%s msg=%s",
+                 ov->failed_gen, ov->kind, (unsigned long long)ov->tick,
+                 ov->src_file[0] ? ov->src_file : "?", ov->src_line,
+                 ov->func[0] ? ov->func : "?",
+                 (cr && cr->msg[0]) ? cr->msg : ov->summary);
     }
-    char line[512];
-    snprintf(line, sizeof(line), "GUEST_CRASH gen=%u file=%s:%d func=%s msg=%s",
-             cr->gen, cr->file, cr->line, cr->func, cr->msg);
     platform_emit_status(line);
 }
 
@@ -942,11 +1431,11 @@ static int compile_app_module(char **schema, char *err, size_t cap) {
     return fd;
 }
 
-/* The marker is separate from the frame so read() never consumes SCM_RIGHTS. */
+/* The marker is separate from the frame so read() never consumes SCM_RIGHTS.
+   Caller owns fd and either retains it for symbolization or closes it. */
 static int send_candidate(int sock, uint32 type, const void *data, uint32 len, int fd) {
     int rc = ipc_send_timeout(sock, type, data, len, 2000);
     if (rc == 0) rc = module_send(sock, fd);
-    close(fd);
     if (rc < 0) shutdown(sock, SHUT_RDWR);
     return rc;
 }
@@ -1006,21 +1495,27 @@ static int spawn_guest(void) {
     if (send_project(projects.initial) < 0) { free(schema); close(fd); return -1; }
     int sent = send_candidate(sv[0], GMSG_MODULE, schema, (uint32)strlen(schema), fd);
     free(schema);
-    if (sent < 0) return -1;
+    if (sent < 0) { close(fd); return -1; }
     /* Drain initial STATUS lines (COMPILE_OK / ERR) with a short deadline. */
     struct pollfd pfd; pfd.fd = sv[0]; pfd.events = POLLIN; pfd.revents = 0;
     while (poll(&pfd, 1, 2000) > 0 && (pfd.revents & POLLIN)) {
         uint32 t = 0, l = 0; unsigned char *pl = NULL;
-        if (ipc_recv_timeout(sv[0], &t, &pl, &l, 2000) < 0) return -1;
+        if (ipc_recv_timeout(sv[0], &t, &pl, &l, 2000) < 0) { close(fd); return -1; }
         if (t == GMSG_STATUS && pl) {
             pl[l < 60000 ? l : 60000] = 0;
             platform_emit_status((const char *)pl);
-            if (sscanf((char *)pl, "COMPILE_OK gen=%d", &g_rt.active_gen) == 1) { free(pl); jit_start_bg_clang(g_rt.active_gen); return 0; }
-            if (strstr((const char *)pl, "ERR ")) { free(pl); return -1; }
+            if (sscanf((char *)pl, "COMPILE_OK gen=%d", &g_rt.active_gen) == 1) {
+                module_artifact_retain(g_rt.active_gen, fd);
+                free(pl);
+                jit_start_bg_clang(g_rt.active_gen);
+                return 0;
+            }
+            if (strstr((const char *)pl, "ERR ")) { free(pl); close(fd); return -1; }
         }
         free(pl);
         pfd.revents = 0;
     }
+    close(fd);
     return -1;
 }
 
@@ -1316,6 +1811,7 @@ int host_supervisor_rpc(const char *packet, char *reply, size_t cap) {
     }
     int reload = !strcmp(packet, "reload") || !strcmp(packet, "reload force");
     int sent;
+    int pending_fd = -1;
     char candidate_schema[sizeof(runner_schema)];
 #ifdef USE_LIBTCC_JIT
     char err[4096] = "";
@@ -1329,6 +1825,8 @@ int host_supervisor_rpc(const char *packet, char *reply, size_t cap) {
         strcpy(candidate_schema, schema);
         sent = send_candidate(g_rt.guest_ipc_fd, GMSG_MODULE, schema, (uint32)strlen(schema), fd);
         free(schema);
+        if (sent == 0) pending_fd = fd;
+        else close(fd);
     } else if (!strncmp(packet, "probe set ", 10)) {
         const char *code = packet + 10;
         int32 args[2];
@@ -1350,22 +1848,28 @@ int host_supervisor_rpc(const char *packet, char *reply, size_t cap) {
             return 1;
         }
         sent = send_candidate(g_rt.guest_ipc_fd, GMSG_PROBE_MODULE, args, sizeof(args), fd);
+        close(fd);
     } else
 #endif
     {
         sent = ipc_send_timeout(g_rt.guest_ipc_fd, GMSG_GENERIC, packet, (uint32)strlen(packet), 2000);
     }
     if (sent < 0) {
+        if (pending_fd >= 0) close(pending_fd);
         snprintf(reply, cap, "ERR guest_unavailable (send failed)\n");
         return 0;
     }
     uint32 t = 0, l = 0; unsigned char *pl = NULL;
     if (ipc_recv_timeout(g_rt.guest_ipc_fd, &t, &pl, &l, 5000) < 0 || t != GMSG_REPLY) {
+        if (pending_fd >= 0) close(pending_fd);
         free(pl);
         snprintf(reply, cap, "ERR guest_unavailable (no reply; wedged?)\n");
         return 0;
     }
     if (reload && sscanf((char *)pl, "OK gen=%d", &g_rt.active_gen) == 1) {
+#ifdef USE_LIBTCC_JIT
+        if (pending_fd >= 0) { module_artifact_retain(g_rt.active_gen, pending_fd); pending_fd = -1; }
+#endif
         /* Never fall back to the previous module's checkpoint if capture fails. */
         free(g_rt.state_snapshot);
         g_rt.state_snapshot = NULL;
@@ -1384,6 +1888,7 @@ int host_supervisor_rpc(const char *packet, char *reply, size_t cap) {
 #endif
         host_capture_snapshot();
     }
+    if (pending_fd >= 0) close(pending_fd);
     size_t n = l < cap - 1 ? l : cap - 1;
     memcpy(reply, pl, n); reply[n] = '\0';
     free(pl);
@@ -1411,7 +1916,8 @@ static int recovery_failed(const char *stage, U64 tick) {
              stage, (unsigned long long)tick, (unsigned long long)g_rt.committed_tick);
     platform_emit_status(line);
     snprintf(g_rt.overlay.title, sizeof(g_rt.overlay.title), "GUEST RECOVERY FAILED");
-    snprintf(g_rt.overlay.summary, sizeof(g_rt.overlay.summary), "%s", line);
+    if (strcmp(stage, "reproduced_crash") != 0 || !g_rt.overlay.src_line)
+        snprintf(g_rt.overlay.summary, sizeof(g_rt.overlay.summary), "%s", line);
     return -1;
 }
 
@@ -1565,6 +2071,9 @@ void host_supervisor_shutdown(void) {
     bind_version(&projects.cursor, NULL);
     for (int i = 0; i < INPUT_HISTORY_MAX; ++i) bind_version(&projects.ring[i].version, NULL);
     free(g_wire_buf); g_wire_buf = NULL;
+#ifdef USE_LIBTCC_JIT
+    module_artifact_clear();
+#endif
 }
 
 

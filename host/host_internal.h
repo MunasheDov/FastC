@@ -4,6 +4,7 @@
 #define _GNU_SOURCE
 #include <stdio.h>
 #include <stdlib.h>
+#include <stdint.h>
 #include <string.h>
 #include <math.h>
 #include <time.h>
@@ -35,8 +36,14 @@ typedef struct {
     int   is_runtime_crash;
     int   failed_gen;
     int   kept_gen;
+    U64   tick;
+    char  kind[32];
+    char  func[64];
     char  title[128];
-    char  summary[256];
+    char  raw_msg[256];
+    char  summary[384];
+    char  analysis[320];
+    char  trigger[256];
     char  src_file[256];
     int   src_line;
     char  snippet[MAX_SNIPPET_LINES][256];
@@ -192,6 +199,11 @@ typedef struct {
     struct timespec app_mtim;
     struct timespec state_mtim;
 
+    /* Active Guest module virtual address span (async-signal-safe lookup) */
+    uintptr_t guest_mod_load;
+    uintptr_t guest_mod_lo;
+    uintptr_t guest_mod_hi;
+
     /* Extension registry */
     HostExtension extensions[16];
     int           extension_count;
@@ -232,6 +244,7 @@ int   jit_migrate_state_marshal(const char *old_schema, const void *old_state,
                                 double *out_ms);
 void  jit_start_bg_clang(int gen);
 void  jit_populate_compile_error(int failed_gen, int kept_gen, const char *err_text);
+void  jit_load_source_snippet(CrashOverlay *ov, const char *file, int target_line);
 void  jit_record_and_emit_crash(int failed_gen, int rolled_back_gen);
 void  jit_register_bounds(int gen, void *state, U64 sz, mu_Context *ctx, const HostAPI *host, Arena *arena);
 int   jit_compile_app(PluginProcs *out_procs, double *out_ms);
@@ -318,6 +331,11 @@ void  host_supervisor_note_frame(const FrameInput *in);
 int   host_supervisor_respawn_with_replay(void);
 void  crash_report_write_signal(int sig);
 void  crash_report_write_bounds(const char *file, int line, const char *func, const char *msg);
+void  crash_report_write_bounds_ex(const char *file, int line, const char *func, const char *msg,
+                                   uint64 fault_addr, uint64 access_size,
+                                   uint64 region_lo, uint64 region_hi,
+                                   const CrashFrame *frames, int frame_count);
+void  host_format_fault_report(FILE *out, const char *header_line);
 void  guest_install_crash_handlers(void);
 
 /* ---- mcp/main.c (stdio MCP transport; direct mode runs in the host) ---- */

@@ -72,11 +72,11 @@ static int stdio_try_fast_reply(char *line) {
     char text[1024];
     if (is_status) {
         snprintf(text, sizeof(text),
-                 "OK phase=%s app=%s split=%d guest_alive=%d gen=%d overlay=%d frame=%llu history_total=%llu committed_tick=%llu recovery_error_stage=%s recovery_error_tick=%llu phase_age_ms=%.1f headless=%d bounds=%d stopping=%d stdio=1\nEND\n",
+                 "OK phase=%s app=%s split=%d guest_alive=%d gen=%d overlay=%d frame=%llu history_total=%llu committed_tick=%llu recovery_error_stage=%s recovery_error_tick=%llu phase_age_ms=%.1f headless=%d bounds=%d stopping=%d stdio=1%s\nEND\n",
                  phases[phase & 3], g_rt.app_dir, g_rt.split_mode, alive, gen, ov,
                  (unsigned long long)frame, (unsigned long long)frame, (unsigned long long)committed,
                  error_stage[0] ? error_stage : "none", (unsigned long long)error_tick, age_ms, g_rt.headless, g_rt.use_bounds,
-                 g_rt.host_stop_requested);
+                 g_rt.host_stop_requested, ov ? " hint=fault" : "");
     } else {
         snprintf(text, sizeof(text),
                  "OK pong app=%s gen=%d bounds=%d headless=%d overlay=%d (comms-thread)\nEND\n",
@@ -187,6 +187,7 @@ void mcp_stdio_poll(FrameInput *in_template, InputPrev prev) {
                 cmd_execute_packet(copy, strlen(copy), in, pv, mf);
                 free(copy);
             }
+            host_publish_status_snapshot();
             fclose(mf);
             pthread_mutex_lock(&g_out_mu);
             if (rbuf && rlen > 0) fwrite(rbuf, 1, rlen, stdout);

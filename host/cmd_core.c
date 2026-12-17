@@ -21,7 +21,7 @@
 void ctl_write_help(FILE *out, const char *topic) {
     if (!topic || !topic[0]) {
         fprintf(out,
-            "OK commands=ping,reload,step,eval,input,screenshot,dump,inspect,diff,warnings,help\n"
+            "OK commands=ping,reload,step,eval,input,screenshot,dump,inspect,diff,fault,warnings,help\n"
             "  ping                          Check liveness, active app, gen, bounds, headless, overlay\n"
             "  reload [force]                Compile app.c and migrate state; split always rebuilds\n"
             "  step <N> [dt_ms]              Run N deterministic frames immediately (default dt=16.67ms)\n"
@@ -39,6 +39,7 @@ void ctl_write_help(FILE *out, const char *topic) {
             "  timeline                      pause, rewind [tick], replay [tick], resume (usage timeline)\n"
             "  diff [state]                  Changes between last two committed split ticks\n"
             "  inspect [state]               Host committed AppState with tick and generation\n"
+            "  fault                         Symbolized location, memory/signal analysis, source snippet, and backtrace\n"
             "  dump settings                 Desired title, text size and window size\n"
             "  dump input                    Marshal print of last completed FrameInput snapshot\n"
             "  dump layout [all|text|rects]  Dump microui draw commands with exact pixel coords\n"
@@ -65,6 +66,8 @@ void ctl_write_help(FILE *out, const char *topic) {
         fprintf(out, "OK cmd=diff\n  syntax: diff [state]\n  Compare adjacent split ticks, including array elements. Reload and recovery reset the baseline.\nEND\n");
     } else if (strcmp(topic, "inspect") == 0) {
         fprintf(out, "OK cmd=inspect\n  syntax: inspect [state]\n  reply:  Host committed AppState with tick and generation, without contacting Guest\n  example: inspect state\nEND\n");
+    } else if (strcmp(topic, "fault") == 0) {
+        fprintf(out, "OK cmd=fault\n  syntax: fault\n  reply:  OK fault none | OK fault kind=.. loc=file:line func=.. (+ msg, analysis, trigger, code snippet, symbolized backtrace)\nEND\n");
     } else if (strcmp(topic, "dump") == 0) {
         fprintf(out, "OK cmd=dump\n  syntax: dump state [field] | dump settings | dump input | dump layout [all|text|rects]\n  example: dump layout text\nEND\n");
     } else if (strcmp(topic, "probe") == 0) {
@@ -84,9 +87,9 @@ void ctl_write_help(FILE *out, const char *topic) {
     } else if (strcmp(topic, "ping") == 0) {
         fprintf(out, "OK cmd=ping\n  syntax: ping\n  reply:  OK pong app=<dir> gen=<N> bounds=<0|1> headless=<0|1> overlay=<0|1>\nEND\n");
     } else {
-        static const char *const CMDS[] = {"ping","status","guest_kill","guest_restart","host_stop","host_kill","reload","step","eval","input","screenshot","dump","inspect","diff","warnings","audio_stats","audio_tone","audio_dump","probe","help"};
-        const char *sug = platform_suggest(topic, CMDS, 9);
-        fprintf(out, "ERR unknown_topic got=%s%s%s valid=ping,reload,step,eval,input,screenshot,dump,inspect,diff,warnings,help\n",
+        static const char *const CMDS[] = {"ping","status","fault","guest_kill","guest_restart","host_stop","host_kill","reload","step","eval","input","screenshot","dump","inspect","diff","warnings","audio_stats","audio_tone","audio_dump","probe","help"};
+        const char *sug = platform_suggest(topic, CMDS, (int)(sizeof(CMDS)/sizeof(CMDS[0])));
+        fprintf(out, "ERR unknown_topic got=%s%s%s valid=ping,reload,step,eval,input,screenshot,dump,inspect,diff,fault,warnings,help\n",
                 topic, sug ? " did_you_mean=" : "", sug ? sug : "");
     }
 }
@@ -471,7 +474,26 @@ int cmd_execute_line(char *cmd_line, FILE *reply, FrameInput *in_template, Input
                 (unsigned long long)g_rt.recovery_error_tick,
                 g_rt.host_stop_requested, g_rt.mcp_stdio_on);
         if (g_rt.overlay.active && g_rt.overlay.summary[0])
-            fprintf(reply, "  overlay: %s\n", g_rt.overlay.summary);
+            fprintf(reply, "  overlay: kind=%s loc=%s:%d func=%s %s (use \"fault\" for snippet/bt)\n",
+                    g_rt.overlay.kind[0] ? g_rt.overlay.kind : "fault",
+                    g_rt.overlay.src_file[0] ? g_rt.overlay.src_file : "?",
+                    g_rt.overlay.src_line,
+                    g_rt.overlay.func[0] ? g_rt.overlay.func : "?",
+                    g_rt.overlay.summary);
+    } else if (strcmp(cmd_line, "fault") == 0) {
+        if (!g_rt.overlay.active) {
+            fprintf(reply, "OK fault none\n");
+        } else {
+            char hdr[512];
+            snprintf(hdr, sizeof(hdr), "OK fault kind=%s gen=%d kept_gen=%d loc=%s:%d func=%s tick=%llu",
+                     g_rt.overlay.kind[0] ? g_rt.overlay.kind : "fault",
+                     g_rt.overlay.failed_gen, g_rt.overlay.kept_gen,
+                     g_rt.overlay.src_file[0] ? g_rt.overlay.src_file : "?",
+                     g_rt.overlay.src_line,
+                     g_rt.overlay.func[0] ? g_rt.overlay.func : "?",
+                     (unsigned long long)g_rt.overlay.tick);
+            host_format_fault_report(reply, hdr);
+        }
     } else if (strncmp(cmd_line, "guest_kill", 10) == 0) {
         if (!g_rt.split_mode) {
             fprintf(reply, "ERR guest_kill requires --split (in-process app cannot be killed separately)\n");
@@ -500,6 +522,8 @@ int cmd_execute_line(char *cmd_line, FILE *reply, FrameInput *in_template, Input
                         (unsigned long long)g_rt.recovery_error_tick,
                         (unsigned long long)g_rt.committed_tick,
                         (unsigned long long)g_rt.history_total);
+                if (!strcmp(g_rt.recovery_error_stage, "reproduced_crash") && g_rt.overlay.active)
+                    host_format_fault_report(reply, NULL);
             }
         }
     } else if (strcmp(cmd_line, "host_stop") == 0) {
@@ -618,10 +642,15 @@ int cmd_execute_line(char *cmd_line, FILE *reply, FrameInput *in_template, Input
             }
             g_rt.force_redraw = 1;
             if (crashed) {
-                fprintf(reply, "ERR runtime_crash gen=%d rolled_back_to=%d loc=%s:%d msg=%s\n",
-                        g_rt.overlay.failed_gen, g_rt.overlay.kept_gen,
-                        g_rt.overlay.src_file[0] ? g_rt.overlay.src_file : "?",
-                        g_rt.overlay.src_line, g_rt.overlay.summary);
+                char hdr[512];
+                snprintf(hdr, sizeof(hdr), "ERR runtime_crash gen=%d rolled_back_to=%d kind=%s loc=%s:%d func=%s tick=%llu",
+                         g_rt.overlay.failed_gen, g_rt.overlay.kept_gen,
+                         g_rt.overlay.kind[0] ? g_rt.overlay.kind : "fault",
+                         g_rt.overlay.src_file[0] ? g_rt.overlay.src_file : "?",
+                         g_rt.overlay.src_line,
+                         g_rt.overlay.func[0] ? g_rt.overlay.func : "?",
+                         (unsigned long long)g_rt.overlay.tick);
+                host_format_fault_report(reply, hdr);
             } else {
                 fprintf(reply, "OK steps=%d dt_ms=%.2f\n", steps, dt_ms);
             }
@@ -857,6 +886,8 @@ int cmd_execute_line(char *cmd_line, FILE *reply, FrameInput *in_template, Input
                         (unsigned long long)g_rt.recovery_error_tick,
                         (unsigned long long)g_rt.committed_tick,
                         (unsigned long long)g_rt.history_total);
+                                if (!strcmp(g_rt.recovery_error_stage, "reproduced_crash") && g_rt.overlay.active)
+                                    host_format_fault_report(reply, NULL);
                             }
                         } else {
                             /* Live Guest reloads itself; Host mirrors reply. */
@@ -872,12 +903,15 @@ int cmd_execute_line(char *cmd_line, FILE *reply, FrameInput *in_template, Input
                         g_rt.active_gen, compile_ms, cached, g_rt.use_bounds, migrated, migrate_ms,
                         (unsigned long)g_rt.app_state_sz, repro_fixed);
             } else {
-                fprintf(reply, "ERR runtime_crash gen=%d rolled_back_to=%d loc=%s:%d msg=%s\n",
-                        g_rt.overlay.failed_gen, g_rt.overlay.kept_gen,
-                        g_rt.overlay.src_file[0] ? g_rt.overlay.src_file : "?",
-                        g_rt.overlay.src_line, g_rt.overlay.summary);
-                for (int bi = 0; bi < g_rt.overlay.bt_count; bi++) fprintf(reply, "  %s\n", g_rt.overlay.bt_lines[bi]);
-                fprintf(reply, "END\n");
+                char hdr[512];
+                snprintf(hdr, sizeof(hdr), "ERR runtime_crash gen=%d rolled_back_to=%d kind=%s loc=%s:%d func=%s tick=%llu",
+                         g_rt.overlay.failed_gen, g_rt.overlay.kept_gen,
+                         g_rt.overlay.kind[0] ? g_rt.overlay.kind : "fault",
+                         g_rt.overlay.src_file[0] ? g_rt.overlay.src_file : "?",
+                         g_rt.overlay.src_line,
+                         g_rt.overlay.func[0] ? g_rt.overlay.func : "?",
+                         (unsigned long long)g_rt.overlay.tick);
+                host_format_fault_report(reply, hdr);
             }
         } else {
             fprintf(reply, "ERR compile_error gen=%d kept_gen=%d loc=%s:%d\n",
@@ -890,11 +924,11 @@ int cmd_execute_line(char *cmd_line, FILE *reply, FrameInput *in_template, Input
         fprintf(reply, "ERR jit_disabled\n");
 #endif
     } else {
-        static const char *const CMDS[] = {"ping","status","guest_kill","guest_restart","host_stop","host_kill","reload","step","eval","input","screenshot","dump","inspect","diff","warnings","audio_stats","audio_tone","audio_dump","probe","help"};
+        static const char *const CMDS[] = {"ping","status","fault","guest_kill","guest_restart","host_stop","host_kill","reload","step","eval","input","screenshot","dump","inspect","diff","warnings","audio_stats","audio_tone","audio_dump","probe","help"};
         char first_tok[64] = "";
         sscanf(cmd_line, "%63s", first_tok);
-        const char *sug = platform_suggest(first_tok, CMDS, 9);
-        fprintf(reply, "ERR unknown_cmd got=%s%s%s valid=ping,reload,step,eval,input,screenshot,dump,inspect,diff,warnings,help hint=\"help\"\n",
+        const char *sug = platform_suggest(first_tok, CMDS, (int)(sizeof(CMDS)/sizeof(CMDS[0])));
+        fprintf(reply, "ERR unknown_cmd got=%s%s%s valid=ping,reload,step,eval,input,screenshot,dump,inspect,diff,fault,warnings,help hint=\"help\"\n",
                 first_tok, sug ? " did_you_mean=" : "", sug ? sug : "");
     }
     return 1;
