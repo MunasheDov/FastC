@@ -130,7 +130,13 @@ static int demo_runner(int sock, int bounds) {
         int found = 0;
         while (mu_next_command(&ctx, &cmd))
             if (cmd->type == MU_COMMAND_TEXT && strstr(cmd->text.str, expected)) found = 1;
-        if (!found || state.counter != gen + 1 || state.step_size != 1) return 27;
+        if (!found || state.counter != gen + 1 || state.step_size != 1) {
+            fprintf(stderr,
+                    "demo_runner: gen=%d expected counter=%d step_size=1 text=\"%s\" after click at (%.0f,%.0f), got counter=%d step_size=%d text_found=%d (ensure + Increment covers (50,70))\n",
+                    gen, gen + 1, expected, (double)in.mouse_x, (double)in.mouse_y,
+                    state.counter, state.step_size, found);
+            return 27;
+        }
         if (send(sock, &state.counter, sizeof(state.counter), MSG_NOSIGNAL) != sizeof(state.counter)) return 28;
     }
     fastc_shutdown(&app);
@@ -218,8 +224,13 @@ int main(int argc,char **argv) {
             if (fd<0 || transfer(sv[0],fd,i)<0) return 29;
             close(fd);
             if (recv(sv[0],&count,sizeof(count),0)!=sizeof(count) || count!=i+1) {
-                int status; waitpid(child,&status,0);
-                fprintf(stderr,"demo failed generation=%d status=%d\n",i,status);
+                int status = 0; waitpid(child,&status,0);
+                if (WIFEXITED(status))
+                    fprintf(stderr,"demo failed generation=%d exit=%d\n",i,WEXITSTATUS(status));
+                else if (WIFSIGNALED(status))
+                    fprintf(stderr,"demo failed generation=%d signal=%d\n",i,WTERMSIG(status));
+                else
+                    fprintf(stderr,"demo failed generation=%d status=%d\n",i,status);
                 return 30;
             }
             printf("demo generation=%d counter=%d bounds=%d\n",i,count,bounds);
