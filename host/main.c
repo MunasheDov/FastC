@@ -184,6 +184,19 @@ int main(int argc, char **argv) {
     jit_host_init_host_api();
     g_rt.start_time_ns = platform_now_ns();
 
+    /* Always-on Spall tracing for windowed sessions (and headless runs when
+       FASTC_PROF_PATH is explicitly set); FASTC_NO_PROF=1 disables. */
+    {
+        const char *no_prof = getenv("FASTC_NO_PROF");
+        const char *prof_env = getenv("FASTC_PROF_PATH");
+        if ((!no_prof || !*no_prof || no_prof[0] == '0') &&
+            (!g_rt.headless || (prof_env && *prof_env))) {
+            if (fastc_prof_init(prof_env && *prof_env ? prof_env : NULL)) {
+                setenv("FASTC_PROF_PATH", fastc_prof_path(), 1);
+            }
+        }
+    }
+
     if (mcp_stdio_on) {
         g_rt.mcp_stdio_on = 1; /* before any status emission below */
         mcp_stdio_init(1);
@@ -252,6 +265,7 @@ split_ready:
     double reload_accum = 0.0;
     int want_redraw = 1;
     int settle_frames = 0;
+    int project_fast_pass = 0;
 
     while (g_rt.running) {
         double frame_t0 = platform_now_sec();
@@ -259,7 +273,9 @@ split_ready:
         if (dt > 0.1f) dt = 0.1f;
         prev_t = frame_t0;
 
+        fastc_prof_begin("backend_pump_events");
         backend_pump_events();
+        fastc_prof_end();
         if (launch) launcher_poll();
 
         FrameInput in;
@@ -311,7 +327,7 @@ split_ready:
 
         if (g_rt.clang_dirty_redraw) {
             g_rt.clang_dirty_redraw = 0;
-            g_rt.force_redraw = 1;
+            if (!g_rt.headless) g_rt.force_redraw = 1;
         }
         if (g_rt.split_mode && host_supervisor_alive() && host_project_needs_redraw()) {
             g_rt.force_redraw = 1;
@@ -326,17 +342,21 @@ split_ready:
 
         int presented = 0;
         if (want_redraw || settle_frames > 0 || in.has_events || g_rt.overlay.active) {
+            fastc_prof_begin("host_frame");
             int step_crashed = 0;
             FrameOutput out;
             memset(&out, 0, sizeof(out));
             if (g_rt.split_mode) {
+                fastc_prof_begin("host_supervisor_step");
                 host_supervisor_step(&in, prev, &out, &step_crashed);
+                fastc_prof_end();
                 if (g_rt.guest_respawn_pending && !g_rt.overlay.active) {
                     /* respawn requested via overlay close / reload verb path */
                 }
             } else {
                 out = jit_safe_step(in, prev, &step_crashed);
             }
+            int immediate_project_update = 0;
             if (!step_crashed) {
                 want_redraw = out.want_continuous_redraw ? 1 : 0;
                 if (want_redraw) {
@@ -350,15 +370,32 @@ split_ready:
                 }
                 if (g_rt.split_mode && host_project_needs_redraw()) {
                     g_rt.force_redraw = 1;
+                    if (!g_rt.headless && !project_fast_pass) {
+                        immediate_project_update = 1;
+                        project_fast_pass = 1;
+                    } else {
+                        project_fast_pass = 0;
+                    }
+                } else {
+                    project_fast_pass = 0;
                 }
             } else {
                 settle_frames = 0;
+                project_fast_pass = 0;
             }
-            if (out.did_draw) {
+            if (out.did_draw && !immediate_project_update) {
+                fastc_prof_begin("backend_present");
                 backend_present(&g_rt.draw_stream, &out, g_rt.mouse_pos, g_rt.win_w, g_rt.win_h);
+                fastc_prof_end();
                 presented = 1;
             }
             input_commit_frame(&in);
+            fastc_prof_end();
+            if (immediate_project_update) {
+                host_publish_status_snapshot();
+                if (mcp_stdio_on) mcp_stdio_poll(&in, prev);
+                continue;
+            }
         }
         host_publish_status_snapshot();
 
@@ -414,6 +451,7 @@ split_ready:
     jit_host_shutdown_arenas();
     jit_shutdown_all();
     backend_shutdown();
+    fastc_prof_shutdown();
     if (g_rt.status_fp) fclose(g_rt.status_fp);
     return 0;
 }

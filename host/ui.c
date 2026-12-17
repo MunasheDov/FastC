@@ -7,6 +7,11 @@
 #define DRAW_STREAM_OPS
 #include "fastc.h"
 
+extern void fastc_prof_begin(const char *name) __attribute__((weak));
+extern void fastc_prof_end(void) __attribute__((weak));
+static inline void ui_prof_begin(const char *name) { if (fastc_prof_begin) fastc_prof_begin(name); }
+static inline void ui_prof_end(void)               { if (fastc_prof_end) fastc_prof_end(); }
+
 #define UI_MAX_WIDGETS 1024
 #define UI_MAX_SCOPES 64
 #define UI_TEXT_BYTES 65536
@@ -806,11 +811,14 @@ FrameOutput fastc_end(App *a) {
     if (!u || !u->in_frame) return out;
 
     UITree *cur = cur_tree(u);
+    ui_prof_begin("ui_layout");
     intrinsic_all(a, 0);
     intrinsic_all(a, 1);
     mu_Rect screen = mu_rect(0, 0, Max(0, a->input.screen_w), Max(0, a->input.screen_h));
     layout_all(a, screen);
+    ui_prof_end();
 
+    ui_prof_begin("ui_emit");
     DrawStream *ds = u->ds;
     if (ds) {
         draw_stream_reset(ds);
@@ -949,6 +957,7 @@ FrameOutput fastc_end(App *a) {
                 draw_stream_rect(ds, line, mu_color(100, 185, 255, 255));
             }
             if (n->w.custom_draw) {
+                ui_prof_begin("ui_custom_draw");
                 int first = u->overlay_count;
                 int first_text = u->overlay_text_used;
                 n->w.custom_draw(a, n->rect, n->w.draw_data);
@@ -956,11 +965,13 @@ FrameOutput fastc_end(App *a) {
                 u->overlay_count = first;
                 u->overlay_text_used = first_text;
                 draw_stream_set_clip(ds, screen);
+                ui_prof_end();
             }
             draw_stream_pop_clip(ds);
         }
     }
     if (ds) { draw_range(u, 0, screen); draw_stream_pop_clip(ds); }
+    ui_prof_end();
 
     if (!active_alive) u->active = 0;
     if (!focus_alive) u->focus = 0;

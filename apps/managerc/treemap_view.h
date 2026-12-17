@@ -41,6 +41,9 @@ typedef struct {
     int hide_wrappers;
     int hide_binaries;
     U64 hidden_sig;
+    F32 font_px;
+    F32 ellipsis_w_reg;
+    F32 ellipsis_w_bold;
     int selected_node;
     int hover_node;
     int canvas_x, canvas_y, canvas_w, canvas_h;
@@ -50,6 +53,10 @@ typedef struct {
     U8 hidden_mask[PROJECT_TREE_MAX];
     int dir_group_rank[PROJECT_TREE_MAX]; /* top-level dir index under zoom (-1 if root file) */
     int dir_sub_depth[PROJECT_TREE_MAX];  /* nesting depth beneath top-level dir */
+    mu_Color node_fill[PROJECT_TREE_MAX];
+    mu_Color node_hdr[PROJECT_TREE_MAX];
+    mu_Color node_border[PROJECT_TREE_MAX];
+    F32 node_name_w[PROJECT_TREE_MAX];
     TreemapNode nodes[PROJECT_TREE_MAX];
     TreemapTile tiles[PROJECT_TREE_MAX];
     mu_Color tile_fill[PROJECT_TREE_MAX];
@@ -418,7 +425,8 @@ static void tm_assign_dir_groups(const ProjectView *v, int zoom) {
     }
 }
 
-static void tm_fit_ellipsis(App *app, const char *src, U32 flags, F32 max_w, char *out, int cap);
+static void tm_fit_ellipsis_fast(App *app, const char *src, U32 flags, F32 known_full_w,
+                                 F32 ew, F32 max_w, char *out, int cap);
 
 static void tm_rebuild_layout(App *app, const ProjectView *v, const AppState *st,
                               int zoom, int metric, int color_mode,
@@ -432,57 +440,108 @@ static void tm_rebuild_layout(App *app, const ProjectView *v, const AppState *st
     }
     if (zoom < 0 || zoom >= v->tree_count) zoom = 0;
     U64 hsig = tm_hidden_signature(st);
+    F32 fpx = app->text.size;
 
-    if (g_tm.view == v && g_tm.revision == v->revision && g_tm.zoom == zoom &&
-        g_tm.metric == metric && g_tm.color_mode == color_mode &&
-        g_tm.hide_wrappers == hide_wrappers && g_tm.hide_binaries == hide_binaries &&
-        g_tm.hidden_sig == hsig &&
-        g_tm.canvas_x == cx && g_tm.canvas_y == cy &&
-        g_tm.canvas_w == cw && g_tm.canvas_h == ch) {
-        return;
+    int data_dirty = (g_tm.view != v || g_tm.revision != v->tree_revision || g_tm.zoom != zoom ||
+                      g_tm.metric != metric || g_tm.color_mode != color_mode ||
+                      g_tm.hide_binaries != hide_binaries || g_tm.hidden_sig != hsig ||
+                      g_tm.font_px != fpx);
+    int layout_dirty = data_dirty || (g_tm.hide_wrappers != hide_wrappers ||
+                       g_tm.canvas_x != cx || g_tm.canvas_y != cy ||
+                       g_tm.canvas_w != cw || g_tm.canvas_h != ch);
+    if (!layout_dirty) return;
+
+    prof_begin("tm_rebuild_layout");
+    int n = v->tree_count;
+    if (n > PROJECT_TREE_MAX) n = PROJECT_TREE_MAX;
+
+    /* Level 1 (content-addressed): weights, Oklab/Oklch colors, and full name widths.
+       Completely skipped during split-divider drag! */
+    if (data_dirty) {
+        prof_begin("tm_data_colors");
+        g_tm.view = v;
+        g_tm.revision = v->tree_revision;
+        g_tm.zoom = zoom;
+        g_tm.metric = metric;
+        g_tm.color_mode = color_mode;
+        g_tm.hide_binaries = hide_binaries;
+        g_tm.hidden_sig = hsig;
+        g_tm.font_px = fpx;
+
+        const char *ell = "\xe2\x80\xa6";
+        if (app->host && app->host->measure_text) {
+            g_tm.ellipsis_w_reg  = app->host->measure_text((S32)(usize)FONT_REGULAR_TAG, fpx, ell, 3);
+            g_tm.ellipsis_w_bold = app->host->measure_text((S32)(usize)FONT_BOLD_TAG, fpx, ell, 3);
+        } else {
+            g_tm.ellipsis_w_reg = g_tm.ellipsis_w_bold = fpx * 0.65f;
+        }
+
+        for (int i = 0; i < n; ++i) g_tm.hidden_mask[i] = 0;
+        int hcnt = Clamp(0, st->hidden_count, TM_HIDDEN_MAX);
+        for (int i = 0; i < hcnt; ++i) {
+            int hi = st->hidden_nodes[i];
+            if (hi > 0 && hi < n && hi != zoom) g_tm.hidden_mask[hi] = 1;
+        }
+
+        tm_assign_dir_groups(v, zoom);
+
+        for (int i = 0; i < n; ++i) {
+            const ProjectTreeNode *pn = &v->tree[i];
+            F64 w = 0.0;
+            if (!pn->is_dir) {
+                int allow_bin = (!hide_binaries && metric == METRIC_BYTES);
+                if (!pn->is_binary || allow_bin)
+                    w = (F64)tm_node_metric(pn, metric);
+            }
+            g_tm.nodes[i] = (TreemapNode){
+                .id = (U64)(U32)i,
+                .parent = pn->parent,
+                .first_child = pn->first_child,
+                .next_sibling = pn->next_sibling,
+                .is_dir = pn->is_dir != 0,
+                .self_weight = w,
+            };
+        }
+
+        /* Precompute visible file count, Oklab colors, and name widths for zoomed subtree. */
+        int files = 0;
+        int head = 0, tail = 0;
+        g_tm.visit_order[tail++] = zoom;
+        while (head < tail) {
+            int u = g_tm.visit_order[head++];
+            const ProjectTreeNode *pn = &v->tree[u];
+            const char *name = tm_node_name(v, u);
+            if (pn->is_dir) {
+                int dep = (u == zoom) ? 0 : g_tm.dir_sub_depth[u] + 1;
+                tm_dir_wrapper_colors(u, dep, color_mode, 0,
+                                      &g_tm.node_fill[u], &g_tm.node_hdr[u], &g_tm.node_border[u]);
+                g_tm.node_name_w[u] = -1.0f;
+            } else {
+                if (g_tm.nodes[u].self_weight > 0.0) {
+                    files++;
+                    g_tm.node_fill[u] = tm_file_base_color(v, pn, name, u, color_mode);
+                    int nlen = (int)cstring8_length(name);
+                    g_tm.node_name_w[u] = (app->host && app->host->measure_text)
+                                          ? app->host->measure_text((S32)(usize)FONT_REGULAR_TAG, fpx, name, nlen)
+                                          : (F32)nlen * fpx * 0.55f;
+                } else {
+                    g_tm.node_name_w[u] = 0.0f;
+                }
+            }
+            for (int c = pn->first_child; c >= 0 && c < n; c = v->tree[c].next_sibling) {
+                if (g_tm.hidden_mask[c]) continue;
+                if (tail < n) g_tm.visit_order[tail++] = c;
+            }
+        }
+        g_tm.file_count = files;
+        prof_end();
     }
 
-    g_tm.view = v;
-    g_tm.revision = v->revision;
-    g_tm.zoom = zoom;
-    g_tm.metric = metric;
-    g_tm.color_mode = color_mode;
     g_tm.hide_wrappers = hide_wrappers;
-    g_tm.hide_binaries = hide_binaries;
-    g_tm.hidden_sig = hsig;
     g_tm.canvas_x = cx;
     g_tm.canvas_y = cy;
     g_tm.canvas_w = cw;
     g_tm.canvas_h = ch;
-
-    int n = v->tree_count;
-    if (n > PROJECT_TREE_MAX) n = PROJECT_TREE_MAX;
-    for (int i = 0; i < n; ++i) g_tm.hidden_mask[i] = 0;
-    int hcnt = Clamp(0, st->hidden_count, TM_HIDDEN_MAX);
-    for (int i = 0; i < hcnt; ++i) {
-        int hi = st->hidden_nodes[i];
-        if (hi > 0 && hi < n && hi != zoom) g_tm.hidden_mask[hi] = 1;
-    }
-
-    tm_assign_dir_groups(v, zoom);
-
-    for (int i = 0; i < n; ++i) {
-        const ProjectTreeNode *pn = &v->tree[i];
-        F64 w = 0.0;
-        if (!pn->is_dir) {
-            int allow_bin = (!hide_binaries && metric == METRIC_BYTES);
-            if (!pn->is_binary || allow_bin)
-                w = (F64)tm_node_metric(pn, metric);
-        }
-        g_tm.nodes[i] = (TreemapNode){
-            .id = (U64)(U32)i,
-            .parent = pn->parent,
-            .first_child = pn->first_child,
-            .next_sibling = pn->next_sibling,
-            .is_dir = pn->is_dir != 0,
-            .self_weight = w,
-        };
-    }
 
     TreemapTreeScratch sc = {
         .agg_weights = g_tm.agg_weights,
@@ -501,38 +560,29 @@ static void tm_rebuild_layout(App *app, const ProjectView *v, const AppState *st
         .flat_files = hide_wrappers != 0,
         .hidden = g_tm.hidden_mask,
     };
+    prof_begin("tm_squarify");
     g_tm.tile_count = treemap_layout_tree(g_tm.nodes, n, zoom,
                                           (F32)cx, (F32)cy, (F32)cw, (F32)ch,
                                           cfg, g_tm.tiles, PROJECT_TREE_MAX, &sc);
+    prof_end();
     g_tm.root_total = (zoom >= 0 && zoom < n) ? g_tm.agg_weights[zoom] : 0.0;
 
-    /* Count visible non-zero, non-hidden files in the zoomed subtree iteratively. */
-    int files = 0;
-    int head = 0, tail = 0;
-    g_tm.visit_order[tail++] = zoom;
-    while (head < tail) {
-        int u = g_tm.visit_order[head++];
-        if (!v->tree[u].is_dir && g_tm.nodes[u].self_weight > 0.0) files++;
-        for (int c = v->tree[u].first_child; c >= 0 && c < n; c = v->tree[c].next_sibling) {
-            if (g_tm.hidden_mask[c]) continue;
-            if (tail < n) g_tm.visit_order[tail++] = c;
-        }
-    }
-    g_tm.file_count = files;
-
-    /* Precompute per-tile Oklab/Oklch base colors and ellipsis-fitted labels once per layout change. */
+    /* Level 2 (viewport-dependent): O(1) cached color copy + fast ellipsis labels. */
+    prof_begin("tm_colors_labels");
     for (int i = 0; i < g_tm.tile_count; ++i) {
         const TreemapTile *t = &g_tm.tiles[i];
         g_tm.tile_label[i][0] = '\0';
         g_tm.tile_sub[i][0] = '\0';
-        if (t->node_index < 0 || t->node_index >= n) continue;
-        const ProjectTreeNode *pn = &v->tree[t->node_index];
-        const char *name = tm_node_name(v, t->node_index);
+        int ni = t->node_index;
+        if (ni < 0 || ni >= n) continue;
+        const ProjectTreeNode *pn = &v->tree[ni];
+        const char *name = tm_node_name(v, ni);
         F32 w = t->w > 2.0f ? t->w - 1.0f : t->w;
         F32 h = t->h > 2.0f ? t->h - 1.0f : t->h;
         if (pn->is_dir) {
-            tm_dir_wrapper_colors(t->node_index, t->depth, color_mode, 0,
-                                  &g_tm.tile_fill[i], &g_tm.tile_hdr[i], &g_tm.tile_border[i]);
+            g_tm.tile_fill[i]   = g_tm.node_fill[ni];
+            g_tm.tile_hdr[i]    = g_tm.node_hdr[ni];
+            g_tm.tile_border[i] = g_tm.node_border[ni];
             if (t->header_h >= 14.0f && w >= 40.0f) {
                 char full_hdr[128];
                 StrBuf hb = sb_from_buf(full_hdr, sizeof(full_hdr));
@@ -544,12 +594,14 @@ static void tm_rebuild_layout(App *app, const ProjectView *v, const AppState *st
                     sb_cstr(&hb, "  \xc2\xb7  ");
                     sb_cstr(&hb, mtxt);
                 }
-                tm_fit_ellipsis(app, full_hdr, UI_BOLD, w - 10.0f, g_tm.tile_label[i], (int)sizeof(g_tm.tile_label[i]));
+                tm_fit_ellipsis_fast(app, full_hdr, UI_BOLD, -1.0f, g_tm.ellipsis_w_bold,
+                                     w - 10.0f, g_tm.tile_label[i], (int)sizeof(g_tm.tile_label[i]));
             }
         } else {
-            g_tm.tile_fill[i] = tm_file_base_color(v, pn, name, t->node_index, color_mode);
+            g_tm.tile_fill[i] = g_tm.node_fill[ni];
             if (w >= 40.0f && h >= 20.0f) {
-                tm_fit_ellipsis(app, name, 0, w - 10.0f, g_tm.tile_label[i], (int)sizeof(g_tm.tile_label[i]));
+                tm_fit_ellipsis_fast(app, name, 0, g_tm.node_name_w[ni], g_tm.ellipsis_w_reg,
+                                     w - 10.0f, g_tm.tile_label[i], (int)sizeof(g_tm.tile_label[i]));
                 if (w >= 58.0f && h >= 38.0f) {
                     char mtxt[32];
                     tm_format_metric((unsigned)t->weight, metric, mtxt, sizeof(mtxt));
@@ -565,6 +617,8 @@ static void tm_rebuild_layout(App *app, const ProjectView *v, const AppState *st
             }
         }
     }
+    prof_end();
+    prof_end();
 }
 
 static int tm_hit_test(F32 mx, F32 my, int *out_header_hit) {
@@ -580,7 +634,8 @@ static int tm_hit_test(F32 mx, F32 my, int *out_header_hit) {
     return -1;
 }
 
-static void tm_fit_ellipsis(App *app, const char *src, U32 flags, F32 max_w, char *out, int cap) {
+static void tm_fit_ellipsis_fast(App *app, const char *src, U32 flags, F32 known_full_w,
+                                 F32 ew, F32 max_w, char *out, int cap) {
     if (!out || cap <= 0) return;
     out[0] = '\0';
     if (!src || !*src) return;
@@ -589,41 +644,61 @@ static void tm_fit_ellipsis(App *app, const char *src, U32 flags, F32 max_w, cha
     S32 ftag = (flags & UI_MONO) ? (S32)(usize)FONT_MONO_TAG
              : (flags & UI_BOLD) ? (S32)(usize)FONT_BOLD_TAG
              : (S32)(usize)FONT_REGULAR_TAG;
-    F32 full_w = (app->host && app->host->measure_text)
-                     ? app->host->measure_text(ftag, app->text.size, src, len)
-                     : (F32)len * app->text.size * 0.55f;
+    F32 full_w = known_full_w;
+    if (full_w < 0.0f) {
+        full_w = (app->host && app->host->measure_text)
+                 ? app->host->measure_text(ftag, app->text.size, src, len)
+                 : (F32)len * app->text.size * 0.55f;
+    }
     if (full_w <= max_w + 0.5f || max_w <= 12.0f) {
         MemoryMove(out, src, (U64)len);
         out[len] = '\0';
         return;
     }
-    const char *ell = "\xe2\x80\xa6";
-    F32 ew = (app->host && app->host->measure_text)
-                 ? app->host->measure_text(ftag, app->text.size, ell, 3)
-                 : app->text.size * 0.65f;
+    F32 avail = max_w - ew;
+    if (avail <= 0.0f) {
+        out[0] = '\xe2'; out[1] = '\x80'; out[2] = '\xa6'; out[3] = '\0';
+        return;
+    }
+    /* Interpolated initial guess hits within 1-2 chars on the first probe. */
+    int est = (int)((F32)len * (avail / full_w));
+    est = Clamp(0, est, len);
     int lo = 0, hi = len;
-    while (lo < hi) {
-        int mid = (lo + hi + 1) / 2;
-        F32 mw = (app->host && app->host->measure_text)
-                     ? app->host->measure_text(ftag, app->text.size, src, mid)
-                     : (F32)mid * app->text.size * 0.55f;
-        if (mw + ew <= max_w) lo = mid;
-        else hi = mid - 1;
+    if (app->host && app->host->measure_text) {
+        F32 w0 = app->host->measure_text(ftag, app->text.size, src, est);
+        if (w0 <= avail) {
+            lo = est;
+            while (lo < len) {
+                int nxt = lo + 1;
+                if (app->host->measure_text(ftag, app->text.size, src, nxt) > avail) break;
+                lo = nxt;
+            }
+        } else {
+            hi = est;
+            while (hi > 0) {
+                --hi;
+                if (app->host->measure_text(ftag, app->text.size, src, hi) <= avail) break;
+            }
+            lo = hi;
+        }
+    } else {
+        lo = est;
     }
     while (lo > 0 && ((U8)src[lo] & 0xc0) == 0x80) --lo;
     if (lo > cap - 4) lo = cap - 4;
     if (lo > 0) MemoryMove(out, src, (U64)lo);
-    out[lo + 0] = ell[0];
-    out[lo + 1] = ell[1];
-    out[lo + 2] = ell[2];
+    out[lo + 0] = '\xe2';
+    out[lo + 1] = '\x80';
+    out[lo + 2] = '\xa6';
     out[lo + 3] = '\0';
 }
 
 /* Two-pass renderer: Pass 1 submits ALL solid rectangles in one unbroken GL batch;
  * Pass 2 submits ALL clipped text labels (zero interleaved shader/scissor flushes). */
 static void tm_custom_draw(App *app, mu_Rect bounds, void *data) {
+    prof_begin("tm_custom_draw");
     TreemapCache *tm = (TreemapCache *)data;
-    if (!tm || !tm->view) return;
+    if (!tm || !tm->view) { prof_end(); return; }
     const ProjectView *v = tm->view;
 
     app_rect(app, (F32)bounds.x, (F32)bounds.y, (F32)bounds.w, (F32)bounds.h, SUNKEN_BG);
@@ -632,6 +707,7 @@ static void tm_custom_draw(App *app, mu_Rect bounds, void *data) {
         const char *mname = METRIC_LABELS[Clamp(0, tm->metric, METRIC_COUNT - 1)];
         app_text(app, (F32)(bounds.x + 14), (F32)(bounds.y + 16), bounds,
                  MUTED_FG, 0, "No visible files with %s > 0 in this folder", mname);
+        prof_end();
         return;
     }
 
@@ -723,6 +799,7 @@ static void tm_custom_draw(App *app, mu_Rect bounds, void *data) {
             }
         }
     }
+    prof_end();
 }
 
 static void treemap_pane(App *app, AppState *st, const ProjectAPI *api,

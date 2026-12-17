@@ -1058,6 +1058,8 @@ static void bind_host_ui_symbols(TCCState *s) {
     SYM(ui_slider); SYM(ui_textbox); SYM(ui_dropdown); SYM(ui_focus); SYM(ui_progress); SYM(ui_begin); SYM(ui_end);
     SYM(ui_push_size); SYM(ui_pop_size); SYM(ui_signal); SYM(ui_clicked);
     SYM(ui_handle); SYM(ui_handle_alive);
+    SYM(prof_begin); SYM(prof_end);
+    SYM(fastc_lex_c); SYM(fastc_index_lines); SYM(fastc_wrap_prefix);
     #undef SYM
 }
 

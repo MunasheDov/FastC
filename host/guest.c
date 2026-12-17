@@ -334,6 +334,7 @@ static void guest_fatal_sigaction(int sig, siginfo_t *si, void *uctx) {
             frame = (void **)next;
         }
     }
+    fastc_prof_emergency_flush();
     _exit(GUEST_EXIT_CRASH);
 }
 
@@ -532,6 +533,10 @@ static void send_status(int fd, const char *line) {
 int guest_run(int ipc_fd, int crash_fd, const char *app_dir) {
     g_rt.is_guest = 1;
     g_rt.guest_ipc_fd = ipc_fd;
+    {
+        const char *prof_env = getenv("FASTC_PROF_PATH");
+        if (prof_env && *prof_env) fastc_prof_attach(prof_env, "fastc_guest", "Guest");
+    }
     snprintf(g_rt.app_dir, sizeof(g_rt.app_dir), "%s", app_dir);
     snprintf(g_rt.app_c_path, sizeof(g_rt.app_c_path), "%s/app.c", app_dir);
     snprintf(g_rt.app_state_path, sizeof(g_rt.app_state_path), "%s/app_state.h", app_dir);
@@ -628,15 +633,20 @@ int guest_run(int ipc_fd, int crash_fd, const char *app_dir) {
                     accepting_request = 1;
                 }
                 ((GuestShared *)g_rt.crash_report)->clipboard_pending = 0;
+                fastc_prof_begin("guest_step");
                 FrameOutput out = jit_safe_step(cur, prev, &crashed);
+                fastc_prof_end();
                 accepting_request = 0;
                 if (getenv("FASTC_GUEST_DEBUG")) fprintf(stderr, "[guest] step done crashed=%d did_draw=%d\n", crashed, out.did_draw);
                 /* Never publish a commit for a trapped/rolled-back step. */
-                if (crashed) _exit(GUEST_EXIT_CRASH);
+                if (crashed) { fastc_prof_emergency_flush(); _exit(GUEST_EXIT_CRASH); }
                 probe_fire_all(&cur, prev, g_rt.committed_tick + 1);
                 unsigned char *fb = NULL; uint32 flen = 0;
                 if (getenv("FASTC_GUEST_DEBUG")) fprintf(stderr, "[guest] building frame\n");
-                if (build_frame_payload(&out, &fb, &flen) == 0) {
+                fastc_prof_begin("build_frame_payload");
+                int build_rc = build_frame_payload(&out, &fb, &flen);
+                fastc_prof_end();
+                if (build_rc == 0) {
                     if (getenv("FASTC_GUEST_DEBUG")) fprintf(stderr, "[guest] frame built len=%u sending\n", flen);
                     stage_state(g_rt.committed_tick + 1);
                     ipc_send(ipc_fd, GMSG_FRAME, fb, flen);
@@ -818,6 +828,7 @@ shutdown_guest:
 #ifdef USE_LIBTCC_JIT
     jit_close_module();
 #endif
+    fastc_prof_shutdown();
     _exit(0);
     return 0;
 }
@@ -857,8 +868,11 @@ static int ipc_send_timeout(int fd, uint32 type, const void *payload, uint32 len
 
 static int send_project(ProjectVersion *version) {
     if (!version || (projects.sent && projects.revision == version->view.revision)) return 0;
-    if (ipc_send_timeout(g_rt.guest_ipc_fd, GMSG_PROJECT, &version->view,
-                         sizeof(version->view), g_step_timeout_ms) < 0) return -1;
+    fastc_prof_begin("send_project");
+    int rc = ipc_send_timeout(g_rt.guest_ipc_fd, GMSG_PROJECT, &version->view,
+                              sizeof(version->view), g_step_timeout_ms);
+    fastc_prof_end();
+    if (rc < 0) return -1;
     projects.sent = 1;
     projects.revision = version->view.revision;
     return 0;
@@ -1589,19 +1603,20 @@ static int read_crash_status(void) {
 }
 
 static void host_capture_snapshot(void) {
-    if (ipc_send_timeout(g_rt.guest_ipc_fd, GMSG_SNAPSHOT, NULL, 0, 1000) < 0) return;
+    fastc_prof_begin("host_capture_snapshot");
+    if (ipc_send_timeout(g_rt.guest_ipc_fd, GMSG_SNAPSHOT, NULL, 0, 1000) < 0) { fastc_prof_end(); return; }
     uint32 t = 0, l = 0; unsigned char *pl = NULL;
-    if (ipc_recv_timeout(g_rt.guest_ipc_fd, &t, &pl, &l, 2000) < 0 || t != GMSG_STATE_BLOB) { free(pl); return; }
-    if (l <= sizeof(GuestSnapshotHeader)) { free(pl); return; }
+    if (ipc_recv_timeout(g_rt.guest_ipc_fd, &t, &pl, &l, 2000) < 0 || t != GMSG_STATE_BLOB) { free(pl); fastc_prof_end(); return; }
+    if (l <= sizeof(GuestSnapshotHeader)) { free(pl); fastc_prof_end(); return; }
     GuestSnapshotHeader snapshot;
     memcpy(&snapshot, pl, sizeof(snapshot));
     if (snapshot.magic != GUEST_SNAPSHOT_MAGIC || snapshot.version != GUEST_SNAPSHOT_VERSION ||
-        snapshot.committed_tick != g_rt.committed_tick) { free(pl); return; }
+        snapshot.committed_tick != g_rt.committed_tick) { free(pl); fastc_prof_end(); return; }
     const GuestShared *sh = (const GuestShared *)g_rt.crash_report;
     size_t n = sh->undo_bytes;
-    if (n > sizeof(sh->undo)) { free(pl); return; }
+    if (n > sizeof(sh->undo)) { free(pl); fastc_prof_end(); return; }
     unsigned char *history = n ? malloc(n) : NULL;
-    if (n && !history) { free(pl); return; }
+    if (n && !history) { free(pl); fastc_prof_end(); return; }
     if (n) memcpy(history, sh->undo, n);
     free(checkpoint_undo.data);
     checkpoint_undo.data = history;
@@ -1612,6 +1627,7 @@ static void host_capture_snapshot(void) {
     g_rt.state_snapshot_frame = g_rt.committed_tick;
     bind_version(&projects.checkpoint, projects.cursor);
     g_rt.frames_since_snapshot = 0;
+    fastc_prof_end();
 }
 
 int host_supervisor_step(const FrameInput *in, InputPrev prev, FrameOutput *out, int *crashed) {
@@ -1633,7 +1649,10 @@ int host_supervisor_step(const FrameInput *in, InputPrev prev, FrameOutput *out,
     }
     {
         uint32 l = 0; unsigned char *pl = NULL;
-        if (wait_frame(&pl, &l, 0) < 0) goto dead;
+        fastc_prof_begin("ipc_wait_frame");
+        int wrc = wait_frame(&pl, &l, 0);
+        fastc_prof_end();
+        if (wrc < 0) goto dead;
         if (!commit_stage(g_rt.history_total, 0)) { free(pl); goto dead; }
         const GuestShared *stage = (const GuestShared *)g_rt.crash_report;
         if (stage->clipboard_pending && memchr(stage->clipboard, 0, sizeof(stage->clipboard)))
@@ -1656,7 +1675,9 @@ int host_supervisor_step(const FrameInput *in, InputPrev prev, FrameOutput *out,
             out->window_title = h->title_len ? sp : "";
             sp += h->title_len;
             out->tooltip_text = h->tooltip_len ? sp : "";
+            fastc_prof_begin("replay_wire_commands");
             replay_wire_commands(pl, l);
+            fastc_prof_end();
         }
         g_rt.committed_tick = g_rt.history_total;
 #ifdef USE_LIBTCC_JIT
@@ -1667,7 +1688,11 @@ int host_supervisor_step(const FrameInput *in, InputPrev prev, FrameOutput *out,
             const GuestShared *sh = (const GuestShared *)g_rt.crash_report;
             char command[sizeof(sh->project_command)];
             memcpy(command, sh->project_command, sizeof(command));
-            if (*command && memchr(command, 0, sizeof(command))) project_request(command);
+            if (*command && memchr(command, 0, sizeof(command))) {
+                fastc_prof_begin("project_request");
+                project_request(command);
+                fastc_prof_end();
+            }
         }
 #endif
         /* Post-step snapshot cadence: state now includes frame `in`. */
@@ -1972,7 +1997,12 @@ void host_supervisor_shutdown(void) {
     }
     if (g_rt.guest_pid > 0) {
         int st = 0;
-        pid_t r = waitpid(g_rt.guest_pid, &st, WNOHANG);
+        pid_t r = 0;
+        for (int i = 0; i < 50; ++i) {
+            r = waitpid(g_rt.guest_pid, &st, WNOHANG);
+            if (r != 0) break;
+            usleep(1000);
+        }
         if (r == 0) { kill(g_rt.guest_pid, SIGTERM); waitpid(g_rt.guest_pid, &st, 0); }
         g_rt.guest_pid = 0;
     }

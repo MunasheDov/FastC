@@ -90,7 +90,7 @@ int project_store_save(const char *root, const char *selected) {
         snprintf(tmp, sizeof tmp, "%s/.project-XXXXXX", dir) >= PATH_MAX) return 0;
     int fd = mkstemp(tmp);
     if (fd < 0) return 0;
-    int ok = write(fd, blob, size) == (ssize_t)size && !fsync(fd);
+    int ok = write(fd, blob, size) == (ssize_t)size;
     if (close(fd) || !ok || rename(tmp, dest)) {
         unlink(tmp);
         return 0;

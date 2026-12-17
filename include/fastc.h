@@ -1,6 +1,7 @@
 #ifndef FASTC_H
 #define FASTC_H
 #include "plugin_api.h"
+#include "fastc_text.h"
 
 /* Persistent desired settings; runtime state is never part of AppState. */
 typedef struct { const char *title; Vec2 size; B32 event_driven; } AppWindowSettings;
@@ -120,4 +121,7 @@ void fastc_begin(App *, FrameInput *, Arena *);
 FrameOutput fastc_end(App *);
 void fastc_reset_ui(App *);
 void fastc_shutdown(App *);
+/* Optional Spall profiling zones (no-op when profiler is disabled). */
+void prof_begin(const char *name);
+void prof_end(void);
 #endif

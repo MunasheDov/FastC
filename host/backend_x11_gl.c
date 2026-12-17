@@ -532,13 +532,40 @@ static void solid_flush(void) {
     g_solid_count = 0;
 }
 
+/* Batched textured glyph quads: coalesces consecutive same-font, same-clip
+ * DRAW_CMD_TEXT runs (e.g. syntax-highlighted source spans) into 1 GL draw call. */
+typedef struct { float x0, y0, x1, y1, s0, t0, s1, t1; mu_Color c; } TextQuad;
+#define TEXT_BATCH_CAP 8192
+static TextQuad g_text_quads[TEXT_BATCH_CAP];
+static int      g_text_count = 0;
+static GLuint   g_text_tex   = 0;
+
+static void text_flush(void) {
+    if (!g_text_count) return;
+    glEnable(GL_TEXTURE_2D);
+    glBindTexture(GL_TEXTURE_2D, g_text_tex);
+    glBegin(GL_QUADS);
+    for (int i = 0; i < g_text_count; ++i) {
+        const TextQuad *q = &g_text_quads[i];
+        glColor4ub(q->c.r, q->c.g, q->c.b, q->c.a);
+        glTexCoord2f(q->s0, q->t0); glVertex2f(q->x0, q->y0);
+        glTexCoord2f(q->s1, q->t0); glVertex2f(q->x1, q->y0);
+        glTexCoord2f(q->s1, q->t1); glVertex2f(q->x1, q->y1);
+        glTexCoord2f(q->s0, q->t1); glVertex2f(q->x0, q->y1);
+    }
+    glEnd();
+    g_text_count = 0;
+}
+
 static void render_flush_all(void) {
     solid_flush();
     sdf_flush();
+    text_flush();
 }
 
 static void gl_draw_rect_grad(float x, float y, float w, float h, mu_Color top, mu_Color bot) {
     if (!(w > 0.0f && h > 0.0f)) return;
+    if (g_text_count) text_flush();
     if (g_sdf.count) sdf_flush();
     if (g_solid_count == SOLID_BATCH_CAP) solid_flush();
     g_solid_quads[g_solid_count++] = (SolidQuad){ x, y, w, h, top, bot };
@@ -567,30 +594,23 @@ static void gl_draw_rect_outline(float x, float y, float w, float h, mu_Color c)
 }
 
 static void gl_draw_text(int32 font_tag, float x, float y, float font_px, const char *str, mu_Color c) {
-    render_flush_all(); /* Overlay rectangles precede their labels. */
+    if (g_solid_count) solid_flush();
+    if (g_sdf.count) sdf_flush();
     if (!str || !str[0]) return;
     float px_sz = font_px * font_tag_scale(font_tag);
     BakedFont *bf = font_for_tag(font_tag);
     bake_font(bf, px_sz);
     if (!bf->ttf_data) return;
 #ifdef USE_FREETYPE
-    /* Pre-bake any new UTF-8 glyphs before binding/drawing so texture is up to date. */
+    if (!bf->tex) return;
+    if (g_text_count && g_text_tex != bf->tex) text_flush();
+    g_text_tex = bf->tex;
     const unsigned char *s = (const unsigned char *)str;
     const unsigned char *end = s + strlen(str);
-    for (const unsigned char *scan = s; scan < end && *scan; ) {
-        U32 cp = utf8_next_cp(&scan, end);
-        if (cp >= 32) ft_get_glyph(bf, cp);
-    }
-    ft_upload_if_dirty(bf);
-    if (!bf->tex) return;
-    glEnable(GL_TEXTURE_2D);
-    glBindTexture(GL_TEXTURE_2D, bf->tex);
-    glColor4ub(c.r, c.g, c.b, c.a);
     float pen_x = floorf(x);
     float base_y = floorf(y) + bf->ascent;
     FT_UInt prev_gid = 0;
     int has_kern = bf->face && !bf->is_mono && FT_HAS_KERNING(bf->face);
-    glBegin(GL_QUADS);
     for (const unsigned char *p = s; p < end && *p; ) {
         U32 cp = utf8_next_cp(&p, end);
         if (cp < 32) continue;
@@ -602,35 +622,33 @@ static void gl_draw_text(int32 font_tag, float x, float y, float font_px, const 
                 pen_x += (float)(kv.x >> 6);
         }
         if (g->x1 > g->x0 && g->y1 > g->y0) {
+            if (bf->dirty) {
+                text_flush();
+                ft_upload_if_dirty(bf);
+            }
+            if (g_text_count == TEXT_BATCH_CAP) text_flush();
             float gx = floorf(pen_x + 0.5f);
-            float qx0 = gx + g->x0, qy0 = base_y + g->y0;
-            float qx1 = gx + g->x1, qy1 = base_y + g->y1;
-            glTexCoord2f(g->s0, g->t0); glVertex2f(qx0, qy0);
-            glTexCoord2f(g->s1, g->t0); glVertex2f(qx1, qy0);
-            glTexCoord2f(g->s1, g->t1); glVertex2f(qx1, qy1);
-            glTexCoord2f(g->s0, g->t1); glVertex2f(qx0, qy1);
+            g_text_quads[g_text_count++] = (TextQuad){
+                gx + g->x0, base_y + g->y0, gx + g->x1, base_y + g->y1,
+                g->s0, g->t0, g->s1, g->t1, c
+            };
         }
         pen_x += g->xadvance;
         prev_gid = g->glyph_index;
     }
-    glEnd();
+    if (bf->dirty) ft_upload_if_dirty(bf);
 #else
-    glEnable(GL_TEXTURE_2D);
-    glBindTexture(GL_TEXTURE_2D, bf->tex);
-    glColor4ub(c.r, c.g, c.b, c.a);
+    if (g_text_count && g_text_tex != bf->tex) text_flush();
+    g_text_tex = bf->tex;
     float px = floorf(x);
     float py = floorf(y) + bf->ascent;
-    glBegin(GL_QUADS);
     for (const unsigned char *p = (const unsigned char *)str; *p; p++) {
         if (*p < 32 || *p >= 128) continue;
         stbtt_aligned_quad q;
         stbtt_GetBakedQuad(bf->cdata, FONT_ATLAS_W, FONT_ATLAS_H, *p - 32, &px, &py, &q, 1);
-        glTexCoord2f(q.s0, q.t0); glVertex2f(q.x0, q.y0);
-        glTexCoord2f(q.s1, q.t0); glVertex2f(q.x1, q.y0);
-        glTexCoord2f(q.s1, q.t1); glVertex2f(q.x1, q.y1);
-        glTexCoord2f(q.s0, q.t1); glVertex2f(q.x0, q.y1);
+        if (g_text_count == TEXT_BATCH_CAP) text_flush();
+        g_text_quads[g_text_count++] = (TextQuad){ q.x0, q.y0, q.x1, q.y1, q.s0, q.t0, q.s1, q.t1, c };
     }
-    glEnd();
 #endif
 }
 
@@ -658,13 +676,14 @@ static void render_draw_stream(const DrawStream *ds, int win_w, int win_h, float
     }
     for (U32 i = 0; i < ds->cmd_count; ++i) {
         const DrawCmd *cmd = &ds->cmds[i];
-        if (cmd->type != DRAW_CMD_RECT && cmd->type != DRAW_CMD_SDF) render_flush_all();
+        if (cmd->type == DRAW_CMD_CLIP || cmd->type == DRAW_CMD_ICON) render_flush_all();
         switch (cmd->type) {
             case DRAW_CMD_SDF:
                 if (sdf_is_flat_vgrad(&cmd->u.sdf.rect)) {
                     const mu_SDFRect *r = &cmd->u.sdf.rect;
                     gl_draw_rect_grad(r->x, r->y, r->w, r->h, r->colors[0], r->colors[2]);
                 } else {
+                    if (g_text_count) text_flush();
                     if (g_solid_count) solid_flush();
                     sdf_push(cmd->u.sdf.rect);
                 }
@@ -714,11 +733,12 @@ static void render_draw_stream(const DrawStream *ds, int win_w, int win_h, float
 }
 
 static void render_overlays(const FrameOutput *out, Vec2 mp, int win_w, int win_h) {
+    /* Render tooltip/toast/badge using FONT_SMALL_TAG (slot 2) so they never
+     * thrash g_fonts[0]'s baked_px against the app's primary UI font size. */
     if (out->tooltip_text && out->tooltip_text[0]) {
-        float sz = out->font_px - 1.0f;
-        if (sz < 12.0f) sz = 12.0f;
-        float tw = backend_measure_text(0, sz, out->tooltip_text, (int32)strlen(out->tooltip_text));
-        float bw = ceilf(tw + 20.0f), bh = ceilf(sz + 12.0f);
+        float sz = out->font_px > 0.0f ? out->font_px : 15.0f;
+        float tw = backend_measure_text(2, sz, out->tooltip_text, (int32)strlen(out->tooltip_text));
+        float bw = ceilf(tw + 20.0f), bh = ceilf(sz * 0.80f + 12.0f);
         float x = floorf(mp.x + 14.0f), y = floorf(mp.y + 18.0f);
         if (x + bw > win_w - 6) x = floorf(mp.x - bw - 10.0f);
         if (y + bh > win_h - 6) y = floorf(mp.y - bh - 10.0f);
@@ -726,7 +746,7 @@ static void render_overlays(const FrameOutput *out, Vec2 mp, int win_w, int win_
         if (y < 6) y = 6;
         gl_draw_rect(x, y, bw, bh, (mu_Color){31, 34, 39, 250});
         gl_draw_rect_outline(x, y, bw, bh, (mu_Color){58, 63, 72, 255});
-        gl_draw_text(0, x + 10.0f, y + 6.0f, sz, out->tooltip_text, (mu_Color){228, 233, 240, 255});
+        gl_draw_text(2, x + 10.0f, y + 6.0f, sz, out->tooltip_text, (mu_Color){228, 233, 240, 255});
     }
 
     if (out->copy_toast_timer > 0.0f) {
@@ -734,15 +754,14 @@ static void render_overlays(const FrameOutput *out, Vec2 mp, int win_w, int win_
         if (af > 1.0f) af = 1.0f;
         uint8 a = (uint8)(af * 240.0f);
         float drift = (1.1f - out->copy_toast_timer) * 24.0f;
-        float sz = out->font_px - 1.0f;
-        if (sz < 12.0f) sz = 12.0f;
-        float tw = backend_measure_text(0, sz, "Copied!", 7);
-        float bw = ceilf(tw + 20.0f), bh = ceilf(sz + 10.0f);
+        float sz = out->font_px > 0.0f ? out->font_px : 15.0f;
+        float tw = backend_measure_text(2, sz, "Copied!", 7);
+        float bw = ceilf(tw + 20.0f), bh = ceilf(sz * 0.80f + 10.0f);
         float x = floorf(out->copy_toast_pos.x + 12.0f);
         float y = floorf(out->copy_toast_pos.y - bh - 8.0f - drift);
         gl_draw_rect(x, y, bw, bh, (mu_Color){31, 34, 39, a});
         gl_draw_rect_outline(x, y, bw, bh, (mu_Color){58, 63, 72, a});
-        gl_draw_text(0, x + 10.0f, y + 5.0f, sz, "Copied!", (mu_Color){228, 233, 240, a});
+        gl_draw_text(2, x + 10.0f, y + 5.0f, sz, "Copied!", (mu_Color){228, 233, 240, a});
     }
 }
 
@@ -763,13 +782,13 @@ static void render_clang_badge(int win_w, int win_h) {
     } else {
         snprintf(badge, sizeof(badge), "clang: clean");
     }
-    float sz = 12.0f;
-    float tw = backend_measure_text(0, sz, badge, (int32)strlen(badge));
+    float sz = 15.0f; /* font_tag=2 scales by 0.80 -> 12px without thrashing g_fonts[0] */
+    float tw = backend_measure_text(2, sz, badge, (int32)strlen(badge));
     float bw = ceilf(tw + 16.0f), bh = 22.0f;
     float x = floorf((float)win_w - bw - 10.0f), y = floorf((float)win_h - bh - 8.0f);
     gl_draw_rect(x, y, bw, bh, (mu_Color){28, 31, 37, 225});
     gl_draw_rect_outline(x, y, bw, bh, (mu_Color){58, 63, 72, 220});
-    gl_draw_text(0, x + 8.0f, y + 4.0f, sz, badge, fg);
+    gl_draw_text(2, x + 8.0f, y + 4.0f, sz, badge, fg);
 }
 
 static void render_crash_overlay(int win_w, int win_h) {
@@ -863,6 +882,7 @@ static void render_launcher(int w, int h) {
     begin_frame(w, h);
     gl_draw_rect(list.x, list.y - 48, list.w, list.h + 96, (mu_Color){31, 35, 43, 255});
     gl_draw_text(1, list.x + 12, list.y - 36, 21, title, fg);
+    render_flush_all();
     glScissor(list.x, h - list.y - list.h, list.w, list.h);
     if (!n) gl_draw_text(0, list.x + 12, list.y + 12, 15, "No apps found", muted);
     for (int row = 0; row < list.h / LAUNCH_ROW && launch_first + row < n; ++row) {
@@ -879,6 +899,7 @@ static void render_launcher(int w, int h) {
         gl_draw_text(1, x, y + 4, 17, base ? base + 1 : path, fg);
         gl_draw_text(0, list.x + 12, y + 24, 15, path, muted);
     }
+    render_flush_all();
     glDisable(GL_SCISSOR_TEST);
     const char *error = launcher_error();
     int y = list.y + list.h + 14;
@@ -886,6 +907,7 @@ static void render_launcher(int w, int h) {
         gl_draw_text(0, list.x + 12, y, 15, error, (mu_Color){255, 155, 144, 255});
     else
         gl_draw_text(0, list.x + 12, y, 15, "Arrows / wheel: navigate     Enter / click: open     Esc / Ctrl+P: close", muted);
+    render_flush_all();
 }
 #endif
 
@@ -917,12 +939,16 @@ void backend_present(const DrawStream *ds, const FrameOutput *out, Vec2 mp, int 
             XResizeWindow(g_dpy, g_win, (unsigned)desired_w, (unsigned)desired_h);
     }
     backend_set_cursor_hand(out->want_hand_cursor);
+    fastc_prof_begin("render_draw_stream");
     render_draw_stream(ds, win_w, win_h, out->font_px > 0.0f ? out->font_px : 16.0f);
+    fastc_prof_end();
     render_overlays(out, mp, win_w, win_h);
     render_clang_badge(win_w, win_h);
     render_crash_overlay(win_w, win_h);
     render_flush_all();
+    fastc_prof_begin("glXSwapBuffers");
     glXSwapBuffers(g_dpy, g_win);
+    fastc_prof_end();
 }
 
 int backend_save_screenshot(const char *path, int w, int h) {

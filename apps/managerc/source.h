@@ -6,7 +6,6 @@ typedef struct {
 /* A tab can straddle the wrap. Keep its remaining cells in the cursor. */
 static int source_row(SourceCursor *s, int columns, char *out, int *remaining) {
     int n = 0, start = s->column;
-    /* Reserve room in the frame text arena for the file list, too. */
     while (s->column - start < columns && n < 280 && (s->len || s->spaces)) {
         if (!s->spaces && s->len >= 2 && s->data[0] == '\r' && s->data[1] == '\n') {
             ++s->data;
@@ -56,33 +55,96 @@ static int source_row(SourceCursor *s, int columns, char *out, int *remaining) {
     return cells;
 }
 
-/* One checkpoint per block. Even at one column a byte takes at most four rows. */
-enum { Block = 128, Header = 32, Pitch = 20, MaxCols = 240 };
-static SourceCursor checkpoints[4 * PROJECT_SOURCE_MAX / Block + 1];
+/* Content-addressed logical line index (raddbg TXT_TextInfo pattern):
+   - Stage 1 (on revision/file change only): scan bytes once into logical lines
+     recording byte offset, expanded column width, and ASCII flag.
+   - Stage 2 (on wrap-width change during split drag): sum O(lines) integer
+     wrap counts into g_line_prefix[], never re-scanning the source bytes. */
+enum { Header = 32, Pitch = 20, MaxCols = 240, MaxLines = 65536 };
+
+typedef struct {
+    unsigned long long revision;
+    const ProjectView *view;
+    int length;
+    int wrap;
+    int line_count;
+    int total_rows;
+    int capped;
+    int line_off[MaxLines + 1];
+    int line_cols[MaxLines];
+    U8  line_ascii[MaxLines];
+    int line_prefix[MaxLines + 1];
+} SourceIndex;
+
+static SourceIndex g_src_idx;
+
+static void source_build_lines(const ProjectView *v) {
+    g_src_idx.line_count = fastc_index_lines(v->source, (S32)v->length,
+                                             g_src_idx.line_off, g_src_idx.line_cols,
+                                             g_src_idx.line_ascii, MaxLines, &g_src_idx.capped);
+}
 
 static int source_index(const ProjectView *v, int columns) {
-    static unsigned long long revision;
-    static const ProjectView *view;
-    static int wrap, indexed, length;
-    if (view != v || revision != v->revision || wrap != columns || length != (int)v->length) {
-        view = v;
-        revision = v->revision;
-        wrap = columns;
-        length = (int)v->length;
-        indexed = 0;
-        SourceCursor tail = checkpoints[0] = (SourceCursor){v->source,length,1,0,0};
-        while (tail.len || tail.spaces) {
-            source_row(&tail,columns,0,0);
-            if (++indexed % Block == 0) checkpoints[indexed / Block] = tail;
-        }
+    int len = (int)v->length;
+    int data_dirty = (g_src_idx.view != v || g_src_idx.revision != v->source_revision || g_src_idx.length != len);
+    if (data_dirty) {
+        g_src_idx.view = v;
+        g_src_idx.revision = v->source_revision;
+        g_src_idx.length = len;
+        g_src_idx.wrap = -1;
+        source_build_lines(v);
     }
-    return indexed;
+    if (g_src_idx.wrap != columns) {
+        g_src_idx.wrap = columns;
+        g_src_idx.total_rows = fastc_wrap_prefix(v->source, g_src_idx.line_off, g_src_idx.line_cols,
+                                                 g_src_idx.line_ascii, g_src_idx.line_count,
+                                                 columns, g_src_idx.line_prefix);
+    }
+    return g_src_idx.total_rows;
 }
 
 static SourceCursor source_seek(int row, int columns) {
-    SourceCursor s = checkpoints[row/Block];
-    for (int i = 0; i < row%Block; ++i) source_row(&s,columns,0,0);
+    const ProjectView *v = g_src_idx.view;
+    int len = g_src_idx.length;
+    int nlines = g_src_idx.line_count;
+    if (!v || nlines <= 0 || row <= 0)
+        return (SourceCursor){ v ? v->source : "", len, 1, 0, 0 };
+    if (row >= g_src_idx.total_rows)
+        return (SourceCursor){ v->source + len, 0, nlines + 1, 0, 0 };
+    /* Binary search logical line whose visual row span contains `row`. */
+    int lo = 0, hi = nlines - 1;
+    while (lo < hi) {
+        int mid = (lo + hi + 1) >> 1;
+        if (g_src_idx.line_prefix[mid] <= row) lo = mid;
+        else hi = mid - 1;
+    }
+    int off = g_src_idx.line_off[lo];
+    SourceCursor s = { v->source + off, len - off, lo + 1, 0, 0 };
+    int skip = row - g_src_idx.line_prefix[lo];
+    for (int i = 0; i < skip; ++i) source_row(&s, columns, 0, 0);
     return s;
+}
+
+static int source_row_for_byte(int byte_off, int columns) {
+    const ProjectView *v = g_src_idx.view;
+    int nlines = g_src_idx.line_count;
+    if (!v || nlines <= 0 || byte_off <= 0) return 0;
+    int lo = 0, hi = nlines - 1;
+    while (lo < hi) {
+        int mid = (lo + hi + 1) >> 1;
+        if (g_src_idx.line_off[mid] <= byte_off) lo = mid;
+        else hi = mid - 1;
+    }
+    int off = g_src_idx.line_off[lo];
+    SourceCursor s = { v->source + off, g_src_idx.length - off, lo + 1, 0, 0 };
+    int row = g_src_idx.line_prefix[lo];
+    int limit = g_src_idx.line_prefix[lo + 1];
+    while (row < limit) {
+        source_row(&s, columns, 0, 0);
+        if (s.data > v->source + byte_off) break;
+        ++row;
+    }
+    return row;
 }
 
 static int find_bar(App *app, AppState *st, const ProjectView *v, int columns, int rows) {
@@ -132,26 +194,135 @@ static int find_bar(App *app, AppState *st, const ProjectView *v, int columns, i
         if (at+n > len || !MemoryMatch(v->source+at,q,n)) continue;
         st->anchor = at;
         st->caret = at+n;
-        int block = 0;
-        while (block < rows/Block && checkpoints[block+1].data <= v->source+at) ++block;
-        SourceCursor s = checkpoints[block];
-        int row = block*Block;
-        while (row < rows) {
-            source_row(&s,columns,0,0);
-            if (s.data > v->source+at) break;
-            ++row;
-        }
-        return row;
+        return source_row_for_byte(at, columns);
     }
     return -1;
+}
+
+typedef struct {
+    const ProjectView *view;
+    int len;
+    int digits;
+    int gutter;
+    int columns;
+    int first;
+    int total;
+    int shift;
+    int lo, hi;
+    F32 cell;
+} SourceDrawCtx;
+
+static SourceDrawCtx g_src_draw;
+
+/* Single-canvas custom_draw (raddbg rd_code_slice pattern):
+   Pass 1 emits gutter + selection rects in one unbroken quad batch;
+   Pass 2 emits all line numbers + syntax-colored mono spans under one shared
+   pane clip so backend_x11_gl batches the entire code viewport into one draw call. */
+static void source_custom_draw(App *app, mu_Rect bounds, void *data) {
+    prof_begin("source_rows");
+    const SourceDrawCtx *d = (const SourceDrawCtx *)data;
+    if (!d || !d->view || bounds.w <= 0 || bounds.h <= 0) { prof_end(); return; }
+
+    app_rect(app, (F32)bounds.x, (F32)bounds.y, (F32)bounds.w, (F32)bounds.h, SUNKEN_BG);
+    if (d->gutter > 0) {
+        app_rect(app, (F32)bounds.x, (F32)bounds.y, (F32)d->gutter, (F32)bounds.h, (mu_Color){19, 23, 30, 255});
+    }
+    if (d->total <= 0) { prof_end(); return; }
+
+    int rows = Min(64, (bounds.h + d->shift + Pitch - 1) / Pitch);
+    int th = (int)app->text.size;
+    int y_text_off = Max(0, (Pitch - th) / 2);
+    mu_Rect no_clip = mu_rect(0, 0, 0, 0); /* inherit widget bounds clip */
+
+    /* Pass 1: selection highlight rects (if any selection exists). */
+    if (d->lo < d->hi) {
+        SourceCursor sc = source_seek(d->first, d->columns);
+        int map[MaxCols + 1];
+        for (int i = 0; i < rows && d->first + i < d->total; ++i) {
+            int cells = source_row(&sc, d->columns, 0, map);
+            if (!cells) continue;
+            int a = 0, b = 0;
+            while (a < cells && d->len - map[a] < d->lo) ++a;
+            while (b < cells && d->len - map[b] < d->hi) ++b;
+            if (a < b) {
+                F32 rx = (F32)(bounds.x + d->gutter) + (F32)((int)(a * d->cell));
+                F32 rw = (F32)((int)(b * d->cell + 0.5f) - (int)(a * d->cell));
+                F32 ry = (F32)(bounds.y + i * Pitch - d->shift);
+                if (rw < 1.0f) rw = 1.0f;
+                app_rect(app, rx, ry, rw, (F32)Pitch, ACTIVE_BG);
+            }
+        }
+    }
+
+    /* Pass 2: line numbers + syntax-colored spans (one shared clip, one mono font atlas). */
+    SourceCursor end = source_seek(d->first, d->columns);
+    int map[MaxCols + 1];
+    char text[4 * MaxCols + 1];
+    int bpos[MaxCols + 1];
+    for (int i = 0; i < rows && d->first + i < d->total; ++i) {
+        F32 ry = (F32)(bounds.y + i * Pitch - d->shift + y_text_off);
+        if (d->gutter > 0 && end.column == 0) {
+            app_text(app, (F32)bounds.x, ry, no_clip, DIM_FG, UI_MONO, " %*d", d->digits, end.line);
+        }
+        int cells = source_row(&end, d->columns, text, map);
+        if (!cells) continue;
+        int a = 0, b = 0;
+        if (d->lo < d->hi) {
+            while (a < cells && d->len - map[a] < d->lo) ++a;
+            while (b < cells && d->len - map[b] < d->hi) ++b;
+        }
+        bpos[0] = 0;
+        for (int c = 0; c < cells; ++c) {
+            int bp = bpos[c];
+            U8 ch = (U8)text[bp];
+            bpos[c + 1] = ch < 0x80 ? bp + 1 : picker_step(text, bp, 1);
+        }
+        int ti = tok_find_index(d->len - map[0]);
+        int c = 0, spans = 0;
+        while (c < cells) {
+            int sel = (a < b && c >= a && c < b);
+            U8 kind = TOK_NONE;
+            if (!sel && ti >= 0) {
+                int off = d->len - map[c];
+                while (ti + 1 < g_tokens.span_count && (int)g_tokens.start[ti + 1] <= off) ti++;
+                kind = g_tokens.tag[ti];
+            }
+            int run_end = c + 1;
+            if (spans >= 12) {
+                run_end = cells;
+            } else {
+                while (run_end < cells) {
+                    int nsel = (a < b && run_end >= a && run_end < b);
+                    if (nsel != sel) break;
+                    if (!sel && ti >= 0) {
+                        int noff = d->len - map[run_end];
+                        while (ti + 1 < g_tokens.span_count && (int)g_tokens.start[ti + 1] <= noff) ti++;
+                        U8 nk = g_tokens.tag[ti];
+                        if (nk != TOK_NONE && kind == TOK_NONE) kind = nk;
+                        else if (nk != TOK_NONE && nk != kind) break;
+                    }
+                    run_end++;
+                }
+            }
+            int blen = bpos[run_end] - bpos[c];
+            if (blen > 0) {
+                F32 tx = (F32)(bounds.x + d->gutter + (int)(c * d->cell));
+                mu_Color col = sel ? (mu_Color){244, 248, 255, 255} : tok_color(kind);
+                app_text(app, tx, ry, no_clip, col, UI_MONO, "%.*s", blen, text + bpos[c]);
+            }
+            c = run_end;
+            spans++;
+        }
+    }
+    prof_end();
 }
 
 static void source(App *app, AppState *st, const ProjectView *v,
                    int width, int height, int hovered) {
     int len = v->selected[0] ? (int)v->length : 0;
     tok_rebuild(v);
-    if (st->tok_revision != v->revision || !len) {
-        st->tok_revision = len ? v->revision : 0;
+    if (st->tok_revision != v->source_revision || !len) {
+        st->tok_revision = len ? v->source_revision : 0;
         st->tok_total    = g_tokens.stats.total;
         st->tok_keywords = g_tokens.stats.keywords;
         st->tok_idents   = g_tokens.stats.idents;
@@ -167,7 +338,9 @@ static void source(App *app, AppState *st, const ProjectView *v,
     if (width < gutter+50+Bar) gutter = 0;
     float cell = app->text.size*FONT_MONO_ADVANCE;
     int columns = Clamp(1,(int)((width-gutter-Bar-4)/cell),MaxCols);
+    prof_begin("source_index");
     int total = len ? source_index(v,columns) : 0;
+    prof_end();
     int viewport = Max(1,height-Header);
     int match = -1;
     if (st->finding) match = find_bar(app,st,v,columns,total);
@@ -227,90 +400,18 @@ static void source(App *app, AppState *st, const ProjectView *v,
         text[hi-lo] = 0;
         app->host->set_clipboard(text);
     }
+    g_src_draw = (SourceDrawCtx){
+        .view = v, .len = len, .digits = digits, .gutter = gutter,
+        .columns = columns, .first = first, .total = total, .shift = shift,
+        .lo = lo, .hi = hi, .cell = cell,
+    };
     UIWidget *body = ui_row(app,"workspace");
     style(body,0,0,0,SUNKEN_BG);
     ui_begin(app,body);
-    UIWidget *lines = ui_column(app,"lines");
-    lines->width = lines->height = ui_fill();
-    lines->gap = 0;
-    lines->scroll_y = shift;
-    ui_begin(app,lines);
-    SourceCursor end = source_seek(first,columns);
-    int rows = Min(48,(viewport+shift+Pitch-1)/Pitch);
-    for (int i = 0; i < rows && first+i < total; ++i) {
-        char key[] = {'L',(char)('A'+i/26),(char)('a'+i%26),0};
-        UIWidget *w = ui_row(app,key);
-        w->width = ui_fill();
-        w->height = ui_px(Pitch);
-        w->gap = 0;
-        ui_begin(app,w);
-        if (gutter) {
-            w = end.column ? ui_label(app,"number","") : ui_label(app,"number"," %*d",digits,end.line);
-            style(w,gutter,0,0,(mu_Color){19,23,30,255});
-            w->flags |= UI_MONO;
-            w->color = DIM_FG;
-        }
-        char text[4*MaxCols+1];
-        int cells = source_row(&end,columns,text,map);
-        int a = 0, b = 0;
-        while (a < cells && len-map[a] < lo) ++a;
-        while (b < cells && len-map[b] < hi) ++b;
-        if (!cells) {
-            w = ui_label(app,"code","");
-            w->width = w->height = ui_fill();
-            w->flags |= UI_MONO;
-            w->color = LIGHT_FG;
-        } else {
-            int bpos[MaxCols+1];
-            bpos[0] = 0;
-            for (int c = 0; c < cells; ++c) bpos[c+1] = picker_step(text,bpos[c],1);
-            int ti = tok_find_index(len - map[0]);
-            int c = 0, spans = 0;
-            while (c < cells) {
-                int sel = (a < b && c >= a && c < b);
-                U8 kind = TOK_NONE;
-                if (!sel && ti >= 0) {
-                    int off = len - map[c];
-                    while (ti + 1 < g_tokens.span_count && (int)g_tokens.start[ti + 1] <= off) ti++;
-                    kind = g_tokens.tag[ti];
-                }
-                int run_end = c + 1;
-                if (spans >= 9) {
-                    run_end = cells;
-                } else {
-                    while (run_end < cells) {
-                        int nsel = (a < b && run_end >= a && run_end < b);
-                        if (nsel != sel) break;
-                        if (!sel && ti >= 0) {
-                            int noff = len - map[run_end];
-                            while (ti + 1 < g_tokens.span_count && (int)g_tokens.start[ti + 1] <= noff) ti++;
-                            U8 nk = g_tokens.tag[ti];
-                            if (nk != TOK_NONE && kind == TOK_NONE) kind = nk;
-                            else if (nk != TOK_NONE && nk != kind) break;
-                        }
-                        run_end++;
-                    }
-                }
-                char skey[] = {'S', (char)('0' + spans), 0};
-                w = ui_label(app, skey, "%.*s", bpos[run_end] - bpos[c], text + bpos[c]);
-                if (sel) {
-                    int pxw = (int)(run_end * cell + .5f) - (int)(c * cell);
-                    style(w, pxw > 0 ? pxw : 1, 0, 0, ACTIVE_BG);
-                } else if (run_end < cells) {
-                    w->width = ui_px((float)((int)(run_end * cell + .5f) - (int)(c * cell)));
-                    w->color = tok_color(kind);
-                } else {
-                    w->width = w->height = ui_fill();
-                    w->color = tok_color(kind);
-                }
-                w->flags |= UI_MONO;
-                c = run_end;
-                spans++;
-            }
-        }
-        ui_end(app);
-    }
-    ui_end(app);
+    UIWidget *canvas = ui_column(app,"lines");
+    canvas->width = canvas->height = ui_fill();
+    canvas->custom_draw = source_custom_draw;
+    canvas->draw_data = &g_src_draw;
     scrollbar(app,thumb);
     ui_end(app);
 }

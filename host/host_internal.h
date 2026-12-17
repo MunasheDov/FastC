@@ -22,6 +22,7 @@
 #include "platform_ext.h"
 #include "input_schema.h"
 #include "guest_ipc.h"
+#include "fastc_prof.h"
 
 #ifdef USE_LIBTCC_JIT
 #include <libtcc.h>

@@ -1,6 +1,7 @@
 #define _XOPEN_SOURCE 700
 #include "project.h"
 #include "project_store.h"
+#include "fastc_prof.h"
 
 #include <dirent.h>
 #include <errno.h>
@@ -360,12 +361,13 @@ static unsigned sat_add_u32(unsigned a, unsigned b)
  * Builds flat parent<child tree in next.tree[] and aggregates directory totals. */
 static void scan_tree(void)
 {
+    fastc_prof_begin("project_scan_tree");
     memset(next.tree, 0, sizeof next.tree);
     memset(next.tree_names, 0, sizeof next.tree_names);
     next.tree_count = 0;
     next.tree_truncated = 0;
     next.tree_names_used = 1; /* offset 0 is "" for root */
-    if (!*next.root) return;
+    if (!*next.root) { fastc_prof_end(); return; }
 
     next.tree[0] = (ProjectTreeNode){
         .parent = -1,
@@ -388,6 +390,7 @@ static void scan_tree(void)
     if (!queue || !children) {
         free(queue);
         free(children);
+        fastc_prof_end();
         return;
     }
 
@@ -496,6 +499,7 @@ static void scan_tree(void)
             next.tree[p].statements = sat_add_u32(next.tree[p].statements, next.tree[i].statements);
         }
     }
+    fastc_prof_end();
 }
 
 static float wrap_hue_deg(float deg)
@@ -641,8 +645,24 @@ static int fail(const char *message)
 
 static void publish(void)
 {
+    fastc_prof_begin("project_publish");
+    int tree_changed = (current.tree_revision == 0 ||
+                        next.tree_count != current.tree_count ||
+                        next.tree_truncated != current.tree_truncated ||
+                        next.tree_names_used != current.tree_names_used ||
+                        next.hue_rule_count != current.hue_rule_count ||
+                        (next.tree_count > 0 && memcmp(next.tree, current.tree, (size_t)next.tree_count * sizeof(ProjectTreeNode)) != 0) ||
+                        (next.tree_names_used > 0 && memcmp(next.tree_names, current.tree_names, next.tree_names_used) != 0) ||
+                        (next.hue_rule_count > 0 && memcmp(next.hue_rules, current.hue_rules, (size_t)next.hue_rule_count * sizeof(ProjectHueRule)) != 0));
+    int source_changed = (current.source_revision == 0 ||
+                          next.length != current.length ||
+                          strcmp(next.selected, current.selected) != 0 ||
+                          (next.length > 0 && memcmp(next.source, current.source, next.length) != 0));
     next.revision = current.revision + 1;
+    next.tree_revision = tree_changed ? (current.tree_revision + 1) : current.tree_revision;
+    next.source_revision = source_changed ? (current.source_revision + 1) : current.source_revision;
     current = next;
+    fastc_prof_end();
 }
 
 /* Resolve again on refresh: a path component may have become a symlink. */
@@ -743,10 +763,12 @@ static int read_source(const char *relative)
 
 static void persist(void)
 {
+    fastc_prof_begin("project_persist");
     if (!project_store_save(next.root, next.selected))
         strcpy(next.status, "Could not save project state");
     memset(next.recent, 0, sizeof next.recent);
     next.recent_count = project_store_recent(next.recent);
+    fastc_prof_end();
 }
 
 static int open_project(const char *path, int initial)
@@ -777,6 +799,7 @@ static int open_project(const char *path, int initial)
 
 static void refresh(void)
 {
+    fastc_prof_begin("project_refresh");
     next = current;
     memset(next.status, 0, sizeof next.status);
     int error = 0;
@@ -797,11 +820,12 @@ static void refresh(void)
     /* Keep request diagnostics until the underlying view changes. */
     if (!error && !poll_error && !*next.status) {
         memcpy(next.status, current.status, sizeof next.status);
-        if (!memcmp(&next, &current, sizeof next)) return;
+        if (!memcmp(&next, &current, sizeof next)) { fastc_prof_end(); return; }
         memset(next.status, 0, sizeof next.status);
     }
     poll_error = error;
     if (memcmp(&next, &current, sizeof next)) publish();
+    fastc_prof_end();
 }
 
 const ProjectView *project_current(void)

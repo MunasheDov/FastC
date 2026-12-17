@@ -18,6 +18,8 @@
 #include <sys/mman.h>
 
 /* stdio stubs (host page owns real IO; status goes nowhere in freestanding) */
+void prof_begin(const char *name) { (void)name; }
+void prof_end(void) {}
 static struct FILE g_stderr_obj, g_stdout_obj;
 FILE *stderr = &g_stderr_obj;
 FILE *stdout = &g_stdout_obj;

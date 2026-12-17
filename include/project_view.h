@@ -28,6 +28,8 @@ typedef struct {
 
 typedef struct {
     unsigned long long revision;
+    unsigned long long tree_revision;
+    unsigned long long source_revision;
     char root[1024], directory[1024], selected[1024], status[256];
     int recent_count, entry_count;
     char recent[8][1024];

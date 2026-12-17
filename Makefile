@@ -1,4 +1,4 @@
-.PHONY: all fastc run-demo run-tetris export wasm clean
+.PHONY: all fastc prof-dump test-prof run-demo run-tetris export wasm clean
 
 CC    = clang
 CLANG ?= clang
@@ -14,10 +14,11 @@ UNRAVEL_SRCS := $(shell ls third_party/unravel/marshal_*.c | grep -vE '(test|dem
                 third_party/unravel/f_text.c
 UNRAVEL_OBJS := $(patsubst third_party/unravel/%.c,build/unravel/%.o,$(UNRAVEL_SRCS))
 UNRAVEL_LIB  := build/libunravel.a
+TEXT_OPS_OBJ := build/text_ops.o
 
 BACKEND_SRC  ?= host/backend_x11_gl.c
-HOST_SRCS    := host/main.c host/jit_host.c host/cmd_core.c host/probes.c host/audio.c host/guest.c host/stdio_transport.c host/ui.c $(BACKEND_SRC)
-HOST_INC     := -Ithird_party/unravel -Ithird_party/stb -Iinclude -Ihost -I$(HOME)/.local/include $(FT_CFLAGS)
+HOST_SRCS    := host/main.c host/jit_host.c host/cmd_core.c host/probes.c host/audio.c host/guest.c host/stdio_transport.c host/ui.c host/prof.c $(BACKEND_SRC)
+HOST_INC     := -Ithird_party -Ithird_party/unravel -Ithird_party/stb -Iinclude -Ihost -I$(HOME)/.local/include $(FT_CFLAGS)
 
 # Build Unravel once quietly into a static library so host rebuilds are sub-second & warning-clean
 build/unravel/%.o: third_party/unravel/%.c
@@ -27,12 +28,25 @@ build/unravel/%.o: third_party/unravel/%.c
 $(UNRAVEL_LIB): $(UNRAVEL_OBJS)
 	@ar rcs $@ $^
 
-# Single binary: host (`bin/fastc --app ...`), MCP proxy (`bin/fastc mcp ...`)
-fastc: $(UNRAVEL_LIB)
-	@mkdir -p bin
-	$(CC) -O0 -Wall -Wextra -rdynamic -DUSE_LIBTCC_JIT -DFASTC_TCC_DIR='"$(HOME)/.local/lib/tcc"' $(HOST_INC) -o bin/fastc $(HOST_SRCS) host/modules.c host/launcher.c host/project.c host/project_store.c -Wl,--no-as-needed -latomic $(UNRAVEL_LIB) $(HOME)/.local/lib/libtcc.a $(LIBS) -ldl -lasound
+$(TEXT_OPS_OBJ): host/text_ops.c include/fastc_text.h
+	@mkdir -p build
+	$(CC) -O2 -Wall -Wextra -Iinclude -c host/text_ops.c -o $@
 
-all: fastc
+# Single binary: host (`bin/fastc --app ...`), MCP proxy (`bin/fastc mcp ...`)
+fastc: $(UNRAVEL_LIB) $(TEXT_OPS_OBJ)
+	@mkdir -p bin
+	$(CC) -O0 -Wall -Wextra -rdynamic -DUSE_LIBTCC_JIT -DFASTC_TCC_DIR='"$(HOME)/.local/lib/tcc"' $(HOST_INC) -o bin/fastc $(HOST_SRCS) $(TEXT_OPS_OBJ) host/modules.c host/launcher.c host/project.c host/project_store.c -Wl,--no-as-needed -latomic $(UNRAVEL_LIB) $(HOME)/.local/lib/libtcc.a $(LIBS) -ldl -lasound
+
+all: fastc prof-dump
+
+prof-dump:
+	@mkdir -p bin
+	$(CC) -O2 -Wall -Wextra -Ithird_party tools/prof_dump.c -o bin/prof_dump
+
+test-prof: prof-dump
+	@mkdir -p build
+	$(CC) -O0 -Wall -Wextra -Ithird_party -Iinclude tests/prof_test.c host/prof.c -lpthread -o build/prof-test
+	./build/prof-test ./bin/prof_dump
 
 .PHONY: test-modules
 test-modules:
@@ -60,8 +74,8 @@ test-project: fastc
 test-render:
 	@mkdir -p build
 	$(CC) -O0 -Wall -Wextra -ffunction-sections -fdata-sections $(HOST_INC) \
-	  tests/guest_render_test.c \
-	  -Wl,--gc-sections -lm -o build/guest-render-test
+	  tests/guest_render_test.c host/prof.c \
+	  -Wl,--gc-sections -lm -lpthread -o build/guest-render-test
 	./build/guest-render-test
 
 .PHONY: test-ui test-treemap
@@ -84,9 +98,9 @@ run-tetris: fastc
 # Standalone export: link the app directly (no libtcc/IPC/agent code).
 # Usage: make export APP=tetris   ->   bin/tetris-standalone
 APP ?= demo
-export:
+export: $(TEXT_OPS_OBJ)
 	@mkdir -p bin
-	$(CC) -O0 -Wall -Wextra $(HOST_INC) -Iapps/$(APP) -o bin/$(APP)-standalone export/main.c export/guest_adapter.c host/ui.c host/stdio_transport.c apps/$(APP)/app.c host/backend_x11_gl.c host/jit_host.c host/cmd_core.c host/probes.c host/audio.c host/guest.c $(UNRAVEL_LIB) $(LIBS) -ldl -lasound
+	$(CC) -O0 -Wall -Wextra $(HOST_INC) -Iapps/$(APP) -o bin/$(APP)-standalone export/main.c export/guest_adapter.c host/ui.c host/prof.c $(TEXT_OPS_OBJ) host/stdio_transport.c apps/$(APP)/app.c host/backend_x11_gl.c host/jit_host.c host/cmd_core.c host/probes.c host/audio.c host/guest.c $(UNRAVEL_LIB) $(LIBS) -ldl -lasound
 
 # Freestanding WASM export (clang wasm32, no emscripten/wasi sysroot):
 #   make wasm APP=tetris   ->   bin/<app>.wasm (+ export/wasm_host.js to run)
@@ -101,7 +115,7 @@ wasm:
 	  -Wl,--export=fastc_inject_text -Wl,--export=fastc_inject_wheel -Wl,--export=fastc_resize \
 	  -Wl,--export=memory -Wl,--allow-undefined \
 	  -o bin/$(APP).wasm export/wasm_main.c export/backend_wasm.c export/freestanding.c export/wasm-shim.c \
-	     apps/$(APP)/app.c export/guest_adapter.c host/ui.c
+	     apps/$(APP)/app.c export/guest_adapter.c host/ui.c host/text_ops.c
 
 clean:
 	rm -rf build bin

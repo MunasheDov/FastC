@@ -9,6 +9,7 @@
  *   printf 'usage\nstep 3\nhost_stop\n' | bin/fastc --stdio
  * A persistent controller keeps its pipe open. EOF ends input, not the GUI.
  */
+#define _GNU_SOURCE
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -43,9 +44,18 @@ static pthread_mutex_t g_q_mu = PTHREAD_MUTEX_INITIALIZER;
 #define MCP_QUEUE_MAX 64
 static char *g_queue[MCP_QUEUE_MAX];
 static int g_q_head = 0, g_q_tail = 0, g_q_count = 0;
+static int g_wake_pipe[2] = { -1, -1 };
 static volatile int g_reader_stop = 0;
 static pthread_t g_reader_thr;
 static int g_reader_started = 0;
+
+static void wake_frame_loop(void) {
+    if (g_wake_pipe[1] >= 0) {
+        char b = 1;
+        ssize_t unused = write(g_wake_pipe[1], &b, 1);
+        (void)unused;
+    }
+}
 
 /* Fast-path: status/ping lines answered from the atomic snapshot without
    waiting for the frame loop (works while app_step is wedged). */
@@ -114,10 +124,12 @@ static void *mcp_reader_main(void *arg) {
                     g_q_count++;
                 }
                 pthread_mutex_unlock(&g_q_mu);
+                wake_frame_loop();
                 continue;
             }
             seg = strtok_r(line, ";", &save);
             pthread_mutex_lock(&g_q_mu);
+            int pushed = 0;
             while (seg) {
                 while (*seg == ' ' || *seg == '\t') seg++;
                 size_t sl = strlen(seg);
@@ -126,10 +138,12 @@ static void *mcp_reader_main(void *arg) {
                     g_queue[g_q_tail] = strdup(seg);
                     g_q_tail = (g_q_tail + 1) % MCP_QUEUE_MAX;
                     g_q_count++;
+                    pushed = 1;
                 }
                 seg = strtok_r(NULL, ";", &save);
             }
             pthread_mutex_unlock(&g_q_mu);
+            if (pushed) wake_frame_loop();
             continue;
         }
         pthread_mutex_lock(&g_q_mu);
@@ -139,6 +153,7 @@ static void *mcp_reader_main(void *arg) {
             g_q_count++;
         }
         pthread_mutex_unlock(&g_q_mu);
+        wake_frame_loop();
     }
     free(line);
     return NULL;
@@ -147,6 +162,11 @@ static void *mcp_reader_main(void *arg) {
 int mcp_stdio_init(int direct) {
     (void)direct;
     /* NOTE: stdin stays BLOCKING now (reader thread owns it). */
+    if (g_wake_pipe[0] < 0) {
+        if (pipe2(g_wake_pipe, O_CLOEXEC | O_NONBLOCK) < 0) {
+            g_wake_pipe[0] = g_wake_pipe[1] = -1;
+        }
+    }
     g_direct_ready = 1;
     g_reader_stop = 0;
     if (pthread_create(&g_reader_thr, NULL, mcp_reader_main, NULL) == 0) {
@@ -157,20 +177,26 @@ int mcp_stdio_init(int direct) {
     return 0;
 }
 
-/* The reader owns stdin; never poll it from the frame thread (EOF spins). */
-int mcp_stdio_fd(void) { return -1; }
+/* Non-blocking wakeup pipe signalled by the reader thread when commands arrive. */
+int mcp_stdio_fd(void) { return g_wake_pipe[0]; }
 
 void mcp_stdio_poll(FrameInput *in_template, InputPrev prev) {
     (void)in_template; (void)prev;
     if (!g_direct_ready) return;
+    if (g_wake_pipe[0] >= 0) {
+        char drain[64];
+        while (read(g_wake_pipe[0], drain, sizeof(drain)) > 0) {}
+    }
     for (;;) {
         char *line = NULL;
+        int more = 0;
         pthread_mutex_lock(&g_q_mu);
         if (g_q_count > 0) {
             line = g_queue[g_q_head];
             g_queue[g_q_head] = NULL;
             g_q_head = (g_q_head + 1) % MCP_QUEUE_MAX;
             g_q_count--;
+            more = g_q_count;
         }
         pthread_mutex_unlock(&g_q_mu);
         if (!line) break;
@@ -199,6 +225,7 @@ void mcp_stdio_poll(FrameInput *in_template, InputPrev prev) {
             free(rbuf);
         }
         free(line);
+        if (more > 0) wake_frame_loop();
         /* One batch per frame keeps input latency bounded and replies
            grouped; remaining queue drains next frame. */
         break;
@@ -208,4 +235,6 @@ void mcp_stdio_poll(FrameInput *in_template, InputPrev prev) {
 void mcp_stdio_shutdown(void) {
     g_direct_ready = 0;
     g_reader_stop = 1;
+    if (g_wake_pipe[0] >= 0) { close(g_wake_pipe[0]); g_wake_pipe[0] = -1; }
+    if (g_wake_pipe[1] >= 0) { close(g_wake_pipe[1]); g_wake_pipe[1] = -1; }
 }
