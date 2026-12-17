@@ -27,3 +27,15 @@ Prioritized roadmap items deferred while we upgrade UI visual quality and text r
 
 ## 5. In-App Filetype Hue Editor & Config UX
 - [ ] Inline UI to inspect/edit filetype Oklch hues and save directly to `.managerc_colors` or `~/.config/managerc/colors.conf`.
+
+## 6. ManagerC Arbitrary Data Views (`raddbg`-Inspired Multi-Pane System)
+- [ ] Replace the fixed `[Files | Treemap | Source]` layout with a flat iterative split-tree and view-descriptor registry so any pane can host a Treemap, Git Diff viewer, Sortable File/Metrics table, Source view, or a second Treemap comparing two lenses side by side.
+
+## 7. Formal Verification Note: Try CBMC on Pure `-O2` Kernels
+- [ ] Evaluate `CBMC` (bounded model checking, `apt install cbmc`) as a `make verify` target for our pure, allocation-free, non-recursive `-O2` kernels (`host/text_ops.c`, `include/treemap.h`, `include/oklab.h`). Keep production C free of proof annotations by placing small symbolic harnesses in `tests/verify/` to prove absence of out-of-bounds accesses, NULL dereferences, signed overflows, and division by zero before ever considering removing `-fsanitize-trap=array-bounds,object-size`.
+
+## Completed Infrastructure Refactors
+- [x] Zero-copy read-only `memfd` page-swapped `ProjectView` (`meta` + `tree` pools via `SCM_RIGHTS` + `MAP_FIXED` + `FALLOC_FL_PUNCH_HOLE`).
+- [x] Multi-threaded-by-default SPMD lane pool (`host/lanes.c`) and two-phase non-blocking project metric scanner.
+- [x] Compiled `-O2` trapping bounds-checked kernels (`host/text_ops.c`, `host/treemap_ops.c`) and `SIGILL` crash handling.
+- [x] Per-frame 8-slot project command queue (`GuestShared`) and shared UTF-8 modal line editor (`apps/managerc/modal_input.h`).
