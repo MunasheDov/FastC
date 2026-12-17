@@ -189,6 +189,7 @@ int main(int argc, char **argv) {
         prev_t = t0;
 
         backend_pump_events();
+        if (!g_rt.running) break; /* Window manager requested close. */
 
         FrameInput in;
         memset(&in, 0, sizeof(in));
