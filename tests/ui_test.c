@@ -383,6 +383,75 @@ int main(void) {
         fastc_end(&a);
     }
 
+    /* Tooltips: dwell delay, event-driven wake, warm switch, disabled widget, explicit override. */
+    {
+        a.window.event_driven = 1;
+        in = (FrameInput){.screen_w=320, .screen_h=240, .dt=0.016f};
+        fastc_begin(&a, &in, NULL);
+        UIWidget *row = ui_row(&a, "tip_row");
+        ui_begin(&a, row);
+        UIWidget *b1 = ui_button(&a, "tip_b1", "One");
+        b1->width = ui_px(60); b1->height = ui_px(24);
+        b1->tooltip = "First action";
+        UIWidget *b2 = ui_button(&a, "tip_b2", "Two");
+        b2->width = ui_px(60); b2->height = ui_px(24);
+        b2->flags |= UI_DISABLED;
+        ui_tooltip(&a, b2, "Disabled %s", "action");
+        ui_end(&a);
+        FrameOutput out = fastc_end(&a);
+        assert(!out.tooltip_text || !out.tooltip_text[0]);
+        assert(!out.want_continuous_redraw);
+
+        int x1 = 0, y1 = 0;
+        assert(fastc_find_widget_center(&a, "tip_b1", &x1, &y1));
+        /* Hover b1 for 0.1s -> not visible yet, but requests redraw while dwelling. */
+        in = (FrameInput){.screen_w=320, .screen_h=240, .dt=0.10f, .mouse_x=(F32)x1, .mouse_y=(F32)y1};
+        fastc_begin(&a, &in, NULL);
+        row = ui_row(&a, "tip_row"); ui_begin(&a, row);
+        b1 = ui_button(&a, "tip_b1", "One"); b1->width = ui_px(60); b1->height = ui_px(24); b1->tooltip = "First action";
+        b2 = ui_button(&a, "tip_b2", "Two"); b2->width = ui_px(60); b2->height = ui_px(24); b2->flags |= UI_DISABLED; ui_tooltip(&a, b2, "Disabled %s", "action");
+        ui_end(&a);
+        out = fastc_end(&a);
+        assert(!out.tooltip_text || !out.tooltip_text[0]);
+        assert(out.want_continuous_redraw == 1);
+
+        /* Dwell past 0.35s -> tooltip appears and event-driven redraw stops. */
+        in.dt = 0.36f;
+        fastc_begin(&a, &in, NULL);
+        row = ui_row(&a, "tip_row"); ui_begin(&a, row);
+        b1 = ui_button(&a, "tip_b1", "One"); b1->width = ui_px(60); b1->height = ui_px(24); b1->tooltip = "First action";
+        b2 = ui_button(&a, "tip_b2", "Two"); b2->width = ui_px(60); b2->height = ui_px(24); b2->flags |= UI_DISABLED; ui_tooltip(&a, b2, "Disabled %s", "action");
+        ui_end(&a);
+        out = fastc_end(&a);
+        assert(out.tooltip_text && strcmp(out.tooltip_text, "First action") == 0);
+        assert(out.want_continuous_redraw == 0);
+
+        /* Move to disabled b2 while warm -> shows immediately without waiting. */
+        in.dt = 0.016f;
+        in.mouse_x = (F32)(x1 + 66);
+        fastc_begin(&a, &in, NULL);
+        row = ui_row(&a, "tip_row"); ui_begin(&a, row);
+        b1 = ui_button(&a, "tip_b1", "One"); b1->width = ui_px(60); b1->height = ui_px(24); b1->tooltip = "First action";
+        b2 = ui_button(&a, "tip_b2", "Two"); b2->width = ui_px(60); b2->height = ui_px(24); b2->flags |= UI_DISABLED; ui_tooltip(&a, b2, "Disabled %s", "action");
+        ui_end(&a);
+        out = fastc_end(&a);
+        assert(out.tooltip_text && strcmp(out.tooltip_text, "Disabled action") == 0);
+
+        /* Explicit canvas tooltip overrides while warm. */
+        fastc_begin(&a, &in, NULL);
+        ui_set_tooltip(&a, "Canvas line 1\nCanvas line 2");
+        out = fastc_end(&a);
+        assert(out.tooltip_text && strcmp(out.tooltip_text, "Canvas line 1\nCanvas line 2") == 0);
+
+        /* Mouse drag suppresses tooltip. */
+        in.mouse_held = 1u << MOUSE_BUTTON_LEFT;
+        fastc_begin(&a, &in, NULL);
+        ui_set_tooltip(&a, "Suppressed");
+        out = fastc_end(&a);
+        assert(!out.tooltip_text || !out.tooltip_text[0]);
+        a.window.event_driven = 0;
+    }
+
     fastc_begin(&a,&in,NULL); fastc_end(&a);
     for(U32 i=0;i<ds.cmd_count;i++) assert(ds.cmds[i].type!=DRAW_CMD_SDF);
     fastc_shutdown(&a); assert(!a.ui);

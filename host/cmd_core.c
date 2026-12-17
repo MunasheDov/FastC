@@ -696,6 +696,8 @@ int cmd_execute_line(char *cmd_line, FILE *reply, FrameInput *in_template, Input
         ctl_write_layout_dump(reply, &g_rt.draw_stream, 2);
     } else if (strcmp(cmd_line, "dump layout widgets") == 0) {
         ctl_write_widget_dump(reply);
+    } else if (strcmp(cmd_line, "dump tooltip") == 0) {
+        fprintf(reply, "OK tooltip=\"%s\"\nEND\n", g_rt.last_tooltip);
     } else if (strncmp(cmd_line, "widget_rect ", 12) == 0) {
         const char *q = cmd_line + 12;
         int cx = 0, cy = 0;

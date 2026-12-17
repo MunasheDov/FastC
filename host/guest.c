@@ -2178,6 +2178,7 @@ int host_supervisor_step(const FrameInput *in, InputPrev prev, FrameOutput *out,
             out->window_title = h->title_len ? sp : "";
             sp += h->title_len;
             out->tooltip_text = h->tooltip_len ? sp : "";
+            snprintf(g_rt.last_tooltip, sizeof(g_rt.last_tooltip), "%s", out->tooltip_text);
             fastc_prof_begin("replay_wire_commands");
             replay_wire_commands(pl, l);
             fastc_prof_end();

@@ -46,6 +46,9 @@ int module_compile_probe(const char *code, char *err, size_t cap) {
 
 int probe_install_module(int slot, int max_hits, int fd, char *err, size_t cap) {
     void *handle = NULL;
+#ifndef USE_LIBTCC_JIT
+    (void)max_hits;
+#endif
     if (slot < 0 || slot >= PROBE_SLOTS) {
         snprintf(err, cap, "ERR bad_probe_slot slot=%d valid=0..%d", slot, PROBE_SLOTS - 1);
         goto fail;
@@ -81,6 +84,9 @@ fail:
 #endif
 
 int probe_set(int slot, const char *code, int max_hits, char *err, size_t ecap) {
+#ifndef USE_LIBTCC_JIT
+    (void)max_hits;
+#endif
     if (slot < 0 || slot >= PROBE_SLOTS) {
         snprintf(err, ecap, "ERR bad_probe_slot slot=%d valid=0..%d", slot, PROBE_SLOTS - 1);
         return 0;

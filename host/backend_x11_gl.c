@@ -262,12 +262,15 @@ static void ft_upload_if_dirty(BakedFont *bf) {
     bf->dirty = 0;
 }
 
+static void flush_text_if_bound(GLuint tex);
+
 static void bake_font(BakedFont *bf, float px) {
     if (!bf->ttf_data || !g_ft_lib) return;
     px = floorf(px + 0.5f);
     if (px < 8.0f) px = 8.0f;
     if (px > 64.0f) px = 64.0f;
     if (bf->baked_px == px && bf->face) return;
+    flush_text_if_bound(bf->tex);
 
     if (!bf->face) {
         if (FT_New_Memory_Face(g_ft_lib, bf->ttf_data, (FT_Long)bf->ttf_size, 0, &bf->face) != 0)
@@ -301,6 +304,7 @@ static void bake_font(BakedFont *bf, float px) {
         0x2026, /* … ellipsis */
         0x2039, /* ‹ single left angle */
         0x203A, /* › single right angle */
+        0x22EF, /* ⋯ midline horizontal ellipsis */
         0x25B4, /* ▴ small up triangle */
         0x25B8, /* ▸ small right triangle */
         0x25BE, /* ▾ small down triangle */
@@ -310,12 +314,15 @@ static void bake_font(BakedFont *bf, float px) {
     ft_upload_if_dirty(bf);
 }
 #else
+static void flush_text_if_bound(GLuint tex);
+
 static void bake_font(BakedFont *bf, float px) {
     if (!bf->ttf_data) return;
     px = floorf(px + 0.5f);
     if (px < 8.0f) px = 8.0f;
     if (px > 64.0f) px = 64.0f;
     if (bf->baked_px == px) return;
+    flush_text_if_bound(bf->tex);
     bf->baked_px = px;
 
     unsigned char *alpha = (unsigned char *)calloc(FONT_ATLAS_W * FONT_ATLAS_H, 1);
@@ -557,6 +564,10 @@ static void text_flush(void) {
     g_text_count = 0;
 }
 
+static void flush_text_if_bound(GLuint tex) {
+    if (g_text_count && tex && g_text_tex == tex) text_flush();
+}
+
 static void render_flush_all(void) {
     solid_flush();
     sdf_flush();
@@ -736,17 +747,64 @@ static void render_overlays(const FrameOutput *out, Vec2 mp, int win_w, int win_
     /* Render tooltip/toast/badge using FONT_SMALL_TAG (slot 2) so they never
      * thrash g_fonts[0]'s baked_px against the app's primary UI font size. */
     if (out->tooltip_text && out->tooltip_text[0]) {
-        float sz = out->font_px > 0.0f ? out->font_px : 15.0f;
-        float tw = backend_measure_text(2, sz, out->tooltip_text, (int32)strlen(out->tooltip_text));
-        float bw = ceilf(tw + 20.0f), bh = ceilf(sz * 0.80f + 12.0f);
-        float x = floorf(mp.x + 14.0f), y = floorf(mp.y + 18.0f);
+        /* Use 15.0f with font_tag=2 (0.80x -> 12px), matching render_clang_badge so
+         * g_fonts[2] never rebakes between tooltip and badge draws. */
+        float sz = 15.0f;
+        const char *lines[6];
+        int lens[6];
+        int line_count = 0;
+        const char *cursor = out->tooltip_text;
+        while (*cursor && line_count < 6) {
+            const char *nl = strchr(cursor, '\n');
+            int len = nl ? (int)(nl - cursor) : (int)strlen(cursor);
+            lines[line_count] = cursor;
+            lens[line_count] = len;
+            line_count++;
+            if (!nl) break;
+            cursor = nl + 1;
+        }
+        float max_w = 0.0f;
+        for (int index = 0; index < line_count; ++index) {
+            float lw = backend_measure_text(2, sz, lines[index], (int32)lens[index]);
+            if (lw > max_w) max_w = lw;
+        }
+        float pad_x = 10.0f;
+        float pad_y = 7.0f;
+        float line_h = ceilf(sz * 0.85f + 4.0f);
+        float bw = ceilf(max_w) + pad_x * 2.0f;
+        float bh = (float)line_count * line_h + pad_y * 2.0f - 3.0f;
+        float x = floorf(mp.x + 14.0f);
+        float y = floorf(mp.y + 20.0f);
         if (x + bw > win_w - 6) x = floorf(mp.x - bw - 10.0f);
         if (y + bh > win_h - 6) y = floorf(mp.y - bh - 10.0f);
         if (x < 6) x = 6;
         if (y < 6) y = 6;
-        gl_draw_rect(x, y, bw, bh, (mu_Color){31, 34, 39, 250});
-        gl_draw_rect_outline(x, y, bw, bh, (mu_Color){58, 63, 72, 255});
-        gl_draw_text(2, x + 10.0f, y + 6.0f, sz, out->tooltip_text, (mu_Color){228, 233, 240, 255});
+        mu_Color shadow = {0, 0, 0, 128};
+        mu_Color fill = {24, 28, 36, 248};
+        mu_Color border = {76, 86, 104, 255};
+        sdf_push((mu_SDFRect){
+            x - 2.0f, y + 3.0f, bw + 4.0f, bh + 4.0f,
+            {shadow, shadow, shadow, shadow}, {5.0f, 5.0f, 5.0f, 5.0f}, 0.0f, 6.0f
+        });
+        sdf_push((mu_SDFRect){
+            x, y, bw, bh,
+            {fill, fill, fill, fill}, {3.5f, 3.5f, 3.5f, 3.5f}, 0.0f, 0.75f
+        });
+        sdf_push((mu_SDFRect){
+            x, y, bw, bh,
+            {border, border, border, border}, {3.5f, 3.5f, 3.5f, 3.5f}, 1.0f, 0.65f
+        });
+        sdf_flush();
+        for (int index = 0; index < line_count; ++index) {
+            if (lens[index] <= 0) continue;
+            char line_buf[256];
+            int copy_len = lens[index] < (int)sizeof(line_buf) - 1 ? lens[index] : (int)sizeof(line_buf) - 1;
+            memcpy(line_buf, lines[index], (size_t)copy_len);
+            line_buf[copy_len] = '\0';
+            mu_Color text_col = index == 0 ? (mu_Color){234, 240, 248, 255}
+                                           : (mu_Color){166, 178, 196, 255};
+            gl_draw_text(2, x + pad_x, y + pad_y + (float)index * line_h, sz, line_buf, text_col);
+        }
     }
 
     if (out->copy_toast_timer > 0.0f) {
@@ -754,7 +812,7 @@ static void render_overlays(const FrameOutput *out, Vec2 mp, int win_w, int win_
         if (af > 1.0f) af = 1.0f;
         uint8 a = (uint8)(af * 240.0f);
         float drift = (1.1f - out->copy_toast_timer) * 24.0f;
-        float sz = out->font_px > 0.0f ? out->font_px : 15.0f;
+        float sz = 15.0f;
         float tw = backend_measure_text(2, sz, "Copied!", 7);
         float bw = ceilf(tw + 20.0f), bh = ceilf(sz * 0.80f + 10.0f);
         float x = floorf(out->copy_toast_pos.x + 12.0f);
@@ -763,6 +821,7 @@ static void render_overlays(const FrameOutput *out, Vec2 mp, int win_w, int win_
         gl_draw_rect_outline(x, y, bw, bh, (mu_Color){58, 63, 72, a});
         gl_draw_text(2, x + 10.0f, y + 5.0f, sz, "Copied!", (mu_Color){228, 233, 240, a});
     }
+    render_flush_all();
 }
 
 static void render_clang_badge(int win_w, int win_h) {

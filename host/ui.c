@@ -97,6 +97,11 @@ struct UIStorage {
     UISize widths[UI_MAX_SCOPES], heights[UI_MAX_SCOPES];
     char strings[UI_TEXT_BYTES];
     U64 next_lifetime, active, focus, hover;
+    U64 tooltip_hover, tooltip_target;
+    F32 tooltip_hover_sec, tooltip_warm_sec;
+    int tooltip_visible;
+    char explicit_tooltip[512];
+    char active_tooltip[512];
     U64 dropdown_open;
     S32 dropdown_kbd;
     int screen_w, screen_h;
@@ -326,6 +331,17 @@ UIWidget *ui_label(App *a, const char *key, const char *fmt, ...) {
 UIWidget *ui_button(App *a, const char *key, const char *fmt, ...) {
     UINode *n = build(a, UI_KIND_BUTTON, key, -1, 1); if (!n) return NULL;
     va_list ap; va_start(ap, fmt); n->w.text = format_text(a, fmt, ap); va_end(ap); return &n->w;
+}
+void ui_tooltip(App *a, UIWidget *w, const char *fmt, ...) {
+    if (!a || !a->ui || !a->ui->in_frame || !w) return;
+    va_list ap; va_start(ap, fmt); w->tooltip = format_text(a, fmt, ap); va_end(ap);
+}
+void ui_set_tooltip(App *a, const char *fmt, ...) {
+    if (!a || !a->ui || !a->ui->in_frame) return;
+    va_list ap; va_start(ap, fmt);
+    int written = vsnprintf(a->ui->explicit_tooltip, sizeof(a->ui->explicit_tooltip), fmt ? fmt : "", ap);
+    va_end(ap);
+    if (written < 0) a->ui->explicit_tooltip[0] = '\0';
 }
 
 void ui_begin(App *a, UIWidget *w) {
@@ -791,6 +807,8 @@ void fastc_begin(App *a, FrameInput *in, Arena *arena) {
     u->valid_previous = prev->count > 0 && !a->input.resized &&
                         u->screen_w == a->input.screen_w && u->screen_h == a->input.screen_h;
     u->hover = 0;
+    u->tooltip_hover = 0;
+    u->explicit_tooltip[0] = '\0';
     if (!u->valid_previous) u->active = 0;
     if (u->valid_previous) {
         for (int i = prev->paint_count - 1; i >= 0; i--) {
@@ -801,6 +819,16 @@ void fastc_begin(App *a, FrameInput *in, Arena *arena) {
                 break;
             }
             if ((p->w.flags & UI_FLOATING) && inside(p->clip, a->input.mouse_x, a->input.mouse_y))
+                break;
+        }
+        for (int i = prev->paint_count - 1; i >= 0; i--) {
+            const UINode *p = &prev->nodes[prev->paint_order[i]];
+            if (!inside(p->clip, a->input.mouse_x, a->input.mouse_y)) continue;
+            if (p->w.tooltip && p->w.tooltip[0]) {
+                u->tooltip_hover = p->lifetime;
+                break;
+            }
+            if ((p->w.flags & UI_INTERACTIVE) || (p->w.flags & UI_FLOATING))
                 break;
         }
     }
@@ -868,6 +896,8 @@ FrameOutput fastc_end(App *a) {
 
     cur->paint_count = 0;
     int active_alive = 0, focus_alive = 0, dropdown_alive = 0;
+    const char *hovered_widget_tooltip = NULL;
+    U64 hovered_widget_target = 0;
     /* Keep paint and reverse hit-test order identical. */
     for (int layer = 0; layer < 2; layer++) {
         for (int i = 1; i < cur->count; i++) {
@@ -875,6 +905,11 @@ FrameOutput fastc_end(App *a) {
             if (n->floating != layer) continue;
             cur->paint_order[cur->paint_count++] = i;
             copy_short(n->label, sizeof(n->label), n->w.text);
+            if (u->tooltip_hover && u->tooltip_hover == n->lifetime &&
+                n->w.tooltip && n->w.tooltip[0]) {
+                hovered_widget_tooltip = n->w.tooltip;
+                hovered_widget_target = n->lifetime;
+            }
             if (n->w.flags & UI_DISABLED) {
                 if (u->active == n->lifetime) u->active = 0;
                 if (u->focus == n->lifetime) u->focus = 0;
@@ -1018,6 +1053,66 @@ FrameOutput fastc_end(App *a) {
     if (!active_alive) u->active = 0;
     if (!focus_alive) u->focus = 0;
     if (!dropdown_alive) { u->dropdown_open = 0; u->dropdown_kbd = -1; }
+
+    {
+        const F32 tooltip_delay_sec = 0.35f;
+        const F32 tooltip_warm_sec = 0.35f;
+        const U64 explicit_target = ~(U64)0;
+        F32 dt = Clamp(0.0f, a->input.dt, 2.0f);
+        int suppress = (u->dropdown_open != 0) ||
+                       mouse_button_is_held(&a->input, MOUSE_BUTTON_LEFT) ||
+                       mouse_button_is_held(&a->input, MOUSE_BUTTON_RIGHT) ||
+                       mouse_button_went_down(&a->input, MOUSE_BUTTON_LEFT) ||
+                       mouse_button_went_down(&a->input, MOUSE_BUTTON_RIGHT);
+        const char *candidate = NULL;
+        U64 candidate_target = 0;
+        if (!suppress) {
+            if (u->explicit_tooltip[0]) {
+                candidate = u->explicit_tooltip;
+                candidate_target = explicit_target;
+            } else if (hovered_widget_tooltip && hovered_widget_tooltip[0]) {
+                candidate = hovered_widget_tooltip;
+                candidate_target = hovered_widget_target;
+            }
+        }
+        if (candidate && candidate[0]) {
+            int target_changed = (candidate_target != u->tooltip_target) ||
+                                 (candidate_target == explicit_target &&
+                                  strcmp(candidate, u->active_tooltip) != 0);
+            if (target_changed) {
+                u->tooltip_target = candidate_target;
+                copy_short(u->active_tooltip, sizeof(u->active_tooltip), candidate);
+                if (u->tooltip_visible || u->tooltip_warm_sec > 0.0f) {
+                    u->tooltip_hover_sec = tooltip_delay_sec;
+                } else {
+                    u->tooltip_hover_sec = 0.0f;
+                }
+            } else {
+                copy_short(u->active_tooltip, sizeof(u->active_tooltip), candidate);
+                u->tooltip_hover_sec += dt;
+            }
+            if (u->tooltip_hover_sec >= tooltip_delay_sec) {
+                u->tooltip_visible = 1;
+                u->tooltip_warm_sec = tooltip_warm_sec;
+                out.tooltip_text = u->active_tooltip;
+            } else {
+                u->tooltip_visible = 0;
+                out.want_continuous_redraw = 1;
+            }
+        } else {
+            u->tooltip_target = 0;
+            u->tooltip_hover_sec = 0.0f;
+            u->active_tooltip[0] = '\0';
+            if (u->tooltip_visible) {
+                u->tooltip_visible = 0;
+                u->tooltip_warm_sec = tooltip_warm_sec;
+                out.want_continuous_redraw = 1;
+            } else if (u->tooltip_warm_sec > 0.0f) {
+                u->tooltip_warm_sec = Max(0.0f, u->tooltip_warm_sec - dt);
+                if (u->tooltip_warm_sec > 0.0f) out.want_continuous_redraw = 1;
+            }
+        }
+    }
     if (mouse_button_went_up(&a->input, MOUSE_BUTTON_LEFT) || !mouse_button_is_held(&a->input, MOUSE_BUTTON_LEFT))
         u->active = 0;
     if (u->undo.owner && u->undo.owner != (u->undo.slider ? u->active : u->focus)) undo_commit(a);

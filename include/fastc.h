@@ -50,6 +50,7 @@ typedef struct UIWidget {
     mu_Color border; /* optional 1px enclosing border when border.a > 0 */
     F32 radius;      /* optional corner radius in px (0 = sharp or style default) */
     const char *text;
+    const char *tooltip; /* optional hover tooltip (supports '\n' for secondary lines) */
     U32 flags;
     /* Called after layout for visible widgets, before children. Only submit
      * app_rect / app_text draws (screen coordinates, clipped to the widget).
@@ -90,6 +91,8 @@ UIWidget *ui_textbox(App *, const char *key, char *buffer, S32 capacity);
  * click/Enter commits *value (with undo), Escape/click-outside cancels. */
 UIWidget *ui_dropdown(App *, const char *key, S32 *value, S32 *preview,
                       const char *const *options, S32 count);
+void ui_tooltip(App *, UIWidget *, const char *format, ...);
+void ui_set_tooltip(App *, const char *format, ...);
 /* Focus a current-frame textbox for subsequent input; NULL clears focus. */
 void ui_focus(App *, UIWidget *);
 UIWidget *ui_progress(App *, const char *key, F32 fraction);

@@ -233,7 +233,9 @@ static char    g_bt_msg[128];
 /* JIT compile diagnostics (declared early: reflection probe reuses them). */
 static char    g_jit_err_buf[4096];
 static size_t  g_jit_err_len = 0;
+#ifdef USE_LIBTCC_JIT
 static void tcc_err_cb(void *opaque, const char *msg);
+#endif
 
 /* Guest crash-report backtrace snapshot (host/guest.c CrashReport). */
 int guest_bt_snapshot(char out[][128], int max) {
@@ -1066,7 +1068,8 @@ static void bind_host_ui_symbols(TCCState *s) {
     SYM(ui_column); SYM(ui_row); SYM(ui_button); SYM(ui_label); SYM(ui_checkbox);
     SYM(app_rect); SYM(app_text);
     SYM(undo_push); SYM(undo_commit);
-    SYM(ui_slider); SYM(ui_textbox); SYM(ui_dropdown); SYM(ui_focus); SYM(ui_progress); SYM(ui_begin); SYM(ui_end);
+    SYM(ui_slider); SYM(ui_textbox); SYM(ui_dropdown); SYM(ui_tooltip); SYM(ui_set_tooltip);
+    SYM(ui_focus); SYM(ui_progress); SYM(ui_begin); SYM(ui_end);
     SYM(ui_push_size); SYM(ui_pop_size); SYM(ui_signal); SYM(ui_clicked);
     SYM(ui_handle); SYM(ui_handle_alive);
     SYM(prof_begin); SYM(prof_end);
@@ -1519,6 +1522,8 @@ FrameOutput jit_safe_step(FrameInput in, InputPrev prev, int *out_crashed) {
     if (sl && tcc_setjmp(sl->state, g_tcc_jmp, NULL) == 0) {
         call_step_sret(outp, g_rt.app_state, &g_rt.frame_arena, &g_rt.draw_stream, g_rt.step_in_scratch, prev,
                        (void *)g_rt.procs.step);
+        snprintf(g_rt.last_tooltip, sizeof(g_rt.last_tooltip), "%s",
+                 outp->tooltip_text ? outp->tooltip_text : "");
     } else {
         jit_settings_restore(&pre_settings);
         if (out_crashed) *out_crashed = 1;
