@@ -51,10 +51,12 @@ typedef struct {
     unsigned short git_author_index;
     unsigned short git_dirty_files;
     unsigned git_last_commit;
+    unsigned short fan_in;
+    unsigned short fan_out;
 } ProjectTreeNode;
 
 #define PROJECT_META_PAGE_BYTES (108u * 4096u)
-#define PROJECT_TREE_PAGE_BYTES (324u * 4096u)
+#define PROJECT_TREE_PAGE_BYTES (340u * 4096u)
 #define PROJECT_VIEW_MAP_BYTES  (PROJECT_META_PAGE_BYTES + PROJECT_TREE_PAGE_BYTES)
 
 #define PROJECT_VIEW_META_FIELDS \
@@ -88,7 +90,9 @@ typedef struct {
     int git_untracked_files; \
     int git_conflict_files; \
     int git_author_count; \
-    char git_authors[PROJECT_GIT_AUTHORS_MAX][48];
+    char git_authors[PROJECT_GIT_AUTHORS_MAX][48]; \
+    unsigned max_fan_in; \
+    unsigned max_fan_out;
 
 typedef struct {
     PROJECT_VIEW_META_FIELDS

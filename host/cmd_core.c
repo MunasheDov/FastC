@@ -459,8 +459,8 @@ int cmd_execute_line(char *cmd_line, FILE *reply, FrameInput *in_template, Input
             unsigned tl = v->tree_count > 0 ? v->tree[0].lines : 0;
             unsigned tc = v->tree_count > 0 ? v->tree[0].code_lines : 0;
             unsigned ts = v->tree_count > 0 ? v->tree[0].statements : 0;
-            fprintf(reply,"OK tree_count=%d truncated=%d scanning=%d bytes=%u lines=%u code_lines=%u statements=%u\n",
-                    v->tree_count,v->tree_truncated,v->tree_scanning,tb,tl,tc,ts);
+            fprintf(reply,"OK tree_count=%d truncated=%d scanning=%d bytes=%u lines=%u code_lines=%u statements=%u max_fan_in=%u max_fan_out=%u\n",
+                    v->tree_count,v->tree_truncated,v->tree_scanning,tb,tl,tc,ts,v->max_fan_in,v->max_fan_out);
         }
         else if (!strcmp(op,"colors")) {
             fprintf(reply,"OK hue_rules=%d\n",v->hue_rule_count);

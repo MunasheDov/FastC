@@ -58,9 +58,203 @@ typedef struct {
     uint64_t size;
     unsigned char valid;
     unsigned char is_binary;
+    unsigned char import_count;
     unsigned lines, code_lines, statements;
+    uint64_t import_hashes[PROJECT_FILE_IMPORTS_MAX];
 } MetricCacheEntry;
 static MetricCacheEntry metric_cache[METRIC_CACHE_CAP];
+
+static uint64_t import_hash_lower(const char *text, size_t length)
+{
+    if (!text || length == 0) return 0;
+    uint64_t hash = 14695981039346656037ULL;
+    for (size_t index = 0; index < length; ++index) {
+        unsigned char byte = (unsigned char)text[index];
+        if (byte >= 'A' && byte <= 'Z') byte = (unsigned char)(byte - 'A' + 'a');
+        hash = (hash ^ byte) * 1099511628211ULL;
+    }
+    return hash ? hash : 1ULL;
+}
+
+static void add_unique_import_hash(uint64_t hashes[PROJECT_FILE_IMPORTS_MAX],
+                                   unsigned char *count, uint64_t hash)
+{
+    if (!hash || !count || *count >= PROJECT_FILE_IMPORTS_MAX) return;
+    for (unsigned char index = 0; index < *count; ++index) {
+        if (hashes[index] == hash) return;
+    }
+    hashes[(*count)++] = hash;
+}
+
+static void add_path_basename_hash(const char *path, size_t length,
+                                   uint64_t hashes[PROJECT_FILE_IMPORTS_MAX],
+                                   unsigned char *count)
+{
+    while (length > 0 && (path[length - 1] == '/' || path[length - 1] == '\\')) length--;
+    if (length == 0) return;
+    size_t start = length;
+    while (start > 0 && path[start - 1] != '/' && path[start - 1] != '\\') start--;
+    size_t base_length = length - start;
+    if (base_length < 2) return;
+    add_unique_import_hash(hashes, count, import_hash_lower(path + start, base_length));
+}
+
+static void extract_line_imports(const char *line, int line_length, int lang,
+                                 uint64_t hashes[PROJECT_FILE_IMPORTS_MAX],
+                                 unsigned char *count)
+{
+    if (!line || line_length <= 0 || !count || *count >= PROJECT_FILE_IMPORTS_MAX) return;
+    int pos = 0;
+    while (pos < line_length && (line[pos] == ' ' || line[pos] == '\t')) pos++;
+    if (pos >= line_length) return;
+    const char *text = line + pos;
+    int remaining = line_length - pos;
+
+    if (text[0] == '#') {
+        int cursor = 1;
+        while (cursor < remaining && (text[cursor] == ' ' || text[cursor] == '\t')) cursor++;
+        if (remaining - cursor >= 8 && !memcmp(text + cursor, "include", 7) &&
+            (text[cursor + 7] == ' ' || text[cursor + 7] == '\t' ||
+             text[cursor + 7] == '"' || text[cursor + 7] == '<')) {
+            cursor += 7;
+            while (cursor < remaining && (text[cursor] == ' ' || text[cursor] == '\t')) cursor++;
+            if (cursor < remaining && (text[cursor] == '"' || text[cursor] == '<')) {
+                char close_char = text[cursor] == '"' ? '"' : '>';
+                cursor++;
+                int start = cursor;
+                while (cursor < remaining && text[cursor] != close_char) cursor++;
+                if (cursor > start && cursor < remaining) {
+                    add_path_basename_hash(text + start, (size_t)(cursor - start), hashes, count);
+                }
+            }
+        }
+        return;
+    }
+
+    if (remaining >= 7 && !memcmp(text, "using", 5) &&
+        (text[5] == ' ' || text[5] == '\t')) {
+        int cursor = 5;
+        while (cursor < remaining && (text[cursor] == ' ' || text[cursor] == '\t')) cursor++;
+        if (remaining - cursor >= 7 && !memcmp(text + cursor, "static", 6) &&
+            (text[6 + cursor] == ' ' || text[6 + cursor] == '\t')) {
+            cursor += 6;
+            while (cursor < remaining && (text[cursor] == ' ' || text[cursor] == '\t')) cursor++;
+        }
+        int semi = cursor;
+        int equal_pos = -1;
+        while (semi < remaining && text[semi] != ';') {
+            if (text[semi] == '=' && equal_pos < 0) equal_pos = semi;
+            semi++;
+        }
+        if (semi < remaining) {
+            if (equal_pos >= 0) {
+                cursor = equal_pos + 1;
+                while (cursor < semi && (text[cursor] == ' ' || text[cursor] == '\t')) cursor++;
+            }
+            int end = semi;
+            while (end > cursor && (text[end - 1] == ' ' || text[end - 1] == '\t')) end--;
+            int last_dot = end;
+            while (last_dot > cursor && text[last_dot - 1] != '.') last_dot--;
+            if (end - last_dot >= 2) {
+                add_unique_import_hash(hashes, count,
+                                       import_hash_lower(text + last_dot, (size_t)(end - last_dot)));
+            }
+        }
+        return;
+    }
+
+    if (remaining >= 6 && !memcmp(text, "from", 4) &&
+        (text[4] == ' ' || text[4] == '\t')) {
+        int cursor = 4;
+        while (cursor < remaining && (text[cursor] == ' ' || text[cursor] == '\t' || text[cursor] == '.'))
+            cursor++;
+        int module_start = cursor;
+        while (cursor < remaining && text[cursor] != ' ' && text[cursor] != '\t') cursor++;
+        int module_end = cursor;
+        int last_dot = module_end;
+        while (last_dot > module_start && text[last_dot - 1] != '.') last_dot--;
+        if (module_end - last_dot >= 2) {
+            add_unique_import_hash(hashes, count,
+                                   import_hash_lower(text + last_dot, (size_t)(module_end - last_dot)));
+        }
+        while (cursor < remaining && (text[cursor] == ' ' || text[cursor] == '\t')) cursor++;
+        if (remaining - cursor >= 7 && !memcmp(text + cursor, "import", 6) &&
+            (text[cursor + 6] == ' ' || text[cursor + 6] == '\t')) {
+            cursor += 6;
+            while (cursor < remaining && (text[cursor] == ' ' || text[cursor] == '\t' || text[cursor] == '('))
+                cursor++;
+            int sym_start = cursor;
+            while (cursor < remaining &&
+                   ((text[cursor] >= 'a' && text[cursor] <= 'z') ||
+                    (text[cursor] >= 'A' && text[cursor] <= 'Z') ||
+                    (text[cursor] >= '0' && text[cursor] <= '9') ||
+                    text[cursor] == '_')) {
+                cursor++;
+            }
+            if (cursor - sym_start >= 2) {
+                add_unique_import_hash(hashes, count,
+                                       import_hash_lower(text + sym_start, (size_t)(cursor - sym_start)));
+            }
+        }
+        return;
+    }
+
+    if (remaining >= 8 && !memcmp(text, "import", 6) &&
+        (text[6] == ' ' || text[6] == '\t')) {
+        const char *from_pos = strstr(text + 6, " from ");
+        if (from_pos) {
+            const char *quote = from_pos + 6;
+            while (*quote == ' ' || *quote == '\t') quote++;
+            if (*quote == '\'' || *quote == '"') {
+                char close_char = *quote++;
+                const char *end = strchr(quote, close_char);
+                if (end && end > quote) {
+                    add_path_basename_hash(quote, (size_t)(end - quote), hashes, count);
+                }
+            }
+            return;
+        }
+        int cursor = 6;
+        while (cursor < remaining && (text[cursor] == ' ' || text[cursor] == '\t')) cursor++;
+        if (cursor < remaining && (text[cursor] == '"' || text[cursor] == '\'')) {
+            char close_char = text[cursor++];
+            int start = cursor;
+            while (cursor < remaining && text[cursor] != close_char) cursor++;
+            if (cursor > start && cursor < remaining) {
+                add_path_basename_hash(text + start, (size_t)(cursor - start), hashes, count);
+            }
+            return;
+        }
+        int start = cursor;
+        while (cursor < remaining && text[cursor] != ' ' && text[cursor] != '\t' &&
+               text[cursor] != ',' && text[cursor] != ';') {
+            cursor++;
+        }
+        int last_dot = cursor;
+        while (last_dot > start && text[last_dot - 1] != '.') last_dot--;
+        if (cursor - last_dot >= 2) {
+            add_unique_import_hash(hashes, count,
+                                   import_hash_lower(text + last_dot, (size_t)(cursor - last_dot)));
+        }
+        return;
+    }
+
+    if (lang == 2 && remaining >= 10) {
+        const char *call = strstr(text, "require(");
+        if (!call) call = strstr(text, "@import(");
+        if (call) {
+            const char *quote = call + 8;
+            while (*quote == ' ' || *quote == '\t') quote++;
+            if (*quote == '\'' || *quote == '"') {
+                char close_char = *quote++;
+                const char *end = strchr(quote, close_char);
+                if (end && end > quote) {
+                    add_path_basename_hash(quote, (size_t)(end - quote), hashes, count);
+                }
+            }
+        }
+    }
+}
 
 static uint32_t metric_hash(uint64_t dev, uint64_t ino)
 {
@@ -95,7 +289,8 @@ static int classify_lang(const char *name)
         ext_eq(dot, ".cpp") || ext_eq(dot, ".cxx") || ext_eq(dot, ".hpp"))
         return 1;
     if (ext_eq(dot, ".js") || ext_eq(dot, ".ts") || ext_eq(dot, ".java") ||
-        ext_eq(dot, ".rs") || ext_eq(dot, ".go") || ext_eq(dot, ".zig") || ext_eq(dot, ".glsl"))
+        ext_eq(dot, ".cs") || ext_eq(dot, ".rs") || ext_eq(dot, ".go") ||
+        ext_eq(dot, ".zig") || ext_eq(dot, ".glsl"))
         return 2;
     if (ext_eq(dot, ".py") || ext_eq(dot, ".sh") || ext_eq(dot, ".mk") ||
         ext_eq(dot, ".toml") || ext_eq(dot, ".yaml") || ext_eq(dot, ".yml") || ext_eq(dot, ".cmake"))
@@ -119,32 +314,43 @@ static int is_stmt_keyword(const char *w, int n)
     return 0;
 }
 
+static const MetricCacheEntry *metric_cache_find(uint64_t dev, uint64_t ino,
+                                                 int64_t mtime_sec, int64_t mtime_nsec,
+                                                 uint64_t size)
+{
+    uint32_t slot = metric_hash(dev, ino);
+    for (int probe = 0; probe < 16; ++probe) {
+        const MetricCacheEntry *entry = &metric_cache[(slot + (uint32_t)probe) & (METRIC_CACHE_CAP - 1)];
+        if (entry->valid && entry->dev == dev && entry->ino == ino) {
+            if (entry->mtime_sec == mtime_sec && entry->mtime_nsec == mtime_nsec && entry->size == size) {
+                return entry;
+            }
+            return NULL;
+        }
+    }
+    return NULL;
+}
+
 static int metric_cache_lookup(uint64_t dev, uint64_t ino,
                                int64_t mtime_sec, int64_t mtime_nsec, uint64_t size,
                                unsigned char *out_binary, unsigned *out_lines,
                                unsigned *out_code_lines, unsigned *out_statements)
 {
-    uint32_t slot = metric_hash(dev, ino);
-    for (int probe = 0; probe < 16; ++probe) {
-        MetricCacheEntry *entry = &metric_cache[(slot + (uint32_t)probe) & (METRIC_CACHE_CAP - 1)];
-        if (entry->valid && entry->dev == dev && entry->ino == ino) {
-            if (entry->mtime_sec == mtime_sec && entry->mtime_nsec == mtime_nsec && entry->size == size) {
-                *out_binary = entry->is_binary;
-                *out_lines = entry->lines;
-                *out_code_lines = entry->code_lines;
-                *out_statements = entry->statements;
-                return 1;
-            }
-            return 0;
-        }
-    }
-    return 0;
+    const MetricCacheEntry *entry = metric_cache_find(dev, ino, mtime_sec, mtime_nsec, size);
+    if (!entry) return 0;
+    *out_binary = entry->is_binary;
+    *out_lines = entry->lines;
+    *out_code_lines = entry->code_lines;
+    *out_statements = entry->statements;
+    return 1;
 }
 
 static void metric_cache_store(uint64_t dev, uint64_t ino,
                                int64_t mtime_sec, int64_t mtime_nsec, uint64_t size,
                                unsigned char is_binary, unsigned lines,
-                               unsigned code_lines, unsigned statements)
+                               unsigned code_lines, unsigned statements,
+                               unsigned char import_count,
+                               const uint64_t import_hashes[PROJECT_FILE_IMPORTS_MAX])
 {
     uint32_t slot = metric_hash(dev, ino);
     MetricCacheEntry *destination = &metric_cache[slot];
@@ -155,6 +361,7 @@ static void metric_cache_store(uint64_t dev, uint64_t ino,
             break;
         }
     }
+    if (import_count > PROJECT_FILE_IMPORTS_MAX) import_count = PROJECT_FILE_IMPORTS_MAX;
     *destination = (MetricCacheEntry){
         .dev = dev,
         .ino = ino,
@@ -163,22 +370,30 @@ static void metric_cache_store(uint64_t dev, uint64_t ino,
         .size = size,
         .valid = 1,
         .is_binary = is_binary,
+        .import_count = import_count,
         .lines = lines,
         .code_lines = code_lines,
         .statements = statements,
     };
+    if (import_hashes && import_count > 0) {
+        memcpy(destination->import_hashes, import_hashes, import_count * sizeof(uint64_t));
+    }
 }
 
 /* Reentrant single linear pass over an open file descriptor (bounded at 1 MiB)
- * computing binary flag, lines, non-blank/non-comment code lines, and C statements. */
+ * computing binary flag, lines, non-blank/non-comment code lines, C statements,
+ * and normalized import/include target hashes. */
 static void measure_file_fd(int fd, const char *name,
                             unsigned char *out_binary, unsigned *out_lines,
-                            unsigned *out_code_lines, unsigned *out_statements)
+                            unsigned *out_code_lines, unsigned *out_statements,
+                            unsigned char *out_import_count,
+                            uint64_t out_import_hashes[PROJECT_FILE_IMPORTS_MAX])
 {
     *out_binary = 0;
     *out_lines = 0;
     *out_code_lines = 0;
     *out_statements = 0;
+    *out_import_count = 0;
     if (fd < 0) return;
 
     int lang = classify_lang(name);
@@ -193,6 +408,8 @@ static void measure_file_fd(int fd, const char *name,
     int for_pending = 0, for_paren_depth = 0;
     char word[16];
     int word_len = 0;
+    char line_buffer[256];
+    int line_buffer_length = 0;
     size_t scanned = 0;
     int ended_with_nl = 1;
     unsigned char buf[8192];
@@ -211,6 +428,7 @@ static void measure_file_fd(int fd, const char *name,
             if (memchr(buf, 0, check)) {
                 *out_binary = 1;
                 lines = code_lines = statements = 0;
+                *out_import_count = 0;
                 scanned = 0;
                 break;
             }
@@ -221,6 +439,12 @@ static void measure_file_fd(int fd, const char *name,
         for (ssize_t i = 0; i < n; ++i) {
             unsigned char c = buf[i];
             if (c == '\n') {
+                if (line_buffer_length > 0 && *out_import_count < PROJECT_FILE_IMPORTS_MAX) {
+                    line_buffer[line_buffer_length] = '\0';
+                    extract_line_imports(line_buffer, line_buffer_length, lang,
+                                         out_import_hashes, out_import_count);
+                }
+                line_buffer_length = 0;
                 lines++;
                 if (line_has_code) code_lines++;
                 if (count_stmts && word_len > 0) {
@@ -242,6 +466,10 @@ static void measure_file_fd(int fd, const char *name,
                 continue;
             }
             if (c == '\r') continue;
+
+            if (!in_block_comment && !in_line_comment && line_buffer_length < (int)sizeof line_buffer - 1) {
+                line_buffer[line_buffer_length++] = (char)c;
+            }
 
             if (in_line_comment) continue;
             if (in_block_comment) {
@@ -370,6 +598,11 @@ static void measure_file_fd(int fd, const char *name,
     close(fd);
 
     if (!*out_binary && scanned > 0 && !ended_with_nl) {
+        if (line_buffer_length > 0 && *out_import_count < PROJECT_FILE_IMPORTS_MAX) {
+            line_buffer[line_buffer_length] = '\0';
+            extract_line_imports(line_buffer, line_buffer_length, lang,
+                                 out_import_hashes, out_import_count);
+        }
         lines++;
         if (line_has_code) code_lines++;
         if (count_stmts && !in_preproc && word_len > 0 && is_stmt_keyword(word, word_len))
@@ -391,9 +624,11 @@ typedef struct {
     int64_t mtime_nsec;
     uint64_t size;
     unsigned char is_binary;
+    unsigned char import_count;
     unsigned lines;
     unsigned code_lines;
     unsigned statements;
+    uint64_t import_hashes[PROJECT_FILE_IMPORTS_MAX];
 } MetricWorkItem;
 
 typedef struct {
@@ -492,7 +727,8 @@ static void metric_lane_task(void *user_data)
         if (fd >= 0) {
             measure_file_fd(fd, file_name,
                             &item->is_binary, &item->lines,
-                            &item->code_lines, &item->statements);
+                            &item->code_lines, &item->statements,
+                            &item->import_count, item->import_hashes);
         }
     }
     fastc_prof_end();
@@ -655,18 +891,219 @@ static unsigned sat_add_u32(unsigned a, unsigned b)
     return (UINT_MAX - a < b) ? UINT_MAX : a + b;
 }
 
+static unsigned short sat_add_u16(unsigned short a, unsigned short b)
+{
+    unsigned sum = (unsigned)a + (unsigned)b;
+    return sum > 65535u ? (unsigned short)65535u : (unsigned short)sum;
+}
+
 typedef struct {
     int node_index;
     int depth;
     unsigned path_offset;
 } DirectoryQueueEntry;
 
+typedef struct {
+    uint64_t dev;
+    uint64_t ino;
+    int64_t mtime_sec;
+    int64_t mtime_nsec;
+    uint64_t size;
+    unsigned char valid;
+} TreeNodeMetricKey;
+
 #define SCAN_CHILDREN_MAX 4096
 #define SCAN_PATH_POOL_MAX (1024 * 1024)
+#define COUPLING_TABLE_CAP 65536
+#define COUPLING_CHAIN_CAP (PROJECT_TREE_MAX * 2)
+
+typedef struct {
+    uint64_t hash;
+    uint32_t generation;
+    int head_chain;
+} CouplingBucket;
+
+typedef struct {
+    int node_index;
+    int next_chain;
+} CouplingChainEntry;
 
 static DirectoryQueueEntry scan_directory_queue[PROJECT_TREE_MAX];
 static char scan_directory_paths[SCAN_PATH_POOL_MAX];
 static ScanChild scan_children[SCAN_CHILDREN_MAX];
+static TreeNodeMetricKey tree_node_keys[PROJECT_TREE_MAX];
+static CouplingBucket coupling_table[COUPLING_TABLE_CAP];
+static CouplingChainEntry coupling_chains[COUPLING_CHAIN_CAP];
+static uint32_t coupling_table_generation = 0;
+
+static void coupling_table_insert(uint64_t hash, int node_index, int *chain_used)
+{
+    if (!hash || *chain_used >= COUPLING_CHAIN_CAP) return;
+    uint32_t mask = COUPLING_TABLE_CAP - 1;
+    uint32_t slot = (uint32_t)((hash ^ (hash >> 32)) & mask);
+    for (int probe = 0; probe < 32; ++probe) {
+        CouplingBucket *bucket = &coupling_table[(slot + (uint32_t)probe) & mask];
+        if (bucket->generation != coupling_table_generation) {
+            int entry_index = (*chain_used)++;
+            coupling_chains[entry_index] = (CouplingChainEntry){
+                .node_index = node_index,
+                .next_chain = -1,
+            };
+            bucket->hash = hash;
+            bucket->generation = coupling_table_generation;
+            bucket->head_chain = entry_index;
+            return;
+        }
+        if (bucket->hash == hash) {
+            int entry_index = (*chain_used)++;
+            coupling_chains[entry_index] = (CouplingChainEntry){
+                .node_index = node_index,
+                .next_chain = bucket->head_chain,
+            };
+            bucket->head_chain = entry_index;
+            return;
+        }
+    }
+}
+
+static int coupling_table_lookup(const ProjectView *view, uint64_t hash, int caller_index)
+{
+    if (!hash) return -1;
+    uint32_t mask = COUPLING_TABLE_CAP - 1;
+    uint32_t slot = (uint32_t)((hash ^ (hash >> 32)) & mask);
+    int caller_parent = view->tree[caller_index].parent;
+    for (int probe = 0; probe < 32; ++probe) {
+        const CouplingBucket *bucket = &coupling_table[(slot + (uint32_t)probe) & mask];
+        if (bucket->generation != coupling_table_generation) return -1;
+        if (bucket->hash != hash) continue;
+        int fallback = -1;
+        int steps = 0;
+        for (int chain = bucket->head_chain; chain >= 0 && steps < 16; chain = coupling_chains[chain].next_chain, ++steps) {
+            int candidate = coupling_chains[chain].node_index;
+            if (candidate == caller_index) continue;
+            if (view->tree[candidate].parent == caller_parent) return candidate;
+            if (fallback < 0) fallback = candidate;
+        }
+        return fallback;
+    }
+    return -1;
+}
+
+static void compute_tree_coupling(ProjectView *view)
+{
+    if (!view || view->tree_count <= 0) return;
+    fastc_prof_begin("project_coupling");
+    view->max_fan_in = 0;
+    view->max_fan_out = 0;
+    for (int index = 0; index < view->tree_count; ++index) {
+        view->tree[index].fan_in = 0;
+        view->tree[index].fan_out = 0;
+    }
+
+    if (++coupling_table_generation == 0) {
+        memset(coupling_table, 0, sizeof coupling_table);
+        coupling_table_generation = 1;
+    }
+    int chain_used = 0;
+
+    for (int index = 1; index < view->tree_count; ++index) {
+        const ProjectTreeNode *node = &view->tree[index];
+        if (node->is_dir || node->name_len == 0) continue;
+        const char *name = view->tree_names + node->name_off;
+        size_t name_length = node->name_len;
+        coupling_table_insert(import_hash_lower(name, name_length), index, &chain_used);
+        size_t dot_pos = name_length;
+        while (dot_pos > 0 && name[dot_pos - 1] != '.') dot_pos--;
+        if (dot_pos >= 3) {
+            coupling_table_insert(import_hash_lower(name, dot_pos - 1), index, &chain_used);
+        }
+    }
+
+    for (int index = 1; index < view->tree_count; ++index) {
+        ProjectTreeNode *node = &view->tree[index];
+        if (node->is_dir || !tree_node_keys[index].valid) continue;
+        const TreeNodeMetricKey *key = &tree_node_keys[index];
+        const MetricCacheEntry *cached = metric_cache_find(key->dev, key->ino,
+                                                           key->mtime_sec, key->mtime_nsec,
+                                                           key->size);
+        if (!cached || cached->import_count == 0) continue;
+        int resolved[PROJECT_FILE_IMPORTS_MAX];
+        int resolved_count = 0;
+        for (unsigned char imp = 0; imp < cached->import_count; ++imp) {
+            int target = coupling_table_lookup(view, cached->import_hashes[imp], index);
+            if (target <= 0 || target >= view->tree_count) continue;
+            int duplicate = 0;
+            for (int r = 0; r < resolved_count; ++r) {
+                if (resolved[r] == target) { duplicate = 1; break; }
+            }
+            if (duplicate) continue;
+            resolved[resolved_count++] = target;
+            node->fan_out = sat_add_u16(node->fan_out, 1);
+            view->tree[target].fan_in = sat_add_u16(view->tree[target].fan_in, 1);
+        }
+    }
+
+    for (int index = 1; index < view->tree_count; ++index) {
+        if (view->tree[index].is_dir) continue;
+        if (view->tree[index].fan_in > view->max_fan_in) view->max_fan_in = view->tree[index].fan_in;
+        if (view->tree[index].fan_out > view->max_fan_out) view->max_fan_out = view->tree[index].fan_out;
+    }
+    fastc_prof_end();
+}
+
+static void load_persisted_metrics(const char *root)
+{
+    if (!root || !*root) return;
+    fastc_prof_begin("project_load_metrics_cache");
+    ProjectMetricRecord *records = (ProjectMetricRecord *)malloc(sizeof(ProjectMetricRecord) * PROJECT_TREE_MAX);
+    if (!records) { fastc_prof_end(); return; }
+    int count = project_store_load_metrics(root, records, PROJECT_TREE_MAX);
+    for (int index = 0; index < count; ++index) {
+        const ProjectMetricRecord *record = &records[index];
+        metric_cache_store(record->dev, record->ino, record->mtime_sec, record->mtime_nsec,
+                           record->size, record->is_binary, record->lines, record->code_lines,
+                           record->statements, record->import_count, record->import_hashes);
+    }
+    free(records);
+    fastc_prof_end();
+}
+
+static void save_persisted_metrics(const char *root, const ProjectView *view)
+{
+    if (!root || !*root || !view || view->tree_count <= 1) return;
+    fastc_prof_begin("project_save_metrics_cache");
+    ProjectMetricRecord *records = (ProjectMetricRecord *)malloc(sizeof(ProjectMetricRecord) * (size_t)view->tree_count);
+    if (!records) { fastc_prof_end(); return; }
+    int count = 0;
+    for (int index = 1; index < view->tree_count; ++index) {
+        if (view->tree[index].is_dir || !tree_node_keys[index].valid) continue;
+        const TreeNodeMetricKey *key = &tree_node_keys[index];
+        const MetricCacheEntry *cached = metric_cache_find(key->dev, key->ino,
+                                                           key->mtime_sec, key->mtime_nsec,
+                                                           key->size);
+        if (!cached) continue;
+        ProjectMetricRecord *record = &records[count++];
+        record->dev = cached->dev;
+        record->ino = cached->ino;
+        record->mtime_sec = cached->mtime_sec;
+        record->mtime_nsec = cached->mtime_nsec;
+        record->size = cached->size;
+        record->is_binary = cached->is_binary;
+        record->import_count = cached->import_count;
+        record->lines = cached->lines;
+        record->code_lines = cached->code_lines;
+        record->statements = cached->statements;
+        if (cached->import_count > 0) {
+            memcpy(record->import_hashes, cached->import_hashes,
+                   cached->import_count * sizeof(uint64_t));
+        }
+    }
+    if (count > 0) {
+        project_store_save_metrics(root, records, count);
+    }
+    free(records);
+    fastc_prof_end();
+}
 
 static void aggregate_tree_directories(ProjectView *view)
 {
@@ -676,6 +1113,8 @@ static void aggregate_tree_directories(ProjectView *view)
             view->tree[index].lines = 0;
             view->tree[index].code_lines = 0;
             view->tree[index].statements = 0;
+            view->tree[index].fan_in = 0;
+            view->tree[index].fan_out = 0;
         }
     }
     for (int index = view->tree_count - 1; index > 0; --index) {
@@ -685,6 +1124,8 @@ static void aggregate_tree_directories(ProjectView *view)
             view->tree[parent_index].lines = sat_add_u32(view->tree[parent_index].lines, view->tree[index].lines);
             view->tree[parent_index].code_lines = sat_add_u32(view->tree[parent_index].code_lines, view->tree[index].code_lines);
             view->tree[parent_index].statements = sat_add_u32(view->tree[parent_index].statements, view->tree[index].statements);
+            view->tree[parent_index].fan_in = sat_add_u16(view->tree[parent_index].fan_in, view->tree[index].fan_in);
+            view->tree[parent_index].fan_out = sat_add_u16(view->tree[parent_index].fan_out, view->tree[index].fan_out);
         }
     }
 }
@@ -708,7 +1149,8 @@ static int apply_completed_metrics(ProjectView *view)
     for (int index = 0; index < batch->count; ++index) {
         const MetricWorkItem *item = &batch->items[index];
         metric_cache_store(item->dev, item->ino, item->mtime_sec, item->mtime_nsec, item->size,
-                           item->is_binary, item->lines, item->code_lines, item->statements);
+                           item->is_binary, item->lines, item->code_lines, item->statements,
+                           item->import_count, item->import_hashes);
     }
 
     int applied_to_view = 0;
@@ -724,8 +1166,12 @@ static int apply_completed_metrics(ProjectView *view)
                 node->statements = item->statements;
             }
         }
+        compute_tree_coupling(view);
         aggregate_tree_directories(view);
         view->tree_scanning = still_scanning;
+        if (!still_scanning && batch->count > 0) {
+            save_persisted_metrics(view->root, view);
+        }
         applied_to_view = 1;
     }
     metric_batch_free(batch);
@@ -740,6 +1186,7 @@ static void scan_tree(int allow_async_dispatch)
     fastc_prof_begin("project_scan_tree");
     memset(next.tree, 0, sizeof next.tree);
     memset(next.tree_names, 0, sizeof next.tree_names);
+    memset(tree_node_keys, 0, sizeof tree_node_keys);
     next.tree_count = 0;
     next.tree_truncated = 0;
     next.tree_scanning = 0;
@@ -860,6 +1307,14 @@ static void scan_tree(int allow_async_dispatch)
                 const struct stat *file_stat = &scan_children[index].st;
                 uint64_t file_size = file_stat->st_size > 0 ? (uint64_t)file_stat->st_size : 0;
                 node->bytes = file_size > UINT_MAX ? UINT_MAX : (unsigned)file_size;
+                tree_node_keys[node_index] = (TreeNodeMetricKey){
+                    .dev = (uint64_t)file_stat->st_dev,
+                    .ino = (uint64_t)file_stat->st_ino,
+                    .mtime_sec = (int64_t)file_stat->st_mtim.tv_sec,
+                    .mtime_nsec = (int64_t)file_stat->st_mtim.tv_nsec,
+                    .size = file_size,
+                    .valid = 1,
+                };
                 if (!metric_cache_lookup((uint64_t)file_stat->st_dev, (uint64_t)file_stat->st_ino,
                                          (int64_t)file_stat->st_mtim.tv_sec,
                                          (int64_t)file_stat->st_mtim.tv_nsec, file_size,
@@ -877,6 +1332,7 @@ static void scan_tree(int allow_async_dispatch)
         closedir(directory);
     }
 
+    int measured_inline = 0;
     if (pending_batch && pending_batch->count > 0) {
         if (pending_batch->count <= 32) {
             for (int index = 0; index < pending_batch->count; ++index) {
@@ -887,16 +1343,19 @@ static void scan_tree(int allow_async_dispatch)
                 if (fd >= 0) {
                     measure_file_fd(fd, file_name,
                                     &item->is_binary, &item->lines,
-                                    &item->code_lines, &item->statements);
+                                    &item->code_lines, &item->statements,
+                                    &item->import_count, item->import_hashes);
                 }
                 metric_cache_store(item->dev, item->ino, item->mtime_sec, item->mtime_nsec, item->size,
-                                   item->is_binary, item->lines, item->code_lines, item->statements);
+                                   item->is_binary, item->lines, item->code_lines, item->statements,
+                                   item->import_count, item->import_hashes);
                 ProjectTreeNode *node = &next.tree[item->node_index];
                 node->is_binary = item->is_binary;
                 node->lines = item->lines;
                 node->code_lines = item->code_lines;
                 node->statements = item->statements;
             }
+            measured_inline = 1;
             metric_batch_free(pending_batch);
         } else if (allow_async_dispatch) {
             next.tree_scanning = 1;
@@ -909,7 +1368,11 @@ static void scan_tree(int allow_async_dispatch)
         metric_batch_free(pending_batch);
     }
 
+    compute_tree_coupling(&next);
     aggregate_tree_directories(&next);
+    if (measured_inline) {
+        save_persisted_metrics(next.root, &next);
+    }
     fastc_prof_end();
 }
 
@@ -1076,6 +1539,8 @@ static void publish(void)
                         next.tree_scanning != current.tree_scanning ||
                         next.tree_names_used != current.tree_names_used ||
                         next.hue_rule_count != current.hue_rule_count ||
+                        next.max_fan_in != current.max_fan_in ||
+                        next.max_fan_out != current.max_fan_out ||
                         (next.tree_count > 0 && memcmp(next.tree, current.tree, (size_t)next.tree_count * sizeof(ProjectTreeNode)) != 0) ||
                         (next.tree_names_used > 0 && memcmp(next.tree_names, current.tree_names, next.tree_names_used) != 0) ||
                         (next.hue_rule_count > 0 && memcmp(next.hue_rules, current.hue_rules, (size_t)next.hue_rule_count * sizeof(ProjectHueRule)) != 0));
@@ -1208,6 +1673,7 @@ static int open_project(const char *path, int initial)
     strcpy(next.root, root);
     free(root);
     if (!browse("")) return 0;
+    load_persisted_metrics(next.root);
     scan_tree(1);
     load_hue_rules();
     project_store_load_preferences(next.root, &next.prefs);
@@ -1353,7 +1819,7 @@ static int parse_preferences_command(const char *arguments, ProjectPreferences *
     }
     parsed.loaded = 1;
     parsed.metric = values[0] < 0 ? 0 : (values[0] > 3 ? 3 : values[0]);
-    parsed.color_mode = values[1] < 0 ? 0 : (values[1] > 4 ? 4 : values[1]);
+    parsed.color_mode = values[1] < 0 ? 0 : (values[1] > 5 ? 5 : values[1]);
     parsed.hide_wrappers = values[2] != 0;
     parsed.hide_binaries = values[3] != 0;
 

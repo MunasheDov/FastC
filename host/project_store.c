@@ -228,7 +228,7 @@ int project_store_save_preferences(const char *root, const ProjectPreferences *p
                         "root=%s\nmetric=%d\ncolor_mode=%d\nhide_wrappers=%d\nhide_binaries=%d\n",
                         canonical_root,
                         clamp_int(preferences->metric, 0, 3),
-                        clamp_int(preferences->color_mode, 0, 4),
+                        clamp_int(preferences->color_mode, 0, 5),
                         preferences->hide_wrappers ? 1 : 0,
                         preferences->hide_binaries ? 1 : 0);
     if (used < 0 || (size_t)used >= sizeof output) return 0;
@@ -294,7 +294,7 @@ int project_store_load_preferences(const char *root, ProjectPreferences *prefere
         } else if (!strncmp(cursor, "metric=", 7)) {
             parsed.metric = clamp_int(atoi(cursor + 7), 0, 3);
         } else if (!strncmp(cursor, "color_mode=", 11)) {
-            parsed.color_mode = clamp_int(atoi(cursor + 11), 0, 4);
+            parsed.color_mode = clamp_int(atoi(cursor + 11), 0, 5);
         } else if (!strncmp(cursor, "hide_wrappers=", 14)) {
             parsed.hide_wrappers = atoi(cursor + 14) != 0;
         } else if (!strncmp(cursor, "hide_binaries=", 14)) {
@@ -313,4 +313,192 @@ int project_store_load_preferences(const char *root, ProjectPreferences *prefere
     parsed.loaded = 1;
     *preferences = parsed;
     return 1;
+}
+
+enum {
+    METRICS_DISK_MAGIC = 0x4d434d32u,
+    METRICS_DISK_VERSION = 1u,
+    METRICS_DISK_MAX_BYTES = 16 * 1024 * 1024,
+};
+
+typedef struct {
+    uint32_t magic;
+    uint32_t version;
+    uint32_t record_count;
+    uint32_t reserved;
+} MetricsDiskHeader;
+
+typedef struct {
+    uint64_t dev;
+    uint64_t ino;
+    int64_t mtime_sec;
+    int64_t mtime_nsec;
+    uint64_t size;
+    uint32_t lines;
+    uint32_t code_lines;
+    uint32_t statements;
+    uint8_t is_binary;
+    uint8_t import_count;
+    uint16_t reserved;
+} MetricsDiskFixed;
+
+static void metrics_filename(const char *root, char name[40]) {
+    unsigned long long hash = 14695981039346656037ULL;
+    while (*root) hash = (hash ^ (unsigned char)*root++) * 1099511628211ULL;
+    snprintf(name, 40, "metrics-%016llx.bin", hash);
+}
+
+int project_store_save_metrics(const char *root, const ProjectMetricRecord *records, int record_count) {
+    char canonical_root[1024];
+    char state_directory[PATH_MAX];
+    char temp_path[PATH_MAX];
+    char destination_path[PATH_MAX];
+    char file_name[40];
+    if (!records || record_count < 0 || !canonical(root, canonical_root) ||
+        !directory(state_directory, 1)) return 0;
+    metrics_filename(canonical_root, file_name);
+    if (snprintf(destination_path, sizeof destination_path, "%s/%s", state_directory, file_name) >= PATH_MAX ||
+        snprintf(temp_path, sizeof temp_path, "%s/.metrics-XXXXXX", state_directory) >= PATH_MAX)
+        return 0;
+
+    size_t total_bytes = sizeof(MetricsDiskHeader);
+    for (int index = 0; index < record_count; ++index) {
+        uint8_t imports = records[index].import_count;
+        if (imports > PROJECT_FILE_IMPORTS_MAX) imports = PROJECT_FILE_IMPORTS_MAX;
+        total_bytes += sizeof(MetricsDiskFixed) + (size_t)imports * sizeof(uint64_t);
+        if (total_bytes > METRICS_DISK_MAX_BYTES) return 0;
+    }
+
+    char *buffer = (char *)malloc(total_bytes);
+    if (!buffer) return 0;
+    size_t offset = 0;
+    MetricsDiskHeader header = {
+        .magic = METRICS_DISK_MAGIC,
+        .version = METRICS_DISK_VERSION,
+        .record_count = (uint32_t)record_count,
+        .reserved = 0,
+    };
+    memcpy(buffer + offset, &header, sizeof header);
+    offset += sizeof header;
+
+    for (int index = 0; index < record_count; ++index) {
+        const ProjectMetricRecord *record = &records[index];
+        uint8_t imports = record->import_count;
+        if (imports > PROJECT_FILE_IMPORTS_MAX) imports = PROJECT_FILE_IMPORTS_MAX;
+        MetricsDiskFixed fixed = {
+            .dev = record->dev,
+            .ino = record->ino,
+            .mtime_sec = record->mtime_sec,
+            .mtime_nsec = record->mtime_nsec,
+            .size = record->size,
+            .lines = record->lines,
+            .code_lines = record->code_lines,
+            .statements = record->statements,
+            .is_binary = record->is_binary,
+            .import_count = imports,
+            .reserved = 0,
+        };
+        memcpy(buffer + offset, &fixed, sizeof fixed);
+        offset += sizeof fixed;
+        if (imports > 0) {
+            size_t hash_bytes = (size_t)imports * sizeof(uint64_t);
+            memcpy(buffer + offset, record->import_hashes, hash_bytes);
+            offset += hash_bytes;
+        }
+    }
+
+    int file_descriptor = mkstemp(temp_path);
+    if (file_descriptor < 0) {
+        free(buffer);
+        return 0;
+    }
+    int ok = write_all(file_descriptor, buffer, offset);
+    free(buffer);
+    if (close(file_descriptor) || !ok || rename(temp_path, destination_path)) {
+        unlink(temp_path);
+        return 0;
+    }
+    return 1;
+}
+
+int project_store_load_metrics(const char *root, ProjectMetricRecord *records, int max_records) {
+    char canonical_root[1024];
+    char state_directory[PATH_MAX];
+    char file_path[PATH_MAX];
+    char file_name[40];
+    if (!records || max_records <= 0 || !canonical(root, canonical_root) ||
+        !directory(state_directory, 0)) return 0;
+    metrics_filename(canonical_root, file_name);
+    if (snprintf(file_path, sizeof file_path, "%s/%s", state_directory, file_name) >= PATH_MAX)
+        return 0;
+
+    int file_descriptor = open(file_path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+    if (file_descriptor < 0) return 0;
+    struct stat file_stat;
+    if (fstat(file_descriptor, &file_stat) != 0 || !S_ISREG(file_stat.st_mode) ||
+        file_stat.st_uid != geteuid() || file_stat.st_size < (off_t)sizeof(MetricsDiskHeader) ||
+        file_stat.st_size > METRICS_DISK_MAX_BYTES) {
+        close(file_descriptor);
+        return 0;
+    }
+
+    size_t file_bytes = (size_t)file_stat.st_size;
+    char *buffer = (char *)malloc(file_bytes);
+    if (!buffer) {
+        close(file_descriptor);
+        return 0;
+    }
+    size_t total_read = 0;
+    int read_ok = 1;
+    while (total_read < file_bytes) {
+        ssize_t count = read(file_descriptor, buffer + total_read, file_bytes - total_read);
+        if (count < 0 && errno == EINTR) continue;
+        if (count <= 0) { read_ok = 0; break; }
+        total_read += (size_t)count;
+    }
+    close(file_descriptor);
+    if (!read_ok || total_read != file_bytes) {
+        free(buffer);
+        return 0;
+    }
+
+    MetricsDiskHeader header;
+    memcpy(&header, buffer, sizeof header);
+    if (header.magic != METRICS_DISK_MAGIC || header.version != METRICS_DISK_VERSION) {
+        free(buffer);
+        return 0;
+    }
+
+    size_t offset = sizeof header;
+    int loaded = 0;
+    uint32_t expected = header.record_count;
+    for (uint32_t index = 0; index < expected && loaded < max_records; ++index) {
+        if (offset + sizeof(MetricsDiskFixed) > file_bytes) break;
+        MetricsDiskFixed fixed;
+        memcpy(&fixed, buffer + offset, sizeof fixed);
+        offset += sizeof fixed;
+        uint8_t imports = fixed.import_count;
+        if (imports > PROJECT_FILE_IMPORTS_MAX) break;
+        size_t hash_bytes = (size_t)imports * sizeof(uint64_t);
+        if (offset + hash_bytes > file_bytes) break;
+
+        ProjectMetricRecord *out = &records[loaded++];
+        memset(out, 0, sizeof *out);
+        out->dev = fixed.dev;
+        out->ino = fixed.ino;
+        out->mtime_sec = fixed.mtime_sec;
+        out->mtime_nsec = fixed.mtime_nsec;
+        out->size = fixed.size;
+        out->is_binary = fixed.is_binary;
+        out->import_count = imports;
+        out->lines = fixed.lines;
+        out->code_lines = fixed.code_lines;
+        out->statements = fixed.statements;
+        if (imports > 0) {
+            memcpy(out->import_hashes, buffer + offset, hash_bytes);
+            offset += hash_bytes;
+        }
+    }
+    free(buffer);
+    return loaded;
 }

@@ -1,13 +1,34 @@
 #ifndef MANAGERC_PROJECT_STORE_H
 #define MANAGERC_PROJECT_STORE_H
 
+#include <stdint.h>
 #include "project_view.h"
+
+enum {
+    PROJECT_FILE_IMPORTS_MAX = 24,
+};
+
+typedef struct {
+    uint64_t dev;
+    uint64_t ino;
+    int64_t mtime_sec;
+    int64_t mtime_nsec;
+    uint64_t size;
+    unsigned char is_binary;
+    unsigned char import_count;
+    unsigned lines;
+    unsigned code_lines;
+    unsigned statements;
+    uint64_t import_hashes[PROJECT_FILE_IMPORTS_MAX];
+} ProjectMetricRecord;
 
 /* Load/save return 1 on success, 0 on failure. Selection may be empty. */
 int project_store_load(const char *root, char selected[1024]);
 int project_store_save(const char *root, const char *selected);
 int project_store_load_preferences(const char *root, ProjectPreferences *preferences);
 int project_store_save_preferences(const char *root, const ProjectPreferences *preferences);
+int project_store_load_metrics(const char *root, ProjectMetricRecord *records, int max_records);
+int project_store_save_metrics(const char *root, const ProjectMetricRecord *records, int record_count);
 /* Returns 0..8 existing canonical roots, newest save first. */
 int project_store_recent(char paths[8][1024]);
 
