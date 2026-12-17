@@ -28,4 +28,13 @@ typedef struct {
     uint8 query[256];
     uint8 last_query[256];
     uint8 last_path[256];
+    uint64 tok_revision;
+    int32 tok_total;
+    int32 tok_keywords;
+    int32 tok_idents;
+    int32 tok_numbers;
+    int32 tok_strings;
+    int32 tok_comments;
+    int32 tok_preproc;
+    int32 tok_punct;
 } AppState;

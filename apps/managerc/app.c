@@ -173,6 +173,7 @@ static void files(App *app, AppState *st, const ProjectAPI *api, int width, int 
 }
 
 #include "picker.h"
+#include "tokenize.h"
 #include "source.h"
 
 void draw(App *app, AppState *st) {

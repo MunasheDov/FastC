@@ -141,7 +141,52 @@ with tempfile.TemporaryDirectory() as tmp:
                     chord('y')
                     assert int(state_fields()['split']) == default_split + 60
 
-                    # Restore test.c as persisted selection for run 1.
+                    # Restore test.c as persisted selection for run 1 after vertical-slice tokenizer test.
+                    tok_file = root / 'sample.c'
+                    tok_file.write_text('#include <stdio.h>\n/* comment */\nint main(void) { return 42; }\n"hi"\n')
+                    cmd('project select sample.c')
+                    cmd('step 1')
+                    st_v1 = state_fields()
+                    assert st_v1['tok_preproc'] == '1', st_v1
+                    assert st_v1['tok_comments'] == '1', st_v1
+                    assert st_v1['tok_keywords'] == '3', st_v1  # int, void, return
+                    assert st_v1['tok_idents'] == '1', st_v1    # main
+                    assert st_v1['tok_numbers'] == '1', st_v1   # 42
+                    assert st_v1['tok_strings'] == '1', st_v1   # "hi"
+                    assert int(st_v1['tok_total']) > 8, st_v1
+                    tok_keys = ('tok_revision','tok_total','tok_keywords','tok_idents','tok_numbers','tok_strings','tok_comments','tok_preproc')
+                    snap_v1 = {k: st_v1[k] for k in tok_keys}
+
+                    tok_cursor = cmd('pause').split('cursor=')[1].split()[0]
+                    tmp_tok = root / 'sample.tmp'
+                    tmp_tok.write_text(
+                        '#include <stdio.h>\n/* comment */\nint main(void) { return 42; }\n"hi"\n'
+                        'static const char *msg = "world"; // trailing\n'
+                    )
+                    tmp_tok.replace(tok_file)
+                    cmd('resume')
+                    time.sleep(.3)
+                    cmd('step 1')
+                    st_v2 = state_fields()
+                    snap_v2 = {k: st_v2[k] for k in tok_keys}
+                    assert int(snap_v2['tok_revision']) > int(snap_v1['tok_revision']), (snap_v1, snap_v2)
+                    assert snap_v2['tok_keywords'] == '6', snap_v2  # + static, const, char
+                    assert snap_v2['tok_idents'] == '2', snap_v2    # + msg
+                    assert snap_v2['tok_strings'] == '2', snap_v2   # + "world"
+                    assert snap_v2['tok_comments'] == '2', snap_v2  # + // trailing
+
+                    # Rewind reproduces exact v1 token stats; replay & guest_restart reproduce exact v2.
+                    cmd('rewind ' + tok_cursor)
+                    insp_v1 = dict(re.findall(r'(\w+) = (-?\d+)', cmd('inspect state')))
+                    assert {k: insp_v1[k] for k in tok_keys} == snap_v1, (insp_v1, snap_v1)
+                    cmd('replay')
+                    insp_v2 = dict(re.findall(r'(\w+) = (-?\d+)', cmd('inspect state')))
+                    assert {k: insp_v2[k] for k in tok_keys} == snap_v2, (insp_v2, snap_v2)
+                    cmd('resume')
+                    cmd('guest_restart')
+                    after_restart = state_fields()
+                    assert {k: after_restart[k] for k in tok_keys} == snap_v2, (after_restart, snap_v2)
+
                     cmd('project select test.c')
                     cmd('step 1')
                 else:

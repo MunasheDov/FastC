@@ -149,6 +149,18 @@ static int find_bar(App *app, AppState *st, const ProjectView *v, int columns, i
 static void source(App *app, AppState *st, const ProjectView *v,
                    int width, int height, int hovered) {
     int len = v->selected[0] ? (int)v->length : 0;
+    tok_rebuild(v);
+    if (st->tok_revision != v->revision || !len) {
+        st->tok_revision = len ? v->revision : 0;
+        st->tok_total    = g_tokens.stats.total;
+        st->tok_keywords = g_tokens.stats.keywords;
+        st->tok_idents   = g_tokens.stats.idents;
+        st->tok_numbers  = g_tokens.stats.numbers;
+        st->tok_strings  = g_tokens.stats.strings;
+        st->tok_comments = g_tokens.stats.comments;
+        st->tok_preproc  = g_tokens.stats.preproc;
+        st->tok_punct    = g_tokens.stats.punct;
+    }
     int digits = 1;
     for (int i = len; i >= 10; i /= 10) ++digits;
     int gutter = (digits+2)*10;
@@ -160,7 +172,11 @@ static void source(App *app, AppState *st, const ProjectView *v,
     int match = -1;
     if (st->finding) match = find_bar(app,st,v,columns,total);
     else {
-        UIWidget *file = ui_label(app,"file","  SOURCE   %s",len ? v->selected : "Select a file to preview");
+        UIWidget *file = len
+            ? ui_label(app,"file","  SOURCE   %s   |  %d tok (%d kw, %d id, %d num, %d str, %d cmt, %d pp)",
+                       v->selected, st->tok_total, st->tok_keywords, st->tok_idents,
+                       st->tok_numbers, st->tok_strings, st->tok_comments, st->tok_preproc)
+            : ui_label(app,"file","  SOURCE   Select a file to preview");
         style(file,0,Header,0,(mu_Color){24,43,65,255});
         file->flags |= UI_MONO;
     }
@@ -219,7 +235,7 @@ static void source(App *app, AppState *st, const ProjectView *v,
     lines->scroll_y = shift;
     ui_begin(app,lines);
     SourceCursor end = source_seek(first,columns);
-    int rows = Min(128,(viewport+shift+Pitch-1)/Pitch);
+    int rows = Min(48,(viewport+shift+Pitch-1)/Pitch);
     for (int i = 0; i < rows && first+i < total; ++i) {
         char key[] = {'L',(char)('A'+i/26),(char)('a'+i%26),0};
         UIWidget *w = ui_row(app,key);
@@ -238,26 +254,59 @@ static void source(App *app, AppState *st, const ProjectView *v,
         int a = 0, b = 0;
         while (a < cells && len-map[a] < lo) ++a;
         while (b < cells && len-map[b] < hi) ++b;
-        if (a < b) {
-            int start = 0, stop = 0;
-            for (int j = 0; j < b; ++j) {
-                if (j == a) start = stop;
-                stop = picker_step(text,stop,1);
-            }
-            if (a) {
-                w = ui_label(app,"prefix","%.*s",start,text);
-                w->width = ui_px(a*cell);
-                w->flags |= UI_MONO;
-                w->color = LIGHT_FG;
-            }
-            w = ui_label(app,"selection","%.*s",stop-start,text+start);
-            style(w,(int)(b*cell+.5f)-(int)(a*cell),0,0,ACTIVE_BG);
+        if (!cells) {
+            w = ui_label(app,"code","");
+            w->width = w->height = ui_fill();
             w->flags |= UI_MONO;
-            w = ui_label(app,"code","%s",text+stop);
-        } else w = ui_label(app,"code","%s",text);
-        w->width = w->height = ui_fill();
-        w->flags |= UI_MONO;
-        w->color = LIGHT_FG;
+            w->color = LIGHT_FG;
+        } else {
+            int bpos[MaxCols+1];
+            bpos[0] = 0;
+            for (int c = 0; c < cells; ++c) bpos[c+1] = picker_step(text,bpos[c],1);
+            int ti = tok_find_index(len - map[0]);
+            int c = 0, spans = 0;
+            while (c < cells) {
+                int sel = (a < b && c >= a && c < b);
+                U8 kind = TOK_NONE;
+                if (!sel && ti >= 0) {
+                    int off = len - map[c];
+                    while (ti + 1 < g_tokens.span_count && (int)g_tokens.start[ti + 1] <= off) ti++;
+                    kind = g_tokens.tag[ti];
+                }
+                int run_end = c + 1;
+                if (spans >= 9) {
+                    run_end = cells;
+                } else {
+                    while (run_end < cells) {
+                        int nsel = (a < b && run_end >= a && run_end < b);
+                        if (nsel != sel) break;
+                        if (!sel && ti >= 0) {
+                            int noff = len - map[run_end];
+                            while (ti + 1 < g_tokens.span_count && (int)g_tokens.start[ti + 1] <= noff) ti++;
+                            U8 nk = g_tokens.tag[ti];
+                            if (nk != TOK_NONE && kind == TOK_NONE) kind = nk;
+                            else if (nk != TOK_NONE && nk != kind) break;
+                        }
+                        run_end++;
+                    }
+                }
+                char skey[] = {'S', (char)('0' + spans), 0};
+                w = ui_label(app, skey, "%.*s", bpos[run_end] - bpos[c], text + bpos[c]);
+                if (sel) {
+                    int pxw = (int)(run_end * cell + .5f) - (int)(c * cell);
+                    style(w, pxw > 0 ? pxw : 1, 0, 0, ACTIVE_BG);
+                } else if (run_end < cells) {
+                    w->width = ui_px((float)((int)(run_end * cell + .5f) - (int)(c * cell)));
+                    w->color = tok_color(kind);
+                } else {
+                    w->width = w->height = ui_fill();
+                    w->color = tok_color(kind);
+                }
+                w->flags |= UI_MONO;
+                c = run_end;
+                spans++;
+            }
+        }
         ui_end(app);
     }
     ui_end(app);
