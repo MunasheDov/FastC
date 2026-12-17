@@ -20,9 +20,9 @@ static ProjectView current, next;
 static long long deadline;
 static int poll_error;
 
-/* Fixed-size open-addressed file metrics cache keyed by (dev, ino) so
- * refresh polls skip re-reading unchanged files even in large repos. */
-#define METRIC_CACHE_CAP 16384
+/* Open-addressed file metrics cache keyed by (dev, ino) so refresh polls
+ * skip unchanged files on large repositories. */
+#define METRIC_CACHE_CAP 32768
 typedef struct {
     uint64_t dev, ino;
     int64_t mtime_sec, mtime_nsec;
@@ -357,8 +357,21 @@ static unsigned sat_add_u32(unsigned a, unsigned b)
     return (UINT_MAX - a < b) ? UINT_MAX : a + b;
 }
 
-/* Strictly iterative bounded directory scan (no recursion).
- * Builds flat parent<child tree in next.tree[] and aggregates directory totals. */
+typedef struct {
+    int node_index;
+    int depth;
+    unsigned path_offset;
+} DirectoryQueueEntry;
+
+#define SCAN_CHILDREN_MAX 4096
+#define SCAN_PATH_POOL_MAX (1024 * 1024)
+
+static DirectoryQueueEntry scan_directory_queue[PROJECT_TREE_MAX];
+static char scan_directory_paths[SCAN_PATH_POOL_MAX];
+static ScanChild scan_children[SCAN_CHILDREN_MAX];
+
+/* Iterative breadth-first scan builds a parent < child tree in next.tree[]
+ * and rolls up directory totals in a reverse pass. */
 static void scan_tree(void)
 {
     fastc_prof_begin("project_scan_tree");
@@ -366,7 +379,7 @@ static void scan_tree(void)
     memset(next.tree_names, 0, sizeof next.tree_names);
     next.tree_count = 0;
     next.tree_truncated = 0;
-    next.tree_names_used = 1; /* offset 0 is "" for root */
+    next.tree_names_used = 1;
     if (!*next.root) { fastc_prof_end(); return; }
 
     next.tree[0] = (ProjectTreeNode){
@@ -379,124 +392,121 @@ static void scan_tree(void)
     };
     next.tree_count = 1;
 
-    typedef struct {
-        int node_idx;
-        int depth;
-        char path[2048];
-    } DirWork;
-
-    DirWork *queue = (DirWork *)malloc(sizeof(DirWork) * PROJECT_TREE_MAX);
-    ScanChild *children = (ScanChild *)malloc(sizeof(ScanChild) * 512);
-    if (!queue || !children) {
-        free(queue);
-        free(children);
+    int queue_head = 0;
+    int queue_tail = 0;
+    unsigned path_pool_used = 0;
+    size_t root_length = strlen(next.root);
+    if (root_length + 1 > SCAN_PATH_POOL_MAX) {
         fastc_prof_end();
         return;
     }
+    memcpy(scan_directory_paths, next.root, root_length + 1);
+    path_pool_used = (unsigned)(root_length + 1);
+    scan_directory_queue[queue_tail++] = (DirectoryQueueEntry){
+        .node_index = 0,
+        .depth = 0,
+        .path_offset = 0,
+    };
 
-    int q_head = 0, q_tail = 0;
-    queue[q_tail].node_idx = 0;
-    queue[q_tail].depth = 0;
-    snprintf(queue[q_tail].path, sizeof queue[q_tail].path, "%s", next.root);
-    q_tail++;
+    while (queue_head < queue_tail) {
+        DirectoryQueueEntry work = scan_directory_queue[queue_head++];
+        const char *directory_path = scan_directory_paths + work.path_offset;
 
-    while (q_head < q_tail) {
-        int parent_idx = queue[q_head].node_idx;
-        int depth = queue[q_head].depth;
-        char dir_path[2048];
-        memcpy(dir_path, queue[q_head].path, sizeof dir_path);
-        q_head++;
-
-        if (depth >= PROJECT_TREE_DEPTH_MAX) {
+        if (work.depth >= PROJECT_TREE_DEPTH_MAX) {
             next.tree_truncated = 1;
             continue;
         }
 
-        DIR *dir = opendir(dir_path);
-        if (!dir) continue;
-        int dfd = dirfd(dir);
-        int nchild = 0;
+        DIR *directory = opendir(directory_path);
+        if (!directory) continue;
+        int directory_fd = dirfd(directory);
+        int child_count = 0;
 
         for (;;) {
-            struct dirent *entry = readdir(dir);
+            struct dirent *entry = readdir(directory);
             if (!entry) break;
             const char *name = entry->d_name;
             if (!strcmp(name, ".") || !strcmp(name, "..") || strlen(name) >= 256) continue;
-            struct stat st;
-            if (fstatat(dfd, name, &st, AT_SYMLINK_NOFOLLOW)) continue;
-            int is_dir = S_ISDIR(st.st_mode) != 0;
-            int is_reg = S_ISREG(st.st_mode) != 0;
-            if (!is_dir && !is_reg) continue;
-            /* Skip .git and all hidden dot-directories (e.g. .managerc_tucache). */
-            if (is_dir && name[0] == '.') continue;
-            if (nchild == 512) {
+            struct stat entry_stat;
+            if (fstatat(directory_fd, name, &entry_stat, AT_SYMLINK_NOFOLLOW)) continue;
+            int is_directory = S_ISDIR(entry_stat.st_mode) != 0;
+            int is_regular = S_ISREG(entry_stat.st_mode) != 0;
+            if (!is_directory && !is_regular) continue;
+            if (is_directory && name[0] == '.') continue;
+            if (child_count == SCAN_CHILDREN_MAX) {
                 next.tree_truncated = 1;
                 break;
             }
-            strcpy(children[nchild].name, name);
-            children[nchild].is_dir = is_dir;
-            children[nchild].st = st;
-            nchild++;
+            strcpy(scan_children[child_count].name, name);
+            scan_children[child_count].is_dir = is_directory;
+            scan_children[child_count].st = entry_stat;
+            child_count++;
         }
 
-        qsort(children, (size_t)nchild, sizeof children[0], compare_scan_children);
+        qsort(scan_children, (size_t)child_count, sizeof scan_children[0], compare_scan_children);
 
-        int prev_sib = -1;
-        for (int i = 0; i < nchild; ++i) {
-            size_t nlen = strlen(children[i].name);
+        int previous_sibling = -1;
+        size_t directory_path_length = strlen(directory_path);
+        for (int index = 0; index < child_count; ++index) {
+            size_t name_length = strlen(scan_children[index].name);
             if (next.tree_count >= PROJECT_TREE_MAX ||
-                next.tree_names_used + nlen + 1 > PROJECT_TREE_NAMES_MAX) {
+                next.tree_names_used + name_length + 1 > PROJECT_TREE_NAMES_MAX) {
                 next.tree_truncated = 1;
                 break;
             }
-            int idx = next.tree_count++;
-            unsigned noff = next.tree_names_used;
-            memcpy(next.tree_names + noff, children[i].name, nlen + 1);
-            next.tree_names_used += (unsigned)(nlen + 1);
+            int node_index = next.tree_count++;
+            unsigned name_offset = next.tree_names_used;
+            memcpy(next.tree_names + name_offset, scan_children[index].name, name_length + 1);
+            next.tree_names_used += (unsigned)(name_length + 1);
 
-            ProjectTreeNode *node = &next.tree[idx];
-            node->parent = parent_idx;
+            ProjectTreeNode *node = &next.tree[node_index];
+            node->parent = work.node_index;
             node->first_child = -1;
             node->next_sibling = -1;
-            node->name_off = noff;
-            node->name_len = (unsigned short)nlen;
-            node->is_dir = (unsigned char)children[i].is_dir;
+            node->name_off = name_offset;
+            node->name_len = (unsigned short)name_length;
+            node->is_dir = (unsigned char)scan_children[index].is_dir;
 
-            if (prev_sib < 0) next.tree[parent_idx].first_child = idx;
-            else next.tree[prev_sib].next_sibling = idx;
-            prev_sib = idx;
+            if (previous_sibling < 0) next.tree[work.node_index].first_child = node_index;
+            else next.tree[previous_sibling].next_sibling = node_index;
+            previous_sibling = node_index;
 
-            if (children[i].is_dir) {
-                if (q_tail < PROJECT_TREE_MAX) {
-                    int plen = snprintf(queue[q_tail].path, sizeof queue[q_tail].path,
-                                        "%s/%s", dir_path, children[i].name);
-                    if (plen > 0 && plen < (int)sizeof queue[q_tail].path) {
-                        queue[q_tail].node_idx = idx;
-                        queue[q_tail].depth = depth + 1;
-                        q_tail++;
-                    }
+            if (scan_children[index].is_dir) {
+                size_t child_path_length = directory_path_length + 1 + name_length;
+                if (queue_tail < PROJECT_TREE_MAX &&
+                    path_pool_used + child_path_length + 1 <= SCAN_PATH_POOL_MAX) {
+                    unsigned child_path_offset = path_pool_used;
+                    memcpy(scan_directory_paths + child_path_offset, directory_path, directory_path_length);
+                    scan_directory_paths[child_path_offset + directory_path_length] = '/';
+                    memcpy(scan_directory_paths + child_path_offset + directory_path_length + 1,
+                           scan_children[index].name, name_length + 1);
+                    path_pool_used += (unsigned)(child_path_length + 1);
+                    scan_directory_queue[queue_tail++] = (DirectoryQueueEntry){
+                        .node_index = node_index,
+                        .depth = work.depth + 1,
+                        .path_offset = child_path_offset,
+                    };
+                } else {
+                    next.tree_truncated = 1;
                 }
             } else {
-                uint64_t sz = children[i].st.st_size > 0 ? (uint64_t)children[i].st.st_size : 0;
-                node->bytes = sz > UINT_MAX ? UINT_MAX : (unsigned)sz;
-                measure_file(dfd, children[i].name, &children[i].st,
+                uint64_t file_size = scan_children[index].st.st_size > 0
+                                     ? (uint64_t)scan_children[index].st.st_size : 0;
+                node->bytes = file_size > UINT_MAX ? UINT_MAX : (unsigned)file_size;
+                measure_file(directory_fd, scan_children[index].name, &scan_children[index].st,
                              &node->is_binary, &node->lines, &node->code_lines, &node->statements);
             }
         }
-        closedir(dir);
+        closedir(directory);
     }
 
-    free(children);
-    free(queue);
-
-    /* Iterative bottom-up folder aggregation (parent < child holds from BFS). */
-    for (int i = next.tree_count - 1; i > 0; --i) {
-        int p = next.tree[i].parent;
-        if (p >= 0 && p < next.tree_count) {
-            next.tree[p].bytes = sat_add_u32(next.tree[p].bytes, next.tree[i].bytes);
-            next.tree[p].lines = sat_add_u32(next.tree[p].lines, next.tree[i].lines);
-            next.tree[p].code_lines = sat_add_u32(next.tree[p].code_lines, next.tree[i].code_lines);
-            next.tree[p].statements = sat_add_u32(next.tree[p].statements, next.tree[i].statements);
+    for (int index = next.tree_count - 1; index > 0; --index) {
+        int parent_index = next.tree[index].parent;
+        if (parent_index >= 0 && parent_index < next.tree_count) {
+            next.tree[parent_index].bytes = sat_add_u32(next.tree[parent_index].bytes, next.tree[index].bytes);
+            next.tree[parent_index].lines = sat_add_u32(next.tree[parent_index].lines, next.tree[index].lines);
+            next.tree[parent_index].code_lines = sat_add_u32(next.tree[parent_index].code_lines, next.tree[index].code_lines);
+            next.tree[parent_index].statements = sat_add_u32(next.tree[parent_index].statements, next.tree[index].statements);
         }
     }
     fastc_prof_end();

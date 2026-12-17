@@ -30,7 +30,7 @@ static const char *const COLOR_LABELS[COLOR_MODE_COUNT] = {
     "Directory",
 };
 
-enum { TM_HIDDEN_MAX = 32, TM_NAV_MAX = 32 };
+enum { TM_HIDDEN_MAX = 32, TM_NAV_MAX = 32, TREEMAP_TILE_CAP = 4096 };
 
 typedef struct {
     unsigned long long revision;
@@ -56,14 +56,15 @@ typedef struct {
     mu_Color node_fill[PROJECT_TREE_MAX];
     mu_Color node_hdr[PROJECT_TREE_MAX];
     mu_Color node_border[PROJECT_TREE_MAX];
+    U8 node_color_ready[PROJECT_TREE_MAX];
     F32 node_name_w[PROJECT_TREE_MAX];
     TreemapNode nodes[PROJECT_TREE_MAX];
-    TreemapTile tiles[PROJECT_TREE_MAX];
-    mu_Color tile_fill[PROJECT_TREE_MAX];
-    mu_Color tile_hdr[PROJECT_TREE_MAX];
-    mu_Color tile_border[PROJECT_TREE_MAX];
-    char tile_label[PROJECT_TREE_MAX][64];
-    char tile_sub[PROJECT_TREE_MAX][32];
+    TreemapTile tiles[TREEMAP_TILE_CAP];
+    mu_Color tile_fill[TREEMAP_TILE_CAP];
+    mu_Color tile_hdr[TREEMAP_TILE_CAP];
+    mu_Color tile_border[TREEMAP_TILE_CAP];
+    char tile_label[TREEMAP_TILE_CAP][64];
+    char tile_sub[TREEMAP_TILE_CAP][32];
     F64 agg_weights[PROJECT_TREE_MAX];
     S32 visit_order[PROJECT_TREE_MAX];
     S32 order_scratch[PROJECT_TREE_MAX];
@@ -503,30 +504,17 @@ static void tm_rebuild_layout(App *app, const ProjectView *v, const AppState *st
             };
         }
 
-        /* Precompute visible file count, Oklab colors, and name widths for zoomed subtree. */
+        /* Count visible files and invalidate cached colors/widths for lazy fill per emitted tile. */
         int files = 0;
         int head = 0, tail = 0;
         g_tm.visit_order[tail++] = zoom;
         while (head < tail) {
             int u = g_tm.visit_order[head++];
             const ProjectTreeNode *pn = &v->tree[u];
-            const char *name = tm_node_name(v, u);
-            if (pn->is_dir) {
-                int dep = (u == zoom) ? 0 : g_tm.dir_sub_depth[u] + 1;
-                tm_dir_wrapper_colors(u, dep, color_mode, 0,
-                                      &g_tm.node_fill[u], &g_tm.node_hdr[u], &g_tm.node_border[u]);
-                g_tm.node_name_w[u] = -1.0f;
-            } else {
-                if (g_tm.nodes[u].self_weight > 0.0) {
-                    files++;
-                    g_tm.node_fill[u] = tm_file_base_color(v, pn, name, u, color_mode);
-                    int nlen = (int)cstring8_length(name);
-                    g_tm.node_name_w[u] = (app->host && app->host->measure_text)
-                                          ? app->host->measure_text((S32)(usize)FONT_REGULAR_TAG, fpx, name, nlen)
-                                          : (F32)nlen * fpx * 0.55f;
-                } else {
-                    g_tm.node_name_w[u] = 0.0f;
-                }
+            g_tm.node_color_ready[u] = 0;
+            g_tm.node_name_w[u] = -1.0f;
+            if (!pn->is_dir && g_tm.nodes[u].self_weight > 0.0) {
+                files++;
             }
             for (int c = pn->first_child; c >= 0 && c < n; c = v->tree[c].next_sibling) {
                 if (g_tm.hidden_mask[c]) continue;
@@ -563,7 +551,7 @@ static void tm_rebuild_layout(App *app, const ProjectView *v, const AppState *st
     prof_begin("tm_squarify");
     g_tm.tile_count = treemap_layout_tree(g_tm.nodes, n, zoom,
                                           (F32)cx, (F32)cy, (F32)cw, (F32)ch,
-                                          cfg, g_tm.tiles, PROJECT_TREE_MAX, &sc);
+                                          cfg, g_tm.tiles, TREEMAP_TILE_CAP, &sc);
     prof_end();
     g_tm.root_total = (zoom >= 0 && zoom < n) ? g_tm.agg_weights[zoom] : 0.0;
 
@@ -580,6 +568,12 @@ static void tm_rebuild_layout(App *app, const ProjectView *v, const AppState *st
         F32 w = t->w > 2.0f ? t->w - 1.0f : t->w;
         F32 h = t->h > 2.0f ? t->h - 1.0f : t->h;
         if (pn->is_dir) {
+            if (!g_tm.node_color_ready[ni]) {
+                int dep = (ni == zoom) ? 0 : g_tm.dir_sub_depth[ni] + 1;
+                tm_dir_wrapper_colors(ni, dep, color_mode, 0,
+                                      &g_tm.node_fill[ni], &g_tm.node_hdr[ni], &g_tm.node_border[ni]);
+                g_tm.node_color_ready[ni] = 1;
+            }
             g_tm.tile_fill[i]   = g_tm.node_fill[ni];
             g_tm.tile_hdr[i]    = g_tm.node_hdr[ni];
             g_tm.tile_border[i] = g_tm.node_border[ni];
@@ -598,8 +592,18 @@ static void tm_rebuild_layout(App *app, const ProjectView *v, const AppState *st
                                      w - 10.0f, g_tm.tile_label[i], (int)sizeof(g_tm.tile_label[i]));
             }
         } else {
+            if (!g_tm.node_color_ready[ni]) {
+                g_tm.node_fill[ni] = tm_file_base_color(v, pn, name, ni, color_mode);
+                g_tm.node_color_ready[ni] = 1;
+            }
             g_tm.tile_fill[i] = g_tm.node_fill[ni];
             if (w >= 40.0f && h >= 20.0f) {
+                if (g_tm.node_name_w[ni] < 0.0f) {
+                    int name_length = (int)cstring8_length(name);
+                    g_tm.node_name_w[ni] = (app->host && app->host->measure_text)
+                                           ? app->host->measure_text((S32)(usize)FONT_REGULAR_TAG, fpx, name, name_length)
+                                           : (F32)name_length * fpx * 0.55f;
+                }
                 tm_fit_ellipsis_fast(app, name, 0, g_tm.node_name_w[ni], g_tm.ellipsis_w_reg,
                                      w - 10.0f, g_tm.tile_label[i], (int)sizeof(g_tm.tile_label[i]));
                 if (w >= 58.0f && h >= 38.0f) {
