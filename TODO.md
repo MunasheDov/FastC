@@ -17,8 +17,8 @@ Prioritized roadmap items deferred while we upgrade UI visual quality and text r
 - [x] `Ctrl+P` fuzzy Quick-Jump over all project files and folders backed by native `-O2` path builder and fuzzy ranker (`host/text_ops.c`).
 - [x] `Ctrl+Shift+P` typed command palette discovering commands from descriptors (metric/color with same-frame live preview, hide/show filters, zoom targets, source toggle, open project) sharing a unified undoable command dispatcher with hotkeys and toolbar buttons.
 
-## 3. Multi-Plugin Runtime & Manifests
-- [ ] Host multiple co-loaded plugins from a manifest (building on `ModuleDescriptor` ABI v2 + `plugins` command) with independent hot-reload, copy-out state reads, and typed inbox/outbox commands.
+## 3. Completed: Multi-Plugin Runtime & Manifests
+- [x] Host multiple co-loaded plugins from a `plugins.conf` manifest (building on `ModuleDescriptor` ABI v2 + `plugins` command + `GMSG_AUX_PLUGIN` sealed `memfd` loading) with independent hot-reload (`reload plugin <name>`), Marshal state migration, copy-out state reads (`plugin_state_copy`), command dispatch (`plugin_send`), and bounded outbox messaging (`plugin_publish`/`plugin_poll_outbox`), covered by `make test-plugins`.
 - [ ] Promote treemap, tokenizer, or git engine into independent plugins only where caching, failure isolation, or reload cost justifies it.
 
 ## 4. Remove Transitional `microui` Encoder & Enable Event-Driven ManagerC
@@ -28,8 +28,9 @@ Prioritized roadmap items deferred while we upgrade UI visual quality and text r
 ## 5. In-App Filetype Hue Editor & Config UX
 - [ ] Inline UI to inspect/edit filetype Oklch hues and save directly to `.managerc_colors` or `~/.config/managerc/colors.conf`.
 
-## 6. ManagerC Arbitrary Data Views (`raddbg`-Inspired Multi-Pane System)
-- [ ] Replace the fixed `[Files | Treemap | Source]` layout with a flat iterative split-tree and view-descriptor registry so any pane can host a Treemap, Git Diff viewer, Sortable File/Metrics table, Source view, or a second Treemap comparing two lenses side by side.
+## 6. Completed: ManagerC Arbitrary Data Views (`raddbg`-Inspired Multi-Pane System)
+- [x] Replace the fixed `[Files | Treemap | Source]` layout with a flat iterative SoA binary split tree (`apps/managerc/views.h`) and unified 32px pane headers with live-preview View switcher dropdowns so any pane can host a Treemap (including independent side-by-side Treemaps), virtualized Git Diff viewer (`apps/managerc/diff_view.h` backed by async Host `git diff`), sortable Metrics Table (`apps/managerc/table_view.h` backed by `-O2` iterative heapsort), Source view, or Files view.
+- [x] Persist file metrics and `#include`/import target hashes to disk (`metrics-<hash>.bin`), compute in-project `fan_in`/`fan_out` coupling, and add the live-preview `Coupling` treemap color lens.
 
 ## 7. Formal Verification Note: Try CBMC on Pure `-O2` Kernels
 - [ ] Evaluate `CBMC` (bounded model checking, `apt install cbmc`) as a `make verify` target for our pure, allocation-free, non-recursive `-O2` kernels (`host/text_ops.c`, `include/treemap.h`, `include/oklab.h`). Keep production C free of proof annotations by placing small symbolic harnesses in `tests/verify/` to prove absence of out-of-bounds accesses, NULL dereferences, signed overflows, and division by zero before ever considering removing `-fsanitize-trap=array-bounds,object-size`.
