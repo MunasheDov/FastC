@@ -21,15 +21,15 @@ Commands are plain text, one per line; replies end with `END`. Semicolons batch 
 - `dump state`, `dump settings`, `dump input`: inspect before guessing.
 - `dump layout text`: geometry; `screenshot <absolute-path.png>`: visual verification.
 - `input click 50 70; step 1; dump state`: ordered input/action/inspection.
-- `help eval`, `help probe`: advanced debugging, only when needed.
+- `usage probe`: Host-compiled observers. Put `probe set 0 1 return st->counter > 0;` on its own line. Reinstall after reload or restart. `eval` is available only in `--no-split`.
 - `guest_restart`: snapshot/replay recovery; `host_stop`: finish the session.
 
 Guest files use `fastc.h`, an ordinary flat pointer-free `AppState` in `app_state.h`, optional `setup(App *, AppState *)`, and `draw(App *, AppState *)`. The host supplies fonts, widget storage, presentation, and schema/ABI plumbing. Widget pointers are frame-scoped; persistent data belongs in AppState. Setup is not rerun on hot reload. Inspect the examples rather than copying the older microui lifecycle.
 
 ## Current versus planned architecture
-Current: single app; Guest-side JIT compilation; Host-owned OS window/audio and input history; serialized snapshots; shared renderer command protocol. Recovery is not a complete log of eval mutations or external effects.
+Current: single app; default split mode uses Host-compiled sealed Linux modules, Guest-side loading and Marshal migration, Host-owned window/audio and input history, and serialized snapshots. `--no-split` retains the in-process JIT. Recovery is not a complete log of external effects.
 
-Next: prove Host compilation and sealed-module loading, then transactional single-plugin activation. Shared committed state, multi-plugin manifests/commands, and restrictive sandboxing follow separately. `HOT_RELOAD_ARCHITECTURE.md` is a target design, not implemented behavior.
+Next: Host-side inspection after Guest death. Shared committed state, multi-plugin manifests/commands, and restrictive sandboxing follow separately. `HOT_RELOAD_ARCHITECTURE.md` is a target design, not implemented behavior.
 
 ## Agent onboarding acceptance criteria
 - A small feature-tour plugin demonstrating settings, persistent state, layout/styles, interaction/input, audio and service requests; group advanced facilities rather than burdening the minimal demo.

@@ -14,7 +14,7 @@ Use fastc.h and app_state.h. AppState is flat pointer-free Marshal-compatible da
 - `dump state`, `dump settings`, `dump input`: inspect before guessing.
 - `dump layout text`: geometry before screenshot; `screenshot <absolute-path.png>` captures via the app.
 - `input click 50 70; step 1; dump state`: ordered operations. Commands are plain text, replies END-terminated. Use semicolons for batching; eval bodies contain C semicolons and are exempt.
-- `usage eval`, `usage probe`: advanced debugging. Eval exposes typed state and App context; probes must remain observers.
+- `usage eval`, `usage probe`: advanced debugging. Eval is restricted to --no-split. Split probes are Host-compiled observers; put each probe on its own line and reinstall after reload.
 - `guest_restart`: recovery; `status`: liveness and attempted/committed progress.
 
 All transport commands funnel through host/cmd_core.c. Never duplicate dispatch in adapters. Commands and protocol help must stay synchronized. Unknown commands should provide discovery hints.

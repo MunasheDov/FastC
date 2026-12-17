@@ -29,7 +29,7 @@ $(UNRAVEL_LIB): $(UNRAVEL_OBJS)
 # Single binary: host (`bin/fastc --app ...`), MCP proxy (`bin/fastc mcp ...`)
 fastc: $(UNRAVEL_LIB)
 	@mkdir -p bin
-	$(CC) -O0 -Wall -Wextra -rdynamic -DUSE_LIBTCC_JIT $(HOST_INC) -o bin/fastc $(HOST_SRCS) third_party/microui/microui.c $(UNRAVEL_LIB) $(HOME)/.local/lib/libtcc.a $(LIBS) -ldl -lasound
+	$(CC) -O0 -Wall -Wextra -rdynamic -DUSE_LIBTCC_JIT -DFASTC_TCC_DIR='"$(HOME)/.local/lib/tcc"' $(HOST_INC) -o bin/fastc $(HOST_SRCS) host/modules.c -Wl,--no-as-needed -latomic third_party/microui/microui.c $(UNRAVEL_LIB) $(HOME)/.local/lib/libtcc.a $(LIBS) -ldl -lasound
 
 all: fastc
 

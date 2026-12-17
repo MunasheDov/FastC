@@ -1,4 +1,6 @@
-# Next milestone: Host-compiled single-plugin Guest
+# Host-compiled single-plugin Guest
+
+Default Linux split mode now uses the Host compiler and sealed module transfer for apps and probes. The Guest validates descriptors and migrates state before replacing the active module. Compile errors retain the active generation. Reload rebuilds even without `force` and clears probes. Eval remains exclusive to `--no-split`. Production bounds reports may lack source lines; the probe's external symbolizer is not yet integrated. This is crash isolation, not a sandbox.
 
 ## Sequence
 1. Keep the tested recovery work as a separate checkpoint.

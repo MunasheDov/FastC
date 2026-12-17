@@ -3,6 +3,7 @@
 #include <fcntl.h>
 #include <sys/mman.h>
 #include "marshal.h"
+#include "modules.h"
 
 /* Weak defaults so apps without native host extensions link with zero extra files */
 __attribute__((weak)) void platform_init_app_extensions(void) {}
@@ -441,7 +442,7 @@ char *jit_read_schema_for_marshal(const char *path) {
  *     returns sizeof(AppState); compare against Marshal's packed layout
  *     size. Mismatch (padding) means mem->mem migration would corrupt —
  *     reject before any JIT'd step runs. */
-static int schema_text_is_valid(const char *path, char *err, size_t ecap) {
+int schema_text_is_valid(const char *path, char *err, size_t ecap) {
     FILE *f = fopen(path, "rb");
     if (!f) { snprintf(err, ecap, "schema_unreadable: %s", path); return 0; }
     fseek(f, 0, SEEK_END);
@@ -571,6 +572,7 @@ static int tcc_size_probe(U64 *out_size, char *err, size_t ecap) {
 
 /* Full contract check for the current app. Returns 1 + fills err on failure. */
 int jit_validate_app_contract(char *err, size_t ecap) {
+    if (g_rt.is_guest) { snprintf(err, ecap, "guest compilation disabled"); return 0; }
     if (!schema_text_is_valid(g_rt.app_state_path, err, ecap)) return 0;
     U64 c_size = 0;
     if (!tcc_size_probe(&c_size, err, ecap)) return 0;
@@ -850,6 +852,7 @@ static void *bg_clang_worker(void *arg) {
 }
 
 void jit_start_bg_clang(int gen) {
+    if (g_rt.is_guest) return;
     pthread_mutex_lock(&g_rt.clang_mu);
     g_rt.clang_gen  = gen;
     g_rt.clang_done = 0;
@@ -878,6 +881,10 @@ typedef struct {
 /* Active, rollback, and an uncommitted candidate. Failed migration must not evict rollback code. */
 static JitSlot g_slots[3] = { {0, NULL, NULL}, {0, NULL, NULL}, {0, NULL, NULL} };
 static int     g_next_gen = 0;
+
+static void *guest_module;
+static int guest_module_fd = -1;
+static TccBoundNewRegionFn guest_bound_reg;
 
 static JitSlot *find_slot(int gen) {
     if (gen <= 0) return NULL;
@@ -998,6 +1005,10 @@ static void register_jit_bounds_state(TccBoundNewRegionFn reg, void *app_state, 
 }
 
 void jit_register_bounds(int gen, void *state, U64 sz, mu_Context *ctx, const HostAPI *host, Arena *arena) {
+    if (g_rt.is_guest) {
+        register_jit_bounds_state(guest_bound_reg, state, sz, ctx, host, arena);
+        return;
+    }
     JitSlot *sl = find_slot(gen);
     if (!sl) return;
     register_jit_bounds_state(sl->bound_reg, state, sz, ctx, host, arena);
@@ -1086,6 +1097,103 @@ static FrameOutput fastc_plugin_step(void *state, Arena *arena, mu_Context *ctx,
     return out;
 }
 static void fastc_plugin_shutdown(void *state) { (void)state; fastc_shutdown(&g_rt.app); }
+
+static U64 guest_state_size(void) { return g_rt.app_state_sz; }
+
+static void release_module(void *handle, int fd) {
+    if (handle) dlclose(handle);
+    if (fd >= 0) close(fd);
+}
+
+void jit_close_module(void) {
+    if (!guest_module) return;
+    g_rt.procs = (PluginProcs){0};
+    guest_bound_reg = NULL;
+    release_module(guest_module, guest_module_fd);
+    guest_module = NULL;
+    guest_module_fd = -1;
+}
+
+int jit_activate_module(int fd, const char *schema, int initial, char *err, size_t cap) {
+    void *handle = NULL, *state = NULL;
+    char *copy = NULL;
+    if (!err) cap = 0;
+    if (cap) err[0] = 0;
+    if (!g_rt.is_guest || !!initial != !guest_module || !schema || !*schema) {
+        snprintf(err, cap, "invalid module activation or missing schema");
+        goto fail;
+    }
+    handle = module_open(fd, err, cap);
+    if (!handle) goto fail;
+    const ModuleDescriptor *desc = dlsym(handle, "fastc_descriptor");
+    if (!desc || desc->abi != FASTC_MODULE_ABI || desc->app_size != sizeof(App) ||
+        !desc->state_size || desc->bounds > 1) {
+        snprintf(err, cap, "invalid fastc_descriptor or incompatible module ABI");
+        goto fail;
+    }
+    PluginProcs next = {
+        .state_size = guest_state_size, .init = fastc_plugin_init,
+        .reloaded = fastc_plugin_reload, .step = fastc_plugin_step,
+        .shutdown = fastc_plugin_shutdown, .draw = dlsym(handle, "draw"),
+        .setup = dlsym(handle, "setup")
+    };
+    TccBoundNewRegionFn reg = desc->bounds ? dlsym(handle, "__bound_new_region") : NULL;
+    if (!next.draw || (desc->bounds && !reg)) {
+        snprintf(err, cap, "module missing %s", !next.draw ? "draw" : "__bound_new_region");
+        goto fail;
+    }
+
+    copy = strdup(schema);
+    MarshalHandleHeader *layout = copy ? marshal_parser_from_c_code(copy, 0, TRUE) : NULL;
+    size_t offset = 0, bytes = 0;
+    if (layout) {
+        marshal_struct_iterator(layout, &offset, NULL, NULL, &bytes, NULL, NULL, NULL);
+        marshal_handle_free(layout);
+    }
+    if (bytes != desc->state_size) {
+        snprintf(err, cap, "AppState schema mismatch: Marshal=%zu module=%u", bytes, desc->state_size);
+        goto fail;
+    }
+    state = calloc(1, bytes);
+    if (!state) {
+        snprintf(err, cap, "AppState allocation failed");
+        goto fail;
+    }
+    if (!initial) {
+        if (bytes == g_rt.app_state_sz && !strcmp(copy, g_rt.state_schema))
+            memcpy(state, g_rt.app_state, bytes);
+        else if (!jit_migrate_state_marshal(g_rt.state_schema, g_rt.app_state, copy, state, bytes, NULL)) {
+            snprintf(err, cap, "AppState migration failed");
+            goto fail;
+        }
+    }
+
+    /* Only publish after all fallible work. Guest callback faults are fatal. */
+    void *old_handle = guest_module, *old_state = g_rt.app_state;
+    int old_fd = guest_module_fd;
+    char *old_schema = g_rt.state_schema;
+    guest_module = handle;
+    guest_module_fd = fd;
+    guest_bound_reg = reg;
+    g_rt.use_bounds = desc->bounds;
+    g_rt.procs = next;
+    g_rt.active_gen = ++g_next_gen;
+    g_rt.app_state = state;
+    g_rt.app_state_sz = bytes;
+    g_rt.state_schema = copy;
+    if (initial) next.init(state, &g_rt.mu_ctx, &g_rt.host_api);
+    else next.reloaded(state, &g_rt.mu_ctx, &g_rt.host_api);
+    release_module(old_handle, old_fd);
+    free(old_state);
+    free(old_schema);
+    return 1;
+
+fail:
+    free(copy);
+    free(state);
+    release_module(handle, fd);
+    return 0;
+}
 
 int jit_compile_app(PluginProcs *procs, double *out_ms) {
     double t0 = platform_now_sec();
@@ -1343,6 +1451,16 @@ FrameOutput jit_safe_step(FrameInput in, InputPrev prev, int *out_crashed) {
     FrameOutput *outp = &g_rt.step_out_scratch;
     memset(outp, 0, sizeof(*outp));
 
+    if (g_rt.is_guest) {
+        if (!guest_module) {
+            if (out_crashed) *out_crashed = 1;
+            return *outp;
+        }
+        jit_host_swap_arena();
+        *outp = fastc_plugin_step(g_rt.app_state, &g_rt.frame_arena, &g_rt.mu_ctx, in, prev);
+        return *outp;
+    }
+
     AppSettingsSnapshot pre_settings = g_rt.committed_settings;
     if (g_rt.app_state_sz > g_rt.pre_step_cap || !g_rt.pre_step_state) {
         void *backup = realloc(g_rt.pre_step_state, (size_t)g_rt.app_state_sz);
@@ -1393,6 +1511,7 @@ typedef void (*EvalEntryFn)(void *st, Arena *arena, mu_Context *ctx, const HostA
                             PluginProcs *procs, FrameInput *in, InputPrev prev, StrBuf *out, App *app);
 
 void jit_eval_c_snippet(const char *snippet, FILE *reply, FrameInput *in, InputPrev prev) {
+    if (g_rt.is_guest) { fprintf(reply, "ERR guest compilation disabled\nEND\n"); return; }
     double t0 = platform_now_sec();
     g_jit_err_buf[0] = '\0';
     g_jit_err_len = 0;

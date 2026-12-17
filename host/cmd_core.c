@@ -22,15 +22,15 @@ void ctl_write_help(FILE *out, const char *topic) {
         fprintf(out,
             "OK commands=ping,reload,step,eval,input,screenshot,dump,warnings,help\n"
             "  ping                          Check liveness, active app, gen, bounds, headless, overlay\n"
-            "  reload [force]                Compile app.c (+ Marshal migrate + crash replay); skips if unchanged\n"
+            "  reload [force]                Compile app.c and migrate state; split always rebuilds\n"
             "  step <N> [dt_ms]              Run N deterministic frames immediately (default dt=16.67ms)\n"
-            "  eval <C snippet>              Compile & run C inside live app (st, arena, ctx, host, procs, in, out)\n"
+            "  eval <C snippet>              Only --no-split; use probe set for split observers\n"
             "  input click <x> <y>           Inject left mouse click (went_down+went_up) at window coordinates\n"
             "  input mousedown|mouseup <x> <y> Inject left mouse press / release (held state persists)\n"
             "  input scroll <dx> <dy>        Inject scroll wheel delta (also forwarded to microui)\n"
             "  input key|keydown|keyup <k>   Inject key tap, hold, or release (left,right,up,down,space,enter,esc,shift,a-z,0-9)\n"
             "  input text <str>              Inject typed runes for this frame (get_typed_runes / microui textbox)\n"
-            "  --batch (client-side)         Send many newline-separated commands in ONE packet (atomic, ordered)\n"
+            "  probe set/list/clear          Observer snippets; usage probe for syntax\n"
             "  screenshot <path.png>         Render fresh frame and save PNG (or PPM if .ppm)\n"
             "  dump state [field]            Marshal print of live AppState (optional field substring filter)\n"
             "  dump settings                 Desired title, text size and window size\n"
@@ -46,7 +46,7 @@ void ctl_write_help(FILE *out, const char *topic) {
     } else if (strcmp(topic, "step") == 0) {
         fprintf(out, "OK cmd=step\n  syntax: step <frames:1..600> [dt_ms:float]\n  reply:  OK steps=<N> dt_ms=<ms>\n  example: step 60 16.67\nEND\n");
     } else if (strcmp(topic, "eval") == 0) {
-        fprintf(out, "OK cmd=eval\n  syntax: eval <C statements>\n  vars:   AppState *st, Arena *arena, mu_Context *ctx, const HostAPI *host, PluginProcs *procs, FrameInput *in, StrBuf *out\n  example: eval sb_cstr(out, \"score=\"); sb_s64(out, st->score);\nEND\n");
+        fprintf(out, "OK cmd=eval\n  syntax: eval <C statements> (--no-split only)\n  vars:   AppState *st, Arena *arena, mu_Context *ctx, const HostAPI *host, PluginProcs *procs, FrameInput *in, StrBuf *out\n  example: eval sb_cstr(out, \"score=\"); sb_s64(out, st->score);\nEND\n");
     } else if (strcmp(topic, "screenshot") == 0) {
         fprintf(out, "OK cmd=screenshot\n  syntax: screenshot <path.png|path.ppm>\n  reply:  OK path=<path> w=<w> h=<h>\n  example: screenshot /tmp/view.png\nEND\n");
     } else if (strcmp(topic, "dump") == 0) {

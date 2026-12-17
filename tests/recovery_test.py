@@ -85,10 +85,8 @@ class Host:
         self.log.close()
 
 def values(h):
-    result = h.ok('eval sb_s64(out, st->ticks); sb_cstr(out, ","); sb_s64(out, st->presses); sb_cstr(out, ","); sb_s64(out, st->releases); sb_cstr(out, ","); sb_s64(out, st->held); sb_cstr(out, ","); sb_s64(out, st->audio);')
-    match = re.search(r'(\d+),(\d+),(\d+),(\d+),(\d+)', result)
-    assert match, result
-    return tuple(map(int, match.groups()))
+    fields = dict(re.findall(r'(\w+) = (\d+)', h.ok('dump state')))
+    return tuple(int(fields[k]) for k in ('ticks', 'presses', 'releases', 'held', 'audio'))
 
 def normal(directory):
     h = Host(directory)
@@ -112,6 +110,24 @@ def normal(directory):
         assert values(h)[2] == before[2] + 1
         status = h.ok('status')
         assert 'committed_tick=' in status and 'recovery_error_stage=none' in status
+        assert 'eval_disabled_in_split' in h.command('eval st->ticks = 0;')
+        h.ok('probe set 0 1 sb_cstr(out, "observed"); return st->ticks > 0;')
+        h.ok('step 1')
+        assert 'hits=1' in h.command('probe list')
+        baseline = values(h)
+        try:
+            (directory / 'app.c').write_text('int invalid( {')
+            assert 'compile_error' in h.command('reload force')
+            h.ok('step 1')
+            assert values(h)[0] == baseline[0] + 1
+            (directory / 'app.c').write_text(APP)
+            (directory / 'app_state.h').write_text(STATE.replace('int ticks;', 'int added; int ticks;'))
+            h.ok('reload force')
+            assert values(h)[0] == baseline[0] + 1
+            assert 'added = 0' in h.ok('dump state')
+        finally:
+            (directory / 'app.c').write_text(APP)
+            (directory / 'app_state.h').write_text(STATE)
     finally:
         h.close()
 

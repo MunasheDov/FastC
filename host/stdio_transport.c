@@ -106,7 +106,7 @@ static void *mcp_reader_main(void *arg) {
             char *seg = NULL;
             const char *trim = line;
             while (*trim == ' ' || *trim == '\t') trim++;
-            if (strncmp(trim, "eval ", 5) == 0 || strcmp(trim, "eval") == 0) {
+            if (strncmp(trim, "probe set ", 10) == 0 || strncmp(trim, "eval ", 5) == 0 || strcmp(trim, "eval") == 0) {
                 pthread_mutex_lock(&g_q_mu);
                 if (g_q_count < MCP_QUEUE_MAX) {
                     g_queue[g_q_tail] = strdup(line);

@@ -1,7 +1,7 @@
 /*
  * guest.c - Host/Guest split: Guest process + Host supervisor.
  *
- * Guest (--guest): runs the JIT host logic (compile/step/eval/reload) with
+ * Guest (--guest): activates Host-built modules and steps them with
  * no window/transports. Reads framed IPC on a socketpair, replies with frames.
  * On bounds trap or fatal signal it writes CrashReport (shared memfd) and
  * _exit(75) — never recovers in place.
@@ -14,6 +14,8 @@
 
 #include "host_internal.h"
 #include "marshal.h"
+#include "modules.h"
+#include <limits.h>
 #include <poll.h>
 #include <signal.h>
 #include <errno.h>
@@ -304,36 +306,26 @@ int guest_run(int ipc_fd, int crash_fd, const char *app_dir) {
        under app_dir/.save via host_api (same code as in-process mode). */
 
 #ifdef USE_LIBTCC_JIT
-    double init_ms = 0.0;
-    if (!jit_compile_app(&g_rt.procs, &init_ms)) {
-        char line[1024];
-        snprintf(line, sizeof(line), "ERR guest_compile_failed: %s", jit_last_error());
-        send_status(ipc_fd, line);
+    uint32 first_type, first_len;
+    unsigned char *schema = NULL;
+    if (ipc_recv(ipc_fd, &first_type, &schema, &first_len) < 0 ||
+        first_type != GMSG_MODULE || !first_len) _exit(2);
+    int module_fd = module_receive(ipc_fd);
+    char err[1024] = "module receive failed", status[1152];
+    if (module_fd < 0 || !jit_activate_module(module_fd, (char *)schema, 1, err, sizeof(err))) {
+        snprintf(status, sizeof(status), "ERR guest_activation_failed: %s", err);
+        send_status(ipc_fd, status);
         _exit(2);
     }
-    g_rt.active_gen = jit_total_gens();
-    g_rt.app_state_sz = g_rt.procs.state_size();
-    {
-        char line[256];
-        snprintf(line, sizeof(line), "COMPILE_OK gen=%d compile_ms=%.2f state_bytes=%lu headless=1 guest=1",
-                 g_rt.active_gen, init_ms, (unsigned long)g_rt.app_state_sz);
-        send_status(ipc_fd, line);
-        /* Also mirror to guest log file. */
-        platform_emit_status(line);
-    }
+    free(schema);
+    snprintf(status, sizeof(status), "COMPILE_OK gen=%d state_bytes=%lu headless=1 guest=1",
+             g_rt.active_gen, (unsigned long)g_rt.app_state_sz);
+    send_status(ipc_fd, status);
+    platform_emit_status(status);
 #else
-    send_status(ipc_fd, "ERR guest_jit_disabled");
-    _exit(2);
+    send_status(ipc_fd, "ERR modules_disabled");
+    return 2;
 #endif
-
-    g_rt.app_state = calloc(1, (size_t)g_rt.app_state_sz);
-    g_rt.state_schema = jit_read_schema_for_marshal(g_rt.app_state_path);
-    g_rt.pre_step_state = malloc((size_t)g_rt.app_state_sz);
-    g_rt.pre_step_cap = g_rt.app_state_sz;
-    jit_register_bounds(g_rt.active_gen, g_rt.app_state, g_rt.app_state_sz,
-                        &g_rt.mu_ctx, &g_rt.host_api, &g_rt.frame_arena);
-    jit_start_bg_clang(g_rt.active_gen);
-    g_rt.procs.init(g_rt.app_state, &g_rt.mu_ctx, &g_rt.host_api);
 
     FrameInput cur;
     memset(&cur, 0, sizeof(cur));
@@ -405,40 +397,46 @@ int guest_run(int ipc_fd, int crash_fd, const char *app_dir) {
                 g_rt.committed_tick++;
                 break;
             }
-            case GMSG_EVAL: {
-                char *rbuf = NULL; size_t rlen = 0;
-                FILE *mf = open_memstream(&rbuf, &rlen);
-                if (mf) {
-                    (payload ? (char *)payload : (char *)"")[len < 60000 ? len : 60000] = '\0';
-                    FrameInput *ein = &cur;
-                    InputPrev prev = g_rt.has_prev_input ? (InputPrev)&g_rt.prev_input : NULL;
-                    cmd_execute_eval((const char *)payload, mf, ein, prev);
-                    fclose(mf);
-                    ipc_send(ipc_fd, GMSG_REPLY, rbuf ? rbuf : "", (uint32)strlen(rbuf ? rbuf : ""));
-                    free(rbuf);
+#ifdef USE_LIBTCC_JIT
+            case GMSG_MODULE:
+            case GMSG_PROBE_MODULE: {
+                int fd = module_receive(ipc_fd);
+                if (fd < 0) _exit(2);
+                char line[1200];
+                err[0] = 0;
+                if (type == GMSG_MODULE) {
+                    U64 start = platform_now_ns();
+                    if (jit_activate_module(fd, (char *)payload, 0, err, sizeof(err))) {
+                        /* Probe code embeds the previous AppState layout. */
+                        for (int i = 0; i < PROBE_SLOTS; i++) probe_clear(i);
+                        snprintf(line, sizeof(line), "OK gen=%d cached=0 bounds=%d state_migrated=1 migrate_ms=%.2f state_bytes=%lu repro_fixed=0\n",
+                                 g_rt.active_gen, g_rt.use_bounds, (platform_now_ns()-start)/1e6,
+                                 (unsigned long)g_rt.app_state_sz);
+                    } else snprintf(line, sizeof(line), "ERR activation_failed kept_gen=%d %s\n", g_rt.active_gen, err);
+                } else {
+                    int32 args[2];
+                    if (len != sizeof(args)) { close(fd); _exit(2); }
+                    memcpy(args, payload, sizeof(args));
+                    if (probe_install_module(args[0], args[1], fd, err, sizeof(err)))
+                        snprintf(line, sizeof(line), "OK probe_set slot=%d max_hits=%d\n", args[0], args[1]);
+                    else snprintf(line, sizeof(line), "ERR probe_install_failed %s\n", err);
                 }
+                ipc_send(ipc_fd, GMSG_REPLY, line, (uint32)strlen(line));
                 break;
             }
-            case GMSG_RELOAD: {
-                int force = (len > 0 && payload && payload[0]) ? 1 : 0;
-                char *rbuf = NULL; size_t rlen = 0;
-                FILE *mf = open_memstream(&rbuf, &rlen);
-                if (mf) {
-                    char line[1024];
-                    /* Reuse cmd line path for identical reply text. */
-                    char cmdbuf[64];
-                    snprintf(cmdbuf, sizeof(cmdbuf), "%s", force ? "reload force" : "reload");
-                    FrameInput *ein = &cur;
-                    InputPrev prev = g_rt.has_prev_input ? (InputPrev)&g_rt.prev_input : NULL;
-                    cmd_execute_line(cmdbuf, mf, ein, prev);
-                    fclose(mf);
-                    ipc_send(ipc_fd, GMSG_REPLY, rbuf ? rbuf : "", (uint32)strlen(rbuf ? rbuf : ""));
-                    free(rbuf);
-                    (void)line;
-                }
-                break;
-            }
+#endif
+            case GMSG_EVAL:
+            case GMSG_RELOAD:
             case GMSG_GENERIC: {
+                const char *cmd = payload ? (char *)payload : "";
+                cmd += strspn(cmd, " \t");
+                if (type != GMSG_GENERIC || !*cmd || strpbrk(cmd, "\r\n") ||
+                    !strncmp(cmd, "eval", 4) || !strncmp(cmd, "reload", 6) ||
+                    !strncmp(cmd, "probe set", 9)) {
+                    const char msg[] = "ERR guest_compile_disabled\n";
+                    ipc_send(ipc_fd, GMSG_REPLY, msg, sizeof(msg)-1);
+                    break;
+                }
                 char *rbuf = NULL; size_t rlen = 0;
                 FILE *mf = open_memstream(&rbuf, &rlen);
                 if (mf) {
@@ -543,17 +541,19 @@ int guest_run(int ipc_fd, int crash_fd, const char *app_dir) {
                 break;
             }
             case GMSG_SHUTDOWN:
-                if (g_rt.procs.shutdown) g_rt.procs.shutdown(g_rt.app_state);
-                fastc_shutdown(&g_rt.app);
                 free(payload);
-                _exit(0);
+                goto shutdown_guest;
             default:
                 break;
         }
         free(payload);
     }
+shutdown_guest:
     if (g_rt.procs.shutdown) g_rt.procs.shutdown(g_rt.app_state);
     fastc_shutdown(&g_rt.app);
+#ifdef USE_LIBTCC_JIT
+    jit_close_module();
+#endif
     _exit(0);
     return 0;
 }
@@ -714,16 +714,48 @@ static void fill_overlay_from_report(const CrashReport *cr, int status) {
     platform_emit_status(line);
 }
 
+#ifdef USE_LIBTCC_JIT
+static int compile_app_module(char **schema, char *err, size_t cap) {
+    if (!schema_text_is_valid(g_rt.app_state_path, err, cap)) return -1;
+    *schema = jit_read_schema_for_marshal(g_rt.app_state_path);
+    if (!*schema || !**schema || strlen(*schema) > GMSG_MAX_PAYLOAD) {
+        snprintf(err, cap, "missing or invalid AppState schema");
+        free(*schema);
+        *schema = NULL;
+        return -1;
+    }
+    int fd = module_compile(g_rt.app_dir, NULL, g_rt.use_bounds, err, cap);
+    if (fd < 0) { free(*schema); *schema = NULL; }
+    return fd;
+}
+
+/* The marker is separate from the frame so read() never consumes SCM_RIGHTS. */
+static int send_candidate(int sock, uint32 type, const void *data, uint32 len, int fd) {
+    int rc = ipc_send_timeout(sock, type, data, len, 2000);
+    if (rc == 0) rc = module_send(sock, fd);
+    close(fd);
+    if (rc < 0) shutdown(sock, SHUT_RDWR);
+    return rc;
+}
+
 static int spawn_guest(void) {
     int sv[2];
     if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) < 0) return -1;
+    char err[4096] = "", *schema;
+    int fd = compile_app_module(&schema, err, sizeof(err));
+    if (fd < 0) {
+        platform_emit_status(err);
+        close(sv[0]); close(sv[1]);
+        return -1;
+    }
     int mfd = memfd_create("fastc-crash", 0);
     if (mfd >= 0) {
         if (ftruncate(mfd, sizeof(CrashReport)) < 0) { /* continue with zeroed mapping below */ }
     }
     pid_t pid = fork();
-    if (pid < 0) { close(sv[0]); close(sv[1]); if (mfd >= 0) close(mfd); return -1; }
+    if (pid < 0) { free(schema); close(fd); close(sv[0]); close(sv[1]); if (mfd >= 0) close(mfd); return -1; }
     if (pid == 0) {
+        close(fd); close(sv[0]);
         /* Child: keep sv[1] + mfd, close everything else inherited. */
         char fdarg[32], mfdarg[32];
         snprintf(fdarg, sizeof(fdarg), "%d", sv[1]);
@@ -748,6 +780,9 @@ static int spawn_guest(void) {
             memset(g_rt.crash_report, 0, sizeof(CrashReport));
         }
     }
+    int sent = send_candidate(sv[0], GMSG_MODULE, schema, (uint32)strlen(schema), fd);
+    free(schema);
+    if (sent < 0) return -1;
     /* Drain initial STATUS lines (COMPILE_OK / ERR) with a short deadline. */
     struct pollfd pfd; pfd.fd = sv[0]; pfd.events = POLLIN; pfd.revents = 0;
     while (poll(&pfd, 1, 2000) > 0 && (pfd.revents & POLLIN)) {
@@ -756,7 +791,7 @@ static int spawn_guest(void) {
         if (t == GMSG_STATUS && pl) {
             pl[l < 60000 ? l : 60000] = 0;
             platform_emit_status((const char *)pl);
-            if (strstr((const char *)pl, "COMPILE_OK")) { free(pl); return 0; }
+            if (sscanf((char *)pl, "COMPILE_OK gen=%d", &g_rt.active_gen) == 1) { free(pl); jit_start_bg_clang(g_rt.active_gen); return 0; }
             if (strstr((const char *)pl, "ERR ")) { free(pl); return -1; }
         }
         free(pl);
@@ -764,6 +799,10 @@ static int spawn_guest(void) {
     }
     return -1;
 }
+
+#else
+static int spawn_guest(void) { return -1; }
+#endif
 
 /* Host-side mu text callbacks: Host mu_Context is render-only in split
    mode (layout already resolved Guest-side), but mu_begin asserts the
@@ -929,12 +968,6 @@ int host_supervisor_step(const FrameInput *in, InputPrev prev, FrameOutput *out,
         g_wire_buf = pl; g_wire_len = l;
         if (l >= sizeof(FrameWireHeader)) {
             const FrameWireHeader *h = (const FrameWireHeader *)pl;
-            pthread_mutex_lock(&g_rt.clang_mu);
-            g_rt.clang_done = h->clang_done;
-            g_rt.clang_gen = h->clang_gen;
-            g_rt.clang_warns = h->clang_warns;
-            g_rt.clang_errs = h->clang_errs;
-            pthread_mutex_unlock(&g_rt.clang_mu);
             out->did_draw = h->did_draw;
             out->want_continuous_redraw = h->want_continuous_redraw;
             out->want_hand_cursor = h->want_hand_cursor;
@@ -1000,12 +1033,51 @@ int host_supervisor_rpc(const char *packet, char *reply, size_t cap) {
         snprintf(reply, cap, "ERR guest_unavailable (dead or wedged; see overlay/log)\n");
         return 0;
     }
-    /* eval packets go as GMSG_EVAL; everything else as GMSG_GENERIC. */
-    uint32 type = GMSG_GENERIC;
-    const char *payload = packet;
-    uint32 plen = (uint32)strlen(packet);
-    if (strncmp(packet, "eval ", 5) == 0) { type = GMSG_EVAL; payload = packet + 5; plen -= 5; }
-    if (ipc_send_timeout(g_rt.guest_ipc_fd, type, payload, plen, 2000) < 0) {
+    packet += strspn(packet, " \t");
+    if (!strncmp(packet, "eval", 4)) {
+        snprintf(reply, cap, "ERR eval_disabled_in_split\n");
+        return 1;
+    }
+    int reload = !strcmp(packet, "reload") || !strcmp(packet, "reload force");
+    int sent;
+#ifdef USE_LIBTCC_JIT
+    char err[4096] = "";
+    if (reload) {
+        char *schema;
+        int fd = compile_app_module(&schema, err, sizeof(err));
+        if (fd < 0) {
+            snprintf(reply, cap, "ERR compile_error kept_gen=%d %s\n", g_rt.active_gen, err);
+            return 1;
+        }
+        sent = send_candidate(g_rt.guest_ipc_fd, GMSG_MODULE, schema, (uint32)strlen(schema), fd);
+        free(schema);
+    } else if (!strncmp(packet, "probe set ", 10)) {
+        const char *code = packet + 10;
+        int32 args[2];
+        for (int i = 0; i < 2; i++) {
+            char *end;
+            errno = 0;
+            long n = strtol(code, &end, 10);
+            if (errno || code == end || (*end != ' ' && *end != '\t') ||
+                n < INT_MIN || n > INT_MAX || (!i && (n < 0 || n >= PROBE_SLOTS))) {
+                snprintf(reply, cap, "ERR bad_args cmd=probe_set\n");
+                return 1;
+            }
+            args[i] = (int32)n;
+            code = end + strspn(end, " \t");
+        }
+        int fd = module_compile_probe(code, err, sizeof(err));
+        if (fd < 0) {
+            snprintf(reply, cap, "ERR probe_compile_failed %s\n", err);
+            return 1;
+        }
+        sent = send_candidate(g_rt.guest_ipc_fd, GMSG_PROBE_MODULE, args, sizeof(args), fd);
+    } else
+#endif
+    {
+        sent = ipc_send_timeout(g_rt.guest_ipc_fd, GMSG_GENERIC, packet, (uint32)strlen(packet), 2000);
+    }
+    if (sent < 0) {
         snprintf(reply, cap, "ERR guest_unavailable (send failed)\n");
         return 0;
     }
@@ -1014,6 +1086,12 @@ int host_supervisor_rpc(const char *packet, char *reply, size_t cap) {
         free(pl);
         snprintf(reply, cap, "ERR guest_unavailable (no reply; wedged?)\n");
         return 0;
+    }
+    if (reload && sscanf((char *)pl, "OK gen=%d", &g_rt.active_gen) == 1) {
+#ifdef USE_LIBTCC_JIT
+        jit_start_bg_clang(g_rt.active_gen);
+#endif
+        host_capture_snapshot();
     }
     size_t n = l < cap - 1 ? l : cap - 1;
     memcpy(reply, pl, n); reply[n] = '\0';

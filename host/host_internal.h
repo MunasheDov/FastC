@@ -233,6 +233,11 @@ void  jit_populate_compile_error(int failed_gen, int kept_gen, const char *err_t
 void  jit_record_and_emit_crash(int failed_gen, int rolled_back_gen);
 void  jit_register_bounds(int gen, void *state, U64 sz, mu_Context *ctx, const HostAPI *host, Arena *arena);
 int   jit_compile_app(PluginProcs *out_procs, double *out_ms);
+int schema_text_is_valid(const char *path, char *err, size_t ecap);
+int jit_activate_module(int fd, const char *schema, int initial, char *err, size_t cap);
+void jit_close_module(void);
+int module_compile_probe(const char *code, char *err, size_t cap);
+int probe_install_module(int slot, int max_hits, int fd, char *err, size_t cap);
 int   jit_reload_app(int force, int *out_cached, int *out_crashed, int *out_repro_fixed,
                      int *out_migrated, double *out_compile_ms, double *out_migrate_ms);
 FrameOutput jit_safe_step(FrameInput in, InputPrev prev, int *out_crashed);

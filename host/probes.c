@@ -1,35 +1,91 @@
-/*
- * probes.c - Read-only observer code upload ("debugger traps").
- *
- * A probe is a small C function uploaded by the agent:
- *   B32 probe_entry(AppState *st, Arena *arena, mu_Context *ctx,
- *                   const HostAPI *host, FrameInput *in, InputPrev prev,
- *                   StrBuf *out)
- * compiled once via libtcc -b (same seam as eval), fired after every
- * app_step. Returning nonzero records a hit: `out` text + frame number
- * are kept per slot and echoed to the status log. max_hits>0 auto-disables
- * the slot at the budget.
- *
- * READ-ONLY is a contract, not a sandbox: st/in are mutable pointers (as
- * with eval). The discipline is: probes observe (prev/cur deltas, state
- * pretty-print helpers) and report; they must not mutate AppState. Mutating
- * probes are possible but undefined behaviour for the workflow — the
- * deterministic replay story depends on probes being pure observers.
- */
-
+/* Probes observe state and input after each step. Const is a contract,
+ * not a sandbox. Split Guests load modules; only no-split uses local TCC. */
 #include "host_internal.h"
 #include <dlfcn.h>
 
 ProbeSlot g_probes[PROBE_SLOTS];
 
-typedef B32 (*ProbeEntryFn)(void *st, Arena *arena, mu_Context *ctx, const HostAPI *host,
-                            PluginProcs *procs, FrameInput *in, InputPrev prev, StrBuf *out);
+typedef B32 (*ProbeEntryFn)(const void *st, Arena *arena, mu_Context *ctx, const HostAPI *host,
+                            PluginProcs *procs, const FrameInput *in, InputPrev prev, StrBuf *out);
 
-/* bind_probe_mu_symbols is defined in jit_host.c (JIT builds only). */
+#ifdef USE_LIBTCC_JIT
+#include "modules.h"
+
+static struct {
+    void *handle;
+    int fd;
+} probe_modules[PROBE_SLOTS];
+
+static char *probe_source(const char *code) {
+    size_t cap = strlen(code) + 1024;
+    char *src = (char *)malloc(cap);
+    if (!src) { return NULL; }
+    snprintf(src, cap,
+             "#include \"fastc.h\"\n"
+             "#include \"app_state.h\"\n"
+             "B32 probe_entry(const AppState *st, Arena *arena, mu_Context *ctx, const HostAPI *host, "
+             "PluginProcs *procs, const FrameInput *in, InputPrev prev, StrBuf *out) {\n"
+             "  (void)arena; (void)ctx; (void)host; (void)procs;\n"
+             "%s\n"
+             "}\n", code);
+
+    return src;
+}
+
+int module_compile_probe(const char *code, char *err, size_t cap) {
+    if (g_rt.is_guest || !code || !*code) {
+        snprintf(err, cap, "ERR %s", g_rt.is_guest ? "guest_compile_disabled" : "probe_code_empty");
+        return -1;
+    }
+    char *src = probe_source(code);
+    if (!src) { snprintf(err, cap, "ERR probe_oom"); return -1; }
+    int fd = module_compile(g_rt.app_dir, src, g_rt.use_bounds, err, cap);
+    free(src);
+    return fd;
+}
+
+int probe_install_module(int slot, int max_hits, int fd, char *err, size_t cap) {
+    void *handle = NULL;
+    if (slot < 0 || slot >= PROBE_SLOTS) {
+        snprintf(err, cap, "ERR bad_probe_slot slot=%d valid=0..%d", slot, PROBE_SLOTS - 1);
+        goto fail;
+    }
+    handle = module_open(fd, err, cap);
+    if (!handle) goto fail;
+    const ModuleDescriptor *desc = dlsym(handle, "fastc_descriptor");
+    if (!desc || desc->abi != FASTC_MODULE_ABI || desc->state_size != g_rt.app_state_sz ||
+        desc->app_size != sizeof(App) || desc->bounds != (unsigned)!!g_rt.use_bounds) {
+        snprintf(err, cap, "ERR probe_descriptor_mismatch slot=%d", slot);
+        goto fail;
+    }
+    void *entry = dlsym(handle, "probe_entry");
+    if (!entry) {
+        snprintf(err, cap, "ERR probe_no_entry slot=%d", slot);
+        goto fail;
+    }
+    probe_clear(slot);
+    probe_modules[slot].handle = handle;
+    probe_modules[slot].fd = fd;
+    ProbeSlot *ps = &g_probes[slot];
+    ps->slot = slot;
+    ps->max_hits = max_hits;
+    ps->entry = entry;
+    ps->active = 1;
+    return 1;
+fail:
+    if (handle) dlclose(handle);
+    if (fd >= 0) close(fd);
+    return 0;
+}
+#endif
 
 int probe_set(int slot, const char *code, int max_hits, char *err, size_t ecap) {
     if (slot < 0 || slot >= PROBE_SLOTS) {
         snprintf(err, ecap, "ERR bad_probe_slot slot=%d valid=0..%d", slot, PROBE_SLOTS - 1);
+        return 0;
+    }
+    if (g_rt.is_guest) {
+        snprintf(err, ecap, "ERR guest_compile_disabled");
         return 0;
     }
     if (!code || !code[0]) {
@@ -58,18 +114,8 @@ int probe_set(int slot, const char *code, int max_hits, char *err, size_t ecap) 
         bind_probe_mu_symbols(s);
     }
 
-    size_t cap = strlen(code) + 1024;
-    char *src = (char *)malloc(cap);
+    char *src = probe_source(code);
     if (!src) { tcc_delete(s); snprintf(err, ecap, "ERR probe_oom"); return 0; }
-    snprintf(src, cap,
-             "#include \"plugin_api.h\"\n"
-             "#include \"app_state.h\"\n"
-             "B32 probe_entry(AppState *st, Arena *arena, mu_Context *ctx, const HostAPI *host, "
-             "PluginProcs *procs, FrameInput *in, InputPrev prev, StrBuf *out) {\n"
-             "  (void)arena; (void)ctx; (void)host; (void)procs;\n"
-             "%s\n"
-             "}\n", code);
-
     if (tcc_compile_string(s, src) == -1 || tcc_relocate(s) < 0) {
         snprintf(err, ecap, "ERR probe_compile_failed slot=%d (see log for tcc diagnostics)", slot);
         fprintf(stderr, "PROBE_COMPILE_FAIL slot=%d code=%s\n", slot, code);
@@ -104,11 +150,14 @@ int probe_set(int slot, const char *code, int max_hits, char *err, size_t ecap) 
 int probe_clear(int slot) {
     if (slot < 0 || slot >= PROBE_SLOTS) return 0;
     ProbeSlot *ps = &g_probes[slot];
-    if (ps->tcc_state) {
 #ifdef USE_LIBTCC_JIT
-        tcc_delete((TCCState *)ps->tcc_state);
-#endif
+    if (probe_modules[slot].handle) {
+        dlclose(probe_modules[slot].handle);
+        close(probe_modules[slot].fd);
+        probe_modules[slot].handle = NULL;
     }
+    if (ps->tcc_state) tcc_delete((TCCState *)ps->tcc_state);
+#endif
     memset(ps, 0, sizeof(*ps));
     return 1;
 }
@@ -118,7 +167,6 @@ void probes_shutdown_all(void) {
 }
 
 void probe_fire_all(const FrameInput *in, InputPrev prev, U64 frame_no) {
-    FrameInput *min = (FrameInput *)in; /* probes receive mutable view (contract: read-only) */
     for (int i = 0; i < PROBE_SLOTS; i++) {
         ProbeSlot *ps = &g_probes[i];
         if (!ps->active || !ps->entry) continue;
@@ -128,18 +176,20 @@ void probe_fire_all(const FrameInput *in, InputPrev prev, U64 frame_no) {
         StrBuf out_sb = sb_from_buf(out_mem, sizeof(out_mem));
         ProbeEntryFn fn = (ProbeEntryFn)ps->entry;
 
-        /* Bounds regions for this probe's TCCState (mirrors eval seam). */
+        /* Bounds regions for this probe (mirrors eval seam). */
 #ifdef USE_LIBTCC_JIT
         {
             typedef void (*RegFn)(void *, size_t);
-            RegFn reg = (RegFn)tcc_get_symbol((TCCState *)ps->tcc_state, "__bound_new_region");
+            RegFn reg = probe_modules[i].handle
+                ? (RegFn)dlsym(probe_modules[i].handle, "__bound_new_region")
+                : (RegFn)tcc_get_symbol((TCCState *)ps->tcc_state, "__bound_new_region");
             if (reg && g_rt.use_bounds) {
                 reg(g_rt.app_state, (size_t)g_rt.app_state_sz);
                 reg(&g_rt.mu_ctx, sizeof(mu_Context));
                 reg((void *)&g_rt.host_api, sizeof(HostAPI));
                 reg(&g_rt.frame_arena, sizeof(Arena));
                 reg(&g_rt.procs, sizeof(PluginProcs));
-                reg(min, sizeof(FrameInput));
+                reg((void *)in, sizeof(FrameInput));
                 if (prev) reg((void *)prev, sizeof(FrameInput));
                 reg(&out_sb, sizeof(StrBuf));
                 reg(out_mem, sizeof(out_mem));
@@ -149,7 +199,7 @@ void probe_fire_all(const FrameInput *in, InputPrev prev, U64 frame_no) {
         B32 hit = 0;
         /* Guest mode: traps exit via crash callback (fatal by design). */
         hit = fn(g_rt.app_state, &g_rt.frame_arena, &g_rt.mu_ctx, &g_rt.host_api,
-                 &g_rt.procs, min, prev, &out_sb);
+                 &g_rt.procs, in, prev, &out_sb);
         if (hit) {
             ps->hits++;
             ps->last_frame = frame_no;
