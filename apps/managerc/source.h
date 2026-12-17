@@ -173,12 +173,13 @@ static void source(App *app, AppState *st, const ProjectView *v,
     if (st->finding) match = find_bar(app,st,v,columns,total);
     else {
         UIWidget *file = len
-            ? ui_label(app,"file","  SOURCE   %s   |  %d tok (%d kw, %d id, %d num, %d str, %d cmt, %d pp)",
+            ? ui_label(app,"file"," %s  \xc2\xb7  %d tok (%d kw, %d id, %d num, %d str, %d cmt, %d pp)",
                        v->selected, st->tok_total, st->tok_keywords, st->tok_idents,
                        st->tok_numbers, st->tok_strings, st->tok_comments, st->tok_preproc)
-            : ui_label(app,"file","  SOURCE   Select a file to preview");
-        style(file,0,Header,0,(mu_Color){24,43,65,255});
-        file->flags |= UI_MONO;
+            : ui_label(app,"file"," Select a file to inspect");
+        style(file,0,Header,8,CHROME_BG);
+        file->flags |= UI_ELLIPSIS | UI_BOLD;
+        file->color = len ? LIGHT_FG : MUTED_FG;
     }
     int right = app->input.screen_w-10, top = 47+Header;
     int x = (int)app->input.mouse_x-(right-width+gutter), y = (int)app->input.mouse_y-top;
@@ -227,7 +228,7 @@ static void source(App *app, AppState *st, const ProjectView *v,
         app->host->set_clipboard(text);
     }
     UIWidget *body = ui_row(app,"workspace");
-    style(body,0,0,0,(mu_Color){3,6,11,255});
+    style(body,0,0,0,SUNKEN_BG);
     ui_begin(app,body);
     UIWidget *lines = ui_column(app,"lines");
     lines->width = lines->height = ui_fill();
@@ -245,9 +246,9 @@ static void source(App *app, AppState *st, const ProjectView *v,
         ui_begin(app,w);
         if (gutter) {
             w = end.column ? ui_label(app,"number","") : ui_label(app,"number"," %*d",digits,end.line);
-            style(w,gutter,0,0,(mu_Color){15,24,37,255});
+            style(w,gutter,0,0,(mu_Color){19,23,30,255});
             w->flags |= UI_MONO;
-            w->color = (mu_Color){165,201,236,255};
+            w->color = DIM_FG;
         }
         char text[4*MaxCols+1];
         int cells = source_row(&end,columns,text,map);

@@ -19,7 +19,18 @@ typedef struct { UISizeKind kind; F32 value; } UISize;
 typedef struct { B32 hovered, pressed, held, clicked, changed; } UISignal;
 /* Monotonic per-appearance handle inherited across matched two-tree frames. */
 typedef struct { U64 id; } UIHandle;
-enum { UI_DRAW_BACKGROUND = 1, UI_INTERACTIVE = 2, UI_DISABLED = 4, UI_MONO = 8, UI_FLOATING = 16 };
+enum {
+    UI_DRAW_BACKGROUND = 1,
+    UI_INTERACTIVE     = 2,
+    UI_DISABLED        = 4,
+    UI_MONO            = 8,
+    UI_FLOATING        = 16,
+    UI_BOLD            = 32,
+    UI_RAISED          = 64,
+    UI_SUNKEN          = 128,
+    UI_SHADOW          = 256,
+    UI_ELLIPSIS        = 512,
+};
 /* Limits: 1023 authored widgets, 64 nested scopes/defaults, 64 KiB formatted
  * text per frame. Widget/scope exhaustion and invalid textbox buffers fail
  * deterministically with a diagnostic and abort; formatted text truncates.
@@ -35,6 +46,8 @@ typedef struct UIWidget {
     UISize width, height;
     F32 padding, gap;
     mu_Color color, background;
+    mu_Color border; /* optional 1px enclosing border when border.a > 0 */
+    F32 radius;      /* optional corner radius in px (0 = sharp or style default) */
     const char *text;
     U32 flags;
     /* Called after layout for visible widgets, before children. Only submit

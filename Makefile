@@ -3,7 +3,8 @@
 CC    = clang
 CLANG ?= clang
 
-LIBS := -lX11 -lGL -lm -lpthread
+LIBS := -lX11 -lGL -lm -lpthread $(shell pkg-config --libs freetype2)
+FT_CFLAGS := -DUSE_FREETYPE $(shell pkg-config --cflags freetype2)
 
 UNRAVEL_SRCS := $(shell ls third_party/unravel/marshal_*.c | grep -vE '(test|demo|deprecated|old|generated|main|micro|orderd)') \
                 third_party/unravel/marshal_generated_convert.c \
@@ -16,7 +17,7 @@ UNRAVEL_LIB  := build/libunravel.a
 
 BACKEND_SRC  ?= host/backend_x11_gl.c
 HOST_SRCS    := host/main.c host/jit_host.c host/cmd_core.c host/probes.c host/audio.c host/guest.c host/stdio_transport.c host/ui.c $(BACKEND_SRC)
-HOST_INC     := -Ithird_party/unravel -Ithird_party/microui -Ithird_party/stb -Iinclude -Ihost -I$(HOME)/.local/include
+HOST_INC     := -Ithird_party/unravel -Ithird_party/microui -Ithird_party/stb -Iinclude -Ihost -I$(HOME)/.local/include $(FT_CFLAGS)
 
 # Build Unravel once quietly into a static library so host rebuilds are sub-second & warning-clean
 build/unravel/%.o: third_party/unravel/%.c

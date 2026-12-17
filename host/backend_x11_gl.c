@@ -7,9 +7,17 @@
 #define GL_GLEXT_PROTOTYPES 1
 #include <GL/gl.h>
 #include <GL/glx.h>
+#ifdef USE_FREETYPE
+#undef internal
+#include <ft2build.h>
+#include FT_FREETYPE_H
+#define internal static
+#endif
 
+#ifndef USE_FREETYPE
 #define STB_TRUETYPE_IMPLEMENTATION
 #include "stb_truetype.h"
+#endif
 #define STB_IMAGE_WRITE_IMPLEMENTATION
 #include "stb_image_write.h"
 
@@ -17,22 +25,58 @@
 #include "backend_x11_sdf.h"
 
 /* ---- Multi-size Font Atlas (6 independent slots so per-call font tags never thrash) ---- */
+#ifdef USE_FREETYPE
+#define FONT_ATLAS_W 1024
+#define FONT_ATLAS_H 512
+#define FONT_GLYPH_CAP 1024 /* power of two */
+typedef struct {
+    U32     codepoint;
+    FT_UInt glyph_index;
+    float   x0, y0, x1, y1;
+    float   s0, t0, s1, t1;
+    float   xadvance;
+    U8      valid;
+} BakedGlyph;
+#else
 #define FONT_ATLAS_W 512
 #define FONT_ATLAS_H 512
+#endif
 #define FONT_SLOTS   (FONT_MONO_ID + 1)
 
 typedef struct {
     unsigned char   *ttf_data;
+    size_t           ttf_size;
+#ifdef USE_FREETYPE
+    FT_Face          face;
+    BakedGlyph       glyphs[FONT_GLYPH_CAP];
+    unsigned char   *atlas_rgba;
+    int              pack_x, pack_y, shelf_h;
+    int              dirty;
+    int              is_mono;
+    float            line_height;
+#else
     stbtt_bakedchar  cdata[96];
+#endif
     GLuint           tex;
     float            baked_px;
     float            ascent;
 } BakedFont;
 
+#ifdef USE_FREETYPE
+static FT_Library     g_ft_lib = NULL;
+static FT_Face        g_ft_fallback = NULL;
+static float          g_ft_fallback_px = 0.0f;
+static U8             g_alpha_gamma[256];
+#endif
 static unsigned char *g_ttf_reg_buf  = NULL;
+static size_t         g_ttf_reg_sz   = 0;
+static unsigned char *g_ttf_med_buf  = NULL;
+static size_t         g_ttf_med_sz   = 0;
 static unsigned char *g_ttf_bold_buf = NULL;
+static size_t         g_ttf_bold_sz  = 0;
 static unsigned char *g_ttf_mono_buf = NULL;
-static BakedFont      g_fonts[FONT_SLOTS]; /* 0:reg, 1:bold, 2:small, 3:large, 4:title(bold), 5:mono */
+static size_t         g_ttf_mono_sz  = 0;
+static BakedFont      g_fonts[FONT_SLOTS]; /* 0:reg, 1:med/bold, 2:small, 3:large, 4:title(bold), 5:mono */
 static GLuint         g_mu_atlas_tex = 0;
 
 /* ---- Custom RGBA Texture Slots (1..HOST_MAX_TEXTURES) ---- */
@@ -72,7 +116,8 @@ static size_t text_prefix(const unsigned char *text, size_t len, size_t room) {
 }
 static int        g_desired_w, g_desired_h;
 
-static unsigned char *load_file_bytes(const char *path) {
+static unsigned char *load_file_bytes(const char *path, size_t *out_sz) {
+    if (out_sz) *out_sz = 0;
     FILE *f = fopen(path, "rb");
     if (!f) return NULL;
     fseek(f, 0, SEEK_END);
@@ -83,14 +128,15 @@ static unsigned char *load_file_bytes(const char *path) {
     if (!buf) { fclose(f); return NULL; }
     if (fread(buf, 1, (size_t)sz, f) != (size_t)sz) { free(buf); fclose(f); return NULL; }
     fclose(f);
+    if (out_sz) *out_sz = (size_t)sz;
     return buf;
 }
 
 static float font_tag_scale(int32 tag) {
     switch (tag) {
-        case 2:  return 0.80f; /* FONT_SMALL_TAG */
+        case 2:  return 0.85f; /* FONT_SMALL_TAG */
         case 3:  return 1.35f; /* FONT_LARGE_TAG */
-        case 4:  return 1.75f; /* FONT_TITLE_TAG */
+        case 4:  return 1.65f; /* FONT_TITLE_TAG */
         default: return 1.00f; /* REGULAR / BOLD */
     }
 }
@@ -101,6 +147,171 @@ static BakedFont *font_for_tag(int32 tag) {
     return &g_fonts[tag];
 }
 
+#ifdef USE_FREETYPE
+static U32 utf8_next_cp(const unsigned char **pp, const unsigned char *end) {
+    const unsigned char *p = *pp;
+    if (p >= end || !*p) return 0;
+    U8 c = *p++;
+    if (c < 0x80) { *pp = p; return c; }
+    if ((c & 0xe0) == 0xc0 && p < end && (p[0] & 0xc0) == 0x80) {
+        U32 cp = ((U32)(c & 0x1f) << 6) | (U32)(p[0] & 0x3f);
+        *pp = p + 1;
+        return cp;
+    }
+    if ((c & 0xf0) == 0xe0 && p + 1 < end && (p[0] & 0xc0) == 0x80 && (p[1] & 0xc0) == 0x80) {
+        U32 cp = ((U32)(c & 0x0f) << 12) | ((U32)(p[0] & 0x3f) << 6) | (U32)(p[1] & 0x3f);
+        *pp = p + 2;
+        return cp;
+    }
+    if ((c & 0xf8) == 0xf0 && p + 2 < end && (p[0] & 0xc0) == 0x80 &&
+        (p[1] & 0xc0) == 0x80 && (p[2] & 0xc0) == 0x80) {
+        U32 cp = ((U32)(c & 0x07) << 18) | ((U32)(p[0] & 0x3f) << 12) |
+                 ((U32)(p[1] & 0x3f) << 6) | (U32)(p[2] & 0x3f);
+        *pp = p + 3;
+        return cp;
+    }
+    *pp = p;
+    return '?';
+}
+
+static const BakedGlyph *ft_get_glyph(BakedFont *bf, U32 cp) {
+    if (!bf->face || !bf->atlas_rgba) return NULL;
+    U32 mask = FONT_GLYPH_CAP - 1;
+    U32 slot = (cp * 2654435761u) & mask;
+    for (U32 probe = 0; probe < FONT_GLYPH_CAP; ++probe) {
+        BakedGlyph *g = &bf->glyphs[(slot + probe) & mask];
+        if (!g->valid) {
+            FT_Face use_face = bf->face;
+            FT_UInt gid = FT_Get_Char_Index(use_face, cp);
+            if (!gid && g_ft_fallback && g_ft_fallback != use_face) {
+                FT_UInt fgid = FT_Get_Char_Index(g_ft_fallback, cp);
+                if (fgid) {
+                    if (g_ft_fallback_px != bf->baked_px) {
+                        FT_Set_Pixel_Sizes(g_ft_fallback, 0, (FT_UInt)bf->baked_px);
+                        g_ft_fallback_px = bf->baked_px;
+                    }
+                    use_face = g_ft_fallback;
+                    gid = fgid;
+                }
+            }
+            if (!gid && cp != '?') gid = FT_Get_Char_Index(use_face, '?');
+            if (FT_Load_Glyph(use_face, gid, FT_LOAD_RENDER | FT_LOAD_TARGET_LIGHT) != 0)
+                return NULL;
+            FT_GlyphSlot gs = use_face->glyph;
+            FT_Bitmap *bmp = &gs->bitmap;
+            int bw = (int)bmp->width;
+            int bh = (int)bmp->rows;
+
+            int ax = 0, ay = 0;
+            if (bw > 0 && bh > 0) {
+                if (bf->pack_x + bw + 2 >= FONT_ATLAS_W) {
+                    bf->pack_x = 1;
+                    bf->pack_y += bf->shelf_h + 2;
+                    bf->shelf_h = 0;
+                }
+                if (bf->pack_y + bh + 2 >= FONT_ATLAS_H) return NULL;
+                ax = bf->pack_x;
+                ay = bf->pack_y;
+                bf->pack_x += bw + 2;
+                if (bh > bf->shelf_h) bf->shelf_h = bh;
+
+                for (int row = 0; row < bh; ++row) {
+                    const unsigned char *src = bmp->buffer + (size_t)row * (size_t)abs(bmp->pitch);
+                    unsigned char *dst = bf->atlas_rgba + ((size_t)(ay + row) * FONT_ATLAS_W + (size_t)ax) * 4u;
+                    for (int col = 0; col < bw; ++col) {
+                        dst[col * 4 + 0] = 255;
+                        dst[col * 4 + 1] = 255;
+                        dst[col * 4 + 2] = 255;
+                        dst[col * 4 + 3] = g_alpha_gamma[src[col]];
+                    }
+                }
+                bf->dirty = 1;
+            }
+
+            float nat_adv = (float)(gs->advance.x >> 6);
+            float adv = bf->is_mono ? (bf->baked_px * FONT_MONO_ADVANCE) : nat_adv;
+            float left_off = (float)gs->bitmap_left;
+            if (bf->is_mono && nat_adv > 0.0f && adv > nat_adv)
+                left_off += floorf((adv - nat_adv) * 0.5f);
+
+            g->codepoint = cp;
+            g->glyph_index = gid;
+            g->x0 = left_off;
+            g->y0 = -(float)gs->bitmap_top;
+            g->x1 = left_off + (float)bw;
+            g->y1 = -(float)gs->bitmap_top + (float)bh;
+            g->s0 = (float)ax / (float)FONT_ATLAS_W;
+            g->t0 = (float)ay / (float)FONT_ATLAS_H;
+            g->s1 = (float)(ax + bw) / (float)FONT_ATLAS_W;
+            g->t1 = (float)(ay + bh) / (float)FONT_ATLAS_H;
+            g->xadvance = adv;
+            g->valid = 1;
+            return g;
+        }
+        if (g->codepoint == cp) return g;
+    }
+    return NULL;
+}
+
+static void ft_upload_if_dirty(BakedFont *bf) {
+    if (g_headless || !bf->dirty || !bf->atlas_rgba) return;
+    if (!bf->tex) glGenTextures(1, &bf->tex);
+    glBindTexture(GL_TEXTURE_2D, bf->tex);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, FONT_ATLAS_W, FONT_ATLAS_H, 0,
+                 GL_RGBA, GL_UNSIGNED_BYTE, bf->atlas_rgba);
+    bf->dirty = 0;
+}
+
+static void bake_font(BakedFont *bf, float px) {
+    if (!bf->ttf_data || !g_ft_lib) return;
+    px = floorf(px + 0.5f);
+    if (px < 8.0f) px = 8.0f;
+    if (px > 64.0f) px = 64.0f;
+    if (bf->baked_px == px && bf->face) return;
+
+    if (!bf->face) {
+        if (FT_New_Memory_Face(g_ft_lib, bf->ttf_data, (FT_Long)bf->ttf_size, 0, &bf->face) != 0)
+            return;
+    }
+    if (!bf->atlas_rgba) {
+        bf->atlas_rgba = (unsigned char *)calloc(FONT_ATLAS_W * FONT_ATLAS_H, 4);
+        if (!bf->atlas_rgba) return;
+    } else {
+        memset(bf->atlas_rgba, 0, FONT_ATLAS_W * FONT_ATLAS_H * 4);
+    }
+    memset(bf->glyphs, 0, sizeof(bf->glyphs));
+    bf->baked_px = px;
+    bf->pack_x = 1;
+    bf->pack_y = 1;
+    bf->shelf_h = 0;
+    bf->dirty = 1;
+
+    FT_Set_Pixel_Sizes(bf->face, 0, (FT_UInt)px);
+    bf->ascent = ceilf((float)(bf->face->size->metrics.ascender >> 6));
+    bf->line_height = ceilf((float)(bf->face->size->metrics.height >> 6));
+    if (bf->ascent < 1.0f) bf->ascent = floorf(px * 0.8f);
+
+    /* Pre-bake printable ASCII + crisp UI Unicode glyphs. */
+    for (U32 cp = 32; cp < 127; ++cp) ft_get_glyph(bf, cp);
+    static const U32 ui_cps[] = {
+        0x00B7, /* · middle dot */
+        0x00D7, /* × multiply/close */
+        0x2014, /* — em dash */
+        0x2022, /* • bullet */
+        0x2026, /* … ellipsis */
+        0x2039, /* ‹ single left angle */
+        0x203A, /* › single right angle */
+        0x25B4, /* ▴ small up triangle */
+        0x25B8, /* ▸ small right triangle */
+        0x25BE, /* ▾ small down triangle */
+        0x2713, /* ✓ checkmark */
+    };
+    for (size_t i = 0; i < sizeof(ui_cps) / sizeof(ui_cps[0]); ++i) ft_get_glyph(bf, ui_cps[i]);
+    ft_upload_if_dirty(bf);
+}
+#else
 static void bake_font(BakedFont *bf, float px) {
     if (!bf->ttf_data) return;
     px = floorf(px + 0.5f);
@@ -144,37 +355,70 @@ static void bake_font(BakedFont *bf, float px) {
     }
     free(alpha);
 }
+#endif
 
 static void init_fonts(void) {
+#ifdef USE_FREETYPE
+    if (!g_ft_lib) FT_Init_FreeType(&g_ft_lib);
+    /* Gamma-compensated dark-UI alpha LUT: restores proper stroke weight for
+     * light text blended over dark surfaces in sRGB without shader cost. */
+    for (int i = 0; i < 256; ++i) {
+        float a = (float)i / 255.0f;
+        float g = powf(a, 1.0f / 1.42f);
+        int v = (int)(g * 255.0f + 0.5f);
+        g_alpha_gamma[i] = (U8)(v < 0 ? 0 : v > 255 ? 255 : v);
+    }
+#endif
     static const char *reg_paths[] = {
-        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "assets/fonts/Roboto-Regular.ttf",
+        "/usr/share/fonts/truetype/ubuntu/Ubuntu-R.ttf",
         "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
-        "/usr/share/fonts/truetype/freefont/FreeSans.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        NULL
+    };
+    static const char *med_paths[] = {
+        "assets/fonts/Roboto-Medium.ttf",
+        "assets/fonts/Roboto-Bold.ttf",
+        "/usr/share/fonts/truetype/ubuntu/Ubuntu-M.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+        NULL
+    };
+    static const char *bold_paths[] = {
+        "assets/fonts/Roboto-Bold.ttf",
+        "assets/fonts/Roboto-Medium.ttf",
+        "/usr/share/fonts/truetype/ubuntu/Ubuntu-B.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
         NULL
     };
     static const char *mono_paths[] = {
-        "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
+        "assets/fonts/JetBrainsMono-Regular.ttf",
+        "/usr/share/fonts/truetype/ubuntu/UbuntuMono-R.ttf",
         "/usr/share/fonts/truetype/liberation2/LiberationMono-Regular.ttf",
-        "/usr/share/fonts/truetype/freefont/FreeMono.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
         NULL
     };
-    for (int i = 0; mono_paths[i] && !g_ttf_mono_buf; ++i) g_ttf_mono_buf = load_file_bytes(mono_paths[i]);
-    static const char *bold_paths[] = {
-        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
-        "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
-        "/usr/share/fonts/truetype/freefont/FreeSansBold.ttf",
-        NULL
-    };
-    for (int i = 0; reg_paths[i] && !g_ttf_reg_buf; i++)   g_ttf_reg_buf  = load_file_bytes(reg_paths[i]);
-    for (int i = 0; bold_paths[i] && !g_ttf_bold_buf; i++) g_ttf_bold_buf = load_file_bytes(bold_paths[i]);
-    if (!g_ttf_bold_buf) g_ttf_bold_buf = g_ttf_reg_buf;
+    for (int i = 0; reg_paths[i]  && !g_ttf_reg_buf;  ++i) g_ttf_reg_buf  = load_file_bytes(reg_paths[i],  &g_ttf_reg_sz);
+    for (int i = 0; med_paths[i]  && !g_ttf_med_buf;  ++i) g_ttf_med_buf  = load_file_bytes(med_paths[i],  &g_ttf_med_sz);
+    for (int i = 0; bold_paths[i] && !g_ttf_bold_buf; ++i) g_ttf_bold_buf = load_file_bytes(bold_paths[i], &g_ttf_bold_sz);
+    for (int i = 0; mono_paths[i] && !g_ttf_mono_buf; ++i) g_ttf_mono_buf = load_file_bytes(mono_paths[i], &g_ttf_mono_sz);
+    if (!g_ttf_med_buf)  { g_ttf_med_buf  = g_ttf_reg_buf; g_ttf_med_sz  = g_ttf_reg_sz; }
+    if (!g_ttf_bold_buf) { g_ttf_bold_buf = g_ttf_med_buf; g_ttf_bold_sz = g_ttf_med_sz; }
+    if (!g_ttf_mono_buf) { g_ttf_mono_buf = g_ttf_reg_buf; g_ttf_mono_sz = g_ttf_reg_sz; }
 
-    g_fonts[FONT_MONO_ID].ttf_data = g_ttf_mono_buf ? g_ttf_mono_buf : g_ttf_reg_buf;
-    g_fonts[0].ttf_data = g_ttf_reg_buf;  /* REGULAR */
-    g_fonts[1].ttf_data = g_ttf_bold_buf; /* BOLD    */
-    g_fonts[2].ttf_data = g_ttf_reg_buf;  /* SMALL   */
-    g_fonts[3].ttf_data = g_ttf_reg_buf;  /* LARGE   */
-    g_fonts[4].ttf_data = g_ttf_bold_buf; /* TITLE   */
+    g_fonts[0].ttf_data = g_ttf_reg_buf;  g_fonts[0].ttf_size = g_ttf_reg_sz;  /* REGULAR */
+    g_fonts[1].ttf_data = g_ttf_med_buf;  g_fonts[1].ttf_size = g_ttf_med_sz;  /* BOLD/MED */
+    g_fonts[2].ttf_data = g_ttf_reg_buf;  g_fonts[2].ttf_size = g_ttf_reg_sz;  /* SMALL   */
+    g_fonts[3].ttf_data = g_ttf_reg_buf;  g_fonts[3].ttf_size = g_ttf_reg_sz;  /* LARGE   */
+    g_fonts[4].ttf_data = g_ttf_bold_buf; g_fonts[4].ttf_size = g_ttf_bold_sz; /* TITLE   */
+    g_fonts[FONT_MONO_ID].ttf_data = g_ttf_mono_buf;
+    g_fonts[FONT_MONO_ID].ttf_size = g_ttf_mono_sz;
+#ifdef USE_FREETYPE
+    g_fonts[FONT_MONO_ID].is_mono = 1;
+    if (g_ft_lib && g_ttf_mono_buf && !g_ft_fallback) {
+        FT_New_Memory_Face(g_ft_lib, g_ttf_mono_buf, (FT_Long)g_ttf_mono_sz, 0, &g_ft_fallback);
+        g_ft_fallback_px = 0.0f;
+    }
+#endif
 
     if (!g_headless) {
         unsigned char *rgba = (unsigned char *)malloc(ATLAS_WIDTH * ATLAS_HEIGHT * 4);
@@ -201,12 +445,34 @@ float backend_measure_text(int32 font_tag, float font_px, const char *text, int3
     BakedFont *bf = font_for_tag(font_tag);
     bake_font(bf, px);
     if (!bf->ttf_data) return (float)len * (px * 0.55f);
+#ifdef USE_FREETYPE
+    float w = 0.0f;
+    FT_UInt prev_gid = 0;
+    int has_kern = bf->face && !bf->is_mono && FT_HAS_KERNING(bf->face);
+    const unsigned char *p = (const unsigned char *)text;
+    const unsigned char *end = p + len;
+    while (p < end && *p) {
+        U32 cp = utf8_next_cp(&p, end);
+        if (cp < 32) continue;
+        const BakedGlyph *g = ft_get_glyph(bf, cp);
+        if (!g) continue;
+        if (has_kern && prev_gid && g->glyph_index) {
+            FT_Vector kv;
+            if (FT_Get_Kerning(bf->face, prev_gid, g->glyph_index, FT_KERNING_DEFAULT, &kv) == 0)
+                w += (float)(kv.x >> 6);
+        }
+        w += g->xadvance;
+        prev_gid = g->glyph_index;
+    }
+    return w;
+#else
     float w = 0.0f;
     for (int32 i = 0; i < len && text[i]; i++) {
         unsigned char ch = (unsigned char)text[i];
         if (ch >= 32 && ch < 128) w += bf->cdata[ch - 32].xadvance;
     }
     return w;
+#endif
 }
 
 S32 backend_upload_texture(S32 tex_id, S32 w, S32 h, const U8 *rgba) {
@@ -261,11 +527,11 @@ void backend_set_window_title(const char *title) {
 }
 
 /* ---- OpenGL Rendering ---- */
-/* Fast-path batch for flat axis-aligned solid rectangles: bypasses the SDF
- * fragment shader (huge win on software/VM GL like llvmpipe) while keeping
- * exact submission order relative to rounded SDF rects, clips, and text. */
+/* Fast-path batch for flat axis-aligned rectangles (solid or vertical gradient):
+ * bypasses the GLSL SDF fragment shader on software/VM GL like llvmpipe while
+ * keeping exact submission order relative to rounded SDF rects, clips, and text. */
 #define SOLID_BATCH_CAP 2048
-typedef struct { float x, y, w, h; mu_Color c; } SolidQuad;
+typedef struct { float x, y, w, h; mu_Color top, bot; } SolidQuad;
 static SolidQuad g_solid_quads[SOLID_BATCH_CAP];
 static int       g_solid_count = 0;
 
@@ -275,9 +541,10 @@ static void solid_flush(void) {
     glBegin(GL_QUADS);
     for (int i = 0; i < g_solid_count; ++i) {
         const SolidQuad *q = &g_solid_quads[i];
-        glColor4ub(q->c.r, q->c.g, q->c.b, q->c.a);
+        glColor4ub(q->top.r, q->top.g, q->top.b, q->top.a);
         glVertex2f(q->x,        q->y);
         glVertex2f(q->x + q->w, q->y);
+        glColor4ub(q->bot.r, q->bot.g, q->bot.b, q->bot.a);
         glVertex2f(q->x + q->w, q->y + q->h);
         glVertex2f(q->x,        q->y + q->h);
     }
@@ -290,23 +557,26 @@ static void render_flush_all(void) {
     sdf_flush();
 }
 
-static void gl_draw_rect(float x, float y, float w, float h, mu_Color c) {
+static void gl_draw_rect_grad(float x, float y, float w, float h, mu_Color top, mu_Color bot) {
     if (!(w > 0.0f && h > 0.0f)) return;
     if (g_sdf.count) sdf_flush();
     if (g_solid_count == SOLID_BATCH_CAP) solid_flush();
-    g_solid_quads[g_solid_count++] = (SolidQuad){ x, y, w, h, c };
+    g_solid_quads[g_solid_count++] = (SolidQuad){ x, y, w, h, top, bot };
 }
 
-static int sdf_is_flat_solid(const mu_SDFRect *r) {
+static void gl_draw_rect(float x, float y, float w, float h, mu_Color c) {
+    gl_draw_rect_grad(x, y, w, h, c, c);
+}
+
+static int color_eq(mu_Color a, mu_Color b) {
+    return a.r == b.r && a.g == b.g && a.b == b.b && a.a == b.a;
+}
+
+static int sdf_is_flat_vgrad(const mu_SDFRect *r) {
     if (r->border > 0.0f) return 0;
     if (r->radii[0] > 0.0f || r->radii[1] > 0.0f || r->radii[2] > 0.0f || r->radii[3] > 0.0f)
         return 0;
-    mu_Color c0 = r->colors[0];
-    for (int i = 1; i < 4; ++i) {
-        mu_Color ci = r->colors[i];
-        if (ci.r != c0.r || ci.g != c0.g || ci.b != c0.b || ci.a != c0.a) return 0;
-    }
-    return 1;
+    return color_eq(r->colors[0], r->colors[1]) && color_eq(r->colors[2], r->colors[3]);
 }
 
 static void gl_draw_rect_outline(float x, float y, float w, float h, mu_Color c) {
@@ -323,6 +593,48 @@ static void gl_draw_text(int32 font_tag, float x, float y, float font_px, const 
     BakedFont *bf = font_for_tag(font_tag);
     bake_font(bf, px_sz);
     if (!bf->ttf_data) return;
+#ifdef USE_FREETYPE
+    /* Pre-bake any new UTF-8 glyphs before binding/drawing so texture is up to date. */
+    const unsigned char *s = (const unsigned char *)str;
+    const unsigned char *end = s + strlen(str);
+    for (const unsigned char *scan = s; scan < end && *scan; ) {
+        U32 cp = utf8_next_cp(&scan, end);
+        if (cp >= 32) ft_get_glyph(bf, cp);
+    }
+    ft_upload_if_dirty(bf);
+    if (!bf->tex) return;
+    glEnable(GL_TEXTURE_2D);
+    glBindTexture(GL_TEXTURE_2D, bf->tex);
+    glColor4ub(c.r, c.g, c.b, c.a);
+    float pen_x = floorf(x);
+    float base_y = floorf(y) + bf->ascent;
+    FT_UInt prev_gid = 0;
+    int has_kern = bf->face && !bf->is_mono && FT_HAS_KERNING(bf->face);
+    glBegin(GL_QUADS);
+    for (const unsigned char *p = s; p < end && *p; ) {
+        U32 cp = utf8_next_cp(&p, end);
+        if (cp < 32) continue;
+        const BakedGlyph *g = ft_get_glyph(bf, cp);
+        if (!g) continue;
+        if (has_kern && prev_gid && g->glyph_index) {
+            FT_Vector kv;
+            if (FT_Get_Kerning(bf->face, prev_gid, g->glyph_index, FT_KERNING_DEFAULT, &kv) == 0)
+                pen_x += (float)(kv.x >> 6);
+        }
+        if (g->x1 > g->x0 && g->y1 > g->y0) {
+            float gx = floorf(pen_x + 0.5f);
+            float qx0 = gx + g->x0, qy0 = base_y + g->y0;
+            float qx1 = gx + g->x1, qy1 = base_y + g->y1;
+            glTexCoord2f(g->s0, g->t0); glVertex2f(qx0, qy0);
+            glTexCoord2f(g->s1, g->t0); glVertex2f(qx1, qy0);
+            glTexCoord2f(g->s1, g->t1); glVertex2f(qx1, qy1);
+            glTexCoord2f(g->s0, g->t1); glVertex2f(qx0, qy1);
+        }
+        pen_x += g->xadvance;
+        prev_gid = g->glyph_index;
+    }
+    glEnd();
+#else
     glEnable(GL_TEXTURE_2D);
     glBindTexture(GL_TEXTURE_2D, bf->tex);
     glColor4ub(c.r, c.g, c.b, c.a);
@@ -339,6 +651,7 @@ static void gl_draw_text(int32 font_tag, float x, float y, float font_px, const 
         glTexCoord2f(q.s0, q.t1); glVertex2f(q.x0, q.y1);
     }
     glEnd();
+#endif
 }
 
 static void begin_frame(int win_w, int win_h) {
@@ -364,9 +677,9 @@ static void render_mu_commands(mu_Context *ctx, int win_w, int win_h, float font
         if (cmd->type != MU_COMMAND_RECT && cmd->type != MU_COMMAND_SDF) render_flush_all();
         switch (cmd->type) {
             case MU_COMMAND_SDF:
-                if (sdf_is_flat_solid(&cmd->sdf.rect)) {
+                if (sdf_is_flat_vgrad(&cmd->sdf.rect)) {
                     const mu_SDFRect *r = &cmd->sdf.rect;
-                    gl_draw_rect(r->x, r->y, r->w, r->h, r->colors[0]);
+                    gl_draw_rect_grad(r->x, r->y, r->w, r->h, r->colors[0], r->colors[2]);
                 } else {
                     if (g_solid_count) solid_flush();
                     sdf_push(cmd->sdf.rect);
@@ -800,6 +1113,15 @@ void backend_shutdown(void) {
     g_clip_text = NULL;
     g_clip_len = g_clip_cap = 0;
     g_desired_w = g_desired_h = 0;
+#ifdef USE_FREETYPE
+    for (int i = 0; i < FONT_SLOTS; ++i) {
+        if (g_fonts[i].face) { FT_Done_Face(g_fonts[i].face); g_fonts[i].face = NULL; }
+        free(g_fonts[i].atlas_rgba);
+        g_fonts[i].atlas_rgba = NULL;
+    }
+    if (g_ft_fallback) { FT_Done_Face(g_ft_fallback); g_ft_fallback = NULL; g_ft_fallback_px = 0.0f; }
+    if (g_ft_lib) { FT_Done_FreeType(g_ft_lib); g_ft_lib = NULL; }
+#endif
     if (!g_headless && g_dpy) {
         if (g_glc && glXGetCurrentContext() == g_glc) {
             sdf_shutdown();

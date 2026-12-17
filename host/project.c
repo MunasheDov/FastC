@@ -20,8 +20,8 @@ static long long deadline;
 static int poll_error;
 
 /* Fixed-size open-addressed file metrics cache keyed by (dev, ino) so
- * 200ms refresh polls skip re-reading unchanged files. */
-#define METRIC_CACHE_CAP 4096
+ * refresh polls skip re-reading unchanged files even in large repos. */
+#define METRIC_CACHE_CAP 16384
 typedef struct {
     uint64_t dev, ino;
     int64_t mtime_sec, mtime_nsec;
@@ -102,7 +102,7 @@ static void measure_file(int dir_fd, const char *name, const struct stat *st,
     uint64_t sz = st->st_size > 0 ? (uint64_t)st->st_size : 0;
 
     uint32_t slot = metric_hash(dev, ino);
-    for (int probe = 0; probe < 8; ++probe) {
+    for (int probe = 0; probe < 16; ++probe) {
         MetricCacheEntry *e = &metric_cache[(slot + (uint32_t)probe) & (METRIC_CACHE_CAP - 1)];
         if (e->valid && e->dev == dev && e->ino == ino) {
             if (e->mtime_sec == msec && e->mtime_nsec == mnsec && e->size == sz) {
@@ -325,7 +325,7 @@ static void measure_file(int dir_fd, const char *name, const struct stat *st,
 
     /* Store in cache (first matching or empty slot, else overwrite primary). */
     MetricCacheEntry *dst = &metric_cache[slot];
-    for (int probe = 0; probe < 8; ++probe) {
+    for (int probe = 0; probe < 16; ++probe) {
         MetricCacheEntry *e = &metric_cache[(slot + (uint32_t)probe) & (METRIC_CACHE_CAP - 1)];
         if (!e->valid || (e->dev == dev && e->ino == ino)) { dst = e; break; }
     }
@@ -815,7 +815,7 @@ const ProjectView *project_current(void)
             !open_project(".", 1)) fail("Cannot open working directory");
     } else if (ms < deadline) return &current;
     else if (*current.root) refresh();
-    deadline = ms + 200;
+    deadline = ms + (current.tree_count >= 512 ? 2000 : 200);
     return &current;
 }
 

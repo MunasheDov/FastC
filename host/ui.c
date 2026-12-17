@@ -178,7 +178,9 @@ static void draw_range(UIStorage *u, int first, mu_Rect screen) {
             cmd->text.str[len] = '\0';
             cmd->text.pos = mu_vec2((int)ov->u.text.x, (int)ov->u.text.y);
             cmd->text.color = ov->u.text.color;
-            cmd->text.font = (ov->u.text.flags & UI_MONO) ? FONT_MONO_TAG : FONT_REGULAR_TAG;
+            cmd->text.font = (ov->u.text.flags & UI_MONO) ? FONT_MONO_TAG
+                           : (ov->u.text.flags & UI_BOLD) ? FONT_BOLD_TAG
+                           : FONT_REGULAR_TAG;
         }
     }
 }
@@ -498,15 +500,21 @@ UIWidget *ui_dropdown(App *a, const char *key, S32 *value, S32 *preview,
 
         char pop_key[64];
         snprintf(pop_key, sizeof(pop_key), "%s__menu", key ? key : "dd");
+        int pop_pad = 3;
+        pop_h = count * row_h + pop_pad * 2 + Max(0, count - 1);
+        if (u->screen_h > 0 && pop_y + pop_h > u->screen_h - 4 && tr.y - pop_h - 2 >= 4)
+            pop_y = tr.y - pop_h - 2;
         UIWidget *popup = ui_column(a, pop_key);
-        popup->flags |= UI_FLOATING | UI_DRAW_BACKGROUND;
+        popup->flags |= UI_FLOATING | UI_DRAW_BACKGROUND | UI_SHADOW;
         popup->x = pop_x;
         popup->y = pop_y;
         popup->width = ui_px((F32)pop_w);
         popup->height = ui_px((F32)pop_h);
-        popup->padding = 1;
-        popup->gap = 0;
-        popup->background = mu_color(56, 63, 74, 255);
+        popup->padding = (F32)pop_pad;
+        popup->gap = 1;
+        popup->radius = 4.0f;
+        popup->background = mu_color(24, 28, 36, 255);
+        popup->border = mu_color(66, 76, 92, 255);
         ui_begin(a, popup);
 
         S32 hovered_idx = -1, clicked_idx = -1;
@@ -518,12 +526,13 @@ UIWidget *ui_dropdown(App *a, const char *key, S32 *value, S32 *preview,
             const char *opt = options[i] ? options[i] : "";
             char opt_key[64];
             snprintf(opt_key, sizeof(opt_key), "%s:%s", key ? key : "dd", opt);
-            UIWidget *item = ui_button(a, opt_key, "%s", opt);
+            UIWidget *item = ui_button(a, opt_key, "%s %s", (i == *value) ? "\xe2\x9c\x93" : "  ", opt);
             item->width = ui_fill();
             item->height = ui_px((F32)row_h);
-            item->padding = 5;
-            item->color = mu_color(227, 233, 242, 255);
-            item->background = (i == *value) ? mu_color(32, 64, 108, 255) : mu_color(20, 23, 29, 255);
+            item->padding = 6;
+            item->radius = 2.5f;
+            item->color = (i == *value) ? mu_color(242, 246, 252, 255) : mu_color(214, 222, 234, 255);
+            item->background = (i == *value) ? mu_color(38, 72, 118, 255) : mu_color(24, 28, 36, 255);
             if (i < tracked) opt_widgets[i] = item;
             UISignal sig = ui_signal(a, item);
             if (sig.hovered) hovered_idx = i;
@@ -550,7 +559,7 @@ UIWidget *ui_dropdown(App *a, const char *key, S32 *value, S32 *preview,
         }
 
         if (live >= 0 && live < tracked && live != hovered_idx) {
-            opt_widgets[live]->background = mu_color(42, 76, 124, 255);
+            opt_widgets[live]->background = mu_color(44, 82, 134, 255);
         }
 
         int closing = 0;
@@ -576,8 +585,9 @@ UIWidget *ui_dropdown(App *a, const char *key, S32 *value, S32 *preview,
         if (closing) {
             popup->width = ui_px(0);
             popup->height = ui_px(0);
-            popup->flags &= ~UI_DRAW_BACKGROUND;
+            popup->flags &= ~(UI_DRAW_BACKGROUND | UI_SHADOW);
             popup->flags |= UI_DISABLED;
+            popup->border.a = 0;
             for (S32 i = 0; i < tracked; i++) opt_widgets[i]->flags |= UI_DISABLED;
             is_open = 0;
         }
@@ -585,12 +595,71 @@ UIWidget *ui_dropdown(App *a, const char *key, S32 *value, S32 *preview,
 
     if (preview) *preview = live;
     const char *label = options[live] ? options[live] : "";
-    widget_text(a, w, "%s  %s", label, is_open ? "^" : "v");
+    w->flags |= UI_RAISED | UI_ELLIPSIS;
+    widget_text(a, w, "%s  %s", label, is_open ? "\xe2\x96\xb4" : "\xe2\x96\xbe");
     return w;
 }
 
 static mu_Font widget_font(const UIWidget *w) {
-    return (w->flags & UI_MONO) ? FONT_MONO_TAG : FONT_REGULAR_TAG;
+    if (w->flags & UI_MONO) return FONT_MONO_TAG;
+    if (w->flags & UI_BOLD) return FONT_BOLD_TAG;
+    return FONT_REGULAR_TAG;
+}
+
+static mu_Color shade_rgb(mu_Color c, int delta) {
+    return mu_color((U8)Clamp(0, (int)c.r + delta, 255),
+                    (U8)Clamp(0, (int)c.g + delta, 255),
+                    (U8)Clamp(0, (int)c.b + delta, 255), c.a);
+}
+
+static void push_sdf_cmd(mu_Context *ctx, mu_Rect clip, AppRect rect) {
+    if (!ctx || !(rect.w > 0 && rect.h > 0) || clip.w <= 0 || clip.h <= 0) return;
+    const int align = (int)__alignof__(mu_Command);
+    const int clip_sz = ((int)sizeof(mu_ClipCommand) + align - 1) & ~(align - 1);
+    const int size = ((int)sizeof(mu_SDFCommand) + align - 1) & ~(align - 1);
+    if (ctx->command_list.idx + clip_sz + size >= MU_COMMANDLIST_SIZE) return;
+    mu_set_clip(ctx, clip);
+    mu_Command *cmd = mu_push_command(ctx, MU_COMMAND_SDF, (int)sizeof(mu_SDFCommand));
+    cmd->sdf.rect = rect;
+}
+
+static F32 measure_str(App *a, const UIWidget *w, const char *s, int len) {
+    if (!s || len <= 0) return 0.0f;
+    if (a->host && a->host->measure_text)
+        return a->host->measure_text((S32)(usize)widget_font(w), a->text.size, s, len);
+    return (F32)len * a->text.size * ((w->flags & UI_MONO) ? FONT_MONO_ADVANCE : 0.55f);
+}
+
+static void draw_widget_text(App *a, mu_Context *ctx, const UINode *n) {
+    const char *s = n->w.text;
+    if (!s || !*s) return;
+    int pad = (int)n->w.padding;
+    int tx = n->rect.x + pad;
+    int th = (int)a->text.size;
+    int ty = n->rect.y + Max(0, (n->rect.h - th) / 2);
+    mu_Font font = widget_font(&n->w);
+
+    if (n->w.flags & UI_ELLIPSIS) {
+        F32 avail = (F32)(n->rect.w - 2 * pad);
+        int len = (int)strlen(s);
+        if (avail > 14.0f && measure_str(a, &n->w, s, len) > avail + 0.5f) {
+            const char *ell = "\xe2\x80\xa6";
+            F32 ew = measure_str(a, &n->w, ell, 3);
+            int fit = len;
+            while (fit > 0) {
+                --fit;
+                while (fit > 0 && ((U8)s[fit] & 0xc0) == 0x80) --fit;
+                if (measure_str(a, &n->w, s, fit) + ew <= avail) break;
+            }
+            char tmp[256];
+            int cp = Min(fit, (int)sizeof(tmp) - 5);
+            if (cp > 0) memcpy(tmp, s, (size_t)cp);
+            memcpy(tmp + cp, ell, 4);
+            mu_draw_text(ctx, font, tmp, -1, mu_vec2(tx, ty), n->w.color);
+            return;
+        }
+    }
+    mu_draw_text(ctx, font, s, -1, mu_vec2(tx, ty), n->w.color);
 }
 
 /* Iterative bottom-up intrinsic sizing: parent < child holds for every node. */
@@ -807,22 +876,115 @@ FrameOutput fastc_end(App *a) {
             }
             if (n->signal.hovered && !(n->w.flags & UI_DISABLED)) out.want_hand_cursor = 1;
             if (!ctx || n->clip.w <= 0 || n->clip.h <= 0) continue;
+            int disabled = (n->w.flags & UI_DISABLED) != 0;
+            int hovered  = n->signal.hovered && !disabled;
+            int pressed  = n->signal.held && !disabled;
+            int use_sdf_round = (n->w.radius >= 3.5f);
+            int styled = (n->w.flags & (UI_RAISED | UI_SUNKEN | UI_SHADOW)) ||
+                         n->w.radius > 0.0f || n->w.border.a > 0;
+            if (n->w.flags & UI_SHADOW) {
+                F32 sr = (n->w.radius > 0.0f ? n->w.radius : 4.0f) + 2.0f;
+                mu_Color sc = mu_color(0, 0, 0, 130);
+                push_sdf_cmd(ctx, screen, (AppRect){
+                    (F32)n->rect.x - 3.0f, (F32)n->rect.y + 4.0f,
+                    (F32)n->rect.w + 6.0f, (F32)n->rect.h + 6.0f,
+                    {sc, sc, sc, sc}, {sr, sr, sr, sr}, 0.0f, 7.0f
+                });
+                mu_set_clip(ctx, screen);
+            }
             mu_push_clip_rect(ctx, n->clip);
             mu_Color bg = n->w.background;
-            if (n->signal.hovered && !(n->w.flags & UI_DISABLED)) {
-                bg.r = (U8)Min(255, bg.r + 20);
-                bg.g = (U8)Min(255, bg.g + 20);
-                bg.b = (U8)Min(255, bg.b + 20);
+            if (hovered) {
+                int lift = styled ? 12 : 20;
+                bg = shade_rgb(bg, lift);
+            } else if (pressed && styled) {
+                bg = shade_rgb(bg, -6);
             }
-            if (n->w.flags & UI_DRAW_BACKGROUND) mu_draw_rect(ctx, n->rect, bg);
+            if (use_sdf_round) {
+                F32 rad = n->w.radius;
+                if (n->w.flags & UI_DRAW_BACKGROUND) {
+                    mu_Color top = bg, bot = bg;
+                    if (n->w.flags & UI_RAISED) {
+                        if (pressed) { top = shade_rgb(bg, -6); bot = shade_rgb(bg, +4); }
+                        else if (!disabled) { top = shade_rgb(bg, +7); bot = shade_rgb(bg, -6); }
+                    } else if (n->w.flags & UI_SUNKEN) {
+                        top = shade_rgb(bg, -5);
+                        bot = shade_rgb(bg, +3);
+                    }
+                    push_sdf_cmd(ctx, n->clip, (AppRect){
+                        (F32)n->rect.x, (F32)n->rect.y, (F32)n->rect.w, (F32)n->rect.h,
+                        {top, top, bot, bot}, {rad, rad, rad, rad}, 0.0f, 0.75f
+                    });
+                }
+                mu_Color bc = n->w.border;
+                if (bc.a > 0) {
+                    if (hovered) bc = shade_rgb(bc, +16);
+                    push_sdf_cmd(ctx, n->clip, (AppRect){
+                        (F32)n->rect.x, (F32)n->rect.y, (F32)n->rect.w, (F32)n->rect.h,
+                        {bc, bc, bc, bc}, {rad, rad, rad, rad}, 1.0f, 0.65f
+                    });
+                }
+                mu_set_clip(ctx, screen);
+            } else if (styled) {
+                /* Classic desktop tactile bevel + 1px crisp chamfered border using the
+                 * fast batched vertical-gradient quad path (0 SDF shader switches). */
+                mu_Rect r = n->rect;
+                if (n->w.flags & UI_DRAW_BACKGROUND) {
+                    mu_Color top = bg, bot = bg;
+                    if (n->w.flags & UI_RAISED) {
+                        if (pressed) { top = shade_rgb(bg, -6); bot = shade_rgb(bg, +4); }
+                        else if (!disabled) { top = shade_rgb(bg, +8); bot = shade_rgb(bg, -6); }
+                    } else if (n->w.flags & UI_SUNKEN) {
+                        top = shade_rgb(bg, -5);
+                        bot = shade_rgb(bg, +3);
+                    }
+                    if (r.w > 2 && r.h > 2 && (n->w.flags & (UI_RAISED | UI_SUNKEN))) {
+                        /* Fast vertical gradient interior via 0-radius SDF fast path. */
+                        mu_Rect ir = intersect(mu_rect(r.x + 1, r.y + 1, r.w - 2, r.h - 2), n->clip);
+                        if (ir.w > 0 && ir.h > 0) {
+                            const int align = (int)__alignof__(mu_Command);
+                            const int sz = ((int)sizeof(mu_SDFCommand) + align - 1) & ~(align - 1);
+                            if (ctx->command_list.idx + sz < MU_COMMANDLIST_SIZE) {
+                                mu_Command *cmd = mu_push_command(ctx, MU_COMMAND_SDF, (int)sizeof(mu_SDFCommand));
+                                cmd->sdf.rect = (AppRect){
+                                    (F32)ir.x, (F32)ir.y, (F32)ir.w, (F32)ir.h,
+                                    {top, top, bot, bot}, {0}, 0.0f, 1.0f
+                                };
+                            }
+                        }
+                        if ((n->w.flags & UI_RAISED) && !pressed && !disabled && r.w > 4 && r.h > 4) {
+                            mu_Color hi = mu_color(255, 255, 255, hovered ? 26 : 16);
+                            mu_draw_rect(ctx, mu_rect(r.x + 2, r.y + 1, r.w - 4, 1), hi);
+                        }
+                    } else {
+                        mu_draw_rect(ctx, r, bg);
+                    }
+                }
+                mu_Color bc = n->w.border;
+                if (bc.a == 0 && (n->w.flags & (UI_RAISED | UI_SUNKEN))) {
+                    if (n->w.flags & UI_RAISED)
+                        bc = disabled ? shade_rgb(bg, +8) : hovered ? shade_rgb(bg, +36) : shade_rgb(bg, +22);
+                    else
+                        bc = (u->focus == n->lifetime) ? mu_color(90, 152, 224, 255) : shade_rgb(bg, +20);
+                }
+                if (bc.a > 0 && r.w > 2 && r.h > 2) {
+                    if (hovered && n->w.border.a > 0) bc = shade_rgb(bc, +18);
+                    int ch = (n->w.flags & (UI_RAISED | UI_SUNKEN)) ? 1 : 0; /* subtle 1px corner chamfer */
+                    mu_draw_rect(ctx, mu_rect(r.x + ch, r.y, r.w - 2 * ch, 1), bc);
+                    mu_draw_rect(ctx, mu_rect(r.x + ch, r.y + r.h - 1, r.w - 2 * ch, 1), bc);
+                    mu_draw_rect(ctx, mu_rect(r.x, r.y + ch, 1, r.h - 2 * ch), bc);
+                    mu_draw_rect(ctx, mu_rect(r.x + r.w - 1, r.y + ch, 1, r.h - 2 * ch), bc);
+                }
+            } else {
+                if (n->w.flags & UI_DRAW_BACKGROUND) mu_draw_rect(ctx, n->rect, bg);
+            }
             if (n->progress >= 0) {
                 mu_Rect r = n->rect;
                 r.w = (int)(r.w * n->progress);
                 mu_draw_rect(ctx, r, mu_color(55, 112, 165, 255));
             }
             if (n->w.text && *n->w.text)
-                mu_draw_text(ctx, widget_font(&n->w), n->w.text, -1,
-                             mu_vec2(n->rect.x + (int)n->w.padding, n->rect.y + (int)n->w.padding), n->w.color);
+                draw_widget_text(a, ctx, n);
             if (n->kind == UI_KIND_TEXTBOX && u->focus == n->lifetime) {
                 mu_Rect line = n->rect;
                 line.y += line.h - 2; line.h = 2;

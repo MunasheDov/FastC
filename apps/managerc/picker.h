@@ -97,8 +97,8 @@ static void picker_field(App *app, AppState *st, int width) {
     int room = Max(1,(int)((float)(width-16)/cell));
     while (start && room-- > 0) start = picker_step(path,start,-1);
     UIWidget *field = ui_row(app,"path");
-    style(field,0,30,6,st->select_all ? ACTIVE_BG : EDGE_BG);
-    field->flags |= UI_INTERACTIVE;
+    style(field,0,30,6,st->select_all ? ACTIVE_BG : SUNKEN_BG);
+    field->flags |= UI_INTERACTIVE | UI_SUNKEN;
     if (!st->pending && ui_clicked(app,field)) {
         int cells = (int)((app->input.mouse_x-(float)((app->input.screen_w-width)/2+6))/cell+0.5f);
         pos = start;
@@ -158,16 +158,25 @@ static void dialog(App *app, AppState *st, const ProjectAPI *api) {
     else st->picker_first = 0;
     floating(app,ui_column(app,"shade"),sw,sh,0,(mu_Color){0,3,9,174});
     UIWidget *frame = ui_column(app,"frame");
-    floating(app,frame,width,height,1,EDGE_BG);
+    floating(app,frame,width,height,1,SEAM_BG);
+    frame->flags |= UI_SHADOW;
+    frame->radius = 5.0f;
+    frame->border = (mu_Color){72,82,100,255};
     ui_begin(app,frame);
     UIWidget *box = ui_column(app,"dialog");
     style(box,0,0,10,PANEL_BG);
-    box->gap = 4;
+    box->radius = 4.0f;
+    box->gap = 5;
     ui_begin(app,box);
-    band(app,"title",26,0);
-    style(ui_label(app,"title","Open project"),0,26,4,PANEL_BG);
+    UIWidget *trow = ui_row(app,"title");
+    style(trow,0,26,0,PANEL_BG);
+    trow->gap = 6;
+    ui_begin(app,trow);
+    UIWidget *tlbl = ui_label(app,"title","Open project");
+    style(tlbl,0,26,2,PANEL_BG);
+    tlbl->flags |= UI_BOLD;
     int cancel = action(app,ui_button(app,"cancel","Cancel  Esc"),98,0,0);
-    int enter = action(app,ui_button(app,"submit","Open"),58,1,st->pending || (!count && recent));
+    int enter = action(app,ui_button(app,"submit","Open"),62,1,st->pending || (!count && recent));
     ui_end(app);
     picker_field(app,st,width-22);
     const char *hint = recent ? (count ? "Recent projects    Up/Down to select    Enter to open" : "No recent projects")

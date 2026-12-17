@@ -55,6 +55,8 @@ typedef struct {
     mu_Color tile_fill[PROJECT_TREE_MAX];
     mu_Color tile_hdr[PROJECT_TREE_MAX];
     mu_Color tile_border[PROJECT_TREE_MAX];
+    char tile_label[PROJECT_TREE_MAX][64];
+    char tile_sub[PROJECT_TREE_MAX][32];
     F64 agg_weights[PROJECT_TREE_MAX];
     S32 visit_order[PROJECT_TREE_MAX];
     S32 order_scratch[PROJECT_TREE_MAX];
@@ -416,7 +418,9 @@ static void tm_assign_dir_groups(const ProjectView *v, int zoom) {
     }
 }
 
-static void tm_rebuild_layout(const ProjectView *v, const AppState *st,
+static void tm_fit_ellipsis(App *app, const char *src, U32 flags, F32 max_w, char *out, int cap);
+
+static void tm_rebuild_layout(App *app, const ProjectView *v, const AppState *st,
                               int zoom, int metric, int color_mode,
                               int hide_wrappers, int hide_binaries,
                               int cx, int cy, int cw, int ch) {
@@ -516,17 +520,49 @@ static void tm_rebuild_layout(const ProjectView *v, const AppState *st,
     }
     g_tm.file_count = files;
 
-    /* Precompute per-tile Oklab/Oklch base colors once per layout/mode change. */
+    /* Precompute per-tile Oklab/Oklch base colors and ellipsis-fitted labels once per layout change. */
     for (int i = 0; i < g_tm.tile_count; ++i) {
         const TreemapTile *t = &g_tm.tiles[i];
+        g_tm.tile_label[i][0] = '\0';
+        g_tm.tile_sub[i][0] = '\0';
         if (t->node_index < 0 || t->node_index >= n) continue;
         const ProjectTreeNode *pn = &v->tree[t->node_index];
+        const char *name = tm_node_name(v, t->node_index);
+        F32 w = t->w > 2.0f ? t->w - 1.0f : t->w;
+        F32 h = t->h > 2.0f ? t->h - 1.0f : t->h;
         if (pn->is_dir) {
             tm_dir_wrapper_colors(t->node_index, t->depth, color_mode, 0,
                                   &g_tm.tile_fill[i], &g_tm.tile_hdr[i], &g_tm.tile_border[i]);
+            if (t->header_h >= 14.0f && w >= 40.0f) {
+                char full_hdr[128];
+                StrBuf hb = sb_from_buf(full_hdr, sizeof(full_hdr));
+                sb_cstr(&hb, name);
+                sb_char(&hb, '/');
+                if (w >= 120.0f) {
+                    char mtxt[32];
+                    tm_format_metric((unsigned)t->weight, metric, mtxt, sizeof(mtxt));
+                    sb_cstr(&hb, "  \xc2\xb7  ");
+                    sb_cstr(&hb, mtxt);
+                }
+                tm_fit_ellipsis(app, full_hdr, UI_BOLD, w - 10.0f, g_tm.tile_label[i], (int)sizeof(g_tm.tile_label[i]));
+            }
         } else {
-            g_tm.tile_fill[i] = tm_file_base_color(v, pn, tm_node_name(v, t->node_index),
-                                                   t->node_index, color_mode);
+            g_tm.tile_fill[i] = tm_file_base_color(v, pn, name, t->node_index, color_mode);
+            if (w >= 40.0f && h >= 20.0f) {
+                tm_fit_ellipsis(app, name, 0, w - 10.0f, g_tm.tile_label[i], (int)sizeof(g_tm.tile_label[i]));
+                if (w >= 58.0f && h >= 38.0f) {
+                    char mtxt[32];
+                    tm_format_metric((unsigned)t->weight, metric, mtxt, sizeof(mtxt));
+                    int pct = (g_tm.root_total > 0.0) ? (int)((t->weight * 100.0 / g_tm.root_total) + 0.5) : 0;
+                    StrBuf sb = sb_from_buf(g_tm.tile_sub[i], sizeof(g_tm.tile_sub[i]));
+                    sb_cstr(&sb, mtxt);
+                    if (w >= 110.0f && pct > 0) {
+                        sb_cstr(&sb, " (");
+                        sb_u64(&sb, (U64)(U32)pct);
+                        sb_cstr(&sb, "%)");
+                    }
+                }
+            }
         }
     }
 }
@@ -544,6 +580,45 @@ static int tm_hit_test(F32 mx, F32 my, int *out_header_hit) {
     return -1;
 }
 
+static void tm_fit_ellipsis(App *app, const char *src, U32 flags, F32 max_w, char *out, int cap) {
+    if (!out || cap <= 0) return;
+    out[0] = '\0';
+    if (!src || !*src) return;
+    int len = (int)cstring8_length(src);
+    if (len >= cap) len = cap - 1;
+    S32 ftag = (flags & UI_MONO) ? (S32)(usize)FONT_MONO_TAG
+             : (flags & UI_BOLD) ? (S32)(usize)FONT_BOLD_TAG
+             : (S32)(usize)FONT_REGULAR_TAG;
+    F32 full_w = (app->host && app->host->measure_text)
+                     ? app->host->measure_text(ftag, app->text.size, src, len)
+                     : (F32)len * app->text.size * 0.55f;
+    if (full_w <= max_w + 0.5f || max_w <= 12.0f) {
+        MemoryMove(out, src, (U64)len);
+        out[len] = '\0';
+        return;
+    }
+    const char *ell = "\xe2\x80\xa6";
+    F32 ew = (app->host && app->host->measure_text)
+                 ? app->host->measure_text(ftag, app->text.size, ell, 3)
+                 : app->text.size * 0.65f;
+    int lo = 0, hi = len;
+    while (lo < hi) {
+        int mid = (lo + hi + 1) / 2;
+        F32 mw = (app->host && app->host->measure_text)
+                     ? app->host->measure_text(ftag, app->text.size, src, mid)
+                     : (F32)mid * app->text.size * 0.55f;
+        if (mw + ew <= max_w) lo = mid;
+        else hi = mid - 1;
+    }
+    while (lo > 0 && ((U8)src[lo] & 0xc0) == 0x80) --lo;
+    if (lo > cap - 4) lo = cap - 4;
+    if (lo > 0) MemoryMove(out, src, (U64)lo);
+    out[lo + 0] = ell[0];
+    out[lo + 1] = ell[1];
+    out[lo + 2] = ell[2];
+    out[lo + 3] = '\0';
+}
+
 /* Two-pass renderer: Pass 1 submits ALL solid rectangles in one unbroken GL batch;
  * Pass 2 submits ALL clipped text labels (zero interleaved shader/scissor flushes). */
 static void tm_custom_draw(App *app, mu_Rect bounds, void *data) {
@@ -551,8 +626,7 @@ static void tm_custom_draw(App *app, mu_Rect bounds, void *data) {
     if (!tm || !tm->view) return;
     const ProjectView *v = tm->view;
 
-    app_rect(app, (F32)bounds.x, (F32)bounds.y, (F32)bounds.w, (F32)bounds.h,
-             (mu_Color){12, 15, 20, 255});
+    app_rect(app, (F32)bounds.x, (F32)bounds.y, (F32)bounds.w, (F32)bounds.h, SUNKEN_BG);
 
     if (tm->tile_count == 0) {
         const char *mname = METRIC_LABELS[Clamp(0, tm->metric, METRIC_COUNT - 1)];
@@ -632,31 +706,19 @@ static void tm_custom_draw(App *app, mu_Rect bounds, void *data) {
         int is_hov = (t->node_index == tm->hover_node);
 
         if (pn->is_dir) {
-            if (t->header_h >= 14.0f) {
+            if (t->header_h >= 14.0f && tm->tile_label[i][0]) {
                 mu_Rect hclip = mu_rect((int)x + 4, (int)y + 1, Max(0, (int)w - 8), Max(0, (int)t->header_h - 1));
-                mu_Color hcol = is_hov ? (mu_Color){248, 250, 255, 255} : (mu_Color){216, 224, 236, 255};
-                if (w >= 120.0f) {
-                    char mtxt[32];
-                    tm_format_metric((unsigned)t->weight, tm->metric, mtxt, sizeof(mtxt));
-                    app_text(app, x + 5.0f, y + 3.0f, hclip, hcol, 0, "%s/  %s", name, mtxt);
-                } else {
-                    app_text(app, x + 5.0f, y + 3.0f, hclip, hcol, 0, "%s/", name);
-                }
+                mu_Color hcol = is_hov ? (mu_Color){248, 250, 255, 255} : (mu_Color){222, 229, 240, 255};
+                app_text(app, x + 5.0f, y + 3.0f, hclip, hcol, UI_BOLD, "%s", tm->tile_label[i]);
             }
         } else {
-            if (h >= 20.0f) {
-                mu_Rect tclip = mu_rect((int)x + 3, (int)y + 2, Max(0, (int)w - 6), Max(0, (int)h - 4));
-                mu_Color fg = (is_sel || is_hov) ? (mu_Color){250, 252, 255, 255} : (mu_Color){234, 239, 246, 255};
-                app_text(app, x + 5.0f, y + 4.0f, tclip, fg, 0, "%s", name);
-                if (w >= 58.0f && h >= 38.0f) {
-                    char mtxt[32];
-                    tm_format_metric((unsigned)t->weight, tm->metric, mtxt, sizeof(mtxt));
-                    int pct = (tm->root_total > 0.0) ? (int)((t->weight * 100.0 / tm->root_total) + 0.5) : 0;
-                    mu_Color sub = (is_sel || is_hov) ? (mu_Color){218, 232, 248, 255} : (mu_Color){186, 198, 214, 255};
-                    if (w >= 110.0f && pct > 0)
-                        app_text(app, x + 5.0f, y + 21.0f, tclip, sub, 0, "%s (%d%%)", mtxt, pct);
-                    else
-                        app_text(app, x + 5.0f, y + 21.0f, tclip, sub, 0, "%s", mtxt);
+            if (h >= 20.0f && tm->tile_label[i][0]) {
+                mu_Rect tclip = mu_rect((int)x + 4, (int)y + 2, Max(0, (int)w - 8), Max(0, (int)h - 4));
+                mu_Color fg = (is_sel || is_hov) ? (mu_Color){250, 252, 255, 255} : (mu_Color){236, 241, 248, 255};
+                app_text(app, x + 5.0f, y + 4.0f, tclip, fg, 0, "%s", tm->tile_label[i]);
+                if (tm->tile_sub[i][0]) {
+                    mu_Color sub = (is_sel || is_hov) ? (mu_Color){220, 234, 250, 255} : (mu_Color){192, 204, 220, 255};
+                    app_text(app, x + 5.0f, y + 21.0f, tclip, sub, 0, "%s", tm->tile_sub[i]);
                 }
             }
         }
@@ -676,26 +738,28 @@ static void treemap_pane(App *app, AppState *st, const ProjectAPI *api,
         if (app->input.nav_forward) tm_nav_step(app, st, api, +1);
     }
 
-    /* 1. Navigation (< >) + Breadcrumbs + Wrappers toggle + Quantitative summary strip (30px). */
-    band(app, "tm_header", 30, 3);
+    /* 1. Navigation (‹ ›) + Breadcrumbs + Filter toggles + Quantitative summary strip (32px). */
+    band(app, "tm_header", 32, 4);
     int can_back = st->nav_pos > 0;
     int can_fwd  = st->nav_pos + 1 < st->nav_len;
 
-    UIWidget *back_btn = ui_button(app, "tm_back", "<");
+    UIWidget *back_btn = ui_button(app, "tm_back", "\xe2\x80\xb9");
     back_btn->width = ui_px(26);
     back_btn->height = ui_px(24);
-    back_btn->padding = 4;
+    back_btn->padding = 9;
+    back_btn->flags |= UI_RAISED;
     back_btn->background = EDGE_BG;
-    back_btn->color = can_back ? LIGHT_FG : (mu_Color){86, 94, 108, 255};
+    back_btn->color = can_back ? LIGHT_FG : DIM_FG;
     if (st->modal || !can_back) back_btn->flags |= UI_DISABLED;
     if (ui_clicked(app, back_btn)) tm_nav_step(app, st, api, -1);
 
-    UIWidget *fwd_btn = ui_button(app, "tm_forward", ">");
+    UIWidget *fwd_btn = ui_button(app, "tm_forward", "\xe2\x80\xba");
     fwd_btn->width = ui_px(26);
     fwd_btn->height = ui_px(24);
-    fwd_btn->padding = 4;
+    fwd_btn->padding = 9;
+    fwd_btn->flags |= UI_RAISED;
     fwd_btn->background = EDGE_BG;
-    fwd_btn->color = can_fwd ? LIGHT_FG : (mu_Color){86, 94, 108, 255};
+    fwd_btn->color = can_fwd ? LIGHT_FG : DIM_FG;
     if (st->modal || !can_fwd) fwd_btn->flags |= UI_DISABLED;
     if (ui_clicked(app, fwd_btn)) tm_nav_step(app, st, api, +1);
 
@@ -717,8 +781,10 @@ static void treemap_pane(App *app, AppState *st, const ProjectAPI *api,
     UIWidget *rb = ui_button(app, "tm_crumb_root", "%s", *root_base ? root_base : "/");
     rb->width = ui_text_size();
     rb->height = ui_px(24);
-    rb->padding = 4;
-    rb->background = depth == 0 ? PANEL_BG : EDGE_BG;
+    rb->padding = 6;
+    if (depth > 0) rb->flags |= UI_RAISED;
+    else rb->flags |= UI_BOLD;
+    rb->background = depth == 0 ? CHROME_BG : EDGE_BG;
     rb->color = depth == 0 ? LIGHT_FG : MUTED_FG;
     if (st->modal) rb->flags |= UI_DISABLED;
     if (ui_clicked(app, rb) && st->treemap_zoom != 0) tm_navigate(app, st, api, 0);
@@ -732,8 +798,10 @@ static void treemap_pane(App *app, AppState *st, const ProjectAPI *api,
         UIWidget *cb = ui_button(app, key, "/ %s", tm_node_name(v, node_i));
         cb->width = ui_text_size();
         cb->height = ui_px(24);
-        cb->padding = 4;
-        cb->background = i == 0 ? PANEL_BG : EDGE_BG;
+        cb->padding = 6;
+        if (i > 0) cb->flags |= UI_RAISED;
+        else cb->flags |= UI_BOLD;
+        cb->background = i == 0 ? CHROME_BG : EDGE_BG;
         cb->color = i == 0 ? LIGHT_FG : MUTED_FG;
         if (st->modal) cb->flags |= UI_DISABLED;
         if (ui_clicked(app, cb) && st->treemap_zoom != node_i) tm_navigate(app, st, api, node_i);
@@ -746,8 +814,10 @@ static void treemap_pane(App *app, AppState *st, const ProjectAPI *api,
     UIWidget *bin_btn = ui_button(app, "binaries_toggle", st->hide_binaries ? "Bins: Off" : "Bins: On");
     bin_btn->width = ui_px(76);
     bin_btn->height = ui_px(24);
-    bin_btn->padding = 4;
+    bin_btn->padding = 7;
+    bin_btn->flags |= UI_RAISED;
     bin_btn->background = st->hide_binaries ? ACTIVE_BG : EDGE_BG;
+    if (st->hide_binaries) bin_btn->border = (mu_Color){84,142,216,255};
     bin_btn->color = LIGHT_FG;
     if (st->modal) bin_btn->flags |= UI_DISABLED;
     if (ui_clicked(app, bin_btn)) {
@@ -757,10 +827,12 @@ static void treemap_pane(App *app, AppState *st, const ProjectAPI *api,
     }
 
     UIWidget *wrap_btn = ui_button(app, "wrappers_toggle", st->hide_wrappers ? "Folders: Off" : "Folders: On");
-    wrap_btn->width = ui_px(92);
+    wrap_btn->width = ui_px(94);
     wrap_btn->height = ui_px(24);
-    wrap_btn->padding = 4;
+    wrap_btn->padding = 7;
+    wrap_btn->flags |= UI_RAISED;
     wrap_btn->background = st->hide_wrappers ? ACTIVE_BG : EDGE_BG;
+    if (st->hide_wrappers) wrap_btn->border = (mu_Color){84,142,216,255};
     wrap_btn->color = LIGHT_FG;
     if (st->modal) wrap_btn->flags |= UI_DISABLED;
     if (ui_clicked(app, wrap_btn)) {
@@ -770,35 +842,35 @@ static void treemap_pane(App *app, AppState *st, const ProjectAPI *api,
     }
 
     int hidden_bar_h = (st->hidden_count > 0) ? 28 : 0;
-    int hdr_h = 30, readout_h = 26;
+    int hdr_h = 32, readout_h = 26;
     int cx = x + 4;
     int cy = y + hdr_h + hidden_bar_h + 4;
     int cw = Max(1, width - 8);
     int ch = Max(1, height - hdr_h - hidden_bar_h - readout_h - 8);
-    tm_rebuild_layout(v, st, st->treemap_zoom, live_metric, live_color,
+    tm_rebuild_layout(app, v, st, st->treemap_zoom, live_metric, live_color,
                       st->hide_wrappers, st->hide_binaries, cx, cy, cw, ch);
     st->treemap_tiles = g_tm.tile_count;
 
     int is_preview = (live_metric != st->metric) || (live_color != st->color_mode);
     char total_buf[48];
     tm_format_metric((unsigned)g_tm.root_total, live_metric, total_buf, sizeof(total_buf));
-    UIWidget *summary = ui_label(app, "tm_summary", "%d files  |  %s%s%s",
+    UIWidget *summary = ui_label(app, "tm_summary", "%d files  \xc2\xb7  %s%s%s",
                                  g_tm.file_count, total_buf,
                                  is_preview ? "  [preview]" : "",
                                  v->tree_truncated ? "  [capped]" : "");
     summary->width = ui_text_size();
     summary->height = ui_px(24);
-    summary->padding = 4;
+    summary->padding = 6;
     summary->color = is_preview ? (mu_Color){145, 198, 252, 255} : MUTED_FG;
     ui_end(app);
 
-    /* 1b. Hidden directories restore bar (only visible when >= 1 directory is hidden). */
+    /* 1b. Hidden items restore bar (only visible when >= 1 item is hidden). */
     if (st->hidden_count > 0) {
         band(app, "tm_hidden_bar", hidden_bar_h, 3);
         UIWidget *hlbl = ui_label(app, "tm_hlbl", "Hidden:");
         hlbl->width = ui_text_size();
         hlbl->height = ui_px(22);
-        hlbl->padding = 3;
+        hlbl->padding = 4;
         hlbl->color = MUTED_FG;
 
         int hcnt = Clamp(0, st->hidden_count, TM_HIDDEN_MAX);
@@ -812,10 +884,11 @@ static void treemap_pane(App *app, AppState *st, const ProjectAPI *api,
             StrBuf kb = sb_from_buf(key, sizeof(key));
             sb_cstr(&kb, "tm_unhide_");
             sb_u64(&kb, (U64)(U32)hnode);
-            UIWidget *chip = ui_button(app, key, "%s%s x", hname, is_dir ? "/" : "");
+            UIWidget *chip = ui_button(app, key, "%s%s  \xc3\x97", hname, is_dir ? "/" : "");
             chip->width = ui_text_size();
             chip->height = ui_px(22);
-            chip->padding = 3;
+            chip->padding = 6;
+            chip->flags |= UI_RAISED;
             chip->background = EDGE_BG;
             chip->color = LIGHT_FG;
             if (st->modal) chip->flags |= UI_DISABLED;
@@ -826,7 +899,8 @@ static void treemap_pane(App *app, AppState *st, const ProjectAPI *api,
         UIWidget *show_all = ui_button(app, "tm_show_all", "Show all");
         show_all->width = ui_text_size();
         show_all->height = ui_px(22);
-        show_all->padding = 3;
+        show_all->padding = 7;
+        show_all->flags |= UI_RAISED;
         show_all->background = EDGE_BG;
         show_all->color = LIGHT_FG;
         if (st->modal) show_all->flags |= UI_DISABLED;
@@ -920,15 +994,17 @@ static void treemap_pane(App *app, AppState *st, const ProjectAPI *api,
         tm_format_metric(in->bytes, METRIC_BYTES, btxt, sizeof(btxt));
         unsigned mval = tm_node_metric(in, live_metric);
         int pct10 = (g_tm.root_total > 0.0) ? (int)((F64)mval * 1000.0 / g_tm.root_total + 0.5) : 0;
-        UIWidget *info = ui_label(app, "tm_info", " %s%s   |   %u lines, %u code, %u stmts, %s   (%d.%d%%)",
+        UIWidget *info = ui_label(app, "tm_info", " %s%s   \xc2\xb7   %u lines  \xc2\xb7  %u code  \xc2\xb7  %u stmts  \xc2\xb7  %s   (%d.%d%%)",
                                   rpath, in->is_dir ? "/" : "",
                                   in->lines, in->code_lines, in->statements, btxt,
                                   pct10 / 10, pct10 % 10);
-        style(info, 0, readout_h, 4, PANEL_BG);
+        style(info, 0, readout_h, 6, PANEL_BG);
+        info->flags |= UI_ELLIPSIS;
         info->color = g_tm.hover_node >= 0 ? LIGHT_FG : MUTED_FG;
     } else {
-        UIWidget *hint = ui_label(app, "tm_info", " Click folder: zoom  |  Right-click / H: hide file/folder  |  Shift+RClick: hide parent dir  |  Mouse Back/Fwd: history");
-        style(hint, 0, readout_h, 4, PANEL_BG);
+        UIWidget *hint = ui_label(app, "tm_info", " Click folder: zoom  \xc2\xb7  Right-click / H: hide file/folder  \xc2\xb7  Shift+RClick: hide parent dir  \xc2\xb7  Mouse Back/Fwd: history");
+        style(hint, 0, readout_h, 6, PANEL_BG);
+        hint->flags |= UI_ELLIPSIS;
         hint->color = MUTED_FG;
     }
     ui_end(app);

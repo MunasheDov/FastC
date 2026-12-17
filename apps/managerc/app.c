@@ -3,11 +3,15 @@
 #include "app_state.h"
 
 
-#define PANEL_BG (mu_Color){19,22,28,255}
-#define EDGE_BG (mu_Color){48,54,65,255}
-#define ACTIVE_BG (mu_Color){32,76,139,255}
-#define MUTED_FG (mu_Color){151,163,181,255}
-#define LIGHT_FG (mu_Color){227,233,242,255}
+#define CHROME_BG (mu_Color){30,35,44,255}
+#define PANEL_BG  (mu_Color){22,26,33,255}
+#define SUNKEN_BG (mu_Color){14,17,22,255}
+#define SEAM_BG   (mu_Color){44,51,63,255}
+#define EDGE_BG   (mu_Color){42,49,61,255}
+#define ACTIVE_BG (mu_Color){44,96,166,255}
+#define MUTED_FG  (mu_Color){148,160,178,255}
+#define DIM_FG    (mu_Color){98,109,126,255}
+#define LIGHT_FG  (mu_Color){230,235,242,255}
 
 void setup(App *app, AppState *st) {
     (void)st;
@@ -28,17 +32,36 @@ static void style(UIWidget *w, int width, int height, int pad, mu_Color bg) {
 
 static void band(App *app, const char *key, int height, int pad) {
     UIWidget *w = ui_row(app,key);
-    style(w,0,height,pad,PANEL_BG);
-    w->gap = 5;
+    style(w,0,height,pad,CHROME_BG);
+    w->gap = 6;
     ui_begin(app,w);
 }
 
 static int action(App *app, UIWidget *b, int width, int active, int disabled) {
-    style(b,width,26,5,EDGE_BG);
-    if (active) b->background = ACTIVE_BG;
-    if (disabled) b->flags |= UI_DISABLED;
+    style(b,width,24,8,active ? ACTIVE_BG : EDGE_BG);
+    b->flags |= UI_RAISED | UI_ELLIPSIS;
+    if (active) b->border = (mu_Color){84,142,216,255};
+    if (disabled) {
+        b->flags |= UI_DISABLED;
+        b->color = DIM_FG;
+    }
     return ui_clicked(app,b);
 }
+
+static void splitter_draw(App *app, mu_Rect b, void *data) {
+    int hot = *(int *)data;
+    app_rect(app, (F32)b.x, (F32)b.y, (F32)b.w, (F32)b.h, PANEL_BG);
+    int cx = b.x + b.w / 2;
+    mu_Color line = hot ? (mu_Color){82, 146, 224, 255} : SEAM_BG;
+    app_rect(app, (F32)cx, (F32)b.y, hot ? 2.0f : 1.0f, (F32)b.h, line);
+    /* Subtle classic desktop grip dots at vertical center. */
+    int mid_y = b.y + b.h / 2;
+    mu_Color dot = hot ? (mu_Color){164, 206, 250, 255} : (mu_Color){74, 84, 100, 255};
+    for (int i = -2; i <= 2; ++i) {
+        app_rect(app, (F32)(cx - 1), (F32)(mid_y + i * 5), 2.0f, 2.0f, dot);
+    }
+}
+static int g_div1_hot, g_div2_hot;
 
 static int pressed(App *app, int key) {
     return key_went_down(&app->input,key) || key_repeat(&app->input,key);
@@ -58,8 +81,8 @@ static int basename_at(String8 s) {
     return i;
 }
 
-enum { Bar = 16, Divider = 8, FilesDrag = 1, SourceDrag, SplitDrag, SelectDrag, SourceSplitDrag };
-typedef struct { int top, size; } Thumb;
+enum { Bar = 12, Divider = 8, FilesDrag = 1, SourceDrag, SplitDrag, SelectDrag, SourceSplitDrag };
+typedef struct { int top, size, hot; } Thumb;
 
 static Thumb scroll(App *app, AppState *st, int id, int right, int y, int view,
                     int total, int pitch, int hovered, int *offset, float *px, float *velocity) {
@@ -90,15 +113,19 @@ static Thumb scroll(App *app, AppState *st, int id, int right, int y, int view,
     pos = Clamp(0.f,pos,(float)limit);
     *offset = (int)pos/pitch;
     *px = pos-*offset*pitch;
-    return (Thumb){limit ? (int)(travel*pos/limit+.5f) : 0,size};
+    int over_bar = hovered && my >= 0 && my < view && app->input.mouse_x >= right - Bar;
+    return (Thumb){limit ? (int)(travel*pos/limit+.5f) : 0, size, (st->drag == id) || over_bar};
 }
 
 static void scrollbar(App *app, Thumb t) {
     UIWidget *track = ui_column(app,"track");
-    style(track,Bar,0,0,EDGE_BG);
+    style(track,Bar,0,2,SUNKEN_BG);
+    track->border = (mu_Color){34,40,50,255};
     ui_begin(app,track);
     if (t.top) ui_column(app,"before")->height = ui_px(t.top);
-    style(ui_column(app,"thumb"),0,t.size,0,MUTED_FG);
+    UIWidget *thumb = ui_column(app,"thumb");
+    style(thumb,0,Max(16,t.size-4),0,t.hot ? (mu_Color){108,122,144,255} : (mu_Color){68,78,94,255});
+    thumb->radius = 3.5f;
     ui_end(app);
 }
 
@@ -106,11 +133,12 @@ static void files(App *app, AppState *st, const ProjectAPI *api, int width, int 
     const ProjectView *v = api->view;
     int locked = st->modal;
     String8 dir = str8_cstring(v->directory);
-    band(app,"navigation",34,4);
+    band(app,"navigation",32,4);
     int root = action(app,ui_button(app,"root","Root"),48,0,locked);
-    int up = action(app,ui_button(app,"up","Up"),33,0,locked);
+    int up = action(app,ui_button(app,"up","Up"),36,0,locked);
     UIWidget *cwd = ui_label(app,"dir","/%s",v->directory);
-    style(cwd,0,26,5,PANEL_BG);
+    style(cwd,0,24,6,CHROME_BG);
+    cwd->flags |= UI_ELLIPSIS;
     cwd->color = MUTED_FG;
     ui_end(app);
     int count = v->entry_count;
@@ -151,11 +179,12 @@ static void files(App *app, AppState *st, const ProjectAPI *api, int width, int 
         if (dir.size) { sb_str8(&buf,dir); sb_char(&buf,'/'); }
         sb_cstr(&buf,name);
         int selected = !folder && cstr_match(path,v->selected);
-        UIWidget *b = ui_button(app,path,"%s %s",folder ? " >" : "   ",name);
-        style(b,0,24,4,PANEL_BG);
-        if (folder) b->color = (mu_Color){139,193,255,255};
-        if (i == st->cursor) b->background = EDGE_BG;
-        if (selected) b->background = ACTIVE_BG;
+        UIWidget *b = ui_button(app,path,"%s %s",folder ? "\xe2\x96\xb8" : "  ",name);
+        style(b,0,24,6,PANEL_BG);
+        b->flags |= UI_ELLIPSIS;
+        if (folder) b->color = (mu_Color){142,196,248,255};
+        if (i == st->cursor) b->background = (mu_Color){34,40,51,255};
+        if (selected) { b->background = ACTIVE_BG; b->color = (mu_Color){244,248,255,255}; }
         if (locked) b->flags |= UI_DISABLED;
         if (ui_clicked(app,b) || (activate && i == st->cursor && (folder || !pressed(app,KEY_RIGHT)))) {
             send_path(api,folder ? "cd " : "select ",sb_str(&buf));
@@ -196,7 +225,7 @@ static void sync_tokens(AppState *st, const ProjectView *v) {
 void draw(App *app, AppState *st) {
     const ProjectAPI *api = app->host ? app->host->project : 0;
     UIWidget *root = ui_column(app,"manager");
-    style(root,0,0,0,EDGE_BG);
+    style(root,0,0,0,SEAM_BG);
     root->gap = 1;
     ui_begin(app,root);
     if (!api || !api->view || !api->request) {
@@ -219,33 +248,34 @@ void draw(App *app, AppState *st) {
             st->nav_pos = 0;
         }
     }
-    band(app,"toolbar",36,5);
-    int open = action(app,ui_button(app,"open","Open   Ctrl+O"),112,1,st->modal);
-    int recent = action(app,ui_button(app,"recent","Recent"),65,0,st->modal);
+    band(app,"toolbar",36,6);
+    int open = action(app,ui_button(app,"open","Open  Ctrl+O"),108,1,st->modal);
+    int recent = action(app,ui_button(app,"recent","Recent"),64,0,st->modal);
     UIWidget *path = ui_label(app,"root","%s",v->root);
-    style(path,0,26,5,PANEL_BG);
+    style(path,0,24,6,CHROME_BG);
+    path->flags |= UI_ELLIPSIS;
     path->color = MUTED_FG;
     UIWidget *clbl = ui_label(app,"color_lbl","Color");
     clbl->width = ui_text_size();
-    clbl->height = ui_px(26);
-    clbl->padding = 5;
+    clbl->height = ui_px(24);
+    clbl->padding = 4;
     clbl->color = MUTED_FG;
     S32 live_color = st->color_mode;
     UIWidget *cdd = ui_dropdown(app,"color_mode",&st->color_mode,&live_color,COLOR_LABELS,COLOR_MODE_COUNT);
-    style(cdd,112,26,5,EDGE_BG);
+    style(cdd,112,24,8,EDGE_BG);
     if (st->modal) cdd->flags |= UI_DISABLED;
     st->preview_color = live_color;
     UIWidget *mlbl = ui_label(app,"metric_lbl","Metric");
     mlbl->width = ui_text_size();
-    mlbl->height = ui_px(26);
-    mlbl->padding = 5;
+    mlbl->height = ui_px(24);
+    mlbl->padding = 4;
     mlbl->color = MUTED_FG;
     S32 live_metric = st->metric;
     UIWidget *mdd = ui_dropdown(app,"metric",&st->metric,&live_metric,METRIC_LABELS,METRIC_COUNT);
-    style(mdd,126,26,5,EDGE_BG);
+    style(mdd,126,24,8,EDGE_BG);
     if (st->modal) mdd->flags |= UI_DISABLED;
     st->preview_metric = live_metric;
-    int toggle_src = action(app,ui_button(app,"source_toggle",st->show_source ? "Source: On" : "Source"),92,st->show_source,st->modal);
+    int toggle_src = action(app,ui_button(app,"source_toggle",st->show_source ? "Source: On" : "Source"),90,st->show_source,st->modal);
     ui_end(app);
 
     if (!st->modal && (toggle_src || (key_is_held(&app->input,KEY_CTRL) && key_went_down(&app->input,'e')))) {
@@ -332,7 +362,7 @@ void draw(App *app, AppState *st) {
     }
 
     UIWidget *body = ui_row(app,"workspace");
-    style(body,0,0,0,EDGE_BG);
+    style(body,0,0,0,SEAM_BG);
     body->gap = 0;
     if (st->modal) body->flags |= UI_DISABLED;
     ui_begin(app,body);
@@ -341,7 +371,11 @@ void draw(App *app, AppState *st) {
     ui_begin(app,left);
     files(app,st,api,split,height,inside && mx >= 10 && mx < div1_x);
     ui_end(app);
-    style(ui_column(app,"divider"),Divider,0,0,divider || st->drag == SplitDrag ? ACTIVE_BG : EDGE_BG);
+    g_div1_hot = divider || st->drag == SplitDrag;
+    UIWidget *div1 = ui_column(app,"divider");
+    style(div1,Divider,0,0,PANEL_BG);
+    div1->custom_draw = splitter_draw;
+    div1->draw_data = &g_div1_hot;
 
     UIWidget *center = ui_column(app,"treemap");
     style(center,st->show_source ? tm_w : 0,0,0,PANEL_BG);
@@ -350,9 +384,13 @@ void draw(App *app, AppState *st) {
     ui_end(app);
 
     if (st->show_source) {
-        style(ui_column(app,"source_divider"),Divider,0,0,divider2 || st->drag == SourceSplitDrag ? ACTIVE_BG : EDGE_BG);
+        g_div2_hot = divider2 || st->drag == SourceSplitDrag;
+        UIWidget *div2 = ui_column(app,"source_divider");
+        style(div2,Divider,0,0,PANEL_BG);
+        div2->custom_draw = splitter_draw;
+        div2->draw_data = &g_div2_hot;
         UIWidget *right = ui_column(app,"source");
-        style(right,0,0,0,(mu_Color){12,14,18,255});
+        style(right,0,0,0,SUNKEN_BG);
         ui_begin(app,right);
         int src_left = 10+split+Divider+tm_w+Divider;
         source(app,st,v,src_w,height,inside && mx >= src_left && mx < width-10);
@@ -360,12 +398,15 @@ void draw(App *app, AppState *st) {
     }
     ui_end(app);
     band(app,"footer",24,0);
-    UIWidget *status = ui_label(app,"status"," %s",*v->status ? v->status : "Ctrl+E  Source   |   Ctrl+F  Find   |   Right-click / H  Hide file/folder (Shift: parent dir)   |   Mouse Back/Fwd  History");
-    style(status,0,24,4,PANEL_BG);
+    UIWidget *status = ui_label(app,"status"," %s",*v->status ? v->status : "Ctrl+E Source  \xc2\xb7  Ctrl+F Find  \xc2\xb7  Right-click / H Hide tile (Shift: folder)  \xc2\xb7  Mouse Back/Fwd History");
+    style(status,0,24,6,CHROME_BG);
+    status->flags |= UI_ELLIPSIS;
     status->color = MUTED_FG;
     UIWidget *rev = ui_label(app,"revision","rev %llu  ",v->revision);
-    rev->padding = 4;
-    rev->color = MUTED_FG;
+    rev->width = ui_text_size();
+    rev->height = ui_px(24);
+    rev->padding = 6;
+    rev->color = DIM_FG;
     ui_end(app);
     if (st->modal) dialog(app,st,api);
     ui_end(app);
