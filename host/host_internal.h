@@ -33,6 +33,7 @@
 
 typedef struct {
     int   active;
+    int   reported;
     int   is_runtime_crash;
     int   failed_gen;
     int   kept_gen;
@@ -268,6 +269,12 @@ void  jit_eval_c_snippet(const char *snippet, FILE *reply, FrameInput *in, Input
 void  jit_shutdown_all(void);
 const char *jit_last_error(void);
 int   jit_total_gens(void);
+
+/* ---- ui.c widget inspection (live layout queries for agents/tests) ---- */
+int   fastc_widget_count(const App *a);
+int   fastc_widget_at(const App *a, int idx, const char **name, const char **label,
+                      mu_Rect *rect, mu_Rect *clip, U32 *flags);
+int   fastc_find_widget_center(const App *a, const char *query, int *out_x, int *out_y);
 
 /* ---- cmd_core.c help/usage (transport-neutral) ---- */
 void  ctl_write_help(FILE *out, const char *topic);

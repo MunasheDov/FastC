@@ -27,6 +27,7 @@ void ctl_write_help(FILE *out, const char *topic) {
             "  step <N> [dt_ms]              Run N deterministic frames immediately (default dt=16.67ms)\n"
             "  eval <C snippet>              Only --no-split; use probe set for split observers\n"
             "  input click <x> <y>           Inject left mouse click (went_down+went_up) at window coordinates\n"
+            "  input click-widget <key|lbl>  Resolve live widget center by key or label and inject left click\n"
             "  input mousedown|mouseup <x> <y> Inject left mouse press / release (held state persists)\n"
             "  input scroll <dx> <dy>        Inject scroll wheel delta (also forwarded to microui)\n"
             "  input key|keydown|keyup <k>   Inject key tap, hold, or release (left,right,up,down,pageup,pagedown,home,end,delete,space,enter,esc,backspace,tab,shift,ctrl,alt,a-z,0-9)\n"
@@ -42,7 +43,7 @@ void ctl_write_help(FILE *out, const char *topic) {
             "  fault                         Symbolized location, memory/signal analysis, source snippet, and backtrace\n"
             "  dump settings                 Desired title, text size and window size\n"
             "  dump input                    Marshal print of last completed FrameInput snapshot\n"
-            "  dump layout [all|text|rects]  Dump microui draw commands with exact pixel coords\n"
+            "  dump layout [all|text|rects|widgets] Dump draw commands or interactive widget keys/hitboxes\n"
             "  warnings                      Return latest async clang -Wall/-Wextra/-Wshadow/-Wconversion check\n"
             "  help <cmd>                    Detailed syntax and example for a single command\n"
             "END\n");
@@ -69,11 +70,11 @@ void ctl_write_help(FILE *out, const char *topic) {
     } else if (strcmp(topic, "fault") == 0) {
         fprintf(out, "OK cmd=fault\n  syntax: fault\n  reply:  OK fault none | OK fault kind=.. loc=file:line func=.. (+ msg, analysis, trigger, code snippet, symbolized backtrace)\nEND\n");
     } else if (strcmp(topic, "dump") == 0) {
-        fprintf(out, "OK cmd=dump\n  syntax: dump state [field] | dump settings | dump input | dump layout [all|text|rects]\n  example: dump layout text\nEND\n");
+        fprintf(out, "OK cmd=dump\n  syntax: dump state [field] | dump settings | dump input | dump layout [all|text|rects|widgets]\n  example: dump layout widgets\nEND\n");
     } else if (strcmp(topic, "probe") == 0) {
         fprintf(out, "OK cmd=probe\n  syntax: probe set <slot:0..7> <max_hits> <C statements returning B32> | probe list | probe clear [slot]\n  vars:   AppState *st, FrameInput *in, InputPrev prev, StrBuf *out (append hit text)\n  example: probe set 0 5 if (st->score > 1000) { sb_cstr(out, \"score high\"); return 1; }\nEND\n");
     } else if (strcmp(topic, "input") == 0) {
-        fprintf(out, "OK cmd=input\n  syntax: input click <x> <y> | input mousedown|mouseup <x> <y> | input scroll <dx> <dy> | input key|keydown|keyup <name> | input text <str>\n  example: input key left\nEND\n");
+        fprintf(out, "OK cmd=input\n  syntax: input click <x> <y> | input click-widget <key|label> | input mousedown|mouseup <x> <y> | input scroll <dx> <dy> | input key|keydown|keyup <name> | input text <str>\n  example: input click-widget increment\nEND\n");
     } else if (strcmp(topic, "audio_stats") == 0 || strcmp(topic, "audio_tone") == 0 || strcmp(topic, "audio_dump") == 0) {
         fprintf(out, "OK cmd=audio\n  syntax: audio_stats | audio_tone <hz> <ms> <vol> | audio_dump <path.wav>\nEND\n");
     } else if (strcmp(topic, "warnings") == 0) {
@@ -192,6 +193,37 @@ void ctl_print_cli_usage(FILE *fp) {
 }
 
 /* ---- Layout & State Dumps ---- */
+static void ctl_write_widget_dump(FILE *out) {
+    int total = fastc_widget_count(&g_rt.app);
+    int count = 0;
+    for (int i = 0; i < total; i++) {
+        mu_Rect clip; U32 flags = 0;
+        if (fastc_widget_at(&g_rt.app, i, NULL, NULL, NULL, &clip, &flags) &&
+            (flags & UI_INTERACTIVE) && clip.w > 0 && clip.h > 0) count++;
+    }
+    fprintf(out, "OK widgets=%d\n", count);
+    for (int i = 0; i < total; i++) {
+        const char *name = NULL, *label = NULL;
+        mu_Rect rect, clip; U32 flags = 0;
+        if (!fastc_widget_at(&g_rt.app, i, &name, &label, &rect, &clip, &flags)) continue;
+        if (!(flags & UI_INTERACTIVE) || clip.w <= 0 || clip.h <= 0) continue;
+        char safe[64];
+        size_t w = 0;
+        for (size_t k = 0; label && label[k] && w + 1 < sizeof(safe); k++) {
+            char ch = label[k];
+            if (ch == '"' || ch == '\n' || ch == '\r') ch = ' ';
+            safe[w++] = ch;
+        }
+        safe[w] = '\0';
+        int cx = clip.x + clip.w / 2;
+        int cy = clip.y + clip.h / 2;
+        fprintf(out, "WIDGET \"%s\" x=%d y=%d w=%d h=%d cx=%d cy=%d label=\"%s\"%s\n",
+                name ? name : "", clip.x, clip.y, clip.w, clip.h, cx, cy, safe,
+                (flags & UI_DISABLED) ? " disabled=1" : "");
+    }
+    fprintf(out, "END\n");
+}
+
 static void ctl_write_layout_dump(FILE *out, mu_Context *ctx, int mode) {
     int count = 0;
     mu_Command *cmd = NULL;
@@ -597,6 +629,15 @@ int cmd_execute_line(char *cmd_line, FILE *reply, FrameInput *in_template, Input
         ctl_write_layout_dump(reply, &g_rt.mu_ctx, 1);
     } else if (strcmp(cmd_line, "dump layout rects") == 0) {
         ctl_write_layout_dump(reply, &g_rt.mu_ctx, 2);
+    } else if (strcmp(cmd_line, "dump layout widgets") == 0) {
+        ctl_write_widget_dump(reply);
+    } else if (strncmp(cmd_line, "widget_rect ", 12) == 0) {
+        const char *q = cmd_line + 12;
+        int cx = 0, cy = 0;
+        if (fastc_find_widget_center(&g_rt.app, q, &cx, &cy))
+            fprintf(reply, "OK x=%d y=%d\n", cx, cy);
+        else
+            fprintf(reply, "ERR widget_not_found key=%s\n", q);
     } else if (strcmp(cmd_line, "dump settings") == 0) {
         const AppSettingsSnapshot *s = &g_rt.committed_settings;
         fprintf(reply, "OK settings\nwindow.title=%s\nwindow.size=%.9g,%.9g\ntext.size=%.9g\nEND\n",
@@ -616,43 +657,50 @@ int cmd_execute_line(char *cmd_line, FILE *reply, FrameInput *in_template, Input
             }
         }
         if (steps > 0) {
-            if (steps > 6000) steps = 6000; /* fast deterministic replay headroom */
-            if (dt_ms <= 0.0f) dt_ms = 16.6667f;
-            int crashed = 0;
-            FrameOutput last_out;
-            memset(&last_out, 0, sizeof(last_out));
-            for (int si = 0; si < steps; si++) {
-                FrameInput sin;
-                memset(&sin, 0, sizeof(sin));
-                input_prefill_frame(&sin, dt_ms * 0.001f);
-                InputPrev sprev = g_rt.has_prev_input ? (InputPrev)&g_rt.prev_input : NULL;
-                if (g_rt.split_mode) {
-                                FrameOutput so;
-                                if (host_supervisor_step(&sin, sprev, &so, &crashed) < 0) { last_out = so; break; }
-                                last_out = so;
-                            } else {
-                                last_out = jit_safe_step(sin, sprev, &crashed);
-                            }
-                if (!g_rt.split_mode) probe_fire_all(&sin, sprev, g_rt.history_total);
-                input_commit_frame(&sin);
-                if (crashed) break;
-            }
-            if (last_out.did_draw && !g_rt.headless) {
-                backend_present(&g_rt.mu_ctx, &last_out, g_rt.mouse_pos, g_rt.win_w, g_rt.win_h);
-            }
-            g_rt.force_redraw = 1;
-            if (crashed) {
-                char hdr[512];
-                snprintf(hdr, sizeof(hdr), "ERR runtime_crash gen=%d rolled_back_to=%d kind=%s loc=%s:%d func=%s tick=%llu",
-                         g_rt.overlay.failed_gen, g_rt.overlay.kept_gen,
-                         g_rt.overlay.kind[0] ? g_rt.overlay.kind : "fault",
-                         g_rt.overlay.src_file[0] ? g_rt.overlay.src_file : "?",
-                         g_rt.overlay.src_line,
-                         g_rt.overlay.func[0] ? g_rt.overlay.func : "?",
-                         (unsigned long long)g_rt.overlay.tick);
-                host_format_fault_report(reply, hdr);
+            if (g_rt.split_mode && !host_supervisor_alive() && g_rt.overlay.reported) {
+                fprintf(reply, "ERR guest_dead gen=%d loc=%s:%d (use \"fault\" for report or \"reload\" to respawn)\n",
+                        g_rt.overlay.failed_gen ? g_rt.overlay.failed_gen : g_rt.active_gen,
+                        g_rt.overlay.src_file[0] ? g_rt.overlay.src_file : "?",
+                        g_rt.overlay.src_line);
             } else {
-                fprintf(reply, "OK steps=%d dt_ms=%.2f\n", steps, dt_ms);
+                if (steps > 6000) steps = 6000; /* fast deterministic replay headroom */
+                if (dt_ms <= 0.0f) dt_ms = 16.6667f;
+                int crashed = 0;
+                FrameOutput last_out;
+                memset(&last_out, 0, sizeof(last_out));
+                for (int si = 0; si < steps; si++) {
+                    FrameInput sin;
+                    memset(&sin, 0, sizeof(sin));
+                    input_prefill_frame(&sin, dt_ms * 0.001f);
+                    InputPrev sprev = g_rt.has_prev_input ? (InputPrev)&g_rt.prev_input : NULL;
+                    if (g_rt.split_mode) {
+                                    FrameOutput so;
+                                    if (host_supervisor_step(&sin, sprev, &so, &crashed) < 0) { last_out = so; break; }
+                                    last_out = so;
+                                } else {
+                                    last_out = jit_safe_step(sin, sprev, &crashed);
+                                }
+                    if (!g_rt.split_mode) probe_fire_all(&sin, sprev, g_rt.history_total);
+                    input_commit_frame(&sin);
+                    if (crashed) break;
+                }
+                if (last_out.did_draw && !g_rt.headless) {
+                    backend_present(&g_rt.mu_ctx, &last_out, g_rt.mouse_pos, g_rt.win_w, g_rt.win_h);
+                }
+                g_rt.force_redraw = 1;
+                if (crashed) {
+                    char hdr[512];
+                    snprintf(hdr, sizeof(hdr), "ERR runtime_crash gen=%d rolled_back_to=%d kind=%s loc=%s:%d func=%s tick=%llu",
+                             g_rt.overlay.failed_gen, g_rt.overlay.kept_gen,
+                             g_rt.overlay.kind[0] ? g_rt.overlay.kind : "fault",
+                             g_rt.overlay.src_file[0] ? g_rt.overlay.src_file : "?",
+                             g_rt.overlay.src_line,
+                             g_rt.overlay.func[0] ? g_rt.overlay.func : "?",
+                             (unsigned long long)g_rt.overlay.tick);
+                    host_format_fault_report(reply, hdr);
+                } else {
+                    fprintf(reply, "OK steps=%d dt_ms=%.2f\n", steps, dt_ms);
+                }
             }
         }
     } else if (g_rt.split_mode && !g_rt.is_guest && strncmp(cmd_line, "probe ", 6) == 0 &&
@@ -744,6 +792,47 @@ int cmd_execute_line(char *cmd_line, FILE *reply, FrameInput *in_template, Input
             fprintf(reply, "OK mouseup=%d,%d\n", cx, cy);
         } else {
             fprintf(reply, "ERR bad_args cmd=input_mouseup expected=\"input mouseup <x:int> <y:int>\" hint=\"help input\"\n");
+        }
+    } else if (strncmp(cmd_line, "input click-widget ", 19) == 0) {
+        const char *raw = cmd_line + 19;
+        while (*raw == ' ' || *raw == '\t') raw++;
+        char key[128] = "";
+        size_t len = strlen(raw);
+        while (len > 0 && (raw[len - 1] == ' ' || raw[len - 1] == '\t')) len--;
+        if (len >= 2 && raw[0] == '"' && raw[len - 1] == '"') { raw++; len -= 2; }
+        if (len >= sizeof(key)) len = sizeof(key) - 1;
+        memcpy(key, raw, len);
+        key[len] = '\0';
+        if (!key[0]) {
+            fprintf(reply, "ERR bad_args cmd=input_click_widget expected=\"input click-widget <key|label>\" hint=\"dump layout widgets\"\n");
+        } else if (g_rt.split_mode && !host_supervisor_alive()) {
+            fprintf(reply, "ERR guest_dead gen=%d loc=%s:%d (use \"fault\" for report or \"reload\" to respawn)\n",
+                    g_rt.overlay.failed_gen ? g_rt.overlay.failed_gen : g_rt.active_gen,
+                    g_rt.overlay.src_file[0] ? g_rt.overlay.src_file : "?",
+                    g_rt.overlay.src_line);
+        } else {
+            int cx = 0, cy = 0, found = 0;
+            if (g_rt.split_mode) {
+                char pkt[160], rbuf[256];
+                snprintf(pkt, sizeof(pkt), "widget_rect %s", key);
+                if (host_supervisor_rpc(pkt, rbuf, sizeof(rbuf)) && sscanf(rbuf, "OK x=%d y=%d", &cx, &cy) == 2)
+                    found = 1;
+            } else {
+                found = fastc_find_widget_center(&g_rt.app, key, &cx, &cy);
+            }
+            if (found) {
+                g_rt.mouse_pos.x = (float)cx;
+                g_rt.mouse_pos.y = (float)cy;
+                mu_input_mousemove(&g_rt.mu_ctx, cx, cy);
+                mu_input_mousedown(&g_rt.mu_ctx, cx, cy, MU_MOUSE_LEFT);
+                mu_input_mouseup(&g_rt.mu_ctx, cx, cy, MU_MOUSE_LEFT);
+                g_rt.pending_mouse_down |= (1u << MOUSE_BUTTON_LEFT);
+                g_rt.pending_mouse_up |= (1u << MOUSE_BUTTON_LEFT);
+                g_rt.force_redraw = 1;
+                fprintf(reply, "OK click_widget=%s pos=%d,%d\n", key, cx, cy);
+            } else {
+                fprintf(reply, "ERR widget_not_found key=%s hint=\"dump layout widgets\"\n", key);
+            }
         }
     } else if (strncmp(cmd_line, "input click ", 12) == 0) {
         int cx = 0, cy = 0;

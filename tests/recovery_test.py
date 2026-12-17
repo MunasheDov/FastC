@@ -162,6 +162,9 @@ def crash(directory, split):
             assert 'region=AppState (32B)' in reply and 'last_field=values[2]' in reply, reply
             assert '#0 draw() at ' in reply and 'app.c:15' in reply, reply
             assert 'guest_run' not in reply, reply
+            # Subsequent step while Guest is already dead returns a terse 1-line error (no duplicate dump).
+            dead_reply = h.command('step 1')
+            assert dead_reply.startswith('ERR guest_dead') and 'code:' not in dead_reply, dead_reply
             assert 'hint=fault' in h.ok('status')
             fault_reply = h.ok('fault')
             assert 'OK fault kind=bounds' in fault_reply and 'app.c:15' in fault_reply, fault_reply
@@ -275,6 +278,36 @@ def fault_diagnostics(directory):
         assert '>    4 |' in reply, reply
         assert '#0 deref_null() at ' in reply and 'app.c:4' in reply, reply
         assert '#1 draw() at ' in reply and 'app.c:8' in reply, reply
+    finally:
+        h.close()
+
+    # 4) dump layout widgets + input click-widget tracks shifting button layouts cleanly.
+    src_widget = (
+        '#include "fastc.h"\n'
+        '#include "app_state.h"\n'
+        'void draw(App *app, AppState *st) {\n'
+        '    UIWidget *root = ui_column(app, "root");\n'
+        '    ui_begin(app, root);\n'
+        '    for (int i = 0; i < st->count; i++) {\n'
+        '        char k[8] = {\'p\', (char)(\'0\' + i), 0};\n'
+        '        ui_label(app, k, "Line %d", i);\n'
+        '    }\n'
+        '    if (ui_clicked(app, ui_button(app, "bump", "Bump %d", st->count))) st->count++;\n'
+        '    ui_end(app);\n'
+        '}\n'
+    )
+    (directory / 'app.c').write_text(src_widget)
+    h = Host(directory, split=True, bounds=True)
+    try:
+        h.ok('step 1')
+        w = h.ok('dump layout widgets')
+        assert 'WIDGET "bump"' in w and 'label="Bump 0"' in w, w
+        for expected in (1, 2, 3):
+            r = h.ok('input click-widget bump')
+            assert 'OK click_widget=bump' in r, r
+            h.ok('step 1')
+            assert f'count = {expected}' in h.ok('dump state')
+        assert 'ERR widget_not_found' in h.command('input click-widget nonexistent')
     finally:
         h.close()
         (directory / 'app_state.h').write_text(STATE)

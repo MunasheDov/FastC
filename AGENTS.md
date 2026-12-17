@@ -1,0 +1,54 @@
+# FastC Agent Quickstart
+
+FastC runs editable C apps (`apps/<name>/app.c` + `app_state.h`) inside an isolated split-mode Guest supervised by the Host (`bin/fastc`). Bounds traps and fatal signals kill only the Guest; the Host stays alive and emits symbolized diagnostics (file, line, memory/signal analysis, 5-line code snippet, and module call stack).
+
+## 1. Build (only after Host/platform edits, not app edits)
+```bash
+make fastc
+```
+
+## 2. Drive an app headlessly over stdio (fast, deterministic, never hangs)
+Send newline-separated commands (or `;`-batched on one line) and finish with `host_stop`. Each command reply ends with `END`:
+```bash
+printf "step 1\ndump layout text\nhost_stop\n" | ./bin/fastc --app apps/demo --headless --no-watch --stdio 2>/dev/null
+```
+Notes:
+- Always pass `--headless --no-watch --stdio` for scripted inspection/testing.
+- Keep stderr (`2>&1` or a log file) only if you need `COMPILE_OK`/`GUEST_CRASH` status lines; all command replies go to stdout.
+- To keep one Host alive across edits, run `./bin/fastc --app apps/<name> --headless --no-watch --stdio` in a background process (or pipe), edit `app.c`, then send `reload` (which recompiles and respawns if the Guest died) instead of restarting the Host.
+
+## 3. Core commands
+| Command | Purpose |
+| :--- | :--- |
+| `step <N> [dt_ms]` | Run `N` deterministic frames (default `16.67` ms). On crash, returns `ERR runtime_crash` with full symbolized report (subsequent `step` while dead returns a 1-line `ERR guest_dead`). |
+| `dump layout widgets` | Print interactive widget keys, exact hitboxes (`x y w h`), centers (`cx cy`), and labels. Prefer this over `dump layout text` for clicking. |
+| `dump layout text` | Print rendered text labels with `x y` pixel coords. |
+| `input click-widget <key\|label>` | Resolve a live interactive widget's current center by key or label and queue a left click (immune to layout shifts; fires on next `step 1`). |
+| `input click <x> <y>` | Queue left mouse click at explicit pixel coords (fires on next `step 1`). |
+| `input key <name>` | Queue key tap (`a-z`, `0-9`, `enter`, `esc`, `tab`, `space`, `left`/`right`/`up`/`down`, `ctrl`, `shift`). |
+| `fault` | Print the active fault report (symbolized `file:line`, `analysis`, `trigger`, 5-line `code`, `bt`, `next`). Not needed if `step` just printed `ERR runtime_crash`. |
+| `inspect state` | Read Host's last committed `AppState` even after Guest death (no Guest IPC). |
+| `dump state [field]` | Print live `AppState` fields (requires live Guest). |
+| `diff state` | Show fields changed between the last two committed ticks. |
+| `reload` | Recompile `app.c`/`app_state.h` and migrate state (or respawn & replay if Guest crashed). |
+| `guest_restart` | Respawn Guest from latest snapshot and replay recorded inputs. |
+| `status` | Liveness, `gen`, `committed_tick`, `overlay`, `hint=fault`. |
+| `host_stop` | Graceful shutdown. |
+| `help` / `help <cmd>` | Discover any other command (`timeline`, `probe`, `warnings`, `project`). |
+
+## 4. Fast debug loop (minimal tokens)
+1. Discover widget keys once: `step 1; dump layout widgets`.
+2. Trigger the action by key: `input click-widget increment; step 1` (repeat as needed — tracks moving layouts automatically).
+3. On crash, read `ERR runtime_crash` directly (no need to also call `fault`):
+   - `loc=file:line` and `code:` (`>`) pinpoint the exact crashing line.
+   - `analysis:` decodes bounds region/size/overshoot/`AppState` field or signal `si_code`/NULL offset.
+   - `bt:` lists the symbolized module call stack (`#0 callee -> #1 caller`).
+4. Fix the root cause in `apps/<name>/app.c` (and `app_state.h` if needed; keep `AppState` flat and pointer-free, inline fields <= 256 bytes).
+5. Re-run the exact failing input sequence to verify no crash and expected `dump state` output.
+
+## 5. Guest rules & verification
+- Apps define flat POD `AppState` in `app_state.h`, plus optional `setup(App *, AppState *)` and required `draw(App *, AppState *)` in `app.c` (`#include "fastc.h"`).
+- `ui_clicked` fires on press. Use `undo_push(app, ptr, size)` before mutating `AppState`.
+- `make test-modules` tests `apps/demo` across two generations with a fixed click at `(50, 70)` on `+ Increment` (keep the `+ Increment` button covering `(50, 70)`).
+- Full test suite: `make test-ui test-render test-recovery test-project test-modules`.
+- Deeper docs (only if needed): `docs/WORKFLOW.md`, `docs/RECOVERY_CONTRACT.md`, `include/fastc.h`.

@@ -12,6 +12,7 @@
 typedef struct UINode {
     UIWidget w;
     unsigned long long key;
+    char name[64];
     int parent, row, textbox, floating;
     int first_child, last_child, next_sibling;
     F32 natural[2];
@@ -19,7 +20,13 @@ typedef struct UINode {
     UISignal signal;
     F32 progress;
 } UINode;
-typedef struct { unsigned long long key; mu_Rect rect, clip; U32 flags; } UICache;
+typedef struct {
+    unsigned long long key;
+    mu_Rect rect, clip;
+    U32 flags;
+    char name[64];
+    char label[64];
+} UICache;
 typedef struct {
     U8 *state, *data;
     usize size, capacity, cursor, end, used;
@@ -100,6 +107,7 @@ static UINode *build(App *app, const char *key, int row, int interactive) {
     parent->last_child=index;
     n->parent=u->parent; n->row=row; n->progress=-1;
     n->key=hash_key(u->nodes[u->parent].key,key);
+    if(key) { size_t kl=strnlen(key,sizeof(n->name)-1); memcpy(n->name,key,kl); n->name[kl]='\0'; }
     n->w.width=row>=0?ui_children_size():ui_text_size();
     n->w.height=row>=0?ui_children_size():ui_text_size();
     n->w.gap=6; n->w.padding=interactive?6:0;
@@ -307,6 +315,9 @@ FrameOutput fastc_end(App *a) {
         UINode *n=&u->nodes[i];
         if(n->floating!=layer) continue;
         UICache *c=&u->previous[u->previous_count++]; c->key=n->key; c->rect=n->rect; c->clip=n->clip; c->flags=n->w.flags;
+        memcpy(c->name,n->name,sizeof(c->name));
+        c->label[0]='\0';
+        if(n->w.text && *n->w.text) { size_t tl=strnlen(n->w.text,sizeof(c->label)-1); memcpy(c->label,n->w.text,tl); c->label[tl]='\0'; }
         if(n->w.flags&UI_DISABLED) { if(u->active==n->key) u->active=0; if(u->focus==n->key) u->focus=0; }
         if(n->signal.hovered && !(n->w.flags&UI_DISABLED)) out.want_hand_cursor=1;
         if(!ctx || n->clip.w<=0 || n->clip.h<=0) continue;
@@ -337,4 +348,39 @@ FrameOutput fastc_end(App *a) {
     if(!u->undo.owner && !mouse_button_is_held(&a->input,MOUSE_BUTTON_LEFT)) undo_commit(a);
     u->screen_w=a->input.screen_w; u->screen_h=a->input.screen_h;
     return out;
+}
+
+int fastc_widget_count(const App *a) {
+    return (a && a->ui) ? a->ui->previous_count : 0;
+}
+
+int fastc_widget_at(const App *a, int idx, const char **name, const char **label,
+                    mu_Rect *rect, mu_Rect *clip, U32 *flags) {
+    if (!a || !a->ui || idx < 0 || idx >= a->ui->previous_count) return 0;
+    const UICache *c = &a->ui->previous[idx];
+    if (name)  *name  = c->name;
+    if (label) *label = c->label;
+    if (rect)  *rect  = c->rect;
+    if (clip)  *clip  = c->clip;
+    if (flags) *flags = c->flags;
+    return 1;
+}
+
+int fastc_find_widget_center(const App *a, const char *query, int *out_x, int *out_y) {
+    if (!a || !a->ui || !query || !query[0]) return 0;
+    const UIStorage *u = a->ui;
+    for (int pass = 0; pass < 2; pass++) {
+        for (int i = u->previous_count - 1; i >= 0; i--) {
+            const UICache *c = &u->previous[i];
+            if (!(c->flags & UI_INTERACTIVE) || (c->flags & UI_DISABLED)) continue;
+            if (c->clip.w <= 0 || c->clip.h <= 0) continue;
+            const char *cand = pass == 0 ? c->name : c->label;
+            if (cand[0] && strcmp(cand, query) == 0) {
+                if (out_x) *out_x = c->clip.x + c->clip.w / 2;
+                if (out_y) *out_y = c->clip.y + c->clip.h / 2;
+                return 1;
+            }
+        }
+    }
+    return 0;
 }

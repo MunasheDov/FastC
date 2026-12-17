@@ -1253,7 +1253,8 @@ static void format_trigger_context(U64 tick, char *out, size_t cap) {
 }
 
 void host_format_fault_report(FILE *out, const char *header_line) {
-    const CrashOverlay *ov = &g_rt.overlay;
+    CrashOverlay *ov = &g_rt.overlay;
+    ov->reported = 1;
     if (header_line && header_line[0]) fprintf(out, "%s\n", header_line);
     if (ov->raw_msg[0]) fprintf(out, "  msg: %s\n", ov->raw_msg);
     else if (ov->summary[0]) fprintf(out, "  msg: %s\n", ov->summary);
