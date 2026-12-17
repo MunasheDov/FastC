@@ -288,3 +288,164 @@ S32 fastc_wrap_prefix(const char *src, const S32 *line_off, const S32 *line_cols
     line_prefix[nlines] = total;
     return total;
 }
+
+static U8 ascii_lower(U8 byte) {
+    return (byte >= 'A' && byte <= 'Z') ? (U8)(byte - 'A' + 'a') : byte;
+}
+
+static S32 is_word_separator(U8 byte) {
+    return byte == '/' || byte == '_' || byte == '-' || byte == '.' ||
+           byte == ' ' || byte == ':' || byte == '\\';
+}
+
+static S32 score_subsequence(const char *query, S32 query_length,
+                             const char *candidate, S32 candidate_length,
+                             S32 start_offset, S32 basename_offset) {
+    S32 query_index = 0;
+    while (query_index < query_length && query[query_index] == ' ') query_index++;
+    if (query_index >= query_length) return 1000 - candidate_length;
+
+    S32 score = 1000;
+    S32 previous_match = -1;
+    S32 streak = 0;
+    S32 candidate_index = start_offset;
+
+    while (query_index < query_length) {
+        U8 raw_query = (U8)query[query_index];
+        if (raw_query == ' ') {
+            query_index++;
+            streak = 0;
+            continue;
+        }
+        U8 target = ascii_lower(raw_query);
+        S32 found = -1;
+        while (candidate_index < candidate_length) {
+            if (ascii_lower((U8)candidate[candidate_index]) == target) {
+                found = candidate_index;
+                break;
+            }
+            candidate_index++;
+        }
+        if (found < 0) return -1;
+
+        if (previous_match >= 0 && found == previous_match + 1) {
+            streak++;
+            score += 14 + (streak < 6 ? streak * 4 : 24);
+        } else {
+            streak = 0;
+            if (previous_match >= 0) {
+                S32 gap = found - previous_match - 1;
+                score -= gap < 20 ? gap * 2 : 40;
+            }
+        }
+
+        if (found == 0 || is_word_separator((U8)candidate[found - 1])) {
+            score += 24;
+        } else if (candidate[found] >= 'A' && candidate[found] <= 'Z' &&
+                   candidate[found - 1] >= 'a' && candidate[found - 1] <= 'z') {
+            score += 18;
+        }
+        if (found >= basename_offset) score += 12;
+        if ((U8)candidate[found] == raw_query) score += 4;
+
+        previous_match = found;
+        candidate_index = found + 1;
+        query_index++;
+    }
+
+    score -= candidate_length;
+    return score < 0 ? 0 : score;
+}
+
+S32 fastc_fuzzy_score(const char *query, S32 query_length,
+                      const char *candidate, S32 candidate_length) {
+    if (!candidate || candidate_length <= 0) return -1;
+    if (!query || query_length <= 0) return 1000 - candidate_length > 0 ? 1000 - candidate_length : 0;
+
+    S32 basename_offset = 0;
+    for (S32 index = candidate_length - 1; index >= 0; --index) {
+        if (candidate[index] == '/') {
+            basename_offset = index + 1;
+            break;
+        }
+    }
+
+    S32 full_score = score_subsequence(query, query_length, candidate, candidate_length, 0, basename_offset);
+    if (full_score < 0) return -1;
+    if (basename_offset > 0 && basename_offset < candidate_length) {
+        S32 base_score = score_subsequence(query, query_length, candidate, candidate_length,
+                                           basename_offset, basename_offset);
+        if (base_score > full_score) full_score = base_score + 16;
+    }
+    return full_score;
+}
+
+S32 fastc_fuzzy_rank_pool(const char *query, S32 query_length,
+                          const char *pool, const U32 *offsets, const U16 *lengths, S32 count,
+                          S32 *out_indices, S32 *out_scores, S32 max_results) {
+    if (!pool || !offsets || !lengths || !out_indices || !out_scores || count <= 0 || max_results <= 0)
+        return 0;
+    S32 found = 0;
+    for (S32 index = 1; index < count; ++index) {
+        U16 path_length = lengths[index];
+        if (path_length == 0) continue;
+        const char *candidate = pool + offsets[index];
+        S32 score = fastc_fuzzy_score(query, query_length, candidate, (S32)path_length);
+        if (score < 0) continue;
+        if (found == max_results && score <= out_scores[found - 1]) continue;
+
+        S32 insert_at = found < max_results ? found : found - 1;
+        while (insert_at > 0 && score > out_scores[insert_at - 1]) {
+            out_scores[insert_at] = out_scores[insert_at - 1];
+            out_indices[insert_at] = out_indices[insert_at - 1];
+            insert_at--;
+        }
+        out_scores[insert_at] = score;
+        out_indices[insert_at] = index;
+        if (found < max_results) found++;
+    }
+    return found;
+}
+
+S32 fastc_build_relpaths(const S32 *parents, const U32 *name_offsets, const U16 *name_lengths,
+                         const char *names_pool, U32 names_cap, S32 count,
+                         U32 *out_offsets, U16 *out_lengths, char *out_pool, U32 out_cap) {
+    if (!parents || !name_offsets || !name_lengths || !names_pool ||
+        !out_offsets || !out_lengths || !out_pool || count <= 0 || out_cap == 0)
+        return 0;
+    out_offsets[0] = 0;
+    out_lengths[0] = 0;
+    out_pool[0] = '\0';
+    U32 used = 1;
+    for (S32 index = 1; index < count; ++index) {
+        U32 name_off = name_offsets[index];
+        U32 name_len = name_lengths[index];
+        if (name_off >= names_cap || name_len > names_cap - name_off) {
+            out_offsets[index] = 0;
+            out_lengths[index] = 0;
+            continue;
+        }
+        S32 parent = parents[index];
+        U32 parent_len = (parent > 0 && parent < index) ? out_lengths[parent] : 0;
+        U32 need = parent_len + (parent_len ? 1u : 0u) + name_len;
+        if (need >= 65535u || used + need + 1u > out_cap) {
+            out_offsets[index] = 0;
+            out_lengths[index] = 0;
+            continue;
+        }
+        U32 offset = used;
+        if (parent_len > 0) {
+            U32 parent_off = out_offsets[parent];
+            for (U32 k = 0; k < parent_len; ++k) out_pool[offset + k] = out_pool[parent_off + k];
+            out_pool[offset + parent_len] = '/';
+            for (U32 k = 0; k < name_len; ++k) out_pool[offset + parent_len + 1u + k] = names_pool[name_off + k];
+        } else {
+            for (U32 k = 0; k < name_len; ++k) out_pool[offset + k] = names_pool[name_off + k];
+        }
+        out_pool[offset + need] = '\0';
+        out_offsets[index] = offset;
+        out_lengths[index] = (U16)need;
+        used += need + 1u;
+    }
+    return count;
+}

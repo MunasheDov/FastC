@@ -37,5 +37,13 @@ S32 fastc_index_lines(const char *src, S32 len, S32 *line_off, S32 *line_cols, U
                       S32 cap, S32 *out_capped);
 S32 fastc_wrap_prefix(const char *src, const S32 *line_off, const S32 *line_cols,
                       const U8 *line_ascii, S32 nlines, S32 columns, S32 *line_prefix);
+S32 fastc_fuzzy_score(const char *query, S32 query_length,
+                      const char *candidate, S32 candidate_length);
+S32 fastc_fuzzy_rank_pool(const char *query, S32 query_length,
+                          const char *pool, const U32 *offsets, const U16 *lengths, S32 count,
+                          S32 *out_indices, S32 *out_scores, S32 max_results);
+S32 fastc_build_relpaths(const S32 *parents, const U32 *name_offsets, const U16 *name_lengths,
+                         const char *names_pool, U32 names_cap, S32 count,
+                         U32 *out_offsets, U16 *out_lengths, char *out_pool, U32 out_cap);
 
 #endif /* FASTC_TEXT_H */
