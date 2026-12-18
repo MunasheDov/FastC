@@ -394,13 +394,6 @@ static int decision_card_buttons(int card_x, int card_y, int card_w,
         };
         cursor_x += 61;
     }
-    if (item->status != PROJECT_DECISION_LOCKED && cursor_x + 48 <= max_x) {
-        out[count++] = (DecisionCardButton){
-            DEC_ACT_LOCK, cursor_x, row_y, 48, btn_h,
-            "Lock", "Lock as a permanent rule in .managerc_contracts (L)"
-        };
-        cursor_x += 53;
-    }
     if (cursor_x + 68 <= max_x) {
         out[count++] = (DecisionCardButton){
             DEC_ACT_REDIRECT, cursor_x, row_y, 68, btn_h,
@@ -720,22 +713,13 @@ static void decision_custom_draw(App *app, mu_Rect bounds, void *data) {
             int btn_count = decision_card_buttons(bounds.x, cy, bounds.w, item, 0, buttons);
             for (int b = 0; b < btn_count; ++b) {
                 int hot = is_hovered && ctx->hovered_action == buttons[b].action_id;
-                mu_Color bbg = hot ? (mu_Color){74, 88, 110, 255} : (mu_Color){54, 64, 80, 255};
-                mu_Color bbd = hot ? (mu_Color){156, 174, 202, 255} : (mu_Color){112, 128, 152, 255};
-                if (buttons[b].action_id == DEC_ACT_ACCEPT) {
-                    bbg = hot ? (mu_Color){58, 118, 198, 255} : (mu_Color){44, 86, 146, 255};
-                    bbd = hot ? (mu_Color){156, 206, 255, 255} : (mu_Color){104, 166, 240, 255};
-                } else if (buttons[b].action_id == DEC_ACT_LOCK) {
-                    bbg = hot ? (mu_Color){48, 114, 86, 255} : (mu_Color){38, 76, 62, 255};
-                    bbd = hot ? (mu_Color){132, 214, 174, 255} : (mu_Color){88, 162, 128, 255};
-                } else if (buttons[b].action_id == DEC_ACT_REDIRECT) {
-                    bbg = hot ? (mu_Color){138, 54, 66, 255} : (mu_Color){84, 42, 50, 255};
-                    bbd = hot ? (mu_Color){232, 134, 146, 255} : (mu_Color){178, 96, 108, 255};
-                } else if (buttons[b].action_id == DEC_ACT_EXPLAIN) {
-                    bbg = hot ? (mu_Color){54, 104, 164, 255} : (mu_Color){42, 68, 104, 255};
-                    bbd = hot ? (mu_Color){146, 198, 252, 255} : (mu_Color){98, 152, 218, 255};
+                mu_Color bbg = hot ? (mu_Color){72, 84, 102, 255} : (mu_Color){54, 62, 76, 255};
+                mu_Color bbd = hot ? (mu_Color){148, 166, 192, 255} : (mu_Color){104, 118, 140, 255};
+                if (hot && buttons[b].action_id == DEC_ACT_ACCEPT) {
+                    bbg = ACTIVE_BG;
+                    bbd = (mu_Color){118, 174, 242, 255};
                 }
-                mu_Color top_hi = oklab_adjust(bbg, +0.07f, 1.0f);
+                mu_Color top_hi = oklab_adjust(bbg, +0.06f, 1.0f);
                 app_rect(app, (F32)buttons[b].x, (F32)buttons[b].y, (F32)buttons[b].w, (F32)buttons[b].h, bbd);
                 app_rect(app, (F32)(buttons[b].x + 1), (F32)(buttons[b].y + 1),
                          (F32)Max(0, buttons[b].w - 2), (F32)Max(0, buttons[b].h - 2), bbg);
@@ -1112,17 +1096,6 @@ static PaneHeaderAction decision_view_pane(App *app, AppState *state, const Proj
         b_acc->tooltip = "Accept all selected cards (A)";
         if (action(app, b_acc, 62, 1, locked)) {
             decision_send_batch(api, source, state->decision_sel_mask, "accept", "");
-            state->decision_sel_mask = 0;
-            state->decision_selected = -1;
-            state->decision_anchor = -1;
-            state->decision_editing = 0;
-        }
-
-        pane_make_key(key, pane_index, "dec_blck");
-        UIWidget *b_lck = ui_button(app, key, "Lock");
-        b_lck->tooltip = "Lock all selected cards into .managerc_contracts (L)";
-        if (action(app, b_lck, 50, 0, locked)) {
-            decision_send_batch(api, source, state->decision_sel_mask, "lock", "");
             state->decision_sel_mask = 0;
             state->decision_selected = -1;
             state->decision_anchor = -1;

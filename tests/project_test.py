@@ -786,7 +786,7 @@ with tempfile.TemporaryDirectory() as tmp:
                     cmd(f'input move {hx} {hy}')
                     cmd('step 28 20')
                     hot_tip = cmd('dump tooltip')
-                    assert 'open Git Diff pane' in hot_tip, hot_tip
+                    assert 'for Git Diff' in hot_tip, hot_tip
                     # Hover small-diff cold.c -> rich highlighted diff tooltip renders added line
                     # right over the treemap (x < 780) and suppresses plain Host tooltip.
                     cmd(f'input move {cx} {cy}')

@@ -20,9 +20,12 @@ typedef struct {
     Oklab target;
     mu_Color target_srgb;
     F32 flash;
+    F32 commit_seal;
     F32 speed;
     U32 last_bytes;
     U32 last_lines;
+    U32 last_git_commits;
+    U32 last_git_last_commit;
     U8 last_git_status;
     U8 active;
     U8 just_started;
@@ -134,6 +137,10 @@ static int g_tm_any_animating;
 static U64 g_tm_sel_source_rev;
 static U64 g_tm_sel_root_hash;
 
+static F32 tm_deg_to_rad(F32 deg) {
+    return deg * 0.017453292519943295f;
+}
+
 static Oklab oklab_mix_struct(Oklab first, Oklab second, F32 amount) {
     return (Oklab){
         .L = first.L + (second.L - first.L) * amount,
@@ -210,9 +217,12 @@ static void tm_anim_sync_targets(TreemapCache *tm, const ProjectView *v, int col
             entry->target = tgt;
             entry->target_srgb = target_srgb;
             entry->flash = 0.0f;
+            entry->commit_seal = 0.0f;
             entry->speed = 8.0f;
             entry->last_bytes = pn->bytes;
             entry->last_lines = pn->lines;
+            entry->last_git_commits = pn->git_commits;
+            entry->last_git_last_commit = pn->git_last_commit;
             entry->last_git_status = cur_status;
             entry->active = 0;
             entry->just_started = 0;
@@ -229,11 +239,16 @@ static void tm_anim_sync_targets(TreemapCache *tm, const ProjectView *v, int col
         int now_dirty = (cur_status != PROJECT_GIT_NONE);
         int became_dirty = (was_clean && now_dirty);
         int became_clean = (!was_clean && !now_dirty);
+        int was_committed = became_clean &&
+                            (pn->git_commits > entry->last_git_commits ||
+                             pn->git_last_commit > entry->last_git_last_commit);
         int content_changed = (!pn->is_dir && now_dirty &&
                                (pn->bytes != entry->last_bytes || pn->lines != entry->last_lines));
         entry->last_git_status = cur_status;
         entry->last_bytes = pn->bytes;
         entry->last_lines = pn->lines;
+        entry->last_git_commits = pn->git_commits;
+        entry->last_git_last_commit = pn->git_last_commit;
 
         if (same_srgb && !became_dirty && !became_clean && !content_changed) {
             if (entry->active && active_count < TREEMAP_TILE_CAP) {
@@ -251,17 +266,29 @@ static void tm_anim_sync_targets(TreemapCache *tm, const ProjectView *v, int col
         if (color_mode == COLOR_GIT_DIFF && (became_dirty || content_changed)) {
             entry->target = tgt;
             entry->flash = pn->is_dir ? 0.55f : (became_dirty ? 1.0f : 0.72f);
+            entry->commit_seal = 0.0f;
             entry->speed = 2.8f;
             entry->active = 1;
             entry->just_started = 1;
-        } else if (color_mode == COLOR_GIT_DIFF && became_clean) {
+        } else if (color_mode == COLOR_GIT_DIFF && was_committed) {
+            /* Committed into Git history: brief cool pearl-sage confirmation seal, then settle to gray. */
             entry->target = tgt;
             entry->flash = 0.0f;
-            entry->speed = 3.4f;
+            entry->commit_seal = 1.0f;
+            entry->speed = 5.0f;
+            entry->active = 1;
+            entry->just_started = 1;
+        } else if (color_mode == COLOR_GIT_DIFF && became_clean) {
+            /* Reverted/discarded without a new commit: quiet direct fade to neutral gray. */
+            entry->target = tgt;
+            entry->flash = 0.0f;
+            entry->commit_seal = 0.0f;
+            entry->speed = 3.8f;
             entry->active = 1;
             entry->just_started = 1;
         } else {
             entry->target = tgt;
+            entry->commit_seal = 0.0f;
             if (!entry->active) entry->just_started = 1;
             entry->speed = 5.5f;
             entry->active = 1;
@@ -304,9 +331,27 @@ static void tm_anim_step(TreemapCache *tm, const ProjectView *v, F32 raw_dt) {
         if (entry->flash > 0.0f) {
             entry->flash = Max(0.0f, entry->flash - step_dt * 1.35f);
         }
+        if (entry->commit_seal > 0.0f) {
+            entry->commit_seal = Max(0.0f, entry->commit_seal - step_dt * 1.25f);
+        }
 
         Oklab disp = entry->current;
-        if (entry->flash > 0.0f) {
+        if (entry->commit_seal > 0.0f) {
+            /* Two-phase commit seal: brief cool pearl-white flash -> soft sage-silver -> archival gray. */
+            F32 p = entry->commit_seal;
+            Oklab pearl = oklab_from_lch(0.84f, 0.022f, tm_deg_to_rad(172.0f));
+            Oklab sage  = oklab_from_lch(0.56f, 0.082f, tm_deg_to_rad(156.0f));
+            if (p > 0.65f) {
+                F32 u = (1.0f - p) / 0.35f; /* 0 -> 1 over ~0.28s */
+                F32 bell = 1.0f - (2.0f * u - 1.0f) * (2.0f * u - 1.0f);
+                Oklab mid = oklab_mix_struct(entry->current, sage, u);
+                disp = oklab_mix_struct(mid, pearl, bell * 0.72f);
+            } else {
+                F32 u = p / 0.65f; /* 1 -> 0 over ~0.52s */
+                F32 ease = u * u;
+                disp = oklab_mix_struct(entry->target, sage, ease);
+            }
+        } else if (entry->flash > 0.0f) {
             F32 flare = entry->flash * entry->flash;
             disp.L = Clamp(0.0f, disp.L + 0.17f * flare, 0.92f);
             disp.a *= (1.0f + 0.25f * flare);
@@ -317,9 +362,10 @@ static void tm_anim_step(TreemapCache *tm, const ProjectView *v, F32 raw_dt) {
         F32 da = entry->target.a - entry->current.a; if (da < 0.0f) da = -da;
         F32 db = entry->target.b - entry->current.b; if (db < 0.0f) db = -db;
         const ProjectTreeNode *pn = &v->tree[ni];
-        if (dL + da + db <= 0.0025f && entry->flash <= 0.004f) {
+        if (dL + da + db <= 0.0025f && entry->flash <= 0.004f && entry->commit_seal <= 0.004f) {
             entry->current = entry->target;
             entry->flash = 0.0f;
+            entry->commit_seal = 0.0f;
             entry->active = 0;
             if (pn->is_dir) tm->tile_hdr[i] = tm->tile_target_hdr[i];
             else tm->tile_fill[i] = tm->tile_target_fill[i];
@@ -487,10 +533,6 @@ static F32 tm_stable_hue_deg(const char *key) {
     h ^= h >> 27; h *= 0x94d049bb133111ebULL;
     h ^= h >> 31;
     return (F32)(h % 36000ULL) * 0.01f;
-}
-
-static F32 tm_deg_to_rad(F32 deg) {
-    return deg * 0.017453292519943295f;
 }
 
 static F32 tm_dir_hue_rad(int group_rank, int sub_depth) {
@@ -1991,14 +2033,21 @@ static PaneHeaderAction treemap_pane(App *app, AppState *st, const ProjectAPI *a
             } else {
                 g_tm_sel_active = 1;
                 tm->selected_node = nidx;
+                int open_diff = (nidx >= 0 && nidx < v->tree_count && v->git_available &&
+                                 v->tree[nidx].git_status != PROJECT_GIT_NONE) &&
+                                (key_is_held(&app->input, KEY_SHIFT) ||
+                                 (dbl && pane_live_color == COLOR_GIT_DIFF));
                 char rel[1024];
                 if (tm_relpath(v, nidx, rel, sizeof(rel)) > 0) {
                     send_path(api, "select ", str8_cstring(rel));
+                    if (open_diff) send_path(api, "diff ", str8_cstring(rel));
                     st->anchor = st->caret = st->finding = 0;
                     st->source_offset = 0;
                     st->source_px = st->source_velocity = 0;
                 }
-                if (dbl && !st->show_source) {
+                if (open_diff) {
+                    pane_ensure_diff_open(app, st);
+                } else if (dbl && !st->show_source) {
                     pane_ensure_source_open(app, st, Max(1, (int)app->input.screen_w - 20 - st->split - Divider));
                 }
             }
@@ -2081,13 +2130,16 @@ static PaneHeaderAction treemap_pane(App *app, AppState *st, const ProjectAPI *a
                         format_relative_age(v->git_now, in->git_last_commit, age_text, sizeof(age_text));
                     }
                     if (diff_too_large) {
-                        ui_set_tooltip(app, "%s\n%u lines  \xc2\xb7  %u code  \xc2\xb7  %u stmts  \xc2\xb7  %s (%d.%d%%)\n%u %s%s%s  \xc2\xb7  %s\nDiff: +%d / -%d (%d lines \xc2\xb7 open Git Diff pane)",
+                        const char *diff_hint = (pane_live_color == COLOR_GIT_DIFF)
+                            ? "Double-click or Shift+Click for Git Diff"
+                            : "Shift+Click for Git Diff";
+                        ui_set_tooltip(app, "%s\n%u lines  \xc2\xb7  %u code  \xc2\xb7  %u stmts  \xc2\xb7  %s (%d.%d%%)\n%u %s%s%s  \xc2\xb7  %s\nDiff: +%d / -%d (%d lines \xc2\xb7 %s)",
                                        rpath, in->lines, in->code_lines, in->statements, btxt,
                                        pct10 / 10, pct10 % 10,
                                        in->git_commits, in->git_commits == 1 ? "commit" : "commits",
                                        age_text[0] ? "  \xc2\xb7  " : "", age_text,
                                        git_status_label(in->git_status),
-                                       diff_add, diff_rem, diff_total);
+                                       diff_add, diff_rem, diff_total, diff_hint);
                     } else {
                         ui_set_tooltip(app, "%s\n%u lines  \xc2\xb7  %u code  \xc2\xb7  %u stmts  \xc2\xb7  %s (%d.%d%%)\n%u %s%s%s%s%s  \xc2\xb7  %u in / %u out",
                                        rpath, in->lines, in->code_lines, in->statements, btxt,

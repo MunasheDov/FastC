@@ -433,6 +433,24 @@ static int pane_ensure_source_open(App *app, AppState *state, int workspace_widt
     return pane_find_view(state, VIEW_SOURCE);
 }
 
+static int pane_ensure_diff_open(App *app, AppState *state) {
+    pane_ensure_init(state);
+    int existing = pane_find_view(state, VIEW_GIT_DIFF);
+    if (existing >= 0) {
+        state->active_pane = existing;
+        state->source_focus = 0;
+        state->diff_all_files = 0;
+        state->pane_scroll[existing] = 0;
+        return existing;
+    }
+    int created = pane_split_node(app, state, state->pane_root, PANE_SPLIT_H, VIEW_GIT_DIFF, 0.56f);
+    if (created >= 0) {
+        state->diff_all_files = 0;
+        state->pane_scroll[created] = 0;
+    }
+    return created;
+}
+
 static int pane_toggle_decisions_view(App *app, AppState *state) {
     pane_ensure_init(state);
     int existing = pane_find_view(state, VIEW_DECISIONS);
