@@ -97,6 +97,13 @@ enum {
     GIT_DIFF_STYLE_COUNT = 3,
 };
 
+enum {
+    PANEL_CHROME_CLASSIC = 0,
+    PANEL_CHROME_OKLAB_TINT = 1,
+    PANEL_CHROME_ESSENCE_FRAME = 2,
+    PANEL_CHROME_COUNT = 3,
+};
+
 typedef struct {
     int   loaded;
     int   git_diff_style;        /* 0=intensity, 1=magnitude ramp, 2=diverging +/- ramp */
@@ -111,6 +118,7 @@ typedef struct {
     float chroma_boost;          /* 0.60..1.50 */
     float font_size;             /* 11.0..20.0 */
     float anim_speed;            /* 0.25..3.00 */
+    int   panel_chrome_style;    /* 0=classic, 1=oklab_tint, 2=essence_frame */
 } ProjectOptions;
 
 typedef struct {

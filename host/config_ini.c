@@ -44,6 +44,8 @@ static const char MANAGERC_INI_TEMPLATE[] =
     "# font_size = 14.0\n"
     "# anim_speed: 0.25 .. 3.00\n"
     "# anim_speed = 1.00\n"
+    "# panel_chrome: classic | oklab_tint | essence_frame\n"
+    "# panel_chrome = oklab_tint\n"
     "\n"
     "[colors]\n"
     "# Filetype Oklch hues in degrees (0..360), optional second float for chroma:\n"
@@ -68,6 +70,7 @@ void config_options_defaults(ProjectOptions *out) {
     out->chroma_boost = 1.0f;
     out->font_size = 14.0f;
     out->anim_speed = 1.0f;
+    out->panel_chrome_style = PANEL_CHROME_OKLAB_TINT;
 }
 
 int config_ini_user_path(char out_path[PATH_MAX], int create_dir) {
@@ -253,6 +256,11 @@ static void apply_ini_kv(const char *path, int lineno,
             float v = 0.0f;
             if (parse_float_val(val, &v)) options->anim_speed = clamp_f(0.25f, v, 3.00f);
             else record_diag(diag, diag_cap, path, lineno, s8_lit("invalid ui.anim_speed"));
+        } else if (s8_eq(key, s8_lit("panel_chrome"))) {
+            if (s8_eq_nocase(val, s8_lit("classic"))) options->panel_chrome_style = PANEL_CHROME_CLASSIC;
+            else if (s8_eq_nocase(val, s8_lit("oklab_tint"))) options->panel_chrome_style = PANEL_CHROME_OKLAB_TINT;
+            else if (s8_eq_nocase(val, s8_lit("essence_frame"))) options->panel_chrome_style = PANEL_CHROME_ESSENCE_FRAME;
+            else record_diag(diag, diag_cap, path, lineno, s8_lit("invalid ui.panel_chrome (use classic|oklab_tint|essence_frame)"));
         } else {
             record_unknown_key(diag, diag_cap, path, lineno, key, "ui");
         }
