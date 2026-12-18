@@ -2,8 +2,6 @@
  * Compile with the selected app directory on the include path. Runtime UI
  * storage belongs to this single-app host, never to persistent AppState.
  */
-#include <stdlib.h>
-#include <string.h>
 #define DRAW_STREAM_OPS
 #include "fastc.h"
 #include "app_state.h"

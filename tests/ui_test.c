@@ -1,7 +1,5 @@
+#include "os.h"
 #include <assert.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
 #define DRAW_STREAM_OPS
 #include "fastc.h"
 extern int fastc_ui_duplicate_count(const App *a);
@@ -431,7 +429,7 @@ int main(void) {
     for(u32 i=0;i<ds.cmd_count;i++) {
         const DrawCmd *cmd=&ds.cmds[i];
         if(cmd->type==DRAW_CMD_CLIP) clip=cmd->u.clip.rect;
-        if(cmd->type==DRAW_CMD_TEXT && strcmp(draw_stream_text_str(&ds, cmd), "tile 42")==0) {
+        if(cmd->type==DRAW_CMD_TEXT && cstr_cmp(draw_stream_text_str(&ds, cmd), "tile 42")==0) {
             assert(clip.x==10 && clip.y==10 && clip.w==80 && clip.h==24);
             assert(cmd->u.text.font_tag==FONT_MONO_ID);
             saw_text++;
@@ -603,7 +601,7 @@ int main(void) {
         ui_tooltip(&a, b2, "Disabled %s", "action");
         ui_end(&a);
         out = fastc_end(&a);
-        assert(out.tooltip_text && strcmp(out.tooltip_text, "First action") == 0);
+        assert(out.tooltip_text && cstr_eq(out.tooltip_text, "First action"));
         assert(out.want_continuous_redraw == 0);
 
         /* Move to disabled b2 while warm -> shows immediately without waiting. */
@@ -623,13 +621,13 @@ int main(void) {
         ui_tooltip(&a, b2, "Disabled %s", "action");
         ui_end(&a);
         out = fastc_end(&a);
-        assert(out.tooltip_text && strcmp(out.tooltip_text, "Disabled action") == 0);
+        assert(out.tooltip_text && cstr_eq(out.tooltip_text, "Disabled action"));
 
         /* Explicit canvas tooltip overrides while warm. */
         fastc_begin(&a, &in, NULL);
         ui_set_tooltip(&a, "Canvas line 1\nCanvas line 2");
         out = fastc_end(&a);
-        assert(out.tooltip_text && strcmp(out.tooltip_text, "Canvas line 1\nCanvas line 2") == 0);
+        assert(out.tooltip_text && cstr_eq(out.tooltip_text, "Canvas line 1\nCanvas line 2"));
 
         /* Mouse drag suppresses tooltip. */
         in.mouse_held = 1u << MOUSE_BUTTON_LEFT;
@@ -682,6 +680,6 @@ int main(void) {
         assert(cstr_eq(sb_cstr_out(&sb), "a=1 b=two"));
     }
 
-    puts("ui tests passed");
+    os_stdout_fmt("ui tests passed\n");
     return 0;
 }

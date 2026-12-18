@@ -1,4 +1,5 @@
 /* Exercise the actual private wire codec without starting a Guest or GL. */
+#include "os.h"
 #include "../host/guest.c"
 #include <assert.h>
 
@@ -62,8 +63,8 @@ int main(void) {
     assert(build_frame_payload(&out, &replayed, &replayed_len) == 0);
     assert(original_len == replayed_len);
     assert(memcmp(original, replayed, original_len) == 0);
-    free(original);
-    free(replayed);
+    os_mem_free(original);
+    os_mem_free(replayed);
 
     /* Exceed the legacy 256 KiB MU_COMMANDLIST_SIZE cap (4500 SDFs > 360 KiB). */
     draw_stream_reset(ds);
@@ -80,7 +81,7 @@ int main(void) {
     replay_wire_commands(big, big_len);
     assert(ds->cmd_count == 4500);
     assert(ds->cmds[4499].type == DRAW_CMD_SDF && ds->cmds[4499].u.sdf.rect.x == 4499.0f);
-    free(big);
+    os_mem_free(big);
 
     draw_stream_free(ds);
     puts("guest render round-trip: PASS");

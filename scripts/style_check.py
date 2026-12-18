@@ -53,6 +53,7 @@ OS_LAYER_FILES = {
     "host/audio.c",
     "export/backend_wasm.c",
     "export/freestanding.c",
+    "export/wasm-shim.c",
 }
 
 

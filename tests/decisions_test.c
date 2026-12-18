@@ -1,7 +1,5 @@
+#include "os.h"
 #include <assert.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
 
 #include "decisions.h"
 
@@ -9,7 +7,7 @@ static int find_category(const ProjectDecision *items, int count, unsigned char 
                          const char *title_substr) {
     for (int index = 0; index < count; ++index) {
         if (items[index].category != category) continue;
-        if (title_substr && !strstr(items[index].title, title_substr)) continue;
+        if (title_substr && !(char *)cstr_find(items[index].title, title_substr)) continue;
         return index;
     }
     return -1;
@@ -88,21 +86,21 @@ static void test_synthetic_diff(void) {
 
     ProjectDecision items[PROJECT_DECISIONS_MAX];
     int total_found = 0;
-    int count = decision_scan_diff(sample_diff, strlen(sample_diff),
-                                   commit_messages, strlen(commit_messages),
-                                   agent_notes, strlen(agent_notes),
+    int count = decision_scan_diff(sample_diff, (usize)cstr_len(sample_diff),
+                                   commit_messages, (usize)cstr_len(commit_messages),
+                                   agent_notes, (usize)cstr_len(agent_notes),
                                    items, PROJECT_DECISIONS_MAX, &total_found);
     assert(count >= 8);
     assert(total_found == count);
 
     /* Ensure docs/NOTES.md was ignored completely. */
     for (int index = 0; index < count; ++index) {
-        assert(strcmp(items[index].path, "docs/NOTES.md") != 0);
+        assert(cstr_cmp(items[index].path, "docs/NOTES.md") != 0);
     }
 
     int cap_changed = find_category(items, count, PROJECT_DECISION_CAP, "Limit changed: PROJECT_META_PAGE_BYTES");
     assert(cap_changed >= 0);
-    assert(strstr(items[cap_changed].detail, "(140u * 4096u) -> (152u * 4096u)") != NULL);
+    assert((char *)cstr_find(items[cap_changed].detail, "(140u * 4096u) -> (152u * 4096u)") != NULL);
     assert(items[cap_changed].severity == PROJECT_DECISION_SEVERITY_HIGH);
 
     int cap_added = find_category(items, count, PROJECT_DECISION_CAP, "PROJECT_DECISIONS_MAX");
@@ -111,11 +109,11 @@ static void test_synthetic_diff(void) {
 
     int schema_item = find_category(items, count, PROJECT_DECISION_SCHEMA, "ABI/state layout");
     assert(schema_item >= 0);
-    assert(strcmp(items[schema_item].path, "include/project_view.h") == 0);
+    assert(cstr_eq(items[schema_item].path, "include/project_view.h"));
 
     int fallback_item = find_category(items, count, PROJECT_DECISION_FALLBACK, "Silent drop");
     assert(fallback_item >= 0);
-    assert(strcmp(items[fallback_item].path, "host/ui.c") == 0);
+    assert(cstr_eq(items[fallback_item].path, "host/ui.c"));
     /* Ensure snprintf/PATH_MAX bounds hygiene did not produce a second fallback card. */
     int fallback_count = 0;
     for (int index = 0; index < count; ++index) {
@@ -137,13 +135,13 @@ static void test_synthetic_diff(void) {
 
     int dep_vendor_add = find_category(items, count, PROJECT_DECISION_DEP, "Dependency added: third_party/spall (5 ln,");
     assert(dep_vendor_add >= 0);
-    assert(strstr(items[dep_vendor_add].detail, "Single-header binary tracing profiler for C and C++ applications.") != NULL);
+    assert((char *)cstr_find(items[dep_vendor_add].detail, "Single-header binary tracing profiler for C and C++ applications.") != NULL);
     /* Internal vendored macro SPALL_BUFFER_MAX must not spam a separate Cap card. */
     assert(find_category(items, count, PROJECT_DECISION_CAP, "SPALL_BUFFER_MAX") < 0);
 
     int dep_vendor_rem = find_category(items, count, PROJECT_DECISION_DEP, "Dependency removed: third_party/microui (3 ln,");
     assert(dep_vendor_rem >= 0);
-    assert(strstr(items[dep_vendor_rem].detail, "Tiny portable immediate-mode UI library written in ANSI C.") != NULL);
+    assert((char *)cstr_find(items[dep_vendor_rem].detail, "Tiny portable immediate-mode UI library written in ANSI C.") != NULL);
 
     int dep_lib_add = find_category(items, count, PROJECT_DECISION_DEP, "Dependency added: -lfreetype");
     assert(dep_lib_add >= 0);
@@ -156,16 +154,16 @@ static void test_synthetic_diff(void) {
 
     /* Apply triage store and verify sorting puts pending/rejected/explain before accepted. */
     ProjectDecisionStore store;
-    memset(&store, 0, sizeof store);
+    MemoryZero(&store, sizeof store);
     store.entry_count = 3;
     store.entries[0].fingerprint = items[test_item].fingerprint;
     store.entries[0].status = PROJECT_DECISION_REJECTED;
-    snprintf(store.entries[0].note, sizeof store.entries[0].note, "Restore assertion");
+    cstr_fmt(store.entries[0].note, sizeof store.entries[0].note, "Restore assertion");
     store.entries[1].fingerprint = items[cap_added].fingerprint;
     store.entries[1].status = PROJECT_DECISION_ACCEPTED;
     store.entries[2].fingerprint = items[fallback_item].fingerprint;
     store.entries[2].status = PROJECT_DECISION_EXPLAIN;
-    snprintf(store.entries[2].note, sizeof store.entries[2].note, "Why drop silently?");
+    cstr_fmt(store.entries[2].note, sizeof store.entries[2].note, "Why drop silently?");
 
     int pending = 0, accepted = 0, locked = 0, rejected = 0, explain = 0;
     decision_apply_triage_store(items, count, &store, &pending, &accepted, &locked, &rejected, &explain);
@@ -181,25 +179,25 @@ static void test_live_repo_scan(const char *repo_path) {
     decision_service_set_root(repo_path, PROJECT_DECISION_SCOPE_LAST_5, "");
     assert(decision_service_sync(5000));
 
-    ProjectView *view = (ProjectView *)calloc(1, sizeof(ProjectView));
+    ProjectView *view = (ProjectView *)os_mem_calloc(1, sizeof(ProjectView));
     assert(view != NULL);
-    snprintf(view->root, sizeof view->root, "%s", repo_path);
+    cstr_fmt(view->root, sizeof view->root, "%s", repo_path);
     u64 applied = 0;
     decision_service_apply(view, NULL, &applied);
     assert(applied > 0);
     assert(view->decision_head[0] != '\0');
     assert(view->decision_count > 0);
 
-    printf("Live scan on %s (HEAD=%s): %d cards (total=%d)\n",
-           repo_path, view->decision_head, view->decision_count, view->decision_total_found);
+    os_stdout_fmt("Live scan on %s (HEAD=%s): %d cards (total=%d)\n",
+                  repo_path, view->decision_head, view->decision_count, view->decision_total_found);
     for (int index = 0; index < view->decision_count && index < 15; ++index) {
         const ProjectDecision *item = &view->decisions[index];
-        printf("  [%u sev=%u] %s:%u  %s  |  %s\n",
-               (unsigned)item->category, (unsigned)item->severity,
-               item->path, item->line, item->title, item->detail);
+        os_stdout_fmt("  [%u sev=%u] %s:%u  %s  |  %s\n",
+                      (unsigned)item->category, (unsigned)item->severity,
+                      item->path, item->line, item->title, item->detail);
     }
 
-    free(view);
+    os_mem_free(view);
     decision_service_shutdown();
 }
 
@@ -207,6 +205,6 @@ int main(int argc, char **argv) {
     test_synthetic_diff();
     const char *repo_path = (argc > 1 && argv[1][0]) ? argv[1] : ".";
     test_live_repo_scan(repo_path);
-    printf("decisions_test OK\n");
+    os_stdout_fmt("decisions_test OK\n");
     return 0;
 }

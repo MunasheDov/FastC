@@ -10,18 +10,12 @@
  * the seam is backend_init/present/pump/measure only).
  */
 
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
 #include <math.h>
-#include <time.h>
-#include <unistd.h>
-#include <fcntl.h>
-#include <sys/stat.h>
 #include <poll.h>
 #include <signal.h>
 
 #include "host_internal.h"
+#include "os.h"
 
 /* Backend + prefill share PlatformRuntime (host/host_internal.h). */
 PlatformRuntime g_rt;
@@ -54,52 +48,34 @@ static float math_expf_(float x) { return expf(x); }
 static const char *g_app_dir = "apps/demo";
 
 static u64 rng_seed_fn(void) {
-    u64 v = 0;
-    int fd = open("/dev/urandom", O_RDONLY);
-    if (fd >= 0) {
-        isize n = read(fd, &v, sizeof(v));
-        close(fd);
-        if (n == (isize)sizeof(v) && v != 0) return v;
-    }
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    v = (u64)ts.tv_sec * 1000000000ULL + (u64)ts.tv_nsec;
-    return v ? v : 0xA341316C5EED1234ULL;
+    return os_random_u64();
 }
 
 static int save_ok(const char *name) {
     if (!name || !name[0]) return 0;
     for (const char *p = name; *p; p++) {
-        char c = *p;
-        int ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
-                 (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.';
-        if (!ok) return 0;
+        u8 c = (u8)*p;
+        if (!(ascii_is_alnum(c) || c == '_' || c == '-' || c == '.')) return 0;
     }
-    if (strstr(name, "..")) return 0;
+    if (cstr_find(name, "..")) return 0;
     return 1;
 }
 
 static i32 save_file_fn(const char *name, const void *data, u64 size) {
     if (!save_ok(name) || (!data && size > 0)) return 0;
     char dir[384], path[512];
-    snprintf(dir, sizeof(dir), "%s/.save", g_app_dir);
-    mkdir(dir, 0755);
-    snprintf(path, sizeof(path), "%s/%s", dir, name);
-    FILE *f = fopen(path, "wb");
-    if (!f) return 0;
-    usize w = size > 0 ? fwrite(data, 1, (usize)size, f) : 0;
-    fclose(f);
-    return w == (usize)size ? 1 : 0;
+    cstr_fmt(dir, sizeof(dir), "%s/.save", g_app_dir);
+    os_dir_ensure(dir);
+    cstr_fmt(path, sizeof(path), "%s/%s", dir, name);
+    return os_file_write_all(path, data, (usize)size) ? 1 : 0;
 }
 
 static i32 load_file_fn(const char *name, void *buf, u64 cap, u64 *out_size) {
     if (!save_ok(name) || !buf) return 0;
     char path[512];
-    snprintf(path, sizeof(path), "%s/.save/%s", g_app_dir, name);
-    FILE *f = fopen(path, "rb");
-    if (!f) return 0;
-    usize r = fread(buf, 1, (usize)cap, f);
-    fclose(f);
+    cstr_fmt(path, sizeof(path), "%s/.save/%s", g_app_dir, name);
+    usize r = 0;
+    if (!os_file_read_prefix(path, buf, (usize)cap, &r, NULL)) return 0;
     if (out_size) *out_size = (u64)r;
     return 1;
 }
@@ -110,36 +86,35 @@ static void *no_extension(const char *name) {
 }
 
 static double now_sec(void) {
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (double)ts.tv_sec + (double)ts.tv_nsec * 1e-9;
+    return (double)os_now_ns() * 1e-9;
 }
 static u64 now_ns(void) {
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (u64)ts.tv_sec * 1000000000ULL + (u64)ts.tv_nsec;
+    return os_now_ns();
 }
 
 int main(int argc, char **argv) {
     int headless = 0, win_w = 1280, win_h = 800;
     u64 start_ns = now_ns();
     for (int i = 1; i < argc; i++) {
-        if (strcmp(argv[i], "--app") == 0 && i + 1 < argc) g_app_dir = argv[++i];
-        else if (strcmp(argv[i], "--headless") == 0) headless = 1;
-        else if (strcmp(argv[i], "--size") == 0 && i + 1 < argc) {
-            int w = 0, h = 0;
-            if (sscanf(argv[++i], "%dx%d", &w, &h) == 2) {
-                win_w = w;
-                win_h = h;
+        if (cstr_eq(argv[i], "--app") && i + 1 < argc) g_app_dir = argv[++i];
+        else if (cstr_eq(argv[i], "--headless")) headless = 1;
+        else if (cstr_eq(argv[i], "--size") && i + 1 < argc) {
+            const char *s = argv[++i];
+            const char *ex = NULL, *ey = NULL;
+            i64 pw = cstr_parse_i64_prefix(s, &ex);
+            i64 ph = (ex && ex > s && (*ex == 'x' || *ex == 'X')) ? cstr_parse_i64_prefix(ex + 1, &ey) : 0;
+            if (ey && ey > ex + 1 && *ey == '\0') {
+                win_w = (int)pw;
+                win_h = (int)ph;
             }
-        } else if (strcmp(argv[i], "--help") == 0 || strcmp(argv[i], "--usage") == 0) {
-            fprintf(stdout, "usage: %s [--app <dir>] [--size WxH] [--headless]\n", argv[0]);
+        } else if (cstr_eq(argv[i], "--help") || cstr_eq(argv[i], "--usage")) {
+            os_stdout_fmt("usage: %s [--app <dir>] [--size WxH] [--headless]\n", argv[0]);
             return 0;
         }
     }
 
     if (app_api_version() != PLATFORM_PLUGIN_API_VERSION) {
-        fprintf(stderr, "ERR standalone api_version mismatch\n");
+        os_stderr_fmt("ERR standalone api_version mismatch\n");
         return 1;
     }
     if (!backend_init(headless, win_w, win_h)) return 1;
@@ -164,7 +139,7 @@ int main(int argc, char **argv) {
     audio_init();
 
     u64 state_sz = app_state_size();
-    void *state = calloc(1, (usize)state_sz);
+    void *state = os_mem_calloc(1, (usize)state_sz);
     if (!state) {
         backend_shutdown();
         return 1;
@@ -176,9 +151,9 @@ int main(int argc, char **argv) {
     g_rt.win_h = win_h;
     g_rt.start_time_ns = start_ns;
     g_rt.running = 1;
-    snprintf(g_rt.app_dir, sizeof(g_rt.app_dir), "%s", g_app_dir);
-    snprintf(g_rt.app_c_path, sizeof(g_rt.app_c_path), "%s/app.c", g_app_dir);
-    snprintf(g_rt.app_state_path, sizeof(g_rt.app_state_path), "%s/app_state.h", g_app_dir);
+    cstr_fmt(g_rt.app_dir, sizeof(g_rt.app_dir), "%s", g_app_dir);
+    cstr_fmt(g_rt.app_c_path, sizeof(g_rt.app_c_path), "%s/app.c", g_app_dir);
+    cstr_fmt(g_rt.app_state_path, sizeof(g_rt.app_state_path), "%s/app_state.h", g_app_dir);
     pthread_mutex_init(&g_rt.clang_mu, NULL);
 
     DrawStream *ds = &g_rt.draw_stream;
@@ -239,7 +214,7 @@ int main(int argc, char **argv) {
 
     app_shutdown(state);
     draw_stream_free(ds);
-    free(state);
+    os_mem_free(state);
     backend_shutdown();
     (void)argc;
     return 0;

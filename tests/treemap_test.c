@@ -1,9 +1,8 @@
+#include "os.h"
 #include "treemap.h"
 #include "oklab.h"
 #include <assert.h>
 #include <math.h>
-#include <stdio.h>
-#include <stdlib.h>
 
 static int approx(f64 a, f64 b, f64 eps) {
     return fabs(a - b) <= eps;
@@ -143,9 +142,12 @@ int main(void) {
                 for (int b = 0; b <= 255; b += 17) {
                     mu_Color orig = {(u8)r, (u8)g, (u8)b, 255};
                     mu_Color rt = oklab_to_srgb(oklab_from_srgb(orig), 255);
-                    assert(abs((int)rt.r - (int)orig.r) <= 1);
-                    assert(abs((int)rt.g - (int)orig.g) <= 1);
-                    assert(abs((int)rt.b - (int)orig.b) <= 1);
+                    int dr = (int)rt.r - (int)orig.r;
+                    int dg = (int)rt.g - (int)orig.g;
+                    int db = (int)rt.b - (int)orig.b;
+                    assert(dr >= -1 && dr <= 1);
+                    assert(dg >= -1 && dg <= 1);
+                    assert(db >= -1 && db <= 1);
                 }
             }
         }
@@ -157,6 +159,6 @@ int main(void) {
         assert(approx(lmid.L, 0.48, 0.03));
     }
 
-    puts("treemap tests passed");
+    os_stdout_fmt("treemap tests passed\n");
     return 0;
 }

@@ -163,7 +163,7 @@ int fastc_init_wasm(int win_w, int win_h) {
     g_host_api.audio_stats = wasm_audio_stats;
 
     u64 sz = app_state_size();
-    g_state = calloc(1, (usize)sz);
+    g_state = os_mem_calloc(1, (usize)sz);
     if (!g_state) return 0;
     g_ds = &g_rt.draw_stream;
     draw_stream_init(g_ds);

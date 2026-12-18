@@ -1,14 +1,12 @@
 #define _GNU_SOURCE
 #include "recorder.h"
 #include "fastc_prof.h"
+#include "os.h"
 
 #include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
 #include <signal.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/wait.h>
@@ -75,17 +73,18 @@ static double rec_now_sec(void) {
 }
 
 static int find_executable_on_path(const char *name) {
-    const char *path_env = getenv("PATH");
-    if (!path_env || !*path_env) path_env = "/usr/local/bin:/usr/bin:/bin";
+    char path_buf[4096];
+    const char *path_env = os_env_get("PATH", path_buf, sizeof(path_buf)) && path_buf[0]
+        ? path_buf : "/usr/local/bin:/usr/bin:/bin";
     const char *cursor = path_env;
     char candidate[512];
     while (*cursor) {
-        const char *colon = strchr(cursor, ':');
-        usize dir_len = colon ? (usize)(colon - cursor) : strlen(cursor);
-        if (dir_len > 0 && dir_len + 1 + strlen(name) + 1 < sizeof(candidate)) {
-            memcpy(candidate, cursor, dir_len);
+        const char *colon = (char *)cstr_find_char(cursor, ':');
+        usize dir_len = colon ? (usize)(colon - cursor) : (usize)cstr_len(cursor);
+        if (dir_len > 0 && dir_len + 1 + (usize)cstr_len(name) + 1 < sizeof(candidate)) {
+            MemoryCopy(candidate, cursor, dir_len);
             candidate[dir_len] = '/';
-            strcpy(candidate + dir_len + 1, name);
+            s8_copy_z(s8_from_cstr(name), candidate + dir_len + 1, sizeof(candidate) - dir_len - 1);
             if (access(candidate, X_OK) == 0) return 1;
         }
         if (!colon) break;
@@ -96,7 +95,7 @@ static int find_executable_on_path(const char *name) {
 
 static void ensure_parent_dirs(const char *path) {
     char tmp[256];
-    snprintf(tmp, sizeof(tmp), "%s", path);
+    cstr_fmt(tmp, sizeof(tmp), "%s", path);
     for (char *p = tmp + 1; *p; ++p) {
         if (*p == '/') {
             *p = '\0';
@@ -159,9 +158,9 @@ static void flip_rgba_vertical(unsigned char *rgba, int w, int h, unsigned char 
     for (int y = 0; y < half; ++y) {
         unsigned char *top = rgba + (usize)y * stride;
         unsigned char *bot = rgba + (usize)(h - 1 - y) * stride;
-        memcpy(row_scratch, top, stride);
-        memcpy(top, bot, stride);
-        memcpy(bot, row_scratch, stride);
+        MemoryCopy(row_scratch, top, stride);
+        MemoryCopy(top, bot, stride);
+        MemoryCopy(bot, row_scratch, stride);
     }
 }
 
@@ -183,7 +182,7 @@ static void *recorder_worker_main(void *arg) {
     (void)arg;
     fastc_prof_thread_name("RecorderWorker");
     usize row_cap = (usize)g_rec.width * 4u;
-    unsigned char *row_scratch = (unsigned char *)malloc(row_cap ? row_cap : 4u);
+    unsigned char *row_scratch = (unsigned char *)os_mem_alloc(row_cap ? row_cap : 4u);
 
     for (;;) {
         pthread_mutex_lock(&g_rec_mu);
@@ -226,13 +225,12 @@ static void *recorder_worker_main(void *arg) {
             g_rec.frames_captured += (unsigned)written_frames;
         } else {
             g_rec.stopping = 1;
-            snprintf(g_rec.last_error, sizeof(g_rec.last_error),
-                     "Encoder pipe closed unexpectedly");
+            cstr_fmt(g_rec.last_error, sizeof(g_rec.last_error), "Encoder pipe closed unexpectedly");
         }
         pthread_mutex_unlock(&g_rec_mu);
     }
 
-    free(row_scratch);
+    os_mem_free(row_scratch);
     fastc_prof_flush();
     return NULL;
 }
@@ -265,8 +263,8 @@ static int spawn_encoder_child(const char *output_path, int w, int h, int fps,
 
         if (use_ffmpeg) {
             char size_arg[32], fps_arg[16];
-            snprintf(size_arg, sizeof(size_arg), "%dx%d", w, h);
-            snprintf(fps_arg, sizeof(fps_arg), "%d", fps);
+            cstr_fmt(size_arg, sizeof(size_arg), "%dx%d", w, h);
+            cstr_fmt(fps_arg, sizeof(fps_arg), "%d", fps);
             const char *argv[] = {
                 "ffmpeg", "-loglevel", "error", "-y",
                 "-f", "rawvideo", "-pix_fmt", "rgba",
@@ -278,10 +276,10 @@ static int spawn_encoder_child(const char *output_path, int w, int h, int fps,
             execvp("ffmpeg", (char *const *)argv);
         } else {
             char w_arg[24], h_arg[24], fps_arg[32], loc_arg[288];
-            snprintf(w_arg, sizeof(w_arg), "width=%d", w);
-            snprintf(h_arg, sizeof(h_arg), "height=%d", h);
-            snprintf(fps_arg, sizeof(fps_arg), "framerate=%d/1", fps);
-            snprintf(loc_arg, sizeof(loc_arg), "location=%s", output_path);
+            cstr_fmt(w_arg, sizeof(w_arg), "width=%d", w);
+            cstr_fmt(h_arg, sizeof(h_arg), "height=%d", h);
+            cstr_fmt(fps_arg, sizeof(fps_arg), "framerate=%d/1", fps);
+            cstr_fmt(loc_arg, sizeof(loc_arg), "location=%s", output_path);
             const char *argv[] = {
                 "gst-launch-1.0", "-q",
                 "fdsrc", "fd=0", "!",
@@ -301,7 +299,7 @@ static int spawn_encoder_child(const char *output_path, int w, int h, int fps,
     close(pipe_fds[0]);
     *out_write_fd = pipe_fds[1];
     *out_pid = pid;
-    snprintf(out_enc, 32, "%s", use_ffmpeg ? "ffmpeg-vp9" : "gst-vp9");
+    cstr_fmt(out_enc, 32, "%s", use_ffmpeg ? "ffmpeg-vp9" : "gst-vp9");
     return 1;
 }
 
@@ -313,7 +311,7 @@ int recorder_start(const char *path, int fps, int win_w, int win_h) {
     int cap_h = (win_h > 0 ? win_h : 800) & ~1;
     if (cap_w < 16 || cap_h < 16 || cap_w > REC_MAX_DIM || cap_h > REC_MAX_DIM) {
         pthread_mutex_lock(&g_rec_mu);
-        snprintf(g_rec.last_error, sizeof(g_rec.last_error), "Invalid window dimensions (%dx%d)", win_w, win_h);
+        cstr_fmt(g_rec.last_error, sizeof(g_rec.last_error), "Invalid window dimensions (%dx%d)", win_w, win_h);
         pthread_mutex_unlock(&g_rec_mu);
         return 0;
     }
@@ -327,8 +325,7 @@ int recorder_start(const char *path, int fps, int win_w, int win_h) {
     char enc_name[32] = "";
     if (!spawn_encoder_child(path, cap_w, cap_h, clamped_fps, &write_fd, &child, enc_name)) {
         pthread_mutex_lock(&g_rec_mu);
-        snprintf(g_rec.last_error, sizeof(g_rec.last_error),
-                 "Neither ffmpeg nor gst-launch-1.0 found on PATH");
+        cstr_fmt(g_rec.last_error, sizeof(g_rec.last_error), "Neither ffmpeg nor gst-launch-1.0 found on PATH");
         pthread_mutex_unlock(&g_rec_mu);
         return 0;
     }
@@ -336,12 +333,12 @@ int recorder_start(const char *path, int fps, int win_w, int win_h) {
     usize frame_bytes = (usize)cap_w * (usize)cap_h * 4u;
     pthread_mutex_lock(&g_rec_mu);
     for (int i = 0; i < REC_RING_SLOTS; ++i) {
-        free(g_rec.slots[i].rgba);
-        g_rec.slots[i].rgba = (unsigned char *)malloc(frame_bytes);
+        os_mem_free(g_rec.slots[i].rgba);
+        g_rec.slots[i].rgba = (unsigned char *)os_mem_alloc(frame_bytes);
         g_rec.slots[i].ready = 0;
         if (!g_rec.slots[i].rgba) {
-            for (int j = 0; j < i; ++j) { free(g_rec.slots[j].rgba); g_rec.slots[j].rgba = NULL; }
-            snprintf(g_rec.last_error, sizeof(g_rec.last_error), "Out of memory allocating capture ring");
+            for (int j = 0; j < i; ++j) { os_mem_free(g_rec.slots[j].rgba); g_rec.slots[j].rgba = NULL; }
+            cstr_fmt(g_rec.last_error, sizeof(g_rec.last_error), "Out of memory allocating capture ring");
             pthread_mutex_unlock(&g_rec_mu);
             close(write_fd);
             waitpid(child, NULL, 0);
@@ -364,8 +361,8 @@ int recorder_start(const char *path, int fps, int win_w, int win_h) {
     g_rec.stopping = 0;
     g_rec.start_sec = rec_now_sec();
     g_rec.next_capture_sec = g_rec.start_sec;
-    snprintf(g_rec.encoder, sizeof(g_rec.encoder), "%s", enc_name);
-    snprintf(g_rec.output_path, sizeof(g_rec.output_path), "%s", path);
+    cstr_fmt(g_rec.encoder, sizeof(g_rec.encoder), "%s", enc_name);
+    cstr_fmt(g_rec.output_path, sizeof(g_rec.output_path), "%s", path);
     g_rec.last_error[0] = '\0';
     g_rec.active = 1;
     g_rec.worker_running = 1;
@@ -375,7 +372,7 @@ int recorder_start(const char *path, int fps, int win_w, int win_h) {
         pthread_mutex_lock(&g_rec_mu);
         g_rec.active = 0;
         g_rec.worker_running = 0;
-        snprintf(g_rec.last_error, sizeof(g_rec.last_error), "Failed to spawn RecorderWorker thread");
+        cstr_fmt(g_rec.last_error, sizeof(g_rec.last_error), "Failed to spawn RecorderWorker thread");
         pthread_mutex_unlock(&g_rec_mu);
         close(write_fd);
         waitpid(child, NULL, 0);
@@ -407,9 +404,9 @@ void recorder_stop(void) {
     g_rec.pipe_fd = -1;
     g_rec.child_pid = -1;
     char saved_path[256];
-    snprintf(saved_path, sizeof(saved_path), "%s", g_rec.output_path);
+    cstr_fmt(saved_path, sizeof(saved_path), "%s", g_rec.output_path);
     for (int i = 0; i < REC_RING_SLOTS; ++i) {
-        free(g_rec.slots[i].rgba);
+        os_mem_free(g_rec.slots[i].rgba);
         g_rec.slots[i].rgba = NULL;
         g_rec.slots[i].ready = 0;
     }
@@ -425,8 +422,7 @@ void recorder_stop(void) {
         if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
             pthread_mutex_lock(&g_rec_mu);
             if (!g_rec.last_error[0]) {
-                snprintf(g_rec.last_error, sizeof(g_rec.last_error),
-                         "Encoder exited with status %d", WIFEXITED(status) ? WEXITSTATUS(status) : -1);
+                cstr_fmt(g_rec.last_error, sizeof(g_rec.last_error), "Encoder exited with status %d", WIFEXITED(status) ? WEXITSTATUS(status) : -1);
             }
             pthread_mutex_unlock(&g_rec_mu);
         }
@@ -460,7 +456,7 @@ int recorder_target_fps(void) {
 
 void recorder_get_status(RecorderStatus *out_status) {
     if (!out_status) return;
-    memset(out_status, 0, sizeof(*out_status));
+    MemoryZero(out_status, sizeof(*out_status));
     pthread_mutex_lock(&g_rec_mu);
     out_status->active = g_rec.active && !g_rec.stopping;
     out_status->width = g_rec.width;
@@ -475,9 +471,9 @@ void recorder_get_status(RecorderStatus *out_status) {
         out_status->elapsed_ms = (unsigned)((u64)g_rec.frames_captured * 1000ULL / (u64)g_rec.fps);
     }
     out_status->bytes_written = g_rec.bytes_written;
-    snprintf(out_status->encoder, sizeof(out_status->encoder), "%s", g_rec.encoder);
-    snprintf(out_status->output_path, sizeof(out_status->output_path), "%s", g_rec.output_path);
-    snprintf(out_status->last_error, sizeof(out_status->last_error), "%s", g_rec.last_error);
+    cstr_fmt(out_status->encoder, sizeof(out_status->encoder), "%s", g_rec.encoder);
+    cstr_fmt(out_status->output_path, sizeof(out_status->output_path), "%s", g_rec.output_path);
+    cstr_fmt(out_status->last_error, sizeof(out_status->last_error), "%s", g_rec.last_error);
     pthread_mutex_unlock(&g_rec_mu);
 
     if (out_status->active && out_status->output_path[0]) {

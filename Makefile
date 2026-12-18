@@ -46,7 +46,7 @@ all: fastc prof-dump
 
 prof-dump:
 	@mkdir -p bin
-	$(CC) -O2 -Wall -Wextra -Werror=format -Iinclude -Ithird_party tools/prof_dump.c -o bin/prof_dump
+	$(CC) -O2 -Wall -Wextra -Werror=format -Iinclude -Ihost -Ithird_party tools/prof_dump.c host/os_linux.c -ldl -lpthread -o bin/prof_dump
 
 test-prof: prof-dump
 	@mkdir -p build
@@ -67,7 +67,7 @@ test-modules:
 .PHONY: test-recovery
 test-recovery: fastc
 	@mkdir -p build
-	$(CC) -O0 -Wall -Wextra $(HOST_INC) tests/recovery_fault_test.c $(HOME)/.local/lib/libtcc.a -ldl -lm -lpthread -o build/recovery-fault-test
+	$(CC) -O0 -Wall -Wextra -Werror=format $(HOST_INC) tests/recovery_fault_test.c host/os_linux.c $(HOME)/.local/lib/libtcc.a -ldl -lm -lpthread -o build/recovery-fault-test
 	./build/recovery-fault-test
 	python3 tests/recovery_test.py
 
@@ -94,7 +94,7 @@ test-ui:
 
 test-treemap:
 	@mkdir -p build
-	$(CC) -O0 -Wall -Wextra -Werror=format $(HOST_INC) tests/treemap_test.c -lm -o build/treemap-test
+	$(CC) -O0 -Wall -Wextra -Werror=format $(HOST_INC) tests/treemap_test.c host/os_linux.c -ldl -lm -lpthread -o build/treemap-test
 	./build/treemap-test
 
 test-decisions:

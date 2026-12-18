@@ -245,6 +245,13 @@ internal inline isize cstr_len(const char *c) {
     return (isize)(p - c);
 }
 
+internal inline usize cstr_nlen(const char *c, usize max_len) {
+    if (!c) return 0;
+    usize n = 0;
+    while (n < max_len && c[n]) n++;
+    return n;
+}
+
 internal inline s8 s8_from_parts(const void *data, isize len) {
     s8 r;
     r.data = (u8 *)data;

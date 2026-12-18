@@ -1,4 +1,5 @@
 #include "host_internal.h"
+#include "os.h"
 #include "modules.h"
 #include <libtcc.h>
 #include <dlfcn.h>
@@ -24,18 +25,18 @@ typedef struct { char *buf; usize cap; } Diagnostics;
 static void diagnostic(void *opaque, const char *text) {
     Diagnostics *d = opaque;
     if (!d->buf || !d->cap) return;
-    usize used = strlen(d->buf);
-    snprintf(d->buf + used, d->cap - used, "%s%s", used ? "\n" : "", text);
+    usize used = (usize)cstr_len(d->buf);
+    cstr_fmt(d->buf + used, d->cap - used, "%s%s", used ? "\n" : "", text);
 }
 
 static void module_basename(const char *dir, char *out, usize cap) {
     if (!cap) return;
     out[0] = '\0';
     if (!dir || !dir[0]) {
-        snprintf(out, cap, "app");
+        cstr_fmt(out, cap, "app");
         return;
     }
-    usize len = strlen(dir);
+    usize len = (usize)cstr_len(dir);
     while (len > 1 && dir[len - 1] == '/') len--;
     const char *base = dir;
     for (usize i = 0; i < len; i++) if (dir[i] == '/') base = dir + i + 1;
@@ -48,7 +49,7 @@ static void module_basename(const char *dir, char *out, usize cap) {
         out[w++] = c;
     }
     out[w] = '\0';
-    if (!out[0]) snprintf(out, cap, "app");
+    if (!out[0]) cstr_fmt(out, cap, "app");
 }
 
 int module_compile(const char *app_dir, const char *probe_source, int bounds,
@@ -68,7 +69,7 @@ int module_compile(const char *app_dir, const char *probe_source, int bounds,
     }
     TCCState *s = tcc_new();
     if (!s) {
-        free(source);
+        os_mem_free(source);
         diagnostic(&d, "Cannot initialize libtcc");
         return -1;
     }
@@ -80,7 +81,7 @@ int module_compile(const char *app_dir, const char *probe_source, int bounds,
              tcc_add_include_path(s, "third_party/unravel") == 0 &&
              tcc_add_include_path(s, "third_party/stb") == 0 &&
              tcc_compile_string(s, source) == 0;
-    free(source);
+    os_mem_free(source);
     if (ok && bounds)
         ok = tcc_add_file(s, FASTC_TCC_DIR "/bcheck.o") == 0 &&
              tcc_add_file(s, FASTC_TCC_DIR "/bt-exe.o") == 0;
@@ -91,7 +92,7 @@ int module_compile(const char *app_dir, const char *probe_source, int bounds,
         if (fd < 0) diagnostic(&d, strerror(errno));
         else {
             char path[64];
-            snprintf(path, sizeof(path), "/proc/self/fd/%d", fd);
+            cstr_fmt(path, sizeof(path), "/proc/self/fd/%d", fd);
             ok = tcc_output_file(s, path) == 0;
             if (ok && fcntl(fd, F_ADD_SEALS, MODULE_SEALS) < 0) {
                 diagnostic(&d, strerror(errno));
@@ -166,13 +167,13 @@ int module_receive(int socket) {
 
 void *module_open(int fd, char *err, usize cap) {
     if (!sealed(fd)) {
-        if (err && cap) snprintf(err, cap, "Invalid or unsealed module");
+        if (err && cap) cstr_fmt(err, cap, "Invalid or unsealed module");
         return NULL;
     }
     char path[64];
-    snprintf(path, sizeof(path), "/proc/self/fd/%d", fd);
+    cstr_fmt(path, sizeof(path), "/proc/self/fd/%d", fd);
     void *handle = dlopen(path, RTLD_NOW | RTLD_LOCAL);
-    if (err && cap) snprintf(err, cap, "%s", handle ? "" : dlerror());
+    if (err && cap) cstr_fmt(err, cap, "%s", handle ? "" : dlerror());
     return handle;
 }
 
@@ -289,13 +290,13 @@ static usize read_pipe_bounded(int fd, char *buf, usize cap, int timeout_ms) {
 static int parse_addr2line_pair(const char **cursor, ModuleLocation *loc) {
     const char *p = *cursor;
     if (!p || !*p) return 0;
-    const char *nl1 = strchr(p, '\n');
+    const char *nl1 = (char *)cstr_find_char(p, '\n');
     if (!nl1) return 0;
     const char *line2 = nl1 + 1;
-    const char *nl2 = strchr(line2, '\n');
+    const char *nl2 = (char *)cstr_find_char(line2, '\n');
     usize flen = (usize)(nl1 - p);
     while (flen > 0 && p[flen - 1] == '\r') flen--;
-    usize slen = nl2 ? (usize)(nl2 - line2) : strlen(line2);
+    usize slen = nl2 ? (usize)(nl2 - line2) : (usize)cstr_len(line2);
     while (slen > 0 && line2[slen - 1] == '\r') slen--;
     *cursor = nl2 ? (nl2 + 1) : (line2 + slen);
 
@@ -309,14 +310,14 @@ static int parse_addr2line_pair(const char **cursor, ModuleLocation *loc) {
     usize sc = slen < sizeof(src) - 1 ? slen : sizeof(src) - 1;
     memcpy(src, line2, sc);
     src[sc] = '\0';
-    char *disc = strstr(src, " (discriminator ");
+    char *disc = (char *)cstr_find(src, " (discriminator ");
     if (disc) *disc = '\0';
-    char *colon = strrchr(src, ':');
+    char *colon = (char *)cstr_find_last_char(src, ':');
     if (!colon || colon == src) return 1;
     int ln = atoi(colon + 1);
     *colon = '\0';
-    if (ln > 0 && strcmp(src, "??") != 0) {
-        snprintf(loc->file, sizeof(loc->file), "%s", src);
+    if (ln > 0 && cstr_cmp(src, "??") != 0) {
+        cstr_fmt(loc->file, sizeof(loc->file), "%s", src);
         loc->line = ln;
     }
     return 1;
@@ -334,7 +335,7 @@ int module_symbolize(int gen, const u64 *offsets, int count, ModuleLocation *out
 
     char hex_args[CRASH_BT_MAX][24];
     for (int i = 0; i < count; i++) {
-        snprintf(hex_args[i], sizeof(hex_args[i]), "0x%llx", (u64)offsets[i]);
+        cstr_fmt(hex_args[i], sizeof(hex_args[i]), "0x%llx", (u64)offsets[i]);
     }
 
     pid_t pid = fork();
@@ -357,7 +358,7 @@ int module_symbolize(int gen, const u64 *offsets, int count, ModuleLocation *out
         int sym_fd = dup(mod_fd);
         if (sym_fd < 0) _exit(127);
         char fd_path[64];
-        snprintf(fd_path, sizeof(fd_path), "/proc/self/fd/%d", sym_fd);
+        cstr_fmt(fd_path, sizeof(fd_path), "/proc/self/fd/%d", sym_fd);
         char *argv[5 + CRASH_BT_MAX];
         int argc = 0;
         argv[argc++] = "addr2line";
@@ -397,7 +398,7 @@ int module_symbolize(int gen, const u64 *offsets, int count, ModuleLocation *out
 static const char *strip_tcc_prefix(const char *msg) {
     if (!msg) return "";
     if (msg[0] == '^') {
-        const char *end = strchr(msg + 1, '^');
+        const char *end = (char *)cstr_find_char(msg + 1, '^');
         if (end && end[1]) return end + 1;
     }
     return msg;
@@ -407,18 +408,18 @@ static void parse_bcheck_details(const char *msg, u64 *fault_addr, u64 *access_s
                                  u64 *region_lo, u64 *region_hi) {
     *fault_addr = *access_size = *region_lo = *region_hi = 0;
     if (!msg) return;
-    const char *p = strstr(msg, "0x");
+    const char *p = (char *)cstr_find(msg, "0x");
     if (p) {
         char *end = NULL;
         *fault_addr = (u64)strtoull(p, &end, 16);
         p = end;
     }
-    const char *sz = strstr(msg, "(size ");
+    const char *sz = (char *)cstr_find(msg, "(size ");
     if (sz) *access_size = (u64)strtoull(sz + 6, NULL, 10);
-    const char *reg = strstr(msg, "region (0x");
-    if (!reg) reg = strstr(msg, "(0x");
+    const char *reg = (char *)cstr_find(msg, "region (0x");
+    if (!reg) reg = (char *)cstr_find(msg, "(0x");
     if (reg) {
-        const char *lo_s = strstr(reg, "0x");
+        const char *lo_s = (char *)cstr_find(reg, "0x");
         if (lo_s) {
             char *end = NULL;
             *region_lo = (u64)strtoull(lo_s, &end, 16);
@@ -434,7 +435,7 @@ void tcc_backtrace(const char *format, ...) {
     char raw[512];
     va_list args;
     va_start(args, format);
-    vsnprintf(raw, sizeof(raw), format, args);
+    cstr_vfmt(raw, sizeof(raw), format, args);
     va_end(args);
     const char *clean = strip_tcc_prefix(raw);
 
@@ -459,14 +460,14 @@ void tcc_backtrace(const char *format, ...) {
             Dl_info info = {0};
             int have_dl = dladdr((void *)pc, &info) != 0;
             const char *sname = (have_dl && info.dli_sname) ? info.dli_sname : NULL;
-            int is_runtime = sname && (!strncmp(sname, "__bound_", 8) || !strcmp(sname, "tcc_backtrace"));
+            int is_runtime = sname && (cstr_starts_with(sname, "__bound_") || cstr_eq(sname, "tcc_backtrace"));
             if (!is_runtime) {
                 int in_mod = (mod_hi > mod_lo && pc >= mod_lo && pc < mod_hi);
                 CrashFrame *cf = &frames[frame_count++];
                 cf->raw_pc = (u64)pc;
                 cf->is_module = in_mod;
                 if (in_mod) cf->module_offset = (u64)(pc - mod_load);
-                if (sname) snprintf(cf->func, sizeof(cf->func), "%s", sname);
+                if (sname) cstr_fmt(cf->func, sizeof(cf->func), "%s", sname);
                 if (!have_primary && (in_mod || sname)) {
                     primary_func = sname ? sname : "bounds";
                     have_primary = 1;

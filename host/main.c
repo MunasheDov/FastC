@@ -9,6 +9,7 @@
  */
 
 #include "host_internal.h"
+#include "os.h"
 #include "recorder.h"
 #include "project_store.h"
 #include <errno.h>
@@ -26,28 +27,28 @@ static int startup_paths(int argc, char **argv, char *exe_out, usize exe_cap) {
     static const char deleted_suffix[] = " (deleted)";
     usize suffix_len = sizeof(deleted_suffix) - 1;
     if ((usize)n > suffix_len &&
-        strcmp(exe + (usize)n - suffix_len, deleted_suffix) == 0) {
+        cstr_eq(exe + (usize)n - suffix_len, deleted_suffix)) {
         exe[(usize)n - suffix_len] = '\0';
     }
-    if (exe_out && exe_cap > 0) snprintf(exe_out, exe_cap, "%s", exe);
-    char *slash = strrchr(exe, '/');
+    if (exe_out && exe_cap > 0) cstr_fmt(exe_out, exe_cap, "%s", exe);
+    char *slash = (char *)cstr_find_last_char(exe, '/');
     if (!slash) return 0;
     *slash = '\0';
-    snprintf(root, sizeof(root), "%s/..", exe);
+    cstr_fmt(root, sizeof(root), "%s/..", exe);
     char resolved[PATH_MAX];
     if (!realpath(root, resolved)) return 0;
     for (int i = 1; i + 1 < argc; ++i) {
-        int app = strcmp(argv[i], "--app") == 0;
-        if (!app && strcmp(argv[i], "--status-out") != 0) continue;
+        int app = cstr_eq(argv[i], "--app");
+        if (!app && cstr_cmp(argv[i], "--status-out") != 0) continue;
         ++i;
         if (argv[i][0] == '/') continue;
         char path[PATH_MAX];
-        snprintf(path, sizeof(path), "%s/%s", cwd, argv[i]);
+        cstr_fmt(path, sizeof(path), "%s/%s", cwd, argv[i]);
         /* Existing caller-relative apps win; otherwise accept project-relative
            apps/demo from bin/ as well as the default project-relative app. */
         if (app && access(path, F_OK) != 0)
-            snprintf(path, sizeof(path), "%s/%s", resolved, argv[i]);
-        argv[i] = strdup(path);
+            cstr_fmt(path, sizeof(path), "%s/%s", resolved, argv[i]);
+        argv[i] = os_strdup(path);
         if (!argv[i]) return 0;
     }
     return chdir(resolved) == 0;
@@ -59,8 +60,7 @@ static int build_handoff_path(char out_path[PATH_MAX]) {
     if (fallback) base = getenv("HOME");
     if (base && *base == '/') {
         char directory[PATH_MAX];
-        int length = snprintf(directory, sizeof(directory), "%s%s/fastc",
-                              base, fallback ? "/.local/state" : "");
+        int length = cstr_fmt(directory, sizeof(directory), "%s%s/fastc", base, fallback ? "/.local/state" : "");
         if (length > 0 && length < PATH_MAX - 64) {
             int ok = 1;
             for (char *cursor = directory + 1;; ++cursor) {
@@ -74,13 +74,12 @@ static int build_handoff_path(char out_path[PATH_MAX]) {
                 *cursor = saved;
                 if (!saved) break;
             }
-            if (ok && snprintf(out_path, PATH_MAX, "%s/handoff-%lld.bin",
-                               directory, (i64)getpid()) < PATH_MAX) {
+            if (ok && cstr_fmt(out_path, PATH_MAX, "%s/handoff-%lld.bin", directory, (i64)getpid()) < PATH_MAX) {
                 return 1;
             }
         }
     }
-    return snprintf(out_path, PATH_MAX, "/tmp/fastc-handoff-%lld.bin", (i64)getpid()) < PATH_MAX;
+    return cstr_fmt(out_path, PATH_MAX, "/tmp/fastc-handoff-%lld.bin", (i64)getpid()) < PATH_MAX;
 }
 
 PlatformRuntime g_rt;
@@ -93,14 +92,14 @@ static void handle_sigint(int sig) {
 
 static int flag_value(int argc, char **argv, const char *name, const char **out) {
     for (int i = 1; i + 1 < argc; i++)
-        if (strcmp(argv[i], name) == 0) {
+        if (cstr_eq(argv[i], name)) {
             *out = argv[i + 1];
             return 1;
         }
     return 0;
 }
 static int flag_present(int argc, char **argv, const char *name) {
-    for (int i = 1; i < argc; i++) if (strcmp(argv[i], name) == 0) return 1;
+    for (int i = 1; i < argc; i++) if (cstr_eq(argv[i], name)) return 1;
     return 0;
 }
 
@@ -108,9 +107,9 @@ static int fastc_redirects_cli_main(int argc, char **argv) {
     const char *repo_path = ".";
     int strict_check = 0;
     for (int index = 2; index < argc; ++index) {
-        if (strcmp(argv[index], "--check") == 0) {
+        if (cstr_eq(argv[index], "--check")) {
             strict_check = 1;
-        } else if (strcmp(argv[index], "--help") == 0 || strcmp(argv[index], "-h") == 0) {
+        } else if (cstr_eq(argv[index], "--help") || cstr_eq(argv[index], "-h")) {
             fprintf(stdout,
                     "Usage: fastc redirects [repo_path] [--check]\n"
                     "  Prints pending ManagerC redirects, explain questions, and .managerc_contracts.\n"
@@ -121,11 +120,11 @@ static int fastc_redirects_cli_main(int argc, char **argv) {
         }
     }
 
-    char *redirects_text = (char *)malloc(65536);
-    char *contracts_text = (char *)malloc(65536);
+    char *redirects_text = (char *)os_mem_alloc(65536);
+    char *contracts_text = (char *)os_mem_alloc(65536);
     if (!redirects_text || !contracts_text) {
-        free(redirects_text);
-        free(contracts_text);
+        os_mem_free(redirects_text);
+        os_mem_free(contracts_text);
         return 2;
     }
 
@@ -146,16 +145,16 @@ static int fastc_redirects_cli_main(int argc, char **argv) {
         if (contracts_len > 0 && contracts_text[contracts_len - 1] != '\n') fputc('\n', stdout);
     }
 
-    free(redirects_text);
-    free(contracts_text);
+    os_mem_free(redirects_text);
+    os_mem_free(contracts_text);
     return (strict_check && has_redirects) ? 1 : 0;
 }
 
 int main(int argc, char **argv) {
-    if (argc >= 2 && strcmp(argv[1], "ctl") == 0) {
+    if (argc >= 2 && cstr_eq(argv[1], "ctl")) {
         return fastc_ctl_client_main(argc, argv);
     }
-    if (argc >= 2 && strcmp(argv[1], "redirects") == 0) {
+    if (argc >= 2 && cstr_eq(argv[1], "redirects")) {
         return fastc_redirects_cli_main(argc, argv);
     }
     char resolved_exe[1024];
@@ -176,7 +175,7 @@ int main(int argc, char **argv) {
         }
         return guest_run(atoi(ipc_s), crash_s ? atoi(crash_s) : -1, app_dir);
     }
-    char **saved_argv = (char **)calloc((usize)argc + 1, sizeof(char *));
+    char **saved_argv = (char **)os_mem_calloc((usize)argc + 1, sizeof(char *));
     if (saved_argv) {
         for (int i = 0; i < argc; ++i) saved_argv[i] = argv[i];
         saved_argv[argc] = NULL;
@@ -185,8 +184,8 @@ int main(int argc, char **argv) {
 
     memset(&g_rt, 0, sizeof(g_rt));
     pthread_mutex_init(&g_rt.clang_mu, NULL);
-    snprintf(g_rt.app_dir, sizeof(g_rt.app_dir), "apps/demo");
-    snprintf(g_rt.exe_path, sizeof(g_rt.exe_path), "%s", resolved_exe);
+    cstr_fmt(g_rt.app_dir, sizeof(g_rt.app_dir), "apps/demo");
+    cstr_fmt(g_rt.exe_path, sizeof(g_rt.exe_path), "%s", resolved_exe);
     {
         struct stat exe_stat;
         if (g_rt.exe_path[0] && stat(g_rt.exe_path, &exe_stat) == 0) {
@@ -213,36 +212,44 @@ int main(int argc, char **argv) {
     };
 
     for (int i = 1; i < argc; i++) {
-        if (strcmp(argv[i], "--help") == 0 || strcmp(argv[i], "--usage") == 0 || strcmp(argv[i], "-h") == 0) {
+        if (cstr_eq(argv[i], "--help") || cstr_eq(argv[i], "--usage") || cstr_eq(argv[i], "-h")) {
             ctl_print_cli_usage(stdout);
             return 0;
-        } else if (strcmp(argv[i], "--jit-bench") == 0) {
+        } else if (cstr_eq(argv[i], "--jit-bench")) {
             jit_bench_only = 1;
-        } else if (!strcmp(argv[i], "--fresh")) {
+        } else if (cstr_eq(argv[i], "--fresh")) {
             fresh = 1;
-        } else if (strcmp(argv[i], "--stdio") == 0 || strcmp(argv[i], "--mcp-stdio") == 0) {
+        } else if (cstr_eq(argv[i], "--stdio") || cstr_eq(argv[i], "--mcp-stdio")) {
             mcp_stdio_on = 1;
-        } else if (strcmp(argv[i], "--no-stdio") == 0) {
+        } else if (cstr_eq(argv[i], "--no-stdio")) {
             mcp_stdio_on = 0;
 
-        } else if (strcmp(argv[i], "--split") == 0) {
+        } else if (cstr_eq(argv[i], "--split")) {
             split_on = 1;
-        } else if (strcmp(argv[i], "--no-split") == 0) {
+        } else if (cstr_eq(argv[i], "--no-split")) {
             split_off = 1;
             split_on = 0;
-        } else if (strcmp(argv[i], "--no-bounds") == 0) {
+        } else if (cstr_eq(argv[i], "--no-bounds")) {
             g_rt.use_bounds = 0;
-        } else if (strcmp(argv[i], "--headless") == 0) {
+        } else if (cstr_eq(argv[i], "--headless")) {
             g_rt.headless = 1;
-        } else if (strcmp(argv[i], "--no-watch") == 0) {
+        } else if (cstr_eq(argv[i], "--no-watch")) {
             g_rt.no_watch = 1;
-        } else if (strcmp(argv[i], "--no-host-watch") == 0) {
+        } else if (cstr_eq(argv[i], "--no-host-watch")) {
             g_rt.no_host_watch = 1;
-        } else if (strcmp(argv[i], "--status-out") == 0 && i + 1 < argc) {
+        } else if (cstr_eq(argv[i], "--status-out") && i + 1 < argc) {
             status_out_path = argv[++i];
-        } else if (strcmp(argv[i], "--size") == 0 && i + 1 < argc) {
+        } else if (cstr_eq(argv[i], "--size") && i + 1 < argc) {
             int w = 0, h = 0;
-            if (sscanf(argv[++i], "%dx%d", &w, &h) == 2 && w >= HOST_WIN_MIN_W && h >= HOST_WIN_MIN_H) {
+            const char *size_arg = argv[++i];
+            const char *ex = NULL, *ey = NULL;
+            i64 pw = cstr_parse_i64_prefix(size_arg, &ex);
+            i64 ph = (ex && ex > size_arg && (*ex == 'x' || *ex == 'X')) ? cstr_parse_i64_prefix(ex + 1, &ey) : 0;
+            if (ey && ey > ex + 1 && *ey == '\0') {
+                w = (int)pw;
+                h = (int)ph;
+            }
+            if (w >= HOST_WIN_MIN_W && h >= HOST_WIN_MIN_H) {
                 g_rt.win_w = w;
                 g_rt.win_h = h;
                 explicit_size = 1;
@@ -251,9 +258,9 @@ int main(int argc, char **argv) {
                         HOST_WIN_MIN_W, HOST_WIN_MIN_H);
                 return 2;
             }
-        } else if (strcmp(argv[i], "--app") == 0 && i + 1 < argc) {
+        } else if (cstr_eq(argv[i], "--app") && i + 1 < argc) {
             explicit_app = 1;
-            snprintf(g_rt.app_dir, sizeof(g_rt.app_dir), "%s", argv[++i]);
+            cstr_fmt(g_rt.app_dir, sizeof(g_rt.app_dir), "%s", argv[++i]);
         } else {
             const char *sug = platform_suggest(argv[i], CLI_FLAGS, (int)ArrayCount(CLI_FLAGS));
             fprintf(stderr, "ERR unknown_flag got=%s%s%s hint=\"--usage\"\n",
@@ -272,7 +279,7 @@ int main(int argc, char **argv) {
     {
         const char *handoff_env = getenv("FASTC_HANDOFF_PATH");
         if (handoff_env && handoff_env[0]) {
-            snprintf(handoff_path, sizeof(handoff_path), "%s", handoff_env);
+            cstr_fmt(handoff_path, sizeof(handoff_path), "%s", handoff_env);
             unsetenv("FASTC_HANDOFF_PATH");
             WindowGeometry handoff_geom;
             memset(&handoff_geom, 0, sizeof(handoff_geom));
@@ -286,7 +293,7 @@ int main(int argc, char **argv) {
                 g_rt.win_h = handoff_geom.h;
                 g_rt.win_geometry_restored = 1;
                 if (handoff_app[0]) {
-                    snprintf(g_rt.app_dir, sizeof(g_rt.app_dir), "%s", handoff_app);
+                    cstr_fmt(g_rt.app_dir, sizeof(g_rt.app_dir), "%s", handoff_app);
                     explicit_app = 1;
                 }
             }
@@ -309,8 +316,8 @@ int main(int argc, char **argv) {
 
     int launch = split_on && !split_off && !g_rt.headless && !jit_bench_only;
     if (launch) launcher_init(explicit_app, fresh || have_handoff);
-    snprintf(g_rt.app_c_path,     sizeof(g_rt.app_c_path),     "%s/app.c",       g_rt.app_dir);
-    snprintf(g_rt.app_state_path, sizeof(g_rt.app_state_path), "%s/app_state.h", g_rt.app_dir);
+    cstr_fmt(g_rt.app_c_path, sizeof(g_rt.app_c_path), "%s/app.c", g_rt.app_dir);
+    cstr_fmt(g_rt.app_state_path, sizeof(g_rt.app_state_path), "%s/app_state.h", g_rt.app_dir);
 
     if (access(g_rt.app_c_path, R_OK) != 0 || access(g_rt.app_state_path, R_OK) != 0) {
         fprintf(stderr, "ERR app_not_found path=%s (requires readable app.c and app_state.h)\n", g_rt.app_dir);
@@ -422,17 +429,16 @@ int main(int argc, char **argv) {
     g_rt.active_gen = jit_total_gens();
     g_rt.app_state_sz = g_rt.procs.state_size();
     char line[256];
-    snprintf(line, sizeof(line), "COMPILE_OK gen=%d compile_ms=%.2f state_bytes=%llu headless=%d",
-             g_rt.active_gen, init_ms, (u64)g_rt.app_state_sz, g_rt.headless);
+    cstr_fmt(line, sizeof(line), "COMPILE_OK gen=%d compile_ms=%.2f state_bytes=%llu headless=%d", g_rt.active_gen, init_ms, (u64)g_rt.app_state_sz, g_rt.headless);
     platform_emit_status(line);
 #else
     fprintf(stderr, "ERR jit_disabled\n");
     return 1;
 #endif
 
-    g_rt.app_state    = calloc(1, (usize)g_rt.app_state_sz);
+    g_rt.app_state    = os_mem_calloc(1, (usize)g_rt.app_state_sz);
     g_rt.state_schema = jit_read_schema_for_marshal(g_rt.app_state_path);
-    g_rt.pre_step_state = malloc((usize)g_rt.app_state_sz);
+    g_rt.pre_step_state = os_mem_alloc((usize)g_rt.app_state_sz);
     g_rt.pre_step_cap   = g_rt.app_state_sz;
 
     jit_register_bounds(g_rt.active_gen, g_rt.app_state, g_rt.app_state_sz,
@@ -663,13 +669,13 @@ split_ready:
     fastc_shutdown(&g_rt.app);
     draw_stream_free(&g_rt.draw_stream);
     platform_shutdown_app_extensions();
-    free(g_rt.app_state);
-    free(g_rt.state_schema);
-    free(g_rt.prev_state_backup);
-    free(g_rt.prev_state_schema);
-    free(g_rt.pre_step_state);
-    free(g_rt.repro_state);
-    free(g_rt.repro_schema);
+    os_mem_free(g_rt.app_state);
+    os_mem_free(g_rt.state_schema);
+    os_mem_free(g_rt.prev_state_backup);
+    os_mem_free(g_rt.prev_state_schema);
+    os_mem_free(g_rt.pre_step_state);
+    os_mem_free(g_rt.repro_state);
+    os_mem_free(g_rt.repro_schema);
     if (mcp_stdio_on) mcp_stdio_shutdown();
     recorder_shutdown();
     jit_host_shutdown_arenas();
@@ -689,9 +695,9 @@ split_ready:
         execv(g_rt.exe_path, saved_argv);
         perror("host: execv restart failed");
         if (saved_handoff) unlink(next_handoff_path);
-        free(saved_argv);
+        os_mem_free(saved_argv);
         return 1;
     }
-    free(saved_argv);
+    os_mem_free(saved_argv);
     return 0;
 }
