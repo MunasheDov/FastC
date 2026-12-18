@@ -621,3 +621,16 @@ void fastc_sort_pool_strings(i32 *indices, i32 count, const char *pool, const u3
         }
     }
 }
+
+void fastc_mem_copy(void *dst, const void *src, u64 size) {
+    if (!dst || !src || size == 0) return;
+    u8 *d = (u8 *)dst;
+    const u8 *s = (const u8 *)src;
+    for (u64 i = 0; i < size; ++i) d[i] = s[i];
+}
+
+void fastc_mem_zero(void *dst, u64 size) {
+    if (!dst || size == 0) return;
+    u8 *d = (u8 *)dst;
+    for (u64 i = 0; i < size; ++i) d[i] = 0;
+}

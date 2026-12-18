@@ -1113,7 +1113,7 @@ static void render_launcher(int w, int h) {
     if (error && *error)
         gl_draw_text(0, list.x + 12, y, 15, error, (DrawColor){255, 155, 144, 255});
     else
-        gl_draw_text(0, list.x + 12, y, 15, "Arrows / wheel: navigate     Enter / click: open     Esc / Ctrl+P: close", muted);
+        gl_draw_text(0, list.x + 12, y, 15, "Arrows / wheel: navigate     Enter / click: open     Esc / Ctrl+Alt+P: close", muted);
     render_flush_all();
 }
 #endif
@@ -1590,7 +1590,7 @@ static void launch_clear_input(void) {
 }
 
 static int launch_key_down(XKeyEvent *key, KeySym ks) {
-    int toggle = (key->state & ControlMask) && (ks == XK_p || ks == XK_P);
+    int toggle = (key->state & ControlMask) && (key->state & Mod1Mask) && (ks == XK_p || ks == XK_P);
     int repeat = launch_keys[key->keycode];
     if (!toggle && !launcher_visible()) return repeat;
     launch_keys[key->keycode] = 1;

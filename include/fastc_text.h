@@ -48,5 +48,7 @@ i32 fastc_build_relpaths(const i32 *parents, const u32 *name_offsets, const u16 
 void fastc_sort_u32_pairs(i32 *indices, const u32 *keys, i32 count, i32 descending);
 void fastc_sort_pool_strings(i32 *indices, i32 count, const char *pool, const u32 *offsets,
                              i32 offset_count, i32 descending);
+void fastc_mem_copy(void *dst, const void *src, u64 size);
+void fastc_mem_zero(void *dst, u64 size);
 
 #endif /* FASTC_TEXT_H */

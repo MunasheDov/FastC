@@ -30,8 +30,8 @@ static const char MANAGERC_INI_TEMPLATE[] =
     "# center_chroma = 0.115\n"
     "\n"
     "[treemap]\n"
-    "# default_metric: lines | code_lines | statements | bytes\n"
-    "# default_metric = lines\n"
+    "# default_metric: code_lines | bytes\n"
+    "# default_metric = code_lines\n"
     "# default_color: file_type | directory | activity_heat | recency | git_diff | coupling\n"
     "# default_color = file_type\n"
     "# chroma_boost: 0.60 .. 1.50\n"
@@ -63,7 +63,7 @@ void config_options_defaults(ProjectOptions *out) {
     out->git_diff_intensity = 1.0f;
     out->git_diff_center_hue = 68.0f;
     out->git_diff_center_chroma = 0.115f;
-    out->default_metric = 0;
+    out->default_metric = 1;
     out->default_color_mode = 0;
     out->hide_wrappers = 0;
     out->hide_binaries = 0;
