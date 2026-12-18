@@ -69,6 +69,29 @@ typedef struct {
     char note[PROJECT_DECISION_NOTE_MAX];
 } ProjectDecision;
 
+enum {
+    GIT_DIFF_STYLE_INTENSITY = 0,
+    GIT_DIFF_STYLE_MAGNITUDE = 1,
+    GIT_DIFF_STYLE_DIVERGING = 2,
+    GIT_DIFF_STYLE_COUNT = 3,
+};
+
+typedef struct {
+    int   loaded;
+    int   git_diff_style;        /* 0=intensity, 1=magnitude ramp, 2=diverging +/- ramp */
+    int   git_diff_log_scale;    /* 1=log1p relative, 0=linear relative */
+    float git_diff_intensity;    /* 0.50..1.50 */
+    float git_diff_center_hue;   /* 0..360 deg (distinct non-gray ramp midpoint) */
+    float git_diff_center_chroma;/* 0.05..0.18 */
+    int   default_metric;        /* 0..3 */
+    int   default_color_mode;    /* 0..5 */
+    int   hide_wrappers;         /* 0|1 */
+    int   hide_binaries;         /* 0|1 */
+    float chroma_boost;          /* 0.60..1.50 */
+    float font_size;             /* 11.0..20.0 */
+    float anim_speed;            /* 0.25..3.00 */
+} ProjectOptions;
+
 typedef struct {
     int loaded;
     int metric;
@@ -103,12 +126,14 @@ typedef struct {
     unsigned short git_author_index;
     unsigned short git_dirty_files;
     unsigned git_last_commit;
+    unsigned short git_lines_added;
+    unsigned short git_lines_deleted;
     unsigned short fan_in;
     unsigned short fan_out;
 } ProjectTreeNode;
 
 #define PROJECT_META_PAGE_BYTES (192u * 4096u)
-#define PROJECT_TREE_PAGE_BYTES (340u * 4096u)
+#define PROJECT_TREE_PAGE_BYTES (360u * 4096u)
 #define PROJECT_VIEW_MAP_BYTES  (PROJECT_META_PAGE_BYTES + PROJECT_TREE_PAGE_BYTES)
 
 #define PROJECT_VIEW_META_FIELDS \
@@ -116,6 +141,7 @@ typedef struct {
     unsigned long long tree_revision; \
     unsigned long long source_revision; \
     unsigned long long prefs_revision; \
+    unsigned long long options_revision; \
     unsigned long long git_revision; \
     unsigned long long diff_revision; \
     unsigned long long decision_revision; \
@@ -132,11 +158,15 @@ typedef struct {
     int hue_rule_count; \
     ProjectHueRule hue_rules[PROJECT_HUE_RULES_MAX]; \
     ProjectPreferences prefs; \
+    ProjectOptions options; \
+    char options_path[256]; \
+    char options_diag[256]; \
     int git_available; \
     int git_scanning; \
     char git_branch[64]; \
     unsigned git_now; \
     unsigned git_max_commits; \
+    unsigned git_max_diff_lines; \
     unsigned git_oldest_commit; \
     unsigned git_newest_commit; \
     int git_modified_files; \

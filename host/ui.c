@@ -104,6 +104,7 @@ struct UIStorage {
     char active_tooltip[512];
     U64 dropdown_open;
     S32 dropdown_kbd;
+    int dropdown_scroll;
     int screen_w, screen_h;
 };
 
@@ -494,10 +495,12 @@ UIWidget *ui_dropdown(App *a, const char *key, S32 *value, S32 *preview,
         if (is_open) {
             u->dropdown_open = 0;
             u->dropdown_kbd = -1;
+            u->dropdown_scroll = 0;
             is_open = 0;
         } else {
             u->dropdown_open = n->lifetime;
             u->dropdown_kbd = -1;
+            u->dropdown_scroll = 0;
             is_open = 1;
             just_opened = 1;
         }
@@ -507,13 +510,16 @@ UIWidget *ui_dropdown(App *a, const char *key, S32 *value, S32 *preview,
     if (is_open && key_went_down(&a->input, KEY_ESCAPE)) {
         u->dropdown_open = 0;
         u->dropdown_kbd = -1;
+        u->dropdown_scroll = 0;
         is_open = 0;
+        a->input.keys_went_down[KEY_ESCAPE >> 5] &= ~(1u << (KEY_ESCAPE & 31));
     }
 
     if (is_open) {
         mu_Rect tr = (n->prev_match >= 0) ? prev_tree(u)->nodes[n->prev_match].rect
                                           : mu_rect(10, 40, 150, 26);
         int row_h = Max(24, (int)a->text.size + 10);
+        int row_step = row_h + 1;
         F32 max_tw = 0;
         for (S32 i = 0; i < count; i++) {
             const char *opt = options[i] ? options[i] : "";
@@ -525,19 +531,35 @@ UIWidget *ui_dropdown(App *a, const char *key, S32 *value, S32 *preview,
         }
         int pop_w = Max(tr.w, (int)max_tw + 38);
         if (u->screen_w > 16 && pop_w > u->screen_w - 8) pop_w = u->screen_w - 8;
-        int pop_h = count * row_h + 2;
+        int pop_pad = 3;
+        int full_h = count * row_h + pop_pad * 2 + Max(0, count - 1);
+        int max_pop_h = (u->screen_h > 64) ? Min(310, u->screen_h - 16) : 310;
+        int pop_h = Min(full_h, max_pop_h);
+        int max_scroll = Max(0, full_h - pop_h);
         int pop_x = tr.x;
         if (u->screen_w > 0 && pop_x + pop_w > u->screen_w - 4) pop_x = Max(4, u->screen_w - pop_w - 4);
         int pop_y = tr.y + tr.h + 2;
-        if (u->screen_h > 0 && pop_y + pop_h > u->screen_h - 4 && tr.y - pop_h - 2 >= 4)
-            pop_y = tr.y - pop_h - 2;
+        if (u->screen_h > 0 && pop_y + pop_h > u->screen_h - 4) {
+            if (tr.y - pop_h - 2 >= 4)
+                pop_y = tr.y - pop_h - 2;
+            else
+                pop_y = Max(4, u->screen_h - pop_h - 4);
+        }
+
+        if (just_opened && max_scroll > 0) {
+            int sel_y = (*value) * row_step;
+            int vis_h = pop_h - pop_pad * 2;
+            u->dropdown_scroll = Clamp(0, sel_y - vis_h / 2 + row_h / 2, max_scroll);
+        }
+        if (max_scroll > 0 && a->input.wheel_y != 0.0f &&
+            inside(mu_rect(pop_x, pop_y, pop_w, pop_h), a->input.mouse_x, a->input.mouse_y)) {
+            int next_scroll = u->dropdown_scroll - (int)(a->input.wheel_y * 36.0f);
+            u->dropdown_scroll = Clamp(0, next_scroll, max_scroll);
+        }
+        u->dropdown_scroll = Clamp(0, u->dropdown_scroll, max_scroll);
 
         char pop_key[64];
         snprintf(pop_key, sizeof(pop_key), "%s__menu", key ? key : "dd");
-        int pop_pad = 3;
-        pop_h = count * row_h + pop_pad * 2 + Max(0, count - 1);
-        if (u->screen_h > 0 && pop_y + pop_h > u->screen_h - 4 && tr.y - pop_h - 2 >= 4)
-            pop_y = tr.y - pop_h - 2;
         UIWidget *popup = ui_column(a, pop_key);
         popup->flags |= UI_FLOATING | UI_DRAW_BACKGROUND | UI_SHADOW;
         popup->x = pop_x;
@@ -546,6 +568,7 @@ UIWidget *ui_dropdown(App *a, const char *key, S32 *value, S32 *preview,
         popup->height = ui_px((F32)pop_h);
         popup->padding = (F32)pop_pad;
         popup->gap = 1;
+        popup->scroll_y = u->dropdown_scroll;
         popup->radius = 4.0f;
         popup->background = mu_color(24, 28, 36, 255);
         popup->border = mu_color(66, 76, 92, 255);
@@ -576,10 +599,24 @@ UIWidget *ui_dropdown(App *a, const char *key, S32 *value, S32 *preview,
         }
         ui_end(a);
 
-        if (key_went_down(&a->input, KEY_DOWN) || key_repeat(&a->input, KEY_DOWN))
+        int kbd_moved = 0;
+        if (key_went_down(&a->input, KEY_DOWN) || key_repeat(&a->input, KEY_DOWN)) {
             u->dropdown_kbd = (u->dropdown_kbd < 0 ? *value : u->dropdown_kbd + 1) % count;
-        if (key_went_down(&a->input, KEY_UP) || key_repeat(&a->input, KEY_UP))
+            kbd_moved = 1;
+        }
+        if (key_went_down(&a->input, KEY_UP) || key_repeat(&a->input, KEY_UP)) {
             u->dropdown_kbd = (u->dropdown_kbd < 0 ? *value : u->dropdown_kbd + count - 1) % count;
+            kbd_moved = 1;
+        }
+        if (kbd_moved && max_scroll > 0 && u->dropdown_kbd >= 0) {
+            int ky0 = u->dropdown_kbd * row_step;
+            int ky1 = ky0 + row_h;
+            int vis_h = pop_h - pop_pad * 2;
+            if (ky0 < u->dropdown_scroll) u->dropdown_scroll = ky0;
+            else if (ky1 > u->dropdown_scroll + vis_h) u->dropdown_scroll = ky1 - vis_h;
+            u->dropdown_scroll = Clamp(0, u->dropdown_scroll, max_scroll);
+            popup->scroll_y = u->dropdown_scroll;
+        }
 
         if (hovered_idx >= 0) {
             u->dropdown_kbd = -1;
@@ -819,7 +856,7 @@ static void layout_all(App *a, mu_Rect screen) {
         mu_Rect child_clip = intersect(n->clip, inner);
         for (int i = n->first_child; i; i = cur->nodes[i].next_sibling) {
             UINode *c = &cur->nodes[i];
-            c->floating = n->floating || (c->w.flags & UI_FLOATING);
+            c->floating = Min(2, n->floating + ((c->w.flags & UI_FLOATING) ? 1 : 0));
             if (c->w.flags & UI_FLOATING) {
                 if (c->w.width.kind != UI_SIZE_PX || c->w.height.kind != UI_SIZE_PX)
                     ui_fail("floating widgets require pixel width and height");
@@ -971,7 +1008,7 @@ FrameOutput fastc_end(App *a) {
     const char *hovered_widget_tooltip = NULL;
     U64 hovered_widget_target = 0;
     /* Keep paint and reverse hit-test order identical. */
-    for (int layer = 0; layer < 2; layer++) {
+    for (int layer = 0; layer < 3; layer++) {
         for (int i = 1; i < cur->count; i++) {
             UINode *n = &cur->nodes[i];
             if (n->floating != layer) continue;

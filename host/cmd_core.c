@@ -130,7 +130,7 @@ int platform_keyname_to_keycode(const char *name) {
     if (name[1] == '\0') {
         char c = name[0];
         if (c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 'a');
-        if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) return (int)(unsigned char)c;
+        if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == ',') return (int)(unsigned char)c;
         if (c == ' ') return KEY_SPACE;
         return KEY_NONE;
     }
@@ -722,11 +722,20 @@ int cmd_execute_line(char *cmd_line, FILE *reply, FrameInput *in_template, Input
             for (int i = 0; i < v->prefs.hidden_count && i < PROJECT_HIDDEN_MAX; ++i)
                 fprintf(reply,"HIDDEN %s\n",v->prefs.hidden_paths[i]);
         }
+        else if (!strcmp(op,"options")) {
+            const ProjectOptions *o = &v->options;
+            fprintf(reply,"OK options_rev=%llu style=%d log_scale=%d intensity=%.2f center_hue=%.1f center_chroma=%.3f metric=%d color=%d hide_wrappers=%d hide_binaries=%d chroma_boost=%.2f font_size=%.1f anim_speed=%.2f\npath=%s\ndiag=%s\n",
+                    v->options_revision, o->git_diff_style, o->git_diff_log_scale,
+                    o->git_diff_intensity, o->git_diff_center_hue, o->git_diff_center_chroma,
+                    o->default_metric, o->default_color_mode, o->hide_wrappers, o->hide_binaries,
+                    o->chroma_boost, o->font_size, o->anim_speed,
+                    v->options_path, v->options_diag[0] ? v->options_diag : "none");
+        }
         else if (!strcmp(op,"git")) {
-            fprintf(reply,"OK available=%d scanning=%d branch=%s max_commits=%u modified=%d added=%d untracked=%d conflicts=%d authors=%d\n",
+            fprintf(reply,"OK available=%d scanning=%d branch=%s max_commits=%u modified=%d added=%d untracked=%d conflicts=%d authors=%d max_diff_lines=%u\n",
                     v->git_available,v->git_scanning,v->git_branch,v->git_max_commits,
                     v->git_modified_files,v->git_added_files,v->git_untracked_files,
-                    v->git_conflict_files,v->git_author_count);
+                    v->git_conflict_files,v->git_author_count,v->git_max_diff_lines);
         }
         else if (!strcmp(op,"diff-status")) {
             fprintf(reply,"OK diff_rev=%llu scanning=%d truncated=%d bytes=%u target=%s\n",

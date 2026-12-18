@@ -1,5 +1,6 @@
 #define _XOPEN_SOURCE 700
 #include "project.h"
+#include "config_ini.h"
 #include "project_store.h"
 #include "git.h"
 #include "decisions.h"
@@ -1493,7 +1494,7 @@ static void load_hue_rules(void)
     hue_rule_set(".js",        92.0f, 0.105f);
     hue_rule_set(".ts",       232.0f, 0.110f);
 
-    /* User global config: $XDG_CONFIG_HOME/managerc/colors.conf or ~/.config/managerc/colors.conf */
+    /* User global config: legacy colors.conf, then managerc.ini + project .managerc.ini. */
     char cfg_path[2048];
     const char *xdg = getenv("XDG_CONFIG_HOME");
     if (xdg && *xdg == '/') {
@@ -1507,7 +1508,12 @@ static void load_hue_rules(void)
         }
     }
 
-    /* Project-local override: <project_root>/.managerc_colors */
+    config_ini_load_all(next.root, &next.options,
+                        next.hue_rules, &next.hue_rule_count,
+                        next.options_path, sizeof next.options_path,
+                        next.options_diag, sizeof next.options_diag);
+
+    /* Project-local legacy override: <project_root>/.managerc_colors */
     if (*next.root) {
         if (snprintf(cfg_path, sizeof cfg_path, "%s/.managerc_colors", next.root) < (int)sizeof cfg_path)
             load_hue_config_file(cfg_path);
@@ -1528,6 +1534,7 @@ static void publish(void)
                        next.git_available != current.git_available ||
                        next.git_scanning != current.git_scanning ||
                        next.git_max_commits != current.git_max_commits ||
+                       next.git_max_diff_lines != current.git_max_diff_lines ||
                        next.git_oldest_commit != current.git_oldest_commit ||
                        next.git_newest_commit != current.git_newest_commit ||
                        next.git_modified_files != current.git_modified_files ||
@@ -1577,9 +1584,14 @@ static void publish(void)
                             (next.decision_count > 0 &&
                              memcmp(next.decisions, current.decisions,
                                     (size_t)next.decision_count * sizeof(ProjectDecision)) != 0));
+    int options_changed = (current.options_revision == 0 ||
+                           memcmp(&next.options, &current.options, sizeof(next.options)) != 0 ||
+                           strcmp(next.options_path, current.options_path) != 0 ||
+                           strcmp(next.options_diag, current.options_diag) != 0);
     next.revision = current.revision + 1;
     next.tree_revision = tree_changed ? (current.tree_revision + 1) : current.tree_revision;
     next.source_revision = source_changed ? (current.source_revision + 1) : current.source_revision;
+    next.options_revision = options_changed ? (current.options_revision + 1) : current.options_revision;
     next.git_revision = git_changed ? (current.git_revision + 1) : current.git_revision;
     next.diff_revision = diff_changed ? (current.diff_revision + 1) : current.diff_revision;
     next.decision_revision = decision_changed ? (current.decision_revision + 1) : current.decision_revision;
@@ -2082,6 +2094,24 @@ int project_request(const char *command)
         next.prefs = updated;
         if (!project_store_save_preferences(next.root, &next.prefs))
             strcpy(next.status, "Could not save project preferences");
+    } else if (!strncmp(command, "opt ", 4)) {
+        char sec[64] = "", key[64] = "", val[128] = "";
+        int consumed = 0;
+        if (sscanf(command + 4, "%63s %63s %n", sec, key, &consumed) < 2 || consumed <= 0)
+            return fail("Invalid opt command (expected: opt <section> <key> <value>)");
+        const char *raw_val = command + 4 + consumed;
+        while (*raw_val == ' ' || *raw_val == '\t') raw_val++;
+        if (!*raw_val) return fail("Missing opt value");
+        snprintf(val, sizeof val, "%s", raw_val);
+        char ini_path[PATH_MAX];
+        if (!config_ini_user_path(ini_path, 1) || !config_ini_set_key(ini_path, sec, key, val))
+            return fail("Could not write managerc.ini");
+        load_hue_rules();
+    } else if (!strcmp(command, "opt-reset")) {
+        char ini_path[PATH_MAX];
+        if (!config_ini_user_path(ini_path, 1) || !config_ini_reset_file(ini_path))
+            return fail("Could not reset managerc.ini");
+        load_hue_rules();
     } else if (!strcmp(command, "git-refresh")) {
         git_service_request_refresh();
     } else if (!strcmp(command, "git-sync")) {

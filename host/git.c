@@ -36,6 +36,8 @@ typedef struct {
     unsigned char status;
     unsigned short commits;
     unsigned short author_index;
+    unsigned short lines_added;
+    unsigned short lines_deleted;
     unsigned last_commit;
 } GitPathEntry;
 
@@ -464,6 +466,56 @@ static void parse_log_output(GitSnapshot *snapshot, const char *data, size_t len
     }
 }
 
+static void parse_numstat_output(GitSnapshot *snapshot, const char *output, size_t length,
+                                 const char *prefix, size_t prefix_length) {
+    size_t pos = 0;
+    while (pos < length) {
+        const char *record = output + pos;
+        const char *nul = (const char *)memchr(record, '\0', length - pos);
+        size_t rec_len = nul ? (size_t)(nul - record) : (length - pos);
+        pos = nul ? (size_t)(nul - output) + 1 : length;
+        if (rec_len < 4) continue;
+
+        const char *tab1 = (const char *)memchr(record, '\t', rec_len);
+        if (!tab1) continue;
+        const char *tab2 = (const char *)memchr(tab1 + 1, '\t', rec_len - (size_t)(tab1 + 1 - record));
+        if (!tab2) continue;
+
+        unsigned long added = 0, deleted = 0;
+        if (record[0] != '-') added = strtoul(record, NULL, 10);
+        if (tab1[1] != '-') deleted = strtoul(tab1 + 1, NULL, 10);
+
+        const char *path = tab2 + 1;
+        size_t path_len = rec_len - (size_t)(path - record);
+        /* Rename format under -z: "<add>\t<del>\t\0<old>\0<new>\0". */
+        if (path_len == 0) {
+            if (pos >= length) break;
+            const char *old_nul = (const char *)memchr(output + pos, '\0', length - pos);
+            pos = old_nul ? (size_t)(old_nul - output) + 1 : length;
+            if (pos >= length) break;
+            const char *new_path = output + pos;
+            const char *new_nul = (const char *)memchr(new_path, '\0', length - pos);
+            path = new_path;
+            path_len = new_nul ? (size_t)(new_nul - new_path) : (length - pos);
+            pos = new_nul ? (size_t)(new_nul - output) + 1 : length;
+        }
+
+        if (prefix_length > 0) {
+            if (path_len <= prefix_length || memcmp(path, prefix, prefix_length) != 0) continue;
+            path += prefix_length;
+            path_len -= prefix_length;
+        }
+        if (path_len == 0) continue;
+
+        GitPathEntry *entry = snapshot_find_or_insert(snapshot, path, path_len);
+        if (!entry) continue;
+        unsigned sum_add = (unsigned)entry->lines_added + (unsigned)(added > 65535ul ? 65535ul : added);
+        unsigned sum_del = (unsigned)entry->lines_deleted + (unsigned)(deleted > 65535ul ? 65535ul : deleted);
+        entry->lines_added = sum_add > 65535u ? 65535u : (unsigned short)sum_add;
+        entry->lines_deleted = sum_del > 65535u ? 65535u : (unsigned short)sum_del;
+    }
+}
+
 static void scan_git_repository(const char *root, GitSnapshot *snapshot) {
     fastc_prof_begin("git_scan_repo");
     memset(snapshot, 0, sizeof *snapshot);
@@ -548,6 +600,33 @@ static void scan_git_repository(const char *root, GitSnapshot *snapshot) {
     free(output);
     output = NULL;
     fastc_prof_end();
+
+    if (snapshot->entry_count > 0) {
+        fastc_prof_begin("git_numstat_cmd");
+        const char *numstat_args[] = {
+            "git", "--no-optional-locks", "-C", root,
+            "diff", "--numstat", "-z", "HEAD", "--", ".", NULL
+        };
+        int ns_rc = run_git_command(numstat_args, &output, &output_length,
+                                    GIT_COMMAND_MAX_BYTES, GIT_COMMAND_TIMEOUT_MS);
+        if (ns_rc == 0 && output) {
+            parse_numstat_output(snapshot, output, output_length, prefix, prefix_length);
+        } else {
+            free(output);
+            output = NULL;
+            const char *cached_args[] = {
+                "git", "--no-optional-locks", "-C", root,
+                "diff", "--numstat", "--cached", "-z", "--", ".", NULL
+            };
+            if (run_git_command(cached_args, &output, &output_length,
+                                GIT_COMMAND_MAX_BYTES, GIT_COMMAND_TIMEOUT_MS) == 0 && output) {
+                parse_numstat_output(snapshot, output, output_length, prefix, prefix_length);
+            }
+        }
+        free(output);
+        output = NULL;
+        fastc_prof_end();
+    }
 
     fastc_prof_begin("git_log_cmd");
     char limit_text[16];
@@ -686,11 +765,14 @@ void git_service_apply(ProjectView *view, unsigned long long *applied_sequence) 
         view->tree[index].git_author_index = 0;
         view->tree[index].git_dirty_files = 0;
         view->tree[index].git_last_commit = 0;
+        view->tree[index].git_lines_added = 0;
+        view->tree[index].git_lines_deleted = 0;
     }
     view->git_available = 0;
     view->git_branch[0] = '\0';
     view->git_now = 0;
     view->git_max_commits = 0;
+    view->git_max_diff_lines = 0;
     view->git_oldest_commit = 0;
     view->git_newest_commit = 0;
     view->git_modified_files = 0;
@@ -714,6 +796,8 @@ void git_service_apply(ProjectView *view, unsigned long long *applied_sequence) 
                        (size_t)view->git_author_count * sizeof(view->git_authors[0]));
             }
 
+            unsigned max_modified_diff = 0;
+            unsigned max_any_diff = 0;
             for (int index = 1; index < view->tree_count; ++index) {
                 ProjectTreeNode *node = &view->tree[index];
                 if (node->is_dir) continue;
@@ -727,7 +811,19 @@ void git_service_apply(ProjectView *view, unsigned long long *applied_sequence) 
                 node->git_commits = entry->commits;
                 node->git_author_index = entry->author_index;
                 node->git_last_commit = entry->last_commit;
-                if (entry->status != PROJECT_GIT_NONE) node->git_dirty_files = 1;
+                node->git_lines_added = entry->lines_added;
+                node->git_lines_deleted = entry->lines_deleted;
+                if (entry->status == PROJECT_GIT_UNTRACKED &&
+                    node->git_lines_added == 0 && node->git_lines_deleted == 0 && node->lines > 0) {
+                    node->git_lines_added = node->lines > 65535u ? 65535u : (unsigned short)node->lines;
+                }
+                if (entry->status != PROJECT_GIT_NONE) {
+                    node->git_dirty_files = 1;
+                    unsigned diff_total = (unsigned)node->git_lines_added + (unsigned)node->git_lines_deleted;
+                    if (entry->status == PROJECT_GIT_MODIFIED && diff_total > max_modified_diff)
+                        max_modified_diff = diff_total;
+                    if (diff_total > max_any_diff) max_any_diff = diff_total;
+                }
 
                 if (entry->commits > view->git_max_commits) view->git_max_commits = entry->commits;
                 if (entry->last_commit > 0) {
@@ -741,6 +837,7 @@ void git_service_apply(ProjectView *view, unsigned long long *applied_sequence) 
                 else if (entry->status == PROJECT_GIT_UNTRACKED) view->git_untracked_files++;
                 else if (entry->status == PROJECT_GIT_CONFLICT) view->git_conflict_files++;
             }
+            view->git_max_diff_lines = max_modified_diff > 0 ? max_modified_diff : max_any_diff;
 
             /* Roll up directory git metadata bottom-up (parent < child invariant). */
             for (int index = view->tree_count - 1; index > 0; --index) {
@@ -754,6 +851,10 @@ void git_service_apply(ProjectView *view, unsigned long long *applied_sequence) 
                 parent->git_dirty_files = dirty_sum > 65535u ? 65535u : (unsigned short)dirty_sum;
                 unsigned commit_sum = (unsigned)parent->git_commits + (unsigned)child->git_commits;
                 parent->git_commits = commit_sum > 65535u ? 65535u : (unsigned short)commit_sum;
+                unsigned add_sum = (unsigned)parent->git_lines_added + (unsigned)child->git_lines_added;
+                parent->git_lines_added = add_sum > 65535u ? 65535u : (unsigned short)add_sum;
+                unsigned del_sum = (unsigned)parent->git_lines_deleted + (unsigned)child->git_lines_deleted;
+                parent->git_lines_deleted = del_sum > 65535u ? 65535u : (unsigned short)del_sum;
                 if (child->git_last_commit > parent->git_last_commit) {
                     parent->git_last_commit = child->git_last_commit;
                     if (child->git_author_index != 0) parent->git_author_index = child->git_author_index;

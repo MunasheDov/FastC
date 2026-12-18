@@ -1220,6 +1220,7 @@ static int keysym_to_keycode(KeySym ks) {
         case XK_Control_R: return KEY_CTRL;
         case XK_Alt_L:
         case XK_Alt_R:     return KEY_ALT;
+        case XK_comma:     return ',';
         default:           return KEY_NONE;
     }
 }
