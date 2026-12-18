@@ -458,9 +458,8 @@ static void tm_diff_tip_end_frame(App *app, const AppState *st) {
 
     int title_max_w = Max(40, right_cursor - (tx + 10));
     char fitted_path[128];
-    tm_fit_ellipsis_fast(app, entry->relpath, UI_BOLD, path_w,
-                         ui_measure_text(app, 1, "\xe2\x80\xa6", 3),
-                         (f32)title_max_w, fitted_path, (int)sizeof fitted_path);
+    ui_fit_ellipsis(app, (i32)(usize)FONT_BOLD_TAG, entry->relpath,
+                    (f32)title_max_w, path_w, 0.0f, 4, fitted_path, (i32)sizeof fitted_path);
     const char *title_str = fitted_path[0] ? fitted_path : entry->relpath;
     mu_Rect title_clip = mu_rect(tx + 10, ty + 2, title_max_w, TM_DIFF_TIP_HEADER_H - 2);
     app_text(app, (f32)(tx + 10), (f32)(ty + 6), title_clip, LIGHT_FG, UI_BOLD, "%s", title_str);
