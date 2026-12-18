@@ -14,7 +14,7 @@
 #include <string.h>
 
 enum { BUDGET_MAX = 64 };
-enum { BUDGET_MAX_ALL = 0, BUDGET_AVG = 1, BUDGET_STEADY_MAX = 2 };
+enum { BUDGET_MAX_ALL = 0, BUDGET_AVG = 1, BUDGET_STEADY_MAX = 2, BUDGET_P95 = 3 };
 
 typedef struct {
     char   zone[256];
@@ -28,6 +28,8 @@ typedef struct {
     double   total_ms;
     double   max_ms;
     double   steady_max_ms;
+    double  *samples;
+    size_t   sample_cap;
 } ZoneStat;
 
 typedef struct {
@@ -88,6 +90,14 @@ static ZoneStat *get_zone(ThreadState *t, const char *name) {
     return z;
 }
 
+static int cmp_double_asc(const void *a, const void *b) {
+    double da = *(const double *)a;
+    double db = *(const double *)b;
+    if (da < db) return -1;
+    if (da > db) return 1;
+    return 0;
+}
+
 static int cmp_zone_total(const void *a, const void *b) {
     const ZoneStat *za = (const ZoneStat *)a;
     const ZoneStat *zb = (const ZoneStat *)b;
@@ -131,10 +141,12 @@ int main(int argc, char **argv) {
             quiet = 1;
         } else if ((strcmp(argv[i], "--budget") == 0 ||
                     strcmp(argv[i], "--budget-avg") == 0 ||
-                    strcmp(argv[i], "--budget-steady") == 0) && i + 1 < argc) {
+                    strcmp(argv[i], "--budget-steady") == 0 ||
+                    strcmp(argv[i], "--budget-p95") == 0) && i + 1 < argc) {
             int mode = BUDGET_MAX_ALL;
             if (strcmp(argv[i], "--budget-avg") == 0) mode = BUDGET_AVG;
             else if (strcmp(argv[i], "--budget-steady") == 0) mode = BUDGET_STEADY_MAX;
+            else if (strcmp(argv[i], "--budget-p95") == 0) mode = BUDGET_P95;
             if (budget_count >= BUDGET_MAX) {
                 fprintf(stderr, "Too many --budget rules (max %d)\n", BUDGET_MAX);
                 return 1;
@@ -231,6 +243,9 @@ int main(int argc, char **argv) {
                     double dur_ms = (ev.when >= sf->t0) ? (double)(ev.when - sf->t0) * ts_to_ms : 0.0;
                     ZoneStat *z = get_zone(t, sf->name);
                     if (z->calls > 0 && dur_ms > z->steady_max_ms) z->steady_max_ms = dur_ms;
+                    if (z->calls == z->sample_cap)
+                        z->samples = (double *)grow(z->samples, &z->sample_cap, sizeof(*z->samples));
+                    z->samples[z->calls] = dur_ms;
                     z->calls++;
                     z->total_ms += dur_ms;
                     if (dur_ms > z->max_ms) z->max_ms = dur_ms;
@@ -335,6 +350,25 @@ int main(int argc, char **argv) {
             } else if (rule->mode == BUDGET_STEADY_MAX) {
                 measured = steady_max_ms;
                 kind = "steady_max_ms";
+            } else if (rule->mode == BUDGET_P95) {
+                double *all_samples = (double *)malloc((size_t)total_calls * sizeof(double));
+                size_t filled = 0;
+                if (all_samples) {
+                    for (size_t i = 0; i < g_nthreads; i++) {
+                        const ThreadState *t = &g_threads[i];
+                        for (size_t k = 0; k < t->n_zones; k++) {
+                            const ZoneStat *z = &t->zones[k];
+                            if (strcmp(z->name, rule->zone) != 0) continue;
+                            memcpy(all_samples + filled, z->samples, (size_t)z->calls * sizeof(double));
+                            filled += (size_t)z->calls;
+                        }
+                    }
+                    qsort(all_samples, filled, sizeof(double), cmp_double_asc);
+                    size_t idx = (filled > 1) ? (size_t)((double)(filled - 1) * 0.95) : 0;
+                    measured = all_samples[idx];
+                    free(all_samples);
+                }
+                kind = "p95_ms";
             }
             if (measured > rule->limit_ms) {
                 printf("FAIL budget zone=%s %s=%.2f budget_ms=%.2f calls=%llu avg_ms=%.2f max_ms=%.2f\n",
@@ -355,6 +389,7 @@ malformed:
     status = 1;
 cleanup:
     for (size_t i = 0; i < g_nthreads; i++) {
+        for (size_t k = 0; k < g_threads[i].n_zones; k++) free(g_threads[i].zones[k].samples);
         free(g_threads[i].stack);
         free(g_threads[i].zones);
     }

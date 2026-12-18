@@ -265,7 +265,7 @@ def gate_perf(budget_scale):
 
         budgets = [
             ("--budget", f"guest_step={150.0 * budget_scale:.2f}"),
-            ("--budget-steady", f"guest_step={16.6 * budget_scale:.2f}"),
+            ("--budget-p95", f"guest_step={16.6 * budget_scale:.2f}"),
             ("--budget-avg", f"guest_step={12.0 * budget_scale:.2f}"),
             ("--budget-steady", f"tm_rebuild_layout={8.0 * budget_scale:.2f}"),
             ("--budget", f"tm_squarify={1.0 * budget_scale:.2f}"),
