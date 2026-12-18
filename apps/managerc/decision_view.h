@@ -10,10 +10,11 @@ enum {
     DEC_FILTER_SCHEMA = 5,
     DEC_FILTER_TESTS = 6,
     DEC_FILTER_NOTES = 7,
-    DEC_FILTER_REJECTED = 8,
-    DEC_FILTER_EXPLAIN = 9,
-    DEC_FILTER_LOCKED = 10,
-    DEC_FILTER_COUNT = 11,
+    DEC_FILTER_DEPS = 8,
+    DEC_FILTER_REJECTED = 9,
+    DEC_FILTER_EXPLAIN = 10,
+    DEC_FILTER_LOCKED = 11,
+    DEC_FILTER_COUNT = 12,
 };
 
 static const char *const DECISION_FILTER_LABELS[DEC_FILTER_COUNT] = {
@@ -25,6 +26,7 @@ static const char *const DECISION_FILTER_LABELS[DEC_FILTER_COUNT] = {
     "Schema",
     "Tests",
     "Notes",
+    "Deps",
     "Redirected",
     "Explain",
     "Locked",
@@ -44,13 +46,13 @@ static const char *const DECISION_CAT_TAGS[PROJECT_DECISION_CATEGORY_COUNT] = {
     "SCHEMA",
     "TEST",
     "NOTE",
+    "DEP",
 };
 
 enum {
     DEC_SUMMARY_H = 30,
     DEC_BULK_BAR_H = 30,
     DEC_CARD_H = 82,
-    DEC_CHECK_W = 24,
     DEC_ACT_NONE = 0,
     DEC_ACT_ACCEPT = 1,
     DEC_ACT_LOCK = 2,
@@ -60,7 +62,6 @@ enum {
     DEC_ACT_RESET = 6,
     DEC_ACT_SAVE_NOTE = 7,
     DEC_ACT_CANCEL_NOTE = 8,
-    DEC_ACT_CHECKBOX = 9,
 };
 
 enum {
@@ -110,6 +111,7 @@ static void decision_init_colors(void) {
         266.0f,  /* SCHEMA: cobalt-violet */
         12.0f,   /* TEST: crimson-rose */
         152.0f,  /* NOTE: sage-green */
+        322.0f,  /* DEP: plum-magenta */
     };
     for (int index = 0; index < PROJECT_DECISION_CATEGORY_COUNT; ++index) {
         F32 rad = tm_deg_to_rad(hues[index]);
@@ -257,6 +259,7 @@ static int decision_matches_filter(const ProjectDecision *item, int filter_mode)
         case DEC_FILTER_SCHEMA:    return item->category == PROJECT_DECISION_SCHEMA;
         case DEC_FILTER_TESTS:     return item->category == PROJECT_DECISION_TEST;
         case DEC_FILTER_NOTES:     return item->category == PROJECT_DECISION_NOTE;
+        case DEC_FILTER_DEPS:      return item->category == PROJECT_DECISION_DEP;
         case DEC_FILTER_REJECTED:  return item->status == PROJECT_DECISION_REJECTED;
         case DEC_FILTER_EXPLAIN:   return item->status == PROJECT_DECISION_EXPLAIN;
         case DEC_FILTER_LOCKED:    return item->status == PROJECT_DECISION_LOCKED;
@@ -309,7 +312,7 @@ static int decision_card_buttons(int card_x, int card_y, int card_w,
         return count;
     }
 
-    int cursor_x = card_x + DEC_CHECK_W + 8;
+    int cursor_x = card_x + 12;
     int max_x = card_x + card_w - 10;
     if (item->status != PROJECT_DECISION_ACCEPTED && cursor_x + 56 <= max_x) {
         out[count++] = (DecisionCardButton){
@@ -450,6 +453,7 @@ static int decision_pill_width(unsigned char cat) {
         70,  /* SCHEMA */
         48,  /* TEST */
         50,  /* NOTE */
+        44,  /* DEP */
     };
     return cat < PROJECT_DECISION_CATEGORY_COUNT ? widths[cat] : 54;
 }
@@ -558,30 +562,30 @@ static void decision_custom_draw(App *app, mu_Rect bounds, void *data) {
     int visible = Min(32, (bounds.h + DEC_CARD_H - 1) / DEC_CARD_H + 1);
     int first = Clamp(0, ctx->first_card, Max(0, ctx->count - 1));
     int last = Min(ctx->count, first + visible);
-    mu_Color sel_bg = (mu_Color){28, 36, 48, 255};
-    mu_Color multi_bg = (mu_Color){28, 42, 62, 255};
+    mu_Color sel_bg = (mu_Color){28, 38, 52, 255};
+    mu_Color multi_bg = (mu_Color){30, 48, 74, 255};
     mu_Color hov_bg = (mu_Color){22, 28, 38, 255};
     mu_Color rej_bg = (mu_Color){36, 24, 28, 255};
     mu_Color exp_bg = (mu_Color){22, 30, 42, 255};
     mu_Color lock_bg = (mu_Color){22, 32, 28, 255};
-    int left_x = bounds.x + DEC_CHECK_W + 8;
+    int left_x = bounds.x + 12;
 
-    /* Pass 1: card backgrounds, checkboxes, category stripes, pill frames, and inline action buttons. */
+    /* Pass 1: card backgrounds, selection highlights, category stripes, pill frames, and buttons. */
     for (int row = first; row < last; ++row) {
         int item_index = ctx->filtered[row];
         const ProjectDecision *item = &view->decisions[item_index];
         int cy = bounds.y + (row - first) * DEC_CARD_H;
         if (cy >= bounds.y + bounds.h) break;
-        int is_checked = (ctx->sel_mask & (1ULL << (U32)item_index)) != 0;
-        int is_selected = (row == ctx->selected_row);
+        int is_in_sel = (ctx->sel_mask & (1ULL << (U32)item_index)) != 0;
+        int is_focused = (row == ctx->selected_row);
         int is_hovered = (row == ctx->hovered_row);
         int is_editing = (ctx->editing && item->fingerprint == ctx->edit_fp);
         unsigned char cat = item->category < PROJECT_DECISION_CATEGORY_COUNT
                           ? item->category : PROJECT_DECISION_NOTE;
 
         mu_Color bg = SUNKEN_BG;
-        if (is_checked) bg = multi_bg;
-        else if (is_selected) bg = sel_bg;
+        if (is_in_sel) bg = multi_bg;
+        else if (is_focused) bg = sel_bg;
         else if (is_hovered) bg = hov_bg;
         else if (item->status == PROJECT_DECISION_REJECTED) bg = rej_bg;
         else if (item->status == PROJECT_DECISION_EXPLAIN) bg = exp_bg;
@@ -595,16 +599,12 @@ static void decision_custom_draw(App *app, mu_Rect bounds, void *data) {
         }
         app_rect(app, (F32)bounds.x, (F32)cy, 3.0f, (F32)(DEC_CARD_H - 1), stripe);
 
-        /* Multi-select checkbox (14x14 centered in left gutter). */
-        int cbx = bounds.x + 10;
-        int cby = cy + 10;
-        int cb_hot = is_hovered && ctx->hovered_action == DEC_ACT_CHECKBOX;
-        mu_Color cb_border = is_checked ? (mu_Color){92, 158, 238, 255}
-                           : cb_hot ? (mu_Color){120, 136, 160, 255}
-                           : (mu_Color){62, 72, 88, 255};
-        mu_Color cb_fill = is_checked ? ACTIVE_BG : (mu_Color){16, 20, 26, 255};
-        app_rect(app, (F32)cbx, (F32)cby, 14.0f, 14.0f, cb_border);
-        app_rect(app, (F32)(cbx + 1), (F32)(cby + 1), 12.0f, 12.0f, cb_fill);
+        /* Subtle classic list focus hairline when navigating with Ctrl or multi-selecting. */
+        if (is_focused && ctx->active_pane && ctx->sel_mask != 0) {
+            mu_Color focus_line = (mu_Color){92, 152, 228, 255};
+            app_rect(app, (F32)(bounds.x + 3), (F32)cy, (F32)Max(0, bounds.w - 3), 1.0f, focus_line);
+            app_rect(app, (F32)(bounds.x + 3), (F32)(cy + DEC_CARD_H - 2), (F32)Max(0, bounds.w - 3), 1.0f, focus_line);
+        }
 
         /* Category pill background. */
         int pill_w = decision_pill_width(cat);
@@ -636,7 +636,7 @@ static void decision_custom_draw(App *app, mu_Rect bounds, void *data) {
                              : (hot ? (mu_Color){54, 62, 76, 255} : EDGE_BG);
                 app_rect(app, (F32)buttons[b].x, (F32)buttons[b].y, (F32)buttons[b].w, (F32)buttons[b].h, bbg);
             }
-        } else if (is_selected || is_hovered) {
+        } else if (is_focused || is_hovered) {
             DecisionCardButton buttons[7];
             int btn_count = decision_card_buttons(bounds.x, cy, bounds.w, item, 0, buttons);
             for (int b = 0; b < btn_count; ++b) {
@@ -651,24 +651,18 @@ static void decision_custom_draw(App *app, mu_Rect bounds, void *data) {
         }
     }
 
-    /* Pass 2: crisp text labels (checks, pills, titles, path:line, detail/note, buttons). */
+    /* Pass 2: crisp text labels (pills, titles, path:line, detail/note, buttons). */
     for (int row = first; row < last; ++row) {
         int item_index = ctx->filtered[row];
         const ProjectDecision *item = &view->decisions[item_index];
         int cy = bounds.y + (row - first) * DEC_CARD_H;
         if (cy >= bounds.y + bounds.h) break;
-        int is_checked = (ctx->sel_mask & (1ULL << (U32)item_index)) != 0;
-        int is_selected = (row == ctx->selected_row);
+        int is_focused = (row == ctx->selected_row);
         int is_hovered = (row == ctx->hovered_row);
         int is_editing = (ctx->editing && item->fingerprint == ctx->edit_fp);
         unsigned char cat = item->category < PROJECT_DECISION_CATEGORY_COUNT
                           ? item->category : PROJECT_DECISION_NOTE;
         int dimmed = (item->status == PROJECT_DECISION_ACCEPTED);
-
-        if (is_checked) {
-            mu_Rect cb_clip = mu_rect(bounds.x + 9, cy + 8, 16, 18);
-            app_text(app, (F32)(bounds.x + 12), (F32)(cy + 9), cb_clip, LIGHT_FG, 0, "\xe2\x9c\x93");
-        }
 
         int pill_w = decision_pill_width(cat);
         mu_Rect pill_clip = mu_rect(left_x, cy + 8, pill_w, 18);
@@ -766,7 +760,7 @@ static void decision_custom_draw(App *app, mu_Rect bounds, void *data) {
                 app_text(app, (F32)(buttons[b].x + 7), (F32)(buttons[b].y + 4), bclip,
                          LIGHT_FG, 0, "%s", buttons[b].label);
             }
-        } else if (is_selected || is_hovered) {
+        } else if (is_focused || is_hovered) {
             DecisionCardButton buttons[7];
             int btn_count = decision_card_buttons(bounds.x, cy, bounds.w, item, 0, buttons);
             for (int b = 0; b < btn_count; ++b) {
@@ -1006,10 +1000,10 @@ static PaneHeaderAction decision_view_pane(App *app, AppState *state, const Proj
                view->decision_explain_count, view->decision_locked_count,
                view->decision_accepted_count);
 
-    /* 2b. Contextual bulk triage bar when 1+ cards are multi-selected. */
+    /* 2b. Contextual bulk triage bar when 2+ cards are multi-selected. */
     int selected_count = decision_count_mask(state->decision_sel_mask);
-    int bulk_bar_h = selected_count > 0 ? DEC_BULK_BAR_H : 0;
-    if (selected_count > 0) {
+    int bulk_bar_h = selected_count >= 2 ? DEC_BULK_BAR_H : 0;
+    if (selected_count >= 2) {
         pane_make_key(key, pane_index, "dec_bulk");
         UIWidget *bulk = ui_row(app, key);
         style(bulk, 0, DEC_BULK_BAR_H, 3, (mu_Color){28, 38, 54, 255});
@@ -1121,20 +1115,14 @@ static PaneHeaderAction decision_view_pane(App *app, AppState *state, const Proj
             int card_y = body_top + (candidate_row - first_card) * DEC_CARD_H;
             const ProjectDecision *item = &view->decisions[filtered.indices[candidate_row]];
             int is_editing = (state->decision_editing && item->fingerprint == state->decision_edit_fp);
-            if (mouse_x >= pane_x + 4 && mouse_x < pane_x + DEC_CHECK_W + 4 &&
-                mouse_y >= card_y + 4 && mouse_y < card_y + 30) {
-                hovered_action = DEC_ACT_CHECKBOX;
-                hovered_tooltip = "Toggle selection (Ctrl+Click or Space; Shift+Click for range)";
-            } else {
-                DecisionCardButton buttons[7];
-                int btn_count = decision_card_buttons(pane_x, card_y, content_w, item, is_editing, buttons);
-                for (int b = 0; b < btn_count; ++b) {
-                    if (mouse_x >= buttons[b].x && mouse_x < buttons[b].x + buttons[b].w &&
-                        mouse_y >= buttons[b].y && mouse_y < buttons[b].y + buttons[b].h) {
-                        hovered_action = buttons[b].action_id;
-                        hovered_tooltip = buttons[b].tooltip;
-                        break;
-                    }
+            DecisionCardButton buttons[7];
+            int btn_count = decision_card_buttons(pane_x, card_y, content_w, item, is_editing, buttons);
+            for (int b = 0; b < btn_count; ++b) {
+                if (mouse_x >= buttons[b].x && mouse_x < buttons[b].x + buttons[b].w &&
+                    mouse_y >= buttons[b].y && mouse_y < buttons[b].y + buttons[b].h) {
+                    hovered_action = buttons[b].action_id;
+                    hovered_tooltip = buttons[b].tooltip;
+                    break;
                 }
             }
         }
@@ -1157,7 +1145,7 @@ static PaneHeaderAction decision_view_pane(App *app, AppState *state, const Proj
             state->decision_editing = 0;
         } else if (pressed(app, KEY_ENTER)) {
             const char *verb = (state->decision_edit_mode == DEC_EDIT_EXPLAIN) ? "explain" : "reject";
-            if (state->decision_sel_mask != 0) {
+            if (decision_count_mask(state->decision_sel_mask) >= 2) {
                 decision_send_batch(api, view, state->decision_sel_mask, verb, (const char *)state->decision_note);
                 state->decision_sel_mask = 0;
             } else {
@@ -1168,82 +1156,88 @@ static PaneHeaderAction decision_view_pane(App *app, AppState *state, const Proj
     } else if (!locked && state->active_pane == pane_index && !state->source_focus && filtered.count > 0) {
         int ctrl = key_is_held(&app->input, KEY_CTRL);
         int shift = key_is_held(&app->input, KEY_SHIFT);
+        int moved = 0;
+        if (pressed(app, KEY_DOWN) || (!ctrl && pressed(app, 'j'))) {
+            state->decision_selected = Min(filtered.count - 1, state->decision_selected + 1);
+            moved = 1;
+        } else if (pressed(app, KEY_UP) || (!ctrl && pressed(app, 'k'))) {
+            state->decision_selected = Max(0, state->decision_selected - 1);
+            moved = 1;
+        }
+        if (moved) {
+            if (shift) {
+                int lo = Min(state->decision_anchor, state->decision_selected);
+                int hi = Max(state->decision_anchor, state->decision_selected);
+                U64 range_mask = ctrl ? state->decision_sel_mask : 0ULL;
+                for (int row = lo; row <= hi; ++row) {
+                    range_mask |= (1ULL << (U32)filtered.indices[row]);
+                }
+                state->decision_sel_mask = range_mask;
+            } else if (!ctrl) {
+                state->decision_anchor = state->decision_selected;
+                state->decision_sel_mask = (1ULL << (U32)filtered.indices[state->decision_selected]);
+            }
+            int visible_cards = Max(1, viewport_h / DEC_CARD_H);
+            if (state->decision_selected < first_card) {
+                first_card = state->decision_selected;
+            } else if (state->decision_selected >= first_card + visible_cards) {
+                first_card = state->decision_selected - visible_cards + 1;
+            }
+            state->pane_scroll[pane_index] = Clamp(0, first_card, max_row);
+        }
+
+        int sel_idx = filtered.indices[state->decision_selected];
+        const ProjectDecision *sel_item = &view->decisions[sel_idx];
         if (ctrl && key_went_down(&app->input, 'a')) {
             U64 all_vis = 0;
             for (int row = 0; row < filtered.count; ++row) {
                 all_vis |= (1ULL << (U32)filtered.indices[row]);
             }
             state->decision_sel_mask = all_vis;
+        } else if (key_went_down(&app->input, KEY_SPACE)) {
+            /* Ctrl+Space (or Space) toggles focused item in classic Windows list style. */
+            state->decision_sel_mask ^= (1ULL << (U32)sel_idx);
+            state->decision_anchor = state->decision_selected;
         } else if (!ctrl) {
-            int moved = 0;
-            int prev_sel = state->decision_selected;
-            if (pressed(app, KEY_DOWN) || pressed(app, 'j')) {
-                state->decision_selected = Min(filtered.count - 1, state->decision_selected + 1);
-                moved = 1;
-            } else if (pressed(app, KEY_UP) || pressed(app, 'k')) {
-                state->decision_selected = Max(0, state->decision_selected - 1);
-                moved = 1;
-            }
-            if (moved) {
-                if (shift) {
-                    int lo = Min(state->decision_anchor, state->decision_selected);
-                    int hi = Max(state->decision_anchor, state->decision_selected);
-                    for (int row = lo; row <= hi; ++row) {
-                        state->decision_sel_mask |= (1ULL << (U32)filtered.indices[row]);
-                    }
-                    state->decision_sel_mask |= (1ULL << (U32)filtered.indices[prev_sel]);
-                } else {
-                    state->decision_anchor = state->decision_selected;
-                }
-                int visible_cards = Max(1, viewport_h / DEC_CARD_H);
-                if (state->decision_selected < first_card) {
-                    first_card = state->decision_selected;
-                } else if (state->decision_selected >= first_card + visible_cards) {
-                    first_card = state->decision_selected - visible_cards + 1;
-                }
-                state->pane_scroll[pane_index] = Clamp(0, first_card, max_row);
-            }
-
-            int sel_idx = filtered.indices[state->decision_selected];
-            const ProjectDecision *sel_item = &view->decisions[sel_idx];
-            if (key_went_down(&app->input, KEY_SPACE)) {
-                state->decision_sel_mask ^= (1ULL << (U32)sel_idx);
-                state->decision_anchor = state->decision_selected;
-            } else if (key_went_down(&app->input, KEY_ESCAPE) && state->decision_sel_mask) {
+            if (key_went_down(&app->input, KEY_ESCAPE) && state->decision_sel_mask) {
                 state->decision_sel_mask = 0;
             } else if (key_went_down(&app->input, 'a')) {
-                if (state->decision_sel_mask) {
+                if (decision_count_mask(state->decision_sel_mask) >= 2) {
                     decision_send_batch(api, view, state->decision_sel_mask, "accept", "");
                     state->decision_sel_mask = 0;
                 } else {
                     decision_send_triage(api, sel_item->fingerprint, "accept", "");
+                    state->decision_sel_mask = 0;
                 }
             } else if (key_went_down(&app->input, 'l')) {
-                if (state->decision_sel_mask) {
+                if (decision_count_mask(state->decision_sel_mask) >= 2) {
                     decision_send_batch(api, view, state->decision_sel_mask, "lock", "");
                     state->decision_sel_mask = 0;
                 } else {
                     decision_send_triage(api, sel_item->fingerprint, "lock", sel_item->note);
+                    state->decision_sel_mask = 0;
                 }
             } else if (key_went_down(&app->input, 'e')) {
                 if (shift) {
                     decision_begin_edit_note(state, sel_item, DEC_EDIT_EXPLAIN);
-                } else if (state->decision_sel_mask) {
+                } else if (decision_count_mask(state->decision_sel_mask) >= 2) {
                     decision_send_batch(api, view, state->decision_sel_mask, "explain", "");
                     state->decision_sel_mask = 0;
                 } else if (sel_item->status == PROJECT_DECISION_EXPLAIN) {
                     decision_begin_edit_note(state, sel_item, DEC_EDIT_EXPLAIN);
                 } else {
                     decision_send_triage(api, sel_item->fingerprint, "explain", "");
+                    state->decision_sel_mask = 0;
                 }
             } else if (key_went_down(&app->input, 'r')) {
                 decision_begin_edit_note(state, sel_item, DEC_EDIT_REDIRECT);
             } else if (key_went_down(&app->input, 'u')) {
-                if (state->decision_sel_mask) {
+                if (decision_count_mask(state->decision_sel_mask) >= 2) {
                     decision_send_batch(api, view, state->decision_sel_mask, "reset", "");
                     state->decision_sel_mask = 0;
                 } else {
                     decision_send_triage(api, sel_item->fingerprint, "reset", "");
+                    state->decision_sel_mask = 0;
                 }
             } else if (key_went_down(&app->input, KEY_ENTER)) {
                 decision_peek(app, state, api, sel_item);
@@ -1309,7 +1303,7 @@ static PaneHeaderAction decision_view_pane(App *app, AppState *state, const Proj
     scrollbar(app, thumb);
     ui_end(app);
 
-    /* Mouse click on checkboxes, cards, and inline action buttons (gated on live UI hit-test). */
+    /* Classic Windows Explorer list selection + inline card action buttons. */
     if (hovered_row >= 0 && hovered_row < filtered.count &&
         ui_signal(app, canvas).hovered &&
         mouse_button_went_down(&app->input, MOUSE_BUTTON_LEFT)) {
@@ -1318,17 +1312,19 @@ static PaneHeaderAction decision_view_pane(App *app, AppState *state, const Proj
         int ctrl = key_is_held(&app->input, KEY_CTRL);
         int shift = key_is_held(&app->input, KEY_SHIFT);
 
-        if (hovered_action == DEC_ACT_CHECKBOX || (hovered_action == DEC_ACT_NONE && ctrl)) {
+        if (hovered_action == DEC_ACT_NONE && shift) {
+            int lo = Min(state->decision_anchor, hovered_row);
+            int hi = Max(state->decision_anchor, hovered_row);
+            U64 range_mask = ctrl ? state->decision_sel_mask : 0ULL;
+            for (int row = lo; row <= hi; ++row) {
+                range_mask |= (1ULL << (U32)filtered.indices[row]);
+            }
+            state->decision_sel_mask = range_mask;
+            state->decision_selected = hovered_row;
+        } else if (hovered_action == DEC_ACT_NONE && ctrl) {
             state->decision_sel_mask ^= (1ULL << (U32)item_index);
             state->decision_selected = hovered_row;
             state->decision_anchor = hovered_row;
-        } else if (hovered_action == DEC_ACT_NONE && shift) {
-            int lo = Min(state->decision_anchor, hovered_row);
-            int hi = Max(state->decision_anchor, hovered_row);
-            for (int row = lo; row <= hi; ++row) {
-                state->decision_sel_mask |= (1ULL << (U32)filtered.indices[row]);
-            }
-            state->decision_selected = hovered_row;
         } else if (hovered_action == DEC_ACT_ACCEPT) {
             state->decision_selected = hovered_row;
             state->decision_editing = 0;
@@ -1364,7 +1360,7 @@ static PaneHeaderAction decision_view_pane(App *app, AppState *state, const Proj
             state->decision_sel_mask &= ~(1ULL << (U32)item_index);
         } else if (hovered_action == DEC_ACT_SAVE_NOTE) {
             const char *verb = (state->decision_edit_mode == DEC_EDIT_EXPLAIN) ? "explain" : "reject";
-            if (state->decision_sel_mask != 0) {
+            if (decision_count_mask(state->decision_sel_mask) >= 2) {
                 decision_send_batch(api, view, state->decision_sel_mask, verb, (const char *)state->decision_note);
                 state->decision_sel_mask = 0;
             } else {
@@ -1376,7 +1372,7 @@ static PaneHeaderAction decision_view_pane(App *app, AppState *state, const Proj
         } else {
             state->decision_selected = hovered_row;
             state->decision_anchor = hovered_row;
-            state->decision_sel_mask = 0;
+            state->decision_sel_mask = (1ULL << (U32)item_index);
             if (state->decision_editing && item->fingerprint != state->decision_edit_fp) {
                 state->decision_editing = 0;
             }
