@@ -496,38 +496,71 @@ static int has_capacity_overflow_guard(const char *line, size_t length) {
     return 1;
 }
 
-static int detect_footprint_symbol(const char *line, size_t length,
+static void strip_string_literals(const char *source, size_t length,
+                                  char *destination, size_t capacity) {
+    if (!destination || capacity == 0) return;
+    size_t out = 0;
+    int in_quote = 0;
+    int escaped = 0;
+    for (size_t index = 0; index < length && out + 1 < capacity; ++index) {
+        char character = source[index];
+        if (in_quote) {
+            if (escaped) {
+                escaped = 0;
+            } else if (character == '\\') {
+                escaped = 1;
+            } else if (character == in_quote) {
+                in_quote = 0;
+                destination[out++] = ' ';
+            }
+            continue;
+        }
+        if (character == '"' || character == '\'') {
+            in_quote = character;
+            destination[out++] = ' ';
+            continue;
+        }
+        destination[out++] = character;
+    }
+    destination[out] = '\0';
+}
+
+static int detect_footprint_symbol(const char *raw_line, size_t raw_length,
+                                   const char *code_line, size_t code_length,
                                    char out_key[48], char out_label[80]) {
     struct FootprintPattern {
         const char *needle;
         int whole_word;
+        int match_in_strings;
         const char *key;
         const char *label;
     };
     static const struct FootprintPattern patterns[] = {
-        { "execvp", 1, "execvp", "Subprocess execution via execvp()" },
-        { "popen", 1, "popen", "Shell subprocess via popen()" },
-        { "system(", 0, "system", "Shell execution via system()" },
-        { "getenv(", 0, "getenv", "Environment variable dependency via getenv()" },
-        { "XDG_STATE_HOME", 0, "xdg_state", "Persistent state file under XDG_STATE_HOME" },
-        { "XDG_CONFIG_HOME", 0, "xdg_config", "User config file under XDG_CONFIG_HOME" },
-        { "/tmp/", 0, "tmp_path", "Temporary path under /tmp/" },
-        { ".managerc_", 0, "managerc_dotfile", "Project-local .managerc_* file" },
-        { "plugins.conf", 0, "plugins_conf", "Plugin manifest file (plugins.conf)" },
-        { "mkstemp(", 0, "mkstemp", "Atomic disk file write via mkstemp()" },
-        { "MOUSE_BUTTON_RIGHT", 0, "mouse_right", "Right-click behavior added" },
-        { "MOUSE_BUTTON_MIDDLE", 0, "mouse_middle", "Middle-click behavior added" },
-        { "app_set_clipboard", 1, "clipboard", "Clipboard write added" },
-        { "PlayerPrefs.", 0, "player_prefs", "Persistent PlayerPrefs setting access" },
-        { "File.Write", 0, "file_write", "Disk file write via File.Write*" },
-        { "persistentDataPath", 0, "persistent_data", "Persistent data directory access" },
-        { "UnityWebRequest", 0, "web_request", "Network request via UnityWebRequest" },
-        { "HttpClient", 1, "http_client", "Network request via HttpClient" },
+        { "execvp", 1, 0, "execvp", "Subprocess execution via execvp()" },
+        { "popen", 1, 0, "popen", "Shell subprocess via popen()" },
+        { "system(", 0, 0, "system", "Shell execution via system()" },
+        { "getenv(", 0, 0, "getenv", "Environment variable dependency via getenv()" },
+        { "XDG_STATE_HOME", 0, 1, "xdg_state", "Persistent state file under XDG_STATE_HOME" },
+        { "XDG_CONFIG_HOME", 0, 1, "xdg_config", "User config file under XDG_CONFIG_HOME" },
+        { "/tmp/", 0, 1, "tmp_path", "Temporary path under /tmp/" },
+        { ".managerc_", 0, 1, "managerc_dotfile", "Project-local .managerc_* file" },
+        { "plugins.conf", 0, 1, "plugins_conf", "Plugin manifest file (plugins.conf)" },
+        { "mkstemp(", 0, 0, "mkstemp", "Atomic disk file write via mkstemp()" },
+        { "MOUSE_BUTTON_RIGHT", 0, 0, "mouse_right", "Right-click behavior added" },
+        { "MOUSE_BUTTON_MIDDLE", 0, 0, "mouse_middle", "Middle-click behavior added" },
+        { "app_set_clipboard", 1, 0, "clipboard", "Clipboard write added" },
+        { "PlayerPrefs.", 0, 0, "player_prefs", "Persistent PlayerPrefs setting access" },
+        { "File.Write", 0, 0, "file_write", "Disk file write via File.Write*" },
+        { "persistentDataPath", 0, 0, "persistent_data", "Persistent data directory access" },
+        { "UnityWebRequest", 0, 0, "web_request", "Network request via UnityWebRequest" },
+        { "HttpClient", 1, 0, "http_client", "Network request via HttpClient" },
     };
     for (size_t index = 0; index < sizeof(patterns) / sizeof(patterns[0]); ++index) {
+        const char *haystack = patterns[index].match_in_strings ? raw_line : code_line;
+        size_t haystack_length = patterns[index].match_in_strings ? raw_length : code_length;
         int matched = patterns[index].whole_word
-                    ? contains_word(line, length, patterns[index].needle)
-                    : (strstr(line, patterns[index].needle) != NULL);
+                    ? contains_word(haystack, haystack_length, patterns[index].needle)
+                    : (strstr(haystack, patterns[index].needle) != NULL);
         if (!matched) continue;
         snprintf(out_key, 48, "%s", patterns[index].key);
         snprintf(out_label, 80, "%s", patterns[index].label);
@@ -866,23 +899,29 @@ int decision_scan_diff(const char *diff_text, size_t diff_length,
             hunk_added_assertions++;
         }
 
+        char code_only[160];
+        strip_string_literals(trimmed, strlen(trimmed), code_only, sizeof code_only);
+        size_t code_length = strlen(code_only);
+        int comment_line = is_comment_only_line(body, body_length);
+
         /* 1. Suppressed warnings, skipped tests, or deferred work markers. */
-        if (contains_ci(trimmed, strlen(trimmed), "no_sanitize") ||
-            contains_ci(trimmed, strlen(trimmed), "diagnostic ignored") ||
-            contains_ci(trimmed, strlen(trimmed), "unittest.skip") ||
-            contains_ci(trimmed, strlen(trimmed), "pytest.mark.skip")) {
+        if (contains_ci(code_only, code_length, "no_sanitize") ||
+            contains_ci(code_only, code_length, "diagnostic ignored") ||
+            contains_ci(code_only, code_length, "unittest.skip") ||
+            contains_ci(code_only, code_length, "pytest.mark.skip")) {
             collector_add(collector, PROJECT_DECISION_TEST, PROJECT_DECISION_SEVERITY_HIGH,
                           current_path, line_number, "check_suppressed",
                           "Check or warning suppressed", trimmed);
-        } else if (contains_word(trimmed, strlen(trimmed), "HACK") ||
-                   contains_word(trimmed, strlen(trimmed), "FIXME") ||
-                   contains_word(trimmed, strlen(trimmed), "XXX")) {
+        } else if (comment_line &&
+                   (contains_word(trimmed, strlen(trimmed), "HACK") ||
+                    contains_word(trimmed, strlen(trimmed), "FIXME") ||
+                    contains_word(trimmed, strlen(trimmed), "XXX"))) {
             collector_add(collector, PROJECT_DECISION_TEST, PROJECT_DECISION_SEVERITY_MEDIUM,
                           current_path, line_number, trimmed,
                           "Temporary workaround marker added", trimmed);
         }
 
-        if (is_comment_only_line(body, body_length)) continue;
+        if (comment_line) continue;
 
         /* 2. New or changed hard caps, limits, timeouts, and buffer sizes. */
         char cap_name[64];
@@ -911,15 +950,15 @@ int decision_scan_diff(const char *diff_text, size_t diff_length,
 
         /* 3. Silent overflow drops or broad exception swallowing. */
         if (!file_is_test) {
-            if (has_capacity_overflow_guard(body, body_length)) {
+            if (has_capacity_overflow_guard(code_only, code_length)) {
                 collector_add(collector, PROJECT_DECISION_FALLBACK, PROJECT_DECISION_SEVERITY_MEDIUM,
                               current_path, line_number, trimmed,
                               "Silent drop/truncation on capacity guard", trimmed);
-            } else if (contains_ci(trimmed, strlen(trimmed), "except:") ||
-                       contains_ci(trimmed, strlen(trimmed), "except Exception") ||
-                       contains_ci(trimmed, strlen(trimmed), "catch (Exception") ||
-                       contains_ci(trimmed, strlen(trimmed), "catch (System.Exception") ||
-                       contains_ci(trimmed, strlen(trimmed), "catch {")) {
+            } else if (contains_ci(code_only, code_length, "except:") ||
+                       contains_ci(code_only, code_length, "except Exception") ||
+                       contains_ci(code_only, code_length, "catch (Exception") ||
+                       contains_ci(code_only, code_length, "catch (System.Exception") ||
+                       contains_ci(code_only, code_length, "catch {")) {
                 collector_add(collector, PROJECT_DECISION_FALLBACK, PROJECT_DECISION_SEVERITY_HIGH,
                               current_path, line_number, "broad_catch",
                               "Broad exception handler added", trimmed);
@@ -930,7 +969,8 @@ int decision_scan_diff(const char *diff_text, size_t diff_length,
         if (!file_is_test) {
             char fp_key[48];
             char fp_label[80];
-            if (detect_footprint_symbol(trimmed, strlen(trimmed), fp_key, fp_label)) {
+            if (detect_footprint_symbol(trimmed, strlen(trimmed), code_only, code_length,
+                                        fp_key, fp_label)) {
                 unsigned char severity = (!strcmp(fp_key, "popen") || !strcmp(fp_key, "system") ||
                                           !strcmp(fp_key, "tmp_path"))
                                        ? PROJECT_DECISION_SEVERITY_HIGH
@@ -1333,11 +1373,17 @@ static void *decision_worker_main(void *argument) {
     return NULL;
 }
 
+static int decision_atexit_registered = 0;
+
 static void ensure_decision_worker_started(void) {
     if (decision_worker_started) return;
     decision_worker_stopping = 0;
     if (pthread_create(&decision_worker_thread, NULL, decision_worker_main, NULL) == 0) {
         decision_worker_started = 1;
+        if (!decision_atexit_registered) {
+            decision_atexit_registered = 1;
+            atexit(decision_service_shutdown);
+        }
     }
 }
 

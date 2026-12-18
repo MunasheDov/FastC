@@ -2,6 +2,7 @@
 #include "project.h"
 #include "project_store.h"
 #include "git.h"
+#include "decisions.h"
 #include "lanes.h"
 #include "fastc_prof.h"
 
@@ -24,6 +25,8 @@ static long long deadline;
 static int poll_error;
 static unsigned long long applied_git_sequence;
 static unsigned long long applied_diff_sequence;
+static unsigned long long applied_decision_sequence;
+static ProjectDecisionStore decision_store;
 static uint64_t last_git_stamp;
 
 static uint64_t compute_git_stamp(const char *root)
@@ -1555,11 +1558,26 @@ static void publish(void)
                         next.diff_length != current.diff_length ||
                         strcmp(next.diff_target, current.diff_target) != 0 ||
                         (next.diff_length > 0 && memcmp(next.diff_text, current.diff_text, next.diff_length) != 0));
+    int decision_changed = (current.decision_revision == 0 ||
+                            next.decision_scanning != current.decision_scanning ||
+                            next.decision_scope != current.decision_scope ||
+                            next.decision_count != current.decision_count ||
+                            next.decision_total_found != current.decision_total_found ||
+                            next.decision_pending_count != current.decision_pending_count ||
+                            next.decision_rejected_count != current.decision_rejected_count ||
+                            next.decision_locked_count != current.decision_locked_count ||
+                            next.decision_accepted_count != current.decision_accepted_count ||
+                            strcmp(next.decision_checkpoint, current.decision_checkpoint) != 0 ||
+                            strcmp(next.decision_head, current.decision_head) != 0 ||
+                            (next.decision_count > 0 &&
+                             memcmp(next.decisions, current.decisions,
+                                    (size_t)next.decision_count * sizeof(ProjectDecision)) != 0));
     next.revision = current.revision + 1;
     next.tree_revision = tree_changed ? (current.tree_revision + 1) : current.tree_revision;
     next.source_revision = source_changed ? (current.source_revision + 1) : current.source_revision;
     next.git_revision = git_changed ? (current.git_revision + 1) : current.git_revision;
     next.diff_revision = diff_changed ? (current.diff_revision + 1) : current.diff_revision;
+    next.decision_revision = decision_changed ? (current.decision_revision + 1) : current.decision_revision;
     current = next;
     fastc_prof_end();
 }
@@ -1686,11 +1704,18 @@ static int open_project(const char *path, int initial)
     load_hue_rules();
     project_store_load_preferences(next.root, &next.prefs);
     next.prefs_revision = current.prefs_revision + 1;
+    project_store_load_decisions(next.root, &decision_store);
+    next.decision_scope = decision_store.scope;
+    snprintf(next.decision_checkpoint, sizeof next.decision_checkpoint, "%s",
+             decision_store.checkpoint);
     applied_git_sequence = 0;
     applied_diff_sequence = 0;
+    applied_decision_sequence = 0;
     last_git_stamp = compute_git_stamp(next.root);
     git_service_set_root(next.root);
     next.git_scanning = 1;
+    decision_service_set_root(next.root, decision_store.scope, decision_store.checkpoint);
+    next.decision_scanning = 1;
     char selected[1024] = "";
     int saved = project_store_load(next.root, selected);
     if (!saved && initial) strcpy(selected, "apps/demo/app.c");
@@ -1726,6 +1751,7 @@ static void refresh(void)
     load_hue_rules();
     git_service_apply(&next, &applied_git_sequence);
     git_service_apply_diff(&next, &applied_diff_sequence);
+    decision_service_apply(&next, &decision_store, &applied_decision_sequence);
     if (*current.selected && !read_source(current.selected)) {
         next.length = 0;
         memset(next.source, 0, sizeof next.source);
@@ -1740,6 +1766,8 @@ static void refresh(void)
     if (git_stamp != last_git_stamp || (current.git_available && files_changed)) {
         last_git_stamp = git_stamp;
         git_service_request_refresh();
+        decision_service_request_refresh(decision_store.scope, decision_store.checkpoint);
+        next.decision_scanning = 1;
         if (current.git_available || git_stamp != 0) {
             git_service_request_diff(next.root, *current.diff_target ? current.diff_target : next.selected);
             next.diff_scanning = 1;
@@ -1767,7 +1795,8 @@ const ProjectView *project_current(void)
             !open_project(".", 1)) fail("Cannot open working directory");
     } else if (*current.root && (metric_worker_has_update() ||
                                  git_service_has_update(applied_git_sequence) ||
-                                 git_service_has_diff_update(applied_diff_sequence))) {
+                                 git_service_has_diff_update(applied_diff_sequence) ||
+                                 decision_service_has_update(applied_decision_sequence))) {
         next = current;
         apply_completed_metrics(&next);
         if (git_service_has_update(applied_git_sequence)) {
@@ -1775,6 +1804,9 @@ const ProjectView *project_current(void)
         }
         if (git_service_has_diff_update(applied_diff_sequence)) {
             git_service_apply_diff(&next, &applied_diff_sequence);
+        }
+        if (decision_service_has_update(applied_decision_sequence)) {
+            decision_service_apply(&next, &decision_store, &applied_decision_sequence);
         }
         if (memcmp(&next, &current, sizeof next)) publish();
         return &current;
@@ -1868,6 +1900,85 @@ static int parse_preferences_command(const char *arguments, ProjectPreferences *
     return 1;
 }
 
+static int update_decision_triage(const char *arguments)
+{
+    if (!arguments || !*arguments) return 0;
+    char *after_hash = NULL;
+    unsigned long long fingerprint = strtoull(arguments, &after_hash, 16);
+    if (!fingerprint || !after_hash || (*after_hash != ' ' && *after_hash != '\t')) return 0;
+    const char *cursor = after_hash;
+    while (*cursor == ' ' || *cursor == '\t') cursor++;
+
+    char action_token[24];
+    int token_len = 0;
+    while (*cursor && *cursor != ' ' && *cursor != '\t' && token_len < (int)sizeof action_token - 1) {
+        action_token[token_len++] = *cursor++;
+    }
+    action_token[token_len] = '\0';
+    while (*cursor == ' ' || *cursor == '\t') cursor++;
+
+    unsigned char new_status = PROJECT_DECISION_PENDING;
+    if (!strcmp(action_token, "accept")) new_status = PROJECT_DECISION_ACCEPTED;
+    else if (!strcmp(action_token, "lock")) new_status = PROJECT_DECISION_LOCKED;
+    else if (!strcmp(action_token, "reject")) new_status = PROJECT_DECISION_REJECTED;
+    else if (!strcmp(action_token, "reset")) new_status = PROJECT_DECISION_PENDING;
+    else return 0;
+
+    int slot = -1;
+    for (int index = 0; index < decision_store.entry_count; ++index) {
+        if (decision_store.entries[index].fingerprint == (uint64_t)fingerprint) {
+            slot = index;
+            break;
+        }
+    }
+    if (slot < 0) {
+        if (decision_store.entry_count < PROJECT_DECISION_TRIAGE_MAX) {
+            slot = decision_store.entry_count++;
+        } else {
+            slot = 0;
+            for (int index = 0; index < decision_store.entry_count; ++index) {
+                if (decision_store.entries[index].status == PROJECT_DECISION_ACCEPTED) {
+                    slot = index;
+                    break;
+                }
+            }
+        }
+        memset(&decision_store.entries[slot], 0, sizeof decision_store.entries[slot]);
+        decision_store.entries[slot].fingerprint = (uint64_t)fingerprint;
+    }
+
+    decision_store.entries[slot].status = new_status;
+    if (*cursor || new_status == PROJECT_DECISION_PENDING) {
+        snprintf(decision_store.entries[slot].note, sizeof decision_store.entries[slot].note,
+                 "%s", new_status == PROJECT_DECISION_PENDING ? "" : cursor);
+    }
+
+    if (new_status == PROJECT_DECISION_LOCKED) {
+        for (int index = 0; index < next.decision_count; ++index) {
+            if (next.decisions[index].fingerprint == fingerprint) {
+                ProjectDecision copy = next.decisions[index];
+                copy.status = PROJECT_DECISION_LOCKED;
+                snprintf(copy.note, sizeof copy.note, "%s", decision_store.entries[slot].note);
+                if (!project_store_append_contract(next.root, &copy)) {
+                    strcpy(next.status, "Could not write .managerc_contracts");
+                }
+                break;
+            }
+        }
+    }
+
+    decision_store.loaded = 1;
+    if (!project_store_save_decisions(next.root, &decision_store)) {
+        strcpy(next.status, "Could not save decision triage");
+    }
+    decision_apply_triage_store(next.decisions, next.decision_count, &decision_store,
+                                &next.decision_pending_count,
+                                &next.decision_accepted_count,
+                                &next.decision_locked_count,
+                                &next.decision_rejected_count);
+    return 1;
+}
+
 int project_request(const char *command)
 {
     if (!current.revision) project_current();
@@ -1919,6 +2030,37 @@ int project_request(const char *command)
     } else if (!strcmp(command, "tree-sync")) {
         metric_worker_sync(5000);
         apply_completed_metrics(&next);
+    } else if (!strncmp(command, "decision-scope ", 15)) {
+        char *end = NULL;
+        errno = 0;
+        long scope = strtol(command + 15, &end, 10);
+        if (errno || end == command + 15 || scope < 0 || scope >= PROJECT_DECISION_SCOPE_COUNT)
+            return fail("Invalid decision scope");
+        decision_store.scope = (int)scope;
+        decision_store.loaded = 1;
+        project_store_save_decisions(next.root, &decision_store);
+        next.decision_scope = (int)scope;
+        next.decision_scanning = 1;
+        decision_service_request_refresh(decision_store.scope, decision_store.checkpoint);
+    } else if (!strcmp(command, "decision-refresh")) {
+        next.decision_scanning = 1;
+        decision_service_request_refresh(decision_store.scope, decision_store.checkpoint);
+    } else if (!strcmp(command, "decision-sync")) {
+        decision_service_sync(3500);
+        decision_service_apply(&next, &decision_store, &applied_decision_sequence);
+    } else if (!strcmp(command, "decision-checkpoint")) {
+        if (!next.decision_head[0]) return fail("No Git HEAD for checkpoint");
+        snprintf(decision_store.checkpoint, sizeof decision_store.checkpoint, "%s", next.decision_head);
+        snprintf(next.decision_checkpoint, sizeof next.decision_checkpoint, "%s", next.decision_head);
+        decision_store.loaded = 1;
+        project_store_save_decisions(next.root, &decision_store);
+        if (decision_store.scope == PROJECT_DECISION_SCOPE_CHECKPOINT) {
+            next.decision_scanning = 1;
+            decision_service_request_refresh(decision_store.scope, decision_store.checkpoint);
+        }
+    } else if (!strncmp(command, "decision-triage ", 16)) {
+        if (!update_decision_triage(command + 16))
+            return fail("Invalid decision triage command");
     } else return fail("Unknown project request");
     publish();
     return 1;

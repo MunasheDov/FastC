@@ -492,6 +492,29 @@ int cmd_execute_line(char *cmd_line, FILE *reply, FrameInput *in_template, Input
                 if (v->diff_text[preview - 1] != '\n') fputc('\n', reply);
             }
         }
+        else if (!strcmp(op,"decisions")) {
+            static const char *const cat_names[PROJECT_DECISION_CATEGORY_COUNT] = {
+                "cap","fallback","footprint","schema","test","note"
+            };
+            static const char *const status_names[4] = {
+                "pending","accepted","locked","rejected"
+            };
+            fprintf(reply,"OK decision_rev=%llu scanning=%d scope=%d head=%s checkpoint=%s count=%d total=%d pending=%d rejected=%d locked=%d accepted=%d\n",
+                    v->decision_revision,v->decision_scanning,v->decision_scope,
+                    v->decision_head[0] ? v->decision_head : "none",
+                    v->decision_checkpoint[0] ? v->decision_checkpoint : "none",
+                    v->decision_count,v->decision_total_found,
+                    v->decision_pending_count,v->decision_rejected_count,
+                    v->decision_locked_count,v->decision_accepted_count);
+            for (int i = 0; i < v->decision_count && i < PROJECT_DECISIONS_MAX; ++i) {
+                const ProjectDecision *d = &v->decisions[i];
+                const char *cat = d->category < PROJECT_DECISION_CATEGORY_COUNT ? cat_names[d->category] : "other";
+                const char *st_name = d->status < 4 ? status_names[d->status] : "pending";
+                fprintf(reply,"DECISION %016llx %s sev=%u %s %s:%u | %s | %s | %s\n",
+                        d->fingerprint, cat, (unsigned)d->severity, st_name,
+                        d->path, d->line, d->title, d->detail, d->note);
+            }
+        }
         else if (g_rt.timeline_paused || !host_supervisor_alive()) fprintf(reply,"ERR project_not_live\n");
         else if (project_request(op)) fprintf(reply,"OK project_updated next_tick=1\n");
         else fprintf(reply,"ERR project %s\n",project_current()->status);
