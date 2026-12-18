@@ -606,6 +606,23 @@ static int pane_middle_budget(const AppState *state, int pane_width, int include
     return Max(0, inner_width - left_width - right_width - gaps);
 }
 
+static int pane_view_dropdown_width_for_view(App *app, const AppState *state, int pane_width, int view_kind) {
+    int base_w = pane_view_dropdown_width(pane_width);
+    if (view_kind < VIEW_KIND_COUNT || view_kind >= g_view_registry.total_views) {
+        return base_w;
+    }
+    const char *label = g_view_registry.dropdown_labels[view_kind];
+    if (!label || !label[0]) return base_w;
+    int len = (int)cstring8_length(label);
+    F32 text_w = (app && app->host && app->host->measure_text)
+                 ? app->host->measure_text(0, app->text.size > 0.0f ? app->text.size : 14.0f, label, len)
+                 : (F32)len * 8.0f;
+    int needed_w = (int)(text_w + 0.5f) + 40;
+    int right_w = pane_right_controls_width(state, pane_width, !pane_show_inline_splits(pane_width));
+    int max_w = Max(74, pane_width - 8 - right_w - (right_w > 0 ? 4 : 0));
+    return Clamp(base_w, needed_w, max_w);
+}
+
 /* Compact 32px Tufte pane header: live-preview View switcher on the left,
  * view-specific content in the middle, and responsive Split / Overflow / Close on the right. */
 static void pane_header_begin(App *app, AppState *state, int pane_index, int pane_width, int locked) {
@@ -629,10 +646,11 @@ static void pane_header_begin(App *app, AppState *state, int pane_index, int pan
     S32 live_view = state->pane_view[pane_index];
     UIWidget *dropdown = ui_dropdown(app, view_key, &state->pane_view[pane_index], &live_view,
                                      g_view_registry.dropdown_labels, max_views);
-    style(dropdown, pane_view_dropdown_width(pane_width), 24, 8, EDGE_BG);
+    int preview_kind = Clamp(0, live_view, max_views - 1);
+    style(dropdown, pane_view_dropdown_width_for_view(app, state, pane_width, preview_kind), 24, 8, EDGE_BG);
     dropdown->tooltip = "Switch pane view\nHover options for live preview";
     if (locked) dropdown->flags |= UI_DISABLED;
-    state->pane_preview_view[pane_index] = Clamp(0, live_view, max_views - 1);
+    state->pane_preview_view[pane_index] = preview_kind;
 }
 
 typedef struct {

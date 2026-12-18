@@ -645,11 +645,9 @@ void draw(App *app, AppState *st) {
             if (live_view >= VIEW_KIND_COUNT) {
                 const char *pname = view_plugin_name_for_kind(live_view);
                 pane_header_begin(app, st, node, pw, workspace_locked);
-                UIWidget *plbl = ui_label(app, "plg_lbl", " %s  \xc2\xb7  live plugin pane", pname ? pname : "plugin");
-                style(plbl, 0, 24, 6, CHROME_BG);
-                plbl->flags &= ~UI_DRAW_BACKGROUND;
-                plbl->flags |= UI_ELLIPSIS;
-                plbl->color = MUTED_FG;
+                UIWidget *plg_spacer = ui_label(app, "plg_sp", "");
+                plg_spacer->width = ui_fill();
+                plg_spacer->height = ui_px(24);
                 act = pane_header_end(app, st, node, pw, workspace_locked, 0);
                 if (act.overflow_open) {
                     PaneOverflowMenu ov = pane_overflow_begin(app, node, px, py, pw, 2);
