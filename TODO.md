@@ -41,7 +41,7 @@ Prioritized roadmap items deferred while we upgrade UI visual quality and text r
 - [x] ManagerC `Decisions` view pane (`apps/managerc/decision_view.h`) with live-preview scope/filter dropdowns, Tufte-density triage cards (`Accept`, `Lock`, `Redirect` with inline note, `Peek` to exact file/line), keyboard navigation, and `fastc ctl` / CLI inspection.
 
 ## 9. Native C Moldable Workbench (Hot-Loaded Plugin Panes & Runtime Substrate)
-- [ ] Define a clean `ViewPlugin` pane contract so any single-file C visualization plugin can be compiled by TCC and hot-loaded live into a ManagerC split pane via `fastc ctl` (with crash isolation, `ProjectView`, Spall trace, and replay/state-diff access), enabling realtime voice/vision models and agents to spin up disposable 60 FPS inspection views and cheap side-by-side visual A/B comparisons.
+- [x] Define a clean `ViewPlugin` pane contract (`plugin_draw_pane`, `plugin_query`, `plugin_info`, live `plugin load` / `reload plugin` / `plugin unload` via `fastc ctl` or `plugins.conf`) so any single-file C visualization or analysis plugin compiles via TCC and hot-loads live into ManagerC with crash isolation and Marshal state migration; shipped Tufte Hotspots & Coupling scatter plot (`apps/managerc/plugins/hotspots/`) and hot-reloadable Decision Scanner (`apps/managerc/plugins/decision_scanner/`).
 - [ ] Pair with programmatic headless verification gates (Spall latency budgets, layout/label invariants, and `.managerc_contracts` checks) that report failures straight back to agents without requiring manual dashboard watching.
 
 ## Completed Infrastructure Refactors

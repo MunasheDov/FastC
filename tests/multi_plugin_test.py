@@ -90,7 +90,7 @@ def run_test():
             '    int32 beta_reloads;\n'
             '    int32 outbox_events;\n'
             '    int32 beta_bonus;\n'
-            '    int32 pad;\n'
+            '    int32 gamma_value;\n'
             '} AppState;\n'
         )
         (app_dir / 'app.c').write_text(
@@ -128,6 +128,15 @@ def run_test():
             '        st->beta_seen = b.seen_alpha;\n'
             '        st->beta_reloads = b.reloads;\n'
             '        st->beta_bonus = bsz >= sizeof(BetaSnapV2) ? b.bonus : 0;\n'
+            '    }\n'
+            '    static S32 gval = 0; static U64 gsz = 0;\n'
+            '    if (h && h->plugin_query && h->plugin_query("gamma", "val", &gval, sizeof(gval), &gsz) && gsz == sizeof(S32)) {\n'
+            '        st->gamma_value = gval;\n'
+            '    } else {\n'
+            '        st->gamma_value = 0;\n'
+            '    }\n'
+            '    if (h && h->plugin_draw_pane) {\n'
+            '        h->plugin_draw_pane("gamma", app, 0, 60, 200, 40, 0, 0);\n'
             '    }\n'
             '    ui_label(app, "status", "a=%d+%d b=%d r=%d bonus=%d ev=%d",\n'
             '             st->alpha_ticks, st->alpha_boosts, st->beta_seen,\n'
@@ -262,6 +271,71 @@ def run_test():
             assert 'OK guest_respawned' in respawn, respawn
             plist3 = cmd('plugins')
             assert 'OK plugins=3' in plist3, plist3
+
+            # 6. Dynamic live plugin load/query/draw_pane/reload/unload (Moldable Workbench contract).
+            gamma_dir = app_dir / 'plugins' / 'gamma'
+            gamma_dir.mkdir(parents=True)
+            (gamma_dir / 'app_state.h').write_text(
+                'typedef struct {\n'
+                '    int32 answer;\n'
+                '    int32 pad;\n'
+                '} AppState;\n'
+            )
+            (gamma_dir / 'app.c').write_text(
+                '#include "fastc.h"\n'
+                '#include "app_state.h"\n'
+                'void plugin_setup(AppState *st, const HostAPI *host) { (void)host; st->answer = 42; }\n'
+                'void plugin_draw_pane(AppState *st, App *app, S32 x, S32 y, S32 w, S32 h, S32 hovered, S32 locked) {\n'
+                '    (void)x; (void)y; (void)w; (void)h; (void)hovered; (void)locked;\n'
+                '    ui_label(app, "gamma_pane", "Gamma pane answer=%d", st->answer);\n'
+                '}\n'
+                'S32 plugin_query(AppState *st, const HostAPI *host, const char *topic, void *dst, U64 cap, U64 *out_size) {\n'
+                '    (void)host;\n'
+                '    if (!topic || topic[0] != \'v\' || !dst || cap < sizeof(S32)) return 0;\n'
+                '    *(S32 *)dst = st->answer;\n'
+                '    if (out_size) *out_size = sizeof(S32);\n'
+                '    return 1;\n'
+                '}\n'
+            )
+            load_res = cmd('plugin load gamma plugins/gamma')
+            assert 'OK plugin=gamma slot=3 gen=1' in load_res, load_res
+            plist4 = cmd('plugins')
+            assert 'OK plugins=4' in plist4 and 'draw_pane' in plist4 and 'query' in plist4, plist4
+            cmd('step 1')
+            assert state_fields()['gamma_value'] == '42', state_fields()
+            layout_g = cmd('dump layout text')
+            assert 'Gamma pane answer=42' in layout_g, layout_g
+
+            # Live edit & reload gamma without touching primary app.
+            (gamma_dir / 'app.c').write_text(
+                '#include "fastc.h"\n'
+                '#include "app_state.h"\n'
+                'void plugin_setup(AppState *st, const HostAPI *host) { (void)host; st->answer = 42; }\n'
+                'void plugin_on_reload(AppState *st, const HostAPI *host) { (void)host; st->answer = 99; }\n'
+                'void plugin_draw_pane(AppState *st, App *app, S32 x, S32 y, S32 w, S32 h, S32 hovered, S32 locked) {\n'
+                '    (void)x; (void)y; (void)w; (void)h; (void)hovered; (void)locked;\n'
+                '    ui_label(app, "gamma_pane", "Gamma pane answer=%d", st->answer);\n'
+                '}\n'
+                'S32 plugin_query(AppState *st, const HostAPI *host, const char *topic, void *dst, U64 cap, U64 *out_size) {\n'
+                '    (void)host;\n'
+                '    if (!topic || topic[0] != \'v\' || !dst || cap < sizeof(S32)) return 0;\n'
+                '    *(S32 *)dst = st->answer;\n'
+                '    if (out_size) *out_size = sizeof(S32);\n'
+                '    return 1;\n'
+                '}\n'
+            )
+            rel_g = cmd('reload plugin gamma')
+            assert 'OK plugin=gamma slot=3 gen=2 state_migrated=1' in rel_g, rel_g
+            cmd('step 1')
+            assert state_fields()['gamma_value'] == '99', state_fields()
+            assert 'Gamma pane answer=99' in cmd('dump layout text')
+
+            # Unload gamma dynamically; primary app gracefully clears gamma_value -> 0.
+            unload_res = cmd('plugin unload gamma')
+            assert 'OK unloaded slot=3' in unload_res, unload_res
+            cmd('step 1')
+            assert state_fields()['gamma_value'] == '0', state_fields()
+            assert 'OK plugins=3' in cmd('plugins')
             cmd('host_stop')
         finally:
             try:

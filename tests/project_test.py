@@ -728,6 +728,16 @@ with tempfile.TemporaryDirectory() as tmp:
                     assert 'accepted=1' in dec_reloaded and 'locked=1' in dec_reloaded and 'rejected=1' in dec_reloaded and 'explain=1' in dec_reloaded, dec_reloaded
                     assert 'checkpoint=none' not in dec_reloaded, dec_reloaded
 
+                    # Verify ManagerC co-loads decision_scanner + hotspots plugins and hot-reloads live.
+                    plist = cmd('plugins')
+                    assert 'name=decision_scanner' in plist and 'query' in plist, plist
+                    assert 'name=hotspots' in plist and 'draw_pane' in plist, plist
+                    rel_ds = cmd('reload plugin decision_scanner')
+                    assert 'OK plugin=decision_scanner' in rel_ds and 'state_migrated=1' in rel_ds, rel_ds
+                    rel_hs = cmd('reload plugin hotspots')
+                    assert 'OK plugin=hotspots' in rel_hs and 'state_migrated=1' in rel_hs, rel_hs
+                    cmd('step 1')
+
                     # Exercise two-phase SPMD background metric scan (>32 uncached files).
                     batch_root = Path(tmp) / 'batch project'
                     batch_root.mkdir()
