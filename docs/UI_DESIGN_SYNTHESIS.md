@@ -151,19 +151,20 @@ A View URI uniquely describes *what a tab is displaying*:
 6. **Seamless bridge to Milestone 6 (Promotable Tooltips):**
    - A pinned tooltip inspecting a file, diff, or lint detail already carries a View URI — promoting it to a floating panel or tab is literally `OPEN_FLOAT(uri)` / `OPEN_TAB(uri)`.
 
-#### 4.3 Compact Marshal-Safe Representation (`AppState`)
+#### 4.3 Compact Marshal-Safe Representation & Surface Visibility
 To stay 100% flat POD and under Marshal's 256-byte inline field cap:
-- A canonical parsed `ViewURI` is stored in compact SoA fields (`scheme: u8`, `node_idx: i32`, `path_hash: u64`, `line: i32`, `arg0/arg1: i32` for lens/metric/scope/sort) and formatted/parsed losslessly via `view_uri_format()` ↔ `view_uri_parse()` (displayed cleanly as an editable/clickable breadcrumb-URI bar in the header or Omnibar!).
+- A canonical parsed `ViewURI` is stored in compact SoA fields (`scheme: u8`, `node_idx: i32`, `path_hash: u64`, `line: i32`, `arg0/arg1: i32` for lens/metric/scope/sort) and formatted/parsed losslessly via `view_uri_format()` ↔ `view_uri_parse()`.
+- **Visibility rule (Tufte restraint — power-user internal, clean GUI by default):** Raw View URIs (`diff://host/ui.c?scope=working`) are **NOT shown permanently in pane headers**. Normal pane headers show only clean human-readable titles and interactive path breadcrumbs (`FastC_DevTest / apps / managerc`, `ui.c`). Users only see or type raw URIs inside the **Command Palette / Omnibar** (or power-user copy/CLI actions); a normal user drives the entire app comfortably through the GUI alone while the Command Palette stays a searchable catalog of everything they can open or do.
 - Paired with a **4-slot LRU multi-document & diff cache** in `ProjectView` (`host/project.c`), multiple panes/tabs displaying different `source://` or `diff://` URIs actually render independent files simultaneously with zero flicker.
 
 #### 4.4 File Navigation Workshop (Replacing the Always-On File Lister)
-With every tab driven by a View URI:
-1. **Interactive Breadcrumb / URI Bar (0 permanent sidebar pixels, File Pilot style):**
-   - Shows the tab's path as clickable segments (`FastC_DevTest / apps / managerc / app.c`); clicking a segment jumps there, clicking its sibling chevron/dropdown lists siblings at that level (Miller-column horizontal traversal in 0px!). Clicking empty space in the bar lets you edit or paste a URI directly (`Ctrl+L` browser muscle memory!).
+With every tab driven internally by a View URI:
+1. **Interactive Breadcrumb Path (0 permanent sidebar pixels, File Pilot style):**
+   - Shows the tab's path as clean human-readable clickable segments (`FastC_DevTest / apps / managerc / app.c`); clicking a segment jumps there, clicking its sibling dropdown lists siblings at that level (Miller-column horizontal traversal in 0px!).
 2. **On-Demand Miller Columns View (`miller://path`, Ranger / NeXTSTEP style):**
    - First-class 3-column view (`Parent | Current | Child / Live Preview`) with arrow/`hjkl` navigation; takes space *only* when opened as a tab or toggled pane (`Ctrl+B`), never permanently hogging 280px of the treemap.
-3. **Unified Omnibar (`Ctrl+P` / `Ctrl+Shift+P`):**
-   - Lists every verb and noun in one place, including raw URI entry.
+3. **Unified Command Palette / Omnibar (`Ctrl+P` / `Ctrl+Shift+P`):**
+   - Searchable catalog of every verb and noun in the app, and the one place where power users can also see, copy, or type raw View URIs directly.
 
 #### 4.5 Universal Undo / Confirm Invariant (Zero Irreversible Surprises)
 - **Strict Law:** Every user action—including all UI layout verbs (split, resize split, float, dock, move/resize floating pane, tab open/close/reorder, URI navigation) *and* project-state actions like **Decisions triage (`Accept`, `Lock`, `Redirect`, `Explain`, `Accept All`, `Mark Checkpoint`)**—must be undoable via the single unified `Ctrl+Z` / `Ctrl+Y` timeline.
