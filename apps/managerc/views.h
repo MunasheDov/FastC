@@ -636,10 +636,7 @@ static int pane_view_dropdown_width_for_view(App *app, const AppState *state, in
     }
     const char *label = g_view_registry.dropdown_labels[view_kind];
     if (!label || !label[0]) return base_w;
-    int len = (int)cstring8_length(label);
-    f32 text_w = (app && app->host && app->host->measure_text)
-                 ? app->host->measure_text(0, app->text.size > 0.0f ? app->text.size : 14.0f, label, len)
-                 : (f32)len * 8.0f;
+    f32 text_w = ui_measure_text(app, 0, label, -1);
     int needed_w = (int)(text_w + 0.5f) + 40;
     int right_w = pane_right_controls_width(state, pane_width, !pane_show_inline_splits(pane_width));
     int max_w = Max(74, pane_width - 8 - right_w - (right_w > 0 ? 4 : 0));

@@ -50,8 +50,10 @@ int module_compile(const char *app_dir, const char *probe_source, int bounds,
     module_basename(probe_source ? "probe" : app_dir, mod_name, sizeof(mod_name));
     const char *body = probe_source ? probe_source : "#include <app.c>";
     usize src_cap = (usize)cstr_len(body) + 512;
-    char *source = (char *)os_mem_alloc(src_cap);
+    Scratch sc = scratch_begin(NULL, 0);
+    char *source = scratch_push_array(sc.arena, char, src_cap);
     if (!source) {
+        scratch_end(sc);
         diagnostic(&d, "Cannot allocate module source");
         return -1;
     }
@@ -62,7 +64,7 @@ int module_compile(const char *app_dir, const char *probe_source, int bounds,
              bounds ? MODULE_CAP_BOUNDS : 0u, mod_name);
     TCCState *s = tcc_new();
     if (!s) {
-        os_mem_free(source);
+        scratch_end(sc);
         diagnostic(&d, "Cannot initialize libtcc");
         return -1;
     }
@@ -74,7 +76,7 @@ int module_compile(const char *app_dir, const char *probe_source, int bounds,
              tcc_add_include_path(s, "third_party/unravel") == 0 &&
              tcc_add_include_path(s, "third_party/stb") == 0 &&
              tcc_compile_string(s, source) == 0;
-    os_mem_free(source);
+    scratch_end(sc);
     if (ok && bounds)
         ok = tcc_add_file(s, FASTC_TCC_DIR "/bcheck.o") == 0 &&
              tcc_add_file(s, FASTC_TCC_DIR "/bt-exe.o") == 0;
@@ -235,32 +237,6 @@ static const char *strip_tcc_prefix(const char *msg) {
     return msg;
 }
 
-static u64 parse_hex_prefix(const char *s, const char **end_out) {
-    u64 v = 0;
-    if (s && s[0] == '0' && (s[1] == 'x' || s[1] == 'X')) s += 2;
-    while (s && *s) {
-        u8 c = (u8)*s;
-        u64 d;
-        if (c >= '0' && c <= '9') d = (u64)(c - '0');
-        else if (c >= 'a' && c <= 'f') d = (u64)(c - 'a' + 10);
-        else if (c >= 'A' && c <= 'F') d = (u64)(c - 'A' + 10);
-        else break;
-        v = (v << 4) | d;
-        s++;
-    }
-    if (end_out) *end_out = s;
-    return v;
-}
-
-static u64 parse_dec_prefix(const char *s) {
-    u64 v = 0;
-    while (s && *s >= '0' && *s <= '9') {
-        v = v * 10u + (u64)(*s - '0');
-        s++;
-    }
-    return v;
-}
-
 static void parse_bcheck_details(const char *msg, u64 *fault_addr, u64 *access_size,
                                  u64 *region_lo, u64 *region_hi) {
     *fault_addr = *access_size = *region_lo = *region_hi = 0;
@@ -268,20 +244,20 @@ static void parse_bcheck_details(const char *msg, u64 *fault_addr, u64 *access_s
     const char *p = cstr_find(msg, "0x");
     if (p) {
         const char *end = NULL;
-        *fault_addr = parse_hex_prefix(p, &end);
+        *fault_addr = cstr_parse_u64_prefix(p, 16, &end);
         p = end;
     }
     const char *sz = cstr_find(msg, "(size ");
-    if (sz) *access_size = parse_dec_prefix(sz + 6);
+    if (sz) *access_size = cstr_parse_u64_prefix(sz + 6, 10, NULL);
     const char *reg = cstr_find(msg, "region (0x");
     if (!reg) reg = cstr_find(msg, "(0x");
     if (reg) {
         const char *lo_s = cstr_find(reg, "0x");
         if (lo_s) {
             const char *end = NULL;
-            *region_lo = parse_hex_prefix(lo_s, &end);
+            *region_lo = cstr_parse_u64_prefix(lo_s, 16, &end);
             if (end && end[0] == '.' && end[1] == '.') {
-                *region_hi = parse_hex_prefix(end + 2, NULL);
+                *region_hi = cstr_parse_u64_prefix(end + 2, 16, NULL);
             }
         }
     }

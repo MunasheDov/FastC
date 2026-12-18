@@ -452,9 +452,7 @@ static void graph_draw_layered(App *app, mu_Rect bounds, const GraphDrawData *ct
     }
     int xy = plot_y + plot_h + 5;
     app_text(app, (f32)plot_x, (f32)xy, bounds, dim_fg, UI_MONO, "%s", x_start);
-    f32 end_w = (app->host && app->host->measure_text)
-                ? app->host->measure_text((i32)(usize)FONT_MONO_TAG, app->text.size, x_end, (int)cstring8_length(x_end))
-                : 48.0f;
+    f32 end_w = ui_measure_text(app, (i32)(usize)FONT_MONO_TAG, x_end, -1);
     app_text(app, (f32)(plot_x + plot_w) - end_w, (f32)xy, bounds, dim_fg, UI_MONO, "%s", x_end);
 
     /* Direct right-edge layer labels (push apart vertically so labels never overlap). */

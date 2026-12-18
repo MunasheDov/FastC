@@ -280,40 +280,32 @@ static void ctl_write_layout_dump(OutBuf *out, const DrawStream *ds, int mode) {
     out_fmt(out, "END\n");
 }
 
-static u64 fnv1a_mix_bytes(u64 hash, const void *data, usize length) {
-    const unsigned char *bytes = (const unsigned char *)data;
-    for (usize index = 0; index < length; ++index) {
-        hash = (hash ^ bytes[index]) * UINT64_C(1099511628211);
-    }
-    return hash;
-}
-
 static void ctl_write_layout_hash(OutBuf *out, const DrawStream *stream) {
-    u64 hash = UINT64_C(14695981039346656037);
+    u64 hash = FNV1A_64_OFFSET;
     u32 text_cmds = 0;
     u32 text_bytes = 0;
     if (stream) {
         for (u32 index = 0; index < stream->cmd_count; ++index) {
             const DrawCmd *cmd = &stream->cmds[index];
-            hash = fnv1a_mix_bytes(hash, &cmd->type, sizeof(cmd->type));
+            hash = fnv1a_bytes(hash, &cmd->type, sizeof(cmd->type));
             if (cmd->type == DRAW_CMD_CLIP) {
-                hash = fnv1a_mix_bytes(hash, &cmd->u.clip.rect, sizeof(cmd->u.clip.rect));
+                hash = fnv1a_bytes(hash, &cmd->u.clip.rect, sizeof(cmd->u.clip.rect));
             } else if (cmd->type == DRAW_CMD_RECT) {
-                hash = fnv1a_mix_bytes(hash, &cmd->u.rect.rect, sizeof(cmd->u.rect.rect));
-                hash = fnv1a_mix_bytes(hash, &cmd->u.rect.color, sizeof(cmd->u.rect.color));
+                hash = fnv1a_bytes(hash, &cmd->u.rect.rect, sizeof(cmd->u.rect.rect));
+                hash = fnv1a_bytes(hash, &cmd->u.rect.color, sizeof(cmd->u.rect.color));
             } else if (cmd->type == DRAW_CMD_SDF) {
-                hash = fnv1a_mix_bytes(hash, &cmd->u.sdf.rect, sizeof(cmd->u.sdf.rect));
+                hash = fnv1a_bytes(hash, &cmd->u.sdf.rect, sizeof(cmd->u.sdf.rect));
             } else if (cmd->type == DRAW_CMD_ICON) {
-                hash = fnv1a_mix_bytes(hash, &cmd->u.icon.rect, sizeof(cmd->u.icon.rect));
-                hash = fnv1a_mix_bytes(hash, &cmd->u.icon.id, sizeof(cmd->u.icon.id));
-                hash = fnv1a_mix_bytes(hash, &cmd->u.icon.color, sizeof(cmd->u.icon.color));
+                hash = fnv1a_bytes(hash, &cmd->u.icon.rect, sizeof(cmd->u.icon.rect));
+                hash = fnv1a_bytes(hash, &cmd->u.icon.id, sizeof(cmd->u.icon.id));
+                hash = fnv1a_bytes(hash, &cmd->u.icon.color, sizeof(cmd->u.icon.color));
             } else if (cmd->type == DRAW_CMD_TEXT) {
                 const char *text = draw_stream_text_str(stream, cmd);
-                hash = fnv1a_mix_bytes(hash, &cmd->u.text.font_tag, sizeof(cmd->u.text.font_tag));
-                hash = fnv1a_mix_bytes(hash, &cmd->u.text.pos, sizeof(cmd->u.text.pos));
-                hash = fnv1a_mix_bytes(hash, &cmd->u.text.color, sizeof(cmd->u.text.color));
-                hash = fnv1a_mix_bytes(hash, &cmd->u.text.text_len, sizeof(cmd->u.text.text_len));
-                hash = fnv1a_mix_bytes(hash, text, cmd->u.text.text_len);
+                hash = fnv1a_bytes(hash, &cmd->u.text.font_tag, sizeof(cmd->u.text.font_tag));
+                hash = fnv1a_bytes(hash, &cmd->u.text.pos, sizeof(cmd->u.text.pos));
+                hash = fnv1a_bytes(hash, &cmd->u.text.color, sizeof(cmd->u.text.color));
+                hash = fnv1a_bytes(hash, &cmd->u.text.text_len, sizeof(cmd->u.text.text_len));
+                hash = fnv1a_bytes(hash, text, cmd->u.text.text_len);
                 text_cmds++;
                 text_bytes += cmd->u.text.text_len;
             }

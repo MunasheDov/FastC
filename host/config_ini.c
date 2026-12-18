@@ -1,5 +1,6 @@
 #include "config_ini.h"
 #include "os.h"
+#include "scratch.h"
 
 #include <math.h>
 
@@ -395,13 +396,13 @@ int config_ini_set_key(const char *file_path,
     s8 target_key = s8_from_cstr(key);
     s8 target_val = s8_from_cstr(value);
 
+    Scratch sc = scratch_begin(NULL, 0);
     usize len = 0;
-    char *text = (char *)os_file_read_alloc(file_path, CONFIG_INI_MAX_BYTES, &len);
+    char *file_text = (char *)os_file_read_alloc(file_path, CONFIG_INI_MAX_BYTES, &len);
+    const char *text = file_text;
     if (!text) {
         len = (usize)(sizeof(MANAGERC_INI_TEMPLATE) - 1);
-        text = (char *)os_mem_alloc(len + 1);
-        if (!text) return 0;
-        MemoryCopy(text, MANAGERC_INI_TEMPLATE, len + 1);
+        text = MANAGERC_INI_TEMPLATE;
     }
 
     s8 cur_sec = s8_lit("");
@@ -481,9 +482,10 @@ int config_ini_set_key(const char *file_path,
     }
 
     usize out_cap = len + (usize)target_sec.len + (usize)target_key.len + (usize)target_val.len + 64;
-    char *out = (char *)os_mem_alloc(out_cap);
+    char *out = scratch_push_array(sc.arena, char, out_cap);
     if (!out) {
-        os_mem_free(text);
+        os_mem_free(file_text);
+        scratch_end(sc);
         return 0;
     }
     StrBuf ob = sb_from_buf(out, out_cap);
@@ -518,9 +520,9 @@ int config_ini_set_key(const char *file_path,
         sb_char(&ob, '\n');
     }
 
-    os_mem_free(text);
+    os_mem_free(file_text);
     int ok = os_file_write_atomic(file_path, out, (usize)ob.len);
-    os_mem_free(out);
+    scratch_end(sc);
     return ok;
 }
 

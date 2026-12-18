@@ -65,14 +65,8 @@ static void sort_paths(AppPath *items, int n) {
     }
 }
 
-static u64 hash_bytes(u64 h, const void *data, usize len) {
-    const u8 *bytes = (const u8 *)data;
-    for (usize i = 0; i < len; ++i) h = (h ^ bytes[i]) * 1099511628211ULL;
-    return h;
-}
-
 static u64 path_key(const char *path) {
-    return hash_bytes(14695981039346656037ULL, path, cstr_len(path));
+    return fnv1a_cstr(FNV1A_64_OFFSET, path);
 }
 
 static int prepare_storage(void) {
@@ -193,7 +187,7 @@ static void resume(void) {
         valid = MemoryMatch(h.magic, "FASTCSAV", 8) &&
                 h.version == 1 && h.length && h.length <= GMSG_MAX_PAYLOAD &&
                 total_len == sizeof h + (usize)h.length &&
-                hash_bytes(path_key(active), blob + sizeof h, h.length) == h.checksum;
+                fnv1a_bytes(path_key(active), blob + sizeof h, h.length) == h.checksum;
     }
     if (!valid) report("Ignoring invalid or incompatible saved state");
     else if (!host_resume_blob(blob + sizeof h, h.length)) report("Guest could not restore saved state");
@@ -207,7 +201,7 @@ void launcher_save(void) {
     usize len = g_rt.state_snapshot_len;
     if (!g_rt.state_snapshot || !len || len > GMSG_MAX_PAYLOAD) return;
     SnapshotHeader h = { "FASTCSAV", 1, (u32)len,
-                         hash_bytes(path_key(active), g_rt.state_snapshot, len) };
+                         fnv1a_bytes(path_key(active), g_rt.state_snapshot, len) };
     char path[OS_PATH_MAX + 32];
     snapshot_path(path, sizeof path);
     atomic_store(path, &h, sizeof h, g_rt.state_snapshot, len);

@@ -1095,7 +1095,8 @@ int guest_run(int ipc_fd, int crash_fd, const char *app_dir) {
                 }
                 /* Stage BOTH primary AppState and auxiliary plugin states before mutating live state. */
                 if (payload && state_len > 0) {
-                    void *staged_primary = os_mem_calloc(1, (usize)g_rt.app_state_sz);
+                    Scratch sc = scratch_begin(NULL, 0);
+                    void *staged_primary = scratch_push_zero(sc.arena, (usize)g_rt.app_state_sz, 16);
                     int primary_ok = 0;
                     if (staged_primary) {
                         MarshalHandleHeader mh;
@@ -1133,7 +1134,7 @@ int guest_run(int ipc_fd, int crash_fd, const char *app_dir) {
                         plugins_discard_restore_states(&staged_aux);
 #endif
                     }
-                    os_mem_free(staged_primary);
+                    scratch_end(sc);
                     /* Rebind text callbacks and reset UI caches before restoring
                        the checkpoint undo sidecar and transient UI state. */
                     if (restored && g_rt.procs.reloaded) g_rt.procs.reloaded(g_rt.app_state, &g_rt.draw_stream, &g_rt.host_api);
@@ -1171,9 +1172,10 @@ int guest_run(int ipc_fd, int crash_fd, const char *app_dir) {
 #ifdef USE_LIBTCC_JIT
                         aux_ok = plugins_serialize_states(&aux_buf, &aux_len, &aux_count);
 #endif
+                        Scratch sc = scratch_begin(NULL, 0);
                         usize total = sizeof(GuestSnapshotHeader) + need + (usize)aux_len;
                         unsigned char *blob = (aux_ok && need > 0 && total <= GMSG_MAX_PAYLOAD)
-                                              ? (unsigned char *)os_mem_alloc(total) : NULL;
+                                              ? scratch_push_array(sc.arena, unsigned char, total) : NULL;
                         GuestShared *sh = (GuestShared *)g_rt.crash_report;
                         usize n = undo_save(&g_rt.app, NULL, 0);
                         if (blob && n <= sizeof(sh->undo) &&
@@ -1200,7 +1202,7 @@ int guest_run(int ipc_fd, int crash_fd, const char *app_dir) {
                             ok = 1;
                         }
                         os_mem_free(aux_buf);
-                        os_mem_free(blob);
+                        scratch_end(sc);
                     }
                     if (cache) marshal_transform_destroy(cache);
                 }
@@ -1440,10 +1442,12 @@ static int send_aux_plugin_slot(int sock, int slot, const PluginManifestEntry *e
     int fd = compile_plugin_dir(entry->dir, &schema, err, err_cap);
     if (fd < 0) return -1;
 
+    Scratch sc = scratch_begin(NULL, 0);
     usize schema_len = (usize)cstr_len(schema) + 1;
     usize total = sizeof(AuxPluginMsgHeader) + schema_len;
-    unsigned char *packet = (unsigned char *)os_mem_alloc(total);
+    unsigned char *packet = scratch_push_array(sc.arena, unsigned char, total);
     if (!packet) {
+        scratch_end(sc);
         os_mem_free(schema);
         os_fd_close(fd);
         cstr_fmt(err, err_cap, "out of memory sending aux plugin");
@@ -1460,7 +1464,7 @@ static int send_aux_plugin_slot(int sock, int slot, const PluginManifestEntry *e
     os_mem_free(schema);
 
     int sent = send_candidate(sock, GMSG_AUX_PLUGIN, packet, (u32)total, fd);
-    os_mem_free(packet);
+    scratch_end(sc);
     os_fd_close(fd);
     if (sent < 0) {
         cstr_fmt(err, err_cap, "failed sending aux plugin %s", entry->name);
@@ -2557,12 +2561,16 @@ int guest_audio_push_fwd(const f32 *s, i32 frames, i32 ch) {
     hdr.vol = 0.0f;
     hdr.frames = frames;
     hdr.channels = ch;
+    Scratch sc = scratch_begin(NULL, 0);
     usize bytes = (usize)frames * (usize)ch * sizeof(f32);
-    unsigned char *buf = (unsigned char *)os_mem_alloc(sizeof(hdr) + bytes);
-    if (!buf) return 0;
+    unsigned char *buf = scratch_push_array(sc.arena, unsigned char, sizeof(hdr) + bytes);
+    if (!buf) {
+        scratch_end(sc);
+        return 0;
+    }
     MemoryCopy(buf, &hdr, sizeof(hdr));
     MemoryCopy(buf + sizeof(hdr), s, bytes);
     int ok = ipc_send(g_rt.guest_ipc_fd, GMSG_AUDIO, buf, (u32)(sizeof(hdr) + bytes)) == 0;
-    os_mem_free(buf);
+    scratch_end(sc);
     return ok ? frames : 0;
 }

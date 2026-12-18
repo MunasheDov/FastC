@@ -387,23 +387,14 @@ static void tm_diff_tip_end_frame(App *app, const AppState *st) {
     sb_char(&db, '-');
     sb_u64(&db, (u64)Max(0, entry->removed));
 
-    f32 add_w = app->host && app->host->measure_text
-              ? app->host->measure_text(FONT_MONO_ID, fpx, delta_add, (i32)ab.len)
-              : (f32)ab.len * fpx * FONT_MONO_ADVANCE;
-    f32 del_w = app->host && app->host->measure_text
-              ? app->host->measure_text(FONT_MONO_ID, fpx, delta_del, (i32)db.len)
-              : (f32)db.len * fpx * FONT_MONO_ADVANCE;
+    f32 add_w = ui_measure_text(app, FONT_MONO_ID, delta_add, (i32)ab.len);
+    f32 del_w = ui_measure_text(app, FONT_MONO_ID, delta_del, (i32)db.len);
     const char *st_lbl = git_status_label(g_tm_diff_tip.status_code);
-    f32 path_w = app->host && app->host->measure_text
-               ? app->host->measure_text(1, fpx, entry->relpath, (i32)cstring8_length(entry->relpath))
-               : (f32)cstring8_length(entry->relpath) * fpx * 0.56f;
+    f32 path_w = ui_measure_text(app, 1, entry->relpath, -1);
     f32 max_line_w = path_w + add_w + del_w + 90.0f;
 
     for (int row = 0; row < entry->line_count; ++row) {
-        int llen = (int)cstring8_length(entry->lines[row]);
-        f32 lw = app->host && app->host->measure_text
-               ? app->host->measure_text(FONT_MONO_ID, fpx, entry->lines[row], llen)
-               : (f32)llen * fpx * FONT_MONO_ADVANCE;
+        f32 lw = ui_measure_text(app, FONT_MONO_ID, entry->lines[row], -1);
         if (lw + 28.0f > max_line_w) max_line_w = lw + 28.0f;
     }
 
@@ -454,9 +445,7 @@ static void tm_diff_tip_end_frame(App *app, const AppState *st) {
         app_text(app, (f32)right_cursor, (f32)(ty + 6), hdr_clip, g_diff_fg_add, UI_MONO, "%s", delta_add);
         right_cursor -= 10;
     }
-    f32 st_w = app->host && app->host->measure_text
-             ? app->host->measure_text(0, fpx, st_lbl, (i32)cstring8_length(st_lbl))
-             : (f32)cstring8_length(st_lbl) * fpx * 0.55f;
+    f32 st_w = ui_measure_text(app, 0, st_lbl, -1);
     right_cursor -= (int)(st_w + 0.5f);
     mu_Color st_col = g_tm_diff_tip.status_code == PROJECT_GIT_ADDED ? (mu_Color){146, 224, 168, 255}
                     : g_tm_diff_tip.status_code == PROJECT_GIT_UNTRACKED ? (mu_Color){142, 196, 248, 255}
@@ -470,9 +459,7 @@ static void tm_diff_tip_end_frame(App *app, const AppState *st) {
     int title_max_w = Max(40, right_cursor - (tx + 10));
     char fitted_path[128];
     tm_fit_ellipsis_fast(app, entry->relpath, UI_BOLD, path_w,
-                         app->host && app->host->measure_text
-                             ? app->host->measure_text(1, fpx, "\xe2\x80\xa6", 3)
-                             : fpx * 0.65f,
+                         ui_measure_text(app, 1, "\xe2\x80\xa6", 3),
                          (f32)title_max_w, fitted_path, (int)sizeof fitted_path);
     const char *title_str = fitted_path[0] ? fitted_path : entry->relpath;
     mu_Rect title_clip = mu_rect(tx + 10, ty + 2, title_max_w, TM_DIFF_TIP_HEADER_H - 2);

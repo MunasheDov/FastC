@@ -747,9 +747,7 @@ static void dropdown_sep_draw(App *a, mu_Rect b, void *data) {
     if (title && title[0]) {
         int len = (int)cstring8_length(title);
         f32 fpx = a->text.size > 0.0f ? a->text.size : 14.0f;
-        f32 tw = (a->host && a->host->measure_text)
-                 ? a->host->measure_text((i32)(usize)FONT_REGULAR_TAG, fpx, title, len)
-                 : (f32)len * fpx * 0.55f;
+        f32 tw = ui_measure_text(a, (i32)(usize)FONT_REGULAR_TAG, title, len);
         int tx = b.x + 8;
         int th = (int)(fpx * 1.16f + 0.5f);
         int ty = b.y + Max(0, (b.h - th) / 2);
@@ -831,9 +829,7 @@ UIWidget *ui_dropdown(App *a, const char *key, i32 *value, i32 *preview,
         for (i32 i = 0; i < count; i++) {
             const char *opt = options[i] ? options[i] : "";
             int len = (int)cstring8_length(opt);
-            f32 tw = (a->host && a->host->measure_text)
-                         ? a->host->measure_text((i32)(usize)FONT_BOLD_TAG, a->text.size, opt, len)
-                         : (f32)len * a->text.size * 0.60f;
+            f32 tw = ui_measure_text(a, (i32)(usize)FONT_BOLD_TAG, opt, len);
             if (tw > max_tw) max_tw = tw;
         }
         int pop_w = Max(tr.w, (int)max_tw + 24);
@@ -1023,10 +1019,7 @@ static mu_Color shade_rgb(mu_Color c, int delta) {
 }
 
 static f32 measure_str(App *a, const UIWidget *w, const char *s, int len) {
-    if (!s || len <= 0) return 0.0f;
-    if (a->host && a->host->measure_text)
-        return a->host->measure_text((i32)(usize)widget_font(w), a->text.size, s, len);
-    return (f32)len * a->text.size * ((w->flags & UI_MONO) ? FONT_MONO_ADVANCE : 0.55f);
+    return ui_measure_text(a, (i32)(usize)widget_font(w), s, len);
 }
 
 static void draw_widget_text(App *a, DrawStream *ds, const UINode *n) {
@@ -1120,9 +1113,7 @@ static void intrinsic_all(App *a, int axis) {
         if (n->w.text && (*n->w.text || n->kind == UI_KIND_TEXTBOX)) {
             int len = (int)cstring8_length(n->w.text);
             if (axis) text = (f32)(int)(a->text.size * ((n->w.flags & UI_MONO) ? 1.32f : 1.22f) + 0.5f);
-            else if (a->host && a->host->measure_text)
-                text = a->host->measure_text((i32)(usize)widget_font(&n->w), a->text.size, n->w.text, len);
-            else text = len * a->text.size * ((n->w.flags & UI_MONO) ? FONT_MONO_ADVANCE : .55f);
+            else text = ui_measure_text(a, (i32)(usize)widget_font(&n->w), n->w.text, len);
             if (!axis && n->kind == UI_KIND_DROPDOWN) text += 20.0f;
             else if (!axis && (n->w.icon > UI_ICON_NONE || n->w.icon == -1)) text += 18.0f;
         } else if (n->w.icon > UI_ICON_NONE) {

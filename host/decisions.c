@@ -1,5 +1,6 @@
 #include "decisions.h"
 #include "os.h"
+#include "scratch.h"
 #include "fastc_prof.h"
 
 
@@ -1223,8 +1224,12 @@ static int decision_scan_diff_at(const char *repo_root,
     if (out_total_found) *out_total_found = 0;
     if (!out_decisions || max_decisions <= 0) return 0;
 
-    DecisionCollector *collector = (DecisionCollector *)os_mem_calloc(1, sizeof(DecisionCollector));
-    if (!collector) return 0;
+    Scratch sc = scratch_begin(NULL, 0);
+    DecisionCollector *collector = scratch_push_array_zero(sc.arena, DecisionCollector, 1);
+    if (!collector) {
+        scratch_end(sc);
+        return 0;
+    }
 
     parse_agent_notes(agent_notes, agent_notes_length, collector);
     parse_commit_trailers(commit_messages, commit_messages_length, collector);
@@ -1246,7 +1251,7 @@ static int decision_scan_diff_at(const char *repo_root,
     AddedCapSummary cap_summary;
     MemoryZero(&cap_summary, sizeof cap_summary);
 
-    VendorDepSummary *vendor_deps = (VendorDepSummary *)os_mem_calloc(DECISION_VENDOR_DEPS_MAX, sizeof(VendorDepSummary));
+    VendorDepSummary *vendor_deps = scratch_push_array_zero(sc.arena, VendorDepSummary, DECISION_VENDOR_DEPS_MAX);
     int vendor_dep_count = 0;
     ManifestDepToken manifest_added[DECISION_MANIFEST_DEPS_MAX];
     ManifestDepToken manifest_removed[DECISION_MANIFEST_DEPS_MAX];
@@ -1596,7 +1601,6 @@ static int decision_scan_diff_at(const char *repo_root,
     }
     if (vendor_deps) {
         flush_vendor_deps(collector, repo_root, vendor_deps, vendor_dep_count);
-        os_mem_free(vendor_deps);
     }
 
     sort_decisions(collector->items, collector->count);
@@ -1605,7 +1609,7 @@ static int decision_scan_diff_at(const char *repo_root,
         MemoryCopy(out_decisions, collector->items, (usize)copy_count * sizeof(ProjectDecision));
     }
     if (out_total_found) *out_total_found = collector->total_found;
-    os_mem_free(collector);
+    scratch_end(sc);
     return copy_count;
 }
 
@@ -1870,7 +1874,8 @@ static void run_decision_scan(const char *root, int scope, const char *checkpoin
 static void decision_worker_job(const void *raw_req, void *user_ctx) {
     (void)user_ctx;
     const DecisionRequest *req = (const DecisionRequest *)raw_req;
-    DecisionSnapshot *local_snapshot = (DecisionSnapshot *)os_mem_calloc(1, sizeof(DecisionSnapshot));
+    Scratch sc = scratch_begin(NULL, 0);
+    DecisionSnapshot *local_snapshot = scratch_push_array_zero(sc.arena, DecisionSnapshot, 1);
     if (local_snapshot && req && req->root[0]) {
         run_decision_scan(req->root, req->scope, req->checkpoint, local_snapshot);
     }
@@ -1880,8 +1885,8 @@ static void decision_worker_job(const void *raw_req, void *user_ctx) {
         local_snapshot->sequence = req->generation;
         published_snapshot = *local_snapshot;
     }
-    os_mem_free(local_snapshot);
     os_mutex_unlock(decision_mutex);
+    scratch_end(sc);
 }
 
 static int decision_atexit_registered = 0;

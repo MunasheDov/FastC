@@ -1069,8 +1069,10 @@ static void load_persisted_metrics(const char *root)
 {
     if (!root || !*root) return;
     fastc_prof_begin("project_load_metrics_cache");
-    ProjectMetricRecord *records = (ProjectMetricRecord *)os_mem_alloc(sizeof(ProjectMetricRecord) * PROJECT_TREE_MAX);
+    Scratch sc = scratch_begin(NULL, 0);
+    ProjectMetricRecord *records = scratch_push_array(sc.arena, ProjectMetricRecord, PROJECT_TREE_MAX);
     if (!records) {
+        scratch_end(sc);
         fastc_prof_end();
         return;
     }
@@ -1082,7 +1084,7 @@ static void load_persisted_metrics(const char *root)
                            record->statements, record->import_count, record->import_hashes,
                            record->lint_checked, record->lint_counts);
     }
-    os_mem_free(records);
+    scratch_end(sc);
     fastc_prof_end();
 }
 
@@ -1090,8 +1092,10 @@ static void save_persisted_metrics(const char *root, const ProjectView *view)
 {
     if (!root || !*root || !view || view->tree_count <= 1) return;
     fastc_prof_begin("project_save_metrics_cache");
-    ProjectMetricRecord *records = (ProjectMetricRecord *)os_mem_alloc(sizeof(ProjectMetricRecord) * (usize)view->tree_count);
+    Scratch sc = scratch_begin(NULL, 0);
+    ProjectMetricRecord *records = scratch_push_array(sc.arena, ProjectMetricRecord, (usize)view->tree_count);
     if (!records) {
+        scratch_end(sc);
         fastc_prof_end();
         return;
     }
@@ -1124,7 +1128,7 @@ static void save_persisted_metrics(const char *root, const ProjectView *view)
     if (count > 0) {
         project_store_save_metrics(root, records, count);
     }
-    os_mem_free(records);
+    scratch_end(sc);
     fastc_prof_end();
 }
 

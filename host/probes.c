@@ -16,9 +16,9 @@ static struct {
     int fd;
 } probe_modules[PROBE_SLOTS];
 
-static char *probe_source(const char *code) {
+static char *probe_source(ScratchArena *arena, const char *code) {
     usize cap = cstr_len(code) + 1024;
-    char *src = (char *)os_mem_alloc(cap);
+    char *src = scratch_push_array(arena, char, cap);
     if (!src) { return NULL; }
     cstr_fmt(src, cap,
              "#include \"fastc.h\"\n"
@@ -37,13 +37,15 @@ int module_compile_probe(const char *code, char *err, usize cap) {
         cstr_fmt(err, cap, "ERR %s", g_rt.is_guest ? "guest_compile_disabled" : "probe_code_empty");
         return -1;
     }
-    char *src = probe_source(code);
+    Scratch sc = scratch_begin(NULL, 0);
+    char *src = probe_source(sc.arena, code);
     if (!src) {
+        scratch_end(sc);
         cstr_fmt(err, cap, "ERR probe_oom");
         return -1;
     }
     int fd = module_compile(g_rt.app_dir, src, g_rt.use_bounds, err, cap);
-    os_mem_free(src);
+    scratch_end(sc);
     return fd;
 }
 
@@ -119,8 +121,10 @@ int probe_set(int slot, const char *code, int max_hits, char *err, usize ecap) {
         bind_probe_host_symbols(s);
     }
 
-    char *src = probe_source(code);
+    Scratch sc = scratch_begin(NULL, 0);
+    char *src = probe_source(sc.arena, code);
     if (!src) {
+        scratch_end(sc);
         tcc_delete(s);
         cstr_fmt(err, ecap, "ERR probe_oom");
         return 0;
@@ -128,11 +132,11 @@ int probe_set(int slot, const char *code, int max_hits, char *err, usize ecap) {
     if (tcc_compile_string(s, src) == -1 || tcc_relocate(s) < 0) {
         cstr_fmt(err, ecap, "ERR probe_compile_failed slot=%d (see log for tcc diagnostics)", slot);
         os_stderr_fmt("PROBE_COMPILE_FAIL slot=%d code=%s\n", slot, code);
-        os_mem_free(src);
+        scratch_end(sc);
         tcc_delete(s);
         return 0;
     }
-    os_mem_free(src);
+    scratch_end(sc);
     void *entry = (void *)tcc_get_symbol(s, "probe_entry");
     if (!entry) {
         cstr_fmt(err, ecap, "ERR probe_no_entry slot=%d", slot);
@@ -221,10 +225,12 @@ void probe_fire_all(const FrameInput *in, InputPrev prev, u64 frame_no) {
                 MemoryCopy(ps->last_hit, out_mem, n);
                 ps->last_hit[n] = '\0';
             }
-            char line[4608];
-            cstr_fmt(line, sizeof(line), "PROBE_HIT slot=%d frame=%llu hits=%d msg=%s",
+            Scratch sc = scratch_begin(NULL, 0);
+            char *line = scratch_push_array(sc.arena, char, 4608);
+            cstr_fmt(line, 4608, "PROBE_HIT slot=%d frame=%llu hits=%d msg=%s",
                      i, (u64)frame_no, ps->hits, ps->last_hit);
             platform_emit_status(line);
+            scratch_end(sc);
             if (ps->max_hits > 0 && ps->hits >= ps->max_hits) ps->active = 0;
         }
     }

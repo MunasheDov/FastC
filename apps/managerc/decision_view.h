@@ -457,20 +457,11 @@ static void decision_begin_edit_note(AppState *state, const ProjectDecision *ite
 }
 
 static f32 decision_text_width(App *app, const char *text, int mono) {
-    if (!text || !*text) return 0.0f;
-    i32 len = (i32)cstring8_length(text);
-    if (app && app->host && app->host->measure_text) {
-        return app->host->measure_text(mono ? FONT_MONO_ID : 0, app->text.size, text, len);
-    }
-    return (f32)len * app->text.size * (mono ? FONT_MONO_ADVANCE : 0.56f);
+    return ui_measure_text(app, mono ? FONT_MONO_ID : 0, text, -1);
 }
 
 static f32 decision_text_width_tag(App *app, int font_tag, const char *text, int len) {
-    if (!text || len <= 0) return 0.0f;
-    if (app && app->host && app->host->measure_text) {
-        return app->host->measure_text(font_tag, app->text.size, text, len);
-    }
-    return (f32)len * app->text.size * (font_tag == FONT_MONO_ID ? FONT_MONO_ADVANCE : 0.56f);
+    return ui_measure_text(app, font_tag, text, len);
 }
 
 static int decision_pill_width(unsigned char cat) {

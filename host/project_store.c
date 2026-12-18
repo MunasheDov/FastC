@@ -1,5 +1,6 @@
 #include "project_store.h"
 #include "os.h"
+#include "scratch.h"
 #include "marshal.h"
 
 typedef struct {
@@ -85,15 +86,21 @@ static int read_small_text_file(const char *file_path, char *buffer, usize capac
 int project_store_save(const char *root, const char *selected) {
     Project project = {0};
     char dir[OS_PATH_MAX], dest[OS_PATH_MAX], name[40];
-    u8 blob[4096];
     s8 sel = s8_from_cstr(selected);
     if (!selected || sel.len >= 1024 || !canonical(root, project.root)) return 0;
     s8_copy_z(sel, project.selected, sizeof(project.selected));
-    usize size = encode(&project, blob);
-    if (!size || !state_directory_path(dir, 1)) return 0;
-    hashed_filename(project.root, "project-", ".marshal", name, sizeof(name));
-    if (!join_path(dest, dir, name)) return 0;
-    return os_file_write_atomic(dest, blob, size) ? 1 : 0;
+    Scratch sc = scratch_begin(NULL, 0);
+    u8 *blob = scratch_push_array(sc.arena, u8, 4096);
+    usize size = blob ? encode(&project, blob) : 0;
+    int ok = 0;
+    if (size && state_directory_path(dir, 1)) {
+        hashed_filename(project.root, "project-", ".marshal", name, sizeof(name));
+        if (join_path(dest, dir, name)) {
+            ok = os_file_write_atomic(dest, blob, size) ? 1 : 0;
+        }
+    }
+    scratch_end(sc);
+    return ok;
 }
 
 /* This schema contains only byte arrays, so Marshal's payload is contiguous.
@@ -107,21 +114,28 @@ static int read_project_path(const char *dir, const char *name, Project *project
         st.size <= (u64)sizeof(Project) || st.size > 4096u) {
         return 0;
     }
-    u8 blob[4096], expected[4096];
+    Scratch sc = scratch_begin(NULL, 0);
+    u8 *blob = scratch_push_array(sc.arena, u8, 4096);
+    u8 *expected = scratch_push_array(sc.arena, u8, 4096);
     usize read_len = 0;
-    if (!os_file_read(full_path, blob, sizeof(blob), &read_len) || read_len != (usize)st.size) {
+    if (!blob || !expected || !os_file_read(full_path, blob, 4096, &read_len) || read_len != (usize)st.size) {
+        scratch_end(sc);
         return 0;
     }
     Project empty = {0};
     usize size = encode(&empty, expected);
     MarshalHandleHeader handle;
     if (size != read_len || !MemoryMatch(expected, blob, size - sizeof(Project)) ||
-        !marshal_handle_create_static(&handle, blob, size, MARSHAL_VL_VERIFY)) return 0;
+        !marshal_handle_create_static(&handle, blob, size, MARSHAL_VL_VERIFY)) {
+        scratch_end(sc);
+        return 0;
+    }
     MarshalHandleHeader *mem = marshal_parser_from_c_code(schema, 0, TRUE);
     void *cache = mem ? marshal_transform_create(&handle, mem, FALSE, TRUE) : NULL;
     int ok = cache && marshal_transform(cache, &handle, mem, NULL, (u8 *)project);
     if (cache) marshal_transform_destroy(cache);
     if (mem) marshal_handle_free(mem);
+    scratch_end(sc);
     if (!ok) return 0;
     if (project->root[1023] || project->selected[1023] || project->root[0] != '/') return 0;
     char key[40], path[1024];
@@ -241,9 +255,13 @@ int project_store_load_preferences(const char *root, ProjectPreferences *prefere
 
     OsStat st;
     if (!os_lstat(file_path, &st) || !st.is_file || !st.owned_by_user) return 0;
-    char buffer[16384];
+    Scratch sc = scratch_begin(NULL, 0);
+    char *buffer = scratch_push_array(sc.arena, char, 16384);
     usize total = 0;
-    if (!read_small_text_file(file_path, buffer, sizeof(buffer), &total)) return 0;
+    if (!buffer || !read_small_text_file(file_path, buffer, 16384, &total)) {
+        scratch_end(sc);
+        return 0;
+    }
 
     ProjectPreferences parsed = {0};
     int root_matched = 0;
@@ -273,6 +291,7 @@ int project_store_load_preferences(const char *root, ProjectPreferences *prefere
             }
         }
     }
+    scratch_end(sc);
     if (!root_matched) return 0;
     parsed.loaded = 1;
     *preferences = parsed;
@@ -326,8 +345,12 @@ int project_store_save_metrics(const char *root, const ProjectMetricRecord *reco
         if (total_bytes > METRICS_DISK_MAX_BYTES) return 0;
     }
 
-    char *buffer = (char *)os_mem_alloc(total_bytes);
-    if (!buffer) return 0;
+    Scratch sc = scratch_begin(NULL, 0);
+    char *buffer = scratch_push_array(sc.arena, char, total_bytes);
+    if (!buffer) {
+        scratch_end(sc);
+        return 0;
+    }
     usize offset = 0;
     MetricsDiskHeader header = {
         .magic = METRICS_DISK_MAGIC,
@@ -367,7 +390,7 @@ int project_store_save_metrics(const char *root, const ProjectMetricRecord *reco
     }
 
     int ok = os_file_write_atomic(destination_path, buffer, offset) ? 1 : 0;
-    os_mem_free(buffer);
+    scratch_end(sc);
     return ok;
 }
 
@@ -626,9 +649,11 @@ int project_store_append_contract(const char *root, const ProjectDecision *decis
     sb_cstr(&lb, clean_note);
     sb_char(&lb, '\n');
 
+    Scratch sc = scratch_begin(NULL, 0);
     usize out_cap = (existing ? existing_length : (sizeof(header) - 1)) + (usize)lb.len + 4;
-    char *combined = (char *)os_mem_alloc(out_cap);
+    char *combined = scratch_push_array(sc.arena, char, out_cap);
     if (!combined) {
+        scratch_end(sc);
         os_mem_free(existing);
         return 0;
     }
@@ -643,7 +668,7 @@ int project_store_append_contract(const char *root, const ProjectDecision *decis
     os_mem_free(existing);
 
     int ok = os_file_write_atomic(destination_path, combined, (usize)cb.len) ? 1 : 0;
-    os_mem_free(combined);
+    scratch_end(sc);
     return ok;
 }
 

@@ -136,6 +136,21 @@ void fastc_shutdown(App *);
 void prof_begin(const char *name);
 void prof_end(void);
 
+/* Shared text width measurement with proportional fallback when measure_text is absent. */
+static inline f32 ui_measure_text(const App *app, i32 font_tag, const char *text, i32 len) {
+    if (!text) return 0.0f;
+    if (len < 0) len = (i32)cstr_len(text);
+    if (len <= 0) return 0.0f;
+    f32 fpx = (app && app->text.size > 0.0f) ? app->text.size : 14.0f;
+    if (app && app->host && app->host->measure_text) {
+        return app->host->measure_text(font_tag, fpx, text, len);
+    }
+    f32 ratio = (font_tag == FONT_MONO_ID) ? FONT_MONO_ADVANCE
+              : (font_tag == 1)            ? 0.58f
+              : 0.55f;
+    return (f32)len * fpx * ratio;
+}
+
 /* Shared UTF-8 ellipsis label fitter.
  * Pass known_full_w < 0 or ellipsis_w <= 0 to measure on demand; min_chars > 0 suppresses
  * unreadable stub labels on narrow treemap tiles. */
@@ -150,13 +165,10 @@ static inline void ui_fit_ellipsis(const App *app, i32 font_tag, const char *src
     if (len >= cap) len = cap - 1;
     f32 fpx = (app && app->text.size > 0.0f) ? app->text.size : 14.0f;
     b32 has_measure = (app && app->host && app->host->measure_text);
-    f32 approx_char = (font_tag == FONT_MONO_ID) ? 0.60f : 0.55f;
 
     f32 full_w = known_full_w;
     if (full_w < 0.0f) {
-        full_w = has_measure
-            ? app->host->measure_text(font_tag, fpx, src, len)
-            : (f32)len * fpx * approx_char;
+        full_w = ui_measure_text(app, font_tag, src, len);
     }
     if (full_w <= max_w + 0.5f) {
         MemoryMove(out, src, (usize)len);

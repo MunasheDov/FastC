@@ -921,9 +921,11 @@ int input_migrate_frame_marshal(const char *old_schema, const void *old_in,
 }
 
 /* ---- Background Clang Static Checker ---- */
-static void bg_clang_worker(void *arg) {
-    int gen = *(int *)arg;
-    os_mem_free(arg);
+static OsAsyncWorker *g_bg_clang_worker = NULL;
+
+static void bg_clang_worker(const void *raw_req, void *user_ctx) {
+    (void)user_ctx;
+    int gen = *(const int *)raw_req;
     char inc_app[512];
     cstr_fmt(inc_app, sizeof(inc_app), "-I%s", g_rt.app_dir);
     const char *argv[] = {
@@ -979,11 +981,18 @@ void jit_start_bg_clang(int gen) {
     g_rt.clang_gen  = gen;
     g_rt.clang_done = 0;
     if (g_rt.clang_mu) os_mutex_unlock(g_rt.clang_mu);
-    int *arg = (int *)os_mem_alloc(sizeof(int));
-    if (!arg) return;
-    *arg = gen;
-    if (!os_thread_spawn_detached(bg_clang_worker, arg)) {
-        os_mem_free(arg);
+    if (!g_bg_clang_worker) {
+        g_bg_clang_worker = os_worker_create("bg_clang", sizeof(int), bg_clang_worker, NULL);
+    }
+    if (g_bg_clang_worker) {
+        os_worker_submit(g_bg_clang_worker, &gen);
+    }
+}
+
+static void jit_stop_bg_clang(void) {
+    if (g_bg_clang_worker) {
+        os_worker_destroy(g_bg_clang_worker);
+        g_bg_clang_worker = NULL;
     }
 }
 
@@ -1766,6 +1775,7 @@ void jit_eval_c_snippet(const char *snippet, OutBuf *reply, FrameInput *in, Inpu
 }
 
 void jit_shutdown_all(void) {
+    jit_stop_bg_clang();
     for (int i = 0; i < 3; i++) {
         if (g_slots[i].state) {
             tcc_delete(g_slots[i].state);
@@ -1809,5 +1819,5 @@ void jit_eval_c_snippet(const char *snippet, OutBuf *reply, FrameInput *in, Inpu
     (void)prev;
     out_fmt(reply, "ERR jit_disabled (export build)\nEND\n");
 }
-void jit_shutdown_all(void) {}
+void jit_shutdown_all(void) { jit_stop_bg_clang(); }
 #endif /* !USE_LIBTCC_JIT */

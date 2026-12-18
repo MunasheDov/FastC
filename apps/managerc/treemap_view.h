@@ -53,13 +53,7 @@ static u64 g_tm_opt_hash;
 static u64 g_tm_opt_palette_hash;
 
 static u64 tm_compute_opt_hash(const TreemapLiveVisuals *o) {
-    u64 h = 0xcbf29ce484222325ULL;
-    const u8 *bytes = (const u8 *)o;
-    for (u64 i = 0; i < (u64)sizeof(*o); ++i) {
-        h ^= (u64)bytes[i];
-        h *= 0x100000001b3ULL;
-    }
-    return h;
+    return fnv1a_bytes(FNV1A_64_OFFSET, o, sizeof(*o));
 }
 
 static void tm_sync_live_visuals(const AppState *st, int preview_style,
@@ -229,11 +223,7 @@ static Oklab oklab_mix_struct(Oklab first, Oklab second, f32 amount) {
 }
 
 static u64 tm_hash_cstr(u64 seed, const char *s) {
-    u64 h = seed ? seed : 0xcbf29ce484222325ULL;
-    for (const char *p = s; p && *p; ++p) {
-        h ^= (u64)(u8)(*p);
-        h *= 0x100000001b3ULL;
-    }
+    u64 h = fnv1a_cstr(seed ? seed : FNV1A_64_OFFSET, s);
     return h ? h : 1ULL;
 }
 
@@ -251,7 +241,7 @@ static int tm_sim_find_slot(int node_idx) {
 
 static int tm_sim_get_or_add_slot(const ProjectView *v, int node_idx) {
     if (!v || node_idx <= 0 || node_idx >= v->tree_count) return -1;
-    u64 rh = tm_hash_cstr(0xcbf29ce484222325ULL, v->root);
+    u64 rh = tm_hash_cstr(FNV1A_64_OFFSET, v->root);
     if (g_tm_sim.root_hash != rh) {
         g_tm_sim.slot_count = 0;
         g_tm_sim.script_active = 0;
@@ -404,7 +394,7 @@ static void tm_sim_fake_edit(AppState *st, const ProjectView *v, u8 status_kind)
     if (st && st->color_mode != COLOR_GIT_DIFF) {
         tm_sim_ensure_git_lens(st);
         g_tm_sim.active = 1;
-        g_tm_sim.root_hash = v ? tm_hash_cstr(0xcbf29ce484222325ULL, v->root) : 0;
+        g_tm_sim.root_hash = v ? tm_hash_cstr(FNV1A_64_OFFSET, v->root) : 0;
         g_tm_sim.pending_edit_status = status_kind;
         g_tm_any_animating = 1;
         return;
@@ -423,7 +413,7 @@ static void tm_sim_fake_commit_or_discard(AppState *st, const ProjectView *v, in
     if (st && st->color_mode != COLOR_GIT_DIFF) {
         tm_sim_ensure_git_lens(st);
         g_tm_sim.active = 1;
-        g_tm_sim.root_hash = v ? tm_hash_cstr(0xcbf29ce484222325ULL, v->root) : 0;
+        g_tm_sim.root_hash = v ? tm_hash_cstr(FNV1A_64_OFFSET, v->root) : 0;
         g_tm_sim.pending_commit_mode = is_commit ? 1 : 2;
         g_tm_any_animating = 1;
         return;
@@ -527,13 +517,13 @@ static void tm_sim_start_showcase(AppState *st, const ProjectView *v) {
     g_tm_sim.script_stage = 0;
     g_tm_sim.script_just_started = 1;
     g_tm_sim.script_timer = 0.0f;
-    g_tm_sim.root_hash = tm_hash_cstr(0xcbf29ce484222325ULL, v->root);
+    g_tm_sim.root_hash = tm_hash_cstr(FNV1A_64_OFFSET, v->root);
     g_tm_sim.sim_rev++;
 }
 
 static void tm_sim_tick(AppState *st, const ProjectView *v, f32 raw_dt) {
     if (!g_tm_sim.active) return;
-    u64 rh = v ? tm_hash_cstr(0xcbf29ce484222325ULL, v->root) : 0;
+    u64 rh = v ? tm_hash_cstr(FNV1A_64_OFFSET, v->root) : 0;
     if (rh && g_tm_sim.root_hash != rh) {
         tm_sim_clear();
         return;
@@ -677,7 +667,7 @@ static void tm_anim_sync_targets(TreemapCache *tm, const ProjectView *v, int col
     if (!tm || !v) return;
     int slot = tm->slot_index;
     FASTC_ASSERT(slot >= 0 && slot < TM_SLOTS_MAX);
-    u64 root_hash = tm_hash_cstr(0xcbf29ce484222325ULL, v->root);
+    u64 root_hash = tm_hash_cstr(FNV1A_64_OFFSET, v->root);
     int mode_switched = (tm->anim_color_mode != color_mode);
     tm->anim_color_mode = color_mode;
     if (g_tm_anim_root_hash[slot] != root_hash) {
@@ -1031,16 +1021,7 @@ static void tm_filetype_key(const char *name, char out[24]) {
 
 /* Deterministic stable hue [0, 360) for any filetype not present in config. */
 static f32 tm_stable_hue_deg(const char *key) {
-    u64 h = 0xcbf29ce484222325ULL;
-    for (const char *p = key; p && *p; ++p) {
-        h ^= (u64)(u8)(*p);
-        h *= 0x100000001b3ULL;
-    }
-    h ^= h >> 30;
-    h *= 0xbf58476d1ce4e5b9ULL;
-    h ^= h >> 27;
-    h *= 0x94d049bb133111ebULL;
-    h ^= h >> 31;
+    u64 h = hash64_u64(fnv1a_cstr(FNV1A_64_OFFSET, key));
     return (f32)(h % 36000ULL) * 0.01f;
 }
 
@@ -1443,11 +1424,7 @@ static mu_Color tm_file_base_color(const TreemapCache *tm, const ProjectView *v,
         return oklch_to_srgb(L, C, tm_deg_to_rad(g_tm_opt.hue_preview_deg), 255);
     }
 
-    u64 key_hash = 0xcbf29ce484222325ULL ^ (u64)(n->is_binary != 0);
-    for (const char *cursor = lookup_key; cursor && *cursor; ++cursor) {
-        key_hash ^= (u64)(u8)(*cursor);
-        key_hash *= 0x100000001b3ULL;
-    }
+    u64 key_hash = fnv1a_cstr(FNV1A_64_OFFSET ^ (u64)(n->is_binary != 0), lookup_key);
     u64 view_rev = v ? v->tree_revision : 0;
     u32 cache_slot = (u32)(key_hash & (TREEMAP_COLOR_CACHE_CAP - 1));
     if (g_tm_opt_palette_hash == g_tm_opt_hash &&
@@ -1700,29 +1677,26 @@ static void tm_unhide_all(App *app, AppState *st) {
 
 static u64 tm_hidden_signature(const AppState *st) {
     int cnt = Clamp(0, st->hidden_count, TM_HIDDEN_MAX);
-    u64 h = 0xcbf29ce484222325ULL ^ (u64)(u32)cnt;
+    u64 h = FNV1A_64_OFFSET ^ (u64)(u32)cnt;
     for (int i = 0; i < cnt; ++i) {
-        h ^= (u64)(u32)st->hidden_nodes[i];
-        h *= 0x100000001b3ULL;
+        h = (h ^ (u64)(u32)st->hidden_nodes[i]) * FNV1A_64_PRIME;
     }
     return h;
 }
 
 static u64 treemap_preferences_signature(const AppState *state, const ProjectView *view) {
-    u64 hash = 0xcbf29ce484222325ULL;
-    hash = (hash ^ (u64)(u32)state->metric) * 0x100000001b3ULL;
-    hash = (hash ^ (u64)(u32)state->color_mode) * 0x100000001b3ULL;
-    hash = (hash ^ (u64)(u32)(state->hide_wrappers != 0)) * 0x100000001b3ULL;
-    hash = (hash ^ (u64)(u32)(state->hide_binaries != 0)) * 0x100000001b3ULL;
+    u64 hash = FNV1A_64_OFFSET;
+    hash = (hash ^ (u64)(u32)state->metric) * FNV1A_64_PRIME;
+    hash = (hash ^ (u64)(u32)state->color_mode) * FNV1A_64_PRIME;
+    hash = (hash ^ (u64)(u32)(state->hide_wrappers != 0)) * FNV1A_64_PRIME;
+    hash = (hash ^ (u64)(u32)(state->hide_binaries != 0)) * FNV1A_64_PRIME;
     int hidden_count = Clamp(0, state->hidden_count, TM_HIDDEN_MAX);
-    hash = (hash ^ (u64)(u32)hidden_count) * 0x100000001b3ULL;
+    hash = (hash ^ (u64)(u32)hidden_count) * FNV1A_64_PRIME;
     for (int index = 0; index < hidden_count; ++index) {
         char relative_path[PROJECT_HIDDEN_PATH_MAX];
         int length = tm_relpath(view, state->hidden_nodes[index], relative_path, sizeof(relative_path));
-        for (int pos = 0; pos < length; ++pos) {
-            hash = (hash ^ (u64)(u8)relative_path[pos]) * 0x100000001b3ULL;
-        }
-        hash = (hash ^ 0xffULL) * 0x100000001b3ULL;
+        hash = fnv1a_bytes(hash, relative_path, (usize)length);
+        hash = (hash ^ 0xffULL) * FNV1A_64_PRIME;
     }
     return hash;
 }
@@ -1849,12 +1823,8 @@ static void tm_rebuild_layout(App *app, TreemapCache *tm, const ProjectView *v, 
     if (tm->font_px != fpx || tm->view != v) {
         tm->font_px = fpx;
         const char *ell = "\xe2\x80\xa6";
-        if (app->host && app->host->measure_text) {
-            tm->ellipsis_w_reg  = app->host->measure_text((i32)(usize)FONT_REGULAR_TAG, fpx, ell, 3);
-            tm->ellipsis_w_bold = app->host->measure_text((i32)(usize)FONT_BOLD_TAG, fpx, ell, 3);
-        } else {
-            tm->ellipsis_w_reg = tm->ellipsis_w_bold = fpx * 0.65f;
-        }
+        tm->ellipsis_w_reg  = ui_measure_text(app, (i32)(usize)FONT_REGULAR_TAG, ell, 3);
+        tm->ellipsis_w_bold = ui_measure_text(app, (i32)(usize)FONT_BOLD_TAG, ell, 3);
         for (int i = 0; i < n; ++i) tm->node_name_w[i] = -1.0f;
     }
 
@@ -1885,8 +1855,8 @@ static void tm_rebuild_layout(App *app, TreemapCache *tm, const ProjectView *v, 
             if (need_hashes) {
                 u64 parent_h = (i > 0 && pn->parent >= 0 && pn->parent < i)
                              ? tm->node_path_hash[pn->parent]
-                             : 0xcbf29ce484222325ULL;
-                u64 h = (parent_h ^ (u64)'/') * 0x100000001b3ULL;
+                             : FNV1A_64_OFFSET;
+                u64 h = (parent_h ^ (u64)'/') * FNV1A_64_PRIME;
                 tm->node_path_hash[i] = tm_hash_cstr(h, tm_node_name(v, i));
             }
             f64 w = 0.0;
@@ -2036,10 +2006,7 @@ static void tm_rebuild_layout(App *app, TreemapCache *tm, const ProjectView *v, 
                 tm->tile_label[i][0] = '\0';
                 if (w >= 24.0f && h >= 22.0f) {
                     if (tm->node_name_w[ni] < 0.0f) {
-                        int name_length = (int)cstring8_length(name);
-                        tm->node_name_w[ni] = (app->host && app->host->measure_text)
-                                               ? app->host->measure_text((i32)(usize)FONT_REGULAR_TAG, fpx, name, name_length)
-                                               : (f32)name_length * fpx * 0.55f;
+                        tm->node_name_w[ni] = ui_measure_text(app, (i32)(usize)FONT_REGULAR_TAG, name, -1);
                     }
                     tm_fit_ellipsis_fast(app, name, 0, tm->node_name_w[ni], tm->ellipsis_w_reg,
                                          w - 10.0f, tm->tile_label[i], (int)sizeof(tm->tile_label[i]));
@@ -2258,12 +2225,7 @@ static void tm_pane_zoom(App *app, AppState *st, const ProjectAPI *api,
 }
 
 static f32 tm_measure_ui_text(App *app, const char *text, int bold) {
-    if (!text || !text[0]) return 0.0f;
-    int len = (int)cstring8_length(text);
-    if (app->host && app->host->measure_text) {
-        return app->host->measure_text(bold ? 1 : 0, app->text.size, text, len);
-    }
-    return (f32)len * app->text.size * 0.56f;
+    return ui_measure_text(app, bold ? 1 : 0, text, -1);
 }
 
 static int tm_diff_tip_track(App *app, const AppState *st, const ProjectAPI *api,
@@ -2701,7 +2663,7 @@ static PaneHeaderAction treemap_pane(App *app, AppState *st, const ProjectAPI *a
     }
 
     /* 2. Treemap Canvas widget (custom_draw with 2-pass batched rects + clipped labels). */
-    u64 sel_root_h = tm_hash_cstr(0xcbf29ce484222325ULL, v->root);
+    u64 sel_root_h = tm_hash_cstr(FNV1A_64_OFFSET, v->root);
     if (sel_root_h != g_tm_sel_root_hash) {
         g_tm_sel_root_hash = sel_root_h;
         g_tm_sel_source_rev = v->source_revision;
