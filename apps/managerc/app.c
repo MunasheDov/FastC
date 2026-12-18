@@ -494,6 +494,10 @@ static void draw_top_toolbar_and_shortcuts(App *app, AppState *st, const Project
     ui_end(app);
 
     u32 ctx = action_build_context(st, v, st->active_pane, target_none());
+    if (app->host && app->host->control && app->host->control->preview_is_focused &&
+        app->host->control->preview_is_focused()) {
+        ctx |= CTX_EMBEDDED_FOCUS;
+    }
     if (toggle_host) {
         if ((app->input.modifiers & MODIFIER_SHIFT) && app->host && app->host->control &&
             app->host->control->open_overlay) {

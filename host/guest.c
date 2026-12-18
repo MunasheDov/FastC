@@ -141,6 +141,7 @@ static HostControlAPI guest_host_control = {
     .preview_reload = stage_ctrl_preview_reload,
     .preview_restart = stage_ctrl_preview_restart,
     .preview_draw = preview_applet_draw,
+    .preview_is_focused = preview_applet_is_focused,
 };
 
 enum {

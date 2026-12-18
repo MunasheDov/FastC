@@ -389,6 +389,9 @@ void  mcp_stdio_shutdown(void);
 int   fastc_ctl_client_main(int argc, char **argv);
 void  host_publish_status_snapshot(void);
 
+/* ---- host/ui.c (Internal host-only helpers) ---- */
+void  ui_forward_tooltip(App *a, const char *text);
+
 /* ---- backend_x11_gl.c (Window, GL, Fonts, Textures, Input, Screenshots, Headless) ---- */
 int   backend_init(int headless, int win_w, int win_h);
 void  backend_shutdown(void);

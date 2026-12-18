@@ -75,6 +75,7 @@ typedef struct {
     void (*preview_reload)(void);
     void (*preview_restart)(void);
     i32  (*preview_draw)(void *app, i32 x, i32 y, i32 w, i32 h, i32 focused, i32 hovered);
+    i32  (*preview_is_focused)(void);
 } HostControlAPI;
 
 #endif /* FASTC_HOST_CONTROL_VIEW_H */

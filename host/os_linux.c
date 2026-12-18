@@ -1920,6 +1920,15 @@ i64 os_spawn_detached(const char *exe_path, const char *const *argv,
     if (pid == 0) {
         close(err_pipe[0]);
         setsid();
+        /* Double-fork so detached windows are reparented to init and never leave zombies. */
+        pid_t grand = fork();
+        if (grand < 0) {
+            int e = errno;
+            isize ignored = write(err_pipe[1], &e, sizeof(e));
+            (void)ignored;
+            _exit(127);
+        }
+        if (grand > 0) _exit(0);
         int devnull = open("/dev/null", O_RDONLY);
         if (devnull >= 0) {
             dup2(devnull, STDIN_FILENO);
@@ -1932,6 +1941,8 @@ i64 os_spawn_detached(const char *exe_path, const char *const *argv,
         _exit(127);
     }
     close(err_pipe[1]);
+    int mid_st = 0;
+    while (waitpid(pid, &mid_st, 0) < 0 && errno == EINTR) {}
     int child_errno = 0;
     isize n = 0;
     do {
@@ -1939,14 +1950,12 @@ i64 os_spawn_detached(const char *exe_path, const char *const *argv,
     } while (n < 0 && errno == EINTR);
     close(err_pipe[0]);
     if (n == (isize)sizeof(child_errno)) {
-        int st = 0;
-        waitpid(pid, &st, 0);
         if (err_buf && err_cap > 0) {
             cstr_fmt(err_buf, err_cap, "execv('%s') failed: %s", exe_path, strerror(child_errno));
         }
         return -1;
     }
-    return (i64)pid;
+    return 1;
 }
 
 b32 os_child_try_reap(i64 pid, i32 *out_status) {

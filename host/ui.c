@@ -113,6 +113,7 @@ struct UIStorage {
     f32 tooltip_hover_sec, tooltip_warm_sec;
     int tooltip_visible;
     char explicit_tooltip[2048];
+    char forwarded_tooltip[2048];
     char active_tooltip[2048];
     u64 dropdown_open;
     i32 dropdown_kbd;
@@ -824,6 +825,15 @@ void ui_set_tooltip(App *a, const char *fmt, ...) {
         va_end(ap);
     } else {
         a->ui->explicit_tooltip[0] = '\0';
+    }
+}
+
+void ui_forward_tooltip(App *a, const char *text) {
+    if (!a || !a->ui || !a->ui->in_frame) return;
+    if (text && text[0]) {
+        s8_copy_z(s8_from_cstr(text), a->ui->forwarded_tooltip, sizeof(a->ui->forwarded_tooltip));
+    } else {
+        a->ui->forwarded_tooltip[0] = '\0';
     }
 }
 
@@ -1699,6 +1709,7 @@ void fastc_invalidate_ui_cache(App *a) {
     u->tooltip_target = 0;
     u->tooltip_visible = 0;
     u->explicit_tooltip[0] = '\0';
+    u->forwarded_tooltip[0] = '\0';
     u->cursor_override = -1;
     u->active_tooltip[0] = '\0';
     u->dropdown_open = 0;
@@ -1724,7 +1735,9 @@ void fastc_begin(App *a, FrameInput *in, Arena *arena) {
     UIStorage *u = a->ui;
     if (!u) return;
     u->frame_arena = arena;
-    undo_shortcuts(a);
+    int embedded_focused = (a->host && a->host->control && a->host->control->preview_is_focused &&
+                            a->host->control->preview_is_focused()) ? 1 : 0;
+    if (!embedded_focused) undo_shortcuts(a);
 
     /* Swap pools: last completed tree becomes prior; fresh pool becomes current. */
     u->cur ^= 1;
@@ -1739,6 +1752,7 @@ void fastc_begin(App *a, FrameInput *in, Arena *arena) {
     u->pointer_in_popup = 0;
     u->dropdown_was_open = (u->dropdown_open != 0 || u->pending_dropdown_path[0] != '\0');
     u->explicit_tooltip[0] = '\0';
+    u->forwarded_tooltip[0] = '\0';
     u->cursor_override = -1;
     if (!u->valid_previous) u->active = 0;
     if (u->valid_previous) {
@@ -2134,6 +2148,9 @@ FrameOutput fastc_end(App *a) {
     if (u->undo.owner && u->undo.owner != (u->undo.slider ? u->active : u->focus)) undo_commit(a);
     if (!u->undo.owner && !mouse_button_is_held(&a->input, MOUSE_BUTTON_LEFT)) undo_commit(a);
 
+    if (u->forwarded_tooltip[0] && (!out.tooltip_text || !out.tooltip_text[0])) {
+        out.tooltip_text = u->forwarded_tooltip;
+    }
     if (u->cursor_override >= UI_CURSOR_DEFAULT && u->cursor_override < UI_CURSOR_COUNT) {
         out.cursor_kind = u->cursor_override;
     }

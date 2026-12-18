@@ -32,24 +32,24 @@ typedef struct {
 #define KM_NAV(dir)        { TRIG_NAV, 0, 0, 0, (i32)(dir) }
 
 static const KeymapBinding DEFAULT_KEYMAP[] = {
-    /* Global / Omnibar (even works over workspace popups, blocked only inside Open Project modal) */
-    { KM_KEY('p', MODIFIER_CTRL, 0),                   CTX_GLOBAL,      0,                         ACT_QUICK_JUMP,      PLACE_IN_PLACE, 0 },
+    /* Global / Omnibar (Ctrl+P yields to a focused Applet Preview; Ctrl+Shift+P always stays global) */
+    { KM_KEY('p', MODIFIER_CTRL, 0),                   CTX_GLOBAL,      CTX_EMBEDDED_FOCUS,        ACT_QUICK_JUMP,      PLACE_IN_PLACE, 0 },
     { KM_KEY('p', MODIFIER_CTRL | MODIFIER_SHIFT, 0),  CTX_GLOBAL,      0,                         ACT_COMMAND_PALETTE, PLACE_IN_PLACE, 0 },
 
     /* Navigation Back / Forward (Alt+Left/Right + Mouse buttons 8/9) */
-    { KM_NAV(0),                                       CTX_WORKSPACE,   CTX_MODAL | CTX_TEXT_INPUT, ACT_NAV_BACK,       PLACE_IN_PLACE, 0 },
-    { KM_NAV(1),                                       CTX_WORKSPACE,   CTX_MODAL | CTX_TEXT_INPUT, ACT_NAV_FORWARD,    PLACE_IN_PLACE, 0 },
+    { KM_NAV(0),                                       CTX_WORKSPACE,   CTX_MODAL | CTX_TEXT_INPUT | CTX_EMBEDDED_FOCUS, ACT_NAV_BACK,       PLACE_IN_PLACE, 0 },
+    { KM_NAV(1),                                       CTX_WORKSPACE,   CTX_MODAL | CTX_TEXT_INPUT | CTX_EMBEDDED_FOCUS, ACT_NAV_FORWARD,    PLACE_IN_PLACE, 0 },
 
     /* Panel-specific Find (Treemap -> pulsing find, Source -> in-file find, else -> Quick-Jump) */
-    { KM_KEY('f', MODIFIER_CTRL, 0),                   CTX_VIEW_TREEMAP, CTX_MODAL,                ACT_FIND,            PLACE_IN_PLACE, 0 },
-    { KM_KEY('f', MODIFIER_CTRL, 0),                   CTX_VIEW_SOURCE,  CTX_MODAL,                ACT_FIND,            PLACE_IN_PLACE, 0 },
-    { KM_KEY('f', MODIFIER_CTRL, 0),                   CTX_WORKSPACE,    CTX_MODAL,                ACT_FIND,            PLACE_IN_PLACE, 0 },
+    { KM_KEY('f', MODIFIER_CTRL, 0),                   CTX_VIEW_TREEMAP, CTX_MODAL | CTX_EMBEDDED_FOCUS, ACT_FIND,       PLACE_IN_PLACE, 0 },
+    { KM_KEY('f', MODIFIER_CTRL, 0),                   CTX_VIEW_SOURCE,  CTX_MODAL | CTX_EMBEDDED_FOCUS, ACT_FIND,       PLACE_IN_PLACE, 0 },
+    { KM_KEY('f', MODIFIER_CTRL, 0),                   CTX_WORKSPACE,    CTX_MODAL | CTX_EMBEDDED_FOCUS, ACT_FIND,       PLACE_IN_PLACE, 0 },
 
     /* Workspace toggles & project picker */
-    { KM_KEY(',', MODIFIER_CTRL, 0),                   CTX_WORKSPACE,   CTX_MODAL | CTX_TEXT_INPUT, ACT_TOGGLE_OPTIONS,   PLACE_IN_PLACE, 0 },
-    { KM_KEY('d', MODIFIER_CTRL, 0),                   CTX_WORKSPACE,   CTX_MODAL | CTX_TEXT_INPUT, ACT_TOGGLE_DECISIONS, PLACE_IN_PLACE, 0 },
-    { KM_KEY('b', MODIFIER_CTRL, 0),                   CTX_WORKSPACE,   CTX_MODAL | CTX_TEXT_INPUT, ACT_TOGGLE_FILE_RAIL, PLACE_IN_PLACE, 0 },
-    { KM_KEY('o', MODIFIER_CTRL, 0),                   CTX_WORKSPACE,   CTX_MODAL | CTX_TEXT_INPUT, ACT_OPEN_PROJECT,     PLACE_IN_PLACE, 0 },
+    { KM_KEY(',', MODIFIER_CTRL, 0),                   CTX_WORKSPACE,   CTX_MODAL | CTX_TEXT_INPUT | CTX_EMBEDDED_FOCUS, ACT_TOGGLE_OPTIONS,   PLACE_IN_PLACE, 0 },
+    { KM_KEY('d', MODIFIER_CTRL, 0),                   CTX_WORKSPACE,   CTX_MODAL | CTX_TEXT_INPUT | CTX_EMBEDDED_FOCUS, ACT_TOGGLE_DECISIONS, PLACE_IN_PLACE, 0 },
+    { KM_KEY('b', MODIFIER_CTRL, 0),                   CTX_WORKSPACE,   CTX_MODAL | CTX_TEXT_INPUT | CTX_EMBEDDED_FOCUS, ACT_TOGGLE_FILE_RAIL, PLACE_IN_PLACE, 0 },
+    { KM_KEY('o', MODIFIER_CTRL, 0),                   CTX_WORKSPACE,   CTX_MODAL | CTX_TEXT_INPUT | CTX_EMBEDDED_FOCUS, ACT_OPEN_PROJECT,     PLACE_IN_PLACE, 0 },
 
     /* Tab lifecycle */
     { KM_KEY('t', MODIFIER_CTRL, 0),                   CTX_WORKSPACE,   CTX_MODAL | CTX_TEXT_INPUT, ACT_TAB_NEW,          PLACE_IN_PLACE, 0 },

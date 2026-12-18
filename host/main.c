@@ -405,7 +405,7 @@ static void host_run_event_loop(int launch, int mcp_stdio_on) {
 
         if (g_rt.sup.host_outdated && !g_rt.sup.host_restart_requested &&
             !g_rt.headless && !g_rt.no_watch && !g_rt.no_host_watch &&
-            !g_rt.sup.timeline_paused && !g_rt.sup.overlay.active &&
+            !g_rt.sup.timeline_paused &&
             !recorder_is_active() && !launcher_visible() &&
             g_rt.in.held_mouse == 0) {
             os_stderr_fmt("[host] auto-restarting with updated binary...\n");

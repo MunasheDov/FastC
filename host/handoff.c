@@ -6,7 +6,7 @@
 
 enum {
     HOST_HANDOFF_MAGIC   = 0x4643484Fu, /* "FCHO" */
-    HOST_HANDOFF_VERSION = 2u,
+    HOST_HANDOFF_VERSION = 3u,
 };
 
 typedef struct {
@@ -21,6 +21,7 @@ typedef struct {
     u32  snapshot_len;
     u32  undo_len;
     char app_dir[256];
+    char preview_dir[256];
 } HostHandoffHeader;
 
 void host_window_clamp(WindowGeometry *geom, int work_x, int work_y, int work_w, int work_h) {
@@ -114,25 +115,42 @@ int host_window_state_save(const WindowGeometry *geom) {
     return os_file_write_atomic(path, text, (usize)len) ? 1 : 0;
 }
 
-static int handoff_header_valid(const HostHandoffHeader *header) {
-    if (!header) return 0;
-    if (header->magic != HOST_HANDOFF_MAGIC || header->version != HOST_HANDOFF_VERSION) return 0;
-    if (!mem_find_byte(header->app_dir, 0, sizeof(header->app_dir))) return 0;
-    if (header->win_w < HOST_WIN_MIN_W || header->win_w > 65535 ||
-        header->win_h < HOST_WIN_MIN_H || header->win_h > 65535) return 0;
-    if (header->snapshot_len > GMSG_MAX_PAYLOAD) return 0;
-    if (header->undo_len > GMSG_MAX_PAYLOAD) return 0;
-    if (header->snapshot_len > 0 && header->snapshot_len <= sizeof(GuestSnapshotHeader)) return 0;
-    return 1;
+static usize handoff_parse_header(const u8 *buf, usize len, HostHandoffHeader *out) {
+    if (!buf || !out) return 0;
+    const usize v2_size = (usize)((uptr)&((HostHandoffHeader *)0)->preview_dir);
+    if (len < v2_size) return 0;
+    MemoryZero(out, sizeof(*out));
+    u32 magic = 0, version = 0;
+    MemoryCopy(&magic, buf, sizeof(magic));
+    MemoryCopy(&version, buf + sizeof(magic), sizeof(version));
+    if (magic != HOST_HANDOFF_MAGIC) return 0;
+    usize hdr_size = 0;
+    if (version == 2u) {
+        hdr_size = v2_size;
+    } else if (version == HOST_HANDOFF_VERSION && len >= sizeof(HostHandoffHeader)) {
+        hdr_size = sizeof(HostHandoffHeader);
+    } else {
+        return 0;
+    }
+    MemoryCopy(out, buf, hdr_size);
+    if (!mem_find_byte(out->app_dir, 0, sizeof(out->app_dir))) return 0;
+    if (!mem_find_byte(out->preview_dir, 0, sizeof(out->preview_dir))) return 0;
+    if (out->win_w < HOST_WIN_MIN_W || out->win_w > 65535 ||
+        out->win_h < HOST_WIN_MIN_H || out->win_h > 65535) return 0;
+    if (out->snapshot_len > GMSG_MAX_PAYLOAD) return 0;
+    if (out->undo_len > GMSG_MAX_PAYLOAD) return 0;
+    if (out->snapshot_len > 0 && out->snapshot_len <= sizeof(GuestSnapshotHeader)) return 0;
+    return hdr_size;
 }
 
 int host_handoff_peek(const char *path, WindowGeometry *out_geom,
                       char *out_app_dir, usize app_dir_cap) {
     if (!path || !path[0]) return 0;
+    u8 raw[sizeof(HostHandoffHeader)];
     HostHandoffHeader header;
     usize got = 0;
-    int valid = os_file_read_prefix(path, &header, sizeof(header), &got, NULL) &&
-                got == sizeof(header) && handoff_header_valid(&header);
+    int valid = os_file_read_prefix(path, raw, sizeof(raw), &got, NULL) &&
+                handoff_parse_header(raw, got, &header) > 0;
     if (!valid) {
         os_file_remove(path);
         return 0;
@@ -164,6 +182,10 @@ int host_handoff_save(const char *path, const WindowGeometry *geom) {
     header.win_has_pos = (geom && geom->has_pos) ? 1 : 0;
     header.win_maximized = geom ? (geom->maximized & 3) : 0;
     cstr_fmt(header.app_dir, sizeof(header.app_dir), "%s", g_rt.app_dir);
+    if (host_control_preview_active()) {
+        const char *pv = host_control_preview_path();
+        if (pv && pv[0]) cstr_fmt(header.preview_dir, sizeof(header.preview_dir), "%s", pv);
+    }
 
     const u8 *snapshot_data = NULL;
     usize snapshot_len = 0;
@@ -194,22 +216,22 @@ int host_handoff_restore(const char *path) {
     usize blob_len = 0;
     u8 *blob = os_file_read_alloc(path, max_blob, &blob_len);
     os_file_remove(path);
-    if (!blob || blob_len < sizeof(HostHandoffHeader)) {
-        os_mem_free(blob);
+    if (!blob) {
         return 0;
     }
 
     HostHandoffHeader header;
-    MemoryCopy(&header, blob, sizeof(header));
-    if (!handoff_header_valid(&header)) {
+    usize hdr_size = handoff_parse_header(blob, blob_len, &header);
+    if (!hdr_size) {
         os_mem_free(blob);
         return 0;
     }
     if (header.snapshot_len == 0) {
         os_mem_free(blob);
+        if (header.preview_dir[0]) host_preview_load(header.preview_dir, 0);
         return 1;
     }
-    usize expected_len = sizeof(header) + (usize)header.snapshot_len + (usize)header.undo_len;
+    usize expected_len = hdr_size + (usize)header.snapshot_len + (usize)header.undo_len;
     if (blob_len != expected_len) {
         os_mem_free(blob);
         return 0;
@@ -223,9 +245,9 @@ int host_handoff_restore(const char *path) {
         os_mem_free(blob);
         return 0;
     }
-    MemoryCopy(snapshot_bytes, blob + sizeof(header), header.snapshot_len);
+    MemoryCopy(snapshot_bytes, blob + hdr_size, header.snapshot_len);
     if (header.undo_len) {
-        MemoryCopy(undo_bytes, blob + sizeof(header) + header.snapshot_len, header.undo_len);
+        MemoryCopy(undo_bytes, blob + hdr_size + header.snapshot_len, header.undo_len);
     }
     os_mem_free(blob);
 
@@ -241,8 +263,12 @@ int host_handoff_restore(const char *path) {
     MemoryZero(&guest_header.prev_input, sizeof(guest_header.prev_input));
     MemoryCopy(snapshot_bytes, &guest_header, sizeof(guest_header));
 
-    return host_supervisor_handoff_apply(snapshot_bytes, header.snapshot_len,
-                                         undo_bytes, header.undo_len);
+    int restored = host_supervisor_handoff_apply(snapshot_bytes, header.snapshot_len,
+                                                 undo_bytes, header.undo_len);
+    if (restored && header.preview_dir[0]) {
+        host_preview_load(header.preview_dir, 0);
+    }
+    return restored;
 }
 
 void host_poll_binary_update(double now_sec) {

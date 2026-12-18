@@ -783,6 +783,7 @@ typedef struct {
     usize        arena_cap;
     int          app_ready;
     int          bounds_ready;
+    int          focused;
 } PreviewApplet;
 
 static PreviewApplet g_preview;
@@ -898,6 +899,11 @@ void preview_applet_unload(void) {
     g_preview.arena_mem = NULL;
     g_preview.arena_cap = 0;
     g_preview.bounds_ready = 0;
+    g_preview.focused = 0;
+}
+
+i32 preview_applet_is_focused(void) {
+    return (g_preview.active && g_preview.focused) ? 1 : 0;
 }
 
 int preview_applet_find_address(uptr address, uptr *out_load_base) {
@@ -934,6 +940,7 @@ i32 preview_applet_draw(void *parent_app_ptr, i32 x, i32 y, i32 w, i32 h, i32 fo
         sub_in.wheel_x = 0.0f;
         sub_in.wheel_y = 0.0f;
     }
+    g_preview.focused = focused ? 1 : 0;
     if (!focused) {
         MemoryZero(sub_in.keys_held, sizeof(sub_in.keys_held));
         MemoryZero(sub_in.keys_went_down, sizeof(sub_in.keys_went_down));
@@ -947,10 +954,19 @@ i32 preview_applet_draw(void *parent_app_ptr, i32 x, i32 y, i32 w, i32 h, i32 fo
         sub_in.font_dec = 0;
         sub_in.font_reset = 0;
     } else if (sub_in.modifiers & MODIFIER_CTRL) {
-        /* Preserve parent workspace shell shortcuts (Ctrl+P/W/T/O/Tab) even while applet is focused. */
-        static const i32 reserved_ctrl[] = { 'p', 'w', 't', 'o', KEY_TAB };
+        /* Preserve parent tab/palette-escape shortcuts (Ctrl+W/T/Tab, Ctrl+Shift+P) while
+         * letting Ctrl+P, Ctrl+F, Ctrl+O, Ctrl+Z, Ctrl+Y pass directly to the focused applet. */
+        static const i32 reserved_ctrl[] = { 'w', 't', KEY_TAB };
         for (u32 ri = 0; ri < ArrayCount(reserved_ctrl); ++ri) {
             i32 k = reserved_ctrl[ri];
+            u32 mask = ~(1u << (k & 31));
+            sub_in.keys_held[k >> 5] &= mask;
+            sub_in.keys_went_down[k >> 5] &= mask;
+            sub_in.keys_went_up[k >> 5] &= mask;
+            sub_in.keys_repeat[k >> 5] &= mask;
+        }
+        if (sub_in.modifiers & MODIFIER_SHIFT) {
+            i32 k = 'p';
             u32 mask = ~(1u << (k & 31));
             sub_in.keys_held[k >> 5] &= mask;
             sub_in.keys_went_down[k >> 5] &= mask;
@@ -966,6 +982,13 @@ i32 preview_applet_draw(void *parent_app_ptr, i32 x, i32 y, i32 w, i32 h, i32 fo
     fastc_begin(&g_preview.app, &sub_in, &g_preview.frame_arena);
     g_preview.procs.draw(&g_preview.app, g_preview.mod.state);
     FrameOutput sub_out = fastc_end(&g_preview.app);
+
+    if (hovered || mouse_button_is_held(&parent_app->input, MOUSE_BUTTON_LEFT)) {
+        ui_set_cursor(parent_app, sub_out.cursor_kind);
+    }
+    if (hovered && sub_out.tooltip_text && sub_out.tooltip_text[0]) {
+        ui_forward_tooltip(parent_app, sub_out.tooltip_text);
+    }
 
     UIWidget *surface = ui_column(parent_app, "preview_surface");
     surface->width = ui_fill();

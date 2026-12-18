@@ -106,6 +106,7 @@ enum {
     CTX_HAS_SELECTION  = 1u << 16,
     CTX_CAN_BACK       = 1u << 17,
     CTX_CAN_FORWARD    = 1u << 18,
+    CTX_EMBEDDED_FOCUS = 1u << 19, /* embedded Applet Preview holds keyboard focus */
 };
 
 /* Viewer capability flags & flat descriptor registered by built-ins and auxiliary plugins. */

@@ -62,6 +62,7 @@ int  preview_applet_activate(const char *dir, int fd, const char *schema, int is
                              const HostAPI *host, int *out_gen, char *err, usize cap);
 void preview_applet_unload(void);
 i32  preview_applet_draw(void *parent_app, i32 x, i32 y, i32 w, i32 h, i32 focused, i32 hovered);
+i32  preview_applet_is_focused(void);
 int  preview_applet_find_address(uptr address, uptr *out_load_base);
 
 #endif /* FASTC_PLUGINS_H */
