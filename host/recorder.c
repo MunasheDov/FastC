@@ -139,9 +139,15 @@ static void stamp_cursor_rgba(unsigned char *rgba, int w, int h, int cx, int cy)
             if (px < 0 || px >= w) continue;
             unsigned char *pix = row + (usize)px * 4u;
             if (ch == 'W') {
-                pix[0] = 248; pix[1] = 250; pix[2] = 255; pix[3] = 255;
+                pix[0] = 248;
+                pix[1] = 250;
+                pix[2] = 255;
+                pix[3] = 255;
             } else {
-                pix[0] = 10; pix[1] = 12; pix[2] = 16; pix[3] = 255;
+                pix[0] = 10;
+                pix[1] = 12;
+                pix[2] = 16;
+                pix[3] = 255;
             }
         }
     }
@@ -203,7 +209,10 @@ static void *recorder_worker_main(void *arg) {
             int reps = slot.repeat_count > 0 ? slot.repeat_count : 1;
             ok = 1;
             for (int r = 0; r < reps; ++r) {
-                if (!write_all_pipe(fd, slot.rgba, frame_bytes)) { ok = 0; break; }
+                if (!write_all_pipe(fd, slot.rgba, frame_bytes)) {
+                    ok = 0;
+                    break;
+                }
                 written_frames++;
             }
             fastc_prof_end();

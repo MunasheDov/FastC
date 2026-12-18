@@ -453,7 +453,10 @@ int project_store_load_metrics(const char *root, ProjectMetricRecord *records, i
     while (total_read < file_bytes) {
         isize count = read(file_descriptor, buffer + total_read, file_bytes - total_read);
         if (count < 0 && errno == EINTR) continue;
-        if (count <= 0) { read_ok = 0; break; }
+        if (count <= 0) {
+            read_ok = 0;
+            break;
+        }
         total_read += (usize)count;
     }
     close(file_descriptor);

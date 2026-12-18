@@ -86,8 +86,11 @@ int main(void) {
             {.id = 105, .parent = 2,  .first_child = -1, .next_sibling = -1, .is_dir = 0, .self_weight = 50},
             {.id = 106, .parent = 0,  .first_child = -1, .next_sibling = -1, .is_dir = 0, .self_weight = 25},
         };
-        f64 agg[7]; i32 visit[7], ord[7];
-        TreemapItem items[7]; TreemapRect rects[7]; TreemapWorkFrame work[16];
+        f64 agg[7];
+        i32 visit[7], ord[7];
+        TreemapItem items[7];
+        TreemapRect rects[7];
+        TreemapWorkFrame work[16];
         TreemapTile tiles[16];
         TreemapTreeScratch sc = {agg, visit, ord, items, rects, work, 16};
         TreemapConfig cfg = {.header_h = 18.0f, .inset = 2.0f, .min_size = 6.0f, .max_depth = 8};

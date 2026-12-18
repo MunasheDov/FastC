@@ -163,7 +163,7 @@ def check_file(path):
             findings["cramped_comma"].append((idx, rline.strip()))
 
         # 5. Multiple statements on one line (exclude `for (...)`, macro definitions, struct/enum defs)
-        if not re.match(r"^(?:for\b|typedef\b|struct\b|union\b|enum\b|case\b|default\b)", stripped):
+        if not re.match(r"^(?:for\b|typedef\b|(?:static\s+)?(?:const\s+)?(?:struct|union|enum)\b|case\b|default\b)", stripped):
             # Ignore lines that are just `if (...) stmt;` (single statement after condition)
             # Flag lines with 2+ semicolons where non-whitespace code follows a semicolon
             no_for = re.sub(r"\bfor\s*\([^)]*\)", "", cline)

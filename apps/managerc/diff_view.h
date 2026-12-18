@@ -116,7 +116,10 @@ static void diff_custom_draw(App *app, mu_Rect bounds, void *data) {
     prof_begin("diff_custom_draw");
     diff_init_colors();
     const DiffDrawContext *ctx = (const DiffDrawContext *)data;
-    if (!ctx || !ctx->view || bounds.w <= 0 || bounds.h <= 0) { prof_end(); return; }
+    if (!ctx || !ctx->view || bounds.w <= 0 || bounds.h <= 0) {
+        prof_end();
+        return;
+    }
 
     const ProjectView *view = ctx->view;
     app_rect(app, (f32)bounds.x, (f32)bounds.y, (f32)bounds.w, (f32)bounds.h, SUNKEN_BG);
@@ -171,7 +174,8 @@ static void diff_custom_draw(App *app, mu_Rect bounds, void *data) {
     }
 
     /* Pass 2: line indices and monospace diff lines under one shared clip. */
-    int max_chars = Clamp(8, (int)((bounds.w - gutter_w - text_pad_left - 8) / Max(4.0f, ctx->cell)) + 2, 240);
+    f32 diff_text_w = (f32)(bounds.w - gutter_w - text_pad_left - 8);
+    int max_chars = Clamp(8, (int)(diff_text_w / Max(4.0f, ctx->cell)) + 2, 240);
     for (int row = first; row < last; ++row) {
         f32 ry = (f32)(bounds.y + (row - first) * DIFF_ROW_PITCH + text_y_off);
         if (gutter_w > 0) {
@@ -317,7 +321,7 @@ static PaneHeaderAction diff_view_pane(App *app, AppState *state, const ProjectA
                                    g_diff_idx.hunk_count,
                                    view->diff_truncated ? " [128K cap]" : "");
         style(stats, 0, 24, 4, CHROME_BG);
-        stats->flags &= ~UI_DRAW_BACKGROUND;
+        stats->flags &= ~(u32)UI_DRAW_BACKGROUND;
         stats->flags |= UI_ELLIPSIS;
         stats->color = MUTED_FG;
         ui_tooltip(app, stats, "+%d added, -%d removed across %d hunks",
@@ -436,9 +440,12 @@ static PaneHeaderAction diff_view_pane(App *app, AppState *state, const ProjectA
 
     int total_px = g_diff_idx.line_count * DIFF_ROW_PITCH;
     int limit = Max(0, total_px - viewport_h);
-    int thumb_size = limit ? Min(viewport_h, Max(28, (int)((float)viewport_h * viewport_h / Max(1, total_px)))) : viewport_h;
+    int raw_thumb = limit ? (int)((f32)viewport_h * (f32)viewport_h / (f32)Max(1, total_px)) : viewport_h;
+    int thumb_size = limit ? Min(viewport_h, Max(28, raw_thumb)) : viewport_h;
     int travel = viewport_h - thumb_size;
-    int thumb_top = (limit && max_scroll > 0) ? (int)((float)travel * state->pane_scroll[pane_index] / (float)max_scroll + 0.5f) : 0;
+    int thumb_top = (limit && max_scroll > 0)
+        ? (int)((f32)travel * (f32)state->pane_scroll[pane_index] / (f32)max_scroll + 0.5f)
+        : 0;
     Thumb thumb = { thumb_top, thumb_size, 0 };
 
     g_diff_draw[pane_index] = (DiffDrawContext){

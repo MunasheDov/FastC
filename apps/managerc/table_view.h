@@ -175,7 +175,10 @@ static void table_compute_columns(int content_width, int *out_file_w, int *out_s
 static void table_custom_draw(App *app, mu_Rect bounds, void *data) {
     prof_begin("table_custom_draw");
     const TableDrawContext *ctx = (const TableDrawContext *)data;
-    if (!ctx || !ctx->view || bounds.w <= 0 || bounds.h <= 0) { prof_end(); return; }
+    if (!ctx || !ctx->view || bounds.w <= 0 || bounds.h <= 0) {
+        prof_end();
+        return;
+    }
 
     const ProjectView *view = ctx->view;
     app_rect(app, (f32)bounds.x, (f32)bounds.y, (f32)bounds.w, (f32)bounds.h, SUNKEN_BG);
@@ -302,7 +305,7 @@ static PaneHeaderAction table_view_pane(App *app, AppState *state, const Project
                               TABLE_COL_LABELS[sort_col],
                               sort_desc ? "\xe2\x96\xbe" : "\xe2\x96\xb4");
     style(info, 0, 24, 4, CHROME_BG);
-    info->flags &= ~UI_DRAW_BACKGROUND;
+    info->flags &= ~(u32)UI_DRAW_BACKGROUND;
     info->flags |= UI_ELLIPSIS;
     info->color = MUTED_FG;
     ui_tooltip(app, info, "%d files  \xc2\xb7  sorted by %s (%s)",
@@ -373,9 +376,12 @@ static PaneHeaderAction table_view_pane(App *app, AppState *state, const Project
 
     int total_px = g_table_cache.row_count * TABLE_ROW_PITCH;
     int limit = Max(0, total_px - viewport_h);
-    int thumb_size = limit ? Min(viewport_h, Max(28, (int)((float)viewport_h * viewport_h / Max(1, total_px)))) : viewport_h;
+    int raw_thumb = limit ? (int)((f32)viewport_h * (f32)viewport_h / (f32)Max(1, total_px)) : viewport_h;
+    int thumb_size = limit ? Min(viewport_h, Max(28, raw_thumb)) : viewport_h;
     int travel = viewport_h - thumb_size;
-    int thumb_top = (limit && max_scroll > 0) ? (int)((float)travel * state->pane_scroll[pane_index] / (float)max_scroll + 0.5f) : 0;
+    int thumb_top = (limit && max_scroll > 0)
+        ? (int)((f32)travel * (f32)state->pane_scroll[pane_index] / (f32)max_scroll + 0.5f)
+        : 0;
     Thumb thumb = { thumb_top, thumb_size, 0 };
 
     pane_make_key(key, pane_index, "tbl_body");

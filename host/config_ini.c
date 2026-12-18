@@ -156,7 +156,10 @@ static int write_file_atomic(const char *path, const char *data, usize len) {
     while (off < len) {
         isize written = write(fd, data + off, len - off);
         if (written < 0 && errno == EINTR) continue;
-        if (written <= 0) { ok = 0; break; }
+        if (written <= 0) {
+            ok = 0;
+            break;
+        }
         off += (usize)written;
     }
     if (close(fd) != 0) ok = 0;

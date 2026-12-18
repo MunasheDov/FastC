@@ -70,11 +70,11 @@ void ctl_write_help(FILE *out, const char *topic) {
     } else if (strcmp(topic, "screenshot") == 0) {
         fprintf(out, "OK cmd=screenshot\n  syntax: screenshot <path.png|path.ppm>\n  reply:  OK path=<path> w=<w> h=<h>\n  example: screenshot /tmp/view.png\nEND\n");
     } else if (!strcmp(topic, "project")) {
-        fprintf(out,"OK cmd=project\n  project status | project open <root> | project cd <relative-dir> | project select <relative-file>\n  ManagerC split only. Changes visible on next live tick.\nEND\n");
+        fprintf(out, "OK cmd=project\n  project status | project open <root> | project cd <relative-dir> | project select <relative-file>\n  ManagerC split only. Changes visible on next live tick.\nEND\n");
     } else if (!strcmp(topic, "apps")) {
-        fprintf(out,"OK cmd=apps\n  apps lists apps; apps show toggles Ctrl+P; apps <index> queues switch.\nEND\n");
+        fprintf(out, "OK cmd=apps\n  apps lists apps; apps show toggles Ctrl+P; apps <index> queues switch.\nEND\n");
     } else if (!strcmp(topic, "plugins")) {
-        fprintf(out,"OK cmd=plugins\n  syntax: plugins\n  reply:  OK plugins=<N> + PLUGIN slot=.. name=.. abi=.. gen=.. state_bytes=.. bounds=.. caps=.. app=..\nEND\n");
+        fprintf(out, "OK cmd=plugins\n  syntax: plugins\n  reply:  OK plugins=<N> + PLUGIN slot=.. name=.. abi=.. gen=.. state_bytes=.. bounds=.. caps=.. app=..\nEND\n");
     } else if (!strcmp(topic, "timeline") || !strcmp(topic, "pause") || !strcmp(topic, "rewind") || !strcmp(topic, "replay") || !strcmp(topic, "resume")) {
         fprintf(out, "OK cmd=timeline\n  timeline | pause | rewind [absolute_tick] | replay [absolute_tick] | resume\n  Split only. Rewind defaults to snapshot; replay defaults to tip. Both leave execution paused.\n  Resume discards future inputs after cursor. Inspect with inspect state.\nEND\n");
     } else if (!strcmp(topic, "diff")) {
@@ -106,7 +106,7 @@ void ctl_write_help(FILE *out, const char *topic) {
     } else if (strcmp(topic, "ping") == 0) {
         fprintf(out, "OK cmd=ping\n  syntax: ping\n  reply:  OK pong app=<dir> gen=<N> bounds=<0|1> headless=<0|1> overlay=<0|1>\nEND\n");
     } else {
-        static const char *const CMDS[] = {"ping","status","fault","guest_kill","guest_restart","host_restart","host_stop","host_kill","reload","step","eval","input","screenshot","dump","audit","inspect","diff","warnings","audio_stats","audio_tone","audio_dump","probe","help"};
+        static const char *const CMDS[] = {"ping", "status", "fault", "guest_kill", "guest_restart", "host_restart", "host_stop", "host_kill", "reload", "step", "eval", "input", "screenshot", "dump", "audit", "inspect", "diff", "warnings", "audio_stats", "audio_tone", "audio_dump", "probe", "help"};
         const char *sug = platform_suggest(topic, CMDS, (int)(sizeof(CMDS)/sizeof(CMDS[0])));
         fprintf(out, "ERR unknown_topic got=%s%s%s valid=ping,reload,step,eval,input,screenshot,dump,inspect,diff,fault,warnings,help\n",
                 topic, sug ? " did_you_mean=" : "", sug ? sug : "");
@@ -181,7 +181,10 @@ const char *platform_suggest(const char *got, const char *const *candidates, int
     int best_d = 3;
     for (int i = 0; i < count; i++) {
         int d = platform_levenshtein(got, candidates[i]);
-        if (d < best_d) { best_d = d; best = candidates[i]; }
+        if (d < best_d) {
+            best_d = d;
+            best = candidates[i];
+        }
     }
     return best;
 }
@@ -216,14 +219,16 @@ static void ctl_write_widget_dump(FILE *out) {
     int total = fastc_widget_count(&g_rt.app);
     int count = 0;
     for (int i = 0; i < total; i++) {
-        mu_Rect clip; u32 flags = 0;
+        mu_Rect clip;
+        u32 flags = 0;
         if (fastc_widget_at(&g_rt.app, i, NULL, NULL, NULL, &clip, &flags) &&
             (flags & UI_INTERACTIVE) && clip.w > 0 && clip.h > 0) count++;
     }
     fprintf(out, "OK widgets=%d\n", count);
     for (int i = 0; i < total; i++) {
         const char *name = NULL, *label = NULL;
-        mu_Rect rect, clip; u32 flags = 0;
+        mu_Rect rect, clip;
+        u32 flags = 0;
         if (!fastc_widget_at(&g_rt.app, i, &name, &label, &rect, &clip, &flags)) continue;
         if (!(flags & UI_INTERACTIVE) || clip.w <= 0 || clip.h <= 0) continue;
         char safe[64];
@@ -707,7 +712,9 @@ int cmd_execute_eval(const char *code, FILE *reply, FrameInput *in, InputPrev pr
     jit_eval_c_snippet(code, reply, in, prev);
     g_rt.force_redraw = 1;
 #else
-    (void)code; (void)in; (void)prev;
+    (void)code;
+    (void)in;
+    (void)prev;
     fprintf(reply, "ERR jit_disabled\n");
 #endif
     return 1;
@@ -723,115 +730,115 @@ int cmd_execute_line(char *cmd_line, FILE *reply, FrameInput *in_template, Input
         const ProjectView *v = host_project_view();
         const char *op = cmd_line + 7;
         op += strspn(op, " \t");
-        if (!v || g_rt.is_guest) fprintf(reply,"ERR requires_managerc_split\n");
-        else if (!*op || !strcmp(op,"status"))
-            fprintf(reply,"OK revision=%llu bytes=%u status=%s\nroot=%s\ndirectory=%s\nselected=%s\nsuggestions=%d first=%s\nopen_result=%d\n",
-                    v->revision,v->length,v->status,v->root,v->directory,v->selected,
-                    v->suggestion_count,v->suggestions[0],v->open_result);
-        else if (!strcmp(op,"tree")) {
+        if (!v || g_rt.is_guest) fprintf(reply, "ERR requires_managerc_split\n");
+        else if (!*op || !strcmp(op, "status"))
+            fprintf(reply, "OK revision=%llu bytes=%u status=%s\nroot=%s\ndirectory=%s\nselected=%s\nsuggestions=%d first=%s\nopen_result=%d\n",
+                    v->revision, v->length, v->status, v->root, v->directory, v->selected,
+                    v->suggestion_count, v->suggestions[0], v->open_result);
+        else if (!strcmp(op, "tree")) {
             unsigned tb = v->tree_count > 0 ? v->tree[0].bytes : 0;
             unsigned tl = v->tree_count > 0 ? v->tree[0].lines : 0;
             unsigned tc = v->tree_count > 0 ? v->tree[0].code_lines : 0;
             unsigned ts = v->tree_count > 0 ? v->tree[0].statements : 0;
-            fprintf(reply,"OK tree_count=%d truncated=%d scanning=%d bytes=%u lines=%u code_lines=%u statements=%u max_fan_in=%u max_fan_out=%u\n",
-                    v->tree_count,v->tree_truncated,v->tree_scanning,tb,tl,tc,ts,v->max_fan_in,v->max_fan_out);
+            fprintf(reply, "OK tree_count=%d truncated=%d scanning=%d bytes=%u lines=%u code_lines=%u statements=%u max_fan_in=%u max_fan_out=%u\n",
+                    v->tree_count, v->tree_truncated, v->tree_scanning, tb, tl, tc, ts, v->max_fan_in, v->max_fan_out);
         }
-        else if (!strcmp(op,"colors")) {
-            fprintf(reply,"OK hue_rules=%d\n",v->hue_rule_count);
+        else if (!strcmp(op, "colors")) {
+            fprintf(reply, "OK hue_rules=%d\n", v->hue_rule_count);
             for (int i = 0; i < v->hue_rule_count; ++i)
-                fprintf(reply,"HUE %s %.1f %.3f\n",v->hue_rules[i].ext,v->hue_rules[i].hue_deg,v->hue_rules[i].chroma);
+                fprintf(reply, "HUE %s %.1f %.3f\n", v->hue_rules[i].ext, v->hue_rules[i].hue_deg, v->hue_rules[i].chroma);
         }
-        else if (!strcmp(op,"prefs")) {
-            fprintf(reply,"OK loaded=%d metric=%d color_mode=%d hide_wrappers=%d hide_binaries=%d hidden=%d\n",
-                    v->prefs.loaded,v->prefs.metric,v->prefs.color_mode,
-                    v->prefs.hide_wrappers,v->prefs.hide_binaries,v->prefs.hidden_count);
+        else if (!strcmp(op, "prefs")) {
+            fprintf(reply, "OK loaded=%d metric=%d color_mode=%d hide_wrappers=%d hide_binaries=%d hidden=%d\n",
+                    v->prefs.loaded, v->prefs.metric, v->prefs.color_mode,
+                    v->prefs.hide_wrappers, v->prefs.hide_binaries, v->prefs.hidden_count);
             for (int i = 0; i < v->prefs.hidden_count && i < PROJECT_HIDDEN_MAX; ++i)
-                fprintf(reply,"HIDDEN %s\n",v->prefs.hidden_paths[i]);
+                fprintf(reply, "HIDDEN %s\n", v->prefs.hidden_paths[i]);
         }
-        else if (!strcmp(op,"options")) {
+        else if (!strcmp(op, "options")) {
             const ProjectOptions *o = &v->options;
-            fprintf(reply,"OK options_rev=%llu style=%d log_scale=%d intensity=%.2f center_hue=%.1f center_chroma=%.3f metric=%d color=%d hide_wrappers=%d hide_binaries=%d chroma_boost=%.2f font_size=%.1f anim_speed=%.2f\npath=%s\ndiag=%s\n",
+            fprintf(reply, "OK options_rev=%llu style=%d log_scale=%d intensity=%.2f center_hue=%.1f center_chroma=%.3f metric=%d color=%d hide_wrappers=%d hide_binaries=%d chroma_boost=%.2f font_size=%.1f anim_speed=%.2f\npath=%s\ndiag=%s\n",
                     v->options_revision, o->git_diff_style, o->git_diff_log_scale,
                     o->git_diff_intensity, o->git_diff_center_hue, o->git_diff_center_chroma,
                     o->default_metric, o->default_color_mode, o->hide_wrappers, o->hide_binaries,
                     o->chroma_boost, o->font_size, o->anim_speed,
                     v->options_path, v->options_diag[0] ? v->options_diag : "none");
         }
-        else if (!strcmp(op,"git")) {
-            fprintf(reply,"OK available=%d scanning=%d branch=%s max_commits=%u modified=%d added=%d untracked=%d conflicts=%d authors=%d max_diff_lines=%u\n",
-                    v->git_available,v->git_scanning,v->git_branch,v->git_max_commits,
-                    v->git_modified_files,v->git_added_files,v->git_untracked_files,
-                    v->git_conflict_files,v->git_author_count,v->git_max_diff_lines);
+        else if (!strcmp(op, "git")) {
+            fprintf(reply, "OK available=%d scanning=%d branch=%s max_commits=%u modified=%d added=%d untracked=%d conflicts=%d authors=%d max_diff_lines=%u\n",
+                    v->git_available, v->git_scanning, v->git_branch, v->git_max_commits,
+                    v->git_modified_files, v->git_added_files, v->git_untracked_files,
+                    v->git_conflict_files, v->git_author_count, v->git_max_diff_lines);
         }
-        else if (!strcmp(op,"history")) {
+        else if (!strcmp(op, "history")) {
             unsigned last_total = v->history_count > 0 ? v->history_points[v->history_count - 1].total_lines : 0;
             unsigned last_own = v->history_count > 0 ? v->history_points[v->history_count - 1].own_lines : 0;
             unsigned last_dep = v->history_count > 0 ? v->history_points[v->history_count - 1].dep_lines : 0;
-            fprintf(reply,"OK history_rev=%llu available=%d scanning=%d total_commits=%d points=%d series=%d total=%u own=%u dep=%u\n",
-                    v->history_revision,v->history_available,v->history_scanning,
-                    v->history_total_commits,v->history_count,v->history_series_count,
-                    last_total,last_own,last_dep);
+            fprintf(reply, "OK history_rev=%llu available=%d scanning=%d total_commits=%d points=%d series=%d total=%u own=%u dep=%u\n",
+                    v->history_revision, v->history_available, v->history_scanning,
+                    v->history_total_commits, v->history_count, v->history_series_count,
+                    last_total, last_own, last_dep);
             for (int i = 0; i < v->history_series_count && i < PROJECT_HISTORY_SERIES_MAX; ++i) {
                 const ProjectHistorySeries *s = &v->history_series[i];
-                fprintf(reply,"SERIES %s dep=%u current=%u max=%u\n",
-                        s->name,(unsigned)s->is_dep,s->current_lines,s->max_lines);
+                fprintf(reply, "SERIES %s dep=%u current=%u max=%u\n",
+                        s->name, (unsigned)s->is_dep, s->current_lines, s->max_lines);
             }
         }
-        else if (!strcmp(op,"diff-status")) {
-            fprintf(reply,"OK diff_rev=%llu scanning=%d truncated=%d bytes=%u target=%s\n",
-                    v->diff_revision,v->diff_scanning,v->diff_truncated,v->diff_length,v->diff_target);
+        else if (!strcmp(op, "diff-status")) {
+            fprintf(reply, "OK diff_rev=%llu scanning=%d truncated=%d bytes=%u target=%s\n",
+                    v->diff_revision, v->diff_scanning, v->diff_truncated, v->diff_length, v->diff_target);
             if (v->diff_length > 0) {
                 unsigned preview = v->diff_length < 4096u ? v->diff_length : 4096u;
                 fwrite(v->diff_text, 1, preview, reply);
                 if (v->diff_text[preview - 1] != '\n') fputc('\n', reply);
             }
         }
-        else if (!strcmp(op,"decisions")) {
+        else if (!strcmp(op, "decisions")) {
             static const char *const cat_names[PROJECT_DECISION_CATEGORY_COUNT] = {
-                "cap","fallback","footprint","schema","test","note","dep"
+                "cap", "fallback", "footprint", "schema", "test", "note", "dep"
             };
             static const char *const status_names[5] = {
-                "pending","accepted","locked","rejected","explain"
+                "pending", "accepted", "locked", "rejected", "explain"
             };
-            fprintf(reply,"OK decision_rev=%llu scanning=%d scope=%d head=%s checkpoint=%s count=%d total=%d pending=%d rejected=%d explain=%d locked=%d accepted=%d\n",
-                    v->decision_revision,v->decision_scanning,v->decision_scope,
+            fprintf(reply, "OK decision_rev=%llu scanning=%d scope=%d head=%s checkpoint=%s count=%d total=%d pending=%d rejected=%d explain=%d locked=%d accepted=%d\n",
+                    v->decision_revision, v->decision_scanning, v->decision_scope,
                     v->decision_head[0] ? v->decision_head : "none",
                     v->decision_checkpoint[0] ? v->decision_checkpoint : "none",
-                    v->decision_count,v->decision_total_found,
-                    v->decision_pending_count,v->decision_rejected_count,
-                    v->decision_explain_count,v->decision_locked_count,
+                    v->decision_count, v->decision_total_found,
+                    v->decision_pending_count, v->decision_rejected_count,
+                    v->decision_explain_count, v->decision_locked_count,
                     v->decision_accepted_count);
             for (int i = 0; i < v->decision_count && i < PROJECT_DECISIONS_MAX; ++i) {
                 const ProjectDecision *d = &v->decisions[i];
                 const char *cat = d->category < PROJECT_DECISION_CATEGORY_COUNT ? cat_names[d->category] : "other";
                 const char *st_name = d->status < 5 ? status_names[d->status] : "pending";
-                fprintf(reply,"DECISION %016llx %s sev=%u %s %s:%u | %s | %s | %s\n",
+                fprintf(reply, "DECISION %016llx %s sev=%u %s %s:%u | %s | %s | %s\n",
                         d->fingerprint, cat, (unsigned)d->severity, st_name,
                         d->path, d->line, d->title, d->detail, d->note);
             }
         }
-        else if (!strcmp(op,"redirects")) {
+        else if (!strcmp(op, "redirects")) {
             static const char *const cat_names[PROJECT_DECISION_CATEGORY_COUNT] = {
-                "cap","fallback","footprint","schema","test","note","dep"
+                "cap", "fallback", "footprint", "schema", "test", "note", "dep"
             };
-            fprintf(reply,"OK redirects=%d explain=%d locked=%d root=%s\n",
-                    v->decision_rejected_count,v->decision_explain_count,
-                    v->decision_locked_count,v->root);
+            fprintf(reply, "OK redirects=%d explain=%d locked=%d root=%s\n",
+                    v->decision_rejected_count, v->decision_explain_count,
+                    v->decision_locked_count, v->root);
             for (int i = 0; i < v->decision_count && i < PROJECT_DECISIONS_MAX; ++i) {
                 const ProjectDecision *d = &v->decisions[i];
                 if (d->status != PROJECT_DECISION_REJECTED && d->status != PROJECT_DECISION_EXPLAIN) continue;
                 const char *cat = d->category < PROJECT_DECISION_CATEGORY_COUNT ? cat_names[d->category] : "other";
                 const char *kind = d->status == PROJECT_DECISION_REJECTED ? "REDIRECT" : "EXPLAIN";
-                fprintf(reply,"%s %016llx %s %s:%u | %s | %s | %s\n",
+                fprintf(reply, "%s %016llx %s %s:%u | %s | %s | %s\n",
                         kind, d->fingerprint, cat, d->path, d->line, d->title, d->detail,
                         d->note[0] ? d->note : (d->status == PROJECT_DECISION_EXPLAIN
                             ? "Explain why this was chosen and what alternatives exist"
                             : "Reconsider or revise this decision"));
             }
         }
-        else if (g_rt.timeline_paused || !host_supervisor_alive()) fprintf(reply,"ERR project_not_live\n");
-        else if (project_request(op)) fprintf(reply,"OK project_updated next_tick=1\n");
-        else fprintf(reply,"ERR project %s\n",project_current()->status);
+        else if (g_rt.timeline_paused || !host_supervisor_alive()) fprintf(reply, "ERR project_not_live\n");
+        else if (project_request(op)) fprintf(reply, "OK project_updated next_tick=1\n");
+        else fprintf(reply, "ERR project %s\n", project_current()->status);
         return 1;
     }
     if (!strcmp(verb, "apps")) {
@@ -839,27 +846,34 @@ int cmd_execute_line(char *cmd_line, FILE *reply, FrameInput *in_template, Input
         else if (argc == 1) {
             launcher_refresh();
             fprintf(reply, "OK apps=%d\n", launcher_count());
-            for (int i=0;i<launcher_count();i++) fprintf(reply,"%d %s\n",i,launcher_path(i));
-        } else if (argc == 2 && !strcmp(arg,"show")) {
+            for (int i=0;i<launcher_count();i++) fprintf(reply, "%d %s\n", i, launcher_path(i));
+        } else if (argc == 2 && !strcmp(arg, "show")) {
             launcher_toggle();
-            fprintf(reply,"OK visible=%d\n",launcher_visible());
-        } else if (argc == 2 && strspn(arg,"0123456789")==strlen(arg) && strtoul(arg,NULL,10)<(unsigned)launcher_count()) {
+            fprintf(reply, "OK visible=%d\n", launcher_visible());
+        } else if (argc == 2 && strspn(arg, "0123456789")==strlen(arg) && strtoul(arg, NULL, 10)<(unsigned)launcher_count()) {
             launcher_select(atoi(arg));
-            fprintf(reply,"OK switch_queued\n");
-        } else fprintf(reply,"ERR usage_apps\n");
+            fprintf(reply, "OK switch_queued\n");
+        } else fprintf(reply, "ERR usage_apps\n");
         return 1;
     }
 #endif
     int rewind_cmd = !strcmp(verb, "rewind"), replay = !strcmp(verb, "replay");
     if (rewind_cmd || replay || !strcmp(verb, "pause") || !strcmp(verb, "resume") || !strcmp(verb, "timeline")) {
-        if (!g_rt.split_mode) { fprintf(reply, "ERR timeline_requires_split\n"); return 1; }
+        if (!g_rt.split_mode) {
+            fprintf(reply, "ERR timeline_requires_split\n");
+            return 1;
+        }
         u64 cursor = g_rt.committed_tick, tip = g_rt.history_total;
         if (argc > 2 || (argc == 2 && ((!rewind_cmd && !replay) || strspn(arg, "0123456789") != strlen(arg)))) {
-            fprintf(reply, "ERR usage_timeline\n"); return 1;
+            fprintf(reply, "ERR usage_timeline\n");
+            return 1;
         }
         if (strcmp(verb, "timeline")) {
             if (!strcmp(verb, "resume")) {
-                if (!g_rt.timeline_paused) { fprintf(reply, "ERR not_paused\n"); return 1; }
+                if (!g_rt.timeline_paused) {
+                    fprintf(reply, "ERR not_paused\n");
+                    return 1;
+                }
                 int discard = (int)(tip - cursor);
                 g_rt.history_head = (g_rt.history_head + INPUT_HISTORY_MAX - discard) % INPUT_HISTORY_MAX;
                 g_rt.history_len -= discard;
@@ -868,7 +882,8 @@ int cmd_execute_line(char *cmd_line, FILE *reply, FrameInput *in_template, Input
             } else {
                 u64 target = argc == 2 ? strtoull(arg, NULL, 10) : rewind_cmd ? g_rt.state_snapshot_frame : replay ? tip : cursor;
                 if ((rewind_cmd && target > cursor) || (replay && target < cursor) || host_timeline_seek(target)) {
-                    fprintf(reply, "ERR timeline_seek_failed\n"); return 1;
+                    fprintf(reply, "ERR timeline_seek_failed\n");
+                    return 1;
                 }
             }
         }
@@ -877,9 +892,10 @@ int cmd_execute_line(char *cmd_line, FILE *reply, FrameInput *in_template, Input
                 (u64)g_rt.history_total);
         return 1;
     }
-    if (g_rt.timeline_paused && (!strcmp(verb,"step") || !strcmp(verb,"reload") || !strcmp(verb,"input") ||
-        !strcmp(verb,"guest_restart") || !strcmp(verb,"guest_kill"))) {
-        fprintf(reply, "ERR timeline_paused\n"); return 1;
+    if (g_rt.timeline_paused && (!strcmp(verb, "step") || !strcmp(verb, "reload") || !strcmp(verb, "input") ||
+        !strcmp(verb, "guest_restart") || !strcmp(verb, "guest_kill"))) {
+        fprintf(reply, "ERR timeline_paused\n");
+        return 1;
     }
     if (strcmp(cmd_line, "ping") == 0) {
         fprintf(reply, "OK pong app=%s gen=%d bounds=%d headless=%d overlay=%d\n",
@@ -935,7 +951,12 @@ int cmd_execute_line(char *cmd_line, FILE *reply, FrameInput *in_template, Input
             int noreplay = strstr(cmd_line + 13, "noreplay") != NULL;
             if (host_supervisor_alive()) host_supervisor_kill_guest(200);
             int saved_len = g_rt.history_len;
-            if (noreplay) { g_rt.history_len = 0; g_rt.history_head = 0; g_rt.history_total = 0; g_rt.committed_tick = 0; }
+            if (noreplay) {
+                g_rt.history_len = 0;
+                g_rt.history_head = 0;
+                g_rt.history_total = 0;
+                g_rt.committed_tick = 0;
+            }
             if (host_supervisor_respawn_with_replay() == 0) {
                 g_rt.overlay.active = 0;
                 fprintf(reply, "OK guest_restarted replayed=%d\n", noreplay ? 0 : saved_len);
@@ -1017,7 +1038,7 @@ int cmd_execute_line(char *cmd_line, FILE *reply, FrameInput *in_template, Input
         AudioStats as;
         memset(&as, 0, sizeof(as));
         host_audio_stats(&as);
-        const char *bn[] = {"none","alsa","pulse","wasapi","wasm","null"};
+        const char *bn[] = {"none", "alsa", "pulse", "wasapi", "wasm", "null"};
         fprintf(reply, "OK backend=%s running=%d sample_rate=%d channels=%d pushed=%llu dropped=%llu xruns=%llu clips=%llu peak=%.3f rms=%.3f\n",
                 bn[as.backend_id <= 5 ? as.backend_id : 5], as.running, as.sample_rate, as.channels,
                 (u64)as.frames_pushed, (u64)as.frames_dropped,
@@ -1026,7 +1047,9 @@ int cmd_execute_line(char *cmd_line, FILE *reply, FrameInput *in_template, Input
         for (int i = 0; i < 32; i++) fprintf(reply, " %.2f", as.spectrum[i]);
         fprintf(reply, "\nEND\n");
     } else if (strncmp(cmd_line, "audio_tone ", 11) == 0) {
-        float f = 440.0f; int ms = 250; float v = 0.5f;
+        float f = 440.0f;
+        int ms = 250;
+        float v = 0.5f;
         sscanf(cmd_line + 11, "%f %d %f", &f, &ms, &v);
         i32 pushed = host_audio_tone(f, ms, v);
         fprintf(reply, "OK audio_tone freq=%.1f ms=%d vol=%.2f frames=%d\n", f, ms, v, pushed);
@@ -1134,7 +1157,10 @@ int cmd_execute_line(char *cmd_line, FILE *reply, FrameInput *in_template, Input
             } else if (strcmp(field, "window.title") == 0 && val[0]) {
                 char title[256];
                 usize len = strlen(val);
-                if (len >= 2 && val[0] == '"' && val[len - 1] == '"') { val++; len -= 2; }
+                if (len >= 2 && val[0] == '"' && val[len - 1] == '"') {
+                    val++;
+                    len -= 2;
+                }
                 if (len >= sizeof(title)) len = sizeof(title) - 1;
                 memcpy(title, val, len);
                 title[len] = '\0';
@@ -1190,7 +1216,10 @@ int cmd_execute_line(char *cmd_line, FILE *reply, FrameInput *in_template, Input
                     InputPrev sprev = g_rt.has_prev_input ? (InputPrev)&g_rt.prev_input : NULL;
                     if (g_rt.split_mode) {
                                     FrameOutput so;
-                                    if (host_supervisor_step(&sin, sprev, &so, &crashed) < 0) { last_out = so; break; }
+                                    if (host_supervisor_step(&sin, sprev, &so, &crashed) < 0) {
+                                        last_out = so;
+                                        break;
+                                    }
                                     last_out = so;
                                 } else {
                                     last_out = jit_safe_step(sin, sprev, &crashed);
@@ -1244,8 +1273,14 @@ int cmd_execute_line(char *cmd_line, FILE *reply, FrameInput *in_template, Input
         } else if (strcmp(sub, "clear") == 0) {
             int slot = -1;
             sscanf(cmd_line + 6, "%*s %d", &slot);
-            if (slot >= 0) { probe_clear(slot); fprintf(reply, "OK probe_clear slot=%d\n", slot); }
-            else { probes_shutdown_all(); fprintf(reply, "OK probe_clear_all\n"); }
+            if (slot >= 0) {
+                probe_clear(slot);
+                fprintf(reply, "OK probe_clear slot=%d\n", slot);
+            }
+            else {
+                probes_shutdown_all();
+                fprintf(reply, "OK probe_clear_all\n");
+            }
         } else if (strcmp(sub, "set") == 0) {
             int slot = -1, max_hits = 0;
             const char *rest = cmd_line + 6 + 3; /* past "set" */
@@ -1259,7 +1294,10 @@ int cmd_execute_line(char *cmd_line, FILE *reply, FrameInput *in_template, Input
                 rest = endp;
                 while (*rest == ' ') rest++;
                 i64 mh = strtol(rest, &endp, 10);
-                if (endp != rest) { max_hits = (int)mh; rest = endp; }
+                if (endp != rest) {
+                    max_hits = (int)mh;
+                    rest = endp;
+                }
                 while (*rest == ' ') rest++;
                 if (g_rt.split_mode && !g_rt.is_guest) {
                     char pkt[16384];
@@ -1294,7 +1332,10 @@ int cmd_execute_line(char *cmd_line, FILE *reply, FrameInput *in_template, Input
         char key[128] = "";
         usize len = strlen(raw);
         while (len > 0 && (raw[len - 1] == ' ' || raw[len - 1] == '\t')) len--;
-        if (len >= 2 && raw[0] == '"' && raw[len - 1] == '"') { raw++; len -= 2; }
+        if (len >= 2 && raw[0] == '"' && raw[len - 1] == '"') {
+            raw++;
+            len -= 2;
+        }
         if (len >= sizeof(key)) len = sizeof(key) - 1;
         memcpy(key, raw, len);
         key[len] = '\0';
@@ -1356,7 +1397,10 @@ int cmd_execute_line(char *cmd_line, FILE *reply, FrameInput *in_template, Input
         char key[128] = "";
         usize len = strlen(raw);
         while (len > 0 && (raw[len - 1] == ' ' || raw[len - 1] == '\t')) len--;
-        if (len >= 2 && raw[0] == '"' && raw[len - 1] == '"') { raw++; len -= 2; }
+        if (len >= 2 && raw[0] == '"' && raw[len - 1] == '"') {
+            raw++;
+            len -= 2;
+        }
         if (len >= sizeof(key)) len = sizeof(key) - 1;
         memcpy(key, raw, len);
         key[len] = '\0';
@@ -1569,7 +1613,8 @@ int cmd_execute_line(char *cmd_line, FILE *reply, FrameInput *in_template, Input
                             }
                         } else {
                             /* Live Guest reloads itself; Host mirrors reply. */
-                            char rpkt[64]; snprintf(rpkt, sizeof(rpkt), "%s", force ? "reload force" : "reload");
+                            char rpkt[64];
+                            snprintf(rpkt, sizeof(rpkt), "%s", force ? "reload force" : "reload");
                             char rbuf[65536];
                             if (host_supervisor_rpc(rpkt, rbuf, sizeof(rbuf))) fputs(rbuf, reply);
                             else fprintf(reply, "ERR guest_unavailable\n");
@@ -1602,7 +1647,7 @@ int cmd_execute_line(char *cmd_line, FILE *reply, FrameInput *in_template, Input
         fprintf(reply, "ERR jit_disabled\n");
 #endif
     } else {
-        static const char *const CMDS[] = {"ping","status","fault","guest_kill","guest_restart","host_stop","host_kill","reload","step","eval","input","screenshot","dump","inspect","diff","warnings","audio_stats","audio_tone","audio_dump","probe","help"};
+        static const char *const CMDS[] = {"ping", "status", "fault", "guest_kill", "guest_restart", "host_stop", "host_kill", "reload", "step", "eval", "input", "screenshot", "dump", "inspect", "diff", "warnings", "audio_stats", "audio_tone", "audio_dump", "probe", "help"};
         char first_tok[64] = "";
         sscanf(cmd_line, "%63s", first_tok);
         const char *sug = platform_suggest(first_tok, CMDS, (int)(sizeof(CMDS)/sizeof(CMDS[0])));

@@ -101,7 +101,9 @@ static inline void treemap__sort_indices(const TreemapItem *items, i32 *idx, i32
             if (child + 1 < n && treemap__before(items, idx[child], idx[child + 1]))
                 child++;
             if (treemap__before(items, idx[root], idx[child])) {
-                i32 tmp = idx[root]; idx[root] = idx[child]; idx[child] = tmp;
+                i32 tmp = idx[root];
+                idx[root] = idx[child];
+                idx[child] = tmp;
                 root = child;
             } else {
                 break;
@@ -109,7 +111,9 @@ static inline void treemap__sort_indices(const TreemapItem *items, i32 *idx, i32
         }
     }
     for (i32 end = n - 1; end > 0; --end) {
-        i32 tmp = idx[0]; idx[0] = idx[end]; idx[end] = tmp;
+        i32 tmp = idx[0];
+        idx[0] = idx[end];
+        idx[end] = tmp;
         i32 root = 0;
         for (;;) {
             i32 child = root * 2 + 1;
@@ -117,7 +121,9 @@ static inline void treemap__sort_indices(const TreemapItem *items, i32 *idx, i32
             if (child + 1 < end && treemap__before(items, idx[child], idx[child + 1]))
                 child++;
             if (treemap__before(items, idx[root], idx[child])) {
-                i32 t = idx[root]; idx[root] = idx[child]; idx[child] = t;
+                i32 t = idx[root];
+                idx[root] = idx[child];
+                idx[child] = t;
                 root = child;
             } else {
                 break;

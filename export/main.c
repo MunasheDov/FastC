@@ -42,7 +42,10 @@ extern FrameOutput app_step(void *state, Arena *arena, DrawStream *ds, FrameInpu
 extern void app_shutdown(void *state);
 
 static volatile int g_running = 1;
-static void on_sig(int sig) { (void)sig; g_running = 0; }
+static void on_sig(int sig) {
+    (void)sig;
+    g_running = 0;
+}
 
 static float math_powf_(float x, float y) { return powf(x, y); }
 static float math_cbrtf_(float x) { return cbrtf(x); }
@@ -101,7 +104,10 @@ static i32 load_file_fn(const char *name, void *buf, u64 cap, u64 *out_size) {
     return 1;
 }
 
-static void *no_extension(const char *name) { (void)name; return NULL; }
+static void *no_extension(const char *name) {
+    (void)name;
+    return NULL;
+}
 
 static double now_sec(void) {
     struct timespec ts;
@@ -122,7 +128,10 @@ int main(int argc, char **argv) {
         else if (strcmp(argv[i], "--headless") == 0) headless = 1;
         else if (strcmp(argv[i], "--size") == 0 && i + 1 < argc) {
             int w = 0, h = 0;
-            if (sscanf(argv[++i], "%dx%d", &w, &h) == 2) { win_w = w; win_h = h; }
+            if (sscanf(argv[++i], "%dx%d", &w, &h) == 2) {
+                win_w = w;
+                win_h = h;
+            }
         } else if (strcmp(argv[i], "--help") == 0 || strcmp(argv[i], "--usage") == 0) {
             fprintf(stdout, "usage: %s [--app <dir>] [--size WxH] [--headless]\n", argv[0]);
             return 0;
@@ -156,7 +165,10 @@ int main(int argc, char **argv) {
 
     u64 state_sz = app_state_size();
     void *state = calloc(1, (usize)state_sz);
-    if (!state) { backend_shutdown(); return 1; }
+    if (!state) {
+        backend_shutdown();
+        return 1;
+    }
 
     /* Host runtime state (backend/prefill write here). */
     memset(&g_rt, 0, sizeof(g_rt));
@@ -200,7 +212,9 @@ int main(int argc, char **argv) {
         *arena = arena_from_buffer(arena_mem, sizeof(arena_mem));
         FrameOutput out = app_step(state, arena, ds, in, prev);
         if (out.did_draw) {
-            Vec2 mp; mp.x = in.mouse_x; mp.y = in.mouse_y;
+            Vec2 mp;
+            mp.x = in.mouse_x;
+            mp.y = in.mouse_y;
             backend_present(ds, &out, mp, win_w, win_h);
         }
         input_commit_frame(&in);
@@ -212,7 +226,9 @@ int main(int argc, char **argv) {
                 struct pollfd pfd;
                 int bfd = backend_event_fd();
                 if (bfd >= 0) {
-                    pfd.fd = bfd; pfd.events = POLLIN; pfd.revents = 0;
+                    pfd.fd = bfd;
+                    pfd.events = POLLIN;
+                    pfd.revents = 0;
                     poll(&pfd, 1, wait_ms);
                 } else {
                     usleep((useconds_t)(wait_ms * 1000));

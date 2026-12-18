@@ -201,9 +201,15 @@ static void options_slider_row(App *app, const ProjectAPI *api,
                                int dirty_bit, const char *ini_section, const char *ini_key,
                                int decimals) {
     char rkey[48], lkey[48], skey[48];
-    StrBuf rb = sb_from_buf(rkey, sizeof(rkey)); sb_cstr(&rb, "opt_r_"); sb_cstr(&rb, key);
-    StrBuf lb = sb_from_buf(lkey, sizeof(lkey)); sb_cstr(&lb, "opt_l_"); sb_cstr(&lb, key);
-    StrBuf sb = sb_from_buf(skey, sizeof(skey)); sb_cstr(&sb, "opt_s_"); sb_cstr(&sb, key);
+    StrBuf rb = sb_from_buf(rkey, sizeof(rkey));
+    sb_cstr(&rb, "opt_r_");
+    sb_cstr(&rb, key);
+    StrBuf lb = sb_from_buf(lkey, sizeof(lkey));
+    sb_cstr(&lb, "opt_l_");
+    sb_cstr(&lb, key);
+    StrBuf sb = sb_from_buf(skey, sizeof(skey));
+    sb_cstr(&sb, "opt_s_");
+    sb_cstr(&sb, key);
 
     UIWidget *row = ui_row(app, rkey);
     row->width = ui_fill();
@@ -474,7 +480,7 @@ static void options_drawer_draw(App *app, AppState *st, const ProjectAPI *api, i
         app->input.keys_went_down[KEY_ESCAPE >> 5] &= ~(1u << (KEY_ESCAPE & 31));
         drawer->width = ui_px(0);
         drawer->height = ui_px(0);
-        drawer->flags &= ~(UI_DRAW_BACKGROUND | UI_SHADOW);
+        drawer->flags &= ~(u32)(UI_DRAW_BACKGROUND | UI_SHADOW);
         drawer->flags |= UI_DISABLED;
         drawer->border.a = 0;
     }

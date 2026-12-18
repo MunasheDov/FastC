@@ -75,7 +75,10 @@ usize strlen(const char *s) {
     return n;
 }
 int strcmp(const char *a, const char *b) {
-    while (*a && *a == *b) { a++; b++; }
+    while (*a && *a == *b) {
+        a++;
+        b++;
+    }
     return (unsigned char)*a - (unsigned char)*b;
 }
 int strncmp(const char *a, const char *b, usize n) {
@@ -87,7 +90,10 @@ int strncmp(const char *a, const char *b, usize n) {
 }
 char *strchr(const char *s, int c) {
     if (!s) return NULL;
-    while (*s) { if (*s == (char)c) return (char *)s; s++; }
+    while (*s) {
+        if (*s == (char)c) return (char *)s;
+        s++;
+    }
     return (c == '\0') ? (char *)s : NULL;
 }
 char *strstr(const char *h, const char *n) {
@@ -99,10 +105,18 @@ char *strtok_r(char *s, const char *delim, char **save) {
     if (!s) s = *save;
     if (!s) return NULL;
     while (*s && strchr(delim, *s)) s++;
-    if (!*s) { *save = s; return NULL; }
+    if (!*s) {
+        *save = s;
+        return NULL;
+    }
     char *start = s;
     while (*s && !strchr(delim, *s)) s++;
-    if (*s) { *s = '\0'; *save = s + 1; } else *save = s;
+    if (*s) {
+        *s = '\0';
+        *save = s + 1;
+    } else {
+        *save = s;
+    }
     return start;
 }
 
@@ -121,7 +135,9 @@ u64 wasm_rng_seed(void) {
         return v ? v : 0xA341316C5EED1234ULL;
     }
     static u64 x = 0x12345678abcdefULL;
-    x ^= x << 13; x ^= x >> 7; x ^= x << 17;
+    x ^= x << 13;
+    x ^= x >> 7;
+    x ^= x << 17;
     return x;
 }
 
@@ -138,8 +154,14 @@ float wasm_logf(float x) {
     /* frexp-style decomposition + atanh series (good to ~1e-4). */
     int e = 0;
     float m = x;
-    while (m >= 2.0f) { m *= 0.5f; e++; }
-    while (m < 0.5f) { m *= 2.0f; e--; }
+    while (m >= 2.0f) {
+        m *= 0.5f;
+        e++;
+    }
+    while (m < 0.5f) {
+        m *= 2.0f;
+        e--;
+    }
     float z = (m - 1.0f) / (m + 1.0f);
     float z2 = z * z, term = z, sum = 0.0f;
     for (int i = 1; i < 32; i += 2) { sum += term / (float)i; term *= z2; }
@@ -172,7 +194,9 @@ int wasm_save_file(const char *name, const void *data, u64 size) {
 }
 int wasm_load_file(const char *name, void *buf, u64 cap, u64 *out_size) {
     if (wasm_js_load_file) return wasm_js_load_file(name, buf, cap, out_size);
-    (void)name; (void)buf; (void)cap;
+    (void)name;
+    (void)buf;
+    (void)cap;
     if (out_size) *out_size = 0;
     return 0;
 }

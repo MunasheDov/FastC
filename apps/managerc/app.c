@@ -16,7 +16,7 @@
 void setup(App *app, AppState *st) {
     (void)st;
     app->window.title = "FastC Project Manager";
-    app->window.size = (Vec2){1160,800};
+    app->window.size = (Vec2){1160, 800};
     app->window.event_driven = 1;
     app->text.size = 14;
 }
@@ -32,21 +32,21 @@ static void style(UIWidget *w, int width, int height, int pad, mu_Color bg) {
 }
 
 static void band(App *app, const char *key, int height, int pad) {
-    UIWidget *w = ui_row(app,key);
-    style(w,0,height,pad,CHROME_BG);
+    UIWidget *w = ui_row(app, key);
+    style(w, 0, height, pad, CHROME_BG);
     w->gap = 6;
-    ui_begin(app,w);
+    ui_begin(app, w);
 }
 
 static int action(App *app, UIWidget *b, int width, int active, int disabled) {
-    style(b,width,24,8,active ? ACTIVE_BG : EDGE_BG);
+    style(b, width, 24, 8, active ? ACTIVE_BG : EDGE_BG);
     b->flags |= UI_RAISED | UI_ELLIPSIS;
-    if (active) b->border = (mu_Color){84,142,216,255};
+    if (active) b->border = (mu_Color){84, 142, 216, 255};
     if (disabled) {
         b->flags |= UI_DISABLED;
         b->color = DIM_FG;
     }
-    return ui_clicked(app,b);
+    return ui_clicked(app, b);
 }
 
 static void splitter_draw(App *app, mu_Rect b, void *data) {
@@ -66,14 +66,14 @@ static int g_div1_hot, g_div2_hot;
 static int g_tm_sel_active;
 
 static int pressed(App *app, int key) {
-    return key_went_down(&app->input,key) || key_repeat(&app->input,key);
+    return key_went_down(&app->input, key) || key_repeat(&app->input, key);
 }
 
 static void send_path(const ProjectAPI *api, const char *op, String8 path) {
     char cmd[1312];
-    StrBuf buf = sb_from_buf(cmd,sizeof(cmd));
-    sb_cstr(&buf,op);
-    sb_str8(&buf,path);
+    StrBuf buf = sb_from_buf(cmd, sizeof(cmd));
+    sb_cstr(&buf, op);
+    sb_str8(&buf, path);
     if (api->request) api->request(cmd);
 }
 
@@ -88,45 +88,47 @@ typedef struct { int top, size, hot; } Thumb;
 
 static Thumb scroll(App *app, AppState *st, int id, int right, int y, int view,
                     int total, int pitch, int hovered, int *offset, float *px, float *velocity) {
-    int limit = Max(0,total-view);
-    int size = limit ? Min(view,Max(28,(int)((float)view*view/total))) : view;
-    int travel = view-size;
-    float pos = *offset*pitch + *px;
-    int top = limit ? (int)(travel*Clamp(0.f,pos,(float)limit)/limit+.5f) : 0;
-    int my = (int)app->input.mouse_y-y;
-    if (hovered && !st->drag && travel && app->input.mouse_x >= right-Bar &&
-        my >= 0 && my < view && mouse_button_went_down(&app->input,MOUSE_BUTTON_LEFT)) {
+    int limit = Max(0, total - view);
+    int raw_size = limit ? (int)((f32)view * (f32)view / (f32)total) : view;
+    int size = limit ? Min(view, Max(28, raw_size)) : view;
+    int travel = view - size;
+    f32 pos = (f32)(*offset * pitch) + *px;
+    int top = limit ? (int)((f32)travel * Clamp(0.0f, pos, (f32)limit) / (f32)limit + 0.5f) : 0;
+    int my = (int)app->input.mouse_y - y;
+    if (hovered && !st->drag && travel && app->input.mouse_x >= (f32)(right - Bar) &&
+        my >= 0 && my < view && mouse_button_went_down(&app->input, MOUSE_BUTTON_LEFT)) {
         st->drag = id;
-        st->grab = my >= top && my < top+size ? my-top : size/2;
+        st->grab = my >= top && my < top + size ? my - top : size / 2;
     }
     if (st->drag == id && travel) {
-        pos = (float)Clamp(0,my-st->grab,travel)*limit/travel;
-        *velocity = 0;
+        pos = (f32)Clamp(0, my - st->grab, travel) * (f32)limit / (f32)travel;
+        *velocity = 0.0f;
     } else if (!st->modal) {
-        float wheel = hovered && !st->drag ? app->input.wheel_y : 0;
-        if (*velocity * wheel > 0) *velocity = 0;
-        float speed = *velocity-wheel*6*pitch/.09f;
-        float next = speed*.09f/(.09f+Clamp(0.f,app->input.dt,.1f));
-        if (next > -1 && next < 1) next = 0;
-        pos += (speed-next)*.09f;
+        f32 wheel = hovered && !st->drag ? app->input.wheel_y : 0.0f;
+        if (*velocity * wheel > 0.0f) *velocity = 0.0f;
+        f32 speed = *velocity - wheel * 6.0f * (f32)pitch / 0.09f;
+        f32 next = speed * 0.09f / (0.09f + Clamp(0.0f, app->input.dt, 0.1f));
+        if (next > -1.0f && next < 1.0f) next = 0.0f;
+        pos += (speed - next) * 0.09f;
         *velocity = next;
     }
-    if (pos <= 0 || pos >= limit) *velocity = 0;
-    pos = Clamp(0.f,pos,(float)limit);
-    *offset = (int)pos/pitch;
-    *px = pos-*offset*pitch;
-    int over_bar = hovered && my >= 0 && my < view && app->input.mouse_x >= right - Bar;
-    return (Thumb){limit ? (int)(travel*pos/limit+.5f) : 0, size, (st->drag == id) || over_bar};
+    if (pos <= 0.0f || pos >= (f32)limit) *velocity = 0.0f;
+    pos = Clamp(0.0f, pos, (f32)limit);
+    *offset = (int)pos / pitch;
+    *px = pos - (f32)(*offset * pitch);
+    int over_bar = hovered && my >= 0 && my < view && app->input.mouse_x >= (f32)(right - Bar);
+    int final_top = limit ? (int)((f32)travel * pos / (f32)limit + 0.5f) : 0;
+    return (Thumb){ final_top, size, (st->drag == id) || over_bar };
 }
 
 static void scrollbar(App *app, Thumb t) {
-    UIWidget *track = ui_column(app,"track");
-    style(track,Bar,0,2,SUNKEN_BG);
-    track->border = (mu_Color){34,40,50,255};
-    ui_begin(app,track);
-    if (t.top) ui_column(app,"before")->height = ui_px(t.top);
-    UIWidget *thumb = ui_column(app,"thumb");
-    style(thumb,0,Max(16,t.size-4),0,t.hot ? (mu_Color){108,122,144,255} : (mu_Color){68,78,94,255});
+    UIWidget *track = ui_column(app, "track");
+    style(track, Bar, 0, 2, SUNKEN_BG);
+    track->border = (mu_Color){ 34, 40, 50, 255 };
+    ui_begin(app, track);
+    if (t.top) ui_column(app, "before")->height = ui_px((f32)t.top);
+    UIWidget *thumb = ui_column(app, "thumb");
+    style(thumb, 0, Max(16, t.size - 4), 0, t.hot ? (mu_Color){ 108, 122, 144, 255 } : (mu_Color){ 68, 78, 94, 255 });
     thumb->radius = 3.5f;
     ui_end(app);
 }
@@ -147,16 +149,16 @@ static void files(App *app, AppState *st, const ProjectAPI *api,
         int has_view_overflow = !show_nav;
         pane_header_begin(app, st, pane_index, width, locked);
         if (show_nav) {
-            UIWidget *root_btn = ui_button(app,"root","Root");
+            UIWidget *root_btn = ui_button(app, "root", "Root");
             root_btn->tooltip = "Return to project root directory";
-            root = action(app,root_btn,48,0,locked);
-            UIWidget *up_btn = ui_button(app,"up","Up");
+            root = action(app, root_btn, 48, 0, locked);
+            UIWidget *up_btn = ui_button(app, "up", "Up");
             up_btn->tooltip = dir.size ? "Go to parent directory" : "Already at project root";
-            up = action(app,up_btn,36,0,locked || !dir.size);
+            up = action(app, up_btn, 36, 0, locked || !dir.size);
         }
-        UIWidget *cwd = ui_label(app,"dir","/%s",v->directory);
-        style(cwd,0,24,6,CHROME_BG);
-        cwd->flags &= ~UI_DRAW_BACKGROUND;
+        UIWidget *cwd = ui_label(app, "dir", "/%s", v->directory);
+        style(cwd, 0, 24, 6, CHROME_BG);
+        cwd->flags &= ~(u32)UI_DRAW_BACKGROUND;
         cwd->flags |= UI_ELLIPSIS;
         cwd->color = MUTED_FG;
         ui_tooltip(app, cwd, "Current folder: /%s", v->directory);
@@ -173,35 +175,35 @@ static void files(App *app, AppState *st, const ProjectAPI *api,
         }
         if (out_action) *out_action = act;
     } else {
-        band(app,"navigation",32,4);
+        band(app, "navigation", 32, 4);
         int compact_nav = width < 150;
-        UIWidget *root_btn = ui_button(app,"root","Root");
+        UIWidget *root_btn = ui_button(app, "root", "Root");
         root_btn->tooltip = "Return to project root directory";
-        root = action(app,root_btn,compact_nav ? 40 : 48,0,locked);
-        UIWidget *up_btn = ui_button(app,"up","Up");
+        root = action(app, root_btn, compact_nav ? 40 : 48, 0, locked);
+        UIWidget *up_btn = ui_button(app, "up", "Up");
         up_btn->tooltip = dir.size ? "Go to parent directory" : "Already at project root";
-        up = action(app,up_btn,compact_nav ? 30 : 36,0,locked || !dir.size);
-        UIWidget *cwd = ui_label(app,"dir","/%s",v->directory);
-        style(cwd,0,24,6,CHROME_BG);
+        up = action(app, up_btn, compact_nav ? 30 : 36, 0, locked || !dir.size);
+        UIWidget *cwd = ui_label(app, "dir", "/%s", v->directory);
+        style(cwd, 0, 24, 6, CHROME_BG);
         cwd->flags |= UI_ELLIPSIS;
         cwd->color = MUTED_FG;
         ui_tooltip(app, cwd, "Current folder: /%s", v->directory);
         ui_end(app);
     }
     int count = v->entry_count;
-    int rows = Clamp(1,(height-56)/24,96);
+    int rows = Clamp(1, (height-56)/24, 96);
 
     int move = 0, activate = 0;
     if (!locked && !st->source_focus && !include_pane_header) {
-        up |= pressed(app,KEY_BACKSPACE) || pressed(app,KEY_LEFT);
-        move = pressed(app,KEY_DOWN)-pressed(app,KEY_UP);
-        activate = key_went_down(&app->input,KEY_ENTER) || key_went_down(&app->input,KEY_RIGHT);
+        up |= pressed(app, KEY_BACKSPACE) || pressed(app, KEY_LEFT);
+        move = pressed(app, KEY_DOWN)-pressed(app, KEY_UP);
+        activate = key_went_down(&app->input, KEY_ENTER) || key_went_down(&app->input, KEY_RIGHT);
     }
     if (root || (up && dir.size)) {
         int end = basename_at(dir)-1;
         String8 target = str8_lit(".");
-        if (!root && end > 0) target = str8(dir.str,(u64)end);
-        send_path(api,"cd ",target);
+        if (!root && end > 0) target = str8(dir.str, (u64)end);
+        send_path(api, "cd ", target);
         st->cursor = st->files_offset = activate = move = 0;
     }
     if (move || activate || root || up) st->files_px = st->files_velocity = 0;
@@ -211,54 +213,69 @@ static void files(App *app, AppState *st, const ProjectAPI *api,
     } else if (st->cursor >= count) {
         st->cursor = count > 0 ? count - 1 : -1;
     }
-    if ((move || activate) && st->cursor >= 0) st->files_offset = Clamp(st->cursor-rows+1,st->files_offset,st->cursor);
-    Thumb thumb = scroll(app,st,FilesDrag,pane_x+width,pane_y+34,Max(1,height-56),count*24,24,
-                         hovered,&st->files_offset,&st->files_px,&st->files_velocity);
-    UIWidget *area = ui_row(app,"area");
-    style(area,0,0,0,PANEL_BG);
-    ui_begin(app,area);
-    int first = st->files_offset, end = Min(count,first+rows+2);
-    UIWidget *list = ui_column(app,"list");
-    style(list,0,0,0,PANEL_BG);
+    if ((move || activate) && st->cursor >= 0) st->files_offset = Clamp(st->cursor-rows+1, st->files_offset, st->cursor);
+    Thumb thumb = scroll(app, st, FilesDrag, pane_x+width, pane_y+34, Max(1, height-56), count*24, 24,
+                         hovered, &st->files_offset, &st->files_px, &st->files_velocity);
+    UIWidget *area = ui_row(app, "area");
+    style(area, 0, 0, 0, PANEL_BG);
+    ui_begin(app, area);
+    int first = st->files_offset, end = Min(count, first+rows+2);
+    UIWidget *list = ui_column(app, "list");
+    style(list, 0, 0, 0, PANEL_BG);
     list->scroll_y = (int)st->files_px;
-    ui_begin(app,list);
+    ui_begin(app, list);
     int clicked_any_row = 0;
-    if (!count) ui_label(app,"empty","  Empty folder")->color = MUTED_FG;
+    if (!count) ui_label(app, "empty", "  Empty folder")->color = MUTED_FG;
     for (int i = first; i < end; ++i) {
         const char *name = v->entries[i].name;
         int folder = v->entries[i].directory;
         char path[1281];
-        StrBuf buf = sb_from_buf(path,sizeof(path));
-        if (dir.size) { sb_str8(&buf,dir); sb_char(&buf,'/'); }
-        sb_cstr(&buf,name);
-        int selected = !folder && g_tm_sel_active && cstr_match(path,v->selected);
-        UIWidget *b = ui_button(app,path,"%s %s",folder ? "\xe2\x96\xb8" : "  ",name);
-        style(b,0,24,6,PANEL_BG);
+        StrBuf buf = sb_from_buf(path, sizeof(path));
+        if (dir.size) {
+            sb_str8(&buf, dir);
+            sb_char(&buf, '/');
+        }
+        sb_cstr(&buf, name);
+        int selected = !folder && g_tm_sel_active && cstr_match(path, v->selected);
+        UIWidget *b = ui_button(app, path, "%s %s", folder ? "\xe2\x96\xb8" : "  ", name);
+        style(b, 0, 24, 6, PANEL_BG);
         b->flags |= UI_ELLIPSIS | UI_ALIGN_LEFT;
-        if (folder) b->color = (mu_Color){142,196,248,255};
-        if (i == st->cursor) b->background = (mu_Color){34,40,51,255};
-        if (selected) { b->background = ACTIVE_BG; b->color = (mu_Color){244,248,255,255}; }
+        if (folder) b->color = (mu_Color){142, 196, 248, 255};
+        if (i == st->cursor) b->background = (mu_Color){34, 40, 51, 255};
+        if (selected) {
+            b->background = ACTIVE_BG;
+            b->color = (mu_Color){244, 248, 255, 255};
+        }
         if (locked) b->flags |= UI_DISABLED;
-        if (ui_clicked(app,b) || (activate && i == st->cursor && (folder || !pressed(app,KEY_RIGHT)))) {
+        if (ui_clicked(app, b) || (activate && i == st->cursor && (folder || !pressed(app, KEY_RIGHT)))) {
             clicked_any_row = 1;
-            send_path(api,folder ? "cd " : "select ",sb_str(&buf));
-            if (folder) { st->cursor = st->files_offset = 0; st->files_px = st->files_velocity = 0; }
-            else { g_tm_sel_active = 1; st->anchor = st->caret = st->finding = 0; st->cursor = i; st->source_offset = 0; st->source_px = st->source_velocity = 0; }
+            send_path(api, folder ? "cd " : "select ", sb_str(&buf));
+            if (folder) {
+                st->cursor = st->files_offset = 0;
+                st->files_px = st->files_velocity = 0;
+            }
+            else {
+                g_tm_sel_active = 1;
+                st->anchor = st->caret = st->finding = 0;
+                st->cursor = i;
+                st->source_offset = 0;
+                st->source_px = st->source_velocity = 0;
+            }
             activate = 0;
         }
     }
     if (hovered && !locked && !clicked_any_row &&
         mouse_button_went_down(&app->input, MOUSE_BUTTON_LEFT) &&
-        app->input.mouse_x >= pane_x && app->input.mouse_x < pane_x + width - Bar &&
-        app->input.mouse_y >= pane_y + 34 && app->input.mouse_y < pane_y + height - 22) {
+        app->input.mouse_x >= (f32)pane_x && app->input.mouse_x < (f32)(pane_x + width - Bar) &&
+        app->input.mouse_y >= (f32)(pane_y + 34) && app->input.mouse_y < (f32)(pane_y + height - 22)) {
         st->cursor = -1;
         g_tm_sel_active = 0;
     }
     ui_end(app);
-    scrollbar(app,thumb);
+    scrollbar(app, thumb);
     ui_end(app);
-    UIWidget *range = ui_label(app,"range"," %d-%d of %d",count ? first+1 : 0,end,count);
-    style(range,0,22,3,PANEL_BG);
+    UIWidget *range = ui_label(app, "range", " %d-%d of %d", count ? first+1 : 0, end, count);
+    style(range, 0, 22, 3, PANEL_BG);
     range->color = MUTED_FG;
 }
 
@@ -292,12 +309,12 @@ static void sync_tokens(AppState *st, const ProjectView *v) {
 
 void draw(App *app, AppState *st) {
     const ProjectAPI *api = app->host ? app->host->project : 0;
-    UIWidget *root = ui_column(app,"manager");
-    style(root,0,0,0,SEAM_BG);
+    UIWidget *root = ui_column(app, "manager");
+    style(root, 0, 0, 0, SEAM_BG);
     root->gap = 1;
-    ui_begin(app,root);
+    ui_begin(app, root);
     if (!api || !api->view || !api->request) {
-        ui_label(app,"offline","Project service unavailable");
+        ui_label(app, "offline", "Project service unavailable");
         ui_end(app);
         return;
     }
@@ -350,44 +367,44 @@ void draw(App *app, AppState *st) {
     int toolbar_w = app->input.screen_w;
     int compact_tb = toolbar_w < 860;
     int narrow_tb = toolbar_w < 640;
-    band(app,"toolbar",36,6);
-    UIWidget *open_btn = ui_button(app,"open",compact_tb ? "Open" : "Open  Ctrl+O");
+    band(app, "toolbar", 36, 6);
+    UIWidget *open_btn = ui_button(app, "open", compact_tb ? "Open" : "Open  Ctrl+O");
     open_btn->tooltip = "Open a project folder (Ctrl+O)";
-    int open = action(app,open_btn,compact_tb ? 56 : 108,1,st->modal);
+    int open = action(app, open_btn, compact_tb ? 56 : 108, 1, st->modal);
     int recent = 0;
     if (!narrow_tb) {
-        UIWidget *recent_btn = ui_button(app,"recent","Recent");
+        UIWidget *recent_btn = ui_button(app, "recent", "Recent");
         recent_btn->tooltip = "Switch to a recently opened project (Ctrl+O)";
-        recent = action(app,recent_btn,64,0,st->modal);
+        recent = action(app, recent_btn, 64, 0, st->modal);
     }
-    UIWidget *path = ui_label(app,"root","%s",v->root);
-    style(path,0,24,6,CHROME_BG);
+    UIWidget *path = ui_label(app, "root", "%s", v->root);
+    style(path, 0, 24, 6, CHROME_BG);
     path->flags |= UI_ELLIPSIS;
     path->color = MUTED_FG;
     ui_tooltip(app, path, "Project root: %s", v->root);
     if (!compact_tb) {
-        UIWidget *clbl = ui_label(app,"color_lbl","Color");
+        UIWidget *clbl = ui_label(app, "color_lbl", "Color");
         clbl->width = ui_text_size();
         clbl->height = ui_px(24);
         clbl->padding = 4;
         clbl->color = MUTED_FG;
     }
     i32 live_color = st->color_mode;
-    UIWidget *cdd = ui_dropdown(app,"color_mode",&st->color_mode,&live_color,COLOR_LABELS,COLOR_MODE_COUNT);
-    style(cdd,narrow_tb ? 104 : (compact_tb ? 114 : 126),24,8,EDGE_BG);
+    UIWidget *cdd = ui_dropdown(app, "color_mode", &st->color_mode, &live_color, COLOR_LABELS, COLOR_MODE_COUNT);
+    style(cdd, narrow_tb ? 104 : (compact_tb ? 114 : 126), 24, 8, EDGE_BG);
     cdd->tooltip = "Treemap color lens\nHover options for live preview";
     if (st->modal) cdd->flags |= UI_DISABLED;
     st->preview_color = live_color;
     if (!compact_tb) {
-        UIWidget *mlbl = ui_label(app,"metric_lbl","Metric");
+        UIWidget *mlbl = ui_label(app, "metric_lbl", "Metric");
         mlbl->width = ui_text_size();
         mlbl->height = ui_px(24);
         mlbl->padding = 4;
         mlbl->color = MUTED_FG;
     }
     i32 live_metric = st->metric;
-    UIWidget *mdd = ui_dropdown(app,"metric",&st->metric,&live_metric,METRIC_LABELS,METRIC_COUNT);
-    style(mdd,narrow_tb ? 96 : (compact_tb ? 110 : 126),24,8,EDGE_BG);
+    UIWidget *mdd = ui_dropdown(app, "metric", &st->metric, &live_metric, METRIC_LABELS, METRIC_COUNT);
+    style(mdd, narrow_tb ? 96 : (compact_tb ? 110 : 126), 24, 8, EDGE_BG);
     mdd->tooltip = "Treemap tile area metric\nHover options for live preview";
     if (st->modal) mdd->flags |= UI_DISABLED;
     st->preview_metric = live_metric;
@@ -408,11 +425,11 @@ void draw(App *app, AppState *st) {
                top_dec.pending_count, top_dec.rejected_count,
                top_dec.explain_count, top_dec.locked_count);
     int toggle_inbox = action(app, inbox_btn, narrow_tb ? 72 : 84, decisions_open, st->modal);
-    UIWidget *src_btn = ui_button(app,"source_toggle",
+    UIWidget *src_btn = ui_button(app, "source_toggle",
                                   narrow_tb ? (st->show_source ? "Src: On" : "Src")
                                             : (st->show_source ? "Source: On" : "Source"));
     src_btn->tooltip = "Show or hide Source viewer pane (Ctrl+E)";
-    int toggle_src = action(app,src_btn,narrow_tb ? 64 : 90,st->show_source,st->modal);
+    int toggle_src = action(app, src_btn, narrow_tb ? 64 : 90, st->show_source, st->modal);
     UIWidget *opt_btn = ui_button(app, "options_toggle", narrow_tb ? "Opt" : "Options");
     opt_btn->tooltip = "Live options & managerc.ini settings (Ctrl+,)";
     int toggle_opt = action(app, opt_btn, narrow_tb ? 46 : 68, st->options_open, st->modal);
@@ -424,25 +441,25 @@ void draw(App *app, AppState *st) {
     }
 
     if (!st->modal && !st->decision_editing &&
-        (toggle_inbox || (key_is_held(&app->input,KEY_CTRL) && !key_is_held(&app->input,KEY_SHIFT) && key_went_down(&app->input,'d')))) {
+        (toggle_inbox || (key_is_held(&app->input, KEY_CTRL) && !key_is_held(&app->input, KEY_SHIFT) && key_went_down(&app->input, 'd')))) {
         manager_execute_command(app, st, api, CMD_TOGGLE_DECISIONS, 0);
     }
     if (!st->modal && !st->decision_editing &&
-        (toggle_src || (key_is_held(&app->input,KEY_CTRL) && !key_is_held(&app->input,KEY_SHIFT) && key_went_down(&app->input,'e')))) {
+        (toggle_src || (key_is_held(&app->input, KEY_CTRL) && !key_is_held(&app->input, KEY_SHIFT) && key_went_down(&app->input, 'e')))) {
         manager_execute_command(app, st, api, CMD_TOGGLE_SOURCE, 0);
     }
     if (!st->modal && !st->decision_editing &&
-        key_is_held(&app->input,KEY_CTRL) && key_is_held(&app->input,KEY_SHIFT)) {
-        if (key_went_down(&app->input,'e')) {
+        key_is_held(&app->input, KEY_CTRL) && key_is_held(&app->input, KEY_SHIFT)) {
+        if (key_went_down(&app->input, 'e')) {
             manager_execute_command(app, st, api, CMD_SIM_FAKE_EDIT, 0);
-        } else if (key_went_down(&app->input,'g')) {
+        } else if (key_went_down(&app->input, 'g')) {
             manager_execute_command(app, st, api, CMD_SIM_FAKE_COMMIT, 0);
-        } else if (key_went_down(&app->input,'d')) {
+        } else if (key_went_down(&app->input, 'd')) {
             manager_execute_command(app, st, api, CMD_SIM_SHOWCASE, 0);
         }
     }
     if (!st->modal && !st->decision_editing &&
-        (open || recent || (key_is_held(&app->input,KEY_CTRL) && key_went_down(&app->input,'o')))) {
+        (open || recent || (key_is_held(&app->input, KEY_CTRL) && key_went_down(&app->input, 'o')))) {
         manager_execute_command(app, st, api, CMD_OPEN_PROJECT, 0);
     }
     int modal_was_open = st->modal != MODAL_NONE;
@@ -455,19 +472,19 @@ void draw(App *app, AppState *st) {
     options_drawer_draw(app, st, api, workspace_locked);
 
     int width = app->input.screen_w;
-    int height = Max(1,(int)app->input.screen_h-82);
-    int inner_w = Max(1,width-20);
-    int maximum = Max(1,inner_w-Divider-220), minimum = Min(120,maximum);
-    int split = Clamp(minimum,st->split ? st->split : Min(280,width/4),maximum);
-    int remain = Max(1,inner_w-split-Divider);
+    int height = Max(1, (int)app->input.screen_h-82);
+    int inner_w = Max(1, width-20);
+    int maximum = Max(1, inner_w-Divider-220), minimum = Min(120, maximum);
+    int split = Clamp(minimum, st->split ? st->split : Min(280, width/4), maximum);
+    int remain = Max(1, inner_w-split-Divider);
 
     int mx = (int)app->input.mouse_x;
     int my = (int)app->input.mouse_y;
     int pointer_blocked = options_drawer_contains(app, st, mx, my) || ui_pointer_in_floating(app);
     int inside = !workspace_locked && !pointer_blocked &&
                  app->input.mouse_y >= 47 && app->input.mouse_y < (float)(47+height);
-    int down = mouse_button_went_down(&app->input,MOUSE_BUTTON_LEFT);
-    if (st->modal || (!down && !mouse_button_is_held(&app->input,MOUSE_BUTTON_LEFT))) {
+    int down = mouse_button_went_down(&app->input, MOUSE_BUTTON_LEFT);
+    if (st->modal || (!down && !mouse_button_is_held(&app->input, MOUSE_BUTTON_LEFT))) {
         if (st->drag == SplitDrag || st->drag == SourceSplitDrag) undo_commit(app);
         st->drag = 0;
         st->pane_drag_node = -1;
@@ -491,7 +508,7 @@ void draw(App *app, AppState *st) {
     if (divider && down) {
         st->drag = SplitDrag;
         st->grab = mx-split;
-        undo_push(app,&st->split,sizeof(st->split));
+        undo_push(app, &st->split, sizeof(st->split));
     } else if (hit_split_node >= 0 && down) {
         st->drag = SourceSplitDrag;
         st->pane_drag_node = hit_split_node;
@@ -500,10 +517,10 @@ void draw(App *app, AppState *st) {
     }
 
     if (st->drag == SplitDrag) {
-        int next = Clamp(minimum,mx-st->grab,maximum);
+        int next = Clamp(minimum, mx-st->grab, maximum);
         if (next != split) {
             split = st->split = next;
-            remain = Max(1,inner_w-split-Divider);
+            remain = Max(1, inner_w-split-Divider);
             div1_x = 10+split;
             ws_x = div1_x + Divider;
             pane_compute_layout(st, ws_x, 47, remain, height);
@@ -564,8 +581,8 @@ void draw(App *app, AppState *st) {
             }
         }
     }
-    if (!workspace_locked && pressed(app,KEY_TAB) && st->show_source) st->source_focus = !st->source_focus;
-    if (!workspace_locked && key_is_held(&app->input,KEY_CTRL) && pressed(app,'f')) {
+    if (!workspace_locked && pressed(app, KEY_TAB) && st->show_source) st->source_focus = !st->source_focus;
+    if (!workspace_locked && key_is_held(&app->input, KEY_CTRL) && pressed(app, 'f')) {
         manager_execute_command(app, st, api, CMD_FIND_IN_FILE, 0);
         pane_compute_layout(st, ws_x, 47, remain, height);
     }
@@ -576,19 +593,19 @@ void draw(App *app, AppState *st) {
     tm_sim_tick(st, v, app->input.dt);
     tm_diff_tip_begin_frame();
 
-    UIWidget *body = ui_row(app,"workspace");
-    style(body,0,0,0,SEAM_BG);
+    UIWidget *body = ui_row(app, "workspace");
+    style(body, 0, 0, 0, SEAM_BG);
     body->gap = 0;
     if (workspace_locked) body->flags |= UI_DISABLED;
-    ui_begin(app,body);
-    UIWidget *left = ui_column(app,"files");
-    style(left,split,0,0,PANEL_BG);
-    ui_begin(app,left);
-    files(app,st,api,10,47,split,height,inside && mx >= 10 && mx < div1_x,workspace_locked,0,-1,0);
+    ui_begin(app, body);
+    UIWidget *left = ui_column(app, "files");
+    style(left, split, 0, 0, PANEL_BG);
+    ui_begin(app, left);
+    files(app, st, api, 10, 47, split, height, inside && mx >= 10 && mx < div1_x, workspace_locked, 0,-1, 0);
     ui_end(app);
     g_div1_hot = divider || st->drag == SplitDrag;
-    UIWidget *div1 = ui_column(app,"divider");
-    style(div1,Divider,0,0,PANEL_BG);
+    UIWidget *div1 = ui_column(app, "divider");
+    style(div1, Divider, 0, 0, PANEL_BG);
     div1->custom_draw = splitter_draw;
     div1->draw_data = &g_div1_hot;
 
@@ -688,10 +705,18 @@ void draw(App *app, AppState *st) {
             split_box->gap = 0;
             ui_begin(app, split_box);
             if (emit_top + 4 <= PANE_MAX * 4) {
-                emit_node[emit_top] = node;                    emit_phase[emit_top] = 2; emit_top++;
-                emit_node[emit_top] = st->pane_right[node];    emit_phase[emit_top] = 0; emit_top++;
-                emit_node[emit_top] = node;                    emit_phase[emit_top] = 1; emit_top++;
-                emit_node[emit_top] = st->pane_left[node];     emit_phase[emit_top] = 0; emit_top++;
+                emit_node[emit_top] = node;
+                emit_phase[emit_top] = 2;
+                emit_top++;
+                emit_node[emit_top] = st->pane_right[node];
+                emit_phase[emit_top] = 0;
+                emit_top++;
+                emit_node[emit_top] = node;
+                emit_phase[emit_top] = 1;
+                emit_top++;
+                emit_node[emit_top] = st->pane_left[node];
+                emit_phase[emit_top] = 0;
+                emit_top++;
             }
         }
     }
@@ -702,7 +727,7 @@ void draw(App *app, AppState *st) {
     } else {
         pane_sync_flags(st);
     }
-    band(app,"footer",24,0);
+    band(app, "footer", 24, 0);
     if (app->host && app->host->recorder && app->host->recorder->status &&
         app->host->recorder->status->active) {
         const RecorderStatus *rs = app->host->recorder->status;
@@ -716,11 +741,11 @@ void draw(App *app, AppState *st) {
         rec_badge->color = (mu_Color){248, 134, 140, 255};
         ui_tooltip(app, rec_badge, "Recording %s (%u frames)", rs->output_path, rs->frames_captured);
     }
-    UIWidget *status = ui_label(app,"status"," %s",*v->status ? v->status : "Ctrl+P Jump  \xc2\xb7  Ctrl+Shift+P Commands  \xc2\xb7  Ctrl+E Source  \xc2\xb7  Ctrl+F Find  \xc2\xb7  Right-click / H Hide");
-    style(status,0,24,6,CHROME_BG);
+    UIWidget *status = ui_label(app, "status", " %s", *v->status ? v->status : "Ctrl+P Jump  \xc2\xb7  Ctrl+Shift+P Commands  \xc2\xb7  Ctrl+E Source  \xc2\xb7  Ctrl+F Find  \xc2\xb7  Right-click / H Hide");
+    style(status, 0, 24, 6, CHROME_BG);
     status->flags |= UI_ELLIPSIS;
     status->color = MUTED_FG;
-    UIWidget *rev = ui_label(app,"revision","rev %llu  ",v->revision);
+    UIWidget *rev = ui_label(app, "revision", "rev %llu  ", v->revision);
     rev->width = ui_text_size();
     rev->height = ui_px(24);
     rev->padding = 6;

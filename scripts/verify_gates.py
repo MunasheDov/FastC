@@ -320,7 +320,7 @@ def gate_clang():
             label = f"clang:{app_name}"
             if not done:
                 failures.append((label, "async clang check did not finish within 10s", []))
-            elif errors > 0:
+            elif errors > 0 or warnings > 0:
                 diag = [l for l in reply.splitlines()[1:] if l.strip()][:12]
                 failures.append((label, f"errors={errors} warnings={warnings}", diag))
             else:

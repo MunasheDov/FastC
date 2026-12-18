@@ -477,9 +477,15 @@ char *jit_read_schema_for_marshal(const char *path) {
     fseek(f, 0, SEEK_END);
     i64 n = ftell(f);
     fseek(f, 0, SEEK_SET);
-    if (n <= 0) { fclose(f); return NULL; }
+    if (n <= 0) {
+        fclose(f);
+        return NULL;
+    }
     char *b = (char *)malloc((usize)n + 1);
-    if (!b) { fclose(f); return NULL; }
+    if (!b) {
+        fclose(f);
+        return NULL;
+    }
     usize got = fread(b, 1, (usize)n, f);
     b[got] = '\0';
     fclose(f);
@@ -529,13 +535,24 @@ char *jit_read_schema_for_marshal(const char *path) {
  *     reject before any JIT'd step runs. */
 int schema_text_is_valid(const char *path, char *err, usize ecap) {
     FILE *f = fopen(path, "rb");
-    if (!f) { snprintf(err, ecap, "schema_unreadable: %s", path); return 0; }
+    if (!f) {
+        snprintf(err, ecap, "schema_unreadable: %s", path);
+        return 0;
+    }
     fseek(f, 0, SEEK_END);
     i64 n = ftell(f);
     fseek(f, 0, SEEK_SET);
-    if (n <= 0 || n > 65536) { fclose(f); snprintf(err, ecap, "schema_size"); return 0; }
+    if (n <= 0 || n > 65536) {
+        fclose(f);
+        snprintf(err, ecap, "schema_size");
+        return 0;
+    }
     char *b = (char *)malloc((usize)n + 1);
-    if (!b) { fclose(f); snprintf(err, ecap, "schema_oom"); return 0; }
+    if (!b) {
+        fclose(f);
+        snprintf(err, ecap, "schema_oom");
+        return 0;
+    }
     usize got = fread(b, 1, (usize)n, f);
     fclose(f);
     b[got] = '\0';
@@ -544,9 +561,16 @@ int schema_text_is_valid(const char *path, char *err, usize ecap) {
     if (clean) {
         for (usize i = 0; clean[i]; i++) {
             if (clean[i] == '/' && clean[i + 1] == '*') {
-                clean[i] = ' '; clean[i + 1] = ' '; i += 2;
+                clean[i] = ' ';
+                clean[i + 1] = ' ';
+                i += 2;
                 while (clean[i]) {
-                    if (clean[i] == '*' && clean[i + 1] == '/') { clean[i] = ' '; clean[i + 1] = ' '; i++; break; }
+                    if (clean[i] == '*' && clean[i + 1] == '/') {
+                        clean[i] = ' ';
+                        clean[i + 1] = ' ';
+                        i++;
+                        break;
+                    }
                     if (clean[i] != '\n') clean[i] = ' ';
                     i++;
                 }
@@ -572,21 +596,28 @@ int schema_text_is_valid(const char *path, char *err, usize ecap) {
     /* Exactly one struct typedef; member types from the flat allowlist. */
     if (ok) {
         static const char *allowed[] = {
-            "int8","int16","int32","int64","uint8","uint16","uint32","uint64",
-            "i8","i16","i32","i64","u8","u16","u32","u64",
-            "f32","f64","b32","byte",
-            "float","double","int","uint","char","short","long","unsigned","signed",
-            "bool","boolean","real32","real64","bound8","bound16","bound32","bound64", NULL
+            "int8", "int16", "int32", "int64", "uint8", "uint16", "uint32", "uint64",
+            "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64",
+            "f32", "f64", "b32", "byte",
+            "float", "double", "int", "uint", "char", "short", "long", "unsigned", "signed",
+            "bool", "boolean", "real32", "real64", "bound8", "bound16", "bound32", "bound64", NULL
         };
         char *body = strstr(scan, "typedef struct");
-        if (!body) { snprintf(err, ecap, "schema_no_typedef"); ok = 0; }
+        if (!body) {
+            snprintf(err, ecap, "schema_no_typedef");
+            ok = 0;
+        }
         else {
             char *open = strchr(body, '{');
             char *close = open ? strchr(open, '}') : NULL;
-            if (!open || !close) { snprintf(err, ecap, "schema_unbalanced"); ok = 0; }
+            if (!open || !close) {
+                snprintf(err, ecap, "schema_unbalanced");
+                ok = 0;
+            }
             else {
                 /* Nested struct/union/enum keywords inside the body are out. */
-                char saved = *close; *close = '\0';
+                char saved = *close;
+                *close = '\0';
                 const char *nested_kw[] = { "struct ", "union ", "enum ", NULL };
                 for (int k = 0; nested_kw[k] && ok; k++) {
                     if (strstr(open, nested_kw[k])) {
@@ -607,10 +638,10 @@ int schema_text_is_valid(const char *path, char *err, usize ecap) {
                         if (strcmp(word, "{") == 0) continue;
                         /* Same order as allowed[]. Marshal stores inline bytes - 1 in uint8. */
                         static const unsigned widths[] = {
-                            1,2,4,8,1,2,4,8,
-                            1,2,4,8,1,2,4,8,
-                            4,8,4,1,
-                            4,8,4,4,1,2,8,4,4,1,1,4,8,1,2,4,8
+                            1, 2, 4, 8, 1, 2, 4, 8,
+                            1, 2, 4, 8, 1, 2, 4, 8,
+                            4, 8, 4, 1,
+                            4, 8, 4, 4, 1, 2, 8, 4, 4, 1, 1, 4, 8, 1, 2, 4, 8
                         };
                         int a = 0;
                         while (allowed[a] && strcmp(word, allowed[a])) a++;
@@ -644,7 +675,10 @@ int schema_text_is_valid(const char *path, char *err, usize ecap) {
 static int tcc_size_probe(u64 *out_size, char *err, usize ecap) {
 #ifdef USE_LIBTCC_JIT
     TCCState *s = tcc_new();
-    if (!s) { snprintf(err, ecap, "probe_tcc_new_failed"); return 0; }
+    if (!s) {
+        snprintf(err, ecap, "probe_tcc_new_failed");
+        return 0;
+    }
     tcc_set_error_func(s, NULL, tcc_err_cb);
     tcc_set_output_type(s, TCC_OUTPUT_MEMORY);
     tcc_add_include_path(s, "third_party/unravel");
@@ -662,7 +696,11 @@ static int tcc_size_probe(u64 *out_size, char *err, usize ecap) {
     }
     typedef u64 (*SizeFn)(void);
     SizeFn fn = (SizeFn)tcc_get_symbol(s, "probe_state_size");
-    if (!fn) { snprintf(err, ecap, "probe_no_symbol"); tcc_delete(s); return 0; }
+    if (!fn) {
+        snprintf(err, ecap, "probe_no_symbol");
+        tcc_delete(s);
+        return 0;
+    }
     *out_size = (u64)fn();
     tcc_delete(s);
     return 1;
@@ -675,26 +713,36 @@ static int tcc_size_probe(u64 *out_size, char *err, usize ecap) {
 
 /* Full contract check for the current app. Returns 1 + fills err on failure. */
 int jit_validate_app_contract(char *err, usize ecap) {
-    if (g_rt.is_guest) { snprintf(err, ecap, "guest compilation disabled"); return 0; }
+    if (g_rt.is_guest) {
+        snprintf(err, ecap, "guest compilation disabled");
+        return 0;
+    }
     if (!schema_text_is_valid(g_rt.app_state_path, err, ecap)) return 0;
     u64 c_size = 0;
     if (!tcc_size_probe(&c_size, err, ecap)) return 0;
     /* Marshal packed size from schema text (same parse as migration). */
     char *schema = jit_read_schema_for_marshal(g_rt.app_state_path);
-    if (!schema) { snprintf(err, ecap, "schema_unreadable"); return 0; }
+    if (!schema) {
+        snprintf(err, ecap, "schema_unreadable");
+        return 0;
+    }
     MarshalHandleHeader *to = marshal_parser_from_c_code(schema, 0, TRUE);
-    if (!to) { snprintf(err, ecap, "schema_parse_failed"); free(schema); return 0; }
+    if (!to) {
+        snprintf(err, ecap, "schema_parse_failed");
+        free(schema);
+        return 0;
+    }
     /* Packed size: walk members via marshal layout sizeof helper. */
     /* marshal_parser_from_c_code packs; total = transform of zero buffer size
        is not exposed directly, so compute from the schema words instead. */
     unsigned int packed = 0;
     {
         static const struct { const char *name; unsigned int sz; } kinds[] = {
-            {"int8",1},{"uint8",1},{"int16",2},{"uint16",2},{"int32",4},{"uint32",4},
-            {"int64",8},{"uint64",8},{"float",4},{"double",8},{"char",1},{"short",2},{"long",8},
-            {"int",4},{"uint",4},{"unsigned",4},{"signed",4},{"bool",1},{"boolean",1},
-            {"real32",4},{"real64",8},{"bound8",1},{"bound16",2},{"bound32",4},{"bound64",8},
-            {NULL,0}
+            {"int8", 1},{"uint8", 1},{"int16", 2},{"uint16", 2},{"int32", 4},{"uint32", 4},
+            {"int64", 8},{"uint64", 8},{"float", 4},{"double", 8},{"char", 1},{"short", 2},{"long", 8},
+            {"int", 4},{"uint", 4},{"unsigned", 4},{"signed", 4},{"bool", 1},{"boolean", 1},
+            {"real32", 4},{"real64", 8},{"bound8", 1},{"bound16", 2},{"bound32", 4},{"bound64", 8},
+            {NULL, 0}
         };
         char *copy = strdup(schema);
         char *open = copy ? strchr(copy, '{') : NULL;
@@ -714,7 +762,10 @@ int jit_validate_app_contract(char *err, usize ecap) {
                 if (sscanf(stmt, "%63s %63s", ty, nm) < 1) continue;
                 unsigned int sz = 0;
                 for (int k = 0; kinds[k].name; k++)
-                    if (strcmp(ty, kinds[k].name) == 0) { sz = kinds[k].sz; break; }
+                    if (strcmp(ty, kinds[k].name) == 0) {
+                        sz = kinds[k].sz;
+                        break;
+                    }
                 /* "unsigned int x" / "signed long x" two-word types. */
                 if (sz == 0) {
                     char ty2[64] = "";
@@ -1130,18 +1181,47 @@ void bind_probe_host_symbols(TCCState *s);
 
 static void bind_host_ui_symbols(TCCState *s) {
     #define SYM(fn) tcc_add_symbol(s, #fn, (const void *)(fn))
-    SYM(ui_px); SYM(ui_fill); SYM(ui_percent); SYM(ui_text_size); SYM(ui_children_size);
-    SYM(ui_column); SYM(ui_row); SYM(ui_button); SYM(ui_label); SYM(ui_checkbox);
-    SYM(app_rect); SYM(app_text);
-    SYM(undo_push); SYM(undo_commit);
-    SYM(ui_slider); SYM(ui_textbox); SYM(ui_dropdown); SYM(ui_dropdown_section); SYM(ui_tooltip); SYM(ui_set_tooltip);
-    SYM(ui_focus); SYM(ui_progress); SYM(ui_begin); SYM(ui_end);
-    SYM(ui_push_size); SYM(ui_pop_size); SYM(ui_signal); SYM(ui_clicked);
-    SYM(ui_handle); SYM(ui_handle_alive); SYM(ui_pointer_in_floating);
-    SYM(prof_begin); SYM(prof_end);
-    SYM(fastc_lex_c); SYM(fastc_index_lines); SYM(fastc_wrap_prefix);
-    SYM(fastc_fuzzy_score); SYM(fastc_fuzzy_rank_pool); SYM(fastc_build_relpaths);
-    SYM(fastc_sort_u32_pairs); SYM(fastc_sort_pool_strings);
+    SYM(ui_px);
+    SYM(ui_fill);
+    SYM(ui_percent);
+    SYM(ui_text_size);
+    SYM(ui_children_size);
+    SYM(ui_column);
+    SYM(ui_row);
+    SYM(ui_button);
+    SYM(ui_label);
+    SYM(ui_checkbox);
+    SYM(app_rect);
+    SYM(app_text);
+    SYM(undo_push);
+    SYM(undo_commit);
+    SYM(ui_slider);
+    SYM(ui_textbox);
+    SYM(ui_dropdown);
+    SYM(ui_dropdown_section);
+    SYM(ui_tooltip);
+    SYM(ui_set_tooltip);
+    SYM(ui_focus);
+    SYM(ui_progress);
+    SYM(ui_begin);
+    SYM(ui_end);
+    SYM(ui_push_size);
+    SYM(ui_pop_size);
+    SYM(ui_signal);
+    SYM(ui_clicked);
+    SYM(ui_handle);
+    SYM(ui_handle_alive);
+    SYM(ui_pointer_in_floating);
+    SYM(prof_begin);
+    SYM(prof_end);
+    SYM(fastc_lex_c);
+    SYM(fastc_index_lines);
+    SYM(fastc_wrap_prefix);
+    SYM(fastc_fuzzy_score);
+    SYM(fastc_fuzzy_rank_pool);
+    SYM(fastc_build_relpaths);
+    SYM(fastc_sort_u32_pairs);
+    SYM(fastc_sort_pool_strings);
     SYM(fastc_treemap_layout_tree);
     #undef SYM
 }
@@ -1169,7 +1249,7 @@ static void fastc_keep_title(void) {
 static void fastc_plugin_init(void *state, DrawStream *ds, const HostAPI *host) {
     draw_stream_reset(ds);
     fastc_init(&g_rt.app, ds, host);
-    undo_bind(&g_rt.app,state,g_rt.app_state_sz);
+    undo_bind(&g_rt.app, state, g_rt.app_state_sz);
     jit_register_bounds(g_rt.active_gen, state, g_rt.app_state_sz, ds, host, &g_rt.frame_arena);
     if (g_rt.procs.setup) g_rt.procs.setup(&g_rt.app, state);
     fastc_keep_title();
@@ -1179,12 +1259,13 @@ static void fastc_plugin_reload(void *state, DrawStream *ds, const HostAPI *host
     if (!g_rt.app.ui) fastc_init(&g_rt.app, ds, host);
     draw_stream_reset(ds);
     fastc_reset_ui(&g_rt.app);
-    undo_bind(&g_rt.app,state,g_rt.app_state_sz);
+    undo_bind(&g_rt.app, state, g_rt.app_state_sz);
     jit_register_bounds(g_rt.active_gen, state, g_rt.app_state_sz, ds, host, &g_rt.frame_arena);
 }
 static FrameOutput fastc_plugin_step(void *state, Arena *arena, DrawStream *ds,
                                     FrameInput input, InputPrev prev) {
-    (void)ds; (void)prev;
+    (void)ds;
+    (void)prev;
     fastc_begin(&g_rt.app, &input, arena);
     g_rt.procs.draw(&g_rt.app, state);
     FrameOutput out = fastc_end(&g_rt.app);
@@ -1192,7 +1273,10 @@ static FrameOutput fastc_plugin_step(void *state, Arena *arena, DrawStream *ds,
     out.window_title = g_rt.app_title;
     return out;
 }
-static void fastc_plugin_shutdown(void *state) { (void)state; fastc_shutdown(&g_rt.app); }
+static void fastc_plugin_shutdown(void *state) {
+    (void)state;
+    fastc_shutdown(&g_rt.app);
+}
 
 static u64 guest_state_size(void) { return g_rt.app_state_sz; }
 
@@ -1286,7 +1370,10 @@ int jit_activate_module(int fd, const char *schema, int initial, char *err, usiz
     if (initial) next.init(state, &g_rt.draw_stream, &g_rt.host_api);
     else {
         next.reloaded(state, &g_rt.draw_stream, &g_rt.host_api);
-        if (next.on_reload) { next.on_reload(&g_rt.app, state); jit_settings_commit(); }
+        if (next.on_reload) {
+            next.on_reload(&g_rt.app, state);
+            jit_settings_commit();
+        }
     }
     release_module(old_handle, old_fd);
     free(old_state);
@@ -1495,7 +1582,10 @@ int jit_reload_app(int force, int *out_cached, int *out_crashed, int *out_repro_
     int crashed = 0, repro_fixed = 0;
     if (sl && tcc_setjmp(sl->state, g_tcc_jmp, NULL) == 0) {
         g_rt.procs.reloaded(g_rt.app_state, &g_rt.draw_stream, &g_rt.host_api);
-        if (g_rt.procs.on_reload) { g_rt.procs.on_reload(&g_rt.app, g_rt.app_state); jit_settings_commit(); }
+        if (g_rt.procs.on_reload) {
+            g_rt.procs.on_reload(&g_rt.app, g_rt.app_state);
+            jit_settings_commit();
+        }
         if (g_rt.has_crash_repro && g_rt.repro_state) {
             test_state = calloc(1, (usize)g_rt.app_state_sz);
             if (!test_state) {
@@ -1619,13 +1709,19 @@ typedef void (*EvalEntryFn)(void *st, Arena *arena, DrawStream *ds, const HostAP
                             PluginProcs *procs, FrameInput *in, InputPrev prev, StrBuf *out, App *app);
 
 void jit_eval_c_snippet(const char *snippet, FILE *reply, FrameInput *in, InputPrev prev) {
-    if (g_rt.is_guest) { fprintf(reply, "ERR guest compilation disabled\nEND\n"); return; }
+    if (g_rt.is_guest) {
+        fprintf(reply, "ERR guest compilation disabled\nEND\n");
+        return;
+    }
     double t0 = platform_now_sec();
     g_jit_err_buf[0] = '\0';
     g_jit_err_len = 0;
 
     TCCState *s = tcc_new();
-    if (!s) { fprintf(reply, "ERR eval_tcc_new_failed\n"); return; }
+    if (!s) {
+        fprintf(reply, "ERR eval_tcc_new_failed\n");
+        return;
+    }
 
     tcc_set_error_func(s, NULL, tcc_err_cb);
     tcc_set_options(s, g_rt.use_bounds ? "-b -bt 8" : "-g -bt 8");
@@ -1678,7 +1774,8 @@ void jit_eval_c_snippet(const char *snippet, FILE *reply, FrameInput *in, InputP
         reg(out_mem, sizeof(out_mem));
     }
 
-    g_bt_count = 0; g_bt_msg[0] = '\0';
+    g_bt_count = 0;
+    g_bt_msg[0] = '\0';
     if (tcc_setjmp(s, g_tcc_jmp, NULL) == 0) {
         entry(g_rt.app_state, &g_rt.frame_arena, &g_rt.draw_stream, &g_rt.host_api, &g_rt.procs, in, prev, &out_sb, &g_rt.app);
         jit_settings_commit();
@@ -1715,25 +1812,34 @@ void jit_shutdown_all(void) {
 #ifndef USE_LIBTCC_JIT
 /* Export builds (no libtcc): stubs so cmd_core links without the JIT. */
 int jit_compile_app(PluginProcs *procs, double *out_ms) {
-    (void)procs; (void)out_ms;
+    (void)procs;
+    (void)out_ms;
     snprintf(g_jit_err_buf, sizeof(g_jit_err_buf), "jit_disabled (export build)");
     return 0;
 }
 int jit_reload_app(int force, int *out_cached, int *out_crashed, int *out_repro_fixed,
                    int *out_migrated, double *out_compile_ms, double *out_migrate_ms) {
-    (void)force; (void)out_cached; (void)out_crashed; (void)out_repro_fixed;
-    (void)out_migrated; (void)out_compile_ms; (void)out_migrate_ms;
+    (void)force;
+    (void)out_cached;
+    (void)out_crashed;
+    (void)out_repro_fixed;
+    (void)out_migrated;
+    (void)out_compile_ms;
+    (void)out_migrate_ms;
     return 0;
 }
 FrameOutput jit_safe_step(FrameInput in, InputPrev prev, int *out_crashed) {
-    (void)in; (void)prev;
+    (void)in;
+    (void)prev;
     if (out_crashed) *out_crashed = 1;
     FrameOutput out;
     memset(&out, 0, sizeof(out));
     return out;
 }
 void jit_eval_c_snippet(const char *snippet, FILE *reply, FrameInput *in, InputPrev prev) {
-    (void)snippet; (void)in; (void)prev;
+    (void)snippet;
+    (void)in;
+    (void)prev;
     fprintf(reply, "ERR jit_disabled (export build)\nEND\n");
 }
 void jit_shutdown_all(void) {}

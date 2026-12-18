@@ -43,7 +43,10 @@ static void add_app(const char *dir) {
     if (count == capacity) {
         int n = capacity ? capacity * 2 : 32;
         AppPath *p = realloc(entries, n * sizeof *p);
-        if (!p) { report("Cannot allocate launcher list"); return; }
+        if (!p) {
+            report("Cannot allocate launcher list");
+            return;
+        }
         entries = p;
         capacity = n;
     }

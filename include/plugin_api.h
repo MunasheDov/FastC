@@ -221,13 +221,23 @@ internal inline b32 mouse_button_went_up(const FrameInput *in, i32 button) {
     return (in->mouse_went_up & (1u << button)) != 0;
 }
 internal inline Vec2 get_mouse_position(const FrameInput *in) {
-    Vec2 v; v.x = 0.0f; v.y = 0.0f;
-    if (in) { v.x = in->mouse_x; v.y = in->mouse_y; }
+    Vec2 v;
+    v.x = 0.0f;
+    v.y = 0.0f;
+    if (in) {
+        v.x = in->mouse_x;
+        v.y = in->mouse_y;
+    }
     return v;
 }
 internal inline Vec2 get_mouse_delta(const FrameInput *in) {
-    Vec2 v; v.x = 0.0f; v.y = 0.0f;
-    if (in) { v.x = in->mouse_dx; v.y = in->mouse_dy; }
+    Vec2 v;
+    v.x = 0.0f;
+    v.y = 0.0f;
+    if (in) {
+        v.x = in->mouse_dx;
+        v.y = in->mouse_dy;
+    }
     return v;
 }
 internal inline f32 get_mouse_wheel_delta(const FrameInput *in) {

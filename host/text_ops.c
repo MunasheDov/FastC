@@ -121,19 +121,34 @@ i32 fastc_lex_c(const char *src, i32 len, u8 *tags, u32 *starts, i32 cap, FastcT
                 if (g_cc[w] != CC_WS) break;
                 i++;
             }
-            if (sc < cap) { tags[sc] = FASTC_TOK_NONE; starts[sc] = (u32)begin; sc++; }
+            if (sc < cap) {
+                tags[sc] = FASTC_TOK_NONE;
+                starts[sc] = (u32)begin;
+                sc++;
+            }
             continue;
         }
         if (line_start && c == '#') {
             i32 begin = i;
             while (i < len) {
-                if (src[i] == '\\' && i + 1 < len && src[i + 1] == '\n') { i += 2; continue; }
-                if (src[i] == '\\' && i + 2 < len && src[i + 1] == '\r' && src[i + 2] == '\n') { i += 3; continue; }
+                if (src[i] == '\\' && i + 1 < len && src[i + 1] == '\n') {
+                    i += 2;
+                    continue;
+                }
+                if (src[i] == '\\' && i + 2 < len && src[i + 1] == '\r' && src[i + 2] == '\n') {
+                    i += 3;
+                    continue;
+                }
                 if (src[i] == '\n') break;
                 i++;
             }
-            if (sc < cap) { tags[sc] = FASTC_TOK_PREPROC; starts[sc] = (u32)begin; sc++; }
-            st.preproc++; st.total++;
+            if (sc < cap) {
+                tags[sc] = FASTC_TOK_PREPROC;
+                starts[sc] = (u32)begin;
+                sc++;
+            }
+            st.preproc++;
+            st.total++;
             line_start = 0;
             continue;
         }
@@ -143,10 +158,18 @@ i32 fastc_lex_c(const char *src, i32 len, u8 *tags, u32 *starts, i32 cap, FastcT
             i32 begin = i++;
             while (i < len && (g_cc[(u8)src[i]] & CC_IDENT)) i++;
             if (is_c_keyword(src + begin, i - begin)) {
-                if (sc < cap) { tags[sc] = FASTC_TOK_KEYWORD; starts[sc] = (u32)begin; sc++; }
+                if (sc < cap) {
+                    tags[sc] = FASTC_TOK_KEYWORD;
+                    starts[sc] = (u32)begin;
+                    sc++;
+                }
                 st.keywords++;
             } else {
-                if (sc < cap) { tags[sc] = FASTC_TOK_IDENT; starts[sc] = (u32)begin; sc++; }
+                if (sc < cap) {
+                    tags[sc] = FASTC_TOK_IDENT;
+                    starts[sc] = (u32)begin;
+                    sc++;
+                }
                 st.idents++;
             }
             st.total++;
@@ -155,8 +178,13 @@ i32 fastc_lex_c(const char *src, i32 len, u8 *tags, u32 *starts, i32 cap, FastcT
         if (cc == CC_DIGIT || (c == '.' && i + 1 < len && g_cc[(u8)src[i + 1]] == CC_DIGIT)) {
             i32 begin = i++;
             while (i < len && ((g_cc[(u8)src[i]] & CC_IDENT) || src[i] == '.')) i++;
-            if (sc < cap) { tags[sc] = FASTC_TOK_NUMBER; starts[sc] = (u32)begin; sc++; }
-            st.numbers++; st.total++;
+            if (sc < cap) {
+                tags[sc] = FASTC_TOK_NUMBER;
+                starts[sc] = (u32)begin;
+                sc++;
+            }
+            st.numbers++;
+            st.total++;
             continue;
         }
         if (c == '/' && i + 1 < len) {
@@ -164,8 +192,13 @@ i32 fastc_lex_c(const char *src, i32 len, u8 *tags, u32 *starts, i32 cap, FastcT
                 i32 begin = i;
                 i += 2;
                 while (i < len && src[i] != '\n') i++;
-                if (sc < cap) { tags[sc] = FASTC_TOK_COMMENT; starts[sc] = (u32)begin; sc++; }
-                st.comments++; st.total++;
+                if (sc < cap) {
+                    tags[sc] = FASTC_TOK_COMMENT;
+                    starts[sc] = (u32)begin;
+                    sc++;
+                }
+                st.comments++;
+                st.total++;
                 continue;
             }
             if (src[i + 1] == '*') {
@@ -173,8 +206,13 @@ i32 fastc_lex_c(const char *src, i32 len, u8 *tags, u32 *starts, i32 cap, FastcT
                 i += 2;
                 while (i + 1 < len && !(src[i] == '*' && src[i + 1] == '/')) i++;
                 i = (i + 1 < len) ? (i + 2) : len;
-                if (sc < cap) { tags[sc] = FASTC_TOK_COMMENT; starts[sc] = (u32)begin; sc++; }
-                st.comments++; st.total++;
+                if (sc < cap) {
+                    tags[sc] = FASTC_TOK_COMMENT;
+                    starts[sc] = (u32)begin;
+                    sc++;
+                }
+                st.comments++;
+                st.total++;
                 continue;
             }
         }
@@ -186,12 +224,22 @@ i32 fastc_lex_c(const char *src, i32 len, u8 *tags, u32 *starts, i32 cap, FastcT
                 else i++;
             }
             if (i < len && (u8)src[i] == quote) i++;
-            if (sc < cap) { tags[sc] = FASTC_TOK_STRING; starts[sc] = (u32)begin; sc++; }
-            st.strings++; st.total++;
+            if (sc < cap) {
+                tags[sc] = FASTC_TOK_STRING;
+                starts[sc] = (u32)begin;
+                sc++;
+            }
+            st.strings++;
+            st.total++;
             continue;
         }
-        if (sc < cap) { tags[sc] = FASTC_TOK_PUNCT; starts[sc] = (u32)i; sc++; }
-        st.punct++; st.total++;
+        if (sc < cap) {
+            tags[sc] = FASTC_TOK_PUNCT;
+            starts[sc] = (u32)i;
+            sc++;
+        }
+        st.punct++;
+        st.total++;
         i++;
     }
     starts[sc] = (u32)len;
@@ -220,7 +268,10 @@ i32 fastc_index_lines(const char *src, i32 len, i32 *line_off, i32 *line_cols, u
         while (i < len) {
             u8 c = p[i++];
             if (c == '\n') break;
-            if (c == '\r' && i < len && p[i] == '\n') { ++i; break; }
+            if (c == '\r' && i < len && p[i] == '\n') {
+                ++i;
+                break;
+            }
             if (c == '\t') col += 4 - (col & 3);
             else if (c < 0x80) ++col;
             else {
@@ -277,7 +328,10 @@ i32 fastc_wrap_prefix(const char *src, const i32 *line_off, const i32 *line_cols
                     ++col;
                     if (!spaces && pos + 1 < end && src[pos] == '\r' && src[pos + 1] == '\n') ++pos;
                 }
-                if (!spaces && pos < end && src[pos] == '\n') { ++pos; col = 0; }
+                if (!spaces && pos < end && src[pos] == '\n') {
+                    ++pos;
+                    col = 0;
+                }
                 ++r;
                 if (col == start && pos < end && !spaces) { ++pos; } /* forward progress guard */
             }

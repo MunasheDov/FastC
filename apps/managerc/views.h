@@ -640,7 +640,7 @@ static void pane_header_begin(App *app, AppState *state, int pane_index, int pan
     pane_make_key(key, pane_index, "hdr");
     UIWidget *row = ui_row(app, key);
     style(row, 0, PANE_HEADER_HEIGHT, 4, CHROME_BG);
-    row->flags &= ~UI_DRAW_BACKGROUND;
+    row->flags &= ~(u32)UI_DRAW_BACKGROUND;
     row->gap = 4;
     g_pane_header_active[pane_index] = (state->active_pane == pane_index && state->pane_leaf_count > 1);
     row->custom_draw = pane_header_draw;

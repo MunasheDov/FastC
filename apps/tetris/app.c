@@ -36,6 +36,7 @@ internal u32 xorshift32(u32 *state) {
 }
 
 internal void bag_refill(App *app, AppState *st) {
+    (void)app;
     while (st->queue_len <= 7) {
         i32 bag[7] = { 0, 1, 2, 3, 4, 5, 6 };
         for (i32 i = 6; i > 0; i--) {
@@ -69,14 +70,23 @@ internal i32 bag_pop(App *app, AppState *st) {
    refilled in app_reloaded when zero (fresh migration). board_apply_resize()
    is the ONLY path that re-lays-out cells; it clamps to capacity, keeps the
    visible stack bottom-anchored, and resets transient piece/clear state. */
-internal i32 board_w(App *app, const AppState *st) { return Clamp(4, st->cfg_board_w, 20); }
-internal i32 board_h(App *app, const AppState *st) { return Clamp(6, st->cfg_board_h, 32); }
+internal i32 board_w(App *app, const AppState *st) {
+    (void)app;
+    return Clamp(4, st->cfg_board_w, 20);
+}
+internal i32 board_h(App *app, const AppState *st) {
+    (void)app;
+    return Clamp(6, st->cfg_board_h, 32);
+}
 internal i32 board_hidden(App *app, const AppState *st) {
     i32 h = board_h(app, st);
     return Clamp(0, st->cfg_board_hidden, h - 4);
 }
 internal i32 board_vis_h(App *app, const AppState *st) { return board_h(app, st) - board_hidden(app, st); }
-internal i32 next_preview(App *app, const AppState *st) { return Clamp(1, st->cfg_next_preview, 8); }
+internal i32 next_preview(App *app, const AppState *st) {
+    (void)app;
+    return Clamp(1, st->cfg_next_preview, 8);
+}
 
 internal void board_cfg_defaults(App *app, AppState *st) {
     if (st->cfg_board_w <= 0) st->cfg_board_w = 10;
@@ -435,7 +445,10 @@ internal void lock_piece(App *app, AppState *st) {
     for (i32 y = 0; y < board_h(app, st); y++) {
         b32 full = 1;
         for (i32 x = 0; x < board_w(app, st); x++) {
-            if (CELL(st, y * board_w(app, st) + x) == 0) { full = 0; break; }
+            if (CELL(st, y * board_w(app, st) + x) == 0) {
+                full = 0;
+                break;
+            }
         }
         if (full) {
             mask |= (1u << y);
@@ -646,11 +659,15 @@ void setup(App *app, AppState *st) {
 
 internal mu_Color piece_color(i32 type, b32 dim) {
     const mu_Color colors[7] = {
-        {46,213,232,255}, {246,211,45,255}, {176,92,240,255},
-        {62,212,114,255}, {238,75,88,255}, {66,128,245,255}, {247,148,48,255}
+        {46, 213, 232, 255}, {246, 211, 45, 255}, {176, 92, 240, 255},
+        {62, 212, 114, 255}, {238, 75, 88, 255}, {66, 128, 245, 255}, {247, 148, 48, 255}
     };
     mu_Color c = colors[Clamp(0, type, 6)];
-    if (dim) { c.r /= 3; c.g /= 3; c.b /= 3; }
+    if (dim) {
+        c.r /= 3;
+        c.g /= 3;
+        c.b /= 3;
+    }
     return c;
 }
 
@@ -681,54 +698,83 @@ void draw(App *app, AppState *st) {
     st->applied_board_hidden = st->cfg_board_hidden;
     update_game(app, st, in);
     UIWidget *root = ui_column(app, "tetris");
-    if (root) { root->width = ui_fill(); root->height = ui_fill(); root->padding = 10; root->gap = 6; }
+    if (root) {
+        root->width = ui_fill();
+        root->height = ui_fill();
+        root->padding = 10;
+        root->gap = 6;
+    }
     ui_begin(app, root);
     ui_label(app, "title", "TETRIS  %s", st->game_over ? "GAME OVER" : st->paused ? "PAUSED" : "");
     UIWidget *body = ui_row(app, "body");
-    if (body) { body->width = ui_fill(); body->height = ui_fill(); body->gap = 12; }
+    if (body) {
+        body->width = ui_fill();
+        body->height = ui_fill();
+        body->gap = 12;
+    }
     ui_begin(app, body);
     UIWidget *board = ui_column(app, "board");
-    f32 cell = Max(2, Min((in->screen_h - 80) / board_vis_h(app, st), (in->screen_w - 260) / board_w(app, st)));
-    if (board) { board->width = ui_px(cell * board_w(app, st)); board->height = ui_px(cell * board_vis_h(app, st)); board->gap = 0; board->padding = 0; }
+    i32 cell_i = Max(2, Min((in->screen_h - 80) / board_vis_h(app, st), (in->screen_w - 260) / board_w(app, st)));
+    f32 cell = (f32)cell_i;
+    if (board) {
+        board->width = ui_px(cell * (f32)board_w(app, st));
+        board->height = ui_px(cell * (f32)board_vis_h(app, st));
+        board->gap = 0;
+        board->padding = 0;
+    }
     ui_begin(app, board);
     i32 ghost = compute_ghost_y(app, st);
     for (i32 y = board_hidden(app, st); y < board_h(app, st); y++) {
         char rk[4] = {'r', (char)('A' + y), 0};
         UIWidget *row = ui_row(app, rk);
-        if (row) { row->width = ui_fill(); row->height = ui_px(cell); row->gap = 1; row->padding = 0; }
+        if (row) {
+            row->width = ui_fill();
+            row->height = ui_px(cell);
+            row->gap = 1;
+            row->padding = 0;
+        }
         ui_begin(app, row);
         for (i32 x = 0; x < board_w(app, st); x++) {
             char ck[4] = {'c', (char)('A' + x), 0};
             i32 value = CELL(st, y * board_w(app, st) + x);
-            mu_Color color = value ? piece_color(value - 1, 0) : mu_color(24,28,38,255);
+            mu_Color color = value ? piece_color(value - 1, 0) : mu_color(24, 28, 38, 255);
             if (!st->game_over && st->clear_timer <= 0) {
                 if (piece_cell(st->cur_type, st->cur_rot, x - st->cur_x, y - ghost)) color = piece_color(st->cur_type, 1);
                 if (piece_cell(st->cur_type, st->cur_rot, x - st->cur_x, y - st->cur_y)) color = piece_color(st->cur_type, 0);
             }
-            if (st->clear_timer > 0 && (st->clear_row_mask & (1u << y))) color = mu_color(245,248,255,255);
+            if (st->clear_timer > 0 && (st->clear_row_mask & (1u << y))) color = mu_color(245, 248, 255, 255);
             UIWidget *tile = ui_label(app, ck, "");
-            if (tile) { tile->width = ui_fill(); tile->height = ui_px(cell - 1); tile->background = color; tile->flags |= UI_DRAW_BACKGROUND; }
+            if (tile) {
+                tile->width = ui_fill();
+                tile->height = ui_px(cell - 1);
+                tile->background = color;
+                tile->flags |= UI_DRAW_BACKGROUND;
+            }
         }
         ui_end(app);
     }
     ui_end(app);
     UIWidget *side = ui_column(app, "sidebar");
-    if (side) { side->width = ui_fill(); side->height = ui_fill(); side->gap = 6; }
+    if (side) {
+        side->width = ui_fill();
+        side->height = ui_fill();
+        side->gap = 6;
+    }
     ui_begin(app, side);
     const char *pieces[7] = {"I", "O", "T", "S", "Z", "J", "L"};
-    ui_label(app, "hold", "Hold: %s%s", st->hold_type < 0 ? "-" : pieces[Clamp(0,st->hold_type,6)], st->hold_used ? " (used)" : "");
+    ui_label(app, "hold", "Hold: %s%s", st->hold_type < 0 ? "-" : pieces[Clamp(0, st->hold_type, 6)], st->hold_used ? " (used)" : "");
     ui_label(app, "score", "Score %d / Best %d", st->score, st->high_score);
     ui_label(app, "level", "Level %d / Lines %d", st->level, st->lines);
-    ui_label(app, "combo", "Combo %d", Max(0,st->combo));
+    ui_label(app, "combo", "Combo %d", Max(0, st->combo));
     ui_progress(app, "progress", (st->lines % 10) / 10.0f);
     ui_label(app, "next", "NEXT");
     for (i32 i = 0; i < Min(next_preview(app, st), st->queue_len); i++) {
-        char key[3] = {'n',(char)('0'+i),0};
-        ui_label(app, key, "%s", pieces[Clamp(0,st->queue[i],6)]);
+        char key[3] = {'n', (char)('0'+i), 0};
+        ui_label(app, key, "%s", pieces[Clamp(0, st->queue[i], 6)]);
     }
     if (st->banner_timer > 0) {
         const char *banners[6] = {"", "SINGLE", "DOUBLE", "TRIPLE", "TETRIS", "B2B TETRIS"};
-        ui_label(app, "banner", "%s x%d", banners[Clamp(0,st->banner_kind,5)], st->banner_combo + 1);
+        ui_label(app, "banner", "%s x%d", banners[Clamp(0, st->banner_kind, 5)], st->banner_combo + 1);
     }
     if (ui_signal(app, ui_button(app, "pause", "%s", st->paused ? "Resume" : "Pause")).pressed) st->paused = !st->paused;
     if (ui_signal(app, ui_button(app, "restart", "New game")).pressed) reset_game(app, st);
@@ -738,5 +784,7 @@ void draw(App *app, AppState *st) {
     ui_label(app, "keys4", "Space: hard drop");
     ui_label(app, "keys5", "C / Shift: hold");
     ui_label(app, "keys6", "P / Esc: pause; R: new");
-    ui_end(app); ui_end(app); ui_end(app);
+    ui_end(app);
+    ui_end(app);
+    ui_end(app);
 }

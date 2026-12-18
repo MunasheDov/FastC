@@ -55,7 +55,10 @@ static int tm_dt_starts_with(const char *line, int len, const char *prefix) {
 
 static void tm_dt_copy_str(char *dst, int cap, const char *src) {
     if (!dst || cap <= 0) return;
-    if (!src) { dst[0] = '\0'; return; }
+    if (!src) {
+        dst[0] = '\0';
+        return;
+    }
     int i = 0;
     while (src[i] && i + 1 < cap) { dst[i] = src[i]; ++i; }
     dst[i] = '\0';
@@ -166,7 +169,10 @@ static int tm_dt_extract_from_multi(const char *buf, int buf_len, const char *re
                 line[len - rel_len - 1] == '/') {
                 int match = 1;
                 for (int k = 0; k < rel_len; ++k) {
-                    if (line[len - rel_len + k] != relpath[k]) { match = 0; break; }
+                    if (line[len - rel_len + k] != relpath[k]) {
+                        match = 0;
+                        break;
+                    }
                 }
                 if (match) sec_start = pos;
             }
@@ -375,9 +381,11 @@ static void tm_diff_tip_end_frame(App *app, const AppState *st) {
     /* Measure header + diff lines to size the tooltip tightly to real data. */
     char delta_add[24], delta_del[24];
     StrBuf ab = sb_from_buf(delta_add, sizeof delta_add);
-    sb_char(&ab, '+'); sb_u64(&ab, (u64)Max(0, entry->added));
+    sb_char(&ab, '+');
+    sb_u64(&ab, (u64)Max(0, entry->added));
     StrBuf db = sb_from_buf(delta_del, sizeof delta_del);
-    sb_char(&db, '-'); sb_u64(&db, (u64)Max(0, entry->removed));
+    sb_char(&db, '-');
+    sb_u64(&db, (u64)Max(0, entry->removed));
 
     f32 add_w = app->host && app->host->measure_text
               ? app->host->measure_text(FONT_MONO_ID, fpx, delta_add, (i32)ab.len)

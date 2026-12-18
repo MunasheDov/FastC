@@ -82,12 +82,18 @@ static int modal_edit_line(App *app, ModalLineEdit *edit) {
         const u8 *input_bytes = (const u8 *)app->input.text;
         for (int index = 0; index < byte_count;) {
             u8 lead = input_bytes[index];
-            if (lead < 32 || (lead >= 127 && lead < 194) || lead > 244) { ++index; continue; }
+            if (lead < 32 || (lead >= 127 && lead < 194) || lead > 244) {
+                ++index;
+                continue;
+            }
             int width = lead < 128 ? 1 : lead < 224 ? 2 : lead < 240 ? 3 : 4;
             if (index + width > byte_count) break;
             int valid = 1;
             while (valid < width && (input_bytes[index + valid] & 0xc0) == 0x80) ++valid;
-            if (valid != width) { index += valid; continue; }
+            if (valid != width) {
+                index += valid;
+                continue;
+            }
             if (!changed && edit->record_undo) undo_push(app, text, (u64)edit->capacity);
             if (*edit->select_all) {
                 text[0] = '\0';

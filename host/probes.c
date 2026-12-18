@@ -38,7 +38,10 @@ int module_compile_probe(const char *code, char *err, usize cap) {
         return -1;
     }
     char *src = probe_source(code);
-    if (!src) { snprintf(err, cap, "ERR probe_oom"); return -1; }
+    if (!src) {
+        snprintf(err, cap, "ERR probe_oom");
+        return -1;
+    }
     int fd = module_compile(g_rt.app_dir, src, g_rt.use_bounds, err, cap);
     free(src);
     return fd;
@@ -103,7 +106,10 @@ int probe_set(int slot, const char *code, int max_hits, char *err, usize ecap) {
 
 #ifdef USE_LIBTCC_JIT
     TCCState *s = tcc_new();
-    if (!s) { snprintf(err, ecap, "ERR probe_tcc_new_failed"); return 0; }
+    if (!s) {
+        snprintf(err, ecap, "ERR probe_tcc_new_failed");
+        return 0;
+    }
     /* Reuse eval error capture: jit_host's tcc_err_cb is static; probe
        compile errors surface via tcc_set_error_func default (stderr) plus
        our own capture below through a local callback is not available, so
@@ -121,7 +127,11 @@ int probe_set(int slot, const char *code, int max_hits, char *err, usize ecap) {
     }
 
     char *src = probe_source(code);
-    if (!src) { tcc_delete(s); snprintf(err, ecap, "ERR probe_oom"); return 0; }
+    if (!src) {
+        tcc_delete(s);
+        snprintf(err, ecap, "ERR probe_oom");
+        return 0;
+    }
     if (tcc_compile_string(s, src) == -1 || tcc_relocate(s) < 0) {
         snprintf(err, ecap, "ERR probe_compile_failed slot=%d (see log for tcc diagnostics)", slot);
         fprintf(stderr, "PROBE_COMPILE_FAIL slot=%d code=%s\n", slot, code);
@@ -176,7 +186,10 @@ void probe_fire_all(const FrameInput *in, InputPrev prev, u64 frame_no) {
     for (int i = 0; i < PROBE_SLOTS; i++) {
         ProbeSlot *ps = &g_probes[i];
         if (!ps->active || !ps->entry) continue;
-        if (ps->max_hits > 0 && ps->hits >= ps->max_hits) { ps->active = 0; continue; }
+        if (ps->max_hits > 0 && ps->hits >= ps->max_hits) {
+            ps->active = 0;
+            continue;
+        }
 
         char out_mem[PROBE_OUT_MAX];
         StrBuf out_sb = sb_from_buf(out_mem, sizeof(out_mem));

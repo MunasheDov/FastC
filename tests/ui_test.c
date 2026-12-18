@@ -7,77 +7,132 @@
 extern int fastc_ui_duplicate_count(const App *a);
 extern int fastc_find_widget_center(const App *a, const char *query, int *out_x, int *out_y);
 static UIWidget *scene(App *a) {
-    UIWidget *col=ui_column(a,"column"); col->width=ui_fill();
-    ui_begin(a,col); UIWidget *row=ui_row(a,"row"); row->width=ui_fill();
-    ui_begin(a,row); ui_push_size(a,ui_fill(),ui_px(32));
-    UIWidget *b=ui_button(a,"button","Button %d",1); ui_button(a,"other","Other");
-    ui_pop_size(a); ui_end(a); ui_end(a); return b;
+    UIWidget *col=ui_column(a, "column");
+    col->width=ui_fill();
+    ui_begin(a, col);
+    UIWidget *row=ui_row(a, "row");
+    row->width=ui_fill();
+    ui_begin(a, row);
+    ui_push_size(a, ui_fill(), ui_px(32));
+    UIWidget *b=ui_button(a, "button", "Button %d", 1);
+    ui_button(a, "other", "Other");
+    ui_pop_size(a);
+    ui_end(a);
+    ui_end(a);
+    return b;
 }
 static void paint(App *a, mu_Rect bounds, void *data) {
     assert(bounds.x==10 && bounds.y==10 && bounds.w==147 && bounds.h==32);
     (*(int *)data)++;
-    assert(app_rect(a,0,0,320,240,mu_color(1,2,3,255)));
+    assert(app_rect(a, 0, 0, 320, 240, mu_color(1, 2, 3, 255)));
 }
-static void shortcut(App *a,int key,int shift) {
-    FrameInput in={0}; in.screen_w=320; in.screen_h=240;
+static void shortcut(App *a, int key, int shift) {
+    FrameInput in={0};
+    in.screen_w=320;
+    in.screen_h=240;
     in.modifiers=MODIFIER_CTRL|(shift?MODIFIER_SHIFT:0);
     in.keys_went_down[key/32]=1u<<(key%32);
-    fastc_begin(a,&in,NULL); fastc_end(a);
+    fastc_begin(a, &in, NULL);
+    fastc_end(a);
 }
 static void history(void) {
-    App app,*a=&app; fastc_init(a,NULL,NULL);
-    struct State { int x,y,z; f32 value; char text[8]; b32 check; } s={0};
-    undo_bind(a,&s,sizeof s);
-    undo_push(a,&s.y,sizeof s.y); s.y=2;
-    undo_push(a,&s.x,2*sizeof(int)); s.x=1;
-    usize bytes=undo_save(a,NULL,0);
-    undo_push(a,&s,sizeof(int)); s.x=3;
-    assert(undo_save(a,NULL,0)==bytes);
-    undo_push(a,&s.z,sizeof s.z); undo_commit(a); s.z=42;
-    shortcut(a,'z',0); assert(!s.x && !s.y && s.z==42);
-    undo_push(a,&s.x,sizeof s.x); undo_commit(a); /* no-op preserves redo */
-    u8 snapshot[256]; bytes=undo_save(a,NULL,0);
-    assert(bytes<sizeof snapshot && !undo_save(a,snapshot,bytes-1));
-    assert(undo_save(a,snapshot,bytes)==bytes);
-    fastc_reset_ui(a); undo_bind(a,&s,sizeof s); shortcut(a,'y',0); assert(!s.x);
-    fastc_reset_ui(a); assert(undo_load(a,snapshot,bytes));
-    undo_bind(a,&s,sizeof s); assert(!undo_load(a,snapshot,bytes-1));
-    snapshot[bytes-1]^=1; assert(!undo_load(a,snapshot,bytes));
-    shortcut(a,'z',1); assert(s.x==3 && s.y==2 && s.z==42);
-    shortcut(a,'z',0);
-    undo_push(a,&s.y,sizeof s.y); s.y=4; undo_commit(a);
-    shortcut(a,'y',0); assert(!s.x && s.y==4);
-    FrameInput in={0}; in.screen_w=320; in.screen_h=240;
-    fastc_begin(a,&in,NULL); ui_focus(a,ui_textbox(a,"t",s.text,sizeof s.text)); fastc_end(a);
+    App app, *a=&app;
+    fastc_init(a, NULL, NULL);
+    struct State { int x, y, z; f32 value; char text[8]; b32 check; } s={0};
+    undo_bind(a, &s, sizeof s);
+    undo_push(a, &s.y, sizeof s.y);
+    s.y=2;
+    undo_push(a, &s.x, 2*sizeof(int));
+    s.x=1;
+    usize bytes=undo_save(a, NULL, 0);
+    undo_push(a, &s, sizeof(int));
+    s.x=3;
+    assert(undo_save(a, NULL, 0)==bytes);
+    undo_push(a, &s.z, sizeof s.z);
+    undo_commit(a);
+    s.z=42;
+    shortcut(a, 'z', 0);
+    assert(!s.x && !s.y && s.z==42);
+    undo_push(a, &s.x, sizeof s.x);
+    undo_commit(a); /* no-op preserves redo */
+    u8 snapshot[256];
+    bytes=undo_save(a, NULL, 0);
+    assert(bytes<sizeof snapshot && !undo_save(a, snapshot, bytes-1));
+    assert(undo_save(a, snapshot, bytes)==bytes);
+    fastc_reset_ui(a);
+    undo_bind(a, &s, sizeof s);
+    shortcut(a, 'y', 0);
+    assert(!s.x);
+    fastc_reset_ui(a);
+    assert(undo_load(a, snapshot, bytes));
+    undo_bind(a, &s, sizeof s);
+    assert(!undo_load(a, snapshot, bytes-1));
+    snapshot[bytes-1]^=1;
+    assert(!undo_load(a, snapshot, bytes));
+    shortcut(a, 'z', 1);
+    assert(s.x==3 && s.y==2 && s.z==42);
+    shortcut(a, 'z', 0);
+    undo_push(a, &s.y, sizeof s.y);
+    s.y=4;
+    undo_commit(a);
+    shortcut(a, 'y', 0);
+    assert(!s.x && s.y==4);
+    FrameInput in={0};
+    in.screen_w=320;
+    in.screen_h=240;
+    fastc_begin(a, &in, NULL);
+    ui_focus(a, ui_textbox(a, "t", s.text, sizeof s.text));
+    fastc_end(a);
     in.text_len=1;
     for(int i=0;i<2;i++) {
-        in.text[0]='a'+i; fastc_begin(a,&in,NULL);
-        ui_textbox(a,"t",s.text,sizeof s.text); fastc_end(a);
+        in.text[0]='a'+i;
+        fastc_begin(a, &in, NULL);
+        ui_textbox(a, "t", s.text, sizeof s.text);
+        fastc_end(a);
     }
-    assert(s.text[1]=='b'); shortcut(a,'z',0); assert(!s.text[0]);
-    shortcut(a,'y',0); assert(s.text[1]=='b');
-    in.text_len=0; in.mouse_y=20;
+    assert(s.text[1]=='b');
+    shortcut(a, 'z', 0);
+    assert(!s.text[0]);
+    shortcut(a, 'y', 0);
+    assert(s.text[1]=='b');
+    in.text_len=0;
+    in.mouse_y=20;
     for(int i=0;i<4;i++) {
-        in.mouse_x=10+i*45; in.mouse_went_down=i==1?2:0;
-        in.mouse_held=i==1 || i==2?2:0; in.mouse_went_up=i==3?2:0;
-        fastc_begin(a,&in,NULL); ui_slider(a,"s",&s.value,0,1); fastc_end(a);
+        in.mouse_x=10+i*45;
+        in.mouse_went_down=i==1?2:0;
+        in.mouse_held=i==1 || i==2?2:0;
+        in.mouse_went_up=i==3?2:0;
+        fastc_begin(a, &in, NULL);
+        ui_slider(a, "s", &s.value, 0, 1);
+        fastc_end(a);
     }
-    assert(s.value==.5f); shortcut(a,'z',0); assert(!s.value);
-    shortcut(a,'y',0); assert(s.value==.5f);
-    in.mouse_x=15; in.mouse_went_up=0;
+    assert(s.value==.5f);
+    shortcut(a, 'z', 0);
+    assert(!s.value);
+    shortcut(a, 'y', 0);
+    assert(s.value==.5f);
+    in.mouse_x=15;
+    in.mouse_went_up=0;
     for(int i=0;i<2;i++) {
         in.mouse_went_down=i*2;
-        fastc_begin(a,&in,NULL); ui_checkbox(a,"c",&s.check,"check"); fastc_end(a);
+        fastc_begin(a, &in, NULL);
+        ui_checkbox(a, "c", &s.check, "check");
+        fastc_end(a);
     }
-    assert(s.check); shortcut(a,'z',0); assert(!s.check);
-    assert(undo_load(a,NULL,0)); shortcut(a,'y',0); assert(!s.check);
+    assert(s.check);
+    shortcut(a, 'z', 0);
+    assert(!s.check);
+    assert(undo_load(a, NULL, 0));
+    shortcut(a, 'y', 0);
+    assert(!s.check);
     fastc_shutdown(a);
 }
 static void two_tree_identity(void) {
     App app, *a = &app;
     fastc_init(a, NULL, NULL);
     FrameInput in = {0};
-    in.screen_w = 320; in.screen_h = 240;
+    in.screen_w = 320;
+    in.screen_h = 240;
 
     /* 1. Stable appearance inherits lifetime; conditional insertion before sibling preserves sibling lifetime. */
     fastc_begin(a, &in, NULL);
@@ -119,7 +174,8 @@ static void two_tree_identity(void) {
     assert(!ui_handle_alive(a, h_tb1));
 
     /* Frame where textbox with identical key reappears while typing 'z': must NOT receive 'z'! */
-    in.text_len = 1; in.text[0] = 'z';
+    in.text_len = 1;
+    in.text[0] = 'z';
     fastc_begin(a, &in, NULL);
     UIWidget *tb2 = ui_textbox(a, "name", buf, sizeof(buf));
     UIHandle h_tb2 = ui_handle(a, tb2);
@@ -131,10 +187,12 @@ static void two_tree_identity(void) {
     fastc_begin(a, &in, NULL);
     UIHandle h_btn_same = ui_handle(a, ui_button(a, "name", "Now Button"));
     assert(h_btn_same.id != h_tb2.id);
-    UIWidget *p1 = ui_row(a, "p1"); ui_begin(a, p1);
+    UIWidget *p1 = ui_row(a, "p1");
+    ui_begin(a, p1);
     UIHandle h_p1_item = ui_handle(a, ui_button(a, "item", "Item"));
     ui_end(a);
-    UIWidget *p2 = ui_row(a, "p2"); ui_begin(a, p2);
+    UIWidget *p2 = ui_row(a, "p2");
+    ui_begin(a, p2);
     UIHandle h_p2_item = ui_handle(a, ui_button(a, "item", "Item"));
     ui_end(a);
     assert(h_p1_item.id != h_p2_item.id && fastc_ui_duplicate_count(a) == 0);
@@ -165,22 +223,35 @@ static void large_canvas_draw(App *app, mu_Rect bounds, void *data) {
 int main(void) {
     history();
     two_tree_identity();
-    static DrawStream ds; draw_stream_init(&ds);
-    App a; fastc_init(&a,&ds,NULL); assert(a.text.size==18);
-    FrameInput in={0}; in.screen_w=320; in.screen_h=240; in.mouse_x=20; in.mouse_y=20;
-    fastc_begin(&a,&in,NULL); UIWidget *b=scene(&a); assert(!ui_signal(&a,b).hovered); fastc_end(&a);
+    static DrawStream ds;
+    draw_stream_init(&ds);
+    App a;
+    fastc_init(&a, &ds, NULL);
+    assert(a.text.size==18);
+    FrameInput in={0};
+    in.screen_w=320;
+    in.screen_h=240;
+    in.mouse_x=20;
+    in.mouse_y=20;
+    fastc_begin(&a, &in, NULL);
+    UIWidget *b=scene(&a);
+    assert(!ui_signal(&a, b).hovered);
+    fastc_end(&a);
     int rects=0;
     for(u32 i=0;i<ds.cmd_count;i++) {
         const DrawCmd *cmd=&ds.cmds[i];
         if(cmd->type==DRAW_CMD_RECT && cmd->u.rect.rect.y==10 && cmd->u.rect.rect.h==32) {
-            assert(cmd->u.rect.rect.w==147); rects++;
+            assert(cmd->u.rect.rect.w==147);
+            rects++;
         }
     }
     assert(rects==2);
     int calls=0, seen=0;
-    fastc_begin(&a,&in,NULL); b=scene(&a);
-    b->custom_draw=paint; b->draw_data=&calls;
-    assert(app_rect(&a,0,0,4,4,mu_color(1,2,3,255)));
+    fastc_begin(&a, &in, NULL);
+    b=scene(&a);
+    b->custom_draw=paint;
+    b->draw_data=&calls;
+    assert(app_rect(&a, 0, 0, 4, 4, mu_color(1, 2, 3, 255)));
     fastc_end(&a);
     mu_Rect clip={0};
     for(u32 i=0;i<ds.cmd_count;i++) {
@@ -193,82 +264,151 @@ int main(void) {
         }
     }
     assert(calls==1 && seen==2);
-    in.mouse_went_down=2; in.mouse_held=2;
-    fastc_begin(&a,&in,NULL); b=scene(&a); assert(ui_signal(&a,b).pressed); assert(ui_clicked(&a,b)); assert(ui_clicked(&a,b)); fastc_end(&a);
-    in.mouse_went_down=0; in.mouse_held=0; in.mouse_went_up=2;
-    fastc_begin(&a,&in,NULL); b=scene(&a); assert(!ui_clicked(&a,b)); fastc_end(&a);
-    in.resized=1; fastc_begin(&a,&in,NULL); b=scene(&a); assert(!ui_signal(&a,b).hovered); fastc_end(&a);
-    fastc_reset_ui(&a); in.resized=0; fastc_begin(&a,&in,NULL); b=scene(&a); assert(!ui_clicked(&a,b)); fastc_end(&a);
+    in.mouse_went_down=2;
+    in.mouse_held=2;
+    fastc_begin(&a, &in, NULL);
+    b=scene(&a);
+    assert(ui_signal(&a, b).pressed);
+    assert(ui_clicked(&a, b));
+    assert(ui_clicked(&a, b));
+    fastc_end(&a);
+    in.mouse_went_down=0;
+    in.mouse_held=0;
+    in.mouse_went_up=2;
+    fastc_begin(&a, &in, NULL);
+    b=scene(&a);
+    assert(!ui_clicked(&a, b));
+    fastc_end(&a);
+    in.resized=1;
+    fastc_begin(&a, &in, NULL);
+    b=scene(&a);
+    assert(!ui_signal(&a, b).hovered);
+    fastc_end(&a);
+    fastc_reset_ui(&a);
+    in.resized=0;
+    fastc_begin(&a, &in, NULL);
+    b=scene(&a);
+    assert(!ui_clicked(&a, b));
+    fastc_end(&a);
     /* Disabled widgets neither click nor retain capture. */
-    in.mouse_went_up=0; in.mouse_went_down=2; in.mouse_held=2;
-    fastc_begin(&a,&in,NULL); b=scene(&a); b->flags|=UI_DISABLED;
-    assert(!ui_signal(&a,b).pressed); fastc_end(&a);
-    in.mouse_went_down=0; in.mouse_went_up=2; in.mouse_held=0;
-    fastc_begin(&a,&in,NULL); b=scene(&a); assert(!ui_clicked(&a,b)); fastc_end(&a);
+    in.mouse_went_up=0;
+    in.mouse_went_down=2;
+    in.mouse_held=2;
+    fastc_begin(&a, &in, NULL);
+    b=scene(&a);
+    b->flags|=UI_DISABLED;
+    assert(!ui_signal(&a, b).pressed);
+    fastc_end(&a);
+    in.mouse_went_down=0;
+    in.mouse_went_up=2;
+    in.mouse_held=0;
+    fastc_begin(&a, &in, NULL);
+    b=scene(&a);
+    assert(!ui_clicked(&a, b));
+    fastc_end(&a);
 
     /* UTF-8 insertion is atomic even when only part of a codepoint fits. */
-    fastc_reset_ui(&a); in.mouse_went_up=0;
+    fastc_reset_ui(&a);
+    in.mouse_went_up=0;
     char text[5]="";
-    fastc_begin(&a,&in,NULL); ui_textbox(&a,"edit",text,sizeof(text)); fastc_end(&a);
-    in.mouse_went_down=2; in.mouse_held=2;
-    in.text_len=3; in.text[0]=0xe2; in.text[1]=0x82; in.text[2]=0xac;
-    fastc_begin(&a,&in,NULL); b=ui_textbox(&a,"edit",text,sizeof(text));
-    assert(ui_signal(&a,b).changed); assert((unsigned char)text[0]==0xe2 && text[3]==0); fastc_end(&a);
+    fastc_begin(&a, &in, NULL);
+    ui_textbox(&a, "edit", text, sizeof(text));
+    fastc_end(&a);
+    in.mouse_went_down=2;
+    in.mouse_held=2;
+    in.text_len=3;
+    in.text[0]=0xe2;
+    in.text[1]=0x82;
+    in.text[2]=0xac;
+    fastc_begin(&a, &in, NULL);
+    b=ui_textbox(&a, "edit", text, sizeof(text));
+    assert(ui_signal(&a, b).changed);
+    assert((unsigned char)text[0]==0xe2 && text[3]==0);
+    fastc_end(&a);
     in.mouse_went_down=0;
-    fastc_begin(&a,&in,NULL); b=ui_textbox(&a,"edit",text,sizeof(text));
-    assert(!ui_signal(&a,b).changed && text[3]==0); fastc_end(&a);
-    in.text_len=0; in.keys_went_down[KEY_BACKSPACE/32]|=1u<<(KEY_BACKSPACE%32);
-    fastc_begin(&a,&in,NULL); b=ui_textbox(&a,"edit",text,sizeof(text));
-    assert(ui_signal(&a,b).changed && text[0]==0); b->flags|=UI_DISABLED; fastc_end(&a);
+    fastc_begin(&a, &in, NULL);
+    b=ui_textbox(&a, "edit", text, sizeof(text));
+    assert(!ui_signal(&a, b).changed && text[3]==0);
+    fastc_end(&a);
+    in.text_len=0;
+    in.keys_went_down[KEY_BACKSPACE/32]|=1u<<(KEY_BACKSPACE%32);
+    fastc_begin(&a, &in, NULL);
+    b=ui_textbox(&a, "edit", text, sizeof(text));
+    assert(ui_signal(&a, b).changed && text[0]==0);
+    b->flags|=UI_DISABLED;
+    fastc_end(&a);
     in.keys_went_down[KEY_BACKSPACE/32]=0;
-    in.text_len=1; in.text[0]='x';
-    fastc_begin(&a,&in,NULL); b=ui_textbox(&a,"edit",text,sizeof(text));
-    assert(!ui_signal(&a,b).changed && text[3]==0); fastc_end(&a);
-    fastc_reset_ui(&a); a.text.size=16;
-    fastc_begin(&a,&in,NULL);
-    UIWidget *modal=ui_column(&a,"modal");
-    modal->flags|=UI_FLOATING; modal->x=2; modal->y=3;
-    modal->width=ui_px(120); modal->height=ui_px(40);
-    ui_begin(&a,modal);
-    b=ui_label(&a,"mono","Wi"); b->flags|=UI_MONO|UI_DRAW_BACKGROUND;
+    in.text_len=1;
+    in.text[0]='x';
+    fastc_begin(&a, &in, NULL);
+    b=ui_textbox(&a, "edit", text, sizeof(text));
+    assert(!ui_signal(&a, b).changed && text[3]==0);
+    fastc_end(&a);
+    fastc_reset_ui(&a);
+    a.text.size=16;
+    fastc_begin(&a, &in, NULL);
+    UIWidget *modal=ui_column(&a, "modal");
+    modal->flags|=UI_FLOATING;
+    modal->x=2;
+    modal->y=3;
+    modal->width=ui_px(120);
+    modal->height=ui_px(40);
+    ui_begin(&a, modal);
+    b=ui_label(&a, "mono", "Wi");
+    b->flags|=UI_MONO|UI_DRAW_BACKGROUND;
     ui_end(&a);
-    ui_button(&a,"behind","Behind");
+    ui_button(&a, "behind", "Behind");
     fastc_end(&a);
     int mono=0, flow=0;
     for(u32 i=0;i<ds.cmd_count;i++) {
         const DrawCmd *cmd=&ds.cmds[i];
         if(cmd->type==DRAW_CMD_RECT && cmd->u.rect.rect.x==2) {
-            assert(cmd->u.rect.rect.y==3 && cmd->u.rect.rect.w==20 && cmd->u.rect.rect.h==21); mono++;
+            assert(cmd->u.rect.rect.y==3 && cmd->u.rect.rect.w==20 && cmd->u.rect.rect.h==21);
+            mono++;
         }
         if(cmd->type==DRAW_CMD_TEXT) {
-            if(cmd->u.text.font_tag==FONT_MONO_ID) { assert(flow); mono++; }
-            else { assert(cmd->u.text.pos.y==16); flow++; }
+            if(cmd->u.text.font_tag==FONT_MONO_ID) {
+                assert(flow);
+                mono++;
+            }
+            else {
+                assert(cmd->u.text.pos.y==16);
+                flow++;
+            }
         }
     }
     assert(mono==2 && flow==1);
-    fastc_begin(&a,&in,NULL);
-    assert(!ui_signal(&a,ui_button(&a,"behind","Behind")).hovered);
-    ui_focus(&a,ui_textbox(&a,"focus",text,sizeof(text)));
+    fastc_begin(&a, &in, NULL);
+    assert(!ui_signal(&a, ui_button(&a, "behind", "Behind")).hovered);
+    ui_focus(&a, ui_textbox(&a, "focus", text, sizeof(text)));
     fastc_end(&a);
     int underline=0;
     for(u32 i=0;i<ds.cmd_count;i++) if(ds.cmds[i].type==DRAW_CMD_RECT && ds.cmds[i].u.rect.rect.h==2) underline++;
     assert(underline==1);
-    fastc_begin(&a,&in,NULL);
-    ui_textbox(&a,"focus",text,sizeof(text)); assert(text[0]=='x');
-    ui_focus(&a,NULL); fastc_end(&a);
-    fastc_begin(&a,&in,NULL);
-    ui_textbox(&a,"focus",text,sizeof(text)); assert(!text[1]); fastc_end(&a);
-    mu_Color color=mu_color(1,2,3,255);
-    assert(!app_rect(&a,0,0,1,1,color));
-    fastc_begin(&a,&in,NULL);
-    ui_label(&a,"clip","Clipped")->width=ui_px(3);
-    AppRect *r=app_rect(&a,-2.5f,8,60,30,color);
-    assert(r && r->colors[3].b==3 && r->border==0);
-    r->colors[2].g=55; r->radii[3]=9; r->border=3; r->softness=2;
-    for(int i=1;i<2048;i++) assert(app_rect(&a,i,0,2,2,color));
-    assert(!app_rect(&a,0,0,1,1,color));
+    fastc_begin(&a, &in, NULL);
+    ui_textbox(&a, "focus", text, sizeof(text));
+    assert(text[0]=='x');
+    ui_focus(&a, NULL);
     fastc_end(&a);
-    int count=0; clip=(mu_Rect){0};
+    fastc_begin(&a, &in, NULL);
+    ui_textbox(&a, "focus", text, sizeof(text));
+    assert(!text[1]);
+    fastc_end(&a);
+    mu_Color color=mu_color(1, 2, 3, 255);
+    assert(!app_rect(&a, 0, 0, 1, 1, color));
+    fastc_begin(&a, &in, NULL);
+    ui_label(&a, "clip", "Clipped")->width=ui_px(3);
+    AppRect *r=app_rect(&a,-2.5f, 8, 60, 30, color);
+    assert(r && r->colors[3].b==3 && r->border==0);
+    r->colors[2].g=55;
+    r->radii[3]=9;
+    r->border=3;
+    r->softness=2;
+    for(int i=1;i<2048;i++) assert(app_rect(&a, i, 0, 2, 2, color));
+    assert(!app_rect(&a, 0, 0, 1, 1, color));
+    fastc_end(&a);
+    int count=0;
+    clip=(mu_Rect){0};
     for(u32 i=0;i<ds.cmd_count;i++) {
         const DrawCmd *cmd=&ds.cmds[i];
         if(cmd->type==DRAW_CMD_CLIP) clip=cmd->u.clip.rect;
@@ -283,14 +423,15 @@ int main(void) {
     }
     assert(count==2048);
     /* app_text clipped overlay */
-    fastc_begin(&a,&in,NULL);
-    app_text(&a,12,18,mu_rect(10,10,80,24),color,UI_MONO,"tile %d",42);
+    fastc_begin(&a, &in, NULL);
+    app_text(&a, 12, 18, mu_rect(10, 10, 80, 24), color, UI_MONO, "tile %d", 42);
     fastc_end(&a);
-    int saw_text=0; clip=(mu_Rect){0};
+    int saw_text=0;
+    clip=(mu_Rect){0};
     for(u32 i=0;i<ds.cmd_count;i++) {
         const DrawCmd *cmd=&ds.cmds[i];
         if(cmd->type==DRAW_CMD_CLIP) clip=cmd->u.clip.rect;
-        if(cmd->type==DRAW_CMD_TEXT && strcmp(draw_stream_text_str(&ds,cmd),"tile 42")==0) {
+        if(cmd->type==DRAW_CMD_TEXT && strcmp(draw_stream_text_str(&ds, cmd), "tile 42")==0) {
             assert(clip.x==10 && clip.y==10 && clip.w==80 && clip.h==24);
             assert(cmd->u.text.font_tag==FONT_MONO_ID);
             saw_text++;
@@ -321,31 +462,34 @@ int main(void) {
         undo_bind(&a, &dd_state, sizeof(dd_state));
         in = (FrameInput){.screen_w=320, .screen_h=240};
         /* Frame 1: initial closed layout. */
-        fastc_begin(&a,&in,NULL);
-        UIWidget *dd = ui_dropdown(&a,"metric",&dd_state.metric,&preview,opts,4);
-        dd->width = ui_px(140); dd->height = ui_px(26);
+        fastc_begin(&a, &in, NULL);
+        UIWidget *dd = ui_dropdown(&a, "metric", &dd_state.metric, &preview, opts, 4);
+        dd->width = ui_px(140);
+        dd->height = ui_px(26);
         assert(dd_state.metric == 0 && preview == 0);
         fastc_end(&a);
         int tx = 0, ty = 0;
-        assert(fastc_find_widget_center(&a,"metric",&tx,&ty));
+        assert(fastc_find_widget_center(&a, "metric", &tx, &ty));
 
         /* Frame 2: click trigger to open dropdown. */
         in = (FrameInput){.screen_w=320, .screen_h=240, .mouse_x=(f32)tx, .mouse_y=(f32)ty, .mouse_went_down=1u<<MOUSE_BUTTON_LEFT};
-        fastc_begin(&a,&in,NULL);
-        dd = ui_dropdown(&a,"metric",&dd_state.metric,&preview,opts,4);
-        dd->width = ui_px(140); dd->height = ui_px(26);
+        fastc_begin(&a, &in, NULL);
+        dd = ui_dropdown(&a, "metric", &dd_state.metric, &preview, opts, 4);
+        dd->width = ui_px(140);
+        dd->height = ui_px(26);
         assert(dd_state.metric == 0 && preview == 0);
         fastc_end(&a);
         int ox = 0, oy = 0;
-        assert(fastc_find_widget_center(&a,"metric:Bytes",&ox,&oy));
+        assert(fastc_find_widget_center(&a, "metric:Bytes", &ox, &oy));
 
         /* Frame 3: hover "Bytes" option -> live preview updates to 3 without committing,
          * and ui_pointer_in_floating reports true over the open popup! */
         in = (FrameInput){.screen_w=320, .screen_h=240, .mouse_x=(f32)ox, .mouse_y=(f32)oy};
-        fastc_begin(&a,&in,NULL);
+        fastc_begin(&a, &in, NULL);
         assert(ui_pointer_in_floating(&a));
-        dd = ui_dropdown(&a,"metric",&dd_state.metric,&preview,opts,4);
-        dd->width = ui_px(140); dd->height = ui_px(26);
+        dd = ui_dropdown(&a, "metric", &dd_state.metric, &preview, opts, 4);
+        dd->width = ui_px(140);
+        dd->height = ui_px(26);
         assert(dd_state.metric == 0 && preview == 3);
         assert(ui_pointer_in_floating(&a));
         fastc_end(&a);
@@ -353,33 +497,37 @@ int main(void) {
         /* Frame 4: press Escape -> closes and reverts preview back to committed 0. */
         in = (FrameInput){.screen_w=320, .screen_h=240, .mouse_x=(f32)ox, .mouse_y=(f32)oy};
         in.keys_went_down[KEY_ESCAPE/32] |= 1u << (KEY_ESCAPE%32);
-        fastc_begin(&a,&in,NULL);
-        dd = ui_dropdown(&a,"metric",&dd_state.metric,&preview,opts,4);
-        dd->width = ui_px(140); dd->height = ui_px(26);
+        fastc_begin(&a, &in, NULL);
+        dd = ui_dropdown(&a, "metric", &dd_state.metric, &preview, opts, 4);
+        dd->width = ui_px(140);
+        dd->height = ui_px(26);
         assert(dd_state.metric == 0 && preview == 0);
         fastc_end(&a);
-        assert(!fastc_find_widget_center(&a,"metric:Bytes",&ox,&oy));
+        assert(!fastc_find_widget_center(&a, "metric:Bytes", &ox, &oy));
 
         /* Frame 4b: next frame after closing, pointer is no longer blocked by floating popup. */
         in = (FrameInput){.screen_w=320, .screen_h=240, .mouse_x=(f32)ox, .mouse_y=(f32)oy};
-        fastc_begin(&a,&in,NULL);
+        fastc_begin(&a, &in, NULL);
         assert(!ui_pointer_in_floating(&a));
-        dd = ui_dropdown(&a,"metric",&dd_state.metric,&preview,opts,4);
-        dd->width = ui_px(140); dd->height = ui_px(26);
+        dd = ui_dropdown(&a, "metric", &dd_state.metric, &preview, opts, 4);
+        dd->width = ui_px(140);
+        dd->height = ui_px(26);
         fastc_end(&a);
 
         /* Frame 5: re-open and click "Statements" -> commits 2 with undo support. */
         in = (FrameInput){.screen_w=320, .screen_h=240, .mouse_x=(f32)tx, .mouse_y=(f32)ty, .mouse_went_down=1u<<MOUSE_BUTTON_LEFT};
-        fastc_begin(&a,&in,NULL);
-        dd = ui_dropdown(&a,"metric",&dd_state.metric,&preview,opts,4);
-        dd->width = ui_px(140); dd->height = ui_px(26);
+        fastc_begin(&a, &in, NULL);
+        dd = ui_dropdown(&a, "metric", &dd_state.metric, &preview, opts, 4);
+        dd->width = ui_px(140);
+        dd->height = ui_px(26);
         fastc_end(&a);
-        assert(fastc_find_widget_center(&a,"metric:Statements",&ox,&oy));
+        assert(fastc_find_widget_center(&a, "metric:Statements", &ox, &oy));
 
         in = (FrameInput){.screen_w=320, .screen_h=240, .mouse_x=(f32)ox, .mouse_y=(f32)oy, .mouse_went_down=1u<<MOUSE_BUTTON_LEFT};
-        fastc_begin(&a,&in,NULL);
-        dd = ui_dropdown(&a,"metric",&dd_state.metric,&preview,opts,4);
-        dd->width = ui_px(140); dd->height = ui_px(26);
+        fastc_begin(&a, &in, NULL);
+        dd = ui_dropdown(&a, "metric", &dd_state.metric, &preview, opts, 4);
+        dd->width = ui_px(140);
+        dd->height = ui_px(26);
         assert(ui_signal(&a, dd).changed);
         assert(dd_state.metric == 2 && preview == 2);
         /* Dismiss/commit frame still reports floating active so background canvases ignore click-through. */
@@ -389,9 +537,10 @@ int main(void) {
         /* Frame 6: Ctrl+Z undoes dropdown selection back to 0. */
         in = (FrameInput){.screen_w=320, .screen_h=240, .modifiers=MODIFIER_CTRL};
         in.keys_went_down['z'/32] |= 1u << ('z'%32);
-        fastc_begin(&a,&in,NULL);
-        dd = ui_dropdown(&a,"metric",&dd_state.metric,&preview,opts,4);
-        dd->width = ui_px(140); dd->height = ui_px(26);
+        fastc_begin(&a, &in, NULL);
+        dd = ui_dropdown(&a, "metric", &dd_state.metric, &preview, opts, 4);
+        dd->width = ui_px(140);
+        dd->height = ui_px(26);
         assert(dd_state.metric == 0 && preview == 0);
         fastc_end(&a);
     }
@@ -404,10 +553,12 @@ int main(void) {
         UIWidget *row = ui_row(&a, "tip_row");
         ui_begin(&a, row);
         UIWidget *b1 = ui_button(&a, "tip_b1", "One");
-        b1->width = ui_px(60); b1->height = ui_px(24);
+        b1->width = ui_px(60);
+        b1->height = ui_px(24);
         b1->tooltip = "First action";
         UIWidget *b2 = ui_button(&a, "tip_b2", "Two");
-        b2->width = ui_px(60); b2->height = ui_px(24);
+        b2->width = ui_px(60);
+        b2->height = ui_px(24);
         b2->flags |= UI_DISABLED;
         ui_tooltip(&a, b2, "Disabled %s", "action");
         ui_end(&a);
@@ -420,9 +571,17 @@ int main(void) {
         /* Hover b1 for 0.1s -> not visible yet, but requests redraw while dwelling. */
         in = (FrameInput){.screen_w=320, .screen_h=240, .dt=0.10f, .mouse_x=(f32)x1, .mouse_y=(f32)y1};
         fastc_begin(&a, &in, NULL);
-        row = ui_row(&a, "tip_row"); ui_begin(&a, row);
-        b1 = ui_button(&a, "tip_b1", "One"); b1->width = ui_px(60); b1->height = ui_px(24); b1->tooltip = "First action";
-        b2 = ui_button(&a, "tip_b2", "Two"); b2->width = ui_px(60); b2->height = ui_px(24); b2->flags |= UI_DISABLED; ui_tooltip(&a, b2, "Disabled %s", "action");
+        row = ui_row(&a, "tip_row");
+        ui_begin(&a, row);
+        b1 = ui_button(&a, "tip_b1", "One");
+        b1->width = ui_px(60);
+        b1->height = ui_px(24);
+        b1->tooltip = "First action";
+        b2 = ui_button(&a, "tip_b2", "Two");
+        b2->width = ui_px(60);
+        b2->height = ui_px(24);
+        b2->flags |= UI_DISABLED;
+        ui_tooltip(&a, b2, "Disabled %s", "action");
         ui_end(&a);
         out = fastc_end(&a);
         assert(!out.tooltip_text || !out.tooltip_text[0]);
@@ -431,9 +590,17 @@ int main(void) {
         /* Dwell past 0.35s -> tooltip appears and event-driven redraw stops. */
         in.dt = 0.36f;
         fastc_begin(&a, &in, NULL);
-        row = ui_row(&a, "tip_row"); ui_begin(&a, row);
-        b1 = ui_button(&a, "tip_b1", "One"); b1->width = ui_px(60); b1->height = ui_px(24); b1->tooltip = "First action";
-        b2 = ui_button(&a, "tip_b2", "Two"); b2->width = ui_px(60); b2->height = ui_px(24); b2->flags |= UI_DISABLED; ui_tooltip(&a, b2, "Disabled %s", "action");
+        row = ui_row(&a, "tip_row");
+        ui_begin(&a, row);
+        b1 = ui_button(&a, "tip_b1", "One");
+        b1->width = ui_px(60);
+        b1->height = ui_px(24);
+        b1->tooltip = "First action";
+        b2 = ui_button(&a, "tip_b2", "Two");
+        b2->width = ui_px(60);
+        b2->height = ui_px(24);
+        b2->flags |= UI_DISABLED;
+        ui_tooltip(&a, b2, "Disabled %s", "action");
         ui_end(&a);
         out = fastc_end(&a);
         assert(out.tooltip_text && strcmp(out.tooltip_text, "First action") == 0);
@@ -443,9 +610,17 @@ int main(void) {
         in.dt = 0.016f;
         in.mouse_x = (f32)(x1 + 66);
         fastc_begin(&a, &in, NULL);
-        row = ui_row(&a, "tip_row"); ui_begin(&a, row);
-        b1 = ui_button(&a, "tip_b1", "One"); b1->width = ui_px(60); b1->height = ui_px(24); b1->tooltip = "First action";
-        b2 = ui_button(&a, "tip_b2", "Two"); b2->width = ui_px(60); b2->height = ui_px(24); b2->flags |= UI_DISABLED; ui_tooltip(&a, b2, "Disabled %s", "action");
+        row = ui_row(&a, "tip_row");
+        ui_begin(&a, row);
+        b1 = ui_button(&a, "tip_b1", "One");
+        b1->width = ui_px(60);
+        b1->height = ui_px(24);
+        b1->tooltip = "First action";
+        b2 = ui_button(&a, "tip_b2", "Two");
+        b2->width = ui_px(60);
+        b2->height = ui_px(24);
+        b2->flags |= UI_DISABLED;
+        ui_tooltip(&a, b2, "Disabled %s", "action");
         ui_end(&a);
         out = fastc_end(&a);
         assert(out.tooltip_text && strcmp(out.tooltip_text, "Disabled action") == 0);
@@ -465,13 +640,18 @@ int main(void) {
         a.window.event_driven = 0;
     }
 
-    fastc_begin(&a,&in,NULL); fastc_end(&a);
+    fastc_begin(&a, &in, NULL);
+    fastc_end(&a);
     for(u32 i=0;i<ds.cmd_count;i++) assert(ds.cmds[i].type!=DRAW_CMD_SDF);
-    fastc_shutdown(&a); assert(!a.ui);
+    fastc_shutdown(&a);
+    assert(!a.ui);
     /* Full 1023 widget capacity with live DrawStream (no 256 KiB microui cap). */
-    fastc_init(&a,&ds,NULL); fastc_begin(&a,&in,NULL);
-    for(int i=0;i<1023;i++) { char key[24]; snprintf(key,sizeof(key),"item-%d",i); assert(ui_label(&a,key,"item")); }
-    fastc_end(&a); fastc_shutdown(&a);
+    fastc_init(&a, &ds, NULL);
+    fastc_begin(&a, &in, NULL);
+    for(int i=0;i<1023;i++) { char key[24]; snprintf(key, sizeof(key), "item-%d", i); assert(ui_label(&a, key, "item")); }
+    fastc_end(&a);
+    fastc_shutdown(&a);
     draw_stream_free(&ds);
-    puts("ui tests passed"); return 0;
+    puts("ui tests passed");
+    return 0;
 }

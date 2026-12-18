@@ -127,10 +127,20 @@ static unsigned char *load_file_bytes(const char *path, usize *out_sz) {
     fseek(f, 0, SEEK_END);
     i64 sz = ftell(f);
     fseek(f, 0, SEEK_SET);
-    if (sz <= 0) { fclose(f); return NULL; }
+    if (sz <= 0) {
+        fclose(f);
+        return NULL;
+    }
     unsigned char *buf = (unsigned char *)malloc((usize)sz);
-    if (!buf) { fclose(f); return NULL; }
-    if (fread(buf, 1, (usize)sz, f) != (usize)sz) { free(buf); fclose(f); return NULL; }
+    if (!buf) {
+        fclose(f);
+        return NULL;
+    }
+    if (fread(buf, 1, (usize)sz, f) != (usize)sz) {
+        free(buf);
+        fclose(f);
+        return NULL;
+    }
     fclose(f);
     if (out_sz) *out_sz = (usize)sz;
     return buf;
@@ -156,7 +166,10 @@ static u32 utf8_next_cp(const unsigned char **pp, const unsigned char *end) {
     const unsigned char *p = *pp;
     if (p >= end || !*p) return 0;
     u8 c = *p++;
-    if (c < 0x80) { *pp = p; return c; }
+    if (c < 0x80) {
+        *pp = p;
+        return c;
+    }
     if ((c & 0xe0) == 0xc0 && p < end && (p[0] & 0xc0) == 0x80) {
         u32 cp = ((u32)(c & 0x1f) << 6) | (u32)(p[0] & 0x3f);
         *pp = p + 1;
@@ -412,15 +425,29 @@ static void init_fonts(void) {
     for (int i = 0; med_paths[i]  && !g_ttf_med_buf;  ++i) g_ttf_med_buf  = load_file_bytes(med_paths[i],  &g_ttf_med_sz);
     for (int i = 0; bold_paths[i] && !g_ttf_bold_buf; ++i) g_ttf_bold_buf = load_file_bytes(bold_paths[i], &g_ttf_bold_sz);
     for (int i = 0; mono_paths[i] && !g_ttf_mono_buf; ++i) g_ttf_mono_buf = load_file_bytes(mono_paths[i], &g_ttf_mono_sz);
-    if (!g_ttf_med_buf)  { g_ttf_med_buf  = g_ttf_reg_buf; g_ttf_med_sz  = g_ttf_reg_sz; }
-    if (!g_ttf_bold_buf) { g_ttf_bold_buf = g_ttf_med_buf; g_ttf_bold_sz = g_ttf_med_sz; }
-    if (!g_ttf_mono_buf) { g_ttf_mono_buf = g_ttf_reg_buf; g_ttf_mono_sz = g_ttf_reg_sz; }
+    if (!g_ttf_med_buf) {
+        g_ttf_med_buf  = g_ttf_reg_buf;
+        g_ttf_med_sz  = g_ttf_reg_sz;
+    }
+    if (!g_ttf_bold_buf) {
+        g_ttf_bold_buf = g_ttf_med_buf;
+        g_ttf_bold_sz = g_ttf_med_sz;
+    }
+    if (!g_ttf_mono_buf) {
+        g_ttf_mono_buf = g_ttf_reg_buf;
+        g_ttf_mono_sz = g_ttf_reg_sz;
+    }
 
-    g_fonts[0].ttf_data = g_ttf_reg_buf;  g_fonts[0].ttf_size = g_ttf_reg_sz;  /* REGULAR */
-    g_fonts[1].ttf_data = g_ttf_med_buf;  g_fonts[1].ttf_size = g_ttf_med_sz;  /* BOLD/MED */
-    g_fonts[2].ttf_data = g_ttf_reg_buf;  g_fonts[2].ttf_size = g_ttf_reg_sz;  /* SMALL   */
-    g_fonts[3].ttf_data = g_ttf_reg_buf;  g_fonts[3].ttf_size = g_ttf_reg_sz;  /* LARGE   */
-    g_fonts[4].ttf_data = g_ttf_bold_buf; g_fonts[4].ttf_size = g_ttf_bold_sz; /* TITLE   */
+    g_fonts[0].ttf_data = g_ttf_reg_buf;
+    g_fonts[0].ttf_size = g_ttf_reg_sz; /* REGULAR */
+    g_fonts[1].ttf_data = g_ttf_med_buf;
+    g_fonts[1].ttf_size = g_ttf_med_sz; /* BOLD/MED */
+    g_fonts[2].ttf_data = g_ttf_reg_buf;
+    g_fonts[2].ttf_size = g_ttf_reg_sz; /* SMALL   */
+    g_fonts[3].ttf_data = g_ttf_reg_buf;
+    g_fonts[3].ttf_size = g_ttf_reg_sz; /* LARGE   */
+    g_fonts[4].ttf_data = g_ttf_bold_buf;
+    g_fonts[4].ttf_size = g_ttf_bold_sz; /* TITLE   */
     g_fonts[FONT_MONO_ID].ttf_data = g_ttf_mono_buf;
     g_fonts[FONT_MONO_ID].ttf_size = g_ttf_mono_sz;
 #ifdef USE_FREETYPE
@@ -561,10 +588,14 @@ static void text_flush(void) {
     for (int i = 0; i < g_text_count; ++i) {
         const TextQuad *q = &g_text_quads[i];
         glColor4ub(q->c.r, q->c.g, q->c.b, q->c.a);
-        glTexCoord2f(q->s0, q->t0); glVertex2f(q->x0, q->y0);
-        glTexCoord2f(q->s1, q->t0); glVertex2f(q->x1, q->y0);
-        glTexCoord2f(q->s1, q->t1); glVertex2f(q->x1, q->y1);
-        glTexCoord2f(q->s0, q->t1); glVertex2f(q->x0, q->y1);
+        glTexCoord2f(q->s0, q->t0);
+        glVertex2f(q->x0, q->y0);
+        glTexCoord2f(q->s1, q->t0);
+        glVertex2f(q->x1, q->y0);
+        glTexCoord2f(q->s1, q->t1);
+        glVertex2f(q->x1, q->y1);
+        glTexCoord2f(q->s0, q->t1);
+        glVertex2f(q->x0, q->y1);
     }
     glEnd();
     g_text_count = 0;
@@ -828,10 +859,14 @@ static void render_draw_stream(const DrawStream *ds, int win_w, int win_h, float
                         glBindTexture(GL_TEXTURE_2D, ut->tex);
                         glColor4ub(cmd->u.icon.color.r, cmd->u.icon.color.g, cmd->u.icon.color.b, cmd->u.icon.color.a);
                         glBegin(GL_QUADS);
-                        glTexCoord2f(0.0f, 0.0f); glVertex2f((float)r.x,         (float)r.y);
-                        glTexCoord2f(1.0f, 0.0f); glVertex2f((float)(r.x + r.w), (float)r.y);
-                        glTexCoord2f(1.0f, 1.0f); glVertex2f((float)(r.x + r.w), (float)(r.y + r.h));
-                        glTexCoord2f(0.0f, 1.0f); glVertex2f((float)r.x,         (float)(r.y + r.h));
+                        glTexCoord2f(0.0f, 0.0f);
+                        glVertex2f((float)r.x,         (float)r.y);
+                        glTexCoord2f(1.0f, 0.0f);
+                        glVertex2f((float)(r.x + r.w), (float)r.y);
+                        glTexCoord2f(1.0f, 1.0f);
+                        glVertex2f((float)(r.x + r.w), (float)(r.y + r.h));
+                        glTexCoord2f(0.0f, 1.0f);
+                        glVertex2f((float)r.x,         (float)(r.y + r.h));
                         glEnd();
                     }
                 }
@@ -1006,7 +1041,10 @@ static void render_crash_overlay(int win_w, int win_h) {
     gl_draw_text(1, px + 16.0f, py + 11.0f, 15.0f, ov->title, (mu_Color){232, 236, 242, 255});
 
     float cbx = px + pw - 86.0f, cby = py + 7.0f, cbw = 74.0f, cbh = 24.0f;
-    ov->close_btn_x = cbx; ov->close_btn_y = cby; ov->close_btn_w = cbw; ov->close_btn_h = cbh;
+    ov->close_btn_x = cbx;
+    ov->close_btn_y = cby;
+    ov->close_btn_w = cbw;
+    ov->close_btn_h = cbh;
     gl_draw_rect(cbx, cby, cbw, cbh, (mu_Color){50, 55, 65, 255});
     gl_draw_rect_outline(cbx, cby, cbw, cbh, (mu_Color){86, 92, 105, 255});
     gl_draw_text(0, cbx + 10.0f, cby + 5.0f, 13.0f, "Dismiss", (mu_Color){216, 222, 230, 255});
@@ -1251,7 +1289,10 @@ static void query_desktop_workarea(int screen, int *out_x, int *out_y, int *out_
     }
     if (ww < HOST_WIN_MIN_W) ww = HOST_WIN_MIN_W;
     if (wh < HOST_WIN_MIN_H) wh = HOST_WIN_MIN_H;
-    *out_x = wx; *out_y = wy; *out_w = ww; *out_h = wh;
+    *out_x = wx;
+    *out_y = wy;
+    *out_w = ww;
+    *out_h = wh;
 }
 
 static int query_window_maximized(void) {
@@ -1360,7 +1401,10 @@ int backend_init(int headless, int win_w, int win_h) {
     }
 
     g_dpy = XOpenDisplay(NULL);
-    if (!g_dpy) { fprintf(stderr, "host: XOpenDisplay failed (use --headless if no display)\n"); return 0; }
+    if (!g_dpy) {
+        fprintf(stderr, "host: XOpenDisplay failed (use --headless if no display)\n");
+        return 0;
+    }
 
     int screen = DefaultScreen(g_dpy);
     g_atom_wm_state      = XInternAtom(g_dpy, "_NET_WM_STATE", False);
@@ -1377,7 +1421,10 @@ int backend_init(int headless, int win_w, int win_h) {
 
     int att[] = { GLX_RGBA, GLX_DEPTH_SIZE, 24, GLX_DOUBLEBUFFER, None };
     XVisualInfo *vi = glXChooseVisual(g_dpy, screen, att);
-    if (!vi) { fprintf(stderr, "host: glXChooseVisual failed\n"); goto fail; }
+    if (!vi) {
+        fprintf(stderr, "host: glXChooseVisual failed\n");
+        goto fail;
+    }
 
     XSetWindowAttributes swa;
     memset(&swa, 0, sizeof(swa));
@@ -1502,12 +1549,22 @@ void backend_shutdown(void) {
     g_desired_w = g_desired_h = 0;
 #ifdef USE_FREETYPE
     for (int i = 0; i < FONT_SLOTS; ++i) {
-        if (g_fonts[i].face) { FT_Done_Face(g_fonts[i].face); g_fonts[i].face = NULL; }
+        if (g_fonts[i].face) {
+            FT_Done_Face(g_fonts[i].face);
+            g_fonts[i].face = NULL;
+        }
         free(g_fonts[i].atlas_rgba);
         g_fonts[i].atlas_rgba = NULL;
     }
-    if (g_ft_fallback) { FT_Done_Face(g_ft_fallback); g_ft_fallback = NULL; g_ft_fallback_px = 0.0f; }
-    if (g_ft_lib) { FT_Done_FreeType(g_ft_lib); g_ft_lib = NULL; }
+    if (g_ft_fallback) {
+        FT_Done_Face(g_ft_fallback);
+        g_ft_fallback = NULL;
+        g_ft_fallback_px = 0.0f;
+    }
+    if (g_ft_lib) {
+        FT_Done_FreeType(g_ft_lib);
+        g_ft_lib = NULL;
+    }
 #endif
     if (!g_headless && g_dpy) {
         if (g_glc && glXGetCurrentContext() == g_glc) {
@@ -1517,7 +1574,9 @@ void backend_shutdown(void) {
         if (g_glc) glXDestroyContext(g_dpy, g_glc);
         if (g_win) XDestroyWindow(g_dpy, g_win);
         XCloseDisplay(g_dpy);
-        g_dpy = NULL; g_win = 0; g_glc = NULL;
+        g_dpy = NULL;
+        g_win = 0;
+        g_glc = NULL;
     }
     if (g_ttf_bold_buf && g_ttf_bold_buf != g_ttf_reg_buf) free(g_ttf_bold_buf);
     free(g_ttf_mono_buf);

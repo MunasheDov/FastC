@@ -67,7 +67,10 @@ static int build_handoff_path(char out_path[PATH_MAX]) {
                 if (*cursor && *cursor != '/') continue;
                 char saved = *cursor;
                 *cursor = '\0';
-                if (mkdir(directory, 0700) != 0 && errno != EEXIST) { ok = 0; break; }
+                if (mkdir(directory, 0700) != 0 && errno != EEXIST) {
+                    ok = 0;
+                    break;
+                }
                 *cursor = saved;
                 if (!saved) break;
             }
@@ -90,7 +93,10 @@ static void handle_sigint(int sig) {
 
 static int flag_value(int argc, char **argv, const char *name, const char **out) {
     for (int i = 1; i + 1 < argc; i++)
-        if (strcmp(argv[i], name) == 0) { *out = argv[i + 1]; return 1; }
+        if (strcmp(argv[i], name) == 0) {
+            *out = argv[i + 1];
+            return 1;
+        }
     return 0;
 }
 static int flag_present(int argc, char **argv, const char *name) {
@@ -164,7 +170,10 @@ int main(int argc, char **argv) {
         flag_value(argc, argv, "--app", &app_dir);
         flag_value(argc, argv, "--ipc-fd", &ipc_s);
         flag_value(argc, argv, "--crash-fd", &crash_s);
-        if (!ipc_s) { fprintf(stderr, "guest: --ipc-fd required\n"); return 2; }
+        if (!ipc_s) {
+            fprintf(stderr, "guest: --ipc-fd required\n");
+            return 2;
+        }
         return guest_run(atoi(ipc_s), crash_s ? atoi(crash_s) : -1, app_dir);
     }
     char **saved_argv = (char **)calloc((usize)argc + 1, sizeof(char *));
@@ -382,7 +391,10 @@ int main(int argc, char **argv) {
                 return 1;
             }
         } else {
-            if (have_handoff) { unlink(handoff_path); have_handoff = 0; }
+            if (have_handoff) {
+                unlink(handoff_path);
+                have_handoff = 0;
+            }
             fprintf(stderr, "ERR split_self_exe_unavailable\n");
             return 1;
         }
@@ -664,7 +676,10 @@ split_ready:
     jit_shutdown_all();
     backend_shutdown();
     fastc_prof_shutdown();
-    if (g_rt.status_fp) { fclose(g_rt.status_fp); g_rt.status_fp = NULL; }
+    if (g_rt.status_fp) {
+        fclose(g_rt.status_fp);
+        g_rt.status_fp = NULL;
+    }
 
     if (do_restart) {
         if (saved_handoff) setenv("FASTC_HANDOFF_PATH", next_handoff_path, 1);

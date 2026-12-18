@@ -323,7 +323,8 @@ int mcp_stdio_init(int direct) {
 int mcp_stdio_fd(void) { return g_wake_pipe[0]; }
 
 void mcp_stdio_poll(FrameInput *in_template, InputPrev prev) {
-    (void)in_template; (void)prev;
+    (void)in_template;
+    (void)prev;
     if (!g_direct_ready) return;
     if (g_wake_pipe[0] >= 0) {
         char drain[64];
@@ -398,8 +399,14 @@ void mcp_stdio_shutdown(void) {
         unlink(g_ctl_socket_path);
         g_ctl_socket_path[0] = '\0';
     }
-    if (g_wake_pipe[0] >= 0) { close(g_wake_pipe[0]); g_wake_pipe[0] = -1; }
-    if (g_wake_pipe[1] >= 0) { close(g_wake_pipe[1]); g_wake_pipe[1] = -1; }
+    if (g_wake_pipe[0] >= 0) {
+        close(g_wake_pipe[0]);
+        g_wake_pipe[0] = -1;
+    }
+    if (g_wake_pipe[1] >= 0) {
+        close(g_wake_pipe[1]);
+        g_wake_pipe[1] = -1;
+    }
 }
 
 /* Client subcommand: `fastc ctl [--pid <pid>] [command...]` */

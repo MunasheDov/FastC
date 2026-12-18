@@ -1129,7 +1129,10 @@ static void collect_manifest_tokens(const char *path, const char *line, usize le
             if (tlen >= 2 && tlen < 64 && end + 1 < length && line[end + 1] == ':') {
                 const char *after = line + end + 2;
                 usize rem = length - (end + 2);
-                while (rem > 0 && (*after == ' ' || *after == '\t')) { after++; rem--; }
+                while (rem > 0 && (*after == ' ' || *after == '\t')) {
+                    after++;
+                    rem--;
+                }
                 if (rem >= 3 && after[0] == '"' &&
                     (isdigit((unsigned char)after[1]) || after[1] == '^' || after[1] == '~' ||
                      after[1] == '>' || after[1] == '*' || !strncmp(after + 1, "file:", 5) ||
@@ -1171,7 +1174,10 @@ static void flush_manifest_deps(DecisionCollector *collector, const char *path,
     for (int index = 0; index < added_count; ++index) {
         int also_removed = 0;
         for (int r = 0; r < removed_count; ++r) {
-            if (strcmp(added[index].token, removed[r].token) == 0) { also_removed = 1; break; }
+            if (strcmp(added[index].token, removed[r].token) == 0) {
+                also_removed = 1;
+                break;
+            }
         }
         if (also_removed) continue;
         char title[96];
@@ -1184,7 +1190,10 @@ static void flush_manifest_deps(DecisionCollector *collector, const char *path,
     for (int index = 0; index < removed_count; ++index) {
         int also_added = 0;
         for (int a = 0; a < added_count; ++a) {
-            if (strcmp(removed[index].token, added[a].token) == 0) { also_added = 1; break; }
+            if (strcmp(removed[index].token, added[a].token) == 0) {
+                also_added = 1;
+                break;
+            }
         }
         if (also_added) continue;
         char title[96];

@@ -18,11 +18,11 @@ static void preview(App *app, mu_Rect bounds, void *data) {
     float width = ((float)bounds.w - 16) * 0.5f;
     /* Gain morphs the corners and the thickness of the matching outline. */
     for (int i = 0; i < 2; ++i) {
-        AppRect *r = app_rect(app, (float)bounds.x + (width+16)*(float)i, (float)bounds.y, width, (float)bounds.h, (mu_Color){49,205,205,255});
+        AppRect *r = app_rect(app, (float)bounds.x + (width+16)*(float)i, (float)bounds.y, width, (float)bounds.h, (mu_Color){49, 205, 205, 255});
         if (!r) break;
-        r->colors[1] = (mu_Color){104,99,255,255};
-        r->colors[2] = (mu_Color){246,93,151,255};
-        r->colors[3] = (mu_Color){255,185,88,255};
+        r->colors[1] = (mu_Color){104, 99, 255, 255};
+        r->colors[2] = (mu_Color){246, 93, 151, 255};
+        r->colors[3] = (mu_Color){255, 185, 88, 255};
         r->radii[0] = r->radii[2] = 8 + 44*state->gain;
         r->radii[1] = r->radii[3] = 8;
         if (i) r->border = 2 + 10*state->gain;

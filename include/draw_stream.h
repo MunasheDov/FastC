@@ -235,7 +235,10 @@ static inline void draw_stream_rect(DrawStream *ds, mu_Rect r, mu_Color c) {
 static inline void draw_stream_text_raw(DrawStream *ds, i32 font_tag, mu_Vec2 pos,
                                         mu_Color c, const char *str, i32 len) {
     if (!ds) return;
-    if (!str) { str = ""; len = 0; }
+    if (!str) {
+        str = "";
+        len = 0;
+    }
     else if (len < 0) len = (i32)strlen(str);
     u32 ulen = (u32)len;
     if (ulen > DRAW_STREAM_MAX_TEXT - 1u) return;

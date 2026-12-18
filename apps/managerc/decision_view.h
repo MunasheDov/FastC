@@ -612,7 +612,10 @@ static void decision_custom_draw(App *app, mu_Rect bounds, void *data) {
     const DecisionDrawContext *ctx = (const DecisionDrawContext *)data;
     const DecisionDataSource *source = ctx ? ctx->source : NULL;
     const ProjectView *view = source ? source->view : NULL;
-    if (!ctx || !source || !view || bounds.w <= 0 || bounds.h <= 0) { prof_end(); return; }
+    if (!ctx || !source || !view || bounds.w <= 0 || bounds.h <= 0) {
+        prof_end();
+        return;
+    }
 
     app_rect(app, (f32)bounds.x, (f32)bounds.y, (f32)bounds.w, (f32)bounds.h, SUNKEN_BG);
 
@@ -999,7 +1002,7 @@ static PaneHeaderAction decision_view_pane(App *app, AppState *state, const Proj
 
     UIWidget *spacer = ui_label(app, "dec_pad", "");
     style(spacer, 0, 24, 0, CHROME_BG);
-    spacer->flags &= ~UI_DRAW_BACKGROUND;
+    spacer->flags &= ~(u32)UI_DRAW_BACKGROUND;
 
     PaneHeaderAction header_action = pane_header_end(app, state, pane_index, width, locked, has_view_overflow);
 
@@ -1378,7 +1381,8 @@ static PaneHeaderAction decision_view_pane(App *app, AppState *state, const Proj
                    (u64)filtered.count * sizeof(int));
     }
 
-    int thumb_size = max_px > 0 ? Min(viewport_h, Max(28, (int)((f32)viewport_h * viewport_h / (f32)Max(1, total_px)))) : viewport_h;
+    int raw_thumb = max_px > 0 ? (int)((f32)viewport_h * (f32)viewport_h / (f32)Max(1, total_px)) : viewport_h;
+    int thumb_size = max_px > 0 ? Min(viewport_h, Max(28, raw_thumb)) : viewport_h;
     int travel = viewport_h - thumb_size;
     int pos_px = first_card * DEC_CARD_H;
     Thumb thumb = {

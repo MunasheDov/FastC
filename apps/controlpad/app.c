@@ -14,7 +14,7 @@ void setup(App *app, AppState *st) {
             st->tone_ms = 250;
             st->toggles = 3;
             st->seq_bpm = 120;
-            const i32 notes[16] = {60,60,64,60,67,64,60,60,62,60,64,60,69,67,64,72};
+            const i32 notes[16] = {60, 60, 64, 60, 67, 64, 60, 60, 62, 60, 64, 60, 69, 67, 64, 72};
             for (i32 i = 0; i < 16; i++) { st->seq_on[i] = !(i & 1) || i == 15; st->seq_note[i] = notes[i]; }
         }
         st->initialized = 1;
@@ -24,7 +24,11 @@ void setup(App *app, AppState *st) {
 
 internal UIWidget *pad_row(App *app, const char *key) {
     UIWidget *w = ui_row(app, key);
-    if (w) { w->width = ui_fill(); w->height = ui_px(34); w->gap = 6; }
+    if (w) {
+        w->width = ui_fill();
+        w->height = ui_px(34);
+        w->gap = 6;
+    }
     ui_begin(app, w);
     return w;
 }
@@ -40,7 +44,7 @@ internal void pad_slider(App *app, const char *key, const char *name, f32 *value
 
 void draw(App *app, AppState *st) {
     FrameInput *in = &app->input;
-    const mu_Color accents[5] = {{70,130,245,255}, {46,205,140,255}, {240,170,60,255}, {230,80,120,255}, {170,110,240,255}};
+    const mu_Color accents[5] = {{70, 130, 245, 255}, {46, 205, 140, 255}, {240, 170, 60, 255}, {230, 80, 120, 255}, {170, 110, 240, 255}};
     st->frames++;
     f32 font_px = st->font_px;
     if (in->font_inc) font_px = Clamp(12, font_px + 2, 26);
@@ -65,20 +69,28 @@ void draw(App *app, AppState *st) {
             st->seq_step = (st->seq_step + 1) & 15;
             i32 note = st->seq_note[st->seq_step];
             if (st->seq_on[st->seq_step] && note >= 0 && (st->toggles & 1) && app->host && app->host->audio_tone && app->host->math_powf) {
-                f32 hz = 440 * app->host->math_powf(2, (note - 69) / 12.0f);
+                f32 hz = 440.0f * app->host->math_powf(2.0f, (f32)(note - 69) / 12.0f);
                 app->host->audio_tone(hz, Max(30, (i32)(duration * 900)), st->vol_master);
             }
         }
     }
     UIWidget *root = ui_column(app, "pad");
-    if (root) { root->width = ui_fill(); root->height = ui_fill(); root->padding = 14; root->gap = 8; }
+    if (root) {
+        root->width = ui_fill();
+        root->height = ui_fill();
+        root->padding = 14;
+        root->gap = 8;
+    }
     ui_begin(app, root);
     ui_label(app, "title", "CONTROL PAD");
     pad_row(app, "accents");
     for (i32 i = 0; i < 5; i++) {
         char key[3] = {'a', (char)('0'+i), 0};
         UIWidget *swatch = ui_button(app, key, "%s%d", st->accent_idx == i ? "* " : "", i + 1);
-        if (swatch) { swatch->width = ui_fill(); swatch->background = accents[i]; }
+        if (swatch) {
+            swatch->width = ui_fill();
+            swatch->background = accents[i];
+        }
         if (ui_signal(app, swatch).pressed) {
             if (st->accent_idx != i) undo_push(app, &st->accent_idx, sizeof(st->accent_idx));
             st->accent_idx = i;
@@ -133,7 +145,7 @@ void draw(App *app, AppState *st) {
         UIWidget *step = ui_button(app, key, "%s%d", st->seq_selected == i ? "*" : "", i + 1);
         if (step) {
             step->width = ui_fill();
-            step->background = st->seq_playing && st->seq_step == i ? mu_color(235,242,255,255) : st->seq_on[i] ? accents[st->accent_idx] : mu_color(38,44,60,255);
+            step->background = st->seq_playing && st->seq_step == i ? mu_color(235, 242, 255, 255) : st->seq_on[i] ? accents[st->accent_idx] : mu_color(38, 44, 60, 255);
         }
         if (ui_signal(app, step).pressed) {
             undo_push(app, &st->seq_on[i], sizeof(st->seq_on[i]));
@@ -148,7 +160,10 @@ void draw(App *app, AppState *st) {
     pad_row(app, "transport");
     if (ui_signal(app, ui_button(app, "play", "%s", st->seq_playing ? "Stop" : "Play")).pressed) {
         st->seq_playing = !st->seq_playing;
-        if (st->seq_playing) { st->seq_step = 15; st->seq_timer = 15.0f / st->seq_bpm; }
+        if (st->seq_playing) {
+            st->seq_step = 15;
+            st->seq_timer = 15.0f / st->seq_bpm;
+        }
         st->clicks++;
     }
     i32 *pitch = &st->seq_note[st->seq_selected];

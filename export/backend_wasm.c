@@ -54,7 +54,9 @@ static unsigned int pack_rgba(mu_Color c) {
 }
 
 void backend_present(const DrawStream *ds, const FrameOutput *out, Vec2 mp, int win_w, int win_h) {
-    (void)mp; (void)win_w; (void)win_h;
+    (void)mp;
+    (void)win_w;
+    (void)win_h;
     if (out && out->window_title && out->window_title[0]) {
         wasm_js_set_title(out->window_title);
     }
@@ -109,7 +111,10 @@ void backend_set_clipboard(const char *text) {
 }
 
 i32 backend_upload_texture(i32 tex_id, i32 w, i32 h, const u8 *rgba) {
-    (void)tex_id; (void)w; (void)h; (void)rgba;
+    (void)tex_id;
+    (void)w;
+    (void)h;
+    (void)rgba;
     return 0; /* v1: no texture upload in freestanding wasm */
 }
 

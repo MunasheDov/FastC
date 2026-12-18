@@ -355,8 +355,14 @@ void plugins_format_list(FILE *out) {
     }
     char caps[64] = "";
     if (g_rt.plugin_caps & MODULE_CAP_SETUP) strcat(caps, "setup");
-    if (g_rt.plugin_caps & MODULE_CAP_ON_RELOAD) { if (caps[0]) strcat(caps, ","); strcat(caps, "on_reload"); }
-    if (g_rt.use_bounds || (g_rt.plugin_caps & MODULE_CAP_BOUNDS)) { if (caps[0]) strcat(caps, ","); strcat(caps, "bounds"); }
+    if (g_rt.plugin_caps & MODULE_CAP_ON_RELOAD) {
+        if (caps[0]) strcat(caps, ",");
+        strcat(caps, "on_reload");
+    }
+    if (g_rt.use_bounds || (g_rt.plugin_caps & MODULE_CAP_BOUNDS)) {
+        if (caps[0]) strcat(caps, ",");
+        strcat(caps, "bounds");
+    }
     fprintf(out, "OK plugins=%d\nPLUGIN slot=0 name=%s abi=%d gen=%d state_bytes=%llu bounds=%d caps=%s app=%s\n",
             total,
             g_rt.plugin_name[0] ? g_rt.plugin_name : "app",
@@ -369,12 +375,30 @@ void plugins_format_list(FILE *out) {
         if (!slot->active) continue;
         char acaps[96] = "";
         if (slot->setup_fn) strcat(acaps, "setup");
-        if (slot->reload_fn) { if (acaps[0]) strcat(acaps, ","); strcat(acaps, "on_reload"); }
-        if (slot->tick_fn) { if (acaps[0]) strcat(acaps, ","); strcat(acaps, "tick"); }
-        if (slot->command_fn) { if (acaps[0]) strcat(acaps, ","); strcat(acaps, "command"); }
-        if (slot->draw_pane_fn) { if (acaps[0]) strcat(acaps, ","); strcat(acaps, "draw_pane"); }
-        if (slot->query_fn) { if (acaps[0]) strcat(acaps, ","); strcat(acaps, "query"); }
-        if (slot->bounds) { if (acaps[0]) strcat(acaps, ","); strcat(acaps, "bounds"); }
+        if (slot->reload_fn) {
+            if (acaps[0]) strcat(acaps, ",");
+            strcat(acaps, "on_reload");
+        }
+        if (slot->tick_fn) {
+            if (acaps[0]) strcat(acaps, ",");
+            strcat(acaps, "tick");
+        }
+        if (slot->command_fn) {
+            if (acaps[0]) strcat(acaps, ",");
+            strcat(acaps, "command");
+        }
+        if (slot->draw_pane_fn) {
+            if (acaps[0]) strcat(acaps, ",");
+            strcat(acaps, "draw_pane");
+        }
+        if (slot->query_fn) {
+            if (acaps[0]) strcat(acaps, ",");
+            strcat(acaps, "query");
+        }
+        if (slot->bounds) {
+            if (acaps[0]) strcat(acaps, ",");
+            strcat(acaps, "bounds");
+        }
         fprintf(out, "PLUGIN slot=%d name=%s abi=%d gen=%d state_bytes=%zu bounds=%d caps=%s app=%s\n",
                 slot->slot, slot->name, FASTC_MODULE_ABI, slot->generation,
                 slot->state_size, slot->bounds,

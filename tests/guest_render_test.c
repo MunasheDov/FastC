@@ -15,7 +15,7 @@ int main(void) {
        not stack pushes. Include empty text before later sibling panels. */
     const mu_SDFRect sdf = {
         -2.5f, 8.25f, 48.5f, 32.75f,
-        {{1,2,3,255}, {4,5,6,128}, {7,8,9,64}, {10,11,12,0}},
+        {{1, 2, 3, 255}, {4, 5, 6, 128}, {7, 8, 9, 64}, {10, 11, 12, 0}},
         {1, 2.5f, 3, 4}, 1.25f, 0.5f
     };
     for (int i = 0; i < 40; ++i) {

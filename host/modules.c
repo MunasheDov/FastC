@@ -31,7 +31,10 @@ static void diagnostic(void *opaque, const char *text) {
 static void module_basename(const char *dir, char *out, usize cap) {
     if (!cap) return;
     out[0] = '\0';
-    if (!dir || !dir[0]) { snprintf(out, cap, "app"); return; }
+    if (!dir || !dir[0]) {
+        snprintf(out, cap, "app");
+        return;
+    }
     usize len = strlen(dir);
     while (len > 1 && dir[len - 1] == '/') len--;
     const char *base = dir;
@@ -94,7 +97,10 @@ int module_compile(const char *app_dir, const char *probe_source, int bounds,
                 diagnostic(&d, strerror(errno));
                 ok = 0;
             }
-            if (!ok) { close(fd); fd = -1; }
+            if (!ok) {
+                close(fd);
+                fd = -1;
+            }
         }
     }
     tcc_delete(s);
@@ -119,7 +125,8 @@ int module_send(int socket, int fd) {
     c->cmsg_len = CMSG_LEN(sizeof(fd));
     memcpy(CMSG_DATA(c), &fd, sizeof(fd));
     isize n;
-    do n = sendmsg(socket, &msg, MSG_NOSIGNAL); while (n < 0 && errno == EINTR);
+    do n = sendmsg(socket, &msg, MSG_NOSIGNAL);
+    while (n < 0 && errno == EINTR);
     return n == 1 ? 0 : -1;
 }
 
@@ -130,7 +137,8 @@ int module_receive(int socket) {
     struct msghdr msg = {.msg_iov = &io, .msg_iovlen = 1,
                          .msg_control = control.bytes, .msg_controllen = sizeof(control.bytes)};
     isize n;
-    do n = recvmsg(socket, &msg, MSG_CMSG_CLOEXEC); while (n < 0 && errno == EINTR);
+    do n = recvmsg(socket, &msg, MSG_CMSG_CLOEXEC);
+    while (n < 0 && errno == EINTR);
     if (n != 1) return -1;
     int bad = marker != MODULE_MARKER || (msg.msg_flags & (MSG_TRUNC | MSG_CTRUNC));
     int fd = -1;
@@ -144,7 +152,10 @@ int module_receive(int socket) {
             int received;
             memcpy(&received, CMSG_DATA(c) + i, sizeof(received));
             if (fd < 0) fd = received;
-            else { close(received); bad = 1; }
+            else {
+                close(received);
+                bad = 1;
+            }
         }
     }
     if (!bad && fd >= 0 && sealed(fd)) return fd;
@@ -214,7 +225,10 @@ static int g_artifact_count = 0;
 
 void module_artifact_retain(int gen, int fd) {
     if (fd < 0) return;
-    if (gen <= 0) { close(fd); return; }
+    if (gen <= 0) {
+        close(fd);
+        return;
+    }
     for (int i = 0; i < g_artifact_count; i++) {
         if (g_artifacts[i].gen == gen) {
             if (g_artifacts[i].fd >= 0 && g_artifacts[i].fd != fd) close(g_artifacts[i].fd);
@@ -255,10 +269,16 @@ static usize read_pipe_bounded(int fd, char *buf, usize cap, int timeout_ms) {
         struct pollfd pfd = { .fd = fd, .events = POLLIN };
         int wait_ms = (int)((deadline - now + 999999ULL) / 1000000ULL);
         int rc = poll(&pfd, 1, wait_ms);
-        if (rc < 0) { if (errno == EINTR) continue; break; }
+        if (rc < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
         if (rc == 0) break;
         isize n = read(fd, buf + used, cap - 1 - used);
-        if (n < 0) { if (errno == EINTR) continue; break; }
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
         if (n == 0) break;
         used += (usize)n;
     }
@@ -319,7 +339,8 @@ int module_symbolize(int gen, const u64 *offsets, int count, ModuleLocation *out
 
     pid_t pid = fork();
     if (pid < 0) {
-        close(pipefd[0]); close(pipefd[1]);
+        close(pipefd[0]);
+        close(pipefd[1]);
         return 0;
     }
     if (pid == 0) {

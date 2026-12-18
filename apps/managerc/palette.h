@@ -66,7 +66,7 @@ static const ManagerCommandSpec STATIC_COMMANDS[] = {
     { CMD_TOGGLE_SOURCE,       0,                   "View: Toggle Source Pane",        "Ctrl+E" },
     { CMD_TOGGLE_WRAPPERS,     0,                   "View: Toggle Folder Wrappers",    "" },
     { CMD_TOGGLE_BINARIES,     0,                   "View: Toggle Binary Files",       "" },
-    { CMD_ZOOM_ROOT,           0,                   "Navigation: Zoom to Project Root","" },
+    { CMD_ZOOM_ROOT,           0,                   "Navigation: Zoom to Project Root", "" },
     { CMD_NAV_BACK,            0,                   "Navigation: Back",                "Alt+Left" },
     { CMD_NAV_FORWARD,         0,                   "Navigation: Forward",             "Alt+Right" },
     { CMD_SHOW_ALL_HIDDEN,     0,                   "Filter: Show All Hidden Items",   "" },

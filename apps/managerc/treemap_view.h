@@ -320,7 +320,10 @@ static void tm_effective_dir_git(const ProjectView *v, int dir_idx,
             int guard = 0;
             int inside_dir = 0;
             while (cur >= 0 && cur < v->tree_count && guard++ < PROJECT_TREE_DEPTH_MAX + 2) {
-                if (cur == dir_idx) { inside_dir = 1; break; }
+                if (cur == dir_idx) {
+                    inside_dir = 1;
+                    break;
+                }
                 if (cur == 0) break;
                 int next_p = v->tree[cur].parent;
                 if (next_p < 0 || next_p >= cur) break;
@@ -548,12 +551,18 @@ static void tm_sim_tick(AppState *st, const ProjectView *v, f32 raw_dt) {
     g_tm_any_animating = 1;
 
     int n = g_tm_sim.script_target_count;
-    if (n <= 0) { tm_sim_clear(); return; }
+    if (n <= 0) {
+        tm_sim_clear();
+        return;
+    }
 
     /* Stage 0 (0.00s): File 0 becomes Modified (amber flare). */
     if (g_tm_sim.script_stage == 0 && g_tm_sim.script_timer >= 0.02f) {
         int s = tm_sim_get_or_add_slot(v, g_tm_sim.script_targets[0]);
-        if (s >= 0) { g_tm_sim.git_status[s] = PROJECT_GIT_MODIFIED; g_tm_sim.extra_edits[s]++; }
+        if (s >= 0) {
+            g_tm_sim.git_status[s] = PROJECT_GIT_MODIFIED;
+            g_tm_sim.extra_edits[s]++;
+        }
         g_tm_sim.script_stage = 1;
         g_tm_sim.sim_rev++;
     }
@@ -561,11 +570,17 @@ static void tm_sim_tick(AppState *st, const ProjectView *v, f32 raw_dt) {
     else if (g_tm_sim.script_stage == 1 && g_tm_sim.script_timer >= 0.60f) {
         if (n > 1) {
             int s = tm_sim_get_or_add_slot(v, g_tm_sim.script_targets[1]);
-            if (s >= 0) { g_tm_sim.git_status[s] = PROJECT_GIT_ADDED; g_tm_sim.extra_edits[s]++; }
+            if (s >= 0) {
+                g_tm_sim.git_status[s] = PROJECT_GIT_ADDED;
+                g_tm_sim.extra_edits[s]++;
+            }
         }
         if (n > 2) {
             int s = tm_sim_get_or_add_slot(v, g_tm_sim.script_targets[2]);
-            if (s >= 0) { g_tm_sim.git_status[s] = PROJECT_GIT_MODIFIED; g_tm_sim.extra_edits[s]++; }
+            if (s >= 0) {
+                g_tm_sim.git_status[s] = PROJECT_GIT_MODIFIED;
+                g_tm_sim.extra_edits[s]++;
+            }
         }
         g_tm_sim.script_stage = 2;
         g_tm_sim.sim_rev++;
@@ -576,7 +591,10 @@ static void tm_sim_tick(AppState *st, const ProjectView *v, f32 raw_dt) {
         if (s0 >= 0) g_tm_sim.extra_edits[s0]++;
         if (n > 3) {
             int s3 = tm_sim_get_or_add_slot(v, g_tm_sim.script_targets[3]);
-            if (s3 >= 0) { g_tm_sim.git_status[s3] = PROJECT_GIT_UNTRACKED; g_tm_sim.extra_edits[s3]++; }
+            if (s3 >= 0) {
+                g_tm_sim.git_status[s3] = PROJECT_GIT_UNTRACKED;
+                g_tm_sim.extra_edits[s3]++;
+            }
         }
         g_tm_sim.script_stage = 3;
         g_tm_sim.sim_rev++;
@@ -585,7 +603,10 @@ static void tm_sim_tick(AppState *st, const ProjectView *v, f32 raw_dt) {
     else if (g_tm_sim.script_stage == 3 && g_tm_sim.script_timer >= 1.90f) {
         if (n > 4) {
             int s4 = tm_sim_get_or_add_slot(v, g_tm_sim.script_targets[4]);
-            if (s4 >= 0) { g_tm_sim.git_status[s4] = PROJECT_GIT_MODIFIED; g_tm_sim.extra_edits[s4]++; }
+            if (s4 >= 0) {
+                g_tm_sim.git_status[s4] = PROJECT_GIT_MODIFIED;
+                g_tm_sim.extra_edits[s4]++;
+            }
         }
         g_tm_sim.script_stage = 4;
         g_tm_sim.sim_rev++;
@@ -771,7 +792,11 @@ static void tm_anim_sync_targets(TreemapCache *tm, const ProjectView *v, int col
 static void tm_anim_step(TreemapCache *tm, const ProjectView *v, f32 raw_dt) {
     if (!tm || !v || !tm->anim_active || tm->anim_list_count <= 0) return;
     int slot = tm->slot_index;
-    if (slot < 0 || slot >= TM_SLOTS_MAX) { tm->anim_active = 0; tm->anim_list_count = 0; return; }
+    if (slot < 0 || slot >= TM_SLOTS_MAX) {
+        tm->anim_active = 0;
+        tm->anim_list_count = 0;
+        return;
+    }
     int n = Min(v->tree_count, PROJECT_TREE_MAX);
     f32 speed_mul = Clamp(0.25f, g_tm_opt.anim_speed > 0.0f ? g_tm_opt.anim_speed : 1.0f, 3.00f);
     f32 clamped_dt = Clamp(0.001f, raw_dt, 0.05f) * speed_mul;
@@ -825,9 +850,12 @@ static void tm_anim_step(TreemapCache *tm, const ProjectView *v, f32 raw_dt) {
             disp.b *= (1.0f + 0.25f * flare);
         }
 
-        f32 dL = entry->target.L - entry->current.L; if (dL < 0.0f) dL = -dL;
-        f32 da = entry->target.a - entry->current.a; if (da < 0.0f) da = -da;
-        f32 db = entry->target.b - entry->current.b; if (db < 0.0f) db = -db;
+        f32 dL = entry->target.L - entry->current.L;
+        if (dL < 0.0f) dL = -dL;
+        f32 da = entry->target.a - entry->current.a;
+        if (da < 0.0f) da = -da;
+        f32 db = entry->target.b - entry->current.b;
+        if (db < 0.0f) db = -db;
         const ProjectTreeNode *pn = &v->tree[ni];
         if (dL + da + db <= 0.0025f && entry->flash <= 0.004f && entry->commit_seal <= 0.004f) {
             entry->current = entry->target;
@@ -957,9 +985,15 @@ static int tm_find_by_relpath(const ProjectView *v, const char *rel) {
                 const char *cname = tm_node_name(v, c);
                 int match = 1;
                 for (int k = 0; k < seg_len; ++k) {
-                    if (cname[k] != p[k]) { match = 0; break; }
+                    if (cname[k] != p[k]) {
+                        match = 0;
+                        break;
+                    }
                 }
-                if (match) { found = c; break; }
+                if (match) {
+                    found = c;
+                    break;
+                }
             }
         }
         if (found < 0) return -1;
@@ -977,7 +1011,10 @@ static void tm_filetype_key(const char *name, char out[24]) {
     int len = (int)cstring8_length(name);
     int dot = -1;
     for (int i = len - 1; i >= 0; --i) {
-        if (name[i] == '.') { dot = i; break; }
+        if (name[i] == '.') {
+            dot = i;
+            break;
+        }
     }
     const char *src = (dot >= 0) ? (name + dot) : name;
     int j = 0;
@@ -996,8 +1033,10 @@ static f32 tm_stable_hue_deg(const char *key) {
         h ^= (u64)(u8)(*p);
         h *= 0x100000001b3ULL;
     }
-    h ^= h >> 30; h *= 0xbf58476d1ce4e5b9ULL;
-    h ^= h >> 27; h *= 0x94d049bb133111ebULL;
+    h ^= h >> 30;
+    h *= 0xbf58476d1ce4e5b9ULL;
+    h ^= h >> 27;
+    h *= 0x94d049bb133111ebULL;
     h ^= h >> 31;
     return (f32)(h % 36000ULL) * 0.01f;
 }
@@ -1395,12 +1434,19 @@ static void tm_format_metric(unsigned val, int metric, char *out, int cap) {
     if (metric == METRIC_BYTES) {
         if (val >= 1024u * 1024u) {
             unsigned mb10 = (unsigned)(((u64)val * 10u) / (1024u * 1024u));
-            sb_u64(&sb, mb10 / 10u); sb_char(&sb, '.'); sb_u64(&sb, mb10 % 10u); sb_cstr(&sb, " MB");
+            sb_u64(&sb, mb10 / 10u);
+            sb_char(&sb, '.');
+            sb_u64(&sb, mb10 % 10u);
+            sb_cstr(&sb, " MB");
         } else if (val >= 1024u) {
             unsigned kb10 = (unsigned)(((u64)val * 10u) / 1024u);
-            sb_u64(&sb, kb10 / 10u); sb_char(&sb, '.'); sb_u64(&sb, kb10 % 10u); sb_cstr(&sb, " KB");
+            sb_u64(&sb, kb10 / 10u);
+            sb_char(&sb, '.');
+            sb_u64(&sb, kb10 % 10u);
+            sb_cstr(&sb, " KB");
         } else {
-            sb_u64(&sb, val); sb_cstr(&sb, " B");
+            sb_u64(&sb, val);
+            sb_cstr(&sb, " B");
         }
         return;
     }
@@ -1409,9 +1455,14 @@ static void tm_format_metric(unsigned val, int metric, char *out, int cap) {
                      : " ln";
     if (val >= 10000u) {
         unsigned k10 = val / 100u;
-        sb_u64(&sb, k10 / 10u); sb_char(&sb, '.'); sb_u64(&sb, k10 % 10u); sb_char(&sb, 'k'); sb_cstr(&sb, unit);
+        sb_u64(&sb, k10 / 10u);
+        sb_char(&sb, '.');
+        sb_u64(&sb, k10 % 10u);
+        sb_char(&sb, 'k');
+        sb_cstr(&sb, unit);
     } else {
-        sb_u64(&sb, val); sb_cstr(&sb, unit);
+        sb_u64(&sb, val);
+        sb_cstr(&sb, unit);
     }
 }
 
@@ -1860,7 +1911,7 @@ static void tm_rebuild_layout(App *app, TreemapCache *tm, const ProjectView *v, 
             tm->tile_target_fill[i] = tm->node_fill[ni];
             if (!recolor_only) {
                 tm->tile_label[i][0] = '\0';
-                if (w >= 24.0f && h >= 20.0f) {
+                if (w >= 24.0f && h >= 22.0f) {
                     if (tm->node_name_w[ni] < 0.0f) {
                         int name_length = (int)cstring8_length(name);
                         tm->node_name_w[ni] = (app->host && app->host->measure_text)
@@ -1872,7 +1923,7 @@ static void tm_rebuild_layout(App *app, TreemapCache *tm, const ProjectView *v, 
                 }
             }
             tm->tile_sub[i][0] = '\0';
-            if (w >= 58.0f && h >= 38.0f) {
+            if (w >= 58.0f && h >= 40.0f) {
                 StrBuf sb = sb_from_buf(tm->tile_sub[i], sizeof(tm->tile_sub[i]));
                 if (color_mode == COLOR_ACTIVITY_HEAT && v->git_available) {
                     sb_u64(&sb, (u64)pn->git_commits);
@@ -2000,7 +2051,10 @@ static void tm_fit_ellipsis_fast(App *app, const char *src, u32 flags, f32 known
 static void tm_custom_draw(App *app, mu_Rect bounds, void *data) {
     prof_begin("tm_custom_draw");
     TreemapCache *tm = (TreemapCache *)data;
-    if (!tm || !tm->view) { prof_end(); return; }
+    if (!tm || !tm->view) {
+        prof_end();
+        return;
+    }
     const ProjectView *v = tm->view;
 
     app_rect(app, (f32)bounds.x, (f32)bounds.y, (f32)bounds.w, (f32)bounds.h, SUNKEN_BG);
@@ -2095,13 +2149,14 @@ static void tm_custom_draw(App *app, mu_Rect bounds, void *data) {
                 app_text(app, x + 5.0f, y + 3.0f, hclip, hcol, UI_BOLD, "%s", tm->tile_label[i]);
             }
         } else {
-            if (h >= 20.0f && tm->tile_label[i][0]) {
-                mu_Rect tclip = mu_rect((int)x + 4, (int)y + 2, Max(0, (int)w - 8), Max(0, (int)h - 4));
+            if (h >= 22.0f && tm->tile_label[i][0]) {
+                mu_Rect tclip = mu_rect((int)x + 4, (int)y + 1, Max(0, (int)w - 8), Max(0, (int)h - 2));
+                f32 ty = h >= 26.0f ? y + 4.0f : y + 2.0f;
                 mu_Color fg = (is_sel || is_hov) ? (mu_Color){250, 252, 255, 255} : (mu_Color){236, 241, 248, 255};
-                app_text(app, x + 5.0f, y + 4.0f, tclip, fg, 0, "%s", tm->tile_label[i]);
-                if (tm->tile_sub[i][0]) {
+                app_text(app, x + 5.0f, ty, tclip, fg, 0, "%s", tm->tile_label[i]);
+                if (h >= 40.0f && tm->tile_sub[i][0]) {
                     mu_Color sub = (is_sel || is_hov) ? (mu_Color){220, 234, 250, 255} : (mu_Color){192, 204, 220, 255};
-                    app_text(app, x + 5.0f, y + 21.0f, tclip, sub, 0, "%s", tm->tile_sub[i]);
+                    app_text(app, x + 5.0f, ty + 17.0f, tclip, sub, 0, "%s", tm->tile_sub[i]);
                 }
             }
         }
@@ -2289,7 +2344,7 @@ static PaneHeaderAction treemap_pane(App *app, AppState *st, const ProjectAPI *a
             rb->color = MUTED_FG;
             ui_tooltip(app, rb, "Zoom out to project root\n%s", v->root);
         } else {
-            rb->flags &= ~UI_DRAW_BACKGROUND;
+            rb->flags &= ~(u32)UI_DRAW_BACKGROUND;
             rb->flags |= UI_BOLD;
             rb->color = LIGHT_FG;
             ui_tooltip(app, rb, "Project root\n%s", v->root);
@@ -2319,7 +2374,7 @@ static PaneHeaderAction treemap_pane(App *app, AppState *st, const ProjectAPI *a
                 cb->color = MUTED_FG;
                 ui_tooltip(app, cb, "Zoom to folder %s", cname);
             } else {
-                cb->flags &= ~UI_DRAW_BACKGROUND;
+                cb->flags &= ~(u32)UI_DRAW_BACKGROUND;
                 cb->flags |= UI_BOLD;
                 cb->color = LIGHT_FG;
                 char cur_path[512];
@@ -2341,7 +2396,7 @@ static PaneHeaderAction treemap_pane(App *app, AppState *st, const ProjectAPI *a
         rb->height = ui_px(24);
         rb->padding = 4;
         rb->flags |= UI_ELLIPSIS | UI_BOLD | UI_ALIGN_LEFT;
-        rb->flags &= ~UI_DRAW_BACKGROUND;
+        rb->flags &= ~(u32)UI_DRAW_BACKGROUND;
         rb->color = LIGHT_FG;
         if (depth > 0) {
             char cur_path[512];
@@ -2393,7 +2448,7 @@ static PaneHeaderAction treemap_pane(App *app, AppState *st, const ProjectAPI *a
         bin_btn->padding = 6;
         bin_btn->flags |= UI_RAISED;
         bin_btn->background = st->hide_binaries ? ACTIVE_BG : EDGE_BG;
-        if (st->hide_binaries) bin_btn->border = (mu_Color){84,142,216,255};
+        if (st->hide_binaries) bin_btn->border = (mu_Color){84, 142, 216, 255};
         bin_btn->color = LIGHT_FG;
         bin_btn->tooltip = st->hide_binaries ? "Binary files hidden\nClick to include binaries in Bytes mode"
                                              : "Binary files shown in Bytes mode\nClick to hide all binaries";
@@ -2410,7 +2465,7 @@ static PaneHeaderAction treemap_pane(App *app, AppState *st, const ProjectAPI *a
         wrap_btn->padding = 6;
         wrap_btn->flags |= UI_RAISED;
         wrap_btn->background = st->hide_wrappers ? ACTIVE_BG : EDGE_BG;
-        if (st->hide_wrappers) wrap_btn->border = (mu_Color){84,142,216,255};
+        if (st->hide_wrappers) wrap_btn->border = (mu_Color){84, 142, 216, 255};
         wrap_btn->color = LIGHT_FG;
         wrap_btn->tooltip = st->hide_wrappers ? "Flat file view (folder wrappers hidden)\nClick to group files in folders"
                                               : "Nested folder frames enabled\nClick to flatten all files";
@@ -2694,12 +2749,18 @@ static PaneHeaderAction treemap_pane(App *app, AppState *st, const ProjectAPI *a
         sb_char(&rb, ' ');
         sb_cstr(&rb, rpath);
         sb_cstr(&rb, "   \xc2\xb7   ");
-        sb_u64(&rb, (u64)in->lines); sb_cstr(&rb, " lines  \xc2\xb7  ");
-        sb_u64(&rb, (u64)in->code_lines); sb_cstr(&rb, " code  \xc2\xb7  ");
-        sb_u64(&rb, (u64)in->statements); sb_cstr(&rb, " stmts  \xc2\xb7  ");
+        sb_u64(&rb, (u64)in->lines);
+        sb_cstr(&rb, " lines  \xc2\xb7  ");
+        sb_u64(&rb, (u64)in->code_lines);
+        sb_cstr(&rb, " code  \xc2\xb7  ");
+        sb_u64(&rb, (u64)in->statements);
+        sb_cstr(&rb, " stmts  \xc2\xb7  ");
         sb_cstr(&rb, btxt);
-        sb_cstr(&rb, " ("); sb_u64(&rb, (u64)(u32)(pct10 / 10)); sb_char(&rb, '.');
-        sb_u64(&rb, (u64)(u32)(pct10 % 10)); sb_cstr(&rb, "%)");
+        sb_cstr(&rb, " (");
+        sb_u64(&rb, (u64)(u32)(pct10 / 10));
+        sb_char(&rb, '.');
+        sb_u64(&rb, (u64)(u32)(pct10 % 10));
+        sb_cstr(&rb, "%)");
         if (in->fan_in > 0 || in->fan_out > 0 || pane_live_color == COLOR_COUPLING) {
             sb_cstr(&rb, "   \xc2\xb7   ");
             sb_u64(&rb, (u64)in->fan_in);
@@ -2837,7 +2898,7 @@ static PaneHeaderAction treemap_pane(App *app, AppState *st, const ProjectAPI *a
         }
         UIWidget *git_badge = ui_label(app, "tm_git_badge", "%s", git_summary);
         git_badge->width = ui_text_size();
-        git_badge->height = ui_px(readout_h);
+        git_badge->height = ui_px((f32)readout_h);
         git_badge->padding = 6;
         git_badge->color = v->git_available ? MUTED_FG : DIM_FG;
     }

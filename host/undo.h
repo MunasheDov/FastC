@@ -3,20 +3,30 @@
  * Blocks are disjoint and sorted by state offset. No addresses on disk. */
 #define UNDO_LIMIT (8u*1024*1024)
 typedef struct { usize offset, size; } UndoBlock;
-static usize undo_length(const u8 *p) { usize n; memcpy(&n,p,sizeof n); return n; }
-static UndoBlock undo_block(const u8 *p) { UndoBlock b; memcpy(&b,p,sizeof b); return b; }
-static void undo_clear(Undo *h) {
-    h->used=h->end=h->cursor=h->owner=0; h->slider=0;
+static usize undo_length(const u8 *p) {
+    usize n;
+    memcpy(&n, p, sizeof n);
+    return n;
 }
-void undo_bind(App *a,void *state,usize size) {
+static UndoBlock undo_block(const u8 *p) {
+    UndoBlock b;
+    memcpy(&b, p, sizeof b);
+    return b;
+}
+static void undo_clear(Undo *h) {
+    h->used=h->end=h->cursor=h->owner=0;
+    h->slider=0;
+}
+void undo_bind(App *a, void *state, usize size) {
     Undo *h=&a->ui->undo;
     if(!state || size!=h->size) undo_clear(h);
-    h->state=state; h->size=state?size:0;
+    h->state=state;
+    h->size=state?size:0;
 }
-static void undo_reserve(Undo *h,usize n) {
+static void undo_reserve(Undo *h, usize n) {
     if(n<=h->capacity) return;
-    h->capacity=Max(n,Min(2*h->capacity+256,2*UNDO_LIMIT));
-    h->data=realloc(h->data,h->capacity);
+    h->capacity=Max(n, Min(2*h->capacity+256, 2*UNDO_LIMIT));
+    h->data=realloc(h->data, h->capacity);
     if(!h->data) abort();
 }
 /* Keep redo intact until there is an actual change. Drop oldest complete
@@ -24,13 +34,14 @@ static void undo_reserve(Undo *h,usize n) {
 void undo_commit(App *a) {
     Undo *h=&a->ui->undo;
     if(!h->state) return;
-    h->owner=0; h->slider=0;
+    h->owner=0;
+    h->slider=0;
     if(h->used==h->end) return;
     usize start=h->cursor, write=start+sizeof(usize);
     for(usize p=h->end+sizeof(usize);p<h->used;) {
         UndoBlock b=undo_block(h->data+p);
-        if(memcmp(h->data+p+sizeof b,h->state+b.offset,b.size)) {
-            memmove(h->data+write,h->data+p,sizeof b+b.size);
+        if(memcmp(h->data+p+sizeof b, h->state+b.offset, b.size)) {
+            memmove(h->data+write, h->data+p, sizeof b+b.size);
             write+=sizeof b+b.size;
         }
         p+=sizeof b+b.size;
@@ -38,53 +49,60 @@ void undo_commit(App *a) {
     h->used=h->end;
     if(write==start+sizeof(usize)) return;
     usize len=write+sizeof(usize)-start;
-    memcpy(h->data+start,&len,sizeof len);
-    memcpy(h->data+write,&len,sizeof len);
+    memcpy(h->data+start, &len, sizeof len);
+    memcpy(h->data+write, &len, sizeof len);
     usize skip=0;
     while(start+len-skip>UNDO_LIMIT) skip+=undo_length(h->data+skip);
     h->used=h->end=h->cursor=start+len-skip;
-    if(skip) memmove(h->data,h->data+skip,h->used);
+    if(skip) memmove(h->data, h->data+skip, h->used);
 }
-static void undo_track(App *a,u64 owner,int slider,void *ptr,usize size) {
+static void undo_track(App *a, u64 owner, int slider, void *ptr, usize size) {
     Undo *h=&a->ui->undo;
     usize off=(usize)ptr-(usize)h->state;
     if(!h->state || !size || off>=h->size || size>h->size-off) return;
     if(h->owner!=owner || slider!=h->slider) undo_commit(a);
-    h->owner=owner; h->slider=slider;
-    usize stop=off+size,p=h->end+sizeof(usize);
+    h->owner=owner;
+    h->slider=slider;
+    usize stop=off+size, p=h->end+sizeof(usize);
     /* Insert only uncovered spans: the first preimage of each byte wins. */
     while(off<stop) {
         usize next=stop;
         if(p<h->used) {
             UndoBlock b=undo_block(h->data+p);
             if(b.offset<=off) {
-                off=Max(off,b.offset+b.size); p+=sizeof b+b.size; continue;
+                off=Max(off, b.offset+b.size);
+                p+=sizeof b+b.size;
+                continue;
             }
-            next=Min(next,b.offset);
+            next=Min(next, b.offset);
         }
-        UndoBlock b={off,next-off};
+        UndoBlock b={off, next-off};
         if(b.size>UNDO_LIMIT || h->used-h->end+sizeof b+b.size+2*sizeof(usize)>UNDO_LIMIT) {
-            undo_clear(h); return;
+            undo_clear(h);
+            return;
         }
         if(h->used==h->end) h->used=p;
         usize bytes=sizeof b+b.size;
-        undo_reserve(h,h->used+bytes+sizeof(usize));
-        memmove(h->data+p+bytes,h->data+p,h->used-p);
-        memcpy(h->data+p,&b,sizeof b);
-        memcpy(h->data+p+sizeof b,h->state+off,b.size);
-        h->used+=bytes; p+=bytes; off=next;
+        undo_reserve(h, h->used+bytes+sizeof(usize));
+        memmove(h->data+p+bytes, h->data+p, h->used-p);
+        memcpy(h->data+p, &b, sizeof b);
+        memcpy(h->data+p+sizeof b, h->state+off, b.size);
+        h->used+=bytes;
+        p+=bytes;
+        off=next;
         usize len=h->used-h->end;
-        memcpy(h->data+h->end,&len,sizeof len);
+        memcpy(h->data+h->end, &len, sizeof len);
     }
 }
-void undo_push(App *a,void *ptr,usize size) { undo_track(a,0,0,ptr,size); }
+void undo_push(App *a, void *ptr, usize size) { undo_track(a, 0, 0, ptr, size); }
 static void undo_shortcuts(App *a) {
     FrameInput *in=&a->input;
-    if(!(in->modifiers&MODIFIER_CTRL) && !key_is_held(in,KEY_CTRL)) return;
-    int y=key_went_down(in,'y');
-    if(!y && !key_went_down(in,'z')) return;
-    int redo=y || (in->modifiers&MODIFIER_SHIFT) || key_is_held(in,KEY_SHIFT);
-    in->text_len=0; a->ui->active=0;
+    if(!(in->modifiers&MODIFIER_CTRL) && !key_is_held(in, KEY_CTRL)) return;
+    int y=key_went_down(in, 'y');
+    if(!y && !key_went_down(in, 'z')) return;
+    int redo=y || (in->modifiers&MODIFIER_SHIFT) || key_is_held(in, KEY_SHIFT);
+    in->text_len=0;
+    a->ui->active=0;
     undo_commit(a);
     Undo *h=&a->ui->undo;
     if(!h->state || (redo?h->cursor==h->end:!h->cursor)) return;
@@ -92,35 +110,41 @@ static void undo_shortcuts(App *a) {
     if(!redo) start-=undo_length(h->data+start-sizeof(usize));
     usize end=start+undo_length(h->data+start);
     for(usize p=start+sizeof(usize);p<end-sizeof(usize);) {
-        UndoBlock b=undo_block(h->data+p); p+=sizeof b;
+        UndoBlock b=undo_block(h->data+p);
+        p+=sizeof b;
         for(usize i=0;i<b.size;i++) {
-            u8 temp=h->data[p+i]; h->data[p+i]=h->state[b.offset+i]; h->state[b.offset+i]=temp;
+            u8 temp=h->data[p+i];
+            h->data[p+i]=h->state[b.offset+i];
+            h->state[b.offset+i]=temp;
         }
         p+=b.size;
     }
     h->cursor=redo?end:start;
 }
 
-typedef struct { u64 magic,size,cursor,end,used,owner,slider; } UndoHeader;
+typedef struct { u64 magic, size, cursor, end, used, owner, slider; } UndoHeader;
 #define UNDO_MAGIC 0x554e444f01ULL
-usize undo_save(App *a,void *dst,usize capacity) {
+usize undo_save(App *a, void *dst, usize capacity) {
     Undo *h=&a->ui->undo;
-    UndoHeader header={UNDO_MAGIC,h->size,h->cursor,h->end,h->used,h->owner,h->slider};
+    UndoHeader header={UNDO_MAGIC, h->size, h->cursor, h->end, h->used, h->owner, h->slider};
     usize n=sizeof header+h->used;
     if(!dst) return n;
     if(capacity<n) return 0;
-    memcpy(dst,&header,sizeof header);
-    if(h->used) memcpy((u8 *)dst+sizeof header,h->data,h->used);
+    memcpy(dst, &header, sizeof header);
+    if(h->used) memcpy((u8 *)dst+sizeof header, h->data, h->used);
     return n;
 }
 /* Validate every boundary before replacing the live history, including the
  * open group (which has no trailing length until committed). */
-int undo_load(App *a,const void *src,usize size) {
+int undo_load(App *a, const void *src, usize size) {
     Undo *h=&a->ui->undo;
-    if(!size && !src) { undo_clear(h); return 1; }
+    if(!size && !src) {
+        undo_clear(h);
+        return 1;
+    }
     UndoHeader v;
     if(!src || size<sizeof v) return 0;
-    memcpy(&v,src,sizeof v);
+    memcpy(&v, src, sizeof v);
     if(v.magic!=UNDO_MAGIC || (h->state && h->size!=v.size) || v.used!=size-sizeof v ||
        v.cursor>v.end || v.end>UNDO_LIMIT || v.used<v.end || v.used-v.end>UNDO_LIMIT-sizeof(usize) ||
        v.slider>1 || (v.slider && !v.owner) || (v.owner && v.used==v.end)) return 0;
@@ -137,14 +161,21 @@ int undo_load(App *a,const void *src,usize size) {
         p+=sizeof(usize);
         while(p<limit) {
             if(limit-p<sizeof(UndoBlock)) return 0;
-            UndoBlock b=undo_block(data+p); p+=sizeof b;
+            UndoBlock b=undo_block(data+p);
+            p+=sizeof b;
             if(!b.size || b.offset<prev || b.offset>=v.size || b.size>v.size-b.offset || b.size>limit-p) return 0;
-            prev=b.offset+b.size; p+=b.size;
+            prev=b.offset+b.size;
+            p+=b.size;
         }
         p=end;
     }
-    undo_reserve(h,v.used+sizeof(usize));
-    if(v.used) memcpy(h->data,data,v.used);
-    h->size=v.size; h->used=v.used; h->end=v.end; h->cursor=v.cursor; h->owner=v.owner; h->slider=(int)v.slider;
+    undo_reserve(h, v.used+sizeof(usize));
+    if(v.used) memcpy(h->data, data, v.used);
+    h->size=v.size;
+    h->used=v.used;
+    h->end=v.end;
+    h->cursor=v.cursor;
+    h->owner=v.owner;
+    h->slider=(int)v.slider;
     return 1;
 }

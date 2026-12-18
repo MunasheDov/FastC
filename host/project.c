@@ -586,7 +586,10 @@ static void measure_file_fd(int fd, const char *name,
                         word_len = 0;
                     }
                     if (c == '(') {
-                        if (for_pending) { for_paren_depth = 1; for_pending = 0; }
+                        if (for_pending) {
+                            for_paren_depth = 1;
+                            for_pending = 0;
+                        }
                         else if (for_paren_depth > 0) for_paren_depth++;
                     } else if (c == ')') {
                         if (for_paren_depth > 0) for_paren_depth--;
@@ -1040,7 +1043,10 @@ static void compute_tree_coupling(ProjectView *view)
             if (target <= 0 || target >= view->tree_count) continue;
             int duplicate = 0;
             for (int r = 0; r < resolved_count; ++r) {
-                if (resolved[r] == target) { duplicate = 1; break; }
+                if (resolved[r] == target) {
+                    duplicate = 1;
+                    break;
+                }
             }
             if (duplicate) continue;
             resolved[resolved_count++] = target;
@@ -1062,7 +1068,10 @@ static void load_persisted_metrics(const char *root)
     if (!root || !*root) return;
     fastc_prof_begin("project_load_metrics_cache");
     ProjectMetricRecord *records = (ProjectMetricRecord *)malloc(sizeof(ProjectMetricRecord) * PROJECT_TREE_MAX);
-    if (!records) { fastc_prof_end(); return; }
+    if (!records) {
+        fastc_prof_end();
+        return;
+    }
     int count = project_store_load_metrics(root, records, PROJECT_TREE_MAX);
     for (int index = 0; index < count; ++index) {
         const ProjectMetricRecord *record = &records[index];
@@ -1079,7 +1088,10 @@ static void save_persisted_metrics(const char *root, const ProjectView *view)
     if (!root || !*root || !view || view->tree_count <= 1) return;
     fastc_prof_begin("project_save_metrics_cache");
     ProjectMetricRecord *records = (ProjectMetricRecord *)malloc(sizeof(ProjectMetricRecord) * (usize)view->tree_count);
-    if (!records) { fastc_prof_end(); return; }
+    if (!records) {
+        fastc_prof_end();
+        return;
+    }
     int count = 0;
     for (int index = 1; index < view->tree_count; ++index) {
         if (view->tree[index].is_dir || !tree_node_keys[index].valid) continue;
@@ -1197,7 +1209,10 @@ static void scan_tree(int allow_async_dispatch)
     next.tree_truncated = 0;
     next.tree_scanning = 0;
     next.tree_names_used = 1;
-    if (!*next.root) { fastc_prof_end(); return; }
+    if (!*next.root) {
+        fastc_prof_end();
+        return;
+    }
 
     next.tree[0] = (ProjectTreeNode){
         .parent = -1,
@@ -1810,7 +1825,10 @@ static void refresh(void)
     /* Keep request diagnostics until the underlying view changes. */
     if (!error && !poll_error && !*next.status) {
         memcpy(next.status, current.status, sizeof next.status);
-        if (!memcmp(&next, &current, sizeof next)) { fastc_prof_end(); return; }
+        if (!memcmp(&next, &current, sizeof next)) {
+            fastc_prof_end();
+            return;
+        }
         memset(next.status, 0, sizeof next.status);
     }
     poll_error = error;
@@ -1941,11 +1959,26 @@ static int parse_preferences_command(const char *arguments, ProjectPreferences *
 
 static int parse_triage_action(const char *action_token, unsigned char *out_status)
 {
-    if (!strcmp(action_token, "accept")) { *out_status = PROJECT_DECISION_ACCEPTED; return 1; }
-    if (!strcmp(action_token, "lock")) { *out_status = PROJECT_DECISION_LOCKED; return 1; }
-    if (!strcmp(action_token, "reject")) { *out_status = PROJECT_DECISION_REJECTED; return 1; }
-    if (!strcmp(action_token, "explain")) { *out_status = PROJECT_DECISION_EXPLAIN; return 1; }
-    if (!strcmp(action_token, "reset")) { *out_status = PROJECT_DECISION_PENDING; return 1; }
+    if (!strcmp(action_token, "accept")) {
+        *out_status = PROJECT_DECISION_ACCEPTED;
+        return 1;
+    }
+    if (!strcmp(action_token, "lock")) {
+        *out_status = PROJECT_DECISION_LOCKED;
+        return 1;
+    }
+    if (!strcmp(action_token, "reject")) {
+        *out_status = PROJECT_DECISION_REJECTED;
+        return 1;
+    }
+    if (!strcmp(action_token, "explain")) {
+        *out_status = PROJECT_DECISION_EXPLAIN;
+        return 1;
+    }
+    if (!strcmp(action_token, "reset")) {
+        *out_status = PROJECT_DECISION_PENDING;
+        return 1;
+    }
     return 0;
 }
 

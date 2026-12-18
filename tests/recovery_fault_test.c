@@ -33,9 +33,13 @@ static int write_all(int fd, const void *buf, usize n) {
     const unsigned char *p = buf;
     while (n > 0) {
         isize r = send(fd, p, n, MSG_NOSIGNAL);
-        if (r < 0) { if (errno == EINTR) continue; return -1; }
+        if (r < 0) {
+            if (errno == EINTR) continue;
+            return -1;
+        }
         if (r == 0) return -1;
-        p += r; n -= (usize)r;
+        p += r;
+        n -= (usize)r;
     }
     return 0;
 }
@@ -44,9 +48,13 @@ static int read_all(int fd, void *buf, usize n) {
     unsigned char *p = buf;
     while (n > 0) {
         isize r = recv(fd, p, n, 0);
-        if (r < 0) { if (errno == EINTR) continue; return -1; }
+        if (r < 0) {
+            if (errno == EINTR) continue;
+            return -1;
+        }
         if (r == 0) return -1;
-        p += r; n -= (usize)r;
+        p += r;
+        n -= (usize)r;
     }
     return 0;
 }
@@ -61,10 +69,14 @@ static int send_msg(int fd, u32 type, const void *data, u32 len) {
 static int recv_msg(int fd, u32 *type, unsigned char **out, u32 *len) {
     u32 hdr[2];
     if (read_all(fd, hdr, sizeof(hdr)) < 0) return -1;
-    *type = hdr[0]; *len = hdr[1];
+    *type = hdr[0];
+    *len = hdr[1];
     unsigned char *buf = malloc((usize)hdr[1] + 1);
     if (!buf) return -1;
-    if (hdr[1] && read_all(fd, buf, hdr[1]) < 0) { free(buf); return -1; }
+    if (hdr[1] && read_all(fd, buf, hdr[1]) < 0) {
+        free(buf);
+        return -1;
+    }
     buf[hdr[1]] = 0;
     *out = buf;
     return 0;
@@ -113,7 +125,8 @@ static int compile_demo_module(void) {
 
 static void expect_restore_err(int sock, const void *payload, u32 len, const char *prefix) {
     assert(send_msg(sock, GMSG_RESTORE, payload, len) == 0);
-    u32 t = 0, l = 0; unsigned char *pl = NULL;
+    u32 t = 0, l = 0;
+    unsigned char *pl = NULL;
     assert(recv_msg(sock, &t, &pl, &l) == 0);
     assert(t == GMSG_REPLY && strncmp((char *)pl, prefix, strlen(prefix)) == 0);
     free(pl);
@@ -129,7 +142,8 @@ int main(void) {
     pid_t pid = fork();
     assert(pid >= 0);
     if (pid == 0) {
-        close(sv[0]); close(mod_fd);
+        close(sv[0]);
+        close(mod_fd);
         char fda[32], mfda[32];
         snprintf(fda, sizeof(fda), "%d", sv[1]);
         snprintf(mfda, sizeof(mfda), "%d", mfd);
@@ -144,16 +158,19 @@ int main(void) {
     assert(send_sealed_fd(sv[0], mod_fd) == 0);
     close(mod_fd);
 
-    u32 t = 0, l = 0; unsigned char *pl = NULL;
+    u32 t = 0, l = 0;
+    unsigned char *pl = NULL;
     assert(recv_msg(sv[0], &t, &pl, &l) == 0);
     assert(t == GMSG_STATUS && strncmp((char *)pl, "COMPILE_OK gen=1", 16) == 0);
     free(pl);
 
     /* Step one frame with distinctive input state and verify snapshot prev_input. */
     FrameInput in = {0};
-    in.screen_w = 800; in.screen_h = 600;
+    in.screen_w = 800;
+    in.screen_h = 600;
     in.dt = 0.025f;
-    in.mouse_x = 123.5f; in.mouse_y = 45.25f;
+    in.mouse_x = 123.5f;
+    in.mouse_y = 45.25f;
     in.keys_held['k' >> 5] |= (1u << ('k' & 31));
     assert(send_msg(sv[0], GMSG_PREFILL, &in, (u32)sizeof(in)) == 0);
     assert(send_msg(sv[0], GMSG_STEP, NULL, 0) == 0);
@@ -162,7 +179,8 @@ int main(void) {
     free(pl);
 
     assert(send_msg(sv[0], GMSG_SNAPSHOT, NULL, 0) == 0);
-    unsigned char *snap = NULL; u32 snap_len = 0;
+    unsigned char *snap = NULL;
+    u32 snap_len = 0;
     assert(recv_msg(sv[0], &t, &snap, &snap_len) == 0);
     assert(t == GMSG_STATE_BLOB && snap_len > sizeof(GuestSnapshotHeader));
 
@@ -213,8 +231,10 @@ int main(void) {
     assert(send_msg(sv[0], GMSG_SHUTDOWN, NULL, 0) == 0);
     int st = 0;
     assert(waitpid(pid, &st, 0) == pid && WIFEXITED(st) && WEXITSTATUS(st) == 0);
-    free(bad); free(snap);
-    close(sv[0]); close(mfd);
+    free(bad);
+    free(snap);
+    close(sv[0]);
+    close(mfd);
     puts("recovery fault-injection: PASS");
     return 0;
 }

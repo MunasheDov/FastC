@@ -29,7 +29,7 @@ void draw(App *app, AppState *state) {
     ui_begin(app, actions);
 
     /* Scoped defaults apply to widgets built here, not the row itself. */
-    ui_push_size(app, ui_px(button_width), ui_px(32));
+    ui_push_size(app, ui_px((f32)button_width), ui_px(32));
 
     if (ui_signal(app, ui_button(app, "increment", "+ Increment")).pressed) {
         undo_push(app, &state->counter, sizeof(state->counter));

@@ -55,7 +55,11 @@ void plugin_setup(AppState *state, const HostAPI *host) {
 }
 
 void plugin_draw_pane(AppState *state, App *app, i32 x, i32 y, i32 w, i32 h, i32 hovered, i32 locked) {
-    (void)x; (void)y; (void)w; (void)h; (void)hovered;
+    (void)x;
+    (void)y;
+    (void)w;
+    (void)h;
+    (void)hovered;
     if (!state || !app) return;
 
     const RecorderAPI *rec = (app->host && app->host->recorder) ? app->host->recorder : NULL;
@@ -78,7 +82,7 @@ void plugin_draw_pane(AppState *state, App *app, i32 x, i32 y, i32 w, i32 h, i32
     /* 1. Action row: Record / Stop + FPS selector. */
     UIWidget *controls = ui_row(app, "rec_ctrl");
     rec_style(controls, 0, 28, 0, panel_bg);
-    controls->flags &= ~UI_DRAW_BACKGROUND;
+    controls->flags &= ~(u32)UI_DRAW_BACKGROUND;
     controls->gap = 8;
     ui_begin(app, controls);
 
@@ -103,7 +107,7 @@ void plugin_draw_pane(AppState *state, App *app, i32 x, i32 y, i32 w, i32 h, i32
     /* 2. Output file path preset row. */
     UIWidget *path_row = ui_row(app, "rec_path_row");
     rec_style(path_row, 0, 26, 0, panel_bg);
-    path_row->flags &= ~UI_DRAW_BACKGROUND;
+    path_row->flags &= ~(u32)UI_DRAW_BACKGROUND;
     path_row->gap = 8;
     ui_begin(app, path_row);
 

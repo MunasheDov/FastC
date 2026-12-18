@@ -8,7 +8,10 @@
 static f32 fast_log2_pos(f32 value) {
     if (value <= 1.0f) return 0.0f;
     f32 result = 0.0f;
-    while (value >= 2.0f) { value *= 0.5f; result += 1.0f; }
+    while (value >= 2.0f) {
+        value *= 0.5f;
+        result += 1.0f;
+    }
     f32 frac = value - 1.0f;
     return result + frac * (1.442695f - 0.5f * frac);
 }
@@ -209,8 +212,9 @@ void plugin_draw_pane(AppState *state, App *app, int pane_x, int pane_y,
     int plot_w = Max(1, width - 68);
     int plot_h = Max(1, height - 28 - 52);
     int best_node = -1;
-    if (!locked && hovered && app->input.mouse_x >= plot_x - 8 && app->input.mouse_x <= plot_x + plot_w + 8 &&
-        app->input.mouse_y >= plot_y - 8 && app->input.mouse_y <= plot_y + plot_h + 8) {
+    if (!locked && hovered &&
+        app->input.mouse_x >= (f32)(plot_x - 8) && app->input.mouse_x <= (f32)(plot_x + plot_w + 8) &&
+        app->input.mouse_y >= (f32)(plot_y - 8) && app->input.mouse_y <= (f32)(plot_y + plot_h + 8)) {
         f32 max_log_lines = 4.0f;
         f32 max_y = 1.0f;
         for (int index = 1; index < view->tree_count; ++index) {
@@ -233,7 +237,10 @@ void plugin_draw_pane(AppState *state, App *app, int pane_x, int pane_y,
             f32 dx = app->input.mouse_x - px;
             f32 dy = app->input.mouse_y - py;
             f32 d2 = dx * dx + dy * dy;
-            if (d2 < best_d2) { best_d2 = d2; best_node = index; }
+            if (d2 < best_d2) {
+                best_d2 = d2;
+                best_node = index;
+            }
         }
     }
     state->hovered_node = best_node;

@@ -51,7 +51,9 @@ static i32 wasm_audio_push(const f32 *samples, i32 frames, i32 channels) {
 }
 
 static i32 wasm_audio_tone(f32 freq, i32 ms, f32 vol) {
-    (void)freq; (void)ms; (void)vol;
+    (void)freq;
+    (void)ms;
+    (void)vol;
     return 0; /* tone generation lives in the JS host bridge (v1) */
 }
 
@@ -187,7 +189,9 @@ int fastc_frame_wasm(float dt_ms) {
     /* arenas: rewind by reconstructing from base/cap */
     FrameOutput out = app_step(g_state, g_arena, g_ds, in, prev);
     if (out.did_draw) {
-        Vec2 mp; mp.x = in.mouse_x; mp.y = in.mouse_y;
+        Vec2 mp;
+        mp.x = in.mouse_x;
+        mp.y = in.mouse_y;
         backend_present(g_ds, &out, mp, g_rt.win_w, g_rt.win_h);
     }
     g_rt.prev_input = in;

@@ -194,60 +194,63 @@ static int source_row_for_byte(int byte_off, int columns) {
 static int find_bar(App *app, AppState *st, const ProjectView *v, int width, int columns, int rows) {
     char *q = (char *)st->query;
     int n = (int)cstring8_length(q), len = rows ? (int)v->length : 0;
-    int ctrl = key_is_held(&app->input,KEY_CTRL);
+    int ctrl = key_is_held(&app->input, KEY_CTRL);
     if (!st->modal && st->source_focus) {
-        if (ctrl && pressed(app,'a')) st->find_all = 1;
-        int bytes = Min(app->input.text_len,(u32)HOST_TEXT_INPUT_MAX);
-        int erase = pressed(app,KEY_BACKSPACE);
+        if (ctrl && pressed(app, 'a')) st->find_all = 1;
+        int bytes = (int)Min(app->input.text_len, (u32)HOST_TEXT_INPUT_MAX);
+        int erase = pressed(app, KEY_BACKSPACE);
         if (bytes || (erase && n)) {
-            undo_push(app,q,sizeof(st->query));
+            undo_push(app, q, sizeof(st->query));
             if (st->find_all) n = 0;
-            else if (erase) n = modal_utf8_step(q,n,-1);
+            else if (erase) n = modal_utf8_step(q, n,-1);
             st->find_all = 0;
             for (int i = 0; i < bytes && n < 255;) {
                 u8 c = app->input.text[i];
                 int size = c >= 240 ? 4 : c >= 224 ? 3 : c >= 192 ? 2 : 1;
                 if (i+size > bytes || n+size > 255) break;
-                if (c >= 32) { MemoryMove(q+n,app->input.text+i,size); n += size; }
+                if (c >= 32) {
+                    MemoryMove(q + n, app->input.text + i, (usize)size);
+                    n += size;
+                }
                 i += size;
             }
             q[n] = 0;
             undo_commit(app);
         }
     }
-    band(app,"find",Header,3);
-    UIWidget *field = ui_button(app,"query","Find: %s|",q);
+    band(app, "find", Header, 3);
+    UIWidget *field = ui_button(app, "query", "Find: %s|", q);
     field->flags |= UI_ALIGN_LEFT | UI_ELLIPSIS;
     field->tooltip = "Type to search in file\nEnter: next  ·  Shift+Enter: previous  ·  Esc: close";
-    if (action(app,field,0,st->find_all,st->modal)) st->find_all = st->source_focus = 1;
+    if (action(app, field, 0, st->find_all, st->modal)) st->find_all = st->source_focus = 1;
     int compact = width < 280;
-    UIWidget *prev_btn = ui_button(app,"prev",compact ? "" : "Prev");
+    UIWidget *prev_btn = ui_button(app, "prev", compact ? "" : "Prev");
     if (compact) prev_btn->icon = UI_ICON_CHEVRON_LEFT;
     prev_btn->tooltip = "Previous match (Shift+Enter)";
-    int prev = action(app,prev_btn,compact ? 26 : 48,0,st->modal);
-    UIWidget *next_btn = ui_button(app,"next",compact ? "" : "Next");
+    int prev = action(app, prev_btn, compact ? 26 : 48, 0, st->modal);
+    UIWidget *next_btn = ui_button(app, "next", compact ? "" : "Next");
     if (compact) next_btn->icon = UI_ICON_CHEVRON_RIGHT;
     next_btn->tooltip = "Next match (Enter)";
-    int next = action(app,next_btn,compact ? 26 : 48,0,st->modal);
-    UIWidget *close_btn = ui_button(app,"close","");
+    int next = action(app, next_btn, compact ? 26 : 48, 0, st->modal);
+    UIWidget *close_btn = ui_button(app, "close", "");
     close_btn->icon = UI_ICON_CLOSE;
     close_btn->tooltip = "Close find bar (Esc)";
-    int close = action(app,close_btn,26,0,st->modal);
+    int close = action(app, close_btn, 26, 0, st->modal);
     ui_end(app);
     if (st->modal) return -1;
-    if (close || pressed(app,KEY_ESCAPE)) st->finding = 0;
-    if (st->source_focus && pressed(app,KEY_ENTER)) {
-        if (key_is_held(&app->input,KEY_SHIFT)) prev = 1;
+    if (close || pressed(app, KEY_ESCAPE)) st->finding = 0;
+    if (st->source_focus && pressed(app, KEY_ENTER)) {
+        if (key_is_held(&app->input, KEY_SHIFT)) prev = 1;
         else next = 1;
     }
-    int changed = (ctrl && pressed(app,'f')) || !cstr_match(q,(char *)st->last_query);
+    int changed = (ctrl && pressed(app, 'f')) || !cstr_match(q, (char *)st->last_query);
     if (!changed && !prev && !next) return -1;
-    MemoryMove(st->last_query,q,sizeof(st->query));
-    int start = changed ? 0 : prev ? Min(st->anchor,st->caret)-1 : Max(st->anchor,st->caret);
+    MemoryMove(st->last_query, q, sizeof(st->query));
+    int start = changed ? 0 : prev ? Min(st->anchor, st->caret)-1 : Max(st->anchor, st->caret);
     st->anchor = st->caret = 0;
     for (int i = 0; n && i < len; ++i) {
         int at = (start+len+(prev ? -i : i))%len;
-        if (at+n > len || !MemoryMatch(v->source+at,q,n)) continue;
+        if (at + n > len || !MemoryMatch(v->source + at, q, (usize)n)) continue;
         st->anchor = at;
         st->caret = at+n;
         return source_row_for_byte(at, columns);
@@ -279,14 +282,20 @@ static int g_src_last_digits[PANE_MAX];
 static void source_custom_draw(App *app, mu_Rect bounds, void *data) {
     prof_begin("source_rows");
     const SourceDrawCtx *d = (const SourceDrawCtx *)data;
-    if (!d || !d->view || bounds.w <= 0 || bounds.h <= 0) { prof_end(); return; }
+    if (!d || !d->view || bounds.w <= 0 || bounds.h <= 0) {
+        prof_end();
+        return;
+    }
 
     app_rect(app, (f32)bounds.x, (f32)bounds.y, (f32)bounds.w, (f32)bounds.h, SUNKEN_BG);
     if (d->gutter > 0) {
         app_rect(app, (f32)bounds.x, (f32)bounds.y, (f32)d->gutter, (f32)bounds.h, (mu_Color){18, 22, 29, 255});
         app_rect(app, (f32)(bounds.x + d->gutter - 1), (f32)bounds.y, 1.0f, (f32)bounds.h, (mu_Color){38, 45, 56, 255});
     }
-    if (d->total <= 0) { prof_end(); return; }
+    if (d->total <= 0) {
+        prof_end();
+        return;
+    }
 
     int rows = Min(128, (bounds.h - SourceTopPad + d->shift + Pitch - 1) / Pitch);
     int th = (int)app->text.size;
@@ -305,8 +314,8 @@ static void source_custom_draw(App *app, mu_Rect bounds, void *data) {
             while (a < cells && d->len - map[a] < d->lo) ++a;
             while (b < cells && d->len - map[b] < d->hi) ++b;
             if (a < b) {
-                f32 rx = (f32)text_origin_x + (f32)((int)(a * d->cell));
-                f32 rw = (f32)((int)(b * d->cell + 0.5f) - (int)(a * d->cell));
+                f32 rx = (f32)text_origin_x + (f32)((int)((f32)a * d->cell));
+                f32 rw = (f32)((int)((f32)b * d->cell + 0.5f) - (int)((f32)a * d->cell));
                 f32 ry = (f32)(bounds.y + SourceTopPad + i * Pitch - d->shift);
                 if (rw < 1.0f) rw = 1.0f;
                 app_rect(app, rx, ry, rw, (f32)Pitch, ACTIVE_BG);
@@ -367,7 +376,7 @@ static void source_custom_draw(App *app, mu_Rect bounds, void *data) {
             }
             int blen = bpos[run_end] - bpos[c];
             if (blen > 0) {
-                f32 tx = (f32)(text_origin_x + (int)(c * d->cell));
+                f32 tx = (f32)(text_origin_x + (int)((f32)c * d->cell));
                 mu_Color col = sel ? (mu_Color){244, 248, 255, 255} : tok_color(kind);
                 app_text(app, tx, ry, no_clip, col, UI_MONO, "%.*s", blen, text + bpos[c]);
             }
@@ -412,12 +421,12 @@ static PaneHeaderAction source(App *app, AppState *st, const ProjectView *v,
     } else {
         pane_header_begin(app, st, pane_index, width, locked);
         UIWidget *file = len
-            ? ui_label(app,"file"," %s  \xc2\xb7  %d tok (%d kw, %d id, %d num, %d str, %d cmt, %d pp)",
+            ? ui_label(app, "file", " %s  \xc2\xb7  %d tok (%d kw, %d id, %d num, %d str, %d cmt, %d pp)",
                        v->selected, st->tok_total, st->tok_keywords, st->tok_idents,
                        st->tok_numbers, st->tok_strings, st->tok_comments, st->tok_preproc)
-            : ui_label(app,"file"," Select a file to inspect");
+            : ui_label(app, "file", " Select a file to inspect");
         style(file, 0, 24, 6, CHROME_BG);
-        file->flags &= ~UI_DRAW_BACKGROUND;
+        file->flags &= ~(u32)UI_DRAW_BACKGROUND;
         file->flags |= UI_ELLIPSIS | UI_BOLD;
         file->color = len ? LIGHT_FG : MUTED_FG;
         if (len) {
@@ -449,21 +458,21 @@ static PaneHeaderAction source(App *app, AppState *st, const ProjectView *v,
     int y = (int)app->input.mouse_y - (top + SourceTopPad);
     int pos = st->source_offset * Pitch + (int)st->source_px;
     if (!locked) {
-        int page = pressed(app,KEY_PAGEDOWN)-pressed(app,KEY_PAGEUP);
-        int line = st->source_focus ? pressed(app,KEY_DOWN)-pressed(app,KEY_UP) : 0;
-        int home = pressed(app,KEY_HOME), last = pressed(app,KEY_END);
+        int page = pressed(app, KEY_PAGEDOWN)-pressed(app, KEY_PAGEUP);
+        int line = st->source_focus ? pressed(app, KEY_DOWN)-pressed(app, KEY_UP) : 0;
+        int home = pressed(app, KEY_HOME), last = pressed(app, KEY_END);
         if (match >= 0 || home || last || page || line || st->drag == SelectDrag) {
-            pos += (page*Max(1,content_view/Pitch-1)+line)*Pitch;
+            pos += (page*Max(1, content_view/Pitch-1)+line)*Pitch;
             if (home || last) pos = home ? 0 : total*Pitch;
-            if (match >= 0) pos = Max(0,match-content_view/Pitch/2)*Pitch;
+            if (match >= 0) pos = Max(0, match-content_view/Pitch/2)*Pitch;
             if (st->drag == SelectDrag) pos += y < 0 ? -Pitch : y >= content_view ? Pitch : 0;
             st->source_offset = pos/Pitch;
             st->source_px = (float)(pos%Pitch);
             st->source_velocity = 0;
         }
     }
-    Thumb thumb = scroll(app,st,SourceDrag,right,top,viewport,total*Pitch + SourceTopPad,Pitch,hovered,
-                         &st->source_offset,&st->source_px,&st->source_velocity);
+    Thumb thumb = scroll(app, st, SourceDrag, right, top, viewport, total*Pitch + SourceTopPad, Pitch, hovered,
+                         &st->source_offset, &st->source_px, &st->source_velocity);
     int shift = (int)st->source_px;
     int first = st->source_offset;
 
@@ -487,15 +496,16 @@ static PaneHeaderAction source(App *app, AppState *st, const ProjectView *v,
                 }
                 int total_px = total * Pitch + SourceTopPad;
                 int max_px = Max(0, total_px - viewport);
-                float cur_px = Clamp(0.0f, st->source_offset * Pitch + st->source_px, (float)max_px);
+                f32 cur_px = Clamp(0.0f, (f32)(st->source_offset * Pitch) + st->source_px, (f32)max_px);
                 st->source_offset = (int)cur_px / Pitch;
-                st->source_px = cur_px - st->source_offset * Pitch;
+                st->source_px = cur_px - (f32)(st->source_offset * Pitch);
                 shift = (int)st->source_px;
                 first = st->source_offset;
-                int size = max_px ? Min(viewport, Max(28, (int)((float)viewport * viewport / total_px))) : viewport;
+                int raw_sz = max_px ? (int)((f32)viewport * (f32)viewport / (f32)total_px) : viewport;
+                int size = max_px ? Min(viewport, Max(28, raw_sz)) : viewport;
                 int travel = viewport - size;
                 thumb.size = size;
-                thumb.top = max_px ? (int)(travel * cur_px / max_px + 0.5f) : 0;
+                thumb.top = max_px ? (int)((f32)travel * cur_px / (f32)max_px + 0.5f) : 0;
 
                 /* Prevent 2-cycle flicker when shrinking digits unwraps a larger line into view. */
                 visible_rows = Max(1, (content_view + shift + Pitch - 1) / Pitch);
@@ -514,15 +524,15 @@ static PaneHeaderAction source(App *app, AppState *st, const ProjectView *v,
     }
 
     int draw_slot = Clamp(0, pane_index, PANE_MAX - 1);
-    UIWidget *body = ui_row(app,"workspace");
-    style(body,0,0,0,SUNKEN_BG);
-    ui_begin(app,body);
-    UIWidget *canvas = ui_column(app,"lines");
+    UIWidget *body = ui_row(app, "workspace");
+    style(body, 0, 0, 0, SUNKEN_BG);
+    ui_begin(app, body);
+    UIWidget *canvas = ui_column(app, "lines");
     canvas->width = canvas->height = ui_fill();
     canvas->flags |= UI_INTERACTIVE;
     canvas->custom_draw = source_custom_draw;
     canvas->draw_data = &g_src_draw[draw_slot];
-    scrollbar(app,thumb);
+    scrollbar(app, thumb);
     ui_end(app);
 
     int canvas_hov = !locked && hovered && g_pane_overflow_open < 0 && ui_signal(app, canvas).hovered;
@@ -536,21 +546,24 @@ static PaneHeaderAction source(App *app, AppState *st, const ProjectView *v,
         int row = first + (Clamp(0, y, content_view - 1) + shift) / Pitch;
         int at = len;
         if (row < total) {
-            SourceCursor hit = source_seek(row,columns);
-            int cells = source_row(&hit,columns,0,map);
-            at -= map[Clamp(0,(int)(x/cell+.5f),cells)];
+            SourceCursor hit = source_seek(row, columns);
+            int cells = source_row(&hit, columns, 0, map);
+            at -= map[Clamp(0, (int)((f32)x / cell + 0.5f), cells)];
         }
-        if (mouse_button_went_down(&app->input,MOUSE_BUTTON_LEFT)) st->anchor = at;
+        if (mouse_button_went_down(&app->input, MOUSE_BUTTON_LEFT)) st->anchor = at;
         st->caret = at;
     }
-    if (!locked && st->source_focus && key_is_held(&app->input,KEY_CTRL)) {
-        if (!st->finding && pressed(app,'a')) { st->anchor = 0; st->caret = len; }
+    if (!locked && st->source_focus && key_is_held(&app->input, KEY_CTRL)) {
+        if (!st->finding && pressed(app, 'a')) {
+            st->anchor = 0;
+            st->caret = len;
+        }
     }
-    int lo = Min(st->anchor,st->caret), hi = Max(st->anchor,st->caret);
-    if (!locked && st->source_focus && key_is_held(&app->input,KEY_CTRL) && pressed(app,'c') &&
+    int lo = Min(st->anchor, st->caret), hi = Max(st->anchor, st->caret);
+    if (!locked && st->source_focus && key_is_held(&app->input, KEY_CTRL) && pressed(app, 'c') &&
         lo >= 0 && hi <= len && hi > lo && app->host->set_clipboard) {
         static char text[PROJECT_SOURCE_MAX+1];
-        MemoryMove(text,v->source+lo,hi-lo);
+        MemoryMove(text, v->source + lo, (usize)(hi - lo));
         text[hi-lo] = 0;
         app->host->set_clipboard(text);
     }

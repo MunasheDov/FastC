@@ -99,13 +99,19 @@ static int graph_is_hidden_in_treemap(const ProjectView *view, const char *serie
         if (slen == hlen) {
             int same = 1;
             for (u64 k = 0; k < hlen; ++k) {
-                if (series_name[k] != hp[k]) { same = 0; break; }
+                if (series_name[k] != hp[k]) {
+                    same = 0;
+                    break;
+                }
             }
             if (same) return 1;
         } else if (slen > hlen && series_name[hlen] == '/') {
             int same = 1;
             for (u64 k = 0; k < hlen; ++k) {
-                if (series_name[k] != hp[k]) { same = 0; break; }
+                if (series_name[k] != hp[k]) {
+                    same = 0;
+                    break;
+                }
             }
             if (same) return 1;
         }
@@ -370,7 +376,10 @@ static int graph_find_nearest_point(const GraphDrawData *ctx, f32 frac) {
     for (int i = 0; i < ctx->point_count; ++i) {
         f32 fx = graph_point_x_fraction(ctx, i);
         f32 d = fx >= frac ? (fx - frac) : (frac - fx);
-        if (d < best_d) { best_d = d; best = i; }
+        if (d < best_d) {
+            best_d = d;
+            best = i;
+        }
     }
     return best;
 }
@@ -583,8 +592,12 @@ static void graph_draw_layered(App *app, mu_Rect bounds, const GraphDrawData *ct
         for (int i = 0; i < lbl_n; ++i) {
             for (int j = i + 1; j < lbl_n; ++j) {
                 if (lbl_y[j] < lbl_y[i]) {
-                    int ty = lbl_y[i]; lbl_y[i] = lbl_y[j]; lbl_y[j] = ty;
-                    int ti = lbl_idx[i]; lbl_idx[i] = lbl_idx[j]; lbl_idx[j] = ti;
+                    int ty = lbl_y[i];
+                    lbl_y[i] = lbl_y[j];
+                    lbl_y[j] = ty;
+                    int ti = lbl_idx[i];
+                    lbl_idx[i] = lbl_idx[j];
+                    lbl_idx[j] = ti;
                 }
             }
         }
@@ -1027,7 +1040,10 @@ void plugin_draw_pane(AppState *state, App *app, i32 x, i32 y, i32 w, i32 h, i32
                 int cy = canvas_y + 8 - state->scroll_px;
                 for (int s = 0; s < g_graph.strip_count; ++s) {
                     int sh = g_graph.strips[s].is_hero ? 64 : 36;
-                    if (my >= cy && my < cy + sh) { hover_strip = s; break; }
+                    if (my >= cy && my < cy + sh) {
+                        hover_strip = s;
+                        break;
+                    }
                     cy += sh + (g_graph.strips[s].is_hero ? 10 : 5);
                 }
             }

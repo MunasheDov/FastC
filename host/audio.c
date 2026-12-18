@@ -57,7 +57,10 @@ static void audio_analyze(void) {
     double peak = 0.0;
     u64 total = g_audio.frames_pushed;
     u64 avail = total < AUDIO_RING_FRAMES ? total : AUDIO_RING_FRAMES;
-    if (avail == 0) { memset(g_audio.spectrum, 0, sizeof(g_audio.spectrum)); return; }
+    if (avail == 0) {
+        memset(g_audio.spectrum, 0, sizeof(g_audio.spectrum));
+        return;
+    }
     u64 start = g_audio.ring_pos >= avail ? g_audio.ring_pos - avail : 0;
     /* RMS/peak over available window (mono mixdown). */
     for (u64 i = start; i < start + avail; i++) {
@@ -105,10 +108,22 @@ static void audio_capture_push(const f32 *samples, i32 frames, i32 channels) {
         f32 l = 0.0f, r = 0.0f;
         if (channels >= 1) l = samples[i * channels + 0];
         r = channels >= 2 ? samples[i * channels + 1] : l;
-        if (l > 1.0f) { l = 1.0f; g_audio.clips++; }
-        if (l < -1.0f) { l = -1.0f; g_audio.clips++; }
-        if (r > 1.0f) { r = 1.0f; g_audio.clips++; }
-        if (r < -1.0f) { r = -1.0f; g_audio.clips++; }
+        if (l > 1.0f) {
+            l = 1.0f;
+            g_audio.clips++;
+        }
+        if (l < -1.0f) {
+            l = -1.0f;
+            g_audio.clips++;
+        }
+        if (r > 1.0f) {
+            r = 1.0f;
+            g_audio.clips++;
+        }
+        if (r < -1.0f) {
+            r = -1.0f;
+            g_audio.clips++;
+        }
         u64 pos = g_audio.ring_pos % AUDIO_RING_FRAMES;
         g_audio.ring[pos * HOST_AUDIO_CHANNELS + 0] = l;
         g_audio.ring[pos * HOST_AUDIO_CHANNELS + 1] = r;
@@ -179,7 +194,11 @@ static void audio_backend_write(const f32 *samples, i32 frames) {
 }
 
 static void audio_backend_close(void) {
-    if (g_alsa) { snd_pcm_drain(g_alsa); snd_pcm_close(g_alsa); g_alsa = NULL; }
+    if (g_alsa) {
+        snd_pcm_drain(g_alsa);
+        snd_pcm_close(g_alsa);
+        g_alsa = NULL;
+    }
 }
 #elif defined(_WIN32)
 #define AUDIO_BACKEND_WASAPI 1
@@ -189,7 +208,8 @@ static void audio_backend_close(void) {
    Cross-compiles warning-free under mingw-w64. */
 static int wasapi_open(void) { return 0; }
 static void audio_backend_write(const f32 *samples, i32 frames) {
-    (void)samples; (void)frames;
+    (void)samples;
+    (void)frames;
 }
 static void audio_backend_close(void) {}
 #elif defined(__wasm32__)
@@ -198,7 +218,10 @@ static void audio_backend_close(void) {}
    AudioWorklet). Native clang --target=wasm32 builds analysis-only; the
    real output path is provided by the wasm shell's JS (see docs). */
 static int wasm_open(void) { return 0; }
-static void audio_backend_write(const f32 *s, i32 f) { (void)s; (void)f; }
+static void audio_backend_write(const f32 *s, i32 f) {
+    (void)s;
+    (void)f;
+}
 static void audio_backend_close(void) {}
 #else
 #define AUDIO_BACKEND_NULL 1
@@ -223,16 +246,25 @@ int audio_init(void) {
     const char *force = getenv("FASTC_AUDIO");
 #if defined(AUDIO_BACKEND_LINUX)
     if (!force || strcmp(force, "alsa") == 0) {
-        if (alsa_open()) { ok = 1; bid = 1; }
+        if (alsa_open()) {
+            ok = 1;
+            bid = 1;
+        }
     }
     if (!ok && (!force || strcmp(force, "null") != 0)) {
         /* PulseAudio fallback is intentionally NOT linked in v1: ALSA
            default route covers PipeWire/Pulse systems. Documented. */
     }
 #elif defined(AUDIO_BACKEND_WASAPI)
-    if (wasapi_open()) { ok = 1; bid = 3; }
+    if (wasapi_open()) {
+        ok = 1;
+        bid = 3;
+    }
 #elif defined(AUDIO_BACKEND_WASM)
-    if (wasm_open()) { ok = 1; bid = 4; }
+    if (wasm_open()) {
+        ok = 1;
+        bid = 4;
+    }
 #endif
     (void)force;
     g_audio.backend_id = ok ? bid : 5;
@@ -248,8 +280,10 @@ void audio_shutdown(void) {
 #elif defined(AUDIO_BACKEND_WASM)
     audio_backend_close();
 #endif
-    free(g_audio.ring); g_audio.ring = NULL;
-    free(g_audio.queue); g_audio.queue = NULL;
+    free(g_audio.ring);
+    g_audio.ring = NULL;
+    free(g_audio.queue);
+    g_audio.queue = NULL;
     g_audio.started = 0;
 }
 

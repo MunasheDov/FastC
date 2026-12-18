@@ -85,7 +85,10 @@ static u64 sc_strlen(const char *s) {
 static int sc_strcmp(const char *a, const char *b) {
     if (!a) a = "";
     if (!b) b = "";
-    while (*a && *a == *b) { a++; b++; }
+    while (*a && *a == *b) {
+        a++;
+        b++;
+    }
     return (int)(u8)*a - (int)(u8)*b;
 }
 
@@ -172,9 +175,15 @@ static int sc_contains_word(const char *hay, u64 hay_len, const char *word) {
 
 static void sc_copy(char *dst, u64 cap, const char *src) {
     if (!dst || cap == 0) return;
-    if (!src) { dst[0] = '\0'; return; }
+    if (!src) {
+        dst[0] = '\0';
+        return;
+    }
     u64 i = 0;
-    while (src[i] && i + 1 < cap) { dst[i] = src[i]; i++; }
+    while (src[i] && i + 1 < cap) {
+        dst[i] = src[i];
+        i++;
+    }
     dst[i] = '\0';
 }
 
@@ -227,7 +236,11 @@ static void sc_strip_strings(const char *line, u64 len, char *out, u64 cap) {
     int in_dq = 0, in_sq = 0, esc = 0;
     for (u64 i = 0; i < len && w + 1 < cap; ++i) {
         char c = line[i];
-        if (esc) { esc = 0; out[w++] = ' '; continue; }
+        if (esc) {
+            esc = 0;
+            out[w++] = ' ';
+            continue;
+        }
         if (in_dq) {
             if (c == '\\') esc = 1;
             else if (c == '"') in_dq = 0;
@@ -240,8 +253,16 @@ static void sc_strip_strings(const char *line, u64 len, char *out, u64 cap) {
             out[w++] = ' ';
             continue;
         }
-        if (c == '"') { in_dq = 1; out[w++] = ' '; continue; }
-        if (c == '\'') { in_sq = 1; out[w++] = ' '; continue; }
+        if (c == '"') {
+            in_dq = 1;
+            out[w++] = ' ';
+            continue;
+        }
+        if (c == '\'') {
+            in_sq = 1;
+            out[w++] = ' ';
+            continue;
+        }
         if (c == '/' && i + 1 < len && line[i + 1] == '/') break;
         out[w++] = c;
     }
@@ -385,7 +406,10 @@ static int sc_is_pure_const_expr(const char *val) {
     int has_digit = 0;
     for (const char *p = val; *p; ++p) {
         char c = *p;
-        if (sc_is_digit(c)) { has_digit = 1; continue; }
+        if (sc_is_digit(c)) {
+            has_digit = 1;
+            continue;
+        }
         if (c == ' ' || c == '\t' || c == '(' || c == ')' || c == '+' || c == '-' ||
             c == '*' || c == '/' || c == '<' || c == '>' || c == '|' || c == '&' ||
             c == '~' || c == 'x' || c == 'X' || c == 'u' || c == 'U' || c == 'l' ||
@@ -447,7 +471,10 @@ static int sc_extract_const(const char *line, u64 len, char *out_name, u64 name_
         if (pos >= len) return 0;
         u64 ve = len;
         for (u64 k = pos; k + 1 < ve; ++k) {
-            if (line[k] == '/' && (line[k + 1] == '/' || line[k + 1] == '*')) { ve = k; break; }
+            if (line[k] == '/' && (line[k + 1] == '/' || line[k + 1] == '*')) {
+                ve = k;
+                break;
+            }
         }
         sc_trim_copy(line + pos, ve - pos, out_val, val_cap);
         if (!sc_is_pure_const_expr(out_val)) return 0;
@@ -656,7 +683,10 @@ static void flush_manifest_deps(ScanCollector *col, const char *path,
     for (int i = 0; i < added_count; ++i) {
         int both = 0;
         for (int r = 0; r < removed_count; ++r) {
-            if (sc_strcmp(added[i].token, removed[r].token) == 0) { both = 1; break; }
+            if (sc_strcmp(added[i].token, removed[r].token) == 0) {
+                both = 1;
+                break;
+            }
         }
         if (both) continue;
         char title[96], key[80];
@@ -672,7 +702,10 @@ static void flush_manifest_deps(ScanCollector *col, const char *path,
     for (int i = 0; i < removed_count; ++i) {
         int both = 0;
         for (int a = 0; a < added_count; ++a) {
-            if (sc_strcmp(removed[i].token, added[a].token) == 0) { both = 1; break; }
+            if (sc_strcmp(removed[i].token, added[a].token) == 0) {
+                both = 1;
+                break;
+            }
         }
         if (both) continue;
         char title[96], key[80];
@@ -757,8 +790,16 @@ static void scan_notes_or_log(ScanCollector *col, const char *buf, u64 len, cons
                         else if (!sc_strcmp(first, "test")) category = PROJECT_DECISION_TEST;
                         else if (!sc_strcmp(first, "dep") || !sc_strcmp(first, "lib")) category = PROJECT_DECISION_DEP;
                         else if (!sc_strcmp(first, "note") || !sc_strcmp(first, "decision")) category = PROJECT_DECISION_NOTE;
-                        else { path_i = 0; title_i = 1; detail_i = 2; }
-                        if (path_i < 0) { path_i = 1; title_i = 2; detail_i = bar_count >= 4 ? 3 : -1; }
+                        else {
+                            path_i = 0;
+                            title_i = 1;
+                            detail_i = 2;
+                        }
+                        if (path_i < 0) {
+                            path_i = 1;
+                            title_i = 2;
+                            detail_i = bar_count >= 4 ? 3 : -1;
+                        }
                     }
                     if (path_i >= 0) {
                         char loc[128];
@@ -878,7 +919,10 @@ static void scan_diff_buffer(ScanCollector *col, const char *diff, u64 diff_len)
                 char vroot[128];
                 if (sc_extract_vendor_root(current_path, vroot, sizeof vroot)) {
                     for (int vi = 0; vi < vendor_count; ++vi) {
-                        if (sc_strcmp(vendor_deps[vi].dep_root, vroot) == 0) { current_vendor = vi; break; }
+                        if (sc_strcmp(vendor_deps[vi].dep_root, vroot) == 0) {
+                            current_vendor = vi;
+                            break;
+                        }
                     }
                     if (current_vendor < 0 && vendor_count < SCAN_VENDOR_DEPS_MAX) {
                         current_vendor = vendor_count++;
@@ -905,7 +949,10 @@ static void scan_diff_buffer(ScanCollector *col, const char *diff, u64 diff_len)
             if (plus) {
                 unsigned v = 0;
                 const char *p = plus + 1;
-                while (p < line + len && sc_is_digit(*p)) { v = v * 10u + (unsigned)(*p - '0'); p++; }
+                while (p < line + len && sc_is_digit(*p)) {
+                    v = v * 10u + (unsigned)(*p - '0');
+                    p++;
+                }
                 new_line = v;
             }
             removed_const_count = 0;
@@ -964,7 +1011,10 @@ static void scan_diff_buffer(ScanCollector *col, const char *diff, u64 diff_len)
             if (prefix == ' ' || prefix == '+') new_line++;
             continue;
         }
-        if (prefix == ' ') { new_line++; continue; }
+        if (prefix == ' ') {
+            new_line++;
+            continue;
+        }
 
         int cur_is_schema = file_is_schema;
         int cur_is_test = file_is_test;
