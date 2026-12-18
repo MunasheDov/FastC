@@ -730,39 +730,37 @@ void plugin_on_reload(AppState *state, const HostAPI *host) {
     g_requested_root_hash = 0;
 }
 
-void plugin_draw_pane(AppState *state, App *app, i32 x, i32 y, i32 w, i32 h, i32 hovered, i32 locked) {
-    if (!state || !app) return;
-    if (state->bands != 3 && state->bands != 4) state->bands = 4;
-    state->style_mode = Clamp(0, state->style_mode, GRAPH_STYLE_COUNT - 1);
-    state->filter_mode = Clamp(0, state->filter_mode, 2);
+static UIWidget *graph_toolbar_dropdown(App *app, const char *key, i32 *value, i32 *preview,
+                                        const char *const *labels, i32 count, f32 w,
+                                        const char *tip, i32 locked) {
+    UIWidget *dd = ui_dropdown(app, key, value, preview, labels, count);
+    dd->width = ui_px(w);
+    dd->height = ui_px(24);
+    dd->padding = 8;
+    dd->flags |= UI_DRAW_BACKGROUND;
+    dd->background = (mu_Color){46, 54, 68, 255};
+    dd->color = (mu_Color){228, 234, 242, 255};
+    dd->tooltip = tip;
+    if (locked) dd->flags |= UI_DISABLED;
+    return dd;
+}
 
-    const ProjectAPI *api = (app->host && app->host->project) ? app->host->project : NULL;
-    const ProjectView *v = api ? api->view : NULL;
+static i32 graph_toolbar_btn(App *app, const char *key, const char *label, f32 w,
+                             i32 active, i32 locked, const char *tip) {
+    UIWidget *btn = ui_button(app, key, "%s", label);
+    btn->width = ui_px(w);
+    btn->height = ui_px(24);
+    btn->padding = 6;
+    btn->flags |= UI_DRAW_BACKGROUND | UI_RAISED;
+    btn->background = active ? (mu_Color){42, 82, 134, 255} : (mu_Color){46, 54, 68, 255};
+    if (active) btn->border = (mu_Color){84, 142, 216, 255};
+    btn->color = (mu_Color){228, 234, 242, 255};
+    btn->tooltip = tip;
+    if (locked) btn->flags |= UI_DISABLED;
+    return !locked && ui_clicked(app, btn);
+}
 
-    if (v && v->root[0] && v->git_available && api && api->request) {
-        u64 rhash = s8_hash(s8_from_cstr(v->root));
-        if (!v->history_available && !v->history_scanning && g_requested_root_hash != rhash) {
-            g_requested_root_hash = rhash;
-            api->request("history");
-        }
-    }
-
-    mu_Color panel_bg = (mu_Color){22, 26, 33, 255};
-    mu_Color edge_bg  = (mu_Color){46, 54, 68, 255};
-    mu_Color act_bg   = (mu_Color){42, 82, 134, 255};
-    mu_Color dim_fg   = (mu_Color){98, 110, 128, 255};
-    mu_Color light_fg = (mu_Color){228, 234, 242, 255};
-
-    UIWidget *root = ui_column(app, "gr_root");
-    root->width = ui_fill();
-    root->height = ui_fill();
-    root->padding = 6;
-    root->gap = 6;
-    root->flags |= UI_DRAW_BACKGROUND;
-    root->background = panel_bg;
-    ui_begin(app, root);
-
-    /* 1. Consistent toolbar matching ManagerC's raised buttons & live-preview dropdowns. */
+static void graph_draw_toolbar(AppState *state, App *app, i32 w, i32 locked) {
     UIWidget *bar = ui_row(app, "gr_bar");
     bar->width = ui_fill();
     bar->height = ui_px(26);
@@ -770,46 +768,23 @@ void plugin_draw_pane(AppState *state, App *app, i32 x, i32 y, i32 w, i32 h, i32
     ui_begin(app, bar);
 
     i32 live_style = state->style_mode;
-    UIWidget *sdd = ui_dropdown(app, "gr_style", &state->style_mode, &live_style,
-                                GRAPH_STYLE_LABELS, GRAPH_STYLE_COUNT);
-    sdd->width = ui_px(94);
-    sdd->height = ui_px(24);
-    sdd->padding = 8;
-    sdd->flags |= UI_DRAW_BACKGROUND;
-    sdd->background = edge_bg;
-    sdd->color = light_fg;
-    sdd->tooltip = "Graph visualization mode\nHover options for live preview";
-    if (locked) sdd->flags |= UI_DISABLED;
+    graph_toolbar_dropdown(app, "gr_style", &state->style_mode, &live_style,
+                           GRAPH_STYLE_LABELS, GRAPH_STYLE_COUNT, 94.0f,
+                           "Graph visualization mode\nHover options for live preview", locked);
     state->preview_style = Clamp(0, live_style, GRAPH_STYLE_COUNT - 1);
 
     i32 live_filter = state->filter_mode;
-    UIWidget *fdd = ui_dropdown(app, "gr_filter", &state->filter_mode, &live_filter,
-                                GRAPH_FILTER_LABELS, 3);
-    fdd->width = ui_px(w >= 540 ? 138.0f : 112.0f);
-    fdd->height = ui_px(24);
-    fdd->padding = 8;
-    fdd->flags |= UI_DRAW_BACKGROUND;
-    fdd->background = edge_bg;
-    fdd->color = light_fg;
-    fdd->tooltip = "Filter own code vs. dependencies\nHover options for live preview";
-    if (locked) fdd->flags |= UI_DISABLED;
+    UIWidget *fdd = graph_toolbar_dropdown(app, "gr_filter", &state->filter_mode, &live_filter,
+                                           GRAPH_FILTER_LABELS, 3, w >= 540 ? 138.0f : 112.0f,
+                                           "Filter own code vs. dependencies\nHover options for live preview", locked);
     if (ui_signal(app, fdd).changed) {
         state->hide_deps = (state->filter_mode == 1) ? 1 : 0;
     }
     state->preview_filter = Clamp(0, live_filter, 2);
 
-    int deps_off = (state->filter_mode == 1);
-    UIWidget *dbtn = ui_button(app, "gr_hide_deps", deps_off ? "Deps: Off" : "Deps: On");
-    dbtn->width = ui_px(76);
-    dbtn->height = ui_px(24);
-    dbtn->padding = 6;
-    dbtn->flags |= UI_DRAW_BACKGROUND | UI_RAISED;
-    dbtn->background = deps_off ? act_bg : edge_bg;
-    if (deps_off) dbtn->border = (mu_Color){84, 142, 216, 255};
-    dbtn->color = light_fg;
-    dbtn->tooltip = "Toggle dependency folders (third_party/, vendor/, ... and Treemap-hidden folders)";
-    if (locked) dbtn->flags |= UI_DISABLED;
-    if (!locked && ui_clicked(app, dbtn)) {
+    i32 deps_off = (state->filter_mode == 1);
+    if (graph_toolbar_btn(app, "gr_hide_deps", deps_off ? "Deps: Off" : "Deps: On", 76.0f, deps_off, locked,
+                          "Toggle dependency folders (third_party/, vendor/, ... and Treemap-hidden folders)")) {
         undo_push(app, &state->filter_mode, sizeof(state->filter_mode));
         state->hide_deps = deps_off ? 0 : 1;
         state->filter_mode = deps_off ? 0 : 1;
@@ -817,58 +792,30 @@ void plugin_draw_pane(AppState *state, App *app, i32 x, i32 y, i32 w, i32 h, i32
         undo_commit(app);
     }
 
-    if (w >= 400) {
-        UIWidget *xbtn = ui_button(app, "gr_xmode", state->x_mode ? "By time" : "By commit");
-        xbtn->width = ui_px(78);
-        xbtn->height = ui_px(24);
-        xbtn->padding = 6;
-        xbtn->flags |= UI_DRAW_BACKGROUND | UI_RAISED;
-        xbtn->background = state->x_mode ? act_bg : edge_bg;
-        if (state->x_mode) xbtn->border = (mu_Color){84, 142, 216, 255};
-        xbtn->color = light_fg;
-        xbtn->tooltip = "Toggle X-axis between even commit spacing and proportional calendar time";
-        if (locked) xbtn->flags |= UI_DISABLED;
-        if (!locked && ui_clicked(app, xbtn)) {
-            undo_push(app, &state->x_mode, sizeof(state->x_mode));
-            state->x_mode = !state->x_mode;
-            undo_commit(app);
-        }
+    if (w >= 400 && graph_toolbar_btn(app, "gr_xmode", state->x_mode ? "By time" : "By commit", 78.0f,
+                                      state->x_mode, locked,
+                                      "Toggle X-axis between even commit spacing and proportional calendar time")) {
+        undo_push(app, &state->x_mode, sizeof(state->x_mode));
+        state->x_mode = !state->x_mode;
+        undo_commit(app);
     }
 
-    int eff_style = state->preview_style;
-    if (eff_style == GRAPH_STYLE_HORIZON && w >= 520) {
-        UIWidget *bbtn = ui_button(app, "gr_bands", state->bands == 4 ? "4 bands" : "3 bands");
-        bbtn->width = ui_px(64);
-        bbtn->height = ui_px(24);
-        bbtn->padding = 6;
-        bbtn->flags |= UI_DRAW_BACKGROUND | UI_RAISED;
-        bbtn->background = edge_bg;
-        bbtn->color = light_fg;
-        bbtn->tooltip = "Number of folded brightness bands in each horizon strip";
-        if (locked) bbtn->flags |= UI_DISABLED;
-        if (!locked && ui_clicked(app, bbtn)) {
-            undo_push(app, &state->bands, sizeof(state->bands));
-            state->bands = (state->bands == 4) ? 3 : 4;
-            undo_commit(app);
-        }
+    i32 eff_style = state->preview_style;
+    if (eff_style == GRAPH_STYLE_HORIZON && w >= 520 &&
+        graph_toolbar_btn(app, "gr_bands", state->bands == 4 ? "4 bands" : "3 bands", 64.0f, 0, locked,
+                          "Number of folded brightness bands in each horizon strip")) {
+        undo_push(app, &state->bands, sizeof(state->bands));
+        state->bands = (state->bands == 4) ? 3 : 4;
+        undo_commit(app);
     }
 
-    if (eff_style != GRAPH_STYLE_LAYERED && w >= 620) {
-        UIWidget *sbtn = ui_button(app, "gr_scale", state->shared_scale ? "Shared scale" : "Auto scale");
-        sbtn->width = ui_px(96);
-        sbtn->height = ui_px(24);
-        sbtn->padding = 6;
-        sbtn->flags |= UI_DRAW_BACKGROUND | UI_RAISED;
-        sbtn->background = state->shared_scale ? act_bg : edge_bg;
-        if (state->shared_scale) sbtn->border = (mu_Color){84, 142, 216, 255};
-        sbtn->color = light_fg;
-        sbtn->tooltip = "Shared scale compares strip magnitudes honestly; Auto zooms each strip independently";
-        if (locked) sbtn->flags |= UI_DISABLED;
-        if (!locked && ui_clicked(app, sbtn)) {
-            undo_push(app, &state->shared_scale, sizeof(state->shared_scale));
-            state->shared_scale = !state->shared_scale;
-            undo_commit(app);
-        }
+    if (eff_style != GRAPH_STYLE_LAYERED && w >= 620 &&
+        graph_toolbar_btn(app, "gr_scale", state->shared_scale ? "Shared scale" : "Auto scale", 96.0f,
+                          state->shared_scale, locked,
+                          "Shared scale compares strip magnitudes honestly; Auto zooms each strip independently")) {
+        undo_push(app, &state->shared_scale, sizeof(state->shared_scale));
+        state->shared_scale = !state->shared_scale;
+        undo_commit(app);
     }
 
     UIWidget *sp = ui_label(app, "gr_sp", "");
@@ -884,56 +831,48 @@ void plugin_draw_pane(AppState *state, App *app, i32 x, i32 y, i32 w, i32 h, i32
     }
 
     ui_end(app);
+}
 
-    u64 hrev = v ? v->history_revision : 0;
-    u64 prev = v ? v->prefs_revision : 0;
-    int eff_filter = state->preview_filter;
-    if (g_graph_cache_rev != hrev || g_graph_cache_prefs_rev != prev || g_graph_cache_filter != eff_filter) {
-        graph_rebuild_data(v, eff_filter);
-        g_graph_cache_rev = hrev;
-        g_graph_cache_prefs_rev = prev;
-        g_graph_cache_filter = eff_filter;
-    }
-
-    int canvas_y = y + 6 + 26 + 6;
-    int footer_h = 22;
-    int canvas_h = Max(40, h - 12 - 26 - 6 - footer_h - 6);
+static void graph_update_hover(AppState *state, App *app, i32 x, i32 y, i32 w, i32 h,
+                               i32 eff_style, i32 hovered, i32 locked, i32 footer_h,
+                               i32 *out_pt, i32 *out_strip) {
+    i32 canvas_y = y + 6 + 26 + 6;
+    i32 canvas_h = Max(40, h - 12 - 26 - 6 - footer_h - 6);
     if (eff_style != GRAPH_STYLE_LAYERED) {
-        int content_h = 16;
-        for (int s = 0; s < g_graph.strip_count; ++s) {
+        i32 content_h = 16;
+        for (i32 s = 0; s < g_graph.strip_count; ++s) {
             content_h += g_graph.strips[s].is_hero ? 74 : 41;
         }
-        int max_scroll = Max(0, content_h - canvas_h);
+        i32 max_scroll = Max(0, content_h - canvas_h);
         if (!locked && hovered && app->input.wheel_y != 0.0f) {
-            state->scroll_px -= (int)(app->input.wheel_y * 42.0f);
+            state->scroll_px -= (i32)(app->input.wheel_y * 42.0f);
         }
         state->scroll_px = Clamp(0, state->scroll_px, max_scroll);
     }
 
-    /* Interactive hover scrub across active chart geometry. */
-    int hover_pt = -1;
-    int hover_strip = -1;
+    i32 hover_pt = -1;
+    i32 hover_strip = -1;
     if (!locked && hovered && g_graph.point_count > 0 && g_graph.strip_count > 0) {
-        int mx = (int)app->input.mouse_x;
-        int my = (int)app->input.mouse_y;
-        int canvas_x = x + 6;
-        int canvas_w = Max(60, w - 12);
+        i32 mx = (i32)app->input.mouse_x;
+        i32 my = (i32)app->input.mouse_y;
+        i32 canvas_x = x + 6;
+        i32 canvas_w = Max(60, w - 12);
         if (mx >= canvas_x && mx < canvas_x + canvas_w && my >= canvas_y && my < canvas_y + canvas_h) {
-            int plot_x, plot_w;
+            i32 plot_x, plot_w;
             if (eff_style == GRAPH_STYLE_LAYERED) {
-                int pad_left = 54;
-                int right_label_w = canvas_w >= 480 ? Clamp(140, canvas_w / 4, 196) : 0;
-                int pad_right = right_label_w > 0 ? (right_label_w + 12) : 14;
+                i32 pad_left = 54;
+                i32 right_label_w = canvas_w >= 480 ? Clamp(140, canvas_w / 4, 196) : 0;
+                i32 pad_right = right_label_w > 0 ? (right_label_w + 12) : 14;
                 plot_x = canvas_x + pad_left;
                 plot_w = Max(40, canvas_w - pad_left - pad_right);
             } else {
-                int label_w = Clamp(112, canvas_w / 4, 176);
-                int val_w = 56;
+                i32 label_w = Clamp(112, canvas_w / 4, 176);
+                i32 val_w = 56;
                 plot_x = canvas_x + 10 + label_w;
                 plot_w = Max(40, canvas_w - 20 - label_w - val_w - 6);
-                int cy = canvas_y + 8 - state->scroll_px;
-                for (int s = 0; s < g_graph.strip_count; ++s) {
-                    int sh = g_graph.strips[s].is_hero ? 64 : 36;
+                i32 cy = canvas_y + 8 - state->scroll_px;
+                for (i32 s = 0; s < g_graph.strip_count; ++s) {
+                    i32 sh = g_graph.strips[s].is_hero ? 64 : 36;
                     if (my >= cy && my < cy + sh) {
                         hover_strip = s;
                         break;
@@ -947,9 +886,89 @@ void plugin_draw_pane(AppState *state, App *app, i32 x, i32 y, i32 w, i32 h, i32
             }
         }
     }
+    *out_pt = hover_pt;
+    *out_strip = hover_strip;
+}
+
+static void graph_draw_footer(App *app, const ProjectView *v, i32 hover_pt, i32 footer_h) {
+    char foot_buf[256];
+    const char *foot_text = foot_buf;
+    if (v && v->history_available && g_graph.point_count > 0) {
+        i32 idx = (hover_pt >= 0 && hover_pt < g_graph.point_count) ? hover_pt : (g_graph.point_count - 1);
+        const ProjectHistoryPoint *pt = &v->history_points[idx];
+        char date_s[16], tot_s[24], own_s[24], dep_s[24];
+        fmt_utc_date(pt->timestamp, date_s, sizeof(date_s));
+        fmt_compact_count(g_graph.total_at[idx], tot_s, sizeof(tot_s));
+        fmt_compact_count(g_graph.own_at[idx], own_s, sizeof(own_s));
+        fmt_compact_count(g_graph.dep_at[idx], dep_s, sizeof(dep_s));
+        if (hover_pt >= 0) {
+            cstr_fmt(foot_buf, sizeof(foot_buf),
+                     "%s  \xc2\xb7  %s  \xc2\xb7  Own %s / Deps %s  (+%u/-%u)  %s",
+                     pt->hash[0] ? pt->hash : "commit", date_s, own_s, dep_s,
+                     pt->added_lines, pt->deleted_lines, pt->subject);
+        } else {
+            cstr_fmt(foot_buf, sizeof(foot_buf),
+                     "%d commits  \xc2\xb7  Total %s ln (Own %s, Deps %s)  \xc2\xb7  Hover graph to scrub commits",
+                     g_graph.total_commits, tot_s, own_s, dep_s);
+        }
+    } else if (v && v->history_scanning) {
+        foot_text = "Scanning git commit history\xe2\x80\xa6";
+    } else {
+        foot_text = "Open a Git repository to inspect codebase size over time";
+    }
+
+    UIWidget *footer = ui_label(app, "gr_foot", "%s", foot_text);
+    footer->width = ui_fill();
+    footer->height = ui_px((f32)footer_h);
+    footer->flags |= UI_ELLIPSIS;
+    footer->color = (hover_pt >= 0) ? (mu_Color){228, 234, 242, 255} : (mu_Color){98, 110, 128, 255};
+}
+
+void plugin_draw_pane(AppState *state, App *app, i32 x, i32 y, i32 w, i32 h, i32 hovered, i32 locked) {
+    if (!state || !app) return;
+    if (state->bands != 3 && state->bands != 4) state->bands = 4;
+    state->style_mode = Clamp(0, state->style_mode, GRAPH_STYLE_COUNT - 1);
+    state->filter_mode = Clamp(0, state->filter_mode, 2);
+
+    const ProjectAPI *api = (app->host && app->host->project) ? app->host->project : NULL;
+    const ProjectView *v = api ? api->view : NULL;
+    if (v && v->root[0] && v->git_available && api && api->request) {
+        u64 rhash = s8_hash(s8_from_cstr(v->root));
+        if (!v->history_available && !v->history_scanning && g_requested_root_hash != rhash) {
+            g_requested_root_hash = rhash;
+            api->request("history");
+        }
+    }
+
+    UIWidget *root = ui_column(app, "gr_root");
+    root->width = ui_fill();
+    root->height = ui_fill();
+    root->padding = 6;
+    root->gap = 6;
+    root->flags |= UI_DRAW_BACKGROUND;
+    root->background = (mu_Color){22, 26, 33, 255};
+    ui_begin(app, root);
+
+    graph_draw_toolbar(state, app, w, locked);
+
+    u64 hrev = v ? v->history_revision : 0;
+    u64 prev = v ? v->prefs_revision : 0;
+    i32 eff_filter = state->preview_filter;
+    if (g_graph_cache_rev != hrev || g_graph_cache_prefs_rev != prev || g_graph_cache_filter != eff_filter) {
+        graph_rebuild_data(v, eff_filter);
+        g_graph_cache_rev = hrev;
+        g_graph_cache_prefs_rev = prev;
+        g_graph_cache_filter = eff_filter;
+    }
+
+    i32 footer_h = 22;
+    i32 hover_pt = -1;
+    i32 hover_strip = -1;
+    graph_update_hover(state, app, x, y, w, h, state->preview_style, hovered, locked, footer_h,
+                       &hover_pt, &hover_strip);
     state->hovered_point = hover_pt;
 
-    g_graph.style_mode = eff_style;
+    g_graph.style_mode = state->preview_style;
     g_graph.x_mode = state->x_mode;
     g_graph.bands = state->bands;
     g_graph.shared_scale = state->shared_scale;
@@ -964,51 +983,6 @@ void plugin_draw_pane(AppState *state, App *app, i32 x, i32 y, i32 w, i32 h, i32
     canvas->custom_draw = graph_draw_canvas;
     canvas->draw_data = &g_graph;
 
-    char foot_buf[256];
-    StrBuf fb = sb_from_buf(foot_buf, sizeof(foot_buf));
-    if (v && v->history_available && g_graph.point_count > 0) {
-        int idx = (hover_pt >= 0 && hover_pt < g_graph.point_count) ? hover_pt : (g_graph.point_count - 1);
-        const ProjectHistoryPoint *pt = &v->history_points[idx];
-        char date_s[16], tot_s[24], own_s[24], dep_s[24];
-        fmt_utc_date(pt->timestamp, date_s, sizeof(date_s));
-        fmt_compact_count(g_graph.total_at[idx], tot_s, sizeof(tot_s));
-        fmt_compact_count(g_graph.own_at[idx], own_s, sizeof(own_s));
-        fmt_compact_count(g_graph.dep_at[idx], dep_s, sizeof(dep_s));
-        if (hover_pt >= 0) {
-            sb_cstr(&fb, pt->hash[0] ? pt->hash : "commit");
-            sb_cstr(&fb, "  \xc2\xb7  ");
-            sb_cstr(&fb, date_s);
-            sb_cstr(&fb, "  \xc2\xb7  Own ");
-            sb_cstr(&fb, own_s);
-            sb_cstr(&fb, " / Deps ");
-            sb_cstr(&fb, dep_s);
-            sb_cstr(&fb, "  (+");
-            sb_u64(&fb, pt->added_lines);
-            sb_cstr(&fb, "/-");
-            sb_u64(&fb, pt->deleted_lines);
-            sb_cstr(&fb, ")  ");
-            sb_cstr(&fb, pt->subject);
-        } else {
-            sb_u64(&fb, (u64)g_graph.total_commits);
-            sb_cstr(&fb, " commits  \xc2\xb7  Total ");
-            sb_cstr(&fb, tot_s);
-            sb_cstr(&fb, " ln (Own ");
-            sb_cstr(&fb, own_s);
-            sb_cstr(&fb, ", Deps ");
-            sb_cstr(&fb, dep_s);
-            sb_cstr(&fb, ")  \xc2\xb7  Hover graph to scrub commits");
-        }
-    } else if (v && v->history_scanning) {
-        sb_cstr(&fb, "Scanning git commit history\xe2\x80\xa6");
-    } else {
-        sb_cstr(&fb, "Open a Git repository to inspect codebase size over time");
-    }
-
-    UIWidget *footer = ui_label(app, "gr_foot", "%s", foot_buf);
-    footer->width = ui_fill();
-    footer->height = ui_px((f32)footer_h);
-    footer->flags |= UI_ELLIPSIS;
-    footer->color = (hover_pt >= 0) ? light_fg : dim_fg;
-
+    graph_draw_footer(app, v, hover_pt, footer_h);
     ui_end(app);
 }
