@@ -540,30 +540,30 @@ static void tm_sim_tick(AppState *st, const ProjectView *v, F32 raw_dt) {
         g_tm_sim.script_stage = 4;
         g_tm_sim.sim_rev++;
     }
-    /* Stage 4 (3.00s): Commit Files 0, 1, 2, 4 -> pearl-white -> sage -> gray commit seal! */
-    else if (g_tm_sim.script_stage == 4 && g_tm_sim.script_timer >= 3.00f) {
+    /* Stage 4 (7.40s — after ~5.5s uncommitted hover window): Discard File 3 -> quiet fade to gray. */
+    else if (g_tm_sim.script_stage == 4 && g_tm_sim.script_timer >= 7.40f) {
+        if (n > 3) {
+            int s3 = tm_sim_find_slot(g_tm_sim.script_targets[3]);
+            if (s3 >= 0) g_tm_sim.git_status[s3] = PROJECT_GIT_NONE;
+        }
+        g_tm_sim.script_stage = 5;
+        g_tm_sim.sim_rev++;
+    }
+    /* Stage 5 (8.90s): Commit Files 0, 1, 2, 4 -> pearl-white -> soft sage -> archival gray seal! */
+    else if (g_tm_sim.script_stage == 5 && g_tm_sim.script_timer >= 8.90f) {
         for (int k = 0; k < n; ++k) {
-            if (k == 3 && n > 3) continue; /* leave File 3 for Discard contrast */
+            if (k == 3 && n > 3) continue;
             int s = tm_sim_find_slot(g_tm_sim.script_targets[k]);
             if (s >= 0) {
                 g_tm_sim.git_status[s] = PROJECT_GIT_NONE;
                 g_tm_sim.extra_commits[s]++;
             }
         }
-        g_tm_sim.script_stage = 5;
-        g_tm_sim.sim_rev++;
-    }
-    /* Stage 5 (4.35s): Discard File 3 -> quiet direct fade to gray (contrasts with Commit). */
-    else if (g_tm_sim.script_stage == 5 && g_tm_sim.script_timer >= 4.35f) {
-        if (n > 3) {
-            int s3 = tm_sim_find_slot(g_tm_sim.script_targets[3]);
-            if (s3 >= 0) g_tm_sim.git_status[s3] = PROJECT_GIT_NONE;
-        }
         g_tm_sim.script_stage = 6;
         g_tm_sim.sim_rev++;
     }
-    /* Stage 6 (5.80s): Finish showcase and restore exact real Git state. */
-    else if (g_tm_sim.script_stage == 6 && g_tm_sim.script_timer >= 5.80f) {
+    /* Stage 6 (10.50s): Finish showcase and restore exact real Git state. */
+    else if (g_tm_sim.script_stage == 6 && g_tm_sim.script_timer >= 10.50f) {
         tm_sim_clear();
         (void)st;
     }
@@ -1950,7 +1950,7 @@ static F32 tm_measure_ui_text(App *app, const char *text, int bold) {
 }
 
 static int tm_diff_tip_track(App *app, const AppState *st, const ProjectAPI *api,
-                             const ProjectTreeNode *node, const char *relpath,
+                             int node_index, const ProjectTreeNode *node, const char *relpath,
                              int suppressed, int *out_too_large,
                              int *out_added, int *out_removed, int *out_total_lines);
 
@@ -2550,7 +2550,7 @@ static PaneHeaderAction treemap_pane(App *app, AppState *st, const ProjectAPI *a
         ui_tooltip(app, info, "%s", readout_text + 1);
         if (can_interact && tm->hover_node >= 0 && g_pane_overflow_open < 0) {
             int diff_too_large = 0, diff_add = 0, diff_rem = 0, diff_total = 0;
-            int rich_diff_tip = tm_diff_tip_track(app, st, api, in, rpath,
+            int rich_diff_tip = tm_diff_tip_track(app, st, api, tm->hover_node, in, rpath,
                                                   locked || is_preview,
                                                   &diff_too_large, &diff_add,
                                                   &diff_rem, &diff_total);

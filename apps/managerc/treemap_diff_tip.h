@@ -211,10 +211,36 @@ static void tm_diff_tip_begin_frame(void) {
     g_tm_diff_tip.active_slot = -1;
 }
 
+static int tm_dt_synthesize_sim_diff(U8 eff_status, const char *relpath, TmDiffTipCacheEntry *out) {
+    char synth[768];
+    StrBuf sb = sb_from_buf(synth, sizeof synth);
+    if (eff_status == PROJECT_GIT_ADDED || eff_status == PROJECT_GIT_UNTRACKED) {
+        sb_cstr(&sb, "@@ -0,0 +1,6 @@\n");
+        sb_cstr(&sb, "+/* Simulated new module: ");
+        sb_cstr(&sb, relpath);
+        sb_cstr(&sb, " */\n");
+        sb_cstr(&sb, "+static int compute_budget(int items, int limit) {\n");
+        sb_cstr(&sb, "+    if (items <= 0) return 0;\n");
+        sb_cstr(&sb, "+    return items < limit ? items : limit;\n");
+        sb_cstr(&sb, "+}\n");
+    } else {
+        sb_cstr(&sb, "@@ -42,7 +42,9 @@ static void update_frame(State *state, float dt)\n");
+        sb_cstr(&sb, "     if (!state || dt <= 0.0f) return;\n");
+        sb_cstr(&sb, "-    float alpha = dt * 4.0f;\n");
+        sb_cstr(&sb, "-    state->blend = state->blend + (target - state->blend) * alpha;\n");
+        sb_cstr(&sb, "+    float k = dt * 3.5f;\n");
+        sb_cstr(&sb, "+    float alpha = k / (1.0f + k * 0.5f);\n");
+        sb_cstr(&sb, "+    state->blend = oklab_lerp(state->blend, target, alpha);\n");
+        sb_cstr(&sb, "+    state->dirty = (alpha < 0.995f);\n");
+        sb_cstr(&sb, " }\n");
+    }
+    return tm_dt_parse_single(synth, (int)sb.len, out);
+}
+
 /* Called by treemap_pane when hovering a dirty file tile.
  * Returns 1 if a rich small-diff tooltip will render (caller should skip Host tooltip). */
 static int tm_diff_tip_track(App *app, const AppState *st, const ProjectAPI *api,
-                             const ProjectTreeNode *node, const char *relpath,
+                             int node_index, const ProjectTreeNode *node, const char *relpath,
                              int suppressed, int *out_too_large,
                              int *out_added, int *out_removed, int *out_total_lines) {
     if (out_too_large) *out_too_large = 0;
@@ -224,7 +250,8 @@ static int tm_diff_tip_track(App *app, const AppState *st, const ProjectAPI *api
     if (!app || !api || !api->view || !node || !relpath || !*relpath || suppressed) return 0;
 
     const ProjectView *v = api->view;
-    if (!v->git_available || node->is_dir || node->git_status == PROJECT_GIT_NONE) return 0;
+    U8 eff_status = tm_effective_file_status(v, node_index);
+    if (!tm_effective_git_available(v) || node->is_dir || eff_status == PROJECT_GIT_NONE) return 0;
 
     int mouse_busy = mouse_button_is_held(&app->input, MOUSE_BUTTON_LEFT) ||
                      mouse_button_is_held(&app->input, MOUSE_BUTTON_RIGHT) ||
@@ -235,7 +262,7 @@ static int tm_diff_tip_track(App *app, const AppState *st, const ProjectAPI *api
     g_tm_diff_tip.frame_seen = 1;
     g_tm_diff_tip.anchor_x = app->input.mouse_x;
     g_tm_diff_tip.anchor_y = app->input.mouse_y;
-    g_tm_diff_tip.status_code = node->git_status;
+    g_tm_diff_tip.status_code = eff_status;
 
     F32 dt = Clamp(0.0f, app->input.dt, 0.1f);
     if (!cstr_match(g_tm_diff_tip.hover_path, relpath)) {
@@ -245,13 +272,18 @@ static int tm_diff_tip_track(App *app, const AppState *st, const ProjectAPI *api
         g_tm_diff_tip.dwell_sec += dt;
     }
 
+    int is_sim_node = (g_tm_sim.active && tm_sim_find_slot(node_index) >= 0);
+    U64 effective_rev = v->tree_revision ^ (is_sim_node ? (g_tm_sim.sim_rev << 32) : 0ULL);
+
     /* 1. Try existing cache or already-resident Host diff buffers (zero IPC). */
-    int slot = tm_dt_find_cache(relpath, v->tree_revision, node);
+    int slot = tm_dt_find_cache(relpath, effective_rev, node);
     if (slot < 0) {
         int dst = tm_dt_alloc_cache_slot(relpath);
         TmDiffTipCacheEntry *entry = &g_tm_diff_tip.cache[dst];
         int parsed = 0;
-        if (v->diff_length > 0 && cstr_match(v->diff_target, relpath)) {
+        if (is_sim_node) {
+            parsed = tm_dt_synthesize_sim_diff(eff_status, relpath, entry);
+        } else if (v->diff_length > 0 && cstr_match(v->diff_target, relpath)) {
             parsed = tm_dt_parse_single(v->diff_text, (int)v->diff_length, entry);
         } else if (v->diff_length > 0 && v->diff_target[0] == '\0') {
             parsed = tm_dt_extract_from_multi(v->diff_text, (int)v->diff_length, relpath, entry);
@@ -260,7 +292,7 @@ static int tm_diff_tip_track(App *app, const AppState *st, const ProjectAPI *api
         }
         if (parsed) {
             tm_dt_copy_str(entry->relpath, sizeof entry->relpath, relpath);
-            entry->tree_rev = v->tree_revision;
+            entry->tree_rev = effective_rev;
             entry->bytes = node->bytes;
             entry->lines_metric = node->lines;
             entry->git_status = node->git_status;
