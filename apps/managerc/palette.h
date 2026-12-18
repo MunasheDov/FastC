@@ -81,7 +81,6 @@ static const ManagerCommandSpec STATIC_COMMANDS[] = {
     { CMD_PANE_SPLIT_DOWN,       0,                   "Pane: Split Down",                "" },
     { CMD_PANE_CLOSE,            0,                   "Pane: Close Active Pane",         "" },
     { CMD_PANE_COMPARE_TREEMAPS, 0,                   "Pane: Compare Two Treemaps",      "" },
-    { CMD_PANE_SET_VIEW,         VIEW_TREEMAP,        "Pane: View Treemap",              "" },
     { CMD_PANE_SET_VIEW,         VIEW_SOURCE,         "Pane: View Source",               "" },
     { CMD_PANE_SET_VIEW,         VIEW_GIT_DIFF,       "Pane: View Git Diff",             "" },
     { CMD_PANE_SET_VIEW,         VIEW_METRICS_TABLE,  "Pane: View Metrics Table",        "" },
@@ -170,7 +169,7 @@ static void manager_jump_to_node(App *app, AppState *state, const ProjectAPI *ap
     const ProjectView *view = api->view;
     if (!view || node_index < 0 || node_index >= view->tree_count) return;
     if (view->tree[node_index].is_dir) {
-        tm_navigate(app, state, api, node_index);
+        nav_zoom_treemap(app, state, api, pane_primary_treemap(state), node_index);
         return;
     }
     char relative_path[1024];
@@ -182,7 +181,7 @@ static void manager_jump_to_node(App *app, AppState *state, const ProjectAPI *ap
     }
     if (state->treemap_zoom > 0 && !node_is_descendant(view, node_index, state->treemap_zoom)) {
         int parent = view->tree[node_index].parent;
-        tm_navigate(app, state, api, parent >= 0 ? parent : 0);
+        nav_zoom_treemap(app, state, api, pane_primary_treemap(state), parent >= 0 ? parent : 0);
     }
 }
 
@@ -192,8 +191,14 @@ static void manager_execute_command(App *app, AppState *state, const ProjectAPI 
     switch (command_id) {
         case CMD_SET_METRIC: {
             i32 clamped = Clamp(0, argument, METRIC_COUNT - 1);
-            if (state->metric != clamped) {
+            int primary = pane_primary_treemap(state);
+            if (state->metric != clamped || (primary >= 0 && state->pane_metric[primary] != clamped)) {
                 undo_push(app, &state->metric, sizeof(state->metric));
+                if (primary >= 0 && primary < PANE_MAX) {
+                    undo_push(app, &state->pane_metric[primary], sizeof(state->pane_metric[primary]));
+                    state->pane_metric[primary] = clamped;
+                    tm_rpc_sync_pane(app, primary, clamped, -1, -1, -1, -1, 2);
+                }
                 state->metric = clamped;
                 state->preview_metric = clamped;
                 undo_commit(app);
@@ -201,8 +206,14 @@ static void manager_execute_command(App *app, AppState *state, const ProjectAPI 
         } break;
         case CMD_SET_COLOR_MODE: {
             i32 clamped = Clamp(0, argument, COLOR_MODE_COUNT - 1);
-            if (state->color_mode != clamped) {
+            int primary = pane_primary_treemap(state);
+            if (state->color_mode != clamped || (primary >= 0 && state->pane_color[primary] != clamped)) {
                 undo_push(app, &state->color_mode, sizeof(state->color_mode));
+                if (primary >= 0 && primary < PANE_MAX) {
+                    undo_push(app, &state->pane_color[primary], sizeof(state->pane_color[primary]));
+                    state->pane_color[primary] = clamped;
+                    tm_rpc_sync_pane(app, primary, -1, clamped, -1, -1, -1, 2);
+                }
                 state->color_mode = clamped;
                 state->preview_color = clamped;
                 undo_commit(app);
@@ -218,13 +229,25 @@ static void manager_execute_command(App *app, AppState *state, const ProjectAPI 
             pane_toggle_source_view(app, state, remain);
         } break;
         case CMD_TOGGLE_WRAPPERS: {
+            int primary = pane_primary_treemap(state);
             undo_push(app, &state->hide_wrappers, sizeof(state->hide_wrappers));
             state->hide_wrappers = !state->hide_wrappers;
+            if (primary >= 0 && primary < PANE_MAX) {
+                undo_push(app, &state->pane_hide_wrappers[primary], sizeof(state->pane_hide_wrappers[primary]));
+                state->pane_hide_wrappers[primary] = state->hide_wrappers;
+                tm_rpc_sync_pane(app, primary, -1, -1, -1, state->hide_wrappers, -1, 2);
+            }
             undo_commit(app);
         } break;
         case CMD_TOGGLE_BINARIES: {
+            int primary = pane_primary_treemap(state);
             undo_push(app, &state->hide_binaries, sizeof(state->hide_binaries));
             state->hide_binaries = !state->hide_binaries;
+            if (primary >= 0 && primary < PANE_MAX) {
+                undo_push(app, &state->pane_hide_binaries[primary], sizeof(state->pane_hide_binaries[primary]));
+                state->pane_hide_binaries[primary] = state->hide_binaries;
+                tm_rpc_sync_pane(app, primary, -1, -1, -1, -1, state->hide_binaries, 2);
+            }
             undo_commit(app);
         } break;
         case CMD_SHOW_ALL_HIDDEN: {
@@ -238,7 +261,7 @@ static void manager_execute_command(App *app, AppState *state, const ProjectAPI 
             if (state->treemap_zoom > 0 && state->treemap_zoom < view->tree_count) {
                 int target = state->treemap_zoom;
                 int parent = view->tree[target].parent;
-                tm_navigate(app, state, api, parent >= 0 ? parent : 0);
+                nav_zoom_treemap(app, state, api, pane_primary_treemap(state), parent >= 0 ? parent : 0);
                 tm_hide_node(app, state, target);
             }
         } break;
@@ -246,13 +269,13 @@ static void manager_execute_command(App *app, AppState *state, const ProjectAPI 
             tm_unhide_at(app, state, argument);
         } break;
         case CMD_ZOOM_ROOT: {
-            tm_navigate(app, state, api, 0);
+            nav_zoom_treemap(app, state, api, pane_primary_treemap(state), 0);
         } break;
         case CMD_NAV_BACK: {
-            tm_nav_step(app, state, api, -1);
+            nav_step(app, state, api, -1);
         } break;
         case CMD_NAV_FORWARD: {
-            tm_nav_step(app, state, api, +1);
+            nav_step(app, state, api, +1);
         } break;
         case CMD_OPEN_PROJECT: {
             state->picker_init = 1;
@@ -280,17 +303,22 @@ static void manager_execute_command(App *app, AppState *state, const ProjectAPI 
         case CMD_PANE_SPLIT_RIGHT: {
             pane_ensure_init(state);
             int target = state->active_pane;
-            int next_view = state->pane_view[target] == VIEW_TREEMAP ? VIEW_TREEMAP : VIEW_SOURCE;
+            int tm_kind = view_kind_treemap();
+            int is_tm = pane_is_treemap_view(state->pane_view[target]);
+            int next_view = (is_tm && tm_kind >= 0) ? tm_kind : VIEW_SOURCE;
             int created = pane_split_node(app, state, target, PANE_SPLIT_H, next_view, 0.5f);
-            if (created >= 0 && next_view == VIEW_TREEMAP) {
+            if (created >= 0 && pane_is_treemap_view(next_view)) {
                 state->pane_color[created] = (state->pane_color[target] == COLOR_FILE_TYPE)
                                              ? COLOR_ACTIVITY_HEAT : COLOR_FILE_TYPE;
+                tm_rpc_sync_pane(app, created, state->pane_metric[created], state->pane_color[created],
+                                 state->pane_zoom[created], state->pane_hide_wrappers[created],
+                                 state->pane_hide_binaries[created], 0);
             }
         } break;
         case CMD_PANE_SPLIT_DOWN: {
             pane_ensure_init(state);
             int target = state->active_pane;
-            int next_view = state->pane_view[target] == VIEW_TREEMAP ? VIEW_METRICS_TABLE : VIEW_GIT_DIFF;
+            int next_view = pane_is_treemap_view(state->pane_view[target]) ? VIEW_METRICS_TABLE : VIEW_GIT_DIFF;
             pane_split_node(app, state, target, PANE_SPLIT_V, next_view, 0.55f);
         } break;
         case CMD_PANE_CLOSE: {
@@ -299,18 +327,23 @@ static void manager_execute_command(App *app, AppState *state, const ProjectAPI 
         } break;
         case CMD_PANE_COMPARE_TREEMAPS: {
             pane_ensure_init(state);
+            int tm_kind = view_kind_treemap();
+            if (tm_kind < 0) break;
             int target = state->active_pane;
-            if (state->pane_view[target] != VIEW_TREEMAP) {
+            if (!pane_is_treemap_view(state->pane_view[target])) {
                 pane_undo_push(app, state);
-                state->pane_view[target] = VIEW_TREEMAP;
-                state->pane_preview_view[target] = VIEW_TREEMAP;
+                state->pane_view[target] = tm_kind;
+                state->pane_preview_view[target] = tm_kind;
                 pane_sync_flags(state);
                 undo_commit(app);
             }
-            int created = pane_split_node(app, state, target, PANE_SPLIT_H, VIEW_TREEMAP, 0.5f);
+            int created = pane_split_node(app, state, target, PANE_SPLIT_H, tm_kind, 0.5f);
             if (created >= 0) {
                 state->pane_color[created] = (state->pane_color[target] == COLOR_FILE_TYPE)
                                              ? COLOR_ACTIVITY_HEAT : COLOR_FILE_TYPE;
+                tm_rpc_sync_pane(app, created, state->pane_metric[created], state->pane_color[created],
+                                 state->pane_zoom[created], state->pane_hide_wrappers[created],
+                                 state->pane_hide_binaries[created], 0);
             }
         } break;
         case CMD_PANE_SET_VIEW: {
@@ -354,22 +387,22 @@ static void manager_execute_command(App *app, AppState *state, const ProjectAPI 
             }
         } break;
         case CMD_SIM_FAKE_EDIT: {
-            tm_sim_fake_edit(state, view, PROJECT_GIT_MODIFIED);
+            tm_bridge_sim(app, state, TM_SIM_EDIT);
         } break;
         case CMD_SIM_FAKE_UNTRACKED: {
-            tm_sim_fake_edit(state, view, PROJECT_GIT_UNTRACKED);
+            tm_bridge_sim(app, state, TM_SIM_UNTRACKED);
         } break;
         case CMD_SIM_FAKE_COMMIT: {
-            tm_sim_fake_commit_or_discard(state, view, 1);
+            tm_bridge_sim(app, state, TM_SIM_COMMIT);
         } break;
         case CMD_SIM_FAKE_DISCARD: {
-            tm_sim_fake_commit_or_discard(state, view, 0);
+            tm_bridge_sim(app, state, TM_SIM_DISCARD);
         } break;
         case CMD_SIM_SHOWCASE: {
-            tm_sim_start_showcase(state, view);
+            tm_bridge_sim(app, state, TM_SIM_SHOWCASE);
         } break;
         case CMD_SIM_CLEAR: {
-            tm_sim_clear();
+            tm_bridge_sim(app, state, TM_SIM_CLEAR);
         } break;
         default: break;
     }

@@ -385,9 +385,10 @@ static void source_custom_draw(App *app, DrawRect bounds, void *data) {
     prof_end();
 }
 
-static PaneHeaderAction source(App *app, AppState *st, const ProjectView *v,
+static PaneHeaderAction source(App *app, AppState *st, const ProjectAPI *api,
                                int pane_index, int pane_x, int pane_y,
                                int width, int height, int hovered, int locked) {
+    const ProjectView *v = api->view;
     PaneHeaderAction header_action = {0};
     int len = v->selected[0] ? (int)v->length : 0;
     tok_rebuild(v);
@@ -418,6 +419,32 @@ static PaneHeaderAction source(App *app, AppState *st, const ProjectView *v,
         match = find_bar(app, st, v, width, columns, total);
     } else {
         pane_header_begin(app, st, pane_index, width, locked);
+        int can_back = nav_can_back(st);
+        int can_fwd = nav_can_forward(st);
+        if ((can_back || can_fwd) && pane_middle_budget(st, width, 0) >= 120) {
+            char nkey[64];
+            pane_make_key(nkey, pane_index, "nav_back");
+            UIWidget *b_btn = ui_button(app, nkey, "");
+            style(b_btn, 24, 24, 0, EDGE_BG);
+            b_btn->flags |= UI_RAISED;
+            b_btn->icon = UI_ICON_CHEVRON_LEFT;
+            b_btn->color = can_back ? LIGHT_FG : DIM_FG;
+            b_btn->tooltip = can_back ? "Back to previous location\nAlt+Left or Mouse Back"
+                                      : "No previous location";
+            if (locked || !can_back) b_btn->flags |= UI_DISABLED;
+            if (ui_clicked(app, b_btn)) nav_step(app, st, api, -1);
+
+            pane_make_key(nkey, pane_index, "nav_fwd");
+            UIWidget *f_btn = ui_button(app, nkey, "");
+            style(f_btn, 24, 24, 0, EDGE_BG);
+            f_btn->flags |= UI_RAISED;
+            f_btn->icon = UI_ICON_CHEVRON_RIGHT;
+            f_btn->color = can_fwd ? LIGHT_FG : DIM_FG;
+            f_btn->tooltip = can_fwd ? "Forward to next location\nAlt+Right or Mouse Forward"
+                                     : "No forward location";
+            if (locked || !can_fwd) f_btn->flags |= UI_DISABLED;
+            if (ui_clicked(app, f_btn)) nav_step(app, st, api, +1);
+        }
         UIWidget *file = len
             ? ui_label(app, "file", " %s  \xc2\xb7  %d tok (%d kw, %d id, %d num, %d str, %d cmt, %d pp)",
                        v->selected, st->tok_total, st->tok_keywords, st->tok_idents,

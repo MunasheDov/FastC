@@ -267,17 +267,23 @@ static PaneHeaderAction diff_view_pane(App *app, AppState *state, const ProjectA
         }
     }
 
+    int can_back = nav_can_back(state);
+    int can_fwd = nav_can_forward(state);
+    int want_nav = can_back || can_fwd;
+    int nav_w = want_nav ? 56 : 0;
     int inline_splits = pane_show_inline_splits(width);
     int budget_no_ov = pane_middle_budget(state, width, 0);
     int scope_w = 98;
     int hunks_w = 58 + 4 + 58;
-    int all_req_w = scope_w + 4 + hunks_w + 8;
+    int all_req_w = nav_w + scope_w + 4 + hunks_w + 8;
     int has_view_overflow = 0;
+    int show_nav = 0;
     int show_scope = 0;
     int show_hunks = 0;
     int show_stats = 0;
 
     if (inline_splits && budget_no_ov >= all_req_w) {
+        show_nav = want_nav;
         show_scope = 1;
         show_hunks = 1;
         show_stats = (budget_no_ov - all_req_w) >= 90;
@@ -285,6 +291,10 @@ static PaneHeaderAction diff_view_pane(App *app, AppState *state, const ProjectA
         has_view_overflow = 1;
         int avail = pane_middle_budget(state, width, 1);
         int used = 0;
+        if (want_nav && used + nav_w <= avail) {
+            show_nav = 1;
+            used += nav_w;
+        }
         if (used + scope_w <= avail) {
             show_scope = 1;
             used += scope_w + 4;
@@ -296,10 +306,33 @@ static PaneHeaderAction diff_view_pane(App *app, AppState *state, const ProjectA
         show_stats = (avail - used) >= 90;
     }
 
-    /* 1. Unified 32px pane header: View switcher + Scope toggle + Stats + Hunk nav + Overflow/Split/Close. */
+    /* 1. Unified 32px pane header: View switcher + Nav + Scope toggle + Stats + Hunk nav + Overflow/Split/Close. */
     pane_header_begin(app, state, pane_index, width, locked);
 
     char key[64];
+    if (show_nav) {
+        pane_make_key(key, pane_index, "nav_back");
+        UIWidget *b_btn = ui_button(app, key, "");
+        style(b_btn, 24, 24, 0, EDGE_BG);
+        b_btn->flags |= UI_RAISED;
+        b_btn->icon = UI_ICON_CHEVRON_LEFT;
+        b_btn->color = can_back ? LIGHT_FG : DIM_FG;
+        b_btn->tooltip = can_back ? "Back to previous location\nAlt+Left or Mouse Back"
+                                  : "No previous location";
+        if (locked || !can_back) b_btn->flags |= UI_DISABLED;
+        if (ui_clicked(app, b_btn)) nav_step(app, state, api, -1);
+
+        pane_make_key(key, pane_index, "nav_fwd");
+        UIWidget *f_btn = ui_button(app, key, "");
+        style(f_btn, 24, 24, 0, EDGE_BG);
+        f_btn->flags |= UI_RAISED;
+        f_btn->icon = UI_ICON_CHEVRON_RIGHT;
+        f_btn->color = can_fwd ? LIGHT_FG : DIM_FG;
+        f_btn->tooltip = can_fwd ? "Forward to next location\nAlt+Right or Mouse Forward"
+                                 : "No forward location";
+        if (locked || !can_fwd) f_btn->flags |= UI_DISABLED;
+        if (ui_clicked(app, f_btn)) nav_step(app, state, api, +1);
+    }
     if (show_scope) {
         pane_make_key(key, pane_index, "diff_scope");
         UIWidget *scope_btn = ui_button(app, key, state->diff_all_files ? "All changes" : "Selected file");

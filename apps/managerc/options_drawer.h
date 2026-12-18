@@ -85,6 +85,15 @@ static void options_sync_from_view(App *app, AppState *st, const ProjectView *v)
             st->color_mode = Clamp(0, o->default_color_mode, COLOR_MODE_COUNT - 1);
             st->hide_wrappers = o->hide_wrappers ? 1 : 0;
             st->hide_binaries = o->hide_binaries ? 1 : 0;
+            int primary = pane_primary_treemap(st);
+            if (primary >= 0 && primary < PANE_MAX) {
+                st->pane_metric[primary] = st->metric;
+                st->pane_color[primary] = st->color_mode;
+                st->pane_hide_wrappers[primary] = st->hide_wrappers;
+                st->pane_hide_binaries[primary] = st->hide_binaries;
+                tm_rpc_sync_pane(app, primary, st->metric, st->color_mode, -1,
+                                 st->hide_wrappers, st->hide_binaries, 0);
+            }
         }
         st->applied_options_revision = v->options_revision;
         g_opt_ui.hue_slider_init = 0;
@@ -326,15 +335,27 @@ static void options_drawer_draw(App *app, AppState *st, const ProjectAPI *api, i
     options_begin_row(app, "opt_r_toggles");
     UIWidget *wbtn = ui_button(app, "opt_wrap", st->hide_wrappers ? "Folders: Off" : "Folders: On");
     if (action(app, wbtn, 0, st->hide_wrappers, 0)) {
+        int primary = pane_primary_treemap(st);
         undo_push(app, &st->hide_wrappers, sizeof(st->hide_wrappers));
         st->hide_wrappers = !st->hide_wrappers;
+        if (primary >= 0 && primary < PANE_MAX) {
+            undo_push(app, &st->pane_hide_wrappers[primary], sizeof(st->pane_hide_wrappers[primary]));
+            st->pane_hide_wrappers[primary] = st->hide_wrappers;
+            tm_rpc_sync_pane(app, primary, -1, -1, -1, st->hide_wrappers, -1, 2);
+        }
         undo_commit(app);
         options_send_str(api, "treemap", "hide_wrappers", st->hide_wrappers ? "true" : "false");
     }
     UIWidget *bbtn = ui_button(app, "opt_bins", st->hide_binaries ? "Bins: Off" : "Bins: On");
     if (action(app, bbtn, 0, st->hide_binaries, 0)) {
+        int primary = pane_primary_treemap(st);
         undo_push(app, &st->hide_binaries, sizeof(st->hide_binaries));
         st->hide_binaries = !st->hide_binaries;
+        if (primary >= 0 && primary < PANE_MAX) {
+            undo_push(app, &st->pane_hide_binaries[primary], sizeof(st->pane_hide_binaries[primary]));
+            st->pane_hide_binaries[primary] = st->hide_binaries;
+            tm_rpc_sync_pane(app, primary, -1, -1, -1, -1, st->hide_binaries, 2);
+        }
         undo_commit(app);
         options_send_str(api, "treemap", "hide_binaries", st->hide_binaries ? "true" : "false");
     }

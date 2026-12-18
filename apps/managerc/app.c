@@ -282,10 +282,9 @@ static void files(App *app, AppState *st, const ProjectAPI *api,
 #include "picker.h"
 #include "tokenize.h"
 #include "source.h"
-#include "treemap_view.h"
+#include "treemap_bridge.h"
 #include "options_drawer.h"
 #include "diff_view.h"
-#include "treemap_diff_tip.h"
 #include "table_view.h"
 #include "decision_view.h"
 #include "palette.h"
@@ -306,7 +305,7 @@ static void sync_tokens(AppState *st, const ProjectView *v) {
     }
 }
 
-static void handle_project_open_result(AppState *st, const ProjectView *v) {
+static void handle_project_open_result(App *app, AppState *st, const ProjectView *v) {
     if (!st->pending || v->revision == st->open_revision || !v->open_result) return;
     st->pending = 0;
     st->failed = v->open_result < 0;
@@ -329,11 +328,12 @@ static void handle_project_open_result(AppState *st, const ProjectView *v) {
     for (int index = 0; index < PANE_MAX; ++index) {
         st->pane_zoom[index] = 0;
         st->pane_scroll[index] = 0;
+        tm_rpc_sync_pane(app, index, -1, -1, 0, -1, -1, 0);
     }
+    tm_rpc_set_hidden(app, 0, st->hidden_nodes, 0);
 }
 
-static void draw_top_toolbar_and_shortcuts(App *app, AppState *st, const ProjectAPI *api,
-                                           i32 *out_live_metric, i32 *out_live_color) {
+static void draw_top_toolbar_and_shortcuts(App *app, AppState *st, const ProjectAPI *api) {
     const ProjectView *v = api->view;
     int toolbar_w = app->input.screen_w;
     int compact_tb = toolbar_w < 860;
@@ -354,34 +354,6 @@ static void draw_top_toolbar_and_shortcuts(App *app, AppState *st, const Project
     path->flags |= UI_ELLIPSIS;
     path->color = MUTED_FG;
     ui_tooltip(app, path, "Project root: %s", v->root);
-
-    if (!compact_tb) {
-        UIWidget *clbl = ui_label(app, "color_lbl", "Color");
-        clbl->width = ui_text_size();
-        clbl->height = ui_px(24);
-        clbl->padding = 4;
-        clbl->color = MUTED_FG;
-    }
-    i32 live_color = st->color_mode;
-    UIWidget *cdd = ui_dropdown(app, "color_mode", &st->color_mode, &live_color, COLOR_LABELS, COLOR_MODE_COUNT);
-    style(cdd, narrow_tb ? 104 : (compact_tb ? 114 : 126), 24, 8, EDGE_BG);
-    cdd->tooltip = "Treemap color lens\nHover options for live preview";
-    if (st->modal) cdd->flags |= UI_DISABLED;
-    st->preview_color = live_color;
-
-    if (!compact_tb) {
-        UIWidget *mlbl = ui_label(app, "metric_lbl", "Metric");
-        mlbl->width = ui_text_size();
-        mlbl->height = ui_px(24);
-        mlbl->padding = 4;
-        mlbl->color = MUTED_FG;
-    }
-    i32 live_metric = st->metric;
-    UIWidget *mdd = ui_dropdown(app, "metric", &st->metric, &live_metric, METRIC_LABELS, METRIC_COUNT);
-    style(mdd, narrow_tb ? 96 : (compact_tb ? 110 : 126), 24, 8, EDGE_BG);
-    mdd->tooltip = "Treemap tile area metric\nHover options for live preview";
-    if (st->modal) mdd->flags |= UI_DISABLED;
-    st->preview_metric = live_metric;
 
     int decisions_open = pane_find_view(st, VIEW_DECISIONS) >= 0;
     DecisionDataSource top_dec;
@@ -408,6 +380,8 @@ static void draw_top_toolbar_and_shortcuts(App *app, AppState *st, const Project
     ui_end(app);
 
     if (!st->modal && !st->decision_editing) {
+        if (app->input.nav_back) nav_step(app, st, api, -1);
+        if (app->input.nav_forward) nav_step(app, st, api, +1);
         int ctrl = key_is_held(&app->input, KEY_CTRL);
         int shift = key_is_held(&app->input, KEY_SHIFT);
         if (toggle_opt || (ctrl && key_went_down(&app->input, ','))) st->options_open = !st->options_open;
@@ -426,8 +400,6 @@ static void draw_top_toolbar_and_shortcuts(App *app, AppState *st, const Project
             manager_execute_command(app, st, api, CMD_OPEN_PROJECT, 0);
         }
     }
-    *out_live_metric = live_metric;
-    *out_live_color = live_color;
 }
 
 static void handle_workspace_splits_and_focus(App *app, AppState *st, const ProjectAPI *api,
@@ -511,7 +483,7 @@ static void handle_workspace_splits_and_focus(App *app, AppState *st, const Proj
                 int leaf = g_workspace.leaf_order[index];
                 if (mx >= g_workspace.rect_x[leaf] && mx < g_workspace.rect_x[leaf] + g_workspace.rect_w[leaf] &&
                     my >= g_workspace.rect_y[leaf] && my < g_workspace.rect_y[leaf] + g_workspace.rect_h[leaf]) {
-                    if (st->pane_view[leaf] == VIEW_TREEMAP) clicked_treemap = 1;
+                    if (pane_is_treemap_view(st->pane_view[leaf])) clicked_treemap = 1;
                     break;
                 }
             }
@@ -548,10 +520,10 @@ static void handle_workspace_splits_and_focus(App *app, AppState *st, const Proj
 
 static void draw_pane_tree(App *app, AppState *st, const ProjectAPI *api,
                            int primary_tm, int hit_split_node,
-                           int live_metric, int live_color,
                            int inside, int mx, int my,
-                           int workspace_locked, int pointer_blocked) {
-    const ProjectView *v = api->view;
+                           int workspace_locked, int pointer_blocked,
+                           int *out_any_plugin_redraw) {
+    int any_plugin_redraw = 0;
     int pending_action_pane = -1;
     PaneHeaderAction pending_action = {0};
     int emit_node[PANE_MAX * 4];
@@ -600,27 +572,59 @@ static void draw_pane_tree(App *app, AppState *st, const ProjectAPI *api,
             PaneHeaderAction act = {0};
             if (live_view >= VIEW_KIND_COUNT) {
                 const char *pname = view_plugin_name_for_kind(live_view);
+                int is_tm = pname && cstr_match(pname, "treemap");
                 pane_header_begin(app, st, node, pw, workspace_locked);
-                UIWidget *plg_spacer = ui_label(app, "plg_sp", "");
-                plg_spacer->width = ui_fill();
-                plg_spacer->height = ui_px(24);
+                int drew_hdr = 0;
+                if (pname && app->host && app->host->plugin_draw_header) {
+                    int inline_splits = pane_show_inline_splits(pw);
+                    PluginPaneHeaderParams hp = {
+                        .instance_id = (u32)node,
+                        .pane_x = px,
+                        .pane_y = py,
+                        .pane_w = pw,
+                        .middle_budget = pane_plugin_middle_budget(app, st, pw, live_view, !inline_splits),
+                        .locked = workspace_locked,
+                        .is_primary = (node == primary_tm),
+                        .inline_splits = inline_splits,
+                    };
+                    drew_hdr = app->host->plugin_draw_header(pname, app, &hp);
+                }
+                if (!drew_hdr) {
+                    UIWidget *plg_spacer = ui_label(app, "plg_sp", "");
+                    plg_spacer->width = ui_fill();
+                    plg_spacer->height = ui_px(24);
+                }
                 act = pane_header_end(app, st, node, pw, workspace_locked, 0);
                 if (act.overflow_open) {
                     PaneOverflowMenu ov = pane_overflow_begin(app, node, px, py, pw, 2);
                     pane_overflow_end(app, st, &ov, &act);
                 }
-                if (pname && app->host && app->host->plugin_draw_pane) {
-                    app->host->plugin_draw_pane(pname, app, px, py + PANE_HEADER_HEIGHT,
-                                                pw, Max(1, ph - PANE_HEADER_HEIGHT), pane_hov, workspace_locked);
+                if (pname && app->host) {
+                    if (app->host->plugin_draw_pane_ex) {
+                        PluginPaneParams pp = {
+                            .x = px,
+                            .y = py + PANE_HEADER_HEIGHT,
+                            .w = pw,
+                            .h = Max(1, ph - PANE_HEADER_HEIGHT),
+                            .instance_id = (u32)node,
+                            .hovered = pane_hov,
+                            .locked = workspace_locked,
+                            .is_primary = (node == primary_tm),
+                            .can_interact = (!workspace_locked && !pointer_blocked && !st->drag) ? 1 : 0,
+                            .want_redraw = 0,
+                        };
+                        app->host->plugin_draw_pane_ex(pname, app, &pp);
+                        if (pp.want_redraw) any_plugin_redraw = 1;
+                    } else if (app->host->plugin_draw_pane) {
+                        app->host->plugin_draw_pane(pname, app, px, py + PANE_HEADER_HEIGHT,
+                                                    pw, Max(1, ph - PANE_HEADER_HEIGHT), pane_hov, workspace_locked);
+                    }
+                    if (is_tm) {
+                        tm_bridge_consume_pane(app, st, api, node, node == primary_tm);
+                    }
                 }
-            } else if (live_view == VIEW_TREEMAP) {
-                int is_prim = (node == primary_tm);
-                act = treemap_pane(app, st, api, node, is_prim, px, py, pw, ph,
-                                   is_prim ? live_metric : st->pane_metric[node],
-                                   is_prim ? live_color : st->pane_color[node],
-                                   !workspace_locked && !pointer_blocked && !st->drag, workspace_locked);
             } else if (live_view == VIEW_SOURCE) {
-                act = source(app, st, v, node, px, py, pw, ph, pane_hov, workspace_locked);
+                act = source(app, st, api, node, px, py, pw, ph, pane_hov, workspace_locked);
             } else if (live_view == VIEW_GIT_DIFF) {
                 act = diff_view_pane(app, st, api, node, px, py, pw, ph, pane_hov, workspace_locked);
             } else if (live_view == VIEW_METRICS_TABLE) {
@@ -655,7 +659,11 @@ static void draw_pane_tree(App *app, AppState *st, const ProjectAPI *api,
     }
 
     if (pending_action_pane >= 0) pane_apply_header_action(app, st, pending_action_pane, pending_action);
-    else pane_sync_flags(st);
+    else {
+        tm_bridge_apply_deferred(app, st, api);
+        pane_sync_flags(st);
+    }
+    if (out_any_plugin_redraw) *out_any_plugin_redraw = any_plugin_redraw;
 }
 
 static void draw_footer_bar(App *app, const ProjectView *v) {
@@ -703,34 +711,31 @@ void draw(App *app, AppState *st) {
     if (st->modal) g_pane_overflow_open = -1;
     const ProjectView *v = api->view;
     sync_tokens(st, v);
-    pane_ensure_init(st);
     views_refresh_plugins(app);
+    pane_ensure_init(st);
     int max_views = Max(VIEW_KIND_COUNT, g_view_registry.total_views);
+    int def_view = view_default_kind();
     for (int index = 0; index < PANE_MAX; ++index) {
         if (st->pane_kind[index] == PANE_LEAF) {
-            if (st->pane_view[index] >= max_views) st->pane_view[index] = VIEW_TREEMAP;
+            if (st->pane_view[index] >= max_views) st->pane_view[index] = def_view;
             if (st->pane_preview_view[index] >= max_views) st->pane_preview_view[index] = st->pane_view[index];
         }
     }
-    handle_project_open_result(st, v);
+    handle_project_open_result(app, st, v);
     options_sync_from_view(app, st, v);
-    treemap_preferences_hydrate(st, v);
+    treemap_preferences_hydrate(app, st, v);
 
-    int primary_tm = pane_primary_treemap(st);
-    if (primary_tm >= 0 && primary_tm < PANE_MAX) {
-        st->pane_metric[primary_tm] = st->metric;
-        st->pane_color[primary_tm] = st->color_mode;
-        st->pane_zoom[primary_tm] = st->treemap_zoom;
-    }
+    draw_top_toolbar_and_shortcuts(app, st, api);
 
-    i32 live_metric = st->metric, live_color = st->color_mode;
-    draw_top_toolbar_and_shortcuts(app, st, api, &live_metric, &live_color);
-
+    i32 live_metric = st->metric;
+    i32 live_color = st->color_mode;
     int modal_was_open = st->modal != MODAL_NONE;
     if (st->modal != MODAL_OPEN_PROJECT && key_is_held(&app->input, KEY_CTRL) && key_went_down(&app->input, 'p')) {
         palette_open(st, key_is_held(&app->input, KEY_SHIFT) ? MODAL_COMMAND_PALETTE : MODAL_QUICK_JUMP);
     }
     palette_update_input(app, st, api, &live_metric, &live_color);
+    int palette_preview = (st->modal == MODAL_COMMAND_PALETTE) &&
+                          (live_metric != st->metric || live_color != st->color_mode);
     int workspace_locked = modal_was_open || (st->modal != MODAL_NONE);
     options_drawer_draw(app, st, api, workspace_locked);
 
@@ -746,11 +751,12 @@ void draw(App *app, AppState *st) {
                                       pointer_blocked, inside, mx, my,
                                       &split, &div1_x, &divider, &hit_split_node);
 
-    primary_tm = pane_primary_treemap(st);
-    tm_release_stale_slots(st);
-    g_tm_any_animating = 0;
-    tm_sim_tick(st, v, app->input.dt);
-    tm_diff_tip_begin_frame();
+    st->treemap_click_age = Min(10.0f, st->treemap_click_age + Clamp(0.0f, app->input.dt, 0.1f));
+    int primary_tm = pane_primary_treemap(st);
+    tm_bridge_begin_frame(app, st, primary_tm, palette_preview,
+                          palette_preview ? live_metric : -1,
+                          palette_preview ? live_color : -1,
+                          g_pane_overflow_open >= 0);
 
     UIWidget *body = ui_row(app, "workspace");
     style(body, 0, 0, 0, SEAM_BG);
@@ -767,8 +773,10 @@ void draw(App *app, AppState *st) {
     style(div1, Divider, 0, 0, PANEL_BG);
     ui_custom_draw(app, div1, splitter_draw, &div1_hot, sizeof(div1_hot));
 
-    draw_pane_tree(app, st, api, primary_tm, hit_split_node, live_metric, live_color,
-                   inside, mx, my, workspace_locked, pointer_blocked);
+    int any_plugin_redraw = 0;
+    draw_pane_tree(app, st, api, primary_tm, hit_split_node,
+                   inside, mx, my, workspace_locked, pointer_blocked,
+                   &any_plugin_redraw);
     ui_end(app);
 
     draw_footer_bar(app, v);
@@ -781,11 +789,9 @@ void draw(App *app, AppState *st) {
         palette_draw(app, st, api);
         palette_needs_settle = (g_palette.mouse_choice != prev_mouse_choice);
     }
-    tm_diff_tip_end_frame(app, st);
     treemap_preferences_flush(st, api);
     app->window.event_driven = (st->files_velocity == 0.0f && st->source_velocity == 0.0f &&
                                 !st->pending && st->drag == 0 && !palette_needs_settle &&
-                                st->decision_copied_flash == 0 && !g_tm_any_animating &&
-                                !tm_diff_tip_needs_redraw());
+                                st->decision_copied_flash == 0 && !any_plugin_redraw);
     ui_end(app);
 }

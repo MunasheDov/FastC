@@ -64,10 +64,10 @@ Prioritized roadmap items deferred while we upgrade UI visual quality and text r
 - [x] Add thread-local dual scratch arenas (`host/scratch.h`, `host/scratch.c`, `scratch_begin`/`scratch_end`, 4coder / Allen Webster model) backed by `os_vm_reserve` + on-demand 64 KiB `os_vm_commit`, TLS exit cleanup, high-water-mark tracking, optional `0xCD`/`0xDD` poisoning, Spall commit markers, and `make test-scratch` (ASan/UBSan verified); adopted across `host/project.c`, `host/cmd_core.c`, `host/guest.c`, `host/fault_report.c`, `host/handoff.c`, `host/jit_host.c`, `host/main.c`, and `host/plugins.c`.
 - [x] Semantic compression & Chris Wellons cleanup pass: removed remaining `<stdio.h>`/`<stdlib.h>`/`<string.h>` from `host/host_internal.h` via `OutBuf` + `os.h`, split `host/guest.c` (`3,215 -> 2,565` lines) by extracting `host/fault_report.c` and `host/handoff.c`, deduplicated supervisor RPC forwarding (`ctl_forward_supervisor`), tightened `LIBC_CALL_RE` in `scripts/style_check.py` + `host/style_lint.h` to cover all stdio/stdlib/string/mem calls, and locked all 6 style & boundary rules permanently at `0/0`.
 
-### Milestone 3 — Promote Treemap to a Real Plugin + Direct File-Click Navigation
-- [ ] Extract Treemap into `apps/managerc/plugins/treemap/` so lens settings live inside the treemap pane instead of the outer app toolbar, supporting multiple independent instances per app.
-- [ ] Left-clicking a file tile in the treemap enters the file directly (with Back/Forward history returning to the treemap at its prior zoom).
-- [ ] Middle-clicking a file tile opens it in a new pane/tab (integrated with Milestone 4's tab system).
+### Milestone 3 — Completed: Promote Treemap to a Real Plugin + Direct File-Click Navigation
+- [x] Extract Treemap into `apps/managerc/plugins/treemap/` so lens settings live inside the treemap pane instead of the outer app toolbar, supporting multiple independent instances per app.
+- [x] Left-clicking a file tile in the treemap enters the file directly (with Back/Forward history returning to the treemap at its prior zoom).
+- [x] Middle-clicking a file tile opens it in a new pane/tab (integrated with Milestone 4's tab system).
 
 ### Milestone 4 — EssenceOS Windowing/Tabs Model & Panel Chrome Workshop
 - [ ] Explore and implement an EssenceOS-inspired windowing/tab UX model (clean tabbed containers, split/floating panes, keyboard & mouse tab lifecycle, middle-click open in new tab).

@@ -1,5 +1,5 @@
-#ifndef MANAGERC_TREEMAP_DIFF_TIP_H
-#define MANAGERC_TREEMAP_DIFF_TIP_H
+#ifndef MANAGERC_PLUGIN_TREEMAP_DIFF_TIP_H
+#define MANAGERC_PLUGIN_TREEMAP_DIFF_TIP_H
 
 enum {
     TM_DIFF_TIP_MAX_LINES = 24,
@@ -17,19 +17,19 @@ typedef struct {
     u8 git_status;
     u8 ready;
     u8 too_large;
-    int line_count;
-    int total_diff_lines;
-    int added;
-    int removed;
+    i32 line_count;
+    i32 total_diff_lines;
+    i32 added;
+    i32 removed;
     u32 stamp;
     u8 kinds[TM_DIFF_TIP_MAX_LINES];
     char lines[TM_DIFF_TIP_MAX_LINES][TM_DIFF_TIP_LINE_CAP];
 } TmDiffTipCacheEntry;
 
 typedef struct {
-    int frame_seen;
-    int visible;
-    int active_slot;
+    i32 frame_seen;
+    i32 visible;
+    i32 active_slot;
     f32 dwell_sec;
     f32 warm_sec;
     f32 anchor_x;
@@ -40,12 +40,36 @@ typedef struct {
     u64 requested_rev;
     u32 cache_clock;
     TmDiffTipCacheEntry cache[TM_DIFF_TIP_CACHE_CAP];
+    i32 colors_ready;
+    DrawColor bg_add;
+    DrawColor bg_del;
+    DrawColor bg_hunk;
+    DrawColor bar_add;
+    DrawColor bar_del;
+    DrawColor bar_hunk;
+    DrawColor fg_add;
+    DrawColor fg_del;
+    DrawColor fg_hunk;
 } TmDiffTipState;
 
 static TmDiffTipState g_tm_diff_tip;
 
-static int tm_dt_starts_with(const char *line, int len, const char *prefix) {
-    int i = 0;
+static void tm_dt_init_colors(void) {
+    if (g_tm_diff_tip.colors_ready) return;
+    g_tm_diff_tip.colors_ready = 1;
+    g_tm_diff_tip.bg_add   = oklch_to_srgb(0.24f, 0.044f, tm_deg_to_rad(152.0f), 255);
+    g_tm_diff_tip.bg_del   = oklch_to_srgb(0.24f, 0.052f, tm_deg_to_rad(26.0f), 255);
+    g_tm_diff_tip.bg_hunk  = oklch_to_srgb(0.24f, 0.038f, tm_deg_to_rad(242.0f), 255);
+    g_tm_diff_tip.bar_add  = oklch_to_srgb(0.56f, 0.135f, tm_deg_to_rad(152.0f), 255);
+    g_tm_diff_tip.bar_del  = oklch_to_srgb(0.56f, 0.160f, tm_deg_to_rad(26.0f), 255);
+    g_tm_diff_tip.bar_hunk = oklch_to_srgb(0.56f, 0.120f, tm_deg_to_rad(242.0f), 255);
+    g_tm_diff_tip.fg_add   = (DrawColor){168, 232, 186, 255};
+    g_tm_diff_tip.fg_del   = (DrawColor){246, 166, 162, 255};
+    g_tm_diff_tip.fg_hunk  = (DrawColor){154, 194, 246, 255};
+}
+
+static i32 tm_dt_starts_with(const char *line, i32 len, const char *prefix) {
+    i32 i = 0;
     while (prefix[i]) {
         if (i >= len || line[i] != prefix[i]) return 0;
         ++i;
@@ -53,19 +77,22 @@ static int tm_dt_starts_with(const char *line, int len, const char *prefix) {
     return 1;
 }
 
-static void tm_dt_copy_str(char *dst, int cap, const char *src) {
+static void tm_dt_copy_str(char *dst, i32 cap, const char *src) {
     if (!dst || cap <= 0) return;
     if (!src) {
         dst[0] = '\0';
         return;
     }
-    int i = 0;
-    while (src[i] && i + 1 < cap) { dst[i] = src[i]; ++i; }
+    i32 i = 0;
+    while (src[i] && i + 1 < cap) {
+        dst[i] = src[i];
+        ++i;
+    }
     dst[i] = '\0';
 }
 
 /* Parse unified diff bytes for one file into a compact tooltip cache entry. */
-static int tm_dt_parse_single(const char *buf, int buf_len, TmDiffTipCacheEntry *out) {
+static i32 tm_dt_parse_single(const char *buf, i32 buf_len, TmDiffTipCacheEntry *out) {
     if (!buf || buf_len <= 0 || !out) return 0;
     out->line_count = 0;
     out->total_diff_lines = 0;
@@ -74,11 +101,11 @@ static int tm_dt_parse_single(const char *buf, int buf_len, TmDiffTipCacheEntry 
     out->too_large = 0;
     out->ready = 0;
 
-    int pos = 0;
+    i32 pos = 0;
     while (pos < buf_len) {
-        int end = pos;
+        i32 end = pos;
         while (end < buf_len && buf[end] != '\n') ++end;
-        int len = end - pos;
+        i32 len = end - pos;
         if (len > 0 && buf[pos + len - 1] == '\r') --len;
         const char *line = buf + pos;
         pos = (end < buf_len) ? end + 1 : buf_len;
@@ -116,14 +143,14 @@ static int tm_dt_parse_single(const char *buf, int buf_len, TmDiffTipCacheEntry 
 
         out->total_diff_lines++;
         if (out->line_count < TM_DIFF_TIP_MAX_LINES) {
-            int slot = out->line_count++;
+            i32 slot = out->line_count++;
             out->kinds[slot] = kind;
             char *dst = out->lines[slot];
-            int out_len = 0;
-            for (int i = 0; i < len && out_len < TM_DIFF_TIP_LINE_CAP - 1; ++i) {
-                unsigned char ch = (unsigned char)line[i];
+            i32 out_len = 0;
+            for (i32 i = 0; i < len && out_len < TM_DIFF_TIP_LINE_CAP - 1; ++i) {
+                u8 ch = (u8)line[i];
                 if (ch == '\t') {
-                    int spaces = 4 - (out_len % 4);
+                    i32 spaces = 4 - (out_len % 4);
                     while (spaces-- > 0 && out_len < TM_DIFF_TIP_LINE_CAP - 1) dst[out_len++] = ' ';
                 } else if (ch < 32 || ch == 127) {
                     dst[out_len++] = ' ';
@@ -142,18 +169,18 @@ static int tm_dt_parse_single(const char *buf, int buf_len, TmDiffTipCacheEntry 
 }
 
 /* Locate `diff --git ... b/<relpath>` inside a multi-file diff buffer and parse that section. */
-static int tm_dt_extract_from_multi(const char *buf, int buf_len, const char *relpath,
+static i32 tm_dt_extract_from_multi(const char *buf, i32 buf_len, const char *relpath,
                                     TmDiffTipCacheEntry *out) {
     if (!buf || buf_len <= 0 || !relpath || !*relpath) return 0;
-    int rel_len = (int)cstring8_length(relpath);
-    int pos = 0;
-    int sec_start = -1;
-    int sec_end = buf_len;
+    i32 rel_len = (i32)cstring8_length(relpath);
+    i32 pos = 0;
+    i32 sec_start = -1;
+    i32 sec_end = buf_len;
 
     while (pos < buf_len) {
-        int end = pos;
+        i32 end = pos;
         while (end < buf_len && buf[end] != '\n') ++end;
-        int len = end - pos;
+        i32 len = end - pos;
         if (len > 0 && buf[pos + len - 1] == '\r') --len;
         const char *line = buf + pos;
 
@@ -162,13 +189,12 @@ static int tm_dt_extract_from_multi(const char *buf, int buf_len, const char *re
                 sec_end = pos;
                 break;
             }
-            /* Check trailing ` b/<relpath>` exact match. */
             if (len >= rel_len + 3 &&
                 line[len - rel_len - 3] == ' ' &&
                 line[len - rel_len - 2] == 'b' &&
                 line[len - rel_len - 1] == '/') {
-                int match = 1;
-                for (int k = 0; k < rel_len; ++k) {
+                i32 match = 1;
+                for (i32 k = 0; k < rel_len; ++k) {
                     if (line[len - rel_len + k] != relpath[k]) {
                         match = 0;
                         break;
@@ -184,8 +210,8 @@ static int tm_dt_extract_from_multi(const char *buf, int buf_len, const char *re
     return tm_dt_parse_single(buf + sec_start, sec_end - sec_start, out);
 }
 
-static int tm_dt_find_cache(const char *relpath, u64 tree_rev, const ProjectTreeNode *node) {
-    for (int i = 0; i < TM_DIFF_TIP_CACHE_CAP; ++i) {
+static i32 tm_dt_find_cache(const char *relpath, u64 tree_rev, const ProjectTreeNode *node) {
+    for (i32 i = 0; i < TM_DIFF_TIP_CACHE_CAP; ++i) {
         TmDiffTipCacheEntry *e = &g_tm_diff_tip.cache[i];
         if (!e->ready) continue;
         if (e->tree_rev == tree_rev && e->bytes == node->bytes &&
@@ -198,13 +224,13 @@ static int tm_dt_find_cache(const char *relpath, u64 tree_rev, const ProjectTree
     return -1;
 }
 
-static int tm_dt_alloc_cache_slot(const char *relpath) {
-    for (int i = 0; i < TM_DIFF_TIP_CACHE_CAP; ++i) {
+static i32 tm_dt_alloc_cache_slot(const char *relpath) {
+    for (i32 i = 0; i < TM_DIFF_TIP_CACHE_CAP; ++i) {
         if (g_tm_diff_tip.cache[i].relpath[0] && cstr_match(g_tm_diff_tip.cache[i].relpath, relpath))
             return i;
     }
-    int best = 0;
-    for (int i = 0; i < TM_DIFF_TIP_CACHE_CAP; ++i) {
+    i32 best = 0;
+    for (i32 i = 0; i < TM_DIFF_TIP_CACHE_CAP; ++i) {
         if (!g_tm_diff_tip.cache[i].ready) return i;
         if (g_tm_diff_tip.cache[i].stamp < g_tm_diff_tip.cache[best].stamp) best = i;
     }
@@ -217,7 +243,7 @@ static void tm_diff_tip_begin_frame(void) {
     g_tm_diff_tip.active_slot = -1;
 }
 
-static int tm_dt_synthesize_sim_diff(u8 eff_status, const char *relpath, TmDiffTipCacheEntry *out) {
+static i32 tm_dt_synthesize_sim_diff(u8 eff_status, const char *relpath, TmDiffTipCacheEntry *out) {
     char synth[768];
     StrBuf sb = sb_from_buf(synth, sizeof synth);
     if (eff_status == PROJECT_GIT_ADDED || eff_status == PROJECT_GIT_UNTRACKED) {
@@ -240,15 +266,15 @@ static int tm_dt_synthesize_sim_diff(u8 eff_status, const char *relpath, TmDiffT
         sb_cstr(&sb, "+    state->dirty = (alpha < 0.995f);\n");
         sb_cstr(&sb, " }\n");
     }
-    return tm_dt_parse_single(synth, (int)sb.len, out);
+    return tm_dt_parse_single(synth, (i32)sb.len, out);
 }
 
-/* Called by treemap_pane when hovering a dirty file tile.
+/* Called by treemap when hovering a dirty file tile.
  * Returns 1 if a rich small-diff tooltip will render (caller should skip Host tooltip). */
-static int tm_diff_tip_track(App *app, const AppState *st, const ProjectAPI *api,
-                             int node_index, const ProjectTreeNode *node, const char *relpath,
-                             int suppressed, int *out_too_large,
-                             int *out_added, int *out_removed, int *out_total_lines) {
+static i32 tm_diff_tip_track(App *app, const ProjectAPI *api,
+                             i32 node_index, const ProjectTreeNode *node, const char *relpath,
+                             i32 suppressed, i32 diff_pane_open, i32 *out_too_large,
+                             i32 *out_added, i32 *out_removed, i32 *out_total_lines) {
     if (out_too_large) *out_too_large = 0;
     if (out_added) *out_added = 0;
     if (out_removed) *out_removed = 0;
@@ -259,7 +285,7 @@ static int tm_diff_tip_track(App *app, const AppState *st, const ProjectAPI *api
     u8 eff_status = tm_effective_file_status(v, node_index);
     if (!tm_effective_git_available(v) || node->is_dir || eff_status == PROJECT_GIT_NONE) return 0;
 
-    int mouse_busy = mouse_button_is_held(&app->input, MOUSE_BUTTON_LEFT) ||
+    i32 mouse_busy = mouse_button_is_held(&app->input, MOUSE_BUTTON_LEFT) ||
                      mouse_button_is_held(&app->input, MOUSE_BUTTON_RIGHT) ||
                      mouse_button_went_down(&app->input, MOUSE_BUTTON_LEFT) ||
                      mouse_button_went_down(&app->input, MOUSE_BUTTON_RIGHT);
@@ -272,32 +298,31 @@ static int tm_diff_tip_track(App *app, const AppState *st, const ProjectAPI *api
 
     f32 dt = Clamp(0.0f, app->input.dt, 0.1f);
     if (!cstr_match(g_tm_diff_tip.hover_path, relpath)) {
-        tm_dt_copy_str(g_tm_diff_tip.hover_path, sizeof g_tm_diff_tip.hover_path, relpath);
+        tm_dt_copy_str(g_tm_diff_tip.hover_path, (i32)sizeof g_tm_diff_tip.hover_path, relpath);
         g_tm_diff_tip.dwell_sec = (g_tm_diff_tip.warm_sec > 0.0f) ? 0.35f : 0.0f;
     } else {
         g_tm_diff_tip.dwell_sec += dt;
     }
 
-    int is_sim_node = (g_tm_sim.active && tm_sim_find_slot(node_index) >= 0);
+    i32 is_sim_node = (g_tm_sim.active && tm_sim_find_slot(node_index) >= 0);
     u64 effective_rev = v->tree_revision ^ (is_sim_node ? (g_tm_sim.sim_rev << 32) : 0ULL);
 
-    /* 1. Try existing cache or already-resident Host diff buffers (zero IPC). */
-    int slot = tm_dt_find_cache(relpath, effective_rev, node);
+    i32 slot = tm_dt_find_cache(relpath, effective_rev, node);
     if (slot < 0) {
-        int dst = tm_dt_alloc_cache_slot(relpath);
+        i32 dst = tm_dt_alloc_cache_slot(relpath);
         TmDiffTipCacheEntry *entry = &g_tm_diff_tip.cache[dst];
-        int parsed = 0;
+        i32 parsed = 0;
         if (is_sim_node) {
             parsed = tm_dt_synthesize_sim_diff(eff_status, relpath, entry);
         } else if (v->diff_length > 0 && cstr_match(v->diff_target, relpath)) {
-            parsed = tm_dt_parse_single(v->diff_text, (int)v->diff_length, entry);
+            parsed = tm_dt_parse_single(v->diff_text, (i32)v->diff_length, entry);
         } else if (v->diff_length > 0 && v->diff_target[0] == '\0') {
-            parsed = tm_dt_extract_from_multi(v->diff_text, (int)v->diff_length, relpath, entry);
+            parsed = tm_dt_extract_from_multi(v->diff_text, (i32)v->diff_length, relpath, entry);
         } else if (v->decision_scope == PROJECT_DECISION_SCOPE_WORKING && v->decision_raw_diff_len > 0) {
-            parsed = tm_dt_extract_from_multi(v->decision_raw_diff, (int)v->decision_raw_diff_len, relpath, entry);
+            parsed = tm_dt_extract_from_multi(v->decision_raw_diff, (i32)v->decision_raw_diff_len, relpath, entry);
         }
         if (parsed) {
-            tm_dt_copy_str(entry->relpath, sizeof entry->relpath, relpath);
+            tm_dt_copy_str(entry->relpath, (i32)sizeof entry->relpath, relpath);
             entry->tree_rev = effective_rev;
             entry->bytes = node->bytes;
             entry->lines_metric = node->lines;
@@ -307,15 +332,17 @@ static int tm_diff_tip_track(App *app, const AppState *st, const ProjectAPI *api
         }
     }
 
-    /* 2. If not in any resident buffer yet, lazily request `diff <relpath>` once after brief dwell
-     *    (only when no Git Diff pane is open so we never disturb an active Diff view). */
     if (slot < 0 && g_tm_diff_tip.dwell_sec >= 0.16f && !v->diff_scanning &&
-        pane_find_view(st, VIEW_GIT_DIFF) < 0 && api->request) {
+        !diff_pane_open && api->request) {
         if (!cstr_match(g_tm_diff_tip.requested_path, relpath) ||
             g_tm_diff_tip.requested_rev != v->tree_revision) {
-            tm_dt_copy_str(g_tm_diff_tip.requested_path, sizeof g_tm_diff_tip.requested_path, relpath);
+            tm_dt_copy_str(g_tm_diff_tip.requested_path, (i32)sizeof g_tm_diff_tip.requested_path, relpath);
             g_tm_diff_tip.requested_rev = v->tree_revision;
-            send_path(api, "diff ", str8_cstring(relpath));
+            char cmd[320];
+            StrBuf cb = sb_from_buf(cmd, sizeof cmd);
+            sb_cstr(&cb, "diff ");
+            sb_cstr(&cb, relpath);
+            api->request(cmd);
         }
     }
 
@@ -342,10 +369,10 @@ static int tm_diff_tip_track(App *app, const AppState *st, const ProjectAPI *api
         g_tm_diff_tip.warm_sec = 0.35f;
         return 1;
     }
-    return 1; /* Suppress plain Host tooltip while dwelling toward the rich diff tooltip. */
+    return 1;
 }
 
-static int tm_diff_tip_needs_redraw(void) {
+static i32 tm_diff_tip_needs_redraw(void) {
     if (g_tm_diff_tip.frame_seen) {
         if (!g_tm_diff_tip.visible && g_tm_diff_tip.dwell_sec < 0.36f) return 1;
         return 0;
@@ -353,7 +380,104 @@ static int tm_diff_tip_needs_redraw(void) {
     return g_tm_diff_tip.warm_sec > 0.0f;
 }
 
-static void tm_diff_tip_end_frame(App *app, const AppState *st) {
+typedef struct {
+    i32 slot;
+    u8 status_code;
+} TmDiffTipDrawCtx;
+
+static void tm_diff_tip_draw_cb(App *app, DrawRect bounds, void *data) {
+    const TmDiffTipDrawCtx *ctx = (const TmDiffTipDrawCtx *)data;
+    if (!ctx || ctx->slot < 0 || ctx->slot >= TM_DIFF_TIP_CACHE_CAP) return;
+    const TmDiffTipCacheEntry *entry = &g_tm_diff_tip.cache[ctx->slot];
+    if (!entry->ready || entry->too_large || entry->line_count <= 0) return;
+
+    tm_dt_init_colors();
+    f32 fpx = app->text.size;
+    i32 tx = bounds.x;
+    i32 ty = bounds.y;
+    i32 tip_w = bounds.w;
+    i32 tip_h = bounds.h;
+
+    app_rect(app, (f32)(tx + 1), (f32)(ty + 1), (f32)(tip_w - 2), (f32)(TM_DIFF_TIP_HEADER_H - 1),
+             (DrawColor){26, 32, 42, 255});
+    app_rect(app, (f32)(tx + 1), (f32)(ty + TM_DIFF_TIP_HEADER_H), (f32)(tip_w - 2), 1.0f,
+             (DrawColor){48, 57, 72, 255});
+
+    i32 body_y = ty + TM_DIFF_TIP_HEADER_H + 4;
+    i32 max_rows = Min(entry->line_count, Max(0, (tip_h - TM_DIFF_TIP_HEADER_H - 10) / TM_DIFF_TIP_ROW_PITCH));
+    for (i32 row = 0; row < max_rows; ++row) {
+        u8 kind = entry->kinds[row];
+        if (kind == 0) continue;
+        f32 ry = (f32)(body_y + row * TM_DIFF_TIP_ROW_PITCH);
+        DrawColor bg = kind == 1 ? g_tm_diff_tip.bg_add
+                     : kind == 2 ? g_tm_diff_tip.bg_del
+                     : g_tm_diff_tip.bg_hunk;
+        DrawColor bar = kind == 1 ? g_tm_diff_tip.bar_add
+                      : kind == 2 ? g_tm_diff_tip.bar_del
+                      : g_tm_diff_tip.bar_hunk;
+        app_rect(app, (f32)(tx + 1), ry, (f32)(tip_w - 2), (f32)TM_DIFF_TIP_ROW_PITCH, bg);
+        app_rect(app, (f32)(tx + 1), ry, 3.0f, (f32)TM_DIFF_TIP_ROW_PITCH, bar);
+    }
+
+    char delta_add[24];
+    char delta_del[24];
+    StrBuf ab = sb_from_buf(delta_add, sizeof delta_add);
+    sb_char(&ab, '+');
+    sb_u64(&ab, (u64)Max(0, entry->added));
+    StrBuf db = sb_from_buf(delta_del, sizeof delta_del);
+    sb_char(&db, '-');
+    sb_u64(&db, (u64)Max(0, entry->removed));
+
+    f32 add_w = ui_measure_text(app, FONT_MONO, delta_add, (i32)ab.len);
+    f32 del_w = ui_measure_text(app, FONT_MONO, delta_del, (i32)db.len);
+    const char *st_lbl = git_status_label(ctx->status_code);
+    f32 path_w = ui_measure_text(app, FONT_BOLD, entry->relpath, -1);
+
+    i32 right_cursor = tx + tip_w - 10;
+    DrawRect hdr_clip = draw_rect(tx + 8, ty + 2, tip_w - 16, TM_DIFF_TIP_HEADER_H - 2);
+    if (entry->removed > 0) {
+        right_cursor -= (i32)(del_w + 0.5f);
+        app_text(app, (f32)right_cursor, (f32)(ty + 6), hdr_clip, g_tm_diff_tip.fg_del, UI_MONO, "%s", delta_del);
+        right_cursor -= 8;
+    }
+    if (entry->added > 0) {
+        right_cursor -= (i32)(add_w + 0.5f);
+        app_text(app, (f32)right_cursor, (f32)(ty + 6), hdr_clip, g_tm_diff_tip.fg_add, UI_MONO, "%s", delta_add);
+        right_cursor -= 10;
+    }
+    f32 st_w = ui_measure_text(app, FONT_REGULAR, st_lbl, -1);
+    right_cursor -= (i32)(st_w + 0.5f);
+    DrawColor st_col = ctx->status_code == PROJECT_GIT_ADDED ? (DrawColor){146, 224, 168, 255}
+                     : ctx->status_code == PROJECT_GIT_UNTRACKED ? (DrawColor){142, 196, 248, 255}
+                     : ctx->status_code == PROJECT_GIT_CONFLICT ? (DrawColor){246, 152, 148, 255}
+                     : (DrawColor){242, 200, 132, 255};
+    if (right_cursor > tx + 90) {
+        app_text(app, (f32)right_cursor, (f32)(ty + 6), hdr_clip, st_col, 0, "%s", st_lbl);
+        right_cursor -= 10;
+    }
+
+    i32 title_max_w = Max(40, right_cursor - (tx + 10));
+    char fitted_path[128];
+    ui_fit_ellipsis(app, FONT_BOLD, entry->relpath,
+                    (f32)title_max_w, path_w, 0.0f, 4, fitted_path, (i32)sizeof fitted_path);
+    const char *title_str = fitted_path[0] ? fitted_path : entry->relpath;
+    DrawRect title_clip = draw_rect(tx + 10, ty + 2, title_max_w, TM_DIFF_TIP_HEADER_H - 2);
+    app_text(app, (f32)(tx + 10), (f32)(ty + 6), title_clip, (DrawColor){230, 235, 242, 255}, UI_BOLD, "%s", title_str);
+
+    i32 text_y_off = Max(0, (TM_DIFF_TIP_ROW_PITCH - (i32)fpx) / 2);
+    DrawRect body_clip = draw_rect(tx + 8, body_y, tip_w - 14, max_rows * TM_DIFF_TIP_ROW_PITCH);
+    for (i32 row = 0; row < max_rows; ++row) {
+        u8 kind = entry->kinds[row];
+        DrawColor fg = kind == 1 ? g_tm_diff_tip.fg_add
+                     : kind == 2 ? g_tm_diff_tip.fg_del
+                     : kind == 3 ? g_tm_diff_tip.fg_hunk
+                     : (DrawColor){186, 196, 212, 255};
+        f32 ry = (f32)(body_y + row * TM_DIFF_TIP_ROW_PITCH + text_y_off);
+        app_text(app, (f32)(tx + 10), ry, body_clip, fg, UI_MONO, "%s", entry->lines[row]);
+    }
+}
+
+static void tm_diff_tip_emit_floating(App *app, i32 pane_index, i32 locked, i32 suppressed) {
     if (!g_tm_diff_tip.frame_seen) {
         f32 dt = Clamp(0.0f, app->input.dt, 0.1f);
         g_tm_diff_tip.hover_path[0] = '\0';
@@ -365,21 +489,18 @@ static void tm_diff_tip_end_frame(App *app, const AppState *st) {
     }
 
     if (!g_tm_diff_tip.visible || g_tm_diff_tip.active_slot < 0 ||
-        g_tm_diff_tip.active_slot >= TM_DIFF_TIP_CACHE_CAP ||
-        st->modal || st->drag || g_pane_overflow_open >= 0) {
+        g_tm_diff_tip.active_slot >= TM_DIFF_TIP_CACHE_CAP || locked || suppressed) {
         return;
     }
 
     const TmDiffTipCacheEntry *entry = &g_tm_diff_tip.cache[g_tm_diff_tip.active_slot];
     if (!entry->ready || entry->too_large || entry->line_count <= 0) return;
 
-    diff_init_colors();
-    int sw = Max(200, (int)app->input.screen_w);
-    int sh = Max(200, (int)app->input.screen_h);
-    f32 fpx = app->text.size;
+    i32 sw = Max(200, (i32)app->input.screen_w);
+    i32 sh = Max(200, (i32)app->input.screen_h);
 
-    /* Measure header + diff lines to size the tooltip tightly to real data. */
-    char delta_add[24], delta_del[24];
+    char delta_add[24];
+    char delta_del[24];
     StrBuf ab = sb_from_buf(delta_add, sizeof delta_add);
     sb_char(&ab, '+');
     sb_u64(&ab, (u64)Max(0, entry->added));
@@ -389,92 +510,40 @@ static void tm_diff_tip_end_frame(App *app, const AppState *st) {
 
     f32 add_w = ui_measure_text(app, FONT_MONO, delta_add, (i32)ab.len);
     f32 del_w = ui_measure_text(app, FONT_MONO, delta_del, (i32)db.len);
-    const char *st_lbl = git_status_label(g_tm_diff_tip.status_code);
-    f32 path_w = ui_measure_text(app, 1, entry->relpath, -1);
+    f32 path_w = ui_measure_text(app, FONT_BOLD, entry->relpath, -1);
     f32 max_line_w = path_w + add_w + del_w + 90.0f;
 
-    for (int row = 0; row < entry->line_count; ++row) {
+    for (i32 row = 0; row < entry->line_count; ++row) {
         f32 lw = ui_measure_text(app, FONT_MONO, entry->lines[row], -1);
         if (lw + 28.0f > max_line_w) max_line_w = lw + 28.0f;
     }
 
-    int tip_w = Clamp(260, (int)(max_line_w + 0.5f), Min(660, sw - 20));
-    int tip_h = TM_DIFF_TIP_HEADER_H + 4 + entry->line_count * TM_DIFF_TIP_ROW_PITCH + 6;
+    i32 tip_w = Clamp(260, (i32)(max_line_w + 0.5f), Min(660, sw - 20));
+    i32 tip_h = TM_DIFF_TIP_HEADER_H + 4 + entry->line_count * TM_DIFF_TIP_ROW_PITCH + 6;
     if (tip_h > sh - 20) tip_h = sh - 20;
 
-    int tx = (int)g_tm_diff_tip.anchor_x + 14;
-    int ty = (int)g_tm_diff_tip.anchor_y + 18;
-    if (tx + tip_w > sw - 10) tx = (int)g_tm_diff_tip.anchor_x - tip_w - 12;
-    if (ty + tip_h > sh - 10) ty = (int)g_tm_diff_tip.anchor_y - tip_h - 12;
+    i32 tx = (i32)g_tm_diff_tip.anchor_x + 14;
+    i32 ty = (i32)g_tm_diff_tip.anchor_y + 18;
+    if (tx + tip_w > sw - 10) tx = (i32)g_tm_diff_tip.anchor_x - tip_w - 12;
+    if (ty + tip_h > sh - 10) ty = (i32)g_tm_diff_tip.anchor_y - tip_h - 12;
     tx = Clamp(8, tx, Max(8, sw - tip_w - 8));
     ty = Clamp(8, ty, Max(8, sh - tip_h - 8));
 
-    /* Pass 1: shadow, border, dark graphite body, header bar, and Oklab row tints. */
-    app_rect(app, (f32)(tx + 4), (f32)(ty + 5), (f32)tip_w, (f32)tip_h, (DrawColor){4, 6, 10, 155});
-    app_rect(app, (f32)tx, (f32)ty, (f32)tip_w, (f32)tip_h, (DrawColor){82, 96, 118, 255});
-    app_rect(app, (f32)(tx + 1), (f32)(ty + 1), (f32)(tip_w - 2), (f32)(tip_h - 2), (DrawColor){16, 20, 27, 250});
-    app_rect(app, (f32)(tx + 1), (f32)(ty + 1), (f32)(tip_w - 2), (f32)(TM_DIFF_TIP_HEADER_H - 1), (DrawColor){26, 32, 42, 255});
-    app_rect(app, (f32)(tx + 1), (f32)(ty + TM_DIFF_TIP_HEADER_H), (f32)(tip_w - 2), 1.0f, (DrawColor){48, 57, 72, 255});
-
-    int body_y = ty + TM_DIFF_TIP_HEADER_H + 4;
-    int max_rows = Min(entry->line_count, Max(0, (tip_h - TM_DIFF_TIP_HEADER_H - 10) / TM_DIFF_TIP_ROW_PITCH));
-    for (int row = 0; row < max_rows; ++row) {
-        u8 kind = entry->kinds[row];
-        if (kind == 0) continue;
-        f32 ry = (f32)(body_y + row * TM_DIFF_TIP_ROW_PITCH);
-        DrawColor bg = kind == 1 ? g_diff_bg_add
-                    : kind == 2 ? g_diff_bg_del
-                    : g_diff_bg_hunk;
-        DrawColor bar = kind == 1 ? g_diff_bar_add
-                     : kind == 2 ? g_diff_bar_del
-                     : g_diff_bar_hunk;
-        app_rect(app, (f32)(tx + 1), ry, (f32)(tip_w - 2), (f32)TM_DIFF_TIP_ROW_PITCH, bg);
-        app_rect(app, (f32)(tx + 1), ry, 3.0f, (f32)TM_DIFF_TIP_ROW_PITCH, bar);
-    }
-
-    /* Pass 2: header path, status badge, +A/-R counts, and monospace diff lines. */
-    int right_cursor = tx + tip_w - 10;
-    DrawRect hdr_clip = draw_rect(tx + 8, ty + 2, tip_w - 16, TM_DIFF_TIP_HEADER_H - 2);
-    if (entry->removed > 0) {
-        right_cursor -= (int)(del_w + 0.5f);
-        app_text(app, (f32)right_cursor, (f32)(ty + 6), hdr_clip, g_diff_fg_del, UI_MONO, "%s", delta_del);
-        right_cursor -= 8;
-    }
-    if (entry->added > 0) {
-        right_cursor -= (int)(add_w + 0.5f);
-        app_text(app, (f32)right_cursor, (f32)(ty + 6), hdr_clip, g_diff_fg_add, UI_MONO, "%s", delta_add);
-        right_cursor -= 10;
-    }
-    f32 st_w = ui_measure_text(app, 0, st_lbl, -1);
-    right_cursor -= (int)(st_w + 0.5f);
-    DrawColor st_col = g_tm_diff_tip.status_code == PROJECT_GIT_ADDED ? (DrawColor){146, 224, 168, 255}
-                    : g_tm_diff_tip.status_code == PROJECT_GIT_UNTRACKED ? (DrawColor){142, 196, 248, 255}
-                    : g_tm_diff_tip.status_code == PROJECT_GIT_CONFLICT ? (DrawColor){246, 152, 148, 255}
-                    : (DrawColor){242, 200, 132, 255};
-    if (right_cursor > tx + 90) {
-        app_text(app, (f32)right_cursor, (f32)(ty + 6), hdr_clip, st_col, 0, "%s", st_lbl);
-        right_cursor -= 10;
-    }
-
-    int title_max_w = Max(40, right_cursor - (tx + 10));
-    char fitted_path[128];
-    ui_fit_ellipsis(app, FONT_BOLD, entry->relpath,
-                    (f32)title_max_w, path_w, 0.0f, 4, fitted_path, (i32)sizeof fitted_path);
-    const char *title_str = fitted_path[0] ? fitted_path : entry->relpath;
-    DrawRect title_clip = draw_rect(tx + 10, ty + 2, title_max_w, TM_DIFF_TIP_HEADER_H - 2);
-    app_text(app, (f32)(tx + 10), (f32)(ty + 6), title_clip, LIGHT_FG, UI_BOLD, "%s", title_str);
-
-    int text_y_off = Max(0, (TM_DIFF_TIP_ROW_PITCH - (int)fpx) / 2);
-    DrawRect body_clip = draw_rect(tx + 8, body_y, tip_w - 14, max_rows * TM_DIFF_TIP_ROW_PITCH);
-    for (int row = 0; row < max_rows; ++row) {
-        u8 kind = entry->kinds[row];
-        DrawColor fg = kind == 1 ? g_diff_fg_add
-                    : kind == 2 ? g_diff_fg_del
-                    : kind == 3 ? g_diff_fg_hunk
-                    : (DrawColor){186, 196, 212, 255};
-        f32 ry = (f32)(body_y + row * TM_DIFF_TIP_ROW_PITCH + text_y_off);
-        app_text(app, (f32)(tx + 10), ry, body_clip, fg, UI_MONO, "%s", entry->lines[row]);
-    }
+    char tkey[48];
+    cstr_fmt(tkey, sizeof tkey, "tm_difftip_%d", pane_index);
+    UIWidget *tip = ui_column(app, tkey);
+    tip->flags |= UI_FLOATING | UI_PASS_THROUGH | UI_DRAW_BACKGROUND | UI_SHADOW;
+    tip->x = tx;
+    tip->y = ty;
+    tip->width = ui_px((f32)tip_w);
+    tip->height = ui_px((f32)tip_h);
+    tip->background = (DrawColor){16, 20, 27, 250};
+    tip->border = (DrawColor){82, 96, 118, 255};
+    TmDiffTipDrawCtx draw_ctx = {
+        .slot = g_tm_diff_tip.active_slot,
+        .status_code = g_tm_diff_tip.status_code,
+    };
+    ui_custom_draw(app, tip, tm_diff_tip_draw_cb, &draw_ctx, sizeof(draw_ctx));
 }
 
-#endif /* MANAGERC_TREEMAP_DIFF_TIP_H */
+#endif /* MANAGERC_PLUGIN_TREEMAP_DIFF_TIP_H */

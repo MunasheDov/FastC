@@ -1,41 +1,7 @@
 #ifndef MANAGERC_VIEWS_H
 #define MANAGERC_VIEWS_H
 
-enum {
-    METRIC_LINES = 0,
-    METRIC_CODE_LINES = 1,
-    METRIC_STATEMENTS = 2,
-    METRIC_BYTES = 3,
-    METRIC_COUNT = 4,
-};
-
-static const char *const METRIC_LABELS[METRIC_COUNT] = {
-    "Lines",
-    "Code lines",
-    "Statements",
-    "Bytes",
-};
-
-enum {
-    COLOR_FILE_TYPE = 0,
-    COLOR_DIRECTORY = 1,
-    COLOR_ACTIVITY_HEAT = 2,
-    COLOR_RECENCY = 3,
-    COLOR_GIT_DIFF = 4,
-    COLOR_COUPLING = 5,
-    COLOR_LINT_HEAT = 6,
-    COLOR_MODE_COUNT = 7,
-};
-
-static const char *const COLOR_LABELS[COLOR_MODE_COUNT] = {
-    "File type",
-    "Directory",
-    "Activity heat",
-    "Recency",
-    "Git diff",
-    "Coupling",
-    "Linter",
-};
+#include "tree_util.h"
 
 enum {
     PANE_MAX = 15,
@@ -50,17 +16,15 @@ typedef enum {
 } PaneKind;
 
 typedef enum {
-    VIEW_TREEMAP = 0,
-    VIEW_SOURCE = 1,
-    VIEW_GIT_DIFF = 2,
-    VIEW_METRICS_TABLE = 3,
-    VIEW_FILES = 4,
-    VIEW_DECISIONS = 5,
-    VIEW_KIND_COUNT = 6,
+    VIEW_SOURCE = 0,
+    VIEW_GIT_DIFF = 1,
+    VIEW_METRICS_TABLE = 2,
+    VIEW_FILES = 3,
+    VIEW_DECISIONS = 4,
+    VIEW_KIND_COUNT = 5,
 } ViewKind;
 
 static const char *const VIEW_LABELS[VIEW_KIND_COUNT] = {
-    "Treemap",
     "Source",
     "Git Diff",
     "Metrics Table",
@@ -120,6 +84,30 @@ static const char *view_plugin_name_for_kind(int view_kind) {
     int idx = view_kind - VIEW_KIND_COUNT;
     if (idx < 0 || idx >= g_view_registry.count) return NULL;
     return g_view_registry.names[idx];
+}
+
+static int view_find_plugin_kind(const char *name) {
+    if (!name || !name[0]) return -1;
+    for (int idx = 0; idx < g_view_registry.count; ++idx) {
+        if (cstr_match(g_view_registry.names[idx], name)) {
+            return VIEW_KIND_COUNT + idx;
+        }
+    }
+    return -1;
+}
+
+static int view_kind_treemap(void) {
+    return view_find_plugin_kind("treemap");
+}
+
+static int view_default_kind(void) {
+    int tm = view_kind_treemap();
+    return tm >= 0 ? tm : VIEW_FILES;
+}
+
+static int pane_is_treemap_view(int view_kind) {
+    int tm = view_kind_treemap();
+    return tm >= 0 && view_kind == tm;
 }
 
 typedef struct {
@@ -188,6 +176,8 @@ static void pane_undo_push(App *app, AppState *state) {
     undo_push(app, state->pane_metric, sizeof(state->pane_metric));
     undo_push(app, state->pane_color, sizeof(state->pane_color));
     undo_push(app, state->pane_zoom, sizeof(state->pane_zoom));
+    undo_push(app, state->pane_hide_wrappers, sizeof(state->pane_hide_wrappers));
+    undo_push(app, state->pane_hide_binaries, sizeof(state->pane_hide_binaries));
     undo_push(app, state->pane_scroll, sizeof(state->pane_scroll));
     undo_push(app, state->pane_sort_col, sizeof(state->pane_sort_col));
     undo_push(app, state->pane_sort_desc, sizeof(state->pane_sort_desc));
@@ -231,7 +221,9 @@ static int pane_find_view(const AppState *state, int view_kind) {
 }
 
 static int pane_primary_treemap(const AppState *state) {
-    return pane_find_view(state, VIEW_TREEMAP);
+    int tm = view_kind_treemap();
+    if (tm < 0) return -1;
+    return pane_find_view(state, tm);
 }
 
 static int pane_count_leaves(const AppState *state) {
@@ -279,17 +271,20 @@ static void pane_ensure_init(AppState *state) {
         pane_sync_flags(state);
         return;
     }
+    int def_view = view_default_kind();
     for (int index = 0; index < PANE_MAX; ++index) {
         state->pane_kind[index] = PANE_EMPTY;
         state->pane_parent[index] = -1;
         state->pane_left[index] = -1;
         state->pane_right[index] = -1;
         state->pane_ratio[index] = 0.5f;
-        state->pane_view[index] = VIEW_TREEMAP;
-        state->pane_preview_view[index] = VIEW_TREEMAP;
+        state->pane_view[index] = def_view;
+        state->pane_preview_view[index] = def_view;
         state->pane_metric[index] = state->metric;
         state->pane_color[index] = state->color_mode;
         state->pane_zoom[index] = state->treemap_zoom;
+        state->pane_hide_wrappers[index] = state->hide_wrappers;
+        state->pane_hide_binaries[index] = state->hide_binaries;
         state->pane_scroll[index] = 0;
         state->pane_sort_col[index] = 1;
         state->pane_sort_desc[index] = 1;
@@ -297,8 +292,8 @@ static void pane_ensure_init(AppState *state) {
     state->pane_initialized = 1;
     state->pane_root = 0;
     state->pane_kind[0] = PANE_LEAF;
-    state->pane_view[0] = VIEW_TREEMAP;
-    state->pane_preview_view[0] = VIEW_TREEMAP;
+    state->pane_view[0] = def_view;
+    state->pane_preview_view[0] = def_view;
     state->active_pane = 0;
     state->pane_drag_node = -1;
     if (state->show_source) {
@@ -353,16 +348,19 @@ static int pane_split_node(App *app, AppState *state, int target_node,
 
     int inherit = state->pane_kind[target_node] == PANE_LEAF ? target_node : state->active_pane;
     if (inherit < 0 || inherit >= PANE_MAX) inherit = 0;
+    int max_views = Max(VIEW_KIND_COUNT, g_view_registry.total_views);
     state->pane_kind[leaf_slot] = PANE_LEAF;
     state->pane_parent[leaf_slot] = split_slot;
     state->pane_left[leaf_slot] = -1;
     state->pane_right[leaf_slot] = -1;
     state->pane_ratio[leaf_slot] = 0.5f;
-    state->pane_view[leaf_slot] = Clamp(0, new_view, VIEW_KIND_COUNT - 1);
+    state->pane_view[leaf_slot] = Clamp(0, new_view, max_views - 1);
     state->pane_preview_view[leaf_slot] = state->pane_view[leaf_slot];
     state->pane_metric[leaf_slot] = state->pane_metric[inherit];
     state->pane_color[leaf_slot] = state->pane_color[inherit];
     state->pane_zoom[leaf_slot] = state->pane_zoom[inherit];
+    state->pane_hide_wrappers[leaf_slot] = state->pane_hide_wrappers[inherit];
+    state->pane_hide_binaries[leaf_slot] = state->pane_hide_binaries[inherit];
     state->pane_scroll[leaf_slot] = 0;
     state->pane_sort_col[leaf_slot] = 1;
     state->pane_sort_desc[leaf_slot] = 1;
@@ -418,8 +416,9 @@ static int pane_toggle_source_view(App *app, AppState *state, int workspace_widt
             return pane_close_leaf(app, state, existing);
         }
         pane_undo_push(app, state);
-        state->pane_view[existing] = VIEW_TREEMAP;
-        state->pane_preview_view[existing] = VIEW_TREEMAP;
+        int def_view = view_default_kind();
+        state->pane_view[existing] = def_view;
+        state->pane_preview_view[existing] = def_view;
         pane_sync_flags(state);
         undo_commit(app);
         return 1;
@@ -449,24 +448,6 @@ static int pane_ensure_source_open(App *app, AppState *state, int workspace_widt
     return pane_find_view(state, VIEW_SOURCE);
 }
 
-static int pane_ensure_diff_open(App *app, AppState *state) {
-    pane_ensure_init(state);
-    int existing = pane_find_view(state, VIEW_GIT_DIFF);
-    if (existing >= 0) {
-        state->active_pane = existing;
-        state->source_focus = 0;
-        state->diff_all_files = 0;
-        state->pane_scroll[existing] = 0;
-        return existing;
-    }
-    int created = pane_split_node(app, state, state->pane_root, PANE_SPLIT_H, VIEW_GIT_DIFF, 0.56f);
-    if (created >= 0) {
-        state->diff_all_files = 0;
-        state->pane_scroll[created] = 0;
-    }
-    return created;
-}
-
 static int pane_toggle_decisions_view(App *app, AppState *state) {
     pane_ensure_init(state);
     int existing = pane_find_view(state, VIEW_DECISIONS);
@@ -475,8 +456,9 @@ static int pane_toggle_decisions_view(App *app, AppState *state) {
             return pane_close_leaf(app, state, existing);
         }
         pane_undo_push(app, state);
-        state->pane_view[existing] = VIEW_TREEMAP;
-        state->pane_preview_view[existing] = VIEW_TREEMAP;
+        int def_view = view_default_kind();
+        state->pane_view[existing] = def_view;
+        state->pane_preview_view[existing] = def_view;
         pane_sync_flags(state);
         undo_commit(app);
         return 1;
@@ -640,6 +622,15 @@ static int pane_view_dropdown_width_for_view(App *app, const AppState *state, in
     return Clamp(base_w, needed_w, max_w);
 }
 
+static int pane_plugin_middle_budget(App *app, const AppState *state, int pane_width,
+                                     int view_kind, int include_overflow) {
+    int inner_width = Max(0, pane_width - 8);
+    int left_width = pane_view_dropdown_width_for_view(app, state, pane_width, view_kind);
+    int right_width = pane_right_controls_width(state, pane_width, include_overflow);
+    int gaps = right_width > 0 ? 8 : 4;
+    return Max(0, inner_width - left_width - right_width - gaps);
+}
+
 /* Compact 32px Tufte pane header: live-preview View switcher on the left,
  * view-specific content in the middle, and responsive Split / Overflow / Close on the right. */
 static void pane_header_begin(App *app, AppState *state, int pane_index, int pane_width, int locked) {
@@ -658,7 +649,7 @@ static void pane_header_begin(App *app, AppState *state, int pane_index, int pan
     pane_make_key(view_key, pane_index, "view");
     int max_views = Max(VIEW_KIND_COUNT, g_view_registry.total_views);
     if (state->pane_view[pane_index] >= max_views) {
-        state->pane_view[pane_index] = VIEW_TREEMAP;
+        state->pane_view[pane_index] = view_default_kind();
     }
     i32 live_view = state->pane_view[pane_index];
     UIDropdownSection plugin_section = { VIEW_KIND_COUNT, "Plugins" };
@@ -854,18 +845,324 @@ static void pane_apply_header_action(App *app, AppState *state, int pane_index, 
         return;
     }
     if (act.split_h) {
-        int next_view = state->pane_view[pane_index] == VIEW_TREEMAP ? VIEW_TREEMAP : VIEW_SOURCE;
+        int tm_kind = view_kind_treemap();
+        int is_tm = pane_is_treemap_view(state->pane_view[pane_index]);
+        int next_view = (is_tm && tm_kind >= 0) ? tm_kind : VIEW_SOURCE;
         int created = pane_split_node(app, state, pane_index, PANE_SPLIT_H, next_view, 0.5f);
-        if (created >= 0 && next_view == VIEW_TREEMAP) {
+        if (created >= 0 && pane_is_treemap_view(next_view)) {
             /* Default side-by-side comparison to a contrasting color lens. */
             state->pane_color[created] = (state->pane_color[pane_index] == COLOR_FILE_TYPE)
                                          ? COLOR_ACTIVITY_HEAT : COLOR_FILE_TYPE;
+            tm_rpc_sync_pane(app, created, state->pane_metric[created], state->pane_color[created],
+                             state->pane_zoom[created], state->pane_hide_wrappers[created],
+                             state->pane_hide_binaries[created], 0);
         }
         return;
     }
     if (act.split_v) {
-        int next_view = state->pane_view[pane_index] == VIEW_TREEMAP ? VIEW_METRICS_TABLE : VIEW_GIT_DIFF;
+        int is_tm = pane_is_treemap_view(state->pane_view[pane_index]);
+        int next_view = is_tm ? VIEW_METRICS_TABLE : VIEW_GIT_DIFF;
         pane_split_node(app, state, pane_index, PANE_SPLIT_V, next_view, 0.55f);
+    }
+}
+
+/* Unified Back/Forward navigation history across Treemap folder zooms, Source files, and Git Diffs. */
+enum {
+    NAV_ENTRY_TREEMAP = 0,
+    NAV_ENTRY_SOURCE = 1,
+    NAV_ENTRY_GIT_DIFF = 2,
+};
+
+static void nav_sync_files_dir(AppState *st, const ProjectAPI *api, int node_idx) {
+    const ProjectView *v = api ? api->view : NULL;
+    if (!v || !api->request) return;
+    if (node_idx <= 0 || node_idx >= v->tree_count) {
+        send_path(api, "cd ", str8_lit("."));
+    } else {
+        char rel[1024];
+        if (tm_relpath(v, node_idx, rel, (i32)sizeof(rel)) > 0) {
+            send_path(api, "cd ", str8_cstring(rel));
+        }
+    }
+    st->cursor = st->files_offset = 0;
+    st->files_px = st->files_velocity = 0;
+}
+
+static void nav_ensure_init(AppState *st) {
+    if (st->nav_len <= 0 || st->nav_len > TM_NAV_MAX) {
+        int pane = pane_primary_treemap(st);
+        if (pane < 0) pane = Clamp(0, st->active_pane, PANE_MAX - 1);
+        st->nav_hist[0] = st->treemap_zoom;
+        st->nav_zoom[0] = st->treemap_zoom;
+        st->nav_view[0] = NAV_ENTRY_TREEMAP;
+        st->nav_pane[0] = (u8)pane;
+        st->nav_len = 1;
+        st->nav_pos = 0;
+    } else {
+        st->nav_pos = Clamp(0, st->nav_pos, st->nav_len - 1);
+    }
+}
+
+static int nav_can_back(const AppState *st) {
+    return st && st->nav_len > 1 && st->nav_pos > 0;
+}
+
+static int nav_can_forward(const AppState *st) {
+    return st && st->nav_len > 1 && st->nav_pos + 1 < st->nav_len;
+}
+
+static void nav_undo_push(App *app, AppState *st) {
+    undo_push(app, &st->treemap_zoom, sizeof(st->treemap_zoom));
+    undo_push(app, st->nav_hist, sizeof(st->nav_hist));
+    undo_push(app, st->nav_zoom, sizeof(st->nav_zoom));
+    undo_push(app, st->nav_view, sizeof(st->nav_view));
+    undo_push(app, st->nav_pane, sizeof(st->nav_pane));
+    undo_push(app, &st->nav_len, sizeof(st->nav_len));
+    undo_push(app, &st->nav_pos, sizeof(st->nav_pos));
+}
+
+static void nav_append_entry(AppState *st, u8 entry_view, u8 pane_index, i32 node_idx, i32 zoom_idx) {
+    st->nav_len = st->nav_pos + 1;
+    if (st->nav_len >= TM_NAV_MAX) {
+        for (int i = 1; i < TM_NAV_MAX; ++i) {
+            st->nav_hist[i - 1] = st->nav_hist[i];
+            st->nav_zoom[i - 1] = st->nav_zoom[i];
+            st->nav_view[i - 1] = st->nav_view[i];
+            st->nav_pane[i - 1] = st->nav_pane[i];
+        }
+        st->nav_len = TM_NAV_MAX - 1;
+    }
+    int slot = st->nav_len++;
+    st->nav_hist[slot] = node_idx;
+    st->nav_zoom[slot] = zoom_idx;
+    st->nav_view[slot] = entry_view;
+    st->nav_pane[slot] = pane_index;
+    st->nav_pos = slot;
+}
+
+static void nav_zoom_treemap(App *app, AppState *st, const ProjectAPI *api, int pane_index, int target_zoom) {
+    const ProjectView *v = api ? api->view : NULL;
+    if (!v) return;
+    if (target_zoom < 0 || target_zoom >= v->tree_count) target_zoom = 0;
+    int primary = pane_primary_treemap(st);
+    int target_pane = (pane_index >= 0 && pane_index < PANE_MAX && st->pane_kind[pane_index] == PANE_LEAF)
+                      ? pane_index : primary;
+    int is_primary = (target_pane < 0 || target_pane == primary);
+
+    if (!is_primary) {
+        if (st->pane_zoom[target_pane] == target_zoom) return;
+        undo_push(app, &st->pane_zoom[target_pane], sizeof(st->pane_zoom[target_pane]));
+        st->pane_zoom[target_pane] = target_zoom;
+        tm_rpc_sync_pane(app, target_pane, -1, -1, target_zoom, -1, -1, 2);
+        undo_commit(app);
+        return;
+    }
+
+    nav_ensure_init(st);
+    if (st->nav_view[st->nav_pos] == NAV_ENTRY_TREEMAP && st->treemap_zoom == target_zoom) return;
+
+    nav_undo_push(app, st);
+    pane_undo_push(app, st);
+    int pane_slot = target_pane >= 0 ? target_pane : Clamp(0, st->active_pane, PANE_MAX - 1);
+    nav_append_entry(st, NAV_ENTRY_TREEMAP, (u8)pane_slot, target_zoom, target_zoom);
+    st->treemap_zoom = target_zoom;
+    int tm_kind = view_kind_treemap();
+    if (target_pane >= 0 && target_pane < PANE_MAX) {
+        st->pane_zoom[target_pane] = target_zoom;
+        if (tm_kind >= 0) {
+            st->pane_view[target_pane] = tm_kind;
+            st->pane_preview_view[target_pane] = tm_kind;
+        }
+        tm_rpc_sync_pane(app, target_pane, -1, -1, target_zoom, -1, -1, 2);
+    }
+    pane_sync_flags(st);
+    undo_commit(app);
+    nav_sync_files_dir(st, api, target_zoom);
+}
+
+/* Direct file-click from Treemap: enters the file in-place (Source or Git Diff)
+ * and records prior treemap zoom so Back returns cleanly to the treemap. */
+static void nav_enter_file_from_treemap(App *app, AppState *st, const ProjectAPI *api,
+                                        int pane_index, int node_index, int prior_zoom,
+                                        const char *relpath, int open_diff) {
+    const ProjectView *v = api ? api->view : NULL;
+    if (!v || pane_index < 0 || pane_index >= PANE_MAX || st->pane_kind[pane_index] != PANE_LEAF) return;
+    if (prior_zoom < 0 || prior_zoom >= v->tree_count) prior_zoom = 0;
+
+    nav_ensure_init(st);
+    nav_undo_push(app, st);
+    pane_undo_push(app, st);
+
+    /* Ensure the current history position captures the treemap & zoom we're leaving. */
+    if (st->nav_view[st->nav_pos] != NAV_ENTRY_TREEMAP ||
+        st->nav_zoom[st->nav_pos] != prior_zoom ||
+        st->nav_pane[st->nav_pos] != (u8)pane_index) {
+        if (st->nav_len == 1 && st->nav_pos == 0 && st->nav_view[0] == NAV_ENTRY_TREEMAP) {
+            st->nav_hist[0] = prior_zoom;
+            st->nav_zoom[0] = prior_zoom;
+            st->nav_pane[0] = (u8)pane_index;
+        } else {
+            nav_append_entry(st, NAV_ENTRY_TREEMAP, (u8)pane_index, prior_zoom, prior_zoom);
+        }
+    }
+
+    u8 next_nav = open_diff ? NAV_ENTRY_GIT_DIFF : NAV_ENTRY_SOURCE;
+    int next_view = open_diff ? VIEW_GIT_DIFF : VIEW_SOURCE;
+    nav_append_entry(st, next_nav, (u8)pane_index, node_index, prior_zoom);
+
+    st->pane_zoom[pane_index] = prior_zoom;
+    st->pane_view[pane_index] = next_view;
+    st->pane_preview_view[pane_index] = next_view;
+    st->active_pane = pane_index;
+    st->source_focus = (next_view == VIEW_SOURCE) ? 1 : 0;
+    st->anchor = st->caret = st->finding = 0;
+    st->source_offset = 0;
+    st->source_px = st->source_velocity = 0;
+    if (open_diff) {
+        st->diff_all_files = 0;
+        st->pane_scroll[pane_index] = 0;
+    }
+    pane_sync_flags(st);
+    undo_commit(app);
+
+    if (relpath && relpath[0]) {
+        g_tm_sel_active = 1;
+        send_path(api, "select ", str8_cstring(relpath));
+        if (open_diff) send_path(api, "diff ", str8_cstring(relpath));
+    }
+}
+
+/* Middle-click file tile: open in a new split Source pane (Milestone 4 tab seam). */
+static void pane_open_file_in_new_pane(App *app, AppState *st, const ProjectAPI *api,
+                                       int source_pane, const char *relpath) {
+    if (!api || !relpath || !relpath[0]) return;
+    pane_ensure_init(st);
+    g_tm_sel_active = 1;
+    send_path(api, "select ", str8_cstring(relpath));
+    st->anchor = st->caret = st->finding = 0;
+    st->source_offset = 0;
+    st->source_px = st->source_velocity = 0;
+
+    int anchor_pane = (source_pane >= 0 && source_pane < PANE_MAX && st->pane_kind[source_pane] == PANE_LEAF)
+                      ? source_pane : st->pane_root;
+    int created = pane_split_node(app, st, anchor_pane, PANE_SPLIT_H, VIEW_SOURCE, 0.56f);
+    if (created < 0) {
+        int existing = pane_find_view(st, VIEW_SOURCE);
+        if (existing >= 0) {
+            st->active_pane = existing;
+            st->source_focus = 1;
+        }
+    }
+}
+
+/* Middle-click file tile in Git diff lens: open Git Diff in a new split pane. */
+static void pane_open_diff_in_new_pane(App *app, AppState *st, const ProjectAPI *api,
+                                       int source_pane, const char *relpath) {
+    if (!api || !relpath || !relpath[0]) return;
+    pane_ensure_init(st);
+    g_tm_sel_active = 1;
+    send_path(api, "select ", str8_cstring(relpath));
+    send_path(api, "diff ", str8_cstring(relpath));
+    st->diff_all_files = 0;
+
+    int anchor_pane = (source_pane >= 0 && source_pane < PANE_MAX && st->pane_kind[source_pane] == PANE_LEAF)
+                      ? source_pane : st->pane_root;
+    int created = pane_split_node(app, st, anchor_pane, PANE_SPLIT_H, VIEW_GIT_DIFF, 0.56f);
+    if (created >= 0 && created < PANE_MAX) {
+        st->pane_scroll[created] = 0;
+        st->source_focus = 0;
+    } else {
+        int existing = pane_find_view(st, VIEW_GIT_DIFF);
+        if (existing >= 0) {
+            st->active_pane = existing;
+            st->source_focus = 0;
+            st->pane_scroll[existing] = 0;
+        }
+    }
+}
+
+/* Middle-click folder tile: open in a new split Treemap pane zoomed into that folder. */
+static void pane_open_treemap_in_new_pane(App *app, AppState *st, int source_pane, int zoom_node) {
+    pane_ensure_init(st);
+    int tm_kind = view_kind_treemap();
+    if (tm_kind < 0) return;
+    int anchor_pane = (source_pane >= 0 && source_pane < PANE_MAX && st->pane_kind[source_pane] == PANE_LEAF)
+                      ? source_pane : st->pane_root;
+    int created = pane_split_node(app, st, anchor_pane, PANE_SPLIT_H, tm_kind, 0.5f);
+    if (created >= 0 && created < PANE_MAX) {
+        st->pane_zoom[created] = Max(0, zoom_node);
+        tm_rpc_sync_pane(app, created, st->pane_metric[created], st->pane_color[created],
+                         st->pane_zoom[created], st->pane_hide_wrappers[created],
+                         st->pane_hide_binaries[created], 0);
+    }
+}
+
+static void nav_step(App *app, AppState *st, const ProjectAPI *api, int dir) {
+    const ProjectView *v = api ? api->view : NULL;
+    if (!v) return;
+    nav_ensure_init(st);
+    int next_pos = st->nav_pos + dir;
+    if (next_pos < 0 || next_pos >= st->nav_len) return;
+
+    u8 entry_view = st->nav_view[next_pos];
+    int target_node = st->nav_hist[next_pos];
+    int target_zoom = st->nav_zoom[next_pos];
+    int target_pane = (int)st->nav_pane[next_pos];
+    if (target_pane < 0 || target_pane >= PANE_MAX || st->pane_kind[target_pane] != PANE_LEAF) {
+        target_pane = Clamp(0, st->active_pane, PANE_MAX - 1);
+    }
+    if (target_zoom < 0 || target_zoom >= v->tree_count || !v->tree[target_zoom].is_dir) {
+        target_zoom = 0;
+    }
+
+    nav_undo_push(app, st);
+    pane_undo_push(app, st);
+    st->nav_pos = next_pos;
+
+    if (entry_view == NAV_ENTRY_TREEMAP) {
+        if (target_node < 0 || target_node >= v->tree_count || !v->tree[target_node].is_dir) {
+            target_node = target_zoom;
+        }
+        st->treemap_zoom = target_node;
+        int tm_kind = view_kind_treemap();
+        if (target_pane >= 0 && target_pane < PANE_MAX && st->pane_kind[target_pane] == PANE_LEAF) {
+            st->pane_zoom[target_pane] = target_node;
+            if (tm_kind >= 0) {
+                st->pane_view[target_pane] = tm_kind;
+                st->pane_preview_view[target_pane] = tm_kind;
+            }
+            tm_rpc_sync_pane(app, target_pane, -1, -1, target_node, -1, -1, 2);
+            st->active_pane = target_pane;
+            st->source_focus = 0;
+        }
+        pane_sync_flags(st);
+        undo_commit(app);
+        nav_sync_files_dir(st, api, target_node);
+        return;
+    }
+
+    /* NAV_ENTRY_SOURCE or NAV_ENTRY_GIT_DIFF */
+    int want_view = (entry_view == NAV_ENTRY_GIT_DIFF) ? VIEW_GIT_DIFF : VIEW_SOURCE;
+    if (target_pane >= 0 && target_pane < PANE_MAX && st->pane_kind[target_pane] == PANE_LEAF) {
+        st->pane_zoom[target_pane] = target_zoom;
+        st->pane_view[target_pane] = want_view;
+        st->pane_preview_view[target_pane] = want_view;
+        st->active_pane = target_pane;
+        st->source_focus = (want_view == VIEW_SOURCE) ? 1 : 0;
+    }
+    st->anchor = st->caret = st->finding = 0;
+    st->source_offset = 0;
+    st->source_px = st->source_velocity = 0;
+    pane_sync_flags(st);
+    undo_commit(app);
+
+    if (target_node > 0 && target_node < v->tree_count && !v->tree[target_node].is_dir) {
+        char rel[1024];
+        if (tm_relpath(v, target_node, rel, (i32)sizeof rel) > 0) {
+            g_tm_sel_active = 1;
+            send_path(api, "select ", str8_cstring(rel));
+            if (want_view == VIEW_GIT_DIFF) send_path(api, "diff ", str8_cstring(rel));
+        }
     }
 }
 

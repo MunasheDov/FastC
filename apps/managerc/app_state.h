@@ -53,6 +53,9 @@ typedef struct {
     i32 hidden_count;
     i32 hidden_nodes[32];
     i32 nav_hist[32];
+    i32 nav_zoom[32];
+    u8 nav_view[32];
+    u8 nav_pane[32];
     i32 nav_len;
     i32 nav_pos;
     u64 applied_prefs_revision;
@@ -79,6 +82,8 @@ typedef struct {
     i32 pane_metric[15];
     i32 pane_color[15];
     i32 pane_zoom[15];
+    i32 pane_hide_wrappers[15];
+    i32 pane_hide_binaries[15];
     i32 pane_scroll[15];
     i32 pane_sort_col[15];
     i32 pane_sort_desc[15];
