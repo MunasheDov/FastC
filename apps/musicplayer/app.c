@@ -1,16 +1,9 @@
 /*
  * FastC Dogfooding Applet: Zero-Latency Music Player
  *
- * Features:
- *  - Arbitrary-size music library (windowed O(visible_rows) rendering via MediaAPI)
- *  - Full UTF-8 CJK & Cyrillic filename display (FreeType multi-font fallback)
- *  - Sortable Name, Length, Creation/Modified Date columns + draggable column splits
- *  - Double-click plays song immediately and shifts split toward active source
- *  - Painting semantics into persistent playlist: Shift+Click/Drag or left '+' gutter drag
- *  - Persistent playlist & non-destructive song crops (exact-name first, content-hash fallback on rename)
- *  - Interactive scrubber with grayed-out cropped slices & draggable [ / ] trim handles + Clear Crop
- *  - Loop (Off/All/One) & true no-repeat Shuffle (without reordering playlist)
- *  - Dynamic window title, VSync animation while playing, and unified Ctrl+Z / Ctrl+Y undo/redo
+ * Design: Tufte-inspired high data-ink ratio, custom crisp vector icons,
+ * arbitrary-size virtualized library & persistent playlist, non-destructive
+ * song cropping, content-hash rename resilience, and unified Ctrl+Z/Y undo.
  */
 
 #include "fastc.h"
@@ -30,14 +23,22 @@ enum {
 };
 
 enum {
-    ROOT_PAD     = 10,
-    TOP_BAR_H    = 36,
-    HDR_ROW_H    = 28,
-    LIST_ROW_H   = 26,
-    SCRUB_BAR_H  = 54,
-    TRANS_BAR_H  = 40,
-    GUTTER_W     = 24,
-    DIVIDER_W    = 6,
+    MODAL_NONE    = 0,
+    MODAL_FOLDER  = 1,
+    MODAL_PALETTE = 2,
+};
+
+enum {
+    ROOT_PAD         = 10,
+    TOP_BAR_H        = 34,
+    PANE_TITLE_H     = 26,
+    HDR_ROW_H        = 26,
+    LIST_ROW_H       = 26,
+    SCRUB_BAR_H      = 36,
+    TRANS_BAR_H      = 40,
+    GUTTER_W         = 24,
+    GUTTER_SPLIT_GAP = 10, /* Safe breathing room between transfer gutter and split handle. */
+    DIVIDER_W        = 8,
 };
 
 /* Pure integer Howard Hinnant civil_from_days: formats Unix seconds as YYYY-MM-DD (zero libc). */
@@ -98,6 +99,13 @@ internal void mp_style_box(UIWidget *w, i32 width, i32 height, f32 pad, DrawColo
     w->background = bg;
 }
 
+/* Highlight stripe drawn on the left edge of the actively playing row in its source lister. */
+internal void mp_draw_playing_accent(App *app, DrawRect bounds, void *raw) {
+    (void)raw;
+    DrawColor bar = mp_oklab(0.78f, -0.09f, 0.04f, 255);
+    app_rect(app, (f32)bounds.x, (f32)bounds.y + 2.0f, 3.0f, Max(4.0f, (f32)bounds.h - 4.0f), bar);
+}
+
 /* ---- Custom-Drawn Interactive Scrubber with Grayed-Out Cropped Slices & Trim Handles ---- */
 typedef struct {
     f32 duration;
@@ -111,13 +119,13 @@ typedef struct {
 
 internal void mp_draw_scrubber(App *app, DrawRect bounds, void *raw) {
     const ScrubberDrawData *d = (const ScrubberDrawData *)raw;
-    if (!d || bounds.w <= 20 || bounds.h <= 12) return;
+    if (!d || bounds.w <= 20 || bounds.h <= 10) return;
     const UITheme *th = ui_theme();
 
     f32 pad_x = 10.0f;
     f32 bar_x = (f32)bounds.x + pad_x;
     f32 bar_w = Max(16.0f, (f32)bounds.w - pad_x * 2.0f);
-    f32 bar_h = 10.0f;
+    f32 bar_h = 8.0f;
     f32 bar_y = (f32)bounds.y + ((f32)bounds.h - bar_h) * 0.5f;
 
     /* Base track rail */
@@ -140,7 +148,7 @@ internal void mp_draw_scrubber(App *app, DrawRect bounds, void *raw) {
     f32 x_ce = bar_x + (ce / dur) * bar_w;
     f32 x_pos = bar_x + (pos / dur) * bar_w;
 
-    /* Active uncropped track region */
+    /* Active uncropped region */
     if (x_ce > x_cs + 1.0f) {
         AppRect *act = app_rect(app, x_cs, bar_y, x_ce - x_cs, bar_h, draw_color(52, 60, 74, 255));
         act->radii[0] = act->radii[1] = act->radii[2] = act->radii[3] = 3.0f;
@@ -153,55 +161,57 @@ internal void mp_draw_scrubber(App *app, DrawRect bounds, void *raw) {
         prog->radii[0] = prog->radii[1] = prog->radii[2] = prog->radii[3] = 3.0f;
     }
 
-    /* Grayed-out cropped slices (head & tail) with subtle diagonal/tick bars */
-    DrawColor cut_bg = draw_color(28, 30, 34, 230);
-    DrawColor cut_tick = draw_color(74, 78, 86, 140);
+    /* Grayed-out cropped slices (head & tail) with crisp hatch ticks */
+    DrawColor cut_bg = draw_color(28, 30, 34, 235);
+    DrawColor cut_tick = draw_color(76, 80, 88, 145);
     if (x_cs > bar_x + 1.0f) {
         app_rect(app, bar_x, bar_y, x_cs - bar_x, bar_h, cut_bg);
         for (f32 tx = bar_x + 4.0f; tx < x_cs - 2.0f; tx += 7.0f) {
-            app_rect(app, tx, bar_y + 2.0f, 2.0f, bar_h - 4.0f, cut_tick);
+            app_rect(app, tx, bar_y + 1.5f, 2.0f, bar_h - 3.0f, cut_tick);
         }
     }
     if (x_ce < bar_x + bar_w - 1.0f) {
         f32 right_end = bar_x + bar_w;
         app_rect(app, x_ce, bar_y, right_end - x_ce, bar_h, cut_bg);
         for (f32 tx = x_ce + 4.0f; tx < right_end - 2.0f; tx += 7.0f) {
-            app_rect(app, tx, bar_y + 2.0f, 2.0f, bar_h - 4.0f, cut_tick);
+            app_rect(app, tx, bar_y + 1.5f, 2.0f, bar_h - 3.0f, cut_tick);
         }
     }
 
-    /* Rail border */
+    /* Rail hairline */
     AppRect *border = app_rect(app, bar_x, bar_y, bar_w, bar_h, th->border);
     border->border = 1.0f;
     border->radii[0] = border->radii[1] = border->radii[2] = border->radii[3] = 4.0f;
 
     /* Draggable Start ([) and End (]) trim handles */
-    int hot_start = (d->drag_mode == DRAG_CROP_START || d->hover_part == 2);
-    int hot_end   = (d->drag_mode == DRAG_CROP_END   || d->hover_part == 3);
-    DrawColor h_idle = draw_color(178, 188, 206, 220);
+    b32 hot_start = (d->drag_mode == DRAG_CROP_START || d->hover_part == 2);
+    b32 hot_end   = (d->drag_mode == DRAG_CROP_END   || d->hover_part == 3);
+    DrawColor h_idle = draw_color(164, 174, 192, 210);
     DrawColor h_hot  = mp_oklab(0.84f, -0.02f, 0.12f, 255);
     DrawColor cs_col = (cs > 0.01f || hot_start) ? h_hot : h_idle;
     DrawColor ce_col = (ce < dur - 0.02f || hot_end) ? h_hot : h_idle;
 
     /* Start handle '[' */
-    app_rect(app, x_cs - 2.0f, bar_y - 5.0f, 4.0f, bar_h + 10.0f, cs_col);
-    app_rect(app, x_cs - 2.0f, bar_y - 5.0f, 7.0f, 2.0f, cs_col);
-    app_rect(app, x_cs - 2.0f, bar_y + bar_h + 3.0f, 7.0f, 2.0f, cs_col);
+    app_rect(app, x_cs - 1.5f, bar_y - 4.0f, 3.0f, bar_h + 8.0f, cs_col);
+    app_rect(app, x_cs - 1.5f, bar_y - 4.0f, 6.0f, 1.5f, cs_col);
+    app_rect(app, x_cs - 1.5f, bar_y + bar_h + 2.5f, 6.0f, 1.5f, cs_col);
 
     /* End handle ']' */
-    app_rect(app, x_ce - 2.0f, bar_y - 5.0f, 4.0f, bar_h + 10.0f, ce_col);
-    app_rect(app, x_ce - 5.0f, bar_y - 5.0f, 7.0f, 2.0f, ce_col);
-    app_rect(app, x_ce - 5.0f, bar_y + bar_h + 3.0f, 7.0f, 2.0f, ce_col);
+    app_rect(app, x_ce - 1.5f, bar_y - 4.0f, 3.0f, bar_h + 8.0f, ce_col);
+    app_rect(app, x_ce - 4.5f, bar_y - 4.0f, 6.0f, 1.5f, ce_col);
+    app_rect(app, x_ce - 4.5f, bar_y + bar_h + 2.5f, 6.0f, 1.5f, ce_col);
 
-    /* Playhead thumb */
+    /* Rounded circular playhead thumb */
+    f32 td = (d->drag_mode == DRAG_SCRUB || d->hover_part == 1) ? 13.0f : 11.0f;
+    f32 tr = td * 0.5f;
     DrawColor thumb_col = (d->drag_mode == DRAG_SCRUB || d->hover_part == 1)
         ? draw_color(250, 252, 255, 255)
         : draw_color(224, 234, 248, 255);
-    AppRect *thumb = app_rect(app, x_pos - 4.0f, bar_y - 3.0f, 8.0f, bar_h + 6.0f, thumb_col);
-    thumb->radii[0] = thumb->radii[1] = thumb->radii[2] = thumb->radii[3] = 3.0f;
+    AppRect *thumb = app_rect(app, x_pos - tr, bar_y + (bar_h - td) * 0.5f, td, td, thumb_col);
+    thumb->radii[0] = thumb->radii[1] = thumb->radii[2] = thumb->radii[3] = tr;
 }
 
-/* Custom vertical splitter line */
+/* Custom vertical splitter line with subtle grab grip */
 internal void mp_draw_splitter(App *app, DrawRect bounds, void *raw) {
     i32 hot = raw ? *(const i32 *)raw : 0;
     const UITheme *th = ui_theme();
@@ -209,6 +219,496 @@ internal void mp_draw_splitter(App *app, DrawRect bounds, void *raw) {
     f32 cx = (f32)bounds.x + (f32)bounds.w * 0.5f;
     DrawColor line = hot ? th->focus_border : th->border;
     app_rect(app, cx - (hot ? 1.0f : 0.5f), (f32)bounds.y, hot ? 2.0f : 1.0f, (f32)bounds.h, line);
+    if (hot) {
+        f32 my = (f32)bounds.y + (f32)bounds.h * 0.5f;
+        app_rect(app, cx - 1.5f, my - 14.0f, 3.0f, 28.0f, th->focus_border);
+    }
+}
+
+internal void mp_open_folder_modal(AppState *st, const MediaAPI *m, const MediaView *v) {
+    st->modal = MODAL_FOLDER;
+    st->modal_choice = 0;
+    st->modal_scroll = 0;
+    st->modal_focus_req = 1;
+    if (v && v->music_dir[0]) {
+        s8_copy_z(s8_from_cstr(v->music_dir), st->picker_path, sizeof(st->picker_path));
+    } else {
+        st->picker_path[0] = '\0';
+    }
+    s8_copy_z(s8_from_cstr(st->picker_path), st->last_browse_sent, sizeof(st->last_browse_sent));
+    if (m && m->browse_dir) m->browse_dir(st->picker_path);
+}
+
+internal void mp_open_palette_modal(AppState *st) {
+    st->modal = MODAL_PALETTE;
+    st->modal_choice = 0;
+    st->modal_scroll = 0;
+    st->modal_focus_req = 1;
+    st->palette_query[0] = '\0';
+}
+
+internal void mp_parent_dir(char *path, usize cap) {
+    usize n = (usize)cstr_len(path);
+    while (n > 1 && path[n - 1] == '/') path[--n] = '\0';
+    const char *sl = cstr_find_last_char(path, '/');
+    if (!sl) {
+        s8_copy_z(s8_lit("/"), path, cap);
+    } else if (sl == path) {
+        path[1] = '\0';
+    } else {
+        usize d = (usize)(sl - path);
+        path[d] = '\0';
+    }
+}
+
+internal b32 mp_str_contains_ci(const char *hay, const char *needle) {
+    if (!needle || !needle[0]) return 1;
+    if (!hay) return 0;
+    usize nl = (usize)cstr_len(needle);
+    for (const char *p = hay; *p; ++p) {
+        usize k = 0;
+        while (k < nl && p[k] && ascii_lower((u8)p[k]) == ascii_lower((u8)needle[k])) k++;
+        if (k == nl) return 1;
+    }
+    return 0;
+}
+
+typedef struct {
+    i32 id;
+    const char *label;
+    const char *shortcut;
+} MpPaletteCmd;
+
+enum {
+    PCMD_OPEN_FOLDER = 1,
+    PCMD_RESCAN      = 2,
+    PCMD_PLAY_PAUSE  = 3,
+    PCMD_NEXT        = 4,
+    PCMD_PREV        = 5,
+    PCMD_SHUFFLE     = 6,
+    PCMD_LOOP        = 7,
+    PCMD_MUTE        = 8,
+    PCMD_CROP_IN     = 9,
+    PCMD_CROP_OUT    = 10,
+    PCMD_CROP_CLEAR  = 11,
+    PCMD_PL_CLEAR    = 12,
+    PCMD_SORT_ADDED  = 13,
+    PCMD_SORT_MOD    = 14,
+    PCMD_SORT_NAME   = 15,
+    PCMD_SORT_LEN    = 16,
+};
+
+internal void mp_exec_palette_cmd(App *app, AppState *st, const MediaAPI *m, const MediaView *v, i32 cmd_id) {
+    st->modal = MODAL_NONE;
+    if (cmd_id == PCMD_OPEN_FOLDER) {
+        mp_open_folder_modal(st, m, v);
+    } else if (cmd_id == PCMD_RESCAN) {
+        if (m->rescan) m->rescan();
+    } else if (cmd_id == PCMD_PLAY_PAUSE) {
+        if (v->has_track) {
+            if (m->set_paused) m->set_paused(v->playing ? 1 : 0);
+        } else if (v->playlist_count > 0 && m->play_playlist_row) {
+            m->play_playlist_row(0);
+        } else if (v->filtered_tracks > 0 && m->play_library_row) {
+            m->play_library_row(0);
+        }
+    } else if (cmd_id == PCMD_NEXT) {
+        if (m->to_end) m->to_end();
+    } else if (cmd_id == PCMD_PREV) {
+        if (m->to_start) m->to_start();
+    } else if (cmd_id == PCMD_SHUFFLE) {
+        undo_push(app, &st->shuffle, sizeof(st->shuffle));
+        st->shuffle = !st->shuffle;
+        undo_commit(app);
+        if (m->set_shuffle) m->set_shuffle(st->shuffle);
+    } else if (cmd_id == PCMD_LOOP) {
+        undo_push(app, &st->loop_mode, sizeof(st->loop_mode));
+        st->loop_mode = (st->loop_mode + 1) % 3;
+        undo_commit(app);
+        if (m->set_loop) m->set_loop((u32)st->loop_mode);
+    } else if (cmd_id == PCMD_MUTE) {
+        undo_push(app, &st->muted, sizeof(st->muted));
+        st->muted = !st->muted;
+        undo_commit(app);
+        if (m->set_volume) m->set_volume(st->volume, st->muted);
+    } else if (cmd_id == PCMD_CROP_IN && v->has_track && m->set_crop) {
+        mp_record_media_undo(app, st);
+        m->set_crop(v->position_sec, v->crop_end_sec, 1);
+        undo_commit(app);
+    } else if (cmd_id == PCMD_CROP_OUT && v->has_track && m->set_crop) {
+        mp_record_media_undo(app, st);
+        m->set_crop(v->crop_start_sec, v->position_sec, 1);
+        undo_commit(app);
+    } else if (cmd_id == PCMD_CROP_CLEAR && v->has_track && m->clear_crop) {
+        mp_record_media_undo(app, st);
+        m->clear_crop();
+        undo_commit(app);
+    } else if (cmd_id == PCMD_PL_CLEAR && v->playlist_count > 0 && m->playlist_clear) {
+        mp_record_media_undo(app, st);
+        m->playlist_clear();
+        undo_commit(app);
+    } else if (cmd_id == PCMD_SORT_ADDED) {
+        undo_push(app, &st->date_mode, sizeof(st->date_mode));
+        undo_push(app, &st->sort_col, sizeof(st->sort_col));
+        undo_push(app, &st->sort_desc, sizeof(st->sort_desc));
+        st->date_mode = 0;
+        st->sort_col = MEDIA_SORT_CREATED;
+        st->sort_desc = 1;
+        undo_commit(app);
+        if (m->set_sort) m->set_sort(MEDIA_SORT_CREATED, 1);
+    } else if (cmd_id == PCMD_SORT_MOD) {
+        undo_push(app, &st->date_mode, sizeof(st->date_mode));
+        undo_push(app, &st->sort_col, sizeof(st->sort_col));
+        undo_push(app, &st->sort_desc, sizeof(st->sort_desc));
+        st->date_mode = 1;
+        st->sort_col = MEDIA_SORT_MODIFIED;
+        st->sort_desc = 1;
+        undo_commit(app);
+        if (m->set_sort) m->set_sort(MEDIA_SORT_MODIFIED, 1);
+    } else if (cmd_id == PCMD_SORT_NAME) {
+        undo_push(app, &st->sort_col, sizeof(st->sort_col));
+        undo_push(app, &st->sort_desc, sizeof(st->sort_desc));
+        st->sort_col = MEDIA_SORT_NAME;
+        st->sort_desc = 0;
+        undo_commit(app);
+        if (m->set_sort) m->set_sort(MEDIA_SORT_NAME, 0);
+    } else if (cmd_id == PCMD_SORT_LEN) {
+        undo_push(app, &st->sort_col, sizeof(st->sort_col));
+        undo_push(app, &st->sort_desc, sizeof(st->sort_desc));
+        st->sort_col = MEDIA_SORT_LENGTH;
+        st->sort_desc = 1;
+        undo_commit(app);
+        if (m->set_sort) m->set_sort(MEDIA_SORT_LENGTH, 1);
+    }
+}
+
+internal void mp_draw_folder_modal(App *app, AppState *st, const MediaAPI *m, const MediaView *v) {
+    const UITheme *th = ui_theme();
+    if (key_went_down(&app->input, KEY_ESCAPE)) {
+        st->modal = MODAL_NONE;
+        ui_focus(app, NULL);
+        return;
+    }
+
+    i32 sw = Max(480, app->input.screen_w);
+    i32 sh = Max(360, app->input.screen_h);
+    i32 fw = Clamp(340, sw - 40, 560);
+    i32 max_rows = Clamp(3, (sh - 210) / 26, 12);
+    i32 vis_rows = Min(max_rows, Max(1, (i32)v->browse_count));
+    i32 fh = Clamp(220, 140 + vis_rows * 26, sh - 40);
+
+    UIWidget *shade = ui_column(app, "mp_m_shade");
+    mp_style_box(shade, sw, sh, 0.0f, draw_color(0, 3, 9, 168));
+    shade->flags |= UI_FLOATING | UI_POPUP;
+    shade->x = 0;
+    shade->y = 0;
+
+    UIWidget *frame = ui_column(app, "mp_m_folder");
+    mp_style_box(frame, fw, fh, 10.0f, th->panel_bg);
+    frame->flags |= UI_FLOATING | UI_POPUP | UI_SHADOW;
+    frame->x = (sw - fw) / 2;
+    frame->y = (sh - fh) / 2;
+    frame->radius = 5.0f;
+    frame->border = th->popup_border;
+    frame->gap = 6;
+    ui_begin(app, frame);
+
+    /* Title Row */
+    UIWidget *trow = ui_row(app, "mp_mf_hdr");
+    trow->width = ui_fill();
+    trow->height = ui_px(26);
+    trow->gap = 6;
+    ui_begin(app, trow);
+
+    UIWidget *tlbl = ui_label(app, "mp_mf_t", "Open Music Folder");
+    tlbl->width = ui_fill();
+    tlbl->height = ui_px(26);
+    tlbl->flags |= UI_BOLD;
+    tlbl->color = th->text;
+
+    UIWidget *cancel_btn = ui_button(app, "mp_mf_cancel", "Cancel");
+    ui_apply_role(cancel_btn, UI_ROLE_QUIET);
+    cancel_btn->width = ui_px(64);
+    cancel_btn->height = ui_px(24);
+    cancel_btn->tooltip = "Close dialog  (Esc)";
+
+    UIWidget *open_btn = ui_button(app, "mp_mf_open", "Open");
+    ui_apply_role(open_btn, UI_ROLE_PRIMARY);
+    open_btn->width = ui_px(64);
+    open_btn->height = ui_px(24);
+    open_btn->tooltip = "Use this directory as your music library  (Enter)";
+    if (!v->browse_valid) open_btn->flags |= UI_DISABLED;
+    ui_end(app);
+
+    /* Path Input + Parent Button Row */
+    UIWidget *prow = ui_row(app, "mp_mf_prow");
+    prow->width = ui_fill();
+    prow->height = ui_px(28);
+    prow->gap = 6;
+    ui_begin(app, prow);
+
+    UIWidget *up_btn = ui_button(app, "mp_mf_up", "..");
+    ui_apply_role(up_btn, UI_ROLE_SECONDARY);
+    up_btn->width = ui_px(32);
+    up_btn->height = ui_px(26);
+    up_btn->tooltip = "Go to parent directory";
+    if (ui_clicked(app, up_btn)) {
+        mp_parent_dir(st->picker_path, sizeof(st->picker_path));
+        st->modal_choice = 0;
+        st->modal_scroll = 0;
+        if (m->browse_dir) m->browse_dir(st->picker_path);
+        s8_copy_z(s8_from_cstr(st->picker_path), st->last_browse_sent, sizeof(st->last_browse_sent));
+    }
+
+    UIWidget *pbox = ui_textbox(app, "mp_picker_path", st->picker_path, (i32)sizeof(st->picker_path));
+    pbox->width = ui_fill();
+    pbox->height = ui_px(26);
+    pbox->background = th->sunken_bg;
+    pbox->border = th->border;
+    pbox->flags |= UI_MONO;
+    if (st->modal_focus_req) {
+        ui_focus(app, pbox);
+        st->modal_focus_req = 0;
+    }
+    if (!cstr_eq(st->picker_path, st->last_browse_sent)) {
+        s8_copy_z(s8_from_cstr(st->picker_path), st->last_browse_sent, sizeof(st->last_browse_sent));
+        st->modal_choice = 0;
+        st->modal_scroll = 0;
+        if (m->browse_dir) m->browse_dir(st->picker_path);
+    }
+    ui_end(app);
+
+    /* Status / summary line */
+    char info[128];
+    if (v->browse_valid) {
+        cstr_fmt(info, sizeof(info), "%u audio file%s  \xc2\xb7  %u subfolder%s",
+                 v->browse_audio_count, v->browse_audio_count == 1u ? "" : "s",
+                 v->browse_count, v->browse_count == 1u ? "" : "s");
+    } else {
+        cstr_fmt(info, sizeof(info), "%u matching subfolder%s  (Tab to complete)",
+                 v->browse_count, v->browse_count == 1u ? "" : "s");
+    }
+    UIWidget *meta = ui_label(app, "mp_mf_meta", "%s", info);
+    meta->width = ui_fill();
+    meta->height = ui_px(18);
+    meta->color = th->text_muted;
+
+    /* Keyboard navigation inside folder list */
+    i32 count = (i32)v->browse_count;
+    if (count > 0) {
+        if (key_went_down(&app->input, KEY_DOWN)) st->modal_choice = (st->modal_choice + 1) % count;
+        if (key_went_down(&app->input, KEY_UP)) st->modal_choice = (st->modal_choice + count - 1) % count;
+        st->modal_choice = Clamp(0, st->modal_choice, count - 1);
+        if (st->modal_choice < st->modal_scroll) st->modal_scroll = st->modal_choice;
+        if (st->modal_choice >= st->modal_scroll + max_rows) st->modal_scroll = st->modal_choice - max_rows + 1;
+    } else {
+        st->modal_choice = 0;
+        st->modal_scroll = 0;
+    }
+    if (app->input.wheel_y != 0.0f && count > max_rows) {
+        st->modal_scroll = Clamp(0, st->modal_scroll - (i32)(app->input.wheel_y * 2.0f), count - max_rows);
+    }
+
+    b32 descend_selected = key_went_down(&app->input, KEY_TAB) && count > 0;
+    i32 descend_idx = st->modal_choice;
+
+    UIWidget *list = ui_column(app, "mp_mf_list");
+    list->width = ui_fill();
+    list->height = ui_fill();
+    list->gap = 0;
+    ui_begin(app, list);
+    if (count == 0) {
+        UIWidget *none = ui_label(app, "mp_mf_none", "  No subfolders");
+        none->width = ui_fill();
+        none->height = ui_px(24);
+        none->color = th->text_dim;
+    } else {
+        i32 end_i = Min(count, st->modal_scroll + max_rows);
+        for (i32 i = st->modal_scroll; i < end_i; ++i) {
+            char bk[32];
+            cstr_fmt(bk, sizeof(bk), "mp_bdir_%d", i - st->modal_scroll);
+            UIWidget *b = ui_button(app, bk, "%s", v->browse_entries[i]);
+            ui_apply_role(b, UI_ROLE_QUIET);
+            b->width = ui_fill();
+            b->height = ui_px(24);
+            b->icon = UI_ICON_FOLDER;
+            b->pad_x = 6.0f;
+            b->flags |= UI_ALIGN_LEFT | UI_ELLIPSIS;
+            if (i == st->modal_choice) b->background = th->control_bg;
+            if (ui_clicked(app, b)) {
+                descend_selected = 1;
+                descend_idx = i;
+            }
+        }
+    }
+    ui_end(app);
+    ui_end(app); /* mp_m_folder */
+
+    if (ui_clicked(app, cancel_btn)) {
+        st->modal = MODAL_NONE;
+        ui_focus(app, NULL);
+        return;
+    }
+    if (descend_selected && descend_idx >= 0 && descend_idx < count) {
+        char next_path[256];
+        if (cstr_eq(v->browse_dir, "/")) {
+            cstr_fmt(next_path, sizeof(next_path), "/%s", v->browse_entries[descend_idx]);
+        } else {
+            cstr_fmt(next_path, sizeof(next_path), "%s/%s", v->browse_dir, v->browse_entries[descend_idx]);
+        }
+        s8_copy_z(s8_from_cstr(next_path), st->picker_path, sizeof(st->picker_path));
+        s8_copy_z(s8_from_cstr(next_path), st->last_browse_sent, sizeof(st->last_browse_sent));
+        st->modal_choice = 0;
+        st->modal_scroll = 0;
+        if (m->browse_dir) m->browse_dir(st->picker_path);
+        return;
+    }
+    if ((ui_clicked(app, open_btn) || key_went_down(&app->input, KEY_ENTER)) && v->browse_valid) {
+        if (m->set_dir) m->set_dir(v->browse_dir);
+        st->modal = MODAL_NONE;
+        ui_focus(app, NULL);
+    }
+}
+
+internal void mp_draw_palette_modal(App *app, AppState *st, const MediaAPI *m, const MediaView *v) {
+    static const MpPaletteCmd CMDS[] = {
+        { PCMD_OPEN_FOLDER, "Open Music Folder...",     "Ctrl+O" },
+        { PCMD_RESCAN,      "Rescan Music Folder",      "F5"     },
+        { PCMD_PLAY_PAUSE,  "Play / Pause",             "Space"  },
+        { PCMD_NEXT,        "Next Track / End",         "End"    },
+        { PCMD_PREV,        "Previous / Restart Track", "Home"   },
+        { PCMD_SHUFFLE,     "Toggle Shuffle",           "S"      },
+        { PCMD_LOOP,        "Cycle Repeat Mode",        "L"      },
+        { PCMD_MUTE,        "Mute / Unmute",            "M"      },
+        { PCMD_CROP_IN,     "Set Crop Start (In)",      "I"      },
+        { PCMD_CROP_OUT,    "Set Crop End (Out)",       "O"      },
+        { PCMD_CROP_CLEAR,  "Clear Song Crop",          ""       },
+        { PCMD_PL_CLEAR,    "Clear Playlist",           ""       },
+        { PCMD_SORT_ADDED,  "Sort by Recently Added",   ""       },
+        { PCMD_SORT_MOD,    "Sort by Modified Date",    ""       },
+        { PCMD_SORT_NAME,   "Sort by Name",             ""       },
+        { PCMD_SORT_LEN,    "Sort by Length",           ""       },
+    };
+    const i32 total_cmds = (i32)(sizeof(CMDS) / sizeof(CMDS[0]));
+    const UITheme *th = ui_theme();
+
+    if (key_went_down(&app->input, KEY_ESCAPE)) {
+        st->modal = MODAL_NONE;
+        ui_focus(app, NULL);
+        return;
+    }
+
+    i32 matches[32];
+    i32 mcount = 0;
+    for (i32 i = 0; i < total_cmds; ++i) {
+        if (mp_str_contains_ci(CMDS[i].label, st->palette_query) ||
+            mp_str_contains_ci(CMDS[i].shortcut, st->palette_query)) {
+            matches[mcount++] = i;
+        }
+    }
+
+    if (mcount > 0) {
+        if (key_went_down(&app->input, KEY_DOWN)) st->modal_choice = (st->modal_choice + 1) % mcount;
+        if (key_went_down(&app->input, KEY_UP)) st->modal_choice = (st->modal_choice + mcount - 1) % mcount;
+        st->modal_choice = Clamp(0, st->modal_choice, mcount - 1);
+    } else {
+        st->modal_choice = 0;
+    }
+
+    i32 sw = Max(480, app->input.screen_w);
+    i32 sh = Max(360, app->input.screen_h);
+    i32 fw = Clamp(320, sw - 40, 480);
+    i32 vis = Min(10, Max(1, mcount));
+    i32 fh = Clamp(110, 62 + vis * 26, sh - 40);
+
+    UIWidget *shade = ui_column(app, "mp_p_shade");
+    mp_style_box(shade, sw, sh, 0.0f, draw_color(0, 3, 9, 150));
+    shade->flags |= UI_FLOATING | UI_POPUP;
+    shade->x = 0;
+    shade->y = 0;
+
+    UIWidget *frame = ui_column(app, "mp_m_pal");
+    mp_style_box(frame, fw, fh, 10.0f, th->panel_bg);
+    frame->flags |= UI_FLOATING | UI_POPUP | UI_SHADOW;
+    frame->x = (sw - fw) / 2;
+    frame->y = Max(24, (sh - fh) / 3);
+    frame->radius = 5.0f;
+    frame->border = th->popup_border;
+    frame->gap = 6;
+    ui_begin(app, frame);
+
+    UIWidget *qbox = ui_textbox(app, "mp_pal_query", st->palette_query, (i32)sizeof(st->palette_query));
+    qbox->width = ui_fill();
+    qbox->height = ui_px(28);
+    qbox->background = th->sunken_bg;
+    qbox->border = th->focus_border;
+    if (st->modal_focus_req) {
+        ui_focus(app, qbox);
+        st->modal_focus_req = 0;
+    }
+
+    i32 run_cmd = 0;
+    if (key_went_down(&app->input, KEY_ENTER) && mcount > 0) {
+        run_cmd = CMDS[matches[st->modal_choice]].id;
+    }
+
+    UIWidget *list = ui_column(app, "mp_pal_list");
+    list->width = ui_fill();
+    list->height = ui_fill();
+    list->gap = 0;
+    ui_begin(app, list);
+    if (mcount == 0) {
+        UIWidget *none = ui_label(app, "mp_pal_none", "  No matching commands");
+        none->width = ui_fill();
+        none->height = ui_px(24);
+        none->color = th->text_dim;
+    } else {
+        i32 start_i = Clamp(0, st->modal_choice - vis + 1, Max(0, mcount - vis));
+        i32 end_i = Min(mcount, start_i + vis);
+        for (i32 k = start_i; k < end_i; ++k) {
+            const MpPaletteCmd *c = &CMDS[matches[k]];
+            char rk[32];
+            cstr_fmt(rk, sizeof(rk), "mp_pc_%d", k - start_i);
+            UIWidget *row = ui_row(app, rk);
+            row->width = ui_fill();
+            row->height = ui_px(26);
+            row->gap = 4;
+            if (k == st->modal_choice) {
+                row->flags |= UI_DRAW_BACKGROUND;
+                row->background = th->control_bg;
+                row->radius = 3.0f;
+            }
+            ui_begin(app, row);
+
+            char bk[32];
+            cstr_fmt(bk, sizeof(bk), "mp_pcb_%d", k - start_i);
+            UIWidget *b = ui_button(app, bk, "%s", c->label);
+            ui_apply_role(b, UI_ROLE_QUIET);
+            b->width = ui_fill();
+            b->height = ui_px(26);
+            b->pad_x = 8.0f;
+            b->flags |= UI_ALIGN_LEFT | UI_ELLIPSIS;
+            if (ui_clicked(app, b)) run_cmd = c->id;
+
+            if (c->shortcut[0]) {
+                char sk[32];
+                cstr_fmt(sk, sizeof(sk), "mp_pcs_%d", k - start_i);
+                UIWidget *sc = ui_label(app, sk, "%s", c->shortcut);
+                sc->width = ui_px(56);
+                sc->height = ui_px(26);
+                sc->flags |= UI_MONO | UI_ALIGN_CENTER;
+                sc->color = th->text_dim;
+            }
+            ui_end(app);
+        }
+    }
+    ui_end(app);
+    ui_end(app);
+
+    if (run_cmd != 0) {
+        ui_focus(app, NULL);
+        mp_exec_palette_cmd(app, st, m, v, run_cmd);
+    }
 }
 
 void setup(App *app, AppState *st) {
@@ -218,7 +718,7 @@ void setup(App *app, AppState *st) {
 
     st->initialized = 1;
     st->split_ratio = 0.62f;
-    st->col_len_w = 74.0f;
+    st->col_len_w = 72.0f;
     st->col_date_w = 104.0f;
     st->sort_col = MEDIA_SORT_CREATED;
     st->sort_desc = 1;
@@ -231,6 +731,7 @@ void setup(App *app, AppState *st) {
     st->muted = 0;
     st->loop_mode = MEDIA_LOOP_OFF;
     st->shuffle = 0;
+    st->modal = MODAL_NONE;
     s8_copy_z(s8_lit("Music Player"), st->title_buf, sizeof(st->title_buf));
 
     if (app->host && app->host->media && app->host->media->set_app_name) {
@@ -244,8 +745,8 @@ void draw(App *app, AppState *st) {
     const MediaView *v = m ? m->view : NULL;
 
     if (!st->initialized) setup(app, st);
-    if (st->split_ratio < 0.20f || st->split_ratio > 0.85f) st->split_ratio = 0.62f;
-    if (st->col_len_w < 52.0f || st->col_len_w > 180.0f) st->col_len_w = 74.0f;
+    if (st->split_ratio < 0.25f || st->split_ratio > 0.80f) st->split_ratio = 0.62f;
+    if (st->col_len_w < 52.0f || st->col_len_w > 180.0f) st->col_len_w = 72.0f;
     if (st->col_date_w < 78.0f || st->col_date_w > 220.0f) st->col_date_w = 104.0f;
 
     if (!m || !v) {
@@ -258,21 +759,17 @@ void draw(App *app, AppState *st) {
         return;
     }
 
-    /* Ensure app-scoped persistent state is initialized after reload/preview startup. */
     if (!v->music_dir[0] && !v->scan_busy && m->set_app_name) {
         m->set_app_name("musicplayer");
     }
-    if (!st->editing_dir && v->music_dir[0] && !cstr_eq(st->dir_buf, v->music_dir)) {
-        s8_copy_z(s8_from_cstr(v->music_dir), st->dir_buf, sizeof(st->dir_buf));
-    }
 
-    /* Unified Ctrl+Z / Ctrl+Y sync: if FastC Undo/Redo moved st->media_undo_cursor, restore Host snapshot! */
+    /* Unified Ctrl+Z / Ctrl+Y sync with Host dynamic playlist/crop snapshots. */
     if (st->media_undo_cursor != st->synced_undo_cursor) {
         st->synced_undo_cursor = st->media_undo_cursor;
         if (m->sync_undo_cursor) m->sync_undo_cursor(st->media_undo_cursor);
     }
 
-    /* Keep local sort/loop/shuffle/vol mirrored from persisted Host state after initial load. */
+    /* Sync initial persisted sort/loop/shuffle/volume once after first scan. */
     if (st->last_scan_rev == 0 && v->scan_revision > 0) {
         st->last_scan_rev = (i32)v->scan_revision;
         st->sort_col = (i32)v->sort_col;
@@ -285,11 +782,10 @@ void draw(App *app, AppState *st) {
         st->media_undo_cursor = v->undo_cursor;
         st->synced_undo_cursor = v->undo_cursor;
     } else if ((i32)v->sort_col != st->sort_col || (v->sort_desc ? 1 : 0) != st->sort_desc) {
-        /* If Undo/Redo changed AppState.sort_col/sort_desc, re-sync Host sorting immediately. */
         if (m->set_sort) m->set_sort((u32)st->sort_col, st->sort_desc);
     }
 
-    /* Dynamic Window Title: show app name + currently playing song. */
+    /* Dynamic Window Title: app name + currently playing song. */
     if (v->has_track && v->track_name[0]) {
         cstr_fmt(st->title_buf, sizeof(st->title_buf), "Music Player \xe2\x80\x94 %s%s",
                  v->paused ? "[Paused] " : "", v->track_name);
@@ -298,9 +794,21 @@ void draw(App *app, AppState *st) {
     }
     app->window.title = st->title_buf;
 
-    /* Global hotkeys (blocked when any textbox has keyboard focus). */
-    b32 typing = ui_has_focus(app) || (st->editing_dir != 0);
-    if (!typing && !key_is_held(&app->input, KEY_CTRL)) {
+    /* Ctrl shortcuts (work anytime; toggle Folder Picker & Command Palette). */
+    b32 ctrl_held = (app->input.modifiers & MODIFIER_CTRL) != 0 || key_is_held(&app->input, KEY_CTRL);
+    if (ctrl_held) {
+        if (key_went_down(&app->input, 'o')) {
+            if (st->modal == MODAL_FOLDER) st->modal = MODAL_NONE;
+            else mp_open_folder_modal(st, m, v);
+        } else if (key_went_down(&app->input, 'p')) {
+            if (st->modal == MODAL_PALETTE) st->modal = MODAL_NONE;
+            else mp_open_palette_modal(st);
+        }
+    }
+
+    b32 modal_open = (st->modal != MODAL_NONE);
+    b32 typing = ui_has_focus(app) || modal_open;
+    if (!typing && !ctrl_held) {
         if (key_went_down(&app->input, KEY_SPACE)) {
             if (v->has_track) {
                 if (m->set_paused) m->set_paused(v->playing ? 1 : 0);
@@ -355,11 +863,11 @@ void draw(App *app, AppState *st) {
     i32 win_h = Max(340, app->input.screen_h - ROOT_PAD * 2);
     f32 mx = app->input.mouse_x;
     f32 my = app->input.mouse_y;
-    b32 ldown = mouse_button_went_down(&app->input, MOUSE_BUTTON_LEFT);
-    b32 lheld = mouse_button_is_held(&app->input, MOUSE_BUTTON_LEFT);
+    b32 ldown = !modal_open && mouse_button_went_down(&app->input, MOUSE_BUTTON_LEFT);
+    b32 lheld = !modal_open && mouse_button_is_held(&app->input, MOUSE_BUTTON_LEFT);
     b32 shift_held = (app->input.modifiers & MODIFIER_SHIFT) != 0 || key_is_held(&app->input, KEY_SHIFT);
 
-    /* Release active drags cleanly & commit undo groups. */
+    /* Release active drags cleanly & commit grouped undo strokes. */
     if (!lheld && st->drag_mode != DRAG_NONE) {
         if (st->drag_mode == DRAG_PAINT_PL || st->drag_mode == DRAG_PL_REORDER) {
             if (m->undo_end_group) m->undo_end_group();
@@ -383,68 +891,78 @@ void draw(App *app, AppState *st) {
     root->gap = 0;
     ui_begin(app, root);
 
-    /* ---- 1. Top Bar: Music Directory + Rescan + Search Filter ---- */
+    /* ---- 1. Minimal Top Utility Strip: [Folder] [Rescan] [Commands] ... [Search Filter] ---- */
     UIWidget *topbar = ui_row(app, "mp_top");
-    mp_style_box(topbar, 0, TOP_BAR_H, 6.0f, th->chrome_bg);
+    mp_style_box(topbar, 0, TOP_BAR_H, 5.0f, th->chrome_bg);
     topbar->gap = 6;
     topbar->border = th->border;
     ui_begin(app, topbar);
 
-    UIWidget *dir_lbl = ui_label(app, "mp_dir_lbl", "Folder:");
-    dir_lbl->height = ui_px(24);
-    dir_lbl->color = th->text_muted;
-
-    UIWidget *dir_box = ui_textbox(app, "mp_dir_box", st->dir_buf, (i32)sizeof(st->dir_buf));
-    dir_box->width = ui_fill();
-    dir_box->height = ui_px(24);
-    dir_box->background = th->sunken_bg;
-    dir_box->border = th->border;
-    UISignal dir_sig = ui_signal(app, dir_box);
-    if (dir_sig.clicked || ui_is_focused(app, dir_box)) st->editing_dir = 1;
-    else if (st->editing_dir && !ui_is_focused(app, dir_box)) st->editing_dir = 0;
-    if (st->editing_dir && key_went_down(&app->input, KEY_ENTER)) {
-        st->editing_dir = 0;
-        if (m->set_dir && st->dir_buf[0]) m->set_dir(st->dir_buf);
-        ui_focus(app, NULL);
-    } else if (st->editing_dir && key_went_down(&app->input, KEY_ESCAPE)) {
-        st->editing_dir = 0;
-        s8_copy_z(s8_from_cstr(v->music_dir), st->dir_buf, sizeof(st->dir_buf));
-        ui_focus(app, NULL);
+    UIWidget *open_dir_btn = ui_button(app, "mp_open_folder", "");
+    ui_apply_role(open_dir_btn, UI_ROLE_QUIET);
+    open_dir_btn->icon = UI_ICON_FOLDER;
+    open_dir_btn->width = ui_px(28);
+    open_dir_btn->height = ui_px(24);
+    ui_tooltip(app, open_dir_btn, "Open Music Folder  (Ctrl+O)\nCurrent: %s",
+               v->music_dir[0] ? v->music_dir : "(none)");
+    if (modal_open) open_dir_btn->flags |= UI_DISABLED;
+    if (!modal_open && ui_clicked(app, open_dir_btn)) {
+        mp_open_folder_modal(st, m, v);
     }
 
-    UIWidget *go_btn = ui_button(app, "mp_dir_go", "Load");
-    ui_apply_role(go_btn, UI_ROLE_SECONDARY);
-    go_btn->width = ui_px(48);
-    go_btn->height = ui_px(24);
-    go_btn->tooltip = "Load music from this directory";
-    if (ui_clicked(app, go_btn)) {
-        st->editing_dir = 0;
-        if (m->set_dir && st->dir_buf[0]) m->set_dir(st->dir_buf);
-    }
-
-    UIWidget *rescan_btn = ui_button(app, "mp_rescan", v->scan_busy ? "Scanning" : "Rescan");
+    UIWidget *rescan_btn = ui_button(app, "mp_rescan", "");
     ui_apply_role(rescan_btn, UI_ROLE_QUIET);
-    rescan_btn->width = ui_px(68);
+    rescan_btn->icon = UI_ICON_REFRESH;
+    rescan_btn->width = ui_px(28);
     rescan_btn->height = ui_px(24);
-    rescan_btn->tooltip = "Rescan music directory for added/renamed files";
-    if (ui_clicked(app, rescan_btn) && m->rescan) m->rescan();
+    rescan_btn->tooltip = v->scan_busy
+        ? "Scanning music directory..."
+        : "Rescan Music Folder\nRefresh added, removed, or renamed tracks";
+    if (modal_open) rescan_btn->flags |= UI_DISABLED;
+    if (!modal_open && ui_clicked(app, rescan_btn) && m->rescan) m->rescan();
+
+    UIWidget *cmd_btn = ui_button(app, "mp_cmd_btn", "");
+    ui_apply_role(cmd_btn, UI_ROLE_QUIET);
+    cmd_btn->icon = UI_ICON_COMMAND;
+    cmd_btn->width = ui_px(28);
+    cmd_btn->height = ui_px(24);
+    cmd_btn->tooltip = "Command Palette  (Ctrl+P)\nSwitch folders, control playback, or sort";
+    if (modal_open) cmd_btn->flags |= UI_DISABLED;
+    if (!modal_open && ui_clicked(app, cmd_btn)) {
+        mp_open_palette_modal(st);
+    }
+
+    UIWidget *top_sp = ui_column(app, "mp_top_sp");
+    top_sp->width = ui_fill();
+    top_sp->height = ui_px(24);
+
+    UIWidget *search_ico = ui_label(app, "mp_flt_ico", "");
+    search_ico->icon = UI_ICON_SEARCH;
+    search_ico->width = ui_px(20);
+    search_ico->height = ui_px(24);
+    search_ico->color = th->text_dim;
 
     UIWidget *flt_box = ui_textbox(app, "mp_filter", st->filter_buf, (i32)sizeof(st->filter_buf));
-    flt_box->width = ui_px(Clamp(120, win_w / 5, 220));
+    flt_box->width = ui_px(Clamp(140, win_w / 4, 260));
     flt_box->height = ui_px(24);
     flt_box->background = th->sunken_bg;
     flt_box->border = th->border;
-    flt_box->tooltip = "Filter songs by filename (UTF-8 / CJK / Cyrillic)";
+    flt_box->radius = 3.0f;
+    flt_box->tooltip = "Filter Tracks\nMatch UTF-8 / CJK / Cyrillic filenames";
+    if (modal_open) flt_box->flags |= UI_DISABLED;
     if (!cstr_eq(st->filter_buf, st->last_filter_sent)) {
         s8_copy_z(s8_from_cstr(st->filter_buf), st->last_filter_sent, sizeof(st->last_filter_sent));
         if (m->set_filter) m->set_filter(st->filter_buf);
     }
     if (st->filter_buf[0]) {
-        UIWidget *clr_f = ui_button(app, "mp_flt_clr", "\xc3\x97");
+        UIWidget *clr_f = ui_button(app, "mp_flt_clr", "");
         ui_apply_role(clr_f, UI_ROLE_QUIET);
+        clr_f->icon = UI_ICON_CLOSE;
         clr_f->width = ui_px(24);
         clr_f->height = ui_px(24);
-        if (ui_clicked(app, clr_f)) {
+        clr_f->tooltip = "Clear Filter";
+        if (modal_open) clr_f->flags |= UI_DISABLED;
+        if (!modal_open && ui_clicked(app, clr_f)) {
             st->filter_buf[0] = '\0';
             st->last_filter_sent[0] = '\0';
             if (m->set_filter) m->set_filter("");
@@ -452,7 +970,7 @@ void draw(App *app, AppState *st) {
     }
     ui_end(app);
 
-    /* ---- 2. Main Split Area: [Music Directory] | [Persistent Playlist] ---- */
+    /* ---- 2. Main Split Area: [Music Directory | + Gutter | <gap> | Split | Persistent Playlist] ---- */
     i32 main_y = view_y + TOP_BAR_H;
     i32 main_h = Max(120, win_h - TOP_BAR_H - SCRUB_BAR_H - TRANS_BAR_H);
     i32 usable_w = Max(200, win_w - DIVIDER_W);
@@ -461,13 +979,13 @@ void draw(App *app, AppState *st) {
         st->split_ratio = Clamp(0.25f, (mx - (f32)view_x) / (f32)win_w, 0.80f);
     }
 
-    i32 lib_w = Clamp(220, (i32)((f32)usable_w * st->split_ratio), Max(220, usable_w - 200));
+    i32 lib_w = Clamp(240, (i32)((f32)usable_w * st->split_ratio), Max(240, usable_w - 200));
     i32 pl_w = Max(180, usable_w - lib_w);
     i32 div_x = view_x + lib_w;
     i32 pl_x = view_x + lib_w + DIVIDER_W;
 
-    i32 div_hot = (my >= (f32)main_y && my < (f32)(main_y + main_h) &&
-                   mx >= (f32)(div_x - 2) && mx <= (f32)(div_x + DIVIDER_W + 2));
+    i32 div_hot = (!modal_open && my >= (f32)main_y && my < (f32)(main_y + main_h) &&
+                   mx >= (f32)(div_x - 3) && mx <= (f32)(div_x + DIVIDER_W + 3));
     if (div_hot && ldown) {
         undo_push(app, &st->split_ratio, sizeof(st->split_ratio));
         st->drag_mode = DRAG_PANE_SPLIT;
@@ -487,9 +1005,9 @@ void draw(App *app, AppState *st) {
     lib_pane->gap = 0;
     ui_begin(app, lib_pane);
 
-    /* Source banner bar (3px accent when active + crisp title strip) */
+    /* Clean single-line Music pane header */
     UIWidget *lib_banner = ui_row(app, "mp_lib_banner");
-    mp_style_box(lib_banner, lib_w, 26, 4.0f,
+    mp_style_box(lib_banner, lib_w, PANE_TITLE_H, 4.0f,
                  src_is_lib ? mp_oklab(0.27f, -0.02f, -0.04f, 255) : th->chrome_bg);
     lib_banner->gap = 6;
     lib_banner->border = src_is_lib ? th->focus_border : th->border;
@@ -508,24 +1026,24 @@ void draw(App *app, AppState *st) {
     lib_title->width = ui_fill();
     lib_title->height = ui_px(18);
     lib_title->flags |= UI_BOLD | UI_ELLIPSIS;
-    lib_title->color = src_is_lib ? draw_color(170, 226, 255, 255) : th->text;
+    lib_title->color = src_is_lib ? draw_color(176, 228, 255, 255) : th->text;
     if (src_is_lib) {
-        UIWidget *badge = ui_label(app, "mp_lib_badge", "PLAYING SINGLE");
+        UIWidget *badge = ui_label(app, "mp_lib_badge", "SINGLE");
         badge->height = ui_px(18);
         badge->flags |= UI_BOLD;
         badge->color = draw_color(134, 224, 192, 255);
     }
     ui_end(app);
 
-    /* Column Header Row with Sort + User-Adjustable Column Splits */
-    i32 date_w = Clamp(78, (i32)st->col_date_w, Min(200, Max(78, lib_w - 160)));
-    i32 len_w  = Clamp(52, (i32)st->col_len_w, Min(140, Max(52, lib_w - date_w - 100)));
-    i32 name_w = Max(60, lib_w - GUTTER_W - len_w - date_w - 4);
-    i32 col_hdr_y = main_y + 26;
+    /* Column Layout: [Name | Length | Date | (+ Transfer Gutter) | (10px Safe Gap)] */
+    i32 date_w = Clamp(78, (i32)st->col_date_w, Min(200, Max(78, lib_w - 180)));
+    i32 len_w  = Clamp(52, (i32)st->col_len_w, Min(140, Max(52, lib_w - date_w - 120)));
+    i32 name_w = Max(60, lib_w - len_w - date_w - GUTTER_W - GUTTER_SPLIT_GAP - 4);
+    i32 col_hdr_y = main_y + PANE_TITLE_H;
 
-    /* Column divider drag handling */
-    f32 x_div_len  = (f32)(view_x + GUTTER_W + name_w);
-    f32 x_div_date = (f32)(view_x + GUTTER_W + name_w + len_w + 2);
+    /* Draggable column splits between Name|Length and Length|Date */
+    f32 x_div_len  = (f32)(view_x + name_w);
+    f32 x_div_date = (f32)(view_x + name_w + len_w);
     if (my >= (f32)col_hdr_y && my < (f32)(col_hdr_y + HDR_ROW_H) && ldown) {
         if (mx >= x_div_len - 4.0f && mx <= x_div_len + 4.0f) {
             undo_push(app, &st->col_len_w, sizeof(st->col_len_w));
@@ -551,22 +1069,18 @@ void draw(App *app, AppState *st) {
     col_hdr->border = th->border;
     ui_begin(app, col_hdr);
 
-    UIWidget *g_hdr = ui_label(app, "mp_g_hdr", "+");
-    g_hdr->width = ui_px((f32)GUTTER_W);
-    g_hdr->height = ui_px(24);
-    g_hdr->flags |= UI_ALIGN_CENTER;
-    g_hdr->color = th->text_dim;
-    g_hdr->tooltip = "Click or drag down this '+' column (or Shift+Drag anywhere) to paint songs into playlist";
-
     const char *arrow = st->sort_desc ? " \xe2\x96\xbe" : " \xe2\x96\xb4";
     UIWidget *h_name = ui_button(app, "mp_sort_name", "Name%s",
                                  st->sort_col == MEDIA_SORT_NAME ? arrow : "");
     ui_apply_role(h_name, UI_ROLE_QUIET);
     h_name->width = ui_px((f32)name_w);
-    h_name->height = ui_px(24);
+    h_name->height = ui_px(22);
+    h_name->pad_x = 6.0f;
     h_name->flags |= UI_ALIGN_LEFT | UI_ELLIPSIS;
+    h_name->tooltip = "Sort by Name";
     if (st->sort_col == MEDIA_SORT_NAME) h_name->flags |= UI_BOLD;
-    if (ui_clicked(app, h_name) && st->drag_mode == DRAG_NONE) {
+    if (modal_open) h_name->flags |= UI_DISABLED;
+    if (!modal_open && ui_clicked(app, h_name) && st->drag_mode == DRAG_NONE) {
         undo_push(app, &st->sort_col, sizeof(st->sort_col));
         undo_push(app, &st->sort_desc, sizeof(st->sort_desc));
         if (st->sort_col == MEDIA_SORT_NAME) st->sort_desc = !st->sort_desc;
@@ -582,11 +1096,12 @@ void draw(App *app, AppState *st) {
                                 st->sort_col == MEDIA_SORT_LENGTH ? arrow : "");
     ui_apply_role(h_len, UI_ROLE_QUIET);
     h_len->width = ui_px((f32)len_w);
-    h_len->height = ui_px(24);
+    h_len->height = ui_px(22);
     h_len->flags |= UI_ELLIPSIS;
-    h_len->tooltip = "Sort by length (drag left edge to resize column)";
+    h_len->tooltip = "Sort by Length\nDrag left edge to resize column";
     if (st->sort_col == MEDIA_SORT_LENGTH) h_len->flags |= UI_BOLD;
-    if (ui_clicked(app, h_len) && st->drag_mode == DRAG_NONE) {
+    if (modal_open) h_len->flags |= UI_DISABLED;
+    if (!modal_open && ui_clicked(app, h_len) && st->drag_mode == DRAG_NONE) {
         undo_push(app, &st->sort_col, sizeof(st->sort_col));
         undo_push(app, &st->sort_desc, sizeof(st->sort_desc));
         if (st->sort_col == MEDIA_SORT_LENGTH) st->sort_desc = !st->sort_desc;
@@ -604,19 +1119,20 @@ void draw(App *app, AppState *st) {
                                  (u32)st->sort_col == date_sort_id ? arrow : "");
     ui_apply_role(h_date, UI_ROLE_QUIET);
     h_date->width = ui_px((f32)date_w);
-    h_date->height = ui_px(24);
+    h_date->height = ui_px(22);
     h_date->flags |= UI_ELLIPSIS;
-    h_date->tooltip = "Left-click: sort by date | Right-click: toggle Creation vs Modified date | Drag left edge to resize";
+    h_date->tooltip = "Sort by Date\nRight-click to switch Added / Modified · Drag left edge to resize";
     if ((u32)st->sort_col == date_sort_id) h_date->flags |= UI_BOLD;
+    if (modal_open) h_date->flags |= UI_DISABLED;
     UISignal date_sig = ui_signal(app, h_date);
-    if (date_sig.right_clicked) {
+    if (!modal_open && date_sig.right_clicked) {
         undo_push(app, &st->date_mode, sizeof(st->date_mode));
         undo_push(app, &st->sort_col, sizeof(st->sort_col));
         st->date_mode = !st->date_mode;
         st->sort_col = st->date_mode ? MEDIA_SORT_MODIFIED : MEDIA_SORT_CREATED;
         undo_commit(app);
         if (m->set_sort) m->set_sort((u32)st->sort_col, st->sort_desc);
-    } else if (date_sig.clicked && st->drag_mode == DRAG_NONE) {
+    } else if (!modal_open && date_sig.clicked && st->drag_mode == DRAG_NONE) {
         undo_push(app, &st->sort_col, sizeof(st->sort_col));
         undo_push(app, &st->sort_desc, sizeof(st->sort_desc));
         if ((u32)st->sort_col == date_sort_id) st->sort_desc = !st->sort_desc;
@@ -627,14 +1143,25 @@ void draw(App *app, AppState *st) {
         undo_commit(app);
         if (m->set_sort) m->set_sort((u32)st->sort_col, st->sort_desc);
     }
+
+    UIWidget *g_hdr = ui_label(app, "mp_g_hdr", "");
+    g_hdr->icon = UI_ICON_ARROW_RIGHT;
+    g_hdr->width = ui_px((f32)GUTTER_W);
+    g_hdr->height = ui_px(22);
+    g_hdr->color = th->text_dim;
+    g_hdr->tooltip = "Transfer Gutter\nClick or drag down (or Shift+Drag rows) to paint tracks into Playlist";
+
+    UIWidget *g_gap_hdr = ui_column(app, "mp_g_gap_hdr");
+    g_gap_hdr->width = ui_px((f32)GUTTER_SPLIT_GAP);
+    g_gap_hdr->height = ui_px(22);
     ui_end(app);
 
-    /* Virtualized Library Rows (O(visible rows) regardless of total_tracks!) */
+    /* Virtualized Library Rows (O(visible rows)) */
     i32 lib_list_y = col_hdr_y + HDR_ROW_H;
-    i32 lib_list_h = Max(LIST_ROW_H, main_h - 26 - HDR_ROW_H);
+    i32 lib_list_h = Max(LIST_ROW_H, main_h - PANE_TITLE_H - HDR_ROW_H);
     i32 lib_vis = Clamp(1, lib_list_h / LIST_ROW_H, MEDIA_WINDOW_ROWS);
     i32 lib_max_scroll = Max(0, (i32)v->filtered_tracks - lib_vis);
-    b32 in_lib = (mx >= (f32)view_x && mx < (f32)(view_x + lib_w) &&
+    b32 in_lib = (!modal_open && mx >= (f32)view_x && mx < (f32)(view_x + lib_w) &&
                   my >= (f32)lib_list_y && my < (f32)(lib_list_y + lib_list_h));
     if (in_lib && app->input.wheel_y != 0.0f) {
         st->lib_scroll -= (i32)(app->input.wheel_y * 3.0f);
@@ -658,7 +1185,7 @@ void draw(App *app, AppState *st) {
     } else if (v->filtered_tracks == 0) {
         UIWidget *emp = ui_label(app, "mp_lib_empty",
             v->scan_busy ? "  Scanning music directory..."
-                         : "  No audio files found (MP3, FLAC, WAV, OGG, PCM). Enter a folder above.");
+                         : "  No audio files found. Open a folder (Ctrl+O).");
         emp->width = ui_fill();
         emp->height = ui_px(28);
         emp->flags |= UI_ELLIPSIS;
@@ -673,59 +1200,43 @@ void draw(App *app, AppState *st) {
             char rk[32];
             cstr_fmt(rk, sizeof(rk), "lr_%d", r);
             UIWidget *rw = ui_row(app, rk);
-            DrawColor rbg = row->is_playing ? mp_oklab(0.30f, -0.03f, -0.04f, 255)
+            DrawColor rbg = row->is_playing ? mp_oklab(0.32f, -0.03f, -0.04f, 255)
                           : is_sel          ? draw_color(44, 56, 74, 255)
                           : (r & 1)         ? draw_color(31, 34, 40, 255)
                                             : th->panel_bg;
             mp_style_box(rw, lib_w, LIST_ROW_H, 0.0f, rbg);
             rw->gap = 0;
-            ui_begin(app, rw);
-
-            /* Dedicated '+' paint gutter: click or drag paints straight into playlist! */
-            char gk[32];
-            cstr_fmt(gk, sizeof(gk), "lg_%d", r);
-            UIWidget *gut = ui_button(app, gk, row->in_playlist ? "\xe2\x9c\x93" : "+");
-            ui_apply_role(gut, UI_ROLE_QUIET);
-            gut->width = ui_px((f32)GUTTER_W);
-            gut->height = ui_px((f32)LIST_ROW_H);
-            gut->color = row->in_playlist ? draw_color(134, 220, 184, 255) : th->text_dim;
-            gut->tooltip = "Click or drag down to paint songs into playlist";
-            UISignal gsig = ui_signal(app, gut);
-            if (gsig.pressed) {
-                st->drag_mode = DRAG_PAINT_PL;
-                st->paint_last_row = (i32)abs_idx;
-                st->paint_dirty = 0;
-                if (m->undo_begin_group) m->undo_begin_group();
-                if (!row->in_playlist) {
-                    mp_record_media_undo(app, st);
-                    st->paint_dirty = 1;
-                    if (m->playlist_add_lib_row) m->playlist_add_lib_row(abs_idx);
-                }
+            if (row->is_playing) {
+                ui_custom_draw(app, rw, mp_draw_playing_accent, NULL, 0);
             }
+            ui_begin(app, rw);
 
             /* Main clickable row button (Name) */
             char nk[32];
             cstr_fmt(nk, sizeof(nk), "ln_%d", r);
-            UIWidget *nb = ui_button(app, nk, "%s%s", row->has_crop ? "[trim] " : "", row->name);
+            UIWidget *nb = ui_button(app, nk, "%s%s%s",
+                                     row->is_playing ? "\xe2\x96\xb8 " : "",
+                                     row->has_crop ? "[trim] " : "",
+                                     row->name);
             ui_apply_role(nb, UI_ROLE_QUIET);
             nb->width = ui_px((f32)name_w);
             nb->height = ui_px((f32)LIST_ROW_H);
-            nb->pad_x = 6.0f;
+            nb->pad_x = 8.0f;
             nb->flags |= UI_ALIGN_LEFT | UI_ELLIPSIS;
             if (row->is_playing) nb->flags |= UI_BOLD;
-            nb->color = row->is_playing ? draw_color(156, 232, 200, 255) : th->text;
+            nb->color = row->is_playing ? draw_color(164, 238, 206, 255) : th->text;
+            if (modal_open) nb->flags |= UI_DISABLED;
             UISignal nsig = ui_signal(app, nb);
 
-            if (nsig.double_clicked) {
+            if (!modal_open && nsig.double_clicked) {
                 st->lib_selected = (i32)abs_idx;
                 if (m->play_library_row) m->play_library_row(abs_idx);
-                /* Shift split toward Library when playing a single track from Library. */
                 if (st->split_ratio < 0.62f) {
                     undo_push(app, &st->split_ratio, sizeof(st->split_ratio));
                     st->split_ratio = 0.66f;
                     undo_commit(app);
                 }
-            } else if (nsig.pressed) {
+            } else if (!modal_open && nsig.pressed) {
                 st->lib_selected = (i32)abs_idx;
                 if (shift_held) {
                     st->drag_mode = DRAG_PAINT_PL;
@@ -737,32 +1248,6 @@ void draw(App *app, AppState *st) {
                         st->paint_dirty = 1;
                         if (m->playlist_add_lib_row) m->playlist_add_lib_row(abs_idx);
                     }
-                }
-            }
-
-            /* Continuous paint-drag over library rows */
-            if (st->drag_mode == DRAG_PAINT_PL && lheld && (nsig.hovered || gsig.hovered)) {
-                if (st->paint_last_row != (i32)abs_idx) {
-                    i32 step = (abs_idx > (u32)st->paint_last_row) ? 1 : -1;
-                    i32 cur = st->paint_last_row;
-                    i32 guard = 0;
-                    while (cur != (i32)abs_idx && guard++ < 64) {
-                        cur += step;
-                        if (cur >= 0 && (u32)cur < v->filtered_tracks && m->playlist_add_lib_row) {
-                            b32 already_in = 0;
-                            if ((u32)cur >= v->lib_offset && (u32)cur < v->lib_offset + v->lib_count) {
-                                already_in = v->lib_rows[(u32)cur - v->lib_offset].in_playlist ? 1 : 0;
-                            }
-                            if (!already_in) {
-                                if (!st->paint_dirty) {
-                                    mp_record_media_undo(app, st);
-                                    st->paint_dirty = 1;
-                                }
-                                m->playlist_add_lib_row((u32)cur);
-                            }
-                        }
-                    }
-                    st->paint_last_row = (i32)abs_idx;
                 }
             }
 
@@ -788,6 +1273,65 @@ void draw(App *app, AppState *st) {
             dl->flags |= UI_MONO | UI_ALIGN_CENTER | UI_ELLIPSIS;
             dl->color = th->text_dim;
 
+            /* Transfer gutter placed adjacent to the split, with safe breathing room before divider! */
+            char gk[32];
+            cstr_fmt(gk, sizeof(gk), "lg_%d", r);
+            UIWidget *gut = ui_button(app, gk, "");
+            ui_apply_role(gut, UI_ROLE_QUIET);
+            gut->icon = row->in_playlist ? UI_ICON_CHECK : UI_ICON_ARROW_RIGHT;
+            gut->width = ui_px((f32)GUTTER_W);
+            gut->height = ui_px((f32)LIST_ROW_H);
+            gut->color = row->in_playlist ? draw_color(134, 220, 184, 255) : th->text_dim;
+            gut->tooltip = row->in_playlist
+                ? "In Playlist"
+                : "Add to Playlist\nClick or drag down to paint multiple tracks";
+            if (modal_open) gut->flags |= UI_DISABLED;
+            UISignal gsig = ui_signal(app, gut);
+            if (!modal_open && gsig.pressed) {
+                st->drag_mode = DRAG_PAINT_PL;
+                st->paint_last_row = (i32)abs_idx;
+                st->paint_dirty = 0;
+                if (m->undo_begin_group) m->undo_begin_group();
+                if (!row->in_playlist) {
+                    mp_record_media_undo(app, st);
+                    st->paint_dirty = 1;
+                    if (m->playlist_add_lib_row) m->playlist_add_lib_row(abs_idx);
+                }
+            }
+
+            /* Continuous paint-drag over library rows or transfer gutter */
+            if (st->drag_mode == DRAG_PAINT_PL && lheld && (nsig.hovered || gsig.hovered)) {
+                if (st->paint_last_row != (i32)abs_idx) {
+                    i32 step = (abs_idx > (u32)st->paint_last_row) ? 1 : -1;
+                    i32 cur = st->paint_last_row;
+                    i32 guard = 0;
+                    while (cur != (i32)abs_idx && guard++ < 64) {
+                        cur += step;
+                        if (cur >= 0 && (u32)cur < v->filtered_tracks && m->playlist_add_lib_row) {
+                            b32 already_in = 0;
+                            if ((u32)cur >= v->lib_offset && (u32)cur < v->lib_offset + v->lib_count) {
+                                already_in = v->lib_rows[(u32)cur - v->lib_offset].in_playlist ? 1 : 0;
+                            }
+                            if (!already_in) {
+                                if (!st->paint_dirty) {
+                                    mp_record_media_undo(app, st);
+                                    st->paint_dirty = 1;
+                                }
+                                m->playlist_add_lib_row((u32)cur);
+                            }
+                        }
+                    }
+                    st->paint_last_row = (i32)abs_idx;
+                }
+            }
+
+            /* Safe non-interactive gap between transfer gutter and split divider */
+            char sk[32];
+            cstr_fmt(sk, sizeof(sk), "ls_%d", r);
+            UIWidget *safe_gap = ui_column(app, sk);
+            safe_gap->width = ui_px((f32)GUTTER_SPLIT_GAP);
+            safe_gap->height = ui_px((f32)LIST_ROW_H);
+
             ui_end(app);
         }
     }
@@ -800,60 +1344,84 @@ void draw(App *app, AppState *st) {
     i32 div_state = (div_hot || st->drag_mode == DRAG_PANE_SPLIT) ? 1 : 0;
     ui_custom_draw(app, div_w, mp_draw_splitter, &div_state, sizeof(div_state));
 
-    /* === Right Pane: Persistent Playlist === */
+    /* === Right Pane: Persistent Playlist (Zero Hint Clutter) === */
     UIWidget *pl_pane = ui_column(app, "mp_pl_pane");
     mp_style_box(pl_pane, pl_w, main_h, 0.0f, th->panel_bg);
     pl_pane->gap = 0;
     ui_begin(app, pl_pane);
 
-    UIWidget *pl_hdr = ui_row(app, "mp_pl_hdr");
-    mp_style_box(pl_hdr, pl_w, 26 + HDR_ROW_H, 6.0f,
+    UIWidget *pl_banner = ui_row(app, "mp_pl_hdr");
+    mp_style_box(pl_banner, pl_w, PANE_TITLE_H, 4.0f,
                  src_is_pl ? mp_oklab(0.27f, -0.02f, -0.04f, 255) : th->chrome_bg);
-    pl_hdr->gap = 6;
-    pl_hdr->border = src_is_pl ? th->focus_border : th->border;
-    ui_begin(app, pl_hdr);
-
-    UIWidget *pl_meta = ui_column(app, "mp_pl_meta");
-    pl_meta->width = ui_fill();
-    pl_meta->height = ui_px(42);
-    pl_meta->gap = 0;
-    ui_begin(app, pl_meta);
+    pl_banner->gap = 6;
+    pl_banner->border = src_is_pl ? th->focus_border : th->border;
+    ui_begin(app, pl_banner);
 
     char pl_dur_s[32];
     mp_format_time(v->playlist_total_sec, pl_dur_s, sizeof(pl_dur_s));
-    UIWidget *pl_title = ui_label(app, "mp_pl_t", "Playlist (%u · %s)", v->playlist_count, pl_dur_s);
+    UIWidget *pl_title = ui_label(app, "mp_pl_t", "Playlist (%u \xc2\xb7 %s)", v->playlist_count, pl_dur_s);
     pl_title->width = ui_fill();
-    pl_title->height = ui_px(21);
+    pl_title->height = ui_px(18);
     pl_title->flags |= UI_BOLD | UI_ELLIPSIS;
-    pl_title->color = src_is_pl ? draw_color(170, 226, 255, 255) : th->text;
+    pl_title->color = src_is_pl ? draw_color(176, 228, 255, 255) : th->text;
 
-    UIWidget *pl_sub = ui_label(app, "mp_pl_sub",
-        src_is_pl ? "PLAYING FROM PLAYLIST  \xc2\xb7  Double-click to jump"
-                  : "Shift+Drag or drag '+' gutter to add tracks");
-    pl_sub->width = ui_fill();
-    pl_sub->height = ui_px(19);
-    pl_sub->flags |= UI_ELLIPSIS;
-    pl_sub->color = src_is_pl ? draw_color(134, 224, 192, 255) : th->text_muted;
-    ui_end(app);
+    if (src_is_pl) {
+        UIWidget *pbadge = ui_label(app, "mp_pl_badge", "PLAYLIST");
+        pbadge->height = ui_px(18);
+        pbadge->flags |= UI_BOLD;
+        pbadge->color = draw_color(134, 224, 192, 255);
+    }
 
     UIWidget *pl_clr = ui_button(app, "mp_pl_clr", "Clear");
     ui_apply_role(pl_clr, UI_ROLE_QUIET);
-    pl_clr->width = ui_px(50);
-    pl_clr->height = ui_px(24);
-    pl_clr->tooltip = "Clear entire playlist (Ctrl+Z to undo)";
-    if (v->playlist_count == 0) pl_clr->flags |= UI_DISABLED;
-    if (v->playlist_count > 0 && ui_clicked(app, pl_clr) && m->playlist_clear) {
+    pl_clr->width = ui_px(46);
+    pl_clr->height = ui_px(18);
+    pl_clr->tooltip = "Clear Playlist\nRemove all tracks (Ctrl+Z to undo)";
+    if (v->playlist_count == 0 || modal_open) pl_clr->flags |= UI_DISABLED;
+    if (!modal_open && v->playlist_count > 0 && ui_clicked(app, pl_clr) && m->playlist_clear) {
         mp_record_media_undo(app, st);
         m->playlist_clear();
         undo_commit(app);
     }
     ui_end(app);
 
-    i32 pl_list_y = main_y + 26 + HDR_ROW_H;
-    i32 pl_list_h = Max(LIST_ROW_H, main_h - 26 - HDR_ROW_H);
+    /* Aligned Playlist Column Header Row */
+    i32 pl_name_w = Max(60, pl_w - 28 - 58 - 24 - 4);
+    UIWidget *pl_col = ui_row(app, "mp_pl_col");
+    mp_style_box(pl_col, pl_w, HDR_ROW_H, 2.0f, th->chrome_bg);
+    pl_col->gap = 0;
+    pl_col->border = th->border;
+    ui_begin(app, pl_col);
+
+    UIWidget *pc_num = ui_label(app, "mp_pc_num", "#");
+    pc_num->width = ui_px(28);
+    pc_num->height = ui_px(22);
+    pc_num->flags |= UI_MONO | UI_ALIGN_CENTER;
+    pc_num->color = th->text_dim;
+
+    UIWidget *pc_trk = ui_label(app, "mp_pc_trk", "Track");
+    pc_trk->width = ui_px((f32)pl_name_w);
+    pc_trk->height = ui_px(22);
+    pc_trk->pad_x = 4.0f;
+    pc_trk->flags |= UI_ALIGN_LEFT | UI_ELLIPSIS;
+    pc_trk->color = th->text_muted;
+
+    UIWidget *pc_len = ui_label(app, "mp_pc_len", "Length");
+    pc_len->width = ui_px(58);
+    pc_len->height = ui_px(22);
+    pc_len->flags |= UI_ALIGN_CENTER;
+    pc_len->color = th->text_muted;
+
+    UIWidget *pc_rm = ui_column(app, "mp_pc_rm");
+    pc_rm->width = ui_px(24);
+    pc_rm->height = ui_px(22);
+    ui_end(app);
+
+    i32 pl_list_y = main_y + PANE_TITLE_H + HDR_ROW_H;
+    i32 pl_list_h = Max(LIST_ROW_H, main_h - PANE_TITLE_H - HDR_ROW_H);
     i32 pl_vis = Clamp(1, pl_list_h / LIST_ROW_H, MEDIA_WINDOW_ROWS);
     i32 pl_max_scroll = Max(0, (i32)v->playlist_count - pl_vis);
-    b32 in_pl = (mx >= (f32)pl_x && mx < (f32)(view_x + win_w) &&
+    b32 in_pl = (!modal_open && mx >= (f32)pl_x && mx < (f32)(view_x + win_w) &&
                  my >= (f32)pl_list_y && my < (f32)(pl_list_y + pl_list_h));
     if (in_pl && app->input.wheel_y != 0.0f) {
         st->pl_scroll -= (i32)(app->input.wheel_y * 3.0f);
@@ -868,14 +1436,8 @@ void draw(App *app, AppState *st) {
     pl_list->gap = 0;
     ui_begin(app, pl_list);
 
-    if (v->playlist_count == 0) {
-        UIWidget *pe = ui_label(app, "mp_pl_empty", "  Playlist is empty.");
-        pe->width = ui_fill();
-        pe->height = ui_px(28);
-        pe->color = th->text_muted;
-    } else {
+    if (v->playlist_count > 0) {
         i32 rows_to_draw = Min(pl_vis, (i32)v->pl_count);
-        i32 pl_name_w = Max(60, pl_w - 28 - 58 - 24);
         for (i32 r = 0; r < rows_to_draw; ++r) {
             const MediaRow *row = &v->pl_rows[r];
             u32 pidx = v->pl_offset + (u32)r;
@@ -884,12 +1446,15 @@ void draw(App *app, AppState *st) {
             char rk[32];
             cstr_fmt(rk, sizeof(rk), "pr_%d", r);
             UIWidget *rw = ui_row(app, rk);
-            DrawColor rbg = row->is_playing ? mp_oklab(0.30f, -0.03f, -0.04f, 255)
+            DrawColor rbg = row->is_playing ? mp_oklab(0.32f, -0.03f, -0.04f, 255)
                           : is_sel          ? draw_color(44, 56, 74, 255)
                           : (r & 1)         ? draw_color(31, 34, 40, 255)
                                             : th->panel_bg;
             mp_style_box(rw, pl_w, LIST_ROW_H, 0.0f, rbg);
             rw->gap = 0;
+            if (row->is_playing) {
+                ui_custom_draw(app, rw, mp_draw_playing_accent, NULL, 0);
+            }
             ui_begin(app, rw);
 
             char ik[32];
@@ -909,24 +1474,24 @@ void draw(App *app, AppState *st) {
             nb->pad_x = 4.0f;
             nb->flags |= UI_ALIGN_LEFT | UI_ELLIPSIS;
             if (row->is_playing) nb->flags |= UI_BOLD;
-            nb->color = row->is_playing ? draw_color(156, 232, 200, 255) : th->text;
+            nb->color = row->is_playing ? draw_color(164, 238, 206, 255) : th->text;
+            if (modal_open) nb->flags |= UI_DISABLED;
             UISignal nsig = ui_signal(app, nb);
-            if (nsig.double_clicked) {
+            if (!modal_open && nsig.double_clicked) {
                 st->pl_selected = (i32)pidx;
                 if (m->play_playlist_row) m->play_playlist_row(pidx);
-                /* Shift split to give Playlist more horizontal room when playing from Playlist! */
                 if (st->split_ratio > 0.48f) {
                     undo_push(app, &st->split_ratio, sizeof(st->split_ratio));
                     st->split_ratio = 0.44f;
                     undo_commit(app);
                 }
-            } else if (nsig.middle_clicked) {
+            } else if (!modal_open && nsig.middle_clicked) {
                 if (m->playlist_remove_row) {
                     mp_record_media_undo(app, st);
                     m->playlist_remove_row(pidx);
                     undo_commit(app);
                 }
-            } else if (nsig.pressed) {
+            } else if (!modal_open && nsig.pressed) {
                 st->pl_selected = (i32)pidx;
                 st->drag_mode = DRAG_PL_REORDER;
                 st->pl_drag_from = (i32)pidx;
@@ -958,13 +1523,15 @@ void draw(App *app, AppState *st) {
 
             char xk[32];
             cstr_fmt(xk, sizeof(xk), "px_%d", r);
-            UIWidget *rm = ui_button(app, xk, "\xc3\x97");
+            UIWidget *rm = ui_button(app, xk, "");
             ui_apply_role(rm, UI_ROLE_QUIET);
+            rm->icon = UI_ICON_CLOSE;
             rm->width = ui_px(24);
             rm->height = ui_px((f32)LIST_ROW_H);
             rm->color = th->text_dim;
-            rm->tooltip = "Remove from playlist";
-            if (ui_clicked(app, rm) && m->playlist_remove_row) {
+            rm->tooltip = "Remove from Playlist  (Middle-click / Del)";
+            if (modal_open) rm->flags |= UI_DISABLED;
+            if (!modal_open && ui_clicked(app, rm) && m->playlist_remove_row) {
                 mp_record_media_undo(app, st);
                 m->playlist_remove_row(pidx);
                 undo_commit(app);
@@ -977,20 +1544,13 @@ void draw(App *app, AppState *st) {
     ui_end(app);
     ui_end(app); /* mp_split */
 
-    /* ---- 3. Scrubber + Non-Destructive Crop Bar ---- */
+    /* ---- 3. Tufte-Minimal Scrubber + Crop Strip (No song name or "No track playing" clutter) ---- */
     i32 scrub_y = main_y + main_h;
-    UIWidget *scrub_bar = ui_column(app, "mp_scrub_bar");
+    UIWidget *scrub_bar = ui_row(app, "mp_scrub_bar");
     mp_style_box(scrub_bar, 0, SCRUB_BAR_H, 6.0f, th->chrome_bg);
-    scrub_bar->gap = 2;
+    scrub_bar->gap = 6;
     scrub_bar->border = th->border;
     ui_begin(app, scrub_bar);
-
-    /* Top line inside scrubber bar: Now Playing + Time + Crop controls */
-    UIWidget *now_row = ui_row(app, "mp_now_row");
-    now_row->width = ui_fill();
-    now_row->height = ui_px(20);
-    now_row->gap = 8;
-    ui_begin(app, now_row);
 
     f32 cur_dur = v->duration_sec;
     f32 cur_cs  = (st->drag_mode == DRAG_CROP_START || st->drag_mode == DRAG_CROP_END)
@@ -1001,70 +1561,21 @@ void draw(App *app, AppState *st) {
     f32 eff_end = (cur_ce > cur_cs + 0.05f && cur_ce < cur_dur - 0.02f) ? cur_ce : cur_dur;
     b32 is_cropped = v->has_track && (cur_cs > 0.01f || (cur_ce > 0.05f && cur_ce < cur_dur - 0.02f));
 
-    const char *src_tag = src_is_pl ? "[Playlist] " : (src_is_lib ? "[Single] " : "");
-    UIWidget *now_lbl = ui_label(app, "mp_now_lbl", "%s%s",
-                                 src_tag,
-                                 (v->has_track && v->track_name[0]) ? v->track_name : "No track playing");
-    now_lbl->width = ui_fill();
-    now_lbl->height = ui_px(20);
-    now_lbl->flags |= UI_BOLD | UI_ELLIPSIS;
-    now_lbl->color = v->has_track ? th->text : th->text_muted;
-
-    char pos_s[24], dur_s[24];
-    mp_format_time((f64)Max(0.0f, cur_pos - cur_cs), pos_s, sizeof(pos_s));
-    mp_format_time((f64)Max(0.0f, eff_end - cur_cs), dur_s, sizeof(dur_s));
-    UIWidget *time_lbl = ui_label(app, "mp_time_lbl", "%s / %s", pos_s, dur_s);
-    time_lbl->height = ui_px(20);
-    time_lbl->flags |= UI_MONO;
-    time_lbl->color = th->text;
-
-    UIWidget *in_btn = ui_button(app, "mp_crop_in", "Set In");
-    ui_apply_role(in_btn, UI_ROLE_QUIET);
-    in_btn->width = ui_px(52);
-    in_btn->height = ui_px(20);
-    in_btn->tooltip = "Trim song start to current playhead (I)";
-    if (!v->has_track) in_btn->flags |= UI_DISABLED;
-    if (v->has_track && ui_clicked(app, in_btn) && m->set_crop) {
-        mp_record_media_undo(app, st);
-        m->set_crop(v->position_sec, v->crop_end_sec, 1);
-        undo_commit(app);
-    }
-
-    UIWidget *out_btn = ui_button(app, "mp_crop_out", "Set Out");
-    ui_apply_role(out_btn, UI_ROLE_QUIET);
-    out_btn->width = ui_px(58);
-    out_btn->height = ui_px(20);
-    out_btn->tooltip = "Trim song end to current playhead (O)";
-    if (!v->has_track) out_btn->flags |= UI_DISABLED;
-    if (v->has_track && ui_clicked(app, out_btn) && m->set_crop) {
-        mp_record_media_undo(app, st);
-        m->set_crop(v->crop_start_sec, v->position_sec, 1);
-        undo_commit(app);
-    }
-
-    UIWidget *clr_crop = ui_button(app, "mp_crop_clr", "Clear Crop");
-    ui_apply_role(clr_crop, is_cropped ? UI_ROLE_SECONDARY : UI_ROLE_QUIET);
-    clr_crop->width = ui_px(82);
-    clr_crop->height = ui_px(20);
-    clr_crop->tooltip = "Remove non-destructive start/end trim for this song (Ctrl+Z to undo)";
-    if (!is_cropped) clr_crop->flags |= UI_DISABLED;
-    if (is_cropped && ui_clicked(app, clr_crop) && m->clear_crop) {
-        mp_record_media_undo(app, st);
-        m->clear_crop();
-        undo_commit(app);
-    }
-    ui_end(app);
-
-    /* Interactive Scrubber Strip */
+    /* Reserve right-side width for tabular time + compact crop controls */
+    i32 time_w = 124;
+    i32 crop_in_w = 26;
+    i32 crop_out_w = 26;
+    i32 crop_clr_w = 78;
+    i32 right_total = time_w + crop_in_w + crop_out_w + crop_clr_w + 6 * 4;
     i32 s_x = view_x + 6;
-    i32 s_w = Max(40, win_w - 12);
-    i32 s_y = scrub_y + 28;
-    i32 s_h = 22;
+    i32 s_w = Max(80, win_w - 12 - right_total);
+    i32 s_y = scrub_y + 6;
+    i32 s_h = SCRUB_BAR_H - 12;
     f32 bar_x = (f32)s_x + 10.0f;
     f32 bar_w = Max(16.0f, (f32)s_w - 20.0f);
     i32 hover_part = 0;
 
-    if (v->has_track && cur_dur > 0.01f) {
+    if (!modal_open && v->has_track && cur_dur > 0.01f) {
         f32 x_cs = bar_x + (Clamp(0.0f, cur_cs, cur_dur) / cur_dur) * bar_w;
         f32 x_ce = bar_x + (Clamp(0.0f, eff_end, cur_dur) / cur_dur) * bar_w;
         b32 in_scrub = (mx >= (f32)s_x && mx < (f32)(s_x + s_w) && my >= (f32)s_y && my < (f32)(s_y + s_h));
@@ -1121,36 +1632,91 @@ void draw(App *app, AppState *st) {
         .hover_part = hover_part,
     };
     ui_custom_draw(app, scrub_w, mp_draw_scrubber, &sdata, sizeof(sdata));
+
+    char time_buf[48] = "";
+    if (v->has_track) {
+        char pos_s[20], dur_s[20];
+        mp_format_time((f64)Max(0.0f, cur_pos - cur_cs), pos_s, sizeof(pos_s));
+        mp_format_time((f64)Max(0.0f, eff_end - cur_cs), dur_s, sizeof(dur_s));
+        cstr_fmt(time_buf, sizeof(time_buf), "%s / %s", pos_s, dur_s);
+    }
+    UIWidget *time_lbl = ui_label(app, "mp_time_lbl", "%s", time_buf);
+    time_lbl->width = ui_px((f32)time_w);
+    time_lbl->height = ui_px((f32)s_h);
+    time_lbl->flags |= UI_MONO | UI_ALIGN_CENTER;
+    time_lbl->color = th->text_muted;
+
+    UIWidget *in_btn = ui_button(app, "mp_crop_in", "");
+    ui_apply_role(in_btn, UI_ROLE_QUIET);
+    in_btn->icon = UI_ICON_CROP_IN;
+    in_btn->width = ui_px((f32)crop_in_w);
+    in_btn->height = ui_px((f32)s_h);
+    in_btn->tooltip = "Set Crop Start  (I)\nTrim track beginning to current position";
+    if (!v->has_track || modal_open) in_btn->flags |= UI_DISABLED;
+    if (!modal_open && v->has_track && ui_clicked(app, in_btn) && m->set_crop) {
+        mp_record_media_undo(app, st);
+        m->set_crop(v->position_sec, v->crop_end_sec, 1);
+        undo_commit(app);
+    }
+
+    UIWidget *out_btn = ui_button(app, "mp_crop_out", "");
+    ui_apply_role(out_btn, UI_ROLE_QUIET);
+    out_btn->icon = UI_ICON_CROP_OUT;
+    out_btn->width = ui_px((f32)crop_out_w);
+    out_btn->height = ui_px((f32)s_h);
+    out_btn->tooltip = "Set Crop End  (O)\nTrim track end to current position";
+    if (!v->has_track || modal_open) out_btn->flags |= UI_DISABLED;
+    if (!modal_open && v->has_track && ui_clicked(app, out_btn) && m->set_crop) {
+        mp_record_media_undo(app, st);
+        m->set_crop(v->crop_start_sec, v->position_sec, 1);
+        undo_commit(app);
+    }
+
+    UIWidget *clr_crop = ui_button(app, "mp_crop_clr", "Clear Crop");
+    ui_apply_role(clr_crop, is_cropped ? UI_ROLE_SECONDARY : UI_ROLE_QUIET);
+    clr_crop->width = ui_px((f32)crop_clr_w);
+    clr_crop->height = ui_px((f32)s_h);
+    clr_crop->tooltip = "Clear Song Crop\nRestore full uncropped length (Ctrl+Z to undo)";
+    if (!is_cropped || modal_open) clr_crop->flags |= UI_DISABLED;
+    if (!modal_open && is_cropped && ui_clicked(app, clr_crop) && m->clear_crop) {
+        mp_record_media_undo(app, st);
+        m->clear_crop();
+        undo_commit(app);
+    }
     ui_end(app); /* mp_scrub_bar */
 
-    /* ---- 4. Transport Controls Bar: [To Start | Play/Pause | To End | Loop | Shuffle | Volume] ---- */
+    /* ---- 4. Vector Transport Bar + Rounded Volume Slider (No Float/Percentage Text) ---- */
     UIWidget *trans = ui_row(app, "mp_trans");
     mp_style_box(trans, 0, TRANS_BAR_H, 7.0f, th->chrome_active_bg);
-    trans->gap = 8;
+    trans->gap = 6;
     ui_begin(app, trans);
 
-    UIWidget *btn_start = ui_button(app, "mp_to_start", "|<");
-    ui_apply_role(btn_start, UI_ROLE_SECONDARY);
-    btn_start->width = ui_px(40);
+    UIWidget *btn_start = ui_button(app, "mp_to_start", "");
+    ui_apply_role(btn_start, UI_ROLE_QUIET);
+    btn_start->icon = UI_ICON_SKIP_PREV;
+    btn_start->width = ui_px(32);
     btn_start->height = ui_px(26);
-    btn_start->tooltip = "Jump to start of song (or previous track in playlist) [Home]";
-    if (ui_clicked(app, btn_start) && m->to_start) m->to_start();
+    btn_start->tooltip = "Previous / Restart  (Home)\nJump to track start, or previous playlist track within 2s";
+    if (modal_open) btn_start->flags |= UI_DISABLED;
+    if (!modal_open && ui_clicked(app, btn_start) && m->to_start) m->to_start();
 
     UIWidget *btn_back5 = ui_button(app, "mp_back5", "-5s");
     ui_apply_role(btn_back5, UI_ROLE_QUIET);
-    btn_back5->width = ui_px(38);
+    btn_back5->width = ui_px(34);
     btn_back5->height = ui_px(26);
-    btn_back5->tooltip = "Seek backward 5 seconds [Left]";
-    if (!v->has_track) btn_back5->flags |= UI_DISABLED;
-    if (v->has_track && ui_clicked(app, btn_back5) && m->seek) m->seek(v->position_sec - 5.0f);
+    btn_back5->tooltip = "Seek Backward 5s  (Left)";
+    if (!v->has_track || modal_open) btn_back5->flags |= UI_DISABLED;
+    if (!modal_open && v->has_track && ui_clicked(app, btn_back5) && m->seek) m->seek(v->position_sec - 5.0f);
 
-    UIWidget *btn_play = ui_button(app, "mp_play", v->playing ? "Pause" : "Play");
+    /* Obvious primary Play/Pause button: crisp vector icon, intentionally no tooltip. */
+    UIWidget *btn_play = ui_button(app, "mp_play", "");
     ui_apply_role(btn_play, UI_ROLE_PRIMARY);
-    btn_play->width = ui_px(76);
+    btn_play->icon = v->playing ? UI_ICON_PAUSE : UI_ICON_PLAY;
+    btn_play->width = ui_px(44);
     btn_play->height = ui_px(26);
-    btn_play->flags |= UI_BOLD;
-    btn_play->tooltip = "Play / Pause [Space]";
-    if (ui_clicked(app, btn_play)) {
+    btn_play->radius = 4.0f;
+    if (modal_open) btn_play->flags |= UI_DISABLED;
+    if (!modal_open && ui_clicked(app, btn_play)) {
         if (v->has_track) {
             if (m->set_paused) m->set_paused(v->playing ? 1 : 0);
         } else if (v->playlist_count > 0 && m->play_playlist_row) {
@@ -1162,40 +1728,56 @@ void draw(App *app, AppState *st) {
 
     UIWidget *btn_fwd5 = ui_button(app, "mp_fwd5", "+5s");
     ui_apply_role(btn_fwd5, UI_ROLE_QUIET);
-    btn_fwd5->width = ui_px(38);
+    btn_fwd5->width = ui_px(34);
     btn_fwd5->height = ui_px(26);
-    btn_fwd5->tooltip = "Seek forward 5 seconds [Right]";
-    if (!v->has_track) btn_fwd5->flags |= UI_DISABLED;
-    if (v->has_track && ui_clicked(app, btn_fwd5) && m->seek) m->seek(v->position_sec + 5.0f);
+    btn_fwd5->tooltip = "Seek Forward 5s  (Right)";
+    if (!v->has_track || modal_open) btn_fwd5->flags |= UI_DISABLED;
+    if (!modal_open && v->has_track && ui_clicked(app, btn_fwd5) && m->seek) m->seek(v->position_sec + 5.0f);
 
-    UIWidget *btn_end = ui_button(app, "mp_to_end", ">|");
-    ui_apply_role(btn_end, UI_ROLE_SECONDARY);
-    btn_end->width = ui_px(40);
+    UIWidget *btn_end = ui_button(app, "mp_to_end", "");
+    ui_apply_role(btn_end, UI_ROLE_QUIET);
+    btn_end->icon = UI_ICON_SKIP_NEXT;
+    btn_end->width = ui_px(32);
     btn_end->height = ui_px(26);
-    btn_end->tooltip = "Next track in playlist (or jump to end of single track) [End]";
-    if (ui_clicked(app, btn_end) && m->to_end) m->to_end();
+    btn_end->tooltip = "Next Track / End  (End)\nAdvance playlist, or jump near end of single track";
+    if (modal_open) btn_end->flags |= UI_DISABLED;
+    if (!modal_open && ui_clicked(app, btn_end) && m->to_end) m->to_end();
 
-    static const char *const LOOP_LABELS[3] = { "Loop: Off", "Loop: All", "Loop: One" };
-    UIWidget *btn_loop = ui_button(app, "mp_loop", "%s", LOOP_LABELS[Clamp(0, st->loop_mode, 2)]);
+    DrawColor active_ico = mp_oklab(0.78f, -0.08f, -0.08f, 255);
+
+    static const char *const LOOP_TIPS[3] = {
+        "Repeat: Off  (L)\nCycle repeat mode (Off / All / One)",
+        "Repeat: All  (L)\nLoop entire playlist",
+        "Repeat: One  (L)\nRepeat current track"
+    };
+    UIWidget *btn_loop = ui_button(app, "mp_loop", "");
     ui_apply_role(btn_loop, st->loop_mode ? UI_ROLE_SECONDARY : UI_ROLE_QUIET);
-    btn_loop->width = ui_px(82);
+    btn_loop->icon = (st->loop_mode == MEDIA_LOOP_ONE) ? UI_ICON_REPEAT_ONE : UI_ICON_REPEAT;
+    btn_loop->width = ui_px(32);
     btn_loop->height = ui_px(26);
-    btn_loop->tooltip = "Cycle repeat mode: Off / All / One [L]";
-    if (ui_clicked(app, btn_loop)) {
+    if (st->loop_mode) btn_loop->color = active_ico;
+    btn_loop->tooltip = LOOP_TIPS[Clamp(0, st->loop_mode, 2)];
+    if (modal_open) btn_loop->flags |= UI_DISABLED;
+    if (!modal_open && ui_clicked(app, btn_loop)) {
         undo_push(app, &st->loop_mode, sizeof(st->loop_mode));
         st->loop_mode = (st->loop_mode + 1) % 3;
         undo_commit(app);
         if (m->set_loop) m->set_loop((u32)st->loop_mode);
     }
 
-    b32 shuf_b = st->shuffle ? 1 : 0;
-    UIWidget *chk_shuf = ui_checkbox(app, "mp_shuffle", &shuf_b, "Shuffle");
-    chk_shuf->width = ui_px(78);
-    chk_shuf->height = ui_px(26);
-    chk_shuf->tooltip = "Play playlist in random no-repeat order without reordering the list [S]";
-    if ((shuf_b ? 1 : 0) != st->shuffle) {
+    UIWidget *btn_shuf = ui_button(app, "mp_shuffle", "");
+    ui_apply_role(btn_shuf, st->shuffle ? UI_ROLE_SECONDARY : UI_ROLE_QUIET);
+    btn_shuf->icon = UI_ICON_SHUFFLE;
+    btn_shuf->width = ui_px(32);
+    btn_shuf->height = ui_px(26);
+    if (st->shuffle) btn_shuf->color = active_ico;
+    btn_shuf->tooltip = st->shuffle
+        ? "Shuffle: On  (S)\nRandom no-repeat order without reordering playlist"
+        : "Shuffle: Off  (S)\nRandom no-repeat order without reordering playlist";
+    if (modal_open) btn_shuf->flags |= UI_DISABLED;
+    if (!modal_open && ui_clicked(app, btn_shuf)) {
         undo_push(app, &st->shuffle, sizeof(st->shuffle));
-        st->shuffle = shuf_b ? 1 : 0;
+        st->shuffle = !st->shuffle;
         undo_commit(app);
         if (m->set_shuffle) m->set_shuffle(st->shuffle);
     }
@@ -1204,12 +1786,14 @@ void draw(App *app, AppState *st) {
     spacer->width = ui_fill();
     spacer->height = ui_px(26);
 
-    UIWidget *btn_mute = ui_button(app, "mp_mute", st->muted ? "Muted" : "Vol");
+    UIWidget *btn_mute = ui_button(app, "mp_mute", "");
     ui_apply_role(btn_mute, st->muted ? UI_ROLE_DANGER : UI_ROLE_QUIET);
-    btn_mute->width = ui_px(52);
+    btn_mute->icon = st->muted ? UI_ICON_VOLUME_MUTE : UI_ICON_VOLUME;
+    btn_mute->width = ui_px(30);
     btn_mute->height = ui_px(26);
-    btn_mute->tooltip = "Mute / Unmute [M]";
-    if (ui_clicked(app, btn_mute)) {
+    btn_mute->tooltip = st->muted ? "Unmute  (M)" : "Mute  (M)";
+    if (modal_open) btn_mute->flags |= UI_DISABLED;
+    if (!modal_open && ui_clicked(app, btn_mute)) {
         undo_push(app, &st->muted, sizeof(st->muted));
         st->muted = !st->muted;
         undo_commit(app);
@@ -1218,21 +1802,26 @@ void draw(App *app, AppState *st) {
 
     f32 prev_vol = st->volume;
     UIWidget *vol_sl = ui_slider(app, "mp_vol", &st->volume, 0.0f, 1.0f);
-    vol_sl->width = ui_px(110);
+    vol_sl->width = ui_px(116);
     vol_sl->height = ui_px(26);
-    vol_sl->tooltip = "Master volume";
-    if (st->volume != prev_vol && m->set_volume) {
+    vol_sl->radius = 4.0f;
+    vol_sl->flags |= UI_NO_TEXT;
+    vol_sl->accent = st->muted ? th->border : mp_oklab(0.68f, -0.05f, -0.10f, 255);
+    ui_tooltip(app, vol_sl, "Volume: %d%%\nDrag to adjust playback level", (i32)(st->volume * 100.0f + 0.5f));
+    if (modal_open) vol_sl->flags |= UI_DISABLED;
+    if (!modal_open && st->volume != prev_vol && m->set_volume) {
         m->set_volume(st->volume, st->muted);
     }
 
-    UIWidget *vol_pct = ui_label(app, "mp_vol_pct", "%3d%%", (i32)(st->volume * 100.0f + 0.5f));
-    vol_pct->width = ui_px(44);
-    vol_pct->height = ui_px(26);
-    vol_pct->flags |= UI_MONO;
-    vol_pct->color = th->text_muted;
-
     ui_end(app); /* mp_trans */
     ui_end(app); /* mp_root */
+
+    /* Floating Modals (Folder Picker / Command Palette) */
+    if (st->modal == MODAL_FOLDER) {
+        mp_draw_folder_modal(app, st, m, v);
+    } else if (st->modal == MODAL_PALETTE) {
+        mp_draw_palette_modal(app, st, m, v);
+    }
 
     /* Target VSync continuously while playing, scanning, or dragging; zero idle CPU when paused. */
     app->window.event_driven = (!v->playing && !v->scan_busy && st->drag_mode == DRAG_NONE);

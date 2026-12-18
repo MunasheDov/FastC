@@ -174,17 +174,23 @@ def run_tests():
 
         s = FastCSession(env)
         try:
-            # 1. Initial scan, CJK + Cyrillic + PCM support, zero layout audit issues
+            # 1. Initial scan, CJK + Cyrillic + PCM support, zero layout audit issues, Tufte cleanliness
             s.wait_scan(4)
             audit = s.cmd("audit layout")
             assert "issues=0" in audit, f"layout audit failed: {audit}"
+            txts0 = s.texts()
+            assert not any("No track playing" in t for t in txts0), f"scrubber must not show 'No track playing': {txts0}"
+            assert not any("Shift+Drag" in t for t in txts0), f"playlist must not show control hint: {txts0}"
+            assert not any(t in ("0.85", "85%", " 85%", "Vol", "Load") for t in txts0), f"unwanted text chrome: {txts0}"
             w = s.widgets()
+            # Transfer gutter must sit to the right of Date column, next to split with >=10px buffer
+            assert w["lg_0"]["x"] > w["mp_sort_date"]["x"], f"transfer gutter should be next to split: {w['lg_0']} vs {w['mp_sort_date']}"
             labels = [w[f"ln_{i}"]["label"] for i in range(4)]
             assert "日本語曲.wav" in labels, f"CJK filename missing: {labels}"
             assert "Кириллица_трек.wav" in labels, f"Cyrillic filename missing: {labels}"
             assert "raw_clip.pcm" in labels, f"PCM file missing: {labels}"
             assert "alpha_track.wav" in labels, f"English WAV missing: {labels}"
-            print("[1/11] CJK/Cyrillic/WAV/PCM scan & layout audit=0: PASS")
+            print("[1/12] CJK/Cyrillic/WAV/PCM scan, Tufte UI cleanliness & layout audit=0: PASS")
 
             # 2. Column sorting (Name, Length, Right-click Date toggle) + column resize + undo
             s.cmd("input click-widget mp_sort_name")
@@ -220,9 +226,9 @@ def run_tests():
             s.ctrl_key("z")
             col_undone = float(s.state()["col_len_w"])
             assert abs(col_undone - col_before) < 1.0, f"column resize undo failed: {col_undone} vs {col_before}"
-            print("[2/11] Column sorting, Modified toggle, column resize & undo: PASS")
+            print("[2/12] Column sorting, Modified toggle, column resize & undo: PASS")
 
-            # 3. Double-click to play single song from library -> title updates & PLAYING SINGLE badge
+            # 3. Double-click to play single song from library -> title updates & row lit up in lister
             w = s.widgets()
             r0 = w["ln_0"]  # 日本語曲.wav (4.0s)
             s.cmd(f"input click {r0['cx']} {r0['cy']}")
@@ -230,10 +236,11 @@ def run_tests():
             s.cmd(f"input click {r0['cx']} {r0['cy']}")
             s.step(3)
             txts = s.texts()
-            assert any("PLAYING SINGLE" in t for t in txts), f"missing PLAYING SINGLE badge: {txts}"
+            assert any("SINGLE" in t for t in txts), f"missing SINGLE source badge: {txts}"
+            assert any("\u25b8" in t and "日本語曲.wav" in t for t in txts), f"playing song not lit up in lister: {txts}"
             st = s.state()
             assert "Music Player" in st["title_buf"] and "日本語曲.wav" in st["title_buf"], f"bad title: {st['title_buf']}"
-            print("[3/11] Double-click library play, source badge & dynamic window title: PASS")
+            print("[3/12] Double-click library play, active row highlight & dynamic window title: PASS")
 
             # 4. Painting semantics via '+' gutter drag across rows 0..2 + atomic Ctrl+Z / Ctrl+Y
             w = s.widgets()
@@ -264,9 +271,9 @@ def run_tests():
             assert any("Playlist (0 " in t for t in s.texts()), "Clear did not empty playlist"
             s.ctrl_key("z")
             assert any("Playlist (3 " in t for t in s.texts()), "Ctrl+Z did not restore cleared playlist"
-            print("[4/11] Painting drag into playlist, total runtime, Clear & unified Ctrl+Z/Y: PASS")
+            print("[4/12] Painting drag into playlist, total runtime, Clear & unified Ctrl+Z/Y: PASS")
 
-            # 5. Double-click playlist item -> switches to PLAYING FROM PLAYLIST & shifts split ratio
+            # 5. Double-click playlist item -> switches to PLAYLIST badge & shifts split ratio
             w = s.widgets()
             p0 = w["pn_0"]
             s.cmd(f"input click {p0['cx']} {p0['cy']}")
@@ -274,24 +281,25 @@ def run_tests():
             s.cmd(f"input click {p0['cx']} {p0['cy']}")
             s.step(3)
             txts = s.texts()
-            assert any("PLAYING FROM PLAYLIST" in t for t in txts), f"missing PLAYING FROM PLAYLIST indicator: {txts}"
+            assert any("PLAYLIST" in t for t in txts), f"missing PLAYLIST indicator: {txts}"
             split_pl = float(s.state()["split_ratio"])
             assert split_pl < 0.50, f"expected split_ratio to shift toward playlist (<0.50), got {split_pl}"
-            print("[5/11] Playlist double-click playback indicator & split shift: PASS")
+            print("[5/12] Playlist double-click playback indicator & split shift: PASS")
 
             # 6. Non-destructive Crop (scrubber seek + Set In + Set Out) + Clear Crop + Undo/Redo
             # Pause playback so position stays deterministic at seek target
             s.cmd("input click-widget mp_play")
             s.step(2)
-            # Scrubber bar is at view_x+6+10 .. view_x+win_w-6-10 (x=26..1254), y ~ scrub_y+28+11
-            # Seek to ~25% of 4.0s (= 1.0s) and press Set In
-            scrub_y = 800 - 10 - 40 - 15
-            s.cmd(f"input click {int(26 + (1254 - 26) * 0.25)} {scrub_y}")
+            # Scrubber bar is on the left of mp_scrub_bar (bar_x=26 .. bar_x+bar_w where right_total=278)
+            bar_x = 26
+            bar_w = (1260 - 12 - 278) - 20
+            scrub_y = 800 - 10 - 40 - 18
+            s.cmd(f"input click {int(bar_x + bar_w * 0.25)} {scrub_y}")
             s.step(2)
             s.cmd("input click-widget mp_crop_in")
             s.step(2)
             # Seek to ~75% of 4.0s (= 3.0s) and press Set Out -> active length ~2.0s (saves ~2.0s)
-            s.cmd(f"input click {int(26 + (1254 - 26) * 0.75)} {scrub_y}")
+            s.cmd(f"input click {int(bar_x + bar_w * 0.75)} {scrub_y}")
             s.step(2)
             s.cmd("input click-widget mp_crop_out")
             s.step(2)
@@ -311,7 +319,7 @@ def run_tests():
             s.ctrl_key("z")
             w = s.widgets()
             assert "[trim]" in w["pn_0"]["label"], "Ctrl+Z should restore cleared crop"
-            print("[6/11] Non-destructive song crop, playlist runtime update, Clear Crop & Undo: PASS")
+            print("[6/12] Non-destructive song crop, playlist runtime update, Clear Crop & Undo: PASS")
 
             # 7. Loop & No-Repeat Shuffle (without reordering visible playlist)
             w_before = [s.widgets()[f"pn_{i}"]["label"] for i in range(3)]
@@ -326,7 +334,7 @@ def run_tests():
             assert len(seen_titles) == 3, f"no-repeat shuffle repeated a track within 1 cycle: {seen_titles}"
             w_after = [s.widgets()[f"pn_{i}"]["label"] for i in range(3)]
             assert w_after == w_before, f"shuffle must NOT reorder visible playlist: {w_before} vs {w_after}"
-            print("[7/11] Loop & no-repeat Shuffle without reordering visible playlist: PASS")
+            print("[7/12] Loop & no-repeat Shuffle without reordering visible playlist: PASS")
 
             # 8. Textbox focus blocks bare-key hotkeys (typing 's'/'m'/'l' into Filter)
             shuf_before = s.state()["shuffle"]
@@ -341,7 +349,32 @@ def run_tests():
             assert any("Music (1 / 4" in t for t in s.texts()), f"filter 'alpha' did not filter to 1/4: {s.texts()[:10]}"
             s.cmd("input click-widget mp_flt_clr")
             s.step(2)
-            print("[8/11] Filter textbox focus hotkey safety & live UTF-8 filtering: PASS")
+            print("[8/12] Filter textbox focus hotkey safety & live UTF-8 filtering: PASS")
+
+            # 9. Command Palette -> Open Music Folder modal -> descend into subfolder 'sub' -> switch back
+            s.ctrl_key("p")
+            pal_aud = s.cmd("audit layout")
+            assert "issues=0" in pal_aud, f"palette audit failed: {pal_aud}"
+            assert any("Open Music Folder" in t for t in s.texts()), f"palette missing Open Music Folder: {s.texts()}"
+            # First command is "Open Music Folder..." — press Enter to open Folder Picker modal
+            s.cmd("input key enter")
+            s.step(2)
+            assert "issues=0" in s.cmd("audit layout"), "folder modal audit failed"
+            assert any("Open Music Folder" in t for t in s.texts()), "folder modal did not open from palette"
+            w_f = s.widgets()
+            assert "mp_bdir_0" in w_f and w_f["mp_bdir_0"]["label"] == "sub", f"expected 'sub' folder in picker: {w_f}"
+            s.cmd("input click-widget mp_bdir_0")
+            s.step(2)
+            s.cmd("input click-widget mp_mf_open")
+            s.wait_scan(1)  # Only raw_clip.pcm inside sub/
+            # Switch back to parent mdir via Folder button + '..' + Open
+            s.cmd("input click-widget mp_open_folder")
+            s.step(2)
+            s.cmd("input click-widget mp_mf_up")
+            s.step(2)
+            s.cmd("input click-widget mp_mf_open")
+            s.wait_scan(4)
+            print("[9/12] Command Palette & Folder Picker modal browsing/switching: PASS")
         finally:
             s.close()
 
@@ -367,7 +400,7 @@ def run_tests():
             # And state.ini should have auto-healed the renamed filename on disk
             saved_txt = state_file.read_text(encoding="utf-8")
             assert "リネーム後_renamed.wav" in saved_txt, f"state.ini did not auto-heal renamed track:\n{saved_txt}"
-            print("[9/11] Persistence across restarts & content-hash rename auto-healing: PASS")
+            print("[10/12] Persistence across restarts & content-hash rename auto-healing: PASS")
         finally:
             s2.close()
 
@@ -395,7 +428,7 @@ def run_tests():
             assert int(s3.state()["lib_scroll"]) >= 130, f"failed to scroll past window 128: {s3.state()['lib_scroll']}"
             audit_big = s3.cmd("audit layout")
             assert "issues=0" in audit_big, f"big library layout audit failed: {audit_big}"
-            print("[10/11] Arbitrary-size library (260 tracks > 128 window) scroll & audit=0: PASS")
+            print("[11/12] Arbitrary-size library (260 tracks > 128 window) scroll & audit=0: PASS")
         finally:
             s3.close()
 
@@ -407,9 +440,9 @@ def run_tests():
                 cwd=ROOT, env=env, capture_output=True, text=True, timeout=15,
             )
             assert res.returncode == 0, f"standalone export failed: rc={res.returncode} stderr={res.stderr}"
-            print("[11/11] Standalone export binary (--headless --dir --frames 8): PASS")
+            print("[12/12] Standalone export binary (--headless --dir --frames 8): PASS")
         else:
-            print("[11/11] Standalone export binary not built yet (skipped in fast test): SKIP")
+            print("[12/12] Standalone export binary not built yet (skipped in fast test): SKIP")
 
     print("MusicPlayer tests: ALL PASS")
 
