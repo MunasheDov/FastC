@@ -596,12 +596,23 @@ def run_plugin_ui_restore_and_isolation_test():
         assert 'WIDGET "gr_style"' in w0 and 'label="Layered"' in w0, w0
         assert 'WIDGET "gr_filter:Own code only"' in w0, w0
 
-        # Host restart ManagerC -> Graph must STILL be on Layered with gr_filter open!
+        # Host restart ManagerC -> Graph must STILL be on Layered with gr_filter open
+        # AND automatically re-request commit size history from the fresh Host!
         assert 'OK host_restarting' in _send_cmd(proc_m, 'host_restart')
         _send_cmd(proc_m, 'step 1')
         w1 = _send_cmd(proc_m, 'dump layout widgets')
         assert 'WIDGET "gr_style"' in w1 and 'label="Layered"' in w1, w1
         assert 'WIDGET "gr_filter:Own code only"' in w1, w1
+        # Wait briefly for async git metadata + Graph's auto-triggered history scan.
+        hist_ok = False
+        for _ in range(40):
+            _send_cmd(proc_m, 'step 1')
+            h = _send_cmd(proc_m, 'project history')
+            if 'available=1' in h or 'scanning=1' in h:
+                hist_ok = True
+                break
+            time.sleep(0.05)
+        assert hist_ok, f'Graph plugin did not re-request history after host_restart: {h}'
     finally:
         _stop_fastc(proc_m)
 

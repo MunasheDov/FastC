@@ -9,5 +9,4 @@ typedef struct {
     i32 shared_scale;     /* 1=shared scale across strips, 0=per-strip auto */
     i32 scroll_px;        /* vertical scroll offset for small-multiples list */
     i32 hovered_point;    /* -1 or [0..history_count-1] */
-    u64 requested_root_hash;
 } AppState;

@@ -75,6 +75,7 @@ static GraphDrawData g_graph;
 static u64 g_graph_cache_rev;
 static u64 g_graph_cache_prefs_rev;
 static int g_graph_cache_filter = -1;
+static u64 g_requested_root_hash;
 
 static int graph_is_hidden_in_treemap(const ProjectView *view, const char *series_name) {
     if (!view || !series_name || !series_name[0]) return 0;
@@ -720,7 +721,13 @@ void plugin_setup(AppState *state, const HostAPI *host) {
     state->shared_scale = 1;
     state->scroll_px = 0;
     state->hovered_point = -1;
-    state->requested_root_hash = 0;
+    g_requested_root_hash = 0;
+}
+
+void plugin_on_reload(AppState *state, const HostAPI *host) {
+    (void)state;
+    (void)host;
+    g_requested_root_hash = 0;
 }
 
 void plugin_draw_pane(AppState *state, App *app, i32 x, i32 y, i32 w, i32 h, i32 hovered, i32 locked) {
@@ -734,8 +741,8 @@ void plugin_draw_pane(AppState *state, App *app, i32 x, i32 y, i32 w, i32 h, i32
 
     if (v && v->root[0] && v->git_available && api && api->request) {
         u64 rhash = s8_hash(s8_from_cstr(v->root));
-        if (!v->history_available && !v->history_scanning && state->requested_root_hash != rhash) {
-            state->requested_root_hash = rhash;
+        if (!v->history_available && !v->history_scanning && g_requested_root_hash != rhash) {
+            g_requested_root_hash = rhash;
             api->request("history");
         }
     }
