@@ -98,9 +98,14 @@ static inline b32 style_lint_is_libc_call(s8 tok) {
     static const char *const CALLS[] = {
         "strlen", "strnlen", "strcmp", "strncmp", "strcasecmp", "strncasecmp",
         "strcpy", "strncpy", "strcat", "strncat", "strdup", "strndup",
-        "strchr", "strrchr", "strstr", "strtok", "strtok_r",
+        "strchr", "strrchr", "strstr", "strtok", "strtok_r", "strspn", "strcspn", "strpbrk",
+        "memcpy", "memmove", "memset", "memcmp", "memchr",
         "snprintf", "vsnprintf", "sprintf", "vsprintf", "sscanf",
-        "malloc", "calloc", "realloc", "free",
+        "printf", "fprintf", "vprintf", "vfprintf", "puts", "fputs", "fputc", "fgets", "fgetc",
+        "fopen", "fclose", "fread", "fwrite", "fflush", "setvbuf", "open_memstream", "fmemopen",
+        "atoi", "atof", "atol", "strtol", "strtoul", "strtoll", "strtoull", "strtod", "strtof",
+        "qsort", "bsearch",
+        "malloc", "calloc", "realloc", "free", "exit", "abort",
     };
     for (usize i = 0; i < ArrayCount(CALLS); ++i) {
         if (s8_eq(tok, s8_from_cstr(CALLS[i]))) return 1;

@@ -59,7 +59,7 @@ static i32 wasm_audio_tone(f32 freq, i32 ms, f32 vol) {
 
 static i32 wasm_audio_stats(AudioStats *out) {
     if (!out) return 0;
-    memset(out, 0, sizeof(*out));
+    MemoryZero(out, sizeof(*out));
     out->struct_size = (u32)sizeof(AudioStats);
     out->sample_rate = HOST_AUDIO_SAMPLE_RATE;
     out->channels = HOST_AUDIO_CHANNELS;
@@ -99,12 +99,12 @@ static void wasm_prefill(FrameInput *in, float dt) {
     if (g_rt.pending_text_len > 0) {
         u32 room = (u32)HOST_TEXT_INPUT_MAX - in->text_len;
         u32 n = g_rt.pending_text_len < room ? g_rt.pending_text_len : room;
-        memcpy(in->text + in->text_len, g_rt.pending_text, n);
+        MemoryCopy(in->text + in->text_len, g_rt.pending_text, n);
         in->text_len += n;
     }
-    memset(g_rt.pending_keys_down, 0, sizeof(g_rt.pending_keys_down));
-    memset(g_rt.pending_keys_up, 0, sizeof(g_rt.pending_keys_up));
-    memset(g_rt.pending_keys_repeat, 0, sizeof(g_rt.pending_keys_repeat));
+    MemoryZero(g_rt.pending_keys_down, sizeof(g_rt.pending_keys_down));
+    MemoryZero(g_rt.pending_keys_up, sizeof(g_rt.pending_keys_up));
+    MemoryZero(g_rt.pending_keys_repeat, sizeof(g_rt.pending_keys_repeat));
     g_rt.pending_mouse_down = 0;
     g_rt.pending_mouse_up = 0;
     g_rt.pending_nav_back = 0;
@@ -115,9 +115,9 @@ static void wasm_prefill(FrameInput *in, float dt) {
     g_rt.pending_resized = 0;
     g_rt.pending_wheel_x = 0.0f;
     g_rt.pending_wheel_y = 0.0f;
-    memset(g_rt.pending_text, 0, sizeof(g_rt.pending_text));
+    MemoryZero(g_rt.pending_text, sizeof(g_rt.pending_text));
     g_rt.pending_text_len = 0;
-    memcpy(in->keys_held, g_rt.held_keys, sizeof(in->keys_held));
+    MemoryCopy(in->keys_held, g_rt.held_keys, sizeof(in->keys_held));
     in->mouse_held = g_rt.held_mouse;
     in->modifiers = 0;
     if (platform_key_mask_get(in->keys_held, KEY_SHIFT)) in->modifiers |= MODIFIER_SHIFT;
@@ -131,13 +131,13 @@ static void wasm_prefill(FrameInput *in, float dt) {
 
 __attribute__((export_name("fastc_init")))
 int fastc_init_wasm(int win_w, int win_h) {
-    memset(&g_rt, 0, sizeof(g_rt));
+    MemoryZero(&g_rt, sizeof(g_rt));
     g_rt.win_w = win_w > 0 ? win_w : 1280;
     g_rt.win_h = win_h > 0 ? win_h : 800;
     if (app_api_version() != PLATFORM_PLUGIN_API_VERSION) return 0;
     if (!backend_init(0, g_rt.win_w, g_rt.win_h)) return 0;
 
-    memset(&g_host_api, 0, sizeof(g_host_api));
+    MemoryZero(&g_host_api, sizeof(g_host_api));
     g_host_api.api_version = PLATFORM_PLUGIN_API_VERSION;
     g_host_api.struct_size = (u32)sizeof(HostAPI);
     g_host_api.measure_text = backend_measure_text;
@@ -181,7 +181,7 @@ int fastc_frame_wasm(float dt_ms) {
     if (!g_inited) return 0;
     backend_pump_events();
     FrameInput in;
-    memset(&in, 0, sizeof(in));
+    MemoryZero(&in, sizeof(in));
     float dt = dt_ms > 0.0f ? dt_ms * 0.001f : 0.0166667f;
     wasm_prefill(&in, dt);
     InputPrev prev = g_rt.has_prev_input ? (InputPrev)&g_rt.prev_input : NULL;

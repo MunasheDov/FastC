@@ -59,7 +59,7 @@ static int sdf_attach(GLenum type, const char *source) {
     } else {
         char log[2048] = {0};
         glGetShaderInfoLog(shader, sizeof(log), NULL, log);
-        fprintf(stderr, "host: SDF shader compilation failed: %s\n", log);
+        os_stderr_fmt("host: SDF shader compilation failed: %s\n", log);
     }
     glDeleteShader(shader);
     return ok;
@@ -92,8 +92,8 @@ static int sdf_init(void) {
         glGetIntegerv(GL_CONTEXT_PROFILE_MASK, &profile);
     }
     if (!(profile & GL_CONTEXT_COMPATIBILITY_PROFILE_BIT)) {
-        fprintf(stderr, "host: OpenGL 3.3+ compatibility profile required (got %s)\n",
-                version ? version : "unknown");
+        os_stderr_fmt("host: OpenGL 3.3+ compatibility profile required (got %s)\n",
+                      version ? version : "unknown");
         return 0;
     }
 
@@ -106,7 +106,7 @@ static int sdf_init(void) {
     if (!ok) {
         char log[2048] = {0};
         glGetProgramInfoLog(g_sdf.program, sizeof(log), NULL, log);
-        fprintf(stderr, "host: SDF program link failed: %s\n", log);
+        os_stderr_fmt("host: SDF program link failed: %s\n", log);
         return 0;
     }
 
@@ -129,7 +129,7 @@ static void sdf_shutdown(void) {
     if (g_sdf.vao) glDeleteVertexArrays(1, &g_sdf.vao);
     if (g_sdf.buffer) glDeleteBuffers(1, &g_sdf.buffer);
     if (g_sdf.program) glDeleteProgram(g_sdf.program);
-    memset(&g_sdf, 0, sizeof(g_sdf));
+    MemoryZero(&g_sdf, sizeof(g_sdf));
 }
 
 static void sdf_flush(void) {

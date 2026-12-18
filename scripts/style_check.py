@@ -41,9 +41,13 @@ POSIX_INCLUDE_RE = re.compile(
 LIBC_CALL_RE = re.compile(
     r"\b(?:strlen|strnlen|strcmp|strncmp|strcasecmp|strncasecmp|"
     r"strcpy|strncpy|strcat|strncat|strdup|strndup|"
-    r"strchr|strrchr|strstr|strtok|strtok_r|"
+    r"strchr|strrchr|strstr|strtok|strtok_r|strspn|strcspn|strpbrk|"
+    r"memcpy|memmove|memset|memcmp|memchr|"
     r"snprintf|vsnprintf|sprintf|vsprintf|sscanf|"
-    r"malloc|calloc|realloc|free)\s*\("
+    r"printf|fprintf|vprintf|vfprintf|puts|fputs|fputc|fgets|fgetc|"
+    r"fopen|fclose|fread|fwrite|fflush|setvbuf|open_memstream|fmemopen|"
+    r"atoi|atof|atol|strtol|strtoul|strtoll|strtoull|strtod|strtof|qsort|bsearch|"
+    r"malloc|calloc|realloc|free|exit|abort)\s*\("
 )
 
 OS_LAYER_FILES = {

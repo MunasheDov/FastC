@@ -1075,8 +1075,8 @@ int guest_run(int ipc_fd, int crash_fd, const char *app_dir) {
                         !isfinite(snapshot.settings.font_size) ||
                         !isfinite(snapshot.settings.window_size.x) ||
                         !isfinite(snapshot.settings.window_size.y) ||
-                        !memchr(snapshot.ui.dropdown_path, 0, sizeof(snapshot.ui.dropdown_path)) ||
-                        !memchr(snapshot.ui.focus_path, 0, sizeof(snapshot.ui.focus_path)) ||
+                        !mem_find_byte(snapshot.ui.dropdown_path, 0, sizeof(snapshot.ui.dropdown_path)) ||
+                        !mem_find_byte(snapshot.ui.focus_path, 0, sizeof(snapshot.ui.focus_path)) ||
                         snapshot.app_state_len == 0 ||
                         snapshot.app_state_len > body_len ||
                         snapshot.aux_plugin_count > FASTC_AUX_PLUGINS_MAX ||
@@ -1402,394 +1402,6 @@ static int wait_frame(unsigned char **payload, u32 *len, int replay) {
         }
         os_mem_free(pl);
     }
-}
-
-static const char *crash_kind_name(int kind) {
-    switch (kind) {
-        case 1:  return "bounds";
-        case 2:  return "SIGSEGV";
-        case 3:  return "SIGBUS";
-        case 4:  return "SIGABRT";
-        case 5:  return "SIGFPE";
-        case 6:  return "SIGILL";
-        default: return "exit";
-    }
-}
-
-static void describe_appstate_field(const char *schema, u64 state_bytes, i64 off,
-                                    char *out, usize cap) {
-    if (!out || !cap) return;
-    out[0] = '\0';
-    if (!schema || !schema[0] || state_bytes == 0) return;
-    MarshalHandleHeader *h = marshal_parser_from_c_code((char *)schema, 0, TRUE);
-    if (!h) return;
-    usize offset = 0, total = 0;
-    uint count = 0;
-    MarshalStructMembersHandle mh;
-    marshal_struct_iterator(h, &offset, NULL, NULL, &total, NULL, &count, &mh);
-    if (count == 0 || total != (usize)state_bytes) {
-        marshal_handle_free(h);
-        return;
-    }
-    MarshalStructMember *fields = (MarshalStructMember *)os_mem_calloc(count, sizeof(*fields));
-    if (!fields) {
-        marshal_handle_free(h);
-        return;
-    }
-    marshal_struct_members(mh, fields, count, 0);
-
-    usize pos = 0;
-    const MarshalStructMember *picked = NULL;
-    usize picked_lo = 0, picked_hi = 0, picked_elem = 0;
-    const char *label = "field";
-    for (uint i = 0; i < count; i++) {
-        usize w = marshal_type_sizeof(h, fields[i].type);
-        if (!w || !fields[i].vector || fields[i].vector > ((usize)state_bytes - pos) / w) {
-            picked = NULL;
-            break;
-        }
-        usize lo = pos;
-        usize hi = pos + w * fields[i].vector;
-        if (off >= (i64)lo && off < (i64)hi) {
-            picked = &fields[i];
-            picked_lo = lo;
-            picked_hi = hi;
-            picked_elem = w;
-            label = "field";
-            break;
-        }
-        if (off < 0 && i == 0) {
-            picked = &fields[i];
-            picked_lo = lo;
-            picked_hi = hi;
-            picked_elem = w;
-            label = "first_field";
-            break;
-        }
-        if (off >= (i64)state_bytes && i + 1 == count) {
-            picked = &fields[i];
-            picked_lo = lo;
-            picked_hi = hi;
-            picked_elem = w;
-            label = "last_field";
-        }
-        pos = hi;
-    }
-    if (picked) {
-        if (picked->vector > 1) {
-            if (cstr_eq(label, "field") && picked_elem > 0) {
-                usize idx = (usize)(off - (i64)picked_lo) / picked_elem;
-                cstr_fmt(out, cap, "%s=%s[%zu/%u] @%zu..%zu", label, picked->name, idx, (unsigned)picked->vector, picked_lo, picked_hi);
-            } else {
-                cstr_fmt(out, cap, "%s=%s[%u] @%zu..%zu", label, picked->name, (unsigned)picked->vector, picked_lo, picked_hi);
-            }
-        } else {
-            cstr_fmt(out, cap, "%s=%s @%zu..%zu", label, picked->name, picked_lo, picked_hi);
-        }
-    }
-    os_mem_free(fields);
-    marshal_handle_free(h);
-}
-
-static const char *match_known_region(const CrashReport *cr, u64 lo, u64 hi,
-                                      u64 *base_out, u64 *size_out) {
-    struct { const char *name; u64 addr; u64 sz; } known[3] = {
-        { "AppState",   cr->state_addr, cr->state_bytes },
-        { "App",        cr->app_addr,   cr->app_bytes   },
-        { "FrameArena", cr->arena_addr, cr->arena_bytes },
-    };
-    for (int i = 0; i < 3; i++) {
-        if (!known[i].addr || !known[i].sz) continue;
-        u64 klo = known[i].addr, khi = klo + known[i].sz - 1;
-        if (lo >= klo && hi <= khi) {
-            if (base_out) *base_out = klo;
-            if (size_out) *size_out = known[i].sz;
-            return known[i].name;
-        }
-    }
-    return NULL;
-}
-
-static const char *describe_si_code(int sig, int code) {
-    return os_crash_si_code_desc(sig, code);
-}
-
-static void format_fault_analysis(const CrashReport *cr, char *out, usize cap) {
-    if (!out || !cap) return;
-    out[0] = '\0';
-    if (!cr || cr->magic != CRASH_REPORT_MAGIC) return;
-
-    if (cr->kind == 1) {
-        if (cr->region_lo && cr->region_hi >= cr->region_lo) {
-            u64 reg_size = cr->region_hi - cr->region_lo + 1;
-            u64 kbase = 0, ksize = 0;
-            const char *rname = match_known_region(cr, cr->region_lo, cr->region_hi, &kbase, &ksize);
-            if (!rname) rname = "local/other";
-            i64 off = (i64)(cr->fault_addr - cr->region_lo);
-            char oob[96] = "";
-            if (cr->fault_addr > cr->region_hi) {
-                u64 past = cr->fault_addr - (cr->region_hi + 1);
-                cstr_fmt(oob, sizeof(oob), "+%lluB past end", (u64)past);
-            } else if (cr->fault_addr < cr->region_lo) {
-                u64 before = cr->region_lo - cr->fault_addr;
-                cstr_fmt(oob, sizeof(oob), "-%lluB before start", (u64)before);
-            } else if (cr->access_size > 0 && cr->fault_addr + cr->access_size - 1 > cr->region_hi) {
-                u64 past = (cr->fault_addr + cr->access_size - 1) - cr->region_hi;
-                cstr_fmt(oob, sizeof(oob), "straddles end by %lluB", (u64)past);
-            }
-            char fhint[128] = "";
-            if (cstr_eq(rname, "AppState")) {
-                describe_appstate_field(runner_schema, cr->state_bytes,
-                                        (i64)(cr->fault_addr - cr->state_addr), fhint, sizeof(fhint));
-            }
-            if (fhint[0] && oob[0])
-                cstr_fmt(out, cap, "region=%s (%lluB) access=%lluB offset=%+lld (%s; %s)", rname, (u64)reg_size, (u64)cr->access_size, (i64)off, oob, fhint);
-            else if (oob[0])
-                cstr_fmt(out, cap, "region=%s (%lluB) access=%lluB offset=%+lld (%s)", rname, (u64)reg_size, (u64)cr->access_size, (i64)off, oob);
-            else
-                cstr_fmt(out, cap, "region=%s (%lluB) access=%lluB offset=%+lld", rname, (u64)reg_size, (u64)cr->access_size, (i64)off);
-        } else if (cr->fault_addr < 4096) {
-            cstr_fmt(out, cap, "invalid/NULL pointer 0x%llx (access=%lluB)", (u64)cr->fault_addr, (u64)cr->access_size);
-        } else {
-            cstr_fmt(out, cap, "invalid pointer 0x%llx (access=%lluB)", (u64)cr->fault_addr, (u64)cr->access_size);
-        }
-        return;
-    }
-
-    const char *reason = describe_si_code(cr->sig, cr->si_code);
-    char addr_desc[160] = "";
-    if (cr->kind == 2 || cr->kind == 3) {
-        if (cr->fault_addr == 0) {
-            cstr_fmt(addr_desc, sizeof(addr_desc), "addr=0x0 (NULL dereference)");
-        } else if (cr->fault_addr == (u64)-2) {
-            cstr_fmt(addr_desc, sizeof(addr_desc), "addr=0xfffffffffffffffe (TCC bounds INVALID_POINTER on out-of-bounds access)");
-        } else if (cr->fault_addr < 4096) {
-            cstr_fmt(addr_desc, sizeof(addr_desc), "addr=0x%llx (NULL+%llu struct/array offset)", (u64)cr->fault_addr, (u64)cr->fault_addr);
-        } else {
-            const char *near = NULL;
-            i64 rel = 0;
-            u64 rsz = 0;
-            struct { const char *name; u64 addr; u64 sz; } known[3] = {
-                { "AppState",   cr->state_addr, cr->state_bytes },
-                { "App",        cr->app_addr,   cr->app_bytes   },
-                { "FrameArena", cr->arena_addr, cr->arena_bytes },
-            };
-            for (int i = 0; i < 3; i++) {
-                if (!known[i].addr || !known[i].sz) continue;
-                i64 d = (i64)(cr->fault_addr - known[i].addr);
-                if (d >= -(i64)MB(1) && d <= (i64)(known[i].sz + MB(1))) {
-                    near = known[i].name;
-                    rel = d;
-                    rsz = known[i].sz;
-                    break;
-                }
-            }
-            if (near) {
-                cstr_fmt(addr_desc, sizeof(addr_desc), "addr=0x%llx (%s%+lld, region=%lluB)", (u64)cr->fault_addr, near, (i64)rel, (u64)rsz);
-            } else {
-                cstr_fmt(addr_desc, sizeof(addr_desc), "addr=0x%llx", (u64)cr->fault_addr);
-            }
-        }
-    }
-    if (reason && addr_desc[0]) cstr_fmt(out, cap, "%s; %s", reason, addr_desc);
-    else if (reason) cstr_fmt(out, cap, "%s", reason);
-    else if (addr_desc[0]) cstr_fmt(out, cap, "%s", addr_desc);
-}
-
-static void format_trigger_context(u64 tick, char *out, usize cap) {
-    if (!out || !cap) return;
-    out[0] = '\0';
-    if (g_rt.history_len <= 0 || g_rt.history_total == 0) {
-        if (tick) cstr_fmt(out, cap, "tick=%llu", (u64)tick);
-        return;
-    }
-    int last = (g_rt.history_head + INPUT_HISTORY_MAX - 1) % INPUT_HISTORY_MAX;
-    const FrameInput *in = &g_rt.history_ring[last];
-    u64 t = tick ? tick : g_rt.history_total;
-    int pos = cstr_fmt(out, cap, "tick=%llu dt=%.1fms", (u64)t, (double)in->dt * 1000.0);
-    int any = 0;
-    if (in->mouse_went_down || in->mouse_went_up || in->mouse_held) {
-        pos += cstr_fmt(out + pos, pos < (int)cap ? cap - (usize)pos : 0, " mouse=(%.0f,%.0f) down=0x%x held=0x%x", (double)in->mouse_x, (double)in->mouse_y, (unsigned)in->mouse_went_down, (unsigned)in->mouse_held);
-        any = 1;
-    }
-    if (in->wheel_x != 0.0f || in->wheel_y != 0.0f) {
-        pos += cstr_fmt(out + pos, pos < (int)cap ? cap - (usize)pos : 0, " wheel=(%.1f,%.1f)", (double)in->wheel_x, (double)in->wheel_y);
-        any = 1;
-    }
-    char keys[48] = "";
-    usize kw = 0;
-    for (int k = 1; k < 128 && kw + 4 < sizeof(keys); k++) {
-        if (!platform_key_mask_get(in->keys_went_down, k)) continue;
-        if (kw) keys[kw++] = ',';
-        if (k >= 33 && k <= 126) keys[kw++] = (char)k;
-        else kw += (usize)cstr_fmt(keys + kw, sizeof(keys) - kw, "#%d", k);
-    }
-    if (kw) {
-        keys[kw] = '\0';
-        pos += cstr_fmt(out + pos, pos < (int)cap ? cap - (usize)pos : 0, " keys_down=%s", keys);
-        any = 1;
-    }
-    if (in->text_len > 0) {
-        u32 n = in->text_len < 24 ? in->text_len : 24;
-        pos += cstr_fmt(out + pos, pos < (int)cap ? cap - (usize)pos : 0, " text=\"%.*s\"", (int)n, (const char *)in->text);
-        any = 1;
-    }
-    if (in->resized) {
-        pos += cstr_fmt(out + pos, pos < (int)cap ? cap - (usize)pos : 0, " resized=%dx%d", in->screen_w, in->screen_h);
-        any = 1;
-    }
-    if (!any) {
-        cstr_fmt(out + pos, pos < (int)cap ? cap - (usize)pos : 0, " input=none");
-    }
-}
-
-void host_format_fault_report(OutBuf *out, const char *header_line) {
-    CrashOverlay *ov = &g_rt.overlay;
-    ov->reported = 1;
-    if (header_line && header_line[0]) out_fmt(out, "%s\n", header_line);
-    if (ov->raw_msg[0]) out_fmt(out, "  msg: %s\n", ov->raw_msg);
-    else if (ov->summary[0]) out_fmt(out, "  msg: %s\n", ov->summary);
-    if (ov->analysis[0]) out_fmt(out, "  analysis: %s\n", ov->analysis);
-    if (ov->trigger[0]) out_fmt(out, "  trigger: %s\n", ov->trigger);
-    if (ov->snippet_count > 0) {
-        out_fmt(out, "  code:\n");
-        for (int i = 0; i < ov->snippet_count; i++) {
-            int ln = ov->snippet_line_no[i];
-            out_fmt(out, "  %s %4d | %s\n",
-                    ln == ov->src_line ? ">" : " ", ln, ov->snippet[i]);
-        }
-    }
-    if (ov->bt_count > 0) {
-        out_fmt(out, "  bt:\n");
-        int limit = ov->bt_count < 8 ? ov->bt_count : 8;
-        for (int i = 0; i < limit; i++) {
-            out_fmt(out, "    %s\n", ov->bt_lines[i]);
-        }
-    }
-    if (ov->is_runtime_crash) {
-        if (ov->src_file[0] && ov->src_line > 0)
-            out_fmt(out, "  next: inspect state | diff state | edit %s:%d then reload\n",
-                    ov->src_file, ov->src_line);
-        else
-            out_fmt(out, "  next: inspect state | diff state | edit %s then reload\n",
-                    g_rt.app_c_path[0] ? g_rt.app_c_path : "app.c");
-    }
-}
-
-static void fill_overlay_from_report(const CrashReport *cr, int status) {
-    CrashOverlay *ov = &g_rt.overlay;
-    MemoryZero(ov, sizeof(*ov));
-    ov->active = 1;
-    ov->is_runtime_crash = 1;
-    ov->failed_gen = (cr && cr->gen) ? (int)cr->gen : g_rt.active_gen;
-    ov->kept_gen = g_rt.active_gen;
-    ov->tick = (cr && cr->tick) ? cr->tick : g_rt.history_total;
-    cstr_fmt(ov->kind, sizeof(ov->kind), "%s", (cr && cr->magic == CRASH_REPORT_MAGIC) ? crash_kind_name(cr->kind) : "exit");
-    cstr_fmt(ov->title, sizeof(ov->title), "GUEST CRASH (exit %d) — host alive", status);
-
-    const char *best_file = (cr && cr->file[0]) ? cr->file : g_rt.app_c_path;
-    const char *best_func = (cr && cr->func[0]) ? cr->func : "?";
-    int best_line = (cr && cr->line > 0) ? cr->line : 0;
-
-    if (cr && cr->magic == CRASH_REPORT_MAGIC) {
-        int fc = cr->frame_count;
-        if (fc > CRASH_BT_MAX) fc = CRASH_BT_MAX;
-#ifdef USE_LIBTCC_JIT
-        u64 mod_offs[CRASH_BT_MAX];
-        int mod_idx[CRASH_BT_MAX];
-        int mod_count = 0;
-        ModuleLocation locs[CRASH_BT_MAX];
-        MemoryZero(locs, sizeof(locs));
-        for (int i = 0; i < fc; i++) {
-            if (cr->frames[i].is_module && cr->frames[i].module_offset != 0) {
-                mod_offs[mod_count] = cr->frames[i].module_offset;
-                mod_idx[mod_count]  = i;
-                mod_count++;
-            }
-        }
-        ModuleLocation sym_by_frame[CRASH_BT_MAX];
-        MemoryZero(sym_by_frame, sizeof(sym_by_frame));
-        if (mod_count > 0) {
-            int gen_for_sym = cr->gen ? (int)cr->gen : g_rt.active_gen;
-            module_symbolize(gen_for_sym, mod_offs, mod_count, locs);
-            for (int m = 0; m < mod_count; m++) {
-                sym_by_frame[mod_idx[m]] = locs[m];
-            }
-        }
-#endif
-        int have_primary = 0;
-        int saw_module = 0;
-        for (int i = 0; i < fc && ov->bt_count < MAX_BT_FRAMES; i++) {
-            const CrashFrame *cf = &cr->frames[i];
-            /* Stop once the call stack leaves the guest module into Host/Guest harness frames. */
-            if (saw_module && !cf->is_module) break;
-            if (cf->is_module) saw_module = 1;
-            const char *fn = cf->func[0] ? cf->func : "?";
-            const char *fl = cf->file[0] ? cf->file : "";
-            int ln = cf->line;
-#ifdef USE_LIBTCC_JIT
-            if (sym_by_frame[i].func[0]) fn = sym_by_frame[i].func;
-            if (sym_by_frame[i].file[0] && sym_by_frame[i].line > 0) {
-                fl = sym_by_frame[i].file;
-                ln = sym_by_frame[i].line;
-            }
-#endif
-            if (!have_primary && cf->is_module && (ln > 0 || (fn[0] && cstr_cmp(fn, "?") != 0))) {
-                if (fl[0] && ln > 0) {
-                    best_file = fl;
-                    best_line = ln;
-                }
-                if (fn[0] && cstr_cmp(fn, "?") != 0) best_func = fn;
-                have_primary = 1;
-            }
-            if (cf->is_module) {
-                if (fl[0] && ln > 0)
-                    cstr_fmt(ov->bt_lines[ov->bt_count++], sizeof(ov->bt_lines[0]), "#%d %.64s() at %.120s:%d (mod+0x%llx)", i, fn, fl, ln, (u64)cf->module_offset);
-                else
-                    cstr_fmt(ov->bt_lines[ov->bt_count++], sizeof(ov->bt_lines[0]), "#%d %.64s() (mod+0x%llx)", i, fn, (u64)cf->module_offset);
-            } else {
-                if (fl[0] && ln > 0)
-                    cstr_fmt(ov->bt_lines[ov->bt_count++], sizeof(ov->bt_lines[0]), "#%d %.64s() at %.120s:%d (0x%llx)", i, fn, fl, ln, (u64)cf->raw_pc);
-                else if (fn[0] && cstr_cmp(fn, "?") != 0)
-                    cstr_fmt(ov->bt_lines[ov->bt_count++], sizeof(ov->bt_lines[0]), "#%d %.120s (0x%llx)", i, fn, (u64)cf->raw_pc);
-                else
-                    cstr_fmt(ov->bt_lines[ov->bt_count++], sizeof(ov->bt_lines[0]), "#%d 0x%llx", i, (u64)cf->raw_pc);
-            }
-        }
-        if (ov->bt_count == 0) {
-            for (int i = 0; i < cr->bt_count && i < CRASH_BT_MAX && ov->bt_count < MAX_BT_FRAMES; i++) {
-                cstr_fmt(ov->bt_lines[ov->bt_count++], sizeof(ov->bt_lines[0]), "%s", cr->bt[i]);
-            }
-        }
-
-        cstr_fmt(ov->func, sizeof(ov->func), "%s", best_func);
-        if (best_file[0] && best_line > 0) {
-            jit_load_source_snippet(ov, best_file, best_line);
-        } else {
-            cstr_fmt(ov->src_file, sizeof(ov->src_file), "%s", best_file);
-            ov->src_line = best_line;
-        }
-        format_fault_analysis(cr, ov->analysis, sizeof(ov->analysis));
-        format_trigger_context(ov->tick, ov->trigger, sizeof(ov->trigger));
-
-        const char *msg = cr->msg[0] ? cr->msg : crash_kind_name(cr->kind);
-        cstr_fmt(ov->raw_msg, sizeof(ov->raw_msg), "%s", msg);
-        if (ov->src_line > 0)
-            cstr_fmt(ov->summary, sizeof(ov->summary), "%.220s in %.48s() at %.90s:%d", msg, ov->func, ov->src_file, ov->src_line);
-        else
-            cstr_fmt(ov->summary, sizeof(ov->summary), "%.220s in %.48s() at %.90s", msg, ov->func, ov->src_file);
-    } else {
-        cstr_fmt(ov->summary, sizeof(ov->summary), "Guest exited (status %d) — no crash report", status);
-        format_trigger_context(ov->tick, ov->trigger, sizeof(ov->trigger));
-    }
-
-    char line[768];
-    if (ov->analysis[0]) {
-        cstr_fmt(line, sizeof(line), "GUEST_CRASH gen=%d kind=%s tick=%llu loc=%s:%d func=%s analysis=\"%s\" msg=%s", ov->failed_gen, ov->kind, (u64)ov->tick, ov->src_file[0] ? ov->src_file : "?", ov->src_line, ov->func[0] ? ov->func : "?", ov->analysis, (cr && cr->msg[0]) ? cr->msg : ov->summary);
-    } else {
-        cstr_fmt(line, sizeof(line), "GUEST_CRASH gen=%d kind=%s tick=%llu loc=%s:%d func=%s msg=%s", ov->failed_gen, ov->kind, (u64)ov->tick, ov->src_file[0] ? ov->src_file : "?", ov->src_line, ov->func[0] ? ov->func : "?", (cr && cr->msg[0]) ? cr->msg : ov->summary);
-    }
-    platform_emit_status(line);
 }
 
 #ifdef USE_LIBTCC_JIT
@@ -2214,9 +1826,9 @@ int host_supervisor_step(const FrameInput *in, InputPrev prev, FrameOutput *out,
             goto dead;
         }
         const GuestShared *stage = (const GuestShared *)g_rt.crash_report;
-        if (stage->clipboard_pending && memchr(stage->clipboard, 0, sizeof(stage->clipboard)))
+        if (stage->clipboard_pending && mem_find_byte(stage->clipboard, 0, sizeof(stage->clipboard)))
             backend_set_clipboard(stage->clipboard);
-        if (stage->recorder_cmd == 1 && memchr(stage->recorder_path, 0, sizeof(stage->recorder_path))) {
+        if (stage->recorder_cmd == 1 && mem_find_byte(stage->recorder_path, 0, sizeof(stage->recorder_path))) {
             recorder_start(stage->recorder_path, stage->recorder_fps, g_rt.win_w, g_rt.win_h);
             g_rt.force_redraw = 1;
         } else if (stage->recorder_cmd == 2) {
@@ -2259,8 +1871,9 @@ int host_supervisor_step(const FrameInput *in, InputPrev prev, FrameOutput *out,
             if (command_count > PROJECT_COMMAND_QUEUE_MAX) command_count = PROJECT_COMMAND_QUEUE_MAX;
             if (command_used > PROJECT_COMMAND_BUFFER_MAX) command_used = PROJECT_COMMAND_BUFFER_MAX;
             if (command_count > 0 && command_used > 0) {
+                Scratch sc = scratch_begin(NULL, 0);
                 unsigned offsets[PROJECT_COMMAND_QUEUE_MAX];
-                char buffer[PROJECT_COMMAND_BUFFER_MAX];
+                char *buffer = scratch_push_array(sc.arena, char, command_used);
                 MemoryCopy(offsets, shared->project_command_offsets, command_count * sizeof(offsets[0]));
                 MemoryCopy(buffer, shared->project_command_buffer, command_used);
                 for (unsigned index = 0; index < command_count; ++index) {
@@ -2268,12 +1881,13 @@ int host_supervisor_step(const FrameInput *in, InputPrev prev, FrameOutput *out,
                     if (offset >= command_used) continue;
                     usize limit = command_used - offset;
                     const char *command = buffer + offset;
-                    if (*command && memchr(command, 0, limit)) {
+                    if (*command && mem_find_byte(command, 0, limit)) {
                         fastc_prof_begin("project_request");
                         project_request(command);
                         fastc_prof_end();
                     }
                 }
+                scratch_end(sc);
             }
         }
 #endif
@@ -2315,7 +1929,7 @@ dead: {
         const CrashReport *cr = g_rt.crash_report ? g_rt.crash_report : &empty;
         /* Wait briefly for seq to settle even. */
         for (int i = 0; i < 50 && g_rt.crash_report && (g_rt.crash_report->seq & 1u); i++) os_sleep_us(200);
-        fill_overlay_from_report(cr, status);
+        host_fill_overlay_from_report(cr, status, runner_schema);
         if (crashed) *crashed = 1;
         g_rt.guest_respawn_pending = 1;
         if (g_rt.guest_ipc_fd >= 0) {
@@ -2584,7 +2198,7 @@ static int recovery_failed(const char *stage, u64 tick) {
     g_rt.guest_dead = 1;
     g_rt.guest_respawn_pending = 1;
     CrashReport empty = {0};
-    fill_overlay_from_report(g_rt.crash_report ? g_rt.crash_report : &empty, status);
+    host_fill_overlay_from_report(g_rt.crash_report ? g_rt.crash_report : &empty, status, runner_schema);
     char line[256];
     cstr_fmt(line, sizeof(line), "GUEST_RECOVERY_FAILED stage=%s tick=%llu committed=%llu", stage, (u64)tick, (u64)g_rt.committed_tick);
     platform_emit_status(line);
@@ -2872,243 +2486,22 @@ int host_save_blob(void) {
            g_rt.state_snapshot_frame == committed.tick;
 }
 
-#define HOST_HANDOFF_MAGIC   0x4643484FU /* "FCHO" */
-#define HOST_HANDOFF_VERSION 2u
-
-typedef struct {
-    u32  magic;
-    u32  version;
-    i32  win_x;
-    i32  win_y;
-    i32  win_w;
-    i32  win_h;
-    i32  win_has_pos;
-    i32  win_maximized;
-    u32  snapshot_len;
-    u32  undo_len;
-    char app_dir[256];
-} HostHandoffHeader;
-
-void host_window_clamp(WindowGeometry *geom, int work_x, int work_y, int work_w, int work_h) {
-    if (!geom) return;
-    if (work_w < HOST_WIN_MIN_W) work_w = HOST_WIN_MIN_W;
-    if (work_h < HOST_WIN_MIN_H) work_h = HOST_WIN_MIN_H;
-    if (geom->w < HOST_WIN_MIN_W) geom->w = HOST_WIN_MIN_W;
-    if (geom->h < HOST_WIN_MIN_H) geom->h = HOST_WIN_MIN_H;
-    if (geom->w > work_w) geom->w = work_w;
-    if (geom->h > work_h) geom->h = work_h;
-    if (geom->has_pos) {
-        int max_x = work_x + work_w - geom->w;
-        int max_y = work_y + work_h - geom->h;
-        if (max_x < work_x) max_x = work_x;
-        if (max_y < work_y) max_y = work_y;
-        if (geom->x > max_x) geom->x = max_x;
-        if (geom->y > max_y) geom->y = max_y;
-        if (geom->x < work_x) geom->x = work_x;
-        if (geom->y < work_y) geom->y = work_y;
-    }
-    geom->maximized &= 3;
-}
-
-static int window_state_path(char out_path[OS_PATH_MAX], int create_dir) {
-    char state_dir[OS_PATH_MAX];
-    if (!os_state_dir(state_dir, sizeof(state_dir))) return 0;
-    char dir[OS_PATH_MAX];
-    int len = cstr_fmt(dir, sizeof(dir), "%s/fastc", state_dir);
-    if (len <= 0 || len >= OS_PATH_MAX - 32) return 0;
-    if (create_dir && !os_dir_ensure(dir)) return 0;
-    return cstr_fmt(out_path, OS_PATH_MAX, "%s/window.conf", dir) < OS_PATH_MAX;
-}
-
-int host_window_state_load(WindowGeometry *out) {
-    if (!out) return 0;
-    char path[OS_PATH_MAX];
-    if (!window_state_path(path, 0)) return 0;
-    char text[4096];
-    usize len = 0;
-    if (!os_file_read(path, text, sizeof(text) - 1, &len)) return 0;
-    text[len] = '\0';
-    WindowGeometry parsed;
-    MemoryZero(&parsed, sizeof(parsed));
-    int have_w = 0, have_h = 0;
-    s8 rem = s8_from_parts((const u8 *)text, (isize)len);
-    while (rem.len > 0) {
-        s8_cut_result ln = s8_cut(rem, '\n');
-        s8 line = ln.ok ? ln.head : rem;
-        rem = ln.ok ? ln.tail : s8_from_parts(NULL, 0);
-        s8_cut_result kv = s8_cut(line, '=');
-        if (!kv.ok) continue;
-        s8 k = s8_trim(kv.head);
-        i64 val64 = 0;
-        if (k.len <= 0 || !s8_parse_i64(kv.tail, &val64)) continue;
-        char key[32];
-        s8_copy_z(k, key, sizeof key);
-        int val = (int)val64;
-        if (cstr_eq(key, "x")) parsed.x = val;
-        else if (cstr_eq(key, "y")) parsed.y = val;
-        else if (cstr_eq(key, "w")) {
-            parsed.w = val;
-            have_w = 1;
-        }
-        else if (cstr_eq(key, "h")) {
-            parsed.h = val;
-            have_h = 1;
-        }
-        else if (cstr_eq(key, "has_pos")) parsed.has_pos = val ? 1 : 0;
-        else if (cstr_eq(key, "maximized")) parsed.maximized = val & 3;
-    }
-    if (!have_w || !have_h || parsed.w < 100 || parsed.h < 100 ||
-        parsed.w > 65535 || parsed.h > 65535) return 0;
-    *out = parsed;
-    return 1;
-}
-
-int host_window_state_save(const WindowGeometry *geom) {
-    if (!geom || geom->w < HOST_WIN_MIN_W || geom->h < HOST_WIN_MIN_H) return 0;
-    char path[OS_PATH_MAX];
-    if (!window_state_path(path, 1)) return 0;
-    char text[256];
-    i32 len = cstr_fmt(text, sizeof(text),
-                       "x=%d\ny=%d\nw=%d\nh=%d\nhas_pos=%d\nmaximized=%d\n",
-                       (int)geom->x, (int)geom->y, (int)geom->w, (int)geom->h,
-                       geom->has_pos ? 1 : 0, (int)(geom->maximized & 3));
-    if (len <= 0 || (usize)len >= sizeof(text)) return 0;
-    return os_file_write_atomic(path, text, (usize)len) ? 1 : 0;
-}
-
-static int handoff_header_valid(const HostHandoffHeader *header) {
-    if (!header) return 0;
-    if (header->magic != HOST_HANDOFF_MAGIC || header->version != HOST_HANDOFF_VERSION) return 0;
-    if (!mem_find_byte(header->app_dir, 0, sizeof(header->app_dir))) return 0;
-    if (header->win_w < HOST_WIN_MIN_W || header->win_w > 65535 ||
-        header->win_h < HOST_WIN_MIN_H || header->win_h > 65535) return 0;
-    if (header->snapshot_len > GMSG_MAX_PAYLOAD) return 0;
-    if (header->undo_len > sizeof(((GuestShared *)0)->undo)) return 0;
-    if (header->snapshot_len > 0 && header->snapshot_len <= sizeof(GuestSnapshotHeader)) return 0;
-    return 1;
-}
-
-int host_handoff_peek(const char *path, WindowGeometry *out_geom,
-                      char *out_app_dir, usize app_dir_cap) {
-    if (!path || !path[0]) return 0;
-    HostHandoffHeader header;
-    usize got = 0;
-    int valid = os_file_read_prefix(path, &header, sizeof(header), &got, NULL) &&
-                got == sizeof(header) && handoff_header_valid(&header);
-    if (!valid) {
-        os_file_remove(path);
-        return 0;
-    }
-    if (out_geom) {
-        out_geom->x = header.win_x;
-        out_geom->y = header.win_y;
-        out_geom->w = header.win_w;
-        out_geom->h = header.win_h;
-        out_geom->has_pos = header.win_has_pos ? 1 : 0;
-        out_geom->maximized = header.win_maximized & 3;
-    }
-    if (out_app_dir && app_dir_cap > 0 && header.app_dir[0])
-        cstr_fmt(out_app_dir, app_dir_cap, "%s", header.app_dir);
-    return 1;
-}
-
-int host_handoff_save(const char *path, const WindowGeometry *geom) {
-    if (!path || !path[0]) return 0;
+void host_supervisor_handoff_export(const u8 **out_snap, usize *out_snap_len,
+                                    const u8 **out_undo, usize *out_undo_len) {
     if (g_rt.split_mode && host_supervisor_alive()) host_capture_snapshot();
-
-    HostHandoffHeader header;
-    MemoryZero(&header, sizeof(header));
-    header.magic = HOST_HANDOFF_MAGIC;
-    header.version = HOST_HANDOFF_VERSION;
-    header.win_x = geom ? geom->x : 0;
-    header.win_y = geom ? geom->y : 0;
-    header.win_w = (geom && geom->w >= HOST_WIN_MIN_W) ? geom->w : 1280;
-    header.win_h = (geom && geom->h >= HOST_WIN_MIN_H) ? geom->h : 800;
-    header.win_has_pos = (geom && geom->has_pos) ? 1 : 0;
-    header.win_maximized = geom ? (geom->maximized & 3) : 0;
-    cstr_fmt(header.app_dir, sizeof(header.app_dir), "%s", g_rt.app_dir);
-
-    const unsigned char *snapshot_data = NULL;
-    const unsigned char *undo_data = NULL;
-    if (g_rt.state_snapshot &&
-        g_rt.state_snapshot_len > sizeof(GuestSnapshotHeader) &&
-        g_rt.state_snapshot_len <= GMSG_MAX_PAYLOAD) {
-        header.snapshot_len = (u32)g_rt.state_snapshot_len;
-        snapshot_data = g_rt.state_snapshot;
-        if (checkpoint_undo.data && checkpoint_undo.bytes > 0 &&
-            checkpoint_undo.bytes <= sizeof(((GuestShared *)0)->undo)) {
-            header.undo_len = (u32)checkpoint_undo.bytes;
-            undo_data = checkpoint_undo.data;
-        }
-    }
-
-    Scratch sc = scratch_begin(NULL, 0);
-    usize total_bytes = sizeof(header) + (usize)header.snapshot_len + (usize)header.undo_len;
-    u8 *blob = scratch_push_array(sc.arena, u8, total_bytes);
-    MemoryCopy(blob, &header, sizeof(header));
-    if (header.snapshot_len) MemoryCopy(blob + sizeof(header), snapshot_data, header.snapshot_len);
-    if (header.undo_len) MemoryCopy(blob + sizeof(header) + header.snapshot_len, undo_data, header.undo_len);
-    b32 ok = os_file_write_atomic(path, blob, total_bytes);
-    scratch_end(sc);
-    return ok ? 1 : 0;
+    if (out_snap) *out_snap = g_rt.state_snapshot;
+    if (out_snap_len) *out_snap_len = g_rt.state_snapshot_len;
+    if (out_undo) *out_undo = checkpoint_undo.data;
+    if (out_undo_len) *out_undo_len = checkpoint_undo.bytes;
 }
 
-int host_handoff_restore(const char *path) {
-    if (!path || !path[0]) return 0;
-    usize max_blob = sizeof(HostHandoffHeader) + (usize)GMSG_MAX_PAYLOAD + sizeof(((GuestShared *)0)->undo);
-    usize blob_len = 0;
-    u8 *blob = os_file_read_alloc(path, max_blob, &blob_len);
-    os_file_remove(path);
-    if (!blob || blob_len < sizeof(HostHandoffHeader)) {
-        os_mem_free(blob);
-        return 0;
-    }
-
-    HostHandoffHeader header;
-    MemoryCopy(&header, blob, sizeof(header));
-    if (!handoff_header_valid(&header)) {
-        os_mem_free(blob);
-        return 0;
-    }
-    if (header.snapshot_len == 0) {
-        os_mem_free(blob);
-        return 1;
-    }
+int host_supervisor_handoff_apply(u8 *snapshot_bytes, usize snapshot_len,
+                                  u8 *undo_bytes, usize undo_len) {
     if (!g_rt.split_mode || !host_supervisor_alive() || g_rt.history_total || g_rt.committed_tick) {
-        os_mem_free(blob);
-        return 0;
-    }
-    usize expected_len = sizeof(header) + (usize)header.snapshot_len + (usize)header.undo_len;
-    if (blob_len != expected_len) {
-        os_mem_free(blob);
-        return 0;
-    }
-
-    unsigned char *snapshot_bytes = (unsigned char *)os_mem_alloc(header.snapshot_len);
-    unsigned char *undo_bytes = header.undo_len ? (unsigned char *)os_mem_alloc(header.undo_len) : NULL;
-    if (!snapshot_bytes || (header.undo_len && !undo_bytes)) {
-        os_mem_free(snapshot_bytes);
-        os_mem_free(undo_bytes);
-        os_mem_free(blob);
-        return 0;
-    }
-    MemoryCopy(snapshot_bytes, blob + sizeof(header), header.snapshot_len);
-    if (header.undo_len) {
-        MemoryCopy(undo_bytes, blob + sizeof(header) + header.snapshot_len, header.undo_len);
-    }
-    os_mem_free(blob);
-
-    GuestSnapshotHeader guest_header;
-    MemoryCopy(&guest_header, snapshot_bytes, sizeof(guest_header));
-    if (guest_header.magic != GUEST_SNAPSHOT_MAGIC || guest_header.version != GUEST_SNAPSHOT_VERSION) {
         os_mem_free(snapshot_bytes);
         os_mem_free(undo_bytes);
         return 0;
     }
-    guest_header.committed_tick = 0;
-    guest_header.has_prev_input = 0;
-    MemoryZero(&guest_header.prev_input, sizeof(guest_header.prev_input));
-    MemoryCopy(snapshot_bytes, &guest_header, sizeof(guest_header));
 
     unsigned char *old_snapshot = g_rt.state_snapshot;
     usize old_snapshot_len = g_rt.state_snapshot_len;
@@ -3116,9 +2509,9 @@ int host_handoff_restore(const char *path) {
     usize old_undo_bytes = checkpoint_undo.bytes;
 
     g_rt.state_snapshot = snapshot_bytes;
-    g_rt.state_snapshot_len = header.snapshot_len;
+    g_rt.state_snapshot_len = snapshot_len;
     checkpoint_undo.data = undo_bytes;
-    checkpoint_undo.bytes = header.undo_len;
+    checkpoint_undo.bytes = undo_len;
 
     if (replay_range(0, 0, 1) < 0) {
         g_rt.state_snapshot = old_snapshot;
@@ -3139,47 +2532,6 @@ int host_handoff_restore(const char *path) {
     host_capture_snapshot();
     platform_emit_status("HOST_HANDOFF_RESTORED");
     return 1;
-}
-
-void host_poll_binary_update(double now_sec) {
-    if (!g_rt.exe_path[0] || g_rt.exe_ino == 0) return;
-    OsStat current;
-    if (!os_stat(g_rt.exe_path, &current)) {
-        g_rt.exe_change_seen_sec = 0.0;
-        return;
-    }
-    OsFileStamp cur_mtim = { current.mtime_sec, current.mtime_nsec };
-    int changed = (current.dev != g_rt.exe_dev ||
-                   current.ino != g_rt.exe_ino ||
-                   current.size != g_rt.exe_size ||
-                   !os_file_stamp_eq(cur_mtim, g_rt.exe_mtim));
-    if (!changed) {
-        g_rt.exe_change_seen_sec = 0.0;
-        return;
-    }
-    if (g_rt.host_outdated) return;
-
-    int pending_matches = g_rt.exe_change_seen_sec > 0.0 &&
-                          current.ino == g_rt.exe_pending_ino &&
-                          current.size == g_rt.exe_pending_size &&
-                          os_file_stamp_eq(cur_mtim, g_rt.exe_pending_mtim);
-    if (!pending_matches) {
-        g_rt.exe_pending_ino = current.ino;
-        g_rt.exe_pending_size = current.size;
-        g_rt.exe_pending_mtim = cur_mtim;
-        g_rt.exe_change_seen_sec = now_sec;
-        return;
-    }
-    if (now_sec - g_rt.exe_change_seen_sec >= 0.25 &&
-        current.size > 0 && os_file_executable(g_rt.exe_path)) {
-        g_rt.host_outdated = 1;
-        __atomic_store_n(&g_rt.snap_host_outdated, 1, __ATOMIC_RELAXED);
-        g_rt.force_redraw = 1;
-        char status_line[1100];
-        cstr_fmt(status_line, sizeof(status_line), "HOST_OUTDATED path=%s", g_rt.exe_path);
-        platform_emit_status(status_line);
-        os_stderr_fmt("[host] binary updated on disk: %s\n", g_rt.exe_path);
-    }
 }
 
 /* ================= Guest audio forwarding (IPC to Host) ================= */

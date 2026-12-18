@@ -24,15 +24,15 @@ BASE_CFLAGS  := -O0 -Wall -Wextra -Werror=format -MMD -MP $(HOST_INC)
 FASTC_CFLAGS := $(BASE_CFLAGS) -DUSE_LIBTCC_JIT -DFASTC_TCC_DIR='"$(HOME)/.local/lib/tcc"'
 
 FASTC_SRCS := host/main.c host/os_linux.c host/scratch.c host/jit_host.c host/cmd_core.c host/probes.c \
-              host/audio.c host/recorder.c host/guest.c host/stdio_transport.c host/ui.c \
-              host/prof.c $(BACKEND_SRC) host/modules.c host/plugins.c host/launcher.c \
-              host/project.c host/config_ini.c host/project_store.c host/git.c \
-              host/decisions.c host/lanes.c
+              host/audio.c host/recorder.c host/guest.c host/fault_report.c host/handoff.c \
+              host/stdio_transport.c host/ui.c host/prof.c $(BACKEND_SRC) host/modules.c \
+              host/plugins.c host/launcher.c host/project.c host/config_ini.c host/project_store.c \
+              host/git.c host/decisions.c host/lanes.c
 FASTC_OBJS := $(patsubst %.c,build/.obj/fastc/%.o,$(FASTC_SRCS))
 
 EXPORT_HOST_SRCS := host/os_linux.c host/scratch.c host/ui.c host/prof.c host/stdio_transport.c \
                     $(BACKEND_SRC) host/jit_host.c host/cmd_core.c host/probes.c \
-                    host/audio.c host/recorder.c host/guest.c
+                    host/audio.c host/recorder.c host/guest.c host/fault_report.c host/handoff.c
 EXPORT_HOST_OBJS := $(patsubst %.c,build/.obj/plain/%.o,$(EXPORT_HOST_SRCS))
 
 # Build Unravel once quietly into a static library so host rebuilds are sub-second & warning-clean

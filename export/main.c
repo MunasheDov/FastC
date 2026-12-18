@@ -140,7 +140,7 @@ int main(int argc, char **argv) {
     }
 
     /* Host runtime state (backend/prefill write here). */
-    memset(&g_rt, 0, sizeof(g_rt));
+    MemoryZero(&g_rt, sizeof(g_rt));
     g_rt.win_w = win_w;
     g_rt.win_h = win_h;
     g_rt.start_time_ns = start_ns;
@@ -173,7 +173,7 @@ int main(int argc, char **argv) {
         if (!g_rt.running) break; /* Window manager requested close. */
 
         FrameInput in;
-        memset(&in, 0, sizeof(in));
+        MemoryZero(&in, sizeof(in));
         input_prefill_frame(&in, dt);
         InputPrev prev = g_rt.has_prev_input ? (InputPrev)&g_rt.prev_input : NULL;
 

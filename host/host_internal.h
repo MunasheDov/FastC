@@ -358,6 +358,9 @@ int host_handoff_peek(const char *path, WindowGeometry *out_geom,
                       char *out_app_dir, usize app_dir_cap);
 int host_handoff_save(const char *path, const WindowGeometry *geom);
 int host_handoff_restore(const char *path);
+void host_supervisor_handoff_export(const u8 **out_snap, usize *out_snap_len,
+                                    const u8 **out_undo, usize *out_undo_len);
+int  host_supervisor_handoff_apply(u8 *snap, usize snap_len, u8 *undo, usize undo_len);
 void host_poll_binary_update(double now_sec);
 void host_window_clamp(WindowGeometry *geom, int work_x, int work_y, int work_w, int work_h);
 int  host_window_state_load(WindowGeometry *out);
@@ -387,6 +390,7 @@ void  crash_report_write_bounds_ex(const char *file, int line, const char *func,
                                    u64 region_lo, u64 region_hi,
                                    const CrashFrame *frames, int frame_count);
 void  host_format_fault_report(OutBuf *out, const char *header_line);
+void  host_fill_overlay_from_report(const CrashReport *cr, int status, const char *runner_schema);
 void  guest_install_crash_handlers(void);
 
 /* ---- host/stdio_transport.c (default stdio + live Unix control socket) ---- */
