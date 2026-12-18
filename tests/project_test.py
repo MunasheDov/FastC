@@ -623,6 +623,84 @@ with tempfile.TemporaryDirectory() as tmp:
                     cmd('input key esc')
                     cmd('step 1')
 
+                    # Exercise Decision & Assumption Inbox: extraction, live-preview filter,
+                    # Accept / Lock (.managerc_contracts) / Redirect note, Checkpoint, and persistence.
+                    dec_file = git_root / 'limits.c'
+                    dec_file.write_text('#define ITEM_MAX 128\nvoid push(int n) {\n  (void)n;\n}\n')
+                    subprocess.run(['git', '-C', str(git_root), 'add', 'limits.c'], check=True, stdout=subprocess.DEVNULL)
+                    subprocess.run(['git', '-C', str(git_root), '-c', 'user.name=Test', '-c', 'user.email=test@example.com',
+                                    'commit', '-m', 'Add baseline limit'], check=True, stdout=subprocess.DEVNULL)
+                    dec_file.write_text('#define ITEM_MAX 256\nvoid push(int n) {\n  if (n >= ITEM_MAX) return;\n}\n')
+                    subprocess.run(['git', '-C', str(git_root), 'add', 'limits.c'], check=True, stdout=subprocess.DEVNULL)
+                    subprocess.run(['git', '-C', str(git_root), '-c', 'user.name=Test', '-c', 'user.email=test@example.com',
+                                    'commit', '-m', 'Raise item cap\n\nTradeoff: Fixed cap avoids allocator in hot loop'],
+                                   check=True, stdout=subprocess.DEVNULL)
+                    (git_root / '.managerc_decisions').write_text(
+                        'footprint | limits.c:1 | Uses static scratch | Keep memory bounded\n'
+                    )
+                    cmd('project decision-scope 1')
+                    cmd('project decision-sync')
+                    cmd('step 2')
+                    dec_out = cmd('project decisions')
+                    assert 'Limit changed: ITEM_MAX' in dec_out, dec_out
+                    assert 'Silent drop/truncation' in dec_out, dec_out
+                    assert 'Tradeoff: Fixed cap avoids allocator' in dec_out, dec_out
+                    assert 'Uses static scratch' in dec_out, dec_out
+
+                    cmd('input click-widget decisions_toggle')
+                    cmd('step 2')
+                    dec_widgets = cmd('dump layout widgets')
+                    m_dec_filt = re.search(r'WIDGET "(p\d+_dec_filt)"', dec_widgets)
+                    assert m_dec_filt, dec_widgets
+                    filt_key = m_dec_filt.group(1)
+
+                    # Live-preview Filter dropdown: hover 'Caps' previews without committing, Esc reverts.
+                    cmd(f'input click-widget {filt_key}')
+                    cmd('step 1')
+                    cmd(f'input hover-widget {filt_key}:Caps')
+                    cmd('step 1')
+                    st_df = state_fields()
+                    assert st_df['decision_filter'] == '0' and st_df['decision_preview_filter'] == '2', st_df
+                    cmd('input key esc')
+                    cmd('step 1')
+                    st_df2 = state_fields()
+                    assert st_df2['decision_filter'] == '0' and st_df2['decision_preview_filter'] == '0', st_df2
+
+                    # Keyboard triage: Accept ('a'), Lock ('l'), Redirect ('r' + text + Enter).
+                    cmd('input key a')
+                    cmd('step 2')
+                    dec_after_a = cmd('project decisions')
+                    assert 'accepted=1' in dec_after_a, dec_after_a
+
+                    cmd('input key l')
+                    cmd('step 2')
+                    dec_after_l = cmd('project decisions')
+                    assert 'locked=1' in dec_after_l, dec_after_l
+                    contracts_file = git_root / '.managerc_contracts'
+                    assert contracts_file.exists() and 'lock ' in contracts_file.read_text(), contracts_file
+
+                    cmd('input key r')
+                    cmd('step 1')
+                    cmd('input text Make growable')
+                    cmd('step 1')
+                    cmd('input key enter')
+                    cmd('step 2')
+                    dec_after_r = cmd('project decisions')
+                    assert 'rejected=1' in dec_after_r and 'Make growable' in dec_after_r, dec_after_r
+
+                    cmd('project decision-checkpoint')
+                    cmd('step 1')
+                    dec_cp = cmd('project decisions')
+                    assert 'checkpoint=none' not in dec_cp, dec_cp
+
+                    # Reopen project and verify triage + checkpoint persisted on disk.
+                    cmd('project open ' + str(git_root))
+                    cmd('project decision-sync')
+                    cmd('step 2')
+                    dec_reloaded = cmd('project decisions')
+                    assert 'accepted=1' in dec_reloaded and 'locked=1' in dec_reloaded and 'rejected=1' in dec_reloaded, dec_reloaded
+                    assert 'checkpoint=none' not in dec_reloaded, dec_reloaded
+
                     # Exercise two-phase SPMD background metric scan (>32 uncached files).
                     batch_root = Path(tmp) / 'batch project'
                     batch_root.mkdir()

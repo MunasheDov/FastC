@@ -251,13 +251,16 @@ static int has_cap_keyword(const char *identifier) {
     size_t length = strlen(identifier);
     if (length < 3) return 0;
     static const char *const keywords[] = {
-        "MAX", "CAP", "LIMIT", "TIMEOUT", "BUDGET", "POOL", "SLOTS",
+        "MAX", "CAPACITY", "LIMIT", "TIMEOUT", "BUDGET", "POOL", "SLOTS",
         "DEPTH", "INTERVAL", "DWELL", "QUEUE", "RING", "BYTES", "BUFFER",
-        "CHUNK", "WINDOW", "BATCH", "THRESHOLD", "PAGE", "CAPACITY",
+        "CHUNK", "WINDOW", "BATCH", "THRESHOLD", "PAGE",
     };
     for (size_t index = 0; index < sizeof(keywords) / sizeof(keywords[0]); ++index) {
         if (contains_ci(identifier, length, keywords[index])) return 1;
     }
+    /* Match _CAP at end or before underscore so plurals like FILTER_CAPS do not match. */
+    if (length >= 4 && ascii_starts_with_ci(identifier + length - 4, 4, "_CAP")) return 1;
+    if (contains_ci(identifier, length, "_CAP_")) return 1;
     return 0;
 }
 

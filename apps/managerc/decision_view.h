@@ -307,9 +307,67 @@ static F32 decision_text_width(App *app, const char *text, int mono) {
     if (!text || !*text) return 0.0f;
     S32 len = (S32)cstring8_length(text);
     if (app && app->host && app->host->measure_text) {
-        return app->host->measure_text(mono ? 2 : 0, app->text.size, text, len);
+        return app->host->measure_text(mono ? FONT_MONO_ID : 0, app->text.size, text, len);
     }
     return (F32)len * app->text.size * (mono ? FONT_MONO_ADVANCE : 0.56f);
+}
+
+static F32 decision_text_width_tag(App *app, int font_tag, const char *text, int len) {
+    if (!text || len <= 0) return 0.0f;
+    if (app && app->host && app->host->measure_text) {
+        return app->host->measure_text(font_tag, app->text.size, text, len);
+    }
+    return (F32)len * app->text.size * (font_tag == FONT_MONO_ID ? FONT_MONO_ADVANCE : 0.56f);
+}
+
+static void decision_fit_ellipsis(App *app, int font_tag, const char *src, F32 max_w,
+                                  char *out, int out_cap) {
+    if (!out || out_cap <= 0) return;
+    out[0] = '\0';
+    if (!src || !*src || max_w <= 8.0f) return;
+    int len = (int)cstring8_length(src);
+    if (decision_text_width_tag(app, font_tag, src, len) <= max_w) {
+        int copy = Min(len, out_cap - 1);
+        MemoryCopy(out, src, (U64)copy);
+        out[copy] = '\0';
+        return;
+    }
+    static const char ell[4] = "\xe2\x80\xa6";
+    F32 ell_w = decision_text_width_tag(app, font_tag, ell, 3);
+    F32 avail = max_w - ell_w;
+    if (avail <= 4.0f) return;
+
+    int lo = 0;
+    int hi = Min(len, out_cap - 4);
+    while (lo < hi) {
+        int mid = (lo + hi + 1) / 2;
+        int adj = mid;
+        while (adj > 0 && ((U8)src[adj] & 0xc0) == 0x80) --adj;
+        if (decision_text_width_tag(app, font_tag, src, adj) <= avail) {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    while (lo > 0 && ((U8)src[lo] & 0xc0) == 0x80) --lo;
+    while (lo > 0 && src[lo - 1] == ' ') --lo;
+    if (lo > 0) MemoryCopy(out, src, (U64)lo);
+    out[lo] = '\xe2';
+    out[lo + 1] = '\x80';
+    out[lo + 2] = '\xa6';
+    out[lo + 3] = '\0';
+}
+
+static int decision_pill_width(unsigned char cat) {
+    static const int widths[PROJECT_DECISION_CATEGORY_COUNT] = {
+        42,  /* CAP */
+        78,  /* FALLBACK */
+        88,  /* FOOTPRINT */
+        70,  /* SCHEMA */
+        48,  /* TEST */
+        50,  /* NOTE */
+    };
+    return cat < PROJECT_DECISION_CATEGORY_COUNT ? widths[cat] : 54;
 }
 
 static void decision_summary_draw(App *app, mu_Rect bounds, void *data) {
@@ -382,10 +440,9 @@ static void decision_summary_draw(App *app, mu_Rect bounds, void *data) {
     app_text(app, (F32)(bounds.x + 10), text_y, left_clip,
              view->decision_pending_count > 0 ? LIGHT_FG : MUTED_FG, 0, "%s", left_text);
     if (right_text[0] && bounds.w > (int)right_w + 130) {
-        mu_Rect right_clip = mu_rect(bounds.x + bounds.w - (int)right_w - 14, bounds.y,
-                                     (int)right_w + 8, bounds.h - 4);
-        app_text(app, (F32)(bounds.x + bounds.w - (int)right_w - 10), text_y,
-                 right_clip, DIM_FG, UI_MONO, "%s", right_text);
+        int rx = bounds.x + bounds.w - (int)right_w - 14;
+        mu_Rect right_clip = mu_rect(rx - 2, bounds.y, (int)right_w + 10, bounds.h - 4);
+        app_text(app, (F32)rx, text_y, right_clip, DIM_FG, UI_MONO, "%s", right_text);
     }
 }
 
@@ -444,7 +501,7 @@ static void decision_custom_draw(App *app, mu_Rect bounds, void *data) {
         app_rect(app, (F32)bounds.x, (F32)cy, 3.0f, (F32)(DEC_CARD_H - 1), stripe);
 
         /* Category pill background. */
-        int pill_w = cat == PROJECT_DECISION_FOOTPRINT ? 76 : (cat == PROJECT_DECISION_FALLBACK ? 72 : 58);
+        int pill_w = decision_pill_width(cat);
         app_rect(app, (F32)(bounds.x + 12), (F32)(cy + 8), (F32)pill_w, 18.0f, g_dec_cat_pill_bg[cat]);
 
         /* Bottom hairline divider. */
@@ -457,6 +514,13 @@ static void decision_custom_draw(App *app, mu_Rect bounds, void *data) {
             app_rect(app, (F32)input_x, (F32)(cy + 52), (F32)input_w, 22.0f, (mu_Color){12, 15, 20, 255});
             app_rect(app, (F32)input_x, (F32)(cy + 52), (F32)input_w, 1.0f, (mu_Color){84, 142, 216, 255});
             app_rect(app, (F32)input_x, (F32)(cy + 73), (F32)input_w, 1.0f, (mu_Color){84, 142, 216, 255});
+            const char *note_str = ctx->edit_note ? ctx->edit_note : "";
+            int nlen = (int)cstring8_length(note_str);
+            int cur = Clamp(0, ctx->edit_cursor, nlen);
+            F32 caret_x = (F32)(input_x + 6) + decision_text_width_tag(app, 0, note_str, cur);
+            if (caret_x < (F32)(input_x + input_w - 4)) {
+                app_rect(app, caret_x, (F32)(cy + 55), 1.5f, 16.0f, (mu_Color){142, 198, 252, 255});
+            }
             DecisionCardButton buttons[6];
             int btn_count = decision_card_buttons(bounds.x, cy, bounds.w, item, 1, buttons);
             for (int b = 0; b < btn_count; ++b) {
@@ -493,52 +557,75 @@ static void decision_custom_draw(App *app, mu_Rect bounds, void *data) {
                           ? item->category : PROJECT_DECISION_NOTE;
         int dimmed = (item->status == PROJECT_DECISION_ACCEPTED);
 
-        int pill_w = cat == PROJECT_DECISION_FOOTPRINT ? 76 : (cat == PROJECT_DECISION_FALLBACK ? 72 : 58);
+        int pill_w = decision_pill_width(cat);
         mu_Rect pill_clip = mu_rect(bounds.x + 12, cy + 8, pill_w, 18);
         app_text(app, (F32)(bounds.x + 18), (F32)(cy + 10), pill_clip,
                  dimmed ? MUTED_FG : g_dec_cat_pill_fg[cat], UI_BOLD, "%s", DECISION_CAT_TAGS[cat]);
 
-        /* Right-aligned path:line + optional status badge. */
+        /* Right-aligned basename:line (full path:line when wide) + optional status badge. */
         char loc_buf[160];
         StrBuf loc = sb_from_buf(loc_buf, sizeof(loc_buf));
-        if (item->status == PROJECT_DECISION_LOCKED) sb_cstr(&loc, "[LOCKED]  ");
-        else if (item->status == PROJECT_DECISION_REJECTED) sb_cstr(&loc, "[REDIRECT]  ");
-        else if (item->status == PROJECT_DECISION_ACCEPTED) sb_cstr(&loc, "[OK]  ");
-        sb_cstr(&loc, item->path);
+        if (item->status == PROJECT_DECISION_LOCKED) sb_cstr(&loc, "[LOCK] ");
+        else if (item->status == PROJECT_DECISION_REJECTED) sb_cstr(&loc, "[REDIR] ");
+        else if (item->status == PROJECT_DECISION_ACCEPTED) sb_cstr(&loc, "[OK] ");
+        String8 full_path = str8_cstring(item->path);
+        const char *display_path = item->path;
+        if (bounds.w < 580 && full_path.size > 0) {
+            int base_off = basename_at(full_path);
+            if (base_off > 0 && base_off < (int)full_path.size) {
+                display_path = item->path + base_off;
+            }
+        }
+        sb_cstr(&loc, display_path);
         if (item->line > 0) {
             sb_char(&loc, ':');
             sb_u64(&loc, (U64)item->line);
         }
         F32 loc_w = decision_text_width(app, loc_buf, 1);
-        int show_loc = bounds.w >= 340;
-        int loc_draw_w = show_loc ? Min((int)loc_w + 4, bounds.w / 3) : 0;
+        int show_loc = bounds.w >= 320;
+        int max_loc_w = bounds.w * 36 / 100;
+        int loc_draw_w = show_loc ? Min((int)loc_w + 2, max_loc_w) : 0;
 
         int title_x = bounds.x + 12 + pill_w + 8;
-        int title_w = Max(40, bounds.w - (title_x - bounds.x) - loc_draw_w - 16);
-        mu_Rect title_clip = mu_rect(title_x, cy + 6, title_w, 22);
+        int title_w = Max(40, bounds.w - (title_x - bounds.x) - loc_draw_w - 20);
+        char fitted_title[128];
+        decision_fit_ellipsis(app, 1, item->title, (F32)title_w, fitted_title, (int)sizeof(fitted_title));
+        mu_Rect title_clip = mu_rect(title_x, cy + 6, title_w + 2, 22);
         app_text(app, (F32)title_x, (F32)(cy + 10), title_clip,
-                 dimmed ? MUTED_FG : LIGHT_FG, UI_BOLD, "%s", item->title);
+                 dimmed ? MUTED_FG : LIGHT_FG, UI_BOLD, "%s", fitted_title);
 
         if (show_loc && loc_draw_w > 24) {
-            int loc_x = bounds.x + bounds.w - loc_draw_w - 10;
-            mu_Rect loc_clip = mu_rect(loc_x, cy + 6, loc_draw_w + 4, 22);
+            char fitted_loc[160];
+            decision_fit_ellipsis(app, FONT_MONO_ID, loc_buf, (F32)loc_draw_w, fitted_loc, (int)sizeof(fitted_loc));
+            F32 actual_loc_w = decision_text_width(app, fitted_loc, 1);
+            int loc_x = bounds.x + bounds.w - (int)actual_loc_w - 10;
+            mu_Rect loc_clip = mu_rect(loc_x - 2, cy + 6, (int)actual_loc_w + 6, 22);
             mu_Color loc_col = item->status == PROJECT_DECISION_REJECTED ? (mu_Color){244, 152, 148, 255}
                              : item->status == PROJECT_DECISION_LOCKED ? (mu_Color){142, 224, 174, 255}
                              : DIM_FG;
-            app_text(app, (F32)loc_x, (F32)(cy + 10), loc_clip, loc_col, UI_MONO, "%s", loc_buf);
+            app_text(app, (F32)loc_x, (F32)(cy + 10), loc_clip, loc_col, UI_MONO, "%s", fitted_loc);
         }
 
-        /* Row 2: concise detail or saved directive note. */
-        mu_Rect detail_clip = mu_rect(bounds.x + 12, cy + 30, Max(40, bounds.w - 24), 20);
+        /* Row 2: concise detail or saved directive note (clean ellipsis). */
+        int detail_w = Max(40, bounds.w - 24);
+        mu_Rect detail_clip = mu_rect(bounds.x + 12, cy + 30, detail_w, 20);
         if (item->note[0] && !is_editing) {
+            char note_line[160];
+            StrBuf nlb = sb_from_buf(note_line, sizeof(note_line));
+            sb_cstr(&nlb, "Directive: ");
+            sb_cstr(&nlb, item->note);
+            char fitted_note[160];
+            decision_fit_ellipsis(app, 0, note_line, (F32)detail_w, fitted_note, (int)sizeof(fitted_note));
             mu_Color note_col = item->status == PROJECT_DECISION_REJECTED
                               ? (mu_Color){248, 198, 134, 255}
                               : (mu_Color){156, 216, 178, 255};
             app_text(app, (F32)(bounds.x + 12), (F32)(cy + 32), detail_clip,
-                     note_col, 0, "Directive: %s", item->note);
+                     note_col, 0, "%s", fitted_note);
         } else if (item->detail[0]) {
+            char fitted_detail[160];
+            decision_fit_ellipsis(app, FONT_MONO_ID, item->detail, (F32)detail_w, fitted_detail, (int)sizeof(fitted_detail));
             app_text(app, (F32)(bounds.x + 12), (F32)(cy + 32), detail_clip,
-                     dimmed ? DIM_FG : MUTED_FG, UI_MONO, "%s", item->detail);
+                     dimmed ? DIM_FG : MUTED_FG, UI_MONO, "%s", fitted_detail);
         }
 
         /* Row 3: inline note editor OR action buttons OR subtle hint when idle. */
