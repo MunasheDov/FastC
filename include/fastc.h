@@ -31,6 +31,8 @@ enum {
     UI_SUNKEN          = 128,
     UI_SHADOW          = 256,
     UI_ELLIPSIS        = 512,
+    UI_ALIGN_LEFT      = 1024,
+    UI_ALIGN_CENTER    = 2048,
 };
 /* Limits: 1023 authored widgets, 64 nested scopes/defaults, 64 KiB formatted
  * text per frame. Widget/scope exhaustion and invalid textbox buffers fail
@@ -52,6 +54,7 @@ typedef struct UIWidget {
     const char *text;
     const char *tooltip; /* optional hover tooltip (supports '\n' for secondary lines) */
     U32 flags;
+    S32 icon;            /* optional UIIcon drawn centered (icon-only) or leading */
     /* Called after layout for visible widgets, before children. Only submit
      * app_rect / app_text draws (screen coordinates, clipped to the widget).
      * Data must outlive draw() through fastc_end; never pass a draw-local address. */

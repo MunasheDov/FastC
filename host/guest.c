@@ -2819,31 +2819,132 @@ int host_save_blob(void) {
 }
 
 #define HOST_HANDOFF_MAGIC   0x4643484FU /* "FCHO" */
-#define HOST_HANDOFF_VERSION 1u
+#define HOST_HANDOFF_VERSION 2u
 
 typedef struct {
     U32  magic;
     U32  version;
+    S32  win_x;
+    S32  win_y;
     S32  win_w;
     S32  win_h;
+    S32  win_has_pos;
+    S32  win_maximized;
     U32  snapshot_len;
     U32  undo_len;
     char app_dir[256];
 } HostHandoffHeader;
 
+void host_window_clamp(WindowGeometry *geom, int work_x, int work_y, int work_w, int work_h) {
+    if (!geom) return;
+    if (work_w < HOST_WIN_MIN_W) work_w = HOST_WIN_MIN_W;
+    if (work_h < HOST_WIN_MIN_H) work_h = HOST_WIN_MIN_H;
+    if (geom->w < HOST_WIN_MIN_W) geom->w = HOST_WIN_MIN_W;
+    if (geom->h < HOST_WIN_MIN_H) geom->h = HOST_WIN_MIN_H;
+    if (geom->w > work_w) geom->w = work_w;
+    if (geom->h > work_h) geom->h = work_h;
+    if (geom->has_pos) {
+        int max_x = work_x + work_w - geom->w;
+        int max_y = work_y + work_h - geom->h;
+        if (max_x < work_x) max_x = work_x;
+        if (max_y < work_y) max_y = work_y;
+        if (geom->x > max_x) geom->x = max_x;
+        if (geom->y > max_y) geom->y = max_y;
+        if (geom->x < work_x) geom->x = work_x;
+        if (geom->y < work_y) geom->y = work_y;
+    }
+    geom->maximized &= 3;
+}
+
+static int window_state_path(char out_path[PATH_MAX], int create_dir) {
+    const char *base = getenv("XDG_STATE_HOME");
+    int fallback = !base || *base != '/';
+    if (fallback) base = getenv("HOME");
+    if (!base || *base != '/') return 0;
+    char dir[PATH_MAX];
+    int len = snprintf(dir, sizeof(dir), "%s%s/fastc", base, fallback ? "/.local/state" : "");
+    if (len <= 0 || len >= PATH_MAX - 32) return 0;
+    if (create_dir) {
+        for (char *cursor = dir + 1;; ++cursor) {
+            if (*cursor && *cursor != '/') continue;
+            char saved = *cursor;
+            *cursor = '\0';
+            if (mkdir(dir, 0700) != 0 && errno != EEXIST) return 0;
+            *cursor = saved;
+            if (!saved) break;
+        }
+    }
+    return snprintf(out_path, PATH_MAX, "%s/window.conf", dir) < PATH_MAX;
+}
+
+int host_window_state_load(WindowGeometry *out) {
+    if (!out) return 0;
+    char path[PATH_MAX];
+    if (!window_state_path(path, 0)) return 0;
+    FILE *file = fopen(path, "r");
+    if (!file) return 0;
+    WindowGeometry parsed;
+    memset(&parsed, 0, sizeof(parsed));
+    int have_w = 0, have_h = 0;
+    char line[128];
+    while (fgets(line, sizeof(line), file)) {
+        char key[32];
+        int val = 0;
+        if (sscanf(line, " %31[^= ] = %d", key, &val) != 2) continue;
+        if (strcmp(key, "x") == 0) parsed.x = val;
+        else if (strcmp(key, "y") == 0) parsed.y = val;
+        else if (strcmp(key, "w") == 0) { parsed.w = val; have_w = 1; }
+        else if (strcmp(key, "h") == 0) { parsed.h = val; have_h = 1; }
+        else if (strcmp(key, "has_pos") == 0) parsed.has_pos = val ? 1 : 0;
+        else if (strcmp(key, "maximized") == 0) parsed.maximized = val & 3;
+    }
+    fclose(file);
+    if (!have_w || !have_h || parsed.w < 100 || parsed.h < 100 ||
+        parsed.w > 65535 || parsed.h > 65535) return 0;
+    *out = parsed;
+    return 1;
+}
+
+int host_window_state_save(const WindowGeometry *geom) {
+    if (!geom || geom->w < HOST_WIN_MIN_W || geom->h < HOST_WIN_MIN_H) return 0;
+    char path[PATH_MAX];
+    if (!window_state_path(path, 1)) return 0;
+    char temp_path[PATH_MAX + 16];
+    int temp_len = snprintf(temp_path, sizeof(temp_path), "%s.tmp.XXXXXX", path);
+    if (temp_len < 0 || (size_t)temp_len >= sizeof(temp_path)) return 0;
+    int fd = mkstemp(temp_path);
+    if (fd < 0) return 0;
+    FILE *file = fdopen(fd, "w");
+    if (!file) {
+        close(fd);
+        unlink(temp_path);
+        return 0;
+    }
+    int ok = fprintf(file, "x=%d\ny=%d\nw=%d\nh=%d\nhas_pos=%d\nmaximized=%d\n",
+                     (int)geom->x, (int)geom->y, (int)geom->w, (int)geom->h,
+                     geom->has_pos ? 1 : 0, (int)(geom->maximized & 3)) > 0 &&
+             fflush(file) == 0;
+    if (fclose(file) != 0) ok = 0;
+    if (!ok || rename(temp_path, path) != 0) {
+        unlink(temp_path);
+        return 0;
+    }
+    return 1;
+}
+
 static int handoff_header_valid(const HostHandoffHeader *header) {
     if (!header) return 0;
     if (header->magic != HOST_HANDOFF_MAGIC || header->version != HOST_HANDOFF_VERSION) return 0;
     if (!memchr(header->app_dir, 0, sizeof(header->app_dir))) return 0;
-    if (header->win_w < 200 || header->win_w > 65535 ||
-        header->win_h < 200 || header->win_h > 65535) return 0;
+    if (header->win_w < HOST_WIN_MIN_W || header->win_w > 65535 ||
+        header->win_h < HOST_WIN_MIN_H || header->win_h > 65535) return 0;
     if (header->snapshot_len > GMSG_MAX_PAYLOAD) return 0;
     if (header->undo_len > sizeof(((GuestShared *)0)->undo)) return 0;
     if (header->snapshot_len > 0 && header->snapshot_len <= sizeof(GuestSnapshotHeader)) return 0;
     return 1;
 }
 
-int host_handoff_peek(const char *path, int *out_win_w, int *out_win_h,
+int host_handoff_peek(const char *path, WindowGeometry *out_geom,
                       char *out_app_dir, size_t app_dir_cap) {
     if (!path || !path[0]) return 0;
     FILE *file = fopen(path, "rb");
@@ -2855,14 +2956,20 @@ int host_handoff_peek(const char *path, int *out_win_w, int *out_win_h,
         unlink(path);
         return 0;
     }
-    if (out_win_w) *out_win_w = header.win_w;
-    if (out_win_h) *out_win_h = header.win_h;
+    if (out_geom) {
+        out_geom->x = header.win_x;
+        out_geom->y = header.win_y;
+        out_geom->w = header.win_w;
+        out_geom->h = header.win_h;
+        out_geom->has_pos = header.win_has_pos ? 1 : 0;
+        out_geom->maximized = header.win_maximized & 3;
+    }
     if (out_app_dir && app_dir_cap > 0 && header.app_dir[0])
         snprintf(out_app_dir, app_dir_cap, "%s", header.app_dir);
     return 1;
 }
 
-int host_handoff_save(const char *path, int win_w, int win_h) {
+int host_handoff_save(const char *path, const WindowGeometry *geom) {
     if (!path || !path[0]) return 0;
     if (g_rt.split_mode && host_supervisor_alive()) host_capture_snapshot();
 
@@ -2870,8 +2977,12 @@ int host_handoff_save(const char *path, int win_w, int win_h) {
     memset(&header, 0, sizeof(header));
     header.magic = HOST_HANDOFF_MAGIC;
     header.version = HOST_HANDOFF_VERSION;
-    header.win_w = win_w >= 200 ? win_w : 1280;
-    header.win_h = win_h >= 200 ? win_h : 800;
+    header.win_x = geom ? geom->x : 0;
+    header.win_y = geom ? geom->y : 0;
+    header.win_w = (geom && geom->w >= HOST_WIN_MIN_W) ? geom->w : 1280;
+    header.win_h = (geom && geom->h >= HOST_WIN_MIN_H) ? geom->h : 800;
+    header.win_has_pos = (geom && geom->has_pos) ? 1 : 0;
+    header.win_maximized = geom ? (geom->maximized & 3) : 0;
     snprintf(header.app_dir, sizeof(header.app_dir), "%s", g_rt.app_dir);
 
     const unsigned char *snapshot_data = NULL;

@@ -217,16 +217,20 @@ static int find_bar(App *app, AppState *st, const ProjectView *v, int width, int
     }
     band(app,"find",Header,3);
     UIWidget *field = ui_button(app,"query","Find: %s|",q);
+    field->flags |= UI_ALIGN_LEFT | UI_ELLIPSIS;
     field->tooltip = "Type to search in file\nEnter: next  ·  Shift+Enter: previous  ·  Esc: close";
     if (action(app,field,0,st->find_all,st->modal)) st->find_all = st->source_focus = 1;
     int compact = width < 280;
-    UIWidget *prev_btn = ui_button(app,"prev",compact ? "\xe2\x80\xb9" : "Prev");
+    UIWidget *prev_btn = ui_button(app,"prev",compact ? "" : "Prev");
+    if (compact) prev_btn->icon = UI_ICON_CHEVRON_LEFT;
     prev_btn->tooltip = "Previous match (Shift+Enter)";
     int prev = action(app,prev_btn,compact ? 26 : 48,0,st->modal);
-    UIWidget *next_btn = ui_button(app,"next",compact ? "\xe2\x80\xba" : "Next");
+    UIWidget *next_btn = ui_button(app,"next",compact ? "" : "Next");
+    if (compact) next_btn->icon = UI_ICON_CHEVRON_RIGHT;
     next_btn->tooltip = "Next match (Enter)";
     int next = action(app,next_btn,compact ? 26 : 48,0,st->modal);
-    UIWidget *close_btn = ui_button(app,"close","\xc3\x97");
+    UIWidget *close_btn = ui_button(app,"close","");
+    close_btn->icon = UI_ICON_CLOSE;
     close_btn->tooltip = "Close find bar (Esc)";
     int close = action(app,close_btn,26,0,st->modal);
     ui_end(app);

@@ -594,6 +594,71 @@ void draw(App *app, AppState *st) {
         (directory / 'app_state.h').write_text(STATE)
         (directory / 'app.c').write_text(APP)
 
+def window_geometry_persistence(directory):
+    if not os.environ.get('DISPLAY'):
+        return
+    state_home = directory / 'xdg_win'
+    wconf = state_home / 'fastc' / 'window.conf'
+    wconf.parent.mkdir(parents=True, exist_ok=True)
+    # Out-of-desktop & oversized geometry must clamp cleanly onto the workarea.
+    wconf.write_text('x=-9999\ny=99999\nw=9999\nh=9999\nhas_pos=1\nmaximized=0\n')
+    env = dict(os.environ, XDG_STATE_HOME=str(state_home), FASTC_NO_PROF='1')
+    def run_gui(args, commands):
+        p = subprocess.Popen(
+            args, cwd=ROOT, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE, env=env,
+        )
+        replies = []
+        try:
+            def send(cmd):
+                p.stdin.write((cmd + '\n').encode())
+                p.stdin.flush()
+                lines = []
+                while True:
+                    line = p.stdout.readline().decode()
+                    if not line:
+                        raise AssertionError(f'EOF on {cmd}')
+                    if line.strip() == 'END':
+                        break
+                    lines.append(line)
+                return ''.join(lines)
+            for _ in range(50):
+                if 'guest_alive=1' in send('status'):
+                    break
+                time.sleep(0.05)
+            time.sleep(0.25)
+            for cmd in commands:
+                if cmd == '__WAIT_RESTART__':
+                    for _ in range(60):
+                        time.sleep(0.05)
+                        st = send('status')
+                        if 'guest_alive=1' in st and 'host_outdated=0' in st:
+                            break
+                    time.sleep(0.25)
+                else:
+                    replies.append(send(cmd))
+            send('host_stop')
+            p.wait(timeout=5)
+        finally:
+            if p.poll() is None:
+                p.kill()
+                p.wait(timeout=3)
+        return replies
+
+    run_gui([str(ROOT / 'bin/fastc'), '--app', 'apps/demo', '--no-host-watch', '--stdio'], ['step 1'])
+    clamped = dict(line.split('=', 1) for line in wconf.read_text().splitlines() if '=' in line)
+    assert int(clamped['x']) >= 0 and int(clamped['y']) >= 0, clamped
+    assert 320 <= int(clamped['w']) <= 4096 and 240 <= int(clamped['h']) <= 4096, clamped
+
+    # Normal geometry + maximized flag must survive host_restart without drift.
+    wconf.write_text('x=140\ny=90\nw=960\nh=620\nhas_pos=1\nmaximized=3\n')
+    run_gui([str(ROOT / 'bin/fastc'), '--app', 'apps/demo', '--no-host-watch', '--stdio'],
+            ['step 1', 'host_restart', '__WAIT_RESTART__', 'step 1'])
+    persisted = dict(line.split('=', 1) for line in wconf.read_text().splitlines() if '=' in line)
+    assert persisted['maximized'] == '3', persisted
+    assert persisted['w'] == '960' and persisted['h'] == '620', persisted
+    assert persisted['x'] == '140' and persisted['y'] == '90', persisted
+
 def main():
     SCRATCH.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='recovery-', dir=SCRATCH) as tmp:
@@ -606,6 +671,7 @@ def main():
         guest_api_polish(directory)
         host_binary_restart(directory)
         layout_audit_and_hash(directory)
+        window_geometry_persistence(directory)
         # Autonomous ticks also advance between commands. Change on every tick.
         (directory / 'app.c').write_text('''#include "fastc.h"
 #include "app_state.h"

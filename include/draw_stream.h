@@ -53,6 +53,19 @@ enum {
     DRAW_CMD_SDF  = 5,
 };
 
+typedef enum {
+    UI_ICON_NONE = 0,
+    UI_ICON_CHEVRON_LEFT = 1,
+    UI_ICON_CHEVRON_RIGHT = 2,
+    UI_ICON_CHEVRON_DOWN = 3,
+    UI_ICON_CHEVRON_UP = 4,
+    UI_ICON_CLOSE = 5,
+    UI_ICON_SPLIT_V = 6,
+    UI_ICON_SPLIT_H = 7,
+    UI_ICON_MORE = 8,
+    UI_ICON_CHECK = 9,
+} UIIcon;
+
 #define DRAW_STREAM_CLIP_STACK_MAX 32
 #define DRAW_STREAM_MAX_CMDS       65536u
 #define DRAW_STREAM_MAX_TEXT       (4u * 1024u * 1024u)
@@ -269,6 +282,12 @@ static inline void draw_stream_icon_raw(DrawStream *ds, S32 id, mu_Rect r, mu_Co
     cmd->u.icon.id = id;
     cmd->u.icon.rect = r;
     cmd->u.icon.color = c;
+}
+
+static inline void draw_stream_icon(DrawStream *ds, mu_Rect clip, S32 id, mu_Rect r, mu_Color c) {
+    if (!ds || id == UI_ICON_NONE || r.w <= 0 || r.h <= 0 || clip.w <= 0 || clip.h <= 0) return;
+    draw_stream_set_clip(ds, clip);
+    draw_stream_icon_raw(ds, id, r, c);
 }
 
 static inline const char *draw_stream_text_str(const DrawStream *ds, const DrawCmd *cmd) {

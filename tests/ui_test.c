@@ -242,7 +242,7 @@ int main(void) {
         }
         if(cmd->type==DRAW_CMD_TEXT) {
             if(cmd->u.text.font_tag==FONT_MONO_ID) { assert(flow); mono++; }
-            else { assert(cmd->u.text.pos.y==16); flow++; }
+            else { assert(cmd->u.text.pos.y==15); flow++; }
         }
     }
     assert(mono==2 && flow==1);

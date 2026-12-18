@@ -629,7 +629,7 @@ static void pane_header_begin(App *app, AppState *state, int pane_index, int pan
     S32 live_view = state->pane_view[pane_index];
     UIWidget *dropdown = ui_dropdown(app, view_key, &state->pane_view[pane_index], &live_view,
                                      g_view_registry.dropdown_labels, max_views);
-    style(dropdown, pane_view_dropdown_width(pane_width), 24, 6, EDGE_BG);
+    style(dropdown, pane_view_dropdown_width(pane_width), 24, 8, EDGE_BG);
     dropdown->tooltip = "Switch pane view\nHover options for live preview";
     if (locked) dropdown->flags |= UI_DISABLED;
     state->pane_preview_view[pane_index] = Clamp(0, live_view, max_views - 1);
@@ -664,9 +664,10 @@ static PaneHeaderAction pane_header_end(App *app, AppState *state, int pane_inde
     if (show_overflow) {
         pane_make_key(key, pane_index, "more");
         int is_open = (g_pane_overflow_open == pane_index);
-        UIWidget *more_btn = ui_button(app, key, "\xe2\x8b\xaf");
-        style(more_btn, 24, 24, 4, is_open ? ACTIVE_BG : EDGE_BG);
+        UIWidget *more_btn = ui_button(app, key, "");
+        style(more_btn, 24, 24, 0, is_open ? ACTIVE_BG : EDGE_BG);
         more_btn->flags |= UI_RAISED;
+        more_btn->icon = UI_ICON_MORE;
         if (is_open) more_btn->border = (mu_Color){84, 142, 216, 255};
         more_btn->color = LIGHT_FG;
         more_btn->tooltip = "More pane actions";
@@ -683,18 +684,20 @@ static PaneHeaderAction pane_header_end(App *app, AppState *state, int pane_inde
 
     if (inline_splits) {
         pane_make_key(key, pane_index, "split_h");
-        UIWidget *split_h = ui_button(app, key, "|");
-        style(split_h, 24, 24, 4, EDGE_BG);
+        UIWidget *split_h = ui_button(app, key, "");
+        style(split_h, 24, 24, 0, EDGE_BG);
         split_h->flags |= UI_RAISED;
+        split_h->icon = UI_ICON_SPLIT_V;
         split_h->color = can_split ? LIGHT_FG : DIM_FG;
         split_h->tooltip = can_split ? "Split pane right" : "Maximum pane count reached";
         if (locked || !can_split) split_h->flags |= UI_DISABLED;
         if (ui_clicked(app, split_h)) result.split_h = 1;
 
         pane_make_key(key, pane_index, "split_v");
-        UIWidget *split_v = ui_button(app, key, "\xe2\x80\x94");
-        style(split_v, 24, 24, 4, EDGE_BG);
+        UIWidget *split_v = ui_button(app, key, "");
+        style(split_v, 24, 24, 0, EDGE_BG);
         split_v->flags |= UI_RAISED;
+        split_v->icon = UI_ICON_SPLIT_H;
         split_v->color = can_split ? LIGHT_FG : DIM_FG;
         split_v->tooltip = can_split ? "Split pane down" : "Maximum pane count reached";
         if (locked || !can_split) split_v->flags |= UI_DISABLED;
@@ -703,9 +706,10 @@ static PaneHeaderAction pane_header_end(App *app, AppState *state, int pane_inde
 
     if (state->pane_leaf_count > 1) {
         pane_make_key(key, pane_index, "close");
-        UIWidget *close_btn = ui_button(app, key, "\xc3\x97");
-        style(close_btn, 24, 24, 4, EDGE_BG);
+        UIWidget *close_btn = ui_button(app, key, "");
+        style(close_btn, 24, 24, 0, EDGE_BG);
         close_btn->flags |= UI_RAISED;
+        close_btn->icon = UI_ICON_CLOSE;
         close_btn->color = MUTED_FG;
         close_btn->tooltip = "Close pane";
         if (locked) close_btn->flags |= UI_DISABLED;
@@ -773,7 +777,7 @@ static int pane_overflow_item(App *app, PaneOverflowMenu *menu, const char *suff
     btn->height = ui_px(26);
     btn->padding = 6;
     btn->radius = 2.5f;
-    btn->flags |= UI_ELLIPSIS;
+    btn->flags |= UI_ELLIPSIS | UI_ALIGN_LEFT;
     btn->background = active ? (mu_Color){38, 72, 118, 255} : (mu_Color){24, 28, 36, 255};
     btn->color = disabled ? DIM_FG : (active ? (mu_Color){244, 248, 255, 255} : LIGHT_FG);
     if (disabled) btn->flags |= UI_DISABLED;

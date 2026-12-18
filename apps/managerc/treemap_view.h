@@ -2067,11 +2067,12 @@ static PaneHeaderAction treemap_pane(App *app, AppState *st, const ProjectAPI *a
     int can_back = is_primary && st->nav_pos > 0;
     int can_fwd  = is_primary && st->nav_pos + 1 < st->nav_len;
     if (show_nav) {
-        UIWidget *back_btn = ui_button(app, "tm_back", "\xe2\x80\xb9");
+        UIWidget *back_btn = ui_button(app, "tm_back", "");
         back_btn->width = ui_px(24);
         back_btn->height = ui_px(24);
-        back_btn->padding = 8;
+        back_btn->padding = 0;
         back_btn->flags |= UI_RAISED;
+        back_btn->icon = UI_ICON_CHEVRON_LEFT;
         back_btn->background = EDGE_BG;
         back_btn->color = can_back ? LIGHT_FG : DIM_FG;
         back_btn->tooltip = can_back ? "Back to previous folder\nAlt+Left or Mouse Back"
@@ -2079,11 +2080,12 @@ static PaneHeaderAction treemap_pane(App *app, AppState *st, const ProjectAPI *a
         if (locked || !can_back) back_btn->flags |= UI_DISABLED;
         if (ui_clicked(app, back_btn)) tm_nav_step(app, st, api, -1);
 
-        UIWidget *fwd_btn = ui_button(app, "tm_forward", "\xe2\x80\xba");
+        UIWidget *fwd_btn = ui_button(app, "tm_forward", "");
         fwd_btn->width = ui_px(24);
         fwd_btn->height = ui_px(24);
-        fwd_btn->padding = 8;
+        fwd_btn->padding = 0;
         fwd_btn->flags |= UI_RAISED;
+        fwd_btn->icon = UI_ICON_CHEVRON_RIGHT;
         fwd_btn->background = EDGE_BG;
         fwd_btn->color = can_fwd ? LIGHT_FG : DIM_FG;
         fwd_btn->tooltip = can_fwd ? "Forward to next folder\nAlt+Right or Mouse Forward"
@@ -2155,7 +2157,7 @@ static PaneHeaderAction treemap_pane(App *app, AppState *st, const ProjectAPI *a
         rb->width = ui_fill();
         rb->height = ui_px(24);
         rb->padding = 4;
-        rb->flags |= UI_ELLIPSIS | UI_BOLD;
+        rb->flags |= UI_ELLIPSIS | UI_BOLD | UI_ALIGN_LEFT;
         rb->flags &= ~UI_DRAW_BACKGROUND;
         rb->color = LIGHT_FG;
         if (depth > 0) {

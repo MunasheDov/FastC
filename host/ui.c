@@ -523,7 +523,7 @@ UIWidget *ui_dropdown(App *a, const char *key, S32 *value, S32 *preview,
                          : (F32)len * a->text.size * 0.58f;
             if (tw > max_tw) max_tw = tw;
         }
-        int pop_w = Max(tr.w, (int)max_tw + 28);
+        int pop_w = Max(tr.w, (int)max_tw + 38);
         if (u->screen_w > 16 && pop_w > u->screen_w - 8) pop_w = u->screen_w - 8;
         int pop_h = count * row_h + 2;
         int pop_x = tr.x;
@@ -560,11 +560,13 @@ UIWidget *ui_dropdown(App *a, const char *key, S32 *value, S32 *preview,
             const char *opt = options[i] ? options[i] : "";
             char opt_key[64];
             snprintf(opt_key, sizeof(opt_key), "%s:%s", key ? key : "dd", opt);
-            UIWidget *item = ui_button(a, opt_key, "%s %s", (i == *value) ? "\xe2\x9c\x93" : "  ", opt);
+            UIWidget *item = ui_button(a, opt_key, "%s", opt);
             item->width = ui_fill();
             item->height = ui_px((F32)row_h);
-            item->padding = 6;
+            item->padding = 8;
             item->radius = 2.5f;
+            item->flags |= UI_ALIGN_LEFT | UI_ELLIPSIS;
+            item->icon = (i == *value) ? UI_ICON_CHECK : -1; /* -1 reserves check gutter for column alignment */
             item->color = (i == *value) ? mu_color(242, 246, 252, 255) : mu_color(214, 222, 234, 255);
             item->background = (i == *value) ? mu_color(38, 72, 118, 255) : mu_color(24, 28, 36, 255);
             if (i < tracked) opt_widgets[i] = item;
@@ -629,8 +631,9 @@ UIWidget *ui_dropdown(App *a, const char *key, S32 *value, S32 *preview,
 
     if (preview) *preview = live;
     const char *label = options[live] ? options[live] : "";
-    w->flags |= UI_RAISED | UI_ELLIPSIS;
-    widget_text(a, w, "%s  %s", label, is_open ? "\xe2\x96\xb4" : "\xe2\x96\xbe");
+    w->flags |= UI_RAISED | UI_ELLIPSIS | UI_ALIGN_LEFT;
+    w->icon = is_open ? UI_ICON_CHEVRON_UP : UI_ICON_CHEVRON_DOWN;
+    widget_text(a, w, "%s", label);
     return w;
 }
 
@@ -655,34 +658,99 @@ static F32 measure_str(App *a, const UIWidget *w, const char *s, int len) {
 
 static void draw_widget_text(App *a, DrawStream *ds, const UINode *n) {
     const char *s = n->w.text;
-    if (!s || !*s) return;
+    int has_text = (s && *s);
+    int is_dropdown = (n->kind == UI_KIND_DROPDOWN);
+    int has_icon = (n->w.icon > UI_ICON_NONE);
+    int reserve_gutter = (n->w.icon == -1);
+    if (!has_text && !has_icon) return;
+
     int pad = (int)n->w.padding;
-    int tx = n->rect.x + pad;
-    int th = (int)a->text.size;
+    int th = (int)(a->text.size * 1.14f + 0.5f);
     int ty = n->rect.y + Max(0, (n->rect.h - th) / 2);
     S32 ftag = (S32)(usize)widget_font(&n->w);
 
-    if (n->w.flags & UI_ELLIPSIS) {
-        F32 avail = (F32)(n->rect.w - 2 * pad);
-        int len = (int)strlen(s);
-        if (avail > 14.0f && measure_str(a, &n->w, s, len) > avail + 0.5f) {
-            const char *ell = "\xe2\x80\xa6";
-            F32 ew = measure_str(a, &n->w, ell, 3);
-            int fit = len;
-            while (fit > 0) {
-                --fit;
-                while (fit > 0 && ((U8)s[fit] & 0xc0) == 0x80) --fit;
-                if (measure_str(a, &n->w, s, fit) + ew <= avail) break;
+    if (is_dropdown) {
+        int caret_slot = 18;
+        int tx = n->rect.x + pad;
+        F32 avail = (F32)(n->rect.w - pad - caret_slot - 4);
+        if (has_text) {
+            int len = (int)strlen(s);
+            if ((n->w.flags & UI_ELLIPSIS) && avail > 14.0f && measure_str(a, &n->w, s, len) > avail + 0.5f) {
+                const char *ell = "\xe2\x80\xa6";
+                F32 ew = measure_str(a, &n->w, ell, 3);
+                int fit = len;
+                while (fit > 0) {
+                    --fit;
+                    while (fit > 0 && ((U8)s[fit] & 0xc0) == 0x80) --fit;
+                    if (measure_str(a, &n->w, s, fit) + ew <= avail) break;
+                }
+                char tmp[256];
+                int cp = Min(fit, (int)sizeof(tmp) - 5);
+                if (cp > 0) memcpy(tmp, s, (size_t)cp);
+                memcpy(tmp + cp, ell, 4);
+                draw_stream_text(ds, ftag, mu_vec2(tx, ty), n->w.color, tmp, cp + 3);
+            } else {
+                draw_stream_text(ds, ftag, mu_vec2(tx, ty), n->w.color, s, -1);
             }
-            char tmp[256];
-            int cp = Min(fit, (int)sizeof(tmp) - 5);
-            if (cp > 0) memcpy(tmp, s, (size_t)cp);
-            memcpy(tmp + cp, ell, 4);
-            draw_stream_text(ds, ftag, mu_vec2(tx, ty), n->w.color, tmp, cp + 3);
-            return;
+        }
+        if (has_icon) {
+            mu_Rect ir = mu_rect(n->rect.x + n->rect.w - caret_slot - 3, n->rect.y, caret_slot, n->rect.h);
+            mu_Color ic = mu_color(
+                (U8)((int)n->w.color.r * 4 / 5),
+                (U8)((int)n->w.color.g * 4 / 5),
+                (U8)((int)n->w.color.b * 4 / 5),
+                n->w.color.a);
+            draw_stream_icon(ds, n->clip, n->w.icon, ir, ic);
+        }
+        return;
+    }
+
+    if (has_icon && !has_text) {
+        draw_stream_icon(ds, n->clip, n->w.icon, n->rect, n->w.color);
+        return;
+    }
+
+    int left_inset = pad;
+    if (has_icon || reserve_gutter) {
+        if (has_icon) {
+            mu_Rect ir = mu_rect(n->rect.x + pad, n->rect.y, 14, n->rect.h);
+            draw_stream_icon(ds, n->clip, n->w.icon, ir, n->w.color);
+        }
+        left_inset = pad + 18;
+    }
+
+    int len = (int)strlen(s);
+    F32 avail = (F32)(n->rect.w - left_inset - pad);
+    const char *draw_s = s;
+    int draw_len = len;
+    char tmp[256];
+    if ((n->w.flags & UI_ELLIPSIS) && avail > 14.0f && measure_str(a, &n->w, s, len) > avail + 0.5f) {
+        const char *ell = "\xe2\x80\xa6";
+        F32 ew = measure_str(a, &n->w, ell, 3);
+        int fit = len;
+        while (fit > 0) {
+            --fit;
+            while (fit > 0 && ((U8)s[fit] & 0xc0) == 0x80) --fit;
+            if (measure_str(a, &n->w, s, fit) + ew <= avail) break;
+        }
+        int cp = Min(fit, (int)sizeof(tmp) - 5);
+        if (cp > 0) memcpy(tmp, s, (size_t)cp);
+        memcpy(tmp + cp, ell, 4);
+        draw_s = tmp;
+        draw_len = cp + 3;
+    }
+
+    int center = (n->w.flags & UI_ALIGN_CENTER) ||
+                 (n->kind == UI_KIND_BUTTON && !(n->w.flags & UI_ALIGN_LEFT) && !has_icon && !reserve_gutter);
+    int tx = n->rect.x + left_inset;
+    if (center) {
+        F32 tw = measure_str(a, &n->w, draw_s, draw_len);
+        int inner_w = n->rect.w - 2 * pad;
+        if (tw < (F32)inner_w) {
+            tx = n->rect.x + (n->rect.w - (int)(tw + 0.5f)) / 2;
         }
     }
-    draw_stream_text(ds, ftag, mu_vec2(tx, ty), n->w.color, s, -1);
+    draw_stream_text(ds, ftag, mu_vec2(tx, ty), n->w.color, draw_s, draw_len);
 }
 
 /* Iterative bottom-up intrinsic sizing: parent < child holds for every node. */
@@ -698,6 +766,10 @@ static void intrinsic_all(App *a, int axis) {
             else if (a->host && a->host->measure_text)
                 text = a->host->measure_text((S32)(usize)widget_font(&n->w), a->text.size, n->w.text, len);
             else text = len * a->text.size * ((n->w.flags & UI_MONO) ? FONT_MONO_ADVANCE : .55f);
+            if (!axis && n->kind == UI_KIND_DROPDOWN) text += 20.0f;
+            else if (!axis && (n->w.icon > UI_ICON_NONE || n->w.icon == -1)) text += 18.0f;
+        } else if (n->w.icon > UI_ICON_NONE) {
+            text = 14.0f;
         }
         F32 children = 0;
         int count = 0;
@@ -1023,7 +1095,7 @@ FrameOutput fastc_end(App *a) {
                 r.w = (int)(r.w * n->progress);
                 draw_stream_rect(ds, r, mu_color(55, 112, 165, 255));
             }
-            if (n->w.text && *n->w.text)
+            if ((n->w.text && *n->w.text) || n->w.icon > UI_ICON_NONE)
                 draw_widget_text(a, ds, n);
             if (n->kind == UI_KIND_TEXTBOX && u->focus == n->lifetime) {
                 mu_Rect line = n->rect;

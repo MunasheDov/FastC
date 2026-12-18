@@ -196,7 +196,7 @@ int main(int argc, char **argv) {
     int jit_bench_only = 0;
     int mcp_stdio_on = 1;
     int split_on = 1; /* default: supervised Guest (see docs/HOST_GUEST.md) */
-    int split_off = 0, fresh = 0, explicit_app = 0;
+    int split_off = 0, fresh = 0, explicit_app = 0, explicit_size = 0;
     const char *status_out_path = NULL;
     static const char *const CLI_FLAGS[] = {
         "--app", "--fresh", "--size", "--headless", "--no-watch", "--no-host-watch",
@@ -233,11 +233,13 @@ int main(int argc, char **argv) {
             status_out_path = argv[++i];
         } else if (strcmp(argv[i], "--size") == 0 && i + 1 < argc) {
             int w = 0, h = 0;
-            if (sscanf(argv[++i], "%dx%d", &w, &h) == 2 && w >= 200 && h >= 200) {
+            if (sscanf(argv[++i], "%dx%d", &w, &h) == 2 && w >= HOST_WIN_MIN_W && h >= HOST_WIN_MIN_H) {
                 g_rt.win_w = w;
                 g_rt.win_h = h;
+                explicit_size = 1;
             } else {
-                fprintf(stderr, "ERR bad_size expected=WxH (e.g. --size 960x720)\n");
+                fprintf(stderr, "ERR bad_size expected=WxH (min %dx%d, e.g. --size 960x720)\n",
+                        HOST_WIN_MIN_W, HOST_WIN_MIN_H);
                 return 2;
             }
         } else if (strcmp(argv[i], "--app") == 0 && i + 1 < argc) {
@@ -251,6 +253,10 @@ int main(int argc, char **argv) {
         }
     }
 
+    g_rt.win_geom.w = g_rt.win_w;
+    g_rt.win_geom.h = g_rt.win_h;
+    if (explicit_size) g_rt.win_geometry_restored = 1;
+
     char handoff_path[PATH_MAX];
     handoff_path[0] = '\0';
     int have_handoff = 0;
@@ -259,20 +265,36 @@ int main(int argc, char **argv) {
         if (handoff_env && handoff_env[0]) {
             snprintf(handoff_path, sizeof(handoff_path), "%s", handoff_env);
             unsetenv("FASTC_HANDOFF_PATH");
-            int handoff_w = g_rt.win_w;
-            int handoff_h = g_rt.win_h;
+            WindowGeometry handoff_geom;
+            memset(&handoff_geom, 0, sizeof(handoff_geom));
             char handoff_app[sizeof(g_rt.app_dir)];
             handoff_app[0] = '\0';
-            if (host_handoff_peek(handoff_path, &handoff_w, &handoff_h,
+            if (host_handoff_peek(handoff_path, &handoff_geom,
                                   handoff_app, sizeof(handoff_app))) {
                 have_handoff = 1;
-                g_rt.win_w = handoff_w;
-                g_rt.win_h = handoff_h;
+                g_rt.win_geom = handoff_geom;
+                g_rt.win_w = handoff_geom.w;
+                g_rt.win_h = handoff_geom.h;
+                g_rt.win_geometry_restored = 1;
                 if (handoff_app[0]) {
                     snprintf(g_rt.app_dir, sizeof(g_rt.app_dir), "%s", handoff_app);
                     explicit_app = 1;
                 }
             }
+        }
+    }
+    if (!have_handoff && !g_rt.headless && !fresh) {
+        WindowGeometry saved_geom;
+        if (host_window_state_load(&saved_geom)) {
+            if (explicit_size) {
+                saved_geom.w = g_rt.win_w;
+                saved_geom.h = g_rt.win_h;
+                saved_geom.maximized = 0;
+            }
+            g_rt.win_geom = saved_geom;
+            g_rt.win_w = saved_geom.w;
+            g_rt.win_h = saved_geom.h;
+            g_rt.win_geometry_restored = 1;
         }
     }
 
@@ -571,6 +593,12 @@ split_ready:
 
         if (mcp_stdio_on) mcp_stdio_poll(&in, prev);
 
+        if (!g_rt.headless && g_rt.win_geom_dirty &&
+            (frame_t0 - g_rt.win_geom_dirty_sec) >= 1.5) {
+            host_window_state_save(&g_rt.win_geom);
+            g_rt.win_geom_dirty = 0;
+        }
+
         /* When VSync paced a presented frame and continuous redraw is active,
          * glXSwapBuffers already synced to vblank (no extra poll sleep).
          * When an event-driven app is idle, sleep in poll() up to the watch /
@@ -603,12 +631,17 @@ split_ready:
         }
     }
 
+    WindowGeometry final_geom;
+    memset(&final_geom, 0, sizeof(final_geom));
+    backend_get_window_geometry(&final_geom);
+    if (!g_rt.headless) host_window_state_save(&final_geom);
+
     char next_handoff_path[PATH_MAX];
     next_handoff_path[0] = '\0';
     int saved_handoff = 0;
     int do_restart = g_rt.host_restart_requested && g_rt.exe_path[0] && saved_argv != NULL;
     if (do_restart && build_handoff_path(next_handoff_path)) {
-        saved_handoff = host_handoff_save(next_handoff_path, g_rt.win_w, g_rt.win_h);
+        saved_handoff = host_handoff_save(next_handoff_path, &final_geom);
     }
 
     if (launch) launcher_save();

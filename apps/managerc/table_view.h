@@ -338,6 +338,7 @@ static PaneHeaderAction table_view_pane(App *app, AppState *state, const Project
             : ui_button(app, ckey, " %s", TABLE_COL_LABELS[col]);
         style(btn, col == 0 ? file_w : TABLE_COL_WIDTHS[col], TABLE_HEADER_H, 4,
               active ? (mu_Color){38, 46, 58, 255} : CHROME_BG);
+        btn->flags |= UI_ALIGN_LEFT;
         if (active) btn->flags |= UI_BOLD;
         btn->color = active ? LIGHT_FG : MUTED_FG;
         btn->tooltip = TABLE_COL_TOOLTIPS[col];

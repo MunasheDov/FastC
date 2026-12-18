@@ -234,7 +234,7 @@ static void files(App *app, AppState *st, const ProjectAPI *api,
         int selected = !folder && g_tm_sel_active && cstr_match(path,v->selected);
         UIWidget *b = ui_button(app,path,"%s %s",folder ? "\xe2\x96\xb8" : "  ",name);
         style(b,0,24,6,PANEL_BG);
-        b->flags |= UI_ELLIPSIS;
+        b->flags |= UI_ELLIPSIS | UI_ALIGN_LEFT;
         if (folder) b->color = (mu_Color){142,196,248,255};
         if (i == st->cursor) b->background = (mu_Color){34,40,51,255};
         if (selected) { b->background = ACTIVE_BG; b->color = (mu_Color){244,248,255,255}; }

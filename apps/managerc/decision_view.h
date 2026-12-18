@@ -1136,7 +1136,8 @@ static PaneHeaderAction decision_view_pane(App *app, AppState *state, const Proj
             }
         }
         pane_make_key(key, pane_index, "dec_bclr");
-        UIWidget *b_clr = ui_button(app, key, "\xc3\x97");
+        UIWidget *b_clr = ui_button(app, key, "");
+        b_clr->icon = UI_ICON_CLOSE;
         b_clr->tooltip = "Clear multi-selection (Esc)";
         if (action(app, b_clr, 24, 0, locked)) {
             state->decision_sel_mask = 0;

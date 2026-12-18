@@ -805,7 +805,7 @@ static void palette_draw(App *app, AppState *state, const ProjectAPI *api) {
 
         UIWidget *button = ui_button(app, row_key, "%s", row_text);
         style(button, 0, 24, 6, is_selected ? ACTIVE_BG : EDGE_BG);
-        button->flags |= UI_ELLIPSIS;
+        button->flags |= UI_ELLIPSIS | UI_ALIGN_LEFT;
         if (!is_commands && item->is_dir && !is_selected) {
             button->color = (mu_Color){142, 196, 248, 255};
         }

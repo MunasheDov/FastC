@@ -94,10 +94,15 @@ static Window     g_win        = 0;
 static GLXContext g_glc        = NULL;
 static Atom       g_wm_delete  = 0;
 static Atom       g_atom_clip, g_atom_utf8, g_atom_targets, g_atom_string;
+static Atom       g_atom_wm_state, g_atom_max_horz, g_atom_max_vert;
+static Atom       g_atom_frame_extents, g_atom_workarea;
 static Cursor     g_cur_def    = 0;
 static Cursor     g_cur_hand   = 0;
 static int        g_last_hand  = -1;
 static int        g_vsync_active = 0;
+static WindowGeometry g_win_geom;
+static int        g_suppress_initial_app_resize = 0;
+static int        g_work_x = 0, g_work_y = 0, g_work_w = 1280, g_work_h = 800;
 
 int backend_has_vsync(void) { return g_vsync_active; }
 static Atom       g_atom_paste, g_paste_target;
@@ -605,6 +610,98 @@ static void gl_draw_rect_outline(float x, float y, float w, float h, mu_Color c)
     gl_draw_rect(x + w - 1, y,         1, h, c);
 }
 
+static void gl_draw_stroke(float x0, float y0, float x1, float y1, float thickness, mu_Color c) {
+    float dx = x1 - x0;
+    float dy = y1 - y0;
+    float len = sqrtf(dx * dx + dy * dy);
+    if (len < 0.001f) return;
+    float nx = (-dy / len) * (thickness * 0.5f);
+    float ny = (dx / len) * (thickness * 0.5f);
+    glDisable(GL_TEXTURE_2D);
+    glColor4ub(c.r, c.g, c.b, c.a);
+    glBegin(GL_QUADS);
+    glVertex2f(x0 + nx, y0 + ny);
+    glVertex2f(x1 + nx, y1 + ny);
+    glVertex2f(x1 - nx, y1 - ny);
+    glVertex2f(x0 - nx, y0 - ny);
+    glEnd();
+}
+
+static void gl_draw_ui_icon(S32 icon_id, mu_Rect r, mu_Color c) {
+    float cx = floorf((float)r.x + (float)r.w * 0.5f);
+    float cy = floorf((float)r.y + (float)r.h * 0.5f);
+    switch (icon_id) {
+        case UI_ICON_CHEVRON_LEFT: {
+            float x_tip = cx - 2.0f;
+            float x_end = cx + 2.5f;
+            gl_draw_stroke(x_end, cy - 4.0f, x_tip, cy, 1.5f, c);
+            gl_draw_stroke(x_tip, cy, x_end, cy + 4.0f, 1.5f, c);
+            break;
+        }
+        case UI_ICON_CHEVRON_RIGHT: {
+            float x_tip = cx + 2.0f;
+            float x_end = cx - 2.5f;
+            gl_draw_stroke(x_end, cy - 4.0f, x_tip, cy, 1.5f, c);
+            gl_draw_stroke(x_tip, cy, x_end, cy + 4.0f, 1.5f, c);
+            break;
+        }
+        case UI_ICON_CHEVRON_DOWN: {
+            float y_top = cy - 1.5f;
+            float y_tip = cy + 2.2f;
+            gl_draw_stroke(cx - 3.6f, y_top, cx, y_tip, 1.45f, c);
+            gl_draw_stroke(cx, y_tip, cx + 3.6f, y_top, 1.45f, c);
+            break;
+        }
+        case UI_ICON_CHEVRON_UP: {
+            float y_bot = cy + 2.0f;
+            float y_tip = cy - 1.7f;
+            gl_draw_stroke(cx - 3.6f, y_bot, cx, y_tip, 1.45f, c);
+            gl_draw_stroke(cx, y_tip, cx + 3.6f, y_bot, 1.45f, c);
+            break;
+        }
+        case UI_ICON_CLOSE: {
+            float d = 3.6f;
+            gl_draw_stroke(cx - d, cy - d, cx + d, cy + d, 1.45f, c);
+            gl_draw_stroke(cx + d, cy - d, cx - d, cy + d, 1.45f, c);
+            break;
+        }
+        case UI_ICON_SPLIT_V: {
+            /* 13x11 symmetric frame with center vertical divider and subtle right-pane tint. */
+            float x0 = cx - 6.0f, y0 = cy - 5.0f;
+            mu_Color tint = mu_color(c.r, c.g, c.b, (U8)((int)c.a / 4));
+            gl_draw_rect(cx + 1.0f, y0 + 1.0f, 5.0f, 9.0f, tint);
+            gl_draw_rect_outline(x0, y0, 13.0f, 11.0f, c);
+            gl_draw_rect(cx, y0 + 1.0f, 1.0f, 9.0f, c);
+            solid_flush();
+            break;
+        }
+        case UI_ICON_SPLIT_H: {
+            /* 13x11 symmetric frame with center horizontal divider and subtle bottom-pane tint. */
+            float x0 = cx - 6.0f, y0 = cy - 5.0f;
+            mu_Color tint = mu_color(c.r, c.g, c.b, (U8)((int)c.a / 4));
+            gl_draw_rect(x0 + 1.0f, cy + 1.0f, 11.0f, 4.0f, tint);
+            gl_draw_rect_outline(x0, y0, 13.0f, 11.0f, c);
+            gl_draw_rect(x0 + 1.0f, cy, 11.0f, 1.0f, c);
+            solid_flush();
+            break;
+        }
+        case UI_ICON_MORE: {
+            gl_draw_rect(cx - 5.0f, cy - 1.0f, 2.0f, 2.0f, c);
+            gl_draw_rect(cx - 1.0f, cy - 1.0f, 2.0f, 2.0f, c);
+            gl_draw_rect(cx + 3.0f, cy - 1.0f, 2.0f, 2.0f, c);
+            solid_flush();
+            break;
+        }
+        case UI_ICON_CHECK: {
+            gl_draw_stroke(cx - 3.8f, cy + 0.2f, cx - 1.0f, cy + 3.0f, 1.55f, c);
+            gl_draw_stroke(cx - 1.0f, cy + 3.0f, cx + 4.2f, cy - 3.0f, 1.55f, c);
+            break;
+        }
+        default:
+            break;
+    }
+}
+
 static void gl_draw_text(int32 font_tag, float x, float y, float font_px, const char *str, mu_Color c) {
     if (g_solid_count) solid_flush();
     if (g_sdf.count) sdf_flush();
@@ -720,7 +817,9 @@ static void render_draw_stream(const DrawStream *ds, int win_w, int win_h, float
                 break;
             }
             case DRAW_CMD_ICON: {
-                if (cmd->u.icon.id >= MU_ICON_TEX_BASE && cmd->u.icon.id <= MU_ICON_TEX_BASE + HOST_MAX_TEXTURES) {
+                if (cmd->u.icon.id > UI_ICON_NONE && cmd->u.icon.id < MU_ICON_TEX_BASE) {
+                    gl_draw_ui_icon(cmd->u.icon.id, cmd->u.icon.rect, cmd->u.icon.color);
+                } else if (cmd->u.icon.id >= MU_ICON_TEX_BASE && cmd->u.icon.id <= MU_ICON_TEX_BASE + HOST_MAX_TEXTURES) {
                     int tid = cmd->u.icon.id - MU_ICON_TEX_BASE;
                     UserTex *ut = &g_user_tex[tid];
                     if (ut->tex) {
@@ -1019,7 +1118,9 @@ void backend_present(const DrawStream *ds, const FrameOutput *out, Vec2 mp, int 
         backend_set_window_title(out->window_title);
     }
     /* Cache requests, not observed geometry: leave subsequent user resizes alone.
-       Bound conversion to X11's 16-bit dimensions (also rejects NaN/infinity). */
+       Bound conversion to X11's 16-bit dimensions (also rejects NaN/infinity).
+       Suppress the initial default app->window.size when user/handoff geometry
+       was restored, and never resize while maximized. */
     int desired_w = 0, desired_h = 0;
     if (out->window_size.x > 0.0f && out->window_size.x <= 65535.0f &&
         out->window_size.y > 0.0f && out->window_size.y <= 65535.0f) {
@@ -1027,10 +1128,16 @@ void backend_present(const DrawStream *ds, const FrameOutput *out, Vec2 mp, int 
         desired_h = Max(1, (int)out->window_size.y);
     }
     if (desired_w != g_desired_w || desired_h != g_desired_h) {
+        int first_report = (g_desired_w == 0 && g_desired_h == 0);
         g_desired_w = desired_w;
         g_desired_h = desired_h;
-        if (desired_w && desired_h && (desired_w != win_w || desired_h != win_h))
-            XResizeWindow(g_dpy, g_win, (unsigned)desired_w, (unsigned)desired_h);
+        if (desired_w && desired_h && (desired_w != win_w || desired_h != win_h) &&
+            !(first_report && g_suppress_initial_app_resize) &&
+            g_win_geom.maximized == 0) {
+            int cw = Clamp(HOST_WIN_MIN_W, desired_w, Max(HOST_WIN_MIN_W, g_work_w));
+            int ch = Clamp(HOST_WIN_MIN_H, desired_h, Max(HOST_WIN_MIN_H, g_work_h));
+            XResizeWindow(g_dpy, g_win, (unsigned)cw, (unsigned)ch);
+        }
     }
     fastc_prof_begin("render_draw_stream");
     render_draw_stream(ds, win_w, win_h, out->font_px > 0.0f ? out->font_px : 16.0f);
@@ -1117,10 +1224,135 @@ static int keysym_to_keycode(KeySym ks) {
     }
 }
 
+static void query_desktop_workarea(int screen, int *out_x, int *out_y, int *out_w, int *out_h) {
+    int dw = DisplayWidth(g_dpy, screen);
+    int dh = DisplayHeight(g_dpy, screen);
+    int wx = 0, wy = 0, ww = dw, wh = dh;
+    if (g_atom_workarea != None) {
+        Atom actual_type = None;
+        int actual_format = 0;
+        unsigned long count = 0, remaining = 0;
+        unsigned char *data = NULL;
+        if (XGetWindowProperty(g_dpy, RootWindow(g_dpy, screen), g_atom_workarea,
+                               0, 4, False, XA_CARDINAL,
+                               &actual_type, &actual_format, &count, &remaining, &data) == Success &&
+            data && actual_type == XA_CARDINAL && actual_format == 32 && count >= 4) {
+            const long *vals = (const long *)data;
+            if (vals[2] >= HOST_WIN_MIN_W && vals[3] >= HOST_WIN_MIN_H &&
+                vals[2] <= dw && vals[3] <= dh) {
+                wx = (int)vals[0];
+                wy = (int)vals[1];
+                ww = (int)vals[2];
+                wh = (int)vals[3];
+            }
+        }
+        if (data) XFree(data);
+    }
+    if (ww < HOST_WIN_MIN_W) ww = HOST_WIN_MIN_W;
+    if (wh < HOST_WIN_MIN_H) wh = HOST_WIN_MIN_H;
+    *out_x = wx; *out_y = wy; *out_w = ww; *out_h = wh;
+}
+
+static int query_window_maximized(void) {
+    if (g_headless || !g_dpy || !g_win || g_atom_wm_state == None) return 0;
+    Atom actual_type = None;
+    int actual_format = 0;
+    unsigned long count = 0, remaining = 0;
+    unsigned char *data = NULL;
+    int mask = 0;
+    if (XGetWindowProperty(g_dpy, g_win, g_atom_wm_state, 0, 32, False, XA_ATOM,
+                           &actual_type, &actual_format, &count, &remaining, &data) == Success &&
+        data && actual_type == XA_ATOM && actual_format == 32) {
+        const Atom *atoms = (const Atom *)data;
+        for (unsigned long i = 0; i < count; ++i) {
+            if (atoms[i] == g_atom_max_horz) mask |= 1;
+            if (atoms[i] == g_atom_max_vert) mask |= 2;
+        }
+    }
+    if (data) XFree(data);
+    return mask;
+}
+
+static void query_frame_extents(int *out_left, int *out_top) {
+    *out_left = 0;
+    *out_top = 0;
+    if (g_headless || !g_dpy || !g_win || g_atom_frame_extents == None) return;
+    Atom actual_type = None;
+    int actual_format = 0;
+    unsigned long count = 0, remaining = 0;
+    unsigned char *data = NULL;
+    if (XGetWindowProperty(g_dpy, g_win, g_atom_frame_extents, 0, 4, False, XA_CARDINAL,
+                           &actual_type, &actual_format, &count, &remaining, &data) == Success &&
+        data && actual_type == XA_CARDINAL && actual_format == 32 && count >= 4) {
+        const long *ext = (const long *)data;
+        if (ext[0] >= 0 && ext[0] <= 200) *out_left = (int)ext[0];
+        if (ext[2] >= 0 && ext[2] <= 200) *out_top  = (int)ext[2];
+    }
+    if (data) XFree(data);
+}
+
+static void sync_window_geometry(void) {
+    if (g_headless || !g_dpy || !g_win) return;
+    XWindowAttributes xa;
+    if (!XGetWindowAttributes(g_dpy, g_win, &xa)) return;
+    if (xa.width != g_rt.win_w || xa.height != g_rt.win_h) {
+        g_rt.win_w = xa.width;
+        g_rt.win_h = xa.height;
+        g_rt.pending_resized = 1;
+    }
+    if (xa.map_state != IsViewable) return;
+
+    WindowGeometry next = g_win_geom;
+    next.maximized = query_window_maximized();
+    if (next.maximized == 0) {
+        int rx = 0, ry = 0;
+        Window child = None;
+        if (XTranslateCoordinates(g_dpy, g_win, RootWindow(g_dpy, DefaultScreen(g_dpy)),
+                                  0, 0, &rx, &ry, &child)) {
+            int frame_left = 0, frame_top = 0;
+            query_frame_extents(&frame_left, &frame_top);
+            next.x = rx - frame_left;
+            next.y = ry - frame_top;
+            next.has_pos = 1;
+        }
+        if (xa.width >= HOST_WIN_MIN_W && xa.height >= HOST_WIN_MIN_H) {
+            next.w = xa.width;
+            next.h = xa.height;
+        }
+    }
+    if (memcmp(&next, &g_win_geom, sizeof(next)) != 0) {
+        g_win_geom = next;
+        g_rt.win_geom = next;
+        g_rt.win_geom_dirty = 1;
+        g_rt.win_geom_dirty_sec = platform_now_sec();
+    }
+}
+
+int backend_get_window_geometry(WindowGeometry *out) {
+    if (!out) return 0;
+    if (!g_headless && g_dpy && g_win) {
+        sync_window_geometry();
+        *out = g_win_geom;
+        return 1;
+    }
+    out->x = g_rt.win_geom.x;
+    out->y = g_rt.win_geom.y;
+    out->w = g_rt.win_w >= HOST_WIN_MIN_W ? g_rt.win_w : 1280;
+    out->h = g_rt.win_h >= HOST_WIN_MIN_H ? g_rt.win_h : 800;
+    out->has_pos = g_rt.win_geom.has_pos;
+    out->maximized = g_rt.win_geom.maximized & 3;
+    return 1;
+}
+
 /* ---- Backend Lifecycle & Event Pump ---- */
 int backend_init(int headless, int win_w, int win_h) {
     g_headless = headless;
     g_desired_w = g_desired_h = 0;
+    g_suppress_initial_app_resize = g_rt.win_geometry_restored ? 1 : 0;
+    memset(&g_win_geom, 0, sizeof(g_win_geom));
+    g_win_geom = g_rt.win_geom;
+    if (g_win_geom.w < HOST_WIN_MIN_W) g_win_geom.w = win_w >= HOST_WIN_MIN_W ? win_w : 1280;
+    if (g_win_geom.h < HOST_WIN_MIN_H) g_win_geom.h = win_h >= HOST_WIN_MIN_H ? win_h : 800;
     if (headless) {
         init_fonts();
         return 1;
@@ -1129,17 +1361,34 @@ int backend_init(int headless, int win_w, int win_h) {
     g_dpy = XOpenDisplay(NULL);
     if (!g_dpy) { fprintf(stderr, "host: XOpenDisplay failed (use --headless if no display)\n"); return 0; }
 
+    int screen = DefaultScreen(g_dpy);
+    g_atom_wm_state      = XInternAtom(g_dpy, "_NET_WM_STATE", False);
+    g_atom_max_horz      = XInternAtom(g_dpy, "_NET_WM_STATE_MAXIMIZED_HORZ", False);
+    g_atom_max_vert      = XInternAtom(g_dpy, "_NET_WM_STATE_MAXIMIZED_VERT", False);
+    g_atom_frame_extents = XInternAtom(g_dpy, "_NET_FRAME_EXTENTS", False);
+    g_atom_workarea      = XInternAtom(g_dpy, "_NET_WORKAREA", False);
+
+    query_desktop_workarea(screen, &g_work_x, &g_work_y, &g_work_w, &g_work_h);
+    host_window_clamp(&g_win_geom, g_work_x, g_work_y, g_work_w, g_work_h);
+    g_rt.win_geom = g_win_geom;
+    g_rt.win_w = g_win_geom.w;
+    g_rt.win_h = g_win_geom.h;
+
     int att[] = { GLX_RGBA, GLX_DEPTH_SIZE, 24, GLX_DOUBLEBUFFER, None };
-    XVisualInfo *vi = glXChooseVisual(g_dpy, DefaultScreen(g_dpy), att);
+    XVisualInfo *vi = glXChooseVisual(g_dpy, screen, att);
     if (!vi) { fprintf(stderr, "host: glXChooseVisual failed\n"); goto fail; }
 
     XSetWindowAttributes swa;
     memset(&swa, 0, sizeof(swa));
     swa.colormap = XCreateColormap(g_dpy, RootWindow(g_dpy, vi->screen), vi->visual, AllocNone);
     swa.event_mask = ExposureMask | KeyPressMask | KeyReleaseMask | FocusChangeMask |
-                     ButtonPressMask | ButtonReleaseMask | PointerMotionMask | StructureNotifyMask;
+                     ButtonPressMask | ButtonReleaseMask | PointerMotionMask |
+                     StructureNotifyMask | PropertyChangeMask;
 
-    g_win = XCreateWindow(g_dpy, RootWindow(g_dpy, vi->screen), 0, 0, (unsigned)win_w, (unsigned)win_h,
+    int create_x = g_win_geom.has_pos ? g_win_geom.x : g_work_x;
+    int create_y = g_win_geom.has_pos ? g_win_geom.y : g_work_y;
+    g_win = XCreateWindow(g_dpy, RootWindow(g_dpy, vi->screen),
+                          create_x, create_y, (unsigned)g_win_geom.w, (unsigned)g_win_geom.h,
                           0, vi->depth, InputOutput, vi->visual, CWColormap | CWEventMask, &swa);
     XFreeColormap(g_dpy, swa.colormap);
     /* Legacy GLX requests a backwards-compatible context; validate the
@@ -1175,6 +1424,24 @@ int backend_init(int headless, int win_w, int win_h) {
     snprintf(g_last_title, sizeof(g_last_title), "Live-C Platform (%.200s)", g_rt.app_dir);
     XStoreName(g_dpy, g_win, g_last_title);
 
+    /* Explicit resizable hints: enforce sane minimum size, never lock max size. */
+    {
+        XSizeHints hints;
+        memset(&hints, 0, sizeof(hints));
+        hints.flags = PMinSize | PWinGravity | USSize;
+        hints.min_width = HOST_WIN_MIN_W;
+        hints.min_height = HOST_WIN_MIN_H;
+        hints.width = g_win_geom.w;
+        hints.height = g_win_geom.h;
+        hints.win_gravity = NorthWestGravity;
+        if (g_win_geom.has_pos) {
+            hints.flags |= USPosition;
+            hints.x = g_win_geom.x;
+            hints.y = g_win_geom.y;
+        }
+        XSetWMNormalHints(g_dpy, g_win, &hints);
+    }
+
     g_wm_delete = XInternAtom(g_dpy, "WM_DELETE_WINDOW", False);
     XSetWMProtocols(g_dpy, g_win, &g_wm_delete, 1);
     g_atom_clip    = XInternAtom(g_dpy, "CLIPBOARD", False);
@@ -1183,7 +1450,36 @@ int backend_init(int headless, int win_w, int win_h) {
     g_atom_string  = XA_STRING;
     g_atom_paste   = XInternAtom(g_dpy, "FASTC_PASTE", False);
 
+    if (g_win_geom.maximized && g_atom_wm_state != None) {
+        Atom states[2];
+        int count = 0;
+        if ((g_win_geom.maximized & 1) && g_atom_max_horz != None) states[count++] = g_atom_max_horz;
+        if ((g_win_geom.maximized & 2) && g_atom_max_vert != None) states[count++] = g_atom_max_vert;
+        if (count > 0) {
+            XChangeProperty(g_dpy, g_win, g_atom_wm_state, XA_ATOM, 32,
+                            PropModeReplace, (unsigned char *)states, count);
+        }
+    }
+
     XMapWindow(g_dpy, g_win);
+    if (g_win_geom.has_pos && !g_win_geom.maximized) {
+        XMoveWindow(g_dpy, g_win, g_win_geom.x, g_win_geom.y);
+    }
+    if (g_win_geom.maximized && g_atom_wm_state != None) {
+        XEvent ev;
+        memset(&ev, 0, sizeof(ev));
+        ev.xclient.type = ClientMessage;
+        ev.xclient.window = g_win;
+        ev.xclient.message_type = g_atom_wm_state;
+        ev.xclient.format = 32;
+        ev.xclient.data.l[0] = 1; /* _NET_WM_STATE_ADD */
+        ev.xclient.data.l[1] = (g_win_geom.maximized & 1) ? (long)g_atom_max_horz : 0;
+        ev.xclient.data.l[2] = (g_win_geom.maximized & 2) ? (long)g_atom_max_vert : 0;
+        ev.xclient.data.l[3] = 1; /* normal application source */
+        XSendEvent(g_dpy, RootWindow(g_dpy, screen), False,
+                   SubstructureRedirectMask | SubstructureNotifyMask, &ev);
+    }
+    XFlush(g_dpy);
 
     g_cur_def  = XCreateFontCursor(g_dpy, XC_left_ptr);
     g_cur_hand = XCreateFontCursor(g_dpy, XC_hand2);
@@ -1362,16 +1658,7 @@ void backend_pump_events(void) {
     /* Authoritative geometry sync: ConfigureNotify can be missed/coalesced
        (and split-mode Guests never see X11 at all), so re-read the actual
        window size each pump. Cheap (cached by server) and always right. */
-    {
-        XWindowAttributes xa;
-        if (g_win != None && XGetWindowAttributes(g_dpy, g_win, &xa)) {
-            if (xa.width != g_rt.win_w || xa.height != g_rt.win_h) {
-                g_rt.win_w = xa.width;
-                g_rt.win_h = xa.height;
-                g_rt.pending_resized = 1;
-            }
-        }
-    }
+    sync_window_geometry();
 #ifdef USE_LIBTCC_JIT
     if (launcher_visible()) launch_clear_input();
 #endif
@@ -1395,6 +1682,12 @@ void backend_pump_events(void) {
                     g_rt.win_w = ev.xconfigure.width;
                     g_rt.win_h = ev.xconfigure.height;
                     g_rt.pending_resized = 1;
+                }
+                sync_window_geometry();
+                break;
+            case PropertyNotify:
+                if (ev.xproperty.atom == g_atom_wm_state || ev.xproperty.atom == g_atom_frame_extents) {
+                    sync_window_geometry();
                 }
                 break;
             case MotionNotify:

@@ -65,6 +65,20 @@ typedef struct {
     usize       extra_size;
 } HostExtension;
 
+enum {
+    HOST_WIN_MIN_W = 320,
+    HOST_WIN_MIN_H = 240,
+};
+
+typedef struct {
+    S32 x;
+    S32 y;
+    S32 w;
+    S32 h;
+    S32 has_pos;
+    S32 maximized; /* bit 0 = horz, bit 1 = vert */
+} WindowGeometry;
+
 typedef struct {
     /* Config */
     char  app_dir[256];
@@ -76,6 +90,10 @@ typedef struct {
     int   use_bounds;
     int   win_w;
     int   win_h;
+    WindowGeometry win_geom;
+    int   win_geometry_restored;
+    int   win_geom_dirty;
+    double win_geom_dirty_sec;
 
     /* Live plugin & state */
     App         app; /* runtime/settings; never part of migrated AppState */
@@ -342,11 +360,14 @@ int host_timeline_seek(U64 target);
 int host_switch_app(const char *canonical_path);
 int host_save_blob(void);
 int host_resume_blob(const void *data, size_t len);
-int host_handoff_peek(const char *path, int *out_win_w, int *out_win_h,
+int host_handoff_peek(const char *path, WindowGeometry *out_geom,
                       char *out_app_dir, size_t app_dir_cap);
-int host_handoff_save(const char *path, int win_w, int win_h);
+int host_handoff_save(const char *path, const WindowGeometry *geom);
 int host_handoff_restore(const char *path);
 void host_poll_binary_update(double now_sec);
+void host_window_clamp(WindowGeometry *geom, int work_x, int work_y, int work_w, int work_h);
+int  host_window_state_load(WindowGeometry *out);
+int  host_window_state_save(const WindowGeometry *geom);
 void launcher_init(int explicit_app, int fresh);
 void launcher_started(int success);
 void launcher_poll(void);
@@ -385,6 +406,7 @@ void  host_publish_status_snapshot(void);
 /* ---- backend_x11_gl.c (Window, GL, Fonts, Textures, Input, Screenshots, Headless) ---- */
 int   backend_init(int headless, int win_w, int win_h);
 void  backend_shutdown(void);
+int   backend_get_window_geometry(WindowGeometry *out);
 int   backend_event_fd(void);
 int   backend_has_vsync(void);
 void  backend_pump_events(void);

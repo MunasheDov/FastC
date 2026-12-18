@@ -137,6 +137,7 @@ static void dialog(App *app, AppState *st, const ProjectAPI *api) {
         int base = s.size > 1 ? basename_at(s) : 0;
         UIWidget *b = ui_button(app,item,"%.*s    %.*s",(int)s.size-base,item+base,base,item);
         style(b,0,24,4,i == st->choice ? ACTIVE_BG : EDGE_BG);
+        b->flags |= UI_ALIGN_LEFT | UI_ELLIPSIS;
         if (st->pending) b->flags |= UI_DISABLED;
         if (ui_clicked(app,b)) {
             st->choice = i;
