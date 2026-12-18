@@ -387,14 +387,14 @@ static void tm_diff_tip_end_frame(App *app, const AppState *st) {
     sb_char(&db, '-');
     sb_u64(&db, (u64)Max(0, entry->removed));
 
-    f32 add_w = ui_measure_text(app, FONT_MONO_ID, delta_add, (i32)ab.len);
-    f32 del_w = ui_measure_text(app, FONT_MONO_ID, delta_del, (i32)db.len);
+    f32 add_w = ui_measure_text(app, FONT_MONO, delta_add, (i32)ab.len);
+    f32 del_w = ui_measure_text(app, FONT_MONO, delta_del, (i32)db.len);
     const char *st_lbl = git_status_label(g_tm_diff_tip.status_code);
     f32 path_w = ui_measure_text(app, 1, entry->relpath, -1);
     f32 max_line_w = path_w + add_w + del_w + 90.0f;
 
     for (int row = 0; row < entry->line_count; ++row) {
-        f32 lw = ui_measure_text(app, FONT_MONO_ID, entry->lines[row], -1);
+        f32 lw = ui_measure_text(app, FONT_MONO, entry->lines[row], -1);
         if (lw + 28.0f > max_line_w) max_line_w = lw + 28.0f;
     }
 
@@ -410,11 +410,11 @@ static void tm_diff_tip_end_frame(App *app, const AppState *st) {
     ty = Clamp(8, ty, Max(8, sh - tip_h - 8));
 
     /* Pass 1: shadow, border, dark graphite body, header bar, and Oklab row tints. */
-    app_rect(app, (f32)(tx + 4), (f32)(ty + 5), (f32)tip_w, (f32)tip_h, (mu_Color){4, 6, 10, 155});
-    app_rect(app, (f32)tx, (f32)ty, (f32)tip_w, (f32)tip_h, (mu_Color){82, 96, 118, 255});
-    app_rect(app, (f32)(tx + 1), (f32)(ty + 1), (f32)(tip_w - 2), (f32)(tip_h - 2), (mu_Color){16, 20, 27, 250});
-    app_rect(app, (f32)(tx + 1), (f32)(ty + 1), (f32)(tip_w - 2), (f32)(TM_DIFF_TIP_HEADER_H - 1), (mu_Color){26, 32, 42, 255});
-    app_rect(app, (f32)(tx + 1), (f32)(ty + TM_DIFF_TIP_HEADER_H), (f32)(tip_w - 2), 1.0f, (mu_Color){48, 57, 72, 255});
+    app_rect(app, (f32)(tx + 4), (f32)(ty + 5), (f32)tip_w, (f32)tip_h, (DrawColor){4, 6, 10, 155});
+    app_rect(app, (f32)tx, (f32)ty, (f32)tip_w, (f32)tip_h, (DrawColor){82, 96, 118, 255});
+    app_rect(app, (f32)(tx + 1), (f32)(ty + 1), (f32)(tip_w - 2), (f32)(tip_h - 2), (DrawColor){16, 20, 27, 250});
+    app_rect(app, (f32)(tx + 1), (f32)(ty + 1), (f32)(tip_w - 2), (f32)(TM_DIFF_TIP_HEADER_H - 1), (DrawColor){26, 32, 42, 255});
+    app_rect(app, (f32)(tx + 1), (f32)(ty + TM_DIFF_TIP_HEADER_H), (f32)(tip_w - 2), 1.0f, (DrawColor){48, 57, 72, 255});
 
     int body_y = ty + TM_DIFF_TIP_HEADER_H + 4;
     int max_rows = Min(entry->line_count, Max(0, (tip_h - TM_DIFF_TIP_HEADER_H - 10) / TM_DIFF_TIP_ROW_PITCH));
@@ -422,10 +422,10 @@ static void tm_diff_tip_end_frame(App *app, const AppState *st) {
         u8 kind = entry->kinds[row];
         if (kind == 0) continue;
         f32 ry = (f32)(body_y + row * TM_DIFF_TIP_ROW_PITCH);
-        mu_Color bg = kind == 1 ? g_diff_bg_add
+        DrawColor bg = kind == 1 ? g_diff_bg_add
                     : kind == 2 ? g_diff_bg_del
                     : g_diff_bg_hunk;
-        mu_Color bar = kind == 1 ? g_diff_bar_add
+        DrawColor bar = kind == 1 ? g_diff_bar_add
                      : kind == 2 ? g_diff_bar_del
                      : g_diff_bar_hunk;
         app_rect(app, (f32)(tx + 1), ry, (f32)(tip_w - 2), (f32)TM_DIFF_TIP_ROW_PITCH, bg);
@@ -434,7 +434,7 @@ static void tm_diff_tip_end_frame(App *app, const AppState *st) {
 
     /* Pass 2: header path, status badge, +A/-R counts, and monospace diff lines. */
     int right_cursor = tx + tip_w - 10;
-    mu_Rect hdr_clip = mu_rect(tx + 8, ty + 2, tip_w - 16, TM_DIFF_TIP_HEADER_H - 2);
+    DrawRect hdr_clip = draw_rect(tx + 8, ty + 2, tip_w - 16, TM_DIFF_TIP_HEADER_H - 2);
     if (entry->removed > 0) {
         right_cursor -= (int)(del_w + 0.5f);
         app_text(app, (f32)right_cursor, (f32)(ty + 6), hdr_clip, g_diff_fg_del, UI_MONO, "%s", delta_del);
@@ -447,10 +447,10 @@ static void tm_diff_tip_end_frame(App *app, const AppState *st) {
     }
     f32 st_w = ui_measure_text(app, 0, st_lbl, -1);
     right_cursor -= (int)(st_w + 0.5f);
-    mu_Color st_col = g_tm_diff_tip.status_code == PROJECT_GIT_ADDED ? (mu_Color){146, 224, 168, 255}
-                    : g_tm_diff_tip.status_code == PROJECT_GIT_UNTRACKED ? (mu_Color){142, 196, 248, 255}
-                    : g_tm_diff_tip.status_code == PROJECT_GIT_CONFLICT ? (mu_Color){246, 152, 148, 255}
-                    : (mu_Color){242, 200, 132, 255};
+    DrawColor st_col = g_tm_diff_tip.status_code == PROJECT_GIT_ADDED ? (DrawColor){146, 224, 168, 255}
+                    : g_tm_diff_tip.status_code == PROJECT_GIT_UNTRACKED ? (DrawColor){142, 196, 248, 255}
+                    : g_tm_diff_tip.status_code == PROJECT_GIT_CONFLICT ? (DrawColor){246, 152, 148, 255}
+                    : (DrawColor){242, 200, 132, 255};
     if (right_cursor > tx + 90) {
         app_text(app, (f32)right_cursor, (f32)(ty + 6), hdr_clip, st_col, 0, "%s", st_lbl);
         right_cursor -= 10;
@@ -458,20 +458,20 @@ static void tm_diff_tip_end_frame(App *app, const AppState *st) {
 
     int title_max_w = Max(40, right_cursor - (tx + 10));
     char fitted_path[128];
-    ui_fit_ellipsis(app, (i32)(usize)FONT_BOLD_TAG, entry->relpath,
+    ui_fit_ellipsis(app, FONT_BOLD, entry->relpath,
                     (f32)title_max_w, path_w, 0.0f, 4, fitted_path, (i32)sizeof fitted_path);
     const char *title_str = fitted_path[0] ? fitted_path : entry->relpath;
-    mu_Rect title_clip = mu_rect(tx + 10, ty + 2, title_max_w, TM_DIFF_TIP_HEADER_H - 2);
+    DrawRect title_clip = draw_rect(tx + 10, ty + 2, title_max_w, TM_DIFF_TIP_HEADER_H - 2);
     app_text(app, (f32)(tx + 10), (f32)(ty + 6), title_clip, LIGHT_FG, UI_BOLD, "%s", title_str);
 
     int text_y_off = Max(0, (TM_DIFF_TIP_ROW_PITCH - (int)fpx) / 2);
-    mu_Rect body_clip = mu_rect(tx + 8, body_y, tip_w - 14, max_rows * TM_DIFF_TIP_ROW_PITCH);
+    DrawRect body_clip = draw_rect(tx + 8, body_y, tip_w - 14, max_rows * TM_DIFF_TIP_ROW_PITCH);
     for (int row = 0; row < max_rows; ++row) {
         u8 kind = entry->kinds[row];
-        mu_Color fg = kind == 1 ? g_diff_fg_add
+        DrawColor fg = kind == 1 ? g_diff_fg_add
                     : kind == 2 ? g_diff_fg_del
                     : kind == 3 ? g_diff_fg_hunk
-                    : (mu_Color){186, 196, 212, 255};
+                    : (DrawColor){186, 196, 212, 255};
         f32 ry = (f32)(body_y + row * TM_DIFF_TIP_ROW_PITCH + text_y_off);
         app_text(app, (f32)(tx + 10), ry, body_clip, fg, UI_MONO, "%s", entry->lines[row]);
     }

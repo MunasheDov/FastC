@@ -84,7 +84,7 @@ typedef struct {
     u64 path_hash;
     Oklab current;
     Oklab target;
-    mu_Color target_srgb;
+    DrawColor target_srgb;
     f32 flash;
     f32 commit_seal;
     f32 speed;
@@ -106,7 +106,7 @@ typedef struct {
 
 static TmSrgbLabSlot g_tm_srgb_lab_cache[64];
 
-static Oklab tm_oklab_from_srgb_cached(mu_Color c) {
+static Oklab tm_oklab_from_srgb_cached(DrawColor c) {
     u32 key = ((u32)c.r << 16) | ((u32)c.g << 8) | (u32)c.b;
     u32 slot = (key * 2654435761u) & 63u;
     if (g_tm_srgb_lab_cache[slot].valid && g_tm_srgb_lab_cache[slot].rgb_key == key) {
@@ -120,13 +120,13 @@ static Oklab tm_oklab_from_srgb_cached(mu_Color c) {
 typedef struct {
     u64 key_hash;
     u64 revision;
-    mu_Color color;
+    DrawColor color;
 } FileTypeColorSlot;
 
 typedef struct {
     u32 key;
     u8 valid;
-    mu_Color color;
+    DrawColor color;
 } DirectoryColorSlot;
 
 typedef struct {
@@ -135,25 +135,25 @@ typedef struct {
     u8 recency_ready;
     u8 coupling_ready;
     u8 lint_ready;
-    mu_Color heat_ramp[TREEMAP_COLOR_LUT_SIZE];
-    mu_Color recency_ramp[TREEMAP_COLOR_LUT_SIZE];
-    mu_Color coupling_ramp[TREEMAP_COLOR_LUT_SIZE];
-    mu_Color lint_ramp[TREEMAP_COLOR_LUT_SIZE];
-    mu_Color lint_unchecked;
-    mu_Color lint_clean;
-    mu_Color lint_excluded;
-    mu_Color lint_accepted;
-    mu_Color git_diff_colors[5];
-    mu_Color dir_neutral_body[6];
-    mu_Color dir_neutral_hdr[6];
-    mu_Color dir_neutral_border[6];
-    mu_Color dir_git_body[6][5];
-    mu_Color dir_git_hdr[6][5];
-    mu_Color dir_git_border[6][5];
+    DrawColor heat_ramp[TREEMAP_COLOR_LUT_SIZE];
+    DrawColor recency_ramp[TREEMAP_COLOR_LUT_SIZE];
+    DrawColor coupling_ramp[TREEMAP_COLOR_LUT_SIZE];
+    DrawColor lint_ramp[TREEMAP_COLOR_LUT_SIZE];
+    DrawColor lint_unchecked;
+    DrawColor lint_clean;
+    DrawColor lint_excluded;
+    DrawColor lint_accepted;
+    DrawColor git_diff_colors[5];
+    DrawColor dir_neutral_body[6];
+    DrawColor dir_neutral_hdr[6];
+    DrawColor dir_neutral_border[6];
+    DrawColor dir_git_body[6][5];
+    DrawColor dir_git_hdr[6][5];
+    DrawColor dir_git_border[6][5];
     u8 dir_git_ready[6][5];
-    mu_Color dir_lint_excl_body[6];
-    mu_Color dir_lint_excl_hdr[6];
-    mu_Color dir_lint_excl_border[6];
+    DrawColor dir_lint_excl_body[6];
+    DrawColor dir_lint_excl_hdr[6];
+    DrawColor dir_lint_excl_border[6];
     u8 dir_lint_excl_ready[6];
     FileTypeColorSlot filetype_color_cache[TREEMAP_COLOR_CACHE_CAP];
     DirectoryColorSlot directory_color_cache[TREEMAP_COLOR_CACHE_CAP];
@@ -200,18 +200,18 @@ typedef struct {
     int anim_tile_indices[TREEMAP_TILE_CAP];
     int dir_group_rank[PROJECT_TREE_MAX]; /* top-level dir index under zoom (-1 if root file) */
     int dir_sub_depth[PROJECT_TREE_MAX];  /* nesting depth beneath top-level dir */
-    mu_Color node_fill[PROJECT_TREE_MAX];
-    mu_Color node_hdr[PROJECT_TREE_MAX];
-    mu_Color node_border[PROJECT_TREE_MAX];
+    DrawColor node_fill[PROJECT_TREE_MAX];
+    DrawColor node_hdr[PROJECT_TREE_MAX];
+    DrawColor node_border[PROJECT_TREE_MAX];
     u8 node_color_ready[PROJECT_TREE_MAX];
     f32 node_name_w[PROJECT_TREE_MAX];
     TreemapNode nodes[PROJECT_TREE_MAX];
     TreemapTile tiles[TREEMAP_TILE_CAP];
-    mu_Color tile_fill[TREEMAP_TILE_CAP];
-    mu_Color tile_target_fill[TREEMAP_TILE_CAP];
-    mu_Color tile_hdr[TREEMAP_TILE_CAP];
-    mu_Color tile_target_hdr[TREEMAP_TILE_CAP];
-    mu_Color tile_border[TREEMAP_TILE_CAP];
+    DrawColor tile_fill[TREEMAP_TILE_CAP];
+    DrawColor tile_target_fill[TREEMAP_TILE_CAP];
+    DrawColor tile_hdr[TREEMAP_TILE_CAP];
+    DrawColor tile_target_hdr[TREEMAP_TILE_CAP];
+    DrawColor tile_border[TREEMAP_TILE_CAP];
     char tile_label[TREEMAP_TILE_CAP][64];
     char tile_sub[TREEMAP_TILE_CAP][32];
 } TreemapCache;
@@ -304,7 +304,7 @@ static void tm_anim_sync_targets(TreemapCache *tm, const ProjectView *v, int col
         if (!ph) continue;
         TreemapAnimEntry *entry = tm_anim_lookup(slot, ph, 1);
         if (!entry) continue;
-        mu_Color target_srgb = pn->is_dir ? tm->tile_target_hdr[i] : tm->tile_target_fill[i];
+        DrawColor target_srgb = pn->is_dir ? tm->tile_target_hdr[i] : tm->tile_target_fill[i];
         int dir_dirty = 0;
         u8 dir_status = PROJECT_GIT_NONE;
         u32 dir_cbump = 0;
@@ -475,7 +475,7 @@ static void tm_anim_step(TreemapCache *tm, const ProjectView *v, f32 raw_dt) {
             if (pn->is_dir) tm->tile_hdr[i] = tm->tile_target_hdr[i];
             else tm->tile_fill[i] = tm->tile_target_fill[i];
         } else {
-            mu_Color c = oklab_to_srgb(disp, 255);
+            DrawColor c = oklab_to_srgb(disp, 255);
             if (pn->is_dir) tm->tile_hdr[i] = c;
             else tm->tile_fill[i] = c;
             tm->anim_tile_indices[next_count++] = i;
@@ -643,7 +643,7 @@ static f32 tm_dir_hue_rad(int group_rank, int sub_depth) {
     return tm_deg_to_rad(base_deg);
 }
 
-static void treemap_init_ramp4(mu_Color out[TREEMAP_COLOR_LUT_SIZE],
+static void treemap_init_ramp4(DrawColor out[TREEMAP_COLOR_LUT_SIZE],
                                const Oklab stops[4], f32 s1, f32 s2) {
     for (int index = 0; index < TREEMAP_COLOR_LUT_SIZE; ++index) {
         f32 position = (f32)index / (f32)(TREEMAP_COLOR_LUT_SIZE - 1);
@@ -838,7 +838,7 @@ static void format_relative_age(unsigned now_seconds, unsigned commit_seconds, c
  * mag_t in [0, 1] is relative changed-line magnitude; net_balance in [-1, +1]
  * is (added - deleted) / (added + deleted). Shared by treemap tiles and the
  * live ramp preview strip in the Options drawer. */
-static mu_Color tm_git_diff_modified_color(f32 mag_t, f32 net_balance, const TreemapLiveVisuals *opt) {
+static DrawColor tm_git_diff_modified_color(f32 mag_t, f32 net_balance, const TreemapLiveVisuals *opt) {
     f32 t = Clamp(0.0f, mag_t, 1.0f);
     f32 b = Clamp(-1.0f, net_balance, 1.0f);
     f32 intensity = (opt && opt->git_diff_intensity > 0.0f) ? opt->git_diff_intensity : 1.0f;
@@ -907,7 +907,7 @@ static void tm_effective_diff_counts(const ProjectView *v, int node_idx,
 }
 
 /* Rich, perceptually uniform Oklab/Oklch colors for file tiles. */
-static mu_Color tm_file_base_color(const TreemapCache *tm, const ProjectView *v, const ProjectTreeNode *n,
+static DrawColor tm_file_base_color(const TreemapCache *tm, const ProjectView *v, const ProjectTreeNode *n,
                                    const char *name, int node_idx, int color_mode) {
     treemap_init_palettes();
     f32 cboost = g_tm_opt.chroma_boost > 0.0f ? g_tm_opt.chroma_boost : 1.0f;
@@ -921,7 +921,7 @@ static mu_Color tm_file_base_color(const TreemapCache *tm, const ProjectView *v,
                     oklab__log2f(1.0f + (f32)v->git_max_commits);
         int bucket = Clamp(1, (int)(Clamp(0.0f, ratio, 1.0f) * (f32)(TREEMAP_COLOR_LUT_SIZE - 1) + 0.5f),
                            TREEMAP_COLOR_LUT_SIZE - 1);
-        mu_Color c = g_tm_palettes.heat_ramp[bucket];
+        DrawColor c = g_tm_palettes.heat_ramp[bucket];
         return (cboost != 1.0f) ? oklab_adjust(c, 0.0f, cboost) : c;
     }
 
@@ -939,7 +939,7 @@ static mu_Color tm_file_base_color(const TreemapCache *tm, const ProjectView *v,
         f32 freshness = 1.0f - (oklab__log2f(1.0f + age_hours) / oklab__log2f(1.0f + 24.0f * 365.0f));
         int bucket = Clamp(0, (int)(Clamp(0.0f, freshness, 1.0f) * (f32)(TREEMAP_COLOR_LUT_SIZE - 1) + 0.5f),
                            TREEMAP_COLOR_LUT_SIZE - 1);
-        mu_Color c = g_tm_palettes.recency_ramp[bucket];
+        DrawColor c = g_tm_palettes.recency_ramp[bucket];
         return (cboost != 1.0f) ? oklab_adjust(c, 0.0f, cboost) : c;
     }
 
@@ -974,7 +974,7 @@ static mu_Color tm_file_base_color(const TreemapCache *tm, const ProjectView *v,
             f32 C = Clamp(0.065f, (0.095f + 0.060f * mag_t) * cboost, 0.19f);
             return oklch_to_srgb(L, C, tm_deg_to_rad(hue), 255);
         }
-        mu_Color c = g_tm_palettes.git_diff_colors[status];
+        DrawColor c = g_tm_palettes.git_diff_colors[status];
         return (status != PROJECT_GIT_NONE && cboost != 1.0f) ? oklab_adjust(c, 0.0f, cboost) : c;
     }
 
@@ -986,7 +986,7 @@ static mu_Color tm_file_base_color(const TreemapCache *tm, const ProjectView *v,
         f32 ratio = oklab__log2f(1.0f + (f32)score) / oklab__log2f(1.0f + (f32)max_score);
         int bucket = Clamp(1, (int)(Clamp(0.0f, ratio, 1.0f) * (f32)(TREEMAP_COLOR_LUT_SIZE - 1) + 0.5f),
                            TREEMAP_COLOR_LUT_SIZE - 1);
-        mu_Color c = g_tm_palettes.coupling_ramp[bucket];
+        DrawColor c = g_tm_palettes.coupling_ramp[bucket];
         return (cboost != 1.0f) ? oklab_adjust(c, 0.0f, cboost) : c;
     }
 
@@ -1007,7 +1007,7 @@ static mu_Color tm_file_base_color(const TreemapCache *tm, const ProjectView *v,
         f32 ratio = oklab__log2f(1.0f + (f32)n->lint_total) / oklab__log2f(1.0f + (f32)scale_max);
         int bucket = Clamp(0, (int)(Clamp(0.0f, ratio, 1.0f) * (f32)(TREEMAP_COLOR_LUT_SIZE - 1) + 0.5f),
                            TREEMAP_COLOR_LUT_SIZE - 1);
-        mu_Color c = g_tm_palettes.lint_ramp[bucket];
+        DrawColor c = g_tm_palettes.lint_ramp[bucket];
         return (cboost != 1.0f) ? oklab_adjust(c, 0.0f, cboost) : c;
     }
 
@@ -1028,7 +1028,7 @@ static mu_Color tm_file_base_color(const TreemapCache *tm, const ProjectView *v,
         f32 hue = tm_dir_hue_rad(rank, clamped_depth);
         f32 L = Clamp(0.38f, 0.48f - (f32)clamped_depth * 0.018f, 0.54f);
         f32 C = Clamp(0.03f, (n->is_binary ? 0.055f : 0.112f) * cboost, 0.21f);
-        mu_Color color = oklch_to_srgb(L, C, hue, 255);
+        DrawColor color = oklch_to_srgb(L, C, hue, 255);
         g_tm_palettes.directory_color_cache[cache_slot] = (DirectoryColorSlot){
             .key = cache_key, .valid = 1, .color = color
         };
@@ -1056,7 +1056,7 @@ static mu_Color tm_file_base_color(const TreemapCache *tm, const ProjectView *v,
         return g_tm_palettes.filetype_color_cache[cache_slot].color;
     }
 
-    mu_Color resolved;
+    DrawColor resolved;
     int matched = 0;
     if (v && key[0]) {
         int rcnt = Clamp(0, v->hue_rule_count, PROJECT_HUE_RULES_MAX);
@@ -1084,9 +1084,9 @@ static mu_Color tm_file_base_color(const TreemapCache *tm, const ProjectView *v,
 }
 
 static void tm_dir_wrapper_colors(const TreemapCache *tm, const ProjectView *v, int node_idx, int depth, int color_mode, int is_hov,
-                                  mu_Color *out_body, mu_Color *out_hdr, mu_Color *out_border) {
+                                  DrawColor *out_body, DrawColor *out_hdr, DrawColor *out_border) {
     treemap_init_palettes();
-    mu_Color body, hdr, border;
+    DrawColor body, hdr, border;
     if (color_mode == COLOR_DIRECTORY) {
         int rank = (tm && node_idx >= 0 && node_idx < PROJECT_TREE_MAX) ? tm->dir_group_rank[node_idx] : 0;
         int sdep = (tm && node_idx >= 0 && node_idx < PROJECT_TREE_MAX) ? tm->dir_sub_depth[node_idx] : 0;
@@ -1106,7 +1106,7 @@ static void tm_dir_wrapper_colors(const TreemapCache *tm, const ProjectView *v, 
             int status = Clamp(0, (int)dir_status, PROJECT_GIT_CONFLICT);
             if (!g_tm_palettes.dir_git_ready[dep][status]) {
                 f32 d = (f32)dep;
-                mu_Color accent = g_tm_palettes.git_diff_colors[status];
+                DrawColor accent = g_tm_palettes.git_diff_colors[status];
                 g_tm_palettes.dir_git_body[dep][status] =
                     oklab_lerp(oklch_to_srgb(0.22f + d * 0.022f, 0.014f, tm_deg_to_rad(252.0f), 255), accent, 0.14f);
                 g_tm_palettes.dir_git_hdr[dep][status] =
@@ -1133,7 +1133,7 @@ static void tm_dir_wrapper_colors(const TreemapCache *tm, const ProjectView *v, 
         f32 ratio = oklab__log2f(1.0f + (f32)v->tree[node_idx].lint_total) / oklab__log2f(1.0f + (f32)(scale_max * 2u));
         int bucket = Clamp(0, (int)(Clamp(0.0f, ratio, 1.0f) * (f32)(TREEMAP_COLOR_LUT_SIZE - 1) + 0.5f),
                            TREEMAP_COLOR_LUT_SIZE - 1);
-        mu_Color accent = g_tm_palettes.lint_ramp[bucket];
+        DrawColor accent = g_tm_palettes.lint_ramp[bucket];
         body   = oklab_lerp(oklch_to_srgb(0.24f + d * 0.022f, 0.010f, tm_deg_to_rad(245.0f), 255), accent, 0.14f);
         hdr    = oklab_lerp(oklch_to_srgb(0.32f + d * 0.020f, 0.014f, tm_deg_to_rad(245.0f), 255), accent, 0.34f);
         border = oklab_lerp(oklch_to_srgb(0.46f + d * 0.018f, 0.018f, tm_deg_to_rad(245.0f), 255), accent, 0.55f);
@@ -1461,8 +1461,8 @@ static void tm_rebuild_layout(App *app, TreemapCache *tm, const ProjectView *v, 
     if (tm->font_px != fpx || tm->view != v) {
         tm->font_px = fpx;
         const char *ell = "\xe2\x80\xa6";
-        tm->ellipsis_w_reg  = ui_measure_text(app, (i32)(usize)FONT_REGULAR_TAG, ell, 3);
-        tm->ellipsis_w_bold = ui_measure_text(app, (i32)(usize)FONT_BOLD_TAG, ell, 3);
+        tm->ellipsis_w_reg  = ui_measure_text(app, FONT_REGULAR, ell, 3);
+        tm->ellipsis_w_bold = ui_measure_text(app, FONT_BOLD, ell, 3);
         for (int i = 0; i < n; ++i) tm->node_name_w[i] = -1.0f;
     }
 
@@ -1639,7 +1639,7 @@ static void tm_rebuild_layout(App *app, TreemapCache *tm, const ProjectView *v, 
                         sb_cstr(&hb, mtxt);
                     }
                 }
-                ui_fit_ellipsis(app, (i32)(usize)FONT_BOLD_TAG, full_hdr,
+                ui_fit_ellipsis(app, FONT_BOLD, full_hdr,
                                 w - 10.0f, -1.0f, tm->ellipsis_w_bold, 4,
                                 tm->tile_label[i], (i32)sizeof(tm->tile_label[i]));
             }
@@ -1656,7 +1656,7 @@ static void tm_rebuild_layout(App *app, TreemapCache *tm, const ProjectView *v, 
                     int nlen = (int)pn->name_len;
                     if (tm->node_name_w[ni] < 0.0f) {
                         tm->node_name_w[ni] = (app->host && app->host->measure_text)
-                                            ? app->host->measure_text((i32)(usize)FONT_REGULAR_TAG, fpx, name, nlen)
+                                            ? app->host->measure_text(FONT_REGULAR, fpx, name, nlen)
                                             : (f32)nlen * fpx * 0.55f;
                     }
                     f32 max_lw = w - 10.0f;
@@ -1664,7 +1664,7 @@ static void tm_rebuild_layout(App *app, TreemapCache *tm, const ProjectView *v, 
                         MemoryCopy(tm->tile_label[i], name, (usize)nlen);
                         tm->tile_label[i][nlen] = '\0';
                     } else {
-                        ui_fit_ellipsis(app, (i32)(usize)FONT_REGULAR_TAG, name,
+                        ui_fit_ellipsis(app, FONT_REGULAR, name,
                                         max_lw, tm->node_name_w[ni], tm->ellipsis_w_reg, 4,
                                         tm->tile_label[i], (i32)sizeof(tm->tile_label[i]));
                     }
@@ -1743,7 +1743,7 @@ static int tm_hit_test(const TreemapCache *tm, f32 mx, f32 my, int *out_header_h
 
 /* Two-pass renderer: Pass 1 submits ALL solid rectangles in one unbroken GL batch;
  * Pass 2 submits ALL clipped text labels (zero interleaved shader/scissor flushes). */
-static void tm_custom_draw(App *app, mu_Rect bounds, void *data) {
+static void tm_custom_draw(App *app, DrawRect bounds, void *data) {
     prof_begin("tm_custom_draw");
     TreemapCache *tm = (TreemapCache *)data;
     if (!tm || !tm->view) {
@@ -1783,9 +1783,9 @@ static void tm_custom_draw(App *app, mu_Rect bounds, void *data) {
         int is_hov = (t->node_index == tm->hover_node);
 
         if (pn->is_dir) {
-            mu_Color body   = tm->tile_fill[i];
-            mu_Color hdr    = tm->tile_hdr[i];
-            mu_Color border = tm->tile_border[i];
+            DrawColor body   = tm->tile_fill[i];
+            DrawColor hdr    = tm->tile_hdr[i];
+            DrawColor border = tm->tile_border[i];
             if (is_hov) {
                 hdr    = oklab_adjust(hdr, +0.08f, 1.25f);
                 border = oklab_adjust(border, +0.16f, 1.30f);
@@ -1799,13 +1799,13 @@ static void tm_custom_draw(App *app, mu_Rect bounds, void *data) {
                 app_rect(app, x + 1.0f, y + t->header_h, w - 2.0f, 1.0f, border);
             }
         } else {
-            mu_Color fill = tm->tile_fill[i];
-            if (is_sel) fill = oklab_lerp(fill, (mu_Color){72, 152, 246, 255}, 0.50f);
+            DrawColor fill = tm->tile_fill[i];
+            if (is_sel) fill = oklab_lerp(fill, (DrawColor){72, 152, 246, 255}, 0.50f);
             if (is_hov) fill = oklab_adjust(fill, +0.09f, 1.18f);
             app_rect(app, x, y, w, h, fill);
 
             if (is_sel || is_hov) {
-                mu_Color edge = is_sel ? oklab_lerp(fill, (mu_Color){220, 238, 255, 255}, 0.65f)
+                DrawColor edge = is_sel ? oklab_lerp(fill, (DrawColor){220, 238, 255, 255}, 0.65f)
                                        : oklab_adjust(fill, +0.24f, 1.10f);
                 app_rect(app, x, y, w, 1.0f, edge);
                 app_rect(app, x, y + h - 1.0f, w, 1.0f, edge);
@@ -1832,17 +1832,17 @@ static void tm_custom_draw(App *app, mu_Rect bounds, void *data) {
 
         if (pn->is_dir) {
             if (t->header_h >= 14.0f && tm->tile_label[i][0]) {
-                mu_Rect hclip = mu_rect((int)x + 4, (int)y + 1, Max(0, (int)w - 8), Max(0, (int)t->header_h - 1));
-                mu_Color hcol = is_hov ? (mu_Color){248, 250, 255, 255} : (mu_Color){222, 229, 240, 255};
+                DrawRect hclip = draw_rect((int)x + 4, (int)y + 1, Max(0, (int)w - 8), Max(0, (int)t->header_h - 1));
+                DrawColor hcol = is_hov ? (DrawColor){248, 250, 255, 255} : (DrawColor){222, 229, 240, 255};
                 app_text(app, x + 5.0f, y + 3.0f, hclip, hcol, UI_BOLD, "%s", tm->tile_label[i]);
             }
         } else if (h >= 22.0f && tm->tile_label[i][0]) {
-            mu_Rect tclip = mu_rect((int)x + 4, (int)y + 1, Max(0, (int)w - 8), Max(0, (int)h - 2));
+            DrawRect tclip = draw_rect((int)x + 4, (int)y + 1, Max(0, (int)w - 8), Max(0, (int)h - 2));
             f32 ty = h >= 26.0f ? y + 4.0f : y + 2.0f;
-            mu_Color fg = (is_sel || is_hov) ? (mu_Color){250, 252, 255, 255} : (mu_Color){236, 241, 248, 255};
+            DrawColor fg = (is_sel || is_hov) ? (DrawColor){250, 252, 255, 255} : (DrawColor){236, 241, 248, 255};
             app_text(app, x + 5.0f, ty, tclip, fg, 0, "%s", tm->tile_label[i]);
             if (h >= 40.0f && tm->tile_sub[i][0]) {
-                mu_Color sub = (is_sel || is_hov) ? (mu_Color){220, 234, 250, 255} : (mu_Color){192, 204, 220, 255};
+                DrawColor sub = (is_sel || is_hov) ? (DrawColor){220, 234, 250, 255} : (DrawColor){192, 204, 220, 255};
                 app_text(app, x + 5.0f, ty + 17.0f, tclip, sub, 0, "%s", tm->tile_sub[i]);
             }
         }
@@ -1878,7 +1878,7 @@ static void tm_header_toggle_btn(App *app, const char *key, const char *label,
     btn->padding = 6;
     btn->flags |= UI_RAISED;
     btn->background = active ? ACTIVE_BG : EDGE_BG;
-    if (active) btn->border = (mu_Color){84, 142, 216, 255};
+    if (active) btn->border = (DrawColor){84, 142, 216, 255};
     btn->color = LIGHT_FG;
     btn->tooltip = tip;
     if (locked) btn->flags |= UI_DISABLED;
@@ -2041,7 +2041,7 @@ static void tm_draw_hidden_bar(App *app, AppState *st, const ProjectView *v, int
         chip->padding = 6;
         chip->flags |= UI_RAISED;
         chip->background = EDGE_BG;
-        chip->color = is_dir ? (mu_Color){142, 196, 248, 255} : LIGHT_FG;
+        chip->color = is_dir ? (DrawColor){142, 196, 248, 255} : LIGHT_FG;
         ui_tooltip(app, chip, "Restore hidden %s %s", is_dir ? "folder" : "file", hname);
         if (locked) chip->flags |= UI_DISABLED;
         if (ui_clicked(app, chip)) remove_slot = i;
@@ -2547,7 +2547,7 @@ static PaneHeaderAction treemap_pane(App *app, AppState *st, const ProjectAPI *a
         summary->width = ui_text_size();
         summary->height = ui_px(24);
         summary->padding = 4;
-        summary->color = is_preview ? (mu_Color){145, 198, 252, 255} : MUTED_FG;
+        summary->color = is_preview ? (DrawColor){145, 198, 252, 255} : MUTED_FG;
         ui_tooltip(app, summary, "%d visible files totaling %s", tm->file_count, total_buf);
     }
 
@@ -2576,7 +2576,7 @@ static PaneHeaderAction treemap_pane(App *app, AppState *st, const ProjectAPI *a
     canvas->height = ui_fill();
     canvas->padding = 4;
     canvas->flags |= UI_DRAW_BACKGROUND | UI_INTERACTIVE;
-    canvas->background = (mu_Color){12, 15, 20, 255};
+    canvas->background = (DrawColor){12, 15, 20, 255};
     canvas->custom_draw = tm_custom_draw;
     canvas->draw_data = tm;
 

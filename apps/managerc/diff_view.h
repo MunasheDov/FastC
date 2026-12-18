@@ -33,16 +33,16 @@ typedef struct {
 
 static DiffLineIndex g_diff_idx;
 static int g_diff_palettes_ready;
-static mu_Color g_diff_bg_add;
-static mu_Color g_diff_bg_del;
-static mu_Color g_diff_bg_hunk;
-static mu_Color g_diff_bg_hdr;
-static mu_Color g_diff_bar_add;
-static mu_Color g_diff_bar_del;
-static mu_Color g_diff_bar_hunk;
-static mu_Color g_diff_fg_add;
-static mu_Color g_diff_fg_del;
-static mu_Color g_diff_fg_hunk;
+static DrawColor g_diff_bg_add;
+static DrawColor g_diff_bg_del;
+static DrawColor g_diff_bg_hunk;
+static DrawColor g_diff_bg_hdr;
+static DrawColor g_diff_bar_add;
+static DrawColor g_diff_bar_del;
+static DrawColor g_diff_bar_hunk;
+static DrawColor g_diff_fg_add;
+static DrawColor g_diff_fg_del;
+static DrawColor g_diff_fg_hunk;
 
 static void diff_init_colors(void) {
     if (g_diff_palettes_ready) return;
@@ -50,13 +50,13 @@ static void diff_init_colors(void) {
     g_diff_bg_add   = oklch_to_srgb(0.24f, 0.044f, tm_deg_to_rad(152.0f), 255);
     g_diff_bg_del   = oklch_to_srgb(0.24f, 0.052f, tm_deg_to_rad(26.0f), 255);
     g_diff_bg_hunk  = oklch_to_srgb(0.24f, 0.038f, tm_deg_to_rad(242.0f), 255);
-    g_diff_bg_hdr   = (mu_Color){28, 33, 42, 255};
+    g_diff_bg_hdr   = (DrawColor){28, 33, 42, 255};
     g_diff_bar_add  = oklch_to_srgb(0.56f, 0.135f, tm_deg_to_rad(152.0f), 255);
     g_diff_bar_del  = oklch_to_srgb(0.56f, 0.160f, tm_deg_to_rad(26.0f), 255);
     g_diff_bar_hunk = oklch_to_srgb(0.56f, 0.120f, tm_deg_to_rad(242.0f), 255);
-    g_diff_fg_add   = (mu_Color){166, 232, 184, 255};
-    g_diff_fg_del   = (mu_Color){246, 174, 170, 255};
-    g_diff_fg_hunk  = (mu_Color){152, 198, 248, 255};
+    g_diff_fg_add   = (DrawColor){166, 232, 184, 255};
+    g_diff_fg_del   = (DrawColor){246, 174, 170, 255};
+    g_diff_fg_hunk  = (DrawColor){152, 198, 248, 255};
 }
 
 static void diff_rebuild_index(const ProjectView *view) {
@@ -111,7 +111,7 @@ static void diff_rebuild_index(const ProjectView *view) {
     prof_end();
 }
 
-static void diff_custom_draw(App *app, mu_Rect bounds, void *data) {
+static void diff_custom_draw(App *app, DrawRect bounds, void *data) {
     prof_begin("diff_custom_draw");
     diff_init_colors();
     const DiffDrawContext *ctx = (const DiffDrawContext *)data;
@@ -149,11 +149,11 @@ static void diff_custom_draw(App *app, mu_Rect bounds, void *data) {
         text_pad_left = 8;
     }
     int text_y_off = Max(0, (DIFF_ROW_PITCH - (int)app->text.size) / 2);
-    mu_Rect no_clip = mu_rect(0, 0, 0, 0);
+    DrawRect no_clip = draw_rect(0, 0, 0, 0);
 
     if (gutter_w > 0) {
-        app_rect(app, (f32)bounds.x, (f32)bounds.y, (f32)gutter_w, (f32)bounds.h, (mu_Color){19, 23, 30, 255});
-        app_rect(app, (f32)(bounds.x + gutter_w - 1), (f32)bounds.y, 1.0f, (f32)bounds.h, (mu_Color){38, 45, 56, 255});
+        app_rect(app, (f32)bounds.x, (f32)bounds.y, (f32)gutter_w, (f32)bounds.h, (DrawColor){19, 23, 30, 255});
+        app_rect(app, (f32)(bounds.x + gutter_w - 1), (f32)bounds.y, 1.0f, (f32)bounds.h, (DrawColor){38, 45, 56, 255});
     }
 
     /* Pass 1: tinted row backgrounds and left accent stripes. */
@@ -161,13 +161,13 @@ static void diff_custom_draw(App *app, mu_Rect bounds, void *data) {
         u8 kind = g_diff_idx.line_kind[row];
         if (kind == 0) continue;
         f32 ry = (f32)(bounds.y + (row - first) * DIFF_ROW_PITCH);
-        mu_Color bg = kind == 1 ? g_diff_bg_add
+        DrawColor bg = kind == 1 ? g_diff_bg_add
                     : kind == 2 ? g_diff_bg_del
                     : kind == 3 ? g_diff_bg_hunk
                     : g_diff_bg_hdr;
         app_rect(app, (f32)(bounds.x + gutter_w), ry, (f32)Max(0, bounds.w - gutter_w), (f32)DIFF_ROW_PITCH, bg);
         if (kind == 1 || kind == 2 || kind == 3) {
-            mu_Color bar = kind == 1 ? g_diff_bar_add : (kind == 2 ? g_diff_bar_del : g_diff_bar_hunk);
+            DrawColor bar = kind == 1 ? g_diff_bar_add : (kind == 2 ? g_diff_bar_del : g_diff_bar_hunk);
             app_rect(app, (f32)(bounds.x + gutter_w), ry, 3.0f, (f32)DIFF_ROW_PITCH, bar);
         }
     }
@@ -204,11 +204,11 @@ static void diff_custom_draw(App *app, mu_Rect bounds, void *data) {
         expanded[out_len] = '\0';
 
         u8 kind = g_diff_idx.line_kind[row];
-        mu_Color fg = kind == 1 ? g_diff_fg_add
+        DrawColor fg = kind == 1 ? g_diff_fg_add
                     : kind == 2 ? g_diff_fg_del
                     : kind == 3 ? g_diff_fg_hunk
                     : kind == 4 ? LIGHT_FG
-                    : (mu_Color){194, 204, 218, 255};
+                    : (DrawColor){194, 204, 218, 255};
         app_text(app, (f32)(bounds.x + gutter_w + text_pad_left), ry, no_clip, fg, UI_MONO, "%s", expanded);
     }
     prof_end();
@@ -305,7 +305,7 @@ static PaneHeaderAction diff_view_pane(App *app, AppState *state, const ProjectA
         UIWidget *scope_btn = ui_button(app, key, state->diff_all_files ? "All changes" : "Selected file");
         style(scope_btn, scope_w, 24, 6, state->diff_all_files ? ACTIVE_BG : EDGE_BG);
         scope_btn->flags |= UI_RAISED;
-        if (state->diff_all_files) scope_btn->border = (mu_Color){84, 142, 216, 255};
+        if (state->diff_all_files) scope_btn->border = (DrawColor){84, 142, 216, 255};
         scope_btn->tooltip = state->diff_all_files
             ? "Showing all uncommitted repository changes\nClick to show only the selected file"
             : "Showing diff for the selected file\nClick to show all repository changes";
@@ -409,10 +409,10 @@ static PaneHeaderAction diff_view_pane(App *app, AppState *state, const ProjectA
             chip->flags |= UI_RAISED | UI_ELLIPSIS;
             chip->background = active_chip ? ACTIVE_BG : EDGE_BG;
             unsigned char st_code = view->tree[node_index].git_status;
-            chip->color = active_chip ? (mu_Color){244, 248, 255, 255}
-                        : st_code == PROJECT_GIT_ADDED ? (mu_Color){146, 224, 168, 255}
-                        : st_code == PROJECT_GIT_UNTRACKED ? (mu_Color){142, 196, 248, 255}
-                        : (mu_Color){242, 200, 132, 255};
+            chip->color = active_chip ? (DrawColor){244, 248, 255, 255}
+                        : st_code == PROJECT_GIT_ADDED ? (DrawColor){146, 224, 168, 255}
+                        : st_code == PROJECT_GIT_UNTRACKED ? (DrawColor){142, 196, 248, 255}
+                        : (DrawColor){242, 200, 132, 255};
             ui_tooltip(app, chip, "%s (%s)\nClick to inspect file diff", relpath, git_status_label(st_code));
             if (locked) chip->flags |= UI_DISABLED;
             if (ui_clicked(app, chip)) {

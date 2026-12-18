@@ -3,15 +3,15 @@
 #include "app_state.h"
 
 
-#define CHROME_BG (mu_Color){30,35,44,255}
-#define PANEL_BG  (mu_Color){22,26,33,255}
-#define SUNKEN_BG (mu_Color){14,17,22,255}
-#define SEAM_BG   (mu_Color){44,51,63,255}
-#define EDGE_BG   (mu_Color){42,49,61,255}
-#define ACTIVE_BG (mu_Color){44,96,166,255}
-#define MUTED_FG  (mu_Color){148,160,178,255}
-#define DIM_FG    (mu_Color){98,109,126,255}
-#define LIGHT_FG  (mu_Color){230,235,242,255}
+#define CHROME_BG (DrawColor){30,35,44,255}
+#define PANEL_BG  (DrawColor){22,26,33,255}
+#define SUNKEN_BG (DrawColor){14,17,22,255}
+#define SEAM_BG   (DrawColor){44,51,63,255}
+#define EDGE_BG   (DrawColor){42,49,61,255}
+#define ACTIVE_BG (DrawColor){44,96,166,255}
+#define MUTED_FG  (DrawColor){148,160,178,255}
+#define DIM_FG    (DrawColor){98,109,126,255}
+#define LIGHT_FG  (DrawColor){230,235,242,255}
 
 void setup(App *app, AppState *st) {
     (void)st;
@@ -21,7 +21,7 @@ void setup(App *app, AppState *st) {
     app->text.size = 14;
 }
 
-static void style(UIWidget *w, int width, int height, int pad, mu_Color bg) {
+static void style(UIWidget *w, int width, int height, int pad, DrawColor bg) {
     w->width = width ? ui_px((float)width) : ui_fill();
     w->height = height ? ui_px((float)height) : ui_fill();
     w->gap = 0;
@@ -41,7 +41,7 @@ static void band(App *app, const char *key, int height, int pad) {
 static int action(App *app, UIWidget *b, int width, int active, int disabled) {
     style(b, width, 24, 8, active ? ACTIVE_BG : EDGE_BG);
     b->flags |= UI_RAISED | UI_ELLIPSIS;
-    if (active) b->border = (mu_Color){84, 142, 216, 255};
+    if (active) b->border = (DrawColor){84, 142, 216, 255};
     if (disabled) {
         b->flags |= UI_DISABLED;
         b->color = DIM_FG;
@@ -49,15 +49,15 @@ static int action(App *app, UIWidget *b, int width, int active, int disabled) {
     return ui_clicked(app, b);
 }
 
-static void splitter_draw(App *app, mu_Rect b, void *data) {
+static void splitter_draw(App *app, DrawRect b, void *data) {
     int hot = *(int *)data;
     app_rect(app, (f32)b.x, (f32)b.y, (f32)b.w, (f32)b.h, PANEL_BG);
     int cx = b.x + b.w / 2;
-    mu_Color line = hot ? (mu_Color){82, 146, 224, 255} : SEAM_BG;
+    DrawColor line = hot ? (DrawColor){82, 146, 224, 255} : SEAM_BG;
     app_rect(app, (f32)cx, (f32)b.y, hot ? 2.0f : 1.0f, (f32)b.h, line);
     /* Subtle classic desktop grip dots at vertical center. */
     int mid_y = b.y + b.h / 2;
-    mu_Color dot = hot ? (mu_Color){164, 206, 250, 255} : (mu_Color){74, 84, 100, 255};
+    DrawColor dot = hot ? (DrawColor){164, 206, 250, 255} : (DrawColor){74, 84, 100, 255};
     for (int i = -2; i <= 2; ++i) {
         app_rect(app, (f32)(cx - 1), (f32)(mid_y + i * 5), 2.0f, 2.0f, dot);
     }
@@ -123,11 +123,11 @@ static Thumb scroll(App *app, AppState *st, int id, int right, int y, int view,
 static void scrollbar(App *app, Thumb t) {
     UIWidget *track = ui_column(app, "track");
     style(track, Bar, 0, 2, SUNKEN_BG);
-    track->border = (mu_Color){ 34, 40, 50, 255 };
+    track->border = (DrawColor){ 34, 40, 50, 255 };
     ui_begin(app, track);
     if (t.top) ui_column(app, "before")->height = ui_px((f32)t.top);
     UIWidget *thumb = ui_column(app, "thumb");
-    style(thumb, 0, Max(16, t.size - 4), 0, t.hot ? (mu_Color){ 108, 122, 144, 255 } : (mu_Color){ 68, 78, 94, 255 });
+    style(thumb, 0, Max(16, t.size - 4), 0, t.hot ? (DrawColor){ 108, 122, 144, 255 } : (DrawColor){ 68, 78, 94, 255 });
     thumb->radius = 3.5f;
     ui_end(app);
 }
@@ -239,11 +239,11 @@ static void files(App *app, AppState *st, const ProjectAPI *api,
         UIWidget *b = ui_button(app, path, "%s %s", folder ? "\xe2\x96\xb8" : "  ", name);
         style(b, 0, 24, 6, PANEL_BG);
         b->flags |= UI_ELLIPSIS | UI_ALIGN_LEFT;
-        if (folder) b->color = (mu_Color){142, 196, 248, 255};
-        if (i == st->cursor) b->background = (mu_Color){34, 40, 51, 255};
+        if (folder) b->color = (DrawColor){142, 196, 248, 255};
+        if (i == st->cursor) b->background = (DrawColor){34, 40, 51, 255};
         if (selected) {
             b->background = ACTIVE_BG;
-            b->color = (mu_Color){244, 248, 255, 255};
+            b->color = (DrawColor){244, 248, 255, 255};
         }
         if (locked) b->flags |= UI_DISABLED;
         if (ui_clicked(app, b) || (activate && i == st->cursor && (folder || !pressed(app, KEY_RIGHT)))) {
@@ -669,7 +669,7 @@ static void draw_footer_bar(App *app, const ProjectView *v) {
         rec_badge->height = ui_px(24);
         rec_badge->padding = 6;
         rec_badge->flags |= UI_BOLD;
-        rec_badge->color = (mu_Color){248, 134, 140, 255};
+        rec_badge->color = (DrawColor){248, 134, 140, 255};
         ui_tooltip(app, rec_badge, "Recording %s (%u frames)", rs->output_path, rs->frames_captured);
     }
     UIWidget *status = ui_label(app, "status", " %s",

@@ -213,7 +213,7 @@ static void ctl_write_widget_dump(OutBuf *out) {
     int total = fastc_widget_count(&g_rt.app);
     int count = 0;
     for (int i = 0; i < total; i++) {
-        mu_Rect clip;
+        DrawRect clip;
         u32 flags = 0;
         if (fastc_widget_at(&g_rt.app, i, NULL, NULL, NULL, &clip, &flags) &&
             (flags & UI_INTERACTIVE) && clip.w > 0 && clip.h > 0) count++;
@@ -221,7 +221,7 @@ static void ctl_write_widget_dump(OutBuf *out) {
     out_fmt(out, "OK widgets=%d\n", count);
     for (int i = 0; i < total; i++) {
         const char *name = NULL, *label = NULL;
-        mu_Rect rect, clip;
+        DrawRect rect, clip;
         u32 flags = 0;
         if (!fastc_widget_at(&g_rt.app, i, &name, &label, &rect, &clip, &flags)) continue;
         if (!(flags & UI_INTERACTIVE) || clip.w <= 0 || clip.h <= 0) continue;
@@ -257,11 +257,11 @@ static void ctl_write_layout_dump(OutBuf *out, const DrawStream *ds, int mode) {
         for (u32 i = 0; i < ds->cmd_count; ++i) {
             const DrawCmd *cmd = &ds->cmds[i];
             if (cmd->type == DRAW_CMD_CLIP && mode == 0) {
-                mu_Rect r = cmd->u.clip.rect;
+                DrawRect r = cmd->u.clip.rect;
                 out_fmt(out, "CLIP %d %d %d %d\n", r.x, r.y, r.w, r.h);
             } else if (cmd->type == DRAW_CMD_RECT && (mode == 0 || mode == 2)) {
-                mu_Rect r = cmd->u.rect.rect;
-                mu_Color c = cmd->u.rect.color;
+                DrawRect r = cmd->u.rect.rect;
+                DrawColor c = cmd->u.rect.color;
                 out_fmt(out, "RECT %d %d %d %d rgba=%u,%u,%u,%u\n", r.x, r.y, r.w, r.h, c.r, c.g, c.b, c.a);
             } else if (cmd->type == DRAW_CMD_TEXT && (mode == 0 || mode == 1)) {
                 out_fmt(out, "TEXT %d %d font=%d \"%s\"\n",
@@ -362,7 +362,7 @@ static void ctl_write_layout_audit(OutBuf *out, const DrawStream *stream) {
     int total_widgets = fastc_widget_count(&g_rt.app);
     for (int i = 0; i < total_widgets; ++i) {
         const char *name = NULL;
-        mu_Rect rect, clip;
+        DrawRect rect, clip;
         u32 flags = 0;
         if (!fastc_widget_at(&g_rt.app, i, &name, NULL, &rect, &clip, &flags)) continue;
         if (!(flags & UI_INTERACTIVE) || clip.w <= 0 || clip.h <= 0) continue;
@@ -381,21 +381,21 @@ static void ctl_write_layout_audit(OutBuf *out, const DrawStream *stream) {
     AuditOpaqueBox *opaques = scratch_push_array_zero(sc.arena, AuditOpaqueBox, max_boxes);
     int box_count = 0;
     int opaque_count = 0;
-    mu_Rect viewport_rect = mu_rect(0, 0, viewport_w, viewport_h);
-    mu_Rect active_clip = viewport_rect;
+    DrawRect viewport_rect = draw_rect(0, 0, viewport_w, viewport_h);
+    DrawRect active_clip = viewport_rect;
 
     if (stream && boxes && opaques) {
         for (u32 i = 0; i < stream->cmd_count; ++i) {
             const DrawCmd *cmd = &stream->cmds[i];
             if (cmd->type == DRAW_CMD_CLIP) {
-                mu_Rect r = cmd->u.clip.rect;
+                DrawRect r = cmd->u.clip.rect;
                 if (r.w >= DRAW_STREAM_UNCLIPPED || r.h >= DRAW_STREAM_UNCLIPPED) {
                     active_clip = viewport_rect;
                 } else {
                     active_clip = ds__rect_intersect(r, viewport_rect);
                 }
             } else if (cmd->type == DRAW_CMD_RECT || cmd->type == DRAW_CMD_SDF) {
-                mu_Rect opaque = mu_rect(0, 0, 0, 0);
+                DrawRect opaque = draw_rect(0, 0, 0, 0);
                 int is_opaque = 0;
                 if (cmd->type == DRAW_CMD_RECT && cmd->u.rect.color.a >= 200) {
                     opaque = ds__rect_intersect(cmd->u.rect.rect, active_clip);
@@ -403,7 +403,7 @@ static void ctl_write_layout_audit(OutBuf *out, const DrawStream *stream) {
                 } else if (cmd->type == DRAW_CMD_SDF && cmd->u.sdf.rect.border <= 0.0f &&
                            cmd->u.sdf.rect.colors[0].a >= 200 && cmd->u.sdf.rect.colors[1].a >= 200 &&
                            cmd->u.sdf.rect.colors[2].a >= 200 && cmd->u.sdf.rect.colors[3].a >= 200) {
-                    mu_Rect sdf_r = mu_rect((int)cmd->u.sdf.rect.x, (int)cmd->u.sdf.rect.y,
+                    DrawRect sdf_r = draw_rect((int)cmd->u.sdf.rect.x, (int)cmd->u.sdf.rect.y,
                                             (int)cmd->u.sdf.rect.w, (int)cmd->u.sdf.rect.h);
                     opaque = ds__rect_intersect(sdf_r, active_clip);
                     is_opaque = (opaque.w > 0 && opaque.h > 0);
@@ -432,8 +432,8 @@ static void ctl_write_layout_audit(OutBuf *out, const DrawStream *stream) {
                 if (text_w < 1) text_w = 1;
                 if (text_h < 1) text_h = 1;
                 if (glyph_h < text_h) glyph_h = text_h;
-                mu_Rect raw = mu_rect(cmd->u.text.pos.x, cmd->u.text.pos.y, text_w, text_h);
-                mu_Rect vis = ds__rect_intersect(raw, active_clip);
+                DrawRect raw = draw_rect(cmd->u.text.pos.x, cmd->u.text.pos.y, text_w, text_h);
+                DrawRect vis = ds__rect_intersect(raw, active_clip);
                 if (vis.w <= 0 || vis.h <= 0) continue;
 
                 /* Flag text that starts outside the viewport without an explicit interior clip. */

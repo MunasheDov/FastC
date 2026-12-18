@@ -277,7 +277,7 @@ static int g_src_last_digits[PANE_MAX];
    Pass 1 emits gutter + separator + selection rects in one unbroken quad batch;
    Pass 2 emits all line numbers + syntax-colored mono spans under one shared
    pane clip so backend_x11_gl batches the entire code viewport into one draw call. */
-static void source_custom_draw(App *app, mu_Rect bounds, void *data) {
+static void source_custom_draw(App *app, DrawRect bounds, void *data) {
     prof_begin("source_rows");
     const SourceDrawCtx *d = (const SourceDrawCtx *)data;
     if (!d || !d->view || bounds.w <= 0 || bounds.h <= 0) {
@@ -287,8 +287,8 @@ static void source_custom_draw(App *app, mu_Rect bounds, void *data) {
 
     app_rect(app, (f32)bounds.x, (f32)bounds.y, (f32)bounds.w, (f32)bounds.h, SUNKEN_BG);
     if (d->gutter > 0) {
-        app_rect(app, (f32)bounds.x, (f32)bounds.y, (f32)d->gutter, (f32)bounds.h, (mu_Color){18, 22, 29, 255});
-        app_rect(app, (f32)(bounds.x + d->gutter - 1), (f32)bounds.y, 1.0f, (f32)bounds.h, (mu_Color){38, 45, 56, 255});
+        app_rect(app, (f32)bounds.x, (f32)bounds.y, (f32)d->gutter, (f32)bounds.h, (DrawColor){18, 22, 29, 255});
+        app_rect(app, (f32)(bounds.x + d->gutter - 1), (f32)bounds.y, 1.0f, (f32)bounds.h, (DrawColor){38, 45, 56, 255});
     }
     if (d->total <= 0) {
         prof_end();
@@ -299,7 +299,7 @@ static void source_custom_draw(App *app, mu_Rect bounds, void *data) {
     int th = (int)app->text.size;
     int y_text_off = Max(0, (Pitch - th) / 2);
     int text_origin_x = bounds.x + d->gutter + d->text_pad;
-    mu_Rect no_clip = mu_rect(0, 0, 0, 0); /* inherit widget bounds clip */
+    DrawRect no_clip = draw_rect(0, 0, 0, 0); /* inherit widget bounds clip */
 
     /* Pass 1: selection highlight rects (if any selection exists). */
     if (d->lo < d->hi) {
@@ -375,7 +375,7 @@ static void source_custom_draw(App *app, mu_Rect bounds, void *data) {
             int blen = bpos[run_end] - bpos[c];
             if (blen > 0) {
                 f32 tx = (f32)(text_origin_x + (int)((f32)c * d->cell));
-                mu_Color col = sel ? (mu_Color){244, 248, 255, 255} : tok_color(kind);
+                DrawColor col = sel ? (DrawColor){244, 248, 255, 255} : tok_color(kind);
                 app_text(app, tx, ry, no_clip, col, UI_MONO, "%.*s", blen, text + bpos[c]);
             }
             c = run_end;

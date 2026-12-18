@@ -171,7 +171,7 @@ static void table_compute_columns(int content_width, int *out_file_w, int *out_s
     *out_file_w = Max(80, content_width - fixed);
 }
 
-static void table_custom_draw(App *app, mu_Rect bounds, void *data) {
+static void table_custom_draw(App *app, DrawRect bounds, void *data) {
     prof_begin("table_custom_draw");
     const TableDrawContext *ctx = (const TableDrawContext *)data;
     if (!ctx || !ctx->view || bounds.w <= 0 || bounds.h <= 0) {
@@ -191,9 +191,9 @@ static void table_custom_draw(App *app, mu_Rect bounds, void *data) {
     int first = Clamp(0, ctx->first_row, Max(0, ctx->row_count - 1));
     int last = Min(ctx->row_count, first + visible);
     int text_y_off = Max(0, (TABLE_ROW_PITCH - (int)app->text.size) / 2);
-    mu_Color zebra_bg = (mu_Color){18, 22, 28, 255};
-    mu_Color hover_bg = (mu_Color){32, 39, 50, 255};
-    mu_Color bar_col  = oklch_to_srgb(0.32f, 0.062f, tm_deg_to_rad(242.0f), 255);
+    DrawColor zebra_bg = (DrawColor){18, 22, 28, 255};
+    DrawColor hover_bg = (DrawColor){32, 39, 50, 255};
+    DrawColor bar_col  = oklch_to_srgb(0.32f, 0.062f, tm_deg_to_rad(242.0f), 255);
 
     int col_x[TABLE_COL_COUNT];
     int col_w[TABLE_COL_COUNT];
@@ -235,16 +235,16 @@ static void table_custom_draw(App *app, mu_Rect bounds, void *data) {
         const ProjectTreeNode *node = &view->tree[node_index];
         f32 ry = (f32)(bounds.y + (row - first) * TABLE_ROW_PITCH + text_y_off);
         int selected = (node_index == ctx->selected_node);
-        mu_Color fg = selected ? (mu_Color){246, 250, 255, 255} : LIGHT_FG;
-        mu_Color num_fg = selected ? (mu_Color){236, 244, 255, 255} : MUTED_FG;
+        DrawColor fg = selected ? (DrawColor){246, 250, 255, 255} : LIGHT_FG;
+        DrawColor num_fg = selected ? (DrawColor){236, 244, 255, 255} : MUTED_FG;
 
         const char *relpath = g_table_cache.path_pool + g_table_cache.path_offset[node_index];
-        mu_Rect fclip = mu_rect(col_x[0] + 6, (int)ry - 2, Max(0, col_w[0] - 12), TABLE_ROW_PITCH);
+        DrawRect fclip = draw_rect(col_x[0] + 6, (int)ry - 2, Max(0, col_w[0] - 12), TABLE_ROW_PITCH);
         app_text(app, (f32)(col_x[0] + 8), ry, fclip, fg, 0, "%s", relpath);
 
         for (int col = 1; col < ctx->show_cols; ++col) {
-            mu_Rect cclip = mu_rect(col_x[col] + 2, (int)ry - 2, Max(0, col_w[col] - 4), TABLE_ROW_PITCH);
-            mu_Color ccol = (col == ctx->sort_col) ? fg : num_fg;
+            DrawRect cclip = draw_rect(col_x[col] + 2, (int)ry - 2, Max(0, col_w[col] - 4), TABLE_ROW_PITCH);
+            DrawColor ccol = (col == ctx->sort_col) ? fg : num_fg;
             char cell_text[32];
             if (col == TABLE_COL_BYTES) {
                 tm_format_metric(node->bytes, METRIC_BYTES, cell_text, sizeof(cell_text));
@@ -258,9 +258,9 @@ static void table_custom_draw(App *app, mu_Rect bounds, void *data) {
                     StrBuf sb = sb_from_buf(cell_text, sizeof(cell_text));
                     sb_cstr(&sb, label);
                     if (!selected) {
-                        ccol = node->git_status == PROJECT_GIT_ADDED ? (mu_Color){146, 224, 168, 255}
-                             : node->git_status == PROJECT_GIT_UNTRACKED ? (mu_Color){142, 196, 248, 255}
-                             : (mu_Color){242, 200, 132, 255};
+                        ccol = node->git_status == PROJECT_GIT_ADDED ? (DrawColor){146, 224, 168, 255}
+                             : node->git_status == PROJECT_GIT_UNTRACKED ? (DrawColor){142, 196, 248, 255}
+                             : (DrawColor){242, 200, 132, 255};
                     }
                 }
             } else {
@@ -339,7 +339,7 @@ static PaneHeaderAction table_view_pane(App *app, AppState *state, const Project
             ? ui_button(app, ckey, " %s %s", TABLE_COL_LABELS[col], sort_desc ? "\xe2\x96\xbe" : "\xe2\x96\xb4")
             : ui_button(app, ckey, " %s", TABLE_COL_LABELS[col]);
         style(btn, col == 0 ? file_w : TABLE_COL_WIDTHS[col], TABLE_HEADER_H, 4,
-              active ? (mu_Color){38, 46, 58, 255} : CHROME_BG);
+              active ? (DrawColor){38, 46, 58, 255} : CHROME_BG);
         btn->flags |= UI_ALIGN_LEFT;
         if (active) btn->flags |= UI_BOLD;
         btn->color = active ? LIGHT_FG : MUTED_FG;

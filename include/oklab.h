@@ -114,7 +114,7 @@ static inline u8 oklab__to_u8(f32 v) {
     return (u8)s;
 }
 
-static inline Oklab oklab_from_srgb(mu_Color c) {
+static inline Oklab oklab_from_srgb(DrawColor c) {
     f32 lr = oklab__srgb_to_lin((f32)c.r * (1.0f / 255.0f));
     f32 lg = oklab__srgb_to_lin((f32)c.g * (1.0f / 255.0f));
     f32 lb = oklab__srgb_to_lin((f32)c.b * (1.0f / 255.0f));
@@ -128,7 +128,7 @@ static inline Oklab oklab_from_srgb(mu_Color c) {
     };
 }
 
-static inline mu_Color oklab_to_srgb(Oklab lab, u8 alpha) {
+static inline DrawColor oklab_to_srgb(Oklab lab, u8 alpha) {
     f32 l_ = lab.L + 0.3963377774f * lab.a + 0.2158037573f * lab.b;
     f32 m_ = lab.L - 0.1055613458f * lab.a - 0.0638541728f * lab.b;
     f32 s_ = lab.L - 0.0894841775f * lab.a - 1.2914855480f * lab.b;
@@ -138,10 +138,10 @@ static inline mu_Color oklab_to_srgb(Oklab lab, u8 alpha) {
     f32 lr = +4.0767416621f * l - 3.3077115913f * m + 0.2309699292f * s;
     f32 lg = -1.2684380046f * l + 2.6097574011f * m - 0.3413193965f * s;
     f32 lb = -0.0041960863f * l - 0.7034186147f * m + 1.7076147010f * s;
-    return (mu_Color){ oklab__to_u8(lr), oklab__to_u8(lg), oklab__to_u8(lb), alpha };
+    return (DrawColor){ oklab__to_u8(lr), oklab__to_u8(lg), oklab__to_u8(lb), alpha };
 }
 
-static inline mu_Color oklab_lerp(mu_Color c0, mu_Color c1, f32 t) {
+static inline DrawColor oklab_lerp(DrawColor c0, DrawColor c1, f32 t) {
     if (t <= 0.0f) return c0;
     if (t >= 1.0f) return c1;
     Oklab a = oklab_from_srgb(c0);
@@ -155,7 +155,7 @@ static inline mu_Color oklab_lerp(mu_Color c0, mu_Color c1, f32 t) {
     return oklab_to_srgb(m, alpha);
 }
 
-static inline mu_Color oklab_adjust(mu_Color c, f32 delta_L, f32 chroma_scale) {
+static inline DrawColor oklab_adjust(DrawColor c, f32 delta_L, f32 chroma_scale) {
     Oklab lab = oklab_from_srgb(c);
     lab.L = Clamp(0.0f, lab.L + delta_L, 1.0f);
     lab.a *= chroma_scale;
@@ -169,7 +169,7 @@ static inline Oklab oklab_from_lch(f32 L, f32 C, f32 hue_rad) {
     return (Oklab){ .L = L, .a = C * ch, .b = C * sh };
 }
 
-static inline mu_Color oklch_to_srgb(f32 L, f32 C, f32 hue_rad, u8 alpha) {
+static inline DrawColor oklch_to_srgb(f32 L, f32 C, f32 hue_rad, u8 alpha) {
     return oklab_to_srgb(oklab_from_lch(L, C, hue_rad), alpha);
 }
 

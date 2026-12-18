@@ -12,14 +12,15 @@
 
 #define PLATFORM_PLUGIN_API_VERSION 1
 
-/* Font tags passed to mu_draw_text() and (S32)(usize)font to host->measure_text() */
-#define FONT_REGULAR_TAG ((mu_Font)(usize)0)
-#define FONT_BOLD_TAG    ((mu_Font)(usize)1)
-#define FONT_SMALL_TAG   ((mu_Font)(usize)2)
-#define FONT_LARGE_TAG   ((mu_Font)(usize)3)
-#define FONT_TITLE_TAG   ((mu_Font)(usize)4)
-#define FONT_MONO_ID     5
-#define FONT_MONO_TAG    ((mu_Font)(usize)FONT_MONO_ID)
+/* Font slot IDs passed to DrawStream and host->measure_text(). */
+enum {
+    FONT_REGULAR = 0,
+    FONT_BOLD    = 1,
+    FONT_SMALL   = 2,
+    FONT_LARGE   = 3,
+    FONT_TITLE   = 4,
+    FONT_MONO    = 5,
+};
 #define FONT_MONO_ADVANCE 0.625f /* 10 px at 16 px */
 
 #define HOST_AUDIO_SAMPLE_RATE 48000

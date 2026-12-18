@@ -14,18 +14,18 @@ int main(void) {
     draw_stream_init(ds);
     /* More clip resets than the clip stack can hold: these are renderer states,
        not stack pushes. Include empty text before later sibling panels. */
-    const mu_SDFRect sdf = {
+    const DrawSDFRect sdf = {
         -2.5f, 8.25f, 48.5f, 32.75f,
         {{1, 2, 3, 255}, {4, 5, 6, 128}, {7, 8, 9, 64}, {10, 11, 12, 0}},
         {1, 2.5f, 3, 4}, 1.25f, 0.5f
     };
     for (int i = 0; i < 40; ++i) {
-        draw_stream_clip_raw(ds, mu_rect(10, 10, 20, 20));
-        draw_stream_text_raw(ds, 0, mu_vec2(12, 12), mu_color(255, 255, 255, 255), "", 0);
+        draw_stream_clip_raw(ds, draw_rect(10, 10, 20, 20));
+        draw_stream_text_raw(ds, 0, draw_vec2(12, 12), draw_color(255, 255, 255, 255), "", 0);
         draw_stream_sdf_raw(ds, sdf);
-        draw_stream_clip_raw(ds, mu_rect(0, 0, DRAW_STREAM_UNCLIPPED, DRAW_STREAM_UNCLIPPED));
-        draw_stream_rect_raw(ds, mu_rect(200, 100, 80, 60), mu_color(1, 2, 3, 255));
-        draw_stream_icon_raw(ds, UI_ICON_CHECK, mu_rect(210, 110, 16, 16), mu_color(4, 5, 6, 255));
+        draw_stream_clip_raw(ds, draw_rect(0, 0, DRAW_STREAM_UNCLIPPED, DRAW_STREAM_UNCLIPPED));
+        draw_stream_rect_raw(ds, draw_rect(200, 100, 80, 60), draw_color(1, 2, 3, 255));
+        draw_stream_icon_raw(ds, UI_ICON_CHECK, draw_rect(210, 110, 16, 16), draw_color(4, 5, 6, 255));
     }
     FrameOutput out = {0};
     out.window_title = "odd"; /* Also exercise unaligned wire records. */
@@ -69,7 +69,7 @@ int main(void) {
     /* Exceed the legacy 256 KiB MU_COMMANDLIST_SIZE cap (4500 SDFs > 360 KiB). */
     draw_stream_reset(ds);
     for (int i = 0; i < 4500; ++i) {
-        mu_SDFRect r = sdf;
+        DrawSDFRect r = sdf;
         r.x = (float)i;
         draw_stream_sdf_raw(ds, r);
     }

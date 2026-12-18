@@ -48,7 +48,7 @@ void backend_pump_events(void) {
 
 int backend_event_fd(void) { return -1; }
 
-static unsigned int pack_rgba(mu_Color c) {
+static unsigned int pack_rgba(DrawColor c) {
     return ((unsigned int)c.r) | ((unsigned int)c.g << 8) |
            ((unsigned int)c.b << 16) | ((unsigned int)c.a << 24);
 }

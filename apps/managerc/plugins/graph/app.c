@@ -92,7 +92,7 @@ static int graph_is_hidden_in_treemap(const ProjectView *view, const char *serie
 }
 
 /* Unified single-hue Oklab ramp with rising lightness/chroma and subtle hue shift. */
-static mu_Color graph_band_color(int band_index, int band_count, int is_dep) {
+static DrawColor graph_band_color(int band_index, int band_count, int is_dep) {
     f32 t = band_count > 1 ? (f32)band_index / (f32)(band_count - 1) : 1.0f;
     t = Clamp(0.0f, t, 1.0f);
     f32 l = 0.34f + 0.42f * t;
@@ -102,7 +102,7 @@ static mu_Color graph_band_color(int band_index, int band_count, int is_dep) {
 }
 
 /* Layer color for stacked proportional hill graph: cohesive oceanic-slate ladder. */
-static mu_Color graph_layer_color(int layer_idx, int layer_count, int is_dep, int is_edge) {
+static DrawColor graph_layer_color(int layer_idx, int layer_count, int is_dep, int is_edge) {
     f32 t = layer_count > 1 ? (f32)layer_idx / (f32)(layer_count - 1) : 0.0f;
     t = Clamp(0.0f, t, 1.0f);
     if (!is_dep) {
@@ -342,12 +342,12 @@ static f32 graph_sample_value(const GraphDrawData *ctx, const GraphStrip *strip,
 }
 
 /* Draw single full-height stacked proportional hill graph (Own code layered with libraries). */
-static void graph_draw_layered(App *app, mu_Rect bounds, const GraphDrawData *ctx) {
-    mu_Color axis_col  = (mu_Color){54, 64, 80, 255};
-    mu_Color grid_col  = (mu_Color){24, 30, 40, 255};
-    mu_Color muted_fg  = (mu_Color){148, 160, 178, 255};
-    mu_Color dim_fg    = (mu_Color){106, 118, 136, 255};
-    mu_Color light_fg  = (mu_Color){232, 238, 246, 255};
+static void graph_draw_layered(App *app, DrawRect bounds, const GraphDrawData *ctx) {
+    DrawColor axis_col  = (DrawColor){54, 64, 80, 255};
+    DrawColor grid_col  = (DrawColor){24, 30, 40, 255};
+    DrawColor muted_fg  = (DrawColor){148, 160, 178, 255};
+    DrawColor dim_fg    = (DrawColor){106, 118, 136, 255};
+    DrawColor light_fg  = (DrawColor){232, 238, 246, 255};
 
     int pad_left = 54;
     int right_label_w = bounds.w >= 480 ? Clamp(140, bounds.w / 4, 196) : 0;
@@ -363,8 +363,8 @@ static void graph_draw_layered(App *app, mu_Rect bounds, const GraphDrawData *ct
     if (lc <= 0) return;
 
     u32 max_y = Max(1u, ctx->layered_max_lines);
-    mu_Color fill_col[GRAPH_MAX_LAYERS];
-    mu_Color edge_col[GRAPH_MAX_LAYERS];
+    DrawColor fill_col[GRAPH_MAX_LAYERS];
+    DrawColor edge_col[GRAPH_MAX_LAYERS];
     int own_n = 0, dep_n = 0;
     for (int l = 0; l < lc; ++l) {
         if (ctx->layers[l].is_dep) dep_n++;
@@ -425,7 +425,7 @@ static void graph_draw_layered(App *app, mu_Rect bounds, const GraphDrawData *ct
     if (ctx->hovered_point >= 0 && ctx->hovered_point < ctx->point_count) {
         f32 hx_frac = graph_point_x_fraction(ctx, ctx->hovered_point);
         f32 hx = (f32)plot_x + hx_frac * (f32)Max(1, plot_w - 1);
-        app_rect(app, hx, (f32)plot_y, 1.0f, (f32)plot_h, (mu_Color){242, 248, 255, 200});
+        app_rect(app, hx, (f32)plot_y, 1.0f, (f32)plot_h, (DrawColor){242, 248, 255, 200});
     }
 
     /* Pass 2: Y-axis ticks, X-axis endpoints, and collision-free direct right-edge layer labels. */
@@ -453,7 +453,7 @@ static void graph_draw_layered(App *app, mu_Rect bounds, const GraphDrawData *ct
     }
     int xy = plot_y + plot_h + 5;
     app_text(app, (f32)plot_x, (f32)xy, bounds, dim_fg, UI_MONO, "%s", x_start);
-    f32 end_w = ui_measure_text(app, (i32)(usize)FONT_MONO_TAG, x_end, -1);
+    f32 end_w = ui_measure_text(app, FONT_MONO, x_end, -1);
     app_text(app, (f32)(plot_x + plot_w) - end_w, (f32)xy, bounds, dim_fg, UI_MONO, "%s", x_end);
 
     /* Direct right-edge layer labels (push apart vertically so labels never overlap). */
@@ -512,24 +512,24 @@ static void graph_draw_layered(App *app, mu_Rect bounds, const GraphDrawData *ct
             sb_cstr(&sb, val_s);
             ui_fit_ellipsis(app, 0, full, (f32)(right_label_w - 14), -1.0f, 0.0f, 0, fitted, (int)sizeof(fitted));
             app_rect(app, (f32)lx, (f32)(lbl_y[i] + 4), 8.0f, 8.0f, edge_col[l]);
-            mu_Color col = ctx->layers[l].is_dep ? muted_fg : light_fg;
+            DrawColor col = ctx->layers[l].is_dep ? muted_fg : light_fg;
             app_text(app, (f32)(lx + 12), (f32)lbl_y[i], bounds, col,
                      ctx->layers[l].is_dep ? 0 : UI_BOLD, "%s", fitted);
         }
     }
 }
 
-static void graph_draw_canvas(App *app, mu_Rect bounds, void *data) {
+static void graph_draw_canvas(App *app, DrawRect bounds, void *data) {
     const GraphDrawData *ctx = (const GraphDrawData *)data;
     if (!ctx || bounds.w < 60 || bounds.h < 40) return;
 
-    mu_Color well_bg   = (mu_Color){14, 17, 22, 255};
-    mu_Color strip_bg  = (mu_Color){18, 22, 29, 255};
-    mu_Color strip_hov = (mu_Color){24, 30, 40, 255};
-    mu_Color hair_col  = (mu_Color){34, 41, 53, 255};
-    mu_Color muted_fg  = (mu_Color){148, 160, 178, 255};
-    mu_Color dim_fg    = (mu_Color){98, 110, 128, 255};
-    mu_Color light_fg  = (mu_Color){228, 234, 242, 255};
+    DrawColor well_bg   = (DrawColor){14, 17, 22, 255};
+    DrawColor strip_bg  = (DrawColor){18, 22, 29, 255};
+    DrawColor strip_hov = (DrawColor){24, 30, 40, 255};
+    DrawColor hair_col  = (DrawColor){34, 41, 53, 255};
+    DrawColor muted_fg  = (DrawColor){148, 160, 178, 255};
+    DrawColor dim_fg    = (DrawColor){98, 110, 128, 255};
+    DrawColor light_fg  = (DrawColor){228, 234, 242, 255};
 
     app_rect(app, (f32)bounds.x, (f32)bounds.y, (f32)bounds.w, (f32)bounds.h, well_bg);
 
@@ -564,16 +564,16 @@ static void graph_draw_canvas(App *app, mu_Rect bounds, void *data) {
 
     int is_linear = (ctx->style_mode == GRAPH_STYLE_LINEAR);
     int bands = Clamp(3, ctx->bands, 4);
-    mu_Color own_band[4];
-    mu_Color dep_band[4];
+    DrawColor own_band[4];
+    DrawColor dep_band[4];
     for (int b = 0; b < bands; ++b) {
         own_band[b] = graph_band_color(b, bands, 0);
         dep_band[b] = graph_band_color(b, bands, 1);
     }
-    mu_Color lin_own_fill = oklch_to_srgb(0.42f, 0.095f, 232.0f * 0.01745329252f, 255);
-    mu_Color lin_own_edge = oklch_to_srgb(0.74f, 0.145f, 222.0f * 0.01745329252f, 255);
-    mu_Color lin_dep_fill = oklch_to_srgb(0.40f, 0.072f, 266.0f * 0.01745329252f, 255);
-    mu_Color lin_dep_edge = oklch_to_srgb(0.68f, 0.115f, 256.0f * 0.01745329252f, 255);
+    DrawColor lin_own_fill = oklch_to_srgb(0.42f, 0.095f, 232.0f * 0.01745329252f, 255);
+    DrawColor lin_own_edge = oklch_to_srgb(0.74f, 0.145f, 222.0f * 0.01745329252f, 255);
+    DrawColor lin_dep_fill = oklch_to_srgb(0.40f, 0.072f, 266.0f * 0.01745329252f, 255);
+    DrawColor lin_dep_edge = oklch_to_srgb(0.68f, 0.115f, 256.0f * 0.01745329252f, 255);
 
     int slices = Min(plot_w / 2, 200);
     if (slices < 16) slices = Max(1, plot_w / 2);
@@ -603,8 +603,8 @@ static void graph_draw_canvas(App *app, mu_Rect bounds, void *data) {
         if (denom < 1u) denom = 1u;
 
         if (is_linear) {
-            mu_Color fill = st->is_dep ? lin_dep_fill : lin_own_fill;
-            mu_Color edge = st->is_dep ? lin_dep_edge : lin_own_edge;
+            DrawColor fill = st->is_dep ? lin_dep_fill : lin_own_fill;
+            DrawColor edge = st->is_dep ? lin_dep_edge : lin_own_edge;
             for (int i = 0; i < slices; ++i) {
                 int x0 = plot_x + (i * plot_w) / slices;
                 int x1 = plot_x + ((i + 1) * plot_w) / slices;
@@ -621,7 +621,7 @@ static void graph_draw_canvas(App *app, mu_Rect bounds, void *data) {
                 app_rect(app, (f32)x0, top_y, (f32)sw, Min(2.0f, bar_h), edge);
             }
         } else {
-            const mu_Color *palette = st->is_dep ? dep_band : own_band;
+            const DrawColor *palette = st->is_dep ? dep_band : own_band;
             for (int i = 0; i < slices; ++i) {
                 int x0 = plot_x + (i * plot_w) / slices;
                 int x1 = plot_x + ((i + 1) * plot_w) / slices;
@@ -658,7 +658,7 @@ static void graph_draw_canvas(App *app, mu_Rect bounds, void *data) {
     if (ctx->hovered_point >= 0 && ctx->hovered_point < ctx->point_count) {
         f32 hx_frac = graph_point_x_fraction(ctx, ctx->hovered_point);
         f32 hx = (f32)plot_x + hx_frac * (f32)Max(1, plot_w - 1);
-        app_rect(app, hx, (f32)bounds.y, 1.0f, (f32)bounds.h, (mu_Color){240, 246, 255, 190});
+        app_rect(app, hx, (f32)bounds.y, 1.0f, (f32)bounds.h, (DrawColor){240, 246, 255, 190});
     }
 
     /* Pass 2: direct Tufte labels and live values. */
@@ -676,7 +676,7 @@ static void graph_draw_canvas(App *app, mu_Rect bounds, void *data) {
         char fitted[56];
         ui_fit_ellipsis(app, 0, st->label, (f32)(label_w - 10), -1.0f, 0.0f, 0, fitted, (int)sizeof(fitted));
 
-        mu_Color lcol = st->is_hero ? light_fg : (st->is_dep ? (mu_Color){168, 174, 214, 255} : muted_fg);
+        DrawColor lcol = st->is_hero ? light_fg : (st->is_dep ? (DrawColor){168, 174, 214, 255} : muted_fg);
         u32 lflags = st->is_hero ? UI_BOLD : 0;
         if (st->is_hero && sh >= 48) {
             int y0 = sy + 12;
@@ -691,18 +691,18 @@ static void graph_draw_canvas(App *app, mu_Rect bounds, void *data) {
 
         char val_s[24];
         fmt_compact_count(st->lines[active_pt], val_s, sizeof(val_s));
-        mu_Color vcol = (ctx->hovered_point >= 0) ? light_fg : muted_fg;
+        DrawColor vcol = (ctx->hovered_point >= 0) ? light_fg : muted_fg;
         app_text(app, (f32)val_x, (f32)ty, bounds, vcol, UI_MONO, "%s", val_s);
     }
 }
 
-static void graph_draw_band_key(App *app, mu_Rect b, void *data) {
+static void graph_draw_band_key(App *app, DrawRect b, void *data) {
     (void)data;
     int bands = Clamp(3, g_graph.bands, 4);
     int is_dep = (g_graph.filter_mode == 2);
     int chip_w = Max(8, (b.w - (bands - 1) * 2) / bands);
     for (int i = 0; i < bands; ++i) {
-        mu_Color c = graph_band_color(i, bands, is_dep);
+        DrawColor c = graph_band_color(i, bands, is_dep);
         app_rect(app, (f32)(b.x + i * (chip_w + 2)), (f32)(b.y + 4),
                  (f32)chip_w, (f32)Max(8, b.h - 8), c);
     }
@@ -738,8 +738,8 @@ static UIWidget *graph_toolbar_dropdown(App *app, const char *key, i32 *value, i
     dd->height = ui_px(24);
     dd->padding = 8;
     dd->flags |= UI_DRAW_BACKGROUND;
-    dd->background = (mu_Color){46, 54, 68, 255};
-    dd->color = (mu_Color){228, 234, 242, 255};
+    dd->background = (DrawColor){46, 54, 68, 255};
+    dd->color = (DrawColor){228, 234, 242, 255};
     dd->tooltip = tip;
     if (locked) dd->flags |= UI_DISABLED;
     return dd;
@@ -752,9 +752,9 @@ static i32 graph_toolbar_btn(App *app, const char *key, const char *label, f32 w
     btn->height = ui_px(24);
     btn->padding = 6;
     btn->flags |= UI_DRAW_BACKGROUND | UI_RAISED;
-    btn->background = active ? (mu_Color){42, 82, 134, 255} : (mu_Color){46, 54, 68, 255};
-    if (active) btn->border = (mu_Color){84, 142, 216, 255};
-    btn->color = (mu_Color){228, 234, 242, 255};
+    btn->background = active ? (DrawColor){42, 82, 134, 255} : (DrawColor){46, 54, 68, 255};
+    if (active) btn->border = (DrawColor){84, 142, 216, 255};
+    btn->color = (DrawColor){228, 234, 242, 255};
     btn->tooltip = tip;
     if (locked) btn->flags |= UI_DISABLED;
     return !locked && ui_clicked(app, btn);
@@ -921,7 +921,7 @@ static void graph_draw_footer(App *app, const ProjectView *v, i32 hover_pt, i32 
     footer->width = ui_fill();
     footer->height = ui_px((f32)footer_h);
     footer->flags |= UI_ELLIPSIS;
-    footer->color = (hover_pt >= 0) ? (mu_Color){228, 234, 242, 255} : (mu_Color){98, 110, 128, 255};
+    footer->color = (hover_pt >= 0) ? (DrawColor){228, 234, 242, 255} : (DrawColor){98, 110, 128, 255};
 }
 
 void plugin_draw_pane(AppState *state, App *app, i32 x, i32 y, i32 w, i32 h, i32 hovered, i32 locked) {
@@ -946,7 +946,7 @@ void plugin_draw_pane(AppState *state, App *app, i32 x, i32 y, i32 w, i32 h, i32
     root->padding = 6;
     root->gap = 6;
     root->flags |= UI_DRAW_BACKGROUND;
-    root->background = (mu_Color){22, 26, 33, 255};
+    root->background = (DrawColor){22, 26, 33, 255};
     ui_begin(app, root);
 
     graph_draw_toolbar(state, app, w, locked);

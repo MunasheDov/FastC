@@ -114,9 +114,9 @@ static u64 g_dec_plugin_bytes;
 static i32 g_dec_plugin_meta[3];
 static u64 g_dec_plugin_meta_bytes;
 static int g_dec_colors_ready;
-static mu_Color g_dec_cat_accent[PROJECT_DECISION_CATEGORY_COUNT];
-static mu_Color g_dec_cat_pill_bg[PROJECT_DECISION_CATEGORY_COUNT];
-static mu_Color g_dec_cat_pill_fg[PROJECT_DECISION_CATEGORY_COUNT];
+static DrawColor g_dec_cat_accent[PROJECT_DECISION_CATEGORY_COUNT];
+static DrawColor g_dec_cat_pill_bg[PROJECT_DECISION_CATEGORY_COUNT];
+static DrawColor g_dec_cat_pill_fg[PROJECT_DECISION_CATEGORY_COUNT];
 static int g_dec_live_scope_sent = -1;
 
 static void decision_resolve_source(App *app, const ProjectView *view, DecisionDataSource *out) {
@@ -438,13 +438,13 @@ static int decision_pill_width(unsigned char cat) {
     return cat < PROJECT_DECISION_CATEGORY_COUNT ? widths[cat] : 54;
 }
 
-static void decision_summary_draw(App *app, mu_Rect bounds, void *data) {
+static void decision_summary_draw(App *app, DrawRect bounds, void *data) {
     decision_init_colors();
     const DecisionDataSource *source = (const DecisionDataSource *)data;
     const ProjectView *view = source ? source->view : NULL;
     if (!source || !view || bounds.w <= 0 || bounds.h <= 0) return;
 
-    app_rect(app, (f32)bounds.x, (f32)bounds.y, (f32)bounds.w, (f32)bounds.h, (mu_Color){19, 23, 30, 255});
+    app_rect(app, (f32)bounds.x, (f32)bounds.y, (f32)bounds.w, (f32)bounds.h, (DrawColor){19, 23, 30, 255});
     app_rect(app, (f32)bounds.x, (f32)(bounds.y + bounds.h - 1), (f32)bounds.w, 1.0f, SEAM_BG);
 
     /* Tufte stacked category proportion bar along the bottom 3px edge. */
@@ -489,19 +489,19 @@ static void decision_summary_draw(App *app, mu_Rect bounds, void *data) {
     }
 
     f32 text_y = (f32)(bounds.y + 6);
-    f32 right_w = right_text[0] ? ui_measure_text(app, FONT_MONO_ID, right_text, -1) : 0.0f;
+    f32 right_w = right_text[0] ? ui_measure_text(app, FONT_MONO, right_text, -1) : 0.0f;
     int left_max_w = Max(40, bounds.w - (int)right_w - 28);
-    mu_Rect left_clip = mu_rect(bounds.x + 10, bounds.y, left_max_w, bounds.h - 4);
+    DrawRect left_clip = draw_rect(bounds.x + 10, bounds.y, left_max_w, bounds.h - 4);
     app_text(app, (f32)(bounds.x + 10), text_y, left_clip,
              source->pending_count > 0 ? LIGHT_FG : MUTED_FG, 0, "%s", left_text);
     if (right_text[0] && bounds.w > (int)right_w + 130) {
         int rx = bounds.x + bounds.w - (int)right_w - 14;
-        mu_Rect right_clip = mu_rect(rx - 2, bounds.y, (int)right_w + 10, bounds.h - 4);
+        DrawRect right_clip = draw_rect(rx - 2, bounds.y, (int)right_w + 10, bounds.h - 4);
         app_text(app, (f32)rx, text_y, right_clip, DIM_FG, UI_MONO, "%s", right_text);
     }
 }
 
-static void decision_draw_card_rects(App *app, mu_Rect bounds, const DecisionDrawContext *ctx,
+static void decision_draw_card_rects(App *app, DrawRect bounds, const DecisionDrawContext *ctx,
                                      int first, int last, int left_x) {
     const DecisionDataSource *source = ctx->source;
     for (int row = first; row < last; ++row) {
@@ -515,56 +515,56 @@ static void decision_draw_card_rects(App *app, mu_Rect bounds, const DecisionDra
         unsigned char cat = item->category < PROJECT_DECISION_CATEGORY_COUNT
                           ? item->category : PROJECT_DECISION_NOTE;
 
-        mu_Color bg = is_in_sel ? (mu_Color){30, 48, 74, 255}
-                    : is_hovered ? (mu_Color){22, 28, 38, 255}
-                    : item->status == PROJECT_DECISION_REJECTED ? (mu_Color){36, 24, 28, 255}
-                    : item->status == PROJECT_DECISION_EXPLAIN  ? (mu_Color){22, 30, 42, 255}
-                    : item->status == PROJECT_DECISION_LOCKED   ? (mu_Color){22, 32, 28, 255}
+        DrawColor bg = is_in_sel ? (DrawColor){30, 48, 74, 255}
+                    : is_hovered ? (DrawColor){22, 28, 38, 255}
+                    : item->status == PROJECT_DECISION_REJECTED ? (DrawColor){36, 24, 28, 255}
+                    : item->status == PROJECT_DECISION_EXPLAIN  ? (DrawColor){22, 30, 42, 255}
+                    : item->status == PROJECT_DECISION_LOCKED   ? (DrawColor){22, 32, 28, 255}
                     : SUNKEN_BG;
         app_rect(app, (f32)bounds.x, (f32)cy, (f32)bounds.w, (f32)DEC_CARD_H, bg);
 
-        mu_Color stripe = item->status == PROJECT_DECISION_ACCEPTED
-                        ? (mu_Color){58, 66, 80, 255} : g_dec_cat_accent[cat];
+        DrawColor stripe = item->status == PROJECT_DECISION_ACCEPTED
+                        ? (DrawColor){58, 66, 80, 255} : g_dec_cat_accent[cat];
         app_rect(app, (f32)bounds.x, (f32)cy, 3.0f, (f32)(DEC_CARD_H - 1), stripe);
 
         if (row == ctx->selected_row && ctx->selected_row >= 0 && ctx->active_pane) {
-            mu_Color focus_line = (mu_Color){92, 152, 228, 255};
+            DrawColor focus_line = (DrawColor){92, 152, 228, 255};
             app_rect(app, (f32)(bounds.x + 3), (f32)cy, (f32)Max(0, bounds.w - 3), 1.0f, focus_line);
             app_rect(app, (f32)(bounds.x + 3), (f32)(cy + DEC_CARD_H - 2), (f32)Max(0, bounds.w - 3), 1.0f, focus_line);
         }
 
         app_rect(app, (f32)left_x, (f32)(cy + 8), (f32)decision_pill_width(cat), 18.0f, g_dec_cat_pill_bg[cat]);
-        app_rect(app, (f32)bounds.x, (f32)(cy + DEC_CARD_H - 1), (f32)bounds.w, 1.0f, (mu_Color){34, 40, 50, 255});
+        app_rect(app, (f32)bounds.x, (f32)(cy + DEC_CARD_H - 1), (f32)bounds.w, 1.0f, (DrawColor){34, 40, 50, 255});
 
         int show_buttons = is_hovered || (is_in_sel && ctx->selected_count == 1);
         if (!is_editing && !show_buttons) continue;
 
         if (is_editing) {
             int input_w = Max(60, bounds.w - (left_x - bounds.x) - 132);
-            app_rect(app, (f32)left_x, (f32)(cy + 52), (f32)input_w, 22.0f, (mu_Color){12, 15, 20, 255});
-            app_rect(app, (f32)left_x, (f32)(cy + 52), (f32)input_w, 1.0f, (mu_Color){84, 142, 216, 255});
-            app_rect(app, (f32)left_x, (f32)(cy + 73), (f32)input_w, 1.0f, (mu_Color){84, 142, 216, 255});
+            app_rect(app, (f32)left_x, (f32)(cy + 52), (f32)input_w, 22.0f, (DrawColor){12, 15, 20, 255});
+            app_rect(app, (f32)left_x, (f32)(cy + 52), (f32)input_w, 1.0f, (DrawColor){84, 142, 216, 255});
+            app_rect(app, (f32)left_x, (f32)(cy + 73), (f32)input_w, 1.0f, (DrawColor){84, 142, 216, 255});
             const char *note_str = ctx->edit_note ? ctx->edit_note : "";
             int cur = Clamp(0, ctx->edit_cursor, (int)cstring8_length(note_str));
             f32 caret_x = (f32)(left_x + 6) + ui_measure_text(app, 0, note_str, cur);
             if (caret_x < (f32)(left_x + input_w - 4)) {
-                app_rect(app, caret_x, (f32)(cy + 55), 1.5f, 16.0f, (mu_Color){142, 198, 252, 255});
+                app_rect(app, caret_x, (f32)(cy + 55), 1.5f, 16.0f, (DrawColor){142, 198, 252, 255});
             }
         }
         DecisionCardButton buttons[7];
         int btn_count = decision_card_buttons(bounds.x, cy, bounds.w, item, is_editing, buttons);
         for (int b = 0; b < btn_count; ++b) {
             int hot = is_hovered && ctx->hovered_action == buttons[b].action_id;
-            mu_Color bbg, bbd;
+            DrawColor bbg, bbd;
             if (is_editing && buttons[b].action_id == DEC_ACT_SAVE_NOTE) {
-                bbg = hot ? (mu_Color){64, 126, 210, 255} : (mu_Color){48, 98, 168, 255};
-                bbd = hot ? (mu_Color){166, 214, 255, 255} : (mu_Color){114, 176, 246, 255};
+                bbg = hot ? (DrawColor){64, 126, 210, 255} : (DrawColor){48, 98, 168, 255};
+                bbd = hot ? (DrawColor){166, 214, 255, 255} : (DrawColor){114, 176, 246, 255};
             } else if (!is_editing && hot && buttons[b].action_id == DEC_ACT_ACCEPT) {
                 bbg = ACTIVE_BG;
-                bbd = (mu_Color){118, 174, 242, 255};
+                bbd = (DrawColor){118, 174, 242, 255};
             } else {
-                bbg = hot ? (mu_Color){72, 84, 102, 255} : (mu_Color){54, 62, 76, 255};
-                bbd = hot ? (mu_Color){148, 166, 192, 255} : (mu_Color){104, 118, 140, 255};
+                bbg = hot ? (DrawColor){72, 84, 102, 255} : (DrawColor){54, 62, 76, 255};
+                bbd = hot ? (DrawColor){148, 166, 192, 255} : (DrawColor){104, 118, 140, 255};
             }
             app_rect(app, (f32)buttons[b].x, (f32)buttons[b].y, (f32)buttons[b].w, (f32)buttons[b].h, bbd);
             app_rect(app, (f32)(buttons[b].x + 1), (f32)(buttons[b].y + 1),
@@ -577,7 +577,7 @@ static void decision_draw_card_rects(App *app, mu_Rect bounds, const DecisionDra
     }
 }
 
-static void decision_draw_card_text(App *app, mu_Rect bounds, const DecisionDrawContext *ctx,
+static void decision_draw_card_text(App *app, DrawRect bounds, const DecisionDrawContext *ctx,
                                     int first, int last, int left_x) {
     const DecisionDataSource *source = ctx->source;
     for (int row = first; row < last; ++row) {
@@ -594,7 +594,7 @@ static void decision_draw_card_text(App *app, mu_Rect bounds, const DecisionDraw
         int dimmed = (item->status == PROJECT_DECISION_ACCEPTED);
 
         int pill_w = decision_pill_width(cat);
-        app_text(app, (f32)(left_x + 6), (f32)(cy + 10), mu_rect(left_x, cy + 8, pill_w, 18),
+        app_text(app, (f32)(left_x + 6), (f32)(cy + 10), draw_rect(left_x, cy + 8, pill_w, 18),
                  dimmed ? MUTED_FG : g_dec_cat_pill_fg[cat], UI_BOLD, "%s", DECISION_CAT_TAGS[cat]);
 
         const char *badge = item->status == PROJECT_DECISION_LOCKED   ? "[LOCK] "
@@ -611,7 +611,7 @@ static void decision_draw_card_text(App *app, mu_Rect bounds, const DecisionDraw
         if (item->line > 0) cstr_fmt(loc_buf, sizeof(loc_buf), "%s%s:%u", badge, display_path, item->line);
         else                cstr_fmt(loc_buf, sizeof(loc_buf), "%s%s", badge, display_path);
 
-        f32 loc_w = ui_measure_text(app, FONT_MONO_ID, loc_buf, -1);
+        f32 loc_w = ui_measure_text(app, FONT_MONO, loc_buf, -1);
         int show_loc = bounds.w >= 320;
         int loc_draw_w = show_loc ? Min((int)loc_w + 2, bounds.w * 36 / 100) : 0;
 
@@ -619,36 +619,36 @@ static void decision_draw_card_text(App *app, mu_Rect bounds, const DecisionDraw
         int title_w = Max(40, bounds.w - (title_x - bounds.x) - loc_draw_w - 20);
         char fitted_title[128];
         ui_fit_ellipsis(app, 1, item->title, (f32)title_w, -1.0f, 0.0f, 0, fitted_title, (int)sizeof(fitted_title));
-        app_text(app, (f32)title_x, (f32)(cy + 10), mu_rect(title_x, cy + 6, title_w + 2, 22),
+        app_text(app, (f32)title_x, (f32)(cy + 10), draw_rect(title_x, cy + 6, title_w + 2, 22),
                  dimmed ? MUTED_FG : LIGHT_FG, UI_BOLD, "%s", fitted_title);
 
         if (show_loc && loc_draw_w > 24) {
             char fitted_loc[160];
-            ui_fit_ellipsis(app, FONT_MONO_ID, loc_buf, (f32)loc_draw_w, -1.0f, 0.0f, 0, fitted_loc, (int)sizeof(fitted_loc));
-            f32 actual_loc_w = ui_measure_text(app, FONT_MONO_ID, fitted_loc, -1);
+            ui_fit_ellipsis(app, FONT_MONO, loc_buf, (f32)loc_draw_w, -1.0f, 0.0f, 0, fitted_loc, (int)sizeof(fitted_loc));
+            f32 actual_loc_w = ui_measure_text(app, FONT_MONO, fitted_loc, -1);
             int loc_x = bounds.x + bounds.w - (int)actual_loc_w - 10;
-            mu_Color loc_col = item->status == PROJECT_DECISION_REJECTED ? (mu_Color){244, 152, 148, 255}
-                             : item->status == PROJECT_DECISION_EXPLAIN  ? (mu_Color){142, 198, 250, 255}
-                             : item->status == PROJECT_DECISION_LOCKED   ? (mu_Color){142, 224, 174, 255}
+            DrawColor loc_col = item->status == PROJECT_DECISION_REJECTED ? (DrawColor){244, 152, 148, 255}
+                             : item->status == PROJECT_DECISION_EXPLAIN  ? (DrawColor){142, 198, 250, 255}
+                             : item->status == PROJECT_DECISION_LOCKED   ? (DrawColor){142, 224, 174, 255}
                              : DIM_FG;
-            app_text(app, (f32)loc_x, (f32)(cy + 10), mu_rect(loc_x - 2, cy + 6, (int)actual_loc_w + 6, 22),
+            app_text(app, (f32)loc_x, (f32)(cy + 10), draw_rect(loc_x - 2, cy + 6, (int)actual_loc_w + 6, 22),
                      loc_col, UI_MONO, "%s", fitted_loc);
         }
 
         int detail_w = Max(40, bounds.w - (left_x - bounds.x) - 12);
-        mu_Rect detail_clip = mu_rect(left_x, cy + 30, detail_w, 20);
+        DrawRect detail_clip = draw_rect(left_x, cy + 30, detail_w, 20);
         if (item->note[0] && !is_editing) {
             char note_line[160], fitted_note[160];
             cstr_fmt(note_line, sizeof(note_line), "%s%s",
                      item->status == PROJECT_DECISION_EXPLAIN ? "Question: " : "Directive: ", item->note);
             ui_fit_ellipsis(app, 0, note_line, (f32)detail_w, -1.0f, 0.0f, 0, fitted_note, (int)sizeof(fitted_note));
-            mu_Color note_col = item->status == PROJECT_DECISION_REJECTED ? (mu_Color){248, 198, 134, 255}
-                              : item->status == PROJECT_DECISION_EXPLAIN  ? (mu_Color){154, 208, 252, 255}
-                              : (mu_Color){156, 216, 178, 255};
+            DrawColor note_col = item->status == PROJECT_DECISION_REJECTED ? (DrawColor){248, 198, 134, 255}
+                              : item->status == PROJECT_DECISION_EXPLAIN  ? (DrawColor){154, 208, 252, 255}
+                              : (DrawColor){156, 216, 178, 255};
             app_text(app, (f32)left_x, (f32)(cy + 32), detail_clip, note_col, 0, "%s", fitted_note);
         } else if (item->detail[0]) {
             char fitted_detail[160];
-            ui_fit_ellipsis(app, FONT_MONO_ID, item->detail, (f32)detail_w, -1.0f, 0.0f, 0, fitted_detail, (int)sizeof(fitted_detail));
+            ui_fit_ellipsis(app, FONT_MONO, item->detail, (f32)detail_w, -1.0f, 0.0f, 0, fitted_detail, (int)sizeof(fitted_detail));
             app_text(app, (f32)left_x, (f32)(cy + 32), detail_clip,
                      dimmed ? DIM_FG : MUTED_FG, UI_MONO, "%s", fitted_detail);
         }
@@ -656,7 +656,7 @@ static void decision_draw_card_text(App *app, mu_Rect bounds, const DecisionDraw
         if (is_editing || show_buttons) {
             if (is_editing) {
                 int input_w = Max(60, bounds.w - (left_x - bounds.x) - 132);
-                mu_Rect in_clip = mu_rect(left_x + 6, cy + 52, Max(20, input_w - 12), 22);
+                DrawRect in_clip = draw_rect(left_x + 6, cy + 52, Max(20, input_w - 12), 22);
                 const char *note_str = ctx->edit_note ? ctx->edit_note : "";
                 const char *placeholder = (ctx->edit_mode == DEC_EDIT_EXPLAIN)
                     ? "Type question for agent (Enter to save)\xe2\x80\xa6"
@@ -667,21 +667,21 @@ static void decision_draw_card_text(App *app, mu_Rect bounds, const DecisionDraw
             DecisionCardButton buttons[7];
             int btn_count = decision_card_buttons(bounds.x, cy, bounds.w, item, is_editing, buttons);
             for (int b = 0; b < btn_count; ++b) {
-                mu_Rect bclip = mu_rect(buttons[b].x, buttons[b].y, buttons[b].w, buttons[b].h);
+                DrawRect bclip = draw_rect(buttons[b].x, buttons[b].y, buttons[b].w, buttons[b].h);
                 int hot = is_hovered && ctx->hovered_action == buttons[b].action_id;
                 u32 bflags = (!is_editing && buttons[b].action_id == DEC_ACT_ACCEPT) ? UI_BOLD : 0;
-                mu_Color col = is_editing ? LIGHT_FG
-                             : hot ? (mu_Color){255, 255, 255, 255} : (mu_Color){240, 245, 252, 255};
+                DrawColor col = is_editing ? LIGHT_FG
+                             : hot ? (DrawColor){255, 255, 255, 255} : (DrawColor){240, 245, 252, 255};
                 app_text(app, (f32)(buttons[b].x + 7), (f32)(buttons[b].y + 4), bclip, col, bflags, "%s", buttons[b].label);
             }
         } else if (item->note[0] && item->detail[0]) {
-            app_text(app, (f32)left_x, (f32)(cy + 55), mu_rect(left_x, cy + 54, detail_w, 18),
+            app_text(app, (f32)left_x, (f32)(cy + 55), draw_rect(left_x, cy + 54, detail_w, 18),
                      DIM_FG, UI_MONO, "%s", item->detail);
         }
     }
 }
 
-static void decision_custom_draw(App *app, mu_Rect bounds, void *data) {
+static void decision_custom_draw(App *app, DrawRect bounds, void *data) {
     prof_begin("decision_custom_draw");
     decision_init_colors();
     const DecisionDrawContext *ctx = (const DecisionDrawContext *)data;
@@ -803,7 +803,7 @@ static void decision_draw_bulk_or_summary(App *app, AppState *state, const Proje
 
     pane_make_key(key, pane_index, "dec_bulk");
     UIWidget *bulk = ui_row(app, key);
-    style(bulk, 0, DEC_SUMMARY_H, 3, (mu_Color){28, 38, 54, 255});
+    style(bulk, 0, DEC_SUMMARY_H, 3, (DrawColor){28, 38, 54, 255});
     bulk->gap = 4;
     ui_begin(app, bulk);
 
@@ -813,7 +813,7 @@ static void decision_draw_bulk_or_summary(App *app, AppState *state, const Proje
     lbl->height = ui_px(24);
     lbl->padding = 4;
     lbl->flags |= UI_BOLD;
-    lbl->color = (mu_Color){166, 210, 252, 255};
+    lbl->color = (DrawColor){166, 210, 252, 255};
 
     pane_make_key(key, pane_index, "dec_bacc");
     UIWidget *b_acc = ui_button(app, key, "Accept");

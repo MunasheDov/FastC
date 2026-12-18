@@ -59,14 +59,14 @@ static int tok_find_index(int off) {
     return lo < g_tokens.span_count ? lo : -1;
 }
 
-static mu_Color tok_color(u8 kind) {
+static DrawColor tok_color(u8 kind) {
     switch (kind) {
-        case TOK_KEYWORD: return (mu_Color){130, 175, 255, 255};
-        case TOK_NUMBER:  return (mu_Color){245, 195, 115, 255};
-        case TOK_STRING:  return (mu_Color){155, 220, 145, 255};
-        case TOK_COMMENT: return (mu_Color){118, 148, 132, 255};
-        case TOK_PREPROC: return (mu_Color){230, 145, 200, 255};
-        case TOK_PUNCT:   return (mu_Color){172, 184, 202, 255};
+        case TOK_KEYWORD: return (DrawColor){130, 175, 255, 255};
+        case TOK_NUMBER:  return (DrawColor){245, 195, 115, 255};
+        case TOK_STRING:  return (DrawColor){155, 220, 145, 255};
+        case TOK_COMMENT: return (DrawColor){118, 148, 132, 255};
+        case TOK_PREPROC: return (DrawColor){230, 145, 200, 255};
+        case TOK_PUNCT:   return (DrawColor){172, 184, 202, 255};
         default:          return LIGHT_FG;
     }
 }

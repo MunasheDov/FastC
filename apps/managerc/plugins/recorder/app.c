@@ -15,14 +15,14 @@ static const char *const REC_PATH_LABELS[4] = {
     "demos/clip_01.webm",
 };
 
-static void rec_style(UIWidget *w, int width, int height, int pad, mu_Color bg) {
+static void rec_style(UIWidget *w, int width, int height, int pad, DrawColor bg) {
     w->width = width ? ui_px((float)width) : ui_fill();
     w->height = height ? ui_px((float)height) : ui_fill();
     w->gap = 0;
     w->padding = (float)pad;
     w->flags |= UI_DRAW_BACKGROUND;
     w->background = bg;
-    w->color = (mu_Color){230, 235, 242, 255};
+    w->color = (DrawColor){230, 235, 242, 255};
 }
 
 void plugin_setup(AppState *state, const HostAPI *host) {
@@ -46,13 +46,13 @@ void plugin_draw_pane(AppState *state, App *app, i32 x, i32 y, i32 w, i32 h, i32
     const RecorderStatus *rs = (rec && rec->status) ? rec->status : NULL;
     int is_rec = (rs && rs->active);
 
-    mu_Color panel_bg = (mu_Color){22, 26, 33, 255};
-    mu_Color well_bg  = (mu_Color){14, 17, 22, 255};
-    mu_Color edge_bg  = (mu_Color){46, 54, 68, 255};
-    mu_Color rec_bg   = (mu_Color){132, 46, 54, 255};
-    mu_Color muted_fg = (mu_Color){148, 160, 178, 255};
-    mu_Color dim_fg   = (mu_Color){98, 109, 126, 255};
-    mu_Color light_fg = (mu_Color){230, 235, 242, 255};
+    DrawColor panel_bg = (DrawColor){22, 26, 33, 255};
+    DrawColor well_bg  = (DrawColor){14, 17, 22, 255};
+    DrawColor edge_bg  = (DrawColor){46, 54, 68, 255};
+    DrawColor rec_bg   = (DrawColor){132, 46, 54, 255};
+    DrawColor muted_fg = (DrawColor){148, 160, 178, 255};
+    DrawColor dim_fg   = (DrawColor){98, 109, 126, 255};
+    DrawColor light_fg = (DrawColor){230, 235, 242, 255};
 
     UIWidget *root = ui_column(app, "rec_root");
     rec_style(root, 0, 0, 12, panel_bg);
@@ -68,9 +68,9 @@ void plugin_draw_pane(AppState *state, App *app, i32 x, i32 y, i32 w, i32 h, i32
 
     UIWidget *toggle_btn = ui_button(app, "rec_toggle",
                                      is_rec ? "\xe2\x96\xa0  Stop Recording" : "\xe2\x97\x8f  Start Recording");
-    rec_style(toggle_btn, 148, 26, 8, is_rec ? rec_bg : (mu_Color){44, 96, 166, 255});
+    rec_style(toggle_btn, 148, 26, 8, is_rec ? rec_bg : (DrawColor){44, 96, 166, 255});
     toggle_btn->flags |= UI_RAISED | UI_BOLD;
-    toggle_btn->border = is_rec ? (mu_Color){218, 114, 124, 255} : (mu_Color){94, 152, 224, 255};
+    toggle_btn->border = is_rec ? (DrawColor){218, 114, 124, 255} : (DrawColor){94, 152, 224, 255};
     toggle_btn->tooltip = is_rec ? "Stop recording and finalize WebM file"
                                  : "Start recording the live OpenGL window to WebM";
     if (locked || !rec) toggle_btn->flags |= UI_DISABLED;
@@ -119,7 +119,7 @@ void plugin_draw_pane(AppState *state, App *app, i32 x, i32 y, i32 w, i32 h, i32
     /* 3. Quantitative telemetry well (Tufte tabular readout). */
     UIWidget *well = ui_column(app, "rec_well");
     rec_style(well, 0, rs && rs->last_error[0] ? 168 : 144, 10, well_bg);
-    well->border = (mu_Color){40, 48, 60, 255};
+    well->border = (DrawColor){40, 48, 60, 255};
     well->gap = 4;
     ui_begin(app, well);
 
@@ -143,7 +143,7 @@ void plugin_draw_pane(AppState *state, App *app, i32 x, i32 y, i32 w, i32 h, i32
         st_line->width = ui_fill();
         st_line->height = ui_px(22);
         st_line->flags |= UI_BOLD | UI_ELLIPSIS;
-        st_line->color = is_rec ? (mu_Color){248, 142, 146, 255} : light_fg;
+        st_line->color = is_rec ? (DrawColor){248, 142, 146, 255} : light_fg;
 
         char size_str[32];
         fmt_bytes_iec(rs->bytes_written, size_str, sizeof(size_str));
@@ -183,7 +183,7 @@ void plugin_draw_pane(AppState *state, App *app, i32 x, i32 y, i32 w, i32 h, i32
             UIWidget *err_line = ui_label(app, "rec_err", "Error: %s", rs->last_error);
             err_line->width = ui_fill();
             err_line->height = ui_px(20);
-            err_line->color = (mu_Color){246, 152, 148, 255};
+            err_line->color = (DrawColor){246, 152, 148, 255};
             err_line->flags |= UI_ELLIPSIS;
         }
     }

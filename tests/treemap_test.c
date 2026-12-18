@@ -140,8 +140,8 @@ int main(void) {
         for (int r = 0; r <= 255; r += 17) {
             for (int g = 0; g <= 255; g += 17) {
                 for (int b = 0; b <= 255; b += 17) {
-                    mu_Color orig = {(u8)r, (u8)g, (u8)b, 255};
-                    mu_Color rt = oklab_to_srgb(oklab_from_srgb(orig), 255);
+                    DrawColor orig = {(u8)r, (u8)g, (u8)b, 255};
+                    DrawColor rt = oklab_to_srgb(oklab_from_srgb(orig), 255);
                     int dr = (int)rt.r - (int)orig.r;
                     int dg = (int)rt.g - (int)orig.g;
                     int db = (int)rt.b - (int)orig.b;
@@ -151,9 +151,9 @@ int main(void) {
                 }
             }
         }
-        mu_Color c0 = oklch_to_srgb(0.48f, 0.11f, 0.4f, 255);
-        mu_Color c1 = oklch_to_srgb(0.48f, 0.11f, 2.5f, 255);
-        mu_Color mid = oklab_lerp(c0, c1, 0.5f);
+        DrawColor c0 = oklch_to_srgb(0.48f, 0.11f, 0.4f, 255);
+        DrawColor c1 = oklch_to_srgb(0.48f, 0.11f, 2.5f, 255);
+        DrawColor mid = oklab_lerp(c0, c1, 0.5f);
         Oklab lmid = oklab_from_srgb(mid);
         /* Oklab blend preserves lightness rather than dipping muddy dark. */
         assert(approx(lmid.L, 0.48, 0.03));

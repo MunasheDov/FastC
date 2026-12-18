@@ -65,7 +65,7 @@ static f32 midi_note_hz(i32 note) {
 
 void draw(App *app, AppState *st) {
     FrameInput *in = &app->input;
-    const mu_Color accents[5] = {{70, 130, 245, 255}, {46, 205, 140, 255}, {240, 170, 60, 255}, {230, 80, 120, 255}, {170, 110, 240, 255}};
+    const DrawColor accents[5] = {{70, 130, 245, 255}, {46, 205, 140, 255}, {240, 170, 60, 255}, {230, 80, 120, 255}, {170, 110, 240, 255}};
     st->frames++;
     f32 font_px = st->font_px;
     if (in->font_inc) font_px = Clamp(12, font_px + 2, 26);
@@ -166,7 +166,7 @@ void draw(App *app, AppState *st) {
         UIWidget *step = ui_button(app, key, "%s%d", st->seq_selected == i ? "*" : "", i + 1);
         if (step) {
             step->width = ui_fill();
-            step->background = st->seq_playing && st->seq_step == i ? mu_color(235, 242, 255, 255) : st->seq_on[i] ? accents[st->accent_idx] : mu_color(38, 44, 60, 255);
+            step->background = st->seq_playing && st->seq_step == i ? draw_color(235, 242, 255, 255) : st->seq_on[i] ? accents[st->accent_idx] : draw_color(38, 44, 60, 255);
         }
         if (ui_signal(app, step).pressed) {
             undo_push(app, &st->seq_on[i], sizeof(st->seq_on[i]));

@@ -697,7 +697,7 @@ static void palette_draw(App *app, AppState *state, const ProjectAPI *api) {
 
     /* Lighter scrim in Command Palette so live-previewed treemap changes stay legible. */
     UIWidget *shade = ui_column(app, "palette_shade");
-    style(shade, screen_w, screen_h, 0, is_commands ? (mu_Color){0, 3, 9, 92} : (mu_Color){0, 3, 9, 148});
+    style(shade, screen_w, screen_h, 0, is_commands ? (DrawColor){0, 3, 9, 92} : (DrawColor){0, 3, 9, 148});
     shade->flags |= UI_FLOATING | UI_INTERACTIVE;
     shade->x = 0;
     shade->y = 0;
@@ -708,7 +708,7 @@ static void palette_draw(App *app, AppState *state, const ProjectAPI *api) {
     frame->x = frame_x;
     frame->y = frame_y;
     frame->radius = 5.0f;
-    frame->border = (mu_Color){76, 88, 108, 255};
+    frame->border = (DrawColor){76, 88, 108, 255};
     ui_begin(app, frame);
 
     UIWidget *box = ui_column(app, "palette_box");
@@ -746,7 +746,7 @@ static void palette_draw(App *app, AppState *state, const ProjectAPI *api) {
         UIWidget *prompt = ui_label(app, "palette_prompt", "> ");
         prompt->flags |= UI_MONO | UI_BOLD;
         prompt->width = ui_text_size();
-        prompt->color = (mu_Color){142, 196, 248, 255};
+        prompt->color = (DrawColor){142, 196, 248, 255};
     }
     if (position > start) {
         UIWidget *left = ui_label(app, "palette_prefix", "%.*s", position - start, query + start);
@@ -808,7 +808,7 @@ static void palette_draw(App *app, AppState *state, const ProjectAPI *api) {
         style(button, 0, 24, 6, is_selected ? ACTIVE_BG : EDGE_BG);
         button->flags |= UI_ELLIPSIS | UI_ALIGN_LEFT;
         if (!is_commands && item->is_dir && !is_selected) {
-            button->color = (mu_Color){142, 196, 248, 255};
+            button->color = (DrawColor){142, 196, 248, 255};
         }
         UISignal signal = ui_signal(app, button);
         if (signal.hovered) hovered_index = index;

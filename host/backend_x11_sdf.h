@@ -6,7 +6,7 @@
 static struct {
     GLuint program, vao, buffer;
     GLsizei count;
-    mu_SDFRect instances[SDF_CAPACITY];
+    DrawSDFRect instances[SDF_CAPACITY];
 } g_sdf;
 
 static const char sdf_vertex[] =
@@ -68,7 +68,7 @@ static int sdf_attach(GLenum type, const char *source) {
 static void sdf_attribute(GLuint slot, GLint size, GLenum type, usize offset) {
     glEnableVertexAttribArray(slot);
     glVertexAttribPointer(slot, size, type, type == GL_UNSIGNED_BYTE,
-                          sizeof(mu_SDFRect), (const void *)offset);
+                          sizeof(DrawSDFRect), (const void *)offset);
     glVertexAttribDivisor(slot, 1);
 }
 
@@ -115,11 +115,11 @@ static int sdf_init(void) {
     if (!g_sdf.vao || !g_sdf.buffer) return 0;
     glBindVertexArray(g_sdf.vao);
     glBindBuffer(GL_ARRAY_BUFFER, g_sdf.buffer);
-    sdf_attribute(0, 4, GL_FLOAT, offsetof(mu_SDFRect, x));
-    sdf_attribute(1, 4, GL_FLOAT, offsetof(mu_SDFRect, radii));
-    sdf_attribute(2, 2, GL_FLOAT, offsetof(mu_SDFRect, border));
+    sdf_attribute(0, 4, GL_FLOAT, offsetof(DrawSDFRect, x));
+    sdf_attribute(1, 4, GL_FLOAT, offsetof(DrawSDFRect, radii));
+    sdf_attribute(2, 2, GL_FLOAT, offsetof(DrawSDFRect, border));
     for (GLuint i = 0; i < 4; ++i)
-        sdf_attribute(3 + i, 4, GL_UNSIGNED_BYTE, offsetof(mu_SDFRect, colors) + i * sizeof(mu_Color));
+        sdf_attribute(3 + i, 4, GL_UNSIGNED_BYTE, offsetof(DrawSDFRect, colors) + i * sizeof(DrawColor));
     glBindBuffer(GL_ARRAY_BUFFER, 0);
     glBindVertexArray(0);
     return glGetError() == GL_NO_ERROR;
@@ -137,7 +137,7 @@ static void sdf_flush(void) {
     glUseProgram(g_sdf.program);
     glBindVertexArray(g_sdf.vao);
     glBindBuffer(GL_ARRAY_BUFFER, g_sdf.buffer);
-    glBufferData(GL_ARRAY_BUFFER, g_sdf.count * sizeof(mu_SDFRect), g_sdf.instances, GL_STREAM_DRAW);
+    glBufferData(GL_ARRAY_BUFFER, g_sdf.count * sizeof(DrawSDFRect), g_sdf.instances, GL_STREAM_DRAW);
     glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, g_sdf.count);
     glBindBuffer(GL_ARRAY_BUFFER, 0);
     glBindVertexArray(0);
@@ -145,7 +145,7 @@ static void sdf_flush(void) {
     g_sdf.count = 0;
 }
 
-static void sdf_push(mu_SDFRect rect) {
+static void sdf_push(DrawSDFRect rect) {
     if (!(rect.w > 0 && rect.h > 0)) return;
     if (g_sdf.count == SDF_CAPACITY) sdf_flush();
     g_sdf.instances[g_sdf.count++] = rect;

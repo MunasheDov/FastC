@@ -146,13 +146,13 @@ typedef struct {
     int vertical;
 } PaneSplitterDraw;
 
-static void pane_splitter_draw(App *app, mu_Rect bounds, void *data) {
+static void pane_splitter_draw(App *app, DrawRect bounds, void *data) {
     const PaneSplitterDraw *info = (const PaneSplitterDraw *)data;
     int hot = info ? info->hot : 0;
     int vertical = info ? info->vertical : 1;
     app_rect(app, (f32)bounds.x, (f32)bounds.y, (f32)bounds.w, (f32)bounds.h, PANEL_BG);
-    mu_Color line = hot ? (mu_Color){82, 146, 224, 255} : SEAM_BG;
-    mu_Color dot = hot ? (mu_Color){164, 206, 250, 255} : (mu_Color){74, 84, 100, 255};
+    DrawColor line = hot ? (DrawColor){82, 146, 224, 255} : SEAM_BG;
+    DrawColor dot = hot ? (DrawColor){164, 206, 250, 255} : (DrawColor){74, 84, 100, 255};
     if (vertical) {
         int center_x = bounds.x + bounds.w / 2;
         int center_y = bounds.y + bounds.h / 2;
@@ -589,12 +589,12 @@ static void pane_make_key(char out[64], int pane_index, const char *suffix) {
 static int g_pane_overflow_open = -1;
 static int g_pane_overflow_just_opened = 0;
 
-static void pane_header_draw(App *app, mu_Rect bounds, void *data) {
+static void pane_header_draw(App *app, DrawRect bounds, void *data) {
     int active = data ? *(const int *)data : 0;
-    mu_Color background = active ? (mu_Color){34, 40, 50, 255} : (mu_Color){27, 31, 39, 255};
+    DrawColor background = active ? (DrawColor){34, 40, 50, 255} : (DrawColor){27, 31, 39, 255};
     app_rect(app, (f32)bounds.x, (f32)bounds.y, (f32)bounds.w, (f32)bounds.h, background);
     if (active) {
-        app_rect(app, (f32)bounds.x, (f32)bounds.y, (f32)bounds.w, 2.0f, (mu_Color){78, 140, 218, 255});
+        app_rect(app, (f32)bounds.x, (f32)bounds.y, (f32)bounds.w, 2.0f, (DrawColor){78, 140, 218, 255});
     }
     app_rect(app, (f32)bounds.x, (f32)(bounds.y + bounds.h - 1), (f32)bounds.w, 1.0f, SEAM_BG);
 }
@@ -705,7 +705,7 @@ static PaneHeaderAction pane_header_end(App *app, AppState *state, int pane_inde
         style(more_btn, 24, 24, 0, is_open ? ACTIVE_BG : EDGE_BG);
         more_btn->flags |= UI_RAISED;
         more_btn->icon = UI_ICON_MORE;
-        if (is_open) more_btn->border = (mu_Color){84, 142, 216, 255};
+        if (is_open) more_btn->border = (DrawColor){84, 142, 216, 255};
         more_btn->color = LIGHT_FG;
         more_btn->tooltip = "More pane actions";
         if (locked) more_btn->flags |= UI_DISABLED;
@@ -795,8 +795,8 @@ static PaneOverflowMenu pane_overflow_begin(App *app, int pane_index, int pane_x
     popup->padding = (f32)pad;
     popup->gap = 2;
     popup->radius = 4.0f;
-    popup->background = (mu_Color){24, 28, 36, 255};
-    popup->border = (mu_Color){66, 76, 92, 255};
+    popup->background = (DrawColor){24, 28, 36, 255};
+    popup->border = (DrawColor){66, 76, 92, 255};
     ui_begin(app, popup);
 
     return (PaneOverflowMenu){
@@ -815,8 +815,8 @@ static int pane_overflow_item(App *app, PaneOverflowMenu *menu, const char *suff
     btn->padding = 6;
     btn->radius = 2.5f;
     btn->flags |= UI_ELLIPSIS | UI_ALIGN_LEFT;
-    btn->background = active ? (mu_Color){38, 72, 118, 255} : (mu_Color){24, 28, 36, 255};
-    btn->color = disabled ? DIM_FG : (active ? (mu_Color){244, 248, 255, 255} : LIGHT_FG);
+    btn->background = active ? (DrawColor){38, 72, 118, 255} : (DrawColor){24, 28, 36, 255};
+    btn->color = disabled ? DIM_FG : (active ? (DrawColor){244, 248, 255, 255} : LIGHT_FG);
     if (disabled) btn->flags |= UI_DISABLED;
     int clicked = ui_clicked(app, btn);
     if (clicked) menu->any_clicked = 1;

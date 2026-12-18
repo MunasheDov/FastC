@@ -23,16 +23,16 @@ static UIWidget *scene(App *a) {
     ui_end(a);
     return b;
 }
-static void paint_copied_ctx(App *a, mu_Rect bounds, void *data) {
+static void paint_copied_ctx(App *a, DrawRect bounds, void *data) {
     (void)bounds;
     const i32 *vals = (const i32 *)data;
     assert(vals && vals[0] == 1337 && vals[1] == 42);
-    app_rect(a, 0, 0, 10, 10, mu_color(7, 8, 9, 255));
+    app_rect(a, 0, 0, 10, 10, draw_color(7, 8, 9, 255));
 }
-static void paint(App *a, mu_Rect bounds, void *data) {
+static void paint(App *a, DrawRect bounds, void *data) {
     assert(bounds.x==10 && bounds.y==10 && bounds.w==147 && bounds.h==32);
     (*(int *)data)++;
-    assert(app_rect(a, 0, 0, 320, 240, mu_color(1, 2, 3, 255)));
+    assert(app_rect(a, 0, 0, 320, 240, draw_color(1, 2, 3, 255)));
 }
 static void shortcut(App *a, int key, int shift) {
     FrameInput in={0};
@@ -216,10 +216,10 @@ static void two_tree_identity(void) {
     fastc_shutdown(a);
 }
 
-static void large_canvas_draw(App *app, mu_Rect bounds, void *data) {
+static void large_canvas_draw(App *app, DrawRect bounds, void *data) {
     (void)data;
-    mu_Color fill = mu_color(40, 80, 120, 255);
-    mu_Color fg = mu_color(240, 240, 240, 255);
+    DrawColor fill = draw_color(40, 80, 120, 255);
+    DrawColor fg = draw_color(240, 240, 240, 255);
     for (int i = 0; i < 3000; ++i) {
         assert(app_rect(app, (f32)(bounds.x + (i % 100)), (f32)(bounds.y + (i / 100)), 2, 2, fill) != NULL);
     }
@@ -259,9 +259,9 @@ int main(void) {
     b=scene(&a);
     b->custom_draw=paint;
     b->draw_data=&calls;
-    assert(app_rect(&a, 0, 0, 4, 4, mu_color(1, 2, 3, 255)));
+    assert(app_rect(&a, 0, 0, 4, 4, draw_color(1, 2, 3, 255)));
     fastc_end(&a);
-    mu_Rect clip={0};
+    DrawRect clip={0};
     for(u32 i=0;i<ds.cmd_count;i++) {
         const DrawCmd *cmd=&ds.cmds[i];
         if(cmd->type==DRAW_CMD_CLIP) clip=cmd->u.clip.rect;
@@ -375,7 +375,7 @@ int main(void) {
             mono++;
         }
         if(cmd->type==DRAW_CMD_TEXT) {
-            if(cmd->u.text.font_tag==FONT_MONO_ID) {
+            if(cmd->u.text.font_tag==FONT_MONO) {
                 assert(flow);
                 mono++;
             }
@@ -402,7 +402,7 @@ int main(void) {
     ui_textbox(&a, "focus", text, sizeof(text));
     assert(!text[1]);
     fastc_end(&a);
-    mu_Color color=mu_color(1, 2, 3, 255);
+    DrawColor color=draw_color(1, 2, 3, 255);
     fastc_begin(&a, &in, NULL);
     ui_label(&a, "clip", "Clipped")->width=ui_px(3);
     AppRect *r=app_rect(&a,-2.5f, 8, 60, 30, color);
@@ -414,7 +414,7 @@ int main(void) {
     for(int i=1;i<2050;i++) assert(app_rect(&a, i, 0, 2, 2, color));
     fastc_end(&a);
     int count=0;
-    clip=(mu_Rect){0};
+    clip=(DrawRect){0};
     for(u32 i=0;i<ds.cmd_count;i++) {
         const DrawCmd *cmd=&ds.cmds[i];
         if(cmd->type==DRAW_CMD_CLIP) clip=cmd->u.clip.rect;
@@ -430,16 +430,16 @@ int main(void) {
     assert(count==2050);
     /* app_text clipped overlay */
     fastc_begin(&a, &in, NULL);
-    app_text(&a, 12, 18, mu_rect(10, 10, 80, 24), color, UI_MONO, "tile %d", 42);
+    app_text(&a, 12, 18, draw_rect(10, 10, 80, 24), color, UI_MONO, "tile %d", 42);
     fastc_end(&a);
     int saw_text=0;
-    clip=(mu_Rect){0};
+    clip=(DrawRect){0};
     for(u32 i=0;i<ds.cmd_count;i++) {
         const DrawCmd *cmd=&ds.cmds[i];
         if(cmd->type==DRAW_CMD_CLIP) clip=cmd->u.clip.rect;
         if(cmd->type==DRAW_CMD_TEXT && cstr_cmp(draw_stream_text_str(&ds, cmd), "tile 42")==0) {
             assert(clip.x==10 && clip.y==10 && clip.w==80 && clip.h==24);
-            assert(cmd->u.text.font_tag==FONT_MONO_ID);
+            assert(cmd->u.text.font_tag==FONT_MONO);
             saw_text++;
         }
     }
@@ -463,9 +463,9 @@ int main(void) {
     /* app_rect pointer stability across chunk boundary (>2048 overlays) & ui_custom_draw copy. */
     {
         fastc_begin(&a, &in, NULL);
-        AppRect *first_r = app_rect(&a, 1, 2, 10, 10, mu_color(10, 20, 30, 255));
+        AppRect *first_r = app_rect(&a, 1, 2, 10, 10, draw_color(10, 20, 30, 255));
         for (int k = 0; k < 2100; ++k) {
-            app_rect(&a, (f32)(k & 63), 0, 2, 2, mu_color(1, 1, 1, 255));
+            app_rect(&a, (f32)(k & 63), 0, 2, 2, draw_color(1, 1, 1, 255));
         }
         /* Mutating first_r after chunk allocation must remain valid and reflected in DrawStream. */
         first_r->radii[0] = 6.5f;
@@ -959,8 +959,8 @@ int main(void) {
         fi = (FrameInput){ .screen_w = 640, .screen_h = 480, .dt = 0.016f };
         fastc_begin(&a, &fi, NULL);
         for (int i = 0; i < 2500; ++i) {
-            app_rect(&a, (f32)(i & 63), (f32)((i >> 6) & 63), 4.0f, 4.0f, mu_color(100, 140, 200, 255));
-            app_text(&a, 10.0f, 10.0f, mu_rect(0, 0, 640, 480), mu_color(240, 240, 240, 255), 0, "ov_%d", i);
+            app_rect(&a, (f32)(i & 63), (f32)((i >> 6) & 63), 4.0f, 4.0f, draw_color(100, 140, 200, 255));
+            app_text(&a, 10.0f, 10.0f, draw_rect(0, 0, 640, 480), draw_color(240, 240, 240, 255), 0, "ov_%d", i);
         }
         fastc_end(&a);
         int found_first = 0, found_last = 0;

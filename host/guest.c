@@ -665,13 +665,13 @@ static int wire_cmd_pack(WireCmd *w, const DrawCmd *cmd, const DrawStream *ds) {
             w->u.text.str_len = cmd->u.text.text_len;
             return 1;
         case DRAW_CMD_SDF: {
-            const mu_SDFRect *r = &cmd->u.sdf.rect;
+            const DrawSDFRect *r = &cmd->u.sdf.rect;
             w->u.sdf.x = r->x;
             w->u.sdf.y = r->y;
             w->u.sdf.w = r->w;
             w->u.sdf.h = r->h;
             for (int i = 0; i < 4; ++i) {
-                mu_Color c = r->colors[i];
+                DrawColor c = r->colors[i];
                 w->u.sdf.rgba[i] = c.r | ((u32)c.g << 8) | ((u32)c.b << 16) | ((u32)c.a << 24);
                 w->u.sdf.radii[i] = r->radii[i];
             }
@@ -1641,17 +1641,17 @@ static void replay_wire_commands(const unsigned char *payload, u32 payload_len) 
         p += sizeof(WireCmd);
         switch (w->type) {
             case DRAW_CMD_CLIP:
-                draw_stream_clip_raw(ds, mu_rect(w->u.rect.x, w->u.rect.y, w->u.rect.w, w->u.rect.h));
+                draw_stream_clip_raw(ds, draw_rect(w->u.rect.x, w->u.rect.y, w->u.rect.w, w->u.rect.h));
                 break;
             case DRAW_CMD_SDF: {
-                mu_SDFRect r;
+                DrawSDFRect r;
                 r.x = w->u.sdf.x;
                 r.y = w->u.sdf.y;
                 r.w = w->u.sdf.w;
                 r.h = w->u.sdf.h;
                 for (int j = 0; j < 4; ++j) {
                     u32 c = w->u.sdf.rgba[j];
-                    r.colors[j] = mu_color(c & 255, (c >> 8) & 255, (c >> 16) & 255, c >> 24);
+                    r.colors[j] = draw_color(c & 255, (c >> 8) & 255, (c >> 16) & 255, c >> 24);
                     r.radii[j] = w->u.sdf.radii[j];
                 }
                 r.border = w->u.sdf.border;
@@ -1660,26 +1660,26 @@ static void replay_wire_commands(const unsigned char *payload, u32 payload_len) 
                 break;
             }
             case DRAW_CMD_RECT: {
-                mu_Color c = mu_color(w->u.rect.rgba & 0xFF, (w->u.rect.rgba >> 8) & 0xFF,
+                DrawColor c = draw_color(w->u.rect.rgba & 0xFF, (w->u.rect.rgba >> 8) & 0xFF,
                                       (w->u.rect.rgba >> 16) & 0xFF, (w->u.rect.rgba >> 24) & 0xFF);
-                draw_stream_rect_raw(ds, mu_rect(w->u.rect.x, w->u.rect.y, w->u.rect.w, w->u.rect.h), c);
+                draw_stream_rect_raw(ds, draw_rect(w->u.rect.x, w->u.rect.y, w->u.rect.w, w->u.rect.h), c);
                 break;
             }
             case DRAW_CMD_TEXT: {
                 u32 sl = w->u.text.str_len;
                 if (sl >= (u32)(end - p) || p[sl] != '\0') return;
-                mu_Color c = mu_color(w->u.text.rgba & 0xFF, (w->u.text.rgba >> 8) & 0xFF,
+                DrawColor c = draw_color(w->u.text.rgba & 0xFF, (w->u.text.rgba >> 8) & 0xFF,
                                       (w->u.text.rgba >> 16) & 0xFF, (w->u.text.rgba >> 24) & 0xFF);
-                draw_stream_text_raw(ds, w->u.text.font_tag, mu_vec2(w->u.text.x, w->u.text.y),
+                draw_stream_text_raw(ds, w->u.text.font_tag, draw_vec2(w->u.text.x, w->u.text.y),
                                      c, (const char *)p, (i32)sl);
                 p += (usize)sl + 1;
                 break;
             }
             case DRAW_CMD_ICON: {
-                mu_Color c = mu_color(w->u.icon.rgba & 0xFF, (w->u.icon.rgba >> 8) & 0xFF,
+                DrawColor c = draw_color(w->u.icon.rgba & 0xFF, (w->u.icon.rgba >> 8) & 0xFF,
                                       (w->u.icon.rgba >> 16) & 0xFF, (w->u.icon.rgba >> 24) & 0xFF);
                 draw_stream_icon_raw(ds, w->u.icon.icon_id,
-                                     mu_rect(w->u.icon.x, w->u.icon.y, w->u.icon.w, w->u.icon.h), c);
+                                     draw_rect(w->u.icon.x, w->u.icon.y, w->u.icon.w, w->u.icon.h), c);
                 break;
             }
             default: break;

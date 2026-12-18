@@ -45,12 +45,12 @@ typedef struct {
     int selected_node;
 } HotspotsDrawData;
 
-static void hotspots_draw_canvas(App *app, mu_Rect bounds, void *data) {
+static void hotspots_draw_canvas(App *app, DrawRect bounds, void *data) {
     const HotspotsDrawData *ctx = (const HotspotsDrawData *)data;
     if (!ctx || !ctx->view || bounds.w < 40 || bounds.h < 40) return;
     const ProjectView *view = ctx->view;
 
-    app_rect(app, (f32)bounds.x, (f32)bounds.y, (f32)bounds.w, (f32)bounds.h, (mu_Color){14, 17, 22, 255});
+    app_rect(app, (f32)bounds.x, (f32)bounds.y, (f32)bounds.w, (f32)bounds.h, (DrawColor){14, 17, 22, 255});
 
     int pad_left = 48;
     int pad_right = 20;
@@ -62,8 +62,8 @@ static void hotspots_draw_canvas(App *app, mu_Rect bounds, void *data) {
     int plot_h = Max(1, bounds.h - pad_top - pad_bottom);
 
     /* Tufte range-frame axes (minimal hairlines, no heavy box). */
-    mu_Color axis_col = (mu_Color){56, 66, 82, 255};
-    mu_Color grid_col = (mu_Color){24, 29, 38, 255};
+    DrawColor axis_col = (DrawColor){56, 66, 82, 255};
+    DrawColor grid_col = (DrawColor){24, 29, 38, 255};
     for (int step = 1; step <= 3; ++step) {
         f32 gy = (f32)plot_y + (f32)plot_h * (f32)step / 4.0f;
         app_rect(app, (f32)plot_x, gy, (f32)plot_w, 1.0f, grid_col);
@@ -100,15 +100,15 @@ static void hotspots_draw_canvas(App *app, mu_Rect bounds, void *data) {
 
         int is_hot = (index == ctx->hovered_node || index == ctx->selected_node);
         f32 size = is_hot ? 9.0f : (yv > 0.0f ? 6.0f : 4.0f);
-        mu_Color dot_col;
+        DrawColor dot_col;
         if (is_hot) {
-            dot_col = (mu_Color){248, 224, 132, 255};
+            dot_col = (DrawColor){248, 224, 132, 255};
         } else if (node->git_status != PROJECT_GIT_NONE) {
             dot_col = oklch_to_srgb(0.68f, 0.145f, 0.55f, 255);
         } else if (ny > 0.01f) {
             dot_col = oklch_to_srgb(0.46f + 0.24f * ny, 0.06f + 0.10f * ny, 0.95f - 0.65f * ny, 255);
         } else {
-            dot_col = (mu_Color){72, 86, 108, 210};
+            dot_col = (DrawColor){72, 86, 108, 210};
         }
         app_rect(app, px - size * 0.5f, py - size * 0.5f, size, size, dot_col);
 
@@ -133,8 +133,8 @@ static void hotspots_draw_canvas(App *app, mu_Rect bounds, void *data) {
     }
 
     /* Pass 2: axis labels & direct outlier annotations. */
-    mu_Color dim = (mu_Color){112, 124, 144, 255};
-    mu_Color bright = (mu_Color){216, 224, 236, 255};
+    DrawColor dim = (DrawColor){112, 124, 144, 255};
+    DrawColor bright = (DrawColor){216, 224, 236, 255};
     app_text(app, (f32)(bounds.x + 8), (f32)plot_y, bounds, dim, UI_MONO, "%d", (int)(max_y + 0.5f));
     app_text(app, (f32)(bounds.x + 8), (f32)(plot_y + plot_h - 12), bounds, dim, UI_MONO, "0");
     app_text(app, (f32)plot_x, (f32)(plot_y + plot_h + 8), bounds, dim, 0,
@@ -176,15 +176,15 @@ void plugin_draw_pane(AppState *state, App *app, int pane_x, int pane_y,
     bar->padding = 4;
     bar->gap = 6;
     bar->flags |= UI_DRAW_BACKGROUND;
-    bar->background = (mu_Color){22, 26, 33, 255};
+    bar->background = (DrawColor){22, 26, 33, 255};
     ui_begin(app, bar);
 
     UIWidget *btn_churn = ui_button(app, "hs_churn", "Y: Churn");
     btn_churn->width = ui_px(82);
     btn_churn->height = ui_px(20);
     btn_churn->flags |= UI_DRAW_BACKGROUND | UI_RAISED;
-    btn_churn->background = state->y_mode == 0 ? (mu_Color){44, 96, 166, 255} : (mu_Color){42, 49, 61, 255};
-    btn_churn->color = (mu_Color){230, 235, 242, 255};
+    btn_churn->background = state->y_mode == 0 ? (DrawColor){44, 96, 166, 255} : (DrawColor){42, 49, 61, 255};
+    btn_churn->color = (DrawColor){230, 235, 242, 255};
     btn_churn->tooltip = "Plot Git commit churn on Y-axis";
     if (!locked && ui_clicked(app, btn_churn)) state->y_mode = 0;
 
@@ -192,8 +192,8 @@ void plugin_draw_pane(AppState *state, App *app, int pane_x, int pane_y,
     btn_coup->width = ui_px(94);
     btn_coup->height = ui_px(20);
     btn_coup->flags |= UI_DRAW_BACKGROUND | UI_RAISED;
-    btn_coup->background = state->y_mode == 1 ? (mu_Color){44, 96, 166, 255} : (mu_Color){42, 49, 61, 255};
-    btn_coup->color = (mu_Color){230, 235, 242, 255};
+    btn_coup->background = state->y_mode == 1 ? (DrawColor){44, 96, 166, 255} : (DrawColor){42, 49, 61, 255};
+    btn_coup->color = (DrawColor){230, 235, 242, 255};
     btn_coup->tooltip = "Plot import coupling (fan-in + fan-out) on Y-axis";
     if (!locked && ui_clicked(app, btn_coup)) state->y_mode = 1;
 
@@ -201,7 +201,7 @@ void plugin_draw_pane(AppState *state, App *app, int pane_x, int pane_y,
     hint->width = ui_fill();
     hint->height = ui_px(20);
     hint->flags |= UI_ELLIPSIS;
-    hint->color = (mu_Color){148, 160, 178, 255};
+    hint->color = (DrawColor){148, 160, 178, 255};
     ui_end(app);
 
     /* Hit-test nearest scatter point under cursor. */

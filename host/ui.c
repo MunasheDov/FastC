@@ -35,8 +35,8 @@ typedef struct {
         AppRect rect;
         struct {
             f32 x, y;
-            mu_Rect clip;
-            mu_Color color;
+            DrawRect clip;
+            DrawColor color;
             u32 flags;
             usize text_off;
         } text;
@@ -53,7 +53,7 @@ typedef struct UINode {
     int first_child, last_child, next_sibling;
     int prev_match, next_match;
     f32 natural[2];
-    mu_Rect rect, clip, hit;
+    DrawRect rect, clip, hit;
     UISignal signal;
     f32 progress;
 } UINode;
@@ -90,7 +90,7 @@ struct UIStorage {
     int in_custom_draw;
     int custom_first;
     usize custom_first_text;
-    mu_Rect custom_clip;
+    DrawRect custom_clip;
     UITree trees[2];
     int cur, in_frame;
     UIScope scopes[UI_MAX_SCOPES];
@@ -111,7 +111,7 @@ struct UIStorage {
     char pending_dropdown_path[256];
     i32 pending_dropdown_kbd;
     int pending_dropdown_scroll;
-    mu_Rect pending_dropdown_rect;
+    DrawRect pending_dropdown_rect;
     char pending_focus_path[256];
     int screen_w, screen_h;
 };
@@ -131,8 +131,8 @@ void fastc_register_bounds(App *app, void (*reg)(void *, usize)) {
 }
 
 static void ui_fail(const char *message);
-static mu_Rect intersect(mu_Rect a, mu_Rect b);
-static void draw_range(UIStorage *u, int first, mu_Rect screen);
+static DrawRect intersect(DrawRect a, DrawRect b);
+static void draw_range(UIStorage *u, int first, DrawRect screen);
 
 static UIOverlay *ui_overlay_slot(UIStorage *u, int index) {
     int chunk = index / UI_OVERLAY_CHUNK;
@@ -180,7 +180,7 @@ static void flush_custom_overlays(UIStorage *u) {
     u->overlay_text_used = u->custom_first_text;
 }
 
-AppRect *app_rect(App *a, f32 x, f32 y, f32 w, f32 h, mu_Color color) {
+AppRect *app_rect(App *a, f32 x, f32 y, f32 w, f32 h, DrawColor color) {
     UIStorage *u = a ? a->ui : NULL;
     if (!u || !u->in_frame) ui_fail("app_rect outside active frame");
     if (u->in_custom_draw && u->overlay_count >= UI_OVERLAY_CHUNK &&
@@ -193,7 +193,7 @@ AppRect *app_rect(App *a, f32 x, f32 y, f32 w, f32 h, mu_Color color) {
     return &ov->u.rect;
 }
 
-void ui_custom_draw(App *a, UIWidget *w, void (*fn)(App *, mu_Rect bounds, void *data),
+void ui_custom_draw(App *a, UIWidget *w, void (*fn)(App *, DrawRect bounds, void *data),
                     const void *data, usize data_size) {
     if (!a || !a->ui || !w) return;
     UIStorage *u = a->ui;
@@ -217,13 +217,13 @@ void ui_custom_draw(App *a, UIWidget *w, void (*fn)(App *, mu_Rect bounds, void 
     w->draw_data = copy;
 }
 
-void app_text(App *a, f32 x, f32 y, mu_Rect clip, mu_Color color, u32 flags, const char *fmt, ...) {
+void app_text(App *a, f32 x, f32 y, DrawRect clip, DrawColor color, u32 flags, const char *fmt, ...) {
     UIStorage *u = a ? a->ui : NULL;
     if (!u || !u->in_frame) ui_fail("app_text outside active frame");
     if (u->in_custom_draw && u->ds) {
         flush_custom_overlays(u);
         if (u->custom_clip.w <= 0 || u->custom_clip.h <= 0) return;
-        mu_Rect text_clip = (clip.w > 0 && clip.h > 0)
+        DrawRect text_clip = (clip.w > 0 && clip.h > 0)
                             ? intersect(clip, u->custom_clip)
                             : u->custom_clip;
         if (text_clip.w <= 0 || text_clip.h <= 0) return;
@@ -238,12 +238,12 @@ void app_text(App *a, f32 x, f32 y, mu_Rect clip, mu_Color color, u32 flags, con
             formatted[0] = '\0';
         }
         if (length == 0) return;
-        i32 font_tag = (flags & UI_MONO) ? FONT_MONO_ID
+        i32 font_tag = (flags & UI_MONO) ? FONT_MONO
                      : (flags & UI_BOLD) ? 1
                      : 0;
         draw_stream_set_clip(u->ds, text_clip);
         if (length < sizeof(formatted)) {
-            draw_stream_text_raw(u->ds, font_tag, mu_vec2((int)x, (int)y), color, formatted, (i32)length);
+            draw_stream_text_raw(u->ds, font_tag, draw_vec2((int)x, (int)y), color, formatted, (i32)length);
         } else {
             char *heap_buf = (char *)os_mem_alloc(length + 1);
             if (!heap_buf) ui_fail("app_text allocation failed");
@@ -251,7 +251,7 @@ void app_text(App *a, f32 x, f32 y, mu_Rect clip, mu_Color color, u32 flags, con
             va_start(args2, fmt);
             cstr_vfmt(heap_buf, length + 1, fmt, args2);
             va_end(args2);
-            draw_stream_text_raw(u->ds, font_tag, mu_vec2((int)x, (int)y), color, heap_buf, (i32)length);
+            draw_stream_text_raw(u->ds, font_tag, draw_vec2((int)x, (int)y), color, heap_buf, (i32)length);
             os_mem_free(heap_buf);
         }
         return;
@@ -285,7 +285,7 @@ void app_text(App *a, f32 x, f32 y, mu_Rect clip, mu_Color color, u32 flags, con
     ov->u.text.text_off = off;
 }
 
-static void draw_range(UIStorage *u, int first, mu_Rect screen) {
+static void draw_range(UIStorage *u, int first, DrawRect screen) {
     DrawStream *ds = u->ds;
     if (!ds || first == u->overlay_count || screen.w <= 0 || screen.h <= 0) return;
     draw_stream_set_clip(ds, screen);
@@ -299,15 +299,15 @@ static void draw_range(UIStorage *u, int first, mu_Rect screen) {
         } else if (ov->kind == 1 && u->overlay_strings && ov->u.text.text_off < u->overlay_text_used) {
             const char *txt = u->overlay_strings + ov->u.text.text_off;
             if (!txt[0]) continue;
-            mu_Rect tc = (ov->u.text.clip.w > 0 && ov->u.text.clip.h > 0)
+            DrawRect tc = (ov->u.text.clip.w > 0 && ov->u.text.clip.h > 0)
                              ? intersect(ov->u.text.clip, screen)
                              : screen;
             if (tc.w <= 0 || tc.h <= 0) continue;
-            i32 ftag = (ov->u.text.flags & UI_MONO) ? FONT_MONO_ID
+            i32 ftag = (ov->u.text.flags & UI_MONO) ? FONT_MONO
                      : (ov->u.text.flags & UI_BOLD) ? 1
                      : 0;
             draw_stream_set_clip(ds, tc);
-            draw_stream_text_raw(ds, ftag, mu_vec2((int)ov->u.text.x, (int)ov->u.text.y),
+            draw_stream_text_raw(ds, ftag, draw_vec2((int)ov->u.text.x, (int)ov->u.text.y),
                                  ov->u.text.color, txt, -1);
         }
     }
@@ -335,12 +335,12 @@ UISize ui_children_size(void) {
 }
 
 static f32 positive(f32 x) { return x > 0 ? x : 0; }
-static mu_Rect intersect(mu_Rect a, mu_Rect b) {
+static DrawRect intersect(DrawRect a, DrawRect b) {
     int x = Max(a.x, b.x), y = Max(a.y, b.y);
-    return mu_rect(x, y, Max(0, Min(a.x + a.w, b.x + b.w) - x),
+    return draw_rect(x, y, Max(0, Min(a.x + a.w, b.x + b.w) - x),
                    Max(0, Min(a.y + a.h, b.y + b.h) - y));
 }
-static int inside(mu_Rect r, f32 x, f32 y) {
+static int inside(DrawRect r, f32 x, f32 y) {
     return x >= r.x && y >= r.y && x < r.x + r.w && y < r.y + r.h;
 }
 static void ui_fail(const char *message) {
@@ -437,14 +437,14 @@ void fastc_ui_state_restore(App *a, const UIStateSnapshot *in) {
     u->pending_dropdown_path[0] = '\0';
     u->pending_dropdown_kbd = -1;
     u->pending_dropdown_scroll = 0;
-    u->pending_dropdown_rect = mu_rect(0, 0, 0, 0);
+    u->pending_dropdown_rect = draw_rect(0, 0, 0, 0);
     u->pending_focus_path[0] = '\0';
     if (!in) return;
     if (in->dropdown_path[0]) {
         copy_short(u->pending_dropdown_path, sizeof(u->pending_dropdown_path), in->dropdown_path);
         u->pending_dropdown_kbd = in->dropdown_kbd;
         u->pending_dropdown_scroll = Max(0, in->dropdown_scroll);
-        u->pending_dropdown_rect = mu_rect(in->dropdown_rect[0], in->dropdown_rect[1],
+        u->pending_dropdown_rect = draw_rect(in->dropdown_rect[0], in->dropdown_rect[1],
                                            in->dropdown_rect[2], in->dropdown_rect[3]);
     }
     if (in->focus_path[0]) {
@@ -530,8 +530,8 @@ static UINode *build(App *app, UIKind kind, const char *key, int row, int intera
     n->w.height = row >= 0 ? ui_children_size() : ui_text_size();
     n->w.gap = 6;
     n->w.padding = interactive ? 6 : 0;
-    n->w.color = mu_color(235, 235, 235, 255);
-    n->w.background = mu_color(55, 59, 66, 255);
+    n->w.color = draw_color(235, 235, 235, 255);
+    n->w.background = draw_color(55, 59, 66, 255);
     if (interactive) n->w.flags = UI_INTERACTIVE | UI_DRAW_BACKGROUND;
     if (u->sizes) {
         n->w.width = u->widths[u->sizes - 1];
@@ -689,7 +689,7 @@ UIWidget *ui_slider(App *a, const char *key, f32 *v, f32 low, f32 high) {
     UIWidget *w = &n->w;
     if (!a->ui->sizes) w->width = ui_px(180);
     if ((n->signal.held || n->signal.pressed) && n->prev_match >= 0) {
-        mu_Rect r = prev_tree(a->ui)->nodes[n->prev_match].rect;
+        DrawRect r = prev_tree(a->ui)->nodes[n->prev_match].rect;
         f32 t = r.w > 0 ? (a->input.mouse_x - r.x) / (f32)r.w : 0;
         f32 next = low + Clamp(0, t, 1) * (high - low);
         if (next != *v) {
@@ -773,19 +773,19 @@ UIWidget *ui_textbox(App *a, const char *key, char *buf, i32 cap) {
     return w;
 }
 
-static mu_Font widget_font(const UIWidget *w);
+static i32 widget_font(const UIWidget *w);
 
-static void dropdown_sep_draw(App *a, mu_Rect b, void *data) {
+static void dropdown_sep_draw(App *a, DrawRect b, void *data) {
     const char *title = (const char *)data;
-    mu_Color line_col = mu_color(58, 67, 82, 255);
+    DrawColor line_col = draw_color(58, 67, 82, 255);
     if (title && title[0]) {
         int len = (int)cstring8_length(title);
         f32 fpx = a->text.size > 0.0f ? a->text.size : 14.0f;
-        f32 tw = ui_measure_text(a, (i32)(usize)FONT_REGULAR_TAG, title, len);
+        f32 tw = ui_measure_text(a, FONT_REGULAR, title, len);
         int tx = b.x + 8;
         int th = (int)(fpx * 1.16f + 0.5f);
         int ty = b.y + Max(0, (b.h - th) / 2);
-        app_text(a, (f32)tx, (f32)ty, b, mu_color(122, 134, 152, 255), 0, "%s", title);
+        app_text(a, (f32)tx, (f32)ty, b, draw_color(122, 134, 152, 255), 0, "%s", title);
         int lx = tx + (int)(tw + 0.5f) + 8;
         int lw = (b.x + b.w - 6) - lx;
         if (lw > 4) {
@@ -850,17 +850,17 @@ UIWidget *ui_dropdown_ex(App *a, const char *key, i32 *value, i32 *preview,
     }
 
     if (is_open) {
-        mu_Rect tr = (n->prev_match >= 0) ? prev_tree(u)->nodes[n->prev_match].rect
+        DrawRect tr = (n->prev_match >= 0) ? prev_tree(u)->nodes[n->prev_match].rect
                                           : ((u->pending_dropdown_rect.w > 0 && u->pending_dropdown_rect.h > 0)
                                                  ? u->pending_dropdown_rect
-                                                 : mu_rect(10, 40, 150, 26));
+                                                 : draw_rect(10, 40, 150, 26));
         int row_h = Max(24, (int)a->text.size + 10);
         int row_step = row_h + 1;
         f32 max_tw = 0;
         for (i32 i = 0; i < count; i++) {
             const char *opt = options[i] ? options[i] : "";
             int len = (int)cstring8_length(opt);
-            f32 tw = ui_measure_text(a, (i32)(usize)FONT_BOLD_TAG, opt, len);
+            f32 tw = ui_measure_text(a, FONT_BOLD, opt, len);
             if (tw > max_tw) max_tw = tw;
         }
         int pop_w = Max(tr.w, (int)max_tw + 24);
@@ -886,7 +886,7 @@ UIWidget *ui_dropdown_ex(App *a, const char *key, i32 *value, i32 *preview,
             u->dropdown_scroll = Clamp(0, sel_y - vis_h / 2 + row_h / 2, max_scroll);
         }
         if (max_scroll > 0 && a->input.wheel_y != 0.0f &&
-            inside(mu_rect(pop_x, pop_y, pop_w, pop_h), a->input.mouse_x, a->input.mouse_y)) {
+            inside(draw_rect(pop_x, pop_y, pop_w, pop_h), a->input.mouse_x, a->input.mouse_y)) {
             int next_scroll = u->dropdown_scroll - (int)(a->input.wheel_y * 36.0f);
             u->dropdown_scroll = Clamp(0, next_scroll, max_scroll);
             a->input.wheel_y = 0.0f;
@@ -907,8 +907,8 @@ UIWidget *ui_dropdown_ex(App *a, const char *key, i32 *value, i32 *preview,
         popup->gap = 1;
         popup->scroll_y = u->dropdown_scroll;
         popup->radius = 4.0f;
-        popup->background = mu_color(24, 28, 36, 255);
-        popup->border = mu_color(66, 76, 92, 255);
+        popup->background = draw_color(24, 28, 36, 255);
+        popup->border = draw_color(66, 76, 92, 255);
         ui_begin(a, popup);
 
         i32 hovered_idx = -1, clicked_idx = -1;
@@ -938,8 +938,8 @@ UIWidget *ui_dropdown_ex(App *a, const char *key, i32 *value, i32 *preview,
             item->radius = 2.5f;
             item->flags |= UI_ALIGN_LEFT | UI_ELLIPSIS;
             if (i == *value) item->flags |= UI_BOLD;
-            item->color = (i == *value) ? mu_color(246, 249, 255, 255) : mu_color(208, 217, 230, 255);
-            item->background = (i == *value) ? mu_color(38, 72, 118, 255) : mu_color(24, 28, 36, 255);
+            item->color = (i == *value) ? draw_color(246, 249, 255, 255) : draw_color(208, 217, 230, 255);
+            item->background = (i == *value) ? draw_color(38, 72, 118, 255) : draw_color(24, 28, 36, 255);
             UISignal sig = ui_signal(a, item);
             if (sig.hovered) hovered_idx = i;
             if (sig.pressed) {
@@ -987,7 +987,7 @@ UIWidget *ui_dropdown_ex(App *a, const char *key, i32 *value, i32 *preview,
             for (int c = node(popup)->first_child; c; c = cur->nodes[c].next_sibling) {
                 if (cur->nodes[c].kind != UI_KIND_BUTTON) continue;
                 if (opt_idx == live) {
-                    cur->nodes[c].w.background = mu_color(44, 82, 134, 255);
+                    cur->nodes[c].w.background = draw_color(44, 82, 134, 255);
                     break;
                 }
                 opt_idx++;
@@ -1035,20 +1035,20 @@ UIWidget *ui_dropdown_ex(App *a, const char *key, i32 *value, i32 *preview,
     return w;
 }
 
-static mu_Font widget_font(const UIWidget *w) {
-    if (w->flags & UI_MONO) return FONT_MONO_TAG;
-    if (w->flags & UI_BOLD) return FONT_BOLD_TAG;
-    return FONT_REGULAR_TAG;
+static i32 widget_font(const UIWidget *w) {
+    if (w->flags & UI_MONO) return FONT_MONO;
+    if (w->flags & UI_BOLD) return FONT_BOLD;
+    return FONT_REGULAR;
 }
 
-static mu_Color shade_rgb(mu_Color c, int delta) {
-    return mu_color((u8)Clamp(0, (int)c.r + delta, 255),
+static DrawColor shade_rgb(DrawColor c, int delta) {
+    return draw_color((u8)Clamp(0, (int)c.r + delta, 255),
                     (u8)Clamp(0, (int)c.g + delta, 255),
                     (u8)Clamp(0, (int)c.b + delta, 255), c.a);
 }
 
 static f32 measure_str(App *a, const UIWidget *w, const char *s, int len) {
-    return ui_measure_text(a, (i32)(usize)widget_font(w), s, len);
+    return ui_measure_text(a, widget_font(w), s, len);
 }
 
 static void draw_widget_text(App *a, DrawStream *ds, const UINode *n) {
@@ -1062,7 +1062,7 @@ static void draw_widget_text(App *a, DrawStream *ds, const UINode *n) {
     int pad = (int)n->w.padding;
     int th = (int)(a->text.size * ((n->w.flags & UI_MONO) ? 1.24f : 1.16f) + 0.5f);
     int ty = n->rect.y + Max(0, (n->rect.h - th) / 2);
-    i32 ftag = (i32)(usize)widget_font(&n->w);
+    i32 ftag = widget_font(&n->w);
     int clip_right = (n->clip.w > 0) ? (n->clip.x + n->clip.w) : (n->rect.x + n->rect.w);
 
     if (is_dropdown) {
@@ -1075,14 +1075,14 @@ static void draw_widget_text(App *a, DrawStream *ds, const UINode *n) {
             if ((n->w.flags & UI_ELLIPSIS) && avail > 14.0f && measure_str(a, &n->w, s, len) > avail + 0.5f) {
                 char tmp[256];
                 ui_fit_ellipsis(a, ftag, s, avail, -1.0f, 0.0f, 0, tmp, (i32)sizeof(tmp));
-                draw_stream_text(ds, ftag, mu_vec2(tx, ty), n->w.color, tmp, -1);
+                draw_stream_text(ds, ftag, draw_vec2(tx, ty), n->w.color, tmp, -1);
             } else {
-                draw_stream_text(ds, ftag, mu_vec2(tx, ty), n->w.color, s, -1);
+                draw_stream_text(ds, ftag, draw_vec2(tx, ty), n->w.color, s, -1);
             }
         }
         if (has_icon) {
-            mu_Rect ir = mu_rect(n->rect.x + n->rect.w - caret_slot - 3, n->rect.y, caret_slot, n->rect.h);
-            mu_Color ic = mu_color(
+            DrawRect ir = draw_rect(n->rect.x + n->rect.w - caret_slot - 3, n->rect.y, caret_slot, n->rect.h);
+            DrawColor ic = draw_color(
                 (u8)((int)n->w.color.r * 4 / 5),
                 (u8)((int)n->w.color.g * 4 / 5),
                 (u8)((int)n->w.color.b * 4 / 5),
@@ -1100,7 +1100,7 @@ static void draw_widget_text(App *a, DrawStream *ds, const UINode *n) {
     int left_inset = pad;
     if (has_icon || reserve_gutter) {
         if (has_icon) {
-            mu_Rect ir = mu_rect(n->rect.x + pad, n->rect.y, 14, n->rect.h);
+            DrawRect ir = draw_rect(n->rect.x + pad, n->rect.y, 14, n->rect.h);
             draw_stream_icon(ds, n->clip, n->w.icon, ir, n->w.color);
         }
         left_inset = pad + 18;
@@ -1129,7 +1129,7 @@ static void draw_widget_text(App *a, DrawStream *ds, const UINode *n) {
             tx = n->rect.x + (vis_w - (int)(tw + 0.5f)) / 2;
         }
     }
-    draw_stream_text(ds, ftag, mu_vec2(tx, ty), n->w.color, draw_s, draw_len);
+    draw_stream_text(ds, ftag, draw_vec2(tx, ty), n->w.color, draw_s, draw_len);
 }
 
 /* Iterative bottom-up intrinsic sizing: parent < child holds for every node. */
@@ -1142,7 +1142,7 @@ static void intrinsic_all(App *a, int axis) {
         if (n->w.text && (*n->w.text || n->kind == UI_KIND_TEXTBOX)) {
             int len = (int)cstring8_length(n->w.text);
             if (axis) text = (f32)(int)(a->text.size * ((n->w.flags & UI_MONO) ? 1.32f : 1.22f) + 0.5f);
-            else text = ui_measure_text(a, (i32)(usize)widget_font(&n->w), n->w.text, len);
+            else text = ui_measure_text(a, widget_font(&n->w), n->w.text, len);
             if (!axis && n->kind == UI_KIND_DROPDOWN) text += 20.0f;
             else if (!axis && (n->w.icon > UI_ICON_NONE || n->w.icon == -1)) text += 18.0f;
         } else if (n->w.icon > UI_ICON_NONE) {
@@ -1172,7 +1172,7 @@ static f32 resolve(UISize s, f32 natural, f32 available) {
 }
 
 /* Iterative top-down layout: parent < child holds for every node. */
-static void layout_all(App *a, mu_Rect screen) {
+static void layout_all(App *a, DrawRect screen) {
     UIStorage *u = a->ui;
     UITree *cur = cur_tree(u);
     cur->nodes[0].rect = screen;
@@ -1180,9 +1180,9 @@ static void layout_all(App *a, mu_Rect screen) {
     cur->nodes[0].hit  = screen;
     for (int idx = 0; idx < cur->count; ++idx) {
         UINode *n = &cur->nodes[idx];
-        mu_Rect rect = n->rect;
+        DrawRect rect = n->rect;
         int pad = (int)positive(n->w.padding), axis = n->row ? 0 : 1, count = 0, fills = 0;
-        mu_Rect inner = mu_rect(rect.x + pad, rect.y + pad, Max(0, rect.w - 2 * pad), Max(0, rect.h - 2 * pad));
+        DrawRect inner = draw_rect(rect.x + pad, rect.y + pad, Max(0, rect.w - 2 * pad), Max(0, rect.h - 2 * pad));
         f32 available = axis ? inner.h : inner.w, used = 0;
         for (int i = n->first_child; i; i = cur->nodes[i].next_sibling) {
             UINode *c = &cur->nodes[i];
@@ -1195,14 +1195,14 @@ static void layout_all(App *a, mu_Rect screen) {
         used += Max(0, count - 1) * positive(n->w.gap);
         f32 share = fills ? positive(available - used) / fills : 0;
         f32 cursor = axis ? inner.y - n->w.scroll_y : inner.x;
-        mu_Rect child_clip = intersect(n->clip, inner);
+        DrawRect child_clip = intersect(n->clip, inner);
         for (int i = n->first_child; i; i = cur->nodes[i].next_sibling) {
             UINode *c = &cur->nodes[i];
             c->floating = Min(2, n->floating + ((c->w.flags & UI_FLOATING) ? 1 : 0));
             if (c->w.flags & UI_FLOATING) {
                 if (c->w.width.kind != UI_SIZE_PX || c->w.height.kind != UI_SIZE_PX)
                     ui_fail("floating widgets require pixel width and height");
-                c->rect = mu_rect(c->w.x, c->w.y, (int)c->natural[0], (int)c->natural[1]);
+                c->rect = draw_rect(c->w.x, c->w.y, (int)c->natural[0], (int)c->natural[1]);
                 c->clip = intersect(c->rect, cur->nodes[0].clip);
                 c->hit  = c->clip;
                 continue;
@@ -1211,7 +1211,7 @@ static void layout_all(App *a, mu_Rect screen) {
             f32 h = resolve(c->w.height, c->natural[1], inner.h);
             if (axis == 0 && c->w.width.kind == UI_SIZE_FILL) w = share;
             if (axis == 1 && c->w.height.kind == UI_SIZE_FILL) h = share;
-            c->rect = mu_rect(axis ? inner.x : (int)cursor, axis ? (int)cursor : inner.y, (int)w, (int)h);
+            c->rect = draw_rect(axis ? inner.x : (int)cursor, axis ? (int)cursor : inner.y, (int)w, (int)h);
             c->clip = intersect(c->rect, child_clip);
             c->hit  = c->clip;
             cursor += (axis ? h : w) + positive(n->w.gap);
@@ -1413,7 +1413,7 @@ void fastc_begin(App *a, FrameInput *in, Arena *arena) {
     if (u->valid_previous) {
         for (int i = prev->paint_count - 1; i >= 0; i--) {
             const UINode *p = &prev->nodes[prev->paint_order[i]];
-            mu_Rect hr = (p->w.flags & UI_INTERACTIVE) ? p->hit : p->clip;
+            DrawRect hr = (p->w.flags & UI_INTERACTIVE) ? p->hit : p->clip;
             if ((p->w.flags & UI_DISABLED) || !inside(hr, a->input.mouse_x, a->input.mouse_y))
                 continue;
             if (p->floating > 0) u->pointer_in_floating = 1;
@@ -1426,7 +1426,7 @@ void fastc_begin(App *a, FrameInput *in, Arena *arena) {
         }
         for (int i = prev->paint_count - 1; i >= 0; i--) {
             const UINode *p = &prev->nodes[prev->paint_order[i]];
-            mu_Rect hr = (p->w.flags & UI_INTERACTIVE) ? p->hit : p->clip;
+            DrawRect hr = (p->w.flags & UI_INTERACTIVE) ? p->hit : p->clip;
             if (!inside(hr, a->input.mouse_x, a->input.mouse_y))
                 continue;
             if (p->w.tooltip && p->w.tooltip[0]) {
@@ -1486,7 +1486,7 @@ FrameOutput fastc_end(App *a) {
     ui_prof_begin("ui_layout");
     intrinsic_all(a, 0);
     intrinsic_all(a, 1);
-    mu_Rect screen = mu_rect(0, 0, Max(0, a->input.screen_w), Max(0, a->input.screen_h));
+    DrawRect screen = draw_rect(0, 0, Max(0, a->input.screen_w), Max(0, a->input.screen_h));
     layout_all(a, screen);
     ui_prof_end();
 
@@ -1496,7 +1496,7 @@ FrameOutput fastc_end(App *a) {
         draw_stream_reset(ds);
         draw_stream_push_clip(ds, screen);
         draw_stream_set_clip(ds, screen);
-        draw_stream_rect(ds, screen, mu_color(27, 29, 34, 255));
+        draw_stream_rect(ds, screen, draw_color(27, 29, 34, 255));
     }
 
     cur->paint_count = 0;
@@ -1537,7 +1537,7 @@ FrameOutput fastc_end(App *a) {
                          n->w.radius > 0.0f || n->w.border.a > 0;
             if (n->w.flags & UI_SHADOW) {
                 f32 sr = (n->w.radius > 0.0f ? n->w.radius : 4.0f) + 2.0f;
-                mu_Color sc = mu_color(0, 0, 0, 130);
+                DrawColor sc = draw_color(0, 0, 0, 130);
                 draw_stream_sdf(ds, screen, (AppRect){
                     (f32)n->rect.x - 3.0f, (f32)n->rect.y + 4.0f,
                     (f32)n->rect.w + 6.0f, (f32)n->rect.h + 6.0f,
@@ -1545,7 +1545,7 @@ FrameOutput fastc_end(App *a) {
                 });
             }
             draw_stream_push_clip(ds, n->clip);
-            mu_Color bg = n->w.background;
+            DrawColor bg = n->w.background;
             if (hovered) {
                 int lift = styled ? 12 : 20;
                 bg = shade_rgb(bg, lift);
@@ -1555,7 +1555,7 @@ FrameOutput fastc_end(App *a) {
             if (use_sdf_round) {
                 f32 rad = n->w.radius;
                 if (n->w.flags & UI_DRAW_BACKGROUND) {
-                    mu_Color top = bg, bot = bg;
+                    DrawColor top = bg, bot = bg;
                     if (n->w.flags & UI_RAISED) {
                         if (pressed) {
                             top = shade_rgb(bg, -6);
@@ -1574,7 +1574,7 @@ FrameOutput fastc_end(App *a) {
                         {top, top, bot, bot}, {rad, rad, rad, rad}, 0.0f, 0.75f
                     });
                 }
-                mu_Color bc = n->w.border;
+                DrawColor bc = n->w.border;
                 if (bc.a > 0) {
                     if (hovered) bc = shade_rgb(bc, +16);
                     draw_stream_sdf(ds, n->clip, (AppRect){
@@ -1585,9 +1585,9 @@ FrameOutput fastc_end(App *a) {
             } else if (styled) {
                 /* Classic desktop tactile bevel + 1px crisp chamfered border using the
                  * fast batched vertical-gradient quad path (0 SDF shader switches). */
-                mu_Rect r = n->rect;
+                DrawRect r = n->rect;
                 if (n->w.flags & UI_DRAW_BACKGROUND) {
-                    mu_Color top = bg, bot = bg;
+                    DrawColor top = bg, bot = bg;
                     if (n->w.flags & UI_RAISED) {
                         if (pressed) {
                             top = shade_rgb(bg, -6);
@@ -1603,7 +1603,7 @@ FrameOutput fastc_end(App *a) {
                     }
                     if (r.w > 2 && r.h > 2 && (n->w.flags & (UI_RAISED | UI_SUNKEN))) {
                         /* Fast vertical gradient interior via 0-radius SDF fast path. */
-                        mu_Rect ir = intersect(mu_rect(r.x + 1, r.y + 1, r.w - 2, r.h - 2), n->clip);
+                        DrawRect ir = intersect(draw_rect(r.x + 1, r.y + 1, r.w - 2, r.h - 2), n->clip);
                         if (ir.w > 0 && ir.h > 0) {
                             if (ds->active_clip_valid && !ds__rect_contains(ds->active_clip, ir))
                                 draw_stream_set_clip(ds, screen);
@@ -1613,43 +1613,43 @@ FrameOutput fastc_end(App *a) {
                             });
                         }
                         if ((n->w.flags & UI_RAISED) && !pressed && !disabled && r.w > 4 && r.h > 4) {
-                            mu_Color hi = mu_color(255, 255, 255, hovered ? 26 : 16);
-                            draw_stream_rect(ds, mu_rect(r.x + 2, r.y + 1, r.w - 4, 1), hi);
+                            DrawColor hi = draw_color(255, 255, 255, hovered ? 26 : 16);
+                            draw_stream_rect(ds, draw_rect(r.x + 2, r.y + 1, r.w - 4, 1), hi);
                         }
                     } else {
                         draw_stream_rect(ds, r, bg);
                     }
                 }
-                mu_Color bc = n->w.border;
+                DrawColor bc = n->w.border;
                 if (bc.a == 0 && (n->w.flags & (UI_RAISED | UI_SUNKEN))) {
                     if (n->w.flags & UI_RAISED)
                         bc = disabled ? shade_rgb(bg, +8) : hovered ? shade_rgb(bg, +36) : shade_rgb(bg, +22);
                     else
-                        bc = (u->focus == n->lifetime) ? mu_color(90, 152, 224, 255) : shade_rgb(bg, +20);
+                        bc = (u->focus == n->lifetime) ? draw_color(90, 152, 224, 255) : shade_rgb(bg, +20);
                 }
                 if (bc.a > 0 && r.w > 2 && r.h > 2) {
                     if (hovered && n->w.border.a > 0) bc = shade_rgb(bc, +18);
                     int ch = (n->w.flags & (UI_RAISED | UI_SUNKEN)) ? 1 : 0; /* subtle 1px corner chamfer */
-                    draw_stream_rect(ds, mu_rect(r.x + ch, r.y, r.w - 2 * ch, 1), bc);
-                    draw_stream_rect(ds, mu_rect(r.x + ch, r.y + r.h - 1, r.w - 2 * ch, 1), bc);
-                    draw_stream_rect(ds, mu_rect(r.x, r.y + ch, 1, r.h - 2 * ch), bc);
-                    draw_stream_rect(ds, mu_rect(r.x + r.w - 1, r.y + ch, 1, r.h - 2 * ch), bc);
+                    draw_stream_rect(ds, draw_rect(r.x + ch, r.y, r.w - 2 * ch, 1), bc);
+                    draw_stream_rect(ds, draw_rect(r.x + ch, r.y + r.h - 1, r.w - 2 * ch, 1), bc);
+                    draw_stream_rect(ds, draw_rect(r.x, r.y + ch, 1, r.h - 2 * ch), bc);
+                    draw_stream_rect(ds, draw_rect(r.x + r.w - 1, r.y + ch, 1, r.h - 2 * ch), bc);
                 }
             } else {
                 if (n->w.flags & UI_DRAW_BACKGROUND) draw_stream_rect(ds, n->rect, bg);
             }
             if (n->progress >= 0) {
-                mu_Rect r = n->rect;
+                DrawRect r = n->rect;
                 r.w = (int)(r.w * n->progress);
-                draw_stream_rect(ds, r, mu_color(55, 112, 165, 255));
+                draw_stream_rect(ds, r, draw_color(55, 112, 165, 255));
             }
             if ((n->w.text && *n->w.text) || n->w.icon > UI_ICON_NONE)
                 draw_widget_text(a, ds, n);
             if (n->kind == UI_KIND_TEXTBOX && u->focus == n->lifetime) {
-                mu_Rect line = n->rect;
+                DrawRect line = n->rect;
                 line.y += line.h - 2;
                 line.h = 2;
-                draw_stream_rect(ds, line, mu_color(100, 185, 255, 255));
+                draw_stream_rect(ds, line, draw_color(100, 185, 255, 255));
             }
             if (n->w.custom_draw) {
                 ui_prof_begin("ui_custom_draw");
@@ -1748,7 +1748,7 @@ FrameOutput fastc_end(App *a) {
     u->pending_dropdown_path[0] = '\0';
     u->pending_dropdown_kbd = -1;
     u->pending_dropdown_scroll = 0;
-    u->pending_dropdown_rect = mu_rect(0, 0, 0, 0);
+    u->pending_dropdown_rect = draw_rect(0, 0, 0, 0);
     u->pending_focus_path[0] = '\0';
     u->frame_arena = NULL;
     u->in_frame = 0;
@@ -1766,7 +1766,7 @@ int fastc_widget_count(const App *a) {
 }
 
 int fastc_widget_at(const App *a, int idx, const char **name, const char **label,
-                    mu_Rect *rect, mu_Rect *clip, u32 *flags) {
+                    DrawRect *rect, DrawRect *clip, u32 *flags) {
     if (!a || !a->ui) return 0;
     const UITree *cur = cur_tree(a->ui);
     if (idx < 0 || idx >= cur->paint_count) return 0;

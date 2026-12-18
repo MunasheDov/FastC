@@ -657,12 +657,12 @@ void setup(App *app, AppState *st) {
     board_cfg_defaults(app, st);
 }
 
-internal mu_Color piece_color(i32 type, b32 dim) {
-    const mu_Color colors[7] = {
+internal DrawColor piece_color(i32 type, b32 dim) {
+    const DrawColor colors[7] = {
         {46, 213, 232, 255}, {246, 211, 45, 255}, {176, 92, 240, 255},
         {62, 212, 114, 255}, {238, 75, 88, 255}, {66, 128, 245, 255}, {247, 148, 48, 255}
     };
-    mu_Color c = colors[Clamp(0, type, 6)];
+    DrawColor c = colors[Clamp(0, type, 6)];
     if (dim) {
         c.r /= 3;
         c.g /= 3;
@@ -737,12 +737,12 @@ void draw(App *app, AppState *st) {
         for (i32 x = 0; x < board_w(app, st); x++) {
             char ck[4] = {'c', (char)('A' + x), 0};
             i32 value = CELL(st, y * board_w(app, st) + x);
-            mu_Color color = value ? piece_color(value - 1, 0) : mu_color(24, 28, 38, 255);
+            DrawColor color = value ? piece_color(value - 1, 0) : draw_color(24, 28, 38, 255);
             if (!st->game_over && st->clear_timer <= 0) {
                 if (piece_cell(st->cur_type, st->cur_rot, x - st->cur_x, y - ghost)) color = piece_color(st->cur_type, 1);
                 if (piece_cell(st->cur_type, st->cur_rot, x - st->cur_x, y - st->cur_y)) color = piece_color(st->cur_type, 0);
             }
-            if (st->clear_timer > 0 && (st->clear_row_mask & (1u << y))) color = mu_color(245, 248, 255, 255);
+            if (st->clear_timer > 0 && (st->clear_row_mask & (1u << y))) color = draw_color(245, 248, 255, 255);
             UIWidget *tile = ui_label(app, ck, "");
             if (tile) {
                 tile->width = ui_fill();

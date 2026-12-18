@@ -41,7 +41,7 @@ typedef struct {
 #define FONT_ATLAS_W 512
 #define FONT_ATLAS_H 512
 #endif
-#define FONT_SLOTS   (FONT_MONO_ID + 1)
+#define FONT_SLOTS   (FONT_MONO + 1)
 
 typedef struct {
     unsigned char   *ttf_data;
@@ -139,9 +139,9 @@ static unsigned char *load_file_bytes(const char *path, usize *out_sz) {
 
 static float font_tag_scale(i32 tag) {
     switch (tag) {
-        case 2:  return 0.85f; /* FONT_SMALL_TAG */
-        case 3:  return 1.35f; /* FONT_LARGE_TAG */
-        case 4:  return 1.65f; /* FONT_TITLE_TAG */
+        case 2:  return 0.85f; /* FONT_SMALL */
+        case 3:  return 1.35f; /* FONT_LARGE */
+        case 4:  return 1.65f; /* FONT_TITLE */
         default: return 1.00f; /* REGULAR / BOLD */
     }
 }
@@ -339,7 +339,7 @@ static void bake_font(BakedFont *bf, float px) {
     if (!alpha) return;
     stbtt_BakeFontBitmap(bf->ttf_data, 0, px, alpha, FONT_ATLAS_W, FONT_ATLAS_H, 32, 96, bf->cdata);
 
-    if (bf == &g_fonts[FONT_MONO_ID]) {
+    if (bf == &g_fonts[FONT_MONO]) {
         for (int i = 0; i < 96; ++i) bf->cdata[i].xadvance = px * FONT_MONO_ADVANCE;
     }
     stbtt_fontinfo info;
@@ -439,10 +439,10 @@ static void init_fonts(void) {
     g_fonts[3].ttf_size = g_ttf_reg_sz; /* LARGE   */
     g_fonts[4].ttf_data = g_ttf_bold_buf;
     g_fonts[4].ttf_size = g_ttf_bold_sz; /* TITLE   */
-    g_fonts[FONT_MONO_ID].ttf_data = g_ttf_mono_buf;
-    g_fonts[FONT_MONO_ID].ttf_size = g_ttf_mono_sz;
+    g_fonts[FONT_MONO].ttf_data = g_ttf_mono_buf;
+    g_fonts[FONT_MONO].ttf_size = g_ttf_mono_sz;
 #ifdef USE_FREETYPE
-    g_fonts[FONT_MONO_ID].is_mono = 1;
+    g_fonts[FONT_MONO].is_mono = 1;
     if (g_ft_lib && g_ttf_mono_buf && !g_ft_fallback) {
         FT_New_Memory_Face(g_ft_lib, g_ttf_mono_buf, (FT_Long)g_ttf_mono_sz, 0, &g_ft_fallback);
         g_ft_fallback_px = 0.0f;
@@ -527,7 +527,7 @@ void backend_set_window_title(const char *title) {
  * bypasses the GLSL SDF fragment shader on software/VM GL like llvmpipe while
  * keeping exact submission order relative to rounded SDF rects, clips, and text. */
 #define SOLID_BATCH_CAP 2048
-typedef struct { float x, y, w, h; mu_Color top, bot; } SolidQuad;
+typedef struct { float x, y, w, h; DrawColor top, bot; } SolidQuad;
 static SolidQuad g_solid_quads[SOLID_BATCH_CAP];
 static int       g_solid_count = 0;
 
@@ -550,7 +550,7 @@ static void solid_flush(void) {
 
 /* Batched textured glyph quads: coalesces consecutive same-font, same-clip
  * DRAW_CMD_TEXT runs (e.g. syntax-highlighted source spans) into 1 GL draw call. */
-typedef struct { float x0, y0, x1, y1, s0, t0, s1, t1; mu_Color c; } TextQuad;
+typedef struct { float x0, y0, x1, y1, s0, t0, s1, t1; DrawColor c; } TextQuad;
 #define TEXT_BATCH_CAP 8192
 static TextQuad g_text_quads[TEXT_BATCH_CAP];
 static int      g_text_count = 0;
@@ -587,7 +587,7 @@ static void render_flush_all(void) {
     text_flush();
 }
 
-static void gl_draw_rect_grad(float x, float y, float w, float h, mu_Color top, mu_Color bot) {
+static void gl_draw_rect_grad(float x, float y, float w, float h, DrawColor top, DrawColor bot) {
     if (!(w > 0.0f && h > 0.0f)) return;
     if (g_text_count) text_flush();
     if (g_sdf.count) sdf_flush();
@@ -595,29 +595,29 @@ static void gl_draw_rect_grad(float x, float y, float w, float h, mu_Color top, 
     g_solid_quads[g_solid_count++] = (SolidQuad){ x, y, w, h, top, bot };
 }
 
-static void gl_draw_rect(float x, float y, float w, float h, mu_Color c) {
+static void gl_draw_rect(float x, float y, float w, float h, DrawColor c) {
     gl_draw_rect_grad(x, y, w, h, c, c);
 }
 
-static int color_eq(mu_Color a, mu_Color b) {
+static int color_eq(DrawColor a, DrawColor b) {
     return a.r == b.r && a.g == b.g && a.b == b.b && a.a == b.a;
 }
 
-static int sdf_is_flat_vgrad(const mu_SDFRect *r) {
+static int sdf_is_flat_vgrad(const DrawSDFRect *r) {
     if (r->border > 0.0f) return 0;
     if (r->radii[0] > 0.0f || r->radii[1] > 0.0f || r->radii[2] > 0.0f || r->radii[3] > 0.0f)
         return 0;
     return color_eq(r->colors[0], r->colors[1]) && color_eq(r->colors[2], r->colors[3]);
 }
 
-static void gl_draw_rect_outline(float x, float y, float w, float h, mu_Color c) {
+static void gl_draw_rect_outline(float x, float y, float w, float h, DrawColor c) {
     gl_draw_rect(x,         y,         w, 1, c);
     gl_draw_rect(x,         y + h - 1, w, 1, c);
     gl_draw_rect(x,         y,         1, h, c);
     gl_draw_rect(x + w - 1, y,         1, h, c);
 }
 
-static void gl_draw_stroke(float x0, float y0, float x1, float y1, float thickness, mu_Color c) {
+static void gl_draw_stroke(float x0, float y0, float x1, float y1, float thickness, DrawColor c) {
     float dx = x1 - x0;
     float dy = y1 - y0;
     float len = sqrtf(dx * dx + dy * dy);
@@ -634,7 +634,7 @@ static void gl_draw_stroke(float x0, float y0, float x1, float y1, float thickne
     glEnd();
 }
 
-static void gl_draw_ui_icon(i32 icon_id, mu_Rect r, mu_Color c) {
+static void gl_draw_ui_icon(i32 icon_id, DrawRect r, DrawColor c) {
     float cx = floorf((float)r.x + (float)r.w * 0.5f);
     float cy = floorf((float)r.y + (float)r.h * 0.5f);
     switch (icon_id) {
@@ -675,7 +675,7 @@ static void gl_draw_ui_icon(i32 icon_id, mu_Rect r, mu_Color c) {
         case UI_ICON_SPLIT_V: {
             /* 13x11 symmetric frame with center vertical divider and subtle right-pane tint. */
             float x0 = cx - 6.0f, y0 = cy - 5.0f;
-            mu_Color tint = mu_color(c.r, c.g, c.b, (u8)((int)c.a / 4));
+            DrawColor tint = draw_color(c.r, c.g, c.b, (u8)((int)c.a / 4));
             gl_draw_rect(cx + 1.0f, y0 + 1.0f, 5.0f, 9.0f, tint);
             gl_draw_rect_outline(x0, y0, 13.0f, 11.0f, c);
             gl_draw_rect(cx, y0 + 1.0f, 1.0f, 9.0f, c);
@@ -685,7 +685,7 @@ static void gl_draw_ui_icon(i32 icon_id, mu_Rect r, mu_Color c) {
         case UI_ICON_SPLIT_H: {
             /* 13x11 symmetric frame with center horizontal divider and subtle bottom-pane tint. */
             float x0 = cx - 6.0f, y0 = cy - 5.0f;
-            mu_Color tint = mu_color(c.r, c.g, c.b, (u8)((int)c.a / 4));
+            DrawColor tint = draw_color(c.r, c.g, c.b, (u8)((int)c.a / 4));
             gl_draw_rect(x0 + 1.0f, cy + 1.0f, 11.0f, 4.0f, tint);
             gl_draw_rect_outline(x0, y0, 13.0f, 11.0f, c);
             gl_draw_rect(x0 + 1.0f, cy, 11.0f, 1.0f, c);
@@ -709,7 +709,7 @@ static void gl_draw_ui_icon(i32 icon_id, mu_Rect r, mu_Color c) {
     }
 }
 
-static void gl_draw_text(i32 font_tag, float x, float y, float font_px, const char *str, mu_Color c) {
+static void gl_draw_text(i32 font_tag, float x, float y, float font_px, const char *str, DrawColor c) {
     if (g_solid_count) solid_flush();
     if (g_sdf.count) sdf_flush();
     if (!str || !str[0]) return;
@@ -796,7 +796,7 @@ static void render_draw_stream(const DrawStream *ds, int win_w, int win_h, float
         switch (cmd->type) {
             case DRAW_CMD_SDF:
                 if (sdf_is_flat_vgrad(&cmd->u.sdf.rect)) {
-                    const mu_SDFRect *r = &cmd->u.sdf.rect;
+                    const DrawSDFRect *r = &cmd->u.sdf.rect;
                     gl_draw_rect_grad(r->x, r->y, r->w, r->h, r->colors[0], r->colors[2]);
                 } else {
                     if (g_text_count) text_flush();
@@ -805,7 +805,7 @@ static void render_draw_stream(const DrawStream *ds, int win_w, int win_h, float
                 }
                 break;
             case DRAW_CMD_CLIP: {
-                mu_Rect r = cmd->u.clip.rect;
+                DrawRect r = cmd->u.clip.rect;
                 if (r.w >= DRAW_STREAM_UNCLIPPED || r.h >= DRAW_STREAM_UNCLIPPED) {
                     glScissor(0, 0, win_w, win_h);
                 } else {
@@ -814,7 +814,7 @@ static void render_draw_stream(const DrawStream *ds, int win_w, int win_h, float
                 break;
             }
             case DRAW_CMD_RECT: {
-                mu_Rect r = cmd->u.rect.rect;
+                DrawRect r = cmd->u.rect.rect;
                 gl_draw_rect((float)r.x, (float)r.y, (float)r.w, (float)r.h, cmd->u.rect.color);
                 break;
             }
@@ -836,7 +836,7 @@ static void render_draw_stream(const DrawStream *ds, int win_w, int win_h, float
 }
 
 static void render_overlays(const FrameOutput *out, Vec2 mp, int win_w, int win_h) {
-    /* Render tooltip/toast/badge using FONT_SMALL_TAG (slot 2) so they never
+    /* Render tooltip/toast/badge using FONT_SMALL (slot 2) so they never
      * thrash g_fonts[0]'s baked_px against the app's primary UI font size. */
     if (out->tooltip_text && out->tooltip_text[0]) {
         /* Use 15.0f with font_tag=2 (0.80x -> 12px), matching render_clang_badge so
@@ -871,18 +871,18 @@ static void render_overlays(const FrameOutput *out, Vec2 mp, int win_w, int win_
         if (y + bh > win_h - 6) y = floorf(mp.y - bh - 10.0f);
         if (x < 6) x = 6;
         if (y < 6) y = 6;
-        mu_Color shadow = {0, 0, 0, 128};
-        mu_Color fill = {24, 28, 36, 248};
-        mu_Color border = {76, 86, 104, 255};
-        sdf_push((mu_SDFRect){
+        DrawColor shadow = {0, 0, 0, 128};
+        DrawColor fill = {24, 28, 36, 248};
+        DrawColor border = {76, 86, 104, 255};
+        sdf_push((DrawSDFRect){
             x - 2.0f, y + 3.0f, bw + 4.0f, bh + 4.0f,
             {shadow, shadow, shadow, shadow}, {5.0f, 5.0f, 5.0f, 5.0f}, 0.0f, 6.0f
         });
-        sdf_push((mu_SDFRect){
+        sdf_push((DrawSDFRect){
             x, y, bw, bh,
             {fill, fill, fill, fill}, {3.5f, 3.5f, 3.5f, 3.5f}, 0.0f, 0.75f
         });
-        sdf_push((mu_SDFRect){
+        sdf_push((DrawSDFRect){
             x, y, bw, bh,
             {border, border, border, border}, {3.5f, 3.5f, 3.5f, 3.5f}, 1.0f, 0.65f
         });
@@ -893,14 +893,14 @@ static void render_overlays(const FrameOutput *out, Vec2 mp, int win_w, int win_
             int copy_len = lens[index] < (int)sizeof(line_buf) - 1 ? lens[index] : (int)sizeof(line_buf) - 1;
             memcpy(line_buf, lines[index], (usize)copy_len);
             line_buf[copy_len] = '\0';
-            mu_Color text_col = index == 0 ? (mu_Color){234, 240, 248, 255}
-                                           : (mu_Color){166, 178, 196, 255};
+            DrawColor text_col = index == 0 ? (DrawColor){234, 240, 248, 255}
+                                           : (DrawColor){166, 178, 196, 255};
             if (index > 0 && copy_len >= 4 && line_buf[0] == ' ' && line_buf[1] == ' ' &&
                 line_buf[2] == 'L' && line_buf[3] >= '0' && line_buf[3] <= '9') {
-                text_col = (mu_Color){242, 186, 118, 255};
+                text_col = (DrawColor){242, 186, 118, 255};
             } else if (index > 0 && copy_len >= 7 && memcmp(line_buf, "Linter:", 7) == 0) {
-                text_col = strstr(line_buf, "clean") ? (mu_Color){132, 204, 178, 255}
-                                                     : (mu_Color){246, 152, 108, 255};
+                text_col = strstr(line_buf, "clean") ? (DrawColor){132, 204, 178, 255}
+                                                     : (DrawColor){246, 152, 108, 255};
             }
             gl_draw_text(2, x + pad_x, y + pad_y + (float)index * line_h, sz, line_buf, text_col);
         }
@@ -915,13 +915,13 @@ static float render_clang_badge(int win_w, int win_h) {
     if (!done) return (float)win_w - 10.0f;
 
     char badge[64];
-    mu_Color fg = {152, 160, 174, 215};
+    DrawColor fg = {152, 160, 174, 215};
     if (errs > 0) {
         snprintf(badge, sizeof(badge), "clang: %d err, %d warn", errs, warns);
-        fg = (mu_Color){224, 152, 146, 235};
+        fg = (DrawColor){224, 152, 146, 235};
     } else if (warns > 0) {
         snprintf(badge, sizeof(badge), "clang: %d warn", warns);
-        fg = (mu_Color){226, 198, 134, 235};
+        fg = (DrawColor){226, 198, 134, 235};
     } else {
         snprintf(badge, sizeof(badge), "clang: clean");
     }
@@ -929,8 +929,8 @@ static float render_clang_badge(int win_w, int win_h) {
     float tw = backend_measure_text(2, sz, badge, (i32)strlen(badge));
     float bw = ceilf(tw + 16.0f), bh = 22.0f;
     float x = floorf((float)win_w - bw - 10.0f), y = floorf((float)win_h - bh - 8.0f);
-    gl_draw_rect(x, y, bw, bh, (mu_Color){28, 31, 37, 225});
-    gl_draw_rect_outline(x, y, bw, bh, (mu_Color){58, 63, 72, 220});
+    gl_draw_rect(x, y, bw, bh, (DrawColor){28, 31, 37, 225});
+    gl_draw_rect_outline(x, y, bw, bh, (DrawColor){58, 63, 72, 220});
     gl_draw_text(2, x + 8.0f, y + 4.0f, sz, badge, fg);
     return x - 8.0f;
 }
@@ -959,9 +959,9 @@ static int render_host_update_pill(int win_w, int win_h, Vec2 mp, float right_x)
     int hovered = !g_rt.overlay.active &&
                   mp.x >= x && mp.x <= x + bw &&
                   mp.y >= y && mp.y <= y + bh;
-    mu_Color bg = hovered ? (mu_Color){46, 62, 86, 246} : (mu_Color){34, 44, 58, 238};
-    mu_Color border = hovered ? (mu_Color){118, 156, 210, 255} : (mu_Color){86, 114, 154, 240};
-    mu_Color fg = hovered ? (mu_Color){240, 246, 254, 255} : (mu_Color){216, 228, 244, 245};
+    DrawColor bg = hovered ? (DrawColor){46, 62, 86, 246} : (DrawColor){34, 44, 58, 238};
+    DrawColor border = hovered ? (DrawColor){118, 156, 210, 255} : (DrawColor){86, 114, 154, 240};
+    DrawColor fg = hovered ? (DrawColor){240, 246, 254, 255} : (DrawColor){216, 228, 244, 245};
     gl_draw_rect(x, y, bw, bh, bg);
     gl_draw_rect_outline(x, y, bw, bh, border);
     gl_draw_text(2, x + 9.0f, y + 4.0f, sz, label, fg);
@@ -972,7 +972,7 @@ static void render_crash_overlay(int win_w, int win_h) {
     CrashOverlay *ov = &g_rt.overlay;
     if (!ov->active) return;
 
-    gl_draw_rect(0, 0, (float)win_w, (float)win_h, (mu_Color){14, 16, 20, 170});
+    gl_draw_rect(0, 0, (float)win_w, (float)win_h, (DrawColor){14, 16, 20, 170});
     float pw = (float)win_w - 100.0f;
     if (pw > 880.0f) pw = 880.0f;
     if (pw < 420.0f) pw = (float)win_w - 32.0f;
@@ -983,41 +983,41 @@ static void render_crash_overlay(int win_w, int win_h) {
     float px = floorf(((float)win_w - pw) * 0.5f);
     float py = floorf(((float)win_h - ph) * 0.5f);
 
-    gl_draw_rect(px, py, pw, ph, (mu_Color){28, 31, 37, 250});
-    gl_draw_rect_outline(px, py, pw, ph, (mu_Color){74, 80, 92, 255});
-    gl_draw_rect(px, py, pw, 38.0f, (mu_Color){38, 42, 50, 255});
-    gl_draw_rect(px, py + 38.0f, pw, 1.0f, (mu_Color){62, 68, 78, 255});
-    gl_draw_text(1, px + 16.0f, py + 11.0f, 15.0f, ov->title, (mu_Color){232, 236, 242, 255});
+    gl_draw_rect(px, py, pw, ph, (DrawColor){28, 31, 37, 250});
+    gl_draw_rect_outline(px, py, pw, ph, (DrawColor){74, 80, 92, 255});
+    gl_draw_rect(px, py, pw, 38.0f, (DrawColor){38, 42, 50, 255});
+    gl_draw_rect(px, py + 38.0f, pw, 1.0f, (DrawColor){62, 68, 78, 255});
+    gl_draw_text(1, px + 16.0f, py + 11.0f, 15.0f, ov->title, (DrawColor){232, 236, 242, 255});
 
     float cbx = px + pw - 86.0f, cby = py + 7.0f, cbw = 74.0f, cbh = 24.0f;
     ov->close_btn_x = cbx;
     ov->close_btn_y = cby;
     ov->close_btn_w = cbw;
     ov->close_btn_h = cbh;
-    gl_draw_rect(cbx, cby, cbw, cbh, (mu_Color){50, 55, 65, 255});
-    gl_draw_rect_outline(cbx, cby, cbw, cbh, (mu_Color){86, 92, 105, 255});
-    gl_draw_text(0, cbx + 10.0f, cby + 5.0f, 13.0f, "Dismiss", (mu_Color){216, 222, 230, 255});
+    gl_draw_rect(cbx, cby, cbw, cbh, (DrawColor){50, 55, 65, 255});
+    gl_draw_rect_outline(cbx, cby, cbw, cbh, (DrawColor){86, 92, 105, 255});
+    gl_draw_text(0, cbx + 10.0f, cby + 5.0f, 13.0f, "Dismiss", (DrawColor){216, 222, 230, 255});
 
     float y = py + 50.0f;
-    gl_draw_text(1, px + 16.0f, y, 14.0f, ov->summary, (mu_Color){222, 226, 232, 255});
+    gl_draw_text(1, px + 16.0f, y, 14.0f, ov->summary, (DrawColor){222, 226, 232, 255});
     y += 26.0f;
 
     if (ov->snippet_count > 0) {
         char hdr[320];
         snprintf(hdr, sizeof(hdr), "Source (%s:%d)", ov->src_file, ov->src_line);
-        gl_draw_text(0, px + 16.0f, y, 13.0f, hdr, (mu_Color){154, 162, 176, 255});
+        gl_draw_text(0, px + 16.0f, y, 13.0f, hdr, (DrawColor){154, 162, 176, 255});
         y += 20.0f;
         float box_h = (float)(ov->snippet_count * 21 + 10);
-        gl_draw_rect(px + 16.0f, y, pw - 32.0f, box_h, (mu_Color){20, 22, 26, 255});
-        gl_draw_rect_outline(px + 16.0f, y, pw - 32.0f, box_h, (mu_Color){52, 56, 65, 255});
+        gl_draw_rect(px + 16.0f, y, pw - 32.0f, box_h, (DrawColor){20, 22, 26, 255});
+        gl_draw_rect_outline(px + 16.0f, y, pw - 32.0f, box_h, (DrawColor){52, 56, 65, 255});
         float sy = y + 5.0f;
         for (int i = 0; i < ov->snippet_count; i++) {
             int is_hit = (ov->snippet_line_no[i] == ov->src_line);
-            if (is_hit) gl_draw_rect(px + 17.0f, sy - 1.0f, pw - 34.0f, 20.0f, (mu_Color){54, 60, 72, 255});
+            if (is_hit) gl_draw_rect(px + 17.0f, sy - 1.0f, pw - 34.0f, 20.0f, (DrawColor){54, 60, 72, 255});
             char ln[300];
             snprintf(ln, sizeof(ln), "%s %4d | %.220s", is_hit ? ">" : " ", ov->snippet_line_no[i], ov->snippet[i]);
             gl_draw_text(is_hit ? 1 : 0, px + 24.0f, sy + 2.0f, 13.0f, ln,
-                         is_hit ? (mu_Color){242, 245, 250, 255} : (mu_Color){174, 180, 190, 255});
+                         is_hit ? (DrawColor){242, 245, 250, 255} : (DrawColor){174, 180, 190, 255});
             sy += 21.0f;
         }
         y += box_h + 12.0f;
@@ -1025,16 +1025,16 @@ static void render_crash_overlay(int win_w, int win_h) {
 
     if (bt_show > 0) {
         gl_draw_text(0, px + 16.0f, y, 13.0f, ov->is_runtime_crash ? "Call stack" : "Compiler output",
-                     (mu_Color){154, 162, 176, 255});
+                     (DrawColor){154, 162, 176, 255});
         y += 20.0f;
         for (int i = 0; i < bt_show; i++) {
-            gl_draw_text(0, px + 24.0f, y, 13.0f, ov->bt_lines[i], (mu_Color){184, 190, 200, 255});
+            gl_draw_text(0, px + 24.0f, y, 13.0f, ov->bt_lines[i], (DrawColor){184, 190, 200, 255});
             y += 19.0f;
         }
     }
     gl_draw_text(0, px + 16.0f, py + ph - 24.0f, 12.0f,
                  "App rolled back to last working generation. Press Esc or Dismiss, or save a fix to auto-clear.",
-                 (mu_Color){142, 148, 160, 255});
+                 (DrawColor){142, 148, 160, 255});
 }
 
 #ifdef USE_LIBTCC_JIT
@@ -1043,24 +1043,24 @@ static int launch_index, launch_first;
 static unsigned char launch_keys[256];
 
 /* Drawing and hit testing share the same resize-aware viewport. */
-static mu_Rect launch_list(int w, int h) {
+static DrawRect launch_list(int w, int h) {
     int width = Max(1, Min(820, w - 32));
     int rows = Max(1, Min(12, (h - 136) / LAUNCH_ROW));
     int n = launcher_count();
     launch_index = Max(0, Min(launch_index, n - 1));
     launch_first = Max(0, Min(launch_first, n - rows));
     launch_first = Max(launch_index - rows + 1, Min(launch_first, launch_index));
-    return (mu_Rect){(w - width) / 2, (h - rows * LAUNCH_ROW) / 2, width, rows * LAUNCH_ROW};
+    return (DrawRect){(w - width) / 2, (h - rows * LAUNCH_ROW) / 2, width, rows * LAUNCH_ROW};
 }
 
 static void render_launcher(int w, int h) {
-    mu_Rect list = launch_list(w, h);
-    mu_Color fg = {234, 239, 248, 255}, muted = {166, 181, 201, 255};
+    DrawRect list = launch_list(w, h);
+    DrawColor fg = {234, 239, 248, 255}, muted = {166, 181, 201, 255};
     int n = launcher_count();
     char title[80];
     snprintf(title, sizeof(title), "Open app    %d / %d", n ? launch_index + 1 : 0, n);
     begin_frame(w, h);
-    gl_draw_rect(list.x, list.y - 48, list.w, list.h + 96, (mu_Color){31, 35, 43, 255});
+    gl_draw_rect(list.x, list.y - 48, list.w, list.h + 96, (DrawColor){31, 35, 43, 255});
     gl_draw_text(1, list.x + 12, list.y - 36, 21, title, fg);
     render_flush_all();
     glScissor(list.x, h - list.y - list.h, list.w, list.h);
@@ -1070,10 +1070,10 @@ static void render_launcher(int w, int h) {
         const char *path = launcher_path(i);
         const char *base = strrchr(path, '/');
         if (i == launch_index)
-            gl_draw_rect(list.x, y, list.w, LAUNCH_ROW, (mu_Color){47, 79, 119, 255});
+            gl_draw_rect(list.x, y, list.w, LAUNCH_ROW, (DrawColor){47, 79, 119, 255});
         int x = list.x + 12;
         if (launcher_recent(i)) {
-            gl_draw_text(0, x, y + 5, 15, "Recent", (mu_Color){133, 214, 188, 255});
+            gl_draw_text(0, x, y + 5, 15, "Recent", (DrawColor){133, 214, 188, 255});
             x += 56;
         }
         gl_draw_text(1, x, y + 4, 17, base ? base + 1 : path, fg);
@@ -1084,7 +1084,7 @@ static void render_launcher(int w, int h) {
     const char *error = launcher_error();
     int y = list.y + list.h + 14;
     if (error && *error)
-        gl_draw_text(0, list.x + 12, y, 15, error, (mu_Color){255, 155, 144, 255});
+        gl_draw_text(0, list.x + 12, y, 15, error, (DrawColor){255, 155, 144, 255});
     else
         gl_draw_text(0, list.x + 12, y, 15, "Arrows / wheel: navigate     Enter / click: open     Esc / Ctrl+P: close", muted);
     render_flush_all();
@@ -1585,7 +1585,7 @@ static int launch_key_down(XKeyEvent *key, KeySym ks) {
 }
 
 static void launch_button(XButtonEvent *button) {
-    mu_Rect list = launch_list(g_rt.win_w, g_rt.win_h);
+    DrawRect list = launch_list(g_rt.win_w, g_rt.win_h);
     int n = launcher_count();
     g_rt.force_redraw = 1;
     if (button->button == Button4 || button->button == Button5) {

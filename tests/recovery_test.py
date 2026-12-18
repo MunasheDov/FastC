@@ -543,20 +543,20 @@ void draw(App *app, AppState *st) {
     if (key_went_down(&app->input, '1')) st->mode = 1;
     if (key_went_down(&app->input, '2')) st->mode = 2;
     if (key_went_down(&app->input, '3')) st->mode = 3;
-    mu_Rect noclip = mu_rect(0, 0, 0, 0);
-    app_rect(app, 0, 0, 1280, 800, mu_color(20, 22, 26, 255));
+    DrawRect noclip = draw_rect(0, 0, 0, 0);
+    app_rect(app, 0, 0, 1280, 800, draw_color(20, 22, 26, 255));
     if (st->mode == 0) {
-        app_text(app, 20, 20, noclip, mu_color(230, 230, 230, 255), 0, "Clean A");
-        app_text(app, 20, 50, noclip, mu_color(230, 230, 230, 255), 0, "Clean B");
+        app_text(app, 20, 20, noclip, draw_color(230, 230, 230, 255), 0, "Clean A");
+        app_text(app, 20, 50, noclip, draw_color(230, 230, 230, 255), 0, "Clean B");
     } else if (st->mode == 1) {
         /* Intentional overlapping text on the same layer */
-        app_text(app, 20, 20, noclip, mu_color(230, 230, 230, 255), 0, "Overlap Alpha");
-        app_text(app, 30, 22, noclip, mu_color(230, 230, 230, 255), 0, "Overlap Beta");
+        app_text(app, 20, 20, noclip, draw_color(230, 230, 230, 255), 0, "Overlap Alpha");
+        app_text(app, 30, 22, noclip, draw_color(230, 230, 230, 255), 0, "Overlap Beta");
     } else if (st->mode == 2) {
         /* Covered by an opaque modal surface -> must NOT flag overlap */
-        app_text(app, 20, 20, noclip, mu_color(230, 230, 230, 255), 0, "Under Modal");
-        app_rect(app, 10, 10, 220, 80, mu_color(30, 34, 42, 255));
-        app_text(app, 25, 22, noclip, mu_color(240, 240, 240, 255), 0, "Modal Title");
+        app_text(app, 20, 20, noclip, draw_color(230, 230, 230, 255), 0, "Under Modal");
+        app_rect(app, 10, 10, 220, 80, draw_color(30, 34, 42, 255));
+        app_text(app, 25, 22, noclip, draw_color(240, 240, 240, 255), 0, "Modal Title");
     } else if (st->mode == 3) {
         /* Duplicate sibling widget keys */
         ui_button(app, "dup_btn", "First");

@@ -48,8 +48,8 @@ enum {
 typedef struct UIWidget {
     UISize width, height;
     f32 padding, gap;
-    mu_Color color, background;
-    mu_Color border; /* optional 1px enclosing border when border.a > 0 */
+    DrawColor color, background;
+    DrawColor border; /* optional 1px enclosing border when border.a > 0 */
     f32 radius;      /* optional corner radius in px (0 = sharp or style default) */
     const char *text;
     const char *tooltip; /* optional hover tooltip (supports '\n' for secondary lines) */
@@ -58,7 +58,7 @@ typedef struct UIWidget {
     /* Called after layout for visible widgets, before children. Only submit
      * app_rect / app_text draws (screen coordinates, clipped to the widget).
      * Prefer ui_custom_draw() to copy stack-local context safely into frame storage. */
-    void (*custom_draw)(App *, mu_Rect bounds, void *data);
+    void (*custom_draw)(App *, DrawRect bounds, void *data);
     void *draw_data;
     /* UI_FLOATING: screen origin, ui_px width and height, outside parent
      * flow and clip. Floating subtrees paint above normal widgets. */
@@ -70,14 +70,14 @@ typedef struct UIWidget {
  * custom_draw, clipped to the widget). Colors and radii run TL, TR, BR, BL.
  * Zero border fills. Returned pointer stays address-stable until fastc_end
  * (or custom_draw flush). */
-typedef mu_SDFRect AppRect;
-AppRect *app_rect(App *, f32 x, f32 y, f32 w, f32 h, mu_Color color);
+typedef DrawSDFRect AppRect;
+AppRect *app_rect(App *, f32 x, f32 y, f32 w, f32 h, DrawColor color);
 /* Clipped text overlay in submission order with app_rect. Pass zero-area clip
  * to inherit the active screen/custom_draw clip. */
-void app_text(App *, f32 x, f32 y, mu_Rect clip, mu_Color color, u32 flags, const char *format, ...) FASTC_PRINTF(7, 8);
+void app_text(App *, f32 x, f32 y, DrawRect clip, DrawColor color, u32 flags, const char *format, ...) FASTC_PRINTF(7, 8);
 /* Attach a custom_draw callback with an optional frame-scoped copy of `data`
  * (safe to pass stack-local structs; valid through fastc_end). */
-void ui_custom_draw(App *, UIWidget *, void (*fn)(App *, mu_Rect bounds, void *data),
+void ui_custom_draw(App *, UIWidget *, void (*fn)(App *, DrawRect bounds, void *data),
                     const void *data, usize data_size);
 
 UISize ui_px(f32 value);
@@ -154,7 +154,7 @@ static inline f32 ui_measure_text(const App *app, i32 font_tag, const char *text
     if (app && app->host && app->host->measure_text) {
         return app->host->measure_text(font_tag, fpx, text, len);
     }
-    f32 ratio = (font_tag == FONT_MONO_ID) ? FONT_MONO_ADVANCE
+    f32 ratio = (font_tag == FONT_MONO) ? FONT_MONO_ADVANCE
               : (font_tag == 1)            ? 0.58f
               : 0.55f;
     return (f32)len * fpx * ratio;
@@ -174,7 +174,7 @@ static inline void ui_fit_ellipsis(const App *app, i32 font_tag, const char *src
     if (len >= cap) len = cap - 1;
     f32 fpx = (app && app->text.size > 0.0f) ? app->text.size : 14.0f;
     b32 has_measure = (app && app->host && app->host->measure_text);
-    f32 approx_char = (font_tag == FONT_MONO_ID) ? FONT_MONO_ADVANCE
+    f32 approx_char = (font_tag == FONT_MONO) ? FONT_MONO_ADVANCE
                     : (font_tag == 1)            ? 0.58f
                     : 0.55f;
 

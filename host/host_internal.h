@@ -260,7 +260,7 @@ void  fastc_ui_state_save(const App *a, UIStateSnapshot *out);
 void  fastc_ui_state_restore(App *a, const UIStateSnapshot *in);
 int   fastc_widget_count(const App *a);
 int   fastc_widget_at(const App *a, int idx, const char **name, const char **label,
-                      mu_Rect *rect, mu_Rect *clip, u32 *flags);
+                      DrawRect *rect, DrawRect *clip, u32 *flags);
 int   fastc_find_widget_center(const App *a, const char *query, int *out_x, int *out_y);
 
 /* ---- cmd_core.c help/usage (transport-neutral) ---- */

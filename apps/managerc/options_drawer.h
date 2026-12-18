@@ -94,34 +94,34 @@ static void options_sync_from_view(App *app, AppState *st, const ProjectView *v)
     }
 }
 
-static mu_Rect options_drawer_rect(const App *app, int has_diag) {
+static DrawRect options_drawer_rect(const App *app, int has_diag) {
     int sw = Max(320, app->input.screen_w);
     int sh = Max(240, app->input.screen_h);
     int w = Min(312, sw - 20);
     int desired_h = has_diag ? 544 : 520;
     int h = Min(sh - 80, desired_h);
     if (h < 220) h = Max(120, sh - 60);
-    return mu_rect(sw - w - 10, 46, w, h);
+    return draw_rect(sw - w - 10, 46, w, h);
 }
 
 static int options_drawer_contains(const App *app, const AppState *st, int mx, int my) {
     if (!st || !st->options_open) return 0;
     const ProjectAPI *api = (app && app->host) ? app->host->project : NULL;
     int has_diag = (api && api->view && api->view->options_diag[0] != '\0');
-    mu_Rect r = options_drawer_rect(app, has_diag);
+    DrawRect r = options_drawer_rect(app, has_diag);
     return mx >= r.x && mx < r.x + r.w && my >= r.y && my < r.y + r.h;
 }
 
-static void options_ramp_preview_draw(App *app, mu_Rect b, void *data) {
+static void options_ramp_preview_draw(App *app, DrawRect b, void *data) {
     (void)data;
     if (b.w < 40 || b.h < 10) return;
     /* Left chip: untouched cool slate-gray so midpoint separation is immediately obvious. */
     int gray_w = 46;
-    mu_Color gray = oklch_to_srgb(0.305f, 0.012f, tm_deg_to_rad(248.0f), 255);
+    DrawColor gray = oklch_to_srgb(0.305f, 0.012f, tm_deg_to_rad(248.0f), 255);
     app_rect(app, (f32)b.x, (f32)b.y, (f32)gray_w, (f32)b.h, gray);
     app_rect(app, (f32)(b.x + gray_w), (f32)b.y, 1.0f, (f32)b.h, SEAM_BG);
-    app_text(app, (f32)(b.x + 5), (f32)(b.y + 3), mu_rect(b.x, b.y, gray_w, b.h),
-             (mu_Color){185, 194, 208, 255}, 0, "Clean");
+    app_text(app, (f32)(b.x + 5), (f32)(b.y + 3), draw_rect(b.x, b.y, gray_w, b.h),
+             (DrawColor){185, 194, 208, 255}, 0, "Clean");
 
     int rx = b.x + gray_w + 5;
     int rw = b.w - gray_w - 5;
@@ -131,7 +131,7 @@ static void options_ramp_preview_draw(App *app, mu_Rect b, void *data) {
         int x0 = rx + (i * rw) / steps;
         int x1 = rx + ((i + 1) * rw) / steps;
         f32 u = ((f32)i + 0.5f) / (f32)steps;
-        mu_Color c;
+        DrawColor c;
         if (g_tm_opt.git_diff_style == GIT_DIFF_STYLE_DIVERGING) {
             f32 bal = u * 2.0f - 1.0f;
             f32 mag = 0.55f;
@@ -143,21 +143,21 @@ static void options_ramp_preview_draw(App *app, mu_Rect b, void *data) {
     }
     /* Hairline center tick marking the distinct non-gray midpoint. */
     int mid_x = rx + rw / 2;
-    app_rect(app, (f32)mid_x, (f32)b.y, 1.0f, (f32)b.h, (mu_Color){244, 248, 255, 185});
+    app_rect(app, (f32)mid_x, (f32)b.y, 1.0f, (f32)b.h, (DrawColor){244, 248, 255, 185});
     /* Subtle outer frame. */
-    mu_Color bd = (mu_Color){72, 82, 98, 255};
+    DrawColor bd = (DrawColor){72, 82, 98, 255};
     app_rect(app, (f32)b.x, (f32)b.y, (f32)b.w, 1.0f, bd);
     app_rect(app, (f32)b.x, (f32)(b.y + b.h - 1), (f32)b.w, 1.0f, bd);
     app_rect(app, (f32)b.x, (f32)b.y, 1.0f, (f32)b.h, bd);
     app_rect(app, (f32)(b.x + b.w - 1), (f32)b.y, 1.0f, (f32)b.h, bd);
 }
 
-static mu_Color g_opt_hue_swatch_color;
+static DrawColor g_opt_hue_swatch_color;
 
-static void options_hue_swatch_draw(App *app, mu_Rect b, void *data) {
+static void options_hue_swatch_draw(App *app, DrawRect b, void *data) {
     (void)data;
     app_rect(app, (f32)b.x, (f32)b.y, (f32)b.w, (f32)b.h, g_opt_hue_swatch_color);
-    mu_Color bd = (mu_Color){86, 98, 118, 255};
+    DrawColor bd = (DrawColor){86, 98, 118, 255};
     app_rect(app, (f32)b.x, (f32)b.y, (f32)b.w, 1.0f, bd);
     app_rect(app, (f32)b.x, (f32)(b.y + b.h - 1), (f32)b.w, 1.0f, bd);
     app_rect(app, (f32)b.x, (f32)b.y, 1.0f, (f32)b.h, bd);
@@ -170,7 +170,7 @@ static void options_section_header(App *app, const char *key, const char *title)
     lbl->height = ui_px(18);
     lbl->padding = 0;
     lbl->flags |= UI_BOLD;
-    lbl->color = (mu_Color){142, 186, 236, 255};
+    lbl->color = (DrawColor){142, 186, 236, 255};
 }
 
 static void options_slider_row(App *app, const ProjectAPI *api,
@@ -233,7 +233,7 @@ static void options_drawer_draw(App *app, AppState *st, const ProjectAPI *api, i
         return;
     }
 
-    mu_Rect dr = options_drawer_rect(app, (v && v->options_diag[0]) ? 1 : 0);
+    DrawRect dr = options_drawer_rect(app, (v && v->options_diag[0]) ? 1 : 0);
     UIWidget *drawer = ui_column(app, "options_drawer");
     drawer->flags |= UI_FLOATING | UI_DRAW_BACKGROUND | UI_SHADOW;
     drawer->x = dr.x;
@@ -243,8 +243,8 @@ static void options_drawer_draw(App *app, AppState *st, const ProjectAPI *api, i
     drawer->padding = 10;
     drawer->gap = 6;
     drawer->radius = 5.0f;
-    drawer->background = (mu_Color){24, 28, 36, 248};
-    drawer->border = (mu_Color){68, 78, 94, 255};
+    drawer->background = (DrawColor){24, 28, 36, 248};
+    drawer->border = (DrawColor){68, 78, 94, 255};
     ui_begin(app, drawer);
 
     /* Header row */
@@ -424,7 +424,7 @@ static void options_drawer_draw(App *app, AppState *st, const ProjectAPI *api, i
         diag->height = ui_px(18);
         diag->padding = 0;
         diag->flags |= UI_ELLIPSIS;
-        diag->color = (mu_Color){236, 192, 118, 255};
+        diag->color = (DrawColor){236, 192, 118, 255};
         ui_tooltip(app, diag, "INI diagnostic: %s", v->options_diag);
     }
 
