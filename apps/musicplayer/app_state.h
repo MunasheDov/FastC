@@ -36,4 +36,9 @@ typedef struct {
     char filter_buf[128];
     char last_filter_sent[128];
     char title_buf[256];
+    float col_pl_len_w;
+    float drag_start_val2;
+    int paint_rm_base;
+    u64 paint_rm_lo;
+    u64 paint_rm_hi;
 } AppState;

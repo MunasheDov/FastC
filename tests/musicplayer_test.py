@@ -183,6 +183,12 @@ def run_tests():
             assert not any("Shift+Drag" in t for t in txts0), f"playlist must not show control hint: {txts0}"
             assert not any(t in ("0.85", "85%", " 85%", "Vol", "Load") for t in txts0), f"unwanted text chrome: {txts0}"
             w = s.widgets()
+            # Zero outer padding & no top bar/reload button; Folder & Palette live in bottom transport bar
+            assert "mp_rescan" not in w, f"reload button must be removed: {w.keys()}"
+            assert w["mp_filter"]["y"] < 12, f"inline filter should sit in top Music header: {w['mp_filter']}"
+            assert w["mp_open_folder"]["y"] > 740 and w["mp_cmd_btn"]["y"] > 740, (
+                f"Folder & Palette buttons should sit in bottom transport bar: {w['mp_open_folder']} {w['mp_cmd_btn']}"
+            )
             # Transfer gutter must sit to the right of Date column, next to split with >=10px buffer
             assert w["lg_0"]["x"] > w["mp_sort_date"]["x"], f"transfer gutter should be next to split: {w['lg_0']} vs {w['mp_sort_date']}"
             labels = [w[f"ln_{i}"]["label"] for i in range(4)]
@@ -190,7 +196,7 @@ def run_tests():
             assert "Кириллица_трек.wav" in labels, f"Cyrillic filename missing: {labels}"
             assert "raw_clip.pcm" in labels, f"PCM file missing: {labels}"
             assert "alpha_track.wav" in labels, f"English WAV missing: {labels}"
-            print("[1/12] CJK/Cyrillic/WAV/PCM scan, Tufte UI cleanliness & layout audit=0: PASS")
+            print("[1/12] CJK/Cyrillic/WAV/PCM scan, zero-pad layout, Tufte cleanliness & audit=0: PASS")
 
             # 2. Column sorting (Name, Length, Right-click Date toggle) + column resize + undo
             s.cmd("input click-widget mp_sort_name")
@@ -213,7 +219,7 @@ def run_tests():
 
             # Drag column divider between Name and Length + Ctrl+Z undo
             col_before = float(s.state()["col_len_w"])
-            div_x = w["mp_sort_len"]["x"]
+            div_x = w["mp_sort_len"]["x"] - 3
             div_y = w["mp_sort_len"]["cy"]
             s.cmd(f"input mousedown {div_x} {div_y}")
             s.step(1)
@@ -222,11 +228,33 @@ def run_tests():
             s.cmd(f"input mouseup {div_x - 30} {div_y}")
             s.step(2)
             col_after = float(s.state()["col_len_w"])
-            assert col_after > col_before + 20.0, f"column drag failed: {col_before} -> {col_after}"
+            assert col_after > col_before + 20.0, f"Name|Length column drag failed: {col_before} -> {col_after}"
             s.ctrl_key("z")
             col_undone = float(s.state()["col_len_w"])
             assert abs(col_undone - col_before) < 1.0, f"column resize undo failed: {col_undone} vs {col_before}"
-            print("[2/12] Column sorting, Modified toggle, column resize & undo: PASS")
+
+            # Drag Length|Date divider right by +20px: Name stays fixed while Length grows and Date shrinks 1:1
+            w = s.widgets()
+            name_w_before = w["mp_sort_name"]["w"]
+            len_before = float(s.state()["col_len_w"])
+            date_before = float(s.state()["col_date_w"])
+            dd_x = w["mp_sort_date"]["x"] - 3
+            dd_y = w["mp_sort_date"]["cy"]
+            s.cmd(f"input mousedown {dd_x} {dd_y}")
+            s.step(1)
+            s.cmd(f"input move {dd_x + 20} {dd_y}")
+            s.step(1)
+            s.cmd(f"input mouseup {dd_x + 20} {dd_y}")
+            s.step(2)
+            w_after_dd = s.widgets()
+            assert abs(w_after_dd["mp_sort_name"]["w"] - name_w_before) <= 1, (
+                f"Length|Date drag must not shift Name column: {name_w_before} -> {w_after_dd['mp_sort_name']['w']}"
+            )
+            assert float(s.state()["col_date_w"]) < date_before - 15.0, "Date column should shrink"
+            assert float(s.state()["col_len_w"]) > len_before + 15.0, "Length column should grow 1:1"
+            s.ctrl_key("z")
+            assert abs(float(s.state()["col_date_w"]) - date_before) < 1.0, "Length|Date drag undo failed"
+            print("[2/12] Column sorting, Modified toggle, 1:1 column resize & undo: PASS")
 
             # 3. Double-click to play single song from library -> title updates & row lit up in lister
             w = s.widgets()
@@ -265,13 +293,27 @@ def run_tests():
             txts = s.texts()
             assert any("Playlist (3 " in t and "00:11" in t for t in txts), f"Ctrl+Y did not redo paint stroke: {txts}"
 
+            # Test mirrored Playlist × remove gutter: sits left of track name (next to split) & supports paint-remove drag!
+            w = s.widgets()
+            assert w["px_0"]["x"] < w["pn_0"]["x"], f"playlist × gutter must mirror Music side next to split: {w['px_0']} vs {w['pn_0']}"
+            x0, x1 = w["px_0"], w["px_1"]
+            s.cmd(f"input mousedown {x0['cx']} {x0['cy']}")
+            s.step(1)
+            s.cmd(f"input move {x1['cx']} {x1['cy']}")
+            s.step(1)
+            s.cmd(f"input mouseup {x1['cx']} {x1['cy']}")
+            s.step(2)
+            assert any("Playlist (1 " in t for t in s.texts()), f"paint-remove drag should remove 2 rows atomically: {s.texts()}"
+            s.ctrl_key("z")
+            assert any("Playlist (3 " in t and "00:11" in t for t in s.texts()), "Ctrl+Z did not restore paint-removed rows"
+
             # Test Clear + Ctrl+Z restore
             s.cmd("input click-widget mp_pl_clr")
             s.step(2)
             assert any("Playlist (0 " in t for t in s.texts()), "Clear did not empty playlist"
             s.ctrl_key("z")
             assert any("Playlist (3 " in t for t in s.texts()), "Ctrl+Z did not restore cleared playlist"
-            print("[4/12] Painting drag into playlist, total runtime, Clear & unified Ctrl+Z/Y: PASS")
+            print("[4/12] Mirrored add/remove paint gutters, total runtime, Clear & unified Ctrl+Z/Y: PASS")
 
             # 5. Double-click playlist item -> switches to PLAYLIST badge & shifts split ratio
             w = s.widgets()
@@ -286,14 +328,17 @@ def run_tests():
             assert split_pl < 0.50, f"expected split_ratio to shift toward playlist (<0.50), got {split_pl}"
             print("[5/12] Playlist double-click playback indicator & split shift: PASS")
 
-            # 6. Non-destructive Crop (scrubber seek + Set In + Set Out) + Clear Crop + Undo/Redo
+            # 6. Non-destructive Crop (scrubber seek + wheel + Set In + Set Out) + Clear Crop + Undo/Redo + Volume Wheel
             # Pause playback so position stays deterministic at seek target
             s.cmd("input click-widget mp_play")
             s.step(2)
-            # Scrubber bar is on the left of mp_scrub_bar (bar_x=26 .. bar_x+bar_w where right_total=278)
-            bar_x = 26
-            bar_w = (1260 - 12 - 278) - 20
-            scrub_y = 800 - 10 - 40 - 18
+            w = s.widgets()
+            # Scrubber spans x=3 .. (mp_crop_in.x - 112 - 8) with 10px internal rail padding
+            s_x = 3
+            s_w = (w["mp_crop_in"]["x"] - 112 - 8) - s_x
+            bar_x = s_x + 10
+            bar_w = s_w - 20
+            scrub_y = w["mp_crop_in"]["cy"]
             s.cmd(f"input click {int(bar_x + bar_w * 0.25)} {scrub_y}")
             s.step(2)
             s.cmd("input click-widget mp_crop_in")
@@ -310,6 +355,25 @@ def run_tests():
             txts = s.texts()
             assert any("Playlist (3 " in t and "00:09" in t for t in txts), f"playlist total should reflect crop (00:09): {txts}"
 
+            # Mouse wheel over scrubber seeks cleanly within cropped bounds
+            s.cmd(f"input move {int(bar_x + bar_w * 0.50)} {scrub_y}")
+            s.step(1)
+            s.cmd("input scroll 0 -1")
+            s.step(2)
+            assert any("00:00 / 00:02" in t for t in s.texts()), f"scrubber wheel seek failed: {s.texts()}"
+
+            # Mouse wheel over volume slider adjusts volume + supports Ctrl+Z undo
+            vol_w = s.widgets()["mp_vol"]
+            vol_before = float(s.state()["volume"])
+            s.cmd(f"input move {vol_w['cx']} {vol_w['cy']}")
+            s.step(1)
+            s.cmd("input scroll 0 -2")
+            s.step(2)
+            vol_after = float(s.state()["volume"])
+            assert vol_after < vol_before - 0.05, f"volume slider mouse wheel failed: {vol_before} -> {vol_after}"
+            s.ctrl_key("z")
+            assert abs(float(s.state()["volume"]) - vol_before) < 0.01, "volume wheel undo failed"
+
             # Clear Crop + Ctrl+Z restores crop (keeping crop persisted for restart/rename test!)
             s.cmd("input click-widget mp_crop_clr")
             s.step(2)
@@ -319,7 +383,7 @@ def run_tests():
             s.ctrl_key("z")
             w = s.widgets()
             assert "[trim]" in w["pn_0"]["label"], "Ctrl+Z should restore cleared crop"
-            print("[6/12] Non-destructive song crop, playlist runtime update, Clear Crop & Undo: PASS")
+            print("[6/12] Non-destructive crop, scrubber/slider wheel, Clear Crop & Undo: PASS")
 
             # 7. Loop & No-Repeat Shuffle (without reordering visible playlist)
             w_before = [s.widgets()[f"pn_{i}"]["label"] for i in range(3)]
