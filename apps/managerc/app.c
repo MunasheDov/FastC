@@ -477,13 +477,31 @@ static void draw_top_toolbar_and_shortcuts(App *app, AppState *st, const Project
         inbox_btn->color = (DrawColor){236, 198, 128, 255};
     }
 
+    const HostControlView *hcv = (app->host && app->host->control) ? app->host->control->view : NULL;
+    int hc_open = view_find_plugin_kind("host_control") >= 0 &&
+                  pane_find_view(st, view_find_plugin_kind("host_control")) >= 0;
+    int hc_has_err = (hcv && (hcv->last_error_detail[0] || hcv->preview_error[0]));
+    UIWidget *host_btn = ui_button(app, "host_control_toggle", hc_has_err ? "Host !" : "Host");
+    host_btn->tooltip = "Host Control Panel: apps, live preview, new OS windows & event log\nShift+Click: Host Overlay (Ctrl+Alt+P)";
+    int toggle_host = btn_quiet(app, host_btn, narrow_tb ? 46 : 56, hc_open, st->modal);
+    if (hc_has_err && !st->modal) {
+        host_btn->color = (DrawColor){255, 134, 126, 255};
+    }
+
     UIWidget *opt_btn = ui_button(app, "options_toggle", narrow_tb ? "Opt" : "Options");
     opt_btn->tooltip = "Live options & managerc.ini settings (Ctrl+,)";
     int toggle_opt = btn_quiet(app, opt_btn, narrow_tb ? 46 : 68, st->options_open, st->modal);
     ui_end(app);
 
     u32 ctx = action_build_context(st, v, st->active_pane, target_none());
-    if (toggle_opt) {
+    if (toggle_host) {
+        if ((app->input.modifiers & MODIFIER_SHIFT) && app->host && app->host->control &&
+            app->host->control->open_overlay) {
+            app->host->control->open_overlay();
+        } else {
+            pane_open_or_focus_plugin(app, st, api, "host_control");
+        }
+    } else if (toggle_opt) {
         action_dispatch(app, st, api, ctx, (ActionInvocation){ .verb = ACT_TOGGLE_OPTIONS, .source_pane = st->active_pane });
     } else if (toggle_inbox) {
         action_dispatch(app, st, api, ctx, (ActionInvocation){ .verb = ACT_TOGGLE_DECISIONS, .source_pane = st->active_pane });
@@ -1060,6 +1078,14 @@ void draw(App *app, AppState *st) {
     draw_pane_tree(app, st, api, primary_tm, hit_split_node,
                    inside, mx, my, workspace_locked, pointer_blocked,
                    &any_plugin_redraw);
+    if (app->host && app->host->plugin_poll_outbox) {
+        char hc_msg[64];
+        while (app->host->plugin_poll_outbox("host_control", hc_msg, sizeof(hc_msg))) {
+            if (cstr_match(hc_msg, "open_preview")) {
+                pane_open_or_focus_plugin(app, st, api, "applet_preview");
+            }
+        }
+    }
     g_tm_find_active = g_tm_bridge.find_active;
     ui_end(app);
 

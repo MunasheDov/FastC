@@ -44,6 +44,11 @@ typedef enum {
     CMD_SIM_FAKE_DISCARD,
     CMD_SIM_SHOWCASE,
     CMD_SIM_CLEAR,
+    CMD_HOST_OPEN_OVERLAY,
+    CMD_HOST_CONTROL_PANEL,
+    CMD_HOST_SWITCH_APP,
+    CMD_HOST_LAUNCH_WINDOW,
+    CMD_HOST_PREVIEW_APP,
 } ManagerCommandId;
 
 typedef struct {
@@ -101,6 +106,8 @@ static const ManagerCommandSpec STATIC_COMMANDS[] = {
     { CMD_SIM_FAKE_DISCARD,      0,                   "Sim: Fake Discard (Fade Dirty Tiles)", "" },
     { CMD_SIM_SHOWCASE,          0,                   "Sim: Play Agent Edit & Commit Showcase", "Ctrl+Shift+D" },
     { CMD_SIM_CLEAR,             0,                   "Sim: Clear Fake Git Events",      "" },
+    { CMD_HOST_CONTROL_PANEL,    0,                   "Host: Control Panel & Event Log", "" },
+    { CMD_HOST_OPEN_OVERLAY,     0,                   "Host: Open App Switcher Overlay", "Ctrl+Alt+P" },
 };
 
 enum {
@@ -142,6 +149,7 @@ typedef struct {
     int query_modal;
     u64 query_tree_revision;
     u64 query_hidden_sig;
+    u32 query_host_rev;
     char cached_query[256];
 
     int match_count;
@@ -424,6 +432,36 @@ static void manager_execute_command(App *app, AppState *state, const ProjectAPI 
         case CMD_SIM_CLEAR: {
             tm_bridge_sim(app, state, TM_SIM_CLEAR);
         } break;
+        case CMD_HOST_CONTROL_PANEL: {
+            pane_open_or_focus_plugin(app, state, api, "host_control");
+        } break;
+        case CMD_HOST_OPEN_OVERLAY: {
+            if (app && app->host && app->host->control && app->host->control->open_overlay) {
+                app->host->control->open_overlay();
+            }
+        } break;
+        case CMD_HOST_SWITCH_APP: {
+            const HostControlAPI *ctrl = (app && app->host) ? app->host->control : NULL;
+            const HostControlView *hv = ctrl ? ctrl->view : NULL;
+            if (ctrl && hv && ctrl->switch_app && argument >= 0 && argument < (i32)hv->app_count) {
+                ctrl->switch_app(hv->apps[argument].path);
+            }
+        } break;
+        case CMD_HOST_LAUNCH_WINDOW: {
+            const HostControlAPI *ctrl = (app && app->host) ? app->host->control : NULL;
+            const HostControlView *hv = ctrl ? ctrl->view : NULL;
+            if (ctrl && hv && ctrl->launch_window && argument >= 0 && argument < (i32)hv->app_count) {
+                ctrl->launch_window(hv->apps[argument].path);
+            }
+        } break;
+        case CMD_HOST_PREVIEW_APP: {
+            const HostControlAPI *ctrl = (app && app->host) ? app->host->control : NULL;
+            const HostControlView *hv = ctrl ? ctrl->view : NULL;
+            if (ctrl && hv && ctrl->preview_load && argument >= 0 && argument < (i32)hv->app_count) {
+                ctrl->preview_load(hv->apps[argument].path);
+                pane_open_or_focus_plugin(app, state, api, "applet_preview");
+            }
+        } break;
         default: break;
     }
 }
@@ -494,12 +532,15 @@ static ActionId palette_action_for_cmd(ManagerCommandId id) {
     }
 }
 
-static void palette_rebuild_matches(AppState *state, const ProjectView *view) {
+static void palette_rebuild_matches(const App *app, AppState *state, const ProjectView *view) {
     const char *query = (const char *)state->palette_query;
     u64 hidden_sig = tm_hidden_signature(state);
+    const HostControlView *hv = (app && app->host && app->host->control) ? app->host->control->view : NULL;
+    u32 host_rev = hv ? hv->revision : 0u;
     if (g_palette.query_modal == state->modal &&
         g_palette.query_tree_revision == view->tree_revision &&
         g_palette.query_hidden_sig == hidden_sig &&
+        g_palette.query_host_rev == host_rev &&
         cstr_match(query, g_palette.cached_query)) {
         return;
     }
@@ -508,6 +549,7 @@ static void palette_rebuild_matches(AppState *state, const ProjectView *view) {
     g_palette.query_modal = state->modal;
     g_palette.query_tree_revision = view->tree_revision;
     g_palette.query_hidden_sig = hidden_sig;
+    g_palette.query_host_rev = host_rev;
     StrBuf qcopy = sb_from_buf(g_palette.cached_query, sizeof(g_palette.cached_query));
     sb_cstr(&qcopy, query);
     g_palette.match_count = 0;
@@ -661,6 +703,52 @@ static void palette_rebuild_matches(AppState *state, const ProjectView *view) {
             palette_insert_result(&item);
         }
 
+        /* Discovered FastC apps: switch here, launch in new OS window, or run live in panel. */
+        if (hv) {
+            for (u32 ai = 0; ai < hv->app_count; ++ai) {
+                const HostAppEntry *ae = &hv->apps[ai];
+                if (!ae->name[0]) continue;
+                static const ManagerCommandId app_cmds[3] = {
+                    CMD_HOST_PREVIEW_APP,
+                    CMD_HOST_LAUNCH_WINDOW,
+                    CMD_HOST_SWITCH_APP,
+                };
+                static const char *const app_prefixes[3] = {
+                    "App: Preview ",
+                    "App: Launch ",
+                    "App: Switch to ",
+                };
+                static const char *const app_suffixes[3] = {
+                    " in Live Panel",
+                    " in New Window",
+                    "",
+                };
+                static const char *const app_tags[3] = { "live", "window", "switch" };
+                for (int k = 0; k < 3; ++k) {
+                    if (ae->is_active && k != 1) continue;
+                    char label[128];
+                    StrBuf lb = sb_from_buf(label, sizeof(label));
+                    sb_cstr(&lb, app_prefixes[k]);
+                    sb_cstr(&lb, ae->name);
+                    sb_cstr(&lb, app_suffixes[k]);
+                    i32 score = fastc_fuzzy_score(query, query_len, label, (i32)lb.len);
+                    if (score < 0) continue;
+                    if (query_len == 0) score = 1880 - (i32)ai * 6 - k;
+                    PaletteResult item = {0};
+                    item.score = score;
+                    item.node_index = -1;
+                    item.command_id = app_cmds[k];
+                    item.argument = (i32)ai;
+                    item.result_kind = PAL_RES_CMD;
+                    StrBuf title = sb_from_buf(item.title, sizeof(item.title));
+                    sb_cstr(&title, label);
+                    StrBuf sh = sb_from_buf(item.shortcut, sizeof(item.shortcut));
+                    sb_cstr(&sh, app_tags[k]);
+                    palette_insert_result(&item);
+                }
+            }
+        }
+
         int hidden_count = Clamp(0, state->hidden_count, TM_HIDDEN_MAX);
         for (int pslot = 0; pslot < g_view_registry.count; ++pslot) {
             char label[128];
@@ -810,7 +898,7 @@ static void palette_update_input(App *app, AppState *state, const ProjectAPI *ap
         g_palette.mouse_choice = -1;
     }
 
-    palette_rebuild_matches(state, view);
+    palette_rebuild_matches(app, state, view);
     state->palette_matches = g_palette.match_count;
 
     int count = g_palette.match_count;

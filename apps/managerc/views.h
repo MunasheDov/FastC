@@ -41,7 +41,7 @@ static const char *const VIEW_LABELS[VIEW_KIND_COUNT] = {
 };
 
 enum {
-    VIEW_PLUGINS_MAX = 7,
+    VIEW_PLUGINS_MAX = 2048,
     VIEW_TOTAL_MAX = VIEW_KIND_COUNT + VIEW_PLUGINS_MAX,
 };
 
@@ -61,10 +61,10 @@ static void views_refresh_plugins(App *app) {
     }
     g_view_registry.count = 0;
     if (app && app->host && app->host->plugin_info) {
-        for (i32 slot = 0; slot < VIEW_PLUGINS_MAX; ++slot) {
+        for (i32 slot = 0; g_view_registry.count < VIEW_PLUGINS_MAX; ++slot) {
             char pname[64];
             i32 has_draw = 0;
-            if (!app->host->plugin_info(slot, pname, sizeof(pname), &has_draw)) continue;
+            if (!app->host->plugin_info(slot, pname, sizeof(pname), &has_draw)) break;
             if (!has_draw || !pname[0]) continue;
             int idx = g_view_registry.count++;
             StrBuf nb = sb_from_buf(g_view_registry.names[idx], sizeof(g_view_registry.names[idx]));
@@ -1149,6 +1149,23 @@ static int tab_open_default_in_pane(App *app, AppState *state, const ProjectAPI 
     const ProjectView *v = api ? api->view : NULL;
     const char *sel = (next_view == VIEW_SOURCE && v && v->selected[0]) ? v->selected : "";
     return tab_open_in_pane(app, state, api, pane_index, next_view, 0, sel, 1);
+}
+
+static void pane_open_or_focus_plugin(App *app, AppState *state, const ProjectAPI *api, const char *plugin_name) {
+    int vkind = view_find_plugin_kind(plugin_name);
+    if (vkind < 0) return;
+    pane_ensure_init(state);
+    for (int t = 0; t < TAB_MAX; ++t) {
+        int tp = state->tab_pane[t];
+        if (tp >= 0 && tp < PANE_MAX && pane_is_leaf_kind(state->pane_kind[tp]) && state->tab_view[t] == vkind) {
+            tab_activate(app, state, api, tp, t, 1);
+            state->active_pane = tp;
+            pane_sync_flags(state);
+            return;
+        }
+    }
+    tab_open_in_pane(app, state, api, state->active_pane, vkind, 0, NULL, 1);
+    pane_sync_flags(state);
 }
 
 static int tab_close(App *app, AppState *state, const ProjectAPI *api, int pane_index, int tab_idx) {
