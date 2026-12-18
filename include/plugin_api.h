@@ -183,19 +183,12 @@ typedef struct {
     u8    reserved[5];      /* explicit tail padding: packed Marshal size == sizeof(FrameInput) */
 } FrameInput;
 
-/* Borrowed previous-frame snapshot for user-computed deltas (keyboard/mouse
-   went-up are precomputed; use this only for custom comparisons, e.g.
-   "mouse moved since last frame" -> in->mouse_dx already answers it).
-   Host keeps it valid until the next step; never cached across reloads. */
-typedef const FrameInput *InputPrev;
-
 internal inline b32 input_bit_test(const u32 mask[4], i32 key) {
     if (key <= 0 || key >= 128) return 0;
     return (mask[key >> 5] & (1u << (key & 31))) != 0;
 }
 
-/* karl2d-style queries. `in` is the current prefilled frame; `prev` is the
-   host-retained previous frame (may be NULL on the very first frame). */
+/* FrameInput queries (karl2d style). `in` is the current prefilled frame. */
 internal inline b32 key_is_held(const FrameInput *in, i32 key) {
     return in ? input_bit_test(in->keys_held, key) : 0;
 }
@@ -273,17 +266,11 @@ typedef struct {
 } FrameOutput;
 
 struct App;
-/* Legacy entries plus optional FastC entry points, populated by the host. */
+/* App entry points resolved from the active Guest module. */
 typedef struct {
-    u32         (*api_version)(void);
-    u64         (*state_size)(void);
-    void        (*init)(void *state, DrawStream *ds, const HostAPI *host);
-    void        (*reloaded)(void *state, DrawStream *ds, const HostAPI *host);
-    FrameOutput (*step)(void *state, Arena *frame_arena, DrawStream *ds, FrameInput input, InputPrev prev);
-    void        (*shutdown)(void *state);
-    void        (*setup)(struct App *app, void *state);
-    void        (*on_reload)(struct App *app, void *state);
-    void        (*draw)(struct App *app, void *state);
+    void (*setup)(struct App *app, void *state);
+    void (*on_reload)(struct App *app, void *state);
+    void (*draw)(struct App *app, void *state);
 } PluginProcs;
 
 #endif /* PLATFORM_PLUGIN_API_H */

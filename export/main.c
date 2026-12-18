@@ -30,7 +30,7 @@ extern i32   backend_upload_texture(i32 tex_id, i32 w, i32 h, const u8 *rgba);
 extern u32 app_api_version(void);
 extern u64 app_state_size(void);
 extern void app_init(void *state, DrawStream *ds, const HostAPI *host);
-extern FrameOutput app_step(void *state, Arena *arena, DrawStream *ds, FrameInput in, InputPrev prev);
+extern FrameOutput app_step(void *state, Arena *arena, DrawStream *ds, FrameInput in);
 extern void app_shutdown(void *state);
 
 static volatile i32 g_running = 1;
@@ -175,10 +175,9 @@ int main(int argc, char **argv) {
         FrameInput in;
         MemoryZero(&in, sizeof(in));
         input_prefill_frame(&in, dt);
-        InputPrev prev = g_rt.has_prev_input ? (InputPrev)&g_rt.prev_input : NULL;
 
         *arena = arena_from_buffer(arena_mem, sizeof(arena_mem));
-        FrameOutput out = app_step(state, arena, ds, in, prev);
+        FrameOutput out = app_step(state, arena, ds, in);
         if (out.did_draw) {
             Vec2 mp;
             mp.x = in.mouse_x;

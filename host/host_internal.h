@@ -5,7 +5,6 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <math.h>
-#include <setjmp.h>
 
 #define DRAW_STREAM_OPS
 #include "fastc.h"
@@ -15,10 +14,6 @@
 #include "input_schema.h"
 #include "guest_ipc.h"
 #include "fastc_prof.h"
-
-#ifdef USE_LIBTCC_JIT
-#include <libtcc.h>
-#endif
 
 #define FRAME_ARENA_SIZE   MB(4)
 #define HOST_CLIPBOARD_MAX MB(1)
@@ -87,31 +82,15 @@ typedef struct {
     int   win_geom_dirty;
     double win_geom_dirty_sec;
 
-    /* Live plugin & state */
+    /* Live plugin & state (Guest) */
     App         app; /* runtime/settings; never part of migrated AppState */
     char        app_title[256];
     AppSettingsSnapshot committed_settings;
     PluginProcs procs;
-    PluginProcs prev_procs;
     int         active_gen;
-    int         prev_gen;
     void       *app_state;
     u64         app_state_sz;
     char       *state_schema;
-    void       *prev_state_backup;
-    u64         prev_state_sz;
-    char       *prev_state_schema;
-
-    /* Crash replay */
-    void       *repro_state;
-    u64         repro_state_sz;
-    char       *repro_schema;
-    FrameInput  repro_input;
-    FrameInput  repro_prev_input;
-    int         has_repro_prev_input;
-    int         has_crash_repro;
-    void       *pre_step_state;
-    u64         pre_step_cap;
 
     /* Guarded double-buffered frame arena */
     u8         *frame_arenas[2];
@@ -152,16 +131,7 @@ typedef struct {
     u32         pending_text_len;
     u64         start_time_ns;
 
-    /* Persistent step scratch: by-value FrameInput/FrameOutput cross the JIT
-       boundary on every step. libtcc -b checks struct copies against
-       registered regions, so stack locals (whose addresses shift with the
-       call signature) trap spuriously; these fixed slots are registered
-       once per gen instead. Single-threaded frame loop => no reentrancy. */
-    FrameInput  step_in_scratch;
-    FrameOutput step_out_scratch;
-
-    /* Host/Guest split (--split): Host supervises a Guest subprocess. */
-    int         split_mode;
+    /* Host/Guest split supervision. */
     int         is_guest;
     int         guest_ipc_fd;     /* socketpair fd (both sides) */
     i64         guest_pid;
@@ -270,7 +240,6 @@ i32   host_audio_tone(f32 freq_hz, i32 duration_ms, f32 volume);
 i32   host_audio_stats(AudioStats *out);
 int   audio_dump_wav(const char *path);
 char *jit_read_schema_for_marshal(const char *path);
-int   jit_validate_app_contract(char *err, usize ecap);
 int   jit_migrate_state_marshal(const char *old_schema, const void *old_state,
                                 const char *new_schema, void *new_state, u64 new_size,
                                 double *out_ms);
@@ -282,25 +251,20 @@ int   jit_marshal_unpack(const char *schema, const void *blob, usize blob_len,
 void  jit_start_bg_clang(int gen);
 void  jit_populate_compile_error(int failed_gen, int kept_gen, const char *err_text);
 void  jit_load_source_snippet(CrashOverlay *ov, const char *file, int target_line);
-void  jit_record_and_emit_crash(int failed_gen, int rolled_back_gen);
-void  jit_register_bounds(int gen, void *state, u64 sz, DrawStream *ds, const HostAPI *host, Arena *arena);
-int   jit_compile_app(PluginProcs *out_procs, double *out_ms);
-int schema_text_is_valid(const char *path, char *err, usize ecap);
-int jit_activate_module(int fd, const char *schema, int initial, char *err, usize cap);
-void jit_close_module(void);
-int module_compile_probe(const char *code, char *err, usize cap);
-int probe_install_module(int slot, int max_hits, int fd, char *err, usize cap);
-int   jit_reload_app(int force, int *out_cached, int *out_crashed, int *out_repro_fixed,
-                     int *out_migrated, double *out_compile_ms, double *out_migrate_ms);
-FrameOutput jit_safe_step(FrameInput in, InputPrev prev, int *out_crashed);
+void  jit_register_bounds(void *state, u64 sz, DrawStream *ds, const HostAPI *host, Arena *arena);
+int   schema_text_is_valid(const char *path, char *err, usize ecap);
+int   jit_activate_module(int fd, const char *schema, int initial, char *err, usize cap);
+void  jit_close_module(void);
+void  jit_guest_reloaded(void);
+FrameOutput jit_guest_step(const FrameInput *in, int *out_crashed);
+void  jit_guest_shutdown(void);
+int   module_compile_probe(const char *code, char *err, usize cap);
+int   probe_install_module(int slot, int max_hits, int fd, char *err, usize cap);
 void        input_prefill_frame(FrameInput *in, float dt);
 void        input_commit_frame(const FrameInput *in);
 void        input_append_text(FrameInput *in, const char *txt, int tlen);
 char       *input_schema_for_marshal(void);
-void  jit_eval_c_snippet(const char *snippet, OutBuf *reply, FrameInput *in, InputPrev prev);
 void  jit_shutdown_all(void);
-const char *jit_last_error(void);
-int   jit_total_gens(void);
 
 /* ---- ui.c widget inspection (live layout queries for agents/tests) ---- */
 int   fastc_ui_duplicate_count(const App *a);
@@ -317,36 +281,31 @@ void  ctl_write_help(OutBuf *out, const char *topic);
 void  ctl_print_cli_usage(OutBuf *fp);
 
 /* ---- cmd_core.c (transport-agnostic command execution) ---- */
-int   cmd_execute_packet(const char *packet, usize len, FrameInput *in_template, InputPrev prev, OutBuf *reply);
-int   cmd_execute_line(char *cmd_line, OutBuf *reply, FrameInput *in_template, InputPrev prev);
-int   cmd_execute_eval(const char *code, OutBuf *reply, FrameInput *in, InputPrev prev);
+int   cmd_execute_packet(const char *packet, usize len, FrameInput *in_template, OutBuf *reply);
+int   cmd_execute_line(char *cmd_line, OutBuf *reply, FrameInput *in_template);
 int   cmd_execute_marshal(const unsigned char *data, usize len, OutBuf *reply);
 
-/* ---- probes (host/probes.c): read-only code upload, fired per step ---- */
+/* ---- probes (host/probes.c): read-only module probes, fired per step ---- */
 #define PROBE_SLOTS 8
-#define PROBE_SRC_MAX 8192
 #define PROBE_OUT_MAX 4096
 typedef struct {
     int   active;
     int   slot;
     int   max_hits;      /* 0 = unlimited */
     int   hits;
-    char  src[PROBE_SRC_MAX];
-    void *tcc_state;     /* TCCState* (owned; deleted on clear/replace) */
     void *entry;         /* ProbeEntryFn */
     char  last_hit[PROBE_OUT_MAX];
     u64   last_frame;
 } ProbeSlot;
 extern ProbeSlot g_probes[PROBE_SLOTS];
-int   probe_set(int slot, const char *code, int max_hits, char *err, usize ecap);
 int   probe_clear(int slot);
-void  probe_fire_all(const FrameInput *in, InputPrev prev, u64 frame_no);
+void  probe_fire_all(const FrameInput *in, u64 frame_no);
 void  probes_shutdown_all(void);
 
 /* ---- guest.c (Host supervisor + Guest entry) ---- */
 int   guest_run(int ipc_fd, int crash_fd, const char *app_dir);
 int   host_supervisor_init(const char *self_exe, const char *app_dir);
-int   host_supervisor_step(const FrameInput *in, InputPrev prev, FrameOutput *out, int *crashed);
+int   host_supervisor_step(const FrameInput *in, FrameOutput *out, int *crashed);
 int   host_supervisor_rpc(const char *packet, char *reply, usize cap);
 int   host_supervisor_alive(void);
 const ProjectView *host_project_view(void);
@@ -384,7 +343,6 @@ int   host_supervisor_kill_guest(int grace_ms);
 void  host_supervisor_shutdown(void);
 void  host_supervisor_note_frame(const FrameInput *in);
 int   host_supervisor_respawn_with_replay(void);
-void  crash_report_write_bounds(const char *file, int line, const char *func, const char *msg);
 void  crash_report_write_bounds_ex(const char *file, int line, const char *func, const char *msg,
                                    u64 fault_addr, u64 access_size,
                                    u64 region_lo, u64 region_hi,
@@ -396,7 +354,7 @@ void  guest_install_crash_handlers(void);
 /* ---- host/stdio_transport.c (default stdio + live Unix control socket) ---- */
 int   mcp_stdio_init(int direct);
 int   mcp_stdio_fd(void);
-void  mcp_stdio_poll(FrameInput *in_template, InputPrev prev);
+void  mcp_stdio_poll(FrameInput *in_template);
 void  mcp_stdio_shutdown(void);
 int   fastc_ctl_client_main(int argc, char **argv);
 void  host_publish_status_snapshot(void);

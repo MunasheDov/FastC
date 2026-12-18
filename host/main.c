@@ -126,10 +126,7 @@ static int fastc_redirects_cli_main(int argc, char **argv) {
 }
 
 typedef struct {
-    int jit_bench_only;
     int mcp_stdio_on;
-    int split_on;
-    int split_off;
     int fresh;
     int explicit_app;
     int explicit_size;
@@ -140,10 +137,10 @@ typedef struct {
 static int parse_cli_args(int argc, char **argv, HostCliOpts *opts) {
     static const char *const CLI_FLAGS[] = {
         "--app", "--fresh", "--size", "--headless", "--no-watch", "--no-host-watch",
-        "--no-bounds", "--status-out", "--jit-bench", "--stdio", "--no-stdio",
-        "--mcp-stdio", "--split", "--no-split", "--help", "--usage"
+        "--no-bounds", "--status-out", "--stdio", "--no-stdio",
+        "--mcp-stdio", "--split", "--help", "--usage"
     };
-    *opts = (HostCliOpts){ .mcp_stdio_on = 1, .split_on = 1 };
+    *opts = (HostCliOpts){ .mcp_stdio_on = 1 };
 
     for (int i = 1; i < argc; i++) {
         if (cstr_eq(argv[i], "--help") || cstr_eq(argv[i], "--usage") || cstr_eq(argv[i], "-h")) {
@@ -151,8 +148,6 @@ static int parse_cli_args(int argc, char **argv, HostCliOpts *opts) {
             out_init_fd(&out, 1);
             ctl_print_cli_usage(&out);
             return 1;
-        } else if (cstr_eq(argv[i], "--jit-bench")) {
-            opts->jit_bench_only = 1;
         } else if (cstr_eq(argv[i], "--fresh")) {
             opts->fresh = 1;
         } else if (cstr_eq(argv[i], "--stdio") || cstr_eq(argv[i], "--mcp-stdio")) {
@@ -160,10 +155,7 @@ static int parse_cli_args(int argc, char **argv, HostCliOpts *opts) {
         } else if (cstr_eq(argv[i], "--no-stdio")) {
             opts->mcp_stdio_on = 0;
         } else if (cstr_eq(argv[i], "--split")) {
-            opts->split_on = 1;
-        } else if (cstr_eq(argv[i], "--no-split")) {
-            opts->split_off = 1;
-            opts->split_on = 0;
+            /* Split supervision is always enabled; accept flag as a no-op. */
         } else if (cstr_eq(argv[i], "--no-bounds")) {
             g_rt.use_bounds = 0;
         } else if (cstr_eq(argv[i], "--headless")) {
@@ -256,13 +248,6 @@ static void poll_watch_reload(double dt, double *reload_accum) {
     if (*reload_accum < 0.10) return;
     *reload_accum = 0.0;
 
-    if (!g_rt.split_mode) {
-        int cached = 0, crashed = 0, repro_fixed = 0, migrated = 0;
-        double cms = 0.0, mms = 0.0;
-        (void)jit_reload_app(0, &cached, &crashed, &repro_fixed, &migrated, &cms, &mms);
-        return;
-    }
-
     OsFileStamp st_app, st_state;
     int have_app = os_file_stamp(g_rt.app_c_path, &st_app);
     int have_state = os_file_stamp(g_rt.app_state_path, &st_state);
@@ -321,7 +306,6 @@ static void host_run_event_loop(int launch, int mcp_stdio_on) {
         FrameInput in;
         MemoryZero(&in, sizeof(in));
         input_prefill_frame(&in, dt);
-        InputPrev prev = g_rt.has_prev_input ? (InputPrev)&g_rt.prev_input : NULL;
 
         if (g_rt.timeline_paused || launcher_visible()) {
             if (launcher_visible()) {
@@ -329,7 +313,7 @@ static void host_run_event_loop(int launch, int mcp_stdio_on) {
                 backend_present(&g_rt.draw_stream, &blank, g_rt.mouse_pos, g_rt.win_w, g_rt.win_h);
             }
             host_publish_status_snapshot();
-            if (mcp_stdio_on) mcp_stdio_poll(&in, prev);
+            if (mcp_stdio_on) mcp_stdio_poll(&in);
             os_sleep_ms(10);
             continue;
         }
@@ -340,7 +324,7 @@ static void host_run_event_loop(int launch, int mcp_stdio_on) {
             g_rt.clang_dirty_redraw = 0;
             if (!g_rt.headless) g_rt.force_redraw = 1;
         }
-        if (g_rt.split_mode && host_supervisor_alive() && host_project_needs_redraw()) {
+        if (host_supervisor_alive() && host_project_needs_redraw()) {
             g_rt.force_redraw = 1;
         }
         if (!g_rt.headless && recorder_is_active()) want_redraw = 1;
@@ -358,13 +342,9 @@ static void host_run_event_loop(int launch, int mcp_stdio_on) {
             int step_crashed = 0;
             FrameOutput out;
             MemoryZero(&out, sizeof(out));
-            if (g_rt.split_mode) {
-                fastc_prof_begin("host_supervisor_step");
-                host_supervisor_step(&in, prev, &out, &step_crashed);
-                fastc_prof_end();
-            } else {
-                out = jit_safe_step(in, prev, &step_crashed);
-            }
+            fastc_prof_begin("host_supervisor_step");
+            host_supervisor_step(&in, &out, &step_crashed);
+            fastc_prof_end();
             int immediate_project_update = 0;
             if (!step_crashed) {
                 want_redraw = out.want_continuous_redraw ? 1 : 0;
@@ -372,7 +352,7 @@ static void host_run_event_loop(int launch, int mcp_stdio_on) {
                 else if (had_input_events && !g_rt.headless) settle_frames = 1;
                 else if (settle_frames > 0) settle_frames--;
 
-                if (g_rt.split_mode && host_project_needs_redraw()) {
+                if (host_project_needs_redraw()) {
                     g_rt.force_redraw = 1;
                     if (!g_rt.headless && !project_fast_pass) {
                         immediate_project_update = 1;
@@ -397,12 +377,12 @@ static void host_run_event_loop(int launch, int mcp_stdio_on) {
             fastc_prof_end();
             if (immediate_project_update) {
                 host_publish_status_snapshot();
-                if (mcp_stdio_on) mcp_stdio_poll(&in, prev);
+                if (mcp_stdio_on) mcp_stdio_poll(&in);
                 continue;
             }
         }
         host_publish_status_snapshot();
-        if (mcp_stdio_on) mcp_stdio_poll(&in, prev);
+        if (mcp_stdio_on) mcp_stdio_poll(&in);
 
         if (!g_rt.headless && g_rt.win_geom_dirty &&
             (frame_t0 - g_rt.win_geom_dirty_sec) >= 1.5) {
@@ -447,19 +427,13 @@ static int host_shutdown_and_restart(int launch, int mcp_stdio_on,
     }
 
     if (launch) launcher_save();
-    if (g_rt.split_mode) host_supervisor_shutdown();
+    host_supervisor_shutdown();
     probes_shutdown_all();
-    if (g_rt.procs.shutdown && g_rt.app_state) g_rt.procs.shutdown(g_rt.app_state);
     fastc_shutdown(&g_rt.app);
     draw_stream_free(&g_rt.draw_stream);
     platform_shutdown_app_extensions();
     os_mem_free(g_rt.app_state);
     os_mem_free(g_rt.state_schema);
-    os_mem_free(g_rt.prev_state_backup);
-    os_mem_free(g_rt.prev_state_schema);
-    os_mem_free(g_rt.pre_step_state);
-    os_mem_free(g_rt.repro_state);
-    os_mem_free(g_rt.repro_schema);
     if (mcp_stdio_on) mcp_stdio_shutdown();
     recorder_shutdown();
     audio_shutdown();
@@ -549,7 +523,7 @@ int main(int argc, char **argv) {
     int have_handoff = 0;
     restore_initial_window_geometry(&opts, handoff_path, &have_handoff, &opts.explicit_app);
 
-    int launch = opts.split_on && !opts.split_off && !g_rt.headless && !opts.jit_bench_only;
+    int launch = !g_rt.headless;
     if (launch) launcher_init(opts.explicit_app, opts.fresh || have_handoff);
     cstr_fmt(g_rt.app_c_path, sizeof(g_rt.app_c_path), "%s/app.c", g_rt.app_dir);
     cstr_fmt(g_rt.app_state_path, sizeof(g_rt.app_state_path), "%s/app_state.h", g_rt.app_dir);
@@ -561,21 +535,6 @@ int main(int argc, char **argv) {
     g_rt.status_path = opts.status_out_path ? opts.status_out_path : "/tmp/fastc.log";
     g_rt.status_fd   = os_file_open_append(g_rt.status_path, 1);
     os_install_quit_signals(&g_rt.running);
-
-#ifdef USE_LIBTCC_JIT
-    if (opts.jit_bench_only) {
-        for (int i = 0; i < 4; i++) {
-            PluginProcs bp;
-            double ms = 0.0;
-            int ok = jit_compile_app(&bp, &ms);
-            os_stdout_fmt("libtcc JIT compile #%d: %s in %.2f ms\n", i + 1, ok ? "OK" : "FAIL", ms);
-            if (!ok) os_stdout_fmt("%s\n", jit_last_error());
-        }
-        jit_shutdown_all();
-        if (g_rt.status_fd >= 0) os_file_close_handle(g_rt.status_fd);
-        return 0;
-    }
-#endif
 
     if (!backend_init(g_rt.headless, g_rt.win_w, g_rt.win_h)) {
         if (g_rt.status_fd >= 0) os_file_close_handle(g_rt.status_fd);
@@ -602,7 +561,7 @@ int main(int argc, char **argv) {
         mcp_stdio_init(1);
     }
 
-    if (opts.split_on && !opts.split_off) {
+    {
         char self_exe[OS_PATH_MAX];
         if (!os_exe_path(self_exe, sizeof(self_exe))) {
             if (have_handoff) os_file_remove(handoff_path);
@@ -619,38 +578,6 @@ int main(int argc, char **argv) {
             os_stderr_fmt("ERR split_spawn_failed\n");
             return 1;
         }
-    } else {
-        if (have_handoff) os_file_remove(handoff_path);
-#ifdef USE_LIBTCC_JIT
-        os_file_stamp(g_rt.app_c_path, &g_rt.app_mtim);
-        os_file_stamp(g_rt.app_state_path, &g_rt.state_mtim);
-        double init_ms = 0.0;
-        if (!jit_compile_app(&g_rt.procs, &init_ms)) {
-            os_stderr_fmt("Initial libtcc JIT compile of %s failed:\n%s\n", g_rt.app_c_path, jit_last_error());
-            jit_host_shutdown_arenas();
-            platform_shutdown_app_extensions();
-            backend_shutdown();
-            if (g_rt.status_fd >= 0) os_file_close_handle(g_rt.status_fd);
-            return 1;
-        }
-        g_rt.active_gen = jit_total_gens();
-        g_rt.app_state_sz = g_rt.procs.state_size();
-        char line[256];
-        cstr_fmt(line, sizeof(line), "COMPILE_OK gen=%d compile_ms=%.2f state_bytes=%llu headless=%d",
-                 g_rt.active_gen, init_ms, (u64)g_rt.app_state_sz, g_rt.headless);
-        platform_emit_status(line);
-        g_rt.app_state      = os_mem_calloc(1, (usize)g_rt.app_state_sz);
-        g_rt.state_schema   = jit_read_schema_for_marshal(g_rt.app_state_path);
-        g_rt.pre_step_state = os_mem_alloc((usize)g_rt.app_state_sz);
-        g_rt.pre_step_cap   = g_rt.app_state_sz;
-        jit_register_bounds(g_rt.active_gen, g_rt.app_state, g_rt.app_state_sz,
-                            &g_rt.draw_stream, &g_rt.host_api, &g_rt.frame_arena);
-        jit_start_bg_clang(g_rt.active_gen);
-        g_rt.procs.init(g_rt.app_state, &g_rt.draw_stream, &g_rt.host_api);
-#else
-        os_stderr_fmt("ERR jit_disabled\n");
-        return 1;
-#endif
     }
 
     host_run_event_loop(launch, opts.mcp_stdio_on);

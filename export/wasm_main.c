@@ -21,7 +21,7 @@
 extern u32 app_api_version(void);
 extern u64 app_state_size(void);
 extern void app_init(void *state, DrawStream *ds, const HostAPI *host);
-extern FrameOutput app_step(void *state, Arena *arena, DrawStream *ds, FrameInput in, InputPrev prev);
+extern FrameOutput app_step(void *state, Arena *arena, DrawStream *ds, FrameInput in);
 extern void app_shutdown(void *state);
 
 PlatformRuntime g_rt;
@@ -184,10 +184,9 @@ int fastc_frame_wasm(float dt_ms) {
     MemoryZero(&in, sizeof(in));
     float dt = dt_ms > 0.0f ? dt_ms * 0.001f : 0.0166667f;
     wasm_prefill(&in, dt);
-    InputPrev prev = g_rt.has_prev_input ? (InputPrev)&g_rt.prev_input : NULL;
     *g_arena = arena_from_buffer(g_arena->base, g_arena->cap);
     /* arenas: rewind by reconstructing from base/cap */
-    FrameOutput out = app_step(g_state, g_arena, g_ds, in, prev);
+    FrameOutput out = app_step(g_state, g_arena, g_ds, in);
     if (out.did_draw) {
         Vec2 mp;
         mp.x = in.mouse_x;

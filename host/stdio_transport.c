@@ -75,8 +75,8 @@ static int try_fast_reply(char *line, OsLocalConn *reply_conn) {
     char text[1024];
     if (is_status) {
         cstr_fmt(text, sizeof(text),
-                 "OK phase=%s app=%s split=%d guest_alive=%d gen=%d overlay=%d frame=%llu history_total=%llu committed_tick=%llu recovery_error_stage=%s recovery_error_tick=%llu phase_age_ms=%.1f headless=%d bounds=%d stopping=%d stdio=1 host_outdated=%d%s\nEND\n",
-                 phases[phase & 3], g_rt.app_dir, g_rt.split_mode, alive, gen, overlay,
+                 "OK phase=%s app=%s split=1 guest_alive=%d gen=%d overlay=%d frame=%llu history_total=%llu committed_tick=%llu recovery_error_stage=%s recovery_error_tick=%llu phase_age_ms=%.1f headless=%d bounds=%d stopping=%d stdio=1 host_outdated=%d%s\nEND\n",
+                 phases[phase & 3], g_rt.app_dir, alive, gen, overlay,
                  (u64)frame, (u64)frame, (u64)committed,
                  error_stage[0] ? error_stage : "none", (u64)error_tick, age_ms,
                  g_rt.headless, g_rt.use_bounds, g_rt.host_stop_requested, host_outdated,
@@ -95,9 +95,7 @@ static void enqueue_command_line(char *line, OsLocalConn *reply_conn, int wait_f
 
     const char *trimmed = line;
     while (*trimmed == ' ' || *trimmed == '\t') trimmed++;
-    int keep_semicolons = (cstr_starts_with(trimmed, "probe set ") ||
-                           cstr_starts_with(trimmed, "eval ") ||
-                           cstr_eq(trimmed, "eval"));
+    int keep_semicolons = cstr_starts_with(trimmed, "probe set ");
 
     if (keep_semicolons) {
         int completed = 0;
@@ -318,9 +316,7 @@ int mcp_stdio_init(int direct) {
 
 int mcp_stdio_fd(void) { return os_wake_fd(g_wake); }
 
-void mcp_stdio_poll(FrameInput *in_template, InputPrev prev) {
-    (void)in_template;
-    (void)prev;
+void mcp_stdio_poll(FrameInput *in_template) {
     if (!g_direct_ready) return;
     if (g_wake) os_wake_drain(g_wake);
     for (;;) {
@@ -340,11 +336,9 @@ void mcp_stdio_poll(FrameInput *in_template, InputPrev prev) {
         OutBuf reply_out;
         out_init(&reply_out, 1024);
         {
-            FrameInput *in = &g_rt.step_in_scratch;
-            InputPrev previous = g_rt.has_prev_input ? (InputPrev)&g_rt.prev_input : NULL;
             char *copy = os_strdup(item.line);
             if (copy) {
-                cmd_execute_packet(copy, (usize)cstr_len(copy), in, previous, &reply_out);
+                cmd_execute_packet(copy, (usize)cstr_len(copy), in_template, &reply_out);
                 os_mem_free(copy);
             }
             host_publish_status_snapshot();

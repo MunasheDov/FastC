@@ -182,39 +182,7 @@ void jit_host_init_host_api(void) {
     audio_init();
 }
 
-/* ---- Crash / Compile-Error Diagnostics ---- */
-typedef struct {
-    void *pc;
-    char  file[256];
-    int   line;
-    char  func[128];
-    char  msg[128];
-} BtFrame;
-
-static jmp_buf g_tcc_jmp;
-static BtFrame g_bt_frames[MAX_BT_FRAMES];
-static int     g_bt_count = 0;
-static char    g_bt_msg[128];
-/* JIT compile diagnostics (declared early: reflection probe reuses them). */
-static char    g_jit_err_buf[4096];
-static usize  g_jit_err_len = 0;
-#ifdef USE_LIBTCC_JIT
-static void tcc_err_cb(void *opaque, const char *msg);
-#endif
-
-/* Guest crash-report backtrace snapshot (host/guest.c CrashReport). */
-int guest_bt_snapshot(char out[][128], int max) {
-    int n = 0;
-    for (int i = 0; i < g_bt_count && i < MAX_BT_FRAMES && n < max; i++) {
-        BtFrame *fr = &g_bt_frames[i];
-        if (fr->file[0] && fr->line > 0)
-            cstr_fmt(out[n], 128, "#%d %.64s() at %.120s:%d", i, fr->func[0] ? fr->func : "?", fr->file, fr->line);
-        else
-            cstr_fmt(out[n], 128, "#%d %.100s (%p)", i, fr->func[0] ? fr->func : "jit_frame", fr->pc);
-        n++;
-    }
-    return n;
-}
+/* ---- Source Snippet & Compile-Error Diagnostics ---- */
 
 void jit_load_source_snippet(CrashOverlay *ov, const char *file, int target_line) {
     ov->src_file[0] = '\0';
@@ -308,76 +276,6 @@ void jit_populate_compile_error(int failed_gen, int kept_gen, const char *err_te
         cstr_fmt(ov->summary, sizeof(ov->summary), "%s", ov->bt_lines[0]);
     }
     if (first_line > 0) jit_load_source_snippet(ov, first_file, first_line);
-}
-
-void jit_record_and_emit_crash(int failed_gen, int rolled_back_gen) {
-    CrashOverlay *ov = &g_rt.overlay;
-    MemoryZero(ov, sizeof(*ov));
-    ov->active = 1;
-    ov->is_runtime_crash = 1;
-    ov->failed_gen = failed_gen;
-    ov->kept_gen = rolled_back_gen;
-    ov->tick = g_rt.history_total;
-    cstr_fmt(ov->title, sizeof(ov->title), "CAUGHT TRAP   (gen %d  ->  rolled back to gen %d)", failed_gen, rolled_back_gen);
-
-    const char *fault_msg = g_bt_msg[0] ? g_bt_msg : "Runtime exception";
-    if (fault_msg[0] == '^') {
-        const char *end = (char *)cstr_find_char(fault_msg + 1, '^');
-        if (end && end[1]) fault_msg = end + 1;
-    }
-    cstr_fmt(ov->kind, sizeof(ov->kind), "%s", cstr_starts_with(fault_msg, "BCHECK:") ? "bounds" : "runtime");
-    const char *hit_file = NULL;
-    int hit_line = 0;
-    const char *hit_func = NULL;
-
-    for (int i = 0; i < g_bt_count && i < MAX_BT_FRAMES; i++) {
-        BtFrame *fr = &g_bt_frames[i];
-        if (!hit_file && fr->file[0] && fr->line > 0) {
-            hit_file = fr->file;
-            hit_line = fr->line;
-            hit_func = fr->func[0] ? fr->func : "?";
-        }
-        if (fr->file[0] && fr->line > 0) {
-            cstr_fmt(ov->bt_lines[ov->bt_count++], sizeof(ov->bt_lines[0]), "#%d  %.64s()  at %.120s:%d  (%p)", i, fr->func[0] ? fr->func : "?", fr->file, fr->line, fr->pc);
-        } else {
-            char sym_name[168];
-            u64 off = 0;
-            if (os_symbol_from_addr(fr->pc, sym_name, sizeof(sym_name), &off)) {
-                cstr_fmt(ov->bt_lines[ov->bt_count++], sizeof(ov->bt_lines[0]), "#%d  %.160s+0x%llx  (%p)", i, sym_name, off, fr->pc);
-            } else {
-                cstr_fmt(ov->bt_lines[ov->bt_count++], sizeof(ov->bt_lines[0]), "#%d  %.160s  (%p)", i, fr->func[0] ? fr->func : "jit_frame", fr->pc);
-            }
-        }
-    }
-
-    if (hit_func) cstr_fmt(ov->func, sizeof(ov->func), "%s", hit_func);
-    cstr_fmt(ov->raw_msg, sizeof(ov->raw_msg), "%s", fault_msg);
-    if (hit_file && hit_line > 0) {
-        cstr_fmt(ov->summary, sizeof(ov->summary), "%.240s in %.48s() at %.80s:%d", fault_msg, hit_func, hit_file, hit_line);
-        jit_load_source_snippet(ov, hit_file, hit_line);
-    } else {
-        cstr_fmt(ov->summary, sizeof(ov->summary), "%.360s", fault_msg);
-    }
-
-    OutBuf outs[2];
-    out_init_fd(&outs[0], 2);
-    out_init_fd(&outs[1], g_rt.status_fd);
-    for (int o = 0; o < 2; o++) {
-        if (outs[o].fd < 0) continue;
-        out_fmt(&outs[o], "RUNTIME_CRASH gen=%d rolled_back_to=%d loc=%s:%d func=%s msg=%s\n",
-                failed_gen, rolled_back_gen,
-                hit_file ? hit_file : "?", hit_line,
-                hit_func ? hit_func : "?", fault_msg);
-        for (int k = 0; k < ov->snippet_count; k++) {
-            if (ov->snippet_line_no[k] == hit_line) {
-                out_fmt(&outs[o], "  src: %s\n", ov->snippet[k]);
-                break;
-            }
-        }
-        for (int i = 0; i < ov->bt_count; i++) {
-            out_fmt(&outs[o], "  %s\n", ov->bt_lines[i]);
-        }
-    }
 }
 
 static char *translate_wellons_schema_types(const char *src) {
@@ -636,128 +534,6 @@ int schema_text_is_valid(const char *path, char *err, usize ecap) {
     return ok;
 }
 
-static int tcc_size_probe(u64 *out_size, char *err, usize ecap) {
-#ifdef USE_LIBTCC_JIT
-    TCCState *s = tcc_new();
-    if (!s) {
-        cstr_fmt(err, ecap, "probe_tcc_new_failed");
-        return 0;
-    }
-    tcc_set_error_func(s, NULL, tcc_err_cb);
-    tcc_set_output_type(s, TCC_OUTPUT_MEMORY);
-    tcc_add_include_path(s, "third_party/unravel");
-    tcc_add_include_path(s, "third_party/stb");
-    tcc_add_include_path(s, "include");
-    tcc_add_include_path(s, g_rt.app_dir);
-    const char *src =
-        "#include \"plugin_api.h\"\n"
-        "#include \"app_state.h\"\n"
-        "unsigned long probe_state_size(void) { return (unsigned long)sizeof(AppState); }\n";
-    if (tcc_compile_string(s, src) == -1 || tcc_relocate(s) < 0) {
-        cstr_fmt(err, ecap, "probe_compile_failed: %s", g_jit_err_buf);
-        tcc_delete(s);
-        return 0;
-    }
-    typedef u64 (*SizeFn)(void);
-    SizeFn fn = (SizeFn)tcc_get_symbol(s, "probe_state_size");
-    if (!fn) {
-        cstr_fmt(err, ecap, "probe_no_symbol");
-        tcc_delete(s);
-        return 0;
-    }
-    *out_size = (u64)fn();
-    tcc_delete(s);
-    return 1;
-#else
-    (void)out_size;
-    cstr_fmt(err, ecap, "probe_requires_jit");
-    return 0;
-#endif
-}
-
-/* Full contract check for the current app. Returns 1 + fills err on failure. */
-int jit_validate_app_contract(char *err, usize ecap) {
-    if (g_rt.is_guest) {
-        cstr_fmt(err, ecap, "guest compilation disabled");
-        return 0;
-    }
-    if (!schema_text_is_valid(g_rt.app_state_path, err, ecap)) return 0;
-    u64 c_size = 0;
-    if (!tcc_size_probe(&c_size, err, ecap)) return 0;
-    /* Marshal packed size from schema text (same parse as migration). */
-    char *schema = jit_read_schema_for_marshal(g_rt.app_state_path);
-    if (!schema) {
-        cstr_fmt(err, ecap, "schema_unreadable");
-        return 0;
-    }
-    MarshalHandleHeader *to = marshal_parser_from_c_code(schema, 0, TRUE);
-    if (!to) {
-        cstr_fmt(err, ecap, "schema_parse_failed");
-        os_mem_free(schema);
-        return 0;
-    }
-    /* Packed size: walk members via marshal layout sizeof helper. */
-    /* marshal_parser_from_c_code packs; total = transform of zero buffer size
-       is not exposed directly, so compute from the schema words instead. */
-    unsigned int packed = 0;
-    {
-        static const struct { const char *name; unsigned int sz; } kinds[] = {
-            {"int8", 1},{"uint8", 1},{"int16", 2},{"uint16", 2},{"int32", 4},{"uint32", 4},
-            {"int64", 8},{"uint64", 8},{"float", 4},{"double", 8},{"char", 1},{"short", 2},{"long", 8},
-            {"int", 4},{"uint", 4},{"unsigned", 4},{"signed", 4},{"bool", 1},{"boolean", 1},
-            {"real32", 4},{"real64", 8},{"bound8", 1},{"bound16", 2},{"bound32", 4},{"bound64", 8},
-            {NULL, 0}
-        };
-        const char *open = cstr_find_char(schema, '{');
-        const char *close = open ? cstr_find_char(open, '}') : NULL;
-        if (open && close) {
-            s8 rem = s8_from_parts((const u8 *)(open + 1), (isize)(close - (open + 1)));
-            while (rem.len > 0) {
-                isize sep = 0;
-                while (sep < rem.len && rem.data[sep] != ';' && rem.data[sep] != '\n') sep++;
-                s8 stmt = s8_slice(rem, 0, sep);
-                rem = (sep < rem.len) ? s8_slice(rem, sep + 1, rem.len) : s8_from_parts(NULL, 0);
-                unsigned int count = 1;
-                s8_cut_result br = s8_cut(stmt, '[');
-                if (br.ok) {
-                    i64 n_el = 0;
-                    s8_cut_result br_end = s8_cut(br.tail, ']');
-                    if (s8_parse_i64(br_end.head, &n_el) && n_el > 0) count = (unsigned int)n_el;
-                    stmt = br.head;
-                }
-                s8 cur = stmt;
-                s8 w1 = s8_next_word(&cur);
-                s8 w2 = s8_next_word(&cur);
-                if (w1.len == 0) continue;
-                char ty[64], ty2[64];
-                s8_copy_z(w1, ty, sizeof ty);
-                s8_copy_z(w2, ty2, sizeof ty2);
-                unsigned int sz = 0;
-                for (int k = 0; kinds[k].name; k++) {
-                    if (cstr_eq(ty, kinds[k].name)) {
-                        sz = kinds[k].sz;
-                        break;
-                    }
-                }
-                if (sz == 0 && w2.len > 0) {
-                    if (cstr_eq(ty2, "int")) sz = 4;
-                    else if (cstr_eq(ty2, "short")) sz = 2;
-                    else if (cstr_eq(ty2, "long")) sz = 8;
-                    else if (cstr_eq(ty2, "char")) sz = 1;
-                }
-                packed += sz * count;
-            }
-        }
-    }
-    marshal_handle_free(to);
-    os_mem_free(schema);
-    if ((u64)packed != c_size) {
-        cstr_fmt(err, ecap, "schema_layout_mismatch packed=%u c_sizeof=%llu (padding corrupts Marshal migration; reorder fields)", packed, (u64)c_size);
-        return 0;
-    }
-    return 1;
-}
-
 int jit_migrate_state_marshal(const char *old_schema, const void *old_state,
                               const char *new_schema, void *new_state, u64 new_size,
                               double *out_ms) {
@@ -864,7 +640,7 @@ void host_publish_status_snapshot(void) {
     __atomic_store_n(&g_rt.snap_gen, g_rt.active_gen, __ATOMIC_RELAXED);
     __atomic_store_n(&g_rt.snap_overlay, g_rt.overlay.active, __ATOMIC_RELAXED);
     __atomic_store_n(&g_rt.snap_guest_alive,
-                     g_rt.split_mode ? (host_supervisor_alive() ? 1 : 0) : 1, __ATOMIC_RELAXED);
+                     host_supervisor_alive() ? 1 : 0, __ATOMIC_RELAXED);
     __atomic_store_n(&g_rt.snap_host_outdated, g_rt.host_outdated, __ATOMIC_RELAXED);
     __atomic_store_n(&g_rt.snap_frame, g_rt.history_total, __ATOMIC_RELAXED);
     __atomic_store_n(&g_rt.snap_committed_tick, g_rt.committed_tick, __ATOMIC_RELAXED);
@@ -1047,114 +823,14 @@ static void jit_stop_bg_clang(void) {
     }
 }
 
-/* ---- libtcc In-Memory JIT Compiler (Auto-GC of old TCCStates) ---- */
+/* ---- Guest Module Activation & Direct App Entry ---- */
 #ifdef USE_LIBTCC_JIT
 typedef void (*TccBoundNewRegionFn)(void *p, usize size);
 
-typedef struct {
-    int                 gen;
-    TCCState           *state;
-    TccBoundNewRegionFn bound_reg;
-} JitSlot;
-
-/* Active, rollback, and an uncommitted candidate. Failed migration must not evict rollback code. */
-static JitSlot g_slots[3] = { {0, NULL, NULL}, {0, NULL, NULL}, {0, NULL, NULL} };
-static int     g_next_gen = 0;
-
+static int g_next_gen = 0;
 static void *guest_module;
 static int guest_module_fd = -1;
 static TccBoundNewRegionFn guest_bound_reg;
-
-static JitSlot *find_slot(int gen) {
-    if (gen <= 0) return NULL;
-    for (int i = 0; i < 3; i++) {
-        if (g_slots[i].gen == gen && g_slots[i].state) return &g_slots[i];
-    }
-    return NULL;
-}
-
-static void store_new_slot(int gen, TCCState *s, TccBoundNewRegionFn reg) {
-    int target = 0;
-    for (int i = 0; i < 3; i++) {
-        if (!g_slots[i].state ||
-            (g_slots[i].gen != g_rt.active_gen && g_slots[i].gen != g_rt.prev_gen)) {
-            target = i;
-            break;
-        }
-    }
-    if (g_slots[target].state) {
-        tcc_delete(g_slots[target].state);
-    }
-    g_slots[target].gen       = gen;
-    g_slots[target].state     = s;
-    g_slots[target].bound_reg = reg;
-}
-
-const char *jit_last_error(void) { return g_jit_err_buf; }
-int jit_total_gens(void) { return g_next_gen; }
-
-static int tcc_bt_cb(void *udata, void *pc, const char *file, int line, const char *func, const char *msg) {
-    (void)udata;
-    /* Guest mode: bounds traps are fatal by design. Record the full
-       backtrace into CrashReport, then exit(75) so the Host supervises,
-       shows the overlay, and replays after a fix — never recover in place. */
-    if (g_rt.is_guest) {
-        if (msg && msg[0]) cstr_fmt(g_bt_msg, sizeof(g_bt_msg), "%s", msg);
-        if (g_bt_count < MAX_BT_FRAMES) {
-            BtFrame *fr = &g_bt_frames[g_bt_count++];
-            fr->pc = pc;
-            cstr_fmt(fr->file, sizeof(fr->file), "%s", file ? file : "");
-            fr->line = line;
-            cstr_fmt(fr->func, sizeof(fr->func), "%s", func ? func : "");
-            cstr_fmt(fr->msg, sizeof(fr->msg), "%s", msg ? msg : "");
-        }
-        crash_report_write_bounds(file, line, func, msg && msg[0] ? msg : g_bt_msg);
-        os_exit_immediate(GUEST_EXIT_CRASH);
-    }
-    if (g_bt_msg[0] && cstr_starts_with(g_bt_msg, "BCHECK:") && msg && cstr_starts_with(msg, "RUNTIME ERROR")) {
-        return 0;
-    }
-    if (msg && msg[0] && !g_bt_msg[0]) {
-        cstr_fmt(g_bt_msg, sizeof(g_bt_msg), "%s", msg);
-    }
-    if (g_bt_count < MAX_BT_FRAMES) {
-        BtFrame *fr = &g_bt_frames[g_bt_count++];
-        fr->pc = pc;
-        cstr_fmt(fr->file, sizeof(fr->file), "%s", file ? file : "");
-        fr->line = line;
-        cstr_fmt(fr->func, sizeof(fr->func), "%s", func ? func : "");
-        cstr_fmt(fr->msg, sizeof(fr->msg), "%s", msg ? msg : "");
-    }
-    return g_bt_count < MAX_BT_FRAMES ? 1 : 0;
-}
-
-/* Explicit-sret call into a plugin step: libtcc -b memmove-checks the
-   callee's "return out" copy against registered regions. A plain
-   `*outp = step(...)` lets the host compiler materialize an UNREGISTERED
-   stack temp as the sret destination (traps: "invalid pointer ... in
-   memmove dest"). Passing dest explicitly (&g_rt.step_out_scratch,
-   registered) avoids it. */
-typedef void (*StepSretFn)(FrameOutput *dest, void *state, Arena *arena,
-                           DrawStream *ds, FrameInput input, InputPrev prev);
-
-/* Intentional SysV sret spelling of PluginProcs.step (see StepSretFn note). */
-#if defined(__clang__)
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wcast-function-type"
-#elif defined(__GNUC__)
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Wcast-function-type"
-#endif
-static void call_step_sret(FrameOutput *dest, void *state, Arena *arena,
-                           DrawStream *ds, FrameInput input, InputPrev prev,
-                           void *step_fn) {
-    ((StepSretFn)step_fn)(dest, state, arena, ds, input, prev);
-}
-#if defined(__clang__)
-#pragma clang diagnostic pop
-#elif defined(__GNUC__)
-#pragma GCC diagnostic pop
-#endif
 
 /* UIStorage is opaque: the UI implementation registers its own allocation. */
 extern void fastc_register_bounds(App *app, void (*reg)(void *, usize));
@@ -1172,7 +848,7 @@ static void register_jit_bounds_state(TccBoundNewRegionFn reg, void *app_state, 
     fastc_register_bounds(&g_rt.app, reg);
     reg(&g_rt.app, sizeof(g_rt.app));
     reg(g_rt.app_title, sizeof(g_rt.app_title));
-    if (ds)                   reg(ds, sizeof(DrawStream));
+    if (ds)       reg(ds, sizeof(DrawStream));
     if (host_api) reg((void *)host_api, sizeof(HostAPI));
     if (host_api && host_api->project) {
         reg((void *)host_api->project, sizeof(ProjectAPI));
@@ -1183,126 +859,52 @@ static void register_jit_bounds_state(TccBoundNewRegionFn reg, void *app_state, 
         if (host_api->recorder->status) reg((void *)host_api->recorder->status, sizeof(RecorderStatus));
     }
     if (frame_arena)          reg(frame_arena, sizeof(Arena));
-    /* Persistent step scratch (by-value FrameInput in / FrameOutput sret out):
-       libtcc -b memmove-checks these copies; stack locals trap spuriously. */
-    reg(&g_rt.step_in_scratch, sizeof(FrameInput));
-    reg(&g_rt.step_out_scratch, sizeof(FrameOutput));
     if (g_rt.frame_arenas[0]) reg(g_rt.frame_arenas[0], FRAME_ARENA_SIZE);
     if (g_rt.frame_arenas[1]) reg(g_rt.frame_arenas[1], FRAME_ARENA_SIZE);
 }
 
-void jit_register_bounds(int gen, void *state, u64 sz, DrawStream *ds, const HostAPI *host, Arena *arena) {
-    if (g_rt.is_guest) {
-        register_jit_bounds_state(guest_bound_reg, state, sz, ds, host, arena);
-        return;
-    }
-    JitSlot *sl = find_slot(gen);
-    if (!sl) return;
-    register_jit_bounds_state(sl->bound_reg, state, sz, ds, host, arena);
+void jit_register_bounds(void *state, u64 sz, DrawStream *ds, const HostAPI *host, Arena *arena) {
+    register_jit_bounds_state(guest_bound_reg, state, sz, ds, host, arena);
 }
 
-void bind_probe_host_symbols(TCCState *s);
-
-static void bind_host_ui_symbols(TCCState *s) {
-    #define SYM(fn) tcc_add_symbol(s, #fn, (const void *)(fn))
-    SYM(ui_px);
-    SYM(ui_fill);
-    SYM(ui_percent);
-    SYM(ui_text_size);
-    SYM(ui_children_size);
-    SYM(ui_column);
-    SYM(ui_row);
-    SYM(ui_button);
-    SYM(ui_label);
-    SYM(ui_checkbox);
-    SYM(app_rect);
-    SYM(app_text);
-    SYM(undo_push);
-    SYM(undo_commit);
-    SYM(ui_slider);
-    SYM(ui_textbox);
-    SYM(ui_dropdown);
-    SYM(ui_dropdown_section);
-    SYM(ui_tooltip);
-    SYM(ui_set_tooltip);
-    SYM(ui_focus);
-    SYM(ui_progress);
-    SYM(ui_begin);
-    SYM(ui_end);
-    SYM(ui_push_size);
-    SYM(ui_pop_size);
-    SYM(ui_signal);
-    SYM(ui_clicked);
-    SYM(ui_handle);
-    SYM(ui_handle_alive);
-    SYM(ui_pointer_in_floating);
-    SYM(prof_begin);
-    SYM(prof_end);
-    SYM(fastc_lex_c);
-    SYM(fastc_index_lines);
-    SYM(fastc_wrap_prefix);
-    SYM(fastc_fuzzy_score);
-    SYM(fastc_fuzzy_rank_pool);
-    SYM(fastc_build_relpaths);
-    SYM(fastc_sort_u32_pairs);
-    SYM(fastc_sort_pool_strings);
-    SYM(fastc_treemap_layout_tree);
-    #undef SYM
-}
-
-/* Probe compilation binds the same host symbols (host/probes.c). */
-void bind_probe_host_symbols(TCCState *s) { bind_host_ui_symbols(s); }
-
-static void tcc_err_cb(void *opaque, const char *msg) {
-    (void)opaque;
-    if (g_jit_err_len + 2 < sizeof(g_jit_err_buf)) {
-        if (g_jit_err_len > 0) g_jit_err_buf[g_jit_err_len++] = '\n';
-        usize n = (usize)cstr_len(msg);
-        usize avail = sizeof(g_jit_err_buf) - 1 - g_jit_err_len;
-        if (n > avail) n = avail;
-        MemoryCopy(g_jit_err_buf + g_jit_err_len, msg, n);
-        g_jit_err_len += n;
-        g_jit_err_buf[g_jit_err_len] = '\0';
-    }
-}
-
-/* Native bridges keep runtime ownership out of app-authored state. */
-static void fastc_keep_title(void) {
-    jit_settings_commit();
-}
-static void fastc_plugin_init(void *state, DrawStream *ds, const HostAPI *host) {
+static void jit_guest_init(void *state, DrawStream *ds, const HostAPI *host) {
     draw_stream_reset(ds);
     fastc_init(&g_rt.app, ds, host);
     undo_bind(&g_rt.app, state, g_rt.app_state_sz);
-    jit_register_bounds(g_rt.active_gen, state, g_rt.app_state_sz, ds, host, &g_rt.frame_arena);
+    jit_register_bounds(state, g_rt.app_state_sz, ds, host, &g_rt.frame_arena);
     if (g_rt.procs.setup) g_rt.procs.setup(&g_rt.app, state);
-    fastc_keep_title();
+    jit_settings_commit();
 }
-static void fastc_plugin_reload(void *state, DrawStream *ds, const HostAPI *host) {
-    (void)state;
-    if (!g_rt.app.ui) fastc_init(&g_rt.app, ds, host);
-    draw_stream_reset(ds);
+
+void jit_guest_reloaded(void) {
+    if (!g_rt.app.ui) fastc_init(&g_rt.app, &g_rt.draw_stream, &g_rt.host_api);
+    draw_stream_reset(&g_rt.draw_stream);
     fastc_reset_ui(&g_rt.app);
-    undo_bind(&g_rt.app, state, g_rt.app_state_sz);
-    jit_register_bounds(g_rt.active_gen, state, g_rt.app_state_sz, ds, host, &g_rt.frame_arena);
+    undo_bind(&g_rt.app, g_rt.app_state, g_rt.app_state_sz);
+    jit_register_bounds(g_rt.app_state, g_rt.app_state_sz, &g_rt.draw_stream, &g_rt.host_api, &g_rt.frame_arena);
 }
-static FrameOutput fastc_plugin_step(void *state, Arena *arena, DrawStream *ds,
-                                    FrameInput input, InputPrev prev) {
-    (void)ds;
-    (void)prev;
-    fastc_begin(&g_rt.app, &input, arena);
-    g_rt.procs.draw(&g_rt.app, state);
-    FrameOutput out = fastc_end(&g_rt.app);
+
+FrameOutput jit_guest_step(const FrameInput *in, int *out_crashed) {
+    FrameOutput out;
+    MemoryZero(&out, sizeof(out));
+    if (out_crashed) *out_crashed = 0;
+    if (!guest_module || !g_rt.procs.draw || !in) {
+        if (out_crashed) *out_crashed = 1;
+        return out;
+    }
+    jit_host_swap_arena();
+    FrameInput copy = *in;
+    fastc_begin(&g_rt.app, &copy, &g_rt.frame_arena);
+    g_rt.procs.draw(&g_rt.app, g_rt.app_state);
+    out = fastc_end(&g_rt.app);
     jit_settings_commit();
     out.window_title = g_rt.app_title;
     return out;
 }
-static void fastc_plugin_shutdown(void *state) {
-    (void)state;
+
+void jit_guest_shutdown(void) {
     fastc_shutdown(&g_rt.app);
 }
-
-static u64 guest_state_size(void) { return g_rt.app_state_sz; }
 
 static void release_module(void *handle, int fd) {
     if (handle) os_lib_close(handle);
@@ -1337,11 +939,9 @@ int jit_activate_module(int fd, const char *schema, int initial, char *err, usiz
         goto fail;
     }
     PluginProcs next = {
-        .state_size = guest_state_size, .init = fastc_plugin_init,
-        .reloaded = fastc_plugin_reload, .step = fastc_plugin_step,
-        .shutdown = fastc_plugin_shutdown, .draw = (void (*)(App *, void *))os_lib_sym(handle, "draw"),
-        .setup = (void (*)(App *, void *))os_lib_sym(handle, "setup"),
-        .on_reload = (void (*)(App *, void *))os_lib_sym(handle, "on_reload")
+        .setup     = (void (*)(App *, void *))os_lib_sym(handle, "setup"),
+        .on_reload = (void (*)(App *, void *))os_lib_sym(handle, "on_reload"),
+        .draw      = (void (*)(App *, void *))os_lib_sym(handle, "draw"),
     };
     TccBoundNewRegionFn reg = desc->bounds ? (TccBoundNewRegionFn)os_lib_sym(handle, "__bound_new_region") : NULL;
     if (!next.draw || (desc->bounds && !reg)) {
@@ -1392,11 +992,12 @@ int jit_activate_module(int fd, const char *schema, int initial, char *err, usiz
     g_rt.app_state = state;
     g_rt.app_state_sz = bytes;
     g_rt.state_schema = copy;
-    if (initial) next.init(state, &g_rt.draw_stream, &g_rt.host_api);
-    else {
+    if (initial) {
+        jit_guest_init(state, &g_rt.draw_stream, &g_rt.host_api);
+    } else {
         UIStateSnapshot saved_ui;
         fastc_ui_state_save(&g_rt.app, &saved_ui);
-        next.reloaded(state, &g_rt.draw_stream, &g_rt.host_api);
+        jit_guest_reloaded();
         fastc_ui_state_restore(&g_rt.app, &saved_ui);
         if (next.on_reload) {
             next.on_reload(&g_rt.app, state);
@@ -1415,460 +1016,25 @@ fail:
     return 0;
 }
 
-int jit_compile_app(PluginProcs *procs, double *out_ms) {
-    double t0 = platform_now_sec();
-    g_jit_err_buf[0] = '\0';
-    g_jit_err_len = 0;
-
-    /* Reflection contract check BEFORE compiling the app: bad schemas fail
-       here with a precise message instead of trapping mid-step. */
-    {
-        char verr[512] = "";
-        if (!jit_validate_app_contract(verr, sizeof(verr))) {
-            cstr_fmt(g_jit_err_buf, sizeof(g_jit_err_buf), "CONTRACT: %s", verr);
-            g_jit_err_len = (int)(usize)cstr_len(g_jit_err_buf);
-            if (out_ms) *out_ms = (platform_now_sec() - t0) * 1000.0;
-            return 0;
-        }
-    }
-
-    TCCState *s = tcc_new();
-    if (!s) return 0;
-
-    tcc_set_error_func(s, NULL, tcc_err_cb);
-    tcc_set_options(s, g_rt.use_bounds ? "-b -bt 16" : "-g -bt 16");
-    tcc_set_backtrace_func(s, NULL, tcc_bt_cb);
-    tcc_set_output_type(s, TCC_OUTPUT_MEMORY);
-    tcc_add_include_path(s, "third_party/unravel");
-    tcc_add_include_path(s, "third_party/stb");
-    tcc_add_include_path(s, "include");
-    tcc_add_include_path(s, g_rt.app_dir);
-    tcc_set_lib_path(s, "/home/munashe/.local/lib/tcc");
-    bind_host_ui_symbols(s);
-
-    if (tcc_add_file(s, g_rt.app_c_path) == -1 ||
-        tcc_compile_string(s, "#include \"plugin_api.h\"\n#include \"app_state.h\"\n"
-                              "u64 fastc_generated_state_size(void) { return sizeof(AppState); }\n") == -1 ||
-        tcc_relocate(s) < 0) {
-        if (out_ms) *out_ms = (platform_now_sec() - t0) * 1000.0;
-        tcc_delete(s);
-        return 0;
-    }
-
-    MemoryZero(procs, sizeof(*procs));
-    procs->api_version = tcc_get_symbol(s, "app_api_version");
-    procs->state_size  = tcc_get_symbol(s, "app_state_size");
-    procs->init        = tcc_get_symbol(s, "app_init");
-    procs->reloaded    = tcc_get_symbol(s, "app_reloaded");
-    procs->step        = tcc_get_symbol(s, "app_step");
-    procs->shutdown    = tcc_get_symbol(s, "app_shutdown");
-
-    procs->draw = tcc_get_symbol(s, "draw");
-    procs->setup = tcc_get_symbol(s, "setup");
-    procs->on_reload = tcc_get_symbol(s, "on_reload");
-    if (procs->draw && !procs->step) {
-        procs->state_size = tcc_get_symbol(s, "fastc_generated_state_size");
-        procs->init = fastc_plugin_init;
-        procs->reloaded = fastc_plugin_reload;
-        procs->step = fastc_plugin_step;
-        procs->shutdown = fastc_plugin_shutdown;
-    }
-    if (!procs->state_size || !procs->init || !procs->reloaded || !procs->step || !procs->shutdown) {
-        tcc_delete(s);
-        return 0;
-    }
-    if (procs->api_version && procs->api_version() != PLATFORM_PLUGIN_API_VERSION) {
-        cstr_fmt(g_jit_err_buf, sizeof(g_jit_err_buf), "plugin api_version mismatch (%u != %u)", procs->api_version(), PLATFORM_PLUGIN_API_VERSION);
-        tcc_delete(s);
-        return 0;
-    }
-
-    g_next_gen++;
-    TccBoundNewRegionFn reg = (TccBoundNewRegionFn)tcc_get_symbol(s, "__bound_new_region");
-    store_new_slot(g_next_gen, s, reg);
-    if (out_ms) *out_ms = (platform_now_sec() - t0) * 1000.0;
-    return 1;
-}
-
-static AppSettingsSnapshot g_prev_settings;
-
-static void rollback_to_prev(void) {
-    if (!g_rt.prev_procs.step || !g_rt.prev_state_backup || g_rt.prev_gen == g_rt.active_gen) return;
-    g_rt.procs = g_rt.prev_procs;
-    g_rt.active_gen = g_rt.prev_gen;
-    os_mem_free(g_rt.app_state);
-    g_rt.app_state = g_rt.prev_state_backup;
-    g_rt.prev_state_backup = NULL;
-    g_rt.app_state_sz = g_rt.prev_state_sz;
-    os_mem_free(g_rt.state_schema);
-    g_rt.state_schema = g_rt.prev_state_schema;
-    g_rt.prev_state_schema = NULL;
-    jit_settings_restore(&g_prev_settings);
-    jit_register_bounds(g_rt.active_gen, g_rt.app_state, g_rt.app_state_sz,
-                        &g_rt.draw_stream, &g_rt.host_api, &g_rt.frame_arena);
-    /* Recovery restores data only: never invoke unprotected plugin callbacks. */
-}
-
-int jit_reload_app(int force, int *out_cached, int *out_crashed, int *out_repro_fixed,
-                   int *out_migrated, double *out_compile_ms, double *out_migrate_ms) {
-    if (out_cached)      *out_cached = 0;
-    if (out_crashed)     *out_crashed = 0;
-    if (out_repro_fixed) *out_repro_fixed = 0;
-    if (out_migrated)    *out_migrated = 0;
-    if (out_compile_ms)  *out_compile_ms = 0.0;
-    if (out_migrate_ms)  *out_migrate_ms = 0.0;
-
-    OsFileStamp st_app, st_state;
-    int have_app   = os_file_stamp(g_rt.app_c_path, &st_app);
-    int have_state = os_file_stamp(g_rt.app_state_path, &st_state);
-    int app_changed   = have_app   && !os_file_stamp_eq(st_app, g_rt.app_mtim);
-    int state_changed = have_state && !os_file_stamp_eq(st_state, g_rt.state_mtim);
-
-    if (!force && !app_changed && !state_changed && !g_rt.has_crash_repro) {
-        if (out_cached) *out_cached = 1;
-        return 1;
-    }
-    if (have_app)   g_rt.app_mtim   = st_app;
-    if (have_state) g_rt.state_mtim = st_state;
-
-    PluginProcs next_procs;
-    double compile_ms = 0.0;
-    if (!jit_compile_app(&next_procs, &compile_ms)) {
-        jit_populate_compile_error(g_next_gen + 1, g_rt.active_gen, g_jit_err_buf);
-        g_rt.force_redraw = 1;
-        return 0;
-    }
-    if (out_compile_ms) *out_compile_ms = compile_ms;
-
-    int migrated = 0;
-    double migrate_ms = 0.0;
-    u64 next_sz = next_procs.state_size();
-    char *next_schema = jit_read_schema_for_marshal(g_rt.app_state_path);
-    void *next_state = NULL;
-    int schema_changed = !next_schema || !g_rt.state_schema ||
-                         cstr_cmp(next_schema, g_rt.state_schema) != 0;
-    if (schema_changed || next_sz != g_rt.app_state_sz) {
-        next_state = next_sz ? os_mem_calloc(1, (usize)next_sz) : NULL;
-        if (!next_state || !next_schema ||
-            !jit_migrate_state_marshal(g_rt.state_schema, g_rt.app_state,
-                                      next_schema, next_state, next_sz, &migrate_ms)) {
-            os_mem_free(next_state);
-            os_mem_free(next_schema);
-            cstr_fmt(g_jit_err_buf, sizeof(g_jit_err_buf), "MIGRATION: candidate rejected; active state unchanged");
-            jit_populate_compile_error(g_next_gen, g_rt.active_gen, g_jit_err_buf);
-            g_rt.force_redraw = 1;
-            return 0;
-        }
-        migrated = 1;
-    }
-    /* Do not publish a candidate without a complete rollback snapshot. */
-    void *backup = os_mem_alloc((usize)g_rt.app_state_sz);
-    char *backup_schema = g_rt.state_schema ? os_strdup(g_rt.state_schema) : NULL;
-    if (!backup || (g_rt.state_schema && !backup_schema)) {
-        os_mem_free(backup);
-        os_mem_free(backup_schema);
-        if (migrated) os_mem_free(next_state);
-        os_mem_free(next_schema);
-        cstr_fmt(g_jit_err_buf, sizeof(g_jit_err_buf), "rollback snapshot allocation failed");
-        jit_populate_compile_error(g_next_gen, g_rt.active_gen, g_jit_err_buf);
-        return 0;
-    }
-    MemoryCopy(backup, g_rt.app_state, (usize)g_rt.app_state_sz);
-    g_prev_settings = g_rt.committed_settings;
-    g_rt.prev_procs = g_rt.procs;
-    g_rt.prev_gen   = g_rt.active_gen;
-    os_mem_free(g_rt.prev_state_backup);
-    g_rt.prev_state_backup = backup;
-    g_rt.prev_state_sz = g_rt.app_state_sz;
-    os_mem_free(g_rt.prev_state_schema);
-    g_rt.prev_state_schema = backup_schema;
-
-    if (migrated) {
-        os_mem_free(g_rt.app_state);
-        os_mem_free(g_rt.state_schema);
-        g_rt.app_state = next_state;
-        g_rt.app_state_sz = next_sz;
-        g_rt.state_schema = next_schema;
-    } else {
-        os_mem_free(next_schema);
-    }
-    if (out_migrated)   *out_migrated = migrated;
-    if (out_migrate_ms) *out_migrate_ms = migrate_ms;
-
-    g_rt.procs = next_procs;
-    g_rt.active_gen = g_next_gen;
-    jit_register_bounds(g_rt.active_gen, g_rt.app_state, g_rt.app_state_sz,
-                        &g_rt.draw_stream, &g_rt.host_api, &g_rt.frame_arena);
-    jit_start_bg_clang(g_rt.active_gen);
-
-    JitSlot *sl = find_slot(g_rt.active_gen);
-    g_bt_count = 0;
-    g_bt_msg[0] = '\0';
-    AppSettingsSnapshot reload_settings = g_rt.committed_settings;
-    void *volatile test_state = NULL;
-    int crashed = 0, repro_fixed = 0;
-    if (sl && tcc_setjmp(sl->state, g_tcc_jmp, NULL) == 0) {
-        UIStateSnapshot saved_ui;
-        fastc_ui_state_save(&g_rt.app, &saved_ui);
-        g_rt.procs.reloaded(g_rt.app_state, &g_rt.draw_stream, &g_rt.host_api);
-        fastc_ui_state_restore(&g_rt.app, &saved_ui);
-        if (g_rt.procs.on_reload) {
-            g_rt.procs.on_reload(&g_rt.app, g_rt.app_state);
-            jit_settings_commit();
-        }
-        if (g_rt.has_crash_repro && g_rt.repro_state) {
-            test_state = os_mem_calloc(1, (usize)g_rt.app_state_sz);
-            if (!test_state) {
-                cstr_fmt(g_bt_msg, sizeof(g_bt_msg), "replay allocation failed");
-                longjmp(g_tcc_jmp, 1);
-            }
-            if (g_rt.repro_state_sz == g_rt.app_state_sz &&
-                (!g_rt.repro_schema || !g_rt.state_schema || cstr_eq(g_rt.repro_schema, g_rt.state_schema))) {
-                MemoryCopy(test_state, g_rt.repro_state, (usize)g_rt.app_state_sz);
-            } else {
-                if (!jit_migrate_state_marshal(g_rt.repro_schema, g_rt.repro_state, g_rt.state_schema,
-                                               test_state, g_rt.app_state_sz, NULL)) {
-                    cstr_fmt(g_bt_msg, sizeof(g_bt_msg), "replay migration failed");
-                    longjmp(g_tcc_jmp, 1);
-                }
-            }
-            jit_register_bounds(g_rt.active_gen, test_state, g_rt.app_state_sz, NULL, NULL, NULL);
-            g_rt.step_in_scratch = g_rt.repro_input;
-            MemoryZero(&g_rt.step_out_scratch, sizeof(g_rt.step_out_scratch));
-            call_step_sret(&g_rt.step_out_scratch, test_state, &g_rt.frame_arena,
-                           &g_rt.draw_stream, g_rt.step_in_scratch,
-                           g_rt.has_repro_prev_input ? (InputPrev)&g_rt.repro_prev_input : NULL,
-                           (void *)g_rt.procs.step);
-            os_mem_free(test_state);
-            test_state = NULL;
-            g_rt.has_crash_repro = 0;
-            repro_fixed = 1;
-            g_rt.overlay.active = 0;
-        } else {
-            g_rt.overlay.active = 0;
-            g_rt.force_redraw = 1;
-        }
-    } else {
-        crashed = 1;
-        os_mem_free(test_state);
-        jit_settings_restore(&reload_settings);
-        jit_record_and_emit_crash(g_rt.active_gen, g_rt.prev_gen);
-        rollback_to_prev();
-        g_rt.force_redraw = 1;
-    }
-
-    if (out_crashed)     *out_crashed = crashed;
-    if (out_repro_fixed) *out_repro_fixed = repro_fixed;
-
-    if (!crashed) {
-        char line[256];
-        cstr_fmt(line, sizeof(line), "COMPILE_OK gen=%d compile_ms=%.2f bounds=%d state_migrated=%d migrate_ms=%.2f state_bytes=%llu repro_fixed=%d", g_rt.active_gen, compile_ms, g_rt.use_bounds, migrated, migrate_ms, (u64)g_rt.app_state_sz, repro_fixed);
-        platform_emit_status(line);
-    }
-    return 1;
-}
-
-FrameOutput jit_safe_step(FrameInput in, InputPrev prev, int *out_crashed) {
-    if (out_crashed) *out_crashed = 0;
-    g_rt.step_in_scratch = in;
-    FrameOutput *outp = &g_rt.step_out_scratch;
-    MemoryZero(outp, sizeof(*outp));
-
-    if (g_rt.is_guest) {
-        if (!guest_module) {
-            if (out_crashed) *out_crashed = 1;
-            return *outp;
-        }
-        jit_host_swap_arena();
-        *outp = fastc_plugin_step(g_rt.app_state, &g_rt.frame_arena, &g_rt.draw_stream, in, prev);
-        return *outp;
-    }
-
-    AppSettingsSnapshot pre_settings = g_rt.committed_settings;
-    if (g_rt.app_state_sz > g_rt.pre_step_cap || !g_rt.pre_step_state) {
-        void *backup = os_mem_realloc(g_rt.pre_step_state, (usize)g_rt.app_state_sz);
-        if (!backup) {
-            if (out_crashed) *out_crashed = 1;
-            cstr_fmt(g_rt.recovery_error_stage, sizeof(g_rt.recovery_error_stage), "step_snapshot");
-            g_rt.recovery_error_tick = g_rt.history_total;
-            return *outp;
-        }
-        g_rt.pre_step_state = backup;
-        g_rt.pre_step_cap = g_rt.app_state_sz;
-    }
-    MemoryCopy(g_rt.pre_step_state, g_rt.app_state, (usize)g_rt.app_state_sz);
-    jit_host_swap_arena();
-
-    JitSlot *sl = find_slot(g_rt.active_gen);
-    g_bt_count = 0;
-    g_bt_msg[0] = '\0';
-    if (sl && tcc_setjmp(sl->state, g_tcc_jmp, NULL) == 0) {
-        call_step_sret(outp, g_rt.app_state, &g_rt.frame_arena, &g_rt.draw_stream, g_rt.step_in_scratch, prev,
-                       (void *)g_rt.procs.step);
-        cstr_fmt(g_rt.last_tooltip, sizeof(g_rt.last_tooltip), "%s", outp->tooltip_text ? outp->tooltip_text : "");
-    } else {
-        jit_settings_restore(&pre_settings);
-        if (out_crashed) *out_crashed = 1;
-        /* Transfer the captured bytes: preserving the fault needs no allocation. */
-        os_mem_free(g_rt.repro_state);
-        g_rt.repro_state = g_rt.pre_step_state;
-        g_rt.pre_step_state = NULL;
-        g_rt.pre_step_cap = 0;
-        g_rt.repro_state_sz = g_rt.app_state_sz;
-        os_mem_free(g_rt.repro_schema);
-        g_rt.repro_schema = g_rt.state_schema ? os_strdup(g_rt.state_schema) : NULL;
-        g_rt.repro_input = in;
-        g_rt.repro_prev_input = prev ? *prev : in;
-        g_rt.has_repro_prev_input = prev ? 1 : 0;
-        g_rt.has_crash_repro = 1;
-        MemoryCopy(g_rt.app_state, g_rt.repro_state, (usize)g_rt.app_state_sz);
-        int failed_gen = g_rt.active_gen;
-        rollback_to_prev();
-        jit_record_and_emit_crash(failed_gen, g_rt.active_gen);
-        MemoryZero(outp, sizeof(*outp));
-        g_rt.force_redraw = 1;
-    }
-    return *outp;
-}
-
-typedef void (*EvalEntryFn)(void *st, Arena *arena, DrawStream *ds, const HostAPI *host,
-                            PluginProcs *procs, FrameInput *in, InputPrev prev, StrBuf *out, App *app);
-
-void jit_eval_c_snippet(const char *snippet, OutBuf *reply, FrameInput *in, InputPrev prev) {
-    if (g_rt.is_guest) {
-        out_fmt(reply, "ERR guest compilation disabled\nEND\n");
-        return;
-    }
-    double t0 = platform_now_sec();
-    g_jit_err_buf[0] = '\0';
-    g_jit_err_len = 0;
-
-    TCCState *s = tcc_new();
-    if (!s) {
-        out_fmt(reply, "ERR eval_tcc_new_failed\n");
-        return;
-    }
-
-    tcc_set_error_func(s, NULL, tcc_err_cb);
-    tcc_set_options(s, g_rt.use_bounds ? "-b -bt 8" : "-g -bt 8");
-    tcc_set_backtrace_func(s, NULL, tcc_bt_cb);
-    tcc_set_output_type(s, TCC_OUTPUT_MEMORY);
-    tcc_add_include_path(s, "third_party/unravel");
-    tcc_add_include_path(s, "third_party/stb");
-    tcc_add_include_path(s, "include");
-    tcc_add_include_path(s, g_rt.app_dir);
-    tcc_set_lib_path(s, "/home/munashe/.local/lib/tcc");
-    bind_host_ui_symbols(s);
-
-    Scratch sc = scratch_begin(NULL, 0);
-    s8 src = scratch_fmt(sc.arena,
-             "#include \"fastc.h\"\n"
-             "#include \"app_state.h\"\n"
-             "void eval_entry(AppState *st, Arena *arena, DrawStream *ds, const HostAPI *host, "
-             "PluginProcs *procs, FrameInput *in, InputPrev prev, StrBuf *out, App *app) {\n"
-             "  (void)st; (void)arena; (void)ds; (void)host; (void)procs; (void)in; (void)prev; (void)out;\n"
-             "%s\n"
-             "}\n", snippet);
-
-    if (tcc_compile_string(s, (const char *)src.data) == -1 || tcc_relocate(s) < 0) {
-        double ms = (platform_now_sec() - t0) * 1000.0;
-        out_fmt(reply, "ERR eval_compile_error eval_ms=%.2f\n%s\nEND\n", ms, g_jit_err_buf);
-        scratch_end(sc);
-        tcc_delete(s);
-        return;
-    }
-
-    EvalEntryFn entry = (EvalEntryFn)tcc_get_symbol(s, "eval_entry");
-    if (!entry) {
-        out_fmt(reply, "ERR eval_no_entry\n");
-        scratch_end(sc);
-        tcc_delete(s);
-        return;
-    }
-
-    enum { EVAL_OUT_CAP = 8192 };
-    char *out_mem = scratch_push_array(sc.arena, char, EVAL_OUT_CAP);
-    StrBuf out_sb = sb_from_buf(out_mem, EVAL_OUT_CAP);
-    TccBoundNewRegionFn reg = (TccBoundNewRegionFn)tcc_get_symbol(s, "__bound_new_region");
-    if (reg) {
-        register_jit_bounds_state(reg, g_rt.app_state, g_rt.app_state_sz,
-                                  &g_rt.draw_stream, &g_rt.host_api, &g_rt.frame_arena);
-        reg(&g_rt.procs, sizeof(PluginProcs));
-        reg(in, sizeof(FrameInput));
-        if (prev) reg((void *)prev, sizeof(FrameInput));
-        reg(&out_sb, sizeof(StrBuf));
-        reg(out_mem, EVAL_OUT_CAP);
-    }
-
-    g_bt_count = 0;
-    g_bt_msg[0] = '\0';
-    if (tcc_setjmp(s, g_tcc_jmp, NULL) == 0) {
-        entry(g_rt.app_state, &g_rt.frame_arena, &g_rt.draw_stream, &g_rt.host_api, &g_rt.procs, in, prev, &out_sb, &g_rt.app);
-        jit_settings_commit();
-        double ms = (platform_now_sec() - t0) * 1000.0;
-        out_fmt(reply, "OK eval_ms=%.2f\n", ms);
-        if (out_sb.len > 0) {
-            out_bytes(reply, out_sb.buf, (usize)out_sb.len);
-            if (out_sb.buf[out_sb.len - 1] != '\n') out_char(reply, '\n');
-        }
-        out_fmt(reply, "END\n");
-    } else {
-        double ms = (platform_now_sec() - t0) * 1000.0;
-        jit_settings_restore(&g_rt.committed_settings);
-        out_fmt(reply, "ERR eval_trap eval_ms=%.2f msg=%s\n", ms, g_bt_msg[0] ? g_bt_msg : "trap");
-        for (int i = 0; i < g_bt_count; i++) {
-            out_fmt(reply, "  #%d %s() at %s:%d\n", i, g_bt_frames[i].func, g_bt_frames[i].file, g_bt_frames[i].line);
-        }
-        out_fmt(reply, "END\n");
-    }
-    scratch_end(sc);
-    tcc_delete(s);
-}
-
 void jit_shutdown_all(void) {
     jit_stop_bg_clang();
-    for (int i = 0; i < 3; i++) {
-        if (g_slots[i].state) {
-            tcc_delete(g_slots[i].state);
-            g_slots[i].state = NULL;
-            g_slots[i].gen = 0;
-        }
-    }
 }
-#endif /* USE_LIBTCC_JIT */
-
-#ifndef USE_LIBTCC_JIT
-/* Export builds (no libtcc): stubs so cmd_core links without the JIT. */
-int jit_compile_app(PluginProcs *procs, double *out_ms) {
-    (void)procs;
-    (void)out_ms;
-    cstr_fmt(g_jit_err_buf, sizeof(g_jit_err_buf), "jit_disabled (export build)");
-    return 0;
+#else
+void jit_register_bounds(void *state, u64 sz, DrawStream *ds, const HostAPI *host, Arena *arena) {
+    (void)state;
+    (void)sz;
+    (void)ds;
+    (void)host;
+    (void)arena;
 }
-int jit_reload_app(int force, int *out_cached, int *out_crashed, int *out_repro_fixed,
-                   int *out_migrated, double *out_compile_ms, double *out_migrate_ms) {
-    (void)force;
-    (void)out_cached;
-    (void)out_crashed;
-    (void)out_repro_fixed;
-    (void)out_migrated;
-    (void)out_compile_ms;
-    (void)out_migrate_ms;
-    return 0;
-}
-FrameOutput jit_safe_step(FrameInput in, InputPrev prev, int *out_crashed) {
+void jit_guest_reloaded(void) {}
+FrameOutput jit_guest_step(const FrameInput *in, int *out_crashed) {
     (void)in;
-    (void)prev;
     if (out_crashed) *out_crashed = 1;
     FrameOutput out;
     MemoryZero(&out, sizeof(out));
     return out;
 }
-void jit_eval_c_snippet(const char *snippet, OutBuf *reply, FrameInput *in, InputPrev prev) {
-    (void)snippet;
-    (void)in;
-    (void)prev;
-    out_fmt(reply, "ERR jit_disabled (export build)\nEND\n");
-}
+void jit_guest_shutdown(void) { fastc_shutdown(&g_rt.app); }
 void jit_shutdown_all(void) { jit_stop_bg_clang(); }
-#endif /* !USE_LIBTCC_JIT */
+#endif /* USE_LIBTCC_JIT */

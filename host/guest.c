@@ -520,14 +520,9 @@ void crash_report_write_bounds_ex(const char *file, int line, const char *func, 
         MemoryCopy(cr->frames, frames, (usize)n * sizeof(CrashFrame));
         cr->frame_count = n;
     }
-    extern int guest_bt_snapshot(char out[][128], int max);
-    cr->bt_count = guest_bt_snapshot(cr->bt, CRASH_BT_MAX);
+    cr->bt_count = 0;
     cr->magic = CRASH_REPORT_MAGIC;
     crash_end_write();
-}
-
-void crash_report_write_bounds(const char *file, int line, const char *func, const char *msg) {
-    crash_report_write_bounds_ex(file, line, func, msg, 0, 0, 0, 0, NULL, 0);
 }
 
 static void record_signal_frame(CrashFrame *cf, uptr pc, uptr mod_load,
@@ -790,7 +785,6 @@ static void guest_handle_step(int ipc_fd, FrameInput *cur, int *have_cur, b32 gu
         MemoryZero(cur, sizeof(*cur));
         *have_cur = 1;
     }
-    InputPrev prev = g_rt.has_prev_input ? (InputPrev)&g_rt.prev_input : NULL;
     int crashed = 0;
     if (guest_debug) os_stderr_fmt("[guest] step in\n");
     GuestShared *shared = (GuestShared *)g_rt.crash_report;
@@ -807,7 +801,7 @@ static void guest_handle_step(int ipc_fd, FrameInput *cur, int *have_cur, b32 gu
 #ifdef USE_LIBTCC_JIT
     plugins_tick_all(&g_rt.host_api);
 #endif
-    FrameOutput out = jit_safe_step(*cur, prev, &crashed);
+    FrameOutput out = jit_guest_step(cur, &crashed);
     fastc_prof_end();
     accepting_request = 0;
     if (guest_debug) os_stderr_fmt("[guest] step done crashed=%d did_draw=%d\n", crashed, out.did_draw);
@@ -816,7 +810,7 @@ static void guest_handle_step(int ipc_fd, FrameInput *cur, int *have_cur, b32 gu
         fastc_prof_emergency_flush();
         os_exit_immediate(GUEST_EXIT_CRASH);
     }
-    probe_fire_all(cur, prev, g_rt.committed_tick + 1);
+    probe_fire_all(cur, g_rt.committed_tick + 1);
     unsigned char *fb = NULL;
     u32 flen = 0;
     if (guest_debug) os_stderr_fmt("[guest] building frame\n");
@@ -920,8 +914,7 @@ static void guest_handle_generic_cmd(int ipc_fd, u32 type, unsigned char *payloa
     while (*cmd == ' ' || *cmd == '\t') cmd++;
     if (type != GMSG_GENERIC || !*cmd ||
         cstr_find_char(cmd, '\r') || cstr_find_char(cmd, '\n') ||
-        cstr_starts_with(cmd, "eval") || cstr_starts_with(cmd, "reload") ||
-        cstr_starts_with(cmd, "probe set")) {
+        cstr_starts_with(cmd, "reload") || cstr_starts_with(cmd, "probe set")) {
         const char msg[] = "ERR guest_compile_disabled\n";
         ipc_send(ipc_fd, GMSG_REPLY, msg, sizeof(msg) - 1);
         return;
@@ -929,8 +922,7 @@ static void guest_handle_generic_cmd(int ipc_fd, u32 type, unsigned char *payloa
     OutBuf mf;
     out_init(&mf, 1024);
     if (payload) payload[len < 60000 ? len : 60000] = '\0';
-    InputPrev prev = g_rt.has_prev_input ? (InputPrev)&g_rt.prev_input : NULL;
-    cmd_execute_packet((const char *)payload, len, cur, prev, &mf);
+    cmd_execute_packet((const char *)payload, len, cur, &mf);
     ipc_send(ipc_fd, GMSG_REPLY, mf.data ? mf.data : "", (u32)mf.len);
     out_free(&mf);
 }
@@ -1003,8 +995,8 @@ static void guest_handle_restore(int ipc_fd, u32 type, const unsigned char *payl
 #endif
         }
         scratch_end(sc);
-        if (restored && g_rt.procs.reloaded) {
-            g_rt.procs.reloaded(g_rt.app_state, &g_rt.draw_stream, &g_rt.host_api);
+        if (restored) {
+            jit_guest_reloaded();
         }
         if (restored && type == GMSG_RESTORE) {
             GuestShared *sh = (GuestShared *)g_rt.crash_report;
@@ -1177,11 +1169,8 @@ int guest_run(int ipc_fd, int crash_fd, const char *app_dir) {
             case GMSG_MODULE:
             case GMSG_PROBE_MODULE: guest_handle_module_msg(ipc_fd, type, payload, len); break;
 #endif
-            case GMSG_EVAL:
-            case GMSG_RELOAD:
             case GMSG_GENERIC: guest_handle_generic_cmd(ipc_fd, type, payload, len, &cur); break;
-            case GMSG_RESTORE:
-            case GMSG_STATE_PUSH: guest_handle_restore(ipc_fd, type, payload, len, &have_cur); break;
+            case GMSG_RESTORE: guest_handle_restore(ipc_fd, type, payload, len, &have_cur); break;
             case GMSG_SNAPSHOT: guest_handle_snapshot(ipc_fd); break;
             case GMSG_SHUTDOWN:
                 os_mem_free(payload);
@@ -1192,12 +1181,9 @@ int guest_run(int ipc_fd, int crash_fd, const char *app_dir) {
     }
 
 shutdown_guest:
-    if (g_rt.procs.shutdown) g_rt.procs.shutdown(g_rt.app_state);
+    jit_guest_shutdown();
 #ifdef USE_LIBTCC_JIT
     plugins_shutdown_all();
-#endif
-    fastc_shutdown(&g_rt.app);
-#ifdef USE_LIBTCC_JIT
     jit_close_module();
 #endif
     fastc_prof_shutdown();
@@ -1614,7 +1600,6 @@ static int spawn_guest(void) { return -1; }
 int host_supervisor_init(const char *self_exe, const char *app_dir) {
     (void)app_dir;
     cstr_fmt(g_self_exe, sizeof(g_self_exe), "%s", self_exe);
-    g_rt.split_mode = 1;
     draw_stream_init(&g_rt.draw_stream);
     if (spawn_guest() < 0) return -1;
     if (!commit_stage(0, 1)) return -1;
@@ -1764,8 +1749,7 @@ static void host_capture_snapshot(void) {
     fastc_prof_end();
 }
 
-int host_supervisor_step(const FrameInput *in, InputPrev prev, FrameOutput *out, int *crashed) {
-    (void)prev;
+int host_supervisor_step(const FrameInput *in, FrameOutput *out, int *crashed) {
     if (crashed) *crashed = 0;
     MemoryZero(out, sizeof(*out));
     if (!host_supervisor_alive()) {
@@ -2063,6 +2047,8 @@ static int supervisor_commit_app_reload(const char *candidate_schema, int *pendi
         module_artifact_retain(g_rt.active_gen, *pending_fd);
         *pending_fd = -1;
     }
+#else
+    (void)pending_fd;
 #endif
     /* Never fall back to the previous module's checkpoint if capture fails. */
     os_mem_free(g_rt.state_snapshot);
@@ -2089,10 +2075,6 @@ int host_supervisor_rpc(const char *packet, char *reply, usize cap) {
         return 0;
     }
     while (*packet == ' ' || *packet == '\t') packet++;
-    if (cstr_starts_with(packet, "eval")) {
-        cstr_fmt(reply, cap, "ERR eval_disabled_in_split\n");
-        return 1;
-    }
 #ifdef USE_LIBTCC_JIT
     if (cstr_starts_with(packet, "reload plugin ")) {
         supervisor_rpc_reload_plugin(packet + 14, reply, cap);
@@ -2390,8 +2372,6 @@ static void reset_session_input(void) {
     MemoryZero((unsigned char *)&g_rt + offsetof(PlatformRuntime, mouse_pos),
                offsetof(PlatformRuntime, start_time_ns) - offsetof(PlatformRuntime, mouse_pos));
     g_rt.start_time_ns = platform_now_ns();
-    MemoryZero(&g_rt.step_in_scratch, sizeof(g_rt.step_in_scratch));
-    MemoryZero(&g_rt.step_out_scratch, sizeof(g_rt.step_out_scratch));
     g_rt.history_head = g_rt.history_len = 0;
     g_rt.history_total = g_rt.committed_tick = 0;
     g_rt.timeline_paused = 0;
@@ -2417,7 +2397,6 @@ int host_switch_app(const char *canonical_path) {
     g_rt.state_snapshot_len = 0;
     g_rt.state_snapshot_frame = g_rt.frames_since_snapshot = 0;
     g_rt.active_gen = 0;
-    g_rt.has_crash_repro = g_rt.has_repro_prev_input = 0;
     MemoryZero(&g_rt.overlay, sizeof(g_rt.overlay));
     draw_stream_reset(&g_rt.draw_stream);
     s8_copy_z(s8_from_cstr(dir), g_rt.app_dir, sizeof g_rt.app_dir);
@@ -2475,7 +2454,7 @@ int host_save_blob(void) {
 
 void host_supervisor_handoff_export(const u8 **out_snap, usize *out_snap_len,
                                     const u8 **out_undo, usize *out_undo_len) {
-    if (g_rt.split_mode && host_supervisor_alive()) host_capture_snapshot();
+    if (host_supervisor_alive()) host_capture_snapshot();
     if (out_snap) *out_snap = g_rt.state_snapshot;
     if (out_snap_len) *out_snap_len = g_rt.state_snapshot_len;
     if (out_undo) *out_undo = checkpoint_undo.data;
@@ -2484,7 +2463,7 @@ void host_supervisor_handoff_export(const u8 **out_snap, usize *out_snap_len,
 
 int host_supervisor_handoff_apply(u8 *snapshot_bytes, usize snapshot_len,
                                   u8 *undo_bytes, usize undo_len) {
-    if (!g_rt.split_mode || !host_supervisor_alive() || g_rt.history_total || g_rt.committed_tick) {
+    if (!host_supervisor_alive() || g_rt.history_total || g_rt.committed_tick) {
         os_mem_free(snapshot_bytes);
         os_mem_free(undo_bytes);
         return 0;

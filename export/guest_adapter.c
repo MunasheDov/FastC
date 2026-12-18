@@ -20,10 +20,8 @@ void app_init(void *state, DrawStream *ds, const HostAPI *host) {
     if (setup) setup(&guest, (AppState *)state);
 }
 
-FrameOutput app_step(void *state, Arena *arena, DrawStream *ds,
-                     FrameInput in, InputPrev prev) {
+FrameOutput app_step(void *state, Arena *arena, DrawStream *ds, FrameInput in) {
     (void)ds;
-    (void)prev;
     undo_bind(&guest, state, sizeof(AppState));
     fastc_begin(&guest, &in, arena);
     draw(&guest, (AppState *)state);

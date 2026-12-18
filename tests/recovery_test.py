@@ -40,14 +40,14 @@ void draw(App *app, AppState *st) {
 '''
 
 class Host:
-    def __init__(self, directory, split=True, bounds=True, env=None, exe=None):
+    def __init__(self, directory, bounds=True, env=None, exe=None):
         self.directory = directory
         parent, child = socket.socketpair()
         self.sock = parent
         self.buf = b''
-        self.log = open(directory / ('split.log' if split else 'local.log'), 'wb')
+        self.log = open(directory / 'split.log', 'wb')
         args = [str(exe or (ROOT / 'bin/fastc')), '--app', str(directory),
-                '--headless', '--no-watch', '--stdio', '--split' if split else '--no-split',
+                '--headless', '--no-watch', '--stdio',
                 '--status-out', str(directory / 'status.log')]
         if not bounds:
             args.append('--no-bounds')
@@ -126,7 +126,7 @@ def normal(directory):
         assert 'committed_tick=' in status and 'recovery_error_stage=none' in status
         plugs = h.ok('plugins')
         assert 'OK plugins=1' in plugs and 'abi=2' in plugs and 'caps=setup,bounds' in plugs, plugs
-        assert 'eval_disabled_in_split' in h.command('eval st->ticks = 0;')
+        assert 'ERR unknown_cmd' in h.command('eval st->ticks = 0;')
         h.ok('probe set 0 1 sb_cstr(out, "observed"); return st->ticks > 0;')
         h.ok('step 1')
         assert 'hits=1' in h.command('probe list')
@@ -152,9 +152,9 @@ def normal(directory):
     finally:
         h.close()
 
-def crash(directory, split):
+def crash(directory):
     (directory / 'app.c').write_text(APP.replace('if (st->crash)', 'if (st->ticks == 4)'))
-    h = Host(directory, split)
+    h = Host(directory)
     try:
         assert 'OK fault none' in h.ok('fault')
         h.ok('step 3')
@@ -164,24 +164,21 @@ def crash(directory, split):
         assert 'app.c:15' in reply and 'func=draw' in reply and 'kind=bounds' in reply, reply
         assert '^bcheck.c^' not in reply, reply
         assert '>   15 |' in reply, reply
-        if split:
-            assert 'region=AppState (32B)' in reply and 'last_field=values[2]' in reply, reply
-            assert '#0 draw() at ' in reply and 'app.c:15' in reply, reply
-            assert 'guest_run' not in reply, reply
-            # Subsequent step while Guest is already dead returns a terse 1-line error (no duplicate dump).
-            dead_reply = h.command('step 1')
-            assert dead_reply.startswith('ERR guest_dead') and 'code:' not in dead_reply, dead_reply
-            assert 'hint=fault' in h.ok('status')
-            fault_reply = h.ok('fault')
-            assert 'OK fault kind=bounds' in fault_reply and 'app.c:15' in fault_reply, fault_reply
-            assert 'region=AppState (32B)' in fault_reply and '>   15 |' in fault_reply, fault_reply
-            committed = inspect_state(h, state)
-            reply = h.command('guest_restart')
-            assert 'ERR ' in reply and 'DONE' not in reply, reply
-            assert 'region=AppState (32B)' in reply and '>   15 |' in reply, reply
-            assert inspect_state(h, state, 'inspect state') == committed
-        else:
-            assert h.ok('dump state') == state, 'failed frame leaked partial state'
+        assert 'region=AppState (32B)' in reply and 'last_field=values[2]' in reply, reply
+        assert '#0 draw() at ' in reply and 'app.c:15' in reply, reply
+        assert 'guest_run' not in reply, reply
+        # Subsequent step while Guest is already dead returns a terse 1-line error (no duplicate dump).
+        dead_reply = h.command('step 1')
+        assert dead_reply.startswith('ERR guest_dead') and 'code:' not in dead_reply, dead_reply
+        assert 'hint=fault' in h.ok('status')
+        fault_reply = h.ok('fault')
+        assert 'OK fault kind=bounds' in fault_reply and 'app.c:15' in fault_reply, fault_reply
+        assert 'region=AppState (32B)' in fault_reply and '>   15 |' in fault_reply, fault_reply
+        committed = inspect_state(h, state)
+        reply = h.command('guest_restart')
+        assert 'ERR ' in reply and 'DONE' not in reply, reply
+        assert 'region=AppState (32B)' in reply and '>   15 |' in reply, reply
+        assert inspect_state(h, state, 'inspect state') == committed
     finally:
         h.close()
 
@@ -204,7 +201,7 @@ def fault_diagnostics(directory):
         '}\n'
     )
     (directory / 'app.c').write_text(src_v1)
-    h = Host(directory, split=True, bounds=True)
+    h = Host(directory, bounds=True)
     try:
         h.ok('input key s')
         reply = h.command('step 1')
@@ -244,7 +241,7 @@ def fault_diagnostics(directory):
         '}\n'
     )
     (directory / 'app.c').write_text(src_v2)
-    h = Host(directory, split=True, bounds=True)
+    h = Host(directory, bounds=True)
     try:
         h.ok('step 1')
         (directory / 'app.c').write_text(src_v3)
@@ -274,7 +271,7 @@ def fault_diagnostics(directory):
         '}\n'
     )
     (directory / 'app.c').write_text(src_segv)
-    h = Host(directory, split=True, bounds=False)
+    h = Host(directory, bounds=False)
     try:
         h.ok('input key n')
         reply = h.command('step 1')
@@ -303,7 +300,7 @@ def fault_diagnostics(directory):
         '}\n'
     )
     (directory / 'app.c').write_text(src_widget)
-    h = Host(directory, split=True, bounds=True)
+    h = Host(directory, bounds=True)
     try:
         h.ok('step 1')
         w = h.ok('dump layout widgets')
@@ -338,7 +335,7 @@ void draw(App *app, AppState *st) {
     }
 }
 ''')
-    h = Host(directory, True)
+    h = Host(directory)
     try:
         def val():
             return int(re.search(r'value = (-?\d+)', h.ok('dump state'))[1])
@@ -404,7 +401,7 @@ def history_gap(directory):
 #include "app_state.h"
 void draw(App *app, AppState *st) { (void)app; st->ticks++; }
 ''')
-    h = Host(directory, split=True, env={'FASTC_SNAPSHOT_INTERVAL': '2000'})
+    h = Host(directory, env={'FASTC_SNAPSHOT_INTERVAL': '2000'})
     try:
         # Initial snapshot is captured on tick 1; stepping 1205 frames overflows INPUT_HISTORY_MAX (1200).
         h.ok('step 1205')
@@ -437,7 +434,7 @@ void draw(App *app, AppState *st) {
     st->draws++;
 }
 ''')
-    h = Host(directory, split=True)
+    h = Host(directory)
     try:
         def fields():
             return dict(re.findall(r'(\w+) = (-?\d+)', h.ok('dump state')))
@@ -486,7 +483,7 @@ void draw(App *app, AppState *st) {
     state_home = directory / 'xdg_state'
     state_home.mkdir(exist_ok=True)
     shutil.copy2(ROOT / 'bin/fastc', temp_exe)
-    h = Host(directory, split=True, exe=temp_exe, env={'XDG_STATE_HOME': str(state_home)})
+    h = Host(directory, exe=temp_exe, env={'XDG_STATE_HOME': str(state_home)})
     try:
         def val():
             return int(re.search(r'value = (-?\d+)', h.ok('dump state'))[1])
@@ -567,7 +564,7 @@ void draw(App *app, AppState *st) {
     }
 }
 ''')
-    h = Host(directory, split=True)
+    h = Host(directory)
     try:
         h.ok('step 1')
         h0 = h.ok('dump layout hash')
@@ -702,8 +699,7 @@ void draw(App *app, AppState *st) { st->ticks++; st->values[1] = -st->ticks; }
             h.ok('guest_restart')
         finally:
             h.close()
-        crash(directory, True)
-        crash(directory, False)
+        crash(directory)
         fault_diagnostics(directory)
     print('recovery integration: PASS')
 

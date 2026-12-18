@@ -10,26 +10,23 @@
 #include "plugin_api.h"
 
 enum {
-    GMSG_PREFILL     = 1,  /* Host->Guest: FrameInput bytes (sizeof), then STEP */
-    GMSG_STEP        = 2,  /* Host->Guest: run one prefilled frame */
-    GMSG_EVAL        = 3,  /* retired: rejected */
-    GMSG_RELOAD      = 4,  /* retired: rejected */
-    GMSG_GENERIC     = 5,  /* Host->Guest: ctl line text -> GMSG_REPLY */
-    GMSG_STATE_PUSH  = 6,  /* Host->Guest: Marshal-serialized AppState bytes */
-    GMSG_SHUTDOWN    = 7,  /* Host->Guest: exit cleanly */
-    GMSG_SNAPSHOT    = 8,  /* Host->Guest: serialize AppState -> GMSG_STATE_BLOB */
-    GMSG_AUDIO       = 9,  /* Guest->Host: {float freq; int32 ms; float vol; int32 frames; float samples[]} tone blip or raw push */
-    GMSG_RESTORE     = 10, /* Host->Guest: GuestSnapshotHeader + serialized AppState */
-    GMSG_MODULE      = 11, /* normalized schema, then module_send marker + fd */
+    GMSG_PREFILL      = 1,  /* Host->Guest: FrameInput bytes (sizeof), then STEP */
+    GMSG_STEP         = 2,  /* Host->Guest: run one prefilled frame */
+    GMSG_GENERIC      = 5,  /* Host->Guest: ctl line text -> GMSG_REPLY */
+    GMSG_SHUTDOWN     = 7,  /* Host->Guest: exit cleanly */
+    GMSG_SNAPSHOT     = 8,  /* Host->Guest: serialize AppState -> GMSG_STATE_BLOB */
+    GMSG_AUDIO        = 9,  /* Guest->Host: {float freq; int32 ms; float vol; int32 frames; float samples[]} tone blip or raw push */
+    GMSG_RESTORE      = 10, /* Host->Guest: GuestSnapshotHeader + serialized AppState */
+    GMSG_MODULE       = 11, /* normalized schema, then module_send marker + fd */
     GMSG_PROBE_MODULE = 12, /* int32[2] slot, max_hits, then marker + fd */
-    GMSG_PROJECT     = 13, /* Host->Guest: ProjectSwapMsg (zero-copy page slot swap) */
+    GMSG_PROJECT      = 13, /* Host->Guest: ProjectSwapMsg (zero-copy page slot swap) */
     GMSG_PROJECT_POOLS = 14, /* Host->Guest: ProjectPoolsMsg + 2 O_RDONLY memfd FDs via SCM_RIGHTS */
-    GMSG_AUX_PLUGIN  = 15, /* Host->Guest: AuxPluginMsgHeader + schema, then module_send marker + fd */
-    GMSG_AUX_UNLOAD  = 16, /* Host->Guest: int32 slot (1..FASTC_AUX_PLUGINS_MAX) */
-    GMSG_FRAME       = 64, /* Guest->Host: FrameWire (below) */
-    GMSG_REPLY       = 65, /* Guest->Host: text reply */
-    GMSG_STATUS      = 66, /* Guest->Host: status line (COMPILE_OK etc.) */
-    GMSG_STATE_BLOB  = 68, /* Guest->Host: Marshal-serialized AppState bytes */
+    GMSG_AUX_PLUGIN   = 15, /* Host->Guest: AuxPluginMsgHeader + schema, then module_send marker + fd */
+    GMSG_AUX_UNLOAD   = 16, /* Host->Guest: int32 slot (1..FASTC_AUX_PLUGINS_MAX) */
+    GMSG_FRAME        = 64, /* Guest->Host: FrameWire (below) */
+    GMSG_REPLY        = 65, /* Guest->Host: text reply */
+    GMSG_STATUS       = 66, /* Guest->Host: status line (COMPILE_OK etc.) */
+    GMSG_STATE_BLOB   = 68, /* Guest->Host: Marshal-serialized AppState bytes */
 };
 
 #define GMSG_MAX_PAYLOAD (16u * 1024u * 1024u)
