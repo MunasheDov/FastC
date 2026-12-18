@@ -2,7 +2,6 @@
 #include "os.h"
 #include "plugins.h"
 #include "modules.h"
-#include "marshal.h"
 #include "fastc.h"
 #include "project_view.h"
 
@@ -12,25 +11,14 @@ typedef void (*AuxTickFn)(void *state, const HostAPI *host);
 typedef void (*AuxCommandFn)(void *state, const HostAPI *host, const char *command);
 typedef void (*AuxDrawPaneFn)(void *state, App *app, int x, int y, int w, int h, int hovered, int locked);
 typedef i32  (*AuxQueryFn)(void *state, const HostAPI *host, const char *topic, void *dst, u64 cap, u64 *out_size);
-typedef void (*AuxBoundRegFn)(void *p, uptr size);
 
 typedef struct {
     int active;
     int slot;
     int generation;
-    int bounds;
-    unsigned capabilities;
     char name[64];
     char dir[512];
-    void *handle;
-    int module_fd;
-    uptr mod_load;
-    uptr mod_lo;
-    uptr mod_hi;
-    AuxBoundRegFn bound_reg;
-    void *state;
-    usize state_size;
-    char *state_schema;
+    LoadedModule mod;
     AuxSetupFn setup_fn;
     AuxReloadFn reload_fn;
     AuxTickFn tick_fn;
@@ -141,31 +129,6 @@ int plugins_parse_manifest(const char *app_dir, PluginManifestEntry *out_entries
     return entry_count;
 }
 
-static void release_aux_module(void *handle, int fd) {
-    if (handle) os_lib_close(handle);
-    if (fd >= 0) os_file_close_handle(fd);
-}
-
-static void register_aux_bounds(const AuxPluginSlot *slot, const HostAPI *host) {
-    if (!slot || !slot->bound_reg) return;
-    if (slot->state && slot->state_size > 0) slot->bound_reg(slot->state, slot->state_size);
-    if (host) {
-        slot->bound_reg((void *)host, sizeof(*host));
-        if (host->project) {
-            slot->bound_reg((void *)host->project, sizeof(*host->project));
-            if (host->project->view) {
-                slot->bound_reg((void *)host->project->view, sizeof(*host->project->view));
-            }
-        }
-        if (host->recorder) {
-            slot->bound_reg((void *)host->recorder, sizeof(*host->recorder));
-            if (host->recorder->status) {
-                slot->bound_reg((void *)host->recorder->status, sizeof(*host->recorder->status));
-            }
-        }
-    }
-}
-
 static AuxPluginSlot *find_slot_by_name(const char *name) {
     if (!name || !*name) return NULL;
     for (int index = 0; index < FASTC_AUX_PLUGINS_MAX; ++index) {
@@ -190,119 +153,52 @@ int plugins_activate_slot(int slot_id, const char *name, const char *dir, int fd
     AuxPluginSlot *slot = &aux_slots[slot_id - 1];
     aux_active_host = host;
 
-    void *handle = module_open(fd, err, cap);
-    if (!handle) {
-        os_file_close_handle(fd);
-        return 0;
-    }
-    const ModuleDescriptor *desc = (const ModuleDescriptor *)os_lib_sym(handle, "fastc_descriptor");
-    if (!desc || desc->abi != FASTC_MODULE_ABI || desc->descriptor_size != sizeof(*desc) ||
-        !desc->state_size || desc->bounds > 1) {
-        cstr_fmt(err, cap, "invalid fastc_descriptor in aux plugin %s", name);
-        release_aux_module(handle, fd);
-        return 0;
-    }
-    AuxBoundRegFn bound_reg = desc->bounds ? (AuxBoundRegFn)os_lib_sym(handle, "__bound_new_region") : NULL;
-    if (desc->bounds && !bound_reg) {
-        cstr_fmt(err, cap, "aux plugin %s missing __bound_new_region", name);
-        release_aux_module(handle, fd);
-        return 0;
-    }
-
-    char *schema_copy = os_strdup(schema);
-    MarshalHandleHeader *layout = schema_copy ? marshal_parser_from_c_code(schema_copy, 0, TRUE) : NULL;
-    usize offset = 0, bytes = 0;
-    if (layout) {
-        marshal_struct_iterator(layout, &offset, NULL, NULL, &bytes, NULL, NULL, NULL);
-        marshal_handle_free(layout);
-    }
-    if (bytes != desc->state_size) {
-        cstr_fmt(err, cap, "aux plugin %s AppState mismatch: Marshal=%zu module=%u",
-                 name, bytes, desc->state_size);
-        os_mem_free(schema_copy);
-        release_aux_module(handle, fd);
-        return 0;
-    }
-
-    void *new_state = os_mem_calloc(1, bytes);
-    if (!new_state) {
-        cstr_fmt(err, cap, "aux plugin %s state allocation failed", name);
-        os_mem_free(schema_copy);
-        release_aux_module(handle, fd);
-        return 0;
-    }
-
     int migrated = 0;
-    if (is_reload && slot->active && slot->state && slot->state_schema) {
-        if (bytes == slot->state_size && cstr_eq(schema_copy, slot->state_schema)) {
-            MemoryCopy(new_state, slot->state, bytes);
-            migrated = 1;
-        } else if (jit_migrate_state_marshal(slot->state_schema, slot->state,
-                                             schema_copy, new_state, bytes, NULL)) {
-            migrated = 1;
-        } else {
-            cstr_fmt(err, cap, "aux plugin %s AppState migration failed", name);
-            os_mem_free(new_state);
-            os_mem_free(schema_copy);
-            release_aux_module(handle, fd);
-            return 0;
-        }
+    LoadedModule staged;
+    const LoadedModule *prev = (is_reload && slot->active) ? &slot->mod : NULL;
+    if (!loaded_module_prepare(&staged, fd, schema, prev, 0, &migrated, err, cap)) {
+        return 0;
     }
 
-    AuxSetupFn setup_fn     = (AuxSetupFn)os_lib_sym(handle, "plugin_setup");
-    AuxReloadFn reload_fn   = (AuxReloadFn)os_lib_sym(handle, "plugin_on_reload");
-    AuxTickFn tick_fn       = (AuxTickFn)os_lib_sym(handle, "plugin_tick");
-    AuxCommandFn command_fn = (AuxCommandFn)os_lib_sym(handle, "plugin_command");
-    AuxDrawPaneFn draw_fn   = (AuxDrawPaneFn)os_lib_sym(handle, "plugin_draw_pane");
-    AuxQueryFn query_fn     = (AuxQueryFn)os_lib_sym(handle, "plugin_query");
+    AuxSetupFn setup_fn     = (AuxSetupFn)os_lib_sym(staged.handle, "plugin_setup");
+    AuxReloadFn reload_fn   = (AuxReloadFn)os_lib_sym(staged.handle, "plugin_on_reload");
+    AuxTickFn tick_fn       = (AuxTickFn)os_lib_sym(staged.handle, "plugin_tick");
+    AuxCommandFn command_fn = (AuxCommandFn)os_lib_sym(staged.handle, "plugin_command");
+    AuxDrawPaneFn draw_fn   = (AuxDrawPaneFn)os_lib_sym(staged.handle, "plugin_draw_pane");
+    AuxQueryFn query_fn     = (AuxQueryFn)os_lib_sym(staged.handle, "plugin_query");
 
-    void *old_handle = slot->handle;
-    int old_fd = slot->module_fd;
-    void *old_state = slot->state;
-    char *old_schema = slot->state_schema;
+    LoadedModule old_mod = slot->mod;
     int was_active = slot->active;
 
     slot->active = 1;
     slot->slot = slot_id;
     slot->generation = was_active ? (slot->generation + 1) : 1;
-    slot->bounds = (int)desc->bounds;
-    slot->capabilities = desc->capabilities |
-                         (setup_fn ? MODULE_CAP_SETUP : 0u) |
-                         (reload_fn ? MODULE_CAP_ON_RELOAD : 0u);
+    staged.capabilities |= (setup_fn ? MODULE_CAP_SETUP : 0u) |
+                           (reload_fn ? MODULE_CAP_ON_RELOAD : 0u);
+    slot->mod = staged;
     cstr_fmt(slot->name, sizeof slot->name, "%s", name);
     cstr_fmt(slot->dir, sizeof slot->dir, "%s", dir ? dir : "");
-    slot->handle = handle;
-    slot->module_fd = fd;
-    slot->bound_reg = bound_reg;
-    slot->state = new_state;
-    slot->state_size = bytes;
-    slot->state_schema = schema_copy;
     slot->setup_fn = setup_fn;
     slot->reload_fn = reload_fn;
     slot->tick_fn = tick_fn;
     slot->command_fn = command_fn;
     slot->draw_pane_fn = draw_fn;
     slot->query_fn = query_fn;
-    module_bounds(handle, &slot->mod_load, &slot->mod_lo, &slot->mod_hi);
     if (!was_active) {
         slot->outbox_head = 0;
         slot->outbox_count = 0;
     }
 
-    register_aux_bounds(slot, host);
+    loaded_module_register_host_bounds(&slot->mod, host);
     if (!is_reload || !was_active) {
-        if (slot->setup_fn) slot->setup_fn(slot->state, host);
+        if (slot->setup_fn) slot->setup_fn(slot->mod.state, host);
     } else if (slot->reload_fn) {
-        slot->reload_fn(slot->state, host);
+        slot->reload_fn(slot->mod.state, host);
     }
 
-    if (was_active) {
-        release_aux_module(old_handle, old_fd);
-        os_mem_free(old_state);
-        os_mem_free(old_schema);
-    }
+    if (was_active) loaded_module_release(&old_mod);
     if (out_gen) *out_gen = slot->generation;
-    if (out_state_bytes) *out_state_bytes = bytes;
+    if (out_state_bytes) *out_state_bytes = slot->mod.state_size;
     if (out_migrated) *out_migrated = migrated;
     return 1;
 }
@@ -311,11 +207,9 @@ int plugins_unload_slot(int slot_id) {
     if (slot_id < 1 || slot_id > FASTC_AUX_PLUGINS_MAX) return 0;
     AuxPluginSlot *slot = &aux_slots[slot_id - 1];
     if (!slot->active) return 0;
-    release_aux_module(slot->handle, slot->module_fd);
-    os_mem_free(slot->state);
-    os_mem_free(slot->state_schema);
+    loaded_module_release(&slot->mod);
     MemoryZero(slot, sizeof *slot);
-    slot->module_fd = -1;
+    slot->mod.fd = -1;
     return 1;
 }
 
@@ -324,29 +218,23 @@ void plugins_tick_all(const HostAPI *host) {
     for (int index = 0; index < FASTC_AUX_PLUGINS_MAX; ++index) {
         AuxPluginSlot *slot = &aux_slots[index];
         if (!slot->active || !slot->tick_fn) continue;
-        register_aux_bounds(slot, host);
-        slot->tick_fn(slot->state, host);
+        loaded_module_register_host_bounds(&slot->mod, host);
+        slot->tick_fn(slot->mod.state, host);
     }
 }
 
 void plugins_shutdown_all(void) {
     for (int index = 0; index < FASTC_AUX_PLUGINS_MAX; ++index) {
-        AuxPluginSlot *slot = &aux_slots[index];
-        if (!slot->active) continue;
-        release_aux_module(slot->handle, slot->module_fd);
-        os_mem_free(slot->state);
-        os_mem_free(slot->state_schema);
-        MemoryZero(slot, sizeof *slot);
-        slot->module_fd = -1;
+        plugins_unload_slot(index + 1);
     }
 }
 
 int plugins_find_module_address(uptr address, uptr *out_load_base) {
     for (int index = 0; index < FASTC_AUX_PLUGINS_MAX; ++index) {
         const AuxPluginSlot *slot = &aux_slots[index];
-        if (slot->active && slot->mod_lo < slot->mod_hi &&
-            address >= slot->mod_lo && address < slot->mod_hi) {
-            if (out_load_base) *out_load_base = slot->mod_load;
+        if (slot->active && slot->mod.mod_lo < slot->mod.mod_hi &&
+            address >= slot->mod.mod_lo && address < slot->mod.mod_hi) {
+            if (out_load_base) *out_load_base = slot->mod.mod_load;
             return 1;
         }
     }
@@ -366,11 +254,11 @@ int plugins_serialize_states(u8 **out_buf, u32 *out_len, u32 *out_count) {
 
     for (int index = 0; index < FASTC_AUX_PLUGINS_MAX; ++index) {
         const AuxPluginSlot *slot = &aux_slots[index];
-        if (!slot->active || !slot->state || !slot->state_schema || !slot->name[0]) continue;
+        if (!slot->active || !slot->mod.state || !slot->mod.schema || !slot->name[0]) continue;
 
         u8 *packed = NULL;
         usize need = 0;
-        int ok = jit_marshal_pack_alloc(slot->state_schema, slot->state, GMSG_MAX_PAYLOAD, &packed, &need);
+        int ok = jit_marshal_pack_alloc(slot->mod.schema, slot->mod.state, GMSG_MAX_PAYLOAD, &packed, &need);
         if (ok) {
             usize entry_bytes = sizeof(AuxPluginStateEntryHeader) + need;
             if (entry_bytes > GMSG_MAX_PAYLOAD - used) {
@@ -454,17 +342,17 @@ int plugins_stage_restore_states(const u8 *data, u32 data_len, u32 count,
         off += hdr.data_len;
 
         AuxPluginSlot *slot = find_slot_by_name(hdr.name);
-        if (slot && slot->state && slot->state_schema &&
+        if (slot && slot->mod.state && slot->mod.schema &&
             slot->slot >= 1 && slot->slot <= FASTC_AUX_PLUGINS_MAX) {
             int idx = slot->slot - 1;
-            void *buf = os_mem_calloc(1, slot->state_size);
+            void *buf = os_mem_calloc(1, slot->mod.state_size);
             if (!buf) goto fail;
-            if (jit_marshal_unpack(slot->state_schema, blob, hdr.data_len, buf, 1) != 1) {
+            if (jit_marshal_unpack(slot->mod.schema, blob, hdr.data_len, buf, 1) != 1) {
                 os_mem_free(buf);
                 goto fail;
             }
             out_staged->states[idx] = buf;
-            out_staged->sizes[idx] = slot->state_size;
+            out_staged->sizes[idx] = slot->mod.state_size;
         } else if (jit_marshal_unpack(NULL, blob, hdr.data_len, NULL, 1) != 1) {
             goto fail;
         }
@@ -483,9 +371,9 @@ void plugins_commit_restore_states(AuxPluginStagedRestore *staged, const HostAPI
     for (int index = 0; index < FASTC_AUX_PLUGINS_MAX; ++index) {
         if (staged->states[index]) {
             AuxPluginSlot *slot = &aux_slots[index];
-            if (slot->active && slot->state && slot->state_size == staged->sizes[index]) {
-                MemoryCopy(slot->state, staged->states[index], staged->sizes[index]);
-                register_aux_bounds(slot, host);
+            if (slot->active && slot->mod.state && slot->mod.state_size == staged->sizes[index]) {
+                MemoryCopy(slot->mod.state, staged->states[index], staged->sizes[index]);
+                loaded_module_register_host_bounds(&slot->mod, host);
             }
             os_mem_free(staged->states[index]);
             staged->states[index] = NULL;
@@ -528,10 +416,10 @@ void plugins_format_list(StrBuf *out) {
         if (slot->command_fn) append_cap_flag(&acaps, "command");
         if (slot->draw_pane_fn) append_cap_flag(&acaps, "draw_pane");
         if (slot->query_fn) append_cap_flag(&acaps, "query");
-        if (slot->bounds) append_cap_flag(&acaps, "bounds");
+        if (slot->mod.bounds) append_cap_flag(&acaps, "bounds");
         sb_fmt(out, "PLUGIN slot=%d name=%s abi=%d gen=%d state_bytes=%zu bounds=%d caps=%s app=%s\n",
                slot->slot, slot->name, FASTC_MODULE_ABI, slot->generation,
-               slot->state_size, slot->bounds,
+               slot->mod.state_size, slot->mod.bounds,
                acaps.len > 0 ? sb_cstr_out(&acaps) : "none", slot->dir);
     }
     sb_cstr(out, "END\n");
@@ -548,10 +436,10 @@ i32 plugins_api_count(void) {
 i32 plugins_api_state_copy(const char *name, void *dst, u64 cap, u64 *out_size) {
     if (out_size) *out_size = 0;
     const AuxPluginSlot *slot = find_slot_by_name(name);
-    if (!slot || !slot->state) return 0;
-    if (out_size) *out_size = (u64)slot->state_size;
-    if (!dst || cap < (u64)slot->state_size) return 0;
-    MemoryCopy(dst, slot->state, slot->state_size);
+    if (!slot || !slot->mod.state) return 0;
+    if (out_size) *out_size = (u64)slot->mod.state_size;
+    if (!dst || cap < (u64)slot->mod.state_size) return 0;
+    MemoryCopy(dst, slot->mod.state, slot->mod.state_size);
     return 1;
 }
 
@@ -560,9 +448,9 @@ i32 plugins_api_send(const char *name, const char *command) {
     if (!slot || !slot->command_fn || !command) return 0;
     char bounded[FASTC_PLUGIN_MSG_MAX];
     cstr_fmt(bounded, sizeof bounded, "%s", command);
-    register_aux_bounds(slot, aux_active_host);
-    if (slot->bound_reg) slot->bound_reg(bounded, sizeof bounded);
-    slot->command_fn(slot->state, aux_active_host, bounded);
+    loaded_module_register_host_bounds(&slot->mod, aux_active_host);
+    if (slot->mod.bound_reg) slot->mod.bound_reg(bounded, sizeof bounded);
+    slot->command_fn(slot->mod.state, aux_active_host, bounded);
     return 1;
 }
 
@@ -607,9 +495,9 @@ i32 plugins_api_draw_pane(const char *name, void *app_ptr, i32 x, i32 y, i32 w, 
     AuxPluginSlot *slot = find_slot_by_name(name);
     if (!slot || !slot->draw_pane_fn || !app_ptr) return 0;
     App *app = (App *)app_ptr;
-    register_aux_bounds(slot, aux_active_host);
-    if (slot->bound_reg) slot->bound_reg(app, sizeof(*app));
-    slot->draw_pane_fn(slot->state, app, x, y, w, h, hovered, locked);
+    loaded_module_register_host_bounds(&slot->mod, aux_active_host);
+    if (slot->mod.bound_reg) slot->mod.bound_reg(app, sizeof(*app));
+    slot->draw_pane_fn(slot->mod.state, app, x, y, w, h, hovered, locked);
     return 1;
 }
 
@@ -619,11 +507,11 @@ i32 plugins_api_query(const char *name, const char *topic, void *dst, u64 cap, u
     if (!slot || !slot->query_fn || !topic) return 0;
     char bounded_topic[64];
     cstr_fmt(bounded_topic, sizeof bounded_topic, "%s", topic);
-    register_aux_bounds(slot, aux_active_host);
-    if (slot->bound_reg) {
-        slot->bound_reg(bounded_topic, sizeof bounded_topic);
-        if (dst && cap > 0) slot->bound_reg(dst, (uptr)cap);
-        if (out_size) slot->bound_reg(out_size, sizeof(*out_size));
+    loaded_module_register_host_bounds(&slot->mod, aux_active_host);
+    if (slot->mod.bound_reg) {
+        slot->mod.bound_reg(bounded_topic, sizeof bounded_topic);
+        if (dst && cap > 0) slot->mod.bound_reg(dst, (uptr)cap);
+        if (out_size) slot->mod.bound_reg(out_size, sizeof(*out_size));
     }
-    return slot->query_fn(slot->state, aux_active_host, bounded_topic, dst, cap, out_size);
+    return slot->query_fn(slot->mod.state, aux_active_host, bounded_topic, dst, cap, out_size);
 }

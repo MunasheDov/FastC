@@ -738,42 +738,121 @@ static void jit_stop_bg_clang(void) {
     }
 }
 
-/* ---- Guest Module Activation & Direct App Entry ---- */
+/* ---- Shared Guest Module Loader & Direct App Entry ---- */
 #ifdef USE_LIBTCC_JIT
-typedef void (*TccBoundNewRegionFn)(void *p, usize size);
-
 static int g_next_gen = 0;
-static void *guest_module;
-static int guest_module_fd = -1;
-static TccBoundNewRegionFn guest_bound_reg;
+static LoadedModule g_primary_mod = { .fd = -1 };
 
 /* UIStorage is opaque: the UI implementation registers its own allocation. */
 extern void fastc_register_bounds(App *app, void (*reg)(void *, usize));
 
-static void register_jit_bounds_state(TccBoundNewRegionFn reg, void *app_state, u64 app_state_sz,
-                                      DrawStream *ds, const HostAPI *host_api, Arena *frame_arena) {
-    if (!g_rt.use_bounds || !reg) return;
-    if (app_state && app_state_sz > 0) reg(app_state, (usize)app_state_sz);
-    fastc_register_bounds(&g_rt.app, reg);
-    reg(&g_rt.app, sizeof(g_rt.app));
-    reg(g_rt.app_title, sizeof(g_rt.app_title));
-    if (ds)       reg(ds, sizeof(DrawStream));
-    if (host_api) reg((void *)host_api, sizeof(HostAPI));
-    if (host_api && host_api->project) {
-        reg((void *)host_api->project, sizeof(ProjectAPI));
-        if (host_api->project->view) reg((void *)host_api->project->view, sizeof(ProjectView));
+void loaded_module_release(LoadedModule *mod) {
+    if (!mod) return;
+    if (mod->handle) os_lib_close(mod->handle);
+    if (mod->fd >= 0) os_file_close_handle(mod->fd);
+    os_mem_free(mod->state);
+    os_mem_free(mod->schema);
+    MemoryZero(mod, sizeof(*mod));
+    mod->fd = -1;
+}
+
+void loaded_module_register_host_bounds(const LoadedModule *mod, const HostAPI *host) {
+    if (!mod || !mod->bounds || !mod->bound_reg) return;
+    ModuleBoundRegFn reg = mod->bound_reg;
+    if (mod->state && mod->state_size > 0) reg(mod->state, mod->state_size);
+    if (host) {
+        reg((void *)host, sizeof(*host));
+        if (host->project) {
+            reg((void *)host->project, sizeof(*host->project));
+            if (host->project->view) reg((void *)host->project->view, sizeof(*host->project->view));
+        }
+        if (host->recorder) {
+            reg((void *)host->recorder, sizeof(*host->recorder));
+            if (host->recorder->status) reg((void *)host->recorder->status, sizeof(*host->recorder->status));
+        }
     }
-    if (host_api && host_api->recorder) {
-        reg((void *)host_api->recorder, sizeof(RecorderAPI));
-        if (host_api->recorder->status) reg((void *)host_api->recorder->status, sizeof(RecorderStatus));
+}
+
+int loaded_module_prepare(LoadedModule *out, int fd, const char *schema,
+                          const LoadedModule *prev, int require_app_size,
+                          int *out_migrated, char *err, usize cap) {
+    if (out_migrated) *out_migrated = 0;
+    if (!err) cap = 0;
+    if (cap) err[0] = '\0';
+    MemoryZero(out, sizeof(*out));
+    out->fd = fd;
+    if (!schema || !*schema) {
+        cstr_fmt(err, cap, "missing module schema");
+        goto fail;
     }
-    if (frame_arena)          reg(frame_arena, sizeof(Arena));
-    if (g_rt.frame_arenas[0]) reg(g_rt.frame_arenas[0], FRAME_ARENA_SIZE);
-    if (g_rt.frame_arenas[1]) reg(g_rt.frame_arenas[1], FRAME_ARENA_SIZE);
+    out->handle = module_open(fd, err, cap);
+    if (!out->handle) goto fail;
+
+    const ModuleDescriptor *desc = (const ModuleDescriptor *)os_lib_sym(out->handle, "fastc_descriptor");
+    if (!desc || desc->abi != FASTC_MODULE_ABI || desc->descriptor_size != sizeof(*desc) ||
+        (require_app_size && desc->app_size != sizeof(App)) ||
+        !desc->state_size || desc->bounds > 1) {
+        cstr_fmt(err, cap, "invalid fastc_descriptor or incompatible module ABI");
+        goto fail;
+    }
+    out->bounds = (int)desc->bounds;
+    out->capabilities = desc->capabilities;
+    cstr_fmt(out->desc_name, sizeof(out->desc_name), "%.*s", (int)sizeof(out->desc_name) - 1, desc->name);
+    if (desc->bounds) {
+        out->bound_reg = (ModuleBoundRegFn)os_lib_sym(out->handle, "__bound_new_region");
+        if (!out->bound_reg) {
+            cstr_fmt(err, cap, "module missing __bound_new_region");
+            goto fail;
+        }
+    }
+
+    out->schema = os_strdup(schema);
+    MarshalHandleHeader *layout = out->schema ? marshal_parser_from_c_code(out->schema, 0, TRUE) : NULL;
+    usize offset = 0, bytes = 0;
+    if (layout) {
+        marshal_struct_iterator(layout, &offset, NULL, NULL, &bytes, NULL, NULL, NULL);
+        marshal_handle_free(layout);
+    }
+    if (bytes != desc->state_size) {
+        cstr_fmt(err, cap, "AppState schema mismatch: Marshal=%zu module=%u", bytes, desc->state_size);
+        goto fail;
+    }
+    out->state = os_mem_calloc(1, bytes);
+    if (!out->state) {
+        cstr_fmt(err, cap, "AppState allocation failed");
+        goto fail;
+    }
+    out->state_size = bytes;
+
+    if (prev && prev->state && prev->schema) {
+        if (bytes == prev->state_size && cstr_eq(out->schema, prev->schema)) {
+            MemoryCopy(out->state, prev->state, bytes);
+        } else if (!jit_migrate_state_marshal(prev->schema, prev->state, out->schema, out->state, bytes, NULL)) {
+            cstr_fmt(err, cap, "AppState migration failed");
+            goto fail;
+        }
+        if (out_migrated) *out_migrated = 1;
+    }
+    module_bounds(out->handle, &out->mod_load, &out->mod_lo, &out->mod_hi);
+    return 1;
+
+fail:
+    loaded_module_release(out);
+    return 0;
 }
 
 void jit_register_bounds(void *state, u64 sz, DrawStream *ds, const HostAPI *host, Arena *arena) {
-    register_jit_bounds_state(guest_bound_reg, state, sz, ds, host, arena);
+    if (!g_rt.use_bounds || !g_primary_mod.bound_reg) return;
+    ModuleBoundRegFn reg = g_primary_mod.bound_reg;
+    loaded_module_register_host_bounds(&g_primary_mod, host);
+    if (state && sz > 0) reg(state, (usize)sz);
+    fastc_register_bounds(&g_rt.app, reg);
+    reg(&g_rt.app, sizeof(g_rt.app));
+    reg(g_rt.app_title, sizeof(g_rt.app_title));
+    if (ds)                   reg(ds, sizeof(DrawStream));
+    if (arena)                reg(arena, sizeof(Arena));
+    if (g_rt.frame_arenas[0]) reg(g_rt.frame_arenas[0], FRAME_ARENA_SIZE);
+    if (g_rt.frame_arenas[1]) reg(g_rt.frame_arenas[1], FRAME_ARENA_SIZE);
 }
 
 static void jit_guest_init(void *state, DrawStream *ds, const HostAPI *host) {
@@ -797,7 +876,7 @@ FrameOutput jit_guest_step(const FrameInput *in, int *out_crashed) {
     FrameOutput out;
     MemoryZero(&out, sizeof(out));
     if (out_crashed) *out_crashed = 0;
-    if (!guest_module || !g_rt.procs.draw || !in) {
+    if (!g_primary_mod.handle || !g_rt.procs.draw || !in) {
         if (out_crashed) *out_crashed = 1;
         return out;
     }
@@ -815,114 +894,67 @@ void jit_guest_shutdown(void) {
     fastc_shutdown(&g_rt.app);
 }
 
-static void release_module(void *handle, int fd) {
-    if (handle) os_lib_close(handle);
-    if (fd >= 0) os_file_close_handle(fd);
-}
-
 void jit_close_module(void) {
-    if (!guest_module) return;
+    if (!g_primary_mod.handle) return;
     g_rt.procs = (PluginProcs){0};
     g_rt.guest_mod_load = g_rt.guest_mod_lo = g_rt.guest_mod_hi = 0;
-    guest_bound_reg = NULL;
-    release_module(guest_module, guest_module_fd);
-    guest_module = NULL;
-    guest_module_fd = -1;
+    g_rt.app_state = NULL;
+    g_rt.app_state_sz = 0;
+    g_rt.state_schema = NULL;
+    loaded_module_release(&g_primary_mod);
 }
 
 int jit_activate_module(int fd, const char *schema, int initial, char *err, usize cap) {
-    void *handle = NULL, *state = NULL;
-    char *copy = NULL;
-    if (!err) cap = 0;
-    if (cap) err[0] = 0;
-    if (!g_rt.is_guest || !!initial != !guest_module || !schema || !*schema) {
-        cstr_fmt(err, cap, "invalid module activation or missing schema");
-        goto fail;
+    if (!g_rt.is_guest || !!initial != !g_primary_mod.handle) {
+        if (err && cap) cstr_fmt(err, cap, "invalid module activation");
+        if (fd >= 0) os_file_close_handle(fd);
+        return 0;
     }
-    handle = module_open(fd, err, cap);
-    if (!handle) goto fail;
-    const ModuleDescriptor *desc = (const ModuleDescriptor *)os_lib_sym(handle, "fastc_descriptor");
-    if (!desc || desc->abi != FASTC_MODULE_ABI || desc->descriptor_size != sizeof(*desc) ||
-        desc->app_size != sizeof(App) || !desc->state_size || desc->bounds > 1) {
-        cstr_fmt(err, cap, "invalid fastc_descriptor or incompatible module ABI");
-        goto fail;
+    LoadedModule staged;
+    if (!loaded_module_prepare(&staged, fd, schema, initial ? NULL : &g_primary_mod, 1, NULL, err, cap)) {
+        return 0;
     }
     PluginProcs next = {
-        .setup     = (void (*)(App *, void *))os_lib_sym(handle, "setup"),
-        .on_reload = (void (*)(App *, void *))os_lib_sym(handle, "on_reload"),
-        .draw      = (void (*)(App *, void *))os_lib_sym(handle, "draw"),
+        .setup     = (void (*)(App *, void *))os_lib_sym(staged.handle, "setup"),
+        .on_reload = (void (*)(App *, void *))os_lib_sym(staged.handle, "on_reload"),
+        .draw      = (void (*)(App *, void *))os_lib_sym(staged.handle, "draw"),
     };
-    TccBoundNewRegionFn reg = desc->bounds ? (TccBoundNewRegionFn)os_lib_sym(handle, "__bound_new_region") : NULL;
-    if (!next.draw || (desc->bounds && !reg)) {
-        cstr_fmt(err, cap, "module missing %s", !next.draw ? "draw" : "__bound_new_region");
-        goto fail;
+    if (!next.draw) {
+        if (err && cap) cstr_fmt(err, cap, "module missing draw");
+        loaded_module_release(&staged);
+        return 0;
     }
 
-    copy = os_strdup(schema);
-    MarshalHandleHeader *layout = copy ? marshal_parser_from_c_code(copy, 0, TRUE) : NULL;
-    usize offset = 0, bytes = 0;
-    if (layout) {
-        marshal_struct_iterator(layout, &offset, NULL, NULL, &bytes, NULL, NULL, NULL);
-        marshal_handle_free(layout);
-    }
-    if (bytes != desc->state_size) {
-        cstr_fmt(err, cap, "AppState schema mismatch: Marshal=%zu module=%u", bytes, desc->state_size);
-        goto fail;
-    }
-    state = os_mem_calloc(1, bytes);
-    if (!state) {
-        cstr_fmt(err, cap, "AppState allocation failed");
-        goto fail;
-    }
-    if (!initial) {
-        if (bytes == g_rt.app_state_sz && cstr_eq(copy, g_rt.state_schema))
-            MemoryCopy(state, g_rt.app_state, bytes);
-        else if (!jit_migrate_state_marshal(g_rt.state_schema, g_rt.app_state, copy, state, bytes, NULL)) {
-            cstr_fmt(err, cap, "AppState migration failed");
-            goto fail;
-        }
-    }
-
-    /* Only publish after all fallible work. Guest callback faults are fatal. */
-    void *old_handle = guest_module, *old_state = g_rt.app_state;
-    int old_fd = guest_module_fd;
-    char *old_schema = g_rt.state_schema;
-    guest_module = handle;
-    guest_module_fd = fd;
-    guest_bound_reg = reg;
-    module_bounds(handle, &g_rt.guest_mod_load, &g_rt.guest_mod_lo, &g_rt.guest_mod_hi);
-    cstr_fmt(g_rt.plugin_name, sizeof(g_rt.plugin_name), "%.*s", (int)sizeof(g_rt.plugin_name) - 1, desc->name);
-    g_rt.plugin_caps = desc->capabilities |
+    /* Publish only after all fallible work. Guest callback faults are fatal. */
+    LoadedModule old = g_primary_mod;
+    g_primary_mod = staged;
+    g_rt.guest_mod_load = staged.mod_load;
+    g_rt.guest_mod_lo   = staged.mod_lo;
+    g_rt.guest_mod_hi   = staged.mod_hi;
+    cstr_fmt(g_rt.plugin_name, sizeof(g_rt.plugin_name), "%s", staged.desc_name);
+    g_rt.plugin_caps = staged.capabilities |
                        (next.setup ? MODULE_CAP_SETUP : 0u) |
                        (next.on_reload ? MODULE_CAP_ON_RELOAD : 0u);
-    g_rt.use_bounds = desc->bounds;
+    g_rt.use_bounds = staged.bounds;
     g_rt.procs = next;
     g_rt.active_gen = ++g_next_gen;
-    g_rt.app_state = state;
-    g_rt.app_state_sz = bytes;
-    g_rt.state_schema = copy;
+    g_rt.app_state = staged.state;
+    g_rt.app_state_sz = staged.state_size;
+    g_rt.state_schema = staged.schema;
     if (initial) {
-        jit_guest_init(state, &g_rt.draw_stream, &g_rt.host_api);
+        jit_guest_init(staged.state, &g_rt.draw_stream, &g_rt.host_api);
     } else {
         UIStateSnapshot saved_ui;
         fastc_ui_state_save(&g_rt.app, &saved_ui);
         jit_guest_reloaded();
         fastc_ui_state_restore(&g_rt.app, &saved_ui);
         if (next.on_reload) {
-            next.on_reload(&g_rt.app, state);
+            next.on_reload(&g_rt.app, staged.state);
             jit_settings_commit();
         }
     }
-    release_module(old_handle, old_fd);
-    os_mem_free(old_state);
-    os_mem_free(old_schema);
+    if (old.handle) loaded_module_release(&old);
     return 1;
-
-fail:
-    os_mem_free(copy);
-    os_mem_free(state);
-    release_module(handle, fd);
-    return 0;
 }
 
 void jit_shutdown_all(void) {

@@ -238,6 +238,30 @@ int   jit_marshal_unpack(const char *schema, const void *blob, usize blob_len,
 void  jit_start_bg_clang(int gen);
 void  jit_populate_compile_error(int failed_gen, int kept_gen, const char *err_text);
 void  jit_load_source_snippet(CrashOverlay *ov, const char *file, int target_line);
+typedef void (*ModuleBoundRegFn)(void *p, usize size);
+
+/* Shared dynamic-module lifetime owned by both primary Guest app and aux plugins. */
+typedef struct LoadedModule {
+    void *handle;
+    int   fd;
+    int   bounds;
+    unsigned capabilities;
+    uptr  mod_load;
+    uptr  mod_lo;
+    uptr  mod_hi;
+    ModuleBoundRegFn bound_reg;
+    void *state;
+    usize state_size;
+    char *schema;
+    char  desc_name[64];
+} LoadedModule;
+
+int   loaded_module_prepare(LoadedModule *out, int fd, const char *schema,
+                            const LoadedModule *prev, int require_app_size,
+                            int *out_migrated, char *err, usize cap);
+void  loaded_module_register_host_bounds(const LoadedModule *mod, const HostAPI *host);
+void  loaded_module_release(LoadedModule *mod);
+
 void  jit_register_bounds(void *state, u64 sz, DrawStream *ds, const HostAPI *host, Arena *arena);
 int   schema_text_is_valid(const char *path, char *err, usize ecap);
 int   jit_activate_module(int fd, const char *schema, int initial, char *err, usize cap);
