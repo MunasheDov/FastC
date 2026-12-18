@@ -605,16 +605,39 @@ static int pane_split_node(App *app, AppState *state, int target_node,
     state->pane_zoom[leaf_slot] = state->pane_zoom[inherit];
     state->pane_hide_wrappers[leaf_slot] = state->pane_hide_wrappers[inherit];
     state->pane_hide_binaries[leaf_slot] = state->pane_hide_binaries[inherit];
-    state->pane_scroll[leaf_slot] = 0;
-    state->pane_sort_col[leaf_slot] = 1;
-    state->pane_sort_desc[leaf_slot] = 1;
+    int same_view = (state->pane_view[leaf_slot] == state->pane_view[inherit]);
+    state->pane_scroll[leaf_slot] = same_view ? state->pane_scroll[inherit] : 0;
+    state->pane_sort_col[leaf_slot] = same_view ? state->pane_sort_col[inherit] : 1;
+    state->pane_sort_desc[leaf_slot] = same_view ? state->pane_sort_desc[inherit] : 1;
     state->pane_active_tab[leaf_slot] = -1;
 
     state->active_pane = leaf_slot;
     if (new_view == VIEW_SOURCE) state->source_focus = 1;
     pane_sync_flags(state);
+    if (same_view) {
+        int src_tab = state->pane_active_tab[inherit];
+        int dst_tab = state->pane_active_tab[leaf_slot];
+        if (src_tab >= 0 && src_tab < TAB_MAX && dst_tab >= 0 && dst_tab < TAB_MAX &&
+            state->tab_pane[src_tab] == inherit && state->tab_pane[dst_tab] == leaf_slot) {
+            state->tab_node[dst_tab] = state->tab_node[src_tab];
+            state->tab_path_hash[dst_tab] = state->tab_path_hash[src_tab];
+            state->tab_scroll[dst_tab] = state->tab_scroll[src_tab];
+        }
+    }
+    if (pane_is_treemap_view(state->pane_view[leaf_slot])) {
+        tm_rpc_sync_pane(app, leaf_slot, state->pane_metric[leaf_slot], state->pane_color[leaf_slot],
+                         state->pane_zoom[leaf_slot], state->pane_hide_wrappers[leaf_slot],
+                         state->pane_hide_binaries[leaf_slot], 2);
+    }
     undo_commit(app);
     return leaf_slot;
+}
+
+static int pane_split_clone(App *app, AppState *state, int target_node, int split_kind, float ratio) {
+    pane_ensure_init(state);
+    int src = (target_node >= 0 && target_node < PANE_MAX && pane_is_leaf_kind(state->pane_kind[target_node]))
+              ? target_node : Clamp(0, state->active_pane, PANE_MAX - 1);
+    return pane_split_node(app, state, target_node, split_kind, state->pane_view[src], ratio);
 }
 
 static int pane_close_leaf(App *app, AppState *state, int leaf) {
@@ -2033,24 +2056,11 @@ static void pane_apply_header_action(App *app, AppState *state, const ProjectAPI
         return;
     }
     if (act.split_h) {
-        int tm_kind = view_kind_treemap();
-        int is_tm = pane_is_treemap_view(state->pane_view[pane_index]);
-        int next_view = (is_tm && tm_kind >= 0) ? tm_kind : VIEW_SOURCE;
-        int created = pane_split_node(app, state, pane_index, PANE_SPLIT_H, next_view, 0.5f);
-        if (created >= 0 && pane_is_treemap_view(next_view)) {
-            /* Default side-by-side comparison to a contrasting color lens. */
-            state->pane_color[created] = (state->pane_color[pane_index] == COLOR_FILE_TYPE)
-                                         ? COLOR_ACTIVITY_HEAT : COLOR_FILE_TYPE;
-            tm_rpc_sync_pane(app, created, state->pane_metric[created], state->pane_color[created],
-                             state->pane_zoom[created], state->pane_hide_wrappers[created],
-                             state->pane_hide_binaries[created], 0);
-        }
+        pane_split_clone(app, state, pane_index, PANE_SPLIT_H, 0.5f);
         return;
     }
     if (act.split_v) {
-        int is_tm = pane_is_treemap_view(state->pane_view[pane_index]);
-        int next_view = is_tm ? VIEW_METRICS_TABLE : VIEW_GIT_DIFF;
-        pane_split_node(app, state, pane_index, PANE_SPLIT_V, next_view, 0.55f);
+        pane_split_clone(app, state, pane_index, PANE_SPLIT_V, 0.5f);
     }
 }
 

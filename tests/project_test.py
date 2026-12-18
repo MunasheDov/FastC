@@ -654,11 +654,12 @@ with tempfile.TemporaryDirectory() as tmp:
                     cmd('step 1')
                     assert state_array('pane_preview_view')[0] == '5', state_array('pane_preview_view')
 
-                    # Split right -> side-by-side independent Treemaps with contrasting lenses.
+                    # Split right -> clones parent Treemap panel (same view, lens, metric, zoom).
                     cmd('input click-widget p0_split_h')
                     cmd('step 1')
                     assert state_fields()['pane_leaf_count'] == '2', state_fields()
-                    assert state_array('pane_color')[0] == '4' and state_array('pane_color')[2] == '0', state_array('pane_color')
+                    assert state_array('pane_color')[0] == '4' and state_array('pane_color')[2] == '4', state_array('pane_color')
+                    assert state_array('pane_metric')[0] == state_array('pane_metric')[2], state_array('pane_metric')
                     # Secondary Treemap switches Color and Metric independently via its own inline live-preview dropdowns.
                     cmd('input click-widget p2_color')
                     cmd('step 1')
@@ -680,10 +681,17 @@ with tempfile.TemporaryDirectory() as tmp:
                     cmd('step 1')
                     assert state_array('pane_sort_col')[2] == '3', state_array('pane_sort_col')
                     assert 'sorted by In' in cmd('dump layout text')
-                    # Split right pane vertically -> Git Diff view on bottom-right.
+                    # Split right pane vertically -> clones parent Metrics Table (view + sort col), then switch to Git Diff.
                     cmd('input click-widget p2_split_v')
                     cmd('step 1')
                     assert state_fields()['pane_leaf_count'] == '3', state_fields()
+                    assert state_array('pane_view')[4] == '2' and state_array('pane_sort_col')[4] == '3', (
+                        state_array('pane_view'), state_array('pane_sort_col')
+                    )
+                    cmd('input click-widget p4_view')
+                    cmd('step 1')
+                    cmd('input click-widget p4_view:Git Diff')
+                    cmd('step 1')
                     cmd('project select hot.c')
                     cmd('project diff-sync')
                     cmd('step 1')

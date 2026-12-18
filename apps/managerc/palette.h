@@ -308,25 +308,10 @@ static void manager_execute_command(App *app, AppState *state, const ProjectAPI 
             if (api->request) api->request("git-refresh");
         } break;
         case CMD_PANE_SPLIT_RIGHT: {
-            pane_ensure_init(state);
-            int target = state->active_pane;
-            int tm_kind = view_kind_treemap();
-            int is_tm = pane_is_treemap_view(state->pane_view[target]);
-            int next_view = (is_tm && tm_kind >= 0) ? tm_kind : VIEW_SOURCE;
-            int created = pane_split_node(app, state, target, PANE_SPLIT_H, next_view, 0.5f);
-            if (created >= 0 && pane_is_treemap_view(next_view)) {
-                state->pane_color[created] = (state->pane_color[target] == COLOR_FILE_TYPE)
-                                             ? COLOR_ACTIVITY_HEAT : COLOR_FILE_TYPE;
-                tm_rpc_sync_pane(app, created, state->pane_metric[created], state->pane_color[created],
-                                 state->pane_zoom[created], state->pane_hide_wrappers[created],
-                                 state->pane_hide_binaries[created], 0);
-            }
+            pane_split_clone(app, state, state->active_pane, PANE_SPLIT_H, 0.5f);
         } break;
         case CMD_PANE_SPLIT_DOWN: {
-            pane_ensure_init(state);
-            int target = state->active_pane;
-            int next_view = pane_is_treemap_view(state->pane_view[target]) ? VIEW_METRICS_TABLE : VIEW_GIT_DIFF;
-            pane_split_node(app, state, target, PANE_SPLIT_V, next_view, 0.55f);
+            pane_split_clone(app, state, state->active_pane, PANE_SPLIT_V, 0.5f);
         } break;
         case CMD_PANE_CLOSE: {
             pane_ensure_init(state);
