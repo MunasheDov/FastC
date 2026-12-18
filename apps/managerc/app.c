@@ -267,6 +267,7 @@ static void files(App *app, AppState *st, const ProjectAPI *api,
 #include "tokenize.h"
 #include "source.h"
 #include "treemap_view.h"
+#include "options_drawer.h"
 #include "diff_view.h"
 #include "treemap_diff_tip.h"
 #include "table_view.h"
@@ -338,6 +339,7 @@ void draw(App *app, AppState *st) {
             }
         }
     }
+    options_sync_from_view(app, st, v);
     treemap_preferences_hydrate(st, v);
     int primary_tm = pane_primary_treemap(st);
     if (primary_tm >= 0 && primary_tm < PANE_MAX) {
@@ -411,7 +413,15 @@ void draw(App *app, AppState *st) {
                                             : (st->show_source ? "Source: On" : "Source"));
     src_btn->tooltip = "Show or hide Source viewer pane (Ctrl+E)";
     int toggle_src = action(app,src_btn,narrow_tb ? 64 : 90,st->show_source,st->modal);
+    UIWidget *opt_btn = ui_button(app, "options_toggle", narrow_tb ? "Opt" : "Options");
+    opt_btn->tooltip = "Live options & managerc.ini settings (Ctrl+,)";
+    int toggle_opt = action(app, opt_btn, narrow_tb ? 46 : 68, st->options_open, st->modal);
     ui_end(app);
+
+    if (!st->modal && !st->decision_editing &&
+        (toggle_opt || (key_is_held(&app->input, KEY_CTRL) && key_went_down(&app->input, ',')))) {
+        st->options_open = !st->options_open;
+    }
 
     if (!st->modal && !st->decision_editing &&
         (toggle_inbox || (key_is_held(&app->input,KEY_CTRL) && !key_is_held(&app->input,KEY_SHIFT) && key_went_down(&app->input,'d')))) {
@@ -442,6 +452,7 @@ void draw(App *app, AppState *st) {
     }
     palette_update_input(app, st, api, &live_metric, &live_color);
     int workspace_locked = modal_was_open || (st->modal != MODAL_NONE);
+    options_drawer_draw(app, st, api, workspace_locked);
 
     int width = app->input.screen_w;
     int height = Max(1,(int)app->input.screen_h-82);
@@ -450,9 +461,11 @@ void draw(App *app, AppState *st) {
     int split = Clamp(minimum,st->split ? st->split : Min(280,width/4),maximum);
     int remain = Max(1,inner_w-split-Divider);
 
-    int inside = !workspace_locked && app->input.mouse_y >= 47 && app->input.mouse_y < (float)(47+height);
     int mx = (int)app->input.mouse_x;
     int my = (int)app->input.mouse_y;
+    int mouse_in_options = options_drawer_contains(app, st, mx, my);
+    int inside = !workspace_locked && !mouse_in_options &&
+                 app->input.mouse_y >= 47 && app->input.mouse_y < (float)(47+height);
     int down = mouse_button_went_down(&app->input,MOUSE_BUTTON_LEFT);
     if (st->modal || (!down && !mouse_button_is_held(&app->input,MOUSE_BUTTON_LEFT))) {
         if (st->drag == SplitDrag || st->drag == SourceSplitDrag) undo_commit(app);

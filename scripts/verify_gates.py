@@ -42,6 +42,7 @@ class HeadlessSession:
         self.buf = b""
         proc_env = dict(os.environ)
         proc_env["XDG_STATE_HOME"] = str(self.work_dir / "xdg_state")
+        proc_env["XDG_CONFIG_HOME"] = str(self.work_dir / "xdg_config")
         if env:
             proc_env.update(env)
         args = [
@@ -175,6 +176,11 @@ def gate_layout():
                     ("inbox_open", ["input click-widget decisions_toggle", "step 2"]),
                     ("color_dropdown", ["input click-widget color_mode", "step 2"]),
                     ("palette_open", ["input key esc", "step 1", "input keydown ctrl", "input keydown shift", "input key p", "step 2", "input keyup shift", "input keyup ctrl"]),
+                    ("options_open", ["input key esc", "step 1", "input click-widget options_toggle", "step 2"]),
+                ])
+            else:
+                states.extend([
+                    ("options_open", ["input click-widget options_toggle", "step 2"]),
                 ])
             for state_name, cmds in states:
                 for c in cmds:
@@ -218,7 +224,7 @@ def gate_stale_frames():
     s = HeadlessSession("apps/managerc", size="1280x800")
     try:
         wait_managerc_ready(s)
-        for widget_key in ("wrappers_toggle", "source_toggle", "decisions_toggle"):
+        for widget_key in ("wrappers_toggle", "source_toggle", "decisions_toggle", "options_toggle"):
             h0 = parse_hash(s.ok("dump layout hash"))
             s.ok(f"input click-widget {widget_key}")
             s.ok("step 1")

@@ -100,4 +100,17 @@ typedef struct {
     uint64 decision_sel_mask;
     uint8 decision_note[128];
     uint8 pending_source_path[128];
+    uint64 applied_options_revision;
+    int32 options_open;
+    int32 opt_git_diff_style;
+    int32 opt_git_diff_log_scale;
+    int32 opt_hue_ext_index;
+    int32 opt_hue_preview_active;
+    float opt_git_diff_intensity;
+    float opt_git_diff_center_hue;
+    float opt_git_diff_center_chroma;
+    float opt_chroma_boost;
+    float opt_font_size;
+    float opt_anim_speed;
+    float opt_hue_preview_deg;
 } AppState;

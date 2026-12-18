@@ -25,8 +25,9 @@ Prioritized roadmap items deferred while we upgrade UI visual quality and text r
 - [x] Replace `third_party/microui` as the intermediate draw command encoder in `host/ui.c` with a direct FastC pointer-free draw stream (`include/draw_stream.h`, removing `third_party/microui`, the 256 KiB `MU_COMMANDLIST_SIZE` cap, and legacy `SYM(mu_...)` symbols).
 - [x] Opt `apps/managerc` into `app->window.event_driven = 1` for ~0% idle CPU while maintaining full VSync responsiveness on pointer motion/scrolling, drag inertia, and Host project polling.
 
-## 5. In-App Filetype Hue Editor & Config UX
-- [ ] Inline UI to inspect/edit filetype Oklch hues and save directly to `.managerc_colors` or `~/.config/managerc/colors.conf`.
+## 5. Completed: Live Options Drawer, Relative Git Diff Ramps & INI Config Sync
+- [x] Unobtrusive right-side live Options drawer (`Ctrl+,` / `Options` button) allowing real-time adjustment of relative Git diff color styles (`Intensity`, `Magnitude ramp`, `Net +/- ramp` with distinct non-gray midpoint, log/linear scaling, intensity, center hue/chroma), treemap defaults, font size, animation speed, and filetype Oklch hues (`[colors]`).
+- [x] Bidirectional Prospero-style INI synchronization (`~/.config/managerc/managerc.ini` + `<project_root>/.managerc.ini`) with comment/order-preserving in-place edits, live disk reload, and non-fatal diagnostics.
 
 ## 6. Completed: ManagerC Arbitrary Data Views (`raddbg`-Inspired Multi-Pane System)
 - [x] Replace the fixed `[Files | Treemap | Source]` layout with a flat iterative SoA binary split tree (`apps/managerc/views.h`) and unified 32px pane headers with live-preview View switcher dropdowns so any pane can host a Treemap (including independent side-by-side Treemaps), virtualized Git Diff viewer (`apps/managerc/diff_view.h` backed by async Host `git diff`), sortable Metrics Table (`apps/managerc/table_view.h` backed by `-O2` iterative heapsort), Source view, or Files view.

@@ -35,6 +35,55 @@ typedef struct {
     int pending_commit_mode; /* 1=commit, 2=discard */
 } TreemapGitSim;
 
+typedef struct {
+    int   git_diff_style;
+    int   git_diff_log_scale;
+    F32   git_diff_intensity;
+    F32   git_diff_center_hue;
+    F32   git_diff_center_chroma;
+    F32   chroma_boost;
+    F32   anim_speed;
+    int   hue_preview_active;
+    char  hue_preview_ext[24];
+    F32   hue_preview_deg;
+} TreemapLiveVisuals;
+
+static TreemapLiveVisuals g_tm_opt;
+static U64 g_tm_opt_hash;
+static U64 g_tm_opt_palette_hash;
+
+static U64 tm_compute_opt_hash(const TreemapLiveVisuals *o) {
+    U64 h = 0xcbf29ce484222325ULL;
+    const U8 *bytes = (const U8 *)o;
+    for (U64 i = 0; i < (U64)sizeof(*o); ++i) {
+        h ^= (U64)bytes[i];
+        h *= 0x100000001b3ULL;
+    }
+    return h;
+}
+
+static void tm_sync_live_visuals(const AppState *st, int preview_style,
+                                 int hue_preview_active, const char *hue_preview_ext, F32 hue_preview_deg) {
+    TreemapLiveVisuals next = {0};
+    next.git_diff_style = Clamp(0, preview_style >= 0 ? preview_style : st->opt_git_diff_style, GIT_DIFF_STYLE_COUNT - 1);
+    next.git_diff_log_scale = st->opt_git_diff_log_scale ? 1 : 0;
+    next.git_diff_intensity = Clamp(0.50f, st->opt_git_diff_intensity > 0.0f ? st->opt_git_diff_intensity : 1.0f, 1.50f);
+    next.git_diff_center_hue = st->opt_git_diff_center_hue;
+    while (next.git_diff_center_hue < 0.0f) next.git_diff_center_hue += 360.0f;
+    while (next.git_diff_center_hue >= 360.0f) next.git_diff_center_hue -= 360.0f;
+    next.git_diff_center_chroma = Clamp(0.05f, st->opt_git_diff_center_chroma > 0.0f ? st->opt_git_diff_center_chroma : 0.115f, 0.18f);
+    next.chroma_boost = Clamp(0.60f, st->opt_chroma_boost > 0.0f ? st->opt_chroma_boost : 1.0f, 1.50f);
+    next.anim_speed = Clamp(0.25f, st->opt_anim_speed > 0.0f ? st->opt_anim_speed : 1.0f, 3.00f);
+    next.hue_preview_active = hue_preview_active ? 1 : 0;
+    if (hue_preview_active && hue_preview_ext && hue_preview_ext[0]) {
+        StrBuf eb = sb_from_buf(next.hue_preview_ext, sizeof(next.hue_preview_ext));
+        sb_cstr(&eb, hue_preview_ext);
+        next.hue_preview_deg = hue_preview_deg;
+    }
+    g_tm_opt = next;
+    g_tm_opt_hash = tm_compute_opt_hash(&g_tm_opt);
+}
+
 static TreemapGitSim g_tm_sim;
 
 typedef struct {
@@ -117,6 +166,7 @@ typedef struct {
     int hide_wrappers;
     int hide_binaries;
     U64 hidden_sig;
+    U64 opt_hash;
     F32 font_px;
     F32 ellipsis_w_reg;
     F32 ellipsis_w_bold;
@@ -723,7 +773,8 @@ static void tm_anim_step(TreemapCache *tm, const ProjectView *v, F32 raw_dt) {
     int slot = tm->slot_index;
     if (slot < 0 || slot >= TM_SLOTS_MAX) { tm->anim_active = 0; tm->anim_list_count = 0; return; }
     int n = Min(v->tree_count, PROJECT_TREE_MAX);
-    F32 clamped_dt = Clamp(0.001f, raw_dt, 0.05f);
+    F32 speed_mul = Clamp(0.25f, g_tm_opt.anim_speed > 0.0f ? g_tm_opt.anim_speed : 1.0f, 3.00f);
+    F32 clamped_dt = Clamp(0.001f, raw_dt, 0.05f) * speed_mul;
     int next_count = 0;
 
     for (int k = 0; k < tm->anim_list_count; ++k) {
@@ -1064,10 +1115,83 @@ static void format_relative_age(unsigned now_seconds, unsigned commit_seconds, c
     }
 }
 
+/* Perceptually uniform Oklab Git Diff tile color for modified files.
+ * mag_t in [0, 1] is relative changed-line magnitude; net_balance in [-1, +1]
+ * is (added - deleted) / (added + deleted). Shared by treemap tiles and the
+ * live ramp preview strip in the Options drawer. */
+static mu_Color tm_git_diff_modified_color(F32 mag_t, F32 net_balance, const TreemapLiveVisuals *opt) {
+    F32 t = Clamp(0.0f, mag_t, 1.0f);
+    F32 b = Clamp(-1.0f, net_balance, 1.0f);
+    F32 intensity = (opt && opt->git_diff_intensity > 0.0f) ? opt->git_diff_intensity : 1.0f;
+    F32 cboost = (opt && opt->chroma_boost > 0.0f) ? opt->chroma_boost : 1.0f;
+    F32 center_hue = opt ? opt->git_diff_center_hue : 68.0f;
+    F32 center_chroma = (opt && opt->git_diff_center_chroma > 0.0f) ? opt->git_diff_center_chroma : 0.115f;
+    int style = opt ? opt->git_diff_style : GIT_DIFF_STYLE_INTENSITY;
+
+    if (style == GIT_DIFF_STYLE_MAGNITUDE) {
+        /* 3-stop sequential Oklab ramp: cool teal-cyan -> distinct warm center -> hot coral. */
+        Oklab low = oklab_from_lch(0.44f, Clamp(0.055f, 0.090f * cboost, 0.16f), tm_deg_to_rad(202.0f));
+        Oklab mid = oklab_from_lch(0.55f, Clamp(0.060f, center_chroma * intensity * cboost, 0.20f), tm_deg_to_rad(center_hue));
+        Oklab hi  = oklab_from_lch(0.61f, Clamp(0.090f, 0.178f * intensity * cboost, 0.23f), tm_deg_to_rad(26.0f));
+        Oklab mix = (t <= 0.5f) ? oklab_mix_struct(low, mid, t * 2.0f)
+                                : oklab_mix_struct(mid, hi, (t - 0.5f) * 2.0f);
+        return oklab_to_srgb(mix, 255);
+    }
+
+    if (style == GIT_DIFF_STYLE_DIVERGING) {
+        /* 3-stop diverging Oklab ramp: deletions (coral) <-> distinct non-gray center <-> additions (jade),
+           with lightness and chroma scaled by total lines changed. */
+        F32 l_boost = 0.12f * t;
+        F32 c_boost = 0.045f * t * intensity;
+        Oklab del_c = oklab_from_lch(Clamp(0.38f, 0.46f + l_boost, 0.68f),
+                                     Clamp(0.065f, (0.115f + c_boost) * cboost, 0.22f),
+                                     tm_deg_to_rad(24.0f));
+        Oklab mid_c = oklab_from_lch(Clamp(0.40f, 0.48f + l_boost, 0.70f),
+                                     Clamp(0.060f, (center_chroma + c_boost * 0.70f) * intensity * cboost, 0.20f),
+                                     tm_deg_to_rad(center_hue));
+        Oklab add_c = oklab_from_lch(Clamp(0.38f, 0.46f + l_boost, 0.68f),
+                                     Clamp(0.065f, (0.105f + c_boost) * cboost, 0.21f),
+                                     tm_deg_to_rad(152.0f));
+        Oklab mix = (b < 0.0f) ? oklab_mix_struct(mid_c, del_c, -b)
+                               : oklab_mix_struct(mid_c, add_c, b);
+        return oklab_to_srgb(mix, 255);
+    }
+
+    /* Default (Intensity): single-hue relative scaling anchored on center_hue. */
+    F32 L = Clamp(0.38f, (0.42f + 0.26f * t) * (0.85f + 0.15f * intensity), 0.74f);
+    F32 C = Clamp(0.055f, (center_chroma * 0.65f + 0.095f * t) * intensity * cboost, 0.21f);
+    return oklch_to_srgb(L, C, tm_deg_to_rad(center_hue), 255);
+}
+
+static void tm_effective_diff_counts(const ProjectView *v, int node_idx,
+                                     unsigned *out_added, unsigned *out_deleted, unsigned *out_max_total) {
+    unsigned add = 0, del = 0;
+    unsigned max_tot = v ? v->git_max_diff_lines : 0u;
+    if (v && node_idx >= 0 && node_idx < v->tree_count) {
+        add = v->tree[node_idx].git_lines_added;
+        del = v->tree[node_idx].git_lines_deleted;
+    }
+    if (g_tm_sim.active) {
+        int slot = tm_sim_find_slot(node_idx);
+        if (slot >= 0 && g_tm_sim.git_status[slot] != PROJECT_GIT_NONE) {
+            /* Give simulated edits varied realistic line counts so relative scaling shines in demos. */
+            unsigned edits = g_tm_sim.extra_edits[slot] ? g_tm_sim.extra_edits[slot] : 1u;
+            add = 4u + ((U32)(slot * 19 + 7) % 48u) * edits;
+            del = (g_tm_sim.git_status[slot] == PROJECT_GIT_ADDED) ? 0u : (((U32)(slot * 11 + 3) % 24u) * edits);
+            if (max_tot < 80u) max_tot = 80u;
+        }
+    }
+    if (add + del > max_tot) max_tot = add + del;
+    if (out_added) *out_added = add;
+    if (out_deleted) *out_deleted = del;
+    if (out_max_total) *out_max_total = max_tot;
+}
+
 /* Rich, perceptually uniform Oklab/Oklch colors for file tiles. */
 static mu_Color tm_file_base_color(const TreemapCache *tm, const ProjectView *v, const ProjectTreeNode *n,
                                    const char *name, int node_idx, int color_mode) {
     treemap_init_palettes();
+    F32 cboost = g_tm_opt.chroma_boost > 0.0f ? g_tm_opt.chroma_boost : 1.0f;
 
     if (color_mode == COLOR_ACTIVITY_HEAT) {
         if (!v || !v->git_available || v->git_max_commits == 0 || n->git_commits == 0) {
@@ -1077,7 +1201,8 @@ static mu_Color tm_file_base_color(const TreemapCache *tm, const ProjectView *v,
                     oklab__log2f(1.0f + (F32)v->git_max_commits);
         int bucket = Clamp(1, (int)(Clamp(0.0f, ratio, 1.0f) * (F32)(TREEMAP_COLOR_LUT_SIZE - 1) + 0.5f),
                            TREEMAP_COLOR_LUT_SIZE - 1);
-        return g_tm_palettes.heat_ramp[bucket];
+        mu_Color c = g_tm_palettes.heat_ramp[bucket];
+        return (cboost != 1.0f) ? oklab_adjust(c, 0.0f, cboost) : c;
     }
 
     if (color_mode == COLOR_RECENCY) {
@@ -1093,13 +1218,43 @@ static mu_Color tm_file_base_color(const TreemapCache *tm, const ProjectView *v,
         F32 freshness = 1.0f - (oklab__log2f(1.0f + age_hours) / oklab__log2f(1.0f + 24.0f * 365.0f));
         int bucket = Clamp(0, (int)(Clamp(0.0f, freshness, 1.0f) * (F32)(TREEMAP_COLOR_LUT_SIZE - 1) + 0.5f),
                            TREEMAP_COLOR_LUT_SIZE - 1);
-        return g_tm_palettes.recency_ramp[bucket];
+        mu_Color c = g_tm_palettes.recency_ramp[bucket];
+        return (cboost != 1.0f) ? oklab_adjust(c, 0.0f, cboost) : c;
     }
 
     if (color_mode == COLOR_GIT_DIFF) {
         if (!tm_effective_git_available(v)) return g_tm_palettes.git_diff_colors[PROJECT_GIT_NONE];
         int status = Clamp(0, (int)tm_effective_file_status(v, node_idx), PROJECT_GIT_CONFLICT);
-        return g_tm_palettes.git_diff_colors[status];
+        if (status == PROJECT_GIT_MODIFIED) {
+            unsigned add = 0, del = 0, max_tot = 0;
+            tm_effective_diff_counts(v, node_idx, &add, &del, &max_tot);
+            unsigned total = add + del;
+            F32 mag_t = 0.14f;
+            if (total > 0 && max_tot > 0) {
+                if (g_tm_opt.git_diff_log_scale) {
+                    F32 denom = oklab__log2f(1.0f + (F32)max_tot);
+                    mag_t = denom > 0.001f ? (oklab__log2f(1.0f + (F32)total) / denom) : 1.0f;
+                } else {
+                    mag_t = (F32)total / (F32)max_tot;
+                }
+            }
+            F32 balance = total > 0 ? ((F32)((S32)add - (S32)del) / (F32)total) : 0.0f;
+            return tm_git_diff_modified_color(mag_t, balance, &g_tm_opt);
+        }
+        if (status == PROJECT_GIT_ADDED || status == PROJECT_GIT_UNTRACKED) {
+            unsigned add = 0, del = 0, max_tot = 0;
+            tm_effective_diff_counts(v, node_idx, &add, &del, &max_tot);
+            unsigned total = add + del;
+            F32 mag_t = (total > 0 && max_tot > 0)
+                        ? (oklab__log2f(1.0f + (F32)total) / Max(0.001f, oklab__log2f(1.0f + (F32)max_tot)))
+                        : 0.45f;
+            F32 hue = (status == PROJECT_GIT_ADDED) ? 152.0f : 224.0f;
+            F32 L = Clamp(0.42f, 0.45f + 0.14f * mag_t, 0.64f);
+            F32 C = Clamp(0.065f, (0.095f + 0.060f * mag_t) * cboost, 0.19f);
+            return oklch_to_srgb(L, C, tm_deg_to_rad(hue), 255);
+        }
+        mu_Color c = g_tm_palettes.git_diff_colors[status];
+        return (status != PROJECT_GIT_NONE && cboost != 1.0f) ? oklab_adjust(c, 0.0f, cboost) : c;
     }
 
     if (color_mode == COLOR_COUPLING) {
@@ -1109,7 +1264,8 @@ static mu_Color tm_file_base_color(const TreemapCache *tm, const ProjectView *v,
         F32 ratio = oklab__log2f(1.0f + (F32)score) / oklab__log2f(1.0f + (F32)max_score);
         int bucket = Clamp(1, (int)(Clamp(0.0f, ratio, 1.0f) * (F32)(TREEMAP_COLOR_LUT_SIZE - 1) + 0.5f),
                            TREEMAP_COLOR_LUT_SIZE - 1);
-        return g_tm_palettes.coupling_ramp[bucket];
+        mu_Color c = g_tm_palettes.coupling_ramp[bucket];
+        return (cboost != 1.0f) ? oklab_adjust(c, 0.0f, cboost) : c;
     }
 
     if (color_mode == COLOR_DIRECTORY) {
@@ -1121,13 +1277,14 @@ static mu_Color tm_file_base_color(const TreemapCache *tm, const ProjectView *v,
         int clamped_depth = Min(sdep, 4);
         U32 cache_key = ((U32)(rank + 1) << 4) | ((U32)clamped_depth << 1) | (U32)(n->is_binary != 0);
         U32 cache_slot = (cache_key * 2654435761u) & (TREEMAP_COLOR_CACHE_CAP - 1);
-        if (g_tm_palettes.directory_color_cache[cache_slot].valid &&
+        if (g_tm_opt_palette_hash == g_tm_opt_hash &&
+            g_tm_palettes.directory_color_cache[cache_slot].valid &&
             g_tm_palettes.directory_color_cache[cache_slot].key == cache_key) {
             return g_tm_palettes.directory_color_cache[cache_slot].color;
         }
         F32 hue = tm_dir_hue_rad(rank, clamped_depth);
         F32 L = Clamp(0.38f, 0.48f - (F32)clamped_depth * 0.018f, 0.54f);
-        F32 C = n->is_binary ? 0.055f : 0.112f;
+        F32 C = Clamp(0.03f, (n->is_binary ? 0.055f : 0.112f) * cboost, 0.21f);
         mu_Color color = oklch_to_srgb(L, C, hue, 255);
         g_tm_palettes.directory_color_cache[cache_slot] = (DirectoryColorSlot){
             .key = cache_key, .valid = 1, .color = color
@@ -1135,10 +1292,17 @@ static mu_Color tm_file_base_color(const TreemapCache *tm, const ProjectView *v,
         return color;
     }
 
-    /* File-type mode: consult config hue_rules first, then deterministic stable fallback hue. */
+    /* File-type mode: live hue slider preview > config hue_rules > deterministic stable fallback hue. */
     char key[24];
     tm_filetype_key(name, key);
     const char *lookup_key = key[0] ? key : name;
+    if (g_tm_opt.hue_preview_active && g_tm_opt.hue_preview_ext[0] &&
+        cstr_match(lookup_key, g_tm_opt.hue_preview_ext)) {
+        F32 L = n->is_binary ? 0.41f : 0.475f;
+        F32 C = Clamp(0.04f, 0.112f * cboost, 0.21f);
+        return oklch_to_srgb(L, C, tm_deg_to_rad(g_tm_opt.hue_preview_deg), 255);
+    }
+
     U64 key_hash = 0xcbf29ce484222325ULL ^ (U64)(n->is_binary != 0);
     for (const char *cursor = lookup_key; cursor && *cursor; ++cursor) {
         key_hash ^= (U64)(U8)(*cursor);
@@ -1146,7 +1310,8 @@ static mu_Color tm_file_base_color(const TreemapCache *tm, const ProjectView *v,
     }
     unsigned long long view_rev = v ? v->tree_revision : 0;
     U32 cache_slot = (U32)(key_hash & (TREEMAP_COLOR_CACHE_CAP - 1));
-    if (g_tm_palettes.filetype_color_cache[cache_slot].revision == view_rev &&
+    if (g_tm_opt_palette_hash == g_tm_opt_hash &&
+        g_tm_palettes.filetype_color_cache[cache_slot].revision == view_rev &&
         g_tm_palettes.filetype_color_cache[cache_slot].key_hash == key_hash &&
         view_rev != 0) {
         return g_tm_palettes.filetype_color_cache[cache_slot].color;
@@ -1159,7 +1324,7 @@ static mu_Color tm_file_base_color(const TreemapCache *tm, const ProjectView *v,
         for (int i = 0; i < rcnt; ++i) {
             if (cstr_match(key, v->hue_rules[i].ext)) {
                 F32 hue_deg = v->hue_rules[i].hue_deg;
-                F32 chroma  = v->hue_rules[i].chroma > 0.0f ? v->hue_rules[i].chroma : 0.105f;
+                F32 chroma  = Clamp(0.04f, (v->hue_rules[i].chroma > 0.0f ? v->hue_rules[i].chroma : 0.105f) * cboost, 0.21f);
                 F32 L       = n->is_binary ? 0.41f : 0.475f;
                 resolved = oklch_to_srgb(L, chroma, tm_deg_to_rad(hue_deg), 255);
                 matched = 1;
@@ -1170,8 +1335,8 @@ static mu_Color tm_file_base_color(const TreemapCache *tm, const ProjectView *v,
     if (!matched) {
         F32 stable_deg = tm_stable_hue_deg(lookup_key);
         resolved = n->is_binary
-                   ? oklch_to_srgb(0.37f, 0.032f, tm_deg_to_rad(stable_deg), 255)
-                   : oklch_to_srgb(0.475f, 0.102f, tm_deg_to_rad(stable_deg), 255);
+                   ? oklch_to_srgb(0.37f, Clamp(0.02f, 0.032f * cboost, 0.10f), tm_deg_to_rad(stable_deg), 255)
+                   : oklch_to_srgb(0.475f, Clamp(0.04f, 0.102f * cboost, 0.20f), tm_deg_to_rad(stable_deg), 255);
     }
     g_tm_palettes.filetype_color_cache[cache_slot] = (FileTypeColorSlot){
         .key_hash = key_hash, .revision = view_rev, .color = resolved
@@ -1503,7 +1668,8 @@ static void tm_rebuild_layout(App *app, TreemapCache *tm, const ProjectView *v, 
     int layout_dirty = geometry_dirty || (tm->hide_wrappers != hide_wrappers ||
                        tm->canvas_x != cx || tm->canvas_y != cy ||
                        tm->canvas_w != cw || tm->canvas_h != ch);
-    int color_dirty = layout_dirty || (tm->color_mode != color_mode || tm->font_px != fpx || tm->sim_rev != g_tm_sim.sim_rev);
+    int color_dirty = layout_dirty || (tm->color_mode != color_mode || tm->font_px != fpx ||
+                                       tm->sim_rev != g_tm_sim.sim_rev || tm->opt_hash != g_tm_opt_hash);
     if (!color_dirty) return;
 
     prof_begin("tm_rebuild_layout");
@@ -1621,9 +1787,17 @@ static void tm_rebuild_layout(App *app, TreemapCache *tm, const ProjectView *v, 
         tm->root_total = (zoom >= 0 && zoom < n) ? g_tm_scratch.agg_weights[zoom] : 0.0;
     }
 
-    int recolor_only = !layout_dirty && (tm->color_mode != color_mode || tm->sim_rev != g_tm_sim.sim_rev);
+    int opt_changed = (tm->opt_hash != g_tm_opt_hash);
+    if (opt_changed) {
+        MemoryZero(g_tm_palettes.filetype_color_cache, sizeof(g_tm_palettes.filetype_color_cache));
+        MemoryZero(g_tm_palettes.directory_color_cache, sizeof(g_tm_palettes.directory_color_cache));
+        g_tm_opt_palette_hash = g_tm_opt_hash;
+    }
+    int recolor_only = !layout_dirty && (tm->color_mode != color_mode || tm->sim_rev != g_tm_sim.sim_rev || opt_changed);
     tm->color_mode = color_mode;
     tm->sim_rev = g_tm_sim.sim_rev;
+    tm->opt_hash = g_tm_opt_hash;
+    if (opt_changed) tm->anim_color_mode = -1; /* snap colors live while dragging option sliders */
 
     /* Level 2 (viewport + color pass): cached colors and ellipsis labels for emitted tiles. */
     prof_begin("tm_colors_labels");
@@ -1708,7 +1882,16 @@ static void tm_rebuild_layout(App *app, TreemapCache *tm, const ProjectView *v, 
                                         tm->tile_sub[i], (int)sizeof(tm->tile_sub[i]));
                 } else if (color_mode == COLOR_GIT_DIFF && tm_effective_git_available(v) &&
                            tm_effective_file_status(v, ni) != PROJECT_GIT_NONE) {
-                    sb_cstr(&sb, git_status_label(tm_effective_file_status(v, ni)));
+                    unsigned dadd = 0, ddel = 0, dmax = 0;
+                    tm_effective_diff_counts(v, ni, &dadd, &ddel, &dmax);
+                    if (dadd > 0 || ddel > 0) {
+                        sb_char(&sb, '+');
+                        sb_u64(&sb, (U64)dadd);
+                        sb_cstr(&sb, " / -");
+                        sb_u64(&sb, (U64)ddel);
+                    } else {
+                        sb_cstr(&sb, git_status_label(tm_effective_file_status(v, ni)));
+                    }
                 } else if (color_mode == COLOR_COUPLING) {
                     if (pn->fan_in == 0 && pn->fan_out == 0) {
                         sb_cstr(&sb, "isolated");
@@ -2575,14 +2758,27 @@ static PaneHeaderAction treemap_pane(App *app, AppState *st, const ProjectAPI *a
                                        git_status_label(in->git_status),
                                        diff_add, diff_rem, diff_total, diff_hint);
                     } else {
-                        ui_set_tooltip(app, "%s\n%u lines  \xc2\xb7  %u code  \xc2\xb7  %u stmts  \xc2\xb7  %s (%d.%d%%)\n%u %s%s%s%s%s  \xc2\xb7  %u in / %u out",
-                                       rpath, in->lines, in->code_lines, in->statements, btxt,
-                                       pct10 / 10, pct10 % 10,
-                                       in->git_commits, in->git_commits == 1 ? "commit" : "commits",
-                                       age_text[0] ? "  \xc2\xb7  " : "", age_text,
-                                       in->git_status != PROJECT_GIT_NONE ? "  \xc2\xb7  " : "",
-                                       in->git_status != PROJECT_GIT_NONE ? git_status_label(in->git_status) : "",
-                                       in->fan_in, in->fan_out);
+                        unsigned dadd = 0, ddel = 0, dmax = 0;
+                        tm_effective_diff_counts(v, tm->hover_node, &dadd, &ddel, &dmax);
+                        if (in->git_status != PROJECT_GIT_NONE && (dadd > 0 || ddel > 0)) {
+                            unsigned rel_pct = dmax > 0 ? (((dadd + ddel) * 100u + dmax / 2u) / dmax) : 100u;
+                            ui_set_tooltip(app, "%s\n%u lines  \xc2\xb7  %u code  \xc2\xb7  %u stmts  \xc2\xb7  %s (%d.%d%%)\n%s  \xc2\xb7  +%u / -%u lines (%u%% of max)\n%u %s%s%s  \xc2\xb7  %u in / %u out",
+                                           rpath, in->lines, in->code_lines, in->statements, btxt,
+                                           pct10 / 10, pct10 % 10,
+                                           git_status_label(in->git_status), dadd, ddel, rel_pct,
+                                           in->git_commits, in->git_commits == 1 ? "commit" : "commits",
+                                           age_text[0] ? "  \xc2\xb7  " : "", age_text,
+                                           in->fan_in, in->fan_out);
+                        } else {
+                            ui_set_tooltip(app, "%s\n%u lines  \xc2\xb7  %u code  \xc2\xb7  %u stmts  \xc2\xb7  %s (%d.%d%%)\n%u %s%s%s%s%s  \xc2\xb7  %u in / %u out",
+                                           rpath, in->lines, in->code_lines, in->statements, btxt,
+                                           pct10 / 10, pct10 % 10,
+                                           in->git_commits, in->git_commits == 1 ? "commit" : "commits",
+                                           age_text[0] ? "  \xc2\xb7  " : "", age_text,
+                                           in->git_status != PROJECT_GIT_NONE ? "  \xc2\xb7  " : "",
+                                           in->git_status != PROJECT_GIT_NONE ? git_status_label(in->git_status) : "",
+                                           in->fan_in, in->fan_out);
+                        }
                     }
                 } else {
                     ui_set_tooltip(app, "%s\n%u lines  \xc2\xb7  %u code  \xc2\xb7  %u stmts  \xc2\xb7  %s (%d.%d%%)\n%u in / %u out",

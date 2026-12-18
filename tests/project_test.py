@@ -11,8 +11,9 @@ with tempfile.TemporaryDirectory() as tmp:
     big_text = 'alpha\nbeta\nalpha\n' + ('0123456789abcdef\n' * 150) + 'omega\n'
     big.write_text(big_text)
     for run in range(2):
+        run_env = dict(os.environ, XDG_STATE_HOME=tmp+'/state', XDG_CONFIG_HOME=tmp+'/config')
         with subprocess.Popen(['bin/fastc','--app','apps/managerc','--stdio','--headless','--no-watch',
-                               '--status-out',tmp+'/status'], env=dict(os.environ, XDG_STATE_HOME=tmp+'/state'),
+                               '--status-out',tmp+'/status'], env=run_env,
                               text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as p:
             def cmd(line, expected='OK'):
                 print(line,file=p.stdin,flush=True)
@@ -427,7 +428,7 @@ with tempfile.TemporaryDirectory() as tmp:
                     cmd('step 1')
                     assert state_fields()['preview_color'] == '4', state_fields()
                     diff_txt = cmd('dump layout text')
-                    assert 'Modified' in diff_txt and 'Added' in diff_txt and 'Untracked' in diff_txt, diff_txt
+                    assert '+20 / -12' in diff_txt and '+30 / -0' in diff_txt, diff_txt
                     cmd('input hover-widget color_mode:Coupling')
                     cmd('step 1')
                     assert state_fields()['preview_color'] == '5', state_fields()
@@ -795,6 +796,70 @@ with tempfile.TemporaryDirectory() as tmp:
                     m_tip_line = re.search(r'TEXT (\d+) \d+ font=5 "\+int cold_tip_marker = 7;"', tip_txt)
                     assert m_tip_line and int(m_tip_line.group(1)) < 780, tip_txt
                     assert 'OK tooltip=""' in cmd('dump tooltip'), cmd('dump tooltip')
+
+                    # Verify relative Git diff line counts (numstat), Prospero-style managerc.ini sync,
+                    # external live reload with comment preservation + non-fatal diagnostics, and live Options drawer.
+                    git_stat = cmd('project git')
+                    assert 'max_diff_lines=' in git_stat and 'max_diff_lines=0' not in git_stat, git_stat
+                    cmd('input click-widget color_mode')
+                    cmd('step 1')
+                    cmd('input click-widget "color_mode:Git diff"')
+                    cmd('step 2')
+                    cmd('input click-widget options_toggle')
+                    cmd('step 1')
+                    opt_audit = cmd('audit layout')
+                    assert 'issues=0' in opt_audit, opt_audit
+                    # Escape layering: open dropdown -> Esc closes dropdown only -> drawer stays open.
+                    cmd('input click-widget opt_git_style')
+                    cmd('step 1')
+                    assert 'issues=0' in cmd('audit layout')
+                    cmd('input key esc')
+                    cmd('step 1')
+                    assert 'WIDGET "opt_git_style"' in cmd('dump layout widgets')
+                    # Switching git_diff style visibly changes DrawStream hash and writes managerc.ini.
+                    cmd('project opt git_diff style intensity')
+                    cmd('step 2')
+                    h_int = cmd('dump layout hash')
+                    cmd('project opt git_diff style magnitude')
+                    cmd('step 2')
+                    h_mag = cmd('dump layout hash')
+                    cmd('project opt git_diff style diverging')
+                    cmd('step 2')
+                    h_div = cmd('dump layout hash')
+                    assert h_int != h_mag and h_mag != h_div, (h_int, h_mag, h_div)
+                    # Filetype hue override via [colors] updates project colors live.
+                    cmd('project opt colors .c 185.0')
+                    cmd('step 1')
+                    assert 'HUE .c 185.0' in cmd('project colors'), cmd('project colors')
+                    # Verify managerc.ini comment preservation + external edit live reload + non-fatal diag.
+                    ini_file = Path(run_env['XDG_CONFIG_HOME']) / 'managerc' / 'managerc.ini'
+                    assert ini_file.is_file(), ini_file
+                    ini_text = ini_file.read_text()
+                    assert '# managerc.ini: settings for ManagerC' in ini_text, ini_text
+                    assert 'style = diverging' in ini_text, ini_text
+                    assert '.c = 185.0' in ini_text, ini_text
+                    ini_file.write_text(
+                        ini_text.replace('style = diverging', '# custom user comment\nstyle = magnitude\nunknown_knob = 42')
+                    )
+                    # Touch mtime slightly forward if same second, then trigger poll via project open.
+                    os.utime(ini_file, (time.time() + 2, time.time() + 2))
+                    cmd('project open ' + str(git_root))
+                    cmd('step 2')
+                    opt_out = cmd('project options')
+                    assert 'style=1' in opt_out, opt_out
+                    assert 'diag=none' not in opt_out and 'unknown_knob' in opt_out, opt_out
+                    cmd('project opt git_diff intensity 1.25')
+                    cmd('step 1')
+                    ini_after = ini_file.read_text()
+                    assert '# custom user comment' in ini_after, ini_after
+                    assert 'intensity = 1.25' in ini_after, ini_after
+                    cmd('project opt-reset')
+                    cmd('step 2')
+                    opt_reset = cmd('project options')
+                    assert 'style=0' in opt_reset and 'intensity=1.00' in opt_reset and 'diag=none' in opt_reset, opt_reset
+                    cmd('input key esc')
+                    cmd('step 1')
+                    assert 'WIDGET "opt_git_style"' not in cmd('dump layout widgets')
 
                     # Verify ManagerC co-loads decision_scanner + hotspots plugins and hot-reloads live.
                     plist = cmd('plugins')
