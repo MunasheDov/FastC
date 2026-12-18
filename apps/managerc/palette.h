@@ -36,6 +36,7 @@ typedef enum {
     CMD_TOGGLE_DECISIONS,
     CMD_DECISION_CHECKPOINT,
     CMD_DECISION_COPY_REDIRECTS,
+    CMD_DECISION_ACCEPT_ALL,
 } ManagerCommandId;
 
 typedef struct {
@@ -81,7 +82,8 @@ static const ManagerCommandSpec STATIC_COMMANDS[] = {
     { CMD_PANE_SET_VIEW,         VIEW_DECISIONS,      "Pane: View Decision Inbox",       "" },
     { CMD_TOGGLE_DECISIONS,      0,                   "View: Toggle Decision Inbox",     "Ctrl+D" },
     { CMD_DECISION_CHECKPOINT,   0,                   "Decisions: Mark Checkpoint at HEAD", "" },
-    { CMD_DECISION_COPY_REDIRECTS, 0,                 "Decisions: Copy Redirects Prompt", "" },
+    { CMD_DECISION_COPY_REDIRECTS, 0,                 "Decisions: Copy Redirects & Questions", "" },
+    { CMD_DECISION_ACCEPT_ALL,   0,                   "Decisions: Accept All Pending",   "" },
 };
 
 enum {
@@ -320,6 +322,19 @@ static void manager_execute_command(App *app, AppState *state, const ProjectAPI 
         case CMD_DECISION_COPY_REDIRECTS: {
             decision_copy_redirects(app, state, view);
         } break;
+        case CMD_DECISION_ACCEPT_ALL: {
+            U64 pending_mask = 0;
+            int total = Clamp(0, view->decision_count, PROJECT_DECISIONS_MAX);
+            for (int index = 0; index < total; ++index) {
+                if (view->decisions[index].status == PROJECT_DECISION_PENDING) {
+                    pending_mask |= (1ULL << (U32)index);
+                }
+            }
+            if (pending_mask) {
+                decision_send_batch(api, view, pending_mask, "accept", "");
+                state->decision_sel_mask = 0;
+            }
+        } break;
         default: break;
     }
 }
@@ -439,7 +454,8 @@ static void palette_rebuild_matches(const AppState *state, const ProjectView *vi
             if (spec->id == CMD_NAV_FORWARD && state->nav_pos + 1 >= state->nav_len) continue;
             if (spec->id == CMD_REFRESH_GIT && !view->git_available) continue;
             if (spec->id == CMD_DECISION_CHECKPOINT && !view->decision_head[0]) continue;
-            if (spec->id == CMD_DECISION_COPY_REDIRECTS && view->decision_rejected_count <= 0) continue;
+            if (spec->id == CMD_DECISION_COPY_REDIRECTS && (view->decision_rejected_count + view->decision_explain_count) <= 0) continue;
+            if (spec->id == CMD_DECISION_ACCEPT_ALL && view->decision_pending_count <= 0) continue;
 
             S32 title_len = (S32)cstring8_length(spec->title);
             S32 score = fastc_fuzzy_score(query, query_len, spec->title, title_len);

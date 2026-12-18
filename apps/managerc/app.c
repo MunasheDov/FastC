@@ -301,7 +301,9 @@ void draw(App *app, AppState *st) {
             st->nav_len = 0;
             st->nav_pos = 0;
             st->decision_selected = 0;
+            st->decision_anchor = 0;
             st->decision_editing = 0;
+            st->decision_sel_mask = 0;
             st->decision_scope_synced = 0;
             st->pending_source_line = 0;
             st->pending_source_path[0] = '\0';
@@ -374,8 +376,9 @@ void draw(App *app, AppState *st) {
     }
     UIWidget *inbox_btn = ui_button(app, "decisions_toggle", "%s", inbox_label);
     ui_tooltip(app, inbox_btn,
-               "Toggle Agent Decision & Assumption Inbox (Ctrl+D)\n%d pending · %d redirected · %d locked",
-               v->decision_pending_count, v->decision_rejected_count, v->decision_locked_count);
+               "Toggle Agent Decision & Assumption Inbox (Ctrl+D)\n%d pending · %d redir · %d explain · %d locked",
+               v->decision_pending_count, v->decision_rejected_count,
+               v->decision_explain_count, v->decision_locked_count);
     int toggle_inbox = action(app, inbox_btn, narrow_tb ? 72 : 84, decisions_open, st->modal);
     UIWidget *src_btn = ui_button(app,"source_toggle",
                                   narrow_tb ? (st->show_source ? "Src: On" : "Src")

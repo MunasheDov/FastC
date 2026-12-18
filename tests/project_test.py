@@ -688,6 +688,33 @@ with tempfile.TemporaryDirectory() as tmp:
                     dec_after_r = cmd('project decisions')
                     assert 'rejected=1' in dec_after_r and 'Make growable' in dec_after_r, dec_after_r
 
+                    # Explain ('e') marks the remaining pending card as an agent question.
+                    cmd('input key e')
+                    cmd('step 2')
+                    redir_reply = cmd('project redirects')
+                    assert 'redirects=1 explain=1 locked=1' in redir_reply, redir_reply
+                    assert 'REDIRECT ' in redir_reply and 'EXPLAIN ' in redir_reply, redir_reply
+
+                    # Standalone CLI `./bin/fastc redirects <repo> --check` reads persisted feedback & contracts.
+                    cli_res = subprocess.run(['./bin/fastc', 'redirects', str(git_root), '--check'],
+                                             env=dict(os.environ, XDG_STATE_HOME=tmp + '/state'),
+                                             capture_output=True, text=True)
+                    assert cli_res.returncode == 1, (cli_res.returncode, cli_res.stdout)
+                    assert '## Redirects' in cli_res.stdout and 'Make growable' in cli_res.stdout, cli_res.stdout
+                    assert '## Explain' in cli_res.stdout and '## Locked Contracts' in cli_res.stdout, cli_res.stdout
+
+                    # Switch filter to All, select all visible via Ctrl+A, and bulk-reset then bulk-accept via Space/A.
+                    cmd(f'input click-widget {filt_key}')
+                    cmd('step 1')
+                    cmd(f'input click-widget {filt_key}:All')
+                    cmd('step 1')
+                    chord('a')
+                    cmd('step 1')
+                    assert int(state_fields()['decision_sel_mask']) > 0, state_fields()
+                    cmd('input key esc')
+                    cmd('step 1')
+                    assert state_fields()['decision_sel_mask'] == '0', state_fields()
+
                     cmd('project decision-checkpoint')
                     cmd('step 1')
                     dec_cp = cmd('project decisions')
@@ -698,7 +725,7 @@ with tempfile.TemporaryDirectory() as tmp:
                     cmd('project decision-sync')
                     cmd('step 2')
                     dec_reloaded = cmd('project decisions')
-                    assert 'accepted=1' in dec_reloaded and 'locked=1' in dec_reloaded and 'rejected=1' in dec_reloaded, dec_reloaded
+                    assert 'accepted=1' in dec_reloaded and 'locked=1' in dec_reloaded and 'rejected=1' in dec_reloaded and 'explain=1' in dec_reloaded, dec_reloaded
                     assert 'checkpoint=none' not in dec_reloaded, dec_reloaded
 
                     # Exercise two-phase SPMD background metric scan (>32 uncached files).

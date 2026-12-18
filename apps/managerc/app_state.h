@@ -93,8 +93,11 @@ typedef struct {
     int32 decision_scope_synced;
     int32 decision_copied_flash;
     int32 pending_source_line;
-    int32 decision_pad;
+    int32 decision_anchor;
+    int32 decision_edit_mode;
+    int32 decision_pad2;
     uint64 decision_edit_fp;
+    uint64 decision_sel_mask;
     uint8 decision_note[128];
     uint8 pending_source_path[128];
 } AppState;
