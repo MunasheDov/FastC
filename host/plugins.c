@@ -2,6 +2,8 @@
 #include "plugins.h"
 #include "modules.h"
 #include "marshal.h"
+#include "fastc.h"
+#include "project_view.h"
 
 #include <ctype.h>
 #include <dlfcn.h>
@@ -14,6 +16,7 @@ typedef void (*AuxSetupFn)(void *state, const HostAPI *host);
 typedef void (*AuxReloadFn)(void *state, const HostAPI *host);
 typedef void (*AuxTickFn)(void *state, const HostAPI *host);
 typedef void (*AuxCommandFn)(void *state, const HostAPI *host, const char *command);
+typedef void (*AuxDrawPaneFn)(void *state, App *app, int x, int y, int w, int h, int hovered, int locked);
 typedef void (*AuxBoundRegFn)(void *p, uintptr_t size);
 
 typedef struct {
@@ -37,6 +40,7 @@ typedef struct {
     AuxReloadFn reload_fn;
     AuxTickFn tick_fn;
     AuxCommandFn command_fn;
+    AuxDrawPaneFn draw_pane_fn;
     int outbox_head;
     int outbox_count;
     char outbox[FASTC_PLUGIN_OUTBOX_CAP][FASTC_PLUGIN_MSG_MAX];
@@ -138,7 +142,15 @@ static void release_aux_module(void *handle, int fd) {
 static void register_aux_bounds(const AuxPluginSlot *slot, const HostAPI *host) {
     if (!slot || !slot->bound_reg) return;
     if (slot->state && slot->state_size > 0) slot->bound_reg(slot->state, slot->state_size);
-    if (host) slot->bound_reg((void *)host, sizeof(*host));
+    if (host) {
+        slot->bound_reg((void *)host, sizeof(*host));
+        if (host->project) {
+            slot->bound_reg((void *)host->project, sizeof(*host->project));
+            if (host->project->view) {
+                slot->bound_reg((void *)host->project->view, sizeof(*host->project->view));
+            }
+        }
+    }
 }
 
 static AuxPluginSlot *find_slot_by_name(const char *name) {
@@ -228,6 +240,7 @@ int plugins_activate_slot(int slot_id, const char *name, const char *dir, int fd
     AuxReloadFn reload_fn   = (AuxReloadFn)dlsym(handle, "plugin_on_reload");
     AuxTickFn tick_fn       = (AuxTickFn)dlsym(handle, "plugin_tick");
     AuxCommandFn command_fn = (AuxCommandFn)dlsym(handle, "plugin_command");
+    AuxDrawPaneFn draw_fn   = (AuxDrawPaneFn)dlsym(handle, "plugin_draw_pane");
 
     void *old_handle = slot->handle;
     int old_fd = slot->module_fd;
@@ -254,6 +267,7 @@ int plugins_activate_slot(int slot_id, const char *name, const char *dir, int fd
     slot->reload_fn = reload_fn;
     slot->tick_fn = tick_fn;
     slot->command_fn = command_fn;
+    slot->draw_pane_fn = draw_fn;
     module_bounds(handle, &slot->mod_load, &slot->mod_lo, &slot->mod_hi);
     if (!was_active) {
         slot->outbox_head = 0;
@@ -275,6 +289,18 @@ int plugins_activate_slot(int slot_id, const char *name, const char *dir, int fd
     if (out_gen) *out_gen = slot->generation;
     if (out_state_bytes) *out_state_bytes = bytes;
     if (out_migrated) *out_migrated = migrated;
+    return 1;
+}
+
+int plugins_unload_slot(int slot_id) {
+    if (slot_id < 1 || slot_id > FASTC_AUX_PLUGINS_MAX) return 0;
+    AuxPluginSlot *slot = &aux_slots[slot_id - 1];
+    if (!slot->active) return 0;
+    release_aux_module(slot->handle, slot->module_fd);
+    free(slot->state);
+    free(slot->state_schema);
+    memset(slot, 0, sizeof *slot);
+    slot->module_fd = -1;
     return 1;
 }
 
@@ -336,6 +362,7 @@ void plugins_format_list(FILE *out) {
         if (slot->reload_fn) { if (acaps[0]) strcat(acaps, ","); strcat(acaps, "on_reload"); }
         if (slot->tick_fn) { if (acaps[0]) strcat(acaps, ","); strcat(acaps, "tick"); }
         if (slot->command_fn) { if (acaps[0]) strcat(acaps, ","); strcat(acaps, "command"); }
+        if (slot->draw_pane_fn) { if (acaps[0]) strcat(acaps, ","); strcat(acaps, "draw_pane"); }
         if (slot->bounds) { if (acaps[0]) strcat(acaps, ","); strcat(acaps, "bounds"); }
         fprintf(out, "PLUGIN slot=%d name=%s abi=%d gen=%d state_bytes=%zu bounds=%d caps=%s app=%s\n",
                 slot->slot, slot->name, FASTC_MODULE_ABI, slot->generation,
@@ -395,5 +422,28 @@ S32 plugins_api_poll_outbox(const char *name, char *dst, U64 cap) {
     snprintf(dst, (size_t)cap, "%s", slot->outbox[slot->outbox_head]);
     slot->outbox_head = (slot->outbox_head + 1) % FASTC_PLUGIN_OUTBOX_CAP;
     slot->outbox_count--;
+    return 1;
+}
+
+S32 plugins_api_info(S32 index, char *name_dst, U64 name_cap, S32 *out_has_draw) {
+    if (name_dst && name_cap > 0) name_dst[0] = '\0';
+    if (out_has_draw) *out_has_draw = 0;
+    if (index < 0 || index >= FASTC_AUX_PLUGINS_MAX) return 0;
+    const AuxPluginSlot *slot = &aux_slots[index];
+    if (!slot->active) return 0;
+    if (name_dst && name_cap > 0) {
+        snprintf(name_dst, (size_t)name_cap, "%s", slot->name);
+    }
+    if (out_has_draw) *out_has_draw = slot->draw_pane_fn != NULL;
+    return 1;
+}
+
+S32 plugins_api_draw_pane(const char *name, void *app_ptr, S32 x, S32 y, S32 w, S32 h, S32 hovered, S32 locked) {
+    AuxPluginSlot *slot = find_slot_by_name(name);
+    if (!slot || !slot->draw_pane_fn || !app_ptr) return 0;
+    App *app = (App *)app_ptr;
+    register_aux_bounds(slot, aux_active_host);
+    if (slot->bound_reg) slot->bound_reg(app, sizeof(*app));
+    slot->draw_pane_fn(slot->state, app, x, y, w, h, hovered, locked);
     return 1;
 }

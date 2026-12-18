@@ -213,6 +213,8 @@ void jit_host_init_host_api(void) {
     g_rt.host_api.plugin_send    = plugins_api_send;
     g_rt.host_api.plugin_publish = plugins_api_publish;
     g_rt.host_api.plugin_poll_outbox = plugins_api_poll_outbox;
+    g_rt.host_api.plugin_info    = plugins_api_info;
+    g_rt.host_api.plugin_draw_pane = plugins_api_draw_pane;
 #endif
     audio_init();
 }

@@ -1175,7 +1175,9 @@ int cmd_execute_line(char *cmd_line, FILE *reply, FrameInput *in_template, Input
             fprintf(reply, "ERR screenshot_failed path=%s%s\n", out_path,
                     g_rt.headless ? " reason=headless_no_gl" : "");
         }
-    } else if (strncmp(cmd_line, "reload plugin ", 14) == 0) {
+    } else if (strncmp(cmd_line, "reload plugin ", 14) == 0 ||
+               strncmp(cmd_line, "plugin load ", 12) == 0 ||
+               strncmp(cmd_line, "plugin unload ", 14) == 0) {
 #ifdef USE_LIBTCC_JIT
         if (!g_rt.split_mode) {
             fprintf(reply, "ERR reload_plugin_requires_split\n");

@@ -1028,6 +1028,22 @@ int guest_run(int ipc_fd, int crash_fd, const char *app_dir) {
                 ipc_send(ipc_fd, GMSG_REPLY, line, (uint32)strlen(line));
                 break;
             }
+            case GMSG_AUX_UNLOAD: {
+                char line[128];
+                if (!payload || len != sizeof(int32)) {
+                    snprintf(line, sizeof(line), "ERR invalid_aux_unload_msg\n");
+                } else {
+                    int32 slot = 0;
+                    memcpy(&slot, payload, sizeof(slot));
+                    if (plugins_unload_slot((int)slot)) {
+                        snprintf(line, sizeof(line), "OK unloaded slot=%d\n", (int)slot);
+                    } else {
+                        snprintf(line, sizeof(line), "ERR aux_slot_not_active slot=%d\n", (int)slot);
+                    }
+                }
+                ipc_send(ipc_fd, GMSG_REPLY, line, (uint32)strlen(line));
+                break;
+            }
             case GMSG_MODULE:
             case GMSG_PROBE_MODULE: {
                 int fd = module_receive(ipc_fd);
@@ -1884,8 +1900,10 @@ static int send_aux_plugin_slot(int sock, int slot, const PluginManifestEntry *e
 }
 
 static int load_manifest_plugins(int sock) {
+    memset(host_manifest, 0, sizeof host_manifest);
     host_manifest_count = plugins_parse_manifest(g_rt.app_dir, host_manifest, FASTC_AUX_PLUGINS_MAX);
     for (int index = 0; index < host_manifest_count; ++index) {
+        if (!host_manifest[index].name[0]) continue;
         char err[1024] = "";
         char reply[512] = "";
         if (send_aux_plugin_slot(sock, index + 1, &host_manifest[index], 0,
@@ -1895,6 +1913,18 @@ static int load_manifest_plugins(int sock) {
         }
     }
     return 0;
+}
+
+static int valid_dynamic_plugin_name(const char *name) {
+    if (!name || !*name || !strcmp(name, "app")) return 0;
+    size_t length = 0;
+    while (name[length]) {
+        unsigned char c = (unsigned char)name[length];
+        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+              (c >= '0' && c <= '9') || c == '_' || c == '-')) return 0;
+        if (++length >= 32) return 0;
+    }
+    return 1;
 }
 
 static int compile_app_module(char **schema, char *err, size_t cap) {
@@ -2275,8 +2305,11 @@ int host_supervisor_rpc(const char *packet, char *reply, size_t cap) {
             return 1;
         }
         int found = -1;
-        for (int index = 0; index < host_manifest_count; ++index) {
-            if (!strcmp(host_manifest[index].name, pname)) { found = index; break; }
+        for (int index = 0; index < FASTC_AUX_PLUGINS_MAX; ++index) {
+            if (host_manifest[index].name[0] && !strcmp(host_manifest[index].name, pname)) {
+                found = index;
+                break;
+            }
         }
         if (found < 0) {
             snprintf(reply, cap, "ERR unknown_plugin name=%s\n", pname);
@@ -2285,6 +2318,95 @@ int host_supervisor_rpc(const char *packet, char *reply, size_t cap) {
         if (send_aux_plugin_slot(g_rt.guest_ipc_fd, found + 1, &host_manifest[found], 1,
                                  reply, cap, err, sizeof err) < 0) {
             snprintf(reply, cap, "ERR plugin_reload_failed plugin=%s %s\n", pname, err);
+        }
+        return 1;
+    }
+    if (!strncmp(packet, "plugin load ", 12)) {
+        char pname[64] = "";
+        char raw_dir[512] = "";
+        if (sscanf(packet + 12, "%63s %511s", pname, raw_dir) != 2 || !valid_dynamic_plugin_name(pname)) {
+            snprintf(reply, cap, "ERR bad_args cmd=plugin_load usage=\"plugin load <name> <dir>\"\n");
+            return 1;
+        }
+        char resolved_dir[512];
+        if (raw_dir[0] == '/') {
+            snprintf(resolved_dir, sizeof resolved_dir, "%s", raw_dir);
+        } else {
+            char probe[1024];
+            snprintf(probe, sizeof probe, "%s/%s/app.c", g_rt.app_dir, raw_dir);
+            if (access(probe, R_OK) == 0) {
+                snprintf(resolved_dir, sizeof resolved_dir, "%s/%s", g_rt.app_dir, raw_dir);
+            } else {
+                snprintf(resolved_dir, sizeof resolved_dir, "%s", raw_dir);
+            }
+        }
+        int slot_index = -1;
+        int is_reload = 0;
+        for (int index = 0; index < FASTC_AUX_PLUGINS_MAX; ++index) {
+            if (host_manifest[index].name[0] && !strcmp(host_manifest[index].name, pname)) {
+                slot_index = index;
+                is_reload = 1;
+                break;
+            }
+        }
+        if (slot_index < 0) {
+            for (int index = 0; index < FASTC_AUX_PLUGINS_MAX; ++index) {
+                if (!host_manifest[index].name[0]) { slot_index = index; break; }
+            }
+        }
+        if (slot_index < 0) {
+            snprintf(reply, cap, "ERR no_free_plugin_slots max=%d\n", FASTC_AUX_PLUGINS_MAX);
+            return 1;
+        }
+        PluginManifestEntry candidate;
+        memset(&candidate, 0, sizeof candidate);
+        snprintf(candidate.name, sizeof candidate.name, "%s", pname);
+        snprintf(candidate.dir, sizeof candidate.dir, "%s", resolved_dir);
+        if (send_aux_plugin_slot(g_rt.guest_ipc_fd, slot_index + 1, &candidate, is_reload,
+                                 reply, cap, err, sizeof err) < 0) {
+            snprintf(reply, cap, "ERR plugin_load_failed plugin=%s %s\n", pname, err);
+            return 1;
+        }
+        host_manifest[slot_index] = candidate;
+        if (slot_index + 1 > host_manifest_count) host_manifest_count = slot_index + 1;
+        return 1;
+    }
+    if (!strncmp(packet, "plugin unload ", 14)) {
+        char pname[64] = "";
+        if (sscanf(packet + 14, "%63s", pname) != 1) {
+            snprintf(reply, cap, "ERR bad_args cmd=plugin_unload\n");
+            return 1;
+        }
+        int found = -1;
+        for (int index = 0; index < FASTC_AUX_PLUGINS_MAX; ++index) {
+            if (host_manifest[index].name[0] && !strcmp(host_manifest[index].name, pname)) {
+                found = index;
+                break;
+            }
+        }
+        if (found < 0) {
+            snprintf(reply, cap, "ERR unknown_plugin name=%s\n", pname);
+            return 1;
+        }
+        int32 slot_id = (int32)(found + 1);
+        if (ipc_send(g_rt.guest_ipc_fd, GMSG_AUX_UNLOAD, &slot_id, sizeof(slot_id)) < 0) {
+            snprintf(reply, cap, "ERR guest_unavailable\n");
+            return 1;
+        }
+        uint32 t = 0, l = 0;
+        unsigned char *pl = NULL;
+        if (ipc_recv_timeout(g_rt.guest_ipc_fd, &t, &pl, &l, 3000) < 0 || t != GMSG_REPLY || !pl) {
+            free(pl);
+            snprintf(reply, cap, "ERR guest_unavailable\n");
+            return 1;
+        }
+        size_t copy = l < cap - 1 ? l : cap - 1;
+        memcpy(reply, pl, copy);
+        reply[copy] = '\0';
+        int ok = strncmp((const char *)pl, "OK ", 3) == 0;
+        free(pl);
+        if (ok) {
+            memset(&host_manifest[found], 0, sizeof host_manifest[found]);
         }
         return 1;
     }

@@ -24,6 +24,7 @@ int  plugins_activate_slot(int slot, const char *name, const char *dir, int fd,
                            const char *schema, int is_reload, const HostAPI *host,
                            int *out_gen, size_t *out_state_bytes, int *out_migrated,
                            char *err, size_t cap);
+int  plugins_unload_slot(int slot);
 void plugins_tick_all(const HostAPI *host);
 void plugins_shutdown_all(void);
 void plugins_format_list(FILE *out);
@@ -35,5 +36,7 @@ S32 plugins_api_state_copy(const char *name, void *dst, U64 cap, U64 *out_size);
 S32 plugins_api_send(const char *name, const char *command);
 S32 plugins_api_publish(const char *sender_name, const char *message);
 S32 plugins_api_poll_outbox(const char *name, char *dst, U64 cap);
+S32 plugins_api_info(S32 index, char *name_dst, U64 name_cap, S32 *out_has_draw);
+S32 plugins_api_draw_pane(const char *name, void *app, S32 x, S32 y, S32 w, S32 h, S32 hovered, S32 locked);
 
 #endif /* FASTC_PLUGINS_H */
