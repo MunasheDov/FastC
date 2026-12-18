@@ -661,20 +661,14 @@ static void ctl_write_state_dump(OutBuf *out, const char *schema, const void *st
 
 /* ---- Core: Marshal state injection ---- */
 int cmd_execute_marshal(const unsigned char *data, usize len, OutBuf *reply) {
-    MarshalHandleHeader mh;
-    if (marshal_handle_create_static(&mh, (u8 *)data, len, MARSHAL_VL_VERIFY)) {
-        MarshalHandleHeader *to = marshal_parser_from_c_code(g_rt.state_schema, 0, TRUE);
-        void *cache = to ? marshal_transform_create(&mh, to, FALSE, TRUE) : NULL;
-        if (cache && marshal_transform(cache, &mh, to, NULL, (u8 *)g_rt.app_state)) {
-            g_rt.force_redraw = 1;
-            out_fmt(reply, "OK marshal_applied bytes=%lld\n", (i64)len);
-        } else {
-            out_fmt(reply, "ERR marshal_apply_failed\n");
-        }
-        if (cache) marshal_transform_destroy(cache);
-        if (to)    marshal_handle_free(to);
-    } else {
+    int rc = jit_marshal_unpack(g_rt.state_schema, data, len, g_rt.app_state, 0);
+    if (rc == 1) {
+        g_rt.force_redraw = 1;
+        out_fmt(reply, "OK marshal_applied bytes=%lld\n", (i64)len);
+    } else if (rc == 0) {
         out_fmt(reply, "ERR marshal_invalid_packet\n");
+    } else {
+        out_fmt(reply, "ERR marshal_apply_failed\n");
     }
     return 1;
 }

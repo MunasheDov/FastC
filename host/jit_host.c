@@ -785,6 +785,76 @@ int jit_migrate_state_marshal(const char *old_schema, const void *old_state,
     return ok;
 }
 
+static MarshalHandleHeader *marshal_transform_to_wire(const char *schema, const void *state) {
+    if (!schema || !state) return NULL;
+    MarshalHandleHeader *from = marshal_parser_from_c_code((char *)schema, 0, TRUE);
+    MarshalHandleHeader *to   = from ? marshal_parser_from_c_code((char *)schema, 0, FALSE) : NULL;
+    void *cache = (from && to) ? marshal_transform_create(from, to, TRUE, FALSE) : NULL;
+    int ok = cache && marshal_transform(cache, from, to, (u8 *)state, NULL);
+    if (cache) marshal_transform_destroy(cache);
+    if (from) marshal_handle_free(from);
+    if (!ok) {
+        if (to) marshal_handle_free(to);
+        return NULL;
+    }
+    return to;
+}
+
+usize jit_marshal_pack_into(const char *schema, const void *state, u8 *dst, usize cap) {
+    if (!dst || cap == 0) return 0;
+    MarshalHandleHeader *wire = marshal_transform_to_wire(schema, state);
+    if (!wire) return 0;
+    usize need = marshal_handle_write_buffer_size(wire);
+    if (need > 0 && need <= cap) marshal_handle_write_buffer(wire, dst);
+    else need = 0;
+    marshal_handle_free(wire);
+    return need;
+}
+
+int jit_marshal_pack_alloc(const char *schema, const void *state, usize max_bytes,
+                           u8 **out_blob, usize *out_len) {
+    if (out_blob) *out_blob = NULL;
+    if (out_len) *out_len = 0;
+    if (!out_blob || !out_len) return 0;
+    MarshalHandleHeader *wire = marshal_transform_to_wire(schema, state);
+    if (!wire) return 0;
+    usize need = marshal_handle_write_buffer_size(wire);
+    int ok = 0;
+    if (need > 0 && (max_bytes == 0 || need <= max_bytes)) {
+        u8 *buf = (u8 *)os_mem_alloc(need);
+        if (buf) {
+            marshal_handle_write_buffer(wire, buf);
+            *out_blob = buf;
+            *out_len = need;
+            ok = 1;
+        }
+    }
+    marshal_handle_free(wire);
+    return ok;
+}
+
+int jit_marshal_unpack(const char *schema, const void *blob, usize blob_len,
+                       void *out_state, int require_nonempty_struct) {
+    if (!blob || blob_len == 0) return 0;
+    MarshalHandleHeader mh;
+    if (!marshal_handle_create_static(&mh, (u8 *)blob, blob_len, MARSHAL_VL_VERIFY)) return 0;
+    if (require_nonempty_struct) {
+        usize struct_off = 0, struct_bytes = 0;
+        if (!marshal_struct_iterator(&mh, &struct_off, NULL, NULL, &struct_bytes, NULL, NULL, NULL) ||
+            struct_bytes == 0) {
+            return 0;
+        }
+    }
+    if (!out_state) return 1;
+    if (!schema) return -1;
+    MarshalHandleHeader *to = marshal_parser_from_c_code((char *)schema, 0, TRUE);
+    void *cache = to ? marshal_transform_create(&mh, to, FALSE, TRUE) : NULL;
+    int ok = cache && marshal_transform(cache, &mh, to, NULL, (u8 *)out_state);
+    if (cache) marshal_transform_destroy(cache);
+    if (to) marshal_handle_free(to);
+    return ok ? 1 : -1;
+}
+
 /* Publish the comms-readable status snapshot. Called by the frame loop;
    the MCP reader thread answers status/ping from these atomics even when
    the loop is wedged inside app_step. */

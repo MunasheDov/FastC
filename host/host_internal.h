@@ -274,6 +274,11 @@ int   jit_validate_app_contract(char *err, usize ecap);
 int   jit_migrate_state_marshal(const char *old_schema, const void *old_state,
                                 const char *new_schema, void *new_state, u64 new_size,
                                 double *out_ms);
+usize jit_marshal_pack_into(const char *schema, const void *state, u8 *dst, usize cap);
+int   jit_marshal_pack_alloc(const char *schema, const void *state, usize max_bytes,
+                             u8 **out_blob, usize *out_len);
+int   jit_marshal_unpack(const char *schema, const void *blob, usize blob_len,
+                         void *out_state, int require_nonempty_struct);
 void  jit_start_bg_clang(int gen);
 void  jit_populate_compile_error(int failed_gen, int kept_gen, const char *err_text);
 void  jit_load_source_snippet(CrashOverlay *ov, const char *file, int target_line);

@@ -1,7 +1,7 @@
 #include "project_store.h"
+#include "host_internal.h"
 #include "os.h"
 #include "scratch.h"
-#include "marshal.h"
 
 typedef struct {
     char root[1024];
@@ -32,19 +32,7 @@ static void hashed_filename(const char *root, const char *prefix, const char *su
 }
 
 static usize encode(Project *project, u8 blob[4096]) {
-    MarshalHandleHeader *mem = marshal_parser_from_c_code(schema, 0, TRUE);
-    MarshalHandleHeader *wire = marshal_parser_from_c_code(schema, 0, FALSE);
-    void *cache = mem && wire ? marshal_transform_create(mem, wire, TRUE, FALSE) : NULL;
-    usize size = 0;
-    if (cache && marshal_transform(cache, mem, wire, (u8 *)project, NULL)) {
-        size = marshal_handle_write_buffer_size(wire);
-        if (size <= 4096) marshal_handle_write_buffer(wire, blob);
-        else size = 0;
-    }
-    if (cache) marshal_transform_destroy(cache);
-    if (wire) marshal_handle_free(wire);
-    if (mem) marshal_handle_free(mem);
-    return size;
+    return jit_marshal_pack_into(schema, project, blob, 4096);
 }
 
 static int canonical(const char *root, char out[1024]) {
@@ -124,17 +112,9 @@ static int read_project_path(const char *dir, const char *name, Project *project
     }
     Project empty = {0};
     usize size = encode(&empty, expected);
-    MarshalHandleHeader handle;
-    if (size != read_len || !MemoryMatch(expected, blob, size - sizeof(Project)) ||
-        !marshal_handle_create_static(&handle, blob, size, MARSHAL_VL_VERIFY)) {
-        scratch_end(sc);
-        return 0;
-    }
-    MarshalHandleHeader *mem = marshal_parser_from_c_code(schema, 0, TRUE);
-    void *cache = mem ? marshal_transform_create(&handle, mem, FALSE, TRUE) : NULL;
-    int ok = cache && marshal_transform(cache, &handle, mem, NULL, (u8 *)project);
-    if (cache) marshal_transform_destroy(cache);
-    if (mem) marshal_handle_free(mem);
+    int ok = (size == read_len &&
+              MemoryMatch(expected, blob, size - sizeof(Project)) &&
+              jit_marshal_unpack(schema, blob, size, project, 0) == 1);
     scratch_end(sc);
     if (!ok) return 0;
     if (project->root[1023] || project->selected[1023] || project->root[0] != '/') return 0;

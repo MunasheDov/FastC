@@ -978,19 +978,8 @@ static void guest_handle_restore(int ipc_fd, u32 type, const unsigned char *payl
     if (payload && state_len > 0) {
         Scratch sc = scratch_begin(NULL, 0);
         void *staged_primary = scratch_push_zero(sc.arena, (usize)g_rt.app_state_sz, 16);
-        int primary_ok = 0;
-        if (staged_primary) {
-            MarshalHandleHeader mh;
-            if (marshal_handle_create_static(&mh, (void *)state_payload, state_len, MARSHAL_VL_VERIFY)) {
-                MarshalHandleHeader *to = marshal_parser_from_c_code(g_rt.state_schema, 0, TRUE);
-                void *cache = to ? marshal_transform_create(&mh, to, FALSE, TRUE) : NULL;
-                if (cache && marshal_transform(cache, &mh, to, NULL, (u8 *)staged_primary)) {
-                    primary_ok = 1;
-                }
-                if (cache) marshal_transform_destroy(cache);
-                if (to) marshal_handle_free(to);
-            }
-        }
+        int primary_ok = staged_primary &&
+                         jit_marshal_unpack(g_rt.state_schema, state_payload, state_len, staged_primary, 0) == 1;
         int aux_ok = 1;
 #ifdef USE_LIBTCC_JIT
         AuxPluginStagedRestore staged_aux;
@@ -1037,55 +1026,49 @@ static void guest_handle_restore(int ipc_fd, u32 type, const unsigned char *payl
 }
 
 static void guest_handle_snapshot(int ipc_fd) {
-    MarshalHandleHeader *from = marshal_parser_from_c_code(g_rt.state_schema, 0, TRUE);
-    MarshalHandleHeader *to = from ? marshal_parser_from_c_code(g_rt.state_schema, 0, FALSE) : NULL;
+    u8 *primary_buf = NULL;
+    usize need = 0;
     int ok = 0;
-    if (from && to) {
-        void *cache = marshal_transform_create(from, to, TRUE, FALSE);
-        if (cache && marshal_transform(cache, from, to, (u8 *)g_rt.app_state, NULL)) {
-            usize need = marshal_handle_write_buffer_size(to);
-            u8 *aux_buf = NULL;
-            u32 aux_len = 0, aux_count = 0;
-            int aux_ok = 1;
+    if (jit_marshal_pack_alloc(g_rt.state_schema, g_rt.app_state, GMSG_MAX_PAYLOAD, &primary_buf, &need)) {
+        u8 *aux_buf = NULL;
+        u32 aux_len = 0, aux_count = 0;
+        int aux_ok = 1;
 #ifdef USE_LIBTCC_JIT
-            aux_ok = plugins_serialize_states(&aux_buf, &aux_len, &aux_count);
+        aux_ok = plugins_serialize_states(&aux_buf, &aux_len, &aux_count);
 #endif
-            Scratch sc = scratch_begin(NULL, 0);
-            usize total = sizeof(GuestSnapshotHeader) + need + (usize)aux_len;
-            unsigned char *blob = (aux_ok && need > 0 && total <= GMSG_MAX_PAYLOAD)
-                                  ? scratch_push_array(sc.arena, unsigned char, total) : NULL;
-            GuestShared *sh = (GuestShared *)g_rt.crash_report;
-            usize n = undo_save(&g_rt.app, NULL, 0);
-            if (blob && n <= sizeof(sh->undo) &&
-                (!n || undo_save(&g_rt.app, sh->undo, n) == n)) {
-                sh->undo_bytes = n;
-                GuestSnapshotHeader snapshot;
-                MemoryZero(&snapshot, sizeof(snapshot));
-                snapshot.magic = GUEST_SNAPSHOT_MAGIC;
-                snapshot.version = GUEST_SNAPSHOT_VERSION;
-                snapshot.committed_tick = g_rt.committed_tick;
-                snapshot.has_prev_input = g_rt.has_prev_input;
-                snapshot.app_state_len = (u32)need;
-                snapshot.aux_plugin_count = aux_count;
-                snapshot.aux_section_len = aux_len;
-                snapshot.prev_input = g_rt.prev_input;
-                snapshot.settings = g_rt.committed_settings;
-                fastc_ui_state_save(&g_rt.app, &snapshot.ui);
-                MemoryCopy(blob, &snapshot, sizeof(snapshot));
-                marshal_handle_write_buffer(to, blob + sizeof(snapshot));
-                if (aux_len > 0 && aux_buf) {
-                    MemoryCopy(blob + sizeof(snapshot) + need, aux_buf, aux_len);
-                }
-                ipc_send(ipc_fd, GMSG_STATE_BLOB, blob, (u32)total);
-                ok = 1;
+        Scratch sc = scratch_begin(NULL, 0);
+        usize total = sizeof(GuestSnapshotHeader) + need + (usize)aux_len;
+        unsigned char *blob = (aux_ok && total <= GMSG_MAX_PAYLOAD)
+                              ? scratch_push_array(sc.arena, unsigned char, total) : NULL;
+        GuestShared *sh = (GuestShared *)g_rt.crash_report;
+        usize n = undo_save(&g_rt.app, NULL, 0);
+        if (blob && n <= sizeof(sh->undo) &&
+            (!n || undo_save(&g_rt.app, sh->undo, n) == n)) {
+            sh->undo_bytes = n;
+            GuestSnapshotHeader snapshot;
+            MemoryZero(&snapshot, sizeof(snapshot));
+            snapshot.magic = GUEST_SNAPSHOT_MAGIC;
+            snapshot.version = GUEST_SNAPSHOT_VERSION;
+            snapshot.committed_tick = g_rt.committed_tick;
+            snapshot.has_prev_input = g_rt.has_prev_input;
+            snapshot.app_state_len = (u32)need;
+            snapshot.aux_plugin_count = aux_count;
+            snapshot.aux_section_len = aux_len;
+            snapshot.prev_input = g_rt.prev_input;
+            snapshot.settings = g_rt.committed_settings;
+            fastc_ui_state_save(&g_rt.app, &snapshot.ui);
+            MemoryCopy(blob, &snapshot, sizeof(snapshot));
+            MemoryCopy(blob + sizeof(snapshot), primary_buf, need);
+            if (aux_len > 0 && aux_buf) {
+                MemoryCopy(blob + sizeof(snapshot) + need, aux_buf, aux_len);
             }
-            os_mem_free(aux_buf);
-            scratch_end(sc);
+            ipc_send(ipc_fd, GMSG_STATE_BLOB, blob, (u32)total);
+            ok = 1;
         }
-        if (cache) marshal_transform_destroy(cache);
+        os_mem_free(aux_buf);
+        scratch_end(sc);
+        os_mem_free(primary_buf);
     }
-    if (from) marshal_handle_free(from);
-    if (to) marshal_handle_free(to);
     if (!ok) ipc_send(ipc_fd, GMSG_STATE_BLOB, NULL, 0);
 }
 

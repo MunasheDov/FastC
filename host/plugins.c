@@ -368,14 +368,12 @@ int plugins_serialize_states(u8 **out_buf, u32 *out_len, u32 *out_count) {
         const AuxPluginSlot *slot = &aux_slots[index];
         if (!slot->active || !slot->state || !slot->state_schema || !slot->name[0]) continue;
 
-        MarshalHandleHeader *from = marshal_parser_from_c_code(slot->state_schema, 0, TRUE);
-        MarshalHandleHeader *to = from ? marshal_parser_from_c_code(slot->state_schema, 0, FALSE) : NULL;
-        void *cache = (from && to) ? marshal_transform_create(from, to, TRUE, FALSE) : NULL;
-        int ok = cache && marshal_transform(cache, from, to, (u8 *)slot->state, NULL);
+        u8 *packed = NULL;
+        usize need = 0;
+        int ok = jit_marshal_pack_alloc(slot->state_schema, slot->state, GMSG_MAX_PAYLOAD, &packed, &need);
         if (ok) {
-            usize need = marshal_handle_write_buffer_size(to);
             usize entry_bytes = sizeof(AuxPluginStateEntryHeader) + need;
-            if (need == 0 || need > GMSG_MAX_PAYLOAD || entry_bytes > GMSG_MAX_PAYLOAD - used) {
+            if (entry_bytes > GMSG_MAX_PAYLOAD - used) {
                 ok = 0;
             } else {
                 if (used + entry_bytes > cap) {
@@ -383,9 +381,8 @@ int plugins_serialize_states(u8 **out_buf, u32 *out_len, u32 *out_count) {
                     while (next_cap < used + entry_bytes) next_cap *= 2;
                     if (next_cap > GMSG_MAX_PAYLOAD) next_cap = used + entry_bytes;
                     u8 *nb = (u8 *)os_mem_realloc(buf, next_cap);
-                    if (!nb) {
-                        ok = 0;
-                    } else {
+                    if (!nb) ok = 0;
+                    else {
                         buf = nb;
                         cap = next_cap;
                     }
@@ -395,17 +392,14 @@ int plugins_serialize_states(u8 **out_buf, u32 *out_len, u32 *out_count) {
                     MemoryZero(&hdr, sizeof(hdr));
                     s8_copy_z(s8_from_cstr(slot->name), hdr.name, sizeof(hdr.name));
                     hdr.data_len = (u32)need;
-                    hdr.reserved = 0;
                     MemoryCopy(buf + used, &hdr, sizeof(hdr));
-                    marshal_handle_write_buffer(to, buf + used + sizeof(hdr));
+                    MemoryCopy(buf + used + sizeof(hdr), packed, need);
                     used += entry_bytes;
                     count++;
                 }
             }
         }
-        if (cache) marshal_transform_destroy(cache);
-        if (from) marshal_handle_free(from);
-        if (to) marshal_handle_free(to);
+        os_mem_free(packed);
         if (!ok) {
             os_mem_free(buf);
             return 0;
@@ -459,33 +453,20 @@ int plugins_stage_restore_states(const u8 *data, u32 data_len, u32 count,
         const u8 *blob = data + off;
         off += hdr.data_len;
 
-        MarshalHandleHeader mh;
-        if (!marshal_handle_create_static(&mh, (u8 *)blob, hdr.data_len, MARSHAL_VL_VERIFY)) {
-            goto fail;
-        }
-        usize struct_off = 0, struct_bytes = 0;
-        if (!marshal_struct_iterator(&mh, &struct_off, NULL, NULL, &struct_bytes, NULL, NULL, NULL) ||
-            struct_bytes == 0) {
-            goto fail;
-        }
-
         AuxPluginSlot *slot = find_slot_by_name(hdr.name);
         if (slot && slot->state && slot->state_schema &&
             slot->slot >= 1 && slot->slot <= FASTC_AUX_PLUGINS_MAX) {
             int idx = slot->slot - 1;
             void *buf = os_mem_calloc(1, slot->state_size);
             if (!buf) goto fail;
-            MarshalHandleHeader *to = marshal_parser_from_c_code(slot->state_schema, 0, TRUE);
-            void *cache = to ? marshal_transform_create(&mh, to, FALSE, TRUE) : NULL;
-            int ok = cache && marshal_transform(cache, &mh, to, NULL, (u8 *)buf);
-            if (cache) marshal_transform_destroy(cache);
-            if (to) marshal_handle_free(to);
-            if (!ok) {
+            if (jit_marshal_unpack(slot->state_schema, blob, hdr.data_len, buf, 1) != 1) {
                 os_mem_free(buf);
                 goto fail;
             }
             out_staged->states[idx] = buf;
             out_staged->sizes[idx] = slot->state_size;
+        } else if (jit_marshal_unpack(NULL, blob, hdr.data_len, NULL, 1) != 1) {
+            goto fail;
         }
     }
 
