@@ -74,75 +74,104 @@ enum {
 
 typedef struct {
     u64 revision;
-    const ProjectView *view;
+    const char *text;
     int length;
     int wrap;
     int line_count;
     int total_rows;
     int capped;
+    u32 lru_tick;
     int line_off[MaxLines + 1];
     int line_cols[MaxLines];
     u8  line_ascii[MaxLines];
     int line_prefix[MaxLines + 1];
 } SourceIndex;
 
-static SourceIndex g_src_idx;
+static SourceIndex g_src_slots[DOC_CACHE_SLOTS];
+static SourceIndex *g_src_cur = &g_src_slots[0];
+static u32 g_src_slot_clock;
 
-static void source_build_lines(const ProjectView *v) {
-    g_src_idx.line_count = fastc_index_lines(v->source, (i32)v->length,
-                                             g_src_idx.line_off, g_src_idx.line_cols,
-                                             g_src_idx.line_ascii, MaxLines, &g_src_idx.capped);
+static SourceIndex *source_acquire_slot(const char *src_text, int len, u64 rev) {
+    int match = -1;
+    for (int i = 0; i < DOC_CACHE_SLOTS; ++i) {
+        if (g_src_slots[i].text == src_text && g_src_slots[i].revision == rev && g_src_slots[i].length == len) {
+            match = i;
+            break;
+        }
+    }
+    if (match < 0) {
+        u32 best = 0xffffffffu;
+        match = 0;
+        for (int i = 0; i < DOC_CACHE_SLOTS; ++i) {
+            if (!g_src_slots[i].text) {
+                match = i;
+                break;
+            }
+            if (g_src_slots[i].lru_tick < best) {
+                best = g_src_slots[i].lru_tick;
+                match = i;
+            }
+        }
+    }
+    g_src_slots[match].lru_tick = ++g_src_slot_clock;
+    g_src_cur = &g_src_slots[match];
+    return g_src_cur;
 }
 
-static int source_index(const ProjectView *v, int columns) {
-    int len = (int)v->length;
-    int data_dirty = (g_src_idx.view != v || g_src_idx.revision != v->source_revision || g_src_idx.length != len);
+static void source_build_lines(SourceIndex *idx, const char *src_text, int len) {
+    idx->line_count = fastc_index_lines(src_text, (i32)len,
+                                        idx->line_off, idx->line_cols,
+                                        idx->line_ascii, MaxLines, &idx->capped);
+}
+
+static int source_index_buf(SourceIndex *idx, const char *src_text, int len, u64 rev, int columns) {
+    int data_dirty = (idx->text != src_text || idx->revision != rev || idx->length != len);
     if (data_dirty) {
-        g_src_idx.view = v;
-        g_src_idx.revision = v->source_revision;
-        g_src_idx.length = len;
-        g_src_idx.wrap = -1;
-        source_build_lines(v);
+        idx->text = src_text;
+        idx->revision = rev;
+        idx->length = len;
+        idx->wrap = -1;
+        source_build_lines(idx, src_text, len);
     }
-    if (g_src_idx.wrap != columns) {
-        g_src_idx.wrap = columns;
-        g_src_idx.total_rows = fastc_wrap_prefix(v->source, g_src_idx.line_off, g_src_idx.line_cols,
-                                                 g_src_idx.line_ascii, g_src_idx.line_count,
-                                                 columns, g_src_idx.line_prefix);
+    if (idx->wrap != columns) {
+        idx->wrap = columns;
+        idx->total_rows = fastc_wrap_prefix(src_text, idx->line_off, idx->line_cols,
+                                            idx->line_ascii, idx->line_count,
+                                            columns, idx->line_prefix);
     }
-    return g_src_idx.total_rows;
+    return idx->total_rows;
 }
 
-static SourceCursor source_seek(int row, int columns) {
-    const ProjectView *v = g_src_idx.view;
-    int len = g_src_idx.length;
-    int nlines = g_src_idx.line_count;
-    if (!v || nlines <= 0 || row <= 0)
-        return (SourceCursor){ v ? v->source : "", len, 1, 0, 0 };
-    if (row >= g_src_idx.total_rows)
-        return (SourceCursor){ v->source + len, 0, nlines + 1, 0, 0 };
+static SourceCursor source_seek_idx(const SourceIndex *idx, int row, int columns) {
+    const char *src = idx ? idx->text : NULL;
+    int len = idx ? idx->length : 0;
+    int nlines = idx ? idx->line_count : 0;
+    if (!src || nlines <= 0 || row <= 0)
+        return (SourceCursor){ src ? src : "", len, 1, 0, 0 };
+    if (row >= idx->total_rows)
+        return (SourceCursor){ src + len, 0, nlines + 1, 0, 0 };
     /* Binary search logical line whose visual row span contains `row`. */
     int lo = 0, hi = nlines - 1;
     while (lo < hi) {
         int mid = (lo + hi + 1) >> 1;
-        if (g_src_idx.line_prefix[mid] <= row) lo = mid;
+        if (idx->line_prefix[mid] <= row) lo = mid;
         else hi = mid - 1;
     }
-    int off = g_src_idx.line_off[lo];
-    SourceCursor s = { v->source + off, len - off, lo + 1, 0, 0 };
-    int skip = row - g_src_idx.line_prefix[lo];
+    int off = idx->line_off[lo];
+    SourceCursor s = { src + off, len - off, lo + 1, 0, 0 };
+    int skip = row - idx->line_prefix[lo];
     for (int i = 0; i < skip; ++i) source_row(&s, columns, 0, 0);
     return s;
 }
 
-static int source_line_for_row(int row) {
-    int nlines = g_src_idx.line_count;
+static int source_line_for_row(const SourceIndex *idx, int row) {
+    int nlines = idx ? idx->line_count : 0;
     if (nlines <= 0 || row <= 0) return 1;
-    if (row >= g_src_idx.total_rows) return nlines;
+    if (row >= idx->total_rows) return nlines;
     int lo = 0, hi = nlines - 1;
     while (lo < hi) {
         int mid = (lo + hi + 1) >> 1;
-        if (g_src_idx.line_prefix[mid] <= row) lo = mid;
+        if (idx->line_prefix[mid] <= row) lo = mid;
         else hi = mid - 1;
     }
     return lo + 1;
@@ -169,23 +198,23 @@ static void source_compute_geometry(int width, float cell, int digits,
     *out_columns = Clamp(1, (int)((float)usable_w / Max(4.0f, cell)), MaxCols);
 }
 
-static int source_row_for_byte(int byte_off, int columns) {
-    const ProjectView *v = g_src_idx.view;
-    int nlines = g_src_idx.line_count;
-    if (!v || nlines <= 0 || byte_off <= 0) return 0;
+static int source_row_for_byte(const SourceIndex *idx, int byte_off, int columns) {
+    const char *src = idx ? idx->text : NULL;
+    int nlines = idx ? idx->line_count : 0;
+    if (!src || nlines <= 0 || byte_off <= 0) return 0;
     int lo = 0, hi = nlines - 1;
     while (lo < hi) {
         int mid = (lo + hi + 1) >> 1;
-        if (g_src_idx.line_off[mid] <= byte_off) lo = mid;
+        if (idx->line_off[mid] <= byte_off) lo = mid;
         else hi = mid - 1;
     }
-    int off = g_src_idx.line_off[lo];
-    SourceCursor s = { v->source + off, g_src_idx.length - off, lo + 1, 0, 0 };
-    int row = g_src_idx.line_prefix[lo];
-    int limit = g_src_idx.line_prefix[lo + 1];
+    int off = idx->line_off[lo];
+    SourceCursor s = { src + off, idx->length - off, lo + 1, 0, 0 };
+    int row = idx->line_prefix[lo];
+    int limit = idx->line_prefix[lo + 1];
     while (row < limit) {
         source_row(&s, columns, 0, 0);
-        if (s.data > v->source + byte_off) break;
+        if (s.data > src + byte_off) break;
         ++row;
     }
     return row;
@@ -254,13 +283,14 @@ static int find_bar(App *app, AppState *st, const ProjectView *v, int width, int
         if (at + n > len || !MemoryMatch(v->source + at, q, (usize)n)) continue;
         st->anchor = at;
         st->caret = at+n;
-        return source_row_for_byte(at, columns);
+        return source_row_for_byte(g_src_cur, at, columns);
     }
     return -1;
 }
 
 typedef struct {
-    const ProjectView *view;
+    const SourceIndex *idx;
+    int is_active_doc;
     int len;
     int digits;
     int gutter;
@@ -281,7 +311,7 @@ static int g_src_last_digits[PANE_MAX];
 static void source_custom_draw(App *app, DrawRect bounds, void *data) {
     prof_begin("source_rows");
     const SourceDrawCtx *d = (const SourceDrawCtx *)data;
-    if (!d || !d->view || bounds.w <= 0 || bounds.h <= 0) {
+    if (!d || !d->idx || bounds.w <= 0 || bounds.h <= 0) {
         prof_end();
         return;
     }
@@ -304,7 +334,7 @@ static void source_custom_draw(App *app, DrawRect bounds, void *data) {
 
     /* Pass 1: selection highlight rects (if any selection exists). */
     if (d->lo < d->hi) {
-        SourceCursor sc = source_seek(d->first, d->columns);
+        SourceCursor sc = source_seek_idx(d->idx, d->first, d->columns);
         int map[MaxCols + 1];
         for (int i = 0; i < rows && d->first + i < d->total; ++i) {
             int cells = source_row(&sc, d->columns, 0, map);
@@ -323,7 +353,7 @@ static void source_custom_draw(App *app, DrawRect bounds, void *data) {
     }
 
     /* Pass 2: line numbers + syntax-colored spans (one shared clip, one mono font atlas). */
-    SourceCursor end = source_seek(d->first, d->columns);
+    SourceCursor end = source_seek_idx(d->idx, d->first, d->columns);
     int map[MaxCols + 1];
     char text[4 * MaxCols + 1];
     int bpos[MaxCols + 1];
@@ -346,7 +376,7 @@ static void source_custom_draw(App *app, DrawRect bounds, void *data) {
             u8 ch = (u8)text[bp];
             bpos[c + 1] = ch < 0x80 ? bp + 1 : modal_utf8_step(text, bp, 1);
         }
-        int ti = tok_find_index(d->len - map[0]);
+        int ti = d->is_active_doc ? tok_find_index(d->len - map[0]) : -1;
         int c = 0, spans = 0;
         while (c < cells) {
             int sel = (a < b && c >= a && c < b);
@@ -391,10 +421,37 @@ static PaneHeaderAction source(App *app, AppState *st, const ProjectAPI *api,
                                int width, int height, int hovered, int locked) {
     const ProjectView *v = api->view;
     PaneHeaderAction header_action = {0};
+
+    /* Resolve this pane's active tab document from the 4-slot LRU multi-doc cache
+     * (falling back cleanly to ProjectView's selected source). */
+    char pane_rel[256];
+    pane_rel[0] = '\0';
+    int at = (pane_index >= 0 && pane_index < PANE_MAX) ? st->pane_active_tab[pane_index] : -1;
+    if (at >= 0 && at < TAB_MAX && st->tab_pane[at] == pane_index) {
+        int tnode = tab_resolve_node(v, st, at);
+        if (tnode > 0 && tnode < v->tree_count && !v->tree[tnode].is_dir) {
+            tm_relpath(v, tnode, pane_rel, (i32)sizeof pane_rel);
+        }
+    }
+    const char *doc_path = pane_rel[0] ? pane_rel : v->selected;
+    const char *src_text = v->source;
     int len = v->selected[0] ? (int)v->length : 0;
+    u64 src_rev = v->source_revision;
+    int is_active_doc = (!pane_rel[0] || cstr_match(pane_rel, v->selected));
+    if (!is_active_doc) {
+        const DocCacheSlot *cached = doc_cache_find(pane_rel);
+        if (cached) {
+            src_text = cached->text;
+            len = (int)cached->length;
+            src_rev = cached->source_revision;
+        } else {
+            doc_cache_request_if_missing(api, pane_rel);
+        }
+    }
+
     tok_rebuild(v);
-    if (st->tok_revision != v->source_revision || !len) {
-        st->tok_revision = len ? v->source_revision : 0;
+    if (st->tok_revision != v->source_revision || !v->selected[0]) {
+        st->tok_revision = v->selected[0] ? v->source_revision : 0;
         st->tok_total    = g_tokens.stats.total;
         st->tok_keywords = g_tokens.stats.keywords;
         st->tok_idents   = g_tokens.stats.idents;
@@ -410,8 +467,9 @@ static PaneHeaderAction source(App *app, AppState *st, const ProjectAPI *api,
     int digits = Clamp(1, last_digits, 6);
     int gutter = 0, text_pad = SourceTextPad, columns = 1;
     source_compute_geometry(width, cell, digits, &gutter, &text_pad, &columns);
+    SourceIndex *sidx = source_acquire_slot(src_text, len, src_rev);
     prof_begin("source_index");
-    int total = len ? source_index(v, columns) : 0;
+    int total = len ? source_index_buf(sidx, src_text, len, src_rev, columns) : 0;
     prof_end();
     int viewport = Max(1, height - Header);
     int content_view = Max(1, viewport - SourceTopPad);
@@ -439,9 +497,11 @@ static PaneHeaderAction source(App *app, AppState *st, const ProjectAPI *api,
             if (btn_quiet(app, f_btn, 24, 0, locked || !can_fwd)) nav_step(app, st, api, +1);
         }
         UIWidget *file = len
-            ? ui_label(app, "file", " %s  \xc2\xb7  %d tok (%d kw, %d id, %d num, %d str, %d cmt, %d pp)",
-                       v->selected, st->tok_total, st->tok_keywords, st->tok_idents,
-                       st->tok_numbers, st->tok_strings, st->tok_comments, st->tok_preproc)
+            ? (is_active_doc
+                ? ui_label(app, "file", " %s  \xc2\xb7  %d tok (%d kw, %d id, %d num, %d str, %d cmt, %d pp)",
+                           doc_path, st->tok_total, st->tok_keywords, st->tok_idents,
+                           st->tok_numbers, st->tok_strings, st->tok_comments, st->tok_preproc)
+                : ui_label(app, "file", " %s  \xc2\xb7  %d lines", doc_path, sidx->line_count))
             : ui_label(app, "file", " Select a file to inspect");
         style(file, 0, 24, 6, CHROME_BG);
         file->flags &= ~(u32)UI_DRAW_BACKGROUND;
@@ -449,7 +509,7 @@ static PaneHeaderAction source(App *app, AppState *st, const ProjectAPI *api,
         file->color = len ? LIGHT_FG : MUTED_FG;
         if (len) {
             ui_tooltip(app, file, "%s\n%d lines  \xc2\xb7  %d tokens (%d kw, %d id, %d num, %d str, %d cmt, %d pp)",
-                       v->selected, g_src_idx.line_count, st->tok_total, st->tok_keywords,
+                       doc_path, sidx->line_count, st->tok_total, st->tok_keywords,
                        st->tok_idents, st->tok_numbers, st->tok_strings, st->tok_comments, st->tok_preproc);
         }
         header_action = pane_header_end(app, st, pane_index, width, locked, 0);
@@ -458,14 +518,14 @@ static PaneHeaderAction source(App *app, AppState *st, const ProjectAPI *api,
             pane_overflow_end(app, st, &ov, &header_action);
         }
     }
-    if (st->pending_source_line > 0 && len > 0 && *v->selected &&
-        (!st->pending_source_path[0] || str8_match(str8_cstring(v->selected), str8_cstring((const char *)st->pending_source_path)))) {
-        int target_line = Clamp(0, st->pending_source_line - 1, Max(0, g_src_idx.line_count - 1));
-        if (g_src_idx.line_count > 0) {
-            match = g_src_idx.line_prefix[target_line];
-            st->anchor = g_src_idx.line_off[target_line];
-            st->caret = g_src_idx.line_off[target_line + 1];
-            while (st->caret > st->anchor && (v->source[st->caret - 1] == '\n' || v->source[st->caret - 1] == '\r')) {
+    if (st->pending_source_line > 0 && len > 0 && *doc_path &&
+        (!st->pending_source_path[0] || str8_match(str8_cstring(doc_path), str8_cstring((const char *)st->pending_source_path)))) {
+        int target_line = Clamp(0, st->pending_source_line - 1, Max(0, sidx->line_count - 1));
+        if (sidx->line_count > 0) {
+            match = sidx->line_prefix[target_line];
+            st->anchor = sidx->line_off[target_line];
+            st->caret = sidx->line_off[target_line + 1];
+            while (st->caret > st->anchor && (src_text[st->caret - 1] == '\n' || src_text[st->caret - 1] == '\r')) {
                 st->caret--;
             }
         }
@@ -499,15 +559,15 @@ static PaneHeaderAction source(App *app, AppState *st, const ProjectAPI *api,
         int prev_digits = digits;
         int visible_rows = Max(1, (content_view + shift + Pitch - 1) / Pitch);
         int last_visible_row = Clamp(0, first + visible_rows - 1, Max(0, total - 1));
-        int max_visible_line = source_line_for_row(last_visible_row);
+        int max_visible_line = source_line_for_row(sidx, last_visible_row);
         int exact_digits = source_count_digits(max_visible_line);
         if (exact_digits != digits) {
             for (int pass = 0; pass < 2; ++pass) {
                 digits = exact_digits;
                 source_compute_geometry(width, cell, digits, &gutter, &text_pad, &columns);
-                total = source_index(v, columns);
+                total = source_index_buf(sidx, src_text, len, src_rev, columns);
                 if (match >= 0 && st->anchor >= 0 && st->anchor <= len) {
-                    int updated_match = source_row_for_byte(st->anchor, columns);
+                    int updated_match = source_row_for_byte(sidx, st->anchor, columns);
                     int centered_px = Max(0, updated_match - content_view / Pitch / 2) * Pitch;
                     st->source_offset = centered_px / Pitch;
                     st->source_px = (float)(centered_px % Pitch);
@@ -528,7 +588,7 @@ static PaneHeaderAction source(App *app, AppState *st, const ProjectAPI *api,
                 /* Prevent 2-cycle flicker when shrinking digits unwraps a larger line into view. */
                 visible_rows = Max(1, (content_view + shift + Pitch - 1) / Pitch);
                 last_visible_row = Clamp(0, first + visible_rows - 1, Max(0, total - 1));
-                int recheck_digits = source_count_digits(source_line_for_row(last_visible_row));
+                int recheck_digits = source_count_digits(source_line_for_row(sidx, last_visible_row));
                 if (recheck_digits <= digits) break;
                 exact_digits = recheck_digits;
             }
@@ -561,14 +621,14 @@ static PaneHeaderAction source(App *app, AppState *st, const ProjectAPI *api,
     int map[MaxCols+1];
     if (st->drag == SelectDrag && total) {
         int row = first + (Clamp(0, y, content_view - 1) + shift) / Pitch;
-        int at = len;
+        int byte_pos = len;
         if (row < total) {
-            SourceCursor hit = source_seek(row, columns);
+            SourceCursor hit = source_seek_idx(sidx, row, columns);
             int cells = source_row(&hit, columns, 0, map);
-            at -= map[Clamp(0, (int)((f32)x / cell + 0.5f), cells)];
+            byte_pos -= map[Clamp(0, (int)((f32)x / cell + 0.5f), cells)];
         }
-        if (mouse_button_went_down(&app->input, MOUSE_BUTTON_LEFT)) st->anchor = at;
-        st->caret = at;
+        if (mouse_button_went_down(&app->input, MOUSE_BUTTON_LEFT)) st->anchor = byte_pos;
+        st->caret = byte_pos;
     }
     if (!locked && st->source_focus && key_is_held(&app->input, KEY_CTRL)) {
         if (!st->finding && pressed(app, 'a')) {
@@ -580,13 +640,13 @@ static PaneHeaderAction source(App *app, AppState *st, const ProjectAPI *api,
     if (!locked && st->source_focus && key_is_held(&app->input, KEY_CTRL) && pressed(app, 'c') &&
         lo >= 0 && hi <= len && hi > lo && app->host->set_clipboard) {
         static char text[PROJECT_SOURCE_MAX+1];
-        MemoryMove(text, v->source + lo, (usize)(hi - lo));
+        MemoryMove(text, src_text + lo, (usize)(hi - lo));
         text[hi-lo] = 0;
         app->host->set_clipboard(text);
     }
     SourceDrawCtx draw_ctx = {
-        .view = v, .len = len, .digits = digits, .gutter = gutter, .text_pad = text_pad,
-        .columns = columns, .first = first, .total = total, .shift = shift,
+        .idx = sidx, .is_active_doc = is_active_doc, .len = len, .digits = digits, .gutter = gutter,
+        .text_pad = text_pad, .columns = columns, .first = first, .total = total, .shift = shift,
         .lo = lo, .hi = hi, .cell = cell,
     };
     ui_custom_draw(app, canvas, source_custom_draw, &draw_ctx, sizeof(draw_ctx));

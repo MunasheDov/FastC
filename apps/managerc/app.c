@@ -187,6 +187,9 @@ static void scrollbar(App *app, Thumb t) {
 }
 
 #include "views.h"
+#include "doc_cache.h"
+#include "view_uri.h"
+#include "miller_view.h"
 
 static void files(App *app, AppState *st, const ProjectAPI *api,
                   int pane_x, int pane_y, int width, int height,
@@ -197,7 +200,7 @@ static void files(App *app, AppState *st, const ProjectAPI *api,
     int root = 0, up = 0;
     if (include_pane_header) {
         int inline_splits = pane_show_inline_splits(st, pane_index, width);
-        int nav_needed = 48 + 4 + 36 + 4;
+        int nav_needed = 44 + 4 + 34 + 4 + 68 + 4;
         int show_nav = inline_splits && (pane_middle_budget(st, width, 0) >= nav_needed);
         int has_view_overflow = !show_nav;
         pane_header_begin(app, st, pane_index, width, locked);
@@ -208,6 +211,13 @@ static void files(App *app, AppState *st, const ProjectAPI *api,
             UIWidget *up_btn = ui_button(app, "up", "Up");
             up_btn->tooltip = dir.size ? "Go to parent directory" : "Already at project root";
             up = btn_quiet(app, up_btn, 34, 0, locked || !dir.size);
+            UIWidget *m_cb = ui_button(app, "files_miller", "Miller");
+            m_cb->tooltip = "Toggle Ranger-style 3-column Miller file browser (miller://)";
+            if (checkbox_btn(app, m_cb, 68, st->files_miller_mode, locked)) {
+                undo_push(app, &st->files_miller_mode, sizeof(st->files_miller_mode));
+                st->files_miller_mode = !st->files_miller_mode;
+                undo_commit(app);
+            }
         }
         UIWidget *cwd = ui_label(app, "dir", "/%s", v->directory);
         style(cwd, 0, 24, 6, CHROME_BG);
@@ -217,14 +227,33 @@ static void files(App *app, AppState *st, const ProjectAPI *api,
         ui_tooltip(app, cwd, "Current folder: /%s", v->directory);
         PaneHeaderAction act = pane_header_end(app, st, pane_index, width, locked, has_view_overflow);
         if (act.overflow_open) {
-            PaneOverflowMenu ov = pane_overflow_begin(app, st, pane_index, pane_x, pane_y, width, !show_nav ? 2 : 0);
+            PaneOverflowMenu ov = pane_overflow_begin(app, st, pane_index, pane_x, pane_y, width, !show_nav ? 3 : 0);
             if (!show_nav) {
                 if (pane_overflow_item(app, &ov, "ov_root", "Go to project root", 0, !dir.size)) root = 1;
                 if (pane_overflow_item(app, &ov, "ov_up", "Go to parent folder", 0, !dir.size)) up = 1;
+                if (pane_overflow_item(app, &ov, "ov_miller",
+                                       st->files_miller_mode ? "Mode: List view" : "Mode: Miller columns",
+                                       st->files_miller_mode, 0)) {
+                    undo_push(app, &st->files_miller_mode, sizeof(st->files_miller_mode));
+                    st->files_miller_mode = !st->files_miller_mode;
+                    undo_commit(app);
+                }
             }
             pane_overflow_end(app, st, &ov, &act);
         }
         if (out_action) *out_action = act;
+        if (st->files_miller_mode) {
+            if (root || (up && dir.size)) {
+                int end_pos = basename_at(dir) - 1;
+                String8 target = str8_lit(".");
+                if (!root && end_pos > 0) target = str8(dir.str, (u64)end_pos);
+                send_path(api, "cd ", target);
+                st->miller_col_cursor = 0;
+                st->pane_scroll[pane_index] = 0;
+            }
+            miller_view_body(app, st, api, pane_index, pane_x, pane_y, width, height, hovered, locked);
+            return;
+        }
     } else {
         band(app, "navigation", 32, 4);
         int compact_nav = width < 150;
@@ -330,6 +359,19 @@ static void files(App *app, AppState *st, const ProjectAPI *api,
     range->color = MUTED_FG;
 }
 
+enum {
+    MODAL_NONE = 0,
+    MODAL_OPEN_PROJECT = 1,
+    MODAL_QUICK_JUMP = 2,
+    MODAL_COMMAND_PALETTE = 3,
+    MODAL_CONFIRM = 4,
+};
+enum {
+    CONFIRM_ACTION_NONE = 0,
+    CONFIRM_ACTION_RESET_INI = 1,
+};
+static void confirm_modal_open(AppState *st, int action_id);
+
 #include "modal_input.h"
 #include "picker.h"
 #include "tokenize.h"
@@ -340,6 +382,7 @@ static void files(App *app, AppState *st, const ProjectAPI *api,
 #include "table_view.h"
 #include "decision_view.h"
 #include "palette.h"
+#include "confirm_modal.h"
 
 static void sync_tokens(AppState *st, const ProjectView *v) {
     int len = v->selected[0] ? (int)v->length : 0;
@@ -374,6 +417,10 @@ static void handle_project_open_result(App *app, AppState *st, const ProjectView
     st->decision_editing = 0;
     st->decision_sel_mask = 0;
     st->decision_scope_synced = 0;
+    st->decision_tx = 0;
+    st->decision_tx_seq = 0;
+    g_dec_tx_last_state = 0;
+    g_dec_tx_last_view = 0;
     st->pending_source_line = 0;
     st->pending_source_path[0] = '\0';
     g_dec_live_scope_sent = -1;
@@ -445,8 +492,14 @@ static void draw_top_toolbar_and_shortcuts(App *app, AppState *st, const Project
         if (toggle_src || (ctrl && !shift && key_went_down(&app->input, 'e'))) {
             manager_execute_command(app, st, api, CMD_TOGGLE_SOURCE, 0);
         }
+        if (ctrl && !shift && key_went_down(&app->input, 'b')) {
+            manager_execute_command(app, st, api, CMD_TOGGLE_FILE_RAIL, 0);
+        }
         if (ctrl && !shift && key_went_down(&app->input, 't')) {
             tab_open_default_in_pane(app, st, api, st->active_pane);
+        }
+        if (ctrl && shift && key_went_down(&app->input, 't')) {
+            tab_reopen_closed(app, st, api);
         }
         if (ctrl && !shift && key_went_down(&app->input, 'w')) {
             tab_close(app, st, api, st->active_pane, st->pane_active_tab[st->active_pane]);
@@ -480,8 +533,8 @@ static void handle_workspace_splits_and_focus(App *app, AppState *st, const Proj
                                               int *out_divider_hit, int *out_hit_split_node) {
     int inner_w = Max(1, width - 20);
     int maximum = Max(1, inner_w - Divider - 220), minimum = Min(120, maximum);
-    int split = Clamp(minimum, st->split ? st->split : Min(280, width / 4), maximum);
-    int remain = Max(1, inner_w - split - Divider);
+    int split = st->hide_file_rail ? 0 : Clamp(minimum, st->split ? st->split : Min(280, width / 4), maximum);
+    int remain = st->hide_file_rail ? inner_w : Max(1, inner_w - split - Divider);
 
     int down = mouse_button_went_down(&app->input, MOUSE_BUTTON_LEFT);
     int held = mouse_button_is_held(&app->input, MOUSE_BUTTON_LEFT);
@@ -492,8 +545,8 @@ static void handle_workspace_splits_and_focus(App *app, AppState *st, const Proj
         st->float_drag_pane = -1;
         st->float_drag_mode = 0;
     }
-    int div1_x = 10 + split;
-    int ws_x = div1_x + Divider;
+    int div1_x = st->hide_file_rail ? 10 : (10 + split);
+    int ws_x = st->hide_file_rail ? 10 : (div1_x + Divider);
     pane_compute_layout(st, ws_x, 47, remain, height);
     pane_clamp_floating(st, 10, 47, inner_w, height);
 
@@ -552,7 +605,7 @@ static void handle_workspace_splits_and_focus(App *app, AppState *st, const Proj
         }
     }
 
-    int divider = inside && !tiled_occluded && mx >= div1_x && mx < div1_x + Divider;
+    int divider = !st->hide_file_rail && inside && !tiled_occluded && mx >= div1_x && mx < div1_x + Divider;
     int hit_split_node = -1;
     if (!tiled_occluded) {
         for (int index = 0; index < g_workspace.split_count; ++index) {
@@ -949,6 +1002,8 @@ void draw(App *app, AppState *st) {
         }
     }
     handle_project_open_result(app, st, v);
+    doc_cache_sync_from_view(v);
+    decision_tx_sync(st, api);
     options_sync_from_view(app, st, v);
     treemap_preferences_hydrate(app, st, v);
 
@@ -990,16 +1045,18 @@ void draw(App *app, AppState *st) {
     body->gap = 0;
     if (workspace_locked) body->flags |= UI_DISABLED;
     ui_begin(app, body);
-    UIWidget *left = ui_column(app, "files");
-    style(left, split, 0, 0, PANEL_BG);
-    ui_begin(app, left);
-    int files_occluded = (!workspace_locked && !pointer_blocked && inside && pane_hit_floating(st, mx, my) >= 0);
-    files(app, st, api, 10, 47, split, height, inside && !files_occluded && mx >= 10 && mx < div1_x, workspace_locked, 0, -1, 0);
-    ui_end(app);
-    int div1_hot = divider || st->drag == SplitDrag;
-    UIWidget *div1 = ui_column(app, "divider");
-    style(div1, Divider, 0, 0, PANEL_BG);
-    ui_custom_draw(app, div1, splitter_draw, &div1_hot, sizeof(div1_hot));
+    if (!st->hide_file_rail) {
+        UIWidget *left = ui_column(app, "files");
+        style(left, split, 0, 0, PANEL_BG);
+        ui_begin(app, left);
+        int files_occluded = (!workspace_locked && !pointer_blocked && inside && pane_hit_floating(st, mx, my) >= 0);
+        files(app, st, api, 10, 47, split, height, inside && !files_occluded && mx >= 10 && mx < div1_x, workspace_locked, 0, -1, 0);
+        ui_end(app);
+        int div1_hot = divider || st->drag == SplitDrag;
+        UIWidget *div1 = ui_column(app, "divider");
+        style(div1, Divider, 0, 0, PANEL_BG);
+        ui_custom_draw(app, div1, splitter_draw, &div1_hot, sizeof(div1_hot));
+    }
 
     int any_plugin_redraw = 0;
     draw_pane_tree(app, st, api, primary_tm, hit_split_node,
@@ -1012,6 +1069,8 @@ void draw(App *app, AppState *st) {
     int palette_needs_settle = 0;
     if (st->modal == MODAL_OPEN_PROJECT) {
         dialog(app, st, api);
+    } else if (st->modal == MODAL_CONFIRM) {
+        confirm_modal_draw(app, st, api);
     } else if (st->modal == MODAL_QUICK_JUMP || st->modal == MODAL_COMMAND_PALETTE) {
         int prev_mouse_choice = g_palette.mouse_choice;
         palette_draw(app, st, api);

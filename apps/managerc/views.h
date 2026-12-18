@@ -204,6 +204,11 @@ static void pane_undo_push(App *app, AppState *state) {
     undo_push(app, state->pane_float_h, sizeof(state->pane_float_h));
     undo_push(app, state->pane_float_z, sizeof(state->pane_float_z));
     undo_push(app, &state->float_next_z, sizeof(state->float_next_z));
+    undo_push(app, &state->closed_tab_count, sizeof(state->closed_tab_count));
+    undo_push(app, state->closed_tab_hash, sizeof(state->closed_tab_hash));
+    undo_push(app, state->closed_tab_view, sizeof(state->closed_tab_view));
+    undo_push(app, state->closed_tab_node, sizeof(state->closed_tab_node));
+    undo_push(app, state->closed_tab_pane, sizeof(state->closed_tab_pane));
 }
 
 static int pane_collect_floating_sorted(const AppState *state, int out_panes[PANE_MAX]) {
@@ -1155,6 +1160,23 @@ static int tab_close(App *app, AppState *state, const ProjectAPI *api, int pane_
     int next_tab = was_active ? tabs[pos + 1 < count ? pos + 1 : pos - 1] : state->pane_active_tab[pane_index];
 
     pane_undo_push(app, state);
+    /* Push closed tab onto 8-deep closed-tab stack for Ctrl+Shift+T reopen. */
+    int cc = Clamp(0, state->closed_tab_count, 8);
+    if (cc >= 8) {
+        for (int k = 1; k < 8; ++k) {
+            state->closed_tab_hash[k - 1] = state->closed_tab_hash[k];
+            state->closed_tab_view[k - 1] = state->closed_tab_view[k];
+            state->closed_tab_node[k - 1] = state->closed_tab_node[k];
+            state->closed_tab_pane[k - 1] = state->closed_tab_pane[k];
+        }
+        cc = 7;
+    }
+    state->closed_tab_hash[cc] = state->tab_path_hash[tab_idx];
+    state->closed_tab_view[cc] = state->tab_view[tab_idx];
+    state->closed_tab_node[cc] = state->tab_node[tab_idx];
+    state->closed_tab_pane[cc] = pane_index;
+    state->closed_tab_count = cc + 1;
+
     state->tab_pane[tab_idx] = -1;
     state->tab_view[tab_idx] = 0;
     state->tab_node[tab_idx] = 0;
@@ -1171,6 +1193,58 @@ static int tab_close(App *app, AppState *state, const ProjectAPI *api, int pane_
     pane_sync_flags(state);
     undo_commit(app);
     if (was_active) tab_sync_active_to_host(app, state, api, pane_index, next_tab);
+    return 1;
+}
+
+static int tab_reopen_closed(App *app, AppState *state, const ProjectAPI *api) {
+    pane_ensure_init(state);
+    int cc = Clamp(0, state->closed_tab_count, 8);
+    if (cc <= 0) return 0;
+    int idx = cc - 1;
+    u64 hash = state->closed_tab_hash[idx];
+    int vk = state->closed_tab_view[idx];
+    int node = state->closed_tab_node[idx];
+    int target_pane = state->closed_tab_pane[idx];
+    if (target_pane < 0 || target_pane >= PANE_MAX || !pane_is_leaf_kind(state->pane_kind[target_pane])) {
+        target_pane = Clamp(0, state->active_pane, PANE_MAX - 1);
+    }
+    const ProjectView *v = api ? api->view : NULL;
+    char rel[512];
+    rel[0] = '\0';
+    if (v && node > 0 && node < v->tree_count) tm_relpath(v, node, rel, (i32)sizeof rel);
+    else if (v && hash != 0) {
+        for (int i = 1; i < v->tree_count; ++i) {
+            if (tm_relpath(v, i, rel, (i32)sizeof rel) > 0 && tm_hash_cstr(FNV1A_64_OFFSET, rel) == hash) {
+                node = i;
+                break;
+            }
+            rel[0] = '\0';
+        }
+    }
+    pane_undo_push(app, state);
+    state->closed_tab_count = idx;
+    int slot = tab_alloc_slot(state);
+    if (slot < 0) {
+        undo_commit(app);
+        return 0;
+    }
+    int max_views = Max(VIEW_KIND_COUNT, g_view_registry.total_views);
+    vk = Clamp(0, vk, max_views - 1);
+    state->tab_pane[slot] = target_pane;
+    state->tab_view[slot] = vk;
+    state->tab_node[slot] = Max(0, node);
+    state->tab_scroll[slot] = 0;
+    state->tab_order[slot] = ++state->tab_next_order;
+    state->tab_path_hash[slot] = hash;
+    state->pane_active_tab[target_pane] = slot;
+    state->pane_view[target_pane] = vk;
+    state->pane_preview_view[target_pane] = vk;
+    state->pane_scroll[target_pane] = 0;
+    state->active_pane = target_pane;
+    state->source_focus = (vk == VIEW_SOURCE) ? 1 : 0;
+    pane_sync_flags(state);
+    undo_commit(app);
+    tab_sync_active_to_host(app, state, api, target_pane, slot);
     return 1;
 }
 
@@ -1780,11 +1854,12 @@ static void pane_apply_header_action(App *app, AppState *state, const ProjectAPI
     }
 }
 
-/* Unified Back/Forward navigation history across Treemap folder zooms, Source files, and Git Diffs. */
+/* Unified Back/Forward navigation history across Treemap, Source, Git Diff, and Decisions. */
 enum {
     NAV_ENTRY_TREEMAP = 0,
     NAV_ENTRY_SOURCE = 1,
     NAV_ENTRY_GIT_DIFF = 2,
+    NAV_ENTRY_DECISIONS = 3,
 };
 
 static void nav_sync_files_dir(AppState *st, const ProjectAPI *api, int node_idx) {
@@ -2050,6 +2125,24 @@ static void nav_step(App *app, AppState *st, const ProjectAPI *api, int dir) {
         pane_sync_flags(st);
         undo_commit(app);
         nav_sync_files_dir(st, api, target_node);
+        return;
+    }
+
+    if (entry_view == NAV_ENTRY_DECISIONS) {
+        if (target_pane >= 0 && target_pane < PANE_MAX && pane_is_leaf_kind(st->pane_kind[target_pane])) {
+            st->pane_view[target_pane] = VIEW_DECISIONS;
+            st->pane_preview_view[target_pane] = VIEW_DECISIONS;
+            int at = st->pane_active_tab[target_pane];
+            if (at >= 0 && at < TAB_MAX && st->tab_pane[at] == target_pane) {
+                st->tab_view[at] = VIEW_DECISIONS;
+                st->tab_node[at] = 0;
+                st->tab_path_hash[at] = 0;
+            }
+            st->active_pane = target_pane;
+            st->source_focus = 0;
+        }
+        pane_sync_flags(st);
+        undo_commit(app);
         return;
     }
 

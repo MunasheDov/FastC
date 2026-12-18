@@ -3,12 +3,7 @@
 
 #include "fastc_text.h"
 
-enum {
-    MODAL_NONE = 0,
-    MODAL_OPEN_PROJECT = 1,
-    MODAL_QUICK_JUMP = 2,
-    MODAL_COMMAND_PALETTE = 3,
-};
+/* Modal IDs are declared in app.c (MODAL_NONE..MODAL_CONFIRM). */
 
 typedef enum {
     CMD_NONE = 0,
@@ -36,8 +31,12 @@ typedef enum {
     CMD_PANE_FLOAT_TOGGLE,
     CMD_TAB_NEW,
     CMD_TAB_CLOSE,
+    CMD_TAB_REOPEN,
     CMD_TAB_NEXT,
     CMD_TAB_PREV,
+    CMD_TOGGLE_FILE_RAIL,
+    CMD_OPEN_MILLER_VIEW,
+    CMD_COPY_VIEW_URI,
     CMD_PANEL_CHROME,
     CMD_TOGGLE_DECISIONS,
     CMD_DECISION_CHECKPOINT,
@@ -90,9 +89,13 @@ static const ManagerCommandSpec STATIC_COMMANDS[] = {
     { CMD_PANE_COMPARE_TREEMAPS, 0,                   "Pane: Compare Two Treemaps",      "" },
     { CMD_TAB_NEW,               0,                   "Tab: New Tab",                    "Ctrl+T" },
     { CMD_TAB_CLOSE,             0,                   "Tab: Close Tab",                  "Ctrl+W" },
+    { CMD_TAB_REOPEN,            0,                   "Tab: Reopen Closed Tab",          "Ctrl+Shift+T" },
     { CMD_TAB_NEXT,              0,                   "Tab: Next Tab",                   "Ctrl+Tab" },
     { CMD_TAB_PREV,              0,                   "Tab: Previous Tab",               "Ctrl+Shift+Tab" },
-    { CMD_PANEL_CHROME,          PANEL_CHROME_CLASSIC,       "Chrome: Classic Header",          "" },
+    { CMD_TOGGLE_FILE_RAIL,      0,                   "View: Toggle File Sidebar",       "Ctrl+B" },
+    { CMD_OPEN_MILLER_VIEW,      0,                   "View: Open Miller Columns",       "miller://" },
+    { CMD_COPY_VIEW_URI,         0,                   "View: Copy Current View URI",     "" },
+    { CMD_PANEL_CHROME,          PANEL_CHROME_CLASSIC,       "Chrome: Tonal Lift",       "" },
     { CMD_PANEL_CHROME,          PANEL_CHROME_OKLAB_TINT,    "Chrome: Oklab Tinted Wrapper",    "" },
     { CMD_PANEL_CHROME,          PANEL_CHROME_ESSENCE_FRAME, "Chrome: Essence Flat Frame",      "" },
     { CMD_PANE_SET_VIEW,         VIEW_SOURCE,         "Pane: View Source",               "" },
@@ -397,11 +400,32 @@ static void manager_execute_command(App *app, AppState *state, const ProjectAPI 
         case CMD_TAB_CLOSE: {
             tab_close(app, state, api, state->active_pane, state->pane_active_tab[state->active_pane]);
         } break;
+        case CMD_TAB_REOPEN: {
+            tab_reopen_closed(app, state, api);
+        } break;
         case CMD_TAB_NEXT: {
             tab_cycle(app, state, api, state->active_pane, +1);
         } break;
         case CMD_TAB_PREV: {
             tab_cycle(app, state, api, state->active_pane, -1);
+        } break;
+        case CMD_TOGGLE_FILE_RAIL: {
+            undo_push(app, &state->hide_file_rail, sizeof(state->hide_file_rail));
+            state->hide_file_rail = !state->hide_file_rail;
+            undo_commit(app);
+        } break;
+        case CMD_OPEN_MILLER_VIEW: {
+            ViewURI mu;
+            if (view_uri_parse("miller://", &mu)) {
+                view_uri_navigate(app, state, api, state->active_pane, &mu, VIEW_NAV_IN_PLACE);
+            }
+        } break;
+        case CMD_COPY_VIEW_URI: {
+            if (app && app->host && app->host->set_clipboard) {
+                char uri_buf[320];
+                view_uri_format_pane(view, state, state->active_pane, uri_buf, (int)sizeof uri_buf);
+                if (uri_buf[0]) app->host->set_clipboard(uri_buf);
+            }
         } break;
         case CMD_PANEL_CHROME: {
             i32 clamped = Clamp(0, argument, PANEL_CHROME_COUNT - 1);
@@ -417,7 +441,10 @@ static void manager_execute_command(App *app, AppState *state, const ProjectAPI 
             pane_toggle_decisions_view(app, state);
         } break;
         case CMD_DECISION_CHECKPOINT: {
-            if (api->request && view->decision_head[0]) api->request("decision-checkpoint");
+            if (api->request && view->decision_head[0]) {
+                api->request("decision-checkpoint");
+                decision_tx_bump(app, state, api);
+            }
         } break;
         case CMD_DECISION_COPY_REDIRECTS: {
             DecisionDataSource src;
@@ -436,6 +463,7 @@ static void manager_execute_command(App *app, AppState *state, const ProjectAPI 
             }
             if (pending_mask) {
                 decision_send_batch(api, &src, pending_mask, "accept", "");
+                decision_tx_bump(app, state, api);
                 state->decision_sel_mask = 0;
             }
         } break;
@@ -719,15 +747,27 @@ static void palette_update_input(App *app, AppState *state, const ProjectAPI *ap
         state->palette_choice = 0;
     }
 
-    if (key_went_down(&app->input, KEY_ENTER) && count > 0) {
-        int active = (g_palette.mouse_choice >= 0 && g_palette.mouse_choice < count)
-                     ? g_palette.mouse_choice : state->palette_choice;
-        palette_activate_match(app, state, api, active);
-        *live_metric = state->metric;
-        *live_color = state->color_mode;
-        state->preview_metric = *live_metric;
-        state->preview_color = *live_color;
-        return;
+    if (key_went_down(&app->input, KEY_ENTER)) {
+        ViewURI direct_uri;
+        if (view_uri_parse((const char *)state->palette_query, &direct_uri)) {
+            ViewNavVerb vrb = key_is_held(&app->input, KEY_CTRL)  ? VIEW_NAV_NEW_SPLIT
+                            : key_is_held(&app->input, KEY_SHIFT) ? VIEW_NAV_NEW_TAB
+                                                                  : VIEW_NAV_IN_PLACE;
+            view_uri_navigate(app, state, api, state->active_pane, &direct_uri, vrb);
+            state->modal = MODAL_NONE;
+            g_palette.mouse_choice = -1;
+            return;
+        }
+        if (count > 0) {
+            int active = (g_palette.mouse_choice >= 0 && g_palette.mouse_choice < count)
+                         ? g_palette.mouse_choice : state->palette_choice;
+            palette_activate_match(app, state, api, active);
+            *live_metric = state->metric;
+            *live_color = state->color_mode;
+            state->preview_metric = *live_metric;
+            state->preview_color = *live_color;
+            return;
+        }
     }
 
     /* Live preview for Metric and Color commands while browsing Command Palette. */
@@ -849,10 +889,18 @@ static void palette_draw(App *app, AppState *state, const ProjectAPI *api) {
     right->color = *query ? LIGHT_FG : MUTED_FG;
     ui_end(app);
 
-    UIWidget *meta = ui_label(app, "palette_meta", "%d %s    \xc2\xb7    Up/Down select    Enter run    Esc close",
-                              count, count == 1 ? "match" : "matches");
+    ViewURI typed_uri;
+    int has_typed_uri = view_uri_parse(query, &typed_uri);
+    char cur_uri[160];
+    view_uri_format_pane(api ? api->view : NULL, state, state->active_pane, cur_uri, (int)sizeof cur_uri);
+    UIWidget *meta = has_typed_uri
+        ? ui_label(app, "palette_meta", "Open View URI  \xc2\xb7  Enter: here  \xc2\xb7  Shift+Enter: tab  \xc2\xb7  Ctrl+Enter: split")
+        : ui_label(app, "palette_meta", "%d %s  \xc2\xb7  %s",
+                   count, count == 1 ? "match" : "matches", cur_uri[0] ? cur_uri : "Enter run  \xc2\xb7  Esc close");
     style(meta, 0, 18, 2, PANEL_BG);
-    meta->color = MUTED_FG;
+    meta->flags &= ~(u32)UI_DRAW_BACKGROUND;
+    meta->flags |= UI_ELLIPSIS;
+    meta->color = has_typed_uri ? (DrawColor){142, 196, 248, 255} : MUTED_FG;
 
     int clicked_index = -1;
     int hovered_index = -1;

@@ -141,4 +141,17 @@ typedef struct {
     i32 float_drag_ow;
     i32 float_drag_oh;
     i32 opt_panel_chrome;
+    /* Milestone 5C: Unified View URIs, Decisions Undo, Confirm Modal & File Nav */
+    i32 decision_tx;
+    i32 decision_tx_seq;
+    i32 confirm_action;
+    i32 hide_file_rail;
+    i32 files_miller_mode;
+    i32 miller_col_cursor;
+    i32 closed_tab_count;
+    i32 closed_tab_pad;
+    u64 closed_tab_hash[8];
+    i32 closed_tab_view[8];
+    i32 closed_tab_node[8];
+    i32 closed_tab_pane[8];
 } AppState;

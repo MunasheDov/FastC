@@ -1036,6 +1036,67 @@ with tempfile.TemporaryDirectory() as tmp:
                     cmd('step 1')
                     assert 'WIDGET "opt_git_style"' not in cmd('dump layout widgets')
 
+                    # Phase 5C verification: Confirm modal for irreversible opt_reset, unified Decisions Ctrl+Z/Ctrl+Y undo,
+                    # View URI navigation (miller:// + diff://?scope=all), and collapsible Ctrl+B file rail.
+                    cmd('input click-widget options_toggle')
+                    cmd('step 1')
+                    cmd('input click-widget opt_reset')
+                    cmd('step 1')
+                    assert state_fields()['modal'] == '4', state_fields()
+                    assert 'OK issues=0' in cmd('audit layout'), cmd('audit layout')
+                    cmd('input click-widget confirm_cancel')
+                    cmd('step 1')
+                    assert state_fields()['modal'] == '0', state_fields()
+
+                    # Decisions unified Ctrl+Z / Ctrl+Y undo via decision_tx + decision-goto.
+                    cmd('input click-widget decisions_toggle')
+                    cmd('step 2')
+                    dec_before = cmd('project decisions')
+                    assert 'explain=1' in dec_before and 'accepted=0' in dec_before, dec_before
+                    tx_before = int(state_fields()['decision_tx'])
+                    cmd('input key down')
+                    cmd('step 1')
+                    cmd('input key a')
+                    cmd('step 3')
+                    tx_after = int(state_fields()['decision_tx'])
+                    assert tx_after > tx_before, (tx_before, tx_after)
+                    dec_after = cmd('project decisions')
+                    assert 'accepted=1' in dec_after and 'explain=0' in dec_after, dec_after
+                    chord('z')
+                    cmd('step 2')
+                    assert int(state_fields()['decision_tx']) == tx_before, state_fields()
+                    dec_undone = cmd('project decisions')
+                    assert 'explain=1' in dec_undone and 'accepted=0' in dec_undone, dec_undone
+                    chord('y')
+                    cmd('step 2')
+                    assert int(state_fields()['decision_tx']) == tx_after, state_fields()
+                    dec_redone = cmd('project decisions')
+                    assert 'accepted=1' in dec_redone and 'explain=0' in dec_redone, dec_redone
+                    chord('z')
+                    cmd('step 2')
+                    cmd('input click-widget decisions_toggle')
+                    cmd('step 1')
+
+                    # Collapsible left file rail (Ctrl+B) with undo + View URI Omnibar (miller://).
+                    chord('b')
+                    assert state_fields()['hide_file_rail'] == '1', state_fields()
+                    assert 'OK issues=0' in cmd('audit layout'), cmd('audit layout')
+                    chord('z')
+                    assert state_fields()['hide_file_rail'] == '0', state_fields()
+
+                    chord('p')
+                    cmd('input text miller://')
+                    cmd('step 1')
+                    cmd('input key enter')
+                    cmd('step 2')
+                    assert state_fields()['files_miller_mode'] == '1', state_fields()
+                    assert 'OK issues=0' in cmd('audit layout'), cmd('audit layout')
+                    cmd('input keydown alt')
+                    cmd('input key left')
+                    cmd('step 1')
+                    cmd('input keyup alt')
+                    cmd('step 1')
+
                     # Verify ManagerC co-loads treemap + decision_scanner + hotspots + graph plugins and hot-reloads live.
                     plist = cmd('plugins')
                     assert 'name=treemap' in plist and 'draw_pane' in plist and 'query' in plist, plist

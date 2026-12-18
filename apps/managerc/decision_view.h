@@ -118,6 +118,52 @@ static DrawColor g_dec_cat_accent[PROJECT_DECISION_CATEGORY_COUNT];
 static DrawColor g_dec_cat_pill_bg[PROJECT_DECISION_CATEGORY_COUNT];
 static DrawColor g_dec_cat_pill_fg[PROJECT_DECISION_CATEGORY_COUNT];
 static int g_dec_live_scope_sent = -1;
+static i32 g_dec_tx_last_state;
+static i32 g_dec_tx_last_view;
+static int g_dec_tx_synced_once;
+
+static void decision_tx_bump(App *app, AppState *state, const ProjectAPI *api) {
+    if (!app || !state || !api || !api->request) return;
+    undo_push(app, &state->decision_tx, sizeof(state->decision_tx));
+    state->decision_tx_seq++;
+    state->decision_tx = state->decision_tx_seq;
+    undo_commit(app);
+    g_dec_tx_last_state = state->decision_tx;
+    char snap_cmd[48];
+    cstr_fmt(snap_cmd, sizeof snap_cmd, "decision-snap %d", state->decision_tx);
+    api->request(snap_cmd);
+}
+
+static void decision_tx_sync(AppState *state, const ProjectAPI *api) {
+    if (!state || !api || !api->view || !api->request) return;
+    const ProjectView *v = api->view;
+    if (!g_dec_tx_synced_once) {
+        g_dec_tx_synced_once = 1;
+        g_dec_tx_last_view = v->decision_tx;
+        state->decision_tx = v->decision_tx;
+        if (state->decision_tx_seq < v->decision_tx) state->decision_tx_seq = v->decision_tx;
+        g_dec_tx_last_state = state->decision_tx;
+        return;
+    }
+    /* If AppState.decision_tx changed externally (Ctrl+Z / Ctrl+Y), ask Host to restore it. */
+    if (state->decision_tx != g_dec_tx_last_state) {
+        g_dec_tx_last_state = state->decision_tx;
+        if (state->decision_tx != v->decision_tx) {
+            char goto_cmd[48];
+            cstr_fmt(goto_cmd, sizeof goto_cmd, "decision-goto %d", state->decision_tx);
+            api->request(goto_cmd);
+        }
+        return;
+    }
+    /* If Host reset decision_tx (e.g. CLI `project open`), resync state cleanly. */
+    if (v->decision_tx != g_dec_tx_last_view) {
+        g_dec_tx_last_view = v->decision_tx;
+        if (v->decision_tx == 0 && state->decision_tx != 0) {
+            state->decision_tx = 0;
+            g_dec_tx_last_state = 0;
+        }
+    }
+}
 
 static void decision_resolve_source(App *app, const ProjectView *view, DecisionDataSource *out) {
     out->view = view;
@@ -382,7 +428,7 @@ static int decision_card_buttons(int card_x, int card_y, int card_w,
     if (item->path[0] && item->path[0] != '.' && cursor_x + 48 <= max_x) {
         out[count++] = (DecisionCardButton){
             DEC_ACT_PEEK, cursor_x, row_y, 48, btn_h,
-            "Peek", "Open file and jump to this line in Source (Enter)"
+            "Peek", "Click: open Source (Back returns)  \xc2\xb7  Middle-click: new tab  \xc2\xb7  Shift: Git Diff  \xc2\xb7  Ctrl: split"
         };
         cursor_x += 53;
     }
@@ -395,23 +441,21 @@ static int decision_card_buttons(int card_x, int card_y, int card_w,
     return count;
 }
 
-static void decision_peek(App *app, AppState *state, const ProjectAPI *api,
-                          const ProjectDecision *item) {
-    if (!item || !item->path[0] || !str8_match(str8_cstring(item->path), str8_lit("git-log"))) {
-        if (!item || !item->path[0]) return;
-        send_path(api, "select ", str8_cstring(item->path));
-        state->anchor = state->caret = state->finding = 0;
-        state->pending_source_line = item->line > 0 ? (i32)item->line : 1;
-        StrBuf path_buf = sb_from_buf((char *)state->pending_source_path, sizeof(state->pending_source_path));
-        sb_cstr(&path_buf, item->path);
-
-        int width = (int)app->input.screen_w;
-        int inner_w = Max(1, width - 20);
-        int maximum = Max(1, inner_w - Divider - 220);
-        int minimum = Min(120, maximum);
-        int split = Clamp(minimum, state->split ? state->split : Min(280, width / 4), maximum);
-        int remain = Max(1, inner_w - split - Divider);
-        pane_ensure_source_open(app, state, remain);
+static void decision_peek_verb(App *app, AppState *state, const ProjectAPI *api,
+                               int pane_index, const ProjectDecision *item,
+                               ViewNavVerb verb, int open_diff) {
+    if (!item || !item->path[0] || str8_match(str8_cstring(item->path), str8_lit("git-log"))) return;
+    char uri_str[320];
+    if (open_diff) {
+        cstr_fmt(uri_str, sizeof uri_str, "diff://%s", item->path);
+    } else if (item->line > 0) {
+        cstr_fmt(uri_str, sizeof uri_str, "source://%s#L%u", item->path, (unsigned)item->line);
+    } else {
+        cstr_fmt(uri_str, sizeof uri_str, "source://%s", item->path);
+    }
+    ViewURI u;
+    if (view_uri_parse(uri_str, &u)) {
+        view_uri_navigate(app, state, api, pane_index, &u, verb);
     }
 }
 
@@ -757,25 +801,29 @@ static void decision_select_range(AppState *state, const DecisionFilterResult *f
     state->decision_sel_mask = range_mask;
 }
 
-static void decision_save_note(AppState *state, const ProjectAPI *api, const DecisionDataSource *source) {
+static void decision_save_note(App *app, AppState *state, const ProjectAPI *api, const DecisionDataSource *source) {
     const char *verb = (state->decision_edit_mode == DEC_EDIT_EXPLAIN) ? "explain" : "reject";
     if (decision_count_mask(state->decision_sel_mask) >= 2) {
         decision_send_batch(api, source, state->decision_sel_mask, verb, (const char *)state->decision_note);
+        decision_tx_bump(app, state, api);
         state->decision_sel_mask = 0;
     } else {
         decision_send_triage(api, state->decision_edit_fp, verb, (const char *)state->decision_note);
+        decision_tx_bump(app, state, api);
     }
     state->decision_editing = 0;
 }
 
-static void decision_triage_selected(AppState *state, const ProjectAPI *api,
+static void decision_triage_selected(App *app, AppState *state, const ProjectAPI *api,
                                      const DecisionDataSource *source,
                                      const ProjectDecision *sel_item,
                                      const char *verb, const char *single_note) {
     if (decision_count_mask(state->decision_sel_mask) >= 2) {
         decision_send_batch(api, source, state->decision_sel_mask, verb, "");
+        decision_tx_bump(app, state, api);
     } else {
         decision_send_triage(api, sel_item->fingerprint, verb, single_note);
+        decision_tx_bump(app, state, api);
     }
     state->decision_sel_mask = 0;
 }
@@ -820,6 +868,7 @@ static void decision_draw_bulk_or_summary(App *app, AppState *state, const Proje
     b_acc->tooltip = "Accept all selected cards (A)";
     if (btn_primary(app, b_acc, 62, locked)) {
         decision_send_batch(api, source, state->decision_sel_mask, "accept", "");
+        decision_tx_bump(app, state, api);
         decision_clear_selection(state, 1);
     }
 
@@ -828,6 +877,7 @@ static void decision_draw_bulk_or_summary(App *app, AppState *state, const Proje
     b_exp->tooltip = "Ask the agent to explain all selected cards (E)";
     if (btn_quiet(app, b_exp, 66, 0, locked)) {
         decision_send_batch(api, source, state->decision_sel_mask, "explain", "");
+        decision_tx_bump(app, state, api);
         decision_clear_selection(state, 1);
     }
 
@@ -846,6 +896,7 @@ static void decision_draw_bulk_or_summary(App *app, AppState *state, const Proje
         b_rst->tooltip = "Reset all selected cards back to Pending (U)";
         if (btn_quiet(app, b_rst, 54, 0, locked)) {
             decision_send_batch(api, source, state->decision_sel_mask, "reset", "");
+            decision_tx_bump(app, state, api);
             decision_clear_selection(state, 1);
         }
     }
@@ -874,7 +925,7 @@ static void decision_handle_keyboard(App *app, AppState *state, const ProjectAPI
         };
         modal_edit_line(app, &edit);
         if (pressed(app, KEY_ESCAPE)) state->decision_editing = 0;
-        else if (pressed(app, KEY_ENTER)) decision_save_note(state, api, source);
+        else if (pressed(app, KEY_ENTER)) decision_save_note(app, state, api, source);
         return;
     }
     if (state->active_pane != pane_index || state->source_focus || filtered->count <= 0) return;
@@ -923,22 +974,22 @@ static void decision_handle_keyboard(App *app, AppState *state, const ProjectAPI
             (state->decision_sel_mask || state->decision_selected >= 0)) {
             decision_clear_selection(state, 0);
         } else if (key_went_down(&app->input, 'a')) {
-            decision_triage_selected(state, api, source, sel_item, "accept", "");
+            decision_triage_selected(app, state, api, source, sel_item, "accept", "");
         } else if (key_went_down(&app->input, 'l')) {
-            decision_triage_selected(state, api, source, sel_item, "lock", sel_item->note);
+            decision_triage_selected(app, state, api, source, sel_item, "lock", sel_item->note);
         } else if (key_went_down(&app->input, 'e')) {
             if (shift || (decision_count_mask(state->decision_sel_mask) < 2 &&
                           sel_item->status == PROJECT_DECISION_EXPLAIN)) {
                 decision_begin_edit_note(state, sel_item, DEC_EDIT_EXPLAIN);
             } else {
-                decision_triage_selected(state, api, source, sel_item, "explain", "");
+                decision_triage_selected(app, state, api, source, sel_item, "explain", "");
             }
         } else if (key_went_down(&app->input, 'r')) {
             decision_begin_edit_note(state, sel_item, DEC_EDIT_REDIRECT);
         } else if (key_went_down(&app->input, 'u')) {
-            decision_triage_selected(state, api, source, sel_item, "reset", "");
+            decision_triage_selected(app, state, api, source, sel_item, "reset", "");
         } else if (key_went_down(&app->input, KEY_ENTER)) {
-            decision_peek(app, state, api, sel_item);
+            decision_peek_verb(app, state, api, pane_index, sel_item, VIEW_NAV_IN_PLACE, shift);
         }
     }
 }
@@ -946,15 +997,25 @@ static void decision_handle_keyboard(App *app, AppState *state, const ProjectAPI
 static void decision_handle_canvas_click(App *app, AppState *state, const ProjectAPI *api,
                                          const DecisionDataSource *source,
                                          const DecisionFilterResult *filtered,
-                                         int hovered_row, int hovered_action) {
+                                         int pane_index, int hovered_row, int hovered_action,
+                                         int is_middle_click) {
     if (hovered_row < 0 || hovered_row >= filtered->count || !source->items) {
-        decision_clear_selection(state, 1);
+        if (!is_middle_click) decision_clear_selection(state, 1);
         return;
     }
     int item_index = filtered->indices[hovered_row];
     const ProjectDecision *item = &source->items[item_index];
     int ctrl = key_is_held(&app->input, KEY_CTRL);
     int shift = key_is_held(&app->input, KEY_SHIFT);
+
+    if (is_middle_click) {
+        if (hovered_action == DEC_ACT_PEEK) {
+            state->decision_selected = hovered_row;
+            state->decision_editing = 0;
+            decision_peek_verb(app, state, api, pane_index, item, VIEW_NAV_NEW_TAB, shift);
+        }
+        return;
+    }
 
     if (hovered_action == DEC_ACT_NONE && shift) {
         decision_select_range(state, filtered, hovered_row, ctrl);
@@ -970,6 +1031,7 @@ static void decision_handle_canvas_click(App *app, AppState *state, const Projec
         state->decision_editing = 0;
         decision_send_triage(api, item->fingerprint, verb,
                              hovered_action == DEC_ACT_LOCK ? item->note : "");
+        decision_tx_bump(app, state, api);
         state->decision_sel_mask &= ~(1ULL << (u32)item_index);
     } else if (hovered_action == DEC_ACT_REDIRECT) {
         state->decision_selected = hovered_row;
@@ -983,14 +1045,16 @@ static void decision_handle_canvas_click(App *app, AppState *state, const Projec
         } else {
             state->decision_editing = 0;
             decision_send_triage(api, item->fingerprint, "explain", "");
+            decision_tx_bump(app, state, api);
             state->decision_sel_mask &= ~(1ULL << (u32)item_index);
         }
     } else if (hovered_action == DEC_ACT_PEEK) {
         state->decision_selected = hovered_row;
         state->decision_editing = 0;
-        decision_peek(app, state, api, item);
+        ViewNavVerb verb = ctrl ? VIEW_NAV_NEW_SPLIT : VIEW_NAV_IN_PLACE;
+        decision_peek_verb(app, state, api, pane_index, item, verb, shift);
     } else if (hovered_action == DEC_ACT_SAVE_NOTE) {
-        decision_save_note(state, api, source);
+        decision_save_note(app, state, api, source);
     } else if (hovered_action == DEC_ACT_CANCEL_NOTE) {
         state->decision_editing = 0;
     } else {
@@ -1154,6 +1218,7 @@ static PaneHeaderAction decision_view_pane(App *app, AppState *state, const Proj
             g_dec_live_scope_sent = new_committed;
             state->decision_sel_mask = 0;
             decision_send_scope(api, new_committed, 0);
+            decision_tx_bump(app, state, api);
         } else if (preview_scope != new_committed && g_dec_live_scope_sent != preview_scope) {
             g_dec_live_scope_sent = preview_scope;
             decision_send_scope(api, preview_scope, 1);
@@ -1164,11 +1229,15 @@ static PaneHeaderAction decision_view_pane(App *app, AppState *state, const Proj
         }
         if (trigger_accept_all && pending_vis_mask) {
             decision_send_batch(api, source, pending_vis_mask, "accept", "");
+            decision_tx_bump(app, state, api);
             state->decision_sel_mask &= ~pending_vis_mask;
             state->decision_editing = 0;
         }
         if (trigger_copy) decision_copy_redirects(app, state, source);
-        if (trigger_checkpoint && api->request) api->request("decision-checkpoint");
+        if (trigger_checkpoint && api->request) {
+            api->request("decision-checkpoint");
+            decision_tx_bump(app, state, api);
+        }
         if (trigger_refresh && api->request) api->request("decision-refresh");
     }
 
@@ -1303,9 +1372,12 @@ static PaneHeaderAction decision_view_pane(App *app, AppState *state, const Proj
     scrollbar(app, thumb);
     ui_end(app);
 
-    if (ui_signal(app, canvas).hovered &&
-        mouse_button_went_down(&app->input, MOUSE_BUTTON_LEFT)) {
-        decision_handle_canvas_click(app, state, api, source, &filtered, hovered_row, hovered_action);
+    if (ui_signal(app, canvas).hovered) {
+        if (mouse_button_went_down(&app->input, MOUSE_BUTTON_LEFT)) {
+            decision_handle_canvas_click(app, state, api, source, &filtered, pane_index, hovered_row, hovered_action, 0);
+        } else if (mouse_button_went_down(&app->input, MOUSE_BUTTON_MIDDLE)) {
+            decision_handle_canvas_click(app, state, api, source, &filtered, pane_index, hovered_row, hovered_action, 1);
+        }
     }
 
     return header_action;

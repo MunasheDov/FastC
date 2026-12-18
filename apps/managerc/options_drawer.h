@@ -281,11 +281,10 @@ static void options_drawer_draw(App *app, AppState *st, const ProjectAPI *api, i
     title->color = LIGHT_FG;
 
     UIWidget *reset_btn = ui_button(app, "opt_reset", "Reset");
-    reset_btn->tooltip = "Reset managerc.ini to commented defaults";
-    if (btn_quiet(app, reset_btn, 52, 0, 0) && api && api->request) {
-        api->request("opt-reset");
-        g_opt_ui.dirty_mask = 0;
-        g_opt_ui.hue_slider_init = 0;
+    reset_btn->tooltip = "Reset managerc.ini to commented defaults (asks confirmation)";
+    if (btn_quiet(app, reset_btn, 52, 0, 0)) {
+        st->options_open = 0;
+        confirm_modal_open(st, CONFIRM_ACTION_RESET_INI);
     }
     UIWidget *close_btn = ui_button(app, "opt_close", "");
     close_btn->icon = UI_ICON_CLOSE;

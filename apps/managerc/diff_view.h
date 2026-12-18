@@ -11,7 +11,8 @@ enum {
 
 typedef struct {
     u64 revision;
-    const ProjectView *view;
+    const char *text;
+    int length;
     int line_count;
     int capped;
     int added_lines;
@@ -26,12 +27,17 @@ typedef struct {
 
 typedef struct {
     const ProjectView *view;
+    const DiffLineIndex *idx;
+    const char *diff_text;
+    const char *diff_target;
     int first_row;
     int row_count;
     f32 cell;
 } DiffDrawContext;
 
-static DiffLineIndex g_diff_idx;
+static DiffLineIndex g_diff_slots[DIFF_CACHE_SLOTS];
+static u32 g_diff_slot_lru[DIFF_CACHE_SLOTS];
+static u32 g_diff_slot_clock;
 static int g_diff_palettes_ready;
 static DrawColor g_diff_bg_add;
 static DrawColor g_diff_bg_del;
@@ -59,39 +65,67 @@ static void diff_init_colors(void) {
     g_diff_fg_hunk  = (DrawColor){152, 198, 248, 255};
 }
 
-static void diff_rebuild_index(const ProjectView *view) {
-    if (!view || view->diff_length == 0) {
-        g_diff_idx.view = view;
-        g_diff_idx.revision = view ? view->diff_revision : 0;
-        g_diff_idx.line_count = 0;
-        g_diff_idx.added_lines = 0;
-        g_diff_idx.removed_lines = 0;
-        g_diff_idx.hunk_count = 0;
-        return;
+static DiffLineIndex *diff_rebuild_index_buf(const char *diff_text, int diff_len, u64 rev) {
+    int match = -1;
+    for (int i = 0; i < DIFF_CACHE_SLOTS; ++i) {
+        if (g_diff_slots[i].text == diff_text && g_diff_slots[i].revision == rev &&
+            g_diff_slots[i].length == diff_len) {
+            match = i;
+            break;
+        }
     }
-    if (g_diff_idx.view == view && g_diff_idx.revision == view->diff_revision) return;
+    if (match >= 0) {
+        g_diff_slot_lru[match] = ++g_diff_slot_clock;
+        return &g_diff_slots[match];
+    }
+    u32 best = 0xffffffffu;
+    match = 0;
+    for (int i = 0; i < DIFF_CACHE_SLOTS; ++i) {
+        if (!g_diff_slots[i].text) {
+            match = i;
+            break;
+        }
+        if (g_diff_slot_lru[i] < best) {
+            best = g_diff_slot_lru[i];
+            match = i;
+        }
+    }
+    g_diff_slot_lru[match] = ++g_diff_slot_clock;
+    DiffLineIndex *idx = &g_diff_slots[match];
+
+    if (!diff_text || diff_len <= 0) {
+        idx->text = diff_text;
+        idx->revision = rev;
+        idx->length = 0;
+        idx->line_count = 0;
+        idx->added_lines = 0;
+        idx->removed_lines = 0;
+        idx->hunk_count = 0;
+        return idx;
+    }
 
     prof_begin("diff_index");
-    g_diff_idx.view = view;
-    g_diff_idx.revision = view->diff_revision;
-    g_diff_idx.line_count = fastc_index_lines(view->diff_text, (i32)view->diff_length,
-                                              g_diff_idx.line_off, g_diff_idx.line_cols,
-                                              g_diff_idx.line_ascii, DIFF_MAX_LINES,
-                                              &g_diff_idx.capped);
-    g_diff_idx.added_lines = 0;
-    g_diff_idx.removed_lines = 0;
-    g_diff_idx.hunk_count = 0;
+    idx->text = diff_text;
+    idx->revision = rev;
+    idx->length = diff_len;
+    idx->line_count = fastc_index_lines(diff_text, (i32)diff_len,
+                                        idx->line_off, idx->line_cols,
+                                        idx->line_ascii, DIFF_MAX_LINES,
+                                        &idx->capped);
+    idx->added_lines = 0;
+    idx->removed_lines = 0;
+    idx->hunk_count = 0;
 
-    for (int index = 0; index < g_diff_idx.line_count; ++index) {
-        int start = g_diff_idx.line_off[index];
-        int end = g_diff_idx.line_off[index + 1];
+    for (int index = 0; index < idx->line_count; ++index) {
+        int start = idx->line_off[index];
+        int end = idx->line_off[index + 1];
         int len = end - start;
-        const char *line = view->diff_text + start;
+        const char *line = diff_text + start;
         u8 kind = 0;
         if (len >= 2 && line[0] == '@' && line[1] == '@') {
             kind = 3;
-            if (g_diff_idx.hunk_count < DIFF_MAX_HUNKS) {
-                g_diff_idx.hunk_lines[g_diff_idx.hunk_count++] = index;
+            if (idx->hunk_count < DIFF_MAX_HUNKS) {
+                idx->hunk_lines[idx->hunk_count++] = index;
             }
         } else if ((len >= 4 && line[0] == 'd' && line[1] == 'i' && line[2] == 'f' && line[3] == 'f') ||
                    (len >= 3 && ((line[0] == '+' && line[1] == '+' && line[2] == '+') ||
@@ -101,14 +135,15 @@ static void diff_rebuild_index(const ProjectView *view) {
             kind = 4;
         } else if (len >= 1 && line[0] == '+') {
             kind = 1;
-            g_diff_idx.added_lines++;
+            idx->added_lines++;
         } else if (len >= 1 && line[0] == '-') {
             kind = 2;
-            g_diff_idx.removed_lines++;
+            idx->removed_lines++;
         }
-        g_diff_idx.line_kind[index] = kind;
+        idx->line_kind[index] = kind;
     }
     prof_end();
+    return idx;
 }
 
 static void diff_custom_draw(App *app, DrawRect bounds, void *data) {
@@ -121,13 +156,15 @@ static void diff_custom_draw(App *app, DrawRect bounds, void *data) {
     }
 
     const ProjectView *view = ctx->view;
+    const DiffLineIndex *didx = ctx->idx;
+    const char *dtext = ctx->diff_text ? ctx->diff_text : "";
     app_rect(app, (f32)bounds.x, (f32)bounds.y, (f32)bounds.w, (f32)bounds.h, SUNKEN_BG);
 
-    if (ctx->row_count <= 0) {
+    if (ctx->row_count <= 0 || !didx) {
         const char *message = "No uncommitted changes";
         if (!view->git_available && !view->git_scanning) message = "Not a Git repository";
         else if (view->diff_scanning) message = "Loading diff\xe2\x80\xa6";
-        else if (*view->diff_target) message = "No uncommitted changes in selected file (switch to All changes)";
+        else if (ctx->diff_target && *ctx->diff_target) message = "No uncommitted changes in selected file (check All files)";
         app_text(app, (f32)(bounds.x + 14), (f32)(bounds.y + 14), bounds, MUTED_FG, 0, "%s", message);
         prof_end();
         return;
@@ -158,7 +195,7 @@ static void diff_custom_draw(App *app, DrawRect bounds, void *data) {
 
     /* Pass 1: tinted row backgrounds and left accent stripes. */
     for (int row = first; row < last; ++row) {
-        u8 kind = g_diff_idx.line_kind[row];
+        u8 kind = didx->line_kind[row];
         if (kind == 0) continue;
         f32 ry = (f32)(bounds.y + (row - first) * DIFF_ROW_PITCH);
         DrawColor bg = kind == 1 ? g_diff_bg_add
@@ -181,16 +218,16 @@ static void diff_custom_draw(App *app, DrawRect bounds, void *data) {
             app_text(app, (f32)(bounds.x + gutter_pad_left), ry, no_clip, DIM_FG, UI_MONO, "%*d", digits, row + 1);
         }
 
-        int start = g_diff_idx.line_off[row];
-        int end = g_diff_idx.line_off[row + 1];
-        while (end > start && (view->diff_text[end - 1] == '\n' || view->diff_text[end - 1] == '\r')) end--;
+        int start = didx->line_off[row];
+        int end = didx->line_off[row + 1];
+        while (end > start && (dtext[end - 1] == '\n' || dtext[end - 1] == '\r')) end--;
         int raw_len = end - start;
         if (raw_len <= 0) continue;
 
         char expanded[256];
         int out_len = 0;
         for (int index = 0; index < raw_len && out_len < max_chars && out_len < (int)sizeof(expanded) - 1; ++index) {
-            unsigned char byte = (unsigned char)view->diff_text[start + index];
+            unsigned char byte = (unsigned char)dtext[start + index];
             if (byte == '\t') {
                 int spaces = 4 - (out_len % 4);
                 while (spaces-- > 0 && out_len < max_chars && out_len < (int)sizeof(expanded) - 1)
@@ -203,7 +240,7 @@ static void diff_custom_draw(App *app, DrawRect bounds, void *data) {
         }
         expanded[out_len] = '\0';
 
-        u8 kind = g_diff_idx.line_kind[row];
+        u8 kind = didx->line_kind[row];
         DrawColor fg = kind == 1 ? g_diff_fg_add
                     : kind == 2 ? g_diff_fg_del
                     : kind == 3 ? g_diff_fg_hunk
@@ -227,23 +264,23 @@ static void diff_toggle_scope(App *app, AppState *state, const ProjectAPI *api, 
     }
 }
 
-static void diff_jump_hunk(AppState *state, int pane_index, int direction) {
-    if (g_diff_idx.hunk_count <= 0) return;
+static void diff_jump_hunk(AppState *state, const DiffLineIndex *didx, int pane_index, int direction) {
+    if (!didx || didx->hunk_count <= 0) return;
     int current_row = state->pane_scroll[pane_index];
     if (direction < 0) {
-        int target = g_diff_idx.hunk_lines[0];
-        for (int index = g_diff_idx.hunk_count - 1; index >= 0; --index) {
-            if (g_diff_idx.hunk_lines[index] < current_row) {
-                target = g_diff_idx.hunk_lines[index];
+        int target = didx->hunk_lines[0];
+        for (int index = didx->hunk_count - 1; index >= 0; --index) {
+            if (didx->hunk_lines[index] < current_row) {
+                target = didx->hunk_lines[index];
                 break;
             }
         }
         state->pane_scroll[pane_index] = target;
     } else {
-        int target = g_diff_idx.hunk_lines[g_diff_idx.hunk_count - 1];
-        for (int index = 0; index < g_diff_idx.hunk_count; ++index) {
-            if (g_diff_idx.hunk_lines[index] > current_row) {
-                target = g_diff_idx.hunk_lines[index];
+        int target = didx->hunk_lines[didx->hunk_count - 1];
+        for (int index = 0; index < didx->hunk_count; ++index) {
+            if (didx->hunk_lines[index] > current_row) {
+                target = didx->hunk_lines[index];
                 break;
             }
         }
@@ -255,17 +292,35 @@ static PaneHeaderAction diff_view_pane(App *app, AppState *state, const ProjectA
                                        int pane_index, int pane_x, int pane_y,
                                        int width, int height, int hovered, int locked) {
     const ProjectView *view = api->view;
-    diff_rebuild_index(view);
 
-    /* Ensure the Host diff matches our chosen scope if empty/stale. */
-    if (!locked && view->git_available && !view->diff_scanning) {
-        if (state->diff_all_files && *view->diff_target) {
-            if (api->request) api->request("diff");
-        } else if (!state->diff_all_files && *view->selected &&
-                   !cstr_match(view->diff_target, view->selected)) {
-            send_path(api, "diff ", str8_cstring(view->selected));
+    /* Resolve this pane's desired diff target (tab-local file if set, else selected, or "" for All files). */
+    char pane_rel[256];
+    pane_rel[0] = '\0';
+    int at = (pane_index >= 0 && pane_index < PANE_MAX) ? state->pane_active_tab[pane_index] : -1;
+    if (!state->diff_all_files && at >= 0 && at < TAB_MAX && state->tab_pane[at] == pane_index) {
+        int tnode = tab_resolve_node(view, state, at);
+        if (tnode > 0 && tnode < view->tree_count && !view->tree[tnode].is_dir) {
+            tm_relpath(view, tnode, pane_rel, (i32)sizeof pane_rel);
         }
     }
+    const char *want_target = state->diff_all_files ? "" : (pane_rel[0] ? pane_rel : view->selected);
+    const char *dtext = view->diff_text;
+    int dlen = (int)view->diff_length;
+    u64 drev = view->diff_revision;
+    int dtrunc = view->diff_truncated;
+
+    if (!cstr_match(view->diff_target, want_target)) {
+        const DiffCacheSlot *cached = diff_cache_find(want_target);
+        if (cached) {
+            dtext = cached->text;
+            dlen = (int)cached->length;
+            drev = cached->diff_revision;
+            dtrunc = cached->truncated;
+        } else if (!locked && view->git_available && !view->diff_scanning) {
+            diff_cache_request_if_missing(api, want_target);
+        }
+    }
+    DiffLineIndex *didx = diff_rebuild_index_buf(dtext, dlen, drev);
 
     int can_back = nav_can_back(state);
     int can_fwd = nav_can_forward(state);
@@ -339,32 +394,32 @@ static PaneHeaderAction diff_view_pane(App *app, AppState *state, const ProjectA
     if (show_stats) {
         pane_make_key(key, pane_index, "diff_stats");
         UIWidget *stats = ui_label(app, key, " +%d  -%d  \xc2\xb7  %d hunks%s",
-                                   g_diff_idx.added_lines, g_diff_idx.removed_lines,
-                                   g_diff_idx.hunk_count,
-                                   view->diff_truncated ? " [128K cap]" : "");
+                                   didx->added_lines, didx->removed_lines,
+                                   didx->hunk_count,
+                                   dtrunc ? " [128K cap]" : "");
         style(stats, 0, 24, 4, CHROME_BG);
         stats->flags &= ~(u32)UI_DRAW_BACKGROUND;
         stats->flags |= UI_ELLIPSIS;
         stats->color = MUTED_FG;
         ui_tooltip(app, stats, "+%d added, -%d removed across %d hunks",
-                   g_diff_idx.added_lines, g_diff_idx.removed_lines, g_diff_idx.hunk_count);
+                   didx->added_lines, didx->removed_lines, didx->hunk_count);
     } else {
         pane_make_key(key, pane_index, "diff_sp");
         UIWidget *sp = ui_label(app, key, "");
         sp->width = ui_fill();
     }
 
-    int has_hunks = g_diff_idx.hunk_count > 0;
+    int has_hunks = didx->hunk_count > 0;
     if (show_hunks) {
         pane_make_key(key, pane_index, "hunk_prev");
         UIWidget *prev_btn = ui_button(app, key, "\xe2\x80\xb9 Hunk");
         prev_btn->tooltip = has_hunks ? "Jump to previous diff hunk" : "No diff hunks available";
-        if (btn_quiet(app, prev_btn, 58, 0, locked || !has_hunks)) diff_jump_hunk(state, pane_index, -1);
+        if (btn_quiet(app, prev_btn, 58, 0, locked || !has_hunks)) diff_jump_hunk(state, didx, pane_index, -1);
 
         pane_make_key(key, pane_index, "hunk_next");
         UIWidget *next_btn = ui_button(app, key, "Hunk \xe2\x80\xba");
         next_btn->tooltip = has_hunks ? "Jump to next diff hunk" : "No diff hunks available";
-        if (btn_quiet(app, next_btn, 58, 0, locked || !has_hunks)) diff_jump_hunk(state, pane_index, +1);
+        if (btn_quiet(app, next_btn, 58, 0, locked || !has_hunks)) diff_jump_hunk(state, didx, pane_index, +1);
     }
 
     PaneHeaderAction header_action = pane_header_end(app, state, pane_index, width, locked, has_view_overflow);
@@ -381,9 +436,9 @@ static PaneHeaderAction diff_view_pane(App *app, AppState *state, const ProjectA
         }
         if (!show_hunks) {
             if (pane_overflow_item(app, &ov, "ov_hunk_prev", "\xe2\x80\xb9  Previous hunk", 0, !has_hunks))
-                diff_jump_hunk(state, pane_index, -1);
+                diff_jump_hunk(state, didx, pane_index, -1);
             if (pane_overflow_item(app, &ov, "ov_hunk_next", "\xe2\x80\xba  Next hunk", 0, !has_hunks))
-                diff_jump_hunk(state, pane_index, +1);
+                diff_jump_hunk(state, didx, pane_index, +1);
         }
         pane_overflow_end(app, state, &ov, &header_action);
     }
@@ -407,7 +462,7 @@ static PaneHeaderAction diff_view_pane(App *app, AppState *state, const ProjectA
             const char *name = tm_node_name(view, node_index);
             char relpath[1024];
             tm_relpath(view, node_index, relpath, sizeof(relpath));
-            int active_chip = !state->diff_all_files && cstr_match(view->diff_target, relpath);
+            int active_chip = !state->diff_all_files && cstr_match(want_target, relpath);
 
             char ckey[64];
             StrBuf cb = sb_from_buf(ckey, sizeof(ckey));
@@ -433,6 +488,10 @@ static PaneHeaderAction diff_view_pane(App *app, AppState *state, const ProjectA
             if (ui_clicked(app, chip)) {
                 state->diff_all_files = 0;
                 state->pane_scroll[pane_index] = 0;
+                if (at >= 0 && at < TAB_MAX && state->tab_pane[at] == pane_index) {
+                    state->tab_node[at] = node_index;
+                    state->tab_path_hash[at] = tm_hash_cstr(FNV1A_64_OFFSET, relpath);
+                }
                 send_path(api, "select ", str8_cstring(relpath));
                 send_path(api, "diff ", str8_cstring(relpath));
             }
@@ -446,13 +505,13 @@ static PaneHeaderAction diff_view_pane(App *app, AppState *state, const ProjectA
     /* 3. Virtualized unified diff canvas + scrollbar. */
     int viewport_h = Max(1, height - PANE_HEADER_HEIGHT - strip_h);
     int visible_rows = Max(1, viewport_h / DIFF_ROW_PITCH);
-    int max_scroll = Max(0, g_diff_idx.line_count - visible_rows);
+    int max_scroll = Max(0, didx->line_count - visible_rows);
     if (!locked && hovered && app->input.wheel_y != 0.0f) {
         state->pane_scroll[pane_index] -= (int)(app->input.wheel_y * 4.0f);
     }
     state->pane_scroll[pane_index] = Clamp(0, state->pane_scroll[pane_index], max_scroll);
 
-    int total_px = g_diff_idx.line_count * DIFF_ROW_PITCH;
+    int total_px = didx->line_count * DIFF_ROW_PITCH;
     int limit = Max(0, total_px - viewport_h);
     int raw_thumb = limit ? (int)((f32)viewport_h * (f32)viewport_h / (f32)Max(1, total_px)) : viewport_h;
     int thumb_size = limit ? Min(viewport_h, Max(28, raw_thumb)) : viewport_h;
@@ -464,8 +523,11 @@ static PaneHeaderAction diff_view_pane(App *app, AppState *state, const ProjectA
 
     DiffDrawContext draw_ctx = {
         .view = view,
+        .idx = didx,
+        .diff_text = dtext,
+        .diff_target = want_target,
         .first_row = state->pane_scroll[pane_index],
-        .row_count = g_diff_idx.line_count,
+        .row_count = didx->line_count,
         .cell = app->text.size * FONT_MONO_ADVANCE,
     };
 
