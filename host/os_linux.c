@@ -23,9 +23,14 @@ extern void fastc_prof_flush(void) __attribute__((weak));
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
+#include <sys/un.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
+#if defined(__linux__)
+#include <linux/falloc.h>
+#include <ucontext.h>
+#endif
 
 /* --- Virtual Memory & Heap --- */
 
@@ -199,6 +204,13 @@ void os_sleep_ms(u32 ms) {
     struct timespec ts;
     ts.tv_sec = (time_t)(ms / 1000u);
     ts.tv_nsec = (isize)((ms % 1000u) * 1000000u);
+    while (nanosleep(&ts, &ts) < 0 && errno == EINTR) {}
+}
+
+void os_sleep_us(u32 us) {
+    struct timespec ts;
+    ts.tv_sec = (time_t)(us / 1000000u);
+    ts.tv_nsec = (isize)((us % 1000000u) * 1000u);
     while (nanosleep(&ts, &ts) < 0 && errno == EINTR) {}
 }
 
@@ -1438,4 +1450,498 @@ b32 os_exec_addr2line_fd(i32 mod_fd, const u64 *offsets, i32 count,
     else free(buf);
     if (out_len) *out_len = used;
     return 1;
+}
+
+/* --- Wake Pipe & Local Control IPC --- */
+
+struct OsWake {
+    i32 fds[2];
+};
+
+OsWake *os_wake_create(void) {
+    OsWake *w = (OsWake *)calloc(1, sizeof(*w));
+    if (!w) return NULL;
+    w->fds[0] = -1;
+    w->fds[1] = -1;
+    if (pipe2(w->fds, O_CLOEXEC | O_NONBLOCK) < 0) {
+        free(w);
+        return NULL;
+    }
+    return w;
+}
+
+void os_wake_destroy(OsWake *w) {
+    if (!w) return;
+    if (w->fds[0] >= 0) close(w->fds[0]);
+    if (w->fds[1] >= 0) close(w->fds[1]);
+    free(w);
+}
+
+void os_wake_signal(OsWake *w) {
+    if (!w || w->fds[1] < 0) return;
+    u8 byte = 1;
+    isize unused = write(w->fds[1], &byte, 1);
+    (void)unused;
+}
+
+void os_wake_drain(OsWake *w) {
+    if (!w || w->fds[0] < 0) return;
+    u8 drain[64];
+    while (read(w->fds[0], drain, sizeof(drain)) > 0) {}
+}
+
+i32 os_wake_fd(OsWake *w) {
+    return w ? w->fds[0] : -1;
+}
+
+struct OsLocalServer {
+    volatile i32 listen_fd;
+    char         socket_path[OS_PATH_MAX];
+    char         latest_link[OS_PATH_MAX];
+};
+
+struct OsLocalConn {
+    i32 fd;
+};
+
+OsLocalServer *os_local_server_open(const char *socket_path, const char *latest_link_path) {
+    if (!socket_path || !socket_path[0]) return NULL;
+    struct sockaddr_un address;
+    memset(&address, 0, sizeof(address));
+    address.sun_family = AF_UNIX;
+    usize path_len = cstr_len(socket_path);
+    if (path_len == 0 || path_len >= sizeof(address.sun_path)) return NULL;
+
+    int listen_fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    if (listen_fd < 0) return NULL;
+    unlink(socket_path);
+    memcpy(address.sun_path, socket_path, path_len + 1);
+    if (bind(listen_fd, (struct sockaddr *)&address, sizeof(address)) != 0 ||
+        chmod(socket_path, 0600) != 0 ||
+        listen(listen_fd, 8) != 0) {
+        close(listen_fd);
+        unlink(socket_path);
+        return NULL;
+    }
+
+    OsLocalServer *srv = (OsLocalServer *)calloc(1, sizeof(*srv));
+    if (!srv) {
+        close(listen_fd);
+        unlink(socket_path);
+        return NULL;
+    }
+    srv->listen_fd = listen_fd;
+    s8_copy_z(s8_from_cstr(socket_path), srv->socket_path, sizeof(srv->socket_path));
+    if (latest_link_path && latest_link_path[0]) {
+        s8_copy_z(s8_from_cstr(latest_link_path), srv->latest_link, sizeof(srv->latest_link));
+        char temp_link[OS_PATH_MAX];
+        const char *slash = cstr_find_last_char(latest_link_path, '/');
+        if (slash && (usize)(slash - latest_link_path) < sizeof(temp_link) - 48) {
+            usize dir_len = (usize)(slash - latest_link_path);
+            char dir_buf[OS_PATH_MAX];
+            memcpy(dir_buf, latest_link_path, dir_len);
+            dir_buf[dir_len] = '\0';
+            if (cstr_fmt(temp_link, sizeof(temp_link), "%s/.ctl-%llu.tmp",
+                         dir_buf, (u64)getpid()) < (i32)sizeof(temp_link)) {
+                unlink(temp_link);
+                if (symlink(socket_path, temp_link) == 0) {
+                    if (rename(temp_link, latest_link_path) != 0) unlink(temp_link);
+                }
+            }
+        }
+    }
+    return srv;
+}
+
+OsLocalConn *os_local_server_accept(OsLocalServer *srv, i32 timeout_ms) {
+    if (!srv) return NULL;
+    i32 lfd = __atomic_load_n(&srv->listen_fd, __ATOMIC_ACQUIRE);
+    if (lfd < 0) return NULL;
+    struct pollfd pfd = { .fd = lfd, .events = POLLIN };
+    int ready = poll(&pfd, 1, timeout_ms);
+    if (ready <= 0) return NULL;
+    if (__atomic_load_n(&srv->listen_fd, __ATOMIC_ACQUIRE) < 0) return NULL;
+    int client_fd = accept4(lfd, NULL, NULL, SOCK_CLOEXEC);
+    if (client_fd < 0) return NULL;
+    OsLocalConn *conn = (OsLocalConn *)calloc(1, sizeof(*conn));
+    if (!conn) {
+        close(client_fd);
+        return NULL;
+    }
+    conn->fd = client_fd;
+    return conn;
+}
+
+void os_local_server_stop(OsLocalServer *srv) {
+    if (!srv) return;
+    i32 lfd = __atomic_exchange_n(&srv->listen_fd, -1, __ATOMIC_ACQ_REL);
+    if (lfd >= 0) {
+        shutdown(lfd, SHUT_RDWR);
+        close(lfd);
+    }
+}
+
+void os_local_server_close(OsLocalServer *srv) {
+    if (!srv) return;
+    os_local_server_stop(srv);
+    if (srv->socket_path[0]) {
+        if (srv->latest_link[0]) {
+            char link_target[OS_PATH_MAX];
+            isize n = readlink(srv->latest_link, link_target, sizeof(link_target) - 1);
+            if (n > 0) {
+                link_target[n] = '\0';
+                if (cstr_eq(link_target, srv->socket_path)) unlink(srv->latest_link);
+            }
+        }
+        unlink(srv->socket_path);
+        srv->socket_path[0] = '\0';
+    }
+    free(srv);
+}
+
+OsLocalConn *os_local_connect(const char *socket_path, char *err_buf, usize err_cap) {
+    if (err_buf && err_cap > 0) err_buf[0] = '\0';
+    if (!socket_path || !socket_path[0]) return NULL;
+    struct sockaddr_un address;
+    memset(&address, 0, sizeof(address));
+    address.sun_family = AF_UNIX;
+    usize path_len = cstr_len(socket_path);
+    if (path_len == 0 || path_len >= sizeof(address.sun_path)) {
+        if (err_buf && err_cap > 0) cstr_fmt(err_buf, err_cap, "path too long");
+        return NULL;
+    }
+    int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    if (fd < 0) {
+        if (err_buf && err_cap > 0) cstr_fmt(err_buf, err_cap, "%s", strerror(errno));
+        return NULL;
+    }
+    memcpy(address.sun_path, socket_path, path_len + 1);
+    if (connect(fd, (struct sockaddr *)&address, sizeof(address)) != 0) {
+        if (err_buf && err_cap > 0) cstr_fmt(err_buf, err_cap, "%s", strerror(errno));
+        close(fd);
+        return NULL;
+    }
+    OsLocalConn *conn = (OsLocalConn *)calloc(1, sizeof(*conn));
+    if (!conn) {
+        close(fd);
+        return NULL;
+    }
+    conn->fd = fd;
+    return conn;
+}
+
+isize os_local_read(OsLocalConn *conn, void *buf, usize cap) {
+    if (!conn || conn->fd < 0 || !buf || cap == 0) return -1;
+    for (;;) {
+        isize n = read(conn->fd, buf, cap);
+        if (n < 0 && errno == EINTR) continue;
+        return n;
+    }
+}
+
+b32 os_local_write_all(OsLocalConn *conn, const void *data, usize len) {
+    if (!conn || conn->fd < 0) return 0;
+    const u8 *p = (const u8 *)data;
+    usize sent = 0;
+    while (sent < len) {
+        isize count = send(conn->fd, p + sent, len - sent, MSG_NOSIGNAL);
+        if (count < 0 && errno == EINTR) continue;
+        if (count <= 0) return 0;
+        sent += (usize)count;
+    }
+    return 1;
+}
+
+void os_local_shutdown_write(OsLocalConn *conn) {
+    if (conn && conn->fd >= 0) shutdown(conn->fd, SHUT_WR);
+}
+
+void os_local_close(OsLocalConn *conn) {
+    if (!conn) return;
+    if (conn->fd >= 0) close(conn->fd);
+    free(conn);
+}
+
+/* --- Split-Guest Shared Memory, Framed IPC, Process Supervision & Crash Capture --- */
+
+void os_fd_close(i32 fd) {
+    if (fd >= 0) close(fd);
+}
+
+i32 os_shm_create(const char *name, usize size, b32 inheritable) {
+    if (!name || !name[0] || size == 0) return -1;
+    int fd = memfd_create(name, inheritable ? 0u : MFD_CLOEXEC);
+    if (fd < 0) return -1;
+    if (ftruncate(fd, (off_t)size) != 0) {
+        close(fd);
+        return -1;
+    }
+    return fd;
+}
+
+i32 os_shm_open_readonly(i32 rw_fd) {
+    if (rw_fd < 0) return -1;
+    char proc_path[64];
+    cstr_fmt(proc_path, sizeof(proc_path), "/proc/self/fd/%d", rw_fd);
+    return open(proc_path, O_RDONLY | O_CLOEXEC);
+}
+
+void *os_shm_map(i32 fd, usize size, b32 writable) {
+    if (fd < 0 || size == 0) return NULL;
+    int prot = writable ? (PROT_READ | PROT_WRITE) : PROT_READ;
+    void *p = mmap(NULL, size, prot, MAP_SHARED, fd, 0);
+    return (p == MAP_FAILED) ? NULL : p;
+}
+
+void os_shm_unmap(void *ptr, usize size) {
+    if (ptr && size > 0) munmap(ptr, size);
+}
+
+void *os_shm_reserve_readonly(usize total_bytes) {
+    if (total_bytes == 0) return NULL;
+    void *p = mmap(NULL, total_bytes, PROT_READ, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    return (p == MAP_FAILED) ? NULL : p;
+}
+
+b32 os_shm_remap_slice(void *base, usize offset_in_base, usize slice_bytes,
+                       i32 ro_fd, u64 file_offset) {
+    if (!base || slice_bytes == 0 || ro_fd < 0) return 0;
+    void *target = (u8 *)base + offset_in_base;
+    return mmap(target, slice_bytes, PROT_READ, MAP_SHARED | MAP_FIXED,
+                ro_fd, (off_t)file_offset) != MAP_FAILED;
+}
+
+void os_shm_punch_hole(i32 rw_fd, u64 offset, usize size) {
+    if (rw_fd < 0 || size == 0) return;
+#if defined(__linux__) && defined(FALLOC_FL_PUNCH_HOLE)
+    (void)fallocate(rw_fd, FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE,
+                    (off_t)offset, (off_t)size);
+#else
+    (void)offset;
+#endif
+}
+
+b32 os_ipc_pair(i32 out_fds[2]) {
+    if (!out_fds) return 0;
+    int sv[2] = { -1, -1 };
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) < 0) return 0;
+    out_fds[0] = sv[0];
+    out_fds[1] = sv[1];
+    return 1;
+}
+
+b32 os_ipc_write_all(i32 fd, const void *buf, usize len) {
+    if (fd < 0) return 0;
+    const u8 *p = (const u8 *)buf;
+    while (len > 0) {
+        isize n = send(fd, p, len, MSG_NOSIGNAL);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            return 0;
+        }
+        if (n == 0) return 0;
+        p += (usize)n;
+        len -= (usize)n;
+    }
+    return 1;
+}
+
+b32 os_ipc_read_all(i32 fd, void *buf, usize len) {
+    if (fd < 0) return 0;
+    u8 *p = (u8 *)buf;
+    while (len > 0) {
+        isize n = read(fd, p, len);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            return 0;
+        }
+        if (n == 0) return 0;
+        p += (usize)n;
+        len -= (usize)n;
+    }
+    return 1;
+}
+
+b32 os_ipc_write_deadline(i32 fd, const void *buf, usize len, u64 deadline_ns) {
+    if (fd < 0) return 0;
+    const u8 *p = (const u8 *)buf;
+    while (len > 0) {
+        u64 now = os_now_ns();
+        if (now >= deadline_ns) return 0;
+        struct pollfd f = { .fd = fd, .events = POLLOUT, .revents = 0 };
+        int ms = (int)((deadline_ns - now + 999999ULL) / 1000000ULL);
+        int r = poll(&f, 1, ms);
+        if (r < 0 && errno == EINTR) continue;
+        if (r <= 0) return 0;
+        isize n = send(fd, p, len, MSG_DONTWAIT | MSG_NOSIGNAL);
+        if (n < 0 && (errno == EINTR || errno == EAGAIN)) continue;
+        if (n <= 0) return 0;
+        p += (usize)n;
+        len -= (usize)n;
+    }
+    return 1;
+}
+
+b32 os_ipc_read_deadline(i32 fd, void *buf, usize len, u64 deadline_ns) {
+    if (fd < 0) return 0;
+    u8 *p = (u8 *)buf;
+    while (len > 0) {
+        u64 now = os_now_ns();
+        if (now >= deadline_ns) return 0;
+        struct pollfd f = { .fd = fd, .events = POLLIN, .revents = 0 };
+        int ms = (int)((deadline_ns - now + 999999ULL) / 1000000ULL);
+        int r = poll(&f, 1, ms);
+        if (r < 0 && errno == EINTR) continue;
+        if (r <= 0) return 0;
+        isize n = recv(fd, p, len, MSG_DONTWAIT);
+        if (n < 0 && (errno == EINTR || errno == EAGAIN)) continue;
+        if (n <= 0) return 0;
+        p += (usize)n;
+        len -= (usize)n;
+    }
+    return 1;
+}
+
+b32 os_ipc_poll_readable(i32 fd, i32 timeout_ms) {
+    if (fd < 0) return 0;
+    for (;;) {
+        struct pollfd pfd = { .fd = fd, .events = POLLIN, .revents = 0 };
+        int r = poll(&pfd, 1, timeout_ms);
+        if (r < 0 && errno == EINTR) continue;
+        return r > 0 && (pfd.revents & POLLIN) != 0;
+    }
+}
+
+void os_ipc_shutdown(i32 fd) {
+    if (fd >= 0) shutdown(fd, SHUT_RDWR);
+}
+
+i64 os_spawn_guest(const char *exe_path, const char *app_dir,
+                   i32 ipc_child_fd, i32 crash_fd,
+                   i32 close_parent_fd0, i32 close_parent_fd1) {
+    if (!exe_path || !exe_path[0] || !app_dir || !app_dir[0] || ipc_child_fd < 0) return -1;
+    pid_t pid = fork();
+    if (pid < 0) return -1;
+    if (pid == 0) {
+        if (close_parent_fd0 >= 0) close(close_parent_fd0);
+        if (close_parent_fd1 >= 0) close(close_parent_fd1);
+        char fdarg[32], mfdarg[32];
+        cstr_fmt(fdarg, sizeof(fdarg), "%d", ipc_child_fd);
+        cstr_fmt(mfdarg, sizeof(mfdarg), "%d", crash_fd);
+        int fl = fcntl(ipc_child_fd, F_GETFD);
+        if (fl >= 0) fcntl(ipc_child_fd, F_SETFD, fl & ~FD_CLOEXEC);
+        if (crash_fd >= 0) {
+            fl = fcntl(crash_fd, F_GETFD);
+            if (fl >= 0) fcntl(crash_fd, F_SETFD, fl & ~FD_CLOEXEC);
+        }
+        execl(exe_path, exe_path, "--guest", "--app", app_dir,
+              "--ipc-fd", fdarg, "--crash-fd", mfdarg, (char *)NULL);
+        _exit(127);
+    }
+    return (i64)pid;
+}
+
+b32 os_child_try_reap(i64 pid, i32 *out_status) {
+    if (pid <= 0) return 0;
+    int status = 0;
+    pid_t r = waitpid((pid_t)pid, &status, WNOHANG);
+    if (r == (pid_t)pid) {
+        if (out_status) *out_status = status;
+        return 1;
+    }
+    return 0;
+}
+
+b32 os_child_wait(i64 pid, i32 *out_status) {
+    if (pid <= 0) return 0;
+    int status = 0;
+    pid_t r;
+    do {
+        r = waitpid((pid_t)pid, &status, 0);
+    } while (r < 0 && errno == EINTR);
+    if (r == (pid_t)pid) {
+        if (out_status) *out_status = status;
+        return 1;
+    }
+    return 0;
+}
+
+void os_child_terminate(i64 pid, b32 force_kill) {
+    if (pid <= 0) return;
+    kill((pid_t)pid, force_kill ? SIGKILL : SIGTERM);
+}
+
+static OsCrashHandlerFn g_os_crash_handler = NULL;
+static u8 g_os_crash_altstack[32768];
+
+static void os_crash_sigaction(int sig, siginfo_t *si, void *uctx) {
+    if (g_os_crash_handler) {
+        OsCrashSignal info;
+        memset(&info, 0, sizeof(info));
+        info.kind = (sig == SIGBUS) ? 3 : (sig == SIGABRT) ? 4 :
+                    (sig == SIGFPE) ? 5 : (sig == SIGILL) ? 6 : 2;
+        info.sig = sig;
+        info.si_code = si ? si->si_code : 0;
+        info.fault_addr = si ? (u64)(uptr)si->si_addr : 0;
+#if defined(__linux__) && defined(__x86_64__)
+        if (uctx) {
+            const ucontext_t *uc = (const ucontext_t *)uctx;
+            info.pc = (uptr)uc->uc_mcontext.gregs[REG_RIP];
+            info.fp = (uptr)uc->uc_mcontext.gregs[REG_RBP];
+        }
+#else
+        (void)uctx;
+#endif
+        g_os_crash_handler(&info);
+    }
+    _exit(75);
+}
+
+void os_install_crash_signals(OsCrashHandlerFn handler) {
+    g_os_crash_handler = handler;
+    stack_t ss;
+    ss.ss_sp = g_os_crash_altstack;
+    ss.ss_size = sizeof(g_os_crash_altstack);
+    ss.ss_flags = 0;
+    sigaltstack(&ss, NULL);
+
+    struct sigaction sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_sigaction = os_crash_sigaction;
+    sigemptyset(&sa.sa_mask);
+    sa.sa_flags = SA_SIGINFO | SA_ONSTACK;
+    sigaction(SIGSEGV, &sa, NULL);
+    sigaction(SIGBUS, &sa, NULL);
+    sigaction(SIGABRT, &sa, NULL);
+    sigaction(SIGFPE, &sa, NULL);
+    sigaction(SIGILL, &sa, NULL);
+}
+
+const char *os_crash_signal_name(i32 sig) {
+    switch (sig) {
+        case SIGSEGV: return "SIGSEGV (segmentation fault)";
+        case SIGBUS:  return "SIGBUS (bus error)";
+        case SIGABRT: return "SIGABRT (aborted)";
+        case SIGFPE:  return "SIGFPE (arithmetic exception)";
+        case SIGILL:  return "SIGILL (illegal instruction or bounds trap)";
+        default:      return "fatal signal";
+    }
+}
+
+const char *os_crash_si_code_desc(i32 sig, i32 code) {
+    if (sig == SIGSEGV) {
+        if (code == SEGV_MAPERR) return "unmapped address (SEGV_MAPERR)";
+        if (code == SEGV_ACCERR) return "permission denied (SEGV_ACCERR)";
+    } else if (sig == SIGFPE) {
+        if (code == FPE_INTDIV) return "integer divide by zero (FPE_INTDIV)";
+        if (code == FPE_INTOVF) return "integer overflow (FPE_INTOVF)";
+        if (code == FPE_FLTDIV) return "floating-point divide by zero (FPE_FLTDIV)";
+    } else if (sig == SIGBUS) {
+        if (code == BUS_ADRALN) return "misaligned access (BUS_ADRALN)";
+        if (code == BUS_ADRERR) return "invalid physical address (BUS_ADRERR)";
+    } else if (sig == SIGILL) {
+        if (code == ILL_ILLOPN) return "illegal operand or sanitizer trap (ILL_ILLOPN)";
+        if (code == ILL_ILLOPC) return "illegal opcode or sanitizer trap (ILL_ILLOPC)";
+    }
+    return NULL;
 }

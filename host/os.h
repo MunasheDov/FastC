@@ -39,13 +39,16 @@ internal inline b32 os_file_stamp_eq(OsFileStamp a, OsFileStamp b) {
     return a.sec == b.sec && a.nsec == b.nsec;
 }
 
-typedef struct OsDir        OsDir;
-typedef struct OsMutex      OsMutex;
-typedef struct OsCond       OsCond;
-typedef struct OsBarrier    OsBarrier;
-typedef struct OsThread     OsThread;
-typedef struct OsTlsKey     OsTlsKey;
-typedef struct OsSubprocess OsSubprocess;
+typedef struct OsDir         OsDir;
+typedef struct OsMutex       OsMutex;
+typedef struct OsCond        OsCond;
+typedef struct OsBarrier     OsBarrier;
+typedef struct OsThread      OsThread;
+typedef struct OsTlsKey      OsTlsKey;
+typedef struct OsSubprocess  OsSubprocess;
+typedef struct OsWake        OsWake;
+typedef struct OsLocalServer OsLocalServer;
+typedef struct OsLocalConn   OsLocalConn;
 
 /* --- Virtual Memory & Heap (Linux: mmap/malloc | Win32: VirtualAlloc/HeapAlloc) --- */
 enum {
@@ -108,6 +111,7 @@ u64   os_now_ns(void);
 i64   os_now_ms(void);
 i64   os_wall_unix_sec(void);
 void  os_sleep_ms(u32 ms);
+void  os_sleep_us(u32 us);
 i32   os_cpu_count(void);
 u64   os_pid(void);
 u64   os_tid(void);
@@ -212,5 +216,63 @@ OsSubprocess *os_proc_spawn_stdin(const char *const *argv);
 b32           os_proc_write(OsSubprocess *proc, const void *data, usize len);
 i32           os_proc_close_wait(OsSubprocess *proc);
 void          os_proc_kill_wait(OsSubprocess *proc);
+
+/* --- Wake Pipe & Local Control IPC (Linux: pipe2/AF_UNIX | Win32: Event/Named Pipe) --- */
+OsWake        *os_wake_create(void);
+void           os_wake_destroy(OsWake *w);
+void           os_wake_signal(OsWake *w);
+void           os_wake_drain(OsWake *w);
+i32            os_wake_fd(OsWake *w);
+
+OsLocalServer *os_local_server_open(const char *socket_path, const char *latest_link_path);
+OsLocalConn   *os_local_server_accept(OsLocalServer *srv, i32 timeout_ms);
+void           os_local_server_stop(OsLocalServer *srv);
+void           os_local_server_close(OsLocalServer *srv);
+OsLocalConn   *os_local_connect(const char *socket_path, char *err_buf, usize err_cap);
+isize          os_local_read(OsLocalConn *conn, void *buf, usize cap);
+b32            os_local_write_all(OsLocalConn *conn, const void *data, usize len);
+void           os_local_shutdown_write(OsLocalConn *conn);
+void           os_local_close(OsLocalConn *conn);
+
+/* --- Split-Guest Shared Memory, Framed IPC, Process Supervision & Crash Capture --- */
+void  os_fd_close(i32 fd);
+
+i32   os_shm_create(const char *name, usize size, b32 inheritable);
+i32   os_shm_open_readonly(i32 rw_fd);
+void *os_shm_map(i32 fd, usize size, b32 writable);
+void  os_shm_unmap(void *ptr, usize size);
+void *os_shm_reserve_readonly(usize total_bytes);
+b32   os_shm_remap_slice(void *base, usize offset_in_base, usize slice_bytes,
+                         i32 ro_fd, u64 file_offset);
+void  os_shm_punch_hole(i32 rw_fd, u64 offset, usize size);
+
+b32   os_ipc_pair(i32 out_fds[2]);
+b32   os_ipc_write_all(i32 fd, const void *buf, usize len);
+b32   os_ipc_read_all(i32 fd, void *buf, usize len);
+b32   os_ipc_write_deadline(i32 fd, const void *buf, usize len, u64 deadline_ns);
+b32   os_ipc_read_deadline(i32 fd, void *buf, usize len, u64 deadline_ns);
+b32   os_ipc_poll_readable(i32 fd, i32 timeout_ms);
+void  os_ipc_shutdown(i32 fd);
+
+i64   os_spawn_guest(const char *exe_path, const char *app_dir,
+                     i32 ipc_child_fd, i32 crash_fd,
+                     i32 close_parent_fd0, i32 close_parent_fd1);
+b32   os_child_try_reap(i64 pid, i32 *out_status);
+b32   os_child_wait(i64 pid, i32 *out_status);
+void  os_child_terminate(i64 pid, b32 force_kill);
+
+typedef struct {
+    i32  kind; /* 2=SEGV, 3=BUS, 4=ABRT, 5=FPE, 6=ILL */
+    i32  sig;
+    i32  si_code;
+    u64  fault_addr;
+    uptr pc;
+    uptr fp;
+} OsCrashSignal;
+
+typedef void (*OsCrashHandlerFn)(const OsCrashSignal *info);
+void        os_install_crash_signals(OsCrashHandlerFn handler);
+const char *os_crash_signal_name(i32 sig);
+const char *os_crash_si_code_desc(i32 sig, i32 code);
 
 #endif /* FASTC_OS_H */

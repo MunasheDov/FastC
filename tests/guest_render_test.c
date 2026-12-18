@@ -6,7 +6,7 @@
 PlatformRuntime g_rt;
 
 int main(void) {
-    pthread_mutex_init(&g_rt.clang_mu, NULL);
+    g_rt.clang_mu = os_mutex_create();
     g_rt.clang_done = 1;
     g_rt.clang_gen = 3;
     g_rt.clang_warns = 7;
