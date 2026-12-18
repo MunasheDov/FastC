@@ -175,10 +175,10 @@ def _layout_managerc(size):
         states = [("default", [])]
         if size == "1280x800":
             states.extend([
-                ("source_open", ["project select host/main.c", "step 2", "input click-widget source_toggle", "step 2"]),
-                ("inbox_open", ["input click-widget decisions_toggle", "step 2"]),
                 ("color_dropdown", ["input click-widget color_mode", "step 2"]),
-                ("palette_open", ["input key esc", "step 1", "input keydown ctrl", "input keydown shift", "input key p", "step 2", "input keyup shift", "input keyup ctrl"]),
+                ("source_open", ["input key esc", "step 1", "project select host/main.c", "step 2", "input click-widget source_toggle", "step 2"]),
+                ("inbox_open", ["input click-widget decisions_toggle", "step 2"]),
+                ("palette_open", ["input keydown ctrl", "input keydown shift", "input key p", "step 2", "input keyup shift", "input keyup ctrl"]),
                 ("options_open", ["input key esc", "step 1", "input click-widget options_toggle", "step 2"]),
                 ("recorder_open", ["input key esc", "step 1", "input click-widget p0_split_h", "step 2", "input click-widget p2_view", "step 1", "input click-widget p2_view:Recorder", "step 2"]),
                 ("graph_open", ["project history-sync", "step 1", "input click-widget p2_view", "step 1", "input click-widget p2_view:Graph", "step 2"]),
@@ -272,19 +272,19 @@ def gate_perf(budget_scale):
         s = HeadlessSession(
             "apps/managerc",
             size="1280x800",
-            env={"FASTC_PROF_PATH": str(trace_path), "FASTC_NO_PROF": "0"},
+            env={"FASTC_PROF_PATH": str(trace_path), "FASTC_NO_PROF": "0", "FASTC_NO_CLANG": "1"},
         )
         try:
             wait_managerc_ready(s)
             # Warm treemap stepping + large 256 KiB source file click + tokenize + index.
             s.ok("step 5")
+            s.ok("input click-widget wrappers_toggle")
+            s.ok("step 3")
+            s.ok("input click-widget wrappers_toggle")
+            s.ok("step 3")
             s.ok("input click-widget source_toggle")
             s.ok("step 2")
             s.ok("project select third_party/stb/stb_truetype.h")
-            s.ok("step 3")
-            s.ok("input click-widget wrappers_toggle")
-            s.ok("step 3")
-            s.ok("input click-widget wrappers_toggle")
             s.ok("step 3")
         finally:
             s.close()
@@ -349,6 +349,33 @@ def gate_clang():
                 checks.append(f"{label} (errors=0, warnings={warnings})")
         finally:
             s.close()
+
+    # Also verify all co-loaded ManagerC auxiliary plugins with clang -Wall -Wextra.
+    plugins_root = ROOT / "apps/managerc/plugins"
+    if plugins_root.is_dir():
+        for pdir in sorted(plugins_root.iterdir()):
+            app_c = pdir / "app.c"
+            if not app_c.is_file():
+                continue
+            label = f"clang:plugin/{pdir.name}"
+            proc = subprocess.run(
+                [
+                    "clang", "-fsyntax-only", "-Wall", "-Wextra",
+                    f"-I{pdir}",
+                    f"-I{ROOT / 'include'}",
+                    f"-I{ROOT / 'third_party/unravel'}",
+                    f"-I{ROOT / 'third_party/stb'}",
+                    str(app_c),
+                ],
+                cwd=ROOT,
+                capture_output=True,
+                text=True,
+            )
+            diag_lines = [l for l in proc.stderr.splitlines() if l.strip()]
+            if proc.returncode != 0 or any("warning:" in l or "error:" in l for l in diag_lines):
+                failures.append((label, f"clang exited {proc.returncode} ({len(diag_lines)} diag lines)", diag_lines[:12]))
+            else:
+                checks.append(f"{label} (errors=0, warnings=0)")
     return failures, checks
 
 

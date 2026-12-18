@@ -499,37 +499,120 @@ with tempfile.TemporaryDirectory() as tmp:
                         return [x.strip() for x in m.group(1).split(',')]
 
                     assert state_fields()['pane_leaf_count'] == '1', state_fields()
+                    # Verify lens & metric controls live inside the treemap pane (y >= 47), not the outer toolbar.
+                    tm_widgets = cmd('dump layout widgets')
+                    m_cm = re.search(r'WIDGET "color_mode" x=\d+ y=(\d+)', tm_widgets)
+                    m_mt = re.search(r'WIDGET "metric" x=\d+ y=(\d+)', tm_widgets)
+                    assert m_cm and int(m_cm.group(1)) >= 47, tm_widgets
+                    assert m_mt and int(m_mt.group(1)) >= 47, tm_widgets
+
+                    # Milestone 3: Direct file-click & middle-click in Git diff lens open Git Diff viewer
+                    # (with Back/Forward restoring prior treemap zoom); non-Git lenses open Source viewer.
+                    chord('p')
+                    cmd('input text engine')
+                    cmd('step 1')
+                    cmd('input key enter')
+                    cmd('step 1')
+                    eng_zoom = int(state_fields()['treemap_zoom'])
+                    assert eng_zoom > 0, state_fields()
+                    eng_txt = cmd('dump layout text')
+                    m_rend = re.search(r'TEXT (\d+) (\d+) font=0 "renderer\.c"', eng_txt)
+                    assert m_rend, eng_txt
+                    # Currently in Git diff lens (color_mode == 4) -> left-click enters Git Diff viewer (view 1).
+                    cmd(f'input click {int(m_rend.group(1)) + 8} {int(m_rend.group(2)) + 6}')
+                    cmd('step 2')
+                    assert state_array('pane_view')[0] == '1', state_array('pane_view')
+                    assert 'selected=engine/renderer.c' in cmd('project status'), cmd('project status')
+                    assert 'WIDGET "p0_nav_back"' in cmd('dump layout widgets'), cmd('dump layout widgets')
+                    # Back returns to Treemap zoomed right back to engine/!
+                    cmd('input click-widget p0_nav_back')
+                    cmd('step 2')
+                    assert state_array('pane_view')[0] == '5', state_array('pane_view')
+                    assert int(state_fields()['treemap_zoom']) == eng_zoom, state_fields()
+                    # Forward re-enters Git Diff on engine/renderer.c; Back returns to engine/.
+                    cmd('input nav forward')
+                    cmd('step 2')
+                    assert state_array('pane_view')[0] == '1', state_array('pane_view')
+                    cmd('input nav back')
+                    cmd('step 2')
+                    assert state_array('pane_view')[0] == '5' and int(state_fields()['treemap_zoom']) == eng_zoom, state_fields()
+                    cmd('input click-widget tm_crumb_root')
+                    cmd('step 1')
+                    assert int(state_fields()['treemap_zoom']) == 0, state_fields()
+
+                    # Middle-click file tile in Git diff lens opens it in a new split Git Diff pane.
+                    root_txt = cmd('dump layout text')
+                    m_hot_mc = re.search(r'TEXT (\d+) (\d+) font=0 "hot\.c"', root_txt)
+                    assert m_hot_mc, root_txt
+                    cmd(f'input mclick {int(m_hot_mc.group(1)) + 8} {int(m_hot_mc.group(2)) + 6}')
+                    cmd('step 2')
+                    assert state_fields()['pane_leaf_count'] == '2', state_fields()
+                    assert state_array('pane_view')[0] == '5' and state_array('pane_view')[2] == '1', state_array('pane_view')
+                    assert 'selected=hot.c' in cmd('project status'), cmd('project status')
+                    cmd('input click-widget p2_close')
+                    cmd('step 1')
+                    assert state_fields()['pane_leaf_count'] == '1', state_fields()
+
+                    # In File type lens, left-click enters Source in-place and middle-click opens a new Source pane.
+                    cmd('input click-widget color_mode')
+                    cmd('step 1')
+                    cmd('input click-widget "color_mode:File type"')
+                    cmd('step 1')
+                    cmd(f'input click {int(m_hot_mc.group(1)) + 8} {int(m_hot_mc.group(2)) + 6}')
+                    cmd('step 2')
+                    assert state_array('pane_view')[0] == '0', state_array('pane_view')
+                    assert 'WIDGET "p0_nav_back"' in cmd('dump layout widgets'), cmd('dump layout widgets')
+                    cmd('input click-widget p0_nav_back')
+                    cmd('step 2')
+                    assert state_array('pane_view')[0] == '5', state_array('pane_view')
+                    cmd(f'input mclick {int(m_hot_mc.group(1)) + 8} {int(m_hot_mc.group(2)) + 6}')
+                    cmd('step 2')
+                    assert state_fields()['pane_leaf_count'] == '2', state_fields()
+                    assert state_array('pane_view')[0] == '5' and state_array('pane_view')[2] == '0', state_array('pane_view')
+                    cmd('input click-widget p2_close')
+                    cmd('step 1')
+                    assert state_fields()['pane_leaf_count'] == '1', state_fields()
+                    cmd('input click-widget color_mode')
+                    cmd('step 1')
+                    cmd('input click-widget "color_mode:Git diff"')
+                    cmd('step 1')
+
                     cmd('input click-widget p0_view')
                     cmd('step 1')
                     cmd('input hover-widget p0_view:Git Diff')
                     cmd('step 1')
-                    assert state_array('pane_preview_view')[0] == '2', state_array('pane_preview_view')
+                    assert state_array('pane_preview_view')[0] == '1', state_array('pane_preview_view')
                     cmd('input hover-widget p0_view:Metrics Table')
                     cmd('step 1')
-                    assert state_array('pane_preview_view')[0] == '3', state_array('pane_preview_view')
+                    assert state_array('pane_preview_view')[0] == '2', state_array('pane_preview_view')
                     tbl_preview = cmd('dump layout text')
                     assert 'sorted by Lines' in tbl_preview, tbl_preview
                     cmd('input key esc')
                     cmd('step 1')
-                    assert state_array('pane_preview_view')[0] == '0', state_array('pane_preview_view')
+                    assert state_array('pane_preview_view')[0] == '5', state_array('pane_preview_view')
 
                     # Split right -> side-by-side independent Treemaps with contrasting lenses.
                     cmd('input click-widget p0_split_h')
                     cmd('step 1')
                     assert state_fields()['pane_leaf_count'] == '2', state_fields()
                     assert state_array('pane_color')[0] == '4' and state_array('pane_color')[2] == '0', state_array('pane_color')
-                    # Secondary Treemap switches independently via its own inline live-preview Color dropdown.
+                    # Secondary Treemap switches Color and Metric independently via its own inline live-preview dropdowns.
                     cmd('input click-widget p2_color')
                     cmd('step 1')
                     cmd('input click-widget p2_color:Coupling')
                     cmd('step 1')
                     assert state_array('pane_color')[0] == '4' and state_array('pane_color')[2] == '5', state_array('pane_color')
+                    cmd('input click-widget p2_metric')
+                    cmd('step 1')
+                    cmd('input click-widget p2_metric:Statements')
+                    cmd('step 1')
+                    assert state_array('pane_metric')[0] != '2' and state_array('pane_metric')[2] == '2', state_array('pane_metric')
                     # Switch right pane (slot 2) to Metrics Table and sort by Fan-In (column 3).
                     cmd('input click-widget p2_view')
                     cmd('step 1')
                     cmd('input click-widget p2_view:Metrics Table')
                     cmd('step 1')
-                    assert state_array('pane_view')[2] == '3', state_array('pane_view')
+                    assert state_array('pane_view')[2] == '2', state_array('pane_view')
                     cmd('input click-widget p2_col_3')
                     cmd('step 1')
                     assert state_array('pane_sort_col')[2] == '3', state_array('pane_sort_col')
@@ -641,7 +724,7 @@ with tempfile.TemporaryDirectory() as tmp:
                     cmd('input click-widget p2_split_h')
                     cmd('step 2')
                     ov_widgets = cmd('dump layout widgets')
-                    assert 'WIDGET "p2_more"' in ov_widgets and 'WIDGET "p0_more"' in ov_widgets, ov_widgets
+                    assert 'WIDGET "p2_more"' in ov_widgets and 'WIDGET "p8_more"' in ov_widgets, ov_widgets
                     cmd('input click-widget p2_more')
                     cmd('step 1')
                     ov_menu = cmd('dump layout widgets')
@@ -799,15 +882,13 @@ with tempfile.TemporaryDirectory() as tmp:
                     assert m_hot and m_cold, tm_txt
                     hx, hy = int(m_hot.group(1)) + 8, int(m_hot.group(2)) + 6
                     cx, cy = int(m_cold.group(1)) + 8, int(m_cold.group(2)) + 6
-                    # Select tile -> move away -> readout shows hot.c; click footer -> deselected.
-                    cmd(f'input click {hx} {hy}')
-                    cmd('step 2')
-                    cmd('input move 20 20')
+                    # Hover hot.c -> readout shows hot.c; move away -> shows hint.
+                    cmd(f'input move {hx} {hy}')
                     cmd('step 1')
                     assert 'hot.c   \u00b7' in cmd('dump layout text'), cmd('dump layout text')
                     cmd('input click 20 790')
                     cmd('step 1')
-                    assert 'Click folder: zoom' in cmd('dump layout text'), cmd('dump layout text')
+                    assert 'Click file:' in cmd('dump layout text'), cmd('dump layout text')
                     # Hover large-diff hot.c -> falls back to Host tooltip noting diff size.
                     cmd(f'input move {hx} {hy}')
                     cmd('step 28 20')
@@ -900,11 +981,14 @@ with tempfile.TemporaryDirectory() as tmp:
                     cmd('step 1')
                     assert 'WIDGET "opt_git_style"' not in cmd('dump layout widgets')
 
-                    # Verify ManagerC co-loads decision_scanner + hotspots + graph plugins and hot-reloads live.
+                    # Verify ManagerC co-loads treemap + decision_scanner + hotspots + graph plugins and hot-reloads live.
                     plist = cmd('plugins')
+                    assert 'name=treemap' in plist and 'draw_pane' in plist and 'query' in plist, plist
                     assert 'name=decision_scanner' in plist and 'query' in plist, plist
                     assert 'name=hotspots' in plist and 'draw_pane' in plist, plist
                     assert 'name=graph' in plist and 'draw_pane' in plist, plist
+                    rel_tm = cmd('reload plugin treemap')
+                    assert 'OK plugin=treemap' in rel_tm and 'state_migrated=1' in rel_tm, rel_tm
                     # Verify Host commit-size history and Horizon Graph plugin (All vs Hide deps).
                     cmd('project history-sync')
                     cmd('step 2')
