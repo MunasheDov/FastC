@@ -58,7 +58,7 @@ static void audio_analyze(void) {
     u64 total = g_audio.frames_pushed;
     u64 avail = total < AUDIO_RING_FRAMES ? total : AUDIO_RING_FRAMES;
     if (avail == 0) {
-        memset(g_audio.spectrum, 0, sizeof(g_audio.spectrum));
+        MemoryZero(g_audio.spectrum, sizeof(g_audio.spectrum));
         return;
     }
     u64 start = g_audio.ring_pos >= avail ? g_audio.ring_pos - avail : 0;

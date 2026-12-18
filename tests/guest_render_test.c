@@ -41,28 +41,28 @@ int main(void) {
     unsigned char *record = original + sizeof(*header) + header->title_len +
                             header->tooltip_len + 2 * sizeof(WireCmd) + 1;
     WireCmd saved;
-    memcpy(&saved, record, sizeof(saved));
+    MemoryCopy(&saved, record, sizeof(saved));
     assert(saved.type == DRAW_CMD_SDF);
     WireCmd bad = saved;
     bad.u.sdf.radii[3] = NAN;
-    memcpy(record, &bad, sizeof(bad));
+    MemoryCopy(record, &bad, sizeof(bad));
     assert(!validate_frame(original, original_len));
     bad = saved;
     bad.u.sdf.softness = -1;
-    memcpy(record, &bad, sizeof(bad));
+    MemoryCopy(record, &bad, sizeof(bad));
     assert(!validate_frame(original, original_len));
-    memcpy(record, &saved, sizeof(saved));
+    MemoryCopy(record, &saved, sizeof(saved));
     replay_wire_commands(original, original_len);
     assert(ds->clip_depth == 0);
     assert(ds->cmd_count == 40 * 6);
     assert(ds->cmds[0].type == DRAW_CMD_CLIP && ds->cmds[0].u.clip.rect.x == 10);
     assert(ds->cmds[1].type == DRAW_CMD_TEXT && ds->cmds[1].u.text.text_len == 0);
     assert(ds->cmds[2].type == DRAW_CMD_SDF);
-    assert(memcmp(&ds->cmds[2].u.sdf.rect, &sdf, sizeof(sdf)) == 0);
+    assert(MemoryMatch(&ds->cmds[2].u.sdf.rect, &sdf, sizeof(sdf)));
     assert(ds->cmds[3].type == DRAW_CMD_CLIP && ds->cmds[3].u.clip.rect.x == 0);
     assert(build_frame_payload(&out, &replayed, &replayed_len) == 0);
     assert(original_len == replayed_len);
-    assert(memcmp(original, replayed, original_len) == 0);
+    assert(MemoryMatch(original, replayed, original_len));
     os_mem_free(original);
     os_mem_free(replayed);
 
@@ -84,6 +84,6 @@ int main(void) {
     os_mem_free(big);
 
     draw_stream_free(ds);
-    puts("guest render round-trip: PASS");
+    os_stdout_fmt("guest render round-trip: PASS\n");
     return 0;
 }

@@ -44,9 +44,8 @@ static void write_reply(OsLocalConn *reply_conn, const char *data, usize length,
         return;
     }
     if (g_output_mutex) os_mutex_lock(g_output_mutex);
-    if (data && length > 0) fwrite(data, 1, length, stdout);
-    if (append_end) fputs("END\n", stdout);
-    fflush(stdout);
+    if (data && length > 0) os_stdout_write(data, length);
+    if (append_end) os_stdout_write("END\n", 4);
     if (g_output_mutex) os_mutex_unlock(g_output_mutex);
 }
 
@@ -154,7 +153,7 @@ static void enqueue_command_line(char *line, OsLocalConn *reply_conn, int wait_f
     }
 }
 
-static isize read_stdio_line(FILE *stream, char **buf_ptr, usize *cap_ptr) {
+static isize read_stdin_line(char **buf_ptr, usize *cap_ptr) {
     if (!*buf_ptr || *cap_ptr < 256) {
         usize init_cap = 1024;
         char *nb = (char *)os_mem_realloc(*buf_ptr, init_cap);
@@ -164,20 +163,32 @@ static isize read_stdio_line(FILE *stream, char **buf_ptr, usize *cap_ptr) {
     }
     usize len = 0;
     for (;;) {
-        if (!fgets(*buf_ptr + len, (int)(*cap_ptr - len), stream)) {
+        char ch = 0;
+        isize n = os_stdin_read(&ch, 1);
+        if (n <= 0) {
+            (*buf_ptr)[len] = '\0';
             return len > 0 ? (isize)len : -1;
         }
-        len += cstr_len(*buf_ptr + len);
-        if (len > 0 && (*buf_ptr)[len - 1] == '\n') return (isize)len;
-        if (len + 1 < *cap_ptr) return (isize)len;
-        if (*cap_ptr >= STDIO_LINE_MAX) return (isize)len;
-        usize next_cap = *cap_ptr * 2;
-        if (next_cap > STDIO_LINE_MAX) next_cap = STDIO_LINE_MAX;
-        char *nb = (char *)os_mem_realloc(*buf_ptr, next_cap);
-        if (!nb) return (isize)len;
-        *buf_ptr = nb;
-        *cap_ptr = next_cap;
+        if (len + 2 >= *cap_ptr) {
+            if (*cap_ptr >= STDIO_LINE_MAX) {
+                if (ch == '\n') break;
+                continue;
+            }
+            usize next_cap = *cap_ptr * 2;
+            if (next_cap > STDIO_LINE_MAX) next_cap = STDIO_LINE_MAX;
+            char *nb = (char *)os_mem_realloc(*buf_ptr, next_cap);
+            if (!nb) {
+                (*buf_ptr)[len] = '\0';
+                return (isize)len;
+            }
+            *buf_ptr = nb;
+            *cap_ptr = next_cap;
+        }
+        (*buf_ptr)[len++] = ch;
+        if (ch == '\n') break;
     }
+    (*buf_ptr)[len] = '\0';
+    return (isize)len;
 }
 
 static int line_has_host_exit_cmd(const char *line) {
@@ -199,13 +210,12 @@ static int line_has_host_exit_cmd(const char *line) {
 
 static void stdin_reader_main(void *argument) {
     (void)argument;
-    /* Keep stdin unbuffered so host_restart execv() never discards pre-buffered
-     * commands that were piped immediately after "host_restart\n". */
-    setvbuf(stdin, NULL, _IONBF, 0);
+    /* Unbuffered byte-at-a-time OS reads ensure host_restart execv() never
+     * discards commands piped immediately after "host_restart\n". */
     char *line = NULL;
     usize capacity = 0;
     isize bytes_read;
-    while (!g_reader_stop && (bytes_read = read_stdio_line(stdin, &line, &capacity)) > 0) {
+    while (!g_reader_stop && (bytes_read = read_stdin_line(&line, &capacity)) > 0) {
         while (bytes_read > 0 && (line[bytes_read - 1] == '\n' || line[bytes_read - 1] == '\r'))
             line[--bytes_read] = '\0';
         if (bytes_read == 0) continue;
@@ -327,22 +337,20 @@ void mcp_stdio_poll(FrameInput *in_template, InputPrev prev) {
         os_mutex_unlock(g_queue_mutex);
         if (!item.line) break;
 
-        char *reply_buffer = NULL;
-        usize reply_length = 0;
-        FILE *mem_stream = open_memstream(&reply_buffer, &reply_length);
-        if (mem_stream) {
+        OutBuf reply_out;
+        out_init(&reply_out, 1024);
+        {
             FrameInput *in = &g_rt.step_in_scratch;
             InputPrev previous = g_rt.has_prev_input ? (InputPrev)&g_rt.prev_input : NULL;
             char *copy = os_strdup(item.line);
             if (copy) {
-                cmd_execute_packet(copy, (usize)cstr_len(copy), in, previous, mem_stream);
+                cmd_execute_packet(copy, (usize)cstr_len(copy), in, previous, &reply_out);
                 os_mem_free(copy);
             }
             host_publish_status_snapshot();
-            fclose(mem_stream);
-            int need_end = !(reply_length >= 4 && memcmp(reply_buffer + reply_length - 4, "END\n", 4) == 0);
-            write_reply(item.reply_conn, reply_buffer, reply_length, need_end);
-            os_mem_free(reply_buffer);
+            int need_end = !(reply_out.len >= 4 && MemoryMatch(reply_out.data + reply_out.len - 4, "END\n", 4));
+            write_reply(item.reply_conn, reply_out.data, reply_out.len, need_end);
+            out_free(&reply_out);
         }
         os_mem_free(item.line);
         if (item.completed_flag) {
@@ -386,7 +394,7 @@ void mcp_stdio_shutdown(void) {
 int fastc_ctl_client_main(int argc, char **argv) {
     char state_dir[OS_PATH_MAX];
     if (!ensure_state_directory(state_dir, 0)) {
-        fprintf(stderr, "ERR no_fastc_state_dir\n");
+        os_stderr_fmt("ERR no_fastc_state_dir\n");
         return 1;
     }
 
@@ -402,14 +410,14 @@ int fastc_ctl_client_main(int argc, char **argv) {
                    ? cstr_fmt(socket_path, sizeof(socket_path), "%s/ctl-%s.sock", state_dir, pid_arg)
                    : cstr_fmt(socket_path, sizeof(socket_path), "%s/ctl.sock", state_dir);
     if (path_len <= 0 || path_len >= OS_PATH_MAX) {
-        fprintf(stderr, "ERR ctl_socket_path_too_long\n");
+        os_stderr_fmt("ERR ctl_socket_path_too_long\n");
         return 1;
     }
 
     char err_buf[256];
     OsLocalConn *conn = os_local_connect(socket_path, err_buf, sizeof(err_buf));
     if (!conn) {
-        fprintf(stderr, "ERR no_live_instance path=%s (%s)\n", socket_path, err_buf[0] ? err_buf : "connect failed");
+        os_stderr_fmt("ERR no_live_instance path=%s (%s)\n", socket_path, err_buf[0] ? err_buf : "connect failed");
         return 1;
     }
 
@@ -420,9 +428,9 @@ int fastc_ctl_client_main(int argc, char **argv) {
         }
     } else {
         char buffer[4096];
-        usize count;
-        while ((count = fread(buffer, 1, sizeof(buffer), stdin)) > 0) {
-            os_local_write_all(conn, buffer, count);
+        isize count;
+        while ((count = os_stdin_read(buffer, sizeof(buffer))) > 0) {
+            os_local_write_all(conn, buffer, (usize)count);
         }
     }
     os_local_shutdown_write(conn);
@@ -431,9 +439,8 @@ int fastc_ctl_client_main(int argc, char **argv) {
     for (;;) {
         isize count = os_local_read(conn, reply, sizeof(reply));
         if (count <= 0) break;
-        fwrite(reply, 1, (usize)count, stdout);
+        os_stdout_write(reply, (usize)count);
     }
-    fflush(stdout);
     os_local_close(conn);
     return 0;
 }

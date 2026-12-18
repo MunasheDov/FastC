@@ -4,7 +4,7 @@
     "raw_long": 0,
     "cramped_comma": 0,
     "multi_stmt": 0,
-    "libc_calls": 3,
+    "libc_calls": 0,
     "posix_includes": 0
   }
 }

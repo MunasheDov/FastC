@@ -88,10 +88,10 @@ static int fastc_redirects_cli_main(int argc, char **argv) {
         if (cstr_eq(argv[index], "--check")) {
             strict_check = 1;
         } else if (cstr_eq(argv[index], "--help") || cstr_eq(argv[index], "-h")) {
-            fprintf(stdout,
-                    "Usage: fastc redirects [repo_path] [--check]\n"
-                    "  Prints pending ManagerC redirects, explain questions, and .managerc_contracts.\n"
-                    "  With --check, exits 1 when unresolved redirects or explain questions exist.\n");
+            os_stdout_fmt(
+                "Usage: fastc redirects [repo_path] [--check]\n"
+                "  Prints pending ManagerC redirects, explain questions, and .managerc_contracts.\n"
+                "  With --check, exits 1 when unresolved redirects or explain questions exist.\n");
             return 0;
         } else if (argv[index][0] != '-') {
             repo_path = argv[index];
@@ -112,15 +112,15 @@ static int fastc_redirects_cli_main(int argc, char **argv) {
     int has_contracts = project_store_read_contracts(repo_path, contracts_text, 65536, &contracts_len);
 
     if (has_redirects) {
-        fwrite(redirects_text, 1, redirects_len, stdout);
-        if (redirects_len > 0 && redirects_text[redirects_len - 1] != '\n') fputc('\n', stdout);
+        os_stdout_write(redirects_text, redirects_len);
+        if (redirects_len > 0 && redirects_text[redirects_len - 1] != '\n') os_stdout_write("\n", 1);
     } else {
-        fprintf(stdout, "No pending ManagerC redirects or explain questions for %s\n", repo_path);
+        os_stdout_fmt("No pending ManagerC redirects or explain questions for %s\n", repo_path);
     }
     if (has_contracts) {
-        fprintf(stdout, "\n## Locked Contracts (.managerc_contracts)\n");
-        fwrite(contracts_text, 1, contracts_len, stdout);
-        if (contracts_len > 0 && contracts_text[contracts_len - 1] != '\n') fputc('\n', stdout);
+        os_stdout_fmt("\n## Locked Contracts (.managerc_contracts)\n");
+        os_stdout_write(contracts_text, contracts_len);
+        if (contracts_len > 0 && contracts_text[contracts_len - 1] != '\n') os_stdout_write("\n", 1);
     }
 
     os_mem_free(redirects_text);
@@ -138,7 +138,7 @@ int main(int argc, char **argv) {
     char resolved_exe[1024];
     resolved_exe[0] = '\0';
     if (!startup_paths(argc, argv, resolved_exe, sizeof(resolved_exe))) {
-        fprintf(stderr, "ERR project_root_unavailable (expected fastc in project/bin)\n");
+        os_stderr_fmt("ERR project_root_unavailable (expected fastc in project/bin)\n");
         return 2;
     }
     if (flag_present(argc, argv, "--guest")) {
@@ -148,7 +148,7 @@ int main(int argc, char **argv) {
         flag_value(argc, argv, "--ipc-fd", &ipc_s);
         flag_value(argc, argv, "--crash-fd", &crash_s);
         if (!ipc_s) {
-            fprintf(stderr, "guest: --ipc-fd required\n");
+            os_stderr_fmt("guest: --ipc-fd required\n");
             return 2;
         }
         return guest_run((int)cstr_parse_i64_prefix(ipc_s, NULL),
@@ -180,6 +180,7 @@ int main(int argc, char **argv) {
     g_rt.use_bounds  = 1;
     g_rt.win_w       = 1280;
     g_rt.win_h       = 800;
+    g_rt.status_fd   = -1;
     g_rt.status_path = "/tmp/fastc.log";
     g_rt.running     = 1;
 
@@ -195,7 +196,9 @@ int main(int argc, char **argv) {
 
     for (int i = 1; i < argc; i++) {
         if (cstr_eq(argv[i], "--help") || cstr_eq(argv[i], "--usage") || cstr_eq(argv[i], "-h")) {
-            ctl_print_cli_usage(stdout);
+            OutBuf out;
+            out_init_fd(&out, 1);
+            ctl_print_cli_usage(&out);
             return 0;
         } else if (cstr_eq(argv[i], "--jit-bench")) {
             jit_bench_only = 1;
@@ -236,8 +239,8 @@ int main(int argc, char **argv) {
                 g_rt.win_h = h;
                 explicit_size = 1;
             } else {
-                fprintf(stderr, "ERR bad_size expected=WxH (min %dx%d, e.g. --size 960x720)\n",
-                        HOST_WIN_MIN_W, HOST_WIN_MIN_H);
+                os_stderr_fmt("ERR bad_size expected=WxH (min %dx%d, e.g. --size 960x720)\n",
+                              HOST_WIN_MIN_W, HOST_WIN_MIN_H);
                 return 2;
             }
         } else if (cstr_eq(argv[i], "--app") && i + 1 < argc) {
@@ -245,8 +248,8 @@ int main(int argc, char **argv) {
             cstr_fmt(g_rt.app_dir, sizeof(g_rt.app_dir), "%s", argv[++i]);
         } else {
             const char *sug = platform_suggest(argv[i], CLI_FLAGS, (int)ArrayCount(CLI_FLAGS));
-            fprintf(stderr, "ERR unknown_flag got=%s%s%s hint=\"--usage\"\n",
-                    argv[i], sug ? " did_you_mean=" : "", sug ? sug : "");
+            os_stderr_fmt("ERR unknown_flag got=%s%s%s hint=\"--usage\"\n",
+                          argv[i], sug ? " did_you_mean=" : "", sug ? sug : "");
             return 2;
         }
     }
@@ -300,12 +303,12 @@ int main(int argc, char **argv) {
     cstr_fmt(g_rt.app_state_path, sizeof(g_rt.app_state_path), "%s/app_state.h", g_rt.app_dir);
 
     if (!os_file_readable(g_rt.app_c_path) || !os_file_readable(g_rt.app_state_path)) {
-        fprintf(stderr, "ERR app_not_found path=%s (requires readable app.c and app_state.h)\n", g_rt.app_dir);
+        os_stderr_fmt("ERR app_not_found path=%s (requires readable app.c and app_state.h)\n", g_rt.app_dir);
         return 2;
     }
 
     g_rt.status_path = status_out_path ? status_out_path : "/tmp/fastc.log";
-    g_rt.status_fp   = fopen(g_rt.status_path, "w");
+    g_rt.status_fd   = os_file_open_append(g_rt.status_path, 1);
 
     os_install_quit_signals(&g_rt.running);
 
@@ -315,11 +318,11 @@ int main(int argc, char **argv) {
             PluginProcs bp;
             double ms = 0.0;
             int ok = jit_compile_app(&bp, &ms);
-            printf("libtcc JIT compile #%d: %s in %.2f ms\n", i + 1, ok ? "OK" : "FAIL", ms);
-            if (!ok) printf("%s\n", jit_last_error());
+            os_stdout_fmt("libtcc JIT compile #%d: %s in %.2f ms\n", i + 1, ok ? "OK" : "FAIL", ms);
+            if (!ok) os_stdout_fmt("%s\n", jit_last_error());
         }
         jit_shutdown_all();
-        if (g_rt.status_fp) fclose(g_rt.status_fp);
+        if (g_rt.status_fd >= 0) os_file_close_handle(g_rt.status_fd);
         return 0;
     }
 #else
@@ -327,7 +330,7 @@ int main(int argc, char **argv) {
 #endif
 
     if (!backend_init(g_rt.headless, g_rt.win_w, g_rt.win_h)) {
-        if (g_rt.status_fp) fclose(g_rt.status_fp);
+        if (g_rt.status_fd >= 0) os_file_close_handle(g_rt.status_fd);
         return 1;
     }
 
@@ -370,7 +373,7 @@ int main(int argc, char **argv) {
                 have_handoff = 0;
             }
             if (!started && !launch) {
-                fprintf(stderr, "ERR split_spawn_failed\n");
+                os_stderr_fmt("ERR split_spawn_failed\n");
                 return 1;
             }
         } else {
@@ -378,7 +381,7 @@ int main(int argc, char **argv) {
                 os_file_remove(handoff_path);
                 have_handoff = 0;
             }
-            fprintf(stderr, "ERR split_self_exe_unavailable\n");
+            os_stderr_fmt("ERR split_self_exe_unavailable\n");
             return 1;
         }
         goto split_ready;
@@ -394,11 +397,11 @@ int main(int argc, char **argv) {
 
     double init_ms = 0.0;
     if (!jit_compile_app(&g_rt.procs, &init_ms)) {
-        fprintf(stderr, "Initial libtcc JIT compile of %s failed:\n%s\n", g_rt.app_c_path, jit_last_error());
+        os_stderr_fmt("Initial libtcc JIT compile of %s failed:\n%s\n", g_rt.app_c_path, jit_last_error());
         jit_host_shutdown_arenas();
         platform_shutdown_app_extensions();
         backend_shutdown();
-        if (g_rt.status_fp) fclose(g_rt.status_fp);
+        if (g_rt.status_fd >= 0) os_file_close_handle(g_rt.status_fd);
         return 1;
     }
     g_rt.active_gen = jit_total_gens();
@@ -407,7 +410,7 @@ int main(int argc, char **argv) {
     cstr_fmt(line, sizeof(line), "COMPILE_OK gen=%d compile_ms=%.2f state_bytes=%llu headless=%d", g_rt.active_gen, init_ms, (u64)g_rt.app_state_sz, g_rt.headless);
     platform_emit_status(line);
 #else
-    fprintf(stderr, "ERR jit_disabled\n");
+    os_stderr_fmt("ERR jit_disabled\n");
     return 1;
 #endif
 
@@ -452,7 +455,7 @@ split_ready:
             !g_rt.timeline_paused && !g_rt.overlay.active &&
             !recorder_is_active() && !launcher_visible() &&
             g_rt.held_mouse == 0) {
-            fprintf(stderr, "[host] auto-restarting with updated binary...\n");
+            os_stderr_fmt("[host] auto-restarting with updated binary...\n");
             platform_emit_status("HOST_AUTO_RESTART");
             g_rt.host_restart_requested = 1;
             g_rt.running = 0;
@@ -461,7 +464,7 @@ split_ready:
         if (!g_rt.running) break;
 
         FrameInput in;
-        memset(&in, 0, sizeof(in));
+        MemoryZero(&in, sizeof(in));
         input_prefill_frame(&in, dt);
         InputPrev prev = g_rt.has_prev_input ? (InputPrev)&g_rt.prev_input : NULL;
 
@@ -499,7 +502,7 @@ split_ready:
                 if (changed && host_supervisor_alive()) {
                     char rbuf[65536];
                     if (host_supervisor_rpc("reload", rbuf, sizeof(rbuf))) {
-                        fprintf(stderr, "[watch] guest reload: %s", rbuf);
+                        os_stderr_fmt("[watch] guest reload: %s", rbuf);
                         if (have_app) g_rt.app_mtim = st_app;
                         if (have_state) g_rt.state_mtim = st_state;
                     }
@@ -530,7 +533,7 @@ split_ready:
             fastc_prof_begin("host_frame");
             int step_crashed = 0;
             FrameOutput out;
-            memset(&out, 0, sizeof(out));
+            MemoryZero(&out, sizeof(out));
             if (g_rt.split_mode) {
                 fastc_prof_begin("host_supervisor_step");
                 host_supervisor_step(&in, prev, &out, &step_crashed);
@@ -653,18 +656,16 @@ split_ready:
         os_mutex_destroy(g_rt.clang_mu);
         g_rt.clang_mu = NULL;
     }
-    if (g_rt.status_fp) {
-        fclose(g_rt.status_fp);
-        g_rt.status_fp = NULL;
+    if (g_rt.status_fd >= 0) {
+        os_file_close_handle(g_rt.status_fd);
+        g_rt.status_fd = -1;
     }
 
     if (do_restart) {
         if (saved_handoff) os_env_set("FASTC_HANDOFF_PATH", next_handoff_path);
         if (!caller_prof_env) os_env_unset("FASTC_PROF_PATH");
-        fflush(stdout);
-        fflush(stderr);
         os_exec_replace(g_rt.exe_path, saved_argv);
-        fprintf(stderr, "host: exec restart failed path=%s\n", g_rt.exe_path);
+        os_stderr_fmt("host: exec restart failed path=%s\n", g_rt.exe_path);
         if (saved_handoff) os_file_remove(next_handoff_path);
         os_mem_free(saved_argv);
         return 1;

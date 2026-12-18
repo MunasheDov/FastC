@@ -114,7 +114,7 @@ int main(int argc, char **argv) {
     if (!backend_init(headless, win_w, win_h)) return 1;
 
     HostAPI host;
-    memset(&host, 0, sizeof(host));
+    MemoryZero(&host, sizeof(host));
     host.api_version = PLATFORM_PLUGIN_API_VERSION;
     host.struct_size = (u32)sizeof(HostAPI);
     host.measure_text = backend_measure_text;

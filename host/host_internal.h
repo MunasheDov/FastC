@@ -2,10 +2,8 @@
 #define HOST_INTERNAL_H
 
 #define _GNU_SOURCE
-#include <stdio.h>
-#include <stdlib.h>
+#include <stddef.h>
 #include <stdint.h>
-#include <string.h>
 #include <math.h>
 #include <setjmp.h>
 
@@ -214,7 +212,7 @@ typedef struct {
     volatile char snap_recovery_error_stage[32];
     volatile u64 snap_phase_since_ns;
     CrashOverlay overlay;
-    FILE       *status_fp;
+    i32         status_fd;
     const char *status_path;
 
     /* Background clang check */
@@ -297,7 +295,7 @@ void        input_append_text(FrameInput *in, const char *txt, int tlen);
 char       *input_schema_for_marshal(void);
 int         input_migrate_frame_marshal(const char *old_schema, const void *old_in,
                                         FrameInput *out_in, double *out_ms);
-void  jit_eval_c_snippet(const char *snippet, FILE *reply, FrameInput *in, InputPrev prev);
+void  jit_eval_c_snippet(const char *snippet, OutBuf *reply, FrameInput *in, InputPrev prev);
 void  jit_shutdown_all(void);
 const char *jit_last_error(void);
 int   jit_total_gens(void);
@@ -313,14 +311,14 @@ int   fastc_widget_at(const App *a, int idx, const char **name, const char **lab
 int   fastc_find_widget_center(const App *a, const char *query, int *out_x, int *out_y);
 
 /* ---- cmd_core.c help/usage (transport-neutral) ---- */
-void  ctl_write_help(FILE *out, const char *topic);
-void  ctl_print_cli_usage(FILE *fp);
+void  ctl_write_help(OutBuf *out, const char *topic);
+void  ctl_print_cli_usage(OutBuf *fp);
 
 /* ---- cmd_core.c (transport-agnostic command execution) ---- */
-int   cmd_execute_packet(const char *packet, usize len, FrameInput *in_template, InputPrev prev, FILE *reply);
-int   cmd_execute_line(char *cmd_line, FILE *reply, FrameInput *in_template, InputPrev prev);
-int   cmd_execute_eval(const char *code, FILE *reply, FrameInput *in, InputPrev prev);
-int   cmd_execute_marshal(const unsigned char *data, usize len, FILE *reply);
+int   cmd_execute_packet(const char *packet, usize len, FrameInput *in_template, InputPrev prev, OutBuf *reply);
+int   cmd_execute_line(char *cmd_line, OutBuf *reply, FrameInput *in_template, InputPrev prev);
+int   cmd_execute_eval(const char *code, OutBuf *reply, FrameInput *in, InputPrev prev);
+int   cmd_execute_marshal(const unsigned char *data, usize len, OutBuf *reply);
 
 /* ---- probes (host/probes.c): read-only code upload, fired per step ---- */
 #define PROBE_SLOTS 8
@@ -387,7 +385,7 @@ void  crash_report_write_bounds_ex(const char *file, int line, const char *func,
                                    u64 fault_addr, u64 access_size,
                                    u64 region_lo, u64 region_hi,
                                    const CrashFrame *frames, int frame_count);
-void  host_format_fault_report(FILE *out, const char *header_line);
+void  host_format_fault_report(OutBuf *out, const char *header_line);
 void  guest_install_crash_handlers(void);
 
 /* ---- host/stdio_transport.c (default stdio + live Unix control socket) ---- */

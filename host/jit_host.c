@@ -14,7 +14,7 @@ __attribute__((weak)) void platform_shutdown_app_extensions(void) {}
 void jit_settings_restore(const AppSettingsSnapshot *settings) {
     g_rt.committed_settings = *settings;
     g_rt.committed_settings.title[255] = 0;
-    memcpy(g_rt.app_title, g_rt.committed_settings.title, sizeof(g_rt.app_title));
+    MemoryCopy(g_rt.app_title, g_rt.committed_settings.title, sizeof(g_rt.app_title));
     g_rt.app.window.title = g_rt.app_title;
     g_rt.app.window.size = settings->window_size;
     g_rt.app.window.event_driven = settings->event_driven;
@@ -42,14 +42,17 @@ u64 platform_now_ns(void) {
 void platform_emit_status(const char *line) {
     /* Guest stdout is inherited by the Host (JSON-RPC pipe in direct mode);
        Guests always report status on stderr. */
-    FILE *dst = (g_rt.mcp_stdio_on || g_rt.is_guest) ? stderr : stdout;
-    fputs(line, dst);
-    fputc('\n', dst);
-    fflush(dst);
-    if (g_rt.status_fp) {
-        fputs(line, g_rt.status_fp);
-        fputc('\n', g_rt.status_fp);
-        fflush(g_rt.status_fp);
+    usize n = cstr_len(line);
+    if (g_rt.mcp_stdio_on || g_rt.is_guest) {
+        os_stderr_write(line, n);
+        os_stderr_write("\n", 1);
+    } else {
+        os_stdout_write(line, n);
+        os_stdout_write("\n", 1);
+    }
+    if (g_rt.status_fd >= 0) {
+        os_file_write_handle(g_rt.status_fd, line, n);
+        os_file_write_handle(g_rt.status_fd, "\n", 1);
     }
 }
 
@@ -150,7 +153,7 @@ void jit_host_swap_arena(void) {
 }
 
 void jit_host_init_host_api(void) {
-    memset(&g_rt.host_api, 0, sizeof(g_rt.host_api));
+    MemoryZero(&g_rt.host_api, sizeof(g_rt.host_api));
     g_rt.host_api.api_version    = PLATFORM_PLUGIN_API_VERSION;
     g_rt.host_api.struct_size    = (u32)sizeof(HostAPI);
     g_rt.host_api.measure_text   = backend_measure_text;
@@ -264,7 +267,7 @@ void jit_load_source_snippet(CrashOverlay *ov, const char *file, int target_line
 
 void jit_populate_compile_error(int failed_gen, int kept_gen, const char *err_text) {
     CrashOverlay *ov = &g_rt.overlay;
-    memset(ov, 0, sizeof(*ov));
+    MemoryZero(ov, sizeof(*ov));
     ov->active = 1;
     ov->is_runtime_crash = 0;
     ov->failed_gen = failed_gen;
@@ -280,16 +283,16 @@ void jit_populate_compile_error(int failed_gen, int kept_gen, const char *err_te
         usize n = nl ? (usize)(nl - p) : (usize)cstr_len(p);
         if (n > 0) {
             if (n >= sizeof(ov->bt_lines[0])) n = sizeof(ov->bt_lines[0]) - 1;
-            memcpy(ov->bt_lines[ov->bt_count], p, n);
+            MemoryCopy(ov->bt_lines[ov->bt_count], p, n);
             ov->bt_lines[ov->bt_count][n] = '\0';
             if (first_line == 0) {
                 const char *c1 = (char *)cstr_find_char(ov->bt_lines[ov->bt_count], ':');
                 if (c1 && c1 > ov->bt_lines[ov->bt_count]) {
-                    int ln = atoi(c1 + 1);
+                    int ln = (int)cstr_parse_i64_prefix(c1 + 1, NULL);
                     if (ln > 0 && (char *)cstr_find(ov->bt_lines[ov->bt_count], "error:")) {
                         usize fn = (usize)(c1 - ov->bt_lines[ov->bt_count]);
                         if (fn >= sizeof(first_file)) fn = sizeof(first_file) - 1;
-                        memcpy(first_file, ov->bt_lines[ov->bt_count], fn);
+                        MemoryCopy(first_file, ov->bt_lines[ov->bt_count], fn);
                         first_file[fn] = '\0';
                         first_line = ln;
                         cstr_fmt(ov->summary, sizeof(ov->summary), "%s", ov->bt_lines[ov->bt_count]);
@@ -309,7 +312,7 @@ void jit_populate_compile_error(int failed_gen, int kept_gen, const char *err_te
 
 void jit_record_and_emit_crash(int failed_gen, int rolled_back_gen) {
     CrashOverlay *ov = &g_rt.overlay;
-    memset(ov, 0, sizeof(*ov));
+    MemoryZero(ov, sizeof(*ov));
     ov->active = 1;
     ov->is_runtime_crash = 1;
     ov->failed_gen = failed_gen;
@@ -356,24 +359,24 @@ void jit_record_and_emit_crash(int failed_gen, int rolled_back_gen) {
         cstr_fmt(ov->summary, sizeof(ov->summary), "%.360s", fault_msg);
     }
 
-    FILE *outs[2] = { stderr, g_rt.status_fp };
+    OutBuf outs[2];
+    out_init_fd(&outs[0], 2);
+    out_init_fd(&outs[1], g_rt.status_fd);
     for (int o = 0; o < 2; o++) {
-        FILE *fp = outs[o];
-        if (!fp) continue;
-        fprintf(fp, "RUNTIME_CRASH gen=%d rolled_back_to=%d loc=%s:%d func=%s msg=%s\n",
+        if (outs[o].fd < 0) continue;
+        out_fmt(&outs[o], "RUNTIME_CRASH gen=%d rolled_back_to=%d loc=%s:%d func=%s msg=%s\n",
                 failed_gen, rolled_back_gen,
                 hit_file ? hit_file : "?", hit_line,
                 hit_func ? hit_func : "?", fault_msg);
         for (int k = 0; k < ov->snippet_count; k++) {
             if (ov->snippet_line_no[k] == hit_line) {
-                fprintf(fp, "  src: %s\n", ov->snippet[k]);
+                out_fmt(&outs[o], "  src: %s\n", ov->snippet[k]);
                 break;
             }
         }
         for (int i = 0; i < ov->bt_count; i++) {
-            fprintf(fp, "  %s\n", ov->bt_lines[i]);
+            out_fmt(&outs[o], "  %s\n", ov->bt_lines[i]);
         }
-        fflush(fp);
     }
 }
 
@@ -401,17 +404,17 @@ static char *translate_wellons_schema_types(const char *src) {
             usize tlen = j - i;
             const char *rep = NULL;
             for (int k = 0; map[k].from; k++) {
-                if ((usize)cstr_len(map[k].from) == tlen && memcmp(src + i, map[k].from, tlen) == 0) {
+                if ((usize)cstr_len(map[k].from) == tlen && MemoryMatch(src + i, map[k].from, tlen)) {
                     rep = map[k].to;
                     break;
                 }
             }
             if (rep) {
                 usize rlen = (usize)cstr_len(rep);
-                memcpy(out + op, rep, rlen);
+                MemoryCopy(out + op, rep, rlen);
                 op += rlen;
             } else {
-                memcpy(out + op, src + i, tlen);
+                MemoryCopy(out + op, src + i, tlen);
                 op += tlen;
             }
             i = j;
@@ -457,7 +460,7 @@ char *jit_read_schema_for_marshal(const char *path) {
     char *s = (char *)cstr_find(b, "typedef struct");
     if (s) {
         s += 8;
-        memmove(b, s, (usize)cstr_len(s) + 1);
+        MemoryMove(b, s, (usize)cstr_len(s) + 1);
     }
     char *translated = translate_wellons_schema_types(b);
     if (translated) {
@@ -759,7 +762,7 @@ int jit_migrate_state_marshal(const char *old_schema, const void *old_state,
                               const char *new_schema, void *new_state, u64 new_size,
                               double *out_ms) {
     double t0 = platform_now_sec();
-    memset(new_state, 0, (usize)new_size);
+    MemoryZero(new_state, (usize)new_size);
     if (!old_schema || !new_schema || !old_state) return 0;
 
     MarshalHandleHeader *from = marshal_parser_from_c_code((char *)old_schema, 0, TRUE);
@@ -807,9 +810,9 @@ static int input_mask_nonzero(const u32 mask[4]) {
 }
 
 static void input_clear_pending(void) {
-    memset(g_rt.pending_keys_down, 0, sizeof(g_rt.pending_keys_down));
-    memset(g_rt.pending_keys_up, 0, sizeof(g_rt.pending_keys_up));
-    memset(g_rt.pending_keys_repeat, 0, sizeof(g_rt.pending_keys_repeat));
+    MemoryZero(g_rt.pending_keys_down, sizeof(g_rt.pending_keys_down));
+    MemoryZero(g_rt.pending_keys_up, sizeof(g_rt.pending_keys_up));
+    MemoryZero(g_rt.pending_keys_repeat, sizeof(g_rt.pending_keys_repeat));
     g_rt.pending_mouse_down = 0;
     g_rt.pending_mouse_up = 0;
     g_rt.pending_nav_back = 0;
@@ -820,7 +823,7 @@ static void input_clear_pending(void) {
     g_rt.pending_resized = 0;
     g_rt.pending_wheel_x = 0.0f;
     g_rt.pending_wheel_y = 0.0f;
-    memset(g_rt.pending_text, 0, sizeof(g_rt.pending_text));
+    MemoryZero(g_rt.pending_text, sizeof(g_rt.pending_text));
     g_rt.pending_text_len = 0;
 }
 
@@ -829,7 +832,7 @@ void input_append_text(FrameInput *in, const char *txt, int tlen) {
     u32 room = (u32)HOST_TEXT_INPUT_MAX - Min(in->text_len, (u32)HOST_TEXT_INPUT_MAX);
     u32 n = Min((u32)tlen, room);
     if (n == 0) return;
-    memcpy(in->text + in->text_len, txt, n);
+    MemoryCopy(in->text + in->text_len, txt, n);
     in->text_len += n;
     if (in->text_len < (u32)HOST_TEXT_INPUT_MAX) in->text[in->text_len] = '\0';
     in->has_events = 1;
@@ -870,7 +873,7 @@ void input_prefill_frame(FrameInput *in, float dt) {
     }
     input_clear_pending();
 
-    memcpy(in->keys_held, g_rt.held_keys, sizeof(in->keys_held));
+    MemoryCopy(in->keys_held, g_rt.held_keys, sizeof(in->keys_held));
     in->mouse_held = g_rt.held_mouse;
     in->modifiers = 0;
     if (platform_key_mask_get(in->keys_held, KEY_SHIFT)) in->modifiers |= MODIFIER_SHIFT;
@@ -904,7 +907,7 @@ char *input_schema_for_marshal(void) {
 int input_migrate_frame_marshal(const char *old_schema, const void *old_in,
                                 FrameInput *out_in, double *out_ms) {
     if (!out_in) return 0;
-    memset(out_in, 0, sizeof(*out_in));
+    MemoryZero(out_in, sizeof(*out_in));
     if (!old_schema || !old_in) return 0;
     char *new_schema = input_schema_render();
     if (!new_schema) return 0;
@@ -965,9 +968,8 @@ static void bg_clang_worker(void *arg) {
     char msg[128];
     cstr_fmt(msg, sizeof(msg), "STATIC_CHECK gen=%d warnings=%d errors=%d", gen, warns, errs);
     platform_emit_status(msg);
-    if (sample[0] && g_rt.status_fp) {
-        fputs(sample, g_rt.status_fp);
-        fflush(g_rt.status_fp);
+    if (sample[0] && g_rt.status_fd >= 0) {
+        os_file_write_handle(g_rt.status_fd, sample, cstr_len(sample));
     }
 }
 
@@ -1198,7 +1200,7 @@ static void tcc_err_cb(void *opaque, const char *msg) {
         usize n = (usize)cstr_len(msg);
         usize avail = sizeof(g_jit_err_buf) - 1 - g_jit_err_len;
         if (n > avail) n = avail;
-        memcpy(g_jit_err_buf + g_jit_err_len, msg, n);
+        MemoryCopy(g_jit_err_buf + g_jit_err_len, msg, n);
         g_jit_err_len += n;
         g_jit_err_buf[g_jit_err_len] = '\0';
     }
@@ -1305,7 +1307,7 @@ int jit_activate_module(int fd, const char *schema, int initial, char *err, usiz
     }
     if (!initial) {
         if (bytes == g_rt.app_state_sz && cstr_eq(copy, g_rt.state_schema))
-            memcpy(state, g_rt.app_state, bytes);
+            MemoryCopy(state, g_rt.app_state, bytes);
         else if (!jit_migrate_state_marshal(g_rt.state_schema, g_rt.app_state, copy, state, bytes, NULL)) {
             cstr_fmt(err, cap, "AppState migration failed");
             goto fail;
@@ -1393,7 +1395,7 @@ int jit_compile_app(PluginProcs *procs, double *out_ms) {
         return 0;
     }
 
-    memset(procs, 0, sizeof(*procs));
+    MemoryZero(procs, sizeof(*procs));
     procs->api_version = tcc_get_symbol(s, "app_api_version");
     procs->state_size  = tcc_get_symbol(s, "app_state_size");
     procs->init        = tcc_get_symbol(s, "app_init");
@@ -1511,7 +1513,7 @@ int jit_reload_app(int force, int *out_cached, int *out_crashed, int *out_repro_
         jit_populate_compile_error(g_next_gen, g_rt.active_gen, g_jit_err_buf);
         return 0;
     }
-    memcpy(backup, g_rt.app_state, (usize)g_rt.app_state_sz);
+    MemoryCopy(backup, g_rt.app_state, (usize)g_rt.app_state_sz);
     g_prev_settings = g_rt.committed_settings;
     g_rt.prev_procs = g_rt.procs;
     g_rt.prev_gen   = g_rt.active_gen;
@@ -1562,7 +1564,7 @@ int jit_reload_app(int force, int *out_cached, int *out_crashed, int *out_repro_
             }
             if (g_rt.repro_state_sz == g_rt.app_state_sz &&
                 (!g_rt.repro_schema || !g_rt.state_schema || cstr_eq(g_rt.repro_schema, g_rt.state_schema))) {
-                memcpy(test_state, g_rt.repro_state, (usize)g_rt.app_state_sz);
+                MemoryCopy(test_state, g_rt.repro_state, (usize)g_rt.app_state_sz);
             } else {
                 if (!jit_migrate_state_marshal(g_rt.repro_schema, g_rt.repro_state, g_rt.state_schema,
                                                test_state, g_rt.app_state_sz, NULL)) {
@@ -1572,7 +1574,7 @@ int jit_reload_app(int force, int *out_cached, int *out_crashed, int *out_repro_
             }
             jit_register_bounds(g_rt.active_gen, test_state, g_rt.app_state_sz, NULL, NULL, NULL);
             g_rt.step_in_scratch = g_rt.repro_input;
-            memset(&g_rt.step_out_scratch, 0, sizeof(g_rt.step_out_scratch));
+            MemoryZero(&g_rt.step_out_scratch, sizeof(g_rt.step_out_scratch));
             call_step_sret(&g_rt.step_out_scratch, test_state, &g_rt.frame_arena,
                            &g_rt.draw_stream, g_rt.step_in_scratch,
                            g_rt.has_repro_prev_input ? (InputPrev)&g_rt.repro_prev_input : NULL,
@@ -1610,7 +1612,7 @@ FrameOutput jit_safe_step(FrameInput in, InputPrev prev, int *out_crashed) {
     if (out_crashed) *out_crashed = 0;
     g_rt.step_in_scratch = in;
     FrameOutput *outp = &g_rt.step_out_scratch;
-    memset(outp, 0, sizeof(*outp));
+    MemoryZero(outp, sizeof(*outp));
 
     if (g_rt.is_guest) {
         if (!guest_module) {
@@ -1634,7 +1636,7 @@ FrameOutput jit_safe_step(FrameInput in, InputPrev prev, int *out_crashed) {
         g_rt.pre_step_state = backup;
         g_rt.pre_step_cap = g_rt.app_state_sz;
     }
-    memcpy(g_rt.pre_step_state, g_rt.app_state, (usize)g_rt.app_state_sz);
+    MemoryCopy(g_rt.pre_step_state, g_rt.app_state, (usize)g_rt.app_state_sz);
     jit_host_swap_arena();
 
     JitSlot *sl = find_slot(g_rt.active_gen);
@@ -1659,11 +1661,11 @@ FrameOutput jit_safe_step(FrameInput in, InputPrev prev, int *out_crashed) {
         g_rt.repro_prev_input = prev ? *prev : in;
         g_rt.has_repro_prev_input = prev ? 1 : 0;
         g_rt.has_crash_repro = 1;
-        memcpy(g_rt.app_state, g_rt.repro_state, (usize)g_rt.app_state_sz);
+        MemoryCopy(g_rt.app_state, g_rt.repro_state, (usize)g_rt.app_state_sz);
         int failed_gen = g_rt.active_gen;
         rollback_to_prev();
         jit_record_and_emit_crash(failed_gen, g_rt.active_gen);
-        memset(outp, 0, sizeof(*outp));
+        MemoryZero(outp, sizeof(*outp));
         g_rt.force_redraw = 1;
     }
     return *outp;
@@ -1672,9 +1674,9 @@ FrameOutput jit_safe_step(FrameInput in, InputPrev prev, int *out_crashed) {
 typedef void (*EvalEntryFn)(void *st, Arena *arena, DrawStream *ds, const HostAPI *host,
                             PluginProcs *procs, FrameInput *in, InputPrev prev, StrBuf *out, App *app);
 
-void jit_eval_c_snippet(const char *snippet, FILE *reply, FrameInput *in, InputPrev prev) {
+void jit_eval_c_snippet(const char *snippet, OutBuf *reply, FrameInput *in, InputPrev prev) {
     if (g_rt.is_guest) {
-        fprintf(reply, "ERR guest compilation disabled\nEND\n");
+        out_fmt(reply, "ERR guest compilation disabled\nEND\n");
         return;
     }
     double t0 = platform_now_sec();
@@ -1683,7 +1685,7 @@ void jit_eval_c_snippet(const char *snippet, FILE *reply, FrameInput *in, InputP
 
     TCCState *s = tcc_new();
     if (!s) {
-        fprintf(reply, "ERR eval_tcc_new_failed\n");
+        out_fmt(reply, "ERR eval_tcc_new_failed\n");
         return;
     }
 
@@ -1710,7 +1712,7 @@ void jit_eval_c_snippet(const char *snippet, FILE *reply, FrameInput *in, InputP
 
     if (tcc_compile_string(s, src) == -1 || tcc_relocate(s) < 0) {
         double ms = (platform_now_sec() - t0) * 1000.0;
-        fprintf(reply, "ERR eval_compile_error eval_ms=%.2f\n%s\nEND\n", ms, g_jit_err_buf);
+        out_fmt(reply, "ERR eval_compile_error eval_ms=%.2f\n%s\nEND\n", ms, g_jit_err_buf);
         os_mem_free(src);
         tcc_delete(s);
         return;
@@ -1719,7 +1721,7 @@ void jit_eval_c_snippet(const char *snippet, FILE *reply, FrameInput *in, InputP
 
     EvalEntryFn entry = (EvalEntryFn)tcc_get_symbol(s, "eval_entry");
     if (!entry) {
-        fprintf(reply, "ERR eval_no_entry\n");
+        out_fmt(reply, "ERR eval_no_entry\n");
         tcc_delete(s);
         return;
     }
@@ -1743,20 +1745,20 @@ void jit_eval_c_snippet(const char *snippet, FILE *reply, FrameInput *in, InputP
         entry(g_rt.app_state, &g_rt.frame_arena, &g_rt.draw_stream, &g_rt.host_api, &g_rt.procs, in, prev, &out_sb, &g_rt.app);
         jit_settings_commit();
         double ms = (platform_now_sec() - t0) * 1000.0;
-        fprintf(reply, "OK eval_ms=%.2f\n", ms);
+        out_fmt(reply, "OK eval_ms=%.2f\n", ms);
         if (out_sb.len > 0) {
-            fwrite(out_sb.buf, 1, (usize)out_sb.len, reply);
-            if (out_sb.buf[out_sb.len - 1] != '\n') fputc('\n', reply);
+            out_bytes(reply, out_sb.buf, (usize)out_sb.len);
+            if (out_sb.buf[out_sb.len - 1] != '\n') out_char(reply, '\n');
         }
-        fprintf(reply, "END\n");
+        out_fmt(reply, "END\n");
     } else {
         double ms = (platform_now_sec() - t0) * 1000.0;
         jit_settings_restore(&g_rt.committed_settings);
-        fprintf(reply, "ERR eval_trap eval_ms=%.2f msg=%s\n", ms, g_bt_msg[0] ? g_bt_msg : "trap");
+        out_fmt(reply, "ERR eval_trap eval_ms=%.2f msg=%s\n", ms, g_bt_msg[0] ? g_bt_msg : "trap");
         for (int i = 0; i < g_bt_count; i++) {
-            fprintf(reply, "  #%d %s() at %s:%d\n", i, g_bt_frames[i].func, g_bt_frames[i].file, g_bt_frames[i].line);
+            out_fmt(reply, "  #%d %s() at %s:%d\n", i, g_bt_frames[i].func, g_bt_frames[i].file, g_bt_frames[i].line);
         }
-        fprintf(reply, "END\n");
+        out_fmt(reply, "END\n");
     }
     tcc_delete(s);
 }
@@ -1796,14 +1798,14 @@ FrameOutput jit_safe_step(FrameInput in, InputPrev prev, int *out_crashed) {
     (void)prev;
     if (out_crashed) *out_crashed = 1;
     FrameOutput out;
-    memset(&out, 0, sizeof(out));
+    MemoryZero(&out, sizeof(out));
     return out;
 }
-void jit_eval_c_snippet(const char *snippet, FILE *reply, FrameInput *in, InputPrev prev) {
+void jit_eval_c_snippet(const char *snippet, OutBuf *reply, FrameInput *in, InputPrev prev) {
     (void)snippet;
     (void)in;
     (void)prev;
-    fprintf(reply, "ERR jit_disabled (export build)\nEND\n");
+    out_fmt(reply, "ERR jit_disabled (export build)\nEND\n");
 }
 void jit_shutdown_all(void) {}
 #endif /* !USE_LIBTCC_JIT */

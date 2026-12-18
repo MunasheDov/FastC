@@ -235,27 +235,53 @@ static const char *strip_tcc_prefix(const char *msg) {
     return msg;
 }
 
+static u64 parse_hex_prefix(const char *s, const char **end_out) {
+    u64 v = 0;
+    if (s && s[0] == '0' && (s[1] == 'x' || s[1] == 'X')) s += 2;
+    while (s && *s) {
+        u8 c = (u8)*s;
+        u64 d;
+        if (c >= '0' && c <= '9') d = (u64)(c - '0');
+        else if (c >= 'a' && c <= 'f') d = (u64)(c - 'a' + 10);
+        else if (c >= 'A' && c <= 'F') d = (u64)(c - 'A' + 10);
+        else break;
+        v = (v << 4) | d;
+        s++;
+    }
+    if (end_out) *end_out = s;
+    return v;
+}
+
+static u64 parse_dec_prefix(const char *s) {
+    u64 v = 0;
+    while (s && *s >= '0' && *s <= '9') {
+        v = v * 10u + (u64)(*s - '0');
+        s++;
+    }
+    return v;
+}
+
 static void parse_bcheck_details(const char *msg, u64 *fault_addr, u64 *access_size,
                                  u64 *region_lo, u64 *region_hi) {
     *fault_addr = *access_size = *region_lo = *region_hi = 0;
     if (!msg) return;
-    const char *p = (char *)cstr_find(msg, "0x");
+    const char *p = cstr_find(msg, "0x");
     if (p) {
-        char *end = NULL;
-        *fault_addr = (u64)strtoull(p, &end, 16);
+        const char *end = NULL;
+        *fault_addr = parse_hex_prefix(p, &end);
         p = end;
     }
-    const char *sz = (char *)cstr_find(msg, "(size ");
-    if (sz) *access_size = (u64)strtoull(sz + 6, NULL, 10);
-    const char *reg = (char *)cstr_find(msg, "region (0x");
-    if (!reg) reg = (char *)cstr_find(msg, "(0x");
+    const char *sz = cstr_find(msg, "(size ");
+    if (sz) *access_size = parse_dec_prefix(sz + 6);
+    const char *reg = cstr_find(msg, "region (0x");
+    if (!reg) reg = cstr_find(msg, "(0x");
     if (reg) {
-        const char *lo_s = (char *)cstr_find(reg, "0x");
+        const char *lo_s = cstr_find(reg, "0x");
         if (lo_s) {
-            char *end = NULL;
-            *region_lo = (u64)strtoull(lo_s, &end, 16);
+            const char *end = NULL;
+            *region_lo = parse_hex_prefix(lo_s, &end);
             if (end && end[0] == '.' && end[1] == '.') {
-                *region_hi = (u64)strtoull(end + 2, NULL, 16);
+                *region_hi = parse_hex_prefix(end + 2, NULL);
             }
         }
     }
@@ -274,7 +300,7 @@ void tcc_backtrace(const char *format, ...) {
     parse_bcheck_details(clean, &fault_addr, &access_size, &region_lo, &region_hi);
 
     CrashFrame frames[CRASH_BT_MAX];
-    memset(frames, 0, sizeof(frames));
+    MemoryZero(frames, sizeof(frames));
     int frame_count = 0;
     char primary_func[128] = "bounds";
     int have_primary = 0;

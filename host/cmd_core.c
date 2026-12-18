@@ -23,9 +23,9 @@
 #include "plugins.h"
 #endif
 
-void ctl_write_help(FILE *out, const char *topic) {
+void ctl_write_help(OutBuf *out, const char *topic) {
     if (!topic || !topic[0]) {
-        fprintf(out,
+        out_fmt(out,
             "OK commands=ping,reload,step,eval,input,screenshot,dump,inspect,diff,fault,warnings,help\n"
             "  ping                          Check liveness, active app, gen, bounds, headless, overlay\n"
             "  reload [force]                Compile app.c and migrate state; split always rebuilds\n"
@@ -63,53 +63,53 @@ void ctl_write_help(FILE *out, const char *topic) {
         return;
     }
     if (cstr_eq(topic, "reload")) {
-        fprintf(out, "OK cmd=reload\n  syntax: reload [force] | reload plugin <name>\n  reply:  OK gen=<N> compile_ms=<ms> cached=<0|1> bounds=<0|1> state_migrated=<0|1> migrate_ms=<ms> state_bytes=<B> repro_fixed=<0|1>\n  errors: ERR compile_error ... END | ERR runtime_crash ... END\nEND\n");
+        out_fmt(out, "OK cmd=reload\n  syntax: reload [force] | reload plugin <name>\n  reply:  OK gen=<N> compile_ms=<ms> cached=<0|1> bounds=<0|1> state_migrated=<0|1> migrate_ms=<ms> state_bytes=<B> repro_fixed=<0|1>\n  errors: ERR compile_error ... END | ERR runtime_crash ... END\nEND\n");
     } else if (cstr_eq(topic, "step")) {
-        fprintf(out, "OK cmd=step\n  syntax: step <frames:1..600> [dt_ms:float]\n  reply:  OK steps=<N> dt_ms=<ms>\n  example: step 60 16.67\nEND\n");
+        out_fmt(out, "OK cmd=step\n  syntax: step <frames:1..600> [dt_ms:float]\n  reply:  OK steps=<N> dt_ms=<ms>\n  example: step 60 16.67\nEND\n");
     } else if (cstr_eq(topic, "eval")) {
-        fprintf(out, "OK cmd=eval\n  syntax: eval <C statements> (--no-split only)\n  vars:   AppState *st, Arena *arena, mu_Context *ctx, const HostAPI *host, PluginProcs *procs, FrameInput *in, StrBuf *out\n  example: eval sb_cstr(out, \"score=\"); sb_s64(out, st->score);\nEND\n");
+        out_fmt(out, "OK cmd=eval\n  syntax: eval <C statements> (--no-split only)\n  vars:   AppState *st, Arena *arena, mu_Context *ctx, const HostAPI *host, PluginProcs *procs, FrameInput *in, StrBuf *out\n  example: eval sb_cstr(out, \"score=\"); sb_s64(out, st->score);\nEND\n");
     } else if (cstr_eq(topic, "screenshot")) {
-        fprintf(out, "OK cmd=screenshot\n  syntax: screenshot <path.png|path.ppm>\n  reply:  OK path=<path> w=<w> h=<h>\n  example: screenshot /tmp/view.png\nEND\n");
+        out_fmt(out, "OK cmd=screenshot\n  syntax: screenshot <path.png|path.ppm>\n  reply:  OK path=<path> w=<w> h=<h>\n  example: screenshot /tmp/view.png\nEND\n");
     } else if (cstr_eq(topic, "project")) {
-        fprintf(out, "OK cmd=project\n  project status | project open <root> | project cd <relative-dir> | project select <relative-file>\n  ManagerC split only. Changes visible on next live tick.\nEND\n");
+        out_fmt(out, "OK cmd=project\n  project status | project open <root> | project cd <relative-dir> | project select <relative-file>\n  ManagerC split only. Changes visible on next live tick.\nEND\n");
     } else if (cstr_eq(topic, "apps")) {
-        fprintf(out, "OK cmd=apps\n  apps lists apps; apps show toggles Ctrl+P; apps <index> queues switch.\nEND\n");
+        out_fmt(out, "OK cmd=apps\n  apps lists apps; apps show toggles Ctrl+P; apps <index> queues switch.\nEND\n");
     } else if (cstr_eq(topic, "plugins")) {
-        fprintf(out, "OK cmd=plugins\n  syntax: plugins\n  reply:  OK plugins=<N> + PLUGIN slot=.. name=.. abi=.. gen=.. state_bytes=.. bounds=.. caps=.. app=..\nEND\n");
+        out_fmt(out, "OK cmd=plugins\n  syntax: plugins\n  reply:  OK plugins=<N> + PLUGIN slot=.. name=.. abi=.. gen=.. state_bytes=.. bounds=.. caps=.. app=..\nEND\n");
     } else if (cstr_eq(topic, "timeline") || cstr_eq(topic, "pause") || cstr_eq(topic, "rewind") || cstr_eq(topic, "replay") || cstr_eq(topic, "resume")) {
-        fprintf(out, "OK cmd=timeline\n  timeline | pause | rewind [absolute_tick] | replay [absolute_tick] | resume\n  Split only. Rewind defaults to snapshot; replay defaults to tip. Both leave execution paused.\n  Resume discards future inputs after cursor. Inspect with inspect state.\nEND\n");
+        out_fmt(out, "OK cmd=timeline\n  timeline | pause | rewind [absolute_tick] | replay [absolute_tick] | resume\n  Split only. Rewind defaults to snapshot; replay defaults to tip. Both leave execution paused.\n  Resume discards future inputs after cursor. Inspect with inspect state.\nEND\n");
     } else if (cstr_eq(topic, "diff")) {
-        fprintf(out, "OK cmd=diff\n  syntax: diff [state]\n  Compare adjacent split ticks, including array elements. Reload and recovery reset the baseline.\nEND\n");
+        out_fmt(out, "OK cmd=diff\n  syntax: diff [state]\n  Compare adjacent split ticks, including array elements. Reload and recovery reset the baseline.\nEND\n");
     } else if (cstr_eq(topic, "inspect")) {
-        fprintf(out, "OK cmd=inspect\n  syntax: inspect [state]\n  reply:  Host committed AppState with tick and generation, without contacting Guest\n  example: inspect state\nEND\n");
+        out_fmt(out, "OK cmd=inspect\n  syntax: inspect [state]\n  reply:  Host committed AppState with tick and generation, without contacting Guest\n  example: inspect state\nEND\n");
     } else if (cstr_eq(topic, "fault")) {
-        fprintf(out, "OK cmd=fault\n  syntax: fault\n  reply:  OK fault none | OK fault kind=.. loc=file:line func=.. (+ msg, analysis, trigger, code snippet, symbolized backtrace)\nEND\n");
+        out_fmt(out, "OK cmd=fault\n  syntax: fault\n  reply:  OK fault none | OK fault kind=.. loc=file:line func=.. (+ msg, analysis, trigger, code snippet, symbolized backtrace)\nEND\n");
     } else if (cstr_eq(topic, "dump")) {
-        fprintf(out, "OK cmd=dump\n  syntax: dump state [field] | dump settings | dump input | dump layout [all|text|rects|widgets|hash]\n  example: dump layout hash\nEND\n");
+        out_fmt(out, "OK cmd=dump\n  syntax: dump state [field] | dump settings | dump input | dump layout [all|text|rects|widgets|hash]\n  example: dump layout hash\nEND\n");
     } else if (cstr_eq(topic, "audit")) {
-        fprintf(out, "OK cmd=audit\n  syntax: audit layout\n  reply:  OK issues=<N> duplicates=.. widget_oob=.. text_oob=.. text_overlaps=.. (+ ISSUE lines) END\nEND\n");
+        out_fmt(out, "OK cmd=audit\n  syntax: audit layout\n  reply:  OK issues=<N> duplicates=.. widget_oob=.. text_oob=.. text_overlaps=.. (+ ISSUE lines) END\nEND\n");
     } else if (cstr_eq(topic, "set")) {
-        fprintf(out, "OK cmd=set\n  syntax: set settings <text.size|window.size|window.title|window.event_driven> <value>\n  example: set settings text.size 22\nEND\n");
+        out_fmt(out, "OK cmd=set\n  syntax: set settings <text.size|window.size|window.title|window.event_driven> <value>\n  example: set settings text.size 22\nEND\n");
     } else if (cstr_eq(topic, "probe")) {
-        fprintf(out, "OK cmd=probe\n  syntax: probe set <slot:0..7> <max_hits> <C statements returning b32> | probe list | probe clear [slot]\n  vars:   AppState *st, FrameInput *in, InputPrev prev, StrBuf *out (append hit text)\n  example: probe set 0 5 if (st->score > 1000) { sb_cstr(out, \"score high\"); return 1; }\nEND\n");
+        out_fmt(out, "OK cmd=probe\n  syntax: probe set <slot:0..7> <max_hits> <C statements returning b32> | probe list | probe clear [slot]\n  vars:   AppState *st, FrameInput *in, InputPrev prev, StrBuf *out (append hit text)\n  example: probe set 0 5 if (st->score > 1000) { sb_cstr(out, \"score high\"); return 1; }\nEND\n");
     } else if (cstr_eq(topic, "input")) {
-        fprintf(out, "OK cmd=input\n  syntax: input click <x> <y> | input click-widget <key|label> | input move <x> <y> | input hover-widget <key|label> | input mousedown|mouseup <x> <y> | input scroll <dx> <dy> | input key|keydown|keyup <name> | input text <str>\n  example: input click-widget increment\nEND\n");
+        out_fmt(out, "OK cmd=input\n  syntax: input click <x> <y> | input click-widget <key|label> | input move <x> <y> | input hover-widget <key|label> | input mousedown|mouseup <x> <y> | input scroll <dx> <dy> | input key|keydown|keyup <name> | input text <str>\n  example: input click-widget increment\nEND\n");
     } else if (cstr_eq(topic, "audio_stats") || cstr_eq(topic, "audio_tone") || cstr_eq(topic, "audio_dump")) {
-        fprintf(out, "OK cmd=audio\n  syntax: audio_stats | audio_tone <hz> <ms> <vol> | audio_dump <path.wav>\nEND\n");
+        out_fmt(out, "OK cmd=audio\n  syntax: audio_stats | audio_tone <hz> <ms> <vol> | audio_dump <path.wav>\nEND\n");
     } else if (cstr_eq(topic, "warnings")) {
-        fprintf(out, "OK cmd=warnings\n  syntax: warnings\n  reply:  OK gen=<N> warnings=<W> errors=<E> done=<0|1> (+ clang diagnostics) END\nEND\n");
+        out_fmt(out, "OK cmd=warnings\n  syntax: warnings\n  reply:  OK gen=<N> warnings=<W> errors=<E> done=<0|1> (+ clang diagnostics) END\nEND\n");
     } else if (cstr_eq(topic, "status")) {
-        fprintf(out, "OK cmd=status\n  syntax: status\n  reply:  OK phase=.. split=.. guest=.. overlay=.. gen=.. history=.. (see also ping)\nEND\n");
+        out_fmt(out, "OK cmd=status\n  syntax: status\n  reply:  OK phase=.. split=.. guest=.. overlay=.. gen=.. history=.. (see also ping)\nEND\n");
     } else if (cstr_eq(topic, "guest_kill") || cstr_eq(topic, "guest_restart")) {
-        fprintf(out, "OK cmd=guest\n  syntax: guest_kill [grace_ms] | guest_restart [noreplay]\n  reply:  OK guest_killed/guest_restarted ...\nEND\n");
+        out_fmt(out, "OK cmd=guest\n  syntax: guest_kill [grace_ms] | guest_restart [noreplay]\n  reply:  OK guest_killed/guest_restarted ...\nEND\n");
     } else if (cstr_eq(topic, "host_stop") || cstr_eq(topic, "host_kill") || cstr_eq(topic, "host_restart")) {
-        fprintf(out, "OK cmd=host\n  syntax: host_restart | host_stop | host_kill\n  reply:  OK host_restarting (state-preserving execv) / OK host_stopping / (kill: no reply guarantee)\nEND\n");
+        out_fmt(out, "OK cmd=host\n  syntax: host_restart | host_stop | host_kill\n  reply:  OK host_restarting (state-preserving execv) / OK host_stopping / (kill: no reply guarantee)\nEND\n");
     } else if (cstr_eq(topic, "ping")) {
-        fprintf(out, "OK cmd=ping\n  syntax: ping\n  reply:  OK pong app=<dir> gen=<N> bounds=<0|1> headless=<0|1> overlay=<0|1>\nEND\n");
+        out_fmt(out, "OK cmd=ping\n  syntax: ping\n  reply:  OK pong app=<dir> gen=<N> bounds=<0|1> headless=<0|1> overlay=<0|1>\nEND\n");
     } else {
         static const char *const CMDS[] = {"ping", "status", "fault", "guest_kill", "guest_restart", "host_restart", "host_stop", "host_kill", "reload", "step", "eval", "input", "screenshot", "dump", "audit", "inspect", "diff", "warnings", "audio_stats", "audio_tone", "audio_dump", "probe", "help"};
         const char *sug = platform_suggest(topic, CMDS, (int)(sizeof(CMDS)/sizeof(CMDS[0])));
-        fprintf(out, "ERR unknown_topic got=%s%s%s valid=ping,reload,step,eval,input,screenshot,dump,inspect,diff,fault,warnings,help\n",
+        out_fmt(out, "ERR unknown_topic got=%s%s%s valid=ping,reload,step,eval,input,screenshot,dump,inspect,diff,fault,warnings,help\n",
                 topic, sug ? " did_you_mean=" : "", sug ? sug : "");
     }
 }
@@ -171,7 +171,7 @@ int platform_levenshtein(const char *a, const char *b) {
             int m = del < ins ? del : ins;
             cur[j] = m < sub ? m : sub;
         }
-        memcpy(prev, cur, (usize)(lb + 1) * sizeof(int));
+        MemoryCopy(prev, cur, (usize)(lb + 1) * sizeof(int));
     }
     return prev[lb];
 }
@@ -191,8 +191,8 @@ const char *platform_suggest(const char *got, const char *const *candidates, int
 }
 
 /* ---- CLI usage (host --help) ---- */
-void ctl_print_cli_usage(FILE *fp) {
-    fprintf(fp,
+void ctl_print_cli_usage(OutBuf *fp) {
+    out_fmt(fp,
         "fastc - FastC libtcc JIT application host (5 ms reloads, -b bounds, plain-text stdio control)\n"
         "USAGE:\n"
         "  bin/fastc [--app <dir>] [--size <WxH>] [--headless]\n"
@@ -216,7 +216,7 @@ void ctl_print_cli_usage(FILE *fp) {
 }
 
 /* ---- Layout & State Dumps ---- */
-static void ctl_write_widget_dump(FILE *out) {
+static void ctl_write_widget_dump(OutBuf *out) {
     int total = fastc_widget_count(&g_rt.app);
     int count = 0;
     for (int i = 0; i < total; i++) {
@@ -225,7 +225,7 @@ static void ctl_write_widget_dump(FILE *out) {
         if (fastc_widget_at(&g_rt.app, i, NULL, NULL, NULL, &clip, &flags) &&
             (flags & UI_INTERACTIVE) && clip.w > 0 && clip.h > 0) count++;
     }
-    fprintf(out, "OK widgets=%d\n", count);
+    out_fmt(out, "OK widgets=%d\n", count);
     for (int i = 0; i < total; i++) {
         const char *name = NULL, *label = NULL;
         mu_Rect rect, clip;
@@ -242,14 +242,14 @@ static void ctl_write_widget_dump(FILE *out) {
         safe[w] = '\0';
         int cx = clip.x + clip.w / 2;
         int cy = clip.y + clip.h / 2;
-        fprintf(out, "WIDGET \"%s\" x=%d y=%d w=%d h=%d cx=%d cy=%d label=\"%s\"%s\n",
+        out_fmt(out, "WIDGET \"%s\" x=%d y=%d w=%d h=%d cx=%d cy=%d label=\"%s\"%s\n",
                 name ? name : "", clip.x, clip.y, clip.w, clip.h, cx, cy, safe,
                 (flags & UI_DISABLED) ? " disabled=1" : "");
     }
-    fprintf(out, "END\n");
+    out_fmt(out, "END\n");
 }
 
-static void ctl_write_layout_dump(FILE *out, const DrawStream *ds, int mode) {
+static void ctl_write_layout_dump(OutBuf *out, const DrawStream *ds, int mode) {
     int count = 0;
     if (ds) {
         for (u32 i = 0; i < ds->cmd_count; ++i) {
@@ -259,25 +259,25 @@ static void ctl_write_layout_dump(FILE *out, const DrawStream *ds, int mode) {
                 (mode == 2 && t == DRAW_CMD_RECT)) count++;
         }
     }
-    fprintf(out, "OK commands=%d\n", count);
+    out_fmt(out, "OK commands=%d\n", count);
     if (ds) {
         for (u32 i = 0; i < ds->cmd_count; ++i) {
             const DrawCmd *cmd = &ds->cmds[i];
             if (cmd->type == DRAW_CMD_CLIP && mode == 0) {
                 mu_Rect r = cmd->u.clip.rect;
-                fprintf(out, "CLIP %d %d %d %d\n", r.x, r.y, r.w, r.h);
+                out_fmt(out, "CLIP %d %d %d %d\n", r.x, r.y, r.w, r.h);
             } else if (cmd->type == DRAW_CMD_RECT && (mode == 0 || mode == 2)) {
                 mu_Rect r = cmd->u.rect.rect;
                 mu_Color c = cmd->u.rect.color;
-                fprintf(out, "RECT %d %d %d %d rgba=%u,%u,%u,%u\n", r.x, r.y, r.w, r.h, c.r, c.g, c.b, c.a);
+                out_fmt(out, "RECT %d %d %d %d rgba=%u,%u,%u,%u\n", r.x, r.y, r.w, r.h, c.r, c.g, c.b, c.a);
             } else if (cmd->type == DRAW_CMD_TEXT && (mode == 0 || mode == 1)) {
-                fprintf(out, "TEXT %d %d font=%d \"%s\"\n",
+                out_fmt(out, "TEXT %d %d font=%d \"%s\"\n",
                         cmd->u.text.pos.x, cmd->u.text.pos.y, cmd->u.text.font_tag,
                         draw_stream_text_str(ds, cmd));
             }
         }
     }
-    fprintf(out, "END\n");
+    out_fmt(out, "END\n");
 }
 
 static u64 fnv1a_mix_bytes(u64 hash, const void *data, usize length) {
@@ -288,7 +288,7 @@ static u64 fnv1a_mix_bytes(u64 hash, const void *data, usize length) {
     return hash;
 }
 
-static void ctl_write_layout_hash(FILE *out, const DrawStream *stream) {
+static void ctl_write_layout_hash(OutBuf *out, const DrawStream *stream) {
     u64 hash = UINT64_C(14695981039346656037);
     u32 text_cmds = 0;
     u32 text_bytes = 0;
@@ -319,7 +319,7 @@ static void ctl_write_layout_hash(FILE *out, const DrawStream *stream) {
             }
         }
     }
-    fprintf(out, "OK hash=0x%016llx cmds=%u text_cmds=%u text_bytes=%u\nEND\n",
+    out_fmt(out, "OK hash=0x%016llx cmds=%u text_cmds=%u text_bytes=%u\nEND\n",
             (u64)hash, stream ? stream->cmd_count : 0u, text_cmds, text_bytes);
 }
 
@@ -342,7 +342,7 @@ static void audit_sanitize_text(const char *src, char *dst, usize dst_cap) {
     dst[out_len] = '\0';
 }
 
-static void ctl_write_layout_audit(FILE *out, const DrawStream *stream) {
+static void ctl_write_layout_audit(OutBuf *out, const DrawStream *stream) {
     enum { AUDIT_TEXT_MAX = 512, AUDIT_OPAQUE_MAX = 1024, AUDIT_REPORT_MAX = 24 };
     typedef struct {
         u32  cmd_idx;
@@ -524,17 +524,17 @@ static void ctl_write_layout_audit(FILE *out, const DrawStream *stream) {
     os_mem_free(boxes);
 
     int total_issues = duplicate_keys + widget_oob + text_oob + text_clipped + text_overlaps;
-    fprintf(out, "OK issues=%d duplicates=%d widget_oob=%d text_oob=%d text_clipped=%d text_overlaps=%d widgets=%d text_runs=%d viewport=%dx%d\n",
+    out_fmt(out, "OK issues=%d duplicates=%d widget_oob=%d text_oob=%d text_clipped=%d text_overlaps=%d widgets=%d text_runs=%d viewport=%dx%d\n",
             total_issues, duplicate_keys, widget_oob, text_oob, text_clipped, text_overlaps,
             widget_count, text_runs, viewport_w, viewport_h);
     for (int i = 0; i < issue_lines; ++i) {
-        fprintf(out, "%s\n", issues[i]);
+        out_fmt(out, "%s\n", issues[i]);
     }
-    fprintf(out, "END\n");
+    out_fmt(out, "END\n");
 }
 
-static void diff_value(FILE *out, MarshalTypeID type, const unsigned char *p, usize width) {
-#define VALUE(id, T, fmt) case MARSHAL_TYPE_##id: { T v; memcpy(&v, p, sizeof(v)); fprintf(out, fmt, v); break; }
+static void diff_value(OutBuf *out, MarshalTypeID type, const unsigned char *p, usize width) {
+#define VALUE(id, T, fmt) case MARSHAL_TYPE_##id: { T v; MemoryCopy(&v, p, sizeof(v)); out_fmt(out, fmt, v); break; }
     switch (type) {
         VALUE(INT8, signed char, "%d")
         VALUE(INT16, short, "%d")
@@ -547,13 +547,13 @@ static void diff_value(FILE *out, MarshalTypeID type, const unsigned char *p, us
         VALUE(REAL32, float, "%.9g")
         VALUE(REAL64, double, "%.17g")
         default:
-            fputs("0x", out);
-            while (width) fprintf(out, "%02x", p[--width]);
+            out_cstr(out, "0x");
+            while (width) out_fmt(out, "%02x", p[--width]);
     }
 #undef VALUE
 }
 
-static void ctl_write_diff(FILE *out) {
+static void ctl_write_diff(OutBuf *out) {
     const char *schema;
     const void *state;
     usize bytes, offset = 0, total = 0, pos = 0;
@@ -561,7 +561,7 @@ static void ctl_write_diff(FILE *out) {
     int gen;
     const unsigned char *before = host_previous_state();
     if (!before || !host_committed_view(&schema, &state, &bytes, &tick, &gen)) {
-        fprintf(out, "ERR no_adjacent_commits\n");
+        out_fmt(out, "ERR no_adjacent_commits\n");
         return;
     }
     const unsigned char *after = state;
@@ -579,20 +579,20 @@ static void ctl_write_diff(FILE *out) {
         pos += width * fields[i].vector;
     }
     if (pos != bytes) goto invalid;
-    fprintf(out, "OK diff from=%llu to=%llu gen=%d\n", (u64)(tick-1), (u64)tick, gen);
+    out_fmt(out, "OK diff from=%llu to=%llu gen=%d\n", (u64)(tick-1), (u64)tick, gen);
     pos = 0;
     for (uint i = 0; i < count; i++) {
         MarshalStructMember *m = fields+i;
         usize width = marshal_type_sizeof(h, m->type);
         for (uint j = 0; j < m->vector; j++, pos += width) {
-            if (!memcmp(before+pos, after+pos, width)) continue;
-            fputs(m->name, out);
-            if (m->vector > 1) fprintf(out, "[%u]", j);
-            fputs(": ", out);
+            if (MemoryMatch(before+pos, after+pos, width)) continue;
+            out_cstr(out, m->name);
+            if (m->vector > 1) out_fmt(out, "[%u]", j);
+            out_cstr(out, ": ");
             diff_value(out, m->type, before+pos, width);
-            fputs(" -> ", out);
+            out_cstr(out, " -> ");
             diff_value(out, m->type, after+pos, width);
-            fputc('\n', out);
+            out_char(out, '\n');
         }
     }
     os_mem_free(fields);
@@ -601,12 +601,16 @@ static void ctl_write_diff(FILE *out) {
 invalid:
     os_mem_free(fields);
     if (h) marshal_handle_free(h);
-    fprintf(out, "ERR invalid_diff_layout\n");
+    out_fmt(out, "ERR invalid_diff_layout\n");
 }
 
-static void ctl_write_state_dump(FILE *out, const char *schema, const void *state, const char *field_filter, const char *header) {
+static void marshal_print_cb(void *fp, void *ctx) {
+    marshal_print((MarshalHandleHeader *)ctx, fp, FALSE);
+}
+
+static void ctl_write_state_dump(OutBuf *out, const char *schema, const void *state, const char *field_filter, const char *header) {
     if (!schema || !state) {
-        fprintf(out, "ERR no_state\n");
+        out_fmt(out, "ERR no_state\n");
         return;
     }
     MarshalHandleHeader *from = marshal_parser_from_c_code((char *)schema, 0, TRUE);
@@ -614,7 +618,7 @@ static void ctl_write_state_dump(FILE *out, const char *schema, const void *stat
     if (!from || !to) {
         if (from) marshal_handle_free(from);
         if (to)   marshal_handle_free(to);
-        fprintf(out, "ERR marshal_parse_failed\n");
+        out_fmt(out, "ERR marshal_parse_failed\n");
         return;
     }
     void *cache = marshal_transform_create(from, to, TRUE, FALSE);
@@ -622,75 +626,73 @@ static void ctl_write_state_dump(FILE *out, const char *schema, const void *stat
         if (cache) marshal_transform_destroy(cache);
         marshal_handle_free(from);
         marshal_handle_free(to);
-        fprintf(out, "ERR marshal_transform_failed\n");
+        out_fmt(out, "ERR marshal_transform_failed\n");
         return;
     }
     marshal_transform_destroy(cache);
     marshal_handle_free(from);
 
-    if (field_filter && field_filter[0]) {
-        char *full_buf = NULL;
-        usize full_len = 0;
-        FILE *tmp = open_memstream(&full_buf, &full_len);
-        if (tmp) {
-            marshal_print(to, tmp, FALSE);
-            fclose(tmp);
-            fprintf(out, "OK filter=%s\n", field_filter);
-            int matched = 0;
-            char *p = full_buf;
-            while (p && *p) {
-                char *nl = (char *)cstr_find_char(p, '\n');
-                if (nl) *nl = '\0';
-                if (cstr_find(p, field_filter) != NULL) {
-                    fprintf(out, "%s\n", p);
-                    matched++;
-                }
-                if (!nl) break;
-                p = nl + 1;
-            }
-            if (matched == 0) fprintf(out, "(no matching field)\n");
-            fprintf(out, "END\n");
-            os_mem_free(full_buf);
-        } else {
-            fprintf(out, "ERR memstream_failed\n");
-        }
-    } else {
-        fprintf(out, "%s\n", header);
-        marshal_print(to, out, FALSE);
-        fprintf(out, "END\n");
+    char *full_buf = NULL;
+    usize full_len = 0;
+    if (!os_capture_file_stream(marshal_print_cb, to, &full_buf, &full_len)) {
+        out_fmt(out, "ERR memstream_failed\n");
+        marshal_handle_free(to);
+        return;
     }
+    if (field_filter && field_filter[0]) {
+        out_fmt(out, "OK filter=%s\n", field_filter);
+        int matched = 0;
+        char *p = full_buf;
+        while (p && *p) {
+            char *nl = (char *)cstr_find_char(p, '\n');
+            if (nl) *nl = '\0';
+            if (cstr_find(p, field_filter) != NULL) {
+                out_fmt(out, "%s\n", p);
+                matched++;
+            }
+            if (!nl) break;
+            p = nl + 1;
+        }
+        if (matched == 0) out_fmt(out, "(no matching field)\n");
+        out_fmt(out, "END\n");
+    } else {
+        out_fmt(out, "%s\n", header);
+        if (full_buf && full_len > 0) out_bytes(out, full_buf, full_len);
+        out_fmt(out, "END\n");
+    }
+    os_mem_free(full_buf);
     marshal_handle_free(to);
 }
 
 
 /* ---- Core: Marshal state injection ---- */
-int cmd_execute_marshal(const unsigned char *data, usize len, FILE *reply) {
+int cmd_execute_marshal(const unsigned char *data, usize len, OutBuf *reply) {
     MarshalHandleHeader mh;
     if (marshal_handle_create_static(&mh, (u8 *)data, len, MARSHAL_VL_VERIFY)) {
         MarshalHandleHeader *to = marshal_parser_from_c_code(g_rt.state_schema, 0, TRUE);
         void *cache = to ? marshal_transform_create(&mh, to, FALSE, TRUE) : NULL;
         if (cache && marshal_transform(cache, &mh, to, NULL, (u8 *)g_rt.app_state)) {
             g_rt.force_redraw = 1;
-            fprintf(reply, "OK marshal_applied bytes=%lld\n", (i64)len);
+            out_fmt(reply, "OK marshal_applied bytes=%lld\n", (i64)len);
         } else {
-            fprintf(reply, "ERR marshal_apply_failed\n");
+            out_fmt(reply, "ERR marshal_apply_failed\n");
         }
         if (cache) marshal_transform_destroy(cache);
         if (to)    marshal_handle_free(to);
     } else {
-        fprintf(reply, "ERR marshal_invalid_packet\n");
+        out_fmt(reply, "ERR marshal_invalid_packet\n");
     }
     return 1;
 }
 
 /* ---- Core: eval (live in-app C snippet) ---- */
-int cmd_execute_eval(const char *code, FILE *reply, FrameInput *in, InputPrev prev) {
+int cmd_execute_eval(const char *code, OutBuf *reply, FrameInput *in, InputPrev prev) {
     if (g_rt.split_mode) {
         char packet[16384];
         cstr_fmt(packet, sizeof(packet), "eval %s", code);
         char rbuf[65536];
-        if (host_supervisor_rpc(packet, rbuf, sizeof(rbuf))) fputs(rbuf, reply);
-        else fprintf(reply, "ERR guest_unavailable\n");
+        if (host_supervisor_rpc(packet, rbuf, sizeof(rbuf))) out_cstr(reply, rbuf);
+        else out_fmt(reply, "ERR guest_unavailable\n");
         return 1;
     }
 #ifdef USE_LIBTCC_JIT
@@ -704,7 +706,7 @@ int cmd_execute_eval(const char *code, FILE *reply, FrameInput *in, InputPrev pr
     (void)code;
     (void)in;
     (void)prev;
-    fprintf(reply, "ERR jit_disabled\n");
+    out_fmt(reply, "ERR jit_disabled\n");
 #endif
     return 1;
 }
@@ -762,7 +764,7 @@ static b32 parse_ok_xy(const char *s, int *x, int *y) {
 }
 
 /* ---- Core: one text verb line (mutable buffer; offsets into it are used) ---- */
-int cmd_execute_line(char *cmd_line, FILE *reply, FrameInput *in_template, InputPrev prev) {
+int cmd_execute_line(char *cmd_line, OutBuf *reply, FrameInput *in_template, InputPrev prev) {
     (void)prev;
     char verb[24] = "", arg[32] = "";
     int argc = 0;
@@ -779,10 +781,10 @@ int cmd_execute_line(char *cmd_line, FILE *reply, FrameInput *in_template, Input
     if (cstr_eq(verb, "project")) {
         const ProjectView *v = host_project_view();
         const char *op = cmd_line + 7;
-        op += strspn(op, " \t");
-        if (!v || g_rt.is_guest) fprintf(reply, "ERR requires_managerc_split\n");
+        while (*op == ' ' || *op == '\t') op++;
+        if (!v || g_rt.is_guest) out_fmt(reply, "ERR requires_managerc_split\n");
         else if (!*op || cstr_eq(op, "status"))
-            fprintf(reply, "OK revision=%llu bytes=%u status=%s\nroot=%s\ndirectory=%s\nselected=%s\nsuggestions=%d first=%s\nopen_result=%d\n",
+            out_fmt(reply, "OK revision=%llu bytes=%u status=%s\nroot=%s\ndirectory=%s\nselected=%s\nsuggestions=%d first=%s\nopen_result=%d\n",
                     v->revision, v->length, v->status, v->root, v->directory, v->selected,
                     v->suggestion_count, v->suggestions[0], v->open_result);
         else if (cstr_eq(op, "tree")) {
@@ -790,12 +792,12 @@ int cmd_execute_line(char *cmd_line, FILE *reply, FrameInput *in_template, Input
             unsigned tl = v->tree_count > 0 ? v->tree[0].lines : 0;
             unsigned tc = v->tree_count > 0 ? v->tree[0].code_lines : 0;
             unsigned ts = v->tree_count > 0 ? v->tree[0].statements : 0;
-            fprintf(reply, "OK tree_count=%d truncated=%d scanning=%d bytes=%u lines=%u code_lines=%u statements=%u max_fan_in=%u max_fan_out=%u lint_total=%u lint_files=%u lint_max=%u\n",
+            out_fmt(reply, "OK tree_count=%d truncated=%d scanning=%d bytes=%u lines=%u code_lines=%u statements=%u max_fan_in=%u max_fan_out=%u lint_total=%u lint_files=%u lint_max=%u\n",
                     v->tree_count, v->tree_truncated, v->tree_scanning, tb, tl, tc, ts, v->max_fan_in, v->max_fan_out,
                     v->lint_total_violations, v->lint_files_with_issues, v->lint_max_file);
         }
         else if (cstr_eq(op, "lint")) {
-            fprintf(reply, "OK total=%u files=%u max_file=%u legacy_types=%u raw_long=%u cramped_comma=%u multi_stmt=%u libc_calls=%u posix_includes=%u target=%s\n",
+            out_fmt(reply, "OK total=%u files=%u max_file=%u legacy_types=%u raw_long=%u cramped_comma=%u multi_stmt=%u libc_calls=%u posix_includes=%u target=%s\n",
                     v->lint_total_violations, v->lint_files_with_issues, v->lint_max_file,
                     v->lint_rule_totals[PROJECT_LINT_LEGACY_TYPES],
                     v->lint_rule_totals[PROJECT_LINT_RAW_LONG],
@@ -804,23 +806,23 @@ int cmd_execute_line(char *cmd_line, FILE *reply, FrameInput *in_template, Input
                     v->lint_rule_totals[PROJECT_LINT_LIBC_CALLS],
                     v->lint_rule_totals[PROJECT_LINT_POSIX_INCLUDES],
                     v->lint_target[0] ? v->lint_target : "none");
-            if (v->lint_detail[0]) fprintf(reply, "%s\n", v->lint_detail);
+            if (v->lint_detail[0]) out_fmt(reply, "%s\n", v->lint_detail);
         }
         else if (cstr_eq(op, "colors")) {
-            fprintf(reply, "OK hue_rules=%d\n", v->hue_rule_count);
+            out_fmt(reply, "OK hue_rules=%d\n", v->hue_rule_count);
             for (int i = 0; i < v->hue_rule_count; ++i)
-                fprintf(reply, "HUE %s %.1f %.3f\n", v->hue_rules[i].ext, v->hue_rules[i].hue_deg, v->hue_rules[i].chroma);
+                out_fmt(reply, "HUE %s %.1f %.3f\n", v->hue_rules[i].ext, v->hue_rules[i].hue_deg, v->hue_rules[i].chroma);
         }
         else if (cstr_eq(op, "prefs")) {
-            fprintf(reply, "OK loaded=%d metric=%d color_mode=%d hide_wrappers=%d hide_binaries=%d hidden=%d\n",
+            out_fmt(reply, "OK loaded=%d metric=%d color_mode=%d hide_wrappers=%d hide_binaries=%d hidden=%d\n",
                     v->prefs.loaded, v->prefs.metric, v->prefs.color_mode,
                     v->prefs.hide_wrappers, v->prefs.hide_binaries, v->prefs.hidden_count);
             for (int i = 0; i < v->prefs.hidden_count && i < PROJECT_HIDDEN_MAX; ++i)
-                fprintf(reply, "HIDDEN %s\n", v->prefs.hidden_paths[i]);
+                out_fmt(reply, "HIDDEN %s\n", v->prefs.hidden_paths[i]);
         }
         else if (cstr_eq(op, "options")) {
             const ProjectOptions *o = &v->options;
-            fprintf(reply, "OK options_rev=%llu style=%d log_scale=%d intensity=%.2f center_hue=%.1f center_chroma=%.3f metric=%d color=%d hide_wrappers=%d hide_binaries=%d chroma_boost=%.2f font_size=%.1f anim_speed=%.2f\npath=%s\ndiag=%s\n",
+            out_fmt(reply, "OK options_rev=%llu style=%d log_scale=%d intensity=%.2f center_hue=%.1f center_chroma=%.3f metric=%d color=%d hide_wrappers=%d hide_binaries=%d chroma_boost=%.2f font_size=%.1f anim_speed=%.2f\npath=%s\ndiag=%s\n",
                     v->options_revision, o->git_diff_style, o->git_diff_log_scale,
                     o->git_diff_intensity, o->git_diff_center_hue, o->git_diff_center_chroma,
                     o->default_metric, o->default_color_mode, o->hide_wrappers, o->hide_binaries,
@@ -828,7 +830,7 @@ int cmd_execute_line(char *cmd_line, FILE *reply, FrameInput *in_template, Input
                     v->options_path, v->options_diag[0] ? v->options_diag : "none");
         }
         else if (cstr_eq(op, "git")) {
-            fprintf(reply, "OK available=%d scanning=%d branch=%s max_commits=%u modified=%d added=%d untracked=%d conflicts=%d authors=%d max_diff_lines=%u\n",
+            out_fmt(reply, "OK available=%d scanning=%d branch=%s max_commits=%u modified=%d added=%d untracked=%d conflicts=%d authors=%d max_diff_lines=%u\n",
                     v->git_available, v->git_scanning, v->git_branch, v->git_max_commits,
                     v->git_modified_files, v->git_added_files, v->git_untracked_files,
                     v->git_conflict_files, v->git_author_count, v->git_max_diff_lines);
@@ -837,23 +839,23 @@ int cmd_execute_line(char *cmd_line, FILE *reply, FrameInput *in_template, Input
             unsigned last_total = v->history_count > 0 ? v->history_points[v->history_count - 1].total_lines : 0;
             unsigned last_own = v->history_count > 0 ? v->history_points[v->history_count - 1].own_lines : 0;
             unsigned last_dep = v->history_count > 0 ? v->history_points[v->history_count - 1].dep_lines : 0;
-            fprintf(reply, "OK history_rev=%llu available=%d scanning=%d total_commits=%d points=%d series=%d total=%u own=%u dep=%u\n",
+            out_fmt(reply, "OK history_rev=%llu available=%d scanning=%d total_commits=%d points=%d series=%d total=%u own=%u dep=%u\n",
                     v->history_revision, v->history_available, v->history_scanning,
                     v->history_total_commits, v->history_count, v->history_series_count,
                     last_total, last_own, last_dep);
             for (int i = 0; i < v->history_series_count && i < PROJECT_HISTORY_SERIES_MAX; ++i) {
                 const ProjectHistorySeries *s = &v->history_series[i];
-                fprintf(reply, "SERIES %s dep=%u current=%u max=%u\n",
+                out_fmt(reply, "SERIES %s dep=%u current=%u max=%u\n",
                         s->name, (unsigned)s->is_dep, s->current_lines, s->max_lines);
             }
         }
         else if (cstr_eq(op, "diff-status")) {
-            fprintf(reply, "OK diff_rev=%llu scanning=%d truncated=%d bytes=%u target=%s\n",
+            out_fmt(reply, "OK diff_rev=%llu scanning=%d truncated=%d bytes=%u target=%s\n",
                     v->diff_revision, v->diff_scanning, v->diff_truncated, v->diff_length, v->diff_target);
             if (v->diff_length > 0) {
                 unsigned preview = v->diff_length < 4096u ? v->diff_length : 4096u;
-                fwrite(v->diff_text, 1, preview, reply);
-                if (v->diff_text[preview - 1] != '\n') fputc('\n', reply);
+                out_bytes(reply, v->diff_text, preview);
+                if (v->diff_text[preview - 1] != '\n') out_char(reply, '\n');
             }
         }
         else if (cstr_eq(op, "decisions")) {
@@ -863,7 +865,7 @@ int cmd_execute_line(char *cmd_line, FILE *reply, FrameInput *in_template, Input
             static const char *const status_names[5] = {
                 "pending", "accepted", "locked", "rejected", "explain"
             };
-            fprintf(reply, "OK decision_rev=%llu scanning=%d scope=%d head=%s checkpoint=%s count=%d total=%d pending=%d rejected=%d explain=%d locked=%d accepted=%d\n",
+            out_fmt(reply, "OK decision_rev=%llu scanning=%d scope=%d head=%s checkpoint=%s count=%d total=%d pending=%d rejected=%d explain=%d locked=%d accepted=%d\n",
                     v->decision_revision, v->decision_scanning, v->decision_scope,
                     v->decision_head[0] ? v->decision_head : "none",
                     v->decision_checkpoint[0] ? v->decision_checkpoint : "none",
@@ -875,7 +877,7 @@ int cmd_execute_line(char *cmd_line, FILE *reply, FrameInput *in_template, Input
                 const ProjectDecision *d = &v->decisions[i];
                 const char *cat = d->category < PROJECT_DECISION_CATEGORY_COUNT ? cat_names[d->category] : "other";
                 const char *st_name = d->status < 5 ? status_names[d->status] : "pending";
-                fprintf(reply, "DECISION %016llx %s sev=%u %s %s:%u | %s | %s | %s\n",
+                out_fmt(reply, "DECISION %016llx %s sev=%u %s %s:%u | %s | %s | %s\n",
                         d->fingerprint, cat, (unsigned)d->severity, st_name,
                         d->path, d->line, d->title, d->detail, d->note);
             }
@@ -884,7 +886,7 @@ int cmd_execute_line(char *cmd_line, FILE *reply, FrameInput *in_template, Input
             static const char *const cat_names[PROJECT_DECISION_CATEGORY_COUNT] = {
                 "cap", "fallback", "footprint", "schema", "test", "note", "dep"
             };
-            fprintf(reply, "OK redirects=%d explain=%d locked=%d root=%s\n",
+            out_fmt(reply, "OK redirects=%d explain=%d locked=%d root=%s\n",
                     v->decision_rejected_count, v->decision_explain_count,
                     v->decision_locked_count, v->root);
             for (int i = 0; i < v->decision_count && i < PROJECT_DECISIONS_MAX; ++i) {
@@ -892,49 +894,65 @@ int cmd_execute_line(char *cmd_line, FILE *reply, FrameInput *in_template, Input
                 if (d->status != PROJECT_DECISION_REJECTED && d->status != PROJECT_DECISION_EXPLAIN) continue;
                 const char *cat = d->category < PROJECT_DECISION_CATEGORY_COUNT ? cat_names[d->category] : "other";
                 const char *kind = d->status == PROJECT_DECISION_REJECTED ? "REDIRECT" : "EXPLAIN";
-                fprintf(reply, "%s %016llx %s %s:%u | %s | %s | %s\n",
+                out_fmt(reply, "%s %016llx %s %s:%u | %s | %s | %s\n",
                         kind, d->fingerprint, cat, d->path, d->line, d->title, d->detail,
                         d->note[0] ? d->note : (d->status == PROJECT_DECISION_EXPLAIN
                             ? "Explain why this was chosen and what alternatives exist"
                             : "Reconsider or revise this decision"));
             }
         }
-        else if (g_rt.timeline_paused || !host_supervisor_alive()) fprintf(reply, "ERR project_not_live\n");
-        else if (project_request(op)) fprintf(reply, "OK project_updated next_tick=1\n");
-        else fprintf(reply, "ERR project %s\n", project_current()->status);
+        else if (g_rt.timeline_paused || !host_supervisor_alive()) out_fmt(reply, "ERR project_not_live\n");
+        else if (project_request(op)) out_fmt(reply, "OK project_updated next_tick=1\n");
+        else out_fmt(reply, "ERR project %s\n", project_current()->status);
         return 1;
     }
     if (cstr_eq(verb, "apps")) {
-        if (g_rt.headless || !g_rt.split_mode || g_rt.is_guest) fprintf(reply, "ERR graphical_split_only\n");
+        if (g_rt.headless || !g_rt.split_mode || g_rt.is_guest) out_fmt(reply, "ERR graphical_split_only\n");
         else if (argc == 1) {
             launcher_refresh();
-            fprintf(reply, "OK apps=%d\n", launcher_count());
-            for (int i=0;i<launcher_count();i++) fprintf(reply, "%d %s\n", i, launcher_path(i));
+            out_fmt(reply, "OK apps=%d\n", launcher_count());
+            for (int i=0;i<launcher_count();i++) out_fmt(reply, "%d %s\n", i, launcher_path(i));
         } else if (argc == 2 && cstr_eq(arg, "show")) {
             launcher_toggle();
-            fprintf(reply, "OK visible=%d\n", launcher_visible());
-        } else if (argc == 2 && strspn(arg, "0123456789")==(usize)cstr_len(arg) && strtoul(arg, NULL, 10)<(unsigned)launcher_count()) {
-            launcher_select(atoi(arg));
-            fprintf(reply, "OK switch_queued\n");
-        } else fprintf(reply, "ERR usage_apps\n");
+            out_fmt(reply, "OK visible=%d\n", launcher_visible());
+        } else if (argc == 2) {
+            const char *ae = NULL;
+            i64 idx = cstr_parse_i64_prefix(arg, &ae);
+            if (arg[0] >= '0' && arg[0] <= '9' && ae && *ae == '\0' && idx >= 0 && idx < (i64)launcher_count()) {
+                launcher_select((int)idx);
+                out_fmt(reply, "OK switch_queued\n");
+            } else {
+                out_fmt(reply, "ERR usage_apps\n");
+            }
+        } else out_fmt(reply, "ERR usage_apps\n");
         return 1;
     }
 #endif
     int rewind_cmd = cstr_eq(verb, "rewind"), replay = cstr_eq(verb, "replay");
     if (rewind_cmd || replay || cstr_eq(verb, "pause") || cstr_eq(verb, "resume") || cstr_eq(verb, "timeline")) {
         if (!g_rt.split_mode) {
-            fprintf(reply, "ERR timeline_requires_split\n");
+            out_fmt(reply, "ERR timeline_requires_split\n");
             return 1;
         }
         u64 cursor = g_rt.committed_tick, tip = g_rt.history_total;
-        if (argc > 2 || (argc == 2 && ((!rewind_cmd && !replay) || strspn(arg, "0123456789") != (usize)cstr_len(arg)))) {
-            fprintf(reply, "ERR usage_timeline\n");
+        int arg_is_uint = 0;
+        u64 arg_val = 0;
+        if (argc == 2 && arg[0] >= '0' && arg[0] <= '9') {
+            const char *ae = NULL;
+            i64 parsed = cstr_parse_i64_prefix(arg, &ae);
+            if (ae && *ae == '\0' && parsed >= 0) {
+                arg_is_uint = 1;
+                arg_val = (u64)parsed;
+            }
+        }
+        if (argc > 2 || (argc == 2 && ((!rewind_cmd && !replay) || !arg_is_uint))) {
+            out_fmt(reply, "ERR usage_timeline\n");
             return 1;
         }
         if (cstr_cmp(verb, "timeline")) {
             if (cstr_eq(verb, "resume")) {
                 if (!g_rt.timeline_paused) {
-                    fprintf(reply, "ERR not_paused\n");
+                    out_fmt(reply, "ERR not_paused\n");
                     return 1;
                 }
                 int discard = (int)(tip - cursor);
@@ -943,30 +961,30 @@ int cmd_execute_line(char *cmd_line, FILE *reply, FrameInput *in_template, Input
                 g_rt.history_total = cursor;
                 g_rt.timeline_paused = 0;
             } else {
-                u64 target = argc == 2 ? strtoull(arg, NULL, 10) : rewind_cmd ? g_rt.state_snapshot_frame : replay ? tip : cursor;
+                u64 target = argc == 2 ? arg_val : rewind_cmd ? g_rt.state_snapshot_frame : replay ? tip : cursor;
                 if ((rewind_cmd && target > cursor) || (replay && target < cursor) || host_timeline_seek(target)) {
-                    fprintf(reply, "ERR timeline_seek_failed\n");
+                    out_fmt(reply, "ERR timeline_seek_failed\n");
                     return 1;
                 }
             }
         }
-        fprintf(reply, "OK timeline paused=%d base=%llu cursor=%llu tip=%llu\n", g_rt.timeline_paused,
+        out_fmt(reply, "OK timeline paused=%d base=%llu cursor=%llu tip=%llu\n", g_rt.timeline_paused,
                 (u64)g_rt.state_snapshot_frame, (u64)g_rt.committed_tick,
                 (u64)g_rt.history_total);
         return 1;
     }
     if (g_rt.timeline_paused && (cstr_eq(verb, "step") || cstr_eq(verb, "reload") || cstr_eq(verb, "input") ||
         cstr_eq(verb, "guest_restart") || cstr_eq(verb, "guest_kill"))) {
-        fprintf(reply, "ERR timeline_paused\n");
+        out_fmt(reply, "ERR timeline_paused\n");
         return 1;
     }
     if (cstr_eq(cmd_line, "ping")) {
-        fprintf(reply, "OK pong app=%s gen=%d bounds=%d headless=%d overlay=%d\n",
+        out_fmt(reply, "OK pong app=%s gen=%d bounds=%d headless=%d overlay=%d\n",
                 g_rt.app_dir, g_rt.active_gen, g_rt.use_bounds, g_rt.headless, g_rt.overlay.active);
     } else if (cstr_eq(cmd_line, "status")) {
         host_poll_binary_update(platform_now_sec());
         const char *phase = g_rt.guest_dead ? "guest_dead" : (g_rt.overlay.active ? "overlay" : "running");
-        fprintf(reply, "OK phase=%s app=%s split=%d guest_alive=%d guest_pid=%d gen=%d overlay=%d headless=%d bounds=%d history=%d history_total=%llu committed_tick=%llu recovery_error_stage=%s recovery_error_tick=%llu stopping=%d mcp_stdio=%d host_outdated=%d\n",
+        out_fmt(reply, "OK phase=%s app=%s split=%d guest_alive=%d guest_pid=%d gen=%d overlay=%d headless=%d bounds=%d history=%d history_total=%llu committed_tick=%llu recovery_error_stage=%s recovery_error_tick=%llu stopping=%d mcp_stdio=%d host_outdated=%d\n",
                 phase, g_rt.app_dir, g_rt.split_mode,
                 host_supervisor_alive(), (int)g_rt.guest_pid, g_rt.active_gen,
                 g_rt.overlay.active, g_rt.headless, g_rt.use_bounds,
@@ -976,7 +994,7 @@ int cmd_execute_line(char *cmd_line, FILE *reply, FrameInput *in_template, Input
                 (u64)g_rt.recovery_error_tick,
                 g_rt.host_stop_requested, g_rt.mcp_stdio_on, g_rt.host_outdated);
         if (g_rt.overlay.active && g_rt.overlay.summary[0])
-            fprintf(reply, "  overlay: kind=%s loc=%s:%d func=%s %s (use \"fault\" for snippet/bt)\n",
+            out_fmt(reply, "  overlay: kind=%s loc=%s:%d func=%s %s (use \"fault\" for snippet/bt)\n",
                     g_rt.overlay.kind[0] ? g_rt.overlay.kind : "fault",
                     g_rt.overlay.src_file[0] ? g_rt.overlay.src_file : "?",
                     g_rt.overlay.src_line,
@@ -984,7 +1002,7 @@ int cmd_execute_line(char *cmd_line, FILE *reply, FrameInput *in_template, Input
                     g_rt.overlay.summary);
     } else if (cstr_eq(cmd_line, "fault")) {
         if (!g_rt.overlay.active) {
-            fprintf(reply, "OK fault none\n");
+            out_fmt(reply, "OK fault none\n");
         } else {
             char hdr[512];
             cstr_fmt(hdr, sizeof(hdr), "OK fault kind=%s gen=%d kept_gen=%d loc=%s:%d func=%s tick=%llu", g_rt.overlay.kind[0] ? g_rt.overlay.kind : "fault", g_rt.overlay.failed_gen, g_rt.overlay.kept_gen, g_rt.overlay.src_file[0] ? g_rt.overlay.src_file : "?", g_rt.overlay.src_line, g_rt.overlay.func[0] ? g_rt.overlay.func : "?", (u64)g_rt.overlay.tick);
@@ -992,7 +1010,7 @@ int cmd_execute_line(char *cmd_line, FILE *reply, FrameInput *in_template, Input
         }
     } else if (cstr_starts_with(cmd_line, "guest_kill")) {
         if (!g_rt.split_mode) {
-            fprintf(reply, "ERR guest_kill requires --split (in-process app cannot be killed separately)\n");
+            out_fmt(reply, "ERR guest_kill requires --split (in-process app cannot be killed separately)\n");
         } else {
             i64 grace = 200;
             const char *end = NULL;
@@ -1001,11 +1019,11 @@ int cmd_execute_line(char *cmd_line, FILE *reply, FrameInput *in_template, Input
             if (grace < 0) grace = 0;
             if (grace > 5000) grace = 5000;
             int killed = host_supervisor_kill_guest((int)grace);
-            fprintf(reply, "OK guest_killed=%d grace_ms=%lld (reload to respawn)\n", killed, grace);
+            out_fmt(reply, "OK guest_killed=%d grace_ms=%lld (reload to respawn)\n", killed, grace);
         }
     } else if (cstr_starts_with(cmd_line, "guest_restart")) {
         if (!g_rt.split_mode) {
-            fprintf(reply, "ERR guest_restart requires --split\n");
+            out_fmt(reply, "ERR guest_restart requires --split\n");
         } else {
             int noreplay = cstr_find(cmd_line + 13, "noreplay") != NULL;
             if (host_supervisor_alive()) host_supervisor_kill_guest(200);
@@ -1018,9 +1036,9 @@ int cmd_execute_line(char *cmd_line, FILE *reply, FrameInput *in_template, Input
             }
             if (host_supervisor_respawn_with_replay() == 0) {
                 g_rt.overlay.active = 0;
-                fprintf(reply, "OK guest_restarted replayed=%d\n", noreplay ? 0 : saved_len);
+                out_fmt(reply, "OK guest_restarted replayed=%d\n", noreplay ? 0 : saved_len);
             } else {
-                fprintf(reply, "ERR guest_restart_failed stage=%s tick=%llu committed_tick=%llu history_total=%llu\n",
+                out_fmt(reply, "ERR guest_restart_failed stage=%s tick=%llu committed_tick=%llu history_total=%llu\n",
                         g_rt.recovery_error_stage[0] ? g_rt.recovery_error_stage : "unknown",
                         (u64)g_rt.recovery_error_tick,
                         (u64)g_rt.committed_tick,
@@ -1031,20 +1049,20 @@ int cmd_execute_line(char *cmd_line, FILE *reply, FrameInput *in_template, Input
         }
     } else if (cstr_eq(cmd_line, "host_restart")) {
         if (!g_rt.exe_path[0] || !os_file_executable(g_rt.exe_path)) {
-            fprintf(reply, "ERR host_restart_unavailable path=%s\n",
+            out_fmt(reply, "ERR host_restart_unavailable path=%s\n",
                     g_rt.exe_path[0] ? g_rt.exe_path : "unknown");
         } else {
             g_rt.host_restart_requested = 1;
             g_rt.running = 0;
-            fprintf(reply, "OK host_restarting path=%s\n", g_rt.exe_path);
+            out_fmt(reply, "OK host_restarting path=%s\n", g_rt.exe_path);
         }
     } else if (cstr_eq(cmd_line, "host_stop")) {
         g_rt.host_stop_requested = 1;
         g_rt.running = 0;
-        fprintf(reply, "OK host_stopping (graceful; guest terminated first)\n");
+        out_fmt(reply, "OK host_stopping (graceful; guest terminated first)\n");
     } else if (cstr_eq(cmd_line, "host_kill")) {
-        fprintf(reply, "OK host_kill (immediate exit, no cleanup)\n");
-        fflush(reply);
+        out_fmt(reply, "OK host_kill (immediate exit, no cleanup)\n");
+        out_flush(reply);
         os_exit_immediate(70);
     } else if (cstr_eq(cmd_line, "help") || cstr_eq(cmd_line, "usage")) {
         ctl_write_help(reply, NULL);
@@ -1069,19 +1087,19 @@ int cmd_execute_line(char *cmd_line, FILE *reply, FrameInput *in_template, Input
                 }
             }
             if (n < 1 || !out_path[0]) {
-                fprintf(reply, "ERR bad_args usage=\"record start <path.webm> [fps]\"\n");
+                out_fmt(reply, "ERR bad_args usage=\"record start <path.webm> [fps]\"\n");
             } else if (g_rt.headless) {
-                fprintf(reply, "ERR record_requires_window (headless mode has no GL framebuffer)\n");
+                out_fmt(reply, "ERR record_requires_window (headless mode has no GL framebuffer)\n");
             } else if (recorder_start(out_path, fps, g_rt.win_w, g_rt.win_h)) {
                 RecorderStatus rs;
                 recorder_get_status(&rs);
                 g_rt.force_redraw = 1;
-                fprintf(reply, "OK record_started path=%s width=%d height=%d fps=%d encoder=%s\n",
+                out_fmt(reply, "OK record_started path=%s width=%d height=%d fps=%d encoder=%s\n",
                         rs.output_path, rs.width, rs.height, rs.fps, rs.encoder);
             } else {
                 RecorderStatus rs;
                 recorder_get_status(&rs);
-                fprintf(reply, "ERR record_start_failed error=\"%s\"\n",
+                out_fmt(reply, "ERR record_start_failed error=\"%s\"\n",
                         rs.last_error[0] ? rs.last_error : "unknown");
             }
         } else if (cstr_eq(sub, "stop")) {
@@ -1089,7 +1107,7 @@ int cmd_execute_line(char *cmd_line, FILE *reply, FrameInput *in_template, Input
             RecorderStatus rs;
             recorder_get_status(&rs);
             g_rt.force_redraw = 1;
-            fprintf(reply, "OK record_stopped path=%s frames=%u dropped=%u bytes=%llu encoder=%s%s%s\n",
+            out_fmt(reply, "OK record_stopped path=%s frames=%u dropped=%u bytes=%llu encoder=%s%s%s\n",
                     rs.output_path, rs.frames_captured, rs.frames_dropped,
                     rs.bytes_written, rs.encoder,
                     rs.last_error[0] ? " error=" : "",
@@ -1097,23 +1115,23 @@ int cmd_execute_line(char *cmd_line, FILE *reply, FrameInput *in_template, Input
         } else {
             RecorderStatus rs;
             recorder_get_status(&rs);
-            fprintf(reply, "OK record active=%d path=%s width=%d height=%d fps=%d frames=%u dropped=%u elapsed_ms=%u bytes=%llu encoder=%s\n",
+            out_fmt(reply, "OK record active=%d path=%s width=%d height=%d fps=%d frames=%u dropped=%u elapsed_ms=%u bytes=%llu encoder=%s\n",
                     rs.active, rs.output_path[0] ? rs.output_path : "none",
                     rs.width, rs.height, rs.fps, rs.frames_captured, rs.frames_dropped,
                     rs.elapsed_ms, rs.bytes_written, rs.encoder[0] ? rs.encoder : "none");
         }
     } else if (cstr_eq(cmd_line, "audio_stats")) {
         AudioStats as;
-        memset(&as, 0, sizeof(as));
+        MemoryZero(&as, sizeof(as));
         host_audio_stats(&as);
         const char *bn[] = {"none", "alsa", "pulse", "wasapi", "wasm", "null"};
-        fprintf(reply, "OK backend=%s running=%d sample_rate=%d channels=%d pushed=%llu dropped=%llu xruns=%llu clips=%llu peak=%.3f rms=%.3f\n",
+        out_fmt(reply, "OK backend=%s running=%d sample_rate=%d channels=%d pushed=%llu dropped=%llu xruns=%llu clips=%llu peak=%.3f rms=%.3f\n",
                 bn[as.backend_id <= 5 ? as.backend_id : 5], as.running, as.sample_rate, as.channels,
                 (u64)as.frames_pushed, (u64)as.frames_dropped,
                 (u64)as.xruns, (u64)as.clips, as.peak, as.rms);
-        fprintf(reply, "spectrum:");
-        for (int i = 0; i < 32; i++) fprintf(reply, " %.2f", as.spectrum[i]);
-        fprintf(reply, "\nEND\n");
+        out_fmt(reply, "spectrum:");
+        for (int i = 0; i < 32; i++) out_fmt(reply, " %.2f", as.spectrum[i]);
+        out_fmt(reply, "\nEND\n");
     } else if (cstr_starts_with(cmd_line, "audio_tone ")) {
         float f = 440.0f;
         int ms = 250;
@@ -1130,21 +1148,21 @@ int cmd_execute_line(char *cmd_line, FILE *reply, FrameInput *in_template, Input
             }
         }
         i32 pushed = host_audio_tone(f, ms, v);
-        fprintf(reply, "OK audio_tone freq=%.1f ms=%d vol=%.2f frames=%d\n", f, ms, v, pushed);
+        out_fmt(reply, "OK audio_tone freq=%.1f ms=%d vol=%.2f frames=%d\n", f, ms, v, pushed);
     } else if (cstr_starts_with(cmd_line, "audio_dump ")) {
         const char *path = cmd_line + 11;
-        if (audio_dump_wav(path)) fprintf(reply, "OK audio_dump path=%s\n", path);
-        else fprintf(reply, "ERR audio_dump_failed path=%s\n", path);
+        if (audio_dump_wav(path)) out_fmt(reply, "OK audio_dump path=%s\n", path);
+        else out_fmt(reply, "ERR audio_dump_failed path=%s\n", path);
     } else if (cstr_eq(cmd_line, "warnings")) {
         if (g_rt.clang_mu) os_mutex_lock(g_rt.clang_mu);
-        fprintf(reply, "OK gen=%d warnings=%d errors=%d done=%d\n",
+        out_fmt(reply, "OK gen=%d warnings=%d errors=%d done=%d\n",
                 g_rt.clang_gen, g_rt.clang_warns, g_rt.clang_errs, g_rt.clang_done);
         if (g_rt.clang_sample[0]) {
             usize slen = (usize)cstr_len(g_rt.clang_sample);
-            fwrite(g_rt.clang_sample, 1, slen, reply);
-            if (g_rt.clang_sample[slen - 1] != '\n') fputc('\n', reply);
+            out_bytes(reply, g_rt.clang_sample, slen);
+            if (g_rt.clang_sample[slen - 1] != '\n') out_char(reply, '\n');
         }
-        fprintf(reply, "END\n");
+        out_fmt(reply, "END\n");
         if (g_rt.clang_mu) os_mutex_unlock(g_rt.clang_mu);
     } else if (cstr_eq(cmd_line, "diff") || cstr_eq(cmd_line, "diff state")) {
         ctl_write_diff(reply);
@@ -1159,7 +1177,7 @@ int cmd_execute_line(char *cmd_line, FILE *reply, FrameInput *in_template, Input
             cstr_fmt(header, sizeof(header), "OK inspect state tick=%llu gen=%d bytes=%zu", (u64)tick, gen, bytes);
             ctl_write_state_dump(reply, schema, state, NULL, header);
         } else {
-            fprintf(reply, "ERR no_committed_state\n");
+            out_fmt(reply, "ERR no_committed_state\n");
         }
     } else if (g_rt.split_mode && (cstr_starts_with(cmd_line, "dump state") ||
                                      cstr_starts_with(cmd_line, "dump layout") ||
@@ -1171,16 +1189,16 @@ int cmd_execute_line(char *cmd_line, FILE *reply, FrameInput *in_template, Input
         char rbuf[65536];
         if (host_supervisor_rpc(cmd_line, rbuf, sizeof(rbuf))) {
             if (cstr_starts_with(cmd_line, "set settings ")) g_rt.force_redraw = 1;
-            fputs(rbuf, reply);
-        } else fprintf(reply, "ERR guest_unavailable\n");
+            out_cstr(reply, rbuf);
+        } else out_fmt(reply, "ERR guest_unavailable\n");
     } else if (cstr_eq(cmd_line, "plugins")) {
 #ifdef USE_LIBTCC_JIT
         char pbuf[4096];
         StrBuf psb = sb_from_buf(pbuf, sizeof(pbuf));
         plugins_format_list(&psb);
-        fwrite(psb.buf, 1, (usize)psb.len, reply);
+        out_bytes(reply, psb.buf, (usize)psb.len);
 #else
-        fprintf(reply, "OK plugins=1\nPLUGIN slot=0 name=%s abi=2 gen=%d state_bytes=%llu bounds=%d caps=none app=%s\nEND\n",
+        out_fmt(reply, "OK plugins=1\nPLUGIN slot=0 name=%s abi=2 gen=%d state_bytes=%llu bounds=%d caps=none app=%s\nEND\n",
                 g_rt.plugin_name[0] ? g_rt.plugin_name : "app", g_rt.active_gen,
                 (u64)g_rt.app_state_sz, g_rt.use_bounds, g_rt.app_dir);
 #endif
@@ -1197,17 +1215,17 @@ int cmd_execute_line(char *cmd_line, FILE *reply, FrameInput *in_template, Input
     } else if (cstr_eq(cmd_line, "audit layout")) {
         ctl_write_layout_audit(reply, &g_rt.draw_stream);
     } else if (cstr_eq(cmd_line, "dump tooltip")) {
-        fprintf(reply, "OK tooltip=\"%s\"\nEND\n", g_rt.last_tooltip);
+        out_fmt(reply, "OK tooltip=\"%s\"\nEND\n", g_rt.last_tooltip);
     } else if (cstr_starts_with(cmd_line, "widget_rect ")) {
         const char *q = cmd_line + 12;
         int cx = 0, cy = 0;
         if (fastc_find_widget_center(&g_rt.app, q, &cx, &cy))
-            fprintf(reply, "OK x=%d y=%d\n", cx, cy);
+            out_fmt(reply, "OK x=%d y=%d\n", cx, cy);
         else
-            fprintf(reply, "ERR widget_not_found key=%s\n", q);
+            out_fmt(reply, "ERR widget_not_found key=%s\n", q);
     } else if (cstr_eq(cmd_line, "dump settings")) {
         const AppSettingsSnapshot *s = &g_rt.committed_settings;
-        fprintf(reply, "OK settings\nwindow.title=%s\nwindow.size=%.9g,%.9g\nwindow.event_driven=%d\ntext.size=%.9g\nEND\n",
+        out_fmt(reply, "OK settings\nwindow.title=%s\nwindow.size=%.9g,%.9g\nwindow.event_driven=%d\ntext.size=%.9g\nEND\n",
                 s->title, s->window_size.x, s->window_size.y, s->event_driven ? 1 : 0, s->font_size);
     } else if (cstr_starts_with(cmd_line, "set settings ")) {
         const char *p = cmd_line + 13;
@@ -1215,7 +1233,7 @@ int cmd_execute_line(char *cmd_line, FILE *reply, FrameInput *in_template, Input
         char field[64] = "";
         const char *after_field = NULL;
         if (!parse_one_word(p, field, sizeof field, &after_field)) {
-            fprintf(reply, "ERR bad_args cmd=set_settings expected=\"set settings <field> <value>\" hint=\"help set\"\n");
+            out_fmt(reply, "ERR bad_args cmd=set_settings expected=\"set settings <field> <value>\" hint=\"help set\"\n");
         } else {
             const char *val = after_field;
             while (*val == ' ' || *val == '\t') val++;
@@ -1242,9 +1260,9 @@ int cmd_execute_line(char *cmd_line, FILE *reply, FrameInput *in_template, Input
                     len -= 2;
                 }
                 if (len >= sizeof(title)) len = sizeof(title) - 1;
-                memcpy(title, val, len);
+                MemoryCopy(title, val, len);
                 title[len] = '\0';
-                memcpy(g_rt.app_title, title, len + 1);
+                MemoryCopy(g_rt.app_title, title, len + 1);
                 g_rt.app.window.title = g_rt.app_title;
                 ok = 1;
             } else if (cstr_eq(field, "window.event_driven")) {
@@ -1257,10 +1275,10 @@ int cmd_execute_line(char *cmd_line, FILE *reply, FrameInput *in_template, Input
                 jit_settings_commit();
                 g_rt.force_redraw = 1;
                 const AppSettingsSnapshot *s = &g_rt.committed_settings;
-                fprintf(reply, "OK settings\nwindow.title=%s\nwindow.size=%.9g,%.9g\nwindow.event_driven=%d\ntext.size=%.9g\nEND\n",
+                out_fmt(reply, "OK settings\nwindow.title=%s\nwindow.size=%.9g,%.9g\nwindow.event_driven=%d\ntext.size=%.9g\nEND\n",
                         s->title, s->window_size.x, s->window_size.y, s->event_driven ? 1 : 0, s->font_size);
             } else {
-                fprintf(reply, "ERR invalid_setting field=%s valid=text.size,window.size,window.title,window.event_driven\n", field);
+                out_fmt(reply, "ERR invalid_setting field=%s valid=text.size,window.size,window.title,window.event_driven\n", field);
             }
         }
     } else if (cstr_eq(cmd_line, "dump state")) {
@@ -1280,13 +1298,13 @@ int cmd_execute_line(char *cmd_line, FILE *reply, FrameInput *in_template, Input
                 if (e2 && e2 != e1) dt_ms = (float)pdt;
             }
             if (got < 1) {
-                fprintf(reply, "ERR bad_args cmd=step expected=\"step <frames:1..6000> [dt_ms:float]\"\n");
+                out_fmt(reply, "ERR bad_args cmd=step expected=\"step <frames:1..6000> [dt_ms:float]\"\n");
                 steps = 0;
             }
         }
         if (steps > 0) {
             if (g_rt.split_mode && !host_supervisor_alive() && g_rt.overlay.reported) {
-                fprintf(reply, "ERR guest_dead gen=%d loc=%s:%d (use \"fault\" for report or \"reload\" to respawn)\n",
+                out_fmt(reply, "ERR guest_dead gen=%d loc=%s:%d (use \"fault\" for report or \"reload\" to respawn)\n",
                         g_rt.overlay.failed_gen ? g_rt.overlay.failed_gen : g_rt.active_gen,
                         g_rt.overlay.src_file[0] ? g_rt.overlay.src_file : "?",
                         g_rt.overlay.src_line);
@@ -1295,10 +1313,10 @@ int cmd_execute_line(char *cmd_line, FILE *reply, FrameInput *in_template, Input
                 if (dt_ms <= 0.0f) dt_ms = 16.6667f;
                 int crashed = 0;
                 FrameOutput last_out;
-                memset(&last_out, 0, sizeof(last_out));
+                MemoryZero(&last_out, sizeof(last_out));
                 for (int si = 0; si < steps; si++) {
                     FrameInput sin;
-                    memset(&sin, 0, sizeof(sin));
+                    MemoryZero(&sin, sizeof(sin));
                     input_prefill_frame(&sin, dt_ms * 0.001f);
                     InputPrev sprev = g_rt.has_prev_input ? (InputPrev)&g_rt.prev_input : NULL;
                     if (g_rt.split_mode) {
@@ -1324,7 +1342,7 @@ int cmd_execute_line(char *cmd_line, FILE *reply, FrameInput *in_template, Input
                     cstr_fmt(hdr, sizeof(hdr), "ERR runtime_crash gen=%d rolled_back_to=%d kind=%s loc=%s:%d func=%s tick=%llu", g_rt.overlay.failed_gen, g_rt.overlay.kept_gen, g_rt.overlay.kind[0] ? g_rt.overlay.kind : "fault", g_rt.overlay.src_file[0] ? g_rt.overlay.src_file : "?", g_rt.overlay.src_line, g_rt.overlay.func[0] ? g_rt.overlay.func : "?", (u64)g_rt.overlay.tick);
                     host_format_fault_report(reply, hdr);
                 } else {
-                    fprintf(reply, "OK steps=%d dt_ms=%.2f\n", steps, dt_ms);
+                    out_fmt(reply, "OK steps=%d dt_ms=%.2f\n", steps, dt_ms);
                 }
             }
         }
@@ -1332,26 +1350,26 @@ int cmd_execute_line(char *cmd_line, FILE *reply, FrameInput *in_template, Input
                (cstr_starts_with(cmd_line + 6, "list") || cstr_starts_with(cmd_line + 6, "clear"))) {
         /* Probe registry lives Guest-side in split mode; forward verbatim. */
         char rbuf[65536];
-        if (host_supervisor_rpc(cmd_line, rbuf, sizeof(rbuf))) fputs(rbuf, reply);
-        else fprintf(reply, "ERR guest_unavailable\n");
+        if (host_supervisor_rpc(cmd_line, rbuf, sizeof(rbuf))) out_cstr(reply, rbuf);
+        else out_fmt(reply, "ERR guest_unavailable\n");
     } else if (cstr_starts_with(cmd_line, "probe ")) {
         /* probe set <slot> <max_hits> <C statements...> | probe list | probe clear [slot] */
         char sub[32] = "";
         const char *after_sub = NULL;
         if (!parse_one_word(cmd_line + 6, sub, sizeof sub, &after_sub)) {
-            fprintf(reply, "ERR bad_args cmd=probe expected=\"probe set <slot> <max_hits> <code> | probe list | probe clear [slot]\"\n");
+            out_fmt(reply, "ERR bad_args cmd=probe expected=\"probe set <slot> <max_hits> <code> | probe list | probe clear [slot]\"\n");
         } else if (cstr_eq(sub, "list")) {
             int any = 0;
             for (int i = 0; i < PROBE_SLOTS; i++) {
                 ProbeSlot *ps = &g_probes[i];
                 if (!ps->active && ps->hits == 0) continue;
                 any = 1;
-                fprintf(reply, "slot=%d active=%d hits=%d max=%d last_frame=%llu last_hit=%s\n",
+                out_fmt(reply, "slot=%d active=%d hits=%d max=%d last_frame=%llu last_hit=%s\n",
                         i, ps->active, ps->hits, ps->max_hits,
                         (u64)ps->last_frame, ps->last_hit);
             }
-            if (!any) fprintf(reply, "(no probes)\n");
-            fprintf(reply, "END\n");
+            if (!any) out_fmt(reply, "(no probes)\n");
+            out_fmt(reply, "END\n");
         } else if (cstr_eq(sub, "clear")) {
             int slot = -1;
             const char *es = NULL;
@@ -1359,26 +1377,26 @@ int cmd_execute_line(char *cmd_line, FILE *reply, FrameInput *in_template, Input
             if (es && es != after_sub) slot = (int)pslot;
             if (slot >= 0) {
                 probe_clear(slot);
-                fprintf(reply, "OK probe_clear slot=%d\n", slot);
+                out_fmt(reply, "OK probe_clear slot=%d\n", slot);
             }
             else {
                 probes_shutdown_all();
-                fprintf(reply, "OK probe_clear_all\n");
+                out_fmt(reply, "OK probe_clear_all\n");
             }
         } else if (cstr_eq(sub, "set")) {
             int slot = -1, max_hits = 0;
             const char *rest = cmd_line + 6 + 3; /* past "set" */
             while (*rest == ' ') rest++;
-            char *endp = NULL;
-            i64 sv = strtol(rest, &endp, 10);
-            if (endp == rest) {
-                fprintf(reply, "ERR bad_args cmd=probe_set expected=\"probe set <slot> <max_hits> <code>\"\n");
+            const char *endp = NULL;
+            i64 sv = cstr_parse_i64_prefix(rest, &endp);
+            if (!endp || endp == rest) {
+                out_fmt(reply, "ERR bad_args cmd=probe_set expected=\"probe set <slot> <max_hits> <code>\"\n");
             } else {
                 slot = (int)sv;
                 rest = endp;
                 while (*rest == ' ') rest++;
-                i64 mh = strtol(rest, &endp, 10);
-                if (endp != rest) {
+                i64 mh = cstr_parse_i64_prefix(rest, &endp);
+                if (endp && endp != rest) {
                     max_hits = (int)mh;
                     rest = endp;
                 }
@@ -1387,18 +1405,18 @@ int cmd_execute_line(char *cmd_line, FILE *reply, FrameInput *in_template, Input
                     char pkt[16384];
                     cstr_fmt(pkt, sizeof(pkt), "probe set %d %d %s", slot, max_hits, rest);
                     char rbuf[65536];
-                    if (host_supervisor_rpc(pkt, rbuf, sizeof(rbuf))) fputs(rbuf, reply);
-                    else fprintf(reply, "ERR guest_unavailable\n");
+                    if (host_supervisor_rpc(pkt, rbuf, sizeof(rbuf))) out_cstr(reply, rbuf);
+                    else out_fmt(reply, "ERR guest_unavailable\n");
                 } else {
                     char err[512] = "";
                     if (probe_set(slot, rest, max_hits, err, sizeof(err)))
-                        fprintf(reply, "OK probe_set slot=%d max_hits=%d\n", slot, max_hits);
+                        out_fmt(reply, "OK probe_set slot=%d max_hits=%d\n", slot, max_hits);
                     else
-                        fprintf(reply, "%s\n", err);
+                        out_fmt(reply, "%s\n", err);
                 }
             }
         } else {
-            fprintf(reply, "ERR unknown_probe_sub got=%s valid=set,list,clear hint=\"help probe\"\n", sub);
+            out_fmt(reply, "ERR unknown_probe_sub got=%s valid=set,list,clear hint=\"help probe\"\n", sub);
         }
     } else if (cstr_starts_with(cmd_line, "input move ")) {
         int cx = 0, cy = 0;
@@ -1406,9 +1424,9 @@ int cmd_execute_line(char *cmd_line, FILE *reply, FrameInput *in_template, Input
             g_rt.mouse_pos.x = (float)cx;
             g_rt.mouse_pos.y = (float)cy;
             g_rt.force_redraw = 1;
-            fprintf(reply, "OK move=%d,%d\n", cx, cy);
+            out_fmt(reply, "OK move=%d,%d\n", cx, cy);
         } else {
-            fprintf(reply, "ERR bad_args cmd=input_move expected=\"input move <x:int> <y:int>\" hint=\"help input\"\n");
+            out_fmt(reply, "ERR bad_args cmd=input_move expected=\"input move <x:int> <y:int>\" hint=\"help input\"\n");
         }
     } else if (cstr_starts_with(cmd_line, "input hover-widget ")) {
         const char *raw = cmd_line + 19;
@@ -1421,12 +1439,12 @@ int cmd_execute_line(char *cmd_line, FILE *reply, FrameInput *in_template, Input
             len -= 2;
         }
         if (len >= sizeof(key)) len = sizeof(key) - 1;
-        memcpy(key, raw, len);
+        MemoryCopy(key, raw, len);
         key[len] = '\0';
         if (!key[0]) {
-            fprintf(reply, "ERR bad_args cmd=input_hover_widget expected=\"input hover-widget <key|label>\" hint=\"dump layout widgets\"\n");
+            out_fmt(reply, "ERR bad_args cmd=input_hover_widget expected=\"input hover-widget <key|label>\" hint=\"dump layout widgets\"\n");
         } else if (g_rt.split_mode && !host_supervisor_alive()) {
-            fprintf(reply, "ERR guest_dead gen=%d loc=%s:%d (use \"fault\" for report or \"reload\" to respawn)\n",
+            out_fmt(reply, "ERR guest_dead gen=%d loc=%s:%d (use \"fault\" for report or \"reload\" to respawn)\n",
                     g_rt.overlay.failed_gen ? g_rt.overlay.failed_gen : g_rt.active_gen,
                     g_rt.overlay.src_file[0] ? g_rt.overlay.src_file : "?",
                     g_rt.overlay.src_line);
@@ -1444,9 +1462,9 @@ int cmd_execute_line(char *cmd_line, FILE *reply, FrameInput *in_template, Input
                 g_rt.mouse_pos.x = (float)cx;
                 g_rt.mouse_pos.y = (float)cy;
                 g_rt.force_redraw = 1;
-                fprintf(reply, "OK hover_widget=%s pos=%d,%d\n", key, cx, cy);
+                out_fmt(reply, "OK hover_widget=%s pos=%d,%d\n", key, cx, cy);
             } else {
-                fprintf(reply, "ERR widget_not_found key=%s hint=\"dump layout widgets\"\n", key);
+                out_fmt(reply, "ERR widget_not_found key=%s hint=\"dump layout widgets\"\n", key);
             }
         }
     } else if (cstr_starts_with(cmd_line, "input mousedown ")) {
@@ -1458,9 +1476,9 @@ int cmd_execute_line(char *cmd_line, FILE *reply, FrameInput *in_template, Input
                 g_rt.pending_mouse_down |= (1u << MOUSE_BUTTON_LEFT);
             g_rt.held_mouse |= (1u << MOUSE_BUTTON_LEFT);
             g_rt.force_redraw = 1;
-            fprintf(reply, "OK mousedown=%d,%d\n", cx, cy);
+            out_fmt(reply, "OK mousedown=%d,%d\n", cx, cy);
         } else {
-            fprintf(reply, "ERR bad_args cmd=input_mousedown expected=\"input mousedown <x:int> <y:int>\" hint=\"help input\"\n");
+            out_fmt(reply, "ERR bad_args cmd=input_mousedown expected=\"input mousedown <x:int> <y:int>\" hint=\"help input\"\n");
         }
     } else if (cstr_starts_with(cmd_line, "input mouseup ")) {
         int cx = 0, cy = 0;
@@ -1471,9 +1489,9 @@ int cmd_execute_line(char *cmd_line, FILE *reply, FrameInput *in_template, Input
                 g_rt.pending_mouse_up |= (1u << MOUSE_BUTTON_LEFT);
             g_rt.held_mouse &= ~(1u << MOUSE_BUTTON_LEFT);
             g_rt.force_redraw = 1;
-            fprintf(reply, "OK mouseup=%d,%d\n", cx, cy);
+            out_fmt(reply, "OK mouseup=%d,%d\n", cx, cy);
         } else {
-            fprintf(reply, "ERR bad_args cmd=input_mouseup expected=\"input mouseup <x:int> <y:int>\" hint=\"help input\"\n");
+            out_fmt(reply, "ERR bad_args cmd=input_mouseup expected=\"input mouseup <x:int> <y:int>\" hint=\"help input\"\n");
         }
     } else if (cstr_starts_with(cmd_line, "input click-widget ")) {
         const char *raw = cmd_line + 19;
@@ -1486,12 +1504,12 @@ int cmd_execute_line(char *cmd_line, FILE *reply, FrameInput *in_template, Input
             len -= 2;
         }
         if (len >= sizeof(key)) len = sizeof(key) - 1;
-        memcpy(key, raw, len);
+        MemoryCopy(key, raw, len);
         key[len] = '\0';
         if (!key[0]) {
-            fprintf(reply, "ERR bad_args cmd=input_click_widget expected=\"input click-widget <key|label>\" hint=\"dump layout widgets\"\n");
+            out_fmt(reply, "ERR bad_args cmd=input_click_widget expected=\"input click-widget <key|label>\" hint=\"dump layout widgets\"\n");
         } else if (g_rt.split_mode && !host_supervisor_alive()) {
-            fprintf(reply, "ERR guest_dead gen=%d loc=%s:%d (use \"fault\" for report or \"reload\" to respawn)\n",
+            out_fmt(reply, "ERR guest_dead gen=%d loc=%s:%d (use \"fault\" for report or \"reload\" to respawn)\n",
                     g_rt.overlay.failed_gen ? g_rt.overlay.failed_gen : g_rt.active_gen,
                     g_rt.overlay.src_file[0] ? g_rt.overlay.src_file : "?",
                     g_rt.overlay.src_line);
@@ -1511,9 +1529,9 @@ int cmd_execute_line(char *cmd_line, FILE *reply, FrameInput *in_template, Input
                 g_rt.pending_mouse_down |= (1u << MOUSE_BUTTON_LEFT);
                 g_rt.pending_mouse_up |= (1u << MOUSE_BUTTON_LEFT);
                 g_rt.force_redraw = 1;
-                fprintf(reply, "OK click_widget=%s pos=%d,%d\n", key, cx, cy);
+                out_fmt(reply, "OK click_widget=%s pos=%d,%d\n", key, cx, cy);
             } else {
-                fprintf(reply, "ERR widget_not_found key=%s hint=\"dump layout widgets\"\n", key);
+                out_fmt(reply, "ERR widget_not_found key=%s hint=\"dump layout widgets\"\n", key);
             }
         }
     } else if (cstr_starts_with(cmd_line, "input rclick ")) {
@@ -1524,9 +1542,9 @@ int cmd_execute_line(char *cmd_line, FILE *reply, FrameInput *in_template, Input
             g_rt.pending_mouse_down |= (1u << MOUSE_BUTTON_RIGHT);
             g_rt.pending_mouse_up |= (1u << MOUSE_BUTTON_RIGHT);
             g_rt.force_redraw = 1;
-            fprintf(reply, "OK rclick=%d,%d\n", cx, cy);
+            out_fmt(reply, "OK rclick=%d,%d\n", cx, cy);
         } else {
-            fprintf(reply, "ERR bad_args cmd=input_rclick expected=\"input rclick <x:int> <y:int>\" hint=\"help input\"\n");
+            out_fmt(reply, "ERR bad_args cmd=input_rclick expected=\"input rclick <x:int> <y:int>\" hint=\"help input\"\n");
         }
     } else if (cstr_starts_with(cmd_line, "input nav ")) {
         const char *dir = cmd_line + 10;
@@ -1534,13 +1552,13 @@ int cmd_execute_line(char *cmd_line, FILE *reply, FrameInput *in_template, Input
         if (cstr_eq(dir, "back")) {
             g_rt.pending_nav_back = 1;
             g_rt.force_redraw = 1;
-            fprintf(reply, "OK nav=back\n");
+            out_fmt(reply, "OK nav=back\n");
         } else if (cstr_eq(dir, "forward")) {
             g_rt.pending_nav_forward = 1;
             g_rt.force_redraw = 1;
-            fprintf(reply, "OK nav=forward\n");
+            out_fmt(reply, "OK nav=forward\n");
         } else {
-            fprintf(reply, "ERR bad_args cmd=input_nav expected=\"input nav back|forward\" hint=\"help input\"\n");
+            out_fmt(reply, "ERR bad_args cmd=input_nav expected=\"input nav back|forward\" hint=\"help input\"\n");
         }
     } else if (cstr_starts_with(cmd_line, "input click ")) {
         int cx = 0, cy = 0;
@@ -1550,9 +1568,9 @@ int cmd_execute_line(char *cmd_line, FILE *reply, FrameInput *in_template, Input
             g_rt.pending_mouse_down |= (1u << MOUSE_BUTTON_LEFT);
             g_rt.pending_mouse_up |= (1u << MOUSE_BUTTON_LEFT);
             g_rt.force_redraw = 1;
-            fprintf(reply, "OK click=%d,%d\n", cx, cy);
+            out_fmt(reply, "OK click=%d,%d\n", cx, cy);
         } else {
-            fprintf(reply, "ERR bad_args cmd=input_click expected=\"input click <x:int> <y:int>\" hint=\"help input\"\n");
+            out_fmt(reply, "ERR bad_args cmd=input_click expected=\"input click <x:int> <y:int>\" hint=\"help input\"\n");
         }
     } else if (cstr_starts_with(cmd_line, "input scroll ")) {
         float sx = 0, sy = 0;
@@ -1560,9 +1578,9 @@ int cmd_execute_line(char *cmd_line, FILE *reply, FrameInput *in_template, Input
             g_rt.pending_wheel_x += sx;
             g_rt.pending_wheel_y += sy;
             g_rt.force_redraw = 1;
-            fprintf(reply, "OK scroll=%.1f,%.1f\n", sx, sy);
+            out_fmt(reply, "OK scroll=%.1f,%.1f\n", sx, sy);
         } else {
-            fprintf(reply, "ERR bad_args cmd=input_scroll expected=\"input scroll <dx:float> <dy:float>\" hint=\"help input\"\n");
+            out_fmt(reply, "ERR bad_args cmd=input_scroll expected=\"input scroll <dx:float> <dy:float>\" hint=\"help input\"\n");
         }
     } else if (cstr_starts_with(cmd_line, "input key ")) {
         char kname[32] = "";
@@ -1571,12 +1589,12 @@ int cmd_execute_line(char *cmd_line, FILE *reply, FrameInput *in_template, Input
             if (kc != KEY_NONE) {
                 platform_key_mask_set(g_rt.pending_keys_down, kc);
                 g_rt.force_redraw = 1;
-                fprintf(reply, "OK key=%s code=%d\n", kname, kc);
+                out_fmt(reply, "OK key=%s code=%d\n", kname, kc);
             } else {
-                fprintf(reply, "ERR unknown_key got=%s valid=left,right,up,down,pageup,pagedown,home,end,delete,space,enter,esc,backspace,tab,shift,ctrl,alt,a-z,0-9\n", kname);
+                out_fmt(reply, "ERR unknown_key got=%s valid=left,right,up,down,pageup,pagedown,home,end,delete,space,enter,esc,backspace,tab,shift,ctrl,alt,a-z,0-9\n", kname);
             }
         } else {
-            fprintf(reply, "ERR bad_args cmd=input_key expected=\"input key <name>\" hint=\"help input\"\n");
+            out_fmt(reply, "ERR bad_args cmd=input_key expected=\"input key <name>\" hint=\"help input\"\n");
         }
     } else if (cstr_starts_with(cmd_line, "input keydown ")) {
         char kname[32] = "";
@@ -1587,12 +1605,12 @@ int cmd_execute_line(char *cmd_line, FILE *reply, FrameInput *in_template, Input
                     platform_key_mask_set(g_rt.pending_keys_down, kc);
                 platform_key_mask_set(g_rt.held_keys, kc);
                 g_rt.force_redraw = 1;
-                fprintf(reply, "OK keydown=%s code=%d\n", kname, kc);
+                out_fmt(reply, "OK keydown=%s code=%d\n", kname, kc);
             } else {
-                fprintf(reply, "ERR unknown_key got=%s\n", kname);
+                out_fmt(reply, "ERR unknown_key got=%s\n", kname);
             }
         } else {
-            fprintf(reply, "ERR bad_args cmd=input_keydown expected=\"input keydown <name>\"\n");
+            out_fmt(reply, "ERR bad_args cmd=input_keydown expected=\"input keydown <name>\"\n");
         }
     } else if (cstr_starts_with(cmd_line, "input keyup ")) {
         char kname[32] = "";
@@ -1603,12 +1621,12 @@ int cmd_execute_line(char *cmd_line, FILE *reply, FrameInput *in_template, Input
                     platform_key_mask_set(g_rt.pending_keys_up, kc);
                 platform_key_mask_clear(g_rt.held_keys, kc);
                 g_rt.force_redraw = 1;
-                fprintf(reply, "OK keyup=%s code=%d\n", kname, kc);
+                out_fmt(reply, "OK keyup=%s code=%d\n", kname, kc);
             } else {
-                fprintf(reply, "ERR unknown_key got=%s\n", kname);
+                out_fmt(reply, "ERR unknown_key got=%s\n", kname);
             }
         } else {
-            fprintf(reply, "ERR bad_args cmd=input_keyup expected=\"input keyup <name>\"\n");
+            out_fmt(reply, "ERR bad_args cmd=input_keyup expected=\"input keyup <name>\"\n");
         }
     } else if (cstr_starts_with(cmd_line, "input text ")) {
         const char *txt = cmd_line + 11;
@@ -1616,15 +1634,15 @@ int cmd_execute_line(char *cmd_line, FILE *reply, FrameInput *in_template, Input
         u32 room = (u32)HOST_TEXT_INPUT_MAX - g_rt.pending_text_len;
         u32 n = Min((u32)tlen, room);
         if (n > 0) {
-            memcpy(g_rt.pending_text + g_rt.pending_text_len, txt, n);
+            MemoryCopy(g_rt.pending_text + g_rt.pending_text_len, txt, n);
             g_rt.pending_text_len += n;
         }
         g_rt.force_redraw = 1;
-        fprintf(reply, "OK text_len=%u queued=%u\n", (unsigned)tlen, (unsigned)n);
+        out_fmt(reply, "OK text_len=%u queued=%u\n", (unsigned)tlen, (unsigned)n);
     } else if (cstr_eq(cmd_line, "dump input") || cstr_starts_with(cmd_line, "dump input ")) {
         char *schema = input_schema_for_marshal();
         if (!schema || !input_schema_layout_matches((unsigned)sizeof(FrameInput))) {
-            fprintf(reply, "ERR input_layout_mismatch packed=%u c=%u\n",
+            out_fmt(reply, "ERR input_layout_mismatch packed=%u c=%u\n",
                     schema ? input_schema_packed_size() : 0u, (unsigned)sizeof(FrameInput));
         } else {
             const char *filter = (cmd_line[10] == ' ') ? cmd_line + 11 : NULL;
@@ -1636,7 +1654,7 @@ int cmd_execute_line(char *cmd_line, FILE *reply, FrameInput *in_template, Input
     } else if (cstr_starts_with(cmd_line, "screenshot ")) {
         const char *out_path = cmd_line + 11;
         FrameInput sin;
-        memset(&sin, 0, sizeof(sin));
+        MemoryZero(&sin, sizeof(sin));
         input_prefill_frame(&sin, g_rt.has_prev_input ? g_rt.prev_input.dt : 0.016f);
         InputPrev sprev = g_rt.has_prev_input ? (InputPrev)&g_rt.prev_input : NULL;
         sin.has_events = 1;
@@ -1652,9 +1670,9 @@ int cmd_execute_line(char *cmd_line, FILE *reply, FrameInput *in_template, Input
             backend_present(&g_rt.draw_stream, &sout, g_rt.mouse_pos, g_rt.win_w, g_rt.win_h);
         }
         if (backend_save_screenshot(out_path, g_rt.win_w, g_rt.win_h)) {
-            fprintf(reply, "OK path=%s w=%d h=%d\n", out_path, g_rt.win_w, g_rt.win_h);
+            out_fmt(reply, "OK path=%s w=%d h=%d\n", out_path, g_rt.win_w, g_rt.win_h);
         } else {
-            fprintf(reply, "ERR screenshot_failed path=%s%s\n", out_path,
+            out_fmt(reply, "ERR screenshot_failed path=%s%s\n", out_path,
                     g_rt.headless ? " reason=headless_no_gl" : "");
         }
     } else if (cstr_starts_with(cmd_line, "reload plugin ") ||
@@ -1662,16 +1680,16 @@ int cmd_execute_line(char *cmd_line, FILE *reply, FrameInput *in_template, Input
                cstr_starts_with(cmd_line, "plugin unload ")) {
 #ifdef USE_LIBTCC_JIT
         if (!g_rt.split_mode) {
-            fprintf(reply, "ERR reload_plugin_requires_split\n");
+            out_fmt(reply, "ERR reload_plugin_requires_split\n");
         } else if (!host_supervisor_alive()) {
-            fprintf(reply, "ERR guest_unavailable\n");
+            out_fmt(reply, "ERR guest_unavailable\n");
         } else {
             char rbuf[65536];
-            if (host_supervisor_rpc(cmd_line, rbuf, sizeof(rbuf))) fputs(rbuf, reply);
-            else fprintf(reply, "ERR guest_unavailable\n");
+            if (host_supervisor_rpc(cmd_line, rbuf, sizeof(rbuf))) out_cstr(reply, rbuf);
+            else out_fmt(reply, "ERR guest_unavailable\n");
         }
 #else
-        fprintf(reply, "ERR jit_disabled\n");
+        out_fmt(reply, "ERR jit_disabled\n");
 #endif
     } else if (cstr_eq(cmd_line, "reload") || cstr_eq(cmd_line, "reload force")) {
 #ifdef USE_LIBTCC_JIT
@@ -1684,10 +1702,10 @@ int cmd_execute_line(char *cmd_line, FILE *reply, FrameInput *in_template, Input
                                then clear the crash overlay. */
                             if (host_supervisor_respawn_with_replay() == 0) {
                                 g_rt.overlay.active = 0;
-                                fprintf(reply, "OK guest_respawned replayed=%d gen=%d\n",
+                                out_fmt(reply, "OK guest_respawned replayed=%d gen=%d\n",
                                         g_rt.history_len, g_rt.active_gen);
                             } else {
-                                fprintf(reply, "ERR guest_respawn_failed stage=%s tick=%llu committed_tick=%llu history_total=%llu\n",
+                                out_fmt(reply, "ERR guest_respawn_failed stage=%s tick=%llu committed_tick=%llu history_total=%llu\n",
                         g_rt.recovery_error_stage[0] ? g_rt.recovery_error_stage : "unknown",
                         (u64)g_rt.recovery_error_tick,
                         (u64)g_rt.committed_tick,
@@ -1700,13 +1718,13 @@ int cmd_execute_line(char *cmd_line, FILE *reply, FrameInput *in_template, Input
                             char rpkt[64];
                             cstr_fmt(rpkt, sizeof(rpkt), "%s", force ? "reload force" : "reload");
                             char rbuf[65536];
-                            if (host_supervisor_rpc(rpkt, rbuf, sizeof(rbuf))) fputs(rbuf, reply);
-                            else fprintf(reply, "ERR guest_unavailable\n");
+                            if (host_supervisor_rpc(rpkt, rbuf, sizeof(rbuf))) out_cstr(reply, rbuf);
+                            else out_fmt(reply, "ERR guest_unavailable\n");
                         }
                     }
                     else if (jit_reload_app(force, &cached, &crashed, &repro_fixed, &migrated, &compile_ms, &migrate_ms)) {
             if (!crashed) {
-                fprintf(reply, "OK gen=%d compile_ms=%.2f cached=%d bounds=%d state_migrated=%d migrate_ms=%.2f state_bytes=%llu repro_fixed=%d\n",
+                out_fmt(reply, "OK gen=%d compile_ms=%.2f cached=%d bounds=%d state_migrated=%d migrate_ms=%.2f state_bytes=%llu repro_fixed=%d\n",
                         g_rt.active_gen, compile_ms, cached, g_rt.use_bounds, migrated, migrate_ms,
                         (u64)g_rt.app_state_sz, repro_fixed);
             } else {
@@ -1715,28 +1733,28 @@ int cmd_execute_line(char *cmd_line, FILE *reply, FrameInput *in_template, Input
                 host_format_fault_report(reply, hdr);
             }
         } else {
-            fprintf(reply, "ERR compile_error gen=%d kept_gen=%d loc=%s:%d\n",
+            out_fmt(reply, "ERR compile_error gen=%d kept_gen=%d loc=%s:%d\n",
                     jit_total_gens() + 1, g_rt.active_gen,
                     g_rt.overlay.src_file[0] ? g_rt.overlay.src_file : "?", g_rt.overlay.src_line);
-            for (int bi = 0; bi < g_rt.overlay.bt_count; bi++) fprintf(reply, "  %s\n", g_rt.overlay.bt_lines[bi]);
-            fprintf(reply, "END\n");
+            for (int bi = 0; bi < g_rt.overlay.bt_count; bi++) out_fmt(reply, "  %s\n", g_rt.overlay.bt_lines[bi]);
+            out_fmt(reply, "END\n");
         }
 #else
-        fprintf(reply, "ERR jit_disabled\n");
+        out_fmt(reply, "ERR jit_disabled\n");
 #endif
     } else {
         static const char *const CMDS[] = {"ping", "status", "fault", "guest_kill", "guest_restart", "host_stop", "host_kill", "reload", "step", "eval", "input", "screenshot", "dump", "inspect", "diff", "warnings", "audio_stats", "audio_tone", "audio_dump", "probe", "help"};
         char first_tok[64] = "";
         parse_one_word(cmd_line, first_tok, sizeof first_tok, NULL);
         const char *sug = platform_suggest(first_tok, CMDS, (int)(sizeof(CMDS)/sizeof(CMDS[0])));
-        fprintf(reply, "ERR unknown_cmd got=%s%s%s valid=ping,reload,step,eval,input,screenshot,dump,inspect,diff,fault,warnings,help hint=\"help\"\n",
+        out_fmt(reply, "ERR unknown_cmd got=%s%s%s valid=ping,reload,step,eval,input,screenshot,dump,inspect,diff,fault,warnings,help hint=\"help\"\n",
                 first_tok, sug ? " did_you_mean=" : "", sug ? sug : "");
     }
     return 1;
 }
 
 /* ---- Core: one packet (binary | eval | newline batch) -> reply stream ---- */
-int cmd_execute_packet(const char *packet, usize len, FrameInput *in_template, InputPrev prev, FILE *reply) {
+int cmd_execute_packet(const char *packet, usize len, FrameInput *in_template, InputPrev prev, OutBuf *reply) {
     if (len > 1 && (unsigned char)packet[0] == 0x01) {
         return cmd_execute_marshal((const unsigned char *)packet + 1, len - 1, reply);
     }
@@ -1745,7 +1763,7 @@ int cmd_execute_packet(const char *packet, usize len, FrameInput *in_template, I
     }
     char *buf = (char *)os_mem_alloc(len + 1);
     if (!buf) return 0;
-    memcpy(buf, packet, len);
+    MemoryCopy(buf, packet, len);
     buf[len] = '\0';
     char *p = buf;
     while (*p) {

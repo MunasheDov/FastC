@@ -76,12 +76,119 @@ internal inline char *os_strdup(const char *s) {
     return copy;
 }
 
-/* --- Console & Fatal Exit --- */
+/* --- Console, Streams & Fatal Exit --- */
+isize os_stdin_read(void *dst, usize cap);
 void  os_stdout_write(const char *data, usize len);
 void  os_stderr_write(const char *data, usize len);
 void  os_stdout_fmt(const char *fmt, ...) FASTC_PRINTF(1, 2);
 void  os_stderr_fmt(const char *fmt, ...) FASTC_PRINTF(1, 2);
 void  os_abort(void);
+
+/* Capture output of a third-party C callback expecting a libc FILE* into an os_mem_free-able buffer. */
+b32   os_capture_file_stream(void (*fn)(void *fp, void *ctx), void *ctx,
+                             char **out_buf, usize *out_len);
+
+b32   os_file_write_handle(i32 handle, const void *data, usize len);
+
+/* Growable zero-libc byte output stream (memory buffer or direct stdout/stderr fd). */
+typedef struct {
+    char *data;
+    usize len;
+    usize cap;
+    i32   fd; /* -1 = heap buffer, 1 = stdout, 2 = stderr */
+} OutBuf;
+
+internal inline void out_init(OutBuf *o, usize initial_cap) {
+    o->data = NULL;
+    o->len = 0;
+    o->cap = 0;
+    o->fd = -1;
+    if (initial_cap > 0) {
+        o->data = (char *)os_mem_alloc(initial_cap);
+        if (o->data) {
+            o->cap = initial_cap;
+            o->data[0] = '\0';
+        }
+    }
+}
+
+internal inline void out_init_fd(OutBuf *o, i32 fd) {
+    o->data = NULL;
+    o->len = 0;
+    o->cap = 0;
+    o->fd = fd;
+}
+
+internal inline void out_free(OutBuf *o) {
+    if (!o) return;
+    if (o->data) os_mem_free(o->data);
+    o->data = NULL;
+    o->len = 0;
+    o->cap = 0;
+}
+
+internal inline void out_bytes(OutBuf *o, const void *src, usize n) {
+    if (!o || !src || n == 0) return;
+    if (o->fd == 1) {
+        os_stdout_write((const char *)src, n);
+        return;
+    }
+    if (o->fd == 2) {
+        os_stderr_write((const char *)src, n);
+        return;
+    }
+    if (o->fd >= 0) {
+        os_file_write_handle(o->fd, src, n);
+        return;
+    }
+    if (o->len + n + 1 > o->cap) {
+        usize next = o->cap ? o->cap * 2 : 1024;
+        while (next < o->len + n + 1) next *= 2;
+        char *grown = (char *)os_mem_realloc(o->data, next);
+        if (!grown) return;
+        o->data = grown;
+        o->cap = next;
+    }
+    MemoryCopy(o->data + o->len, src, n);
+    o->len += n;
+    o->data[o->len] = '\0';
+}
+
+internal inline void out_cstr(OutBuf *o, const char *s) {
+    if (s && s[0]) out_bytes(o, s, cstr_len(s));
+}
+
+internal inline void out_char(OutBuf *o, char c) {
+    out_bytes(o, &c, 1);
+}
+
+internal inline void out_flush(OutBuf *o) {
+    (void)o; /* Direct OS writes and in-memory buffers need no stdio flush. */
+}
+
+internal inline void out_fmt(OutBuf *o, const char *fmt, ...) FASTC_PRINTF(2, 3);
+internal inline void out_fmt(OutBuf *o, const char *fmt, ...) {
+    if (!o || !fmt) return;
+    char stack_buf[4096];
+    va_list ap;
+    va_start(ap, fmt);
+    usize need = cstr_vfmt(stack_buf, sizeof(stack_buf), fmt, ap);
+    va_end(ap);
+    if (need < sizeof(stack_buf)) {
+        out_bytes(o, stack_buf, need);
+        return;
+    }
+    char *heap_buf = (char *)os_mem_alloc(need + 1);
+    if (!heap_buf) {
+        out_bytes(o, stack_buf, sizeof(stack_buf) - 1);
+        return;
+    }
+    va_start(ap, fmt);
+    cstr_vfmt(heap_buf, need + 1, fmt, ap);
+    va_end(ap);
+    out_bytes(o, heap_buf, need);
+    os_mem_free(heap_buf);
+}
 
 /* --- Dynamic Libraries & Sealed Module Artifacts --- */
 void *os_lib_sym(void *handle, const char *name);
