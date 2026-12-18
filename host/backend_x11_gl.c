@@ -1,4 +1,5 @@
 #include "host_internal.h"
+#include "recorder.h"
 #include <X11/Xlib.h>
 #include <X11/Xutil.h>
 #include <X11/Xatom.h>
@@ -1005,6 +1006,19 @@ void backend_present(const DrawStream *ds, const FrameOutput *out, Vec2 mp, int 
     render_clang_badge(win_w, win_h);
     render_crash_overlay(win_w, win_h);
     render_flush_all();
+    {
+        int rec_w = 0, rec_h = 0;
+        if (recorder_want_frame(win_w, win_h, platform_now_sec(), &rec_w, &rec_h)) {
+            unsigned char *rec_buf = recorder_begin_capture(rec_w, rec_h);
+            if (rec_buf) {
+                fastc_prof_begin("recorder_read_pixels");
+                glPixelStorei(GL_PACK_ALIGNMENT, 1);
+                glReadPixels(0, win_h - rec_h, rec_w, rec_h, GL_RGBA, GL_UNSIGNED_BYTE, rec_buf);
+                fastc_prof_end();
+                recorder_submit_capture(rec_buf, rec_w, rec_h, (int)mp.x, (int)mp.y);
+            }
+        }
+    }
     fastc_prof_begin("glXSwapBuffers");
     glXSwapBuffers(g_dpy, g_win);
     fastc_prof_end();

@@ -18,7 +18,7 @@ KERNEL_CFLAGS := -O2 -fsanitize=array-bounds,object-size -fsanitize-trap=array-b
 KERNEL_OBJS  := build/text_ops.o build/treemap_ops.o
 
 BACKEND_SRC  ?= host/backend_x11_gl.c
-HOST_SRCS    := host/main.c host/jit_host.c host/cmd_core.c host/probes.c host/audio.c host/guest.c host/stdio_transport.c host/ui.c host/prof.c $(BACKEND_SRC)
+HOST_SRCS    := host/main.c host/jit_host.c host/cmd_core.c host/probes.c host/audio.c host/recorder.c host/guest.c host/stdio_transport.c host/ui.c host/prof.c $(BACKEND_SRC)
 HOST_INC     := -Ithird_party -Ithird_party/unravel -Ithird_party/stb -Iinclude -Ihost -I$(HOME)/.local/include $(FT_CFLAGS)
 
 # Build Unravel once quietly into a static library so host rebuilds are sub-second & warning-clean
@@ -113,7 +113,7 @@ run-tetris: fastc
 APP ?= demo
 export: $(KERNEL_OBJS)
 	@mkdir -p bin
-	$(CC) -O0 -Wall -Wextra $(HOST_INC) -Iapps/$(APP) -o bin/$(APP)-standalone export/main.c export/guest_adapter.c host/ui.c host/prof.c $(KERNEL_OBJS) host/stdio_transport.c apps/$(APP)/app.c host/backend_x11_gl.c host/jit_host.c host/cmd_core.c host/probes.c host/audio.c host/guest.c $(UNRAVEL_LIB) $(LIBS) -ldl -lasound
+	$(CC) -O0 -Wall -Wextra $(HOST_INC) -Iapps/$(APP) -o bin/$(APP)-standalone export/main.c export/guest_adapter.c host/ui.c host/prof.c $(KERNEL_OBJS) host/stdio_transport.c apps/$(APP)/app.c host/backend_x11_gl.c host/jit_host.c host/cmd_core.c host/probes.c host/audio.c host/recorder.c host/guest.c $(UNRAVEL_LIB) $(LIBS) -ldl -lasound
 
 # Freestanding WASM export (clang wasm32, no emscripten/wasi sysroot):
 #   make wasm APP=tetris   ->   bin/<app>.wasm (+ export/wasm_host.js to run)

@@ -15,6 +15,7 @@
 #include "host_internal.h"
 #include "marshal.h"
 #include "project_view.h"
+#include "recorder.h"
 #ifdef USE_LIBTCC_JIT
 #include "project.h"
 #endif
@@ -46,6 +47,10 @@ typedef struct {
     CrashReport crash;
     int clipboard_pending;
     char clipboard[HOST_CLIPBOARD_MAX];
+    RecorderStatus recorder_status;
+    int recorder_cmd; /* 0=none, 1=start, 2=stop */
+    int recorder_fps;
+    char recorder_path[256];
     /* Sidecar to GMSG_STATE_BLOB / GMSG_RESTORE, never in the disk blob. */
     size_t undo_bytes;
     _Alignas(16) unsigned char undo[GMSG_MAX_PAYLOAD];
@@ -74,6 +79,28 @@ static void stage_clipboard(const char *text) {
     memcpy(sh->clipboard, text, n + 1);
     sh->clipboard_pending = 1;
 }
+
+static void stage_recorder_start(const char *path, int fps) {
+    GuestShared *sh = (GuestShared *)g_rt.crash_report;
+    if (!sh || !path || !path[0]) return;
+    size_t n = strnlen(path, sizeof(sh->recorder_path));
+    if (n >= sizeof(sh->recorder_path)) return;
+    memcpy(sh->recorder_path, path, n + 1);
+    sh->recorder_fps = fps > 0 ? fps : 30;
+    sh->recorder_cmd = 1;
+}
+
+static void stage_recorder_stop(void) {
+    GuestShared *sh = (GuestShared *)g_rt.crash_report;
+    if (!sh) return;
+    sh->recorder_cmd = 2;
+}
+
+static RecorderAPI guest_recorder = {
+    .status = NULL,
+    .start = stage_recorder_start,
+    .stop = stage_recorder_stop,
+};
 
 _Static_assert(offsetof(ProjectView, tree_count) == PROJECT_META_PAGE_BYTES,
                "ProjectView tree section must begin on a 4096-byte page boundary");
@@ -888,6 +915,10 @@ int guest_run(int ipc_fd, int crash_fd, const char *app_dir) {
     jit_host_init_arenas();
     jit_host_init_host_api();
     g_rt.host_api.set_clipboard = stage_clipboard;
+    if (g_rt.crash_report) {
+        guest_recorder.status = &((GuestShared *)g_rt.crash_report)->recorder_status;
+        g_rt.host_api.recorder = &guest_recorder;
+    }
     /* Guest audio is forwarded to the Host (which owns the device):
        replace local tone/push with IPC-emitting shims. */
     {
@@ -968,6 +999,7 @@ int guest_run(int ipc_fd, int crash_fd, const char *app_dir) {
                     accepting_request = 1;
                 }
                 ((GuestShared *)g_rt.crash_report)->clipboard_pending = 0;
+                ((GuestShared *)g_rt.crash_report)->recorder_cmd = 0;
                 fastc_prof_begin("guest_step");
 #ifdef USE_LIBTCC_JIT
                 plugins_tick_all(&g_rt.host_api);
@@ -2173,6 +2205,10 @@ int host_supervisor_step(const FrameInput *in, InputPrev prev, FrameOutput *out,
     host_supervisor_note_frame(in);
     ProjectVersion *version = projects.ring[slot].version;
     if (projects.initial && (!version || send_project(version) < 0)) goto dead;
+    if (g_rt.crash_report) {
+        GuestShared *sh = (GuestShared *)g_rt.crash_report;
+        recorder_get_status(&sh->recorder_status);
+    }
     /* Snapshot cadence is evaluated AFTER the step below (post-state), so
        snapshot_frame == history_total exactly at capture; tail replay then
        starts strictly after the snapshot frame. */
@@ -2190,6 +2226,13 @@ int host_supervisor_step(const FrameInput *in, InputPrev prev, FrameOutput *out,
         const GuestShared *stage = (const GuestShared *)g_rt.crash_report;
         if (stage->clipboard_pending && memchr(stage->clipboard, 0, sizeof(stage->clipboard)))
             backend_set_clipboard(stage->clipboard);
+        if (stage->recorder_cmd == 1 && memchr(stage->recorder_path, 0, sizeof(stage->recorder_path))) {
+            recorder_start(stage->recorder_path, stage->recorder_fps, g_rt.win_w, g_rt.win_h);
+            g_rt.force_redraw = 1;
+        } else if (stage->recorder_cmd == 2) {
+            recorder_stop();
+            g_rt.force_redraw = 1;
+        }
         free(g_wire_buf);
         g_wire_buf = pl; g_wire_len = l;
         if (l >= sizeof(FrameWireHeader)) {

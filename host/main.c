@@ -9,6 +9,7 @@
  */
 
 #include "host_internal.h"
+#include "recorder.h"
 #include "project_store.h"
 #include <poll.h>
 #include <signal.h>
@@ -388,6 +389,9 @@ split_ready:
         if (g_rt.split_mode && host_supervisor_alive() && host_project_needs_redraw()) {
             g_rt.force_redraw = 1;
         }
+        if (!g_rt.headless && recorder_is_active()) {
+            want_redraw = 1;
+        }
 
         int had_input_events = in.has_events;
         if (g_rt.force_redraw) {
@@ -504,6 +508,7 @@ split_ready:
     free(g_rt.repro_state);
     free(g_rt.repro_schema);
     if (mcp_stdio_on) mcp_stdio_shutdown();
+    recorder_shutdown();
     jit_host_shutdown_arenas();
     jit_shutdown_all();
     backend_shutdown();

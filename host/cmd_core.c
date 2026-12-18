@@ -15,6 +15,7 @@
  */
 
 #include "host_internal.h"
+#include "recorder.h"
 #include "marshal.h"
 #include "project.h"
 #ifdef USE_LIBTCC_JIT
@@ -668,6 +669,47 @@ int cmd_execute_line(char *cmd_line, FILE *reply, FrameInput *in_template, Input
         ctl_write_help(reply, cmd_line + 6);
     } else if (strncmp(cmd_line, "help ", 5) == 0) {
         ctl_write_help(reply, cmd_line + 5);
+    } else if (strncmp(cmd_line, "record", 6) == 0 && (cmd_line[6] == '\0' || cmd_line[6] == ' ')) {
+        const char *sub = cmd_line[6] == ' ' ? cmd_line + 7 : "status";
+        while (*sub == ' ') sub++;
+        if (strncmp(sub, "start ", 6) == 0) {
+            char out_path[256] = "";
+            int fps = 30;
+            int n = sscanf(sub + 6, "%255s %d", out_path, &fps);
+            if (n < 1 || !out_path[0]) {
+                fprintf(reply, "ERR bad_args usage=\"record start <path.webm> [fps]\"\n");
+            } else if (g_rt.headless) {
+                fprintf(reply, "ERR record_requires_window (headless mode has no GL framebuffer)\n");
+            } else if (recorder_start(out_path, fps, g_rt.win_w, g_rt.win_h)) {
+                RecorderStatus rs;
+                recorder_get_status(&rs);
+                g_rt.force_redraw = 1;
+                fprintf(reply, "OK record_started path=%s width=%d height=%d fps=%d encoder=%s\n",
+                        rs.output_path, rs.width, rs.height, rs.fps, rs.encoder);
+            } else {
+                RecorderStatus rs;
+                recorder_get_status(&rs);
+                fprintf(reply, "ERR record_start_failed error=\"%s\"\n",
+                        rs.last_error[0] ? rs.last_error : "unknown");
+            }
+        } else if (strcmp(sub, "stop") == 0) {
+            recorder_stop();
+            RecorderStatus rs;
+            recorder_get_status(&rs);
+            g_rt.force_redraw = 1;
+            fprintf(reply, "OK record_stopped path=%s frames=%u dropped=%u bytes=%llu encoder=%s%s%s\n",
+                    rs.output_path, rs.frames_captured, rs.frames_dropped,
+                    rs.bytes_written, rs.encoder,
+                    rs.last_error[0] ? " error=" : "",
+                    rs.last_error[0] ? rs.last_error : "");
+        } else {
+            RecorderStatus rs;
+            recorder_get_status(&rs);
+            fprintf(reply, "OK record active=%d path=%s width=%d height=%d fps=%d frames=%u dropped=%u elapsed_ms=%u bytes=%llu encoder=%s\n",
+                    rs.active, rs.output_path[0] ? rs.output_path : "none",
+                    rs.width, rs.height, rs.fps, rs.frames_captured, rs.frames_dropped,
+                    rs.elapsed_ms, rs.bytes_written, rs.encoder[0] ? rs.encoder : "none");
+        }
     } else if (strcmp(cmd_line, "audio_stats") == 0) {
         AudioStats as;
         memset(&as, 0, sizeof(as));

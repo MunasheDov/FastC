@@ -1044,6 +1044,10 @@ static void register_jit_bounds_state(TccBoundNewRegionFn reg, void *app_state, 
         reg((void *)host_api->project, sizeof(ProjectAPI));
         if (host_api->project->view) reg((void *)host_api->project->view, sizeof(ProjectView));
     }
+    if (host_api && host_api->recorder) {
+        reg((void *)host_api->recorder, sizeof(RecorderAPI));
+        if (host_api->recorder->status) reg((void *)host_api->recorder->status, sizeof(RecorderStatus));
+    }
     if (frame_arena)          reg(frame_arena, sizeof(Arena));
     /* Persistent step scratch (by-value FrameInput in / FrameOutput sret out):
        libtcc -b memmove-checks these copies; stack locals trap spuriously. */

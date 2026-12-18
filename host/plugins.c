@@ -152,6 +152,12 @@ static void register_aux_bounds(const AuxPluginSlot *slot, const HostAPI *host) 
                 slot->bound_reg((void *)host->project->view, sizeof(*host->project->view));
             }
         }
+        if (host->recorder) {
+            slot->bound_reg((void *)host->recorder, sizeof(*host->recorder));
+            if (host->recorder->status) {
+                slot->bound_reg((void *)host->recorder->status, sizeof(*host->recorder->status));
+            }
+        }
     }
 }
 
