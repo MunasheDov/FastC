@@ -120,6 +120,18 @@ i32 plugin_draw_header(AppState *state, App *app, PluginPaneHeaderParams *params
     }
 
     if (ctrl && params->middle_budget >= 200) {
+        StrBuf xkb = sb_from_buf(key, sizeof(key));
+        sb_fmt(&xkb, "hc_rst_%u", params->instance_id);
+        UIWidget *rst_btn = ui_button(app, sb_cstr_out(&xkb), "Restart App");
+        ui_apply_role(rst_btn, UI_ROLE_QUIET);
+        rst_btn->width = ui_px(86);
+        rst_btn->height = ui_px(22);
+        rst_btn->tooltip = "Restart active Host app from fresh state (resets AppState and reruns setup())";
+        if (locked) rst_btn->flags |= UI_DISABLED;
+        if (!locked && ui_clicked(app, rst_btn) && ctrl->restart_app) ctrl->restart_app();
+    }
+
+    if (ctrl && params->middle_budget >= 310) {
         StrBuf ob = sb_from_buf(key, sizeof(key));
         sb_fmt(&ob, "hc_ov_%u", params->instance_id);
         UIWidget *ov_btn = ui_button(app, sb_cstr_out(&ob), "Host Overlay");
@@ -250,14 +262,20 @@ static void hc_draw_apps_card(AppState *state, App *app, const HostControlAPI *c
             if (card_w >= 380) {
                 StrBuf swkb = sb_from_buf(key, sizeof(key));
                 sb_fmt(&swkb, "hc_sw_%u_%d", inst, i);
-                UIWidget *sw_btn = ui_button(app, sb_cstr_out(&swkb), "Switch");
+                UIWidget *sw_btn = ui_button(app, sb_cstr_out(&swkb), e->is_active ? "Restart" : "Switch");
                 ui_apply_role(sw_btn, UI_ROLE_QUIET);
-                sw_btn->width = ui_px(56);
+                sw_btn->width = ui_px(58);
                 sw_btn->height = ui_px(24);
-                sw_btn->tooltip = "Switch this Host window to this app";
-                if (locked || e->is_active) sw_btn->flags |= UI_DISABLED;
-                if (!locked && !e->is_active && ui_clicked(app, sw_btn) && ctrl->switch_app) {
-                    ctrl->switch_app(e->path);
+                sw_btn->tooltip = e->is_active
+                    ? "Restart this active app from fresh state (resets AppState and reruns setup())"
+                    : "Switch this Host window to this app";
+                if (locked) sw_btn->flags |= UI_DISABLED;
+                if (!locked && ui_clicked(app, sw_btn)) {
+                    if (e->is_active) {
+                        if (ctrl->restart_app) ctrl->restart_app();
+                    } else if (ctrl->switch_app) {
+                        ctrl->switch_app(e->path);
+                    }
                 }
             }
 

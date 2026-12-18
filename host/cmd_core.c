@@ -902,6 +902,17 @@ static int cmd_handle_apps(const CmdCtx *ctx) {
                            : e->level == HOST_LOG_WARN  ? "WARN" : "INFO";
             out_fmt(reply, "#%llu %.2fs [%s] %s: %s\n", (u64)e->seq, e->time_sec, lv, e->category, e->message);
         }
+    } else if (ctx->argc == 2 && cstr_eq(ctx->arg, "restart")) {
+        if (g_rt.headless) {
+            if (host_switch_app(g_rt.app_dir)) {
+                out_fmt(reply, "OK app_restarted gen=%d\n", g_rt.active_gen);
+            } else {
+                out_fmt(reply, "ERR app_restart_failed %s\n", host_last_error_detail());
+            }
+        } else {
+            launcher_queue_restart();
+            out_fmt(reply, "OK restart_queued\n");
+        }
     } else if (ctx->argc >= 2 && cstr_eq(ctx->arg, "preview")) {
         s8 cur = s8_from_cstr(ctx->cmd_line);
         (void)s8_next_word(&cur);
@@ -912,6 +923,16 @@ static int cmd_handle_apps(const CmdCtx *ctx) {
         if (cstr_eq(pbuf, "stop")) {
             host_preview_unload();
             out_fmt(reply, "OK preview_stopped\n");
+        } else if (cstr_eq(pbuf, "restart")) {
+            const char *pp = host_control_preview_path();
+            if (pp && pp[0] && host_preview_load(pp, 0)) {
+                out_fmt(reply, "OK preview_restarted path=%s\n", host_control_preview_path());
+            } else {
+                HostControlView v;
+                host_control_fill_view(&v);
+                out_fmt(reply, "ERR preview_restart_failed %s\n",
+                        v.preview_error[0] ? v.preview_error : "no preview applet active");
+            }
         } else if (pbuf[0]) {
             if (host_preview_load(pbuf, 0)) {
                 out_fmt(reply, "OK preview_loaded path=%s\n", host_control_preview_path());

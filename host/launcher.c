@@ -8,7 +8,7 @@
 typedef char AppPath[sizeof g_rt.app_dir];
 enum { RECENT_MAX = 16 };
 static AppPath *entries, pending, active;
-static int count, capacity, recent_count, visible, skip_resume;
+static int count, capacity, recent_count, visible, skip_resume, pending_fresh;
 static char state_dir[OS_PATH_MAX];
 static char last_err_title[96];
 static char last_err_detail[HOST_ERR_DETAIL_MAX];
@@ -297,13 +297,25 @@ void launcher_open_overlay(void) {
 }
 
 void launcher_select(int i) {
-    if (launcher_path(i)) s8_copy_z(s8_from_cstr(entries[i]), pending, sizeof pending);
+    if (launcher_path(i)) {
+        pending_fresh = 0;
+        s8_copy_z(s8_from_cstr(entries[i]), pending, sizeof pending);
+    }
     g_rt.force_redraw = 1;
 }
 
 void launcher_queue_switch(const char *path) {
     if (!path || !*path) return;
+    pending_fresh = 0;
     s8_copy_z(s8_from_cstr(path), pending, sizeof pending);
+    g_rt.force_redraw = 1;
+}
+
+void launcher_queue_restart(void) {
+    const char *cur = active[0] ? active : g_rt.app_dir;
+    if (!cur || !*cur) return;
+    pending_fresh = 1;
+    s8_copy_z(s8_from_cstr(cur), pending, sizeof pending);
     g_rt.force_redraw = 1;
 }
 
@@ -448,16 +460,23 @@ void launcher_poll(void) {
         AppPath path;
         char err[512] = "";
         int valid = canonical_app_checked(pending, path, err, sizeof(err));
+        int fresh = pending_fresh;
         *pending = 0;
+        pending_fresh = 0;
         if (!valid) {
-            report("Cannot Switch App", err);
+            report(fresh ? "Cannot Restart App" : "Cannot Switch App", err);
             visible = 1;
             launcher_refresh();
             return;
         }
         host_clear_last_error();
-        launcher_save();
-        host_log_event(HOST_LOG_INFO, "launch", "Switching app to '%s'...", path_basename(path));
+        if (fresh) {
+            skip_resume = 1;
+            host_log_event(HOST_LOG_INFO, "launch", "Restarting app '%s' (fresh state)...", path_basename(path));
+        } else {
+            launcher_save();
+            host_log_event(HOST_LOG_INFO, "launch", "Switching app to '%s'...", path_basename(path));
+        }
         launcher_started(host_switch_app(path));
     } else if (*active && platform_now_sec() >= next_save) {
         launcher_save();

@@ -134,7 +134,18 @@ i32 plugin_draw_header(AppState *state, App *app, PluginPaneHeaderParams *params
             if (locked) rel->flags |= UI_DISABLED;
             if (!locked && ui_clicked(app, rel) && ctrl->preview_reload) ctrl->preview_reload();
         }
-        if (params->middle_budget >= 260) {
+        if (params->middle_budget >= 244) {
+            StrBuf xkb = sb_from_buf(key, sizeof(key));
+            sb_fmt(&xkb, "ap_rst_%u", params->instance_id);
+            UIWidget *rst = ui_button(app, sb_cstr_out(&xkb), "Restart");
+            ui_apply_role(rst, UI_ROLE_QUIET);
+            rst->width = ui_px(58);
+            rst->height = ui_px(22);
+            rst->tooltip = "Restart previewed applet from fresh state (resets AppState and reruns setup())";
+            if (locked) rst->flags |= UI_DISABLED;
+            if (!locked && ui_clicked(app, rst) && ctrl->preview_restart) ctrl->preview_restart();
+        }
+        if (params->middle_budget >= 316) {
             StrBuf nkb = sb_from_buf(key, sizeof(key));
             sb_fmt(&nkb, "ap_win_%u", params->instance_id);
             UIWidget *nw = ui_button(app, sb_cstr_out(&nkb), "New Win");
@@ -147,7 +158,7 @@ i32 plugin_draw_header(AppState *state, App *app, PluginPaneHeaderParams *params
                 ctrl->launch_window(v->preview_app_path);
             }
         }
-        if (params->middle_budget >= 320) {
+        if (params->middle_budget >= 368) {
             StrBuf skb = sb_from_buf(key, sizeof(key));
             sb_fmt(&skb, "ap_stop_%u", params->instance_id);
             UIWidget *stop = ui_button(app, sb_cstr_out(&skb), "Stop");
@@ -161,7 +172,7 @@ i32 plugin_draw_header(AppState *state, App *app, PluginPaneHeaderParams *params
                 ctrl->preview_unload();
             }
         }
-        if (params->middle_budget >= 420) {
+        if (params->middle_budget >= 476) {
             StrBuf fkb = sb_from_buf(key, sizeof(key));
             sb_fmt(&fkb, "ap_stat_%u", params->instance_id);
             UIWidget *st = ui_label(app, sb_cstr_out(&fkb),

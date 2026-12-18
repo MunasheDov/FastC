@@ -817,6 +817,29 @@ def run_plugin_ui_restore_and_isolation_test():
         assert 'OK issues=0' in audit_pv, audit_pv
         pv_text = _send_cmd(proc_m, 'dump layout text')
         assert 'TETRIS' in pv_text and 'HOLD' in pv_text and 'NEXT' in pv_text, pv_text
+
+        # Preview apps/demo, click + Increment inside the live panel, then Restart -> counter resets to 0.
+        assert 'OK preview_loaded' in _send_cmd(proc_m, 'apps preview apps/demo')
+        _send_cmd(proc_m, 'step 2')
+        demo_txt = _send_cmd(proc_m, 'dump layout text')
+        assert 'Counter: 0' in demo_txt, demo_txt
+        # Find '+ Increment' coordinates inside the composited preview and click it.
+        inc_pos = None
+        for line in demo_txt.splitlines():
+            if '"+ Increment"' in line:
+                parts = line.split()
+                inc_pos = (int(parts[1]) + 20, int(parts[2]) + 6)
+                break
+        assert inc_pos is not None, demo_txt
+        _send_cmd(proc_m, f'input click {inc_pos[0]} {inc_pos[1]}')
+        _send_cmd(proc_m, 'step 2')
+        assert 'Counter: 1' in _send_cmd(proc_m, 'dump layout text')
+        # Restart via header button -> resets AppState fresh back to Counter: 0.
+        assert _send_cmd(proc_m, 'input click-widget Restart').startswith('OK')
+        _send_cmd(proc_m, 'step 2')
+        assert 'Counter: 0' in _send_cmd(proc_m, 'dump layout text')
+        log_after = _send_cmd(proc_m, 'apps log')
+        assert "Restarted live preview 'demo'" in log_after, log_after
     finally:
         _stop_fastc(proc_m)
 

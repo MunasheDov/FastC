@@ -111,10 +111,13 @@ static void stage_ctrl_clear_error(void)               { stage_host_ctrl(5, NULL
 static void stage_ctrl_preview_load(const char *path)  { stage_host_ctrl(6, path); }
 static void stage_ctrl_preview_unload(void)            { stage_host_ctrl(7, NULL); }
 static void stage_ctrl_preview_reload(void)            { stage_host_ctrl(8, NULL); }
+static void stage_ctrl_preview_restart(void)           { stage_host_ctrl(9, NULL); }
+static void stage_ctrl_restart_app(void)               { stage_host_ctrl(10, NULL); }
 
 static HostControlAPI guest_host_control = {
     .view = NULL,
     .switch_app = stage_ctrl_switch_app,
+    .restart_app = stage_ctrl_restart_app,
     .launch_window = stage_ctrl_launch_window,
     .open_overlay = stage_ctrl_open_overlay,
     .refresh_apps = stage_ctrl_refresh_apps,
@@ -122,6 +125,7 @@ static HostControlAPI guest_host_control = {
     .preview_load = stage_ctrl_preview_load,
     .preview_unload = stage_ctrl_preview_unload,
     .preview_reload = stage_ctrl_preview_reload,
+    .preview_restart = stage_ctrl_preview_restart,
     .preview_draw = preview_applet_draw,
 };
 
@@ -2013,6 +2017,11 @@ int host_supervisor_step(const FrameInput *in, FrameOutput *out, int *crashed) {
         } else if (pending_ctrl_cmd == 8) {
             const char *pp = host_control_preview_path();
             if (pp && pp[0]) host_preview_load(pp, 1);
+        } else if (pending_ctrl_cmd == 9) {
+            const char *pp = host_control_preview_path();
+            if (pp && pp[0]) host_preview_load(pp, 0);
+        } else if (pending_ctrl_cmd == 10) {
+            launcher_queue_restart();
         }
         return 0;
     }
@@ -2687,11 +2696,13 @@ int host_preview_load(const char *path, int is_reload) {
     int gen = 1;
     const char *gp = cstr_find(reply, "gen=");
     if (gp) gen = (int)cstr_parse_i64_prefix(gp + 4, NULL);
+    int was_same = host_control_preview_active() && cstr_eq(host_control_preview_path(), canon);
     host_control_set_preview_status(canon, 1, gen, "");
     const char *slash = cstr_find_last_char(canon, '/');
-    host_log_event(HOST_LOG_INFO, "preview", "%s live preview '%s' (gen=%d)",
-                   is_reload ? "Reloaded" : "Started",
-                   (slash && slash[1]) ? slash + 1 : canon, gen);
+    const char *verb = is_reload ? "Reloaded" : (was_same ? "Restarted" : "Started");
+    host_log_event(HOST_LOG_INFO, "preview", "%s live preview '%s' (gen=%d%s)",
+                   verb, (slash && slash[1]) ? slash + 1 : canon, gen,
+                   (!is_reload && was_same) ? ", fresh state" : "");
     return 1;
 #else
     (void)path;

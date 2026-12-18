@@ -46,6 +46,8 @@ typedef enum {
     CMD_SIM_CLEAR,
     CMD_HOST_OPEN_OVERLAY,
     CMD_HOST_CONTROL_PANEL,
+    CMD_HOST_RESTART_APP,
+    CMD_HOST_RESTART_PREVIEW,
     CMD_HOST_SWITCH_APP,
     CMD_HOST_LAUNCH_WINDOW,
     CMD_HOST_PREVIEW_APP,
@@ -108,6 +110,8 @@ static const ManagerCommandSpec STATIC_COMMANDS[] = {
     { CMD_SIM_CLEAR,             0,                   "Sim: Clear Fake Git Events",      "" },
     { CMD_HOST_CONTROL_PANEL,    0,                   "Host: Control Panel & Event Log", "" },
     { CMD_HOST_OPEN_OVERLAY,     0,                   "Host: Open App Switcher Overlay", "Ctrl+Alt+P" },
+    { CMD_HOST_RESTART_APP,      0,                   "Host: Restart Active App (Fresh State)", "" },
+    { CMD_HOST_RESTART_PREVIEW,  0,                   "App: Restart Live Preview (Fresh State)", "" },
 };
 
 enum {
@@ -440,6 +444,16 @@ static void manager_execute_command(App *app, AppState *state, const ProjectAPI 
                 app->host->control->open_overlay();
             }
         } break;
+        case CMD_HOST_RESTART_APP: {
+            if (app && app->host && app->host->control && app->host->control->restart_app) {
+                app->host->control->restart_app();
+            }
+        } break;
+        case CMD_HOST_RESTART_PREVIEW: {
+            if (app && app->host && app->host->control && app->host->control->preview_restart) {
+                app->host->control->preview_restart();
+            }
+        } break;
         case CMD_HOST_SWITCH_APP: {
             const HostControlAPI *ctrl = (app && app->host) ? app->host->control : NULL;
             const HostControlView *hv = ctrl ? ctrl->view : NULL;
@@ -659,6 +673,7 @@ static void palette_rebuild_matches(const App *app, AppState *state, const Proje
             if (spec->id == CMD_DECISION_CHECKPOINT && !view->decision_head[0]) continue;
             if (spec->id == CMD_DECISION_COPY_REDIRECTS && (view->decision_rejected_count + view->decision_explain_count) <= 0) continue;
             if (spec->id == CMD_DECISION_ACCEPT_ALL && view->decision_pending_count <= 0) continue;
+            if (spec->id == CMD_HOST_RESTART_PREVIEW && (!hv || !hv->preview_active)) continue;
 
             i32 title_len = (i32)cstring8_length(spec->title);
             i32 score = fastc_fuzzy_score(query, query_len, spec->title, title_len);

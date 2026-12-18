@@ -349,6 +349,7 @@ const char *launcher_path(int index);
 int launcher_recent(int index);
 void launcher_select(int index);
 void launcher_queue_switch(const char *path);
+void launcher_queue_restart(void);
 int  launcher_launch_window_idx(int index);
 int  host_launch_new_window(const char *path);
 const char *launcher_error(void);

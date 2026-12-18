@@ -65,6 +65,7 @@ typedef struct {
 typedef struct {
     const HostControlView *view;
     void (*switch_app)(const char *app_path);
+    void (*restart_app)(void);
     void (*launch_window)(const char *app_path);
     void (*open_overlay)(void);
     void (*refresh_apps)(void);
@@ -72,6 +73,7 @@ typedef struct {
     void (*preview_load)(const char *app_path);
     void (*preview_unload)(void);
     void (*preview_reload)(void);
+    void (*preview_restart)(void);
     i32  (*preview_draw)(void *app, i32 x, i32 y, i32 w, i32 h, i32 focused, i32 hovered);
 } HostControlAPI;
 

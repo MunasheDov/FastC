@@ -853,8 +853,9 @@ int preview_applet_activate(const char *dir, int fd, const char *schema, int is_
         draw_stream_init(&g_preview.ds);
         fastc_init(&g_preview.app, &g_preview.ds, &g_preview.host_copy);
         g_preview.app_ready = 1;
-    } else if (!same_dir) {
+    } else if (!same_dir || !is_reload) {
         fastc_reset_ui(&g_preview.app);
+        undo_load(&g_preview.app, NULL, 0);
         g_preview.app.host = &g_preview.host_copy;
         g_preview.app.text.size = 14.0f;
         g_preview.app.window.event_driven = 0;

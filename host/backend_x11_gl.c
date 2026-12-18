@@ -1257,7 +1257,7 @@ static void render_launcher(int w, int h) {
     int fy = panel.y + panel.h - 28;
     gl_draw_rect(panel.x, fy - 8, panel.w, 1, seam);
     gl_draw_text(0, (float)(panel.x + 16), (float)fy, 13,
-                 "Up/Down/Wheel: select   Enter/Click: switch here   Shift+Enter/[New Window]: new OS window   R: refresh   Esc/Ctrl+Alt+P: close",
+                 "Enter/Click: switch   Shift+Enter/[New Window]: new window   Shift+R: restart app   R: refresh   Esc/Ctrl+Alt+P: close",
                  muted);
     render_flush_all();
 }
@@ -1765,7 +1765,11 @@ static int launch_key_down(XKeyEvent *key, KeySym ks) {
     } else if (ks == XK_Down || ks == XK_Right) {
         launch_index = Min(launch_index + 1, Max(0, launcher_count() - 1));
     } else if (!repeat && (ks == XK_r || ks == XK_R)) {
-        launcher_refresh();
+        if (key->state & ShiftMask) {
+            launcher_queue_restart();
+        } else {
+            launcher_refresh();
+        }
     } else if (!repeat && (ks == XK_Return || ks == XK_KP_Enter) && launch_index < launcher_count()) {
         if (key->state & ShiftMask) {
             launcher_launch_window_idx(launch_index);
