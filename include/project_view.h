@@ -132,7 +132,30 @@ typedef struct {
     unsigned short fan_out;
 } ProjectTreeNode;
 
-#define PROJECT_META_PAGE_BYTES (192u * 4096u)
+#define PROJECT_HISTORY_MAX 256
+#define PROJECT_HISTORY_SERIES_MAX 16
+
+typedef struct {
+    unsigned timestamp;
+    unsigned total_lines;
+    unsigned own_lines;
+    unsigned dep_lines;
+    unsigned added_lines;
+    unsigned deleted_lines;
+    char hash[12];
+    char subject[64];
+} ProjectHistoryPoint;
+
+typedef struct {
+    char name[48];
+    unsigned char is_dep;
+    unsigned char pad[3];
+    unsigned max_lines;
+    unsigned current_lines;
+    unsigned lines[PROJECT_HISTORY_MAX];
+} ProjectHistorySeries;
+
+#define PROJECT_META_PAGE_BYTES (208u * 4096u)
 #define PROJECT_TREE_PAGE_BYTES (360u * 4096u)
 #define PROJECT_VIEW_MAP_BYTES  (PROJECT_META_PAGE_BYTES + PROJECT_TREE_PAGE_BYTES)
 
@@ -145,6 +168,7 @@ typedef struct {
     unsigned long long git_revision; \
     unsigned long long diff_revision; \
     unsigned long long decision_revision; \
+    unsigned long long history_revision; \
     char root[1024], directory[1024], selected[1024], status[256]; \
     int recent_count, entry_count; \
     char recent[8][1024]; \
@@ -201,7 +225,15 @@ typedef struct {
     char decision_raw_diff[PROJECT_DECISION_RAW_DIFF_MAX + 1]; \
     char decision_raw_log[PROJECT_DECISION_RAW_LOG_MAX + 1]; \
     char decision_raw_notes[PROJECT_DECISION_RAW_NOTES_MAX + 1]; \
-    char decision_raw_pad[5];
+    char decision_raw_pad[5]; \
+    int history_available; \
+    int history_scanning; \
+    int history_total_commits; \
+    int history_count; \
+    int history_series_count; \
+    int history_pad; \
+    ProjectHistoryPoint history_points[PROJECT_HISTORY_MAX]; \
+    ProjectHistorySeries history_series[PROJECT_HISTORY_SERIES_MAX]; \
 
 typedef struct {
     PROJECT_VIEW_META_FIELDS

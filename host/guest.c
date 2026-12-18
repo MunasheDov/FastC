@@ -1049,6 +1049,7 @@ int guest_run(int ipc_fd, int crash_fd, const char *app_dir) {
                     if (plugins_activate_slot(hdr.slot, hdr.name, hdr.dir, fd, schema_text,
                                               hdr.is_reload, &g_rt.host_api,
                                               &gen, &bytes, &migrated, err, sizeof(err))) {
+                        if (hdr.is_reload) fastc_invalidate_ui_cache(&g_rt.app);
                         snprintf(line, sizeof(line),
                                  "OK plugin=%s slot=%d gen=%d state_migrated=%d state_bytes=%zu\n",
                                  hdr.name, hdr.slot, gen, migrated, bytes);
@@ -1068,6 +1069,7 @@ int guest_run(int ipc_fd, int crash_fd, const char *app_dir) {
                     int32 slot = 0;
                     memcpy(&slot, payload, sizeof(slot));
                     if (plugins_unload_slot((int)slot)) {
+                        fastc_invalidate_ui_cache(&g_rt.app);
                         snprintf(line, sizeof(line), "OK unloaded slot=%d\n", (int)slot);
                     } else {
                         snprintf(line, sizeof(line), "ERR aux_slot_not_active slot=%d\n", (int)slot);

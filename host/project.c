@@ -27,6 +27,7 @@ static int poll_error;
 static unsigned long long applied_git_sequence;
 static unsigned long long applied_diff_sequence;
 static unsigned long long applied_decision_sequence;
+static unsigned long long applied_history_sequence;
 static ProjectDecisionStore decision_store;
 static uint64_t last_git_stamp;
 
@@ -1588,6 +1589,14 @@ static void publish(void)
                            memcmp(&next.options, &current.options, sizeof(next.options)) != 0 ||
                            strcmp(next.options_path, current.options_path) != 0 ||
                            strcmp(next.options_diag, current.options_diag) != 0);
+    int history_changed = (current.history_revision == 0 ||
+                           next.history_available != current.history_available ||
+                           next.history_scanning != current.history_scanning ||
+                           next.history_total_commits != current.history_total_commits ||
+                           next.history_count != current.history_count ||
+                           next.history_series_count != current.history_series_count ||
+                           (next.history_count > 0 && memcmp(next.history_points, current.history_points,
+                                                             (size_t)next.history_count * sizeof(ProjectHistoryPoint)) != 0));
     next.revision = current.revision + 1;
     next.tree_revision = tree_changed ? (current.tree_revision + 1) : current.tree_revision;
     next.source_revision = source_changed ? (current.source_revision + 1) : current.source_revision;
@@ -1595,6 +1604,7 @@ static void publish(void)
     next.git_revision = git_changed ? (current.git_revision + 1) : current.git_revision;
     next.diff_revision = diff_changed ? (current.diff_revision + 1) : current.diff_revision;
     next.decision_revision = decision_changed ? (current.decision_revision + 1) : current.decision_revision;
+    next.history_revision = history_changed ? (current.history_revision + 1) : current.history_revision;
     current = next;
     fastc_prof_end();
 }
@@ -1728,6 +1738,7 @@ static int open_project(const char *path, int initial)
     applied_git_sequence = 0;
     applied_diff_sequence = 0;
     applied_decision_sequence = 0;
+    applied_history_sequence = 0;
     last_git_stamp = compute_git_stamp(next.root);
     git_service_set_root(next.root);
     next.git_scanning = 1;
@@ -1768,6 +1779,7 @@ static void refresh(void)
     load_hue_rules();
     git_service_apply(&next, &applied_git_sequence);
     git_service_apply_diff(&next, &applied_diff_sequence);
+    git_service_apply_history(&next, &applied_history_sequence);
     decision_service_apply(&next, &decision_store, &applied_decision_sequence);
     if (*current.selected && !read_source(current.selected)) {
         next.length = 0;
@@ -1780,7 +1792,8 @@ static void refresh(void)
                          next.tree_names_used != current.tree_names_used ||
                          next.length != current.length ||
                          (next.tree_count > 0 && memcmp(next.tree, current.tree, (size_t)next.tree_count * sizeof(ProjectTreeNode)) != 0));
-    if (git_stamp != last_git_stamp || (current.git_available && files_changed)) {
+    int git_stamp_changed = (git_stamp != last_git_stamp);
+    if (git_stamp_changed || (current.git_available && files_changed)) {
         last_git_stamp = git_stamp;
         git_service_request_refresh();
         decision_service_request_refresh(decision_store.scope, decision_store.checkpoint);
@@ -1788,6 +1801,10 @@ static void refresh(void)
         if (current.git_available || git_stamp != 0) {
             git_service_request_diff(next.root, *current.diff_target ? current.diff_target : next.selected);
             next.diff_scanning = 1;
+            if (current.history_available && git_stamp_changed) {
+                git_service_request_history(next.root);
+                next.history_scanning = 1;
+            }
         }
     }
     /* Keep request diagnostics until the underlying view changes. */
@@ -1813,6 +1830,7 @@ const ProjectView *project_current(void)
     } else if (*current.root && (metric_worker_has_update() ||
                                  git_service_has_update(applied_git_sequence) ||
                                  git_service_has_diff_update(applied_diff_sequence) ||
+                                 git_service_has_history_update(applied_history_sequence) ||
                                  decision_service_has_update(applied_decision_sequence))) {
         next = current;
         apply_completed_metrics(&next);
@@ -1821,6 +1839,9 @@ const ProjectView *project_current(void)
         }
         if (git_service_has_diff_update(applied_diff_sequence)) {
             git_service_apply_diff(&next, &applied_diff_sequence);
+        }
+        if (git_service_has_history_update(applied_history_sequence)) {
+            git_service_apply_history(&next, &applied_history_sequence);
         }
         if (decision_service_has_update(applied_decision_sequence)) {
             decision_service_apply(&next, &decision_store, &applied_decision_sequence);
@@ -2087,6 +2108,17 @@ int project_request(const char *command)
     } else if (!strcmp(command, "diff-sync")) {
         git_service_sync_diff(3000);
         git_service_apply_diff(&next, &applied_diff_sequence);
+    } else if (!strcmp(command, "history")) {
+        if (*next.root) {
+            git_service_request_history(next.root);
+            next.history_scanning = 1;
+        }
+    } else if (!strcmp(command, "history-sync")) {
+        if (*next.root && !next.history_available && !next.history_scanning) {
+            git_service_request_history(next.root);
+        }
+        git_service_sync_history(5000);
+        git_service_apply_history(&next, &applied_history_sequence);
     } else if (!strncmp(command, "prefs ", 6)) {
         ProjectPreferences updated;
         if (!parse_preferences_command(command + 6, &updated))

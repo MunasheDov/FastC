@@ -312,6 +312,7 @@ int   jit_total_gens(void);
 
 /* ---- ui.c widget inspection (live layout queries for agents/tests) ---- */
 int   fastc_ui_duplicate_count(const App *a);
+void  fastc_invalidate_ui_cache(App *a);
 int   fastc_widget_count(const App *a);
 int   fastc_widget_at(const App *a, int idx, const char **name, const char **label,
                       mu_Rect *rect, mu_Rect *clip, U32 *flags);

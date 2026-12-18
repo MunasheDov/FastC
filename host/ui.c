@@ -908,6 +908,28 @@ void fastc_reset_ui(App *a) {
     }
 }
 
+/* Drop previous-frame UITree pointers (e.g. tooltip literals from a reloaded/unloaded
+ * aux plugin module) without wiping the app's undo history. */
+void fastc_invalidate_ui_cache(App *a) {
+    if (!a || !a->ui) return;
+    UIStorage *u = a->ui;
+    u->trees[0].count = u->trees[0].paint_count = 0;
+    u->trees[1].count = u->trees[1].paint_count = 0;
+    u->valid_previous = 0;
+    u->hover = 0;
+    u->active = 0;
+    u->tooltip_hover = 0;
+    u->tooltip_target = 0;
+    u->tooltip_visible = 0;
+    u->explicit_tooltip[0] = '\0';
+    u->active_tooltip[0] = '\0';
+    u->dropdown_open = 0;
+    u->dropdown_kbd = -1;
+    u->dropdown_scroll = 0;
+    u->dropdown_was_open = 0;
+    u->pointer_in_floating = 0;
+}
+
 void fastc_shutdown(App *a) {
     if (a->ui) free(a->ui->undo.data);
     free(a->ui);

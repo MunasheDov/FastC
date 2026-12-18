@@ -1179,6 +1179,482 @@ int git_service_sync_diff(int timeout_milliseconds) {
     return done;
 }
 
+/* ---- On-demand background commit-size history worker ---- */
+
+enum {
+    GIT_HISTORY_MAX_BYTES   = 8 * 1024 * 1024,
+    GIT_HISTORY_TIMEOUT_MS  = 5000,
+    GIT_HISTORY_BUCKET_CAP  = 64,
+};
+
+typedef struct {
+    unsigned long long sequence;
+    char root[1024];
+    int available;
+    int total_commits;
+    int point_count;
+    int series_count;
+    ProjectHistoryPoint points[PROJECT_HISTORY_MAX];
+    ProjectHistorySeries series[PROJECT_HISTORY_SERIES_MAX];
+} GitHistorySnapshot;
+
+typedef struct {
+    char name[48];
+    unsigned char is_dep;
+    long long current_lines;
+    unsigned max_lines;
+    unsigned samples[PROJECT_HISTORY_MAX];
+} HistoryBucket;
+
+static pthread_mutex_t git_history_mutex = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t  git_history_request_condition = PTHREAD_COND_INITIALIZER;
+static pthread_cond_t  git_history_done_condition = PTHREAD_COND_INITIALIZER;
+static pthread_t       git_history_thread;
+static int             git_history_started = 0;
+static int             git_history_stopping = 0;
+static int             git_history_scanning_active = 0;
+static unsigned long long requested_history_generation = 0;
+static unsigned long long completed_history_generation = 0;
+static char            requested_history_root[1024];
+static GitHistorySnapshot *published_history = NULL;
+
+static int is_standard_dep_dir(const char *seg, size_t len) {
+    static const char *const DEP_DIRS[] = {
+        "third_party", "vendor", "deps", "external", "extern", "submodules", "node_modules"
+    };
+    for (size_t i = 0; i < sizeof(DEP_DIRS) / sizeof(DEP_DIRS[0]); ++i) {
+        if (strlen(DEP_DIRS[i]) == len && strncasecmp(seg, DEP_DIRS[i], len) == 0)
+            return 1;
+    }
+    return 0;
+}
+
+static void classify_history_bucket(const char *relpath, char out_name[48], unsigned char *out_is_dep) {
+    const char *slash1 = strchr(relpath, '/');
+    if (!slash1) {
+        snprintf(out_name, 48, "(root)");
+        *out_is_dep = 0;
+        return;
+    }
+    size_t seg1_len = (size_t)(slash1 - relpath);
+    if (is_standard_dep_dir(relpath, seg1_len)) {
+        *out_is_dep = 1;
+        const char *rest = slash1 + 1;
+        const char *slash2 = strchr(rest, '/');
+        size_t total_len = slash2 ? (size_t)(slash2 - relpath) : strlen(relpath);
+        if (total_len >= 48) total_len = 47;
+        memcpy(out_name, relpath, total_len);
+        out_name[total_len] = '\0';
+        return;
+    }
+    *out_is_dep = 0;
+    size_t copy_len = seg1_len < 47 ? seg1_len : 47;
+    memcpy(out_name, relpath, copy_len);
+    out_name[copy_len] = '\0';
+}
+
+static int find_or_add_history_bucket(HistoryBucket *buckets, int *bucket_count,
+                                      const char *name, unsigned char is_dep) {
+    for (int i = 0; i < *bucket_count; ++i) {
+        if (buckets[i].is_dep == is_dep && strcmp(buckets[i].name, name) == 0)
+            return i;
+    }
+    if (*bucket_count < GIT_HISTORY_BUCKET_CAP - 2) {
+        int idx = (*bucket_count)++;
+        memset(&buckets[idx], 0, sizeof(buckets[idx]));
+        snprintf(buckets[idx].name, sizeof(buckets[idx].name), "%s", name);
+        buckets[idx].is_dep = is_dep;
+        return idx;
+    }
+    const char *fallback = is_dep ? "other deps" : "other";
+    for (int i = 0; i < *bucket_count; ++i) {
+        if (buckets[i].is_dep == is_dep && strcmp(buckets[i].name, fallback) == 0)
+            return i;
+    }
+    if (*bucket_count < GIT_HISTORY_BUCKET_CAP) {
+        int idx = (*bucket_count)++;
+        memset(&buckets[idx], 0, sizeof(buckets[idx]));
+        snprintf(buckets[idx].name, sizeof(buckets[idx].name), "%s", fallback);
+        buckets[idx].is_dep = is_dep;
+        return idx;
+    }
+    return *bucket_count - 1;
+}
+
+static void fetch_git_history(const char *root, GitHistorySnapshot *snap) {
+    fastc_prof_begin("git_history_fetch");
+    memset(snap, 0, sizeof(*snap));
+    snprintf(snap->root, sizeof snap->root, "%s", root ? root : "");
+    if (!root || !root[0]) {
+        fastc_prof_end();
+        return;
+    }
+
+    char *output = NULL;
+    size_t output_length = 0;
+    const char *prefix_args[] = {
+        "git", "--no-optional-locks", "-C", root,
+        "rev-parse", "--show-prefix", NULL
+    };
+    char prefix[512] = "";
+    if (run_git_command(prefix_args, &output, &output_length, 4096, 1000) != 0) {
+        free(output);
+        fastc_prof_end();
+        return;
+    }
+    if (output) {
+        while (output_length > 0 && (output[output_length - 1] == '\n' || output[output_length - 1] == '\r'))
+            output[--output_length] = '\0';
+        snprintf(prefix, sizeof prefix, "%s", output);
+        free(output);
+        output = NULL;
+    }
+    size_t prefix_len = strlen(prefix);
+
+    const char *log_args[] = {
+        "git", "--no-optional-locks", "-C", root,
+        "log", "--first-parent", "-m", "--reverse",
+        "--numstat", "-z", "--no-renames",
+        "--format=\x1e%h\t%ct\t%s\x1f", "--", ".", NULL
+    };
+    if (run_git_command(log_args, &output, &output_length,
+                        GIT_HISTORY_MAX_BYTES, GIT_HISTORY_TIMEOUT_MS) != 0 || !output) {
+        free(output);
+        fastc_prof_end();
+        return;
+    }
+
+    int total_commits = 0;
+    for (size_t i = 0; i < output_length; ++i) {
+        if (output[i] == '\x1e') total_commits++;
+    }
+    if (total_commits <= 0) {
+        free(output);
+        snap->available = 1;
+        fastc_prof_end();
+        return;
+    }
+
+    HistoryBucket *buckets = (HistoryBucket *)calloc(GIT_HISTORY_BUCKET_CAP, sizeof(HistoryBucket));
+    if (!buckets) {
+        free(output);
+        fastc_prof_end();
+        return;
+    }
+    int bucket_count = 0;
+    int target_points = total_commits <= PROJECT_HISTORY_MAX ? total_commits : PROJECT_HISTORY_MAX;
+
+    int commit_idx = -1;
+    int last_slot = -1;
+    size_t pos = 0;
+    while (pos < output_length) {
+        while (pos < output_length && output[pos] != '\x1e') pos++;
+        if (pos >= output_length) break;
+        pos++; /* skip \x1e */
+        commit_idx++;
+        int slot = (total_commits <= PROJECT_HISTORY_MAX)
+                   ? commit_idx
+                   : (int)(((unsigned long long)commit_idx * (unsigned long long)(target_points - 1)) /
+                           (unsigned long long)(total_commits - 1));
+        if (slot >= PROJECT_HISTORY_MAX) slot = PROJECT_HISTORY_MAX - 1;
+
+        size_t hdr_end = pos;
+        while (hdr_end < output_length && output[hdr_end] != '\x1f') hdr_end++;
+
+        char hash[12] = "";
+        char subj[64] = "";
+        unsigned ts = 0;
+        const char *hstart = output + pos;
+        size_t hlen = hdr_end - pos;
+        const char *t1 = (const char *)memchr(hstart, '\t', hlen);
+        if (t1) {
+            size_t hl = (size_t)(t1 - hstart);
+            if (hl >= sizeof(hash)) hl = sizeof(hash) - 1;
+            memcpy(hash, hstart, hl);
+            hash[hl] = '\0';
+            const char *t2 = (const char *)memchr(t1 + 1, '\t', (size_t)((hstart + hlen) - (t1 + 1)));
+            if (t2) {
+                ts = (unsigned)strtoul(t1 + 1, NULL, 10);
+                size_t raw_sl = (size_t)((hstart + hlen) - (t2 + 1));
+                int subj_trunc = raw_sl >= sizeof(subj);
+                size_t sl = subj_trunc ? (sizeof(subj) - 4) : raw_sl;
+                for (size_t k = 0; k < sl; ++k) {
+                    char ch = t2[1 + k];
+                    subj[k] = (ch == '\r' || ch == '\n' || ch == '\t') ? ' ' : ch;
+                }
+                if (subj_trunc) {
+                    while (sl > 0 && ((unsigned char)subj[sl - 1] & 0xc0) == 0x80) sl--;
+                    if (sl > 0 && ((unsigned char)subj[sl - 1] & 0x80) != 0) sl--;
+                    subj[sl++] = '\xe2';
+                    subj[sl++] = '\x80';
+                    subj[sl++] = '\xa6';
+                }
+                subj[sl] = '\0';
+            }
+        }
+        pos = (hdr_end < output_length) ? hdr_end + 1 : output_length;
+        while (pos < output_length && (output[pos] == '\0' || output[pos] == '\n' || output[pos] == '\r'))
+            pos++;
+
+        unsigned commit_added = 0;
+        unsigned commit_deleted = 0;
+        while (pos < output_length && output[pos] != '\x1e') {
+            while (pos < output_length && (output[pos] == '\n' || output[pos] == '\r' || output[pos] == '\0')) {
+                if (output[pos] == '\x1e') break;
+                pos++;
+            }
+            if (pos >= output_length || output[pos] == '\x1e') break;
+            size_t rec_start = pos;
+            while (pos < output_length && output[pos] != '\0' && output[pos] != '\x1e') pos++;
+            size_t rec_len = pos - rec_start;
+            if (pos < output_length && output[pos] == '\0') pos++;
+            if (rec_len == 0) continue;
+
+            const char *rec = output + rec_start;
+            const char *tab1 = (const char *)memchr(rec, '\t', rec_len);
+            if (!tab1) continue;
+            const char *tab2 = (const char *)memchr(tab1 + 1, '\t', rec_len - (size_t)(tab1 + 1 - rec));
+            if (!tab2) continue;
+            if (rec[0] == '-' || tab1[1] == '-') continue; /* binary file */
+
+            long long add_n = strtoll(rec, NULL, 10);
+            long long del_n = strtoll(tab1 + 1, NULL, 10);
+            if (add_n < 0) add_n = 0;
+            if (del_n < 0) del_n = 0;
+
+            const char *path = tab2 + 1;
+            size_t path_len = rec_len - (size_t)(path - rec);
+            if (path_len == 0) continue;
+            if (prefix_len > 0) {
+                if (path_len <= prefix_len || memcmp(path, prefix, prefix_len) != 0) continue;
+                path += prefix_len;
+                path_len -= prefix_len;
+            }
+            char rel[1024];
+            size_t cp = path_len < sizeof(rel) - 1 ? path_len : sizeof(rel) - 1;
+            memcpy(rel, path, cp);
+            rel[cp] = '\0';
+
+            char bname[48];
+            unsigned char is_dep = 0;
+            classify_history_bucket(rel, bname, &is_dep);
+            int bi = find_or_add_history_bucket(buckets, &bucket_count, bname, is_dep);
+            buckets[bi].current_lines += (add_n - del_n);
+
+            commit_added += (unsigned)(add_n > 100000000LL ? 100000000LL : add_n);
+            commit_deleted += (unsigned)(del_n > 100000000LL ? 100000000LL : del_n);
+        }
+
+        unsigned own_sum = 0;
+        unsigned dep_sum = 0;
+        for (int b = 0; b < bucket_count; ++b) {
+            unsigned v = buckets[b].current_lines > 0 ? (unsigned)buckets[b].current_lines : 0u;
+            buckets[b].samples[slot] = v;
+            if (v > buckets[b].max_lines) buckets[b].max_lines = v;
+            if (buckets[b].is_dep) dep_sum += v;
+            else own_sum += v;
+        }
+        ProjectHistoryPoint *pt = &snap->points[slot];
+        if (slot != last_slot) {
+            pt->added_lines = commit_added;
+            pt->deleted_lines = commit_deleted;
+        } else {
+            pt->added_lines += commit_added;
+            pt->deleted_lines += commit_deleted;
+        }
+        pt->timestamp = ts;
+        pt->own_lines = own_sum;
+        pt->dep_lines = dep_sum;
+        pt->total_lines = own_sum + dep_sum;
+        snprintf(pt->hash, sizeof(pt->hash), "%s", hash);
+        snprintf(pt->subject, sizeof(pt->subject), "%s", subj);
+        last_slot = slot;
+    }
+
+    int final_points = last_slot + 1;
+    if (final_points > PROJECT_HISTORY_MAX) final_points = PROJECT_HISTORY_MAX;
+
+    /* Order buckets by peak line count descending (iterative selection sort, N <= 64). */
+    int order[GIT_HISTORY_BUCKET_CAP];
+    for (int i = 0; i < bucket_count; ++i) order[i] = i;
+    for (int i = 0; i < bucket_count; ++i) {
+        int best = i;
+        for (int j = i + 1; j < bucket_count; ++j) {
+            if (buckets[order[j]].max_lines > buckets[order[best]].max_lines) best = j;
+        }
+        int tmp = order[i];
+        order[i] = order[best];
+        order[best] = tmp;
+    }
+
+    /* Emit up to PROJECT_HISTORY_SERIES_MAX series; fold any overflow into other / other deps. */
+    int keep = bucket_count <= PROJECT_HISTORY_SERIES_MAX ? bucket_count : (PROJECT_HISTORY_SERIES_MAX - 2);
+    int emitted = 0;
+    for (int i = 0; i < keep; ++i) {
+        const HistoryBucket *src = &buckets[order[i]];
+        if (src->max_lines == 0) continue;
+        ProjectHistorySeries *dst = &snap->series[emitted++];
+        snprintf(dst->name, sizeof(dst->name), "%s", src->name);
+        dst->is_dep = src->is_dep;
+        dst->max_lines = src->max_lines;
+        dst->current_lines = final_points > 0 ? src->samples[final_points - 1] : 0u;
+        for (int p = 0; p < final_points; ++p) dst->lines[p] = src->samples[p];
+    }
+    if (keep < bucket_count) {
+        for (int dep_flag = 0; dep_flag <= 1; ++dep_flag) {
+            int any = 0;
+            ProjectHistorySeries agg;
+            memset(&agg, 0, sizeof(agg));
+            snprintf(agg.name, sizeof(agg.name), "%s", dep_flag ? "other deps" : "other");
+            agg.is_dep = (unsigned char)dep_flag;
+            for (int i = keep; i < bucket_count; ++i) {
+                const HistoryBucket *src = &buckets[order[i]];
+                if (src->is_dep != dep_flag || src->max_lines == 0) continue;
+                any = 1;
+                for (int p = 0; p < final_points; ++p) {
+                    agg.lines[p] += src->samples[p];
+                    if (agg.lines[p] > agg.max_lines) agg.max_lines = agg.lines[p];
+                }
+            }
+            if (any && emitted < PROJECT_HISTORY_SERIES_MAX) {
+                agg.current_lines = final_points > 0 ? agg.lines[final_points - 1] : 0u;
+                snap->series[emitted++] = agg;
+            }
+        }
+    }
+
+    snap->available = 1;
+    snap->total_commits = total_commits;
+    snap->point_count = final_points;
+    snap->series_count = emitted;
+
+    free(buckets);
+    free(output);
+    fastc_prof_end();
+}
+
+static void *git_history_worker_main(void *argument) {
+    (void)argument;
+    fastc_prof_thread_name("GitHistWorker");
+    pthread_mutex_lock(&git_history_mutex);
+    for (;;) {
+        while (!git_history_stopping && completed_history_generation == requested_history_generation) {
+            pthread_cond_wait(&git_history_request_condition, &git_history_mutex);
+        }
+        if (git_history_stopping) break;
+
+        unsigned long long target_generation = requested_history_generation;
+        char root_copy[1024];
+        memcpy(root_copy, requested_history_root, sizeof root_copy);
+        git_history_scanning_active = 1;
+        pthread_mutex_unlock(&git_history_mutex);
+
+        GitHistorySnapshot *built = (GitHistorySnapshot *)calloc(1, sizeof(*built));
+        if (built && root_copy[0]) {
+            fetch_git_history(root_copy, built);
+        }
+
+        pthread_mutex_lock(&git_history_mutex);
+        unsigned long long next_seq = (published_history ? published_history->sequence : 0ULL) + 1ULL;
+        if (built && !strcmp(root_copy, requested_history_root)) {
+            built->sequence = next_seq;
+            free(published_history);
+            published_history = built;
+            built = NULL;
+        }
+        free(built);
+        completed_history_generation = target_generation;
+        if (completed_history_generation == requested_history_generation) {
+            git_history_scanning_active = 0;
+            pthread_cond_broadcast(&git_history_done_condition);
+        }
+    }
+    git_history_scanning_active = 0;
+    pthread_cond_broadcast(&git_history_done_condition);
+    pthread_mutex_unlock(&git_history_mutex);
+    fastc_prof_flush();
+    return NULL;
+}
+
+static void ensure_history_worker_started_locked(void) {
+    if (git_history_started) return;
+    git_history_stopping = 0;
+    if (pthread_create(&git_history_thread, NULL, git_history_worker_main, NULL) == 0) {
+        git_history_started = 1;
+    }
+}
+
+void git_service_request_history(const char *root) {
+    pthread_mutex_lock(&git_history_mutex);
+    ensure_history_worker_started_locked();
+    snprintf(requested_history_root, sizeof requested_history_root, "%s", root ? root : "");
+    requested_history_generation++;
+    git_history_scanning_active = requested_history_root[0] != '\0';
+    pthread_cond_signal(&git_history_request_condition);
+    pthread_mutex_unlock(&git_history_mutex);
+}
+
+int git_service_has_history_update(unsigned long long applied_history_sequence) {
+    pthread_mutex_lock(&git_history_mutex);
+    int updated = (published_history != NULL &&
+                   published_history->sequence != applied_history_sequence &&
+                   published_history->root[0] != '\0' &&
+                   !strcmp(published_history->root, requested_history_root));
+    pthread_mutex_unlock(&git_history_mutex);
+    return updated;
+}
+
+void git_service_apply_history(ProjectView *view, unsigned long long *applied_history_sequence) {
+    if (!view) return;
+    pthread_mutex_lock(&git_history_mutex);
+    view->history_scanning = git_history_scanning_active;
+    if (published_history && published_history->root[0] && !strcmp(published_history->root, view->root)) {
+        if (applied_history_sequence) *applied_history_sequence = published_history->sequence;
+        view->history_available = published_history->available;
+        view->history_total_commits = published_history->total_commits;
+        view->history_count = published_history->point_count;
+        view->history_series_count = published_history->series_count;
+        if (published_history->point_count > 0) {
+            memcpy(view->history_points, published_history->points,
+                   (size_t)published_history->point_count * sizeof(view->history_points[0]));
+        }
+        if (published_history->series_count > 0) {
+            memcpy(view->history_series, published_history->series,
+                   (size_t)published_history->series_count * sizeof(view->history_series[0]));
+        }
+    } else {
+        view->history_available = 0;
+        view->history_total_commits = 0;
+        view->history_count = 0;
+        view->history_series_count = 0;
+    }
+    pthread_mutex_unlock(&git_history_mutex);
+}
+
+int git_service_sync_history(int timeout_milliseconds) {
+    pthread_mutex_lock(&git_history_mutex);
+    if (!git_history_started) {
+        pthread_mutex_unlock(&git_history_mutex);
+        return 1;
+    }
+    struct timespec deadline;
+    clock_gettime(CLOCK_REALTIME, &deadline);
+    long long add_ns = (long long)timeout_milliseconds * 1000000LL;
+    deadline.tv_sec += add_ns / 1000000000LL;
+    deadline.tv_nsec += add_ns % 1000000000LL;
+    if (deadline.tv_nsec >= 1000000000LL) {
+        deadline.tv_sec += 1;
+        deadline.tv_nsec -= 1000000000LL;
+    }
+    while (!git_history_stopping && completed_history_generation < requested_history_generation) {
+        int rc = pthread_cond_timedwait(&git_history_done_condition, &git_history_mutex, &deadline);
+        if (rc == ETIMEDOUT) break;
+    }
+    int done = (completed_history_generation >= requested_history_generation);
+    pthread_mutex_unlock(&git_history_mutex);
+    return done;
+}
+
 void git_service_shutdown(void) {
     pthread_mutex_lock(&git_mutex);
     if (git_worker_started) {
@@ -1203,4 +1679,17 @@ void git_service_shutdown(void) {
     }
     memset(&published_diff, 0, sizeof published_diff);
     pthread_mutex_unlock(&git_diff_mutex);
+
+    pthread_mutex_lock(&git_history_mutex);
+    if (git_history_started) {
+        git_history_stopping = 1;
+        pthread_cond_broadcast(&git_history_request_condition);
+        pthread_mutex_unlock(&git_history_mutex);
+        pthread_join(git_history_thread, NULL);
+        pthread_mutex_lock(&git_history_mutex);
+        git_history_started = 0;
+    }
+    free(published_history);
+    published_history = NULL;
+    pthread_mutex_unlock(&git_history_mutex);
 }

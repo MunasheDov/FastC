@@ -763,6 +763,20 @@ int cmd_execute_line(char *cmd_line, FILE *reply, FrameInput *in_template, Input
                     v->git_modified_files,v->git_added_files,v->git_untracked_files,
                     v->git_conflict_files,v->git_author_count,v->git_max_diff_lines);
         }
+        else if (!strcmp(op,"history")) {
+            unsigned last_total = v->history_count > 0 ? v->history_points[v->history_count - 1].total_lines : 0;
+            unsigned last_own = v->history_count > 0 ? v->history_points[v->history_count - 1].own_lines : 0;
+            unsigned last_dep = v->history_count > 0 ? v->history_points[v->history_count - 1].dep_lines : 0;
+            fprintf(reply,"OK history_rev=%llu available=%d scanning=%d total_commits=%d points=%d series=%d total=%u own=%u dep=%u\n",
+                    v->history_revision,v->history_available,v->history_scanning,
+                    v->history_total_commits,v->history_count,v->history_series_count,
+                    last_total,last_own,last_dep);
+            for (int i = 0; i < v->history_series_count && i < PROJECT_HISTORY_SERIES_MAX; ++i) {
+                const ProjectHistorySeries *s = &v->history_series[i];
+                fprintf(reply,"SERIES %s dep=%u current=%u max=%u\n",
+                        s->name,(unsigned)s->is_dep,s->current_lines,s->max_lines);
+            }
+        }
         else if (!strcmp(op,"diff-status")) {
             fprintf(reply,"OK diff_rev=%llu scanning=%d truncated=%d bytes=%u target=%s\n",
                     v->diff_revision,v->diff_scanning,v->diff_truncated,v->diff_length,v->diff_target);
