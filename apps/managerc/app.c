@@ -374,19 +374,21 @@ void draw(App *app, AppState *st) {
     if (st->modal) mdd->flags |= UI_DISABLED;
     st->preview_metric = live_metric;
     int decisions_open = pane_find_view(st, VIEW_DECISIONS) >= 0;
+    DecisionDataSource top_dec;
+    decision_resolve_source(app, v, &top_dec);
     char inbox_label[32];
     StrBuf ib = sb_from_buf(inbox_label, sizeof(inbox_label));
     sb_cstr(&ib, "Inbox");
-    if (v->decision_pending_count > 0) {
+    if (top_dec.pending_count > 0) {
         sb_cstr(&ib, " (");
-        sb_u64(&ib, (U64)(U32)v->decision_pending_count);
+        sb_u64(&ib, (U64)(U32)top_dec.pending_count);
         sb_char(&ib, ')');
     }
     UIWidget *inbox_btn = ui_button(app, "decisions_toggle", "%s", inbox_label);
     ui_tooltip(app, inbox_btn,
-               "Toggle Agent Decision & Assumption Inbox (Ctrl+D)\n%d pending · %d redir · %d explain · %d locked",
-               v->decision_pending_count, v->decision_rejected_count,
-               v->decision_explain_count, v->decision_locked_count);
+               "Toggle Agent Decision & Assumption Inbox (Ctrl+D)\n%d pending \xc2\xb7 %d redir \xc2\xb7 %d explain \xc2\xb7 %d locked",
+               top_dec.pending_count, top_dec.rejected_count,
+               top_dec.explain_count, top_dec.locked_count);
     int toggle_inbox = action(app, inbox_btn, narrow_tb ? 72 : 84, decisions_open, st->modal);
     UIWidget *src_btn = ui_button(app,"source_toggle",
                                   narrow_tb ? (st->show_source ? "Src: On" : "Src")

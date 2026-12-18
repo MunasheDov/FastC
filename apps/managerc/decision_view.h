@@ -78,6 +78,19 @@ typedef struct {
 
 typedef struct {
     const ProjectView *view;
+    const ProjectDecision *items;
+    int count;
+    int total_found;
+    int pending_count;
+    int accepted_count;
+    int locked_count;
+    int rejected_count;
+    int explain_count;
+    int from_plugin;
+} DecisionDataSource;
+
+typedef struct {
+    const DecisionDataSource *source;
     int filtered[PROJECT_DECISIONS_MAX];
     int count;
     int first_card;
@@ -94,12 +107,71 @@ typedef struct {
     int active_pane;
 } DecisionDrawContext;
 
+static DecisionDataSource g_dec_source[PANE_MAX];
 static DecisionDrawContext g_dec_draw[PANE_MAX];
+static ProjectDecision g_dec_plugin_items[PROJECT_DECISIONS_MAX];
+static U64 g_dec_plugin_bytes;
+static S32 g_dec_plugin_meta[3];
+static U64 g_dec_plugin_meta_bytes;
 static int g_dec_colors_ready;
 static mu_Color g_dec_cat_accent[PROJECT_DECISION_CATEGORY_COUNT];
 static mu_Color g_dec_cat_pill_bg[PROJECT_DECISION_CATEGORY_COUNT];
 static mu_Color g_dec_cat_pill_fg[PROJECT_DECISION_CATEGORY_COUNT];
 static int g_dec_live_scope_sent = -1;
+
+static void decision_resolve_source(App *app, const ProjectView *view, DecisionDataSource *out) {
+    out->view = view;
+    out->items = view ? view->decisions : NULL;
+    out->count = view ? Clamp(0, view->decision_count, PROJECT_DECISIONS_MAX) : 0;
+    out->total_found = view ? view->decision_total_found : 0;
+    out->pending_count = view ? view->decision_pending_count : 0;
+    out->accepted_count = view ? view->decision_accepted_count : 0;
+    out->locked_count = view ? view->decision_locked_count : 0;
+    out->rejected_count = view ? view->decision_rejected_count : 0;
+    out->explain_count = view ? view->decision_explain_count : 0;
+    out->from_plugin = 0;
+
+    if (!app || !app->host || !app->host->plugin_query || !view) return;
+    g_dec_plugin_bytes = 0;
+    S32 ok = app->host->plugin_query("decision_scanner", "decisions",
+                                     g_dec_plugin_items, sizeof(g_dec_plugin_items),
+                                     &g_dec_plugin_bytes);
+    if (!ok) return;
+    int plugin_count = (int)(g_dec_plugin_bytes / sizeof(ProjectDecision));
+    plugin_count = Clamp(0, plugin_count, PROJECT_DECISIONS_MAX);
+    if (plugin_count == 0 && view->decision_count > 0 &&
+        view->decision_raw_diff_len == 0 &&
+        view->decision_raw_log_len == 0 &&
+        view->decision_raw_notes_len == 0) {
+        return;
+    }
+    out->items = g_dec_plugin_items;
+    out->count = plugin_count;
+    out->total_found = plugin_count;
+    g_dec_plugin_meta_bytes = 0;
+    if (app->host->plugin_query("decision_scanner", "meta",
+                                g_dec_plugin_meta, sizeof(g_dec_plugin_meta),
+                                &g_dec_plugin_meta_bytes) &&
+        g_dec_plugin_meta_bytes >= 2u * sizeof(S32)) {
+        out->total_found = Max(plugin_count, (int)g_dec_plugin_meta[1]);
+    }
+    int pending = 0, accepted = 0, locked = 0, rejected = 0, explain = 0;
+    for (int index = 0; index < plugin_count; ++index) {
+        switch (g_dec_plugin_items[index].status) {
+            case PROJECT_DECISION_ACCEPTED: accepted++; break;
+            case PROJECT_DECISION_LOCKED:   locked++; break;
+            case PROJECT_DECISION_REJECTED: rejected++; break;
+            case PROJECT_DECISION_EXPLAIN:  explain++; break;
+            default:                        pending++; break;
+        }
+    }
+    out->pending_count = pending;
+    out->accepted_count = accepted;
+    out->locked_count = locked;
+    out->rejected_count = rejected;
+    out->explain_count = explain;
+    out->from_plugin = 1;
+}
 
 static void decision_init_colors(void) {
     if (g_dec_colors_ready) return;
@@ -144,19 +216,19 @@ static void decision_send_triage(const ProjectAPI *api, U64 fingerprint,
     api->request(command);
 }
 
-static void decision_send_batch(const ProjectAPI *api, const ProjectView *view,
+static void decision_send_batch(const ProjectAPI *api, const DecisionDataSource *source,
                                 U64 mask, const char *action_name, const char *note) {
-    if (!api || !api->request || !view || !mask || !action_name) return;
+    if (!api || !api->request || !source || !source->items || !mask || !action_name) return;
     char command[2048];
     StrBuf buffer = sb_from_buf(command, sizeof(command));
     sb_cstr(&buffer, "decision-triage-batch ");
     sb_cstr(&buffer, action_name);
     sb_char(&buffer, ' ');
     int added = 0;
-    int total = Clamp(0, view->decision_count, PROJECT_DECISIONS_MAX);
+    int total = Clamp(0, source->count, PROJECT_DECISIONS_MAX);
     for (int index = 0; index < total; ++index) {
         if (!(mask & (1ULL << (U32)index))) continue;
-        U64 fp = view->decisions[index].fingerprint;
+        U64 fp = source->items[index].fingerprint;
         if (!fp) continue;
         if (added > 0) sb_char(&buffer, ',');
         decision_sb_hex64(&buffer, fp);
@@ -179,17 +251,17 @@ static void decision_send_scope(const ProjectAPI *api, int scope, int preview_on
     api->request(command);
 }
 
-static void decision_copy_redirects(App *app, AppState *state, const ProjectView *view) {
-    if (!view || !app || !app->host || !app->host->set_clipboard) return;
+static void decision_copy_redirects(App *app, AppState *state, const DecisionDataSource *source) {
+    if (!source || !source->items || !app || !app->host || !app->host->set_clipboard) return;
     static char prompt_buf[16384];
     StrBuf out = sb_from_buf(prompt_buf, sizeof(prompt_buf));
     sb_cstr(&out, "Please address these ManagerC redirects and questions:\n");
     int count = 0;
-    if (view->decision_rejected_count > 0) {
+    if (source->rejected_count > 0) {
         sb_cstr(&out, "\n## Redirects\n");
         int num = 0;
-        for (int index = 0; index < view->decision_count && index < PROJECT_DECISIONS_MAX; ++index) {
-            const ProjectDecision *item = &view->decisions[index];
+        for (int index = 0; index < source->count && index < PROJECT_DECISIONS_MAX; ++index) {
+            const ProjectDecision *item = &source->items[index];
             if (item->status != PROJECT_DECISION_REJECTED) continue;
             count++;
             num++;
@@ -214,11 +286,11 @@ static void decision_copy_redirects(App *app, AppState *state, const ProjectView
             sb_char(&out, '\n');
         }
     }
-    if (view->decision_explain_count > 0) {
+    if (source->explain_count > 0) {
         sb_cstr(&out, "\n## Explain\n");
         int num = 0;
-        for (int index = 0; index < view->decision_count && index < PROJECT_DECISIONS_MAX; ++index) {
-            const ProjectDecision *item = &view->decisions[index];
+        for (int index = 0; index < source->count && index < PROJECT_DECISIONS_MAX; ++index) {
+            const ProjectDecision *item = &source->items[index];
             if (item->status != PROJECT_DECISION_EXPLAIN) continue;
             count++;
             num++;
@@ -267,14 +339,14 @@ static int decision_matches_filter(const ProjectDecision *item, int filter_mode)
     }
 }
 
-static void decision_build_filtered(const ProjectView *view, int filter_mode,
+static void decision_build_filtered(const DecisionDataSource *source, int filter_mode,
                                     DecisionFilterResult *out) {
     out->count = 0;
     for (int cat = 0; cat < PROJECT_DECISION_CATEGORY_COUNT; ++cat) out->category_counts[cat] = 0;
-    if (!view) return;
-    int total = Clamp(0, view->decision_count, PROJECT_DECISIONS_MAX);
+    if (!source || !source->items) return;
+    int total = Clamp(0, source->count, PROJECT_DECISIONS_MAX);
     for (int index = 0; index < total; ++index) {
-        const ProjectDecision *item = &view->decisions[index];
+        const ProjectDecision *item = &source->items[index];
         if (item->category < PROJECT_DECISION_CATEGORY_COUNT) {
             out->category_counts[item->category]++;
         }
@@ -460,18 +532,19 @@ static int decision_pill_width(unsigned char cat) {
 
 static void decision_summary_draw(App *app, mu_Rect bounds, void *data) {
     decision_init_colors();
-    const ProjectView *view = (const ProjectView *)data;
-    if (!view || bounds.w <= 0 || bounds.h <= 0) return;
+    const DecisionDataSource *source = (const DecisionDataSource *)data;
+    const ProjectView *view = source ? source->view : NULL;
+    if (!source || !view || bounds.w <= 0 || bounds.h <= 0) return;
 
     app_rect(app, (F32)bounds.x, (F32)bounds.y, (F32)bounds.w, (F32)bounds.h, (mu_Color){19, 23, 30, 255});
     app_rect(app, (F32)bounds.x, (F32)(bounds.y + bounds.h - 1), (F32)bounds.w, 1.0f, SEAM_BG);
 
     /* Tufte stacked category proportion bar along the bottom 3px edge. */
-    int total = Clamp(0, view->decision_count, PROJECT_DECISIONS_MAX);
-    if (total > 0) {
+    int total = Clamp(0, source->count, PROJECT_DECISIONS_MAX);
+    if (total > 0 && source->items) {
         int cat_counts[PROJECT_DECISION_CATEGORY_COUNT] = {0};
         for (int index = 0; index < total; ++index) {
-            unsigned char cat = view->decisions[index].category;
+            unsigned char cat = source->items[index].category;
             if (cat < PROJECT_DECISION_CATEGORY_COUNT) cat_counts[cat]++;
         }
         F32 cursor_x = (F32)bounds.x;
@@ -489,26 +562,26 @@ static void decision_summary_draw(App *app, mu_Rect bounds, void *data) {
     if (view->decision_scanning) {
         sb_cstr(&lb, "Scanning diff\xe2\x80\xa6");
     } else {
-        sb_u64(&lb, (U64)(U32)view->decision_pending_count);
+        sb_u64(&lb, (U64)(U32)source->pending_count);
         sb_cstr(&lb, " pending");
-        if (view->decision_rejected_count > 0) {
+        if (source->rejected_count > 0) {
             sb_cstr(&lb, "  \xc2\xb7  ");
-            sb_u64(&lb, (U64)(U32)view->decision_rejected_count);
+            sb_u64(&lb, (U64)(U32)source->rejected_count);
             sb_cstr(&lb, " redir");
         }
-        if (view->decision_explain_count > 0) {
+        if (source->explain_count > 0) {
             sb_cstr(&lb, "  \xc2\xb7  ");
-            sb_u64(&lb, (U64)(U32)view->decision_explain_count);
+            sb_u64(&lb, (U64)(U32)source->explain_count);
             sb_cstr(&lb, " explain");
         }
-        if (view->decision_locked_count > 0) {
+        if (source->locked_count > 0) {
             sb_cstr(&lb, "  \xc2\xb7  ");
-            sb_u64(&lb, (U64)(U32)view->decision_locked_count);
+            sb_u64(&lb, (U64)(U32)source->locked_count);
             sb_cstr(&lb, " locked");
         }
-        if (view->decision_accepted_count > 0) {
+        if (source->accepted_count > 0) {
             sb_cstr(&lb, "  \xc2\xb7  ");
-            sb_u64(&lb, (U64)(U32)view->decision_accepted_count);
+            sb_u64(&lb, (U64)(U32)source->accepted_count);
             sb_cstr(&lb, " accepted");
         }
     }
@@ -531,7 +604,7 @@ static void decision_summary_draw(App *app, mu_Rect bounds, void *data) {
     int left_max_w = Max(40, bounds.w - (int)right_w - 28);
     mu_Rect left_clip = mu_rect(bounds.x + 10, bounds.y, left_max_w, bounds.h - 4);
     app_text(app, (F32)(bounds.x + 10), text_y, left_clip,
-             view->decision_pending_count > 0 ? LIGHT_FG : MUTED_FG, 0, "%s", left_text);
+             source->pending_count > 0 ? LIGHT_FG : MUTED_FG, 0, "%s", left_text);
     if (right_text[0] && bounds.w > (int)right_w + 130) {
         int rx = bounds.x + bounds.w - (int)right_w - 14;
         mu_Rect right_clip = mu_rect(rx - 2, bounds.y, (int)right_w + 10, bounds.h - 4);
@@ -543,17 +616,18 @@ static void decision_custom_draw(App *app, mu_Rect bounds, void *data) {
     prof_begin("decision_custom_draw");
     decision_init_colors();
     const DecisionDrawContext *ctx = (const DecisionDrawContext *)data;
-    if (!ctx || !ctx->view || bounds.w <= 0 || bounds.h <= 0) { prof_end(); return; }
+    const DecisionDataSource *source = ctx ? ctx->source : NULL;
+    const ProjectView *view = source ? source->view : NULL;
+    if (!ctx || !source || !view || bounds.w <= 0 || bounds.h <= 0) { prof_end(); return; }
 
-    const ProjectView *view = ctx->view;
     app_rect(app, (F32)bounds.x, (F32)bounds.y, (F32)bounds.w, (F32)bounds.h, SUNKEN_BG);
 
-    if (ctx->count <= 0) {
+    if (ctx->count <= 0 || !source->items) {
         const char *msg = "No decisions match this filter";
         if (view->decision_scanning) msg = "Scanning Git diffs for decisions\xe2\x80\xa6";
-        else if (!view->decision_head[0] && view->decision_count == 0) msg = "Open a Git repository or add .managerc_decisions";
-        else if (view->decision_count > 0 && view->decision_pending_count == 0) msg = "Inbox clear \xe2\x80\x94 all decisions triaged (switch filter to All)";
-        else if (view->decision_count == 0) msg = "No judgment calls detected in this scope (try Last 5 commits)";
+        else if (!view->decision_head[0] && source->count == 0) msg = "Open a Git repository or add .managerc_decisions";
+        else if (source->count > 0 && source->pending_count == 0) msg = "Inbox clear \xe2\x80\x94 all decisions triaged (switch filter to All)";
+        else if (source->count == 0) msg = "No judgment calls detected in this scope (try Last 5 commits)";
         app_text(app, (F32)(bounds.x + 14), (F32)(bounds.y + 16), bounds, MUTED_FG, 0, "%s", msg);
         prof_end();
         return;
@@ -573,7 +647,7 @@ static void decision_custom_draw(App *app, mu_Rect bounds, void *data) {
     /* Pass 1: card backgrounds, selection highlights, category stripes, pill frames, and buttons. */
     for (int row = first; row < last; ++row) {
         int item_index = ctx->filtered[row];
-        const ProjectDecision *item = &view->decisions[item_index];
+        const ProjectDecision *item = &source->items[item_index];
         int cy = bounds.y + (row - first) * DEC_CARD_H;
         if (cy >= bounds.y + bounds.h) break;
         int is_in_sel = (ctx->sel_mask & (1ULL << (U32)item_index)) != 0;
@@ -654,7 +728,7 @@ static void decision_custom_draw(App *app, mu_Rect bounds, void *data) {
     /* Pass 2: crisp text labels (pills, titles, path:line, detail/note, buttons). */
     for (int row = first; row < last; ++row) {
         int item_index = ctx->filtered[row];
-        const ProjectDecision *item = &view->decisions[item_index];
+        const ProjectDecision *item = &source->items[item_index];
         int cy = bounds.y + (row - first) * DEC_CARD_H;
         if (cy >= bounds.y + bounds.h) break;
         int is_focused = (row == ctx->selected_row);
@@ -786,13 +860,13 @@ static int decision_count_mask(U64 mask) {
     return count;
 }
 
-static U64 decision_visible_pending_mask(const ProjectView *view, const DecisionFilterResult *filtered) {
+static U64 decision_visible_pending_mask(const DecisionDataSource *source, const DecisionFilterResult *filtered) {
     U64 mask = 0;
-    if (!view || !filtered) return 0;
+    if (!source || !source->items || !filtered) return 0;
     for (int row = 0; row < filtered->count; ++row) {
         int item_index = filtered->indices[row];
-        if (item_index >= 0 && item_index < PROJECT_DECISIONS_MAX &&
-            view->decisions[item_index].status == PROJECT_DECISION_PENDING) {
+        if (item_index >= 0 && item_index < source->count &&
+            source->items[item_index].status == PROJECT_DECISION_PENDING) {
             mask |= (1ULL << (U32)item_index);
         }
     }
@@ -803,6 +877,10 @@ static PaneHeaderAction decision_view_pane(App *app, AppState *state, const Proj
                                            int pane_index, int pane_x, int pane_y,
                                            int width, int height, int hovered, int locked) {
     const ProjectView *view = api->view;
+    int draw_slot = Clamp(0, pane_index, PANE_MAX - 1);
+    DecisionDataSource *source = &g_dec_source[draw_slot];
+    decision_resolve_source(app, view, source);
+
     if (state->decision_copied_flash > 0) state->decision_copied_flash--;
     if (!state->decision_scope_synced && view->decision_revision > 0) {
         state->decision_scope_ui = Clamp(0, view->decision_scope, PROJECT_DECISION_SCOPE_COUNT - 1);
@@ -813,17 +891,17 @@ static PaneHeaderAction decision_view_pane(App *app, AppState *state, const Proj
     S32 live_scope = committed_scope;
     S32 live_filter = Clamp(0, state->decision_filter, DEC_FILTER_COUNT - 1);
 
-    /* Mask out any selection bits beyond current decision_count. */
-    int total_items = Clamp(0, view->decision_count, PROJECT_DECISIONS_MAX);
+    /* Mask out any selection bits beyond current source->count. */
+    int total_items = Clamp(0, source->count, PROJECT_DECISIONS_MAX);
     U64 valid_mask = total_items >= 64 ? ~0ULL : ((1ULL << (U32)total_items) - 1ULL);
     state->decision_sel_mask &= valid_mask;
 
     /* Pre-compute filtered list so header Accept All knows visible pending count. */
     DecisionFilterResult filtered;
-    decision_build_filtered(view, Clamp(0, state->decision_preview_filter, DEC_FILTER_COUNT - 1), &filtered);
-    U64 pending_vis_mask = decision_visible_pending_mask(view, &filtered);
+    decision_build_filtered(source, Clamp(0, state->decision_preview_filter, DEC_FILTER_COUNT - 1), &filtered);
+    U64 pending_vis_mask = decision_visible_pending_mask(source, &filtered);
     int pending_vis_count = decision_count_mask(pending_vis_mask);
-    int feedback_count = view->decision_rejected_count + view->decision_explain_count;
+    int feedback_count = source->rejected_count + source->explain_count;
 
     /* Responsive header layout budgeting. */
     int inline_splits = pane_show_inline_splits(width);
@@ -957,8 +1035,8 @@ static PaneHeaderAction decision_view_pane(App *app, AppState *state, const Proj
     }
 
     /* Rebuild filtered list if live preview filter changed during header draw. */
-    decision_build_filtered(view, state->decision_preview_filter, &filtered);
-    pending_vis_mask = decision_visible_pending_mask(view, &filtered);
+    decision_build_filtered(source, state->decision_preview_filter, &filtered);
+    pending_vis_mask = decision_visible_pending_mask(source, &filtered);
     pending_vis_count = decision_count_mask(pending_vis_mask);
 
     /* Handle live-preview & committed scope transitions + header actions cleanly. */
@@ -979,11 +1057,11 @@ static PaneHeaderAction decision_view_pane(App *app, AppState *state, const Proj
             decision_send_scope(api, new_committed, 1);
         }
         if (trigger_accept_all && pending_vis_mask) {
-            decision_send_batch(api, view, pending_vis_mask, "accept", "");
+            decision_send_batch(api, source, pending_vis_mask, "accept", "");
             state->decision_sel_mask &= ~pending_vis_mask;
             state->decision_editing = 0;
         }
-        if (trigger_copy) decision_copy_redirects(app, state, view);
+        if (trigger_copy) decision_copy_redirects(app, state, source);
         if (trigger_checkpoint && api->request) api->request("decision-checkpoint");
         if (trigger_refresh && api->request) api->request("decision-refresh");
     }
@@ -993,12 +1071,13 @@ static PaneHeaderAction decision_view_pane(App *app, AppState *state, const Proj
     UIWidget *summary = ui_column(app, key);
     style(summary, 0, DEC_SUMMARY_H, 0, PANEL_BG);
     summary->custom_draw = decision_summary_draw;
-    summary->draw_data = (void *)view;
-    ui_tooltip(app, summary, "Decisions found: %d (showing %d)\n%d pending · %d redirected · %d explain · %d locked · %d accepted",
-               view->decision_total_found, view->decision_count,
-               view->decision_pending_count, view->decision_rejected_count,
-               view->decision_explain_count, view->decision_locked_count,
-               view->decision_accepted_count);
+    summary->draw_data = (void *)source;
+    ui_tooltip(app, summary, "Decisions found: %d (showing %d)\n%d pending \xc2\xb7 %d redirected \xc2\xb7 %d explain \xc2\xb7 %d locked \xc2\xb7 %d accepted\nScanner: %s",
+               source->total_found, source->count,
+               source->pending_count, source->rejected_count,
+               source->explain_count, source->locked_count,
+               source->accepted_count,
+               source->from_plugin ? "decision_scanner plugin (live)" : "host fallback");
 
     /* 2b. Contextual bulk triage bar when 2+ cards are multi-selected. */
     int selected_count = decision_count_mask(state->decision_sel_mask);
@@ -1022,7 +1101,7 @@ static PaneHeaderAction decision_view_pane(App *app, AppState *state, const Proj
         UIWidget *b_acc = ui_button(app, key, "Accept");
         b_acc->tooltip = "Accept all selected cards (A)";
         if (action(app, b_acc, 62, 1, locked)) {
-            decision_send_batch(api, view, state->decision_sel_mask, "accept", "");
+            decision_send_batch(api, source, state->decision_sel_mask, "accept", "");
             state->decision_sel_mask = 0;
             state->decision_editing = 0;
         }
@@ -1031,7 +1110,7 @@ static PaneHeaderAction decision_view_pane(App *app, AppState *state, const Proj
         UIWidget *b_lck = ui_button(app, key, "Lock");
         b_lck->tooltip = "Lock all selected cards into .managerc_contracts (L)";
         if (action(app, b_lck, 50, 0, locked)) {
-            decision_send_batch(api, view, state->decision_sel_mask, "lock", "");
+            decision_send_batch(api, source, state->decision_sel_mask, "lock", "");
             state->decision_sel_mask = 0;
             state->decision_editing = 0;
         }
@@ -1040,7 +1119,7 @@ static PaneHeaderAction decision_view_pane(App *app, AppState *state, const Proj
         UIWidget *b_exp = ui_button(app, key, "Explain");
         b_exp->tooltip = "Ask the agent to explain all selected cards (E)";
         if (action(app, b_exp, 66, 0, locked)) {
-            decision_send_batch(api, view, state->decision_sel_mask, "explain", "");
+            decision_send_batch(api, source, state->decision_sel_mask, "explain", "");
             state->decision_sel_mask = 0;
             state->decision_editing = 0;
         }
@@ -1049,8 +1128,8 @@ static PaneHeaderAction decision_view_pane(App *app, AppState *state, const Proj
             pane_make_key(key, pane_index, "dec_bred");
             UIWidget *b_red = ui_button(app, key, "Redirect");
             b_red->tooltip = "Redirect all selected cards with one shared note (R)";
-            if (action(app, b_red, 70, 0, locked) && filtered.count > 0) {
-                const ProjectDecision *anchor_item = &view->decisions[filtered.indices[Clamp(0, state->decision_selected, filtered.count - 1)]];
+            if (action(app, b_red, 70, 0, locked) && filtered.count > 0 && source->items) {
+                const ProjectDecision *anchor_item = &source->items[filtered.indices[Clamp(0, state->decision_selected, filtered.count - 1)]];
                 decision_begin_edit_note(state, anchor_item, DEC_EDIT_REDIRECT);
             }
         }
@@ -1059,7 +1138,7 @@ static PaneHeaderAction decision_view_pane(App *app, AppState *state, const Proj
             UIWidget *b_rst = ui_button(app, key, "Reset");
             b_rst->tooltip = "Reset all selected cards back to Pending (U)";
             if (action(app, b_rst, 54, 0, locked)) {
-                decision_send_batch(api, view, state->decision_sel_mask, "reset", "");
+                decision_send_batch(api, source, state->decision_sel_mask, "reset", "");
                 state->decision_sel_mask = 0;
                 state->decision_editing = 0;
             }
@@ -1110,10 +1189,10 @@ static PaneHeaderAction decision_view_pane(App *app, AppState *state, const Proj
     if (over_body && mouse_x < pane_x + content_w && filtered.count > 0) {
         int rel_y = mouse_y - body_top;
         int candidate_row = first_card + rel_y / DEC_CARD_H;
-        if (candidate_row >= 0 && candidate_row < filtered.count) {
+        if (candidate_row >= 0 && candidate_row < filtered.count && source->items) {
             hovered_row = candidate_row;
             int card_y = body_top + (candidate_row - first_card) * DEC_CARD_H;
-            const ProjectDecision *item = &view->decisions[filtered.indices[candidate_row]];
+            const ProjectDecision *item = &source->items[filtered.indices[candidate_row]];
             int is_editing = (state->decision_editing && item->fingerprint == state->decision_edit_fp);
             DecisionCardButton buttons[7];
             int btn_count = decision_card_buttons(pane_x, card_y, content_w, item, is_editing, buttons);
@@ -1146,7 +1225,7 @@ static PaneHeaderAction decision_view_pane(App *app, AppState *state, const Proj
         } else if (pressed(app, KEY_ENTER)) {
             const char *verb = (state->decision_edit_mode == DEC_EDIT_EXPLAIN) ? "explain" : "reject";
             if (decision_count_mask(state->decision_sel_mask) >= 2) {
-                decision_send_batch(api, view, state->decision_sel_mask, verb, (const char *)state->decision_note);
+                decision_send_batch(api, source, state->decision_sel_mask, verb, (const char *)state->decision_note);
                 state->decision_sel_mask = 0;
             } else {
                 decision_send_triage(api, state->decision_edit_fp, verb, (const char *)state->decision_note);
@@ -1187,7 +1266,7 @@ static PaneHeaderAction decision_view_pane(App *app, AppState *state, const Proj
         }
 
         int sel_idx = filtered.indices[state->decision_selected];
-        const ProjectDecision *sel_item = &view->decisions[sel_idx];
+        const ProjectDecision *sel_item = &source->items[sel_idx];
         if (ctrl && key_went_down(&app->input, 'a')) {
             U64 all_vis = 0;
             for (int row = 0; row < filtered.count; ++row) {
@@ -1203,7 +1282,7 @@ static PaneHeaderAction decision_view_pane(App *app, AppState *state, const Proj
                 state->decision_sel_mask = 0;
             } else if (key_went_down(&app->input, 'a')) {
                 if (decision_count_mask(state->decision_sel_mask) >= 2) {
-                    decision_send_batch(api, view, state->decision_sel_mask, "accept", "");
+                    decision_send_batch(api, source, state->decision_sel_mask, "accept", "");
                     state->decision_sel_mask = 0;
                 } else {
                     decision_send_triage(api, sel_item->fingerprint, "accept", "");
@@ -1211,7 +1290,7 @@ static PaneHeaderAction decision_view_pane(App *app, AppState *state, const Proj
                 }
             } else if (key_went_down(&app->input, 'l')) {
                 if (decision_count_mask(state->decision_sel_mask) >= 2) {
-                    decision_send_batch(api, view, state->decision_sel_mask, "lock", "");
+                    decision_send_batch(api, source, state->decision_sel_mask, "lock", "");
                     state->decision_sel_mask = 0;
                 } else {
                     decision_send_triage(api, sel_item->fingerprint, "lock", sel_item->note);
@@ -1221,7 +1300,7 @@ static PaneHeaderAction decision_view_pane(App *app, AppState *state, const Proj
                 if (shift) {
                     decision_begin_edit_note(state, sel_item, DEC_EDIT_EXPLAIN);
                 } else if (decision_count_mask(state->decision_sel_mask) >= 2) {
-                    decision_send_batch(api, view, state->decision_sel_mask, "explain", "");
+                    decision_send_batch(api, source, state->decision_sel_mask, "explain", "");
                     state->decision_sel_mask = 0;
                 } else if (sel_item->status == PROJECT_DECISION_EXPLAIN) {
                     decision_begin_edit_note(state, sel_item, DEC_EDIT_EXPLAIN);
@@ -1233,7 +1312,7 @@ static PaneHeaderAction decision_view_pane(App *app, AppState *state, const Proj
                 decision_begin_edit_note(state, sel_item, DEC_EDIT_REDIRECT);
             } else if (key_went_down(&app->input, 'u')) {
                 if (decision_count_mask(state->decision_sel_mask) >= 2) {
-                    decision_send_batch(api, view, state->decision_sel_mask, "reset", "");
+                    decision_send_batch(api, source, state->decision_sel_mask, "reset", "");
                     state->decision_sel_mask = 0;
                 } else {
                     decision_send_triage(api, sel_item->fingerprint, "reset", "");
@@ -1245,9 +1324,8 @@ static PaneHeaderAction decision_view_pane(App *app, AppState *state, const Proj
         }
     }
 
-    int draw_slot = Clamp(0, pane_index, PANE_MAX - 1);
     g_dec_draw[draw_slot] = (DecisionDrawContext){
-        .view = view,
+        .source = source,
         .count = filtered.count,
         .first_card = first_card,
         .selected_row = state->decision_selected,
@@ -1288,8 +1366,8 @@ static PaneHeaderAction decision_view_pane(App *app, AppState *state, const Proj
     canvas->draw_data = &g_dec_draw[draw_slot];
     if (hovered_tooltip) {
         ui_tooltip(app, canvas, "%s", hovered_tooltip);
-    } else if (hovered_row >= 0 && hovered_row < filtered.count) {
-        const ProjectDecision *item = &view->decisions[filtered.indices[hovered_row]];
+    } else if (hovered_row >= 0 && hovered_row < filtered.count && source->items) {
+        const ProjectDecision *item = &source->items[filtered.indices[hovered_row]];
         if (item->note[0]) {
             ui_tooltip(app, canvas, "%s\n%s:%u\n%s\n%s: %s",
                        item->title, item->path, item->line, item->detail,
@@ -1304,11 +1382,11 @@ static PaneHeaderAction decision_view_pane(App *app, AppState *state, const Proj
     ui_end(app);
 
     /* Classic Windows Explorer list selection + inline card action buttons. */
-    if (hovered_row >= 0 && hovered_row < filtered.count &&
+    if (hovered_row >= 0 && hovered_row < filtered.count && source->items &&
         ui_signal(app, canvas).hovered &&
         mouse_button_went_down(&app->input, MOUSE_BUTTON_LEFT)) {
         int item_index = filtered.indices[hovered_row];
-        const ProjectDecision *item = &view->decisions[item_index];
+        const ProjectDecision *item = &source->items[item_index];
         int ctrl = key_is_held(&app->input, KEY_CTRL);
         int shift = key_is_held(&app->input, KEY_SHIFT);
 
@@ -1361,7 +1439,7 @@ static PaneHeaderAction decision_view_pane(App *app, AppState *state, const Proj
         } else if (hovered_action == DEC_ACT_SAVE_NOTE) {
             const char *verb = (state->decision_edit_mode == DEC_EDIT_EXPLAIN) ? "explain" : "reject";
             if (decision_count_mask(state->decision_sel_mask) >= 2) {
-                decision_send_batch(api, view, state->decision_sel_mask, verb, (const char *)state->decision_note);
+                decision_send_batch(api, source, state->decision_sel_mask, verb, (const char *)state->decision_note);
                 state->decision_sel_mask = 0;
             } else {
                 decision_send_triage(api, state->decision_edit_fp, verb, (const char *)state->decision_note);

@@ -243,8 +243,14 @@ static int sc_is_comment_line(const char *line, U64 len) {
     return 0;
 }
 
-static int sc_is_header_path(const char *path) {
-    return sc_ends_with(path, ".h") || sc_ends_with(path, ".hpp") || sc_ends_with(path, ".hh");
+static int sc_is_schema_path(const char *path) {
+    if (!path || !*path) return 0;
+    if (sc_strncmp(path, "include/", 8) == 0 && sc_ends_with(path, ".h")) return 1;
+    if (sc_ends_with(path, "app_state.h") || sc_ends_with(path, "guest_ipc.h") ||
+        sc_ends_with(path, "plugin_api.h") || sc_ends_with(path, "project_view.h")) {
+        return 1;
+    }
+    return 0;
 }
 
 static int sc_is_code_path(const char *path) {
@@ -446,11 +452,8 @@ static void flush_added_caps(ScanCollector *col, const ScanAddedCapSummary *caps
         sb_cstr(&t, caps->first_name);
         sb_cstr(&t, " = ");
         sb_cstr(&t, caps->first_value);
-        StrBuf k = sb_from_buf(key, sizeof key);
-        sb_cstr(&k, "cap_add_");
-        sb_cstr(&k, caps->first_name);
         collector_add(col, PROJECT_DECISION_CAP, PROJECT_DECISION_SEVERITY_MEDIUM,
-                      caps->path, caps->first_line ? caps->first_line : 1u, key,
+                      caps->path, caps->first_line ? caps->first_line : 1u, caps->first_name,
                       title, caps->first_line_text);
     } else {
         StrBuf t = sb_from_buf(title, sizeof title);
@@ -459,7 +462,7 @@ static void flush_added_caps(ScanCollector *col, const ScanAddedCapSummary *caps
         sb_cstr(&t, caps->first_name);
         sb_cstr(&t, ", ...)");
         collector_add(col, PROJECT_DECISION_CAP, PROJECT_DECISION_SEVERITY_MEDIUM,
-                      caps->path, caps->first_line ? caps->first_line : 1u, "cap_add_group",
+                      caps->path, caps->first_line ? caps->first_line : 1u, "caps_grouped",
                       title, caps->summary);
     }
 }
@@ -592,7 +595,7 @@ static void format_size(unsigned bytes, char *dst, U64 cap) {
     }
 }
 
-static void scan_notes_or_log(ScanCollector *col, const char *buf, U64 len, const char *source_path) {
+static void scan_notes_or_log(ScanCollector *col, const char *buf, U64 len, const char *source_path, int parse_pipe_notes) {
     if (!buf || len == 0) return;
     static const char *const prefixes[] = {
         "Decision:", "Assumption:", "Tradeoff:", "Workaround:", "Caveat:", "Constraint:"
@@ -602,19 +605,84 @@ static void scan_notes_or_log(ScanCollector *col, const char *buf, U64 len, cons
     while (pos < len) {
         U64 end = pos;
         while (end < len && buf[end] != '\n') end++;
-        char trimmed[200];
+        char trimmed[256];
         sc_trim_copy(buf + pos, end - pos, trimmed, sizeof trimmed);
-        if (trimmed[0]) {
-            for (int p = 0; p < 6; ++p) {
-                U64 plen = sc_strlen(prefixes[p]);
-                if (sc_strncmp(trimmed, prefixes[p], plen) == 0) {
-                    char key[64];
-                    StrBuf k = sb_from_buf(key, sizeof key);
-                    sb_cstr(&k, "note_");
-                    sb_u64(&k, sc_hash64(trimmed, sc_strlen(trimmed)));
-                    collector_add(col, PROJECT_DECISION_NOTE, PROJECT_DECISION_SEVERITY_INFO,
-                                  source_path, line_no, key, trimmed, trimmed);
-                    break;
+        if (trimmed[0] && trimmed[0] != '#') {
+            int handled = 0;
+            if (parse_pipe_notes) {
+                char *bars[4];
+                int bar_count = 0;
+                bars[bar_count++] = trimmed;
+                for (char *p = trimmed; *p && bar_count < 4; ++p) {
+                    if (*p == '|') {
+                        *p = '\0';
+                        bars[bar_count++] = p + 1;
+                    }
+                }
+                if (bar_count >= 2) {
+                    U8 category = PROJECT_DECISION_NOTE;
+                    char path[128];
+                    sc_copy(path, sizeof path, source_path);
+                    unsigned target_line = line_no;
+                    char title[96] = "";
+                    char detail[160] = "";
+                    int path_i = -1, title_i = 0, detail_i = 1;
+                    if (bar_count >= 3) {
+                        char first[32];
+                        sc_trim_copy(bars[0], sc_strlen(bars[0]), first, sizeof first);
+                        for (char *q = first; *q; ++q) *q = sc_lower(*q);
+                        if (!sc_strcmp(first, "cap")) category = PROJECT_DECISION_CAP;
+                        else if (!sc_strcmp(first, "fallback")) category = PROJECT_DECISION_FALLBACK;
+                        else if (!sc_strcmp(first, "footprint")) category = PROJECT_DECISION_FOOTPRINT;
+                        else if (!sc_strcmp(first, "schema")) category = PROJECT_DECISION_SCHEMA;
+                        else if (!sc_strcmp(first, "test")) category = PROJECT_DECISION_TEST;
+                        else if (!sc_strcmp(first, "dep") || !sc_strcmp(first, "lib")) category = PROJECT_DECISION_DEP;
+                        else if (!sc_strcmp(first, "note") || !sc_strcmp(first, "decision")) category = PROJECT_DECISION_NOTE;
+                        else { path_i = 0; title_i = 1; detail_i = 2; }
+                        if (path_i < 0) { path_i = 1; title_i = 2; detail_i = bar_count >= 4 ? 3 : -1; }
+                    }
+                    if (path_i >= 0) {
+                        char loc[128];
+                        sc_trim_copy(bars[path_i], sc_strlen(bars[path_i]), loc, sizeof loc);
+                        char *colon = 0;
+                        for (char *q = loc; *q; ++q) if (*q == ':') colon = q;
+                        if (colon && sc_is_digit(colon[1])) {
+                            *colon = '\0';
+                            unsigned v = 0;
+                            for (char *q = colon + 1; sc_is_digit(*q); ++q) v = v * 10u + (unsigned)(*q - '0');
+                            target_line = v;
+                        }
+                        if (loc[0]) sc_copy(path, sizeof path, loc);
+                    }
+                    sc_trim_copy(bars[title_i], sc_strlen(bars[title_i]), title, sizeof title);
+                    if (detail_i >= 0) sc_trim_copy(bars[detail_i], sc_strlen(bars[detail_i]), detail, sizeof detail);
+                    if (title[0]) {
+                        collector_add(col, category, PROJECT_DECISION_SEVERITY_MEDIUM,
+                                      path, target_line, title, title, detail);
+                        handled = 1;
+                    }
+                }
+            }
+            if (!handled) {
+                for (int p = 0; p < 6; ++p) {
+                    U64 plen = sc_strlen(prefixes[p]);
+                    if (sc_strncmp(trimmed, prefixes[p], plen) == 0) {
+                        const char *body = trimmed + plen;
+                        while (*body == ' ' || *body == '\t') body++;
+                        char title[96], key[80];
+                        StrBuf t = sb_from_buf(title, sizeof title);
+                        sb_cstr(&t, prefixes[p]);
+                        sb_char(&t, ' ');
+                        sb_cstr(&t, body);
+                        StrBuf k = sb_from_buf(key, sizeof key);
+                        sb_cstr(&k, "trailer_");
+                        sb_cstr(&k, prefixes[p]);
+                        sb_char(&k, '_');
+                        sb_cstr(&k, body);
+                        collector_add(col, PROJECT_DECISION_NOTE, PROJECT_DECISION_SEVERITY_MEDIUM,
+                                      source_path, line_no, key, title, body);
+                        break;
+                    }
                 }
             }
         }
@@ -753,7 +821,7 @@ static void scan_diff_buffer(ScanCollector *col, const char *diff, U64 diff_len)
                     removed_consts[removed_const_count].line = new_line;
                     removed_const_count++;
                 }
-                if (sc_is_header_path(current_path)) {
+                if (sc_is_schema_path(current_path)) {
                     schema.removed_lines++;
                     if (sc_strstr_n(content, clen, "struct") || sc_strstr_n(content, clen, "enum") ||
                         sc_strstr_n(content, clen, "typedef") || sc_strstr_n(content, clen, ";")) {
@@ -768,12 +836,8 @@ static void scan_diff_buffer(ScanCollector *col, const char *diff, U64 diff_len)
                 if (sc_is_test_path(current_path) &&
                     (sc_strstr_n(content, clen, "assert(") || sc_strstr_n(content, clen, "ASSERT") ||
                      sc_strstr_n(content, clen, "assert ") || sc_strstr_n(content, clen, "EXPECT_"))) {
-                    char key[64];
-                    StrBuf k = sb_from_buf(key, sizeof key);
-                    sb_cstr(&k, "test_rem_");
-                    sb_u64(&k, (U64)new_line);
                     collector_add(col, PROJECT_DECISION_TEST, PROJECT_DECISION_SEVERITY_HIGH,
-                                  current_path, new_line ? new_line : 1u, key,
+                                  current_path, new_line ? new_line : 1u, "removed_assert",
                                   "Assertion removed from test", trimmed);
                 }
             }
@@ -797,7 +861,7 @@ static void scan_diff_buffer(ScanCollector *col, const char *diff, U64 diff_len)
                 }
                 if (matched_old >= 0) {
                     if (sc_strcmp(removed_consts[matched_old].value, cval) != 0) {
-                        char title[96], detail[160], key[80];
+                        char title[96], detail[160];
                         StrBuf t = sb_from_buf(title, sizeof title);
                         sb_cstr(&t, "Limit changed: ");
                         sb_cstr(&t, cname);
@@ -805,11 +869,8 @@ static void scan_diff_buffer(ScanCollector *col, const char *diff, U64 diff_len)
                         sb_cstr(&d, removed_consts[matched_old].value);
                         sb_cstr(&d, " -> ");
                         sb_cstr(&d, cval);
-                        StrBuf k = sb_from_buf(key, sizeof key);
-                        sb_cstr(&k, "cap_chg_");
-                        sb_cstr(&k, cname);
                         collector_add(col, PROJECT_DECISION_CAP, PROJECT_DECISION_SEVERITY_HIGH,
-                                      current_path, cur_line, key, title, detail);
+                                      current_path, cur_line, cname, title, detail);
                     }
                 } else {
                     if (!added_caps.path[0]) {
@@ -837,7 +898,7 @@ static void scan_diff_buffer(ScanCollector *col, const char *diff, U64 diff_len)
             }
 
             /* 2. Schema / ABI header changes */
-            if (sc_is_header_path(current_path)) {
+            if (sc_is_schema_path(current_path)) {
                 schema.added_lines++;
                 if (sc_strstr_n(content, clen, "struct") || sc_strstr_n(content, clen, "enum") ||
                     sc_strstr_n(content, clen, "typedef") || sc_strstr_n(content, clen, "(*") ||
@@ -862,12 +923,8 @@ static void scan_diff_buffer(ScanCollector *col, const char *diff, U64 diff_len)
                 !sc_strstr_n(code_only, colen, "PATH_MAX") &&
                 !sc_strstr_n(code_only, colen, "sizeof") &&
                 (sc_strstr_n(code_only, colen, ">=") || sc_strstr_n(code_only, colen, ">"))) {
-                char key[64];
-                StrBuf k = sb_from_buf(key, sizeof key);
-                sb_cstr(&k, "fb_");
-                sb_u64(&k, (U64)cur_line);
                 collector_add(col, PROJECT_DECISION_FALLBACK, PROJECT_DECISION_SEVERITY_MEDIUM,
-                              current_path, cur_line, key,
+                              current_path, cur_line, "capacity_drop",
                               "Silent drop/truncation on capacity guard", trimmed);
             }
 
@@ -890,13 +947,8 @@ static void scan_diff_buffer(ScanCollector *col, const char *diff, U64 diff_len)
                     fp_key = "fp_nosan";
                 }
                 if (fp_title) {
-                    char key[64];
-                    StrBuf k = sb_from_buf(key, sizeof key);
-                    sb_cstr(&k, fp_key);
-                    sb_char(&k, '_');
-                    sb_u64(&k, (U64)cur_line);
                     collector_add(col, PROJECT_DECISION_FOOTPRINT, PROJECT_DECISION_SEVERITY_HIGH,
-                                  current_path, cur_line, key, fp_title, trimmed);
+                                  current_path, cur_line, fp_key, fp_title, trimmed);
                 }
             }
 
@@ -904,12 +956,8 @@ static void scan_diff_buffer(ScanCollector *col, const char *diff, U64 diff_len)
             if (sc_is_test_path(current_path) &&
                 (sc_strstr_n(code_only, colen, "skip(") || sc_strstr_n(code_only, colen, "pytest.skip") ||
                  sc_strstr_n(code_only, colen, "DISABLED_"))) {
-                char key[64];
-                StrBuf k = sb_from_buf(key, sizeof key);
-                sb_cstr(&k, "test_skip_");
-                sb_u64(&k, (U64)cur_line);
                 collector_add(col, PROJECT_DECISION_TEST, PROJECT_DECISION_SEVERITY_HIGH,
-                              current_path, cur_line, key, "Test skipped or disabled", trimmed);
+                              current_path, cur_line, "check_suppressed", "Test skipped or disabled", trimmed);
             }
         }
     }
@@ -963,8 +1011,8 @@ static void run_plugin_scan(AppState *state, const ProjectView *view) {
     }
 
     scan_diff_buffer(&g_collector, view->decision_raw_diff, (U64)view->decision_raw_diff_len);
-    scan_notes_or_log(&g_collector, view->decision_raw_log, (U64)view->decision_raw_log_len, "git-log");
-    scan_notes_or_log(&g_collector, view->decision_raw_notes, (U64)view->decision_raw_notes_len, ".managerc_notes");
+    scan_notes_or_log(&g_collector, view->decision_raw_log, (U64)view->decision_raw_log_len, "git-log", 0);
+    scan_notes_or_log(&g_collector, view->decision_raw_notes, (U64)view->decision_raw_notes_len, ".managerc_decisions", 1);
 
     /* Carry over Host-enriched details (e.g., README descriptions read from disk for DEP)
      * and merge any truncated tail items when raw diff exceeded 128 KiB. */
