@@ -25,6 +25,7 @@ enum {
     GMSG_AUX_UNLOAD   = 16, /* Host->Guest: int32 slot (1..FASTC_AUX_PLUGINS_LIMIT) */
     GMSG_PREVIEW_MODULE = 17, /* Host->Guest: PreviewModuleMsgHeader + schema, then module_send marker + fd */
     GMSG_PREVIEW_UNLOAD = 18, /* Host->Guest: unload active embedded preview applet */
+    GMSG_MEDIA_SHM      = 19, /* Host->Guest: O_RDONLY MediaView memfd via SCM_RIGHTS */
     GMSG_FRAME        = 64, /* Guest->Host: FrameWire (below) */
     GMSG_REPLY        = 65, /* Guest->Host: text reply */
     GMSG_STATUS       = 66, /* Guest->Host: status line (COMPILE_OK etc.) */

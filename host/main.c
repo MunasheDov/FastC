@@ -13,6 +13,7 @@
 #include "plugins.h"
 #include "recorder.h"
 #include "project_store.h"
+#include "media.h"
 
 /* The JIT and clang checker use project-relative include paths. Resolve
    caller-owned paths before switching to the executable's project root. */
@@ -436,7 +437,7 @@ static void host_run_event_loop(int launch, int mcp_stdio_on) {
             g_rt.sup.clang_dirty_redraw = 0;
             if (!g_rt.headless) g_rt.force_redraw = 1;
         }
-        if (host_supervisor_alive() && host_project_needs_redraw()) {
+        if (host_supervisor_alive() && (host_project_needs_redraw() || media_needs_redraw())) {
             g_rt.force_redraw = 1;
         }
         if (!g_rt.headless && recorder_is_active()) want_redraw = 1;
@@ -546,6 +547,7 @@ static int host_shutdown_and_restart(int launch, int mcp_stdio_on,
     os_mem_free(g_rt.guest.app_state);
     os_mem_free(g_rt.guest.state_schema);
     if (mcp_stdio_on) mcp_stdio_shutdown();
+    media_shutdown();
     recorder_shutdown();
     audio_shutdown();
     jit_host_shutdown_arenas();
@@ -653,6 +655,7 @@ int main(int argc, char **argv) {
     }
     jit_host_init_arenas();
     jit_host_init_host_api();
+    media_init(g_rt.headless);
     g_rt.start_time_ns = platform_now_ns();
 
     {

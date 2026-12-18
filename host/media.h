@@ -1,0 +1,44 @@
+#ifndef FASTC_HOST_MEDIA_H
+#define FASTC_HOST_MEDIA_H
+
+#include "media_view.h"
+
+/* Host-side arbitrary-size media library, playlist, crop store, and real-time audio engine.
+ * Shared cleanly between split-mode Host (host/guest.c) and standalone export (export/main.c). */
+
+int              media_init(int headless);
+void             media_shutdown(void);
+const MediaAPI  *media_api(void);
+const MediaView *media_view(void);
+int              media_shm_ro_fd(void);
+int              media_needs_redraw(void);
+
+/* Direct Host dispatchers (also invoked by GuestShared command drain in host/guest.c). */
+void media_set_app_name(const char *app_name);
+void media_set_dir(const char *dir_path);
+void media_rescan(void);
+void media_set_sort(u32 sort_col, b32 sort_desc);
+void media_set_filter(const char *query);
+void media_set_lib_window(u32 offset);
+void media_set_pl_window(u32 offset);
+void media_play_library_row(u32 filtered_idx);
+void media_play_playlist_row(u32 pl_idx);
+void media_set_paused(b32 paused);
+void media_stop(void);
+void media_seek(f32 pos_sec);
+void media_to_start(void);
+void media_to_end(void);
+void media_set_loop(u32 loop_mode);
+void media_set_shuffle(b32 shuffle);
+void media_set_volume(f32 volume, b32 muted);
+void media_undo_begin_group(void);
+void media_undo_end_group(void);
+void media_playlist_add_lib_row(u32 filtered_idx);
+void media_playlist_remove_row(u32 pl_idx);
+void media_playlist_move_row(u32 from_idx, u32 to_idx);
+void media_playlist_clear(void);
+void media_set_crop(f32 crop_start_sec, f32 crop_end_sec, b32 record_undo);
+void media_clear_crop(void);
+void media_sync_undo_cursor(i32 target_cursor);
+
+#endif /* FASTC_HOST_MEDIA_H */

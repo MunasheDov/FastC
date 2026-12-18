@@ -22,11 +22,22 @@
 #endif
 #include "modules.h"
 #include "plugins.h"
+#include "media.h"
 
 enum {
     PROJECT_COMMAND_QUEUE_MAX = 8,
     PROJECT_COMMAND_BUFFER_MAX = 16384,
+    MEDIA_CMD_QUEUE_MAX = 32,
 };
+
+typedef struct {
+    u32  op;
+    u32  a0;
+    u32  a1;
+    f32  f0;
+    f32  f1;
+    char str[MEDIA_PATH_MAX];
+} MediaWireCmd;
 
 /* The Guest writes staging before its IPC acknowledgement and cannot start
    another step until the Host sends it. The committed copy is never shared. */
@@ -40,8 +51,11 @@ typedef struct {
     char recorder_path[256];
     /* Host Control read-only snapshot (Host -> Guest) + queued action (Guest -> Host). */
     HostControlView host_control;
-    int host_ctrl_cmd; /* 0=none, 1=switch, 2=window, 3=overlay, 4=refresh, 5=clear_err, 6=prev_load, 7=prev_unload, 8=prev_reload */
+    int host_ctrl_cmd; /* 0=none, 1=switch, 2=window, 3=overlay, 4=refresh, 5=clear_err, 6=prev_load, 7=prev_unload, 8=prev_reload, 9=prev_restart, 10=restart */
     char host_ctrl_path[256];
+    /* MediaAPI FIFO command queue (Guest -> Host, drained after frame step). */
+    u32 media_cmd_count;
+    MediaWireCmd media_cmds[MEDIA_CMD_QUEUE_MAX];
     /* Sidecar to GMSG_STATE_BLOB / GMSG_RESTORE, never in the disk blob. */
     usize undo_bytes;
     _Alignas(16) unsigned char undo[GMSG_MAX_PAYLOAD];
@@ -128,6 +142,158 @@ static HostControlAPI guest_host_control = {
     .preview_restart = stage_ctrl_preview_restart,
     .preview_draw = preview_applet_draw,
 };
+
+enum {
+    MC_SET_APP_NAME = 1,
+    MC_SET_DIR = 2,
+    MC_RESCAN = 3,
+    MC_SET_SORT = 4,
+    MC_SET_FILTER = 5,
+    MC_SET_LIB_WIN = 6,
+    MC_SET_PL_WIN = 7,
+    MC_PLAY_LIB = 8,
+    MC_PLAY_PL = 9,
+    MC_SET_PAUSED = 10,
+    MC_STOP = 11,
+    MC_SEEK = 12,
+    MC_TO_START = 13,
+    MC_TO_END = 14,
+    MC_SET_LOOP = 15,
+    MC_SET_SHUFFLE = 16,
+    MC_SET_VOLUME = 17,
+    MC_UNDO_BEGIN = 18,
+    MC_UNDO_END = 19,
+    MC_PL_ADD_LIB = 20,
+    MC_PL_REMOVE = 21,
+    MC_PL_MOVE = 22,
+    MC_PL_CLEAR = 23,
+    MC_SET_CROP = 24,
+    MC_CLEAR_CROP = 25,
+    MC_SYNC_UNDO = 26,
+};
+
+static void stage_media_cmd(u32 op, u32 a0, u32 a1, f32 f0, f32 f1, const char *str) {
+    GuestShared *sh = (GuestShared *)g_rt.crash_report;
+    if (!sh || sh->media_cmd_count >= MEDIA_CMD_QUEUE_MAX) return;
+    MediaWireCmd *c = &sh->media_cmds[sh->media_cmd_count++];
+    MemoryZero(c, sizeof(*c));
+    c->op = op;
+    c->a0 = a0;
+    c->a1 = a1;
+    c->f0 = f0;
+    c->f1 = f1;
+    if (str && str[0]) s8_copy_z(s8_from_cstr(str), c->str, sizeof(c->str));
+}
+
+static void gmedia_set_app_name(const char *s)          { stage_media_cmd(MC_SET_APP_NAME, 0, 0, 0, 0, s); }
+static void gmedia_set_dir(const char *s)               { stage_media_cmd(MC_SET_DIR, 0, 0, 0, 0, s); }
+static void gmedia_rescan(void)                         { stage_media_cmd(MC_RESCAN, 0, 0, 0, 0, NULL); }
+static void gmedia_set_sort(u32 col, b32 desc)          { stage_media_cmd(MC_SET_SORT, col, (u32)desc, 0, 0, NULL); }
+static void gmedia_set_filter(const char *q)            { stage_media_cmd(MC_SET_FILTER, 0, 0, 0, 0, q); }
+static void gmedia_set_lib_window(u32 off)              { stage_media_cmd(MC_SET_LIB_WIN, off, 0, 0, 0, NULL); }
+static void gmedia_set_pl_window(u32 off)               { stage_media_cmd(MC_SET_PL_WIN, off, 0, 0, 0, NULL); }
+static void gmedia_play_lib(u32 idx)                    { stage_media_cmd(MC_PLAY_LIB, idx, 0, 0, 0, NULL); }
+static void gmedia_play_pl(u32 idx)                     { stage_media_cmd(MC_PLAY_PL, idx, 0, 0, 0, NULL); }
+static void gmedia_set_paused(b32 p)                    { stage_media_cmd(MC_SET_PAUSED, (u32)p, 0, 0, 0, NULL); }
+static void gmedia_stop(void)                           { stage_media_cmd(MC_STOP, 0, 0, 0, 0, NULL); }
+static void gmedia_seek(f32 sec)                        { stage_media_cmd(MC_SEEK, 0, 0, sec, 0, NULL); }
+static void gmedia_to_start(void)                       { stage_media_cmd(MC_TO_START, 0, 0, 0, 0, NULL); }
+static void gmedia_to_end(void)                         { stage_media_cmd(MC_TO_END, 0, 0, 0, 0, NULL); }
+static void gmedia_set_loop(u32 m)                      { stage_media_cmd(MC_SET_LOOP, m, 0, 0, 0, NULL); }
+static void gmedia_set_shuffle(b32 sh)                  { stage_media_cmd(MC_SET_SHUFFLE, (u32)sh, 0, 0, 0, NULL); }
+static void gmedia_set_volume(f32 v, b32 m)             { stage_media_cmd(MC_SET_VOLUME, (u32)m, 0, v, 0, NULL); }
+static void gmedia_undo_begin(void)                     { stage_media_cmd(MC_UNDO_BEGIN, 0, 0, 0, 0, NULL); }
+static void gmedia_undo_end(void)                       { stage_media_cmd(MC_UNDO_END, 0, 0, 0, 0, NULL); }
+static void gmedia_pl_add_lib(u32 idx)                  { stage_media_cmd(MC_PL_ADD_LIB, idx, 0, 0, 0, NULL); }
+static void gmedia_pl_remove(u32 idx)                   { stage_media_cmd(MC_PL_REMOVE, idx, 0, 0, 0, NULL); }
+static void gmedia_pl_move(u32 f, u32 t)                { stage_media_cmd(MC_PL_MOVE, f, t, 0, 0, NULL); }
+static void gmedia_pl_clear(void)                       { stage_media_cmd(MC_PL_CLEAR, 0, 0, 0, 0, NULL); }
+static void gmedia_set_crop(f32 cs, f32 ce, b32 u)      { stage_media_cmd(MC_SET_CROP, (u32)u, 0, cs, ce, NULL); }
+static void gmedia_clear_crop(void)                     { stage_media_cmd(MC_CLEAR_CROP, 0, 0, 0, 0, NULL); }
+static void gmedia_sync_undo(i32 cur)                   { stage_media_cmd(MC_SYNC_UNDO, (u32)cur, 0, 0, 0, NULL); }
+
+static MediaAPI guest_media = {
+    .view = NULL,
+    .set_app_name = gmedia_set_app_name,
+    .set_dir = gmedia_set_dir,
+    .rescan = gmedia_rescan,
+    .set_sort = gmedia_set_sort,
+    .set_filter = gmedia_set_filter,
+    .set_lib_window = gmedia_set_lib_window,
+    .set_pl_window = gmedia_set_pl_window,
+    .play_library_row = gmedia_play_lib,
+    .play_playlist_row = gmedia_play_pl,
+    .set_paused = gmedia_set_paused,
+    .stop = gmedia_stop,
+    .seek = gmedia_seek,
+    .to_start = gmedia_to_start,
+    .to_end = gmedia_to_end,
+    .set_loop = gmedia_set_loop,
+    .set_shuffle = gmedia_set_shuffle,
+    .set_volume = gmedia_set_volume,
+    .undo_begin_group = gmedia_undo_begin,
+    .undo_end_group = gmedia_undo_end,
+    .playlist_add_lib_row = gmedia_pl_add_lib,
+    .playlist_remove_row = gmedia_pl_remove,
+    .playlist_move_row = gmedia_pl_move,
+    .playlist_clear = gmedia_pl_clear,
+    .set_crop = gmedia_set_crop,
+    .clear_crop = gmedia_clear_crop,
+    .sync_undo_cursor = gmedia_sync_undo,
+};
+
+static MediaView *guest_media_map = NULL;
+static void install_media_shm(int ipc_fd) {
+    int fd = os_fd_recv(ipc_fd, 'M');
+    if (fd < 0) return;
+    if (guest_media_map) os_shm_unmap(guest_media_map, MEDIA_VIEW_MAP_BYTES);
+    guest_media_map = (MediaView *)os_shm_map(fd, MEDIA_VIEW_MAP_BYTES, 0);
+    os_fd_close(fd);
+    if (guest_media_map) {
+        guest_media.view = guest_media_map;
+        g_rt.host_api.media = &guest_media;
+    }
+}
+
+static void host_drain_media_cmds(const GuestShared *stage) {
+    if (!stage) return;
+    u32 n = stage->media_cmd_count;
+    if (n == 0u) return;
+    if (n > MEDIA_CMD_QUEUE_MAX) n = MEDIA_CMD_QUEUE_MAX;
+    for (u32 i = 0; i < n; ++i) {
+        MediaWireCmd c = stage->media_cmds[i];
+        c.str[sizeof(c.str) - 1] = '\0';
+        switch (c.op) {
+            case MC_SET_APP_NAME: media_set_app_name(c.str); break;
+            case MC_SET_DIR:      media_set_dir(c.str); break;
+            case MC_RESCAN:       media_rescan(); break;
+            case MC_SET_SORT:     media_set_sort(c.a0, (b32)c.a1); break;
+            case MC_SET_FILTER:   media_set_filter(c.str); break;
+            case MC_SET_LIB_WIN:  media_set_lib_window(c.a0); break;
+            case MC_SET_PL_WIN:   media_set_pl_window(c.a0); break;
+            case MC_PLAY_LIB:     media_play_library_row(c.a0); break;
+            case MC_PLAY_PL:      media_play_playlist_row(c.a0); break;
+            case MC_SET_PAUSED:   media_set_paused((b32)c.a0); break;
+            case MC_STOP:         media_stop(); break;
+            case MC_SEEK:         media_seek(c.f0); break;
+            case MC_TO_START:     media_to_start(); break;
+            case MC_TO_END:       media_to_end(); break;
+            case MC_SET_LOOP:     media_set_loop(c.a0); break;
+            case MC_SET_SHUFFLE:  media_set_shuffle((b32)c.a0); break;
+            case MC_SET_VOLUME:   media_set_volume(c.f0, (b32)c.a0); break;
+            case MC_UNDO_BEGIN:   media_undo_begin_group(); break;
+            case MC_UNDO_END:     media_undo_end_group(); break;
+            case MC_PL_ADD_LIB:   media_playlist_add_lib_row(c.a0); break;
+            case MC_PL_REMOVE:    media_playlist_remove_row(c.a0); break;
+            case MC_PL_MOVE:      media_playlist_move_row(c.a0, c.a1); break;
+            case MC_PL_CLEAR:     media_playlist_clear(); break;
+            case MC_SET_CROP:     media_set_crop(c.f0, c.f1, (b32)c.a0); break;
+            case MC_CLEAR_CROP:   media_clear_crop(); break;
+            case MC_SYNC_UNDO:    media_sync_undo_cursor((i32)c.a0); break;
+            default: break;
+        }
+    }
+}
 
 _Static_assert(offsetof(ProjectView, tree_count) == PROJECT_META_PAGE_BYTES,
                "ProjectView tree section must begin on a 4096-byte page boundary");
@@ -834,6 +1000,7 @@ static void guest_handle_step(int ipc_fd, FrameInput *cur, int *have_cur, b32 gu
         shared->clipboard_pending = 0;
         shared->recorder_cmd = 0;
         shared->host_ctrl_cmd = 0;
+        shared->media_cmd_count = 0;
     }
     fastc_prof_begin("guest_step");
 #ifdef USE_LIBTCC_JIT
@@ -1185,6 +1352,11 @@ int guest_run(int ipc_fd, int crash_fd, const char *app_dir) {
     }
     if (first_type == GMSG_PROJECT) {
         install_project_swap(schema, first_len);
+        os_mem_free(schema);
+        if (ipc_recv(ipc_fd, &first_type, &schema, &first_len) < 0) os_exit_immediate(2);
+    }
+    if (first_type == GMSG_MEDIA_SHM) {
+        install_media_shm(ipc_fd);
         os_mem_free(schema);
         if (ipc_recv(ipc_fd, &first_type, &schema, &first_len) < 0) os_exit_immediate(2);
     }
@@ -1673,6 +1845,11 @@ static int spawn_guest(void) {
         os_fd_close(fd);
         return -1;
     }
+    if (media_shm_ro_fd() >= 0) {
+        if (ipc_send_timeout(sv[0], GMSG_MEDIA_SHM, NULL, 0, 2000) == 0) {
+            os_fd_send(sv[0], media_shm_ro_fd(), 'M');
+        }
+    }
     int sent = send_candidate(sv[0], GMSG_MODULE, schema, (u32)(usize)cstr_len(schema), fd);
     os_mem_free(schema);
     if (sent < 0) {
@@ -1933,6 +2110,7 @@ int host_supervisor_step(const FrameInput *in, FrameOutput *out, int *crashed) {
             recorder_stop();
             g_rt.force_redraw = 1;
         }
+        host_drain_media_cmds(stage);
         int pending_ctrl_cmd = stage->host_ctrl_cmd;
         char pending_ctrl_path[256];
         pending_ctrl_path[0] = '\0';

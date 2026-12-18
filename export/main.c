@@ -22,9 +22,17 @@ extern int   backend_init(int headless, int win_w, int win_h);
 extern void  backend_shutdown(void);
 extern void  backend_pump_events(void);
 extern int   backend_event_fd(void);
+extern int   backend_has_vsync(void);
 extern void  backend_present(const DrawStream *ds, const FrameOutput *out, Vec2 mp, int win_w, int win_h);
 extern float backend_measure_text(i32 font_tag, float font_px, const char *text, i32 len);
 extern void  backend_set_clipboard(const char *text);
+
+/* Optional MediaAPI service (linked only when exporting media-enabled applets). */
+extern int             media_init(int headless) __attribute__((weak));
+extern void            media_shutdown(void) __attribute__((weak));
+extern const MediaAPI *media_api(void) __attribute__((weak));
+extern void            media_set_dir(const char *dir_path) __attribute__((weak));
+extern int             media_needs_redraw(void) __attribute__((weak));
 
 extern u32 app_api_version(void);
 extern u64 app_state_size(void);
@@ -45,10 +53,13 @@ double platform_now_sec(void) { return now_sec(); }
 u64 platform_now_ns(void) { return now_ns(); }
 
 int main(int argc, char **argv) {
-    int headless = 0, win_w = 1280, win_h = 800;
+    int headless = 0, win_w = 1280, win_h = 800, max_frames = 0;
+    const char *media_dir_arg = NULL;
     u64 start_ns = now_ns();
     for (int i = 1; i < argc; i++) {
         if (cstr_eq(argv[i], "--app") && i + 1 < argc) g_app_dir = argv[++i];
+        else if (cstr_eq(argv[i], "--dir") && i + 1 < argc) media_dir_arg = argv[++i];
+        else if (cstr_eq(argv[i], "--frames") && i + 1 < argc) max_frames = (int)cstr_parse_i64_prefix(argv[++i], NULL);
         else if (cstr_eq(argv[i], "--headless")) headless = 1;
         else if (cstr_eq(argv[i], "--size") && i + 1 < argc) {
             const char *s = argv[++i];
@@ -60,7 +71,7 @@ int main(int argc, char **argv) {
                 win_h = (int)ph;
             }
         } else if (cstr_eq(argv[i], "--help") || cstr_eq(argv[i], "--usage")) {
-            os_stdout_fmt("usage: %s [--app <dir>] [--size WxH] [--headless]\n", argv[0]);
+            os_stdout_fmt("usage: %s [--dir <music_dir>] [--size WxH] [--headless] [--frames N]\n", argv[0]);
             return 0;
         }
     }
@@ -81,6 +92,10 @@ int main(int argc, char **argv) {
     host.audio_tone = host_audio_tone;
     host.audio_stats = host_audio_stats;
     audio_init();
+    if (media_init && media_api) {
+        media_init(headless);
+        host.media = media_api();
+    }
 
     u64 state_sz = app_state_size();
     void *state = os_mem_calloc(1, (usize)state_sz);
@@ -108,8 +123,10 @@ int main(int argc, char **argv) {
     os_install_quit_signals(&g_running);
 
     app_init(state, ds, &host);
+    if (media_dir_arg && media_set_dir) media_set_dir(media_dir_arg);
 
     double prev_t = now_sec();
+    int frames_run = 0;
 
     while (g_running) {
         double t0 = now_sec();
@@ -134,9 +151,13 @@ int main(int argc, char **argv) {
             backend_present(ds, &out, mp, win_w, win_h);
         }
         input_commit_frame(&in);
+        frames_run++;
+        if (max_frames > 0 && frames_run >= max_frames) break;
 
+        int vsync_paced = out.did_draw && backend_has_vsync();
+        if (media_needs_redraw && media_needs_redraw()) g_rt.force_redraw = 1;
         double elapsed = now_sec() - t0;
-        if (elapsed < 0.016) {
+        if (!vsync_paced && elapsed < 0.016) {
             int wait_ms = (int)((0.016 - elapsed) * 1000.0);
             if (wait_ms > 0) {
                 i32 bfd = (i32)backend_event_fd();
@@ -146,6 +167,7 @@ int main(int argc, char **argv) {
     }
 
     app_shutdown(state);
+    if (media_shutdown) media_shutdown();
     draw_stream_free(ds);
     os_mem_free(state);
     backend_shutdown();

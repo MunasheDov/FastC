@@ -1,0 +1,160 @@
+#ifndef FASTC_MEDIA_VIEW_H
+#define FASTC_MEDIA_VIEW_H
+
+#include "base.h"
+
+/*
+ * Cross-platform arbitrary-size Media Library + Playlist + Crop + Real-Time Audio API.
+ * Zero libc headers — flat POD viewport struct (~96 KiB) mapped read-only in split Guest
+ * or shared directly in standalone exports.
+ *
+ * Host dynamically grows the full track catalog, sorted/filtered index, playlist, shuffle
+ * bag, crop database, and undo history with NO fixed limits (supports 100,000+ files).
+ * The UI renders O(visible_rows) via windowed viewports (`lib_rows`, `pl_rows`).
+ */
+
+enum {
+    MEDIA_WINDOW_ROWS = 128,
+    MEDIA_NAME_MAX    = 192,
+    MEDIA_PATH_MAX    = 384,
+    MEDIA_QUERY_MAX   = 128,
+    MEDIA_VIEW_MAP_BYTES = 256 * 1024,
+};
+
+typedef enum {
+    MEDIA_FMT_UNKNOWN = 0,
+    MEDIA_FMT_WAV     = 1,
+    MEDIA_FMT_MP3     = 2,
+    MEDIA_FMT_FLAC    = 3,
+    MEDIA_FMT_OGG     = 4,
+    MEDIA_FMT_PCM     = 5,
+} MediaFormat;
+
+typedef enum {
+    MEDIA_SORT_NAME     = 0,
+    MEDIA_SORT_LENGTH   = 1,
+    MEDIA_SORT_CREATED  = 2,
+    MEDIA_SORT_MODIFIED = 3,
+} MediaSortCol;
+
+typedef enum {
+    MEDIA_LOOP_OFF = 0,
+    MEDIA_LOOP_ALL = 1,
+    MEDIA_LOOP_ONE = 2,
+} MediaLoopMode;
+
+typedef enum {
+    MEDIA_SOURCE_NONE     = 0,
+    MEDIA_SOURCE_LIBRARY  = 1,
+    MEDIA_SOURCE_PLAYLIST = 2,
+} MediaPlaySource;
+
+typedef struct {
+    u32  track_id;                /* stable index into Host's full track table */
+    u32  playlist_pos;            /* index in playlist (for pl_rows), else 0 */
+    char name[MEDIA_NAME_MAX];    /* UTF-8 display filename (CJK & Cyrillic safe) */
+    char relpath[MEDIA_PATH_MAX]; /* relative path under music_dir */
+    f32  duration_sec;            /* full file duration */
+    f32  crop_start_sec;          /* user non-destructive start trim (>= 0) */
+    f32  crop_end_sec;            /* user non-destructive end trim (<= 0 = full end) */
+    i64  created_sec;             /* file creation/birth Unix timestamp */
+    i64  modified_sec;            /* file modification Unix timestamp */
+    u64  file_size;
+    u64  content_hash;            /* fast content hash for rename resilience */
+    u8   format;                  /* MediaFormat */
+    u8   in_playlist;             /* 1 if currently present in playlist */
+    u8   is_playing;              /* 1 if this exact row/track is the active playback item */
+    u8   has_crop;                /* 1 if non-destructive crop is active on this track */
+    u8   pad[4];
+} MediaRow;
+
+typedef struct {
+    u32  revision;
+    u32  scan_revision;
+    u32  scan_busy;
+    char music_dir[MEDIA_PATH_MAX];
+    char error_text[256];
+
+    /* Library stats & windowed viewport (arbitrary total size, O(1) UI render). */
+    u32  total_tracks;
+    u32  filtered_tracks;
+    f64  library_total_sec;
+    u32  sort_col;
+    b32  sort_desc;
+    char filter_query[MEDIA_QUERY_MAX];
+    u32  lib_offset;
+    u32  lib_count;
+
+    /* Playlist stats & windowed viewport (arbitrary size, persisted across restarts). */
+    u32  playlist_count;
+    f64  playlist_total_sec; /* sum of effective (cropped) durations */
+    u32  pl_offset;
+    u32  pl_count;
+    i32  playlist_playing_idx; /* -1 if not playing from playlist */
+    u32  crop_count;
+
+    /* Live streaming playback state (updated at ~10ms audio chunk cadence). */
+    u32  play_source;      /* MediaPlaySource */
+    b32  has_track;
+    b32  playing;
+    b32  paused;
+    b32  muted;
+    u32  loop_mode;        /* MediaLoopMode */
+    b32  shuffle;
+    f32  volume;           /* 0.0 .. 1.0 */
+    f32  position_sec;     /* current playback position in full file */
+    f32  duration_sec;     /* full file duration */
+    f32  crop_start_sec;   /* active start trim */
+    f32  crop_end_sec;     /* active end trim (<= 0 = full duration) */
+    u64  track_hash;
+    char track_relpath[MEDIA_PATH_MAX];
+    char track_name[MEDIA_NAME_MAX];
+
+    /* Unified Undo/Redo cursor synced with AppState.media_undo_cursor. */
+    i32  undo_cursor;
+    i32  undo_max;
+
+    MediaRow lib_rows[MEDIA_WINDOW_ROWS];
+    MediaRow pl_rows[MEDIA_WINDOW_ROWS];
+} MediaView;
+
+typedef struct {
+    const MediaView *view;
+    /* Library directory, sorting, filtering, and viewport scrolling. */
+    void (*set_app_name)(const char *app_name);
+    void (*set_dir)(const char *dir_path);
+    void (*rescan)(void);
+    void (*set_sort)(u32 sort_col, b32 sort_desc);
+    void (*set_filter)(const char *query);
+    void (*set_lib_window)(u32 offset);
+    void (*set_pl_window)(u32 offset);
+
+    /* Playback & transport (low-latency, immediate flush). */
+    void (*play_library_row)(u32 filtered_idx);
+    void (*play_playlist_row)(u32 pl_idx);
+    void (*set_paused)(b32 paused);
+    void (*stop)(void);
+    void (*seek)(f32 pos_sec);
+    void (*to_start)(void);
+    void (*to_end)(void);
+    void (*set_loop)(u32 loop_mode);
+    void (*set_shuffle)(b32 shuffle);
+    void (*set_volume)(f32 volume, b32 muted);
+
+    /* Playlist editing (arbitrary size, grouped undo strokes, persisted automatically). */
+    void (*undo_begin_group)(void);
+    void (*undo_end_group)(void);
+    void (*playlist_add_lib_row)(u32 filtered_idx);
+    void (*playlist_remove_row)(u32 pl_idx);
+    void (*playlist_move_row)(u32 from_idx, u32 to_idx);
+    void (*playlist_clear)(void);
+
+    /* Non-destructive crop editing (persisted by name + content hash). */
+    void (*set_crop)(f32 crop_start_sec, f32 crop_end_sec, b32 record_undo);
+    void (*clear_crop)(void);
+
+    /* Sync Host dynamic undo stack to AppState's unified Ctrl+Z / Ctrl+Y cursor. */
+    void (*sync_undo_cursor)(i32 target_cursor);
+} MediaAPI;
+
+#endif /* FASTC_MEDIA_VIEW_H */

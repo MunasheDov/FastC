@@ -17,6 +17,7 @@ UNRAVEL_LIB  := build/libunravel.a
 
 KERNEL_CFLAGS := -O2 -fsanitize=array-bounds,object-size -fsanitize-trap=array-bounds,object-size -Wall -Wextra -Werror=format -MMD -MP
 KERNEL_OBJS   := build/text_ops.o build/treemap_ops.o
+CODEC_OBJ     := build/audio_codecs.o
 
 BACKEND_SRC  ?= host/backend_x11_gl.c
 HOST_INC     := -Ithird_party -Ithird_party/unravel -Ithird_party/stb -Iinclude -Ihost -I$(HOME)/.local/include $(FT_CFLAGS)
@@ -24,7 +25,7 @@ BASE_CFLAGS  := -O0 -Wall -Wextra -Werror=format -MMD -MP $(HOST_INC)
 FASTC_CFLAGS := $(BASE_CFLAGS) -DUSE_LIBTCC_JIT -DFASTC_TCC_DIR='"$(HOME)/.local/lib/tcc"'
 
 FASTC_SRCS := host/main.c host/os_linux.c host/scratch.c host/input.c host/jit_host.c host/cmd_core.c host/probes.c \
-              host/audio.c host/recorder.c host/guest.c host/fault_report.c host/handoff.c \
+              host/audio.c host/media.c host/recorder.c host/guest.c host/fault_report.c host/handoff.c \
               host/stdio_transport.c host/ui.c host/prof.c $(BACKEND_SRC) host/modules.c \
               host/plugins.c host/launcher.c host/project.c host/config_ini.c host/project_store.c \
               host/git.c host/decisions.c host/lanes.c
@@ -34,6 +35,7 @@ FASTC_OBJS := $(patsubst %.c,build/.obj/fastc/%.o,$(FASTC_SRCS))
 EXPORT_CFLAGS    := -O2 -DFASTC_STANDALONE -ffunction-sections -fdata-sections -Wall -Wextra -Werror=format -MMD -MP $(HOST_INC)
 EXPORT_HOST_SRCS := host/os_linux.c host/input.c host/ui.c host/audio.c $(BACKEND_SRC)
 EXPORT_HOST_OBJS := $(patsubst %.c,build/.obj/export_host/%.o,$(EXPORT_HOST_SRCS))
+EXPORT_MEDIA_OBJS := $(if $(filter musicplayer,$(APP))$(EXPORT_MEDIA),build/.obj/export_host/host/media.o $(CODEC_OBJ),)
 
 # Build Unravel once quietly into a static library so host rebuilds are sub-second & warning-clean
 build/unravel/%.o: third_party/unravel/%.c
@@ -50,6 +52,10 @@ build/text_ops.o: host/text_ops.c
 build/treemap_ops.o: host/treemap_ops.c
 	@mkdir -p build
 	$(CC) $(KERNEL_CFLAGS) -Iinclude -c $< -o $@
+
+$(CODEC_OBJ): third_party/audio/codecs_impl.c
+	@mkdir -p build
+	$(CC) -O2 -w -ffunction-sections -fdata-sections -Iinclude -Ithird_party/audio -c $< -o $@
 
 build/.obj/fastc/%.o: %.c
 	@mkdir -p $(dir $@)
@@ -68,9 +74,9 @@ build/.obj/opt/%.o: %.c
 	$(CC) -O2 -Wall -Wextra -Werror=format -MMD -MP $(HOST_INC) -c $< -o $@
 
 # Single binary: host (`bin/fastc --app ...`), control client (`bin/fastc ctl ...`)
-bin/fastc: $(FASTC_OBJS) $(KERNEL_OBJS) $(UNRAVEL_LIB)
+bin/fastc: $(FASTC_OBJS) $(KERNEL_OBJS) $(CODEC_OBJ) $(UNRAVEL_LIB)
 	@mkdir -p bin
-	$(CC) -rdynamic -o $@ $(FASTC_OBJS) $(KERNEL_OBJS) -Wl,--no-as-needed -latomic $(UNRAVEL_LIB) $(HOME)/.local/lib/libtcc.a $(LIBS) -ldl -lasound
+	$(CC) -rdynamic -o $@ $(FASTC_OBJS) $(KERNEL_OBJS) $(CODEC_OBJ) -Wl,--no-as-needed -latomic $(UNRAVEL_LIB) $(HOME)/.local/lib/libtcc.a $(LIBS) -ldl -lasound
 
 fastc: bin/fastc
 
@@ -175,7 +181,7 @@ build/.obj/export/$(APP)/app.o: apps/$(APP)/app.c
 	@mkdir -p $(dir $@)
 	$(CC) $(EXPORT_CFLAGS) -Iapps/$(APP) -c $< -o $@
 
-bin/$(APP)-standalone: build/.obj/export/$(APP)/main.o build/.obj/export/$(APP)/guest_adapter.o build/.obj/export/$(APP)/app.o $(EXPORT_HOST_OBJS) $(KERNEL_OBJS)
+bin/$(APP)-standalone: build/.obj/export/$(APP)/main.o build/.obj/export/$(APP)/guest_adapter.o build/.obj/export/$(APP)/app.o $(EXPORT_HOST_OBJS) $(EXPORT_MEDIA_OBJS) $(KERNEL_OBJS)
 	@mkdir -p bin
 	$(CC) -Wl,--gc-sections -s -o $@ $^ $(LIBS) -ldl -lasound
 
@@ -193,6 +199,12 @@ run-demo: bin/fastc
 
 run-tetris: bin/fastc
 	./bin/fastc --app apps/tetris
+
+run-musicplayer: bin/fastc
+	./bin/fastc --app apps/musicplayer
+
+test-musicplayer: bin/fastc
+	python3 tests/musicplayer_test.py
 
 # Freestanding WASM export (clang wasm32, no emscripten/wasi sysroot):
 #   make wasm APP=tetris   ->   bin/<app>.wasm (+ export/wasm_host.js to run)
