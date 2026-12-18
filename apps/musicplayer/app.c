@@ -31,6 +31,7 @@ enum {
 };
 
 enum {
+    ROOT_PAD         = 5,
     PANE_TITLE_H     = 26,
     HDR_ROW_H        = 24,
     LIST_ROW_H       = 24,
@@ -39,8 +40,8 @@ enum {
     GUTTER_W         = 24,
     GUTTER_SPLIT_GAP = 10, /* Safe breathing room between transfer/remove gutters and split handle. */
     COL_DIV_W        = 6,  /* Dedicated interactive column-resize handle between header columns. */
-    PL_NUM_W         = 26,
     DIVIDER_W        = 8,
+    WAVE_POP_H       = 76,
 };
 
 /* Pure integer Howard Hinnant civil_from_days: formats Unix seconds as YYYY-MM-DD (zero libc). */
@@ -72,6 +73,19 @@ internal void mp_format_time(f64 sec, char *out, usize cap) {
     u64 s = total % 60u;
     if (h > 0u) cstr_fmt(out, cap, "%llu:%02llu:%02llu", h, m, s);
     else cstr_fmt(out, cap, "%02llu:%02llu", m, s);
+}
+
+internal void mp_format_time_tenths(f64 sec, char *out, usize cap) {
+    if (!out || cap == 0) return;
+    if (sec < 0.0) sec = 0.0;
+    u64 tenths = (u64)(sec * 10.0 + 0.5);
+    u64 t = tenths % 10u;
+    u64 total = tenths / 10u;
+    u64 h = total / 3600u;
+    u64 m = (total % 3600u) / 60u;
+    u64 s = total % 60u;
+    if (h > 0u) cstr_fmt(out, cap, "%llu:%02llu:%02llu.%llu", h, m, s, t);
+    else cstr_fmt(out, cap, "%02llu:%02llu.%llu", m, s, t);
 }
 
 internal f32 mp_row_effective_dur(const MediaRow *r) {
@@ -138,6 +152,12 @@ internal void mp_draw_scrubber(App *app, DrawRect bounds, void *raw) {
         AppRect *border = app_rect(app, bar_x, bar_y, bar_w, bar_h, th->border);
         border->border = 1.0f;
         border->radii[0] = border->radii[1] = border->radii[2] = border->radii[3] = 4.0f;
+        /* Always show the rounded playhead knob (resting cleanly at rail start when idle). */
+        f32 td = 11.0f;
+        f32 tr = td * 0.5f;
+        AppRect *thumb = app_rect(app, bar_x - tr, bar_y + (bar_h - td) * 0.5f, td, td,
+                                  draw_color(134, 144, 160, 220));
+        thumb->radii[0] = thumb->radii[1] = thumb->radii[2] = thumb->radii[3] = tr;
         return;
     }
 
@@ -211,6 +231,132 @@ internal void mp_draw_scrubber(App *app, DrawRect bounds, void *raw) {
         : draw_color(224, 234, 248, 255);
     AppRect *thumb = app_rect(app, x_pos - tr, bar_y + (bar_h - td) * 0.5f, td, td, thumb_col);
     thumb->radii[0] = thumb->radii[1] = thumb->radii[2] = thumb->radii[3] = tr;
+}
+
+/* ---- Tufte Contextual Audio Strength Graph Popover (Appears When Cropping or Scrubbing) ---- */
+typedef struct {
+    f32 duration;
+    f32 position;
+    f32 crop_start;
+    f32 crop_end;
+    i32 drag_mode;
+    i32 hover_part;
+    b32 wave_ready;
+    b32 crop_is_auto;
+    u8  bins[MEDIA_WAVE_BINS];
+} WavePopoverData;
+
+internal void mp_draw_wave_popover(App *app, DrawRect bounds, void *raw) {
+    const WavePopoverData *d = (const WavePopoverData *)raw;
+    if (!d || bounds.w <= 40 || bounds.h <= 24 || d->duration <= 0.01f) return;
+    const UITheme *th = ui_theme();
+
+    f32 bx = (f32)bounds.x;
+    f32 by = (f32)bounds.y;
+    f32 bw = (f32)bounds.w;
+    f32 bh = (f32)bounds.h;
+
+    /* Calm dark neutral backdrop + crisp 1px hairline border (no decorative chrome). */
+    AppRect *bg = app_rect(app, bx, by, bw, bh, draw_color(24, 27, 33, 255));
+    bg->radii[0] = bg->radii[1] = bg->radii[2] = bg->radii[3] = 4.0f;
+    AppRect *bd = app_rect(app, bx, by, bw, bh, th->border);
+    bd->border = 1.0f;
+    bd->radii[0] = bd->radii[1] = bd->radii[2] = bd->radii[3] = 4.0f;
+
+    /* Plot region aligned 1:1 horizontally with scrubber rail below (pad_x = 10px). */
+    f32 plot_x = bx + 10.0f;
+    f32 plot_w = Max(16.0f, bw - 20.0f);
+    f32 plot_top = by + 20.0f;
+    f32 plot_bot = by + bh - 6.0f;
+    f32 plot_h = Max(12.0f, plot_bot - plot_top);
+
+    f32 dur = d->duration;
+    f32 cs = Clamp(0.0f, d->crop_start, dur);
+    f32 ce = (d->crop_end > cs + 0.05f && d->crop_end < dur - 0.02f) ? d->crop_end : dur;
+    f32 pos = Clamp(cs, d->position, ce);
+
+    f32 x_cs  = plot_x + (cs / dur) * plot_w;
+    f32 x_ce  = plot_x + (ce / dur) * plot_w;
+    f32 x_pos = plot_x + (pos / dur) * plot_w;
+
+    /* Subtle cropped-slice background shading (layering & separation without heavy boxes). */
+    DrawColor cut_shade = draw_color(12, 14, 18, 130);
+    if (x_cs > plot_x + 1.0f) {
+        app_rect(app, plot_x, plot_top, x_cs - plot_x, plot_h, cut_shade);
+    }
+    if (x_ce < plot_x + plot_w - 1.0f) {
+        app_rect(app, x_ce, plot_top, (plot_x + plot_w) - x_ce, plot_h, cut_shade);
+    }
+
+    /* Whisper-subtle baseline + auto-crop deadspace threshold hairline (-42 dBFS = 57/255). */
+    app_rect(app, plot_x, plot_bot - 1.0f, plot_w, 1.0f, draw_color(64, 70, 82, 130));
+    f32 thresh_y = plot_bot - (57.0f / 255.0f) * plot_h;
+    app_rect(app, plot_x, thresh_y, plot_w, 1.0f, draw_color(148, 160, 178, 46));
+
+    /* Perceptual audio strength bars (bottom-anchored: full vertical resolution, zero mirrored redundancy). */
+    if (d->wave_ready) {
+        DrawColor col_cut    = draw_color(74, 80, 92, 135);
+        DrawColor col_active = mp_oklab(0.56f, -0.02f, -0.05f, 224);
+        DrawColor col_played = mp_oklab(0.72f, -0.04f, -0.09f, 245);
+        f32 step = plot_w / (f32)MEDIA_WAVE_BINS;
+        for (i32 i = 0; i < MEDIA_WAVE_BINS; ++i) {
+            f32 amp = (f32)d->bins[i] / 255.0f;
+            if (amp <= 0.005f) continue;
+            f32 x0 = plot_x + (f32)i * step;
+            f32 x1 = plot_x + (f32)(i + 1) * step;
+            f32 w = Max(1.0f, (x1 - x0) - (step >= 2.5f ? 0.6f : 0.0f));
+            f32 h = Max(1.0f, amp * plot_h);
+            f32 xc = (x0 + x1) * 0.5f;
+            DrawColor col = (xc < x_cs || xc > x_ce) ? col_cut
+                          : (xc <= x_pos)            ? col_played
+                                                     : col_active;
+            app_rect(app, x0, plot_bot - h, w, h, col);
+        }
+    } else {
+        app_text(app, plot_x + 4.0f, plot_top + plot_h * 0.5f - 7.0f,
+                 bounds, th->text_dim, 0, "Analyzing audio strength...");
+    }
+
+    /* Crisp vertical hairlines aligned 1:1 with scrubber handles & playhead below. */
+    DrawColor trim_col = mp_oklab(0.84f, -0.02f, 0.12f, 235);
+    if (cs > 0.01f || d->drag_mode == DRAG_CROP_START || d->hover_part == 2) {
+        app_rect(app, x_cs - 0.75f, plot_top, 1.5f, plot_h, trim_col);
+    }
+    if (ce < dur - 0.02f || d->drag_mode == DRAG_CROP_END || d->hover_part == 3) {
+        app_rect(app, x_ce - 0.75f, plot_top, 1.5f, plot_h, trim_col);
+    }
+    app_rect(app, x_pos - 0.75f, plot_top, 1.5f, plot_h, draw_color(242, 246, 252, 235));
+
+    /* Direct, non-overlapping top readout strip (Tufte direct labeling, zero detached legend). */
+    char p_s[20], d_s[20], cs_s[20], ce_s[20], act_s[20];
+    mp_format_time_tenths((f64)pos, p_s, sizeof(p_s));
+    mp_format_time_tenths((f64)dur, d_s, sizeof(d_s));
+    mp_format_time_tenths((f64)cs, cs_s, sizeof(cs_s));
+    mp_format_time_tenths((f64)ce, ce_s, sizeof(ce_s));
+    mp_format_time_tenths((f64)Max(0.0f, ce - cs), act_s, sizeof(act_s));
+
+    b32 cropped = (cs > 0.01f || ce < dur - 0.02f);
+    char info[128];
+    if (d->drag_mode == DRAG_SCRUB) {
+        if (cropped) {
+            cstr_fmt(info, sizeof(info), "%s / %s   (crop %s \xe2\x80\x93 %s%s)",
+                     p_s, d_s, cs_s, ce_s, d->crop_is_auto ? " auto" : "");
+        } else {
+            cstr_fmt(info, sizeof(info), "%s / %s", p_s, d_s);
+        }
+    } else if (cropped) {
+        cstr_fmt(info, sizeof(info), "In %s  \xc2\xb7  Out %s  \xc2\xb7  %s active%s",
+                 cs_s, ce_s, act_s, d->crop_is_auto ? "  (auto)" : "");
+    } else {
+        cstr_fmt(info, sizeof(info), "Full track  \xc2\xb7  %s  (drag [ ] handles to trim)", d_s);
+    }
+    app_text(app, plot_x, by + 4.0f, bounds, th->text_muted, UI_MONO, "%s", info);
+
+    if (plot_w >= 340.0f) {
+        const char *ref_lbl = "-42 dB floor";
+        f32 rw = ui_measure_text(app, 0, ref_lbl, -1);
+        app_text(app, plot_x + plot_w - rw, by + 4.0f, bounds, th->text_dim, 0, "%s", ref_lbl);
+    }
 }
 
 /* Custom vertical splitter line with subtle grab grip */
@@ -820,7 +966,7 @@ void draw(App *app, AppState *st) {
     const MediaView *v = m ? m->view : NULL;
 
     if (!st->initialized) setup(app, st);
-    ui_set_root_padding(app, 0.0f);
+    ui_set_root_padding(app, (f32)ROOT_PAD);
     if (st->split_ratio < 0.25f || st->split_ratio > 0.80f) st->split_ratio = 0.62f;
     if (st->col_len_w < 52.0f || st->col_len_w > 180.0f) st->col_len_w = 68.0f;
     if (st->col_date_w < 76.0f || st->col_date_w > 220.0f) st->col_date_w = 100.0f;
@@ -934,10 +1080,10 @@ void draw(App *app, AppState *st) {
         }
     }
 
-    i32 view_x = 0;
-    i32 view_y = 0;
-    i32 win_w = Max(460, app->input.screen_w);
-    i32 win_h = Max(340, app->input.screen_h);
+    i32 view_x = ROOT_PAD;
+    i32 view_y = ROOT_PAD;
+    i32 win_w = Max(460, app->input.screen_w - ROOT_PAD * 2);
+    i32 win_h = Max(340, app->input.screen_h - ROOT_PAD * 2);
     f32 mx = app->input.mouse_x;
     f32 my = app->input.mouse_y;
     b32 ldown = !modal_open && mouse_button_went_down(&app->input, MOUSE_BUTTON_LEFT);
@@ -1276,12 +1422,11 @@ void draw(App *app, AppState *st) {
             }
             ui_begin(app, rw);
 
-            /* Main clickable row button (Name) */
+            /* Main clickable row button (Name, zero [trim] text clutter) */
             char nk[32];
             cstr_fmt(nk, sizeof(nk), "ln_%d", r);
-            UIWidget *nb = ui_button(app, nk, "%s%s%s",
+            UIWidget *nb = ui_button(app, nk, "%s%s",
                                      row->is_playing ? "\xe2\x96\xb8 " : "",
-                                     row->has_crop ? "[trim] " : "",
                                      row->name);
             ui_apply_role(nb, UI_ROLE_QUIET);
             nb->width = ui_px((f32)name_w);
@@ -1467,13 +1612,13 @@ void draw(App *app, AppState *st) {
     }
     ui_end(app);
 
-    /* Mirrored Playlist Column Header: [Safe Gap | × Remove Gutter | # | Track | div | Length] */
-    i32 pl_avail = Max(116, pl_w - GUTTER_SPLIT_GAP - GUTTER_W - PL_NUM_W - COL_DIV_W);
+    /* Mirrored Playlist Column Header: [Safe Gap | × Remove Gutter | Track | div | Length] */
+    i32 pl_avail = Max(116, pl_w - GUTTER_SPLIT_GAP - GUTTER_W - COL_DIV_W);
     i32 max_pl_len_w = Min(140, Max(52, pl_avail - 64));
     i32 pl_len_w = Clamp(52, (i32)st->col_pl_len_w, max_pl_len_w);
     i32 pl_name_w = Max(56, pl_avail - pl_len_w);
 
-    f32 x_div_pl_len = (f32)(pl_x + GUTTER_SPLIT_GAP + GUTTER_W + PL_NUM_W + pl_name_w);
+    f32 x_div_pl_len = (f32)(pl_x + GUTTER_SPLIT_GAP + GUTTER_W + pl_name_w);
     i32 cdiv_pl_len_hot = (st->drag_mode == DRAG_COL_PL_LEN) ||
                           (in_lib_hdr && mx >= x_div_pl_len - 2.0f && mx <= x_div_pl_len + (f32)COL_DIV_W + 2.0f);
     if (in_lib_hdr && ldown && st->drag_mode == DRAG_NONE && cdiv_pl_len_hot) {
@@ -1504,16 +1649,10 @@ void draw(App *app, AppState *st) {
     pc_rm->color = th->text_dim;
     pc_rm->tooltip = "Remove Gutter\nClick or drag down (or Shift+Drag rows) to paint-remove tracks";
 
-    UIWidget *pc_num = ui_label(app, "mp_pc_num", "#");
-    pc_num->width = ui_px((f32)PL_NUM_W);
-    pc_num->height = ui_px((f32)HDR_ROW_H);
-    pc_num->flags |= UI_MONO | UI_ALIGN_CENTER;
-    pc_num->color = th->text_dim;
-
     UIWidget *pc_trk = ui_label(app, "mp_pc_trk", "Track");
     pc_trk->width = ui_px((f32)pl_name_w);
     pc_trk->height = ui_px((f32)HDR_ROW_H);
-    pc_trk->pad_x = 4.0f;
+    pc_trk->pad_x = 6.0f;
     pc_trk->flags |= UI_ALIGN_LEFT | UI_ELLIPSIS;
     pc_trk->color = th->text_muted;
 
@@ -1600,23 +1739,15 @@ void draw(App *app, AppState *st) {
                 mp_paint_rm_mark(st, r);
             }
 
-            char ik[32];
-            cstr_fmt(ik, sizeof(ik), "pi_%d", r);
-            UIWidget *idx_lbl = ui_label(app, ik, row->is_playing ? "\xe2\x96\xb8" : "%u", pidx + 1u);
-            idx_lbl->width = ui_px((f32)PL_NUM_W);
-            idx_lbl->height = ui_px((f32)LIST_ROW_H);
-            idx_lbl->flags |= UI_MONO | UI_ALIGN_CENTER;
-            idx_lbl->color = marked_rm ? draw_color(240, 144, 140, 255)
-                           : row->is_playing ? draw_color(134, 224, 192, 255)
-                           : th->text_dim;
-
             char nk[32];
             cstr_fmt(nk, sizeof(nk), "pn_%d", r);
-            UIWidget *nb = ui_button(app, nk, "%s%s", row->has_crop ? "[trim] " : "", row->name);
+            UIWidget *nb = ui_button(app, nk, "%s%s",
+                                     row->is_playing ? "\xe2\x96\xb8 " : "",
+                                     row->name);
             ui_apply_role(nb, UI_ROLE_QUIET);
             nb->width = ui_px((f32)pl_name_w);
             nb->height = ui_px((f32)LIST_ROW_H);
-            nb->pad_x = 4.0f;
+            nb->pad_x = 6.0f;
             nb->flags |= UI_ALIGN_LEFT | UI_ELLIPSIS;
             if (row->is_playing) nb->flags |= UI_BOLD;
             nb->color = marked_rm ? draw_color(240, 152, 148, 255)
@@ -1823,18 +1954,21 @@ void draw(App *app, AppState *st) {
     };
     ui_custom_draw(app, scrub_w, mp_draw_scrubber, &sdata, sizeof(sdata));
 
-    char time_buf[48] = "";
+    /* Always show tabular time readout (00:00 / 00:00 when idle). */
+    char time_buf[48];
     if (v->has_track) {
         char pos_s[20], dur_s[20];
         mp_format_time((f64)Max(0.0f, cur_pos - cur_cs), pos_s, sizeof(pos_s));
         mp_format_time((f64)Max(0.0f, eff_end - cur_cs), dur_s, sizeof(dur_s));
         cstr_fmt(time_buf, sizeof(time_buf), "%s / %s", pos_s, dur_s);
+    } else {
+        s8_copy_z(s8_lit("00:00 / 00:00"), time_buf, sizeof(time_buf));
     }
     UIWidget *time_lbl = ui_label(app, "mp_time_lbl", "%s", time_buf);
     time_lbl->width = ui_px((f32)time_w);
     time_lbl->height = ui_px((f32)s_h);
     time_lbl->flags |= UI_MONO | UI_ALIGN_CENTER;
-    time_lbl->color = th->text_muted;
+    time_lbl->color = v->has_track ? th->text_muted : th->text_dim;
 
     UIWidget *in_btn = ui_button(app, "mp_crop_in", "");
     ui_apply_role(in_btn, UI_ROLE_QUIET);
@@ -1843,7 +1977,8 @@ void draw(App *app, AppState *st) {
     in_btn->height = ui_px((f32)s_h);
     in_btn->tooltip = "Set Crop Start  (I)\nTrim track beginning to current position";
     if (!v->has_track || modal_open) in_btn->flags |= UI_DISABLED;
-    if (!modal_open && v->has_track && ui_clicked(app, in_btn) && m->set_crop) {
+    UISignal in_sig = ui_signal(app, in_btn);
+    if (!modal_open && v->has_track && in_sig.clicked && m->set_crop) {
         mp_record_media_undo(app, st);
         m->set_crop(v->position_sec, v->crop_end_sec, 1);
         undo_commit(app);
@@ -1856,7 +1991,8 @@ void draw(App *app, AppState *st) {
     out_btn->height = ui_px((f32)s_h);
     out_btn->tooltip = "Set Crop End  (O)\nTrim track end to current position";
     if (!v->has_track || modal_open) out_btn->flags |= UI_DISABLED;
-    if (!modal_open && v->has_track && ui_clicked(app, out_btn) && m->set_crop) {
+    UISignal out_sig = ui_signal(app, out_btn);
+    if (!modal_open && v->has_track && out_sig.clicked && m->set_crop) {
         mp_record_media_undo(app, st);
         m->set_crop(v->crop_start_sec, v->position_sec, 1);
         undo_commit(app);
@@ -1866,9 +2002,12 @@ void draw(App *app, AppState *st) {
     ui_apply_role(clr_crop, is_cropped ? UI_ROLE_SECONDARY : UI_ROLE_QUIET);
     clr_crop->width = ui_px((f32)crop_clr_w);
     clr_crop->height = ui_px((f32)s_h);
-    clr_crop->tooltip = "Clear Song Crop\nRestore full uncropped length (Ctrl+Z to undo)";
+    clr_crop->tooltip = v->crop_is_auto
+        ? "Clear Auto-Crop\nRestore full uncropped track and disable auto-trim (Ctrl+Z to undo)"
+        : "Clear Song Crop\nRestore full uncropped length (Ctrl+Z to undo)";
     if (!is_cropped || modal_open) clr_crop->flags |= UI_DISABLED;
-    if (!modal_open && is_cropped && ui_clicked(app, clr_crop) && m->clear_crop) {
+    UISignal clr_sig = ui_signal(app, clr_crop);
+    if (!modal_open && is_cropped && clr_sig.clicked && m->clear_crop) {
         mp_record_media_undo(app, st);
         m->clear_crop();
         undo_commit(app);
@@ -2041,6 +2180,35 @@ void draw(App *app, AppState *st) {
     ui_end(app); /* mp_trans */
     ui_end(app); /* mp_root */
 
+    /* Contextual Tufte Audio Strength Graph Popover above scrubber when cropping or scrubbing. */
+    b32 show_wave = (!modal_open && v->has_track && cur_dur > 0.01f &&
+                     (st->drag_mode == DRAG_SCRUB ||
+                      st->drag_mode == DRAG_CROP_START ||
+                      st->drag_mode == DRAG_CROP_END ||
+                      hover_part == 2 || hover_part == 3 ||
+                      in_sig.hovered || out_sig.hovered || clr_sig.hovered));
+    if (show_wave) {
+        UIWidget *wpop = ui_column(app, "mp_wave_pop");
+        wpop->flags |= UI_FLOATING | UI_POPUP | UI_PASS_THROUGH | UI_SHADOW;
+        wpop->x = s_x;
+        wpop->y = Max(view_y + 4, scrub_y - WAVE_POP_H - 2);
+        wpop->width = ui_px((f32)s_w);
+        wpop->height = ui_px((f32)WAVE_POP_H);
+        WavePopoverData wdata;
+        MemoryZero(&wdata, sizeof(wdata));
+        wdata.duration = cur_dur;
+        wdata.position = cur_pos;
+        wdata.crop_start = cur_cs;
+        wdata.crop_end = cur_ce;
+        wdata.drag_mode = st->drag_mode;
+        wdata.hover_part = hover_part;
+        wdata.wave_ready = v->wave_ready;
+        wdata.crop_is_auto = (st->drag_mode == DRAG_CROP_START || st->drag_mode == DRAG_CROP_END)
+                           ? 0 : v->crop_is_auto;
+        if (v->wave_ready) MemoryCopy(wdata.bins, v->wave_bins, MEDIA_WAVE_BINS);
+        ui_custom_draw(app, wpop, mp_draw_wave_popover, &wdata, sizeof(wdata));
+    }
+
     /* Floating Modals (Folder Picker / Command Palette) */
     if (st->modal == MODAL_FOLDER) {
         mp_draw_folder_modal(app, st, m, v);
@@ -2048,6 +2216,8 @@ void draw(App *app, AppState *st) {
         mp_draw_palette_modal(app, st, m, v);
     }
 
-    /* Target VSync continuously while playing, scanning, or dragging; zero idle CPU when paused. */
-    app->window.event_driven = (!v->playing && !v->scan_busy && st->drag_mode == DRAG_NONE);
+    /* Target VSync continuously while playing, scanning, analyzing, or dragging; zero idle CPU. */
+    app->window.event_driven = (!v->playing && !v->scan_busy &&
+                                !(v->has_track && !v->wave_ready) &&
+                                st->drag_mode == DRAG_NONE);
 }

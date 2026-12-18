@@ -34,6 +34,29 @@ def write_wav(path: Path, dur_sec: float, freq: float, rate: int = 48000):
         f.write(samples)
 
 
+def write_wav_padded(path: Path, lead_sil: float, tone_dur: float, trail_sil: float,
+                     freq: float, rate: int = 48000):
+    n_lead = int(lead_sil * rate)
+    n_tone = int(tone_dur * rate)
+    n_trail = int(trail_sil * rate)
+    samples = bytearray(b"\x00\x00\x00\x00" * n_lead)
+    for i in range(n_tone):
+        v = int(9000 * math.sin(2.0 * math.pi * freq * i / rate))
+        samples += struct.pack("<hh", v, v)
+    samples += b"\x00\x00\x00\x00" * n_trail
+    data_sz = len(samples)
+    hdr = struct.pack(
+        "<4sI4s4sIHHIIHH4sI",
+        b"RIFF", 36 + data_sz, b"WAVE",
+        b"fmt ", 16, 1, 2, rate, rate * 4, 4, 16,
+        b"data", data_sz,
+    )
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "wb") as f:
+        f.write(hdr)
+        f.write(samples)
+
+
 def write_pcm(path: Path, dur_sec: float, freq: float, rate: int = 48000):
     n = int(dur_sec * rate)
     samples = bytearray()
@@ -181,11 +204,12 @@ def run_tests():
             txts0 = s.texts()
             assert not any("No track playing" in t for t in txts0), f"scrubber must not show 'No track playing': {txts0}"
             assert not any("Shift+Drag" in t for t in txts0), f"playlist must not show control hint: {txts0}"
-            assert not any(t in ("0.85", "85%", " 85%", "Vol", "Load") for t in txts0), f"unwanted text chrome: {txts0}"
+            assert not any(t in ("0.85", "85%", " 85%", "Vol", "Load", "#") for t in txts0), f"unwanted text chrome: {txts0}"
+            assert any("00:00 / 00:00" in t for t in txts0), f"time readout must always be shown when idle: {txts0}"
             w = s.widgets()
-            # Zero outer padding & no top bar/reload button; Folder & Palette live in bottom transport bar
+            # Subtle outer padding (ROOT_PAD=5) & no top bar/reload button; Folder & Palette in bottom transport bar
             assert "mp_rescan" not in w, f"reload button must be removed: {w.keys()}"
-            assert w["mp_filter"]["y"] < 12, f"inline filter should sit in top Music header: {w['mp_filter']}"
+            assert 5 <= w["mp_filter"]["y"] <= 14, f"inline filter should sit in top Music header with subtle padding: {w['mp_filter']}"
             assert w["mp_open_folder"]["y"] > 740 and w["mp_cmd_btn"]["y"] > 740, (
                 f"Folder & Palette buttons should sit in bottom transport bar: {w['mp_open_folder']} {w['mp_cmd_btn']}"
             )
@@ -196,7 +220,7 @@ def run_tests():
             assert "Кириллица_трек.wav" in labels, f"Cyrillic filename missing: {labels}"
             assert "raw_clip.pcm" in labels, f"PCM file missing: {labels}"
             assert "alpha_track.wav" in labels, f"English WAV missing: {labels}"
-            print("[1/12] CJK/Cyrillic/WAV/PCM scan, zero-pad layout, Tufte cleanliness & audit=0: PASS")
+            print("[1/13] CJK/Cyrillic/WAV/PCM scan, idle time/knob, subtle pad & audit=0: PASS")
 
             # 2. Column sorting (Name, Length, Right-click Date toggle) + column resize + undo
             s.cmd("input click-widget mp_sort_name")
@@ -328,13 +352,13 @@ def run_tests():
             assert split_pl < 0.50, f"expected split_ratio to shift toward playlist (<0.50), got {split_pl}"
             print("[5/12] Playlist double-click playback indicator & split shift: PASS")
 
-            # 6. Non-destructive Crop (scrubber seek + wheel + Set In + Set Out) + Clear Crop + Undo/Redo + Volume Wheel
+            # 6. Non-destructive Crop (scrubber seek + wave popover + wheel + Set In + Set Out) + Clear Crop + Undo/Redo + Volume Wheel
             # Pause playback so position stays deterministic at seek target
             s.cmd("input click-widget mp_play")
             s.step(2)
             w = s.widgets()
-            # Scrubber spans x=3 .. (mp_crop_in.x - 112 - 8) with 10px internal rail padding
-            s_x = 3
+            # Scrubber spans x=view_x+3 .. (mp_crop_in.x - 112 - 8) with 10px internal rail padding
+            s_x = 5 + 3
             s_w = (w["mp_crop_in"]["x"] - 112 - 8) - s_x
             bar_x = s_x + 10
             bar_w = s_w - 20
@@ -350,10 +374,27 @@ def run_tests():
             s.step(2)
             w = s.widgets()
             assert not w["mp_crop_clr"]["disabled"], "Clear Crop button should be enabled when cropped"
-            assert "[trim]" in w["pn_0"]["label"], f"expected [trim] badge on cropped track, got {w['pn_0']}"
+            # No "[trim]" prefix in filenames!
+            assert "[trim]" not in w["pn_0"]["label"], f"filename must not contain '[trim]': {w['pn_0']}"
             # Playlist total should drop from 11s to ~9s!
             txts = s.texts()
             assert any("Playlist (3 " in t and "00:09" in t for t in txts), f"playlist total should reflect crop (00:09): {txts}"
+
+            # Hover Set In button -> Tufte audio strength graph popover appears above scrubber with 0 layout issues
+            ci = w["mp_crop_in"]
+            s.cmd(f"input move {ci['cx']} {ci['cy']}")
+            s.step(3)
+            wave_txts = s.texts()
+            assert any("active" in t for t in wave_txts), f"audio strength graph popover did not appear on crop hover: {wave_txts}"
+            assert "issues=0" in s.cmd("audit layout"), f"wave popover layout audit failed: {s.cmd('audit layout')}"
+
+            # Drag scrubber -> audio strength graph popover also appears while scrubbing
+            s.cmd(f"input mousedown {int(bar_x + bar_w * 0.50)} {scrub_y}")
+            s.step(2)
+            assert any("crop " in t for t in s.texts()), f"wave popover did not appear during scrubber drag: {s.texts()}"
+            assert "issues=0" in s.cmd("audit layout"), "wave popover audit failed during scrub drag"
+            s.cmd(f"input mouseup {int(bar_x + bar_w * 0.50)} {scrub_y}")
+            s.step(2)
 
             # Mouse wheel over scrubber seeks cleanly within cropped bounds
             s.cmd(f"input move {int(bar_x + bar_w * 0.50)} {scrub_y}")
@@ -379,14 +420,15 @@ def run_tests():
             s.step(2)
             w = s.widgets()
             assert w["mp_crop_clr"]["disabled"], "Clear Crop should disable after clearing"
-            assert "[trim]" not in w["pn_0"]["label"], "trim badge should clear"
+            assert any("Playlist (3 " in t and "00:11" in t for t in s.texts()), "Clear Crop should restore 00:11 total"
             s.ctrl_key("z")
             w = s.widgets()
-            assert "[trim]" in w["pn_0"]["label"], "Ctrl+Z should restore cleared crop"
-            print("[6/12] Non-destructive crop, scrubber/slider wheel, Clear Crop & Undo: PASS")
+            assert not w["mp_crop_clr"]["disabled"], "Ctrl+Z should restore cleared crop"
+            assert any("Playlist (3 " in t and "00:09" in t for t in s.texts()), "Ctrl+Z should restore 00:09 cropped total"
+            print("[6/13] Non-destructive crop, wave popover, scrubber/slider wheel, Clear Crop & Undo: PASS")
 
             # 7. Loop & No-Repeat Shuffle (without reordering visible playlist)
-            w_before = [s.widgets()[f"pn_{i}"]["label"] for i in range(3)]
+            w_before = [s.widgets()[f"pn_{i}"]["label"].lstrip("\u25b8 ") for i in range(3)]
             s.cmd("input click-widget mp_loop")      # Loop: All
             s.cmd("input click-widget mp_shuffle")   # Shuffle ON
             s.step(2)
@@ -396,9 +438,9 @@ def run_tests():
                 s.cmd("input click-widget mp_to_end")
                 s.step(2)
             assert len(seen_titles) == 3, f"no-repeat shuffle repeated a track within 1 cycle: {seen_titles}"
-            w_after = [s.widgets()[f"pn_{i}"]["label"] for i in range(3)]
+            w_after = [s.widgets()[f"pn_{i}"]["label"].lstrip("\u25b8 ") for i in range(3)]
             assert w_after == w_before, f"shuffle must NOT reorder visible playlist: {w_before} vs {w_after}"
-            print("[7/12] Loop & no-repeat Shuffle without reordering visible playlist: PASS")
+            print("[7/13] Loop & no-repeat Shuffle without reordering visible playlist: PASS")
 
             # 8. Textbox focus blocks bare-key hotkeys (typing 's'/'m'/'l' into Filter)
             shuf_before = s.state()["shuffle"]
@@ -456,17 +498,79 @@ def run_tests():
             s2.wait_scan(4)
             w2 = s2.widgets()
             # Playlist should still have all 3 tracks, AND the renamed CJK track should keep BOTH
-            # its playlist slot and its [trim] crop!
+            # its playlist slot and its cropped runtime (00:09 instead of 00:11)!
             pl_labels = [w2[f"pn_{i}"]["label"] for i in range(3)]
-            assert any("リネーム後_renamed.wav" in lbl and "[trim]" in lbl for lbl in pl_labels), (
-                f"rename resilience failed to preserve playlist+crop: {pl_labels}"
+            assert any("リネーム後_renamed.wav" in lbl and "[trim]" not in lbl for lbl in pl_labels), (
+                f"rename resilience failed to preserve clean playlist name: {pl_labels}"
+            )
+            assert any("Playlist (3 " in t and "00:09" in t for t in s2.texts()), (
+                f"rename resilience failed to preserve crop duration: {s2.texts()}"
             )
             # And state.ini should have auto-healed the renamed filename on disk
             saved_txt = state_file.read_text(encoding="utf-8")
             assert "リネーム後_renamed.wav" in saved_txt, f"state.ini did not auto-heal renamed track:\n{saved_txt}"
-            print("[10/12] Persistence across restarts & content-hash rename auto-healing: PASS")
+            print("[10/13] Persistence across restarts & content-hash rename auto-healing: PASS")
         finally:
             s2.close()
+
+        # 10b. Automatic Deadspace Auto-Crop + Explicit Clear Crop Override Persistence
+        sil_dir = root_tmp / "sil_music"
+        sil_state = root_tmp / "sil_state"
+        sil_dir.mkdir()
+        sil_state.mkdir()
+        # 1.5s lead silence + 2.0s tone + 1.5s trail silence = 5.0s full -> ~2.7s after auto-crop (0.35s margin each side)
+        write_wav_padded(sil_dir / "padded_intro_outro.wav", 1.5, 2.0, 1.5, 440.0)
+        env_sil = os.environ.copy()
+        env_sil["MUSICPLAYER_DIR"] = str(sil_dir)
+        env_sil["XDG_STATE_HOME"] = str(sil_state)
+        env_sil["FASTC_NO_CLANG"] = "1"
+        s_auto = FastCSession(env_sil)
+        try:
+            s_auto.wait_scan(1)
+            w_a = s_auto.widgets()
+            r0 = w_a["ln_0"]
+            s_auto.cmd(f"input click {r0['cx']} {r0['cy']}")
+            s_auto.step(1)
+            s_auto.cmd(f"input click {r0['cx']} {r0['cy']}")
+            # Wait briefly for background MediaAnalyze to finish waveform + tail auto-crop
+            auto_ok = False
+            for _ in range(30):
+                s_auto.step(2)
+                w_a = s_auto.widgets()
+                if not w_a["mp_crop_clr"]["disabled"] and any("/ 00:03" in t for t in s_auto.texts()):
+                    auto_ok = True
+                    break
+                time.sleep(0.02)
+            assert auto_ok, f"auto-crop deadspace did not trim 5s padded track to ~3s: {s_auto.texts()}"
+            # Hover Clear Crop to inspect auto-crop audio strength popover
+            cc = s_auto.widgets()["mp_crop_clr"]
+            s_auto.cmd(f"input move {cc['cx']} {cc['cy']}")
+            s_auto.step(2)
+            assert any("(auto)" in t for t in s_auto.texts()), f"wave popover should mark auto-crop: {s_auto.texts()}"
+            # Click Clear Crop -> restores full 00:05 and writes explicit nocrop override
+            s_auto.cmd("input click-widget mp_crop_clr")
+            s_auto.step(3)
+            assert s_auto.widgets()["mp_crop_clr"]["disabled"], "Clear Crop should disable after clearing auto-crop"
+            assert any("/ 00:05" in t for t in s_auto.texts()), f"Clear Crop did not restore 00:05 full length: {s_auto.texts()}"
+        finally:
+            s_auto.close()
+
+        # Re-open fresh session: explicit Clear Crop override must persist and NOT re-apply auto-crop!
+        s_auto2 = FastCSession(env_sil)
+        try:
+            s_auto2.wait_scan(1)
+            r0 = s_auto2.widgets()["ln_0"]
+            s_auto2.cmd(f"input click {r0['cx']} {r0['cy']}")
+            s_auto2.step(1)
+            s_auto2.cmd(f"input click {r0['cx']} {r0['cy']}")
+            for _ in range(10):
+                s_auto2.step(2)
+                time.sleep(0.02)
+            assert s_auto2.widgets()["mp_crop_clr"]["disabled"], "auto-crop must NOT re-apply after explicit Clear Crop!"
+            assert any("/ 00:05" in t for t in s_auto2.texts()), f"cleared track should stay 00:05: {s_auto2.texts()}"
+            print("[11/13] Auto-crop deadspace (0.35s margin), wave graph & Clear Crop override persistence: PASS")
+        finally:
+            s_auto2.close()
 
         # 10. Arbitrary-size library (> MEDIA_WINDOW_ROWS = 128) with virtualized O(visible) scroll
         big_dir = root_tmp / "big_music"
