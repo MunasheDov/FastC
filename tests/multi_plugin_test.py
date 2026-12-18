@@ -739,6 +739,87 @@ def run_plugin_ui_restore_and_isolation_test():
         finally:
             _stop_fastc(proc_c)
 
+    # 8. Dynamic plugin scaling past the legacy 7-plugin cap (load 10 plugins dynamically!).
+    with tempfile.TemporaryDirectory(prefix='fastc_many_plugins_') as tmp3:
+        t3 = Path(tmp3)
+        (t3 / 'app_state.h').write_text('typedef struct { int32 count; int32 pad; } AppState;\n')
+        (t3 / 'app.c').write_text(
+            '#include "fastc.h"\n'
+            '#include "app_state.h"\n'
+            'void draw(App *app, AppState *st) {\n'
+            '    st->count = (app->host && app->host->plugin_count) ? app->host->plugin_count() : 0;\n'
+            '    ui_label(app, "lbl", "Plugins: %d", st->count);\n'
+            '}\n'
+        )
+        pdir = t3 / 'plugins' / 'tiny'
+        pdir.mkdir(parents=True)
+        (pdir / 'app_state.h').write_text('typedef struct { int32 v; int32 p; } AppState;\n')
+        (pdir / 'app.c').write_text(
+            '#include "fastc.h"\n'
+            '#include "app_state.h"\n'
+            'void plugin_setup(AppState *st, const HostAPI *host) { (void)host; st->v = 1; }\n'
+        )
+        proc_d = _start_fastc(t3)
+        try:
+            _send_cmd(proc_d, 'step 1')
+            for i in range(10):
+                res = _send_cmd(proc_d, f'plugin load p{i} {pdir}')
+                assert res.startswith('OK '), f'failed loading p{i}: {res}'
+            plist_many = _send_cmd(proc_d, 'plugins')
+            assert 'OK plugins=11' in plist_many, plist_many
+            _send_cmd(proc_d, 'step 1')
+            assert 'count = 11' in _send_cmd(proc_d, 'dump state')
+        finally:
+            _stop_fastc(proc_d)
+
+    # 9. Host Control panel, structured event log, exact diagnostics, live embedded Tetris preview,
+    #    and Command Palette app entries in ManagerC.
+    proc_m = _start_fastc(ROOT / 'apps' / 'managerc')
+    try:
+        _send_cmd(proc_m, 'step 2')
+        apps_txt = _send_cmd(proc_m, 'apps')
+        assert 'apps/tetris' in apps_txt and 'apps/demo' in apps_txt, apps_txt
+
+        # Exact error diagnostic for nonexistent preview path (never "Something went wrong").
+        bad_pv = _send_cmd(proc_m, 'apps preview apps/does_not_exist_xyz')
+        assert 'ERR preview_failed' in bad_pv and 'does_not_exist_xyz' in bad_pv, bad_pv
+        assert 'something went wrong' not in bad_pv.lower(), bad_pv
+
+        # Event log records plugin loads, launch, and exact error.
+        log_txt = _send_cmd(proc_m, 'apps log')
+        assert '[INFO] plugin:' in log_txt and '[ERROR] preview:' in log_txt, log_txt
+
+        # Open Host Control panel via toolbar button -> 0 layout issues, lists tetris.
+        assert _send_cmd(proc_m, 'input click-widget host_control_toggle').startswith('OK')
+        _send_cmd(proc_m, 'step 2')
+        audit_hc = _send_cmd(proc_m, 'audit layout')
+        assert 'OK issues=0' in audit_hc, audit_hc
+        hc_text = _send_cmd(proc_m, 'dump layout text')
+        assert 'Host Event Log' in hc_text and 'tetris' in hc_text, hc_text
+
+        # Load Tetris live into embedded preview panel and switch to Applet Preview tab -> 0 layout issues.
+        ok_pv = _send_cmd(proc_m, 'apps preview apps/tetris')
+        assert 'OK preview_loaded' in ok_pv, ok_pv
+        # Open Command Palette (Ctrl+Shift+P), search "Preview tetris", activate it.
+        _send_cmd(proc_m, 'input keydown ctrl')
+        _send_cmd(proc_m, 'input keydown shift')
+        _send_cmd(proc_m, 'input key p')
+        _send_cmd(proc_m, 'step 1')
+        _send_cmd(proc_m, 'input keyup shift')
+        _send_cmd(proc_m, 'input keyup ctrl')
+        _send_cmd(proc_m, 'input text Preview tetris')
+        _send_cmd(proc_m, 'step 1')
+        pal_text = _send_cmd(proc_m, 'dump layout text')
+        assert 'App: Preview tetris in Live Panel' in pal_text, pal_text
+        _send_cmd(proc_m, 'input key enter')
+        _send_cmd(proc_m, 'step 3')
+        audit_pv = _send_cmd(proc_m, 'audit layout')
+        assert 'OK issues=0' in audit_pv, audit_pv
+        pv_text = _send_cmd(proc_m, 'dump layout text')
+        assert 'TETRIS' in pv_text and 'HOLD' in pv_text and 'NEXT' in pv_text, pv_text
+    finally:
+        _stop_fastc(proc_m)
+
 
 if __name__ == '__main__':
     run_test()
