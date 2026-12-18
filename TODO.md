@@ -73,14 +73,22 @@ Prioritized roadmap items deferred while we upgrade UI visual quality and text r
 - [x] Explore and implement an EssenceOS-inspired windowing/tab UX model (clean tabbed containers, split/floating panes, keyboard & mouse tab lifecycle, middle-click open in new tab).
 - [x] Workshop panel selection highlight and pane headers/borders (exploring a treemap-directory-wrapper-inspired subtle Oklab tinted header + crisp hairline border, with an Options drawer toggle to A/B styles live).
 
-### Milestone 5 — Scrollable, Pinnable & Promotable Tooltips
+### Milestone 5 — UI Architecture Research, Synthesis & Unified Design System (In Progress)
+- [x] Research EssenceOS (nakst / Luigi), File Pilot (Voidstar), `raddbg` (`UI_Box` fat-struct widget pipeline), web browsers (Chrome/Firefox/Arc/Vivaldi), classic OS UIs (Plan 9/Acme, Oberon, BeOS/Haiku, NeXTSTEP/Ranger Miller columns, Xerox Star, Mac HIG), Jef Raskin (*The Humane Interface*), and Edward Tufte (*VDQI* / *Envisioning Information*), and audit ManagerC's current UI fractures in `docs/UI_DESIGN_SYNTHESIS.md`.
+- [ ] Workshop & align on open UX decisions in `docs/UI_DESIGN_SYNTHESIS.md` (file navigation & `(view, path)` location semantics: dropping fixed file lister vs. breadcrumb dropdowns vs. Miller columns view; panel chrome workshop; button importance styling).
+- [ ] Phase 5A: Upgrade `host/ui.c` to a unified `UI_Box`-style fat-struct widget pipeline (orthogonal visual/behavior flags, real vector labeled checkboxes replacing toggle buttons, semantic button importance roles eliminating the blue `Open`/toggle conflict, shared Oklab theme tokens).
+- [ ] Phase 5B: Panel chrome & layout diet (clean single-seam pane framing, quiet borderless-at-rest header controls, migrate `graph`/`hotspots`/`recorder` to `plugin_draw_header`, single bottom status bar, kill invisible `source_focus`).
+- [ ] Phase 5C: Unified `(view, path)` View URI architecture (`scheme://path?query#fragment`), 4-slot LRU multi-document/diff cache in `ProjectView`, per-tab URI Back/Forward history, universal mouse/keyboard verbs across Treemap + Decisions `Peek` + Table + Files, unified `Ctrl+Z`/`Ctrl+Y` undo for Decisions triage (`decision-goto <tx>`) + confirmation dialog for non-undoable actions (e.g., `Reset managerc.ini`), and Miller-columns / breadcrumb-dropdown file nav workshop.
+- [ ] Phase 5D: Cross-pane tab drag with drop-zone split/dock/tear-off previews, `Ctrl+Shift+T`, and unified Omnibar.
+
+### Milestone 6 — Scrollable, Pinnable & Promotable Tooltips
 - [ ] Add mouse-wheel scrolling for tall tooltips (linter violations, git diffs, decision details).
 - [ ] Add Old World–style tooltip pinning/stacking (lock-in-place via hover delay / middle-click / hotkey so cursor can enter, scroll, click links, and push nested child tooltips).
 - [ ] Support promoting a pinned tooltip into a persistent floating panel or window/tab.
 
-### Milestone 6 — Performance Observability Plugins (Perf Trend Graph + Spall Viewer)
-- [ ] **6A. Multi-Run Perf Trend Graph plugin:** Automatically archive compact per-zone/per-frame traces from the canonical `gate:perf` battery (`make test-all` / `make gate`), and visualize the last N runs as an unfilled overlaid multi-trace line graph where recency maps to Oklab luminance (newest in near-white, older runs fading out).
-- [ ] **6B. Native Spall Trace Viewer plugin:** Native C flamegraph & spike-table viewer plugin in ManagerC backed by our zero-dep Spall v3 parser (`tools/prof_dump.c`).
+### Milestone 7 — Performance Observability Plugins (Perf Trend Graph + Spall Viewer)
+- [ ] **7A. Multi-Run Perf Trend Graph plugin:** Automatically archive compact per-zone/per-frame traces from the canonical `gate:perf` battery (`make test-all` / `make gate`), and visualize the last N runs as an unfilled overlaid multi-trace line graph where recency maps to Oklab luminance (newest in near-white, older runs fading out).
+- [ ] **7B. Native Spall Trace Viewer plugin:** Native C flamegraph & spike-table viewer plugin in ManagerC backed by our zero-dep Spall v3 parser (`tools/prof_dump.c`).
 
 ---
 
