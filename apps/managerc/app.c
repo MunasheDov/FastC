@@ -308,8 +308,8 @@ void draw(App *app, AppState *st) {
             st->hidden_count = 0;
             st->nav_len = 0;
             st->nav_pos = 0;
-            st->decision_selected = 0;
-            st->decision_anchor = 0;
+            st->decision_selected = -1;
+            st->decision_anchor = -1;
             st->decision_editing = 0;
             st->decision_sel_mask = 0;
             st->decision_scope_synced = 0;
