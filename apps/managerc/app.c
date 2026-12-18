@@ -142,7 +142,7 @@ static void files(App *app, AppState *st, const ProjectAPI *api,
     String8 dir = str8_cstring(v->directory);
     int root = 0, up = 0;
     if (include_pane_header) {
-        int inline_splits = pane_show_inline_splits(width);
+        int inline_splits = pane_show_inline_splits(st, pane_index, width);
         int nav_needed = 48 + 4 + 36 + 4;
         int show_nav = inline_splits && (pane_middle_budget(st, width, 0) >= nav_needed);
         int has_view_overflow = !show_nav;
@@ -163,9 +163,7 @@ static void files(App *app, AppState *st, const ProjectAPI *api,
         ui_tooltip(app, cwd, "Current folder: /%s", v->directory);
         PaneHeaderAction act = pane_header_end(app, st, pane_index, width, locked, has_view_overflow);
         if (act.overflow_open) {
-            int ov_items = (!show_nav ? 2 : 0) + (!act.inline_splits ? 2 : 0);
-            if (ov_items < 1) ov_items = 1;
-            PaneOverflowMenu ov = pane_overflow_begin(app, pane_index, pane_x, pane_y, width, ov_items);
+            PaneOverflowMenu ov = pane_overflow_begin(app, st, pane_index, pane_x, pane_y, width, !show_nav ? 2 : 0);
             if (!show_nav) {
                 if (pane_overflow_item(app, &ov, "ov_root", "Go to project root", 0, !dir.size)) root = 1;
                 if (pane_overflow_item(app, &ov, "ov_up", "Go to parent folder", 0, !dir.size)) up = 1;
@@ -391,6 +389,23 @@ static void draw_top_toolbar_and_shortcuts(App *app, AppState *st, const Project
         if (toggle_src || (ctrl && !shift && key_went_down(&app->input, 'e'))) {
             manager_execute_command(app, st, api, CMD_TOGGLE_SOURCE, 0);
         }
+        if (ctrl && !shift && key_went_down(&app->input, 't')) {
+            tab_open_default_in_pane(app, st, api, st->active_pane);
+        }
+        if (ctrl && !shift && key_went_down(&app->input, 'w')) {
+            tab_close(app, st, api, st->active_pane, st->pane_active_tab[st->active_pane]);
+        }
+        if (ctrl && pressed(app, KEY_TAB)) {
+            tab_cycle(app, st, api, st->active_pane, shift ? -1 : +1);
+        }
+        if (ctrl && !shift) {
+            for (int d = 0; d < 9; ++d) {
+                if (key_went_down(&app->input, '1' + d)) {
+                    tab_select_slot(app, st, api, st->active_pane, d);
+                    break;
+                }
+            }
+        }
         if (ctrl && shift) {
             if (key_went_down(&app->input, 'e')) manager_execute_command(app, st, api, CMD_SIM_FAKE_EDIT, 0);
             else if (key_went_down(&app->input, 'g')) manager_execute_command(app, st, api, CMD_SIM_FAKE_COMMIT, 0);
@@ -413,24 +428,85 @@ static void handle_workspace_splits_and_focus(App *app, AppState *st, const Proj
     int remain = Max(1, inner_w - split - Divider);
 
     int down = mouse_button_went_down(&app->input, MOUSE_BUTTON_LEFT);
-    if (st->modal || (!down && !mouse_button_is_held(&app->input, MOUSE_BUTTON_LEFT))) {
-        if (st->drag == SplitDrag || st->drag == SourceSplitDrag) undo_commit(app);
+    int held = mouse_button_is_held(&app->input, MOUSE_BUTTON_LEFT);
+    if (st->modal || (!down && !held)) {
+        if (st->drag == SplitDrag || st->drag == SourceSplitDrag || st->float_drag_mode != 0) undo_commit(app);
         st->drag = 0;
         st->pane_drag_node = -1;
+        st->float_drag_pane = -1;
+        st->float_drag_mode = 0;
     }
     int div1_x = 10 + split;
     int ws_x = div1_x + Divider;
     pane_compute_layout(st, ws_x, 47, remain, height);
+    pane_clamp_floating(st, 10, 47, inner_w, height);
 
-    int divider = inside && mx >= div1_x && mx < div1_x + Divider;
+    int hit_float = (!workspace_locked && !pointer_blocked && inside) ? pane_hit_floating(st, mx, my) : -1;
+    int tiled_occluded = (hit_float >= 0) || (st->float_drag_mode != 0);
+
+    if (hit_float >= 0 && down && !pointer_blocked && g_pane_overflow_open < 0) {
+        pane_raise_floating(st, hit_float);
+        st->active_pane = hit_float;
+        st->source_focus = (st->pane_view[hit_float] == VIEW_SOURCE);
+        int fx = st->pane_float_x[hit_float];
+        int fy = st->pane_float_y[hit_float];
+        int fw = st->pane_float_w[hit_float];
+        int fh = st->pane_float_h[hit_float];
+        int top_h = PANE_HEADER_HEIGHT + (pane_tab_count(st, hit_float) >= 2 ? PANE_TAB_HEIGHT : 0) + 2;
+        int on_r = (mx >= fx + fw - 8);
+        int on_b = (my >= fy + fh - 8);
+        int mode = 0;
+        if (on_r && on_b) mode = 4;
+        else if (on_r) mode = 2;
+        else if (on_b) mode = 3;
+        else if (my < fy + top_h && !ui_has_hover(app)) mode = 1;
+        if (mode != 0) {
+            undo_push(app, &st->pane_float_x[hit_float], sizeof(st->pane_float_x[hit_float]));
+            undo_push(app, &st->pane_float_y[hit_float], sizeof(st->pane_float_y[hit_float]));
+            undo_push(app, &st->pane_float_w[hit_float], sizeof(st->pane_float_w[hit_float]));
+            undo_push(app, &st->pane_float_h[hit_float], sizeof(st->pane_float_h[hit_float]));
+            st->float_drag_pane = hit_float;
+            st->float_drag_mode = mode;
+            st->float_drag_ox = mx - fx;
+            st->float_drag_oy = my - fy;
+            st->float_drag_ow = fw - mx;
+            st->float_drag_oh = fh - my;
+        }
+    }
+
+    if (st->float_drag_mode != 0 && st->float_drag_pane >= 0 && st->float_drag_pane < PANE_MAX &&
+        st->pane_kind[st->float_drag_pane] == PANE_FLOATING) {
+        int fp = st->float_drag_pane;
+        int max_w = Max(260, inner_w - 16);
+        int max_h = Max(180, height - 16);
+        if (st->float_drag_mode == 1) {
+            int fw = st->pane_float_w[fp];
+            int fh = st->pane_float_h[fp];
+            st->pane_float_x[fp] = Clamp(14, mx - st->float_drag_ox, Max(14, 10 + inner_w - fw - 4));
+            st->pane_float_y[fp] = Clamp(51, my - st->float_drag_oy, Max(51, 47 + height - fh - 4));
+        } else {
+            if (st->float_drag_mode == 2 || st->float_drag_mode == 4) {
+                int nw = Clamp(260, mx + st->float_drag_ow, Min(max_w, 10 + inner_w - st->pane_float_x[fp] - 4));
+                st->pane_float_w[fp] = nw;
+            }
+            if (st->float_drag_mode == 3 || st->float_drag_mode == 4) {
+                int nh = Clamp(180, my + st->float_drag_oh, Min(max_h, 47 + height - st->pane_float_y[fp] - 4));
+                st->pane_float_h[fp] = nh;
+            }
+        }
+    }
+
+    int divider = inside && !tiled_occluded && mx >= div1_x && mx < div1_x + Divider;
     int hit_split_node = -1;
-    for (int index = 0; index < g_workspace.split_count; ++index) {
-        int snode = g_workspace.split_order[index];
-        if (inside &&
-            mx >= g_workspace.div_x[snode] && mx < g_workspace.div_x[snode] + g_workspace.div_w[snode] &&
-            my >= g_workspace.div_y[snode] && my < g_workspace.div_y[snode] + g_workspace.div_h[snode]) {
-            hit_split_node = snode;
-            break;
+    if (!tiled_occluded) {
+        for (int index = 0; index < g_workspace.split_count; ++index) {
+            int snode = g_workspace.split_order[index];
+            if (inside &&
+                mx >= g_workspace.div_x[snode] && mx < g_workspace.div_x[snode] + g_workspace.div_w[snode] &&
+                my >= g_workspace.div_y[snode] && my < g_workspace.div_y[snode] + g_workspace.div_h[snode]) {
+                hit_split_node = snode;
+                break;
+            }
         }
     }
 
@@ -478,7 +554,9 @@ static void handle_workspace_splits_and_focus(App *app, AppState *st, const Proj
 
     if (!workspace_locked && !pointer_blocked && down && g_pane_overflow_open < 0) {
         int clicked_treemap = 0;
-        if (inside && mx >= div1_x && !divider && hit_split_node < 0) {
+        if (hit_float >= 0) {
+            if (pane_is_treemap_view(st->pane_view[hit_float])) clicked_treemap = 1;
+        } else if (inside && mx >= div1_x && !divider && hit_split_node < 0) {
             for (int index = 0; index < g_workspace.leaf_count; ++index) {
                 int leaf = g_workspace.leaf_order[index];
                 if (mx >= g_workspace.rect_x[leaf] && mx < g_workspace.rect_x[leaf] + g_workspace.rect_w[leaf] &&
@@ -489,9 +567,9 @@ static void handle_workspace_splits_and_focus(App *app, AppState *st, const Proj
             }
         }
         if (!clicked_treemap && my >= 47) g_tm_sel_active = 0;
-        if (inside && mx >= div1_x && !divider && hit_split_node < 0) st->cursor = -1;
+        if (inside && (hit_float >= 0 || (mx >= div1_x && !divider && hit_split_node < 0))) st->cursor = -1;
     }
-    if (inside && down && !divider && hit_split_node < 0) {
+    if (inside && !tiled_occluded && down && !divider && hit_split_node < 0) {
         if (mx < div1_x) {
             st->source_focus = 0;
         } else {
@@ -506,7 +584,9 @@ static void handle_workspace_splits_and_focus(App *app, AppState *st, const Proj
             }
         }
     }
-    if (!workspace_locked && pressed(app, KEY_TAB) && st->show_source) st->source_focus = !st->source_focus;
+    if (!workspace_locked && !key_is_held(&app->input, KEY_CTRL) && pressed(app, KEY_TAB) && st->show_source) {
+        st->source_focus = !st->source_focus;
+    }
     if (!workspace_locked && key_is_held(&app->input, KEY_CTRL) && pressed(app, 'f')) {
         manager_execute_command(app, st, api, CMD_FIND_IN_FILE, 0);
         pane_compute_layout(st, ws_x, 47, remain, height);
@@ -518,6 +598,112 @@ static void handle_workspace_splits_and_focus(App *app, AppState *st, const Proj
     *out_hit_split_node = hit_split_node;
 }
 
+static void draw_pane_leaf_content(App *app, AppState *st, const ProjectAPI *api,
+                                   int node, int px, int py, int pw, int ph,
+                                   int is_floating, int pane_hov, int workspace_locked,
+                                   int pointer_blocked, int primary_tm,
+                                   PaneHeaderAction *out_act, PaneTabStripAction *out_tab_act,
+                                   int *io_any_plugin_redraw) {
+    int live_view = Clamp(0, st->pane_preview_view[node], Max(VIEW_KIND_COUNT, g_view_registry.total_views) - 1);
+    int is_active = (st->active_pane == node &&
+                     (st->pane_leaf_count > 1 || is_floating || g_panel_chrome_live != PANEL_CHROME_CLASSIC));
+    PanelChromeColors chrome = panel_chrome_resolve(g_panel_chrome_live, is_active, is_floating);
+    int pad = chrome.frame_pad;
+
+    char pkey[64];
+    pane_make_key(pkey, node, is_floating ? "float" : "leaf");
+    UIWidget *leaf_box = ui_column(app, pkey);
+    style(leaf_box, pw, ph, pad, live_view == VIEW_SOURCE ? SUNKEN_BG : PANEL_BG);
+    leaf_box->border = chrome.frame_border;
+    if (is_floating) {
+        leaf_box->flags |= UI_FLOATING | UI_SHADOW;
+        leaf_box->x = px;
+        leaf_box->y = py;
+        leaf_box->radius = 4.0f;
+        ui_custom_draw(app, leaf_box, pane_floating_grip_draw, &is_active, sizeof is_active);
+    }
+    ui_begin(app, leaf_box);
+
+    int ix = px + pad;
+    int iy = py + pad;
+    int iw = Max(1, pw - pad * 2);
+    int ih = Max(1, ph - pad * 2);
+    int tab_h = (pane_tab_count(st, node) >= 2) ? PANE_TAB_HEIGHT : 0;
+    PaneTabStripAction tab_act = pane_draw_tab_strip(app, st, api, node, ix, iw, workspace_locked);
+    int cy = iy + tab_h;
+    int ch = Max(1, ih - tab_h);
+
+    PaneHeaderAction act = {0};
+    if (live_view >= VIEW_KIND_COUNT) {
+        const char *pname = view_plugin_name_for_kind(live_view);
+        int is_tm = pname && cstr_match(pname, "treemap");
+        pane_header_begin(app, st, node, iw, workspace_locked);
+        int drew_hdr = 0;
+        if (pname && app->host && app->host->plugin_draw_header) {
+            int inline_splits = pane_show_inline_splits(st, node, iw);
+            int need_ov = pane_overflow_std_count(st, node, iw) > 0;
+            PluginPaneHeaderParams hp = {
+                .instance_id = (u32)node,
+                .pane_x = ix,
+                .pane_y = cy,
+                .pane_w = iw,
+                .middle_budget = pane_plugin_middle_budget(app, st, node, iw, live_view, need_ov),
+                .locked = workspace_locked,
+                .is_primary = (node == primary_tm),
+                .inline_splits = inline_splits,
+            };
+            drew_hdr = app->host->plugin_draw_header(pname, app, &hp);
+        }
+        if (!drew_hdr) {
+            UIWidget *plg_spacer = ui_label(app, "plg_sp", "");
+            plg_spacer->width = ui_fill();
+            plg_spacer->height = ui_px(24);
+        }
+        act = pane_header_end(app, st, node, iw, workspace_locked, 0);
+        if (act.overflow_open) {
+            PaneOverflowMenu ov = pane_overflow_begin(app, st, node, ix, cy, iw, 0);
+            pane_overflow_end(app, st, &ov, &act);
+        }
+        if (pname && app->host) {
+            if (app->host->plugin_draw_pane_ex) {
+                PluginPaneParams pp = {
+                    .x = ix,
+                    .y = cy + PANE_HEADER_HEIGHT,
+                    .w = iw,
+                    .h = Max(1, ch - PANE_HEADER_HEIGHT),
+                    .instance_id = (u32)node,
+                    .hovered = pane_hov,
+                    .locked = workspace_locked,
+                    .is_primary = (node == primary_tm),
+                    .can_interact = (pane_hov && !workspace_locked && !pointer_blocked && !st->drag && !st->float_drag_mode) ? 1 : 0,
+                    .want_redraw = 0,
+                };
+                app->host->plugin_draw_pane_ex(pname, app, &pp);
+                if (pp.want_redraw && io_any_plugin_redraw) *io_any_plugin_redraw = 1;
+            } else if (app->host->plugin_draw_pane) {
+                app->host->plugin_draw_pane(pname, app, ix, cy + PANE_HEADER_HEIGHT,
+                                            iw, Max(1, ch - PANE_HEADER_HEIGHT), pane_hov, workspace_locked);
+            }
+            if (is_tm) {
+                tm_bridge_consume_pane(app, st, api, node, node == primary_tm);
+            }
+        }
+    } else if (live_view == VIEW_SOURCE) {
+        act = source(app, st, api, node, ix, cy, iw, ch, pane_hov, workspace_locked);
+    } else if (live_view == VIEW_GIT_DIFF) {
+        act = diff_view_pane(app, st, api, node, ix, cy, iw, ch, pane_hov, workspace_locked);
+    } else if (live_view == VIEW_METRICS_TABLE) {
+        act = table_view_pane(app, st, api, node, ix, cy, iw, ch, pane_hov, workspace_locked);
+    } else if (live_view == VIEW_DECISIONS) {
+        act = decision_view_pane(app, st, api, node, ix, cy, iw, ch, pane_hov, workspace_locked);
+    } else {
+        files(app, st, api, ix, cy, iw, ch, pane_hov, workspace_locked, 1, node, &act);
+    }
+    ui_end(app);
+    if (out_act) *out_act = act;
+    if (out_tab_act) *out_tab_act = tab_act;
+}
+
 static void draw_pane_tree(App *app, AppState *st, const ProjectAPI *api,
                            int primary_tm, int hit_split_node,
                            int inside, int mx, int my,
@@ -526,6 +712,10 @@ static void draw_pane_tree(App *app, AppState *st, const ProjectAPI *api,
     int any_plugin_redraw = 0;
     int pending_action_pane = -1;
     PaneHeaderAction pending_action = {0};
+    int pending_tab_pane = -1;
+    PaneTabStripAction pending_tab_act = { .activate_tab = -1, .close_tab = -1, .new_tab = 0, .reorder_tab = -1, .reorder_pos = -1 };
+    int hit_float = (!workspace_locked && !pointer_blocked && inside) ? pane_hit_floating(st, mx, my) : -1;
+
     int emit_node[PANE_MAX * 4];
     u8 emit_phase[PANE_MAX * 4];
     int emit_top = 0;
@@ -562,82 +752,19 @@ static void draw_pane_tree(App *app, AppState *st, const ProjectAPI *api,
         if (kind == PANE_LEAF) {
             int px = g_workspace.rect_x[node], py = g_workspace.rect_y[node];
             int pw = g_workspace.rect_w[node], ph = g_workspace.rect_h[node];
-            int pane_hov = inside && mx >= px && mx < px + pw && my >= py && my < py + ph;
-            int live_view = Clamp(0, st->pane_preview_view[node], Max(VIEW_KIND_COUNT, g_view_registry.total_views) - 1);
-            char pkey[64];
-            pane_make_key(pkey, node, "leaf");
-            UIWidget *leaf_box = ui_column(app, pkey);
-            style(leaf_box, pw, ph, 0, live_view == VIEW_SOURCE ? SUNKEN_BG : PANEL_BG);
-            ui_begin(app, leaf_box);
+            int pane_hov = inside && hit_float < 0 && mx >= px && mx < px + pw && my >= py && my < py + ph;
             PaneHeaderAction act = {0};
-            if (live_view >= VIEW_KIND_COUNT) {
-                const char *pname = view_plugin_name_for_kind(live_view);
-                int is_tm = pname && cstr_match(pname, "treemap");
-                pane_header_begin(app, st, node, pw, workspace_locked);
-                int drew_hdr = 0;
-                if (pname && app->host && app->host->plugin_draw_header) {
-                    int inline_splits = pane_show_inline_splits(pw);
-                    PluginPaneHeaderParams hp = {
-                        .instance_id = (u32)node,
-                        .pane_x = px,
-                        .pane_y = py,
-                        .pane_w = pw,
-                        .middle_budget = pane_plugin_middle_budget(app, st, pw, live_view, !inline_splits),
-                        .locked = workspace_locked,
-                        .is_primary = (node == primary_tm),
-                        .inline_splits = inline_splits,
-                    };
-                    drew_hdr = app->host->plugin_draw_header(pname, app, &hp);
-                }
-                if (!drew_hdr) {
-                    UIWidget *plg_spacer = ui_label(app, "plg_sp", "");
-                    plg_spacer->width = ui_fill();
-                    plg_spacer->height = ui_px(24);
-                }
-                act = pane_header_end(app, st, node, pw, workspace_locked, 0);
-                if (act.overflow_open) {
-                    PaneOverflowMenu ov = pane_overflow_begin(app, node, px, py, pw, 2);
-                    pane_overflow_end(app, st, &ov, &act);
-                }
-                if (pname && app->host) {
-                    if (app->host->plugin_draw_pane_ex) {
-                        PluginPaneParams pp = {
-                            .x = px,
-                            .y = py + PANE_HEADER_HEIGHT,
-                            .w = pw,
-                            .h = Max(1, ph - PANE_HEADER_HEIGHT),
-                            .instance_id = (u32)node,
-                            .hovered = pane_hov,
-                            .locked = workspace_locked,
-                            .is_primary = (node == primary_tm),
-                            .can_interact = (!workspace_locked && !pointer_blocked && !st->drag) ? 1 : 0,
-                            .want_redraw = 0,
-                        };
-                        app->host->plugin_draw_pane_ex(pname, app, &pp);
-                        if (pp.want_redraw) any_plugin_redraw = 1;
-                    } else if (app->host->plugin_draw_pane) {
-                        app->host->plugin_draw_pane(pname, app, px, py + PANE_HEADER_HEIGHT,
-                                                    pw, Max(1, ph - PANE_HEADER_HEIGHT), pane_hov, workspace_locked);
-                    }
-                    if (is_tm) {
-                        tm_bridge_consume_pane(app, st, api, node, node == primary_tm);
-                    }
-                }
-            } else if (live_view == VIEW_SOURCE) {
-                act = source(app, st, api, node, px, py, pw, ph, pane_hov, workspace_locked);
-            } else if (live_view == VIEW_GIT_DIFF) {
-                act = diff_view_pane(app, st, api, node, px, py, pw, ph, pane_hov, workspace_locked);
-            } else if (live_view == VIEW_METRICS_TABLE) {
-                act = table_view_pane(app, st, api, node, px, py, pw, ph, pane_hov, workspace_locked);
-            } else if (live_view == VIEW_DECISIONS) {
-                act = decision_view_pane(app, st, api, node, px, py, pw, ph, pane_hov, workspace_locked);
-            } else {
-                files(app, st, api, px, py, pw, ph, pane_hov, workspace_locked, 1, node, &act);
-            }
-            ui_end(app);
-            if ((act.split_h || act.split_v || act.close_pane) && pending_action_pane < 0) {
+            PaneTabStripAction tact = { .activate_tab = -1, .close_tab = -1, .new_tab = 0, .reorder_tab = -1, .reorder_pos = -1 };
+            draw_pane_leaf_content(app, st, api, node, px, py, pw, ph, 0, pane_hov,
+                                   workspace_locked, pointer_blocked, primary_tm,
+                                   &act, &tact, &any_plugin_redraw);
+            if ((act.split_h || act.split_v || act.close_pane || act.new_tab || act.float_or_dock) && pending_action_pane < 0) {
                 pending_action_pane = node;
                 pending_action = act;
+            }
+            if ((tact.activate_tab >= 0 || tact.close_tab >= 0 || tact.new_tab || tact.reorder_tab >= 0) && pending_tab_pane < 0) {
+                pending_tab_pane = node;
+                pending_tab_act = tact;
             }
         } else if (kind == PANE_SPLIT_H || kind == PANE_SPLIT_V) {
             char skey[64];
@@ -658,8 +785,43 @@ static void draw_pane_tree(App *app, AppState *st, const ProjectAPI *api,
         }
     }
 
-    if (pending_action_pane >= 0) pane_apply_header_action(app, st, pending_action_pane, pending_action);
-    else {
+    /* Emit Layer-1 floating workspace panes in ascending z-order (frontmost last). */
+    int fpanes[PANE_MAX];
+    int fcnt = pane_collect_floating_sorted(st, fpanes);
+    for (int i = 0; i < fcnt; ++i) {
+        int fp = fpanes[i];
+        int fx = st->pane_float_x[fp], fy = st->pane_float_y[fp];
+        int fw = st->pane_float_w[fp], fh = st->pane_float_h[fp];
+        int pane_hov = inside && (hit_float == fp);
+        PaneHeaderAction act = {0};
+        PaneTabStripAction tact = { .activate_tab = -1, .close_tab = -1, .new_tab = 0, .reorder_tab = -1, .reorder_pos = -1 };
+        draw_pane_leaf_content(app, st, api, fp, fx, fy, fw, fh, 1, pane_hov,
+                               workspace_locked, pointer_blocked, primary_tm,
+                               &act, &tact, &any_plugin_redraw);
+        if ((act.split_h || act.split_v || act.close_pane || act.new_tab || act.float_or_dock) && pending_action_pane < 0) {
+            pending_action_pane = fp;
+            pending_action = act;
+        }
+        if ((tact.activate_tab >= 0 || tact.close_tab >= 0 || tact.new_tab || tact.reorder_tab >= 0) && pending_tab_pane < 0) {
+            pending_tab_pane = fp;
+            pending_tab_act = tact;
+        }
+    }
+
+    if (pending_action_pane >= 0) {
+        pane_apply_header_action(app, st, api, pending_action_pane, pending_action);
+    } else if (pending_tab_pane >= 0) {
+        if (pending_tab_act.close_tab >= 0) {
+            tab_close(app, st, api, pending_tab_pane, pending_tab_act.close_tab);
+        } else if (pending_tab_act.new_tab) {
+            tab_open_default_in_pane(app, st, api, pending_tab_pane);
+        } else if (pending_tab_act.reorder_tab >= 0) {
+            tab_reorder_to(app, st, pending_tab_pane, pending_tab_act.reorder_tab, pending_tab_act.reorder_pos);
+        } else if (pending_tab_act.activate_tab >= 0) {
+            tab_activate(app, st, api, pending_tab_pane, pending_tab_act.activate_tab, 1);
+        }
+        pane_sync_flags(st);
+    } else {
         tm_bridge_apply_deferred(app, st, api);
         pane_sync_flags(st);
     }
@@ -742,7 +904,7 @@ void draw(App *app, AppState *st) {
     int width = app->input.screen_w;
     int height = Max(1, (int)app->input.screen_h - 82);
     int mx = (int)app->input.mouse_x, my = (int)app->input.mouse_y;
-    int pointer_blocked = options_drawer_contains(app, st, mx, my) || ui_pointer_in_floating(app);
+    int pointer_blocked = options_drawer_contains(app, st, mx, my) || ui_pointer_in_popup(app);
     int inside = !workspace_locked && !pointer_blocked &&
                  app->input.mouse_y >= 47 && app->input.mouse_y < (float)(47 + height);
 
@@ -766,7 +928,8 @@ void draw(App *app, AppState *st) {
     UIWidget *left = ui_column(app, "files");
     style(left, split, 0, 0, PANEL_BG);
     ui_begin(app, left);
-    files(app, st, api, 10, 47, split, height, inside && mx >= 10 && mx < div1_x, workspace_locked, 0, -1, 0);
+    int files_occluded = (!workspace_locked && !pointer_blocked && inside && pane_hit_floating(st, mx, my) >= 0);
+    files(app, st, api, 10, 47, split, height, inside && !files_occluded && mx >= 10 && mx < div1_x, workspace_locked, 0, -1, 0);
     ui_end(app);
     int div1_hot = divider || st->drag == SplitDrag;
     UIWidget *div1 = ui_column(app, "divider");
@@ -791,7 +954,7 @@ void draw(App *app, AppState *st) {
     }
     treemap_preferences_flush(st, api);
     app->window.event_driven = (st->files_velocity == 0.0f && st->source_velocity == 0.0f &&
-                                !st->pending && st->drag == 0 && !palette_needs_settle &&
-                                st->decision_copied_flash == 0 && !any_plugin_redraw);
+                                !st->pending && st->drag == 0 && st->float_drag_mode == 0 &&
+                                !palette_needs_settle && st->decision_copied_flash == 0 && !any_plugin_redraw);
     ui_end(app);
 }

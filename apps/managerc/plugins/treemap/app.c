@@ -2011,7 +2011,7 @@ static void tm_draw_overflow_popup(App *app, AppState *st, i32 pane_index, i32 c
     char key[64];
     cstr_fmt(key, sizeof key, "p%d_tm_ov_menu", pane_index);
     UIWidget *pop = ui_column(app, key);
-    pop->flags |= UI_FLOATING | UI_DRAW_BACKGROUND | UI_SHADOW;
+    pop->flags |= UI_FLOATING | UI_POPUP | UI_DRAW_BACKGROUND | UI_SHADOW;
     pop->x = pop_x;
     pop->y = pop_y;
     pop->width = ui_px((f32)pop_w);

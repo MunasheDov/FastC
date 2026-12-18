@@ -118,4 +118,27 @@ typedef struct {
     float opt_font_size;
     float opt_anim_speed;
     float opt_hue_preview_deg;
+    /* Milestone 4: Tabbed containers, floating panes & panel chrome workshop */
+    u64 tab_path_hash[24];
+    i32 tab_initialized;
+    i32 tab_next_order;
+    i32 tab_pane[24];
+    i32 tab_view[24];
+    i32 tab_node[24];
+    i32 tab_scroll[24];
+    i32 tab_order[24];
+    i32 pane_active_tab[15];
+    i32 pane_float_x[15];
+    i32 pane_float_y[15];
+    i32 pane_float_w[15];
+    i32 pane_float_h[15];
+    i32 pane_float_z[15];
+    i32 float_next_z;
+    i32 float_drag_pane;
+    i32 float_drag_mode;
+    i32 float_drag_ox;
+    i32 float_drag_oy;
+    i32 float_drag_ow;
+    i32 float_drag_oh;
+    i32 opt_panel_chrome;
 } AppState;

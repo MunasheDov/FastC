@@ -271,7 +271,7 @@ static PaneHeaderAction diff_view_pane(App *app, AppState *state, const ProjectA
     int can_fwd = nav_can_forward(state);
     int want_nav = can_back || can_fwd;
     int nav_w = want_nav ? 56 : 0;
-    int inline_splits = pane_show_inline_splits(width);
+    int inline_splits = pane_show_inline_splits(state, pane_index, width);
     int budget_no_ov = pane_middle_budget(state, width, 0);
     int scope_w = 98;
     int hunks_w = 58 + 4 + 58;
@@ -388,9 +388,8 @@ static PaneHeaderAction diff_view_pane(App *app, AppState *state, const ProjectA
     PaneHeaderAction header_action = pane_header_end(app, state, pane_index, width, locked, has_view_overflow);
 
     if (header_action.overflow_open) {
-        int ov_items = (!show_scope ? 1 : 0) + (!show_hunks ? 2 : 0) + (!header_action.inline_splits ? 2 : 0);
-        if (ov_items < 1) ov_items = 1;
-        PaneOverflowMenu ov = pane_overflow_begin(app, pane_index, pane_x, pane_y, width, ov_items);
+        int ov_items = (!show_scope ? 1 : 0) + (!show_hunks ? 2 : 0);
+        PaneOverflowMenu ov = pane_overflow_begin(app, state, pane_index, pane_x, pane_y, width, ov_items);
         if (!show_scope) {
             if (pane_overflow_item(app, &ov, "ov_scope",
                                    state->diff_all_files ? "Scope: Selected file" : "Scope: All changes",

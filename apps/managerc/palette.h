@@ -33,6 +33,12 @@ typedef enum {
     CMD_PANE_CLOSE,
     CMD_PANE_COMPARE_TREEMAPS,
     CMD_PANE_SET_VIEW,
+    CMD_PANE_FLOAT_TOGGLE,
+    CMD_TAB_NEW,
+    CMD_TAB_CLOSE,
+    CMD_TAB_NEXT,
+    CMD_TAB_PREV,
+    CMD_PANEL_CHROME,
     CMD_TOGGLE_DECISIONS,
     CMD_DECISION_CHECKPOINT,
     CMD_DECISION_COPY_REDIRECTS,
@@ -80,7 +86,15 @@ static const ManagerCommandSpec STATIC_COMMANDS[] = {
     { CMD_PANE_SPLIT_RIGHT,      0,                   "Pane: Split Right",               "" },
     { CMD_PANE_SPLIT_DOWN,       0,                   "Pane: Split Down",                "" },
     { CMD_PANE_CLOSE,            0,                   "Pane: Close Active Pane",         "" },
+    { CMD_PANE_FLOAT_TOGGLE,     0,                   "Pane: Float / Dock Active Pane",  "" },
     { CMD_PANE_COMPARE_TREEMAPS, 0,                   "Pane: Compare Two Treemaps",      "" },
+    { CMD_TAB_NEW,               0,                   "Tab: New Tab",                    "Ctrl+T" },
+    { CMD_TAB_CLOSE,             0,                   "Tab: Close Tab",                  "Ctrl+W" },
+    { CMD_TAB_NEXT,              0,                   "Tab: Next Tab",                   "Ctrl+Tab" },
+    { CMD_TAB_PREV,              0,                   "Tab: Previous Tab",               "Ctrl+Shift+Tab" },
+    { CMD_PANEL_CHROME,          PANEL_CHROME_CLASSIC,       "Chrome: Classic Header",          "" },
+    { CMD_PANEL_CHROME,          PANEL_CHROME_OKLAB_TINT,    "Chrome: Oklab Tinted Wrapper",    "" },
+    { CMD_PANEL_CHROME,          PANEL_CHROME_ESSENCE_FRAME, "Chrome: Essence Flat Frame",      "" },
     { CMD_PANE_SET_VIEW,         VIEW_SOURCE,         "Pane: View Source",               "" },
     { CMD_PANE_SET_VIEW,         VIEW_GIT_DIFF,       "Pane: View Git Diff",             "" },
     { CMD_PANE_SET_VIEW,         VIEW_METRICS_TABLE,  "Pane: View Metrics Table",        "" },
@@ -351,13 +365,52 @@ static void manager_execute_command(App *app, AppState *state, const ProjectAPI 
             int target = state->active_pane;
             int max_views = Max(VIEW_KIND_COUNT, g_view_registry.total_views);
             i32 clamped = Clamp(0, argument, max_views - 1);
-            if (target >= 0 && target < PANE_MAX && state->pane_kind[target] == PANE_LEAF &&
+            if (target >= 0 && target < PANE_MAX && pane_is_leaf_kind(state->pane_kind[target]) &&
                 state->pane_view[target] != clamped) {
                 pane_undo_push(app, state);
                 state->pane_view[target] = clamped;
                 state->pane_preview_view[target] = clamped;
+                int at = state->pane_active_tab[target];
+                if (at >= 0 && at < TAB_MAX && state->tab_pane[at] == target) {
+                    state->tab_view[at] = clamped;
+                    state->tab_node[at] = 0;
+                    state->tab_path_hash[at] = 0;
+                }
                 pane_sync_flags(state);
                 undo_commit(app);
+            }
+        } break;
+        case CMD_PANE_FLOAT_TOGGLE: {
+            pane_ensure_init(state);
+            int target = state->active_pane;
+            if (target >= 0 && target < PANE_MAX) {
+                if (state->pane_kind[target] == PANE_FLOATING) {
+                    pane_dock_floating(app, state, target);
+                } else {
+                    pane_float_active(app, state, api, target);
+                }
+            }
+        } break;
+        case CMD_TAB_NEW: {
+            tab_open_default_in_pane(app, state, api, state->active_pane);
+        } break;
+        case CMD_TAB_CLOSE: {
+            tab_close(app, state, api, state->active_pane, state->pane_active_tab[state->active_pane]);
+        } break;
+        case CMD_TAB_NEXT: {
+            tab_cycle(app, state, api, state->active_pane, +1);
+        } break;
+        case CMD_TAB_PREV: {
+            tab_cycle(app, state, api, state->active_pane, -1);
+        } break;
+        case CMD_PANEL_CHROME: {
+            i32 clamped = Clamp(0, argument, PANEL_CHROME_COUNT - 1);
+            if (state->opt_panel_chrome != clamped) {
+                undo_push(app, &state->opt_panel_chrome, sizeof(state->opt_panel_chrome));
+                state->opt_panel_chrome = clamped;
+                undo_commit(app);
+                g_panel_chrome_live = clamped;
+                options_send_str(api, "ui", "panel_chrome", OPT_PANEL_CHROME_KEYS[clamped]);
             }
         } break;
         case CMD_TOGGLE_DECISIONS: {
@@ -731,13 +784,13 @@ static void palette_draw(App *app, AppState *state, const ProjectAPI *api) {
     /* Lighter scrim in Command Palette so live-previewed treemap changes stay legible. */
     UIWidget *shade = ui_column(app, "palette_shade");
     style(shade, screen_w, screen_h, 0, is_commands ? (DrawColor){0, 3, 9, 92} : (DrawColor){0, 3, 9, 148});
-    shade->flags |= UI_FLOATING | UI_INTERACTIVE;
+    shade->flags |= UI_FLOATING | UI_POPUP | UI_INTERACTIVE;
     shade->x = 0;
     shade->y = 0;
 
     UIWidget *frame = ui_column(app, "palette_frame");
     style(frame, width, height, 1, SEAM_BG);
-    frame->flags |= UI_FLOATING | UI_SHADOW;
+    frame->flags |= UI_FLOATING | UI_POPUP | UI_SHADOW;
     frame->x = frame_x;
     frame->y = frame_y;
     frame->radius = 5.0f;

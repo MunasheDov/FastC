@@ -1031,7 +1031,7 @@ static PaneHeaderAction decision_view_pane(App *app, AppState *state, const Proj
     int pending_vis_count = decision_count_mask(pending_vis_mask);
     int feedback_count = source->rejected_count + source->explain_count;
 
-    int inline_splits = pane_show_inline_splits(width);
+    int inline_splits = pane_show_inline_splits(state, pane_index, width);
     int filter_w = width >= 540 ? 104 : 82;
     int scope_w = width >= 540 ? 128 : 96;
     int full_mid = filter_w + 4 + scope_w + 4 + 88 + 4 + 78 + 4 + 78 + 4 + 60;
@@ -1113,7 +1113,7 @@ static PaneHeaderAction decision_view_pane(App *app, AppState *state, const Proj
 
     if (header_action.overflow_open) {
         int extra_rows = (show_actions ? 0 : 4) + (show_scope ? 0 : 1);
-        PaneOverflowMenu ov = pane_overflow_begin(app, pane_index, pane_x, pane_y, width, extra_rows + 2);
+        PaneOverflowMenu ov = pane_overflow_begin(app, state, pane_index, pane_x, pane_y, width, extra_rows);
         if (!show_scope) {
             int next_scope = (committed_scope + 1) % PROJECT_DECISION_SCOPE_COUNT;
             char slabel[48];
@@ -1192,7 +1192,7 @@ static PaneHeaderAction decision_view_pane(App *app, AppState *state, const Proj
     int mouse_y = (int)app->input.mouse_y;
     int in_pane = (mouse_x >= pane_x && mouse_x < pane_x + width &&
                    mouse_y >= pane_y && mouse_y < pane_y + height);
-    if (!locked && !ui_pointer_in_floating(app) && g_pane_overflow_open < 0 && !in_pane &&
+    if (!locked && !ui_pointer_in_popup(app) && g_pane_overflow_open < 0 && !in_pane &&
         mouse_button_went_down(&app->input, MOUSE_BUTTON_LEFT)) {
         decision_clear_selection(state, 1);
     }

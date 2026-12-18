@@ -69,9 +69,9 @@ Prioritized roadmap items deferred while we upgrade UI visual quality and text r
 - [x] Left-clicking a file tile in the treemap enters the file directly (with Back/Forward history returning to the treemap at its prior zoom).
 - [x] Middle-clicking a file tile opens it in a new pane/tab (integrated with Milestone 4's tab system).
 
-### Milestone 4 — EssenceOS Windowing/Tabs Model & Panel Chrome Workshop
-- [ ] Explore and implement an EssenceOS-inspired windowing/tab UX model (clean tabbed containers, split/floating panes, keyboard & mouse tab lifecycle, middle-click open in new tab).
-- [ ] Workshop panel selection highlight and pane headers/borders (exploring a treemap-directory-wrapper-inspired subtle Oklab tinted header + crisp hairline border, with an Options drawer toggle to A/B styles live).
+### Milestone 4 — Completed: EssenceOS Windowing/Tabs Model & Panel Chrome Workshop
+- [x] Explore and implement an EssenceOS-inspired windowing/tab UX model (clean tabbed containers, split/floating panes, keyboard & mouse tab lifecycle, middle-click open in new tab).
+- [x] Workshop panel selection highlight and pane headers/borders (exploring a treemap-directory-wrapper-inspired subtle Oklab tinted header + crisp hairline border, with an Options drawer toggle to A/B styles live).
 
 ### Milestone 5 — Scrollable, Pinnable & Promotable Tooltips
 - [ ] Add mouse-wheel scrolling for tall tooltips (linter violations, git diffs, decision details).

@@ -313,7 +313,7 @@ static PaneHeaderAction table_view_pane(App *app, AppState *state, const Project
     PaneHeaderAction header_action = pane_header_end(app, state, pane_index, width, locked, 0);
 
     if (header_action.overflow_open) {
-        PaneOverflowMenu ov = pane_overflow_begin(app, pane_index, pane_x, pane_y, width, 2);
+        PaneOverflowMenu ov = pane_overflow_begin(app, state, pane_index, pane_x, pane_y, width, 0);
         pane_overflow_end(app, state, &ov, &header_action);
     }
 

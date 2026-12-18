@@ -540,20 +540,26 @@ with tempfile.TemporaryDirectory() as tmp:
                     cmd('step 1')
                     assert int(state_fields()['treemap_zoom']) == 0, state_fields()
 
-                    # Middle-click file tile in Git diff lens opens it in a new split Git Diff pane.
+                    # Middle-click file tile in Git diff lens opens it in a new Git Diff tab in the current pane.
                     root_txt = cmd('dump layout text')
                     m_hot_mc = re.search(r'TEXT (\d+) (\d+) font=0 "hot\.c"', root_txt)
                     assert m_hot_mc, root_txt
                     cmd(f'input mclick {int(m_hot_mc.group(1)) + 8} {int(m_hot_mc.group(2)) + 6}')
                     cmd('step 2')
-                    assert state_fields()['pane_leaf_count'] == '2', state_fields()
-                    assert state_array('pane_view')[0] == '5' and state_array('pane_view')[2] == '1', state_array('pane_view')
-                    assert 'selected=hot.c' in cmd('project status'), cmd('project status')
-                    cmd('input click-widget p2_close')
-                    cmd('step 1')
                     assert state_fields()['pane_leaf_count'] == '1', state_fields()
+                    assert state_array('pane_view')[0] == '1', state_array('pane_view')
+                    assert 'selected=hot.c' in cmd('project status'), cmd('project status')
+                    tab_w = cmd('dump layout widgets')
+                    assert 'WIDGET "p0_tablbl_' in tab_w and 'Diff: hot.c' in tab_w, tab_w
+                    # Middle-clicking the active Git Diff tab closes it and returns cleanly to Treemap.
+                    m_diff_tab = re.search(r'WIDGET "(p0_tablbl_\d+)" x=\d+ y=\d+ w=\d+ h=\d+ cx=(\d+) cy=(\d+) label="Diff: hot\.c"', tab_w)
+                    assert m_diff_tab, tab_w
+                    cmd(f'input mclick {m_diff_tab.group(2)} {m_diff_tab.group(3)}')
+                    cmd('step 1')
+                    assert state_array('pane_view')[0] == '5', state_array('pane_view')
+                    assert 'WIDGET "p0_tablbl_' not in cmd('dump layout widgets')
 
-                    # In File type lens, left-click enters Source in-place and middle-click opens a new Source pane.
+                    # In File type lens, left-click enters Source in-place and middle-click opens a new Source tab.
                     cmd('input click-widget color_mode')
                     cmd('step 1')
                     cmd('input click-widget "color_mode:File type"')
@@ -567,11 +573,60 @@ with tempfile.TemporaryDirectory() as tmp:
                     assert state_array('pane_view')[0] == '5', state_array('pane_view')
                     cmd(f'input mclick {int(m_hot_mc.group(1)) + 8} {int(m_hot_mc.group(2)) + 6}')
                     cmd('step 2')
-                    assert state_fields()['pane_leaf_count'] == '2', state_fields()
-                    assert state_array('pane_view')[0] == '5' and state_array('pane_view')[2] == '0', state_array('pane_view')
-                    cmd('input click-widget p2_close')
-                    cmd('step 1')
                     assert state_fields()['pane_leaf_count'] == '1', state_fields()
+                    assert state_array('pane_view')[0] == '0', state_array('pane_view')
+                    src_tab_w = cmd('dump layout widgets')
+                    assert 'label="hot.c"' in src_tab_w and 'WIDGET "p0_float"' in src_tab_w, src_tab_w
+
+                    # Keyboard tab cycling (Ctrl+Tab) switches between Treemap and hot.c tabs.
+                    cmd('input keydown ctrl')
+                    cmd('input key tab')
+                    cmd('step 1')
+                    cmd('input keyup ctrl')
+                    cmd('step 1')
+                    assert state_array('pane_view')[0] == '5', state_array('pane_view')
+                    cmd('input keydown ctrl')
+                    cmd('input key tab')
+                    cmd('step 1')
+                    cmd('input keyup ctrl')
+                    cmd('step 1')
+                    assert state_array('pane_view')[0] == '0', state_array('pane_view')
+
+                    # Tear off active Source tab into a floating pane (p0_float -> p1 floating), then dock and close.
+                    cmd('input click-widget p0_float')
+                    cmd('step 1')
+                    assert state_fields()['pane_leaf_count'] == '2', state_fields()
+                    assert state_array('pane_kind')[1] == '4', state_array('pane_kind')
+                    assert 'WIDGET "p1_dock"' in cmd('dump layout widgets')
+                    assert 'OK issues=0' in cmd('audit layout'), cmd('audit layout')
+                    # Dock floating pane back into tiled split, then close it via Ctrl+W.
+                    cmd('input click-widget p1_dock')
+                    cmd('step 1')
+                    assert state_array('pane_kind')[1] == '1', state_array('pane_kind')
+                    assert 'OK issues=0' in cmd('audit layout'), cmd('audit layout')
+                    chord('w')
+                    assert state_fields()['pane_leaf_count'] == '1', state_fields()
+                    assert state_array('pane_view')[0] == '5', state_array('pane_view')
+
+                    # Panel Chrome Workshop A/B in Options drawer (live preview + commit + INI sync).
+                    cmd('input click-widget options_toggle')
+                    cmd('step 1')
+                    cmd('input click-widget opt_panel_chrome')
+                    cmd('step 1')
+                    cmd('input hover-widget "opt_panel_chrome:Essence frame"')
+                    cmd('step 1')
+                    assert 'OK issues=0' in cmd('audit layout'), cmd('audit layout')
+                    cmd('input click-widget "opt_panel_chrome:Essence frame"')
+                    cmd('step 1')
+                    assert state_fields()['opt_panel_chrome'] == '2', state_fields()
+                    cmd('input click-widget opt_panel_chrome')
+                    cmd('step 1')
+                    cmd('input click-widget "opt_panel_chrome:Oklab tint"')
+                    cmd('step 1')
+                    assert state_fields()['opt_panel_chrome'] == '1', state_fields()
+                    cmd('input key esc')
+                    cmd('step 1')
+
                     cmd('input click-widget color_mode')
                     cmd('step 1')
                     cmd('input click-widget "color_mode:Git diff"')

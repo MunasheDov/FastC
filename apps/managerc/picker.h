@@ -3,7 +3,7 @@
 
 static void floating(App *app, UIWidget *w, int width, int height, int pad, DrawColor bg) {
     style(w, width, height, pad, bg);
-    w->flags |= UI_FLOATING;
+    w->flags |= UI_FLOATING | UI_POPUP;
     w->x = ((int)app->input.screen_w-width)/2;
     w->y = ((int)app->input.screen_h-height)/2;
 }

@@ -175,7 +175,9 @@ def _layout_managerc(size):
         states = [("default", [])]
         if size == "1280x800":
             states.extend([
-                ("color_dropdown", ["input click-widget color_mode", "step 2"]),
+                ("tabbed_pane", ["input click-widget p0_new_tab", "step 2"]),
+                ("floating_pane", ["input click-widget p0_float", "step 2"]),
+                ("color_dropdown", ["input click-widget p1_close", "step 1", "input click-widget color_mode", "step 2"]),
                 ("source_open", ["input key esc", "step 1", "project select host/main.c", "step 2", "input click-widget source_toggle", "step 2"]),
                 ("inbox_open", ["input click-widget decisions_toggle", "step 2"]),
                 ("palette_open", ["input keydown ctrl", "input keydown shift", "input key p", "step 2", "input keyup shift", "input keyup ctrl"]),

@@ -532,7 +532,7 @@ static void tm_diff_tip_emit_floating(App *app, i32 pane_index, i32 locked, i32 
     char tkey[48];
     cstr_fmt(tkey, sizeof tkey, "tm_difftip_%d", pane_index);
     UIWidget *tip = ui_column(app, tkey);
-    tip->flags |= UI_FLOATING | UI_PASS_THROUGH | UI_DRAW_BACKGROUND | UI_SHADOW;
+    tip->flags |= UI_FLOATING | UI_POPUP | UI_PASS_THROUGH | UI_DRAW_BACKGROUND | UI_SHADOW;
     tip->x = tx;
     tip->y = ty;
     tip->width = ui_px((f32)tip_w);

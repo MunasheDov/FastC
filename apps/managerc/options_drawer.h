@@ -33,6 +33,18 @@ static const char *const OPT_COLOR_KEYS[COLOR_MODE_COUNT] = {
     "linter",
 };
 
+static const char *const OPT_PANEL_CHROME_LABELS[PANEL_CHROME_COUNT] = {
+    "Classic",
+    "Oklab tint",
+    "Essence frame",
+};
+
+static const char *const OPT_PANEL_CHROME_KEYS[PANEL_CHROME_COUNT] = {
+    "classic",
+    "oklab_tint",
+    "essence_frame",
+};
+
 typedef struct {
     u32 dirty_mask; /* bits 0..7 track sliders waiting for mouse-release INI flush */
     f32 hue_slider_val;
@@ -68,6 +80,7 @@ static void options_sync_from_view(App *app, AppState *st, const ProjectView *v)
         st->opt_chroma_boost = 1.0f;
         st->opt_font_size = 14.0f;
         st->opt_anim_speed = 1.0f;
+        st->opt_panel_chrome = PANEL_CHROME_OKLAB_TINT;
     }
     if (v && v->options_revision != 0 && v->options_revision != st->applied_options_revision) {
         const ProjectOptions *o = &v->options;
@@ -80,6 +93,7 @@ static void options_sync_from_view(App *app, AppState *st, const ProjectView *v)
         st->opt_chroma_boost = Clamp(0.60f, o->chroma_boost > 0.0f ? o->chroma_boost : 1.0f, 1.50f);
         st->opt_font_size = Clamp(11.0f, o->font_size > 0.0f ? o->font_size : 14.0f, 20.0f);
         st->opt_anim_speed = Clamp(0.25f, o->anim_speed > 0.0f ? o->anim_speed : 1.0f, 3.00f);
+        st->opt_panel_chrome = Clamp(0, o->panel_chrome_style, PANEL_CHROME_COUNT - 1);
         if (first_sync && !v->prefs.loaded) {
             st->metric = Clamp(0, o->default_metric, METRIC_COUNT - 1);
             st->color_mode = Clamp(0, o->default_color_mode, COLOR_MODE_COUNT - 1);
@@ -107,7 +121,7 @@ static DrawRect options_drawer_rect(const App *app, int has_diag) {
     int sw = Max(320, app->input.screen_w);
     int sh = Max(240, app->input.screen_h);
     int w = Min(312, sw - 20);
-    int desired_h = has_diag ? 544 : 520;
+    int desired_h = has_diag ? 574 : 550;
     int h = Min(sh - 80, desired_h);
     if (h < 220) h = Max(120, sh - 60);
     return draw_rect(sw - w - 10, 46, w, h);
@@ -238,13 +252,14 @@ static void options_drawer_draw(App *app, AppState *st, const ProjectAPI *api, i
     const ProjectView *v = api ? api->view : NULL;
     if (!st || !st->options_open || locked) {
         st->opt_hue_preview_active = 0;
+        g_panel_chrome_live = Clamp(0, st ? st->opt_panel_chrome : PANEL_CHROME_OKLAB_TINT, PANEL_CHROME_COUNT - 1);
         tm_sync_live_visuals(st, st->opt_git_diff_style, 0, NULL, 0.0f);
         return;
     }
 
     DrawRect dr = options_drawer_rect(app, (v && v->options_diag[0]) ? 1 : 0);
     UIWidget *drawer = ui_column(app, "options_drawer");
-    drawer->flags |= UI_FLOATING | UI_DRAW_BACKGROUND | UI_SHADOW;
+    drawer->flags |= UI_FLOATING | UI_POPUP | UI_DRAW_BACKGROUND | UI_SHADOW;
     drawer->x = dr.x;
     drawer->y = dr.y;
     drawer->width = ui_px((f32)dr.w);
@@ -423,6 +438,24 @@ static void options_drawer_draw(App *app, AppState *st, const ProjectAPI *api, i
 
     /* ---- UI section ---- */
     options_section_header(app, "opt_sec_ui", "Interface");
+    i32 live_chrome = Clamp(0, st->opt_panel_chrome, PANEL_CHROME_COUNT - 1);
+    options_begin_row(app, "opt_r_chrome");
+    UIWidget *clbl = ui_label(app, "opt_l_chrome", "Panel chrome");
+    clbl->width = ui_px(96);
+    clbl->height = ui_px(24);
+    clbl->padding = 0;
+    clbl->color = MUTED_FG;
+    UIWidget *cdd = ui_dropdown(app, "opt_panel_chrome", &st->opt_panel_chrome, &live_chrome,
+                                OPT_PANEL_CHROME_LABELS, PANEL_CHROME_COUNT);
+    style(cdd, 0, 24, 8, EDGE_BG);
+    cdd->tooltip = "A/B pane header & hairline frame style\nHover options for live preview";
+    if (ui_signal(app, cdd).changed) {
+        options_send_str(api, "ui", "panel_chrome",
+                         OPT_PANEL_CHROME_KEYS[Clamp(0, st->opt_panel_chrome, PANEL_CHROME_COUNT - 1)]);
+    }
+    ui_end(app);
+    g_panel_chrome_live = Clamp(0, live_chrome, PANEL_CHROME_COUNT - 1);
+
     options_slider_row(app, api, "font_sz", "Font size", &st->opt_font_size, 11.0f, 20.0f,
                        4, "ui", "font_size", 1);
     options_slider_row(app, api, "anim_sp", "Anim speed", &st->opt_anim_speed, 0.25f, 3.00f,

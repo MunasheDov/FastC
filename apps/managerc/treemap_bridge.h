@@ -204,7 +204,7 @@ static void tm_bridge_begin_frame(App *app, AppState *st, i32 primary_tm,
 
     u32 active_mask = 0;
     for (i32 p = 0; p < PANE_MAX; ++p) {
-        if (st->pane_kind[p] == PANE_LEAF &&
+        if (pane_is_leaf_kind(st->pane_kind[p]) &&
             (pane_is_treemap_view(st->pane_view[p]) || pane_is_treemap_view(st->pane_preview_view[p]))) {
             active_mask |= (1u << (u32)p);
         }
@@ -300,7 +300,7 @@ static void tm_bridge_apply_deferred(App *app, AppState *st, const ProjectAPI *a
     } else if (act.kind == TM_ACTION_OPEN_DIFF_NEW_PANE) {
         pane_open_diff_in_new_pane(app, st, api, act.pane_index, act.relpath);
     } else if (act.kind == TM_ACTION_OPEN_DIR_NEW_PANE) {
-        pane_open_treemap_in_new_pane(app, st, act.pane_index, act.node_index);
+        pane_open_treemap_in_new_pane(app, st, api, act.pane_index, act.node_index);
     } else if (act.kind == TM_ACTION_NAV_BACK) {
         nav_step(app, st, api, -1);
     } else if (act.kind == TM_ACTION_NAV_FORWARD) {
