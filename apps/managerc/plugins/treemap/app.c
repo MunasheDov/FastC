@@ -5,6 +5,11 @@
 #include "../../tree_util.h"
 #include "app_state.h"
 
+static inline i32 pressed(App *app, i32 key) {
+    return key_went_down(&app->input, key) || key_repeat(&app->input, key);
+}
+#include "../../modal_input.h"
+
 /* Real auxiliary ViewPlugin for the ManagerC Squarified Treemap.
  * Supports multiple independent pane instances per app, pane-local Color/Metric/
  * Bins/Folders/Breadcrumb controls, direct file-click navigation, middle-click
@@ -142,7 +147,6 @@ typedef struct {
     f32 font_px;
     f32 ellipsis_w_reg;
     f32 ellipsis_w_bold;
-    i32 selected_node;
     i32 hover_node;
     i32 anim_active;
     i32 anim_list_count;
@@ -182,7 +186,7 @@ typedef struct {
     i32 can_back;
     i32 can_fwd;
     i32 diff_pane_open;
-    i32 sel_active;
+    i32 tm_options_open_pane;
     i32 outer_ov_open;
     i32 palette_preview_pane;
     i32 palette_preview_metric;
@@ -197,10 +201,35 @@ typedef struct {
     i32 show_overflow;
     i32 show_full_crumbs;
     i32 show_compact_crumb;
+    i32 show_hidden_btn;
     i32 color_w;
     i32 metric_w;
     i32 spare_w;
+    u32 overflow_mask;
 } TmToolbarPlan;
+
+typedef struct {
+    i32 active;
+    i32 pane_index;
+    i32 node_index;
+    i32 is_dir;
+    i32 color_mode;
+    i32 x;
+    i32 y;
+    i32 just_opened;
+} TmContextMenu;
+
+typedef struct {
+    i32 active;
+    i32 pane_index;
+    i32 cursor;
+    i32 select_all;
+    i32 init;
+    i32 match_count;
+    i32 single_node;
+    f32 pulse_t;
+    char query[128];
+} TmFindState;
 
 static TreemapLiveVisuals g_tm_opt;
 static u64 g_tm_opt_hash;
@@ -224,6 +253,11 @@ static i32 g_tm_action_head;
 static i32 g_tm_action_count;
 static i32 g_tm_ov_open_pane = -1;
 static i32 g_tm_ov_just_opened;
+static i32 g_tm_hidden_pop_pane = -1;
+static i32 g_tm_hidden_pop_just_opened;
+static TmContextMenu g_tm_ctx_menu;
+static TmFindState g_tm_find;
+static u8 g_tm_find_tile_match[TREEMAP_TILE_CAP];
 
 static TreemapCache *tm_slot_for_pane(i32 pane_index);
 static TreemapAnimEntry *tm_anim_lookup(i32 slot_idx, u64 path_hash, i32 create);
@@ -295,6 +329,8 @@ static void tm_state_init_defaults(AppState *st) {
     MemoryZero(st, sizeof *st);
     for (i32 i = 0; i < TM_INSTANCES_MAX; ++i) {
         st->pane_hover[i] = -1;
+        st->pane_metric[i] = METRIC_CODE_LINES;
+        st->pane_preview_metric[i] = METRIC_CODE_LINES;
     }
     st->last_click_node = -1;
     st->opt_git_diff_style = GIT_DIFF_STYLE_INTENSITY;
@@ -1431,6 +1467,59 @@ static i32 tm_hit_test(const TreemapCache *tm, f32 mx, f32 my, i32 *out_header_h
     return -1;
 }
 
+static f32 tm_find_pulse_wave(f32 t) {
+    /* Smooth 0..1 periodic wave without libm sinf/cosf. */
+    i32 k = (i32)t;
+    f32 frac = t - (f32)k;
+    if (frac < 0.0f) frac += 1.0f;
+    f32 tri = frac < 0.5f ? (frac * 2.0f) : ((1.0f - frac) * 2.0f);
+    return tri * tri * (3.0f - 2.0f * tri);
+}
+
+static i32 tm_ascii_lower(char c) {
+    return (c >= 'A' && c <= 'Z') ? (c - 'A' + 'a') : c;
+}
+
+static i32 tm_find_substr_ci(const char *hay, const char *needle) {
+    if (!hay || !needle || !needle[0]) return 0;
+    for (i32 i = 0; hay[i]; ++i) {
+        i32 j = 0;
+        while (needle[j] && hay[i + j] && tm_ascii_lower(hay[i + j]) == tm_ascii_lower(needle[j])) {
+            j++;
+        }
+        if (!needle[j]) return 1;
+    }
+    return 0;
+}
+
+static void tm_find_eval_tiles(const TreemapCache *tm, const ProjectView *v) {
+    g_tm_find.match_count = 0;
+    g_tm_find.single_node = -1;
+    if (!tm || !v || !g_tm_find.active || g_tm_find.pane_index != tm->owner_pane || !g_tm_find.query[0]) {
+        return;
+    }
+    i32 n = Min(tm->tile_count, TREEMAP_TILE_CAP);
+    for (i32 i = 0; i < n; ++i) {
+        g_tm_find_tile_match[i] = 0;
+        i32 ni = tm->tiles[i].node_index;
+        if (ni < 0 || ni >= v->tree_count) continue;
+        const char *name = tm_node_name(v, ni);
+        i32 matched = tm_find_substr_ci(name, g_tm_find.query);
+        if (!matched) {
+            char rel[512];
+            if (tm_relpath(v, ni, rel, (i32)sizeof rel) > 0) {
+                matched = tm_find_substr_ci(rel, g_tm_find.query);
+            }
+        }
+        if (matched) {
+            g_tm_find_tile_match[i] = 1;
+            g_tm_find.match_count++;
+            if (g_tm_find.match_count == 1) g_tm_find.single_node = ni;
+            else g_tm_find.single_node = -1;
+        }
+    }
+}
+
 static void tm_custom_draw(App *app, DrawRect bounds, void *data) {
     prof_begin("tm_custom_draw");
     TreemapCache *tm = (TreemapCache *)data;
@@ -1443,7 +1532,7 @@ static void tm_custom_draw(App *app, DrawRect bounds, void *data) {
     app_rect(app, (f32)bounds.x, (f32)bounds.y, (f32)bounds.w, (f32)bounds.h, TM_SUNKEN_BG);
 
     if (tm->tile_count == 0) {
-        const char *mname = METRIC_LABELS[Clamp(0, tm->metric, METRIC_COUNT - 1)];
+        const char *mname = TM_UI_METRIC_LABELS[tm_metric_to_ui(tm->metric)];
         if (v->tree_scanning) {
             app_text(app, (f32)(bounds.x + 14), (f32)(bounds.y + 16), bounds,
                      TM_MUTED_FG, 0, "Scanning file metrics in parallel\xe2\x80\xa6");
@@ -1454,6 +1543,10 @@ static void tm_custom_draw(App *app, DrawRect bounds, void *data) {
         prof_end();
         return;
     }
+
+    i32 find_highlighting = (g_tm_find.active && g_tm_find.pane_index == tm->owner_pane &&
+                             g_tm_find.query[0] != '\0');
+    f32 pulse = find_highlighting ? tm_find_pulse_wave(g_tm_find.pulse_t) : 0.0f;
 
     for (i32 i = 0; i < tm->tile_count; ++i) {
         const TreemapTile *t = &tm->tiles[i];
@@ -1466,13 +1559,19 @@ static void tm_custom_draw(App *app, DrawRect bounds, void *data) {
         f32 h = t->h > 2.0f ? t->h - 1.0f : t->h;
         if (w < 1.0f || h < 1.0f) continue;
 
-        i32 is_sel = (!pn->is_dir && t->node_index == tm->selected_node);
         i32 is_hov = (t->node_index == tm->hover_node);
+        i32 is_find_match = (find_highlighting && i < TREEMAP_TILE_CAP && g_tm_find_tile_match[i]);
 
         if (pn->is_dir) {
             DrawColor body   = tm->tile_fill[i];
             DrawColor hdr    = tm->tile_hdr[i];
             DrawColor border = tm->tile_border[i];
+            if (is_find_match) {
+                hdr    = oklab_adjust(hdr, +0.09f + 0.07f * pulse, 1.25f);
+                border = oklab_lerp(border, (DrawColor){132, 214, 255, 255}, 0.55f + 0.35f * pulse);
+            } else if (find_highlighting) {
+                hdr = oklab_adjust(hdr, -0.05f, 0.55f);
+            }
             if (is_hov) {
                 hdr    = oklab_adjust(hdr, +0.08f, 1.25f);
                 border = oklab_adjust(border, +0.16f, 1.30f);
@@ -1487,13 +1586,24 @@ static void tm_custom_draw(App *app, DrawRect bounds, void *data) {
             }
         } else {
             DrawColor fill = tm->tile_fill[i];
-            if (is_sel) fill = oklab_lerp(fill, (DrawColor){72, 152, 246, 255}, 0.50f);
+            if (is_find_match) {
+                fill = oklab_adjust(fill, +0.08f + 0.09f * pulse, 1.18f);
+            } else if (find_highlighting) {
+                fill = oklab_adjust(fill, -0.09f, 0.42f);
+            }
             if (is_hov) fill = oklab_adjust(fill, +0.09f, 1.18f);
             app_rect(app, x, y, w, h, fill);
 
-            if (is_sel || is_hov) {
-                DrawColor edge = is_sel ? oklab_lerp(fill, (DrawColor){220, 238, 255, 255}, 0.65f)
-                                        : oklab_adjust(fill, +0.24f, 1.10f);
+            if (is_find_match) {
+                DrawColor edge = oklab_lerp((DrawColor){118, 204, 255, 255},
+                                            (DrawColor){242, 250, 255, 255}, pulse);
+                f32 bw = (w >= 8.0f && h >= 8.0f) ? 2.0f : 1.0f;
+                app_rect(app, x, y, w, bw, edge);
+                app_rect(app, x, y + h - bw, w, bw, edge);
+                app_rect(app, x, y, bw, h, edge);
+                app_rect(app, x + w - bw, y, bw, h, edge);
+            } else if (is_hov) {
+                DrawColor edge = oklab_adjust(fill, +0.24f, 1.10f);
                 app_rect(app, x, y, w, 1.0f, edge);
                 app_rect(app, x, y + h - 1.0f, w, 1.0f, edge);
                 app_rect(app, x, y, 1.0f, h, edge);
@@ -1513,22 +1623,28 @@ static void tm_custom_draw(App *app, DrawRect bounds, void *data) {
         f32 h = t->h > 2.0f ? t->h - 1.0f : t->h;
         if (w < 24.0f || h < 18.0f) continue;
 
-        i32 is_sel = (!pn->is_dir && t->node_index == tm->selected_node);
         i32 is_hov = (t->node_index == tm->hover_node);
+        i32 is_find_match = (find_highlighting && i < TREEMAP_TILE_CAP && g_tm_find_tile_match[i]);
 
         if (pn->is_dir) {
             if (t->header_h >= 14.0f && tm->tile_label[i][0]) {
                 DrawRect hclip = draw_rect((i32)x + 4, (i32)y + 1, Max(0, (i32)w - 8), Max(0, (i32)t->header_h - 1));
-                DrawColor hcol = is_hov ? (DrawColor){248, 250, 255, 255} : (DrawColor){222, 229, 240, 255};
+                DrawColor hcol = (is_hov || is_find_match) ? (DrawColor){248, 250, 255, 255}
+                               : find_highlighting ? (DrawColor){142, 150, 166, 255}
+                               : (DrawColor){222, 229, 240, 255};
                 app_text(app, x + 5.0f, y + 3.0f, hclip, hcol, UI_BOLD, "%s", tm->tile_label[i]);
             }
         } else if (h >= 22.0f && tm->tile_label[i][0]) {
             DrawRect tclip = draw_rect((i32)x + 4, (i32)y + 1, Max(0, (i32)w - 8), Max(0, (i32)h - 2));
             f32 ty = h >= 26.0f ? y + 4.0f : y + 2.0f;
-            DrawColor fg = (is_sel || is_hov) ? (DrawColor){250, 252, 255, 255} : (DrawColor){236, 241, 248, 255};
-            app_text(app, x + 5.0f, ty, tclip, fg, 0, "%s", tm->tile_label[i]);
+            DrawColor fg = (is_hov || is_find_match) ? (DrawColor){252, 254, 255, 255}
+                         : find_highlighting ? (DrawColor){142, 150, 166, 255}
+                         : (DrawColor){236, 241, 248, 255};
+            app_text(app, x + 5.0f, ty, tclip, fg, is_find_match ? UI_BOLD : 0, "%s", tm->tile_label[i]);
             if (h >= 40.0f && tm->tile_sub[i][0]) {
-                DrawColor sub = (is_sel || is_hov) ? (DrawColor){220, 234, 250, 255} : (DrawColor){192, 204, 220, 255};
+                DrawColor sub = (is_hov || is_find_match) ? (DrawColor){220, 234, 250, 255}
+                              : find_highlighting ? (DrawColor){118, 126, 142, 255}
+                              : (DrawColor){192, 204, 220, 255};
                 app_text(app, x + 5.0f, ty + 17.0f, tclip, sub, 0, "%s", tm->tile_sub[i]);
             }
         }
@@ -1559,18 +1675,22 @@ static i32 tm_basename_pos(const char *s) {
     return len;
 }
 
-static TmToolbarPlan tm_plan_toolbar(i32 budget_w, i32 full_crumbs_w) {
+static TmToolbarPlan tm_plan_toolbar(i32 budget_w, i32 full_crumbs_w, i32 hidden_count) {
     TmToolbarPlan p;
     MemoryZero(&p, sizeof p);
     i32 inner = Max(0, budget_w - 4);
     p.color_w = inner >= 520 ? 112 : 96;
-    p.metric_w = inner >= 520 ? 98 : 84;
+    p.metric_w = inner >= 520 ? 96 : 84;
+    /* Always show the unified Treemap Options ('...') button so treemap settings are 1 click away. */
+    p.show_overflow = 1;
 
+    i32 opt_btn_w = 28;
+    i32 hidden_w = hidden_count > 0 ? 84 : 0;
     i32 nav_w = 56;
     i32 toggles_w = 82 + 4 + 78 + 4;
     i32 color_req = p.color_w + 4;
     i32 metric_req = p.metric_w + 4;
-    i32 all_w = nav_w + full_crumbs_w + color_req + metric_req + toggles_w;
+    i32 all_w = opt_btn_w + hidden_w + nav_w + full_crumbs_w + color_req + metric_req + toggles_w;
 
     if (all_w <= inner) {
         p.show_nav = 1;
@@ -1578,12 +1698,13 @@ static TmToolbarPlan tm_plan_toolbar(i32 budget_w, i32 full_crumbs_w) {
         p.show_metric = 1;
         p.show_toggles = 1;
         p.show_full_crumbs = 1;
+        p.show_hidden_btn = hidden_count > 0;
         p.spare_w = inner - all_w;
+        p.overflow_mask = 0;
         return p;
     }
 
-    p.show_overflow = 1;
-    i32 used = 28; /* overflow button */
+    i32 used = opt_btn_w;
     if (used + color_req <= inner) {
         p.show_color = 1;
         used += color_req;
@@ -1591,6 +1712,10 @@ static TmToolbarPlan tm_plan_toolbar(i32 budget_w, i32 full_crumbs_w) {
     if (used + metric_req <= inner) {
         p.show_metric = 1;
         used += metric_req;
+    }
+    if (hidden_count > 0 && used + hidden_w <= inner) {
+        p.show_hidden_btn = 1;
+        used += hidden_w;
     }
     if (used + nav_w <= inner) {
         p.show_nav = 1;
@@ -1608,51 +1733,59 @@ static TmToolbarPlan tm_plan_toolbar(i32 budget_w, i32 full_crumbs_w) {
         p.show_compact_crumb = 1;
         p.spare_w = 0;
     }
+    if (!p.show_nav) p.overflow_mask |= TM_OV_NAV;
+    if (!p.show_full_crumbs) p.overflow_mask |= TM_OV_ROOT;
+    if (!p.show_toggles) p.overflow_mask |= TM_OV_TOGGLE;
+    if (!p.show_color) p.overflow_mask |= TM_OV_COLOR;
+    if (!p.show_metric) p.overflow_mask |= TM_OV_METRIC;
     return p;
 }
 
-static void tm_draw_hidden_bar(App *app, AppState *st, const ProjectView *v,
-                               i32 pane_index, i32 is_primary, i32 hidden_bar_h, i32 locked) {
-    char wkey[64];
-    tm_widget_key(wkey, is_primary, pane_index, "tm_hidden_bar");
-    UIWidget *bar = ui_row(app, wkey);
-    tm_style_widget(bar, 0, hidden_bar_h, 3, TM_CHROME_BG);
-    bar->gap = 6;
-    ui_begin(app, bar);
-
-    tm_widget_key(wkey, is_primary, pane_index, "tm_hlbl");
-    UIWidget *hlbl = ui_label(app, wkey, "Hidden:");
-    hlbl->width = ui_text_size();
-    hlbl->height = ui_px(22);
-    hlbl->padding = 4;
-    hlbl->color = TM_MUTED_FG;
-
+static void tm_draw_hidden_popover(App *app, AppState *st, const ProjectView *v,
+                                   i32 pane_index, i32 is_primary, i32 px, i32 py, i32 pw, i32 locked) {
     i32 hcnt = Clamp(0, st->hidden_count, TM_HIDDEN_MAX);
-    i32 remove_slot = -1;
-    for (i32 i = 0; i < hcnt; ++i) {
-        i32 hnode = st->hidden_nodes[i];
-        i32 valid = (hnode > 0 && hnode < v->tree_count);
-        const char *hname = valid ? tm_node_name(v, hnode) : "?";
-        i32 is_dir = valid && v->tree[hnode].is_dir;
-        char key[64];
-        if (is_primary) cstr_fmt(key, sizeof key, "tm_unhide_%u", (u32)hnode);
-        else cstr_fmt(key, sizeof key, "p%d_tm_unhide_%u", pane_index, (u32)hnode);
-        UIWidget *chip = ui_button(app, key, "%s  \xc3\x97", hname);
-        ui_apply_role(chip, UI_ROLE_QUIET);
-        chip->width = ui_text_size();
-        chip->height = ui_px(22);
-        chip->pad_x = 6.0f;
-        chip->pad_y = 2.0f;
-        chip->background = TM_EDGE_BG;
-        chip->border = ui_theme()->border;
-        chip->color = is_dir ? (DrawColor){142, 196, 248, 255} : TM_LIGHT_FG;
-        ui_tooltip(app, chip, "Restore hidden %s %s", is_dir ? "folder" : "file", hname);
-        if (locked) chip->flags |= UI_DISABLED;
-        if (ui_clicked(app, chip)) remove_slot = i;
+    if (hcnt <= 0 || locked) {
+        g_tm_hidden_pop_pane = -1;
+        return;
     }
+    i32 row_h = 26;
+    i32 pad = 10;
+    i32 pop_w = 248;
+    i32 visible = Min(hcnt, 10);
+    i32 pop_h = pad * 2 + 24 + 6 + visible * (row_h + 4) + 28;
+    i32 sw = Max(1, app->input.screen_w);
+    i32 sh = Max(1, app->input.screen_h);
+    i32 pop_x = Clamp(6, px + pw - pop_w - 36, Max(6, sw - pop_w - 6));
+    i32 pop_y = Clamp(6, py + 2, Max(6, sh - pop_h - 6));
 
-    tm_widget_key(wkey, is_primary, pane_index, "tm_hsp");
-    ui_label(app, wkey, "")->width = ui_fill();
+    char wkey[64];
+    tm_widget_key(wkey, is_primary, pane_index, "tm_hidden_pop");
+    UIWidget *pop = ui_column(app, wkey);
+    pop->flags |= UI_FLOATING | UI_POPUP | UI_DRAW_BACKGROUND | UI_SHADOW;
+    pop->x = pop_x;
+    pop->y = pop_y;
+    pop->width = ui_px((f32)pop_w);
+    pop->height = ui_px((f32)pop_h);
+    pop->padding = (f32)pad;
+    pop->gap = 4;
+    pop->radius = 5.0f;
+    pop->background = (DrawColor){24, 28, 36, 248};
+    pop->border = (DrawColor){68, 78, 94, 255};
+    ui_begin(app, pop);
+
+    tm_widget_key(wkey, is_primary, pane_index, "tm_hp_hdr");
+    UIWidget *hdr = ui_row(app, wkey);
+    hdr->width = ui_fill();
+    hdr->height = ui_px(24);
+    hdr->gap = 6;
+    ui_begin(app, hdr);
+    tm_widget_key(wkey, is_primary, pane_index, "tm_hlbl");
+    UIWidget *hlbl = ui_label(app, wkey, "Hidden (%d)", hcnt);
+    hlbl->width = ui_fill();
+    hlbl->height = ui_px(24);
+    hlbl->padding = 0;
+    hlbl->flags |= UI_BOLD;
+    hlbl->color = TM_LIGHT_FG;
 
     tm_widget_key(wkey, is_primary, pane_index, "tm_show_all");
     UIWidget *show_all = ui_button(app, wkey, "Show all");
@@ -1662,21 +1795,53 @@ static void tm_draw_hidden_bar(App *app, AppState *st, const ProjectView *v,
     show_all->pad_x = 7.0f;
     show_all->pad_y = 2.0f;
     show_all->tooltip = "Restore all hidden files and folders";
-    if (locked) show_all->flags |= UI_DISABLED;
     i32 clear_all = ui_clicked(app, show_all);
     ui_end(app);
 
+    i32 remove_slot = -1;
+    for (i32 i = 0; i < visible; ++i) {
+        i32 hnode = st->hidden_nodes[i];
+        i32 valid = (hnode > 0 && hnode < v->tree_count);
+        const char *hname = valid ? tm_node_name(v, hnode) : "?";
+        i32 is_dir = valid && v->tree[hnode].is_dir;
+        char key[64];
+        if (is_primary) cstr_fmt(key, sizeof key, "tm_unhide_%u", (u32)hnode);
+        else cstr_fmt(key, sizeof key, "p%d_tm_unhide_%u", pane_index, (u32)hnode);
+        UIWidget *chip = ui_button(app, key, "%s  \xc3\x97", hname);
+        ui_apply_role(chip, UI_ROLE_QUIET);
+        chip->width = ui_fill();
+        chip->height = ui_px((f32)row_h);
+        chip->pad_x = 7.0f;
+        chip->pad_y = 2.0f;
+        chip->flags |= UI_ALIGN_LEFT | UI_ELLIPSIS;
+        chip->background = TM_EDGE_BG;
+        chip->border = ui_theme()->border;
+        chip->color = is_dir ? (DrawColor){142, 196, 248, 255} : TM_LIGHT_FG;
+        ui_tooltip(app, chip, "Restore hidden %s %s", is_dir ? "folder" : "file", hname);
+        if (ui_clicked(app, chip)) remove_slot = i;
+    }
+
+    ui_end(app);
+
     if (clear_all) {
-        if (st->hidden_count > 0) {
-            undo_push(app, &st->hidden_count, sizeof(st->hidden_count));
-            undo_push(app, st->hidden_nodes, sizeof(st->hidden_nodes));
-            tm_unhide_all_local(st);
-            undo_commit(app);
-        }
+        undo_push(app, &st->hidden_count, sizeof(st->hidden_count));
+        undo_push(app, st->hidden_nodes, sizeof(st->hidden_nodes));
+        tm_unhide_all_local(st);
+        undo_commit(app);
+        g_tm_hidden_pop_pane = -1;
     } else if (remove_slot >= 0) {
         undo_push(app, &st->hidden_count, sizeof(st->hidden_count));
         undo_push(app, st->hidden_nodes, sizeof(st->hidden_nodes));
         if (tm_unhide_at_local(st, remove_slot)) undo_commit(app);
+        if (st->hidden_count <= 0) g_tm_hidden_pop_pane = -1;
+    } else if (key_went_down(&app->input, KEY_ESCAPE)) {
+        g_tm_hidden_pop_pane = -1;
+    } else if (!g_tm_hidden_pop_just_opened && mouse_button_went_down(&app->input, MOUSE_BUTTON_LEFT)) {
+        i32 mx = (i32)app->input.mouse_x;
+        i32 my = (i32)app->input.mouse_y;
+        if (mx < pop_x || mx >= pop_x + pop_w || my < pop_y || my >= pop_y + pop_h) {
+            g_tm_hidden_pop_pane = -1;
+        }
     }
 }
 
@@ -1695,17 +1860,25 @@ static void tm_draw_hover_tooltip(App *app, const ProjectAPI *api,
         sb_cstr(&lb, rpath);
         api->request(lcmd);
     }
+    const char *action_hint = in->is_dir
+        ? "\nClick header: zoom  \xc2\xb7  Mid: new tab  \xc2\xb7  Right-click: menu"
+        : (pane_live_color == COLOR_GIT_DIFF)
+            ? "\nClick: git diff  \xc2\xb7  Mid: diff tab  \xc2\xb7  Shift+Click: source  \xc2\xb7  Right-click: menu"
+            : (v->git_available && in->git_status != PROJECT_GIT_NONE)
+                ? "\nClick: open  \xc2\xb7  Mid: new tab  \xc2\xb7  Shift+Click: git diff  \xc2\xb7  Right-click: menu"
+                : "\nClick: open  \xc2\xb7  Mid: new tab  \xc2\xb7  Right-click: menu";
+
     if (pane_live_color == COLOR_LINT_HEAT) {
         char lint_sum[160];
         tm_format_lint_summary(in, lint_sum, (i32)sizeof(lint_sum));
         if (!in->is_dir && in->lint_total > 0 && cstr_match(v->lint_target, rpath) && v->lint_detail[0]) {
-            ui_set_tooltip(app, "%s\n%u lines  \xc2\xb7  %u code  \xc2\xb7  %s (%d.%d%%)\nLinter: %s\n%s",
+            ui_set_tooltip(app, "%s\n%u lines  \xc2\xb7  %u code  \xc2\xb7  %s (%d.%d%%)\nLinter: %s\n%s%s",
                            rpath, in->lines, in->code_lines, btxt,
-                           pct10 / 10, pct10 % 10, lint_sum, v->lint_detail);
+                           pct10 / 10, pct10 % 10, lint_sum, v->lint_detail, action_hint);
         } else {
-            ui_set_tooltip(app, "%s\n%u lines  \xc2\xb7  %u code  \xc2\xb7  %s (%d.%d%%)\nLinter: %s",
+            ui_set_tooltip(app, "%s\n%u lines  \xc2\xb7  %u code  \xc2\xb7  %s (%d.%d%%)\nLinter: %s%s",
                            rpath, in->lines, in->code_lines, btxt,
-                           pct10 / 10, pct10 % 10, lint_sum);
+                           pct10 / 10, pct10 % 10, lint_sum, action_hint);
         }
         return;
     }
@@ -1727,9 +1900,9 @@ static void tm_draw_hover_tooltip(App *app, const ProjectAPI *api,
         cstr_fmt(lint_line, sizeof(lint_line), "\nLinter: %s", lint_sum);
     }
     if (!v->git_available) {
-        ui_set_tooltip(app, "%s\n%u lines  \xc2\xb7  %u code  \xc2\xb7  %s (%d.%d%%)\n%u in / %u out%s",
+        ui_set_tooltip(app, "%s\n%u lines  \xc2\xb7  %u code  \xc2\xb7  %s (%d.%d%%)\n%u in / %u out%s%s",
                        rpath, in->lines, in->code_lines, btxt,
-                       pct10 / 10, pct10 % 10, in->fan_in, in->fan_out, lint_line);
+                       pct10 / 10, pct10 % 10, in->fan_in, in->fan_out, lint_line, action_hint);
         return;
     }
 
@@ -1741,13 +1914,13 @@ static void tm_draw_hover_tooltip(App *app, const ProjectAPI *api,
         const char *diff_hint = (pane_live_color == COLOR_GIT_DIFF)
             ? "Click for Git Diff"
             : "Shift+Click for Git Diff";
-        ui_set_tooltip(app, "%s\n%u lines  \xc2\xb7  %u code  \xc2\xb7  %u stmts  \xc2\xb7  %s (%d.%d%%)\n%u %s%s%s  \xc2\xb7  %s\nDiff: +%d / -%d (%d lines \xc2\xb7 %s)%s",
+        ui_set_tooltip(app, "%s\n%u lines  \xc2\xb7  %u code  \xc2\xb7  %u stmts  \xc2\xb7  %s (%d.%d%%)\n%u %s%s%s  \xc2\xb7  %s\nDiff: +%d / -%d (%d lines \xc2\xb7 %s)%s%s",
                        rpath, in->lines, in->code_lines, in->statements, btxt,
                        pct10 / 10, pct10 % 10,
                        in->git_commits, in->git_commits == 1 ? "commit" : "commits",
                        age_text[0] ? "  \xc2\xb7  " : "", age_text,
                        git_status_label(in->git_status),
-                       diff_add, diff_rem, diff_total, diff_hint, lint_line);
+                       diff_add, diff_rem, diff_total, diff_hint, lint_line, action_hint);
         return;
     }
 
@@ -1757,22 +1930,22 @@ static void tm_draw_hover_tooltip(App *app, const ProjectAPI *api,
     tm_effective_diff_counts(v, tm->hover_node, &dadd, &ddel, &dmax);
     if (in->git_status != PROJECT_GIT_NONE && (dadd > 0 || ddel > 0)) {
         u32 rel_pct = dmax > 0 ? (((dadd + ddel) * 100u + dmax / 2u) / dmax) : 100u;
-        ui_set_tooltip(app, "%s\n%u lines  \xc2\xb7  %u code  \xc2\xb7  %u stmts  \xc2\xb7  %s (%d.%d%%)\n%s  \xc2\xb7  +%u / -%u lines (%u%% of max)\n%u %s%s%s  \xc2\xb7  %u in / %u out%s",
+        ui_set_tooltip(app, "%s\n%u lines  \xc2\xb7  %u code  \xc2\xb7  %u stmts  \xc2\xb7  %s (%d.%d%%)\n%s  \xc2\xb7  +%u / -%u lines (%u%% of max)\n%u %s%s%s  \xc2\xb7  %u in / %u out%s%s",
                        rpath, in->lines, in->code_lines, in->statements, btxt,
                        pct10 / 10, pct10 % 10,
                        git_status_label(in->git_status), dadd, ddel, rel_pct,
                        in->git_commits, in->git_commits == 1 ? "commit" : "commits",
                        age_text[0] ? "  \xc2\xb7  " : "", age_text,
-                       in->fan_in, in->fan_out, lint_line);
+                       in->fan_in, in->fan_out, lint_line, action_hint);
     } else {
-        ui_set_tooltip(app, "%s\n%u lines  \xc2\xb7  %u code  \xc2\xb7  %u stmts  \xc2\xb7  %s (%d.%d%%)\n%u %s%s%s%s%s  \xc2\xb7  %u in / %u out%s",
+        ui_set_tooltip(app, "%s\n%u lines  \xc2\xb7  %u code  \xc2\xb7  %u stmts  \xc2\xb7  %s (%d.%d%%)\n%u %s%s%s%s%s  \xc2\xb7  %u in / %u out%s%s",
                        rpath, in->lines, in->code_lines, in->statements, btxt,
                        pct10 / 10, pct10 % 10,
                        in->git_commits, in->git_commits == 1 ? "commit" : "commits",
                        age_text[0] ? "  \xc2\xb7  " : "", age_text,
                        in->git_status != PROJECT_GIT_NONE ? "  \xc2\xb7  " : "",
                        in->git_status != PROJECT_GIT_NONE ? git_status_label(in->git_status) : "",
-                       in->fan_in, in->fan_out, lint_line);
+                       in->fan_in, in->fan_out, lint_line, action_hint);
     }
 }
 
@@ -1789,7 +1962,7 @@ static void tm_update_readout_and_tooltip(App *app, const ProjectAPI *api,
     char readout_text[256];
     readout_text[0] = '\0';
 
-    i32 inspect_idx = tm->hover_node >= 0 ? tm->hover_node : tm->selected_node;
+    i32 inspect_idx = tm->hover_node;
     if (inspect_idx >= 0 && inspect_idx < v->tree_count) {
         const ProjectTreeNode *in = &v->tree[inspect_idx];
         char rpath[1024];
@@ -1826,18 +1999,19 @@ static void tm_update_readout_and_tooltip(App *app, const ProjectAPI *api,
                 sb_fmt(&rb, "  \xc2\xb7  %s", git_status_label(in->git_status));
             }
         }
-        if (can_interact && tm->hover_node >= 0 && !g_tm_ctx.outer_ov_open && g_tm_ov_open_pane < 0) {
+        if (can_interact && tm->hover_node >= 0 && !g_tm_ctx.outer_ov_open &&
+            g_tm_ov_open_pane < 0 && g_tm_hidden_pop_pane < 0 && !g_tm_ctx_menu.active) {
             tm_draw_hover_tooltip(app, api, tm, in, rpath, btxt, pct10,
                                   pane_live_color, locked, is_preview);
         }
-    } else {
-        const char *fallback = (pane_live_color == COLOR_GIT_DIFF)
-            ? "Click file: git diff  \xc2\xb7  Middle-click: diff pane  \xc2\xb7  Click folder: zoom  \xc2\xb7  Right-click / H: hide"
-            : "Click file: open  \xc2\xb7  Middle-click: new pane  \xc2\xb7  Click folder: zoom  \xc2\xb7  Right-click / H: hide";
-        if (pane_live_color >= COLOR_ACTIVITY_HEAT && pane_live_color <= COLOR_GIT_DIFF && !v->git_available) {
-            fallback = v->git_scanning ? "Scanning Git history\xe2\x80\xa6" : "Not a Git repository";
-        }
-        cstr_fmt(readout_text, sizeof(readout_text), "%s", fallback);
+    } else if (pane_live_color >= COLOR_ACTIVITY_HEAT && pane_live_color <= COLOR_GIT_DIFF && !v->git_available) {
+        cstr_fmt(readout_text, sizeof(readout_text), "%s",
+                 v->git_scanning ? "Scanning Git history\xe2\x80\xa6" : "Not a Git repository");
+    } else if (tm->file_count > 0) {
+        char total_buf[48];
+        tm_format_metric((u32)tm->root_total, pane_live_metric, total_buf, (i32)sizeof(total_buf));
+        cstr_fmt(readout_text, sizeof(readout_text), "%d %s  \xc2\xb7  %s",
+                 tm->file_count, tm->file_count == 1 ? "file" : "files", total_buf);
     }
 
     char git_summary[96];
@@ -1903,13 +2077,40 @@ static void tm_request_zoom(App *app, AppState *st, i32 pane_index, i32 target_z
     }
 }
 
+static void tm_trigger_node_left_click(App *app, AppState *st, const ProjectAPI *api,
+                                       i32 pane_index, i32 nidx, i32 cur_zoom,
+                                       i32 pane_live_color, i32 shift) {
+    const ProjectView *v = api->view;
+    if (!v || nidx < 0 || nidx >= v->tree_count) return;
+    if (v->tree[nidx].is_dir) {
+        tm_request_zoom(app, st, pane_index, nidx, cur_zoom);
+        return;
+    }
+    char rel[256];
+    tm_relpath(v, nidx, rel, (i32)sizeof rel);
+    i32 is_dirty = (v->git_available && v->tree[nidx].git_status != PROJECT_GIT_NONE);
+    i32 open_diff = (pane_live_color == COLOR_GIT_DIFF) ? !shift : (is_dirty && shift);
+    if (g_tm_ctx.host_bridge) {
+        tm_push_action(open_diff ? TM_ACTION_ENTER_DIFF : TM_ACTION_ENTER_FILE,
+                       pane_index, nidx, cur_zoom, rel);
+    } else if (api->request && rel[0]) {
+        char cmd[320];
+        StrBuf cb = sb_from_buf(cmd, sizeof cmd);
+        sb_cstr(&cb, "select ");
+        sb_cstr(&cb, rel);
+        api->request(cmd);
+    }
+}
+
 static void tm_handle_canvas_input(App *app, AppState *st, const ProjectAPI *api,
                                    TreemapCache *tm, i32 pane_index, i32 cur_zoom,
                                    i32 pane_live_color,
                                    i32 cx, i32 cy, i32 cw, i32 ch,
                                    i32 can_interact, UIWidget *canvas) {
     const ProjectView *v = api->view;
-    i32 canvas_hov = can_interact && g_tm_ov_open_pane < 0 && ui_signal(app, canvas).hovered;
+    i32 popup_blocking = (g_tm_ov_open_pane >= 0 || g_tm_hidden_pop_pane >= 0 ||
+                          g_tm_ctx_menu.active || g_tm_ctx.tm_options_open_pane >= 0);
+    i32 canvas_hov = can_interact && !popup_blocking && ui_signal(app, canvas).hovered;
     i32 hover_tile = -1;
     i32 header_hit = 0;
     f32 mx = app->input.mouse_x;
@@ -1921,9 +2122,23 @@ static void tm_handle_canvas_input(App *app, AppState *st, const ProjectAPI *api
     tm->hover_node = (hover_tile >= 0) ? tm->tiles[hover_tile].node_index : -1;
     st->pane_hover[pane_index] = tm->hover_node;
 
-    if (canvas_hov && hover_tile >= 0 &&
-        (mouse_button_went_down(&app->input, MOUSE_BUTTON_RIGHT) ||
-         key_went_down(&app->input, 'h'))) {
+    /* Right-click opens tile context menu (no longer silently hides). */
+    if (canvas_hov && hover_tile >= 0 && mouse_button_went_down(&app->input, MOUSE_BUTTON_RIGHT)) {
+        const TreemapTile *ht = &tm->tiles[hover_tile];
+        g_tm_ctx_menu.active = 1;
+        g_tm_ctx_menu.pane_index = pane_index;
+        g_tm_ctx_menu.node_index = ht->node_index;
+        g_tm_ctx_menu.is_dir = ht->is_dir != 0;
+        g_tm_ctx_menu.color_mode = pane_live_color;
+        g_tm_ctx_menu.x = (i32)mx;
+        g_tm_ctx_menu.y = (i32)my;
+        g_tm_ctx_menu.just_opened = 1;
+        return;
+    }
+
+    /* H / Shift+H keyboard shortcut still hides hovered tile (or parent dir) with undo. */
+    i32 find_typing = (g_tm_find.active && g_tm_find.pane_index == pane_index);
+    if (canvas_hov && !find_typing && hover_tile >= 0 && key_went_down(&app->input, 'h')) {
         const TreemapTile *ht = &tm->tiles[hover_tile];
         i32 target = ht->node_index;
         if (!ht->is_dir && key_is_held(&app->input, KEY_SHIFT) &&
@@ -1959,11 +2174,8 @@ static void tm_handle_canvas_input(App *app, AppState *st, const ProjectAPI *api
     }
 
     if (!canvas_hov || !mouse_button_went_down(&app->input, MOUSE_BUTTON_LEFT)) return;
-    if (hover_tile < 0) {
-        tm->selected_node = -1;
-        tm_push_action(TM_ACTION_DESELECT, pane_index, -1, cur_zoom, "");
-        return;
-    }
+    if (hover_tile < 0) return;
+
     const TreemapTile *ht = &tm->tiles[hover_tile];
     i32 nidx = ht->node_index;
     i32 dbl = (nidx == st->last_click_node && st->click_age < 0.45f);
@@ -1973,32 +2185,299 @@ static void tm_handle_canvas_input(App *app, AppState *st, const ProjectAPI *api
     if (ht->is_dir) {
         if (header_hit || dbl) {
             tm_request_zoom(app, st, pane_index, nidx, cur_zoom);
-        } else {
-            tm->selected_node = -1;
-            tm_push_action(TM_ACTION_DESELECT, pane_index, -1, cur_zoom, "");
         }
         return;
     }
 
     /* Left-clicking a file tile opens Git Diff in the Git diff lens (Shift+Click: Source),
      * or enters Source in all other lenses (Shift+Click on dirty file: Git Diff). */
+    tm_trigger_node_left_click(app, st, api, pane_index, nidx, cur_zoom,
+                               pane_live_color, key_is_held(&app->input, KEY_SHIFT));
+}
+
+static void tm_draw_context_menu(App *app, AppState *st, const ProjectView *v,
+                                 i32 pane_index, i32 cur_zoom, i32 locked) {
+    if (!g_tm_ctx_menu.active || g_tm_ctx_menu.pane_index != pane_index || locked) {
+        if (locked) g_tm_ctx_menu.active = 0;
+        return;
+    }
+    i32 nidx = g_tm_ctx_menu.node_index;
+    if (!v || nidx <= 0 || nidx >= v->tree_count) {
+        g_tm_ctx_menu.active = 0;
+        return;
+    }
+    const ProjectTreeNode *pn = &v->tree[nidx];
+    const char *name = tm_node_name(v, nidx);
+    i32 is_dir = pn->is_dir != 0;
+    i32 parent = pn->parent;
+    i32 has_parent = (!is_dir && parent > 0 && parent != cur_zoom && parent < v->tree_count);
+    i32 in_diff_lens = (g_tm_ctx_menu.color_mode == COLOR_GIT_DIFF);
+    i32 has_alt_view = (!is_dir && (in_diff_lens || v->git_available));
+
+    i32 items = is_dir ? 3 : (4 + (has_alt_view ? 1 : 0) + (has_parent ? 1 : 0));
+    i32 row_h = 26;
+    i32 pad = 6;
+    i32 pop_w = 216;
+    i32 pop_h = items * row_h + Max(0, items - 1) * 2 + pad * 2;
+    i32 sw = Max(1, app->input.screen_w);
+    i32 sh = Max(1, app->input.screen_h);
+    i32 pop_x = Clamp(6, g_tm_ctx_menu.x + 2, Max(6, sw - pop_w - 6));
+    i32 pop_y = Clamp(6, g_tm_ctx_menu.y + 2, Max(6, sh - pop_h - 6));
+
+    UIWidget *pop = ui_column(app, "tm_ctx_menu");
+    pop->flags |= UI_FLOATING | UI_POPUP | UI_DRAW_BACKGROUND | UI_SHADOW;
+    pop->x = pop_x;
+    pop->y = pop_y;
+    pop->width = ui_px((f32)pop_w);
+    pop->height = ui_px((f32)pop_h);
+    pop->padding = (f32)pad;
+    pop->gap = 2;
+    pop->radius = 5.0f;
+    pop->background = (DrawColor){24, 28, 36, 250};
+    pop->border = (DrawColor){68, 78, 94, 255};
+    ui_begin(app, pop);
+
     char rel[256];
     tm_relpath(v, nidx, rel, (i32)sizeof rel);
-    i32 shift = key_is_held(&app->input, KEY_SHIFT);
-    i32 is_dirty = (nidx >= 0 && nidx < v->tree_count && v->git_available &&
-                    v->tree[nidx].git_status != PROJECT_GIT_NONE);
-    i32 open_diff = (pane_live_color == COLOR_GIT_DIFF) ? !shift : (is_dirty && shift);
-    tm->selected_node = nidx;
-    if (g_tm_ctx.host_bridge) {
-        tm_push_action(open_diff ? TM_ACTION_ENTER_DIFF : TM_ACTION_ENTER_FILE,
-                       pane_index, nidx, cur_zoom, rel);
-    } else if (api->request && rel[0]) {
-        char cmd[320];
-        StrBuf cb = sb_from_buf(cmd, sizeof cmd);
-        sb_cstr(&cb, "select ");
-        sb_cstr(&cb, rel);
-        api->request(cmd);
+    i32 any_clicked = 0;
+
+    if (is_dir) {
+        UIWidget *zb = ui_button(app, "tm_ctx_zoom", "Zoom into %s", name);
+        ui_apply_role(zb, UI_ROLE_QUIET);
+        zb->width = ui_fill();
+        zb->height = ui_px((f32)row_h);
+        zb->flags |= UI_ALIGN_LEFT | UI_ELLIPSIS;
+        if (ui_clicked(app, zb)) {
+            any_clicked = 1;
+            tm_request_zoom(app, st, pane_index, nidx, cur_zoom);
+        }
+
+        UIWidget *tb = ui_button(app, "tm_ctx_newtab", "Open in New Tab");
+        ui_apply_role(tb, UI_ROLE_QUIET);
+        tb->width = ui_fill();
+        tb->height = ui_px((f32)row_h);
+        tb->flags |= UI_ALIGN_LEFT | UI_ELLIPSIS;
+        if (ui_clicked(app, tb)) {
+            any_clicked = 1;
+            tm_push_action(TM_ACTION_OPEN_DIR_NEW_PANE, pane_index, nidx, cur_zoom, rel);
+        }
+
+        UIWidget *hb = ui_button(app, "tm_ctx_hide", "Hide %s  (H)", name);
+        ui_apply_role(hb, UI_ROLE_QUIET);
+        hb->width = ui_fill();
+        hb->height = ui_px((f32)row_h);
+        hb->flags |= UI_ALIGN_LEFT | UI_ELLIPSIS;
+        if (nidx == cur_zoom) hb->flags |= UI_DISABLED;
+        if (ui_clicked(app, hb) && nidx != cur_zoom) {
+            any_clicked = 1;
+            undo_push(app, &st->hidden_count, sizeof(st->hidden_count));
+            undo_push(app, st->hidden_nodes, sizeof(st->hidden_nodes));
+            if (tm_hide_node_local(st, pane_index, nidx)) undo_commit(app);
+        }
+    } else {
+        UIWidget *ob = ui_button(app, "tm_ctx_open", "%s", in_diff_lens ? "Open Git Diff" : "Open Source");
+        ui_apply_role(ob, UI_ROLE_QUIET);
+        ob->width = ui_fill();
+        ob->height = ui_px((f32)row_h);
+        ob->flags |= UI_ALIGN_LEFT | UI_ELLIPSIS;
+        if (ui_clicked(app, ob)) {
+            any_clicked = 1;
+            tm_push_action(in_diff_lens ? TM_ACTION_ENTER_DIFF : TM_ACTION_ENTER_FILE,
+                           pane_index, nidx, cur_zoom, rel);
+        }
+
+        UIWidget *tb = ui_button(app, "tm_ctx_newtab", "Open in New Tab");
+        ui_apply_role(tb, UI_ROLE_QUIET);
+        tb->width = ui_fill();
+        tb->height = ui_px((f32)row_h);
+        tb->flags |= UI_ALIGN_LEFT | UI_ELLIPSIS;
+        if (ui_clicked(app, tb)) {
+            any_clicked = 1;
+            tm_push_action(in_diff_lens ? TM_ACTION_OPEN_DIFF_NEW_PANE : TM_ACTION_OPEN_FILE_NEW_PANE,
+                           pane_index, nidx, cur_zoom, rel);
+        }
+
+        UIWidget *sb = ui_button(app, "tm_ctx_split", "Open in Split");
+        ui_apply_role(sb, UI_ROLE_QUIET);
+        sb->width = ui_fill();
+        sb->height = ui_px((f32)row_h);
+        sb->flags |= UI_ALIGN_LEFT | UI_ELLIPSIS;
+        if (ui_clicked(app, sb)) {
+            any_clicked = 1;
+            tm_push_action(in_diff_lens ? TM_ACTION_OPEN_DIFF_SPLIT : TM_ACTION_OPEN_FILE_SPLIT,
+                           pane_index, nidx, cur_zoom, rel);
+        }
+
+        if (has_alt_view) {
+            UIWidget *ab = ui_button(app, "tm_ctx_alt", "%s", in_diff_lens ? "Open Source" : "Open Git Diff");
+            ui_apply_role(ab, UI_ROLE_QUIET);
+            ab->width = ui_fill();
+            ab->height = ui_px((f32)row_h);
+            ab->flags |= UI_ALIGN_LEFT | UI_ELLIPSIS;
+            if (ui_clicked(app, ab)) {
+                any_clicked = 1;
+                tm_push_action(in_diff_lens ? TM_ACTION_ENTER_FILE : TM_ACTION_ENTER_DIFF,
+                               pane_index, nidx, cur_zoom, rel);
+            }
+        }
+
+        UIWidget *hb = ui_button(app, "tm_ctx_hide", "Hide %s  (H)", name);
+        ui_apply_role(hb, UI_ROLE_QUIET);
+        hb->width = ui_fill();
+        hb->height = ui_px((f32)row_h);
+        hb->flags |= UI_ALIGN_LEFT | UI_ELLIPSIS;
+        if (ui_clicked(app, hb)) {
+            any_clicked = 1;
+            undo_push(app, &st->hidden_count, sizeof(st->hidden_count));
+            undo_push(app, st->hidden_nodes, sizeof(st->hidden_nodes));
+            if (tm_hide_node_local(st, pane_index, nidx)) undo_commit(app);
+        }
+
+        if (has_parent) {
+            const char *pname = tm_node_name(v, parent);
+            UIWidget *pb = ui_button(app, "tm_ctx_hide_dir", "Hide folder %s", pname);
+            ui_apply_role(pb, UI_ROLE_QUIET);
+            pb->width = ui_fill();
+            pb->height = ui_px((f32)row_h);
+            pb->flags |= UI_ALIGN_LEFT | UI_ELLIPSIS;
+            if (ui_clicked(app, pb)) {
+                any_clicked = 1;
+                undo_push(app, &st->hidden_count, sizeof(st->hidden_count));
+                undo_push(app, st->hidden_nodes, sizeof(st->hidden_nodes));
+                if (tm_hide_node_local(st, pane_index, parent)) undo_commit(app);
+            }
+        }
     }
+    ui_end(app);
+
+    i32 mx = (i32)app->input.mouse_x;
+    i32 my = (i32)app->input.mouse_y;
+    i32 inside = mx >= pop_x && mx < pop_x + pop_w && my >= pop_y && my < pop_y + pop_h;
+    if (any_clicked || key_went_down(&app->input, KEY_ESCAPE)) {
+        g_tm_ctx_menu.active = 0;
+    } else if (!g_tm_ctx_menu.just_opened &&
+               (mouse_button_went_down(&app->input, MOUSE_BUTTON_LEFT) ||
+                mouse_button_went_down(&app->input, MOUSE_BUTTON_RIGHT)) && !inside) {
+        g_tm_ctx_menu.active = 0;
+    }
+}
+
+static void tm_draw_find_bar(App *app, AppState *st, const ProjectAPI *api,
+                             i32 pane_index, i32 cur_zoom, i32 pane_live_color,
+                             i32 px, i32 py, i32 pw, i32 locked) {
+    if (!g_tm_find.active || g_tm_find.pane_index != pane_index) return;
+    if (locked) {
+        g_tm_find.active = 0;
+        return;
+    }
+
+    i32 first_frame = g_tm_find.init;
+    if (first_frame) g_tm_find.init = 0;
+
+    if (key_went_down(&app->input, KEY_ESCAPE)) {
+        g_tm_find.active = 0;
+        app->input.keys_went_down[KEY_ESCAPE >> 5] &= ~(1u << (KEY_ESCAPE & 31));
+        return;
+    }
+
+    ModalLineEdit edit = {
+        .buffer = g_tm_find.query,
+        .capacity = (i32)sizeof(g_tm_find.query),
+        .cursor = &g_tm_find.cursor,
+        .select_all = &g_tm_find.select_all,
+        .record_undo = 0,
+        .skip_text_input = first_frame,
+        .allow_copy = 1,
+        .word_break_on_space = 1,
+    };
+    modal_edit_line(app, &edit);
+
+    if (key_went_down(&app->input, KEY_ENTER) && g_tm_find.query[0]) {
+        if (g_tm_find.match_count == 1 && g_tm_find.single_node >= 0) {
+            i32 target = g_tm_find.single_node;
+            g_tm_find.active = 0;
+            tm_trigger_node_left_click(app, st, api, pane_index, target, cur_zoom,
+                                       pane_live_color, key_is_held(&app->input, KEY_SHIFT));
+            return;
+        }
+        if (g_tm_find.match_count > 1) {
+            char qbuf[128];
+            cstr_fmt(qbuf, sizeof qbuf, "%s", g_tm_find.query);
+            g_tm_find.active = 0;
+            tm_push_action(TM_ACTION_OPEN_PALETTE_QUERY, pane_index, -1, cur_zoom, qbuf);
+            return;
+        }
+    }
+
+    i32 bar_w = Clamp(220, pw - 16, 336);
+    i32 bar_h = 34;
+    i32 bar_x = Max(px + 8, px + pw - bar_w - 8);
+    i32 bar_y = py + 8;
+
+    UIWidget *bar = ui_row(app, "tm_find_bar");
+    bar->flags |= UI_FLOATING | UI_POPUP | UI_DRAW_BACKGROUND | UI_SHADOW;
+    bar->x = bar_x;
+    bar->y = bar_y;
+    bar->width = ui_px((f32)bar_w);
+    bar->height = ui_px((f32)bar_h);
+    bar->padding = 4;
+    bar->gap = 6;
+    bar->radius = 5.0f;
+    bar->background = (DrawColor){24, 28, 36, 248};
+    bar->border = (DrawColor){86, 128, 174, 255};
+    ui_begin(app, bar);
+
+    UIWidget *field = ui_row(app, "tm_find_input");
+    field->width = ui_fill();
+    field->height = ui_px(26);
+    field->padding = 5;
+    field->flags |= UI_DRAW_BACKGROUND | UI_SUNKEN;
+    field->background = g_tm_find.select_all ? TM_ACTIVE_BG : TM_SUNKEN_BG;
+    ui_begin(app, field);
+
+    i32 qlen = (i32)cstring8_length(g_tm_find.query);
+    i32 pos = Clamp(0, g_tm_find.cursor, qlen);
+    if (pos > 0) {
+        UIWidget *pre = ui_label(app, "tm_find_pre", "%.*s", pos, g_tm_find.query);
+        pre->flags |= UI_MONO;
+        pre->width = ui_text_size();
+        pre->color = TM_LIGHT_FG;
+    }
+    UIWidget *caret = ui_column(app, "tm_find_caret");
+    caret->width = ui_px(2);
+    caret->height = ui_px(16);
+    caret->flags |= UI_DRAW_BACKGROUND;
+    caret->background = TM_LIGHT_FG;
+
+    UIWidget *suf = ui_label(app, "tm_find_suf", "%s",
+                             g_tm_find.query[0] ? (g_tm_find.query + pos) : "Find file in treemap\xe2\x80\xa6");
+    suf->flags |= UI_MONO | UI_ELLIPSIS;
+    suf->color = g_tm_find.query[0] ? TM_LIGHT_FG : TM_MUTED_FG;
+    ui_end(app);
+
+    UIWidget *cnt = ui_label(app, "tm_find_count", "%d", g_tm_find.match_count);
+    cnt->width = ui_text_size();
+    cnt->height = ui_px(26);
+    cnt->padding = 4;
+    cnt->color = !g_tm_find.query[0] ? TM_DIM_FG
+               : g_tm_find.match_count > 0 ? (DrawColor){142, 212, 255, 255}
+               : (DrawColor){240, 148, 148, 255};
+    ui_tooltip(app, cnt, g_tm_find.match_count == 1
+                         ? "1 match \xc2\xb7 Press Enter to open"
+                         : "%d matches \xc2\xb7 Press Enter to pick in Command Palette",
+               g_tm_find.match_count);
+
+    UIWidget *cls = ui_button(app, "tm_find_close", "");
+    ui_apply_role(cls, UI_ROLE_QUIET);
+    cls->width = ui_px(24);
+    cls->height = ui_px(24);
+    cls->pad_x = 0.0f;
+    cls->pad_y = 0.0f;
+    cls->icon = UI_ICON_CLOSE;
+    cls->tooltip = "Close treemap find (Esc)";
+    if (ui_clicked(app, cls)) g_tm_find.active = 0;
+
+    ui_end(app);
 }
 
 static void tm_draw_overflow_popup(App *app, AppState *st, i32 pane_index, i32 cur_zoom,
@@ -2124,13 +2603,13 @@ static void tm_draw_overflow_popup(App *app, AppState *st, i32 pane_index, i32 c
     if (!plan->show_metric) {
         cstr_fmt(key, sizeof key, "p%d_tm_ov_metric", pane_index);
         UIWidget *mb = ui_button(app, key, "Metric: %s",
-                                 METRIC_LABELS[Clamp(0, st->pane_metric[pane_index], METRIC_COUNT - 1)]);
+                                 TM_UI_METRIC_LABELS[tm_metric_to_ui(st->pane_metric[pane_index])]);
         tm_style_widget(mb, 0, row_h, 6, (DrawColor){24, 28, 36, 255});
         mb->flags |= UI_ALIGN_LEFT | UI_ELLIPSIS;
         if (ui_clicked(app, mb)) {
             any_clicked = 1;
             undo_push(app, &st->pane_metric[pane_index], sizeof(st->pane_metric[pane_index]));
-            st->pane_metric[pane_index] = (st->pane_metric[pane_index] + 1) % METRIC_COUNT;
+            st->pane_metric[pane_index] = tm_metric_from_ui(!tm_metric_to_ui(st->pane_metric[pane_index]));
             st->pane_preview_metric[pane_index] = st->pane_metric[pane_index];
             undo_commit(app);
         }
@@ -2162,6 +2641,9 @@ void plugin_on_reload(AppState *state, const HostAPI *host) {
     tm_sync_opt_from_state(state);
     g_tm_slots_ready = 0;
     g_tm_ov_open_pane = -1;
+    g_tm_hidden_pop_pane = -1;
+    g_tm_ctx_menu.active = 0;
+    g_tm_find.active = 0;
     g_tm_app = NULL;
     g_tm_ctx.palette_preview_pane = -1;
     g_tm_ctx.palette_preview_metric = -1;
@@ -2185,8 +2667,13 @@ static void tm_fill_pane_status(const AppState *state, i32 pane, TreemapPaneStat
     for (i32 i = 0; i < st_out->hidden_count; ++i) {
         st_out->hidden_nodes[i] = state->hidden_nodes[i];
     }
-    st_out->needs_redraw = (g_tm_any_animating || tm_diff_tip_needs_redraw()) ? 1 : 0;
+    i32 find_pulsing = (g_tm_find.active && g_tm_find.pane_index == pane &&
+                        g_tm_find.query[0] != '\0' && g_tm_find.match_count > 0);
+    st_out->needs_redraw = (g_tm_any_animating || tm_diff_tip_needs_redraw() || find_pulsing) ? 1 : 0;
     st_out->sim_active = g_tm_sim.active ? 1 : 0;
+    st_out->overflow_mask = g_tm_pane_plan[pane].overflow_mask;
+    st_out->find_active = (g_tm_find.active && g_tm_find.pane_index == pane) ? 1 : 0;
+    st_out->find_matches = (g_tm_find.active && g_tm_find.pane_index == pane) ? g_tm_find.match_count : 0;
     cstr_fmt(st_out->readout, sizeof(st_out->readout), "%s", g_tm_pane_readout[pane]);
     cstr_fmt(st_out->git_badge, sizeof(st_out->git_badge), "%s", g_tm_pane_git_badge[pane]);
 }
@@ -2211,12 +2698,17 @@ i32 plugin_call(AppState *state, const HostAPI *host, u32 op,
             g_tm_ctx.palette_preview_metric = fb->palette_preview_metric;
             g_tm_ctx.palette_preview_color = fb->palette_preview_color;
             g_tm_ctx.diff_pane_open = fb->diff_pane_open != 0;
-            g_tm_ctx.sel_active = fb->sel_active != 0;
+            g_tm_ctx.tm_options_open_pane = fb->tm_options_open_pane;
             g_tm_ctx.outer_ov_open = fb->outer_ov_open != 0;
             g_tm_ctx.can_back = fb->can_back != 0;
             g_tm_ctx.can_fwd = fb->can_fwd != 0;
             g_tm_any_animating = 0;
             g_tm_ov_just_opened = 0;
+            g_tm_hidden_pop_just_opened = 0;
+            g_tm_ctx_menu.just_opened = 0;
+            if (g_tm_find.active && g_tm_find.query[0]) {
+                g_tm_find.pulse_t += Clamp(0.001f, fb->dt, 0.05f) * 1.45f;
+            }
             tm_release_slots_by_mask(fb->active_pane_mask);
             tm_diff_tip_begin_frame();
             tm_sim_tick(state, v, fb->dt);
@@ -2312,6 +2804,22 @@ i32 plugin_call(AppState *state, const HostAPI *host, u32 op,
             if (out_size) *out_size = sizeof act;
             return 1;
         }
+        case TM_OP_START_FIND: {
+            if (!in || in_size != sizeof(TreemapFindRequest)) return 0;
+            const TreemapFindRequest *fr = (const TreemapFindRequest *)in;
+            if (fr->clear) {
+                g_tm_find.active = 0;
+                return 1;
+            }
+            g_tm_find.active = 1;
+            g_tm_find.pane_index = Clamp(0, fr->pane_index, TM_INSTANCES_MAX - 1);
+            g_tm_find.init = 1;
+            g_tm_find.select_all = g_tm_find.query[0] != '\0';
+            g_tm_find.cursor = (i32)cstring8_length(g_tm_find.query);
+            g_tm_find.pulse_t = 0.0f;
+            g_tm_ctx_menu.active = 0;
+            return 1;
+        }
         default: break;
     }
     return 0;
@@ -2400,7 +2908,7 @@ i32 plugin_draw_header(AppState *state, App *app, PluginPaneHeaderParams *params
     for (i32 i = depth - 1; i >= 0; --i) {
         full_crumbs_w += 4 + (i32)ui_measure_text(app, i == 0 ? FONT_BOLD : FONT_REGULAR, tm_node_name(v, chain[i]), -1) + 24;
     }
-    TmToolbarPlan plan = tm_plan_toolbar(params->middle_budget, full_crumbs_w);
+    TmToolbarPlan plan = tm_plan_toolbar(params->middle_budget, full_crumbs_w, state->hidden_count);
     g_tm_pane_plan[pane_index] = plan;
 
     char wkey[64];
@@ -2539,14 +3047,53 @@ i32 plugin_draw_header(AppState *state, App *app, PluginPaneHeaderParams *params
     if (plan.show_metric) {
         if (is_primary) cstr_fmt(wkey, sizeof wkey, "metric");
         else cstr_fmt(wkey, sizeof wkey, "p%d_metric", pane_index);
-        UIWidget *mdd = ui_dropdown(app, wkey, &state->pane_metric[pane_index], &pane_live_metric,
-                                    METRIC_LABELS, METRIC_COUNT);
+        i32 ui_metric = tm_metric_to_ui(state->pane_metric[pane_index]);
+        i32 ui_live_metric = ui_metric;
+        UIWidget *mdd = ui_dropdown(app, wkey, &ui_metric, &ui_live_metric,
+                                    TM_UI_METRIC_LABELS, TM_UI_METRIC_COUNT);
         mdd->width = ui_px((f32)plan.metric_w);
         mdd->height = ui_px(24.0f);
         mdd->pad_x = 7.0f;
         mdd->pad_y = 2.0f;
-        mdd->tooltip = "Treemap tile area metric\nHover options for live preview";
+        mdd->tooltip = "Treemap tile area metric (Code lines / Bytes)\nHover options for live preview";
         if (locked) mdd->flags |= UI_DISABLED;
+        if (ui_signal(app, mdd).changed) {
+            i32 next_metric = tm_metric_from_ui(ui_metric);
+            if (next_metric != state->pane_metric[pane_index]) {
+                undo_push(app, &state->pane_metric[pane_index], sizeof(state->pane_metric[pane_index]));
+                state->pane_metric[pane_index] = next_metric;
+                undo_commit(app);
+            }
+        }
+        pane_live_metric = (ui_live_metric != tm_metric_to_ui(state->pane_metric[pane_index]))
+                         ? tm_metric_from_ui(ui_live_metric)
+                         : state->pane_metric[pane_index];
+    }
+
+    if (plan.show_hidden_btn && state->hidden_count > 0) {
+        tm_widget_key(wkey, is_primary, pane_index, "tm_hidden_btn");
+        i32 hpop = (g_tm_hidden_pop_pane == pane_index);
+        UIWidget *hbtn = ui_button(app, wkey, "Hidden (%d)", state->hidden_count);
+        ui_apply_role(hbtn, UI_ROLE_QUIET);
+        hbtn->width = ui_text_size();
+        hbtn->height = ui_px(24);
+        hbtn->pad_x = 6.0f;
+        hbtn->pad_y = 2.0f;
+        if (hpop) {
+            hbtn->background = TM_EDGE_BG;
+            hbtn->border = ui_theme()->border;
+            hbtn->color = TM_LIGHT_FG;
+        }
+        hbtn->tooltip = "View or restore hidden files and folders";
+        if (locked) hbtn->flags |= UI_DISABLED;
+        if (ui_clicked(app, hbtn)) {
+            if (hpop) {
+                g_tm_hidden_pop_pane = -1;
+            } else {
+                g_tm_hidden_pop_pane = pane_index;
+                g_tm_hidden_pop_just_opened = 1;
+            }
+        }
     }
 
     if (plan.show_toggles) {
@@ -2621,7 +3168,8 @@ i32 plugin_draw_header(AppState *state, App *app, PluginPaneHeaderParams *params
 
     if (plan.show_overflow) {
         cstr_fmt(wkey, sizeof wkey, "p%d_tm_more", pane_index);
-        i32 ov_open = (g_tm_ov_open_pane == pane_index);
+        i32 ov_open = g_tm_ctx.host_bridge ? (g_tm_ctx.tm_options_open_pane == pane_index)
+                                           : (g_tm_ov_open_pane == pane_index);
         UIWidget *mbtn = ui_button(app, wkey, "");
         ui_apply_role(mbtn, UI_ROLE_QUIET);
         mbtn->width = ui_px(24);
@@ -2634,10 +3182,12 @@ i32 plugin_draw_header(AppState *state, App *app, PluginPaneHeaderParams *params
             mbtn->border = ui_theme()->border;
             mbtn->color = TM_LIGHT_FG;
         }
-        mbtn->tooltip = "More treemap controls";
+        mbtn->tooltip = "Treemap options & lens settings";
         if (locked) mbtn->flags |= UI_DISABLED;
         if (ui_clicked(app, mbtn)) {
-            if (ov_open) {
+            if (g_tm_ctx.host_bridge) {
+                tm_push_action(TM_ACTION_TOGGLE_TM_OPTIONS, pane_index, -1, cur_zoom, "");
+            } else if (ov_open) {
                 g_tm_ov_open_pane = -1;
             } else {
                 g_tm_ov_open_pane = pane_index;
@@ -2674,7 +3224,7 @@ void plugin_draw_pane_ex(AppState *state, App *app, PluginPaneParams *params) {
     state->pane_zoom[pane_index] = cur_zoom;
 
     TmToolbarPlan plan = g_tm_pane_plan[pane_index];
-    if (g_tm_ov_open_pane == pane_index && plan.show_overflow && !locked) {
+    if (!g_tm_ctx.host_bridge && g_tm_ov_open_pane == pane_index && plan.show_overflow && !locked) {
         tm_draw_overflow_popup(app, state, pane_index, cur_zoom, can_back, can_fwd,
                                &plan, params->x, params->y, params->w);
     }
@@ -2684,26 +3234,20 @@ void plugin_draw_pane_ex(AppState *state, App *app, PluginPaneParams *params) {
     i32 is_preview = (pane_live_metric != state->pane_metric[pane_index]) ||
                      (pane_live_color != state->pane_color[pane_index]);
 
-    i32 show_hidden_bar = (state->hidden_count > 0);
-    i32 hidden_bar_h = show_hidden_bar ? 28 : 0;
-    if (show_hidden_bar) {
-        tm_draw_hidden_bar(app, state, v, pane_index, is_primary, hidden_bar_h, locked);
-    }
-
     TreemapCache *tm = tm_slot_for_pane(pane_index);
     i32 emit_readout_bar = g_tm_ctx.host_bridge ? 0 : 1;
     i32 readout_h = emit_readout_bar ? 26 : 0;
     i32 cx = params->x + 4;
-    i32 cy = params->y + hidden_bar_h + 4;
+    i32 cy = params->y + 4;
     i32 cw = Max(1, params->w - 8);
-    i32 ch = Max(1, params->h - hidden_bar_h - readout_h - 8);
+    i32 ch = Max(1, params->h - readout_h - 8);
 
     tm_rebuild_layout(app, tm, v, state, cur_zoom, pane_live_metric, pane_live_color,
                       state->pane_hide_wrappers[pane_index], state->pane_hide_binaries[pane_index],
                       cx, cy, cw, ch);
     tm_anim_step(tm, v, app->input.dt);
     state->pane_tiles[pane_index] = tm->tile_count;
-    tm->selected_node = g_tm_ctx.sel_active ? tm_find_by_relpath(v, v->selected) : -1;
+    tm_find_eval_tiles(tm, v);
 
     char wkey[64];
     tm_widget_key(wkey, is_primary, pane_index, "tm_canvas");
@@ -2722,6 +3266,14 @@ void plugin_draw_pane_ex(AppState *state, App *app, PluginPaneParams *params) {
     tm_handle_canvas_input(app, state, api, tm, pane_index, cur_zoom, pane_live_color,
                            cx, cy, cw, ch, can_interact, canvas);
 
+    if (g_tm_hidden_pop_pane == pane_index) {
+        tm_draw_hidden_popover(app, state, v, pane_index, is_primary,
+                               params->x, params->y, params->w, locked);
+    }
+    tm_draw_context_menu(app, state, v, pane_index, cur_zoom, locked);
+    tm_draw_find_bar(app, state, api, pane_index, cur_zoom, pane_live_color,
+                     params->x, params->y, params->w, locked);
+
     const char *root_base = v->root;
     i32 rpos = tm_basename_pos(v->root);
     if (rpos > 0 && v->root[rpos]) root_base = v->root + rpos;
@@ -2729,8 +3281,12 @@ void plugin_draw_pane_ex(AppState *state, App *app, PluginPaneParams *params) {
                                   pane_live_metric, pane_live_color, can_interact, locked, is_preview,
                                   emit_readout_bar);
 
-    tm_diff_tip_emit_floating(app, pane_index, locked, g_tm_ctx.outer_ov_open || g_tm_ov_open_pane >= 0);
-    params->want_redraw = (g_tm_any_animating || tm_diff_tip_needs_redraw()) ? 1 : 0;
+    tm_diff_tip_emit_floating(app, pane_index, locked,
+                              g_tm_ctx.outer_ov_open || g_tm_ov_open_pane >= 0 ||
+                              g_tm_hidden_pop_pane >= 0 || g_tm_ctx_menu.active);
+    i32 find_pulsing = (g_tm_find.active && g_tm_find.pane_index == pane_index &&
+                        g_tm_find.query[0] != '\0' && g_tm_find.match_count > 0);
+    params->want_redraw = (g_tm_any_animating || tm_diff_tip_needs_redraw() || find_pulsing) ? 1 : 0;
 }
 
 /* Standalone fallback for hosts that only call legacy plugin_draw_pane(). */

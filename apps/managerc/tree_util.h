@@ -19,6 +19,21 @@ static const char *const METRIC_LABELS[METRIC_COUNT] = {
     "Bytes",
 };
 
+enum { TM_UI_METRIC_COUNT = 2 };
+
+static const char *const TM_UI_METRIC_LABELS[TM_UI_METRIC_COUNT] = {
+    "Code lines",
+    "Bytes",
+};
+
+static inline i32 tm_metric_to_ui(i32 metric) {
+    return metric == METRIC_BYTES ? 1 : 0;
+}
+
+static inline i32 tm_metric_from_ui(i32 ui_idx) {
+    return ui_idx == 1 ? METRIC_BYTES : METRIC_CODE_LINES;
+}
+
 enum {
     COLOR_FILE_TYPE = 0,
     COLOR_DIRECTORY = 1,
@@ -56,9 +71,20 @@ typedef enum {
     TM_ACTION_NAV_BACK = 6,
     TM_ACTION_NAV_FORWARD = 7,
     TM_ACTION_STATE_EDITED = 8,
-    TM_ACTION_DESELECT = 9,
     TM_ACTION_OPEN_DIFF_NEW_PANE = 10,
+    TM_ACTION_OPEN_FILE_SPLIT = 11,
+    TM_ACTION_OPEN_DIFF_SPLIT = 12,
+    TM_ACTION_TOGGLE_TM_OPTIONS = 13,
+    TM_ACTION_OPEN_PALETTE_QUERY = 14,
 } TreemapActionKind;
+
+enum {
+    TM_OV_NAV    = 1u << 0,
+    TM_OV_ROOT   = 1u << 1,
+    TM_OV_TOGGLE = 1u << 2,
+    TM_OV_COLOR  = 1u << 3,
+    TM_OV_METRIC = 1u << 4,
+};
 
 typedef struct {
     i32 kind;
@@ -83,6 +109,9 @@ typedef struct {
     i32 hidden_nodes[TM_HIDDEN_MAX];
     i32 needs_redraw;
     i32 sim_active;
+    u32 overflow_mask;
+    i32 find_active;
+    i32 find_matches;
     char readout[256];
     char git_badge[96];
 } TreemapPaneStatus;
@@ -109,6 +138,7 @@ enum {
     TM_OP_SIM            = 5,
     TM_OP_GET_STATUS     = 6,
     TM_OP_CONSUME_ACTION = 7,
+    TM_OP_START_FIND     = 8,
 };
 
 enum {
@@ -128,11 +158,16 @@ typedef struct {
     i32 palette_preview_metric;
     i32 palette_preview_color;
     i32 diff_pane_open;
-    i32 sel_active;
+    i32 tm_options_open_pane;
     i32 outer_ov_open;
     i32 can_back;
     i32 can_fwd;
 } TreemapFrameBegin;
+
+typedef struct {
+    i32 pane_index;
+    i32 clear;
+} TreemapFindRequest;
 
 typedef struct {
     i32 pane_index;

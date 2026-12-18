@@ -404,7 +404,7 @@ static void tm_diff_tip_draw_cb(App *app, DrawRect bounds, void *data) {
              (DrawColor){48, 57, 72, 255});
 
     i32 body_y = ty + TM_DIFF_TIP_HEADER_H + 4;
-    i32 max_rows = Min(entry->line_count, Max(0, (tip_h - TM_DIFF_TIP_HEADER_H - 10) / TM_DIFF_TIP_ROW_PITCH));
+    i32 max_rows = Min(entry->line_count, Max(0, (tip_h - TM_DIFF_TIP_HEADER_H - 28) / TM_DIFF_TIP_ROW_PITCH));
     for (i32 row = 0; row < max_rows; ++row) {
         u8 kind = entry->kinds[row];
         if (kind == 0) continue;
@@ -475,6 +475,11 @@ static void tm_diff_tip_draw_cb(App *app, DrawRect bounds, void *data) {
         f32 ry = (f32)(body_y + row * TM_DIFF_TIP_ROW_PITCH + text_y_off);
         app_text(app, (f32)(tx + 10), ry, body_clip, fg, UI_MONO, "%s", entry->lines[row]);
     }
+    i32 foot_y = ty + tip_h - 19;
+    app_rect(app, (f32)(tx + 1), (f32)(foot_y - 3), (f32)(tip_w - 2), 1.0f, (DrawColor){40, 48, 60, 255});
+    DrawRect foot_clip = draw_rect(tx + 10, foot_y, tip_w - 20, 16);
+    app_text(app, (f32)(tx + 10), (f32)foot_y, foot_clip, (DrawColor){138, 150, 168, 255}, 0,
+             "Click: open  \xc2\xb7  Mid: new tab  \xc2\xb7  Right-click: menu");
 }
 
 static void tm_diff_tip_emit_floating(App *app, i32 pane_index, i32 locked, i32 suppressed) {
@@ -518,8 +523,8 @@ static void tm_diff_tip_emit_floating(App *app, i32 pane_index, i32 locked, i32 
         if (lw + 28.0f > max_line_w) max_line_w = lw + 28.0f;
     }
 
-    i32 tip_w = Clamp(260, (i32)(max_line_w + 0.5f), Min(660, sw - 20));
-    i32 tip_h = TM_DIFF_TIP_HEADER_H + 4 + entry->line_count * TM_DIFF_TIP_ROW_PITCH + 6;
+    i32 tip_w = Clamp(296, (i32)(max_line_w + 0.5f), Min(660, sw - 20));
+    i32 tip_h = TM_DIFF_TIP_HEADER_H + 4 + entry->line_count * TM_DIFF_TIP_ROW_PITCH + 26;
     if (tip_h > sh - 20) tip_h = sh - 20;
 
     i32 tx = (i32)g_tm_diff_tip.anchor_x + 14;

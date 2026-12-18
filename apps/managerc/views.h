@@ -499,6 +499,10 @@ static void pane_ensure_init(AppState *state) {
         return;
     }
     int def_view = view_default_kind();
+    if (state->metric == 0 && state->applied_prefs_revision == 0 && state->applied_options_revision == 0) {
+        state->metric = METRIC_CODE_LINES;
+        state->preview_metric = METRIC_CODE_LINES;
+    }
     for (int index = 0; index < PANE_MAX; ++index) {
         state->pane_kind[index] = PANE_EMPTY;
         state->pane_parent[index] = -1;
@@ -669,20 +673,13 @@ static int pane_close_leaf(App *app, AppState *state, int leaf) {
     return 1;
 }
 
-static int pane_toggle_source_view(App *app, AppState *state, int workspace_width) {
+static int pane_ensure_source_open(App *app, AppState *state, int workspace_width) {
     pane_ensure_init(state);
     int existing = pane_find_view(state, VIEW_SOURCE);
     if (existing >= 0) {
-        if (state->pane_leaf_count > 1) {
-            return pane_close_leaf(app, state, existing);
-        }
-        pane_undo_push(app, state);
-        int def_view = view_default_kind();
-        state->pane_view[existing] = def_view;
-        state->pane_preview_view[existing] = def_view;
-        pane_sync_flags(state);
-        undo_commit(app);
-        return 1;
+        state->active_pane = existing;
+        state->source_focus = 1;
+        return existing;
     }
     float ratio = 0.58f;
     if (workspace_width > Divider + 400) {
@@ -693,19 +690,7 @@ static int pane_toggle_source_view(App *app, AppState *state, int workspace_widt
         int left_w = Max(1, workspace_width - Divider - desired_src);
         ratio = Clamp(0.15f, (float)left_w / (float)Max(1, workspace_width - Divider), 0.85f);
     }
-    int created = pane_split_node(app, state, state->pane_root, PANE_SPLIT_H, VIEW_SOURCE, ratio);
-    return created >= 0;
-}
-
-static int pane_ensure_source_open(App *app, AppState *state, int workspace_width) {
-    pane_ensure_init(state);
-    int existing = pane_find_view(state, VIEW_SOURCE);
-    if (existing >= 0) {
-        state->active_pane = existing;
-        state->source_focus = 1;
-        return existing;
-    }
-    pane_toggle_source_view(app, state, workspace_width);
+    pane_split_node(app, state, state->pane_root, PANE_SPLIT_H, VIEW_SOURCE, ratio);
     return pane_find_view(state, VIEW_SOURCE);
 }
 
@@ -1014,7 +999,6 @@ static void tab_sync_active_to_host(App *app, AppState *state, const ProjectAPI 
     } else if ((view_kind == VIEW_SOURCE || view_kind == VIEW_GIT_DIFF) && v && api && node > 0 && node < v->tree_count) {
         char rel[1024];
         if (tm_relpath(v, node, rel, (i32)sizeof rel) > 0) {
-            g_tm_sel_active = 1;
             send_path(api, "select ", str8_cstring(rel));
             if (view_kind == VIEW_GIT_DIFF) {
                 state->diff_all_files = 0;
@@ -1122,7 +1106,6 @@ static int tab_open_in_pane(App *app, AppState *state, const ProjectAPI *api, in
 
     if (activate) {
         if (relpath && relpath[0] && api && (clamped_view == VIEW_SOURCE || clamped_view == VIEW_GIT_DIFF)) {
-            g_tm_sel_active = 1;
             send_path(api, "select ", str8_cstring(relpath));
             if (clamped_view == VIEW_GIT_DIFF) send_path(api, "diff ", str8_cstring(relpath));
         } else {
@@ -2178,6 +2161,12 @@ static void nav_zoom_treemap(App *app, AppState *st, const ProjectAPI *api, int 
         if (tm_kind >= 0) {
             st->pane_view[target_pane] = tm_kind;
             st->pane_preview_view[target_pane] = tm_kind;
+            int at = st->pane_active_tab[target_pane];
+            if (at >= 0 && at < TAB_MAX && st->tab_pane[at] == target_pane) {
+                st->tab_view[at] = tm_kind;
+                st->tab_node[at] = target_zoom;
+                st->tab_path_hash[at] = 0;
+            }
         }
         tm_rpc_sync_pane(app, target_pane, -1, -1, target_zoom, -1, -1, 2);
     }
@@ -2238,7 +2227,6 @@ static void nav_enter_file_from_treemap(App *app, AppState *st, const ProjectAPI
     undo_commit(app);
 
     if (relpath && relpath[0]) {
-        g_tm_sel_active = 1;
         send_path(api, "select ", str8_cstring(relpath));
         if (open_diff) send_path(api, "diff ", str8_cstring(relpath));
     }
@@ -2254,7 +2242,6 @@ static void pane_open_file_in_new_pane(App *app, AppState *st, const ProjectAPI 
     if (tab_open_in_pane(app, st, api, target_pane, VIEW_SOURCE, 0, relpath, 1) >= 0) return;
 
     /* Fallback to split if TAB_MAX is exhausted. */
-    g_tm_sel_active = 1;
     send_path(api, "select ", str8_cstring(relpath));
     pane_split_node(app, st, target_pane, PANE_SPLIT_H, VIEW_SOURCE, 0.56f);
 }
@@ -2269,11 +2256,37 @@ static void pane_open_diff_in_new_pane(App *app, AppState *st, const ProjectAPI 
     if (tab_open_in_pane(app, st, api, target_pane, VIEW_GIT_DIFF, 0, relpath, 1) >= 0) return;
 
     /* Fallback to split if TAB_MAX is exhausted. */
-    g_tm_sel_active = 1;
     send_path(api, "select ", str8_cstring(relpath));
     send_path(api, "diff ", str8_cstring(relpath));
     st->diff_all_files = 0;
     pane_split_node(app, st, target_pane, PANE_SPLIT_H, VIEW_GIT_DIFF, 0.56f);
+}
+
+/* Context menu "Open in Split": split active pane horizontally to show Source or Git Diff. */
+static void pane_open_file_in_split(App *app, AppState *st, const ProjectAPI *api,
+                                    int source_pane, const char *relpath, int open_diff) {
+    if (!api || !relpath || !relpath[0]) return;
+    pane_ensure_init(st);
+    int target_pane = (source_pane >= 0 && source_pane < PANE_MAX && pane_is_leaf_kind(st->pane_kind[source_pane]))
+                      ? source_pane : Clamp(0, st->active_pane, PANE_MAX - 1);
+    int view_kind = open_diff ? VIEW_GIT_DIFF : VIEW_SOURCE;
+    int created = pane_split_node(app, st, target_pane, PANE_SPLIT_H, view_kind, 0.56f);
+    if (created >= 0 && created < PANE_MAX) {
+        const ProjectView *v = api->view;
+        int at = st->pane_active_tab[created];
+        if (at >= 0 && at < TAB_MAX && st->tab_pane[at] == created) {
+            st->tab_view[at] = view_kind;
+            st->tab_node[at] = v ? Max(0, tm_find_by_relpath(v, relpath)) : 0;
+            st->tab_path_hash[at] = tm_hash_cstr(FNV1A_64_OFFSET, relpath);
+        }
+        st->active_pane = created;
+        st->source_focus = (view_kind == VIEW_SOURCE) ? 1 : 0;
+    }
+    send_path(api, "select ", str8_cstring(relpath));
+    if (open_diff) {
+        st->diff_all_files = 0;
+        send_path(api, "diff ", str8_cstring(relpath));
+    }
 }
 
 /* Middle-click folder tile: open zoomed Treemap in a new tab in the current pane. */
@@ -2389,7 +2402,6 @@ static void nav_step(App *app, AppState *st, const ProjectAPI *api, int dir) {
     if (target_node > 0 && target_node < v->tree_count && !v->tree[target_node].is_dir) {
         char rel[1024];
         if (tm_relpath(v, target_node, rel, (i32)sizeof rel) > 0) {
-            g_tm_sel_active = 1;
             send_path(api, "select ", str8_cstring(rel));
             if (want_view == VIEW_GIT_DIFF) send_path(api, "diff ", str8_cstring(rel));
         }

@@ -116,7 +116,10 @@ static void splitter_draw(App *app, DrawRect b, void *data) {
         app_rect(app, (f32)(cx - 1), (f32)(mid_y + i * 5), 2.0f, 2.0f, dot);
     }
 }
-static int g_tm_sel_active;
+static int g_tm_options_pane = -1;
+static int g_tm_options_just_opened;
+static int g_tm_find_active;
+static u32 g_tm_pane_overflow_mask[15];
 
 static int pressed(App *app, int key) {
     return key_went_down(&app->input, key) || key_repeat(&app->input, key);
@@ -274,7 +277,7 @@ static void files(App *app, AppState *st, const ProjectAPI *api,
     int rows = Clamp(1, (height-56)/24, 96);
 
     int move = 0, activate = 0;
-    if (!locked && !st->source_focus && !include_pane_header) {
+    if (!locked && !st->source_focus && !g_tm_find_active && !include_pane_header) {
         up |= pressed(app, KEY_BACKSPACE) || pressed(app, KEY_LEFT);
         move = pressed(app, KEY_DOWN)-pressed(app, KEY_UP);
         activate = key_went_down(&app->input, KEY_ENTER) || key_went_down(&app->input, KEY_RIGHT);
@@ -316,7 +319,7 @@ static void files(App *app, AppState *st, const ProjectAPI *api,
             sb_char(&buf, '/');
         }
         sb_cstr(&buf, name);
-        int selected = !folder && g_tm_sel_active && cstr_match(path, v->selected);
+        int selected = !folder && v->selected[0] && cstr_match(path, v->selected);
         UIWidget *b = ui_button(app, path, "%s %s", folder ? "\xe2\x96\xb8" : "  ", name);
         style(b, 0, 24, 6, PANEL_BG);
         b->flags |= UI_ELLIPSIS | UI_ALIGN_LEFT;
@@ -335,7 +338,6 @@ static void files(App *app, AppState *st, const ProjectAPI *api,
                 st->files_px = st->files_velocity = 0;
             }
             else {
-                g_tm_sel_active = 1;
                 st->anchor = st->caret = st->finding = 0;
                 st->cursor = i;
                 st->source_offset = 0;
@@ -349,7 +351,6 @@ static void files(App *app, AppState *st, const ProjectAPI *api,
         app->input.mouse_x >= (f32)pane_x && app->input.mouse_x < (f32)(pane_x + width - Bar) &&
         app->input.mouse_y >= (f32)(pane_y + 34) && app->input.mouse_y < (f32)(pane_y + height - 22)) {
         st->cursor = -1;
-        g_tm_sel_active = 0;
     }
     ui_end(app);
     scrollbar(app, thumb);
@@ -371,12 +372,14 @@ enum {
     CONFIRM_ACTION_RESET_INI = 1,
 };
 static void confirm_modal_open(AppState *st, int action_id);
+static void palette_open_with_query(AppState *state, int modal_mode, const char *initial_query);
 
 #include "modal_input.h"
 #include "picker.h"
 #include "tokenize.h"
 #include "source.h"
 #include "treemap_bridge.h"
+#include "settings_schema.h"
 #include "options_drawer.h"
 #include "diff_view.h"
 #include "table_view.h"
@@ -471,10 +474,6 @@ static void draw_top_toolbar_and_shortcuts(App *app, AppState *st, const Project
         inbox_btn->color = (DrawColor){236, 198, 128, 255};
     }
 
-    UIWidget *src_btn = ui_button(app, "source_toggle", narrow_tb ? "Src" : "Source");
-    src_btn->tooltip = "Show or hide Source viewer pane (Ctrl+E)";
-    int toggle_src = btn_quiet(app, src_btn, narrow_tb ? 48 : 66, st->show_source, st->modal);
-
     UIWidget *opt_btn = ui_button(app, "options_toggle", narrow_tb ? "Opt" : "Options");
     opt_btn->tooltip = "Live options & managerc.ini settings (Ctrl+,)";
     int toggle_opt = btn_quiet(app, opt_btn, narrow_tb ? 46 : 68, st->options_open, st->modal);
@@ -485,12 +484,12 @@ static void draw_top_toolbar_and_shortcuts(App *app, AppState *st, const Project
         if (app->input.nav_forward) nav_step(app, st, api, +1);
         int ctrl = key_is_held(&app->input, KEY_CTRL);
         int shift = key_is_held(&app->input, KEY_SHIFT);
-        if (toggle_opt || (ctrl && key_went_down(&app->input, ','))) st->options_open = !st->options_open;
+        if (toggle_opt || (ctrl && key_went_down(&app->input, ','))) {
+            st->options_open = !st->options_open;
+            if (st->options_open) g_tm_options_pane = -1;
+        }
         if (toggle_inbox || (ctrl && !shift && key_went_down(&app->input, 'd'))) {
             manager_execute_command(app, st, api, CMD_TOGGLE_DECISIONS, 0);
-        }
-        if (toggle_src || (ctrl && !shift && key_went_down(&app->input, 'e'))) {
-            manager_execute_command(app, st, api, CMD_TOGGLE_SOURCE, 0);
         }
         if (ctrl && !shift && key_went_down(&app->input, 'b')) {
             manager_execute_command(app, st, api, CMD_TOGGLE_FILE_RAIL, 0);
@@ -662,20 +661,6 @@ static void handle_workspace_splits_and_focus(App *app, AppState *st, const Proj
     }
 
     if (!workspace_locked && !pointer_blocked && down && g_pane_overflow_open < 0) {
-        int clicked_treemap = 0;
-        if (hit_float >= 0) {
-            if (pane_is_treemap_view(st->pane_view[hit_float])) clicked_treemap = 1;
-        } else if (inside && mx >= div1_x && !divider && hit_split_node < 0) {
-            for (int index = 0; index < g_workspace.leaf_count; ++index) {
-                int leaf = g_workspace.leaf_order[index];
-                if (mx >= g_workspace.rect_x[leaf] && mx < g_workspace.rect_x[leaf] + g_workspace.rect_w[leaf] &&
-                    my >= g_workspace.rect_y[leaf] && my < g_workspace.rect_y[leaf] + g_workspace.rect_h[leaf]) {
-                    if (pane_is_treemap_view(st->pane_view[leaf])) clicked_treemap = 1;
-                    break;
-                }
-            }
-        }
-        if (!clicked_treemap && my >= 47) g_tm_sel_active = 0;
         if (inside && (hit_float >= 0 || (mx >= div1_x && !divider && hit_split_node < 0))) st->cursor = -1;
     }
     if (inside && !tiled_occluded && down && !divider && hit_split_node < 0) {
@@ -693,8 +678,8 @@ static void handle_workspace_splits_and_focus(App *app, AppState *st, const Proj
             }
         }
     }
-    if (!workspace_locked && key_is_held(&app->input, KEY_CTRL) && pressed(app, 'f')) {
-        manager_execute_command(app, st, api, CMD_FIND_IN_FILE, 0);
+    if (!workspace_locked && key_is_held(&app->input, KEY_CTRL) && key_went_down(&app->input, 'f')) {
+        manager_execute_command(app, st, api, CMD_FIND_IN_PANE, 0);
         pane_compute_layout(st, ws_x, 47, remain, height);
     }
 
@@ -982,7 +967,7 @@ static void draw_footer_bar(App *app, const ProjectView *v) {
     }
     const char *status_msg = *v->status ? v->status
                            : g_tm_bridge.active_readout[0] ? g_tm_bridge.active_readout
-                           : "Ctrl+P Jump  \xc2\xb7  Ctrl+Shift+P Commands  \xc2\xb7  Ctrl+E Source  \xc2\xb7  Ctrl+F Find  \xc2\xb7  Right-click / H Hide";
+                           : "Ctrl+P Jump  \xc2\xb7  Ctrl+Shift+P Commands  \xc2\xb7  Ctrl+F Find  \xc2\xb7  Ctrl+B Sidebar  \xc2\xb7  Ctrl+, Options";
     UIWidget *status = ui_label(app, "status", " %s", status_msg);
     style(status, 0, 24, 6, CHROME_BG);
     status->flags &= ~(u32)UI_DRAW_BACKGROUND;
@@ -1095,6 +1080,7 @@ void draw(App *app, AppState *st) {
     draw_pane_tree(app, st, api, primary_tm, hit_split_node,
                    inside, mx, my, workspace_locked, pointer_blocked,
                    &any_plugin_redraw);
+    g_tm_find_active = g_tm_bridge.find_active;
     ui_end(app);
 
     draw_footer_bar(app, v);

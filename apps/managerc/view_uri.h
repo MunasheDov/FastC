@@ -287,13 +287,11 @@ static int view_uri_navigate(App *app, AppState *st, const ProjectAPI *api,
     undo_commit(app);
 
     if (uri->view_kind == VIEW_SOURCE && uri->path[0]) {
-        g_tm_sel_active = 1;
         send_path(api, "select ", str8_cstring(uri->path));
     } else if (uri->view_kind == VIEW_GIT_DIFF) {
         if (uri->diff_all || !uri->path[0]) {
             if (api->request) api->request("diff");
         } else {
-            g_tm_sel_active = 1;
             send_path(api, "select ", str8_cstring(uri->path));
             send_path(api, "diff ", str8_cstring(uri->path));
         }

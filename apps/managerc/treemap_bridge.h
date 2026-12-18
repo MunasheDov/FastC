@@ -17,6 +17,7 @@ typedef struct {
     char active_readout[256];
     char active_git_badge[96];
     i32 active_hover_valid;
+    i32 find_active;
 } TreemapBridgeState;
 
 static TreemapBridgeState g_tm_bridge;
@@ -198,6 +199,12 @@ static void tm_bridge_sim(App *app, AppState *st, i32 sim_op) {
     app->host->plugin_call("treemap", TM_OP_SIM, &sim_op, sizeof sim_op, NULL, 0, NULL);
 }
 
+static void tm_bridge_start_find(App *app, i32 pane_index, i32 clear) {
+    if (!app || !app->host || !app->host->plugin_call) return;
+    TreemapFindRequest fr = { .pane_index = pane_index, .clear = clear ? 1 : 0 };
+    app->host->plugin_call("treemap", TM_OP_START_FIND, &fr, sizeof fr, NULL, 0, NULL);
+}
+
 static void tm_bridge_begin_frame(App *app, AppState *st, i32 primary_tm,
                                   i32 palette_preview_active, i32 pal_metric, i32 pal_color,
                                   i32 outer_ov_open) {
@@ -205,6 +212,7 @@ static void tm_bridge_begin_frame(App *app, AppState *st, i32 primary_tm,
     g_tm_bridge.active_readout[0] = '\0';
     g_tm_bridge.active_git_badge[0] = '\0';
     g_tm_bridge.active_hover_valid = 0;
+    g_tm_bridge.find_active = 0;
     if (!app || !app->host || !app->host->plugin_call) return;
     if (view_kind_treemap() < 0) return;
 
@@ -224,7 +232,7 @@ static void tm_bridge_begin_frame(App *app, AppState *st, i32 primary_tm,
         .palette_preview_metric = palette_preview_active ? pal_metric : -1,
         .palette_preview_color = palette_preview_active ? pal_color : -1,
         .diff_pane_open = pane_find_view(st, VIEW_GIT_DIFF) >= 0,
-        .sel_active = g_tm_sel_active != 0,
+        .tm_options_open_pane = g_tm_options_pane,
         .outer_ov_open = outer_ov_open != 0,
         .can_back = nav_can_back(st),
         .can_fwd = nav_can_forward(st),
@@ -254,8 +262,14 @@ static void tm_bridge_consume_pane(App *app, AppState *st, const ProjectAPI *api
            act_sz == sizeof act) {
         if (act.kind == TM_ACTION_ZOOM_DIR) {
             nav_zoom_treemap(app, st, api, act.pane_index, act.node_index);
-        } else if (act.kind == TM_ACTION_DESELECT) {
-            g_tm_sel_active = 0;
+        } else if (act.kind == TM_ACTION_TOGGLE_TM_OPTIONS) {
+            if (g_tm_options_pane == act.pane_index) {
+                g_tm_options_pane = -1;
+            } else {
+                g_tm_options_pane = act.pane_index;
+                g_tm_options_just_opened = 1;
+                st->options_open = 0;
+            }
         } else if (!g_tm_bridge.has_deferred) {
             /* Defer view switches, pane splits, and Back/Forward until pane tree emit finishes. */
             g_tm_bridge.has_deferred = 1;
@@ -269,6 +283,8 @@ static void tm_bridge_consume_pane(App *app, AppState *st, const ProjectAPI *api
                                &ps, sizeof ps, &ps_sz) &&
         ps_sz == sizeof ps) {
         i32 p = Clamp(0, pane_index, PANE_MAX - 1);
+        g_tm_pane_overflow_mask[p] = ps.overflow_mask;
+        if (ps.find_active) g_tm_bridge.find_active = 1;
         st->pane_metric[p] = ps.metric;
         st->pane_color[p] = ps.color_mode;
         st->pane_zoom[p] = ps.zoom;
@@ -315,12 +331,18 @@ static void tm_bridge_apply_deferred(App *app, AppState *st, const ProjectAPI *a
         pane_open_file_in_new_pane(app, st, api, act.pane_index, act.relpath);
     } else if (act.kind == TM_ACTION_OPEN_DIFF_NEW_PANE) {
         pane_open_diff_in_new_pane(app, st, api, act.pane_index, act.relpath);
+    } else if (act.kind == TM_ACTION_OPEN_FILE_SPLIT) {
+        pane_open_file_in_split(app, st, api, act.pane_index, act.relpath, 0);
+    } else if (act.kind == TM_ACTION_OPEN_DIFF_SPLIT) {
+        pane_open_file_in_split(app, st, api, act.pane_index, act.relpath, 1);
     } else if (act.kind == TM_ACTION_OPEN_DIR_NEW_PANE) {
         pane_open_treemap_in_new_pane(app, st, api, act.pane_index, act.node_index);
     } else if (act.kind == TM_ACTION_NAV_BACK) {
         nav_step(app, st, api, -1);
     } else if (act.kind == TM_ACTION_NAV_FORWARD) {
         nav_step(app, st, api, +1);
+    } else if (act.kind == TM_ACTION_OPEN_PALETTE_QUERY) {
+        palette_open_with_query(st, MODAL_QUICK_JUMP, act.relpath);
     }
 }
 

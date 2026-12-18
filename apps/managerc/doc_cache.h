@@ -1,6 +1,8 @@
 #ifndef MANAGERC_DOC_CACHE_H
 #define MANAGERC_DOC_CACHE_H
 
+#include "fastc_text.h"
+
 /* 4-slot LRU multi-document & multi-diff cache in Guest module memory.
  * Enables genuinely independent side-by-side Source and Git Diff panes/tabs
  * without bloating ProjectView's 256-slot Host shared-memory pool. */
@@ -44,8 +46,8 @@ static void doc_cache_sync_from_view(const ProjectView *v) {
     if (!v) return;
     u64 rh = tm_hash_cstr(FNV1A_64_OFFSET, v->root);
     if (g_doc_cache_root_hash != 0 && g_doc_cache_root_hash != rh) {
-        MemoryZero(g_doc_cache, sizeof g_doc_cache);
-        MemoryZero(g_diff_cache, sizeof g_diff_cache);
+        fastc_mem_zero(g_doc_cache, sizeof g_doc_cache);
+        fastc_mem_zero(g_diff_cache, sizeof g_diff_cache);
         g_doc_inflight_path[0] = '\0';
         g_diff_inflight_target[0] = '\0';
     }
@@ -81,7 +83,11 @@ static void doc_cache_sync_from_view(const ProjectView *v) {
             s->root_hash = rh;
             s->length = len;
             cstr_fmt(s->path, sizeof s->path, "%s", v->selected);
-            if (len > 0) MemoryCopy(s->text, v->source, len);
+            if (len > 0) {
+                s->text[0] = v->source[0];
+                s->text[len - 1] = v->source[len - 1];
+                fastc_mem_copy(s->text, v->source, len);
+            }
             s->text[len] = '\0';
         }
         s->lru_tick = ++g_doc_cache_clock;
@@ -122,7 +128,11 @@ static void doc_cache_sync_from_view(const ProjectView *v) {
             d->length = len;
             d->truncated = v->diff_truncated;
             cstr_fmt(d->target, sizeof d->target, "%s", tgt);
-            if (len > 0) MemoryCopy(d->text, v->diff_text, len);
+            if (len > 0) {
+                d->text[0] = v->diff_text[0];
+                d->text[len - 1] = v->diff_text[len - 1];
+                fastc_mem_copy(d->text, v->diff_text, len);
+            }
             d->text[len] = '\0';
         }
         d->lru_tick = ++g_doc_cache_clock;
