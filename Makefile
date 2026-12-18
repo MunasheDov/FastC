@@ -40,7 +40,7 @@ build/treemap_ops.o: host/treemap_ops.c include/treemap.h
 # Single binary: host (`bin/fastc --app ...`), MCP proxy (`bin/fastc mcp ...`)
 fastc: $(UNRAVEL_LIB) $(KERNEL_OBJS)
 	@mkdir -p bin
-	$(CC) -O0 -Wall -Wextra -rdynamic -DUSE_LIBTCC_JIT -DFASTC_TCC_DIR='"$(HOME)/.local/lib/tcc"' $(HOST_INC) -o bin/fastc $(HOST_SRCS) $(KERNEL_OBJS) host/modules.c host/plugins.c host/launcher.c host/project.c host/project_store.c host/git.c host/lanes.c -Wl,--no-as-needed -latomic $(UNRAVEL_LIB) $(HOME)/.local/lib/libtcc.a $(LIBS) -ldl -lasound
+	$(CC) -O0 -Wall -Wextra -rdynamic -DUSE_LIBTCC_JIT -DFASTC_TCC_DIR='"$(HOME)/.local/lib/tcc"' $(HOST_INC) -o bin/fastc $(HOST_SRCS) $(KERNEL_OBJS) host/modules.c host/plugins.c host/launcher.c host/project.c host/project_store.c host/git.c host/decisions.c host/lanes.c -Wl,--no-as-needed -latomic $(UNRAVEL_LIB) $(HOME)/.local/lib/libtcc.a $(LIBS) -ldl -lasound
 
 all: fastc prof-dump
 
@@ -86,7 +86,7 @@ test-render:
 	  -Wl,--gc-sections -lm -lpthread -o build/guest-render-test
 	./build/guest-render-test
 
-.PHONY: test-ui test-treemap
+.PHONY: test-ui test-treemap test-decisions
 test-ui:
 	@mkdir -p build
 	$(CC) -O0 -Wall -Wextra $(HOST_INC) tests/ui_test.c host/ui.c -lm -o build/ui-test
@@ -96,6 +96,11 @@ test-treemap:
 	@mkdir -p build
 	$(CC) -O0 -Wall -Wextra $(HOST_INC) tests/treemap_test.c -lm -o build/treemap-test
 	./build/treemap-test
+
+test-decisions:
+	@mkdir -p build
+	$(CC) -O0 -Wall -Wextra $(HOST_INC) tests/decisions_test.c host/decisions.c host/prof.c -lpthread -o build/decisions-test
+	./build/decisions-test .
 
 run-demo: fastc
 	./bin/fastc --app apps/demo

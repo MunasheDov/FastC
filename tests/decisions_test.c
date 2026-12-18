@@ -1,0 +1,156 @@
+#include <assert.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "decisions.h"
+
+static int find_category(const ProjectDecision *items, int count, unsigned char category,
+                         const char *title_substr) {
+    for (int index = 0; index < count; ++index) {
+        if (items[index].category != category) continue;
+        if (title_substr && !strstr(items[index].title, title_substr)) continue;
+        return index;
+    }
+    return -1;
+}
+
+static void test_synthetic_diff(void) {
+    const char *sample_diff =
+        "diff --git a/include/project_view.h b/include/project_view.h\n"
+        "--- a/include/project_view.h\n"
+        "+++ b/include/project_view.h\n"
+        "@@ -58,2 +58,3 @@\n"
+        "-#define PROJECT_META_PAGE_BYTES (140u * 4096u)\n"
+        "+#define PROJECT_META_PAGE_BYTES (152u * 4096u)\n"
+        "+#define PROJECT_DECISIONS_MAX 64\n"
+        "diff --git a/host/ui.c b/host/ui.c\n"
+        "--- a/host/ui.c\n"
+        "+++ b/host/ui.c\n"
+        "@@ -100,2 +100,5 @@\n"
+        "+    if (overlay_count >= UI_MAX_OVERLAYS) return;\n"
+        "+    char *override = getenv(\"FASTC_OVERLAY\");\n"
+        "+    execvp(\"xdg-open\", args);\n"
+        "diff --git a/tests/project_test.py b/tests/project_test.py\n"
+        "--- a/tests/project_test.py\n"
+        "+++ b/tests/project_test.py\n"
+        "@@ -250,4 +250,2 @@\n"
+        "-        self.assertIn(\"host/\", labels)\n"
+        "-        self.assertEqual(count, 42)\n"
+        "+        # relaxed assertion\n"
+        "diff --git a/docs/NOTES.md b/docs/NOTES.md\n"
+        "--- a/docs/NOTES.md\n"
+        "+++ b/docs/NOTES.md\n"
+        "@@ -1,0 +1,3 @@\n"
+        "+#define FAKE_MAX 999\n"
+        "+execvp should not trigger in docs\n";
+
+    const char *commit_messages =
+        "Add feature X\n"
+        "\n"
+        "Tradeoff: Skipped fsync to eliminate 100ms click stall\n"
+        "Decision: Bound inbox at 64 entries sorted by severity\n";
+
+    const char *agent_notes =
+        "# comment line\n"
+        "cap | host/cache.c:44 | Cache capped at 32768 | Avoid unbounded memory growth\n";
+
+    ProjectDecision items[PROJECT_DECISIONS_MAX];
+    int total_found = 0;
+    int count = decision_scan_diff(sample_diff, strlen(sample_diff),
+                                   commit_messages, strlen(commit_messages),
+                                   agent_notes, strlen(agent_notes),
+                                   items, PROJECT_DECISIONS_MAX, &total_found);
+    assert(count >= 8);
+    assert(total_found == count);
+
+    /* Ensure docs/NOTES.md was ignored completely. */
+    for (int index = 0; index < count; ++index) {
+        assert(strcmp(items[index].path, "docs/NOTES.md") != 0);
+    }
+
+    int cap_changed = find_category(items, count, PROJECT_DECISION_CAP, "Limit changed: PROJECT_META_PAGE_BYTES");
+    assert(cap_changed >= 0);
+    assert(strstr(items[cap_changed].detail, "(140u * 4096u) -> (152u * 4096u)") != NULL);
+    assert(items[cap_changed].severity == PROJECT_DECISION_SEVERITY_HIGH);
+
+    int cap_added = find_category(items, count, PROJECT_DECISION_CAP, "PROJECT_DECISIONS_MAX");
+    assert(cap_added >= 0);
+    assert(items[cap_added].line == 59);
+
+    int schema_item = find_category(items, count, PROJECT_DECISION_SCHEMA, "Public/state schema");
+    assert(schema_item >= 0);
+    assert(strcmp(items[schema_item].path, "include/project_view.h") == 0);
+
+    int fallback_item = find_category(items, count, PROJECT_DECISION_FALLBACK, "Silent drop");
+    assert(fallback_item >= 0);
+    assert(strcmp(items[fallback_item].path, "host/ui.c") == 0);
+
+    int footprint_env = find_category(items, count, PROJECT_DECISION_FOOTPRINT, "getenv");
+    assert(footprint_env >= 0);
+    int footprint_exec = find_category(items, count, PROJECT_DECISION_FOOTPRINT, "execvp");
+    assert(footprint_exec >= 0);
+
+    int test_item = find_category(items, count, PROJECT_DECISION_TEST, "Test assertions removed");
+    assert(test_item >= 0);
+    assert(items[test_item].severity == PROJECT_DECISION_SEVERITY_HIGH);
+
+    int note_item = find_category(items, count, PROJECT_DECISION_NOTE, "Tradeoff:");
+    assert(note_item >= 0);
+
+    int custom_cap = find_category(items, count, PROJECT_DECISION_CAP, "Cache capped at 32768");
+    assert(custom_cap >= 0);
+    assert(items[custom_cap].line == 44);
+
+    /* Apply triage store and verify sorting puts pending before accepted/locked. */
+    ProjectDecisionStore store;
+    memset(&store, 0, sizeof store);
+    store.entry_count = 2;
+    store.entries[0].fingerprint = items[test_item].fingerprint;
+    store.entries[0].status = PROJECT_DECISION_REJECTED;
+    snprintf(store.entries[0].note, sizeof store.entries[0].note, "Restore assertion");
+    store.entries[1].fingerprint = items[cap_added].fingerprint;
+    store.entries[1].status = PROJECT_DECISION_ACCEPTED;
+
+    int pending = 0, accepted = 0, locked = 0, rejected = 0;
+    decision_apply_triage_store(items, count, &store, &pending, &accepted, &locked, &rejected);
+    assert(accepted == 1);
+    assert(rejected == 1);
+    assert(locked == 0);
+    assert(pending == count - 2);
+    assert(items[count - 1].status == PROJECT_DECISION_ACCEPTED);
+}
+
+static void test_live_repo_scan(const char *repo_path) {
+    decision_service_set_root(repo_path, PROJECT_DECISION_SCOPE_LAST_5, "");
+    assert(decision_service_sync(5000));
+
+    ProjectView *view = (ProjectView *)calloc(1, sizeof(ProjectView));
+    assert(view != NULL);
+    snprintf(view->root, sizeof view->root, "%s", repo_path);
+    unsigned long long applied = 0;
+    decision_service_apply(view, NULL, &applied);
+    assert(applied > 0);
+    assert(view->decision_head[0] != '\0');
+    assert(view->decision_count > 0);
+
+    printf("Live scan on %s (HEAD=%s): %d cards (total=%d)\n",
+           repo_path, view->decision_head, view->decision_count, view->decision_total_found);
+    for (int index = 0; index < view->decision_count && index < 15; ++index) {
+        const ProjectDecision *item = &view->decisions[index];
+        printf("  [%u sev=%u] %s:%u  %s  |  %s\n",
+               (unsigned)item->category, (unsigned)item->severity,
+               item->path, item->line, item->title, item->detail);
+    }
+
+    free(view);
+    decision_service_shutdown();
+}
+
+int main(int argc, char **argv) {
+    test_synthetic_diff();
+    const char *repo_path = (argc > 1 && argv[1][0]) ? argv[1] : ".";
+    test_live_repo_scan(repo_path);
+    printf("decisions_test OK\n");
+    return 0;
+}
