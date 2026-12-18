@@ -696,6 +696,19 @@ void draw(App *app, AppState *st) {
     style(status,0,24,6,CHROME_BG);
     status->flags |= UI_ELLIPSIS;
     status->color = MUTED_FG;
+    if (app->host && app->host->recorder && app->host->recorder->status &&
+        app->host->recorder->status->active) {
+        const RecorderStatus *rs = app->host->recorder->status;
+        unsigned secs = rs->elapsed_ms / 1000u;
+        UIWidget *rec_badge = ui_label(app, "rec_badge", "\xe2\x97\x8f REC %02u:%02u  ",
+                                       secs / 60u, secs % 60u);
+        rec_badge->width = ui_text_size();
+        rec_badge->height = ui_px(24);
+        rec_badge->padding = 6;
+        rec_badge->flags |= UI_BOLD;
+        rec_badge->color = (mu_Color){248, 134, 140, 255};
+        ui_tooltip(app, rec_badge, "Recording %s (%u frames)", rs->output_path, rs->frames_captured);
+    }
     UIWidget *rev = ui_label(app,"revision","rev %llu  ",v->revision);
     rev->width = ui_text_size();
     rev->height = ui_px(24);
