@@ -1866,6 +1866,58 @@ i64 os_spawn_guest(const char *exe_path, const char *app_dir,
     return (i64)pid;
 }
 
+i64 os_spawn_detached(const char *exe_path, const char *const *argv,
+                      char *err_buf, usize err_cap) {
+    if (err_buf && err_cap > 0) err_buf[0] = '\0';
+    if (!exe_path || !exe_path[0] || !argv || !argv[0]) {
+        if (err_buf && err_cap > 0) cstr_fmt(err_buf, err_cap, "missing executable path or argv");
+        return -1;
+    }
+    int err_pipe[2] = { -1, -1 };
+    if (pipe2(err_pipe, O_CLOEXEC) != 0) {
+        if (err_buf && err_cap > 0) cstr_fmt(err_buf, err_cap, "pipe2 failed: %s", strerror(errno));
+        return -1;
+    }
+    pid_t pid = fork();
+    if (pid < 0) {
+        int e = errno;
+        close(err_pipe[0]);
+        close(err_pipe[1]);
+        if (err_buf && err_cap > 0) cstr_fmt(err_buf, err_cap, "fork failed: %s", strerror(e));
+        return -1;
+    }
+    if (pid == 0) {
+        close(err_pipe[0]);
+        setsid();
+        int devnull = open("/dev/null", O_RDONLY);
+        if (devnull >= 0) {
+            dup2(devnull, STDIN_FILENO);
+            if (devnull > STDERR_FILENO) close(devnull);
+        }
+        execv(exe_path, (char *const *)argv);
+        int e = errno;
+        isize ignored = write(err_pipe[1], &e, sizeof(e));
+        (void)ignored;
+        _exit(127);
+    }
+    close(err_pipe[1]);
+    int child_errno = 0;
+    isize n = 0;
+    do {
+        n = read(err_pipe[0], &child_errno, sizeof(child_errno));
+    } while (n < 0 && errno == EINTR);
+    close(err_pipe[0]);
+    if (n == (isize)sizeof(child_errno)) {
+        int st = 0;
+        waitpid(pid, &st, 0);
+        if (err_buf && err_cap > 0) {
+            cstr_fmt(err_buf, err_cap, "execv('%s') failed: %s", exe_path, strerror(child_errno));
+        }
+        return -1;
+    }
+    return (i64)pid;
+}
+
 b32 os_child_try_reap(i64 pid, i32 *out_status) {
     if (pid <= 0) return 0;
     int status = 0;

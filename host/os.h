@@ -398,6 +398,10 @@ void  os_ipc_shutdown(i32 fd);
 i64   os_spawn_guest(const char *exe_path, const char *app_dir,
                      i32 ipc_child_fd, i32 crash_fd,
                      i32 close_parent_fd0, i32 close_parent_fd1);
+/* Spawn a detached child process (new session). Uses a CLOEXEC error pipe so exec
+ * failure returns -1 with an exact human-readable error message in err_buf. */
+i64   os_spawn_detached(const char *exe_path, const char *const *argv,
+                        char *err_buf, usize err_cap);
 b32   os_child_try_reap(i64 pid, i32 *out_status);
 b32   os_child_wait(i64 pid, i32 *out_status);
 void  os_child_terminate(i64 pid, b32 force_kill);

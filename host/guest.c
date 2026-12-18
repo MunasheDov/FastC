@@ -38,6 +38,10 @@ typedef struct {
     int recorder_cmd; /* 0=none, 1=start, 2=stop */
     int recorder_fps;
     char recorder_path[256];
+    /* Host Control read-only snapshot (Host -> Guest) + queued action (Guest -> Host). */
+    HostControlView host_control;
+    int host_ctrl_cmd; /* 0=none, 1=switch, 2=window, 3=overlay, 4=refresh, 5=clear_err, 6=prev_load, 7=prev_unload, 8=prev_reload */
+    char host_ctrl_path[256];
     /* Sidecar to GMSG_STATE_BLOB / GMSG_RESTORE, never in the disk blob. */
     usize undo_bytes;
     _Alignas(16) unsigned char undo[GMSG_MAX_PAYLOAD];
@@ -87,6 +91,38 @@ static RecorderAPI guest_recorder = {
     .status = NULL,
     .start = stage_recorder_start,
     .stop = stage_recorder_stop,
+};
+
+static void stage_host_ctrl(int cmd, const char *path) {
+    GuestShared *sh = (GuestShared *)g_rt.crash_report;
+    if (!sh) return;
+    sh->host_ctrl_path[0] = '\0';
+    if (path && *path) {
+        s8_copy_z(s8_from_cstr(path), sh->host_ctrl_path, sizeof(sh->host_ctrl_path));
+    }
+    sh->host_ctrl_cmd = cmd;
+}
+
+static void stage_ctrl_switch_app(const char *path)    { stage_host_ctrl(1, path); }
+static void stage_ctrl_launch_window(const char *path) { stage_host_ctrl(2, path); }
+static void stage_ctrl_open_overlay(void)              { stage_host_ctrl(3, NULL); }
+static void stage_ctrl_refresh_apps(void)              { stage_host_ctrl(4, NULL); }
+static void stage_ctrl_clear_error(void)               { stage_host_ctrl(5, NULL); }
+static void stage_ctrl_preview_load(const char *path)  { stage_host_ctrl(6, path); }
+static void stage_ctrl_preview_unload(void)            { stage_host_ctrl(7, NULL); }
+static void stage_ctrl_preview_reload(void)            { stage_host_ctrl(8, NULL); }
+
+static HostControlAPI guest_host_control = {
+    .view = NULL,
+    .switch_app = stage_ctrl_switch_app,
+    .launch_window = stage_ctrl_launch_window,
+    .open_overlay = stage_ctrl_open_overlay,
+    .refresh_apps = stage_ctrl_refresh_apps,
+    .clear_error = stage_ctrl_clear_error,
+    .preview_load = stage_ctrl_preview_load,
+    .preview_unload = stage_ctrl_preview_unload,
+    .preview_reload = stage_ctrl_preview_reload,
+    .preview_draw = preview_applet_draw,
 };
 
 _Static_assert(offsetof(ProjectView, tree_count) == PROJECT_META_PAGE_BYTES,
@@ -793,6 +829,7 @@ static void guest_handle_step(int ipc_fd, FrameInput *cur, int *have_cur, b32 gu
     if (shared) {
         shared->clipboard_pending = 0;
         shared->recorder_cmd = 0;
+        shared->host_ctrl_cmd = 0;
     }
     fastc_prof_begin("guest_step");
 #ifdef USE_LIBTCC_JIT
@@ -873,6 +910,35 @@ static void guest_handle_aux_unload(int ipc_fd, const unsigned char *payload, u3
     ipc_send(ipc_fd, GMSG_REPLY, line, (u32)(usize)cstr_len(line));
 }
 
+static void guest_handle_preview_module(int ipc_fd, const unsigned char *payload, u32 len) {
+    int fd = module_receive(ipc_fd);
+    if (fd < 0) os_exit_immediate(2);
+    char line[1200], err[1024] = "";
+    if (!payload || len <= sizeof(PreviewModuleMsgHeader)) {
+        os_fd_close(fd);
+        cstr_fmt(line, sizeof(line), "ERR invalid_preview_module_msg\n");
+    } else {
+        PreviewModuleMsgHeader hdr;
+        MemoryCopy(&hdr, payload, sizeof(hdr));
+        hdr.dir[sizeof(hdr.dir) - 1] = '\0';
+        const char *schema = (const char *)(payload + sizeof(hdr));
+        int gen = 0;
+        if (preview_applet_activate(hdr.dir, fd, schema, hdr.is_reload,
+                                    &g_rt.host_api, &gen, err, sizeof(err))) {
+            cstr_fmt(line, sizeof(line), "OK preview gen=%d\n", gen);
+        } else {
+            cstr_fmt(line, sizeof(line), "ERR %s\n", err[0] ? err : "preview activation failed");
+        }
+    }
+    ipc_send(ipc_fd, GMSG_REPLY, line, (u32)(usize)cstr_len(line));
+}
+
+static void guest_handle_preview_unload(int ipc_fd) {
+    preview_applet_unload();
+    const char msg[] = "OK preview_unloaded\n";
+    ipc_send(ipc_fd, GMSG_REPLY, msg, (u32)(sizeof(msg) - 1));
+}
+
 static void guest_handle_module_msg(int ipc_fd, u32 type, const unsigned char *payload, u32 len) {
     int fd = module_receive(ipc_fd);
     if (fd < 0) os_exit_immediate(2);
@@ -950,7 +1016,7 @@ static void guest_handle_restore(int ipc_fd, u32 type, const unsigned char *payl
             !mem_find_byte(snapshot.ui.focus_path, 0, sizeof(snapshot.ui.focus_path)) ||
             snapshot.app_state_len == 0 ||
             snapshot.app_state_len > body_len ||
-            snapshot.aux_plugin_count > FASTC_AUX_PLUGINS_MAX ||
+            snapshot.aux_plugin_count > FASTC_AUX_PLUGINS_LIMIT ||
             snapshot.aux_section_len != body_len - snapshot.app_state_len ||
             (snapshot.aux_plugin_count == 0 && snapshot.aux_section_len != 0) ||
             (snapshot.aux_plugin_count > 0 && snapshot.aux_section_len == 0)) {
@@ -1094,6 +1160,8 @@ int guest_run(int ipc_fd, int crash_fd, const char *app_dir) {
     if (g_rt.crash_report) {
         guest_recorder.status = &((GuestShared *)g_rt.crash_report)->recorder_status;
         g_rt.host_api.recorder = &guest_recorder;
+        guest_host_control.view = &((GuestShared *)g_rt.crash_report)->host_control;
+        g_rt.host_api.control = &guest_host_control;
     }
     {
         extern i32 guest_audio_tone_fwd(f32 freq, i32 ms, f32 vol);
@@ -1162,6 +1230,8 @@ int guest_run(int ipc_fd, int crash_fd, const char *app_dir) {
 #ifdef USE_LIBTCC_JIT
             case GMSG_AUX_PLUGIN: guest_handle_aux_plugin(ipc_fd, payload, len); break;
             case GMSG_AUX_UNLOAD: guest_handle_aux_unload(ipc_fd, payload, len); break;
+            case GMSG_PREVIEW_MODULE: guest_handle_preview_module(ipc_fd, payload, len); break;
+            case GMSG_PREVIEW_UNLOAD: guest_handle_preview_unload(ipc_fd); break;
             case GMSG_MODULE:
             case GMSG_PROBE_MODULE: guest_handle_module_msg(ipc_fd, type, payload, len); break;
 #endif
@@ -1359,8 +1429,25 @@ static int wait_frame(unsigned char **payload, u32 *len, int replay) {
 }
 
 #ifdef USE_LIBTCC_JIT
-static PluginManifestEntry host_manifest[FASTC_AUX_PLUGINS_MAX];
+static PluginManifestEntry *host_manifest = NULL;
 static int host_manifest_count = 0;
+static int host_manifest_cap = 0;
+
+static int host_manifest_ensure(int needed) {
+    if (needed <= 0) return 1;
+    if (needed > FASTC_AUX_PLUGINS_LIMIT) return 0;
+    if (needed <= host_manifest_cap) return 1;
+    int next_cap = host_manifest_cap ? host_manifest_cap * 2 : 16;
+    while (next_cap < needed) next_cap *= 2;
+    if (next_cap > FASTC_AUX_PLUGINS_LIMIT) next_cap = FASTC_AUX_PLUGINS_LIMIT;
+    PluginManifestEntry *grown = (PluginManifestEntry *)os_mem_realloc(
+        host_manifest, (usize)next_cap * sizeof(*grown));
+    if (!grown) return 0;
+    MemoryZero(grown + host_manifest_cap, (usize)(next_cap - host_manifest_cap) * sizeof(*grown));
+    host_manifest = grown;
+    host_manifest_cap = next_cap;
+    return 1;
+}
 
 static int compile_plugin_dir(const char *plugin_dir, char **schema, char *err, usize cap) {
     char state_path[1024];
@@ -1441,17 +1528,29 @@ static int send_aux_plugin_slot(int sock, int slot, const PluginManifestEntry *e
 }
 
 static int load_manifest_plugins(int sock) {
-    MemoryZero(host_manifest, sizeof host_manifest);
-    host_manifest_count = plugins_parse_manifest(g_rt.app_dir, host_manifest, FASTC_AUX_PLUGINS_MAX);
+    os_mem_free(host_manifest);
+    host_manifest = NULL;
+    host_manifest_count = 0;
+    host_manifest_cap = 0;
+    host_manifest_count = plugins_parse_manifest_alloc(g_rt.app_dir, &host_manifest);
+    host_manifest_cap = host_manifest_count;
     for (int index = 0; index < host_manifest_count; ++index) {
         if (!host_manifest[index].name[0]) continue;
         char err[1024] = "";
         char reply[512] = "";
         if (send_aux_plugin_slot(sock, index + 1, &host_manifest[index], 0,
                                  reply, sizeof reply, err, sizeof err) < 0) {
+            char title[96];
+            cstr_fmt(title, sizeof(title), "Plugin Load Failed: %s", host_manifest[index].name);
+            host_set_last_error(title, err[0] ? err : "plugin compile/activation failed");
+            host_log_event(HOST_LOG_ERROR, "plugin", "%s (%s): %s",
+                           host_manifest[index].name, host_manifest[index].dir,
+                           err[0] ? err : "failed");
             platform_emit_status(err);
             return -1;
         }
+        host_log_event(HOST_LOG_INFO, "plugin", "Loaded plugin '%s' (%s)",
+                       host_manifest[index].name, host_manifest[index].dir);
     }
     return 0;
 }
@@ -1503,14 +1602,28 @@ static int spawn_guest(void) {
             os_path_realpath(g_rt.app_dir, app, sizeof(app)) &&
             cstr_eq(manager, app)) {
             bind_version(&projects.initial, latest_version());
-            if (!projects.initial) return -1;
+            if (!projects.initial) {
+                host_set_last_error("Project Service Failed",
+                                    "Could not initialize ProjectView shared memory pools for ManagerC");
+                host_log_event(HOST_LOG_ERROR, "launch", "ProjectView init failed for %s", g_rt.app_dir);
+                return -1;
+            }
         }
     }
     i32 sv[2] = { -1, -1 };
-    if (!os_ipc_pair(sv)) return -1;
+    if (!os_ipc_pair(sv)) {
+        host_set_last_error("IPC Socket Failed", "os_ipc_pair() could not create Host/Guest socketpair");
+        host_log_event(HOST_LOG_ERROR, "launch", "os_ipc_pair failed");
+        return -1;
+    }
     char err[4096] = "", *schema;
     int fd = compile_app_module(&schema, err, sizeof(err));
     if (fd < 0) {
+        char title[96];
+        const char *slash = cstr_find_last_char(g_rt.app_dir, '/');
+        cstr_fmt(title, sizeof(title), "Compile Failed: %s", (slash && slash[1]) ? slash + 1 : g_rt.app_dir);
+        host_set_last_error(title, err[0] ? err : "libtcc compilation returned error with no output");
+        host_log_event(HOST_LOG_ERROR, "compile", "%s: %s", g_rt.app_dir, err[0] ? err : "compile failed");
         platform_emit_status(err);
         os_fd_close(sv[0]);
         os_fd_close(sv[1]);
@@ -1518,6 +1631,8 @@ static int spawn_guest(void) {
     }
     int mfd = os_shm_create("fastc-crash", sizeof(GuestShared), 1);
     if (mfd < 0) {
+        host_set_last_error("Shared Memory Failed", "os_shm_create('fastc-crash') failed for Guest IPC");
+        host_log_event(HOST_LOG_ERROR, "launch", "os_shm_create failed");
         os_mem_free(schema);
         os_fd_close(fd);
         os_fd_close(sv[0]);
@@ -1527,6 +1642,10 @@ static int spawn_guest(void) {
     s8_copy_z(s8_from_cstr(schema), runner_schema, sizeof runner_schema);
     i64 pid = os_spawn_guest(g_self_exe, g_rt.app_dir, sv[1], mfd, fd, sv[0]);
     if (pid < 0) {
+        char detail[512];
+        cstr_fmt(detail, sizeof(detail), "os_spawn_guest('%s', '%s') failed", g_self_exe, g_rt.app_dir);
+        host_set_last_error("Guest Spawn Failed", detail);
+        host_log_event(HOST_LOG_ERROR, "launch", "%s", detail);
         os_mem_free(schema);
         os_fd_close(fd);
         os_fd_close(sv[0]);
@@ -1544,6 +1663,8 @@ static int spawn_guest(void) {
         if (m) g_rt.crash_report = (CrashReport *)m;
     }
     if (send_project(projects.initial) < 0) {
+        host_set_last_error("Project Transfer Failed", "Could not send ProjectView memory pools to Guest");
+        host_log_event(HOST_LOG_ERROR, "launch", "send_project failed for %s", g_rt.app_dir);
         os_mem_free(schema);
         os_fd_close(fd);
         return -1;
@@ -1551,6 +1672,8 @@ static int spawn_guest(void) {
     int sent = send_candidate(sv[0], GMSG_MODULE, schema, (u32)(usize)cstr_len(schema), fd);
     os_mem_free(schema);
     if (sent < 0) {
+        host_set_last_error("Module Transfer Failed", "Could not send compiled module fd to Guest process");
+        host_log_event(HOST_LOG_ERROR, "launch", "send_candidate failed for %s", g_rt.app_dir);
         os_fd_close(fd);
         return -1;
     }
@@ -1559,6 +1682,9 @@ static int spawn_guest(void) {
         u32 t = 0, l = 0;
         unsigned char *pl = NULL;
         if (ipc_recv_timeout(sv[0], &t, &pl, &l, 2000) < 0) {
+            host_set_last_error("Guest Startup Disconnected",
+                                "Guest closed IPC before sending COMPILE_OK (possible crash inside setup())");
+            host_log_event(HOST_LOG_ERROR, "launch", "Guest closed IPC during startup for %s", g_rt.app_dir);
             os_fd_close(fd);
             return -1;
         }
@@ -1578,6 +1704,12 @@ static int spawn_guest(void) {
                 }
             }
             if ((char *)cstr_find((const char *)pl, "ERR ")) {
+                char title[96];
+                const char *slash = cstr_find_last_char(g_rt.app_dir, '/');
+                cstr_fmt(title, sizeof(title), "Activation Failed: %s",
+                         (slash && slash[1]) ? slash + 1 : g_rt.app_dir);
+                host_set_last_error(title, (const char *)pl);
+                host_log_event(HOST_LOG_ERROR, "launch", "%s: %s", g_rt.app_dir, (const char *)pl);
                 os_mem_free(pl);
                 os_fd_close(fd);
                 return -1;
@@ -1585,6 +1717,9 @@ static int spawn_guest(void) {
         }
         os_mem_free(pl);
     }
+    host_set_last_error("Guest Startup Timeout",
+                        "Timed out (2000ms) waiting for Guest activation (check for infinite loop or hang in setup())");
+    host_log_event(HOST_LOG_ERROR, "launch", "Guest startup timed out for %s", g_rt.app_dir);
     os_fd_close(fd);
     return -1;
 }
@@ -1760,6 +1895,11 @@ int host_supervisor_step(const FrameInput *in, FrameOutput *out, int *crashed) {
     if (g_rt.crash_report) {
         GuestShared *sh = (GuestShared *)g_rt.crash_report;
         recorder_get_status(&sh->recorder_status);
+        if (sh->host_control.revision != host_control_revision() ||
+            sh->host_control.active_gen != g_rt.active_gen ||
+            sh->host_control.host_outdated != (g_rt.sup.host_outdated ? 1 : 0)) {
+            host_control_fill_view(&sh->host_control);
+        }
     }
     /* Snapshot cadence is evaluated AFTER the step below (post-state), so
        snapshot_frame == history_total exactly at capture; tail replay then
@@ -1788,6 +1928,12 @@ int host_supervisor_step(const FrameInput *in, FrameOutput *out, int *crashed) {
         } else if (stage->recorder_cmd == 2) {
             recorder_stop();
             g_rt.force_redraw = 1;
+        }
+        int pending_ctrl_cmd = stage->host_ctrl_cmd;
+        char pending_ctrl_path[256];
+        pending_ctrl_path[0] = '\0';
+        if (pending_ctrl_cmd && mem_find_byte(stage->host_ctrl_path, 0, sizeof(stage->host_ctrl_path))) {
+            s8_copy_z(s8_from_cstr(stage->host_ctrl_path), pending_ctrl_path, sizeof(pending_ctrl_path));
         }
         os_mem_free(g_wire_buf);
         g_wire_buf = pl;
@@ -1850,6 +1996,24 @@ int host_supervisor_step(const FrameInput *in, FrameOutput *out, int *crashed) {
             if (parsed > 0) snap_every = (u64)parsed;
         }
         if (g_rt.sup.frames_since_snapshot++ >= snap_every || !g_rt.sup.state_snapshot) host_capture_snapshot();
+        if (pending_ctrl_cmd == 1 && pending_ctrl_path[0]) {
+            launcher_queue_switch(pending_ctrl_path);
+        } else if (pending_ctrl_cmd == 2 && pending_ctrl_path[0]) {
+            host_launch_new_window(pending_ctrl_path);
+        } else if (pending_ctrl_cmd == 3) {
+            launcher_open_overlay();
+        } else if (pending_ctrl_cmd == 4) {
+            launcher_refresh();
+        } else if (pending_ctrl_cmd == 5) {
+            host_clear_last_error();
+        } else if (pending_ctrl_cmd == 6 && pending_ctrl_path[0]) {
+            host_preview_load(pending_ctrl_path, 0);
+        } else if (pending_ctrl_cmd == 7) {
+            host_preview_unload();
+        } else if (pending_ctrl_cmd == 8) {
+            const char *pp = host_control_preview_path();
+            if (pp && pp[0]) host_preview_load(pp, 1);
+        }
         return 0;
     }
 dead: {
@@ -1881,6 +2045,11 @@ dead: {
         /* Wait briefly for seq to settle even. */
         for (int i = 0; i < 50 && g_rt.crash_report && (g_rt.crash_report->seq & 1u); i++) os_sleep_us(200);
         host_fill_overlay_from_report(cr, status, runner_schema);
+        host_set_last_error(g_rt.sup.overlay.title[0] ? g_rt.sup.overlay.title : "Guest Runtime Crash",
+                            g_rt.sup.overlay.summary[0] ? g_rt.sup.overlay.summary : "Guest process exited abnormally");
+        host_log_event(HOST_LOG_ERROR, "crash", "%s: %s",
+                       g_rt.sup.overlay.title[0] ? g_rt.sup.overlay.title : "Guest crash",
+                       g_rt.sup.overlay.summary);
         if (crashed) *crashed = 1;
         g_rt.sup.guest_respawn_pending = 1;
         if (g_rt.guest_ipc_fd >= 0) {
@@ -1894,7 +2063,7 @@ dead: {
 #ifdef USE_LIBTCC_JIT
 static int host_find_manifest_slot(const char *name) {
     if (!name || !*name) return -1;
-    for (int index = 0; index < FASTC_AUX_PLUGINS_MAX; ++index) {
+    for (int index = 0; index < host_manifest_count; ++index) {
         if (host_manifest[index].name[0] && cstr_eq(host_manifest[index].name, name)) {
             return index;
         }
@@ -1919,7 +2088,9 @@ static void supervisor_rpc_reload_plugin(const char *args, char *reply, usize ca
     if (send_aux_plugin_slot(g_rt.guest_ipc_fd, found + 1, &host_manifest[found], 1,
                              reply, cap, err, sizeof err) < 0) {
         cstr_fmt(reply, cap, "ERR plugin_reload_failed plugin=%s %s\n", pname, err);
+        host_log_event(HOST_LOG_ERROR, "plugin", "Reload failed for '%s': %s", pname, err);
     } else {
+        host_log_event(HOST_LOG_INFO, "plugin", "Reloaded plugin '%s'", pname);
         host_capture_snapshot();
     }
 }
@@ -1947,7 +2118,7 @@ static void supervisor_rpc_load_plugin(const char *args, char *reply, usize cap)
     int slot_index = host_find_manifest_slot(pname);
     int is_reload = (slot_index >= 0);
     if (slot_index < 0) {
-        for (int index = 0; index < FASTC_AUX_PLUGINS_MAX; ++index) {
+        for (int index = 0; index < host_manifest_count; ++index) {
             if (!host_manifest[index].name[0]) {
                 slot_index = index;
                 break;
@@ -1955,8 +2126,11 @@ static void supervisor_rpc_load_plugin(const char *args, char *reply, usize cap)
         }
     }
     if (slot_index < 0) {
-        cstr_fmt(reply, cap, "ERR no_free_plugin_slots max=%d\n", FASTC_AUX_PLUGINS_MAX);
-        return;
+        if (!host_manifest_ensure(host_manifest_count + 1)) {
+            cstr_fmt(reply, cap, "ERR no_free_plugin_slots max=%d\n", FASTC_AUX_PLUGINS_LIMIT);
+            return;
+        }
+        slot_index = host_manifest_count;
     }
     PluginManifestEntry candidate;
     MemoryZero(&candidate, sizeof candidate);
@@ -1965,10 +2139,12 @@ static void supervisor_rpc_load_plugin(const char *args, char *reply, usize cap)
     if (send_aux_plugin_slot(g_rt.guest_ipc_fd, slot_index + 1, &candidate, is_reload,
                              reply, cap, err, sizeof err) < 0) {
         cstr_fmt(reply, cap, "ERR plugin_load_failed plugin=%s %s\n", pname, err);
+        host_log_event(HOST_LOG_ERROR, "plugin", "Load failed for '%s': %s", pname, err);
         return;
     }
     host_manifest[slot_index] = candidate;
     if (slot_index + 1 > host_manifest_count) host_manifest_count = slot_index + 1;
+    host_log_event(HOST_LOG_INFO, "plugin", "Loaded plugin '%s' from %s", pname, resolved_dir);
     host_capture_snapshot();
 }
 
@@ -2059,6 +2235,7 @@ static int supervisor_commit_app_reload(const char *candidate_schema, int *pendi
     jit_start_bg_clang(g_rt.active_gen);
 #endif
     host_capture_snapshot();
+    host_log_event(HOST_LOG_INFO, "reload", "Hot-reloaded app (gen=%d)", g_rt.active_gen);
     return 1;
 }
 
@@ -2093,6 +2270,8 @@ int host_supervisor_rpc(const char *packet, char *reply, usize cap) {
         int fd = compile_app_module(&schema, err, sizeof(err));
         if (fd < 0) {
             cstr_fmt(reply, cap, "ERR compile_error kept_gen=%d %s\n", g_rt.active_gen, err);
+            host_set_last_error("Hot-Reload Compile Error", err[0] ? err : "libtcc compilation failed");
+            host_log_event(HOST_LOG_ERROR, "reload", "Compile error (kept gen=%d): %s", g_rt.active_gen, err);
             return 1;
         }
         s8_copy_z(s8_from_cstr(schema), candidate_schema, sizeof candidate_schema);
@@ -2394,7 +2573,146 @@ int host_switch_app(const char *canonical_path) {
     cstr_fmt(g_rt.app_c_path, sizeof(g_rt.app_c_path), "%s/app.c", dir);
     cstr_fmt(g_rt.app_state_path, sizeof(g_rt.app_state_path), "%s/app_state.h", dir);
     g_rt.sup.app_mtim = g_rt.sup.state_mtim = (OsFileStamp){0};
+    host_control_set_preview_status("", 0, 0, "");
     return host_supervisor_respawn_with_replay() == 0;
+}
+
+int host_preview_load(const char *path, int is_reload) {
+#ifdef USE_LIBTCC_JIT
+    if (!host_supervisor_alive()) {
+        host_control_set_preview_status(path ? path : "", 0, 0, "Cannot preview applet while Guest is not running");
+        host_log_event(HOST_LOG_ERROR, "preview", "Guest unavailable when loading preview '%s'", path ? path : "");
+        return 0;
+    }
+    if (!path || !*path) {
+        host_control_set_preview_status("", 0, 0, "Preview app path is empty");
+        return 0;
+    }
+    char canon[OS_PATH_MAX], active_canon[OS_PATH_MAX];
+    if (!os_path_realpath(path, canon, sizeof(canon))) {
+        char err[512];
+        cstr_fmt(err, sizeof(err), "Cannot resolve preview directory '%s' (path does not exist or permission denied)", path);
+        host_control_set_preview_status(path, 0, 0, err);
+        host_log_event(HOST_LOG_ERROR, "preview", "%s", err);
+        return 0;
+    }
+    if (os_path_realpath(g_rt.app_dir, active_canon, sizeof(active_canon)) && cstr_eq(canon, active_canon)) {
+        const char *msg = "Cannot embed the currently running Host app inside itself — use 'New Window' instead.";
+        host_control_set_preview_status(canon, 0, 0, msg);
+        host_log_event(HOST_LOG_WARN, "preview", "%s", msg);
+        return 0;
+    }
+    char app_c[OS_PATH_MAX], state_h[OS_PATH_MAX];
+    cstr_fmt(app_c, sizeof(app_c), "%s/app.c", canon);
+    cstr_fmt(state_h, sizeof(state_h), "%s/app_state.h", canon);
+    if (!os_file_readable(app_c)) {
+        char err[512];
+        cstr_fmt(err, sizeof(err), "Missing or unreadable '%s/app.c'", canon);
+        host_control_set_preview_status(canon, 0, 0, err);
+        host_log_event(HOST_LOG_ERROR, "preview", "%s", err);
+        return 0;
+    }
+    if (!os_file_readable(state_h)) {
+        char err[512];
+        cstr_fmt(err, sizeof(err), "Missing or unreadable '%s/app_state.h'", canon);
+        host_control_set_preview_status(canon, 0, 0, err);
+        host_log_event(HOST_LOG_ERROR, "preview", "%s", err);
+        return 0;
+    }
+    char err[4096] = "";
+    if (!schema_text_is_valid(state_h, err, sizeof(err))) {
+        host_control_set_preview_status(canon, 0, 0, err[0] ? err : "Invalid AppState schema");
+        host_log_event(HOST_LOG_ERROR, "preview", "Schema error in '%s': %s", canon, err);
+        return 0;
+    }
+    char *schema = jit_read_schema_for_marshal(state_h);
+    if (!schema || !*schema) {
+        os_mem_free(schema);
+        const char *msg = "Could not parse AppState struct from app_state.h";
+        host_control_set_preview_status(canon, 0, 0, msg);
+        host_log_event(HOST_LOG_ERROR, "preview", "%s (%s)", msg, state_h);
+        return 0;
+    }
+    int fd = module_compile(canon, NULL, g_rt.use_bounds, err, sizeof(err));
+    if (fd < 0) {
+        os_mem_free(schema);
+        host_control_set_preview_status(canon, 0, 0, err[0] ? err : "TCC compilation failed");
+        host_log_event(HOST_LOG_ERROR, "preview", "Compile failed for '%s': %s", canon, err);
+        return 0;
+    }
+    usize slen = cstr_len(schema) + 1;
+    usize payload_len = sizeof(PreviewModuleMsgHeader) + slen;
+    u8 *payload = (u8 *)os_mem_alloc(payload_len);
+    if (!payload) {
+        os_mem_free(schema);
+        os_fd_close(fd);
+        host_control_set_preview_status(canon, 0, 0, "Out of memory staging preview module IPC");
+        return 0;
+    }
+    PreviewModuleMsgHeader hdr;
+    MemoryZero(&hdr, sizeof(hdr));
+    hdr.is_reload = is_reload ? 1 : 0;
+    s8_copy_z(s8_from_cstr(canon), hdr.dir, sizeof(hdr.dir));
+    MemoryCopy(payload, &hdr, sizeof(hdr));
+    MemoryCopy(payload + sizeof(hdr), schema, slen);
+    os_mem_free(schema);
+
+    int sent = send_candidate(g_rt.guest_ipc_fd, GMSG_PREVIEW_MODULE, payload, (u32)payload_len, fd);
+    os_mem_free(payload);
+    os_fd_close(fd);
+    if (sent < 0) {
+        host_control_set_preview_status(canon, 0, 0, "IPC transfer of preview module to Guest failed");
+        host_log_event(HOST_LOG_ERROR, "preview", "IPC send failed for preview '%s'", canon);
+        return 0;
+    }
+    u32 t = 0, l = 0;
+    unsigned char *pl = NULL;
+    if (ipc_recv_timeout(g_rt.guest_ipc_fd, &t, &pl, &l, 3000) < 0 || t != GMSG_REPLY || !pl) {
+        os_mem_free(pl);
+        host_control_set_preview_status(canon, 0, 0, "Timed out waiting for Guest to activate preview applet");
+        host_log_event(HOST_LOG_ERROR, "preview", "Guest activation timeout for '%s'", canon);
+        return 0;
+    }
+    char reply[1024];
+    usize copy = l < sizeof(reply) - 1 ? l : sizeof(reply) - 1;
+    MemoryCopy(reply, pl, copy);
+    reply[copy] = '\0';
+    os_mem_free(pl);
+    if (!cstr_starts_with(reply, "OK ")) {
+        const char *msg = cstr_starts_with(reply, "ERR ") ? reply + 4 : reply;
+        host_control_set_preview_status(canon, 0, 0, msg);
+        host_log_event(HOST_LOG_ERROR, "preview", "Preview activation failed for '%s': %s", canon, msg);
+        return 0;
+    }
+    int gen = 1;
+    const char *gp = cstr_find(reply, "gen=");
+    if (gp) gen = (int)cstr_parse_i64_prefix(gp + 4, NULL);
+    host_control_set_preview_status(canon, 1, gen, "");
+    const char *slash = cstr_find_last_char(canon, '/');
+    host_log_event(HOST_LOG_INFO, "preview", "%s live preview '%s' (gen=%d)",
+                   is_reload ? "Reloaded" : "Started",
+                   (slash && slash[1]) ? slash + 1 : canon, gen);
+    return 1;
+#else
+    (void)path;
+    (void)is_reload;
+    return 0;
+#endif
+}
+
+void host_preview_unload(void) {
+#ifdef USE_LIBTCC_JIT
+    if (host_supervisor_alive()) {
+        u32 t = 0, l = 0;
+        unsigned char *pl = NULL;
+        if (ipc_send_timeout(g_rt.guest_ipc_fd, GMSG_PREVIEW_UNLOAD, NULL, 0, 2000) == 0) {
+            ipc_recv_timeout(g_rt.guest_ipc_fd, &t, &pl, &l, 2000);
+            os_mem_free(pl);
+        }
+    }
+    host_control_set_preview_status("", 0, 0, "");
+    host_log_event(HOST_LOG_INFO, "preview", "Stopped live applet preview");
+#endif
 }
 
 int host_resume_blob(const void *data, usize len) {

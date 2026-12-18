@@ -1,7 +1,7 @@
 /* Private to ui.c. [0,cursor) undo, [cursor,end) redo, [end,used) pending.
  * Groups have matching byte counts at both ends for bidirectional traversal.
  * Blocks are disjoint and sorted by (slot, offset). No addresses on disk.
- * Slot 0 is the primary AppState; slots 1..UNDO_SLOTS_MAX-1 are aux plugins. */
+ * Slot 0 is the primary AppState; slots 1..target_cap-1 are aux plugins. */
 #define UNDO_LIMIT (8u * 1024 * 1024)
 typedef struct {
     u32 slot;
@@ -44,9 +44,25 @@ static int undo_history_uses_slot(const Undo *h, u32 slot) {
     return 0;
 }
 
+static int undo_ensure_slot(Undo *h, int slot) {
+    if (slot < 0 || slot >= UNDO_SLOTS_LIMIT) return 0;
+    if (slot < h->target_cap) return 1;
+    int next_cap = h->target_cap ? h->target_cap * 2 : 8;
+    while (next_cap <= slot) next_cap *= 2;
+    if (next_cap > UNDO_SLOTS_LIMIT) next_cap = UNDO_SLOTS_LIMIT;
+    UndoTarget *grown = (UndoTarget *)os_mem_realloc(h->targets, (usize)next_cap * sizeof(*grown));
+    if (!grown) os_abort();
+    MemoryZero(grown + h->target_cap, (usize)(next_cap - h->target_cap) * sizeof(*grown));
+    h->targets = grown;
+    h->target_cap = next_cap;
+    return 1;
+}
+
 void undo_bind_slot(App *a, i32 slot, void *state, usize size) {
-    if (!a || !a->ui || slot < 0 || slot >= UNDO_SLOTS_MAX) return;
+    if (!a || !a->ui || slot < 0 || slot >= UNDO_SLOTS_LIMIT) return;
     Undo *h = &a->ui->undo;
+    if (!state && slot >= h->target_cap) return;
+    if (!undo_ensure_slot(h, slot)) return;
     UndoTarget *t = &h->targets[slot];
     if (slot == 0) {
         if (!state || size != t->size) undo_clear(h);
@@ -74,7 +90,7 @@ static void undo_reserve(Undo *h, usize n) {
 static int undo_find_slot(const Undo *h, const void *ptr, usize size, u32 *out_slot, usize *out_off) {
     if (!ptr || !size) return 0;
     uptr addr = (uptr)ptr;
-    for (u32 s = 0; s < (u32)UNDO_SLOTS_MAX; ++s) {
+    for (u32 s = 0; s < (u32)h->target_cap; ++s) {
         const UndoTarget *t = &h->targets[s];
         if (!t->state || t->size == 0) continue;
         uptr base = (uptr)t->state;
@@ -101,7 +117,7 @@ void undo_commit(App *a) {
     usize write = start + sizeof(usize);
     for (usize p = h->end + sizeof(usize); p < h->used;) {
         UndoBlock b = undo_block(h->data + p);
-        if (b.slot < (u32)UNDO_SLOTS_MAX && h->targets[b.slot].state &&
+        if (b.slot < (u32)h->target_cap && h->targets[b.slot].state &&
             b.offset + b.size <= h->targets[b.slot].size &&
             !MemoryMatch(h->data + p + sizeof b, h->targets[b.slot].state + b.offset, b.size)) {
             MemoryMove(h->data + write, h->data + p, sizeof b + b.size);
@@ -189,7 +205,7 @@ static void undo_shortcuts(App *a) {
     for (usize p = start + sizeof(usize); p < end - sizeof(usize);) {
         UndoBlock b = undo_block(h->data + p);
         p += sizeof b;
-        if (b.slot < (u32)UNDO_SLOTS_MAX && h->targets[b.slot].state &&
+        if (b.slot < (u32)h->target_cap && h->targets[b.slot].state &&
             b.offset + b.size <= h->targets[b.slot].size) {
             u8 *dst = h->targets[b.slot].state;
             for (usize i = 0; i < b.size; i++) {
@@ -205,7 +221,8 @@ static void undo_shortcuts(App *a) {
 
 typedef struct {
     u64 magic;
-    u32 slot_sizes[UNDO_SLOTS_MAX];
+    u32 slot_count;
+    u32 reserved;
     u64 cursor;
     u64 end;
     u64 used;
@@ -213,26 +230,34 @@ typedef struct {
     u64 slider;
 } UndoHeader;
 
-#define UNDO_MAGIC 0x554e444f02ULL
+#define UNDO_MAGIC 0x554e444f03ULL
 
 usize undo_save(App *a, void *dst, usize capacity) {
     Undo *h = &a->ui->undo;
+    u32 active_slots = 0;
+    for (int s = 0; s < h->target_cap; ++s) {
+        if (h->targets[s].size > 0) active_slots = (u32)(s + 1);
+    }
     UndoHeader header;
     MemoryZero(&header, sizeof header);
     header.magic = UNDO_MAGIC;
-    for (int s = 0; s < UNDO_SLOTS_MAX; ++s) {
-        header.slot_sizes[s] = (u32)h->targets[s].size;
-    }
+    header.slot_count = active_slots;
     header.cursor = h->cursor;
     header.end = h->end;
     header.used = h->used;
     header.owner = h->owner;
     header.slider = (u64)h->slider;
-    usize n = sizeof header + h->used;
+    usize sizes_bytes = (usize)active_slots * sizeof(u32);
+    usize n = sizeof header + sizes_bytes + h->used;
     if (!dst) return n;
     if (capacity < n) return 0;
     MemoryCopy(dst, &header, sizeof header);
-    if (h->used) MemoryCopy((u8 *)dst + sizeof header, h->data, h->used);
+    u8 *out = (u8 *)dst + sizeof header;
+    for (u32 s = 0; s < active_slots; ++s) {
+        u32 sz = (u32)h->targets[s].size;
+        MemoryCopy(out + (usize)s * sizeof(u32), &sz, sizeof(u32));
+    }
+    if (h->used) MemoryCopy(out + sizes_bytes, h->data, h->used);
     return n;
 }
 
@@ -247,18 +272,27 @@ int undo_load(App *a, const void *src, usize size) {
     UndoHeader v;
     if (!src || size < sizeof v) return 0;
     MemoryCopy(&v, src, sizeof v);
-    if (v.magic != UNDO_MAGIC || v.used != size - sizeof v ||
+    if (v.magic != UNDO_MAGIC || v.reserved != 0 || v.slot_count > (u32)UNDO_SLOTS_LIMIT) {
+        return 0;
+    }
+    usize sizes_bytes = (usize)v.slot_count * sizeof(u32);
+    if (size - sizeof v < sizes_bytes) return 0;
+    if (v.used != size - sizeof v - sizes_bytes ||
         v.cursor > v.end || v.end > UNDO_LIMIT || v.used < v.end ||
         v.used - v.end > UNDO_LIMIT - sizeof(usize) ||
         v.slider > 1 || (v.slider && !v.owner) || (v.owner && v.used == v.end)) {
         return 0;
     }
-    for (int s = 0; s < UNDO_SLOTS_MAX; ++s) {
-        if (h->targets[s].state && v.slot_sizes[s] && h->targets[s].size != (usize)v.slot_sizes[s]) {
+    const u8 *sizes_ptr = (const u8 *)src + sizeof v;
+    for (u32 s = 0; s < v.slot_count; ++s) {
+        u32 saved_sz = 0;
+        MemoryCopy(&saved_sz, sizes_ptr + (usize)s * sizeof(u32), sizeof(u32));
+        if ((int)s < h->target_cap && h->targets[s].state && saved_sz &&
+            h->targets[s].size != (usize)saved_sz) {
             return 0;
         }
     }
-    const u8 *data = (const u8 *)src + sizeof v;
+    const u8 *data = sizes_ptr + sizes_bytes;
     for (usize p = 0; p < v.used;) {
         int pending = (p == v.end);
         if (v.used - p < sizeof(usize)) return 0;
@@ -280,8 +314,10 @@ int undo_load(App *a, const void *src, usize size) {
             if (limit - p < sizeof(UndoBlock)) return 0;
             UndoBlock b = undo_block(data + p);
             p += sizeof b;
-            if (b.pad != 0 || b.slot >= (u32)UNDO_SLOTS_MAX || !b.size) return 0;
-            usize slot_sz = (usize)v.slot_sizes[b.slot];
+            if (b.pad != 0 || b.slot >= v.slot_count || !b.size) return 0;
+            u32 slot_sz_u32 = 0;
+            MemoryCopy(&slot_sz_u32, sizes_ptr + (usize)b.slot * sizeof(u32), sizeof(u32));
+            usize slot_sz = (usize)slot_sz_u32;
             if (b.offset >= slot_sz || b.size > slot_sz - b.offset || b.size > limit - p) return 0;
             if (has_prev) {
                 if (b.slot < prev_slot || (b.slot == prev_slot && b.offset < prev_off)) return 0;
@@ -293,10 +329,13 @@ int undo_load(App *a, const void *src, usize size) {
         }
         p = end;
     }
+    if (v.slot_count > 0 && !undo_ensure_slot(h, (int)v.slot_count - 1)) return 0;
     undo_reserve(h, v.used + sizeof(usize));
     if (v.used) MemoryCopy(h->data, data, v.used);
-    for (int s = 0; s < UNDO_SLOTS_MAX; ++s) {
-        if (!h->targets[s].state) h->targets[s].size = (usize)v.slot_sizes[s];
+    for (u32 s = 0; s < v.slot_count; ++s) {
+        u32 saved_sz = 0;
+        MemoryCopy(&saved_sz, sizes_ptr + (usize)s * sizeof(u32), sizeof(u32));
+        if (!h->targets[s].state) h->targets[s].size = (usize)saved_sz;
     }
     h->used = v.used;
     h->end = v.end;

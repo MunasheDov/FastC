@@ -112,16 +112,7 @@ void ctl_write_help(OutBuf *out, const char *topic) {
 }
 
 /* ---- Key mask & suggestion helpers (shared by backend + dispatch) ---- */
-void platform_key_mask_set(u32 mask[4], int k) {
-    if (k > 0 && k < 128) mask[k >> 5] |= (1u << (k & 31));
-}
-void platform_key_mask_clear(u32 mask[4], int k) {
-    if (k > 0 && k < 128) mask[k >> 5] &= ~(1u << (k & 31));
-}
-int platform_key_mask_get(const u32 mask[4], int k) {
-    if (k <= 0 || k >= 128) return 0;
-    return (mask[k >> 5] & (1u << (k & 31))) != 0;
-}
+/* (platform_key_mask_* moved to host/input.c so standalone exports link zero cmd_core code.) */
 
 int platform_keyname_to_keycode(const char *name) {
     if (!name || !name[0]) return KEY_NONE;
@@ -894,12 +885,58 @@ static int cmd_handle_project(const CmdCtx *ctx) {
 
 static int cmd_handle_apps(const CmdCtx *ctx) {
     OutBuf *reply = ctx->reply;
-    if (g_rt.headless || g_rt.is_guest) {
-        out_fmt(reply, "ERR graphical_split_only\n");
+    if (g_rt.is_guest) {
+        out_fmt(reply, "ERR host_only\n");
     } else if (ctx->argc == 1) {
         launcher_refresh();
         out_fmt(reply, "OK apps=%d\n", launcher_count());
         for (int i = 0; i < launcher_count(); i++) out_fmt(reply, "%d %s\n", i, launcher_path(i));
+    } else if (ctx->argc == 2 && cstr_eq(ctx->arg, "log")) {
+        u32 n = host_event_count();
+        out_fmt(reply, "OK events=%u err_title=%s\n", n, host_last_error_title());
+        if (host_last_error_detail()[0]) out_fmt(reply, "LAST_ERROR %s\n", host_last_error_detail());
+        for (u32 i = 0; i < n; ++i) {
+            const HostEventEntry *e = host_event_at(i);
+            if (!e) continue;
+            const char *lv = e->level == HOST_LOG_ERROR ? "ERROR"
+                           : e->level == HOST_LOG_WARN  ? "WARN" : "INFO";
+            out_fmt(reply, "#%llu %.2fs [%s] %s: %s\n", (u64)e->seq, e->time_sec, lv, e->category, e->message);
+        }
+    } else if (ctx->argc >= 2 && cstr_eq(ctx->arg, "preview")) {
+        s8 cur = s8_from_cstr(ctx->cmd_line);
+        (void)s8_next_word(&cur);
+        (void)s8_next_word(&cur);
+        s8 w_path = s8_trim(cur);
+        char pbuf[256];
+        s8_copy_z(w_path, pbuf, sizeof(pbuf));
+        if (cstr_eq(pbuf, "stop")) {
+            host_preview_unload();
+            out_fmt(reply, "OK preview_stopped\n");
+        } else if (pbuf[0]) {
+            if (host_preview_load(pbuf, 0)) {
+                out_fmt(reply, "OK preview_loaded path=%s\n", host_control_preview_path());
+            } else {
+                HostControlView v;
+                host_control_fill_view(&v);
+                out_fmt(reply, "ERR preview_failed %s\n", v.preview_error);
+            }
+        } else {
+            out_fmt(reply, "ERR usage_apps_preview\n");
+        }
+    } else if (ctx->argc >= 2 && cstr_eq(ctx->arg, "window")) {
+        s8 cur = s8_from_cstr(ctx->cmd_line);
+        (void)s8_next_word(&cur);
+        (void)s8_next_word(&cur);
+        s8 w_path = s8_trim(cur);
+        char pbuf[256];
+        s8_copy_z(w_path, pbuf, sizeof(pbuf));
+        if (pbuf[0] && host_launch_new_window(pbuf)) {
+            out_fmt(reply, "OK window_launched\n");
+        } else {
+            out_fmt(reply, "ERR window_launch_failed %s\n", host_last_error_detail());
+        }
+    } else if (g_rt.headless) {
+        out_fmt(reply, "ERR graphical_split_only\n");
     } else if (ctx->argc == 2 && cstr_eq(ctx->arg, "show")) {
         launcher_toggle();
         out_fmt(reply, "OK visible=%d\n", launcher_visible());

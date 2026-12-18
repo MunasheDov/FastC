@@ -127,6 +127,9 @@ void app_text(App *, f32 x, f32 y, DrawRect clip, DrawColor color, u32 flags, co
  * (safe to pass stack-local structs; valid through fastc_end). */
 void ui_custom_draw(App *, UIWidget *, void (*fn)(App *, DrawRect bounds, void *data),
                     const void *data, usize data_size);
+/* Replay a secondary DrawStream translated into bounds and clipped to the active
+ * ui_custom_draw widget clip (used by live embedded applet panels). */
+void ui_blit_draw_stream(App *, DrawRect bounds, const DrawStream *src);
 
 UISize ui_px(f32 value);
 UISize ui_fill(void);

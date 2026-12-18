@@ -49,6 +49,7 @@ typedef struct {
 
 #include "project_view.h"
 #include "recorder_view.h"
+#include "host_control_view.h"
 
 /* Flat-POD binary target reference (real source of truth; text URIs are edge adapters). */
 typedef enum {
@@ -182,6 +183,7 @@ typedef struct {
     i32   (*plugin_draw_pane_ex)(const char *name, void *app, PluginPaneParams *params);
     i32   (*plugin_draw_header)(const char *name, void *app, PluginPaneHeaderParams *params);
     i32   (*plugin_viewer_caps)(const char *name, ViewerCap *out_cap);
+    const HostControlAPI *control;
 } HostAPI;
 
 

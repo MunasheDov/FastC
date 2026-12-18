@@ -71,14 +71,15 @@ typedef struct {
     int prior_cursor;
 } UIScope;
 
-enum { UNDO_SLOTS_MAX = 8 };
+enum { UNDO_SLOTS_LIMIT = 4097 }; /* slot 0 = primary + up to 4096 aux plugins */
 typedef struct {
     u8 *state;
     usize size;
 } UndoTarget;
 
 typedef struct {
-    UndoTarget targets[UNDO_SLOTS_MAX];
+    UndoTarget *targets;
+    int target_cap;
     u8 *data;
     usize capacity, cursor, end, used;
     u64 owner;
@@ -187,6 +188,72 @@ static void flush_custom_overlays(UIStorage *u) {
     draw_range(u, u->custom_first, u->custom_clip);
     u->overlay_count = u->custom_first;
     u->overlay_text_used = u->custom_first_text;
+}
+
+void ui_blit_draw_stream(App *a, DrawRect bounds, const DrawStream *src) {
+    if (!a || !a->ui || !src) return;
+    UIStorage *u = a->ui;
+    if (!u->in_custom_draw || !u->ds) return;
+    flush_custom_overlays(u);
+    DrawStream *ds = u->ds;
+    DrawRect base_clip = intersect(bounds, u->custom_clip);
+    if (base_clip.w <= 0 || base_clip.h <= 0) return;
+
+    draw_stream_set_clip(ds, base_clip);
+    DrawRect cur_clip = base_clip;
+    for (u32 i = 0; i < src->cmd_count; ++i) {
+        const DrawCmd *c = &src->cmds[i];
+        switch (c->type) {
+            case DRAW_CMD_CLIP: {
+                DrawRect r = c->u.clip.rect;
+                if (r.w >= DRAW_STREAM_UNCLIPPED || r.h >= DRAW_STREAM_UNCLIPPED) {
+                    cur_clip = base_clip;
+                } else {
+                    r.x += bounds.x;
+                    r.y += bounds.y;
+                    cur_clip = intersect(r, base_clip);
+                }
+                draw_stream_set_clip(ds, cur_clip);
+                break;
+            }
+            case DRAW_CMD_RECT: {
+                if (cur_clip.w <= 0 || cur_clip.h <= 0) break;
+                DrawRect r = c->u.rect.rect;
+                r.x += bounds.x;
+                r.y += bounds.y;
+                draw_stream_rect_raw(ds, r, c->u.rect.color);
+                break;
+            }
+            case DRAW_CMD_SDF: {
+                if (cur_clip.w <= 0 || cur_clip.h <= 0) break;
+                DrawSDFRect r = c->u.sdf.rect;
+                r.x += (f32)bounds.x;
+                r.y += (f32)bounds.y;
+                draw_stream_sdf_raw(ds, r);
+                break;
+            }
+            case DRAW_CMD_TEXT: {
+                if (cur_clip.w <= 0 || cur_clip.h <= 0) break;
+                if (!src->text || c->u.text.text_off + c->u.text.text_len > src->text_len) break;
+                DrawVec2 pos = c->u.text.pos;
+                pos.x += bounds.x;
+                pos.y += bounds.y;
+                draw_stream_text_raw(ds, c->u.text.font_tag, pos, c->u.text.color,
+                                     src->text + c->u.text.text_off, (i32)c->u.text.text_len);
+                break;
+            }
+            case DRAW_CMD_ICON: {
+                if (cur_clip.w <= 0 || cur_clip.h <= 0) break;
+                DrawRect r = c->u.icon.rect;
+                r.x += bounds.x;
+                r.y += bounds.y;
+                draw_stream_icon_raw(ds, c->u.icon.id, r, c->u.icon.color);
+                break;
+            }
+            default: break;
+        }
+    }
+    draw_stream_set_clip(ds, u->custom_clip);
 }
 
 AppRect *app_rect(App *a, f32 x, f32 y, f32 w, f32 h, DrawColor color) {
@@ -1590,6 +1657,7 @@ void fastc_invalidate_ui_cache(App *a) {
 
 void fastc_shutdown(App *a) {
     if (a->ui) {
+        os_mem_free(a->ui->undo.targets);
         os_mem_free(a->ui->undo.data);
         ui_free_overlays(a->ui);
     }

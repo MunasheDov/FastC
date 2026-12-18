@@ -1,0 +1,106 @@
+#include "host_internal.h"
+#include "os.h"
+
+void platform_key_mask_set(u32 mask[4], int k) {
+    if (k > 0 && k < 128) mask[k >> 5] |= (1u << (k & 31));
+}
+void platform_key_mask_clear(u32 mask[4], int k) {
+    if (k > 0 && k < 128) mask[k >> 5] &= ~(1u << (k & 31));
+}
+int platform_key_mask_get(const u32 mask[4], int k) {
+    if (k <= 0 || k >= 128) return 0;
+    return (mask[k >> 5] & (1u << (k & 31))) != 0;
+}
+
+/* ---- FrameInput Prefill (single snapshot path for live/step/replay/export) ---- */
+static int input_mask_nonzero(const u32 mask[4]) {
+    return (mask[0] | mask[1] | mask[2] | mask[3]) != 0;
+}
+
+static void input_clear_pending(void) {
+    MemoryZero(g_rt.in.pending_keys_down, sizeof(g_rt.in.pending_keys_down));
+    MemoryZero(g_rt.in.pending_keys_up, sizeof(g_rt.in.pending_keys_up));
+    MemoryZero(g_rt.in.pending_keys_repeat, sizeof(g_rt.in.pending_keys_repeat));
+    g_rt.in.pending_mouse_down = 0;
+    g_rt.in.pending_mouse_up = 0;
+    g_rt.in.pending_nav_back = 0;
+    g_rt.in.pending_nav_forward = 0;
+    g_rt.in.pending_font_inc = 0;
+    g_rt.in.pending_font_dec = 0;
+    g_rt.in.pending_font_reset = 0;
+    g_rt.in.pending_resized = 0;
+    g_rt.in.pending_wheel_x = 0.0f;
+    g_rt.in.pending_wheel_y = 0.0f;
+    MemoryZero(g_rt.in.pending_text, sizeof(g_rt.in.pending_text));
+    g_rt.in.pending_text_len = 0;
+}
+
+void input_append_text(FrameInput *in, const char *txt, int tlen) {
+    if (!in || !txt || tlen <= 0) return;
+    u32 room = (u32)HOST_TEXT_INPUT_MAX - Min(in->text_len, (u32)HOST_TEXT_INPUT_MAX);
+    u32 n = Min((u32)tlen, room);
+    if (n == 0) return;
+    MemoryCopy(in->text + in->text_len, txt, n);
+    in->text_len += n;
+    if (in->text_len < (u32)HOST_TEXT_INPUT_MAX) in->text[in->text_len] = '\0';
+    in->has_events = 1;
+}
+
+void input_prefill_frame(FrameInput *in, float dt) {
+    if (!in) return;
+    FrameInput *prev = g_rt.in.has_prev_input ? &g_rt.in.prev_input : NULL;
+
+    in->struct_size = (u32)sizeof(FrameInput);
+    in->screen_w = g_rt.win_w;
+    in->screen_h = g_rt.win_h;
+    in->dt = dt;
+    in->time_ns = os_now_ns() - g_rt.start_time_ns;
+    in->mouse_x = g_rt.in.mouse_pos.x;
+    in->mouse_y = g_rt.in.mouse_pos.y;
+    in->mouse_dx = prev ? (in->mouse_x - prev->mouse_x) : 0.0f;
+    in->mouse_dy = prev ? (in->mouse_y - prev->mouse_y) : 0.0f;
+
+    /* Merge queued ctl/backend-edge events, then consume them exactly once. */
+    for (int i = 0; i < 4; i++) {
+        in->keys_went_down[i] |= g_rt.in.pending_keys_down[i];
+        in->keys_went_up[i] |= g_rt.in.pending_keys_up[i];
+        in->keys_repeat[i] |= g_rt.in.pending_keys_repeat[i];
+    }
+    in->mouse_went_down |= g_rt.in.pending_mouse_down;
+    in->mouse_went_up |= g_rt.in.pending_mouse_up;
+    if (g_rt.in.pending_nav_back) in->nav_back = 1;
+    if (g_rt.in.pending_nav_forward) in->nav_forward = 1;
+    if (g_rt.in.pending_font_inc) in->font_inc = 1;
+    if (g_rt.in.pending_font_dec) in->font_dec = 1;
+    if (g_rt.in.pending_font_reset) in->font_reset = 1;
+    if (g_rt.in.pending_resized) in->resized = 1;
+    in->wheel_x += g_rt.in.pending_wheel_x;
+    in->wheel_y += g_rt.in.pending_wheel_y;
+    if (g_rt.in.pending_text_len > 0) {
+        input_append_text(in, (const char *)g_rt.in.pending_text, (int)g_rt.in.pending_text_len);
+    }
+    input_clear_pending();
+
+    MemoryCopy(in->keys_held, g_rt.in.held_keys, sizeof(in->keys_held));
+    in->mouse_held = g_rt.in.held_mouse;
+    in->modifiers = 0;
+    if (platform_key_mask_get(in->keys_held, KEY_SHIFT)) in->modifiers |= MODIFIER_SHIFT;
+    if (platform_key_mask_get(in->keys_held, KEY_CTRL))  in->modifiers |= MODIFIER_CTRL;
+    if (platform_key_mask_get(in->keys_held, KEY_ALT))   in->modifiers |= MODIFIER_ALT;
+
+    if (input_mask_nonzero(in->keys_went_down) || input_mask_nonzero(in->keys_went_up) ||
+        input_mask_nonzero(in->keys_repeat) || in->mouse_went_down || in->mouse_went_up ||
+        in->wheel_x != 0.0f || in->wheel_y != 0.0f || in->text_len > 0 ||
+        in->nav_back || in->nav_forward || in->font_inc || in->font_dec || in->font_reset ||
+        in->resized ||
+        in->mouse_dx != 0.0f || in->mouse_dy != 0.0f) {
+        in->has_events = 1;
+    }
+    if (g_rt.force_redraw) in->has_events = 1;
+}
+
+void input_commit_frame(const FrameInput *in) {
+    if (!in) return;
+    g_rt.in.prev_input = *in;
+    g_rt.in.has_prev_input = 1;
+}

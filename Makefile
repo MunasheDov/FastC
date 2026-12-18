@@ -23,17 +23,17 @@ HOST_INC     := -Ithird_party -Ithird_party/unravel -Ithird_party/stb -Iinclude 
 BASE_CFLAGS  := -O0 -Wall -Wextra -Werror=format -MMD -MP $(HOST_INC)
 FASTC_CFLAGS := $(BASE_CFLAGS) -DUSE_LIBTCC_JIT -DFASTC_TCC_DIR='"$(HOME)/.local/lib/tcc"'
 
-FASTC_SRCS := host/main.c host/os_linux.c host/scratch.c host/jit_host.c host/cmd_core.c host/probes.c \
+FASTC_SRCS := host/main.c host/os_linux.c host/scratch.c host/input.c host/jit_host.c host/cmd_core.c host/probes.c \
               host/audio.c host/recorder.c host/guest.c host/fault_report.c host/handoff.c \
               host/stdio_transport.c host/ui.c host/prof.c $(BACKEND_SRC) host/modules.c \
               host/plugins.c host/launcher.c host/project.c host/config_ini.c host/project_store.c \
               host/git.c host/decisions.c host/lanes.c
 FASTC_OBJS := $(patsubst %.c,build/.obj/fastc/%.o,$(FASTC_SRCS))
 
-EXPORT_HOST_SRCS := host/os_linux.c host/scratch.c host/ui.c host/prof.c host/stdio_transport.c \
-                    $(BACKEND_SRC) host/jit_host.c host/cmd_core.c host/probes.c \
-                    host/audio.c host/recorder.c host/guest.c host/fault_report.c host/handoff.c
-EXPORT_HOST_OBJS := $(patsubst %.c,build/.obj/plain/%.o,$(EXPORT_HOST_SRCS))
+# Truly minimal standalone runtime: zero libtcc, zero supervisor/IPC, zero Unravel/Marshal, zero recorder/profiler.
+EXPORT_CFLAGS    := -O2 -DFASTC_STANDALONE -ffunction-sections -fdata-sections -Wall -Wextra -Werror=format -MMD -MP $(HOST_INC)
+EXPORT_HOST_SRCS := host/os_linux.c host/input.c host/ui.c host/audio.c $(BACKEND_SRC)
+EXPORT_HOST_OBJS := $(patsubst %.c,build/.obj/export_host/%.o,$(EXPORT_HOST_SRCS))
 
 # Build Unravel once quietly into a static library so host rebuilds are sub-second & warning-clean
 build/unravel/%.o: third_party/unravel/%.c
@@ -58,6 +58,10 @@ build/.obj/fastc/%.o: %.c
 build/.obj/plain/%.o: %.c
 	@mkdir -p $(dir $@)
 	$(CC) $(BASE_CFLAGS) -c $< -o $@
+
+build/.obj/export_host/%.o: %.c
+	@mkdir -p $(dir $@)
+	$(CC) $(EXPORT_CFLAGS) -c $< -o $@
 
 build/.obj/opt/%.o: %.c
 	@mkdir -p $(dir $@)
@@ -156,24 +160,24 @@ lint:
 gate: bin/fastc bin/prof_dump
 	python3 scripts/verify_gates.py
 
-# Standalone export: link the app directly (no libtcc/IPC/agent code).
+# Standalone export: link the app directly (no libtcc/IPC/supervisor/Unravel/agent code).
 # Usage: make export APP=tetris   ->   bin/tetris-standalone
 APP ?= demo
 build/.obj/export/$(APP)/main.o: export/main.c
 	@mkdir -p $(dir $@)
-	$(CC) $(BASE_CFLAGS) -Iapps/$(APP) -c $< -o $@
+	$(CC) $(EXPORT_CFLAGS) -Iapps/$(APP) -c $< -o $@
 
 build/.obj/export/$(APP)/guest_adapter.o: export/guest_adapter.c
 	@mkdir -p $(dir $@)
-	$(CC) $(BASE_CFLAGS) -Iapps/$(APP) -c $< -o $@
+	$(CC) $(EXPORT_CFLAGS) -Iapps/$(APP) -c $< -o $@
 
 build/.obj/export/$(APP)/app.o: apps/$(APP)/app.c
 	@mkdir -p $(dir $@)
-	$(CC) $(BASE_CFLAGS) -Iapps/$(APP) -c $< -o $@
+	$(CC) $(EXPORT_CFLAGS) -Iapps/$(APP) -c $< -o $@
 
-bin/$(APP)-standalone: build/.obj/export/$(APP)/main.o build/.obj/export/$(APP)/guest_adapter.o build/.obj/export/$(APP)/app.o $(EXPORT_HOST_OBJS) $(KERNEL_OBJS) $(UNRAVEL_LIB)
+bin/$(APP)-standalone: build/.obj/export/$(APP)/main.o build/.obj/export/$(APP)/guest_adapter.o build/.obj/export/$(APP)/app.o $(EXPORT_HOST_OBJS) $(KERNEL_OBJS)
 	@mkdir -p bin
-	$(CC) -o $@ $^ $(LIBS) -ldl -lasound
+	$(CC) -Wl,--gc-sections -s -o $@ $^ $(LIBS) -ldl -lasound
 
 export: bin/$(APP)-standalone
 

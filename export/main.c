@@ -41,6 +41,8 @@ static double now_sec(void) {
 static u64 now_ns(void) {
     return os_now_ns();
 }
+double platform_now_sec(void) { return now_sec(); }
+u64 platform_now_ns(void) { return now_ns(); }
 
 int main(int argc, char **argv) {
     int headless = 0, win_w = 1280, win_h = 800;
@@ -96,7 +98,6 @@ int main(int argc, char **argv) {
     cstr_fmt(g_rt.app_dir, sizeof(g_rt.app_dir), "%s", g_app_dir);
     cstr_fmt(g_rt.app_c_path, sizeof(g_rt.app_c_path), "%s/app.c", g_app_dir);
     cstr_fmt(g_rt.app_state_path, sizeof(g_rt.app_state_path), "%s/app_state.h", g_app_dir);
-    g_rt.sup.clang_mu = os_mutex_create();
 
     DrawStream *ds = &g_rt.draw_stream;
     draw_stream_init(ds);

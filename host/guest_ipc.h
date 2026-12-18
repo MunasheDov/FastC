@@ -22,7 +22,9 @@ enum {
     GMSG_PROJECT      = 13, /* Host->Guest: ProjectSwapMsg (zero-copy page slot swap) */
     GMSG_PROJECT_POOLS = 14, /* Host->Guest: ProjectPoolsMsg + 2 O_RDONLY memfd FDs via SCM_RIGHTS */
     GMSG_AUX_PLUGIN   = 15, /* Host->Guest: AuxPluginMsgHeader + schema, then module_send marker + fd */
-    GMSG_AUX_UNLOAD   = 16, /* Host->Guest: int32 slot (1..FASTC_AUX_PLUGINS_MAX) */
+    GMSG_AUX_UNLOAD   = 16, /* Host->Guest: int32 slot (1..FASTC_AUX_PLUGINS_LIMIT) */
+    GMSG_PREVIEW_MODULE = 17, /* Host->Guest: PreviewModuleMsgHeader + schema, then module_send marker + fd */
+    GMSG_PREVIEW_UNLOAD = 18, /* Host->Guest: unload active embedded preview applet */
     GMSG_FRAME        = 64, /* Guest->Host: FrameWire (below) */
     GMSG_REPLY        = 65, /* Guest->Host: text reply */
     GMSG_STATUS       = 66, /* Guest->Host: status line (COMPILE_OK etc.) */
@@ -37,6 +39,12 @@ typedef struct {
     char name[64];
     char dir[512];
 } AuxPluginMsgHeader;
+
+typedef struct {
+    i32 is_reload;
+    i32 reserved;
+    char dir[512];
+} PreviewModuleMsgHeader;
 
 /* Pointer-free desired settings, serialized alongside each AppState snapshot. */
 typedef struct {

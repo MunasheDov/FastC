@@ -274,8 +274,10 @@ typedef struct {
     OsFileStamp conf_stamp;
     int have_conf_stamp;
     int plugin_count;
-    PluginManifestEntry plugins[FASTC_AUX_PLUGINS_MAX];
-    u64 plugin_hashes[FASTC_AUX_PLUGINS_MAX];
+    PluginManifestEntry *plugins;
+    u64 *plugin_hashes;
+    char preview_dir[HOST_PREVIEW_PATH_MAX];
+    u64 preview_dir_hash;
 } WatchState;
 
 static WatchState g_watch_state;
@@ -294,9 +296,22 @@ static void watch_refresh_manifest(void) {
     g_watch_state.app_dir_hash = watch_dir_source_hash(g_rt.app_dir);
     g_watch_state.have_conf_stamp = have;
     g_watch_state.conf_stamp = st;
-    g_watch_state.plugin_count = plugins_parse_manifest(g_rt.app_dir, g_watch_state.plugins, FASTC_AUX_PLUGINS_MAX);
-    for (int i = 0; i < g_watch_state.plugin_count; ++i) {
-        g_watch_state.plugin_hashes[i] = watch_dir_source_hash(g_watch_state.plugins[i].dir);
+    os_mem_free(g_watch_state.plugins);
+    os_mem_free(g_watch_state.plugin_hashes);
+    g_watch_state.plugins = NULL;
+    g_watch_state.plugin_hashes = NULL;
+    g_watch_state.plugin_count = plugins_parse_manifest_alloc(g_rt.app_dir, &g_watch_state.plugins);
+    if (g_watch_state.plugin_count > 0) {
+        g_watch_state.plugin_hashes = (u64 *)os_mem_calloc((usize)g_watch_state.plugin_count, sizeof(u64));
+        if (g_watch_state.plugin_hashes) {
+            for (int i = 0; i < g_watch_state.plugin_count; ++i) {
+                g_watch_state.plugin_hashes[i] = watch_dir_source_hash(g_watch_state.plugins[i].dir);
+            }
+        } else {
+            os_mem_free(g_watch_state.plugins);
+            g_watch_state.plugins = NULL;
+            g_watch_state.plugin_count = 0;
+        }
     }
 }
 
@@ -343,6 +358,23 @@ static void poll_watch_reload(double dt, double *reload_accum) {
             }
             scratch_end(sc);
         }
+    }
+
+    const char *pv_dir = host_control_preview_path();
+    if (pv_dir && pv_dir[0]) {
+        if (!cstr_eq(g_watch_state.preview_dir, pv_dir)) {
+            s8_copy_z(s8_from_cstr(pv_dir), g_watch_state.preview_dir, sizeof(g_watch_state.preview_dir));
+            g_watch_state.preview_dir_hash = watch_dir_source_hash(pv_dir);
+        } else {
+            u64 pvh = watch_dir_source_hash(pv_dir);
+            if (pvh != 0 && g_watch_state.preview_dir_hash != 0 && pvh != g_watch_state.preview_dir_hash) {
+                g_watch_state.preview_dir_hash = pvh;
+                host_preview_load(pv_dir, 1);
+            }
+        }
+    } else if (g_watch_state.preview_dir[0]) {
+        g_watch_state.preview_dir[0] = '\0';
+        g_watch_state.preview_dir_hash = 0;
     }
 }
 
@@ -647,7 +679,13 @@ int main(int argc, char **argv) {
             return 1;
         }
         int started = host_supervisor_init(self_exe, g_rt.app_dir) == 0;
-        if (launch) launcher_started(started);
+        if (launch) {
+            launcher_started(started);
+        } else if (started) {
+            launcher_refresh();
+            host_log_event(HOST_LOG_INFO, "launch", "Active app: %s (gen=%d, headless)",
+                           g_rt.app_dir, g_rt.active_gen);
+        }
         if (have_handoff) {
             if (started) host_handoff_restore(handoff_path);
             else os_file_remove(handoff_path);

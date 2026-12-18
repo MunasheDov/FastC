@@ -5,7 +5,7 @@
 #include "plugin_api.h"
 
 enum {
-    FASTC_AUX_PLUGINS_MAX = 7,
+    FASTC_AUX_PLUGINS_LIMIT = 4096,
     FASTC_PLUGIN_OUTBOX_CAP = 16,
     FASTC_PLUGIN_MSG_MAX = 256,
 };
@@ -16,12 +16,14 @@ typedef struct {
 } PluginManifestEntry;
 
 typedef struct {
-    void *states[FASTC_AUX_PLUGINS_MAX];
-    usize sizes[FASTC_AUX_PLUGINS_MAX];
+    void **states;
+    usize *sizes;
+    int count;
 } AuxPluginStagedRestore;
 
-/* Host-side: parse optional <app_dir>/plugins.conf (lines: "plugin <name> <rel_dir>"). */
-int plugins_parse_manifest(const char *app_dir, PluginManifestEntry *out_entries, int max_entries);
+/* Host-side: parse optional <app_dir>/plugins.conf (lines: "plugin <name> <rel_dir>").
+ * Dynamically allocates *out_entries (caller frees with os_mem_free). Returns entry count. */
+int plugins_parse_manifest_alloc(const char *app_dir, PluginManifestEntry **out_entries);
 
 /* Guest-side lifecycle & runtime API. */
 int  plugins_activate_slot(int slot, const char *name, const char *dir, int fd,
@@ -54,5 +56,12 @@ i32 plugins_api_call(const char *name, u32 op, const void *in, u64 in_size,
 i32 plugins_api_draw_pane_ex(const char *name, void *app, PluginPaneParams *params);
 i32 plugins_api_draw_header(const char *name, void *app, PluginPaneHeaderParams *params);
 i32 plugins_api_viewer_caps(const char *name, ViewerCap *out_cap);
+
+/* Live embedded applet preview runtime (Guest-side). */
+int  preview_applet_activate(const char *dir, int fd, const char *schema, int is_reload,
+                             const HostAPI *host, int *out_gen, char *err, usize cap);
+void preview_applet_unload(void);
+i32  preview_applet_draw(void *parent_app, i32 x, i32 y, i32 w, i32 h, i32 focused, i32 hovered);
+int  preview_applet_find_address(uptr address, uptr *out_load_base);
 
 #endif /* FASTC_PLUGINS_H */

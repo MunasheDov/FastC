@@ -1,3 +1,4 @@
+#define DRAW_STREAM_OPS
 #include "host_internal.h"
 #include "os.h"
 #include "plugins.h"
@@ -40,12 +41,31 @@ typedef struct {
     const HostAPI *bound_host;
     const void *bound_project_view;
     const void *bound_recorder_status;
+    const void *bound_control_view;
     const void *bound_app;
     int bound_stage_ok;
 } AuxPluginSlot;
 
-static AuxPluginSlot aux_slots[FASTC_AUX_PLUGINS_MAX];
+static AuxPluginSlot *aux_slots = NULL;
+static int aux_slots_cap = 0;
 static const HostAPI *aux_active_host = NULL;
+
+static int aux_ensure_slot(int slot_id) {
+    if (slot_id < 1 || slot_id > FASTC_AUX_PLUGINS_LIMIT) return 0;
+    if (slot_id <= aux_slots_cap) return 1;
+    int next_cap = aux_slots_cap ? aux_slots_cap * 2 : 16;
+    while (next_cap < slot_id) next_cap *= 2;
+    if (next_cap > FASTC_AUX_PLUGINS_LIMIT) next_cap = FASTC_AUX_PLUGINS_LIMIT;
+    AuxPluginSlot *grown = (AuxPluginSlot *)os_mem_realloc(aux_slots, (usize)next_cap * sizeof(*grown));
+    if (!grown) return 0;
+    MemoryZero(grown + aux_slots_cap, (usize)(next_cap - aux_slots_cap) * sizeof(*grown));
+    for (int i = aux_slots_cap; i < next_cap; ++i) {
+        grown[i].mod.fd = -1;
+    }
+    aux_slots = grown;
+    aux_slots_cap = next_cap;
+    return 1;
+}
 
 static int valid_plugin_name(const char *name) {
     if (!name || !*name) return 0;
@@ -85,17 +105,20 @@ static s8 next_ws_token(s8 *rest) {
     return tok;
 }
 
-int plugins_parse_manifest(const char *app_dir, PluginManifestEntry *out_entries, int max_entries) {
-    if (!app_dir || !*app_dir || !out_entries || max_entries <= 0) return 0;
+int plugins_parse_manifest_alloc(const char *app_dir, PluginManifestEntry **out_entries) {
+    if (out_entries) *out_entries = NULL;
+    if (!app_dir || !*app_dir || !out_entries) return 0;
     char manifest_path[1024];
     if (cstr_fmt(manifest_path, sizeof manifest_path, "%s/plugins.conf", app_dir) >= sizeof manifest_path)
         return 0;
 
     usize used = 0;
-    u8 *buffer = os_file_read_alloc(manifest_path, MB(1), &used);
+    u8 *buffer = os_file_read_alloc(manifest_path, MB(4), &used);
     if (!buffer) return 0;
 
+    PluginManifestEntry *entries = NULL;
     int entry_count = 0;
+    int entry_cap = 0;
     s8 rem = s8_from_parts(buffer, (isize)used);
     while (rem.len > 0) {
         s8_cut_result ln = s8_cut(rem, '\n');
@@ -114,31 +137,40 @@ int plugins_parse_manifest(const char *app_dir, PluginManifestEntry *out_entries
             if (valid_plugin_name(name) && valid_relative_plugin_dir(rel_dir)) {
                 int duplicate = 0;
                 for (int index = 0; index < entry_count; ++index) {
-                    if (cstr_eq(out_entries[index].name, name)) {
+                    if (cstr_eq(entries[index].name, name)) {
                         duplicate = 1;
                         break;
                     }
                 }
-                if (!duplicate) {
-                    OS_ASSERT(entry_count < max_entries, "plugins.conf exceeds maximum auxiliary plugin slots");
+                if (!duplicate && entry_count < FASTC_AUX_PLUGINS_LIMIT) {
                     char joined[512];
                     char probe[640];
+                    const char *resolved_dir = NULL;
                     if (cstr_fmt(joined, sizeof joined, "%s/%s", app_dir, rel_dir) < sizeof joined &&
                         cstr_fmt(probe, sizeof probe, "%s/app.c", joined) < sizeof probe &&
                         os_file_readable(probe)) {
-                        cstr_fmt(out_entries[entry_count].name, sizeof out_entries[entry_count].name, "%s", name);
-                        cstr_fmt(out_entries[entry_count].dir, sizeof out_entries[entry_count].dir, "%s", joined);
-                        entry_count++;
+                        resolved_dir = joined;
                     } else if (cstr_fmt(probe, sizeof probe, "%s/app.c", rel_dir) < sizeof probe &&
                                os_file_readable(probe)) {
-                        cstr_fmt(out_entries[entry_count].name, sizeof out_entries[entry_count].name, "%s", name);
-                        cstr_fmt(out_entries[entry_count].dir, sizeof out_entries[entry_count].dir, "%s", rel_dir);
-                        entry_count++;
+                        resolved_dir = rel_dir;
                     } else if (cstr_fmt(joined, sizeof joined, "%s/../../%s", app_dir, rel_dir) < sizeof joined &&
                                cstr_fmt(probe, sizeof probe, "%s/app.c", joined) < sizeof probe &&
                                os_file_readable(probe)) {
-                        cstr_fmt(out_entries[entry_count].name, sizeof out_entries[entry_count].name, "%s", name);
-                        cstr_fmt(out_entries[entry_count].dir, sizeof out_entries[entry_count].dir, "%s", joined);
+                        resolved_dir = joined;
+                    }
+                    if (resolved_dir) {
+                        if (entry_count == entry_cap) {
+                            int next_cap = entry_cap ? entry_cap * 2 : 16;
+                            if (next_cap > FASTC_AUX_PLUGINS_LIMIT) next_cap = FASTC_AUX_PLUGINS_LIMIT;
+                            PluginManifestEntry *grown = (PluginManifestEntry *)os_mem_realloc(
+                                entries, (usize)next_cap * sizeof(*grown));
+                            if (!grown) break;
+                            entries = grown;
+                            entry_cap = next_cap;
+                        }
+                        MemoryZero(&entries[entry_count], sizeof(entries[entry_count]));
+                        cstr_fmt(entries[entry_count].name, sizeof entries[entry_count].name, "%s", name);
+                        cstr_fmt(entries[entry_count].dir, sizeof entries[entry_count].dir, "%s", resolved_dir);
                         entry_count++;
                     }
                 }
@@ -146,12 +178,13 @@ int plugins_parse_manifest(const char *app_dir, PluginManifestEntry *out_entries
         }
     }
     os_mem_free(buffer);
+    *out_entries = entries;
     return entry_count;
 }
 
 static AuxPluginSlot *find_slot_by_name(const char *name) {
     if (!name || !*name) return NULL;
-    for (int index = 0; index < FASTC_AUX_PLUGINS_MAX; ++index) {
+    for (int index = 0; index < aux_slots_cap; ++index) {
         if (aux_slots[index].active && cstr_eq(aux_slots[index].name, name)) {
             return &aux_slots[index];
         }
@@ -165,8 +198,13 @@ int plugins_activate_slot(int slot_id, const char *name, const char *dir, int fd
                           char *err, usize cap) {
     if (err && cap) err[0] = '\0';
     if (out_migrated) *out_migrated = 0;
-    if (slot_id < 1 || slot_id > FASTC_AUX_PLUGINS_MAX || !name || !*name || !schema || !*schema) {
+    if (slot_id < 1 || slot_id > FASTC_AUX_PLUGINS_LIMIT || !name || !*name || !schema || !*schema) {
         cstr_fmt(err, cap, "invalid aux plugin slot or schema");
+        if (fd >= 0) os_file_close_handle(fd);
+        return 0;
+    }
+    if (!aux_ensure_slot(slot_id)) {
+        cstr_fmt(err, cap, "cannot allocate aux plugin slot %d", slot_id);
         if (fd >= 0) os_file_close_handle(fd);
         return 0;
     }
@@ -215,6 +253,7 @@ int plugins_activate_slot(int slot_id, const char *name, const char *dir, int fd
     slot->bound_host = NULL;
     slot->bound_project_view = NULL;
     slot->bound_recorder_status = NULL;
+    slot->bound_control_view = NULL;
     slot->bound_app = NULL;
     slot->bound_stage_ok = 0;
     if (!was_active) {
@@ -238,7 +277,7 @@ int plugins_activate_slot(int slot_id, const char *name, const char *dir, int fd
 }
 
 int plugins_unload_slot(int slot_id) {
-    if (slot_id < 1 || slot_id > FASTC_AUX_PLUGINS_MAX) return 0;
+    if (slot_id < 1 || slot_id > aux_slots_cap) return 0;
     AuxPluginSlot *slot = &aux_slots[slot_id - 1];
     if (!slot->active) return 0;
     undo_bind_slot(&g_rt.guest.app, slot_id, NULL, 0);
@@ -249,7 +288,7 @@ int plugins_unload_slot(int slot_id) {
 }
 
 void plugins_rebind_undo(void) {
-    for (int index = 0; index < FASTC_AUX_PLUGINS_MAX; ++index) {
+    for (int index = 0; index < aux_slots_cap; ++index) {
         AuxPluginSlot *slot = &aux_slots[index];
         if (slot->active && slot->mod.state && slot->mod.state_size > 0) {
             undo_bind_slot(&g_rt.guest.app, index + 1, slot->mod.state, slot->mod.state_size);
@@ -259,7 +298,7 @@ void plugins_rebind_undo(void) {
 
 void plugins_tick_all(const HostAPI *host) {
     aux_active_host = host;
-    for (int index = 0; index < FASTC_AUX_PLUGINS_MAX; ++index) {
+    for (int index = 0; index < aux_slots_cap; ++index) {
         AuxPluginSlot *slot = &aux_slots[index];
         if (!slot->active || !slot->tick_fn) continue;
         loaded_module_register_host_bounds(&slot->mod, host);
@@ -268,13 +307,18 @@ void plugins_tick_all(const HostAPI *host) {
 }
 
 void plugins_shutdown_all(void) {
-    for (int index = 0; index < FASTC_AUX_PLUGINS_MAX; ++index) {
+    preview_applet_unload();
+    for (int index = 0; index < aux_slots_cap; ++index) {
         plugins_unload_slot(index + 1);
     }
+    os_mem_free(aux_slots);
+    aux_slots = NULL;
+    aux_slots_cap = 0;
 }
 
 int plugins_find_module_address(uptr address, uptr *out_load_base) {
-    for (int index = 0; index < FASTC_AUX_PLUGINS_MAX; ++index) {
+    if (preview_applet_find_address(address, out_load_base)) return 1;
+    for (int index = 0; index < aux_slots_cap; ++index) {
         const AuxPluginSlot *slot = &aux_slots[index];
         if (slot->active && slot->mod.mod_lo < slot->mod.mod_hi &&
             address >= slot->mod.mod_lo && address < slot->mod.mod_hi) {
@@ -296,7 +340,7 @@ int plugins_serialize_states(u8 **out_buf, u32 *out_len, u32 *out_count) {
     usize cap = 0;
     u32 count = 0;
 
-    for (int index = 0; index < FASTC_AUX_PLUGINS_MAX; ++index) {
+    for (int index = 0; index < aux_slots_cap; ++index) {
         const AuxPluginSlot *slot = &aux_slots[index];
         if (!slot->active || !slot->mod.state || !slot->mod.schema || !slot->name[0]) continue;
 
@@ -346,11 +390,14 @@ int plugins_serialize_states(u8 **out_buf, u32 *out_len, u32 *out_count) {
 
 void plugins_discard_restore_states(AuxPluginStagedRestore *staged) {
     if (!staged) return;
-    for (int index = 0; index < FASTC_AUX_PLUGINS_MAX; ++index) {
-        os_mem_free(staged->states[index]);
-        staged->states[index] = NULL;
-        staged->sizes[index] = 0;
+    if (staged->states) {
+        for (int index = 0; index < staged->count; ++index) {
+            os_mem_free(staged->states[index]);
+        }
+        os_mem_free(staged->states);
     }
+    os_mem_free(staged->sizes);
+    MemoryZero(staged, sizeof(*staged));
 }
 
 int plugins_stage_restore_states(const u8 *data, u32 data_len, u32 count,
@@ -358,9 +405,22 @@ int plugins_stage_restore_states(const u8 *data, u32 data_len, u32 count,
     if (!out_staged) return 0;
     MemoryZero(out_staged, sizeof(*out_staged));
     if (count == 0) return data_len == 0 ? 1 : 0;
-    if (count > FASTC_AUX_PLUGINS_MAX || !data || data_len == 0) return 0;
+    if (count > FASTC_AUX_PLUGINS_LIMIT || !data || data_len == 0) return 0;
 
-    char seen_names[FASTC_AUX_PLUGINS_MAX][64];
+    int stage_cap = aux_slots_cap > 0 ? aux_slots_cap : 1;
+    out_staged->states = (void **)os_mem_calloc((usize)stage_cap, sizeof(void *));
+    out_staged->sizes = (usize *)os_mem_calloc((usize)stage_cap, sizeof(usize));
+    if (!out_staged->states || !out_staged->sizes) {
+        plugins_discard_restore_states(out_staged);
+        return 0;
+    }
+    out_staged->count = stage_cap;
+
+    char (*seen_names)[64] = (char (*)[64])os_mem_calloc((usize)count, sizeof(*seen_names));
+    if (!seen_names) {
+        plugins_discard_restore_states(out_staged);
+        return 0;
+    }
     u32 seen_count = 0;
     usize off = 0;
 
@@ -387,7 +447,7 @@ int plugins_stage_restore_states(const u8 *data, u32 data_len, u32 count,
 
         AuxPluginSlot *slot = find_slot_by_name(hdr.name);
         if (slot && slot->mod.state && slot->mod.schema &&
-            slot->slot >= 1 && slot->slot <= FASTC_AUX_PLUGINS_MAX) {
+            slot->slot >= 1 && slot->slot <= out_staged->count) {
             int idx = slot->slot - 1;
             void *buf = os_mem_calloc(1, slot->mod.state_size);
             if (!buf) goto fail;
@@ -402,18 +462,24 @@ int plugins_stage_restore_states(const u8 *data, u32 data_len, u32 count,
         }
     }
 
-    if (off != (usize)data_len) goto fail;
+    os_mem_free(seen_names);
+    if (off != (usize)data_len) {
+        plugins_discard_restore_states(out_staged);
+        return 0;
+    }
     return 1;
 
 fail:
+    os_mem_free(seen_names);
     plugins_discard_restore_states(out_staged);
     return 0;
 }
 
 void plugins_commit_restore_states(AuxPluginStagedRestore *staged, const HostAPI *host) {
     if (!staged) return;
-    for (int index = 0; index < FASTC_AUX_PLUGINS_MAX; ++index) {
-        if (staged->states[index]) {
+    int limit = Min(staged->count, aux_slots_cap);
+    for (int index = 0; index < limit; ++index) {
+        if (staged->states && staged->states[index]) {
             AuxPluginSlot *slot = &aux_slots[index];
             if (slot->active && slot->mod.state && slot->mod.state_size == staged->sizes[index]) {
                 MemoryCopy(slot->mod.state, staged->states[index], staged->sizes[index]);
@@ -424,6 +490,7 @@ void plugins_commit_restore_states(AuxPluginStagedRestore *staged, const HostAPI
             staged->sizes[index] = 0;
         }
     }
+    plugins_discard_restore_states(staged);
 }
 
 static void append_cap_flag(StrBuf *sb, const char *flag) {
@@ -434,7 +501,7 @@ static void append_cap_flag(StrBuf *sb, const char *flag) {
 void plugins_format_list(StrBuf *out) {
     if (!out) return;
     int total = 1;
-    for (int index = 0; index < FASTC_AUX_PLUGINS_MAX; ++index) {
+    for (int index = 0; index < aux_slots_cap; ++index) {
         if (aux_slots[index].active) total++;
     }
     char caps_buf[64];
@@ -449,7 +516,7 @@ void plugins_format_list(StrBuf *out) {
            (u64)g_rt.guest.app_state_sz, g_rt.use_bounds,
            caps.len > 0 ? sb_cstr_out(&caps) : "none", g_rt.app_dir);
 
-    for (int index = 0; index < FASTC_AUX_PLUGINS_MAX; ++index) {
+    for (int index = 0; index < aux_slots_cap; ++index) {
         const AuxPluginSlot *slot = &aux_slots[index];
         if (!slot->active) continue;
         char acaps_buf[96];
@@ -473,7 +540,7 @@ void plugins_format_list(StrBuf *out) {
 
 i32 plugins_api_count(void) {
     i32 count = 1;
-    for (int index = 0; index < FASTC_AUX_PLUGINS_MAX; ++index) {
+    for (int index = 0; index < aux_slots_cap; ++index) {
         if (aux_slots[index].active) count++;
     }
     return count;
@@ -505,13 +572,16 @@ static PluginApiStage g_plugin_stage;
 static void register_plugin_stage_bounds(AuxPluginSlot *slot) {
     const void *pv = (aux_active_host && aux_active_host->project) ? (const void *)aux_active_host->project->view : NULL;
     const void *rs = (aux_active_host && aux_active_host->recorder) ? (const void *)aux_active_host->recorder->status : NULL;
+    const void *cv = (aux_active_host && aux_active_host->control) ? (const void *)aux_active_host->control->view : NULL;
     if (slot->bound_host != aux_active_host ||
         slot->bound_project_view != pv ||
-        slot->bound_recorder_status != rs) {
+        slot->bound_recorder_status != rs ||
+        slot->bound_control_view != cv) {
         loaded_module_register_host_bounds(&slot->mod, aux_active_host);
         slot->bound_host = aux_active_host;
         slot->bound_project_view = pv;
         slot->bound_recorder_status = rs;
+        slot->bound_control_view = cv;
     }
     if (!slot->bound_stage_ok && slot->mod.bound_reg) {
         slot->mod.bound_reg(&g_plugin_stage, sizeof g_plugin_stage);
@@ -555,14 +625,21 @@ i32 plugins_api_poll_outbox(const char *name, char *dst, u64 cap) {
 i32 plugins_api_info(i32 index, char *name_dst, u64 name_cap, i32 *out_has_draw) {
     if (name_dst && name_cap > 0) name_dst[0] = '\0';
     if (out_has_draw) *out_has_draw = 0;
-    if (index < 0 || index >= FASTC_AUX_PLUGINS_MAX) return 0;
-    const AuxPluginSlot *slot = &aux_slots[index];
-    if (!slot->active) return 0;
-    if (name_dst && name_cap > 0) {
-        cstr_fmt(name_dst, (usize)name_cap, "%s", slot->name);
+    if (index < 0) return 0;
+    i32 seen = 0;
+    for (int i = 0; i < aux_slots_cap; ++i) {
+        const AuxPluginSlot *slot = &aux_slots[i];
+        if (!slot->active) continue;
+        if (seen == index) {
+            if (name_dst && name_cap > 0) {
+                cstr_fmt(name_dst, (usize)name_cap, "%s", slot->name);
+            }
+            if (out_has_draw) *out_has_draw = (slot->draw_pane_fn != NULL || slot->draw_pane_ex_fn != NULL);
+            return 1;
+        }
+        seen++;
     }
-    if (out_has_draw) *out_has_draw = (slot->draw_pane_fn != NULL || slot->draw_pane_ex_fn != NULL);
-    return 1;
+    return 0;
 }
 
 static void register_plugin_app_bounds(AuxPluginSlot *slot, void *app_ptr) {
@@ -686,4 +763,212 @@ i32 plugins_api_query(const char *name, const char *topic, void *dst, u64 cap, u
     }
     if (out_size) *out_size = g_plugin_stage.query_out_size;
     return ok;
+}
+
+/* ---- Live Embedded Applet Preview Engine (Guest-side) ----
+ * Compiles & runs any standard FastC applet (setup/draw + app_state.h) inside an
+ * isolated App + UIStorage + DrawStream and composites its DrawStream cleanly
+ * into any docked or floating viewer panel via ui_blit_draw_stream(). */
+typedef struct {
+    int          active;
+    int          generation;
+    char         dir[512];
+    LoadedModule mod;
+    PluginProcs  procs;
+    App          app;
+    DrawStream   ds;
+    HostAPI      host_copy;
+    Arena        frame_arena;
+    u8          *arena_mem;
+    usize        arena_cap;
+    int          app_ready;
+    int          bounds_ready;
+} PreviewApplet;
+
+static PreviewApplet g_preview;
+
+static void preview_register_bounds(PreviewApplet *pv) {
+    if (!pv || !pv->mod.bounds || !pv->mod.bound_reg) return;
+    ModuleBoundRegFn reg = pv->mod.bound_reg;
+    loaded_module_register_host_bounds(&pv->mod, &pv->host_copy);
+    reg(&pv->app, sizeof(pv->app));
+    reg(&pv->ds, sizeof(pv->ds));
+    reg(&pv->frame_arena, sizeof(pv->frame_arena));
+    if (pv->arena_mem && pv->arena_cap > 0) reg(pv->arena_mem, pv->arena_cap);
+    pv->bounds_ready = 1;
+}
+
+int preview_applet_activate(const char *dir, int fd, const char *schema, int is_reload,
+                            const HostAPI *host, int *out_gen, char *err, usize cap) {
+    if (err && cap > 0) err[0] = '\0';
+    if (!dir || !*dir || !schema || !*schema) {
+        cstr_fmt(err, cap, "missing preview applet directory or AppState schema");
+        if (fd >= 0) os_file_close_handle(fd);
+        return 0;
+    }
+    LoadedModule staged;
+    const LoadedModule *prev = (is_reload && g_preview.active && cstr_eq(g_preview.dir, dir))
+        ? &g_preview.mod : NULL;
+    int migrated = 0;
+    if (!loaded_module_prepare(&staged, fd, schema, prev, 1, &migrated, err, cap)) {
+        return 0;
+    }
+
+    PluginProcs procs;
+    MemoryZero(&procs, sizeof(procs));
+    procs.setup     = (void (*)(App *, void *))os_lib_sym(staged.handle, "setup");
+    procs.on_reload = (void (*)(App *, void *))os_lib_sym(staged.handle, "on_reload");
+    procs.draw      = (void (*)(App *, void *))os_lib_sym(staged.handle, "draw");
+    if (!procs.draw) {
+        cstr_fmt(err, cap, "embedded applet '%s' does not export required symbol 'draw(App *, AppState *)'", dir);
+        loaded_module_release(&staged);
+        return 0;
+    }
+
+    if (!g_preview.arena_mem) {
+        g_preview.arena_cap = 2u * 1024u * 1024u;
+        g_preview.arena_mem = (u8 *)os_mem_alloc(g_preview.arena_cap);
+        if (!g_preview.arena_mem) {
+            cstr_fmt(err, cap, "failed to allocate 2 MiB frame arena for preview applet");
+            loaded_module_release(&staged);
+            return 0;
+        }
+    }
+
+    LoadedModule old_mod = g_preview.mod;
+    int was_active = g_preview.active;
+    int same_dir = was_active && cstr_eq(g_preview.dir, dir);
+
+    if (host) {
+        g_preview.host_copy = *host;
+        /* Isolate embedded applet from parent project/host-control/aux-plugin mutations. */
+        g_preview.host_copy.project = NULL;
+        g_preview.host_copy.control = NULL;
+        g_preview.host_copy.recorder = NULL;
+    } else {
+        MemoryZero(&g_preview.host_copy, sizeof(g_preview.host_copy));
+    }
+
+    if (!g_preview.app_ready) {
+        draw_stream_init(&g_preview.ds);
+        fastc_init(&g_preview.app, &g_preview.ds, &g_preview.host_copy);
+        g_preview.app_ready = 1;
+    } else if (!same_dir) {
+        fastc_reset_ui(&g_preview.app);
+        g_preview.app.host = &g_preview.host_copy;
+        g_preview.app.text.size = 14.0f;
+        g_preview.app.window.event_driven = 0;
+    }
+
+    g_preview.active = 1;
+    g_preview.generation = (same_dir && is_reload) ? (g_preview.generation + 1) : 1;
+    s8_copy_z(s8_from_cstr(dir), g_preview.dir, sizeof(g_preview.dir));
+    g_preview.mod = staged;
+    g_preview.procs = procs;
+    g_preview.bounds_ready = 0;
+    preview_register_bounds(&g_preview);
+
+    undo_bind(&g_preview.app, g_preview.mod.state, g_preview.mod.state_size);
+    if (!same_dir || !is_reload) {
+        if (g_preview.procs.setup) g_preview.procs.setup(&g_preview.app, g_preview.mod.state);
+    } else if (g_preview.procs.on_reload) {
+        g_preview.procs.on_reload(&g_preview.app, g_preview.mod.state);
+    }
+
+    if (was_active) loaded_module_release(&old_mod);
+    if (out_gen) *out_gen = g_preview.generation;
+    return 1;
+}
+
+void preview_applet_unload(void) {
+    if (g_preview.active) {
+        loaded_module_release(&g_preview.mod);
+        g_preview.active = 0;
+        g_preview.generation = 0;
+        g_preview.dir[0] = '\0';
+        MemoryZero(&g_preview.procs, sizeof(g_preview.procs));
+    }
+    if (g_preview.app_ready) {
+        fastc_shutdown(&g_preview.app);
+        draw_stream_free(&g_preview.ds);
+        g_preview.app_ready = 0;
+    }
+    os_mem_free(g_preview.arena_mem);
+    g_preview.arena_mem = NULL;
+    g_preview.arena_cap = 0;
+    g_preview.bounds_ready = 0;
+}
+
+int preview_applet_find_address(uptr address, uptr *out_load_base) {
+    if (g_preview.active && g_preview.mod.mod_lo < g_preview.mod.mod_hi &&
+        address >= g_preview.mod.mod_lo && address < g_preview.mod.mod_hi) {
+        if (out_load_base) *out_load_base = g_preview.mod.mod_load;
+        return 1;
+    }
+    return 0;
+}
+
+static void preview_blit_custom_draw(App *parent_app, DrawRect bounds, void *data) {
+    (void)data;
+    if (!g_preview.active || !g_preview.app_ready) return;
+    ui_blit_draw_stream(parent_app, bounds, &g_preview.ds);
+}
+
+i32 preview_applet_draw(void *parent_app_ptr, i32 x, i32 y, i32 w, i32 h, i32 focused, i32 hovered) {
+    if (!parent_app_ptr || !g_preview.active || !g_preview.app_ready || !g_preview.procs.draw) return 0;
+    if (w <= 4 || h <= 4) return 0;
+    App *parent_app = (App *)parent_app_ptr;
+
+    FrameInput sub_in = parent_app->input;
+    sub_in.screen_w = w;
+    sub_in.screen_h = h;
+    sub_in.mouse_x = parent_app->input.mouse_x - (f32)x;
+    sub_in.mouse_y = parent_app->input.mouse_y - (f32)y;
+    if (!hovered && !mouse_button_is_held(&parent_app->input, MOUSE_BUTTON_LEFT)) {
+        sub_in.mouse_x = -10000.0f;
+        sub_in.mouse_y = -10000.0f;
+        sub_in.mouse_held = 0;
+        sub_in.mouse_went_down = 0;
+        sub_in.mouse_went_up = 0;
+        sub_in.wheel_x = 0.0f;
+        sub_in.wheel_y = 0.0f;
+    }
+    if (!focused) {
+        MemoryZero(sub_in.keys_held, sizeof(sub_in.keys_held));
+        MemoryZero(sub_in.keys_went_down, sizeof(sub_in.keys_went_down));
+        MemoryZero(sub_in.keys_went_up, sizeof(sub_in.keys_went_up));
+        MemoryZero(sub_in.keys_repeat, sizeof(sub_in.keys_repeat));
+        sub_in.modifiers = 0;
+        sub_in.text_len = 0;
+        sub_in.nav_back = 0;
+        sub_in.nav_forward = 0;
+        sub_in.font_inc = 0;
+        sub_in.font_dec = 0;
+        sub_in.font_reset = 0;
+    } else if (sub_in.modifiers & MODIFIER_CTRL) {
+        /* Preserve parent workspace shell shortcuts (Ctrl+P/W/T/O/Tab) even while applet is focused. */
+        static const i32 reserved_ctrl[] = { 'p', 'w', 't', 'o', KEY_TAB };
+        for (u32 ri = 0; ri < ArrayCount(reserved_ctrl); ++ri) {
+            i32 k = reserved_ctrl[ri];
+            u32 mask = ~(1u << (k & 31));
+            sub_in.keys_held[k >> 5] &= mask;
+            sub_in.keys_went_down[k >> 5] &= mask;
+            sub_in.keys_went_up[k >> 5] &= mask;
+            sub_in.keys_repeat[k >> 5] &= mask;
+        }
+    }
+
+    if (!g_preview.bounds_ready) preview_register_bounds(&g_preview);
+    g_preview.frame_arena = arena_from_buffer(g_preview.arena_mem, g_preview.arena_cap);
+    draw_stream_reset(&g_preview.ds);
+    undo_bind(&g_preview.app, g_preview.mod.state, g_preview.mod.state_size);
+    fastc_begin(&g_preview.app, &sub_in, &g_preview.frame_arena);
+    g_preview.procs.draw(&g_preview.app, g_preview.mod.state);
+    FrameOutput sub_out = fastc_end(&g_preview.app);
+
+    UIWidget *surface = ui_column(parent_app, "preview_surface");
+    surface->width = ui_fill();
+    surface->height = ui_fill();
+    ui_custom_draw(parent_app, surface, preview_blit_custom_draw, NULL, 0);
+    return sub_out.want_continuous_redraw ? 1 : 0;
 }

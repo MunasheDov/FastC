@@ -935,6 +935,7 @@ static void render_overlays(const FrameOutput *out, Vec2 mp, int win_w, int win_
     render_flush_all();
 }
 
+#ifndef FASTC_STANDALONE
 static float render_clang_badge(int win_w, int win_h) {
     if (g_rt.sup.clang_mu) os_mutex_lock(g_rt.sup.clang_mu);
     int done = g_rt.sup.clang_done, warns = g_rt.sup.clang_warns, errs = g_rt.sup.clang_errs;
@@ -1063,57 +1064,201 @@ static void render_crash_overlay(int win_w, int win_h) {
                  "App rolled back to last working generation. Press Esc or Dismiss, or save a fix to auto-clear.",
                  (DrawColor){142, 148, 160, 255});
 }
+#endif /* !FASTC_STANDALONE */
 
 #ifdef USE_LIBTCC_JIT
 enum { LAUNCH_ROW = 44 };
 static int launch_index, launch_first;
 static unsigned char launch_keys[256];
 
+typedef struct {
+    DrawRect panel;
+    DrawRect list;
+    DrawRect right;
+} LaunchLayout;
+
 /* Drawing and hit testing share the same resize-aware viewport. */
-static DrawRect launch_list(int w, int h) {
-    int width = Max(1, Min(820, w - 32));
-    int rows = Max(1, Min(12, (h - 136) / LAUNCH_ROW));
+static LaunchLayout launch_layout(int w, int h) {
+    int pw = Max(320, Min(1120, w - 48));
+    int ph = Max(260, Min(700, h - 48));
+    int px = (w - pw) / 2;
+    int py = (h - ph) / 2;
+    int list_w = Max(200, (pw * 42) / 100);
+    int inner_y = py + 54;
+    int inner_h = Max(LAUNCH_ROW, ph - 96);
+    int rows = Max(1, inner_h / LAUNCH_ROW);
     int n = launcher_count();
     launch_index = Max(0, Min(launch_index, n - 1));
     launch_first = Max(0, Min(launch_first, n - rows));
     launch_first = Max(launch_index - rows + 1, Min(launch_first, launch_index));
-    return (DrawRect){(w - width) / 2, (h - rows * LAUNCH_ROW) / 2, width, rows * LAUNCH_ROW};
+    LaunchLayout L;
+    L.panel = (DrawRect){ px, py, pw, ph };
+    L.list  = (DrawRect){ px + 16, inner_y, list_w - 24, rows * LAUNCH_ROW };
+    L.right = (DrawRect){ px + list_w + 8, inner_y, Max(120, pw - list_w - 24), inner_h };
+    return L;
+}
+
+static DrawRect launch_new_win_btn_rect(DrawRect list, int row_y) {
+    int bw = 88, bh = 24;
+    return (DrawRect){ list.x + list.w - bw - 8, row_y + (LAUNCH_ROW - bh) / 2, bw, bh };
+}
+
+static int gl_draw_wrapped_lines(int font_tag, int x, int y, int max_w, int line_h,
+                                 float font_px, const char *text, DrawColor color, int max_lines) {
+    if (!text || !*text || max_lines <= 0) return 0;
+    int drawn = 0;
+    const char *p = text;
+    int approx_chars = Max(16, (int)((float)max_w / (font_px * 0.62f)));
+    while (*p && drawn < max_lines) {
+        while (*p == '\r') p++;
+        if (*p == '\n') {
+            p++;
+            continue;
+        }
+        const char *nl = strchr(p, '\n');
+        int seg_len = nl ? (int)(nl - p) : (int)strlen(p);
+        int take = seg_len;
+        if (take > approx_chars) {
+            take = approx_chars;
+            for (int k = take; k > approx_chars / 2; --k) {
+                if (p[k] == ' ' || p[k] == '\t' || p[k] == '/') {
+                    take = k;
+                    break;
+                }
+            }
+        }
+        char line_buf[256];
+        int copy_n = Min(take, (int)sizeof(line_buf) - 1);
+        memcpy(line_buf, p, (usize)copy_n);
+        line_buf[copy_n] = '\0';
+        gl_draw_text(font_tag, (float)x, (float)(y + drawn * line_h), font_px, line_buf, color);
+        drawn++;
+        p += take;
+        while (*p == ' ' || *p == '\t') p++;
+        if (*p == '\n') p++;
+    }
+    return drawn;
 }
 
 static void render_launcher(int w, int h) {
-    DrawRect list = launch_list(w, h);
-    DrawColor fg = {234, 239, 248, 255}, muted = {166, 181, 201, 255};
+    LaunchLayout L = launch_layout(w, h);
+    DrawRect panel = L.panel, list = L.list, right = L.right;
+    DrawColor bg = {24, 27, 33, 255}, card = {30, 34, 42, 255}, seam = {56, 63, 76, 255};
+    DrawColor fg = {234, 239, 248, 255}, muted = {152, 166, 188, 255};
+    DrawColor err_bg = {52, 26, 28, 255}, err_fg = {255, 162, 152, 255}, err_hdr = {255, 114, 108, 255};
+    DrawColor warn_fg = {246, 206, 126, 255}, ok_fg = {132, 214, 184, 255};
+
     int n = launcher_count();
-    char title[80];
-    snprintf(title, sizeof(title), "Open app    %d / %d", n ? launch_index + 1 : 0, n);
+    const char *active_base = strrchr(g_rt.app_dir, '/');
+    char title[160];
+    snprintf(title, sizeof(title), "Host Control Panel   ·   Active: %s (gen %d)   ·   %d apps",
+             (active_base && active_base[1]) ? active_base + 1 : g_rt.app_dir,
+             g_rt.active_gen, n);
+
     begin_frame(w, h);
-    gl_draw_rect(list.x, list.y - 48, list.w, list.h + 96, (DrawColor){31, 35, 43, 255});
-    gl_draw_text(1, list.x + 12, list.y - 36, 21, title, fg);
+    gl_draw_rect(0, 0, w, h, (DrawColor){14, 16, 20, 224});
+    gl_draw_rect(panel.x - 1, panel.y - 1, panel.w + 2, panel.h + 2, seam);
+    gl_draw_rect(panel.x, panel.y, panel.w, panel.h, bg);
+    gl_draw_rect(panel.x, panel.y, panel.w, 42, card);
+    gl_draw_rect(panel.x, panel.y + 42, panel.w, 1, seam);
+    gl_draw_text(1, (float)(panel.x + 16), (float)(panel.y + 11), 18, title, fg);
+
+    /* Left column: App catalog */
+    gl_draw_rect(list.x - 1, list.y - 1, list.w + 2, list.h + 2, seam);
+    gl_draw_rect(list.x, list.y, list.w, list.h, card);
     render_flush_all();
+    glEnable(GL_SCISSOR_TEST);
     glScissor(list.x, h - list.y - list.h, list.w, list.h);
-    if (!n) gl_draw_text(0, list.x + 12, list.y + 12, 15, "No apps found", muted);
+    if (!n) gl_draw_text(0, (float)(list.x + 12), (float)(list.y + 12), 14, "No apps discovered in apps/*", muted);
     for (int row = 0; row < list.h / LAUNCH_ROW && launch_first + row < n; ++row) {
         int i = launch_first + row, y = list.y + row * LAUNCH_ROW;
         const char *path = launcher_path(i);
         const char *base = strrchr(path, '/');
+        int is_cur = (strcmp(path, g_rt.app_dir) == 0);
         if (i == launch_index)
-            gl_draw_rect(list.x, y, list.w, LAUNCH_ROW, (DrawColor){47, 79, 119, 255});
-        int x = list.x + 12;
-        if (launcher_recent(i)) {
-            gl_draw_text(0, x, y + 5, 15, "Recent", (DrawColor){133, 214, 188, 255});
-            x += 56;
+            gl_draw_rect(list.x, y, list.w, LAUNCH_ROW, (DrawColor){46, 68, 98, 255});
+        else if (row & 1)
+            gl_draw_rect(list.x, y, list.w, LAUNCH_ROW, (DrawColor){34, 38, 47, 255});
+        int x = list.x + 10;
+        if (is_cur) {
+            gl_draw_text(1, (float)x, (float)(y + 6), 12, "ACTIVE", ok_fg);
+            x += 54;
+        } else if (launcher_recent(i)) {
+            gl_draw_text(0, (float)x, (float)(y + 6), 12, "Recent", (DrawColor){142, 190, 232, 255});
+            x += 50;
         }
-        gl_draw_text(1, x, y + 4, 17, base ? base + 1 : path, fg);
-        gl_draw_text(0, list.x + 12, y + 24, 15, path, muted);
+        gl_draw_text(1, (float)x, (float)(y + 4), 15, (base && base[1]) ? base + 1 : path, fg);
+        gl_draw_text(0, (float)(list.x + 10), (float)(y + 24), 12, path, muted);
+
+        DrawRect nb = launch_new_win_btn_rect(list, y);
+        gl_draw_rect(nb.x - 1, nb.y - 1, nb.w + 2, nb.h + 2, seam);
+        gl_draw_rect(nb.x, nb.y, nb.w, nb.h, (i == launch_index) ? (DrawColor){58, 74, 96, 255} : (DrawColor){39, 44, 54, 255});
+        gl_draw_text(0, (float)(nb.x + 8), (float)(nb.y + 5), 12, "New Window", fg);
     }
     render_flush_all();
     glDisable(GL_SCISSOR_TEST);
-    const char *error = launcher_error();
-    int y = list.y + list.h + 14;
-    if (error && *error)
-        gl_draw_text(0, list.x + 12, y, 15, error, (DrawColor){255, 155, 144, 255});
-    else
-        gl_draw_text(0, list.x + 12, y, 15, "Arrows / wheel: navigate     Enter / click: open     Esc / Ctrl+Alt+P: close", muted);
+
+    /* Right column: Exact Error Box (when present) + Structured Host Event Log */
+    int ry = right.y;
+    int rh = right.h;
+    const char *err_detail = host_last_error_detail();
+    const char *err_title = host_last_error_title();
+    if (err_detail && *err_detail) {
+        int eh = Min(176, Max(96, rh / 3));
+        gl_draw_rect(right.x - 1, ry - 1, right.w + 2, eh + 2, err_hdr);
+        gl_draw_rect(right.x, ry, right.w, eh, err_bg);
+        gl_draw_text(1, (float)(right.x + 12), (float)(ry + 8), 14,
+                     (err_title && *err_title) ? err_title : "Launch / Runtime Error", err_hdr);
+        render_flush_all();
+        glEnable(GL_SCISSOR_TEST);
+        glScissor(right.x + 8, h - (ry + eh - 6), Max(1, right.w - 16), Max(1, eh - 32));
+        gl_draw_wrapped_lines(FONT_MONO, right.x + 12, ry + 30, right.w - 24, 16, 12.5f,
+                              err_detail, err_fg, (eh - 36) / 16);
+        render_flush_all();
+        glDisable(GL_SCISSOR_TEST);
+        ry += eh + 12;
+        rh -= eh + 12;
+    }
+
+    if (rh > 48) {
+        gl_draw_rect(right.x - 1, ry - 1, right.w + 2, rh + 2, seam);
+        gl_draw_rect(right.x, ry, right.w, rh, card);
+        gl_draw_rect(right.x, ry, right.w, 28, (DrawColor){36, 41, 50, 255});
+        gl_draw_rect(right.x, ry + 28, right.w, 1, seam);
+        char log_hdr[64];
+        u32 ev_n = host_event_count();
+        snprintf(log_hdr, sizeof(log_hdr), "Host Event Log (%u events)", ev_n);
+        gl_draw_text(1, (float)(right.x + 10), (float)(ry + 6), 13, log_hdr, fg);
+        render_flush_all();
+        glEnable(GL_SCISSOR_TEST);
+        glScissor(right.x + 4, h - (ry + rh - 4), Max(1, right.w - 8), Max(1, rh - 34));
+        int log_y = ry + 34;
+        int line_h = 18;
+        int max_rows = Max(1, (rh - 40) / line_h);
+        if (ev_n == 0) {
+            gl_draw_text(0, (float)(right.x + 12), (float)log_y, 13, "No host events recorded yet.", muted);
+        } else {
+            int shown = 0;
+            for (int k = (int)ev_n - 1; k >= 0 && shown < max_rows; --k, ++shown) {
+                const HostEventEntry *e = host_event_at((u32)k);
+                if (!e) continue;
+                DrawColor lc = (e->level == HOST_LOG_ERROR) ? err_fg
+                             : (e->level == HOST_LOG_WARN)  ? warn_fg : muted;
+                char row_buf[320];
+                snprintf(row_buf, sizeof(row_buf), "%6.1fs [%-7s] %s",
+                         e->time_sec, e->category, e->message);
+                gl_draw_text(FONT_MONO, (float)(right.x + 10), (float)(log_y + shown * line_h), 12.0f, row_buf, lc);
+            }
+        }
+        render_flush_all();
+        glDisable(GL_SCISSOR_TEST);
+    }
+
+    int fy = panel.y + panel.h - 28;
+    gl_draw_rect(panel.x, fy - 8, panel.w, 1, seam);
+    gl_draw_text(0, (float)(panel.x + 16), (float)fy, 13,
+                 "Up/Down/Wheel: select   Enter/Click: switch here   Shift+Enter/[New Window]: new OS window   R: refresh   Esc/Ctrl+Alt+P: close",
+                 muted);
     render_flush_all();
 }
 #endif
@@ -1153,15 +1298,24 @@ void backend_present(const DrawStream *ds, const FrameOutput *out, Vec2 mp, int 
             XResizeWindow(g_dpy, g_win, (unsigned)cw, (unsigned)ch);
         }
     }
+#ifndef FASTC_STANDALONE
     fastc_prof_begin("render_draw_stream");
+#endif
     render_draw_stream(ds, win_w, win_h, out->font_px > 0.0f ? out->font_px : 16.0f);
+#ifndef FASTC_STANDALONE
     fastc_prof_end();
+#endif
     render_overlays(out, mp, win_w, win_h);
+#ifndef FASTC_STANDALONE
     float right_edge = render_clang_badge(win_w, win_h);
     int pill_hovered = render_host_update_pill(win_w, win_h, mp, right_edge);
     backend_set_cursor_hand(out->want_hand_cursor || pill_hovered);
     render_crash_overlay(win_w, win_h);
+#else
+    backend_set_cursor_hand(out->want_hand_cursor);
+#endif
     render_flush_all();
+#ifndef FASTC_STANDALONE
     {
         int rec_w = 0, rec_h = 0;
         if (recorder_want_frame(win_w, win_h, platform_now_sec(), &rec_w, &rec_h)) {
@@ -1178,6 +1332,9 @@ void backend_present(const DrawStream *ds, const FrameOutput *out, Vec2 mp, int 
     fastc_prof_begin("glXSwapBuffers");
     glXSwapBuffers(g_dpy, g_win);
     fastc_prof_end();
+#else
+    glXSwapBuffers(g_dpy, g_win);
+#endif
 }
 
 int backend_save_screenshot(const char *path, int w, int h) {
@@ -1390,7 +1547,9 @@ int backend_init(int headless, int win_w, int win_h) {
     g_atom_workarea      = XInternAtom(g_dpy, "_NET_WORKAREA", False);
 
     query_desktop_workarea(screen, &g_work_x, &g_work_y, &g_work_w, &g_work_h);
+#ifndef FASTC_STANDALONE
     host_window_clamp(&g_win_geom, g_work_x, g_work_y, g_work_w, g_work_h);
+#endif
     g_rt.sup.win_geom = g_win_geom;
     g_rt.win_w = g_win_geom.w;
     g_rt.win_h = g_win_geom.h;
@@ -1605,14 +1764,21 @@ static int launch_key_down(XKeyEvent *key, KeySym ks) {
         launch_index = Max(0, launch_index - 1);
     } else if (ks == XK_Down || ks == XK_Right) {
         launch_index = Min(launch_index + 1, Max(0, launcher_count() - 1));
+    } else if (!repeat && (ks == XK_r || ks == XK_R)) {
+        launcher_refresh();
     } else if (!repeat && (ks == XK_Return || ks == XK_KP_Enter) && launch_index < launcher_count()) {
-        launcher_select(launch_index);
+        if (key->state & ShiftMask) {
+            launcher_launch_window_idx(launch_index);
+        } else {
+            launcher_select(launch_index);
+        }
     }
     return 1;
 }
 
 static void launch_button(XButtonEvent *button) {
-    DrawRect list = launch_list(g_rt.win_w, g_rt.win_h);
+    LaunchLayout L = launch_layout(g_rt.win_w, g_rt.win_h);
+    DrawRect list = L.list;
     int n = launcher_count();
     g_rt.force_redraw = 1;
     if (button->button == Button4 || button->button == Button5) {
@@ -1622,10 +1788,18 @@ static void launch_button(XButtonEvent *button) {
         launch_index = Max(launch_first, Min(launch_index, launch_first + rows - 1));
     } else if (button->button == Button1 && button->x >= list.x && button->x < list.x + list.w &&
                button->y >= list.y && button->y < list.y + list.h) {
-        int i = launch_first + (button->y - list.y) / LAUNCH_ROW;
+        int row = (button->y - list.y) / LAUNCH_ROW;
+        int i = launch_first + row;
         if (i < n) {
             launch_index = i;
-            launcher_select(i);
+            DrawRect nb = launch_new_win_btn_rect(list, list.y + row * LAUNCH_ROW);
+            int in_new_win = button->x >= nb.x && button->x < nb.x + nb.w &&
+                             button->y >= nb.y && button->y < nb.y + nb.h;
+            if (in_new_win || (button->state & ShiftMask)) {
+                launcher_launch_window_idx(i);
+            } else {
+                launcher_select(i);
+            }
         }
     }
 }
