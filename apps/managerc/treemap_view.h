@@ -8,10 +8,25 @@ enum {
     TM_HIDDEN_MAX = 32,
     TM_NAV_MAX = 32,
     TM_SLOTS_MAX = 4,
+    TM_ANIM_CAP = 8192,
     TREEMAP_TILE_CAP = 4096,
     TREEMAP_COLOR_LUT_SIZE = 65,
     TREEMAP_COLOR_CACHE_CAP = 64,
 };
+
+typedef struct {
+    U64 path_hash;
+    Oklab current;
+    Oklab target;
+    F32 flash;
+    F32 speed;
+    U32 last_bytes;
+    U32 last_lines;
+    U8 last_git_status;
+    U8 active;
+    U8 just_started;
+    U8 initialized;
+} TreemapAnimEntry;
 
 typedef struct {
     U64 key_hash;
@@ -45,6 +60,7 @@ typedef struct {
 } TreemapBuildScratch;
 
 typedef struct {
+    int slot_index;
     int owner_pane;
     unsigned long long revision;
     const ProjectView *view;
@@ -59,11 +75,13 @@ typedef struct {
     F32 ellipsis_w_bold;
     int selected_node;
     int hover_node;
+    int anim_active;
     int canvas_x, canvas_y, canvas_w, canvas_h;
     int tile_count;
     int file_count;
     F64 root_total;
     U8 hidden_mask[PROJECT_TREE_MAX];
+    U64 node_path_hash[PROJECT_TREE_MAX];
     int dir_group_rank[PROJECT_TREE_MAX]; /* top-level dir index under zoom (-1 if root file) */
     int dir_sub_depth[PROJECT_TREE_MAX];  /* nesting depth beneath top-level dir */
     mu_Color node_fill[PROJECT_TREE_MAX];
@@ -74,7 +92,9 @@ typedef struct {
     TreemapNode nodes[PROJECT_TREE_MAX];
     TreemapTile tiles[TREEMAP_TILE_CAP];
     mu_Color tile_fill[TREEMAP_TILE_CAP];
+    mu_Color tile_target_fill[TREEMAP_TILE_CAP];
     mu_Color tile_hdr[TREEMAP_TILE_CAP];
+    mu_Color tile_target_hdr[TREEMAP_TILE_CAP];
     mu_Color tile_border[TREEMAP_TILE_CAP];
     char tile_label[TREEMAP_TILE_CAP][64];
     char tile_sub[TREEMAP_TILE_CAP][32];
@@ -83,12 +103,203 @@ typedef struct {
 static TreemapPalettes g_tm_palettes;
 static TreemapBuildScratch g_tm_scratch;
 static TreemapCache g_tm_slots[TM_SLOTS_MAX];
+static TreemapAnimEntry g_tm_anim[TM_SLOTS_MAX][TM_ANIM_CAP];
+static U64 g_tm_anim_root_hash[TM_SLOTS_MAX];
 static int g_tm_slots_ready;
+static int g_tm_any_animating;
+static U64 g_tm_sel_source_rev;
+static U64 g_tm_sel_root_hash;
+
+static Oklab oklab_mix_struct(Oklab first, Oklab second, F32 amount) {
+    return (Oklab){
+        .L = first.L + (second.L - first.L) * amount,
+        .a = first.a + (second.a - first.a) * amount,
+        .b = first.b + (second.b - first.b) * amount,
+    };
+}
+
+static U64 tm_hash_cstr(U64 seed, const char *s) {
+    U64 h = seed ? seed : 0xcbf29ce484222325ULL;
+    for (const char *p = s; p && *p; ++p) {
+        h ^= (U64)(U8)(*p);
+        h *= 0x100000001b3ULL;
+    }
+    return h ? h : 1ULL;
+}
+
+static TreemapAnimEntry *tm_anim_lookup(int slot_idx, U64 path_hash, int create) {
+    if (slot_idx < 0 || slot_idx >= TM_SLOTS_MAX || !path_hash) return NULL;
+    TreemapAnimEntry *table = g_tm_anim[slot_idx];
+    U32 mask = TM_ANIM_CAP - 1u;
+    U32 idx = (U32)(path_hash ^ (path_hash >> 32)) & mask;
+    int first_empty = -1;
+    for (int probe = 0; probe < 16; ++probe) {
+        U32 pos = (idx + (U32)probe) & mask;
+        if (table[pos].path_hash == path_hash) return &table[pos];
+        if (table[pos].path_hash == 0 && first_empty < 0) {
+            first_empty = (int)pos;
+            if (!create) return NULL;
+            break;
+        }
+    }
+    if (!create) return NULL;
+    U32 target_pos = (first_empty >= 0) ? (U32)first_empty : idx;
+    table[target_pos] = (TreemapAnimEntry){ .path_hash = path_hash };
+    return &table[target_pos];
+}
+
+static void tm_anim_reset_slot(int slot_idx, U64 root_hash) {
+    if (slot_idx < 0 || slot_idx >= TM_SLOTS_MAX) return;
+    MemoryZero(g_tm_anim[slot_idx], sizeof(g_tm_anim[slot_idx]));
+    g_tm_anim_root_hash[slot_idx] = root_hash;
+}
+
+static void tm_anim_sync_targets(TreemapCache *tm, const ProjectView *v, int color_mode) {
+    if (!tm || !v) return;
+    int slot = tm->slot_index;
+    if (slot < 0 || slot >= TM_SLOTS_MAX) return;
+    U64 root_hash = tm_hash_cstr(0xcbf29ce484222325ULL, v->root);
+    if (g_tm_anim_root_hash[slot] != root_hash) {
+        tm_anim_reset_slot(slot, root_hash);
+    }
+    int n = Min(v->tree_count, PROJECT_TREE_MAX);
+    int any_active = 0;
+    for (int i = 0; i < tm->tile_count; ++i) {
+        const TreemapTile *t = &tm->tiles[i];
+        int ni = t->node_index;
+        if (ni < 0 || ni >= n) continue;
+        const ProjectTreeNode *pn = &v->tree[ni];
+        U64 ph = tm->node_path_hash[ni];
+        if (!ph) continue;
+        TreemapAnimEntry *entry = tm_anim_lookup(slot, ph, 1);
+        if (!entry) continue;
+        mu_Color target_srgb = pn->is_dir ? tm->tile_target_hdr[i] : tm->tile_target_fill[i];
+        Oklab tgt = oklab_from_srgb(target_srgb);
+
+        if (!entry->initialized) {
+            entry->current = tgt;
+            entry->target = tgt;
+            entry->flash = 0.0f;
+            entry->speed = 8.0f;
+            entry->last_bytes = pn->bytes;
+            entry->last_lines = pn->lines;
+            entry->last_git_status = pn->is_dir ? (pn->git_dirty_files > 0 ? 1 : 0) : pn->git_status;
+            entry->active = 0;
+            entry->just_started = 0;
+            entry->initialized = 1;
+            if (pn->is_dir) tm->tile_hdr[i] = target_srgb;
+            else tm->tile_fill[i] = target_srgb;
+            continue;
+        }
+
+        U8 cur_status = pn->is_dir ? (pn->git_dirty_files > 0 ? 1 : 0) : pn->git_status;
+        int was_clean = (entry->last_git_status == PROJECT_GIT_NONE);
+        int now_dirty = (cur_status != PROJECT_GIT_NONE);
+        int became_dirty = (was_clean && now_dirty);
+        int became_clean = (!was_clean && !now_dirty);
+        int content_changed = (!pn->is_dir && now_dirty &&
+                               (pn->bytes != entry->last_bytes || pn->lines != entry->last_lines));
+        entry->last_git_status = cur_status;
+        entry->last_bytes = pn->bytes;
+        entry->last_lines = pn->lines;
+
+        F32 dL = tgt.L - entry->current.L; if (dL < 0.0f) dL = -dL;
+        F32 da = tgt.a - entry->current.a; if (da < 0.0f) da = -da;
+        F32 db = tgt.b - entry->current.b; if (db < 0.0f) db = -db;
+        F32 dist = dL + da + db;
+
+        if (color_mode == COLOR_GIT_DIFF && (became_dirty || content_changed)) {
+            entry->target = tgt;
+            entry->flash = pn->is_dir ? 0.55f : (became_dirty ? 1.0f : 0.72f);
+            entry->speed = 2.8f;
+            entry->active = 1;
+            entry->just_started = 1;
+        } else if (color_mode == COLOR_GIT_DIFF && became_clean) {
+            entry->target = tgt;
+            entry->flash = 0.0f;
+            entry->speed = 3.4f;
+            entry->active = 1;
+            entry->just_started = 1;
+        } else if (dist > 0.003f) {
+            entry->target = tgt;
+            if (!entry->active) entry->just_started = 1;
+            entry->speed = (color_mode == COLOR_GIT_DIFF && now_dirty) ? 4.5f : 9.5f;
+            entry->active = 1;
+        } else if (!entry->active) {
+            entry->target = tgt;
+            entry->current = tgt;
+            if (pn->is_dir) tm->tile_hdr[i] = target_srgb;
+            else tm->tile_fill[i] = target_srgb;
+        }
+
+        if (entry->active) any_active = 1;
+    }
+    tm->anim_active = any_active;
+}
+
+static void tm_anim_step(TreemapCache *tm, const ProjectView *v, F32 raw_dt) {
+    if (!tm || !v || !tm->anim_active) return;
+    int slot = tm->slot_index;
+    if (slot < 0 || slot >= TM_SLOTS_MAX) { tm->anim_active = 0; return; }
+    int n = Min(v->tree_count, PROJECT_TREE_MAX);
+    F32 clamped_dt = Clamp(0.001f, raw_dt, 0.05f);
+    int still_active = 0;
+
+    for (int i = 0; i < tm->tile_count; ++i) {
+        const TreemapTile *t = &tm->tiles[i];
+        int ni = t->node_index;
+        if (ni < 0 || ni >= n) continue;
+        U64 ph = tm->node_path_hash[ni];
+        if (!ph) continue;
+        TreemapAnimEntry *entry = tm_anim_lookup(slot, ph, 0);
+        if (!entry || !entry->active) continue;
+
+        F32 step_dt = entry->just_started ? 0.016f : clamped_dt;
+        entry->just_started = 0;
+
+        F32 kdt = entry->speed * step_dt;
+        F32 alpha = Clamp(0.0f, kdt / (1.0f + kdt * 0.5f), 1.0f);
+        entry->current = oklab_mix_struct(entry->current, entry->target, alpha);
+
+        if (entry->flash > 0.0f) {
+            entry->flash = Max(0.0f, entry->flash - step_dt * 1.35f);
+        }
+
+        Oklab disp = entry->current;
+        if (entry->flash > 0.0f) {
+            F32 flare = entry->flash * entry->flash;
+            disp.L = Clamp(0.0f, disp.L + 0.17f * flare, 0.92f);
+            disp.a *= (1.0f + 0.25f * flare);
+            disp.b *= (1.0f + 0.25f * flare);
+        }
+
+        F32 dL = entry->target.L - entry->current.L; if (dL < 0.0f) dL = -dL;
+        F32 da = entry->target.a - entry->current.a; if (da < 0.0f) da = -da;
+        F32 db = entry->target.b - entry->current.b; if (db < 0.0f) db = -db;
+        const ProjectTreeNode *pn = &v->tree[ni];
+        if (dL + da + db <= 0.0025f && entry->flash <= 0.004f) {
+            entry->current = entry->target;
+            entry->flash = 0.0f;
+            entry->active = 0;
+            if (pn->is_dir) tm->tile_hdr[i] = tm->tile_target_hdr[i];
+            else tm->tile_fill[i] = tm->tile_target_fill[i];
+        } else {
+            mu_Color c = oklab_to_srgb(disp, 255);
+            if (pn->is_dir) tm->tile_hdr[i] = c;
+            else tm->tile_fill[i] = c;
+            still_active = 1;
+        }
+    }
+
+    tm->anim_active = still_active;
+    if (still_active) g_tm_any_animating = 1;
+}
 
 static TreemapCache *tm_slot_for_pane(int pane_index) {
     if (!g_tm_slots_ready) {
         g_tm_slots_ready = 1;
         for (int index = 0; index < TM_SLOTS_MAX; ++index) {
+            g_tm_slots[index].slot_index = index;
             g_tm_slots[index].owner_pane = -1;
         }
     }
@@ -97,12 +308,14 @@ static TreemapCache *tm_slot_for_pane(int pane_index) {
     }
     for (int index = 0; index < TM_SLOTS_MAX; ++index) {
         if (g_tm_slots[index].owner_pane < 0) {
+            g_tm_slots[index].slot_index = index;
             g_tm_slots[index].owner_pane = pane_index;
             g_tm_slots[index].revision = 0;
             return &g_tm_slots[index];
         }
     }
     int slot = pane_index >= 0 ? (pane_index % TM_SLOTS_MAX) : 0;
+    g_tm_slots[slot].slot_index = slot;
     g_tm_slots[slot].owner_pane = pane_index;
     g_tm_slots[slot].revision = 0;
     return &g_tm_slots[slot];
@@ -242,14 +455,6 @@ static F32 tm_deg_to_rad(F32 deg) {
 static F32 tm_dir_hue_rad(int group_rank, int sub_depth) {
     F32 base_deg = 235.0f + (F32)group_rank * 137.508f + (F32)Min(sub_depth, 4) * 14.0f;
     return tm_deg_to_rad(base_deg);
-}
-
-static Oklab oklab_mix_struct(Oklab first, Oklab second, F32 amount) {
-    return (Oklab){
-        .L = first.L + (second.L - first.L) * amount,
-        .a = first.a + (second.a - first.a) * amount,
-        .b = first.b + (second.b - first.b) * amount,
-    };
 }
 
 static void treemap_init_palettes(void) {
@@ -830,6 +1035,11 @@ static void tm_rebuild_layout(App *app, TreemapCache *tm, const ProjectView *v, 
 
         for (int i = 0; i < n; ++i) {
             const ProjectTreeNode *pn = &v->tree[i];
+            U64 parent_h = (i > 0 && pn->parent >= 0 && pn->parent < i)
+                         ? tm->node_path_hash[pn->parent]
+                         : 0xcbf29ce484222325ULL;
+            U64 h = (parent_h ^ (U64)'/') * 0x100000001b3ULL;
+            tm->node_path_hash[i] = tm_hash_cstr(h, tm_node_name(v, i));
             F64 w = 0.0;
             if (!pn->is_dir) {
                 int allow_bin = (!hide_binaries && metric == METRIC_BYTES);
@@ -923,9 +1133,11 @@ static void tm_rebuild_layout(App *app, TreemapCache *tm, const ProjectView *v, 
                                       &tm->node_fill[ni], &tm->node_hdr[ni], &tm->node_border[ni]);
                 tm->node_color_ready[ni] = 1;
             }
-            tm->tile_fill[i]   = tm->node_fill[ni];
-            tm->tile_hdr[i]    = tm->node_hdr[ni];
-            tm->tile_border[i] = tm->node_border[ni];
+            tm->tile_fill[i]        = tm->node_fill[ni];
+            tm->tile_target_fill[i] = tm->node_fill[ni];
+            tm->tile_hdr[i]         = tm->node_hdr[ni];
+            tm->tile_target_hdr[i]  = tm->node_hdr[ni];
+            tm->tile_border[i]      = tm->node_border[ni];
             tm->tile_label[i][0] = '\0';
             tm->tile_sub[i][0] = '\0';
             if (t->header_h >= 14.0f && w >= 24.0f) {
@@ -952,7 +1164,8 @@ static void tm_rebuild_layout(App *app, TreemapCache *tm, const ProjectView *v, 
                 tm->node_fill[ni] = tm_file_base_color(tm, v, pn, name, ni, color_mode);
                 tm->node_color_ready[ni] = 1;
             }
-            tm->tile_fill[i] = tm->node_fill[ni];
+            tm->tile_fill[i]        = tm->node_fill[ni];
+            tm->tile_target_fill[i] = tm->node_fill[ni];
             if (!recolor_only) {
                 tm->tile_label[i][0] = '\0';
                 if (w >= 24.0f && h >= 20.0f) {
@@ -1000,6 +1213,7 @@ static void tm_rebuild_layout(App *app, TreemapCache *tm, const ProjectView *v, 
             }
         }
     }
+    tm_anim_sync_targets(tm, v, color_mode);
     prof_end();
     prof_end();
 }
@@ -1508,6 +1722,7 @@ static PaneHeaderAction treemap_pane(App *app, AppState *st, const ProjectAPI *a
     int ch = Max(1, height - hdr_h - hidden_bar_h - readout_h - 8);
     tm_rebuild_layout(app, tm, v, st, cur_zoom, pane_live_metric, pane_live_color,
                       st->hide_wrappers, st->hide_binaries, cx, cy, cw, ch);
+    tm_anim_step(tm, v, app->input.dt);
     if (is_primary) st->treemap_tiles = tm->tile_count;
 
     int is_preview = is_primary
@@ -1643,7 +1858,17 @@ static PaneHeaderAction treemap_pane(App *app, AppState *st, const ProjectAPI *a
     }
 
     /* 2. Treemap Canvas widget (custom_draw with 2-pass batched rects + clipped labels). */
-    tm->selected_node = tm_find_by_relpath(v, v->selected);
+    U64 sel_root_h = tm_hash_cstr(0xcbf29ce484222325ULL, v->root);
+    if (sel_root_h != g_tm_sel_root_hash) {
+        g_tm_sel_root_hash = sel_root_h;
+        g_tm_sel_source_rev = v->source_revision;
+        g_tm_sel_active = 0;
+    } else if (v->source_revision != g_tm_sel_source_rev) {
+        g_tm_sel_source_rev = v->source_revision;
+        g_tm_sel_active = (v->selected[0] != '\0');
+    }
+
+    tm->selected_node = g_tm_sel_active ? tm_find_by_relpath(v, v->selected) : -1;
 
     tm_widget_key(wkey, is_primary, pane_index, "tm_canvas");
     UIWidget *canvas = ui_column(app, wkey);
@@ -1670,6 +1895,12 @@ static PaneHeaderAction treemap_pane(App *app, AppState *st, const ProjectAPI *a
     tm->hover_node = (hover_tile >= 0) ? tm->tiles[hover_tile].node_index : -1;
     if (is_primary) st->treemap_hover = tm->hover_node;
 
+    if (!locked && st->active_pane == pane_index && !st->source_focus && !st->finding &&
+        g_pane_overflow_open < 0 && key_went_down(&app->input, KEY_ESCAPE)) {
+        g_tm_sel_active = 0;
+        tm->selected_node = -1;
+    }
+
     /* Right-click (or 'h' while hovering) hides the hovered tile (file OR directory);
      * Shift+Right-click (or Shift+H) on a file hides its parent directory. */
     if (canvas_hov && hover_tile >= 0 &&
@@ -1686,25 +1917,40 @@ static PaneHeaderAction treemap_pane(App *app, AppState *st, const ProjectAPI *a
         }
     }
 
-    if (canvas_hov && hover_tile >= 0 && mouse_button_went_down(&app->input, MOUSE_BUTTON_LEFT)) {
-        const TreemapTile *ht = &tm->tiles[hover_tile];
-        int nidx = ht->node_index;
-        int dbl = (nidx == st->treemap_last_click && st->treemap_click_age < 0.45f);
-        st->treemap_last_click = nidx;
-        st->treemap_click_age = 0.0f;
-
-        if (ht->is_dir) {
-            if (header_hit || dbl) tm_pane_zoom(app, st, api, pane_index, is_primary, nidx);
+    if (canvas_hov && mouse_button_went_down(&app->input, MOUSE_BUTTON_LEFT)) {
+        if (hover_tile < 0) {
+            g_tm_sel_active = 0;
+            tm->selected_node = -1;
         } else {
-            char rel[1024];
-            if (tm_relpath(v, nidx, rel, sizeof(rel)) > 0) {
-                send_path(api, "select ", str8_cstring(rel));
-                st->anchor = st->caret = st->finding = 0;
-                st->source_offset = 0;
-                st->source_px = st->source_velocity = 0;
-            }
-            if (dbl && !st->show_source) {
-                pane_ensure_source_open(app, st, Max(1, (int)app->input.screen_w - 20 - st->split - Divider));
+            const TreemapTile *ht = &tm->tiles[hover_tile];
+            int nidx = ht->node_index;
+            int dbl = (nidx == st->treemap_last_click && st->treemap_click_age < 0.45f);
+            st->treemap_last_click = nidx;
+            st->treemap_click_age = 0.0f;
+
+            if (ht->is_dir) {
+                if (header_hit || dbl) {
+                    tm_pane_zoom(app, st, api, pane_index, is_primary, nidx);
+                } else {
+                    g_tm_sel_active = 0;
+                    tm->selected_node = -1;
+                }
+            } else if (key_is_held(&app->input, KEY_CTRL) && tm->selected_node == nidx) {
+                g_tm_sel_active = 0;
+                tm->selected_node = -1;
+            } else {
+                g_tm_sel_active = 1;
+                tm->selected_node = nidx;
+                char rel[1024];
+                if (tm_relpath(v, nidx, rel, sizeof(rel)) > 0) {
+                    send_path(api, "select ", str8_cstring(rel));
+                    st->anchor = st->caret = st->finding = 0;
+                    st->source_offset = 0;
+                    st->source_px = st->source_velocity = 0;
+                }
+                if (dbl && !st->show_source) {
+                    pane_ensure_source_open(app, st, Max(1, (int)app->input.screen_w - 20 - st->split - Divider));
+                }
             }
         }
     }

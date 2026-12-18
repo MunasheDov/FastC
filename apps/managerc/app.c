@@ -63,6 +63,7 @@ static void splitter_draw(App *app, mu_Rect b, void *data) {
     }
 }
 static int g_div1_hot, g_div2_hot;
+static int g_tm_sel_active;
 
 static int pressed(App *app, int key) {
     return key_went_down(&app->input,key) || key_repeat(&app->input,key);
@@ -204,8 +205,13 @@ static void files(App *app, AppState *st, const ProjectAPI *api,
         st->cursor = st->files_offset = activate = move = 0;
     }
     if (move || activate || root || up) st->files_px = st->files_velocity = 0;
-    st->cursor = Clamp(0,st->cursor+move,Max(0,count-1));
-    if (move || activate) st->files_offset = Clamp(st->cursor-rows+1,st->files_offset,st->cursor);
+    if (move != 0) {
+        if (st->cursor < 0) st->cursor = (move > 0) ? 0 : Max(0, count - 1);
+        else st->cursor = Clamp(0, st->cursor + move, Max(0, count - 1));
+    } else if (st->cursor >= count) {
+        st->cursor = count > 0 ? count - 1 : -1;
+    }
+    if ((move || activate) && st->cursor >= 0) st->files_offset = Clamp(st->cursor-rows+1,st->files_offset,st->cursor);
     Thumb thumb = scroll(app,st,FilesDrag,pane_x+width,pane_y+34,Max(1,height-56),count*24,24,
                          hovered,&st->files_offset,&st->files_px,&st->files_velocity);
     UIWidget *area = ui_row(app,"area");
@@ -216,6 +222,7 @@ static void files(App *app, AppState *st, const ProjectAPI *api,
     style(list,0,0,0,PANEL_BG);
     list->scroll_y = (int)st->files_px;
     ui_begin(app,list);
+    int clicked_any_row = 0;
     if (!count) ui_label(app,"empty","  Empty folder")->color = MUTED_FG;
     for (int i = first; i < end; ++i) {
         const char *name = v->entries[i].name;
@@ -224,7 +231,7 @@ static void files(App *app, AppState *st, const ProjectAPI *api,
         StrBuf buf = sb_from_buf(path,sizeof(path));
         if (dir.size) { sb_str8(&buf,dir); sb_char(&buf,'/'); }
         sb_cstr(&buf,name);
-        int selected = !folder && cstr_match(path,v->selected);
+        int selected = !folder && g_tm_sel_active && cstr_match(path,v->selected);
         UIWidget *b = ui_button(app,path,"%s %s",folder ? "\xe2\x96\xb8" : "  ",name);
         style(b,0,24,6,PANEL_BG);
         b->flags |= UI_ELLIPSIS;
@@ -233,11 +240,19 @@ static void files(App *app, AppState *st, const ProjectAPI *api,
         if (selected) { b->background = ACTIVE_BG; b->color = (mu_Color){244,248,255,255}; }
         if (locked) b->flags |= UI_DISABLED;
         if (ui_clicked(app,b) || (activate && i == st->cursor && (folder || !pressed(app,KEY_RIGHT)))) {
+            clicked_any_row = 1;
             send_path(api,folder ? "cd " : "select ",sb_str(&buf));
             if (folder) { st->cursor = st->files_offset = 0; st->files_px = st->files_velocity = 0; }
-            else { st->anchor = st->caret = st->finding = 0; st->cursor = i; st->source_offset = 0; st->source_px = st->source_velocity = 0; }
+            else { g_tm_sel_active = 1; st->anchor = st->caret = st->finding = 0; st->cursor = i; st->source_offset = 0; st->source_px = st->source_velocity = 0; }
             activate = 0;
         }
+    }
+    if (hovered && !locked && !clicked_any_row &&
+        mouse_button_went_down(&app->input, MOUSE_BUTTON_LEFT) &&
+        app->input.mouse_x >= pane_x && app->input.mouse_x < pane_x + width - Bar &&
+        app->input.mouse_y >= pane_y + 34 && app->input.mouse_y < pane_y + height - 22) {
+        st->cursor = -1;
+        g_tm_sel_active = 0;
     }
     ui_end(app);
     scrollbar(app,thumb);
@@ -491,6 +506,25 @@ void draw(App *app, AppState *st) {
         }
     }
 
+    if (!workspace_locked && down && g_pane_overflow_open < 0) {
+        int clicked_treemap = 0;
+        if (inside && mx >= div1_x && !divider && hit_split_node < 0) {
+            for (int index = 0; index < g_workspace.leaf_count; ++index) {
+                int leaf = g_workspace.leaf_order[index];
+                if (mx >= g_workspace.rect_x[leaf] && mx < g_workspace.rect_x[leaf] + g_workspace.rect_w[leaf] &&
+                    my >= g_workspace.rect_y[leaf] && my < g_workspace.rect_y[leaf] + g_workspace.rect_h[leaf]) {
+                    if (st->pane_view[leaf] == VIEW_TREEMAP) clicked_treemap = 1;
+                    break;
+                }
+            }
+        }
+        if (!clicked_treemap && my >= 47) {
+            g_tm_sel_active = 0;
+        }
+        if (inside && mx >= div1_x && !divider && hit_split_node < 0) {
+            st->cursor = -1;
+        }
+    }
     if (inside && down && !divider && hit_split_node < 0) {
         if (mx < div1_x) {
             st->source_focus = 0;
@@ -514,6 +548,7 @@ void draw(App *app, AppState *st) {
 
     primary_tm = pane_primary_treemap(st);
     tm_release_stale_slots(st);
+    g_tm_any_animating = 0;
 
     UIWidget *body = ui_row(app,"workspace");
     style(body,0,0,0,SEAM_BG);
@@ -667,6 +702,6 @@ void draw(App *app, AppState *st) {
     treemap_preferences_flush(st, api);
     app->window.event_driven = (st->files_velocity == 0.0f && st->source_velocity == 0.0f &&
                                 !st->pending && st->drag == 0 && !palette_needs_settle &&
-                                st->decision_copied_flash == 0);
+                                st->decision_copied_flash == 0 && !g_tm_any_animating);
     ui_end(app);
 }
