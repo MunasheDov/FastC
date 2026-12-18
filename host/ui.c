@@ -1339,12 +1339,19 @@ void fastc_init(App *a, DrawStream *ds, const HostAPI *host) {
     if (!a->ui) ui_fail("allocation failed");
     a->ui->ds = ds;
     a->ui->next_lifetime = 1;
+    a->ui->overlay_chunks[0] = (UIOverlay *)os_mem_calloc(UI_OVERLAY_CHUNK, sizeof(UIOverlay));
+    if (!a->ui->overlay_chunks[0]) ui_fail("overlay allocation failed");
 }
 
 void fastc_reset_ui(App *a) {
     if (a->ui) {
         os_mem_free(a->ui->undo.data);
-        ui_free_overlays(a->ui);
+        for (int c = 1; c < UI_OVERLAY_CHUNKS_MAX; c++) {
+            os_mem_free(a->ui->overlay_chunks[c]);
+            a->ui->overlay_chunks[c] = NULL;
+        }
+        UIOverlay *chunk0 = a->ui->overlay_chunks[0];
+        os_mem_free(a->ui->overlay_strings);
         DrawStream *ds = a->ui->ds;
         void (*bound_reg)(void *, usize) = a->ui->bound_reg;
         u64 next = a->ui->next_lifetime ? a->ui->next_lifetime : 1;
@@ -1352,6 +1359,8 @@ void fastc_reset_ui(App *a) {
         a->ui->ds = ds;
         a->ui->bound_reg = bound_reg;
         a->ui->next_lifetime = next;
+        a->ui->overlay_chunks[0] = chunk0;
+        if (!a->ui->overlay_chunks[0]) (void)ui_overlay_slot(a->ui, 0);
     }
 }
 
