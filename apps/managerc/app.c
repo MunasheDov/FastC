@@ -640,9 +640,6 @@ static void handle_workspace_splits_and_focus(App *app, AppState *st, const Proj
             }
         }
     }
-    if (!workspace_locked && !key_is_held(&app->input, KEY_CTRL) && pressed(app, KEY_TAB) && st->show_source) {
-        st->source_focus = !st->source_focus;
-    }
     if (!workspace_locked && key_is_held(&app->input, KEY_CTRL) && pressed(app, 'f')) {
         manager_execute_command(app, st, api, CMD_FIND_IN_FILE, 0);
         pane_compute_layout(st, ws_x, 47, remain, height);
@@ -661,8 +658,7 @@ static void draw_pane_leaf_content(App *app, AppState *st, const ProjectAPI *api
                                    PaneHeaderAction *out_act, PaneTabStripAction *out_tab_act,
                                    int *io_any_plugin_redraw) {
     int live_view = Clamp(0, st->pane_preview_view[node], Max(VIEW_KIND_COUNT, g_view_registry.total_views) - 1);
-    int is_active = (st->active_pane == node &&
-                     (st->pane_leaf_count > 1 || is_floating || g_panel_chrome_live != PANEL_CHROME_CLASSIC));
+    int is_active = (st->active_pane == node && (st->pane_leaf_count > 1 || is_floating));
     PanelChromeColors chrome = panel_chrome_resolve(g_panel_chrome_live, is_active, is_floating);
     int pad = chrome.frame_pad;
 
@@ -898,11 +894,24 @@ static void draw_footer_bar(App *app, const ProjectView *v) {
         rec_badge->color = (DrawColor){248, 134, 140, 255};
         ui_tooltip(app, rec_badge, "Recording %s (%u frames)", rs->output_path, rs->frames_captured);
     }
-    UIWidget *status = ui_label(app, "status", " %s",
-        *v->status ? v->status : "Ctrl+P Jump  \xc2\xb7  Ctrl+Shift+P Commands  \xc2\xb7  Ctrl+E Source  \xc2\xb7  Ctrl+F Find  \xc2\xb7  Right-click / H Hide");
+    const char *status_msg = *v->status ? v->status
+                           : g_tm_bridge.active_readout[0] ? g_tm_bridge.active_readout
+                           : "Ctrl+P Jump  \xc2\xb7  Ctrl+Shift+P Commands  \xc2\xb7  Ctrl+E Source  \xc2\xb7  Ctrl+F Find  \xc2\xb7  Right-click / H Hide";
+    UIWidget *status = ui_label(app, "status", " %s", status_msg);
     style(status, 0, 24, 6, CHROME_BG);
+    status->flags &= ~(u32)UI_DRAW_BACKGROUND;
     status->flags |= UI_ELLIPSIS;
-    status->color = MUTED_FG;
+    status->color = g_tm_bridge.active_hover_valid ? LIGHT_FG : MUTED_FG;
+    ui_tooltip(app, status, "%s", status_msg);
+
+    if (app->input.screen_w >= 540 && g_tm_bridge.active_git_badge[0]) {
+        UIWidget *git_badge = ui_label(app, "footer_git", "%s", g_tm_bridge.active_git_badge);
+        git_badge->width = ui_text_size();
+        git_badge->height = ui_px(24);
+        git_badge->padding = 6;
+        git_badge->color = v->git_available ? MUTED_FG : DIM_FG;
+    }
+
     UIWidget *rev = ui_label(app, "revision", "rev %llu  ", v->revision);
     rev->width = ui_text_size();
     rev->height = ui_px(24);

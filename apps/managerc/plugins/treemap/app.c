@@ -1776,18 +1776,18 @@ static void tm_draw_hover_tooltip(App *app, const ProjectAPI *api,
     }
 }
 
-static void tm_draw_readout_bar(App *app, const ProjectAPI *api,
-                                const TreemapCache *tm, i32 pane_index, i32 is_primary,
-                                i32 width, i32 readout_h, const char *root_base,
-                                i32 pane_live_metric, i32 pane_live_color,
-                                i32 can_interact, i32 locked, i32 is_preview) {
+static char g_tm_pane_readout[TM_INSTANCES_MAX][256];
+static char g_tm_pane_git_badge[TM_INSTANCES_MAX][96];
+
+static void tm_update_readout_and_tooltip(App *app, const ProjectAPI *api,
+                                          const TreemapCache *tm, i32 pane_index, i32 is_primary,
+                                          i32 width, i32 readout_h, const char *root_base,
+                                          i32 pane_live_metric, i32 pane_live_color,
+                                          i32 can_interact, i32 locked, i32 is_preview,
+                                          i32 emit_bar) {
     const ProjectView *v = api->view;
-    char wkey[64];
-    tm_widget_key(wkey, is_primary, pane_index, "tm_readout");
-    UIWidget *bar = ui_row(app, wkey);
-    tm_style_widget(bar, 0, readout_h, 0, TM_CHROME_BG);
-    bar->gap = 6;
-    ui_begin(app, bar);
+    char readout_text[256];
+    readout_text[0] = '\0';
 
     i32 inspect_idx = tm->hover_node >= 0 ? tm->hover_node : tm->selected_node;
     if (inspect_idx >= 0 && inspect_idx < v->tree_count) {
@@ -1801,20 +1801,19 @@ static void tm_draw_readout_bar(App *app, const ProjectAPI *api,
         u32 mval = tm_node_metric(in, pane_live_metric);
         i32 pct10 = (tm->root_total > 0.0) ? (i32)((f64)mval * 1000.0 / tm->root_total + 0.5) : 0;
 
-        char readout_text[1408];
         StrBuf rb = sb_from_buf(readout_text, sizeof(readout_text));
-        sb_fmt(&rb, " %s   \xc2\xb7   %u lines  \xc2\xb7  %u code  \xc2\xb7  %u stmts  \xc2\xb7  %s (%d.%d%%)",
+        sb_fmt(&rb, "%s   \xc2\xb7   %u lines  \xc2\xb7  %u code  \xc2\xb7  %u stmts  \xc2\xb7  %s (%d.%d%%)",
                rpath, in->lines, in->code_lines, in->statements, btxt, pct10 / 10, pct10 % 10);
         if (in->fan_in > 0 || in->fan_out > 0 || pane_live_color == COLOR_COUPLING) {
-            sb_fmt(&rb, "   \xc2\xb7   %u in / %u out", in->fan_in, in->fan_out);
+            sb_fmt(&rb, "  \xc2\xb7  %u in / %u out", in->fan_in, in->fan_out);
         }
         if (pane_live_color == COLOR_LINT_HEAT || in->lint_total > 0) {
             char lint_sum[160];
             tm_format_lint_summary(in, lint_sum, (i32)sizeof(lint_sum));
-            sb_fmt(&rb, "   \xc2\xb7   Linter: %s", lint_sum);
+            sb_fmt(&rb, "  \xc2\xb7  Linter: %s", lint_sum);
         }
         if (v->git_available) {
-            sb_fmt(&rb, "   \xc2\xb7   %u %s", in->git_commits, in->git_commits == 1 ? "commit" : "commits");
+            sb_fmt(&rb, "  \xc2\xb7  %u %s", in->git_commits, in->git_commits == 1 ? "commit" : "commits");
             if (in->git_last_commit > 0) {
                 char age_text[32];
                 format_relative_age(v->git_now, in->git_last_commit, age_text, (i32)sizeof(age_text));
@@ -1827,51 +1826,64 @@ static void tm_draw_readout_bar(App *app, const ProjectAPI *api,
                 sb_fmt(&rb, "  \xc2\xb7  %s", git_status_label(in->git_status));
             }
         }
-        tm_widget_key(wkey, is_primary, pane_index, "tm_info");
-        UIWidget *info = ui_label(app, wkey, "%s", readout_text);
-        tm_style_widget(info, 0, readout_h, 6, TM_PANEL_BG);
-        info->flags |= UI_ELLIPSIS;
-        info->color = tm->hover_node >= 0 ? TM_LIGHT_FG : TM_MUTED_FG;
-        ui_tooltip(app, info, "%s", readout_text + 1);
         if (can_interact && tm->hover_node >= 0 && !g_tm_ctx.outer_ov_open && g_tm_ov_open_pane < 0) {
             tm_draw_hover_tooltip(app, api, tm, in, rpath, btxt, pct10,
                                   pane_live_color, locked, is_preview);
         }
     } else {
         const char *fallback = (pane_live_color == COLOR_GIT_DIFF)
-            ? " Click file: git diff  \xc2\xb7  Middle-click: diff pane  \xc2\xb7  Click folder: zoom  \xc2\xb7  Right-click / H: hide"
-            : " Click file: open  \xc2\xb7  Middle-click: new pane  \xc2\xb7  Click folder: zoom  \xc2\xb7  Right-click / H: hide";
+            ? "Click file: git diff  \xc2\xb7  Middle-click: diff pane  \xc2\xb7  Click folder: zoom  \xc2\xb7  Right-click / H: hide"
+            : "Click file: open  \xc2\xb7  Middle-click: new pane  \xc2\xb7  Click folder: zoom  \xc2\xb7  Right-click / H: hide";
         if (pane_live_color >= COLOR_ACTIVITY_HEAT && pane_live_color <= COLOR_GIT_DIFF && !v->git_available) {
-            fallback = v->git_scanning ? " Scanning Git history\xe2\x80\xa6" : " Not a Git repository";
+            fallback = v->git_scanning ? "Scanning Git history\xe2\x80\xa6" : "Not a Git repository";
         }
-        tm_widget_key(wkey, is_primary, pane_index, "tm_info");
-        UIWidget *hint = ui_label(app, wkey, "%s", fallback);
-        tm_style_widget(hint, 0, readout_h, 6, TM_PANEL_BG);
-        hint->flags |= UI_ELLIPSIS;
-        hint->color = TM_MUTED_FG;
+        cstr_fmt(readout_text, sizeof(readout_text), "%s", fallback);
     }
 
-    if (is_primary && width >= 300 && (v->git_available || v->git_scanning)) {
-        char git_summary[128];
+    char git_summary[96];
+    git_summary[0] = '\0';
+    if (v->git_available || v->git_scanning) {
         StrBuf gb = sb_from_buf(git_summary, sizeof(git_summary));
         if (v->git_available) {
             sb_fmt(&gb, "git:%s", *v->git_branch ? v->git_branch : "HEAD");
             i32 dirty_total = v->git_modified_files + v->git_added_files +
                               v->git_untracked_files + v->git_conflict_files;
             if (dirty_total > 0) {
-                if (v->git_modified_files > 0) sb_fmt(&gb, "  \xc2\xb7  %d mod", v->git_modified_files);
-                if (v->git_added_files > 0) sb_fmt(&gb, "  \xc2\xb7  %d add", v->git_added_files);
-                if (v->git_untracked_files > 0) sb_fmt(&gb, "  \xc2\xb7  %d new", v->git_untracked_files);
-                if (v->git_conflict_files > 0) sb_fmt(&gb, "  \xc2\xb7  %d conflict", v->git_conflict_files);
+                if (v->git_modified_files > 0) sb_fmt(&gb, " \xc2\xb7 %d mod", v->git_modified_files);
+                if (v->git_added_files > 0) sb_fmt(&gb, " \xc2\xb7 %d add", v->git_added_files);
+                if (v->git_untracked_files > 0) sb_fmt(&gb, " \xc2\xb7 %d new", v->git_untracked_files);
+                if (v->git_conflict_files > 0) sb_fmt(&gb, " \xc2\xb7 %d conflict", v->git_conflict_files);
             } else {
-                sb_cstr(&gb, "  \xc2\xb7  clean");
+                sb_cstr(&gb, " \xc2\xb7 clean");
             }
-            if (g_tm_sim.active) sb_cstr(&gb, "  [sim]");
-            sb_cstr(&gb, "  ");
+            if (g_tm_sim.active) sb_cstr(&gb, " [sim]");
         } else {
-            sb_cstr(&gb, "git: scanning\xe2\x80\xa6  ");
+            sb_cstr(&gb, "git: scanning\xe2\x80\xa6");
         }
-        UIWidget *git_badge = ui_label(app, "tm_git_badge", "%s", git_summary);
+    }
+
+    i32 slot = Clamp(0, pane_index, TM_INSTANCES_MAX - 1);
+    cstr_fmt(g_tm_pane_readout[slot], sizeof(g_tm_pane_readout[slot]), "%s", readout_text);
+    cstr_fmt(g_tm_pane_git_badge[slot], sizeof(g_tm_pane_git_badge[slot]), "%s", git_summary);
+
+    if (!emit_bar || readout_h <= 0) return;
+
+    char wkey[64];
+    tm_widget_key(wkey, is_primary, pane_index, "tm_readout");
+    UIWidget *bar = ui_row(app, wkey);
+    tm_style_widget(bar, 0, readout_h, 0, TM_CHROME_BG);
+    bar->gap = 6;
+    ui_begin(app, bar);
+
+    tm_widget_key(wkey, is_primary, pane_index, "tm_info");
+    UIWidget *info = ui_label(app, wkey, " %s", readout_text);
+    tm_style_widget(info, 0, readout_h, 6, TM_PANEL_BG);
+    info->flags |= UI_ELLIPSIS;
+    info->color = tm->hover_node >= 0 ? TM_LIGHT_FG : TM_MUTED_FG;
+    ui_tooltip(app, info, "%s", readout_text);
+
+    if (is_primary && width >= 300 && git_summary[0]) {
+        UIWidget *git_badge = ui_label(app, "tm_git_badge", "%s  ", git_summary);
         git_badge->width = ui_text_size();
         git_badge->height = ui_px((f32)readout_h);
         git_badge->padding = 6;
@@ -2175,6 +2187,8 @@ static void tm_fill_pane_status(const AppState *state, i32 pane, TreemapPaneStat
     }
     st_out->needs_redraw = (g_tm_any_animating || tm_diff_tip_needs_redraw()) ? 1 : 0;
     st_out->sim_active = g_tm_sim.active ? 1 : 0;
+    cstr_fmt(st_out->readout, sizeof(st_out->readout), "%s", g_tm_pane_readout[pane]);
+    cstr_fmt(st_out->git_badge, sizeof(st_out->git_badge), "%s", g_tm_pane_git_badge[pane]);
 }
 
 i32 plugin_call(AppState *state, const HostAPI *host, u32 op,
@@ -2677,7 +2691,8 @@ void plugin_draw_pane_ex(AppState *state, App *app, PluginPaneParams *params) {
     }
 
     TreemapCache *tm = tm_slot_for_pane(pane_index);
-    i32 readout_h = 26;
+    i32 emit_readout_bar = g_tm_ctx.host_bridge ? 0 : 1;
+    i32 readout_h = emit_readout_bar ? 26 : 0;
     i32 cx = params->x + 4;
     i32 cy = params->y + hidden_bar_h + 4;
     i32 cw = Max(1, params->w - 8);
@@ -2697,7 +2712,7 @@ void plugin_draw_pane_ex(AppState *state, App *app, PluginPaneParams *params) {
     canvas->height = ui_fill();
     canvas->padding = 4;
     canvas->flags |= UI_DRAW_BACKGROUND | UI_INTERACTIVE;
-    canvas->background = (DrawColor){12, 15, 20, 255};
+    canvas->background = ui_theme()->canvas_bg;
     ui_custom_draw(app, canvas, tm_custom_draw, NULL, 0);
     canvas->draw_data = tm;
 
@@ -2710,8 +2725,9 @@ void plugin_draw_pane_ex(AppState *state, App *app, PluginPaneParams *params) {
     const char *root_base = v->root;
     i32 rpos = tm_basename_pos(v->root);
     if (rpos > 0 && v->root[rpos]) root_base = v->root + rpos;
-    tm_draw_readout_bar(app, api, tm, pane_index, is_primary, params->w, readout_h, root_base,
-                        pane_live_metric, pane_live_color, can_interact, locked, is_preview);
+    tm_update_readout_and_tooltip(app, api, tm, pane_index, is_primary, params->w, readout_h, root_base,
+                                  pane_live_metric, pane_live_color, can_interact, locked, is_preview,
+                                  emit_readout_bar);
 
     tm_diff_tip_emit_floating(app, pane_index, locked, g_tm_ctx.outer_ov_open || g_tm_ov_open_pane >= 0);
     params->want_redraw = (g_tm_any_animating || tm_diff_tip_needs_redraw()) ? 1 : 0;

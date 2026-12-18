@@ -1511,8 +1511,7 @@ static void pane_header_begin(App *app, AppState *state, int pane_index, int pan
     style(row, 0, PANE_HEADER_HEIGHT, 4, CHROME_BG);
     row->flags &= ~(u32)UI_DRAW_BACKGROUND;
     row->gap = 4;
-    int hdr_active = (state->active_pane == pane_index &&
-                      (state->pane_leaf_count > 1 || g_panel_chrome_live != PANEL_CHROME_CLASSIC));
+    int hdr_active = (state->active_pane == pane_index && (state->pane_leaf_count > 1 || is_floating));
     PaneHeaderDrawInfo hinfo = { .active = hdr_active, .floating = is_floating, .has_tabs = has_tabs };
     ui_custom_draw(app, row, pane_header_draw, &hinfo, sizeof hinfo);
     ui_begin(app, row);

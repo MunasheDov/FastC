@@ -34,57 +34,88 @@ void plugin_setup(AppState *state, const HostAPI *host) {
     state->preview_path = 0;
 }
 
-void plugin_draw_pane(AppState *state, App *app, i32 x, i32 y, i32 w, i32 h, i32 hovered, i32 locked) {
-    (void)x;
-    (void)y;
-    (void)w;
-    (void)h;
-    (void)hovered;
-    if (!state || !app) return;
-
+static void rec_draw_controls(AppState *state, App *app, i32 budget_w, i32 locked) {
     const RecorderAPI *rec = (app->host && app->host->recorder) ? app->host->recorder : NULL;
     const RecorderStatus *rs = (rec && rec->status) ? rec->status : NULL;
     int is_rec = (rs && rs->active);
 
-    DrawColor panel_bg = (DrawColor){22, 26, 33, 255};
-    DrawColor well_bg  = (DrawColor){14, 17, 22, 255};
-    DrawColor edge_bg  = (DrawColor){46, 54, 68, 255};
-    DrawColor rec_bg   = (DrawColor){132, 46, 54, 255};
-    DrawColor muted_fg = (DrawColor){148, 160, 178, 255};
-    DrawColor dim_fg   = (DrawColor){98, 109, 126, 255};
-    DrawColor light_fg = (DrawColor){230, 235, 242, 255};
+    i32 btn_w = budget_w >= 210 ? 132 : 84;
+    const char *btn_lbl = is_rec ? (btn_w >= 120 ? "\xe2\x96\xa0  Stop" : "Stop")
+                                 : (btn_w >= 120 ? "\xe2\x97\x8f  Record" : "Record");
+    UIWidget *toggle_btn = ui_button(app, "rec_toggle", "%s", btn_lbl);
+    ui_apply_role(toggle_btn, is_rec ? UI_ROLE_DANGER : UI_ROLE_PRIMARY);
+    toggle_btn->width = ui_px((f32)btn_w);
+    toggle_btn->height = ui_px(24);
+    toggle_btn->pad_x = 8.0f;
+    toggle_btn->pad_y = 2.0f;
+    toggle_btn->flags |= UI_BOLD | UI_ELLIPSIS;
+    toggle_btn->tooltip = is_rec ? "Stop recording and finalize WebM file"
+                                 : "Start recording the live OpenGL window to WebM";
+    if (locked || !rec) toggle_btn->flags |= UI_DISABLED;
+
+    if (!locked && rec && ui_clicked(app, toggle_btn)) {
+        if (is_rec) {
+            if (rec->stop) rec->stop();
+        } else {
+            int chosen_fps = REC_FPS_VALUES[Clamp(0, state->fps_choice, 1)];
+            const char *chosen_path = REC_PATH_LABELS[Clamp(0, state->path_choice, 3)];
+            if (rec->start) rec->start(chosen_path, chosen_fps);
+        }
+    }
+
+    if (budget_w >= btn_w + 84) {
+        i32 live_fps = Clamp(0, state->fps_choice, 1);
+        UIWidget *fps_dd = ui_dropdown(app, "rec_fps", &state->fps_choice, &live_fps, REC_FPS_LABELS, 2);
+        fps_dd->width = ui_px(76);
+        fps_dd->height = ui_px(24);
+        fps_dd->pad_x = 6.0f;
+        fps_dd->pad_y = 2.0f;
+        fps_dd->tooltip = "Target WebM frame rate";
+        if (locked || is_rec) fps_dd->flags |= UI_DISABLED;
+        state->preview_fps = Clamp(0, live_fps, 1);
+    }
+
+    UIWidget *sp = ui_label(app, "rec_sp", "");
+    sp->width = ui_fill();
+    sp->height = ui_px(24);
+}
+
+i32 plugin_draw_header(AppState *state, App *app, PluginPaneHeaderParams *params) {
+    if (!state || !app || !params) return 0;
+    rec_draw_controls(state, app, params->middle_budget, params->locked);
+    return 1;
+}
+
+static void rec_draw_body(AppState *state, App *app, i32 w, i32 locked, i32 with_controls) {
+    if (!state || !app) return;
+
+    const UITheme *t = ui_theme();
+    const RecorderAPI *rec = (app->host && app->host->recorder) ? app->host->recorder : NULL;
+    const RecorderStatus *rs = (rec && rec->status) ? rec->status : NULL;
+    int is_rec = (rs && rs->active);
+
+    DrawColor panel_bg = t->panel_bg;
+    DrawColor well_bg  = t->sunken_bg;
+    DrawColor muted_fg = t->text_muted;
+    DrawColor dim_fg   = t->text_dim;
+    DrawColor light_fg = t->text;
 
     UIWidget *root = ui_column(app, "rec_root");
     rec_style(root, 0, 0, 12, panel_bg);
     root->gap = 10;
     ui_begin(app, root);
 
-    /* 1. Action row: Record / Stop + FPS selector. */
-    UIWidget *controls = ui_row(app, "rec_ctrl");
-    rec_style(controls, 0, 28, 0, panel_bg);
-    controls->flags &= ~(u32)UI_DRAW_BACKGROUND;
-    controls->gap = 8;
-    ui_begin(app, controls);
+    if (with_controls) {
+        UIWidget *controls = ui_row(app, "rec_ctrl");
+        rec_style(controls, 0, 26, 0, panel_bg);
+        controls->flags &= ~(u32)UI_DRAW_BACKGROUND;
+        controls->gap = 8;
+        ui_begin(app, controls);
+        rec_draw_controls(state, app, Max(0, w - 24), locked);
+        ui_end(app);
+    }
 
-    UIWidget *toggle_btn = ui_button(app, "rec_toggle",
-                                     is_rec ? "\xe2\x96\xa0  Stop Recording" : "\xe2\x97\x8f  Start Recording");
-    rec_style(toggle_btn, 148, 26, 8, is_rec ? rec_bg : (DrawColor){44, 96, 166, 255});
-    toggle_btn->flags |= UI_RAISED | UI_BOLD;
-    toggle_btn->border = is_rec ? (DrawColor){218, 114, 124, 255} : (DrawColor){94, 152, 224, 255};
-    toggle_btn->tooltip = is_rec ? "Stop recording and finalize WebM file"
-                                 : "Start recording the live OpenGL window to WebM";
-    if (locked || !rec) toggle_btn->flags |= UI_DISABLED;
-
-    i32 live_fps = Clamp(0, state->fps_choice, 1);
-    UIWidget *fps_dd = ui_dropdown(app, "rec_fps", &state->fps_choice, &live_fps, REC_FPS_LABELS, 2);
-    rec_style(fps_dd, 84, 26, 6, edge_bg);
-    fps_dd->tooltip = "Target WebM frame rate";
-    if (locked || is_rec) fps_dd->flags |= UI_DISABLED;
-    state->preview_fps = Clamp(0, live_fps, 1);
-
-    ui_end(app);
-
-    /* 2. Output file path preset row. */
+    /* Output file path preset row. */
     UIWidget *path_row = ui_row(app, "rec_path_row");
     rec_style(path_row, 0, 26, 0, panel_bg);
     path_row->flags &= ~(u32)UI_DRAW_BACKGROUND;
@@ -99,27 +130,20 @@ void plugin_draw_pane(AppState *state, App *app, i32 x, i32 y, i32 w, i32 h, i32
 
     i32 live_path = Clamp(0, state->path_choice, 3);
     UIWidget *path_dd = ui_dropdown(app, "rec_path", &state->path_choice, &live_path, REC_PATH_LABELS, 4);
-    rec_style(path_dd, 0, 24, 6, edge_bg);
+    path_dd->width = ui_fill();
+    path_dd->height = ui_px(24);
+    path_dd->pad_x = 6.0f;
+    path_dd->pad_y = 2.0f;
     path_dd->tooltip = "Output WebM path (relative to workspace)";
     if (locked || is_rec) path_dd->flags |= UI_DISABLED;
     state->preview_path = Clamp(0, live_path, 3);
 
     ui_end(app);
 
-    if (!locked && rec && ui_clicked(app, toggle_btn)) {
-        if (is_rec) {
-            if (rec->stop) rec->stop();
-        } else {
-            int chosen_fps = REC_FPS_VALUES[Clamp(0, state->fps_choice, 1)];
-            const char *chosen_path = REC_PATH_LABELS[Clamp(0, state->path_choice, 3)];
-            if (rec->start) rec->start(chosen_path, chosen_fps);
-        }
-    }
-
-    /* 3. Quantitative telemetry well (Tufte tabular readout). */
+    /* Quantitative telemetry well (Tufte tabular readout). */
     UIWidget *well = ui_column(app, "rec_well");
     rec_style(well, 0, rs && rs->last_error[0] ? 168 : 144, 10, well_bg);
-    well->border = (DrawColor){40, 48, 60, 255};
+    well->border = t->seam;
     well->gap = 4;
     ui_begin(app, well);
 
@@ -189,7 +213,7 @@ void plugin_draw_pane(AppState *state, App *app, i32 x, i32 y, i32 w, i32 h, i32
     }
     ui_end(app);
 
-    /* 4. Concise workflow hints. */
+    /* Concise workflow hints. */
     UIWidget *hint1 = ui_label(app, "rec_h1",
                                "Tip: Ctrl+Shift+D runs the edit/commit showcase while recording.");
     hint1->width = ui_fill();
@@ -205,4 +229,17 @@ void plugin_draw_pane(AppState *state, App *app, i32 x, i32 y, i32 w, i32 h, i32
     hint2->color = dim_fg;
 
     ui_end(app);
+}
+
+void plugin_draw_pane_ex(AppState *state, App *app, PluginPaneParams *params) {
+    if (!params) return;
+    rec_draw_body(state, app, params->w, params->locked, 0);
+}
+
+void plugin_draw_pane(AppState *state, App *app, i32 x, i32 y, i32 w, i32 h, i32 hovered, i32 locked) {
+    (void)x;
+    (void)y;
+    (void)h;
+    (void)hovered;
+    rec_draw_body(state, app, w, locked, 1);
 }

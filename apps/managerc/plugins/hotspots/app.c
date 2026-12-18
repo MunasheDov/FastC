@@ -160,8 +160,65 @@ void plugin_setup(AppState *state, const HostAPI *host) {
     state->selected_node = -1;
 }
 
-void plugin_draw_pane(AppState *state, App *app, int pane_x, int pane_y,
-                      int width, int height, int hovered, int locked) {
+static void hotspots_draw_controls(AppState *state, App *app, i32 budget_w, i32 locked) {
+    const UITheme *t = ui_theme();
+    if (budget_w >= 80) {
+        UIWidget *btn_churn = ui_button(app, "hs_churn", "Y: Churn");
+        ui_apply_role(btn_churn, UI_ROLE_QUIET);
+        btn_churn->width = ui_px(76);
+        btn_churn->height = ui_px(24);
+        btn_churn->pad_x = 6.0f;
+        btn_churn->pad_y = 2.0f;
+        if (state->y_mode == 0) {
+            btn_churn->background = t->control_bg;
+            btn_churn->border = t->border;
+            btn_churn->color = t->text;
+        }
+        btn_churn->tooltip = "Plot Git commit churn on Y-axis";
+        if (locked) btn_churn->flags |= UI_DISABLED;
+        if (!locked && ui_clicked(app, btn_churn)) {
+            undo_push(app, &state->y_mode, sizeof(state->y_mode));
+            state->y_mode = 0;
+            undo_commit(app);
+        }
+    }
+
+    if (budget_w >= 174) {
+        UIWidget *btn_coup = ui_button(app, "hs_coup", "Y: Coupling");
+        ui_apply_role(btn_coup, UI_ROLE_QUIET);
+        btn_coup->width = ui_px(88);
+        btn_coup->height = ui_px(24);
+        btn_coup->pad_x = 6.0f;
+        btn_coup->pad_y = 2.0f;
+        if (state->y_mode == 1) {
+            btn_coup->background = t->control_bg;
+            btn_coup->border = t->border;
+            btn_coup->color = t->text;
+        }
+        btn_coup->tooltip = "Plot import coupling (fan-in + fan-out) on Y-axis";
+        if (locked) btn_coup->flags |= UI_DISABLED;
+        if (!locked && ui_clicked(app, btn_coup)) {
+            undo_push(app, &state->y_mode, sizeof(state->y_mode));
+            state->y_mode = 1;
+            undo_commit(app);
+        }
+    }
+
+    UIWidget *hint = ui_label(app, "hs_hint", budget_w >= 300 ? "Click any point to inspect file" : "");
+    hint->width = ui_fill();
+    hint->height = ui_px(24);
+    hint->flags |= UI_ELLIPSIS;
+    hint->color = t->text_muted;
+}
+
+i32 plugin_draw_header(AppState *state, App *app, PluginPaneHeaderParams *params) {
+    if (!state || !app || !params) return 0;
+    hotspots_draw_controls(state, app, params->middle_budget, params->locked);
+    return 1;
+}
+
+static void hotspots_draw_body(AppState *state, App *app, int pane_x, int pane_y,
+                               int width, int height, int hovered, int locked, int with_subbar) {
     const ProjectAPI *api = (app && app->host) ? app->host->project : 0;
     const ProjectView *view = api ? api->view : 0;
     if (!view) {
@@ -169,46 +226,26 @@ void plugin_draw_pane(AppState *state, App *app, int pane_x, int pane_y,
         return;
     }
 
-    /* Compact 28px sub-toolbar for switching Y-axis lens live. */
-    UIWidget *bar = ui_row(app, "hs_bar");
-    bar->width = ui_fill();
-    bar->height = ui_px(28);
-    bar->padding = 4;
-    bar->gap = 6;
-    bar->flags |= UI_DRAW_BACKGROUND;
-    bar->background = (DrawColor){22, 26, 33, 255};
-    ui_begin(app, bar);
-
-    UIWidget *btn_churn = ui_button(app, "hs_churn", "Y: Churn");
-    btn_churn->width = ui_px(82);
-    btn_churn->height = ui_px(20);
-    btn_churn->flags |= UI_DRAW_BACKGROUND | UI_RAISED;
-    btn_churn->background = state->y_mode == 0 ? (DrawColor){44, 96, 166, 255} : (DrawColor){42, 49, 61, 255};
-    btn_churn->color = (DrawColor){230, 235, 242, 255};
-    btn_churn->tooltip = "Plot Git commit churn on Y-axis";
-    if (!locked && ui_clicked(app, btn_churn)) state->y_mode = 0;
-
-    UIWidget *btn_coup = ui_button(app, "hs_coup", "Y: Coupling");
-    btn_coup->width = ui_px(94);
-    btn_coup->height = ui_px(20);
-    btn_coup->flags |= UI_DRAW_BACKGROUND | UI_RAISED;
-    btn_coup->background = state->y_mode == 1 ? (DrawColor){44, 96, 166, 255} : (DrawColor){42, 49, 61, 255};
-    btn_coup->color = (DrawColor){230, 235, 242, 255};
-    btn_coup->tooltip = "Plot import coupling (fan-in + fan-out) on Y-axis";
-    if (!locked && ui_clicked(app, btn_coup)) state->y_mode = 1;
-
-    UIWidget *hint = ui_label(app, "hs_hint", "Click any point to inspect file");
-    hint->width = ui_fill();
-    hint->height = ui_px(20);
-    hint->flags |= UI_ELLIPSIS;
-    hint->color = (DrawColor){148, 160, 178, 255};
-    ui_end(app);
+    int bar_h = 0;
+    if (with_subbar) {
+        bar_h = 28;
+        UIWidget *bar = ui_row(app, "hs_bar");
+        bar->width = ui_fill();
+        bar->height = ui_px((f32)bar_h);
+        bar->padding = 4;
+        bar->gap = 6;
+        bar->flags |= UI_DRAW_BACKGROUND;
+        bar->background = ui_theme()->panel_bg;
+        ui_begin(app, bar);
+        hotspots_draw_controls(state, app, Max(0, width - 8), locked);
+        ui_end(app);
+    }
 
     /* Hit-test nearest scatter point under cursor. */
     int plot_x = pane_x + 48;
-    int plot_y = pane_y + 28 + 18;
+    int plot_y = pane_y + bar_h + 18;
     int plot_w = Max(1, width - 68);
-    int plot_h = Max(1, height - 28 - 52);
+    int plot_h = Max(1, height - bar_h - 52);
     int best_node = -1;
     if (!locked && hovered &&
         app->input.mouse_x >= (f32)(plot_x - 8) && app->input.mouse_x <= (f32)(plot_x + plot_w + 8) &&
@@ -273,6 +310,17 @@ void plugin_draw_pane(AppState *state, App *app, int pane_x, int pane_y,
             }
         }
     }
+}
+
+void plugin_draw_pane_ex(AppState *state, App *app, PluginPaneParams *params) {
+    if (!params) return;
+    hotspots_draw_body(state, app, params->x, params->y, params->w, params->h,
+                       params->can_interact, params->locked, 0);
+}
+
+void plugin_draw_pane(AppState *state, App *app, int pane_x, int pane_y,
+                      int width, int height, int hovered, int locked) {
+    hotspots_draw_body(state, app, pane_x, pane_y, width, height, hovered, locked, 1);
 }
 
 void draw(App *app, AppState *state) {

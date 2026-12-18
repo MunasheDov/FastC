@@ -1,13 +1,11 @@
 #ifndef MANAGERC_PANEL_CHROME_H
 #define MANAGERC_PANEL_CHROME_H
 
-/* Panel Chrome Workshop (Milestone 4):
- * Three live-switchable pane header / border / tab surface treatments:
- *   0. Classic        -- neutral slate header + 2px top blue accent on active panes
- *   1. Oklab tint     -- treemap-directory-wrapper-inspired subtle Oklab tinted header
- *                        + crisp 1px enclosing hairline border (zero loud chrome)
- *   2. Essence frame  -- EssenceOS-inspired flat tonal elevation with quiet inactive
- *                        headers, flush active tabs, and crisp neutral focus hairline */
+/* Panel Chrome Workshop (Phase 5B — Single-Seam Geometry):
+ * Three live-switchable pane header / border / tab surface treatments built on ui_theme():
+ *   0. Tonal lift       -- single-seam neutral headers; active pane gets gentle Oklab lift + 2px accent
+ *   1. Oklab wrapper    -- treemap-directory-wrapper inspired calm Oklab tint (C=0.022) + 1px active hairline
+ *   2. Minimal hairline -- File-Pilot/Tufte flat surfaces; inactive headers match panel_bg, 2px neutral focus edge */
 
 static i32 g_panel_chrome_live = PANEL_CHROME_OKLAB_TINT;
 
@@ -30,90 +28,96 @@ typedef struct {
 static PanelChromeColors panel_chrome_resolve(i32 style_id, int is_active, int is_floating) {
     PanelChromeColors c;
     MemoryZero(&c, sizeof c);
+    const UITheme *t = ui_theme();
     i32 st = Clamp(0, style_id, PANEL_CHROME_COUNT - 1);
+    f32 h_cool = tm_deg_to_rad(248.0f);
+    f32 h_act  = tm_deg_to_rad(245.0f);
 
     if (st == PANEL_CHROME_CLASSIC) {
-        c.header_bg = is_active ? (DrawColor){34, 40, 50, 255} : (DrawColor){27, 31, 39, 255};
-        c.header_top_accent = is_active ? (DrawColor){78, 140, 218, 255} : (DrawColor){0, 0, 0, 0};
-        c.header_bottom_rule = SEAM_BG;
+        /* Tonal lift: zero double borders on tiled panes; calm tonal separation on active header. */
+        c.header_bg = is_active ? oklch_to_srgb(0.258f, 0.015f, h_cool, 255)
+                                : oklch_to_srgb(0.222f, 0.011f, h_cool, 255);
+        c.header_top_accent = is_active ? oklch_to_srgb(0.56f, 0.082f, h_act, 255) : (DrawColor){0, 0, 0, 0};
+        c.header_bottom_rule = t->seam;
         c.frame_border = is_floating
-            ? (is_active ? (DrawColor){84, 138, 208, 255} : (DrawColor){66, 76, 92, 255})
+            ? (is_active ? t->focus_border : t->popup_border)
             : (DrawColor){0, 0, 0, 0};
-        c.tab_strip_bg = (DrawColor){20, 23, 30, 255};
+        c.tab_strip_bg = t->sunken_bg;
         c.tab_active_bg = c.header_bg;
-        c.tab_inactive_bg = (DrawColor){24, 28, 35, 255};
-        c.tab_active_fg = (DrawColor){236, 241, 248, 255};
-        c.tab_inactive_fg = (DrawColor){142, 152, 168, 255};
-        c.tab_top_edge = is_active ? (DrawColor){84, 146, 224, 255} : (DrawColor){66, 76, 92, 255};
-        c.tab_sep = (DrawColor){38, 44, 54, 255};
+        c.tab_inactive_bg = t->panel_bg;
+        c.tab_active_fg = t->text;
+        c.tab_inactive_fg = t->text_muted;
+        c.tab_top_edge = is_active ? t->focus_border : t->border;
+        c.tab_sep = t->seam;
         c.frame_pad = is_floating ? 1 : 0;
         c.accent_height = is_active ? 2 : 0;
         return c;
     }
 
     if (st == PANEL_CHROME_OKLAB_TINT) {
-        /* Treemap-directory-wrapper inspired: perceptually uniform Oklab luminance &
-         * restrained chroma tint on the active header paired with a crisp 1px hairline. */
-        f32 hue_rad = tm_deg_to_rad(246.0f);
+        /* Oklab wrapper: restrained perceptual tint (C=0.022) + single-seam focus hairline. */
         if (is_active) {
-            c.header_bg = oklch_to_srgb(0.305f, 0.032f, hue_rad, 255);
-            c.header_top_accent = oklch_to_srgb(0.425f, 0.048f, hue_rad, 255);
-            c.header_bottom_rule = oklch_to_srgb(0.385f, 0.036f, hue_rad, 255);
-            c.frame_border = oklch_to_srgb(is_floating ? 0.57f : 0.51f, 0.064f, hue_rad, 255);
-            c.tab_strip_bg = oklch_to_srgb(0.225f, 0.016f, hue_rad, 255);
+            c.header_bg = oklch_to_srgb(0.268f, 0.022f, h_act, 255);
+            c.header_top_accent = oklch_to_srgb(0.460f, 0.052f, h_act, 255);
+            c.header_bottom_rule = oklch_to_srgb(0.340f, 0.024f, h_act, 255);
+            c.frame_border = oklch_to_srgb(is_floating ? 0.54f : 0.45f, 0.048f, h_act, 255);
+            c.tab_strip_bg = oklch_to_srgb(0.195f, 0.012f, h_act, 255);
             c.tab_active_bg = c.header_bg;
-            c.tab_inactive_bg = oklch_to_srgb(0.250f, 0.015f, hue_rad, 255);
-            c.tab_active_fg = oklch_to_srgb(0.93f, 0.012f, hue_rad, 255);
-            c.tab_inactive_fg = oklch_to_srgb(0.68f, 0.014f, hue_rad, 255);
-            c.tab_top_edge = oklch_to_srgb(0.58f, 0.072f, hue_rad, 255);
-            c.tab_sep = oklch_to_srgb(0.32f, 0.022f, hue_rad, 255);
+            c.tab_inactive_bg = oklch_to_srgb(0.220f, 0.012f, h_act, 255);
+            c.tab_active_fg = t->text;
+            c.tab_inactive_fg = t->text_muted;
+            c.tab_top_edge = oklch_to_srgb(0.54f, 0.062f, h_act, 255);
+            c.tab_sep = oklch_to_srgb(0.300f, 0.018f, h_act, 255);
+            c.frame_pad = 1;
             c.accent_height = 1;
         } else {
-            c.header_bg = oklch_to_srgb(0.248f, 0.011f, tm_deg_to_rad(250.0f), 255);
+            c.header_bg = t->chrome_bg;
             c.header_top_accent = (DrawColor){0, 0, 0, 0};
-            c.header_bottom_rule = oklch_to_srgb(0.300f, 0.012f, tm_deg_to_rad(250.0f), 255);
-            c.frame_border = oklch_to_srgb(is_floating ? 0.40f : 0.32f, 0.014f, tm_deg_to_rad(250.0f), 255);
-            c.tab_strip_bg = oklch_to_srgb(0.212f, 0.010f, tm_deg_to_rad(250.0f), 255);
+            c.header_bottom_rule = t->seam;
+            c.frame_border = is_floating ? t->popup_border : (DrawColor){0, 0, 0, 0};
+            c.tab_strip_bg = t->sunken_bg;
             c.tab_active_bg = c.header_bg;
-            c.tab_inactive_bg = oklch_to_srgb(0.225f, 0.010f, tm_deg_to_rad(250.0f), 255);
-            c.tab_active_fg = oklch_to_srgb(0.82f, 0.008f, tm_deg_to_rad(250.0f), 255);
-            c.tab_inactive_fg = oklch_to_srgb(0.60f, 0.010f, tm_deg_to_rad(250.0f), 255);
-            c.tab_top_edge = oklch_to_srgb(0.38f, 0.014f, tm_deg_to_rad(250.0f), 255);
-            c.tab_sep = oklch_to_srgb(0.28f, 0.012f, tm_deg_to_rad(250.0f), 255);
+            c.tab_inactive_bg = t->panel_bg;
+            c.tab_active_fg = t->text;
+            c.tab_inactive_fg = t->text_muted;
+            c.tab_top_edge = t->border;
+            c.tab_sep = t->seam;
+            c.frame_pad = is_floating ? 1 : 0;
             c.accent_height = 0;
         }
-        c.frame_pad = 1;
         return c;
     }
 
-    /* PANEL_CHROME_ESSENCE_FRAME: flat tonal elevation, zero colored bars, crisp neutral hairline. */
+    /* PANEL_CHROME_ESSENCE_FRAME: Minimal hairline — inactive headers flush with panel_bg,
+     * zero color noise, crisp 2px neutral focus edge on active pane. */
     if (is_active) {
-        c.header_bg = (DrawColor){35, 39, 47, 255};
-        c.header_top_accent = (DrawColor){0, 0, 0, 0};
-        c.header_bottom_rule = (DrawColor){54, 60, 72, 255};
-        c.frame_border = is_floating ? (DrawColor){120, 132, 152, 255} : (DrawColor){96, 108, 128, 255};
-        c.tab_strip_bg = (DrawColor){22, 25, 31, 255};
+        c.header_bg = oklch_to_srgb(0.250f, 0.011f, h_cool, 255);
+        c.header_top_accent = oklch_to_srgb(0.60f, 0.016f, h_cool, 255);
+        c.header_bottom_rule = t->border;
+        c.frame_border = is_floating ? t->border_hot : (DrawColor){0, 0, 0, 0};
+        c.tab_strip_bg = t->sunken_bg;
         c.tab_active_bg = c.header_bg;
-        c.tab_inactive_bg = (DrawColor){26, 29, 36, 255};
-        c.tab_active_fg = (DrawColor){242, 246, 252, 255};
-        c.tab_inactive_fg = (DrawColor){146, 154, 168, 255};
-        c.tab_top_edge = (DrawColor){132, 144, 164, 255};
-        c.tab_sep = (DrawColor){46, 52, 62, 255};
+        c.tab_inactive_bg = t->panel_bg;
+        c.tab_active_fg = t->text;
+        c.tab_inactive_fg = t->text_muted;
+        c.tab_top_edge = oklch_to_srgb(0.64f, 0.016f, h_cool, 255);
+        c.tab_sep = t->seam;
+        c.accent_height = 2;
     } else {
-        c.header_bg = (DrawColor){23, 26, 32, 255};
+        c.header_bg = t->panel_bg;
         c.header_top_accent = (DrawColor){0, 0, 0, 0};
-        c.header_bottom_rule = (DrawColor){38, 43, 52, 255};
-        c.frame_border = is_floating ? (DrawColor){64, 72, 86, 255} : (DrawColor){44, 50, 60, 255};
-        c.tab_strip_bg = (DrawColor){19, 22, 27, 255};
+        c.header_bottom_rule = t->seam;
+        c.frame_border = is_floating ? t->border : (DrawColor){0, 0, 0, 0};
+        c.tab_strip_bg = t->sunken_bg;
         c.tab_active_bg = c.header_bg;
-        c.tab_inactive_bg = (DrawColor){21, 24, 30, 255};
-        c.tab_active_fg = (DrawColor){196, 202, 214, 255};
-        c.tab_inactive_fg = (DrawColor){126, 134, 148, 255};
-        c.tab_top_edge = (DrawColor){56, 63, 76, 255};
-        c.tab_sep = (DrawColor){36, 41, 50, 255};
+        c.tab_inactive_bg = t->sunken_bg;
+        c.tab_active_fg = t->text_muted;
+        c.tab_inactive_fg = t->text_dim;
+        c.tab_top_edge = t->seam;
+        c.tab_sep = t->seam;
+        c.accent_height = 0;
     }
-    c.frame_pad = 1;
-    c.accent_height = 0;
+    c.frame_pad = is_floating ? 1 : 0;
     return c;
 }
 

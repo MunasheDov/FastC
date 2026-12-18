@@ -34,9 +34,9 @@ static const char *const OPT_COLOR_KEYS[COLOR_MODE_COUNT] = {
 };
 
 static const char *const OPT_PANEL_CHROME_LABELS[PANEL_CHROME_COUNT] = {
-    "Classic",
-    "Oklab tint",
-    "Essence frame",
+    "Tonal lift",
+    "Oklab wrapper",
+    "Minimal hairline",
 };
 
 static const char *const OPT_PANEL_CHROME_KEYS[PANEL_CHROME_COUNT] = {

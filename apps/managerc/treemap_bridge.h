@@ -14,6 +14,9 @@ typedef struct {
     u64 last_opt_hash;
     i32 has_deferred;
     TreemapAction deferred;
+    char active_readout[256];
+    char active_git_badge[96];
+    i32 active_hover_valid;
 } TreemapBridgeState;
 
 static TreemapBridgeState g_tm_bridge;
@@ -199,6 +202,9 @@ static void tm_bridge_begin_frame(App *app, AppState *st, i32 primary_tm,
                                   i32 palette_preview_active, i32 pal_metric, i32 pal_color,
                                   i32 outer_ov_open) {
     g_tm_bridge.has_deferred = 0;
+    g_tm_bridge.active_readout[0] = '\0';
+    g_tm_bridge.active_git_badge[0] = '\0';
+    g_tm_bridge.active_hover_valid = 0;
     if (!app || !app->host || !app->host->plugin_call) return;
     if (view_kind_treemap() < 0) return;
 
@@ -270,6 +276,13 @@ static void tm_bridge_consume_pane(App *app, AppState *st, const ProjectAPI *api
         st->pane_hide_binaries[p] = ps.hide_binaries;
         st->hidden_count = Clamp(0, ps.hidden_count, TM_HIDDEN_MAX);
         for (i32 i = 0; i < st->hidden_count; ++i) st->hidden_nodes[i] = ps.hidden_nodes[i];
+        if (ps.hover_node >= 0 || (!g_tm_bridge.active_hover_valid && (p == st->active_pane || is_primary || !g_tm_bridge.active_readout[0]))) {
+            if (ps.readout[0]) cstr_fmt(g_tm_bridge.active_readout, sizeof(g_tm_bridge.active_readout), "%s", ps.readout);
+            if (ps.hover_node >= 0) g_tm_bridge.active_hover_valid = 1;
+        }
+        if (ps.git_badge[0] && (is_primary || !g_tm_bridge.active_git_badge[0])) {
+            cstr_fmt(g_tm_bridge.active_git_badge, sizeof(g_tm_bridge.active_git_badge), "%s", ps.git_badge);
+        }
         if (is_primary) {
             st->metric = ps.metric;
             st->preview_metric = ps.preview_metric;
@@ -288,6 +301,9 @@ static void tm_bridge_apply_deferred(App *app, AppState *st, const ProjectAPI *a
     if (!g_tm_bridge.has_deferred) return;
     TreemapAction act = g_tm_bridge.deferred;
     g_tm_bridge.has_deferred = 0;
+    g_tm_bridge.active_readout[0] = '\0';
+    g_tm_bridge.active_git_badge[0] = '\0';
+    g_tm_bridge.active_hover_valid = 0;
 
     if (act.kind == TM_ACTION_ENTER_FILE) {
         nav_enter_file_from_treemap(app, st, api, act.pane_index, act.node_index,

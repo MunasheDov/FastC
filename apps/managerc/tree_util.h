@@ -83,6 +83,8 @@ typedef struct {
     i32 hidden_nodes[TM_HIDDEN_MAX];
     i32 needs_redraw;
     i32 sim_active;
+    char readout[256];
+    char git_badge[96];
 } TreemapPaneStatus;
 
 typedef struct {
