@@ -25,6 +25,8 @@ Notes:
 | `step <N> [dt_ms]` | Run `N` deterministic frames (default `16.67` ms). On crash, returns `ERR runtime_crash` with full symbolized report (subsequent `step` while dead returns a 1-line `ERR guest_dead`). |
 | `dump layout widgets` | Print interactive widget keys, exact hitboxes (`x y w h`), centers (`cx cy`), and labels. Prefer this over `dump layout text` for clicking. |
 | `dump layout text` | Print rendered text labels with `x y` pixel coords. |
+| `dump layout hash` | Print deterministic 64-bit FNV-1a hash of the live `DrawStream` (for stale-frame / visual-effect checks). |
+| `audit layout` | Check duplicate sibling keys, out-of-viewport widgets/text, and unoccluded overlapping text labels. |
 | `input click-widget <key\|label>` | Resolve a live interactive widget's current center by key or label and queue a left click (immune to layout shifts; fires on next `step 1`). |
 | `input click <x> <y>` | Queue left mouse click at explicit pixel coords (fires on next `step 1`). |
 | `input key <name>` | Queue key tap (`a-z`, `0-9`, `enter`, `esc`, `tab`, `space`, `left`/`right`/`up`/`down`, `ctrl`, `shift`). |
@@ -34,7 +36,8 @@ Notes:
 | `diff state` | Show fields changed between the last two committed ticks. |
 | `reload` | Recompile `app.c`/`app_state.h` and migrate state (or respawn & replay if Guest crashed). |
 | `guest_restart` | Respawn Guest from latest snapshot and replay recorded inputs. |
-| `status` | Liveness, `gen`, `committed_tick`, `overlay`, `hint=fault`. |
+| `status` | Liveness, `gen`, `committed_tick`, `overlay`, `host_outdated`, `hint=fault`. |
+| `host_restart` | State-preserving `execv` restart of `bin/fastc` (preserves `AppState`, settings, and undo history). |
 | `host_stop` | Graceful shutdown. |
 | `help` / `help <cmd>` | Discover any other command (`timeline`, `probe`, `warnings`, `project`). |
 
@@ -53,7 +56,8 @@ Notes:
 - **No recursion:** Recursion is banned; always write tree/graph/layout traversals iteratively with explicit bounded stacks and limits.
 - `ui_clicked` fires on press. Use `undo_push(app, ptr, size)` before mutating `AppState`.
 - `make test-modules` tests `apps/demo` across two generations with a fixed click at `(50, 70)` on `+ Increment` (keep the `+ Increment` button covering `(50, 70)`).
-- Full test suite: `make test-ui test-treemap test-render test-recovery test-project test-modules`.
+- Headless verification gates: `make gate` (checks `audit layout`, frame-1 visual-effect `dump layout hash`, Spall latency budgets via `bin/prof_dump --budget`, async `clang` errors, and `redirects`/`.managerc_contracts`).
+- Full test suite: `make test-ui test-treemap test-decisions test-render test-prof test-recovery test-project test-plugins test-modules gate export`.
 - Deeper docs (only if needed): `docs/WORKFLOW.md`, `docs/RECOVERY_CONTRACT.md`, `include/fastc.h`.
 
 ## 6. UI & data display style

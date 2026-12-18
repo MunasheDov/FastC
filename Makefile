@@ -1,4 +1,4 @@
-.PHONY: all fastc prof-dump test-prof run-demo run-tetris export wasm clean
+.PHONY: all fastc prof-dump test-prof gate run-demo run-tetris export wasm clean
 
 CC    = clang
 CLANG ?= clang
@@ -101,6 +101,9 @@ test-decisions:
 	@mkdir -p build
 	$(CC) -O0 -Wall -Wextra $(HOST_INC) tests/decisions_test.c host/decisions.c host/prof.c -lpthread -o build/decisions-test
 	./build/decisions-test .
+
+gate: fastc prof-dump
+	python3 scripts/verify_gates.py
 
 run-demo: fastc
 	./bin/fastc --app apps/demo
