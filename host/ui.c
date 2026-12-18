@@ -2,6 +2,7 @@
  * lifetime handles) emitting directly into FastC's pointer-free DrawStream. */
 #define DRAW_STREAM_OPS
 #include "fastc.h"
+#include "guest_ipc.h"
 #include "os.h"
 
 extern void fastc_prof_begin(const char *name) __attribute__((weak));
@@ -107,6 +108,11 @@ struct UIStorage {
     i32 dropdown_sep_before;
     char dropdown_sep_label[32];
     char dropdown_active_sep_label[32];
+    char pending_dropdown_path[256];
+    i32 pending_dropdown_kbd;
+    int pending_dropdown_scroll;
+    mu_Rect pending_dropdown_rect;
+    char pending_focus_path[256];
     int screen_w, screen_h;
 };
 
@@ -266,6 +272,103 @@ static void copy_short(char *dst, usize cap, const char *src) {
     s8_copy_z(s8_from_cstr(src), dst, cap);
 }
 
+static void build_node_key_path(const UITree *tree, int idx, char out[256]) {
+    out[0] = '\0';
+    if (!tree || idx <= 0 || idx >= tree->count) return;
+    int chain[UI_MAX_SCOPES + 2];
+    int depth = 0;
+    int cur = idx;
+    while (cur > 0 && cur < tree->count && depth < UI_MAX_SCOPES + 2) {
+        chain[depth++] = cur;
+        int p = tree->nodes[cur].parent;
+        if (p < 0 || p >= cur) break;
+        cur = p;
+    }
+    StrBuf sb = sb_from_buf(out, 256);
+    for (int i = depth - 1; i >= 0; --i) {
+        int ni = chain[i];
+        const UINode *n = &tree->nodes[ni];
+        if (i != depth - 1) sb_char(&sb, '/');
+        if (n->name[0]) {
+            sb_cstr(&sb, n->name);
+        } else {
+            int ord = 0;
+            int parent_idx = n->parent;
+            if (parent_idx >= 0 && parent_idx < tree->count) {
+                for (int s = tree->nodes[parent_idx].first_child; s && s != ni; s = tree->nodes[s].next_sibling) {
+                    if (tree->nodes[s].kind == n->kind && !tree->nodes[s].name[0]) ord++;
+                }
+            }
+            sb_fmt(&sb, "#%u:%d", (unsigned)n->kind, ord);
+        }
+    }
+}
+
+void fastc_ui_state_save(const App *a, UIStateSnapshot *out) {
+    if (!out) return;
+    MemoryZero(out, sizeof(*out));
+    out->dropdown_kbd = -1;
+    if (!a || !a->ui) return;
+    const UIStorage *u = a->ui;
+    const UITree *t = &u->trees[u->cur];
+    if (t->count <= 1) t = &u->trees[u->cur ^ 1];
+
+    if (u->dropdown_open != 0) {
+        for (int i = 1; i < t->count; ++i) {
+            if (t->nodes[i].lifetime == u->dropdown_open) {
+                build_node_key_path(t, i, out->dropdown_path);
+                out->dropdown_kbd = u->dropdown_kbd;
+                out->dropdown_scroll = u->dropdown_scroll;
+                out->dropdown_rect[0] = t->nodes[i].rect.x;
+                out->dropdown_rect[1] = t->nodes[i].rect.y;
+                out->dropdown_rect[2] = t->nodes[i].rect.w;
+                out->dropdown_rect[3] = t->nodes[i].rect.h;
+                break;
+            }
+        }
+    } else if (u->pending_dropdown_path[0]) {
+        copy_short(out->dropdown_path, sizeof(out->dropdown_path), u->pending_dropdown_path);
+        out->dropdown_kbd = u->pending_dropdown_kbd;
+        out->dropdown_scroll = u->pending_dropdown_scroll;
+        out->dropdown_rect[0] = u->pending_dropdown_rect.x;
+        out->dropdown_rect[1] = u->pending_dropdown_rect.y;
+        out->dropdown_rect[2] = u->pending_dropdown_rect.w;
+        out->dropdown_rect[3] = u->pending_dropdown_rect.h;
+    }
+
+    if (u->focus != 0) {
+        for (int i = 1; i < t->count; ++i) {
+            if (t->nodes[i].lifetime == u->focus) {
+                build_node_key_path(t, i, out->focus_path);
+                break;
+            }
+        }
+    } else if (u->pending_focus_path[0]) {
+        copy_short(out->focus_path, sizeof(out->focus_path), u->pending_focus_path);
+    }
+}
+
+void fastc_ui_state_restore(App *a, const UIStateSnapshot *in) {
+    if (!a || !a->ui) return;
+    UIStorage *u = a->ui;
+    u->pending_dropdown_path[0] = '\0';
+    u->pending_dropdown_kbd = -1;
+    u->pending_dropdown_scroll = 0;
+    u->pending_dropdown_rect = mu_rect(0, 0, 0, 0);
+    u->pending_focus_path[0] = '\0';
+    if (!in) return;
+    if (in->dropdown_path[0]) {
+        copy_short(u->pending_dropdown_path, sizeof(u->pending_dropdown_path), in->dropdown_path);
+        u->pending_dropdown_kbd = in->dropdown_kbd;
+        u->pending_dropdown_scroll = Max(0, in->dropdown_scroll);
+        u->pending_dropdown_rect = mu_rect(in->dropdown_rect[0], in->dropdown_rect[1],
+                                           in->dropdown_rect[2], in->dropdown_rect[3]);
+    }
+    if (in->focus_path[0]) {
+        copy_short(u->pending_focus_path, sizeof(u->pending_focus_path), in->focus_path);
+    }
+}
+
 /* Simultaneous walk: match against unclaimed prior siblings of the same kind
  * and local key starting from the parent's cursor (wrapping once). On miss,
  * leave the cursor untouched and mint a fresh monotonic lifetime ID. */
@@ -320,6 +423,25 @@ static UINode *build(App *app, UIKind kind, const char *key, int row, int intera
         }
     }
     if (n->prev_match < 0) n->lifetime = ++u->next_lifetime;
+
+    if (u->pending_dropdown_path[0] && kind == UI_KIND_DROPDOWN) {
+        char path[256];
+        build_node_key_path(cur, index, path);
+        if (s8_eq(s8_from_cstr(path), s8_from_cstr(u->pending_dropdown_path))) {
+            u->dropdown_open = n->lifetime;
+            u->dropdown_kbd = u->pending_dropdown_kbd;
+            u->dropdown_scroll = u->pending_dropdown_scroll;
+            u->pending_dropdown_path[0] = '\0';
+        }
+    }
+    if (u->pending_focus_path[0] && interactive) {
+        char path[256];
+        build_node_key_path(cur, index, path);
+        if (s8_eq(s8_from_cstr(path), s8_from_cstr(u->pending_focus_path))) {
+            u->focus = n->lifetime;
+            u->pending_focus_path[0] = '\0';
+        }
+    }
 
     n->w.width = row >= 0 ? ui_children_size() : ui_text_size();
     n->w.height = row >= 0 ? ui_children_size() : ui_text_size();
@@ -645,7 +767,9 @@ UIWidget *ui_dropdown(App *a, const char *key, i32 *value, i32 *preview,
 
     if (is_open) {
         mu_Rect tr = (n->prev_match >= 0) ? prev_tree(u)->nodes[n->prev_match].rect
-                                          : mu_rect(10, 40, 150, 26);
+                                          : ((u->pending_dropdown_rect.w > 0 && u->pending_dropdown_rect.h > 0)
+                                                 ? u->pending_dropdown_rect
+                                                 : mu_rect(10, 40, 150, 26));
         int row_h = Max(24, (int)a->text.size + 10);
         int row_step = row_h + 1;
         f32 max_tw = 0;
@@ -1032,15 +1156,18 @@ void fastc_reset_ui(App *a) {
 }
 
 /* Drop previous-frame UITree pointers (e.g. tooltip literals from a reloaded/unloaded
- * aux plugin module) without wiping the app's undo history. */
+ * aux plugin module) without wiping the app's undo history or open dropdown/focus state. */
 void fastc_invalidate_ui_cache(App *a) {
     if (!a || !a->ui) return;
+    UIStateSnapshot saved;
+    fastc_ui_state_save(a, &saved);
     UIStorage *u = a->ui;
     u->trees[0].count = u->trees[0].paint_count = 0;
     u->trees[1].count = u->trees[1].paint_count = 0;
     u->valid_previous = 0;
     u->hover = 0;
     u->active = 0;
+    u->focus = 0;
     u->tooltip_hover = 0;
     u->tooltip_target = 0;
     u->tooltip_visible = 0;
@@ -1051,6 +1178,7 @@ void fastc_invalidate_ui_cache(App *a) {
     u->dropdown_scroll = 0;
     u->dropdown_was_open = 0;
     u->pointer_in_floating = 0;
+    fastc_ui_state_restore(a, &saved);
 }
 
 void fastc_shutdown(App *a) {
@@ -1076,7 +1204,7 @@ void fastc_begin(App *a, FrameInput *in, Arena *arena) {
     u->hover = 0;
     u->tooltip_hover = 0;
     u->pointer_in_floating = 0;
-    u->dropdown_was_open = (u->dropdown_open != 0);
+    u->dropdown_was_open = (u->dropdown_open != 0 || u->pending_dropdown_path[0] != '\0');
     u->explicit_tooltip[0] = '\0';
     if (!u->valid_previous) u->active = 0;
     if (u->valid_previous) {
@@ -1414,6 +1542,11 @@ FrameOutput fastc_end(App *a) {
     if (u->undo.owner && u->undo.owner != (u->undo.slider ? u->active : u->focus)) undo_commit(a);
     if (!u->undo.owner && !mouse_button_is_held(&a->input, MOUSE_BUTTON_LEFT)) undo_commit(a);
 
+    u->pending_dropdown_path[0] = '\0';
+    u->pending_dropdown_kbd = -1;
+    u->pending_dropdown_scroll = 0;
+    u->pending_dropdown_rect = mu_rect(0, 0, 0, 0);
+    u->pending_focus_path[0] = '\0';
     u->in_frame = 0;
     u->screen_w = a->input.screen_w;
     u->screen_h = a->input.screen_h;

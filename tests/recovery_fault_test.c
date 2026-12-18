@@ -217,6 +217,40 @@ int main(void) {
     for (usize i = sizeof(GuestSnapshotHeader); i < snap_len; i++) bad[i] = 0xFF;
     expect_restore_err(sv[0], bad, snap_len, "ERR state_restore_failed");
 
+    /* v2 envelope checks: aux_plugin_count / aux_section_len / app_state_len mismatches must fail closed. */
+    MemoryCopy(bad, snap, snap_len);
+    hbad = hdr;
+    hbad.app_state_len += 4u;
+    MemoryCopy(bad, &hbad, sizeof(hbad));
+    expect_restore_err(sv[0], bad, snap_len, "ERR invalid_snapshot");
+
+    MemoryCopy(bad, snap, snap_len);
+    hbad = hdr;
+    hbad.aux_plugin_count = 1u;
+    hbad.aux_section_len = 0u;
+    MemoryCopy(bad, &hbad, sizeof(hbad));
+    expect_restore_err(sv[0], bad, snap_len, "ERR invalid_snapshot");
+
+    /* Appending a corrupt aux plugin entry after valid primary AppState must reject atomically. */
+    {
+        AuxPluginStateEntryHeader fake_aux;
+        MemoryZero(&fake_aux, sizeof(fake_aux));
+        cstr_fmt(fake_aux.name, sizeof(fake_aux.name), "bogus_plugin");
+        fake_aux.data_len = 8u;
+        u32 aux_total = (u32)sizeof(fake_aux) + 8u;
+        unsigned char *bad_aux = os_mem_alloc(snap_len + aux_total);
+        assert(bad_aux);
+        MemoryCopy(bad_aux, snap, snap_len);
+        hbad = hdr;
+        hbad.aux_plugin_count = 1u;
+        hbad.aux_section_len = aux_total;
+        MemoryCopy(bad_aux, &hbad, sizeof(hbad));
+        MemoryCopy(bad_aux + snap_len, &fake_aux, sizeof(fake_aux));
+        for (usize k = 0; k < 8u; ++k) bad_aux[snap_len + sizeof(fake_aux) + k] = 0xFF;
+        expect_restore_err(sv[0], bad_aux, snap_len + aux_total, "ERR state_restore_failed");
+        os_mem_free(bad_aux);
+    }
+
     /* Live Guest state must remain intact after rejected restores. */
     const char *dump_cmd = "dump state";
     assert(send_msg(sv[0], GMSG_GENERIC, dump_cmd, (u32)(usize)cstr_len(dump_cmd)) == 0);

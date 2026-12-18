@@ -1332,7 +1332,10 @@ int jit_activate_module(int fd, const char *schema, int initial, char *err, usiz
     g_rt.state_schema = copy;
     if (initial) next.init(state, &g_rt.draw_stream, &g_rt.host_api);
     else {
+        UIStateSnapshot saved_ui;
+        fastc_ui_state_save(&g_rt.app, &saved_ui);
         next.reloaded(state, &g_rt.draw_stream, &g_rt.host_api);
+        fastc_ui_state_restore(&g_rt.app, &saved_ui);
         if (next.on_reload) {
             next.on_reload(&g_rt.app, state);
             jit_settings_commit();
@@ -1543,7 +1546,10 @@ int jit_reload_app(int force, int *out_cached, int *out_crashed, int *out_repro_
     void *volatile test_state = NULL;
     int crashed = 0, repro_fixed = 0;
     if (sl && tcc_setjmp(sl->state, g_tcc_jmp, NULL) == 0) {
+        UIStateSnapshot saved_ui;
+        fastc_ui_state_save(&g_rt.app, &saved_ui);
         g_rt.procs.reloaded(g_rt.app_state, &g_rt.draw_stream, &g_rt.host_api);
+        fastc_ui_state_restore(&g_rt.app, &saved_ui);
         if (g_rt.procs.on_reload) {
             g_rt.procs.on_reload(&g_rt.app, g_rt.app_state);
             jit_settings_commit();

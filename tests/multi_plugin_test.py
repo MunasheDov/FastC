@@ -352,7 +352,258 @@ def run_test():
             stderr = proc.stderr.read()
             assert proc.returncode == 0, stderr
 
+    run_plugin_ui_restore_and_isolation_test()
     print('Multi-plugin manifest runtime: PASS')
+
+
+def _start_fastc(app_dir, extra_env=None, extra_args=None):
+    env = dict(os.environ)
+    env['FASTC_NO_PROF'] = '1'
+    if extra_env:
+        env.update(extra_env)
+    args = [str(BIN), '--app', str(app_dir), '--headless', '--no-watch', '--stdio']
+    if extra_args:
+        args.extend(extra_args)
+    return subprocess.Popen(
+        args,
+        cwd=str(ROOT),
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        bufsize=1,
+        env=env,
+    )
+
+
+def _send_cmd(proc, line):
+    proc.stdin.write(line + '\n')
+    proc.stdin.flush()
+    out = []
+    while True:
+        ln = proc.stdout.readline()
+        if not ln:
+            raise AssertionError(f'EOF waiting for {line!r}; got={out}')
+        if ln == 'END\n':
+            break
+        out.append(ln)
+    return ''.join(out)
+
+
+def _stop_fastc(proc):
+    try:
+        proc.stdin.write('host_stop\n')
+        proc.stdin.flush()
+    except Exception:
+        pass
+    try:
+        proc.stdin.close()
+    except Exception:
+        pass
+    try:
+        proc.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait()
+    stderr = proc.stderr.read()
+    assert proc.returncode == 0, stderr
+
+
+def run_plugin_ui_restore_and_isolation_test():
+    """Verify plugin UI state (selected dropdown values + open dropdown menus)
+    survives plugin reload, primary reload, guest_restart, and host_restart,
+    and that two apps reusing the same plugin maintain isolated per-app state."""
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp_path = Path(tmp)
+        shared_dir = tmp_path / 'shared_panel'
+        app_a_dir = tmp_path / 'app_a'
+        app_b_dir = tmp_path / 'app_b'
+        shared_dir.mkdir(parents=True)
+        (app_a_dir / 'plugins').mkdir(parents=True)
+        (app_b_dir / 'plugins').mkdir(parents=True)
+
+        # Shared reusable UI plugin with two live-preview dropdowns.
+        (shared_dir / 'app_state.h').write_text(
+            'typedef struct {\n'
+            '    i32 mode;\n'
+            '    i32 level;\n'
+            '    i32 preview_mode;\n'
+            '    i32 preview_level;\n'
+            '} AppState;\n'
+        )
+        (shared_dir / 'app.c').write_text(
+            '#include "fastc.h"\n'
+            '#include "app_state.h"\n'
+            'static const char *const MODES[3] = { "Alpha", "Beta", "Gamma" };\n'
+            'static const char *const LEVELS[2] = { "Low", "High" };\n'
+            'void plugin_setup(AppState *st, const HostAPI *host) {\n'
+            '    (void)host;\n'
+            '    st->mode = 0;\n'
+            '    st->level = 0;\n'
+            '    st->preview_mode = 0;\n'
+            '    st->preview_level = 0;\n'
+            '}\n'
+            'void plugin_draw_pane(AppState *st, App *app, i32 x, i32 y, i32 w, i32 h, i32 hovered, i32 locked) {\n'
+            '    (void)x; (void)y; (void)w; (void)h; (void)hovered; (void)locked;\n'
+            '    UIWidget *root = ui_column(app, "sp_root");\n'
+            '    root->width = ui_fill(); root->height = ui_fill(); root->gap = 8;\n'
+            '    ui_begin(app, root);\n'
+            '    i32 live_m = Clamp(0, st->mode, 2);\n'
+            '    UIWidget *mdd = ui_dropdown(app, "sp_mode", &st->mode, &live_m, MODES, 3);\n'
+            '    mdd->width = ui_px(140); mdd->height = ui_px(26);\n'
+            '    st->preview_mode = live_m;\n'
+            '    i32 live_l = Clamp(0, st->level, 1);\n'
+            '    UIWidget *ldd = ui_dropdown(app, "sp_level", &st->level, &live_l, LEVELS, 2);\n'
+            '    ldd->width = ui_px(140); ldd->height = ui_px(26);\n'
+            '    st->preview_level = live_l;\n'
+            '    ui_label(app, "sp_summary", "Mode=%s Level=%s", MODES[Clamp(0, st->mode, 2)], LEVELS[Clamp(0, st->level, 1)]);\n'
+            '    ui_end(app);\n'
+            '}\n'
+        )
+
+        # Both apps link to the exact same shared plugin directory.
+        os.symlink(shared_dir, app_a_dir / 'plugins' / 'shared_panel')
+        os.symlink(shared_dir, app_b_dir / 'plugins' / 'shared_panel')
+
+        for app_dir, title in ((app_a_dir, 'App A'), (app_b_dir, 'App B')):
+            (app_dir / 'plugins.conf').write_text('plugin shared_panel plugins/shared_panel\n')
+            (app_dir / 'app_state.h').write_text(
+                'typedef struct {\n'
+                '    i32 app_mode;\n'
+                '    i32 app_level;\n'
+                '} AppState;\n'
+            )
+            (app_dir / 'app.c').write_text(
+                '#include "fastc.h"\n'
+                '#include "app_state.h"\n'
+                'typedef struct { i32 mode; i32 level; i32 preview_mode; i32 preview_level; } PanelSnap;\n'
+                f'void setup(App *app, AppState *st) {{ (void)st; app->window.title = "{title}"; app->window.event_driven = 1; }}\n'
+                'void draw(App *app, AppState *st) {\n'
+                '    const HostAPI *h = app->host;\n'
+                '    UIWidget *root = ui_column(app, "app_root");\n'
+                '    root->width = ui_fill(); root->height = ui_fill();\n'
+                '    ui_begin(app, root);\n'
+                '    if (h && h->plugin_draw_pane) h->plugin_draw_pane("shared_panel", app, 10, 10, 300, 200, 1, 0);\n'
+                '    ui_end(app);\n'
+                '    PanelSnap ps = {0}; u64 psz = 0;\n'
+                '    if (h && h->plugin_state_copy && h->plugin_state_copy("shared_panel", &ps, sizeof(ps), &psz)) {\n'
+                '        st->app_mode = ps.mode;\n'
+                '        st->app_level = ps.level;\n'
+                '    }\n'
+                '}\n'
+            )
+
+        # 1. App A: select Mode=Gamma (2), Level=High (1), then leave sp_mode dropdown OPEN.
+        proc_a = _start_fastc(app_a_dir)
+        try:
+            _send_cmd(proc_a, 'step 2')
+            assert 'Mode=Alpha Level=Low' in _send_cmd(proc_a, 'dump layout text')
+
+            # Pick Gamma in sp_mode.
+            assert _send_cmd(proc_a, 'input click-widget sp_mode').startswith('OK')
+            _send_cmd(proc_a, 'step 1')
+            assert _send_cmd(proc_a, 'input click-widget sp_mode:Gamma').startswith('OK')
+            _send_cmd(proc_a, 'step 1')
+
+            # Pick High in sp_level.
+            assert _send_cmd(proc_a, 'input click-widget sp_level').startswith('OK')
+            _send_cmd(proc_a, 'step 1')
+            assert _send_cmd(proc_a, 'input click-widget sp_level:High').startswith('OK')
+            _send_cmd(proc_a, 'step 1')
+            assert 'Mode=Gamma Level=High' in _send_cmd(proc_a, 'dump layout text')
+
+            # Re-open sp_mode dropdown and leave it open with keyboard highlight on option 1 (Beta).
+            assert _send_cmd(proc_a, 'input click-widget sp_mode').startswith('OK')
+            _send_cmd(proc_a, 'step 1')
+            assert 'WIDGET "sp_mode:Beta"' in _send_cmd(proc_a, 'dump layout widgets')
+
+            # 1a. Auxiliary plugin hot-reload must keep selected values AND keep sp_mode open!
+            rel_p = _send_cmd(proc_a, 'reload plugin shared_panel')
+            assert 'OK plugin=shared_panel slot=1 gen=2 state_migrated=1' in rel_p, rel_p
+            _send_cmd(proc_a, 'step 1')
+            assert 'Mode=Gamma Level=High' in _send_cmd(proc_a, 'dump layout text')
+            assert 'WIDGET "sp_mode:Beta"' in _send_cmd(proc_a, 'dump layout widgets')
+
+            # 1b. Primary app hot-reload must keep plugin state AND keep sp_mode open!
+            rel_app = _send_cmd(proc_a, 'reload force')
+            assert 'OK gen=2' in rel_app, rel_app
+            _send_cmd(proc_a, 'step 1')
+            assert 'Mode=Gamma Level=High' in _send_cmd(proc_a, 'dump layout text')
+            assert 'WIDGET "sp_mode:Beta"' in _send_cmd(proc_a, 'dump layout widgets')
+
+            # 1c. Guest restart (full snapshot restore + replay) must preserve plugin state AND open dropdown!
+            gr = _send_cmd(proc_a, 'guest_restart')
+            assert 'OK guest_restarted' in gr, gr
+            _send_cmd(proc_a, 'step 1')
+            assert 'Mode=Gamma Level=High' in _send_cmd(proc_a, 'dump layout text')
+            assert 'WIDGET "sp_mode:Beta"' in _send_cmd(proc_a, 'dump layout widgets')
+
+            # 1d. Host restart (execv handoff save + restore) must preserve plugin state AND open dropdown!
+            hr = _send_cmd(proc_a, 'host_restart')
+            assert 'OK host_restarting' in hr, hr
+            # After execv, stdin/stdout stay connected to the new Host instance!
+            _send_cmd(proc_a, 'step 1')
+            txt_after_hr = _send_cmd(proc_a, 'dump layout text')
+            w_after_hr = _send_cmd(proc_a, 'dump layout widgets')
+            assert 'Mode=Gamma Level=High' in txt_after_hr, txt_after_hr
+            assert 'WIDGET "sp_mode:Beta"' in w_after_hr, w_after_hr
+        finally:
+            _stop_fastc(proc_a)
+
+        # 2. App B reusing the EXACT SAME shared_panel plugin starts clean (no pollution from App A)
+        #    and maintains its own independent state (Mode=Beta, Level=Low, sp_level open).
+        proc_b = _start_fastc(app_b_dir)
+        try:
+            _send_cmd(proc_b, 'step 2')
+            txt_b0 = _send_cmd(proc_b, 'dump layout text')
+            assert 'Mode=Alpha Level=Low' in txt_b0, txt_b0
+
+            assert _send_cmd(proc_b, 'input click-widget sp_mode').startswith('OK')
+            _send_cmd(proc_b, 'step 1')
+            assert _send_cmd(proc_b, 'input click-widget sp_mode:Beta').startswith('OK')
+            _send_cmd(proc_b, 'step 1')
+            assert _send_cmd(proc_b, 'input click-widget sp_level').startswith('OK')
+            _send_cmd(proc_b, 'step 1')
+            assert 'Mode=Beta Level=Low' in _send_cmd(proc_b, 'dump layout text')
+            assert 'WIDGET "sp_level:High"' in _send_cmd(proc_b, 'dump layout widgets')
+
+            # Host restart on App B restores App B's own state, never App A's.
+            assert 'OK host_restarting' in _send_cmd(proc_b, 'host_restart')
+            _send_cmd(proc_b, 'step 1')
+            assert 'Mode=Beta Level=Low' in _send_cmd(proc_b, 'dump layout text')
+            assert 'WIDGET "sp_level:High"' in _send_cmd(proc_b, 'dump layout widgets')
+        finally:
+            _stop_fastc(proc_b)
+
+    # 3. Real ManagerC graph plugin: dropdown choice + open dropdown survive guest_restart and host_restart.
+    proc_m = _start_fastc(ROOT / 'apps' / 'managerc')
+    try:
+        _send_cmd(proc_m, 'step 3')
+        # Open the pane view dropdown and select Graph.
+        assert _send_cmd(proc_m, 'input click-widget p0_view').startswith('OK')
+        _send_cmd(proc_m, 'step 1')
+        assert _send_cmd(proc_m, 'input click-widget p0_view:Graph').startswith('OK')
+        _send_cmd(proc_m, 'step 2')
+
+        # In Graph plugin, switch style to Layered and leave gr_filter dropdown open.
+        assert _send_cmd(proc_m, 'input click-widget gr_style').startswith('OK')
+        _send_cmd(proc_m, 'step 1')
+        assert _send_cmd(proc_m, 'input click-widget gr_style:Layered').startswith('OK')
+        _send_cmd(proc_m, 'step 1')
+        assert _send_cmd(proc_m, 'input click-widget gr_filter').startswith('OK')
+        _send_cmd(proc_m, 'step 1')
+        w0 = _send_cmd(proc_m, 'dump layout widgets')
+        assert 'WIDGET "gr_style"' in w0 and 'label="Layered"' in w0, w0
+        assert 'WIDGET "gr_filter:Own code only"' in w0, w0
+
+        # Host restart ManagerC -> Graph must STILL be on Layered with gr_filter open!
+        assert 'OK host_restarting' in _send_cmd(proc_m, 'host_restart')
+        _send_cmd(proc_m, 'step 1')
+        w1 = _send_cmd(proc_m, 'dump layout widgets')
+        assert 'WIDGET "gr_style"' in w1 and 'label="Layered"' in w1, w1
+        assert 'WIDGET "gr_filter:Own code only"' in w1, w1
+    finally:
+        _stop_fastc(proc_m)
 
 
 if __name__ == '__main__':

@@ -15,6 +15,11 @@ typedef struct {
     char dir[512];
 } PluginManifestEntry;
 
+typedef struct {
+    void *states[FASTC_AUX_PLUGINS_MAX];
+    usize sizes[FASTC_AUX_PLUGINS_MAX];
+} AuxPluginStagedRestore;
+
 /* Host-side: parse optional <app_dir>/plugins.conf (lines: "plugin <name> <rel_dir>"). */
 int plugins_parse_manifest(const char *app_dir, PluginManifestEntry *out_entries, int max_entries);
 
@@ -28,6 +33,11 @@ void plugins_tick_all(const HostAPI *host);
 void plugins_shutdown_all(void);
 void plugins_format_list(StrBuf *out);
 int  plugins_find_module_address(uptr address, uptr *out_load_base);
+int  plugins_serialize_states(u8 **out_buf, u32 *out_len, u32 *out_count);
+int  plugins_stage_restore_states(const u8 *data, u32 data_len, u32 count,
+                                  AuxPluginStagedRestore *out_staged);
+void plugins_commit_restore_states(AuxPluginStagedRestore *staged, const HostAPI *host);
+void plugins_discard_restore_states(AuxPluginStagedRestore *staged);
 
 /* HostAPI callbacks exposed to primary and auxiliary plugins. */
 i32 plugins_api_count(void);

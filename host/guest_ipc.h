@@ -49,17 +49,37 @@ typedef struct {
     b32 event_driven;
 } AppSettingsSnapshot;
 
+/* Pointer-free transient UI state (open dropdown, keyboard highlight, scroll, focus),
+ * identified by stable UITree key paths so handles survive Guest/Host restarts and hot-reloads. */
+typedef struct {
+    char dropdown_path[256];
+    i32  dropdown_kbd;
+    i32  dropdown_scroll;
+    i32  dropdown_rect[4]; /* trigger rect (x, y, w, h) for frame-1 popup placement */
+    char focus_path[256];
+} UIStateSnapshot;
+
+/* Header for each serialized auxiliary plugin AppState appended after primary AppState. */
+typedef struct {
+    char name[64];
+    u32  data_len;
+    u32  reserved;
+} AuxPluginStateEntryHeader;
+
 /* Internal recovery envelope; no pointers or public App ABI changes. */
 #define GUEST_SNAPSHOT_MAGIC 0x47534e50u
-#define GUEST_SNAPSHOT_VERSION 1u
+#define GUEST_SNAPSHOT_VERSION 2u
 typedef struct {
     u32 magic;
     u32 version;
     u64 committed_tick;
     u32 has_prev_input;
-    u32 reserved;
+    u32 app_state_len;    /* exact byte length of primary AppState Marshal blob */
+    u32 aux_plugin_count; /* count of AuxPluginStateEntryHeader + blob entries */
+    u32 aux_section_len;  /* exact total byte length of the aux plugin section */
     FrameInput prev_input;
     AppSettingsSnapshot settings;
+    UIStateSnapshot ui;
 } GuestSnapshotHeader;
 
 /* FrameOutput as sent on the wire: pointers become (len,bytes) inline. */

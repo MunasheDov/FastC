@@ -120,9 +120,17 @@ int plugins_parse_manifest(const char *app_dir, PluginManifestEntry *out_entries
                 }
                 if (!duplicate) {
                     char joined[512];
-                    if (cstr_fmt(joined, sizeof joined, "%s/%s", app_dir, rel_dir) < sizeof joined) {
+                    char probe[640];
+                    if (cstr_fmt(joined, sizeof joined, "%s/%s", app_dir, rel_dir) < sizeof joined &&
+                        cstr_fmt(probe, sizeof probe, "%s/app.c", joined) < sizeof probe &&
+                        os_file_readable(probe)) {
                         cstr_fmt(out_entries[entry_count].name, sizeof out_entries[entry_count].name, "%s", name);
                         cstr_fmt(out_entries[entry_count].dir, sizeof out_entries[entry_count].dir, "%s", joined);
+                        entry_count++;
+                    } else if (cstr_fmt(probe, sizeof probe, "%s/app.c", rel_dir) < sizeof probe &&
+                               os_file_readable(probe)) {
+                        cstr_fmt(out_entries[entry_count].name, sizeof out_entries[entry_count].name, "%s", name);
+                        cstr_fmt(out_entries[entry_count].dir, sizeof out_entries[entry_count].dir, "%s", rel_dir);
                         entry_count++;
                     }
                 }
@@ -342,6 +350,166 @@ int plugins_find_module_address(uptr address, uptr *out_load_base) {
         }
     }
     return 0;
+}
+
+int plugins_serialize_states(u8 **out_buf, u32 *out_len, u32 *out_count) {
+    if (out_buf) *out_buf = NULL;
+    if (out_len) *out_len = 0;
+    if (out_count) *out_count = 0;
+    if (!out_buf || !out_len || !out_count) return 0;
+
+    u8 *buf = NULL;
+    usize used = 0;
+    usize cap = 0;
+    u32 count = 0;
+
+    for (int index = 0; index < FASTC_AUX_PLUGINS_MAX; ++index) {
+        const AuxPluginSlot *slot = &aux_slots[index];
+        if (!slot->active || !slot->state || !slot->state_schema || !slot->name[0]) continue;
+
+        MarshalHandleHeader *from = marshal_parser_from_c_code(slot->state_schema, 0, TRUE);
+        MarshalHandleHeader *to = from ? marshal_parser_from_c_code(slot->state_schema, 0, FALSE) : NULL;
+        void *cache = (from && to) ? marshal_transform_create(from, to, TRUE, FALSE) : NULL;
+        int ok = cache && marshal_transform(cache, from, to, (u8 *)slot->state, NULL);
+        if (ok) {
+            usize need = marshal_handle_write_buffer_size(to);
+            usize entry_bytes = sizeof(AuxPluginStateEntryHeader) + need;
+            if (need == 0 || need > GMSG_MAX_PAYLOAD || entry_bytes > GMSG_MAX_PAYLOAD - used) {
+                ok = 0;
+            } else {
+                if (used + entry_bytes > cap) {
+                    usize next_cap = cap ? cap * 2 : 4096;
+                    while (next_cap < used + entry_bytes) next_cap *= 2;
+                    if (next_cap > GMSG_MAX_PAYLOAD) next_cap = used + entry_bytes;
+                    u8 *nb = (u8 *)os_mem_realloc(buf, next_cap);
+                    if (!nb) {
+                        ok = 0;
+                    } else {
+                        buf = nb;
+                        cap = next_cap;
+                    }
+                }
+                if (ok) {
+                    AuxPluginStateEntryHeader hdr;
+                    MemoryZero(&hdr, sizeof(hdr));
+                    s8_copy_z(s8_from_cstr(slot->name), hdr.name, sizeof(hdr.name));
+                    hdr.data_len = (u32)need;
+                    hdr.reserved = 0;
+                    MemoryCopy(buf + used, &hdr, sizeof(hdr));
+                    marshal_handle_write_buffer(to, buf + used + sizeof(hdr));
+                    used += entry_bytes;
+                    count++;
+                }
+            }
+        }
+        if (cache) marshal_transform_destroy(cache);
+        if (from) marshal_handle_free(from);
+        if (to) marshal_handle_free(to);
+        if (!ok) {
+            os_mem_free(buf);
+            return 0;
+        }
+    }
+
+    *out_buf = buf;
+    *out_len = (u32)used;
+    *out_count = count;
+    return 1;
+}
+
+void plugins_discard_restore_states(AuxPluginStagedRestore *staged) {
+    if (!staged) return;
+    for (int index = 0; index < FASTC_AUX_PLUGINS_MAX; ++index) {
+        os_mem_free(staged->states[index]);
+        staged->states[index] = NULL;
+        staged->sizes[index] = 0;
+    }
+}
+
+int plugins_stage_restore_states(const u8 *data, u32 data_len, u32 count,
+                                 AuxPluginStagedRestore *out_staged) {
+    if (!out_staged) return 0;
+    MemoryZero(out_staged, sizeof(*out_staged));
+    if (count == 0) return data_len == 0 ? 1 : 0;
+    if (count > FASTC_AUX_PLUGINS_MAX || !data || data_len == 0) return 0;
+
+    char seen_names[FASTC_AUX_PLUGINS_MAX][64];
+    u32 seen_count = 0;
+    usize off = 0;
+
+    for (u32 i = 0; i < count; ++i) {
+        if (off + sizeof(AuxPluginStateEntryHeader) > (usize)data_len) goto fail;
+        AuxPluginStateEntryHeader hdr;
+        MemoryCopy(&hdr, data + off, sizeof(hdr));
+        off += sizeof(hdr);
+
+        if (hdr.reserved != 0 ||
+            !mem_find_byte(hdr.name, 0, sizeof(hdr.name)) ||
+            hdr.name[0] == '\0' ||
+            hdr.data_len == 0 ||
+            hdr.data_len > (u32)((usize)data_len - off)) {
+            goto fail;
+        }
+        for (u32 s = 0; s < seen_count; ++s) {
+            if (cstr_eq(seen_names[s], hdr.name)) goto fail;
+        }
+        s8_copy_z(s8_from_cstr(hdr.name), seen_names[seen_count++], sizeof(seen_names[0]));
+
+        const u8 *blob = data + off;
+        off += hdr.data_len;
+
+        MarshalHandleHeader mh;
+        if (!marshal_handle_create_static(&mh, (u8 *)blob, hdr.data_len, MARSHAL_VL_VERIFY)) {
+            goto fail;
+        }
+        usize struct_off = 0, struct_bytes = 0;
+        if (!marshal_struct_iterator(&mh, &struct_off, NULL, NULL, &struct_bytes, NULL, NULL, NULL) ||
+            struct_bytes == 0) {
+            goto fail;
+        }
+
+        AuxPluginSlot *slot = find_slot_by_name(hdr.name);
+        if (slot && slot->state && slot->state_schema &&
+            slot->slot >= 1 && slot->slot <= FASTC_AUX_PLUGINS_MAX) {
+            int idx = slot->slot - 1;
+            void *buf = os_mem_calloc(1, slot->state_size);
+            if (!buf) goto fail;
+            MarshalHandleHeader *to = marshal_parser_from_c_code(slot->state_schema, 0, TRUE);
+            void *cache = to ? marshal_transform_create(&mh, to, FALSE, TRUE) : NULL;
+            int ok = cache && marshal_transform(cache, &mh, to, NULL, (u8 *)buf);
+            if (cache) marshal_transform_destroy(cache);
+            if (to) marshal_handle_free(to);
+            if (!ok) {
+                os_mem_free(buf);
+                goto fail;
+            }
+            out_staged->states[idx] = buf;
+            out_staged->sizes[idx] = slot->state_size;
+        }
+    }
+
+    if (off != (usize)data_len) goto fail;
+    return 1;
+
+fail:
+    plugins_discard_restore_states(out_staged);
+    return 0;
+}
+
+void plugins_commit_restore_states(AuxPluginStagedRestore *staged, const HostAPI *host) {
+    if (!staged) return;
+    for (int index = 0; index < FASTC_AUX_PLUGINS_MAX; ++index) {
+        if (staged->states[index]) {
+            AuxPluginSlot *slot = &aux_slots[index];
+            if (slot->active && slot->state && slot->state_size == staged->sizes[index]) {
+                MemoryCopy(slot->state, staged->states[index], staged->sizes[index]);
+                register_aux_bounds(slot, host);
+            }
+            os_mem_free(staged->states[index]);
+            staged->states[index] = NULL;
+            staged->sizes[index] = 0;
+        }
+    }
 }
 
 static void append_cap_flag(StrBuf *sb, const char *flag) {

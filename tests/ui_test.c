@@ -2,8 +2,12 @@
 #include <assert.h>
 #define DRAW_STREAM_OPS
 #include "fastc.h"
-extern int fastc_ui_duplicate_count(const App *a);
-extern int fastc_find_widget_center(const App *a, const char *query, int *out_x, int *out_y);
+#include "guest_ipc.h"
+extern int  fastc_ui_duplicate_count(const App *a);
+extern int  fastc_find_widget_center(const App *a, const char *query, int *out_x, int *out_y);
+extern void fastc_ui_state_save(const App *a, UIStateSnapshot *out);
+extern void fastc_ui_state_restore(App *a, const UIStateSnapshot *in);
+extern void fastc_invalidate_ui_cache(App *a);
 static UIWidget *scene(App *a) {
     UIWidget *col=ui_column(a, "column");
     col->width=ui_fill();
@@ -649,6 +653,109 @@ int main(void) {
     for(int i=0;i<1023;i++) { char key[24]; cstr_fmt(key, sizeof(key), "item-%d", i); assert(ui_label(&a, key, "item")); }
     fastc_end(&a);
     fastc_shutdown(&a);
+
+    /* Key-path UIStateSnapshot save/restore across fastc_reset_ui and fastc_invalidate_ui_cache. */
+    {
+        fastc_init(&a, &ds, NULL);
+        FrameInput fi = {0};
+        fi.screen_w = 640;
+        fi.screen_h = 480;
+        const char *opts[3] = { "Alpha", "Beta", "Gamma" };
+        i32 val = 0, preview = 0;
+
+        /* Frame 1: lay out dropdown inside nested container. */
+        fastc_begin(&a, &fi, NULL);
+        UIWidget *pane = ui_column(&a, "plugin_pane");
+        ui_begin(&a, pane);
+        UIWidget *dd = ui_dropdown(&a, "mode_dd", &val, &preview, opts, 3);
+        dd->width = ui_px(140);
+        dd->height = ui_px(26);
+        ui_end(&a);
+        fastc_end(&a);
+
+        int cx = 0, cy = 0;
+        assert(fastc_find_widget_center(&a, "mode_dd", &cx, &cy));
+        fi.mouse_x = (f32)cx;
+        fi.mouse_y = (f32)cy;
+        fi.mouse_went_down = 1u << MOUSE_BUTTON_LEFT;
+        fi.mouse_held = 1u << MOUSE_BUTTON_LEFT;
+
+        /* Frame 2: click dropdown to open it and highlight option 1 with Down arrow. */
+        fastc_begin(&a, &fi, NULL);
+        pane = ui_column(&a, "plugin_pane");
+        ui_begin(&a, pane);
+        dd = ui_dropdown(&a, "mode_dd", &val, &preview, opts, 3);
+        dd->width = ui_px(140);
+        dd->height = ui_px(26);
+        ui_end(&a);
+        fastc_end(&a);
+        assert(fastc_find_widget_center(&a, "mode_dd:Beta", &cx, &cy));
+
+        fi.mouse_went_down = 0;
+        fi.mouse_held = 0;
+        fi.mouse_x = 0;
+        fi.mouse_y = 0;
+        fi.keys_went_down[KEY_DOWN >> 5] |= 1u << (KEY_DOWN & 31);
+        /* First Down enters keyboard nav at current selection (0), second Down moves to 1. */
+        for (int step = 0; step < 2; ++step) {
+            fastc_begin(&a, &fi, NULL);
+            pane = ui_column(&a, "plugin_pane");
+            ui_begin(&a, pane);
+            dd = ui_dropdown(&a, "mode_dd", &val, &preview, opts, 3);
+            dd->width = ui_px(140);
+            dd->height = ui_px(26);
+            ui_end(&a);
+            fastc_end(&a);
+        }
+        assert(preview == 1);
+        fi.keys_went_down[KEY_DOWN >> 5] = 0;
+
+        /* Save UI state, wipe UI completely (simulating Guest/Host restart), restore UI state. */
+        UIStateSnapshot snap;
+        fastc_ui_state_save(&a, &snap);
+        assert(cstr_eq(snap.dropdown_path, "plugin_pane/mode_dd"));
+        assert(snap.dropdown_kbd == 1);
+        assert(snap.dropdown_rect[2] == 140 && snap.dropdown_rect[3] == 26);
+
+        fastc_reset_ui(&a);
+        fastc_ui_state_restore(&a, &snap);
+
+        /* Re-saving before Frame 1 must preserve pending state (handoff/resume double-snapshot). */
+        UIStateSnapshot snap2;
+        fastc_ui_state_save(&a, &snap2);
+        assert(cstr_eq(snap2.dropdown_path, "plugin_pane/mode_dd"));
+        assert(snap2.dropdown_kbd == 1);
+
+        /* Frame 1 after restore: dropdown must immediately be open with kbd highlight = 1. */
+        preview = 0;
+        fastc_begin(&a, &fi, NULL);
+        pane = ui_column(&a, "plugin_pane");
+        ui_begin(&a, pane);
+        dd = ui_dropdown(&a, "mode_dd", &val, &preview, opts, 3);
+        dd->width = ui_px(140);
+        dd->height = ui_px(26);
+        ui_end(&a);
+        fastc_end(&a);
+        assert(preview == 1);
+        assert(fastc_find_widget_center(&a, "mode_dd:Gamma", &cx, &cy));
+
+        /* Plugin hot-reload cache invalidation must also keep the dropdown open on Frame 1. */
+        fastc_invalidate_ui_cache(&a);
+        preview = 0;
+        fastc_begin(&a, &fi, NULL);
+        pane = ui_column(&a, "plugin_pane");
+        ui_begin(&a, pane);
+        dd = ui_dropdown(&a, "mode_dd", &val, &preview, opts, 3);
+        dd->width = ui_px(140);
+        dd->height = ui_px(26);
+        ui_end(&a);
+        fastc_end(&a);
+        assert(preview == 1);
+        assert(fastc_find_widget_center(&a, "mode_dd:Gamma", &cx, &cy));
+
+        fastc_shutdown(&a);
+    }
+
     draw_stream_free(&ds);
 
     /* Freestanding cstr_fmt / sb_fmt formatting coverage. */

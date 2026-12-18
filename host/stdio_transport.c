@@ -180,8 +180,28 @@ static isize read_stdio_line(FILE *stream, char **buf_ptr, usize *cap_ptr) {
     }
 }
 
+static int line_has_host_exit_cmd(const char *line) {
+    const char *cursor = line;
+    while (*cursor) {
+        while (*cursor == ' ' || *cursor == '\t' || *cursor == ';') cursor++;
+        const char *seg = cursor;
+        while (*cursor && *cursor != ';') cursor++;
+        const char *end = cursor;
+        while (end > seg && (end[-1] == ' ' || end[-1] == '\t' || end[-1] == '\r')) end--;
+        s8 tok = s8_from_parts((const u8 *)seg, (isize)(end - seg));
+        if (s8_eq(tok, s8_lit("host_restart")) || s8_eq(tok, s8_lit("host_stop")) ||
+            s8_eq(tok, s8_lit("host_kill"))) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
 static void stdin_reader_main(void *argument) {
     (void)argument;
+    /* Keep stdin unbuffered so host_restart execv() never discards pre-buffered
+     * commands that were piped immediately after "host_restart\n". */
+    setvbuf(stdin, NULL, _IONBF, 0);
     char *line = NULL;
     usize capacity = 0;
     isize bytes_read;
@@ -189,7 +209,9 @@ static void stdin_reader_main(void *argument) {
         while (bytes_read > 0 && (line[bytes_read - 1] == '\n' || line[bytes_read - 1] == '\r'))
             line[--bytes_read] = '\0';
         if (bytes_read == 0) continue;
+        int stop_reading = line_has_host_exit_cmd(line);
         enqueue_command_line(line, NULL, 0);
+        if (stop_reading) break;
     }
     os_mem_free(line);
 }
