@@ -12,82 +12,60 @@
 #include "os.h"
 #include "recorder.h"
 #include "project_store.h"
-#include <errno.h>
-#include <poll.h>
-#include <signal.h>
-#include <limits.h>
 
 /* The JIT and clang checker use project-relative include paths. Resolve
    caller-owned paths before switching to the executable's project root. */
 static int startup_paths(int argc, char **argv, char *exe_out, usize exe_cap) {
-    char exe[PATH_MAX], root[PATH_MAX], cwd[PATH_MAX];
-    isize n = readlink("/proc/self/exe", exe, sizeof(exe) - 1);
-    if (n <= 0 || !getcwd(cwd, sizeof(cwd))) return 0;
-    exe[n] = '\0';
+    char exe[OS_PATH_MAX], root[OS_PATH_MAX], cwd[OS_PATH_MAX];
+    if (!os_exe_path(exe, sizeof(exe)) || !os_cwd(cwd, sizeof(cwd))) return 0;
+    usize n = cstr_len(exe);
     static const char deleted_suffix[] = " (deleted)";
     usize suffix_len = sizeof(deleted_suffix) - 1;
-    if ((usize)n > suffix_len &&
-        cstr_eq(exe + (usize)n - suffix_len, deleted_suffix)) {
-        exe[(usize)n - suffix_len] = '\0';
+    if (n > suffix_len &&
+        cstr_eq(exe + n - suffix_len, deleted_suffix)) {
+        exe[n - suffix_len] = '\0';
     }
     if (exe_out && exe_cap > 0) cstr_fmt(exe_out, exe_cap, "%s", exe);
     char *slash = (char *)cstr_find_last_char(exe, '/');
     if (!slash) return 0;
     *slash = '\0';
     cstr_fmt(root, sizeof(root), "%s/..", exe);
-    char resolved[PATH_MAX];
-    if (!realpath(root, resolved)) return 0;
+    char resolved[OS_PATH_MAX];
+    if (!os_path_realpath(root, resolved, sizeof(resolved))) return 0;
     for (int i = 1; i + 1 < argc; ++i) {
         int app = cstr_eq(argv[i], "--app");
         if (!app && cstr_cmp(argv[i], "--status-out") != 0) continue;
         ++i;
         if (argv[i][0] == '/') continue;
-        char path[PATH_MAX];
+        char path[OS_PATH_MAX];
         cstr_fmt(path, sizeof(path), "%s/%s", cwd, argv[i]);
         /* Existing caller-relative apps win; otherwise accept project-relative
            apps/demo from bin/ as well as the default project-relative app. */
-        if (app && access(path, F_OK) != 0)
+        if (app && !os_file_exists(path))
             cstr_fmt(path, sizeof(path), "%s/%s", resolved, argv[i]);
         argv[i] = os_strdup(path);
         if (!argv[i]) return 0;
     }
-    return chdir(resolved) == 0;
+    return os_chdir(resolved);
 }
 
-static int build_handoff_path(char out_path[PATH_MAX]) {
-    const char *base = getenv("XDG_STATE_HOME");
-    int fallback = !base || *base != '/';
-    if (fallback) base = getenv("HOME");
-    if (base && *base == '/') {
-        char directory[PATH_MAX];
-        int length = cstr_fmt(directory, sizeof(directory), "%s%s/fastc", base, fallback ? "/.local/state" : "");
-        if (length > 0 && length < PATH_MAX - 64) {
-            int ok = 1;
-            for (char *cursor = directory + 1;; ++cursor) {
-                if (*cursor && *cursor != '/') continue;
-                char saved = *cursor;
-                *cursor = '\0';
-                if (mkdir(directory, 0700) != 0 && errno != EEXIST) {
-                    ok = 0;
-                    break;
-                }
-                *cursor = saved;
-                if (!saved) break;
-            }
-            if (ok && cstr_fmt(out_path, PATH_MAX, "%s/handoff-%lld.bin", directory, (i64)getpid()) < PATH_MAX) {
+static int build_handoff_path(char out_path[OS_PATH_MAX]) {
+    char state_dir[OS_PATH_MAX];
+    if (os_state_dir(state_dir, sizeof(state_dir))) {
+        char directory[OS_PATH_MAX];
+        int length = cstr_fmt(directory, sizeof(directory), "%s/fastc", state_dir);
+        if (length > 0 && length < OS_PATH_MAX - 64 && os_dir_ensure(directory)) {
+            if (cstr_fmt(out_path, OS_PATH_MAX, "%s/handoff-%llu.bin",
+                         directory, (u64)os_pid()) < OS_PATH_MAX) {
                 return 1;
             }
         }
     }
-    return cstr_fmt(out_path, PATH_MAX, "/tmp/fastc-handoff-%lld.bin", (i64)getpid()) < PATH_MAX;
+    return cstr_fmt(out_path, OS_PATH_MAX, "/tmp/fastc-handoff-%llu.bin",
+                    (u64)os_pid()) < OS_PATH_MAX;
 }
 
 PlatformRuntime g_rt;
-
-static void handle_sigint(int sig) {
-    (void)sig;
-    g_rt.running = 0;
-}
 
 
 static int flag_value(int argc, char **argv, const char *name, const char **out) {
@@ -173,26 +151,30 @@ int main(int argc, char **argv) {
             fprintf(stderr, "guest: --ipc-fd required\n");
             return 2;
         }
-        return guest_run(atoi(ipc_s), crash_s ? atoi(crash_s) : -1, app_dir);
+        return guest_run((int)cstr_parse_i64_prefix(ipc_s, NULL),
+                         crash_s ? (int)cstr_parse_i64_prefix(crash_s, NULL) : -1,
+                         app_dir);
     }
     char **saved_argv = (char **)os_mem_calloc((usize)argc + 1, sizeof(char *));
     if (saved_argv) {
         for (int i = 0; i < argc; ++i) saved_argv[i] = argv[i];
         saved_argv[argc] = NULL;
     }
-    int caller_prof_env = getenv("FASTC_PROF_PATH") != NULL;
+    char prof_env_probe[16];
+    int caller_prof_env = os_env_get("FASTC_PROF_PATH", prof_env_probe, sizeof(prof_env_probe));
 
-    memset(&g_rt, 0, sizeof(g_rt));
-    pthread_mutex_init(&g_rt.clang_mu, NULL);
+    MemoryZero(&g_rt, sizeof(g_rt));
+    g_rt.clang_mu = os_mutex_create();
     cstr_fmt(g_rt.app_dir, sizeof(g_rt.app_dir), "apps/demo");
     cstr_fmt(g_rt.exe_path, sizeof(g_rt.exe_path), "%s", resolved_exe);
     {
-        struct stat exe_stat;
-        if (g_rt.exe_path[0] && stat(g_rt.exe_path, &exe_stat) == 0) {
-            g_rt.exe_dev = exe_stat.st_dev;
-            g_rt.exe_ino = exe_stat.st_ino;
-            g_rt.exe_size = exe_stat.st_size;
-            g_rt.exe_mtim = exe_stat.st_mtim;
+        OsStat exe_stat;
+        if (g_rt.exe_path[0] && os_stat(g_rt.exe_path, &exe_stat)) {
+            g_rt.exe_dev = exe_stat.dev;
+            g_rt.exe_ino = exe_stat.ino;
+            g_rt.exe_size = exe_stat.size;
+            g_rt.exe_mtim.sec = exe_stat.mtime_sec;
+            g_rt.exe_mtim.nsec = exe_stat.mtime_nsec;
         }
     }
     g_rt.use_bounds  = 1;
@@ -273,16 +255,14 @@ int main(int argc, char **argv) {
     g_rt.win_geom.h = g_rt.win_h;
     if (explicit_size) g_rt.win_geometry_restored = 1;
 
-    char handoff_path[PATH_MAX];
+    char handoff_path[OS_PATH_MAX];
     handoff_path[0] = '\0';
     int have_handoff = 0;
     {
-        const char *handoff_env = getenv("FASTC_HANDOFF_PATH");
-        if (handoff_env && handoff_env[0]) {
-            cstr_fmt(handoff_path, sizeof(handoff_path), "%s", handoff_env);
-            unsetenv("FASTC_HANDOFF_PATH");
+        if (os_env_get("FASTC_HANDOFF_PATH", handoff_path, sizeof(handoff_path))) {
+            os_env_unset("FASTC_HANDOFF_PATH");
             WindowGeometry handoff_geom;
-            memset(&handoff_geom, 0, sizeof(handoff_geom));
+            MemoryZero(&handoff_geom, sizeof(handoff_geom));
             char handoff_app[sizeof(g_rt.app_dir)];
             handoff_app[0] = '\0';
             if (host_handoff_peek(handoff_path, &handoff_geom,
@@ -319,7 +299,7 @@ int main(int argc, char **argv) {
     cstr_fmt(g_rt.app_c_path, sizeof(g_rt.app_c_path), "%s/app.c", g_rt.app_dir);
     cstr_fmt(g_rt.app_state_path, sizeof(g_rt.app_state_path), "%s/app_state.h", g_rt.app_dir);
 
-    if (access(g_rt.app_c_path, R_OK) != 0 || access(g_rt.app_state_path, R_OK) != 0) {
+    if (!os_file_readable(g_rt.app_c_path) || !os_file_readable(g_rt.app_state_path)) {
         fprintf(stderr, "ERR app_not_found path=%s (requires readable app.c and app_state.h)\n", g_rt.app_dir);
         return 2;
     }
@@ -327,11 +307,7 @@ int main(int argc, char **argv) {
     g_rt.status_path = status_out_path ? status_out_path : "/tmp/fastc.log";
     g_rt.status_fp   = fopen(g_rt.status_path, "w");
 
-    signal(SIGINT,  handle_sigint);
-    signal(SIGTERM, handle_sigint);
-    /* Split mode: writing to a dead Guest's socket must return EPIPE, never
-       kill the Host with SIGPIPE. */
-    signal(SIGPIPE, SIG_IGN);
+    os_install_quit_signals(&g_rt.running);
 
 #ifdef USE_LIBTCC_JIT
     if (jit_bench_only) {
@@ -363,12 +339,14 @@ int main(int argc, char **argv) {
     /* Always-on Spall tracing for windowed sessions (and headless runs when
        FASTC_PROF_PATH is explicitly set); FASTC_NO_PROF=1 disables. */
     {
-        const char *no_prof = getenv("FASTC_NO_PROF");
-        const char *prof_env = getenv("FASTC_PROF_PATH");
-        if ((!no_prof || !*no_prof || no_prof[0] == '0') &&
-            (!g_rt.headless || (prof_env && *prof_env))) {
-            if (fastc_prof_init(prof_env && *prof_env ? prof_env : NULL)) {
-                setenv("FASTC_PROF_PATH", fastc_prof_path(), 1);
+        char no_prof[32];
+        char prof_env[OS_PATH_MAX];
+        b32 have_no_prof = os_env_get("FASTC_NO_PROF", no_prof, sizeof(no_prof));
+        b32 have_prof = os_env_get("FASTC_PROF_PATH", prof_env, sizeof(prof_env));
+        if ((!have_no_prof || no_prof[0] == '0') &&
+            (!g_rt.headless || have_prof)) {
+            if (fastc_prof_init(have_prof ? prof_env : NULL)) {
+                os_env_set("FASTC_PROF_PATH", fastc_prof_path());
             }
         }
     }
@@ -382,15 +360,13 @@ int main(int argc, char **argv) {
         /* Host/Guest split: spawn + supervise Guest (see docs/HOST_GUEST.md).
            Runs AFTER mcp init so Host transports stay live even if the
            Guest dies. Skips in-process JIT init below. */
-        char self_exe[512];
-        isize el = readlink("/proc/self/exe", self_exe, sizeof(self_exe) - 1);
-        if (el > 0) {
-            self_exe[el] = '\0';
+        char self_exe[OS_PATH_MAX];
+        if (os_exe_path(self_exe, sizeof(self_exe))) {
             int started = host_supervisor_init(self_exe, g_rt.app_dir) == 0;
             if (launch) launcher_started(started);
             if (have_handoff) {
                 if (started) host_handoff_restore(handoff_path);
-                else unlink(handoff_path);
+                else os_file_remove(handoff_path);
                 have_handoff = 0;
             }
             if (!started && !launch) {
@@ -399,7 +375,7 @@ int main(int argc, char **argv) {
             }
         } else {
             if (have_handoff) {
-                unlink(handoff_path);
+                os_file_remove(handoff_path);
                 have_handoff = 0;
             }
             fprintf(stderr, "ERR split_self_exe_unavailable\n");
@@ -408,14 +384,13 @@ int main(int argc, char **argv) {
         goto split_ready;
     }
     if (have_handoff) {
-        unlink(handoff_path);
+        os_file_remove(handoff_path);
         have_handoff = 0;
     }
 
 #ifdef USE_LIBTCC_JIT
-    struct stat init_st;
-    if (stat(g_rt.app_c_path, &init_st) == 0)     g_rt.app_mtim   = init_st.st_mtim;
-    if (stat(g_rt.app_state_path, &init_st) == 0) g_rt.state_mtim = init_st.st_mtim;
+    os_file_stamp(g_rt.app_c_path, &g_rt.app_mtim);
+    os_file_stamp(g_rt.app_state_path, &g_rt.state_mtim);
 
     double init_ms = 0.0;
     if (!jit_compile_app(&g_rt.procs, &init_ms)) {
@@ -497,7 +472,7 @@ split_ready:
             }
             host_publish_status_snapshot();
             if (mcp_stdio_on) mcp_stdio_poll(&in, prev);
-            usleep(10000);
+            os_sleep_ms(10);
             continue;
         }
         if (!g_rt.no_watch && !g_rt.split_mode) {
@@ -515,18 +490,18 @@ split_ready:
             reload_accum += (double)dt;
             if (reload_accum >= 0.10) {
                 reload_accum = 0.0;
-                struct stat st_app, st_state;
-                int have_app = (stat(g_rt.app_c_path, &st_app) == 0);
-                int have_state = (stat(g_rt.app_state_path, &st_state) == 0);
+                OsFileStamp st_app, st_state;
+                int have_app = os_file_stamp(g_rt.app_c_path, &st_app);
+                int have_state = os_file_stamp(g_rt.app_state_path, &st_state);
                 int changed = 0;
-                if (have_app && !platform_timespec_eq(st_app.st_mtim, g_rt.app_mtim)) changed = 1;
-                if (have_state && !platform_timespec_eq(st_state.st_mtim, g_rt.state_mtim)) changed = 1;
+                if (have_app && !os_file_stamp_eq(st_app, g_rt.app_mtim)) changed = 1;
+                if (have_state && !os_file_stamp_eq(st_state, g_rt.state_mtim)) changed = 1;
                 if (changed && host_supervisor_alive()) {
                     char rbuf[65536];
                     if (host_supervisor_rpc("reload", rbuf, sizeof(rbuf))) {
                         fprintf(stderr, "[watch] guest reload: %s", rbuf);
-                        if (have_app) g_rt.app_mtim = st_app.st_mtim;
-                        if (have_state) g_rt.state_mtim = st_state.st_mtim;
+                        if (have_app) g_rt.app_mtim = st_app;
+                        if (have_state) g_rt.state_mtim = st_state;
                     }
                 }
             }
@@ -631,30 +606,22 @@ split_ready:
             wait_ms = (int)((0.016 - elapsed) * 1000.0);
         }
         if (wait_ms > 0) {
-            struct pollfd pfds[3];
-            int nfds = 0;
-            int bfd = backend_event_fd();
-            if (bfd >= 0) {
-                pfds[nfds].fd = bfd;
-                pfds[nfds].events = POLLIN;
-                nfds++;
-            }
-            if (mcp_stdio_on) {
-                pfds[nfds].fd = mcp_stdio_fd();
-                pfds[nfds].events = POLLIN;
-                nfds++;
-            }
-            if (nfds > 0) poll(pfds, (nfds_t)nfds, wait_ms);
-            else usleep((useconds_t)(wait_ms * 1000));
+            i32 wait_fds[3];
+            i32 nfds = 0;
+            i32 bfd = backend_event_fd();
+            if (bfd >= 0) wait_fds[nfds++] = bfd;
+            if (mcp_stdio_on) wait_fds[nfds++] = mcp_stdio_fd();
+            if (nfds > 0) os_poll_fds(wait_fds, nfds, wait_ms);
+            else os_sleep_ms((u32)wait_ms);
         }
     }
 
     WindowGeometry final_geom;
-    memset(&final_geom, 0, sizeof(final_geom));
+    MemoryZero(&final_geom, sizeof(final_geom));
     backend_get_window_geometry(&final_geom);
     if (!g_rt.headless) host_window_state_save(&final_geom);
 
-    char next_handoff_path[PATH_MAX];
+    char next_handoff_path[OS_PATH_MAX];
     next_handoff_path[0] = '\0';
     int saved_handoff = 0;
     int do_restart = g_rt.host_restart_requested && g_rt.exe_path[0] && saved_argv != NULL;
@@ -682,19 +649,23 @@ split_ready:
     jit_shutdown_all();
     backend_shutdown();
     fastc_prof_shutdown();
+    if (g_rt.clang_mu) {
+        os_mutex_destroy(g_rt.clang_mu);
+        g_rt.clang_mu = NULL;
+    }
     if (g_rt.status_fp) {
         fclose(g_rt.status_fp);
         g_rt.status_fp = NULL;
     }
 
     if (do_restart) {
-        if (saved_handoff) setenv("FASTC_HANDOFF_PATH", next_handoff_path, 1);
-        if (!caller_prof_env) unsetenv("FASTC_PROF_PATH");
+        if (saved_handoff) os_env_set("FASTC_HANDOFF_PATH", next_handoff_path);
+        if (!caller_prof_env) os_env_unset("FASTC_PROF_PATH");
         fflush(stdout);
         fflush(stderr);
-        execv(g_rt.exe_path, saved_argv);
-        perror("host: execv restart failed");
-        if (saved_handoff) unlink(next_handoff_path);
+        os_exec_replace(g_rt.exe_path, saved_argv);
+        fprintf(stderr, "host: exec restart failed path=%s\n", g_rt.exe_path);
+        if (saved_handoff) os_file_remove(next_handoff_path);
         os_mem_free(saved_argv);
         return 1;
     }

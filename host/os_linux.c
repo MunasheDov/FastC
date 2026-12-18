@@ -12,6 +12,7 @@ extern void fastc_prof_flush(void) __attribute__((weak));
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <link.h>
 #include <poll.h>
 #include <pthread.h>
 #include <signal.h>
@@ -19,6 +20,7 @@ extern void fastc_prof_flush(void) __attribute__((weak));
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/wait.h>
@@ -246,6 +248,16 @@ b32 os_env_get(const char *name, char *out, usize cap) {
     return 1;
 }
 
+b32 os_env_set(const char *name, const char *value) {
+    if (!name || !name[0] || !value) return 0;
+    return setenv(name, value, 1) == 0;
+}
+
+void os_env_unset(const char *name) {
+    if (!name || !name[0]) return;
+    unsetenv(name);
+}
+
 b32 os_config_dir(char *out, usize cap) {
     if (!out || cap == 0) return 0;
     const char *xdg = getenv("XDG_CONFIG_HOME");
@@ -283,9 +295,31 @@ b32 os_cwd(char *out, usize cap) {
     return getcwd(out, cap) != NULL;
 }
 
+b32 os_file_exists(const char *path) {
+    if (!path || !path[0]) return 0;
+    return access(path, F_OK) == 0;
+}
+
 b32 os_file_readable(const char *path) {
     if (!path || !path[0]) return 0;
     return access(path, R_OK) == 0;
+}
+
+b32 os_file_executable(const char *path) {
+    if (!path || !path[0]) return 0;
+    return access(path, X_OK) == 0;
+}
+
+b32 os_file_stamp(const char *path, OsFileStamp *out) {
+    if (out) MemoryZero(out, sizeof(*out));
+    if (!path || !path[0]) return 0;
+    struct stat st;
+    if (stat(path, &st) != 0) return 0;
+    if (out) {
+        out->sec = (i64)st.st_mtim.tv_sec;
+        out->nsec = (i64)st.st_mtim.tv_nsec;
+    }
+    return 1;
 }
 
 b32 os_path_realpath(const char *path, char *out, usize cap) {
@@ -1016,4 +1050,392 @@ b32 os_exec_capture_merged(const char *cwd, const char *const *argv,
                            u8 **out_buf, usize *out_len, i32 *out_exit_code) {
     return os_exec_capture_impl(cwd, argv, env_kv, timeout_ms, max_bytes, 1,
                                 out_buf, out_len, out_exit_code);
+}
+
+/* --- Process Control & Event Waiting --- */
+
+b32 os_exe_path(char *out, usize cap) {
+    if (!out || cap == 0) return 0;
+    isize n = readlink("/proc/self/exe", out, cap - 1);
+    if (n <= 0) {
+        out[0] = '\0';
+        return 0;
+    }
+    out[n] = '\0';
+    static const char deleted_suffix[] = " (deleted)";
+    usize suffix_len = sizeof(deleted_suffix) - 1;
+    if ((usize)n > suffix_len && cstr_eq(out + (usize)n - suffix_len, deleted_suffix)) {
+        out[(usize)n - suffix_len] = '\0';
+    }
+    return 1;
+}
+
+b32 os_chdir(const char *path) {
+    if (!path || !path[0]) return 0;
+    return chdir(path) == 0;
+}
+
+void os_exit_immediate(i32 code) {
+    _exit(code);
+}
+
+void os_exec_replace(const char *exe_path, char *const *argv) {
+    if (!exe_path || !argv) return;
+    execv(exe_path, argv);
+}
+
+static volatile i32 *g_os_quit_flag = NULL;
+
+static void os_on_quit_signal(int sig) {
+    (void)sig;
+    if (g_os_quit_flag) *g_os_quit_flag = 0;
+}
+
+void os_install_quit_signals(volatile i32 *running_flag) {
+    g_os_quit_flag = running_flag;
+    signal(SIGINT, os_on_quit_signal);
+    signal(SIGTERM, os_on_quit_signal);
+    signal(SIGPIPE, SIG_IGN);
+}
+
+void os_poll_fds(const i32 *fds, i32 count, i32 timeout_ms) {
+    if (timeout_ms < 0) timeout_ms = 0;
+    struct pollfd pfds[16];
+    int nfds = 0;
+    if (fds && count > 0) {
+        for (int i = 0; i < count && nfds < 16; ++i) {
+            if (fds[i] >= 0) {
+                pfds[nfds].fd = fds[i];
+                pfds[nfds].events = POLLIN;
+                pfds[nfds].revents = 0;
+                nfds++;
+            }
+        }
+    }
+    if (nfds > 0) {
+        poll(pfds, (nfds_t)nfds, timeout_ms);
+    } else if (timeout_ms > 0) {
+        os_sleep_ms((u32)timeout_ms);
+    }
+}
+
+/* --- Streaming-stdin Subprocess --- */
+
+struct OsSubprocess {
+    pid_t pid;
+    int stdin_fd;
+};
+
+OsSubprocess *os_proc_spawn_stdin(const char *const *argv) {
+    if (!argv || !argv[0]) return NULL;
+    int pfd[2];
+    if (pipe2(pfd, O_CLOEXEC) != 0) return NULL;
+    pid_t pid = fork();
+    if (pid < 0) {
+        close(pfd[0]);
+        close(pfd[1]);
+        return NULL;
+    }
+    if (pid == 0) {
+        close(pfd[1]);
+        dup2(pfd[0], STDIN_FILENO);
+        if (pfd[0] > 2) close(pfd[0]);
+        int devnull = open("/dev/null", O_WRONLY);
+        if (devnull >= 0) {
+            dup2(devnull, STDOUT_FILENO);
+            dup2(devnull, STDERR_FILENO);
+            if (devnull > 2) close(devnull);
+        }
+        execvp(argv[0], (char *const *)argv);
+        _exit(127);
+    }
+    close(pfd[0]);
+    OsSubprocess *proc = (OsSubprocess *)calloc(1, sizeof(*proc));
+    if (!proc) {
+        close(pfd[1]);
+        kill(pid, SIGKILL);
+        waitpid(pid, NULL, 0);
+        return NULL;
+    }
+    proc->pid = pid;
+    proc->stdin_fd = pfd[1];
+    return proc;
+}
+
+b32 os_proc_write(OsSubprocess *proc, const void *data, usize len) {
+    if (!proc || proc->stdin_fd < 0) return 0;
+    if (!data || len == 0) return 1;
+    const u8 *p = (const u8 *)data;
+    usize rem = len;
+    while (rem > 0) {
+        isize n = write(proc->stdin_fd, p, rem);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            return 0;
+        }
+        if (n == 0) return 0;
+        p += n;
+        rem -= (usize)n;
+    }
+    return 1;
+}
+
+i32 os_proc_close_wait(OsSubprocess *proc) {
+    if (!proc) return -1;
+    if (proc->stdin_fd >= 0) {
+        close(proc->stdin_fd);
+        proc->stdin_fd = -1;
+    }
+    int status = 0;
+    while (waitpid(proc->pid, &status, 0) < 0 && errno == EINTR) {}
+    free(proc);
+    return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+}
+
+void os_proc_kill_wait(OsSubprocess *proc) {
+    if (!proc) return;
+    if (proc->stdin_fd >= 0) {
+        close(proc->stdin_fd);
+        proc->stdin_fd = -1;
+    }
+    kill(proc->pid, SIGKILL);
+    int status = 0;
+    while (waitpid(proc->pid, &status, 0) < 0 && errno == EINTR) {}
+    free(proc);
+}
+
+/* --- Sealed Memory Files, Dynamic Module Bounds & FD Passing --- */
+
+#define OS_MEMFILE_SEALS (F_SEAL_WRITE | F_SEAL_GROW | F_SEAL_SHRINK | F_SEAL_SEAL)
+
+i32 os_memfile_create(const char *name) {
+    int fd = memfd_create(name ? name : "fastc-module", MFD_ALLOW_SEALING | MFD_CLOEXEC);
+    return (i32)fd;
+}
+
+b32 os_memfile_path(i32 fd, char *out, usize cap) {
+    if (fd < 0 || !out || cap == 0) return 0;
+    return cstr_fmt(out, cap, "/proc/self/fd/%d", (int)fd) < cap;
+}
+
+b32 os_memfile_seal(i32 fd) {
+    if (fd < 0) return 0;
+    return fcntl((int)fd, F_ADD_SEALS, OS_MEMFILE_SEALS) == 0;
+}
+
+b32 os_memfile_is_sealed(i32 fd) {
+    if (fd < 0) return 0;
+    int flags = fcntl((int)fd, F_GET_SEALS);
+    return flags >= 0 && (flags & OS_MEMFILE_SEALS) == OS_MEMFILE_SEALS;
+}
+
+void *os_lib_open_fd(i32 fd, char *err, usize cap) {
+    if (!os_memfile_is_sealed(fd)) {
+        if (err && cap) cstr_fmt(err, cap, "Invalid or unsealed module");
+        return NULL;
+    }
+    char path[64];
+    os_memfile_path(fd, path, sizeof(path));
+    void *handle = dlopen(path, RTLD_NOW | RTLD_LOCAL);
+    if (err && cap) cstr_fmt(err, cap, "%s", handle ? "" : dlerror());
+    return handle;
+}
+
+typedef struct {
+    uptr load_base;
+    uptr lo;
+    uptr hi;
+    b32  found;
+} OsModuleSpan;
+
+static int os_module_phdr_cb(struct dl_phdr_info *info, usize size, void *data) {
+    (void)size;
+    OsModuleSpan *span = (OsModuleSpan *)data;
+    if ((uptr)info->dlpi_addr != span->load_base) return 0;
+    for (int i = 0; i < info->dlpi_phnum; i++) {
+        const ElfW(Phdr) *ph = &info->dlpi_phdr[i];
+        if (ph->p_type != PT_LOAD || ph->p_memsz == 0) continue;
+        uptr seg_lo = (uptr)info->dlpi_addr + (uptr)ph->p_vaddr;
+        uptr seg_hi = seg_lo + (uptr)ph->p_memsz;
+        if (!span->found || seg_lo < span->lo) span->lo = seg_lo;
+        if (!span->found || seg_hi > span->hi) span->hi = seg_hi;
+        span->found = 1;
+    }
+    return span->found ? 1 : 0;
+}
+
+b32 os_lib_bounds(void *handle, uptr *out_load, uptr *out_lo, uptr *out_hi) {
+    if (out_load) *out_load = 0;
+    if (out_lo) *out_lo = 0;
+    if (out_hi) *out_hi = 0;
+    if (!handle) return 0;
+    struct link_map *lm = NULL;
+    if (dlinfo(handle, RTLD_DI_LINKMAP, &lm) != 0 || !lm) return 0;
+    OsModuleSpan span = { .load_base = (uptr)lm->l_addr };
+    dl_iterate_phdr(os_module_phdr_cb, &span);
+    if (!span.found) return 0;
+    if (out_load) *out_load = span.load_base;
+    if (out_lo) *out_lo = span.lo;
+    if (out_hi) *out_hi = span.hi;
+    return 1;
+}
+
+typedef union {
+    struct cmsghdr align;
+    unsigned char bytes[CMSG_SPACE(sizeof(int))];
+} OsFdControl;
+
+b32 os_fd_send(i32 sock_fd, i32 fd_to_send, u8 marker) {
+    int fd = (int)fd_to_send;
+    OsFdControl control = {0};
+    char m = (char)marker;
+    struct iovec io = { &m, 1 };
+    struct msghdr msg = {
+        .msg_iov = &io,
+        .msg_iovlen = 1,
+        .msg_control = control.bytes,
+        .msg_controllen = sizeof(control.bytes),
+    };
+    struct cmsghdr *c = CMSG_FIRSTHDR(&msg);
+    c->cmsg_level = SOL_SOCKET;
+    c->cmsg_type = SCM_RIGHTS;
+    c->cmsg_len = CMSG_LEN(sizeof(fd));
+    MemoryCopy(CMSG_DATA(c), &fd, sizeof(fd));
+    isize n;
+    do n = sendmsg((int)sock_fd, &msg, MSG_NOSIGNAL);
+    while (n < 0 && errno == EINTR);
+    return n == 1;
+}
+
+i32 os_fd_recv(i32 sock_fd, u8 expected_marker) {
+    OsFdControl control = {0};
+    char m = 0;
+    struct iovec io = { &m, 1 };
+    struct msghdr msg = {
+        .msg_iov = &io,
+        .msg_iovlen = 1,
+        .msg_control = control.bytes,
+        .msg_controllen = sizeof(control.bytes),
+    };
+    isize n;
+    do n = recvmsg((int)sock_fd, &msg, MSG_CMSG_CLOEXEC);
+    while (n < 0 && errno == EINTR);
+    if (n != 1) return -1;
+    int bad = ((u8)m != expected_marker) || (msg.msg_flags & (MSG_TRUNC | MSG_CTRUNC));
+    int fd = -1;
+    for (struct cmsghdr *c = CMSG_FIRSTHDR(&msg); c; c = CMSG_NXTHDR(&msg, c)) {
+        if (c->cmsg_level != SOL_SOCKET || c->cmsg_type != SCM_RIGHTS) {
+            bad = 1;
+            continue;
+        }
+        for (usize i = 0; CMSG_LEN(i + sizeof(int)) <= c->cmsg_len; i += sizeof(int)) {
+            int received = -1;
+            MemoryCopy(&received, CMSG_DATA(c) + i, sizeof(received));
+            if (fd < 0) fd = received;
+            else {
+                close(received);
+                bad = 1;
+            }
+        }
+    }
+    if (!bad && fd >= 0) return (i32)fd;
+    if (fd >= 0) close(fd);
+    errno = EPROTO;
+    return -1;
+}
+
+b32 os_exec_addr2line_fd(i32 mod_fd, const u64 *offsets, i32 count,
+                         u8 **out_buf, usize *out_len) {
+    if (out_buf) *out_buf = NULL;
+    if (out_len) *out_len = 0;
+    if (mod_fd < 0 || !offsets || count <= 0 || count > 32) return 0;
+
+    int pipefd[2];
+    if (pipe2(pipefd, O_CLOEXEC) < 0) return 0;
+
+    char hex_args[32][24];
+    for (int i = 0; i < count; i++) {
+        cstr_fmt(hex_args[i], sizeof(hex_args[i]), "0x%llx", offsets[i]);
+    }
+
+    pid_t pid = fork();
+    if (pid < 0) {
+        close(pipefd[0]);
+        close(pipefd[1]);
+        return 0;
+    }
+    if (pid == 0) {
+        close(pipefd[0]);
+        int devnull = open("/dev/null", O_RDWR);
+        if (devnull >= 0) {
+            dup2(devnull, STDIN_FILENO);
+            dup2(devnull, STDERR_FILENO);
+            if (devnull > 2) close(devnull);
+        }
+        dup2(pipefd[1], STDOUT_FILENO);
+        if (pipefd[1] > 2) close(pipefd[1]);
+        int sym_fd = dup((int)mod_fd);
+        if (sym_fd < 0) _exit(127);
+        char fd_path[64];
+        cstr_fmt(fd_path, sizeof(fd_path), "/proc/self/fd/%d", sym_fd);
+        char *argv[5 + 32];
+        int argc = 0;
+        argv[argc++] = "addr2line";
+        argv[argc++] = "-f";
+        argv[argc++] = "-e";
+        argv[argc++] = fd_path;
+        for (int i = 0; i < count; i++) argv[argc++] = hex_args[i];
+        argv[argc] = NULL;
+        execvp("addr2line", argv);
+        _exit(127);
+    }
+
+    close(pipefd[1]);
+    usize cap = 16384;
+    u8 *buf = (u8 *)malloc(cap);
+    if (!buf) {
+        close(pipefd[0]);
+        kill(pid, SIGKILL);
+        waitpid(pid, NULL, 0);
+        return 0;
+    }
+    usize used = 0;
+    i64 deadline = os_now_ms() + 500;
+    while (used + 1 < cap) {
+        i64 rem = deadline - os_now_ms();
+        if (rem <= 0) break;
+        struct pollfd pfd = { .fd = pipefd[0], .events = POLLIN };
+        int ready = poll(&pfd, 1, (int)rem);
+        if (ready < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        if (ready == 0) break;
+        isize n = read(pipefd[0], buf + used, cap - 1 - used);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        if (n == 0) break;
+        used += (usize)n;
+    }
+    close(pipefd[0]);
+    buf[used] = '\0';
+
+    int status = 0;
+    pid_t waited = waitpid(pid, &status, WNOHANG);
+    if (waited == 0) {
+        kill(pid, SIGKILL);
+        while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+    } else if (waited < 0) {
+        while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+    }
+    if (used == 0 || !WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+        free(buf);
+        return 0;
+    }
+    if (out_buf) *out_buf = buf;
+    else free(buf);
+    if (out_len) *out_len = used;
+    return 1;
 }

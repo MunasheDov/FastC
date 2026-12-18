@@ -2,22 +2,12 @@
 #include "os.h"
 #include "modules.h"
 #include <libtcc.h>
-#include <dlfcn.h>
-#include <errno.h>
-#include <fcntl.h>
-#include <link.h>
-#include <poll.h>
-#include <signal.h>
 #include <stdarg.h>
-#include <sys/socket.h>
-#include <sys/wait.h>
 
-#define MODULE_SEALS (F_SEAL_WRITE | F_SEAL_GROW | F_SEAL_SHRINK | F_SEAL_SEAL)
 #define MODULE_MARKER 'M'
 
 static int sealed(int fd) {
-    int flags = fcntl(fd, F_GET_SEALS);
-    return flags >= 0 && (flags & MODULE_SEALS) == MODULE_SEALS;
+    return os_memfile_is_sealed(fd) ? 1 : 0;
 }
 
 typedef struct { char *buf; usize cap; } Diagnostics;
@@ -58,15 +48,18 @@ int module_compile(const char *app_dir, const char *probe_source, int bounds,
     if (err && cap) *err = 0;
     char mod_name[64];
     module_basename(probe_source ? "probe" : app_dir, mod_name, sizeof(mod_name));
-    char *source = NULL;
-    if (asprintf(&source, "%s\n\n"
-                 "typedef struct { unsigned abi,descriptor_size,state_size,app_size,bounds,capabilities; char name[64]; } ModuleDescriptor;\n"
-                 "const ModuleDescriptor fastc_descriptor = {%d,(unsigned)sizeof(ModuleDescriptor),(unsigned)sizeof(AppState),(unsigned)sizeof(App),%d,%u,\"%s\"};\n",
-                 probe_source ? probe_source : "#include <app.c>", FASTC_MODULE_ABI, !!bounds,
-                 bounds ? MODULE_CAP_BOUNDS : 0u, mod_name) < 0) {
+    const char *body = probe_source ? probe_source : "#include <app.c>";
+    usize src_cap = (usize)cstr_len(body) + 512;
+    char *source = (char *)os_mem_alloc(src_cap);
+    if (!source) {
         diagnostic(&d, "Cannot allocate module source");
         return -1;
     }
+    cstr_fmt(source, src_cap, "%s\n\n"
+             "typedef struct { unsigned abi,descriptor_size,state_size,app_size,bounds,capabilities; char name[64]; } ModuleDescriptor;\n"
+             "const ModuleDescriptor fastc_descriptor = {%d,(unsigned)sizeof(ModuleDescriptor),(unsigned)sizeof(AppState),(unsigned)sizeof(App),%d,%u,\"%s\"};\n",
+             body, FASTC_MODULE_ABI, !!bounds,
+             bounds ? MODULE_CAP_BOUNDS : 0u, mod_name);
     TCCState *s = tcc_new();
     if (!s) {
         os_mem_free(source);
@@ -88,18 +81,18 @@ int module_compile(const char *app_dir, const char *probe_source, int bounds,
 
     int fd = -1;
     if (ok) {
-        fd = memfd_create("fastc-module", MFD_ALLOW_SEALING | MFD_CLOEXEC);
-        if (fd < 0) diagnostic(&d, strerror(errno));
+        fd = (int)os_memfile_create("fastc-module");
+        if (fd < 0) diagnostic(&d, "Cannot create sealed module memfile");
         else {
             char path[64];
-            cstr_fmt(path, sizeof(path), "/proc/self/fd/%d", fd);
+            os_memfile_path(fd, path, sizeof(path));
             ok = tcc_output_file(s, path) == 0;
-            if (ok && fcntl(fd, F_ADD_SEALS, MODULE_SEALS) < 0) {
-                diagnostic(&d, strerror(errno));
+            if (ok && !os_memfile_seal(fd)) {
+                diagnostic(&d, "Cannot seal module memfile");
                 ok = 0;
             }
             if (!ok) {
-                close(fd);
+                os_file_close_handle(fd);
                 fd = -1;
             }
         }
@@ -109,111 +102,23 @@ int module_compile(const char *app_dir, const char *probe_source, int bounds,
     return fd;
 }
 
-typedef union {
-    struct cmsghdr align;
-    unsigned char bytes[CMSG_SPACE(sizeof(int))];
-} Control;
-
 int module_send(int socket, int fd) {
-    Control control = {0};
-    char marker = MODULE_MARKER;
-    struct iovec io = {&marker, 1};
-    struct msghdr msg = {.msg_iov = &io, .msg_iovlen = 1,
-                         .msg_control = control.bytes, .msg_controllen = sizeof(control.bytes)};
-    struct cmsghdr *c = CMSG_FIRSTHDR(&msg);
-    c->cmsg_level = SOL_SOCKET;
-    c->cmsg_type = SCM_RIGHTS;
-    c->cmsg_len = CMSG_LEN(sizeof(fd));
-    memcpy(CMSG_DATA(c), &fd, sizeof(fd));
-    isize n;
-    do n = sendmsg(socket, &msg, MSG_NOSIGNAL);
-    while (n < 0 && errno == EINTR);
-    return n == 1 ? 0 : -1;
+    return os_fd_send(socket, fd, (u8)MODULE_MARKER) ? 0 : -1;
 }
 
 int module_receive(int socket) {
-    Control control = {0};
-    char marker;
-    struct iovec io = {&marker, 1};
-    struct msghdr msg = {.msg_iov = &io, .msg_iovlen = 1,
-                         .msg_control = control.bytes, .msg_controllen = sizeof(control.bytes)};
-    isize n;
-    do n = recvmsg(socket, &msg, MSG_CMSG_CLOEXEC);
-    while (n < 0 && errno == EINTR);
-    if (n != 1) return -1;
-    int bad = marker != MODULE_MARKER || (msg.msg_flags & (MSG_TRUNC | MSG_CTRUNC));
-    int fd = -1;
-    /* Padding can fit a second fd. Close all installed rights even on truncation. */
-    for (struct cmsghdr *c = CMSG_FIRSTHDR(&msg); c; c = CMSG_NXTHDR(&msg, c)) {
-        if (c->cmsg_level != SOL_SOCKET || c->cmsg_type != SCM_RIGHTS) {
-            bad = 1;
-            continue;
-        }
-        for (usize i = 0; CMSG_LEN(i + sizeof(int)) <= c->cmsg_len; i += sizeof(int)) {
-            int received;
-            memcpy(&received, CMSG_DATA(c) + i, sizeof(received));
-            if (fd < 0) fd = received;
-            else {
-                close(received);
-                bad = 1;
-            }
-        }
-    }
-    if (!bad && fd >= 0 && sealed(fd)) return fd;
-    if (fd >= 0) close(fd);
-    errno = EPROTO;
+    int fd = (int)os_fd_recv(socket, (u8)MODULE_MARKER);
+    if (fd >= 0 && sealed(fd)) return fd;
+    if (fd >= 0) os_file_close_handle(fd);
     return -1;
 }
 
 void *module_open(int fd, char *err, usize cap) {
-    if (!sealed(fd)) {
-        if (err && cap) cstr_fmt(err, cap, "Invalid or unsealed module");
-        return NULL;
-    }
-    char path[64];
-    cstr_fmt(path, sizeof(path), "/proc/self/fd/%d", fd);
-    void *handle = dlopen(path, RTLD_NOW | RTLD_LOCAL);
-    if (err && cap) cstr_fmt(err, cap, "%s", handle ? "" : dlerror());
-    return handle;
-}
-
-typedef struct {
-    uptr load_base;
-    uptr lo;
-    uptr hi;
-    int       found;
-} ModuleSpan;
-
-static int module_phdr_cb(struct dl_phdr_info *info, usize size, void *data) {
-    (void)size;
-    ModuleSpan *span = (ModuleSpan *)data;
-    if ((uptr)info->dlpi_addr != span->load_base) return 0;
-    for (int i = 0; i < info->dlpi_phnum; i++) {
-        const ElfW(Phdr) *ph = &info->dlpi_phdr[i];
-        if (ph->p_type != PT_LOAD || ph->p_memsz == 0) continue;
-        uptr seg_lo = (uptr)info->dlpi_addr + (uptr)ph->p_vaddr;
-        uptr seg_hi = seg_lo + (uptr)ph->p_memsz;
-        if (!span->found || seg_lo < span->lo) span->lo = seg_lo;
-        if (!span->found || seg_hi > span->hi) span->hi = seg_hi;
-        span->found = 1;
-    }
-    return span->found;
+    return os_lib_open_fd(fd, err, cap);
 }
 
 int module_bounds(void *handle, uptr *load_base, uptr *lo, uptr *hi) {
-    if (load_base) *load_base = 0;
-    if (lo) *lo = 0;
-    if (hi) *hi = 0;
-    if (!handle) return 0;
-    struct link_map *lm = NULL;
-    if (dlinfo(handle, RTLD_DI_LINKMAP, &lm) != 0 || !lm) return 0;
-    ModuleSpan span = { .load_base = (uptr)lm->l_addr };
-    dl_iterate_phdr(module_phdr_cb, &span);
-    if (!span.found) return 0;
-    if (load_base) *load_base = span.load_base;
-    if (lo) *lo = span.lo;
-    if (hi) *hi = span.hi;
-    return 1;
+    return os_lib_bounds(handle, load_base, lo, hi) ? 1 : 0;
 }
 
 /* ---- Host-side sealed module artifact table + external symbolizer ---- */
@@ -227,19 +132,19 @@ static int g_artifact_count = 0;
 void module_artifact_retain(int gen, int fd) {
     if (fd < 0) return;
     if (gen <= 0) {
-        close(fd);
+        os_file_close_handle(fd);
         return;
     }
     for (int i = 0; i < g_artifact_count; i++) {
         if (g_artifacts[i].gen == gen) {
-            if (g_artifacts[i].fd >= 0 && g_artifacts[i].fd != fd) close(g_artifacts[i].fd);
+            if (g_artifacts[i].fd >= 0 && g_artifacts[i].fd != fd) os_file_close_handle(g_artifacts[i].fd);
             g_artifacts[i].fd = fd;
             return;
         }
     }
     if (g_artifact_count == MODULE_ARTIFACT_MAX) {
-        if (g_artifacts[0].fd >= 0) close(g_artifacts[0].fd);
-        memmove(&g_artifacts[0], &g_artifacts[1], (MODULE_ARTIFACT_MAX - 1) * sizeof(g_artifacts[0]));
+        if (g_artifacts[0].fd >= 0) os_file_close_handle(g_artifacts[0].fd);
+        MemoryMove(&g_artifacts[0], &g_artifacts[1], (MODULE_ARTIFACT_MAX - 1) * sizeof(g_artifacts[0]));
         g_artifact_count--;
     }
     g_artifacts[g_artifact_count].gen = gen;
@@ -249,7 +154,7 @@ void module_artifact_retain(int gen, int fd) {
 
 void module_artifact_clear(void) {
     for (int i = 0; i < g_artifact_count; i++) {
-        if (g_artifacts[i].fd >= 0) close(g_artifacts[i].fd);
+        if (g_artifacts[i].fd >= 0) os_file_close_handle(g_artifacts[i].fd);
     }
     g_artifact_count = 0;
 }
@@ -261,39 +166,13 @@ int module_artifact_fd(int gen) {
     return -1;
 }
 
-static usize read_pipe_bounded(int fd, char *buf, usize cap, int timeout_ms) {
-    usize used = 0;
-    u64 deadline = platform_now_ns() + (u64)timeout_ms * 1000000ULL;
-    while (used + 1 < cap) {
-        u64 now = platform_now_ns();
-        if (now >= deadline) break;
-        struct pollfd pfd = { .fd = fd, .events = POLLIN };
-        int wait_ms = (int)((deadline - now + 999999ULL) / 1000000ULL);
-        int rc = poll(&pfd, 1, wait_ms);
-        if (rc < 0) {
-            if (errno == EINTR) continue;
-            break;
-        }
-        if (rc == 0) break;
-        isize n = read(fd, buf + used, cap - 1 - used);
-        if (n < 0) {
-            if (errno == EINTR) continue;
-            break;
-        }
-        if (n == 0) break;
-        used += (usize)n;
-    }
-    buf[used] = '\0';
-    return used;
-}
-
 static int parse_addr2line_pair(const char **cursor, ModuleLocation *loc) {
     const char *p = *cursor;
     if (!p || !*p) return 0;
-    const char *nl1 = (char *)cstr_find_char(p, '\n');
+    const char *nl1 = cstr_find_char(p, '\n');
     if (!nl1) return 0;
     const char *line2 = nl1 + 1;
-    const char *nl2 = (char *)cstr_find_char(line2, '\n');
+    const char *nl2 = cstr_find_char(line2, '\n');
     usize flen = (usize)(nl1 - p);
     while (flen > 0 && p[flen - 1] == '\r') flen--;
     usize slen = nl2 ? (usize)(nl2 - line2) : (usize)cstr_len(line2);
@@ -302,19 +181,19 @@ static int parse_addr2line_pair(const char **cursor, ModuleLocation *loc) {
 
     if (flen > 0 && !(flen == 2 && p[0] == '?' && p[1] == '?')) {
         usize n = flen < sizeof(loc->func) - 1 ? flen : sizeof(loc->func) - 1;
-        memcpy(loc->func, p, n);
+        MemoryCopy(loc->func, p, n);
         loc->func[n] = '\0';
     }
     /* Strip trailing " (discriminator N)" emitted by GNU binutils. */
     char src[320];
     usize sc = slen < sizeof(src) - 1 ? slen : sizeof(src) - 1;
-    memcpy(src, line2, sc);
+    MemoryCopy(src, line2, sc);
     src[sc] = '\0';
     char *disc = (char *)cstr_find(src, " (discriminator ");
     if (disc) *disc = '\0';
     char *colon = (char *)cstr_find_last_char(src, ':');
     if (!colon || colon == src) return 1;
-    int ln = atoi(colon + 1);
+    int ln = (int)cstr_parse_i64_prefix(colon + 1, NULL);
     *colon = '\0';
     if (ln > 0 && cstr_cmp(src, "??") != 0) {
         cstr_fmt(loc->file, sizeof(loc->file), "%s", src);
@@ -326,72 +205,24 @@ static int parse_addr2line_pair(const char **cursor, ModuleLocation *loc) {
 int module_symbolize(int gen, const u64 *offsets, int count, ModuleLocation *out) {
     if (!offsets || !out || count <= 0) return 0;
     if (count > CRASH_BT_MAX) count = CRASH_BT_MAX;
-    memset(out, 0, (usize)count * sizeof(*out));
+    MemoryZero(out, (usize)count * sizeof(*out));
     int mod_fd = module_artifact_fd(gen);
     if (mod_fd < 0) return 0;
 
-    int pipefd[2];
-    if (pipe2(pipefd, O_CLOEXEC) < 0) return 0;
-
-    char hex_args[CRASH_BT_MAX][24];
-    for (int i = 0; i < count; i++) {
-        cstr_fmt(hex_args[i], sizeof(hex_args[i]), "0x%llx", (u64)offsets[i]);
-    }
-
-    pid_t pid = fork();
-    if (pid < 0) {
-        close(pipefd[0]);
-        close(pipefd[1]);
+    u8 *output = NULL;
+    usize output_len = 0;
+    if (!os_exec_addr2line_fd(mod_fd, offsets, count, &output, &output_len) || !output) {
+        os_mem_free(output);
         return 0;
     }
-    if (pid == 0) {
-        close(pipefd[0]);
-        int devnull = open("/dev/null", O_RDWR);
-        if (devnull >= 0) {
-            dup2(devnull, STDIN_FILENO);
-            dup2(devnull, STDERR_FILENO);
-            if (devnull > 2) close(devnull);
-        }
-        dup2(pipefd[1], STDOUT_FILENO);
-        if (pipefd[1] > 2) close(pipefd[1]);
-        /* dup() creates an inheritable fd (FD_CLOEXEC cleared) for addr2line. */
-        int sym_fd = dup(mod_fd);
-        if (sym_fd < 0) _exit(127);
-        char fd_path[64];
-        cstr_fmt(fd_path, sizeof(fd_path), "/proc/self/fd/%d", sym_fd);
-        char *argv[5 + CRASH_BT_MAX];
-        int argc = 0;
-        argv[argc++] = "addr2line";
-        argv[argc++] = "-f";
-        argv[argc++] = "-e";
-        argv[argc++] = fd_path;
-        for (int i = 0; i < count; i++) argv[argc++] = hex_args[i];
-        argv[argc] = NULL;
-        execvp("addr2line", argv);
-        _exit(127);
-    }
 
-    close(pipefd[1]);
-    char output[16384];
-    usize n = read_pipe_bounded(pipefd[0], output, sizeof(output), 500);
-    close(pipefd[0]);
-
-    int status = 0;
-    pid_t waited = waitpid(pid, &status, WNOHANG);
-    if (waited == 0) {
-        kill(pid, SIGKILL);
-        while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
-    } else if (waited < 0) {
-        while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
-    }
-    if (!n || !WIFEXITED(status) || WEXITSTATUS(status) != 0) return 0;
-
-    const char *cur = output;
+    const char *cur = (const char *)output;
     int resolved = 0;
     for (int i = 0; i < count; i++) {
         if (!parse_addr2line_pair(&cur, &out[i])) break;
         if (out[i].line > 0 || out[i].func[0]) resolved++;
     }
+    os_mem_free(output);
     return resolved;
 }
 
@@ -445,7 +276,7 @@ void tcc_backtrace(const char *format, ...) {
     CrashFrame frames[CRASH_BT_MAX];
     memset(frames, 0, sizeof(frames));
     int frame_count = 0;
-    const char *primary_func = "bounds";
+    char primary_func[128] = "bounds";
     int have_primary = 0;
 
     /* TCC emits frame pointers; skip the checked runtime's own frames. */
@@ -457,9 +288,10 @@ void tcc_backtrace(const char *format, ...) {
         uptr ret = (uptr)frame[1];
         if (ret > 0) {
             uptr pc = ret - 1;
-            Dl_info info = {0};
-            int have_dl = dladdr((void *)pc, &info) != 0;
-            const char *sname = (have_dl && info.dli_sname) ? info.dli_sname : NULL;
+            char sname_buf[128];
+            sname_buf[0] = '\0';
+            b32 have_dl = os_symbol_from_addr((void *)pc, sname_buf, sizeof(sname_buf), NULL);
+            const char *sname = (have_dl && sname_buf[0]) ? sname_buf : NULL;
             int is_runtime = sname && (cstr_starts_with(sname, "__bound_") || cstr_eq(sname, "tcc_backtrace"));
             if (!is_runtime) {
                 int in_mod = (mod_hi > mod_lo && pc >= mod_lo && pc < mod_hi);
@@ -469,7 +301,7 @@ void tcc_backtrace(const char *format, ...) {
                 if (in_mod) cf->module_offset = (u64)(pc - mod_load);
                 if (sname) cstr_fmt(cf->func, sizeof(cf->func), "%s", sname);
                 if (!have_primary && (in_mod || sname)) {
-                    primary_func = sname ? sname : "bounds";
+                    cstr_fmt(primary_func, sizeof(primary_func), "%s", sname ? sname : "bounds");
                     have_primary = 1;
                 }
             }
@@ -483,5 +315,5 @@ void tcc_backtrace(const char *format, ...) {
     crash_report_write_bounds_ex(g_rt.app_c_path, 0, primary_func, clean,
                                  fault_addr, access_size, region_lo, region_hi,
                                  frames, frame_count);
-    _exit(GUEST_EXIT_CRASH);
+    os_exit_immediate(GUEST_EXIT_CRASH);
 }

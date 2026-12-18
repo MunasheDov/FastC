@@ -11,8 +11,6 @@
  */
 
 #include <math.h>
-#include <poll.h>
-#include <signal.h>
 
 #include "host_internal.h"
 #include "os.h"
@@ -35,11 +33,7 @@ extern void app_init(void *state, DrawStream *ds, const HostAPI *host);
 extern FrameOutput app_step(void *state, Arena *arena, DrawStream *ds, FrameInput in, InputPrev prev);
 extern void app_shutdown(void *state);
 
-static volatile int g_running = 1;
-static void on_sig(int sig) {
-    (void)sig;
-    g_running = 0;
-}
+static volatile i32 g_running = 1;
 
 static float math_powf_(float x, float y) { return powf(x, y); }
 static float math_cbrtf_(float x) { return cbrtf(x); }
@@ -154,7 +148,7 @@ int main(int argc, char **argv) {
     cstr_fmt(g_rt.app_dir, sizeof(g_rt.app_dir), "%s", g_app_dir);
     cstr_fmt(g_rt.app_c_path, sizeof(g_rt.app_c_path), "%s/app.c", g_app_dir);
     cstr_fmt(g_rt.app_state_path, sizeof(g_rt.app_state_path), "%s/app_state.h", g_app_dir);
-    pthread_mutex_init(&g_rt.clang_mu, NULL);
+    g_rt.clang_mu = os_mutex_create();
 
     DrawStream *ds = &g_rt.draw_stream;
     draw_stream_init(ds);
@@ -162,8 +156,7 @@ int main(int argc, char **argv) {
     static unsigned char arena_mem[4 * 1024 * 1024];
     *arena = arena_from_buffer(arena_mem, sizeof(arena_mem));
 
-    signal(SIGINT, on_sig);
-    signal(SIGTERM, on_sig);
+    os_install_quit_signals(&g_running);
 
     app_init(state, ds, &host);
 
@@ -198,16 +191,8 @@ int main(int argc, char **argv) {
         if (elapsed < 0.016) {
             int wait_ms = (int)((0.016 - elapsed) * 1000.0);
             if (wait_ms > 0) {
-                struct pollfd pfd;
-                int bfd = backend_event_fd();
-                if (bfd >= 0) {
-                    pfd.fd = bfd;
-                    pfd.events = POLLIN;
-                    pfd.revents = 0;
-                    poll(&pfd, 1, wait_ms);
-                } else {
-                    usleep((useconds_t)(wait_ms * 1000));
-                }
+                i32 bfd = (i32)backend_event_fd();
+                os_poll_fds(&bfd, bfd >= 0 ? 1 : 0, wait_ms);
             }
         }
     }

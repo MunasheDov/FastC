@@ -1030,7 +1030,7 @@ int cmd_execute_line(char *cmd_line, FILE *reply, FrameInput *in_template, Input
             }
         }
     } else if (cstr_eq(cmd_line, "host_restart")) {
-        if (!g_rt.exe_path[0] || access(g_rt.exe_path, X_OK) != 0) {
+        if (!g_rt.exe_path[0] || !os_file_executable(g_rt.exe_path)) {
             fprintf(reply, "ERR host_restart_unavailable path=%s\n",
                     g_rt.exe_path[0] ? g_rt.exe_path : "unknown");
         } else {
@@ -1045,7 +1045,7 @@ int cmd_execute_line(char *cmd_line, FILE *reply, FrameInput *in_template, Input
     } else if (cstr_eq(cmd_line, "host_kill")) {
         fprintf(reply, "OK host_kill (immediate exit, no cleanup)\n");
         fflush(reply);
-        _exit(70);
+        os_exit_immediate(70);
     } else if (cstr_eq(cmd_line, "help") || cstr_eq(cmd_line, "usage")) {
         ctl_write_help(reply, NULL);
     } else if (cstr_starts_with(cmd_line, "usage ")) {
@@ -1136,7 +1136,7 @@ int cmd_execute_line(char *cmd_line, FILE *reply, FrameInput *in_template, Input
         if (audio_dump_wav(path)) fprintf(reply, "OK audio_dump path=%s\n", path);
         else fprintf(reply, "ERR audio_dump_failed path=%s\n", path);
     } else if (cstr_eq(cmd_line, "warnings")) {
-        pthread_mutex_lock(&g_rt.clang_mu);
+        if (g_rt.clang_mu) os_mutex_lock(g_rt.clang_mu);
         fprintf(reply, "OK gen=%d warnings=%d errors=%d done=%d\n",
                 g_rt.clang_gen, g_rt.clang_warns, g_rt.clang_errs, g_rt.clang_done);
         if (g_rt.clang_sample[0]) {
@@ -1145,7 +1145,7 @@ int cmd_execute_line(char *cmd_line, FILE *reply, FrameInput *in_template, Input
             if (g_rt.clang_sample[slen - 1] != '\n') fputc('\n', reply);
         }
         fprintf(reply, "END\n");
-        pthread_mutex_unlock(&g_rt.clang_mu);
+        if (g_rt.clang_mu) os_mutex_unlock(g_rt.clang_mu);
     } else if (cstr_eq(cmd_line, "diff") || cstr_eq(cmd_line, "diff state")) {
         ctl_write_diff(reply);
     } else if (cstr_eq(cmd_line, "inspect") || cstr_eq(cmd_line, "inspect state")) {

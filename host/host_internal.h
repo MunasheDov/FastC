@@ -7,18 +7,11 @@
 #include <stdint.h>
 #include <string.h>
 #include <math.h>
-#include <time.h>
-#include <unistd.h>
 #include <setjmp.h>
-#include <pthread.h>
-#include <sys/stat.h>
-#include <sys/types.h>
-#if defined(__linux__) || defined(__APPLE__)
-#include <sys/mman.h>
-#endif
 
 #define DRAW_STREAM_OPS
 #include "fastc.h"
+#include "os.h"
 #include "platform_ext.h"
 #include "input_schema.h"
 #include "guest_ipc.h"
@@ -136,7 +129,7 @@ typedef struct {
     u8          _bcheck_pad2[16];
 
     /* Input state shared between backend, cmd_core & transports */
-    int         running;
+    volatile i32 running;
     int         force_redraw;
     Vec2        mouse_pos;        /* current persistent mouse position */
     FrameInput  prev_input;       /* previous frame snapshot (deltas for plugins) */
@@ -172,7 +165,7 @@ typedef struct {
     int         split_mode;
     int         is_guest;
     int         guest_ipc_fd;     /* socketpair fd (both sides) */
-    pid_t       guest_pid;
+    i64         guest_pid;
     int         guest_memfd;      /* CrashReport backing fd */
     CrashReport *crash_report;    /* shared mapping */
     int timeline_paused;
@@ -196,13 +189,13 @@ typedef struct {
     int         host_restart_requested; /* state-preserving execv restart at frame boundary */
     int         host_outdated;    /* running Host binary was replaced on disk */
     char        exe_path[1024];   /* resolved Host executable path watched for rebuilds */
-    dev_t       exe_dev;
-    ino_t       exe_ino;
-    off_t       exe_size;
-    struct timespec exe_mtim;
-    ino_t       exe_pending_ino;
-    off_t       exe_pending_size;
-    struct timespec exe_pending_mtim;
+    u64         exe_dev;
+    u64         exe_ino;
+    u64         exe_size;
+    OsFileStamp exe_mtim;
+    u64         exe_pending_ino;
+    u64         exe_pending_size;
+    OsFileStamp exe_pending_mtim;
     double      exe_change_seen_sec;
     float       host_pill_x;
     float       host_pill_y;
@@ -225,7 +218,7 @@ typedef struct {
     const char *status_path;
 
     /* Background clang check */
-    pthread_mutex_t clang_mu;
+    OsMutex        *clang_mu;
     int             clang_done;
     int             clang_warns;
     int             clang_errs;
@@ -234,8 +227,8 @@ typedef struct {
     volatile int    clang_dirty_redraw;
 
     /* File mtimes for live watch & reload dedup */
-    struct timespec app_mtim;
-    struct timespec state_mtim;
+    OsFileStamp app_mtim;
+    OsFileStamp state_mtim;
 
     /* Active Guest module virtual address span (async-signal-safe lookup) */
     uptr guest_mod_load;
@@ -256,7 +249,6 @@ extern PlatformRuntime g_rt;
 double platform_now_sec(void);
 u64    platform_now_ns(void);
 void   platform_emit_status(const char *line);
-int    platform_timespec_eq(struct timespec a, struct timespec b);
 void   platform_key_mask_set(u32 mask[4], int k);
 void   platform_key_mask_clear(u32 mask[4], int k);
 int    platform_key_mask_get(const u32 mask[4], int k);

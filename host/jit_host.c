@@ -32,15 +32,11 @@ void jit_settings_commit(void) {
 
 /* ---- Timing & Status ---- */
 double platform_now_sec(void) {
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (double)ts.tv_sec + (double)ts.tv_nsec * 1e-9;
+    return (double)os_now_ns() * 1e-9;
 }
 
 u64 platform_now_ns(void) {
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (u64)ts.tv_sec * 1000000000ULL + (u64)ts.tv_nsec;
+    return os_now_ns();
 }
 
 void platform_emit_status(const char *line) {
@@ -55,10 +51,6 @@ void platform_emit_status(const char *line) {
         fputc('\n', g_rt.status_fp);
         fflush(g_rt.status_fp);
     }
-}
-
-int platform_timespec_eq(struct timespec a, struct timespec b) {
-    return a.tv_sec == b.tv_sec && a.tv_nsec == b.tv_nsec;
 }
 
 /* ---- HostAPI Services (Math, RNG, Scoped Persistence, Extensions) ---- */
@@ -959,7 +951,7 @@ static void bg_clang_worker(void *arg) {
     }
     os_mem_free(out_buf);
 
-    pthread_mutex_lock(&g_rt.clang_mu);
+    if (g_rt.clang_mu) os_mutex_lock(g_rt.clang_mu);
     if (gen >= g_rt.clang_gen) {
         g_rt.clang_gen   = gen;
         g_rt.clang_warns = warns;
@@ -968,7 +960,7 @@ static void bg_clang_worker(void *arg) {
         cstr_fmt(g_rt.clang_sample, sizeof(g_rt.clang_sample), "%s", sample);
         g_rt.clang_dirty_redraw = 1;
     }
-    pthread_mutex_unlock(&g_rt.clang_mu);
+    if (g_rt.clang_mu) os_mutex_unlock(g_rt.clang_mu);
 
     char msg[128];
     cstr_fmt(msg, sizeof(msg), "STATIC_CHECK gen=%d warnings=%d errors=%d", gen, warns, errs);
@@ -981,10 +973,10 @@ static void bg_clang_worker(void *arg) {
 
 void jit_start_bg_clang(int gen) {
     if (g_rt.is_guest) return;
-    pthread_mutex_lock(&g_rt.clang_mu);
+    if (g_rt.clang_mu) os_mutex_lock(g_rt.clang_mu);
     g_rt.clang_gen  = gen;
     g_rt.clang_done = 0;
-    pthread_mutex_unlock(&g_rt.clang_mu);
+    if (g_rt.clang_mu) os_mutex_unlock(g_rt.clang_mu);
     int *arg = (int *)os_mem_alloc(sizeof(int));
     if (!arg) return;
     *arg = gen;
@@ -1055,7 +1047,7 @@ static int tcc_bt_cb(void *udata, void *pc, const char *file, int line, const ch
             cstr_fmt(fr->msg, sizeof(fr->msg), "%s", msg ? msg : "");
         }
         crash_report_write_bounds(file, line, func, msg && msg[0] ? msg : g_bt_msg);
-        _exit(GUEST_EXIT_CRASH);
+        os_exit_immediate(GUEST_EXIT_CRASH);
     }
     if (g_bt_msg[0] && cstr_starts_with(g_bt_msg, "BCHECK:") && msg && cstr_starts_with(msg, "RUNTIME ERROR")) {
         return 0;
@@ -1461,18 +1453,18 @@ int jit_reload_app(int force, int *out_cached, int *out_crashed, int *out_repro_
     if (out_compile_ms)  *out_compile_ms = 0.0;
     if (out_migrate_ms)  *out_migrate_ms = 0.0;
 
-    struct stat st_app, st_state;
-    int have_app   = (stat(g_rt.app_c_path, &st_app) == 0);
-    int have_state = (stat(g_rt.app_state_path, &st_state) == 0);
-    int app_changed   = have_app   && !platform_timespec_eq(st_app.st_mtim, g_rt.app_mtim);
-    int state_changed = have_state && !platform_timespec_eq(st_state.st_mtim, g_rt.state_mtim);
+    OsFileStamp st_app, st_state;
+    int have_app   = os_file_stamp(g_rt.app_c_path, &st_app);
+    int have_state = os_file_stamp(g_rt.app_state_path, &st_state);
+    int app_changed   = have_app   && !os_file_stamp_eq(st_app, g_rt.app_mtim);
+    int state_changed = have_state && !os_file_stamp_eq(st_state, g_rt.state_mtim);
 
     if (!force && !app_changed && !state_changed && !g_rt.has_crash_repro) {
         if (out_cached) *out_cached = 1;
         return 1;
     }
-    if (have_app)   g_rt.app_mtim   = st_app.st_mtim;
-    if (have_state) g_rt.state_mtim = st_state.st_mtim;
+    if (have_app)   g_rt.app_mtim   = st_app;
+    if (have_state) g_rt.state_mtim = st_state;
 
     PluginProcs next_procs;
     double compile_ms = 0.0;

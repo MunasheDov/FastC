@@ -967,9 +967,9 @@ static void render_overlays(const FrameOutput *out, Vec2 mp, int win_w, int win_
 }
 
 static float render_clang_badge(int win_w, int win_h) {
-    pthread_mutex_lock(&g_rt.clang_mu);
+    if (g_rt.clang_mu) os_mutex_lock(g_rt.clang_mu);
     int done = g_rt.clang_done, warns = g_rt.clang_warns, errs = g_rt.clang_errs;
-    pthread_mutex_unlock(&g_rt.clang_mu);
+    if (g_rt.clang_mu) os_mutex_unlock(g_rt.clang_mu);
     if (!done) return (float)win_w - 10.0f;
 
     char badge[64];

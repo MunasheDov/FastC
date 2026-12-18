@@ -5,6 +5,6 @@
     "cramped_comma": 0,
     "multi_stmt": 0,
     "libc_calls": 3,
-    "posix_includes": 59
+    "posix_includes": 32
   }
 }

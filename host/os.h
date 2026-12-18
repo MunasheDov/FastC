@@ -30,12 +30,22 @@ typedef struct {
     i64 mtime_nsec;
 } OsStat;
 
-typedef struct OsDir     OsDir;
-typedef struct OsMutex   OsMutex;
-typedef struct OsCond    OsCond;
-typedef struct OsBarrier OsBarrier;
-typedef struct OsThread  OsThread;
-typedef struct OsTlsKey  OsTlsKey;
+typedef struct {
+    i64 sec;
+    i64 nsec;
+} OsFileStamp;
+
+internal inline b32 os_file_stamp_eq(OsFileStamp a, OsFileStamp b) {
+    return a.sec == b.sec && a.nsec == b.nsec;
+}
+
+typedef struct OsDir        OsDir;
+typedef struct OsMutex      OsMutex;
+typedef struct OsCond       OsCond;
+typedef struct OsBarrier    OsBarrier;
+typedef struct OsThread     OsThread;
+typedef struct OsTlsKey     OsTlsKey;
+typedef struct OsSubprocess OsSubprocess;
 
 /* --- Virtual Memory & Heap (Linux: mmap/malloc | Win32: VirtualAlloc/HeapAlloc) --- */
 enum {
@@ -70,10 +80,28 @@ void  os_stdout_fmt(const char *fmt, ...) FASTC_PRINTF(1, 2);
 void  os_stderr_fmt(const char *fmt, ...) FASTC_PRINTF(1, 2);
 void  os_abort(void);
 
-/* --- Dynamic Libraries (Linux: dlsym/dlclose | Win32: GetProcAddress/FreeLibrary) --- */
+/* --- Dynamic Libraries & Sealed Module Artifacts --- */
 void *os_lib_sym(void *handle, const char *name);
 void  os_lib_close(void *handle);
 b32   os_symbol_from_addr(const void *addr, char *name_out, usize name_cap, u64 *out_offset);
+i32   os_memfile_create(const char *name);
+b32   os_memfile_path(i32 fd, char *out, usize cap);
+b32   os_memfile_seal(i32 fd);
+b32   os_memfile_is_sealed(i32 fd);
+void *os_lib_open_fd(i32 fd, char *err, usize cap);
+b32   os_lib_bounds(void *handle, uptr *out_load, uptr *out_lo, uptr *out_hi);
+b32   os_fd_send(i32 sock_fd, i32 fd_to_send, u8 marker);
+i32   os_fd_recv(i32 sock_fd, u8 expected_marker);
+b32   os_exec_addr2line_fd(i32 mod_fd, const u64 *offsets, i32 count,
+                           u8 **out_buf, usize *out_len);
+
+/* --- Process Control & Event Waiting --- */
+b32   os_exe_path(char *out, usize cap);
+b32   os_chdir(const char *path);
+void  os_exit_immediate(i32 code);
+void  os_exec_replace(const char *exe_path, char *const *argv);
+void  os_install_quit_signals(volatile i32 *running_flag);
+void  os_poll_fds(const i32 *fds, i32 count, i32 timeout_ms);
 
 /* --- Clocks & Process Info (Linux: clock_gettime/sysconf | Win32: QPC/GetSystemInfo) --- */
 u64   os_now_ns(void);
@@ -88,12 +116,17 @@ void  os_atexit(void (*fn)(void));
 
 /* --- Environment & Standard User Dirs (UTF-8) --- */
 b32   os_env_get(const char *name, char *out, usize cap);
+b32   os_env_set(const char *name, const char *value);
+void  os_env_unset(const char *name);
 b32   os_config_dir(char *out, usize cap); /* Linux: $XDG_CONFIG_HOME or ~/.config | Win32: %APPDATA% */
 b32   os_state_dir(char *out, usize cap);  /* Linux: $XDG_STATE_HOME or ~/.local/state | Win32: %LOCALAPPDATA% */
 
 /* --- Filesystem & Directory Iteration (UTF-8) --- */
 b32    os_cwd(char *out, usize cap);
+b32    os_file_exists(const char *path);
 b32    os_file_readable(const char *path);
+b32    os_file_executable(const char *path);
+b32    os_file_stamp(const char *path, OsFileStamp *out);
 b32    os_path_realpath(const char *path, char *out, usize cap);
 b32    os_dir_ensure(const char *dir_path);
 b32    os_dir_ensure_parent(const char *file_path);
@@ -173,5 +206,11 @@ b32 os_exec_capture_merged(const char *cwd, const char *const *argv,
                            const char *const *env_kv,
                            u32 timeout_ms, usize max_bytes,
                            u8 **out_buf, usize *out_len, i32 *out_exit_code);
+
+/* Streaming-stdin subprocess (e.g. ffmpeg video pipe). */
+OsSubprocess *os_proc_spawn_stdin(const char *const *argv);
+b32           os_proc_write(OsSubprocess *proc, const void *data, usize len);
+i32           os_proc_close_wait(OsSubprocess *proc);
+void          os_proc_kill_wait(OsSubprocess *proc);
 
 #endif /* FASTC_OS_H */

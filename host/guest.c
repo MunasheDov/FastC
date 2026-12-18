@@ -843,12 +843,12 @@ static int build_frame_payload(const FrameOutput *out, unsigned char **out_buf, 
 
     FrameWireHeader hdr;
     memset(&hdr, 0, sizeof(hdr));
-    pthread_mutex_lock(&g_rt.clang_mu);
+    if (g_rt.clang_mu) os_mutex_lock(g_rt.clang_mu);
     hdr.clang_done = g_rt.clang_done;
     hdr.clang_gen = g_rt.clang_gen;
     hdr.clang_warns = g_rt.clang_warns;
     hdr.clang_errs = g_rt.clang_errs;
-    pthread_mutex_unlock(&g_rt.clang_mu);
+    if (g_rt.clang_mu) os_mutex_unlock(g_rt.clang_mu);
     hdr.did_draw = out->did_draw;
     hdr.want_continuous_redraw = out->want_continuous_redraw;
     hdr.want_hand_cursor = out->want_hand_cursor;
@@ -952,7 +952,7 @@ int guest_run(int ipc_fd, int crash_fd, const char *app_dir) {
     }
     guest_install_crash_handlers();
 
-    pthread_mutex_init(&g_rt.clang_mu, NULL);
+    g_rt.clang_mu = os_mutex_create();
     platform_init_app_extensions();
     jit_host_init_arenas();
     jit_host_init_host_api();
@@ -2953,7 +2953,7 @@ int host_switch_app(const char *canonical_path) {
     s8_copy_z(s8_from_cstr(dir), g_rt.app_dir, sizeof g_rt.app_dir);
     cstr_fmt(g_rt.app_c_path, sizeof(g_rt.app_c_path), "%s/app.c", dir);
     cstr_fmt(g_rt.app_state_path, sizeof(g_rt.app_state_path), "%s/app_state.h", dir);
-    g_rt.app_mtim = g_rt.state_mtim = (struct timespec){0};
+    g_rt.app_mtim = g_rt.state_mtim = (OsFileStamp){0};
     return host_supervisor_respawn_with_replay() == 0;
 }
 
@@ -3041,25 +3041,14 @@ void host_window_clamp(WindowGeometry *geom, int work_x, int work_y, int work_w,
     geom->maximized &= 3;
 }
 
-static int window_state_path(char out_path[PATH_MAX], int create_dir) {
-    const char *base = getenv("XDG_STATE_HOME");
-    int fallback = !base || *base != '/';
-    if (fallback) base = getenv("HOME");
-    if (!base || *base != '/') return 0;
-    char dir[PATH_MAX];
-    int len = cstr_fmt(dir, sizeof(dir), "%s%s/fastc", base, fallback ? "/.local/state" : "");
-    if (len <= 0 || len >= PATH_MAX - 32) return 0;
-    if (create_dir) {
-        for (char *cursor = dir + 1;; ++cursor) {
-            if (*cursor && *cursor != '/') continue;
-            char saved = *cursor;
-            *cursor = '\0';
-            if (mkdir(dir, 0700) != 0 && errno != EEXIST) return 0;
-            *cursor = saved;
-            if (!saved) break;
-        }
-    }
-    return cstr_fmt(out_path, PATH_MAX, "%s/window.conf", dir) < PATH_MAX;
+static int window_state_path(char out_path[OS_PATH_MAX], int create_dir) {
+    char state_dir[OS_PATH_MAX];
+    if (!os_state_dir(state_dir, sizeof(state_dir))) return 0;
+    char dir[OS_PATH_MAX];
+    int len = cstr_fmt(dir, sizeof(dir), "%s/fastc", state_dir);
+    if (len <= 0 || len >= OS_PATH_MAX - 32) return 0;
+    if (create_dir && !os_dir_ensure(dir)) return 0;
+    return cstr_fmt(out_path, OS_PATH_MAX, "%s/window.conf", dir) < OS_PATH_MAX;
 }
 
 int host_window_state_load(WindowGeometry *out) {
@@ -3301,15 +3290,16 @@ int host_handoff_restore(const char *path) {
 
 void host_poll_binary_update(double now_sec) {
     if (!g_rt.exe_path[0] || g_rt.exe_ino == 0) return;
-    struct stat current;
-    if (stat(g_rt.exe_path, &current) != 0) {
+    OsStat current;
+    if (!os_stat(g_rt.exe_path, &current)) {
         g_rt.exe_change_seen_sec = 0.0;
         return;
     }
-    int changed = (current.st_dev != g_rt.exe_dev ||
-                   current.st_ino != g_rt.exe_ino ||
-                   current.st_size != g_rt.exe_size ||
-                   !platform_timespec_eq(current.st_mtim, g_rt.exe_mtim));
+    OsFileStamp cur_mtim = { current.mtime_sec, current.mtime_nsec };
+    int changed = (current.dev != g_rt.exe_dev ||
+                   current.ino != g_rt.exe_ino ||
+                   current.size != g_rt.exe_size ||
+                   !os_file_stamp_eq(cur_mtim, g_rt.exe_mtim));
     if (!changed) {
         g_rt.exe_change_seen_sec = 0.0;
         return;
@@ -3317,18 +3307,18 @@ void host_poll_binary_update(double now_sec) {
     if (g_rt.host_outdated) return;
 
     int pending_matches = g_rt.exe_change_seen_sec > 0.0 &&
-                          current.st_ino == g_rt.exe_pending_ino &&
-                          current.st_size == g_rt.exe_pending_size &&
-                          platform_timespec_eq(current.st_mtim, g_rt.exe_pending_mtim);
+                          current.ino == g_rt.exe_pending_ino &&
+                          current.size == g_rt.exe_pending_size &&
+                          os_file_stamp_eq(cur_mtim, g_rt.exe_pending_mtim);
     if (!pending_matches) {
-        g_rt.exe_pending_ino = current.st_ino;
-        g_rt.exe_pending_size = current.st_size;
-        g_rt.exe_pending_mtim = current.st_mtim;
+        g_rt.exe_pending_ino = current.ino;
+        g_rt.exe_pending_size = current.size;
+        g_rt.exe_pending_mtim = cur_mtim;
         g_rt.exe_change_seen_sec = now_sec;
         return;
     }
     if (now_sec - g_rt.exe_change_seen_sec >= 0.25 &&
-        current.st_size > 0 && access(g_rt.exe_path, X_OK) == 0) {
+        current.size > 0 && os_file_executable(g_rt.exe_path)) {
         g_rt.host_outdated = 1;
         __atomic_store_n(&g_rt.snap_host_outdated, 1, __ATOMIC_RELAXED);
         g_rt.force_redraw = 1;
