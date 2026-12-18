@@ -17,6 +17,7 @@ typedef void (*AuxReloadFn)(void *state, const HostAPI *host);
 typedef void (*AuxTickFn)(void *state, const HostAPI *host);
 typedef void (*AuxCommandFn)(void *state, const HostAPI *host, const char *command);
 typedef void (*AuxDrawPaneFn)(void *state, App *app, int x, int y, int w, int h, int hovered, int locked);
+typedef S32  (*AuxQueryFn)(void *state, const HostAPI *host, const char *topic, void *dst, U64 cap, U64 *out_size);
 typedef void (*AuxBoundRegFn)(void *p, uintptr_t size);
 
 typedef struct {
@@ -41,6 +42,7 @@ typedef struct {
     AuxTickFn tick_fn;
     AuxCommandFn command_fn;
     AuxDrawPaneFn draw_pane_fn;
+    AuxQueryFn query_fn;
     int outbox_head;
     int outbox_count;
     char outbox[FASTC_PLUGIN_OUTBOX_CAP][FASTC_PLUGIN_MSG_MAX];
@@ -241,6 +243,7 @@ int plugins_activate_slot(int slot_id, const char *name, const char *dir, int fd
     AuxTickFn tick_fn       = (AuxTickFn)dlsym(handle, "plugin_tick");
     AuxCommandFn command_fn = (AuxCommandFn)dlsym(handle, "plugin_command");
     AuxDrawPaneFn draw_fn   = (AuxDrawPaneFn)dlsym(handle, "plugin_draw_pane");
+    AuxQueryFn query_fn     = (AuxQueryFn)dlsym(handle, "plugin_query");
 
     void *old_handle = slot->handle;
     int old_fd = slot->module_fd;
@@ -268,6 +271,7 @@ int plugins_activate_slot(int slot_id, const char *name, const char *dir, int fd
     slot->tick_fn = tick_fn;
     slot->command_fn = command_fn;
     slot->draw_pane_fn = draw_fn;
+    slot->query_fn = query_fn;
     module_bounds(handle, &slot->mod_load, &slot->mod_lo, &slot->mod_hi);
     if (!was_active) {
         slot->outbox_head = 0;
@@ -363,6 +367,7 @@ void plugins_format_list(FILE *out) {
         if (slot->tick_fn) { if (acaps[0]) strcat(acaps, ","); strcat(acaps, "tick"); }
         if (slot->command_fn) { if (acaps[0]) strcat(acaps, ","); strcat(acaps, "command"); }
         if (slot->draw_pane_fn) { if (acaps[0]) strcat(acaps, ","); strcat(acaps, "draw_pane"); }
+        if (slot->query_fn) { if (acaps[0]) strcat(acaps, ","); strcat(acaps, "query"); }
         if (slot->bounds) { if (acaps[0]) strcat(acaps, ","); strcat(acaps, "bounds"); }
         fprintf(out, "PLUGIN slot=%d name=%s abi=%d gen=%d state_bytes=%zu bounds=%d caps=%s app=%s\n",
                 slot->slot, slot->name, FASTC_MODULE_ABI, slot->generation,
@@ -446,4 +451,19 @@ S32 plugins_api_draw_pane(const char *name, void *app_ptr, S32 x, S32 y, S32 w, 
     if (slot->bound_reg) slot->bound_reg(app, sizeof(*app));
     slot->draw_pane_fn(slot->state, app, x, y, w, h, hovered, locked);
     return 1;
+}
+
+S32 plugins_api_query(const char *name, const char *topic, void *dst, U64 cap, U64 *out_size) {
+    if (out_size) *out_size = 0;
+    AuxPluginSlot *slot = find_slot_by_name(name);
+    if (!slot || !slot->query_fn || !topic) return 0;
+    char bounded_topic[64];
+    snprintf(bounded_topic, sizeof bounded_topic, "%s", topic);
+    register_aux_bounds(slot, aux_active_host);
+    if (slot->bound_reg) {
+        slot->bound_reg(bounded_topic, sizeof bounded_topic);
+        if (dst && cap > 0) slot->bound_reg(dst, (uintptr_t)cap);
+        if (out_size) slot->bound_reg(out_size, sizeof(*out_size));
+    }
+    return slot->query_fn(slot->state, aux_active_host, bounded_topic, dst, cap, out_size);
 }

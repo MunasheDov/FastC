@@ -87,6 +87,7 @@ typedef struct {
     S32   (*plugin_poll_outbox)(const char *name, char *dst, U64 cap);
     S32   (*plugin_info)(S32 index, char *name_dst, U64 name_cap, S32 *out_has_draw);
     S32   (*plugin_draw_pane)(const char *name, void *app, S32 x, S32 y, S32 w, S32 h, S32 hovered, S32 locked);
+    S32   (*plugin_query)(const char *name, const char *topic, void *dst, U64 cap, U64 *out_size);
 } HostAPI;
 
 

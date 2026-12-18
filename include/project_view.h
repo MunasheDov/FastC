@@ -11,6 +11,9 @@
 #define PROJECT_GIT_AUTHORS_MAX 64
 #define PROJECT_DECISIONS_MAX 64
 #define PROJECT_DECISION_NOTE_MAX 128
+#define PROJECT_DECISION_RAW_DIFF_MAX 131072
+#define PROJECT_DECISION_RAW_LOG_MAX 16384
+#define PROJECT_DECISION_RAW_NOTES_MAX 8192
 
 enum {
     PROJECT_GIT_NONE = 0,
@@ -104,7 +107,7 @@ typedef struct {
     unsigned short fan_out;
 } ProjectTreeNode;
 
-#define PROJECT_META_PAGE_BYTES (152u * 4096u)
+#define PROJECT_META_PAGE_BYTES (192u * 4096u)
 #define PROJECT_TREE_PAGE_BYTES (340u * 4096u)
 #define PROJECT_VIEW_MAP_BYTES  (PROJECT_META_PAGE_BYTES + PROJECT_TREE_PAGE_BYTES)
 
@@ -160,7 +163,15 @@ typedef struct {
     int decision_accepted_count; \
     char decision_checkpoint[48]; \
     char decision_head[48]; \
-    ProjectDecision decisions[PROJECT_DECISIONS_MAX];
+    ProjectDecision decisions[PROJECT_DECISIONS_MAX]; \
+    unsigned decision_raw_diff_len; \
+    unsigned decision_raw_log_len; \
+    unsigned decision_raw_notes_len; \
+    int decision_raw_truncated; \
+    char decision_raw_diff[PROJECT_DECISION_RAW_DIFF_MAX + 1]; \
+    char decision_raw_log[PROJECT_DECISION_RAW_LOG_MAX + 1]; \
+    char decision_raw_notes[PROJECT_DECISION_RAW_NOTES_MAX + 1]; \
+    char decision_raw_pad[5];
 
 typedef struct {
     PROJECT_VIEW_META_FIELDS

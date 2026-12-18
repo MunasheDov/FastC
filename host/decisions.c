@@ -70,6 +70,13 @@ typedef struct {
     int count;
     int total_found;
     ProjectDecision items[PROJECT_DECISIONS_MAX];
+    unsigned raw_diff_len;
+    unsigned raw_log_len;
+    unsigned raw_notes_len;
+    int raw_truncated;
+    char raw_diff[PROJECT_DECISION_RAW_DIFF_MAX + 1];
+    char raw_log[PROJECT_DECISION_RAW_LOG_MAX + 1];
+    char raw_notes[PROJECT_DECISION_RAW_NOTES_MAX + 1];
 } DecisionSnapshot;
 
 static pthread_mutex_t decision_mutex = PTHREAD_MUTEX_INITIALIZER;
@@ -1954,6 +1961,37 @@ static void run_decision_scan(const char *root, int scope, const char *checkpoin
         }
     }
 
+    if (diff_buffer && diff_length > 0) {
+        size_t copy_len = diff_length;
+        if (copy_len > PROJECT_DECISION_RAW_DIFF_MAX) {
+            copy_len = PROJECT_DECISION_RAW_DIFF_MAX;
+            out_snapshot->raw_truncated = 1;
+        }
+        memcpy(out_snapshot->raw_diff, diff_buffer, copy_len);
+        out_snapshot->raw_diff[copy_len] = '\0';
+        out_snapshot->raw_diff_len = (unsigned)copy_len;
+    }
+    if (log_buffer && log_length > 0) {
+        size_t copy_len = log_length;
+        if (copy_len > PROJECT_DECISION_RAW_LOG_MAX) {
+            copy_len = PROJECT_DECISION_RAW_LOG_MAX;
+            out_snapshot->raw_truncated = 1;
+        }
+        memcpy(out_snapshot->raw_log, log_buffer, copy_len);
+        out_snapshot->raw_log[copy_len] = '\0';
+        out_snapshot->raw_log_len = (unsigned)copy_len;
+    }
+    if (notes_buffer && notes_length > 0) {
+        size_t copy_len = notes_length;
+        if (copy_len > PROJECT_DECISION_RAW_NOTES_MAX) {
+            copy_len = PROJECT_DECISION_RAW_NOTES_MAX;
+            out_snapshot->raw_truncated = 1;
+        }
+        memcpy(out_snapshot->raw_notes, notes_buffer, copy_len);
+        out_snapshot->raw_notes[copy_len] = '\0';
+        out_snapshot->raw_notes_len = (unsigned)copy_len;
+    }
+
     out_snapshot->count = decision_scan_diff_at(root, diff_buffer, diff_length,
                                                 log_buffer, log_length,
                                                 notes_buffer, notes_length,
@@ -2092,6 +2130,28 @@ void decision_service_apply(ProjectView *view, const ProjectDecisionStore *store
     if (published_snapshot.count < PROJECT_DECISIONS_MAX) {
         memset(&view->decisions[published_snapshot.count], 0,
                (size_t)(PROJECT_DECISIONS_MAX - published_snapshot.count) * sizeof(ProjectDecision));
+    }
+    view->decision_raw_diff_len = published_snapshot.raw_diff_len;
+    view->decision_raw_log_len = published_snapshot.raw_log_len;
+    view->decision_raw_notes_len = published_snapshot.raw_notes_len;
+    view->decision_raw_truncated = published_snapshot.raw_truncated;
+    if (published_snapshot.raw_diff_len > 0) {
+        memcpy(view->decision_raw_diff, published_snapshot.raw_diff,
+               (size_t)published_snapshot.raw_diff_len + 1);
+    } else {
+        view->decision_raw_diff[0] = '\0';
+    }
+    if (published_snapshot.raw_log_len > 0) {
+        memcpy(view->decision_raw_log, published_snapshot.raw_log,
+               (size_t)published_snapshot.raw_log_len + 1);
+    } else {
+        view->decision_raw_log[0] = '\0';
+    }
+    if (published_snapshot.raw_notes_len > 0) {
+        memcpy(view->decision_raw_notes, published_snapshot.raw_notes,
+               (size_t)published_snapshot.raw_notes_len + 1);
+    } else {
+        view->decision_raw_notes[0] = '\0';
     }
     pthread_mutex_unlock(&decision_mutex);
 

@@ -38,5 +38,6 @@ S32 plugins_api_publish(const char *sender_name, const char *message);
 S32 plugins_api_poll_outbox(const char *name, char *dst, U64 cap);
 S32 plugins_api_info(S32 index, char *name_dst, U64 name_cap, S32 *out_has_draw);
 S32 plugins_api_draw_pane(const char *name, void *app, S32 x, S32 y, S32 w, S32 h, S32 hovered, S32 locked);
+S32 plugins_api_query(const char *name, const char *topic, void *dst, U64 cap, U64 *out_size);
 
 #endif /* FASTC_PLUGINS_H */

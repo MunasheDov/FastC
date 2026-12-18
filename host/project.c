@@ -1570,6 +1570,10 @@ static void publish(void)
                             next.decision_accepted_count != current.decision_accepted_count ||
                             strcmp(next.decision_checkpoint, current.decision_checkpoint) != 0 ||
                             strcmp(next.decision_head, current.decision_head) != 0 ||
+                            next.decision_raw_diff_len != current.decision_raw_diff_len ||
+                            next.decision_raw_log_len != current.decision_raw_log_len ||
+                            next.decision_raw_notes_len != current.decision_raw_notes_len ||
+                            next.decision_raw_truncated != current.decision_raw_truncated ||
                             (next.decision_count > 0 &&
                              memcmp(next.decisions, current.decisions,
                                     (size_t)next.decision_count * sizeof(ProjectDecision)) != 0));
