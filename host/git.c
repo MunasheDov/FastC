@@ -1449,10 +1449,23 @@ static void fetch_git_history(const char *root, GitHistorySnapshot *snap) {
         unsigned dep_sum = 0;
         for (int b = 0; b < bucket_count; ++b) {
             unsigned v = buckets[b].current_lines > 0 ? (unsigned)buckets[b].current_lines : 0u;
+            if (last_slot >= 0 && slot > last_slot + 1) {
+                unsigned prev_v = buckets[b].samples[last_slot];
+                for (int fill = last_slot + 1; fill < slot; ++fill) {
+                    buckets[b].samples[fill] = prev_v;
+                }
+            }
             buckets[b].samples[slot] = v;
             if (v > buckets[b].max_lines) buckets[b].max_lines = v;
             if (buckets[b].is_dep) dep_sum += v;
             else own_sum += v;
+        }
+        if (last_slot >= 0 && slot > last_slot + 1) {
+            for (int fill = last_slot + 1; fill < slot; ++fill) {
+                snap->points[fill] = snap->points[last_slot];
+                snap->points[fill].added_lines = 0;
+                snap->points[fill].deleted_lines = 0;
+            }
         }
         ProjectHistoryPoint *pt = &snap->points[slot];
         if (slot != last_slot) {
@@ -1474,13 +1487,24 @@ static void fetch_git_history(const char *root, GitHistorySnapshot *snap) {
     int final_points = last_slot + 1;
     if (final_points > PROJECT_HISTORY_MAX) final_points = PROJECT_HISTORY_MAX;
 
-    /* Order buckets by peak line count descending (iterative selection sort, N <= 64). */
+    /* Order active directories (current_lines > 0) first by current size, then
+       historical deleted directories by peak size (iterative selection sort, N <= 64). */
     int order[GIT_HISTORY_BUCKET_CAP];
     for (int i = 0; i < bucket_count; ++i) order[i] = i;
     for (int i = 0; i < bucket_count; ++i) {
         int best = i;
         for (int j = i + 1; j < bucket_count; ++j) {
-            if (buckets[order[j]].max_lines > buckets[order[best]].max_lines) best = j;
+            const HistoryBucket *bj = &buckets[order[j]];
+            const HistoryBucket *bb = &buckets[order[best]];
+            unsigned j_cur = final_points > 0 ? bj->samples[final_points - 1] : 0u;
+            unsigned b_cur = final_points > 0 ? bb->samples[final_points - 1] : 0u;
+            int j_live = j_cur > 0u;
+            int b_live = b_cur > 0u;
+            int better = 0;
+            if (j_live != b_live) better = j_live > b_live;
+            else if (j_live) better = (j_cur > b_cur) || (j_cur == b_cur && bj->max_lines > bb->max_lines);
+            else better = bj->max_lines > bb->max_lines;
+            if (better) best = j;
         }
         int tmp = order[i];
         order[i] = order[best];

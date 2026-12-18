@@ -3,10 +3,26 @@
 #include "oklab.h"
 #include "app_state.h"
 
-/* Tufte small-multiples Horizon Graph plugin:
- * Visualizes codebase size over git commit history with own code vs. dependencies.
+/* Tufte Codebase History Graph plugin:
+ * Visualizes codebase size over git commits with three live-preview chart styles:
+ *   0. Horizon  - folded single-hue brightness bands (small multiples)
+ *   1. Linear   - unwrapped proportional filled area strips (small multiples)
+ *   2. Layered  - stacked proportional hill graph (own code layered with libraries)
  * Zero recursion, zero allocations, batched solid-rect rendering.
  */
+
+enum {
+    GRAPH_STYLE_HORIZON = 0,
+    GRAPH_STYLE_LINEAR  = 1,
+    GRAPH_STYLE_LAYERED = 2,
+    GRAPH_STYLE_COUNT   = 3,
+};
+
+static const char *const GRAPH_STYLE_LABELS[GRAPH_STYLE_COUNT] = {
+    "Horizon",
+    "Linear",
+    "Layered",
+};
 
 static const char *const GRAPH_FILTER_LABELS[3] = {
     "All (Own + Deps)",
@@ -16,6 +32,7 @@ static const char *const GRAPH_FILTER_LABELS[3] = {
 
 enum {
     GRAPH_MAX_STRIPS = PROJECT_HISTORY_SERIES_MAX + 2,
+    GRAPH_MAX_LAYERS = PROJECT_HISTORY_SERIES_MAX + 1,
 };
 
 typedef struct {
@@ -34,6 +51,8 @@ typedef struct {
     int point_count;
     int total_commits;
     int strip_count;
+    int layer_count;
+    int style_mode;
     int filter_mode;
     int x_mode;
     int bands;
@@ -43,10 +62,13 @@ typedef struct {
     int hovered_strip;
     U32 shared_max_lines;
     U32 hero_max_lines;
+    U32 layered_max_lines;
+    U32 mono_ts[PROJECT_HISTORY_MAX];
     U32 total_at[PROJECT_HISTORY_MAX];
     U32 own_at[PROJECT_HISTORY_MAX];
     U32 dep_at[PROJECT_HISTORY_MAX];
     GraphStrip strips[GRAPH_MAX_STRIPS];
+    GraphStrip layers[GRAPH_MAX_LAYERS];
 } GraphDrawData;
 
 static GraphDrawData g_graph;
@@ -62,16 +84,6 @@ static U64 graph_hash_cstr(const char *s) {
         h *= 1099511628211ULL;
     }
     return h;
-}
-
-static int graph_cstr_eq(const char *a, const char *b) {
-    if (!a || !b) return 0;
-    while (*a && *b) {
-        if (*a != *b) return 0;
-        a++;
-        b++;
-    }
-    return *a == *b;
 }
 
 static int graph_is_hidden_in_treemap(const ProjectView *view, const char *series_name) {
@@ -109,12 +121,6 @@ static void graph_format_lines(U32 count, char out[24]) {
         sb_char(&sb, '.');
         sb_u64(&sb, m10 % 10u);
         sb_char(&sb, 'M');
-    } else if (count >= 10000u) {
-        U32 k10 = (count + 50u) / 100u;
-        sb_u64(&sb, k10 / 10u);
-        sb_char(&sb, '.');
-        sb_u64(&sb, k10 % 10u);
-        sb_char(&sb, 'k');
     } else if (count >= 1000u) {
         U32 k10 = (count + 50u) / 100u;
         sb_u64(&sb, k10 / 10u);
@@ -154,33 +160,55 @@ static void graph_format_date(U32 unix_sec, char out[16]) {
     sb_u64(&sb, d);
 }
 
-/* Single-hue Oklab horizon ramp with rising brightness/chroma and subtle hue shift. */
+/* Unified single-hue Oklab ramp with rising lightness/chroma and subtle hue shift. */
 static mu_Color graph_band_color(int band_index, int band_count, int is_dep) {
     F32 t = band_count > 1 ? (F32)band_index / (F32)(band_count - 1) : 1.0f;
     t = Clamp(0.0f, t, 1.0f);
     F32 l = 0.34f + 0.42f * t;
     F32 c = is_dep ? (0.058f + 0.088f * t) : (0.072f + 0.092f * t);
-    /* Unified cool-blue hue family: own shifts 242 -> 214 deg, deps shift subtly to 272 -> 252 deg. */
     F32 hue_deg = is_dep ? (272.0f - 20.0f * t) : (242.0f - 28.0f * t);
-    F32 hue_rad = hue_deg * 0.01745329252f;
-    return oklch_to_srgb(l, c, hue_rad, 255);
+    return oklch_to_srgb(l, c, hue_deg * 0.01745329252f, 255);
 }
 
-static void graph_rebuild_strips(const ProjectView *view, int filter_mode) {
+/* Layer color for stacked proportional hill graph: cohesive oceanic-slate ladder. */
+static mu_Color graph_layer_color(int layer_idx, int layer_count, int is_dep, int is_edge) {
+    F32 t = layer_count > 1 ? (F32)layer_idx / (F32)(layer_count - 1) : 0.0f;
+    t = Clamp(0.0f, t, 1.0f);
+    if (!is_dep) {
+        /* Own code: rich cobalt-cerulean anchored at bottom. */
+        F32 l = (is_edge ? 0.72f : 0.46f) + 0.14f * t;
+        F32 c = (is_edge ? 0.135f : 0.105f) - 0.018f * t;
+        F32 hue = 236.0f - 24.0f * t;
+        return oklch_to_srgb(l, Max(0.04f, c), hue * 0.01745329252f, 255);
+    }
+    /* Libraries layered above own code: stepped indigo-slate to muted periwinkle-teal. */
+    F32 l = (is_edge ? 0.64f : 0.34f) + 0.18f * t;
+    F32 c = (is_edge ? 0.095f : 0.058f) + 0.025f * t;
+    F32 hue = 266.0f - 18.0f * t;
+    return oklch_to_srgb(l, c, hue * 0.01745329252f, 255);
+}
+
+static void graph_rebuild_data(const ProjectView *view, int filter_mode) {
     g_graph.view = view;
     g_graph.point_count = Clamp(0, view ? view->history_count : 0, PROJECT_HISTORY_MAX);
     g_graph.total_commits = view ? view->history_total_commits : 0;
     g_graph.strip_count = 0;
+    g_graph.layer_count = 0;
     g_graph.filter_mode = filter_mode;
     g_graph.shared_max_lines = 1;
     g_graph.hero_max_lines = 1;
+    g_graph.layered_max_lines = 1;
 
     if (!view || !view->history_available || g_graph.point_count <= 0) return;
 
     int pc = g_graph.point_count;
     int sc = Clamp(0, view->history_series_count, PROJECT_HISTORY_SERIES_MAX);
 
+    /* Enforce non-decreasing timestamps for safe By-time interpolation across rebases. */
     for (int p = 0; p < pc; ++p) {
+        U32 ts = view->history_points[p].timestamp;
+        if (p > 0 && ts < g_graph.mono_ts[p - 1]) ts = g_graph.mono_ts[p - 1];
+        g_graph.mono_ts[p] = ts;
         g_graph.own_at[p] = 0;
         g_graph.dep_at[p] = 0;
         g_graph.total_at[p] = 0;
@@ -207,7 +235,7 @@ static void graph_rebuild_strips(const ProjectView *view, int filter_mode) {
         }
     }
 
-    /* Strip 0 (Hero): Total / Own code / Dependencies depending on active filter. */
+    /* ---- Build small-multiples strips (Horizon & Linear modes) ---- */
     GraphStrip *hero = &g_graph.strips[g_graph.strip_count++];
     MemoryZero(hero, sizeof(*hero));
     hero->is_hero = 1;
@@ -228,7 +256,6 @@ static void graph_rebuild_strips(const ProjectView *view, int filter_mode) {
     hero->current_lines = hero->lines[pc - 1];
     g_graph.hero_max_lines = Max(1u, hero->max_lines);
 
-    /* In All mode, add an Own-code aggregate strip right under Total for instant comparison. */
     if (filter_mode == 0) {
         GraphStrip *own_s = &g_graph.strips[g_graph.strip_count++];
         MemoryZero(own_s, sizeof(*own_s));
@@ -242,7 +269,6 @@ static void graph_rebuild_strips(const ProjectView *view, int filter_mode) {
         if (own_s->max_lines > g_graph.shared_max_lines) g_graph.shared_max_lines = own_s->max_lines;
     }
 
-    /* Small-multiples per directory / dependency series. */
     for (int s = 0; s < sc && g_graph.strip_count < GRAPH_MAX_STRIPS; ++s) {
         int is_dep = effective_dep[s];
         if (filter_mode == 1 && is_dep) continue;
@@ -261,17 +287,72 @@ static void graph_rebuild_strips(const ProjectView *view, int filter_mode) {
         for (int p = 0; p < pc; ++p) dst->lines[p] = src->lines[p];
         if (dst->max_lines > g_graph.shared_max_lines) g_graph.shared_max_lines = dst->max_lines;
     }
+
+    /* ---- Build stacked proportional layers (Layered hill mode) ---- */
+    if (filter_mode == 0) {
+        /* Anchor Own code solidly on y=0 baseline so its growth is directly readable,
+           then stack individual libraries above it. */
+        GraphStrip *own_layer = &g_graph.layers[g_graph.layer_count++];
+        MemoryZero(own_layer, sizeof(*own_layer));
+        StrBuf sb = sb_from_buf(own_layer->label, sizeof(own_layer->label));
+        sb_cstr(&sb, "Own code");
+        own_layer->is_dep = 0;
+        for (int p = 0; p < pc; ++p) {
+            own_layer->lines[p] = g_graph.own_at[p];
+            if (own_layer->lines[p] > own_layer->max_lines) own_layer->max_lines = own_layer->lines[p];
+        }
+        own_layer->current_lines = own_layer->lines[pc - 1];
+
+        for (int s = 0; s < sc && g_graph.layer_count < GRAPH_MAX_LAYERS; ++s) {
+            if (!effective_dep[s]) continue;
+            const ProjectHistorySeries *src = &view->history_series[s];
+            if (src->max_lines == 0) continue;
+            GraphStrip *dst = &g_graph.layers[g_graph.layer_count++];
+            MemoryZero(dst, sizeof(*dst));
+            StrBuf lsb = sb_from_buf(dst->label, sizeof(dst->label));
+            sb_cstr(&lsb, src->name);
+            dst->is_dep = 1;
+            dst->max_lines = src->max_lines;
+            dst->current_lines = src->current_lines;
+            for (int p = 0; p < pc; ++p) dst->lines[p] = src->lines[p];
+        }
+    } else {
+        /* Own code only or Deps only: stack individual directories/libraries cleanly from y=0. */
+        for (int s = 0; s < sc && g_graph.layer_count < GRAPH_MAX_LAYERS; ++s) {
+            int is_dep = effective_dep[s];
+            if (filter_mode == 1 && is_dep) continue;
+            if (filter_mode == 2 && !is_dep) continue;
+            const ProjectHistorySeries *src = &view->history_series[s];
+            if (src->max_lines == 0) continue;
+            GraphStrip *dst = &g_graph.layers[g_graph.layer_count++];
+            MemoryZero(dst, sizeof(*dst));
+            StrBuf lsb = sb_from_buf(dst->label, sizeof(dst->label));
+            sb_cstr(&lsb, src->name);
+            dst->is_dep = (U8)is_dep;
+            dst->max_lines = src->max_lines;
+            dst->current_lines = src->current_lines;
+            for (int p = 0; p < pc; ++p) dst->lines[p] = src->lines[p];
+        }
+    }
+
+    U32 max_stack = 1;
+    for (int p = 0; p < pc; ++p) {
+        U32 sum = 0;
+        for (int l = 0; l < g_graph.layer_count; ++l) sum += g_graph.layers[l].lines[p];
+        if (sum > max_stack) max_stack = sum;
+    }
+    g_graph.layered_max_lines = max_stack;
 }
 
 static F32 graph_point_x_fraction(const GraphDrawData *ctx, int idx) {
     if (!ctx || ctx->point_count <= 1) return 0.0f;
-    if (ctx->x_mode == 0 || !ctx->view) {
+    if (ctx->x_mode == 0) {
         return (F32)idx / (F32)(ctx->point_count - 1);
     }
-    U32 t0 = ctx->view->history_points[0].timestamp;
-    U32 t1 = ctx->view->history_points[ctx->point_count - 1].timestamp;
+    U32 t0 = ctx->mono_ts[0];
+    U32 t1 = ctx->mono_ts[ctx->point_count - 1];
     if (t1 <= t0) return (F32)idx / (F32)(ctx->point_count - 1);
-    U32 ti = ctx->view->history_points[idx].timestamp;
+    U32 ti = ctx->mono_ts[idx];
     if (ti <= t0) return 0.0f;
     if (ti >= t1) return 1.0f;
     return (F32)(ti - t0) / (F32)(t1 - t0);
@@ -306,9 +387,8 @@ static F32 graph_sample_value(const GraphDrawData *ctx, const GraphStrip *strip,
         F32 a = pos - (F32)i0;
         return (F32)strip->lines[i0] * (1.0f - a) + (F32)strip->lines[i1] * a;
     }
-    /* Iterative binary search over non-decreasing timestamps. */
-    U32 t0 = ctx->view->history_points[0].timestamp;
-    U32 t1 = ctx->view->history_points[pc - 1].timestamp;
+    U32 t0 = ctx->mono_ts[0];
+    U32 t1 = ctx->mono_ts[pc - 1];
     if (t1 <= t0) {
         int idx = Clamp(0, (int)(frac * (F32)(pc - 1) + 0.5f), pc - 1);
         return (F32)strip->lines[idx];
@@ -317,11 +397,11 @@ static F32 graph_sample_value(const GraphDrawData *ctx, const GraphStrip *strip,
     int lo = 0, hi = pc - 1;
     while (lo + 1 < hi) {
         int mid = lo + (hi - lo) / 2;
-        if ((F32)ctx->view->history_points[mid].timestamp <= target_t) lo = mid;
+        if ((F32)ctx->mono_ts[mid] <= target_t) lo = mid;
         else hi = mid;
     }
-    F32 a0 = (F32)ctx->view->history_points[lo].timestamp;
-    F32 a1 = (F32)ctx->view->history_points[hi].timestamp;
+    F32 a0 = (F32)ctx->mono_ts[lo];
+    F32 a1 = (F32)ctx->mono_ts[hi];
     if (a1 <= a0) return (F32)strip->lines[hi];
     F32 alpha = Clamp(0.0f, (target_t - a0) / (a1 - a0), 1.0f);
     return (F32)strip->lines[lo] * (1.0f - alpha) + (F32)strip->lines[hi] * alpha;
@@ -362,6 +442,182 @@ static void graph_fit_label(App *app, const char *src, F32 max_w, char *out, int
     out[cp + 3] = '\0';
 }
 
+/* Draw single full-height stacked proportional hill graph (Own code layered with libraries). */
+static void graph_draw_layered(App *app, mu_Rect bounds, const GraphDrawData *ctx) {
+    mu_Color axis_col  = (mu_Color){54, 64, 80, 255};
+    mu_Color grid_col  = (mu_Color){24, 30, 40, 255};
+    mu_Color muted_fg  = (mu_Color){148, 160, 178, 255};
+    mu_Color dim_fg    = (mu_Color){106, 118, 136, 255};
+    mu_Color light_fg  = (mu_Color){232, 238, 246, 255};
+
+    int pad_left = 54;
+    int right_label_w = bounds.w >= 480 ? Clamp(140, bounds.w / 4, 196) : 0;
+    int pad_right = right_label_w > 0 ? (right_label_w + 12) : 14;
+    int pad_top = 18;
+    int pad_bottom = 26;
+    int plot_x = bounds.x + pad_left;
+    int plot_y = bounds.y + pad_top;
+    int plot_w = Max(40, bounds.w - pad_left - pad_right);
+    int plot_h = Max(40, bounds.h - pad_top - pad_bottom);
+
+    int lc = ctx->layer_count;
+    if (lc <= 0) return;
+
+    U32 max_y = Max(1u, ctx->layered_max_lines);
+    mu_Color fill_col[GRAPH_MAX_LAYERS];
+    mu_Color edge_col[GRAPH_MAX_LAYERS];
+    int own_n = 0, dep_n = 0;
+    for (int l = 0; l < lc; ++l) {
+        if (ctx->layers[l].is_dep) dep_n++;
+        else own_n++;
+    }
+    int own_i = 0, dep_i = 0;
+    for (int l = 0; l < lc; ++l) {
+        if (ctx->layers[l].is_dep) {
+            fill_col[l] = graph_layer_color(dep_i, Max(1, dep_n), 1, 0);
+            edge_col[l] = graph_layer_color(dep_i, Max(1, dep_n), 1, 1);
+            dep_i++;
+        } else {
+            fill_col[l] = graph_layer_color(own_i, Max(1, own_n), 0, 0);
+            edge_col[l] = graph_layer_color(own_i, Max(1, own_n), 0, 1);
+            own_i++;
+        }
+    }
+
+    /* Pass 1: subtle horizontal Tufte guide hairlines, stacked vertical slices, axes, crosshair. */
+    for (int g = 1; g <= 3; ++g) {
+        int gy = plot_y + plot_h - (plot_h * g) / 4;
+        app_rect(app, (F32)plot_x, (F32)gy, (F32)plot_w, 1.0f, grid_col);
+    }
+
+    int slices = Min(plot_w / 2, 220);
+    if (slices < 16) slices = Max(1, plot_w / 2);
+
+    for (int i = 0; i < slices; ++i) {
+        int x0 = plot_x + (i * plot_w) / slices;
+        int x1 = plot_x + ((i + 1) * plot_w) / slices;
+        int sw = Max(1, x1 - x0);
+        F32 frac = slices > 1 ? ((F32)i + 0.5f) / (F32)slices : 0.0f;
+
+        F32 cum = 0.0f;
+        F32 prev_y = (F32)(plot_y + plot_h);
+        for (int l = 0; l < lc; ++l) {
+            F32 val = graph_sample_value(ctx, &ctx->layers[l], frac);
+            if (val <= 0.0f) continue;
+            cum += val;
+            F32 next_y = (F32)(plot_y + plot_h) - Clamp(0.0f, cum / (F32)max_y, 1.0f) * (F32)plot_h;
+            F32 seg_h = prev_y - next_y;
+            if (seg_h < 1.5f) {
+                seg_h = 1.5f;
+                next_y = Max((F32)plot_y, prev_y - seg_h);
+            }
+            app_rect(app, (F32)x0, next_y, (F32)sw, seg_h, fill_col[l]);
+            if (seg_h >= 2.0f) {
+                app_rect(app, (F32)x0, next_y, (F32)sw, 1.5f, edge_col[l]);
+            }
+            prev_y = next_y;
+        }
+    }
+
+    /* Range-frame axes (left & bottom hairlines). */
+    app_rect(app, (F32)plot_x, (F32)plot_y, 1.0f, (F32)plot_h, axis_col);
+    app_rect(app, (F32)plot_x, (F32)(plot_y + plot_h), (F32)plot_w, 1.0f, axis_col);
+
+    if (ctx->hovered_point >= 0 && ctx->hovered_point < ctx->point_count) {
+        F32 hx_frac = graph_point_x_fraction(ctx, ctx->hovered_point);
+        F32 hx = (F32)plot_x + hx_frac * (F32)Max(1, plot_w - 1);
+        app_rect(app, hx, (F32)plot_y, 1.0f, (F32)plot_h, (mu_Color){242, 248, 255, 200});
+    }
+
+    /* Pass 2: Y-axis ticks, X-axis endpoints, and collision-free direct right-edge layer labels. */
+    int th = (int)((app->text.size > 0.0f ? app->text.size : 14.0f) * 1.16f + 0.5f);
+    for (int g = 0; g <= 4; g += 2) {
+        U32 tv = (max_y * (U32)g) / 4u;
+        char tstr[24];
+        graph_format_lines(tv, tstr);
+        int gy = plot_y + plot_h - (plot_h * g) / 4 - th / 2;
+        app_text(app, (F32)(bounds.x + 6), (F32)Clamp(bounds.y + 2, gy, bounds.y + bounds.h - th - 2),
+                 bounds, dim_fg, UI_MONO, "%s", tstr);
+    }
+
+    /* X-axis start / end dates or commit indices. */
+    char x_start[24], x_end[24];
+    if (ctx->x_mode == 1) {
+        graph_format_date(ctx->mono_ts[0], x_start);
+        graph_format_date(ctx->mono_ts[ctx->point_count - 1], x_end);
+    } else {
+        StrBuf s0 = sb_from_buf(x_start, sizeof(x_start));
+        sb_cstr(&s0, "#1");
+        StrBuf s1 = sb_from_buf(x_end, sizeof(x_end));
+        sb_char(&s1, '#');
+        sb_u64(&s1, (U64)Max(1, ctx->total_commits));
+    }
+    int xy = plot_y + plot_h + 5;
+    app_text(app, (F32)plot_x, (F32)xy, bounds, dim_fg, UI_MONO, "%s", x_start);
+    F32 end_w = (app->host && app->host->measure_text)
+                ? app->host->measure_text((S32)(usize)FONT_MONO_TAG, app->text.size, x_end, (int)cstring8_length(x_end))
+                : 48.0f;
+    app_text(app, (F32)(plot_x + plot_w) - end_w, (F32)xy, bounds, dim_fg, UI_MONO, "%s", x_end);
+
+    /* Direct right-edge layer labels (push apart vertically so labels never overlap). */
+    if (right_label_w > 0) {
+        int active_pt = (ctx->hovered_point >= 0 && ctx->hovered_point < ctx->point_count)
+                        ? ctx->hovered_point : (ctx->point_count - 1);
+        int lbl_idx[GRAPH_MAX_LAYERS];
+        int lbl_y[GRAPH_MAX_LAYERS];
+        int lbl_n = 0;
+
+        F32 cum = 0.0f;
+        for (int l = 0; l < lc; ++l) {
+            U32 v = ctx->layers[l].lines[active_pt];
+            if (v == 0) continue;
+            F32 mid = cum + (F32)v * 0.5f;
+            cum += (F32)v;
+            int cy = plot_y + plot_h - (int)(Clamp(0.0f, mid / (F32)max_y, 1.0f) * (F32)plot_h);
+            lbl_idx[lbl_n] = l;
+            lbl_y[lbl_n] = cy - th / 2;
+            lbl_n++;
+        }
+
+        /* Sort labels top-to-bottom (increasing y) and push apart by min_gap. */
+        for (int i = 0; i < lbl_n; ++i) {
+            for (int j = i + 1; j < lbl_n; ++j) {
+                if (lbl_y[j] < lbl_y[i]) {
+                    int ty = lbl_y[i]; lbl_y[i] = lbl_y[j]; lbl_y[j] = ty;
+                    int ti = lbl_idx[i]; lbl_idx[i] = lbl_idx[j]; lbl_idx[j] = ti;
+                }
+            }
+        }
+        int min_gap = th + 4;
+        for (int i = 1; i < lbl_n; ++i) {
+            if (lbl_y[i] < lbl_y[i - 1] + min_gap) lbl_y[i] = lbl_y[i - 1] + min_gap;
+        }
+        int max_ly = plot_y + plot_h - th;
+        if (lbl_n > 0 && lbl_y[lbl_n - 1] > max_ly) {
+            int shift = lbl_y[lbl_n - 1] - max_ly;
+            for (int i = 0; i < lbl_n; ++i) lbl_y[i] -= shift;
+        }
+
+        int lx = plot_x + plot_w + 10;
+        for (int i = 0; i < lbl_n; ++i) {
+            if (lbl_y[i] < plot_y - 2 || lbl_y[i] + th > bounds.y + bounds.h) continue;
+            int l = lbl_idx[i];
+            U32 v = ctx->layers[l].lines[active_pt];
+            char val_s[24], full[80], fitted[80];
+            graph_format_lines(v, val_s);
+            StrBuf sb = sb_from_buf(full, sizeof(full));
+            sb_cstr(&sb, ctx->layers[l].label);
+            sb_cstr(&sb, "  ");
+            sb_cstr(&sb, val_s);
+            graph_fit_label(app, full, (F32)(right_label_w - 14), fitted, (int)sizeof(fitted));
+            app_rect(app, (F32)lx, (F32)(lbl_y[i] + 4), 8.0f, 8.0f, edge_col[l]);
+            mu_Color col = ctx->layers[l].is_dep ? muted_fg : light_fg;
+            app_text(app, (F32)(lx + 12), (F32)lbl_y[i], bounds, col,
+                     ctx->layers[l].is_dep ? 0 : UI_BOLD, "%s", fitted);
+        }
+    }
+}
+
 static void graph_draw_canvas(App *app, mu_Rect bounds, void *data) {
     const GraphDrawData *ctx = (const GraphDrawData *)data;
     if (!ctx || bounds.w < 60 || bounds.h < 40) return;
@@ -393,6 +649,11 @@ static void graph_draw_canvas(App *app, mu_Rect bounds, void *data) {
         return;
     }
 
+    if (ctx->style_mode == GRAPH_STYLE_LAYERED) {
+        graph_draw_layered(app, bounds, ctx);
+        return;
+    }
+
     int label_w = Clamp(112, bounds.w / 4, 176);
     int val_w = 56;
     int pad_x = 10;
@@ -400,6 +661,7 @@ static void graph_draw_canvas(App *app, mu_Rect bounds, void *data) {
     int plot_w = Max(40, bounds.w - pad_x * 2 - label_w - val_w - 6);
     int val_x = plot_x + plot_w + 8;
 
+    int is_linear = (ctx->style_mode == GRAPH_STYLE_LINEAR);
     int bands = Clamp(3, ctx->bands, 4);
     mu_Color own_band[4];
     mu_Color dep_band[4];
@@ -407,11 +669,14 @@ static void graph_draw_canvas(App *app, mu_Rect bounds, void *data) {
         own_band[b] = graph_band_color(b, bands, 0);
         dep_band[b] = graph_band_color(b, bands, 1);
     }
+    mu_Color lin_own_fill = oklch_to_srgb(0.42f, 0.095f, 232.0f * 0.01745329252f, 255);
+    mu_Color lin_own_edge = oklch_to_srgb(0.74f, 0.145f, 222.0f * 0.01745329252f, 255);
+    mu_Color lin_dep_fill = oklch_to_srgb(0.40f, 0.072f, 266.0f * 0.01745329252f, 255);
+    mu_Color lin_dep_edge = oklch_to_srgb(0.68f, 0.115f, 256.0f * 0.01745329252f, 255);
 
     int slices = Min(plot_w / 2, 200);
     if (slices < 16) slices = Max(1, plot_w / 2);
 
-    /* Compute per-strip vertical positions (Hero strip 64px, small multiples 36px). */
     int strip_y[GRAPH_MAX_STRIPS];
     int strip_h[GRAPH_MAX_STRIPS];
     int cursor_y = bounds.y + 8 - ctx->scroll_px;
@@ -421,7 +686,7 @@ static void graph_draw_canvas(App *app, mu_Rect bounds, void *data) {
         cursor_y += strip_h[s] + (ctx->strips[s].is_hero ? 10 : 5);
     }
 
-    /* Pass 1: ALL batched solid rects (strip backgrounds, horizon bands, hairlines, crosshair). */
+    /* Pass 1: batched solid rects (backgrounds, linear/horizon curves, hairlines, crosshair). */
     for (int s = 0; s < ctx->strip_count; ++s) {
         int sy = strip_y[s];
         int sh = strip_h[s];
@@ -435,48 +700,67 @@ static void graph_draw_canvas(App *app, mu_Rect bounds, void *data) {
         U32 denom = st->is_hero ? ctx->hero_max_lines
                   : (ctx->shared_scale ? ctx->shared_max_lines : Max(1u, st->max_lines));
         if (denom < 1u) denom = 1u;
-        const mu_Color *palette = st->is_dep ? dep_band : own_band;
 
-        for (int i = 0; i < slices; ++i) {
-            int x0 = plot_x + (i * plot_w) / slices;
-            int x1 = plot_x + ((i + 1) * plot_w) / slices;
-            int sw = Max(1, x1 - x0);
-            F32 frac = slices > 1 ? ((F32)i + 0.5f) / (F32)slices : 0.0f;
-            F32 val = graph_sample_value(ctx, st, frac);
-            if (val <= 0.0f) continue;
+        if (is_linear) {
+            mu_Color fill = st->is_dep ? lin_dep_fill : lin_own_fill;
+            mu_Color edge = st->is_dep ? lin_dep_edge : lin_own_edge;
+            for (int i = 0; i < slices; ++i) {
+                int x0 = plot_x + (i * plot_w) / slices;
+                int x1 = plot_x + ((i + 1) * plot_w) / slices;
+                int sw = Max(1, x1 - x0);
+                F32 frac = slices > 1 ? ((F32)i + 0.5f) / (F32)slices : 0.0f;
+                F32 val = graph_sample_value(ctx, st, frac);
+                if (val <= 0.0f) continue;
 
-            F32 v_norm = Clamp(0.0f, val / (F32)denom, 1.0f);
-            F32 scaled = v_norm * (F32)bands;
-            int full_band = (int)scaled;
-            if (full_band > bands) full_band = bands;
-
-            if (full_band >= 1) {
-                app_rect(app, (F32)x0, (F32)sy, (F32)sw, (F32)sh, palette[full_band - 1]);
+                F32 v_norm = Clamp(0.0f, val / (F32)denom, 1.0f);
+                /* Minimum 2px filled flat line so quiet/small live directories never vanish. */
+                F32 bar_h = Max(2.0f, v_norm * (F32)(sh - 2));
+                F32 top_y = (F32)(sy + sh - 1) - bar_h;
+                app_rect(app, (F32)x0, top_y, (F32)sw, bar_h, fill);
+                app_rect(app, (F32)x0, top_y, (F32)sw, Min(2.0f, bar_h), edge);
             }
-            if (full_band < bands) {
-                F32 frac_h = scaled - (F32)full_band;
-                F32 bar_h = frac_h * (F32)sh;
-                if (bar_h >= 0.75f) {
-                    app_rect(app, (F32)x0, (F32)sy + (F32)sh - bar_h, (F32)sw, bar_h, palette[full_band]);
+        } else {
+            const mu_Color *palette = st->is_dep ? dep_band : own_band;
+            for (int i = 0; i < slices; ++i) {
+                int x0 = plot_x + (i * plot_w) / slices;
+                int x1 = plot_x + ((i + 1) * plot_w) / slices;
+                int sw = Max(1, x1 - x0);
+                F32 frac = slices > 1 ? ((F32)i + 0.5f) / (F32)slices : 0.0f;
+                F32 val = graph_sample_value(ctx, st, frac);
+                if (val <= 0.0f) continue;
+
+                F32 v_norm = Clamp(0.0f, val / (F32)denom, 1.0f);
+                F32 scaled = v_norm * (F32)bands;
+                int full_band = (int)scaled;
+                if (full_band > bands) full_band = bands;
+
+                if (full_band >= 1) {
+                    app_rect(app, (F32)x0, (F32)sy, (F32)sw, (F32)sh, palette[full_band - 1]);
+                }
+                if (full_band < bands) {
+                    F32 frac_h = scaled - (F32)full_band;
+                    F32 bar_h = frac_h * (F32)sh;
+                    if (full_band == 0 && bar_h < 2.0f) bar_h = 2.0f;
+                    if (bar_h >= 0.75f) {
+                        app_rect(app, (F32)x0, (F32)sy + (F32)sh - bar_h, (F32)sw, bar_h, palette[full_band]);
+                    }
                 }
             }
         }
 
-        /* Crisp baseline hairline along each strip bottom. */
         app_rect(app, (F32)plot_x, (F32)(sy + sh - 1), (F32)plot_w, 1.0f, hair_col);
         if (st->is_hero) {
             app_rect(app, (F32)(bounds.x + 8), (F32)(sy + sh + 4), (F32)(bounds.w - 16), 1.0f, hair_col);
         }
     }
 
-    /* Linked vertical hover crosshair across all visible strips. */
     if (ctx->hovered_point >= 0 && ctx->hovered_point < ctx->point_count) {
         F32 hx_frac = graph_point_x_fraction(ctx, ctx->hovered_point);
         F32 hx = (F32)plot_x + hx_frac * (F32)Max(1, plot_w - 1);
         app_rect(app, hx, (F32)bounds.y, 1.0f, (F32)bounds.h, (mu_Color){240, 246, 255, 190});
     }
 
-    /* Pass 2: direct Tufte labels and live values (clipped strictly to canvas bounds). */
+    /* Pass 2: direct Tufte labels and live values. */
     int active_pt = (ctx->hovered_point >= 0 && ctx->hovered_point < ctx->point_count)
                     ? ctx->hovered_point : (ctx->point_count - 1);
     int th = (int)((app->text.size > 0.0f ? app->text.size : 14.0f) * 1.16f + 0.5f);
@@ -489,8 +773,7 @@ static void graph_draw_canvas(App *app, mu_Rect bounds, void *data) {
         const GraphStrip *st = &ctx->strips[s];
         int ty = sy + Max(0, (sh - th) / 2);
         char fitted[56];
-        F32 max_lbl_w = (F32)(label_w - 10);
-        graph_fit_label(app, st->label, max_lbl_w, fitted, (int)sizeof(fitted));
+        graph_fit_label(app, st->label, (F32)(label_w - 10), fitted, (int)sizeof(fitted));
 
         mu_Color lcol = st->is_hero ? light_fg : (st->is_dep ? (mu_Color){168, 174, 214, 255} : muted_fg);
         U32 lflags = st->is_hero ? UI_BOLD : 0;
@@ -527,6 +810,8 @@ static void graph_draw_band_key(App *app, mu_Rect b, void *data) {
 void plugin_setup(AppState *state, const HostAPI *host) {
     (void)host;
     if (!state) return;
+    state->style_mode = GRAPH_STYLE_HORIZON;
+    state->preview_style = GRAPH_STYLE_HORIZON;
     state->filter_mode = 0;
     state->preview_filter = 0;
     state->hide_deps = 0;
@@ -541,12 +826,12 @@ void plugin_setup(AppState *state, const HostAPI *host) {
 void plugin_draw_pane(AppState *state, App *app, S32 x, S32 y, S32 w, S32 h, S32 hovered, S32 locked) {
     if (!state || !app) return;
     if (state->bands != 3 && state->bands != 4) state->bands = 4;
+    state->style_mode = Clamp(0, state->style_mode, GRAPH_STYLE_COUNT - 1);
     state->filter_mode = Clamp(0, state->filter_mode, 2);
 
     const ProjectAPI *api = (app->host && app->host->project) ? app->host->project : NULL;
     const ProjectView *v = api ? api->view : NULL;
 
-    /* Trigger on-demand async commit-size history scan once per opened repo. */
     if (v && v->root[0] && v->git_available && api && api->request) {
         U64 rhash = graph_hash_cstr(v->root);
         if (!v->history_available && !v->history_scanning && state->requested_root_hash != rhash) {
@@ -558,7 +843,6 @@ void plugin_draw_pane(AppState *state, App *app, S32 x, S32 y, S32 w, S32 h, S32
     mu_Color panel_bg = (mu_Color){22, 26, 33, 255};
     mu_Color edge_bg  = (mu_Color){46, 54, 68, 255};
     mu_Color act_bg   = (mu_Color){42, 82, 134, 255};
-    mu_Color muted_fg = (mu_Color){148, 160, 178, 255};
     mu_Color dim_fg   = (mu_Color){98, 110, 128, 255};
     mu_Color light_fg = (mu_Color){228, 234, 242, 255};
 
@@ -571,61 +855,81 @@ void plugin_draw_pane(AppState *state, App *app, S32 x, S32 y, S32 w, S32 h, S32
     root->background = panel_bg;
     ui_begin(app, root);
 
-    /* 1. Compact control toolbar: Filter dropdown + Hide deps toggle + X-axis + Bands + Scale. */
+    /* 1. Consistent toolbar matching ManagerC's raised buttons & live-preview dropdowns. */
     UIWidget *bar = ui_row(app, "gr_bar");
     bar->width = ui_fill();
     bar->height = ui_px(26);
     bar->gap = 6;
     ui_begin(app, bar);
 
+    S32 live_style = state->style_mode;
+    UIWidget *sdd = ui_dropdown(app, "gr_style", &state->style_mode, &live_style,
+                                GRAPH_STYLE_LABELS, GRAPH_STYLE_COUNT);
+    sdd->width = ui_px(94);
+    sdd->height = ui_px(24);
+    sdd->padding = 8;
+    sdd->flags |= UI_DRAW_BACKGROUND;
+    sdd->background = edge_bg;
+    sdd->color = light_fg;
+    sdd->tooltip = "Graph visualization mode\nHover options for live preview";
+    if (locked) sdd->flags |= UI_DISABLED;
+    state->preview_style = Clamp(0, live_style, GRAPH_STYLE_COUNT - 1);
+
     S32 live_filter = state->filter_mode;
     UIWidget *fdd = ui_dropdown(app, "gr_filter", &state->filter_mode, &live_filter,
                                 GRAPH_FILTER_LABELS, 3);
-    fdd->width = ui_px(w >= 460 ? 148.0f : 118.0f);
+    fdd->width = ui_px(w >= 540 ? 138.0f : 112.0f);
     fdd->height = ui_px(24);
     fdd->padding = 8;
     fdd->flags |= UI_DRAW_BACKGROUND;
     fdd->background = edge_bg;
     fdd->color = light_fg;
-    fdd->tooltip = "Filter codebase horizon graph\nHover options for live preview";
+    fdd->tooltip = "Filter own code vs. dependencies\nHover options for live preview";
     if (locked) fdd->flags |= UI_DISABLED;
     if (ui_signal(app, fdd).changed) {
         state->hide_deps = (state->filter_mode == 1) ? 1 : 0;
     }
     state->preview_filter = Clamp(0, live_filter, 2);
 
-    /* Direct Hide-deps checkbox button for 1-click toggle to own code only. */
-    B32 hide_val = (state->filter_mode == 1) ? 1 : 0;
-    UIWidget *hchk = ui_checkbox(app, "gr_hide_deps", &hide_val, "Hide deps");
-    hchk->height = ui_px(24);
-    hchk->padding = 4;
-    hchk->color = light_fg;
-    hchk->tooltip = "Hide standard dependency folders (third_party/, vendor/, ...) and Treemap-hidden folders";
-    if (locked) hchk->flags |= UI_DISABLED;
-    if (ui_signal(app, hchk).changed) {
+    int deps_off = (state->filter_mode == 1);
+    UIWidget *dbtn = ui_button(app, "gr_hide_deps", deps_off ? "Deps: Off" : "Deps: On");
+    dbtn->width = ui_px(76);
+    dbtn->height = ui_px(24);
+    dbtn->padding = 6;
+    dbtn->flags |= UI_DRAW_BACKGROUND | UI_RAISED;
+    dbtn->background = deps_off ? act_bg : edge_bg;
+    if (deps_off) dbtn->border = (mu_Color){84, 142, 216, 255};
+    dbtn->color = light_fg;
+    dbtn->tooltip = "Toggle dependency folders (third_party/, vendor/, ... and Treemap-hidden folders)";
+    if (locked) dbtn->flags |= UI_DISABLED;
+    if (!locked && ui_clicked(app, dbtn)) {
         undo_push(app, &state->filter_mode, sizeof(state->filter_mode));
-        state->hide_deps = hide_val ? 1 : 0;
-        state->filter_mode = hide_val ? 1 : 0;
+        state->hide_deps = deps_off ? 0 : 1;
+        state->filter_mode = deps_off ? 0 : 1;
         state->preview_filter = state->filter_mode;
         undo_commit(app);
     }
 
-    UIWidget *xbtn = ui_button(app, "gr_xmode", state->x_mode ? "By time" : "By commit");
-    xbtn->width = ui_px(76);
-    xbtn->height = ui_px(24);
-    xbtn->padding = 6;
-    xbtn->flags |= UI_DRAW_BACKGROUND | UI_RAISED;
-    xbtn->background = state->x_mode ? act_bg : edge_bg;
-    xbtn->color = light_fg;
-    xbtn->tooltip = "Toggle X-axis between even commit spacing and proportional calendar time";
-    if (locked) xbtn->flags |= UI_DISABLED;
-    if (!locked && ui_clicked(app, xbtn)) {
-        undo_push(app, &state->x_mode, sizeof(state->x_mode));
-        state->x_mode = !state->x_mode;
-        undo_commit(app);
+    if (w >= 400) {
+        UIWidget *xbtn = ui_button(app, "gr_xmode", state->x_mode ? "By time" : "By commit");
+        xbtn->width = ui_px(78);
+        xbtn->height = ui_px(24);
+        xbtn->padding = 6;
+        xbtn->flags |= UI_DRAW_BACKGROUND | UI_RAISED;
+        xbtn->background = state->x_mode ? act_bg : edge_bg;
+        if (state->x_mode) xbtn->border = (mu_Color){84, 142, 216, 255};
+        xbtn->color = light_fg;
+        xbtn->tooltip = "Toggle X-axis between even commit spacing and proportional calendar time";
+        if (locked) xbtn->flags |= UI_DISABLED;
+        if (!locked && ui_clicked(app, xbtn)) {
+            undo_push(app, &state->x_mode, sizeof(state->x_mode));
+            state->x_mode = !state->x_mode;
+            undo_commit(app);
+        }
     }
 
-    if (w >= 430) {
+    int eff_style = state->preview_style;
+    if (eff_style == GRAPH_STYLE_HORIZON && w >= 520) {
         UIWidget *bbtn = ui_button(app, "gr_bands", state->bands == 4 ? "4 bands" : "3 bands");
         bbtn->width = ui_px(64);
         bbtn->height = ui_px(24);
@@ -642,13 +946,14 @@ void plugin_draw_pane(AppState *state, App *app, S32 x, S32 y, S32 w, S32 h, S32
         }
     }
 
-    if (w >= 520) {
+    if (eff_style != GRAPH_STYLE_LAYERED && w >= 620) {
         UIWidget *sbtn = ui_button(app, "gr_scale", state->shared_scale ? "Shared scale" : "Auto scale");
         sbtn->width = ui_px(96);
         sbtn->height = ui_px(24);
         sbtn->padding = 6;
         sbtn->flags |= UI_DRAW_BACKGROUND | UI_RAISED;
         sbtn->background = state->shared_scale ? act_bg : edge_bg;
+        if (state->shared_scale) sbtn->border = (mu_Color){84, 142, 216, 255};
         sbtn->color = light_fg;
         sbtn->tooltip = "Shared scale compares strip magnitudes honestly; Auto zooms each strip independently";
         if (locked) sbtn->flags |= UI_DISABLED;
@@ -663,7 +968,7 @@ void plugin_draw_pane(AppState *state, App *app, S32 x, S32 y, S32 w, S32 h, S32
     sp->width = ui_fill();
     sp->height = ui_px(24);
 
-    if (w >= 590) {
+    if (eff_style == GRAPH_STYLE_HORIZON && w >= 680) {
         UIWidget *bkey = ui_column(app, "gr_bkey");
         bkey->width = ui_px(46);
         bkey->height = ui_px(24);
@@ -673,12 +978,11 @@ void plugin_draw_pane(AppState *state, App *app, S32 x, S32 y, S32 w, S32 h, S32
 
     ui_end(app);
 
-    /* Rebuild strips when history revision, prefs (Treemap hidden dirs), or live filter changes. */
     U64 hrev = v ? v->history_revision : 0;
     U64 prev = v ? v->prefs_revision : 0;
     int eff_filter = state->preview_filter;
     if (g_graph_cache_rev != hrev || g_graph_cache_prefs_rev != prev || g_graph_cache_filter != eff_filter) {
-        graph_rebuild_strips(v, eff_filter);
+        graph_rebuild_data(v, eff_filter);
         g_graph_cache_rev = hrev;
         g_graph_cache_prefs_rev = prev;
         g_graph_cache_filter = eff_filter;
@@ -687,17 +991,19 @@ void plugin_draw_pane(AppState *state, App *app, S32 x, S32 y, S32 w, S32 h, S32
     int canvas_y = y + 6 + 26 + 6;
     int footer_h = 22;
     int canvas_h = Max(40, h - 12 - 26 - 6 - footer_h - 6);
-    int content_h = 16;
-    for (int s = 0; s < g_graph.strip_count; ++s) {
-        content_h += g_graph.strips[s].is_hero ? 74 : 41;
+    if (eff_style != GRAPH_STYLE_LAYERED) {
+        int content_h = 16;
+        for (int s = 0; s < g_graph.strip_count; ++s) {
+            content_h += g_graph.strips[s].is_hero ? 74 : 41;
+        }
+        int max_scroll = Max(0, content_h - canvas_h);
+        if (!locked && hovered && app->input.wheel_y != 0.0f) {
+            state->scroll_px -= (int)(app->input.wheel_y * 42.0f);
+        }
+        state->scroll_px = Clamp(0, state->scroll_px, max_scroll);
     }
-    int max_scroll = Max(0, content_h - canvas_h);
-    if (!locked && hovered && app->input.wheel_y != 0.0f) {
-        state->scroll_px -= (int)(app->input.wheel_y * 42.0f);
-    }
-    state->scroll_px = Clamp(0, state->scroll_px, max_scroll);
 
-    /* Interactive hover scrub across linked horizon strips. */
+    /* Interactive hover scrub across active chart geometry. */
     int hover_pt = -1;
     int hover_strip = -1;
     if (!locked && hovered && g_graph.point_count > 0 && g_graph.strip_count > 0) {
@@ -706,24 +1012,34 @@ void plugin_draw_pane(AppState *state, App *app, S32 x, S32 y, S32 w, S32 h, S32
         int canvas_x = x + 6;
         int canvas_w = Max(60, w - 12);
         if (mx >= canvas_x && mx < canvas_x + canvas_w && my >= canvas_y && my < canvas_y + canvas_h) {
-            int label_w = Clamp(112, canvas_w / 4, 176);
-            int val_w = 56;
-            int plot_x = canvas_x + 10 + label_w;
-            int plot_w = Max(40, canvas_w - 20 - label_w - val_w - 6);
+            int plot_x, plot_w;
+            if (eff_style == GRAPH_STYLE_LAYERED) {
+                int pad_left = 54;
+                int right_label_w = canvas_w >= 480 ? Clamp(140, canvas_w / 4, 196) : 0;
+                int pad_right = right_label_w > 0 ? (right_label_w + 12) : 14;
+                plot_x = canvas_x + pad_left;
+                plot_w = Max(40, canvas_w - pad_left - pad_right);
+            } else {
+                int label_w = Clamp(112, canvas_w / 4, 176);
+                int val_w = 56;
+                plot_x = canvas_x + 10 + label_w;
+                plot_w = Max(40, canvas_w - 20 - label_w - val_w - 6);
+                int cy = canvas_y + 8 - state->scroll_px;
+                for (int s = 0; s < g_graph.strip_count; ++s) {
+                    int sh = g_graph.strips[s].is_hero ? 64 : 36;
+                    if (my >= cy && my < cy + sh) { hover_strip = s; break; }
+                    cy += sh + (g_graph.strips[s].is_hero ? 10 : 5);
+                }
+            }
             if (mx >= plot_x && mx < plot_x + plot_w) {
                 F32 frac = (F32)(mx - plot_x) / (F32)Max(1, plot_w - 1);
                 hover_pt = graph_find_nearest_point(&g_graph, frac);
-            }
-            int cy = canvas_y + 8 - state->scroll_px;
-            for (int s = 0; s < g_graph.strip_count; ++s) {
-                int sh = g_graph.strips[s].is_hero ? 64 : 36;
-                if (my >= cy && my < cy + sh) { hover_strip = s; break; }
-                cy += sh + (g_graph.strips[s].is_hero ? 10 : 5);
             }
         }
     }
     state->hovered_point = hover_pt;
 
+    g_graph.style_mode = eff_style;
     g_graph.x_mode = state->x_mode;
     g_graph.bands = state->bands;
     g_graph.shared_scale = state->shared_scale;
@@ -731,7 +1047,6 @@ void plugin_draw_pane(AppState *state, App *app, S32 x, S32 y, S32 w, S32 h, S32
     g_graph.hovered_point = hover_pt;
     g_graph.hovered_strip = hover_strip;
 
-    /* 2. Main horizon small-multiples canvas. */
     UIWidget *canvas = ui_column(app, "gr_canvas");
     canvas->width = ui_fill();
     canvas->height = ui_fill();
@@ -739,7 +1054,6 @@ void plugin_draw_pane(AppState *state, App *app, S32 x, S32 y, S32 w, S32 h, S32
     canvas->custom_draw = graph_draw_canvas;
     canvas->draw_data = &g_graph;
 
-    /* 3. Quantitative hover/summary footer readout. */
     char foot_buf[256];
     StrBuf fb = sb_from_buf(foot_buf, sizeof(foot_buf));
     if (v && v->history_available && g_graph.point_count > 0) {

@@ -902,6 +902,18 @@ with tempfile.TemporaryDirectory() as tmp:
                     cmd('input click-widget gr_xmode')
                     cmd('step 1')
                     assert '"By time"' in cmd('dump layout text')
+                    cmd('input click-widget gr_style')
+                    cmd('step 1')
+                    cmd('input click-widget gr_style:Linear')
+                    cmd('step 2')
+                    assert 'issues=0' in cmd('audit layout')
+                    cmd('input click-widget gr_style')
+                    cmd('step 1')
+                    cmd('input click-widget gr_style:Layered')
+                    cmd('step 2')
+                    assert 'issues=0' in cmd('audit layout')
+                    lay_txt = cmd('dump layout text')
+                    assert '"Layered"' in lay_txt and ('(root)' in lay_txt or 'engine' in lay_txt), lay_txt
                     rel_gr = cmd('reload plugin graph')
                     assert 'OK plugin=graph' in rel_gr and 'state_migrated=1' in rel_gr, rel_gr
                     rel_ds = cmd('reload plugin decision_scanner')
