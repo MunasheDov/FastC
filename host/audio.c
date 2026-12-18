@@ -399,3 +399,87 @@ int audio_dump_wav(const char *path) {
     fclose(f);
     return 1;
 }
+
+/* ---- Dedicated Low-Latency Streaming Audio Output (for Media Playback Thread) ----
+ * Separate PCM handle with ~45ms buffer and immediate snd_pcm_drop() flush on seek/pause/switch
+ * so user transport actions take effect with zero audible tail lag. */
+typedef struct AudioStream {
+#if defined(AUDIO_BACKEND_LINUX)
+    snd_pcm_t *pcm;
+#else
+    int dummy;
+#endif
+    int headless_null;
+} AudioStream;
+
+AudioStream *audio_stream_open(int headless) {
+    AudioStream *s = (AudioStream *)calloc(1, sizeof(*s));
+    if (!s) return NULL;
+    const char *force = getenv("FASTC_AUDIO");
+    int want_null = (headless && (!force || strcmp(force, "force") != 0)) ||
+                    (force && strcmp(force, "null") == 0);
+    s->headless_null = want_null;
+#if defined(AUDIO_BACKEND_LINUX)
+    if (!want_null) {
+        const char *dev = getenv("FASTC_AUDIO_DEVICE");
+        if (!dev) dev = "default";
+        snd_pcm_t *pcm = NULL;
+        if (snd_pcm_open(&pcm, dev, SND_PCM_STREAM_PLAYBACK, 0) == 0) {
+            /* 45ms latency target: responsive seek/pause with glitch-free streaming. */
+            if (snd_pcm_set_params(pcm, SND_PCM_FORMAT_FLOAT_LE,
+                                   SND_PCM_ACCESS_RW_INTERLEAVED,
+                                   HOST_AUDIO_CHANNELS, HOST_AUDIO_SAMPLE_RATE, 1, 45000) == 0) {
+                s->pcm = pcm;
+            } else {
+                snd_pcm_close(pcm);
+            }
+        }
+    }
+#endif
+    return s;
+}
+
+void audio_stream_flush(AudioStream *s) {
+    if (!s) return;
+#if defined(AUDIO_BACKEND_LINUX)
+    if (s->pcm) {
+        snd_pcm_drop(s->pcm);
+        snd_pcm_prepare(s->pcm);
+    }
+#endif
+}
+
+i32 audio_stream_write(AudioStream *s, const f32 *samples, i32 frames) {
+    if (!s || !samples || frames <= 0) return 0;
+    audio_capture_push(samples, frames, HOST_AUDIO_CHANNELS);
+#if defined(AUDIO_BACKEND_LINUX)
+    if (s->pcm) {
+        i32 written = 0;
+        int guard = 0;
+        while (written < frames && guard++ < 8) {
+            snd_pcm_sframes_t w = snd_pcm_writei(s->pcm,
+                                                 samples + (usize)written * HOST_AUDIO_CHANNELS,
+                                                 (snd_pcm_uframes_t)(frames - written));
+            if (w < 0) {
+                if (snd_pcm_recover(s->pcm, (int)w, 1) < 0) break;
+                continue;
+            }
+            written += (i32)w;
+        }
+        return written;
+    }
+#endif
+    return frames;
+}
+
+void audio_stream_close(AudioStream *s) {
+    if (!s) return;
+#if defined(AUDIO_BACKEND_LINUX)
+    if (s->pcm) {
+        snd_pcm_drop(s->pcm);
+        snd_pcm_close(s->pcm);
+        s->pcm = NULL;
+    }
+#endif
+    free(s);
+}

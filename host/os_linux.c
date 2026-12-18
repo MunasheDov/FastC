@@ -325,6 +325,28 @@ b32 os_state_dir(char *out, usize cap) {
     return sb.len > 0 && sb.len + 1 < sb.cap;
 }
 
+b32 os_app_data_dir(const char *app_name, char *out, usize cap) {
+    if (!app_name || !app_name[0] || !out || cap == 0) return 0;
+    char base[OS_PATH_MAX];
+    if (!os_state_dir(base, sizeof(base))) return 0;
+    usize n = cstr_fmt(out, cap, "%s/%s", base, app_name);
+    if (n >= cap) return 0;
+    return os_dir_ensure(out);
+}
+
+b32 os_music_dir(char *out, usize cap) {
+    if (!out || cap == 0) return 0;
+    const char *xdg = getenv("XDG_MUSIC_DIR");
+    if (xdg && xdg[0] == '/') {
+        usize n = cstr_fmt(out, cap, "%s", xdg);
+        if (n < cap) return 1;
+    }
+    const char *home = getenv("HOME");
+    if (!home || home[0] != '/') return 0;
+    usize n = cstr_fmt(out, cap, "%s/Music", home);
+    return n < cap;
+}
+
 /* --- Filesystem & Directory Iteration --- */
 
 b32 os_cwd(char *out, usize cap) {
@@ -409,6 +431,7 @@ static void fill_stat(const struct stat *st, OsStat *out) {
     out->ino = (u64)st->st_ino;
     out->mtime_sec = (i64)st->st_mtim.tv_sec;
     out->mtime_nsec = (i64)st->st_mtim.tv_nsec;
+    out->ctime_sec = (i64)st->st_ctim.tv_sec;
 }
 
 b32 os_stat(const char *path, OsStat *out) {
@@ -418,6 +441,14 @@ b32 os_stat(const char *path, OsStat *out) {
     struct stat st;
     if (stat(path, &st) != 0) return 0;
     fill_stat(&st, out);
+#if defined(STATX_BTIME)
+    struct statx stx;
+    if (statx(AT_FDCWD, path, 0, STATX_BTIME, &stx) == 0 && (stx.stx_mask & STATX_BTIME) &&
+        stx.stx_btime.tv_sec > 0) {
+        out->ctime_sec = (i64)stx.stx_btime.tv_sec;
+    }
+#endif
+    if (out->ctime_sec <= 0) out->ctime_sec = out->mtime_sec;
     return 1;
 }
 

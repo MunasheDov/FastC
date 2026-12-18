@@ -17,7 +17,7 @@ typedef struct App {
 
 typedef enum { UI_SIZE_PX, UI_SIZE_FILL, UI_SIZE_PERCENT, UI_SIZE_TEXT, UI_SIZE_CHILDREN } UISizeKind;
 typedef struct { UISizeKind kind; f32 value; } UISize;
-typedef struct { b32 hovered, pressed, held, clicked, changed, middle_clicked, right_clicked; } UISignal;
+typedef struct { b32 hovered, pressed, held, clicked, double_clicked, changed, middle_clicked, right_clicked; } UISignal;
 /* Monotonic per-appearance handle inherited across matched two-tree frames. */
 typedef struct { u64 id; } UIHandle;
 enum {
@@ -183,6 +183,9 @@ b32 ui_pointer_in_floating(App *);
 b32 ui_pointer_in_popup(App *);
 /* Non-zero if an interactive UI widget currently has pointer hover. */
 b32 ui_has_hover(App *);
+/* Non-zero if any textbox (or specifically `w`) currently has keyboard focus. */
+b32 ui_has_focus(App *);
+b32 ui_is_focused(App *, UIWidget *);
 /* Push state ranges BEFORE mutation, commit after the entire action. Only
  * ranges within the bound state are tracked. Editors automatically group
  * checkbox presses, slider drags and textbox typing. Ctrl+Z undoes; Ctrl+Y

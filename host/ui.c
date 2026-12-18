@@ -107,6 +107,8 @@ struct UIStorage {
     UISize widths[UI_MAX_SCOPES], heights[UI_MAX_SCOPES];
     char strings[UI_TEXT_BYTES];
     u64 next_lifetime, active, focus, hover;
+    u64 last_click_target, last_click_ns;
+    f32 last_click_x, last_click_y;
     u64 tooltip_hover, tooltip_target;
     f32 tooltip_hover_sec, tooltip_warm_sec;
     int tooltip_visible;
@@ -619,6 +621,21 @@ static UINode *build(App *app, UIKind kind, const char *key, int row, int intera
         n->signal.hovered = (u->hover == n->lifetime);
         n->signal.pressed = n->signal.hovered && mouse_button_went_down(&app->input, MOUSE_BUTTON_LEFT);
         if (n->signal.pressed) {
+            u64 now_ns = app->input.time_ns;
+            f32 dx = app->input.mouse_x - u->last_click_x;
+            f32 dy = app->input.mouse_y - u->last_click_y;
+            if (u->last_click_target == n->lifetime &&
+                now_ns >= u->last_click_ns &&
+                (now_ns - u->last_click_ns) <= 400000000ULL &&
+                (dx * dx + dy * dy) <= 36.0f) {
+                n->signal.double_clicked = 1;
+                u->last_click_target = 0;
+            } else {
+                u->last_click_target = n->lifetime;
+                u->last_click_ns = now_ns;
+                u->last_click_x = app->input.mouse_x;
+                u->last_click_y = app->input.mouse_y;
+            }
             u->active = n->lifetime;
             u->focus = n->lifetime;
         }
@@ -873,6 +890,14 @@ b32 ui_pointer_in_popup(App *a) {
 
 b32 ui_has_hover(App *a) {
     return (a && a->ui && a->ui->hover != 0) ? 1 : 0;
+}
+
+b32 ui_has_focus(App *a) {
+    return (a && a->ui && a->ui->focus != 0) ? 1 : 0;
+}
+
+b32 ui_is_focused(App *a, UIWidget *w) {
+    return (a && a->ui && w && a->ui->focus != 0 && a->ui->focus == node(w)->lifetime) ? 1 : 0;
 }
 
 static void widget_text(App *a, UIWidget *w, const char *fmt, ...) {

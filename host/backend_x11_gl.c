@@ -27,8 +27,8 @@
 /* ---- Multi-size Font Atlas (6 independent slots so per-call font tags never thrash) ---- */
 #ifdef USE_FREETYPE
 #define FONT_ATLAS_W 1024
-#define FONT_ATLAS_H 512
-#define FONT_GLYPH_CAP 1024 /* power of two */
+#define FONT_ATLAS_H 1024
+#define FONT_GLYPH_CAP 4096 /* power of two (supports ASCII + Cyrillic + CJK) */
 typedef struct {
     u32     codepoint;
     FT_UInt glyph_index;
@@ -63,9 +63,11 @@ typedef struct {
 } BakedFont;
 
 #ifdef USE_FREETYPE
+enum { FT_FALLBACK_MAX = 4 };
 static FT_Library     g_ft_lib = NULL;
-static FT_Face        g_ft_fallback = NULL;
-static float          g_ft_fallback_px = 0.0f;
+static FT_Face        g_ft_fallbacks[FT_FALLBACK_MAX];
+static float          g_ft_fallback_px[FT_FALLBACK_MAX];
+static int            g_ft_fallback_count = 0;
 static u8             g_alpha_gamma[256];
 #endif
 static unsigned char *g_ttf_reg_buf  = NULL;
@@ -191,15 +193,20 @@ static const BakedGlyph *ft_get_glyph(BakedFont *bf, u32 cp) {
         if (!g->valid) {
             FT_Face use_face = bf->face;
             FT_UInt gid = FT_Get_Char_Index(use_face, cp);
-            if (!gid && g_ft_fallback && g_ft_fallback != use_face) {
-                FT_UInt fgid = FT_Get_Char_Index(g_ft_fallback, cp);
-                if (fgid) {
-                    if (g_ft_fallback_px != bf->baked_px) {
-                        FT_Set_Pixel_Sizes(g_ft_fallback, 0, (FT_UInt)bf->baked_px);
-                        g_ft_fallback_px = bf->baked_px;
+            if (!gid) {
+                for (int fi = 0; fi < g_ft_fallback_count; ++fi) {
+                    FT_Face fb = g_ft_fallbacks[fi];
+                    if (!fb || fb == use_face) continue;
+                    FT_UInt fgid = FT_Get_Char_Index(fb, cp);
+                    if (fgid) {
+                        if (g_ft_fallback_px[fi] != bf->baked_px) {
+                            FT_Set_Pixel_Sizes(fb, 0, (FT_UInt)bf->baked_px);
+                            g_ft_fallback_px[fi] = bf->baked_px;
+                        }
+                        use_face = fb;
+                        gid = fgid;
+                        break;
                     }
-                    use_face = g_ft_fallback;
-                    gid = fgid;
                 }
             }
             if (!gid && cp != '?') gid = FT_Get_Char_Index(use_face, '?');
@@ -237,7 +244,9 @@ static const BakedGlyph *ft_get_glyph(BakedFont *bf, u32 cp) {
             }
 
             float nat_adv = (float)(gs->advance.x >> 6);
-            float adv = bf->is_mono ? (bf->baked_px * FONT_MONO_ADVANCE) : nat_adv;
+            float mono_adv = bf->baked_px * FONT_MONO_ADVANCE;
+            /* Preserve full width for wide CJK/fullwidth glyphs even in mono columns. */
+            float adv = bf->is_mono ? (nat_adv > mono_adv * 1.35f ? nat_adv : mono_adv) : nat_adv;
             float left_off = (float)gs->bitmap_left;
             if (bf->is_mono && nat_adv > 0.0f && adv > nat_adv)
                 left_off += floorf((adv - nat_adv) * 0.5f);
@@ -443,9 +452,26 @@ static void init_fonts(void) {
     g_fonts[FONT_MONO].ttf_size = g_ttf_mono_sz;
 #ifdef USE_FREETYPE
     g_fonts[FONT_MONO].is_mono = 1;
-    if (g_ft_lib && g_ttf_mono_buf && !g_ft_fallback) {
-        FT_New_Memory_Face(g_ft_lib, g_ttf_mono_buf, (FT_Long)g_ttf_mono_sz, 0, &g_ft_fallback);
-        g_ft_fallback_px = 0.0f;
+    if (g_ft_lib && g_ft_fallback_count == 0) {
+        if (g_ttf_mono_buf && g_ft_fallback_count < FT_FALLBACK_MAX) {
+            if (FT_New_Memory_Face(g_ft_lib, g_ttf_mono_buf, (FT_Long)g_ttf_mono_sz, 0,
+                                   &g_ft_fallbacks[g_ft_fallback_count]) == 0) {
+                g_ft_fallback_px[g_ft_fallback_count++] = 0.0f;
+            }
+        }
+        static const char *const fallback_paths[] = {
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+            "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+            "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
+            "/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf",
+            "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc",
+        };
+        for (usize i = 0; i < ArrayCount(fallback_paths) && g_ft_fallback_count < FT_FALLBACK_MAX; ++i) {
+            if (FT_New_Face(g_ft_lib, fallback_paths[i], 0,
+                            &g_ft_fallbacks[g_ft_fallback_count]) == 0) {
+                g_ft_fallback_px[g_ft_fallback_count++] = 0.0f;
+            }
+        }
     }
 #endif
 }
@@ -1691,11 +1717,14 @@ void backend_shutdown(void) {
         free(g_fonts[i].atlas_rgba);
         g_fonts[i].atlas_rgba = NULL;
     }
-    if (g_ft_fallback) {
-        FT_Done_Face(g_ft_fallback);
-        g_ft_fallback = NULL;
-        g_ft_fallback_px = 0.0f;
+    for (int fi = 0; fi < g_ft_fallback_count; ++fi) {
+        if (g_ft_fallbacks[fi]) {
+            FT_Done_Face(g_ft_fallbacks[fi]);
+            g_ft_fallbacks[fi] = NULL;
+            g_ft_fallback_px[fi] = 0.0f;
+        }
     }
+    g_ft_fallback_count = 0;
     if (g_ft_lib) {
         FT_Done_FreeType(g_ft_lib);
         g_ft_lib = NULL;

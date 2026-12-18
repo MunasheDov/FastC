@@ -28,6 +28,7 @@ typedef struct {
     u64 ino;
     i64 mtime_sec;
     i64 mtime_nsec;
+    i64 ctime_sec; /* creation/birth time when available, else mtime_sec */
 } OsStat;
 
 typedef struct {
@@ -237,6 +238,8 @@ b32   os_env_set(const char *name, const char *value);
 void  os_env_unset(const char *name);
 b32   os_config_dir(char *out, usize cap); /* Linux: $XDG_CONFIG_HOME or ~/.config | Win32: %APPDATA% */
 b32   os_state_dir(char *out, usize cap);  /* Linux: $XDG_STATE_HOME or ~/.local/state | Win32: %LOCALAPPDATA% */
+b32   os_app_data_dir(const char *app_name, char *out, usize cap);
+b32   os_music_dir(char *out, usize cap);
 
 /* --- Filesystem & Directory Iteration (UTF-8) --- */
 b32    os_cwd(char *out, usize cap);
