@@ -1,7 +1,5 @@
 #include "host_internal.h"
-#include <dlfcn.h>
-#include <fcntl.h>
-#include <sys/mman.h>
+#include "os.h"
 #include "marshal.h"
 #include "modules.h"
 #ifdef USE_LIBTCC_JIT
@@ -25,8 +23,7 @@ void jit_settings_restore(const AppSettingsSnapshot *settings) {
 
 void jit_settings_commit(void) {
     AppSettingsSnapshot settings = {0};
-    snprintf(settings.title, sizeof(settings.title), "%s",
-             g_rt.app.window.title ? g_rt.app.window.title : "FastC");
+    cstr_fmt(settings.title, sizeof(settings.title), "%s", g_rt.app.window.title ? g_rt.app.window.title : "FastC");
     settings.window_size = g_rt.app.window.size;
     settings.event_driven = g_rt.app.window.event_driven ? 1 : 0;
     settings.font_size = g_rt.app.text.size;
@@ -70,15 +67,7 @@ static float host_math_cbrtf(float x)         { return cbrtf(x); }
 static float host_math_expf(float x)          { return expf(x); }
 
 static u64 host_rng_seed(void) {
-    u64 v = 0;
-    int fd = open("/dev/urandom", O_RDONLY);
-    if (fd >= 0) {
-        isize n = read(fd, &v, sizeof(v));
-        close(fd);
-        if (n == (isize)sizeof(v) && v != 0) return v;
-    }
-    v = platform_now_ns() ^ ((u64)(usize)&g_rt << 17) ^ ((u64)getpid() * 0x9E3779B97F4A7C15ULL);
-    return v ? v : 0xA341316C5EED1234ULL;
+    return os_random_u64();
 }
 
 static int sanitize_save_name(const char *name) {
@@ -89,64 +78,42 @@ static int sanitize_save_name(const char *name) {
                  (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.';
         if (!ok) return 0;
     }
-    if (strstr(name, "..") != NULL) return 0;
+    if ((char *)cstr_find(name, "..") != NULL) return 0;
     return 1;
 }
 
 static i32 host_save_file(const char *name, const void *data, u64 size) {
     if (!sanitize_save_name(name) || (!data && size > 0)) return 0;
     char dir[384], path[512];
-    snprintf(dir, sizeof(dir), "%s/.save", g_rt.app_dir);
-    mkdir(dir, 0755);
-    snprintf(path, sizeof(path), "%s/%s", dir, name);
-    FILE *f = fopen(path, "wb");
-    if (!f) return 0;
-    usize written = size > 0 ? fwrite(data, 1, (usize)size, f) : 0;
-    fclose(f);
-    return (written == (usize)size) ? 1 : 0;
+    cstr_fmt(dir, sizeof(dir), "%s/.save", g_rt.app_dir);
+    os_dir_ensure(dir);
+    cstr_fmt(path, sizeof(path), "%s/%s", dir, name);
+    return os_file_write_all(path, data, (usize)size) ? 1 : 0;
 }
 
 static i32 host_load_file(const char *name, void *buf, u64 cap, u64 *out_size) {
     if (out_size) *out_size = 0;
     if (!sanitize_save_name(name) || !buf || cap == 0) return 0;
     char path[512];
-    snprintf(path, sizeof(path), "%s/.save/%s", g_rt.app_dir, name);
-    FILE *f = fopen(path, "rb");
-    if (!f) return 0;
-    usize got = fread(buf, 1, (usize)cap, f);
-    fclose(f);
+    cstr_fmt(path, sizeof(path), "%s/.save/%s", g_rt.app_dir, name);
+    usize got = 0;
+    if (!os_file_read_prefix(path, buf, (usize)cap, &got, NULL)) return 0;
     if (out_size) *out_size = (u64)got;
     return 1;
 }
 
 /* ---- VM Guard Pages & Extension Registry ---- */
-static void *vm_alloc_guarded(usize payload_bytes, usize *out_payload_aligned, usize *out_total_bytes) {
-    usize page = (usize)sysconf(_SC_PAGESIZE);
-    usize aligned = (payload_bytes + page - 1) & ~(page - 1);
-    usize total = aligned + page;
-    void *base = mmap(NULL, total, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    if (base == MAP_FAILED) return NULL;
-    mprotect((u8 *)base + aligned, page, PROT_NONE);
-    if (out_payload_aligned) *out_payload_aligned = aligned;
-    if (out_total_bytes)     *out_total_bytes     = total;
-    return base;
-}
-
 void *platform_vm_alloc_guarded(usize payload_bytes, usize *out_aligned, usize *out_total) {
-    usize al = 0, tot = 0;
-    void *p = vm_alloc_guarded((usize)payload_bytes, &al, &tot);
-    if (out_aligned) *out_aligned = (usize)al;
-    if (out_total)   *out_total   = (usize)tot;
-    return p;
+    return os_vm_alloc_guarded(payload_bytes, out_aligned, out_total);
 }
 
 void platform_vm_protect(void *ptr, usize aligned_bytes, int writable) {
     if (!ptr || aligned_bytes == 0) return;
-    mprotect(ptr, (usize)aligned_bytes, writable ? (PROT_READ | PROT_WRITE) : PROT_READ);
+    os_vm_protect(ptr, aligned_bytes, writable ? OS_VM_PROT_RW : OS_VM_PROT_READ);
 }
 
 void platform_vm_free_guarded(void *ptr, usize total_bytes) {
-    if (ptr && total_bytes > 0) munmap(ptr, (usize)total_bytes);
+    if (ptr && total_bytes > 0) os_vm_release(ptr, total_bytes);
 }
 
 void platform_register_extension(const char *name, void *ext_vtable, usize vtable_size,
@@ -163,30 +130,30 @@ void platform_register_extension(const char *name, void *ext_vtable, usize vtabl
 static void *host_get_extension(const char *name) {
     if (!name) return NULL;
     for (int i = 0; i < g_rt.extension_count; i++) {
-        if (strcmp(g_rt.extensions[i].name, name) == 0) return g_rt.extensions[i].vtable;
+        if (cstr_eq(g_rt.extensions[i].name, name)) return g_rt.extensions[i].vtable;
     }
     return NULL;
 }
 
 void jit_host_init_arenas(void) {
-    g_rt.frame_arenas[0] = (u8 *)vm_alloc_guarded(FRAME_ARENA_SIZE, &g_rt.frame_arena_al, &g_rt.frame_arena_tot);
-    g_rt.frame_arenas[1] = (u8 *)vm_alloc_guarded(FRAME_ARENA_SIZE, &g_rt.frame_arena_al, &g_rt.frame_arena_tot);
-    if (g_rt.frame_arenas[1]) mprotect(g_rt.frame_arenas[1], g_rt.frame_arena_al, PROT_NONE);
+    g_rt.frame_arenas[0] = (u8 *)os_vm_alloc_guarded(FRAME_ARENA_SIZE, &g_rt.frame_arena_al, &g_rt.frame_arena_tot);
+    g_rt.frame_arenas[1] = (u8 *)os_vm_alloc_guarded(FRAME_ARENA_SIZE, &g_rt.frame_arena_al, &g_rt.frame_arena_tot);
+    if (g_rt.frame_arenas[1]) os_vm_protect(g_rt.frame_arenas[1], g_rt.frame_arena_al, OS_VM_PROT_NONE);
     g_rt.frame_arena_idx = 0;
     g_rt.frame_arena = arena_from_buffer(g_rt.frame_arenas[0], FRAME_ARENA_SIZE);
 }
 
 void jit_host_shutdown_arenas(void) {
-    if (g_rt.frame_arenas[0]) munmap(g_rt.frame_arenas[0], g_rt.frame_arena_tot);
-    if (g_rt.frame_arenas[1]) munmap(g_rt.frame_arenas[1], g_rt.frame_arena_tot);
+    if (g_rt.frame_arenas[0]) os_vm_release(g_rt.frame_arenas[0], g_rt.frame_arena_tot);
+    if (g_rt.frame_arenas[1]) os_vm_release(g_rt.frame_arenas[1], g_rt.frame_arena_tot);
     g_rt.frame_arenas[0] = g_rt.frame_arenas[1] = NULL;
 }
 
 void jit_host_swap_arena(void) {
     int prev_idx = g_rt.frame_arena_idx;
     g_rt.frame_arena_idx ^= 1;
-    mprotect(g_rt.frame_arenas[g_rt.frame_arena_idx], g_rt.frame_arena_al, PROT_READ | PROT_WRITE);
-    mprotect(g_rt.frame_arenas[prev_idx],             g_rt.frame_arena_al, PROT_NONE);
+    os_vm_protect(g_rt.frame_arenas[g_rt.frame_arena_idx], g_rt.frame_arena_al, OS_VM_PROT_RW);
+    os_vm_protect(g_rt.frame_arenas[prev_idx],             g_rt.frame_arena_al, OS_VM_PROT_NONE);
     g_rt.frame_arena = arena_from_buffer(g_rt.frame_arenas[g_rt.frame_arena_idx], FRAME_ARENA_SIZE);
 }
 
@@ -246,11 +213,9 @@ int guest_bt_snapshot(char out[][128], int max) {
     for (int i = 0; i < g_bt_count && i < MAX_BT_FRAMES && n < max; i++) {
         BtFrame *fr = &g_bt_frames[i];
         if (fr->file[0] && fr->line > 0)
-            snprintf(out[n], 128, "#%d %.64s() at %.120s:%d", i,
-                     fr->func[0] ? fr->func : "?", fr->file, fr->line);
+            cstr_fmt(out[n], 128, "#%d %.64s() at %.120s:%d", i, fr->func[0] ? fr->func : "?", fr->file, fr->line);
         else
-            snprintf(out[n], 128, "#%d %.100s (%p)", i,
-                     fr->func[0] ? fr->func : "jit_frame", fr->pc);
+            cstr_fmt(out[n], 128, "#%d %.100s (%p)", i, fr->func[0] ? fr->func : "jit_frame", fr->pc);
         n++;
     }
     return n;
@@ -264,41 +229,45 @@ void jit_load_source_snippet(CrashOverlay *ov, const char *file, int target_line
 
     char resolved[512];
     const char *open_path = file;
-    FILE *f = fopen(open_path, "rb");
-    if (!f && file[0] != '/' && g_rt.app_dir[0]) {
-        snprintf(resolved, sizeof(resolved), "%s/%s", g_rt.app_dir, file);
-        f = fopen(resolved, "rb");
-        if (f) open_path = resolved;
+    usize file_len = 0;
+    u8 *buf = os_file_read_alloc(open_path, 4 * 1024 * 1024, &file_len);
+    if (!buf && file[0] != '/' && g_rt.app_dir[0]) {
+        cstr_fmt(resolved, sizeof(resolved), "%s/%s", g_rt.app_dir, file);
+        buf = os_file_read_alloc(resolved, 4 * 1024 * 1024, &file_len);
+        if (buf) open_path = resolved;
     }
-    snprintf(ov->src_file, sizeof(ov->src_file), "%s", open_path);
+    cstr_fmt(ov->src_file, sizeof(ov->src_file), "%s", open_path);
     ov->src_line = target_line;
-    if (!f) return;
+    if (!buf) return;
     int start_ln = target_line > 2 ? target_line - 2 : 1;
     int end_ln   = target_line + 2;
-    char line_buf[512];
+    s8 rem = s8_from_parts(buf, (isize)file_len);
     int cur = 0;
-    while (fgets(line_buf, sizeof(line_buf), f)) {
+    while (rem.len > 0) {
+        s8_cut_result ln = s8_cut(rem, '\n');
+        rem = ln.tail;
         cur++;
         if (cur >= start_ln && cur <= end_ln && ov->snippet_count < MAX_SNIPPET_LINES) {
-            usize len = strlen(line_buf);
-            while (len > 0 && (line_buf[len - 1] == '\n' || line_buf[len - 1] == '\r')) line_buf[--len] = '\0';
+            s8 line_s = ln.head;
+            while (line_s.len > 0 && (line_s.data[line_s.len - 1] == '\r' || line_s.data[line_s.len - 1] == '\n'))
+                line_s.len--;
             char clean[256];
             usize w = 0;
-            for (usize i = 0; i < len && w + 1 < sizeof(clean); i++) {
-                if (line_buf[i] == '\t') {
+            for (isize i = 0; i < line_s.len && w + 1 < sizeof(clean); i++) {
+                if (line_s.data[i] == '\t') {
                     for (int t = 0; t < 4 && w + 1 < sizeof(clean); t++) clean[w++] = ' ';
                 } else {
-                    clean[w++] = line_buf[i];
+                    clean[w++] = (char)line_s.data[i];
                 }
             }
             clean[w] = '\0';
-            snprintf(ov->snippet[ov->snippet_count], sizeof(ov->snippet[0]), "%s", clean);
+            cstr_fmt(ov->snippet[ov->snippet_count], sizeof(ov->snippet[0]), "%s", clean);
             ov->snippet_line_no[ov->snippet_count] = cur;
             ov->snippet_count++;
         }
         if (cur > end_ln) break;
     }
-    fclose(f);
+    os_mem_free(buf);
 }
 
 void jit_populate_compile_error(int failed_gen, int kept_gen, const char *err_text) {
@@ -308,31 +277,30 @@ void jit_populate_compile_error(int failed_gen, int kept_gen, const char *err_te
     ov->is_runtime_crash = 0;
     ov->failed_gen = failed_gen;
     ov->kept_gen = kept_gen;
-    snprintf(ov->kind, sizeof(ov->kind), "compile");
-    snprintf(ov->title, sizeof(ov->title),
-             "COMPILE DIAGNOSTIC   (gen %d  ->  kept gen %d)", failed_gen, kept_gen);
+    cstr_fmt(ov->kind, sizeof(ov->kind), "compile");
+    cstr_fmt(ov->title, sizeof(ov->title), "COMPILE DIAGNOSTIC   (gen %d  ->  kept gen %d)", failed_gen, kept_gen);
 
     const char *p = err_text ? err_text : "Unknown compile error";
     char first_file[256] = "";
     int first_line = 0;
     while (*p && ov->bt_count < MAX_BT_FRAMES) {
-        const char *nl = strchr(p, '\n');
-        usize n = nl ? (usize)(nl - p) : strlen(p);
+        const char *nl = (char *)cstr_find_char(p, '\n');
+        usize n = nl ? (usize)(nl - p) : (usize)cstr_len(p);
         if (n > 0) {
             if (n >= sizeof(ov->bt_lines[0])) n = sizeof(ov->bt_lines[0]) - 1;
             memcpy(ov->bt_lines[ov->bt_count], p, n);
             ov->bt_lines[ov->bt_count][n] = '\0';
             if (first_line == 0) {
-                const char *c1 = strchr(ov->bt_lines[ov->bt_count], ':');
+                const char *c1 = (char *)cstr_find_char(ov->bt_lines[ov->bt_count], ':');
                 if (c1 && c1 > ov->bt_lines[ov->bt_count]) {
                     int ln = atoi(c1 + 1);
-                    if (ln > 0 && strstr(ov->bt_lines[ov->bt_count], "error:")) {
+                    if (ln > 0 && (char *)cstr_find(ov->bt_lines[ov->bt_count], "error:")) {
                         usize fn = (usize)(c1 - ov->bt_lines[ov->bt_count]);
                         if (fn >= sizeof(first_file)) fn = sizeof(first_file) - 1;
                         memcpy(first_file, ov->bt_lines[ov->bt_count], fn);
                         first_file[fn] = '\0';
                         first_line = ln;
-                        snprintf(ov->summary, sizeof(ov->summary), "%s", ov->bt_lines[ov->bt_count]);
+                        cstr_fmt(ov->summary, sizeof(ov->summary), "%s", ov->bt_lines[ov->bt_count]);
                     }
                 }
             }
@@ -342,7 +310,7 @@ void jit_populate_compile_error(int failed_gen, int kept_gen, const char *err_te
         p = nl + 1;
     }
     if (!ov->summary[0] && ov->bt_count > 0) {
-        snprintf(ov->summary, sizeof(ov->summary), "%s", ov->bt_lines[0]);
+        cstr_fmt(ov->summary, sizeof(ov->summary), "%s", ov->bt_lines[0]);
     }
     if (first_line > 0) jit_load_source_snippet(ov, first_file, first_line);
 }
@@ -355,16 +323,14 @@ void jit_record_and_emit_crash(int failed_gen, int rolled_back_gen) {
     ov->failed_gen = failed_gen;
     ov->kept_gen = rolled_back_gen;
     ov->tick = g_rt.history_total;
-    snprintf(ov->title, sizeof(ov->title),
-             "CAUGHT TRAP   (gen %d  ->  rolled back to gen %d)", failed_gen, rolled_back_gen);
+    cstr_fmt(ov->title, sizeof(ov->title), "CAUGHT TRAP   (gen %d  ->  rolled back to gen %d)", failed_gen, rolled_back_gen);
 
     const char *fault_msg = g_bt_msg[0] ? g_bt_msg : "Runtime exception";
     if (fault_msg[0] == '^') {
-        const char *end = strchr(fault_msg + 1, '^');
+        const char *end = (char *)cstr_find_char(fault_msg + 1, '^');
         if (end && end[1]) fault_msg = end + 1;
     }
-    snprintf(ov->kind, sizeof(ov->kind), "%s",
-             strncmp(fault_msg, "BCHECK:", 7) == 0 ? "bounds" : "runtime");
+    cstr_fmt(ov->kind, sizeof(ov->kind), "%s", cstr_starts_with(fault_msg, "BCHECK:") ? "bounds" : "runtime");
     const char *hit_file = NULL;
     int hit_line = 0;
     const char *hit_func = NULL;
@@ -377,30 +343,25 @@ void jit_record_and_emit_crash(int failed_gen, int rolled_back_gen) {
             hit_func = fr->func[0] ? fr->func : "?";
         }
         if (fr->file[0] && fr->line > 0) {
-            snprintf(ov->bt_lines[ov->bt_count++], sizeof(ov->bt_lines[0]),
-                     "#%d  %.64s()  at %.120s:%d  (%p)",
-                     i, fr->func[0] ? fr->func : "?", fr->file, fr->line, fr->pc);
+            cstr_fmt(ov->bt_lines[ov->bt_count++], sizeof(ov->bt_lines[0]), "#%d  %.64s()  at %.120s:%d  (%p)", i, fr->func[0] ? fr->func : "?", fr->file, fr->line, fr->pc);
         } else {
-            Dl_info dli;
-            if (dladdr(fr->pc, &dli) && dli.dli_sname) {
-                i64 off = (char *)fr->pc - (char *)dli.dli_saddr;
-                snprintf(ov->bt_lines[ov->bt_count++], sizeof(ov->bt_lines[0]),
-                         "#%d  %.160s+0x%llx  (%p)", i, dli.dli_sname, (u64)off, fr->pc);
+            char sym_name[168];
+            u64 off = 0;
+            if (os_symbol_from_addr(fr->pc, sym_name, sizeof(sym_name), &off)) {
+                cstr_fmt(ov->bt_lines[ov->bt_count++], sizeof(ov->bt_lines[0]), "#%d  %.160s+0x%llx  (%p)", i, sym_name, off, fr->pc);
             } else {
-                snprintf(ov->bt_lines[ov->bt_count++], sizeof(ov->bt_lines[0]),
-                         "#%d  %.160s  (%p)", i, fr->func[0] ? fr->func : "jit_frame", fr->pc);
+                cstr_fmt(ov->bt_lines[ov->bt_count++], sizeof(ov->bt_lines[0]), "#%d  %.160s  (%p)", i, fr->func[0] ? fr->func : "jit_frame", fr->pc);
             }
         }
     }
 
-    if (hit_func) snprintf(ov->func, sizeof(ov->func), "%s", hit_func);
-    snprintf(ov->raw_msg, sizeof(ov->raw_msg), "%s", fault_msg);
+    if (hit_func) cstr_fmt(ov->func, sizeof(ov->func), "%s", hit_func);
+    cstr_fmt(ov->raw_msg, sizeof(ov->raw_msg), "%s", fault_msg);
     if (hit_file && hit_line > 0) {
-        snprintf(ov->summary, sizeof(ov->summary),
-                 "%.240s in %.48s() at %.80s:%d", fault_msg, hit_func, hit_file, hit_line);
+        cstr_fmt(ov->summary, sizeof(ov->summary), "%.240s in %.48s() at %.80s:%d", fault_msg, hit_func, hit_file, hit_line);
         jit_load_source_snippet(ov, hit_file, hit_line);
     } else {
-        snprintf(ov->summary, sizeof(ov->summary), "%.360s", fault_msg);
+        cstr_fmt(ov->summary, sizeof(ov->summary), "%.360s", fault_msg);
     }
 
     FILE *outs[2] = { stderr, g_rt.status_fp };
@@ -431,8 +392,8 @@ static char *translate_wellons_schema_types(const char *src) {
         {"f32", "float"}, {"f64", "double"}, {"b32", "int32"}, {"byte", "uint8"},
         {NULL, NULL}
     };
-    usize len = strlen(src);
-    char *out = (char *)malloc(len * 2 + 16);
+    usize len = (usize)cstr_len(src);
+    char *out = (char *)os_mem_alloc(len * 2 + 16);
     if (!out) return NULL;
     usize op = 0;
     for (usize i = 0; i < len;) {
@@ -448,13 +409,13 @@ static char *translate_wellons_schema_types(const char *src) {
             usize tlen = j - i;
             const char *rep = NULL;
             for (int k = 0; map[k].from; k++) {
-                if (strlen(map[k].from) == tlen && memcmp(src + i, map[k].from, tlen) == 0) {
+                if ((usize)cstr_len(map[k].from) == tlen && memcmp(src + i, map[k].from, tlen) == 0) {
                     rep = map[k].to;
                     break;
                 }
             }
             if (rep) {
-                usize rlen = strlen(rep);
+                usize rlen = (usize)cstr_len(rep);
                 memcpy(out + op, rep, rlen);
                 op += rlen;
             } else {
@@ -472,23 +433,12 @@ static char *translate_wellons_schema_types(const char *src) {
 
 /* ---- Unravel / Marshal AppState Live Schema Migration ---- */
 char *jit_read_schema_for_marshal(const char *path) {
-    FILE *f = fopen(path, "rb");
-    if (!f) return NULL;
-    fseek(f, 0, SEEK_END);
-    i64 n = ftell(f);
-    fseek(f, 0, SEEK_SET);
-    if (n <= 0) {
-        fclose(f);
+    usize got = 0;
+    char *b = (char *)os_file_read_alloc(path, 256 * 1024, &got);
+    if (!b || got == 0) {
+        os_mem_free(b);
         return NULL;
     }
-    char *b = (char *)malloc((usize)n + 1);
-    if (!b) {
-        fclose(f);
-        return NULL;
-    }
-    usize got = fread(b, 1, (usize)n, f);
-    b[got] = '\0';
-    fclose(f);
     /* Strip C comments so marshal_parser_from_c_code() never hangs on inline struct comments */
     for (usize i = 0; i < got; i++) {
         if (b[i] == '/' && i + 1 < got && b[i + 1] == '*') {
@@ -512,14 +462,14 @@ char *jit_read_schema_for_marshal(const char *path) {
             }
         }
     }
-    char *s = strstr(b, "typedef struct");
+    char *s = (char *)cstr_find(b, "typedef struct");
     if (s) {
         s += 8;
-        memmove(b, s, strlen(s) + 1);
+        memmove(b, s, (usize)cstr_len(s) + 1);
     }
     char *translated = translate_wellons_schema_types(b);
     if (translated) {
-        free(b);
+        os_mem_free(b);
         return translated;
     }
     return b;
@@ -534,30 +484,23 @@ char *jit_read_schema_for_marshal(const char *path) {
  *     size. Mismatch (padding) means mem->mem migration would corrupt —
  *     reject before any JIT'd step runs. */
 int schema_text_is_valid(const char *path, char *err, usize ecap) {
-    FILE *f = fopen(path, "rb");
-    if (!f) {
-        snprintf(err, ecap, "schema_unreadable: %s", path);
+    OsStat st;
+    if (!os_stat(path, &st) || !st.is_file) {
+        cstr_fmt(err, ecap, "schema_unreadable: %s", path);
         return 0;
     }
-    fseek(f, 0, SEEK_END);
-    i64 n = ftell(f);
-    fseek(f, 0, SEEK_SET);
-    if (n <= 0 || n > 65536) {
-        fclose(f);
-        snprintf(err, ecap, "schema_size");
+    if (st.size == 0 || st.size > 65536) {
+        cstr_fmt(err, ecap, "schema_size");
         return 0;
     }
-    char *b = (char *)malloc((usize)n + 1);
+    usize got = 0;
+    char *b = (char *)os_file_read_alloc(path, 65536, &got);
     if (!b) {
-        fclose(f);
-        snprintf(err, ecap, "schema_oom");
+        cstr_fmt(err, ecap, "schema_oom");
         return 0;
     }
-    usize got = fread(b, 1, (usize)n, f);
-    fclose(f);
-    b[got] = '\0';
     /* Comments stripped copy for the pointer scan (pointers in comments OK). */
-    char *clean = strdup(b);
+    char *clean = os_strdup(b);
     if (clean) {
         for (usize i = 0; clean[i]; i++) {
             if (clean[i] == '/' && clean[i + 1] == '*') {
@@ -582,14 +525,14 @@ int schema_text_is_valid(const char *path, char *err, usize ecap) {
     const char *scan = clean ? clean : b;
     int ok = 1;
     /* #define inside the header makes sizes non-reproducible for Marshal. */
-    if (strstr(scan, "#define") || strstr(scan, "#include")) {
-        snprintf(err, ecap, "schema_has_preprocessor (no #define/#include in app_state.h)");
+    if ((char *)cstr_find(scan, "#define") || (char *)cstr_find(scan, "#include")) {
+        cstr_fmt(err, ecap, "schema_has_preprocessor (no #define/#include in app_state.h)");
         ok = 0;
     }
     /* A '*' outside comments means a pointer member. */
     if (ok) {
-        if (strchr(scan, '*')) {
-            snprintf(err, ecap, "schema_has_pointer (AppState must be flat Dependable-C data)");
+        if ((char *)cstr_find_char(scan, '*')) {
+            cstr_fmt(err, ecap, "schema_has_pointer (AppState must be flat Dependable-C data)");
             ok = 0;
         }
     }
@@ -602,16 +545,16 @@ int schema_text_is_valid(const char *path, char *err, usize ecap) {
             "float", "double", "int", "uint", "char", "short", "long", "unsigned", "signed",
             "bool", "boolean", "real32", "real64", "bound8", "bound16", "bound32", "bound64", NULL
         };
-        char *body = strstr(scan, "typedef struct");
+        char *body = (char *)cstr_find(scan, "typedef struct");
         if (!body) {
-            snprintf(err, ecap, "schema_no_typedef");
+            cstr_fmt(err, ecap, "schema_no_typedef");
             ok = 0;
         }
         else {
-            char *open = strchr(body, '{');
-            char *close = open ? strchr(open, '}') : NULL;
+            char *open = (char *)cstr_find_char(body, '{');
+            char *close = open ? (char *)cstr_find_char(open, '}') : NULL;
             if (!open || !close) {
-                snprintf(err, ecap, "schema_unbalanced");
+                cstr_fmt(err, ecap, "schema_unbalanced");
                 ok = 0;
             }
             else {
@@ -620,22 +563,29 @@ int schema_text_is_valid(const char *path, char *err, usize ecap) {
                 *close = '\0';
                 const char *nested_kw[] = { "struct ", "union ", "enum ", NULL };
                 for (int k = 0; nested_kw[k] && ok; k++) {
-                    if (strstr(open, nested_kw[k])) {
-                        snprintf(err, ecap, "schema_nested_type (keyword: %s)", nested_kw[k]);
+                    if ((char *)cstr_find(open, nested_kw[k])) {
+                        cstr_fmt(err, ecap, "schema_nested_type (keyword: %s)", nested_kw[k]);
                         ok = 0;
                     }
                 }
                 /* Member type words must be allowlisted. */
                 if (ok) {
-                    char *copy = strdup(open + 1);
-                    char *save = NULL;
-                    for (char *line = strtok_r(copy, ";", &save); line && ok; line = strtok_r(NULL, ";", &save)) {
-                        char word[64] = "";
-                        /* Skip the opening-brace remnant and blank lines. */
-                        while (*line == ' ' || *line == '\t' || *line == '\r' || *line == '{') line++;
-                        if (!*line) continue;
-                        if (sscanf(line, "%63s", word) != 1) continue;
-                        if (strcmp(word, "{") == 0) continue;
+                    s8 rem = s8_from_cstr(open + 1);
+                    while (rem.len > 0 && ok) {
+                        s8_cut_result stmt_cut = s8_cut(rem, ';');
+                        rem = stmt_cut.tail;
+                        s8 line_s = stmt_cut.head;
+                        while (line_s.len > 0 && (ascii_is_space(line_s.data[0]) || line_s.data[0] == '{')) {
+                            line_s.data++;
+                            line_s.len--;
+                        }
+                        if (line_s.len == 0) continue;
+                        s8 cur = line_s;
+                        s8 word_s = s8_next_word(&cur);
+                        if (word_s.len == 0) continue;
+                        char word[64];
+                        s8_copy_z(word_s, word, sizeof word);
+                        if (cstr_eq(word, "{")) continue;
                         /* Same order as allowed[]. Marshal stores inline bytes - 1 in uint8. */
                         static const unsigned widths[] = {
                             1, 2, 4, 8, 1, 2, 4, 8,
@@ -644,31 +594,50 @@ int schema_text_is_valid(const char *path, char *err, usize ecap) {
                             4, 8, 4, 4, 1, 2, 8, 4, 4, 1, 1, 4, 8, 1, 2, 4, 8
                         };
                         int a = 0;
-                        while (allowed[a] && strcmp(word, allowed[a])) a++;
+                        while (allowed[a] && !cstr_eq(word, allowed[a])) a++;
                         if (!allowed[a]) {
-                            snprintf(err, ecap, "schema_bad_type '%s' (Dependable-C flat types only)", word);
+                            cstr_fmt(err, ecap, "schema_bad_type '%s' (Dependable-C flat types only)", word);
                             ok = 0;
-                        } else if (strchr(line, '[')) {
-                            char name[128], extra;
-                            u64 count;
-                            if (sscanf(line, "%*s %127[a-zA-Z0-9_] [ %llu ] %c", name, &count, &extra) != 2 ||
-                                !count || !strchr(line, ']') || strchr(line, ',')) {
-                                snprintf(err, ecap, "schema_invalid_array (one fixed array per declaration)");
+                        } else if (s8_find(line_s, s8_lit("[")) >= 0) {
+                            /* Expect: <type> <ident> [ <u64> ] (no commas, no trailing junk). */
+                            s8 rest_arr = s8_trim(cur);
+                            isize id_len = 0;
+                            while (id_len < rest_arr.len &&
+                                   (ascii_is_alnum(rest_arr.data[id_len]) || rest_arr.data[id_len] == '_')) {
+                                id_len++;
+                            }
+                            char name[128] = "";
+                            s8_copy_z(s8_slice(rest_arr, 0, id_len), name, sizeof name);
+                            s8 after_id = s8_trim(s8_slice(rest_arr, id_len, rest_arr.len));
+                            b32 arr_ok = 0;
+                            u64 count = 0;
+                            if (id_len > 0 && after_id.len > 0 && after_id.data[0] == '[' &&
+                                s8_find(line_s, s8_lit(",")) < 0) {
+                                s8_cut_result br = s8_cut(s8_slice(after_id, 1, after_id.len), ']');
+                                if (br.ok && s8_trim(br.tail).len == 0) {
+                                    i64 parsed = 0;
+                                    if (s8_parse_i64(br.head, &parsed) && parsed > 0) {
+                                        count = (u64)parsed;
+                                        arr_ok = 1;
+                                    }
+                                }
+                            }
+                            if (!arr_ok) {
+                                cstr_fmt(err, ecap, "schema_invalid_array (one fixed array per declaration)");
                                 ok = 0;
                             } else if (count > 256 / widths[a]) {
-                                snprintf(err, ecap, "schema_field_too_large %s (Marshal limit 256 bytes, max %u elements)", name, 256 / widths[a]);
+                                cstr_fmt(err, ecap, "schema_field_too_large %s (Marshal limit 256 bytes, max %u elements)", name, 256 / widths[a]);
                                 ok = 0;
                             }
                         }
                     }
-                    free(copy);
                 }
                 *close = saved;
             }
         }
     }
-    free(clean);
-    free(b);
+    os_mem_free(clean);
+    os_mem_free(b);
     return ok;
 }
 
@@ -676,7 +645,7 @@ static int tcc_size_probe(u64 *out_size, char *err, usize ecap) {
 #ifdef USE_LIBTCC_JIT
     TCCState *s = tcc_new();
     if (!s) {
-        snprintf(err, ecap, "probe_tcc_new_failed");
+        cstr_fmt(err, ecap, "probe_tcc_new_failed");
         return 0;
     }
     tcc_set_error_func(s, NULL, tcc_err_cb);
@@ -690,14 +659,14 @@ static int tcc_size_probe(u64 *out_size, char *err, usize ecap) {
         "#include \"app_state.h\"\n"
         "unsigned long probe_state_size(void) { return (unsigned long)sizeof(AppState); }\n";
     if (tcc_compile_string(s, src) == -1 || tcc_relocate(s) < 0) {
-        snprintf(err, ecap, "probe_compile_failed: %s", g_jit_err_buf);
+        cstr_fmt(err, ecap, "probe_compile_failed: %s", g_jit_err_buf);
         tcc_delete(s);
         return 0;
     }
     typedef u64 (*SizeFn)(void);
     SizeFn fn = (SizeFn)tcc_get_symbol(s, "probe_state_size");
     if (!fn) {
-        snprintf(err, ecap, "probe_no_symbol");
+        cstr_fmt(err, ecap, "probe_no_symbol");
         tcc_delete(s);
         return 0;
     }
@@ -706,7 +675,7 @@ static int tcc_size_probe(u64 *out_size, char *err, usize ecap) {
     return 1;
 #else
     (void)out_size;
-    snprintf(err, ecap, "probe_requires_jit");
+    cstr_fmt(err, ecap, "probe_requires_jit");
     return 0;
 #endif
 }
@@ -714,7 +683,7 @@ static int tcc_size_probe(u64 *out_size, char *err, usize ecap) {
 /* Full contract check for the current app. Returns 1 + fills err on failure. */
 int jit_validate_app_contract(char *err, usize ecap) {
     if (g_rt.is_guest) {
-        snprintf(err, ecap, "guest compilation disabled");
+        cstr_fmt(err, ecap, "guest compilation disabled");
         return 0;
     }
     if (!schema_text_is_valid(g_rt.app_state_path, err, ecap)) return 0;
@@ -723,13 +692,13 @@ int jit_validate_app_contract(char *err, usize ecap) {
     /* Marshal packed size from schema text (same parse as migration). */
     char *schema = jit_read_schema_for_marshal(g_rt.app_state_path);
     if (!schema) {
-        snprintf(err, ecap, "schema_unreadable");
+        cstr_fmt(err, ecap, "schema_unreadable");
         return 0;
     }
     MarshalHandleHeader *to = marshal_parser_from_c_code(schema, 0, TRUE);
     if (!to) {
-        snprintf(err, ecap, "schema_parse_failed");
-        free(schema);
+        cstr_fmt(err, ecap, "schema_parse_failed");
+        os_mem_free(schema);
         return 0;
     }
     /* Packed size: walk members via marshal layout sizeof helper. */
@@ -744,50 +713,51 @@ int jit_validate_app_contract(char *err, usize ecap) {
             {"real32", 4},{"real64", 8},{"bound8", 1},{"bound16", 2},{"bound32", 4},{"bound64", 8},
             {NULL, 0}
         };
-        char *copy = strdup(schema);
-        char *open = copy ? strchr(copy, '{') : NULL;
-        char *close = open ? strchr(open, '}') : NULL;
+        const char *open = cstr_find_char(schema, '{');
+        const char *close = open ? cstr_find_char(open, '}') : NULL;
         if (open && close) {
-            *close = '\0';
-            char *save = NULL;
-            for (char *stmt = strtok_r(open, ";\n", &save); stmt; stmt = strtok_r(NULL, ";\n", &save)) {
-                char ty[64] = "", nm[64] = "";
-                /* "type name" or "type name[N]" */
-                char *bracket = strchr(stmt, '[');
+            s8 rem = s8_from_parts((const u8 *)(open + 1), (isize)(close - (open + 1)));
+            while (rem.len > 0) {
+                isize sep = 0;
+                while (sep < rem.len && rem.data[sep] != ';' && rem.data[sep] != '\n') sep++;
+                s8 stmt = s8_slice(rem, 0, sep);
+                rem = (sep < rem.len) ? s8_slice(rem, sep + 1, rem.len) : s8_from_parts(NULL, 0);
                 unsigned int count = 1;
-                if (bracket) {
-                    count = (unsigned int)strtoul(bracket + 1, NULL, 10);
-                    *bracket = '\0';
+                s8_cut_result br = s8_cut(stmt, '[');
+                if (br.ok) {
+                    i64 n_el = 0;
+                    s8_cut_result br_end = s8_cut(br.tail, ']');
+                    if (s8_parse_i64(br_end.head, &n_el) && n_el > 0) count = (unsigned int)n_el;
+                    stmt = br.head;
                 }
-                if (sscanf(stmt, "%63s %63s", ty, nm) < 1) continue;
+                s8 cur = stmt;
+                s8 w1 = s8_next_word(&cur);
+                s8 w2 = s8_next_word(&cur);
+                if (w1.len == 0) continue;
+                char ty[64], ty2[64];
+                s8_copy_z(w1, ty, sizeof ty);
+                s8_copy_z(w2, ty2, sizeof ty2);
                 unsigned int sz = 0;
-                for (int k = 0; kinds[k].name; k++)
-                    if (strcmp(ty, kinds[k].name) == 0) {
+                for (int k = 0; kinds[k].name; k++) {
+                    if (cstr_eq(ty, kinds[k].name)) {
                         sz = kinds[k].sz;
                         break;
                     }
-                /* "unsigned int x" / "signed long x" two-word types. */
-                if (sz == 0) {
-                    char ty2[64] = "";
-                    if (sscanf(stmt, "%63s %63s %63s", ty, ty2, nm) >= 2) {
-                        if (strcmp(ty2, "int") == 0) sz = 4;
-                        else if (strcmp(ty2, "short") == 0) sz = 2;
-                        else if (strcmp(ty2, "long") == 0) sz = 8;
-                        else if (strcmp(ty2, "char") == 0) sz = 1;
-                    }
+                }
+                if (sz == 0 && w2.len > 0) {
+                    if (cstr_eq(ty2, "int")) sz = 4;
+                    else if (cstr_eq(ty2, "short")) sz = 2;
+                    else if (cstr_eq(ty2, "long")) sz = 8;
+                    else if (cstr_eq(ty2, "char")) sz = 1;
                 }
                 packed += sz * count;
-                if (sz == 0) { /* unknown type: let text check have caught it */ }
             }
         }
-        free(copy);
     }
     marshal_handle_free(to);
-    free(schema);
+    os_mem_free(schema);
     if ((u64)packed != c_size) {
-        snprintf(err, ecap,
-                 "schema_layout_mismatch packed=%u c_sizeof=%llu (padding corrupts Marshal migration; reorder fields)",
-                 packed, (u64)c_size);
+        cstr_fmt(err, ecap, "schema_layout_mismatch packed=%u c_sizeof=%llu (padding corrupts Marshal migration; reorder fields)", packed, (u64)c_size);
         return 0;
     }
     return 1;
@@ -950,40 +920,44 @@ int input_migrate_frame_marshal(const char *old_schema, const void *old_in,
        destination above is also the migration default-fill. */
     int ok = jit_migrate_state_marshal(old_schema, old_in, new_schema, out_in,
                                        (u64)sizeof(FrameInput), out_ms);
-    free(new_schema);
+    os_mem_free(new_schema);
     if (ok) out_in->struct_size = (u32)sizeof(FrameInput);
     return ok;
 }
 
 /* ---- Background Clang Static Checker ---- */
-static void *bg_clang_worker(void *arg) {
+static void bg_clang_worker(void *arg) {
     int gen = *(int *)arg;
-    free(arg);
-    char cmd[1024];
-    snprintf(cmd, sizeof(cmd),
-             "clang -fsyntax-only -Wall -Wextra -Wshadow -Wconversion -Werror=format "
-             "-Ithird_party/unravel -Ithird_party/stb -Iinclude -I%s %s 2>&1",
-             g_rt.app_dir, g_rt.app_c_path);
-    FILE *fp = popen(cmd, "r");
-    if (!fp) return NULL;
+    os_mem_free(arg);
+    char inc_app[512];
+    cstr_fmt(inc_app, sizeof(inc_app), "-I%s", g_rt.app_dir);
+    const char *argv[] = {
+        "clang", "-fsyntax-only", "-Wall", "-Wextra", "-Wshadow", "-Wconversion", "-Werror=format",
+        "-Ithird_party/unravel", "-Ithird_party/stb", "-Iinclude", inc_app, g_rt.app_c_path, NULL
+    };
+    u8 *out_buf = NULL;
+    usize out_len = 0;
+    i32 exit_code = 0;
+    if (!os_exec_capture_merged(NULL, argv, NULL, 15000, 64 * 1024, &out_buf, &out_len, &exit_code)) {
+        return;
+    }
     int warns = 0, errs = 0;
     char sample[2048];
-    usize slen = 0;
-    sample[0] = '\0';
-    char line[512];
-    while (fgets(line, sizeof(line), fp)) {
-        if (strstr(line, "warning:")) warns++;
-        if (strstr(line, "error:"))   errs++;
-        if ((strstr(line, "warning:") || strstr(line, "error:")) && slen + 2 < sizeof(sample)) {
-            usize n = strlen(line);
-            usize avail = sizeof(sample) - 1 - slen;
-            if (n > avail) n = avail;
-            memcpy(sample + slen, line, n);
-            slen += n;
-            sample[slen] = '\0';
+    StrBuf sb = sb_from_buf(sample, sizeof(sample));
+    s8 rem = s8_from_parts(out_buf, (isize)out_len);
+    while (rem.len > 0) {
+        s8_cut_result ln = s8_cut(rem, '\n');
+        rem = ln.tail;
+        b32 is_warn = s8_find(ln.head, s8_lit("warning:")) >= 0;
+        b32 is_err  = s8_find(ln.head, s8_lit("error:")) >= 0;
+        if (is_warn) warns++;
+        if (is_err)  errs++;
+        if ((is_warn || is_err) && sb.len + 2 < sb.cap) {
+            sb_s8(&sb, ln.head);
+            sb_char(&sb, '\n');
         }
     }
-    pclose(fp);
+    os_mem_free(out_buf);
 
     pthread_mutex_lock(&g_rt.clang_mu);
     if (gen >= g_rt.clang_gen) {
@@ -991,19 +965,18 @@ static void *bg_clang_worker(void *arg) {
         g_rt.clang_warns = warns;
         g_rt.clang_errs  = errs;
         g_rt.clang_done  = 1;
-        snprintf(g_rt.clang_sample, sizeof(g_rt.clang_sample), "%s", sample);
+        cstr_fmt(g_rt.clang_sample, sizeof(g_rt.clang_sample), "%s", sample);
         g_rt.clang_dirty_redraw = 1;
     }
     pthread_mutex_unlock(&g_rt.clang_mu);
 
     char msg[128];
-    snprintf(msg, sizeof(msg), "STATIC_CHECK gen=%d warnings=%d errors=%d", gen, warns, errs);
+    cstr_fmt(msg, sizeof(msg), "STATIC_CHECK gen=%d warnings=%d errors=%d", gen, warns, errs);
     platform_emit_status(msg);
     if (sample[0] && g_rt.status_fp) {
         fputs(sample, g_rt.status_fp);
         fflush(g_rt.status_fp);
     }
-    return NULL;
 }
 
 void jit_start_bg_clang(int gen) {
@@ -1012,14 +985,11 @@ void jit_start_bg_clang(int gen) {
     g_rt.clang_gen  = gen;
     g_rt.clang_done = 0;
     pthread_mutex_unlock(&g_rt.clang_mu);
-    int *arg = (int *)malloc(sizeof(int));
+    int *arg = (int *)os_mem_alloc(sizeof(int));
     if (!arg) return;
     *arg = gen;
-    pthread_t th;
-    if (pthread_create(&th, NULL, bg_clang_worker, arg) == 0) {
-        pthread_detach(th);
-    } else {
-        free(arg);
+    if (!os_thread_spawn_detached(bg_clang_worker, arg)) {
+        os_mem_free(arg);
     }
 }
 
@@ -1075,31 +1045,31 @@ static int tcc_bt_cb(void *udata, void *pc, const char *file, int line, const ch
        backtrace into CrashReport, then exit(75) so the Host supervises,
        shows the overlay, and replays after a fix — never recover in place. */
     if (g_rt.is_guest) {
-        if (msg && msg[0]) snprintf(g_bt_msg, sizeof(g_bt_msg), "%s", msg);
+        if (msg && msg[0]) cstr_fmt(g_bt_msg, sizeof(g_bt_msg), "%s", msg);
         if (g_bt_count < MAX_BT_FRAMES) {
             BtFrame *fr = &g_bt_frames[g_bt_count++];
             fr->pc = pc;
-            snprintf(fr->file, sizeof(fr->file), "%s", file ? file : "");
+            cstr_fmt(fr->file, sizeof(fr->file), "%s", file ? file : "");
             fr->line = line;
-            snprintf(fr->func, sizeof(fr->func), "%s", func ? func : "");
-            snprintf(fr->msg, sizeof(fr->msg), "%s", msg ? msg : "");
+            cstr_fmt(fr->func, sizeof(fr->func), "%s", func ? func : "");
+            cstr_fmt(fr->msg, sizeof(fr->msg), "%s", msg ? msg : "");
         }
         crash_report_write_bounds(file, line, func, msg && msg[0] ? msg : g_bt_msg);
         _exit(GUEST_EXIT_CRASH);
     }
-    if (g_bt_msg[0] && strncmp(g_bt_msg, "BCHECK:", 7) == 0 && msg && strncmp(msg, "RUNTIME ERROR", 13) == 0) {
+    if (g_bt_msg[0] && cstr_starts_with(g_bt_msg, "BCHECK:") && msg && cstr_starts_with(msg, "RUNTIME ERROR")) {
         return 0;
     }
     if (msg && msg[0] && !g_bt_msg[0]) {
-        snprintf(g_bt_msg, sizeof(g_bt_msg), "%s", msg);
+        cstr_fmt(g_bt_msg, sizeof(g_bt_msg), "%s", msg);
     }
     if (g_bt_count < MAX_BT_FRAMES) {
         BtFrame *fr = &g_bt_frames[g_bt_count++];
         fr->pc = pc;
-        snprintf(fr->file, sizeof(fr->file), "%s", file ? file : "");
+        cstr_fmt(fr->file, sizeof(fr->file), "%s", file ? file : "");
         fr->line = line;
-        snprintf(fr->func, sizeof(fr->func), "%s", func ? func : "");
-        snprintf(fr->msg, sizeof(fr->msg), "%s", msg ? msg : "");
+        cstr_fmt(fr->func, sizeof(fr->func), "%s", func ? func : "");
+        cstr_fmt(fr->msg, sizeof(fr->msg), "%s", msg ? msg : "");
     }
     return g_bt_count < MAX_BT_FRAMES ? 1 : 0;
 }
@@ -1233,7 +1203,7 @@ static void tcc_err_cb(void *opaque, const char *msg) {
     (void)opaque;
     if (g_jit_err_len + 2 < sizeof(g_jit_err_buf)) {
         if (g_jit_err_len > 0) g_jit_err_buf[g_jit_err_len++] = '\n';
-        usize n = strlen(msg);
+        usize n = (usize)cstr_len(msg);
         usize avail = sizeof(g_jit_err_buf) - 1 - g_jit_err_len;
         if (n > avail) n = avail;
         memcpy(g_jit_err_buf + g_jit_err_len, msg, n);
@@ -1281,8 +1251,8 @@ static void fastc_plugin_shutdown(void *state) {
 static u64 guest_state_size(void) { return g_rt.app_state_sz; }
 
 static void release_module(void *handle, int fd) {
-    if (handle) dlclose(handle);
-    if (fd >= 0) close(fd);
+    if (handle) os_lib_close(handle);
+    if (fd >= 0) os_file_close_handle(fd);
 }
 
 void jit_close_module(void) {
@@ -1301,30 +1271,31 @@ int jit_activate_module(int fd, const char *schema, int initial, char *err, usiz
     if (!err) cap = 0;
     if (cap) err[0] = 0;
     if (!g_rt.is_guest || !!initial != !guest_module || !schema || !*schema) {
-        snprintf(err, cap, "invalid module activation or missing schema");
+        cstr_fmt(err, cap, "invalid module activation or missing schema");
         goto fail;
     }
     handle = module_open(fd, err, cap);
     if (!handle) goto fail;
-    const ModuleDescriptor *desc = dlsym(handle, "fastc_descriptor");
+    const ModuleDescriptor *desc = (const ModuleDescriptor *)os_lib_sym(handle, "fastc_descriptor");
     if (!desc || desc->abi != FASTC_MODULE_ABI || desc->descriptor_size != sizeof(*desc) ||
         desc->app_size != sizeof(App) || !desc->state_size || desc->bounds > 1) {
-        snprintf(err, cap, "invalid fastc_descriptor or incompatible module ABI");
+        cstr_fmt(err, cap, "invalid fastc_descriptor or incompatible module ABI");
         goto fail;
     }
     PluginProcs next = {
         .state_size = guest_state_size, .init = fastc_plugin_init,
         .reloaded = fastc_plugin_reload, .step = fastc_plugin_step,
-        .shutdown = fastc_plugin_shutdown, .draw = dlsym(handle, "draw"),
-        .setup = dlsym(handle, "setup"), .on_reload = dlsym(handle, "on_reload")
+        .shutdown = fastc_plugin_shutdown, .draw = (void (*)(App *, void *))os_lib_sym(handle, "draw"),
+        .setup = (void (*)(App *, void *))os_lib_sym(handle, "setup"),
+        .on_reload = (void (*)(App *, void *))os_lib_sym(handle, "on_reload")
     };
-    TccBoundNewRegionFn reg = desc->bounds ? dlsym(handle, "__bound_new_region") : NULL;
+    TccBoundNewRegionFn reg = desc->bounds ? (TccBoundNewRegionFn)os_lib_sym(handle, "__bound_new_region") : NULL;
     if (!next.draw || (desc->bounds && !reg)) {
-        snprintf(err, cap, "module missing %s", !next.draw ? "draw" : "__bound_new_region");
+        cstr_fmt(err, cap, "module missing %s", !next.draw ? "draw" : "__bound_new_region");
         goto fail;
     }
 
-    copy = strdup(schema);
+    copy = os_strdup(schema);
     MarshalHandleHeader *layout = copy ? marshal_parser_from_c_code(copy, 0, TRUE) : NULL;
     usize offset = 0, bytes = 0;
     if (layout) {
@@ -1332,19 +1303,19 @@ int jit_activate_module(int fd, const char *schema, int initial, char *err, usiz
         marshal_handle_free(layout);
     }
     if (bytes != desc->state_size) {
-        snprintf(err, cap, "AppState schema mismatch: Marshal=%zu module=%u", bytes, desc->state_size);
+        cstr_fmt(err, cap, "AppState schema mismatch: Marshal=%zu module=%u", bytes, desc->state_size);
         goto fail;
     }
-    state = calloc(1, bytes);
+    state = os_mem_calloc(1, bytes);
     if (!state) {
-        snprintf(err, cap, "AppState allocation failed");
+        cstr_fmt(err, cap, "AppState allocation failed");
         goto fail;
     }
     if (!initial) {
-        if (bytes == g_rt.app_state_sz && !strcmp(copy, g_rt.state_schema))
+        if (bytes == g_rt.app_state_sz && cstr_eq(copy, g_rt.state_schema))
             memcpy(state, g_rt.app_state, bytes);
         else if (!jit_migrate_state_marshal(g_rt.state_schema, g_rt.app_state, copy, state, bytes, NULL)) {
-            snprintf(err, cap, "AppState migration failed");
+            cstr_fmt(err, cap, "AppState migration failed");
             goto fail;
         }
     }
@@ -1357,7 +1328,7 @@ int jit_activate_module(int fd, const char *schema, int initial, char *err, usiz
     guest_module_fd = fd;
     guest_bound_reg = reg;
     module_bounds(handle, &g_rt.guest_mod_load, &g_rt.guest_mod_lo, &g_rt.guest_mod_hi);
-    snprintf(g_rt.plugin_name, sizeof(g_rt.plugin_name), "%.*s", (int)sizeof(g_rt.plugin_name) - 1, desc->name);
+    cstr_fmt(g_rt.plugin_name, sizeof(g_rt.plugin_name), "%.*s", (int)sizeof(g_rt.plugin_name) - 1, desc->name);
     g_rt.plugin_caps = desc->capabilities |
                        (next.setup ? MODULE_CAP_SETUP : 0u) |
                        (next.on_reload ? MODULE_CAP_ON_RELOAD : 0u);
@@ -1376,13 +1347,13 @@ int jit_activate_module(int fd, const char *schema, int initial, char *err, usiz
         }
     }
     release_module(old_handle, old_fd);
-    free(old_state);
-    free(old_schema);
+    os_mem_free(old_state);
+    os_mem_free(old_schema);
     return 1;
 
 fail:
-    free(copy);
-    free(state);
+    os_mem_free(copy);
+    os_mem_free(state);
     release_module(handle, fd);
     return 0;
 }
@@ -1397,8 +1368,8 @@ int jit_compile_app(PluginProcs *procs, double *out_ms) {
     {
         char verr[512] = "";
         if (!jit_validate_app_contract(verr, sizeof(verr))) {
-            snprintf(g_jit_err_buf, sizeof(g_jit_err_buf), "CONTRACT: %s", verr);
-            g_jit_err_len = (int)strlen(g_jit_err_buf);
+            cstr_fmt(g_jit_err_buf, sizeof(g_jit_err_buf), "CONTRACT: %s", verr);
+            g_jit_err_len = (int)(usize)cstr_len(g_jit_err_buf);
             if (out_ms) *out_ms = (platform_now_sec() - t0) * 1000.0;
             return 0;
         }
@@ -1450,8 +1421,7 @@ int jit_compile_app(PluginProcs *procs, double *out_ms) {
         return 0;
     }
     if (procs->api_version && procs->api_version() != PLATFORM_PLUGIN_API_VERSION) {
-        snprintf(g_jit_err_buf, sizeof(g_jit_err_buf), "plugin api_version mismatch (%u != %u)",
-                 procs->api_version(), PLATFORM_PLUGIN_API_VERSION);
+        cstr_fmt(g_jit_err_buf, sizeof(g_jit_err_buf), "plugin api_version mismatch (%u != %u)", procs->api_version(), PLATFORM_PLUGIN_API_VERSION);
         tcc_delete(s);
         return 0;
     }
@@ -1469,11 +1439,11 @@ static void rollback_to_prev(void) {
     if (!g_rt.prev_procs.step || !g_rt.prev_state_backup || g_rt.prev_gen == g_rt.active_gen) return;
     g_rt.procs = g_rt.prev_procs;
     g_rt.active_gen = g_rt.prev_gen;
-    free(g_rt.app_state);
+    os_mem_free(g_rt.app_state);
     g_rt.app_state = g_rt.prev_state_backup;
     g_rt.prev_state_backup = NULL;
     g_rt.app_state_sz = g_rt.prev_state_sz;
-    free(g_rt.state_schema);
+    os_mem_free(g_rt.state_schema);
     g_rt.state_schema = g_rt.prev_state_schema;
     g_rt.prev_state_schema = NULL;
     jit_settings_restore(&g_prev_settings);
@@ -1519,15 +1489,15 @@ int jit_reload_app(int force, int *out_cached, int *out_crashed, int *out_repro_
     char *next_schema = jit_read_schema_for_marshal(g_rt.app_state_path);
     void *next_state = NULL;
     int schema_changed = !next_schema || !g_rt.state_schema ||
-                         strcmp(next_schema, g_rt.state_schema) != 0;
+                         cstr_cmp(next_schema, g_rt.state_schema) != 0;
     if (schema_changed || next_sz != g_rt.app_state_sz) {
-        next_state = next_sz ? calloc(1, (usize)next_sz) : NULL;
+        next_state = next_sz ? os_mem_calloc(1, (usize)next_sz) : NULL;
         if (!next_state || !next_schema ||
             !jit_migrate_state_marshal(g_rt.state_schema, g_rt.app_state,
                                       next_schema, next_state, next_sz, &migrate_ms)) {
-            free(next_state);
-            free(next_schema);
-            snprintf(g_jit_err_buf, sizeof(g_jit_err_buf), "MIGRATION: candidate rejected; active state unchanged");
+            os_mem_free(next_state);
+            os_mem_free(next_schema);
+            cstr_fmt(g_jit_err_buf, sizeof(g_jit_err_buf), "MIGRATION: candidate rejected; active state unchanged");
             jit_populate_compile_error(g_next_gen, g_rt.active_gen, g_jit_err_buf);
             g_rt.force_redraw = 1;
             return 0;
@@ -1535,14 +1505,14 @@ int jit_reload_app(int force, int *out_cached, int *out_crashed, int *out_repro_
         migrated = 1;
     }
     /* Do not publish a candidate without a complete rollback snapshot. */
-    void *backup = malloc((usize)g_rt.app_state_sz);
-    char *backup_schema = g_rt.state_schema ? strdup(g_rt.state_schema) : NULL;
+    void *backup = os_mem_alloc((usize)g_rt.app_state_sz);
+    char *backup_schema = g_rt.state_schema ? os_strdup(g_rt.state_schema) : NULL;
     if (!backup || (g_rt.state_schema && !backup_schema)) {
-        free(backup);
-        free(backup_schema);
-        if (migrated) free(next_state);
-        free(next_schema);
-        snprintf(g_jit_err_buf, sizeof(g_jit_err_buf), "rollback snapshot allocation failed");
+        os_mem_free(backup);
+        os_mem_free(backup_schema);
+        if (migrated) os_mem_free(next_state);
+        os_mem_free(next_schema);
+        cstr_fmt(g_jit_err_buf, sizeof(g_jit_err_buf), "rollback snapshot allocation failed");
         jit_populate_compile_error(g_next_gen, g_rt.active_gen, g_jit_err_buf);
         return 0;
     }
@@ -1550,20 +1520,20 @@ int jit_reload_app(int force, int *out_cached, int *out_crashed, int *out_repro_
     g_prev_settings = g_rt.committed_settings;
     g_rt.prev_procs = g_rt.procs;
     g_rt.prev_gen   = g_rt.active_gen;
-    free(g_rt.prev_state_backup);
+    os_mem_free(g_rt.prev_state_backup);
     g_rt.prev_state_backup = backup;
     g_rt.prev_state_sz = g_rt.app_state_sz;
-    free(g_rt.prev_state_schema);
+    os_mem_free(g_rt.prev_state_schema);
     g_rt.prev_state_schema = backup_schema;
 
     if (migrated) {
-        free(g_rt.app_state);
-        free(g_rt.state_schema);
+        os_mem_free(g_rt.app_state);
+        os_mem_free(g_rt.state_schema);
         g_rt.app_state = next_state;
         g_rt.app_state_sz = next_sz;
         g_rt.state_schema = next_schema;
     } else {
-        free(next_schema);
+        os_mem_free(next_schema);
     }
     if (out_migrated)   *out_migrated = migrated;
     if (out_migrate_ms) *out_migrate_ms = migrate_ms;
@@ -1587,18 +1557,18 @@ int jit_reload_app(int force, int *out_cached, int *out_crashed, int *out_repro_
             jit_settings_commit();
         }
         if (g_rt.has_crash_repro && g_rt.repro_state) {
-            test_state = calloc(1, (usize)g_rt.app_state_sz);
+            test_state = os_mem_calloc(1, (usize)g_rt.app_state_sz);
             if (!test_state) {
-                snprintf(g_bt_msg, sizeof(g_bt_msg), "replay allocation failed");
+                cstr_fmt(g_bt_msg, sizeof(g_bt_msg), "replay allocation failed");
                 longjmp(g_tcc_jmp, 1);
             }
             if (g_rt.repro_state_sz == g_rt.app_state_sz &&
-                (!g_rt.repro_schema || !g_rt.state_schema || strcmp(g_rt.repro_schema, g_rt.state_schema) == 0)) {
+                (!g_rt.repro_schema || !g_rt.state_schema || cstr_eq(g_rt.repro_schema, g_rt.state_schema))) {
                 memcpy(test_state, g_rt.repro_state, (usize)g_rt.app_state_sz);
             } else {
                 if (!jit_migrate_state_marshal(g_rt.repro_schema, g_rt.repro_state, g_rt.state_schema,
                                                test_state, g_rt.app_state_sz, NULL)) {
-                    snprintf(g_bt_msg, sizeof(g_bt_msg), "replay migration failed");
+                    cstr_fmt(g_bt_msg, sizeof(g_bt_msg), "replay migration failed");
                     longjmp(g_tcc_jmp, 1);
                 }
             }
@@ -1609,7 +1579,7 @@ int jit_reload_app(int force, int *out_cached, int *out_crashed, int *out_repro_
                            &g_rt.draw_stream, g_rt.step_in_scratch,
                            g_rt.has_repro_prev_input ? (InputPrev)&g_rt.repro_prev_input : NULL,
                            (void *)g_rt.procs.step);
-            free(test_state);
+            os_mem_free(test_state);
             test_state = NULL;
             g_rt.has_crash_repro = 0;
             repro_fixed = 1;
@@ -1620,7 +1590,7 @@ int jit_reload_app(int force, int *out_cached, int *out_crashed, int *out_repro_
         }
     } else {
         crashed = 1;
-        free(test_state);
+        os_mem_free(test_state);
         jit_settings_restore(&reload_settings);
         jit_record_and_emit_crash(g_rt.active_gen, g_rt.prev_gen);
         rollback_to_prev();
@@ -1632,10 +1602,7 @@ int jit_reload_app(int force, int *out_cached, int *out_crashed, int *out_repro_
 
     if (!crashed) {
         char line[256];
-        snprintf(line, sizeof(line),
-                 "COMPILE_OK gen=%d compile_ms=%.2f bounds=%d state_migrated=%d migrate_ms=%.2f state_bytes=%llu repro_fixed=%d",
-                 g_rt.active_gen, compile_ms, g_rt.use_bounds, migrated, migrate_ms,
-                 (u64)g_rt.app_state_sz, repro_fixed);
+        cstr_fmt(line, sizeof(line), "COMPILE_OK gen=%d compile_ms=%.2f bounds=%d state_migrated=%d migrate_ms=%.2f state_bytes=%llu repro_fixed=%d", g_rt.active_gen, compile_ms, g_rt.use_bounds, migrated, migrate_ms, (u64)g_rt.app_state_sz, repro_fixed);
         platform_emit_status(line);
     }
     return 1;
@@ -1659,10 +1626,10 @@ FrameOutput jit_safe_step(FrameInput in, InputPrev prev, int *out_crashed) {
 
     AppSettingsSnapshot pre_settings = g_rt.committed_settings;
     if (g_rt.app_state_sz > g_rt.pre_step_cap || !g_rt.pre_step_state) {
-        void *backup = realloc(g_rt.pre_step_state, (usize)g_rt.app_state_sz);
+        void *backup = os_mem_realloc(g_rt.pre_step_state, (usize)g_rt.app_state_sz);
         if (!backup) {
             if (out_crashed) *out_crashed = 1;
-            snprintf(g_rt.recovery_error_stage, sizeof(g_rt.recovery_error_stage), "step_snapshot");
+            cstr_fmt(g_rt.recovery_error_stage, sizeof(g_rt.recovery_error_stage), "step_snapshot");
             g_rt.recovery_error_tick = g_rt.history_total;
             return *outp;
         }
@@ -1678,19 +1645,18 @@ FrameOutput jit_safe_step(FrameInput in, InputPrev prev, int *out_crashed) {
     if (sl && tcc_setjmp(sl->state, g_tcc_jmp, NULL) == 0) {
         call_step_sret(outp, g_rt.app_state, &g_rt.frame_arena, &g_rt.draw_stream, g_rt.step_in_scratch, prev,
                        (void *)g_rt.procs.step);
-        snprintf(g_rt.last_tooltip, sizeof(g_rt.last_tooltip), "%s",
-                 outp->tooltip_text ? outp->tooltip_text : "");
+        cstr_fmt(g_rt.last_tooltip, sizeof(g_rt.last_tooltip), "%s", outp->tooltip_text ? outp->tooltip_text : "");
     } else {
         jit_settings_restore(&pre_settings);
         if (out_crashed) *out_crashed = 1;
         /* Transfer the captured bytes: preserving the fault needs no allocation. */
-        free(g_rt.repro_state);
+        os_mem_free(g_rt.repro_state);
         g_rt.repro_state = g_rt.pre_step_state;
         g_rt.pre_step_state = NULL;
         g_rt.pre_step_cap = 0;
         g_rt.repro_state_sz = g_rt.app_state_sz;
-        free(g_rt.repro_schema);
-        g_rt.repro_schema = g_rt.state_schema ? strdup(g_rt.state_schema) : NULL;
+        os_mem_free(g_rt.repro_schema);
+        g_rt.repro_schema = g_rt.state_schema ? os_strdup(g_rt.state_schema) : NULL;
         g_rt.repro_input = in;
         g_rt.repro_prev_input = prev ? *prev : in;
         g_rt.has_repro_prev_input = prev ? 1 : 0;
@@ -1734,10 +1700,9 @@ void jit_eval_c_snippet(const char *snippet, FILE *reply, FrameInput *in, InputP
     tcc_set_lib_path(s, "/home/munashe/.local/lib/tcc");
     bind_host_ui_symbols(s);
 
-    usize src_cap = strlen(snippet) + 512;
-    char *src = (char *)malloc(src_cap);
-    snprintf(src, src_cap,
-             "#include \"fastc.h\"\n"
+    usize src_cap = (usize)cstr_len(snippet) + 512;
+    char *src = (char *)os_mem_alloc(src_cap);
+    cstr_fmt(src, src_cap, "#include \"fastc.h\"\n"
              "#include \"app_state.h\"\n"
              "void eval_entry(AppState *st, Arena *arena, DrawStream *ds, const HostAPI *host, "
              "PluginProcs *procs, FrameInput *in, InputPrev prev, StrBuf *out, App *app) {\n"
@@ -1748,11 +1713,11 @@ void jit_eval_c_snippet(const char *snippet, FILE *reply, FrameInput *in, InputP
     if (tcc_compile_string(s, src) == -1 || tcc_relocate(s) < 0) {
         double ms = (platform_now_sec() - t0) * 1000.0;
         fprintf(reply, "ERR eval_compile_error eval_ms=%.2f\n%s\nEND\n", ms, g_jit_err_buf);
-        free(src);
+        os_mem_free(src);
         tcc_delete(s);
         return;
     }
-    free(src);
+    os_mem_free(src);
 
     EvalEntryFn entry = (EvalEntryFn)tcc_get_symbol(s, "eval_entry");
     if (!entry) {
@@ -1814,7 +1779,7 @@ void jit_shutdown_all(void) {
 int jit_compile_app(PluginProcs *procs, double *out_ms) {
     (void)procs;
     (void)out_ms;
-    snprintf(g_jit_err_buf, sizeof(g_jit_err_buf), "jit_disabled (export build)");
+    cstr_fmt(g_jit_err_buf, sizeof(g_jit_err_buf), "jit_disabled (export build)");
     return 0;
 }
 int jit_reload_app(int force, int *out_cached, int *out_crashed, int *out_repro_fixed,

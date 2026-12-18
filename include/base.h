@@ -433,6 +433,83 @@ internal inline i64 cstr_parse_i64_prefix(const char *s, const char **out_end) {
     return neg ? -(i64)acc : (i64)acc;
 }
 
+internal inline f64 cstr_parse_f64_prefix(const char *s, const char **out_end) {
+    if (!s) {
+        if (out_end) *out_end = NULL;
+        return 0.0;
+    }
+    const char *p = s;
+    while (ascii_is_space((u8)*p)) p++;
+    b32 neg = 0;
+    if (*p == '-') {
+        neg = 1;
+        p++;
+    } else if (*p == '+') {
+        p++;
+    }
+    b32 any = 0;
+    f64 val = 0.0;
+    while (ascii_is_digit((u8)*p)) {
+        val = val * 10.0 + (f64)(*p - '0');
+        any = 1;
+        p++;
+    }
+    if (*p == '.') {
+        p++;
+        f64 frac = 0.1;
+        while (ascii_is_digit((u8)*p)) {
+            val += (f64)(*p - '0') * frac;
+            frac *= 0.1;
+            any = 1;
+            p++;
+        }
+    }
+    if (any && (*p == 'e' || *p == 'E')) {
+        const char *exp_p = p + 1;
+        b32 exp_neg = 0;
+        if (*exp_p == '-') {
+            exp_neg = 1;
+            exp_p++;
+        } else if (*exp_p == '+') {
+            exp_p++;
+        }
+        if (ascii_is_digit((u8)*exp_p)) {
+            i32 exp_val = 0;
+            while (ascii_is_digit((u8)*exp_p)) {
+                if (exp_val < 308) exp_val = exp_val * 10 + (*exp_p - '0');
+                exp_p++;
+            }
+            f64 pow10 = 1.0;
+            f64 base10 = 10.0;
+            i32 e = exp_val;
+            while (e > 0) {
+                if (e & 1) pow10 *= base10;
+                base10 *= base10;
+                e >>= 1;
+            }
+            val = exp_neg ? (val / pow10) : (val * pow10);
+            p = exp_p;
+        }
+    }
+    if (!any) {
+        if (out_end) *out_end = s;
+        return 0.0;
+    }
+    if (out_end) *out_end = p;
+    return neg ? -val : val;
+}
+
+internal inline s8 s8_next_word(s8 *rest) {
+    if (!rest) return s8_from_parts(NULL, 0);
+    isize i = 0;
+    while (i < rest->len && ascii_is_space(rest->data[i])) i++;
+    isize start = i;
+    while (i < rest->len && !ascii_is_space(rest->data[i])) i++;
+    s8 word = s8_slice(*rest, start, i);
+    *rest = s8_slice(*rest, i, rest->len);
+    return word;
+}
+
 internal inline u64 cstr_parse_u64_prefix(const char *s, i32 base, const char **out_end) {
     if (!s) {
         if (out_end) *out_end = NULL;

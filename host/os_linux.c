@@ -38,6 +38,28 @@ b32 os_vm_commit(void *ptr, usize size) {
     return mprotect(ptr, size, PROT_READ | PROT_WRITE) == 0;
 }
 
+void *os_vm_alloc_guarded(usize usable_bytes, usize *out_aligned_bytes, usize *out_total_bytes) {
+    usize page = 4096;
+    isize sc = (isize)sysconf(_SC_PAGESIZE);
+    if (sc > 0) page = (usize)sc;
+    usize aligned = (usable_bytes + page - 1) & ~(page - 1);
+    usize total = aligned + page;
+    void *base = mmap(NULL, total, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (base == MAP_FAILED) return NULL;
+    mprotect((u8 *)base + aligned, page, PROT_NONE);
+    if (out_aligned_bytes) *out_aligned_bytes = aligned;
+    if (out_total_bytes) *out_total_bytes = total;
+    return base;
+}
+
+void os_vm_protect(void *ptr, usize size, i32 prot) {
+    if (!ptr || size == 0) return;
+    int flags = PROT_NONE;
+    if (prot == OS_VM_PROT_READ) flags = PROT_READ;
+    else if (prot == OS_VM_PROT_RW) flags = PROT_READ | PROT_WRITE;
+    mprotect(ptr, size, flags);
+}
+
 void os_vm_release(void *ptr, usize size) {
     if (!ptr || size == 0) return;
     munmap(ptr, size);
@@ -140,6 +162,19 @@ void os_lib_close(void *handle) {
     if (handle) dlclose(handle);
 }
 
+b32 os_symbol_from_addr(const void *addr, char *name_out, usize name_cap, u64 *out_offset) {
+    if (name_out && name_cap > 0) name_out[0] = '\0';
+    if (out_offset) *out_offset = 0;
+    if (!addr) return 0;
+    Dl_info dli;
+    if (!dladdr(addr, &dli) || !dli.dli_sname) return 0;
+    if (name_out && name_cap > 0) s8_copy_z(s8_from_cstr(dli.dli_sname), name_out, name_cap);
+    if (out_offset && dli.dli_saddr) {
+        *out_offset = (u64)((const u8 *)addr - (const u8 *)dli.dli_saddr);
+    }
+    return 1;
+}
+
 /* --- Clocks & Process Info --- */
 
 u64 os_now_ns(void) {
@@ -180,6 +215,18 @@ u64 os_tid(void) {
 #else
     return (u64)pthread_self();
 #endif
+}
+
+u64 os_random_u64(void) {
+    u64 seed = 0;
+    int fd = open("/dev/urandom", O_RDONLY | O_CLOEXEC);
+    if (fd >= 0) {
+        isize n = read(fd, &seed, sizeof(seed));
+        close(fd);
+        if (n == (isize)sizeof(seed) && seed != 0) return seed;
+    }
+    seed = os_now_ns() ^ ((u64)getpid() << 32) ^ 0x9e3779b97f4a7c15ULL;
+    return seed ? seed : 1ULL;
 }
 
 void os_atexit(void (*fn)(void)) {
@@ -422,6 +469,15 @@ b32 os_file_write_atomic(const char *path, const void *data, usize len) {
     return os_file_write_atomic_parts(path, data, len, NULL, 0);
 }
 
+b32 os_file_write_all(const char *path, const void *data, usize len) {
+    if (!path || !path[0]) return 0;
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+    if (fd < 0) return 0;
+    b32 ok = (len == 0 || os_file_write_handle(fd, data, len));
+    if (close(fd) != 0) ok = 0;
+    return ok;
+}
+
 b32 os_file_remove(const char *path) {
     if (!path || !path[0]) return 0;
     return unlink(path) == 0;
@@ -609,6 +665,33 @@ void os_thread_join(OsThread *t) {
     if (!t) return;
     pthread_join(t->handle, NULL);
     free(t);
+}
+
+typedef struct {
+    OsThreadFn fn;
+    void *arg;
+} OsDetachedStart;
+
+static void *os_detached_trampoline(void *raw) {
+    OsDetachedStart s = *(OsDetachedStart *)raw;
+    free(raw);
+    if (s.fn) s.fn(s.arg);
+    return NULL;
+}
+
+b32 os_thread_spawn_detached(OsThreadFn fn, void *arg) {
+    if (!fn) return 0;
+    OsDetachedStart *s = (OsDetachedStart *)malloc(sizeof(*s));
+    if (!s) return 0;
+    s->fn = fn;
+    s->arg = arg;
+    pthread_t th;
+    if (pthread_create(&th, NULL, os_detached_trampoline, s) != 0) {
+        free(s);
+        return 0;
+    }
+    pthread_detach(th);
+    return 1;
 }
 
 struct OsTlsKey {

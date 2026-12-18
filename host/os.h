@@ -38,8 +38,16 @@ typedef struct OsThread  OsThread;
 typedef struct OsTlsKey  OsTlsKey;
 
 /* --- Virtual Memory & Heap (Linux: mmap/malloc | Win32: VirtualAlloc/HeapAlloc) --- */
+enum {
+    OS_VM_PROT_NONE = 0,
+    OS_VM_PROT_READ = 1,
+    OS_VM_PROT_RW   = 2,
+};
+
 void *os_vm_reserve(usize size);
 b32   os_vm_commit(void *ptr, usize size);
+void *os_vm_alloc_guarded(usize usable_bytes, usize *out_aligned_bytes, usize *out_total_bytes);
+void  os_vm_protect(void *ptr, usize size, i32 prot);
 void  os_vm_release(void *ptr, usize size);
 
 void *os_mem_alloc(usize size);
@@ -65,6 +73,7 @@ void  os_abort(void);
 /* --- Dynamic Libraries (Linux: dlsym/dlclose | Win32: GetProcAddress/FreeLibrary) --- */
 void *os_lib_sym(void *handle, const char *name);
 void  os_lib_close(void *handle);
+b32   os_symbol_from_addr(const void *addr, char *name_out, usize name_cap, u64 *out_offset);
 
 /* --- Clocks & Process Info (Linux: clock_gettime/sysconf | Win32: QPC/GetSystemInfo) --- */
 u64   os_now_ns(void);
@@ -74,6 +83,7 @@ void  os_sleep_ms(u32 ms);
 i32   os_cpu_count(void);
 u64   os_pid(void);
 u64   os_tid(void);
+u64   os_random_u64(void);
 void  os_atexit(void (*fn)(void));
 
 /* --- Environment & Standard User Dirs (UTF-8) --- */
@@ -100,6 +110,7 @@ u8    *os_file_read_alloc(const char *path, usize max_bytes, usize *out_len);
 b32    os_file_write_atomic(const char *path, const void *data, usize len);
 b32    os_file_write_atomic_parts(const char *path, const void *head, usize head_len,
                                   const void *body, usize body_len);
+b32    os_file_write_all(const char *path, const void *data, usize len);
 b32    os_file_remove(const char *path);
 b32    os_file_rename(const char *src_path, const char *dst_path);
 
@@ -131,6 +142,7 @@ void       os_barrier_wait(OsBarrier *b);
 typedef void (*OsThreadFn)(void *arg);
 OsThread  *os_thread_spawn(OsThreadFn fn, void *arg);
 void       os_thread_join(OsThread *t);
+b32        os_thread_spawn_detached(OsThreadFn fn, void *arg);
 
 OsTlsKey  *os_tls_create(void (*destructor)(void *));
 b32        os_tls_set(OsTlsKey *key, void *value);
