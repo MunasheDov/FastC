@@ -1,25 +1,11 @@
-#ifndef _GNU_SOURCE
-#define _GNU_SOURCE
-#endif
-
 #include "decisions.h"
+#include "os.h"
 #include "fastc_prof.h"
 
 #include <ctype.h>
-#include <errno.h>
-#include <fcntl.h>
-#include <limits.h>
-#include <poll.h>
-#include <pthread.h>
-#include <signal.h>
-#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/stat.h>
-#include <sys/wait.h>
-#include <time.h>
-#include <unistd.h>
 
 enum {
     DECISION_CMD_TIMEOUT_MS = 3500,
@@ -79,30 +65,21 @@ typedef struct {
     char raw_notes[PROJECT_DECISION_RAW_NOTES_MAX + 1];
 } DecisionSnapshot;
 
-static pthread_mutex_t decision_mutex = PTHREAD_MUTEX_INITIALIZER;
-static pthread_cond_t decision_request_condition = PTHREAD_COND_INITIALIZER;
-static pthread_cond_t decision_done_condition = PTHREAD_COND_INITIALIZER;
-static pthread_t decision_worker_thread;
-static int decision_worker_started = 0;
-static int decision_worker_stopping = 0;
-static int decision_scanning_active = 0;
+typedef struct {
+    char root[1024];
+    int scope;
+    char checkpoint[48];
+    u64 generation;
+} DecisionRequest;
 
+static OsMutex *decision_mutex = NULL;
+static OsAsyncWorker *decision_worker = NULL;
 static char requested_root[1024];
-static int requested_scope = PROJECT_DECISION_SCOPE_LAST_5;
-static char requested_checkpoint[48];
 static u64 requested_generation = 0;
-static u64 completed_generation = 0;
 static DecisionSnapshot published_snapshot;
 
 static u64 hash_string_64(const char *text, usize length) {
-    u64 hash = 14695981039346656037ULL;
-    for (usize index = 0; index < length; ++index) {
-        hash ^= (unsigned char)text[index];
-        hash *= 1099511628211ULL;
-    }
-    hash ^= hash >> 30;
-    hash *= 0xbf58476d1ce4e5b9ULL;
-    hash ^= hash >> 27;
+    u64 hash = hash64_bytes(text, (isize)length);
     return hash ? hash : 1ULL;
 }
 
@@ -116,12 +93,6 @@ static u64 decision_fingerprint(unsigned char category, const char *path,
     if (written < 0) written = 0;
     if ((usize)written >= sizeof combined) written = (int)sizeof combined - 1;
     return hash_string_64(combined, (usize)written);
-}
-
-static i64 monotonic_milliseconds(void) {
-    struct timespec now;
-    clock_gettime(CLOCK_MONOTONIC, &now);
-    return (i64)now.tv_sec * 1000LL + now.tv_nsec / 1000000LL;
 }
 
 static int is_identifier_start(char character) {
@@ -991,31 +962,32 @@ static void read_vendor_readme_sentence(const char *repo_root, const char *dep_r
     static const char *const candidates[] = {
         "README.md", "readme.md", "README.txt", "README", "Readme.md",
     };
-    char path[PATH_MAX];
+    char path[OS_PATH_MAX];
     char buffer[4096];
-    int fd = -1;
-    for (usize index = 0; index < sizeof(candidates) / sizeof(candidates[0]); ++index) {
-        if (snprintf(path, sizeof path, "%s/%s/%s", repo_root, dep_root, candidates[index]) >= PATH_MAX)
-            continue;
-        fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
-        if (fd >= 0) break;
-    }
-    if (fd < 0) {
-        /* Single-file library (e.g. third_party/spall.h): inspect top comment block. */
-        if (snprintf(path, sizeof path, "%s/%s", repo_root, dep_root) >= PATH_MAX) return;
-        struct stat st;
-        if (stat(path, &st) != 0 || !S_ISREG(st.st_mode)) return;
-        fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
-        if (fd < 0) return;
-    }
     usize total = 0;
-    while (total + 1 < sizeof buffer) {
-        isize count = read(fd, buffer + total, sizeof buffer - 1 - total);
-        if (count < 0 && errno == EINTR) continue;
-        if (count <= 0) break;
-        total += (usize)count;
+    b32 loaded = 0;
+    for (usize index = 0; index < sizeof(candidates) / sizeof(candidates[0]); ++index) {
+        StrBuf psb = sb_from_buf(path, sizeof(path));
+        sb_cstr(&psb, repo_root);
+        sb_char(&psb, '/');
+        sb_cstr(&psb, dep_root);
+        sb_char(&psb, '/');
+        sb_cstr(&psb, candidates[index]);
+        if (psb.len + 1 >= psb.cap) continue;
+        if (os_file_read_prefix(path, buffer, sizeof(buffer) - 1, &total, NULL)) {
+            loaded = 1;
+            break;
+        }
     }
-    close(fd);
+    if (!loaded) {
+        /* Single-file library (e.g. third_party/spall.h): inspect top comment block. */
+        StrBuf psb = sb_from_buf(path, sizeof(path));
+        sb_cstr(&psb, repo_root);
+        sb_char(&psb, '/');
+        sb_cstr(&psb, dep_root);
+        if (psb.len + 1 >= psb.cap) return;
+        if (!os_file_read_prefix(path, buffer, sizeof(buffer) - 1, &total, NULL)) return;
+    }
     buffer[total] = '\0';
 
     usize pos = 0;
@@ -1691,129 +1663,29 @@ void decision_apply_triage_store(ProjectDecision *decisions, int count,
 static int run_git_command(const char *root, char *const argv[],
                            char **out_buffer, usize *out_length,
                            usize max_bytes, int timeout_ms) {
-    *out_buffer = NULL;
-    *out_length = 0;
-
-    int pipe_fds[2];
-    if (pipe2(pipe_fds, O_CLOEXEC) != 0) return -1;
-
-    pid_t child_pid = fork();
-    if (child_pid < 0) {
-        close(pipe_fds[0]);
-        close(pipe_fds[1]);
+    static const char *const git_env[] = {
+        "GIT_TERMINAL_PROMPT=0",
+        "GIT_OPTIONAL_LOCKS=0",
+        NULL
+    };
+    u8 *buf = NULL;
+    usize len = 0;
+    i32 exit_code = -1;
+    if (!os_exec_capture(root, (const char *const *)argv, git_env,
+                         (u32)(timeout_ms > 0 ? timeout_ms : 1000),
+                         max_bytes, &buf, &len, &exit_code)) {
+        *out_buffer = NULL;
+        *out_length = 0;
         return -1;
     }
-
-    if (child_pid == 0) {
-        int dev_null = open("/dev/null", O_RDWR);
-        if (dev_null >= 0) {
-            dup2(dev_null, STDIN_FILENO);
-            dup2(dev_null, STDERR_FILENO);
-            close(dev_null);
-        }
-        dup2(pipe_fds[1], STDOUT_FILENO);
-        close(pipe_fds[0]);
-        close(pipe_fds[1]);
-        setenv("GIT_TERMINAL_PROMPT", "0", 1);
-        setenv("GIT_OPTIONAL_LOCKS", "0", 1);
-        if (root && *root && chdir(root) != 0) _exit(127);
-        execvp("git", argv);
-        _exit(127);
-    }
-
-    close(pipe_fds[1]);
-    int flags = fcntl(pipe_fds[0], F_GETFL, 0);
-    if (flags >= 0) fcntl(pipe_fds[0], F_SETFL, flags | O_NONBLOCK);
-
-    usize capacity = 8192;
-    usize used = 0;
-    char *buffer = (char *)malloc(capacity);
-    if (!buffer) {
-        close(pipe_fds[0]);
-        kill(child_pid, SIGKILL);
-        waitpid(child_pid, NULL, 0);
+    if (exit_code != 0) {
+        os_mem_free(buf);
+        *out_buffer = NULL;
+        *out_length = 0;
         return -1;
     }
-
-    i64 deadline = monotonic_milliseconds() + timeout_ms;
-    int eof = 0;
-    int timed_out = 0;
-    int truncated = 0;
-
-    while (!eof && !timed_out) {
-        i64 remaining = deadline - monotonic_milliseconds();
-        if (remaining <= 0) {
-            timed_out = 1;
-            break;
-        }
-        struct pollfd descriptor = { .fd = pipe_fds[0], .events = POLLIN };
-        int ready = poll(&descriptor, 1, (int)(remaining > 200 ? 200 : remaining));
-        if (ready < 0) {
-            if (errno == EINTR) continue;
-            break;
-        }
-        if (ready == 0) continue;
-
-        for (;;) {
-            if (used + 4096 + 1 > capacity) {
-                if (capacity >= max_bytes) {
-                    truncated = 1;
-                    eof = 1;
-                    break;
-                }
-                usize next_capacity = capacity * 2;
-                if (next_capacity > max_bytes) next_capacity = max_bytes;
-                char *grown = (char *)realloc(buffer, next_capacity + 1);
-                if (!grown) {
-                    eof = 1;
-                    break;
-                }
-                buffer = grown;
-                capacity = next_capacity;
-            }
-            usize space = capacity - used;
-            if (space == 0) {
-                truncated = 1;
-                eof = 1;
-                break;
-            }
-            isize count = read(pipe_fds[0], buffer + used, space);
-            if (count > 0) {
-                used += (usize)count;
-            } else if (count == 0) {
-                eof = 1;
-                break;
-            } else if (errno == EAGAIN || errno == EWOULDBLOCK) {
-                break;
-            } else if (errno == EINTR) {
-                continue;
-            } else {
-                eof = 1;
-                break;
-            }
-        }
-    }
-
-    close(pipe_fds[0]);
-    if (timed_out || truncated) {
-        kill(child_pid, SIGKILL);
-    }
-
-    int status = 0;
-    while (waitpid(child_pid, &status, 0) < 0 && errno == EINTR) {}
-    buffer[used] = '\0';
-
-    if (timed_out) {
-        free(buffer);
-        return -1;
-    }
-    if (!truncated && (!WIFEXITED(status) || WEXITSTATUS(status) != 0)) {
-        free(buffer);
-        return -1;
-    }
-
-    *out_buffer = buffer;
-    *out_length = used;
+    *out_buffer = (char *)buf;
+    *out_length = len;
     return 0;
 }
 
@@ -1836,32 +1708,18 @@ static void read_agent_notes_file(const char *root, char **out_buffer, usize *ou
     *out_buffer = NULL;
     *out_length = 0;
     if (!root || !*root) return;
-    char path[PATH_MAX];
-    if (snprintf(path, sizeof path, "%s/.managerc_decisions", root) >= PATH_MAX) return;
-    int file_descriptor = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
-    if (file_descriptor < 0) return;
-    struct stat file_stat;
-    if (fstat(file_descriptor, &file_stat) != 0 || !S_ISREG(file_stat.st_mode) ||
-        file_stat.st_size <= 0 || file_stat.st_size > DECISION_NOTES_MAX_BYTES) {
-        close(file_descriptor);
-        return;
-    }
-    usize bytes = (usize)file_stat.st_size;
-    char *buffer = (char *)malloc(bytes + 1);
-    if (!buffer) {
-        close(file_descriptor);
-        return;
-    }
+    char path[OS_PATH_MAX];
+    StrBuf psb = sb_from_buf(path, sizeof(path));
+    sb_cstr(&psb, root);
+    sb_cstr(&psb, "/.managerc_decisions");
+    if (psb.len + 1 >= psb.cap) return;
     usize total = 0;
-    while (total < bytes) {
-        isize count = read(file_descriptor, buffer + total, bytes - total);
-        if (count < 0 && errno == EINTR) continue;
-        if (count <= 0) break;
-        total += (usize)count;
+    u8 *buffer = os_file_read_alloc(path, DECISION_NOTES_MAX_BYTES, &total);
+    if (!buffer || total == 0) {
+        os_mem_free(buffer);
+        return;
     }
-    close(file_descriptor);
-    buffer[total] = '\0';
-    *out_buffer = buffer;
+    *out_buffer = (char *)buffer;
     *out_length = total;
 }
 
@@ -2012,60 +1870,30 @@ static void run_decision_scan(const char *root, int scope, const char *checkpoin
     fastc_prof_end();
 }
 
-static void *decision_worker_main(void *argument) {
-    (void)argument;
-    fastc_prof_thread_name("decision_worker");
-    u64 last_generation = 0;
-
-    pthread_mutex_lock(&decision_mutex);
-    for (;;) {
-        while (!decision_worker_stopping && requested_generation == last_generation) {
-            pthread_cond_wait(&decision_request_condition, &decision_mutex);
-        }
-        if (decision_worker_stopping) break;
-
-        u64 target_generation = requested_generation;
-        char root_copy[1024];
-        int scope_copy = requested_scope;
-        char checkpoint_copy[48];
-        memcpy(root_copy, requested_root, sizeof root_copy);
-        memcpy(checkpoint_copy, requested_checkpoint, sizeof checkpoint_copy);
-        decision_scanning_active = 1;
-        pthread_mutex_unlock(&decision_mutex);
-
-        DecisionSnapshot *local_snapshot = (DecisionSnapshot *)calloc(1, sizeof(DecisionSnapshot));
-        if (local_snapshot) {
-            if (root_copy[0]) {
-                run_decision_scan(root_copy, scope_copy, checkpoint_copy, local_snapshot);
-            }
-        }
-
-        pthread_mutex_lock(&decision_mutex);
-        if (local_snapshot) {
-            local_snapshot->sequence = target_generation;
-            published_snapshot = *local_snapshot;
-            free(local_snapshot);
-        }
-        last_generation = target_generation;
-        completed_generation = target_generation;
-        if (requested_generation == target_generation) {
-            decision_scanning_active = 0;
-        }
-        pthread_cond_broadcast(&decision_done_condition);
+static void decision_worker_job(const void *raw_req, void *user_ctx) {
+    (void)user_ctx;
+    const DecisionRequest *req = (const DecisionRequest *)raw_req;
+    DecisionSnapshot *local_snapshot = (DecisionSnapshot *)os_mem_calloc(1, sizeof(DecisionSnapshot));
+    if (local_snapshot && req && req->root[0]) {
+        run_decision_scan(req->root, req->scope, req->checkpoint, local_snapshot);
     }
-    pthread_mutex_unlock(&decision_mutex);
-    fastc_prof_flush();
-    return NULL;
+
+    os_mutex_lock(decision_mutex);
+    if (local_snapshot && req) {
+        local_snapshot->sequence = req->generation;
+        published_snapshot = *local_snapshot;
+    }
+    os_mem_free(local_snapshot);
+    os_mutex_unlock(decision_mutex);
 }
 
 static int decision_atexit_registered = 0;
 
 static void ensure_decision_worker_started(void) {
-    if (decision_worker_started) return;
-    decision_worker_stopping = 0;
-    if (pthread_create(&decision_worker_thread, NULL, decision_worker_main, NULL) == 0) {
-        decision_worker_started = 1;
-        if (!decision_atexit_registered) {
+    if (!decision_mutex) decision_mutex = os_mutex_create();
+    if (!decision_worker) {
+        decision_worker = os_worker_create("decision_worker", sizeof(DecisionRequest), decision_worker_job, NULL);
+        if (decision_worker && !decision_atexit_registered) {
             decision_atexit_registered = 1;
             atexit(decision_service_shutdown);
         }
@@ -2073,96 +1901,102 @@ static void ensure_decision_worker_started(void) {
 }
 
 void decision_service_set_root(const char *root, int scope, const char *checkpoint) {
-    pthread_mutex_lock(&decision_mutex);
     ensure_decision_worker_started();
-    snprintf(requested_root, sizeof requested_root, "%s", root ? root : "");
-    requested_scope = (scope >= 0 && scope < PROJECT_DECISION_SCOPE_COUNT)
-                    ? scope : PROJECT_DECISION_SCOPE_LAST_5;
-    snprintf(requested_checkpoint, sizeof requested_checkpoint, "%s",
-             checkpoint ? checkpoint : "");
-    requested_generation++;
-    decision_scanning_active = 1;
-    pthread_cond_signal(&decision_request_condition);
-    pthread_mutex_unlock(&decision_mutex);
+    DecisionRequest req = {0};
+    s8_copy_z(s8_from_cstr(root ? root : ""), req.root, sizeof(req.root));
+    req.scope = (scope >= 0 && scope < PROJECT_DECISION_SCOPE_COUNT)
+        ? scope : PROJECT_DECISION_SCOPE_LAST_5;
+    s8_copy_z(s8_from_cstr(checkpoint ? checkpoint : ""), req.checkpoint, sizeof(req.checkpoint));
+    os_mutex_lock(decision_mutex);
+    s8_copy_z(s8_from_cstr(req.root), requested_root, sizeof(requested_root));
+    req.generation = ++requested_generation;
+    os_mutex_unlock(decision_mutex);
+    os_worker_submit(decision_worker, &req);
 }
 
 void decision_service_request_refresh(int scope, const char *checkpoint) {
-    pthread_mutex_lock(&decision_mutex);
+    if (!decision_mutex) return;
+    DecisionRequest req = {0};
+    os_mutex_lock(decision_mutex);
     if (!requested_root[0]) {
-        pthread_mutex_unlock(&decision_mutex);
+        os_mutex_unlock(decision_mutex);
         return;
     }
+    s8_copy_z(s8_from_cstr(requested_root), req.root, sizeof(req.root));
+    req.scope = (scope >= 0 && scope < PROJECT_DECISION_SCOPE_COUNT)
+        ? scope : PROJECT_DECISION_SCOPE_LAST_5;
+    s8_copy_z(s8_from_cstr(checkpoint ? checkpoint : ""), req.checkpoint, sizeof(req.checkpoint));
+    req.generation = ++requested_generation;
+    os_mutex_unlock(decision_mutex);
     ensure_decision_worker_started();
-    requested_scope = (scope >= 0 && scope < PROJECT_DECISION_SCOPE_COUNT)
-                    ? scope : PROJECT_DECISION_SCOPE_LAST_5;
-    snprintf(requested_checkpoint, sizeof requested_checkpoint, "%s",
-             checkpoint ? checkpoint : "");
-    requested_generation++;
-    decision_scanning_active = 1;
-    pthread_cond_signal(&decision_request_condition);
-    pthread_mutex_unlock(&decision_mutex);
+    os_worker_submit(decision_worker, &req);
 }
 
 int decision_service_has_update(u64 applied_sequence) {
-    pthread_mutex_lock(&decision_mutex);
+    if (!decision_mutex) return 0;
+    os_mutex_lock(decision_mutex);
     int updated = (published_snapshot.sequence > applied_sequence);
-    pthread_mutex_unlock(&decision_mutex);
+    os_mutex_unlock(decision_mutex);
     return updated;
 }
 
 void decision_service_apply(ProjectView *view, const ProjectDecisionStore *store,
                             u64 *applied_sequence) {
     if (!view) return;
-    pthread_mutex_lock(&decision_mutex);
-    view->decision_scanning = decision_scanning_active;
+    if (!decision_mutex) {
+        view->decision_scanning = 0;
+        return;
+    }
+    os_mutex_lock(decision_mutex);
+    view->decision_scanning = os_worker_busy(decision_worker) ? 1 : 0;
     if (published_snapshot.sequence == 0 ||
-        strcmp(published_snapshot.root, view->root) != 0) {
-        pthread_mutex_unlock(&decision_mutex);
+        !s8_eq(s8_from_cstr(published_snapshot.root), s8_from_cstr(view->root))) {
+        os_mutex_unlock(decision_mutex);
         return;
     }
     u64 sequence = published_snapshot.sequence;
     view->decision_scope = published_snapshot.scope;
     view->decision_count = published_snapshot.count;
     view->decision_total_found = published_snapshot.total_found;
-    snprintf(view->decision_head, sizeof view->decision_head, "%s",
-             published_snapshot.head_revision);
+    s8_copy_z(s8_from_cstr(published_snapshot.head_revision),
+              view->decision_head, sizeof view->decision_head);
     if (store && store->checkpoint[0]) {
-        snprintf(view->decision_checkpoint, sizeof view->decision_checkpoint, "%s",
-                 store->checkpoint);
+        s8_copy_z(s8_from_cstr(store->checkpoint),
+                  view->decision_checkpoint, sizeof view->decision_checkpoint);
     } else {
         view->decision_checkpoint[0] = '\0';
     }
     if (published_snapshot.count > 0) {
-        memcpy(view->decisions, published_snapshot.items,
-               (usize)published_snapshot.count * sizeof(ProjectDecision));
+        MemoryCopy(view->decisions, published_snapshot.items,
+                   (usize)published_snapshot.count * sizeof(ProjectDecision));
     }
     if (published_snapshot.count < PROJECT_DECISIONS_MAX) {
-        memset(&view->decisions[published_snapshot.count], 0,
-               (usize)(PROJECT_DECISIONS_MAX - published_snapshot.count) * sizeof(ProjectDecision));
+        MemoryZero(&view->decisions[published_snapshot.count],
+                   (usize)(PROJECT_DECISIONS_MAX - published_snapshot.count) * sizeof(ProjectDecision));
     }
     view->decision_raw_diff_len = published_snapshot.raw_diff_len;
     view->decision_raw_log_len = published_snapshot.raw_log_len;
     view->decision_raw_notes_len = published_snapshot.raw_notes_len;
     view->decision_raw_truncated = published_snapshot.raw_truncated;
     if (published_snapshot.raw_diff_len > 0) {
-        memcpy(view->decision_raw_diff, published_snapshot.raw_diff,
-               (usize)published_snapshot.raw_diff_len + 1);
+        MemoryCopy(view->decision_raw_diff, published_snapshot.raw_diff,
+                   (usize)published_snapshot.raw_diff_len + 1);
     } else {
         view->decision_raw_diff[0] = '\0';
     }
     if (published_snapshot.raw_log_len > 0) {
-        memcpy(view->decision_raw_log, published_snapshot.raw_log,
-               (usize)published_snapshot.raw_log_len + 1);
+        MemoryCopy(view->decision_raw_log, published_snapshot.raw_log,
+                   (usize)published_snapshot.raw_log_len + 1);
     } else {
         view->decision_raw_log[0] = '\0';
     }
     if (published_snapshot.raw_notes_len > 0) {
-        memcpy(view->decision_raw_notes, published_snapshot.raw_notes,
-               (usize)published_snapshot.raw_notes_len + 1);
+        MemoryCopy(view->decision_raw_notes, published_snapshot.raw_notes,
+                   (usize)published_snapshot.raw_notes_len + 1);
     } else {
         view->decision_raw_notes[0] = '\0';
     }
-    pthread_mutex_unlock(&decision_mutex);
+    os_mutex_unlock(decision_mutex);
 
     decision_apply_triage_store(view->decisions, view->decision_count, store,
                                 &view->decision_pending_count,
@@ -2176,41 +2010,17 @@ void decision_service_apply(ProjectView *view, const ProjectDecisionStore *store
 }
 
 int decision_service_sync(int timeout_milliseconds) {
-    pthread_mutex_lock(&decision_mutex);
-    if (!decision_worker_started) {
-        pthread_mutex_unlock(&decision_mutex);
-        return 1;
-    }
-    u64 target = requested_generation;
-    struct timespec deadline;
-    clock_gettime(CLOCK_REALTIME, &deadline);
-    deadline.tv_sec += timeout_milliseconds / 1000;
-    deadline.tv_nsec += (i64)(timeout_milliseconds % 1000) * 1000000L;
-    if (deadline.tv_nsec >= 1000000000L) {
-        deadline.tv_sec += 1;
-        deadline.tv_nsec -= 1000000000L;
-    }
-    while (completed_generation < target) {
-        int result = pthread_cond_timedwait(&decision_done_condition, &decision_mutex, &deadline);
-        if (result == ETIMEDOUT) break;
-    }
-    int done = (completed_generation >= target);
-    pthread_mutex_unlock(&decision_mutex);
-    return done;
+    if (!decision_worker) return 1;
+    return os_worker_wait_timeout(decision_worker, (u32)(timeout_milliseconds > 0 ? timeout_milliseconds : 1)) ? 1 : 0;
 }
 
 void decision_service_shutdown(void) {
-    pthread_mutex_lock(&decision_mutex);
-    if (!decision_worker_started) {
-        pthread_mutex_unlock(&decision_mutex);
-        return;
+    if (decision_worker) {
+        os_worker_destroy(decision_worker);
+        decision_worker = NULL;
     }
-    decision_worker_stopping = 1;
-    pthread_cond_signal(&decision_request_condition);
-    pthread_mutex_unlock(&decision_mutex);
-    pthread_join(decision_worker_thread, NULL);
-    pthread_mutex_lock(&decision_mutex);
-    decision_worker_started = 0;
-    decision_worker_stopping = 0;
-    pthread_mutex_unlock(&decision_mutex);
+    if (decision_mutex) {
+        os_mutex_destroy(decision_mutex);
+        decision_mutex = NULL;
+    }
 }

@@ -178,14 +178,7 @@ static int sc_ends_with(const char *s, const char *suffix) {
 }
 
 static u64 sc_hash64(const char *data, u64 len) {
-    u64 h = 14695981039346656037ULL;
-    for (u64 i = 0; i < len; ++i) {
-        h ^= (u8)data[i];
-        h *= 1099511628211ULL;
-    }
-    h ^= h >> 30;
-    h *= 0xbf58476d1ce4e5b9ULL;
-    h ^= h >> 27;
+    u64 h = hash64_bytes(data, (isize)len);
     return h ? h : 1ULL;
 }
 

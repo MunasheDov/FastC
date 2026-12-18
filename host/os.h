@@ -1,0 +1,128 @@
+#ifndef FASTC_OS_H
+#define FASTC_OS_H
+
+#include "base.h"
+
+/*
+ * FastC OS Platform Layer (Ryan Fleury / Chris Wellons boundary).
+ *
+ * Rules:
+ * - Zero POSIX or Win32 headers/types leak out of this header.
+ * - All paths and environment strings are UTF-8 (os_win32.c converts UTF-8 <-> UTF-16
+ *   strictly at the Win32 boundary).
+ * - All implementations live in host/os_linux.c (and future host/os_win32.c).
+ */
+
+enum {
+    OS_PATH_MAX = 4096,
+};
+
+typedef struct {
+    b32 exists;
+    b32 is_dir;
+    b32 is_file;
+    b32 is_symlink;
+    b32 owned_by_user;
+    u64 size;
+    u64 dev;
+    u64 ino;
+    i64 mtime_sec;
+    i64 mtime_nsec;
+} OsStat;
+
+typedef struct OsDir     OsDir;
+typedef struct OsMutex   OsMutex;
+typedef struct OsCond    OsCond;
+typedef struct OsBarrier OsBarrier;
+typedef struct OsThread  OsThread;
+
+/* --- Virtual Memory & Heap (Linux: mmap/malloc | Win32: VirtualAlloc/HeapAlloc) --- */
+void *os_vm_reserve(usize size);
+b32   os_vm_commit(void *ptr, usize size);
+void  os_vm_release(void *ptr, usize size);
+
+void *os_mem_alloc(usize size);
+void *os_mem_calloc(usize count, usize elem_size);
+void *os_mem_realloc(void *ptr, usize size);
+void  os_mem_free(void *ptr);
+
+/* --- Clocks & Process Info (Linux: clock_gettime/sysconf | Win32: QPC/GetSystemInfo) --- */
+u64   os_now_ns(void);
+i64   os_now_ms(void);
+i64   os_wall_unix_sec(void);
+void  os_sleep_ms(u32 ms);
+i32   os_cpu_count(void);
+u64   os_pid(void);
+u64   os_tid(void);
+
+/* --- Environment & Standard User Dirs (UTF-8) --- */
+b32   os_env_get(const char *name, char *out, usize cap);
+b32   os_config_dir(char *out, usize cap); /* Linux: $XDG_CONFIG_HOME or ~/.config | Win32: %APPDATA% */
+b32   os_state_dir(char *out, usize cap);  /* Linux: $XDG_STATE_HOME or ~/.local/state | Win32: %LOCALAPPDATA% */
+
+/* --- Filesystem & Directory Iteration (UTF-8) --- */
+b32    os_path_realpath(const char *path, char *out, usize cap);
+b32    os_dir_ensure(const char *dir_path);
+b32    os_dir_ensure_parent(const char *file_path);
+b32    os_stat(const char *path, OsStat *out);  /* Follows symlinks (stat) */
+b32    os_lstat(const char *path, OsStat *out); /* Does not follow symlinks (lstat) */
+
+/* Bounded read of a regular file (refuses symlinks). Returns 1 on success. */
+b32    os_file_read(const char *path, void *dst, usize cap, usize *out_len);
+/* Read up to cap bytes of a regular file (even if larger), setting *out_truncated if more bytes remain. */
+b32    os_file_read_prefix(const char *path, void *dst, usize cap, usize *out_len, b32 *out_truncated);
+/* Allocates a NUL-terminated buffer with os_mem_alloc() (caller frees with os_mem_free). */
+u8    *os_file_read_alloc(const char *path, usize max_bytes, usize *out_len);
+/* Atomic write via sibling temp file + rename (Win32: MoveFileExW REPLACE_EXISTING). */
+b32    os_file_write_atomic(const char *path, const void *data, usize len);
+b32    os_file_remove(const char *path);
+b32    os_file_rename(const char *src_path, const char *dst_path);
+
+OsDir *os_dir_open(const char *path);
+b32    os_dir_next(OsDir *dir, char *name_out, usize name_cap, b32 *out_is_dir);
+void   os_dir_close(OsDir *dir);
+
+/* --- Synchronization & Threads (Linux: pthreads | Win32: SRWLOCK/CONDITION_VARIABLE/CreateThread) --- */
+OsMutex   *os_mutex_create(void);
+void       os_mutex_destroy(OsMutex *m);
+void       os_mutex_lock(OsMutex *m);
+void       os_mutex_unlock(OsMutex *m);
+
+OsCond    *os_cond_create(void);
+void       os_cond_destroy(OsCond *c);
+void       os_cond_wait(OsCond *c, OsMutex *m);
+void       os_cond_signal(OsCond *c);
+void       os_cond_broadcast(OsCond *c);
+
+OsBarrier *os_barrier_create(u32 count);
+void       os_barrier_destroy(OsBarrier *b);
+void       os_barrier_wait(OsBarrier *b);
+
+typedef void (*OsThreadFn)(void *arg);
+OsThread  *os_thread_spawn(OsThreadFn fn, void *arg);
+void       os_thread_join(OsThread *t);
+
+/* --- Compressed Coalescing Async Worker ---
+ * Replaces repeated background thread + mutex + condvar + generation-coalescing loops.
+ * Requests overwrite any unstarted pending request; os_worker_wait() blocks until idle. */
+typedef struct OsAsyncWorker OsAsyncWorker;
+typedef void (*OsWorkerJobFn)(const void *request, void *user_ctx);
+
+OsAsyncWorker *os_worker_create(const char *thread_name, usize request_size,
+                                OsWorkerJobFn job_fn, void *user_ctx);
+void           os_worker_destroy(OsAsyncWorker *w);
+void           os_worker_submit(OsAsyncWorker *w, const void *request);
+b32            os_worker_busy(OsAsyncWorker *w);
+void           os_worker_wait(OsAsyncWorker *w);
+b32            os_worker_wait_timeout(OsAsyncWorker *w, u32 timeout_ms);
+
+/* --- Bounded Subprocess Execution (Linux: pipe2+fork+execvp+poll | Win32: CreateProcessW) ---
+ * Captures stdout into an os_mem_alloc()'d NUL-terminated buffer up to max_bytes,
+ * enforcing timeout_ms. Optional env_kv is NULL-terminated {"KEY=VAL", ..., NULL}.
+ * Returns 1 if the child exited normally (check *out_exit_code). */
+b32 os_exec_capture(const char *cwd, const char *const *argv,
+                    const char *const *env_kv,
+                    u32 timeout_ms, usize max_bytes,
+                    u8 **out_buf, usize *out_len, i32 *out_exit_code);
+
+#endif /* FASTC_OS_H */

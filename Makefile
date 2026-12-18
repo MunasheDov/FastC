@@ -18,7 +18,7 @@ KERNEL_CFLAGS := -O2 -fsanitize=array-bounds,object-size -fsanitize-trap=array-b
 KERNEL_OBJS  := build/text_ops.o build/treemap_ops.o
 
 BACKEND_SRC  ?= host/backend_x11_gl.c
-HOST_SRCS    := host/main.c host/jit_host.c host/cmd_core.c host/probes.c host/audio.c host/recorder.c host/guest.c host/stdio_transport.c host/ui.c host/prof.c $(BACKEND_SRC)
+HOST_SRCS    := host/main.c host/os_linux.c host/jit_host.c host/cmd_core.c host/probes.c host/audio.c host/recorder.c host/guest.c host/stdio_transport.c host/ui.c host/prof.c $(BACKEND_SRC)
 HOST_INC     := -Ithird_party -Ithird_party/unravel -Ithird_party/stb -Iinclude -Ihost -I$(HOME)/.local/include $(FT_CFLAGS)
 
 # Build Unravel once quietly into a static library so host rebuilds are sub-second & warning-clean
@@ -99,7 +99,7 @@ test-treemap:
 
 test-decisions:
 	@mkdir -p build
-	$(CC) -O0 -Wall -Wextra $(HOST_INC) tests/decisions_test.c host/decisions.c host/prof.c -lpthread -o build/decisions-test
+	$(CC) -O0 -Wall -Wextra $(HOST_INC) tests/decisions_test.c host/decisions.c host/os_linux.c host/prof.c -lpthread -o build/decisions-test
 	./build/decisions-test .
 
 lint:

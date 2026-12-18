@@ -1,16 +1,7 @@
-#ifndef _GNU_SOURCE
-#define _GNU_SOURCE
-#endif
-
 #include "config_ini.h"
+#include "os.h"
 
-#include <errno.h>
-#include <fcntl.h>
 #include <math.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <sys/stat.h>
-#include <unistd.h>
 
 enum {
     CONFIG_INI_MAX_BYTES = 262144,
@@ -78,94 +69,15 @@ void config_options_defaults(ProjectOptions *out) {
     out->anim_speed = 1.0f;
 }
 
-static int ensure_parent_dirs(const char *file_path) {
-    s8_cut_result split = s8_cut_last(s8_from_cstr(file_path), '/');
-    if (!split.ok || split.head.len <= 0) return 1;
-    char dir[PATH_MAX];
-    s8_copy_z(split.head, dir, sizeof(dir));
-    for (char *cursor = dir + 1;; ++cursor) {
-        if (*cursor && *cursor != '/') continue;
-        char saved = *cursor;
-        *cursor = '\0';
-        if (mkdir(dir, 0700) != 0 && errno != EEXIST) return 0;
-        *cursor = saved;
-        if (!saved) break;
-    }
-    return 1;
-}
-
 int config_ini_user_path(char out_path[PATH_MAX], int create_dir) {
     if (!out_path) return 0;
-    const char *xdg = getenv("XDG_CONFIG_HOME");
+    char cfg_dir[OS_PATH_MAX];
+    if (!os_config_dir(cfg_dir, sizeof(cfg_dir))) return 0;
     StrBuf sb = sb_from_buf(out_path, PATH_MAX);
-    if (xdg && xdg[0] == '/') {
-        sb_cstr(&sb, xdg);
-        sb_cstr(&sb, "/managerc/managerc.ini");
-    } else {
-        const char *home = getenv("HOME");
-        if (!home || home[0] != '/') return 0;
-        sb_cstr(&sb, home);
-        sb_cstr(&sb, "/.config/managerc/managerc.ini");
-    }
+    sb_cstr(&sb, cfg_dir);
+    sb_cstr(&sb, "/managerc/managerc.ini");
     if (sb.len == 0 || sb.len + 1 >= sb.cap) return 0;
-    if (create_dir && !ensure_parent_dirs(out_path)) return 0;
-    return 1;
-}
-
-static char *read_file_text(const char *path, usize *out_len) {
-    if (out_len) *out_len = 0;
-    int fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
-    if (fd < 0) return NULL;
-    struct stat st;
-    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size < 0 ||
-        st.st_size > CONFIG_INI_MAX_BYTES) {
-        close(fd);
-        return NULL;
-    }
-    usize cap = (usize)st.st_size;
-    char *buf = (char *)malloc(cap + 1);
-    if (!buf) {
-        close(fd);
-        return NULL;
-    }
-    usize used = 0;
-    while (used < cap) {
-        isize n = read(fd, buf + used, cap - used);
-        if (n < 0 && errno == EINTR) continue;
-        if (n <= 0) break;
-        used += (usize)n;
-    }
-    close(fd);
-    buf[used] = '\0';
-    if (out_len) *out_len = used;
-    return buf;
-}
-
-static int write_file_atomic(const char *path, const char *data, usize len) {
-    if (!ensure_parent_dirs(path)) return 0;
-    char temp[PATH_MAX + 16];
-    StrBuf sb = sb_from_buf(temp, sizeof(temp));
-    sb_cstr(&sb, path);
-    sb_cstr(&sb, ".tmp.XXXXXX");
-    if (sb.len + 1 >= sb.cap) return 0;
-    int fd = mkstemp(temp);
-    if (fd < 0) return 0;
-    usize off = 0;
-    int ok = 1;
-    while (off < len) {
-        isize written = write(fd, data + off, len - off);
-        if (written < 0 && errno == EINTR) continue;
-        if (written <= 0) {
-            ok = 0;
-            break;
-        }
-        off += (usize)written;
-    }
-    if (close(fd) != 0) ok = 0;
-    if (!ok || rename(temp, path) != 0) {
-        unlink(temp);
-        return 0;
-    }
+    if (create_dir && !os_dir_ensure_parent(out_path)) return 0;
     return 1;
 }
 
@@ -365,7 +277,7 @@ static int load_single_ini(const char *path,
                            ProjectHueRule *hue_rules, int *hue_count,
                            char *diag, usize diag_cap) {
     usize len = 0;
-    char *text = read_file_text(path, &len);
+    char *text = (char *)os_file_read_alloc(path, CONFIG_INI_MAX_BYTES, &len);
     if (!text) return 0;
 
     char section_buf[64] = "";
@@ -429,7 +341,7 @@ static int load_single_ini(const char *path,
         apply_ini_kv(path, lineno, section, key, val, options, hue_rules, hue_count, diag, diag_cap);
     }
 
-    free(text);
+    os_mem_free(text);
     return 1;
 }
 
@@ -483,10 +395,10 @@ int config_ini_set_key(const char *file_path,
     s8 target_val = s8_from_cstr(value);
 
     usize len = 0;
-    char *text = read_file_text(file_path, &len);
+    char *text = (char *)os_file_read_alloc(file_path, CONFIG_INI_MAX_BYTES, &len);
     if (!text) {
         len = (usize)(sizeof(MANAGERC_INI_TEMPLATE) - 1);
-        text = (char *)malloc(len + 1);
+        text = (char *)os_mem_alloc(len + 1);
         if (!text) return 0;
         MemoryCopy(text, MANAGERC_INI_TEMPLATE, len + 1);
     }
@@ -568,9 +480,9 @@ int config_ini_set_key(const char *file_path,
     }
 
     usize out_cap = len + (usize)target_sec.len + (usize)target_key.len + (usize)target_val.len + 64;
-    char *out = (char *)malloc(out_cap);
+    char *out = (char *)os_mem_alloc(out_cap);
     if (!out) {
-        free(text);
+        os_mem_free(text);
         return 0;
     }
     StrBuf ob = sb_from_buf(out, out_cap);
@@ -605,13 +517,13 @@ int config_ini_set_key(const char *file_path,
         sb_char(&ob, '\n');
     }
 
-    free(text);
-    int ok = write_file_atomic(file_path, out, (usize)ob.len);
-    free(out);
+    os_mem_free(text);
+    int ok = os_file_write_atomic(file_path, out, (usize)ob.len);
+    os_mem_free(out);
     return ok;
 }
 
 int config_ini_reset_file(const char *file_path) {
     if (!file_path || !file_path[0]) return 0;
-    return write_file_atomic(file_path, MANAGERC_INI_TEMPLATE, sizeof(MANAGERC_INI_TEMPLATE) - 1);
+    return os_file_write_atomic(file_path, MANAGERC_INI_TEMPLATE, sizeof(MANAGERC_INI_TEMPLATE) - 1);
 }
