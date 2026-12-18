@@ -121,10 +121,15 @@ static int sc_is_id_char(char c) {
 }
 
 static const char *sc_strstr_n(const char *hay, U64 hay_len, const char *needle) {
-    U64 nlen = sc_strlen(needle);
-    if (nlen == 0 || nlen > hay_len) return 0;
-    for (U64 i = 0; i + nlen <= hay_len; ++i) {
-        U64 j = 0;
+    char first = needle[0];
+    if (!first) return hay;
+    U64 nlen = 1;
+    while (needle[nlen]) nlen++;
+    if (nlen > hay_len) return 0;
+    U64 limit = hay_len - nlen;
+    for (U64 i = 0; i <= limit; ++i) {
+        if (hay[i] != first) continue;
+        U64 j = 1;
         while (j < nlen && hay[i + j] == needle[j]) j++;
         if (j == nlen) return hay + i;
     }
@@ -132,10 +137,15 @@ static const char *sc_strstr_n(const char *hay, U64 hay_len, const char *needle)
 }
 
 static const char *sc_strcasestr_n(const char *hay, U64 hay_len, const char *needle) {
-    U64 nlen = sc_strlen(needle);
-    if (nlen == 0 || nlen > hay_len) return 0;
-    for (U64 i = 0; i + nlen <= hay_len; ++i) {
-        U64 j = 0;
+    char first = sc_lower(needle[0]);
+    if (!first) return hay;
+    U64 nlen = 1;
+    while (needle[nlen]) nlen++;
+    if (nlen > hay_len) return 0;
+    U64 limit = hay_len - nlen;
+    for (U64 i = 0; i <= limit; ++i) {
+        if (sc_lower(hay[i]) != first) continue;
+        U64 j = 1;
         while (j < nlen && sc_lower(hay[i + j]) == sc_lower(needle[j])) j++;
         if (j == nlen) return hay + i;
     }
@@ -143,12 +153,17 @@ static const char *sc_strcasestr_n(const char *hay, U64 hay_len, const char *nee
 }
 
 static int sc_contains_word(const char *hay, U64 hay_len, const char *word) {
-    U64 wlen = sc_strlen(word);
-    if (wlen == 0 || wlen > hay_len) return 0;
-    for (U64 i = 0; i + wlen <= hay_len; ++i) {
+    char first = word[0];
+    if (!first) return 0;
+    U64 wlen = 1;
+    while (word[wlen]) wlen++;
+    if (wlen > hay_len) return 0;
+    U64 limit = hay_len - wlen;
+    for (U64 i = 0; i <= limit; ++i) {
+        if (hay[i] != first) continue;
         if (i > 0 && sc_is_id_char(hay[i - 1])) continue;
         if (i + wlen < hay_len && sc_is_id_char(hay[i + wlen])) continue;
-        U64 j = 0;
+        U64 j = 1;
         while (j < wlen && hay[i + j] == word[j]) j++;
         if (j == wlen) return 1;
     }
@@ -346,6 +361,12 @@ static int sc_extract_const(const char *line, U64 len, char *out_name, U64 name_
     while (pos < len && (line[pos] == ' ' || line[pos] == '\t')) pos++;
     if (pos >= len) return 0;
 
+    /* Fast reject: only lines starting with #define, const/constexpr, or an uppercase identifier can define a cap. */
+    if (line[pos] != '#' && !sc_is_upper(line[pos]) &&
+        !(line[pos] == 'c' && pos + 5 < len && sc_strncmp(line + pos, "const", 5) == 0) &&
+        !(line[pos] == 's' && pos + 6 < len && sc_strncmp(line + pos, "static", 6) == 0)) {
+        return 0;
+    }
     if (pos + 7 < len && sc_strncmp(line + pos, "#define", 7) == 0 && sc_is_space(line[pos + 7])) {
         pos += 7;
         while (pos < len && (line[pos] == ' ' || line[pos] == '\t')) pos++;
@@ -697,6 +718,10 @@ static void scan_diff_buffer(ScanCollector *col, const char *diff, U64 diff_len)
     unsigned new_line = 0;
     int file_is_new = 0;
     int file_is_deleted = 0;
+    int file_is_code = 0;
+    int file_is_schema = 0;
+    int file_is_test = 0;
+    int file_is_manifest = 0;
     ScanRemovedConst removed_consts[SCAN_REMOVED_CONST_MAX];
     int removed_const_count = 0;
     ScanSchemaSummary schema;
@@ -732,6 +757,10 @@ static void scan_diff_buffer(ScanCollector *col, const char *diff, U64 diff_len)
             new_line = 0;
             file_is_new = 0;
             file_is_deleted = 0;
+            file_is_code = 0;
+            file_is_schema = 0;
+            file_is_test = 0;
+            file_is_manifest = 0;
             current_vendor = -1;
             const char *bpos = sc_strstr_n(line, len, " b/");
             if (bpos) {
@@ -739,6 +768,10 @@ static void scan_diff_buffer(ScanCollector *col, const char *diff, U64 diff_len)
                 if (blen >= sizeof current_path) blen = sizeof current_path - 1;
                 for (U64 k = 0; k < blen; ++k) current_path[k] = bpos[3 + k];
                 current_path[blen] = '\0';
+                file_is_code = sc_is_code_path(current_path);
+                file_is_schema = sc_is_schema_path(current_path);
+                file_is_test = sc_is_test_path(current_path);
+                file_is_manifest = sc_is_manifest_path(current_path);
                 char vroot[96];
                 if (sc_extract_vendor_root(current_path, vroot, sizeof vroot)) {
                     for (int vi = 0; vi < vendor_count; ++vi) {
@@ -794,7 +827,7 @@ static void scan_diff_buffer(ScanCollector *col, const char *diff, U64 diff_len)
             continue;
         }
 
-        if (sc_is_manifest_path(current_path)) {
+        if (file_is_manifest) {
             if (prefix == '+') {
                 collect_manifest_line(current_path, content, clen, new_line, man_add, &man_add_count);
                 new_line++;
@@ -806,13 +839,21 @@ static void scan_diff_buffer(ScanCollector *col, const char *diff, U64 diff_len)
             continue;
         }
 
+        if (!file_is_code) {
+            if (prefix == ' ' || prefix == '+') new_line++;
+            continue;
+        }
         if (prefix == ' ') { new_line++; continue; }
 
+        int cur_is_schema = file_is_schema;
+        int cur_is_test = file_is_test;
         char trimmed[160];
-        sc_trim_copy(content, clen, trimmed, sizeof trimmed);
+        trimmed[0] = '\0';
+        int trimmed_ready = 0;
+#define ENSURE_TRIMMED() do { if (!trimmed_ready) { sc_trim_copy(content, clen, trimmed, sizeof trimmed); trimmed_ready = 1; } } while (0)
 
         if (prefix == '-') {
-            if (sc_is_code_path(current_path) && !sc_is_comment_line(content, clen)) {
+            if (!sc_is_comment_line(content, clen)) {
                 char cname[64], cval[64];
                 if (sc_extract_const(content, clen, cname, sizeof cname, cval, sizeof cval) &&
                     removed_const_count < SCAN_REMOVED_CONST_MAX) {
@@ -821,11 +862,12 @@ static void scan_diff_buffer(ScanCollector *col, const char *diff, U64 diff_len)
                     removed_consts[removed_const_count].line = new_line;
                     removed_const_count++;
                 }
-                if (sc_is_schema_path(current_path)) {
+                if (cur_is_schema) {
                     schema.removed_lines++;
                     if (sc_strstr_n(content, clen, "struct") || sc_strstr_n(content, clen, "enum") ||
                         sc_strstr_n(content, clen, "typedef") || sc_strstr_n(content, clen, ";")) {
                         if (!schema.path[0]) {
+                            ENSURE_TRIMMED();
                             sc_copy(schema.path, sizeof schema.path, current_path);
                             schema.first_line = new_line ? new_line : 1u;
                             sc_copy(schema.sample, sizeof schema.sample, trimmed);
@@ -833,9 +875,10 @@ static void scan_diff_buffer(ScanCollector *col, const char *diff, U64 diff_len)
                         schema.structural_changes++;
                     }
                 }
-                if (sc_is_test_path(current_path) &&
+                if (cur_is_test &&
                     (sc_strstr_n(content, clen, "assert(") || sc_strstr_n(content, clen, "ASSERT") ||
                      sc_strstr_n(content, clen, "assert ") || sc_strstr_n(content, clen, "EXPECT_"))) {
+                    ENSURE_TRIMMED();
                     collector_add(col, PROJECT_DECISION_TEST, PROJECT_DECISION_SEVERITY_HIGH,
                                   current_path, new_line ? new_line : 1u, "removed_assert",
                                   "Assertion removed from test", trimmed);
@@ -847,7 +890,7 @@ static void scan_diff_buffer(ScanCollector *col, const char *diff, U64 diff_len)
         if (prefix == '+') {
             unsigned cur_line = new_line ? new_line : 1u;
             new_line++;
-            if (!sc_is_code_path(current_path) || sc_is_comment_line(content, clen)) continue;
+            if (sc_is_comment_line(content, clen)) continue;
 
             /* 1. Cap added/changed */
             char cname[64], cval[64];
@@ -874,6 +917,7 @@ static void scan_diff_buffer(ScanCollector *col, const char *diff, U64 diff_len)
                     }
                 } else {
                     if (!added_caps.path[0]) {
+                        ENSURE_TRIMMED();
                         sc_copy(added_caps.path, sizeof added_caps.path, current_path);
                         added_caps.first_line = cur_line;
                         sc_copy(added_caps.first_name, sizeof added_caps.first_name, cname);
@@ -898,12 +942,13 @@ static void scan_diff_buffer(ScanCollector *col, const char *diff, U64 diff_len)
             }
 
             /* 2. Schema / ABI header changes */
-            if (sc_is_schema_path(current_path)) {
+            if (cur_is_schema) {
                 schema.added_lines++;
                 if (sc_strstr_n(content, clen, "struct") || sc_strstr_n(content, clen, "enum") ||
                     sc_strstr_n(content, clen, "typedef") || sc_strstr_n(content, clen, "(*") ||
                     sc_strstr_n(content, clen, ";")) {
                     if (!schema.path[0]) {
+                        ENSURE_TRIMMED();
                         sc_copy(schema.path, sizeof schema.path, current_path);
                         schema.first_line = cur_line;
                         sc_copy(schema.sample, sizeof schema.sample, trimmed);
@@ -912,25 +957,30 @@ static void scan_diff_buffer(ScanCollector *col, const char *diff, U64 diff_len)
                 }
             }
 
-            /* 3. Fallback / silent capacity truncation */
+            /* 3. Fallback / silent capacity truncation & 4. Footprint & 5. Test skip */
+            int may_fallback = (sc_strstr_n(content, clen, "return") != 0);
+            int may_fp = (sc_strstr_n(content, clen, "(") != 0 || sc_strstr_n(content, clen, "no_sanitize") != 0);
+            if (!may_fallback && !may_fp && !cur_is_test) continue;
+
             char code_only[256];
             sc_strip_strings(content, clen, code_only, sizeof code_only);
             U64 colen = sc_strlen(code_only);
-            if (sc_strstr_n(code_only, colen, "return") &&
+            if (may_fallback && sc_strstr_n(code_only, colen, "return") &&
                 (sc_strstr_n(code_only, colen, "_MAX") || sc_strstr_n(code_only, colen, "_LIMIT") ||
                  sc_strstr_n(code_only, colen, "MAX_")) &&
                 !sc_strstr_n(code_only, colen, "snprintf") &&
                 !sc_strstr_n(code_only, colen, "PATH_MAX") &&
                 !sc_strstr_n(code_only, colen, "sizeof") &&
                 (sc_strstr_n(code_only, colen, ">=") || sc_strstr_n(code_only, colen, ">"))) {
+                ENSURE_TRIMMED();
                 collector_add(col, PROJECT_DECISION_FALLBACK, PROJECT_DECISION_SEVERITY_MEDIUM,
                               current_path, cur_line, "capacity_drop",
                               "Silent drop/truncation on capacity guard", trimmed);
             }
 
             /* 4. Footprint (OS/process/network/sanitizer) */
-            if (!sc_strstr_n(content, clen, "fprintf(") && !sc_strstr_n(content, clen, "printf(") &&
-                !sc_strstr_n(content, clen, "snprintf(") && trimmed[0] != '{') {
+            if (may_fp && !sc_strstr_n(content, clen, "fprintf(") && !sc_strstr_n(content, clen, "printf(") &&
+                !sc_strstr_n(content, clen, "snprintf(")) {
                 const char *fp_title = 0;
                 const char *fp_key = 0;
                 if (sc_contains_word(code_only, colen, "popen") || sc_contains_word(code_only, colen, "system")) {
@@ -947,19 +997,24 @@ static void scan_diff_buffer(ScanCollector *col, const char *diff, U64 diff_len)
                     fp_key = "fp_nosan";
                 }
                 if (fp_title) {
-                    collector_add(col, PROJECT_DECISION_FOOTPRINT, PROJECT_DECISION_SEVERITY_HIGH,
-                                  current_path, cur_line, fp_key, fp_title, trimmed);
+                    ENSURE_TRIMMED();
+                    if (trimmed[0] != '{') {
+                        collector_add(col, PROJECT_DECISION_FOOTPRINT, PROJECT_DECISION_SEVERITY_HIGH,
+                                      current_path, cur_line, fp_key, fp_title, trimmed);
+                    }
                 }
             }
 
             /* 5. Test skip / disable */
-            if (sc_is_test_path(current_path) &&
+            if (cur_is_test &&
                 (sc_strstr_n(code_only, colen, "skip(") || sc_strstr_n(code_only, colen, "pytest.skip") ||
                  sc_strstr_n(code_only, colen, "DISABLED_"))) {
+                ENSURE_TRIMMED();
                 collector_add(col, PROJECT_DECISION_TEST, PROJECT_DECISION_SEVERITY_HIGH,
                               current_path, cur_line, "check_suppressed", "Test skipped or disabled", trimmed);
             }
         }
+#undef ENSURE_TRIMMED
     }
 
     flush_schema_summary(col, &schema);
