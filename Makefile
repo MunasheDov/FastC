@@ -14,7 +14,7 @@ UNRAVEL_SRCS := $(shell ls third_party/unravel/marshal_*.c | grep -vE '(test|dem
                 third_party/unravel/f_text.c
 UNRAVEL_OBJS := $(patsubst third_party/unravel/%.c,build/unravel/%.o,$(UNRAVEL_SRCS))
 UNRAVEL_LIB  := build/libunravel.a
-KERNEL_CFLAGS := -O2 -fsanitize=array-bounds,object-size -fsanitize-trap=array-bounds,object-size -Wall -Wextra
+KERNEL_CFLAGS := -O2 -fsanitize=array-bounds,object-size -fsanitize-trap=array-bounds,object-size -Wall -Wextra -Werror=format
 KERNEL_OBJS  := build/text_ops.o build/treemap_ops.o
 
 BACKEND_SRC  ?= host/backend_x11_gl.c
@@ -40,7 +40,7 @@ build/treemap_ops.o: host/treemap_ops.c include/treemap.h
 # Single binary: host (`bin/fastc --app ...`), MCP proxy (`bin/fastc mcp ...`)
 fastc: $(UNRAVEL_LIB) $(KERNEL_OBJS)
 	@mkdir -p bin
-	$(CC) -O0 -Wall -Wextra -rdynamic -DUSE_LIBTCC_JIT -DFASTC_TCC_DIR='"$(HOME)/.local/lib/tcc"' $(HOST_INC) -o bin/fastc $(HOST_SRCS) $(KERNEL_OBJS) host/modules.c host/plugins.c host/launcher.c host/project.c host/config_ini.c host/project_store.c host/git.c host/decisions.c host/lanes.c -Wl,--no-as-needed -latomic $(UNRAVEL_LIB) $(HOME)/.local/lib/libtcc.a $(LIBS) -ldl -lasound
+	$(CC) -O0 -Wall -Wextra -Werror=format -rdynamic -DUSE_LIBTCC_JIT -DFASTC_TCC_DIR='"$(HOME)/.local/lib/tcc"' $(HOST_INC) -o bin/fastc $(HOST_SRCS) $(KERNEL_OBJS) host/modules.c host/plugins.c host/launcher.c host/project.c host/config_ini.c host/project_store.c host/git.c host/decisions.c host/lanes.c -Wl,--no-as-needed -latomic $(UNRAVEL_LIB) $(HOME)/.local/lib/libtcc.a $(LIBS) -ldl -lasound
 
 all: fastc prof-dump
 
@@ -50,7 +50,7 @@ prof-dump:
 
 test-prof: prof-dump
 	@mkdir -p build
-	$(CC) -O0 -Wall -Wextra -Ithird_party -Iinclude tests/prof_test.c host/prof.c -lpthread -o build/prof-test
+	$(CC) -O0 -Wall -Wextra -Werror=format -Ithird_party -Iinclude -Ihost tests/prof_test.c host/prof.c host/os_linux.c -lpthread -o build/prof-test
 	./build/prof-test ./bin/prof_dump
 
 .PHONY: test-modules
@@ -81,8 +81,8 @@ test-plugins: fastc
 .PHONY: test-render
 test-render:
 	@mkdir -p build
-	$(CC) -O0 -Wall -Wextra -ffunction-sections -fdata-sections $(HOST_INC) \
-	  tests/guest_render_test.c host/prof.c \
+	$(CC) -O0 -Wall -Wextra -Werror=format -ffunction-sections -fdata-sections $(HOST_INC) \
+	  tests/guest_render_test.c host/prof.c host/os_linux.c \
 	  -Wl,--gc-sections -lm -lpthread -o build/guest-render-test
 	./build/guest-render-test
 
@@ -119,7 +119,7 @@ run-tetris: fastc
 APP ?= demo
 export: $(KERNEL_OBJS)
 	@mkdir -p bin
-	$(CC) -O0 -Wall -Wextra $(HOST_INC) -Iapps/$(APP) -o bin/$(APP)-standalone export/main.c export/guest_adapter.c host/ui.c host/prof.c $(KERNEL_OBJS) host/stdio_transport.c apps/$(APP)/app.c host/backend_x11_gl.c host/jit_host.c host/cmd_core.c host/probes.c host/audio.c host/recorder.c host/guest.c $(UNRAVEL_LIB) $(LIBS) -ldl -lasound
+	$(CC) -O0 -Wall -Wextra -Werror=format $(HOST_INC) -Iapps/$(APP) -o bin/$(APP)-standalone export/main.c export/guest_adapter.c host/os_linux.c host/ui.c host/prof.c $(KERNEL_OBJS) host/stdio_transport.c apps/$(APP)/app.c host/backend_x11_gl.c host/jit_host.c host/cmd_core.c host/probes.c host/audio.c host/recorder.c host/guest.c $(UNRAVEL_LIB) $(LIBS) -ldl -lasound
 
 # Freestanding WASM export (clang wasm32, no emscripten/wasi sysroot):
 #   make wasm APP=tetris   ->   bin/<app>.wasm (+ export/wasm_host.js to run)

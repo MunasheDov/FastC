@@ -10,6 +10,14 @@
 #define NO_DEPENDABLE_C_TYPES
 #endif
 
+#if defined(__clang__) || defined(__GNUC__)
+#define FASTC_PRINTF(fmt_idx, arg_idx) __attribute__((format(printf, fmt_idx, arg_idx)))
+#else
+#define FASTC_PRINTF(fmt_idx, arg_idx)
+#endif
+
+#include <stdarg.h>
+
 typedef signed char        i8;
 typedef signed short       i16;
 typedef signed int         i32;
@@ -273,6 +281,30 @@ internal inline u8 ascii_lower(u8 c) {
     return (c >= 'A' && c <= 'Z') ? (u8)(c + ('a' - 'A')) : c;
 }
 
+internal inline u8 ascii_upper(u8 c) {
+    return (c >= 'a' && c <= 'z') ? (u8)(c - ('a' - 'A')) : c;
+}
+
+internal inline b32 ascii_is_digit(u8 c) {
+    return c >= '0' && c <= '9';
+}
+
+internal inline b32 ascii_is_alpha(u8 c) {
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+}
+
+internal inline b32 ascii_is_alnum(u8 c) {
+    return ascii_is_alpha(c) || ascii_is_digit(c);
+}
+
+internal inline b32 ascii_is_space(u8 c) {
+    return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\v' || c == '\f';
+}
+
+internal inline b32 ascii_is_xdigit(u8 c) {
+    return ascii_is_digit(c) || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+}
+
 internal inline b32 s8_eq_nocase(s8 a, s8 b) {
     if (a.len != b.len) return 0;
     for (isize i = 0; i < a.len; i++) {
@@ -284,6 +316,11 @@ internal inline b32 s8_eq_nocase(s8 a, s8 b) {
 internal inline b32 s8_starts_with(s8 s, s8 prefix) {
     if (prefix.len > s.len) return 0;
     return s8_eq(s8_from_parts(s.data, prefix.len), prefix);
+}
+
+internal inline b32 s8_starts_with_nocase(s8 s, s8 prefix) {
+    if (prefix.len > s.len) return 0;
+    return s8_eq_nocase(s8_from_parts(s.data, prefix.len), prefix);
 }
 
 internal inline b32 s8_ends_with(s8 s, s8 suffix) {
@@ -317,6 +354,115 @@ internal inline isize s8_find_nocase(s8 hay, s8 needle) {
         if (j == needle.len) return i;
     }
     return -1;
+}
+
+internal inline const void *mem_find_byte(const void *ptr, u8 byte, usize len) {
+    const u8 *p = (const u8 *)ptr;
+    for (usize i = 0; i < len; i++) {
+        if (p[i] == byte) return p + i;
+    }
+    return NULL;
+}
+
+internal inline b32 cstr_eq(const char *a, const char *b) {
+    return s8_eq(s8_from_cstr(a), s8_from_cstr(b));
+}
+
+internal inline b32 cstr_eq_nocase(const char *a, const char *b) {
+    return s8_eq_nocase(s8_from_cstr(a), s8_from_cstr(b));
+}
+
+internal inline i32 cstr_cmp(const char *a, const char *b) {
+    return s8_cmp(s8_from_cstr(a), s8_from_cstr(b));
+}
+
+internal inline b32 cstr_starts_with(const char *s, const char *prefix) {
+    if (!s || !prefix) return 0;
+    while (*prefix) {
+        if (*s != *prefix) return 0;
+        s++;
+        prefix++;
+    }
+    return 1;
+}
+
+internal inline const char *cstr_find_char(const char *s, char ch) {
+    if (!s) return NULL;
+    for (const char *p = s; *p; p++) {
+        if (*p == ch) return p;
+    }
+    return ch == '\0' ? s + cstr_len(s) : NULL;
+}
+
+internal inline const char *cstr_find_last_char(const char *s, char ch) {
+    if (!s) return NULL;
+    const char *found = NULL;
+    for (const char *p = s; *p; p++) {
+        if (*p == ch) found = p;
+    }
+    return found;
+}
+
+internal inline const char *cstr_find(const char *hay, const char *needle) {
+    if (!hay || !needle) return NULL;
+    isize idx = s8_find(s8_from_cstr(hay), s8_from_cstr(needle));
+    return idx >= 0 ? hay + idx : NULL;
+}
+
+internal inline i64 cstr_parse_i64_prefix(const char *s, const char **out_end) {
+    if (!s) {
+        if (out_end) *out_end = NULL;
+        return 0;
+    }
+    const char *p = s;
+    while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
+    b32 neg = 0;
+    if (*p == '-') {
+        neg = 1;
+        p++;
+    } else if (*p == '+') {
+        p++;
+    }
+    u64 acc = 0;
+    const char *digits_start = p;
+    while (*p >= '0' && *p <= '9') {
+        acc = acc * 10ULL + (u64)(*p - '0');
+        p++;
+    }
+    if (out_end) *out_end = (p == digits_start) ? s : p;
+    return neg ? -(i64)acc : (i64)acc;
+}
+
+internal inline u64 cstr_parse_u64_prefix(const char *s, i32 base, const char **out_end) {
+    if (!s) {
+        if (out_end) *out_end = NULL;
+        return 0;
+    }
+    const char *p = s;
+    while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
+    if (base == 0) {
+        if (p[0] == '0' && (p[1] == 'x' || p[1] == 'X')) {
+            base = 16;
+            p += 2;
+        } else {
+            base = 10;
+        }
+    } else if (base == 16 && p[0] == '0' && (p[1] == 'x' || p[1] == 'X')) {
+        p += 2;
+    }
+    u64 acc = 0;
+    const char *digits_start = p;
+    while (*p) {
+        i32 d = -1;
+        if (*p >= '0' && *p <= '9') d = *p - '0';
+        else if (*p >= 'a' && *p <= 'f') d = *p - 'a' + 10;
+        else if (*p >= 'A' && *p <= 'F') d = *p - 'A' + 10;
+        if (d < 0 || d >= base) break;
+        acc = acc * (u64)base + (u64)d;
+        p++;
+    }
+    if (out_end) *out_end = (p == digits_start) ? s : p;
+    return acc;
 }
 
 internal inline usize s8_copy_z(s8 s, char *dst, usize cap) {
@@ -656,6 +802,325 @@ internal inline String8 sb_str(StrBuf *sb) {
 
 internal inline const char *sb_cstr_out(StrBuf *sb) {
     return sb->buf ? (const char *)sb->buf : "";
+}
+
+/* Freestanding Wellons printf-compatible formatter into StrBuf (zero libc).
+ * Supports flags (-, 0, +), width (digits or *), precision (.N or .*),
+ * lengths (l, ll, z), and specifiers (%s, %c, %d, %i, %u, %x, %X, %p, %f, %g, %%).
+ * Returns total bytes that would be produced (like snprintf) while safely clamping writes. */
+internal inline usize sb_vfmt(StrBuf *sb, const char *fmt, va_list ap) FASTC_PRINTF(2, 0);
+internal inline usize sb_vfmt(StrBuf *sb, const char *fmt, va_list ap) {
+    usize total = 0;
+    if (!fmt) return 0;
+    const char *p = fmt;
+    while (*p) {
+        if (*p != '%') {
+            if (sb) sb_char(sb, *p);
+            total++;
+            p++;
+            continue;
+        }
+        p++;
+        if (*p == '%') {
+            if (sb) sb_char(sb, '%');
+            total++;
+            p++;
+            continue;
+        }
+        b32 flag_left = 0;
+        b32 flag_zero = 0;
+        b32 flag_plus = 0;
+        for (;;) {
+            if (*p == '-') {
+                flag_left = 1;
+                p++;
+            } else if (*p == '0') {
+                flag_zero = 1;
+                p++;
+            } else if (*p == '+') {
+                flag_plus = 1;
+                p++;
+            } else {
+                break;
+            }
+        }
+        i32 width = 0;
+        if (*p == '*') {
+            width = va_arg(ap, i32);
+            if (width < 0) {
+                flag_left = 1;
+                width = -width;
+            }
+            p++;
+        } else {
+            while (*p >= '0' && *p <= '9') {
+                width = width * 10 + (*p - '0');
+                p++;
+            }
+        }
+        i32 prec = -1;
+        if (*p == '.') {
+            p++;
+            if (*p == '*') {
+                prec = va_arg(ap, i32);
+                if (prec < 0) prec = -1;
+                p++;
+            } else {
+                prec = 0;
+                while (*p >= '0' && *p <= '9') {
+                    prec = prec * 10 + (*p - '0');
+                    p++;
+                }
+            }
+        }
+        i32 len_mod = 0; /* 0=int, 1=l, 2=ll, 3=z */
+        if (*p == 'l') {
+            p++;
+            len_mod = 1;
+            if (*p == 'l') {
+                p++;
+                len_mod = 2;
+            }
+        } else if (*p == 'z') {
+            p++;
+            len_mod = 3;
+        }
+        char spec = *p;
+        if (!spec) break;
+        p++;
+
+        if (spec == 's') {
+            const char *s = va_arg(ap, const char *);
+            if (!s) s = "(null)";
+            usize slen = 0;
+            if (prec >= 0) {
+                while (slen < (usize)prec && s[slen]) slen++;
+            } else {
+                slen = (usize)cstr_len(s);
+            }
+            i32 pad = width > (i32)slen ? width - (i32)slen : 0;
+            if (!flag_left) {
+                for (i32 i = 0; i < pad; i++) {
+                    if (sb) sb_char(sb, ' ');
+                    total++;
+                }
+            }
+            if (sb && slen > 0) sb_s8(sb, s8_from_parts(s, (isize)slen));
+            total += slen;
+            if (flag_left) {
+                for (i32 i = 0; i < pad; i++) {
+                    if (sb) sb_char(sb, ' ');
+                    total++;
+                }
+            }
+        } else if (spec == 'c') {
+            char ch = (char)va_arg(ap, i32);
+            i32 pad = width > 1 ? width - 1 : 0;
+            if (!flag_left) {
+                for (i32 i = 0; i < pad; i++) {
+                    if (sb) sb_char(sb, ' ');
+                    total++;
+                }
+            }
+            if (sb) sb_char(sb, ch);
+            total++;
+            if (flag_left) {
+                for (i32 i = 0; i < pad; i++) {
+                    if (sb) sb_char(sb, ' ');
+                    total++;
+                }
+            }
+        } else if (spec == 'd' || spec == 'i') {
+            i64 val = 0;
+            if (len_mod == 2) val = va_arg(ap, i64);
+            else if (len_mod == 1 || len_mod == 3) val = (i64)va_arg(ap, isize);
+            else val = (i64)va_arg(ap, i32);
+            char sign = 0;
+            u64 mag = 0;
+            if (val < 0) {
+                sign = '-';
+                mag = (u64)(-(val + 1)) + 1ULL;
+            } else {
+                if (flag_plus) sign = '+';
+                mag = (u64)val;
+            }
+            char digits[32];
+            i32 nd = 0;
+            if (mag == 0) {
+                digits[nd++] = '0';
+            } else {
+                while (mag > 0 && nd < 31) {
+                    digits[nd++] = (char)('0' + (mag % 10ULL));
+                    mag /= 10ULL;
+                }
+            }
+            i32 content = nd + (sign ? 1 : 0);
+            i32 pad = width > content ? width - content : 0;
+            if (!flag_left && !flag_zero) {
+                for (i32 i = 0; i < pad; i++) {
+                    if (sb) sb_char(sb, ' ');
+                    total++;
+                }
+            }
+            if (sign) {
+                if (sb) sb_char(sb, sign);
+                total++;
+            }
+            if (!flag_left && flag_zero) {
+                for (i32 i = 0; i < pad; i++) {
+                    if (sb) sb_char(sb, '0');
+                    total++;
+                }
+            }
+            for (i32 i = nd - 1; i >= 0; i--) {
+                if (sb) sb_char(sb, digits[i]);
+                total++;
+            }
+            if (flag_left) {
+                for (i32 i = 0; i < pad; i++) {
+                    if (sb) sb_char(sb, ' ');
+                    total++;
+                }
+            }
+        } else if (spec == 'u' || spec == 'x' || spec == 'X' || spec == 'p') {
+            u64 val = 0;
+            b32 is_ptr = (spec == 'p');
+            if (is_ptr) {
+                val = (u64)(uptr)va_arg(ap, void *);
+            } else if (len_mod == 2) {
+                val = va_arg(ap, u64);
+            } else if (len_mod == 1 || len_mod == 3) {
+                val = (u64)va_arg(ap, usize);
+            } else {
+                val = (u64)va_arg(ap, u32);
+            }
+            u64 base = (spec == 'u') ? 10ULL : 16ULL;
+            const char *alpha = (spec == 'X') ? "0123456789ABCDEF" : "0123456789abcdef";
+            char digits[32];
+            i32 nd = 0;
+            if (val == 0) {
+                digits[nd++] = '0';
+            } else {
+                while (val > 0 && nd < 31) {
+                    digits[nd++] = alpha[val % base];
+                    val /= base;
+                }
+            }
+            i32 prefix_len = is_ptr ? 2 : 0;
+            i32 content = nd + prefix_len;
+            i32 pad = width > content ? width - content : 0;
+            if (!flag_left && !flag_zero) {
+                for (i32 i = 0; i < pad; i++) {
+                    if (sb) sb_char(sb, ' ');
+                    total++;
+                }
+            }
+            if (is_ptr) {
+                if (sb) {
+                    sb_char(sb, '0');
+                    sb_char(sb, 'x');
+                }
+                total += 2;
+            }
+            if (!flag_left && flag_zero) {
+                for (i32 i = 0; i < pad; i++) {
+                    if (sb) sb_char(sb, '0');
+                    total++;
+                }
+            }
+            for (i32 i = nd - 1; i >= 0; i--) {
+                if (sb) sb_char(sb, digits[i]);
+                total++;
+            }
+            if (flag_left) {
+                for (i32 i = 0; i < pad; i++) {
+                    if (sb) sb_char(sb, ' ');
+                    total++;
+                }
+            }
+        } else if (spec == 'f' || spec == 'g') {
+            f64 val = va_arg(ap, f64);
+            i32 dec = prec >= 0 ? prec : (spec == 'g' ? 4 : 6);
+            if (dec > 9) dec = 9;
+            char fbuf[64];
+            StrBuf fb = sb_from_buf(fbuf, sizeof(fbuf));
+            if (val != val) {
+                sb_cstr(&fb, "nan");
+            } else {
+                b32 neg = val < 0.0;
+                if (neg) val = -val;
+                if (val > 1e15) {
+                    if (neg) sb_char(&fb, '-');
+                    sb_cstr(&fb, "inf");
+                } else {
+                    if (neg) sb_char(&fb, '-');
+                    else if (flag_plus) sb_char(&fb, '+');
+                    u64 mult = 1;
+                    for (i32 i = 0; i < dec; i++) mult *= 10ULL;
+                    u64 scaled = (u64)(val * (f64)mult + 0.5);
+                    u64 whole = scaled / mult;
+                    u64 frac = scaled % mult;
+                    sb_u64(&fb, whole);
+                    if (dec > 0) {
+                        sb_char(&fb, '.');
+                        sb_u64_pad(&fb, frac, dec, '0');
+                        if (spec == 'g') {
+                            while (fb.len > 0 && fb.buf[fb.len - 1] == '0') fb.len--;
+                            if (fb.len > 0 && fb.buf[fb.len - 1] == '.') fb.len--;
+                            fb.buf[fb.len] = 0;
+                        }
+                    }
+                }
+            }
+            i32 pad = width > (i32)fb.len ? width - (i32)fb.len : 0;
+            char pchar = (!flag_left && flag_zero) ? '0' : ' ';
+            if (!flag_left) {
+                for (i32 i = 0; i < pad; i++) {
+                    if (sb) sb_char(sb, pchar);
+                    total++;
+                }
+            }
+            if (sb && fb.len > 0) sb_s8(sb, sb_s8_view(&fb));
+            total += (usize)fb.len;
+            if (flag_left) {
+                for (i32 i = 0; i < pad; i++) {
+                    if (sb) sb_char(sb, ' ');
+                    total++;
+                }
+            }
+        } else {
+            if (sb) {
+                sb_char(sb, '%');
+                sb_char(sb, spec);
+            }
+            total += 2;
+        }
+    }
+    return total;
+}
+
+internal inline usize sb_fmt(StrBuf *sb, const char *fmt, ...) FASTC_PRINTF(2, 3);
+internal inline usize sb_fmt(StrBuf *sb, const char *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    usize n = sb_vfmt(sb, fmt, ap);
+    va_end(ap);
+    return n;
+}
+
+internal inline usize cstr_vfmt(char *dst, usize cap, const char *fmt, va_list ap) FASTC_PRINTF(3, 0);
+internal inline usize cstr_vfmt(char *dst, usize cap, const char *fmt, va_list ap) {
+    StrBuf sb = sb_from_buf(dst, (u64)cap);
+    return sb_vfmt(cap > 0 ? &sb : NULL, fmt, ap);
+}
+
+internal inline usize cstr_fmt(char *dst, usize cap, const char *fmt, ...) FASTC_PRINTF(3, 4);
+internal inline usize cstr_fmt(char *dst, usize cap, const char *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    usize n = cstr_vfmt(dst, cap, fmt, ap);
+    va_end(ap);
+    return n;
 }
 
 /* Shared quantitative formatters (used across ManagerC views & plugins) */

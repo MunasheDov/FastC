@@ -961,7 +961,7 @@ static void *bg_clang_worker(void *arg) {
     free(arg);
     char cmd[1024];
     snprintf(cmd, sizeof(cmd),
-             "clang -fsyntax-only -Wall -Wextra -Wshadow -Wconversion "
+             "clang -fsyntax-only -Wall -Wextra -Wshadow -Wconversion -Werror=format "
              "-Ithird_party/unravel -Ithird_party/stb -Iinclude -I%s %s 2>&1",
              g_rt.app_dir, g_rt.app_c_path);
     FILE *fp = popen(cmd, "r");

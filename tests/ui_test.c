@@ -648,10 +648,40 @@ int main(void) {
     /* Full 1023 widget capacity with live DrawStream (no 256 KiB microui cap). */
     fastc_init(&a, &ds, NULL);
     fastc_begin(&a, &in, NULL);
-    for(int i=0;i<1023;i++) { char key[24]; snprintf(key, sizeof(key), "item-%d", i); assert(ui_label(&a, key, "item")); }
+    for(int i=0;i<1023;i++) { char key[24]; cstr_fmt(key, sizeof(key), "item-%d", i); assert(ui_label(&a, key, "item")); }
     fastc_end(&a);
     fastc_shutdown(&a);
     draw_stream_free(&ds);
+
+    /* Freestanding cstr_fmt / sb_fmt formatting coverage. */
+    {
+        char buf[128];
+        isize n = cstr_fmt(buf, sizeof buf, "%d %u %lld %llu %04x %04X %% %c",
+                           -42, 7u, (i64)-9000000000LL, (u64)123456789012ULL,
+                           0x2aU, 0x2aU, 'Z');
+        assert(n > 0 && cstr_eq(buf, "-42 7 -9000000000 123456789012 002a 002A % Z"));
+
+        cstr_fmt(buf, sizeof buf, "%.2f %+d %-4s %4s %.*s %*d",
+                 3.14159, 5, "hi", "ok", 3, "abcdef", 4, 9);
+        assert(cstr_eq(buf, "3.14 +5 hi     ok abc    9"));
+
+        cstr_fmt(buf, sizeof buf, "%g %g %.1f", 0.0, 12.5, -0.05);
+        assert(cstr_eq(buf, "0 12.5 -0.1"));
+
+        cstr_fmt(buf, sizeof buf, "%p", (void *)(uptr)0x1234);
+        assert(cstr_eq(buf, "0x1234"));
+
+        char tiny[6];
+        isize truncated = cstr_fmt(tiny, sizeof tiny, "hello world");
+        assert(truncated == 11 && cstr_eq(tiny, "hello"));
+
+        char sbuf_mem[32];
+        StrBuf sb = sb_from_buf(sbuf_mem, sizeof sbuf_mem);
+        sb_fmt(&sb, "a=%d", 1);
+        sb_fmt(&sb, " b=%s", "two");
+        assert(cstr_eq(sb_cstr_out(&sb), "a=1 b=two"));
+    }
+
     puts("ui tests passed");
     return 0;
 }

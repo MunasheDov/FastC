@@ -153,10 +153,15 @@ void app_text(App *a, f32 x, f32 y, mu_Rect clip, mu_Color color, u32 flags, con
                             : u->custom_clip;
         if (text_clip.w <= 0 || text_clip.h <= 0) return;
         char formatted[512];
-        va_list args;
-        va_start(args, fmt);
-        int length = vsnprintf(formatted, sizeof(formatted), fmt ? fmt : "", args);
-        va_end(args);
+        int length = 0;
+        if (fmt) {
+            va_list args;
+            va_start(args, fmt);
+            length = (int)cstr_vfmt(formatted, sizeof(formatted), fmt, args);
+            va_end(args);
+        } else {
+            formatted[0] = '\0';
+        }
         if (length <= 0) return;
         if (length >= (int)sizeof(formatted)) length = (int)sizeof(formatted) - 1;
         i32 font_tag = (flags & UI_MONO) ? FONT_MONO_ID
@@ -170,10 +175,15 @@ void app_text(App *a, f32 x, f32 y, mu_Rect clip, mu_Color color, u32 flags, con
     int left = UI_OVERLAY_TEXT_BYTES - u->overlay_text_used;
     if (left < 2) return;
     char *dst = u->overlay_strings + u->overlay_text_used;
-    va_list ap;
-    va_start(ap, fmt);
-    int n = vsnprintf(dst, (usize)left, fmt ? fmt : "", ap);
-    va_end(ap);
+    int n = 0;
+    if (fmt) {
+        va_list ap;
+        va_start(ap, fmt);
+        n = (int)cstr_vfmt(dst, (usize)left, fmt, ap);
+        va_end(ap);
+    } else {
+        *dst = '\0';
+    }
     if (n <= 0) {
         *dst = '\0';
         return;
@@ -344,11 +354,8 @@ static const char *format_text(App *a, const char *fmt, va_list ap) {
     int left = UI_TEXT_BYTES - u->text_used;
     if (left < 1) return "";
     char *p = u->strings + u->text_used;
-    int n = vsnprintf(p, (usize)left, fmt ? fmt : "", ap);
-    if (n < 0) {
-        *p = 0;
-        n = 0;
-    }
+    int n = fmt ? (int)cstr_vfmt(p, (usize)left, fmt, ap) : 0;
+    if (!fmt) *p = 0;
     u->text_used += Min(n, left - 1) + 1;
     return p;
 }
@@ -388,11 +395,14 @@ void ui_tooltip(App *a, UIWidget *w, const char *fmt, ...) {
 }
 void ui_set_tooltip(App *a, const char *fmt, ...) {
     if (!a || !a->ui || !a->ui->in_frame) return;
-    va_list ap;
-    va_start(ap, fmt);
-    int written = vsnprintf(a->ui->explicit_tooltip, sizeof(a->ui->explicit_tooltip), fmt ? fmt : "", ap);
-    va_end(ap);
-    if (written < 0) a->ui->explicit_tooltip[0] = '\0';
+    if (fmt) {
+        va_list ap;
+        va_start(ap, fmt);
+        (void)cstr_vfmt(a->ui->explicit_tooltip, sizeof(a->ui->explicit_tooltip), fmt, ap);
+        va_end(ap);
+    } else {
+        a->ui->explicit_tooltip[0] = '\0';
+    }
 }
 
 void ui_begin(App *a, UIWidget *w) {

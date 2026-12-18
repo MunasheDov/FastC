@@ -98,6 +98,10 @@ u64 os_tid(void) {
 #endif
 }
 
+void os_atexit(void (*fn)(void)) {
+    if (fn) atexit(fn);
+}
+
 /* --- Environment & Standard User Dirs --- */
 
 b32 os_env_get(const char *name, char *out, usize cap) {
@@ -338,6 +342,33 @@ b32 os_file_rename(const char *src_path, const char *dst_path) {
     return rename(src_path, dst_path) == 0;
 }
 
+i32 os_file_open_append(const char *path, b32 create_truncate) {
+    if (!path || !path[0]) return -1;
+    int flags = O_WRONLY | O_APPEND | O_CLOEXEC;
+    if (create_truncate) flags |= O_CREAT | O_TRUNC;
+    return (i32)open(path, flags, 0644);
+}
+
+b32 os_file_write_handle(i32 handle, const void *data, usize len) {
+    if (handle < 0) return 0;
+    const u8 *p = (const u8 *)data;
+    usize rem = len;
+    while (rem > 0) {
+        isize n = write((int)handle, p, rem);
+        if (n <= 0) {
+            if (n < 0 && errno == EINTR) continue;
+            return 0;
+        }
+        p += n;
+        rem -= (usize)n;
+    }
+    return 1;
+}
+
+void os_file_close_handle(i32 handle) {
+    if (handle >= 0) close((int)handle);
+}
+
 struct OsDir {
     DIR *handle;
 };
@@ -488,6 +519,25 @@ void os_thread_join(OsThread *t) {
     if (!t) return;
     pthread_join(t->handle, NULL);
     free(t);
+}
+
+struct OsTlsKey {
+    pthread_key_t key;
+};
+
+OsTlsKey *os_tls_create(void (*destructor)(void *)) {
+    OsTlsKey *k = (OsTlsKey *)calloc(1, sizeof(*k));
+    if (!k) return NULL;
+    if (pthread_key_create(&k->key, destructor) != 0) {
+        free(k);
+        return NULL;
+    }
+    return k;
+}
+
+b32 os_tls_set(OsTlsKey *key, void *value) {
+    if (!key) return 0;
+    return pthread_setspecific(key->key, value) == 0;
 }
 
 /* --- Compressed Coalescing Async Worker --- */

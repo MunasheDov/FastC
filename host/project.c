@@ -1,24 +1,11 @@
-#define _XOPEN_SOURCE 700
 #include "project.h"
+#include "os.h"
 #include "config_ini.h"
 #include "project_store.h"
 #include "git.h"
 #include "decisions.h"
 #include "lanes.h"
 #include "fastc_prof.h"
-
-#include <dirent.h>
-#include <errno.h>
-#include <fcntl.h>
-#include <limits.h>
-#include <pthread.h>
-#include <stdint.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-#include <sys/stat.h>
-#include <time.h>
-#include <unistd.h>
 
 /* Build changes off to the side so unsuccessful requests keep the last view. */
 static ProjectView current, next;
@@ -38,14 +25,14 @@ static u64 compute_git_stamp(const char *root)
     u64 stamp = 14695981039346656037ULL;
     for (int index = 0; index < 3; ++index) {
         char probe_path[2048];
-        if (snprintf(probe_path, sizeof probe_path, "%s/%s", root, probes[index]) >= (int)sizeof probe_path)
+        if (cstr_fmt(probe_path, sizeof probe_path, "%s/%s", root, probes[index]) >= sizeof probe_path)
             continue;
-        struct stat entry_stat;
-        if (stat(probe_path, &entry_stat) == 0) {
+        OsStat entry_stat;
+        if (os_stat(probe_path, &entry_stat)) {
             u64 values[3] = {
-                (u64)entry_stat.st_mtim.tv_sec,
-                (u64)entry_stat.st_mtim.tv_nsec,
-                (u64)entry_stat.st_size,
+                (u64)entry_stat.mtime_sec,
+                (u64)entry_stat.mtime_nsec,
+                entry_stat.size,
             };
             for (int field = 0; field < 3; ++field) {
                 stamp = (stamp ^ values[field]) * 1099511628211ULL;
@@ -119,7 +106,7 @@ static void extract_line_imports(const char *line, int line_length, int lang,
     if (text[0] == '#') {
         int cursor = 1;
         while (cursor < remaining && (text[cursor] == ' ' || text[cursor] == '\t')) cursor++;
-        if (remaining - cursor >= 8 && !memcmp(text + cursor, "include", 7) &&
+        if (remaining - cursor >= 8 && MemoryMatch(text + cursor, "include", 7) &&
             (text[cursor + 7] == ' ' || text[cursor + 7] == '\t' ||
              text[cursor + 7] == '"' || text[cursor + 7] == '<')) {
             cursor += 7;
@@ -137,11 +124,11 @@ static void extract_line_imports(const char *line, int line_length, int lang,
         return;
     }
 
-    if (remaining >= 7 && !memcmp(text, "using", 5) &&
+    if (remaining >= 7 && MemoryMatch(text, "using", 5) &&
         (text[5] == ' ' || text[5] == '\t')) {
         int cursor = 5;
         while (cursor < remaining && (text[cursor] == ' ' || text[cursor] == '\t')) cursor++;
-        if (remaining - cursor >= 7 && !memcmp(text + cursor, "static", 6) &&
+        if (remaining - cursor >= 7 && MemoryMatch(text + cursor, "static", 6) &&
             (text[6 + cursor] == ' ' || text[6 + cursor] == '\t')) {
             cursor += 6;
             while (cursor < remaining && (text[cursor] == ' ' || text[cursor] == '\t')) cursor++;
@@ -169,7 +156,7 @@ static void extract_line_imports(const char *line, int line_length, int lang,
         return;
     }
 
-    if (remaining >= 6 && !memcmp(text, "from", 4) &&
+    if (remaining >= 6 && MemoryMatch(text, "from", 4) &&
         (text[4] == ' ' || text[4] == '\t')) {
         int cursor = 4;
         while (cursor < remaining && (text[cursor] == ' ' || text[cursor] == '\t' || text[cursor] == '.'))
@@ -184,7 +171,7 @@ static void extract_line_imports(const char *line, int line_length, int lang,
                                    import_hash_lower(text + last_dot, (usize)(module_end - last_dot)));
         }
         while (cursor < remaining && (text[cursor] == ' ' || text[cursor] == '\t')) cursor++;
-        if (remaining - cursor >= 7 && !memcmp(text + cursor, "import", 6) &&
+        if (remaining - cursor >= 7 && MemoryMatch(text + cursor, "import", 6) &&
             (text[cursor + 6] == ' ' || text[cursor + 6] == '\t')) {
             cursor += 6;
             while (cursor < remaining && (text[cursor] == ' ' || text[cursor] == '\t' || text[cursor] == '('))
@@ -205,15 +192,15 @@ static void extract_line_imports(const char *line, int line_length, int lang,
         return;
     }
 
-    if (remaining >= 8 && !memcmp(text, "import", 6) &&
+    if (remaining >= 8 && MemoryMatch(text, "import", 6) &&
         (text[6] == ' ' || text[6] == '\t')) {
-        const char *from_pos = strstr(text + 6, " from ");
+        const char *from_pos = cstr_find(text + 6, " from ");
         if (from_pos) {
             const char *quote = from_pos + 6;
             while (*quote == ' ' || *quote == '\t') quote++;
             if (*quote == '\'' || *quote == '"') {
                 char close_char = *quote++;
-                const char *end = strchr(quote, close_char);
+                const char *end = cstr_find_char(quote, close_char);
                 if (end && end > quote) {
                     add_path_basename_hash(quote, (usize)(end - quote), hashes, count);
                 }
@@ -246,14 +233,14 @@ static void extract_line_imports(const char *line, int line_length, int lang,
     }
 
     if (lang == 2 && remaining >= 10) {
-        const char *call = strstr(text, "require(");
-        if (!call) call = strstr(text, "@import(");
+        const char *call = cstr_find(text, "require(");
+        if (!call) call = cstr_find(text, "@import(");
         if (call) {
             const char *quote = call + 8;
             while (*quote == ' ' || *quote == '\t') quote++;
             if (*quote == '\'' || *quote == '"') {
                 char close_char = *quote++;
-                const char *end = strchr(quote, close_char);
+                const char *end = cstr_find_char(quote, close_char);
                 if (end && end > quote) {
                     add_path_basename_hash(quote, (usize)(end - quote), hashes, count);
                 }
@@ -285,9 +272,9 @@ static int ext_eq(const char *ext, const char *lit)
 static int classify_lang(const char *name)
 {
     /* 0 = plain text, 1 = C/H (statements + C comments), 2 = C-like comments, 3 = # comments */
-    const char *dot = strrchr(name, '.');
+    const char *dot = cstr_find_last_char(name, '.');
     if (!dot) {
-        if (!strcmp(name, "Makefile") || !strcmp(name, "makefile") || !strcmp(name, "GNUmakefile"))
+        if (!cstr_cmp(name, "Makefile") || !cstr_cmp(name, "makefile") || !cstr_cmp(name, "GNUmakefile"))
             return 3;
         return 0;
     }
@@ -312,11 +299,11 @@ static int is_ident_char(unsigned char c)
 
 static int is_stmt_keyword(const char *w, int n)
 {
-    if (n == 2) return !memcmp(w, "if", 2) || !memcmp(w, "do", 2);
-    if (n == 3) return !memcmp(w, "for", 3);
-    if (n == 4) return !memcmp(w, "case", 4);
-    if (n == 5) return !memcmp(w, "while", 5);
-    if (n == 6) return !memcmp(w, "switch", 6);
+    if (n == 2) return MemoryMatch(w, "if", 2) || MemoryMatch(w, "do", 2);
+    if (n == 3) return MemoryMatch(w, "for", 3);
+    if (n == 4) return MemoryMatch(w, "case", 4);
+    if (n == 5) return MemoryMatch(w, "while", 5);
+    if (n == 6) return MemoryMatch(w, "switch", 6);
     return 0;
 }
 
@@ -382,25 +369,43 @@ static void metric_cache_store(u64 dev, u64 ino,
         .statements = statements,
     };
     if (import_hashes && import_count > 0) {
-        memcpy(destination->import_hashes, import_hashes, import_count * sizeof(u64));
+        MemoryCopy(destination->import_hashes, import_hashes, import_count * sizeof(u64));
     }
 }
 
 /* Reentrant single linear pass over an open file descriptor (bounded at 1 MiB)
  * computing binary flag, lines, non-blank/non-comment code lines, C statements,
  * and normalized import/include target hashes. */
-static void measure_file_fd(int fd, const char *name,
-                            unsigned char *out_binary, unsigned *out_lines,
-                            unsigned *out_code_lines, unsigned *out_statements,
-                            unsigned char *out_import_count,
-                            u64 out_import_hashes[PROJECT_FILE_IMPORTS_MAX])
+static void measure_file_path(const char *full_path, const char *name, u64 file_size,
+                              unsigned char *out_binary, unsigned *out_lines,
+                              unsigned *out_code_lines, unsigned *out_statements,
+                              unsigned char *out_import_count,
+                              u64 out_import_hashes[PROJECT_FILE_IMPORTS_MAX])
 {
     *out_binary = 0;
     *out_lines = 0;
     *out_code_lines = 0;
     *out_statements = 0;
     *out_import_count = 0;
-    if (fd < 0) return;
+    if (!full_path || !full_path[0]) return;
+
+    enum { SCAN_CAP = 1024 * 1024 };
+    usize read_cap = file_size > 0 && file_size < (u64)SCAN_CAP ? (usize)file_size : (usize)SCAN_CAP;
+    if (read_cap == 0) return;
+    u8 *file_buf = (u8 *)os_mem_alloc(read_cap);
+    if (!file_buf) return;
+    usize file_len = 0;
+    if (!os_file_read_prefix(full_path, file_buf, read_cap, &file_len, NULL) || file_len == 0) {
+        os_mem_free(file_buf);
+        return;
+    }
+
+    usize probe_len = file_len < 4096 ? file_len : 4096;
+    if (mem_find_byte(file_buf, 0, probe_len)) {
+        *out_binary = 1;
+        os_mem_free(file_buf);
+        return;
+    }
 
     int lang = classify_lang(name);
     int c_comments = (lang == 1 || lang == 2);
@@ -416,32 +421,11 @@ static void measure_file_fd(int fd, const char *name,
     int word_len = 0;
     char line_buffer[256];
     int line_buffer_length = 0;
-    usize scanned = 0;
-    int ended_with_nl = 1;
-    unsigned char buf[8192];
-    enum { SCAN_CAP = 1024 * 1024 };
-
-    while (scanned < SCAN_CAP) {
-        usize want = sizeof buf;
-        if (scanned + want > SCAN_CAP) want = SCAN_CAP - scanned;
-        isize n = read(fd, buf, want);
-        if (n < 0 && errno == EINTR) continue;
-        if (n <= 0) break;
-
-        if (scanned < 4096) {
-            usize check = (usize)n;
-            if (scanned + check > 4096) check = 4096 - scanned;
-            if (memchr(buf, 0, check)) {
-                *out_binary = 1;
-                lines = code_lines = statements = 0;
-                *out_import_count = 0;
-                scanned = 0;
-                break;
-            }
-        }
-        scanned += (usize)n;
-        ended_with_nl = (buf[n - 1] == '\n');
-
+    usize scanned = file_len;
+    int ended_with_nl = (file_buf[file_len - 1] == '\n');
+    const unsigned char *buf = file_buf;
+    isize n = (isize)file_len;
+    {
         for (isize i = 0; i < n; ++i) {
             unsigned char c = buf[i];
             if (c == '\n') {
@@ -456,7 +440,7 @@ static void measure_file_fd(int fd, const char *name,
                 if (count_stmts && word_len > 0) {
                     if (is_stmt_keyword(word, word_len)) {
                         statements++;
-                        if (word_len == 3 && !memcmp(word, "for", 3)) for_pending = 1;
+                        if (word_len == 3 && MemoryMatch(word, "for", 3)) for_pending = 1;
                     }
                     word_len = 0;
                 }
@@ -519,7 +503,7 @@ static void measure_file_fd(int fd, const char *name,
                 if (count_stmts && !in_preproc && word_len > 0) {
                     if (is_stmt_keyword(word, word_len)) {
                         statements++;
-                        if (word_len == 3 && !memcmp(word, "for", 3)) for_pending = 1;
+                        if (word_len == 3 && MemoryMatch(word, "for", 3)) for_pending = 1;
                     }
                     word_len = 0;
                 }
@@ -549,7 +533,7 @@ static void measure_file_fd(int fd, const char *name,
                 if (count_stmts && !in_preproc && word_len > 0) {
                     if (is_stmt_keyword(word, word_len)) {
                         statements++;
-                        if (word_len == 3 && !memcmp(word, "for", 3)) for_pending = 1;
+                        if (word_len == 3 && MemoryMatch(word, "for", 3)) for_pending = 1;
                     }
                     word_len = 0;
                 }
@@ -563,7 +547,7 @@ static void measure_file_fd(int fd, const char *name,
                 if (count_stmts && !in_preproc && word_len > 0) {
                     if (is_stmt_keyword(word, word_len)) {
                         statements++;
-                        if (word_len == 3 && !memcmp(word, "for", 3)) for_pending = 1;
+                        if (word_len == 3 && MemoryMatch(word, "for", 3)) for_pending = 1;
                     }
                     word_len = 0;
                 }
@@ -581,7 +565,7 @@ static void measure_file_fd(int fd, const char *name,
                     if (word_len > 0) {
                         if (is_stmt_keyword(word, word_len)) {
                             statements++;
-                            if (word_len == 3 && !memcmp(word, "for", 3)) for_pending = 1;
+                            if (word_len == 3 && MemoryMatch(word, "for", 3)) for_pending = 1;
                         }
                         word_len = 0;
                     }
@@ -604,7 +588,7 @@ static void measure_file_fd(int fd, const char *name,
             prev_backslash = (c == '\\');
         }
     }
-    close(fd);
+    os_mem_free(file_buf);
 
     if (!*out_binary && scanned > 0 && !ended_with_nl) {
         if (line_buffer_length > 0 && *out_import_count < PROJECT_FILE_IMPORTS_MAX) {
@@ -650,16 +634,9 @@ typedef struct {
     usize path_pool_capacity;
 } MetricBatch;
 
-static pthread_mutex_t metric_mutex = PTHREAD_MUTEX_INITIALIZER;
-static pthread_cond_t metric_request_condition = PTHREAD_COND_INITIALIZER;
-static pthread_cond_t metric_done_condition = PTHREAD_COND_INITIALIZER;
-static pthread_t metric_coordinator_thread;
+static OsMutex *metric_mutex = NULL;
+static OsAsyncWorker *metric_worker = NULL;
 static LanePool *metric_lane_pool = NULL;
-static int metric_worker_started = 0;
-static int metric_worker_stopping = 0;
-static int metric_worker_busy = 0;
-static u64 metric_requested_generation = 0;
-static u64 metric_completed_generation = 0;
 static u64 applied_metric_generation = 0;
 static MetricBatch *queued_metric_batch = NULL;
 static MetricBatch *completed_metric_batch = NULL;
@@ -667,20 +644,20 @@ static MetricBatch *completed_metric_batch = NULL;
 static void metric_batch_free(MetricBatch *batch)
 {
     if (!batch) return;
-    free(batch->items);
-    free(batch->path_pool);
-    free(batch);
+    os_mem_free(batch->items);
+    os_mem_free(batch->path_pool);
+    os_mem_free(batch);
 }
 
 static MetricBatch *metric_batch_create(const char *root, u64 generation)
 {
-    MetricBatch *batch = (MetricBatch *)calloc(1, sizeof(*batch));
+    MetricBatch *batch = (MetricBatch *)os_mem_calloc(1, sizeof(*batch));
     if (!batch) return NULL;
     batch->generation = generation;
-    snprintf(batch->root, sizeof batch->root, "%s", root ? root : "");
-    batch->items = (MetricWorkItem *)malloc(sizeof(MetricWorkItem) * PROJECT_TREE_MAX);
+    s8_copy_z(s8_from_cstr(root ? root : ""), batch->root, sizeof batch->root);
+    batch->items = (MetricWorkItem *)os_mem_alloc(sizeof(MetricWorkItem) * PROJECT_TREE_MAX);
     batch->path_pool_capacity = 256 * 1024;
-    batch->path_pool = (char *)malloc(batch->path_pool_capacity);
+    batch->path_pool = (char *)os_mem_alloc(batch->path_pool_capacity);
     if (!batch->items || !batch->path_pool) {
         metric_batch_free(batch);
         return NULL;
@@ -690,7 +667,7 @@ static MetricBatch *metric_batch_create(const char *root, u64 generation)
 
 static int metric_batch_add(MetricBatch *batch, int node_index,
                             const char *directory_path, usize directory_path_length,
-                            const char *name, usize name_length, const struct stat *entry_stat)
+                            const char *name, usize name_length, const OsStat *entry_stat)
 {
     if (!batch || batch->count >= PROJECT_TREE_MAX) return 0;
     usize full_length = directory_path_length + 1 + name_length;
@@ -699,26 +676,26 @@ static int metric_batch_add(MetricBatch *batch, int node_index,
         usize new_capacity = batch->path_pool_capacity * 2;
         while (new_capacity < needed) new_capacity *= 2;
         if (new_capacity > 8 * 1024 * 1024) return 0;
-        char *grown = (char *)realloc(batch->path_pool, new_capacity);
+        char *grown = (char *)os_mem_realloc(batch->path_pool, new_capacity);
         if (!grown) return 0;
         batch->path_pool = grown;
         batch->path_pool_capacity = new_capacity;
     }
     unsigned path_offset = (unsigned)batch->path_pool_used;
-    memcpy(batch->path_pool + path_offset, directory_path, directory_path_length);
+    MemoryCopy(batch->path_pool + path_offset, directory_path, directory_path_length);
     batch->path_pool[path_offset + directory_path_length] = '/';
-    memcpy(batch->path_pool + path_offset + directory_path_length + 1, name, name_length + 1);
+    MemoryCopy(batch->path_pool + path_offset + directory_path_length + 1, name, name_length + 1);
     batch->path_pool_used = needed;
 
     batch->items[batch->count++] = (MetricWorkItem){
         .node_index = node_index,
         .path_offset = path_offset,
         .name_offset = path_offset + (unsigned)(directory_path_length + 1),
-        .dev = (u64)entry_stat->st_dev,
-        .ino = (u64)entry_stat->st_ino,
-        .mtime_sec = (i64)entry_stat->st_mtim.tv_sec,
-        .mtime_nsec = (i64)entry_stat->st_mtim.tv_nsec,
-        .size = entry_stat->st_size > 0 ? (u64)entry_stat->st_size : 0,
+        .dev = entry_stat->dev,
+        .ino = entry_stat->ino,
+        .mtime_sec = entry_stat->mtime_sec,
+        .mtime_nsec = entry_stat->mtime_nsec,
+        .size = entry_stat->size,
     };
     return 1;
 }
@@ -732,172 +709,131 @@ static void metric_lane_task(void *user_data)
         MetricWorkItem *item = &batch->items[index];
         const char *full_path = batch->path_pool + item->path_offset;
         const char *file_name = batch->path_pool + item->name_offset;
-        int fd = open(full_path, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC);
-        if (fd >= 0) {
-            measure_file_fd(fd, file_name,
-                            &item->is_binary, &item->lines,
-                            &item->code_lines, &item->statements,
-                            &item->import_count, item->import_hashes);
-        }
+        measure_file_path(full_path, file_name, item->size,
+                          &item->is_binary, &item->lines,
+                          &item->code_lines, &item->statements,
+                          &item->import_count, item->import_hashes);
     }
     fastc_prof_end();
     lane_sync();
 }
 
-static void *metric_coordinator_main(void *argument)
+static void metric_worker_job(const void *raw_req, void *user_ctx)
 {
-    (void)argument;
-    fastc_prof_thread_name("MetricScan0");
-    pthread_mutex_lock(&metric_mutex);
-    for (;;) {
-        while (!metric_worker_stopping && !queued_metric_batch) {
-            pthread_cond_wait(&metric_request_condition, &metric_mutex);
-        }
-        if (metric_worker_stopping) break;
-        MetricBatch *batch = queued_metric_batch;
-        queued_metric_batch = NULL;
-        metric_worker_busy = 1;
-        pthread_mutex_unlock(&metric_mutex);
+    (void)raw_req;
+    (void)user_ctx;
+    os_mutex_lock(metric_mutex);
+    MetricBatch *batch = queued_metric_batch;
+    queued_metric_batch = NULL;
+    os_mutex_unlock(metric_mutex);
+    if (!batch) return;
 
-        fastc_prof_begin("metric_spmd_batch");
-        lane_pool_run(metric_lane_pool, metric_lane_task, batch);
-        fastc_prof_end();
+    fastc_prof_begin("metric_spmd_batch");
+    lane_pool_run(metric_lane_pool, metric_lane_task, batch);
+    fastc_prof_end();
 
-        pthread_mutex_lock(&metric_mutex);
-        metric_batch_free(completed_metric_batch);
-        completed_metric_batch = batch;
-        metric_completed_generation = batch->generation;
-        if (!queued_metric_batch) {
-            metric_worker_busy = 0;
-            pthread_cond_broadcast(&metric_done_condition);
-        }
-    }
-    metric_worker_busy = 0;
-    pthread_cond_broadcast(&metric_done_condition);
-    pthread_mutex_unlock(&metric_mutex);
-    fastc_prof_flush();
-    return NULL;
+    os_mutex_lock(metric_mutex);
+    metric_batch_free(completed_metric_batch);
+    completed_metric_batch = batch;
+    os_mutex_unlock(metric_mutex);
 }
 
 static void metric_worker_shutdown(void)
 {
-    pthread_mutex_lock(&metric_mutex);
-    if (!metric_worker_started) {
+    if (metric_worker) {
+        os_worker_destroy(metric_worker);
+        metric_worker = NULL;
+    }
+    if (metric_mutex) {
+        os_mutex_lock(metric_mutex);
         metric_batch_free(queued_metric_batch);
         metric_batch_free(completed_metric_batch);
         queued_metric_batch = NULL;
         completed_metric_batch = NULL;
-        pthread_mutex_unlock(&metric_mutex);
-        return;
+        os_mutex_unlock(metric_mutex);
+        os_mutex_destroy(metric_mutex);
+        metric_mutex = NULL;
     }
-    metric_worker_stopping = 1;
-    pthread_cond_broadcast(&metric_request_condition);
-    pthread_mutex_unlock(&metric_mutex);
-
-    pthread_join(metric_coordinator_thread, NULL);
-
-    pthread_mutex_lock(&metric_mutex);
-    metric_worker_started = 0;
-    metric_batch_free(queued_metric_batch);
-    metric_batch_free(completed_metric_batch);
-    queued_metric_batch = NULL;
-    completed_metric_batch = NULL;
     lane_pool_destroy(metric_lane_pool);
     metric_lane_pool = NULL;
-    pthread_mutex_unlock(&metric_mutex);
 }
 
 static void metric_worker_dispatch(MetricBatch *batch)
 {
-    pthread_mutex_lock(&metric_mutex);
-    if (!metric_worker_started) {
-        metric_worker_stopping = 0;
-        metric_lane_pool = lane_pool_create(0);
-        if (pthread_create(&metric_coordinator_thread, NULL, metric_coordinator_main, NULL) == 0) {
-            metric_worker_started = 1;
-            atexit(metric_worker_shutdown);
-        }
+    if (!metric_mutex) metric_mutex = os_mutex_create();
+    if (!metric_lane_pool) metric_lane_pool = lane_pool_create(0);
+    if (!metric_worker) {
+        metric_worker = os_worker_create("MetricScan0", 0, metric_worker_job, NULL);
+        if (metric_worker) os_atexit(metric_worker_shutdown);
     }
-    if (!metric_worker_started) {
-        pthread_mutex_unlock(&metric_mutex);
+    if (!metric_worker) {
         metric_lane_task(batch);
-        pthread_mutex_lock(&metric_mutex);
+        os_mutex_lock(metric_mutex);
         metric_batch_free(completed_metric_batch);
         completed_metric_batch = batch;
-        metric_completed_generation = batch->generation;
-        metric_worker_busy = 0;
-        pthread_mutex_unlock(&metric_mutex);
+        os_mutex_unlock(metric_mutex);
         return;
     }
+    os_mutex_lock(metric_mutex);
     metric_batch_free(queued_metric_batch);
     queued_metric_batch = batch;
-    metric_requested_generation = batch->generation;
-    metric_worker_busy = 1;
-    pthread_cond_signal(&metric_request_condition);
-    pthread_mutex_unlock(&metric_mutex);
+    os_mutex_unlock(metric_mutex);
+    os_worker_submit(metric_worker, NULL);
 }
 
 static int metric_worker_has_update(void)
 {
-    pthread_mutex_lock(&metric_mutex);
+    if (!metric_mutex) return 0;
+    os_mutex_lock(metric_mutex);
     int ready = (completed_metric_batch != NULL &&
                  completed_metric_batch->generation != applied_metric_generation);
-    pthread_mutex_unlock(&metric_mutex);
+    os_mutex_unlock(metric_mutex);
     return ready;
 }
 
 static int metric_worker_is_scanning(void)
 {
-    pthread_mutex_lock(&metric_mutex);
-    int scanning = metric_worker_busy || queued_metric_batch != NULL;
-    pthread_mutex_unlock(&metric_mutex);
-    return scanning;
+    if (!metric_mutex) return 0;
+    os_mutex_lock(metric_mutex);
+    int has_queued = queued_metric_batch != NULL;
+    os_mutex_unlock(metric_mutex);
+    return has_queued || (os_worker_busy(metric_worker) ? 1 : 0);
 }
 
 static int metric_worker_sync(int timeout_milliseconds)
 {
-    pthread_mutex_lock(&metric_mutex);
-    if (!metric_worker_started) {
-        pthread_mutex_unlock(&metric_mutex);
-        return 1;
-    }
-    struct timespec wait_until;
-    clock_gettime(CLOCK_REALTIME, &wait_until);
-    i64 add_ns = (i64)timeout_milliseconds * 1000000LL;
-    wait_until.tv_sec += add_ns / 1000000000LL;
-    wait_until.tv_nsec += add_ns % 1000000000LL;
-    if (wait_until.tv_nsec >= 1000000000LL) {
-        wait_until.tv_sec += 1;
-        wait_until.tv_nsec -= 1000000000LL;
-    }
-    while (!metric_worker_stopping &&
-           (metric_worker_busy || queued_metric_batch != NULL ||
-            metric_completed_generation < metric_requested_generation)) {
-        if (pthread_cond_timedwait(&metric_done_condition, &metric_mutex, &wait_until) == ETIMEDOUT)
-            break;
-    }
-    int finished = (!metric_worker_busy && queued_metric_batch == NULL);
-    pthread_mutex_unlock(&metric_mutex);
-    return finished;
+    if (!metric_worker) return 1;
+    return os_worker_wait_timeout(metric_worker, (u32)(timeout_milliseconds > 0 ? timeout_milliseconds : 1)) ? 1 : 0;
 }
 
 typedef struct {
     char name[256];
     int is_dir;
-    struct stat st;
+    OsStat st;
 } ScanChild;
 
-static int compare_scan_children(const void *a, const void *b)
+static int scan_child_less(const ScanChild *l, const ScanChild *r)
 {
-    const ScanChild *l = (const ScanChild *)a;
-    const ScanChild *r = (const ScanChild *)b;
-    if (l->is_dir != r->is_dir) return r->is_dir - l->is_dir;
-    return strcmp(l->name, r->name);
+    if (l->is_dir != r->is_dir) return l->is_dir > r->is_dir;
+    return cstr_cmp(l->name, r->name) < 0;
+}
+
+static void sort_scan_children(ScanChild *arr, int count)
+{
+    for (int i = 1; i < count; ++i) {
+        ScanChild key = arr[i];
+        int j = i - 1;
+        while (j >= 0 && scan_child_less(&key, &arr[j])) {
+            arr[j + 1] = arr[j];
+            j--;
+        }
+        arr[j + 1] = key;
+    }
 }
 
 static unsigned sat_add_u32(unsigned a, unsigned b)
 {
-    return (UINT_MAX - a < b) ? UINT_MAX : a + b;
+    return (0xffffffffu - a < b) ? 0xffffffffu : a + b;
 }
 
 static unsigned short sat_add_u16(unsigned short a, unsigned short b)
@@ -1010,7 +946,7 @@ static void compute_tree_coupling(ProjectView *view)
     }
 
     if (++coupling_table_generation == 0) {
-        memset(coupling_table, 0, sizeof coupling_table);
+        MemoryZero(coupling_table, sizeof coupling_table);
         coupling_table_generation = 1;
     }
     int chain_used = 0;
@@ -1067,7 +1003,7 @@ static void load_persisted_metrics(const char *root)
 {
     if (!root || !*root) return;
     fastc_prof_begin("project_load_metrics_cache");
-    ProjectMetricRecord *records = (ProjectMetricRecord *)malloc(sizeof(ProjectMetricRecord) * PROJECT_TREE_MAX);
+    ProjectMetricRecord *records = (ProjectMetricRecord *)os_mem_alloc(sizeof(ProjectMetricRecord) * PROJECT_TREE_MAX);
     if (!records) {
         fastc_prof_end();
         return;
@@ -1079,7 +1015,7 @@ static void load_persisted_metrics(const char *root)
                            record->size, record->is_binary, record->lines, record->code_lines,
                            record->statements, record->import_count, record->import_hashes);
     }
-    free(records);
+    os_mem_free(records);
     fastc_prof_end();
 }
 
@@ -1087,7 +1023,7 @@ static void save_persisted_metrics(const char *root, const ProjectView *view)
 {
     if (!root || !*root || !view || view->tree_count <= 1) return;
     fastc_prof_begin("project_save_metrics_cache");
-    ProjectMetricRecord *records = (ProjectMetricRecord *)malloc(sizeof(ProjectMetricRecord) * (usize)view->tree_count);
+    ProjectMetricRecord *records = (ProjectMetricRecord *)os_mem_alloc(sizeof(ProjectMetricRecord) * (usize)view->tree_count);
     if (!records) {
         fastc_prof_end();
         return;
@@ -1112,14 +1048,14 @@ static void save_persisted_metrics(const char *root, const ProjectView *view)
         record->code_lines = cached->code_lines;
         record->statements = cached->statements;
         if (cached->import_count > 0) {
-            memcpy(record->import_hashes, cached->import_hashes,
+            MemoryCopy(record->import_hashes, cached->import_hashes,
                    cached->import_count * sizeof(u64));
         }
     }
     if (count > 0) {
         project_store_save_metrics(root, records, count);
     }
-    free(records);
+    os_mem_free(records);
     fastc_prof_end();
 }
 
@@ -1152,16 +1088,18 @@ static u64 next_tree_scan_generation = 0;
 
 static int apply_completed_metrics(ProjectView *view)
 {
-    pthread_mutex_lock(&metric_mutex);
+    if (!metric_mutex) return 0;
+    os_mutex_lock(metric_mutex);
     MetricBatch *batch = completed_metric_batch;
     if (!batch || batch->generation == applied_metric_generation) {
-        pthread_mutex_unlock(&metric_mutex);
+        os_mutex_unlock(metric_mutex);
         return 0;
     }
     completed_metric_batch = NULL;
     applied_metric_generation = batch->generation;
-    int still_scanning = metric_worker_busy || queued_metric_batch != NULL;
-    pthread_mutex_unlock(&metric_mutex);
+    int has_queued = queued_metric_batch != NULL;
+    os_mutex_unlock(metric_mutex);
+    int still_scanning = has_queued || (os_worker_busy(metric_worker) ? 1 : 0);
 
     fastc_prof_begin("project_apply_metrics");
     for (int index = 0; index < batch->count; ++index) {
@@ -1172,7 +1110,7 @@ static int apply_completed_metrics(ProjectView *view)
     }
 
     int applied_to_view = 0;
-    if (view && !strcmp(view->root, batch->root)) {
+    if (view && !cstr_cmp(view->root, batch->root)) {
         for (int index = 0; index < batch->count; ++index) {
             const MetricWorkItem *item = &batch->items[index];
             if (item->node_index > 0 && item->node_index < view->tree_count &&
@@ -1202,9 +1140,9 @@ static int apply_completed_metrics(ProjectView *view)
 static void scan_tree(int allow_async_dispatch)
 {
     fastc_prof_begin("project_scan_tree");
-    memset(next.tree, 0, sizeof next.tree);
-    memset(next.tree_names, 0, sizeof next.tree_names);
-    memset(tree_node_keys, 0, sizeof tree_node_keys);
+    MemoryZero(next.tree, sizeof next.tree);
+    MemoryZero(next.tree_names, sizeof next.tree_names);
+    MemoryZero(tree_node_keys, sizeof tree_node_keys);
     next.tree_count = 0;
     next.tree_truncated = 0;
     next.tree_scanning = 0;
@@ -1230,12 +1168,12 @@ static void scan_tree(int allow_async_dispatch)
     int queue_head = 0;
     int queue_tail = 0;
     unsigned path_pool_used = 0;
-    usize root_length = strlen(next.root);
+    usize root_length = (usize)cstr_len(next.root);
     if (root_length + 1 > SCAN_PATH_POOL_MAX) {
         fastc_prof_end();
         return;
     }
-    memcpy(scan_directory_paths, next.root, root_length + 1);
+    MemoryCopy(scan_directory_paths, next.root, root_length + 1);
     path_pool_used = (unsigned)(root_length + 1);
     scan_directory_queue[queue_tail++] = (DirectoryQueueEntry){
         .node_index = 0,
@@ -1252,38 +1190,39 @@ static void scan_tree(int allow_async_dispatch)
             continue;
         }
 
-        DIR *directory = opendir(directory_path);
+        OsDir *directory = os_dir_open(directory_path);
         if (!directory) continue;
-        int directory_fd = dirfd(directory);
         int child_count = 0;
+        char entry_name[256];
+        char child_full[OS_PATH_MAX];
 
-        for (;;) {
-            struct dirent *entry = readdir(directory);
-            if (!entry) break;
-            const char *name = entry->d_name;
-            if (!strcmp(name, ".") || !strcmp(name, "..") || strlen(name) >= 256) continue;
-            struct stat entry_stat;
-            if (fstatat(directory_fd, name, &entry_stat, AT_SYMLINK_NOFOLLOW)) continue;
-            int is_directory = S_ISDIR(entry_stat.st_mode) != 0;
-            int is_regular = S_ISREG(entry_stat.st_mode) != 0;
+        while (os_dir_next(directory, entry_name, sizeof(entry_name), NULL)) {
+            if (cstr_eq(entry_name, ".") || cstr_eq(entry_name, "..")) continue;
+            if (cstr_fmt(child_full, sizeof(child_full), "%s/%s", directory_path, entry_name) >= sizeof(child_full))
+                continue;
+            OsStat entry_stat;
+            if (!os_lstat(child_full, &entry_stat)) continue;
+            int is_directory = entry_stat.is_dir != 0;
+            int is_regular = entry_stat.is_file != 0;
             if (!is_directory && !is_regular) continue;
-            if (is_directory && name[0] == '.') continue;
+            if (is_directory && entry_name[0] == '.') continue;
             if (child_count == SCAN_CHILDREN_MAX) {
                 next.tree_truncated = 1;
                 break;
             }
-            strcpy(scan_children[child_count].name, name);
+            s8_copy_z(s8_from_cstr(entry_name), scan_children[child_count].name, sizeof(scan_children[child_count].name));
             scan_children[child_count].is_dir = is_directory;
             scan_children[child_count].st = entry_stat;
             child_count++;
         }
+        os_dir_close(directory);
 
-        qsort(scan_children, (usize)child_count, sizeof scan_children[0], compare_scan_children);
+        sort_scan_children(scan_children, child_count);
 
         int previous_sibling = -1;
-        usize directory_path_length = strlen(directory_path);
+        usize directory_path_length = (usize)cstr_len(directory_path);
         for (int index = 0; index < child_count; ++index) {
-            usize name_length = strlen(scan_children[index].name);
+            usize name_length = (usize)cstr_len(scan_children[index].name);
             if (next.tree_count >= PROJECT_TREE_MAX ||
                 next.tree_names_used + name_length + 1 > PROJECT_TREE_NAMES_MAX) {
                 next.tree_truncated = 1;
@@ -1291,7 +1230,7 @@ static void scan_tree(int allow_async_dispatch)
             }
             int node_index = next.tree_count++;
             unsigned name_offset = next.tree_names_used;
-            memcpy(next.tree_names + name_offset, scan_children[index].name, name_length + 1);
+            MemoryCopy(next.tree_names + name_offset, scan_children[index].name, name_length + 1);
             next.tree_names_used += (unsigned)(name_length + 1);
 
             ProjectTreeNode *node = &next.tree[node_index];
@@ -1311,10 +1250,10 @@ static void scan_tree(int allow_async_dispatch)
                 if (queue_tail < PROJECT_TREE_MAX &&
                     path_pool_used + child_path_length + 1 <= SCAN_PATH_POOL_MAX) {
                     unsigned child_path_offset = path_pool_used;
-                    memcpy(scan_directory_paths + child_path_offset, directory_path, directory_path_length);
+                    MemoryCopy(scan_directory_paths + child_path_offset, directory_path, directory_path_length);
                     scan_directory_paths[child_path_offset + directory_path_length] = '/';
-                    memcpy(scan_directory_paths + child_path_offset + directory_path_length + 1,
-                           scan_children[index].name, name_length + 1);
+                    MemoryCopy(scan_directory_paths + child_path_offset + directory_path_length + 1,
+                               scan_children[index].name, name_length + 1);
                     path_pool_used += (unsigned)(child_path_length + 1);
                     scan_directory_queue[queue_tail++] = (DirectoryQueueEntry){
                         .node_index = node_index,
@@ -1325,20 +1264,20 @@ static void scan_tree(int allow_async_dispatch)
                     next.tree_truncated = 1;
                 }
             } else {
-                const struct stat *file_stat = &scan_children[index].st;
-                u64 file_size = file_stat->st_size > 0 ? (u64)file_stat->st_size : 0;
-                node->bytes = file_size > UINT_MAX ? UINT_MAX : (unsigned)file_size;
+                const OsStat *file_stat = &scan_children[index].st;
+                u64 file_size = file_stat->size;
+                node->bytes = file_size > 0xffffffffULL ? 0xffffffffu : (unsigned)file_size;
                 tree_node_keys[node_index] = (TreeNodeMetricKey){
-                    .dev = (u64)file_stat->st_dev,
-                    .ino = (u64)file_stat->st_ino,
-                    .mtime_sec = (i64)file_stat->st_mtim.tv_sec,
-                    .mtime_nsec = (i64)file_stat->st_mtim.tv_nsec,
+                    .dev = file_stat->dev,
+                    .ino = file_stat->ino,
+                    .mtime_sec = file_stat->mtime_sec,
+                    .mtime_nsec = file_stat->mtime_nsec,
                     .size = file_size,
                     .valid = 1,
                 };
-                if (!metric_cache_lookup((u64)file_stat->st_dev, (u64)file_stat->st_ino,
-                                         (i64)file_stat->st_mtim.tv_sec,
-                                         (i64)file_stat->st_mtim.tv_nsec, file_size,
+                if (!metric_cache_lookup(file_stat->dev, file_stat->ino,
+                                         file_stat->mtime_sec,
+                                         file_stat->mtime_nsec, file_size,
                                          &node->is_binary, &node->lines,
                                          &node->code_lines, &node->statements)) {
                     if (!pending_batch) pending_batch = metric_batch_create(next.root, scan_generation);
@@ -1350,7 +1289,6 @@ static void scan_tree(int allow_async_dispatch)
                 }
             }
         }
-        closedir(directory);
     }
 
     int measured_inline = 0;
@@ -1360,13 +1298,10 @@ static void scan_tree(int allow_async_dispatch)
                 MetricWorkItem *item = &pending_batch->items[index];
                 const char *full_path = pending_batch->path_pool + item->path_offset;
                 const char *file_name = pending_batch->path_pool + item->name_offset;
-                int fd = open(full_path, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC);
-                if (fd >= 0) {
-                    measure_file_fd(fd, file_name,
-                                    &item->is_binary, &item->lines,
-                                    &item->code_lines, &item->statements,
-                                    &item->import_count, item->import_hashes);
-                }
+                measure_file_path(full_path, file_name, item->size,
+                                  &item->is_binary, &item->lines,
+                                  &item->code_lines, &item->statements,
+                                  &item->import_count, item->import_hashes);
                 metric_cache_store(item->dev, item->ino, item->mtime_sec, item->mtime_nsec, item->size,
                                    item->is_binary, item->lines, item->code_lines, item->statements,
                                    item->import_count, item->import_hashes);
@@ -1422,7 +1357,7 @@ static void hue_rule_set(const char *raw_key, float hue_deg, float chroma)
     if (chroma > 0.30f) chroma = 0.30f;
 
     for (int i = 0; i < next.hue_rule_count; ++i) {
-        if (!strcmp(next.hue_rules[i].ext, key)) {
+        if (!cstr_cmp(next.hue_rules[i].ext, key)) {
             next.hue_rules[i].hue_deg = hue_deg;
             next.hue_rules[i].chroma = chroma;
             return;
@@ -1430,7 +1365,7 @@ static void hue_rule_set(const char *raw_key, float hue_deg, float chroma)
     }
     if (next.hue_rule_count >= PROJECT_HUE_RULES_MAX) return;
     ProjectHueRule *r = &next.hue_rules[next.hue_rule_count++];
-    memcpy(r->ext, key, len + 1);
+    MemoryCopy(r->ext, key, len + 1);
     r->hue_deg = hue_deg;
     r->chroma = chroma;
 }
@@ -1439,53 +1374,38 @@ static void hue_rule_set(const char *raw_key, float hue_deg, float chroma)
 static void load_hue_config_file(const char *path)
 {
     if (!path || !*path) return;
-    int fd = open(path, O_RDONLY | O_NONBLOCK | O_NOFOLLOW);
-    if (fd < 0) return;
-    struct stat st;
     char buf[8192];
     usize total = 0;
-    int ok = !fstat(fd, &st) && S_ISREG(st.st_mode);
-    while (ok && total + 1 < sizeof buf) {
-        isize n = read(fd, buf + total, sizeof buf - 1 - total);
-        if (n < 0 && errno == EINTR) continue;
-        if (n <= 0) break;
-        total += (usize)n;
-    }
-    close(fd);
-    if (!ok || total == 0) return;
+    if (!os_file_read_prefix(path, buf, sizeof(buf) - 1, &total, NULL) || total == 0) return;
     buf[total] = '\0';
 
-    const char *p = buf;
-    while (*p) {
-        const char *line_end = strchr(p, '\n');
-        usize llen = line_end ? (usize)(line_end - p) : strlen(p);
-        char line[256];
-        usize copy = llen < sizeof line - 1 ? llen : sizeof line - 1;
-        memcpy(line, p, copy);
-        line[copy] = '\0';
-        p = line_end ? line_end + 1 : p + llen;
-
-        char *hash = strchr(line, '#');
-        if (hash) *hash = '\0';
-        char *eq = strchr(line, '=');
-        if (!eq) continue;
-        *eq = '\0';
-        char *k = line;
-        while (*k == ' ' || *k == '\t' || *k == '\r') k++;
-        usize klen = strlen(k);
-        while (klen > 0 && (k[klen - 1] == ' ' || k[klen - 1] == '\t' || k[klen - 1] == '\r'))
-            k[--klen] = '\0';
-        if (!klen) continue;
-
-        float deg = 0.0f, chroma = 0.0f;
-        int parsed = sscanf(eq + 1, " %f %f", &deg, &chroma);
-        if (parsed >= 1) hue_rule_set(k, deg, parsed >= 2 ? chroma : 0.0f);
+    s8 rest = s8_from_parts(buf, (isize)total);
+    while (rest.len > 0) {
+        s8_cut_result line_cut = s8_cut(rest, '\n');
+        s8 line = line_cut.head;
+        rest = line_cut.tail;
+        s8_cut_result no_cmt = s8_cut(line, '#');
+        s8_cut_result kv = s8_cut(no_cmt.head, '=');
+        if (!kv.ok) continue;
+        s8 k = s8_trim(kv.head);
+        if (k.len <= 0) continue;
+        char kbuf[64];
+        s8_copy_z(k, kbuf, sizeof(kbuf));
+        s8 v = s8_trim(kv.tail);
+        s8_cut_result sp = s8_cut(v, ' ');
+        if (!sp.ok) sp = s8_cut(v, '\t');
+        f64 deg = 0.0, chroma = 0.0;
+        if (s8_parse_f64(s8_trim(sp.head), &deg)) {
+            s8 tail = s8_trim(sp.tail);
+            b32 has_c = tail.len > 0 && s8_parse_f64(tail, &chroma);
+            hue_rule_set(kbuf, (float)deg, has_c ? (float)chroma : 0.0f);
+        }
     }
 }
 
 static void load_hue_rules(void)
 {
-    memset(next.hue_rules, 0, sizeof next.hue_rules);
+    MemoryZero(next.hue_rules, sizeof next.hue_rules);
     next.hue_rule_count = 0;
 
     /* Built-in Oklch hue defaults (degrees). Overridable via config files. */
@@ -1511,17 +1431,11 @@ static void load_hue_rules(void)
     hue_rule_set(".ts",       232.0f, 0.110f);
 
     /* User global config: legacy colors.conf, then managerc.ini + project .managerc.ini. */
-    char cfg_path[2048];
-    const char *xdg = getenv("XDG_CONFIG_HOME");
-    if (xdg && *xdg == '/') {
-        if (snprintf(cfg_path, sizeof cfg_path, "%s/managerc/colors.conf", xdg) < (int)sizeof cfg_path)
+    char cfg_dir[OS_PATH_MAX];
+    char cfg_path[OS_PATH_MAX];
+    if (os_config_dir(cfg_dir, sizeof(cfg_dir))) {
+        if (cstr_fmt(cfg_path, sizeof cfg_path, "%s/managerc/colors.conf", cfg_dir) < sizeof cfg_path)
             load_hue_config_file(cfg_path);
-    } else {
-        const char *home = getenv("HOME");
-        if (home && *home == '/') {
-            if (snprintf(cfg_path, sizeof cfg_path, "%s/.config/managerc/colors.conf", home) < (int)sizeof cfg_path)
-                load_hue_config_file(cfg_path);
-        }
     }
 
     config_ini_load_all(next.root, &next.options,
@@ -1531,14 +1445,14 @@ static void load_hue_rules(void)
 
     /* Project-local legacy override: <project_root>/.managerc_colors */
     if (*next.root) {
-        if (snprintf(cfg_path, sizeof cfg_path, "%s/.managerc_colors", next.root) < (int)sizeof cfg_path)
+        if (cstr_fmt(cfg_path, sizeof cfg_path, "%s/.managerc_colors", next.root) < sizeof cfg_path)
             load_hue_config_file(cfg_path);
     }
 }
 
 static int fail(const char *message)
 {
-    snprintf(current.status, sizeof current.status, "%s", message);
+    cstr_fmt(current.status, sizeof current.status, "%s", message);
     ++current.revision;
     return 0;
 }
@@ -1558,7 +1472,7 @@ static void publish(void)
                        next.git_untracked_files != current.git_untracked_files ||
                        next.git_conflict_files != current.git_conflict_files ||
                        next.git_author_count != current.git_author_count ||
-                       strcmp(next.git_branch, current.git_branch) != 0);
+                       cstr_cmp(next.git_branch, current.git_branch) != 0);
     int tree_changed = (current.tree_revision == 0 ||
                         git_changed ||
                         next.tree_count != current.tree_count ||
@@ -1568,19 +1482,19 @@ static void publish(void)
                         next.hue_rule_count != current.hue_rule_count ||
                         next.max_fan_in != current.max_fan_in ||
                         next.max_fan_out != current.max_fan_out ||
-                        (next.tree_count > 0 && memcmp(next.tree, current.tree, (usize)next.tree_count * sizeof(ProjectTreeNode)) != 0) ||
-                        (next.tree_names_used > 0 && memcmp(next.tree_names, current.tree_names, next.tree_names_used) != 0) ||
-                        (next.hue_rule_count > 0 && memcmp(next.hue_rules, current.hue_rules, (usize)next.hue_rule_count * sizeof(ProjectHueRule)) != 0));
+                        (next.tree_count > 0 && !MemoryMatch(next.tree, current.tree, (usize)next.tree_count * sizeof(ProjectTreeNode))) ||
+                        (next.tree_names_used > 0 && !MemoryMatch(next.tree_names, current.tree_names, next.tree_names_used)) ||
+                        (next.hue_rule_count > 0 && !MemoryMatch(next.hue_rules, current.hue_rules, (usize)next.hue_rule_count * sizeof(ProjectHueRule))));
     int source_changed = (current.source_revision == 0 ||
                           next.length != current.length ||
-                          strcmp(next.selected, current.selected) != 0 ||
-                          (next.length > 0 && memcmp(next.source, current.source, next.length) != 0));
+                          cstr_cmp(next.selected, current.selected) != 0 ||
+                          (next.length > 0 && !MemoryMatch(next.source, current.source, next.length)));
     int diff_changed = (current.diff_revision == 0 ||
                         next.diff_scanning != current.diff_scanning ||
                         next.diff_truncated != current.diff_truncated ||
                         next.diff_length != current.diff_length ||
-                        strcmp(next.diff_target, current.diff_target) != 0 ||
-                        (next.diff_length > 0 && memcmp(next.diff_text, current.diff_text, next.diff_length) != 0));
+                        cstr_cmp(next.diff_target, current.diff_target) != 0 ||
+                        (next.diff_length > 0 && !MemoryMatch(next.diff_text, current.diff_text, next.diff_length)));
     int decision_changed = (current.decision_revision == 0 ||
                             next.decision_scanning != current.decision_scanning ||
                             next.decision_scope != current.decision_scope ||
@@ -1591,27 +1505,25 @@ static void publish(void)
                             next.decision_explain_count != current.decision_explain_count ||
                             next.decision_locked_count != current.decision_locked_count ||
                             next.decision_accepted_count != current.decision_accepted_count ||
-                            strcmp(next.decision_checkpoint, current.decision_checkpoint) != 0 ||
-                            strcmp(next.decision_head, current.decision_head) != 0 ||
+                            cstr_cmp(next.decision_checkpoint, current.decision_checkpoint) != 0 ||
+                            cstr_cmp(next.decision_head, current.decision_head) != 0 ||
                             next.decision_raw_diff_len != current.decision_raw_diff_len ||
                             next.decision_raw_log_len != current.decision_raw_log_len ||
                             next.decision_raw_notes_len != current.decision_raw_notes_len ||
                             next.decision_raw_truncated != current.decision_raw_truncated ||
                             (next.decision_count > 0 &&
-                             memcmp(next.decisions, current.decisions,
-                                    (usize)next.decision_count * sizeof(ProjectDecision)) != 0));
+                             !MemoryMatch(next.decisions, current.decisions, (usize)next.decision_count * sizeof(ProjectDecision))));
     int options_changed = (current.options_revision == 0 ||
-                           memcmp(&next.options, &current.options, sizeof(next.options)) != 0 ||
-                           strcmp(next.options_path, current.options_path) != 0 ||
-                           strcmp(next.options_diag, current.options_diag) != 0);
+                           !MemoryMatch(&next.options, &current.options, sizeof(next.options)) ||
+                           cstr_cmp(next.options_path, current.options_path) != 0 ||
+                           cstr_cmp(next.options_diag, current.options_diag) != 0);
     int history_changed = (current.history_revision == 0 ||
                            next.history_available != current.history_available ||
                            next.history_scanning != current.history_scanning ||
                            next.history_total_commits != current.history_total_commits ||
                            next.history_count != current.history_count ||
                            next.history_series_count != current.history_series_count ||
-                           (next.history_count > 0 && memcmp(next.history_points, current.history_points,
-                                                             (usize)next.history_count * sizeof(ProjectHistoryPoint)) != 0));
+                           (next.history_count > 0 && !MemoryMatch(next.history_points, current.history_points, (usize)next.history_count * sizeof(ProjectHistoryPoint))));
     next.revision = current.revision + 1;
     next.tree_revision = tree_changed ? (current.tree_revision + 1) : current.tree_revision;
     next.source_revision = source_changed ? (current.source_revision + 1) : current.source_revision;
@@ -1627,96 +1539,86 @@ static void publish(void)
 /* Resolve again on refresh: a path component may have become a symlink. */
 static int resolve(const char *relative, char path[2048], char normalized[1024])
 {
-    if (!*next.root || *relative == '/' || strlen(relative) >= 1024) return 0;
-    snprintf(path, 2048, "%s/%s", next.root, relative);
-    char *full = realpath(path, NULL);
-    if (!full) return 0;
-    usize n = strlen(next.root);
-    int ok = !strncmp(full, next.root, n) &&
+    if (!*next.root || *relative == '/' || cstr_len(relative) >= 1024) return 0;
+    cstr_fmt(path, 2048, "%s/%s", next.root, relative);
+    char full[OS_PATH_MAX];
+    if (!os_path_realpath(path, full, sizeof(full))) return 0;
+    usize n = (usize)cstr_len(next.root);
+    int ok = cstr_starts_with(full, next.root) &&
              (n == 1 || !full[n] || full[n] == '/');
     if (ok) {
         const char *suffix = full + n;
         if (*suffix == '/') ++suffix;
-        ok = strlen(suffix) < 1024;
+        ok = cstr_len(suffix) < 1024 && cstr_len(full) < 2048;
         if (ok) {
-            strcpy(path, full);
-            memset(normalized, 0, 1024);
-            strcpy(normalized, suffix);
+            s8_copy_z(s8_from_cstr(full), path, 2048);
+            MemoryZero(normalized, 1024);
+            s8_copy_z(s8_from_cstr(suffix), normalized, 1024);
         }
     }
-    free(full);
     return ok;
 }
 
-static int compare_entries(const void *a, const void *b)
+static void sort_entries(void)
 {
-    const __typeof__(next.entries[0]) *left = a, *right = b;
-    if (left->directory != right->directory)
-        return right->directory - left->directory;
-    return strcmp(left->name, right->name);
+    for (int i = 1; i < next.entry_count; ++i) {
+        __typeof__(next.entries[0]) key = next.entries[i];
+        int j = i - 1;
+        while (j >= 0 &&
+               (key.directory != next.entries[j].directory
+                    ? key.directory > next.entries[j].directory
+                    : cstr_cmp(key.name, next.entries[j].name) < 0)) {
+            next.entries[j + 1] = next.entries[j];
+            j--;
+        }
+        next.entries[j + 1] = key;
+    }
 }
 
 static int browse(const char *relative)
 {
     char path[2048], directory[1024];
     if (!resolve(relative, path, directory)) return 0;
-    DIR *dir = opendir(path);
+    OsDir *dir = os_dir_open(path);
     if (!dir) return 0;
-    memcpy(next.directory, directory, sizeof directory);
-    memset(next.entries, 0, sizeof next.entries);
+    MemoryCopy(next.directory, directory, sizeof directory);
+    MemoryZero(next.entries, sizeof next.entries);
     next.entry_count = 0;
-    for (;;) {
-        errno = 0;
-        struct dirent *entry = readdir(dir);
-        if (!entry) break;
-        const char *name = entry->d_name;
-        if (!strcmp(name, ".") || !strcmp(name, "..") || strlen(name) >= 256) continue;
-        struct stat st;
-        if (fstatat(dirfd(dir), name, &st, AT_SYMLINK_NOFOLLOW) ||
-            (!S_ISREG(st.st_mode) && !S_ISDIR(st.st_mode))) continue;
+    char name[256];
+    char entry_full[OS_PATH_MAX];
+    while (os_dir_next(dir, name, sizeof(name), NULL)) {
+        if (cstr_eq(name, ".") || cstr_eq(name, "..")) continue;
+        if (cstr_fmt(entry_full, sizeof(entry_full), "%s/%s", path, name) >= sizeof(entry_full)) continue;
+        OsStat st;
+        if (!os_lstat(entry_full, &st) || (!st.is_file && !st.is_dir)) continue;
         if (next.entry_count == 512) {
-            strcpy(next.status, "Directory limited to 512 entries");
-            errno = 0;
+            s8_copy_z(s8_lit("Directory limited to 512 entries"), next.status, sizeof(next.status));
             break;
         }
         int i = next.entry_count++;
-        strcpy(next.entries[i].name, name);
-        next.entries[i].directory = S_ISDIR(st.st_mode) != 0;
+        s8_copy_z(s8_from_cstr(name), next.entries[i].name, sizeof(next.entries[i].name));
+        next.entries[i].directory = st.is_dir ? 1 : 0;
     }
-    int ok = !errno;
-    closedir(dir);
-    qsort(next.entries, next.entry_count, sizeof next.entries[0], compare_entries);
-    return ok;
+    os_dir_close(dir);
+    sort_entries();
+    return 1;
 }
 
 static int read_source(const char *relative)
 {
     char path[2048], selected[1024];
     if (!resolve(relative, path, selected)) return 0;
-    int fd = open(path, O_RDONLY | O_NONBLOCK | O_NOFOLLOW);
-    if (fd < 0) return 0;
-    struct stat st;
-    int ok = !fstat(fd, &st) && S_ISREG(st.st_mode);
-    memset(next.source, 0, sizeof next.source);
+    MemoryZero(next.source, sizeof next.source);
     usize length = 0;
-    while (ok && length < sizeof next.source) {
-        isize n = read(fd, next.source + length, sizeof next.source - length);
-        if (n < 0 && errno == EINTR) continue;
-        if (n <= 0) {
-            ok = n == 0;
-            break;
-        }
-        length += n;
-    }
-    close(fd);
-    if (!ok || memchr(next.source, 0, length)) return 0;
-    if (length > PROJECT_SOURCE_MAX) {
-        length = PROJECT_SOURCE_MAX;
-        next.source[length] = 0;
-        strcpy(next.status, "Source truncated to 256 KiB");
+    b32 truncated = 0;
+    if (!os_file_read_prefix(path, next.source, PROJECT_SOURCE_MAX, &length, &truncated)) return 0;
+    if (mem_find_byte(next.source, 0, length)) return 0;
+    if (truncated) {
+        next.source[PROJECT_SOURCE_MAX] = 0;
+        s8_copy_z(s8_lit("Source truncated to 256 KiB"), next.status, sizeof(next.status));
     }
     next.length = length;
-    memcpy(next.selected, selected, sizeof selected);
+    MemoryCopy(next.selected, selected, sizeof selected);
     return 1;
 }
 
@@ -1724,22 +1626,20 @@ static void persist(void)
 {
     fastc_prof_begin("project_persist");
     if (!project_store_save(next.root, next.selected))
-        strcpy(next.status, "Could not save project state");
-    memset(next.recent, 0, sizeof next.recent);
+        s8_copy_z(s8_lit("Could not save project state"), next.status, sizeof(next.status));
+    MemoryZero(next.recent, sizeof next.recent);
     next.recent_count = project_store_recent(next.recent);
     fastc_prof_end();
 }
 
 static int open_project(const char *path, int initial)
 {
-    char *root = realpath(path, NULL);
-    if (!root || strlen(root) >= sizeof next.root) {
-        free(root);
+    char root[OS_PATH_MAX];
+    if (!os_path_realpath(path, root, sizeof(root)) || (usize)cstr_len(root) >= sizeof next.root) {
         return 0;
     }
-    memset(&next, 0, sizeof next);
-    strcpy(next.root, root);
-    free(root);
+    MemoryZero(&next, sizeof next);
+    s8_copy_z(s8_from_cstr(root), next.root, sizeof(next.root));
     if (!browse("")) return 0;
     load_persisted_metrics(next.root);
     scan_tree(1);
@@ -1748,7 +1648,7 @@ static int open_project(const char *path, int initial)
     next.prefs_revision = current.prefs_revision + 1;
     project_store_load_decisions(next.root, &decision_store);
     next.decision_scope = decision_store.scope;
-    snprintf(next.decision_checkpoint, sizeof next.decision_checkpoint, "%s",
+    cstr_fmt(next.decision_checkpoint, sizeof next.decision_checkpoint, "%s",
              decision_store.checkpoint);
     applied_git_sequence = 0;
     applied_diff_sequence = 0;
@@ -1761,10 +1661,10 @@ static int open_project(const char *path, int initial)
     next.decision_scanning = 1;
     char selected[1024] = "";
     int saved = project_store_load(next.root, selected);
-    if (!saved && initial) strcpy(selected, "apps/demo/app.c");
+    if (!saved && initial) s8_copy_z(s8_lit("apps/demo/app.c"), selected, sizeof selected);
     if (*selected && !read_source(selected)) {
-        memset(next.source, 0, sizeof next.source);
-        if (saved) strcpy(next.status, "Saved source unavailable");
+        MemoryZero(next.source, sizeof next.source);
+        if (saved) s8_copy_z(s8_lit("Saved source unavailable"), next.status, sizeof next.status);
     }
     if (last_git_stamp != 0) {
         git_service_request_diff(next.root, next.selected);
@@ -1780,13 +1680,13 @@ static void refresh(void)
 {
     fastc_prof_begin("project_refresh");
     next = current;
-    memset(next.status, 0, sizeof next.status);
+    MemoryZero(next.status, sizeof next.status);
     int error = 0;
     if (!browse(current.directory)) {
         next.entry_count = 0;
-        memset(next.entries, 0, sizeof next.entries);
+        MemoryZero(next.entries, sizeof next.entries);
         error = 1;
-        strcpy(next.status, "Directory unavailable");
+        s8_copy_z(s8_lit("Directory unavailable"), next.status, sizeof next.status);
     }
     int allow_async = !metric_worker_is_scanning();
     scan_tree(allow_async);
@@ -1798,15 +1698,15 @@ static void refresh(void)
     decision_service_apply(&next, &decision_store, &applied_decision_sequence);
     if (*current.selected && !read_source(current.selected)) {
         next.length = 0;
-        memset(next.source, 0, sizeof next.source);
+        MemoryZero(next.source, sizeof next.source);
         error = 1;
-        strcpy(next.status, "Selected source unavailable");
+        s8_copy_z(s8_lit("Selected source unavailable"), next.status, sizeof next.status);
     }
     u64 git_stamp = compute_git_stamp(next.root);
     int files_changed = (next.tree_count != current.tree_count ||
                          next.tree_names_used != current.tree_names_used ||
                          next.length != current.length ||
-                         (next.tree_count > 0 && memcmp(next.tree, current.tree, (usize)next.tree_count * sizeof(ProjectTreeNode)) != 0));
+                         (next.tree_count > 0 && !MemoryMatch(next.tree, current.tree, (usize)next.tree_count * sizeof(ProjectTreeNode))));
     int git_stamp_changed = (git_stamp != last_git_stamp);
     if (git_stamp_changed || (current.git_available && files_changed)) {
         last_git_stamp = git_stamp;
@@ -1824,23 +1724,21 @@ static void refresh(void)
     }
     /* Keep request diagnostics until the underlying view changes. */
     if (!error && !poll_error && !*next.status) {
-        memcpy(next.status, current.status, sizeof next.status);
-        if (!memcmp(&next, &current, sizeof next)) {
+        MemoryCopy(next.status, current.status, sizeof next.status);
+        if (!(!MemoryMatch(&next, &current, sizeof next))) {
             fastc_prof_end();
             return;
         }
-        memset(next.status, 0, sizeof next.status);
+        MemoryZero(next.status, sizeof next.status);
     }
     poll_error = error;
-    if (memcmp(&next, &current, sizeof next)) publish();
+    if ((!MemoryMatch(&next, &current, sizeof next))) publish();
     fastc_prof_end();
 }
 
 const ProjectView *project_current(void)
 {
-    struct timespec now;
-    clock_gettime(CLOCK_MONOTONIC, &now);
-    i64 ms = now.tv_sec * 1000LL + now.tv_nsec / 1000000;
+    i64 ms = os_now_ms();
     if (!current.revision) {
         char paths[8][1024];
         if ((project_store_recent(paths) <= 0 || !open_project(paths[0], 0)) &&
@@ -1865,7 +1763,7 @@ const ProjectView *project_current(void)
             decision_service_apply(&next, &decision_store, &applied_decision_sequence);
             project_store_save_redirects(next.root, next.decisions, next.decision_count);
         }
-        if (memcmp(&next, &current, sizeof next)) publish();
+        if ((!MemoryMatch(&next, &current, sizeof next))) publish();
         return &current;
     } else if (ms < deadline) return &current;
     else if (*current.root) refresh();
@@ -1878,40 +1776,38 @@ static void complete(const char *query)
 {
     next.open_result = 0;
     next.suggestion_count = 0;
-    memset(next.suggestions, 0, sizeof next.suggestions);
-    memset(next.query, 0, sizeof next.query);
-    if (snprintf(next.query, sizeof next.query, "%s", query) >= (int)sizeof next.query) return;
+    MemoryZero(next.suggestions, sizeof next.suggestions);
+    MemoryZero(next.query, sizeof next.query);
+    if (cstr_fmt(next.query, sizeof next.query, "%s", query) >= sizeof next.query) return;
 
-    const char *slash = strrchr(query, '/');
+    const char *slash = cstr_find_last_char(query, '/');
     const char *prefix = slash ? slash + 1 : query;
     int base = (int)(prefix - query);
-    int length = (int)strlen(prefix);
     char parent[256] = ".";
-    if (base) snprintf(parent, sizeof parent, "%.*s", base, query);
-    char *full = realpath(parent, NULL);
-    if (!full) return;
-    DIR *dir = opendir(full);
+    if (base) cstr_fmt(parent, sizeof parent, "%.*s", base, query);
+    char full[OS_PATH_MAX];
+    if (!os_path_realpath(parent, full, sizeof(full))) return;
+    OsDir *dir = os_dir_open(full);
     if (dir) {
-        struct dirent *entry;
-        while ((entry = readdir(dir))) {
-            const char *name = entry->d_name;
-            if (strncmp(name, prefix, length) || !strcmp(name, ".") || !strcmp(name, "..")) continue;
-            struct stat st;
-            if (fstatat(dirfd(dir), name, &st, 0) || !S_ISDIR(st.st_mode)) continue;
+        char name[256];
+        char probe[OS_PATH_MAX];
+        while (os_dir_next(dir, name, sizeof(name), NULL)) {
+            if (!cstr_starts_with(name, prefix) || cstr_eq(name, ".") || cstr_eq(name, "..")) continue;
+            if (cstr_fmt(probe, sizeof(probe), "%s%s%s", full, full[1] ? "/" : "", name) >= sizeof(probe)) continue;
+            OsStat st;
+            if (!os_stat(probe, &st) || !st.is_dir) continue;
             char path[1024];
-            int n = snprintf(path, sizeof path, "%s%s%s/", full, full[1] ? "/" : "", name);
-            if (n < 0 || n >= (int)sizeof path) continue;
+            if (cstr_fmt(path, sizeof path, "%s/", probe) >= sizeof path) continue;
             int i = 0;
-            while (i < next.suggestion_count && strcmp(next.suggestions[i], path) < 0) ++i;
+            while (i < next.suggestion_count && cstr_cmp(next.suggestions[i], path) < 0) ++i;
             if (i == 8) continue;
             if (next.suggestion_count < 8) ++next.suggestion_count;
             for (int j = next.suggestion_count - 1; j > i; --j)
-                strcpy(next.suggestions[j], next.suggestions[j - 1]);
-            strcpy(next.suggestions[i], path);
+                s8_copy_z(s8_from_cstr(next.suggestions[j - 1]), next.suggestions[j], sizeof(next.suggestions[j]));
+            s8_copy_z(s8_from_cstr(path), next.suggestions[i], sizeof(next.suggestions[i]));
         }
-        closedir(dir);
+        os_dir_close(dir);
     }
-    free(full);
 }
 
 static int parse_preferences_command(const char *arguments, ProjectPreferences *preferences)
@@ -1922,10 +1818,9 @@ static int parse_preferences_command(const char *arguments, ProjectPreferences *
     for (int index = 0; index < 4; ++index) {
         while (*cursor == ' ') cursor++;
         if (!*cursor) return 0;
-        char *end = NULL;
-        errno = 0;
-        i64 number = strtol(cursor, &end, 10);
-        if (errno || end == cursor || (*end != ' ' && *end != '\t' && *end != '\0')) return 0;
+        const char *end = NULL;
+        i64 number = cstr_parse_i64_prefix(cursor, &end);
+        if (end == cursor || (*end != ' ' && *end != '\t' && *end != '\0')) return 0;
         values[index] = (int)number;
         cursor = end;
     }
@@ -1938,15 +1833,15 @@ static int parse_preferences_command(const char *arguments, ProjectPreferences *
     while (*cursor == ' ') cursor++;
     while (*cursor == '\t') {
         cursor++;
-        const char *segment_end = strchr(cursor, '\t');
-        usize segment_length = segment_end ? (usize)(segment_end - cursor) : strlen(cursor);
+        const char *segment_end = cstr_find_char(cursor, '\t');
+        usize segment_length = segment_end ? (usize)(segment_end - cursor) : (usize)cstr_len(cursor);
         if (segment_length > 0 && segment_length < PROJECT_HIDDEN_PATH_MAX &&
             parsed.hidden_count < PROJECT_HIDDEN_MAX) {
             char candidate[PROJECT_HIDDEN_PATH_MAX];
-            memcpy(candidate, cursor, segment_length);
+            MemoryCopy(candidate, cursor, segment_length);
             candidate[segment_length] = '\0';
             if (candidate[0] != '/') {
-                memcpy(parsed.hidden_paths[parsed.hidden_count++], candidate, segment_length + 1);
+                MemoryCopy(parsed.hidden_paths[parsed.hidden_count++], candidate, segment_length + 1);
             }
         }
         if (!segment_end) break;
@@ -1959,23 +1854,23 @@ static int parse_preferences_command(const char *arguments, ProjectPreferences *
 
 static int parse_triage_action(const char *action_token, unsigned char *out_status)
 {
-    if (!strcmp(action_token, "accept")) {
+    if (!cstr_cmp(action_token, "accept")) {
         *out_status = PROJECT_DECISION_ACCEPTED;
         return 1;
     }
-    if (!strcmp(action_token, "lock")) {
+    if (!cstr_cmp(action_token, "lock")) {
         *out_status = PROJECT_DECISION_LOCKED;
         return 1;
     }
-    if (!strcmp(action_token, "reject")) {
+    if (!cstr_cmp(action_token, "reject")) {
         *out_status = PROJECT_DECISION_REJECTED;
         return 1;
     }
-    if (!strcmp(action_token, "explain")) {
+    if (!cstr_cmp(action_token, "explain")) {
         *out_status = PROJECT_DECISION_EXPLAIN;
         return 1;
     }
-    if (!strcmp(action_token, "reset")) {
+    if (!cstr_cmp(action_token, "reset")) {
         *out_status = PROJECT_DECISION_PENDING;
         return 1;
     }
@@ -2004,13 +1899,13 @@ static void apply_single_triage_entry(u64 fingerprint,
                 }
             }
         }
-        memset(&decision_store.entries[slot], 0, sizeof decision_store.entries[slot]);
+        MemoryZero(&decision_store.entries[slot], sizeof decision_store.entries[slot]);
         decision_store.entries[slot].fingerprint = (u64)fingerprint;
     }
 
     decision_store.entries[slot].status = new_status;
     if ((note && *note) || new_status == PROJECT_DECISION_PENDING) {
-        snprintf(decision_store.entries[slot].note, sizeof decision_store.entries[slot].note,
+        cstr_fmt(decision_store.entries[slot].note, sizeof decision_store.entries[slot].note,
                  "%s", new_status == PROJECT_DECISION_PENDING ? "" : note);
     }
 
@@ -2019,9 +1914,9 @@ static void apply_single_triage_entry(u64 fingerprint,
             if (next.decisions[index].fingerprint == fingerprint) {
                 ProjectDecision copy = next.decisions[index];
                 copy.status = PROJECT_DECISION_LOCKED;
-                snprintf(copy.note, sizeof copy.note, "%s", decision_store.entries[slot].note);
+                cstr_fmt(copy.note, sizeof copy.note, "%s", decision_store.entries[slot].note);
                 if (!project_store_append_contract(next.root, &copy)) {
-                    strcpy(next.status, "Could not write .managerc_contracts");
+                    s8_copy_z(s8_lit("Could not write .managerc_contracts"), next.status, sizeof next.status);
                 }
                 break;
             }
@@ -2033,7 +1928,7 @@ static void finish_decision_triage_update(void)
 {
     decision_store.loaded = 1;
     if (!project_store_save_decisions(next.root, &decision_store)) {
-        strcpy(next.status, "Could not save decision triage");
+        s8_copy_z(s8_lit("Could not save decision triage"), next.status, sizeof next.status);
     }
     decision_apply_triage_store(next.decisions, next.decision_count, &decision_store,
                                 &next.decision_pending_count,
@@ -2047,8 +1942,8 @@ static void finish_decision_triage_update(void)
 static int update_decision_triage(const char *arguments)
 {
     if (!arguments || !*arguments) return 0;
-    char *after_hash = NULL;
-    u64 fingerprint = strtoull(arguments, &after_hash, 16);
+    const char *after_hash = NULL;
+    u64 fingerprint = cstr_parse_u64_prefix(arguments, 16, &after_hash);
     if (!fingerprint || !after_hash || (*after_hash != ' ' && *after_hash != '\t')) return 0;
     const char *cursor = after_hash;
     while (*cursor == ' ' || *cursor == '\t') cursor++;
@@ -2085,16 +1980,16 @@ static int update_decision_triage_batch(const char *arguments)
     if (!parse_triage_action(action_token, &new_status)) return 0;
 
     while (*cursor == ' ') cursor++;
-    const char *note_tab = strchr(cursor, '\t');
+    const char *note_tab = cstr_find_char(cursor, '\t');
     const char *note = note_tab ? note_tab + 1 : "";
-    const char *list_end = note_tab ? note_tab : (cursor + strlen(cursor));
+    const char *list_end = note_tab ? note_tab : (cursor + (usize)cstr_len(cursor));
 
     int updated = 0;
     while (cursor < list_end && updated < PROJECT_DECISIONS_MAX) {
         while (cursor < list_end && (*cursor == ',' || *cursor == ' ')) cursor++;
         if (cursor >= list_end) break;
-        char *after = NULL;
-        u64 fingerprint = strtoull(cursor, &after, 16);
+        const char *after = NULL;
+        u64 fingerprint = cstr_parse_u64_prefix(cursor, 16, &after);
         if (!fingerprint || !after || after == cursor) break;
         apply_single_triage_entry(fingerprint, new_status, note);
         updated++;
@@ -2109,7 +2004,7 @@ int project_request(const char *command)
 {
     if (!current.revision) project_current();
     if (!command) return fail("Missing project request");
-    if (!strncmp(command, "open ", 5) || !strcmp(command, "open")) {
+    if (cstr_starts_with(command, "open ") || cstr_eq(command, "open")) {
         if (command[4] && open_project(command + 5, 0)) {
             current.open_result = 1;
             return 1;
@@ -2118,78 +2013,80 @@ int project_request(const char *command)
         return fail("Cannot open project directory");
     }
     next = current;
-    memset(next.status, 0, sizeof next.status);
-    if (!strncmp(command, "complete ", 9) || !strcmp(command, "complete")) {
+    MemoryZero(next.status, sizeof next.status);
+    if (cstr_starts_with(command, "complete ") || cstr_eq(command, "complete")) {
         complete(command[8] ? command + 9 : "");
-    } else if (!strncmp(command, "cd ", 3)) {
+    } else if (cstr_starts_with(command, "cd ")) {
         if (!browse(command + 3)) return fail("Cannot browse directory within project");
-    } else if (!strncmp(command, "select ", 7)) {
+    } else if (cstr_starts_with(command, "select ")) {
         if (!read_source(command + 7)) return fail("Cannot read text file within project");
         if (next.git_available) {
             git_service_request_diff(next.root, next.selected);
             next.diff_scanning = 1;
         }
         persist();
-    } else if (!strcmp(command, "diff") || !strncmp(command, "diff ", 5)) {
+    } else if (cstr_eq(command, "diff") || cstr_starts_with(command, "diff ")) {
         const char *raw_target = command[4] ? command + 5 : "";
         char path[2048], normalized[1024] = "";
         if (*raw_target && !resolve(raw_target, path, normalized))
             return fail("Cannot diff path outside project");
         git_service_request_diff(next.root, normalized);
-        snprintf(next.diff_target, sizeof next.diff_target, "%s", normalized);
+        cstr_fmt(next.diff_target, sizeof next.diff_target, "%s", normalized);
         next.diff_scanning = 1;
-    } else if (!strcmp(command, "diff-sync")) {
+    } else if (cstr_eq(command, "diff-sync")) {
         git_service_sync_diff(3000);
         git_service_apply_diff(&next, &applied_diff_sequence);
-    } else if (!strcmp(command, "history")) {
+    } else if (cstr_eq(command, "history")) {
         if (*next.root) {
             git_service_request_history(next.root);
             next.history_scanning = 1;
         }
-    } else if (!strcmp(command, "history-sync")) {
+    } else if (cstr_eq(command, "history-sync")) {
         if (*next.root && !next.history_available && !next.history_scanning) {
             git_service_request_history(next.root);
         }
         git_service_sync_history(5000);
         git_service_apply_history(&next, &applied_history_sequence);
-    } else if (!strncmp(command, "prefs ", 6)) {
+    } else if (cstr_starts_with(command, "prefs ")) {
         ProjectPreferences updated;
         if (!parse_preferences_command(command + 6, &updated))
             return fail("Invalid project preferences");
         next.prefs = updated;
         if (!project_store_save_preferences(next.root, &next.prefs))
-            strcpy(next.status, "Could not save project preferences");
-    } else if (!strncmp(command, "opt ", 4)) {
-        char sec[64] = "", key[64] = "", val[128] = "";
-        int consumed = 0;
-        if (sscanf(command + 4, "%63s %63s %n", sec, key, &consumed) < 2 || consumed <= 0)
+            s8_copy_z(s8_lit("Could not save project preferences"), next.status, sizeof next.status);
+    } else if (cstr_starts_with(command, "opt ")) {
+        s8 rest_opt = s8_trim(s8_from_cstr(command + 4));
+        s8_cut_result c1 = s8_cut(rest_opt, ' ');
+        s8_cut_result c2 = s8_cut(s8_trim(c1.tail), ' ');
+        if (!c1.ok || !c2.ok || c1.head.len <= 0 || c2.head.len <= 0)
             return fail("Invalid opt command (expected: opt <section> <key> <value>)");
-        const char *raw_val = command + 4 + consumed;
-        while (*raw_val == ' ' || *raw_val == '\t') raw_val++;
-        if (!*raw_val) return fail("Missing opt value");
-        snprintf(val, sizeof val, "%s", raw_val);
-        char ini_path[PATH_MAX];
+        s8 raw_val = s8_trim(c2.tail);
+        if (raw_val.len <= 0) return fail("Missing opt value");
+        char sec[64], key[64], val[128];
+        s8_copy_z(c1.head, sec, sizeof sec);
+        s8_copy_z(c2.head, key, sizeof key);
+        s8_copy_z(raw_val, val, sizeof val);
+        char ini_path[OS_PATH_MAX];
         if (!config_ini_user_path(ini_path, 1) || !config_ini_set_key(ini_path, sec, key, val))
             return fail("Could not write managerc.ini");
         load_hue_rules();
-    } else if (!strcmp(command, "opt-reset")) {
-        char ini_path[PATH_MAX];
+    } else if (cstr_eq(command, "opt-reset")) {
+        char ini_path[OS_PATH_MAX];
         if (!config_ini_user_path(ini_path, 1) || !config_ini_reset_file(ini_path))
             return fail("Could not reset managerc.ini");
         load_hue_rules();
-    } else if (!strcmp(command, "git-refresh")) {
+    } else if (cstr_eq(command, "git-refresh")) {
         git_service_request_refresh();
-    } else if (!strcmp(command, "git-sync")) {
+    } else if (cstr_eq(command, "git-sync")) {
         git_service_sync(3000);
         git_service_apply(&next, &applied_git_sequence);
-    } else if (!strcmp(command, "tree-sync")) {
+    } else if (cstr_eq(command, "tree-sync")) {
         metric_worker_sync(5000);
         apply_completed_metrics(&next);
-    } else if (!strncmp(command, "decision-scope ", 15)) {
-        char *end = NULL;
-        errno = 0;
-        i64 scope = strtol(command + 15, &end, 10);
-        if (errno || end == command + 15 || scope < 0 || scope >= PROJECT_DECISION_SCOPE_COUNT)
+    } else if (cstr_starts_with(command, "decision-scope ")) {
+        const char *end = NULL;
+        i64 scope = cstr_parse_i64_prefix(command + 15, &end);
+        if (end == command + 15 || scope < 0 || scope >= PROJECT_DECISION_SCOPE_COUNT)
             return fail("Invalid decision scope");
         decision_store.scope = (int)scope;
         decision_store.loaded = 1;
@@ -2197,36 +2094,35 @@ int project_request(const char *command)
         next.decision_scope = (int)scope;
         next.decision_scanning = 1;
         decision_service_request_refresh(decision_store.scope, decision_store.checkpoint);
-    } else if (!strncmp(command, "decision-preview ", 17)) {
-        char *end = NULL;
-        errno = 0;
-        i64 scope = strtol(command + 17, &end, 10);
-        if (errno || end == command + 17 || scope < 0 || scope >= PROJECT_DECISION_SCOPE_COUNT)
+    } else if (cstr_starts_with(command, "decision-preview ")) {
+        const char *end = NULL;
+        i64 scope = cstr_parse_i64_prefix(command + 17, &end);
+        if (end == command + 17 || scope < 0 || scope >= PROJECT_DECISION_SCOPE_COUNT)
             return fail("Invalid decision scope");
         next.decision_scope = (int)scope;
         next.decision_scanning = 1;
         decision_service_request_refresh((int)scope, decision_store.checkpoint);
-    } else if (!strcmp(command, "decision-refresh")) {
+    } else if (!cstr_cmp(command, "decision-refresh")) {
         next.decision_scanning = 1;
         decision_service_request_refresh(decision_store.scope, decision_store.checkpoint);
-    } else if (!strcmp(command, "decision-sync")) {
+    } else if (!cstr_cmp(command, "decision-sync")) {
         decision_service_sync(3500);
         decision_service_apply(&next, &decision_store, &applied_decision_sequence);
         project_store_save_redirects(next.root, next.decisions, next.decision_count);
-    } else if (!strcmp(command, "decision-checkpoint")) {
+    } else if (!cstr_cmp(command, "decision-checkpoint")) {
         if (!next.decision_head[0]) return fail("No Git HEAD for checkpoint");
-        snprintf(decision_store.checkpoint, sizeof decision_store.checkpoint, "%s", next.decision_head);
-        snprintf(next.decision_checkpoint, sizeof next.decision_checkpoint, "%s", next.decision_head);
+        cstr_fmt(decision_store.checkpoint, sizeof decision_store.checkpoint, "%s", next.decision_head);
+        cstr_fmt(next.decision_checkpoint, sizeof next.decision_checkpoint, "%s", next.decision_head);
         decision_store.loaded = 1;
         project_store_save_decisions(next.root, &decision_store);
         if (decision_store.scope == PROJECT_DECISION_SCOPE_CHECKPOINT) {
             next.decision_scanning = 1;
             decision_service_request_refresh(decision_store.scope, decision_store.checkpoint);
         }
-    } else if (!strncmp(command, "decision-triage ", 16)) {
+    } else if (cstr_starts_with(command, "decision-triage ")) {
         if (!update_decision_triage(command + 16))
             return fail("Invalid decision triage command");
-    } else if (!strncmp(command, "decision-triage-batch ", 22)) {
+    } else if (cstr_starts_with(command, "decision-triage-batch ")) {
         if (!update_decision_triage_batch(command + 22))
             return fail("Invalid decision batch triage command");
     } else return fail("Unknown project request");

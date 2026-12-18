@@ -75,7 +75,7 @@ typedef mu_SDFRect AppRect;
 AppRect *app_rect(App *, f32 x, f32 y, f32 w, f32 h, mu_Color color);
 /* Clipped text overlay in submission order with app_rect. Pass zero-area clip
  * to inherit the active screen/custom_draw clip. */
-void app_text(App *, f32 x, f32 y, mu_Rect clip, mu_Color color, u32 flags, const char *format, ...);
+void app_text(App *, f32 x, f32 y, mu_Rect clip, mu_Color color, u32 flags, const char *format, ...) FASTC_PRINTF(7, 8);
 
 UISize ui_px(f32 value);
 UISize ui_fill(void);
@@ -84,8 +84,8 @@ UISize ui_text_size(void);
 UISize ui_children_size(void);
 UIWidget *ui_column(App *, const char *key);
 UIWidget *ui_row(App *, const char *key);
-UIWidget *ui_button(App *, const char *key, const char *format, ...);
-UIWidget *ui_label(App *, const char *key, const char *format, ...);
+UIWidget *ui_button(App *, const char *key, const char *format, ...) FASTC_PRINTF(3, 4);
+UIWidget *ui_label(App *, const char *key, const char *format, ...) FASTC_PRINTF(3, 4);
 UIWidget *ui_checkbox(App *, const char *key, b32 *value, const char *label);
 UIWidget *ui_slider(App *, const char *key, f32 *value, f32 minimum, f32 maximum);
 UIWidget *ui_textbox(App *, const char *key, char *buffer, i32 capacity);
@@ -96,8 +96,8 @@ UIWidget *ui_dropdown(App *, const char *key, i32 *value, i32 *preview,
                       const char *const *options, i32 count);
 /* Optional one-shot divider drawn before option `before_index` in the next ui_dropdown. */
 void ui_dropdown_section(App *, i32 before_index, const char *title);
-void ui_tooltip(App *, UIWidget *, const char *format, ...);
-void ui_set_tooltip(App *, const char *format, ...);
+void ui_tooltip(App *, UIWidget *, const char *format, ...) FASTC_PRINTF(3, 4);
+void ui_set_tooltip(App *, const char *format, ...) FASTC_PRINTF(2, 3);
 /* Focus a current-frame textbox for subsequent input; NULL clears focus. */
 void ui_focus(App *, UIWidget *);
 UIWidget *ui_progress(App *, const char *key, f32 fraction);

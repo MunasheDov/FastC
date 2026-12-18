@@ -35,6 +35,7 @@ typedef struct OsMutex   OsMutex;
 typedef struct OsCond    OsCond;
 typedef struct OsBarrier OsBarrier;
 typedef struct OsThread  OsThread;
+typedef struct OsTlsKey  OsTlsKey;
 
 /* --- Virtual Memory & Heap (Linux: mmap/malloc | Win32: VirtualAlloc/HeapAlloc) --- */
 void *os_vm_reserve(usize size);
@@ -54,6 +55,7 @@ void  os_sleep_ms(u32 ms);
 i32   os_cpu_count(void);
 u64   os_pid(void);
 u64   os_tid(void);
+void  os_atexit(void (*fn)(void));
 
 /* --- Environment & Standard User Dirs (UTF-8) --- */
 b32   os_env_get(const char *name, char *out, usize cap);
@@ -78,6 +80,11 @@ b32    os_file_write_atomic(const char *path, const void *data, usize len);
 b32    os_file_remove(const char *path);
 b32    os_file_rename(const char *src_path, const char *dst_path);
 
+/* Low-level append handle (used by Spall profiler & emergency signal-safe flush). */
+i32    os_file_open_append(const char *path, b32 create_truncate);
+b32    os_file_write_handle(i32 handle, const void *data, usize len);
+void   os_file_close_handle(i32 handle);
+
 OsDir *os_dir_open(const char *path);
 b32    os_dir_next(OsDir *dir, char *name_out, usize name_cap, b32 *out_is_dir);
 void   os_dir_close(OsDir *dir);
@@ -101,6 +108,9 @@ void       os_barrier_wait(OsBarrier *b);
 typedef void (*OsThreadFn)(void *arg);
 OsThread  *os_thread_spawn(OsThreadFn fn, void *arg);
 void       os_thread_join(OsThread *t);
+
+OsTlsKey  *os_tls_create(void (*destructor)(void *));
+b32        os_tls_set(OsTlsKey *key, void *value);
 
 /* --- Compressed Coalescing Async Worker ---
  * Replaces repeated background thread + mutex + condvar + generation-coalescing loops.
