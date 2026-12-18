@@ -49,14 +49,14 @@ static struct {
 
     unsigned frames_captured;
     unsigned frames_dropped;
-    unsigned long long bytes_written;
+    u64 bytes_written;
 
     char encoder[32];
     char output_path[256];
     char last_error[160];
 
     RecorderSlot slots[REC_RING_SLOTS];
-    size_t slot_cap;
+    usize slot_cap;
     int write_index;
     int read_index;
     int queued_count;
@@ -81,7 +81,7 @@ static int find_executable_on_path(const char *name) {
     char candidate[512];
     while (*cursor) {
         const char *colon = strchr(cursor, ':');
-        size_t dir_len = colon ? (size_t)(colon - cursor) : strlen(cursor);
+        usize dir_len = colon ? (usize)(colon - cursor) : strlen(cursor);
         if (dir_len > 0 && dir_len + 1 + strlen(name) + 1 < sizeof(candidate)) {
             memcpy(candidate, cursor, dir_len);
             candidate[dir_len] = '/';
@@ -131,13 +131,13 @@ static void stamp_cursor_rgba(unsigned char *rgba, int w, int h, int cx, int cy)
     for (int gy = 0; gy < 16; ++gy) {
         int py = cy + gy;
         if (py < 0 || py >= h) continue;
-        unsigned char *row = rgba + (size_t)py * (size_t)w * 4u;
+        unsigned char *row = rgba + (usize)py * (usize)w * 4u;
         for (int gx = 0; gx < 16; ++gx) {
             char ch = glyph[gy][gx];
             if (ch == '.') continue;
             int px = cx + gx;
             if (px < 0 || px >= w) continue;
-            unsigned char *pix = row + (size_t)px * 4u;
+            unsigned char *pix = row + (usize)px * 4u;
             if (ch == 'W') {
                 pix[0] = 248; pix[1] = 250; pix[2] = 255; pix[3] = 255;
             } else {
@@ -148,27 +148,27 @@ static void stamp_cursor_rgba(unsigned char *rgba, int w, int h, int cx, int cy)
 }
 
 static void flip_rgba_vertical(unsigned char *rgba, int w, int h, unsigned char *row_scratch) {
-    size_t stride = (size_t)w * 4u;
+    usize stride = (usize)w * 4u;
     int half = h / 2;
     for (int y = 0; y < half; ++y) {
-        unsigned char *top = rgba + (size_t)y * stride;
-        unsigned char *bot = rgba + (size_t)(h - 1 - y) * stride;
+        unsigned char *top = rgba + (usize)y * stride;
+        unsigned char *bot = rgba + (usize)(h - 1 - y) * stride;
         memcpy(row_scratch, top, stride);
         memcpy(top, bot, stride);
         memcpy(bot, row_scratch, stride);
     }
 }
 
-static int write_all_pipe(int fd, const unsigned char *data, size_t size) {
-    size_t sent = 0;
+static int write_all_pipe(int fd, const unsigned char *data, usize size) {
+    usize sent = 0;
     while (sent < size) {
-        ssize_t n = write(fd, data + sent, size - sent);
+        isize n = write(fd, data + sent, size - sent);
         if (n < 0) {
             if (errno == EINTR) continue;
             return 0;
         }
         if (n == 0) return 0;
-        sent += (size_t)n;
+        sent += (usize)n;
     }
     return 1;
 }
@@ -176,7 +176,7 @@ static int write_all_pipe(int fd, const unsigned char *data, size_t size) {
 static void *recorder_worker_main(void *arg) {
     (void)arg;
     fastc_prof_thread_name("RecorderWorker");
-    size_t row_cap = (size_t)g_rec.width * 4u;
+    usize row_cap = (usize)g_rec.width * 4u;
     unsigned char *row_scratch = (unsigned char *)malloc(row_cap ? row_cap : 4u);
 
     for (;;) {
@@ -199,7 +199,7 @@ static void *recorder_worker_main(void *arg) {
             fastc_prof_begin("recorder_encode_frame");
             flip_rgba_vertical(slot.rgba, slot.width, slot.height, row_scratch);
             stamp_cursor_rgba(slot.rgba, slot.width, slot.height, slot.cursor_x, slot.cursor_y);
-            size_t frame_bytes = (size_t)slot.width * (size_t)slot.height * 4u;
+            usize frame_bytes = (usize)slot.width * (usize)slot.height * 4u;
             int reps = slot.repeat_count > 0 ? slot.repeat_count : 1;
             ok = 1;
             for (int r = 0; r < reps; ++r) {
@@ -324,7 +324,7 @@ int recorder_start(const char *path, int fps, int win_w, int win_h) {
         return 0;
     }
 
-    size_t frame_bytes = (size_t)cap_w * (size_t)cap_h * 4u;
+    usize frame_bytes = (usize)cap_w * (usize)cap_h * 4u;
     pthread_mutex_lock(&g_rec_mu);
     for (int i = 0; i < REC_RING_SLOTS; ++i) {
         free(g_rec.slots[i].rgba);
@@ -426,7 +426,7 @@ void recorder_stop(void) {
     struct stat st;
     if (saved_path[0] && stat(saved_path, &st) == 0) {
         pthread_mutex_lock(&g_rec_mu);
-        g_rec.bytes_written = (unsigned long long)st.st_size;
+        g_rec.bytes_written = (u64)st.st_size;
         pthread_mutex_unlock(&g_rec_mu);
     }
 }
@@ -463,7 +463,7 @@ void recorder_get_status(RecorderStatus *out_status) {
         double elapsed = rec_now_sec() - g_rec.start_sec;
         out_status->elapsed_ms = elapsed > 0.0 ? (unsigned)(elapsed * 1000.0) : 0u;
     } else if (g_rec.fps > 0 && g_rec.frames_captured > 0) {
-        out_status->elapsed_ms = (unsigned)((unsigned long long)g_rec.frames_captured * 1000ULL / (unsigned long long)g_rec.fps);
+        out_status->elapsed_ms = (unsigned)((u64)g_rec.frames_captured * 1000ULL / (u64)g_rec.fps);
     }
     out_status->bytes_written = g_rec.bytes_written;
     snprintf(out_status->encoder, sizeof(out_status->encoder), "%s", g_rec.encoder);
@@ -474,7 +474,7 @@ void recorder_get_status(RecorderStatus *out_status) {
     if (out_status->active && out_status->output_path[0]) {
         struct stat st;
         if (stat(out_status->output_path, &st) == 0) {
-            out_status->bytes_written = (unsigned long long)st.st_size;
+            out_status->bytes_written = (u64)st.st_size;
         }
     }
 }

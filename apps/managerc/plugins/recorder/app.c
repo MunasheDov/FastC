@@ -25,16 +25,16 @@ static void rec_style(UIWidget *w, int width, int height, int pad, mu_Color bg) 
     w->color = (mu_Color){230, 235, 242, 255};
 }
 
-static void rec_format_bytes(U64 bytes, char out[32]) {
+static void rec_format_bytes(u64 bytes, char out[32]) {
     StrBuf sb = sb_from_buf(out, 32);
     if (bytes >= 1024ULL * 1024ULL) {
-        U64 mb10 = (bytes * 10ULL) / (1024ULL * 1024ULL);
+        u64 mb10 = (bytes * 10ULL) / (1024ULL * 1024ULL);
         sb_u64(&sb, mb10 / 10ULL);
         sb_char(&sb, '.');
         sb_u64(&sb, mb10 % 10ULL);
         sb_cstr(&sb, " MB");
     } else if (bytes >= 1024ULL) {
-        U64 kb10 = (bytes * 10ULL) / 1024ULL;
+        u64 kb10 = (bytes * 10ULL) / 1024ULL;
         sb_u64(&sb, kb10 / 10ULL);
         sb_char(&sb, '.');
         sb_u64(&sb, kb10 % 10ULL);
@@ -54,7 +54,7 @@ void plugin_setup(AppState *state, const HostAPI *host) {
     state->preview_path = 0;
 }
 
-void plugin_draw_pane(AppState *state, App *app, S32 x, S32 y, S32 w, S32 h, S32 hovered, S32 locked) {
+void plugin_draw_pane(AppState *state, App *app, i32 x, i32 y, i32 w, i32 h, i32 hovered, i32 locked) {
     (void)x; (void)y; (void)w; (void)h; (void)hovered;
     if (!state || !app) return;
 
@@ -91,7 +91,7 @@ void plugin_draw_pane(AppState *state, App *app, S32 x, S32 y, S32 w, S32 h, S32
                                  : "Start recording the live OpenGL window to WebM";
     if (locked || !rec) toggle_btn->flags |= UI_DISABLED;
 
-    S32 live_fps = Clamp(0, state->fps_choice, 1);
+    i32 live_fps = Clamp(0, state->fps_choice, 1);
     UIWidget *fps_dd = ui_dropdown(app, "rec_fps", &state->fps_choice, &live_fps, REC_FPS_LABELS, 2);
     rec_style(fps_dd, 84, 26, 6, edge_bg);
     fps_dd->tooltip = "Target WebM frame rate";
@@ -113,7 +113,7 @@ void plugin_draw_pane(AppState *state, App *app, S32 x, S32 y, S32 w, S32 h, S32
     plbl->padding = 4;
     plbl->color = muted_fg;
 
-    S32 live_path = Clamp(0, state->path_choice, 3);
+    i32 live_path = Clamp(0, state->path_choice, 3);
     UIWidget *path_dd = ui_dropdown(app, "rec_path", &state->path_choice, &live_path, REC_PATH_LABELS, 4);
     rec_style(path_dd, 0, 24, 6, edge_bg);
     path_dd->tooltip = "Output WebM path (relative to workspace)";

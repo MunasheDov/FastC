@@ -1,5 +1,6 @@
 #ifndef HOST_RECORDER_H
 #define HOST_RECORDER_H
+#include "base.h"
 
 #include "recorder_view.h"
 

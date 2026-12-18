@@ -29,7 +29,7 @@ enum {
 };
 
 typedef struct {
-    uint64_t path_hash;
+    u64 path_hash;
     unsigned path_offset;
     unsigned short path_length;
     unsigned char occupied;
@@ -42,7 +42,7 @@ typedef struct {
 } GitPathEntry;
 
 typedef struct {
-    unsigned long long sequence;
+    u64 sequence;
     char root[1024];
     int available;
     char branch[64];
@@ -53,8 +53,8 @@ typedef struct {
     unsigned table_capacity;
     unsigned entry_count;
     char *path_pool;
-    size_t path_pool_used;
-    size_t path_pool_capacity;
+    usize path_pool_used;
+    usize path_pool_capacity;
 } GitSnapshot;
 
 static pthread_mutex_t git_mutex = PTHREAD_MUTEX_INITIALIZER;
@@ -66,14 +66,14 @@ static int git_worker_started = 0;
 static int git_worker_stopping = 0;
 
 static char requested_root[1024];
-static unsigned long long requested_generation = 0;
-static unsigned long long completed_generation = 0;
+static u64 requested_generation = 0;
+static u64 completed_generation = 0;
 static int git_scanning_active = 0;
 
 static GitSnapshot published_snapshot;
 
 typedef struct {
-    unsigned long long sequence;
+    u64 sequence;
     char root[1024];
     char target[1024];
     int truncated;
@@ -90,13 +90,13 @@ static int git_diff_stopping = 0;
 static int git_diff_scanning_active = 0;
 static char requested_diff_root[1024];
 static char requested_diff_target[1024];
-static unsigned long long requested_diff_generation = 0;
-static unsigned long long completed_diff_generation = 0;
+static u64 requested_diff_generation = 0;
+static u64 completed_diff_generation = 0;
 static GitDiffSnapshot published_diff;
 
-static uint64_t hash_bytes(const char *bytes, size_t length) {
-    uint64_t hash = 14695981039346656037ULL;
-    for (size_t index = 0; index < length; ++index) {
+static u64 hash_bytes(const char *bytes, usize length) {
+    u64 hash = 14695981039346656037ULL;
+    for (usize index = 0; index < length; ++index) {
         hash ^= (unsigned char)bytes[index];
         hash *= 1099511628211ULL;
     }
@@ -106,10 +106,10 @@ static uint64_t hash_bytes(const char *bytes, size_t length) {
     return hash;
 }
 
-static long long monotonic_milliseconds(void) {
+static i64 monotonic_milliseconds(void) {
     struct timespec now;
     clock_gettime(CLOCK_MONOTONIC, &now);
-    return (long long)now.tv_sec * 1000LL + now.tv_nsec / 1000000LL;
+    return (i64)now.tv_sec * 1000LL + now.tv_nsec / 1000000LL;
 }
 
 static void snapshot_free(GitSnapshot *snapshot) {
@@ -152,10 +152,10 @@ static int snapshot_grow_table(GitSnapshot *snapshot) {
     return 1;
 }
 
-static int snapshot_append_path(GitSnapshot *snapshot, const char *path, size_t length, unsigned *out_offset) {
-    size_t needed = snapshot->path_pool_used + length + 1;
+static int snapshot_append_path(GitSnapshot *snapshot, const char *path, usize length, unsigned *out_offset) {
+    usize needed = snapshot->path_pool_used + length + 1;
     if (needed > snapshot->path_pool_capacity) {
-        size_t new_capacity = snapshot->path_pool_capacity * 2;
+        usize new_capacity = snapshot->path_pool_capacity * 2;
         while (new_capacity < needed) new_capacity *= 2;
         if (new_capacity > 8 * 1024 * 1024) return 0;
         char *grown = (char *)realloc(snapshot->path_pool, new_capacity);
@@ -170,12 +170,12 @@ static int snapshot_append_path(GitSnapshot *snapshot, const char *path, size_t 
     return 1;
 }
 
-static GitPathEntry *snapshot_find_or_insert(GitSnapshot *snapshot, const char *path, size_t length) {
+static GitPathEntry *snapshot_find_or_insert(GitSnapshot *snapshot, const char *path, usize length) {
     if (!snapshot || !snapshot->entries || !path || length == 0 || length >= 1024) return NULL;
     if ((snapshot->entry_count + 1) * 2 >= snapshot->table_capacity) {
         if (!snapshot_grow_table(snapshot)) return NULL;
     }
-    uint64_t path_hash = hash_bytes(path, length);
+    u64 path_hash = hash_bytes(path, length);
     unsigned mask = snapshot->table_capacity - 1;
     unsigned slot = (unsigned)(path_hash & mask);
     for (unsigned probe = 0; probe < snapshot->table_capacity; ++probe) {
@@ -200,10 +200,10 @@ static GitPathEntry *snapshot_find_or_insert(GitSnapshot *snapshot, const char *
     return NULL;
 }
 
-static const GitPathEntry *snapshot_lookup(const GitSnapshot *snapshot, const char *path, size_t length) {
+static const GitPathEntry *snapshot_lookup(const GitSnapshot *snapshot, const char *path, usize length) {
     if (!snapshot || !snapshot->entries || snapshot->table_capacity == 0 || !path || length == 0)
         return NULL;
-    uint64_t path_hash = hash_bytes(path, length);
+    u64 path_hash = hash_bytes(path, length);
     unsigned mask = snapshot->table_capacity - 1;
     unsigned slot = (unsigned)(path_hash & mask);
     for (unsigned probe = 0; probe < snapshot->table_capacity; ++probe) {
@@ -219,7 +219,7 @@ static const GitPathEntry *snapshot_lookup(const GitSnapshot *snapshot, const ch
     return NULL;
 }
 
-static unsigned short snapshot_intern_author(GitSnapshot *snapshot, const char *name, size_t length) {
+static unsigned short snapshot_intern_author(GitSnapshot *snapshot, const char *name, usize length) {
     if (!name || length == 0) return 0;
     if (length >= sizeof(snapshot->authors[0])) length = sizeof(snapshot->authors[0]) - 1;
     for (int index = 0; index < snapshot->author_count; ++index) {
@@ -236,8 +236,8 @@ static unsigned short snapshot_intern_author(GitSnapshot *snapshot, const char *
 }
 
 static int run_git_command(const char *const arguments[],
-                           char **out_buffer, size_t *out_length,
-                           size_t max_bytes, int timeout_milliseconds) {
+                           char **out_buffer, usize *out_length,
+                           usize max_bytes, int timeout_milliseconds) {
     *out_buffer = NULL;
     *out_length = 0;
 
@@ -271,13 +271,13 @@ static int run_git_command(const char *const arguments[],
     int flags = fcntl(pipe_fds[0], F_GETFL, 0);
     if (flags >= 0) fcntl(pipe_fds[0], F_SETFL, flags | O_NONBLOCK);
 
-    size_t capacity = max_bytes < 4096 ? max_bytes : 4096;
+    usize capacity = max_bytes < 4096 ? max_bytes : 4096;
     if (capacity < 64) capacity = 64;
     char *buffer = (char *)malloc(capacity);
-    size_t used = 0;
+    usize used = 0;
     int timed_out = 0;
     int truncated = 0;
-    long long deadline = monotonic_milliseconds() + timeout_milliseconds;
+    i64 deadline = monotonic_milliseconds() + timeout_milliseconds;
 
     if (!buffer) {
         close(pipe_fds[0]);
@@ -287,7 +287,7 @@ static int run_git_command(const char *const arguments[],
     }
 
     for (;;) {
-        long long remaining = deadline - monotonic_milliseconds();
+        i64 remaining = deadline - monotonic_milliseconds();
         if (remaining <= 0) {
             timed_out = 1;
             break;
@@ -308,7 +308,7 @@ static int run_git_command(const char *const arguments[],
                     truncated = 1;
                     break;
                 }
-                size_t next_capacity = capacity * 2;
+                usize next_capacity = capacity * 2;
                 if (next_capacity > max_bytes) next_capacity = max_bytes;
                 char *grown = (char *)realloc(buffer, next_capacity);
                 if (!grown) {
@@ -318,10 +318,10 @@ static int run_git_command(const char *const arguments[],
                 buffer = grown;
                 capacity = next_capacity;
             }
-            size_t room = capacity - used - 1;
-            ssize_t count = read(pipe_fds[0], buffer + used, room);
+            usize room = capacity - used - 1;
+            isize count = read(pipe_fds[0], buffer + used, room);
             if (count > 0) {
-                used += (size_t)count;
+                used += (usize)count;
                 continue;
             }
             if (count == 0) goto read_done;
@@ -375,28 +375,28 @@ static unsigned char classify_porcelain_status(char index_code, char worktree_co
     return PROJECT_GIT_NONE;
 }
 
-static const char *strip_repo_prefix(const char *path, size_t *length,
-                                     const char *prefix, size_t prefix_length) {
+static const char *strip_repo_prefix(const char *path, usize *length,
+                                     const char *prefix, usize prefix_length) {
     if (prefix_length == 0) return path;
     if (*length <= prefix_length || memcmp(path, prefix, prefix_length) != 0) return NULL;
     *length -= prefix_length;
     return path + prefix_length;
 }
 
-static void parse_status_output(GitSnapshot *snapshot, const char *data, size_t length,
-                                const char *prefix, size_t prefix_length) {
-    size_t cursor = 0;
+static void parse_status_output(GitSnapshot *snapshot, const char *data, usize length,
+                                const char *prefix, usize prefix_length) {
+    usize cursor = 0;
     while (cursor < length) {
-        size_t record_start = cursor;
+        usize record_start = cursor;
         while (cursor < length && data[cursor] != '\0') cursor++;
-        size_t record_length = cursor - record_start;
+        usize record_length = cursor - record_start;
         if (cursor < length) cursor++;
         if (record_length < 4 || data[record_start + 2] != ' ') continue;
 
         char index_code = data[record_start];
         char worktree_code = data[record_start + 1];
         const char *raw_path = data + record_start + 3;
-        size_t raw_length = record_length - 3;
+        usize raw_length = record_length - 3;
 
         /* Rename and copy entries carry a second NUL-terminated source path. */
         if (index_code == 'R' || index_code == 'C' || worktree_code == 'R' || worktree_code == 'C') {
@@ -407,7 +407,7 @@ static void parse_status_output(GitSnapshot *snapshot, const char *data, size_t 
         unsigned char status = classify_porcelain_status(index_code, worktree_code);
         if (status == PROJECT_GIT_NONE) continue;
 
-        size_t rel_length = raw_length;
+        usize rel_length = raw_length;
         const char *rel_path = strip_repo_prefix(raw_path, &rel_length, prefix, prefix_length);
         if (!rel_path || rel_length == 0) continue;
 
@@ -418,16 +418,16 @@ static void parse_status_output(GitSnapshot *snapshot, const char *data, size_t 
     }
 }
 
-static void parse_log_output(GitSnapshot *snapshot, const char *data, size_t length,
-                             const char *prefix, size_t prefix_length) {
+static void parse_log_output(GitSnapshot *snapshot, const char *data, usize length,
+                             const char *prefix, usize prefix_length) {
     unsigned current_timestamp = 0;
     unsigned short current_author = 0;
-    size_t cursor = 0;
+    usize cursor = 0;
 
     while (cursor < length) {
-        size_t token_start = cursor;
+        usize token_start = cursor;
         while (cursor < length && data[cursor] != '\0') cursor++;
-        size_t token_length = cursor - token_start;
+        usize token_length = cursor - token_start;
         if (cursor < length) cursor++;
 
         while (token_length > 0 && (data[token_start] == '\n' || data[token_start] == '\r')) {
@@ -438,13 +438,13 @@ static void parse_log_output(GitSnapshot *snapshot, const char *data, size_t len
 
         if (data[token_start] == '\x1e') {
             const char *header = data + token_start + 1;
-            size_t header_length = token_length - 1;
+            usize header_length = token_length - 1;
             const char *tab = (const char *)memchr(header, '\t', header_length);
-            unsigned long parsed_time = strtoul(header, NULL, 10);
+            u64 parsed_time = strtoul(header, NULL, 10);
             current_timestamp = parsed_time > UINT_MAX ? UINT_MAX : (unsigned)parsed_time;
             if (tab) {
                 const char *author = tab + 1;
-                size_t author_length = (size_t)((header + header_length) - author);
+                usize author_length = (usize)((header + header_length) - author);
                 current_author = snapshot_intern_author(snapshot, author, author_length);
             } else {
                 current_author = 0;
@@ -452,7 +452,7 @@ static void parse_log_output(GitSnapshot *snapshot, const char *data, size_t len
             continue;
         }
 
-        size_t rel_length = token_length;
+        usize rel_length = token_length;
         const char *rel_path = strip_repo_prefix(data + token_start, &rel_length, prefix, prefix_length);
         if (!rel_path || rel_length == 0) continue;
 
@@ -466,38 +466,38 @@ static void parse_log_output(GitSnapshot *snapshot, const char *data, size_t len
     }
 }
 
-static void parse_numstat_output(GitSnapshot *snapshot, const char *output, size_t length,
-                                 const char *prefix, size_t prefix_length) {
-    size_t pos = 0;
+static void parse_numstat_output(GitSnapshot *snapshot, const char *output, usize length,
+                                 const char *prefix, usize prefix_length) {
+    usize pos = 0;
     while (pos < length) {
         const char *record = output + pos;
         const char *nul = (const char *)memchr(record, '\0', length - pos);
-        size_t rec_len = nul ? (size_t)(nul - record) : (length - pos);
-        pos = nul ? (size_t)(nul - output) + 1 : length;
+        usize rec_len = nul ? (usize)(nul - record) : (length - pos);
+        pos = nul ? (usize)(nul - output) + 1 : length;
         if (rec_len < 4) continue;
 
         const char *tab1 = (const char *)memchr(record, '\t', rec_len);
         if (!tab1) continue;
-        const char *tab2 = (const char *)memchr(tab1 + 1, '\t', rec_len - (size_t)(tab1 + 1 - record));
+        const char *tab2 = (const char *)memchr(tab1 + 1, '\t', rec_len - (usize)(tab1 + 1 - record));
         if (!tab2) continue;
 
-        unsigned long added = 0, deleted = 0;
+        u64 added = 0, deleted = 0;
         if (record[0] != '-') added = strtoul(record, NULL, 10);
         if (tab1[1] != '-') deleted = strtoul(tab1 + 1, NULL, 10);
 
         const char *path = tab2 + 1;
-        size_t path_len = rec_len - (size_t)(path - record);
+        usize path_len = rec_len - (usize)(path - record);
         /* Rename format under -z: "<add>\t<del>\t\0<old>\0<new>\0". */
         if (path_len == 0) {
             if (pos >= length) break;
             const char *old_nul = (const char *)memchr(output + pos, '\0', length - pos);
-            pos = old_nul ? (size_t)(old_nul - output) + 1 : length;
+            pos = old_nul ? (usize)(old_nul - output) + 1 : length;
             if (pos >= length) break;
             const char *new_path = output + pos;
             const char *new_nul = (const char *)memchr(new_path, '\0', length - pos);
             path = new_path;
-            path_len = new_nul ? (size_t)(new_nul - new_path) : (length - pos);
-            pos = new_nul ? (size_t)(new_nul - output) + 1 : length;
+            path_len = new_nul ? (usize)(new_nul - new_path) : (length - pos);
+            pos = new_nul ? (usize)(new_nul - output) + 1 : length;
         }
 
         if (prefix_length > 0) {
@@ -524,7 +524,7 @@ static void scan_git_repository(const char *root, GitSnapshot *snapshot) {
     snapshot->snapshot_time = wall_now > 0 ? (unsigned)wall_now : 0;
 
     char *output = NULL;
-    size_t output_length = 0;
+    usize output_length = 0;
     const char *rev_args[] = {
         "git", "--no-optional-locks", "-C", root,
         "rev-parse", "--show-toplevel", "--show-prefix", NULL
@@ -541,7 +541,7 @@ static void scan_git_repository(const char *root, GitSnapshot *snapshot) {
     if (first_newline) {
         char *prefix_start = first_newline + 1;
         char *second_newline = strchr(prefix_start, '\n');
-        size_t prefix_len = second_newline ? (size_t)(second_newline - prefix_start) : strlen(prefix_start);
+        usize prefix_len = second_newline ? (usize)(second_newline - prefix_start) : strlen(prefix_start);
         if (prefix_len < sizeof prefix) {
             memcpy(prefix, prefix_start, prefix_len);
             prefix[prefix_len] = '\0';
@@ -586,7 +586,7 @@ static void scan_git_repository(const char *root, GitSnapshot *snapshot) {
         output = NULL;
     }
 
-    size_t prefix_length = strlen(prefix);
+    usize prefix_length = strlen(prefix);
 
     fastc_prof_begin("git_status_cmd");
     const char *status_args[] = {
@@ -656,7 +656,7 @@ static void *git_worker_main(void *argument) {
         }
         if (git_worker_stopping) break;
 
-        unsigned long long target_generation = requested_generation;
+        u64 target_generation = requested_generation;
         char root_copy[1024];
         memcpy(root_copy, requested_root, sizeof root_copy);
         git_scanning_active = 1;
@@ -666,7 +666,7 @@ static void *git_worker_main(void *argument) {
         if (root_copy[0]) scan_git_repository(root_copy, &built);
 
         pthread_mutex_lock(&git_mutex);
-        unsigned long long next_sequence = published_snapshot.sequence + 1;
+        u64 next_sequence = published_snapshot.sequence + 1;
         if (!strcmp(root_copy, requested_root)) {
             snapshot_free(&published_snapshot);
             published_snapshot = built;
@@ -717,7 +717,7 @@ void git_service_request_refresh(void) {
     pthread_mutex_unlock(&git_mutex);
 }
 
-int git_service_has_update(unsigned long long applied_sequence) {
+int git_service_has_update(u64 applied_sequence) {
     pthread_mutex_lock(&git_mutex);
     int updated = (published_snapshot.sequence != applied_sequence &&
                    published_snapshot.root[0] != '\0' &&
@@ -726,7 +726,7 @@ int git_service_has_update(unsigned long long applied_sequence) {
     return updated;
 }
 
-static size_t build_node_relative_path(const ProjectView *view, int node_index,
+static usize build_node_relative_path(const ProjectView *view, int node_index,
                                        char output[1024]) {
     int chain[PROJECT_TREE_DEPTH_MAX + 2];
     int depth = 0;
@@ -737,12 +737,12 @@ static size_t build_node_relative_path(const ProjectView *view, int node_index,
         if (parent < 0 || parent >= current) break;
         current = parent;
     }
-    size_t length = 0;
+    usize length = 0;
     for (int index = depth - 1; index >= 0; --index) {
         const ProjectTreeNode *node = &view->tree[chain[index]];
         if (node->name_off >= PROJECT_TREE_NAMES_MAX) return 0;
         const char *name = view->tree_names + node->name_off;
-        size_t name_length = node->name_len;
+        usize name_length = node->name_len;
         if (length > 0) {
             if (length + 1 >= 1024) return 0;
             output[length++] = '/';
@@ -755,7 +755,7 @@ static size_t build_node_relative_path(const ProjectView *view, int node_index,
     return length;
 }
 
-void git_service_apply(ProjectView *view, unsigned long long *applied_sequence) {
+void git_service_apply(ProjectView *view, u64 *applied_sequence) {
     if (!view) return;
     fastc_prof_begin("git_service_apply");
 
@@ -793,7 +793,7 @@ void git_service_apply(ProjectView *view, unsigned long long *applied_sequence) 
             view->git_author_count = published_snapshot.author_count;
             if (view->git_author_count > 0) {
                 memcpy(view->git_authors, published_snapshot.authors,
-                       (size_t)view->git_author_count * sizeof(view->git_authors[0]));
+                       (usize)view->git_author_count * sizeof(view->git_authors[0]));
             }
 
             unsigned max_modified_diff = 0;
@@ -802,7 +802,7 @@ void git_service_apply(ProjectView *view, unsigned long long *applied_sequence) 
                 ProjectTreeNode *node = &view->tree[index];
                 if (node->is_dir) continue;
                 char relative_path[1024];
-                size_t path_length = build_node_relative_path(view, index, relative_path);
+                usize path_length = build_node_relative_path(view, index, relative_path);
                 if (path_length == 0) continue;
                 const GitPathEntry *entry = snapshot_lookup(&published_snapshot, relative_path, path_length);
                 if (!entry) continue;
@@ -874,7 +874,7 @@ int git_service_sync(int timeout_milliseconds) {
     }
     struct timespec deadline;
     clock_gettime(CLOCK_REALTIME, &deadline);
-    long long add_ns = (long long)timeout_milliseconds * 1000000LL;
+    i64 add_ns = (i64)timeout_milliseconds * 1000000LL;
     deadline.tv_sec += add_ns / 1000000000LL;
     deadline.tv_nsec += add_ns % 1000000000LL;
     if (deadline.tv_nsec >= 1000000000LL) {
@@ -923,13 +923,13 @@ static void synthesize_untracked_diff(const char *root, const char *relative_pat
         close(fd);
         return;
     }
-    size_t raw_length = 0;
+    usize raw_length = 0;
     int file_truncated = 0;
     while (raw_length < PROJECT_DIFF_MAX) {
-        ssize_t count = read(fd, raw + raw_length, PROJECT_DIFF_MAX - raw_length);
+        isize count = read(fd, raw + raw_length, PROJECT_DIFF_MAX - raw_length);
         if (count < 0 && errno == EINTR) continue;
         if (count <= 0) break;
-        raw_length += (size_t)count;
+        raw_length += (usize)count;
     }
     if (raw_length == PROJECT_DIFF_MAX) {
         char probe_byte = 0;
@@ -937,7 +937,7 @@ static void synthesize_untracked_diff(const char *root, const char *relative_pat
     }
     close(fd);
 
-    size_t binary_probe = raw_length < 4096 ? raw_length : 4096;
+    usize binary_probe = raw_length < 4096 ? raw_length : 4096;
     if (binary_probe > 0 && memchr(raw, 0, binary_probe) != NULL) {
         int written = snprintf(output->text, sizeof output->text,
                                "diff --git a/%s b/%s\nnew binary file (untracked)\n",
@@ -948,26 +948,26 @@ static void synthesize_untracked_diff(const char *root, const char *relative_pat
     }
 
     unsigned line_count = 0;
-    for (size_t index = 0; index < raw_length; ++index) {
+    for (usize index = 0; index < raw_length; ++index) {
         if (raw[index] == '\n') line_count++;
     }
     if (raw_length > 0 && raw[raw_length - 1] != '\n') line_count++;
 
-    size_t used = 0;
+    usize used = 0;
     int header_len = snprintf(output->text, sizeof output->text,
                               "diff --git a/%s b/%s\nnew file (untracked)\n--- /dev/null\n+++ b/%s\n@@ -0,0 +1,%u @@\n",
                               relative_path, relative_path, relative_path, line_count);
-    if (header_len < 0 || (size_t)header_len >= PROJECT_DIFF_MAX) {
+    if (header_len < 0 || (usize)header_len >= PROJECT_DIFF_MAX) {
         free(raw);
         return;
     }
-    used = (size_t)header_len;
+    used = (usize)header_len;
 
-    size_t cursor = 0;
+    usize cursor = 0;
     while (cursor < raw_length) {
-        size_t line_start = cursor;
+        usize line_start = cursor;
         while (cursor < raw_length && raw[cursor] != '\n') cursor++;
-        size_t line_length = cursor - line_start;
+        usize line_length = cursor - line_start;
         int has_newline = (cursor < raw_length && raw[cursor] == '\n');
         if (has_newline) cursor++;
         if (used + 1 + line_length + 1 >= PROJECT_DIFF_MAX) {
@@ -998,7 +998,7 @@ static void fetch_git_diff(const char *root, const char *relative_path, GitDiffS
     }
 
     char *buffer = NULL;
-    size_t length = 0;
+    usize length = 0;
     const char *path_arg = (relative_path && *relative_path) ? relative_path : ".";
     const char *head_diff_args[] = {
         "git", "--no-optional-locks", "-C", root,
@@ -1046,7 +1046,7 @@ static void fetch_git_diff(const char *root, const char *relative_path, GitDiffS
 
     if (relative_path && *relative_path) {
         char *ls_buffer = NULL;
-        size_t ls_length = 0;
+        usize ls_length = 0;
         const char *ls_args[] = {
             "git", "--no-optional-locks", "-C", root,
             "ls-files", "--error-unmatch", "--", relative_path, NULL
@@ -1070,7 +1070,7 @@ static void *git_diff_worker_main(void *argument) {
         }
         if (git_diff_stopping) break;
 
-        unsigned long long target_generation = requested_diff_generation;
+        u64 target_generation = requested_diff_generation;
         char root_copy[1024];
         char target_copy[1024];
         memcpy(root_copy, requested_diff_root, sizeof root_copy);
@@ -1084,7 +1084,7 @@ static void *git_diff_worker_main(void *argument) {
         }
 
         pthread_mutex_lock(&git_diff_mutex);
-        unsigned long long next_sequence = published_diff.sequence + 1;
+        u64 next_sequence = published_diff.sequence + 1;
         if (built && !strcmp(root_copy, requested_diff_root) &&
             !strcmp(target_copy, requested_diff_target)) {
             published_diff = *built;
@@ -1123,7 +1123,7 @@ void git_service_request_diff(const char *root, const char *relative_path) {
     pthread_mutex_unlock(&git_diff_mutex);
 }
 
-int git_service_has_diff_update(unsigned long long applied_diff_sequence) {
+int git_service_has_diff_update(u64 applied_diff_sequence) {
     pthread_mutex_lock(&git_diff_mutex);
     int updated = (published_diff.sequence != applied_diff_sequence &&
                    published_diff.root[0] != '\0' &&
@@ -1132,7 +1132,7 @@ int git_service_has_diff_update(unsigned long long applied_diff_sequence) {
     return updated;
 }
 
-void git_service_apply_diff(ProjectView *view, unsigned long long *applied_diff_sequence) {
+void git_service_apply_diff(ProjectView *view, u64 *applied_diff_sequence) {
     if (!view) return;
     pthread_mutex_lock(&git_diff_mutex);
     view->diff_scanning = git_diff_scanning_active;
@@ -1163,7 +1163,7 @@ int git_service_sync_diff(int timeout_milliseconds) {
     }
     struct timespec deadline;
     clock_gettime(CLOCK_REALTIME, &deadline);
-    long long add_ns = (long long)timeout_milliseconds * 1000000LL;
+    i64 add_ns = (i64)timeout_milliseconds * 1000000LL;
     deadline.tv_sec += add_ns / 1000000000LL;
     deadline.tv_nsec += add_ns % 1000000000LL;
     if (deadline.tv_nsec >= 1000000000LL) {
@@ -1188,7 +1188,7 @@ enum {
 };
 
 typedef struct {
-    unsigned long long sequence;
+    u64 sequence;
     char root[1024];
     int available;
     int total_commits;
@@ -1201,7 +1201,7 @@ typedef struct {
 typedef struct {
     char name[48];
     unsigned char is_dep;
-    long long current_lines;
+    i64 current_lines;
     unsigned max_lines;
     unsigned samples[PROJECT_HISTORY_MAX];
 } HistoryBucket;
@@ -1213,16 +1213,16 @@ static pthread_t       git_history_thread;
 static int             git_history_started = 0;
 static int             git_history_stopping = 0;
 static int             git_history_scanning_active = 0;
-static unsigned long long requested_history_generation = 0;
-static unsigned long long completed_history_generation = 0;
+static u64 requested_history_generation = 0;
+static u64 completed_history_generation = 0;
 static char            requested_history_root[1024];
 static GitHistorySnapshot *published_history = NULL;
 
-static int is_standard_dep_dir(const char *seg, size_t len) {
+static int is_standard_dep_dir(const char *seg, usize len) {
     static const char *const DEP_DIRS[] = {
         "third_party", "vendor", "deps", "external", "extern", "submodules", "node_modules"
     };
-    for (size_t i = 0; i < sizeof(DEP_DIRS) / sizeof(DEP_DIRS[0]); ++i) {
+    for (usize i = 0; i < sizeof(DEP_DIRS) / sizeof(DEP_DIRS[0]); ++i) {
         if (strlen(DEP_DIRS[i]) == len && strncasecmp(seg, DEP_DIRS[i], len) == 0)
             return 1;
     }
@@ -1236,19 +1236,19 @@ static void classify_history_bucket(const char *relpath, char out_name[48], unsi
         *out_is_dep = 0;
         return;
     }
-    size_t seg1_len = (size_t)(slash1 - relpath);
+    usize seg1_len = (usize)(slash1 - relpath);
     if (is_standard_dep_dir(relpath, seg1_len)) {
         *out_is_dep = 1;
         const char *rest = slash1 + 1;
         const char *slash2 = strchr(rest, '/');
-        size_t total_len = slash2 ? (size_t)(slash2 - relpath) : strlen(relpath);
+        usize total_len = slash2 ? (usize)(slash2 - relpath) : strlen(relpath);
         if (total_len >= 48) total_len = 47;
         memcpy(out_name, relpath, total_len);
         out_name[total_len] = '\0';
         return;
     }
     *out_is_dep = 0;
-    size_t copy_len = seg1_len < 47 ? seg1_len : 47;
+    usize copy_len = seg1_len < 47 ? seg1_len : 47;
     memcpy(out_name, relpath, copy_len);
     out_name[copy_len] = '\0';
 }
@@ -1291,7 +1291,7 @@ static void fetch_git_history(const char *root, GitHistorySnapshot *snap) {
     }
 
     char *output = NULL;
-    size_t output_length = 0;
+    usize output_length = 0;
     const char *prefix_args[] = {
         "git", "--no-optional-locks", "-C", root,
         "rev-parse", "--show-prefix", NULL
@@ -1309,7 +1309,7 @@ static void fetch_git_history(const char *root, GitHistorySnapshot *snap) {
         free(output);
         output = NULL;
     }
-    size_t prefix_len = strlen(prefix);
+    usize prefix_len = strlen(prefix);
 
     const char *log_args[] = {
         "git", "--no-optional-locks", "-C", root,
@@ -1325,7 +1325,7 @@ static void fetch_git_history(const char *root, GitHistorySnapshot *snap) {
     }
 
     int total_commits = 0;
-    for (size_t i = 0; i < output_length; ++i) {
+    for (usize i = 0; i < output_length; ++i) {
         if (output[i] == '\x1e') total_commits++;
     }
     if (total_commits <= 0) {
@@ -1346,7 +1346,7 @@ static void fetch_git_history(const char *root, GitHistorySnapshot *snap) {
 
     int commit_idx = -1;
     int last_slot = -1;
-    size_t pos = 0;
+    usize pos = 0;
     while (pos < output_length) {
         while (pos < output_length && output[pos] != '\x1e') pos++;
         if (pos >= output_length) break;
@@ -1354,31 +1354,31 @@ static void fetch_git_history(const char *root, GitHistorySnapshot *snap) {
         commit_idx++;
         int slot = (total_commits <= PROJECT_HISTORY_MAX)
                    ? commit_idx
-                   : (int)(((unsigned long long)commit_idx * (unsigned long long)(target_points - 1)) /
-                           (unsigned long long)(total_commits - 1));
+                   : (int)(((u64)commit_idx * (u64)(target_points - 1)) /
+                           (u64)(total_commits - 1));
         if (slot >= PROJECT_HISTORY_MAX) slot = PROJECT_HISTORY_MAX - 1;
 
-        size_t hdr_end = pos;
+        usize hdr_end = pos;
         while (hdr_end < output_length && output[hdr_end] != '\x1f') hdr_end++;
 
         char hash[12] = "";
         char subj[64] = "";
         unsigned ts = 0;
         const char *hstart = output + pos;
-        size_t hlen = hdr_end - pos;
+        usize hlen = hdr_end - pos;
         const char *t1 = (const char *)memchr(hstart, '\t', hlen);
         if (t1) {
-            size_t hl = (size_t)(t1 - hstart);
+            usize hl = (usize)(t1 - hstart);
             if (hl >= sizeof(hash)) hl = sizeof(hash) - 1;
             memcpy(hash, hstart, hl);
             hash[hl] = '\0';
-            const char *t2 = (const char *)memchr(t1 + 1, '\t', (size_t)((hstart + hlen) - (t1 + 1)));
+            const char *t2 = (const char *)memchr(t1 + 1, '\t', (usize)((hstart + hlen) - (t1 + 1)));
             if (t2) {
                 ts = (unsigned)strtoul(t1 + 1, NULL, 10);
-                size_t raw_sl = (size_t)((hstart + hlen) - (t2 + 1));
+                usize raw_sl = (usize)((hstart + hlen) - (t2 + 1));
                 int subj_trunc = raw_sl >= sizeof(subj);
-                size_t sl = subj_trunc ? (sizeof(subj) - 4) : raw_sl;
-                for (size_t k = 0; k < sl; ++k) {
+                usize sl = subj_trunc ? (sizeof(subj) - 4) : raw_sl;
+                for (usize k = 0; k < sl; ++k) {
                     char ch = t2[1 + k];
                     subj[k] = (ch == '\r' || ch == '\n' || ch == '\t') ? ' ' : ch;
                 }
@@ -1404,26 +1404,26 @@ static void fetch_git_history(const char *root, GitHistorySnapshot *snap) {
                 pos++;
             }
             if (pos >= output_length || output[pos] == '\x1e') break;
-            size_t rec_start = pos;
+            usize rec_start = pos;
             while (pos < output_length && output[pos] != '\0' && output[pos] != '\x1e') pos++;
-            size_t rec_len = pos - rec_start;
+            usize rec_len = pos - rec_start;
             if (pos < output_length && output[pos] == '\0') pos++;
             if (rec_len == 0) continue;
 
             const char *rec = output + rec_start;
             const char *tab1 = (const char *)memchr(rec, '\t', rec_len);
             if (!tab1) continue;
-            const char *tab2 = (const char *)memchr(tab1 + 1, '\t', rec_len - (size_t)(tab1 + 1 - rec));
+            const char *tab2 = (const char *)memchr(tab1 + 1, '\t', rec_len - (usize)(tab1 + 1 - rec));
             if (!tab2) continue;
             if (rec[0] == '-' || tab1[1] == '-') continue; /* binary file */
 
-            long long add_n = strtoll(rec, NULL, 10);
-            long long del_n = strtoll(tab1 + 1, NULL, 10);
+            i64 add_n = strtoll(rec, NULL, 10);
+            i64 del_n = strtoll(tab1 + 1, NULL, 10);
             if (add_n < 0) add_n = 0;
             if (del_n < 0) del_n = 0;
 
             const char *path = tab2 + 1;
-            size_t path_len = rec_len - (size_t)(path - rec);
+            usize path_len = rec_len - (usize)(path - rec);
             if (path_len == 0) continue;
             if (prefix_len > 0) {
                 if (path_len <= prefix_len || memcmp(path, prefix, prefix_len) != 0) continue;
@@ -1431,7 +1431,7 @@ static void fetch_git_history(const char *root, GitHistorySnapshot *snap) {
                 path_len -= prefix_len;
             }
             char rel[1024];
-            size_t cp = path_len < sizeof(rel) - 1 ? path_len : sizeof(rel) - 1;
+            usize cp = path_len < sizeof(rel) - 1 ? path_len : sizeof(rel) - 1;
             memcpy(rel, path, cp);
             rel[cp] = '\0';
 
@@ -1567,7 +1567,7 @@ static void *git_history_worker_main(void *argument) {
         }
         if (git_history_stopping) break;
 
-        unsigned long long target_generation = requested_history_generation;
+        u64 target_generation = requested_history_generation;
         char root_copy[1024];
         memcpy(root_copy, requested_history_root, sizeof root_copy);
         git_history_scanning_active = 1;
@@ -1579,7 +1579,7 @@ static void *git_history_worker_main(void *argument) {
         }
 
         pthread_mutex_lock(&git_history_mutex);
-        unsigned long long next_seq = (published_history ? published_history->sequence : 0ULL) + 1ULL;
+        u64 next_seq = (published_history ? published_history->sequence : 0ULL) + 1ULL;
         if (built && !strcmp(root_copy, requested_history_root)) {
             built->sequence = next_seq;
             free(published_history);
@@ -1618,7 +1618,7 @@ void git_service_request_history(const char *root) {
     pthread_mutex_unlock(&git_history_mutex);
 }
 
-int git_service_has_history_update(unsigned long long applied_history_sequence) {
+int git_service_has_history_update(u64 applied_history_sequence) {
     pthread_mutex_lock(&git_history_mutex);
     int updated = (published_history != NULL &&
                    published_history->sequence != applied_history_sequence &&
@@ -1628,7 +1628,7 @@ int git_service_has_history_update(unsigned long long applied_history_sequence) 
     return updated;
 }
 
-void git_service_apply_history(ProjectView *view, unsigned long long *applied_history_sequence) {
+void git_service_apply_history(ProjectView *view, u64 *applied_history_sequence) {
     if (!view) return;
     pthread_mutex_lock(&git_history_mutex);
     view->history_scanning = git_history_scanning_active;
@@ -1640,11 +1640,11 @@ void git_service_apply_history(ProjectView *view, unsigned long long *applied_hi
         view->history_series_count = published_history->series_count;
         if (published_history->point_count > 0) {
             memcpy(view->history_points, published_history->points,
-                   (size_t)published_history->point_count * sizeof(view->history_points[0]));
+                   (usize)published_history->point_count * sizeof(view->history_points[0]));
         }
         if (published_history->series_count > 0) {
             memcpy(view->history_series, published_history->series,
-                   (size_t)published_history->series_count * sizeof(view->history_series[0]));
+                   (usize)published_history->series_count * sizeof(view->history_series[0]));
         }
     } else {
         view->history_available = 0;
@@ -1663,7 +1663,7 @@ int git_service_sync_history(int timeout_milliseconds) {
     }
     struct timespec deadline;
     clock_gettime(CLOCK_REALTIME, &deadline);
-    long long add_ns = (long long)timeout_milliseconds * 1000000LL;
+    i64 add_ns = (i64)timeout_milliseconds * 1000000LL;
     deadline.tv_sec += add_ns / 1000000000LL;
     deadline.tv_nsec += add_ns % 1000000000LL;
     if (deadline.tv_nsec >= 1000000000LL) {

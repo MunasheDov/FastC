@@ -23,7 +23,7 @@ typedef struct {
 struct LanePool {
     int count;
     int shutting_down;
-    unsigned long long generation;
+    u64 generation;
     LaneTaskFn active_task;
     void *active_user_data;
     pthread_mutex_t dispatch_mutex;
@@ -45,17 +45,17 @@ int lane_count(void) {
     return tls_lane_pool ? tls_lane_pool->count : 1;
 }
 
-LaneRange lane_range(size_t total_count) {
+LaneRange lane_range(usize total_count) {
     int count = lane_count();
     int index = lane_index();
     if (count <= 1 || total_count == 0) {
         return (LaneRange){ 0, index == 0 ? total_count : 0 };
     }
-    size_t base = total_count / (size_t)count;
-    size_t remainder = total_count % (size_t)count;
-    size_t idx = (size_t)index;
-    size_t first = idx * base + (idx < remainder ? idx : remainder);
-    size_t span = base + (idx < remainder ? 1 : 0);
+    usize base = total_count / (usize)count;
+    usize remainder = total_count % (usize)count;
+    usize idx = (usize)index;
+    usize first = idx * base + (idx < remainder ? idx : remainder);
+    usize span = base + (idx < remainder ? 1 : 0);
     return (LaneRange){ first, first + span };
 }
 
@@ -75,7 +75,7 @@ static void *lane_worker_main(void *argument) {
     snprintf(thread_name, sizeof thread_name, "Lane%d", worker->index);
     fastc_prof_thread_name(thread_name);
 
-    unsigned long long seen_generation = 0;
+    u64 seen_generation = 0;
     for (;;) {
         pthread_mutex_lock(&pool->dispatch_mutex);
         while (!pool->shutting_down && pool->generation == seen_generation) {
@@ -100,7 +100,7 @@ static void *lane_worker_main(void *argument) {
 
 LanePool *lane_pool_create(int worker_count) {
     if (worker_count <= 0) {
-        long cpus = sysconf(_SC_NPROCESSORS_ONLN);
+        i64 cpus = sysconf(_SC_NPROCESSORS_ONLN);
         worker_count = cpus > 0 ? (int)cpus : 1;
     }
     if (worker_count < 1) worker_count = 1;

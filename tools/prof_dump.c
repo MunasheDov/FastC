@@ -1,3 +1,4 @@
+#include "base.h"
 /*
  * tools/prof_dump.c — Zero-dependency CLI inspector and latency gate for .spall v3 traces.
  *
@@ -24,37 +25,37 @@ typedef struct {
 
 typedef struct {
     char     name[256];
-    uint64_t calls;
+    u64 calls;
     double   total_ms;
     double   max_ms;
     double   steady_max_ms;
     double  *samples;
-    size_t   sample_cap;
+    usize   sample_cap;
 } ZoneStat;
 
 typedef struct {
     char     name[256];
     char     args[256];
-    uint64_t t0;
+    u64 t0;
 } StackFrame;
 
 typedef struct {
-    uint32_t    pid;
-    uint32_t    tid;
+    u32    pid;
+    u32    tid;
     char        proc_name[256];
     char        name[256];
     StackFrame *stack;
-    size_t      depth, stack_cap;
+    usize      depth, stack_cap;
     ZoneStat   *zones;
-    size_t      n_zones, zone_cap;
-    uint64_t    events;
+    usize      n_zones, zone_cap;
+    u64    events;
 } ThreadState;
 
 static ThreadState *g_threads;
-static size_t g_nthreads, g_thread_cap;
+static usize g_nthreads, g_thread_cap;
 
-static void *grow(void *data, size_t *cap, size_t stride) {
-    size_t n = *cap ? 2 * *cap : 4;
+static void *grow(void *data, usize *cap, usize stride) {
+    usize n = *cap ? 2 * *cap : 4;
     void *p = n <= SIZE_MAX / stride ? realloc(data, n * stride) : NULL;
     if (!p) {
         fprintf(stderr, "Cannot allocate trace statistics\n");
@@ -64,8 +65,8 @@ static void *grow(void *data, size_t *cap, size_t stride) {
     return p;
 }
 
-static ThreadState *get_thread(uint32_t pid, uint32_t tid) {
-    for (size_t i = 0; i < g_nthreads; i++) {
+static ThreadState *get_thread(u32 pid, u32 tid) {
+    for (usize i = 0; i < g_nthreads; i++) {
         if (g_threads[i].pid == pid && g_threads[i].tid == tid) return &g_threads[i];
     }
     if (g_nthreads == g_thread_cap)
@@ -79,7 +80,7 @@ static ThreadState *get_thread(uint32_t pid, uint32_t tid) {
 }
 
 static ZoneStat *get_zone(ThreadState *t, const char *name) {
-    for (size_t i = 0; i < t->n_zones; i++) {
+    for (usize i = 0; i < t->n_zones; i++) {
         if (strcmp(t->zones[i].name, name) == 0) return &t->zones[i];
     }
     if (t->n_zones == t->zone_cap)
@@ -109,7 +110,7 @@ static int cmp_zone_total(const void *a, const void *b) {
 static int parse_budget_rule(const char *spec, int mode, BudgetRule *out) {
     const char *eq = strchr(spec, '=');
     if (!eq || eq == spec || !eq[1]) return 0;
-    size_t name_len = (size_t)(eq - spec);
+    usize name_len = (usize)(eq - spec);
     if (name_len >= sizeof(out->zone)) return 0;
     char *end = NULL;
     double value = strtod(eq + 1, &end);
@@ -168,16 +169,16 @@ int main(int argc, char **argv) {
         return 1;
     }
     fseek(f, 0, SEEK_END);
-    long fsize = ftell(f);
+    i64 fsize = ftell(f);
     fseek(f, 0, SEEK_SET);
-    if (fsize < (long)sizeof(SpallHeader)) {
-        fprintf(stderr, "File too small to be a .spall trace (%ld bytes)\n", fsize);
+    if (fsize < (i64)sizeof(SpallHeader)) {
+        fprintf(stderr, "File too small to be a .spall trace (%lld bytes)\n", fsize);
         fclose(f);
         return 1;
     }
 
-    uint8_t *buf = (uint8_t *)malloc((size_t)fsize);
-    if (!buf || fread(buf, 1, (size_t)fsize, f) != (size_t)fsize) {
+    u8 *buf = (u8 *)malloc((usize)fsize);
+    if (!buf || fread(buf, 1, (usize)fsize, f) != (usize)fsize) {
         fprintf(stderr, "Failed to read %s\n", path);
         free(buf);
         fclose(f);
@@ -189,31 +190,31 @@ int main(int argc, char **argv) {
     memcpy(&hdr, buf, sizeof(hdr));
     if (hdr.magic_header != 0x0BADF00D || hdr.version != 3) {
         fprintf(stderr, "Unsupported .spall header: magic=0x%llx version=%llu\n",
-                (unsigned long long)hdr.magic_header, (unsigned long long)hdr.version);
+                (u64)hdr.magic_header, (u64)hdr.version);
         free(buf);
         return 1;
     }
     double ts_to_ms = hdr.timestamp_unit * 1e-6;
 
-    uint64_t t_min = UINT64_MAX, t_max = 0;
-    size_t pos = sizeof(SpallHeader);
+    u64 t_min = UINT64_MAX, t_max = 0;
+    usize pos = sizeof(SpallHeader);
     int chunks = 0;
 
     if (spike_ms >= 0.0) {
         printf("=== Spikes >= %.2f ms in %s ===\n", spike_ms, path);
     }
 
-    while (pos + sizeof(SpallBufferHeader) <= (size_t)fsize) {
+    while (pos + sizeof(SpallBufferHeader) <= (usize)fsize) {
         SpallBufferHeader bh;
         memcpy(&bh, buf + pos, sizeof(bh));
         pos += sizeof(bh);
-        if (pos + bh.size > (size_t)fsize) goto malformed;
-        size_t chunk_end = pos + bh.size;
+        if (pos + bh.size > (usize)fsize) goto malformed;
+        usize chunk_end = pos + bh.size;
         chunks++;
 
         ThreadState *t = get_thread(bh.pid, bh.tid);
         while (pos < chunk_end) {
-            uint8_t type = buf[pos];
+            u8 type = buf[pos];
             if (type == SpallEventType_Begin) {
                 if (pos + sizeof(SpallBeginEvent) > chunk_end) goto malformed;
                 SpallBeginEvent ev;
@@ -285,25 +286,25 @@ int main(int argc, char **argv) {
             }
         }
     }
-    if (pos != (size_t)fsize) goto malformed;
+    if (pos != (usize)fsize) goto malformed;
 
     double span_ms = (t_min != UINT64_MAX && t_max >= t_min) ? (double)(t_max - t_min) * ts_to_ms : 0.0;
     if (!quiet) {
         printf("\n=== Spall Trace: %s (%.1f KB, %d chunks, %.1f ms span, %zu threads) ===\n",
                path, (double)fsize / 1024.0, chunks, span_ms, g_nthreads);
 
-        for (size_t i = 0; i < g_nthreads; i++) {
+        for (usize i = 0; i < g_nthreads; i++) {
             ThreadState *t = &g_threads[i];
             if (t->n_zones > 1) qsort(t->zones, t->n_zones, sizeof(ZoneStat), cmp_zone_total);
             printf("\nThread [%s%s%s] (pid=%u, tid=%u, %llu events):\n",
                    t->proc_name[0] ? t->proc_name : "", t->proc_name[0] ? "/" : "",
-                   t->name, t->pid, t->tid, (unsigned long long)t->events);
+                   t->name, t->pid, t->tid, (u64)t->events);
             printf("  %-30s  %7s  %9s  %8s  %8s\n", "Zone", "Calls", "Total ms", "Avg ms", "Max ms");
-            for (size_t k = 0; k < t->n_zones; k++) {
+            for (usize k = 0; k < t->n_zones; k++) {
                 ZoneStat *z = &t->zones[k];
                 if (zone_filter && !strstr(z->name, zone_filter)) continue;
                 printf("  %-30s  %7llu  %9.2f  %8.2f  %8.2f\n",
-                       z->name, (unsigned long long)z->calls, z->total_ms,
+                       z->name, (u64)z->calls, z->total_ms,
                        z->calls ? z->total_ms / (double)z->calls : 0.0, z->max_ms);
             }
         }
@@ -314,14 +315,14 @@ int main(int argc, char **argv) {
         int failed = 0;
         for (int b = 0; b < budget_count; b++) {
             const BudgetRule *rule = &budgets[b];
-            uint64_t total_calls = 0;
-            uint64_t steady_calls = 0;
+            u64 total_calls = 0;
+            u64 steady_calls = 0;
             double total_ms = 0.0;
             double max_ms = 0.0;
             double steady_max_ms = 0.0;
-            for (size_t i = 0; i < g_nthreads; i++) {
+            for (usize i = 0; i < g_nthreads; i++) {
                 const ThreadState *t = &g_threads[i];
-                for (size_t k = 0; k < t->n_zones; k++) {
+                for (usize k = 0; k < t->n_zones; k++) {
                     const ZoneStat *z = &t->zones[k];
                     if (strcmp(z->name, rule->zone) != 0) continue;
                     total_calls += z->calls;
@@ -351,20 +352,20 @@ int main(int argc, char **argv) {
                 measured = steady_max_ms;
                 kind = "steady_max_ms";
             } else if (rule->mode == BUDGET_P95) {
-                double *all_samples = (double *)malloc((size_t)total_calls * sizeof(double));
-                size_t filled = 0;
+                double *all_samples = (double *)malloc((usize)total_calls * sizeof(double));
+                usize filled = 0;
                 if (all_samples) {
-                    for (size_t i = 0; i < g_nthreads; i++) {
+                    for (usize i = 0; i < g_nthreads; i++) {
                         const ThreadState *t = &g_threads[i];
-                        for (size_t k = 0; k < t->n_zones; k++) {
+                        for (usize k = 0; k < t->n_zones; k++) {
                             const ZoneStat *z = &t->zones[k];
                             if (strcmp(z->name, rule->zone) != 0) continue;
-                            memcpy(all_samples + filled, z->samples, (size_t)z->calls * sizeof(double));
-                            filled += (size_t)z->calls;
+                            memcpy(all_samples + filled, z->samples, (usize)z->calls * sizeof(double));
+                            filled += (usize)z->calls;
                         }
                     }
                     qsort(all_samples, filled, sizeof(double), cmp_double_asc);
-                    size_t idx = (filled > 1) ? (size_t)((double)(filled - 1) * 0.95) : 0;
+                    usize idx = (filled > 1) ? (usize)((double)(filled - 1) * 0.95) : 0;
                     measured = all_samples[idx];
                     free(all_samples);
                 }
@@ -373,12 +374,12 @@ int main(int argc, char **argv) {
             if (measured > rule->limit_ms) {
                 printf("FAIL budget zone=%s %s=%.2f budget_ms=%.2f calls=%llu avg_ms=%.2f max_ms=%.2f\n",
                        rule->zone, kind, measured, rule->limit_ms,
-                       (unsigned long long)total_calls, avg_ms, max_ms);
+                       (u64)total_calls, avg_ms, max_ms);
                 failed++;
             } else {
                 printf("PASS budget zone=%s %s=%.2f budget_ms=%.2f calls=%llu avg_ms=%.2f max_ms=%.2f\n",
                        rule->zone, kind, measured, rule->limit_ms,
-                       (unsigned long long)total_calls, avg_ms, max_ms);
+                       (u64)total_calls, avg_ms, max_ms);
             }
         }
         if (failed > 0) status = 2;
@@ -388,8 +389,8 @@ malformed:
     fprintf(stderr, "Malformed or truncated trace at byte %zu\n", pos);
     status = 1;
 cleanup:
-    for (size_t i = 0; i < g_nthreads; i++) {
-        for (size_t k = 0; k < g_threads[i].n_zones; k++) free(g_threads[i].zones[k].samples);
+    for (usize i = 0; i < g_nthreads; i++) {
+        for (usize k = 0; k < g_threads[i].n_zones; k++) free(g_threads[i].zones[k].samples);
         free(g_threads[i].stack);
         free(g_threads[i].zones);
     }

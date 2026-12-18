@@ -53,7 +53,7 @@ static int modal_edit_line(App *app, ModalLineEdit *edit) {
     }
 
     if (pressed(app, KEY_BACKSPACE) && (position > 0 || *edit->select_all || ctrl)) {
-        if (edit->record_undo) undo_push(app, text, (U64)edit->capacity);
+        if (edit->record_undo) undo_push(app, text, (u64)edit->capacity);
         if (ctrl) {
             position = length;
             if (edit->word_break_on_space) {
@@ -69,7 +69,7 @@ static int modal_edit_line(App *app, ModalLineEdit *edit) {
             text[0] = '\0';
         } else {
             int previous = modal_utf8_step(text, position, -1);
-            MemoryMove(text + previous, text + position, (U64)(length - position + 1));
+            MemoryMove(text + previous, text + position, (u64)(length - position + 1));
             position = previous;
         }
         length = (int)cstring8_length(text);
@@ -78,17 +78,17 @@ static int modal_edit_line(App *app, ModalLineEdit *edit) {
     }
 
     if (!edit->skip_text_input) {
-        int byte_count = (int)Min(app->input.text_len, (U32)HOST_TEXT_INPUT_MAX);
-        const U8 *input_bytes = (const U8 *)app->input.text;
+        int byte_count = (int)Min(app->input.text_len, (u32)HOST_TEXT_INPUT_MAX);
+        const u8 *input_bytes = (const u8 *)app->input.text;
         for (int index = 0; index < byte_count;) {
-            U8 lead = input_bytes[index];
+            u8 lead = input_bytes[index];
             if (lead < 32 || (lead >= 127 && lead < 194) || lead > 244) { ++index; continue; }
             int width = lead < 128 ? 1 : lead < 224 ? 2 : lead < 240 ? 3 : 4;
             if (index + width > byte_count) break;
             int valid = 1;
             while (valid < width && (input_bytes[index + valid] & 0xc0) == 0x80) ++valid;
             if (valid != width) { index += valid; continue; }
-            if (!changed && edit->record_undo) undo_push(app, text, (U64)edit->capacity);
+            if (!changed && edit->record_undo) undo_push(app, text, (u64)edit->capacity);
             if (*edit->select_all) {
                 text[0] = '\0';
                 position = length = *edit->select_all = 0;
@@ -97,8 +97,8 @@ static int modal_edit_line(App *app, ModalLineEdit *edit) {
                 edit->overflowed = 1;
                 break;
             }
-            MemoryMove(text + position + width, text + position, (U64)(length - position + 1));
-            MemoryMove(text + position, input_bytes + index, (U64)width);
+            MemoryMove(text + position + width, text + position, (u64)(length - position + 1));
+            MemoryMove(text + position, input_bytes + index, (u64)width);
             position += width;
             length += width;
             index += width;

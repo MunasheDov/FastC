@@ -100,8 +100,8 @@ typedef struct {
     int hovered_action;
     int editing;
     int edit_mode;
-    U64 edit_fp;
-    U64 sel_mask;
+    u64 edit_fp;
+    u64 sel_mask;
     const char *edit_note;
     int edit_cursor;
     int edit_sel_all;
@@ -111,9 +111,9 @@ typedef struct {
 static DecisionDataSource g_dec_source[PANE_MAX];
 static DecisionDrawContext g_dec_draw[PANE_MAX];
 static ProjectDecision g_dec_plugin_items[PROJECT_DECISIONS_MAX];
-static U64 g_dec_plugin_bytes;
-static S32 g_dec_plugin_meta[3];
-static U64 g_dec_plugin_meta_bytes;
+static u64 g_dec_plugin_bytes;
+static i32 g_dec_plugin_meta[3];
+static u64 g_dec_plugin_meta_bytes;
 static int g_dec_colors_ready;
 static mu_Color g_dec_cat_accent[PROJECT_DECISION_CATEGORY_COUNT];
 static mu_Color g_dec_cat_pill_bg[PROJECT_DECISION_CATEGORY_COUNT];
@@ -134,7 +134,7 @@ static void decision_resolve_source(App *app, const ProjectView *view, DecisionD
 
     if (!app || !app->host || !app->host->plugin_query || !view) return;
     g_dec_plugin_bytes = 0;
-    S32 ok = app->host->plugin_query("decision_scanner", "decisions",
+    i32 ok = app->host->plugin_query("decision_scanner", "decisions",
                                      g_dec_plugin_items, sizeof(g_dec_plugin_items),
                                      &g_dec_plugin_bytes);
     if (!ok) return;
@@ -153,7 +153,7 @@ static void decision_resolve_source(App *app, const ProjectView *view, DecisionD
     if (app->host->plugin_query("decision_scanner", "meta",
                                 g_dec_plugin_meta, sizeof(g_dec_plugin_meta),
                                 &g_dec_plugin_meta_bytes) &&
-        g_dec_plugin_meta_bytes >= 2u * sizeof(S32)) {
+        g_dec_plugin_meta_bytes >= 2u * sizeof(i32)) {
         out->total_found = Max(plugin_count, (int)g_dec_plugin_meta[1]);
     }
     int pending = 0, accepted = 0, locked = 0, rejected = 0, explain = 0;
@@ -177,7 +177,7 @@ static void decision_resolve_source(App *app, const ProjectView *view, DecisionD
 static void decision_init_colors(void) {
     if (g_dec_colors_ready) return;
     g_dec_colors_ready = 1;
-    static const F32 hues[PROJECT_DECISION_CATEGORY_COUNT] = {
+    static const f32 hues[PROJECT_DECISION_CATEGORY_COUNT] = {
         62.0f,   /* CAP: amber */
         24.0f,   /* FALLBACK: coral-rust */
         204.0f,  /* FOOTPRINT: slate-teal */
@@ -187,21 +187,21 @@ static void decision_init_colors(void) {
         322.0f,  /* DEP: plum-magenta */
     };
     for (int index = 0; index < PROJECT_DECISION_CATEGORY_COUNT; ++index) {
-        F32 rad = tm_deg_to_rad(hues[index]);
+        f32 rad = tm_deg_to_rad(hues[index]);
         g_dec_cat_accent[index]  = oklch_to_srgb(0.64f, 0.135f, rad, 255);
         g_dec_cat_pill_bg[index] = oklch_to_srgb(0.28f, 0.055f, rad, 255);
         g_dec_cat_pill_fg[index] = oklch_to_srgb(0.84f, 0.085f, rad, 255);
     }
 }
 
-static void decision_sb_hex64(StrBuf *buffer, U64 value) {
+static void decision_sb_hex64(StrBuf *buffer, u64 value) {
     static const char hex[16] = "0123456789abcdef";
     for (int shift = 60; shift >= 0; shift -= 4) {
         sb_char(buffer, hex[(value >> shift) & 0xfu]);
     }
 }
 
-static void decision_send_triage(const ProjectAPI *api, U64 fingerprint,
+static void decision_send_triage(const ProjectAPI *api, u64 fingerprint,
                                  const char *action_name, const char *note) {
     if (!api || !api->request || !fingerprint || !action_name) return;
     char command[320];
@@ -218,7 +218,7 @@ static void decision_send_triage(const ProjectAPI *api, U64 fingerprint,
 }
 
 static void decision_send_batch(const ProjectAPI *api, const DecisionDataSource *source,
-                                U64 mask, const char *action_name, const char *note) {
+                                u64 mask, const char *action_name, const char *note) {
     if (!api || !api->request || !source || !source->items || !mask || !action_name) return;
     char command[2048];
     StrBuf buffer = sb_from_buf(command, sizeof(command));
@@ -228,8 +228,8 @@ static void decision_send_batch(const ProjectAPI *api, const DecisionDataSource 
     int added = 0;
     int total = Clamp(0, source->count, PROJECT_DECISIONS_MAX);
     for (int index = 0; index < total; ++index) {
-        if (!(mask & (1ULL << (U32)index))) continue;
-        U64 fp = source->items[index].fingerprint;
+        if (!(mask & (1ULL << (u32)index))) continue;
+        u64 fp = source->items[index].fingerprint;
         if (!fp) continue;
         if (added > 0) sb_char(&buffer, ',');
         decision_sb_hex64(&buffer, fp);
@@ -248,7 +248,7 @@ static void decision_send_scope(const ProjectAPI *api, int scope, int preview_on
     char command[48];
     StrBuf buffer = sb_from_buf(command, sizeof(command));
     sb_cstr(&buffer, preview_only ? "decision-preview " : "decision-scope ");
-    sb_u64(&buffer, (U64)(U32)Clamp(0, scope, PROJECT_DECISION_SCOPE_COUNT - 1));
+    sb_u64(&buffer, (u64)(u32)Clamp(0, scope, PROJECT_DECISION_SCOPE_COUNT - 1));
     api->request(command);
 }
 
@@ -266,14 +266,14 @@ static void decision_copy_redirects(App *app, AppState *state, const DecisionDat
             if (item->status != PROJECT_DECISION_REJECTED) continue;
             count++;
             num++;
-            sb_u64(&out, (U64)(U32)num);
+            sb_u64(&out, (u64)(u32)num);
             sb_cstr(&out, ". [");
             sb_cstr(&out, item->category < PROJECT_DECISION_CATEGORY_COUNT
                           ? DECISION_CAT_TAGS[item->category] : "OTHER");
             sb_cstr(&out, "] `");
             sb_cstr(&out, item->path);
             sb_char(&out, ':');
-            sb_u64(&out, (U64)item->line);
+            sb_u64(&out, (u64)item->line);
             sb_cstr(&out, "` -- ");
             sb_cstr(&out, item->title);
             sb_char(&out, '\n');
@@ -295,14 +295,14 @@ static void decision_copy_redirects(App *app, AppState *state, const DecisionDat
             if (item->status != PROJECT_DECISION_EXPLAIN) continue;
             count++;
             num++;
-            sb_u64(&out, (U64)(U32)num);
+            sb_u64(&out, (u64)(u32)num);
             sb_cstr(&out, ". [");
             sb_cstr(&out, item->category < PROJECT_DECISION_CATEGORY_COUNT
                           ? DECISION_CAT_TAGS[item->category] : "OTHER");
             sb_cstr(&out, "] `");
             sb_cstr(&out, item->path);
             sb_char(&out, ':');
-            sb_u64(&out, (U64)item->line);
+            sb_u64(&out, (u64)item->line);
             sb_cstr(&out, "` -- ");
             sb_cstr(&out, item->title);
             sb_char(&out, '\n');
@@ -432,7 +432,7 @@ static void decision_peek(App *app, AppState *state, const ProjectAPI *api,
         if (!item || !item->path[0]) return;
         send_path(api, "select ", str8_cstring(item->path));
         state->anchor = state->caret = state->finding = 0;
-        state->pending_source_line = item->line > 0 ? (S32)item->line : 1;
+        state->pending_source_line = item->line > 0 ? (i32)item->line : 1;
         StrBuf path_buf = sb_from_buf((char *)state->pending_source_path, sizeof(state->pending_source_path));
         sb_cstr(&path_buf, item->path);
 
@@ -452,28 +452,28 @@ static void decision_begin_edit_note(AppState *state, const ProjectDecision *ite
     state->decision_edit_fp = item ? item->fingerprint : 0;
     StrBuf nb = sb_from_buf((char *)state->decision_note, sizeof(state->decision_note));
     sb_cstr(&nb, item ? item->note : "");
-    state->decision_note_cursor = (S32)nb.len;
+    state->decision_note_cursor = (i32)nb.len;
     state->decision_note_sel_all = nb.len > 0 ? 1 : 0;
 }
 
-static F32 decision_text_width(App *app, const char *text, int mono) {
+static f32 decision_text_width(App *app, const char *text, int mono) {
     if (!text || !*text) return 0.0f;
-    S32 len = (S32)cstring8_length(text);
+    i32 len = (i32)cstring8_length(text);
     if (app && app->host && app->host->measure_text) {
         return app->host->measure_text(mono ? FONT_MONO_ID : 0, app->text.size, text, len);
     }
-    return (F32)len * app->text.size * (mono ? FONT_MONO_ADVANCE : 0.56f);
+    return (f32)len * app->text.size * (mono ? FONT_MONO_ADVANCE : 0.56f);
 }
 
-static F32 decision_text_width_tag(App *app, int font_tag, const char *text, int len) {
+static f32 decision_text_width_tag(App *app, int font_tag, const char *text, int len) {
     if (!text || len <= 0) return 0.0f;
     if (app && app->host && app->host->measure_text) {
         return app->host->measure_text(font_tag, app->text.size, text, len);
     }
-    return (F32)len * app->text.size * (font_tag == FONT_MONO_ID ? FONT_MONO_ADVANCE : 0.56f);
+    return (f32)len * app->text.size * (font_tag == FONT_MONO_ID ? FONT_MONO_ADVANCE : 0.56f);
 }
 
-static void decision_fit_ellipsis(App *app, int font_tag, const char *src, F32 max_w,
+static void decision_fit_ellipsis(App *app, int font_tag, const char *src, f32 max_w,
                                   char *out, int out_cap) {
     if (!out || out_cap <= 0) return;
     out[0] = '\0';
@@ -481,13 +481,13 @@ static void decision_fit_ellipsis(App *app, int font_tag, const char *src, F32 m
     int len = (int)cstring8_length(src);
     if (decision_text_width_tag(app, font_tag, src, len) <= max_w) {
         int copy = Min(len, out_cap - 1);
-        MemoryCopy(out, src, (U64)copy);
+        MemoryCopy(out, src, (u64)copy);
         out[copy] = '\0';
         return;
     }
     static const char ell[4] = "\xe2\x80\xa6";
-    F32 ell_w = decision_text_width_tag(app, font_tag, ell, 3);
-    F32 avail = max_w - ell_w;
+    f32 ell_w = decision_text_width_tag(app, font_tag, ell, 3);
+    f32 avail = max_w - ell_w;
     if (avail <= 4.0f) return;
 
     int lo = 0;
@@ -495,16 +495,16 @@ static void decision_fit_ellipsis(App *app, int font_tag, const char *src, F32 m
     while (lo < hi) {
         int mid = (lo + hi + 1) / 2;
         int adj = mid;
-        while (adj > 0 && ((U8)src[adj] & 0xc0) == 0x80) --adj;
+        while (adj > 0 && ((u8)src[adj] & 0xc0) == 0x80) --adj;
         if (decision_text_width_tag(app, font_tag, src, adj) <= avail) {
             lo = mid;
         } else {
             hi = mid - 1;
         }
     }
-    while (lo > 0 && ((U8)src[lo] & 0xc0) == 0x80) --lo;
+    while (lo > 0 && ((u8)src[lo] & 0xc0) == 0x80) --lo;
     while (lo > 0 && src[lo - 1] == ' ') --lo;
-    if (lo > 0) MemoryCopy(out, src, (U64)lo);
+    if (lo > 0) MemoryCopy(out, src, (u64)lo);
     out[lo] = '\xe2';
     out[lo + 1] = '\x80';
     out[lo + 2] = '\xa6';
@@ -530,8 +530,8 @@ static void decision_summary_draw(App *app, mu_Rect bounds, void *data) {
     const ProjectView *view = source ? source->view : NULL;
     if (!source || !view || bounds.w <= 0 || bounds.h <= 0) return;
 
-    app_rect(app, (F32)bounds.x, (F32)bounds.y, (F32)bounds.w, (F32)bounds.h, (mu_Color){19, 23, 30, 255});
-    app_rect(app, (F32)bounds.x, (F32)(bounds.y + bounds.h - 1), (F32)bounds.w, 1.0f, SEAM_BG);
+    app_rect(app, (f32)bounds.x, (f32)bounds.y, (f32)bounds.w, (f32)bounds.h, (mu_Color){19, 23, 30, 255});
+    app_rect(app, (f32)bounds.x, (f32)(bounds.y + bounds.h - 1), (f32)bounds.w, 1.0f, SEAM_BG);
 
     /* Tufte stacked category proportion bar along the bottom 3px edge. */
     int total = Clamp(0, source->count, PROJECT_DECISIONS_MAX);
@@ -541,12 +541,12 @@ static void decision_summary_draw(App *app, mu_Rect bounds, void *data) {
             unsigned char cat = source->items[index].category;
             if (cat < PROJECT_DECISION_CATEGORY_COUNT) cat_counts[cat]++;
         }
-        F32 cursor_x = (F32)bounds.x;
+        f32 cursor_x = (f32)bounds.x;
         for (int cat = 0; cat < PROJECT_DECISION_CATEGORY_COUNT; ++cat) {
             if (cat_counts[cat] <= 0) continue;
-            F32 seg_w = ((F32)cat_counts[cat] / (F32)total) * (F32)bounds.w;
+            f32 seg_w = ((f32)cat_counts[cat] / (f32)total) * (f32)bounds.w;
             if (seg_w < 2.0f) seg_w = 2.0f;
-            app_rect(app, cursor_x, (F32)(bounds.y + bounds.h - 4), seg_w, 3.0f, g_dec_cat_accent[cat]);
+            app_rect(app, cursor_x, (f32)(bounds.y + bounds.h - 4), seg_w, 3.0f, g_dec_cat_accent[cat]);
             cursor_x += seg_w;
         }
     }
@@ -556,26 +556,26 @@ static void decision_summary_draw(App *app, mu_Rect bounds, void *data) {
     if (view->decision_scanning) {
         sb_cstr(&lb, "Scanning diff\xe2\x80\xa6");
     } else {
-        sb_u64(&lb, (U64)(U32)source->pending_count);
+        sb_u64(&lb, (u64)(u32)source->pending_count);
         sb_cstr(&lb, " pending");
         if (source->rejected_count > 0) {
             sb_cstr(&lb, "  \xc2\xb7  ");
-            sb_u64(&lb, (U64)(U32)source->rejected_count);
+            sb_u64(&lb, (u64)(u32)source->rejected_count);
             sb_cstr(&lb, " redir");
         }
         if (source->explain_count > 0) {
             sb_cstr(&lb, "  \xc2\xb7  ");
-            sb_u64(&lb, (U64)(U32)source->explain_count);
+            sb_u64(&lb, (u64)(u32)source->explain_count);
             sb_cstr(&lb, " explain");
         }
         if (source->locked_count > 0) {
             sb_cstr(&lb, "  \xc2\xb7  ");
-            sb_u64(&lb, (U64)(U32)source->locked_count);
+            sb_u64(&lb, (u64)(u32)source->locked_count);
             sb_cstr(&lb, " locked");
         }
         if (source->accepted_count > 0) {
             sb_cstr(&lb, "  \xc2\xb7  ");
-            sb_u64(&lb, (U64)(U32)source->accepted_count);
+            sb_u64(&lb, (u64)(u32)source->accepted_count);
             sb_cstr(&lb, " accepted");
         }
     }
@@ -585,24 +585,24 @@ static void decision_summary_draw(App *app, mu_Rect bounds, void *data) {
     if (view->decision_head[0]) {
         sb_cstr(&rb, "HEAD ");
         int head_len = (int)cstring8_length(view->decision_head);
-        sb_str8(&rb, str8((U8 *)view->decision_head, (U64)Min(head_len, 8)));
+        sb_str8(&rb, str8((u8 *)view->decision_head, (u64)Min(head_len, 8)));
         if (view->decision_checkpoint[0]) {
             sb_cstr(&rb, "  \xc2\xb7  cp ");
             int cp_len = (int)cstring8_length(view->decision_checkpoint);
-            sb_str8(&rb, str8((U8 *)view->decision_checkpoint, (U64)Min(cp_len, 8)));
+            sb_str8(&rb, str8((u8 *)view->decision_checkpoint, (u64)Min(cp_len, 8)));
         }
     }
 
-    F32 text_y = (F32)(bounds.y + 6);
-    F32 right_w = right_text[0] ? decision_text_width(app, right_text, 1) : 0.0f;
+    f32 text_y = (f32)(bounds.y + 6);
+    f32 right_w = right_text[0] ? decision_text_width(app, right_text, 1) : 0.0f;
     int left_max_w = Max(40, bounds.w - (int)right_w - 28);
     mu_Rect left_clip = mu_rect(bounds.x + 10, bounds.y, left_max_w, bounds.h - 4);
-    app_text(app, (F32)(bounds.x + 10), text_y, left_clip,
+    app_text(app, (f32)(bounds.x + 10), text_y, left_clip,
              source->pending_count > 0 ? LIGHT_FG : MUTED_FG, 0, "%s", left_text);
     if (right_text[0] && bounds.w > (int)right_w + 130) {
         int rx = bounds.x + bounds.w - (int)right_w - 14;
         mu_Rect right_clip = mu_rect(rx - 2, bounds.y, (int)right_w + 10, bounds.h - 4);
-        app_text(app, (F32)rx, text_y, right_clip, DIM_FG, UI_MONO, "%s", right_text);
+        app_text(app, (f32)rx, text_y, right_clip, DIM_FG, UI_MONO, "%s", right_text);
     }
 }
 
@@ -614,7 +614,7 @@ static void decision_custom_draw(App *app, mu_Rect bounds, void *data) {
     const ProjectView *view = source ? source->view : NULL;
     if (!ctx || !source || !view || bounds.w <= 0 || bounds.h <= 0) { prof_end(); return; }
 
-    app_rect(app, (F32)bounds.x, (F32)bounds.y, (F32)bounds.w, (F32)bounds.h, SUNKEN_BG);
+    app_rect(app, (f32)bounds.x, (f32)bounds.y, (f32)bounds.w, (f32)bounds.h, SUNKEN_BG);
 
     if (ctx->count <= 0 || !source->items) {
         const char *msg = "No decisions match this filter";
@@ -622,7 +622,7 @@ static void decision_custom_draw(App *app, mu_Rect bounds, void *data) {
         else if (!view->decision_head[0] && source->count == 0) msg = "Open a Git repository or add .managerc_decisions";
         else if (source->count > 0 && source->pending_count == 0) msg = "Inbox clear \xe2\x80\x94 all decisions triaged (switch filter to All)";
         else if (source->count == 0) msg = "No judgment calls detected in this scope (try Last 5 commits)";
-        app_text(app, (F32)(bounds.x + 14), (F32)(bounds.y + 16), bounds, MUTED_FG, 0, "%s", msg);
+        app_text(app, (f32)(bounds.x + 14), (f32)(bounds.y + 16), bounds, MUTED_FG, 0, "%s", msg);
         prof_end();
         return;
     }
@@ -643,7 +643,7 @@ static void decision_custom_draw(App *app, mu_Rect bounds, void *data) {
         const ProjectDecision *item = &source->items[item_index];
         int cy = bounds.y + (row - first) * DEC_CARD_H;
         if (cy >= bounds.y + bounds.h) break;
-        int is_in_sel = (ctx->sel_mask & (1ULL << (U32)item_index)) != 0;
+        int is_in_sel = (ctx->sel_mask & (1ULL << (u32)item_index)) != 0;
         int is_focused = (row == ctx->selected_row);
         int is_hovered = (row == ctx->hovered_row);
         int is_editing = (ctx->editing && item->fingerprint == ctx->edit_fp);
@@ -656,43 +656,43 @@ static void decision_custom_draw(App *app, mu_Rect bounds, void *data) {
         else if (item->status == PROJECT_DECISION_REJECTED) bg = rej_bg;
         else if (item->status == PROJECT_DECISION_EXPLAIN) bg = exp_bg;
         else if (item->status == PROJECT_DECISION_LOCKED) bg = lock_bg;
-        app_rect(app, (F32)bounds.x, (F32)cy, (F32)bounds.w, (F32)DEC_CARD_H, bg);
+        app_rect(app, (f32)bounds.x, (f32)cy, (f32)bounds.w, (f32)DEC_CARD_H, bg);
 
         /* Left category stripe. */
         mu_Color stripe = g_dec_cat_accent[cat];
         if (item->status == PROJECT_DECISION_ACCEPTED) {
             stripe = (mu_Color){58, 66, 80, 255};
         }
-        app_rect(app, (F32)bounds.x, (F32)cy, 3.0f, (F32)(DEC_CARD_H - 1), stripe);
+        app_rect(app, (f32)bounds.x, (f32)cy, 3.0f, (f32)(DEC_CARD_H - 1), stripe);
 
         /* Subtle classic Win32 focus hairline on focused row while pane is active. */
         if (is_focused && ctx->selected_row >= 0 && ctx->active_pane) {
             mu_Color focus_line = (mu_Color){92, 152, 228, 255};
-            app_rect(app, (F32)(bounds.x + 3), (F32)cy, (F32)Max(0, bounds.w - 3), 1.0f, focus_line);
-            app_rect(app, (F32)(bounds.x + 3), (F32)(cy + DEC_CARD_H - 2), (F32)Max(0, bounds.w - 3), 1.0f, focus_line);
+            app_rect(app, (f32)(bounds.x + 3), (f32)cy, (f32)Max(0, bounds.w - 3), 1.0f, focus_line);
+            app_rect(app, (f32)(bounds.x + 3), (f32)(cy + DEC_CARD_H - 2), (f32)Max(0, bounds.w - 3), 1.0f, focus_line);
         }
 
         /* Category pill background. */
         int pill_w = decision_pill_width(cat);
-        app_rect(app, (F32)left_x, (F32)(cy + 8), (F32)pill_w, 18.0f, g_dec_cat_pill_bg[cat]);
+        app_rect(app, (f32)left_x, (f32)(cy + 8), (f32)pill_w, 18.0f, g_dec_cat_pill_bg[cat]);
 
         /* Bottom hairline divider. */
-        app_rect(app, (F32)bounds.x, (F32)(cy + DEC_CARD_H - 1), (F32)bounds.w, 1.0f, (mu_Color){34, 40, 50, 255});
+        app_rect(app, (f32)bounds.x, (f32)(cy + DEC_CARD_H - 1), (f32)bounds.w, 1.0f, (mu_Color){34, 40, 50, 255});
 
         /* Inline editor input box OR high-contrast action buttons on hovered / single-selected card. */
         int show_buttons = is_hovered || (is_in_sel && ctx->selected_count == 1);
         if (is_editing) {
             int input_x = left_x;
             int input_w = Max(60, bounds.w - (left_x - bounds.x) - 132);
-            app_rect(app, (F32)input_x, (F32)(cy + 52), (F32)input_w, 22.0f, (mu_Color){12, 15, 20, 255});
-            app_rect(app, (F32)input_x, (F32)(cy + 52), (F32)input_w, 1.0f, (mu_Color){84, 142, 216, 255});
-            app_rect(app, (F32)input_x, (F32)(cy + 73), (F32)input_w, 1.0f, (mu_Color){84, 142, 216, 255});
+            app_rect(app, (f32)input_x, (f32)(cy + 52), (f32)input_w, 22.0f, (mu_Color){12, 15, 20, 255});
+            app_rect(app, (f32)input_x, (f32)(cy + 52), (f32)input_w, 1.0f, (mu_Color){84, 142, 216, 255});
+            app_rect(app, (f32)input_x, (f32)(cy + 73), (f32)input_w, 1.0f, (mu_Color){84, 142, 216, 255});
             const char *note_str = ctx->edit_note ? ctx->edit_note : "";
             int nlen = (int)cstring8_length(note_str);
             int cur = Clamp(0, ctx->edit_cursor, nlen);
-            F32 caret_x = (F32)(input_x + 6) + decision_text_width_tag(app, 0, note_str, cur);
-            if (caret_x < (F32)(input_x + input_w - 4)) {
-                app_rect(app, caret_x, (F32)(cy + 55), 1.5f, 16.0f, (mu_Color){142, 198, 252, 255});
+            f32 caret_x = (f32)(input_x + 6) + decision_text_width_tag(app, 0, note_str, cur);
+            if (caret_x < (f32)(input_x + input_w - 4)) {
+                app_rect(app, caret_x, (f32)(cy + 55), 1.5f, 16.0f, (mu_Color){142, 198, 252, 255});
             }
             DecisionCardButton buttons[7];
             int btn_count = decision_card_buttons(bounds.x, cy, bounds.w, item, 1, buttons);
@@ -704,9 +704,9 @@ static void decision_custom_draw(App *app, mu_Rect bounds, void *data) {
                 mu_Color bbd = buttons[b].action_id == DEC_ACT_SAVE_NOTE
                              ? (hot ? (mu_Color){166, 214, 255, 255} : (mu_Color){114, 176, 246, 255})
                              : (hot ? (mu_Color){156, 174, 202, 255} : (mu_Color){112, 128, 152, 255});
-                app_rect(app, (F32)buttons[b].x, (F32)buttons[b].y, (F32)buttons[b].w, (F32)buttons[b].h, bbd);
-                app_rect(app, (F32)(buttons[b].x + 1), (F32)(buttons[b].y + 1),
-                         (F32)Max(0, buttons[b].w - 2), (F32)Max(0, buttons[b].h - 2), bbg);
+                app_rect(app, (f32)buttons[b].x, (f32)buttons[b].y, (f32)buttons[b].w, (f32)buttons[b].h, bbd);
+                app_rect(app, (f32)(buttons[b].x + 1), (f32)(buttons[b].y + 1),
+                         (f32)Max(0, buttons[b].w - 2), (f32)Max(0, buttons[b].h - 2), bbg);
             }
         } else if (show_buttons) {
             DecisionCardButton buttons[7];
@@ -720,11 +720,11 @@ static void decision_custom_draw(App *app, mu_Rect bounds, void *data) {
                     bbd = (mu_Color){118, 174, 242, 255};
                 }
                 mu_Color top_hi = oklab_adjust(bbg, +0.06f, 1.0f);
-                app_rect(app, (F32)buttons[b].x, (F32)buttons[b].y, (F32)buttons[b].w, (F32)buttons[b].h, bbd);
-                app_rect(app, (F32)(buttons[b].x + 1), (F32)(buttons[b].y + 1),
-                         (F32)Max(0, buttons[b].w - 2), (F32)Max(0, buttons[b].h - 2), bbg);
-                app_rect(app, (F32)(buttons[b].x + 1), (F32)(buttons[b].y + 1),
-                         (F32)Max(0, buttons[b].w - 2), 1.0f, top_hi);
+                app_rect(app, (f32)buttons[b].x, (f32)buttons[b].y, (f32)buttons[b].w, (f32)buttons[b].h, bbd);
+                app_rect(app, (f32)(buttons[b].x + 1), (f32)(buttons[b].y + 1),
+                         (f32)Max(0, buttons[b].w - 2), (f32)Max(0, buttons[b].h - 2), bbg);
+                app_rect(app, (f32)(buttons[b].x + 1), (f32)(buttons[b].y + 1),
+                         (f32)Max(0, buttons[b].w - 2), 1.0f, top_hi);
             }
         }
     }
@@ -735,7 +735,7 @@ static void decision_custom_draw(App *app, mu_Rect bounds, void *data) {
         const ProjectDecision *item = &source->items[item_index];
         int cy = bounds.y + (row - first) * DEC_CARD_H;
         if (cy >= bounds.y + bounds.h) break;
-        int is_in_sel = (ctx->sel_mask & (1ULL << (U32)item_index)) != 0;
+        int is_in_sel = (ctx->sel_mask & (1ULL << (u32)item_index)) != 0;
         int is_hovered = (row == ctx->hovered_row);
         int is_editing = (ctx->editing && item->fingerprint == ctx->edit_fp);
         int show_buttons = is_hovered || (is_in_sel && ctx->selected_count == 1);
@@ -745,7 +745,7 @@ static void decision_custom_draw(App *app, mu_Rect bounds, void *data) {
 
         int pill_w = decision_pill_width(cat);
         mu_Rect pill_clip = mu_rect(left_x, cy + 8, pill_w, 18);
-        app_text(app, (F32)(left_x + 6), (F32)(cy + 10), pill_clip,
+        app_text(app, (f32)(left_x + 6), (f32)(cy + 10), pill_clip,
                  dimmed ? MUTED_FG : g_dec_cat_pill_fg[cat], UI_BOLD, "%s", DECISION_CAT_TAGS[cat]);
 
         /* Right-aligned basename:line (full path:line when wide) + optional status badge. */
@@ -766,9 +766,9 @@ static void decision_custom_draw(App *app, mu_Rect bounds, void *data) {
         sb_cstr(&loc, display_path);
         if (item->line > 0) {
             sb_char(&loc, ':');
-            sb_u64(&loc, (U64)item->line);
+            sb_u64(&loc, (u64)item->line);
         }
-        F32 loc_w = decision_text_width(app, loc_buf, 1);
+        f32 loc_w = decision_text_width(app, loc_buf, 1);
         int show_loc = bounds.w >= 320;
         int max_loc_w = bounds.w * 36 / 100;
         int loc_draw_w = show_loc ? Min((int)loc_w + 2, max_loc_w) : 0;
@@ -776,22 +776,22 @@ static void decision_custom_draw(App *app, mu_Rect bounds, void *data) {
         int title_x = left_x + pill_w + 8;
         int title_w = Max(40, bounds.w - (title_x - bounds.x) - loc_draw_w - 20);
         char fitted_title[128];
-        decision_fit_ellipsis(app, 1, item->title, (F32)title_w, fitted_title, (int)sizeof(fitted_title));
+        decision_fit_ellipsis(app, 1, item->title, (f32)title_w, fitted_title, (int)sizeof(fitted_title));
         mu_Rect title_clip = mu_rect(title_x, cy + 6, title_w + 2, 22);
-        app_text(app, (F32)title_x, (F32)(cy + 10), title_clip,
+        app_text(app, (f32)title_x, (f32)(cy + 10), title_clip,
                  dimmed ? MUTED_FG : LIGHT_FG, UI_BOLD, "%s", fitted_title);
 
         if (show_loc && loc_draw_w > 24) {
             char fitted_loc[160];
-            decision_fit_ellipsis(app, FONT_MONO_ID, loc_buf, (F32)loc_draw_w, fitted_loc, (int)sizeof(fitted_loc));
-            F32 actual_loc_w = decision_text_width(app, fitted_loc, 1);
+            decision_fit_ellipsis(app, FONT_MONO_ID, loc_buf, (f32)loc_draw_w, fitted_loc, (int)sizeof(fitted_loc));
+            f32 actual_loc_w = decision_text_width(app, fitted_loc, 1);
             int loc_x = bounds.x + bounds.w - (int)actual_loc_w - 10;
             mu_Rect loc_clip = mu_rect(loc_x - 2, cy + 6, (int)actual_loc_w + 6, 22);
             mu_Color loc_col = item->status == PROJECT_DECISION_REJECTED ? (mu_Color){244, 152, 148, 255}
                              : item->status == PROJECT_DECISION_EXPLAIN ? (mu_Color){142, 198, 250, 255}
                              : item->status == PROJECT_DECISION_LOCKED ? (mu_Color){142, 224, 174, 255}
                              : DIM_FG;
-            app_text(app, (F32)loc_x, (F32)(cy + 10), loc_clip, loc_col, UI_MONO, "%s", fitted_loc);
+            app_text(app, (f32)loc_x, (f32)(cy + 10), loc_clip, loc_col, UI_MONO, "%s", fitted_loc);
         }
 
         /* Row 2: concise detail or saved directive/question note (clean ellipsis). */
@@ -803,18 +803,18 @@ static void decision_custom_draw(App *app, mu_Rect bounds, void *data) {
             sb_cstr(&nlb, item->status == PROJECT_DECISION_EXPLAIN ? "Question: " : "Directive: ");
             sb_cstr(&nlb, item->note);
             char fitted_note[160];
-            decision_fit_ellipsis(app, 0, note_line, (F32)detail_w, fitted_note, (int)sizeof(fitted_note));
+            decision_fit_ellipsis(app, 0, note_line, (f32)detail_w, fitted_note, (int)sizeof(fitted_note));
             mu_Color note_col = item->status == PROJECT_DECISION_REJECTED
                               ? (mu_Color){248, 198, 134, 255}
                               : item->status == PROJECT_DECISION_EXPLAIN
                               ? (mu_Color){154, 208, 252, 255}
                               : (mu_Color){156, 216, 178, 255};
-            app_text(app, (F32)left_x, (F32)(cy + 32), detail_clip,
+            app_text(app, (f32)left_x, (f32)(cy + 32), detail_clip,
                      note_col, 0, "%s", fitted_note);
         } else if (item->detail[0]) {
             char fitted_detail[160];
-            decision_fit_ellipsis(app, FONT_MONO_ID, item->detail, (F32)detail_w, fitted_detail, (int)sizeof(fitted_detail));
-            app_text(app, (F32)left_x, (F32)(cy + 32), detail_clip,
+            decision_fit_ellipsis(app, FONT_MONO_ID, item->detail, (f32)detail_w, fitted_detail, (int)sizeof(fitted_detail));
+            app_text(app, (f32)left_x, (f32)(cy + 32), detail_clip,
                      dimmed ? DIM_FG : MUTED_FG, UI_MONO, "%s", fitted_detail);
         }
 
@@ -825,18 +825,18 @@ static void decision_custom_draw(App *app, mu_Rect bounds, void *data) {
             mu_Rect in_clip = mu_rect(input_x + 6, cy + 52, Max(20, input_w - 12), 22);
             const char *note_str = ctx->edit_note ? ctx->edit_note : "";
             if (*note_str) {
-                app_text(app, (F32)(input_x + 6), (F32)(cy + 56), in_clip, LIGHT_FG, 0, "%s", note_str);
+                app_text(app, (f32)(input_x + 6), (f32)(cy + 56), in_clip, LIGHT_FG, 0, "%s", note_str);
             } else {
                 const char *placeholder = (ctx->edit_mode == DEC_EDIT_EXPLAIN)
                     ? "Type question for agent (Enter to save)\xe2\x80\xa6"
                     : "Type steering directive for agent (Enter to save)\xe2\x80\xa6";
-                app_text(app, (F32)(input_x + 6), (F32)(cy + 56), in_clip, DIM_FG, 0, "%s", placeholder);
+                app_text(app, (f32)(input_x + 6), (f32)(cy + 56), in_clip, DIM_FG, 0, "%s", placeholder);
             }
             DecisionCardButton buttons[7];
             int btn_count = decision_card_buttons(bounds.x, cy, bounds.w, item, 1, buttons);
             for (int b = 0; b < btn_count; ++b) {
                 mu_Rect bclip = mu_rect(buttons[b].x, buttons[b].y, buttons[b].w, buttons[b].h);
-                app_text(app, (F32)(buttons[b].x + 7), (F32)(buttons[b].y + 4), bclip,
+                app_text(app, (f32)(buttons[b].x + 7), (f32)(buttons[b].y + 4), bclip,
                          LIGHT_FG, 0, "%s", buttons[b].label);
             }
         } else if (show_buttons) {
@@ -845,20 +845,20 @@ static void decision_custom_draw(App *app, mu_Rect bounds, void *data) {
             for (int b = 0; b < btn_count; ++b) {
                 mu_Rect bclip = mu_rect(buttons[b].x, buttons[b].y, buttons[b].w, buttons[b].h);
                 int hot = is_hovered && ctx->hovered_action == buttons[b].action_id;
-                U32 bflags = (buttons[b].action_id == DEC_ACT_ACCEPT) ? UI_BOLD : 0;
-                app_text(app, (F32)(buttons[b].x + 7), (F32)(buttons[b].y + 4), bclip,
+                u32 bflags = (buttons[b].action_id == DEC_ACT_ACCEPT) ? UI_BOLD : 0;
+                app_text(app, (f32)(buttons[b].x + 7), (f32)(buttons[b].y + 4), bclip,
                          hot ? (mu_Color){255, 255, 255, 255} : (mu_Color){240, 245, 252, 255},
                          bflags, "%s", buttons[b].label);
             }
         } else if (item->note[0] && item->detail[0]) {
             mu_Rect sub_clip = mu_rect(left_x, cy + 54, detail_w, 18);
-            app_text(app, (F32)left_x, (F32)(cy + 55), sub_clip, DIM_FG, UI_MONO, "%s", item->detail);
+            app_text(app, (f32)left_x, (f32)(cy + 55), sub_clip, DIM_FG, UI_MONO, "%s", item->detail);
         }
     }
     prof_end();
 }
 
-static int decision_count_mask(U64 mask) {
+static int decision_count_mask(u64 mask) {
     int count = 0;
     while (mask) {
         count += (int)(mask & 1ULL);
@@ -867,14 +867,14 @@ static int decision_count_mask(U64 mask) {
     return count;
 }
 
-static U64 decision_visible_pending_mask(const DecisionDataSource *source, const DecisionFilterResult *filtered) {
-    U64 mask = 0;
+static u64 decision_visible_pending_mask(const DecisionDataSource *source, const DecisionFilterResult *filtered) {
+    u64 mask = 0;
     if (!source || !source->items || !filtered) return 0;
     for (int row = 0; row < filtered->count; ++row) {
         int item_index = filtered->indices[row];
         if (item_index >= 0 && item_index < source->count &&
             source->items[item_index].status == PROJECT_DECISION_PENDING) {
-            mask |= (1ULL << (U32)item_index);
+            mask |= (1ULL << (u32)item_index);
         }
     }
     return mask;
@@ -895,18 +895,18 @@ static PaneHeaderAction decision_view_pane(App *app, AppState *state, const Proj
     }
 
     int committed_scope = Clamp(0, state->decision_scope_ui, PROJECT_DECISION_SCOPE_COUNT - 1);
-    S32 live_scope = committed_scope;
-    S32 live_filter = Clamp(0, state->decision_filter, DEC_FILTER_COUNT - 1);
+    i32 live_scope = committed_scope;
+    i32 live_filter = Clamp(0, state->decision_filter, DEC_FILTER_COUNT - 1);
 
     /* Mask out any selection bits beyond current source->count. */
     int total_items = Clamp(0, source->count, PROJECT_DECISIONS_MAX);
-    U64 valid_mask = total_items >= 64 ? ~0ULL : ((1ULL << (U32)total_items) - 1ULL);
+    u64 valid_mask = total_items >= 64 ? ~0ULL : ((1ULL << (u32)total_items) - 1ULL);
     state->decision_sel_mask &= valid_mask;
 
     /* Pre-compute filtered list so header Accept All knows visible pending count. */
     DecisionFilterResult filtered;
     decision_build_filtered(source, Clamp(0, state->decision_preview_filter, DEC_FILTER_COUNT - 1), &filtered);
-    U64 pending_vis_mask = decision_visible_pending_mask(source, &filtered);
+    u64 pending_vis_mask = decision_visible_pending_mask(source, &filtered);
     int pending_vis_count = decision_count_mask(pending_vis_mask);
     int feedback_count = source->rejected_count + source->explain_count;
 
@@ -956,7 +956,7 @@ static PaneHeaderAction decision_view_pane(App *app, AppState *state, const Proj
         sb_cstr(&aab, "Accept all");
         if (pending_vis_count > 0) {
             sb_cstr(&aab, " (");
-            sb_u64(&aab, (U64)(U32)pending_vis_count);
+            sb_u64(&aab, (u64)(u32)pending_vis_count);
             sb_char(&aab, ')');
         }
         UIWidget *aa_btn = ui_button(app, key, "%s", aa_label);
@@ -970,7 +970,7 @@ static PaneHeaderAction decision_view_pane(App *app, AppState *state, const Proj
             sb_cstr(&cb, "Copied!");
         } else if (feedback_count > 0) {
             sb_cstr(&cb, "Copy (");
-            sb_u64(&cb, (U64)(U32)feedback_count);
+            sb_u64(&cb, (u64)(u32)feedback_count);
             sb_char(&cb, ')');
         } else {
             sb_cstr(&cb, "Copy");
@@ -1269,14 +1269,14 @@ static PaneHeaderAction decision_view_pane(App *app, AppState *state, const Proj
                 if (state->decision_anchor < 0) state->decision_anchor = state->decision_selected;
                 int lo = Min(state->decision_anchor, state->decision_selected);
                 int hi = Max(state->decision_anchor, state->decision_selected);
-                U64 range_mask = ctrl ? state->decision_sel_mask : 0ULL;
+                u64 range_mask = ctrl ? state->decision_sel_mask : 0ULL;
                 for (int row = lo; row <= hi; ++row) {
-                    range_mask |= (1ULL << (U32)filtered.indices[row]);
+                    range_mask |= (1ULL << (u32)filtered.indices[row]);
                 }
                 state->decision_sel_mask = range_mask;
             } else if (!ctrl) {
                 state->decision_anchor = state->decision_selected;
-                state->decision_sel_mask = (1ULL << (U32)filtered.indices[state->decision_selected]);
+                state->decision_sel_mask = (1ULL << (u32)filtered.indices[state->decision_selected]);
             }
             int visible_cards = Max(1, viewport_h / DEC_CARD_H);
             if (state->decision_selected < first_card) {
@@ -1291,9 +1291,9 @@ static PaneHeaderAction decision_view_pane(App *app, AppState *state, const Proj
         int sel_idx = filtered.indices[active_row];
         const ProjectDecision *sel_item = &source->items[sel_idx];
         if (ctrl && key_went_down(&app->input, 'a')) {
-            U64 all_vis = 0;
+            u64 all_vis = 0;
             for (int row = 0; row < filtered.count; ++row) {
-                all_vis |= (1ULL << (U32)filtered.indices[row]);
+                all_vis |= (1ULL << (u32)filtered.indices[row]);
             }
             state->decision_sel_mask = all_vis;
             if (state->decision_selected < 0) {
@@ -1304,7 +1304,7 @@ static PaneHeaderAction decision_view_pane(App *app, AppState *state, const Proj
             /* Ctrl+Space (or Space) toggles focused item in classic Windows list style. */
             if (state->decision_selected < 0) state->decision_selected = 0;
             int tog_idx = filtered.indices[state->decision_selected];
-            state->decision_sel_mask ^= (1ULL << (U32)tog_idx);
+            state->decision_sel_mask ^= (1ULL << (u32)tog_idx);
             state->decision_anchor = state->decision_selected;
         } else if (!ctrl) {
             if (key_went_down(&app->input, KEY_ESCAPE) &&
@@ -1375,14 +1375,14 @@ static PaneHeaderAction decision_view_pane(App *app, AppState *state, const Proj
     };
     if (filtered.count > 0) {
         MemoryCopy(g_dec_draw[draw_slot].filtered, filtered.indices,
-                   (U64)filtered.count * sizeof(int));
+                   (u64)filtered.count * sizeof(int));
     }
 
-    int thumb_size = max_px > 0 ? Min(viewport_h, Max(28, (int)((F32)viewport_h * viewport_h / (F32)Max(1, total_px)))) : viewport_h;
+    int thumb_size = max_px > 0 ? Min(viewport_h, Max(28, (int)((f32)viewport_h * viewport_h / (f32)Max(1, total_px)))) : viewport_h;
     int travel = viewport_h - thumb_size;
     int pos_px = first_card * DEC_CARD_H;
     Thumb thumb = {
-        max_px > 0 ? (int)((F32)travel * Clamp(0.0f, (F32)pos_px, (F32)max_px) / (F32)max_px + 0.5f) : 0,
+        max_px > 0 ? (int)((f32)travel * Clamp(0.0f, (f32)pos_px, (f32)max_px) / (f32)max_px + 0.5f) : 0,
         thumb_size,
         over_body && mouse_x >= pane_x + width - Bar,
     };
@@ -1434,26 +1434,26 @@ static PaneHeaderAction decision_view_pane(App *app, AppState *state, const Proj
                 }
                 int lo = Min(state->decision_anchor, hovered_row);
                 int hi = Max(state->decision_anchor, hovered_row);
-                U64 range_mask = ctrl ? state->decision_sel_mask : 0ULL;
+                u64 range_mask = ctrl ? state->decision_sel_mask : 0ULL;
                 for (int row = lo; row <= hi; ++row) {
-                    range_mask |= (1ULL << (U32)filtered.indices[row]);
+                    range_mask |= (1ULL << (u32)filtered.indices[row]);
                 }
                 state->decision_sel_mask = range_mask;
                 state->decision_selected = hovered_row;
             } else if (hovered_action == DEC_ACT_NONE && ctrl) {
-                state->decision_sel_mask ^= (1ULL << (U32)item_index);
+                state->decision_sel_mask ^= (1ULL << (u32)item_index);
                 state->decision_selected = hovered_row;
                 state->decision_anchor = hovered_row;
             } else if (hovered_action == DEC_ACT_ACCEPT) {
                 state->decision_selected = hovered_row;
                 state->decision_editing = 0;
                 decision_send_triage(api, item->fingerprint, "accept", "");
-                state->decision_sel_mask &= ~(1ULL << (U32)item_index);
+                state->decision_sel_mask &= ~(1ULL << (u32)item_index);
             } else if (hovered_action == DEC_ACT_LOCK) {
                 state->decision_selected = hovered_row;
                 state->decision_editing = 0;
                 decision_send_triage(api, item->fingerprint, "lock", item->note);
-                state->decision_sel_mask &= ~(1ULL << (U32)item_index);
+                state->decision_sel_mask &= ~(1ULL << (u32)item_index);
             } else if (hovered_action == DEC_ACT_REDIRECT) {
                 state->decision_selected = hovered_row;
                 state->decision_sel_mask = 0;
@@ -1466,7 +1466,7 @@ static PaneHeaderAction decision_view_pane(App *app, AppState *state, const Proj
                 } else {
                     state->decision_editing = 0;
                     decision_send_triage(api, item->fingerprint, "explain", "");
-                    state->decision_sel_mask &= ~(1ULL << (U32)item_index);
+                    state->decision_sel_mask &= ~(1ULL << (u32)item_index);
                 }
             } else if (hovered_action == DEC_ACT_PEEK) {
                 state->decision_selected = hovered_row;
@@ -1476,7 +1476,7 @@ static PaneHeaderAction decision_view_pane(App *app, AppState *state, const Proj
                 state->decision_selected = hovered_row;
                 state->decision_editing = 0;
                 decision_send_triage(api, item->fingerprint, "reset", "");
-                state->decision_sel_mask &= ~(1ULL << (U32)item_index);
+                state->decision_sel_mask &= ~(1ULL << (u32)item_index);
             } else if (hovered_action == DEC_ACT_SAVE_NOTE) {
                 const char *verb = (state->decision_edit_mode == DEC_EDIT_EXPLAIN) ? "explain" : "reject";
                 if (decision_count_mask(state->decision_sel_mask) >= 2) {
@@ -1491,7 +1491,7 @@ static PaneHeaderAction decision_view_pane(App *app, AppState *state, const Proj
             } else {
                 state->decision_selected = hovered_row;
                 state->decision_anchor = hovered_row;
-                state->decision_sel_mask = (1ULL << (U32)item_index);
+                state->decision_sel_mask = (1ULL << (u32)item_index);
                 if (state->decision_editing && item->fingerprint != state->decision_edit_fp) {
                     state->decision_editing = 0;
                 }

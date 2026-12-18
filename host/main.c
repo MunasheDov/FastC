@@ -18,16 +18,16 @@
 
 /* The JIT and clang checker use project-relative include paths. Resolve
    caller-owned paths before switching to the executable's project root. */
-static int startup_paths(int argc, char **argv, char *exe_out, size_t exe_cap) {
+static int startup_paths(int argc, char **argv, char *exe_out, usize exe_cap) {
     char exe[PATH_MAX], root[PATH_MAX], cwd[PATH_MAX];
-    ssize_t n = readlink("/proc/self/exe", exe, sizeof(exe) - 1);
+    isize n = readlink("/proc/self/exe", exe, sizeof(exe) - 1);
     if (n <= 0 || !getcwd(cwd, sizeof(cwd))) return 0;
     exe[n] = '\0';
     static const char deleted_suffix[] = " (deleted)";
-    size_t suffix_len = sizeof(deleted_suffix) - 1;
-    if ((size_t)n > suffix_len &&
-        strcmp(exe + (size_t)n - suffix_len, deleted_suffix) == 0) {
-        exe[(size_t)n - suffix_len] = '\0';
+    usize suffix_len = sizeof(deleted_suffix) - 1;
+    if ((usize)n > suffix_len &&
+        strcmp(exe + (usize)n - suffix_len, deleted_suffix) == 0) {
+        exe[(usize)n - suffix_len] = '\0';
     }
     if (exe_out && exe_cap > 0) snprintf(exe_out, exe_cap, "%s", exe);
     char *slash = strrchr(exe, '/');
@@ -71,13 +71,13 @@ static int build_handoff_path(char out_path[PATH_MAX]) {
                 *cursor = saved;
                 if (!saved) break;
             }
-            if (ok && snprintf(out_path, PATH_MAX, "%s/handoff-%ld.bin",
-                               directory, (long)getpid()) < PATH_MAX) {
+            if (ok && snprintf(out_path, PATH_MAX, "%s/handoff-%lld.bin",
+                               directory, (i64)getpid()) < PATH_MAX) {
                 return 1;
             }
         }
     }
-    return snprintf(out_path, PATH_MAX, "/tmp/fastc-handoff-%ld.bin", (long)getpid()) < PATH_MAX;
+    return snprintf(out_path, PATH_MAX, "/tmp/fastc-handoff-%lld.bin", (i64)getpid()) < PATH_MAX;
 }
 
 PlatformRuntime g_rt;
@@ -123,8 +123,8 @@ static int fastc_redirects_cli_main(int argc, char **argv) {
         return 2;
     }
 
-    size_t redirects_len = 0;
-    size_t contracts_len = 0;
+    usize redirects_len = 0;
+    usize contracts_len = 0;
     int has_redirects = project_store_read_redirects(repo_path, redirects_text, 65536, &redirects_len);
     int has_contracts = project_store_read_contracts(repo_path, contracts_text, 65536, &contracts_len);
 
@@ -167,7 +167,7 @@ int main(int argc, char **argv) {
         if (!ipc_s) { fprintf(stderr, "guest: --ipc-fd required\n"); return 2; }
         return guest_run(atoi(ipc_s), crash_s ? atoi(crash_s) : -1, app_dir);
     }
-    char **saved_argv = (char **)calloc((size_t)argc + 1, sizeof(char *));
+    char **saved_argv = (char **)calloc((usize)argc + 1, sizeof(char *));
     if (saved_argv) {
         for (int i = 0; i < argc; ++i) saved_argv[i] = argv[i];
         saved_argv[argc] = NULL;
@@ -367,7 +367,7 @@ int main(int argc, char **argv) {
            Runs AFTER mcp init so Host transports stay live even if the
            Guest dies. Skips in-process JIT init below. */
         char self_exe[512];
-        ssize_t el = readlink("/proc/self/exe", self_exe, sizeof(self_exe) - 1);
+        isize el = readlink("/proc/self/exe", self_exe, sizeof(self_exe) - 1);
         if (el > 0) {
             self_exe[el] = '\0';
             int started = host_supervisor_init(self_exe, g_rt.app_dir) == 0;
@@ -410,17 +410,17 @@ int main(int argc, char **argv) {
     g_rt.active_gen = jit_total_gens();
     g_rt.app_state_sz = g_rt.procs.state_size();
     char line[256];
-    snprintf(line, sizeof(line), "COMPILE_OK gen=%d compile_ms=%.2f state_bytes=%lu headless=%d",
-             g_rt.active_gen, init_ms, (unsigned long)g_rt.app_state_sz, g_rt.headless);
+    snprintf(line, sizeof(line), "COMPILE_OK gen=%d compile_ms=%.2f state_bytes=%llu headless=%d",
+             g_rt.active_gen, init_ms, (u64)g_rt.app_state_sz, g_rt.headless);
     platform_emit_status(line);
 #else
     fprintf(stderr, "ERR jit_disabled\n");
     return 1;
 #endif
 
-    g_rt.app_state    = calloc(1, (size_t)g_rt.app_state_sz);
+    g_rt.app_state    = calloc(1, (usize)g_rt.app_state_sz);
     g_rt.state_schema = jit_read_schema_for_marshal(g_rt.app_state_path);
-    g_rt.pre_step_state = malloc((size_t)g_rt.app_state_sz);
+    g_rt.pre_step_state = malloc((usize)g_rt.app_state_sz);
     g_rt.pre_step_cap   = g_rt.app_state_sz;
 
     jit_register_bounds(g_rt.active_gen, g_rt.app_state, g_rt.app_state_sz,

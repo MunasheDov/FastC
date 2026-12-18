@@ -170,7 +170,7 @@ static void dialog(App *app, AppState *st, const ProjectAPI *api) {
             return;
         }
         undo_push(app,path,sizeof(st->path));
-        MemoryMove(path,choice,(U64)len);
+        MemoryMove(path,choice,(u64)len);
         if (slash) path[len++] = '/';
         path[len] = 0;
         undo_commit(app);

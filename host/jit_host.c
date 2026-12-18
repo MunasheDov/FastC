@@ -40,10 +40,10 @@ double platform_now_sec(void) {
     return (double)ts.tv_sec + (double)ts.tv_nsec * 1e-9;
 }
 
-U64 platform_now_ns(void) {
+u64 platform_now_ns(void) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (U64)ts.tv_sec * 1000000000ULL + (U64)ts.tv_nsec;
+    return (u64)ts.tv_sec * 1000000000ULL + (u64)ts.tv_nsec;
 }
 
 void platform_emit_status(const char *line) {
@@ -69,15 +69,15 @@ static float host_math_powf(float x, float y) { return powf(x, y); }
 static float host_math_cbrtf(float x)         { return cbrtf(x); }
 static float host_math_expf(float x)          { return expf(x); }
 
-static U64 host_rng_seed(void) {
-    U64 v = 0;
+static u64 host_rng_seed(void) {
+    u64 v = 0;
     int fd = open("/dev/urandom", O_RDONLY);
     if (fd >= 0) {
-        ssize_t n = read(fd, &v, sizeof(v));
+        isize n = read(fd, &v, sizeof(v));
         close(fd);
-        if (n == (ssize_t)sizeof(v) && v != 0) return v;
+        if (n == (isize)sizeof(v) && v != 0) return v;
     }
-    v = platform_now_ns() ^ ((U64)(usize)&g_rt << 17) ^ ((U64)getpid() * 0x9E3779B97F4A7C15ULL);
+    v = platform_now_ns() ^ ((u64)(usize)&g_rt << 17) ^ ((u64)getpid() * 0x9E3779B97F4A7C15ULL);
     return v ? v : 0xA341316C5EED1234ULL;
 }
 
@@ -93,7 +93,7 @@ static int sanitize_save_name(const char *name) {
     return 1;
 }
 
-static S32 host_save_file(const char *name, const void *data, U64 size) {
+static i32 host_save_file(const char *name, const void *data, u64 size) {
     if (!sanitize_save_name(name) || (!data && size > 0)) return 0;
     char dir[384], path[512];
     snprintf(dir, sizeof(dir), "%s/.save", g_rt.app_dir);
@@ -101,40 +101,40 @@ static S32 host_save_file(const char *name, const void *data, U64 size) {
     snprintf(path, sizeof(path), "%s/%s", dir, name);
     FILE *f = fopen(path, "wb");
     if (!f) return 0;
-    size_t written = size > 0 ? fwrite(data, 1, (size_t)size, f) : 0;
+    usize written = size > 0 ? fwrite(data, 1, (usize)size, f) : 0;
     fclose(f);
-    return (written == (size_t)size) ? 1 : 0;
+    return (written == (usize)size) ? 1 : 0;
 }
 
-static S32 host_load_file(const char *name, void *buf, U64 cap, U64 *out_size) {
+static i32 host_load_file(const char *name, void *buf, u64 cap, u64 *out_size) {
     if (out_size) *out_size = 0;
     if (!sanitize_save_name(name) || !buf || cap == 0) return 0;
     char path[512];
     snprintf(path, sizeof(path), "%s/.save/%s", g_rt.app_dir, name);
     FILE *f = fopen(path, "rb");
     if (!f) return 0;
-    size_t got = fread(buf, 1, (size_t)cap, f);
+    usize got = fread(buf, 1, (usize)cap, f);
     fclose(f);
-    if (out_size) *out_size = (U64)got;
+    if (out_size) *out_size = (u64)got;
     return 1;
 }
 
 /* ---- VM Guard Pages & Extension Registry ---- */
-static void *vm_alloc_guarded(size_t payload_bytes, size_t *out_payload_aligned, size_t *out_total_bytes) {
-    size_t page = (size_t)sysconf(_SC_PAGESIZE);
-    size_t aligned = (payload_bytes + page - 1) & ~(page - 1);
-    size_t total = aligned + page;
+static void *vm_alloc_guarded(usize payload_bytes, usize *out_payload_aligned, usize *out_total_bytes) {
+    usize page = (usize)sysconf(_SC_PAGESIZE);
+    usize aligned = (payload_bytes + page - 1) & ~(page - 1);
+    usize total = aligned + page;
     void *base = mmap(NULL, total, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (base == MAP_FAILED) return NULL;
-    mprotect((U8 *)base + aligned, page, PROT_NONE);
+    mprotect((u8 *)base + aligned, page, PROT_NONE);
     if (out_payload_aligned) *out_payload_aligned = aligned;
     if (out_total_bytes)     *out_total_bytes     = total;
     return base;
 }
 
 void *platform_vm_alloc_guarded(usize payload_bytes, usize *out_aligned, usize *out_total) {
-    size_t al = 0, tot = 0;
-    void *p = vm_alloc_guarded((size_t)payload_bytes, &al, &tot);
+    usize al = 0, tot = 0;
+    void *p = vm_alloc_guarded((usize)payload_bytes, &al, &tot);
     if (out_aligned) *out_aligned = (usize)al;
     if (out_total)   *out_total   = (usize)tot;
     return p;
@@ -142,11 +142,11 @@ void *platform_vm_alloc_guarded(usize payload_bytes, usize *out_aligned, usize *
 
 void platform_vm_protect(void *ptr, usize aligned_bytes, int writable) {
     if (!ptr || aligned_bytes == 0) return;
-    mprotect(ptr, (size_t)aligned_bytes, writable ? (PROT_READ | PROT_WRITE) : PROT_READ);
+    mprotect(ptr, (usize)aligned_bytes, writable ? (PROT_READ | PROT_WRITE) : PROT_READ);
 }
 
 void platform_vm_free_guarded(void *ptr, usize total_bytes) {
-    if (ptr && total_bytes > 0) munmap(ptr, (size_t)total_bytes);
+    if (ptr && total_bytes > 0) munmap(ptr, (usize)total_bytes);
 }
 
 void platform_register_extension(const char *name, void *ext_vtable, usize vtable_size,
@@ -169,8 +169,8 @@ static void *host_get_extension(const char *name) {
 }
 
 void jit_host_init_arenas(void) {
-    g_rt.frame_arenas[0] = (U8 *)vm_alloc_guarded(FRAME_ARENA_SIZE, &g_rt.frame_arena_al, &g_rt.frame_arena_tot);
-    g_rt.frame_arenas[1] = (U8 *)vm_alloc_guarded(FRAME_ARENA_SIZE, &g_rt.frame_arena_al, &g_rt.frame_arena_tot);
+    g_rt.frame_arenas[0] = (u8 *)vm_alloc_guarded(FRAME_ARENA_SIZE, &g_rt.frame_arena_al, &g_rt.frame_arena_tot);
+    g_rt.frame_arenas[1] = (u8 *)vm_alloc_guarded(FRAME_ARENA_SIZE, &g_rt.frame_arena_al, &g_rt.frame_arena_tot);
     if (g_rt.frame_arenas[1]) mprotect(g_rt.frame_arenas[1], g_rt.frame_arena_al, PROT_NONE);
     g_rt.frame_arena_idx = 0;
     g_rt.frame_arena = arena_from_buffer(g_rt.frame_arenas[0], FRAME_ARENA_SIZE);
@@ -193,7 +193,7 @@ void jit_host_swap_arena(void) {
 void jit_host_init_host_api(void) {
     memset(&g_rt.host_api, 0, sizeof(g_rt.host_api));
     g_rt.host_api.api_version    = PLATFORM_PLUGIN_API_VERSION;
-    g_rt.host_api.struct_size    = (U32)sizeof(HostAPI);
+    g_rt.host_api.struct_size    = (u32)sizeof(HostAPI);
     g_rt.host_api.measure_text   = backend_measure_text;
     g_rt.host_api.set_clipboard  = backend_set_clipboard;
     g_rt.host_api.math_powf      = host_math_powf;
@@ -235,7 +235,7 @@ static int     g_bt_count = 0;
 static char    g_bt_msg[128];
 /* JIT compile diagnostics (declared early: reflection probe reuses them). */
 static char    g_jit_err_buf[4096];
-static size_t  g_jit_err_len = 0;
+static usize  g_jit_err_len = 0;
 #ifdef USE_LIBTCC_JIT
 static void tcc_err_cb(void *opaque, const char *msg);
 #endif
@@ -280,11 +280,11 @@ void jit_load_source_snippet(CrashOverlay *ov, const char *file, int target_line
     while (fgets(line_buf, sizeof(line_buf), f)) {
         cur++;
         if (cur >= start_ln && cur <= end_ln && ov->snippet_count < MAX_SNIPPET_LINES) {
-            size_t len = strlen(line_buf);
+            usize len = strlen(line_buf);
             while (len > 0 && (line_buf[len - 1] == '\n' || line_buf[len - 1] == '\r')) line_buf[--len] = '\0';
             char clean[256];
-            size_t w = 0;
-            for (size_t i = 0; i < len && w + 1 < sizeof(clean); i++) {
+            usize w = 0;
+            for (usize i = 0; i < len && w + 1 < sizeof(clean); i++) {
                 if (line_buf[i] == '\t') {
                     for (int t = 0; t < 4 && w + 1 < sizeof(clean); t++) clean[w++] = ' ';
                 } else {
@@ -317,7 +317,7 @@ void jit_populate_compile_error(int failed_gen, int kept_gen, const char *err_te
     int first_line = 0;
     while (*p && ov->bt_count < MAX_BT_FRAMES) {
         const char *nl = strchr(p, '\n');
-        size_t n = nl ? (size_t)(nl - p) : strlen(p);
+        usize n = nl ? (usize)(nl - p) : strlen(p);
         if (n > 0) {
             if (n >= sizeof(ov->bt_lines[0])) n = sizeof(ov->bt_lines[0]) - 1;
             memcpy(ov->bt_lines[ov->bt_count], p, n);
@@ -327,7 +327,7 @@ void jit_populate_compile_error(int failed_gen, int kept_gen, const char *err_te
                 if (c1 && c1 > ov->bt_lines[ov->bt_count]) {
                     int ln = atoi(c1 + 1);
                     if (ln > 0 && strstr(ov->bt_lines[ov->bt_count], "error:")) {
-                        size_t fn = (size_t)(c1 - ov->bt_lines[ov->bt_count]);
+                        usize fn = (usize)(c1 - ov->bt_lines[ov->bt_count]);
                         if (fn >= sizeof(first_file)) fn = sizeof(first_file) - 1;
                         memcpy(first_file, ov->bt_lines[ov->bt_count], fn);
                         first_file[fn] = '\0';
@@ -383,9 +383,9 @@ void jit_record_and_emit_crash(int failed_gen, int rolled_back_gen) {
         } else {
             Dl_info dli;
             if (dladdr(fr->pc, &dli) && dli.dli_sname) {
-                long off = (char *)fr->pc - (char *)dli.dli_saddr;
+                i64 off = (char *)fr->pc - (char *)dli.dli_saddr;
                 snprintf(ov->bt_lines[ov->bt_count++], sizeof(ov->bt_lines[0]),
-                         "#%d  %.160s+0x%lx  (%p)", i, dli.dli_sname, (unsigned long)off, fr->pc);
+                         "#%d  %.160s+0x%llx  (%p)", i, dli.dli_sname, (u64)off, fr->pc);
             } else {
                 snprintf(ov->bt_lines[ov->bt_count++], sizeof(ov->bt_lines[0]),
                          "#%d  %.160s  (%p)", i, fr->func[0] ? fr->func : "jit_frame", fr->pc);
@@ -431,21 +431,21 @@ static char *translate_wellons_schema_types(const char *src) {
         {"f32", "float"}, {"f64", "double"}, {"b32", "int32"}, {"byte", "uint8"},
         {NULL, NULL}
     };
-    size_t len = strlen(src);
+    usize len = strlen(src);
     char *out = (char *)malloc(len * 2 + 16);
     if (!out) return NULL;
-    size_t op = 0;
-    for (size_t i = 0; i < len;) {
+    usize op = 0;
+    for (usize i = 0; i < len;) {
         unsigned char c = (unsigned char)src[i];
         int is_id_start = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_';
         if (is_id_start) {
-            size_t j = i + 1;
+            usize j = i + 1;
             while (j < len) {
                 unsigned char d = (unsigned char)src[j];
                 if ((d >= 'a' && d <= 'z') || (d >= 'A' && d <= 'Z') || (d >= '0' && d <= '9') || d == '_') j++;
                 else break;
             }
-            size_t tlen = j - i;
+            usize tlen = j - i;
             const char *rep = NULL;
             for (int k = 0; map[k].from; k++) {
                 if (strlen(map[k].from) == tlen && memcmp(src + i, map[k].from, tlen) == 0) {
@@ -454,7 +454,7 @@ static char *translate_wellons_schema_types(const char *src) {
                 }
             }
             if (rep) {
-                size_t rlen = strlen(rep);
+                usize rlen = strlen(rep);
                 memcpy(out + op, rep, rlen);
                 op += rlen;
             } else {
@@ -475,16 +475,16 @@ char *jit_read_schema_for_marshal(const char *path) {
     FILE *f = fopen(path, "rb");
     if (!f) return NULL;
     fseek(f, 0, SEEK_END);
-    long n = ftell(f);
+    i64 n = ftell(f);
     fseek(f, 0, SEEK_SET);
     if (n <= 0) { fclose(f); return NULL; }
-    char *b = (char *)malloc((size_t)n + 1);
+    char *b = (char *)malloc((usize)n + 1);
     if (!b) { fclose(f); return NULL; }
-    size_t got = fread(b, 1, (size_t)n, f);
+    usize got = fread(b, 1, (usize)n, f);
     b[got] = '\0';
     fclose(f);
     /* Strip C comments so marshal_parser_from_c_code() never hangs on inline struct comments */
-    for (size_t i = 0; i < got; i++) {
+    for (usize i = 0; i < got; i++) {
         if (b[i] == '/' && i + 1 < got && b[i + 1] == '*') {
             b[i] = ' ';
             b[i + 1] = ' ';
@@ -527,22 +527,22 @@ char *jit_read_schema_for_marshal(const char *path) {
  *     returns sizeof(AppState); compare against Marshal's packed layout
  *     size. Mismatch (padding) means mem->mem migration would corrupt —
  *     reject before any JIT'd step runs. */
-int schema_text_is_valid(const char *path, char *err, size_t ecap) {
+int schema_text_is_valid(const char *path, char *err, usize ecap) {
     FILE *f = fopen(path, "rb");
     if (!f) { snprintf(err, ecap, "schema_unreadable: %s", path); return 0; }
     fseek(f, 0, SEEK_END);
-    long n = ftell(f);
+    i64 n = ftell(f);
     fseek(f, 0, SEEK_SET);
     if (n <= 0 || n > 65536) { fclose(f); snprintf(err, ecap, "schema_size"); return 0; }
-    char *b = (char *)malloc((size_t)n + 1);
+    char *b = (char *)malloc((usize)n + 1);
     if (!b) { fclose(f); snprintf(err, ecap, "schema_oom"); return 0; }
-    size_t got = fread(b, 1, (size_t)n, f);
+    usize got = fread(b, 1, (usize)n, f);
     fclose(f);
     b[got] = '\0';
     /* Comments stripped copy for the pointer scan (pointers in comments OK). */
     char *clean = strdup(b);
     if (clean) {
-        for (size_t i = 0; clean[i]; i++) {
+        for (usize i = 0; clean[i]; i++) {
             if (clean[i] == '/' && clean[i + 1] == '*') {
                 clean[i] = ' '; clean[i + 1] = ' '; i += 2;
                 while (clean[i]) {
@@ -619,8 +619,8 @@ int schema_text_is_valid(const char *path, char *err, size_t ecap) {
                             ok = 0;
                         } else if (strchr(line, '[')) {
                             char name[128], extra;
-                            unsigned long count;
-                            if (sscanf(line, "%*s %127[a-zA-Z0-9_] [ %lu ] %c", name, &count, &extra) != 2 ||
+                            u64 count;
+                            if (sscanf(line, "%*s %127[a-zA-Z0-9_] [ %llu ] %c", name, &count, &extra) != 2 ||
                                 !count || !strchr(line, ']') || strchr(line, ',')) {
                                 snprintf(err, ecap, "schema_invalid_array (one fixed array per declaration)");
                                 ok = 0;
@@ -641,7 +641,7 @@ int schema_text_is_valid(const char *path, char *err, size_t ecap) {
     return ok;
 }
 
-static int tcc_size_probe(U64 *out_size, char *err, size_t ecap) {
+static int tcc_size_probe(u64 *out_size, char *err, usize ecap) {
 #ifdef USE_LIBTCC_JIT
     TCCState *s = tcc_new();
     if (!s) { snprintf(err, ecap, "probe_tcc_new_failed"); return 0; }
@@ -660,10 +660,10 @@ static int tcc_size_probe(U64 *out_size, char *err, size_t ecap) {
         tcc_delete(s);
         return 0;
     }
-    typedef unsigned long (*SizeFn)(void);
+    typedef u64 (*SizeFn)(void);
     SizeFn fn = (SizeFn)tcc_get_symbol(s, "probe_state_size");
     if (!fn) { snprintf(err, ecap, "probe_no_symbol"); tcc_delete(s); return 0; }
-    *out_size = (U64)fn();
+    *out_size = (u64)fn();
     tcc_delete(s);
     return 1;
 #else
@@ -674,10 +674,10 @@ static int tcc_size_probe(U64 *out_size, char *err, size_t ecap) {
 }
 
 /* Full contract check for the current app. Returns 1 + fills err on failure. */
-int jit_validate_app_contract(char *err, size_t ecap) {
+int jit_validate_app_contract(char *err, usize ecap) {
     if (g_rt.is_guest) { snprintf(err, ecap, "guest compilation disabled"); return 0; }
     if (!schema_text_is_valid(g_rt.app_state_path, err, ecap)) return 0;
-    U64 c_size = 0;
+    u64 c_size = 0;
     if (!tcc_size_probe(&c_size, err, ecap)) return 0;
     /* Marshal packed size from schema text (same parse as migration). */
     char *schema = jit_read_schema_for_marshal(g_rt.app_state_path);
@@ -733,20 +733,20 @@ int jit_validate_app_contract(char *err, size_t ecap) {
     }
     marshal_handle_free(to);
     free(schema);
-    if ((U64)packed != c_size) {
+    if ((u64)packed != c_size) {
         snprintf(err, ecap,
                  "schema_layout_mismatch packed=%u c_sizeof=%llu (padding corrupts Marshal migration; reorder fields)",
-                 packed, (unsigned long long)c_size);
+                 packed, (u64)c_size);
         return 0;
     }
     return 1;
 }
 
 int jit_migrate_state_marshal(const char *old_schema, const void *old_state,
-                              const char *new_schema, void *new_state, U64 new_size,
+                              const char *new_schema, void *new_state, u64 new_size,
                               double *out_ms) {
     double t0 = platform_now_sec();
-    memset(new_state, 0, (size_t)new_size);
+    memset(new_state, 0, (usize)new_size);
     if (!old_schema || !new_schema || !old_state) return 0;
 
     MarshalHandleHeader *from = marshal_parser_from_c_code((char *)old_schema, 0, TRUE);
@@ -760,7 +760,7 @@ int jit_migrate_state_marshal(const char *old_schema, const void *old_state,
     int ok = 0;
     void *cache = marshal_transform_create(from, to, TRUE, TRUE);
     if (cache) {
-        ok = marshal_transform(cache, from, to, (uint8 *)old_state, (uint8 *)new_state) ? 1 : 0;
+        ok = marshal_transform(cache, from, to, (u8 *)old_state, (u8 *)new_state) ? 1 : 0;
         marshal_transform_destroy(cache);
     }
     marshal_handle_free(from);
@@ -783,13 +783,13 @@ void host_publish_status_snapshot(void) {
     __atomic_store_n(&g_rt.snap_frame, g_rt.history_total, __ATOMIC_RELAXED);
     __atomic_store_n(&g_rt.snap_committed_tick, g_rt.committed_tick, __ATOMIC_RELAXED);
     __atomic_store_n(&g_rt.snap_recovery_error_tick, g_rt.recovery_error_tick, __ATOMIC_RELAXED);
-    for (size_t i = 0; i < sizeof(g_rt.snap_recovery_error_stage); i++)
+    for (usize i = 0; i < sizeof(g_rt.snap_recovery_error_stage); i++)
         __atomic_store_n(&g_rt.snap_recovery_error_stage[i], g_rt.recovery_error_stage[i], __ATOMIC_RELAXED);
     __atomic_store_n(&g_rt.snap_phase_since_ns, platform_now_ns(), __ATOMIC_RELAXED);
 }
 
 /* ---- FrameInput Prefill (single snapshot path for live/step/replay) ---- */
-static int input_mask_nonzero(const U32 mask[4]) {
+static int input_mask_nonzero(const u32 mask[4]) {
     return (mask[0] | mask[1] | mask[2] | mask[3]) != 0;
 }
 
@@ -813,12 +813,12 @@ static void input_clear_pending(void) {
 
 void input_append_text(FrameInput *in, const char *txt, int tlen) {
     if (!in || !txt || tlen <= 0) return;
-    U32 room = (U32)HOST_TEXT_INPUT_MAX - Min(in->text_len, (U32)HOST_TEXT_INPUT_MAX);
-    U32 n = Min((U32)tlen, room);
+    u32 room = (u32)HOST_TEXT_INPUT_MAX - Min(in->text_len, (u32)HOST_TEXT_INPUT_MAX);
+    u32 n = Min((u32)tlen, room);
     if (n == 0) return;
     memcpy(in->text + in->text_len, txt, n);
     in->text_len += n;
-    if (in->text_len < (U32)HOST_TEXT_INPUT_MAX) in->text[in->text_len] = '\0';
+    if (in->text_len < (u32)HOST_TEXT_INPUT_MAX) in->text[in->text_len] = '\0';
     in->has_events = 1;
 }
 
@@ -826,7 +826,7 @@ void input_prefill_frame(FrameInput *in, float dt) {
     if (!in) return;
     FrameInput *prev = g_rt.has_prev_input ? &g_rt.prev_input : NULL;
 
-    in->struct_size = (U32)sizeof(FrameInput);
+    in->struct_size = (u32)sizeof(FrameInput);
     in->screen_w = g_rt.win_w;
     in->screen_h = g_rt.win_h;
     in->dt = dt;
@@ -898,9 +898,9 @@ int input_migrate_frame_marshal(const char *old_schema, const void *old_in,
     /* Marshal mem->mem leaves brand-new fields uninitialized, so the zeroed
        destination above is also the migration default-fill. */
     int ok = jit_migrate_state_marshal(old_schema, old_in, new_schema, out_in,
-                                       (U64)sizeof(FrameInput), out_ms);
+                                       (u64)sizeof(FrameInput), out_ms);
     free(new_schema);
-    if (ok) out_in->struct_size = (U32)sizeof(FrameInput);
+    if (ok) out_in->struct_size = (u32)sizeof(FrameInput);
     return ok;
 }
 
@@ -917,15 +917,15 @@ static void *bg_clang_worker(void *arg) {
     if (!fp) return NULL;
     int warns = 0, errs = 0;
     char sample[2048];
-    size_t slen = 0;
+    usize slen = 0;
     sample[0] = '\0';
     char line[512];
     while (fgets(line, sizeof(line), fp)) {
         if (strstr(line, "warning:")) warns++;
         if (strstr(line, "error:"))   errs++;
         if ((strstr(line, "warning:") || strstr(line, "error:")) && slen + 2 < sizeof(sample)) {
-            size_t n = strlen(line);
-            size_t avail = sizeof(sample) - 1 - slen;
+            usize n = strlen(line);
+            usize avail = sizeof(sample) - 1 - slen;
             if (n > avail) n = avail;
             memcpy(sample + slen, line, n);
             slen += n;
@@ -974,7 +974,7 @@ void jit_start_bg_clang(int gen) {
 
 /* ---- libtcc In-Memory JIT Compiler (Auto-GC of old TCCStates) ---- */
 #ifdef USE_LIBTCC_JIT
-typedef void (*TccBoundNewRegionFn)(void *p, size_t size);
+typedef void (*TccBoundNewRegionFn)(void *p, usize size);
 
 typedef struct {
     int                 gen;
@@ -1084,15 +1084,15 @@ static void call_step_sret(FrameOutput *dest, void *state, Arena *arena,
 /* UIStorage is opaque: the UI implementation registers its own allocation. */
 extern void fastc_register_bounds(App *app, void (*reg)(void *, usize));
 
-static void register_jit_bounds_state(TccBoundNewRegionFn reg, void *app_state, U64 app_state_sz,
+static void register_jit_bounds_state(TccBoundNewRegionFn reg, void *app_state, u64 app_state_sz,
                                       DrawStream *ds, const HostAPI *host_api, Arena *frame_arena) {
     if (!g_rt.use_bounds || !reg) return;
-    if (app_state && app_state_sz > 0) reg(app_state, (size_t)app_state_sz);
+    if (app_state && app_state_sz > 0) reg(app_state, (usize)app_state_sz);
     for (int i = 0; i < g_rt.extension_count; i++) {
         if (g_rt.extensions[i].vtable && g_rt.extensions[i].vtable_size > 0)
-            reg(g_rt.extensions[i].vtable, (size_t)g_rt.extensions[i].vtable_size);
+            reg(g_rt.extensions[i].vtable, (usize)g_rt.extensions[i].vtable_size);
         if (g_rt.extensions[i].extra_region && g_rt.extensions[i].extra_size > 0)
-            reg(g_rt.extensions[i].extra_region, (size_t)g_rt.extensions[i].extra_size);
+            reg(g_rt.extensions[i].extra_region, (usize)g_rt.extensions[i].extra_size);
     }
     fastc_register_bounds(&g_rt.app, reg);
     reg(&g_rt.app, sizeof(g_rt.app));
@@ -1116,7 +1116,7 @@ static void register_jit_bounds_state(TccBoundNewRegionFn reg, void *app_state, 
     if (g_rt.frame_arenas[1]) reg(g_rt.frame_arenas[1], FRAME_ARENA_SIZE);
 }
 
-void jit_register_bounds(int gen, void *state, U64 sz, DrawStream *ds, const HostAPI *host, Arena *arena) {
+void jit_register_bounds(int gen, void *state, u64 sz, DrawStream *ds, const HostAPI *host, Arena *arena) {
     if (g_rt.is_guest) {
         register_jit_bounds_state(guest_bound_reg, state, sz, ds, host, arena);
         return;
@@ -1153,8 +1153,8 @@ static void tcc_err_cb(void *opaque, const char *msg) {
     (void)opaque;
     if (g_jit_err_len + 2 < sizeof(g_jit_err_buf)) {
         if (g_jit_err_len > 0) g_jit_err_buf[g_jit_err_len++] = '\n';
-        size_t n = strlen(msg);
-        size_t avail = sizeof(g_jit_err_buf) - 1 - g_jit_err_len;
+        usize n = strlen(msg);
+        usize avail = sizeof(g_jit_err_buf) - 1 - g_jit_err_len;
         if (n > avail) n = avail;
         memcpy(g_jit_err_buf + g_jit_err_len, msg, n);
         g_jit_err_len += n;
@@ -1194,7 +1194,7 @@ static FrameOutput fastc_plugin_step(void *state, Arena *arena, DrawStream *ds,
 }
 static void fastc_plugin_shutdown(void *state) { (void)state; fastc_shutdown(&g_rt.app); }
 
-static U64 guest_state_size(void) { return g_rt.app_state_sz; }
+static u64 guest_state_size(void) { return g_rt.app_state_sz; }
 
 static void release_module(void *handle, int fd) {
     if (handle) dlclose(handle);
@@ -1211,7 +1211,7 @@ void jit_close_module(void) {
     guest_module_fd = -1;
 }
 
-int jit_activate_module(int fd, const char *schema, int initial, char *err, size_t cap) {
+int jit_activate_module(int fd, const char *schema, int initial, char *err, usize cap) {
     void *handle = NULL, *state = NULL;
     char *copy = NULL;
     if (!err) cap = 0;
@@ -1242,7 +1242,7 @@ int jit_activate_module(int fd, const char *schema, int initial, char *err, size
 
     copy = strdup(schema);
     MarshalHandleHeader *layout = copy ? marshal_parser_from_c_code(copy, 0, TRUE) : NULL;
-    size_t offset = 0, bytes = 0;
+    usize offset = 0, bytes = 0;
     if (layout) {
         marshal_struct_iterator(layout, &offset, NULL, NULL, &bytes, NULL, NULL, NULL);
         marshal_handle_free(layout);
@@ -1333,7 +1333,7 @@ int jit_compile_app(PluginProcs *procs, double *out_ms) {
 
     if (tcc_add_file(s, g_rt.app_c_path) == -1 ||
         tcc_compile_string(s, "#include \"plugin_api.h\"\n#include \"app_state.h\"\n"
-                              "U64 fastc_generated_state_size(void) { return sizeof(AppState); }\n") == -1 ||
+                              "u64 fastc_generated_state_size(void) { return sizeof(AppState); }\n") == -1 ||
         tcc_relocate(s) < 0) {
         if (out_ms) *out_ms = (platform_now_sec() - t0) * 1000.0;
         tcc_delete(s);
@@ -1428,13 +1428,13 @@ int jit_reload_app(int force, int *out_cached, int *out_crashed, int *out_repro_
 
     int migrated = 0;
     double migrate_ms = 0.0;
-    U64 next_sz = next_procs.state_size();
+    u64 next_sz = next_procs.state_size();
     char *next_schema = jit_read_schema_for_marshal(g_rt.app_state_path);
     void *next_state = NULL;
     int schema_changed = !next_schema || !g_rt.state_schema ||
                          strcmp(next_schema, g_rt.state_schema) != 0;
     if (schema_changed || next_sz != g_rt.app_state_sz) {
-        next_state = next_sz ? calloc(1, (size_t)next_sz) : NULL;
+        next_state = next_sz ? calloc(1, (usize)next_sz) : NULL;
         if (!next_state || !next_schema ||
             !jit_migrate_state_marshal(g_rt.state_schema, g_rt.app_state,
                                       next_schema, next_state, next_sz, &migrate_ms)) {
@@ -1448,7 +1448,7 @@ int jit_reload_app(int force, int *out_cached, int *out_crashed, int *out_repro_
         migrated = 1;
     }
     /* Do not publish a candidate without a complete rollback snapshot. */
-    void *backup = malloc((size_t)g_rt.app_state_sz);
+    void *backup = malloc((usize)g_rt.app_state_sz);
     char *backup_schema = g_rt.state_schema ? strdup(g_rt.state_schema) : NULL;
     if (!backup || (g_rt.state_schema && !backup_schema)) {
         free(backup);
@@ -1459,7 +1459,7 @@ int jit_reload_app(int force, int *out_cached, int *out_crashed, int *out_repro_
         jit_populate_compile_error(g_next_gen, g_rt.active_gen, g_jit_err_buf);
         return 0;
     }
-    memcpy(backup, g_rt.app_state, (size_t)g_rt.app_state_sz);
+    memcpy(backup, g_rt.app_state, (usize)g_rt.app_state_sz);
     g_prev_settings = g_rt.committed_settings;
     g_rt.prev_procs = g_rt.procs;
     g_rt.prev_gen   = g_rt.active_gen;
@@ -1497,14 +1497,14 @@ int jit_reload_app(int force, int *out_cached, int *out_crashed, int *out_repro_
         g_rt.procs.reloaded(g_rt.app_state, &g_rt.draw_stream, &g_rt.host_api);
         if (g_rt.procs.on_reload) { g_rt.procs.on_reload(&g_rt.app, g_rt.app_state); jit_settings_commit(); }
         if (g_rt.has_crash_repro && g_rt.repro_state) {
-            test_state = calloc(1, (size_t)g_rt.app_state_sz);
+            test_state = calloc(1, (usize)g_rt.app_state_sz);
             if (!test_state) {
                 snprintf(g_bt_msg, sizeof(g_bt_msg), "replay allocation failed");
                 longjmp(g_tcc_jmp, 1);
             }
             if (g_rt.repro_state_sz == g_rt.app_state_sz &&
                 (!g_rt.repro_schema || !g_rt.state_schema || strcmp(g_rt.repro_schema, g_rt.state_schema) == 0)) {
-                memcpy(test_state, g_rt.repro_state, (size_t)g_rt.app_state_sz);
+                memcpy(test_state, g_rt.repro_state, (usize)g_rt.app_state_sz);
             } else {
                 if (!jit_migrate_state_marshal(g_rt.repro_schema, g_rt.repro_state, g_rt.state_schema,
                                                test_state, g_rt.app_state_sz, NULL)) {
@@ -1543,9 +1543,9 @@ int jit_reload_app(int force, int *out_cached, int *out_crashed, int *out_repro_
     if (!crashed) {
         char line[256];
         snprintf(line, sizeof(line),
-                 "COMPILE_OK gen=%d compile_ms=%.2f bounds=%d state_migrated=%d migrate_ms=%.2f state_bytes=%lu repro_fixed=%d",
+                 "COMPILE_OK gen=%d compile_ms=%.2f bounds=%d state_migrated=%d migrate_ms=%.2f state_bytes=%llu repro_fixed=%d",
                  g_rt.active_gen, compile_ms, g_rt.use_bounds, migrated, migrate_ms,
-                 (unsigned long)g_rt.app_state_sz, repro_fixed);
+                 (u64)g_rt.app_state_sz, repro_fixed);
         platform_emit_status(line);
     }
     return 1;
@@ -1569,7 +1569,7 @@ FrameOutput jit_safe_step(FrameInput in, InputPrev prev, int *out_crashed) {
 
     AppSettingsSnapshot pre_settings = g_rt.committed_settings;
     if (g_rt.app_state_sz > g_rt.pre_step_cap || !g_rt.pre_step_state) {
-        void *backup = realloc(g_rt.pre_step_state, (size_t)g_rt.app_state_sz);
+        void *backup = realloc(g_rt.pre_step_state, (usize)g_rt.app_state_sz);
         if (!backup) {
             if (out_crashed) *out_crashed = 1;
             snprintf(g_rt.recovery_error_stage, sizeof(g_rt.recovery_error_stage), "step_snapshot");
@@ -1579,7 +1579,7 @@ FrameOutput jit_safe_step(FrameInput in, InputPrev prev, int *out_crashed) {
         g_rt.pre_step_state = backup;
         g_rt.pre_step_cap = g_rt.app_state_sz;
     }
-    memcpy(g_rt.pre_step_state, g_rt.app_state, (size_t)g_rt.app_state_sz);
+    memcpy(g_rt.pre_step_state, g_rt.app_state, (usize)g_rt.app_state_sz);
     jit_host_swap_arena();
 
     JitSlot *sl = find_slot(g_rt.active_gen);
@@ -1605,7 +1605,7 @@ FrameOutput jit_safe_step(FrameInput in, InputPrev prev, int *out_crashed) {
         g_rt.repro_prev_input = prev ? *prev : in;
         g_rt.has_repro_prev_input = prev ? 1 : 0;
         g_rt.has_crash_repro = 1;
-        memcpy(g_rt.app_state, g_rt.repro_state, (size_t)g_rt.app_state_sz);
+        memcpy(g_rt.app_state, g_rt.repro_state, (usize)g_rt.app_state_sz);
         int failed_gen = g_rt.active_gen;
         rollback_to_prev();
         jit_record_and_emit_crash(failed_gen, g_rt.active_gen);
@@ -1638,7 +1638,7 @@ void jit_eval_c_snippet(const char *snippet, FILE *reply, FrameInput *in, InputP
     tcc_set_lib_path(s, "/home/munashe/.local/lib/tcc");
     bind_host_ui_symbols(s);
 
-    size_t src_cap = strlen(snippet) + 512;
+    usize src_cap = strlen(snippet) + 512;
     char *src = (char *)malloc(src_cap);
     snprintf(src, src_cap,
              "#include \"fastc.h\"\n"
@@ -1685,7 +1685,7 @@ void jit_eval_c_snippet(const char *snippet, FILE *reply, FrameInput *in, InputP
         double ms = (platform_now_sec() - t0) * 1000.0;
         fprintf(reply, "OK eval_ms=%.2f\n", ms);
         if (out_sb.len > 0) {
-            fwrite(out_sb.buf, 1, (size_t)out_sb.len, reply);
+            fwrite(out_sb.buf, 1, (usize)out_sb.len, reply);
             if (out_sb.buf[out_sb.len - 1] != '\n') fputc('\n', reply);
         }
         fprintf(reply, "END\n");

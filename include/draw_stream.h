@@ -72,27 +72,27 @@ typedef enum {
 #define DRAW_STREAM_UNCLIPPED      0x1000000
 
 typedef struct {
-    S32 type; /* DRAW_CMD_* */
+    i32 type; /* DRAW_CMD_* */
     union {
         struct { mu_Rect rect; } clip;
         struct { mu_Rect rect; mu_Color color; } rect;
-        struct { S32 font_tag; mu_Vec2 pos; mu_Color color; U32 text_off; U32 text_len; } text;
-        struct { mu_Rect rect; S32 id; mu_Color color; } icon;
+        struct { i32 font_tag; mu_Vec2 pos; mu_Color color; u32 text_off; u32 text_len; } text;
+        struct { mu_Rect rect; i32 id; mu_Color color; } icon;
         struct { mu_SDFRect rect; } sdf;
     } u;
 } DrawCmd;
 
 typedef struct {
     DrawCmd *cmds;
-    U32      cmd_count;
-    U32      cmd_cap;
+    u32      cmd_count;
+    u32      cmd_cap;
     char    *text;
-    U32      text_len;
-    U32      text_cap;
+    u32      text_len;
+    u32      text_cap;
     mu_Rect  clip_stack[DRAW_STREAM_CLIP_STACK_MAX];
-    S32      clip_depth;
+    i32      clip_depth;
     mu_Rect  active_clip;
-    S32      active_clip_valid;
+    i32      active_clip_valid;
 } DrawStream;
 
 #ifdef DRAW_STREAM_OPS
@@ -119,32 +119,32 @@ static inline int ds__rect_contains(mu_Rect outer, mu_Rect inner) {
 }
 
 /* Explicit malloc+memcpy+free avoids freestanding WASM realloc's 4096-byte cap. */
-static inline int ds__grow_cmds(DrawStream *ds, U32 need) {
+static inline int ds__grow_cmds(DrawStream *ds, u32 need) {
     if (need <= ds->cmd_cap) return 1;
     if (need > DRAW_STREAM_MAX_CMDS) return 0;
-    U32 cap = ds->cmd_cap ? ds->cmd_cap * 2u : 512u;
+    u32 cap = ds->cmd_cap ? ds->cmd_cap * 2u : 512u;
     while (cap < need && cap < DRAW_STREAM_MAX_CMDS) cap *= 2u;
     if (cap > DRAW_STREAM_MAX_CMDS) cap = DRAW_STREAM_MAX_CMDS;
-    DrawCmd *buf = (DrawCmd *)malloc((size_t)cap * sizeof(DrawCmd));
+    DrawCmd *buf = (DrawCmd *)malloc((usize)cap * sizeof(DrawCmd));
     if (!buf) return 0;
     if (ds->cmds && ds->cmd_count > 0)
-        memcpy(buf, ds->cmds, (size_t)ds->cmd_count * sizeof(DrawCmd));
+        memcpy(buf, ds->cmds, (usize)ds->cmd_count * sizeof(DrawCmd));
     free(ds->cmds);
     ds->cmds = buf;
     ds->cmd_cap = cap;
     return 1;
 }
 
-static inline int ds__grow_text(DrawStream *ds, U32 need) {
+static inline int ds__grow_text(DrawStream *ds, u32 need) {
     if (need <= ds->text_cap) return 1;
     if (need > DRAW_STREAM_MAX_TEXT) return 0;
-    U32 cap = ds->text_cap ? ds->text_cap * 2u : 4096u;
+    u32 cap = ds->text_cap ? ds->text_cap * 2u : 4096u;
     while (cap < need && cap < DRAW_STREAM_MAX_TEXT) cap *= 2u;
     if (cap > DRAW_STREAM_MAX_TEXT) cap = DRAW_STREAM_MAX_TEXT;
-    char *buf = (char *)malloc((size_t)cap);
+    char *buf = (char *)malloc((usize)cap);
     if (!buf) return 0;
     if (ds->text && ds->text_len > 0)
-        memcpy(buf, ds->text, (size_t)ds->text_len);
+        memcpy(buf, ds->text, (usize)ds->text_len);
     free(ds->text);
     ds->text = buf;
     ds->text_cap = cap;
@@ -188,7 +188,7 @@ static inline void draw_stream_pop_clip(DrawStream *ds) {
     ds->clip_depth--;
 }
 
-static inline DrawCmd *ds__push_cmd(DrawStream *ds, S32 type) {
+static inline DrawCmd *ds__push_cmd(DrawStream *ds, i32 type) {
     if (!ds || !ds__grow_cmds(ds, ds->cmd_count + 1u)) return NULL;
     DrawCmd *cmd = &ds->cmds[ds->cmd_count++];
     memset(cmd, 0, sizeof(*cmd));
@@ -232,17 +232,17 @@ static inline void draw_stream_rect(DrawStream *ds, mu_Rect r, mu_Color c) {
     draw_stream_rect_raw(ds, r, c);
 }
 
-static inline void draw_stream_text_raw(DrawStream *ds, S32 font_tag, mu_Vec2 pos,
-                                        mu_Color c, const char *str, S32 len) {
+static inline void draw_stream_text_raw(DrawStream *ds, i32 font_tag, mu_Vec2 pos,
+                                        mu_Color c, const char *str, i32 len) {
     if (!ds) return;
     if (!str) { str = ""; len = 0; }
-    else if (len < 0) len = (S32)strlen(str);
-    U32 ulen = (U32)len;
+    else if (len < 0) len = (i32)strlen(str);
+    u32 ulen = (u32)len;
     if (ulen > DRAW_STREAM_MAX_TEXT - 1u) return;
     if (!ds__grow_text(ds, ds->text_len + ulen + 1u)) return;
     if (!ds__grow_cmds(ds, ds->cmd_count + 1u)) return;
-    U32 off = ds->text_len;
-    if (ulen > 0) memcpy(ds->text + off, str, (size_t)ulen);
+    u32 off = ds->text_len;
+    if (ulen > 0) memcpy(ds->text + off, str, (usize)ulen);
     ds->text[off + ulen] = '\0';
     ds->text_len += ulen + 1u;
     DrawCmd *cmd = &ds->cmds[ds->cmd_count++];
@@ -255,8 +255,8 @@ static inline void draw_stream_text_raw(DrawStream *ds, S32 font_tag, mu_Vec2 po
     cmd->u.text.text_len = ulen;
 }
 
-static inline void draw_stream_text(DrawStream *ds, S32 font_tag, mu_Vec2 pos,
-                                    mu_Color c, const char *str, S32 len) {
+static inline void draw_stream_text(DrawStream *ds, i32 font_tag, mu_Vec2 pos,
+                                    mu_Color c, const char *str, i32 len) {
     if (!ds) return;
     mu_Rect clip = draw_stream_top_clip(ds);
     if (clip.w <= 0 || clip.h <= 0) return;
@@ -276,7 +276,7 @@ static inline void draw_stream_sdf(DrawStream *ds, mu_Rect clip, mu_SDFRect r) {
     draw_stream_sdf_raw(ds, r);
 }
 
-static inline void draw_stream_icon_raw(DrawStream *ds, S32 id, mu_Rect r, mu_Color c) {
+static inline void draw_stream_icon_raw(DrawStream *ds, i32 id, mu_Rect r, mu_Color c) {
     DrawCmd *cmd = ds__push_cmd(ds, DRAW_CMD_ICON);
     if (!cmd) return;
     cmd->u.icon.id = id;
@@ -284,7 +284,7 @@ static inline void draw_stream_icon_raw(DrawStream *ds, S32 id, mu_Rect r, mu_Co
     cmd->u.icon.color = c;
 }
 
-static inline void draw_stream_icon(DrawStream *ds, mu_Rect clip, S32 id, mu_Rect r, mu_Color c) {
+static inline void draw_stream_icon(DrawStream *ds, mu_Rect clip, i32 id, mu_Rect r, mu_Color c) {
     if (!ds || id == UI_ICON_NONE || r.w <= 0 || r.h <= 0 || clip.w <= 0 || clip.h <= 0) return;
     draw_stream_set_clip(ds, clip);
     draw_stream_icon_raw(ds, id, r, c);

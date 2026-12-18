@@ -51,15 +51,15 @@ static int action(App *app, UIWidget *b, int width, int active, int disabled) {
 
 static void splitter_draw(App *app, mu_Rect b, void *data) {
     int hot = *(int *)data;
-    app_rect(app, (F32)b.x, (F32)b.y, (F32)b.w, (F32)b.h, PANEL_BG);
+    app_rect(app, (f32)b.x, (f32)b.y, (f32)b.w, (f32)b.h, PANEL_BG);
     int cx = b.x + b.w / 2;
     mu_Color line = hot ? (mu_Color){82, 146, 224, 255} : SEAM_BG;
-    app_rect(app, (F32)cx, (F32)b.y, hot ? 2.0f : 1.0f, (F32)b.h, line);
+    app_rect(app, (f32)cx, (f32)b.y, hot ? 2.0f : 1.0f, (f32)b.h, line);
     /* Subtle classic desktop grip dots at vertical center. */
     int mid_y = b.y + b.h / 2;
     mu_Color dot = hot ? (mu_Color){164, 206, 250, 255} : (mu_Color){74, 84, 100, 255};
     for (int i = -2; i <= 2; ++i) {
-        app_rect(app, (F32)(cx - 1), (F32)(mid_y + i * 5), 2.0f, 2.0f, dot);
+        app_rect(app, (f32)(cx - 1), (f32)(mid_y + i * 5), 2.0f, 2.0f, dot);
     }
 }
 static int g_div1_hot, g_div2_hot;
@@ -200,7 +200,7 @@ static void files(App *app, AppState *st, const ProjectAPI *api,
     if (root || (up && dir.size)) {
         int end = basename_at(dir)-1;
         String8 target = str8_lit(".");
-        if (!root && end > 0) target = str8(dir.str,(U64)end);
+        if (!root && end > 0) target = str8(dir.str,(u64)end);
         send_path(api,"cd ",target);
         st->cursor = st->files_offset = activate = move = 0;
     }
@@ -372,7 +372,7 @@ void draw(App *app, AppState *st) {
         clbl->padding = 4;
         clbl->color = MUTED_FG;
     }
-    S32 live_color = st->color_mode;
+    i32 live_color = st->color_mode;
     UIWidget *cdd = ui_dropdown(app,"color_mode",&st->color_mode,&live_color,COLOR_LABELS,COLOR_MODE_COUNT);
     style(cdd,narrow_tb ? 104 : (compact_tb ? 114 : 126),24,8,EDGE_BG);
     cdd->tooltip = "Treemap color lens\nHover options for live preview";
@@ -385,7 +385,7 @@ void draw(App *app, AppState *st) {
         mlbl->padding = 4;
         mlbl->color = MUTED_FG;
     }
-    S32 live_metric = st->metric;
+    i32 live_metric = st->metric;
     UIWidget *mdd = ui_dropdown(app,"metric",&st->metric,&live_metric,METRIC_LABELS,METRIC_COUNT);
     style(mdd,narrow_tb ? 96 : (compact_tb ? 110 : 126),24,8,EDGE_BG);
     mdd->tooltip = "Treemap tile area metric\nHover options for live preview";
@@ -399,7 +399,7 @@ void draw(App *app, AppState *st) {
     sb_cstr(&ib, "Inbox");
     if (top_dec.pending_count > 0) {
         sb_cstr(&ib, " (");
-        sb_u64(&ib, (U64)(U32)top_dec.pending_count);
+        sb_u64(&ib, (u64)(u32)top_dec.pending_count);
         sb_char(&ib, ')');
     }
     UIWidget *inbox_btn = ui_button(app, "decisions_toggle", "%s", inbox_label);
@@ -596,7 +596,7 @@ void draw(App *app, AppState *st) {
     int pending_action_pane = -1;
     PaneHeaderAction pending_action = {0};
     int emit_node[PANE_MAX * 4];
-    U8 emit_phase[PANE_MAX * 4];
+    u8 emit_phase[PANE_MAX * 4];
     int emit_top = 0;
     emit_node[emit_top] = st->pane_root;
     emit_phase[emit_top] = 0;
@@ -605,7 +605,7 @@ void draw(App *app, AppState *st) {
     int emit_guard = 0;
     while (emit_top > 0 && emit_guard++ < PANE_MAX * 8) {
         int node = emit_node[--emit_top];
-        U8 phase = emit_phase[emit_top];
+        u8 phase = emit_phase[emit_top];
         if (node < 0 || node >= PANE_MAX) continue;
         int kind = st->pane_kind[node];
 

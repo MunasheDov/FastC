@@ -56,22 +56,22 @@ static char g_ctl_latest_link[PATH_MAX];
 static void wake_frame_loop(void) {
     if (g_wake_pipe[1] >= 0) {
         char byte = 1;
-        ssize_t unused = write(g_wake_pipe[1], &byte, 1);
+        isize unused = write(g_wake_pipe[1], &byte, 1);
         (void)unused;
     }
 }
 
-static void write_all_fd(int fd, const char *data, size_t length) {
-    size_t sent = 0;
+static void write_all_fd(int fd, const char *data, usize length) {
+    usize sent = 0;
     while (sent < length) {
-        ssize_t count = send(fd, data + sent, length - sent, MSG_NOSIGNAL);
+        isize count = send(fd, data + sent, length - sent, MSG_NOSIGNAL);
         if (count < 0 && errno == EINTR) continue;
         if (count <= 0) break;
-        sent += (size_t)count;
+        sent += (usize)count;
     }
 }
 
-static void write_reply(int reply_fd, const char *data, size_t length, int append_end) {
+static void write_reply(int reply_fd, const char *data, usize length, int append_end) {
     if (reply_fd >= 0) {
         if (data && length > 0) write_all_fd(reply_fd, data, length);
         if (append_end) write_all_fd(reply_fd, "END\n", 4);
@@ -96,15 +96,15 @@ static int try_fast_reply(char *line, int reply_fd) {
     int overlay = __atomic_load_n(&g_rt.snap_overlay, __ATOMIC_RELAXED);
     int alive = __atomic_load_n(&g_rt.snap_guest_alive, __ATOMIC_RELAXED);
     int host_outdated = __atomic_load_n(&g_rt.snap_host_outdated, __ATOMIC_RELAXED);
-    uint64 frame = __atomic_load_n(&g_rt.snap_frame, __ATOMIC_RELAXED);
-    uint64 committed = __atomic_load_n(&g_rt.snap_committed_tick, __ATOMIC_RELAXED);
-    uint64 error_tick = __atomic_load_n(&g_rt.snap_recovery_error_tick, __ATOMIC_RELAXED);
+    u64 frame = __atomic_load_n(&g_rt.snap_frame, __ATOMIC_RELAXED);
+    u64 committed = __atomic_load_n(&g_rt.snap_committed_tick, __ATOMIC_RELAXED);
+    u64 error_tick = __atomic_load_n(&g_rt.snap_recovery_error_tick, __ATOMIC_RELAXED);
     char error_stage[32];
-    for (size_t index = 0; index < sizeof(error_stage) - 1; index++)
+    for (usize index = 0; index < sizeof(error_stage) - 1; index++)
         error_stage[index] = __atomic_load_n(&g_rt.snap_recovery_error_stage[index], __ATOMIC_RELAXED);
     error_stage[sizeof(error_stage) - 1] = 0;
-    U64 now = platform_now_ns();
-    U64 since = __atomic_load_n(&g_rt.snap_phase_since_ns, __ATOMIC_RELAXED);
+    u64 now = platform_now_ns();
+    u64 since = __atomic_load_n(&g_rt.snap_phase_since_ns, __ATOMIC_RELAXED);
     double age_ms = since ? (double)(now - since) / 1e6 : 0.0;
     static const char *const phases[] = { "running", "stepping", "guest_dead", "overlay" };
     char text[1024];
@@ -112,8 +112,8 @@ static int try_fast_reply(char *line, int reply_fd) {
         snprintf(text, sizeof(text),
                  "OK phase=%s app=%s split=%d guest_alive=%d gen=%d overlay=%d frame=%llu history_total=%llu committed_tick=%llu recovery_error_stage=%s recovery_error_tick=%llu phase_age_ms=%.1f headless=%d bounds=%d stopping=%d stdio=1 host_outdated=%d%s\nEND\n",
                  phases[phase & 3], g_rt.app_dir, g_rt.split_mode, alive, gen, overlay,
-                 (unsigned long long)frame, (unsigned long long)frame, (unsigned long long)committed,
-                 error_stage[0] ? error_stage : "none", (unsigned long long)error_tick, age_ms,
+                 (u64)frame, (u64)frame, (u64)committed,
+                 error_stage[0] ? error_stage : "none", (u64)error_tick, age_ms,
                  g_rt.headless, g_rt.use_bounds, g_rt.host_stop_requested, host_outdated,
                  overlay ? " hint=fault" : "");
     } else {
@@ -160,7 +160,7 @@ static void enqueue_command_line(char *line, int reply_fd, int wait_for_completi
     char *segment = strtok_r(line, ";", &save_ptr);
     while (segment) {
         while (*segment == ' ' || *segment == '\t') segment++;
-        size_t length = strlen(segment);
+        usize length = strlen(segment);
         while (length > 0 && (segment[length - 1] == ' ' || segment[length - 1] == '\t' || segment[length - 1] == '\r'))
             segment[--length] = '\0';
         if (*segment) {
@@ -190,8 +190,8 @@ static void enqueue_command_line(char *line, int reply_fd, int wait_for_completi
 static void *stdin_reader_main(void *argument) {
     (void)argument;
     char *line = NULL;
-    size_t capacity = 0;
-    ssize_t bytes_read;
+    usize capacity = 0;
+    isize bytes_read;
     while (!g_reader_stop && (bytes_read = getline(&line, &capacity, stdin)) > 0) {
         while (bytes_read > 0 && (line[bytes_read - 1] == '\n' || line[bytes_read - 1] == '\r'))
             line[--bytes_read] = '\0';
@@ -236,8 +236,8 @@ static void *ctl_socket_main(void *argument) {
         FILE *stream = fdopen(dup(client_fd), "r");
         if (stream) {
             char *line = NULL;
-            size_t capacity = 0;
-            ssize_t bytes_read;
+            usize capacity = 0;
+            isize bytes_read;
             while (!g_reader_stop && (bytes_read = getline(&line, &capacity, stream)) > 0) {
                 while (bytes_read > 0 && (line[bytes_read - 1] == '\n' || line[bytes_read - 1] == '\r'))
                     line[--bytes_read] = '\0';
@@ -261,10 +261,10 @@ static void ctl_socket_start(void) {
     memset(&address, 0, sizeof(address));
     address.sun_family = AF_UNIX;
     int path_len = snprintf(g_ctl_socket_path, sizeof(g_ctl_socket_path),
-                            "%s/ctl-%ld.sock", state_dir, (long)getpid());
+                            "%s/ctl-%lld.sock", state_dir, (i64)getpid());
     int link_len = snprintf(g_ctl_latest_link, sizeof(g_ctl_latest_link),
                             "%s/ctl.sock", state_dir);
-    if (path_len < 0 || (size_t)path_len >= sizeof(address.sun_path) ||
+    if (path_len < 0 || (usize)path_len >= sizeof(address.sun_path) ||
         link_len < 0 || link_len >= PATH_MAX) {
         g_ctl_socket_path[0] = '\0';
         g_ctl_latest_link[0] = '\0';
@@ -274,7 +274,7 @@ static void ctl_socket_start(void) {
     int listen_fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
     if (listen_fd < 0) return;
     unlink(g_ctl_socket_path);
-    memcpy(address.sun_path, g_ctl_socket_path, (size_t)path_len + 1);
+    memcpy(address.sun_path, g_ctl_socket_path, (usize)path_len + 1);
     if (bind(listen_fd, (struct sockaddr *)&address, sizeof(address)) != 0 ||
         chmod(g_ctl_socket_path, 0600) != 0 ||
         listen(listen_fd, 8) != 0) {
@@ -285,7 +285,7 @@ static void ctl_socket_start(void) {
     }
 
     char temp_link[PATH_MAX];
-    if (snprintf(temp_link, sizeof(temp_link), "%s/.ctl-%ld.tmp", state_dir, (long)getpid()) < PATH_MAX) {
+    if (snprintf(temp_link, sizeof(temp_link), "%s/.ctl-%lld.tmp", state_dir, (i64)getpid()) < PATH_MAX) {
         unlink(temp_link);
         if (symlink(g_ctl_socket_path, temp_link) == 0) {
             if (rename(temp_link, g_ctl_latest_link) != 0) unlink(temp_link);
@@ -344,7 +344,7 @@ void mcp_stdio_poll(FrameInput *in_template, InputPrev prev) {
         if (!item.line) break;
 
         char *reply_buffer = NULL;
-        size_t reply_length = 0;
+        usize reply_length = 0;
         FILE *mem_stream = open_memstream(&reply_buffer, &reply_length);
         if (mem_stream) {
             FrameInput *in = &g_rt.step_in_scratch;
@@ -390,7 +390,7 @@ void mcp_stdio_shutdown(void) {
     }
     if (g_ctl_socket_path[0]) {
         char link_target[PATH_MAX];
-        ssize_t n = readlink(g_ctl_latest_link, link_target, sizeof(link_target) - 1);
+        isize n = readlink(g_ctl_latest_link, link_target, sizeof(link_target) - 1);
         if (n > 0) {
             link_target[n] = '\0';
             if (strcmp(link_target, g_ctl_socket_path) == 0) unlink(g_ctl_latest_link);
@@ -424,7 +424,7 @@ int fastc_ctl_client_main(int argc, char **argv) {
     struct sockaddr_un address;
     memset(&address, 0, sizeof(address));
     address.sun_family = AF_UNIX;
-    if (path_len < 0 || (size_t)path_len >= sizeof(address.sun_path)) {
+    if (path_len < 0 || (usize)path_len >= sizeof(address.sun_path)) {
         fprintf(stderr, "ERR ctl_socket_path_too_long\n");
         return 1;
     }
@@ -434,7 +434,7 @@ int fastc_ctl_client_main(int argc, char **argv) {
         fprintf(stderr, "ERR ctl_socket_failed\n");
         return 1;
     }
-    memcpy(address.sun_path, socket_path, (size_t)path_len + 1);
+    memcpy(address.sun_path, socket_path, (usize)path_len + 1);
     if (connect(fd, (struct sockaddr *)&address, sizeof(address)) != 0) {
         fprintf(stderr, "ERR no_live_instance path=%s (%s)\n", socket_path, strerror(errno));
         close(fd);
@@ -448,7 +448,7 @@ int fastc_ctl_client_main(int argc, char **argv) {
         }
     } else {
         char buffer[4096];
-        size_t count;
+        usize count;
         while ((count = fread(buffer, 1, sizeof(buffer), stdin)) > 0) {
             write_all_fd(fd, buffer, count);
         }
@@ -457,10 +457,10 @@ int fastc_ctl_client_main(int argc, char **argv) {
 
     char reply[4096];
     for (;;) {
-        ssize_t count = read(fd, reply, sizeof(reply));
+        isize count = read(fd, reply, sizeof(reply));
         if (count < 0 && errno == EINTR) continue;
         if (count <= 0) break;
-        fwrite(reply, 1, (size_t)count, stdout);
+        fwrite(reply, 1, (usize)count, stdout);
     }
     fflush(stdout);
     close(fd);

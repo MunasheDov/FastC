@@ -3,8 +3,8 @@
  * Blocks are disjoint and sorted by state offset. No addresses on disk. */
 #define UNDO_LIMIT (8u*1024*1024)
 typedef struct { usize offset, size; } UndoBlock;
-static usize undo_length(const U8 *p) { usize n; memcpy(&n,p,sizeof n); return n; }
-static UndoBlock undo_block(const U8 *p) { UndoBlock b; memcpy(&b,p,sizeof b); return b; }
+static usize undo_length(const u8 *p) { usize n; memcpy(&n,p,sizeof n); return n; }
+static UndoBlock undo_block(const u8 *p) { UndoBlock b; memcpy(&b,p,sizeof b); return b; }
 static void undo_clear(Undo *h) {
     h->used=h->end=h->cursor=h->owner=0; h->slider=0;
 }
@@ -45,7 +45,7 @@ void undo_commit(App *a) {
     h->used=h->end=h->cursor=start+len-skip;
     if(skip) memmove(h->data,h->data+skip,h->used);
 }
-static void undo_track(App *a,U64 owner,int slider,void *ptr,usize size) {
+static void undo_track(App *a,u64 owner,int slider,void *ptr,usize size) {
     Undo *h=&a->ui->undo;
     usize off=(usize)ptr-(usize)h->state;
     if(!h->state || !size || off>=h->size || size>h->size-off) return;
@@ -94,14 +94,14 @@ static void undo_shortcuts(App *a) {
     for(usize p=start+sizeof(usize);p<end-sizeof(usize);) {
         UndoBlock b=undo_block(h->data+p); p+=sizeof b;
         for(usize i=0;i<b.size;i++) {
-            U8 temp=h->data[p+i]; h->data[p+i]=h->state[b.offset+i]; h->state[b.offset+i]=temp;
+            u8 temp=h->data[p+i]; h->data[p+i]=h->state[b.offset+i]; h->state[b.offset+i]=temp;
         }
         p+=b.size;
     }
     h->cursor=redo?end:start;
 }
 
-typedef struct { U64 magic,size,cursor,end,used,owner,slider; } UndoHeader;
+typedef struct { u64 magic,size,cursor,end,used,owner,slider; } UndoHeader;
 #define UNDO_MAGIC 0x554e444f01ULL
 usize undo_save(App *a,void *dst,usize capacity) {
     Undo *h=&a->ui->undo;
@@ -110,7 +110,7 @@ usize undo_save(App *a,void *dst,usize capacity) {
     if(!dst) return n;
     if(capacity<n) return 0;
     memcpy(dst,&header,sizeof header);
-    if(h->used) memcpy((U8 *)dst+sizeof header,h->data,h->used);
+    if(h->used) memcpy((u8 *)dst+sizeof header,h->data,h->used);
     return n;
 }
 /* Validate every boundary before replacing the live history, including the
@@ -124,7 +124,7 @@ int undo_load(App *a,const void *src,usize size) {
     if(v.magic!=UNDO_MAGIC || (h->state && h->size!=v.size) || v.used!=size-sizeof v ||
        v.cursor>v.end || v.end>UNDO_LIMIT || v.used<v.end || v.used-v.end>UNDO_LIMIT-sizeof(usize) ||
        v.slider>1 || (v.slider && !v.owner) || (v.owner && v.used==v.end)) return 0;
-    const U8 *data=(const U8 *)src+sizeof v;
+    const u8 *data=(const u8 *)src+sizeof v;
     for(usize p=0;p<v.used;) {
         int pending=p==v.end;
         if(v.used-p<sizeof(usize)) return 0;

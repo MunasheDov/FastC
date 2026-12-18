@@ -28,7 +28,7 @@ static double milliseconds(void) {
  * before exiting; Host can symbolize without executing module code. */
 static int fault_socket = -1;
 static unsigned active_generation;
-typedef struct { unsigned magic, generation; unsigned long offset; } FaultRecord;
+typedef struct { unsigned magic, generation; u64 offset; } FaultRecord;
 void tcc_backtrace(const char *format, ...) {
     (void)format;
     void *pc;
@@ -40,15 +40,15 @@ void tcc_backtrace(const char *format, ...) {
         pc=(char *)frame[1]-1;
         if(dladdr(pc,&info) && info.dli_sname) {
             if(strncmp(info.dli_sname,"__bound_",8)!=0) {
-                fault.offset=(unsigned long)pc-(unsigned long)info.dli_fbase;
+                fault.offset=(u64)pc-(u64)info.dli_fbase;
                 break;
             }
         }
-        if((unsigned long)frame[0]-(unsigned long)frame>65536)break;
+        if((u64)frame[0]-(u64)frame>65536)break;
         frame=frame[0];
     }
     if(fault_socket>=0)send(fault_socket,&fault,sizeof(fault),MSG_NOSIGNAL);
-    dprintf(2,"EVENT FAULT generation=%u module_offset=0x%lx kind=bounds\n",fault.generation,fault.offset);
+    dprintf(2,"EVENT FAULT generation=%u module_offset=0x%llx kind=bounds\n",fault.generation,fault.offset);
     _exit(75);
 }
 static void diagnostic(void *p,const char *s){(void)p;fprintf(stderr,"compiler: %s\n",s);}
@@ -121,7 +121,7 @@ static int demo_runner(int sock, int bounds) {
         char expected[32];
         snprintf(expected, sizeof(expected), "Counter: %d ", gen + 1);
         int found = 0;
-        for (U32 ci = 0; ci < ds.cmd_count; ++ci)
+        for (u32 ci = 0; ci < ds.cmd_count; ++ci)
             if (ds.cmds[ci].type == DRAW_CMD_TEXT && strstr(draw_stream_text_str(&ds, &ds.cmds[ci]), expected)) found = 1;
         if (!found || state.counter != gen + 1 || state.step_size != 1) {
             fprintf(stderr,
@@ -155,7 +155,7 @@ static int runner(int sock,int bounds) {
         fprintf(stderr,"candidate=%d load_validate_ms=%.3f accepted=%d\n",generation,milliseconds()-start,valid);
         if(valid){
             if(bounds){
-                void (*reg)(void*,unsigned long)=dlsym(candidate,"__bound_new_region");
+                void (*reg)(void*,u64)=dlsym(candidate,"__bound_new_region");
                 if(!reg)return 13;
                 reg(&state,sizeof(state));
             }
@@ -245,7 +245,7 @@ int main(int argc,char **argv) {
         FaultRecord fault={0};
         assert(recv(sv[0],&fault,sizeof(fault),0)==sizeof(fault));
         assert(fault.magic==0x4641554c&&fault.generation==1&&fault.offset!=0);
-        char cmd[128]; snprintf(cmd,sizeof(cmd),"addr2line -f -e /proc/%d/fd/%d 0x%lx",getpid(),active_fd,fault.offset);
+        char cmd[128]; snprintf(cmd,sizeof(cmd),"addr2line -f -e /proc/%d/fd/%d 0x%llx",getpid(),active_fd,fault.offset);
         FILE *lines=popen(cmd,"r");
         char function[128],source[512];
         if (!lines || !fgets(function,sizeof function,lines) || !fgets(source,sizeof source,lines)) return 19;
@@ -253,7 +253,7 @@ int main(int argc,char **argv) {
         fprintf(stderr,"Host symbolized: %s%s",function,source);
         if(pclose(lines)!=0 || strcmp(function,state_case?"state_fault\n":"fault\n") ||
            !strstr(source,state_case?"fixture.c:11":"fixture.c:10"))return 20;
-        printf("Host received fault: generation=%u offset=0x%lx\n",fault.generation,fault.offset);
+        printf("Host received fault: generation=%u offset=0x%llx\n",fault.generation,fault.offset);
     }
     close(active_fd);close(sv[0]);int status;waitpid(child,&status,0);
     if(!WIFEXITED(status))return 4;

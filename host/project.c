@@ -22,30 +22,30 @@
 
 /* Build changes off to the side so unsuccessful requests keep the last view. */
 static ProjectView current, next;
-static long long deadline;
+static i64 deadline;
 static int poll_error;
-static unsigned long long applied_git_sequence;
-static unsigned long long applied_diff_sequence;
-static unsigned long long applied_decision_sequence;
-static unsigned long long applied_history_sequence;
+static u64 applied_git_sequence;
+static u64 applied_diff_sequence;
+static u64 applied_decision_sequence;
+static u64 applied_history_sequence;
 static ProjectDecisionStore decision_store;
-static uint64_t last_git_stamp;
+static u64 last_git_stamp;
 
-static uint64_t compute_git_stamp(const char *root)
+static u64 compute_git_stamp(const char *root)
 {
     if (!root || !*root) return 0;
     static const char *const probes[3] = { ".git", ".git/HEAD", ".git/index" };
-    uint64_t stamp = 14695981039346656037ULL;
+    u64 stamp = 14695981039346656037ULL;
     for (int index = 0; index < 3; ++index) {
         char probe_path[2048];
         if (snprintf(probe_path, sizeof probe_path, "%s/%s", root, probes[index]) >= (int)sizeof probe_path)
             continue;
         struct stat entry_stat;
         if (stat(probe_path, &entry_stat) == 0) {
-            uint64_t values[3] = {
-                (uint64_t)entry_stat.st_mtim.tv_sec,
-                (uint64_t)entry_stat.st_mtim.tv_nsec,
-                (uint64_t)entry_stat.st_size,
+            u64 values[3] = {
+                (u64)entry_stat.st_mtim.tv_sec,
+                (u64)entry_stat.st_mtim.tv_nsec,
+                (u64)entry_stat.st_size,
             };
             for (int field = 0; field < 3; ++field) {
                 stamp = (stamp ^ values[field]) * 1099511628211ULL;
@@ -59,22 +59,22 @@ static uint64_t compute_git_stamp(const char *root)
  * skip unchanged files on large repositories. */
 #define METRIC_CACHE_CAP 32768
 typedef struct {
-    uint64_t dev, ino;
-    int64_t mtime_sec, mtime_nsec;
-    uint64_t size;
+    u64 dev, ino;
+    i64 mtime_sec, mtime_nsec;
+    u64 size;
     unsigned char valid;
     unsigned char is_binary;
     unsigned char import_count;
     unsigned lines, code_lines, statements;
-    uint64_t import_hashes[PROJECT_FILE_IMPORTS_MAX];
+    u64 import_hashes[PROJECT_FILE_IMPORTS_MAX];
 } MetricCacheEntry;
 static MetricCacheEntry metric_cache[METRIC_CACHE_CAP];
 
-static uint64_t import_hash_lower(const char *text, size_t length)
+static u64 import_hash_lower(const char *text, usize length)
 {
     if (!text || length == 0) return 0;
-    uint64_t hash = 14695981039346656037ULL;
-    for (size_t index = 0; index < length; ++index) {
+    u64 hash = 14695981039346656037ULL;
+    for (usize index = 0; index < length; ++index) {
         unsigned char byte = (unsigned char)text[index];
         if (byte >= 'A' && byte <= 'Z') byte = (unsigned char)(byte - 'A' + 'a');
         hash = (hash ^ byte) * 1099511628211ULL;
@@ -82,8 +82,8 @@ static uint64_t import_hash_lower(const char *text, size_t length)
     return hash ? hash : 1ULL;
 }
 
-static void add_unique_import_hash(uint64_t hashes[PROJECT_FILE_IMPORTS_MAX],
-                                   unsigned char *count, uint64_t hash)
+static void add_unique_import_hash(u64 hashes[PROJECT_FILE_IMPORTS_MAX],
+                                   unsigned char *count, u64 hash)
 {
     if (!hash || !count || *count >= PROJECT_FILE_IMPORTS_MAX) return;
     for (unsigned char index = 0; index < *count; ++index) {
@@ -92,21 +92,21 @@ static void add_unique_import_hash(uint64_t hashes[PROJECT_FILE_IMPORTS_MAX],
     hashes[(*count)++] = hash;
 }
 
-static void add_path_basename_hash(const char *path, size_t length,
-                                   uint64_t hashes[PROJECT_FILE_IMPORTS_MAX],
+static void add_path_basename_hash(const char *path, usize length,
+                                   u64 hashes[PROJECT_FILE_IMPORTS_MAX],
                                    unsigned char *count)
 {
     while (length > 0 && (path[length - 1] == '/' || path[length - 1] == '\\')) length--;
     if (length == 0) return;
-    size_t start = length;
+    usize start = length;
     while (start > 0 && path[start - 1] != '/' && path[start - 1] != '\\') start--;
-    size_t base_length = length - start;
+    usize base_length = length - start;
     if (base_length < 2) return;
     add_unique_import_hash(hashes, count, import_hash_lower(path + start, base_length));
 }
 
 static void extract_line_imports(const char *line, int line_length, int lang,
-                                 uint64_t hashes[PROJECT_FILE_IMPORTS_MAX],
+                                 u64 hashes[PROJECT_FILE_IMPORTS_MAX],
                                  unsigned char *count)
 {
     if (!line || line_length <= 0 || !count || *count >= PROJECT_FILE_IMPORTS_MAX) return;
@@ -130,7 +130,7 @@ static void extract_line_imports(const char *line, int line_length, int lang,
                 int start = cursor;
                 while (cursor < remaining && text[cursor] != close_char) cursor++;
                 if (cursor > start && cursor < remaining) {
-                    add_path_basename_hash(text + start, (size_t)(cursor - start), hashes, count);
+                    add_path_basename_hash(text + start, (usize)(cursor - start), hashes, count);
                 }
             }
         }
@@ -163,7 +163,7 @@ static void extract_line_imports(const char *line, int line_length, int lang,
             while (last_dot > cursor && text[last_dot - 1] != '.') last_dot--;
             if (end - last_dot >= 2) {
                 add_unique_import_hash(hashes, count,
-                                       import_hash_lower(text + last_dot, (size_t)(end - last_dot)));
+                                       import_hash_lower(text + last_dot, (usize)(end - last_dot)));
             }
         }
         return;
@@ -181,7 +181,7 @@ static void extract_line_imports(const char *line, int line_length, int lang,
         while (last_dot > module_start && text[last_dot - 1] != '.') last_dot--;
         if (module_end - last_dot >= 2) {
             add_unique_import_hash(hashes, count,
-                                   import_hash_lower(text + last_dot, (size_t)(module_end - last_dot)));
+                                   import_hash_lower(text + last_dot, (usize)(module_end - last_dot)));
         }
         while (cursor < remaining && (text[cursor] == ' ' || text[cursor] == '\t')) cursor++;
         if (remaining - cursor >= 7 && !memcmp(text + cursor, "import", 6) &&
@@ -199,7 +199,7 @@ static void extract_line_imports(const char *line, int line_length, int lang,
             }
             if (cursor - sym_start >= 2) {
                 add_unique_import_hash(hashes, count,
-                                       import_hash_lower(text + sym_start, (size_t)(cursor - sym_start)));
+                                       import_hash_lower(text + sym_start, (usize)(cursor - sym_start)));
             }
         }
         return;
@@ -215,7 +215,7 @@ static void extract_line_imports(const char *line, int line_length, int lang,
                 char close_char = *quote++;
                 const char *end = strchr(quote, close_char);
                 if (end && end > quote) {
-                    add_path_basename_hash(quote, (size_t)(end - quote), hashes, count);
+                    add_path_basename_hash(quote, (usize)(end - quote), hashes, count);
                 }
             }
             return;
@@ -227,7 +227,7 @@ static void extract_line_imports(const char *line, int line_length, int lang,
             int start = cursor;
             while (cursor < remaining && text[cursor] != close_char) cursor++;
             if (cursor > start && cursor < remaining) {
-                add_path_basename_hash(text + start, (size_t)(cursor - start), hashes, count);
+                add_path_basename_hash(text + start, (usize)(cursor - start), hashes, count);
             }
             return;
         }
@@ -240,7 +240,7 @@ static void extract_line_imports(const char *line, int line_length, int lang,
         while (last_dot > start && text[last_dot - 1] != '.') last_dot--;
         if (cursor - last_dot >= 2) {
             add_unique_import_hash(hashes, count,
-                                   import_hash_lower(text + last_dot, (size_t)(cursor - last_dot)));
+                                   import_hash_lower(text + last_dot, (usize)(cursor - last_dot)));
         }
         return;
     }
@@ -255,20 +255,20 @@ static void extract_line_imports(const char *line, int line_length, int lang,
                 char close_char = *quote++;
                 const char *end = strchr(quote, close_char);
                 if (end && end > quote) {
-                    add_path_basename_hash(quote, (size_t)(end - quote), hashes, count);
+                    add_path_basename_hash(quote, (usize)(end - quote), hashes, count);
                 }
             }
         }
     }
 }
 
-static uint32_t metric_hash(uint64_t dev, uint64_t ino)
+static u32 metric_hash(u64 dev, u64 ino)
 {
-    uint64_t h = (dev * 0x9e3779b97f4a7c15ULL) ^ (ino * 0xbf58476d1ce4e5b9ULL);
+    u64 h = (dev * 0x9e3779b97f4a7c15ULL) ^ (ino * 0xbf58476d1ce4e5b9ULL);
     h ^= h >> 30;
     h *= 0xbf58476d1ce4e5b9ULL;
     h ^= h >> 27;
-    return (uint32_t)(h & (METRIC_CACHE_CAP - 1));
+    return (u32)(h & (METRIC_CACHE_CAP - 1));
 }
 
 static int ext_eq(const char *ext, const char *lit)
@@ -320,13 +320,13 @@ static int is_stmt_keyword(const char *w, int n)
     return 0;
 }
 
-static const MetricCacheEntry *metric_cache_find(uint64_t dev, uint64_t ino,
-                                                 int64_t mtime_sec, int64_t mtime_nsec,
-                                                 uint64_t size)
+static const MetricCacheEntry *metric_cache_find(u64 dev, u64 ino,
+                                                 i64 mtime_sec, i64 mtime_nsec,
+                                                 u64 size)
 {
-    uint32_t slot = metric_hash(dev, ino);
+    u32 slot = metric_hash(dev, ino);
     for (int probe = 0; probe < 16; ++probe) {
-        const MetricCacheEntry *entry = &metric_cache[(slot + (uint32_t)probe) & (METRIC_CACHE_CAP - 1)];
+        const MetricCacheEntry *entry = &metric_cache[(slot + (u32)probe) & (METRIC_CACHE_CAP - 1)];
         if (entry->valid && entry->dev == dev && entry->ino == ino) {
             if (entry->mtime_sec == mtime_sec && entry->mtime_nsec == mtime_nsec && entry->size == size) {
                 return entry;
@@ -337,8 +337,8 @@ static const MetricCacheEntry *metric_cache_find(uint64_t dev, uint64_t ino,
     return NULL;
 }
 
-static int metric_cache_lookup(uint64_t dev, uint64_t ino,
-                               int64_t mtime_sec, int64_t mtime_nsec, uint64_t size,
+static int metric_cache_lookup(u64 dev, u64 ino,
+                               i64 mtime_sec, i64 mtime_nsec, u64 size,
                                unsigned char *out_binary, unsigned *out_lines,
                                unsigned *out_code_lines, unsigned *out_statements)
 {
@@ -351,17 +351,17 @@ static int metric_cache_lookup(uint64_t dev, uint64_t ino,
     return 1;
 }
 
-static void metric_cache_store(uint64_t dev, uint64_t ino,
-                               int64_t mtime_sec, int64_t mtime_nsec, uint64_t size,
+static void metric_cache_store(u64 dev, u64 ino,
+                               i64 mtime_sec, i64 mtime_nsec, u64 size,
                                unsigned char is_binary, unsigned lines,
                                unsigned code_lines, unsigned statements,
                                unsigned char import_count,
-                               const uint64_t import_hashes[PROJECT_FILE_IMPORTS_MAX])
+                               const u64 import_hashes[PROJECT_FILE_IMPORTS_MAX])
 {
-    uint32_t slot = metric_hash(dev, ino);
+    u32 slot = metric_hash(dev, ino);
     MetricCacheEntry *destination = &metric_cache[slot];
     for (int probe = 0; probe < 16; ++probe) {
-        MetricCacheEntry *entry = &metric_cache[(slot + (uint32_t)probe) & (METRIC_CACHE_CAP - 1)];
+        MetricCacheEntry *entry = &metric_cache[(slot + (u32)probe) & (METRIC_CACHE_CAP - 1)];
         if (!entry->valid || (entry->dev == dev && entry->ino == ino)) {
             destination = entry;
             break;
@@ -382,7 +382,7 @@ static void metric_cache_store(uint64_t dev, uint64_t ino,
         .statements = statements,
     };
     if (import_hashes && import_count > 0) {
-        memcpy(destination->import_hashes, import_hashes, import_count * sizeof(uint64_t));
+        memcpy(destination->import_hashes, import_hashes, import_count * sizeof(u64));
     }
 }
 
@@ -393,7 +393,7 @@ static void measure_file_fd(int fd, const char *name,
                             unsigned char *out_binary, unsigned *out_lines,
                             unsigned *out_code_lines, unsigned *out_statements,
                             unsigned char *out_import_count,
-                            uint64_t out_import_hashes[PROJECT_FILE_IMPORTS_MAX])
+                            u64 out_import_hashes[PROJECT_FILE_IMPORTS_MAX])
 {
     *out_binary = 0;
     *out_lines = 0;
@@ -416,20 +416,20 @@ static void measure_file_fd(int fd, const char *name,
     int word_len = 0;
     char line_buffer[256];
     int line_buffer_length = 0;
-    size_t scanned = 0;
+    usize scanned = 0;
     int ended_with_nl = 1;
     unsigned char buf[8192];
     enum { SCAN_CAP = 1024 * 1024 };
 
     while (scanned < SCAN_CAP) {
-        size_t want = sizeof buf;
+        usize want = sizeof buf;
         if (scanned + want > SCAN_CAP) want = SCAN_CAP - scanned;
-        ssize_t n = read(fd, buf, want);
+        isize n = read(fd, buf, want);
         if (n < 0 && errno == EINTR) continue;
         if (n <= 0) break;
 
         if (scanned < 4096) {
-            size_t check = (size_t)n;
+            usize check = (usize)n;
             if (scanned + check > 4096) check = 4096 - scanned;
             if (memchr(buf, 0, check)) {
                 *out_binary = 1;
@@ -439,10 +439,10 @@ static void measure_file_fd(int fd, const char *name,
                 break;
             }
         }
-        scanned += (size_t)n;
+        scanned += (usize)n;
         ended_with_nl = (buf[n - 1] == '\n');
 
-        for (ssize_t i = 0; i < n; ++i) {
+        for (isize i = 0; i < n; ++i) {
             unsigned char c = buf[i];
             if (c == '\n') {
                 if (line_buffer_length > 0 && *out_import_count < PROJECT_FILE_IMPORTS_MAX) {
@@ -624,27 +624,27 @@ typedef struct {
     int node_index;
     unsigned path_offset;
     unsigned name_offset;
-    uint64_t dev;
-    uint64_t ino;
-    int64_t mtime_sec;
-    int64_t mtime_nsec;
-    uint64_t size;
+    u64 dev;
+    u64 ino;
+    i64 mtime_sec;
+    i64 mtime_nsec;
+    u64 size;
     unsigned char is_binary;
     unsigned char import_count;
     unsigned lines;
     unsigned code_lines;
     unsigned statements;
-    uint64_t import_hashes[PROJECT_FILE_IMPORTS_MAX];
+    u64 import_hashes[PROJECT_FILE_IMPORTS_MAX];
 } MetricWorkItem;
 
 typedef struct {
-    unsigned long long generation;
+    u64 generation;
     char root[1024];
     int count;
     MetricWorkItem *items;
     char *path_pool;
-    size_t path_pool_used;
-    size_t path_pool_capacity;
+    usize path_pool_used;
+    usize path_pool_capacity;
 } MetricBatch;
 
 static pthread_mutex_t metric_mutex = PTHREAD_MUTEX_INITIALIZER;
@@ -655,9 +655,9 @@ static LanePool *metric_lane_pool = NULL;
 static int metric_worker_started = 0;
 static int metric_worker_stopping = 0;
 static int metric_worker_busy = 0;
-static unsigned long long metric_requested_generation = 0;
-static unsigned long long metric_completed_generation = 0;
-static unsigned long long applied_metric_generation = 0;
+static u64 metric_requested_generation = 0;
+static u64 metric_completed_generation = 0;
+static u64 applied_metric_generation = 0;
 static MetricBatch *queued_metric_batch = NULL;
 static MetricBatch *completed_metric_batch = NULL;
 
@@ -669,7 +669,7 @@ static void metric_batch_free(MetricBatch *batch)
     free(batch);
 }
 
-static MetricBatch *metric_batch_create(const char *root, unsigned long long generation)
+static MetricBatch *metric_batch_create(const char *root, u64 generation)
 {
     MetricBatch *batch = (MetricBatch *)calloc(1, sizeof(*batch));
     if (!batch) return NULL;
@@ -686,14 +686,14 @@ static MetricBatch *metric_batch_create(const char *root, unsigned long long gen
 }
 
 static int metric_batch_add(MetricBatch *batch, int node_index,
-                            const char *directory_path, size_t directory_path_length,
-                            const char *name, size_t name_length, const struct stat *entry_stat)
+                            const char *directory_path, usize directory_path_length,
+                            const char *name, usize name_length, const struct stat *entry_stat)
 {
     if (!batch || batch->count >= PROJECT_TREE_MAX) return 0;
-    size_t full_length = directory_path_length + 1 + name_length;
-    size_t needed = batch->path_pool_used + full_length + 1;
+    usize full_length = directory_path_length + 1 + name_length;
+    usize needed = batch->path_pool_used + full_length + 1;
     if (needed > batch->path_pool_capacity) {
-        size_t new_capacity = batch->path_pool_capacity * 2;
+        usize new_capacity = batch->path_pool_capacity * 2;
         while (new_capacity < needed) new_capacity *= 2;
         if (new_capacity > 8 * 1024 * 1024) return 0;
         char *grown = (char *)realloc(batch->path_pool, new_capacity);
@@ -711,11 +711,11 @@ static int metric_batch_add(MetricBatch *batch, int node_index,
         .node_index = node_index,
         .path_offset = path_offset,
         .name_offset = path_offset + (unsigned)(directory_path_length + 1),
-        .dev = (uint64_t)entry_stat->st_dev,
-        .ino = (uint64_t)entry_stat->st_ino,
-        .mtime_sec = (int64_t)entry_stat->st_mtim.tv_sec,
-        .mtime_nsec = (int64_t)entry_stat->st_mtim.tv_nsec,
-        .size = entry_stat->st_size > 0 ? (uint64_t)entry_stat->st_size : 0,
+        .dev = (u64)entry_stat->st_dev,
+        .ino = (u64)entry_stat->st_ino,
+        .mtime_sec = (i64)entry_stat->st_mtim.tv_sec,
+        .mtime_nsec = (i64)entry_stat->st_mtim.tv_nsec,
+        .size = entry_stat->st_size > 0 ? (u64)entry_stat->st_size : 0,
     };
     return 1;
 }
@@ -723,9 +723,9 @@ static int metric_batch_add(MetricBatch *batch, int node_index,
 static void metric_lane_task(void *user_data)
 {
     MetricBatch *batch = (MetricBatch *)user_data;
-    LaneRange range = lane_range((size_t)batch->count);
+    LaneRange range = lane_range((usize)batch->count);
     fastc_prof_begin("metric_lane_measure");
-    for (size_t index = range.first; index < range.one_past_last; ++index) {
+    for (usize index = range.first; index < range.one_past_last; ++index) {
         MetricWorkItem *item = &batch->items[index];
         const char *full_path = batch->path_pool + item->path_offset;
         const char *file_name = batch->path_pool + item->name_offset;
@@ -860,7 +860,7 @@ static int metric_worker_sync(int timeout_milliseconds)
     }
     struct timespec wait_until;
     clock_gettime(CLOCK_REALTIME, &wait_until);
-    long long add_ns = (long long)timeout_milliseconds * 1000000LL;
+    i64 add_ns = (i64)timeout_milliseconds * 1000000LL;
     wait_until.tv_sec += add_ns / 1000000000LL;
     wait_until.tv_nsec += add_ns % 1000000000LL;
     if (wait_until.tv_nsec >= 1000000000LL) {
@@ -910,11 +910,11 @@ typedef struct {
 } DirectoryQueueEntry;
 
 typedef struct {
-    uint64_t dev;
-    uint64_t ino;
-    int64_t mtime_sec;
-    int64_t mtime_nsec;
-    uint64_t size;
+    u64 dev;
+    u64 ino;
+    i64 mtime_sec;
+    i64 mtime_nsec;
+    u64 size;
     unsigned char valid;
 } TreeNodeMetricKey;
 
@@ -924,8 +924,8 @@ typedef struct {
 #define COUPLING_CHAIN_CAP (PROJECT_TREE_MAX * 2)
 
 typedef struct {
-    uint64_t hash;
-    uint32_t generation;
+    u64 hash;
+    u32 generation;
     int head_chain;
 } CouplingBucket;
 
@@ -940,15 +940,15 @@ static ScanChild scan_children[SCAN_CHILDREN_MAX];
 static TreeNodeMetricKey tree_node_keys[PROJECT_TREE_MAX];
 static CouplingBucket coupling_table[COUPLING_TABLE_CAP];
 static CouplingChainEntry coupling_chains[COUPLING_CHAIN_CAP];
-static uint32_t coupling_table_generation = 0;
+static u32 coupling_table_generation = 0;
 
-static void coupling_table_insert(uint64_t hash, int node_index, int *chain_used)
+static void coupling_table_insert(u64 hash, int node_index, int *chain_used)
 {
     if (!hash || *chain_used >= COUPLING_CHAIN_CAP) return;
-    uint32_t mask = COUPLING_TABLE_CAP - 1;
-    uint32_t slot = (uint32_t)((hash ^ (hash >> 32)) & mask);
+    u32 mask = COUPLING_TABLE_CAP - 1;
+    u32 slot = (u32)((hash ^ (hash >> 32)) & mask);
     for (int probe = 0; probe < 32; ++probe) {
-        CouplingBucket *bucket = &coupling_table[(slot + (uint32_t)probe) & mask];
+        CouplingBucket *bucket = &coupling_table[(slot + (u32)probe) & mask];
         if (bucket->generation != coupling_table_generation) {
             int entry_index = (*chain_used)++;
             coupling_chains[entry_index] = (CouplingChainEntry){
@@ -972,14 +972,14 @@ static void coupling_table_insert(uint64_t hash, int node_index, int *chain_used
     }
 }
 
-static int coupling_table_lookup(const ProjectView *view, uint64_t hash, int caller_index)
+static int coupling_table_lookup(const ProjectView *view, u64 hash, int caller_index)
 {
     if (!hash) return -1;
-    uint32_t mask = COUPLING_TABLE_CAP - 1;
-    uint32_t slot = (uint32_t)((hash ^ (hash >> 32)) & mask);
+    u32 mask = COUPLING_TABLE_CAP - 1;
+    u32 slot = (u32)((hash ^ (hash >> 32)) & mask);
     int caller_parent = view->tree[caller_index].parent;
     for (int probe = 0; probe < 32; ++probe) {
-        const CouplingBucket *bucket = &coupling_table[(slot + (uint32_t)probe) & mask];
+        const CouplingBucket *bucket = &coupling_table[(slot + (u32)probe) & mask];
         if (bucket->generation != coupling_table_generation) return -1;
         if (bucket->hash != hash) continue;
         int fallback = -1;
@@ -1016,9 +1016,9 @@ static void compute_tree_coupling(ProjectView *view)
         const ProjectTreeNode *node = &view->tree[index];
         if (node->is_dir || node->name_len == 0) continue;
         const char *name = view->tree_names + node->name_off;
-        size_t name_length = node->name_len;
+        usize name_length = node->name_len;
         coupling_table_insert(import_hash_lower(name, name_length), index, &chain_used);
-        size_t dot_pos = name_length;
+        usize dot_pos = name_length;
         while (dot_pos > 0 && name[dot_pos - 1] != '.') dot_pos--;
         if (dot_pos >= 3) {
             coupling_table_insert(import_hash_lower(name, dot_pos - 1), index, &chain_used);
@@ -1078,7 +1078,7 @@ static void save_persisted_metrics(const char *root, const ProjectView *view)
 {
     if (!root || !*root || !view || view->tree_count <= 1) return;
     fastc_prof_begin("project_save_metrics_cache");
-    ProjectMetricRecord *records = (ProjectMetricRecord *)malloc(sizeof(ProjectMetricRecord) * (size_t)view->tree_count);
+    ProjectMetricRecord *records = (ProjectMetricRecord *)malloc(sizeof(ProjectMetricRecord) * (usize)view->tree_count);
     if (!records) { fastc_prof_end(); return; }
     int count = 0;
     for (int index = 1; index < view->tree_count; ++index) {
@@ -1101,7 +1101,7 @@ static void save_persisted_metrics(const char *root, const ProjectView *view)
         record->statements = cached->statements;
         if (cached->import_count > 0) {
             memcpy(record->import_hashes, cached->import_hashes,
-                   cached->import_count * sizeof(uint64_t));
+                   cached->import_count * sizeof(u64));
         }
     }
     if (count > 0) {
@@ -1136,7 +1136,7 @@ static void aggregate_tree_directories(ProjectView *view)
     }
 }
 
-static unsigned long long next_tree_scan_generation = 0;
+static u64 next_tree_scan_generation = 0;
 
 static int apply_completed_metrics(ProjectView *view)
 {
@@ -1210,12 +1210,12 @@ static void scan_tree(int allow_async_dispatch)
     next.tree_count = 1;
 
     MetricBatch *pending_batch = NULL;
-    unsigned long long scan_generation = ++next_tree_scan_generation;
+    u64 scan_generation = ++next_tree_scan_generation;
 
     int queue_head = 0;
     int queue_tail = 0;
     unsigned path_pool_used = 0;
-    size_t root_length = strlen(next.root);
+    usize root_length = strlen(next.root);
     if (root_length + 1 > SCAN_PATH_POOL_MAX) {
         fastc_prof_end();
         return;
@@ -1263,12 +1263,12 @@ static void scan_tree(int allow_async_dispatch)
             child_count++;
         }
 
-        qsort(scan_children, (size_t)child_count, sizeof scan_children[0], compare_scan_children);
+        qsort(scan_children, (usize)child_count, sizeof scan_children[0], compare_scan_children);
 
         int previous_sibling = -1;
-        size_t directory_path_length = strlen(directory_path);
+        usize directory_path_length = strlen(directory_path);
         for (int index = 0; index < child_count; ++index) {
-            size_t name_length = strlen(scan_children[index].name);
+            usize name_length = strlen(scan_children[index].name);
             if (next.tree_count >= PROJECT_TREE_MAX ||
                 next.tree_names_used + name_length + 1 > PROJECT_TREE_NAMES_MAX) {
                 next.tree_truncated = 1;
@@ -1292,7 +1292,7 @@ static void scan_tree(int allow_async_dispatch)
             previous_sibling = node_index;
 
             if (scan_children[index].is_dir) {
-                size_t child_path_length = directory_path_length + 1 + name_length;
+                usize child_path_length = directory_path_length + 1 + name_length;
                 if (queue_tail < PROJECT_TREE_MAX &&
                     path_pool_used + child_path_length + 1 <= SCAN_PATH_POOL_MAX) {
                     unsigned child_path_offset = path_pool_used;
@@ -1311,19 +1311,19 @@ static void scan_tree(int allow_async_dispatch)
                 }
             } else {
                 const struct stat *file_stat = &scan_children[index].st;
-                uint64_t file_size = file_stat->st_size > 0 ? (uint64_t)file_stat->st_size : 0;
+                u64 file_size = file_stat->st_size > 0 ? (u64)file_stat->st_size : 0;
                 node->bytes = file_size > UINT_MAX ? UINT_MAX : (unsigned)file_size;
                 tree_node_keys[node_index] = (TreeNodeMetricKey){
-                    .dev = (uint64_t)file_stat->st_dev,
-                    .ino = (uint64_t)file_stat->st_ino,
-                    .mtime_sec = (int64_t)file_stat->st_mtim.tv_sec,
-                    .mtime_nsec = (int64_t)file_stat->st_mtim.tv_nsec,
+                    .dev = (u64)file_stat->st_dev,
+                    .ino = (u64)file_stat->st_ino,
+                    .mtime_sec = (i64)file_stat->st_mtim.tv_sec,
+                    .mtime_nsec = (i64)file_stat->st_mtim.tv_nsec,
                     .size = file_size,
                     .valid = 1,
                 };
-                if (!metric_cache_lookup((uint64_t)file_stat->st_dev, (uint64_t)file_stat->st_ino,
-                                         (int64_t)file_stat->st_mtim.tv_sec,
-                                         (int64_t)file_stat->st_mtim.tv_nsec, file_size,
+                if (!metric_cache_lookup((u64)file_stat->st_dev, (u64)file_stat->st_ino,
+                                         (i64)file_stat->st_mtim.tv_sec,
+                                         (i64)file_stat->st_mtim.tv_nsec, file_size,
                                          &node->is_binary, &node->lines,
                                          &node->code_lines, &node->statements)) {
                     if (!pending_batch) pending_batch = metric_batch_create(next.root, scan_generation);
@@ -1394,7 +1394,7 @@ static void hue_rule_set(const char *raw_key, float hue_deg, float chroma)
 {
     if (!raw_key || !*raw_key) return;
     char key[24];
-    size_t len = 0;
+    usize len = 0;
     while (raw_key[len] && len + 1 < sizeof key) {
         unsigned char c = (unsigned char)raw_key[len];
         if (c >= 'A' && c <= 'Z') c = (unsigned char)(c - 'A' + 'a');
@@ -1428,13 +1428,13 @@ static void load_hue_config_file(const char *path)
     if (fd < 0) return;
     struct stat st;
     char buf[8192];
-    size_t total = 0;
+    usize total = 0;
     int ok = !fstat(fd, &st) && S_ISREG(st.st_mode);
     while (ok && total + 1 < sizeof buf) {
-        ssize_t n = read(fd, buf + total, sizeof buf - 1 - total);
+        isize n = read(fd, buf + total, sizeof buf - 1 - total);
         if (n < 0 && errno == EINTR) continue;
         if (n <= 0) break;
-        total += (size_t)n;
+        total += (usize)n;
     }
     close(fd);
     if (!ok || total == 0) return;
@@ -1443,9 +1443,9 @@ static void load_hue_config_file(const char *path)
     const char *p = buf;
     while (*p) {
         const char *line_end = strchr(p, '\n');
-        size_t llen = line_end ? (size_t)(line_end - p) : strlen(p);
+        usize llen = line_end ? (usize)(line_end - p) : strlen(p);
         char line[256];
-        size_t copy = llen < sizeof line - 1 ? llen : sizeof line - 1;
+        usize copy = llen < sizeof line - 1 ? llen : sizeof line - 1;
         memcpy(line, p, copy);
         line[copy] = '\0';
         p = line_end ? line_end + 1 : p + llen;
@@ -1457,7 +1457,7 @@ static void load_hue_config_file(const char *path)
         *eq = '\0';
         char *k = line;
         while (*k == ' ' || *k == '\t' || *k == '\r') k++;
-        size_t klen = strlen(k);
+        usize klen = strlen(k);
         while (klen > 0 && (k[klen - 1] == ' ' || k[klen - 1] == '\t' || k[klen - 1] == '\r'))
             k[--klen] = '\0';
         if (!klen) continue;
@@ -1553,9 +1553,9 @@ static void publish(void)
                         next.hue_rule_count != current.hue_rule_count ||
                         next.max_fan_in != current.max_fan_in ||
                         next.max_fan_out != current.max_fan_out ||
-                        (next.tree_count > 0 && memcmp(next.tree, current.tree, (size_t)next.tree_count * sizeof(ProjectTreeNode)) != 0) ||
+                        (next.tree_count > 0 && memcmp(next.tree, current.tree, (usize)next.tree_count * sizeof(ProjectTreeNode)) != 0) ||
                         (next.tree_names_used > 0 && memcmp(next.tree_names, current.tree_names, next.tree_names_used) != 0) ||
-                        (next.hue_rule_count > 0 && memcmp(next.hue_rules, current.hue_rules, (size_t)next.hue_rule_count * sizeof(ProjectHueRule)) != 0));
+                        (next.hue_rule_count > 0 && memcmp(next.hue_rules, current.hue_rules, (usize)next.hue_rule_count * sizeof(ProjectHueRule)) != 0));
     int source_changed = (current.source_revision == 0 ||
                           next.length != current.length ||
                           strcmp(next.selected, current.selected) != 0 ||
@@ -1584,7 +1584,7 @@ static void publish(void)
                             next.decision_raw_truncated != current.decision_raw_truncated ||
                             (next.decision_count > 0 &&
                              memcmp(next.decisions, current.decisions,
-                                    (size_t)next.decision_count * sizeof(ProjectDecision)) != 0));
+                                    (usize)next.decision_count * sizeof(ProjectDecision)) != 0));
     int options_changed = (current.options_revision == 0 ||
                            memcmp(&next.options, &current.options, sizeof(next.options)) != 0 ||
                            strcmp(next.options_path, current.options_path) != 0 ||
@@ -1596,7 +1596,7 @@ static void publish(void)
                            next.history_count != current.history_count ||
                            next.history_series_count != current.history_series_count ||
                            (next.history_count > 0 && memcmp(next.history_points, current.history_points,
-                                                             (size_t)next.history_count * sizeof(ProjectHistoryPoint)) != 0));
+                                                             (usize)next.history_count * sizeof(ProjectHistoryPoint)) != 0));
     next.revision = current.revision + 1;
     next.tree_revision = tree_changed ? (current.tree_revision + 1) : current.tree_revision;
     next.source_revision = source_changed ? (current.source_revision + 1) : current.source_revision;
@@ -1616,7 +1616,7 @@ static int resolve(const char *relative, char path[2048], char normalized[1024])
     snprintf(path, 2048, "%s/%s", next.root, relative);
     char *full = realpath(path, NULL);
     if (!full) return 0;
-    size_t n = strlen(next.root);
+    usize n = strlen(next.root);
     int ok = !strncmp(full, next.root, n) &&
              (n == 1 || !full[n] || full[n] == '/');
     if (ok) {
@@ -1683,9 +1683,9 @@ static int read_source(const char *relative)
     struct stat st;
     int ok = !fstat(fd, &st) && S_ISREG(st.st_mode);
     memset(next.source, 0, sizeof next.source);
-    size_t length = 0;
+    usize length = 0;
     while (ok && length < sizeof next.source) {
-        ssize_t n = read(fd, next.source + length, sizeof next.source - length);
+        isize n = read(fd, next.source + length, sizeof next.source - length);
         if (n < 0 && errno == EINTR) continue;
         if (n <= 0) {
             ok = n == 0;
@@ -1787,11 +1787,11 @@ static void refresh(void)
         error = 1;
         strcpy(next.status, "Selected source unavailable");
     }
-    uint64_t git_stamp = compute_git_stamp(next.root);
+    u64 git_stamp = compute_git_stamp(next.root);
     int files_changed = (next.tree_count != current.tree_count ||
                          next.tree_names_used != current.tree_names_used ||
                          next.length != current.length ||
-                         (next.tree_count > 0 && memcmp(next.tree, current.tree, (size_t)next.tree_count * sizeof(ProjectTreeNode)) != 0));
+                         (next.tree_count > 0 && memcmp(next.tree, current.tree, (usize)next.tree_count * sizeof(ProjectTreeNode)) != 0));
     int git_stamp_changed = (git_stamp != last_git_stamp);
     if (git_stamp_changed || (current.git_available && files_changed)) {
         last_git_stamp = git_stamp;
@@ -1822,7 +1822,7 @@ const ProjectView *project_current(void)
 {
     struct timespec now;
     clock_gettime(CLOCK_MONOTONIC, &now);
-    long long ms = now.tv_sec * 1000LL + now.tv_nsec / 1000000;
+    i64 ms = now.tv_sec * 1000LL + now.tv_nsec / 1000000;
     if (!current.revision) {
         char paths[8][1024];
         if ((project_store_recent(paths) <= 0 || !open_project(paths[0], 0)) &&
@@ -1906,7 +1906,7 @@ static int parse_preferences_command(const char *arguments, ProjectPreferences *
         if (!*cursor) return 0;
         char *end = NULL;
         errno = 0;
-        long number = strtol(cursor, &end, 10);
+        i64 number = strtol(cursor, &end, 10);
         if (errno || end == cursor || (*end != ' ' && *end != '\t' && *end != '\0')) return 0;
         values[index] = (int)number;
         cursor = end;
@@ -1921,7 +1921,7 @@ static int parse_preferences_command(const char *arguments, ProjectPreferences *
     while (*cursor == '\t') {
         cursor++;
         const char *segment_end = strchr(cursor, '\t');
-        size_t segment_length = segment_end ? (size_t)(segment_end - cursor) : strlen(cursor);
+        usize segment_length = segment_end ? (usize)(segment_end - cursor) : strlen(cursor);
         if (segment_length > 0 && segment_length < PROJECT_HIDDEN_PATH_MAX &&
             parsed.hidden_count < PROJECT_HIDDEN_MAX) {
             char candidate[PROJECT_HIDDEN_PATH_MAX];
@@ -1949,12 +1949,12 @@ static int parse_triage_action(const char *action_token, unsigned char *out_stat
     return 0;
 }
 
-static void apply_single_triage_entry(unsigned long long fingerprint,
+static void apply_single_triage_entry(u64 fingerprint,
                                       unsigned char new_status, const char *note)
 {
     int slot = -1;
     for (int index = 0; index < decision_store.entry_count; ++index) {
-        if (decision_store.entries[index].fingerprint == (uint64_t)fingerprint) {
+        if (decision_store.entries[index].fingerprint == (u64)fingerprint) {
             slot = index;
             break;
         }
@@ -1972,7 +1972,7 @@ static void apply_single_triage_entry(unsigned long long fingerprint,
             }
         }
         memset(&decision_store.entries[slot], 0, sizeof decision_store.entries[slot]);
-        decision_store.entries[slot].fingerprint = (uint64_t)fingerprint;
+        decision_store.entries[slot].fingerprint = (u64)fingerprint;
     }
 
     decision_store.entries[slot].status = new_status;
@@ -2015,7 +2015,7 @@ static int update_decision_triage(const char *arguments)
 {
     if (!arguments || !*arguments) return 0;
     char *after_hash = NULL;
-    unsigned long long fingerprint = strtoull(arguments, &after_hash, 16);
+    u64 fingerprint = strtoull(arguments, &after_hash, 16);
     if (!fingerprint || !after_hash || (*after_hash != ' ' && *after_hash != '\t')) return 0;
     const char *cursor = after_hash;
     while (*cursor == ' ' || *cursor == '\t') cursor++;
@@ -2061,7 +2061,7 @@ static int update_decision_triage_batch(const char *arguments)
         while (cursor < list_end && (*cursor == ',' || *cursor == ' ')) cursor++;
         if (cursor >= list_end) break;
         char *after = NULL;
-        unsigned long long fingerprint = strtoull(cursor, &after, 16);
+        u64 fingerprint = strtoull(cursor, &after, 16);
         if (!fingerprint || !after || after == cursor) break;
         apply_single_triage_entry(fingerprint, new_status, note);
         updated++;
@@ -2155,7 +2155,7 @@ int project_request(const char *command)
     } else if (!strncmp(command, "decision-scope ", 15)) {
         char *end = NULL;
         errno = 0;
-        long scope = strtol(command + 15, &end, 10);
+        i64 scope = strtol(command + 15, &end, 10);
         if (errno || end == command + 15 || scope < 0 || scope >= PROJECT_DECISION_SCOPE_COUNT)
             return fail("Invalid decision scope");
         decision_store.scope = (int)scope;
@@ -2167,7 +2167,7 @@ int project_request(const char *command)
     } else if (!strncmp(command, "decision-preview ", 17)) {
         char *end = NULL;
         errno = 0;
-        long scope = strtol(command + 17, &end, 10);
+        i64 scope = strtol(command + 17, &end, 10);
         if (errno || end == command + 17 || scope < 0 || scope >= PROJECT_DECISION_SCOPE_COUNT)
             return fail("Invalid decision scope");
         next.decision_scope = (int)scope;

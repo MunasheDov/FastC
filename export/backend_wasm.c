@@ -59,7 +59,7 @@ void backend_present(const DrawStream *ds, const FrameOutput *out, Vec2 mp, int 
         wasm_js_set_title(out->window_title);
     }
     if (!ds) return;
-    for (U32 i = 0; i < ds->cmd_count; ++i) {
+    for (u32 i = 0; i < ds->cmd_count; ++i) {
         const DrawCmd *cmd = &ds->cmds[i];
         switch (cmd->type) {
             case DRAW_CMD_CLIP:
@@ -92,7 +92,7 @@ void backend_present(const DrawStream *ds, const FrameOutput *out, Vec2 mp, int 
     (void)g_last_hand;
 }
 
-float backend_measure_text(int32 font_tag, float font_px, const char *text, int32 len) {
+float backend_measure_text(i32 font_tag, float font_px, const char *text, i32 len) {
     /* Must match host scaling (0.8/1.35/1.75) for layout parity. */
     float scale = 1.0f;
     if (font_tag == 2) scale = 0.80f;
@@ -108,7 +108,7 @@ void backend_set_clipboard(const char *text) {
     /* Clipboard bridge is a JS host concern (navigator.clipboard). */
 }
 
-S32 backend_upload_texture(S32 tex_id, S32 w, S32 h, const U8 *rgba) {
+i32 backend_upload_texture(i32 tex_id, i32 w, i32 h, const u8 *rgba) {
     (void)tex_id; (void)w; (void)h; (void)rgba;
     return 0; /* v1: no texture upload in freestanding wasm */
 }
@@ -134,7 +134,7 @@ void wasm_inject_mouse(int x, int y, int button, int down) {
     g_rt.mouse_pos.x = (float)x;
     g_rt.mouse_pos.y = (float)y;
     if (button >= 1 && button <= 3) {
-        U32 bit = 1u << button;
+        u32 bit = 1u << button;
         if (down) {
             if ((g_rt.held_mouse & bit) == 0) g_rt.pending_mouse_down |= bit;
             g_rt.held_mouse |= bit;
@@ -148,8 +148,8 @@ void wasm_inject_mouse(int x, int y, int button, int down) {
 __attribute__((export_name("fastc_inject_text")))
 void wasm_inject_text(const char *s, int len) {
     if (!s || len <= 0) return;
-    U32 room = (U32)HOST_TEXT_INPUT_MAX - g_rt.pending_text_len;
-    U32 n = (U32)len < room ? (U32)len : room;
+    u32 room = (u32)HOST_TEXT_INPUT_MAX - g_rt.pending_text_len;
+    u32 n = (u32)len < room ? (u32)len : room;
     if (n > 0) {
         memcpy(g_rt.pending_text + g_rt.pending_text_len, s, n);
         g_rt.pending_text_len += n;

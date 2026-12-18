@@ -65,7 +65,7 @@ static int sdf_attach(GLenum type, const char *source) {
     return ok;
 }
 
-static void sdf_attribute(GLuint slot, GLint size, GLenum type, size_t offset) {
+static void sdf_attribute(GLuint slot, GLint size, GLenum type, usize offset) {
     glEnableVertexAttribArray(slot);
     glVertexAttribPointer(slot, size, type, type == GL_UNSIGNED_BYTE,
                           sizeof(mu_SDFRect), (const void *)offset);

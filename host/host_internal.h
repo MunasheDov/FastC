@@ -39,7 +39,7 @@ typedef struct {
     int   is_runtime_crash;
     int   failed_gen;
     int   kept_gen;
-    U64   tick;
+    u64   tick;
     char  kind[32];
     char  func[64];
     char  title[128];
@@ -71,12 +71,12 @@ enum {
 };
 
 typedef struct {
-    S32 x;
-    S32 y;
-    S32 w;
-    S32 h;
-    S32 has_pos;
-    S32 maximized; /* bit 0 = horz, bit 1 = vert */
+    i32 x;
+    i32 y;
+    i32 w;
+    i32 h;
+    i32 has_pos;
+    i32 maximized; /* bit 0 = horz, bit 1 = vert */
 } WindowGeometry;
 
 typedef struct {
@@ -104,36 +104,36 @@ typedef struct {
     int         active_gen;
     int         prev_gen;
     void       *app_state;
-    U64         app_state_sz;
+    u64         app_state_sz;
     char       *state_schema;
     void       *prev_state_backup;
-    U64         prev_state_sz;
+    u64         prev_state_sz;
     char       *prev_state_schema;
 
     /* Crash replay */
     void       *repro_state;
-    U64         repro_state_sz;
+    u64         repro_state_sz;
     char       *repro_schema;
     FrameInput  repro_input;
     FrameInput  repro_prev_input;
     int         has_repro_prev_input;
     int         has_crash_repro;
     void       *pre_step_state;
-    U64         pre_step_cap;
+    u64         pre_step_cap;
 
     /* Guarded double-buffered frame arena */
-    U8         *frame_arenas[2];
-    size_t      frame_arena_al;
-    size_t      frame_arena_tot;
+    u8         *frame_arenas[2];
+    usize      frame_arena_al;
+    usize      frame_arena_tot;
     int         frame_arena_idx;
     Arena       frame_arena;
-    U8          _bcheck_pad0[16]; /* keep libtcc -b one-past-end regions disjoint */
+    u8          _bcheck_pad0[16]; /* keep libtcc -b one-past-end regions disjoint */
 
     /* UI & HostAPI */
     DrawStream  draw_stream;
-    U8          _bcheck_pad1[16];
+    u8          _bcheck_pad1[16];
     HostAPI     host_api;
-    U8          _bcheck_pad2[16];
+    u8          _bcheck_pad2[16];
 
     /* Input state shared between backend, cmd_core & transports */
     int         running;
@@ -141,24 +141,24 @@ typedef struct {
     Vec2        mouse_pos;        /* current persistent mouse position */
     FrameInput  prev_input;       /* previous frame snapshot (deltas for plugins) */
     int         has_prev_input;
-    U32         held_keys[4];
-    U32         pending_keys_down[4];
-    U32         pending_keys_up[4];
-    U32         pending_mouse_down;
-    U32         pending_mouse_up;
-    U32         held_mouse;
-    U32         pending_keys_repeat[4];
-    U32         pending_nav_back;
-    U32         pending_nav_forward;
-    U32         pending_font_inc;
-    U32         pending_font_dec;
-    U32         pending_font_reset;
-    U32         pending_resized;
+    u32         held_keys[4];
+    u32         pending_keys_down[4];
+    u32         pending_keys_up[4];
+    u32         pending_mouse_down;
+    u32         pending_mouse_up;
+    u32         held_mouse;
+    u32         pending_keys_repeat[4];
+    u32         pending_nav_back;
+    u32         pending_nav_forward;
+    u32         pending_font_inc;
+    u32         pending_font_dec;
+    u32         pending_font_reset;
+    u32         pending_resized;
     float       pending_wheel_x;
     float       pending_wheel_y;
-    U8          pending_text[HOST_TEXT_INPUT_MAX];
-    U32         pending_text_len;
-    U64         start_time_ns;
+    u8          pending_text[HOST_TEXT_INPUT_MAX];
+    u32         pending_text_len;
+    u64         start_time_ns;
 
     /* Persistent step scratch: by-value FrameInput/FrameOutput cross the JIT
        boundary on every step. libtcc -b checks struct copies against
@@ -181,14 +181,14 @@ typedef struct {
     FrameInput  history_ring[INPUT_HISTORY_MAX];
     int         history_len;      /* valid entries (ring, oldest first) */
     int         history_head;     /* next write index */
-    U64         history_total;    /* attempted ticks, including a faulting input */
-    U64         committed_tick;   /* last validated successful tick */
+    u64         history_total;    /* attempted ticks, including a faulting input */
+    u64         committed_tick;   /* last validated successful tick */
     char        recovery_error_stage[32];
-    U64         recovery_error_tick;
+    u64         recovery_error_tick;
     unsigned char *state_snapshot; /* last serialized AppState (Guest blob) */
-    size_t      state_snapshot_len;
-    U64         state_snapshot_frame; /* history_total when snapshot taken */
-    U64         frames_since_snapshot;
+    usize      state_snapshot_len;
+    u64         state_snapshot_frame; /* history_total when snapshot taken */
+    u64         frames_since_snapshot;
 
     /* Diagnostics */
     int         mcp_stdio_on;     /* stdout is JSON-RPC; status goes to stderr */
@@ -210,16 +210,16 @@ typedef struct {
     float       host_pill_h;
     /* Atomic status snapshot (comms-thread readable; frame loop publishes).
        Plain int32/uint64 fields updated with __atomic stores only. */
-    volatile int32  snap_phase;       /* 0 running, 1 stepping, 2 guest_dead, 3 overlay */
-    volatile int32  snap_gen;
-    volatile int32  snap_overlay;
-    volatile int32  snap_guest_alive;
-    volatile int32  snap_host_outdated;
-    volatile uint64 snap_frame;       /* history_total at publish */
-    volatile uint64 snap_committed_tick;
-    volatile uint64 snap_recovery_error_tick;
+    volatile i32  snap_phase;       /* 0 running, 1 stepping, 2 guest_dead, 3 overlay */
+    volatile i32  snap_gen;
+    volatile i32  snap_overlay;
+    volatile i32  snap_guest_alive;
+    volatile i32  snap_host_outdated;
+    volatile u64 snap_frame;       /* history_total at publish */
+    volatile u64 snap_committed_tick;
+    volatile u64 snap_recovery_error_tick;
     volatile char snap_recovery_error_stage[32];
-    volatile uint64 snap_phase_since_ns;
+    volatile u64 snap_phase_since_ns;
     CrashOverlay overlay;
     FILE       *status_fp;
     const char *status_path;
@@ -238,11 +238,11 @@ typedef struct {
     struct timespec state_mtim;
 
     /* Active Guest module virtual address span (async-signal-safe lookup) */
-    uintptr_t guest_mod_load;
-    uintptr_t guest_mod_lo;
-    uintptr_t guest_mod_hi;
+    uptr guest_mod_load;
+    uptr guest_mod_lo;
+    uptr guest_mod_hi;
     char      plugin_name[64];
-    U32       plugin_caps;
+    u32       plugin_caps;
     char      last_tooltip[512];
 
     /* Extension registry */
@@ -254,12 +254,12 @@ extern PlatformRuntime g_rt;
 
 /* ---- Utility ---- */
 double platform_now_sec(void);
-U64    platform_now_ns(void);
+u64    platform_now_ns(void);
 void   platform_emit_status(const char *line);
 int    platform_timespec_eq(struct timespec a, struct timespec b);
-void   platform_key_mask_set(U32 mask[4], int k);
-void   platform_key_mask_clear(U32 mask[4], int k);
-int    platform_key_mask_get(const U32 mask[4], int k);
+void   platform_key_mask_set(u32 mask[4], int k);
+void   platform_key_mask_clear(u32 mask[4], int k);
+int    platform_key_mask_get(const u32 mask[4], int k);
 int    platform_keyname_to_keycode(const char *name);
 int    platform_levenshtein(const char *a, const char *b);
 const char *platform_suggest(const char *got, const char *const *candidates, int count);
@@ -274,26 +274,26 @@ void  jit_host_init_host_api(void);
 /* ---- audio.c ---- */
 int   audio_init(void);
 void  audio_shutdown(void);
-S32   host_audio_push(const F32 *samples, S32 frames, S32 channels);
-S32   host_audio_tone(F32 freq_hz, S32 duration_ms, F32 volume);
-S32   host_audio_stats(AudioStats *out);
+i32   host_audio_push(const f32 *samples, i32 frames, i32 channels);
+i32   host_audio_tone(f32 freq_hz, i32 duration_ms, f32 volume);
+i32   host_audio_stats(AudioStats *out);
 int   audio_dump_wav(const char *path);
 char *jit_read_schema_for_marshal(const char *path);
-int   jit_validate_app_contract(char *err, size_t ecap);
+int   jit_validate_app_contract(char *err, usize ecap);
 int   jit_migrate_state_marshal(const char *old_schema, const void *old_state,
-                                const char *new_schema, void *new_state, U64 new_size,
+                                const char *new_schema, void *new_state, u64 new_size,
                                 double *out_ms);
 void  jit_start_bg_clang(int gen);
 void  jit_populate_compile_error(int failed_gen, int kept_gen, const char *err_text);
 void  jit_load_source_snippet(CrashOverlay *ov, const char *file, int target_line);
 void  jit_record_and_emit_crash(int failed_gen, int rolled_back_gen);
-void  jit_register_bounds(int gen, void *state, U64 sz, DrawStream *ds, const HostAPI *host, Arena *arena);
+void  jit_register_bounds(int gen, void *state, u64 sz, DrawStream *ds, const HostAPI *host, Arena *arena);
 int   jit_compile_app(PluginProcs *out_procs, double *out_ms);
-int schema_text_is_valid(const char *path, char *err, size_t ecap);
-int jit_activate_module(int fd, const char *schema, int initial, char *err, size_t cap);
+int schema_text_is_valid(const char *path, char *err, usize ecap);
+int jit_activate_module(int fd, const char *schema, int initial, char *err, usize cap);
 void jit_close_module(void);
-int module_compile_probe(const char *code, char *err, size_t cap);
-int probe_install_module(int slot, int max_hits, int fd, char *err, size_t cap);
+int module_compile_probe(const char *code, char *err, usize cap);
+int probe_install_module(int slot, int max_hits, int fd, char *err, usize cap);
 int   jit_reload_app(int force, int *out_cached, int *out_crashed, int *out_repro_fixed,
                      int *out_migrated, double *out_compile_ms, double *out_migrate_ms);
 FrameOutput jit_safe_step(FrameInput in, InputPrev prev, int *out_crashed);
@@ -315,7 +315,7 @@ int   fastc_ui_duplicate_count(const App *a);
 void  fastc_invalidate_ui_cache(App *a);
 int   fastc_widget_count(const App *a);
 int   fastc_widget_at(const App *a, int idx, const char **name, const char **label,
-                      mu_Rect *rect, mu_Rect *clip, U32 *flags);
+                      mu_Rect *rect, mu_Rect *clip, u32 *flags);
 int   fastc_find_widget_center(const App *a, const char *query, int *out_x, int *out_y);
 
 /* ---- cmd_core.c help/usage (transport-neutral) ---- */
@@ -323,10 +323,10 @@ void  ctl_write_help(FILE *out, const char *topic);
 void  ctl_print_cli_usage(FILE *fp);
 
 /* ---- cmd_core.c (transport-agnostic command execution) ---- */
-int   cmd_execute_packet(const char *packet, size_t len, FrameInput *in_template, InputPrev prev, FILE *reply);
+int   cmd_execute_packet(const char *packet, usize len, FrameInput *in_template, InputPrev prev, FILE *reply);
 int   cmd_execute_line(char *cmd_line, FILE *reply, FrameInput *in_template, InputPrev prev);
 int   cmd_execute_eval(const char *code, FILE *reply, FrameInput *in, InputPrev prev);
-int   cmd_execute_marshal(const unsigned char *data, size_t len, FILE *reply);
+int   cmd_execute_marshal(const unsigned char *data, usize len, FILE *reply);
 
 /* ---- probes (host/probes.c): read-only code upload, fired per step ---- */
 #define PROBE_SLOTS 8
@@ -341,28 +341,28 @@ typedef struct {
     void *tcc_state;     /* TCCState* (owned; deleted on clear/replace) */
     void *entry;         /* ProbeEntryFn */
     char  last_hit[PROBE_OUT_MAX];
-    U64   last_frame;
+    u64   last_frame;
 } ProbeSlot;
 extern ProbeSlot g_probes[PROBE_SLOTS];
-int   probe_set(int slot, const char *code, int max_hits, char *err, size_t ecap);
+int   probe_set(int slot, const char *code, int max_hits, char *err, usize ecap);
 int   probe_clear(int slot);
-void  probe_fire_all(const FrameInput *in, InputPrev prev, U64 frame_no);
+void  probe_fire_all(const FrameInput *in, InputPrev prev, u64 frame_no);
 void  probes_shutdown_all(void);
 
 /* ---- guest.c (Host supervisor + Guest entry) ---- */
 int   guest_run(int ipc_fd, int crash_fd, const char *app_dir);
 int   host_supervisor_init(const char *self_exe, const char *app_dir);
 int   host_supervisor_step(const FrameInput *in, InputPrev prev, FrameOutput *out, int *crashed);
-int   host_supervisor_rpc(const char *packet, char *reply, size_t cap);
+int   host_supervisor_rpc(const char *packet, char *reply, usize cap);
 int   host_supervisor_alive(void);
 const ProjectView *host_project_view(void);
 int   host_project_needs_redraw(void);
-int host_timeline_seek(U64 target);
+int host_timeline_seek(u64 target);
 int host_switch_app(const char *canonical_path);
 int host_save_blob(void);
-int host_resume_blob(const void *data, size_t len);
+int host_resume_blob(const void *data, usize len);
 int host_handoff_peek(const char *path, WindowGeometry *out_geom,
-                      char *out_app_dir, size_t app_dir_cap);
+                      char *out_app_dir, usize app_dir_cap);
 int host_handoff_save(const char *path, const WindowGeometry *geom);
 int host_handoff_restore(const char *path);
 void host_poll_binary_update(double now_sec);
@@ -382,7 +382,7 @@ int launcher_recent(int index);
 void launcher_select(int index);
 const char *launcher_error(void);
 const unsigned char *host_previous_state(void);
-int host_committed_view(const char **schema, const void **state, size_t *bytes, U64 *tick, int *gen);
+int host_committed_view(const char **schema, const void **state, usize *bytes, u64 *tick, int *gen);
 int   host_supervisor_kill_guest(int grace_ms);
 void  host_supervisor_shutdown(void);
 void  host_supervisor_note_frame(const FrameInput *in);
@@ -390,8 +390,8 @@ int   host_supervisor_respawn_with_replay(void);
 void  crash_report_write_signal(int sig);
 void  crash_report_write_bounds(const char *file, int line, const char *func, const char *msg);
 void  crash_report_write_bounds_ex(const char *file, int line, const char *func, const char *msg,
-                                   uint64 fault_addr, uint64 access_size,
-                                   uint64 region_lo, uint64 region_hi,
+                                   u64 fault_addr, u64 access_size,
+                                   u64 region_lo, u64 region_hi,
                                    const CrashFrame *frames, int frame_count);
 void  host_format_fault_report(FILE *out, const char *header_line);
 void  guest_install_crash_handlers(void);
@@ -415,8 +415,8 @@ void  backend_set_cursor_hand(int hand);
 void  backend_set_window_title(const char *title);
 void  backend_present(const DrawStream *ds, const FrameOutput *out, Vec2 mp, int win_w, int win_h);
 int   backend_save_screenshot(const char *path, int win_w, int win_h);
-float backend_measure_text(int32 font_tag, float font_px, const char *text, int32 len);
+float backend_measure_text(i32 font_tag, float font_px, const char *text, i32 len);
 void  backend_set_clipboard(const char *text);
-S32   backend_upload_texture(S32 tex_id, S32 w, S32 h, const U8 *rgba);
+i32   backend_upload_texture(i32 tex_id, i32 w, i32 h, const u8 *rgba);
 
 #endif /* HOST_INTERNAL_H */

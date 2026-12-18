@@ -8,6 +8,7 @@
 #define PROJECT_HUE_RULES_MAX 64
 #define PROJECT_HIDDEN_MAX 32
 #define PROJECT_HIDDEN_PATH_MAX 256
+#include "base.h"
 #define PROJECT_GIT_AUTHORS_MAX 64
 #define PROJECT_DECISIONS_MAX 64
 #define PROJECT_DECISION_NOTE_MAX 128
@@ -57,7 +58,7 @@ enum {
 };
 
 typedef struct {
-    unsigned long long fingerprint;
+    u64 fingerprint;
     unsigned line;
     unsigned char category;
     unsigned char severity;
@@ -160,15 +161,15 @@ typedef struct {
 #define PROJECT_VIEW_MAP_BYTES  (PROJECT_META_PAGE_BYTES + PROJECT_TREE_PAGE_BYTES)
 
 #define PROJECT_VIEW_META_FIELDS \
-    unsigned long long revision; \
-    unsigned long long tree_revision; \
-    unsigned long long source_revision; \
-    unsigned long long prefs_revision; \
-    unsigned long long options_revision; \
-    unsigned long long git_revision; \
-    unsigned long long diff_revision; \
-    unsigned long long decision_revision; \
-    unsigned long long history_revision; \
+    u64 revision; \
+    u64 tree_revision; \
+    u64 source_revision; \
+    u64 prefs_revision; \
+    u64 options_revision; \
+    u64 git_revision; \
+    u64 diff_revision; \
+    u64 decision_revision; \
+    u64 history_revision; \
     char root[1024], directory[1024], selected[1024], status[256]; \
     int recent_count, entry_count; \
     char recent[8][1024]; \

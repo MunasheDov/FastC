@@ -1,5 +1,6 @@
 #ifndef MANAGERC_PROJECT_STORE_H
 #define MANAGERC_PROJECT_STORE_H
+#include "base.h"
 
 #include <stddef.h>
 #include <stdint.h>
@@ -11,7 +12,7 @@ enum {
 };
 
 typedef struct {
-    uint64_t fingerprint;
+    u64 fingerprint;
     unsigned char status;
     char note[PROJECT_DECISION_NOTE_MAX];
 } ProjectDecisionTriageEntry;
@@ -25,17 +26,17 @@ typedef struct {
 } ProjectDecisionStore;
 
 typedef struct {
-    uint64_t dev;
-    uint64_t ino;
-    int64_t mtime_sec;
-    int64_t mtime_nsec;
-    uint64_t size;
+    u64 dev;
+    u64 ino;
+    i64 mtime_sec;
+    i64 mtime_nsec;
+    u64 size;
     unsigned char is_binary;
     unsigned char import_count;
     unsigned lines;
     unsigned code_lines;
     unsigned statements;
-    uint64_t import_hashes[PROJECT_FILE_IMPORTS_MAX];
+    u64 import_hashes[PROJECT_FILE_IMPORTS_MAX];
 } ProjectMetricRecord;
 
 /* Load/save return 1 on success, 0 on failure. Selection may be empty. */
@@ -49,8 +50,8 @@ int project_store_load_decisions(const char *root, ProjectDecisionStore *store);
 int project_store_save_decisions(const char *root, const ProjectDecisionStore *store);
 int project_store_append_contract(const char *root, const ProjectDecision *decision);
 int project_store_save_redirects(const char *root, const ProjectDecision *decisions, int count);
-int project_store_read_redirects(const char *root, char *buffer, size_t capacity, size_t *out_length);
-int project_store_read_contracts(const char *root, char *buffer, size_t capacity, size_t *out_length);
+int project_store_read_redirects(const char *root, char *buffer, usize capacity, usize *out_length);
+int project_store_read_contracts(const char *root, char *buffer, usize capacity, usize *out_length);
 /* Returns 0..8 existing canonical roots, newest save first. */
 int project_store_recent(char paths[8][1024]);
 

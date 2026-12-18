@@ -25,12 +25,12 @@ static char schema[] =
     " uint8 selected0[256]; uint8 selected1[256]; uint8 selected2[256]; uint8 selected3[256];"
     "} ManagerProject;";
 
-static size_t encode(Project *project, uint8 blob[4096]) {
+static usize encode(Project *project, u8 blob[4096]) {
     MarshalHandleHeader *mem = marshal_parser_from_c_code(schema, 0, TRUE);
     MarshalHandleHeader *wire = marshal_parser_from_c_code(schema, 0, FALSE);
     void *cache = mem && wire ? marshal_transform_create(mem, wire, TRUE, FALSE) : NULL;
-    size_t size = 0;
-    if (cache && marshal_transform(cache, mem, wire, (uint8 *)project, NULL)) {
+    usize size = 0;
+    if (cache && marshal_transform(cache, mem, wire, (u8 *)project, NULL)) {
         size = marshal_handle_write_buffer_size(wire);
         if (size <= 4096) marshal_handle_write_buffer(wire, blob);
         else size = 0;
@@ -72,7 +72,7 @@ static int directory(char path[PATH_MAX], int create) {
 }
 
 static void filename(const char *root, char name[40]) {
-    unsigned long long hash = 14695981039346656037ULL;
+    u64 hash = 14695981039346656037ULL;
     while (*root) hash = (hash ^ (unsigned char)*root++) * 1099511628211ULL;
     snprintf(name, 40, "project-%016llx.marshal", hash);
 }
@@ -80,17 +80,17 @@ static void filename(const char *root, char name[40]) {
 int project_store_save(const char *root, const char *selected) {
     Project project = {0};
     char dir[PATH_MAX], tmp[PATH_MAX], dest[PATH_MAX], name[40];
-    uint8 blob[4096];
+    u8 blob[4096];
     if (!selected || strnlen(selected, 1024) == 1024 || !canonical(root, project.root)) return 0;
     strcpy(project.selected, selected);
-    size_t size = encode(&project, blob);
+    usize size = encode(&project, blob);
     if (!size || !directory(dir, 1)) return 0;
     filename(project.root, name);
     if (snprintf(dest, sizeof dest, "%s/%s", dir, name) >= PATH_MAX ||
         snprintf(tmp, sizeof tmp, "%s/.project-XXXXXX", dir) >= PATH_MAX) return 0;
     int fd = mkstemp(tmp);
     if (fd < 0) return 0;
-    int ok = write(fd, blob, size) == (ssize_t)size;
+    int ok = write(fd, blob, size) == (isize)size;
     if (close(fd) || !ok || rename(tmp, dest)) {
         unlink(tmp);
         return 0;
@@ -101,7 +101,7 @@ int project_store_save(const char *root, const char *selected) {
 /* This schema contains only byte arrays, so Marshal's payload is contiguous.
  * Match its entire generated header before exposing any bytes to the verifier. */
 static int read_project(DIR *dir, const char *name, Project *project, struct timespec *time) {
-    uint8 blob[4096], expected[4096];
+    u8 blob[4096], expected[4096];
     struct stat st;
     int fd = openat(dirfd(dir), name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
     if (fd < 0) return 0;
@@ -111,13 +111,13 @@ static int read_project(DIR *dir, const char *name, Project *project, struct tim
     close(fd);
     if (!ok) return 0;
     Project empty = {0};
-    size_t size = encode(&empty, expected);
+    usize size = encode(&empty, expected);
     MarshalHandleHeader handle;
-    if (size != (size_t)st.st_size || memcmp(expected, blob, size - sizeof(Project)) ||
+    if (size != (usize)st.st_size || memcmp(expected, blob, size - sizeof(Project)) ||
         !marshal_handle_create_static(&handle, blob, size, MARSHAL_VL_VERIFY)) return 0;
     MarshalHandleHeader *mem = marshal_parser_from_c_code(schema, 0, TRUE);
     void *cache = mem ? marshal_transform_create(&handle, mem, FALSE, TRUE) : NULL;
-    ok = cache && marshal_transform(cache, &handle, mem, NULL, (uint8 *)project);
+    ok = cache && marshal_transform(cache, &handle, mem, NULL, (u8 *)project);
     if (cache) marshal_transform_destroy(cache);
     if (mem) marshal_handle_free(mem);
     if (!ok) return 0;
@@ -173,14 +173,14 @@ int project_store_recent(char paths[8][1024]) {
 }
 
 static void preferences_filename(const char *root, char name[40]) {
-    unsigned long long hash = 14695981039346656037ULL;
+    u64 hash = 14695981039346656037ULL;
     while (*root) hash = (hash ^ (unsigned char)*root++) * 1099511628211ULL;
     snprintf(name, 40, "prefs-%016llx.conf", hash);
 }
 
 static int valid_hidden_path(const char *path) {
     if (!path || !*path || path[0] == '/') return 0;
-    size_t length = 0;
+    usize length = 0;
     while (path[length]) {
         unsigned char byte = (unsigned char)path[length];
         if (byte < 32 || byte == 127) return 0;
@@ -200,13 +200,13 @@ static int clamp_int(int value, int low, int high) {
     return value;
 }
 
-static int write_all(int file_descriptor, const char *buffer, size_t length) {
-    size_t written = 0;
+static int write_all(int file_descriptor, const char *buffer, usize length) {
+    usize written = 0;
     while (written < length) {
-        ssize_t count = write(file_descriptor, buffer + written, length - written);
+        isize count = write(file_descriptor, buffer + written, length - written);
         if (count < 0 && errno == EINTR) continue;
         if (count <= 0) return 0;
-        written += (size_t)count;
+        written += (usize)count;
     }
     return 1;
 }
@@ -231,20 +231,20 @@ int project_store_save_preferences(const char *root, const ProjectPreferences *p
                         clamp_int(preferences->color_mode, 0, 5),
                         preferences->hide_wrappers ? 1 : 0,
                         preferences->hide_binaries ? 1 : 0);
-    if (used < 0 || (size_t)used >= sizeof output) return 0;
+    if (used < 0 || (usize)used >= sizeof output) return 0;
 
     int hidden_count = clamp_int(preferences->hidden_count, 0, PROJECT_HIDDEN_MAX);
     for (int index = 0; index < hidden_count; ++index) {
         if (!valid_hidden_path(preferences->hidden_paths[index])) continue;
-        int added = snprintf(output + used, sizeof output - (size_t)used,
+        int added = snprintf(output + used, sizeof output - (usize)used,
                              "hidden=%s\n", preferences->hidden_paths[index]);
-        if (added < 0 || (size_t)(used + added) >= sizeof output) return 0;
+        if (added < 0 || (usize)(used + added) >= sizeof output) return 0;
         used += added;
     }
 
     int file_descriptor = mkstemp(temp_path);
     if (file_descriptor < 0) return 0;
-    int ok = write_all(file_descriptor, output, (size_t)used);
+    int ok = write_all(file_descriptor, output, (usize)used);
     if (close(file_descriptor) || !ok || rename(temp_path, destination_path)) {
         unlink(temp_path);
         return 0;
@@ -269,15 +269,15 @@ int project_store_load_preferences(const char *root, ProjectPreferences *prefere
     if (file_descriptor < 0) return 0;
     struct stat file_stat;
     char buffer[16384];
-    size_t total = 0;
+    usize total = 0;
     int ok = !fstat(file_descriptor, &file_stat) && S_ISREG(file_stat.st_mode) &&
              file_stat.st_uid == geteuid() && file_stat.st_size > 0 &&
              file_stat.st_size < (off_t)sizeof buffer;
     while (ok && total + 1 < sizeof buffer) {
-        ssize_t count = read(file_descriptor, buffer + total, sizeof buffer - 1 - total);
+        isize count = read(file_descriptor, buffer + total, sizeof buffer - 1 - total);
         if (count < 0 && errno == EINTR) continue;
         if (count <= 0) break;
-        total += (size_t)count;
+        total += (usize)count;
     }
     close(file_descriptor);
     if (!ok || total == 0) return 0;
@@ -302,7 +302,7 @@ int project_store_load_preferences(const char *root, ProjectPreferences *prefere
         } else if (!strncmp(cursor, "hidden=", 7)) {
             const char *hidden = cursor + 7;
             if (parsed.hidden_count < PROJECT_HIDDEN_MAX && valid_hidden_path(hidden)) {
-                size_t length = strlen(hidden);
+                usize length = strlen(hidden);
                 memcpy(parsed.hidden_paths[parsed.hidden_count++], hidden, length + 1);
             }
         }
@@ -322,28 +322,28 @@ enum {
 };
 
 typedef struct {
-    uint32_t magic;
-    uint32_t version;
-    uint32_t record_count;
-    uint32_t reserved;
+    u32 magic;
+    u32 version;
+    u32 record_count;
+    u32 reserved;
 } MetricsDiskHeader;
 
 typedef struct {
-    uint64_t dev;
-    uint64_t ino;
-    int64_t mtime_sec;
-    int64_t mtime_nsec;
-    uint64_t size;
-    uint32_t lines;
-    uint32_t code_lines;
-    uint32_t statements;
-    uint8_t is_binary;
-    uint8_t import_count;
-    uint16_t reserved;
+    u64 dev;
+    u64 ino;
+    i64 mtime_sec;
+    i64 mtime_nsec;
+    u64 size;
+    u32 lines;
+    u32 code_lines;
+    u32 statements;
+    u8 is_binary;
+    u8 import_count;
+    u16 reserved;
 } MetricsDiskFixed;
 
 static void metrics_filename(const char *root, char name[40]) {
-    unsigned long long hash = 14695981039346656037ULL;
+    u64 hash = 14695981039346656037ULL;
     while (*root) hash = (hash ^ (unsigned char)*root++) * 1099511628211ULL;
     snprintf(name, 40, "metrics-%016llx.bin", hash);
 }
@@ -361,21 +361,21 @@ int project_store_save_metrics(const char *root, const ProjectMetricRecord *reco
         snprintf(temp_path, sizeof temp_path, "%s/.metrics-XXXXXX", state_directory) >= PATH_MAX)
         return 0;
 
-    size_t total_bytes = sizeof(MetricsDiskHeader);
+    usize total_bytes = sizeof(MetricsDiskHeader);
     for (int index = 0; index < record_count; ++index) {
-        uint8_t imports = records[index].import_count;
+        u8 imports = records[index].import_count;
         if (imports > PROJECT_FILE_IMPORTS_MAX) imports = PROJECT_FILE_IMPORTS_MAX;
-        total_bytes += sizeof(MetricsDiskFixed) + (size_t)imports * sizeof(uint64_t);
+        total_bytes += sizeof(MetricsDiskFixed) + (usize)imports * sizeof(u64);
         if (total_bytes > METRICS_DISK_MAX_BYTES) return 0;
     }
 
     char *buffer = (char *)malloc(total_bytes);
     if (!buffer) return 0;
-    size_t offset = 0;
+    usize offset = 0;
     MetricsDiskHeader header = {
         .magic = METRICS_DISK_MAGIC,
         .version = METRICS_DISK_VERSION,
-        .record_count = (uint32_t)record_count,
+        .record_count = (u32)record_count,
         .reserved = 0,
     };
     memcpy(buffer + offset, &header, sizeof header);
@@ -383,7 +383,7 @@ int project_store_save_metrics(const char *root, const ProjectMetricRecord *reco
 
     for (int index = 0; index < record_count; ++index) {
         const ProjectMetricRecord *record = &records[index];
-        uint8_t imports = record->import_count;
+        u8 imports = record->import_count;
         if (imports > PROJECT_FILE_IMPORTS_MAX) imports = PROJECT_FILE_IMPORTS_MAX;
         MetricsDiskFixed fixed = {
             .dev = record->dev,
@@ -401,7 +401,7 @@ int project_store_save_metrics(const char *root, const ProjectMetricRecord *reco
         memcpy(buffer + offset, &fixed, sizeof fixed);
         offset += sizeof fixed;
         if (imports > 0) {
-            size_t hash_bytes = (size_t)imports * sizeof(uint64_t);
+            usize hash_bytes = (usize)imports * sizeof(u64);
             memcpy(buffer + offset, record->import_hashes, hash_bytes);
             offset += hash_bytes;
         }
@@ -442,19 +442,19 @@ int project_store_load_metrics(const char *root, ProjectMetricRecord *records, i
         return 0;
     }
 
-    size_t file_bytes = (size_t)file_stat.st_size;
+    usize file_bytes = (usize)file_stat.st_size;
     char *buffer = (char *)malloc(file_bytes);
     if (!buffer) {
         close(file_descriptor);
         return 0;
     }
-    size_t total_read = 0;
+    usize total_read = 0;
     int read_ok = 1;
     while (total_read < file_bytes) {
-        ssize_t count = read(file_descriptor, buffer + total_read, file_bytes - total_read);
+        isize count = read(file_descriptor, buffer + total_read, file_bytes - total_read);
         if (count < 0 && errno == EINTR) continue;
         if (count <= 0) { read_ok = 0; break; }
-        total_read += (size_t)count;
+        total_read += (usize)count;
     }
     close(file_descriptor);
     if (!read_ok || total_read != file_bytes) {
@@ -469,17 +469,17 @@ int project_store_load_metrics(const char *root, ProjectMetricRecord *records, i
         return 0;
     }
 
-    size_t offset = sizeof header;
+    usize offset = sizeof header;
     int loaded = 0;
-    uint32_t expected = header.record_count;
-    for (uint32_t index = 0; index < expected && loaded < max_records; ++index) {
+    u32 expected = header.record_count;
+    for (u32 index = 0; index < expected && loaded < max_records; ++index) {
         if (offset + sizeof(MetricsDiskFixed) > file_bytes) break;
         MetricsDiskFixed fixed;
         memcpy(&fixed, buffer + offset, sizeof fixed);
         offset += sizeof fixed;
-        uint8_t imports = fixed.import_count;
+        u8 imports = fixed.import_count;
         if (imports > PROJECT_FILE_IMPORTS_MAX) break;
-        size_t hash_bytes = (size_t)imports * sizeof(uint64_t);
+        usize hash_bytes = (usize)imports * sizeof(u64);
         if (offset + hash_bytes > file_bytes) break;
 
         ProjectMetricRecord *out = &records[loaded++];
@@ -504,14 +504,14 @@ int project_store_load_metrics(const char *root, ProjectMetricRecord *records, i
 }
 
 static void decisions_filename(const char *root, char name[40]) {
-    unsigned long long hash = 14695981039346656037ULL;
+    u64 hash = 14695981039346656037ULL;
     while (*root) hash = (hash ^ (unsigned char)*root++) * 1099511628211ULL;
     snprintf(name, 40, "decisions-%016llx.conf", hash);
 }
 
 static int valid_git_revision(const char *revision) {
     if (!revision || !*revision) return 0;
-    size_t length = 0;
+    usize length = 0;
     while (revision[length]) {
         char character = revision[length];
         int is_hex = (character >= '0' && character <= '9') ||
@@ -523,11 +523,11 @@ static int valid_git_revision(const char *revision) {
     return length >= 7;
 }
 
-static void sanitize_single_line(const char *source, char *destination, size_t capacity) {
+static void sanitize_single_line(const char *source, char *destination, usize capacity) {
     if (!destination || capacity == 0) return;
-    size_t out_index = 0;
+    usize out_index = 0;
     if (source) {
-        for (size_t index = 0; source[index] && out_index + 1 < capacity; ++index) {
+        for (usize index = 0; source[index] && out_index + 1 < capacity; ++index) {
             unsigned char byte = (unsigned char)source[index];
             if (byte == '\r' || byte == '\n' || byte == '\t') {
                 destination[out_index++] = ' ';
@@ -565,7 +565,7 @@ int project_store_save_decisions(const char *root, const ProjectDecisionStore *s
     }
 
     if (valid_git_revision(store->checkpoint)) {
-        int added = snprintf(output + used, (size_t)(DECISION_STORE_BUFFER_BYTES - used),
+        int added = snprintf(output + used, (usize)(DECISION_STORE_BUFFER_BYTES - used),
                              "checkpoint=%s\n", store->checkpoint);
         if (added < 0 || used + added >= DECISION_STORE_BUFFER_BYTES) {
             free(output);
@@ -582,9 +582,9 @@ int project_store_save_decisions(const char *root, const ProjectDecisionStore *s
         unsigned status = entry->status <= PROJECT_DECISION_EXPLAIN ? entry->status : PROJECT_DECISION_PENDING;
         char clean_note[PROJECT_DECISION_NOTE_MAX];
         sanitize_single_line(entry->note, clean_note, sizeof clean_note);
-        int added = snprintf(output + used, (size_t)(DECISION_STORE_BUFFER_BYTES - used),
+        int added = snprintf(output + used, (usize)(DECISION_STORE_BUFFER_BYTES - used),
                              "entry=%016llx %u %s\n",
-                             (unsigned long long)entry->fingerprint, status, clean_note);
+                             (u64)entry->fingerprint, status, clean_note);
         if (added < 0 || used + added >= DECISION_STORE_BUFFER_BYTES) break;
         used += added;
     }
@@ -594,7 +594,7 @@ int project_store_save_decisions(const char *root, const ProjectDecisionStore *s
         free(output);
         return 0;
     }
-    int write_ok = write_all(file_descriptor, output, (size_t)used);
+    int write_ok = write_all(file_descriptor, output, (usize)used);
     free(output);
     if (close(file_descriptor) || !write_ok || rename(temp_path, destination_path)) {
         unlink(temp_path);
@@ -633,12 +633,12 @@ int project_store_load_decisions(const char *root, ProjectDecisionStore *store) 
         close(file_descriptor);
         return 0;
     }
-    size_t total = 0;
+    usize total = 0;
     while (total + 1 < DECISION_STORE_BUFFER_BYTES) {
-        ssize_t count = read(file_descriptor, buffer + total, DECISION_STORE_BUFFER_BYTES - 1 - total);
+        isize count = read(file_descriptor, buffer + total, DECISION_STORE_BUFFER_BYTES - 1 - total);
         if (count < 0 && errno == EINTR) continue;
         if (count <= 0) break;
-        total += (size_t)count;
+        total += (usize)count;
     }
     close(file_descriptor);
     if (total == 0) {
@@ -665,16 +665,16 @@ int project_store_load_decisions(const char *root, ProjectDecisionStore *store) 
             }
         } else if (!strncmp(cursor, "entry=", 6) && parsed.entry_count < PROJECT_DECISION_TRIAGE_MAX) {
             char *after_hash = NULL;
-            unsigned long long fingerprint = strtoull(cursor + 6, &after_hash, 16);
+            u64 fingerprint = strtoull(cursor + 6, &after_hash, 16);
             if (fingerprint && after_hash && *after_hash == ' ') {
                 char *after_status = NULL;
-                long status_value = strtol(after_hash + 1, &after_status, 10);
+                i64 status_value = strtol(after_hash + 1, &after_status, 10);
                 if (after_status && after_status > after_hash + 1 &&
                     status_value >= PROJECT_DECISION_PENDING && status_value <= PROJECT_DECISION_EXPLAIN) {
                     const char *note_start = (*after_status == ' ') ? after_status + 1 : "";
                     ProjectDecisionTriageEntry *entry = &parsed.entries[parsed.entry_count++];
                     memset(entry, 0, sizeof *entry);
-                    entry->fingerprint = (uint64_t)fingerprint;
+                    entry->fingerprint = (u64)fingerprint;
                     entry->status = (unsigned char)status_value;
                     sanitize_single_line(note_start, entry->note, sizeof entry->note);
                 }
@@ -710,20 +710,20 @@ int project_store_append_contract(const char *root, const ProjectDecision *decis
         return 0;
 
     char *existing = NULL;
-    size_t existing_length = 0;
+    usize existing_length = 0;
     int read_fd = open(destination_path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
     if (read_fd >= 0) {
         struct stat file_stat;
         if (fstat(read_fd, &file_stat) == 0 && S_ISREG(file_stat.st_mode) &&
             file_stat.st_size > 0 && file_stat.st_size < CONTRACTS_FILE_MAX_BYTES) {
-            existing = (char *)malloc((size_t)file_stat.st_size + 1);
+            existing = (char *)malloc((usize)file_stat.st_size + 1);
             if (existing) {
-                while (existing_length < (size_t)file_stat.st_size) {
-                    ssize_t count = read(read_fd, existing + existing_length,
-                                         (size_t)file_stat.st_size - existing_length);
+                while (existing_length < (usize)file_stat.st_size) {
+                    isize count = read(read_fd, existing + existing_length,
+                                         (usize)file_stat.st_size - existing_length);
                     if (count < 0 && errno == EINTR) continue;
                     if (count <= 0) break;
-                    existing_length += (size_t)count;
+                    existing_length += (usize)count;
                 }
                 existing[existing_length] = '\0';
             }
@@ -733,7 +733,7 @@ int project_store_append_contract(const char *root, const ProjectDecision *decis
 
     char fingerprint_tag[32];
     snprintf(fingerprint_tag, sizeof fingerprint_tag, "lock %016llx ",
-             (unsigned long long)decision->fingerprint);
+             (u64)decision->fingerprint);
     if (existing && strstr(existing, fingerprint_tag)) {
         free(existing);
         return 1;
@@ -753,7 +753,7 @@ int project_store_append_contract(const char *root, const ProjectDecision *decis
     char new_line[512];
     int new_line_length = snprintf(new_line, sizeof new_line,
                                    "lock %016llx %s %s:%u | %s | %s\n",
-                                   (unsigned long long)decision->fingerprint,
+                                   (u64)decision->fingerprint,
                                    decision_category_token(decision->category),
                                    clean_path[0] ? clean_path : ".",
                                    decision->line,
@@ -779,7 +779,7 @@ int project_store_append_contract(const char *root, const ProjectDecision *decis
         write_ok = write_all(write_fd, header, strlen(header));
     }
     if (write_ok) {
-        write_ok = write_all(write_fd, new_line, (size_t)new_line_length);
+        write_ok = write_all(write_fd, new_line, (usize)new_line_length);
     }
     free(existing);
     if (close(write_fd) || !write_ok || rename(temp_path, destination_path)) {
@@ -790,12 +790,12 @@ int project_store_append_contract(const char *root, const ProjectDecision *decis
 }
 
 static void redirects_filename(const char *root, char name[44]) {
-    unsigned long long hash = 14695981039346656037ULL;
+    u64 hash = 14695981039346656037ULL;
     while (*root) hash = (hash ^ (unsigned char)*root++) * 1099511628211ULL;
     snprintf(name, 44, "redirects-%016llx.md", hash);
 }
 
-static int read_small_text_file(const char *file_path, char *buffer, size_t capacity, size_t *out_length) {
+static int read_small_text_file(const char *file_path, char *buffer, usize capacity, usize *out_length) {
     if (out_length) *out_length = 0;
     if (!file_path || !buffer || capacity == 0) return 0;
     buffer[0] = '\0';
@@ -803,16 +803,16 @@ static int read_small_text_file(const char *file_path, char *buffer, size_t capa
     if (file_descriptor < 0) return 0;
     struct stat file_stat;
     if (fstat(file_descriptor, &file_stat) != 0 || !S_ISREG(file_stat.st_mode) ||
-        file_stat.st_size < 0 || (size_t)file_stat.st_size >= capacity) {
+        file_stat.st_size < 0 || (usize)file_stat.st_size >= capacity) {
         close(file_descriptor);
         return 0;
     }
-    size_t total = 0;
+    usize total = 0;
     while (total + 1 < capacity) {
-        ssize_t count = read(file_descriptor, buffer + total, capacity - 1 - total);
+        isize count = read(file_descriptor, buffer + total, capacity - 1 - total);
         if (count < 0 && errno == EINTR) continue;
         if (count <= 0) break;
-        total += (size_t)count;
+        total += (usize)count;
     }
     close(file_descriptor);
     buffer[total] = '\0';
@@ -856,7 +856,7 @@ int project_store_save_redirects(const char *root, const ProjectDecision *decisi
     }
 
     if (redirect_count > 0) {
-        int added = snprintf(output + used, (size_t)(REDIRECTS_BUFFER_BYTES - used),
+        int added = snprintf(output + used, (usize)(REDIRECTS_BUFFER_BYTES - used),
                              "\n## Redirects (%d)\n", redirect_count);
         if (added > 0 && used + added < REDIRECTS_BUFFER_BYTES) used += added;
         int number = 0;
@@ -866,7 +866,7 @@ int project_store_save_redirects(const char *root, const ProjectDecision *decisi
             number++;
             char clean_note[PROJECT_DECISION_NOTE_MAX];
             sanitize_single_line(item->note, clean_note, sizeof clean_note);
-            added = snprintf(output + used, (size_t)(REDIRECTS_BUFFER_BYTES - used),
+            added = snprintf(output + used, (usize)(REDIRECTS_BUFFER_BYTES - used),
                              "%d. [%s] `%s:%u` -- %s\n   Detail: `%s`\n   Directive: %s\n",
                              number, decision_category_token(item->category),
                              item->path, item->line, item->title,
@@ -878,7 +878,7 @@ int project_store_save_redirects(const char *root, const ProjectDecision *decisi
     }
 
     if (explain_count > 0) {
-        int added = snprintf(output + used, (size_t)(REDIRECTS_BUFFER_BYTES - used),
+        int added = snprintf(output + used, (usize)(REDIRECTS_BUFFER_BYTES - used),
                              "\n## Explain (%d)\n", explain_count);
         if (added > 0 && used + added < REDIRECTS_BUFFER_BYTES) used += added;
         int number = 0;
@@ -888,7 +888,7 @@ int project_store_save_redirects(const char *root, const ProjectDecision *decisi
             number++;
             char clean_note[PROJECT_DECISION_NOTE_MAX];
             sanitize_single_line(item->note, clean_note, sizeof clean_note);
-            added = snprintf(output + used, (size_t)(REDIRECTS_BUFFER_BYTES - used),
+            added = snprintf(output + used, (usize)(REDIRECTS_BUFFER_BYTES - used),
                              "%d. [%s] `%s:%u` -- %s\n   Detail: `%s`\n   Question: %s\n",
                              number, decision_category_token(item->category),
                              item->path, item->line, item->title,
@@ -904,7 +904,7 @@ int project_store_save_redirects(const char *root, const ProjectDecision *decisi
         free(output);
         return 0;
     }
-    int write_ok = write_all(write_fd, output, (size_t)used);
+    int write_ok = write_all(write_fd, output, (usize)used);
     free(output);
     if (close(write_fd) || !write_ok || rename(temp_path, destination_path)) {
         unlink(temp_path);
@@ -913,7 +913,7 @@ int project_store_save_redirects(const char *root, const ProjectDecision *decisi
     return 1;
 }
 
-int project_store_read_redirects(const char *root, char *buffer, size_t capacity, size_t *out_length) {
+int project_store_read_redirects(const char *root, char *buffer, usize capacity, usize *out_length) {
     char canonical_root[1024];
     char state_directory[PATH_MAX];
     char file_path[PATH_MAX];
@@ -925,7 +925,7 @@ int project_store_read_redirects(const char *root, char *buffer, size_t capacity
     return read_small_text_file(file_path, buffer, capacity, out_length);
 }
 
-int project_store_read_contracts(const char *root, char *buffer, size_t capacity, size_t *out_length) {
+int project_store_read_contracts(const char *root, char *buffer, usize capacity, usize *out_length) {
     char canonical_root[1024];
     char file_path[PATH_MAX];
     if (!canonical(root, canonical_root)) return 0;

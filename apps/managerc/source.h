@@ -73,7 +73,7 @@ enum {
 };
 
 typedef struct {
-    unsigned long long revision;
+    u64 revision;
     const ProjectView *view;
     int length;
     int wrap;
@@ -82,14 +82,14 @@ typedef struct {
     int capped;
     int line_off[MaxLines + 1];
     int line_cols[MaxLines];
-    U8  line_ascii[MaxLines];
+    u8  line_ascii[MaxLines];
     int line_prefix[MaxLines + 1];
 } SourceIndex;
 
 static SourceIndex g_src_idx;
 
 static void source_build_lines(const ProjectView *v) {
-    g_src_idx.line_count = fastc_index_lines(v->source, (S32)v->length,
+    g_src_idx.line_count = fastc_index_lines(v->source, (i32)v->length,
                                              g_src_idx.line_off, g_src_idx.line_cols,
                                              g_src_idx.line_ascii, MaxLines, &g_src_idx.capped);
 }
@@ -197,7 +197,7 @@ static int find_bar(App *app, AppState *st, const ProjectView *v, int width, int
     int ctrl = key_is_held(&app->input,KEY_CTRL);
     if (!st->modal && st->source_focus) {
         if (ctrl && pressed(app,'a')) st->find_all = 1;
-        int bytes = Min(app->input.text_len,(U32)HOST_TEXT_INPUT_MAX);
+        int bytes = Min(app->input.text_len,(u32)HOST_TEXT_INPUT_MAX);
         int erase = pressed(app,KEY_BACKSPACE);
         if (bytes || (erase && n)) {
             undo_push(app,q,sizeof(st->query));
@@ -205,7 +205,7 @@ static int find_bar(App *app, AppState *st, const ProjectView *v, int width, int
             else if (erase) n = modal_utf8_step(q,n,-1);
             st->find_all = 0;
             for (int i = 0; i < bytes && n < 255;) {
-                U8 c = app->input.text[i];
+                u8 c = app->input.text[i];
                 int size = c >= 240 ? 4 : c >= 224 ? 3 : c >= 192 ? 2 : 1;
                 if (i+size > bytes || n+size > 255) break;
                 if (c >= 32) { MemoryMove(q+n,app->input.text+i,size); n += size; }
@@ -266,7 +266,7 @@ typedef struct {
     int total;
     int shift;
     int lo, hi;
-    F32 cell;
+    f32 cell;
 } SourceDrawCtx;
 
 static SourceDrawCtx g_src_draw[PANE_MAX];
@@ -281,10 +281,10 @@ static void source_custom_draw(App *app, mu_Rect bounds, void *data) {
     const SourceDrawCtx *d = (const SourceDrawCtx *)data;
     if (!d || !d->view || bounds.w <= 0 || bounds.h <= 0) { prof_end(); return; }
 
-    app_rect(app, (F32)bounds.x, (F32)bounds.y, (F32)bounds.w, (F32)bounds.h, SUNKEN_BG);
+    app_rect(app, (f32)bounds.x, (f32)bounds.y, (f32)bounds.w, (f32)bounds.h, SUNKEN_BG);
     if (d->gutter > 0) {
-        app_rect(app, (F32)bounds.x, (F32)bounds.y, (F32)d->gutter, (F32)bounds.h, (mu_Color){18, 22, 29, 255});
-        app_rect(app, (F32)(bounds.x + d->gutter - 1), (F32)bounds.y, 1.0f, (F32)bounds.h, (mu_Color){38, 45, 56, 255});
+        app_rect(app, (f32)bounds.x, (f32)bounds.y, (f32)d->gutter, (f32)bounds.h, (mu_Color){18, 22, 29, 255});
+        app_rect(app, (f32)(bounds.x + d->gutter - 1), (f32)bounds.y, 1.0f, (f32)bounds.h, (mu_Color){38, 45, 56, 255});
     }
     if (d->total <= 0) { prof_end(); return; }
 
@@ -305,11 +305,11 @@ static void source_custom_draw(App *app, mu_Rect bounds, void *data) {
             while (a < cells && d->len - map[a] < d->lo) ++a;
             while (b < cells && d->len - map[b] < d->hi) ++b;
             if (a < b) {
-                F32 rx = (F32)text_origin_x + (F32)((int)(a * d->cell));
-                F32 rw = (F32)((int)(b * d->cell + 0.5f) - (int)(a * d->cell));
-                F32 ry = (F32)(bounds.y + SourceTopPad + i * Pitch - d->shift);
+                f32 rx = (f32)text_origin_x + (f32)((int)(a * d->cell));
+                f32 rw = (f32)((int)(b * d->cell + 0.5f) - (int)(a * d->cell));
+                f32 ry = (f32)(bounds.y + SourceTopPad + i * Pitch - d->shift);
                 if (rw < 1.0f) rw = 1.0f;
-                app_rect(app, rx, ry, rw, (F32)Pitch, ACTIVE_BG);
+                app_rect(app, rx, ry, rw, (f32)Pitch, ACTIVE_BG);
             }
         }
     }
@@ -320,9 +320,9 @@ static void source_custom_draw(App *app, mu_Rect bounds, void *data) {
     char text[4 * MaxCols + 1];
     int bpos[MaxCols + 1];
     for (int i = 0; i < rows && d->first + i < d->total; ++i) {
-        F32 ry = (F32)(bounds.y + SourceTopPad + i * Pitch - d->shift + y_text_off);
+        f32 ry = (f32)(bounds.y + SourceTopPad + i * Pitch - d->shift + y_text_off);
         if (d->gutter > 0 && end.column == 0) {
-            app_text(app, (F32)(bounds.x + SourceGutterPadLeft), ry, no_clip, DIM_FG, UI_MONO,
+            app_text(app, (f32)(bounds.x + SourceGutterPadLeft), ry, no_clip, DIM_FG, UI_MONO,
                      "%*d", d->digits, end.line);
         }
         int cells = source_row(&end, d->columns, text, map);
@@ -335,14 +335,14 @@ static void source_custom_draw(App *app, mu_Rect bounds, void *data) {
         bpos[0] = 0;
         for (int c = 0; c < cells; ++c) {
             int bp = bpos[c];
-            U8 ch = (U8)text[bp];
+            u8 ch = (u8)text[bp];
             bpos[c + 1] = ch < 0x80 ? bp + 1 : modal_utf8_step(text, bp, 1);
         }
         int ti = tok_find_index(d->len - map[0]);
         int c = 0, spans = 0;
         while (c < cells) {
             int sel = (a < b && c >= a && c < b);
-            U8 kind = TOK_NONE;
+            u8 kind = TOK_NONE;
             if (!sel && ti >= 0) {
                 int off = d->len - map[c];
                 while (ti + 1 < g_tokens.span_count && (int)g_tokens.start[ti + 1] <= off) ti++;
@@ -358,7 +358,7 @@ static void source_custom_draw(App *app, mu_Rect bounds, void *data) {
                     if (!sel && ti >= 0) {
                         int noff = d->len - map[run_end];
                         while (ti + 1 < g_tokens.span_count && (int)g_tokens.start[ti + 1] <= noff) ti++;
-                        U8 nk = g_tokens.tag[ti];
+                        u8 nk = g_tokens.tag[ti];
                         if (nk != TOK_NONE && kind == TOK_NONE) kind = nk;
                         else if (nk != TOK_NONE && nk != kind) break;
                     }
@@ -367,7 +367,7 @@ static void source_custom_draw(App *app, mu_Rect bounds, void *data) {
             }
             int blen = bpos[run_end] - bpos[c];
             if (blen > 0) {
-                F32 tx = (F32)(text_origin_x + (int)(c * d->cell));
+                f32 tx = (f32)(text_origin_x + (int)(c * d->cell));
                 mu_Color col = sel ? (mu_Color){244, 248, 255, 255} : tok_color(kind);
                 app_text(app, tx, ry, no_clip, col, UI_MONO, "%.*s", blen, text + bpos[c]);
             }

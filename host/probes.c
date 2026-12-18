@@ -5,7 +5,7 @@
 
 ProbeSlot g_probes[PROBE_SLOTS];
 
-typedef B32 (*ProbeEntryFn)(const void *st, Arena *arena, DrawStream *ds, const HostAPI *host,
+typedef b32 (*ProbeEntryFn)(const void *st, Arena *arena, DrawStream *ds, const HostAPI *host,
                             PluginProcs *procs, const FrameInput *in, InputPrev prev, StrBuf *out);
 
 #ifdef USE_LIBTCC_JIT
@@ -17,13 +17,13 @@ static struct {
 } probe_modules[PROBE_SLOTS];
 
 static char *probe_source(const char *code) {
-    size_t cap = strlen(code) + 1024;
+    usize cap = strlen(code) + 1024;
     char *src = (char *)malloc(cap);
     if (!src) { return NULL; }
     snprintf(src, cap,
              "#include \"fastc.h\"\n"
              "#include \"app_state.h\"\n"
-             "B32 probe_entry(const AppState *st, Arena *arena, DrawStream *ds, const HostAPI *host, "
+             "b32 probe_entry(const AppState *st, Arena *arena, DrawStream *ds, const HostAPI *host, "
              "PluginProcs *procs, const FrameInput *in, InputPrev prev, StrBuf *out) {\n"
              "  (void)arena; (void)ds; (void)host; (void)procs;\n"
              "%s\n"
@@ -32,7 +32,7 @@ static char *probe_source(const char *code) {
     return src;
 }
 
-int module_compile_probe(const char *code, char *err, size_t cap) {
+int module_compile_probe(const char *code, char *err, usize cap) {
     if (g_rt.is_guest || !code || !*code) {
         snprintf(err, cap, "ERR %s", g_rt.is_guest ? "guest_compile_disabled" : "probe_code_empty");
         return -1;
@@ -44,7 +44,7 @@ int module_compile_probe(const char *code, char *err, size_t cap) {
     return fd;
 }
 
-int probe_install_module(int slot, int max_hits, int fd, char *err, size_t cap) {
+int probe_install_module(int slot, int max_hits, int fd, char *err, usize cap) {
     void *handle = NULL;
 #ifndef USE_LIBTCC_JIT
     (void)max_hits;
@@ -83,7 +83,7 @@ fail:
 }
 #endif
 
-int probe_set(int slot, const char *code, int max_hits, char *err, size_t ecap) {
+int probe_set(int slot, const char *code, int max_hits, char *err, usize ecap) {
 #ifndef USE_LIBTCC_JIT
     (void)max_hits;
 #endif
@@ -172,7 +172,7 @@ void probes_shutdown_all(void) {
     for (int i = 0; i < PROBE_SLOTS; i++) probe_clear(i);
 }
 
-void probe_fire_all(const FrameInput *in, InputPrev prev, U64 frame_no) {
+void probe_fire_all(const FrameInput *in, InputPrev prev, u64 frame_no) {
     for (int i = 0; i < PROBE_SLOTS; i++) {
         ProbeSlot *ps = &g_probes[i];
         if (!ps->active || !ps->entry) continue;
@@ -185,12 +185,12 @@ void probe_fire_all(const FrameInput *in, InputPrev prev, U64 frame_no) {
         /* Bounds regions for this probe (mirrors eval seam). */
 #ifdef USE_LIBTCC_JIT
         {
-            typedef void (*RegFn)(void *, size_t);
+            typedef void (*RegFn)(void *, usize);
             RegFn reg = probe_modules[i].handle
                 ? (RegFn)dlsym(probe_modules[i].handle, "__bound_new_region")
                 : (RegFn)tcc_get_symbol((TCCState *)ps->tcc_state, "__bound_new_region");
             if (reg && g_rt.use_bounds) {
-                reg(g_rt.app_state, (size_t)g_rt.app_state_sz);
+                reg(g_rt.app_state, (usize)g_rt.app_state_sz);
                 reg(&g_rt.draw_stream, sizeof(DrawStream));
                 reg((void *)&g_rt.host_api, sizeof(HostAPI));
                 reg(&g_rt.frame_arena, sizeof(Arena));
@@ -202,7 +202,7 @@ void probe_fire_all(const FrameInput *in, InputPrev prev, U64 frame_no) {
             }
         }
 #endif
-        B32 hit = 0;
+        b32 hit = 0;
         /* Guest mode: traps exit via crash callback (fatal by design). */
         hit = fn(g_rt.app_state, &g_rt.frame_arena, &g_rt.draw_stream, &g_rt.host_api,
                  &g_rt.procs, in, prev, &out_sb);
@@ -211,13 +211,13 @@ void probe_fire_all(const FrameInput *in, InputPrev prev, U64 frame_no) {
             ps->last_frame = frame_no;
             memset(ps->last_hit, 0, sizeof(ps->last_hit));
             if (out_sb.len > 0) {
-                size_t n = out_sb.len < sizeof(ps->last_hit) - 1 ? out_sb.len : sizeof(ps->last_hit) - 1;
+                usize n = out_sb.len < sizeof(ps->last_hit) - 1 ? out_sb.len : sizeof(ps->last_hit) - 1;
                 memcpy(ps->last_hit, out_mem, n);
                 ps->last_hit[n] = '\0';
             }
             char line[4608];
             snprintf(line, sizeof(line), "PROBE_HIT slot=%d frame=%llu hits=%d msg=%s",
-                     i, (unsigned long long)frame_no, ps->hits, ps->last_hit);
+                     i, (u64)frame_no, ps->hits, ps->last_hit);
             platform_emit_status(line);
             if (ps->max_hits > 0 && ps->hits >= ps->max_hits) ps->active = 0;
         }

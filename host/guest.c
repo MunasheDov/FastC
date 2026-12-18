@@ -52,15 +52,15 @@ typedef struct {
     int recorder_fps;
     char recorder_path[256];
     /* Sidecar to GMSG_STATE_BLOB / GMSG_RESTORE, never in the disk blob. */
-    size_t undo_bytes;
+    usize undo_bytes;
     _Alignas(16) unsigned char undo[GMSG_MAX_PAYLOAD];
     unsigned project_command_count;
     unsigned project_command_used;
     unsigned project_command_offsets[PROJECT_COMMAND_QUEUE_MAX];
     char project_command_buffer[PROJECT_COMMAND_BUFFER_MAX];
-    U64 tick;
+    u64 tick;
     int gen;
-    size_t bytes;
+    usize bytes;
     _Alignas(16) unsigned char data[GMSG_MAX_PAYLOAD];
 } GuestShared;
 extern usize undo_save(App *, void *, usize);
@@ -68,13 +68,13 @@ extern int undo_load(App *, const void *, usize);
 
 static struct {
     unsigned char *data;
-    size_t bytes;
+    usize bytes;
 } checkpoint_undo;
 
 static void stage_clipboard(const char *text) {
     GuestShared *sh = (GuestShared *)g_rt.crash_report;
     if (!sh || !text) return;
-    size_t n = strnlen(text, sizeof(sh->clipboard));
+    usize n = strnlen(text, sizeof(sh->clipboard));
     if (n == sizeof(sh->clipboard)) return;
     memcpy(sh->clipboard, text, n + 1);
     sh->clipboard_pending = 1;
@@ -83,7 +83,7 @@ static void stage_clipboard(const char *text) {
 static void stage_recorder_start(const char *path, int fps) {
     GuestShared *sh = (GuestShared *)g_rt.crash_report;
     if (!sh || !path || !path[0]) return;
-    size_t n = strnlen(path, sizeof(sh->recorder_path));
+    usize n = strnlen(path, sizeof(sh->recorder_path));
     if (n >= sizeof(sh->recorder_path)) return;
     memcpy(sh->recorder_path, path, n + 1);
     sh->recorder_fps = fps > 0 ? fps : 30;
@@ -116,15 +116,15 @@ enum {
 };
 
 typedef struct {
-    uint32 meta_slots;
-    uint32 tree_slots;
+    u32 meta_slots;
+    u32 tree_slots;
 } ProjectPoolsMsg;
 
 typedef struct {
-    uint32 flags;
-    uint32 meta_slot;
-    uint32 tree_slot;
-    uint32 reserved;
+    u32 flags;
+    u32 meta_slot;
+    u32 tree_slot;
+    u32 reserved;
 } ProjectSwapMsg;
 
 static int ipc_send_fd(int socket_fd, int file_descriptor) {
@@ -145,7 +145,7 @@ static int ipc_send_fd(int socket_fd, int file_descriptor) {
     header->cmsg_type = SCM_RIGHTS;
     header->cmsg_len = CMSG_LEN(sizeof(int));
     memcpy(CMSG_DATA(header), &file_descriptor, sizeof(int));
-    ssize_t sent;
+    isize sent;
     do sent = sendmsg(socket_fd, &message, MSG_NOSIGNAL); while (sent < 0 && errno == EINTR);
     return sent == 1 ? 0 : -1;
 }
@@ -163,7 +163,7 @@ static int ipc_recv_fd(int socket_fd) {
         .msg_control = control.bytes,
         .msg_controllen = sizeof(control.bytes),
     };
-    ssize_t received;
+    isize received;
     do received = recvmsg(socket_fd, &message, MSG_CMSG_CLOEXEC); while (received < 0 && errno == EINTR);
     if (received != 1) return -1;
     int bad = (marker != PROJECT_FD_MARKER) || (message.msg_flags & (MSG_TRUNC | MSG_CTRUNC));
@@ -173,7 +173,7 @@ static int ipc_recv_fd(int socket_fd) {
             bad = 1;
             continue;
         }
-        for (size_t offset = 0; CMSG_LEN(offset + sizeof(int)) <= header->cmsg_len; offset += sizeof(int)) {
+        for (usize offset = 0; CMSG_LEN(offset + sizeof(int)) <= header->cmsg_len; offset += sizeof(int)) {
             int candidate;
             memcpy(&candidate, CMSG_DATA(header) + offset, sizeof(int));
             if (fd < 0) fd = candidate;
@@ -188,17 +188,17 @@ static int ipc_recv_fd(int socket_fd) {
 static unsigned char *guest_view_map = NULL;
 static int guest_meta_ro_fd = -1;
 static int guest_tree_ro_fd = -1;
-static uint32 guest_meta_slots = 0;
-static uint32 guest_tree_slots = 0;
+static u32 guest_meta_slots = 0;
+static u32 guest_tree_slots = 0;
 static int accepting_request;
 
 static void defer_project_request(const char *command) {
     GuestShared *shared = (GuestShared *)g_rt.crash_report;
     if (!accepting_request || !shared || !command || !*command) return;
     if (shared->project_command_count >= PROJECT_COMMAND_QUEUE_MAX) return;
-    size_t available = PROJECT_COMMAND_BUFFER_MAX - shared->project_command_used;
+    usize available = PROJECT_COMMAND_BUFFER_MAX - shared->project_command_used;
     if (available <= 1) return;
-    size_t length = strnlen(command, available);
+    usize length = strnlen(command, available);
     if (length == 0 || length >= available) return;
     unsigned offset = shared->project_command_used;
     memcpy(shared->project_command_buffer + offset, command, length + 1);
@@ -208,7 +208,7 @@ static void defer_project_request(const char *command) {
 
 static ProjectAPI guest_project = { NULL, defer_project_request };
 
-static void install_project_pools(int ipc_fd, const unsigned char *data, uint32 length) {
+static void install_project_pools(int ipc_fd, const unsigned char *data, u32 length) {
     if (length != sizeof(ProjectPoolsMsg)) _exit(2);
     ProjectPoolsMsg msg;
     memcpy(&msg, data, sizeof(msg));
@@ -231,7 +231,7 @@ static void install_project_pools(int ipc_fd, const unsigned char *data, uint32 
     g_rt.host_api.project = &guest_project;
 }
 
-static void install_project_swap(const unsigned char *data, uint32 length) {
+static void install_project_swap(const unsigned char *data, u32 length) {
     if (length != sizeof(ProjectSwapMsg) || !guest_view_map ||
         guest_meta_ro_fd < 0 || guest_tree_ro_fd < 0) _exit(2);
     ProjectSwapMsg msg;
@@ -255,15 +255,15 @@ typedef struct {
     int rw_fd;
     int ro_fd;
     unsigned char *rw_map;
-    size_t slot_bytes;
+    usize slot_bytes;
     unsigned slot_count;
     unsigned *slot_refs;
 } PageSlotPool;
 
 #ifdef USE_LIBTCC_JIT
-static int page_pool_init(PageSlotPool *pool, const char *name, size_t slot_bytes, unsigned slot_count) {
+static int page_pool_init(PageSlotPool *pool, const char *name, usize slot_bytes, unsigned slot_count) {
     if (pool->rw_fd >= 0) return 1;
-    size_t total_bytes = slot_bytes * slot_count;
+    usize total_bytes = slot_bytes * slot_count;
     int rw_fd = memfd_create(name, MFD_CLOEXEC);
     if (rw_fd < 0 || ftruncate(rw_fd, (off_t)total_bytes) != 0) {
         if (rw_fd >= 0) close(rw_fd);
@@ -310,11 +310,11 @@ static void page_pool_shutdown(PageSlotPool *pool) { (void)pool; }
 #endif
 
 #ifdef USE_LIBTCC_JIT
-static int page_pool_alloc(PageSlotPool *pool, const void *source, size_t copy_bytes, unsigned *out_slot) {
+static int page_pool_alloc(PageSlotPool *pool, const void *source, usize copy_bytes, unsigned *out_slot) {
     if (!pool || pool->rw_fd < 0 || copy_bytes > pool->slot_bytes) return 0;
     for (unsigned slot = 0; slot < pool->slot_count; ++slot) {
         if (pool->slot_refs[slot] == 0) {
-            unsigned char *destination = pool->rw_map + (size_t)slot * pool->slot_bytes;
+            unsigned char *destination = pool->rw_map + (usize)slot * pool->slot_bytes;
             memcpy(destination, source, copy_bytes);
             if (copy_bytes < pool->slot_bytes) {
                 memset(destination + copy_bytes, 0, pool->slot_bytes - copy_bytes);
@@ -347,8 +347,8 @@ static void page_pool_release(PageSlotPool *pool, unsigned slot) {
    independently: its own input can age out while the entire tail still fits. */
 typedef struct {
     unsigned refs;
-    U64 revision;
-    U64 tree_revision;
+    u64 revision;
+    u64 tree_revision;
     unsigned meta_slot;
     unsigned tree_slot;
 } ProjectVersion;
@@ -361,11 +361,11 @@ static struct {
     unsigned host_mapped_tree_slot;
     int host_view_bound;
     ProjectVersion *initial, *checkpoint, *cursor, *latest;
-    struct { U64 tick; ProjectVersion *version; } ring[INPUT_HISTORY_MAX];
+    struct { u64 tick; ProjectVersion *version; } ring[INPUT_HISTORY_MAX];
     int pools_sent;
     int sent;
-    U64 sent_revision;
-    U64 sent_tree_revision;
+    u64 sent_revision;
+    u64 sent_tree_revision;
     unsigned sent_meta_slot;
     unsigned sent_tree_slot;
 } projects = {
@@ -450,7 +450,7 @@ static ProjectVersion *latest_version(void) {
         page_pool_retain(&projects.tree_pool, tree_slot);
     } else {
         const unsigned char *tree_source = (const unsigned char *)view + PROJECT_META_PAGE_BYTES;
-        size_t tree_copy_bytes = sizeof(ProjectView) - PROJECT_META_PAGE_BYTES;
+        usize tree_copy_bytes = sizeof(ProjectView) - PROJECT_META_PAGE_BYTES;
         if (!page_pool_alloc(&projects.tree_pool, tree_source, tree_copy_bytes, &tree_slot)) {
             page_pool_release(&projects.meta_pool, meta_slot);
             return NULL;
@@ -478,15 +478,15 @@ static ProjectVersion *latest_version(void) {
 static char runner_schema[65537];
 static struct {
     char schema[65537];
-    U64 tick;
+    u64 tick;
     int gen;
-    size_t bytes;
+    usize bytes;
     unsigned char *pair, *data, *previous;
-    size_t capacity;
+    usize capacity;
     int adjacent;
 } committed;
 
-static void stage_state(U64 tick) {
+static void stage_state(u64 tick) {
     GuestShared *sh = (GuestShared *)g_rt.crash_report;
     if (!sh || g_rt.app_state_sz > sizeof(sh->data)) _exit(2);
     memcpy(sh->data, g_rt.app_state, g_rt.app_state_sz);
@@ -495,7 +495,7 @@ static void stage_state(U64 tick) {
     sh->tick = tick;
 }
 
-static int commit_stage(U64 tick, int new_schema) {
+static int commit_stage(u64 tick, int new_schema) {
     const GuestShared *sh = (const GuestShared *)g_rt.crash_report;
     if (!sh || sh->tick != tick || sh->gen != g_rt.active_gen || !sh->bytes ||
         sh->bytes > sizeof(sh->data) || (!new_schema && sh->bytes != committed.bytes)) return 0;
@@ -526,7 +526,7 @@ const unsigned char *host_previous_state(void) {
     return committed.adjacent ? committed.previous : NULL;
 }
 
-int host_committed_view(const char **schema, const void **state, size_t *bytes, U64 *tick, int *gen) {
+int host_committed_view(const char **schema, const void **state, usize *bytes, u64 *tick, int *gen) {
     if (!committed.bytes) return 0;
     *schema = committed.schema;
     *state = committed.data;
@@ -549,27 +549,27 @@ static void crash_end_write(void) {
     __atomic_thread_fence(__ATOMIC_SEQ_CST);
 }
 
-static void crash_copy_str(char *dst, size_t cap, const char *src) {
+static void crash_copy_str(char *dst, usize cap, const char *src) {
     if (!dst || cap == 0) return;
-    size_t i = 0;
+    usize i = 0;
     if (src) for (; src[i] && i + 1 < cap; i++) dst[i] = src[i];
     dst[i] = '\0';
 }
 
 static void crash_populate_regions(CrashReport *cr) {
-    cr->gen         = (uint32)g_rt.active_gen;
+    cr->gen         = (u32)g_rt.active_gen;
     cr->tick        = g_rt.committed_tick + 1;
-    cr->state_addr  = (uint64)(uintptr_t)g_rt.app_state;
-    cr->state_bytes = (uint64)g_rt.app_state_sz;
-    cr->app_addr    = (uint64)(uintptr_t)&g_rt.app;
-    cr->app_bytes   = (uint64)sizeof(g_rt.app);
-    cr->arena_addr  = (uint64)(uintptr_t)g_rt.frame_arena.base;
-    cr->arena_bytes = (uint64)g_rt.frame_arena.cap;
+    cr->state_addr  = (u64)(uptr)g_rt.app_state;
+    cr->state_bytes = (u64)g_rt.app_state_sz;
+    cr->app_addr    = (u64)(uptr)&g_rt.app;
+    cr->app_bytes   = (u64)sizeof(g_rt.app);
+    cr->arena_addr  = (u64)(uptr)g_rt.frame_arena.base;
+    cr->arena_bytes = (u64)g_rt.frame_arena.cap;
 }
 
 void crash_report_write_bounds_ex(const char *file, int line, const char *func, const char *msg,
-                                  uint64 fault_addr, uint64 access_size,
-                                  uint64 region_lo, uint64 region_hi,
+                                  u64 fault_addr, u64 access_size,
+                                  u64 region_lo, u64 region_hi,
                                   const CrashFrame *frames, int frame_count) {
     CrashReport *cr = g_rt.crash_report;
     if (!cr) return;
@@ -589,7 +589,7 @@ void crash_report_write_bounds_ex(const char *file, int line, const char *func, 
     cr->frame_count = 0;
     if (frames && frame_count > 0) {
         int n = frame_count < CRASH_BT_MAX ? frame_count : CRASH_BT_MAX;
-        memcpy(cr->frames, frames, (size_t)n * sizeof(CrashFrame));
+        memcpy(cr->frames, frames, (usize)n * sizeof(CrashFrame));
         cr->frame_count = n;
     }
     extern int guest_bt_snapshot(char out[][128], int max);
@@ -613,15 +613,15 @@ static const char *signal_name_safe(int sig) {
     }
 }
 
-static void record_signal_frame(CrashFrame *cf, uintptr_t pc, uintptr_t mod_load,
-                                uintptr_t mod_lo, uintptr_t mod_hi) {
-    cf->raw_pc = (uint64)pc;
+static void record_signal_frame(CrashFrame *cf, uptr pc, uptr mod_load,
+                                uptr mod_lo, uptr mod_hi) {
+    cf->raw_pc = (u64)pc;
     cf->func[0] = '\0';
     cf->file[0] = '\0';
     cf->line = 0;
     if (mod_hi > mod_lo && pc >= mod_lo && pc < mod_hi) {
         cf->is_module = 1;
-        cf->module_offset = (uint64)(pc - mod_load);
+        cf->module_offset = (u64)(pc - mod_load);
     } else {
         cf->is_module = 0;
         cf->module_offset = 0;
@@ -631,15 +631,15 @@ static void record_signal_frame(CrashFrame *cf, uintptr_t pc, uintptr_t mod_load
 static void guest_fatal_sigaction(int sig, siginfo_t *si, void *uctx) {
     CrashReport *cr = g_rt.crash_report;
     if (cr) {
-        uintptr_t mod_load = g_rt.guest_mod_load;
-        uintptr_t mod_lo   = g_rt.guest_mod_lo;
-        uintptr_t mod_hi   = g_rt.guest_mod_hi;
-        uintptr_t rip = 0, rbp = 0;
+        uptr mod_load = g_rt.guest_mod_load;
+        uptr mod_lo   = g_rt.guest_mod_lo;
+        uptr mod_hi   = g_rt.guest_mod_hi;
+        uptr rip = 0, rbp = 0;
 #if defined(__linux__) && defined(__x86_64__)
         if (uctx) {
             const ucontext_t *uc = (const ucontext_t *)uctx;
-            rip = (uintptr_t)uc->uc_mcontext.gregs[REG_RIP];
-            rbp = (uintptr_t)uc->uc_mcontext.gregs[REG_RBP];
+            rip = (uptr)uc->uc_mcontext.gregs[REG_RIP];
+            rbp = (uptr)uc->uc_mcontext.gregs[REG_RBP];
         }
 #else
         (void)uctx;
@@ -652,7 +652,7 @@ static void guest_fatal_sigaction(int sig, siginfo_t *si, void *uctx) {
         crash_copy_str(cr->file, sizeof(cr->file), g_rt.app_c_path);
         crash_copy_str(cr->func, sizeof(cr->func), "signal");
         crash_copy_str(cr->msg, sizeof(cr->msg), signal_name_safe(sig));
-        cr->fault_addr = si ? (uint64)(uintptr_t)si->si_addr : 0;
+        cr->fault_addr = si ? (u64)(uptr)si->si_addr : 0;
         cr->access_size = 0;
         cr->region_lo = 0;
         cr->region_hi = 0;
@@ -669,10 +669,10 @@ static void guest_fatal_sigaction(int sig, siginfo_t *si, void *uctx) {
 
         void **frame = (void **)rbp;
         for (int i = 0; frame && i < CRASH_BT_MAX - 1 && cr->frame_count < CRASH_BT_MAX; i++) {
-            uintptr_t faddr = (uintptr_t)frame;
+            uptr faddr = (uptr)frame;
             if (faddr < 4096 || (faddr & (sizeof(void *) - 1)) != 0) break;
-            uintptr_t next = (uintptr_t)frame[0];
-            uintptr_t ret  = (uintptr_t)frame[1];
+            uptr next = (uptr)frame[0];
+            uptr ret  = (uptr)frame[1];
             if (ret > 1) {
                 crash_begin_write();
                 record_signal_frame(&cr->frames[cr->frame_count], ret - 1, mod_load, mod_lo, mod_hi);
@@ -680,7 +680,7 @@ static void guest_fatal_sigaction(int sig, siginfo_t *si, void *uctx) {
                 crash_end_write();
             }
             if (!next || (next & (sizeof(void *) - 1)) != 0) break;
-            uintptr_t step = next - faddr;
+            uptr step = next - faddr;
             if (step < 2 * sizeof(void *) || step > 65536) break;
             frame = (void **)next;
         }
@@ -713,43 +713,43 @@ void guest_install_crash_handlers(void) {
 }
 
 /* ================= IPC framing ================= */
-static int ipc_write_all(int fd, const void *buf, size_t len) {
+static int ipc_write_all(int fd, const void *buf, usize len) {
     const unsigned char *p = (const unsigned char *)buf;
     while (len > 0) {
-        ssize_t n = send(fd, p, len, MSG_NOSIGNAL);
+        isize n = send(fd, p, len, MSG_NOSIGNAL);
         if (n < 0) { if (errno == EINTR) continue; return -1; }
         if (n == 0) return -1;
-        p += (size_t)n; len -= (size_t)n;
+        p += (usize)n; len -= (usize)n;
     }
     return 0;
 }
 
-static int ipc_read_all(int fd, void *buf, size_t len) {
+static int ipc_read_all(int fd, void *buf, usize len) {
     unsigned char *p = (unsigned char *)buf;
     while (len > 0) {
-        ssize_t n = read(fd, p, len);
+        isize n = read(fd, p, len);
         if (n < 0) { if (errno == EINTR) continue; return -1; }
         if (n == 0) return -1; /* EOF */
-        p += (size_t)n; len -= (size_t)n;
+        p += (usize)n; len -= (usize)n;
     }
     return 0;
 }
 
-static int ipc_send(int fd, uint32 type, const void *payload, uint32 len) {
-    uint32 hdr[2];
+static int ipc_send(int fd, u32 type, const void *payload, u32 len) {
+    u32 hdr[2];
     hdr[0] = type; hdr[1] = len;
     if (ipc_write_all(fd, hdr, sizeof(hdr)) < 0) return -1;
     if (len > 0 && ipc_write_all(fd, payload, len) < 0) return -1;
     return 0;
 }
 
-static int ipc_recv(int fd, uint32 *type_out, unsigned char **payload_out, uint32 *len_out) {
-    uint32 hdr[2];
+static int ipc_recv(int fd, u32 *type_out, unsigned char **payload_out, u32 *len_out) {
+    u32 hdr[2];
     if (ipc_read_all(fd, hdr, sizeof(hdr)) < 0) return -1;
     if (hdr[1] > GMSG_MAX_PAYLOAD) return -1;
     unsigned char *buf = NULL;
     if (hdr[1] > 0) {
-        buf = (unsigned char *)malloc((size_t)hdr[1] + 1);
+        buf = (unsigned char *)malloc((usize)hdr[1] + 1);
         if (!buf) return -1;
         if (ipc_read_all(fd, buf, hdr[1]) < 0) { free(buf); return -1; }
     }
@@ -773,15 +773,15 @@ static int wire_cmd_pack(WireCmd *w, const DrawCmd *cmd, const DrawStream *ds) {
         case DRAW_CMD_RECT:
             w->u.rect.x = cmd->u.rect.rect.x; w->u.rect.y = cmd->u.rect.rect.y;
             w->u.rect.w = cmd->u.rect.rect.w; w->u.rect.h = cmd->u.rect.rect.h;
-            w->u.rect.rgba = ((uint32)cmd->u.rect.color.r | ((uint32)cmd->u.rect.color.g << 8) |
-                              ((uint32)cmd->u.rect.color.b << 16) | ((uint32)cmd->u.rect.color.a << 24));
+            w->u.rect.rgba = ((u32)cmd->u.rect.color.r | ((u32)cmd->u.rect.color.g << 8) |
+                              ((u32)cmd->u.rect.color.b << 16) | ((u32)cmd->u.rect.color.a << 24));
             return 1;
         case DRAW_CMD_TEXT:
             (void)ds;
             w->u.text.font_tag = cmd->u.text.font_tag;
             w->u.text.x = cmd->u.text.pos.x; w->u.text.y = cmd->u.text.pos.y;
-            w->u.text.rgba = ((uint32)cmd->u.text.color.r | ((uint32)cmd->u.text.color.g << 8) |
-                              ((uint32)cmd->u.text.color.b << 16) | ((uint32)cmd->u.text.color.a << 24));
+            w->u.text.rgba = ((u32)cmd->u.text.color.r | ((u32)cmd->u.text.color.g << 8) |
+                              ((u32)cmd->u.text.color.b << 16) | ((u32)cmd->u.text.color.a << 24));
             w->u.text.str_len = cmd->u.text.text_len;
             return 1;
         case DRAW_CMD_SDF: {
@@ -790,7 +790,7 @@ static int wire_cmd_pack(WireCmd *w, const DrawCmd *cmd, const DrawStream *ds) {
             w->u.sdf.w = r->w; w->u.sdf.h = r->h;
             for (int i = 0; i < 4; ++i) {
                 mu_Color c = r->colors[i];
-                w->u.sdf.rgba[i] = c.r | ((U32)c.g << 8) | ((U32)c.b << 16) | ((U32)c.a << 24);
+                w->u.sdf.rgba[i] = c.r | ((u32)c.g << 8) | ((u32)c.b << 16) | ((u32)c.a << 24);
                 w->u.sdf.radii[i] = r->radii[i];
             }
             w->u.sdf.border = r->border;
@@ -801,16 +801,16 @@ static int wire_cmd_pack(WireCmd *w, const DrawCmd *cmd, const DrawStream *ds) {
             w->u.icon.x = cmd->u.icon.rect.x; w->u.icon.y = cmd->u.icon.rect.y;
             w->u.icon.w = cmd->u.icon.rect.w; w->u.icon.h = cmd->u.icon.rect.h;
             w->u.icon.icon_id = cmd->u.icon.id;
-            w->u.icon.rgba = ((uint32)cmd->u.icon.color.r | ((uint32)cmd->u.icon.color.g << 8) |
-                              ((uint32)cmd->u.icon.color.b << 16) | ((uint32)cmd->u.icon.color.a << 24));
+            w->u.icon.rgba = ((u32)cmd->u.icon.color.r | ((u32)cmd->u.icon.color.g << 8) |
+                              ((u32)cmd->u.icon.color.b << 16) | ((u32)cmd->u.icon.color.a << 24));
             return 1;
         default: return 0;
     }
 }
 
 /* Serialize Guest DrawStream commands + FrameOutput into a FRAME payload. */
-static int build_frame_payload(const FrameOutput *out, unsigned char **out_buf, uint32 *out_len) {
-    size_t cap = sizeof(FrameWireHeader) + 64 * 1024;
+static int build_frame_payload(const FrameOutput *out, unsigned char **out_buf, u32 *out_len) {
+    usize cap = sizeof(FrameWireHeader) + 64 * 1024;
     unsigned char *buf = (unsigned char *)malloc(cap);
     if (!buf) return -1;
 
@@ -831,30 +831,30 @@ static int build_frame_payload(const FrameOutput *out, unsigned char **out_buf, 
     hdr.copy_toast_timer = out->copy_toast_timer;
     hdr.copy_toast_x = out->copy_toast_pos.x;
     hdr.copy_toast_y = out->copy_toast_pos.y;
-    hdr.title_len = out->window_title ? (uint32)strlen(out->window_title) + 1 : 0;
-    hdr.tooltip_len = out->tooltip_text ? (uint32)strlen(out->tooltip_text) + 1 : 0;
+    hdr.title_len = out->window_title ? (u32)strlen(out->window_title) + 1 : 0;
+    hdr.tooltip_len = out->tooltip_text ? (u32)strlen(out->tooltip_text) + 1 : 0;
 
-    size_t initial = sizeof(hdr) + (size_t)hdr.title_len + hdr.tooltip_len;
+    usize initial = sizeof(hdr) + (usize)hdr.title_len + hdr.tooltip_len;
     if (initial > cap) {
         unsigned char *grown = realloc(buf, initial);
         if (!grown) { free(buf); return -1; }
         buf = grown; cap = initial;
     }
-    size_t off = sizeof(hdr);
+    usize off = sizeof(hdr);
     if (hdr.title_len) { memcpy(buf + off, out->window_title, hdr.title_len); off += hdr.title_len; }
     if (hdr.tooltip_len) { memcpy(buf + off, out->tooltip_text, hdr.tooltip_len); off += hdr.tooltip_len; }
 
     const DrawStream *ds = &g_rt.draw_stream;
-    uint32 ncmd = 0;
-    for (U32 i = 0; i < ds->cmd_count; ++i) {
+    u32 ncmd = 0;
+    for (u32 i = 0; i < ds->cmd_count; ++i) {
         const DrawCmd *cmd = &ds->cmds[i];
         WireCmd w;
         if (!wire_cmd_pack(&w, cmd, ds)) continue;
         const char *str = (cmd->type == DRAW_CMD_TEXT) ? draw_stream_text_str(ds, cmd) : NULL;
-        size_t text_bytes = (cmd->type == DRAW_CMD_TEXT) ? ((size_t)cmd->u.text.text_len + 1u) : 0u;
-        size_t needed = off + sizeof(WireCmd) + text_bytes;
+        usize text_bytes = (cmd->type == DRAW_CMD_TEXT) ? ((usize)cmd->u.text.text_len + 1u) : 0u;
+        usize needed = off + sizeof(WireCmd) + text_bytes;
         if (needed > cap) {
-            size_t ncap = cap * 2;
+            usize ncap = cap * 2;
             while (ncap < needed) ncap *= 2;
             unsigned char *nb = (unsigned char *)realloc(buf, ncap);
             if (!nb) { free(buf); return -1; }
@@ -873,13 +873,13 @@ static int build_frame_payload(const FrameOutput *out, unsigned char **out_buf, 
     hdr.cmd_count = ncmd;
     memcpy(buf, &hdr, sizeof(hdr));
     *out_buf = buf;
-    *out_len = (uint32)off;
+    *out_len = (u32)off;
     return 0;
 }
 
 /* ================= Guest main loop ================= */
 static void send_status(int fd, const char *line) {
-    ipc_send(fd, GMSG_STATUS, line, (uint32)strlen(line));
+    ipc_send(fd, GMSG_STATUS, line, (u32)strlen(line));
 }
 
 int guest_run(int ipc_fd, int crash_fd, const char *app_dir) {
@@ -922,8 +922,8 @@ int guest_run(int ipc_fd, int crash_fd, const char *app_dir) {
     /* Guest audio is forwarded to the Host (which owns the device):
        replace local tone/push with IPC-emitting shims. */
     {
-        extern S32 guest_audio_tone_fwd(F32 freq, S32 ms, F32 vol);
-        extern S32 guest_audio_push_fwd(const F32 *s, S32 frames, S32 ch);
+        extern i32 guest_audio_tone_fwd(f32 freq, i32 ms, f32 vol);
+        extern i32 guest_audio_push_fwd(const f32 *s, i32 frames, i32 ch);
         g_rt.host_api.audio_tone = guest_audio_tone_fwd;
         g_rt.host_api.audio_push = guest_audio_push_fwd;
     }
@@ -931,7 +931,7 @@ int guest_run(int ipc_fd, int crash_fd, const char *app_dir) {
        under app_dir/.save via host_api (same code as in-process mode). */
 
 #ifdef USE_LIBTCC_JIT
-    uint32 first_type, first_len;
+    u32 first_type, first_len;
     unsigned char *schema = NULL;
     if (ipc_recv(ipc_fd, &first_type, &schema, &first_len) < 0) _exit(2);
     if (first_type == GMSG_PROJECT_POOLS) {
@@ -954,8 +954,8 @@ int guest_run(int ipc_fd, int crash_fd, const char *app_dir) {
     }
     free(schema);
     stage_state(0);
-    snprintf(status, sizeof(status), "COMPILE_OK gen=%d state_bytes=%lu headless=1 guest=1",
-             g_rt.active_gen, (unsigned long)g_rt.app_state_sz);
+    snprintf(status, sizeof(status), "COMPILE_OK gen=%d state_bytes=%llu headless=1 guest=1",
+             g_rt.active_gen, (u64)g_rt.app_state_sz);
     send_status(ipc_fd, status);
     platform_emit_status(status);
 #else
@@ -968,7 +968,7 @@ int guest_run(int ipc_fd, int crash_fd, const char *app_dir) {
     int have_cur = 0;
 
     for (;;) {
-        uint32 type = 0, len = 0;
+        u32 type = 0, len = 0;
         unsigned char *payload = NULL;
         if (ipc_recv(ipc_fd, &type, &payload, &len) < 0) break; /* Host gone */
 
@@ -1011,7 +1011,7 @@ int guest_run(int ipc_fd, int crash_fd, const char *app_dir) {
                 /* Never publish a commit for a trapped/rolled-back step. */
                 if (crashed) { fastc_prof_emergency_flush(); _exit(GUEST_EXIT_CRASH); }
                 probe_fire_all(&cur, prev, g_rt.committed_tick + 1);
-                unsigned char *fb = NULL; uint32 flen = 0;
+                unsigned char *fb = NULL; u32 flen = 0;
                 if (getenv("FASTC_GUEST_DEBUG")) fprintf(stderr, "[guest] building frame\n");
                 fastc_prof_begin("build_frame_payload");
                 int build_rc = build_frame_payload(&out, &fb, &flen);
@@ -1045,7 +1045,7 @@ int guest_run(int ipc_fd, int crash_fd, const char *app_dir) {
                     hdr.dir[sizeof(hdr.dir) - 1] = '\0';
                     const char *schema_text = (const char *)(payload + sizeof(hdr));
                     int gen = 0, migrated = 0;
-                    size_t bytes = 0;
+                    usize bytes = 0;
                     if (plugins_activate_slot(hdr.slot, hdr.name, hdr.dir, fd, schema_text,
                                               hdr.is_reload, &g_rt.host_api,
                                               &gen, &bytes, &migrated, err, sizeof(err))) {
@@ -1058,15 +1058,15 @@ int guest_run(int ipc_fd, int crash_fd, const char *app_dir) {
                                  hdr.name, err);
                     }
                 }
-                ipc_send(ipc_fd, GMSG_REPLY, line, (uint32)strlen(line));
+                ipc_send(ipc_fd, GMSG_REPLY, line, (u32)strlen(line));
                 break;
             }
             case GMSG_AUX_UNLOAD: {
                 char line[128];
-                if (!payload || len != sizeof(int32)) {
+                if (!payload || len != sizeof(i32)) {
                     snprintf(line, sizeof(line), "ERR invalid_aux_unload_msg\n");
                 } else {
-                    int32 slot = 0;
+                    i32 slot = 0;
                     memcpy(&slot, payload, sizeof(slot));
                     if (plugins_unload_slot((int)slot)) {
                         fastc_invalidate_ui_cache(&g_rt.app);
@@ -1075,7 +1075,7 @@ int guest_run(int ipc_fd, int crash_fd, const char *app_dir) {
                         snprintf(line, sizeof(line), "ERR aux_slot_not_active slot=%d\n", (int)slot);
                     }
                 }
-                ipc_send(ipc_fd, GMSG_REPLY, line, (uint32)strlen(line));
+                ipc_send(ipc_fd, GMSG_REPLY, line, (u32)strlen(line));
                 break;
             }
             case GMSG_MODULE:
@@ -1085,25 +1085,25 @@ int guest_run(int ipc_fd, int crash_fd, const char *app_dir) {
                 char line[1200];
                 err[0] = 0;
                 if (type == GMSG_MODULE) {
-                    U64 start = platform_now_ns();
+                    u64 start = platform_now_ns();
                     if (jit_activate_module(fd, (char *)payload, 0, err, sizeof(err))) {
                         stage_state(g_rt.committed_tick);
                         undo_load(&g_rt.app, NULL, 0);
                         /* Probe code embeds the previous AppState layout. */
                         for (int i = 0; i < PROBE_SLOTS; i++) probe_clear(i);
-                        snprintf(line, sizeof(line), "OK gen=%d cached=0 bounds=%d state_migrated=1 migrate_ms=%.2f state_bytes=%lu repro_fixed=0\n",
+                        snprintf(line, sizeof(line), "OK gen=%d cached=0 bounds=%d state_migrated=1 migrate_ms=%.2f state_bytes=%llu repro_fixed=0\n",
                                  g_rt.active_gen, g_rt.use_bounds, (platform_now_ns()-start)/1e6,
-                                 (unsigned long)g_rt.app_state_sz);
+                                 (u64)g_rt.app_state_sz);
                     } else snprintf(line, sizeof(line), "ERR activation_failed kept_gen=%d %s\n", g_rt.active_gen, err);
                 } else {
-                    int32 args[2];
+                    i32 args[2];
                     if (len != sizeof(args)) { close(fd); _exit(2); }
                     memcpy(args, payload, sizeof(args));
                     if (probe_install_module(args[0], args[1], fd, err, sizeof(err)))
                         snprintf(line, sizeof(line), "OK probe_set slot=%d max_hits=%d\n", args[0], args[1]);
                     else snprintf(line, sizeof(line), "ERR probe_install_failed %s\n", err);
                 }
-                ipc_send(ipc_fd, GMSG_REPLY, line, (uint32)strlen(line));
+                ipc_send(ipc_fd, GMSG_REPLY, line, (u32)strlen(line));
                 break;
             }
 #endif
@@ -1119,7 +1119,7 @@ int guest_run(int ipc_fd, int crash_fd, const char *app_dir) {
                     ipc_send(ipc_fd, GMSG_REPLY, msg, sizeof(msg)-1);
                     break;
                 }
-                char *rbuf = NULL; size_t rlen = 0;
+                char *rbuf = NULL; usize rlen = 0;
                 FILE *mf = open_memstream(&rbuf, &rlen);
                 if (mf) {
                     if (payload) payload[len < 60000 ? len : 60000] = '\0';
@@ -1127,7 +1127,7 @@ int guest_run(int ipc_fd, int crash_fd, const char *app_dir) {
                     InputPrev prev = g_rt.has_prev_input ? (InputPrev)&g_rt.prev_input : NULL;
                     cmd_execute_packet((const char *)payload, len, ein, prev, mf);
                     fclose(mf);
-                    ipc_send(ipc_fd, GMSG_REPLY, rbuf ? rbuf : "", (uint32)strlen(rbuf ? rbuf : ""));
+                    ipc_send(ipc_fd, GMSG_REPLY, rbuf ? rbuf : "", (u32)strlen(rbuf ? rbuf : ""));
                     free(rbuf);
                 }
                 break;
@@ -1137,7 +1137,7 @@ int guest_run(int ipc_fd, int crash_fd, const char *app_dir) {
                 int restored = 0;
                 GuestSnapshotHeader snapshot;
                 unsigned char *state_payload = payload;
-                uint32 state_len = len;
+                u32 state_len = len;
                 if (type == GMSG_RESTORE) {
                     if (len <= sizeof(snapshot)) {
                         ipc_send(ipc_fd, GMSG_REPLY, "ERR invalid_snapshot\n", 21);
@@ -1167,7 +1167,7 @@ int guest_run(int ipc_fd, int crash_fd, const char *app_dir) {
                     if (marshal_handle_create_static(&mh, state_payload, state_len, MARSHAL_VL_VERIFY)) {
                         MarshalHandleHeader *to = marshal_parser_from_c_code(g_rt.state_schema, 0, TRUE);
                         void *cache = to ? marshal_transform_create(&mh, to, FALSE, TRUE) : NULL;
-                        if (cache && marshal_transform(cache, &mh, to, NULL, (uint8 *)g_rt.app_state)) {
+                        if (cache && marshal_transform(cache, &mh, to, NULL, (u8 *)g_rt.app_state)) {
                             restored = 1;
                         }
                         if (cache) marshal_transform_destroy(cache);
@@ -1179,7 +1179,7 @@ int guest_run(int ipc_fd, int crash_fd, const char *app_dir) {
                     if (restored && g_rt.procs.reloaded) g_rt.procs.reloaded(g_rt.app_state, &g_rt.draw_stream, &g_rt.host_api);
                     if (restored && type == GMSG_RESTORE) {
                         GuestShared *sh = (GuestShared *)g_rt.crash_report;
-                        size_t n = sh->undo_bytes;
+                        usize n = sh->undo_bytes;
                         restored = n <= sizeof(sh->undo) && undo_load(&g_rt.app, n ? sh->undo : NULL, n);
                     }
                     if (restored && type == GMSG_RESTORE) {
@@ -1192,7 +1192,7 @@ int guest_run(int ipc_fd, int crash_fd, const char *app_dir) {
                 }
                 if (restored) stage_state(g_rt.committed_tick);
                 const char *result = restored ? "OK state_pushed\n" : "ERR state_restore_failed\n";
-                ipc_send(ipc_fd, GMSG_REPLY, result, (uint32)strlen(result));
+                ipc_send(ipc_fd, GMSG_REPLY, result, (u32)strlen(result));
                 break;
             }
             case GMSG_SNAPSHOT: {
@@ -1202,11 +1202,11 @@ int guest_run(int ipc_fd, int crash_fd, const char *app_dir) {
                 int ok = 0;
                 if (from && to) {
                     void *cache = marshal_transform_create(from, to, TRUE, FALSE);
-                    if (cache && marshal_transform(cache, from, to, (uint8 *)g_rt.app_state, NULL)) {
-                        size_t need = marshal_handle_write_buffer_size(to);
+                    if (cache && marshal_transform(cache, from, to, (u8 *)g_rt.app_state, NULL)) {
+                        usize need = marshal_handle_write_buffer_size(to);
                         unsigned char *blob = (unsigned char *)malloc(need + sizeof(GuestSnapshotHeader));
                         GuestShared *sh = (GuestShared *)g_rt.crash_report;
-                        size_t n = undo_save(&g_rt.app, NULL, 0);
+                        usize n = undo_save(&g_rt.app, NULL, 0);
                         if (blob && n <= sizeof(sh->undo) &&
                             (!n || undo_save(&g_rt.app, sh->undo, n) == n)) {
                             sh->undo_bytes = n;
@@ -1220,7 +1220,7 @@ int guest_run(int ipc_fd, int crash_fd, const char *app_dir) {
                             snapshot.settings = g_rt.committed_settings;
                             memcpy(blob, &snapshot, sizeof(snapshot));
                             marshal_handle_write_buffer(to, blob + sizeof(snapshot));
-                            ipc_send(ipc_fd, GMSG_STATE_BLOB, blob, (uint32)(need + sizeof(GuestSnapshotHeader)));
+                            ipc_send(ipc_fd, GMSG_STATE_BLOB, blob, (u32)(need + sizeof(GuestSnapshotHeader)));
                             ok = 1;
                         }
                         free(blob);
@@ -1262,26 +1262,26 @@ shutdown_guest:
  * the mu_* draw API equivalents — see host_supervisor_step rendering.) */
 static char g_self_exe[512];
 static unsigned char *g_wire_buf = NULL;
-static uint32 g_wire_len = 0;
+static u32 g_wire_len = 0;
 static int g_step_timeout_ms = 2000; /* generous: first-frame JIT+layout cold start */
 
-static int ipc_send_timeout(int fd, uint32 type, const void *payload, uint32 len, int timeout_ms) {
-    uint32 hdr[2] = {type, len};
+static int ipc_send_timeout(int fd, u32 type, const void *payload, u32 len, int timeout_ms) {
+    u32 hdr[2] = {type, len};
     const unsigned char *parts[2] = {(const unsigned char *)hdr, payload};
-    size_t sizes[2] = {sizeof(hdr), len};
-    U64 deadline = platform_now_ns() + (U64)timeout_ms * 1000000;
+    usize sizes[2] = {sizeof(hdr), len};
+    u64 deadline = platform_now_ns() + (u64)timeout_ms * 1000000;
     for (int i = 0; i < 2; i++) {
         while (sizes[i]) {
-            U64 now = platform_now_ns();
+            u64 now = platform_now_ns();
             if (now >= deadline) return -1;
             struct pollfd f = {fd, POLLOUT, 0};
             int r = poll(&f, 1, (int)((deadline-now+999999)/1000000));
             if (r < 0 && errno == EINTR) continue;
             if (r <= 0) return -1;
-            ssize_t n = send(fd, parts[i], sizes[i], MSG_DONTWAIT | MSG_NOSIGNAL);
+            isize n = send(fd, parts[i], sizes[i], MSG_DONTWAIT | MSG_NOSIGNAL);
             if (n < 0 && (errno == EINTR || errno == EAGAIN)) continue;
             if (n <= 0) return -1;
-            parts[i] += n; sizes[i] -= (size_t)n;
+            parts[i] += n; sizes[i] -= (usize)n;
         }
     }
     return 0;
@@ -1303,7 +1303,7 @@ static int send_project(ProjectVersion *version) {
         projects.pools_sent = 1;
     }
 
-    uint32 flags = 0;
+    u32 flags = 0;
     if (!projects.sent || projects.sent_revision != version->revision ||
         projects.sent_meta_slot != version->meta_slot) {
         flags |= PROJECT_SWAP_META;
@@ -1333,30 +1333,30 @@ static int send_project(ProjectVersion *version) {
     return 0;
 }
 
-static int ipc_read_deadline(int fd, void *dst, size_t size, U64 deadline) {
+static int ipc_read_deadline(int fd, void *dst, usize size, u64 deadline) {
     unsigned char *p = dst;
     while (size) {
-        U64 now = platform_now_ns();
+        u64 now = platform_now_ns();
         if (now >= deadline) return -1;
         int ms = (int)((deadline - now + 999999) / 1000000);
         struct pollfd f = {fd, POLLIN, 0};
         int r = poll(&f, 1, ms);
         if (r < 0 && errno == EINTR) continue;
         if (r <= 0) return -1;
-        ssize_t n = recv(fd, p, size, MSG_DONTWAIT);
+        isize n = recv(fd, p, size, MSG_DONTWAIT);
         if (n < 0 && (errno == EINTR || errno == EAGAIN)) continue;
         if (n <= 0) return -1;
-        p += n; size -= (size_t)n;
+        p += n; size -= (usize)n;
     }
     return 0;
 }
 
-static int ipc_recv_timeout(int fd, uint32 *type_out, unsigned char **payload_out, uint32 *len_out, int timeout_ms) {
-    U64 deadline = platform_now_ns() + (U64)timeout_ms * 1000000;
-    uint32 hdr[2];
+static int ipc_recv_timeout(int fd, u32 *type_out, unsigned char **payload_out, u32 *len_out, int timeout_ms) {
+    u64 deadline = platform_now_ns() + (u64)timeout_ms * 1000000;
+    u32 hdr[2];
     *payload_out = NULL;
     if (ipc_read_deadline(fd, hdr, sizeof(hdr), deadline) < 0 || hdr[1] > GMSG_MAX_PAYLOAD) return -1;
-    unsigned char *buf = malloc((size_t)hdr[1] + 1);
+    unsigned char *buf = malloc((usize)hdr[1] + 1);
     if (!buf) return -1;
     if (ipc_read_deadline(fd, buf, hdr[1], deadline) < 0) { free(buf); return -1; }
     buf[hdr[1]] = 0;
@@ -1365,20 +1365,20 @@ static int ipc_recv_timeout(int fd, uint32 *type_out, unsigned char **payload_ou
 }
 
 /* Validate completely before exposing strings or issuing renderer commands. */
-static int validate_frame(const unsigned char *p, uint32 len) {
+static int validate_frame(const unsigned char *p, u32 len) {
     if (!p || len < sizeof(FrameWireHeader)) return 0;
     FrameWireHeader h;
     memcpy(&h, p, sizeof(h));
     if (h.cmd_count > DRAW_STREAM_MAX_CMDS) return 0;
-    size_t off = sizeof(h), text_used = 0;
-    U32 lengths[2] = {h.title_len, h.tooltip_len};
+    usize off = sizeof(h), text_used = 0;
+    u32 lengths[2] = {h.title_len, h.tooltip_len};
     for (int i = 0; i < 2; i++) {
-        size_t n = lengths[i];
+        usize n = lengths[i];
         if (n > len - off || (n && p[off+n-1] != 0)) return 0;
         off += n;
     }
     if (!isfinite(h.font_px) || !isfinite(h.window_width) || !isfinite(h.window_height)) return 0;
-    for (U32 i = 0; i < h.cmd_count; i++) {
+    for (u32 i = 0; i < h.cmd_count; i++) {
         WireCmd w;
         if (sizeof(w) > len - off) return 0;
         memcpy(&w, p + off, sizeof(w)); off += sizeof(w);
@@ -1398,9 +1398,9 @@ static int validate_frame(const unsigned char *p, uint32 len) {
                 break;
             case DRAW_CMD_TEXT:
                 if (w.u.text.str_len >= len - off || p[off+w.u.text.str_len] != 0) return 0;
-                text_used += (size_t)w.u.text.str_len + 1u;
+                text_used += (usize)w.u.text.str_len + 1u;
                 if (text_used > DRAW_STREAM_MAX_TEXT) return 0;
-                off += (size_t)w.u.text.str_len + 1;
+                off += (usize)w.u.text.str_len + 1;
                 break;
             default: return 0;
         }
@@ -1410,12 +1410,12 @@ static int validate_frame(const unsigned char *p, uint32 len) {
 
 /* Inline effects are drained in both paths. Replay suppresses audio only:
    filesystem/network effects are not a deterministic replay guarantee. */
-static int wait_frame(unsigned char **payload, uint32 *len, int replay) {
-    U64 deadline = platform_now_ns() + (U64)g_step_timeout_ms * 1000000;
+static int wait_frame(unsigned char **payload, u32 *len, int replay) {
+    u64 deadline = platform_now_ns() + (u64)g_step_timeout_ms * 1000000;
     for (;;) {
-        U64 now = platform_now_ns();
+        u64 now = platform_now_ns();
         if (now >= deadline) return -1;
-        uint32 t, l; unsigned char *pl = NULL;
+        u32 t, l; unsigned char *pl = NULL;
         if (ipc_recv_timeout(g_rt.guest_ipc_fd, &t, &pl, &l,
                              (int)((deadline-now+999999)/1000000)) < 0) return -1;
         if (t == GMSG_FRAME) {
@@ -1424,13 +1424,13 @@ static int wait_frame(unsigned char **payload, uint32 *len, int replay) {
         }
         if (t == GMSG_STATUS) platform_emit_status((char *)pl);
         else if (t == GMSG_AUDIO) {
-            struct { F32 freq; int32 ms; F32 vol; int32 frames; int32 channels; } ah;
+            struct { f32 freq; i32 ms; f32 vol; i32 frames; i32 channels; } ah;
             if (l < sizeof(ah)) { free(pl); return -1; }
             memcpy(&ah, pl, sizeof(ah));
             if (!replay) {
                 if (ah.freq < 0 && ah.frames > 0 && ah.channels >= 1 && ah.channels <= 2 &&
-                    (size_t)ah.frames <= (l-sizeof(ah))/sizeof(F32)/(size_t)ah.channels)
-                    host_audio_push((F32 *)(pl+sizeof(ah)), ah.frames, ah.channels);
+                    (usize)ah.frames <= (l-sizeof(ah))/sizeof(f32)/(usize)ah.channels)
+                    host_audio_push((f32 *)(pl+sizeof(ah)), ah.frames, ah.channels);
                 else if (ah.freq > 0) host_audio_tone(ah.freq, ah.ms, ah.vol);
             }
         } else { free(pl); return -1; }
@@ -1450,35 +1450,35 @@ static const char *crash_kind_name(int kind) {
     }
 }
 
-static void describe_appstate_field(const char *schema, uint64 state_bytes, int64 off,
-                                    char *out, size_t cap) {
+static void describe_appstate_field(const char *schema, u64 state_bytes, i64 off,
+                                    char *out, usize cap) {
     if (!out || !cap) return;
     out[0] = '\0';
     if (!schema || !schema[0] || state_bytes == 0) return;
     MarshalHandleHeader *h = marshal_parser_from_c_code((char *)schema, 0, TRUE);
     if (!h) return;
-    size_t offset = 0, total = 0;
+    usize offset = 0, total = 0;
     uint count = 0;
     MarshalStructMembersHandle mh;
     marshal_struct_iterator(h, &offset, NULL, NULL, &total, NULL, &count, &mh);
-    if (count == 0 || total != (size_t)state_bytes) { marshal_handle_free(h); return; }
+    if (count == 0 || total != (usize)state_bytes) { marshal_handle_free(h); return; }
     MarshalStructMember *fields = (MarshalStructMember *)calloc(count, sizeof(*fields));
     if (!fields) { marshal_handle_free(h); return; }
     marshal_struct_members(mh, fields, count, 0);
 
-    size_t pos = 0;
+    usize pos = 0;
     const MarshalStructMember *picked = NULL;
-    size_t picked_lo = 0, picked_hi = 0, picked_elem = 0;
+    usize picked_lo = 0, picked_hi = 0, picked_elem = 0;
     const char *label = "field";
     for (uint i = 0; i < count; i++) {
-        size_t w = marshal_type_sizeof(h, fields[i].type);
-        if (!w || !fields[i].vector || fields[i].vector > ((size_t)state_bytes - pos) / w) {
+        usize w = marshal_type_sizeof(h, fields[i].type);
+        if (!w || !fields[i].vector || fields[i].vector > ((usize)state_bytes - pos) / w) {
             picked = NULL;
             break;
         }
-        size_t lo = pos;
-        size_t hi = pos + w * fields[i].vector;
-        if (off >= (int64)lo && off < (int64)hi) {
+        usize lo = pos;
+        usize hi = pos + w * fields[i].vector;
+        if (off >= (i64)lo && off < (i64)hi) {
             picked = &fields[i]; picked_lo = lo; picked_hi = hi; picked_elem = w;
             label = "field";
             break;
@@ -1488,7 +1488,7 @@ static void describe_appstate_field(const char *schema, uint64 state_bytes, int6
             label = "first_field";
             break;
         }
-        if (off >= (int64)state_bytes && i + 1 == count) {
+        if (off >= (i64)state_bytes && i + 1 == count) {
             picked = &fields[i]; picked_lo = lo; picked_hi = hi; picked_elem = w;
             label = "last_field";
         }
@@ -1497,7 +1497,7 @@ static void describe_appstate_field(const char *schema, uint64 state_bytes, int6
     if (picked) {
         if (picked->vector > 1) {
             if (!strcmp(label, "field") && picked_elem > 0) {
-                size_t idx = (size_t)(off - (int64)picked_lo) / picked_elem;
+                usize idx = (usize)(off - (i64)picked_lo) / picked_elem;
                 snprintf(out, cap, "%s=%s[%zu/%u] @%zu..%zu",
                          label, picked->name, idx, (unsigned)picked->vector, picked_lo, picked_hi);
             } else {
@@ -1512,16 +1512,16 @@ static void describe_appstate_field(const char *schema, uint64 state_bytes, int6
     marshal_handle_free(h);
 }
 
-static const char *match_known_region(const CrashReport *cr, uint64 lo, uint64 hi,
-                                      uint64 *base_out, uint64 *size_out) {
-    struct { const char *name; uint64 addr; uint64 sz; } known[3] = {
+static const char *match_known_region(const CrashReport *cr, u64 lo, u64 hi,
+                                      u64 *base_out, u64 *size_out) {
+    struct { const char *name; u64 addr; u64 sz; } known[3] = {
         { "AppState",   cr->state_addr, cr->state_bytes },
         { "App",        cr->app_addr,   cr->app_bytes   },
         { "FrameArena", cr->arena_addr, cr->arena_bytes },
     };
     for (int i = 0; i < 3; i++) {
         if (!known[i].addr || !known[i].sz) continue;
-        uint64 klo = known[i].addr, khi = klo + known[i].sz - 1;
+        u64 klo = known[i].addr, khi = klo + known[i].sz - 1;
         if (lo >= klo && hi <= khi) {
             if (base_out) *base_out = klo;
             if (size_out) *size_out = known[i].sz;
@@ -1549,52 +1549,52 @@ static const char *describe_si_code(int sig, int code) {
     return NULL;
 }
 
-static void format_fault_analysis(const CrashReport *cr, char *out, size_t cap) {
+static void format_fault_analysis(const CrashReport *cr, char *out, usize cap) {
     if (!out || !cap) return;
     out[0] = '\0';
     if (!cr || cr->magic != CRASH_REPORT_MAGIC) return;
 
     if (cr->kind == 1) {
         if (cr->region_lo && cr->region_hi >= cr->region_lo) {
-            uint64 reg_size = cr->region_hi - cr->region_lo + 1;
-            uint64 kbase = 0, ksize = 0;
+            u64 reg_size = cr->region_hi - cr->region_lo + 1;
+            u64 kbase = 0, ksize = 0;
             const char *rname = match_known_region(cr, cr->region_lo, cr->region_hi, &kbase, &ksize);
             if (!rname) rname = "local/other";
-            int64 off = (int64)(cr->fault_addr - cr->region_lo);
+            i64 off = (i64)(cr->fault_addr - cr->region_lo);
             char oob[96] = "";
             if (cr->fault_addr > cr->region_hi) {
-                uint64 past = cr->fault_addr - (cr->region_hi + 1);
-                snprintf(oob, sizeof(oob), "+%lluB past end", (unsigned long long)past);
+                u64 past = cr->fault_addr - (cr->region_hi + 1);
+                snprintf(oob, sizeof(oob), "+%lluB past end", (u64)past);
             } else if (cr->fault_addr < cr->region_lo) {
-                uint64 before = cr->region_lo - cr->fault_addr;
-                snprintf(oob, sizeof(oob), "-%lluB before start", (unsigned long long)before);
+                u64 before = cr->region_lo - cr->fault_addr;
+                snprintf(oob, sizeof(oob), "-%lluB before start", (u64)before);
             } else if (cr->access_size > 0 && cr->fault_addr + cr->access_size - 1 > cr->region_hi) {
-                uint64 past = (cr->fault_addr + cr->access_size - 1) - cr->region_hi;
-                snprintf(oob, sizeof(oob), "straddles end by %lluB", (unsigned long long)past);
+                u64 past = (cr->fault_addr + cr->access_size - 1) - cr->region_hi;
+                snprintf(oob, sizeof(oob), "straddles end by %lluB", (u64)past);
             }
             char fhint[128] = "";
             if (!strcmp(rname, "AppState")) {
                 describe_appstate_field(runner_schema, cr->state_bytes,
-                                        (int64)(cr->fault_addr - cr->state_addr), fhint, sizeof(fhint));
+                                        (i64)(cr->fault_addr - cr->state_addr), fhint, sizeof(fhint));
             }
             if (fhint[0] && oob[0])
                 snprintf(out, cap, "region=%s (%lluB) access=%lluB offset=%+lld (%s; %s)",
-                         rname, (unsigned long long)reg_size, (unsigned long long)cr->access_size,
-                         (long long)off, oob, fhint);
+                         rname, (u64)reg_size, (u64)cr->access_size,
+                         (i64)off, oob, fhint);
             else if (oob[0])
                 snprintf(out, cap, "region=%s (%lluB) access=%lluB offset=%+lld (%s)",
-                         rname, (unsigned long long)reg_size, (unsigned long long)cr->access_size,
-                         (long long)off, oob);
+                         rname, (u64)reg_size, (u64)cr->access_size,
+                         (i64)off, oob);
             else
                 snprintf(out, cap, "region=%s (%lluB) access=%lluB offset=%+lld",
-                         rname, (unsigned long long)reg_size, (unsigned long long)cr->access_size,
-                         (long long)off);
+                         rname, (u64)reg_size, (u64)cr->access_size,
+                         (i64)off);
         } else if (cr->fault_addr < 4096) {
             snprintf(out, cap, "invalid/NULL pointer 0x%llx (access=%lluB)",
-                     (unsigned long long)cr->fault_addr, (unsigned long long)cr->access_size);
+                     (u64)cr->fault_addr, (u64)cr->access_size);
         } else {
             snprintf(out, cap, "invalid pointer 0x%llx (access=%lluB)",
-                     (unsigned long long)cr->fault_addr, (unsigned long long)cr->access_size);
+                     (u64)cr->fault_addr, (u64)cr->access_size);
         }
         return;
     }
@@ -1604,33 +1604,33 @@ static void format_fault_analysis(const CrashReport *cr, char *out, size_t cap) 
     if (cr->kind == 2 || cr->kind == 3) {
         if (cr->fault_addr == 0) {
             snprintf(addr_desc, sizeof(addr_desc), "addr=0x0 (NULL dereference)");
-        } else if (cr->fault_addr == (uint64)-2) {
+        } else if (cr->fault_addr == (u64)-2) {
             snprintf(addr_desc, sizeof(addr_desc), "addr=0xfffffffffffffffe (TCC bounds INVALID_POINTER on out-of-bounds access)");
         } else if (cr->fault_addr < 4096) {
             snprintf(addr_desc, sizeof(addr_desc), "addr=0x%llx (NULL+%llu struct/array offset)",
-                     (unsigned long long)cr->fault_addr, (unsigned long long)cr->fault_addr);
+                     (u64)cr->fault_addr, (u64)cr->fault_addr);
         } else {
             const char *near = NULL;
-            int64 rel = 0;
-            uint64 rsz = 0;
-            struct { const char *name; uint64 addr; uint64 sz; } known[3] = {
+            i64 rel = 0;
+            u64 rsz = 0;
+            struct { const char *name; u64 addr; u64 sz; } known[3] = {
                 { "AppState",   cr->state_addr, cr->state_bytes },
                 { "App",        cr->app_addr,   cr->app_bytes   },
                 { "FrameArena", cr->arena_addr, cr->arena_bytes },
             };
             for (int i = 0; i < 3; i++) {
                 if (!known[i].addr || !known[i].sz) continue;
-                int64 d = (int64)(cr->fault_addr - known[i].addr);
-                if (d >= -(int64)MB(1) && d <= (int64)(known[i].sz + MB(1))) {
+                i64 d = (i64)(cr->fault_addr - known[i].addr);
+                if (d >= -(i64)MB(1) && d <= (i64)(known[i].sz + MB(1))) {
                     near = known[i].name; rel = d; rsz = known[i].sz;
                     break;
                 }
             }
             if (near) {
                 snprintf(addr_desc, sizeof(addr_desc), "addr=0x%llx (%s%+lld, region=%lluB)",
-                         (unsigned long long)cr->fault_addr, near, (long long)rel, (unsigned long long)rsz);
+                         (u64)cr->fault_addr, near, (i64)rel, (u64)rsz);
             } else {
-                snprintf(addr_desc, sizeof(addr_desc), "addr=0x%llx", (unsigned long long)cr->fault_addr);
+                snprintf(addr_desc, sizeof(addr_desc), "addr=0x%llx", (u64)cr->fault_addr);
             }
         }
     }
@@ -1639,55 +1639,55 @@ static void format_fault_analysis(const CrashReport *cr, char *out, size_t cap) 
     else if (addr_desc[0]) snprintf(out, cap, "%s", addr_desc);
 }
 
-static void format_trigger_context(U64 tick, char *out, size_t cap) {
+static void format_trigger_context(u64 tick, char *out, usize cap) {
     if (!out || !cap) return;
     out[0] = '\0';
     if (g_rt.history_len <= 0 || g_rt.history_total == 0) {
-        if (tick) snprintf(out, cap, "tick=%llu", (unsigned long long)tick);
+        if (tick) snprintf(out, cap, "tick=%llu", (u64)tick);
         return;
     }
     int last = (g_rt.history_head + INPUT_HISTORY_MAX - 1) % INPUT_HISTORY_MAX;
     const FrameInput *in = &g_rt.history_ring[last];
-    U64 t = tick ? tick : g_rt.history_total;
-    int pos = snprintf(out, cap, "tick=%llu dt=%.1fms", (unsigned long long)t, (double)in->dt * 1000.0);
+    u64 t = tick ? tick : g_rt.history_total;
+    int pos = snprintf(out, cap, "tick=%llu dt=%.1fms", (u64)t, (double)in->dt * 1000.0);
     int any = 0;
     if (in->mouse_went_down || in->mouse_went_up || in->mouse_held) {
-        pos += snprintf(out + pos, pos < (int)cap ? cap - (size_t)pos : 0,
+        pos += snprintf(out + pos, pos < (int)cap ? cap - (usize)pos : 0,
                         " mouse=(%.0f,%.0f) down=0x%x held=0x%x",
                         (double)in->mouse_x, (double)in->mouse_y,
                         (unsigned)in->mouse_went_down, (unsigned)in->mouse_held);
         any = 1;
     }
     if (in->wheel_x != 0.0f || in->wheel_y != 0.0f) {
-        pos += snprintf(out + pos, pos < (int)cap ? cap - (size_t)pos : 0,
+        pos += snprintf(out + pos, pos < (int)cap ? cap - (usize)pos : 0,
                         " wheel=(%.1f,%.1f)", (double)in->wheel_x, (double)in->wheel_y);
         any = 1;
     }
     char keys[48] = "";
-    size_t kw = 0;
+    usize kw = 0;
     for (int k = 1; k < 128 && kw + 4 < sizeof(keys); k++) {
         if (!platform_key_mask_get(in->keys_went_down, k)) continue;
         if (kw) keys[kw++] = ',';
         if (k >= 33 && k <= 126) keys[kw++] = (char)k;
-        else kw += (size_t)snprintf(keys + kw, sizeof(keys) - kw, "#%d", k);
+        else kw += (usize)snprintf(keys + kw, sizeof(keys) - kw, "#%d", k);
     }
     if (kw) {
         keys[kw] = '\0';
-        pos += snprintf(out + pos, pos < (int)cap ? cap - (size_t)pos : 0, " keys_down=%s", keys);
+        pos += snprintf(out + pos, pos < (int)cap ? cap - (usize)pos : 0, " keys_down=%s", keys);
         any = 1;
     }
     if (in->text_len > 0) {
-        U32 n = in->text_len < 24 ? in->text_len : 24;
-        pos += snprintf(out + pos, pos < (int)cap ? cap - (size_t)pos : 0, " text=\"%.*s\"", (int)n, (const char *)in->text);
+        u32 n = in->text_len < 24 ? in->text_len : 24;
+        pos += snprintf(out + pos, pos < (int)cap ? cap - (usize)pos : 0, " text=\"%.*s\"", (int)n, (const char *)in->text);
         any = 1;
     }
     if (in->resized) {
-        pos += snprintf(out + pos, pos < (int)cap ? cap - (size_t)pos : 0,
+        pos += snprintf(out + pos, pos < (int)cap ? cap - (usize)pos : 0,
                         " resized=%dx%d", in->screen_w, in->screen_h);
         any = 1;
     }
     if (!any) {
-        snprintf(out + pos, pos < (int)cap ? cap - (size_t)pos : 0, " input=none");
+        snprintf(out + pos, pos < (int)cap ? cap - (usize)pos : 0, " input=none");
     }
 }
 
@@ -1744,7 +1744,7 @@ static void fill_overlay_from_report(const CrashReport *cr, int status) {
         int fc = cr->frame_count;
         if (fc > CRASH_BT_MAX) fc = CRASH_BT_MAX;
 #ifdef USE_LIBTCC_JIT
-        uint64 mod_offs[CRASH_BT_MAX];
+        u64 mod_offs[CRASH_BT_MAX];
         int mod_idx[CRASH_BT_MAX];
         int mod_count = 0;
         ModuleLocation locs[CRASH_BT_MAX];
@@ -1792,22 +1792,22 @@ static void fill_overlay_from_report(const CrashReport *cr, int status) {
                 if (fl[0] && ln > 0)
                     snprintf(ov->bt_lines[ov->bt_count++], sizeof(ov->bt_lines[0]),
                              "#%d %.64s() at %.120s:%d (mod+0x%llx)",
-                             i, fn, fl, ln, (unsigned long long)cf->module_offset);
+                             i, fn, fl, ln, (u64)cf->module_offset);
                 else
                     snprintf(ov->bt_lines[ov->bt_count++], sizeof(ov->bt_lines[0]),
                              "#%d %.64s() (mod+0x%llx)",
-                             i, fn, (unsigned long long)cf->module_offset);
+                             i, fn, (u64)cf->module_offset);
             } else {
                 if (fl[0] && ln > 0)
                     snprintf(ov->bt_lines[ov->bt_count++], sizeof(ov->bt_lines[0]),
                              "#%d %.64s() at %.120s:%d (0x%llx)",
-                             i, fn, fl, ln, (unsigned long long)cf->raw_pc);
+                             i, fn, fl, ln, (u64)cf->raw_pc);
                 else if (fn[0] && strcmp(fn, "?") != 0)
                     snprintf(ov->bt_lines[ov->bt_count++], sizeof(ov->bt_lines[0]),
-                             "#%d %.120s (0x%llx)", i, fn, (unsigned long long)cf->raw_pc);
+                             "#%d %.120s (0x%llx)", i, fn, (u64)cf->raw_pc);
                 else
                     snprintf(ov->bt_lines[ov->bt_count++], sizeof(ov->bt_lines[0]),
-                             "#%d 0x%llx", i, (unsigned long long)cf->raw_pc);
+                             "#%d 0x%llx", i, (u64)cf->raw_pc);
             }
         }
         if (ov->bt_count == 0) {
@@ -1842,13 +1842,13 @@ static void fill_overlay_from_report(const CrashReport *cr, int status) {
     char line[768];
     if (ov->analysis[0]) {
         snprintf(line, sizeof(line), "GUEST_CRASH gen=%d kind=%s tick=%llu loc=%s:%d func=%s analysis=\"%s\" msg=%s",
-                 ov->failed_gen, ov->kind, (unsigned long long)ov->tick,
+                 ov->failed_gen, ov->kind, (u64)ov->tick,
                  ov->src_file[0] ? ov->src_file : "?", ov->src_line,
                  ov->func[0] ? ov->func : "?", ov->analysis,
                  (cr && cr->msg[0]) ? cr->msg : ov->summary);
     } else {
         snprintf(line, sizeof(line), "GUEST_CRASH gen=%d kind=%s tick=%llu loc=%s:%d func=%s msg=%s",
-                 ov->failed_gen, ov->kind, (unsigned long long)ov->tick,
+                 ov->failed_gen, ov->kind, (u64)ov->tick,
                  ov->src_file[0] ? ov->src_file : "?", ov->src_line,
                  ov->func[0] ? ov->func : "?",
                  (cr && cr->msg[0]) ? cr->msg : ov->summary);
@@ -1860,7 +1860,7 @@ static void fill_overlay_from_report(const CrashReport *cr, int status) {
 static PluginManifestEntry host_manifest[FASTC_AUX_PLUGINS_MAX];
 static int host_manifest_count = 0;
 
-static int compile_plugin_dir(const char *plugin_dir, char **schema, char *err, size_t cap) {
+static int compile_plugin_dir(const char *plugin_dir, char **schema, char *err, usize cap) {
     char state_path[1024];
     if (snprintf(state_path, sizeof state_path, "%s/app_state.h", plugin_dir) >= (int)sizeof state_path) {
         snprintf(err, cap, "plugin path too long");
@@ -1879,17 +1879,17 @@ static int compile_plugin_dir(const char *plugin_dir, char **schema, char *err, 
     return fd;
 }
 
-static int send_candidate(int sock, uint32 type, const void *data, uint32 len, int fd);
+static int send_candidate(int sock, u32 type, const void *data, u32 len, int fd);
 
 static int send_aux_plugin_slot(int sock, int slot, const PluginManifestEntry *entry,
-                                int is_reload, char *reply_buf, size_t reply_cap,
-                                char *err, size_t err_cap) {
+                                int is_reload, char *reply_buf, usize reply_cap,
+                                char *err, usize err_cap) {
     char *schema = NULL;
     int fd = compile_plugin_dir(entry->dir, &schema, err, err_cap);
     if (fd < 0) return -1;
 
-    size_t schema_len = strlen(schema) + 1;
-    size_t total = sizeof(AuxPluginMsgHeader) + schema_len;
+    usize schema_len = strlen(schema) + 1;
+    usize total = sizeof(AuxPluginMsgHeader) + schema_len;
     unsigned char *packet = (unsigned char *)malloc(total);
     if (!packet) {
         free(schema);
@@ -1907,7 +1907,7 @@ static int send_aux_plugin_slot(int sock, int slot, const PluginManifestEntry *e
     memcpy(packet + sizeof hdr, schema, schema_len);
     free(schema);
 
-    int sent = send_candidate(sock, GMSG_AUX_PLUGIN, packet, (uint32)total, fd);
+    int sent = send_candidate(sock, GMSG_AUX_PLUGIN, packet, (u32)total, fd);
     free(packet);
     close(fd);
     if (sent < 0) {
@@ -1915,7 +1915,7 @@ static int send_aux_plugin_slot(int sock, int slot, const PluginManifestEntry *e
         return -1;
     }
 
-    uint32 t = 0, l = 0;
+    u32 t = 0, l = 0;
     unsigned char *pl = NULL;
     if (ipc_recv_timeout(sock, &t, &pl, &l, 5000) < 0 || t != GMSG_REPLY || !pl) {
         free(pl);
@@ -1923,7 +1923,7 @@ static int send_aux_plugin_slot(int sock, int slot, const PluginManifestEntry *e
         return -1;
     }
     if (reply_buf && reply_cap > 0) {
-        size_t copy = l < reply_cap - 1 ? l : reply_cap - 1;
+        usize copy = l < reply_cap - 1 ? l : reply_cap - 1;
         memcpy(reply_buf, pl, copy);
         reply_buf[copy] = '\0';
     }
@@ -1951,7 +1951,7 @@ static int load_manifest_plugins(int sock) {
 
 static int valid_dynamic_plugin_name(const char *name) {
     if (!name || !*name || !strcmp(name, "app")) return 0;
-    size_t length = 0;
+    usize length = 0;
     while (name[length]) {
         unsigned char c = (unsigned char)name[length];
         if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
@@ -1961,7 +1961,7 @@ static int valid_dynamic_plugin_name(const char *name) {
     return 1;
 }
 
-static int compile_app_module(char **schema, char *err, size_t cap) {
+static int compile_app_module(char **schema, char *err, usize cap) {
     if (!schema_text_is_valid(g_rt.app_state_path, err, cap)) return -1;
     *schema = jit_read_schema_for_marshal(g_rt.app_state_path);
     if (!*schema || !**schema || strlen(*schema) >= sizeof(runner_schema)) {
@@ -1977,7 +1977,7 @@ static int compile_app_module(char **schema, char *err, size_t cap) {
 
 /* The marker is separate from the frame so read() never consumes SCM_RIGHTS.
    Caller owns fd and either retains it for symbolization or closes it. */
-static int send_candidate(int sock, uint32 type, const void *data, uint32 len, int fd) {
+static int send_candidate(int sock, u32 type, const void *data, u32 len, int fd) {
     int rc = ipc_send_timeout(sock, type, data, len, 2000);
     if (rc == 0) rc = module_send(sock, fd);
     if (rc < 0) shutdown(sock, SHUT_RDWR);
@@ -2038,13 +2038,13 @@ static int spawn_guest(void) {
         }
     }
     if (send_project(projects.initial) < 0) { free(schema); close(fd); return -1; }
-    int sent = send_candidate(sv[0], GMSG_MODULE, schema, (uint32)strlen(schema), fd);
+    int sent = send_candidate(sv[0], GMSG_MODULE, schema, (u32)strlen(schema), fd);
     free(schema);
     if (sent < 0) { close(fd); return -1; }
     /* Drain initial STATUS lines (COMPILE_OK / ERR) with a short deadline. */
     struct pollfd pfd; pfd.fd = sv[0]; pfd.events = POLLIN; pfd.revents = 0;
     while (poll(&pfd, 1, 2000) > 0 && (pfd.revents & POLLIN)) {
-        uint32 t = 0, l = 0; unsigned char *pl = NULL;
+        u32 t = 0, l = 0; unsigned char *pl = NULL;
         if (ipc_recv_timeout(sv[0], &t, &pl, &l, 2000) < 0) { close(fd); return -1; }
         if (t == GMSG_STATUS && pl) {
             pl[l < 60000 ? l : 60000] = 0;
@@ -2101,16 +2101,16 @@ void host_supervisor_note_frame(const FrameInput *in) {
 
 /* Replay wire commands verbatim into Host DrawStream.
    backend_present() then renders Host DrawStream directly. */
-static void replay_wire_commands(const unsigned char *payload, uint32 payload_len) {
+static void replay_wire_commands(const unsigned char *payload, u32 payload_len) {
     if (!payload || payload_len < sizeof(FrameWireHeader)) return;
     const FrameWireHeader *hdr = (const FrameWireHeader *)payload;
-    size_t strings_len = (size_t)hdr->title_len + hdr->tooltip_len;
+    usize strings_len = (usize)hdr->title_len + hdr->tooltip_len;
     if (strings_len > payload_len - sizeof(FrameWireHeader)) return;
     const unsigned char *p = payload + sizeof(FrameWireHeader) + strings_len;
     const unsigned char *end = payload + payload_len;
     DrawStream *ds = &g_rt.draw_stream;
     draw_stream_reset(ds);
-    for (uint32 i = 0; i < hdr->cmd_count && (size_t)(end - p) >= sizeof(WireCmd); i++) {
+    for (u32 i = 0; i < hdr->cmd_count && (usize)(end - p) >= sizeof(WireCmd); i++) {
         /* Inline strings need not leave the next record aligned. */
         WireCmd record;
         memcpy(&record, p, sizeof(record));
@@ -2125,7 +2125,7 @@ static void replay_wire_commands(const unsigned char *payload, uint32 payload_le
                 r.x = w->u.sdf.x; r.y = w->u.sdf.y;
                 r.w = w->u.sdf.w; r.h = w->u.sdf.h;
                 for (int j = 0; j < 4; ++j) {
-                    U32 c = w->u.sdf.rgba[j];
+                    u32 c = w->u.sdf.rgba[j];
                     r.colors[j] = mu_color(c & 255, (c >> 8) & 255, (c >> 16) & 255, c >> 24);
                     r.radii[j] = w->u.sdf.radii[j];
                 }
@@ -2141,13 +2141,13 @@ static void replay_wire_commands(const unsigned char *payload, uint32 payload_le
                 break;
             }
             case DRAW_CMD_TEXT: {
-                uint32 sl = w->u.text.str_len;
-                if (sl >= (uint32)(end - p) || p[sl] != '\0') return;
+                u32 sl = w->u.text.str_len;
+                if (sl >= (u32)(end - p) || p[sl] != '\0') return;
                 mu_Color c = mu_color(w->u.text.rgba & 0xFF, (w->u.text.rgba >> 8) & 0xFF,
                                       (w->u.text.rgba >> 16) & 0xFF, (w->u.text.rgba >> 24) & 0xFF);
                 draw_stream_text_raw(ds, w->u.text.font_tag, mu_vec2(w->u.text.x, w->u.text.y),
-                                     c, (const char *)p, (S32)sl);
-                p += (size_t)sl + 1;
+                                     c, (const char *)p, (i32)sl);
+                p += (usize)sl + 1;
                 break;
             }
             case DRAW_CMD_ICON: {
@@ -2172,7 +2172,7 @@ static int read_crash_status(void) {
 static void host_capture_snapshot(void) {
     fastc_prof_begin("host_capture_snapshot");
     if (ipc_send_timeout(g_rt.guest_ipc_fd, GMSG_SNAPSHOT, NULL, 0, 1000) < 0) { fastc_prof_end(); return; }
-    uint32 t = 0, l = 0; unsigned char *pl = NULL;
+    u32 t = 0, l = 0; unsigned char *pl = NULL;
     if (ipc_recv_timeout(g_rt.guest_ipc_fd, &t, &pl, &l, 2000) < 0 || t != GMSG_STATE_BLOB) { free(pl); fastc_prof_end(); return; }
     if (l <= sizeof(GuestSnapshotHeader)) { free(pl); fastc_prof_end(); return; }
     GuestSnapshotHeader snapshot;
@@ -2180,7 +2180,7 @@ static void host_capture_snapshot(void) {
     if (snapshot.magic != GUEST_SNAPSHOT_MAGIC || snapshot.version != GUEST_SNAPSHOT_VERSION ||
         snapshot.committed_tick != g_rt.committed_tick) { free(pl); fastc_prof_end(); return; }
     const GuestShared *sh = (const GuestShared *)g_rt.crash_report;
-    size_t n = sh->undo_bytes;
+    usize n = sh->undo_bytes;
     if (n > sizeof(sh->undo)) { free(pl); fastc_prof_end(); return; }
     unsigned char *history = n ? malloc(n) : NULL;
     if (n && !history) { free(pl); fastc_prof_end(); return; }
@@ -2214,12 +2214,12 @@ int host_supervisor_step(const FrameInput *in, InputPrev prev, FrameOutput *out,
     /* Snapshot cadence is evaluated AFTER the step below (post-state), so
        snapshot_frame == history_total exactly at capture; tail replay then
        starts strictly after the snapshot frame. */
-    if (ipc_send_timeout(g_rt.guest_ipc_fd, GMSG_PREFILL, in, (uint32)sizeof(*in), g_step_timeout_ms) < 0 ||
+    if (ipc_send_timeout(g_rt.guest_ipc_fd, GMSG_PREFILL, in, (u32)sizeof(*in), g_step_timeout_ms) < 0 ||
         ipc_send_timeout(g_rt.guest_ipc_fd, GMSG_STEP, NULL, 0, g_step_timeout_ms) < 0) {
         goto dead;
     }
     {
-        uint32 l = 0; unsigned char *pl = NULL;
+        u32 l = 0; unsigned char *pl = NULL;
         fastc_prof_begin("ipc_wait_frame");
         int wrc = wait_frame(&pl, &l, 0);
         fastc_prof_end();
@@ -2277,7 +2277,7 @@ int host_supervisor_step(const FrameInput *in, InputPrev prev, FrameOutput *out,
                 for (unsigned index = 0; index < command_count; ++index) {
                     unsigned offset = offsets[index];
                     if (offset >= command_used) continue;
-                    size_t limit = command_used - offset;
+                    usize limit = command_used - offset;
                     const char *command = buffer + offset;
                     if (*command && memchr(command, 0, limit)) {
                         fastc_prof_begin("project_request");
@@ -2289,9 +2289,9 @@ int host_supervisor_step(const FrameInput *in, InputPrev prev, FrameOutput *out,
         }
 #endif
         /* Post-step snapshot cadence: state now includes frame `in`. */
-        U64 snap_every = 60;
+        u64 snap_every = 60;
         const char *env_snap = getenv("FASTC_SNAPSHOT_INTERVAL");
-        if (env_snap && atoi(env_snap) > 0) snap_every = (U64)atoi(env_snap);
+        if (env_snap && atoi(env_snap) > 0) snap_every = (u64)atoi(env_snap);
         if (g_rt.frames_since_snapshot++ >= snap_every || !g_rt.state_snapshot) host_capture_snapshot();
         return 0;
     }
@@ -2327,7 +2327,7 @@ dead: {
     }
 }
 
-int host_supervisor_rpc(const char *packet, char *reply, size_t cap) {
+int host_supervisor_rpc(const char *packet, char *reply, usize cap) {
     if (!host_supervisor_alive()) {
         snprintf(reply, cap, "ERR guest_unavailable (dead or wedged; see overlay/log)\n");
         return 0;
@@ -2433,19 +2433,19 @@ int host_supervisor_rpc(const char *packet, char *reply, size_t cap) {
             snprintf(reply, cap, "ERR unknown_plugin name=%s\n", pname);
             return 1;
         }
-        int32 slot_id = (int32)(found + 1);
+        i32 slot_id = (i32)(found + 1);
         if (ipc_send(g_rt.guest_ipc_fd, GMSG_AUX_UNLOAD, &slot_id, sizeof(slot_id)) < 0) {
             snprintf(reply, cap, "ERR guest_unavailable\n");
             return 1;
         }
-        uint32 t = 0, l = 0;
+        u32 t = 0, l = 0;
         unsigned char *pl = NULL;
         if (ipc_recv_timeout(g_rt.guest_ipc_fd, &t, &pl, &l, 3000) < 0 || t != GMSG_REPLY || !pl) {
             free(pl);
             snprintf(reply, cap, "ERR guest_unavailable\n");
             return 1;
         }
-        size_t copy = l < cap - 1 ? l : cap - 1;
+        usize copy = l < cap - 1 ? l : cap - 1;
         memcpy(reply, pl, copy);
         reply[copy] = '\0';
         int ok = strncmp((const char *)pl, "OK ", 3) == 0;
@@ -2463,23 +2463,23 @@ int host_supervisor_rpc(const char *packet, char *reply, size_t cap) {
             return 1;
         }
         strcpy(candidate_schema, schema);
-        sent = send_candidate(g_rt.guest_ipc_fd, GMSG_MODULE, schema, (uint32)strlen(schema), fd);
+        sent = send_candidate(g_rt.guest_ipc_fd, GMSG_MODULE, schema, (u32)strlen(schema), fd);
         free(schema);
         if (sent == 0) pending_fd = fd;
         else close(fd);
     } else if (!strncmp(packet, "probe set ", 10)) {
         const char *code = packet + 10;
-        int32 args[2];
+        i32 args[2];
         for (int i = 0; i < 2; i++) {
             char *end;
             errno = 0;
-            long n = strtol(code, &end, 10);
+            i64 n = strtol(code, &end, 10);
             if (errno || code == end || (*end != ' ' && *end != '\t') ||
                 n < INT_MIN || n > INT_MAX || (!i && (n < 0 || n >= PROBE_SLOTS))) {
                 snprintf(reply, cap, "ERR bad_args cmd=probe_set\n");
                 return 1;
             }
-            args[i] = (int32)n;
+            args[i] = (i32)n;
             code = end + strspn(end, " \t");
         }
         int fd = module_compile_probe(code, err, sizeof(err));
@@ -2492,14 +2492,14 @@ int host_supervisor_rpc(const char *packet, char *reply, size_t cap) {
     } else
 #endif
     {
-        sent = ipc_send_timeout(g_rt.guest_ipc_fd, GMSG_GENERIC, packet, (uint32)strlen(packet), 2000);
+        sent = ipc_send_timeout(g_rt.guest_ipc_fd, GMSG_GENERIC, packet, (u32)strlen(packet), 2000);
     }
     if (sent < 0) {
         if (pending_fd >= 0) close(pending_fd);
         snprintf(reply, cap, "ERR guest_unavailable (send failed)\n");
         return 0;
     }
-    uint32 t = 0, l = 0; unsigned char *pl = NULL;
+    u32 t = 0, l = 0; unsigned char *pl = NULL;
     if (ipc_recv_timeout(g_rt.guest_ipc_fd, &t, &pl, &l, 5000) < 0 || t != GMSG_REPLY) {
         if (pending_fd >= 0) close(pending_fd);
         free(pl);
@@ -2529,13 +2529,13 @@ int host_supervisor_rpc(const char *packet, char *reply, size_t cap) {
         host_capture_snapshot();
     }
     if (pending_fd >= 0) close(pending_fd);
-    size_t n = l < cap - 1 ? l : cap - 1;
+    usize n = l < cap - 1 ? l : cap - 1;
     memcpy(reply, pl, n); reply[n] = '\0';
     free(pl);
     return 1;
 }
 
-static int recovery_failed(const char *stage, U64 tick) {
+static int recovery_failed(const char *stage, u64 tick) {
     snprintf(g_rt.recovery_error_stage, sizeof(g_rt.recovery_error_stage), "%s", stage);
     g_rt.recovery_error_tick = tick;
     int status = 0;
@@ -2553,7 +2553,7 @@ static int recovery_failed(const char *stage, U64 tick) {
     fill_overlay_from_report(g_rt.crash_report ? g_rt.crash_report : &empty, status);
     char line[256];
     snprintf(line, sizeof(line), "GUEST_RECOVERY_FAILED stage=%s tick=%llu committed=%llu",
-             stage, (unsigned long long)tick, (unsigned long long)g_rt.committed_tick);
+             stage, (u64)tick, (u64)g_rt.committed_tick);
     platform_emit_status(line);
     snprintf(g_rt.overlay.title, sizeof(g_rt.overlay.title), "GUEST RECOVERY FAILED");
     if (strcmp(stage, "reproduced_crash") != 0 || !g_rt.overlay.src_line)
@@ -2561,13 +2561,13 @@ static int recovery_failed(const char *stage, U64 tick) {
     return -1;
 }
 
-static int replay_range(U64 base, U64 target, int restore);
+static int replay_range(u64 base, u64 target, int restore);
 
-int host_timeline_seek(U64 target) {
+int host_timeline_seek(u64 target) {
     int restore = target < g_rt.committed_tick;
-    U64 base = restore ? g_rt.state_snapshot_frame : g_rt.committed_tick;
+    u64 base = restore ? g_rt.state_snapshot_frame : g_rt.committed_tick;
     if (!host_supervisor_alive() || !g_rt.state_snapshot || target < base ||
-        target > g_rt.history_total || g_rt.history_total - base > (U64)g_rt.history_len) return -1;
+        target > g_rt.history_total || g_rt.history_total - base > (u64)g_rt.history_len) return -1;
     g_rt.timeline_paused = 1;
     if (target == g_rt.committed_tick) return 0;
     if (replay_range(base, target, restore) < 0) {
@@ -2581,11 +2581,11 @@ int host_timeline_seek(U64 target) {
 }
 
 int host_supervisor_respawn_with_replay(void) {
-    U64 base = g_rt.state_snapshot ? g_rt.state_snapshot_frame : 0;
-    U64 target = projects.initial && g_rt.timeline_paused ? g_rt.committed_tick : g_rt.history_total;
+    u64 base = g_rt.state_snapshot ? g_rt.state_snapshot_frame : 0;
+    u64 target = projects.initial && g_rt.timeline_paused ? g_rt.committed_tick : g_rt.history_total;
     g_rt.recovery_error_stage[0] = 0;
     g_rt.recovery_error_tick = 0;
-    if (base > target || target - base > (U64)g_rt.history_len)
+    if (base > target || target - base > (u64)g_rt.history_len)
         return recovery_failed("history_gap", base + 1);
     if (g_rt.guest_pid > 0) {
         int st;
@@ -2602,7 +2602,7 @@ int host_supervisor_respawn_with_replay(void) {
     return replay_range(base, target, 1);
 }
 
-static int replay_range(U64 base, U64 target, int restore) {
+static int replay_range(u64 base, u64 target, int restore) {
     ProjectVersion *version = !restore ? projects.cursor : base ? projects.checkpoint : projects.initial;
     if (projects.initial && !version) return recovery_failed("project_history_gap", base);
     if (send_project(version) < 0) return recovery_failed("project_transfer", base);
@@ -2616,9 +2616,9 @@ static int replay_range(U64 base, U64 target, int restore) {
         if (checkpoint_undo.bytes) memcpy(sh->undo, checkpoint_undo.data, checkpoint_undo.bytes);
         if (snapshot.committed_tick != base ||
             ipc_send_timeout(g_rt.guest_ipc_fd, GMSG_RESTORE, g_rt.state_snapshot,
-                             (uint32)g_rt.state_snapshot_len, 2000) < 0)
+                             (u32)g_rt.state_snapshot_len, 2000) < 0)
             return recovery_failed("restore", base);
-        uint32 t = 0, l = 0; unsigned char *pl = NULL;
+        u32 t = 0, l = 0; unsigned char *pl = NULL;
         int ok = ipc_recv_timeout(g_rt.guest_ipc_fd, &t, &pl, &l, 2000) == 0 &&
                  t == GMSG_REPLY && l == strlen("OK state_pushed\n") &&
                  memcmp(pl, "OK state_pushed\n", l) == 0;
@@ -2626,7 +2626,7 @@ static int replay_range(U64 base, U64 target, int restore) {
         if (!ok) return recovery_failed("restore", base);
         char line[256];
         snprintf(line, sizeof(line), "GUEST_RESTORED snapshot_frame=%llu tail=%llu",
-                 (unsigned long long)base, (unsigned long long)(target-base));
+                 (u64)base, (u64)(target-base));
         platform_emit_status(line);
     } else if (restore) platform_emit_status("GUEST_RESTORE none (replaying full history from fresh state)");
 
@@ -2634,7 +2634,7 @@ static int replay_range(U64 base, U64 target, int restore) {
     int start = (g_rt.history_head - (int)(g_rt.history_total - base) + INPUT_HISTORY_MAX) % INPUT_HISTORY_MAX;
     /* Do not publish intermediate replay progress. */
     for (int i = 0; i < n; i++) {
-        U64 tick = base + (U64)i + 1;
+        u64 tick = base + (u64)i + 1;
         int slot = (start+i) % INPUT_HISTORY_MAX;
         FrameInput *hin = &g_rt.history_ring[slot];
         if (projects.initial) {
@@ -2643,7 +2643,7 @@ static int replay_range(U64 base, U64 target, int restore) {
                 return recovery_failed("project_history_gap", tick);
             if (send_project(version) < 0) return recovery_failed("project_transfer", tick);
         }
-        unsigned char *pl = NULL; uint32 l = 0;
+        unsigned char *pl = NULL; u32 l = 0;
         if (ipc_send_timeout(g_rt.guest_ipc_fd, GMSG_PREFILL, hin, sizeof(*hin), g_step_timeout_ms) < 0 ||
             ipc_send_timeout(g_rt.guest_ipc_fd, GMSG_STEP, NULL, 0, g_step_timeout_ms) < 0 ||
             wait_frame(&pl, &l, 1) < 0) {
@@ -2774,7 +2774,7 @@ int host_switch_app(const char *canonical_path) {
     return host_supervisor_respawn_with_replay() == 0;
 }
 
-int host_resume_blob(const void *data, size_t len) {
+int host_resume_blob(const void *data, usize len) {
     GuestSnapshotHeader header;
     if (!data || len <= sizeof(header) || len > GMSG_MAX_PAYLOAD ||
         !host_supervisor_alive() || g_rt.history_total || g_rt.committed_tick) return 0;
@@ -2789,8 +2789,8 @@ int host_resume_blob(const void *data, size_t len) {
 
     /* Keep the original baseline available for recovery if restore fails. */
     unsigned char *old = g_rt.state_snapshot;
-    size_t old_len = g_rt.state_snapshot_len;
-    size_t old_undo_bytes = checkpoint_undo.bytes;
+    usize old_len = g_rt.state_snapshot_len;
+    usize old_undo_bytes = checkpoint_undo.bytes;
     checkpoint_undo.bytes = 0;
     g_rt.state_snapshot = copy;
     g_rt.state_snapshot_len = len;
@@ -2824,16 +2824,16 @@ int host_save_blob(void) {
 #define HOST_HANDOFF_VERSION 2u
 
 typedef struct {
-    U32  magic;
-    U32  version;
-    S32  win_x;
-    S32  win_y;
-    S32  win_w;
-    S32  win_h;
-    S32  win_has_pos;
-    S32  win_maximized;
-    U32  snapshot_len;
-    U32  undo_len;
+    u32  magic;
+    u32  version;
+    i32  win_x;
+    i32  win_y;
+    i32  win_w;
+    i32  win_h;
+    i32  win_has_pos;
+    i32  win_maximized;
+    u32  snapshot_len;
+    u32  undo_len;
     char app_dir[256];
 } HostHandoffHeader;
 
@@ -2913,7 +2913,7 @@ int host_window_state_save(const WindowGeometry *geom) {
     if (!window_state_path(path, 1)) return 0;
     char temp_path[PATH_MAX + 16];
     int temp_len = snprintf(temp_path, sizeof(temp_path), "%s.tmp.XXXXXX", path);
-    if (temp_len < 0 || (size_t)temp_len >= sizeof(temp_path)) return 0;
+    if (temp_len < 0 || (usize)temp_len >= sizeof(temp_path)) return 0;
     int fd = mkstemp(temp_path);
     if (fd < 0) return 0;
     FILE *file = fdopen(fd, "w");
@@ -2947,7 +2947,7 @@ static int handoff_header_valid(const HostHandoffHeader *header) {
 }
 
 int host_handoff_peek(const char *path, WindowGeometry *out_geom,
-                      char *out_app_dir, size_t app_dir_cap) {
+                      char *out_app_dir, usize app_dir_cap) {
     if (!path || !path[0]) return 0;
     FILE *file = fopen(path, "rb");
     if (!file) return 0;
@@ -2992,18 +2992,18 @@ int host_handoff_save(const char *path, const WindowGeometry *geom) {
     if (g_rt.state_snapshot &&
         g_rt.state_snapshot_len > sizeof(GuestSnapshotHeader) &&
         g_rt.state_snapshot_len <= GMSG_MAX_PAYLOAD) {
-        header.snapshot_len = (U32)g_rt.state_snapshot_len;
+        header.snapshot_len = (u32)g_rt.state_snapshot_len;
         snapshot_data = g_rt.state_snapshot;
         if (checkpoint_undo.data && checkpoint_undo.bytes > 0 &&
             checkpoint_undo.bytes <= sizeof(((GuestShared *)0)->undo)) {
-            header.undo_len = (U32)checkpoint_undo.bytes;
+            header.undo_len = (u32)checkpoint_undo.bytes;
             undo_data = checkpoint_undo.data;
         }
     }
 
     char temp_path[1024];
     int temp_len = snprintf(temp_path, sizeof(temp_path), "%s.tmp.XXXXXX", path);
-    if (temp_len < 0 || (size_t)temp_len >= sizeof(temp_path)) return 0;
+    if (temp_len < 0 || (usize)temp_len >= sizeof(temp_path)) return 0;
     int fd = mkstemp(temp_path);
     if (fd < 0) return 0;
     FILE *file = fdopen(fd, "wb");
@@ -3075,9 +3075,9 @@ int host_handoff_restore(const char *path) {
     memcpy(snapshot_bytes, &guest_header, sizeof(guest_header));
 
     unsigned char *old_snapshot = g_rt.state_snapshot;
-    size_t old_snapshot_len = g_rt.state_snapshot_len;
+    usize old_snapshot_len = g_rt.state_snapshot_len;
     unsigned char *old_undo = checkpoint_undo.data;
-    size_t old_undo_bytes = checkpoint_undo.bytes;
+    usize old_undo_bytes = checkpoint_undo.bytes;
 
     g_rt.state_snapshot = snapshot_bytes;
     g_rt.state_snapshot_len = header.snapshot_len;
@@ -3148,23 +3148,23 @@ void host_poll_binary_update(double now_sec) {
 /* ================= Guest audio forwarding (IPC to Host) ================= */
 /* Wire payload: {float freq; int32 ms; float vol; int32 frames; int32 channels;
    float samples[frames*channels]} — freq<0 means raw push (no tone gen). */
-int guest_audio_tone_fwd(F32 freq, S32 ms, F32 vol) {
-    struct { F32 freq; int32 ms; F32 vol; int32 frames; int32 channels; } hdr;
+int guest_audio_tone_fwd(f32 freq, i32 ms, f32 vol) {
+    struct { f32 freq; i32 ms; f32 vol; i32 frames; i32 channels; } hdr;
     hdr.freq = freq; hdr.ms = ms; hdr.vol = vol; hdr.frames = 0; hdr.channels = 0;
-    if (ipc_send(g_rt.guest_ipc_fd, GMSG_AUDIO, &hdr, (uint32)sizeof(hdr)) < 0) return 0;
-    return ms > 0 ? (S32)((double)ms * 0.001 * HOST_AUDIO_SAMPLE_RATE) : 0;
+    if (ipc_send(g_rt.guest_ipc_fd, GMSG_AUDIO, &hdr, (u32)sizeof(hdr)) < 0) return 0;
+    return ms > 0 ? (i32)((double)ms * 0.001 * HOST_AUDIO_SAMPLE_RATE) : 0;
 }
 
-int guest_audio_push_fwd(const F32 *s, S32 frames, S32 ch) {
+int guest_audio_push_fwd(const f32 *s, i32 frames, i32 ch) {
     if (!s || frames <= 0) return 0;
-    struct { F32 freq; int32 ms; F32 vol; int32 frames; int32 channels; } hdr;
+    struct { f32 freq; i32 ms; f32 vol; i32 frames; i32 channels; } hdr;
     hdr.freq = -1.0f; hdr.ms = 0; hdr.vol = 0.0f; hdr.frames = frames; hdr.channels = ch;
-    size_t bytes = (size_t)frames * (size_t)ch * sizeof(F32);
+    usize bytes = (usize)frames * (usize)ch * sizeof(f32);
     unsigned char *buf = (unsigned char *)malloc(sizeof(hdr) + bytes);
     if (!buf) return 0;
     memcpy(buf, &hdr, sizeof(hdr));
     memcpy(buf + sizeof(hdr), s, bytes);
-    int ok = ipc_send(g_rt.guest_ipc_fd, GMSG_AUDIO, buf, (uint32)(sizeof(hdr) + bytes)) == 0;
+    int ok = ipc_send(g_rt.guest_ipc_fd, GMSG_AUDIO, buf, (u32)(sizeof(hdr) + bytes)) == 0;
     free(buf);
     return ok ? frames : 0;
 }

@@ -1,5 +1,6 @@
 #ifndef FASTC_PROF_H
 #define FASTC_PROF_H
+#include "base.h"
 
 /*
  * Spall v3 binary profiler for FastC (Host + split-mode Guest unified trace).

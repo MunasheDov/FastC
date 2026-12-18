@@ -26,7 +26,7 @@ static void shortcut(App *a,int key,int shift) {
 }
 static void history(void) {
     App app,*a=&app; fastc_init(a,NULL,NULL);
-    struct State { int x,y,z; F32 value; char text[8]; B32 check; } s={0};
+    struct State { int x,y,z; f32 value; char text[8]; b32 check; } s={0};
     undo_bind(a,&s,sizeof s);
     undo_push(a,&s.y,sizeof s.y); s.y=2;
     undo_push(a,&s.x,2*sizeof(int)); s.x=1;
@@ -36,7 +36,7 @@ static void history(void) {
     undo_push(a,&s.z,sizeof s.z); undo_commit(a); s.z=42;
     shortcut(a,'z',0); assert(!s.x && !s.y && s.z==42);
     undo_push(a,&s.x,sizeof s.x); undo_commit(a); /* no-op preserves redo */
-    U8 snapshot[256]; bytes=undo_save(a,NULL,0);
+    u8 snapshot[256]; bytes=undo_save(a,NULL,0);
     assert(bytes<sizeof snapshot && !undo_save(a,snapshot,bytes-1));
     assert(undo_save(a,snapshot,bytes)==bytes);
     fastc_reset_ui(a); undo_bind(a,&s,sizeof s); shortcut(a,'y',0); assert(!s.x);
@@ -87,7 +87,7 @@ static void two_tree_identity(void) {
     assert(ui_handle_alive(a, h_ok1) && ui_handle_alive(a, h_cancel1));
     fastc_end(a);
 
-    B32 extra = 0;
+    b32 extra = 0;
     fastc_begin(a, &in, NULL);
     UIHandle h_ok2 = ui_handle(a, ui_button(a, "ok", "OK"));
     UIHandle h_extra = ui_handle(a, ui_checkbox(a, "extra", &extra, "Extra"));
@@ -155,10 +155,10 @@ static void large_canvas_draw(App *app, mu_Rect bounds, void *data) {
     mu_Color fill = mu_color(40, 80, 120, 255);
     mu_Color fg = mu_color(240, 240, 240, 255);
     for (int i = 0; i < 3000; ++i) {
-        assert(app_rect(app, (F32)(bounds.x + (i % 100)), (F32)(bounds.y + (i / 100)), 2, 2, fill) != NULL);
+        assert(app_rect(app, (f32)(bounds.x + (i % 100)), (f32)(bounds.y + (i / 100)), 2, 2, fill) != NULL);
     }
     for (int i = 0; i < 500; ++i) {
-        app_text(app, (F32)(bounds.x + 4), (F32)(bounds.y + 4), bounds, fg, 0, "file_%d.c", i);
+        app_text(app, (f32)(bounds.x + 4), (f32)(bounds.y + 4), bounds, fg, 0, "file_%d.c", i);
     }
 }
 
@@ -170,7 +170,7 @@ int main(void) {
     FrameInput in={0}; in.screen_w=320; in.screen_h=240; in.mouse_x=20; in.mouse_y=20;
     fastc_begin(&a,&in,NULL); UIWidget *b=scene(&a); assert(!ui_signal(&a,b).hovered); fastc_end(&a);
     int rects=0;
-    for(U32 i=0;i<ds.cmd_count;i++) {
+    for(u32 i=0;i<ds.cmd_count;i++) {
         const DrawCmd *cmd=&ds.cmds[i];
         if(cmd->type==DRAW_CMD_RECT && cmd->u.rect.rect.y==10 && cmd->u.rect.rect.h==32) {
             assert(cmd->u.rect.rect.w==147); rects++;
@@ -183,7 +183,7 @@ int main(void) {
     assert(app_rect(&a,0,0,4,4,mu_color(1,2,3,255)));
     fastc_end(&a);
     mu_Rect clip={0};
-    for(U32 i=0;i<ds.cmd_count;i++) {
+    for(u32 i=0;i<ds.cmd_count;i++) {
         const DrawCmd *cmd=&ds.cmds[i];
         if(cmd->type==DRAW_CMD_CLIP) clip=cmd->u.clip.rect;
         if(cmd->type==DRAW_CMD_SDF) {
@@ -235,7 +235,7 @@ int main(void) {
     ui_button(&a,"behind","Behind");
     fastc_end(&a);
     int mono=0, flow=0;
-    for(U32 i=0;i<ds.cmd_count;i++) {
+    for(u32 i=0;i<ds.cmd_count;i++) {
         const DrawCmd *cmd=&ds.cmds[i];
         if(cmd->type==DRAW_CMD_RECT && cmd->u.rect.rect.x==2) {
             assert(cmd->u.rect.rect.y==3 && cmd->u.rect.rect.w==20 && cmd->u.rect.rect.h==21); mono++;
@@ -251,7 +251,7 @@ int main(void) {
     ui_focus(&a,ui_textbox(&a,"focus",text,sizeof(text)));
     fastc_end(&a);
     int underline=0;
-    for(U32 i=0;i<ds.cmd_count;i++) if(ds.cmds[i].type==DRAW_CMD_RECT && ds.cmds[i].u.rect.rect.h==2) underline++;
+    for(u32 i=0;i<ds.cmd_count;i++) if(ds.cmds[i].type==DRAW_CMD_RECT && ds.cmds[i].u.rect.rect.h==2) underline++;
     assert(underline==1);
     fastc_begin(&a,&in,NULL);
     ui_textbox(&a,"focus",text,sizeof(text)); assert(text[0]=='x');
@@ -269,7 +269,7 @@ int main(void) {
     assert(!app_rect(&a,0,0,1,1,color));
     fastc_end(&a);
     int count=0; clip=(mu_Rect){0};
-    for(U32 i=0;i<ds.cmd_count;i++) {
+    for(u32 i=0;i<ds.cmd_count;i++) {
         const DrawCmd *cmd=&ds.cmds[i];
         if(cmd->type==DRAW_CMD_CLIP) clip=cmd->u.clip.rect;
         if(cmd->type!=DRAW_CMD_SDF) continue;
@@ -287,7 +287,7 @@ int main(void) {
     app_text(&a,12,18,mu_rect(10,10,80,24),color,UI_MONO,"tile %d",42);
     fastc_end(&a);
     int saw_text=0; clip=(mu_Rect){0};
-    for(U32 i=0;i<ds.cmd_count;i++) {
+    for(u32 i=0;i<ds.cmd_count;i++) {
         const DrawCmd *cmd=&ds.cmds[i];
         if(cmd->type==DRAW_CMD_CLIP) clip=cmd->u.clip.rect;
         if(cmd->type==DRAW_CMD_TEXT && strcmp(draw_stream_text_str(&ds,cmd),"tile 42")==0) {
@@ -306,7 +306,7 @@ int main(void) {
     big_canvas->custom_draw = large_canvas_draw;
     fastc_end(&a);
     int canvas_sdfs = 0, canvas_texts = 0;
-    for (U32 i = 0; i < ds.cmd_count; ++i) {
+    for (u32 i = 0; i < ds.cmd_count; ++i) {
         if (ds.cmds[i].type == DRAW_CMD_SDF) canvas_sdfs++;
         else if (ds.cmds[i].type == DRAW_CMD_TEXT) canvas_texts++;
     }
@@ -316,8 +316,8 @@ int main(void) {
     /* ui_dropdown: live preview on hover, Escape cancel, click commit + undo/redo. */
     {
         static const char *const opts[4] = {"Lines", "Code lines", "Statements", "Bytes"};
-        struct { S32 metric; } dd_state = {0};
-        S32 preview = -1;
+        struct { i32 metric; } dd_state = {0};
+        i32 preview = -1;
         undo_bind(&a, &dd_state, sizeof(dd_state));
         in = (FrameInput){.screen_w=320, .screen_h=240};
         /* Frame 1: initial closed layout. */
@@ -330,7 +330,7 @@ int main(void) {
         assert(fastc_find_widget_center(&a,"metric",&tx,&ty));
 
         /* Frame 2: click trigger to open dropdown. */
-        in = (FrameInput){.screen_w=320, .screen_h=240, .mouse_x=(F32)tx, .mouse_y=(F32)ty, .mouse_went_down=1u<<MOUSE_BUTTON_LEFT};
+        in = (FrameInput){.screen_w=320, .screen_h=240, .mouse_x=(f32)tx, .mouse_y=(f32)ty, .mouse_went_down=1u<<MOUSE_BUTTON_LEFT};
         fastc_begin(&a,&in,NULL);
         dd = ui_dropdown(&a,"metric",&dd_state.metric,&preview,opts,4);
         dd->width = ui_px(140); dd->height = ui_px(26);
@@ -341,7 +341,7 @@ int main(void) {
 
         /* Frame 3: hover "Bytes" option -> live preview updates to 3 without committing,
          * and ui_pointer_in_floating reports true over the open popup! */
-        in = (FrameInput){.screen_w=320, .screen_h=240, .mouse_x=(F32)ox, .mouse_y=(F32)oy};
+        in = (FrameInput){.screen_w=320, .screen_h=240, .mouse_x=(f32)ox, .mouse_y=(f32)oy};
         fastc_begin(&a,&in,NULL);
         assert(ui_pointer_in_floating(&a));
         dd = ui_dropdown(&a,"metric",&dd_state.metric,&preview,opts,4);
@@ -351,7 +351,7 @@ int main(void) {
         fastc_end(&a);
 
         /* Frame 4: press Escape -> closes and reverts preview back to committed 0. */
-        in = (FrameInput){.screen_w=320, .screen_h=240, .mouse_x=(F32)ox, .mouse_y=(F32)oy};
+        in = (FrameInput){.screen_w=320, .screen_h=240, .mouse_x=(f32)ox, .mouse_y=(f32)oy};
         in.keys_went_down[KEY_ESCAPE/32] |= 1u << (KEY_ESCAPE%32);
         fastc_begin(&a,&in,NULL);
         dd = ui_dropdown(&a,"metric",&dd_state.metric,&preview,opts,4);
@@ -361,7 +361,7 @@ int main(void) {
         assert(!fastc_find_widget_center(&a,"metric:Bytes",&ox,&oy));
 
         /* Frame 4b: next frame after closing, pointer is no longer blocked by floating popup. */
-        in = (FrameInput){.screen_w=320, .screen_h=240, .mouse_x=(F32)ox, .mouse_y=(F32)oy};
+        in = (FrameInput){.screen_w=320, .screen_h=240, .mouse_x=(f32)ox, .mouse_y=(f32)oy};
         fastc_begin(&a,&in,NULL);
         assert(!ui_pointer_in_floating(&a));
         dd = ui_dropdown(&a,"metric",&dd_state.metric,&preview,opts,4);
@@ -369,14 +369,14 @@ int main(void) {
         fastc_end(&a);
 
         /* Frame 5: re-open and click "Statements" -> commits 2 with undo support. */
-        in = (FrameInput){.screen_w=320, .screen_h=240, .mouse_x=(F32)tx, .mouse_y=(F32)ty, .mouse_went_down=1u<<MOUSE_BUTTON_LEFT};
+        in = (FrameInput){.screen_w=320, .screen_h=240, .mouse_x=(f32)tx, .mouse_y=(f32)ty, .mouse_went_down=1u<<MOUSE_BUTTON_LEFT};
         fastc_begin(&a,&in,NULL);
         dd = ui_dropdown(&a,"metric",&dd_state.metric,&preview,opts,4);
         dd->width = ui_px(140); dd->height = ui_px(26);
         fastc_end(&a);
         assert(fastc_find_widget_center(&a,"metric:Statements",&ox,&oy));
 
-        in = (FrameInput){.screen_w=320, .screen_h=240, .mouse_x=(F32)ox, .mouse_y=(F32)oy, .mouse_went_down=1u<<MOUSE_BUTTON_LEFT};
+        in = (FrameInput){.screen_w=320, .screen_h=240, .mouse_x=(f32)ox, .mouse_y=(f32)oy, .mouse_went_down=1u<<MOUSE_BUTTON_LEFT};
         fastc_begin(&a,&in,NULL);
         dd = ui_dropdown(&a,"metric",&dd_state.metric,&preview,opts,4);
         dd->width = ui_px(140); dd->height = ui_px(26);
@@ -418,7 +418,7 @@ int main(void) {
         int x1 = 0, y1 = 0;
         assert(fastc_find_widget_center(&a, "tip_b1", &x1, &y1));
         /* Hover b1 for 0.1s -> not visible yet, but requests redraw while dwelling. */
-        in = (FrameInput){.screen_w=320, .screen_h=240, .dt=0.10f, .mouse_x=(F32)x1, .mouse_y=(F32)y1};
+        in = (FrameInput){.screen_w=320, .screen_h=240, .dt=0.10f, .mouse_x=(f32)x1, .mouse_y=(f32)y1};
         fastc_begin(&a, &in, NULL);
         row = ui_row(&a, "tip_row"); ui_begin(&a, row);
         b1 = ui_button(&a, "tip_b1", "One"); b1->width = ui_px(60); b1->height = ui_px(24); b1->tooltip = "First action";
@@ -441,7 +441,7 @@ int main(void) {
 
         /* Move to disabled b2 while warm -> shows immediately without waiting. */
         in.dt = 0.016f;
-        in.mouse_x = (F32)(x1 + 66);
+        in.mouse_x = (f32)(x1 + 66);
         fastc_begin(&a, &in, NULL);
         row = ui_row(&a, "tip_row"); ui_begin(&a, row);
         b1 = ui_button(&a, "tip_b1", "One"); b1->width = ui_px(60); b1->height = ui_px(24); b1->tooltip = "First action";
@@ -466,7 +466,7 @@ int main(void) {
     }
 
     fastc_begin(&a,&in,NULL); fastc_end(&a);
-    for(U32 i=0;i<ds.cmd_count;i++) assert(ds.cmds[i].type!=DRAW_CMD_SDF);
+    for(u32 i=0;i<ds.cmd_count;i++) assert(ds.cmds[i].type!=DRAW_CMD_SDF);
     fastc_shutdown(&a); assert(!a.ui);
     /* Full 1023 widget capacity with live DrawStream (no 256 KiB microui cap). */
     fastc_init(&a,&ds,NULL); fastc_begin(&a,&in,NULL);

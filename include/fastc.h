@@ -4,8 +4,8 @@
 #include "fastc_text.h"
 
 /* Persistent desired settings; runtime state is never part of AppState. */
-typedef struct { const char *title; Vec2 size; B32 event_driven; } AppWindowSettings;
-typedef struct { F32 size; } AppTextSettings;
+typedef struct { const char *title; Vec2 size; b32 event_driven; } AppWindowSettings;
+typedef struct { f32 size; } AppTextSettings;
 typedef struct UIStorage UIStorage;
 typedef struct App {
     AppWindowSettings window;
@@ -16,10 +16,10 @@ typedef struct App {
 } App;
 
 typedef enum { UI_SIZE_PX, UI_SIZE_FILL, UI_SIZE_PERCENT, UI_SIZE_TEXT, UI_SIZE_CHILDREN } UISizeKind;
-typedef struct { UISizeKind kind; F32 value; } UISize;
-typedef struct { B32 hovered, pressed, held, clicked, changed; } UISignal;
+typedef struct { UISizeKind kind; f32 value; } UISize;
+typedef struct { b32 hovered, pressed, held, clicked, changed; } UISignal;
 /* Monotonic per-appearance handle inherited across matched two-tree frames. */
-typedef struct { U64 id; } UIHandle;
+typedef struct { u64 id; } UIHandle;
 enum {
     UI_DRAW_BACKGROUND = 1,
     UI_INTERACTIVE     = 2,
@@ -47,14 +47,14 @@ enum {
  * Content-sized parents treat fill/percent children as intrinsic-sized. */
 typedef struct UIWidget {
     UISize width, height;
-    F32 padding, gap;
+    f32 padding, gap;
     mu_Color color, background;
     mu_Color border; /* optional 1px enclosing border when border.a > 0 */
-    F32 radius;      /* optional corner radius in px (0 = sharp or style default) */
+    f32 radius;      /* optional corner radius in px (0 = sharp or style default) */
     const char *text;
     const char *tooltip; /* optional hover tooltip (supports '\n' for secondary lines) */
-    U32 flags;
-    S32 icon;            /* optional UIIcon drawn centered (icon-only) or leading */
+    u32 flags;
+    i32 icon;            /* optional UIIcon drawn centered (icon-only) or leading */
     /* Called after layout for visible widgets, before children. Only submit
      * app_rect / app_text draws (screen coordinates, clipped to the widget).
      * Data must outlive draw() through fastc_end; never pass a draw-local address. */
@@ -72,35 +72,35 @@ typedef struct UIWidget {
  * or after 2048 submissions. If the command buffer fills, remaining overlays
  * are omitted. */
 typedef mu_SDFRect AppRect;
-AppRect *app_rect(App *, F32 x, F32 y, F32 w, F32 h, mu_Color color);
+AppRect *app_rect(App *, f32 x, f32 y, f32 w, f32 h, mu_Color color);
 /* Clipped text overlay in submission order with app_rect. Pass zero-area clip
  * to inherit the active screen/custom_draw clip. */
-void app_text(App *, F32 x, F32 y, mu_Rect clip, mu_Color color, U32 flags, const char *format, ...);
+void app_text(App *, f32 x, f32 y, mu_Rect clip, mu_Color color, u32 flags, const char *format, ...);
 
-UISize ui_px(F32 value);
+UISize ui_px(f32 value);
 UISize ui_fill(void);
-UISize ui_percent(F32 fraction);
+UISize ui_percent(f32 fraction);
 UISize ui_text_size(void);
 UISize ui_children_size(void);
 UIWidget *ui_column(App *, const char *key);
 UIWidget *ui_row(App *, const char *key);
 UIWidget *ui_button(App *, const char *key, const char *format, ...);
 UIWidget *ui_label(App *, const char *key, const char *format, ...);
-UIWidget *ui_checkbox(App *, const char *key, B32 *value, const char *label);
-UIWidget *ui_slider(App *, const char *key, F32 *value, F32 minimum, F32 maximum);
-UIWidget *ui_textbox(App *, const char *key, char *buffer, S32 capacity);
+UIWidget *ui_checkbox(App *, const char *key, b32 *value, const char *label);
+UIWidget *ui_slider(App *, const char *key, f32 *value, f32 minimum, f32 maximum);
+UIWidget *ui_textbox(App *, const char *key, char *buffer, i32 capacity);
 /* Live-preview dropdown: *value is committed [0..count-1]. While open, hovering
  * or arrow-keying an option sets *preview immediately without mutating *value;
  * click/Enter commits *value (with undo), Escape/click-outside cancels. */
-UIWidget *ui_dropdown(App *, const char *key, S32 *value, S32 *preview,
-                      const char *const *options, S32 count);
+UIWidget *ui_dropdown(App *, const char *key, i32 *value, i32 *preview,
+                      const char *const *options, i32 count);
 /* Optional one-shot divider drawn before option `before_index` in the next ui_dropdown. */
-void ui_dropdown_section(App *, S32 before_index, const char *title);
+void ui_dropdown_section(App *, i32 before_index, const char *title);
 void ui_tooltip(App *, UIWidget *, const char *format, ...);
 void ui_set_tooltip(App *, const char *format, ...);
 /* Focus a current-frame textbox for subsequent input; NULL clears focus. */
 void ui_focus(App *, UIWidget *);
-UIWidget *ui_progress(App *, const char *key, F32 fraction);
+UIWidget *ui_progress(App *, const char *key, f32 fraction);
 void ui_begin(App *, UIWidget *);
 void ui_end(App *);
 void ui_push_size(App *, UISize width, UISize height);
@@ -109,12 +109,12 @@ void ui_pop_size(App *);
  * New appearances and resize frames do not interact. Click fires on press
  * (clicked aliases pressed). Local keys should be unique per kind within a parent. */
 UISignal ui_signal(App *, UIWidget *);
-B32 ui_clicked(App *, UIWidget *);
+b32 ui_clicked(App *, UIWidget *);
 UIHandle ui_handle(App *, UIWidget *);
-B32 ui_handle_alive(App *, UIHandle);
+b32 ui_handle_alive(App *, UIHandle);
 /* Non-zero if the pointer is over a UI_FLOATING container/popup or a dropdown
  * popup menu is open (suppresses hover/scroll/click-through on background canvases). */
-B32 ui_pointer_in_floating(App *);
+b32 ui_pointer_in_floating(App *);
 /* Push state ranges BEFORE mutation, commit after the entire action. Only
  * ranges within the bound state are tracked. Editors automatically group
  * checkbox presses, slider drags and textbox typing. Ctrl+Z undoes; Ctrl+Y

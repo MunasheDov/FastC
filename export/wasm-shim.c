@@ -24,9 +24,9 @@ static struct FILE g_stderr_obj, g_stdout_obj;
 FILE *stderr = &g_stderr_obj;
 FILE *stdout = &g_stdout_obj;
 
-static int shim_vsnprintf(char *buf, size_t cap, const char *fmt, va_list ap) {
+static int shim_vsnprintf(char *buf, usize cap, const char *fmt, va_list ap) {
     (void)ap;
-    size_t n = 0;
+    usize n = 0;
     if (!fmt) { if (cap) buf[0] = '\0'; return 0; }
     for (const char *p = fmt; *p && n + 1 < cap; p++) {
         if (*p == '%' && p[1]) {
@@ -45,13 +45,13 @@ static int shim_vsnprintf(char *buf, size_t cap, const char *fmt, va_list ap) {
     if (cap) buf[n] = '\0';
     return (int)n;
 }
-int snprintf(char *buf, size_t cap, const char *fmt, ...) {
+int snprintf(char *buf, usize cap, const char *fmt, ...) {
     va_list ap; va_start(ap, fmt);
     int r = shim_vsnprintf(buf, cap, fmt, ap);
     va_end(ap);
     return r;
 }
-int vsnprintf(char *buf, size_t cap, const char *fmt, va_list ap) {
+int vsnprintf(char *buf, usize cap, const char *fmt, va_list ap) {
     return shim_vsnprintf(buf, cap, fmt, ap);
 }
 int printf(const char *fmt, ...) { (void)fmt; return 0; }
@@ -62,16 +62,16 @@ int sprintf(char *buf, const char *fmt, ...) {
     (void)ap;
     return r;
 }
-size_t fread(void *p, size_t sz, size_t n, FILE *f) { (void)p; (void)sz; (void)n; (void)f; return 0; }
-size_t fwrite(const void *p, size_t sz, size_t n, FILE *f) { (void)p; (void)sz; (void)n; (void)f; return n; }
+usize fread(void *p, usize sz, usize n, FILE *f) { (void)p; (void)sz; (void)n; (void)f; return 0; }
+usize fwrite(const void *p, usize sz, usize n, FILE *f) { (void)p; (void)sz; (void)n; (void)f; return n; }
 int fputs(const char *s, FILE *f) { (void)s; (void)f; return 0; }
 int fputc(int c, FILE *f) { (void)c; (void)f; return c; }
 char *fgets(char *s, int n, FILE *f) { (void)n; (void)f; if (s) s[0] = '\0'; return NULL; }
 int fclose(FILE *f) { (void)f; return 0; }
 FILE *fopen(const char *path, const char *mode) { (void)path; (void)mode; return NULL; }
 int fflush(FILE *f) { (void)f; return 0; }
-int fseek(FILE *f, long off, int whence) { (void)f; (void)off; (void)whence; return 0; }
-long ftell(FILE *f) { (void)f; return 0; }
+int fseek(FILE *f, i64 off, int whence) { (void)f; (void)off; (void)whence; return 0; }
+i64 ftell(FILE *f) { (void)f; return 0; }
 void perror(const char *s) { (void)s; }
 
 /* time/poll/signal stubs */
@@ -80,12 +80,12 @@ int clock_gettime(int clk, struct timespec *ts) {
     extern double wasm_js_now_ms(void) __attribute__((weak));
     double ms = wasm_js_now_ms ? wasm_js_now_ms() : 0.0;
     if (ts) {
-        ts->tv_sec = (int64_t)(ms / 1000.0);
-        ts->tv_nsec = (int64_t)((ms - (double)ts->tv_sec * 1000.0) * 1e6);
+        ts->tv_sec = (i64)(ms / 1000.0);
+        ts->tv_nsec = (i64)((ms - (double)ts->tv_sec * 1000.0) * 1e6);
     }
     return 0;
 }
-int poll(struct pollfd *fds, unsigned long nfds, int timeout) {
+int poll(struct pollfd *fds, u64 nfds, int timeout) {
     (void)fds; (void)nfds; (void)timeout;
     return 0;
 }
@@ -98,8 +98,8 @@ int sigemptyset(sigset_t *s) { (void)s; return 0; }
 int sigaction(int sig, const void *act, void *old) { (void)sig; (void)act; (void)old; return 0; }
 
 /* unistd / fcntl stubs */
-ssize_t read(int fd, void *buf, size_t n) { (void)fd; (void)buf; (void)n; return 0; }
-ssize_t write(int fd, const void *buf, size_t n) { (void)fd; (void)buf; return (ssize_t)n; }
+isize read(int fd, void *buf, usize n) { (void)fd; (void)buf; (void)n; return 0; }
+isize write(int fd, const void *buf, usize n) { (void)fd; (void)buf; return (isize)n; }
 int close(int fd) { (void)fd; return 0; }
 int getpid(void) { return 1; }
 int usleep(unsigned int usec) { (void)usec; return 0; }
@@ -119,17 +119,17 @@ int pthread_detach(pthread_t t) { (void)t; return 0; }
 /* stat/mkdir/mman stubs */
 int stat(const char *path, struct stat *st) { (void)path; if (st) { st->st_mode = 0100644; st->st_size = 0; } return -1; }
 int mkdir(const char *path, int mode) { (void)path; (void)mode; return 0; }
-void *mmap(void *addr, size_t len, int prot, int flags, int fd, long off) {
+void *mmap(void *addr, usize len, int prot, int flags, int fd, i64 off) {
     (void)addr; (void)len; (void)prot; (void)flags; (void)fd; (void)off;
     return (void *)-1;
 }
-int munmap(void *addr, size_t len) { (void)addr; (void)len; return 0; }
+int munmap(void *addr, usize len) { (void)addr; (void)len; return 0; }
 
 /* stdlib helpers */
-long strtol(const char *s, char **end, int base) {
+i64 strtol(const char *s, char **end, int base) {
     (void)base;
     if (!s) return 0;
-    long v = 0; int neg = 0;
+    i64 v = 0; int neg = 0;
     while (*s == ' ' || *s == '\t') s++;
     if (*s == '-') { neg = 1; s++; } else if (*s == '+') s++;
     if (!*s || *s < '0' || *s > '9') { if (end) *end = (char *)s; return 0; }
@@ -154,14 +154,14 @@ double strtod(const char *s, char **end) {
 }
 int atoi(const char *s) { return (int)strtol(s, NULL, 10); }
 int abs(int x) { return x < 0 ? -x : x; }
-void qsort(void *base, size_t nmemb, size_t size, int (*cmp)(const void *, const void *)) {
+void qsort(void *base, usize nmemb, usize size, int (*cmp)(const void *, const void *)) {
     unsigned char *b = (unsigned char *)base;
     /* insertion sort: microui uses qsort only for tiny container lists */
-    for (size_t i = 1; i < nmemb; i++) {
+    for (usize i = 1; i < nmemb; i++) {
         unsigned char tmp[32];
         if (size > sizeof(tmp)) continue;
         memcpy(tmp, b + i * size, size);
-        size_t j = i;
+        usize j = i;
         while (j > 0 && cmp(b + (j - 1) * size, tmp) > 0) {
             memcpy(b + j * size, b + (j - 1) * size, size);
             j--;

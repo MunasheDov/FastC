@@ -1,7 +1,7 @@
 typedef struct {
-    uint64 scanned_rev;
-    int32 count;
-    int32 total_found;
-    int32 scan_generation;
-    int32 pad;
+    u64 scanned_rev;
+    i32 count;
+    i32 total_found;
+    i32 scan_generation;
+    i32 pad;
 } AppState;

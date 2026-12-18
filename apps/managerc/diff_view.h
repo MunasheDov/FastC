@@ -10,7 +10,7 @@ enum {
 };
 
 typedef struct {
-    unsigned long long revision;
+    u64 revision;
     const ProjectView *view;
     int line_count;
     int capped;
@@ -20,15 +20,15 @@ typedef struct {
     int hunk_lines[DIFF_MAX_HUNKS];
     int line_off[DIFF_MAX_LINES + 1];
     int line_cols[DIFF_MAX_LINES];
-    U8 line_ascii[DIFF_MAX_LINES];
-    U8 line_kind[DIFF_MAX_LINES]; /* 0=context, 1=add, 2=del, 3=hunk, 4=header */
+    u8 line_ascii[DIFF_MAX_LINES];
+    u8 line_kind[DIFF_MAX_LINES]; /* 0=context, 1=add, 2=del, 3=hunk, 4=header */
 } DiffLineIndex;
 
 typedef struct {
     const ProjectView *view;
     int first_row;
     int row_count;
-    F32 cell;
+    f32 cell;
 } DiffDrawContext;
 
 static DiffLineIndex g_diff_idx;
@@ -75,7 +75,7 @@ static void diff_rebuild_index(const ProjectView *view) {
     prof_begin("diff_index");
     g_diff_idx.view = view;
     g_diff_idx.revision = view->diff_revision;
-    g_diff_idx.line_count = fastc_index_lines(view->diff_text, (S32)view->diff_length,
+    g_diff_idx.line_count = fastc_index_lines(view->diff_text, (i32)view->diff_length,
                                               g_diff_idx.line_off, g_diff_idx.line_cols,
                                               g_diff_idx.line_ascii, DIFF_MAX_LINES,
                                               &g_diff_idx.capped);
@@ -88,7 +88,7 @@ static void diff_rebuild_index(const ProjectView *view) {
         int end = g_diff_idx.line_off[index + 1];
         int len = end - start;
         const char *line = view->diff_text + start;
-        U8 kind = 0;
+        u8 kind = 0;
         if (len >= 2 && line[0] == '@' && line[1] == '@') {
             kind = 3;
             if (g_diff_idx.hunk_count < DIFF_MAX_HUNKS) {
@@ -119,14 +119,14 @@ static void diff_custom_draw(App *app, mu_Rect bounds, void *data) {
     if (!ctx || !ctx->view || bounds.w <= 0 || bounds.h <= 0) { prof_end(); return; }
 
     const ProjectView *view = ctx->view;
-    app_rect(app, (F32)bounds.x, (F32)bounds.y, (F32)bounds.w, (F32)bounds.h, SUNKEN_BG);
+    app_rect(app, (f32)bounds.x, (f32)bounds.y, (f32)bounds.w, (f32)bounds.h, SUNKEN_BG);
 
     if (ctx->row_count <= 0) {
         const char *message = "No uncommitted changes";
         if (!view->git_available && !view->git_scanning) message = "Not a Git repository";
         else if (view->diff_scanning) message = "Loading diff\xe2\x80\xa6";
         else if (*view->diff_target) message = "No uncommitted changes in selected file (switch to All changes)";
-        app_text(app, (F32)(bounds.x + 14), (F32)(bounds.y + 14), bounds, MUTED_FG, 0, "%s", message);
+        app_text(app, (f32)(bounds.x + 14), (f32)(bounds.y + 14), bounds, MUTED_FG, 0, "%s", message);
         prof_end();
         return;
     }
@@ -150,32 +150,32 @@ static void diff_custom_draw(App *app, mu_Rect bounds, void *data) {
     mu_Rect no_clip = mu_rect(0, 0, 0, 0);
 
     if (gutter_w > 0) {
-        app_rect(app, (F32)bounds.x, (F32)bounds.y, (F32)gutter_w, (F32)bounds.h, (mu_Color){19, 23, 30, 255});
-        app_rect(app, (F32)(bounds.x + gutter_w - 1), (F32)bounds.y, 1.0f, (F32)bounds.h, (mu_Color){38, 45, 56, 255});
+        app_rect(app, (f32)bounds.x, (f32)bounds.y, (f32)gutter_w, (f32)bounds.h, (mu_Color){19, 23, 30, 255});
+        app_rect(app, (f32)(bounds.x + gutter_w - 1), (f32)bounds.y, 1.0f, (f32)bounds.h, (mu_Color){38, 45, 56, 255});
     }
 
     /* Pass 1: tinted row backgrounds and left accent stripes. */
     for (int row = first; row < last; ++row) {
-        U8 kind = g_diff_idx.line_kind[row];
+        u8 kind = g_diff_idx.line_kind[row];
         if (kind == 0) continue;
-        F32 ry = (F32)(bounds.y + (row - first) * DIFF_ROW_PITCH);
+        f32 ry = (f32)(bounds.y + (row - first) * DIFF_ROW_PITCH);
         mu_Color bg = kind == 1 ? g_diff_bg_add
                     : kind == 2 ? g_diff_bg_del
                     : kind == 3 ? g_diff_bg_hunk
                     : g_diff_bg_hdr;
-        app_rect(app, (F32)(bounds.x + gutter_w), ry, (F32)Max(0, bounds.w - gutter_w), (F32)DIFF_ROW_PITCH, bg);
+        app_rect(app, (f32)(bounds.x + gutter_w), ry, (f32)Max(0, bounds.w - gutter_w), (f32)DIFF_ROW_PITCH, bg);
         if (kind == 1 || kind == 2 || kind == 3) {
             mu_Color bar = kind == 1 ? g_diff_bar_add : (kind == 2 ? g_diff_bar_del : g_diff_bar_hunk);
-            app_rect(app, (F32)(bounds.x + gutter_w), ry, 3.0f, (F32)DIFF_ROW_PITCH, bar);
+            app_rect(app, (f32)(bounds.x + gutter_w), ry, 3.0f, (f32)DIFF_ROW_PITCH, bar);
         }
     }
 
     /* Pass 2: line indices and monospace diff lines under one shared clip. */
     int max_chars = Clamp(8, (int)((bounds.w - gutter_w - text_pad_left - 8) / Max(4.0f, ctx->cell)) + 2, 240);
     for (int row = first; row < last; ++row) {
-        F32 ry = (F32)(bounds.y + (row - first) * DIFF_ROW_PITCH + text_y_off);
+        f32 ry = (f32)(bounds.y + (row - first) * DIFF_ROW_PITCH + text_y_off);
         if (gutter_w > 0) {
-            app_text(app, (F32)(bounds.x + gutter_pad_left), ry, no_clip, DIM_FG, UI_MONO, "%*d", digits, row + 1);
+            app_text(app, (f32)(bounds.x + gutter_pad_left), ry, no_clip, DIM_FG, UI_MONO, "%*d", digits, row + 1);
         }
 
         int start = g_diff_idx.line_off[row];
@@ -200,13 +200,13 @@ static void diff_custom_draw(App *app, mu_Rect bounds, void *data) {
         }
         expanded[out_len] = '\0';
 
-        U8 kind = g_diff_idx.line_kind[row];
+        u8 kind = g_diff_idx.line_kind[row];
         mu_Color fg = kind == 1 ? g_diff_fg_add
                     : kind == 2 ? g_diff_fg_del
                     : kind == 3 ? g_diff_fg_hunk
                     : kind == 4 ? LIGHT_FG
                     : (mu_Color){194, 204, 218, 255};
-        app_text(app, (F32)(bounds.x + gutter_w + text_pad_left), ry, no_clip, fg, UI_MONO, "%s", expanded);
+        app_text(app, (f32)(bounds.x + gutter_w + text_pad_left), ry, no_clip, fg, UI_MONO, "%s", expanded);
     }
     prof_end();
 }
@@ -395,9 +395,9 @@ static PaneHeaderAction diff_view_pane(App *app, AppState *state, const ProjectA
             char ckey[64];
             StrBuf cb = sb_from_buf(ckey, sizeof(ckey));
             sb_char(&cb, 'p');
-            sb_u64(&cb, (U64)(U32)pane_index);
+            sb_u64(&cb, (u64)(u32)pane_index);
             sb_cstr(&cb, "_df_");
-            sb_u64(&cb, (U64)(U32)node_index);
+            sb_u64(&cb, (u64)(u32)node_index);
 
             UIWidget *chip = ui_button(app, ckey, "%s", name);
             chip->width = ui_text_size();

@@ -13,8 +13,8 @@ extern void draw(App *, AppState *);
 
 static App guest;
 
-U32 app_api_version(void) { return PLATFORM_PLUGIN_API_VERSION; }
-U64 app_state_size(void) { return (U64)sizeof(AppState); }
+u32 app_api_version(void) { return PLATFORM_PLUGIN_API_VERSION; }
+u64 app_state_size(void) { return (u64)sizeof(AppState); }
 
 void app_init(void *state, DrawStream *ds, const HostAPI *host) {
     draw_stream_reset(ds);

@@ -19,61 +19,61 @@ typedef struct {
        max board (20x32=640); only w*h cells are live. Default 10x22 with
        2 hidden spawn rows (cfg_board_hidden). */
     /* Marshal inline members are limited to 256 bytes each. */
-    uint8 board[256];
-    uint8 board_mid[256];
-    uint8 board_end[128];
+    u8 board[256];
+    u8 board_mid[256];
+    u8 board_end[128];
 
     /* Active falling piece */
-    int32  cur_type;        /* 0..6: I, O, T, S, Z, J, L */
-    int32  cur_rot;         /* 0..3 */
-    int32  cur_x;           /* column of 4x4 bounding box */
-    int32  cur_y;           /* row of 4x4 bounding box */
+    i32  cur_type;        /* 0..6: I, O, T, S, Z, J, L */
+    i32  cur_rot;         /* 0..3 */
+    i32  cur_x;           /* column of 4x4 bounding box */
+    i32  cur_y;           /* row of 4x4 bounding box */
 
     /* Hold piece */
-    int32  hold_type;       /* -1 if empty, else 0..6 */
-    int32  hold_used;       /* 1 if already swapped this turn */
+    i32  hold_type;       /* -1 if empty, else 0..6 */
+    i32  hold_used;       /* 1 if already swapped this turn */
 
     /* 7-bag queue. Capacity 32; live length in queue_len (refills keep a
        full bag buffered, so NEXT preview count is dynamic too). */
-    int32  queue[32];
-    int32  queue_len;
-    uint32 rng_state;
+    i32  queue[32];
+    i32  queue_len;
+    u32 rng_state;
 
     /* Game progression & stats */
-    int32  score;
-    int32  high_score;
-    int32  lines;
-    int32  level;
-    int32  combo;
-    int32  b2b_tetris;
-    int32  pieces_placed;
+    i32  score;
+    i32  high_score;
+    i32  lines;
+    i32  level;
+    i32  combo;
+    i32  b2b_tetris;
+    i32  pieces_placed;
 
     /* Timers (seconds) */
     float  fall_timer;
     float  lock_timer;
-    int32  lock_resets;
-    int32  is_grounded;
+    i32  lock_resets;
+    i32  is_grounded;
 
     /* DAS / ARR horizontal repeat & soft drop */
-    int32  das_dir;         /* -1 left, 0 none, +1 right */
+    i32  das_dir;         /* -1 left, 0 none, +1 right */
     float  das_timer;
     float  arr_timer;
     float  soft_timer;
 
     /* Line-clear flash animation */
     float  clear_timer;
-    uint32 clear_row_mask;  /* bit y set if row y is clearing */
-    int32  clear_count;
+    u32 clear_row_mask;  /* bit y set if row y is clearing */
+    i32  clear_count;
 
     /* Floating banner (e.g. "TETRIS!", "DOUBLE!") */
-    int32  banner_kind;     /* 0=none, 1=single, 2=double, 3=triple, 4=tetris, 5=b2b tetris */
-    int32  banner_combo;
+    i32  banner_kind;     /* 0=none, 1=single, 2=double, 3=triple, 4=tetris, 5=b2b tetris */
+    i32  banner_combo;
     float  banner_timer;
 
     /* Game status */
-    int32  paused;
-    int32  game_over;
-    int32  initialized;
+    i32  paused;
+    i32  game_over;
+    i32  initialized;
     float  font_px;
 
     /* Gameplay tunables (initialized in reset_game; migrated live).
@@ -82,18 +82,18 @@ typedef struct {
     float  cfg_arr_rate;         /* ARR repeat interval seconds (default 0.040) */
     float  cfg_soft_drop_rate;   /* soft-drop interval seconds (default 0.040) */
     float  cfg_lock_delay;       /* grounded lock delay seconds (default 0.500) */
-    int32  cfg_max_lock_resets;  /* move/rotate lock-reset budget (default 15) */
+    i32  cfg_max_lock_resets;  /* move/rotate lock-reset budget (default 15) */
     float  cfg_clear_flash_dur;  /* line-clear flash seconds (default 0.180) */
 
     /* Live board geometry (change via eval; next step resizes the board).
        Constraints: 4<=cfg_board_w<=20, 6<=cfg_board_h<=32,
        0<=cfg_board_hidden<cfg_board_h, cfg_board_vis_h=cfg_board_h-hidden.
        Append-only: never reorder/insert above existing fields. */
-    int32  cfg_board_w;          /* columns (default 10, max 20) */
-    int32  cfg_board_h;          /* total rows incl. hidden (default 22, max 32) */
-    int32  cfg_board_hidden;     /* hidden spawn rows (default 2) */
-    int32  cfg_board_vis_h;      /* visible rows = h - hidden (maintained host-side) */
-    int32  cfg_next_preview;     /* NEXT panel entries (default 4, max 8) */
+    i32  cfg_board_w;          /* columns (default 10, max 20) */
+    i32  cfg_board_h;          /* total rows incl. hidden (default 22, max 32) */
+    i32  cfg_board_hidden;     /* hidden spawn rows (default 2) */
+    i32  cfg_board_vis_h;      /* visible rows = h - hidden (maintained host-side) */
+    i32  cfg_next_preview;     /* NEXT panel entries (default 4, max 8) */
 
     /* SFX state (appended; defaults in reset_game/app_reloaded).
        Volumes are 0..1 multipliers on audio_tone blips (0 = muted). */
@@ -104,9 +104,9 @@ typedef struct {
     float  cfg_vol_clear;        /* line-clear jingle base (default 0.40) */
     float  cfg_vol_gameover;     /* game-over descend (default 0.40) */
     float  cfg_vol_hold;         /* hold swap tick (default 0.20) */
-    int32  sfx_frames;           /* frames since last move tick (rate limit) */
+    i32  sfx_frames;           /* frames since last move tick (rate limit) */
     /* Last applied geometry distinguishes live edits from the board layout. */
-    int32  applied_board_w;
-    int32  applied_board_h;
-    int32  applied_board_hidden;
+    i32  applied_board_w;
+    i32  applied_board_h;
+    i32  applied_board_hidden;
 } AppState;

@@ -1,11 +1,12 @@
 #ifndef FASTC_LANES_H
 #define FASTC_LANES_H
+#include "base.h"
 
 #include <stddef.h>
 
 typedef struct {
-    size_t first;
-    size_t one_past_last;
+    usize first;
+    usize one_past_last;
 } LaneRange;
 
 typedef struct LanePool LanePool;
@@ -21,7 +22,7 @@ void lane_pool_run(LanePool *pool, LaneTaskFn task, void *user_data);
 
 int lane_index(void);
 int lane_count(void);
-LaneRange lane_range(size_t total_count);
+LaneRange lane_range(usize total_count);
 void lane_sync(void);
 
 #endif

@@ -115,7 +115,7 @@ int config_ini_user_path(char out_path[PATH_MAX], int create_dir) {
     return 1;
 }
 
-static char *read_file_text(const char *path, size_t *out_len) {
+static char *read_file_text(const char *path, usize *out_len) {
     if (out_len) *out_len = 0;
     int fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
     if (fd < 0) return NULL;
@@ -125,18 +125,18 @@ static char *read_file_text(const char *path, size_t *out_len) {
         close(fd);
         return NULL;
     }
-    size_t cap = (size_t)st.st_size;
+    usize cap = (usize)st.st_size;
     char *buf = (char *)malloc(cap + 1);
     if (!buf) {
         close(fd);
         return NULL;
     }
-    size_t used = 0;
+    usize used = 0;
     while (used < cap) {
-        ssize_t n = read(fd, buf + used, cap - used);
+        isize n = read(fd, buf + used, cap - used);
         if (n < 0 && errno == EINTR) continue;
         if (n <= 0) break;
-        used += (size_t)n;
+        used += (usize)n;
     }
     close(fd);
     buf[used] = '\0';
@@ -144,20 +144,20 @@ static char *read_file_text(const char *path, size_t *out_len) {
     return buf;
 }
 
-static int write_file_atomic(const char *path, const char *data, size_t len) {
+static int write_file_atomic(const char *path, const char *data, usize len) {
     if (!ensure_parent_dirs(path)) return 0;
     char temp[PATH_MAX + 16];
     int n = snprintf(temp, sizeof(temp), "%s.tmp.XXXXXX", path);
-    if (n < 0 || (size_t)n >= sizeof(temp)) return 0;
+    if (n < 0 || (usize)n >= sizeof(temp)) return 0;
     int fd = mkstemp(temp);
     if (fd < 0) return 0;
-    size_t off = 0;
+    usize off = 0;
     int ok = 1;
     while (off < len) {
-        ssize_t written = write(fd, data + off, len - off);
+        isize written = write(fd, data + off, len - off);
         if (written < 0 && errno == EINTR) continue;
         if (written <= 0) { ok = 0; break; }
-        off += (size_t)written;
+        off += (usize)written;
     }
     if (close(fd) != 0) ok = 0;
     if (!ok || rename(temp, path) != 0) {
@@ -167,7 +167,7 @@ static int write_file_atomic(const char *path, const char *data, size_t len) {
     return 1;
 }
 
-static void record_diag(char *diag, size_t diag_cap, const char *path, int lineno, const char *msg) {
+static void record_diag(char *diag, usize diag_cap, const char *path, int lineno, const char *msg) {
     if (!diag || diag_cap == 0 || diag[0] != '\0') return;
     const char *base = strrchr(path, '/');
     snprintf(diag, diag_cap, "%s:%d: %s", base ? base + 1 : path, lineno, msg);
@@ -204,8 +204,8 @@ static int parse_float_val(const char *val, float *out) {
 static void hue_upsert(ProjectHueRule *rules, int *count, const char *raw_key, float hue_deg, float chroma) {
     if (!rules || !count || !raw_key || !raw_key[0]) return;
     char key[24];
-    size_t klen = 0;
-    for (size_t i = 0; raw_key[i] && klen + 1 < sizeof(key); ++i) {
+    usize klen = 0;
+    for (usize i = 0; raw_key[i] && klen + 1 < sizeof(key); ++i) {
         unsigned char ch = (unsigned char)raw_key[i];
         if (ch >= 'A' && ch <= 'Z') ch = (unsigned char)(ch - 'A' + 'a');
         key[klen++] = (char)ch;
@@ -234,10 +234,10 @@ static void hue_upsert(ProjectHueRule *rules, int *count, const char *raw_key, f
 
 /* Strip trailing inline comment starting at whitespace + '#' + (whitespace|EOL),
    matching Prospero's rule so values like '#ff99ff' stay intact. */
-static size_t value_span_end(const char *line, size_t start, size_t line_len) {
+static usize value_span_end(const char *line, usize start, usize line_len) {
     int in_quotes = 0;
-    size_t end = line_len;
-    for (size_t i = start; i < line_len; ++i) {
+    usize end = line_len;
+    for (usize i = start; i < line_len; ++i) {
         char c = line[i];
         if (c == '"' && (i == start || line[i - 1] != '\\')) {
             in_quotes = !in_quotes;
@@ -256,7 +256,7 @@ static void apply_ini_kv(const char *path, int lineno,
                          const char *section, const char *key, const char *val,
                          ProjectOptions *options,
                          ProjectHueRule *hue_rules, int *hue_count,
-                         char *diag, size_t diag_cap) {
+                         char *diag, usize diag_cap) {
     if (!strcmp(section, "git_diff")) {
         if (!strcmp(key, "style")) {
             if (!strcasecmp(val, "intensity")) options->git_diff_style = GIT_DIFF_STYLE_INTENSITY;
@@ -351,44 +351,44 @@ static void apply_ini_kv(const char *path, int lineno,
 static int load_single_ini(const char *path,
                            ProjectOptions *options,
                            ProjectHueRule *hue_rules, int *hue_count,
-                           char *diag, size_t diag_cap) {
-    size_t len = 0;
+                           char *diag, usize diag_cap) {
+    usize len = 0;
     char *text = read_file_text(path, &len);
     if (!text) return 0;
 
     char section[64] = "";
-    size_t pos = (len >= 3 && (unsigned char)text[0] == 0xEF &&
+    usize pos = (len >= 3 && (unsigned char)text[0] == 0xEF &&
                   (unsigned char)text[1] == 0xBB && (unsigned char)text[2] == 0xBF) ? 3 : 0;
     int lineno = 0;
 
     while (pos < len) {
         lineno++;
-        size_t line_start = pos;
+        usize line_start = pos;
         while (pos < len && text[pos] != '\n') pos++;
-        size_t line_end = pos;
+        usize line_end = pos;
         if (pos < len && text[pos] == '\n') pos++;
         if (line_end > line_start && text[line_end - 1] == '\r') line_end--;
 
         const char *line = text + line_start;
-        size_t l = line_end - line_start;
-        size_t p = 0;
+        usize l = line_end - line_start;
+        usize p = 0;
         while (p < l && (line[p] == ' ' || line[p] == '\t')) p++;
         if (p == l || line[p] == '#' || line[p] == ';') continue;
 
         if (line[p] == '[') {
-            size_t close = p + 1;
+            usize close = p + 1;
             while (close < l && line[close] != ']') close++;
             if (close == l || close == p + 1) {
                 record_diag(diag, diag_cap, path, lineno, "malformed section header");
                 section[0] = '\0';
                 continue;
             }
-            size_t sb = p + 1, se = close;
+            usize sb = p + 1, se = close;
             while (sb < se && (line[sb] == ' ' || line[sb] == '\t')) sb++;
             while (se > sb && (line[se - 1] == ' ' || line[se - 1] == '\t')) se--;
-            size_t slen = se - sb;
+            usize slen = se - sb;
             if (slen >= sizeof(section)) slen = sizeof(section) - 1;
-            for (size_t i = 0; i < slen; ++i) {
+            for (usize i = 0; i < slen; ++i) {
                 unsigned char c = (unsigned char)line[sb + i];
                 section[i] = (char)((c >= 'A' && c <= 'Z') ? (c - 'A' + 'a') : c);
             }
@@ -396,17 +396,17 @@ static int load_single_ini(const char *path,
             continue;
         }
 
-        size_t eq = p;
+        usize eq = p;
         while (eq < l && line[eq] != '=') eq++;
         if (eq == l) {
             record_diag(diag, diag_cap, path, lineno, "expected key = value");
             continue;
         }
-        size_t kb = p, ke = eq;
+        usize kb = p, ke = eq;
         while (ke > kb && (line[ke - 1] == ' ' || line[ke - 1] == '\t')) ke--;
-        size_t vb = eq + 1;
+        usize vb = eq + 1;
         while (vb < l && (line[vb] == ' ' || line[vb] == '\t')) vb++;
-        size_t ve = value_span_end(line, vb, l);
+        usize ve = value_span_end(line, vb, l);
 
         if (ve >= vb + 2 && line[vb] == '"' && line[ve - 1] == '"') {
             vb++;
@@ -417,15 +417,15 @@ static int load_single_ini(const char *path,
             continue;
         }
         char key[64], val[256];
-        size_t klen = ke - kb;
+        usize klen = ke - kb;
         if (klen >= sizeof(key)) klen = sizeof(key) - 1;
-        for (size_t i = 0; i < klen; ++i) {
+        for (usize i = 0; i < klen; ++i) {
             unsigned char c = (unsigned char)line[kb + i];
             key[i] = (char)((c >= 'A' && c <= 'Z') ? (c - 'A' + 'a') : c);
         }
         key[klen] = '\0';
 
-        size_t vlen = ve - vb;
+        usize vlen = ve - vb;
         if (vlen >= sizeof(val)) vlen = sizeof(val) - 1;
         memcpy(val, line + vb, vlen);
         val[vlen] = '\0';
@@ -440,8 +440,8 @@ static int load_single_ini(const char *path,
 int config_ini_load_all(const char *project_root,
                         ProjectOptions *options,
                         ProjectHueRule *hue_rules, int *hue_rule_count,
-                        char *out_path, size_t out_path_cap,
-                        char *out_diag, size_t out_diag_cap) {
+                        char *out_path, usize out_path_cap,
+                        char *out_diag, usize out_diag_cap) {
     config_options_defaults(options);
     if (out_diag && out_diag_cap > 0) out_diag[0] = '\0';
 
@@ -479,7 +479,7 @@ int config_ini_set_key(const char *file_path,
     if (!file_path || !file_path[0] || !section || !section[0] || !key || !key[0] || !value)
         return 0;
 
-    size_t len = 0;
+    usize len = 0;
     char *text = read_file_text(file_path, &len);
     if (!text) {
         len = strlen(MANAGERC_INI_TEMPLATE);
@@ -490,35 +490,35 @@ int config_ini_set_key(const char *file_path,
 
     char cur_sec[64] = "";
     int found_section = 0;
-    size_t section_insert_pos = len;
+    usize section_insert_pos = len;
 
     int found_active = 0;
-    size_t active_val_beg = 0, active_val_end = 0;
+    usize active_val_beg = 0, active_val_end = 0;
 
     int found_commented = 0;
-    size_t comm_line_beg = 0, comm_val_end = 0;
+    usize comm_line_beg = 0, comm_val_end = 0;
 
-    size_t pos = 0;
+    usize pos = 0;
     while (pos < len) {
-        size_t line_start = pos;
+        usize line_start = pos;
         while (pos < len && text[pos] != '\n') pos++;
-        size_t line_end = pos;
-        size_t next_pos = (pos < len && text[pos] == '\n') ? pos + 1 : pos;
-        size_t content_end = (line_end > line_start && text[line_end - 1] == '\r') ? line_end - 1 : line_end;
+        usize line_end = pos;
+        usize next_pos = (pos < len && text[pos] == '\n') ? pos + 1 : pos;
+        usize content_end = (line_end > line_start && text[line_end - 1] == '\r') ? line_end - 1 : line_end;
 
         const char *line = text + line_start;
-        size_t l = content_end - line_start;
-        size_t p = 0;
+        usize l = content_end - line_start;
+        usize p = 0;
         while (p < l && (line[p] == ' ' || line[p] == '\t')) p++;
 
         if (p < l && line[p] == '[') {
-            size_t close = p + 1;
+            usize close = p + 1;
             while (close < l && line[close] != ']') close++;
             if (close < l && close > p + 1) {
-                size_t sb = p + 1, se = close;
+                usize sb = p + 1, se = close;
                 while (sb < se && (line[sb] == ' ' || line[sb] == '\t')) sb++;
                 while (se > sb && (line[se - 1] == ' ' || line[se - 1] == '\t')) se--;
-                size_t slen = se - sb;
+                usize slen = se - sb;
                 if (slen >= sizeof(cur_sec)) slen = sizeof(cur_sec) - 1;
                 memcpy(cur_sec, line + sb, slen);
                 cur_sec[slen] = '\0';
@@ -534,15 +534,15 @@ int config_ini_set_key(const char *file_path,
         if (strcasecmp(cur_sec, section) == 0) {
             if (p < l && line[p] != '#' && line[p] != ';') {
                 section_insert_pos = next_pos;
-                size_t eq = p;
+                usize eq = p;
                 while (eq < l && line[eq] != '=') eq++;
                 if (eq < l) {
-                    size_t ke = eq;
+                    usize ke = eq;
                     while (ke > p && (line[ke - 1] == ' ' || line[ke - 1] == '\t')) ke--;
                     if (ke - p == strlen(key) && strncasecmp(line + p, key, ke - p) == 0) {
-                        size_t vb = eq + 1;
+                        usize vb = eq + 1;
                         while (vb < l && (line[vb] == ' ' || line[vb] == '\t')) vb++;
-                        size_t ve = value_span_end(line, vb, l);
+                        usize ve = value_span_end(line, vb, l);
                         found_active = 1;
                         active_val_beg = line_start + vb;
                         active_val_end = line_start + ve;
@@ -550,17 +550,17 @@ int config_ini_set_key(const char *file_path,
                 }
             } else if (p < l && line[p] == '#' && !found_active && !found_commented) {
                 /* Check for commented template key: "# key = default" */
-                size_t cp = p + 1;
+                usize cp = p + 1;
                 while (cp < l && (line[cp] == ' ' || line[cp] == '\t')) cp++;
-                size_t eq = cp;
+                usize eq = cp;
                 while (eq < l && line[eq] != '=') eq++;
                 if (eq < l) {
-                    size_t ke = eq;
+                    usize ke = eq;
                     while (ke > cp && (line[ke - 1] == ' ' || line[ke - 1] == '\t')) ke--;
                     if (ke - cp == strlen(key) && strncasecmp(line + cp, key, ke - cp) == 0) {
-                        size_t vb = eq + 1;
+                        usize vb = eq + 1;
                         while (vb < l && (line[vb] == ' ' || line[vb] == '\t')) vb++;
-                        size_t ve = value_span_end(line, vb, l);
+                        usize ve = value_span_end(line, vb, l);
                         found_commented = 1;
                         comm_line_beg = line_start;
                         comm_val_end = line_start + ve;
@@ -572,14 +572,14 @@ int config_ini_set_key(const char *file_path,
         pos = next_pos;
     }
 
-    size_t val_len = strlen(value);
-    size_t out_cap = len + strlen(section) + strlen(key) + val_len + 64;
+    usize val_len = strlen(value);
+    usize out_cap = len + strlen(section) + strlen(key) + val_len + 64;
     char *out = (char *)malloc(out_cap);
     if (!out) {
         free(text);
         return 0;
     }
-    size_t out_len = 0;
+    usize out_len = 0;
 
     if (found_active) {
         memcpy(out + out_len, text, active_val_beg);
@@ -591,21 +591,21 @@ int config_ini_set_key(const char *file_path,
     } else if (found_commented) {
         memcpy(out + out_len, text, comm_line_beg);
         out_len += comm_line_beg;
-        out_len += (size_t)snprintf(out + out_len, out_cap - out_len, "%s = %s", key, value);
+        out_len += (usize)snprintf(out + out_len, out_cap - out_len, "%s = %s", key, value);
         memcpy(out + out_len, text + comm_val_end, len - comm_val_end);
         out_len += len - comm_val_end;
     } else if (found_section) {
         memcpy(out + out_len, text, section_insert_pos);
         out_len += section_insert_pos;
         if (out_len > 0 && out[out_len - 1] != '\n') out[out_len++] = '\n';
-        out_len += (size_t)snprintf(out + out_len, out_cap - out_len, "%s = %s\n", key, value);
+        out_len += (usize)snprintf(out + out_len, out_cap - out_len, "%s = %s\n", key, value);
         memcpy(out + out_len, text + section_insert_pos, len - section_insert_pos);
         out_len += len - section_insert_pos;
     } else {
         memcpy(out + out_len, text, len);
         out_len += len;
         if (out_len > 0 && out[out_len - 1] != '\n') out[out_len++] = '\n';
-        out_len += (size_t)snprintf(out + out_len, out_cap - out_len, "\n[%s]\n%s = %s\n", section, key, value);
+        out_len += (usize)snprintf(out + out_len, out_cap - out_len, "\n[%s]\n%s = %s\n", section, key, value);
     }
 
     free(text);

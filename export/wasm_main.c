@@ -18,8 +18,8 @@
 
 #include "host_internal.h"
 
-extern U32 app_api_version(void);
-extern U64 app_state_size(void);
+extern u32 app_api_version(void);
+extern u64 app_state_size(void);
 extern void app_init(void *state, DrawStream *ds, const HostAPI *host);
 extern FrameOutput app_step(void *state, Arena *arena, DrawStream *ds, FrameInput in, InputPrev prev);
 extern void app_shutdown(void *state);
@@ -42,7 +42,7 @@ static double host_now_ms(void) {
     return g_last_ms; /* frozen clock when no host clock: deterministic */
 }
 
-static S32 wasm_audio_push(const F32 *samples, S32 frames, S32 channels) {
+static i32 wasm_audio_push(const f32 *samples, i32 frames, i32 channels) {
     if (wasm_js_audio_push) {
         wasm_js_audio_push(samples, frames, channels);
         return frames;
@@ -50,15 +50,15 @@ static S32 wasm_audio_push(const F32 *samples, S32 frames, S32 channels) {
     return frames; /* analysis-only in freestanding v1 */
 }
 
-static S32 wasm_audio_tone(F32 freq, S32 ms, F32 vol) {
+static i32 wasm_audio_tone(f32 freq, i32 ms, f32 vol) {
     (void)freq; (void)ms; (void)vol;
     return 0; /* tone generation lives in the JS host bridge (v1) */
 }
 
-static S32 wasm_audio_stats(AudioStats *out) {
+static i32 wasm_audio_stats(AudioStats *out) {
     if (!out) return 0;
     memset(out, 0, sizeof(*out));
-    out->struct_size = (U32)sizeof(AudioStats);
+    out->struct_size = (u32)sizeof(AudioStats);
     out->sample_rate = HOST_AUDIO_SAMPLE_RATE;
     out->channels = HOST_AUDIO_CHANNELS;
     out->backend_id = 4; /* wasm */
@@ -70,11 +70,11 @@ static S32 wasm_audio_stats(AudioStats *out) {
    the freestanding link needs no JIT-host TUs). */
 static void wasm_prefill(FrameInput *in, float dt) {
     FrameInput *prev = g_rt.has_prev_input ? &g_rt.prev_input : NULL;
-    in->struct_size = (U32)sizeof(FrameInput);
+    in->struct_size = (u32)sizeof(FrameInput);
     in->screen_w = g_rt.win_w;
     in->screen_h = g_rt.win_h;
     in->dt = dt;
-    in->time_ns = (U64)(host_now_ms() * 1000000.0);
+    in->time_ns = (u64)(host_now_ms() * 1000000.0);
     in->mouse_x = g_rt.mouse_pos.x;
     in->mouse_y = g_rt.mouse_pos.y;
     in->mouse_dx = prev ? (in->mouse_x - prev->mouse_x) : 0.0f;
@@ -95,8 +95,8 @@ static void wasm_prefill(FrameInput *in, float dt) {
     in->wheel_x += g_rt.pending_wheel_x;
     in->wheel_y += g_rt.pending_wheel_y;
     if (g_rt.pending_text_len > 0) {
-        U32 room = (U32)HOST_TEXT_INPUT_MAX - in->text_len;
-        U32 n = g_rt.pending_text_len < room ? g_rt.pending_text_len : room;
+        u32 room = (u32)HOST_TEXT_INPUT_MAX - in->text_len;
+        u32 n = g_rt.pending_text_len < room ? g_rt.pending_text_len : room;
         memcpy(in->text + in->text_len, g_rt.pending_text, n);
         in->text_len += n;
     }
@@ -137,7 +137,7 @@ int fastc_init_wasm(int win_w, int win_h) {
 
     memset(&g_host_api, 0, sizeof(g_host_api));
     g_host_api.api_version = PLATFORM_PLUGIN_API_VERSION;
-    g_host_api.struct_size = (U32)sizeof(HostAPI);
+    g_host_api.struct_size = (u32)sizeof(HostAPI);
     g_host_api.measure_text = backend_measure_text;
     g_host_api.set_clipboard = backend_set_clipboard;
     g_host_api.math_powf = NULL; /* filled below via libm-free shims */
@@ -150,18 +150,18 @@ int fastc_init_wasm(int win_w, int win_h) {
     g_host_api.get_extension = NULL;
     g_host_api.upload_texture = backend_upload_texture;
     g_host_api.rng_seed = NULL; /* set below */
-    extern U64 wasm_rng_seed(void);
+    extern u64 wasm_rng_seed(void);
     g_host_api.rng_seed = wasm_rng_seed;
-    extern S32 wasm_save_file(const char *, const void *, U64);
-    extern S32 wasm_load_file(const char *, void *, U64, U64 *);
+    extern i32 wasm_save_file(const char *, const void *, u64);
+    extern i32 wasm_load_file(const char *, void *, u64, u64 *);
     g_host_api.save_file = wasm_save_file;
     g_host_api.load_file = wasm_load_file;
     g_host_api.audio_push = wasm_audio_push;
     g_host_api.audio_tone = wasm_audio_tone;
     g_host_api.audio_stats = wasm_audio_stats;
 
-    U64 sz = app_state_size();
-    g_state = calloc(1, (size_t)sz);
+    u64 sz = app_state_size();
+    g_state = calloc(1, (usize)sz);
     if (!g_state) return 0;
     g_ds = &g_rt.draw_stream;
     draw_stream_init(g_ds);

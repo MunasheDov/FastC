@@ -90,7 +90,7 @@ void ctl_write_help(FILE *out, const char *topic) {
     } else if (strcmp(topic, "set") == 0) {
         fprintf(out, "OK cmd=set\n  syntax: set settings <text.size|window.size|window.title|window.event_driven> <value>\n  example: set settings text.size 22\nEND\n");
     } else if (strcmp(topic, "probe") == 0) {
-        fprintf(out, "OK cmd=probe\n  syntax: probe set <slot:0..7> <max_hits> <C statements returning B32> | probe list | probe clear [slot]\n  vars:   AppState *st, FrameInput *in, InputPrev prev, StrBuf *out (append hit text)\n  example: probe set 0 5 if (st->score > 1000) { sb_cstr(out, \"score high\"); return 1; }\nEND\n");
+        fprintf(out, "OK cmd=probe\n  syntax: probe set <slot:0..7> <max_hits> <C statements returning b32> | probe list | probe clear [slot]\n  vars:   AppState *st, FrameInput *in, InputPrev prev, StrBuf *out (append hit text)\n  example: probe set 0 5 if (st->score > 1000) { sb_cstr(out, \"score high\"); return 1; }\nEND\n");
     } else if (strcmp(topic, "input") == 0) {
         fprintf(out, "OK cmd=input\n  syntax: input click <x> <y> | input click-widget <key|label> | input move <x> <y> | input hover-widget <key|label> | input mousedown|mouseup <x> <y> | input scroll <dx> <dy> | input key|keydown|keyup <name> | input text <str>\n  example: input click-widget increment\nEND\n");
     } else if (strcmp(topic, "audio_stats") == 0 || strcmp(topic, "audio_tone") == 0 || strcmp(topic, "audio_dump") == 0) {
@@ -114,13 +114,13 @@ void ctl_write_help(FILE *out, const char *topic) {
 }
 
 /* ---- Key mask & suggestion helpers (shared by backend + dispatch) ---- */
-void platform_key_mask_set(U32 mask[4], int k) {
+void platform_key_mask_set(u32 mask[4], int k) {
     if (k > 0 && k < 128) mask[k >> 5] |= (1u << (k & 31));
 }
-void platform_key_mask_clear(U32 mask[4], int k) {
+void platform_key_mask_clear(u32 mask[4], int k) {
     if (k > 0 && k < 128) mask[k >> 5] &= ~(1u << (k & 31));
 }
-int platform_key_mask_get(const U32 mask[4], int k) {
+int platform_key_mask_get(const u32 mask[4], int k) {
     if (k <= 0 || k >= 128) return 0;
     return (mask[k >> 5] & (1u << (k & 31))) != 0;
 }
@@ -170,7 +170,7 @@ int platform_levenshtein(const char *a, const char *b) {
             int m = del < ins ? del : ins;
             cur[j] = m < sub ? m : sub;
         }
-        memcpy(prev, cur, (size_t)(lb + 1) * sizeof(int));
+        memcpy(prev, cur, (usize)(lb + 1) * sizeof(int));
     }
     return prev[lb];
 }
@@ -216,19 +216,19 @@ static void ctl_write_widget_dump(FILE *out) {
     int total = fastc_widget_count(&g_rt.app);
     int count = 0;
     for (int i = 0; i < total; i++) {
-        mu_Rect clip; U32 flags = 0;
+        mu_Rect clip; u32 flags = 0;
         if (fastc_widget_at(&g_rt.app, i, NULL, NULL, NULL, &clip, &flags) &&
             (flags & UI_INTERACTIVE) && clip.w > 0 && clip.h > 0) count++;
     }
     fprintf(out, "OK widgets=%d\n", count);
     for (int i = 0; i < total; i++) {
         const char *name = NULL, *label = NULL;
-        mu_Rect rect, clip; U32 flags = 0;
+        mu_Rect rect, clip; u32 flags = 0;
         if (!fastc_widget_at(&g_rt.app, i, &name, &label, &rect, &clip, &flags)) continue;
         if (!(flags & UI_INTERACTIVE) || clip.w <= 0 || clip.h <= 0) continue;
         char safe[64];
-        size_t w = 0;
-        for (size_t k = 0; label && label[k] && w + 1 < sizeof(safe); k++) {
+        usize w = 0;
+        for (usize k = 0; label && label[k] && w + 1 < sizeof(safe); k++) {
             char ch = label[k];
             if (ch == '"' || ch == '\n' || ch == '\r') ch = ' ';
             safe[w++] = ch;
@@ -246,8 +246,8 @@ static void ctl_write_widget_dump(FILE *out) {
 static void ctl_write_layout_dump(FILE *out, const DrawStream *ds, int mode) {
     int count = 0;
     if (ds) {
-        for (U32 i = 0; i < ds->cmd_count; ++i) {
-            S32 t = ds->cmds[i].type;
+        for (u32 i = 0; i < ds->cmd_count; ++i) {
+            i32 t = ds->cmds[i].type;
             if ((mode == 0 && (t == DRAW_CMD_RECT || t == DRAW_CMD_TEXT || t == DRAW_CMD_CLIP)) ||
                 (mode == 1 && t == DRAW_CMD_TEXT) ||
                 (mode == 2 && t == DRAW_CMD_RECT)) count++;
@@ -255,7 +255,7 @@ static void ctl_write_layout_dump(FILE *out, const DrawStream *ds, int mode) {
     }
     fprintf(out, "OK commands=%d\n", count);
     if (ds) {
-        for (U32 i = 0; i < ds->cmd_count; ++i) {
+        for (u32 i = 0; i < ds->cmd_count; ++i) {
             const DrawCmd *cmd = &ds->cmds[i];
             if (cmd->type == DRAW_CMD_CLIP && mode == 0) {
                 mu_Rect r = cmd->u.clip.rect;
@@ -274,20 +274,20 @@ static void ctl_write_layout_dump(FILE *out, const DrawStream *ds, int mode) {
     fprintf(out, "END\n");
 }
 
-static uint64_t fnv1a_mix_bytes(uint64_t hash, const void *data, size_t length) {
+static u64 fnv1a_mix_bytes(u64 hash, const void *data, usize length) {
     const unsigned char *bytes = (const unsigned char *)data;
-    for (size_t index = 0; index < length; ++index) {
+    for (usize index = 0; index < length; ++index) {
         hash = (hash ^ bytes[index]) * UINT64_C(1099511628211);
     }
     return hash;
 }
 
 static void ctl_write_layout_hash(FILE *out, const DrawStream *stream) {
-    uint64_t hash = UINT64_C(14695981039346656037);
-    U32 text_cmds = 0;
-    U32 text_bytes = 0;
+    u64 hash = UINT64_C(14695981039346656037);
+    u32 text_cmds = 0;
+    u32 text_bytes = 0;
     if (stream) {
-        for (U32 index = 0; index < stream->cmd_count; ++index) {
+        for (u32 index = 0; index < stream->cmd_count; ++index) {
             const DrawCmd *cmd = &stream->cmds[index];
             hash = fnv1a_mix_bytes(hash, &cmd->type, sizeof(cmd->type));
             if (cmd->type == DRAW_CMD_CLIP) {
@@ -314,10 +314,10 @@ static void ctl_write_layout_hash(FILE *out, const DrawStream *stream) {
         }
     }
     fprintf(out, "OK hash=0x%016llx cmds=%u text_cmds=%u text_bytes=%u\nEND\n",
-            (unsigned long long)hash, stream ? stream->cmd_count : 0u, text_cmds, text_bytes);
+            (u64)hash, stream ? stream->cmd_count : 0u, text_cmds, text_bytes);
 }
 
-static float audit_font_scale(int32 font_tag) {
+static float audit_font_scale(i32 font_tag) {
     switch (font_tag) {
         case 2:  return 0.85f;
         case 3:  return 1.35f;
@@ -326,9 +326,9 @@ static float audit_font_scale(int32 font_tag) {
     }
 }
 
-static void audit_sanitize_text(const char *src, char *dst, size_t dst_cap) {
-    size_t out_len = 0;
-    for (size_t i = 0; src && src[i] && out_len + 1 < dst_cap; ++i) {
+static void audit_sanitize_text(const char *src, char *dst, usize dst_cap) {
+    usize out_len = 0;
+    for (usize i = 0; src && src[i] && out_len + 1 < dst_cap; ++i) {
         char ch = src[i];
         if (ch == '"' || ch == '\n' || ch == '\r' || ch == '\t') ch = ' ';
         dst[out_len++] = ch;
@@ -339,12 +339,12 @@ static void audit_sanitize_text(const char *src, char *dst, size_t dst_cap) {
 static void ctl_write_layout_audit(FILE *out, const DrawStream *stream) {
     enum { AUDIT_TEXT_MAX = 512, AUDIT_OPAQUE_MAX = 1024, AUDIT_REPORT_MAX = 24 };
     typedef struct {
-        U32  cmd_idx;
+        u32  cmd_idx;
         int  x0, y0, x1, y1;
         char text[48];
     } AuditTextBox;
     typedef struct {
-        U32 cmd_idx;
+        u32 cmd_idx;
         int x0, y0, x1, y1;
     } AuditOpaqueBox;
 
@@ -372,7 +372,7 @@ static void ctl_write_layout_audit(FILE *out, const DrawStream *stream) {
     for (int i = 0; i < total_widgets; ++i) {
         const char *name = NULL;
         mu_Rect rect, clip;
-        U32 flags = 0;
+        u32 flags = 0;
         if (!fastc_widget_at(&g_rt.app, i, &name, NULL, &rect, &clip, &flags)) continue;
         if (!(flags & UI_INTERACTIVE) || clip.w <= 0 || clip.h <= 0) continue;
         widget_count++;
@@ -394,7 +394,7 @@ static void ctl_write_layout_audit(FILE *out, const DrawStream *stream) {
     mu_Rect active_clip = viewport_rect;
 
     if (stream && boxes && opaques) {
-        for (U32 i = 0; i < stream->cmd_count; ++i) {
+        for (u32 i = 0; i < stream->cmd_count; ++i) {
             const DrawCmd *cmd = &stream->cmds[i];
             if (cmd->type == DRAW_CMD_CLIP) {
                 mu_Rect r = cmd->u.clip.rect;
@@ -427,12 +427,12 @@ static void ctl_write_layout_audit(FILE *out, const DrawStream *stream) {
                 }
             } else if (cmd->type == DRAW_CMD_TEXT) {
                 const char *text = draw_stream_text_str(stream, cmd);
-                U32 trimmed_len = cmd->u.text.text_len;
+                u32 trimmed_len = cmd->u.text.text_len;
                 while (trimmed_len > 0 && (unsigned char)text[trimmed_len - 1] <= 32) trimmed_len--;
                 if (trimmed_len == 0) continue;
                 text_runs++;
                 float measured_w = backend_measure_text(cmd->u.text.font_tag, font_px,
-                                                        text, (int32)trimmed_len);
+                                                        text, (i32)trimmed_len);
                 float font_scale = audit_font_scale(cmd->u.text.font_tag);
                 int text_w = (int)(measured_w + 0.5f);
                 int text_h = (int)(font_px * font_scale + 0.5f);
@@ -539,17 +539,17 @@ static void ctl_write_layout_audit(FILE *out, const DrawStream *stream) {
     fprintf(out, "END\n");
 }
 
-static void diff_value(FILE *out, MarshalTypeID type, const unsigned char *p, size_t width) {
+static void diff_value(FILE *out, MarshalTypeID type, const unsigned char *p, usize width) {
 #define VALUE(id, T, fmt) case MARSHAL_TYPE_##id: { T v; memcpy(&v, p, sizeof(v)); fprintf(out, fmt, v); break; }
     switch (type) {
         VALUE(INT8, signed char, "%d")
         VALUE(INT16, short, "%d")
         VALUE(INT32, int, "%d")
-        VALUE(INT64, long long, "%lld")
+        VALUE(INT64, i64, "%lld")
         VALUE(UINT8, unsigned char, "%u")
         VALUE(UINT16, unsigned short, "%u")
         VALUE(UINT32, unsigned, "%u")
-        VALUE(UINT64, unsigned long long, "%llu")
+        VALUE(UINT64, u64, "%llu")
         VALUE(REAL32, float, "%.9g")
         VALUE(REAL64, double, "%.17g")
         default:
@@ -562,8 +562,8 @@ static void diff_value(FILE *out, MarshalTypeID type, const unsigned char *p, si
 static void ctl_write_diff(FILE *out) {
     const char *schema;
     const void *state;
-    size_t bytes, offset = 0, total = 0, pos = 0;
-    U64 tick;
+    usize bytes, offset = 0, total = 0, pos = 0;
+    u64 tick;
     int gen;
     const unsigned char *before = host_previous_state();
     if (!before || !host_committed_view(&schema, &state, &bytes, &tick, &gen)) {
@@ -580,16 +580,16 @@ static void ctl_write_diff(FILE *out) {
     marshal_struct_members(handle, fields, count, 0);
     /* Validate the complete packed layout before emitting a success header. */
     for (uint i = 0; i < count; i++) {
-        size_t width = marshal_type_sizeof(h, fields[i].type);
+        usize width = marshal_type_sizeof(h, fields[i].type);
         if (!width || !fields[i].vector || fields[i].vector > (bytes-pos)/width) goto invalid;
         pos += width * fields[i].vector;
     }
     if (pos != bytes) goto invalid;
-    fprintf(out, "OK diff from=%llu to=%llu gen=%d\n", (unsigned long long)(tick-1), (unsigned long long)tick, gen);
+    fprintf(out, "OK diff from=%llu to=%llu gen=%d\n", (u64)(tick-1), (u64)tick, gen);
     pos = 0;
     for (uint i = 0; i < count; i++) {
         MarshalStructMember *m = fields+i;
-        size_t width = marshal_type_sizeof(h, m->type);
+        usize width = marshal_type_sizeof(h, m->type);
         for (uint j = 0; j < m->vector; j++, pos += width) {
             if (!memcmp(before+pos, after+pos, width)) continue;
             fputs(m->name, out);
@@ -624,7 +624,7 @@ static void ctl_write_state_dump(FILE *out, const char *schema, const void *stat
         return;
     }
     void *cache = marshal_transform_create(from, to, TRUE, FALSE);
-    if (!cache || !marshal_transform(cache, from, to, (uint8 *)state, NULL)) {
+    if (!cache || !marshal_transform(cache, from, to, (u8 *)state, NULL)) {
         if (cache) marshal_transform_destroy(cache);
         marshal_handle_free(from);
         marshal_handle_free(to);
@@ -636,7 +636,7 @@ static void ctl_write_state_dump(FILE *out, const char *schema, const void *stat
 
     if (field_filter && field_filter[0]) {
         char *full_buf = NULL;
-        size_t full_len = 0;
+        usize full_len = 0;
         FILE *tmp = open_memstream(&full_buf, &full_len);
         if (tmp) {
             marshal_print(to, tmp, FALSE);
@@ -670,14 +670,14 @@ static void ctl_write_state_dump(FILE *out, const char *schema, const void *stat
 
 
 /* ---- Core: Marshal state injection ---- */
-int cmd_execute_marshal(const unsigned char *data, size_t len, FILE *reply) {
+int cmd_execute_marshal(const unsigned char *data, usize len, FILE *reply) {
     MarshalHandleHeader mh;
-    if (marshal_handle_create_static(&mh, (uint8 *)data, len, MARSHAL_VL_VERIFY)) {
+    if (marshal_handle_create_static(&mh, (u8 *)data, len, MARSHAL_VL_VERIFY)) {
         MarshalHandleHeader *to = marshal_parser_from_c_code(g_rt.state_schema, 0, TRUE);
         void *cache = to ? marshal_transform_create(&mh, to, FALSE, TRUE) : NULL;
-        if (cache && marshal_transform(cache, &mh, to, NULL, (uint8 *)g_rt.app_state)) {
+        if (cache && marshal_transform(cache, &mh, to, NULL, (u8 *)g_rt.app_state)) {
             g_rt.force_redraw = 1;
-            fprintf(reply, "OK marshal_applied bytes=%ld\n", (long)len);
+            fprintf(reply, "OK marshal_applied bytes=%lld\n", (i64)len);
         } else {
             fprintf(reply, "ERR marshal_apply_failed\n");
         }
@@ -853,7 +853,7 @@ int cmd_execute_line(char *cmd_line, FILE *reply, FrameInput *in_template, Input
     int rewind_cmd = !strcmp(verb, "rewind"), replay = !strcmp(verb, "replay");
     if (rewind_cmd || replay || !strcmp(verb, "pause") || !strcmp(verb, "resume") || !strcmp(verb, "timeline")) {
         if (!g_rt.split_mode) { fprintf(reply, "ERR timeline_requires_split\n"); return 1; }
-        U64 cursor = g_rt.committed_tick, tip = g_rt.history_total;
+        u64 cursor = g_rt.committed_tick, tip = g_rt.history_total;
         if (argc > 2 || (argc == 2 && ((!rewind_cmd && !replay) || strspn(arg, "0123456789") != strlen(arg)))) {
             fprintf(reply, "ERR usage_timeline\n"); return 1;
         }
@@ -866,15 +866,15 @@ int cmd_execute_line(char *cmd_line, FILE *reply, FrameInput *in_template, Input
                 g_rt.history_total = cursor;
                 g_rt.timeline_paused = 0;
             } else {
-                U64 target = argc == 2 ? strtoull(arg, NULL, 10) : rewind_cmd ? g_rt.state_snapshot_frame : replay ? tip : cursor;
+                u64 target = argc == 2 ? strtoull(arg, NULL, 10) : rewind_cmd ? g_rt.state_snapshot_frame : replay ? tip : cursor;
                 if ((rewind_cmd && target > cursor) || (replay && target < cursor) || host_timeline_seek(target)) {
                     fprintf(reply, "ERR timeline_seek_failed\n"); return 1;
                 }
             }
         }
         fprintf(reply, "OK timeline paused=%d base=%llu cursor=%llu tip=%llu\n", g_rt.timeline_paused,
-                (unsigned long long)g_rt.state_snapshot_frame, (unsigned long long)g_rt.committed_tick,
-                (unsigned long long)g_rt.history_total);
+                (u64)g_rt.state_snapshot_frame, (u64)g_rt.committed_tick,
+                (u64)g_rt.history_total);
         return 1;
     }
     if (g_rt.timeline_paused && (!strcmp(verb,"step") || !strcmp(verb,"reload") || !strcmp(verb,"input") ||
@@ -891,10 +891,10 @@ int cmd_execute_line(char *cmd_line, FILE *reply, FrameInput *in_template, Input
                 phase, g_rt.app_dir, g_rt.split_mode,
                 host_supervisor_alive(), (int)g_rt.guest_pid, g_rt.active_gen,
                 g_rt.overlay.active, g_rt.headless, g_rt.use_bounds,
-                g_rt.history_len, (unsigned long long)g_rt.history_total,
-                (unsigned long long)g_rt.committed_tick,
+                g_rt.history_len, (u64)g_rt.history_total,
+                (u64)g_rt.committed_tick,
                 g_rt.recovery_error_stage[0] ? g_rt.recovery_error_stage : "none",
-                (unsigned long long)g_rt.recovery_error_tick,
+                (u64)g_rt.recovery_error_tick,
                 g_rt.host_stop_requested, g_rt.mcp_stdio_on, g_rt.host_outdated);
         if (g_rt.overlay.active && g_rt.overlay.summary[0])
             fprintf(reply, "  overlay: kind=%s loc=%s:%d func=%s %s (use \"fault\" for snippet/bt)\n",
@@ -914,19 +914,19 @@ int cmd_execute_line(char *cmd_line, FILE *reply, FrameInput *in_template, Input
                      g_rt.overlay.src_file[0] ? g_rt.overlay.src_file : "?",
                      g_rt.overlay.src_line,
                      g_rt.overlay.func[0] ? g_rt.overlay.func : "?",
-                     (unsigned long long)g_rt.overlay.tick);
+                     (u64)g_rt.overlay.tick);
             host_format_fault_report(reply, hdr);
         }
     } else if (strncmp(cmd_line, "guest_kill", 10) == 0) {
         if (!g_rt.split_mode) {
             fprintf(reply, "ERR guest_kill requires --split (in-process app cannot be killed separately)\n");
         } else {
-            long grace = 200;
-            sscanf(cmd_line + 10, "%ld", &grace);
+            i64 grace = 200;
+            sscanf(cmd_line + 10, "%lld", &grace);
             if (grace < 0) grace = 0;
             if (grace > 5000) grace = 5000;
             int killed = host_supervisor_kill_guest((int)grace);
-            fprintf(reply, "OK guest_killed=%d grace_ms=%ld (reload to respawn)\n", killed, grace);
+            fprintf(reply, "OK guest_killed=%d grace_ms=%lld (reload to respawn)\n", killed, grace);
         }
     } else if (strncmp(cmd_line, "guest_restart", 13) == 0) {
         if (!g_rt.split_mode) {
@@ -942,9 +942,9 @@ int cmd_execute_line(char *cmd_line, FILE *reply, FrameInput *in_template, Input
             } else {
                 fprintf(reply, "ERR guest_restart_failed stage=%s tick=%llu committed_tick=%llu history_total=%llu\n",
                         g_rt.recovery_error_stage[0] ? g_rt.recovery_error_stage : "unknown",
-                        (unsigned long long)g_rt.recovery_error_tick,
-                        (unsigned long long)g_rt.committed_tick,
-                        (unsigned long long)g_rt.history_total);
+                        (u64)g_rt.recovery_error_tick,
+                        (u64)g_rt.committed_tick,
+                        (u64)g_rt.history_total);
                 if (!strcmp(g_rt.recovery_error_stage, "reproduced_crash") && g_rt.overlay.active)
                     host_format_fault_report(reply, NULL);
             }
@@ -1020,15 +1020,15 @@ int cmd_execute_line(char *cmd_line, FILE *reply, FrameInput *in_template, Input
         const char *bn[] = {"none","alsa","pulse","wasapi","wasm","null"};
         fprintf(reply, "OK backend=%s running=%d sample_rate=%d channels=%d pushed=%llu dropped=%llu xruns=%llu clips=%llu peak=%.3f rms=%.3f\n",
                 bn[as.backend_id <= 5 ? as.backend_id : 5], as.running, as.sample_rate, as.channels,
-                (unsigned long long)as.frames_pushed, (unsigned long long)as.frames_dropped,
-                (unsigned long long)as.xruns, (unsigned long long)as.clips, as.peak, as.rms);
+                (u64)as.frames_pushed, (u64)as.frames_dropped,
+                (u64)as.xruns, (u64)as.clips, as.peak, as.rms);
         fprintf(reply, "spectrum:");
         for (int i = 0; i < 32; i++) fprintf(reply, " %.2f", as.spectrum[i]);
         fprintf(reply, "\nEND\n");
     } else if (strncmp(cmd_line, "audio_tone ", 11) == 0) {
         float f = 440.0f; int ms = 250; float v = 0.5f;
         sscanf(cmd_line + 11, "%f %d %f", &f, &ms, &v);
-        S32 pushed = host_audio_tone(f, ms, v);
+        i32 pushed = host_audio_tone(f, ms, v);
         fprintf(reply, "OK audio_tone freq=%.1f ms=%d vol=%.2f frames=%d\n", f, ms, v, pushed);
     } else if (strncmp(cmd_line, "audio_dump ", 11) == 0) {
         const char *path = cmd_line + 11;
@@ -1039,7 +1039,7 @@ int cmd_execute_line(char *cmd_line, FILE *reply, FrameInput *in_template, Input
         fprintf(reply, "OK gen=%d warnings=%d errors=%d done=%d\n",
                 g_rt.clang_gen, g_rt.clang_warns, g_rt.clang_errs, g_rt.clang_done);
         if (g_rt.clang_sample[0]) {
-            size_t slen = strlen(g_rt.clang_sample);
+            usize slen = strlen(g_rt.clang_sample);
             fwrite(g_rt.clang_sample, 1, slen, reply);
             if (g_rt.clang_sample[slen - 1] != '\n') fputc('\n', reply);
         }
@@ -1050,13 +1050,13 @@ int cmd_execute_line(char *cmd_line, FILE *reply, FrameInput *in_template, Input
     } else if (strcmp(cmd_line, "inspect") == 0 || strcmp(cmd_line, "inspect state") == 0) {
         const char *schema;
         const void *state;
-        size_t bytes;
-        U64 tick;
+        usize bytes;
+        u64 tick;
         int gen;
         if (host_committed_view(&schema, &state, &bytes, &tick, &gen)) {
             char header[128];
             snprintf(header, sizeof(header), "OK inspect state tick=%llu gen=%d bytes=%zu",
-                     (unsigned long long)tick, gen, bytes);
+                     (u64)tick, gen, bytes);
             ctl_write_state_dump(reply, schema, state, NULL, header);
         } else {
             fprintf(reply, "ERR no_committed_state\n");
@@ -1079,7 +1079,7 @@ int cmd_execute_line(char *cmd_line, FILE *reply, FrameInput *in_template, Input
 #else
         fprintf(reply, "OK plugins=1\nPLUGIN slot=0 name=%s abi=2 gen=%d state_bytes=%llu bounds=%d caps=none app=%s\nEND\n",
                 g_rt.plugin_name[0] ? g_rt.plugin_name : "app", g_rt.active_gen,
-                (unsigned long long)g_rt.app_state_sz, g_rt.use_bounds, g_rt.app_dir);
+                (u64)g_rt.app_state_sz, g_rt.use_bounds, g_rt.app_dir);
 #endif
     } else if (strcmp(cmd_line, "dump layout") == 0 || strcmp(cmd_line, "dump layout all") == 0) {
         ctl_write_layout_dump(reply, &g_rt.draw_stream, 0);
@@ -1133,7 +1133,7 @@ int cmd_execute_line(char *cmd_line, FILE *reply, FrameInput *in_template, Input
                 }
             } else if (strcmp(field, "window.title") == 0 && val[0]) {
                 char title[256];
-                size_t len = strlen(val);
+                usize len = strlen(val);
                 if (len >= 2 && val[0] == '"' && val[len - 1] == '"') { val++; len -= 2; }
                 if (len >= sizeof(title)) len = sizeof(title) - 1;
                 memcpy(title, val, len);
@@ -1211,7 +1211,7 @@ int cmd_execute_line(char *cmd_line, FILE *reply, FrameInput *in_template, Input
                              g_rt.overlay.src_file[0] ? g_rt.overlay.src_file : "?",
                              g_rt.overlay.src_line,
                              g_rt.overlay.func[0] ? g_rt.overlay.func : "?",
-                             (unsigned long long)g_rt.overlay.tick);
+                             (u64)g_rt.overlay.tick);
                     host_format_fault_report(reply, hdr);
                 } else {
                     fprintf(reply, "OK steps=%d dt_ms=%.2f\n", steps, dt_ms);
@@ -1237,7 +1237,7 @@ int cmd_execute_line(char *cmd_line, FILE *reply, FrameInput *in_template, Input
                 any = 1;
                 fprintf(reply, "slot=%d active=%d hits=%d max=%d last_frame=%llu last_hit=%s\n",
                         i, ps->active, ps->hits, ps->max_hits,
-                        (unsigned long long)ps->last_frame, ps->last_hit);
+                        (u64)ps->last_frame, ps->last_hit);
             }
             if (!any) fprintf(reply, "(no probes)\n");
             fprintf(reply, "END\n");
@@ -1251,14 +1251,14 @@ int cmd_execute_line(char *cmd_line, FILE *reply, FrameInput *in_template, Input
             const char *rest = cmd_line + 6 + 3; /* past "set" */
             while (*rest == ' ') rest++;
             char *endp = NULL;
-            long sv = strtol(rest, &endp, 10);
+            i64 sv = strtol(rest, &endp, 10);
             if (endp == rest) {
                 fprintf(reply, "ERR bad_args cmd=probe_set expected=\"probe set <slot> <max_hits> <code>\"\n");
             } else {
                 slot = (int)sv;
                 rest = endp;
                 while (*rest == ' ') rest++;
-                long mh = strtol(rest, &endp, 10);
+                i64 mh = strtol(rest, &endp, 10);
                 if (endp != rest) { max_hits = (int)mh; rest = endp; }
                 while (*rest == ' ') rest++;
                 if (g_rt.split_mode && !g_rt.is_guest) {
@@ -1292,7 +1292,7 @@ int cmd_execute_line(char *cmd_line, FILE *reply, FrameInput *in_template, Input
         const char *raw = cmd_line + 19;
         while (*raw == ' ' || *raw == '\t') raw++;
         char key[128] = "";
-        size_t len = strlen(raw);
+        usize len = strlen(raw);
         while (len > 0 && (raw[len - 1] == ' ' || raw[len - 1] == '\t')) len--;
         if (len >= 2 && raw[0] == '"' && raw[len - 1] == '"') { raw++; len -= 2; }
         if (len >= sizeof(key)) len = sizeof(key) - 1;
@@ -1354,7 +1354,7 @@ int cmd_execute_line(char *cmd_line, FILE *reply, FrameInput *in_template, Input
         const char *raw = cmd_line + 19;
         while (*raw == ' ' || *raw == '\t') raw++;
         char key[128] = "";
-        size_t len = strlen(raw);
+        usize len = strlen(raw);
         while (len > 0 && (raw[len - 1] == ' ' || raw[len - 1] == '\t')) len--;
         if (len >= 2 && raw[0] == '"' && raw[len - 1] == '"') { raw++; len -= 2; }
         if (len >= sizeof(key)) len = sizeof(key) - 1;
@@ -1485,8 +1485,8 @@ int cmd_execute_line(char *cmd_line, FILE *reply, FrameInput *in_template, Input
     } else if (strncmp(cmd_line, "input text ", 11) == 0) {
         const char *txt = cmd_line + 11;
         int tlen = (int)strlen(txt);
-        U32 room = (U32)HOST_TEXT_INPUT_MAX - g_rt.pending_text_len;
-        U32 n = Min((U32)tlen, room);
+        u32 room = (u32)HOST_TEXT_INPUT_MAX - g_rt.pending_text_len;
+        u32 n = Min((u32)tlen, room);
         if (n > 0) {
             memcpy(g_rt.pending_text + g_rt.pending_text_len, txt, n);
             g_rt.pending_text_len += n;
@@ -1561,9 +1561,9 @@ int cmd_execute_line(char *cmd_line, FILE *reply, FrameInput *in_template, Input
                             } else {
                                 fprintf(reply, "ERR guest_respawn_failed stage=%s tick=%llu committed_tick=%llu history_total=%llu\n",
                         g_rt.recovery_error_stage[0] ? g_rt.recovery_error_stage : "unknown",
-                        (unsigned long long)g_rt.recovery_error_tick,
-                        (unsigned long long)g_rt.committed_tick,
-                        (unsigned long long)g_rt.history_total);
+                        (u64)g_rt.recovery_error_tick,
+                        (u64)g_rt.committed_tick,
+                        (u64)g_rt.history_total);
                                 if (!strcmp(g_rt.recovery_error_stage, "reproduced_crash") && g_rt.overlay.active)
                                     host_format_fault_report(reply, NULL);
                             }
@@ -1577,9 +1577,9 @@ int cmd_execute_line(char *cmd_line, FILE *reply, FrameInput *in_template, Input
                     }
                     else if (jit_reload_app(force, &cached, &crashed, &repro_fixed, &migrated, &compile_ms, &migrate_ms)) {
             if (!crashed) {
-                fprintf(reply, "OK gen=%d compile_ms=%.2f cached=%d bounds=%d state_migrated=%d migrate_ms=%.2f state_bytes=%lu repro_fixed=%d\n",
+                fprintf(reply, "OK gen=%d compile_ms=%.2f cached=%d bounds=%d state_migrated=%d migrate_ms=%.2f state_bytes=%llu repro_fixed=%d\n",
                         g_rt.active_gen, compile_ms, cached, g_rt.use_bounds, migrated, migrate_ms,
-                        (unsigned long)g_rt.app_state_sz, repro_fixed);
+                        (u64)g_rt.app_state_sz, repro_fixed);
             } else {
                 char hdr[512];
                 snprintf(hdr, sizeof(hdr), "ERR runtime_crash gen=%d rolled_back_to=%d kind=%s loc=%s:%d func=%s tick=%llu",
@@ -1588,7 +1588,7 @@ int cmd_execute_line(char *cmd_line, FILE *reply, FrameInput *in_template, Input
                          g_rt.overlay.src_file[0] ? g_rt.overlay.src_file : "?",
                          g_rt.overlay.src_line,
                          g_rt.overlay.func[0] ? g_rt.overlay.func : "?",
-                         (unsigned long long)g_rt.overlay.tick);
+                         (u64)g_rt.overlay.tick);
                 host_format_fault_report(reply, hdr);
             }
         } else {
@@ -1613,7 +1613,7 @@ int cmd_execute_line(char *cmd_line, FILE *reply, FrameInput *in_template, Input
 }
 
 /* ---- Core: one packet (binary | eval | newline batch) -> reply stream ---- */
-int cmd_execute_packet(const char *packet, size_t len, FrameInput *in_template, InputPrev prev, FILE *reply) {
+int cmd_execute_packet(const char *packet, usize len, FrameInput *in_template, InputPrev prev, FILE *reply) {
     if (len > 1 && (unsigned char)packet[0] == 0x01) {
         return cmd_execute_marshal((const unsigned char *)packet + 1, len - 1, reply);
     }

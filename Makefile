@@ -46,7 +46,7 @@ all: fastc prof-dump
 
 prof-dump:
 	@mkdir -p bin
-	$(CC) -O2 -Wall -Wextra -Ithird_party tools/prof_dump.c -o bin/prof_dump
+	$(CC) -O2 -Wall -Wextra -Iinclude -Ithird_party tools/prof_dump.c -o bin/prof_dump
 
 test-prof: prof-dump
 	@mkdir -p build

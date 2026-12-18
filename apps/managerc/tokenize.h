@@ -20,13 +20,13 @@ typedef FastcTokStats TokStats;
 enum { TOK_MAX = PROJECT_SOURCE_MAX };
 
 typedef struct {
-    uint64 revision;
+    u64 revision;
     const ProjectView *view;
-    int32 length;
-    int32 span_count;
+    i32 length;
+    i32 span_count;
     TokStats stats;
-    U8  tag[TOK_MAX];
-    U32 start[TOK_MAX + 1];
+    u8  tag[TOK_MAX];
+    u32 start[TOK_MAX + 1];
 } TokenIndex;
 
 static TokenIndex g_tokens;
@@ -35,7 +35,7 @@ static void tok_rebuild(const ProjectView *v) {
     int len = (v && v->selected[0]) ? (int)v->length : 0;
     if (len < 0) len = 0;
     if (len > PROJECT_SOURCE_MAX) len = PROJECT_SOURCE_MAX;
-    uint64 rev = v ? v->source_revision : 0;
+    u64 rev = v ? v->source_revision : 0;
     if (g_tokens.view == v && g_tokens.revision == rev && g_tokens.length == len)
         return;
 
@@ -59,7 +59,7 @@ static int tok_find_index(int off) {
     return lo < g_tokens.span_count ? lo : -1;
 }
 
-static mu_Color tok_color(U8 kind) {
+static mu_Color tok_color(u8 kind) {
     switch (kind) {
         case TOK_KEYWORD: return (mu_Color){130, 175, 255, 255};
         case TOK_NUMBER:  return (mu_Color){245, 195, 115, 255};

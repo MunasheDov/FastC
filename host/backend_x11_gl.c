@@ -30,12 +30,12 @@
 #define FONT_ATLAS_H 512
 #define FONT_GLYPH_CAP 1024 /* power of two */
 typedef struct {
-    U32     codepoint;
+    u32     codepoint;
     FT_UInt glyph_index;
     float   x0, y0, x1, y1;
     float   s0, t0, s1, t1;
     float   xadvance;
-    U8      valid;
+    u8      valid;
 } BakedGlyph;
 #else
 #define FONT_ATLAS_W 512
@@ -45,7 +45,7 @@ typedef struct {
 
 typedef struct {
     unsigned char   *ttf_data;
-    size_t           ttf_size;
+    usize           ttf_size;
 #ifdef USE_FREETYPE
     FT_Face          face;
     BakedGlyph       glyphs[FONT_GLYPH_CAP];
@@ -66,16 +66,16 @@ typedef struct {
 static FT_Library     g_ft_lib = NULL;
 static FT_Face        g_ft_fallback = NULL;
 static float          g_ft_fallback_px = 0.0f;
-static U8             g_alpha_gamma[256];
+static u8             g_alpha_gamma[256];
 #endif
 static unsigned char *g_ttf_reg_buf  = NULL;
-static size_t         g_ttf_reg_sz   = 0;
+static usize         g_ttf_reg_sz   = 0;
 static unsigned char *g_ttf_med_buf  = NULL;
-static size_t         g_ttf_med_sz   = 0;
+static usize         g_ttf_med_sz   = 0;
 static unsigned char *g_ttf_bold_buf = NULL;
-static size_t         g_ttf_bold_sz  = 0;
+static usize         g_ttf_bold_sz  = 0;
 static unsigned char *g_ttf_mono_buf = NULL;
-static size_t         g_ttf_mono_sz  = 0;
+static usize         g_ttf_mono_sz  = 0;
 static BakedFont      g_fonts[FONT_SLOTS]; /* 0:reg, 1:med/bold, 2:small, 3:large, 4:title(bold), 5:mono */
 
 /* ---- Custom RGBA Texture Slots (1..HOST_MAX_TEXTURES) ---- */
@@ -108,35 +108,35 @@ int backend_has_vsync(void) { return g_vsync_active; }
 static Atom       g_atom_paste, g_paste_target;
 static Time       g_paste_time;
 static char      *g_clip_text  = NULL;
-static size_t     g_clip_len   = 0;
-static size_t     g_clip_cap   = 0;
+static usize     g_clip_len   = 0;
+static usize     g_clip_cap   = 0;
 static char       g_last_title[256];
 
 /* Both input queues and clipboard limits must never split a UTF-8 sequence. */
-static size_t text_prefix(const unsigned char *text, size_t len, size_t room) {
+static usize text_prefix(const unsigned char *text, usize len, usize room) {
     if (len <= room) return len;
     while (room && (text[room] & 0xc0) == 0x80) --room;
     return room;
 }
 static int        g_desired_w, g_desired_h;
 
-static unsigned char *load_file_bytes(const char *path, size_t *out_sz) {
+static unsigned char *load_file_bytes(const char *path, usize *out_sz) {
     if (out_sz) *out_sz = 0;
     FILE *f = fopen(path, "rb");
     if (!f) return NULL;
     fseek(f, 0, SEEK_END);
-    long sz = ftell(f);
+    i64 sz = ftell(f);
     fseek(f, 0, SEEK_SET);
     if (sz <= 0) { fclose(f); return NULL; }
-    unsigned char *buf = (unsigned char *)malloc((size_t)sz);
+    unsigned char *buf = (unsigned char *)malloc((usize)sz);
     if (!buf) { fclose(f); return NULL; }
-    if (fread(buf, 1, (size_t)sz, f) != (size_t)sz) { free(buf); fclose(f); return NULL; }
+    if (fread(buf, 1, (usize)sz, f) != (usize)sz) { free(buf); fclose(f); return NULL; }
     fclose(f);
-    if (out_sz) *out_sz = (size_t)sz;
+    if (out_sz) *out_sz = (usize)sz;
     return buf;
 }
 
-static float font_tag_scale(int32 tag) {
+static float font_tag_scale(i32 tag) {
     switch (tag) {
         case 2:  return 0.85f; /* FONT_SMALL_TAG */
         case 3:  return 1.35f; /* FONT_LARGE_TAG */
@@ -145,32 +145,32 @@ static float font_tag_scale(int32 tag) {
     }
 }
 
-static BakedFont *font_for_tag(int32 tag) {
+static BakedFont *font_for_tag(i32 tag) {
     if (tag < 0 || tag >= FONT_SLOTS) tag = 0;
     if (!g_fonts[tag].ttf_data) return &g_fonts[0];
     return &g_fonts[tag];
 }
 
 #ifdef USE_FREETYPE
-static U32 utf8_next_cp(const unsigned char **pp, const unsigned char *end) {
+static u32 utf8_next_cp(const unsigned char **pp, const unsigned char *end) {
     const unsigned char *p = *pp;
     if (p >= end || !*p) return 0;
-    U8 c = *p++;
+    u8 c = *p++;
     if (c < 0x80) { *pp = p; return c; }
     if ((c & 0xe0) == 0xc0 && p < end && (p[0] & 0xc0) == 0x80) {
-        U32 cp = ((U32)(c & 0x1f) << 6) | (U32)(p[0] & 0x3f);
+        u32 cp = ((u32)(c & 0x1f) << 6) | (u32)(p[0] & 0x3f);
         *pp = p + 1;
         return cp;
     }
     if ((c & 0xf0) == 0xe0 && p + 1 < end && (p[0] & 0xc0) == 0x80 && (p[1] & 0xc0) == 0x80) {
-        U32 cp = ((U32)(c & 0x0f) << 12) | ((U32)(p[0] & 0x3f) << 6) | (U32)(p[1] & 0x3f);
+        u32 cp = ((u32)(c & 0x0f) << 12) | ((u32)(p[0] & 0x3f) << 6) | (u32)(p[1] & 0x3f);
         *pp = p + 2;
         return cp;
     }
     if ((c & 0xf8) == 0xf0 && p + 2 < end && (p[0] & 0xc0) == 0x80 &&
         (p[1] & 0xc0) == 0x80 && (p[2] & 0xc0) == 0x80) {
-        U32 cp = ((U32)(c & 0x07) << 18) | ((U32)(p[0] & 0x3f) << 12) |
-                 ((U32)(p[1] & 0x3f) << 6) | (U32)(p[2] & 0x3f);
+        u32 cp = ((u32)(c & 0x07) << 18) | ((u32)(p[0] & 0x3f) << 12) |
+                 ((u32)(p[1] & 0x3f) << 6) | (u32)(p[2] & 0x3f);
         *pp = p + 3;
         return cp;
     }
@@ -178,11 +178,11 @@ static U32 utf8_next_cp(const unsigned char **pp, const unsigned char *end) {
     return '?';
 }
 
-static const BakedGlyph *ft_get_glyph(BakedFont *bf, U32 cp) {
+static const BakedGlyph *ft_get_glyph(BakedFont *bf, u32 cp) {
     if (!bf->face || !bf->atlas_rgba) return NULL;
-    U32 mask = FONT_GLYPH_CAP - 1;
-    U32 slot = (cp * 2654435761u) & mask;
-    for (U32 probe = 0; probe < FONT_GLYPH_CAP; ++probe) {
+    u32 mask = FONT_GLYPH_CAP - 1;
+    u32 slot = (cp * 2654435761u) & mask;
+    for (u32 probe = 0; probe < FONT_GLYPH_CAP; ++probe) {
         BakedGlyph *g = &bf->glyphs[(slot + probe) & mask];
         if (!g->valid) {
             FT_Face use_face = bf->face;
@@ -220,8 +220,8 @@ static const BakedGlyph *ft_get_glyph(BakedFont *bf, U32 cp) {
                 if (bh > bf->shelf_h) bf->shelf_h = bh;
 
                 for (int row = 0; row < bh; ++row) {
-                    const unsigned char *src = bmp->buffer + (size_t)row * (size_t)abs(bmp->pitch);
-                    unsigned char *dst = bf->atlas_rgba + ((size_t)(ay + row) * FONT_ATLAS_W + (size_t)ax) * 4u;
+                    const unsigned char *src = bmp->buffer + (usize)row * (usize)abs(bmp->pitch);
+                    unsigned char *dst = bf->atlas_rgba + ((usize)(ay + row) * FONT_ATLAS_W + (usize)ax) * 4u;
                     for (int col = 0; col < bw; ++col) {
                         dst[col * 4 + 0] = 255;
                         dst[col * 4 + 1] = 255;
@@ -301,8 +301,8 @@ static void bake_font(BakedFont *bf, float px) {
     if (bf->ascent < 1.0f) bf->ascent = floorf(px * 0.8f);
 
     /* Pre-bake printable ASCII + crisp UI Unicode glyphs. */
-    for (U32 cp = 32; cp < 127; ++cp) ft_get_glyph(bf, cp);
-    static const U32 ui_cps[] = {
+    for (u32 cp = 32; cp < 127; ++cp) ft_get_glyph(bf, cp);
+    static const u32 ui_cps[] = {
         0x00B7, /* · middle dot */
         0x00D7, /* × multiply/close */
         0x2014, /* — em dash */
@@ -316,7 +316,7 @@ static void bake_font(BakedFont *bf, float px) {
         0x25BE, /* ▾ small down triangle */
         0x2713, /* ✓ checkmark */
     };
-    for (size_t i = 0; i < sizeof(ui_cps) / sizeof(ui_cps[0]); ++i) ft_get_glyph(bf, ui_cps[i]);
+    for (usize i = 0; i < sizeof(ui_cps) / sizeof(ui_cps[0]); ++i) ft_get_glyph(bf, ui_cps[i]);
     ft_upload_if_dirty(bf);
 }
 #else
@@ -377,7 +377,7 @@ static void init_fonts(void) {
         float a = (float)i / 255.0f;
         float g = powf(a, 1.0f / 1.42f);
         int v = (int)(g * 255.0f + 0.5f);
-        g_alpha_gamma[i] = (U8)(v < 0 ? 0 : v > 255 ? 255 : v);
+        g_alpha_gamma[i] = (u8)(v < 0 ? 0 : v > 255 ? 255 : v);
     }
 #endif
     static const char *reg_paths[] = {
@@ -432,7 +432,7 @@ static void init_fonts(void) {
 #endif
 }
 
-float backend_measure_text(int32 font_tag, float font_px, const char *text, int32 len) {
+float backend_measure_text(i32 font_tag, float font_px, const char *text, i32 len) {
     if (!text || len <= 0) return 0.0f;
     float px = font_px * font_tag_scale(font_tag);
     BakedFont *bf = font_for_tag(font_tag);
@@ -445,7 +445,7 @@ float backend_measure_text(int32 font_tag, float font_px, const char *text, int3
     const unsigned char *p = (const unsigned char *)text;
     const unsigned char *end = p + len;
     while (p < end && *p) {
-        U32 cp = utf8_next_cp(&p, end);
+        u32 cp = utf8_next_cp(&p, end);
         if (cp < 32) continue;
         const BakedGlyph *g = ft_get_glyph(bf, cp);
         if (!g) continue;
@@ -460,7 +460,7 @@ float backend_measure_text(int32 font_tag, float font_px, const char *text, int3
     return w;
 #else
     float w = 0.0f;
-    for (int32 i = 0; i < len && text[i]; i++) {
+    for (i32 i = 0; i < len && text[i]; i++) {
         unsigned char ch = (unsigned char)text[i];
         if (ch >= 32 && ch < 128) w += bf->cdata[ch - 32].xadvance;
     }
@@ -468,7 +468,7 @@ float backend_measure_text(int32 font_tag, float font_px, const char *text, int3
 #endif
 }
 
-S32 backend_upload_texture(S32 tex_id, S32 w, S32 h, const U8 *rgba) {
+i32 backend_upload_texture(i32 tex_id, i32 w, i32 h, const u8 *rgba) {
     if (tex_id < 1 || tex_id > HOST_MAX_TEXTURES || w <= 0 || h <= 0 || !rgba) return 0;
     UserTex *ut = &g_user_tex[tex_id];
     ut->w = w;
@@ -485,10 +485,10 @@ S32 backend_upload_texture(S32 tex_id, S32 w, S32 h, const U8 *rgba) {
 
 void backend_set_clipboard(const char *text) {
     if (!text) return;
-    size_t raw_len = strnlen(text, HOST_CLIPBOARD_MAX);
-    size_t len = text_prefix((const unsigned char *)text, raw_len, HOST_CLIPBOARD_MAX - 1);
+    usize raw_len = strnlen(text, HOST_CLIPBOARD_MAX);
+    usize len = text_prefix((const unsigned char *)text, raw_len, HOST_CLIPBOARD_MAX - 1);
     if (len + 1 > g_clip_cap) {
-        size_t cap = len + 1;
+        usize cap = len + 1;
         char *buf = (char *)realloc(g_clip_text, cap);
         if (!buf) return;
         g_clip_text = buf;
@@ -627,7 +627,7 @@ static void gl_draw_stroke(float x0, float y0, float x1, float y1, float thickne
     glEnd();
 }
 
-static void gl_draw_ui_icon(S32 icon_id, mu_Rect r, mu_Color c) {
+static void gl_draw_ui_icon(i32 icon_id, mu_Rect r, mu_Color c) {
     float cx = floorf((float)r.x + (float)r.w * 0.5f);
     float cy = floorf((float)r.y + (float)r.h * 0.5f);
     switch (icon_id) {
@@ -668,7 +668,7 @@ static void gl_draw_ui_icon(S32 icon_id, mu_Rect r, mu_Color c) {
         case UI_ICON_SPLIT_V: {
             /* 13x11 symmetric frame with center vertical divider and subtle right-pane tint. */
             float x0 = cx - 6.0f, y0 = cy - 5.0f;
-            mu_Color tint = mu_color(c.r, c.g, c.b, (U8)((int)c.a / 4));
+            mu_Color tint = mu_color(c.r, c.g, c.b, (u8)((int)c.a / 4));
             gl_draw_rect(cx + 1.0f, y0 + 1.0f, 5.0f, 9.0f, tint);
             gl_draw_rect_outline(x0, y0, 13.0f, 11.0f, c);
             gl_draw_rect(cx, y0 + 1.0f, 1.0f, 9.0f, c);
@@ -678,7 +678,7 @@ static void gl_draw_ui_icon(S32 icon_id, mu_Rect r, mu_Color c) {
         case UI_ICON_SPLIT_H: {
             /* 13x11 symmetric frame with center horizontal divider and subtle bottom-pane tint. */
             float x0 = cx - 6.0f, y0 = cy - 5.0f;
-            mu_Color tint = mu_color(c.r, c.g, c.b, (U8)((int)c.a / 4));
+            mu_Color tint = mu_color(c.r, c.g, c.b, (u8)((int)c.a / 4));
             gl_draw_rect(x0 + 1.0f, cy + 1.0f, 11.0f, 4.0f, tint);
             gl_draw_rect_outline(x0, y0, 13.0f, 11.0f, c);
             gl_draw_rect(x0 + 1.0f, cy, 11.0f, 1.0f, c);
@@ -702,7 +702,7 @@ static void gl_draw_ui_icon(S32 icon_id, mu_Rect r, mu_Color c) {
     }
 }
 
-static void gl_draw_text(int32 font_tag, float x, float y, float font_px, const char *str, mu_Color c) {
+static void gl_draw_text(i32 font_tag, float x, float y, float font_px, const char *str, mu_Color c) {
     if (g_solid_count) solid_flush();
     if (g_sdf.count) sdf_flush();
     if (!str || !str[0]) return;
@@ -721,7 +721,7 @@ static void gl_draw_text(int32 font_tag, float x, float y, float font_px, const 
     FT_UInt prev_gid = 0;
     int has_kern = bf->face && !bf->is_mono && FT_HAS_KERNING(bf->face);
     for (const unsigned char *p = s; p < end && *p; ) {
-        U32 cp = utf8_next_cp(&p, end);
+        u32 cp = utf8_next_cp(&p, end);
         if (cp < 32) continue;
         const BakedGlyph *g = ft_get_glyph(bf, cp);
         if (!g) continue;
@@ -783,7 +783,7 @@ static void render_draw_stream(const DrawStream *ds, int win_w, int win_h, float
         glDisable(GL_SCISSOR_TEST);
         return;
     }
-    for (U32 i = 0; i < ds->cmd_count; ++i) {
+    for (u32 i = 0; i < ds->cmd_count; ++i) {
         const DrawCmd *cmd = &ds->cmds[i];
         if (cmd->type == DRAW_CMD_CLIP || cmd->type == DRAW_CMD_ICON) render_flush_all();
         switch (cmd->type) {
@@ -865,7 +865,7 @@ static void render_overlays(const FrameOutput *out, Vec2 mp, int win_w, int win_
         }
         float max_w = 0.0f;
         for (int index = 0; index < line_count; ++index) {
-            float lw = backend_measure_text(2, sz, lines[index], (int32)lens[index]);
+            float lw = backend_measure_text(2, sz, lines[index], (i32)lens[index]);
             if (lw > max_w) max_w = lw;
         }
         float pad_x = 10.0f;
@@ -899,7 +899,7 @@ static void render_overlays(const FrameOutput *out, Vec2 mp, int win_w, int win_
             if (lens[index] <= 0) continue;
             char line_buf[256];
             int copy_len = lens[index] < (int)sizeof(line_buf) - 1 ? lens[index] : (int)sizeof(line_buf) - 1;
-            memcpy(line_buf, lines[index], (size_t)copy_len);
+            memcpy(line_buf, lines[index], (usize)copy_len);
             line_buf[copy_len] = '\0';
             mu_Color text_col = index == 0 ? (mu_Color){234, 240, 248, 255}
                                            : (mu_Color){166, 178, 196, 255};
@@ -910,7 +910,7 @@ static void render_overlays(const FrameOutput *out, Vec2 mp, int win_w, int win_
     if (out->copy_toast_timer > 0.0f) {
         float af = out->copy_toast_timer / 0.45f;
         if (af > 1.0f) af = 1.0f;
-        uint8 a = (uint8)(af * 240.0f);
+        u8 a = (u8)(af * 240.0f);
         float drift = (1.1f - out->copy_toast_timer) * 24.0f;
         float sz = 15.0f;
         float tw = backend_measure_text(2, sz, "Copied!", 7);
@@ -942,7 +942,7 @@ static float render_clang_badge(int win_w, int win_h) {
         snprintf(badge, sizeof(badge), "clang: clean");
     }
     float sz = 15.0f; /* font_tag=2 scales by 0.80 -> 12px without thrashing g_fonts[0] */
-    float tw = backend_measure_text(2, sz, badge, (int32)strlen(badge));
+    float tw = backend_measure_text(2, sz, badge, (i32)strlen(badge));
     float bw = ceilf(tw + 16.0f), bh = 22.0f;
     float x = floorf((float)win_w - bw - 10.0f), y = floorf((float)win_h - bh - 8.0f);
     gl_draw_rect(x, y, bw, bh, (mu_Color){28, 31, 37, 225});
@@ -961,7 +961,7 @@ static int render_host_update_pill(int win_w, int win_h, Vec2 mp, float right_x)
         ? "Host updated · Restart after rec"
         : "Host updated · Restart";
     float sz = 15.0f;
-    float tw = backend_measure_text(2, sz, label, (int32)strlen(label));
+    float tw = backend_measure_text(2, sz, label, (i32)strlen(label));
     float bw = ceilf(tw + 18.0f), bh = 22.0f;
     float x = floorf(right_x - bw);
     if (x < 10.0f) x = 10.0f;
@@ -1168,20 +1168,20 @@ void backend_present(const DrawStream *ds, const FrameOutput *out, Vec2 mp, int 
 
 int backend_save_screenshot(const char *path, int w, int h) {
     if (g_headless || !path || !path[0] || w <= 0 || h <= 0) return 0;
-    size_t row_bytes = (size_t)w * 3;
-    unsigned char *pix = (unsigned char *)malloc(row_bytes * (size_t)h);
+    usize row_bytes = (usize)w * 3;
+    unsigned char *pix = (unsigned char *)malloc(row_bytes * (usize)h);
     if (!pix) return 0;
     glPixelStorei(GL_PACK_ALIGNMENT, 1);
     glReadPixels(0, 0, w, h, GL_RGB, GL_UNSIGNED_BYTE, pix);
 
-    size_t plen = strlen(path);
+    usize plen = strlen(path);
     int is_ppm = (plen >= 4 && strcmp(path + plen - 4, ".ppm") == 0);
     int ok = 0;
     if (is_ppm) {
         FILE *f = fopen(path, "wb");
         if (f) {
             fprintf(f, "P6\n%d %d\n255\n", w, h);
-            for (int y = h - 1; y >= 0; y--) fwrite(pix + (size_t)y * row_bytes, 1, row_bytes, f);
+            for (int y = h - 1; y >= 0; y--) fwrite(pix + (usize)y * row_bytes, 1, row_bytes, f);
             fclose(f);
             ok = 1;
         }
@@ -1232,13 +1232,13 @@ static void query_desktop_workarea(int screen, int *out_x, int *out_y, int *out_
     if (g_atom_workarea != None) {
         Atom actual_type = None;
         int actual_format = 0;
-        unsigned long count = 0, remaining = 0;
+        usize count = 0, remaining = 0;
         unsigned char *data = NULL;
         if (XGetWindowProperty(g_dpy, RootWindow(g_dpy, screen), g_atom_workarea,
                                0, 4, False, XA_CARDINAL,
                                &actual_type, &actual_format, &count, &remaining, &data) == Success &&
             data && actual_type == XA_CARDINAL && actual_format == 32 && count >= 4) {
-            const long *vals = (const long *)data;
+            const isize *vals = (const isize *)data;
             if (vals[2] >= HOST_WIN_MIN_W && vals[3] >= HOST_WIN_MIN_H &&
                 vals[2] <= dw && vals[3] <= dh) {
                 wx = (int)vals[0];
@@ -1258,14 +1258,14 @@ static int query_window_maximized(void) {
     if (g_headless || !g_dpy || !g_win || g_atom_wm_state == None) return 0;
     Atom actual_type = None;
     int actual_format = 0;
-    unsigned long count = 0, remaining = 0;
+    usize count = 0, remaining = 0;
     unsigned char *data = NULL;
     int mask = 0;
     if (XGetWindowProperty(g_dpy, g_win, g_atom_wm_state, 0, 32, False, XA_ATOM,
                            &actual_type, &actual_format, &count, &remaining, &data) == Success &&
         data && actual_type == XA_ATOM && actual_format == 32) {
         const Atom *atoms = (const Atom *)data;
-        for (unsigned long i = 0; i < count; ++i) {
+        for (usize i = 0; i < count; ++i) {
             if (atoms[i] == g_atom_max_horz) mask |= 1;
             if (atoms[i] == g_atom_max_vert) mask |= 2;
         }
@@ -1280,12 +1280,12 @@ static void query_frame_extents(int *out_left, int *out_top) {
     if (g_headless || !g_dpy || !g_win || g_atom_frame_extents == None) return;
     Atom actual_type = None;
     int actual_format = 0;
-    unsigned long count = 0, remaining = 0;
+    usize count = 0, remaining = 0;
     unsigned char *data = NULL;
     if (XGetWindowProperty(g_dpy, g_win, g_atom_frame_extents, 0, 4, False, XA_CARDINAL,
                            &actual_type, &actual_format, &count, &remaining, &data) == Success &&
         data && actual_type == XA_CARDINAL && actual_format == 32 && count >= 4) {
-        const long *ext = (const long *)data;
+        const isize *ext = (const isize *)data;
         if (ext[0] >= 0 && ext[0] <= 200) *out_left = (int)ext[0];
         if (ext[2] >= 0 && ext[2] <= 200) *out_top  = (int)ext[2];
     }
@@ -1474,8 +1474,8 @@ int backend_init(int headless, int win_w, int win_h) {
         ev.xclient.message_type = g_atom_wm_state;
         ev.xclient.format = 32;
         ev.xclient.data.l[0] = 1; /* _NET_WM_STATE_ADD */
-        ev.xclient.data.l[1] = (g_win_geom.maximized & 1) ? (long)g_atom_max_horz : 0;
-        ev.xclient.data.l[2] = (g_win_geom.maximized & 2) ? (long)g_atom_max_vert : 0;
+        ev.xclient.data.l[1] = (g_win_geom.maximized & 1) ? (i64)g_atom_max_horz : 0;
+        ev.xclient.data.l[2] = (g_win_geom.maximized & 2) ? (i64)g_atom_max_vert : 0;
         ev.xclient.data.l[3] = 1; /* normal application source */
         XSendEvent(g_dpy, RootWindow(g_dpy, screen), False,
                    SubstructureRedirectMask | SubstructureNotifyMask, &ev);
@@ -1597,10 +1597,10 @@ static void launch_button(XButtonEvent *button) {
 }
 #endif
 
-static void queue_text(const unsigned char *text, size_t len) {
-    size_t n = text_prefix(text, len, HOST_TEXT_INPUT_MAX - g_rt.pending_text_len);
+static void queue_text(const unsigned char *text, usize len) {
+    usize n = text_prefix(text, len, HOST_TEXT_INPUT_MAX - g_rt.pending_text_len);
     memcpy(g_rt.pending_text + g_rt.pending_text_len, text, n);
-    g_rt.pending_text_len += (U32)n;
+    g_rt.pending_text_len += (u32)n;
 }
 
 static void request_paste(Atom target, Time time) {
@@ -1627,18 +1627,18 @@ static void receive_paste(const XSelectionEvent *ev) {
 
     Atom type;
     int format;
-    unsigned long count, remaining;
+    usize count, remaining;
     unsigned char *data = NULL;
     /* One extra word for UTF-8 lookahead; no incremental transfers. */
     if (XGetWindowProperty(g_dpy, g_win, g_atom_paste, 0, HOST_TEXT_INPUT_MAX / 4 + 1,
                            False, ev->target, &type, &format, &count, &remaining, &data) == Success &&
         type == ev->target && format == 8 && data && count) {
-        size_t len = 0;
+        usize len = 0;
         while (len < count && data[len]) ++len;
         if (type == XA_STRING) {
             unsigned char utf8[2 * (HOST_TEXT_INPUT_MAX + 4)];
-            size_t n = 0;
-            for (size_t i = 0; i < len; ++i) {
+            usize n = 0;
+            for (usize i = 0; i < len; ++i) {
                 unsigned char c = data[i];
                 if (c < 128) utf8[n++] = c;
                 else {
@@ -1729,7 +1729,7 @@ void backend_pump_events(void) {
                 }
                 int btn = backend_mouse_button_index(ev.xbutton.button);
                 if (btn != MOUSE_BUTTON_NONE) {
-                    U32 bit = 1u << btn;
+                    u32 bit = 1u << btn;
                     if ((g_rt.held_mouse & bit) == 0) g_rt.pending_mouse_down |= bit;
                     g_rt.held_mouse |= bit;
                 } else if (ev.xbutton.button == 4) {
@@ -1750,7 +1750,7 @@ void backend_pump_events(void) {
             case ButtonRelease: {
                 int btn = backend_mouse_button_index(ev.xbutton.button);
                 if (btn != MOUSE_BUTTON_NONE) {
-                    U32 bit = 1u << btn;
+                    u32 bit = 1u << btn;
 #ifdef USE_LIBTCC_JIT
                     if (launcher_visible() || !(g_rt.held_mouse & bit)) break;
 #endif
@@ -1795,7 +1795,7 @@ void backend_pump_events(void) {
                     char txt[16];
                     int tlen = XLookupString(&ev.xkey, txt, (int)sizeof(txt) - 1, NULL, NULL);
                     if (tlen > 0 && (unsigned char)txt[0] >= 32 && (unsigned char)txt[0] < 127) {
-                        queue_text((const unsigned char *)txt, (size_t)tlen);
+                        queue_text((const unsigned char *)txt, (usize)tlen);
                     }
                 }
                 break;
@@ -1853,11 +1853,11 @@ void backend_pump_events(void) {
                     XChangeProperty(req->display, req->requestor, prop, XA_ATOM, 32, PropModeReplace, (unsigned char *)tgts, 3);
                     resp.xselection.property = prop;
                 } else if (req->target == g_atom_utf8 || req->target == g_atom_string) {
-                    long max_words = XExtendedMaxRequestSize(req->display);
+                    i64 max_words = XExtendedMaxRequestSize(req->display);
                     if (max_words <= 0) max_words = XMaxRequestSize(req->display);
-                    size_t limit = max_words > 64 ? (size_t)(max_words - 64) * 4 : 0;
+                    usize limit = max_words > 64 ? (usize)(max_words - 64) * 4 : 0;
                     const unsigned char *src = (const unsigned char *)(g_clip_text ? g_clip_text : "");
-                    size_t n = text_prefix(src, g_clip_len, limit);
+                    usize n = text_prefix(src, g_clip_len, limit);
                     XChangeProperty(req->display, req->requestor, prop, req->target, 8, PropModeReplace,
                                     src, (int)n);
                     resp.xselection.property = prop;

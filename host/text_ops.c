@@ -6,7 +6,7 @@
 
 enum { CC_WS = 1, CC_ALPHA = 2, CC_DIGIT = 4, CC_IDENT = 6 };
 
-static const U8 g_cc[256] = {
+static const u8 g_cc[256] = {
     [' ']  = CC_WS, ['\t'] = CC_WS, ['\r'] = CC_WS, ['\n'] = CC_WS, ['\f'] = CC_WS, ['\v'] = CC_WS,
     ['0']  = CC_DIGIT, ['1'] = CC_DIGIT, ['2'] = CC_DIGIT, ['3'] = CC_DIGIT, ['4'] = CC_DIGIT,
     ['5']  = CC_DIGIT, ['6'] = CC_DIGIT, ['7'] = CC_DIGIT, ['8'] = CC_DIGIT, ['9'] = CC_DIGIT,
@@ -99,7 +99,7 @@ static inline int is_c_keyword(const char *s, int n) {
     }
 }
 
-S32 fastc_lex_c(const char *src, S32 len, U8 *tags, U32 *starts, S32 cap, FastcTokStats *out_stats) {
+i32 fastc_lex_c(const char *src, i32 len, u8 *tags, u32 *starts, i32 cap, FastcTokStats *out_stats) {
     FastcTokStats st = {0};
     if (!src || len <= 0 || !tags || !starts || cap <= 0) {
         if (starts && cap >= 0) starts[0] = 0;
@@ -107,32 +107,32 @@ S32 fastc_lex_c(const char *src, S32 len, U8 *tags, U32 *starts, S32 cap, FastcT
         return 0;
     }
 
-    S32 sc = 0;
-    S32 i = 0;
+    i32 sc = 0;
+    i32 i = 0;
     int line_start = 1;
     while (i < len) {
-        U8 c = (U8)src[i];
-        U8 cc = g_cc[c];
+        u8 c = (u8)src[i];
+        u8 cc = g_cc[c];
         if (cc == CC_WS) {
-            S32 begin = i;
+            i32 begin = i;
             while (i < len) {
-                U8 w = (U8)src[i];
+                u8 w = (u8)src[i];
                 if (w == '\n') line_start = 1;
                 if (g_cc[w] != CC_WS) break;
                 i++;
             }
-            if (sc < cap) { tags[sc] = FASTC_TOK_NONE; starts[sc] = (U32)begin; sc++; }
+            if (sc < cap) { tags[sc] = FASTC_TOK_NONE; starts[sc] = (u32)begin; sc++; }
             continue;
         }
         if (line_start && c == '#') {
-            S32 begin = i;
+            i32 begin = i;
             while (i < len) {
                 if (src[i] == '\\' && i + 1 < len && src[i + 1] == '\n') { i += 2; continue; }
                 if (src[i] == '\\' && i + 2 < len && src[i + 1] == '\r' && src[i + 2] == '\n') { i += 3; continue; }
                 if (src[i] == '\n') break;
                 i++;
             }
-            if (sc < cap) { tags[sc] = FASTC_TOK_PREPROC; starts[sc] = (U32)begin; sc++; }
+            if (sc < cap) { tags[sc] = FASTC_TOK_PREPROC; starts[sc] = (u32)begin; sc++; }
             st.preproc++; st.total++;
             line_start = 0;
             continue;
@@ -140,85 +140,85 @@ S32 fastc_lex_c(const char *src, S32 len, U8 *tags, U32 *starts, S32 cap, FastcT
         line_start = 0;
 
         if (cc == CC_ALPHA) {
-            S32 begin = i++;
-            while (i < len && (g_cc[(U8)src[i]] & CC_IDENT)) i++;
+            i32 begin = i++;
+            while (i < len && (g_cc[(u8)src[i]] & CC_IDENT)) i++;
             if (is_c_keyword(src + begin, i - begin)) {
-                if (sc < cap) { tags[sc] = FASTC_TOK_KEYWORD; starts[sc] = (U32)begin; sc++; }
+                if (sc < cap) { tags[sc] = FASTC_TOK_KEYWORD; starts[sc] = (u32)begin; sc++; }
                 st.keywords++;
             } else {
-                if (sc < cap) { tags[sc] = FASTC_TOK_IDENT; starts[sc] = (U32)begin; sc++; }
+                if (sc < cap) { tags[sc] = FASTC_TOK_IDENT; starts[sc] = (u32)begin; sc++; }
                 st.idents++;
             }
             st.total++;
             continue;
         }
-        if (cc == CC_DIGIT || (c == '.' && i + 1 < len && g_cc[(U8)src[i + 1]] == CC_DIGIT)) {
-            S32 begin = i++;
-            while (i < len && ((g_cc[(U8)src[i]] & CC_IDENT) || src[i] == '.')) i++;
-            if (sc < cap) { tags[sc] = FASTC_TOK_NUMBER; starts[sc] = (U32)begin; sc++; }
+        if (cc == CC_DIGIT || (c == '.' && i + 1 < len && g_cc[(u8)src[i + 1]] == CC_DIGIT)) {
+            i32 begin = i++;
+            while (i < len && ((g_cc[(u8)src[i]] & CC_IDENT) || src[i] == '.')) i++;
+            if (sc < cap) { tags[sc] = FASTC_TOK_NUMBER; starts[sc] = (u32)begin; sc++; }
             st.numbers++; st.total++;
             continue;
         }
         if (c == '/' && i + 1 < len) {
             if (src[i + 1] == '/') {
-                S32 begin = i;
+                i32 begin = i;
                 i += 2;
                 while (i < len && src[i] != '\n') i++;
-                if (sc < cap) { tags[sc] = FASTC_TOK_COMMENT; starts[sc] = (U32)begin; sc++; }
+                if (sc < cap) { tags[sc] = FASTC_TOK_COMMENT; starts[sc] = (u32)begin; sc++; }
                 st.comments++; st.total++;
                 continue;
             }
             if (src[i + 1] == '*') {
-                S32 begin = i;
+                i32 begin = i;
                 i += 2;
                 while (i + 1 < len && !(src[i] == '*' && src[i + 1] == '/')) i++;
                 i = (i + 1 < len) ? (i + 2) : len;
-                if (sc < cap) { tags[sc] = FASTC_TOK_COMMENT; starts[sc] = (U32)begin; sc++; }
+                if (sc < cap) { tags[sc] = FASTC_TOK_COMMENT; starts[sc] = (u32)begin; sc++; }
                 st.comments++; st.total++;
                 continue;
             }
         }
         if (c == '"' || c == '\'') {
-            S32 begin = i++;
-            U8 quote = c;
-            while (i < len && (U8)src[i] != quote && src[i] != '\n') {
+            i32 begin = i++;
+            u8 quote = c;
+            while (i < len && (u8)src[i] != quote && src[i] != '\n') {
                 if (src[i] == '\\' && i + 1 < len) i += 2;
                 else i++;
             }
-            if (i < len && (U8)src[i] == quote) i++;
-            if (sc < cap) { tags[sc] = FASTC_TOK_STRING; starts[sc] = (U32)begin; sc++; }
+            if (i < len && (u8)src[i] == quote) i++;
+            if (sc < cap) { tags[sc] = FASTC_TOK_STRING; starts[sc] = (u32)begin; sc++; }
             st.strings++; st.total++;
             continue;
         }
-        if (sc < cap) { tags[sc] = FASTC_TOK_PUNCT; starts[sc] = (U32)i; sc++; }
+        if (sc < cap) { tags[sc] = FASTC_TOK_PUNCT; starts[sc] = (u32)i; sc++; }
         st.punct++; st.total++;
         i++;
     }
-    starts[sc] = (U32)len;
+    starts[sc] = (u32)len;
     if (out_stats) *out_stats = st;
     return sc;
 }
 
-S32 fastc_index_lines(const char *src, S32 len, S32 *line_off, S32 *line_cols, U8 *line_ascii,
-                      S32 cap, S32 *out_capped) {
+i32 fastc_index_lines(const char *src, i32 len, i32 *line_off, i32 *line_cols, u8 *line_ascii,
+                      i32 cap, i32 *out_capped) {
     if (out_capped) *out_capped = 0;
     if (!src || len <= 0 || !line_off || !line_cols || !line_ascii || cap <= 0) {
         if (line_off && cap >= 0) line_off[0] = 0;
         return 0;
     }
-    const U8 *p = (const U8 *)src;
-    S32 lines = 0;
-    S32 i = 0;
+    const u8 *p = (const u8 *)src;
+    i32 lines = 0;
+    i32 i = 0;
     while (i < len) {
         if (lines >= cap) {
             if (out_capped) *out_capped = 1;
             break;
         }
         line_off[lines] = i;
-        S32 col = 0;
-        U8 ascii = 1;
+        i32 col = 0;
+        u8 ascii = 1;
         while (i < len) {
-            U8 c = p[i++];
+            u8 c = p[i++];
             if (c == '\n') break;
             if (c == '\r' && i < len && p[i] == '\n') { ++i; break; }
             if (c == '\t') col += 4 - (col & 3);
@@ -236,25 +236,25 @@ S32 fastc_index_lines(const char *src, S32 len, S32 *line_off, S32 *line_cols, U
     return lines;
 }
 
-S32 fastc_wrap_prefix(const char *src, const S32 *line_off, const S32 *line_cols,
-                      const U8 *line_ascii, S32 nlines, S32 columns, S32 *line_prefix) {
+i32 fastc_wrap_prefix(const char *src, const i32 *line_off, const i32 *line_cols,
+                      const u8 *line_ascii, i32 nlines, i32 columns, i32 *line_prefix) {
     if (!line_prefix || nlines <= 0) {
         if (line_prefix) line_prefix[0] = 0;
         return 0;
     }
     if (columns < 1) columns = 1;
-    S32 total = 0;
-    for (S32 i = 0; i < nlines; ++i) {
+    i32 total = 0;
+    for (i32 i = 0; i < nlines; ++i) {
         line_prefix[i] = total;
-        S32 w = line_cols[i];
-        S32 r = w > 0 ? (w + columns - 1) / columns : 1;
+        i32 w = line_cols[i];
+        i32 r = w > 0 ? (w + columns - 1) / columns : 1;
         if (!line_ascii[i] && w > 70 && src && line_off) {
-            S32 pos = line_off[i];
-            S32 end = line_off[i + 1];
-            S32 col = 0, spaces = 0;
+            i32 pos = line_off[i];
+            i32 end = line_off[i + 1];
+            i32 col = 0, spaces = 0;
             r = 0;
             while (pos < end || spaces > 0) {
-                S32 n = 0, start = col;
+                i32 n = 0, start = col;
                 while (col - start < columns && n < 280 && (pos < end || spaces > 0)) {
                     if (!spaces && pos + 1 < end && src[pos] == '\r' && src[pos + 1] == '\n') ++pos;
                     if (!spaces && src[pos] == '\n') break;
@@ -266,10 +266,10 @@ S32 fastc_wrap_prefix(const char *src, const S32 *line_off, const S32 *line_cols
                         --spaces;
                         ++n;
                     } else {
-                        U8 c = (U8)src[pos++];
+                        u8 c = (u8)src[pos++];
                         ++n;
-                        S32 extra = c >= 240 ? 3 : c >= 224 ? 2 : c >= 192;
-                        while (extra-- > 0 && pos < end && ((U8)src[pos] & 192) == 128) {
+                        i32 extra = c >= 240 ? 3 : c >= 224 ? 2 : c >= 192;
+                        while (extra-- > 0 && pos < end && ((u8)src[pos] & 192) == 128) {
                             ++n;
                             ++pos;
                         }
@@ -289,38 +289,36 @@ S32 fastc_wrap_prefix(const char *src, const S32 *line_off, const S32 *line_cols
     return total;
 }
 
-static U8 ascii_lower(U8 byte) {
-    return (byte >= 'A' && byte <= 'Z') ? (U8)(byte - 'A' + 'a') : byte;
-}
+/* ascii_lower provided by base.h */
 
-static S32 is_word_separator(U8 byte) {
+static i32 is_word_separator(u8 byte) {
     return byte == '/' || byte == '_' || byte == '-' || byte == '.' ||
            byte == ' ' || byte == ':' || byte == '\\';
 }
 
-static S32 score_subsequence(const char *query, S32 query_length,
-                             const char *candidate, S32 candidate_length,
-                             S32 start_offset, S32 basename_offset) {
-    S32 query_index = 0;
+static i32 score_subsequence(const char *query, i32 query_length,
+                             const char *candidate, i32 candidate_length,
+                             i32 start_offset, i32 basename_offset) {
+    i32 query_index = 0;
     while (query_index < query_length && query[query_index] == ' ') query_index++;
     if (query_index >= query_length) return 1000 - candidate_length;
 
-    S32 score = 1000;
-    S32 previous_match = -1;
-    S32 streak = 0;
-    S32 candidate_index = start_offset;
+    i32 score = 1000;
+    i32 previous_match = -1;
+    i32 streak = 0;
+    i32 candidate_index = start_offset;
 
     while (query_index < query_length) {
-        U8 raw_query = (U8)query[query_index];
+        u8 raw_query = (u8)query[query_index];
         if (raw_query == ' ') {
             query_index++;
             streak = 0;
             continue;
         }
-        U8 target = ascii_lower(raw_query);
-        S32 found = -1;
+        u8 target = ascii_lower(raw_query);
+        i32 found = -1;
         while (candidate_index < candidate_length) {
-            if (ascii_lower((U8)candidate[candidate_index]) == target) {
+            if (ascii_lower((u8)candidate[candidate_index]) == target) {
                 found = candidate_index;
                 break;
             }
@@ -334,19 +332,19 @@ static S32 score_subsequence(const char *query, S32 query_length,
         } else {
             streak = 0;
             if (previous_match >= 0) {
-                S32 gap = found - previous_match - 1;
+                i32 gap = found - previous_match - 1;
                 score -= gap < 20 ? gap * 2 : 40;
             }
         }
 
-        if (found == 0 || is_word_separator((U8)candidate[found - 1])) {
+        if (found == 0 || is_word_separator((u8)candidate[found - 1])) {
             score += 24;
         } else if (candidate[found] >= 'A' && candidate[found] <= 'Z' &&
                    candidate[found - 1] >= 'a' && candidate[found - 1] <= 'z') {
             score += 18;
         }
         if (found >= basename_offset) score += 12;
-        if ((U8)candidate[found] == raw_query) score += 4;
+        if ((u8)candidate[found] == raw_query) score += 4;
 
         previous_match = found;
         candidate_index = found + 1;
@@ -357,44 +355,44 @@ static S32 score_subsequence(const char *query, S32 query_length,
     return score < 0 ? 0 : score;
 }
 
-S32 fastc_fuzzy_score(const char *query, S32 query_length,
-                      const char *candidate, S32 candidate_length) {
+i32 fastc_fuzzy_score(const char *query, i32 query_length,
+                      const char *candidate, i32 candidate_length) {
     if (!candidate || candidate_length <= 0) return -1;
     if (!query || query_length <= 0) return 1000 - candidate_length > 0 ? 1000 - candidate_length : 0;
 
-    S32 basename_offset = 0;
-    for (S32 index = candidate_length - 1; index >= 0; --index) {
+    i32 basename_offset = 0;
+    for (i32 index = candidate_length - 1; index >= 0; --index) {
         if (candidate[index] == '/') {
             basename_offset = index + 1;
             break;
         }
     }
 
-    S32 full_score = score_subsequence(query, query_length, candidate, candidate_length, 0, basename_offset);
+    i32 full_score = score_subsequence(query, query_length, candidate, candidate_length, 0, basename_offset);
     if (full_score < 0) return -1;
     if (basename_offset > 0 && basename_offset < candidate_length) {
-        S32 base_score = score_subsequence(query, query_length, candidate, candidate_length,
+        i32 base_score = score_subsequence(query, query_length, candidate, candidate_length,
                                            basename_offset, basename_offset);
         if (base_score > full_score) full_score = base_score + 16;
     }
     return full_score;
 }
 
-S32 fastc_fuzzy_rank_pool(const char *query, S32 query_length,
-                          const char *pool, const U32 *offsets, const U16 *lengths, S32 count,
-                          S32 *out_indices, S32 *out_scores, S32 max_results) {
+i32 fastc_fuzzy_rank_pool(const char *query, i32 query_length,
+                          const char *pool, const u32 *offsets, const u16 *lengths, i32 count,
+                          i32 *out_indices, i32 *out_scores, i32 max_results) {
     if (!pool || !offsets || !lengths || !out_indices || !out_scores || count <= 0 || max_results <= 0)
         return 0;
-    S32 found = 0;
-    for (S32 index = 1; index < count; ++index) {
-        U16 path_length = lengths[index];
+    i32 found = 0;
+    for (i32 index = 1; index < count; ++index) {
+        u16 path_length = lengths[index];
         if (path_length == 0) continue;
         const char *candidate = pool + offsets[index];
-        S32 score = fastc_fuzzy_score(query, query_length, candidate, (S32)path_length);
+        i32 score = fastc_fuzzy_score(query, query_length, candidate, (i32)path_length);
         if (score < 0) continue;
         if (found == max_results && score <= out_scores[found - 1]) continue;
 
-        S32 insert_at = found < max_results ? found : found - 1;
+        i32 insert_at = found < max_results ? found : found - 1;
         while (insert_at > 0 && score > out_scores[insert_at - 1]) {
             out_scores[insert_at] = out_scores[insert_at - 1];
             out_indices[insert_at] = out_indices[insert_at - 1];
@@ -407,64 +405,64 @@ S32 fastc_fuzzy_rank_pool(const char *query, S32 query_length,
     return found;
 }
 
-S32 fastc_build_relpaths(const S32 *parents, const U32 *name_offsets, const U16 *name_lengths,
-                         const char *names_pool, U32 names_cap, S32 count,
-                         U32 *out_offsets, U16 *out_lengths, char *out_pool, U32 out_cap) {
+i32 fastc_build_relpaths(const i32 *parents, const u32 *name_offsets, const u16 *name_lengths,
+                         const char *names_pool, u32 names_cap, i32 count,
+                         u32 *out_offsets, u16 *out_lengths, char *out_pool, u32 out_cap) {
     if (!parents || !name_offsets || !name_lengths || !names_pool ||
         !out_offsets || !out_lengths || !out_pool || count <= 0 || out_cap == 0)
         return 0;
     out_offsets[0] = 0;
     out_lengths[0] = 0;
     out_pool[0] = '\0';
-    U32 used = 1;
-    for (S32 index = 1; index < count; ++index) {
-        U32 name_off = name_offsets[index];
-        U32 name_len = name_lengths[index];
+    u32 used = 1;
+    for (i32 index = 1; index < count; ++index) {
+        u32 name_off = name_offsets[index];
+        u32 name_len = name_lengths[index];
         if (name_off >= names_cap || name_len > names_cap - name_off) {
             out_offsets[index] = 0;
             out_lengths[index] = 0;
             continue;
         }
-        S32 parent = parents[index];
-        U32 parent_len = (parent > 0 && parent < index) ? out_lengths[parent] : 0;
-        U32 need = parent_len + (parent_len ? 1u : 0u) + name_len;
+        i32 parent = parents[index];
+        u32 parent_len = (parent > 0 && parent < index) ? out_lengths[parent] : 0;
+        u32 need = parent_len + (parent_len ? 1u : 0u) + name_len;
         if (need >= 65535u || used + need + 1u > out_cap) {
             out_offsets[index] = 0;
             out_lengths[index] = 0;
             continue;
         }
-        U32 offset = used;
+        u32 offset = used;
         if (parent_len > 0) {
-            U32 parent_off = out_offsets[parent];
-            for (U32 k = 0; k < parent_len; ++k) out_pool[offset + k] = out_pool[parent_off + k];
+            u32 parent_off = out_offsets[parent];
+            for (u32 k = 0; k < parent_len; ++k) out_pool[offset + k] = out_pool[parent_off + k];
             out_pool[offset + parent_len] = '/';
-            for (U32 k = 0; k < name_len; ++k) out_pool[offset + parent_len + 1u + k] = names_pool[name_off + k];
+            for (u32 k = 0; k < name_len; ++k) out_pool[offset + parent_len + 1u + k] = names_pool[name_off + k];
         } else {
-            for (U32 k = 0; k < name_len; ++k) out_pool[offset + k] = names_pool[name_off + k];
+            for (u32 k = 0; k < name_len; ++k) out_pool[offset + k] = names_pool[name_off + k];
         }
         out_pool[offset + need] = '\0';
         out_offsets[index] = offset;
-        out_lengths[index] = (U16)need;
+        out_lengths[index] = (u16)need;
         used += need + 1u;
     }
     return count;
 }
 
-static S32 compare_u32_pair(S32 left_index, U32 left_key, S32 right_index, U32 right_key, S32 descending) {
+static i32 compare_u32_pair(i32 left_index, u32 left_key, i32 right_index, u32 right_key, i32 descending) {
     if (left_key != right_key) {
-        S32 cmp = left_key < right_key ? -1 : 1;
+        i32 cmp = left_key < right_key ? -1 : 1;
         return descending ? -cmp : cmp;
     }
     return left_index < right_index ? -1 : (left_index > right_index ? 1 : 0);
 }
 
-void fastc_sort_u32_pairs(S32 *indices, const U32 *keys, S32 count, S32 descending) {
+void fastc_sort_u32_pairs(i32 *indices, const u32 *keys, i32 count, i32 descending) {
     if (!indices || !keys || count <= 1) return;
-    for (S32 start = count / 2 - 1; start >= 0; --start) {
-        S32 root = start;
+    for (i32 start = count / 2 - 1; start >= 0; --start) {
+        i32 root = start;
         while (root * 2 + 1 < count) {
-            S32 child = root * 2 + 1;
-            S32 swap_index = root;
+            i32 child = root * 2 + 1;
+            i32 swap_index = root;
             if (compare_u32_pair(indices[swap_index], keys[indices[swap_index]],
                                  indices[child], keys[indices[child]], descending) < 0) {
                 swap_index = child;
@@ -475,20 +473,20 @@ void fastc_sort_u32_pairs(S32 *indices, const U32 *keys, S32 count, S32 descendi
                 swap_index = child + 1;
             }
             if (swap_index == root) break;
-            S32 temp = indices[root];
+            i32 temp = indices[root];
             indices[root] = indices[swap_index];
             indices[swap_index] = temp;
             root = swap_index;
         }
     }
-    for (S32 end = count - 1; end > 0; --end) {
-        S32 temp = indices[end];
+    for (i32 end = count - 1; end > 0; --end) {
+        i32 temp = indices[end];
         indices[end] = indices[0];
         indices[0] = temp;
-        S32 root = 0;
+        i32 root = 0;
         while (root * 2 + 1 < end) {
-            S32 child = root * 2 + 1;
-            S32 swap_index = root;
+            i32 child = root * 2 + 1;
+            i32 swap_index = root;
             if (compare_u32_pair(indices[swap_index], keys[indices[swap_index]],
                                  indices[child], keys[indices[child]], descending) < 0) {
                 swap_index = child;
@@ -499,7 +497,7 @@ void fastc_sort_u32_pairs(S32 *indices, const U32 *keys, S32 count, S32 descendi
                 swap_index = child + 1;
             }
             if (swap_index == root) break;
-            S32 swap_temp = indices[root];
+            i32 swap_temp = indices[root];
             indices[root] = indices[swap_index];
             indices[swap_index] = swap_temp;
             root = swap_index;
@@ -507,27 +505,27 @@ void fastc_sort_u32_pairs(S32 *indices, const U32 *keys, S32 count, S32 descendi
     }
 }
 
-static S32 compare_pool_string(S32 left_index, S32 right_index, const char *pool,
-                               const U32 *offsets, S32 offset_count, S32 descending) {
+static i32 compare_pool_string(i32 left_index, i32 right_index, const char *pool,
+                               const u32 *offsets, i32 offset_count, i32 descending) {
     const char *left_text = (left_index >= 0 && left_index < offset_count) ? (pool + offsets[left_index]) : "";
     const char *right_text = (right_index >= 0 && right_index < offset_count) ? (pool + offsets[right_index]) : "";
     while (*left_text && *left_text == *right_text) {
         left_text++;
         right_text++;
     }
-    S32 cmp = (S32)(U8)*left_text - (S32)(U8)*right_text;
+    i32 cmp = (i32)(u8)*left_text - (i32)(u8)*right_text;
     if (cmp != 0) return descending ? -cmp : cmp;
     return left_index < right_index ? -1 : (left_index > right_index ? 1 : 0);
 }
 
-void fastc_sort_pool_strings(S32 *indices, S32 count, const char *pool, const U32 *offsets,
-                             S32 offset_count, S32 descending) {
+void fastc_sort_pool_strings(i32 *indices, i32 count, const char *pool, const u32 *offsets,
+                             i32 offset_count, i32 descending) {
     if (!indices || !pool || !offsets || count <= 1 || offset_count <= 0) return;
-    for (S32 start = count / 2 - 1; start >= 0; --start) {
-        S32 root = start;
+    for (i32 start = count / 2 - 1; start >= 0; --start) {
+        i32 root = start;
         while (root * 2 + 1 < count) {
-            S32 child = root * 2 + 1;
-            S32 swap_index = root;
+            i32 child = root * 2 + 1;
+            i32 swap_index = root;
             if (compare_pool_string(indices[swap_index], indices[child],
                                     pool, offsets, offset_count, descending) < 0) {
                 swap_index = child;
@@ -538,20 +536,20 @@ void fastc_sort_pool_strings(S32 *indices, S32 count, const char *pool, const U3
                 swap_index = child + 1;
             }
             if (swap_index == root) break;
-            S32 temp = indices[root];
+            i32 temp = indices[root];
             indices[root] = indices[swap_index];
             indices[swap_index] = temp;
             root = swap_index;
         }
     }
-    for (S32 end = count - 1; end > 0; --end) {
-        S32 temp = indices[end];
+    for (i32 end = count - 1; end > 0; --end) {
+        i32 temp = indices[end];
         indices[end] = indices[0];
         indices[0] = temp;
-        S32 root = 0;
+        i32 root = 0;
         while (root * 2 + 1 < end) {
-            S32 child = root * 2 + 1;
-            S32 swap_index = root;
+            i32 child = root * 2 + 1;
+            i32 swap_index = root;
             if (compare_pool_string(indices[swap_index], indices[child],
                                     pool, offsets, offset_count, descending) < 0) {
                 swap_index = child;
@@ -562,7 +560,7 @@ void fastc_sort_pool_strings(S32 *indices, S32 count, const char *pool, const U3
                 swap_index = child + 1;
             }
             if (swap_index == root) break;
-            S32 swap_temp = indices[root];
+            i32 swap_temp = indices[root];
             indices[root] = indices[swap_index];
             indices[swap_index] = swap_temp;
             root = swap_index;

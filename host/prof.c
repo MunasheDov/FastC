@@ -29,7 +29,7 @@
 static SpallProfile    g_spall;
 static int             g_fd = -1;
 static atomic_bool     g_enabled;
-static uint32_t        g_pid;
+static u32        g_pid;
 static char            g_path[512];
 static pthread_mutex_t g_flush_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_key_t   g_key;
@@ -39,38 +39,38 @@ static __thread SpallBuffer *t_slot;
 static __thread const char  *t_zone_stack[32];
 static __thread int          t_zone_depth = 0;
 
-static uint32_t prof_get_tid(void) {
+static u32 prof_get_tid(void) {
 #ifdef SYS_gettid
-    return (uint32_t)syscall(SYS_gettid);
+    return (u32)syscall(SYS_gettid);
 #else
-    return (uint32_t)(uintptr_t)pthread_self();
+    return (u32)(uptr)pthread_self();
 #endif
 }
 
-static uint64_t prof_now_ns(void) {
+static u64 prof_now_ns(void) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec;
+    return (u64)ts.tv_sec * 1000000000ULL + (u64)ts.tv_nsec;
 }
 
-static SPALL_NOINSTRUMENT bool prof_spall_write(SpallProfile *self, const void *data, size_t length) {
+static SPALL_NOINSTRUMENT bool prof_spall_write(SpallProfile *self, const void *data, usize length) {
     (void)self;
     pthread_mutex_lock(&g_flush_mu);
     if (g_fd < 0) {
         pthread_mutex_unlock(&g_flush_mu);
         return false;
     }
-    const uint8_t *p = (const uint8_t *)data;
-    size_t rem = length;
+    const u8 *p = (const u8 *)data;
+    usize rem = length;
     while (rem > 0) {
-        ssize_t n = write(g_fd, p, rem);
+        isize n = write(g_fd, p, rem);
         if (n <= 0) {
             if (n < 0 && errno == EINTR) continue;
             pthread_mutex_unlock(&g_flush_mu);
             return false;
         }
         p += n;
-        rem -= (size_t)n;
+        rem -= (usize)n;
     }
     pthread_mutex_unlock(&g_flush_mu);
     return true;
@@ -93,7 +93,7 @@ static SPALL_NOINSTRUMENT void prof_spall_close(SpallProfile *self) {
 
 static void mkdir_p_parent(const char *path) {
     char tmp[512];
-    size_t n = strlen(path);
+    usize n = strlen(path);
     if (n == 0 || n >= sizeof(tmp)) return;
     memcpy(tmp, path, n + 1);
     for (char *p = tmp + 1; *p; p++) {
@@ -161,7 +161,7 @@ int fastc_prof_init(const char *path) {
     g_fd = open(g_path, O_WRONLY | O_CREAT | O_TRUNC | O_APPEND | O_CLOEXEC, 0644);
     if (g_fd < 0) return 0;
 
-    g_pid = (uint32_t)getpid();
+    g_pid = (u32)getpid();
     if (!spall_init_callbacks(1.0, prof_spall_write, prof_spall_flush, prof_spall_close, NULL, &g_spall)) {
         close(g_fd);
         g_fd = -1;
@@ -172,9 +172,9 @@ int fastc_prof_init(const char *path) {
     SpallBuffer *s = prof_get_slot();
     if (s) {
         const char *pname = "fastc_host";
-        spall_buffer_name_process(&g_spall, s, pname, (int32_t)strlen(pname));
+        spall_buffer_name_process(&g_spall, s, pname, (i32)strlen(pname));
         const char *tname = "Host";
-        spall_buffer_name_thread(&g_spall, s, tname, (int32_t)strlen(tname));
+        spall_buffer_name_thread(&g_spall, s, tname, (i32)strlen(tname));
     }
     return 1;
 }
@@ -188,7 +188,7 @@ int fastc_prof_attach(const char *path, const char *proc_name, const char *threa
     g_fd = open(g_path, O_WRONLY | O_APPEND | O_CLOEXEC, 0644);
     if (g_fd < 0) return 0;
 
-    g_pid = (uint32_t)getpid();
+    g_pid = (u32)getpid();
     memset(&g_spall, 0, sizeof(g_spall));
     g_spall.timestamp_unit = 1.0;
     g_spall.write = prof_spall_write;
@@ -200,8 +200,8 @@ int fastc_prof_attach(const char *path, const char *proc_name, const char *threa
     if (s) {
         const char *pname = (proc_name && proc_name[0]) ? proc_name : "fastc_guest";
         const char *tname = (thread_name && thread_name[0]) ? thread_name : "Guest";
-        spall_buffer_name_process(&g_spall, s, pname, (int32_t)strlen(pname));
-        spall_buffer_name_thread(&g_spall, s, tname, (int32_t)strlen(tname));
+        spall_buffer_name_process(&g_spall, s, pname, (i32)strlen(pname));
+        spall_buffer_name_thread(&g_spall, s, tname, (i32)strlen(tname));
     }
     return 1;
 }
@@ -212,7 +212,7 @@ void fastc_prof_thread_name(const char *name) {
     if (!s) return;
     if (s->head + sizeof(SpallNameContainerEventMax) > s->length &&
         !spall_buffer_flush(&g_spall, s)) return;
-    spall_buffer_name_thread(&g_spall, s, name, (int32_t)strlen(name));
+    spall_buffer_name_thread(&g_spall, s, name, (i32)strlen(name));
 }
 
 void fastc_prof_begin(const char *name) {
@@ -220,7 +220,7 @@ void fastc_prof_begin(const char *name) {
     if (!name || !g_enabled) return;
     SpallBuffer *s = prof_get_slot();
     if (!s) return;
-    spall_buffer_begin(&g_spall, s, name, (int32_t)strlen(name), prof_now_ns());
+    spall_buffer_begin(&g_spall, s, name, (i32)strlen(name), prof_now_ns());
 }
 
 void fastc_prof_begin_args(const char *name, const char *args) {
@@ -229,8 +229,8 @@ void fastc_prof_begin_args(const char *name, const char *args) {
     SpallBuffer *s = prof_get_slot();
     if (!s) return;
     if (!args) args = "";
-    spall_buffer_begin_args(&g_spall, s, name, (int32_t)strlen(name),
-                            args, (int32_t)strlen(args), prof_now_ns());
+    spall_buffer_begin_args(&g_spall, s, name, (i32)strlen(name),
+                            args, (i32)strlen(args), prof_now_ns());
 }
 
 void fastc_prof_end(void) {
@@ -246,12 +246,12 @@ void fastc_prof_emergency_flush(void) {
     SpallBuffer *s = t_slot;
     if (!s || s->head <= sizeof(SpallBufferHeader)) return;
     SpallBufferHeader hdr;
-    hdr.size     = (uint32_t)(s->head - sizeof(SpallBufferHeader));
+    hdr.size     = (u32)(s->head - sizeof(SpallBufferHeader));
     hdr.pid      = s->pid;
     hdr.tid      = s->tid;
     hdr.first_ts = s->first_ts;
     memcpy(s->data, &hdr, sizeof(hdr));
-    ssize_t unused = write(g_fd, s->data, s->head);
+    isize unused = write(g_fd, s->data, s->head);
     (void)unused;
     s->head = sizeof(SpallBufferHeader);
 }

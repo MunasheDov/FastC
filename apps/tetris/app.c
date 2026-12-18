@@ -25,8 +25,8 @@
                       &(s)->board_mid[(i)-256] : &(s)->board_end[(i)-512]))
 
 /* ============================ RNG & 7-Bag ============================ */
-internal U32 xorshift32(U32 *state) {
-    U32 x = *state;
+internal u32 xorshift32(u32 *state) {
+    u32 x = *state;
     if (x == 0u) x = 0xA341316Cu;
     x ^= x << 13;
     x ^= x >> 17;
@@ -37,26 +37,26 @@ internal U32 xorshift32(U32 *state) {
 
 internal void bag_refill(App *app, AppState *st) {
     while (st->queue_len <= 7) {
-        S32 bag[7] = { 0, 1, 2, 3, 4, 5, 6 };
-        for (S32 i = 6; i > 0; i--) {
-            S32 j = (S32)(xorshift32(&st->rng_state) % (U32)(i + 1));
-            S32 tmp = bag[i];
+        i32 bag[7] = { 0, 1, 2, 3, 4, 5, 6 };
+        for (i32 i = 6; i > 0; i--) {
+            i32 j = (i32)(xorshift32(&st->rng_state) % (u32)(i + 1));
+            i32 tmp = bag[i];
             bag[i] = bag[j];
             bag[j] = tmp;
         }
-        for (S32 i = 0; i < 7 && st->queue_len < 32; i++) {
+        for (i32 i = 0; i < 7 && st->queue_len < 32; i++) {
             st->queue[st->queue_len++] = bag[i];
         }
     }
 }
 
-internal void spawn_piece(App *app, AppState *st, S32 type);
+internal void spawn_piece(App *app, AppState *st, i32 type);
 internal void sfx_gameover(App *app, AppState *st);
 
-internal S32 bag_pop(App *app, AppState *st) {
+internal i32 bag_pop(App *app, AppState *st) {
     if (st->queue_len <= 0) bag_refill(app, st);
-    S32 piece = st->queue[0];
-    for (S32 i = 1; i < st->queue_len; i++) {
+    i32 piece = st->queue[0];
+    for (i32 i = 1; i < st->queue_len; i++) {
         st->queue[i - 1] = st->queue[i];
     }
     st->queue_len--;
@@ -69,14 +69,14 @@ internal S32 bag_pop(App *app, AppState *st) {
    refilled in app_reloaded when zero (fresh migration). board_apply_resize()
    is the ONLY path that re-lays-out cells; it clamps to capacity, keeps the
    visible stack bottom-anchored, and resets transient piece/clear state. */
-internal S32 board_w(App *app, const AppState *st) { return Clamp(4, st->cfg_board_w, 20); }
-internal S32 board_h(App *app, const AppState *st) { return Clamp(6, st->cfg_board_h, 32); }
-internal S32 board_hidden(App *app, const AppState *st) {
-    S32 h = board_h(app, st);
+internal i32 board_w(App *app, const AppState *st) { return Clamp(4, st->cfg_board_w, 20); }
+internal i32 board_h(App *app, const AppState *st) { return Clamp(6, st->cfg_board_h, 32); }
+internal i32 board_hidden(App *app, const AppState *st) {
+    i32 h = board_h(app, st);
     return Clamp(0, st->cfg_board_hidden, h - 4);
 }
-internal S32 board_vis_h(App *app, const AppState *st) { return board_h(app, st) - board_hidden(app, st); }
-internal S32 next_preview(App *app, const AppState *st) { return Clamp(1, st->cfg_next_preview, 8); }
+internal i32 board_vis_h(App *app, const AppState *st) { return board_h(app, st) - board_hidden(app, st); }
+internal i32 next_preview(App *app, const AppState *st) { return Clamp(1, st->cfg_next_preview, 8); }
 
 internal void board_cfg_defaults(App *app, AppState *st) {
     if (st->cfg_board_w <= 0) st->cfg_board_w = 10;
@@ -99,25 +99,25 @@ internal void board_cfg_defaults(App *app, AppState *st) {
    Resets live piece/clear/hold-adjacent transient state; score/lines/level
    and the input queue survive. Caller must clamp st->cfg_* first or rely on
    board_cfg_defaults() having run. Returns 1 if geometry changed. */
-internal B32 board_apply_resize(App *app, AppState *st, S32 new_w, S32 new_h, S32 new_hidden) {
-    S32 old_w = board_w(app, st), old_h = board_h(app, st), old_hidden = board_hidden(app, st);
+internal b32 board_apply_resize(App *app, AppState *st, i32 new_w, i32 new_h, i32 new_hidden) {
+    i32 old_w = board_w(app, st), old_h = board_h(app, st), old_hidden = board_hidden(app, st);
     new_w = Clamp(4, new_w, 20);
     new_h = Clamp(6, new_h, 32);
     new_hidden = Clamp(0, new_hidden, new_h - 4);
     if (new_w == old_w && new_h == old_h && new_hidden == old_hidden) return 0;
 
-    U8 next[640];
-    for (S32 i = 0; i < 640; i++) next[i] = 0;
-    S32 copy_w = Min(old_w, new_w);
-    S32 copy_h = Min(old_h, new_h);
-    for (S32 y = old_h - copy_h; y < old_h; y++) {
-        S32 sy = new_h - old_h + y; /* bottom-anchor both boards */
+    u8 next[640];
+    for (i32 i = 0; i < 640; i++) next[i] = 0;
+    i32 copy_w = Min(old_w, new_w);
+    i32 copy_h = Min(old_h, new_h);
+    for (i32 y = old_h - copy_h; y < old_h; y++) {
+        i32 sy = new_h - old_h + y; /* bottom-anchor both boards */
         if (sy < 0) continue;
-        for (S32 x = 0; x < copy_w; x++) {
+        for (i32 x = 0; x < copy_w; x++) {
             next[sy * new_w + x] = CELL(st, y * old_w + x);
         }
     }
-    for (S32 i = 0; i < 640; i++) CELL(st, i) = next[i];
+    for (i32 i = 0; i < 640; i++) CELL(st, i) = next[i];
 
     st->cfg_board_w = new_w;
     st->cfg_board_h = new_h;
@@ -143,8 +143,8 @@ internal B32 board_apply_resize(App *app, AppState *st, S32 new_w, S32 new_h, S3
 }
 
 /* ============================ Board & Piece Logic ============================ */
-internal B32 piece_cell(S32 type, S32 rot, S32 rx, S32 ry) {
-const U16 TETRO_MASKS[7][4] = {
+internal b32 piece_cell(i32 type, i32 rot, i32 rx, i32 ry) {
+const u16 TETRO_MASKS[7][4] = {
     /* I */ { 0x0F00u, 0x2222u, 0x00F0u, 0x4444u },
     /* O */ { 0x6600u, 0x6600u, 0x6600u, 0x6600u },
     /* T */ { 0x4E00u, 0x4640u, 0x0E40u, 0x4C40u },
@@ -154,18 +154,18 @@ const U16 TETRO_MASKS[7][4] = {
     /* L */ { 0x2E00u, 0x4460u, 0x0E80u, 0xC440u }
 };
     if (type < 0 || type >= 7 || rx < 0 || rx >= 4 || ry < 0 || ry >= 4) return 0;
-    S32 r = rot & 3;
-    U16 mask = TETRO_MASKS[type][r];
-    S32 bit = 15 - (ry * 4 + rx);
+    i32 r = rot & 3;
+    u16 mask = TETRO_MASKS[type][r];
+    i32 bit = 15 - (ry * 4 + rx);
     return ((mask >> bit) & 1u) != 0;
 }
 
-internal B32 piece_fits(App *app, const AppState *st, S32 type, S32 rot, S32 px, S32 py) {
-    for (S32 ry = 0; ry < 4; ry++) {
-        for (S32 rx = 0; rx < 4; rx++) {
+internal b32 piece_fits(App *app, const AppState *st, i32 type, i32 rot, i32 px, i32 py) {
+    for (i32 ry = 0; ry < 4; ry++) {
+        for (i32 rx = 0; rx < 4; rx++) {
             if (!piece_cell(type, rot, rx, ry)) continue;
-            S32 bx = px + rx;
-            S32 by = py + ry;
+            i32 bx = px + rx;
+            i32 by = py + ry;
             if (bx < 0 || bx >= board_w(app, st) || by >= board_h(app, st)) return 0;
             if (by >= 0 && CELL(st, by * board_w(app, st) + bx) != 0) return 0;
         }
@@ -173,18 +173,18 @@ internal B32 piece_fits(App *app, const AppState *st, S32 type, S32 rot, S32 px,
     return 1;
 }
 
-internal F32 gravity_interval(S32 level) {
+internal f32 gravity_interval(i32 level) {
     /* Smooth speed curve from 0.80s at level 1 down to 0.05s at level 15+ */
-    const F32 SPEEDS[15] = {
+    const f32 SPEEDS[15] = {
         0.80f, 0.70f, 0.60f, 0.50f, 0.42f,
         0.35f, 0.28f, 0.22f, 0.17f, 0.13f,
         0.10f, 0.08f, 0.07f, 0.06f, 0.05f
     };
-    S32 idx = Clamp(0, level - 1, 14);
+    i32 idx = Clamp(0, level - 1, 14);
     return SPEEDS[idx];
 }
 
-internal void spawn_piece(App *app, AppState *st, S32 type) {
+internal void spawn_piece(App *app, AppState *st, i32 type) {
     st->cur_type = type;
     st->cur_rot = 0;
     /* Center the 4-wide spawn box on the live board width (O is 2-wide at
@@ -206,13 +206,13 @@ internal void spawn_piece(App *app, AppState *st, S32 type) {
 internal void reset_game(App *app, AppState *st) {
     /* Only explicit restarts are reversible, not setup or gameplay ticks. */
     if (st->initialized) undo_push(app, st, sizeof(*st));
-    S32 best = st->high_score;
-    U32 seed = st->rng_state ? st->rng_state : 0x5EED1234u;
-    F32 fpx = (st->font_px > 0.0f) ? st->font_px : 16.0f;
+    i32 best = st->high_score;
+    u32 seed = st->rng_state ? st->rng_state : 0x5EED1234u;
+    f32 fpx = (st->font_px > 0.0f) ? st->font_px : 16.0f;
     /* Preserve live geometry across restarts (board size survives New Game;
        change it explicitly via eval cfg_board_*). */
-    S32 keep_w = st->cfg_board_w, keep_h = st->cfg_board_h;
-    S32 keep_hidden = st->cfg_board_hidden, keep_preview = st->cfg_next_preview;
+    i32 keep_w = st->cfg_board_w, keep_h = st->cfg_board_h;
+    i32 keep_hidden = st->cfg_board_hidden, keep_preview = st->cfg_next_preview;
 
     MemoryZeroStruct(st);
     st->high_score = best;
@@ -249,12 +249,12 @@ internal void reset_game(App *app, AppState *st) {
     st->initialized = 1;
 
     bag_refill(app, st);
-    S32 first = bag_pop(app, st);
+    i32 first = bag_pop(app, st);
     spawn_piece(app, st, first);
 }
 
 /* ---- SFX (audio_tone blips; volumes in AppState, 0 = mute) ---- */
-internal void sfx_tone(App *app, AppState *st, F32 vol, F32 freq, S32 ms) {
+internal void sfx_tone(App *app, AppState *st, f32 vol, f32 freq, i32 ms) {
     (void)st;
     if (!app->host || !app->host->audio_tone || vol <= 0.0f) return;
     if (vol > 1.0f) vol = 1.0f;
@@ -273,11 +273,11 @@ internal void sfx_drop(App *app, AppState *st) {
     sfx_tone(app, st, st->cfg_vol_drop * 0.6f, 82.0f, 120);
 }
 internal void sfx_lock(App *app, AppState *st) { sfx_tone(app, st, st->cfg_vol_lock, 180.0f, 45); }
-internal void sfx_clear(App *app, AppState *st, S32 lines) {
+internal void sfx_clear(App *app, AppState *st, i32 lines) {
     /* Ascending arpeggio scaled by lines cleared (1..4). */
-    const F32 NOTES[4] = { 523.25f, 659.25f, 783.99f, 1046.5f };
-    S32 n = Clamp(0, lines, 4);
-    for (S32 i = 0; i < n; i++)
+    const f32 NOTES[4] = { 523.25f, 659.25f, 783.99f, 1046.5f };
+    i32 n = Clamp(0, lines, 4);
+    for (i32 i = 0; i < n; i++)
         sfx_tone(app, st, st->cfg_vol_clear, NOTES[i], 70);
     if (lines >= 4) sfx_tone(app, st, st->cfg_vol_clear, 1318.5f, 120);
 }
@@ -287,7 +287,7 @@ internal void sfx_gameover(App *app, AppState *st) {
     sfx_tone(app, st, st->cfg_vol_gameover, 233.0f, 280);
 }
 
-internal B32 try_move(App *app, AppState *st, S32 dx, S32 dy) {
+internal b32 try_move(App *app, AppState *st, i32 dx, i32 dy) {
     if (piece_fits(app, st, st->cur_type, st->cur_rot, st->cur_x + dx, st->cur_y + dy)) {
         st->cur_x += dx;
         st->cur_y += dy;
@@ -300,8 +300,8 @@ internal B32 try_move(App *app, AppState *st, S32 dx, S32 dy) {
     return 0;
 }
 
-internal B32 try_rotate(App *app, AppState *st, S32 dir) {
-const S8 KICKS_I[8][5][2] = {
+internal b32 try_rotate(App *app, AppState *st, i32 dir) {
+const i8 KICKS_I[8][5][2] = {
     { { 0, 0}, {-2, 0}, { 1, 0}, {-2, 1}, { 1,-2} }, /* 0->1 */
     { { 0, 0}, {-1, 0}, { 2, 0}, {-1,-2}, { 2, 1} }, /* 1->2 */
     { { 0, 0}, { 2, 0}, {-1, 0}, { 2,-1}, {-1, 2} }, /* 2->3 */
@@ -311,7 +311,7 @@ const S8 KICKS_I[8][5][2] = {
     { { 0, 0}, {-2, 0}, { 1, 0}, {-2, 1}, { 1,-2} }, /* 3->2 */
     { { 0, 0}, {-1, 0}, { 2, 0}, {-1,-2}, { 2, 1} }  /* 0->3 */
 };
-const S8 KICKS_JLSTZ[8][5][2] = {
+const i8 KICKS_JLSTZ[8][5][2] = {
     { { 0, 0}, {-1, 0}, {-1,-1}, { 0, 2}, {-1, 2} }, /* 0->1 */
     { { 0, 0}, { 1, 0}, { 1, 1}, { 0,-2}, { 1,-2} }, /* 1->2 */
     { { 0, 0}, { 1, 0}, { 1,-1}, { 0, 2}, { 1, 2} }, /* 2->3 */
@@ -323,13 +323,13 @@ const S8 KICKS_JLSTZ[8][5][2] = {
 };
     /* dir: +1 CW, -1 CCW */
     if (st->cur_type == 1) return 1; /* O piece does not kick */
-    S32 old_rot = st->cur_rot & 3;
-    S32 new_rot = (old_rot + (dir > 0 ? 1 : 3)) & 3;
-    S32 trans = (dir > 0) ? old_rot : (4 + new_rot);
+    i32 old_rot = st->cur_rot & 3;
+    i32 new_rot = (old_rot + (dir > 0 ? 1 : 3)) & 3;
+    i32 trans = (dir > 0) ? old_rot : (4 + new_rot);
 
-    for (S32 k = 0; k < 5; k++) {
-        S32 kx = (st->cur_type == 0) ? (S32)KICKS_I[trans][k][0] : (S32)KICKS_JLSTZ[trans][k][0];
-        S32 ky = (st->cur_type == 0) ? (S32)KICKS_I[trans][k][1] : (S32)KICKS_JLSTZ[trans][k][1];
+    for (i32 k = 0; k < 5; k++) {
+        i32 kx = (st->cur_type == 0) ? (i32)KICKS_I[trans][k][0] : (i32)KICKS_JLSTZ[trans][k][0];
+        i32 ky = (st->cur_type == 0) ? (i32)KICKS_I[trans][k][1] : (i32)KICKS_JLSTZ[trans][k][1];
         if (piece_fits(app, st, st->cur_type, new_rot, st->cur_x + kx, st->cur_y + ky)) {
             st->cur_rot = new_rot;
             st->cur_x += kx;
@@ -344,8 +344,8 @@ const S8 KICKS_JLSTZ[8][5][2] = {
     return 0;
 }
 
-internal S32 compute_ghost_y(App *app, const AppState *st) {
-    S32 gy = st->cur_y;
+internal i32 compute_ghost_y(App *app, const AppState *st) {
+    i32 gy = st->cur_y;
     while (piece_fits(app, st, st->cur_type, st->cur_rot, st->cur_x, gy + 1)) {
         gy++;
     }
@@ -353,34 +353,34 @@ internal S32 compute_ghost_y(App *app, const AppState *st) {
 }
 
 internal void commit_line_clear(App *app, AppState *st) {
-    S32 bw = board_w(app, st), bh = board_h(app, st);
-    S32 dst_y = bh - 1;
-    for (S32 y = bh - 1; y >= 0; y--) {
+    i32 bw = board_w(app, st), bh = board_h(app, st);
+    i32 dst_y = bh - 1;
+    for (i32 y = bh - 1; y >= 0; y--) {
         if ((st->clear_row_mask & (1u << y)) != 0u) continue;
         if (dst_y != y) {
-            for (S32 x = 0; x < bw; x++) {
+            for (i32 x = 0; x < bw; x++) {
                 CELL(st, dst_y * bw + x) = CELL(st, y * bw + x);
             }
         }
         dst_y--;
     }
     while (dst_y >= 0) {
-        for (S32 x = 0; x < bw; x++) {
+        for (i32 x = 0; x < bw; x++) {
             CELL(st, dst_y * bw + x) = 0;
         }
         dst_y--;
     }
 
-    S32 cleared = st->clear_count;
+    i32 cleared = st->clear_count;
     st->clear_row_mask = 0u;
     st->clear_count = 0;
     st->clear_timer = 0.0f;
 
     if (cleared > 0) {
         sfx_clear(app, st, cleared);
-        const S32 BASE_PTS[5] = { 0, 100, 300, 500, 800 };
-        S32 pts = BASE_PTS[Clamp(0, cleared, 4)] * st->level;
-        B32 is_tetris = (cleared == 4);
+        const i32 BASE_PTS[5] = { 0, 100, 300, 500, 800 };
+        i32 pts = BASE_PTS[Clamp(0, cleared, 4)] * st->level;
+        b32 is_tetris = (cleared == 4);
         if (is_tetris && st->b2b_tetris) {
             pts = (pts * 3) / 2;
             st->banner_kind = 5;
@@ -403,19 +403,19 @@ internal void commit_line_clear(App *app, AppState *st) {
     }
 
     st->hold_used = 0;
-    S32 next = bag_pop(app, st);
+    i32 next = bag_pop(app, st);
     spawn_piece(app, st, next);
 }
 
 internal void lock_piece(App *app, AppState *st) {
-    B32 any_visible = 0;
-    for (S32 ry = 0; ry < 4; ry++) {
-        for (S32 rx = 0; rx < 4; rx++) {
+    b32 any_visible = 0;
+    for (i32 ry = 0; ry < 4; ry++) {
+        for (i32 rx = 0; rx < 4; rx++) {
             if (!piece_cell(st->cur_type, st->cur_rot, rx, ry)) continue;
-            S32 bx = st->cur_x + rx;
-            S32 by = st->cur_y + ry;
+            i32 bx = st->cur_x + rx;
+            i32 by = st->cur_y + ry;
             if (bx >= 0 && bx < board_w(app, st) && by >= 0 && by < board_h(app, st)) {
-                CELL(st, by * board_w(app, st) + bx) = (U8)(st->cur_type + 1);
+                CELL(st, by * board_w(app, st) + bx) = (u8)(st->cur_type + 1);
                 if (by >= board_hidden(app, st)) any_visible = 1;
             }
         }
@@ -430,11 +430,11 @@ internal void lock_piece(App *app, AppState *st) {
     }
 
     /* Check for full rows */
-    U32 mask = 0u;
-    S32 count = 0;
-    for (S32 y = 0; y < board_h(app, st); y++) {
-        B32 full = 1;
-        for (S32 x = 0; x < board_w(app, st); x++) {
+    u32 mask = 0u;
+    i32 count = 0;
+    for (i32 y = 0; y < board_h(app, st); y++) {
+        b32 full = 1;
+        for (i32 x = 0; x < board_w(app, st); x++) {
             if (CELL(st, y * board_w(app, st) + x) == 0) { full = 0; break; }
         }
         if (full) {
@@ -452,14 +452,14 @@ internal void lock_piece(App *app, AppState *st) {
         sfx_lock(app, st);
         st->combo = -1;
         st->hold_used = 0;
-        S32 next = bag_pop(app, st);
+        i32 next = bag_pop(app, st);
         spawn_piece(app, st, next);
     }
 }
 
 internal void do_hard_drop(App *app, AppState *st) {
-    S32 gy = compute_ghost_y(app, st);
-    S32 dist = gy - st->cur_y;
+    i32 gy = compute_ghost_y(app, st);
+    i32 dist = gy - st->cur_y;
     if (dist > 0) {
         st->cur_y = gy;
         st->score += dist * 2;
@@ -473,10 +473,10 @@ internal void do_hold(App *app, AppState *st) {
     st->hold_used = 1;
     if (st->hold_type < 0) {
         st->hold_type = st->cur_type;
-        S32 next = bag_pop(app, st);
+        i32 next = bag_pop(app, st);
         spawn_piece(app, st, next);
     } else {
-        S32 swap = st->hold_type;
+        i32 swap = st->hold_type;
         st->hold_type = st->cur_type;
         spawn_piece(app, st, swap);
     }
@@ -485,7 +485,7 @@ internal void do_hold(App *app, AppState *st) {
 /* ============================ Simulation Step ============================ */
 internal void update_game(App *app, AppState *st, const FrameInput *in) {
     st->sfx_frames++;
-    F32 dt = in->dt;
+    f32 dt = in->dt;
     if (dt < 0.0f) dt = 0.0f;
     if (dt > 0.05f) dt = 0.05f;
 
@@ -542,10 +542,10 @@ internal void update_game(App *app, AppState *st, const FrameInput *in) {
     }
 
     /* Horizontal movement + DAS/ARR */
-    B32 press_left  = key_went_down(in, KEY_LEFT)  || key_went_down(in, 'a');
-    B32 press_right = key_went_down(in, KEY_RIGHT) || key_went_down(in, 'd');
-    B32 down_left   = key_is_held(in, KEY_LEFT)     || key_is_held(in, 'a');
-    B32 down_right  = key_is_held(in, KEY_RIGHT)    || key_is_held(in, 'd');
+    b32 press_left  = key_went_down(in, KEY_LEFT)  || key_went_down(in, 'a');
+    b32 press_right = key_went_down(in, KEY_RIGHT) || key_went_down(in, 'd');
+    b32 down_left   = key_is_held(in, KEY_LEFT)     || key_is_held(in, 'a');
+    b32 down_right  = key_is_held(in, KEY_RIGHT)    || key_is_held(in, 'd');
 
     if (press_left) {
         if (try_move(app, st, -1, 0)) sfx_move(app, st);
@@ -584,8 +584,8 @@ internal void update_game(App *app, AppState *st, const FrameInput *in) {
     }
 
     /* Soft drop */
-    B32 press_down = key_went_down(in, KEY_DOWN) || key_went_down(in, 's');
-    B32 hold_down  = key_is_held(in, KEY_DOWN)    || key_is_held(in, 's');
+    b32 press_down = key_went_down(in, KEY_DOWN) || key_went_down(in, 's');
+    b32 hold_down  = key_is_held(in, KEY_DOWN)    || key_is_held(in, 's');
     if (press_down) {
         if (try_move(app, st, 0, 1)) {
             st->score += 1;
@@ -610,12 +610,12 @@ internal void update_game(App *app, AppState *st, const FrameInput *in) {
     }
 
     /* Gravity & lock delay */
-    B32 can_fall = piece_fits(app, st, st->cur_type, st->cur_rot, st->cur_x, st->cur_y + 1);
+    b32 can_fall = piece_fits(app, st, st->cur_type, st->cur_rot, st->cur_x, st->cur_y + 1);
     if (can_fall) {
         st->is_grounded = 0;
         st->lock_timer = 0.0f;
         st->fall_timer += dt;
-        F32 interval = gravity_interval(st->level);
+        f32 interval = gravity_interval(st->level);
         while (st->fall_timer >= interval) {
             st->fall_timer -= interval;
             if (!try_move(app, st, 0, 1)) {
@@ -644,7 +644,7 @@ void setup(App *app, AppState *st) {
     board_cfg_defaults(app, st);
 }
 
-internal mu_Color piece_color(S32 type, B32 dim) {
+internal mu_Color piece_color(i32 type, b32 dim) {
     const mu_Color colors[7] = {
         {46,213,232,255}, {246,211,45,255}, {176,92,240,255},
         {62,212,114,255}, {238,75,88,255}, {66,128,245,255}, {247,148,48,255}
@@ -657,7 +657,7 @@ internal mu_Color piece_color(S32 type, B32 dim) {
 /* Flat colored cells replace the old canvas bevels and overlay drawing. */
 void draw(App *app, AppState *st) {
     FrameInput *in = &app->input;
-    F32 font_px = st->font_px;
+    f32 font_px = st->font_px;
     if (in->font_inc) font_px = Clamp(12, font_px + 2, 26);
     if (in->font_dec) font_px = Clamp(12, font_px - 2, 26);
     if (in->font_reset) font_px = 16;
@@ -666,9 +666,9 @@ void draw(App *app, AppState *st) {
         st->font_px = font_px;
     }
     app->text.size = st->font_px;
-    S32 target_w = Clamp(4, st->cfg_board_w, 20);
-    S32 target_h = Clamp(6, st->cfg_board_h, 32);
-    S32 target_hidden = Clamp(0, st->cfg_board_hidden, target_h - 4);
+    i32 target_w = Clamp(4, st->cfg_board_w, 20);
+    i32 target_h = Clamp(6, st->cfg_board_h, 32);
+    i32 target_hidden = Clamp(0, st->cfg_board_hidden, target_h - 4);
     if (st->applied_board_w > 0 && st->applied_board_h > 0) {
         st->cfg_board_w = st->applied_board_w;
         st->cfg_board_h = st->applied_board_h;
@@ -688,18 +688,18 @@ void draw(App *app, AppState *st) {
     if (body) { body->width = ui_fill(); body->height = ui_fill(); body->gap = 12; }
     ui_begin(app, body);
     UIWidget *board = ui_column(app, "board");
-    F32 cell = Max(2, Min((in->screen_h - 80) / board_vis_h(app, st), (in->screen_w - 260) / board_w(app, st)));
+    f32 cell = Max(2, Min((in->screen_h - 80) / board_vis_h(app, st), (in->screen_w - 260) / board_w(app, st)));
     if (board) { board->width = ui_px(cell * board_w(app, st)); board->height = ui_px(cell * board_vis_h(app, st)); board->gap = 0; board->padding = 0; }
     ui_begin(app, board);
-    S32 ghost = compute_ghost_y(app, st);
-    for (S32 y = board_hidden(app, st); y < board_h(app, st); y++) {
+    i32 ghost = compute_ghost_y(app, st);
+    for (i32 y = board_hidden(app, st); y < board_h(app, st); y++) {
         char rk[4] = {'r', (char)('A' + y), 0};
         UIWidget *row = ui_row(app, rk);
         if (row) { row->width = ui_fill(); row->height = ui_px(cell); row->gap = 1; row->padding = 0; }
         ui_begin(app, row);
-        for (S32 x = 0; x < board_w(app, st); x++) {
+        for (i32 x = 0; x < board_w(app, st); x++) {
             char ck[4] = {'c', (char)('A' + x), 0};
-            S32 value = CELL(st, y * board_w(app, st) + x);
+            i32 value = CELL(st, y * board_w(app, st) + x);
             mu_Color color = value ? piece_color(value - 1, 0) : mu_color(24,28,38,255);
             if (!st->game_over && st->clear_timer <= 0) {
                 if (piece_cell(st->cur_type, st->cur_rot, x - st->cur_x, y - ghost)) color = piece_color(st->cur_type, 1);
@@ -722,7 +722,7 @@ void draw(App *app, AppState *st) {
     ui_label(app, "combo", "Combo %d", Max(0,st->combo));
     ui_progress(app, "progress", (st->lines % 10) / 10.0f);
     ui_label(app, "next", "NEXT");
-    for (S32 i = 0; i < Min(next_preview(app, st), st->queue_len); i++) {
+    for (i32 i = 0; i < Min(next_preview(app, st), st->queue_len); i++) {
         char key[3] = {'n',(char)('0'+i),0};
         ui_label(app, key, "%s", pieces[Clamp(0,st->queue[i],6)]);
     }

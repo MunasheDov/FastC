@@ -14,8 +14,8 @@ void setup(App *app, AppState *st) {
             st->tone_ms = 250;
             st->toggles = 3;
             st->seq_bpm = 120;
-            const S32 notes[16] = {60,60,64,60,67,64,60,60,62,60,64,60,69,67,64,72};
-            for (S32 i = 0; i < 16; i++) { st->seq_on[i] = !(i & 1) || i == 15; st->seq_note[i] = notes[i]; }
+            const i32 notes[16] = {60,60,64,60,67,64,60,60,62,60,64,60,69,67,64,72};
+            for (i32 i = 0; i < 16; i++) { st->seq_on[i] = !(i & 1) || i == 15; st->seq_note[i] = notes[i]; }
         }
         st->initialized = 1;
     }
@@ -29,7 +29,7 @@ internal UIWidget *pad_row(App *app, const char *key) {
     return w;
 }
 
-internal void pad_slider(App *app, const char *key, const char *name, F32 *value, F32 lo, F32 hi) {
+internal void pad_slider(App *app, const char *key, const char *name, f32 *value, f32 lo, f32 hi) {
     pad_row(app, key);
     UIWidget *label = ui_label(app, "label", "%s: %.2f", name, *value);
     if (label) label->width = ui_px(210);
@@ -42,7 +42,7 @@ void draw(App *app, AppState *st) {
     FrameInput *in = &app->input;
     const mu_Color accents[5] = {{70,130,245,255}, {46,205,140,255}, {240,170,60,255}, {230,80,120,255}, {170,110,240,255}};
     st->frames++;
-    F32 font_px = st->font_px;
+    f32 font_px = st->font_px;
     if (in->font_inc) font_px = Clamp(12, font_px + 2, 26);
     if (in->font_dec) font_px = Clamp(12, font_px - 2, 26);
     if (in->font_reset) font_px = 18;
@@ -57,16 +57,16 @@ void draw(App *app, AppState *st) {
     st->progress += Clamp(0, in->dt, 0.25f) * 0.125f;
     if (st->progress >= 1) st->progress -= 1;
     if (st->seq_playing) {
-        F32 duration = 15.0f / st->seq_bpm;
+        f32 duration = 15.0f / st->seq_bpm;
         /* Bound old transport state too (legacy Play set timer to 1e9). */
         st->seq_timer = Clamp(0, st->seq_timer, duration) + Clamp(0, in->dt, 0.25f);
         while (st->seq_timer >= duration) {
             st->seq_timer -= duration;
             st->seq_step = (st->seq_step + 1) & 15;
-            S32 note = st->seq_note[st->seq_step];
+            i32 note = st->seq_note[st->seq_step];
             if (st->seq_on[st->seq_step] && note >= 0 && (st->toggles & 1) && app->host && app->host->audio_tone && app->host->math_powf) {
-                F32 hz = 440 * app->host->math_powf(2, (note - 69) / 12.0f);
-                app->host->audio_tone(hz, Max(30, (S32)(duration * 900)), st->vol_master);
+                f32 hz = 440 * app->host->math_powf(2, (note - 69) / 12.0f);
+                app->host->audio_tone(hz, Max(30, (i32)(duration * 900)), st->vol_master);
             }
         }
     }
@@ -75,7 +75,7 @@ void draw(App *app, AppState *st) {
     ui_begin(app, root);
     ui_label(app, "title", "CONTROL PAD");
     pad_row(app, "accents");
-    for (S32 i = 0; i < 5; i++) {
+    for (i32 i = 0; i < 5; i++) {
         char key[3] = {'a', (char)('0'+i), 0};
         UIWidget *swatch = ui_button(app, key, "%s%d", st->accent_idx == i ? "* " : "", i + 1);
         if (swatch) { swatch->width = ui_fill(); swatch->background = accents[i]; }
@@ -92,8 +92,8 @@ void draw(App *app, AppState *st) {
     pad_slider(app, "duration", "Tone ms", &st->tone_ms, 50, 1000);
     pad_row(app, "toggles");
     const char *names[3] = {"sound", "grid", "labels"};
-    for (S32 i = 0; i < 3; i++) {
-        B32 value = (st->toggles >> i) & 1;
+    for (i32 i = 0; i < 3; i++) {
+        b32 value = (st->toggles >> i) & 1;
         UIWidget *check = ui_checkbox(app, names[i], &value, names[i]);
         if (check) check->width = ui_fill();
         if (ui_signal(app, check).changed) {
@@ -105,11 +105,11 @@ void draw(App *app, AppState *st) {
     ui_end(app);
     st->note[63] = 0;
     ui_textbox(app, "note", (char *)st->note, sizeof(st->note));
-    st->note_len = (S32)cstring8_length((char *)st->note);
+    st->note_len = (i32)cstring8_length((char *)st->note);
     pad_row(app, "actions");
     if (ui_signal(app, ui_button(app, "tone", "Play tone")).pressed) {
         st->clicks++;
-        if ((st->toggles & 1) && app->host && app->host->audio_tone) app->host->audio_tone(st->tone_freq, (S32)st->tone_ms, st->vol_master);
+        if ((st->toggles & 1) && app->host && app->host->audio_tone) app->host->audio_tone(st->tone_freq, (i32)st->tone_ms, st->vol_master);
     }
     if (ui_signal(app, ui_button(app, "accent", "Accent++")).pressed) {
         undo_push(app, &st->accent_idx, sizeof(st->accent_idx));
@@ -128,7 +128,7 @@ void draw(App *app, AppState *st) {
     ui_progress(app, "progress", st->progress);
     ui_label(app, "sequencer", "SEQUENCER - click a step to toggle/select");
     pad_row(app, "steps");
-    for (S32 i = 0; i < 16; i++) {
+    for (i32 i = 0; i < 16; i++) {
         char key[3] = {'s', (char)('A'+i), 0};
         UIWidget *step = ui_button(app, key, "%s%d", st->seq_selected == i ? "*" : "", i + 1);
         if (step) {
@@ -151,7 +151,7 @@ void draw(App *app, AppState *st) {
         if (st->seq_playing) { st->seq_step = 15; st->seq_timer = 15.0f / st->seq_bpm; }
         st->clicks++;
     }
-    S32 *pitch = &st->seq_note[st->seq_selected];
+    i32 *pitch = &st->seq_note[st->seq_selected];
     if (ui_signal(app, ui_button(app, "minus", "Pitch -")).pressed) {
         if (*pitch > 0) {
             undo_push(app, pitch, sizeof(*pitch));

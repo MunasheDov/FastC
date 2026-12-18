@@ -5,11 +5,11 @@
 
 /* Auxiliary view plugin entrypoints (loaded dynamically via plugins.conf or `plugin load`). */
 
-static F32 fast_log2_pos(F32 value) {
+static f32 fast_log2_pos(f32 value) {
     if (value <= 1.0f) return 0.0f;
-    F32 result = 0.0f;
+    f32 result = 0.0f;
     while (value >= 2.0f) { value *= 0.5f; result += 1.0f; }
-    F32 frac = value - 1.0f;
+    f32 frac = value - 1.0f;
     return result + frac * (1.442695f - 0.5f * frac);
 }
 
@@ -24,7 +24,7 @@ static int node_relpath(const ProjectView *view, int node_index, char *out, int 
         if (parent < 0 || parent >= cursor) break;
         cursor = parent;
     }
-    StrBuf buf = sb_from_buf(out, (U64)cap);
+    StrBuf buf = sb_from_buf(out, (u64)cap);
     for (int index = depth - 1; index >= 0; --index) {
         const ProjectTreeNode *node = &view->tree[chain[index]];
         if (index != depth - 1) sb_char(&buf, '/');
@@ -49,7 +49,7 @@ static void hotspots_draw_canvas(App *app, mu_Rect bounds, void *data) {
     if (!ctx || !ctx->view || bounds.w < 40 || bounds.h < 40) return;
     const ProjectView *view = ctx->view;
 
-    app_rect(app, (F32)bounds.x, (F32)bounds.y, (F32)bounds.w, (F32)bounds.h, (mu_Color){14, 17, 22, 255});
+    app_rect(app, (f32)bounds.x, (f32)bounds.y, (f32)bounds.w, (f32)bounds.h, (mu_Color){14, 17, 22, 255});
 
     int pad_left = 48;
     int pad_right = 20;
@@ -64,41 +64,41 @@ static void hotspots_draw_canvas(App *app, mu_Rect bounds, void *data) {
     mu_Color axis_col = (mu_Color){56, 66, 82, 255};
     mu_Color grid_col = (mu_Color){24, 29, 38, 255};
     for (int step = 1; step <= 3; ++step) {
-        F32 gy = (F32)plot_y + (F32)plot_h * (F32)step / 4.0f;
-        app_rect(app, (F32)plot_x, gy, (F32)plot_w, 1.0f, grid_col);
+        f32 gy = (f32)plot_y + (f32)plot_h * (f32)step / 4.0f;
+        app_rect(app, (f32)plot_x, gy, (f32)plot_w, 1.0f, grid_col);
     }
-    app_rect(app, (F32)plot_x, (F32)plot_y, 1.0f, (F32)plot_h, axis_col);
-    app_rect(app, (F32)plot_x, (F32)(plot_y + plot_h), (F32)plot_w, 1.0f, axis_col);
+    app_rect(app, (f32)plot_x, (f32)plot_y, 1.0f, (f32)plot_h, axis_col);
+    app_rect(app, (f32)plot_x, (f32)(plot_y + plot_h), (f32)plot_w, 1.0f, axis_col);
 
-    F32 max_log_lines = 4.0f;
-    F32 max_y = 1.0f;
+    f32 max_log_lines = 4.0f;
+    f32 max_y = 1.0f;
     for (int index = 1; index < view->tree_count; ++index) {
         const ProjectTreeNode *node = &view->tree[index];
         if (node->is_dir || node->is_binary || node->lines == 0) continue;
-        F32 lx = fast_log2_pos((F32)node->lines);
+        f32 lx = fast_log2_pos((f32)node->lines);
         if (lx > max_log_lines) max_log_lines = lx;
-        F32 yv = ctx->y_mode == 0 ? (F32)node->git_commits : (F32)(node->fan_in + node->fan_out);
+        f32 yv = ctx->y_mode == 0 ? (f32)node->git_commits : (f32)(node->fan_in + node->fan_out);
         if (yv > max_y) max_y = yv;
     }
 
     /* Track top 6 outliers for direct Tufte labeling. */
     int top_nodes[6] = { -1, -1, -1, -1, -1, -1 };
-    F32 top_scores[6] = { 0 };
-    F32 top_px[6] = { 0 };
-    F32 top_py[6] = { 0 };
+    f32 top_scores[6] = { 0 };
+    f32 top_px[6] = { 0 };
+    f32 top_py[6] = { 0 };
 
     /* Pass 1: scatter points (batched solid rects). */
     for (int index = 1; index < view->tree_count; ++index) {
         const ProjectTreeNode *node = &view->tree[index];
         if (node->is_dir || node->is_binary || node->lines == 0) continue;
-        F32 nx = fast_log2_pos((F32)node->lines) / max_log_lines;
-        F32 yv = ctx->y_mode == 0 ? (F32)node->git_commits : (F32)(node->fan_in + node->fan_out);
-        F32 ny = yv / max_y;
-        F32 px = (F32)plot_x + 4.0f + nx * (F32)(plot_w - 8);
-        F32 py = (F32)(plot_y + plot_h) - 4.0f - ny * (F32)(plot_h - 8);
+        f32 nx = fast_log2_pos((f32)node->lines) / max_log_lines;
+        f32 yv = ctx->y_mode == 0 ? (f32)node->git_commits : (f32)(node->fan_in + node->fan_out);
+        f32 ny = yv / max_y;
+        f32 px = (f32)plot_x + 4.0f + nx * (f32)(plot_w - 8);
+        f32 py = (f32)(plot_y + plot_h) - 4.0f - ny * (f32)(plot_h - 8);
 
         int is_hot = (index == ctx->hovered_node || index == ctx->selected_node);
-        F32 size = is_hot ? 9.0f : (yv > 0.0f ? 6.0f : 4.0f);
+        f32 size = is_hot ? 9.0f : (yv > 0.0f ? 6.0f : 4.0f);
         mu_Color dot_col;
         if (is_hot) {
             dot_col = (mu_Color){248, 224, 132, 255};
@@ -111,7 +111,7 @@ static void hotspots_draw_canvas(App *app, mu_Rect bounds, void *data) {
         }
         app_rect(app, px - size * 0.5f, py - size * 0.5f, size, size, dot_col);
 
-        F32 score = ny * 2.0f + nx * 0.7f;
+        f32 score = ny * 2.0f + nx * 0.7f;
         if (score > 0.35f) {
             for (int slot = 0; slot < 6; ++slot) {
                 if (score > top_scores[slot]) {
@@ -134,9 +134,9 @@ static void hotspots_draw_canvas(App *app, mu_Rect bounds, void *data) {
     /* Pass 2: axis labels & direct outlier annotations. */
     mu_Color dim = (mu_Color){112, 124, 144, 255};
     mu_Color bright = (mu_Color){216, 224, 236, 255};
-    app_text(app, (F32)(bounds.x + 8), (F32)plot_y, bounds, dim, UI_MONO, "%d", (int)(max_y + 0.5f));
-    app_text(app, (F32)(bounds.x + 8), (F32)(plot_y + plot_h - 12), bounds, dim, UI_MONO, "0");
-    app_text(app, (F32)plot_x, (F32)(plot_y + plot_h + 8), bounds, dim, 0,
+    app_text(app, (f32)(bounds.x + 8), (f32)plot_y, bounds, dim, UI_MONO, "%d", (int)(max_y + 0.5f));
+    app_text(app, (f32)(bounds.x + 8), (f32)(plot_y + plot_h - 12), bounds, dim, UI_MONO, "0");
+    app_text(app, (f32)plot_x, (f32)(plot_y + plot_h + 8), bounds, dim, 0,
              "Lines (log2)  \xc2\xb7  Y: %s",
              ctx->y_mode == 0 ? "Git commits (churn)" : "Coupling (fan-in + fan-out)");
 
@@ -146,8 +146,8 @@ static void hotspots_draw_canvas(App *app, mu_Rect bounds, void *data) {
         const ProjectTreeNode *node = &view->tree[node_index];
         if (node->name_off >= view->tree_names_used) continue;
         const char *name = view->tree_names + node->name_off;
-        F32 lx = top_px[slot] + 7.0f;
-        if (lx + 110.0f > (F32)(bounds.x + bounds.w)) lx = top_px[slot] - 110.0f;
+        f32 lx = top_px[slot] + 7.0f;
+        if (lx + 110.0f > (f32)(bounds.x + bounds.w)) lx = top_px[slot] - 110.0f;
         app_text(app, lx, top_py[slot] - 7.0f, bounds, bright, UI_MONO, "%s", name);
     }
 }
@@ -211,28 +211,28 @@ void plugin_draw_pane(AppState *state, App *app, int pane_x, int pane_y,
     int best_node = -1;
     if (!locked && hovered && app->input.mouse_x >= plot_x - 8 && app->input.mouse_x <= plot_x + plot_w + 8 &&
         app->input.mouse_y >= plot_y - 8 && app->input.mouse_y <= plot_y + plot_h + 8) {
-        F32 max_log_lines = 4.0f;
-        F32 max_y = 1.0f;
+        f32 max_log_lines = 4.0f;
+        f32 max_y = 1.0f;
         for (int index = 1; index < view->tree_count; ++index) {
             const ProjectTreeNode *node = &view->tree[index];
             if (node->is_dir || node->is_binary || node->lines == 0) continue;
-            F32 lx = fast_log2_pos((F32)node->lines);
+            f32 lx = fast_log2_pos((f32)node->lines);
             if (lx > max_log_lines) max_log_lines = lx;
-            F32 yv = state->y_mode == 0 ? (F32)node->git_commits : (F32)(node->fan_in + node->fan_out);
+            f32 yv = state->y_mode == 0 ? (f32)node->git_commits : (f32)(node->fan_in + node->fan_out);
             if (yv > max_y) max_y = yv;
         }
-        F32 best_d2 = 144.0f;
+        f32 best_d2 = 144.0f;
         for (int index = 1; index < view->tree_count; ++index) {
             const ProjectTreeNode *node = &view->tree[index];
             if (node->is_dir || node->is_binary || node->lines == 0) continue;
-            F32 nx = fast_log2_pos((F32)node->lines) / max_log_lines;
-            F32 yv = state->y_mode == 0 ? (F32)node->git_commits : (F32)(node->fan_in + node->fan_out);
-            F32 ny = yv / max_y;
-            F32 px = (F32)plot_x + 4.0f + nx * (F32)(plot_w - 8);
-            F32 py = (F32)(plot_y + plot_h) - 4.0f - ny * (F32)(plot_h - 8);
-            F32 dx = app->input.mouse_x - px;
-            F32 dy = app->input.mouse_y - py;
-            F32 d2 = dx * dx + dy * dy;
+            f32 nx = fast_log2_pos((f32)node->lines) / max_log_lines;
+            f32 yv = state->y_mode == 0 ? (f32)node->git_commits : (f32)(node->fan_in + node->fan_out);
+            f32 ny = yv / max_y;
+            f32 px = (f32)plot_x + 4.0f + nx * (f32)(plot_w - 8);
+            f32 py = (f32)(plot_y + plot_h) - 4.0f - ny * (f32)(plot_h - 8);
+            f32 dx = app->input.mouse_x - px;
+            f32 dy = app->input.mouse_y - py;
+            f32 d2 = dx * dx + dy * dy;
             if (d2 < best_d2) { best_d2 = d2; best_node = index; }
         }
     }

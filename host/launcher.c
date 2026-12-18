@@ -52,13 +52,13 @@ static void add_app(const char *dir) {
 
 static int compare_paths(const void *a, const void *b) { return strcmp(a, b); }
 
-static uint64_t hash_bytes(uint64_t h, const void *data, size_t len) {
+static u64 hash_bytes(u64 h, const void *data, usize len) {
     const unsigned char *bytes = data;
-    for (size_t i = 0; i < len; ++i) h = (h ^ bytes[i]) * UINT64_C(1099511628211);
+    for (usize i = 0; i < len; ++i) h = (h ^ bytes[i]) * UINT64_C(1099511628211);
     return h;
 }
 
-static uint64_t path_key(const char *path) {
+static u64 path_key(const char *path) {
     return hash_bytes(UINT64_C(14695981039346656037), path, strlen(path));
 }
 
@@ -72,7 +72,7 @@ static int prepare_storage(void) {
     char project[PATH_MAX], dir[PATH_MAX];
     if (!getcwd(project, sizeof project)) return 0;
     int n = snprintf(dir, sizeof dir, "%s%s/fastc/%016llx", base, suffix,
-                     (unsigned long long)path_key(project));
+                     (u64)path_key(project));
     if (n < 0 || n >= PATH_MAX - 64) return 0;
     for (char *p = dir + 1; ; ++p) {
         if (*p && *p != '/') continue;
@@ -86,8 +86,8 @@ static int prepare_storage(void) {
     return 1;
 }
 
-static void atomic_store(const char *path, const void *header, size_t size,
-                         const void *data, size_t len) {
+static void atomic_store(const char *path, const void *header, usize size,
+                         const void *data, usize len) {
     char temp[PATH_MAX + 16];
     snprintf(temp, sizeof temp, "%s.tmp.XXXXXX", path);
     int fd = mkstemp(temp);
@@ -112,7 +112,7 @@ static void load_recents(void) {
     snprintf(path, sizeof path, "%s/recents", state_dir);
     FILE *f = fopen(path, "rb");
     if (!f) return;
-    size_t size = fread(data, 1, sizeof data, f);
+    usize size = fread(data, 1, sizeof data, f);
     fclose(f);
     for (char *p = data; p < data + size && count < RECENT_MAX;) {
         char *end = memchr(p, 0, data + size - p);
@@ -129,7 +129,7 @@ static void remember(void) {
     char path[PATH_MAX + 32], data[RECENT_MAX * sizeof(AppPath)];
     snprintf(path, sizeof path, "%s/recents", state_dir);
     strcpy(data, active);
-    size_t size = strlen(active) + 1;
+    usize size = strlen(active) + 1;
     int n = 1;
     for (int i = 0; i < count && n < RECENT_MAX; ++i) {
         if (!strcmp(active, entries[i])) continue;
@@ -172,13 +172,13 @@ void launcher_select(int i) {
 /* Local native-endian guest blobs. Bind each checksum to the app path. */
 typedef struct {
     char magic[8];
-    uint32_t version, length;
-    uint64_t checksum;
+    u32 version, length;
+    u64 checksum;
 } SnapshotHeader;
 
 static void snapshot_path(char *path) {
     snprintf(path, PATH_MAX + 32, "%s/%016llx.snapshot", state_dir,
-             (unsigned long long)path_key(active));
+             (u64)path_key(active));
 }
 
 static void resume(void) {
@@ -206,9 +206,9 @@ void launcher_save(void) {
     if (!*state_dir || !*active || g_rt.timeline_paused || g_rt.guest_dead ||
         strcmp(g_rt.app_dir, active)) return;
     if (!host_save_blob()) return;
-    size_t len = g_rt.state_snapshot_len;
+    usize len = g_rt.state_snapshot_len;
     if (!g_rt.state_snapshot || !len || len > GMSG_MAX_PAYLOAD) return;
-    SnapshotHeader h = { "FASTCSAV", 1, (uint32_t)len,
+    SnapshotHeader h = { "FASTCSAV", 1, (u32)len,
                          hash_bytes(path_key(active), g_rt.state_snapshot, len) };
     char path[PATH_MAX + 32];
     snapshot_path(path);

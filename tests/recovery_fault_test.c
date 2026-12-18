@@ -29,40 +29,40 @@ static void tcc_err(void *opaque, const char *msg) {
     fprintf(stderr, "tcc: %s\n", msg);
 }
 
-static int write_all(int fd, const void *buf, size_t n) {
+static int write_all(int fd, const void *buf, usize n) {
     const unsigned char *p = buf;
     while (n > 0) {
-        ssize_t r = send(fd, p, n, MSG_NOSIGNAL);
+        isize r = send(fd, p, n, MSG_NOSIGNAL);
         if (r < 0) { if (errno == EINTR) continue; return -1; }
         if (r == 0) return -1;
-        p += r; n -= (size_t)r;
+        p += r; n -= (usize)r;
     }
     return 0;
 }
 
-static int read_all(int fd, void *buf, size_t n) {
+static int read_all(int fd, void *buf, usize n) {
     unsigned char *p = buf;
     while (n > 0) {
-        ssize_t r = recv(fd, p, n, 0);
+        isize r = recv(fd, p, n, 0);
         if (r < 0) { if (errno == EINTR) continue; return -1; }
         if (r == 0) return -1;
-        p += r; n -= (size_t)r;
+        p += r; n -= (usize)r;
     }
     return 0;
 }
 
-static int send_msg(int fd, uint32_t type, const void *data, uint32_t len) {
-    uint32_t hdr[2] = { type, len };
+static int send_msg(int fd, u32 type, const void *data, u32 len) {
+    u32 hdr[2] = { type, len };
     if (write_all(fd, hdr, sizeof(hdr)) < 0) return -1;
     if (len && write_all(fd, data, len) < 0) return -1;
     return 0;
 }
 
-static int recv_msg(int fd, uint32_t *type, unsigned char **out, uint32_t *len) {
-    uint32_t hdr[2];
+static int recv_msg(int fd, u32 *type, unsigned char **out, u32 *len) {
+    u32 hdr[2];
     if (read_all(fd, hdr, sizeof(hdr)) < 0) return -1;
     *type = hdr[0]; *len = hdr[1];
-    unsigned char *buf = malloc((size_t)hdr[1] + 1);
+    unsigned char *buf = malloc((usize)hdr[1] + 1);
     if (!buf) return -1;
     if (hdr[1] && read_all(fd, buf, hdr[1]) < 0) { free(buf); return -1; }
     buf[hdr[1]] = 0;
@@ -111,9 +111,9 @@ static int compile_demo_module(void) {
     return fd;
 }
 
-static void expect_restore_err(int sock, const void *payload, uint32_t len, const char *prefix) {
+static void expect_restore_err(int sock, const void *payload, u32 len, const char *prefix) {
     assert(send_msg(sock, GMSG_RESTORE, payload, len) == 0);
-    uint32_t t = 0, l = 0; unsigned char *pl = NULL;
+    u32 t = 0, l = 0; unsigned char *pl = NULL;
     assert(recv_msg(sock, &t, &pl, &l) == 0);
     assert(t == GMSG_REPLY && strncmp((char *)pl, prefix, strlen(prefix)) == 0);
     free(pl);
@@ -140,11 +140,11 @@ int main(void) {
     close(sv[1]);
 
     const char *schema = "typedef struct { int32 counter; int32 step_size; } AppState;";
-    assert(send_msg(sv[0], GMSG_MODULE, schema, (uint32_t)strlen(schema)) == 0);
+    assert(send_msg(sv[0], GMSG_MODULE, schema, (u32)strlen(schema)) == 0);
     assert(send_sealed_fd(sv[0], mod_fd) == 0);
     close(mod_fd);
 
-    uint32_t t = 0, l = 0; unsigned char *pl = NULL;
+    u32 t = 0, l = 0; unsigned char *pl = NULL;
     assert(recv_msg(sv[0], &t, &pl, &l) == 0);
     assert(t == GMSG_STATUS && strncmp((char *)pl, "COMPILE_OK gen=1", 16) == 0);
     free(pl);
@@ -155,14 +155,14 @@ int main(void) {
     in.dt = 0.025f;
     in.mouse_x = 123.5f; in.mouse_y = 45.25f;
     in.keys_held['k' >> 5] |= (1u << ('k' & 31));
-    assert(send_msg(sv[0], GMSG_PREFILL, &in, (uint32_t)sizeof(in)) == 0);
+    assert(send_msg(sv[0], GMSG_PREFILL, &in, (u32)sizeof(in)) == 0);
     assert(send_msg(sv[0], GMSG_STEP, NULL, 0) == 0);
     assert(recv_msg(sv[0], &t, &pl, &l) == 0);
     assert(t == GMSG_FRAME);
     free(pl);
 
     assert(send_msg(sv[0], GMSG_SNAPSHOT, NULL, 0) == 0);
-    unsigned char *snap = NULL; uint32_t snap_len = 0;
+    unsigned char *snap = NULL; u32 snap_len = 0;
     assert(recv_msg(sv[0], &t, &snap, &snap_len) == 0);
     assert(t == GMSG_STATE_BLOB && snap_len > sizeof(GuestSnapshotHeader));
 
@@ -205,7 +205,7 @@ int main(void) {
 
     /* Live Guest state must remain intact after rejected restores. */
     const char *dump_cmd = "dump state";
-    assert(send_msg(sv[0], GMSG_GENERIC, dump_cmd, (uint32_t)strlen(dump_cmd)) == 0);
+    assert(send_msg(sv[0], GMSG_GENERIC, dump_cmd, (u32)strlen(dump_cmd)) == 0);
     assert(recv_msg(sv[0], &t, &pl, &l) == 0);
     assert(t == GMSG_REPLY && strstr((char *)pl, "counter = 0") && strstr((char *)pl, "step_size = 1"));
     free(pl);

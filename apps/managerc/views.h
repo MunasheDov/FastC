@@ -87,9 +87,9 @@ static void views_refresh_plugins(App *app) {
     }
     g_view_registry.count = 0;
     if (app && app->host && app->host->plugin_info) {
-        for (S32 slot = 0; slot < VIEW_PLUGINS_MAX; ++slot) {
+        for (i32 slot = 0; slot < VIEW_PLUGINS_MAX; ++slot) {
             char pname[64];
-            S32 has_draw = 0;
+            i32 has_draw = 0;
             if (!app->host->plugin_info(slot, pname, sizeof(pname), &has_draw)) continue;
             if (!has_draw || !pname[0]) continue;
             int idx = g_view_registry.count++;
@@ -150,22 +150,22 @@ static void pane_splitter_draw(App *app, mu_Rect bounds, void *data) {
     const PaneSplitterDraw *info = (const PaneSplitterDraw *)data;
     int hot = info ? info->hot : 0;
     int vertical = info ? info->vertical : 1;
-    app_rect(app, (F32)bounds.x, (F32)bounds.y, (F32)bounds.w, (F32)bounds.h, PANEL_BG);
+    app_rect(app, (f32)bounds.x, (f32)bounds.y, (f32)bounds.w, (f32)bounds.h, PANEL_BG);
     mu_Color line = hot ? (mu_Color){82, 146, 224, 255} : SEAM_BG;
     mu_Color dot = hot ? (mu_Color){164, 206, 250, 255} : (mu_Color){74, 84, 100, 255};
     if (vertical) {
         int center_x = bounds.x + bounds.w / 2;
         int center_y = bounds.y + bounds.h / 2;
-        app_rect(app, (F32)center_x, (F32)bounds.y, hot ? 2.0f : 1.0f, (F32)bounds.h, line);
+        app_rect(app, (f32)center_x, (f32)bounds.y, hot ? 2.0f : 1.0f, (f32)bounds.h, line);
         for (int index = -2; index <= 2; ++index) {
-            app_rect(app, (F32)(center_x - 1), (F32)(center_y + index * 5), 2.0f, 2.0f, dot);
+            app_rect(app, (f32)(center_x - 1), (f32)(center_y + index * 5), 2.0f, 2.0f, dot);
         }
     } else {
         int center_x = bounds.x + bounds.w / 2;
         int center_y = bounds.y + bounds.h / 2;
-        app_rect(app, (F32)bounds.x, (F32)center_y, (F32)bounds.w, hot ? 2.0f : 1.0f, line);
+        app_rect(app, (f32)bounds.x, (f32)center_y, (f32)bounds.w, hot ? 2.0f : 1.0f, line);
         for (int index = -2; index <= 2; ++index) {
-            app_rect(app, (F32)(center_x + index * 5), (F32)(center_y - 1), 2.0f, 2.0f, dot);
+            app_rect(app, (f32)(center_x + index * 5), (f32)(center_y - 1), 2.0f, 2.0f, dot);
         }
     }
 }
@@ -570,7 +570,7 @@ static void pane_compute_layout(const AppState *state, int workspace_x, int work
 static void pane_make_key(char out[64], int pane_index, const char *suffix) {
     StrBuf buffer = sb_from_buf(out, 64);
     sb_char(&buffer, 'p');
-    sb_u64(&buffer, (U64)(U32)pane_index);
+    sb_u64(&buffer, (u64)(u32)pane_index);
     sb_char(&buffer, '_');
     sb_cstr(&buffer, suffix);
 }
@@ -582,11 +582,11 @@ static int g_pane_overflow_just_opened = 0;
 static void pane_header_draw(App *app, mu_Rect bounds, void *data) {
     int active = data ? *(const int *)data : 0;
     mu_Color background = active ? (mu_Color){34, 40, 50, 255} : (mu_Color){27, 31, 39, 255};
-    app_rect(app, (F32)bounds.x, (F32)bounds.y, (F32)bounds.w, (F32)bounds.h, background);
+    app_rect(app, (f32)bounds.x, (f32)bounds.y, (f32)bounds.w, (f32)bounds.h, background);
     if (active) {
-        app_rect(app, (F32)bounds.x, (F32)bounds.y, (F32)bounds.w, 2.0f, (mu_Color){78, 140, 218, 255});
+        app_rect(app, (f32)bounds.x, (f32)bounds.y, (f32)bounds.w, 2.0f, (mu_Color){78, 140, 218, 255});
     }
-    app_rect(app, (F32)bounds.x, (F32)(bounds.y + bounds.h - 1), (F32)bounds.w, 1.0f, SEAM_BG);
+    app_rect(app, (f32)bounds.x, (f32)(bounds.y + bounds.h - 1), (f32)bounds.w, 1.0f, SEAM_BG);
 }
 
 static int pane_view_dropdown_width(int pane_width) {
@@ -624,9 +624,9 @@ static int pane_view_dropdown_width_for_view(App *app, const AppState *state, in
     const char *label = g_view_registry.dropdown_labels[view_kind];
     if (!label || !label[0]) return base_w;
     int len = (int)cstring8_length(label);
-    F32 text_w = (app && app->host && app->host->measure_text)
+    f32 text_w = (app && app->host && app->host->measure_text)
                  ? app->host->measure_text(0, app->text.size > 0.0f ? app->text.size : 14.0f, label, len)
-                 : (F32)len * 8.0f;
+                 : (f32)len * 8.0f;
     int needed_w = (int)(text_w + 0.5f) + 40;
     int right_w = pane_right_controls_width(state, pane_width, !pane_show_inline_splits(pane_width));
     int max_w = Max(74, pane_width - 8 - right_w - (right_w > 0 ? 4 : 0));
@@ -653,7 +653,7 @@ static void pane_header_begin(App *app, AppState *state, int pane_index, int pan
     if (state->pane_view[pane_index] >= max_views) {
         state->pane_view[pane_index] = VIEW_TREEMAP;
     }
-    S32 live_view = state->pane_view[pane_index];
+    i32 live_view = state->pane_view[pane_index];
     if (g_view_registry.count > 0) {
         ui_dropdown_section(app, VIEW_KIND_COUNT, "Plugins");
     }
@@ -784,9 +784,9 @@ static PaneOverflowMenu pane_overflow_begin(App *app, int pane_index, int pane_x
     popup->flags |= UI_FLOATING | UI_DRAW_BACKGROUND | UI_SHADOW;
     popup->x = pop_x;
     popup->y = pop_y;
-    popup->width = ui_px((F32)pop_w);
-    popup->height = ui_px((F32)pop_h);
-    popup->padding = (F32)pad;
+    popup->width = ui_px((f32)pop_w);
+    popup->height = ui_px((f32)pop_h);
+    popup->padding = (f32)pad;
     popup->gap = 2;
     popup->radius = 4.0f;
     popup->background = (mu_Color){24, 28, 36, 255};

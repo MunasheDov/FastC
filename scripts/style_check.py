@@ -23,7 +23,8 @@ import sys
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 BASELINE_PATH = ROOT / "scripts/style_baseline.json"
 
-SCAN_DIRS = ("include", "host", "apps", "export", "tools")
+SCAN_DIRS = ("include", "host", "apps", "export", "tools", "tests")
+SKIP_PREFIXES = ("export/wasm-shim/",)
 
 LEGACY_TYPE_RE = re.compile(
     r"\b(?:S8|S16|S32|S64|U8|U16|U32|U64|F32|F64|B32|"
@@ -106,6 +107,9 @@ def collect_files():
             continue
         for p in sorted(base.rglob("*")):
             if p.suffix in (".c", ".h") and p.is_file():
+                rel = p.relative_to(ROOT).as_posix()
+                if any(rel.startswith(pfx) for pfx in SKIP_PREFIXES):
+                    continue
                 files.append(p)
     return files
 

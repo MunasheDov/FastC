@@ -47,7 +47,7 @@ typedef enum {
 
 typedef struct {
     ManagerCommandId id;
-    S32 argument;
+    i32 argument;
     const char *title;
     const char *shortcut;
 } ManagerCommandSpec;
@@ -105,36 +105,36 @@ enum {
 };
 
 typedef struct {
-    S32 score;
-    S32 node_index;
+    i32 score;
+    i32 node_index;
     ManagerCommandId command_id;
-    S32 argument;
-    U8 is_dir;
+    i32 argument;
+    u8 is_dir;
     char title[128];
     char subtitle[128];
     char shortcut[24];
 } PaletteResult;
 
 typedef struct {
-    unsigned long long path_tree_revision;
+    u64 path_tree_revision;
     int path_count;
-    S32 scratch_parents[PROJECT_TREE_MAX];
-    U32 scratch_name_offsets[PROJECT_TREE_MAX];
-    U16 scratch_name_lengths[PROJECT_TREE_MAX];
-    U32 path_offset[PROJECT_TREE_MAX];
-    U16 path_length[PROJECT_TREE_MAX];
+    i32 scratch_parents[PROJECT_TREE_MAX];
+    u32 scratch_name_offsets[PROJECT_TREE_MAX];
+    u16 scratch_name_lengths[PROJECT_TREE_MAX];
+    u32 path_offset[PROJECT_TREE_MAX];
+    u16 path_length[PROJECT_TREE_MAX];
     char path_pool[PALETTE_PATH_POOL_MAX];
 
     int query_modal;
-    unsigned long long query_tree_revision;
-    U64 query_hidden_sig;
+    u64 query_tree_revision;
+    u64 query_hidden_sig;
     char cached_query[256];
 
     int match_count;
     PaletteResult matches[PALETTE_MAX_RESULTS];
     int mouse_choice;
-    F32 last_mouse_x;
-    F32 last_mouse_y;
+    f32 last_mouse_x;
+    f32 last_mouse_y;
 } PaletteCache;
 
 static PaletteCache g_palette;
@@ -186,11 +186,11 @@ static void manager_jump_to_node(App *app, AppState *state, const ProjectAPI *ap
 }
 
 static void manager_execute_command(App *app, AppState *state, const ProjectAPI *api,
-                                    ManagerCommandId command_id, S32 argument) {
+                                    ManagerCommandId command_id, i32 argument) {
     const ProjectView *view = api->view;
     switch (command_id) {
         case CMD_SET_METRIC: {
-            S32 clamped = Clamp(0, argument, METRIC_COUNT - 1);
+            i32 clamped = Clamp(0, argument, METRIC_COUNT - 1);
             if (state->metric != clamped) {
                 undo_push(app, &state->metric, sizeof(state->metric));
                 state->metric = clamped;
@@ -199,7 +199,7 @@ static void manager_execute_command(App *app, AppState *state, const ProjectAPI 
             }
         } break;
         case CMD_SET_COLOR_MODE: {
-            S32 clamped = Clamp(0, argument, COLOR_MODE_COUNT - 1);
+            i32 clamped = Clamp(0, argument, COLOR_MODE_COUNT - 1);
             if (state->color_mode != clamped) {
                 undo_push(app, &state->color_mode, sizeof(state->color_mode));
                 state->color_mode = clamped;
@@ -316,7 +316,7 @@ static void manager_execute_command(App *app, AppState *state, const ProjectAPI 
             pane_ensure_init(state);
             int target = state->active_pane;
             int max_views = Max(VIEW_KIND_COUNT, g_view_registry.total_views);
-            S32 clamped = Clamp(0, argument, max_views - 1);
+            i32 clamped = Clamp(0, argument, max_views - 1);
             if (target >= 0 && target < PANE_MAX && state->pane_kind[target] == PANE_LEAF &&
                 state->pane_view[target] != clamped) {
                 pane_undo_push(app, state);
@@ -340,11 +340,11 @@ static void manager_execute_command(App *app, AppState *state, const ProjectAPI 
         case CMD_DECISION_ACCEPT_ALL: {
             DecisionDataSource src;
             decision_resolve_source(app, view, &src);
-            U64 pending_mask = 0;
+            u64 pending_mask = 0;
             int total = Clamp(0, src.count, PROJECT_DECISIONS_MAX);
             for (int index = 0; index < total; ++index) {
                 if (src.items && src.items[index].status == PROJECT_DECISION_PENDING) {
-                    pending_mask |= (1ULL << (U32)index);
+                    pending_mask |= (1ULL << (u32)index);
                 }
             }
             if (pending_mask) {
@@ -421,7 +421,7 @@ static void palette_insert_result(const PaletteResult *candidate) {
 
 static void palette_rebuild_matches(const AppState *state, const ProjectView *view) {
     const char *query = (const char *)state->palette_query;
-    U64 hidden_sig = tm_hidden_signature(state);
+    u64 hidden_sig = tm_hidden_signature(state);
     if (g_palette.query_modal == state->modal &&
         g_palette.query_tree_revision == view->tree_revision &&
         g_palette.query_hidden_sig == hidden_sig &&
@@ -437,18 +437,18 @@ static void palette_rebuild_matches(const AppState *state, const ProjectView *vi
     sb_cstr(&qcopy, query);
     g_palette.match_count = 0;
 
-    S32 query_len = (S32)cstring8_length(query);
+    i32 query_len = (i32)cstring8_length(query);
 
     if (state->modal == MODAL_QUICK_JUMP) {
         palette_ensure_paths(view);
-        S32 ranked_indices[PALETTE_MAX_RESULTS];
-        S32 ranked_scores[PALETTE_MAX_RESULTS];
-        S32 ranked_count = fastc_fuzzy_rank_pool(
+        i32 ranked_indices[PALETTE_MAX_RESULTS];
+        i32 ranked_scores[PALETTE_MAX_RESULTS];
+        i32 ranked_count = fastc_fuzzy_rank_pool(
             query, query_len,
             g_palette.path_pool, g_palette.path_offset, g_palette.path_length,
             g_palette.path_count,
             ranked_indices, ranked_scores, PALETTE_MAX_RESULTS);
-        for (S32 rank = 0; rank < ranked_count; ++rank) {
+        for (i32 rank = 0; rank < ranked_count; ++rank) {
             int index = ranked_indices[rank];
             unsigned path_len = g_palette.path_length[index];
             const char *path = g_palette.path_pool + g_palette.path_offset[index];
@@ -463,10 +463,10 @@ static void palette_rebuild_matches(const AppState *state, const ProjectView *vi
             StrBuf title = sb_from_buf(item.title, sizeof(item.title));
             sb_cstr(&title, name);
 
-            int base = basename_at(str8((U8 *)path, path_len));
+            int base = basename_at(str8((u8 *)path, path_len));
             if (base > 1) {
                 StrBuf sub = sb_from_buf(item.subtitle, sizeof(item.subtitle));
-                sb_str8(&sub, str8((U8 *)path, (U64)(base - 1)));
+                sb_str8(&sub, str8((u8 *)path, (u64)(base - 1)));
             }
             if (view->git_available && node->git_status != PROJECT_GIT_NONE) {
                 StrBuf tag = sb_from_buf(item.shortcut, sizeof(item.shortcut));
@@ -492,8 +492,8 @@ static void palette_rebuild_matches(const AppState *state, const ProjectView *vi
             if (spec->id == CMD_DECISION_COPY_REDIRECTS && (view->decision_rejected_count + view->decision_explain_count) <= 0) continue;
             if (spec->id == CMD_DECISION_ACCEPT_ALL && view->decision_pending_count <= 0) continue;
 
-            S32 title_len = (S32)cstring8_length(spec->title);
-            S32 score = fastc_fuzzy_score(query, query_len, spec->title, title_len);
+            i32 title_len = (i32)cstring8_length(spec->title);
+            i32 score = fastc_fuzzy_score(query, query_len, spec->title, title_len);
             if (score < 0) continue;
             if (query_len == 0) score = 2000 - index * 4;
 
@@ -515,7 +515,7 @@ static void palette_rebuild_matches(const AppState *state, const ProjectView *vi
             StrBuf lb = sb_from_buf(label, sizeof(label));
             sb_cstr(&lb, "Pane: View ");
             sb_cstr(&lb, g_view_registry.labels[pslot]);
-            S32 score = fastc_fuzzy_score(query, query_len, label, (S32)lb.len);
+            i32 score = fastc_fuzzy_score(query, query_len, label, (i32)lb.len);
             if (score < 0) continue;
             if (query_len == 0) score = 1850 - pslot * 4;
             PaletteResult item = {0};
@@ -534,7 +534,7 @@ static void palette_rebuild_matches(const AppState *state, const ProjectView *vi
             StrBuf lb = sb_from_buf(label, sizeof(label));
             sb_cstr(&lb, "Filter: Unhide ");
             sb_cstr(&lb, tm_node_name(view, hidden_node));
-            S32 score = fastc_fuzzy_score(query, query_len, label, (S32)lb.len);
+            i32 score = fastc_fuzzy_score(query, query_len, label, (i32)lb.len);
             if (score < 0) continue;
             if (query_len == 0) score = 1800 - slot * 4;
 
@@ -586,7 +586,7 @@ static void palette_activate_match(App *app, AppState *state, const ProjectAPI *
 
 /* Process palette keyboard input and apply live preview before treemap_pane draws. */
 static void palette_update_input(App *app, AppState *state, const ProjectAPI *api,
-                                 S32 *live_metric, S32 *live_color) {
+                                 i32 *live_metric, i32 *live_color) {
     if (state->modal != MODAL_QUICK_JUMP && state->modal != MODAL_COMMAND_PALETTE) return;
     const ProjectView *view = api->view;
 
@@ -609,7 +609,7 @@ static void palette_update_input(App *app, AppState *state, const ProjectAPI *ap
     if (state->modal == MODAL_QUICK_JUMP && state->palette_query[0] == '>') {
         char *query = (char *)state->palette_query;
         int length = (int)cstring8_length(query);
-        MemoryMove(query, query + 1, (U64)length);
+        MemoryMove(query, query + 1, (u64)length);
         state->palette_cursor = Max(0, state->palette_cursor - 1);
         state->modal = MODAL_COMMAND_PALETTE;
         state->palette_choice = 0;
@@ -777,7 +777,7 @@ static void palette_draw(App *app, AppState *state, const ProjectAPI *api) {
         char row_key[32];
         StrBuf kb = sb_from_buf(row_key, sizeof(row_key));
         sb_cstr(&kb, "palette_row_");
-        sb_u64(&kb, (U64)(U32)row);
+        sb_u64(&kb, (u64)(u32)row);
 
         char row_text[256];
         StrBuf tb = sb_from_buf(row_text, sizeof(row_text));
@@ -834,10 +834,10 @@ static void palette_draw(App *app, AppState *state, const ProjectAPI *api) {
         return;
     }
     if (mouse_button_went_down(&app->input, MOUSE_BUTTON_LEFT)) {
-        F32 mx = app->input.mouse_x;
-        F32 my = app->input.mouse_y;
-        if (mx < (F32)frame_x || mx >= (F32)(frame_x + width) ||
-            my < (F32)frame_y || my >= (F32)(frame_y + height)) {
+        f32 mx = app->input.mouse_x;
+        f32 my = app->input.mouse_y;
+        if (mx < (f32)frame_x || mx >= (f32)(frame_x + width) ||
+            my < (f32)frame_y || my >= (f32)(frame_y + height)) {
             state->modal = MODAL_NONE;
             g_palette.mouse_choice = -1;
         }

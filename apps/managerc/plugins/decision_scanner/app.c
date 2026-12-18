@@ -71,13 +71,13 @@ static ScanCollector g_collector;
 static ProjectDecision g_scanned_items[PROJECT_DECISIONS_MAX];
 static int g_scanned_count = 0;
 static int g_scanned_total = 0;
-static U64 g_cached_revision = 0;
+static u64 g_cached_revision = 0;
 
 /* --- Pure C string/char helpers (no libc headers required) --- */
 
-static U64 sc_strlen(const char *s) {
+static u64 sc_strlen(const char *s) {
     if (!s) return 0;
-    U64 n = 0;
+    u64 n = 0;
     while (s[n]) n++;
     return n;
 }
@@ -86,12 +86,12 @@ static int sc_strcmp(const char *a, const char *b) {
     if (!a) a = "";
     if (!b) b = "";
     while (*a && *a == *b) { a++; b++; }
-    return (int)(U8)*a - (int)(U8)*b;
+    return (int)(u8)*a - (int)(u8)*b;
 }
 
-static int sc_strncmp(const char *a, const char *b, U64 n) {
-    for (U64 i = 0; i < n; ++i) {
-        if (a[i] != b[i] || !a[i]) return (int)(U8)a[i] - (int)(U8)b[i];
+static int sc_strncmp(const char *a, const char *b, u64 n) {
+    for (u64 i = 0; i < n; ++i) {
+        if (a[i] != b[i] || !a[i]) return (int)(u8)a[i] - (int)(u8)b[i];
     }
     return 0;
 }
@@ -120,72 +120,72 @@ static int sc_is_id_char(char c) {
     return sc_is_id_start(c) || sc_is_digit(c);
 }
 
-static const char *sc_strstr_n(const char *hay, U64 hay_len, const char *needle) {
+static const char *sc_strstr_n(const char *hay, u64 hay_len, const char *needle) {
     char first = needle[0];
     if (!first) return hay;
-    U64 nlen = 1;
+    u64 nlen = 1;
     while (needle[nlen]) nlen++;
     if (nlen > hay_len) return 0;
-    U64 limit = hay_len - nlen;
-    for (U64 i = 0; i <= limit; ++i) {
+    u64 limit = hay_len - nlen;
+    for (u64 i = 0; i <= limit; ++i) {
         if (hay[i] != first) continue;
-        U64 j = 1;
+        u64 j = 1;
         while (j < nlen && hay[i + j] == needle[j]) j++;
         if (j == nlen) return hay + i;
     }
     return 0;
 }
 
-static const char *sc_strcasestr_n(const char *hay, U64 hay_len, const char *needle) {
+static const char *sc_strcasestr_n(const char *hay, u64 hay_len, const char *needle) {
     char first = sc_lower(needle[0]);
     if (!first) return hay;
-    U64 nlen = 1;
+    u64 nlen = 1;
     while (needle[nlen]) nlen++;
     if (nlen > hay_len) return 0;
-    U64 limit = hay_len - nlen;
-    for (U64 i = 0; i <= limit; ++i) {
+    u64 limit = hay_len - nlen;
+    for (u64 i = 0; i <= limit; ++i) {
         if (sc_lower(hay[i]) != first) continue;
-        U64 j = 1;
+        u64 j = 1;
         while (j < nlen && sc_lower(hay[i + j]) == sc_lower(needle[j])) j++;
         if (j == nlen) return hay + i;
     }
     return 0;
 }
 
-static int sc_contains_word(const char *hay, U64 hay_len, const char *word) {
+static int sc_contains_word(const char *hay, u64 hay_len, const char *word) {
     char first = word[0];
     if (!first) return 0;
-    U64 wlen = 1;
+    u64 wlen = 1;
     while (word[wlen]) wlen++;
     if (wlen > hay_len) return 0;
-    U64 limit = hay_len - wlen;
-    for (U64 i = 0; i <= limit; ++i) {
+    u64 limit = hay_len - wlen;
+    for (u64 i = 0; i <= limit; ++i) {
         if (hay[i] != first) continue;
         if (i > 0 && sc_is_id_char(hay[i - 1])) continue;
         if (i + wlen < hay_len && sc_is_id_char(hay[i + wlen])) continue;
-        U64 j = 1;
+        u64 j = 1;
         while (j < wlen && hay[i + j] == word[j]) j++;
         if (j == wlen) return 1;
     }
     return 0;
 }
 
-static void sc_copy(char *dst, U64 cap, const char *src) {
+static void sc_copy(char *dst, u64 cap, const char *src) {
     if (!dst || cap == 0) return;
     if (!src) { dst[0] = '\0'; return; }
-    U64 i = 0;
+    u64 i = 0;
     while (src[i] && i + 1 < cap) { dst[i] = src[i]; i++; }
     dst[i] = '\0';
 }
 
-static void sc_trim_copy(const char *src, U64 len, char *dst, U64 cap) {
+static void sc_trim_copy(const char *src, u64 len, char *dst, u64 cap) {
     if (!dst || cap == 0) return;
-    U64 s = 0;
+    u64 s = 0;
     while (s < len && sc_is_space(src[s])) s++;
-    U64 e = len;
+    u64 e = len;
     while (e > s && sc_is_space(src[e - 1])) e--;
-    U64 out = 0;
-    for (U64 i = s; i < e && out + 1 < cap; ++i) {
+    u64 out = 0;
+    for (u64 i = s; i < e && out + 1 < cap; ++i) {
         char c = src[i];
         dst[out++] = (c == '\t' || c == '\r' || c == '\n') ? ' ' : c;
     }
@@ -193,16 +193,16 @@ static void sc_trim_copy(const char *src, U64 len, char *dst, U64 cap) {
 }
 
 static int sc_ends_with(const char *s, const char *suffix) {
-    U64 slen = sc_strlen(s);
-    U64 nlen = sc_strlen(suffix);
+    u64 slen = sc_strlen(s);
+    u64 nlen = sc_strlen(suffix);
     if (nlen > slen) return 0;
     return sc_strcmp(s + (slen - nlen), suffix) == 0;
 }
 
-static U64 sc_hash64(const char *data, U64 len) {
-    U64 h = 14695981039346656037ULL;
-    for (U64 i = 0; i < len; ++i) {
-        h ^= (U8)data[i];
+static u64 sc_hash64(const char *data, u64 len) {
+    u64 h = 14695981039346656037ULL;
+    for (u64 i = 0; i < len; ++i) {
+        h ^= (u8)data[i];
         h *= 1099511628211ULL;
     }
     h ^= h >> 30;
@@ -211,10 +211,10 @@ static U64 sc_hash64(const char *data, U64 len) {
     return h ? h : 1ULL;
 }
 
-static U64 sc_fingerprint(U8 category, const char *path, const char *key) {
+static u64 sc_fingerprint(u8 category, const char *path, const char *key) {
     char combined[320];
     StrBuf sb = sb_from_buf(combined, sizeof combined);
-    sb_u64(&sb, (U64)category);
+    sb_u64(&sb, (u64)category);
     sb_char(&sb, '|');
     sb_cstr(&sb, path ? path : "");
     sb_char(&sb, '|');
@@ -222,10 +222,10 @@ static U64 sc_fingerprint(U8 category, const char *path, const char *key) {
     return sc_hash64(combined, sb.len);
 }
 
-static void sc_strip_strings(const char *line, U64 len, char *out, U64 cap) {
-    U64 w = 0;
+static void sc_strip_strings(const char *line, u64 len, char *out, u64 cap) {
+    u64 w = 0;
     int in_dq = 0, in_sq = 0, esc = 0;
-    for (U64 i = 0; i < len && w + 1 < cap; ++i) {
+    for (u64 i = 0; i < len && w + 1 < cap; ++i) {
         char c = line[i];
         if (esc) { esc = 0; out[w++] = ' '; continue; }
         if (in_dq) {
@@ -248,8 +248,8 @@ static void sc_strip_strings(const char *line, U64 len, char *out, U64 cap) {
     out[w] = '\0';
 }
 
-static int sc_is_comment_line(const char *line, U64 len) {
-    U64 i = 0;
+static int sc_is_comment_line(const char *line, u64 len) {
+    u64 i = 0;
     while (i < len && (line[i] == ' ' || line[i] == '\t')) i++;
     if (i >= len) return 1;
     if (line[i] == '/' && i + 1 < len && (line[i + 1] == '/' || line[i + 1] == '*')) return 1;
@@ -277,7 +277,7 @@ static int sc_is_code_path(const char *path) {
 }
 
 static int sc_is_test_path(const char *path) {
-    U64 len = sc_strlen(path);
+    u64 len = sc_strlen(path);
     return sc_strcasestr_n(path, len, "test") != 0 || sc_strcasestr_n(path, len, "spec") != 0;
 }
 
@@ -302,7 +302,7 @@ static int sc_is_readme_path(const char *path) {
 }
 
 static int sc_is_useful_description(const char *text) {
-    U64 length = sc_strlen(text);
+    u64 length = sc_strlen(text);
     if (length < 12) return 0;
     if (text[0] == '!' || text[0] == '[' || text[0] == '`' || text[0] == '=' ||
         text[0] == '-' || text[0] == '<' || text[0] == '#' || text[0] == '{' ||
@@ -322,22 +322,22 @@ static int sc_is_useful_description(const char *text) {
         return 0;
     }
     int letters = 0;
-    for (U64 i = 0; i < length; ++i) {
+    for (u64 i = 0; i < length; ++i) {
         char c = text[i];
         if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')) letters++;
     }
     return letters >= 10;
 }
 
-static void sc_extract_sentence(const char *raw, U64 raw_len, char out[160]) {
+static void sc_extract_sentence(const char *raw, u64 raw_len, char out[160]) {
     out[0] = '\0';
-    U64 pos = 0;
+    u64 pos = 0;
     while (pos < raw_len && (raw[pos] == ' ' || raw[pos] == '\t' ||
                              raw[pos] == '/' || raw[pos] == '*' ||
                              raw[pos] == '#' || raw[pos] == '>')) {
         pos++;
     }
-    U64 end = raw_len;
+    u64 end = raw_len;
     while (end > pos && (raw[end - 1] == ' ' || raw[end - 1] == '\t' ||
                          raw[end - 1] == '*' || raw[end - 1] == '/' ||
                          raw[end - 1] == '\r' || raw[end - 1] == '\n')) {
@@ -347,8 +347,8 @@ static void sc_extract_sentence(const char *raw, U64 raw_len, char out[160]) {
     char cleaned[160];
     sc_trim_copy(raw + pos, end - pos, cleaned, sizeof cleaned);
     if (!sc_is_useful_description(cleaned)) return;
-    U64 len = sc_strlen(cleaned);
-    for (U64 i = 24; i + 1 < len; ++i) {
+    u64 len = sc_strlen(cleaned);
+    for (u64 i = 24; i + 1 < len; ++i) {
         if ((cleaned[i] == '.' || cleaned[i] == '!' || cleaned[i] == '?') &&
             cleaned[i + 1] == ' ') {
             cleaned[i + 1] = '\0';
@@ -358,22 +358,22 @@ static void sc_extract_sentence(const char *raw, U64 raw_len, char out[160]) {
     sc_copy(out, 160, cleaned);
 }
 
-static int sc_extract_vendor_root(const char *path, char *out_root, U64 cap) {
+static int sc_extract_vendor_root(const char *path, char *out_root, u64 cap) {
     static const char *const prefixes[] = {
         "third_party/", "vendor/", "external/", "deps/", "extern/", "submodules/"
     };
     for (int i = 0; i < 6; ++i) {
-        U64 plen = sc_strlen(prefixes[i]);
+        u64 plen = sc_strlen(prefixes[i]);
         if (sc_strncmp(path, prefixes[i], plen) == 0) {
             const char *rest = path + plen;
             if (!*rest) return 0;
             const char *slash = rest;
             while (*slash && *slash != '/') slash++;
-            U64 seg = (U64)(slash - rest);
+            u64 seg = (u64)(slash - rest);
             if (seg == 0) return 0;
             StrBuf sb = sb_from_buf(out_root, cap);
             sb_cstr(&sb, prefixes[i]);
-            for (U64 k = 0; k < seg; ++k) sb_char(&sb, rest[k]);
+            for (u64 k = 0; k < seg; ++k) sb_char(&sb, rest[k]);
             return 1;
         }
     }
@@ -404,7 +404,7 @@ static int sc_is_trivial_val(const char *val) {
 }
 
 static int sc_looks_like_cap_name(const char *name) {
-    U64 len = sc_strlen(name);
+    u64 len = sc_strlen(name);
     if (len < 3) return 0;
     if (!sc_is_upper(name[0])) return 0;
     int has_cap_word = 0;
@@ -423,9 +423,9 @@ static int sc_looks_like_cap_name(const char *name) {
     return has_cap_word;
 }
 
-static int sc_extract_const(const char *line, U64 len, char *out_name, U64 name_cap,
-                            char *out_val, U64 val_cap) {
-    U64 pos = 0;
+static int sc_extract_const(const char *line, u64 len, char *out_name, u64 name_cap,
+                            char *out_val, u64 val_cap) {
+    u64 pos = 0;
     while (pos < len && (line[pos] == ' ' || line[pos] == '\t')) pos++;
     if (pos >= len) return 0;
 
@@ -438,28 +438,28 @@ static int sc_extract_const(const char *line, U64 len, char *out_name, U64 name_
     if (pos + 7 < len && sc_strncmp(line + pos, "#define", 7) == 0 && sc_is_space(line[pos + 7])) {
         pos += 7;
         while (pos < len && (line[pos] == ' ' || line[pos] == '\t')) pos++;
-        U64 ns = pos;
+        u64 ns = pos;
         while (pos < len && sc_is_id_char(line[pos])) pos++;
-        U64 nlen = pos - ns;
+        u64 nlen = pos - ns;
         if (nlen < 3 || nlen >= name_cap) return 0;
         if (pos < len && line[pos] == '(') return 0; /* function-like macro */
         while (pos < len && (line[pos] == ' ' || line[pos] == '\t')) pos++;
         if (pos >= len) return 0;
-        U64 ve = len;
-        for (U64 k = pos; k + 1 < ve; ++k) {
+        u64 ve = len;
+        for (u64 k = pos; k + 1 < ve; ++k) {
             if (line[k] == '/' && (line[k + 1] == '/' || line[k + 1] == '*')) { ve = k; break; }
         }
         sc_trim_copy(line + pos, ve - pos, out_val, val_cap);
         if (!sc_is_pure_const_expr(out_val)) return 0;
-        for (U64 k = 0; k < nlen; ++k) out_name[k] = line[ns + k];
+        for (u64 k = 0; k < nlen; ++k) out_name[k] = line[ns + k];
         out_name[nlen] = '\0';
         return sc_looks_like_cap_name(out_name) && !sc_is_trivial_val(out_val);
     }
 
     /* const / enum constant: `NAME = VALUE,` or `const T NAME = VALUE;` */
     int has_eq = 0;
-    U64 eq = 0;
-    for (U64 i = pos; i < len; ++i) {
+    u64 eq = 0;
+    for (u64 i = pos; i < len; ++i) {
         if (line[i] == '=' && (i + 1 >= len || line[i + 1] != '=') &&
             (i == 0 || (line[i - 1] != '!' && line[i - 1] != '<' && line[i - 1] != '>'))) {
             has_eq = 1;
@@ -470,17 +470,17 @@ static int sc_extract_const(const char *line, U64 len, char *out_name, U64 name_
     if (!has_eq) return 0;
     int is_decl_const = (sc_contains_word(line + pos, eq - pos, "const") ||
                          sc_contains_word(line + pos, eq - pos, "constexpr"));
-    U64 end_id = eq;
+    u64 end_id = eq;
     while (end_id > pos && (line[end_id - 1] == ' ' || line[end_id - 1] == '\t')) end_id--;
-    U64 start_id = end_id;
+    u64 start_id = end_id;
     while (start_id > pos && sc_is_id_char(line[start_id - 1])) start_id--;
-    U64 nlen = end_id - start_id;
+    u64 nlen = end_id - start_id;
     if (nlen < 3 || nlen >= name_cap) return 0;
     if (!is_decl_const && start_id != pos) return 0; /* require pure enum line or const decl */
 
-    U64 vs = eq + 1;
-    U64 ve = len;
-    for (U64 k = vs; k < ve; ++k) {
+    u64 vs = eq + 1;
+    u64 ve = len;
+    for (u64 k = vs; k < ve; ++k) {
         if (line[k] == ',' || line[k] == ';' ||
             (line[k] == '/' && k + 1 < ve && (line[k + 1] == '/' || line[k + 1] == '*'))) {
             ve = k;
@@ -489,24 +489,24 @@ static int sc_extract_const(const char *line, U64 len, char *out_name, U64 name_
     }
     sc_trim_copy(line + vs, ve - vs, out_val, val_cap);
     if (!sc_is_pure_const_expr(out_val)) return 0;
-    for (U64 k = 0; k < nlen; ++k) out_name[k] = line[start_id + k];
+    for (u64 k = 0; k < nlen; ++k) out_name[k] = line[start_id + k];
     out_name[nlen] = '\0';
     return sc_looks_like_cap_name(out_name) && !sc_is_trivial_val(out_val);
 }
 
 /* --- Collector helpers --- */
 
-static void collector_add(ScanCollector *col, U8 category, U8 severity,
+static void collector_add(ScanCollector *col, u8 category, u8 severity,
                           const char *path, unsigned line, const char *key,
                           const char *title, const char *detail) {
-    U64 fp = sc_fingerprint(category, path, key);
+    u64 fp = sc_fingerprint(category, path, key);
     for (int i = 0; i < col->count; ++i) {
         if (col->items[i].fingerprint == fp) return;
     }
     col->total_found++;
     if (col->count >= SCAN_COLLECT_MAX) return;
     ProjectDecision *item = &col->items[col->count++];
-    for (U64 b = 0; b < sizeof(*item); ++b) ((U8 *)item)[b] = 0;
+    for (u64 b = 0; b < sizeof(*item); ++b) ((u8 *)item)[b] = 0;
     item->fingerprint = fp;
     item->line = line;
     item->category = category;
@@ -522,9 +522,9 @@ static void flush_schema_summary(ScanCollector *col, const ScanSchemaSummary *s)
     char title[96];
     StrBuf sb = sb_from_buf(title, sizeof title);
     sb_cstr(&sb, "ABI/state layout changed (+");
-    sb_u64(&sb, (U64)s->added_lines);
+    sb_u64(&sb, (u64)s->added_lines);
     sb_cstr(&sb, " / -");
-    sb_u64(&sb, (U64)s->removed_lines);
+    sb_u64(&sb, (u64)s->removed_lines);
     sb_char(&sb, ')');
     collector_add(col, PROJECT_DECISION_SCHEMA, PROJECT_DECISION_SEVERITY_HIGH,
                   s->path, s->first_line ? s->first_line : 1u, "schema_file",
@@ -546,7 +546,7 @@ static void flush_added_caps(ScanCollector *col, const ScanAddedCapSummary *caps
                       title, caps->first_line_text);
     } else {
         StrBuf t = sb_from_buf(title, sizeof title);
-        sb_u64(&t, (U64)caps->count);
+        sb_u64(&t, (u64)caps->count);
         sb_cstr(&t, " limits added (");
         sb_cstr(&t, caps->first_name);
         sb_cstr(&t, ", ...)");
@@ -567,22 +567,22 @@ static void add_manifest_tok(ScanManifestDep list[SCAN_MANIFEST_DEPS_MAX], int *
     (*count)++;
 }
 
-static void collect_manifest_line(const char *path, const char *line, U64 len, unsigned line_no,
+static void collect_manifest_line(const char *path, const char *line, u64 len, unsigned line_no,
                                   ScanManifestDep list[SCAN_MANIFEST_DEPS_MAX], int *count) {
     if (sc_is_comment_line(line, len)) return;
     const char *base = path;
     for (const char *p = path; *p; ++p) if (*p == '/') base = p + 1;
     if (!sc_strcmp(base, "Makefile") || !sc_strcmp(base, "CMakeLists.txt") || !sc_strcmp(base, "meson.build")) {
-        for (U64 i = 0; i + 2 < len; ++i) {
+        for (u64 i = 0; i + 2 < len; ++i) {
             if (line[i] == '-' && line[i + 1] == 'l' &&
                 (i == 0 || line[i - 1] == ' ' || line[i - 1] == '\t' || line[i - 1] == '=') &&
                 sc_is_id_start(line[i + 2])) {
-                U64 e = i + 2;
+                u64 e = i + 2;
                 while (e < len && (sc_is_id_char(line[e]) || line[e] == '-' || line[e] == '+')) e++;
                 char tok[64];
-                U64 tl = e - i;
+                u64 tl = e - i;
                 if (tl >= 3 && tl < sizeof tok) {
-                    for (U64 k = 0; k < tl; ++k) tok[k] = line[i + k];
+                    for (u64 k = 0; k < tl; ++k) tok[k] = line[i + k];
                     tok[tl] = '\0';
                     add_manifest_tok(list, count, tok, line_no);
                 }
@@ -595,10 +595,10 @@ static void collect_manifest_line(const char *path, const char *line, U64 len, u
             while (*p == ' ' || *p == '\t') p++;
             const char *s = p;
             while (*p && (sc_is_id_char(*p) || *p == '-' || *p == '.')) p++;
-            U64 tl = (U64)(p - s);
+            u64 tl = (u64)(p - s);
             if (tl >= 2 && tl < 64) {
                 char tok[64];
-                for (U64 k = 0; k < tl; ++k) tok[k] = s[k];
+                for (u64 k = 0; k < tl; ++k) tok[k] = s[k];
                 tok[tl] = '\0';
                 add_manifest_tok(list, count, tok, line_no);
             }
@@ -606,14 +606,14 @@ static void collect_manifest_line(const char *path, const char *line, U64 len, u
         return;
     }
     if (!sc_strcmp(base, "package.json") || !sc_strcmp(path, "Packages/manifest.json")) {
-        U64 p = 0;
+        u64 p = 0;
         while (p < len && (line[p] == ' ' || line[p] == '\t')) p++;
         if (p < len && line[p] == '"') {
-            U64 s = p + 1, e = s;
+            u64 s = p + 1, e = s;
             while (e < len && line[e] != '"') e++;
-            U64 tl = e - s;
+            u64 tl = e - s;
             if (tl >= 2 && tl < 64 && e + 1 < len && line[e + 1] == ':') {
-                U64 a = e + 2;
+                u64 a = e + 2;
                 while (a < len && (line[a] == ' ' || line[a] == '\t')) a++;
                 if (a + 2 < len && line[a] == '"' &&
                     (sc_is_digit(line[a + 1]) || line[a + 1] == '^' || line[a + 1] == '~' ||
@@ -621,7 +621,7 @@ static void collect_manifest_line(const char *path, const char *line, U64 len, u
                      (a + 6 < len && sc_strncmp(line + a + 1, "file:", 5) == 0) ||
                      (a + 4 < len && sc_strncmp(line + a + 1, "git", 3) == 0))) {
                     char tok[64];
-                    for (U64 k = 0; k < tl; ++k) tok[k] = line[s + k];
+                    for (u64 k = 0; k < tl; ++k) tok[k] = line[s + k];
                     tok[tl] = '\0';
                     add_manifest_tok(list, count, tok, line_no);
                 }
@@ -630,16 +630,16 @@ static void collect_manifest_line(const char *path, const char *line, U64 len, u
         return;
     }
     if (!sc_strcmp(base, "requirements.txt") || !sc_strcmp(base, "Cargo.toml")) {
-        U64 p = 0;
+        u64 p = 0;
         while (p < len && (line[p] == ' ' || line[p] == '\t')) p++;
         if (p < len && sc_is_id_start(line[p])) {
-            U64 s = p;
+            u64 s = p;
             while (p < len && (sc_is_id_char(line[p]) || line[p] == '-' || line[p] == '.')) p++;
-            U64 tl = p - s;
+            u64 tl = p - s;
             if (tl >= 2 && tl < 64 && p < len &&
                 (line[p] == '=' || line[p] == '>' || line[p] == '<' || line[p] == ' ')) {
                 char tok[64];
-                for (U64 k = 0; k < tl; ++k) tok[k] = line[s + k];
+                for (u64 k = 0; k < tl; ++k) tok[k] = line[s + k];
                 tok[tl] = '\0';
                 if (sc_strcmp(tok, "name") && sc_strcmp(tok, "version") && sc_strcmp(tok, "edition")) {
                     add_manifest_tok(list, count, tok, line_no);
@@ -687,15 +687,15 @@ static void flush_manifest_deps(ScanCollector *col, const char *path,
     }
 }
 
-static void format_dep_stats(int lines, unsigned bytes, char *dst, U64 cap) {
+static void format_dep_stats(int lines, unsigned bytes, char *dst, u64 cap) {
     StrBuf sb = sb_from_buf(dst, cap);
     if (lines >= 1000) {
-        sb_u64(&sb, (U64)(lines / 1000));
+        sb_u64(&sb, (u64)(lines / 1000));
         sb_char(&sb, '.');
-        sb_u64(&sb, (U64)((lines % 1000) / 100));
+        sb_u64(&sb, (u64)((lines % 1000) / 100));
         sb_cstr(&sb, "k ln, ");
     } else {
-        sb_u64(&sb, (U64)Max(0, lines));
+        sb_u64(&sb, (u64)Max(0, lines));
         sb_cstr(&sb, " ln, ");
     }
     if (bytes >= 1024u * 1024u) {
@@ -714,15 +714,15 @@ static void format_dep_stats(int lines, unsigned bytes, char *dst, U64 cap) {
     }
 }
 
-static void scan_notes_or_log(ScanCollector *col, const char *buf, U64 len, const char *source_path, int parse_pipe_notes) {
+static void scan_notes_or_log(ScanCollector *col, const char *buf, u64 len, const char *source_path, int parse_pipe_notes) {
     if (!buf || len == 0) return;
     static const char *const prefixes[] = {
         "Decision:", "Assumption:", "Tradeoff:", "Workaround:", "Caveat:", "Constraint:"
     };
-    U64 pos = 0;
+    u64 pos = 0;
     unsigned line_no = 1;
     while (pos < len) {
-        U64 end = pos;
+        u64 end = pos;
         while (end < len && buf[end] != '\n') end++;
         char trimmed[256];
         sc_trim_copy(buf + pos, end - pos, trimmed, sizeof trimmed);
@@ -739,7 +739,7 @@ static void scan_notes_or_log(ScanCollector *col, const char *buf, U64 len, cons
                     }
                 }
                 if (bar_count >= 2) {
-                    U8 category = PROJECT_DECISION_NOTE;
+                    u8 category = PROJECT_DECISION_NOTE;
                     char path[128];
                     sc_copy(path, sizeof path, source_path);
                     unsigned target_line = line_no;
@@ -784,7 +784,7 @@ static void scan_notes_or_log(ScanCollector *col, const char *buf, U64 len, cons
             }
             if (!handled) {
                 for (int p = 0; p < 6; ++p) {
-                    U64 plen = sc_strlen(prefixes[p]);
+                    u64 plen = sc_strlen(prefixes[p]);
                     if (sc_strncmp(trimmed, prefixes[p], plen) == 0) {
                         const char *body = trimmed + plen;
                         while (*body == ' ' || *body == '\t') body++;
@@ -810,7 +810,7 @@ static void scan_notes_or_log(ScanCollector *col, const char *buf, U64 len, cons
     }
 }
 
-static void scan_diff_buffer(ScanCollector *col, const char *diff, U64 diff_len) {
+static void scan_diff_buffer(ScanCollector *col, const char *diff, u64 diff_len) {
     if (!diff || diff_len == 0) return;
     char current_path[128] = "";
     unsigned new_line = 0;
@@ -825,9 +825,9 @@ static void scan_diff_buffer(ScanCollector *col, const char *diff, U64 diff_len)
     ScanRemovedConst removed_consts[SCAN_REMOVED_CONST_MAX];
     int removed_const_count = 0;
     ScanSchemaSummary schema;
-    for (U64 b = 0; b < sizeof schema; ++b) ((U8 *)&schema)[b] = 0;
+    for (u64 b = 0; b < sizeof schema; ++b) ((u8 *)&schema)[b] = 0;
     ScanAddedCapSummary added_caps;
-    for (U64 b = 0; b < sizeof added_caps; ++b) ((U8 *)&added_caps)[b] = 0;
+    for (u64 b = 0; b < sizeof added_caps; ++b) ((u8 *)&added_caps)[b] = 0;
     ScanManifestDep man_add[SCAN_MANIFEST_DEPS_MAX];
     ScanManifestDep man_rem[SCAN_MANIFEST_DEPS_MAX];
     int man_add_count = 0, man_rem_count = 0;
@@ -835,12 +835,12 @@ static void scan_diff_buffer(ScanCollector *col, const char *diff, U64 diff_len)
     int vendor_count = 0;
     int current_vendor = -1;
 
-    U64 pos = 0;
+    u64 pos = 0;
     while (pos < diff_len) {
-        U64 end = pos;
+        u64 end = pos;
         while (end < diff_len && diff[end] != '\n') end++;
         const char *line = diff + pos;
-        U64 len = end - pos;
+        u64 len = end - pos;
         if (len > 0 && line[len - 1] == '\r') len--;
         pos = (end < diff_len) ? end + 1 : diff_len;
 
@@ -848,8 +848,8 @@ static void scan_diff_buffer(ScanCollector *col, const char *diff, U64 diff_len)
             flush_schema_summary(col, &schema);
             flush_added_caps(col, &added_caps);
             flush_manifest_deps(col, current_path, man_add, man_add_count, man_rem, man_rem_count);
-            for (U64 b = 0; b < sizeof schema; ++b) ((U8 *)&schema)[b] = 0;
-            for (U64 b = 0; b < sizeof added_caps; ++b) ((U8 *)&added_caps)[b] = 0;
+            for (u64 b = 0; b < sizeof schema; ++b) ((u8 *)&schema)[b] = 0;
+            for (u64 b = 0; b < sizeof added_caps; ++b) ((u8 *)&added_caps)[b] = 0;
             man_add_count = 0;
             man_rem_count = 0;
             removed_const_count = 0;
@@ -866,9 +866,9 @@ static void scan_diff_buffer(ScanCollector *col, const char *diff, U64 diff_len)
             current_vendor = -1;
             const char *bpos = sc_strstr_n(line, len, " b/");
             if (bpos) {
-                U64 blen = (U64)((line + len) - (bpos + 3));
+                u64 blen = (u64)((line + len) - (bpos + 3));
                 if (blen >= sizeof current_path) blen = sizeof current_path - 1;
-                for (U64 k = 0; k < blen; ++k) current_path[k] = bpos[3 + k];
+                for (u64 k = 0; k < blen; ++k) current_path[k] = bpos[3 + k];
                 current_path[blen] = '\0';
                 file_is_code = sc_is_code_path(current_path);
                 file_is_schema = sc_is_schema_path(current_path);
@@ -882,7 +882,7 @@ static void scan_diff_buffer(ScanCollector *col, const char *diff, U64 diff_len)
                     }
                     if (current_vendor < 0 && vendor_count < SCAN_VENDOR_DEPS_MAX) {
                         current_vendor = vendor_count++;
-                        for (U64 b = 0; b < sizeof(ScanVendorDep); ++b) ((U8 *)&vendor_deps[current_vendor])[b] = 0;
+                        for (u64 b = 0; b < sizeof(ScanVendorDep); ++b) ((u8 *)&vendor_deps[current_vendor])[b] = 0;
                         sc_copy(vendor_deps[current_vendor].dep_root, sizeof vendor_deps[current_vendor].dep_root, vroot);
                         sc_copy(vendor_deps[current_vendor].first_path, sizeof vendor_deps[current_vendor].first_path, current_path);
                     }
@@ -916,7 +916,7 @@ static void scan_diff_buffer(ScanCollector *col, const char *diff, U64 diff_len)
 
         char prefix = line[0];
         const char *content = line + 1;
-        U64 clen = len - 1;
+        u64 clen = len - 1;
 
         if (current_vendor >= 0) {
             ScanVendorDep *dep = &vendor_deps[current_vendor];
@@ -1049,7 +1049,7 @@ static void scan_diff_buffer(ScanCollector *col, const char *diff, U64 diff_len)
                         sb_char(&s, '=');
                         sb_cstr(&s, cval);
                     } else if (added_caps.count < 4) {
-                        U64 slen = sc_strlen(added_caps.summary);
+                        u64 slen = sc_strlen(added_caps.summary);
                         if (slen + 4 < sizeof added_caps.summary) {
                             StrBuf s = sb_from_buf(added_caps.summary + slen, sizeof added_caps.summary - slen);
                             sb_cstr(&s, ", ");
@@ -1085,7 +1085,7 @@ static void scan_diff_buffer(ScanCollector *col, const char *diff, U64 diff_len)
 
             char code_only[256];
             sc_strip_strings(content, clen, code_only, sizeof code_only);
-            U64 colen = sc_strlen(code_only);
+            u64 colen = sc_strlen(code_only);
             if (may_fallback && sc_strstr_n(code_only, colen, "return") &&
                 (sc_strstr_n(code_only, colen, "_MAX") || sc_strstr_n(code_only, colen, "_LIMIT") ||
                  sc_strstr_n(code_only, colen, "MAX_")) &&
@@ -1162,7 +1162,7 @@ static void scan_diff_buffer(ScanCollector *col, const char *diff, U64 diff_len)
             sc_copy(detail, sizeof detail, dep->desc);
         } else {
             StrBuf d = sb_from_buf(detail, sizeof detail);
-            sb_u64(&d, (U64)Max(0, files));
+            sb_u64(&d, (u64)Max(0, files));
             sb_cstr(&d, files == 1 ? " file " : " files ");
             sb_cstr(&d, is_added ? "added (" : "removed (");
             sb_cstr(&d, stats);
@@ -1213,9 +1213,9 @@ static void run_plugin_scan(AppState *state, const ProjectView *view) {
         return;
     }
 
-    scan_diff_buffer(&g_collector, view->decision_raw_diff, (U64)view->decision_raw_diff_len);
-    scan_notes_or_log(&g_collector, view->decision_raw_log, (U64)view->decision_raw_log_len, "git-log", 0);
-    scan_notes_or_log(&g_collector, view->decision_raw_notes, (U64)view->decision_raw_notes_len, ".managerc_decisions", 1);
+    scan_diff_buffer(&g_collector, view->decision_raw_diff, (u64)view->decision_raw_diff_len);
+    scan_notes_or_log(&g_collector, view->decision_raw_log, (u64)view->decision_raw_log_len, "git-log", 0);
+    scan_notes_or_log(&g_collector, view->decision_raw_notes, (u64)view->decision_raw_notes_len, ".managerc_decisions", 1);
 
     /* Carry over Host-enriched details (e.g., README descriptions read from disk for DEP)
      * and merge any truncated tail items when raw diff exceeded 128 KiB. */
@@ -1292,8 +1292,8 @@ void plugin_tick(AppState *state, const HostAPI *host) {
     }
 }
 
-S32 plugin_query(AppState *state, const HostAPI *host, const char *topic,
-                 void *dst, U64 cap, U64 *out_size) {
+i32 plugin_query(AppState *state, const HostAPI *host, const char *topic,
+                 void *dst, u64 cap, u64 *out_size) {
     if (out_size) *out_size = 0;
     if (!topic) return 0;
     const ProjectView *view = (host && host->project) ? host->project->view : 0;
@@ -1304,24 +1304,24 @@ S32 plugin_query(AppState *state, const HostAPI *host, const char *topic,
 
     if (sc_strcmp(topic, "decisions") == 0) {
         if (!dst || cap < sizeof(ProjectDecision)) {
-            if (out_size) *out_size = (U64)g_scanned_count * sizeof(ProjectDecision);
+            if (out_size) *out_size = (u64)g_scanned_count * sizeof(ProjectDecision);
             return g_scanned_count > 0 ? 1 : 0;
         }
         int max_items = (int)(cap / sizeof(ProjectDecision));
         int copy_count = Min(g_scanned_count, max_items);
         ProjectDecision *out = (ProjectDecision *)dst;
         for (int i = 0; i < copy_count; ++i) out[i] = g_scanned_items[i];
-        if (out_size) *out_size = (U64)copy_count * sizeof(ProjectDecision);
+        if (out_size) *out_size = (u64)copy_count * sizeof(ProjectDecision);
         return 1;
     }
 
     if (sc_strcmp(topic, "meta") == 0) {
-        if (dst && cap >= 3u * sizeof(S32)) {
-            S32 *out = (S32 *)dst;
+        if (dst && cap >= 3u * sizeof(i32)) {
+            i32 *out = (i32 *)dst;
             out[0] = g_scanned_count;
             out[1] = g_scanned_total;
             out[2] = state ? state->scan_generation : 0;
-            if (out_size) *out_size = 3u * sizeof(S32);
+            if (out_size) *out_size = 3u * sizeof(i32);
             return 1;
         }
         return 0;

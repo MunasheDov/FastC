@@ -31,12 +31,12 @@ extern void  backend_shutdown(void);
 extern void  backend_pump_events(void);
 extern int   backend_event_fd(void);
 extern void  backend_present(const DrawStream *ds, const FrameOutput *out, Vec2 mp, int win_w, int win_h);
-extern float backend_measure_text(int32 font_tag, float font_px, const char *text, int32 len);
+extern float backend_measure_text(i32 font_tag, float font_px, const char *text, i32 len);
 extern void  backend_set_clipboard(const char *text);
-extern S32   backend_upload_texture(S32 tex_id, S32 w, S32 h, const U8 *rgba);
+extern i32   backend_upload_texture(i32 tex_id, i32 w, i32 h, const u8 *rgba);
 
-extern U32 app_api_version(void);
-extern U64 app_state_size(void);
+extern u32 app_api_version(void);
+extern u64 app_state_size(void);
 extern void app_init(void *state, DrawStream *ds, const HostAPI *host);
 extern FrameOutput app_step(void *state, Arena *arena, DrawStream *ds, FrameInput in, InputPrev prev);
 extern void app_shutdown(void *state);
@@ -50,17 +50,17 @@ static float math_expf_(float x) { return expf(x); }
 
 static const char *g_app_dir = "apps/demo";
 
-static U64 rng_seed_fn(void) {
-    U64 v = 0;
+static u64 rng_seed_fn(void) {
+    u64 v = 0;
     int fd = open("/dev/urandom", O_RDONLY);
     if (fd >= 0) {
-        ssize_t n = read(fd, &v, sizeof(v));
+        isize n = read(fd, &v, sizeof(v));
         close(fd);
-        if (n == (ssize_t)sizeof(v) && v != 0) return v;
+        if (n == (isize)sizeof(v) && v != 0) return v;
     }
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
-    v = (U64)ts.tv_sec * 1000000000ULL + (U64)ts.tv_nsec;
+    v = (u64)ts.tv_sec * 1000000000ULL + (u64)ts.tv_nsec;
     return v ? v : 0xA341316C5EED1234ULL;
 }
 
@@ -76,7 +76,7 @@ static int save_ok(const char *name) {
     return 1;
 }
 
-static S32 save_file_fn(const char *name, const void *data, U64 size) {
+static i32 save_file_fn(const char *name, const void *data, u64 size) {
     if (!save_ok(name) || (!data && size > 0)) return 0;
     char dir[384], path[512];
     snprintf(dir, sizeof(dir), "%s/.save", g_app_dir);
@@ -84,20 +84,20 @@ static S32 save_file_fn(const char *name, const void *data, U64 size) {
     snprintf(path, sizeof(path), "%s/%s", dir, name);
     FILE *f = fopen(path, "wb");
     if (!f) return 0;
-    size_t w = size > 0 ? fwrite(data, 1, (size_t)size, f) : 0;
+    usize w = size > 0 ? fwrite(data, 1, (usize)size, f) : 0;
     fclose(f);
-    return w == (size_t)size ? 1 : 0;
+    return w == (usize)size ? 1 : 0;
 }
 
-static S32 load_file_fn(const char *name, void *buf, U64 cap, U64 *out_size) {
+static i32 load_file_fn(const char *name, void *buf, u64 cap, u64 *out_size) {
     if (!save_ok(name) || !buf) return 0;
     char path[512];
     snprintf(path, sizeof(path), "%s/.save/%s", g_app_dir, name);
     FILE *f = fopen(path, "rb");
     if (!f) return 0;
-    size_t r = fread(buf, 1, (size_t)cap, f);
+    usize r = fread(buf, 1, (usize)cap, f);
     fclose(f);
-    if (out_size) *out_size = (U64)r;
+    if (out_size) *out_size = (u64)r;
     return 1;
 }
 
@@ -108,15 +108,15 @@ static double now_sec(void) {
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (double)ts.tv_sec + (double)ts.tv_nsec * 1e-9;
 }
-static U64 now_ns(void) {
+static u64 now_ns(void) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (U64)ts.tv_sec * 1000000000ULL + (U64)ts.tv_nsec;
+    return (u64)ts.tv_sec * 1000000000ULL + (u64)ts.tv_nsec;
 }
 
 int main(int argc, char **argv) {
     int headless = 0, win_w = 1280, win_h = 800;
-    U64 start_ns = now_ns();
+    u64 start_ns = now_ns();
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--app") == 0 && i + 1 < argc) g_app_dir = argv[++i];
         else if (strcmp(argv[i], "--headless") == 0) headless = 1;
@@ -138,7 +138,7 @@ int main(int argc, char **argv) {
     HostAPI host;
     memset(&host, 0, sizeof(host));
     host.api_version = PLATFORM_PLUGIN_API_VERSION;
-    host.struct_size = (U32)sizeof(HostAPI);
+    host.struct_size = (u32)sizeof(HostAPI);
     host.measure_text = backend_measure_text;
     host.set_clipboard = backend_set_clipboard;
     host.math_powf = math_powf_;
@@ -154,8 +154,8 @@ int main(int argc, char **argv) {
     host.audio_stats = host_audio_stats;
     audio_init();
 
-    U64 state_sz = app_state_size();
-    void *state = calloc(1, (size_t)state_sz);
+    u64 state_sz = app_state_size();
+    void *state = calloc(1, (usize)state_sz);
     if (!state) { backend_shutdown(); return 1; }
 
     /* Host runtime state (backend/prefill write here). */

@@ -19,27 +19,27 @@ static int sealed(int fd) {
     return flags >= 0 && (flags & MODULE_SEALS) == MODULE_SEALS;
 }
 
-typedef struct { char *buf; size_t cap; } Diagnostics;
+typedef struct { char *buf; usize cap; } Diagnostics;
 
 static void diagnostic(void *opaque, const char *text) {
     Diagnostics *d = opaque;
     if (!d->buf || !d->cap) return;
-    size_t used = strlen(d->buf);
+    usize used = strlen(d->buf);
     snprintf(d->buf + used, d->cap - used, "%s%s", used ? "\n" : "", text);
 }
 
-static void module_basename(const char *dir, char *out, size_t cap) {
+static void module_basename(const char *dir, char *out, usize cap) {
     if (!cap) return;
     out[0] = '\0';
     if (!dir || !dir[0]) { snprintf(out, cap, "app"); return; }
-    size_t len = strlen(dir);
+    usize len = strlen(dir);
     while (len > 1 && dir[len - 1] == '/') len--;
     const char *base = dir;
-    for (size_t i = 0; i < len; i++) if (dir[i] == '/') base = dir + i + 1;
-    size_t n = (size_t)((dir + len) - base);
+    for (usize i = 0; i < len; i++) if (dir[i] == '/') base = dir + i + 1;
+    usize n = (usize)((dir + len) - base);
     if (n >= cap) n = cap - 1;
-    size_t w = 0;
-    for (size_t i = 0; i < n && w + 1 < cap; i++) {
+    usize w = 0;
+    for (usize i = 0; i < n && w + 1 < cap; i++) {
         char c = base[i];
         if (c == '"' || c == '\\' || c < 32 || c > 126) c = '_';
         out[w++] = c;
@@ -49,7 +49,7 @@ static void module_basename(const char *dir, char *out, size_t cap) {
 }
 
 int module_compile(const char *app_dir, const char *probe_source, int bounds,
-                   char *err, size_t cap) {
+                   char *err, usize cap) {
     Diagnostics d = {err, cap};
     if (err && cap) *err = 0;
     char mod_name[64];
@@ -118,7 +118,7 @@ int module_send(int socket, int fd) {
     c->cmsg_type = SCM_RIGHTS;
     c->cmsg_len = CMSG_LEN(sizeof(fd));
     memcpy(CMSG_DATA(c), &fd, sizeof(fd));
-    ssize_t n;
+    isize n;
     do n = sendmsg(socket, &msg, MSG_NOSIGNAL); while (n < 0 && errno == EINTR);
     return n == 1 ? 0 : -1;
 }
@@ -129,7 +129,7 @@ int module_receive(int socket) {
     struct iovec io = {&marker, 1};
     struct msghdr msg = {.msg_iov = &io, .msg_iovlen = 1,
                          .msg_control = control.bytes, .msg_controllen = sizeof(control.bytes)};
-    ssize_t n;
+    isize n;
     do n = recvmsg(socket, &msg, MSG_CMSG_CLOEXEC); while (n < 0 && errno == EINTR);
     if (n != 1) return -1;
     int bad = marker != MODULE_MARKER || (msg.msg_flags & (MSG_TRUNC | MSG_CTRUNC));
@@ -140,7 +140,7 @@ int module_receive(int socket) {
             bad = 1;
             continue;
         }
-        for (size_t i = 0; CMSG_LEN(i + sizeof(int)) <= c->cmsg_len; i += sizeof(int)) {
+        for (usize i = 0; CMSG_LEN(i + sizeof(int)) <= c->cmsg_len; i += sizeof(int)) {
             int received;
             memcpy(&received, CMSG_DATA(c) + i, sizeof(received));
             if (fd < 0) fd = received;
@@ -153,7 +153,7 @@ int module_receive(int socket) {
     return -1;
 }
 
-void *module_open(int fd, char *err, size_t cap) {
+void *module_open(int fd, char *err, usize cap) {
     if (!sealed(fd)) {
         if (err && cap) snprintf(err, cap, "Invalid or unsealed module");
         return NULL;
@@ -166,21 +166,21 @@ void *module_open(int fd, char *err, size_t cap) {
 }
 
 typedef struct {
-    uintptr_t load_base;
-    uintptr_t lo;
-    uintptr_t hi;
+    uptr load_base;
+    uptr lo;
+    uptr hi;
     int       found;
 } ModuleSpan;
 
-static int module_phdr_cb(struct dl_phdr_info *info, size_t size, void *data) {
+static int module_phdr_cb(struct dl_phdr_info *info, usize size, void *data) {
     (void)size;
     ModuleSpan *span = (ModuleSpan *)data;
-    if ((uintptr_t)info->dlpi_addr != span->load_base) return 0;
+    if ((uptr)info->dlpi_addr != span->load_base) return 0;
     for (int i = 0; i < info->dlpi_phnum; i++) {
         const ElfW(Phdr) *ph = &info->dlpi_phdr[i];
         if (ph->p_type != PT_LOAD || ph->p_memsz == 0) continue;
-        uintptr_t seg_lo = (uintptr_t)info->dlpi_addr + (uintptr_t)ph->p_vaddr;
-        uintptr_t seg_hi = seg_lo + (uintptr_t)ph->p_memsz;
+        uptr seg_lo = (uptr)info->dlpi_addr + (uptr)ph->p_vaddr;
+        uptr seg_hi = seg_lo + (uptr)ph->p_memsz;
         if (!span->found || seg_lo < span->lo) span->lo = seg_lo;
         if (!span->found || seg_hi > span->hi) span->hi = seg_hi;
         span->found = 1;
@@ -188,14 +188,14 @@ static int module_phdr_cb(struct dl_phdr_info *info, size_t size, void *data) {
     return span->found;
 }
 
-int module_bounds(void *handle, uintptr_t *load_base, uintptr_t *lo, uintptr_t *hi) {
+int module_bounds(void *handle, uptr *load_base, uptr *lo, uptr *hi) {
     if (load_base) *load_base = 0;
     if (lo) *lo = 0;
     if (hi) *hi = 0;
     if (!handle) return 0;
     struct link_map *lm = NULL;
     if (dlinfo(handle, RTLD_DI_LINKMAP, &lm) != 0 || !lm) return 0;
-    ModuleSpan span = { .load_base = (uintptr_t)lm->l_addr };
+    ModuleSpan span = { .load_base = (uptr)lm->l_addr };
     dl_iterate_phdr(module_phdr_cb, &span);
     if (!span.found) return 0;
     if (load_base) *load_base = span.load_base;
@@ -246,21 +246,21 @@ int module_artifact_fd(int gen) {
     return -1;
 }
 
-static size_t read_pipe_bounded(int fd, char *buf, size_t cap, int timeout_ms) {
-    size_t used = 0;
-    U64 deadline = platform_now_ns() + (U64)timeout_ms * 1000000ULL;
+static usize read_pipe_bounded(int fd, char *buf, usize cap, int timeout_ms) {
+    usize used = 0;
+    u64 deadline = platform_now_ns() + (u64)timeout_ms * 1000000ULL;
     while (used + 1 < cap) {
-        U64 now = platform_now_ns();
+        u64 now = platform_now_ns();
         if (now >= deadline) break;
         struct pollfd pfd = { .fd = fd, .events = POLLIN };
         int wait_ms = (int)((deadline - now + 999999ULL) / 1000000ULL);
         int rc = poll(&pfd, 1, wait_ms);
         if (rc < 0) { if (errno == EINTR) continue; break; }
         if (rc == 0) break;
-        ssize_t n = read(fd, buf + used, cap - 1 - used);
+        isize n = read(fd, buf + used, cap - 1 - used);
         if (n < 0) { if (errno == EINTR) continue; break; }
         if (n == 0) break;
-        used += (size_t)n;
+        used += (usize)n;
     }
     buf[used] = '\0';
     return used;
@@ -273,20 +273,20 @@ static int parse_addr2line_pair(const char **cursor, ModuleLocation *loc) {
     if (!nl1) return 0;
     const char *line2 = nl1 + 1;
     const char *nl2 = strchr(line2, '\n');
-    size_t flen = (size_t)(nl1 - p);
+    usize flen = (usize)(nl1 - p);
     while (flen > 0 && p[flen - 1] == '\r') flen--;
-    size_t slen = nl2 ? (size_t)(nl2 - line2) : strlen(line2);
+    usize slen = nl2 ? (usize)(nl2 - line2) : strlen(line2);
     while (slen > 0 && line2[slen - 1] == '\r') slen--;
     *cursor = nl2 ? (nl2 + 1) : (line2 + slen);
 
     if (flen > 0 && !(flen == 2 && p[0] == '?' && p[1] == '?')) {
-        size_t n = flen < sizeof(loc->func) - 1 ? flen : sizeof(loc->func) - 1;
+        usize n = flen < sizeof(loc->func) - 1 ? flen : sizeof(loc->func) - 1;
         memcpy(loc->func, p, n);
         loc->func[n] = '\0';
     }
     /* Strip trailing " (discriminator N)" emitted by GNU binutils. */
     char src[320];
-    size_t sc = slen < sizeof(src) - 1 ? slen : sizeof(src) - 1;
+    usize sc = slen < sizeof(src) - 1 ? slen : sizeof(src) - 1;
     memcpy(src, line2, sc);
     src[sc] = '\0';
     char *disc = strstr(src, " (discriminator ");
@@ -302,10 +302,10 @@ static int parse_addr2line_pair(const char **cursor, ModuleLocation *loc) {
     return 1;
 }
 
-int module_symbolize(int gen, const uint64_t *offsets, int count, ModuleLocation *out) {
+int module_symbolize(int gen, const u64 *offsets, int count, ModuleLocation *out) {
     if (!offsets || !out || count <= 0) return 0;
     if (count > CRASH_BT_MAX) count = CRASH_BT_MAX;
-    memset(out, 0, (size_t)count * sizeof(*out));
+    memset(out, 0, (usize)count * sizeof(*out));
     int mod_fd = module_artifact_fd(gen);
     if (mod_fd < 0) return 0;
 
@@ -314,7 +314,7 @@ int module_symbolize(int gen, const uint64_t *offsets, int count, ModuleLocation
 
     char hex_args[CRASH_BT_MAX][24];
     for (int i = 0; i < count; i++) {
-        snprintf(hex_args[i], sizeof(hex_args[i]), "0x%llx", (unsigned long long)offsets[i]);
+        snprintf(hex_args[i], sizeof(hex_args[i]), "0x%llx", (u64)offsets[i]);
     }
 
     pid_t pid = fork();
@@ -351,7 +351,7 @@ int module_symbolize(int gen, const uint64_t *offsets, int count, ModuleLocation
 
     close(pipefd[1]);
     char output[16384];
-    size_t n = read_pipe_bounded(pipefd[0], output, sizeof(output), 500);
+    usize n = read_pipe_bounded(pipefd[0], output, sizeof(output), 500);
     close(pipefd[0]);
 
     int status = 0;
@@ -382,27 +382,27 @@ static const char *strip_tcc_prefix(const char *msg) {
     return msg;
 }
 
-static void parse_bcheck_details(const char *msg, uint64 *fault_addr, uint64 *access_size,
-                                 uint64 *region_lo, uint64 *region_hi) {
+static void parse_bcheck_details(const char *msg, u64 *fault_addr, u64 *access_size,
+                                 u64 *region_lo, u64 *region_hi) {
     *fault_addr = *access_size = *region_lo = *region_hi = 0;
     if (!msg) return;
     const char *p = strstr(msg, "0x");
     if (p) {
         char *end = NULL;
-        *fault_addr = (uint64)strtoull(p, &end, 16);
+        *fault_addr = (u64)strtoull(p, &end, 16);
         p = end;
     }
     const char *sz = strstr(msg, "(size ");
-    if (sz) *access_size = (uint64)strtoull(sz + 6, NULL, 10);
+    if (sz) *access_size = (u64)strtoull(sz + 6, NULL, 10);
     const char *reg = strstr(msg, "region (0x");
     if (!reg) reg = strstr(msg, "(0x");
     if (reg) {
         const char *lo_s = strstr(reg, "0x");
         if (lo_s) {
             char *end = NULL;
-            *region_lo = (uint64)strtoull(lo_s, &end, 16);
+            *region_lo = (u64)strtoull(lo_s, &end, 16);
             if (end && end[0] == '.' && end[1] == '.') {
-                *region_hi = (uint64)strtoull(end + 2, NULL, 16);
+                *region_hi = (u64)strtoull(end + 2, NULL, 16);
             }
         }
     }
@@ -417,7 +417,7 @@ void tcc_backtrace(const char *format, ...) {
     va_end(args);
     const char *clean = strip_tcc_prefix(raw);
 
-    uint64 fault_addr = 0, access_size = 0, region_lo = 0, region_hi = 0;
+    u64 fault_addr = 0, access_size = 0, region_lo = 0, region_hi = 0;
     parse_bcheck_details(clean, &fault_addr, &access_size, &region_lo, &region_hi);
 
     CrashFrame frames[CRASH_BT_MAX];
@@ -428,13 +428,13 @@ void tcc_backtrace(const char *format, ...) {
 
     /* TCC emits frame pointers; skip the checked runtime's own frames. */
     void **frame = __builtin_frame_address(0);
-    uintptr_t mod_load = g_rt.guest_mod_load;
-    uintptr_t mod_lo   = g_rt.guest_mod_lo;
-    uintptr_t mod_hi   = g_rt.guest_mod_hi;
+    uptr mod_load = g_rt.guest_mod_load;
+    uptr mod_lo   = g_rt.guest_mod_lo;
+    uptr mod_hi   = g_rt.guest_mod_hi;
     for (int i = 0; frame && i < 32 && frame_count < CRASH_BT_MAX; ++i) {
-        uintptr_t ret = (uintptr_t)frame[1];
+        uptr ret = (uptr)frame[1];
         if (ret > 0) {
-            uintptr_t pc = ret - 1;
+            uptr pc = ret - 1;
             Dl_info info = {0};
             int have_dl = dladdr((void *)pc, &info) != 0;
             const char *sname = (have_dl && info.dli_sname) ? info.dli_sname : NULL;
@@ -442,9 +442,9 @@ void tcc_backtrace(const char *format, ...) {
             if (!is_runtime) {
                 int in_mod = (mod_hi > mod_lo && pc >= mod_lo && pc < mod_hi);
                 CrashFrame *cf = &frames[frame_count++];
-                cf->raw_pc = (uint64)pc;
+                cf->raw_pc = (u64)pc;
                 cf->is_module = in_mod;
-                if (in_mod) cf->module_offset = (uint64)(pc - mod_load);
+                if (in_mod) cf->module_offset = (u64)(pc - mod_load);
                 if (sname) snprintf(cf->func, sizeof(cf->func), "%s", sname);
                 if (!have_primary && (in_mod || sname)) {
                     primary_func = sname ? sname : "bounds";
@@ -452,9 +452,9 @@ void tcc_backtrace(const char *format, ...) {
                 }
             }
         }
-        uintptr_t next = (uintptr_t)frame[0];
+        uptr next = (uptr)frame[0];
         if (!next || (next & (sizeof(void *) - 1)) != 0) break;
-        uintptr_t step = next - (uintptr_t)frame;
+        uptr step = next - (uptr)frame;
         if (step < 2 * sizeof(void *) || step > 65536) break;
         frame = (void **)next;
     }

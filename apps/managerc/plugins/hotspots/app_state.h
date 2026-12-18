@@ -1,6 +1,6 @@
 typedef struct {
-    int32 y_mode;
-    int32 hovered_node;
-    int32 selected_node;
-    int32 pad;
+    i32 y_mode;
+    i32 hovered_node;
+    i32 selected_node;
+    i32 pad;
 } AppState;

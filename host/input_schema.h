@@ -22,35 +22,35 @@ typedef struct {
 } InputSchemaField;
 
 static const InputSchemaField INPUT_SCHEMA_FIELDS[] = {
-    { "U32",  "uint32", "struct_size",      ""   },
-    { "S32",  "int32",  "screen_w",         ""   },
-    { "S32",  "int32",  "screen_h",         ""   },
-    { "F32",  "float",  "dt",               ""   },
-    { "U64",  "uint64", "time_ns",          ""   },
-    { "F32",  "float",  "mouse_x",          ""   },
-    { "F32",  "float",  "mouse_y",          ""   },
-    { "F32",  "float",  "mouse_dx",         ""   },
-    { "F32",  "float",  "mouse_dy",         ""   },
-    { "F32",  "float",  "wheel_x",          ""   },
-    { "F32",  "float",  "wheel_y",          ""   },
-    { "U32",  "uint32", "keys_held",        "[4]" },
-    { "U32",  "uint32", "keys_went_down",   "[4]" },
-    { "U32",  "uint32", "keys_went_up",     "[4]" },
-    { "U32",  "uint32", "keys_repeat",      "[4]" },
-    { "U32",  "uint32", "mouse_held",       ""   },
-    { "U32",  "uint32", "mouse_went_down",  ""   },
-    { "U32",  "uint32", "mouse_went_up",    ""   },
-    { "U32",  "uint32", "modifiers",        ""   },
-    { "U8",   "uint8",  "text",             "[64]" },
-    { "U32",  "uint32", "text_len",         ""   },
-    { "U8",   "uint8",  "has_events",       ""   },
-    { "U8",   "uint8",  "resized",          ""   },
-    { "U8",   "uint8",  "nav_back",         ""   },
-    { "U8",   "uint8",  "nav_forward",      ""   },
-    { "U8",   "uint8",  "font_inc",         ""   },
-    { "U8",   "uint8",  "font_dec",         ""   },
-    { "U8",   "uint8",  "font_reset",       ""   },
-    { "U8",   "uint8",  "reserved",         "[5]" },
+    { "u32",  "uint32", "struct_size",      ""   },
+    { "i32",  "int32",  "screen_w",         ""   },
+    { "i32",  "int32",  "screen_h",         ""   },
+    { "f32",  "float",  "dt",               ""   },
+    { "u64",  "uint64", "time_ns",          ""   },
+    { "f32",  "float",  "mouse_x",          ""   },
+    { "f32",  "float",  "mouse_y",          ""   },
+    { "f32",  "float",  "mouse_dx",         ""   },
+    { "f32",  "float",  "mouse_dy",         ""   },
+    { "f32",  "float",  "wheel_x",          ""   },
+    { "f32",  "float",  "wheel_y",          ""   },
+    { "u32",  "uint32", "keys_held",        "[4]" },
+    { "u32",  "uint32", "keys_went_down",   "[4]" },
+    { "u32",  "uint32", "keys_went_up",     "[4]" },
+    { "u32",  "uint32", "keys_repeat",      "[4]" },
+    { "u32",  "uint32", "mouse_held",       ""   },
+    { "u32",  "uint32", "mouse_went_down",  ""   },
+    { "u32",  "uint32", "mouse_went_up",    ""   },
+    { "u32",  "uint32", "modifiers",        ""   },
+    { "u8",   "uint8",  "text",             "[64]" },
+    { "u32",  "uint32", "text_len",         ""   },
+    { "u8",   "uint8",  "has_events",       ""   },
+    { "u8",   "uint8",  "resized",          ""   },
+    { "u8",   "uint8",  "nav_back",         ""   },
+    { "u8",   "uint8",  "nav_forward",      ""   },
+    { "u8",   "uint8",  "font_inc",         ""   },
+    { "u8",   "uint8",  "font_dec",         ""   },
+    { "u8",   "uint8",  "font_reset",       ""   },
+    { "u8",   "uint8",  "reserved",         "[5]" },
 };
 
 #define INPUT_SCHEMA_FIELD_COUNT ((int)(sizeof(INPUT_SCHEMA_FIELDS) / sizeof(INPUT_SCHEMA_FIELDS[0])))
@@ -60,18 +60,18 @@ static const InputSchemaField INPUT_SCHEMA_FIELDS[] = {
 static inline char *input_schema_render(void) {
     char buf[4096];
     int off = 0;
-    off += snprintf(buf + off, sizeof(buf) - (size_t)off, "typedef struct {\n");
+    off += snprintf(buf + off, sizeof(buf) - (usize)off, "typedef struct {\n");
     for (int i = 0; i < INPUT_SCHEMA_FIELD_COUNT; i++) {
         const InputSchemaField *f = &INPUT_SCHEMA_FIELDS[i];
-        off += snprintf(buf + off, sizeof(buf) - (size_t)off, "  %s %s%s;\n",
+        off += snprintf(buf + off, sizeof(buf) - (usize)off, "  %s %s%s;\n",
                         f->dec_type, f->name, f->array);
-        if (off < 0 || (size_t)off >= sizeof(buf)) return NULL;
+        if (off < 0 || (usize)off >= sizeof(buf)) return NULL;
     }
-    off += snprintf(buf + off, sizeof(buf) - (size_t)off, "} FrameInput;\n");
-    if (off < 0 || (size_t)off >= sizeof(buf)) return NULL;
-    char *out = (char *)malloc((size_t)off + 1);
+    off += snprintf(buf + off, sizeof(buf) - (usize)off, "} FrameInput;\n");
+    if (off < 0 || (usize)off >= sizeof(buf)) return NULL;
+    char *out = (char *)malloc((usize)off + 1);
     if (!out) return NULL;
-    memcpy(out, buf, (size_t)off + 1);
+    memcpy(out, buf, (usize)off + 1);
     return out;
 }
 

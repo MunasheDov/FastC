@@ -62,7 +62,7 @@ typedef struct {
 } DecisionCollector;
 
 typedef struct {
-    unsigned long long sequence;
+    u64 sequence;
     char root[1024];
     int scope;
     char checkpoint[48];
@@ -90,13 +90,13 @@ static int decision_scanning_active = 0;
 static char requested_root[1024];
 static int requested_scope = PROJECT_DECISION_SCOPE_LAST_5;
 static char requested_checkpoint[48];
-static unsigned long long requested_generation = 0;
-static unsigned long long completed_generation = 0;
+static u64 requested_generation = 0;
+static u64 completed_generation = 0;
 static DecisionSnapshot published_snapshot;
 
-static uint64_t hash_string_64(const char *text, size_t length) {
-    uint64_t hash = 14695981039346656037ULL;
-    for (size_t index = 0; index < length; ++index) {
+static u64 hash_string_64(const char *text, usize length) {
+    u64 hash = 14695981039346656037ULL;
+    for (usize index = 0; index < length; ++index) {
         hash ^= (unsigned char)text[index];
         hash *= 1099511628211ULL;
     }
@@ -106,7 +106,7 @@ static uint64_t hash_string_64(const char *text, size_t length) {
     return hash ? hash : 1ULL;
 }
 
-static uint64_t decision_fingerprint(unsigned char category, const char *path,
+static u64 decision_fingerprint(unsigned char category, const char *path,
                                      const char *key) {
     char combined[320];
     int written = snprintf(combined, sizeof combined, "%u|%s|%s",
@@ -114,14 +114,14 @@ static uint64_t decision_fingerprint(unsigned char category, const char *path,
                            path ? path : "",
                            key ? key : "");
     if (written < 0) written = 0;
-    if ((size_t)written >= sizeof combined) written = (int)sizeof combined - 1;
-    return hash_string_64(combined, (size_t)written);
+    if ((usize)written >= sizeof combined) written = (int)sizeof combined - 1;
+    return hash_string_64(combined, (usize)written);
 }
 
-static long long monotonic_milliseconds(void) {
+static i64 monotonic_milliseconds(void) {
     struct timespec now;
     clock_gettime(CLOCK_MONOTONIC, &now);
-    return (long long)now.tv_sec * 1000LL + now.tv_nsec / 1000000LL;
+    return (i64)now.tv_sec * 1000LL + now.tv_nsec / 1000000LL;
 }
 
 static int is_identifier_start(char character) {
@@ -134,20 +134,20 @@ static int is_identifier_char(char character) {
     return is_identifier_start(character) || (character >= '0' && character <= '9');
 }
 
-static int ascii_starts_with_ci(const char *text, size_t length, const char *prefix) {
-    size_t prefix_length = strlen(prefix);
+static int ascii_starts_with_ci(const char *text, usize length, const char *prefix) {
+    usize prefix_length = strlen(prefix);
     if (length < prefix_length) return 0;
-    for (size_t index = 0; index < prefix_length; ++index) {
+    for (usize index = 0; index < prefix_length; ++index) {
         if (tolower((unsigned char)text[index]) != tolower((unsigned char)prefix[index])) return 0;
     }
     return 1;
 }
 
-static int contains_ci(const char *haystack, size_t haystack_length, const char *needle) {
-    size_t needle_length = strlen(needle);
+static int contains_ci(const char *haystack, usize haystack_length, const char *needle) {
+    usize needle_length = strlen(needle);
     if (needle_length == 0 || haystack_length < needle_length) return 0;
-    for (size_t index = 0; index + needle_length <= haystack_length; ++index) {
-        size_t match = 0;
+    for (usize index = 0; index + needle_length <= haystack_length; ++index) {
+        usize match = 0;
         while (match < needle_length &&
                tolower((unsigned char)haystack[index + match]) ==
                tolower((unsigned char)needle[match])) {
@@ -158,10 +158,10 @@ static int contains_ci(const char *haystack, size_t haystack_length, const char 
     return 0;
 }
 
-static int contains_word(const char *haystack, size_t haystack_length, const char *word) {
-    size_t word_length = strlen(word);
+static int contains_word(const char *haystack, usize haystack_length, const char *word) {
+    usize word_length = strlen(word);
     if (word_length == 0 || haystack_length < word_length) return 0;
-    for (size_t index = 0; index + word_length <= haystack_length; ++index) {
+    for (usize index = 0; index + word_length <= haystack_length; ++index) {
         if (memcmp(haystack + index, word, word_length) != 0) continue;
         int left_ok = (index == 0) || !is_identifier_char(haystack[index - 1]);
         int right_ok = (index + word_length == haystack_length) ||
@@ -171,7 +171,7 @@ static int contains_word(const char *haystack, size_t haystack_length, const cha
     return 0;
 }
 
-static void trim_copy(const char *source, size_t length, char *destination, size_t capacity) {
+static void trim_copy(const char *source, usize length, char *destination, usize capacity) {
     if (!destination || capacity == 0) return;
     while (length > 0 && (*source == ' ' || *source == '\t' || *source == '\r' || *source == '\n')) {
         source++;
@@ -181,9 +181,9 @@ static void trim_copy(const char *source, size_t length, char *destination, size
                           source[length - 1] == '\r' || source[length - 1] == '\n')) {
         length--;
     }
-    size_t out = 0;
+    usize out = 0;
     int last_space = 0;
-    for (size_t index = 0; index < length && out + 1 < capacity; ++index) {
+    for (usize index = 0; index < length && out + 1 < capacity; ++index) {
         unsigned char byte = (unsigned char)source[index];
         if (byte == '\t' || byte == '\r' || byte == '\n') byte = ' ';
         if (byte < 32 || byte == 127) continue;
@@ -200,8 +200,8 @@ static void trim_copy(const char *source, size_t length, char *destination, size
 }
 
 static int path_ends_with(const char *path, const char *suffix) {
-    size_t path_length = strlen(path);
-    size_t suffix_length = strlen(suffix);
+    usize path_length = strlen(path);
+    usize suffix_length = strlen(suffix);
     return path_length >= suffix_length &&
            strcmp(path + path_length - suffix_length, suffix) == 0;
 }
@@ -236,9 +236,9 @@ static int is_schema_or_public_file(const char *path) {
     return 0;
 }
 
-static int is_structural_schema_line(const char *code, size_t length) {
+static int is_structural_schema_line(const char *code, usize length) {
     if (length == 0) return 0;
-    size_t pos = 0;
+    usize pos = 0;
     while (pos < length && (code[pos] == ' ' || code[pos] == '\t')) pos++;
     if (pos >= length) return 0;
     /* Ignore pure macro defines and enum value lines (handled by Cap detector). */
@@ -268,15 +268,15 @@ static int is_internal_scratch_cap(const char *name) {
         "PATH_MAX", "NAME_MAX", "LINE_MAX", "CMD_TIMEOUT", "LOG_MAX",
         "NOTES_MAX", "COLLECT_MAX", "FILE_MAX_BYTES",
     };
-    size_t length = strlen(name);
-    for (size_t index = 0; index < sizeof(ignored) / sizeof(ignored[0]); ++index) {
+    usize length = strlen(name);
+    for (usize index = 0; index < sizeof(ignored) / sizeof(ignored[0]); ++index) {
         if (contains_ci(name, length, ignored[index])) return 1;
     }
     return 0;
 }
 
-static int is_comment_only_line(const char *line, size_t length) {
-    size_t index = 0;
+static int is_comment_only_line(const char *line, usize length) {
+    usize index = 0;
     while (index < length && (line[index] == ' ' || line[index] == '\t')) index++;
     if (index >= length) return 1;
     if (length - index >= 2 && line[index] == '/' &&
@@ -285,7 +285,7 @@ static int is_comment_only_line(const char *line, size_t length) {
     }
     if (line[index] == '*') return 1;
     if (line[index] == '#') {
-        size_t after = index + 1;
+        usize after = index + 1;
         while (after < length && (line[after] == ' ' || line[after] == '\t')) after++;
         if (after < length &&
             (ascii_starts_with_ci(line + after, length - after, "define") ||
@@ -304,14 +304,14 @@ static int is_comment_only_line(const char *line, size_t length) {
 }
 
 static int has_cap_keyword(const char *identifier) {
-    size_t length = strlen(identifier);
+    usize length = strlen(identifier);
     if (length < 3) return 0;
     static const char *const keywords[] = {
         "MAX", "CAPACITY", "LIMIT", "TIMEOUT", "BUDGET", "POOL", "SLOTS",
         "DEPTH", "INTERVAL", "DWELL", "QUEUE", "RING", "BYTES", "BUFFER",
         "CHUNK", "WINDOW", "BATCH", "THRESHOLD", "PAGE",
     };
-    for (size_t index = 0; index < sizeof(keywords) / sizeof(keywords[0]); ++index) {
+    for (usize index = 0; index < sizeof(keywords) / sizeof(keywords[0]); ++index) {
         if (contains_ci(identifier, length, keywords[index])) return 1;
     }
     /* Match _CAP at end or before underscore so plurals like FILTER_CAPS do not match. */
@@ -320,8 +320,8 @@ static int has_cap_keyword(const char *identifier) {
     return 0;
 }
 
-static int has_digit(const char *text, size_t length) {
-    for (size_t index = 0; index < length; ++index) {
+static int has_digit(const char *text, usize length) {
+    for (usize index = 0; index < length; ++index) {
         if (text[index] >= '0' && text[index] <= '9') return 1;
     }
     return 0;
@@ -333,9 +333,9 @@ static int is_constant_identifier(const char *name) {
     return name[0] >= 'A' && name[0] <= 'Z';
 }
 
-static int is_pure_numeric_expr(const char *text, size_t length) {
+static int is_pure_numeric_expr(const char *text, usize length) {
     int saw_digit = 0;
-    for (size_t index = 0; index < length; ++index) {
+    for (usize index = 0; index < length; ++index) {
         unsigned char byte = (unsigned char)text[index];
         if (byte >= '0' && byte <= '9') {
             saw_digit = 1;
@@ -377,9 +377,9 @@ static int is_trivial_zero_or_one(const char *value) {
 }
 
 /* Parse `#define NAME VALUE` or constant/enum `NAME = VALUE` where NAME is a cap/limit/timeout. */
-static int extract_cap_constant(const char *line, size_t length,
+static int extract_cap_constant(const char *line, usize length,
                                 char out_name[64], char out_value[64]) {
-    size_t pos = 0;
+    usize pos = 0;
     while (pos < length && (line[pos] == ' ' || line[pos] == '\t')) pos++;
     if (pos >= length) return 0;
 
@@ -392,10 +392,10 @@ static int extract_cap_constant(const char *line, size_t length,
         }
         pos += 6;
         while (pos < length && (line[pos] == ' ' || line[pos] == '\t')) pos++;
-        size_t name_start = pos;
+        usize name_start = pos;
         if (pos >= length || !is_identifier_start(line[pos])) return 0;
         while (pos < length && is_identifier_char(line[pos])) pos++;
-        size_t name_length = pos - name_start;
+        usize name_length = pos - name_start;
         if (name_length < 3 || name_length >= 64) return 0;
         if (pos < length && line[pos] == '(') return 0;
         while (pos < length && (line[pos] == ' ' || line[pos] == '\t')) pos++;
@@ -406,8 +406,8 @@ static int extract_cap_constant(const char *line, size_t length,
         name_buffer[name_length] = '\0';
         if (!has_cap_keyword(name_buffer)) return 0;
 
-        size_t value_end = length;
-        for (size_t scan = pos; scan + 1 < value_end; ++scan) {
+        usize value_end = length;
+        for (usize scan = pos; scan + 1 < value_end; ++scan) {
             if (line[scan] == '/' && (line[scan + 1] == '/' || line[scan + 1] == '*')) {
                 value_end = scan;
                 break;
@@ -421,7 +421,7 @@ static int extract_cap_constant(const char *line, size_t length,
 
     /* Enum or const declaration: `[static] [const|readonly] [type] NAME = CONSTANT_EXPR` */
     const char *equals = NULL;
-    for (size_t scan = pos; scan < length; ++scan) {
+    for (usize scan = pos; scan < length; ++scan) {
         if (line[scan] == '/' && scan + 1 < length &&
             (line[scan + 1] == '/' || line[scan + 1] == '*')) {
             break;
@@ -438,11 +438,11 @@ static int extract_cap_constant(const char *line, size_t length,
     }
     if (!equals) return 0;
 
-    size_t lhs_end = (size_t)(equals - line);
+    usize lhs_end = (usize)(equals - line);
     while (lhs_end > pos && (line[lhs_end - 1] == ' ' || line[lhs_end - 1] == '\t')) lhs_end--;
-    size_t name_end = lhs_end;
+    usize name_end = lhs_end;
     while (lhs_end > pos && is_identifier_char(line[lhs_end - 1])) lhs_end--;
-    size_t name_length = name_end - lhs_end;
+    usize name_length = name_end - lhs_end;
     if (name_length < 3 || name_length >= 64) return 0;
     if (lhs_end > pos && (line[lhs_end - 1] == '.' || line[lhs_end - 1] == '>')) return 0;
 
@@ -457,9 +457,9 @@ static int extract_cap_constant(const char *line, size_t length,
                          contains_word(line + pos, lhs_end - pos, "enum");
     if (!declared_const && !is_constant_identifier(name_buffer)) return 0;
 
-    size_t value_start = (size_t)(equals - line) + 1;
-    size_t value_end = length;
-    for (size_t scan = value_start; scan < value_end; ++scan) {
+    usize value_start = (usize)(equals - line) + 1;
+    usize value_end = length;
+    for (usize scan = value_start; scan < value_end; ++scan) {
         if (line[scan] == ';' || line[scan] == ',' || line[scan] == '}' ||
             (line[scan] == '/' && scan + 1 < value_end &&
              (line[scan + 1] == '/' || line[scan + 1] == '*'))) {
@@ -478,7 +478,7 @@ static void collector_add(DecisionCollector *collector,
                           const char *path, unsigned line,
                           const char *key, const char *title, const char *detail) {
     if (!collector || !title || !*title) return;
-    uint64_t fingerprint = decision_fingerprint(category, path, key ? key : title);
+    u64 fingerprint = decision_fingerprint(category, path, key ? key : title);
 
     for (int index = 0; index < collector->count; ++index) {
         if (collector->items[index].fingerprint == fingerprint) {
@@ -504,10 +504,10 @@ static void collector_add(DecisionCollector *collector,
     snprintf(item->detail, sizeof item->detail, "%s", detail ? detail : "");
 }
 
-static int parse_hunk_new_line(const char *line, size_t length, unsigned *out_line) {
+static int parse_hunk_new_line(const char *line, usize length, unsigned *out_line) {
     const char *plus = memchr(line, '+', length);
     if (!plus) return 0;
-    size_t offset = (size_t)(plus - line) + 1;
+    usize offset = (usize)(plus - line) + 1;
     if (offset >= length || !isdigit((unsigned char)line[offset])) return 0;
     unsigned value = 0;
     while (offset < length && isdigit((unsigned char)line[offset])) {
@@ -518,7 +518,7 @@ static int parse_hunk_new_line(const char *line, size_t length, unsigned *out_li
     return 1;
 }
 
-static int is_assertion_line(const char *line, size_t length) {
+static int is_assertion_line(const char *line, usize length) {
     if (is_comment_only_line(line, length)) return 0;
     return contains_word(line, length, "assert") ||
            contains_ci(line, length, "assertEqual") ||
@@ -531,7 +531,7 @@ static int is_assertion_line(const char *line, size_t length) {
            contains_ci(line, length, "EXPECT_");
 }
 
-static int has_capacity_overflow_guard(const char *line, size_t length) {
+static int has_capacity_overflow_guard(const char *line, usize length) {
     int has_comparison = (memchr(line, '>', length) != NULL || memchr(line, '<', length) != NULL);
     if (!has_comparison) return 0;
     /* Ignore standard safe C string/path/buffer bounds hygiene. */
@@ -564,13 +564,13 @@ static int has_capacity_overflow_guard(const char *line, size_t length) {
     return 1;
 }
 
-static void strip_string_literals(const char *source, size_t length,
-                                  char *destination, size_t capacity) {
+static void strip_string_literals(const char *source, usize length,
+                                  char *destination, usize capacity) {
     if (!destination || capacity == 0) return;
-    size_t out = 0;
+    usize out = 0;
     int in_quote = 0;
     int escaped = 0;
-    for (size_t index = 0; index < length && out + 1 < capacity; ++index) {
+    for (usize index = 0; index < length && out + 1 < capacity; ++index) {
         char character = source[index];
         if (in_quote) {
             if (escaped) {
@@ -593,8 +593,8 @@ static void strip_string_literals(const char *source, size_t length,
     destination[out] = '\0';
 }
 
-static int detect_footprint_symbol(const char *raw_line, size_t raw_length,
-                                   const char *code_line, size_t code_length,
+static int detect_footprint_symbol(const char *raw_line, usize raw_length,
+                                   const char *code_line, usize code_length,
                                    char out_key[48], char out_label[80]) {
     struct FootprintPattern {
         const char *needle;
@@ -631,10 +631,10 @@ static int detect_footprint_symbol(const char *raw_line, size_t raw_length,
                                contains_ci(code_line, code_length, "printf(") ||
                                contains_ci(code_line, code_length, "msg =") ||
                                contains_ci(code_line, code_length, "strcpy(next.status");
-    for (size_t index = 0; index < sizeof(patterns) / sizeof(patterns[0]); ++index) {
+    for (usize index = 0; index < sizeof(patterns) / sizeof(patterns[0]); ++index) {
         if (patterns[index].match_in_strings && (looks_like_table_row || looks_like_ui_string)) continue;
         const char *haystack = patterns[index].match_in_strings ? raw_line : code_line;
-        size_t haystack_length = patterns[index].match_in_strings ? raw_length : code_length;
+        usize haystack_length = patterns[index].match_in_strings ? raw_length : code_length;
         int matched = patterns[index].whole_word
                     ? contains_word(haystack, haystack_length, patterns[index].needle)
                     : (strstr(haystack, patterns[index].needle) != NULL);
@@ -674,7 +674,7 @@ static void record_added_cap(AddedCapSummary *summary, const char *path, unsigne
         snprintf(summary->first_line_text, sizeof summary->first_line_text, "%s", raw_line);
         snprintf(summary->summary, sizeof summary->summary, "%s=%s", name, value);
     } else {
-        size_t used = strlen(summary->summary);
+        usize used = strlen(summary->summary);
         if (used + 4 < sizeof summary->summary) {
             snprintf(summary->summary + used, sizeof summary->summary - used,
                      ", %s=%s", name, value);
@@ -703,25 +703,25 @@ static void flush_added_caps(DecisionCollector *collector, AddedCapSummary *summ
     memset(summary, 0, sizeof *summary);
 }
 
-static void parse_commit_trailers(const char *messages, size_t length, DecisionCollector *collector) {
+static void parse_commit_trailers(const char *messages, usize length, DecisionCollector *collector) {
     if (!messages || length == 0) return;
     static const char *const prefixes[] = {
         "Decision:", "Tradeoff:", "Assumption:", "Alternative:",
     };
-    size_t pos = 0;
+    usize pos = 0;
     unsigned index_counter = 0;
     while (pos < length) {
-        size_t end = pos;
+        usize end = pos;
         while (end < length && messages[end] != '\n') end++;
         const char *line = messages + pos;
-        size_t line_length = end - pos;
+        usize line_length = end - pos;
         while (line_length > 0 && (*line == ' ' || *line == '\t')) {
             line++;
             line_length--;
         }
-        for (size_t kind = 0; kind < sizeof(prefixes) / sizeof(prefixes[0]); ++kind) {
+        for (usize kind = 0; kind < sizeof(prefixes) / sizeof(prefixes[0]); ++kind) {
             if (!ascii_starts_with_ci(line, line_length, prefixes[kind])) continue;
-            size_t prefix_length = strlen(prefixes[kind]);
+            usize prefix_length = strlen(prefixes[kind]);
             char body[160];
             trim_copy(line + prefix_length, line_length - prefix_length, body, sizeof body);
             if (!body[0]) break;
@@ -741,12 +741,12 @@ static void parse_commit_trailers(const char *messages, size_t length, DecisionC
  *   category | path:line | title | detail
  * or simply:
  *   path:line | title | detail */
-static void parse_agent_notes(const char *notes, size_t length, DecisionCollector *collector) {
+static void parse_agent_notes(const char *notes, usize length, DecisionCollector *collector) {
     if (!notes || length == 0) return;
-    size_t pos = 0;
+    usize pos = 0;
     unsigned line_number = 0;
     while (pos < length) {
-        size_t end = pos;
+        usize end = pos;
         while (end < length && notes[end] != '\n') end++;
         line_number++;
         char raw[384];
@@ -875,8 +875,8 @@ typedef struct {
     int removed_files;
     unsigned added_lines;
     unsigned removed_lines;
-    unsigned long long added_bytes;
-    unsigned long long removed_bytes;
+    u64 added_bytes;
+    u64 removed_bytes;
     int has_readme_desc;
     char description[160];
 } VendorDepSummary;
@@ -891,13 +891,13 @@ static int extract_vendor_dep_root(const char *path, char out_root[128]) {
         "third_party/", "vendor/", "deps/", "external/", "extern/", "submodules/",
     };
     if (!path || !*path) return 0;
-    for (size_t index = 0; index < sizeof(prefixes) / sizeof(prefixes[0]); ++index) {
-        size_t prefix_len = strlen(prefixes[index]);
+    for (usize index = 0; index < sizeof(prefixes) / sizeof(prefixes[0]); ++index) {
+        usize prefix_len = strlen(prefixes[index]);
         if (strncmp(path, prefixes[index], prefix_len) != 0) continue;
         const char *rest = path + prefix_len;
         if (!*rest) return 0;
         const char *slash = strchr(rest, '/');
-        size_t root_len = slash ? (size_t)(slash - path) : strlen(path);
+        usize root_len = slash ? (usize)(slash - path) : strlen(path);
         if (root_len == 0 || root_len >= 128) return 0;
         memcpy(out_root, path, root_len);
         out_root[root_len] = '\0';
@@ -927,7 +927,7 @@ static int is_readme_path(const char *path) {
 }
 
 static int is_useful_description_line(const char *text) {
-    size_t length = strlen(text);
+    usize length = strlen(text);
     if (length < 12) return 0;
     /* Skip URLs, markdown badges/links/fences, license boilerplate, and raw code. */
     if (text[0] == '!' || text[0] == '[' || text[0] == '`' || text[0] == '=' ||
@@ -948,22 +948,22 @@ static int is_useful_description_line(const char *text) {
         return 0;
     }
     int letters = 0;
-    for (size_t index = 0; index < length; ++index) {
+    for (usize index = 0; index < length; ++index) {
         if (isalpha((unsigned char)text[index])) letters++;
     }
     return letters >= 10;
 }
 
-static void extract_sentence_from_line(const char *raw, size_t raw_length,
+static void extract_sentence_from_line(const char *raw, usize raw_length,
                                        char out[160]) {
     out[0] = '\0';
-    size_t pos = 0;
+    usize pos = 0;
     while (pos < raw_length && (raw[pos] == ' ' || raw[pos] == '\t' ||
                                 raw[pos] == '/' || raw[pos] == '*' ||
                                 raw[pos] == '#' || raw[pos] == '>')) {
         pos++;
     }
-    size_t end = raw_length;
+    usize end = raw_length;
     while (end > pos && (raw[end - 1] == ' ' || raw[end - 1] == '\t' ||
                          raw[end - 1] == '*' || raw[end - 1] == '/' ||
                          raw[end - 1] == '\r' || raw[end - 1] == '\n')) {
@@ -974,8 +974,8 @@ static void extract_sentence_from_line(const char *raw, size_t raw_length,
     trim_copy(raw + pos, end - pos, cleaned, sizeof cleaned);
     if (!is_useful_description_line(cleaned)) return;
     /* Cap at the end of the first sentence if a period + space appears after 24 chars. */
-    size_t len = strlen(cleaned);
-    for (size_t index = 24; index + 1 < len; ++index) {
+    usize len = strlen(cleaned);
+    for (usize index = 24; index + 1 < len; ++index) {
         if (cleaned[index] == '.' && cleaned[index + 1] == ' ') {
             cleaned[index + 1] = '\0';
             break;
@@ -994,7 +994,7 @@ static void read_vendor_readme_sentence(const char *repo_root, const char *dep_r
     char path[PATH_MAX];
     char buffer[4096];
     int fd = -1;
-    for (size_t index = 0; index < sizeof(candidates) / sizeof(candidates[0]); ++index) {
+    for (usize index = 0; index < sizeof(candidates) / sizeof(candidates[0]); ++index) {
         if (snprintf(path, sizeof path, "%s/%s/%s", repo_root, dep_root, candidates[index]) >= PATH_MAX)
             continue;
         fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
@@ -1008,20 +1008,20 @@ static void read_vendor_readme_sentence(const char *repo_root, const char *dep_r
         fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
         if (fd < 0) return;
     }
-    size_t total = 0;
+    usize total = 0;
     while (total + 1 < sizeof buffer) {
-        ssize_t count = read(fd, buffer + total, sizeof buffer - 1 - total);
+        isize count = read(fd, buffer + total, sizeof buffer - 1 - total);
         if (count < 0 && errno == EINTR) continue;
         if (count <= 0) break;
-        total += (size_t)count;
+        total += (usize)count;
     }
     close(fd);
     buffer[total] = '\0';
 
-    size_t pos = 0;
+    usize pos = 0;
     int scanned_lines = 0;
     while (pos < total && scanned_lines < 48) {
-        size_t end = pos;
+        usize end = pos;
         while (end < total && buffer[end] != '\n') end++;
         extract_sentence_from_line(buffer + pos, end - pos, out);
         if (out[0]) return;
@@ -1030,7 +1030,7 @@ static void read_vendor_readme_sentence(const char *repo_root, const char *dep_r
     }
 }
 
-static void format_dep_stats(unsigned lines, unsigned long long bytes, char out[48]) {
+static void format_dep_stats(unsigned lines, u64 bytes, char out[48]) {
     char lines_str[24];
     char bytes_str[24];
     if (lines >= 1000u) {
@@ -1073,7 +1073,7 @@ static void add_manifest_dep_token(ManifestDepToken list[DECISION_MANIFEST_DEPS_
     (*count)++;
 }
 
-static void collect_manifest_tokens(const char *path, const char *line, size_t length,
+static void collect_manifest_tokens(const char *path, const char *line, usize length,
                                     unsigned line_number,
                                     ManifestDepToken list[DECISION_MANIFEST_DEPS_MAX],
                                     int *count) {
@@ -1083,15 +1083,15 @@ static void collect_manifest_tokens(const char *path, const char *line, size_t l
 
     if (!strcmp(base, "Makefile") || !strcmp(base, "CMakeLists.txt") || !strcmp(base, "meson.build")) {
         /* Scan for -l<lib> linker flags and find_package(<Pkg>). */
-        for (size_t index = 0; index + 2 < length; ++index) {
+        for (usize index = 0; index + 2 < length; ++index) {
             if (line[index] == '-' && line[index + 1] == 'l' &&
                 (index == 0 || line[index - 1] == ' ' || line[index - 1] == '\t' || line[index - 1] == '=') &&
                 is_identifier_start(line[index + 2])) {
-                size_t start = index;
-                size_t end = index + 2;
+                usize start = index;
+                usize end = index + 2;
                 while (end < length && (is_identifier_char(line[end]) || line[end] == '-' || line[end] == '+')) end++;
                 char token[64];
-                size_t tlen = end - start;
+                usize tlen = end - start;
                 if (tlen >= 3 && tlen < sizeof token) {
                     memcpy(token, line + start, tlen);
                     token[tlen] = '\0';
@@ -1106,7 +1106,7 @@ static void collect_manifest_tokens(const char *path, const char *line, size_t l
             while (*p == ' ' || *p == '\t') p++;
             const char *start = p;
             while (*p && (is_identifier_char(*p) || *p == '-' || *p == '.')) p++;
-            size_t tlen = (size_t)(p - start);
+            usize tlen = (usize)(p - start);
             if (tlen >= 2 && tlen < 64) {
                 char token[64];
                 memcpy(token, start, tlen);
@@ -1119,16 +1119,16 @@ static void collect_manifest_tokens(const char *path, const char *line, size_t l
 
     if (!strcmp(base, "package.json") || !strcmp(path, "Packages/manifest.json")) {
         /* Match `"package-name": "version"` entries. */
-        size_t pos = 0;
+        usize pos = 0;
         while (pos < length && (line[pos] == ' ' || line[pos] == '\t')) pos++;
         if (pos < length && line[pos] == '"') {
-            size_t start = pos + 1;
-            size_t end = start;
+            usize start = pos + 1;
+            usize end = start;
             while (end < length && line[end] != '"') end++;
-            size_t tlen = end - start;
+            usize tlen = end - start;
             if (tlen >= 2 && tlen < 64 && end + 1 < length && line[end + 1] == ':') {
                 const char *after = line + end + 2;
-                size_t rem = length - (end + 2);
+                usize rem = length - (end + 2);
                 while (rem > 0 && (*after == ' ' || *after == '\t')) { after++; rem--; }
                 if (rem >= 3 && after[0] == '"' &&
                     (isdigit((unsigned char)after[1]) || after[1] == '^' || after[1] == '~' ||
@@ -1145,12 +1145,12 @@ static void collect_manifest_tokens(const char *path, const char *line, size_t l
     }
 
     if (!strcmp(base, "requirements.txt") || !strcmp(base, "Cargo.toml")) {
-        size_t pos = 0;
+        usize pos = 0;
         while (pos < length && (line[pos] == ' ' || line[pos] == '\t')) pos++;
         if (pos < length && is_identifier_start(line[pos])) {
-            size_t start = pos;
+            usize start = pos;
             while (pos < length && (is_identifier_char(line[pos]) || line[pos] == '-' || line[pos] == '.')) pos++;
-            size_t tlen = pos - start;
+            usize tlen = pos - start;
             if (tlen >= 2 && tlen < 64 && pos < length &&
                 (line[pos] == '=' || line[pos] == '>' || line[pos] == '<' || line[pos] == ' ')) {
                 char token[64];
@@ -1237,9 +1237,9 @@ static void flush_vendor_deps(DecisionCollector *collector, const char *repo_roo
 }
 
 static int decision_scan_diff_at(const char *repo_root,
-                                 const char *diff_text, size_t diff_length,
-                                 const char *commit_messages, size_t commit_messages_length,
-                                 const char *agent_notes, size_t agent_notes_length,
+                                 const char *diff_text, usize diff_length,
+                                 const char *commit_messages, usize commit_messages_length,
+                                 const char *agent_notes, usize agent_notes_length,
                                  ProjectDecision *out_decisions, int max_decisions,
                                  int *out_total_found) {
     if (out_total_found) *out_total_found = 0;
@@ -1282,12 +1282,12 @@ static int decision_scan_diff_at(const char *repo_root,
     unsigned hunk_removed_assert_line = 0;
     char hunk_removed_assert_sample[160] = "";
 
-    size_t pos = 0;
+    usize pos = 0;
     while (diff_text && pos < diff_length) {
-        size_t end = pos;
+        usize end = pos;
         while (end < diff_length && diff_text[end] != '\n') end++;
         const char *line = diff_text + pos;
-        size_t length = end - pos;
+        usize length = end - pos;
         if (length > 0 && line[length - 1] == '\r') length--;
         pos = (end < diff_length) ? end + 1 : diff_length;
 
@@ -1329,7 +1329,7 @@ static int decision_scan_diff_at(const char *repo_root,
         }
 
         if (length >= 6 && memcmp(line, "--- a/", 6) == 0) {
-            size_t path_length = length - 6;
+            usize path_length = length - 6;
             if (path_length >= sizeof old_path) path_length = sizeof old_path - 1;
             memcpy(old_path, line + 6, path_length);
             old_path[path_length] = '\0';
@@ -1344,7 +1344,7 @@ static int decision_scan_diff_at(const char *repo_root,
         }
 
         if (length >= 6 && memcmp(line, "+++ b/", 6) == 0) {
-            size_t path_length = length - 6;
+            usize path_length = length - 6;
             if (path_length >= sizeof current_path) path_length = sizeof current_path - 1;
             memcpy(current_path, line + 6, path_length);
             current_path[path_length] = '\0';
@@ -1412,10 +1412,10 @@ static int decision_scan_diff_at(const char *repo_root,
         if (active_vendor_dep && length > 0) {
             char vprefix = line[0];
             const char *vbody = line + 1;
-            size_t vlen = length - 1;
+            usize vlen = length - 1;
             if (vprefix == '+' && !(length >= 3 && line[1] == '+' && line[2] == '+')) {
                 active_vendor_dep->added_lines++;
-                active_vendor_dep->added_bytes += (unsigned long long)(vlen + 1);
+                active_vendor_dep->added_bytes += (u64)(vlen + 1);
                 if (!active_vendor_dep->has_readme_desc &&
                     (file_is_readme || !active_vendor_dep->description[0])) {
                     char candidate[160];
@@ -1428,7 +1428,7 @@ static int decision_scan_diff_at(const char *repo_root,
                 }
             } else if (vprefix == '-' && !(length >= 3 && line[1] == '-' && line[2] == '-')) {
                 active_vendor_dep->removed_lines++;
-                active_vendor_dep->removed_bytes += (unsigned long long)(vlen + 1);
+                active_vendor_dep->removed_bytes += (u64)(vlen + 1);
                 if (!active_vendor_dep->has_readme_desc &&
                     (file_is_readme || !active_vendor_dep->description[0])) {
                     char candidate[160];
@@ -1447,7 +1447,7 @@ static int decision_scan_diff_at(const char *repo_root,
 
         char prefix = line[0];
         const char *body = line + 1;
-        size_t body_length = length - 1;
+        usize body_length = length - 1;
 
         if (prefix == ' ') {
             current_line++;
@@ -1521,7 +1521,7 @@ static int decision_scan_diff_at(const char *repo_root,
 
         char code_only[160];
         strip_string_literals(trimmed, strlen(trimmed), code_only, sizeof code_only);
-        size_t code_length = strlen(code_only);
+        usize code_length = strlen(code_only);
         int comment_line = is_comment_only_line(body, body_length);
 
         /* 1. Suppressed warnings, skipped tests, or deferred work markers. */
@@ -1624,16 +1624,16 @@ static int decision_scan_diff_at(const char *repo_root,
     sort_decisions(collector->items, collector->count);
     int copy_count = collector->count < max_decisions ? collector->count : max_decisions;
     if (copy_count > 0) {
-        memcpy(out_decisions, collector->items, (size_t)copy_count * sizeof(ProjectDecision));
+        memcpy(out_decisions, collector->items, (usize)copy_count * sizeof(ProjectDecision));
     }
     if (out_total_found) *out_total_found = collector->total_found;
     free(collector);
     return copy_count;
 }
 
-int decision_scan_diff(const char *diff_text, size_t diff_length,
-                       const char *commit_messages, size_t commit_messages_length,
-                       const char *agent_notes, size_t agent_notes_length,
+int decision_scan_diff(const char *diff_text, usize diff_length,
+                       const char *commit_messages, usize commit_messages_length,
+                       const char *agent_notes, usize agent_notes_length,
                        ProjectDecision *out_decisions, int max_decisions,
                        int *out_total_found) {
     return decision_scan_diff_at(NULL, diff_text, diff_length,
@@ -1680,8 +1680,8 @@ void decision_apply_triage_store(ProjectDecision *decisions, int count,
 }
 
 static int run_git_command(const char *root, char *const argv[],
-                           char **out_buffer, size_t *out_length,
-                           size_t max_bytes, int timeout_ms) {
+                           char **out_buffer, usize *out_length,
+                           usize max_bytes, int timeout_ms) {
     *out_buffer = NULL;
     *out_length = 0;
 
@@ -1716,8 +1716,8 @@ static int run_git_command(const char *root, char *const argv[],
     int flags = fcntl(pipe_fds[0], F_GETFL, 0);
     if (flags >= 0) fcntl(pipe_fds[0], F_SETFL, flags | O_NONBLOCK);
 
-    size_t capacity = 8192;
-    size_t used = 0;
+    usize capacity = 8192;
+    usize used = 0;
     char *buffer = (char *)malloc(capacity);
     if (!buffer) {
         close(pipe_fds[0]);
@@ -1726,13 +1726,13 @@ static int run_git_command(const char *root, char *const argv[],
         return -1;
     }
 
-    long long deadline = monotonic_milliseconds() + timeout_ms;
+    i64 deadline = monotonic_milliseconds() + timeout_ms;
     int eof = 0;
     int timed_out = 0;
     int truncated = 0;
 
     while (!eof && !timed_out) {
-        long long remaining = deadline - monotonic_milliseconds();
+        i64 remaining = deadline - monotonic_milliseconds();
         if (remaining <= 0) {
             timed_out = 1;
             break;
@@ -1752,7 +1752,7 @@ static int run_git_command(const char *root, char *const argv[],
                     eof = 1;
                     break;
                 }
-                size_t next_capacity = capacity * 2;
+                usize next_capacity = capacity * 2;
                 if (next_capacity > max_bytes) next_capacity = max_bytes;
                 char *grown = (char *)realloc(buffer, next_capacity + 1);
                 if (!grown) {
@@ -1762,15 +1762,15 @@ static int run_git_command(const char *root, char *const argv[],
                 buffer = grown;
                 capacity = next_capacity;
             }
-            size_t space = capacity - used;
+            usize space = capacity - used;
             if (space == 0) {
                 truncated = 1;
                 eof = 1;
                 break;
             }
-            ssize_t count = read(pipe_fds[0], buffer + used, space);
+            isize count = read(pipe_fds[0], buffer + used, space);
             if (count > 0) {
-                used += (size_t)count;
+                used += (usize)count;
             } else if (count == 0) {
                 eof = 1;
                 break;
@@ -1816,14 +1816,14 @@ static int git_verify_revision(const char *root, const char *revision, char out_
         (char *)revision, NULL
     };
     char *output = NULL;
-    size_t length = 0;
+    usize length = 0;
     if (run_git_command(root, argv, &output, &length, 256, 1500) != 0) return 0;
     if (out_short) trim_copy(output, length, out_short, 48);
     free(output);
     return !out_short || out_short[0] != '\0';
 }
 
-static void read_agent_notes_file(const char *root, char **out_buffer, size_t *out_length) {
+static void read_agent_notes_file(const char *root, char **out_buffer, usize *out_length) {
     *out_buffer = NULL;
     *out_length = 0;
     if (!root || !*root) return;
@@ -1837,18 +1837,18 @@ static void read_agent_notes_file(const char *root, char **out_buffer, size_t *o
         close(file_descriptor);
         return;
     }
-    size_t bytes = (size_t)file_stat.st_size;
+    usize bytes = (usize)file_stat.st_size;
     char *buffer = (char *)malloc(bytes + 1);
     if (!buffer) {
         close(file_descriptor);
         return;
     }
-    size_t total = 0;
+    usize total = 0;
     while (total < bytes) {
-        ssize_t count = read(file_descriptor, buffer + total, bytes - total);
+        isize count = read(file_descriptor, buffer + total, bytes - total);
         if (count < 0 && errno == EINTR) continue;
         if (count <= 0) break;
-        total += (size_t)count;
+        total += (usize)count;
     }
     close(file_descriptor);
     buffer[total] = '\0';
@@ -1866,14 +1866,14 @@ static void run_decision_scan(const char *root, int scope, const char *checkpoin
              checkpoint ? checkpoint : "");
 
     char *notes_buffer = NULL;
-    size_t notes_length = 0;
+    usize notes_length = 0;
     read_agent_notes_file(root, &notes_buffer, &notes_length);
 
     int has_head = git_verify_revision(root, "HEAD", out_snapshot->head_revision);
     char *diff_buffer = NULL;
-    size_t diff_length = 0;
+    usize diff_length = 0;
     char *log_buffer = NULL;
-    size_t log_length = 0;
+    usize log_length = 0;
 
     if (has_head) {
         char base_revision[64] = "";
@@ -1906,14 +1906,14 @@ static void run_decision_scan(const char *root, int scope, const char *checkpoin
                 "git", "--no-optional-locks", "rev-list", "--first-parent", "--max-count=6", "HEAD", NULL
             };
             char *rev_output = NULL;
-            size_t rev_length = 0;
+            usize rev_length = 0;
             if (run_git_command(root, rev_argv, &rev_output, &rev_length, 1024, 1500) == 0 &&
                 rev_length > 0) {
                 int line_count = 0;
                 char last_sha[64] = "";
-                size_t scan = 0;
+                usize scan = 0;
                 while (scan < rev_length) {
-                    size_t line_end = scan;
+                    usize line_end = scan;
                     while (line_end < rev_length && rev_output[line_end] != '\n') line_end++;
                     char line_sha[64];
                     trim_copy(rev_output + scan, line_end - scan, line_sha, sizeof line_sha);
@@ -1962,7 +1962,7 @@ static void run_decision_scan(const char *root, int scope, const char *checkpoin
     }
 
     if (diff_buffer && diff_length > 0) {
-        size_t copy_len = diff_length;
+        usize copy_len = diff_length;
         if (copy_len > PROJECT_DECISION_RAW_DIFF_MAX) {
             copy_len = PROJECT_DECISION_RAW_DIFF_MAX;
             out_snapshot->raw_truncated = 1;
@@ -1972,7 +1972,7 @@ static void run_decision_scan(const char *root, int scope, const char *checkpoin
         out_snapshot->raw_diff_len = (unsigned)copy_len;
     }
     if (log_buffer && log_length > 0) {
-        size_t copy_len = log_length;
+        usize copy_len = log_length;
         if (copy_len > PROJECT_DECISION_RAW_LOG_MAX) {
             copy_len = PROJECT_DECISION_RAW_LOG_MAX;
             out_snapshot->raw_truncated = 1;
@@ -1982,7 +1982,7 @@ static void run_decision_scan(const char *root, int scope, const char *checkpoin
         out_snapshot->raw_log_len = (unsigned)copy_len;
     }
     if (notes_buffer && notes_length > 0) {
-        size_t copy_len = notes_length;
+        usize copy_len = notes_length;
         if (copy_len > PROJECT_DECISION_RAW_NOTES_MAX) {
             copy_len = PROJECT_DECISION_RAW_NOTES_MAX;
             out_snapshot->raw_truncated = 1;
@@ -2006,7 +2006,7 @@ static void run_decision_scan(const char *root, int scope, const char *checkpoin
 static void *decision_worker_main(void *argument) {
     (void)argument;
     fastc_prof_thread_name("decision_worker");
-    unsigned long long last_generation = 0;
+    u64 last_generation = 0;
 
     pthread_mutex_lock(&decision_mutex);
     for (;;) {
@@ -2015,7 +2015,7 @@ static void *decision_worker_main(void *argument) {
         }
         if (decision_worker_stopping) break;
 
-        unsigned long long target_generation = requested_generation;
+        u64 target_generation = requested_generation;
         char root_copy[1024];
         int scope_copy = requested_scope;
         char checkpoint_copy[48];
@@ -2094,7 +2094,7 @@ void decision_service_request_refresh(int scope, const char *checkpoint) {
     pthread_mutex_unlock(&decision_mutex);
 }
 
-int decision_service_has_update(unsigned long long applied_sequence) {
+int decision_service_has_update(u64 applied_sequence) {
     pthread_mutex_lock(&decision_mutex);
     int updated = (published_snapshot.sequence > applied_sequence);
     pthread_mutex_unlock(&decision_mutex);
@@ -2102,7 +2102,7 @@ int decision_service_has_update(unsigned long long applied_sequence) {
 }
 
 void decision_service_apply(ProjectView *view, const ProjectDecisionStore *store,
-                            unsigned long long *applied_sequence) {
+                            u64 *applied_sequence) {
     if (!view) return;
     pthread_mutex_lock(&decision_mutex);
     view->decision_scanning = decision_scanning_active;
@@ -2111,7 +2111,7 @@ void decision_service_apply(ProjectView *view, const ProjectDecisionStore *store
         pthread_mutex_unlock(&decision_mutex);
         return;
     }
-    unsigned long long sequence = published_snapshot.sequence;
+    u64 sequence = published_snapshot.sequence;
     view->decision_scope = published_snapshot.scope;
     view->decision_count = published_snapshot.count;
     view->decision_total_found = published_snapshot.total_found;
@@ -2125,11 +2125,11 @@ void decision_service_apply(ProjectView *view, const ProjectDecisionStore *store
     }
     if (published_snapshot.count > 0) {
         memcpy(view->decisions, published_snapshot.items,
-               (size_t)published_snapshot.count * sizeof(ProjectDecision));
+               (usize)published_snapshot.count * sizeof(ProjectDecision));
     }
     if (published_snapshot.count < PROJECT_DECISIONS_MAX) {
         memset(&view->decisions[published_snapshot.count], 0,
-               (size_t)(PROJECT_DECISIONS_MAX - published_snapshot.count) * sizeof(ProjectDecision));
+               (usize)(PROJECT_DECISIONS_MAX - published_snapshot.count) * sizeof(ProjectDecision));
     }
     view->decision_raw_diff_len = published_snapshot.raw_diff_len;
     view->decision_raw_log_len = published_snapshot.raw_log_len;
@@ -2137,19 +2137,19 @@ void decision_service_apply(ProjectView *view, const ProjectDecisionStore *store
     view->decision_raw_truncated = published_snapshot.raw_truncated;
     if (published_snapshot.raw_diff_len > 0) {
         memcpy(view->decision_raw_diff, published_snapshot.raw_diff,
-               (size_t)published_snapshot.raw_diff_len + 1);
+               (usize)published_snapshot.raw_diff_len + 1);
     } else {
         view->decision_raw_diff[0] = '\0';
     }
     if (published_snapshot.raw_log_len > 0) {
         memcpy(view->decision_raw_log, published_snapshot.raw_log,
-               (size_t)published_snapshot.raw_log_len + 1);
+               (usize)published_snapshot.raw_log_len + 1);
     } else {
         view->decision_raw_log[0] = '\0';
     }
     if (published_snapshot.raw_notes_len > 0) {
         memcpy(view->decision_raw_notes, published_snapshot.raw_notes,
-               (size_t)published_snapshot.raw_notes_len + 1);
+               (usize)published_snapshot.raw_notes_len + 1);
     } else {
         view->decision_raw_notes[0] = '\0';
     }
@@ -2172,11 +2172,11 @@ int decision_service_sync(int timeout_milliseconds) {
         pthread_mutex_unlock(&decision_mutex);
         return 1;
     }
-    unsigned long long target = requested_generation;
+    u64 target = requested_generation;
     struct timespec deadline;
     clock_gettime(CLOCK_REALTIME, &deadline);
     deadline.tv_sec += timeout_milliseconds / 1000;
-    deadline.tv_nsec += (long)(timeout_milliseconds % 1000) * 1000000L;
+    deadline.tv_nsec += (i64)(timeout_milliseconds % 1000) * 1000000L;
     if (deadline.tv_nsec >= 1000000000L) {
         deadline.tv_sec += 1;
         deadline.tv_nsec -= 1000000000L;

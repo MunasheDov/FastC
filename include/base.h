@@ -13,42 +13,26 @@
 typedef signed char        i8;
 typedef signed short       i16;
 typedef signed int         i32;
+typedef signed long long   i64;
 typedef unsigned char      u8;
 typedef unsigned short     u16;
 typedef unsigned int       u32;
-#if defined(__LP64__)
-typedef signed long        i64;
-typedef unsigned long      u64;
-#else
-typedef signed long long   i64;
 typedef unsigned long long u64;
-#endif
 typedef float              f32;
 typedef double             f64;
 typedef i32                b32;
-typedef u8                 byte;
 #if defined(__SIZEOF_POINTER__) && __SIZEOF_POINTER__ == 4
 typedef i32                isize;
 typedef u32                usize;
 typedef u32                uptr;
+#elif defined(__LP64__)
+typedef signed long        isize;
+typedef unsigned long      usize;
+typedef unsigned long      uptr;
 #else
-typedef i64                isize;
-typedef u64                usize;
-typedef u64                uptr;
-#endif
-
-#ifndef FASTC_NO_LEGACY_TYPES
-typedef i8  S8;
-typedef i16 S16;
-typedef i32 S32;
-typedef i64 S64;
-typedef u8  U8;
-typedef u16 U16;
-typedef u32 U32;
-typedef u64 U64;
-typedef f32 F32;
-typedef f64 F64;
-typedef b32 B32;
+typedef signed long long   isize;
+typedef unsigned long long usize;
+typedef unsigned long long uptr;
 #endif
 
 /* Dependable C / Unravel Marshal compatibility aliases */

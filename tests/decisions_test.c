@@ -184,7 +184,7 @@ static void test_live_repo_scan(const char *repo_path) {
     ProjectView *view = (ProjectView *)calloc(1, sizeof(ProjectView));
     assert(view != NULL);
     snprintf(view->root, sizeof view->root, "%s", repo_path);
-    unsigned long long applied = 0;
+    u64 applied = 0;
     decision_service_apply(view, NULL, &applied);
     assert(applied > 0);
     assert(view->decision_head[0] != '\0');

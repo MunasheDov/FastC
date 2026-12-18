@@ -29,7 +29,7 @@ int main(void) {
     FrameOutput out = {0};
     out.window_title = "odd"; /* Also exercise unaligned wire records. */
     unsigned char *original = NULL, *replayed = NULL;
-    uint32 original_len = 0, replayed_len = 0;
+    u32 original_len = 0, replayed_len = 0;
     assert(build_frame_payload(&out, &original, &original_len) == 0);
     const FrameWireHeader *header = (const FrameWireHeader *)original;
     assert(header->clang_done == 1 && header->clang_gen == 3);
@@ -73,7 +73,7 @@ int main(void) {
         draw_stream_sdf_raw(ds, r);
     }
     unsigned char *big = NULL;
-    uint32 big_len = 0;
+    u32 big_len = 0;
     assert(build_frame_payload(&out, &big, &big_len) == 0);
     assert(big_len > 256 * 1024);
     assert(validate_frame(big, big_len));

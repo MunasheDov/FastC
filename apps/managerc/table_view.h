@@ -43,20 +43,20 @@ static const int TABLE_COL_WIDTHS[TABLE_COL_COUNT] = {
 };
 
 typedef struct {
-    unsigned long long revision;
+    u64 revision;
     int sort_col;
     int sort_desc;
     int row_count;
     unsigned max_sort_value;
-    S32 rows[PROJECT_TREE_MAX];
-    U32 sort_keys[PROJECT_TREE_MAX];
-    S32 scratch_parents[PROJECT_TREE_MAX];
-    U32 scratch_name_offsets[PROJECT_TREE_MAX];
-    U16 scratch_name_lengths[PROJECT_TREE_MAX];
-    U32 path_offset[PROJECT_TREE_MAX];
-    U16 path_length[PROJECT_TREE_MAX];
+    i32 rows[PROJECT_TREE_MAX];
+    u32 sort_keys[PROJECT_TREE_MAX];
+    i32 scratch_parents[PROJECT_TREE_MAX];
+    u32 scratch_name_offsets[PROJECT_TREE_MAX];
+    u16 scratch_name_lengths[PROJECT_TREE_MAX];
+    u32 path_offset[PROJECT_TREE_MAX];
+    u16 path_length[PROJECT_TREE_MAX];
     char path_pool[1024 * 1024];
-    unsigned long long path_revision;
+    u64 path_revision;
     int path_count;
 } MetricsTableCache;
 
@@ -99,7 +99,7 @@ static void table_ensure_paths(const ProjectView *view) {
         g_table_cache.path_offset,
         g_table_cache.path_length,
         g_table_cache.path_pool,
-        (U32)sizeof(g_table_cache.path_pool));
+        (u32)sizeof(g_table_cache.path_pool));
     g_table_cache.path_revision = view->tree_revision;
 }
 
@@ -178,9 +178,9 @@ static void table_custom_draw(App *app, mu_Rect bounds, void *data) {
     if (!ctx || !ctx->view || bounds.w <= 0 || bounds.h <= 0) { prof_end(); return; }
 
     const ProjectView *view = ctx->view;
-    app_rect(app, (F32)bounds.x, (F32)bounds.y, (F32)bounds.w, (F32)bounds.h, SUNKEN_BG);
+    app_rect(app, (f32)bounds.x, (f32)bounds.y, (f32)bounds.w, (f32)bounds.h, SUNKEN_BG);
     if (ctx->row_count <= 0) {
-        app_text(app, (F32)(bounds.x + 14), (F32)(bounds.y + 14), bounds, MUTED_FG, 0, "No files in project");
+        app_text(app, (f32)(bounds.x + 14), (f32)(bounds.y + 14), bounds, MUTED_FG, 0, "No files in project");
         prof_end();
         return;
     }
@@ -205,13 +205,13 @@ static void table_custom_draw(App *app, mu_Rect bounds, void *data) {
     /* Pass 1: zebra striping, active sort column inline data bars, hover & selection fills. */
     for (int row = first; row < last; ++row) {
         int node_index = g_table_cache.rows[row];
-        F32 ry = (F32)(bounds.y + (row - first) * TABLE_ROW_PITCH);
+        f32 ry = (f32)(bounds.y + (row - first) * TABLE_ROW_PITCH);
         if (node_index == ctx->selected_node) {
-            app_rect(app, (F32)bounds.x, ry, (F32)bounds.w, (F32)TABLE_ROW_PITCH, ACTIVE_BG);
+            app_rect(app, (f32)bounds.x, ry, (f32)bounds.w, (f32)TABLE_ROW_PITCH, ACTIVE_BG);
         } else if (row == ctx->hover_row) {
-            app_rect(app, (F32)bounds.x, ry, (F32)bounds.w, (F32)TABLE_ROW_PITCH, hover_bg);
+            app_rect(app, (f32)bounds.x, ry, (f32)bounds.w, (f32)TABLE_ROW_PITCH, hover_bg);
         } else if (row & 1) {
-            app_rect(app, (F32)bounds.x, ry, (F32)bounds.w, (F32)TABLE_ROW_PITCH, zebra_bg);
+            app_rect(app, (f32)bounds.x, ry, (f32)bounds.w, (f32)TABLE_ROW_PITCH, zebra_bg);
         }
 
         /* Tufte proportional data bar inside the sorted numeric column. */
@@ -220,9 +220,9 @@ static void table_custom_draw(App *app, mu_Rect bounds, void *data) {
             node_index != ctx->selected_node) {
             unsigned val = table_node_sort_value(&view->tree[node_index], ctx->sort_col);
             if (val > 0) {
-                F32 frac = (F32)val / (F32)g_table_cache.max_sort_value;
-                F32 bw = Clamp(2.0f, frac * (F32)(col_w[ctx->sort_col] - 6), (F32)(col_w[ctx->sort_col] - 6));
-                app_rect(app, (F32)(col_x[ctx->sort_col] + 3), ry + 3.0f, bw, (F32)(TABLE_ROW_PITCH - 6), bar_col);
+                f32 frac = (f32)val / (f32)g_table_cache.max_sort_value;
+                f32 bw = Clamp(2.0f, frac * (f32)(col_w[ctx->sort_col] - 6), (f32)(col_w[ctx->sort_col] - 6));
+                app_rect(app, (f32)(col_x[ctx->sort_col] + 3), ry + 3.0f, bw, (f32)(TABLE_ROW_PITCH - 6), bar_col);
             }
         }
     }
@@ -231,14 +231,14 @@ static void table_custom_draw(App *app, mu_Rect bounds, void *data) {
     for (int row = first; row < last; ++row) {
         int node_index = g_table_cache.rows[row];
         const ProjectTreeNode *node = &view->tree[node_index];
-        F32 ry = (F32)(bounds.y + (row - first) * TABLE_ROW_PITCH + text_y_off);
+        f32 ry = (f32)(bounds.y + (row - first) * TABLE_ROW_PITCH + text_y_off);
         int selected = (node_index == ctx->selected_node);
         mu_Color fg = selected ? (mu_Color){246, 250, 255, 255} : LIGHT_FG;
         mu_Color num_fg = selected ? (mu_Color){236, 244, 255, 255} : MUTED_FG;
 
         const char *relpath = g_table_cache.path_pool + g_table_cache.path_offset[node_index];
         mu_Rect fclip = mu_rect(col_x[0] + 6, (int)ry - 2, Max(0, col_w[0] - 12), TABLE_ROW_PITCH);
-        app_text(app, (F32)(col_x[0] + 8), ry, fclip, fg, 0, "%s", relpath);
+        app_text(app, (f32)(col_x[0] + 8), ry, fclip, fg, 0, "%s", relpath);
 
         for (int col = 1; col < ctx->show_cols; ++col) {
             mu_Rect cclip = mu_rect(col_x[col] + 2, (int)ry - 2, Max(0, col_w[col] - 4), TABLE_ROW_PITCH);
@@ -264,10 +264,10 @@ static void table_custom_draw(App *app, mu_Rect bounds, void *data) {
             } else {
                 unsigned value = table_node_sort_value(node, col);
                 StrBuf sb = sb_from_buf(cell_text, sizeof(cell_text));
-                sb_u64(&sb, (U64)value);
+                sb_u64(&sb, (u64)value);
                 if (value == 0 && !selected) ccol = DIM_FG;
             }
-            app_text(app, (F32)(col_x[col] + 6), ry, cclip, ccol, UI_MONO, "%s", cell_text);
+            app_text(app, (f32)(col_x[col] + 6), ry, cclip, ccol, UI_MONO, "%s", cell_text);
         }
     }
     prof_end();
@@ -329,9 +329,9 @@ static PaneHeaderAction table_view_pane(App *app, AppState *state, const Project
         char ckey[64];
         StrBuf kb = sb_from_buf(ckey, sizeof(ckey));
         sb_char(&kb, 'p');
-        sb_u64(&kb, (U64)(U32)pane_index);
+        sb_u64(&kb, (u64)(u32)pane_index);
         sb_cstr(&kb, "_col_");
-        sb_u64(&kb, (U64)(U32)col);
+        sb_u64(&kb, (u64)(u32)col);
         int active = (col == sort_col);
         UIWidget *btn = active
             ? ui_button(app, ckey, " %s %s", TABLE_COL_LABELS[col], sort_desc ? "\xe2\x96\xbe" : "\xe2\x96\xb4")

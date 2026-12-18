@@ -33,8 +33,8 @@ static const char *const OPT_COLOR_KEYS[COLOR_MODE_COUNT] = {
 };
 
 typedef struct {
-    U32 dirty_mask; /* bits 0..7 track sliders waiting for mouse-release INI flush */
-    F32 hue_slider_val;
+    u32 dirty_mask; /* bits 0..7 track sliders waiting for mouse-release INI flush */
+    f32 hue_slider_val;
     int hue_slider_ext;
     int hue_slider_init;
     int preview_style;
@@ -55,7 +55,7 @@ static void options_send_str(const ProjectAPI *api, const char *section, const c
     api->request(cmd);
 }
 
-static void options_send_fixed(const ProjectAPI *api, const char *section, const char *key, F32 val, int decimals) {
+static void options_send_fixed(const ProjectAPI *api, const char *section, const char *key, f32 val, int decimals) {
     if (!api || !api->request) return;
     char vbuf[32];
     StrBuf vb = sb_from_buf(vbuf, sizeof(vbuf));
@@ -63,14 +63,14 @@ static void options_send_fixed(const ProjectAPI *api, const char *section, const
         sb_char(&vb, '-');
         val = -val;
     }
-    U32 scale = 1u;
+    u32 scale = 1u;
     for (int i = 0; i < decimals; ++i) scale *= 10u;
-    U64 scaled = (U64)(val * (F32)scale + 0.5f);
-    sb_u64(&vb, scaled / (U64)scale);
+    u64 scaled = (u64)(val * (f32)scale + 0.5f);
+    sb_u64(&vb, scaled / (u64)scale);
     if (decimals > 0) {
         sb_char(&vb, '.');
-        U64 frac = scaled % (U64)scale;
-        U64 div = (U64)scale / 10u;
+        u64 frac = scaled % (u64)scale;
+        u64 div = (u64)scale / 10u;
         for (int i = 0; i < decimals; ++i) {
             sb_char(&vb, (char)('0' + (int)((frac / div) % 10u)));
             div = div > 1u ? div / 10u : 1u;
@@ -140,9 +140,9 @@ static void options_ramp_preview_draw(App *app, mu_Rect b, void *data) {
     /* Left chip: untouched cool slate-gray so midpoint separation is immediately obvious. */
     int gray_w = 46;
     mu_Color gray = oklch_to_srgb(0.305f, 0.012f, tm_deg_to_rad(248.0f), 255);
-    app_rect(app, (F32)b.x, (F32)b.y, (F32)gray_w, (F32)b.h, gray);
-    app_rect(app, (F32)(b.x + gray_w), (F32)b.y, 1.0f, (F32)b.h, SEAM_BG);
-    app_text(app, (F32)(b.x + 5), (F32)(b.y + 3), mu_rect(b.x, b.y, gray_w, b.h),
+    app_rect(app, (f32)b.x, (f32)b.y, (f32)gray_w, (f32)b.h, gray);
+    app_rect(app, (f32)(b.x + gray_w), (f32)b.y, 1.0f, (f32)b.h, SEAM_BG);
+    app_text(app, (f32)(b.x + 5), (f32)(b.y + 3), mu_rect(b.x, b.y, gray_w, b.h),
              (mu_Color){185, 194, 208, 255}, 0, "Clean");
 
     int rx = b.x + gray_w + 5;
@@ -152,38 +152,38 @@ static void options_ramp_preview_draw(App *app, mu_Rect b, void *data) {
     for (int i = 0; i < steps; ++i) {
         int x0 = rx + (i * rw) / steps;
         int x1 = rx + ((i + 1) * rw) / steps;
-        F32 u = ((F32)i + 0.5f) / (F32)steps;
+        f32 u = ((f32)i + 0.5f) / (f32)steps;
         mu_Color c;
         if (g_tm_opt.git_diff_style == GIT_DIFF_STYLE_DIVERGING) {
-            F32 bal = u * 2.0f - 1.0f;
-            F32 mag = 0.55f;
+            f32 bal = u * 2.0f - 1.0f;
+            f32 mag = 0.55f;
             c = tm_git_diff_modified_color(mag, bal, &g_tm_opt);
         } else {
             c = tm_git_diff_modified_color(u, 0.0f, &g_tm_opt);
         }
-        app_rect(app, (F32)x0, (F32)b.y, (F32)Max(1, x1 - x0), (F32)b.h, c);
+        app_rect(app, (f32)x0, (f32)b.y, (f32)Max(1, x1 - x0), (f32)b.h, c);
     }
     /* Hairline center tick marking the distinct non-gray midpoint. */
     int mid_x = rx + rw / 2;
-    app_rect(app, (F32)mid_x, (F32)b.y, 1.0f, (F32)b.h, (mu_Color){244, 248, 255, 185});
+    app_rect(app, (f32)mid_x, (f32)b.y, 1.0f, (f32)b.h, (mu_Color){244, 248, 255, 185});
     /* Subtle outer frame. */
     mu_Color bd = (mu_Color){72, 82, 98, 255};
-    app_rect(app, (F32)b.x, (F32)b.y, (F32)b.w, 1.0f, bd);
-    app_rect(app, (F32)b.x, (F32)(b.y + b.h - 1), (F32)b.w, 1.0f, bd);
-    app_rect(app, (F32)b.x, (F32)b.y, 1.0f, (F32)b.h, bd);
-    app_rect(app, (F32)(b.x + b.w - 1), (F32)b.y, 1.0f, (F32)b.h, bd);
+    app_rect(app, (f32)b.x, (f32)b.y, (f32)b.w, 1.0f, bd);
+    app_rect(app, (f32)b.x, (f32)(b.y + b.h - 1), (f32)b.w, 1.0f, bd);
+    app_rect(app, (f32)b.x, (f32)b.y, 1.0f, (f32)b.h, bd);
+    app_rect(app, (f32)(b.x + b.w - 1), (f32)b.y, 1.0f, (f32)b.h, bd);
 }
 
 static mu_Color g_opt_hue_swatch_color;
 
 static void options_hue_swatch_draw(App *app, mu_Rect b, void *data) {
     (void)data;
-    app_rect(app, (F32)b.x, (F32)b.y, (F32)b.w, (F32)b.h, g_opt_hue_swatch_color);
+    app_rect(app, (f32)b.x, (f32)b.y, (f32)b.w, (f32)b.h, g_opt_hue_swatch_color);
     mu_Color bd = (mu_Color){86, 98, 118, 255};
-    app_rect(app, (F32)b.x, (F32)b.y, (F32)b.w, 1.0f, bd);
-    app_rect(app, (F32)b.x, (F32)(b.y + b.h - 1), (F32)b.w, 1.0f, bd);
-    app_rect(app, (F32)b.x, (F32)b.y, 1.0f, (F32)b.h, bd);
-    app_rect(app, (F32)(b.x + b.w - 1), (F32)b.y, 1.0f, (F32)b.h, bd);
+    app_rect(app, (f32)b.x, (f32)b.y, (f32)b.w, 1.0f, bd);
+    app_rect(app, (f32)b.x, (f32)(b.y + b.h - 1), (f32)b.w, 1.0f, bd);
+    app_rect(app, (f32)b.x, (f32)b.y, 1.0f, (f32)b.h, bd);
+    app_rect(app, (f32)(b.x + b.w - 1), (f32)b.y, 1.0f, (f32)b.h, bd);
 }
 
 static void options_section_header(App *app, const char *key, const char *title) {
@@ -197,7 +197,7 @@ static void options_section_header(App *app, const char *key, const char *title)
 
 static void options_slider_row(App *app, const ProjectAPI *api,
                                const char *key, const char *label,
-                               F32 *val, F32 lo, F32 hi,
+                               f32 *val, f32 lo, f32 hi,
                                int dirty_bit, const char *ini_section, const char *ini_key,
                                int decimals) {
     char rkey[48], lkey[48], skey[48];
@@ -246,8 +246,8 @@ static void options_drawer_draw(App *app, AppState *st, const ProjectAPI *api, i
     drawer->flags |= UI_FLOATING | UI_DRAW_BACKGROUND | UI_SHADOW;
     drawer->x = dr.x;
     drawer->y = dr.y;
-    drawer->width = ui_px((F32)dr.w);
-    drawer->height = ui_px((F32)dr.h);
+    drawer->width = ui_px((f32)dr.w);
+    drawer->height = ui_px((f32)dr.h);
     drawer->padding = 10;
     drawer->gap = 6;
     drawer->radius = 5.0f;
@@ -286,7 +286,7 @@ static void options_drawer_draw(App *app, AppState *st, const ProjectAPI *api, i
     /* ---- Git Diff section ---- */
     options_section_header(app, "opt_sec_git", "Git Diff");
 
-    S32 live_style = Clamp(0, st->opt_git_diff_style, GIT_DIFF_STYLE_COUNT - 1);
+    i32 live_style = Clamp(0, st->opt_git_diff_style, GIT_DIFF_STYLE_COUNT - 1);
     UIWidget *row_style = ui_row(app, "opt_r_style");
     row_style->width = ui_fill();
     row_style->height = ui_px(24);
@@ -390,7 +390,7 @@ static void options_drawer_draw(App *app, AppState *st, const ProjectAPI *api, i
     const char *active_ext = NULL;
     if (ext_count > 0) {
         st->opt_hue_ext_index = Clamp(0, st->opt_hue_ext_index, ext_count - 1);
-        S32 live_ext = st->opt_hue_ext_index;
+        i32 live_ext = st->opt_hue_ext_index;
 
         UIWidget *row_ext = ui_row(app, "opt_r_ext");
         row_ext->width = ui_fill();
@@ -411,7 +411,7 @@ static void options_drawer_draw(App *app, AppState *st, const ProjectAPI *api, i
             g_opt_ui.hue_slider_init = 1;
         }
 
-        F32 sw_chroma = v->hue_rules[chosen_ext].chroma > 0.0f ? v->hue_rules[chosen_ext].chroma : 0.105f;
+        f32 sw_chroma = v->hue_rules[chosen_ext].chroma > 0.0f ? v->hue_rules[chosen_ext].chroma : 0.105f;
         g_opt_hue_swatch_color = oklch_to_srgb(0.475f, Clamp(0.04f, sw_chroma * st->opt_chroma_boost, 0.21f),
                                                tm_deg_to_rad(g_opt_ui.hue_slider_val), 255);
         UIWidget *sw = ui_column(app, "opt_hue_sw");

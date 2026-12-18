@@ -13,24 +13,24 @@
 /* --- Bump allocator over a static heap (export frames are short-lived;
        leak-per-frame growth is capped by process/session lifetime). --- */
 static unsigned char g_heap[8 * 1024 * 1024];
-static size_t g_heap_pos = 0;
+static usize g_heap_pos = 0;
 
-static void *bump_alloc(size_t n, size_t align) {
-    size_t p = (g_heap_pos + (align - 1)) & ~(align - 1);
+static void *bump_alloc(usize n, usize align) {
+    usize p = (g_heap_pos + (align - 1)) & ~(align - 1);
     if (p + n > sizeof(g_heap)) return NULL;
     g_heap_pos = p + n;
     return g_heap + p;
 }
 
-void *malloc(size_t n) { return bump_alloc(n ? n : 1, 16); }
+void *malloc(usize n) { return bump_alloc(n ? n : 1, 16); }
 void free(void *p) { (void)p; /* bump allocator: no-op */ }
-void *calloc(size_t count, size_t size) {
-    size_t total = count * size;
+void *calloc(usize count, usize size) {
+    usize total = count * size;
     void *p = malloc(total);
     if (p) memset(p, 0, total);
     return p;
 }
-void *realloc(void *ptr, size_t n) {
+void *realloc(void *ptr, usize n) {
     if (!ptr) return malloc(n);
     void *np = malloc(n);
     if (!np) return NULL;
@@ -39,38 +39,38 @@ void *realloc(void *ptr, size_t n) {
 }
 char *strdup(const char *s) {
     if (!s) return NULL;
-    size_t n = strlen(s) + 1;
+    usize n = strlen(s) + 1;
     char *p = (char *)malloc(n);
     if (p) memcpy(p, s, n);
     return p;
 }
 
 /* --- string/memory (compiler may emit calls to these) --- */
-void *memcpy(void *dst, const void *src, size_t n) {
+void *memcpy(void *dst, const void *src, usize n) {
     unsigned char *d = (unsigned char *)dst;
     const unsigned char *s = (const unsigned char *)src;
-    for (size_t i = 0; i < n; i++) d[i] = s[i];
+    for (usize i = 0; i < n; i++) d[i] = s[i];
     return dst;
 }
-void *memset(void *dst, int v, size_t n) {
+void *memset(void *dst, int v, usize n) {
     unsigned char *d = (unsigned char *)dst;
-    for (size_t i = 0; i < n; i++) d[i] = (unsigned char)v;
+    for (usize i = 0; i < n; i++) d[i] = (unsigned char)v;
     return dst;
 }
-void *memmove(void *dst, const void *src, size_t n) {
+void *memmove(void *dst, const void *src, usize n) {
     unsigned char *d = (unsigned char *)dst;
     const unsigned char *s = (const unsigned char *)src;
-    if (d < s) { for (size_t i = 0; i < n; i++) d[i] = s[i]; }
-    else { for (size_t i = n; i > 0; i--) d[i - 1] = s[i - 1]; }
+    if (d < s) { for (usize i = 0; i < n; i++) d[i] = s[i]; }
+    else { for (usize i = n; i > 0; i--) d[i - 1] = s[i - 1]; }
     return dst;
 }
-int memcmp(const void *a, const void *b, size_t n) {
+int memcmp(const void *a, const void *b, usize n) {
     const unsigned char *x = (const unsigned char *)a, *y = (const unsigned char *)b;
-    for (size_t i = 0; i < n; i++) if (x[i] != y[i]) return x[i] < y[i] ? -1 : 1;
+    for (usize i = 0; i < n; i++) if (x[i] != y[i]) return x[i] < y[i] ? -1 : 1;
     return 0;
 }
-size_t strlen(const char *s) {
-    size_t n = 0;
+usize strlen(const char *s) {
+    usize n = 0;
     if (s) while (s[n]) n++;
     return n;
 }
@@ -78,8 +78,8 @@ int strcmp(const char *a, const char *b) {
     while (*a && *a == *b) { a++; b++; }
     return (unsigned char)*a - (unsigned char)*b;
 }
-int strncmp(const char *a, const char *b, size_t n) {
-    for (size_t i = 0; i < n; i++) {
+int strncmp(const char *a, const char *b, usize n) {
+    for (usize i = 0; i < n; i++) {
         if (a[i] != b[i]) return (unsigned char)a[i] - (unsigned char)b[i];
         if (!a[i]) return 0;
     }
@@ -114,13 +114,13 @@ int tolower(int c) { return (c >= 'A' && c <= 'Z') ? c + 32 : c; }
 int toupper(int c) { return (c >= 'a' && c <= 'z') ? c - 32 : c; }
 
 /* --- PRNG seed (xorshift from a JS-supplied entropy import when present) --- */
-extern uint32_t wasm_js_random_u32(void) __attribute__((weak));
-uint64_t wasm_rng_seed(void) {
+extern u32 wasm_js_random_u32(void) __attribute__((weak));
+u64 wasm_rng_seed(void) {
     if (wasm_js_random_u32) {
-        uint64_t v = ((uint64_t)wasm_js_random_u32() << 32) | wasm_js_random_u32();
+        u64 v = ((u64)wasm_js_random_u32() << 32) | wasm_js_random_u32();
         return v ? v : 0xA341316C5EED1234ULL;
     }
-    static uint64_t x = 0x12345678abcdefULL;
+    static u64 x = 0x12345678abcdefULL;
     x ^= x << 13; x ^= x >> 7; x ^= x << 17;
     return x;
 }
@@ -162,15 +162,15 @@ float wasm_cbrtf(float x) {
 }
 
 /* --- file stubs for scoped saves (host page owns persistence) --- */
-extern int wasm_js_save_file(const char *name, const void *data, unsigned long size)
+extern int wasm_js_save_file(const char *name, const void *data, u64 size)
     __attribute__((weak));
-extern int wasm_js_load_file(const char *name, void *buf, unsigned long cap,
-                             unsigned long *out_size) __attribute__((weak));
-int wasm_save_file(const char *name, const void *data, unsigned long size) {
+extern int wasm_js_load_file(const char *name, void *buf, u64 cap,
+                             u64 *out_size) __attribute__((weak));
+int wasm_save_file(const char *name, const void *data, u64 size) {
     if (wasm_js_save_file) return wasm_js_save_file(name, data, size);
     return 0;
 }
-int wasm_load_file(const char *name, void *buf, unsigned long cap, unsigned long *out_size) {
+int wasm_load_file(const char *name, void *buf, u64 cap, u64 *out_size) {
     if (wasm_js_load_file) return wasm_js_load_file(name, buf, cap, out_size);
     (void)name; (void)buf; (void)cap;
     if (out_size) *out_size = 0;
