@@ -140,6 +140,9 @@ typedef struct {
     mu_Color heat_ramp[TREEMAP_COLOR_LUT_SIZE];
     mu_Color recency_ramp[TREEMAP_COLOR_LUT_SIZE];
     mu_Color coupling_ramp[TREEMAP_COLOR_LUT_SIZE];
+    mu_Color lint_ramp[TREEMAP_COLOR_LUT_SIZE];
+    mu_Color lint_unchecked;
+    mu_Color lint_clean;
     mu_Color git_diff_colors[5];
     FileTypeColorSlot filetype_color_cache[TREEMAP_COLOR_CACHE_CAP];
     DirectoryColorSlot directory_color_cache[TREEMAP_COLOR_CACHE_CAP];
@@ -1115,7 +1118,60 @@ static void treemap_init_palettes(void) {
         }
         g_tm_palettes.coupling_ramp[index] = oklab_to_srgb(sample, 255);
     }
+
+    /* Linter heat map: unchecked neutral graphite, clean deep slate-teal,
+     * violations ramp perceptually in Oklab from amber -> hot orange -> crimson. */
+    g_tm_palettes.lint_unchecked = oklch_to_srgb(0.245f, 0.008f, tm_deg_to_rad(245.0f), 255);
+    g_tm_palettes.lint_clean     = oklch_to_srgb(0.315f, 0.022f, tm_deg_to_rad(215.0f), 255);
+    Oklab lint_stops[4] = {
+        oklab_from_lch(0.50f, 0.115f, tm_deg_to_rad(84.0f)),
+        oklab_from_lch(0.57f, 0.150f, tm_deg_to_rad(62.0f)),
+        oklab_from_lch(0.56f, 0.180f, tm_deg_to_rad(38.0f)),
+        oklab_from_lch(0.52f, 0.195f, tm_deg_to_rad(24.0f)),
+    };
+    for (int index = 0; index < TREEMAP_COLOR_LUT_SIZE; ++index) {
+        f32 position = (f32)index / (f32)(TREEMAP_COLOR_LUT_SIZE - 1);
+        Oklab sample;
+        if (position <= 0.33f) {
+            sample = oklab_mix_struct(lint_stops[0], lint_stops[1], position / 0.33f);
+        } else if (position <= 0.68f) {
+            sample = oklab_mix_struct(lint_stops[1], lint_stops[2], (position - 0.33f) / 0.35f);
+        } else {
+            sample = oklab_mix_struct(lint_stops[2], lint_stops[3], (position - 0.68f) / 0.32f);
+        }
+        g_tm_palettes.lint_ramp[index] = oklab_to_srgb(sample, 255);
+    }
 }
+
+static void tm_format_lint_summary(const ProjectTreeNode *n, char *out, int cap) {
+    StrBuf sb = sb_from_buf(out, (u64)cap);
+    if (!n || !n->lint_checked) {
+        sb_cstr(&sb, "not linted");
+        return;
+    }
+    if (n->lint_total == 0) {
+        sb_cstr(&sb, "clean (0 violations)");
+        return;
+    }
+    sb_u64(&sb, (u64)n->lint_total);
+    sb_cstr(&sb, n->lint_total == 1 ? " violation  (" : " violations  (");
+    static const char *const RULE_SHORT[PROJECT_LINT_RULE_COUNT] = {
+        "types", "long", "comma", "multi", "libc", "posix"
+    };
+    int parts = 0;
+    for (int r = 0; r < PROJECT_LINT_RULE_COUNT; ++r) {
+        if (n->lint_counts[r] == 0) continue;
+        if (parts > 0) sb_cstr(&sb, " \xc2\xb7 ");
+        sb_u64(&sb, (u64)n->lint_counts[r]);
+        sb_char(&sb, ' ');
+        sb_cstr(&sb, RULE_SHORT[r]);
+        parts++;
+    }
+    sb_char(&sb, ')');
+}
+
+static char g_tm_lint_req_path[1024];
+static u64 g_tm_lint_req_tree_rev;
 
 static const char *git_status_label(unsigned char status) {
     switch (status) {
@@ -1307,6 +1363,17 @@ static mu_Color tm_file_base_color(const TreemapCache *tm, const ProjectView *v,
         return (cboost != 1.0f) ? oklab_adjust(c, 0.0f, cboost) : c;
     }
 
+    if (color_mode == COLOR_LINT_HEAT) {
+        if (!n->lint_checked) return g_tm_palettes.lint_unchecked;
+        if (n->lint_total == 0) return g_tm_palettes.lint_clean;
+        unsigned max_v = (v && v->lint_max_file > 0) ? v->lint_max_file : 1u;
+        f32 ratio = oklab__log2f(1.0f + (f32)n->lint_total) / oklab__log2f(1.0f + (f32)max_v);
+        int bucket = Clamp(0, (int)(Clamp(0.0f, ratio, 1.0f) * (f32)(TREEMAP_COLOR_LUT_SIZE - 1) + 0.5f),
+                           TREEMAP_COLOR_LUT_SIZE - 1);
+        mu_Color c = g_tm_palettes.lint_ramp[bucket];
+        return (cboost != 1.0f) ? oklab_adjust(c, 0.0f, cboost) : c;
+    }
+
     if (color_mode == COLOR_DIRECTORY) {
         int rank = (tm && node_idx >= 0 && node_idx < PROJECT_TREE_MAX) ? tm->dir_group_rank[node_idx] : -1;
         int sdep = (tm && node_idx >= 0 && node_idx < PROJECT_TREE_MAX) ? tm->dir_sub_depth[node_idx] : 0;
@@ -1414,6 +1481,17 @@ static void tm_dir_wrapper_colors(const TreemapCache *tm, const ProjectView *v, 
             hdr    = oklch_to_srgb(0.30f + d * 0.024f, 0.026f, tm_deg_to_rad(250.0f), 255);
             border = oklch_to_srgb(0.45f + d * 0.020f, 0.036f, tm_deg_to_rad(248.0f), 255);
         }
+    } else if (color_mode == COLOR_LINT_HEAT && v && node_idx >= 0 && node_idx < v->tree_count &&
+               v->tree[node_idx].lint_total > 0) {
+        f32 d = (f32)Min(depth, 5);
+        unsigned max_v = v->lint_max_file > 0 ? v->lint_max_file : 1u;
+        f32 ratio = oklab__log2f(1.0f + (f32)v->tree[node_idx].lint_total) / oklab__log2f(1.0f + (f32)(max_v * 2u));
+        int bucket = Clamp(0, (int)(Clamp(0.0f, ratio, 1.0f) * (f32)(TREEMAP_COLOR_LUT_SIZE - 1) + 0.5f),
+                           TREEMAP_COLOR_LUT_SIZE - 1);
+        mu_Color accent = g_tm_palettes.lint_ramp[bucket];
+        body   = oklab_lerp(oklch_to_srgb(0.22f + d * 0.022f, 0.014f, tm_deg_to_rad(252.0f), 255), accent, 0.14f);
+        hdr    = oklab_lerp(oklch_to_srgb(0.30f + d * 0.020f, 0.022f, tm_deg_to_rad(250.0f), 255), accent, 0.34f);
+        border = oklab_lerp(oklch_to_srgb(0.45f + d * 0.018f, 0.030f, tm_deg_to_rad(248.0f), 255), accent, 0.55f);
     } else {
         f32 d = (f32)Min(depth, 5);
         body   = oklch_to_srgb(0.22f + d * 0.026f, 0.016f, tm_deg_to_rad(255.0f), 255);
@@ -1892,6 +1970,10 @@ static void tm_rebuild_layout(App *app, TreemapCache *tm, const ProjectView *v, 
                         sb_cstr(&hb, "  \xc2\xb7  ");
                         sb_u64(&hb, (u64)dir_dirty);
                         sb_cstr(&hb, " dirty");
+                    } else if (color_mode == COLOR_LINT_HEAT && pn->lint_total > 0) {
+                        sb_cstr(&hb, "  \xc2\xb7  ");
+                        sb_u64(&hb, (u64)pn->lint_total);
+                        sb_cstr(&hb, " lint");
                     } else {
                         char mtxt[32];
                         tm_format_metric((unsigned)t->weight, metric, mtxt, sizeof(mtxt));
@@ -1951,6 +2033,15 @@ static void tm_rebuild_layout(App *app, TreemapCache *tm, const ProjectView *v, 
                         sb_cstr(&sb, " in \xc2\xb7 ");
                         sb_u64(&sb, (u64)pn->fan_out);
                         sb_cstr(&sb, " out");
+                    }
+                } else if (color_mode == COLOR_LINT_HEAT) {
+                    if (!pn->lint_checked) {
+                        sb_cstr(&sb, "\xe2\x80\x94");
+                    } else if (pn->lint_total == 0) {
+                        sb_cstr(&sb, "clean");
+                    } else {
+                        sb_u64(&sb, (u64)pn->lint_total);
+                        sb_cstr(&sb, " lint");
                     }
                 } else {
                     char mtxt[32];
@@ -2718,6 +2809,12 @@ static PaneHeaderAction treemap_pane(App *app, AppState *st, const ProjectAPI *a
             sb_u64(&rb, (u64)in->fan_out);
             sb_cstr(&rb, " out");
         }
+        if (pane_live_color == COLOR_LINT_HEAT || in->lint_total > 0) {
+            char lint_sum[160];
+            tm_format_lint_summary(in, lint_sum, (int)sizeof(lint_sum));
+            sb_cstr(&rb, "   \xc2\xb7   Linter: ");
+            sb_cstr(&rb, lint_sum);
+        }
 
         if (v->git_available) {
             sb_cstr(&rb, "   \xc2\xb7   ");
@@ -2745,12 +2842,39 @@ static PaneHeaderAction treemap_pane(App *app, AppState *st, const ProjectAPI *a
         info->color = tm->hover_node >= 0 ? LIGHT_FG : MUTED_FG;
         ui_tooltip(app, info, "%s", readout_text + 1);
         if (can_interact && tm->hover_node >= 0 && g_pane_overflow_open < 0) {
+            if (!in->is_dir && in->lint_total > 0 && api && api->request && !locked && !is_preview &&
+                (!cstr_match(g_tm_lint_req_path, rpath) || g_tm_lint_req_tree_rev != v->tree_revision)) {
+                StrBuf lpb = sb_from_buf(g_tm_lint_req_path, sizeof(g_tm_lint_req_path));
+                sb_cstr(&lpb, rpath);
+                g_tm_lint_req_tree_rev = v->tree_revision;
+                send_path(api, "lint ", str8_cstring(rpath));
+            }
+            if (pane_live_color == COLOR_LINT_HEAT) {
+                char lint_sum[160];
+                tm_format_lint_summary(in, lint_sum, (int)sizeof(lint_sum));
+                if (!in->is_dir && in->lint_total > 0 && cstr_match(v->lint_target, rpath) && v->lint_detail[0]) {
+                    ui_set_tooltip(app, "%s\n%u lines  \xc2\xb7  %u code  \xc2\xb7  %s (%d.%d%%)\nLinter: %s\n%s",
+                                   rpath, in->lines, in->code_lines, btxt,
+                                   pct10 / 10, pct10 % 10, lint_sum, v->lint_detail);
+                } else {
+                    ui_set_tooltip(app, "%s\n%u lines  \xc2\xb7  %u code  \xc2\xb7  %s (%d.%d%%)\nLinter: %s",
+                                   rpath, in->lines, in->code_lines, btxt,
+                                   pct10 / 10, pct10 % 10, lint_sum);
+                }
+            } else {
             int diff_too_large = 0, diff_add = 0, diff_rem = 0, diff_total = 0;
             int rich_diff_tip = tm_diff_tip_track(app, st, api, tm->hover_node, in, rpath,
                                                   locked || is_preview,
                                                   &diff_too_large, &diff_add,
                                                   &diff_rem, &diff_total);
             if (!rich_diff_tip) {
+                char lint_line[192];
+                lint_line[0] = '\0';
+                if (in->lint_total > 0) {
+                    char lint_sum[160];
+                    tm_format_lint_summary(in, lint_sum, (int)sizeof(lint_sum));
+                    cstr_fmt(lint_line, sizeof(lint_line), "\nLinter: %s", lint_sum);
+                }
                 if (v->git_available) {
                     char age_text[32];
                     age_text[0] = '\0';
@@ -2761,41 +2885,42 @@ static PaneHeaderAction treemap_pane(App *app, AppState *st, const ProjectAPI *a
                         const char *diff_hint = (pane_live_color == COLOR_GIT_DIFF)
                             ? "Double-click or Shift+Click for Git Diff"
                             : "Shift+Click for Git Diff";
-                        ui_set_tooltip(app, "%s\n%u lines  \xc2\xb7  %u code  \xc2\xb7  %u stmts  \xc2\xb7  %s (%d.%d%%)\n%u %s%s%s  \xc2\xb7  %s\nDiff: +%d / -%d (%d lines \xc2\xb7 %s)",
+                        ui_set_tooltip(app, "%s\n%u lines  \xc2\xb7  %u code  \xc2\xb7  %u stmts  \xc2\xb7  %s (%d.%d%%)\n%u %s%s%s  \xc2\xb7  %s\nDiff: +%d / -%d (%d lines \xc2\xb7 %s)%s",
                                        rpath, in->lines, in->code_lines, in->statements, btxt,
                                        pct10 / 10, pct10 % 10,
                                        in->git_commits, in->git_commits == 1 ? "commit" : "commits",
                                        age_text[0] ? "  \xc2\xb7  " : "", age_text,
                                        git_status_label(in->git_status),
-                                       diff_add, diff_rem, diff_total, diff_hint);
+                                       diff_add, diff_rem, diff_total, diff_hint, lint_line);
                     } else {
                         unsigned dadd = 0, ddel = 0, dmax = 0;
                         tm_effective_diff_counts(v, tm->hover_node, &dadd, &ddel, &dmax);
                         if (in->git_status != PROJECT_GIT_NONE && (dadd > 0 || ddel > 0)) {
                             unsigned rel_pct = dmax > 0 ? (((dadd + ddel) * 100u + dmax / 2u) / dmax) : 100u;
-                            ui_set_tooltip(app, "%s\n%u lines  \xc2\xb7  %u code  \xc2\xb7  %u stmts  \xc2\xb7  %s (%d.%d%%)\n%s  \xc2\xb7  +%u / -%u lines (%u%% of max)\n%u %s%s%s  \xc2\xb7  %u in / %u out",
+                            ui_set_tooltip(app, "%s\n%u lines  \xc2\xb7  %u code  \xc2\xb7  %u stmts  \xc2\xb7  %s (%d.%d%%)\n%s  \xc2\xb7  +%u / -%u lines (%u%% of max)\n%u %s%s%s  \xc2\xb7  %u in / %u out%s",
                                            rpath, in->lines, in->code_lines, in->statements, btxt,
                                            pct10 / 10, pct10 % 10,
                                            git_status_label(in->git_status), dadd, ddel, rel_pct,
                                            in->git_commits, in->git_commits == 1 ? "commit" : "commits",
                                            age_text[0] ? "  \xc2\xb7  " : "", age_text,
-                                           in->fan_in, in->fan_out);
+                                           in->fan_in, in->fan_out, lint_line);
                         } else {
-                            ui_set_tooltip(app, "%s\n%u lines  \xc2\xb7  %u code  \xc2\xb7  %u stmts  \xc2\xb7  %s (%d.%d%%)\n%u %s%s%s%s%s  \xc2\xb7  %u in / %u out",
+                            ui_set_tooltip(app, "%s\n%u lines  \xc2\xb7  %u code  \xc2\xb7  %u stmts  \xc2\xb7  %s (%d.%d%%)\n%u %s%s%s%s%s  \xc2\xb7  %u in / %u out%s",
                                            rpath, in->lines, in->code_lines, in->statements, btxt,
                                            pct10 / 10, pct10 % 10,
                                            in->git_commits, in->git_commits == 1 ? "commit" : "commits",
                                            age_text[0] ? "  \xc2\xb7  " : "", age_text,
                                            in->git_status != PROJECT_GIT_NONE ? "  \xc2\xb7  " : "",
                                            in->git_status != PROJECT_GIT_NONE ? git_status_label(in->git_status) : "",
-                                           in->fan_in, in->fan_out);
+                                           in->fan_in, in->fan_out, lint_line);
                         }
                     }
                 } else {
-                    ui_set_tooltip(app, "%s\n%u lines  \xc2\xb7  %u code  \xc2\xb7  %u stmts  \xc2\xb7  %s (%d.%d%%)\n%u in / %u out",
-                                   rpath, in->lines, in->code_lines, in->statements, btxt,
-                                   pct10 / 10, pct10 % 10, in->fan_in, in->fan_out);
+                    ui_set_tooltip(app, "%s\n%u lines  \xc2\xb7  %u code  \xc2\xb7  %s (%d.%d%%)\n%u in / %u out%s",
+                                   rpath, in->lines, in->code_lines, btxt,
+                                   pct10 / 10, pct10 % 10, in->fan_in, in->fan_out, lint_line);
                 }
+            }
             }
         }
     } else {

@@ -790,8 +790,21 @@ int cmd_execute_line(char *cmd_line, FILE *reply, FrameInput *in_template, Input
             unsigned tl = v->tree_count > 0 ? v->tree[0].lines : 0;
             unsigned tc = v->tree_count > 0 ? v->tree[0].code_lines : 0;
             unsigned ts = v->tree_count > 0 ? v->tree[0].statements : 0;
-            fprintf(reply, "OK tree_count=%d truncated=%d scanning=%d bytes=%u lines=%u code_lines=%u statements=%u max_fan_in=%u max_fan_out=%u\n",
-                    v->tree_count, v->tree_truncated, v->tree_scanning, tb, tl, tc, ts, v->max_fan_in, v->max_fan_out);
+            fprintf(reply, "OK tree_count=%d truncated=%d scanning=%d bytes=%u lines=%u code_lines=%u statements=%u max_fan_in=%u max_fan_out=%u lint_total=%u lint_files=%u lint_max=%u\n",
+                    v->tree_count, v->tree_truncated, v->tree_scanning, tb, tl, tc, ts, v->max_fan_in, v->max_fan_out,
+                    v->lint_total_violations, v->lint_files_with_issues, v->lint_max_file);
+        }
+        else if (cstr_eq(op, "lint")) {
+            fprintf(reply, "OK total=%u files=%u max_file=%u legacy_types=%u raw_long=%u cramped_comma=%u multi_stmt=%u libc_calls=%u posix_includes=%u target=%s\n",
+                    v->lint_total_violations, v->lint_files_with_issues, v->lint_max_file,
+                    v->lint_rule_totals[PROJECT_LINT_LEGACY_TYPES],
+                    v->lint_rule_totals[PROJECT_LINT_RAW_LONG],
+                    v->lint_rule_totals[PROJECT_LINT_CRAMPED_COMMA],
+                    v->lint_rule_totals[PROJECT_LINT_MULTI_STMT],
+                    v->lint_rule_totals[PROJECT_LINT_LIBC_CALLS],
+                    v->lint_rule_totals[PROJECT_LINT_POSIX_INCLUDES],
+                    v->lint_target[0] ? v->lint_target : "none");
+            if (v->lint_detail[0]) fprintf(reply, "%s\n", v->lint_detail);
         }
         else if (cstr_eq(op, "colors")) {
             fprintf(reply, "OK hue_rules=%d\n", v->hue_rule_count);

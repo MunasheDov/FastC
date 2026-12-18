@@ -33,9 +33,12 @@ typedef struct {
     u64 size;
     unsigned char is_binary;
     unsigned char import_count;
+    unsigned char lint_checked;
+    unsigned char lint_pad;
     unsigned lines;
     unsigned code_lines;
     unsigned statements;
+    u16 lint_counts[PROJECT_LINT_RULE_COUNT];
     u64 import_hashes[PROJECT_FILE_IMPORTS_MAX];
 } ProjectMetricRecord;
 

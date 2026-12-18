@@ -434,6 +434,11 @@ with tempfile.TemporaryDirectory() as tmp:
                     assert state_fields()['preview_color'] == '5', state_fields()
                     coupling_txt = cmd('dump layout text')
                     assert '3 in' in coupling_txt and '1 out' in coupling_txt, coupling_txt
+                    cmd('input hover-widget color_mode:Linter')
+                    cmd('step 1')
+                    assert state_fields()['preview_color'] == '6', state_fields()
+                    lint_summary = cmd('project lint')
+                    assert 'OK total=' in lint_summary and 'posix_includes=' in lint_summary, lint_summary
                     cmd('input key esc')
                     cmd('step 1')
                     assert state_fields()['preview_color'] == state_fields()['color_mode']

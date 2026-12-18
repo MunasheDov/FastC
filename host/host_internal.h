@@ -243,7 +243,7 @@ typedef struct {
     uptr guest_mod_hi;
     char      plugin_name[64];
     u32       plugin_caps;
-    char      last_tooltip[512];
+    char      last_tooltip[2048];
 
     /* Extension registry */
     HostExtension extensions[16];

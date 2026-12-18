@@ -226,6 +226,7 @@ static void apply_ini_kv(const char *path, int lineno,
             else if (s8_eq_nocase(val, s8_lit("recency"))) options->default_color_mode = 3;
             else if (s8_eq_nocase(val, s8_lit("git_diff"))) options->default_color_mode = 4;
             else if (s8_eq_nocase(val, s8_lit("coupling"))) options->default_color_mode = 5;
+            else if (s8_eq_nocase(val, s8_lit("linter"))) options->default_color_mode = 6;
             else record_diag(diag, diag_cap, path, lineno, s8_lit("invalid treemap.default_color"));
         } else if (s8_eq(key, s8_lit("chroma_boost"))) {
             float v = 0.0f;

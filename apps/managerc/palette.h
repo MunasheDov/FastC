@@ -63,6 +63,7 @@ static const ManagerCommandSpec STATIC_COMMANDS[] = {
     { CMD_SET_COLOR_MODE,      COLOR_RECENCY,       "Color: Recency",                  "" },
     { CMD_SET_COLOR_MODE,      COLOR_GIT_DIFF,      "Color: Git diff",                 "" },
     { CMD_SET_COLOR_MODE,      COLOR_COUPLING,      "Color: Coupling",                 "" },
+    { CMD_SET_COLOR_MODE,      COLOR_LINT_HEAT,     "Color: Linter",                   "" },
     { CMD_TOGGLE_SOURCE,       0,                   "View: Toggle Source Pane",        "Ctrl+E" },
     { CMD_TOGGLE_WRAPPERS,     0,                   "View: Toggle Folder Wrappers",    "" },
     { CMD_TOGGLE_BINARIES,     0,                   "View: Toggle Binary Files",       "" },

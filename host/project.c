@@ -5,6 +5,7 @@
 #include "git.h"
 #include "decisions.h"
 #include "lanes.h"
+#include "style_lint.h"
 #include "fastc_prof.h"
 
 /* Build changes off to the side so unsuccessful requests keep the last view. */
@@ -52,7 +53,9 @@ typedef struct {
     unsigned char valid;
     unsigned char is_binary;
     unsigned char import_count;
+    unsigned char lint_checked;
     unsigned lines, code_lines, statements;
+    u16 lint_counts[PROJECT_LINT_RULE_COUNT];
     u64 import_hashes[PROJECT_FILE_IMPORTS_MAX];
 } MetricCacheEntry;
 static MetricCacheEntry metric_cache[METRIC_CACHE_CAP];
@@ -324,10 +327,23 @@ static const MetricCacheEntry *metric_cache_find(u64 dev, u64 ino,
     return NULL;
 }
 
+static inline u8 sat_u8_from_u16(u16 v)
+{
+    return v > 255u ? 255u : (u8)v;
+}
+
+static inline u8 sat_add_u8(u8 a, u8 b)
+{
+    unsigned s = (unsigned)a + (unsigned)b;
+    return s > 255u ? 255u : (u8)s;
+}
+
 static int metric_cache_lookup(u64 dev, u64 ino,
                                i64 mtime_sec, i64 mtime_nsec, u64 size,
                                unsigned char *out_binary, unsigned *out_lines,
-                               unsigned *out_code_lines, unsigned *out_statements)
+                               unsigned *out_code_lines, unsigned *out_statements,
+                               unsigned char *out_lint_checked,
+                               unsigned char out_lint_counts[PROJECT_LINT_RULE_COUNT])
 {
     const MetricCacheEntry *entry = metric_cache_find(dev, ino, mtime_sec, mtime_nsec, size);
     if (!entry) return 0;
@@ -335,6 +351,12 @@ static int metric_cache_lookup(u64 dev, u64 ino,
     *out_lines = entry->lines;
     *out_code_lines = entry->code_lines;
     *out_statements = entry->statements;
+    if (out_lint_checked) *out_lint_checked = entry->lint_checked;
+    if (out_lint_counts) {
+        for (int r = 0; r < PROJECT_LINT_RULE_COUNT; ++r) {
+            out_lint_counts[r] = sat_u8_from_u16(entry->lint_counts[r]);
+        }
+    }
     return 1;
 }
 
@@ -343,7 +365,9 @@ static void metric_cache_store(u64 dev, u64 ino,
                                unsigned char is_binary, unsigned lines,
                                unsigned code_lines, unsigned statements,
                                unsigned char import_count,
-                               const u64 import_hashes[PROJECT_FILE_IMPORTS_MAX])
+                               const u64 import_hashes[PROJECT_FILE_IMPORTS_MAX],
+                               unsigned char lint_checked,
+                               const u16 lint_counts[PROJECT_LINT_RULE_COUNT])
 {
     u32 slot = metric_hash(dev, ino);
     MetricCacheEntry *destination = &metric_cache[slot];
@@ -364,10 +388,14 @@ static void metric_cache_store(u64 dev, u64 ino,
         .valid = 1,
         .is_binary = is_binary,
         .import_count = import_count,
+        .lint_checked = lint_checked,
         .lines = lines,
         .code_lines = code_lines,
         .statements = statements,
     };
+    if (lint_counts) {
+        MemoryCopy(destination->lint_counts, lint_counts, sizeof(destination->lint_counts));
+    }
     if (import_hashes && import_count > 0) {
         MemoryCopy(destination->import_hashes, import_hashes, import_count * sizeof(u64));
     }
@@ -375,23 +403,30 @@ static void metric_cache_store(u64 dev, u64 ino,
 
 /* Reentrant single linear pass over an open file descriptor (bounded at 1 MiB)
  * computing binary flag, lines, non-blank/non-comment code lines, C statements,
- * and normalized import/include target hashes. */
-static void measure_file_path(const char *full_path, const char *name, u64 file_size,
+ * normalized import/include target hashes, and native style/boundary lint counts. */
+static void measure_file_path(const char *full_path, const char *rel_path, const char *name, u64 file_size,
                               unsigned char *out_binary, unsigned *out_lines,
                               unsigned *out_code_lines, unsigned *out_statements,
                               unsigned char *out_import_count,
-                              u64 out_import_hashes[PROJECT_FILE_IMPORTS_MAX])
+                              u64 out_import_hashes[PROJECT_FILE_IMPORTS_MAX],
+                              unsigned char *out_lint_checked,
+                              u16 out_lint_counts[PROJECT_LINT_RULE_COUNT])
 {
     *out_binary = 0;
     *out_lines = 0;
     *out_code_lines = 0;
     *out_statements = 0;
     *out_import_count = 0;
+    if (out_lint_checked) *out_lint_checked = 0;
+    if (out_lint_counts) MemoryZero(out_lint_counts, sizeof(u16) * PROJECT_LINT_RULE_COUNT);
     if (!full_path || !full_path[0]) return;
 
     enum { SCAN_CAP = 1024 * 1024 };
     usize read_cap = file_size > 0 && file_size < (u64)SCAN_CAP ? (usize)file_size : (usize)SCAN_CAP;
-    if (read_cap == 0) return;
+    if (read_cap == 0) {
+        if (out_lint_checked && rel_path && style_lint_is_c_file(rel_path)) *out_lint_checked = 1;
+        return;
+    }
     u8 *file_buf = (u8 *)os_mem_alloc(read_cap);
     if (!file_buf) return;
     usize file_len = 0;
@@ -405,6 +440,10 @@ static void measure_file_path(const char *full_path, const char *name, u64 file_
         *out_binary = 1;
         os_mem_free(file_buf);
         return;
+    }
+
+    if (out_lint_counts && rel_path && style_lint_is_c_file(rel_path)) {
+        style_lint_scan_buffer(rel_path, file_buf, file_len, out_lint_counts, out_lint_checked, NULL, 0);
     }
 
     int lang = classify_lang(name);
@@ -618,9 +657,11 @@ typedef struct {
     u64 size;
     unsigned char is_binary;
     unsigned char import_count;
+    unsigned char lint_checked;
     unsigned lines;
     unsigned code_lines;
     unsigned statements;
+    u16 lint_counts[PROJECT_LINT_RULE_COUNT];
     u64 import_hashes[PROJECT_FILE_IMPORTS_MAX];
 } MetricWorkItem;
 
@@ -700,6 +741,17 @@ static int metric_batch_add(MetricBatch *batch, int node_index,
     return 1;
 }
 
+static const char *relative_path_from_root(const char *root, const char *full_path)
+{
+    if (!full_path) return "";
+    if (!root || !root[0]) return full_path;
+    usize rlen = (usize)cstr_len(root);
+    if (cstr_starts_with(full_path, root) && full_path[rlen] == '/') {
+        return full_path + rlen + 1;
+    }
+    return full_path;
+}
+
 static void metric_lane_task(void *user_data)
 {
     MetricBatch *batch = (MetricBatch *)user_data;
@@ -708,11 +760,13 @@ static void metric_lane_task(void *user_data)
     for (usize index = range.first; index < range.one_past_last; ++index) {
         MetricWorkItem *item = &batch->items[index];
         const char *full_path = batch->path_pool + item->path_offset;
+        const char *rel_path = relative_path_from_root(batch->root, full_path);
         const char *file_name = batch->path_pool + item->name_offset;
-        measure_file_path(full_path, file_name, item->size,
+        measure_file_path(full_path, rel_path, file_name, item->size,
                           &item->is_binary, &item->lines,
                           &item->code_lines, &item->statements,
-                          &item->import_count, item->import_hashes);
+                          &item->import_count, item->import_hashes,
+                          &item->lint_checked, item->lint_counts);
     }
     fastc_prof_end();
     lane_sync();
@@ -1013,7 +1067,8 @@ static void load_persisted_metrics(const char *root)
         const ProjectMetricRecord *record = &records[index];
         metric_cache_store(record->dev, record->ino, record->mtime_sec, record->mtime_nsec,
                            record->size, record->is_binary, record->lines, record->code_lines,
-                           record->statements, record->import_count, record->import_hashes);
+                           record->statements, record->import_count, record->import_hashes,
+                           record->lint_checked, record->lint_counts);
     }
     os_mem_free(records);
     fastc_prof_end();
@@ -1044,9 +1099,11 @@ static void save_persisted_metrics(const char *root, const ProjectView *view)
         record->size = cached->size;
         record->is_binary = cached->is_binary;
         record->import_count = cached->import_count;
+        record->lint_checked = cached->lint_checked;
         record->lines = cached->lines;
         record->code_lines = cached->code_lines;
         record->statements = cached->statements;
+        MemoryCopy(record->lint_counts, cached->lint_counts, sizeof(record->lint_counts));
         if (cached->import_count > 0) {
             MemoryCopy(record->import_hashes, cached->import_hashes,
                    cached->import_count * sizeof(u64));
@@ -1061,25 +1118,53 @@ static void save_persisted_metrics(const char *root, const ProjectView *view)
 
 static void aggregate_tree_directories(ProjectView *view)
 {
+    view->lint_max_file = 0;
+    view->lint_total_violations = 0;
+    view->lint_files_with_issues = 0;
+    MemoryZero(view->lint_rule_totals, sizeof view->lint_rule_totals);
+
     for (int index = 0; index < view->tree_count; ++index) {
-        if (view->tree[index].is_dir) {
-            view->tree[index].bytes = 0;
-            view->tree[index].lines = 0;
-            view->tree[index].code_lines = 0;
-            view->tree[index].statements = 0;
-            view->tree[index].fan_in = 0;
-            view->tree[index].fan_out = 0;
+        ProjectTreeNode *node = &view->tree[index];
+        if (node->is_dir) {
+            node->bytes = 0;
+            node->lines = 0;
+            node->code_lines = 0;
+            node->statements = 0;
+            node->fan_in = 0;
+            node->fan_out = 0;
+            node->lint_checked = 0;
+            node->lint_total = 0;
+            MemoryZero(node->lint_counts, sizeof node->lint_counts);
+        } else {
+            u32 sum = 0;
+            for (int r = 0; r < PROJECT_LINT_RULE_COUNT; ++r) {
+                sum += node->lint_counts[r];
+                view->lint_rule_totals[r] = sat_add_u32(view->lint_rule_totals[r], node->lint_counts[r]);
+            }
+            node->lint_total = sum > 65535u ? 65535u : (u16)sum;
+            if (sum > 0) {
+                view->lint_files_with_issues++;
+                view->lint_total_violations = sat_add_u32(view->lint_total_violations, sum);
+                if (sum > view->lint_max_file) view->lint_max_file = sum;
+            }
         }
     }
     for (int index = view->tree_count - 1; index > 0; --index) {
         int parent_index = view->tree[index].parent;
         if (parent_index >= 0 && parent_index < view->tree_count) {
-            view->tree[parent_index].bytes = sat_add_u32(view->tree[parent_index].bytes, view->tree[index].bytes);
-            view->tree[parent_index].lines = sat_add_u32(view->tree[parent_index].lines, view->tree[index].lines);
-            view->tree[parent_index].code_lines = sat_add_u32(view->tree[parent_index].code_lines, view->tree[index].code_lines);
-            view->tree[parent_index].statements = sat_add_u32(view->tree[parent_index].statements, view->tree[index].statements);
-            view->tree[parent_index].fan_in = sat_add_u16(view->tree[parent_index].fan_in, view->tree[index].fan_in);
-            view->tree[parent_index].fan_out = sat_add_u16(view->tree[parent_index].fan_out, view->tree[index].fan_out);
+            ProjectTreeNode *p = &view->tree[parent_index];
+            const ProjectTreeNode *c = &view->tree[index];
+            p->bytes = sat_add_u32(p->bytes, c->bytes);
+            p->lines = sat_add_u32(p->lines, c->lines);
+            p->code_lines = sat_add_u32(p->code_lines, c->code_lines);
+            p->statements = sat_add_u32(p->statements, c->statements);
+            p->fan_in = sat_add_u16(p->fan_in, c->fan_in);
+            p->fan_out = sat_add_u16(p->fan_out, c->fan_out);
+            if (c->lint_checked) p->lint_checked = 1;
+            p->lint_total = sat_add_u16(p->lint_total, c->lint_total);
+            for (int r = 0; r < PROJECT_LINT_RULE_COUNT; ++r) {
+                p->lint_counts[r] = sat_add_u8(p->lint_counts[r], c->lint_counts[r]);
+            }
         }
     }
 }
@@ -1106,7 +1191,8 @@ static int apply_completed_metrics(ProjectView *view)
         const MetricWorkItem *item = &batch->items[index];
         metric_cache_store(item->dev, item->ino, item->mtime_sec, item->mtime_nsec, item->size,
                            item->is_binary, item->lines, item->code_lines, item->statements,
-                           item->import_count, item->import_hashes);
+                           item->import_count, item->import_hashes,
+                           item->lint_checked, item->lint_counts);
     }
 
     int applied_to_view = 0;
@@ -1120,6 +1206,10 @@ static int apply_completed_metrics(ProjectView *view)
                 node->lines = item->lines;
                 node->code_lines = item->code_lines;
                 node->statements = item->statements;
+                node->lint_checked = item->lint_checked;
+                for (int r = 0; r < PROJECT_LINT_RULE_COUNT; ++r) {
+                    node->lint_counts[r] = sat_u8_from_u16(item->lint_counts[r]);
+                }
             }
         }
         compute_tree_coupling(view);
@@ -1279,7 +1369,8 @@ static void scan_tree(int allow_async_dispatch)
                                          file_stat->mtime_sec,
                                          file_stat->mtime_nsec, file_size,
                                          &node->is_binary, &node->lines,
-                                         &node->code_lines, &node->statements)) {
+                                         &node->code_lines, &node->statements,
+                                         &node->lint_checked, node->lint_counts)) {
                     if (!pending_batch) pending_batch = metric_batch_create(next.root, scan_generation);
                     if (pending_batch) {
                         metric_batch_add(pending_batch, node_index,
@@ -1297,19 +1388,26 @@ static void scan_tree(int allow_async_dispatch)
             for (int index = 0; index < pending_batch->count; ++index) {
                 MetricWorkItem *item = &pending_batch->items[index];
                 const char *full_path = pending_batch->path_pool + item->path_offset;
+                const char *rel_path = relative_path_from_root(pending_batch->root, full_path);
                 const char *file_name = pending_batch->path_pool + item->name_offset;
-                measure_file_path(full_path, file_name, item->size,
+                measure_file_path(full_path, rel_path, file_name, item->size,
                                   &item->is_binary, &item->lines,
                                   &item->code_lines, &item->statements,
-                                  &item->import_count, item->import_hashes);
+                                  &item->import_count, item->import_hashes,
+                                  &item->lint_checked, item->lint_counts);
                 metric_cache_store(item->dev, item->ino, item->mtime_sec, item->mtime_nsec, item->size,
                                    item->is_binary, item->lines, item->code_lines, item->statements,
-                                   item->import_count, item->import_hashes);
+                                   item->import_count, item->import_hashes,
+                                   item->lint_checked, item->lint_counts);
                 ProjectTreeNode *node = &next.tree[item->node_index];
                 node->is_binary = item->is_binary;
                 node->lines = item->lines;
                 node->code_lines = item->code_lines;
                 node->statements = item->statements;
+                node->lint_checked = item->lint_checked;
+                for (int r = 0; r < PROJECT_LINT_RULE_COUNT; ++r) {
+                    node->lint_counts[r] = sat_u8_from_u16(item->lint_counts[r]);
+                }
             }
             measured_inline = 1;
             metric_batch_free(pending_batch);
@@ -1524,6 +1622,10 @@ static void publish(void)
                            next.history_count != current.history_count ||
                            next.history_series_count != current.history_series_count ||
                            (next.history_count > 0 && !MemoryMatch(next.history_points, current.history_points, (usize)next.history_count * sizeof(ProjectHistoryPoint))));
+    int lint_changed = (current.lint_revision == 0 ||
+                        next.lint_detail_len != current.lint_detail_len ||
+                        cstr_cmp(next.lint_target, current.lint_target) != 0 ||
+                        (next.lint_detail_len > 0 && !MemoryMatch(next.lint_detail, current.lint_detail, next.lint_detail_len)));
     next.revision = current.revision + 1;
     next.tree_revision = tree_changed ? (current.tree_revision + 1) : current.tree_revision;
     next.source_revision = source_changed ? (current.source_revision + 1) : current.source_revision;
@@ -1532,6 +1634,7 @@ static void publish(void)
     next.diff_revision = diff_changed ? (current.diff_revision + 1) : current.diff_revision;
     next.decision_revision = decision_changed ? (current.decision_revision + 1) : current.decision_revision;
     next.history_revision = history_changed ? (current.history_revision + 1) : current.history_revision;
+    next.lint_revision = lint_changed ? (current.lint_revision + 1) : current.lint_revision;
     current = next;
     fastc_prof_end();
 }
@@ -1826,7 +1929,7 @@ static int parse_preferences_command(const char *arguments, ProjectPreferences *
     }
     parsed.loaded = 1;
     parsed.metric = values[0] < 0 ? 0 : (values[0] > 3 ? 3 : values[0]);
-    parsed.color_mode = values[1] < 0 ? 0 : (values[1] > 5 ? 5 : values[1]);
+    parsed.color_mode = values[1] < 0 ? 0 : (values[1] > 6 ? 6 : values[1]);
     parsed.hide_wrappers = values[2] != 0;
     parsed.hide_binaries = values[3] != 0;
 
@@ -2025,6 +2128,24 @@ int project_request(const char *command)
             next.diff_scanning = 1;
         }
         persist();
+    } else if (cstr_starts_with(command, "lint ")) {
+        const char *raw_target = command + 5;
+        char path[2048], normalized[1024] = "";
+        if (!*raw_target || !resolve(raw_target, path, normalized))
+            return fail("Cannot lint path outside project");
+        cstr_fmt(next.lint_target, sizeof next.lint_target, "%s", normalized);
+        next.lint_detail[0] = '\0';
+        next.lint_detail_len = 0;
+        usize file_len = 0;
+        u8 *buf = os_file_read_alloc(path, 1024 * 1024, &file_len);
+        if (buf) {
+            u16 counts[PROJECT_LINT_RULE_COUNT];
+            u8 checked = 0;
+            StrBuf dsb = sb_from_buf(next.lint_detail, sizeof next.lint_detail);
+            style_lint_scan_buffer(normalized, buf, file_len, counts, &checked, &dsb, 10);
+            next.lint_detail_len = (unsigned)dsb.len;
+            os_mem_free(buf);
+        }
     } else if (cstr_eq(command, "diff") || cstr_starts_with(command, "diff ")) {
         const char *raw_target = command[4] ? command + 5 : "";
         char path[2048], normalized[1024] = "";

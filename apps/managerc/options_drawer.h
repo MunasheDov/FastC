@@ -30,6 +30,7 @@ static const char *const OPT_COLOR_KEYS[COLOR_MODE_COUNT] = {
     "recency",
     "git_diff",
     "coupling",
+    "linter",
 };
 
 typedef struct {

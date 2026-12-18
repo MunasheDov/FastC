@@ -97,8 +97,8 @@ struct UIStorage {
     u64 tooltip_hover, tooltip_target;
     f32 tooltip_hover_sec, tooltip_warm_sec;
     int tooltip_visible;
-    char explicit_tooltip[512];
-    char active_tooltip[512];
+    char explicit_tooltip[2048];
+    char active_tooltip[2048];
     u64 dropdown_open;
     i32 dropdown_kbd;
     int dropdown_scroll;

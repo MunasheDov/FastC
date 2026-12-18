@@ -23,7 +23,8 @@ enum {
     COLOR_RECENCY = 3,
     COLOR_GIT_DIFF = 4,
     COLOR_COUPLING = 5,
-    COLOR_MODE_COUNT = 6,
+    COLOR_LINT_HEAT = 6,
+    COLOR_MODE_COUNT = 7,
 };
 
 static const char *const COLOR_LABELS[COLOR_MODE_COUNT] = {
@@ -33,6 +34,7 @@ static const char *const COLOR_LABELS[COLOR_MODE_COUNT] = {
     "Recency",
     "Git diff",
     "Coupling",
+    "Linter",
 };
 
 enum {

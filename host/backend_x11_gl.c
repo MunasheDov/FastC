@@ -885,11 +885,11 @@ static void render_overlays(const FrameOutput *out, Vec2 mp, int win_w, int win_
         /* Use 15.0f with font_tag=2 (0.80x -> 12px), matching render_clang_badge so
          * g_fonts[2] never rebakes between tooltip and badge draws. */
         float sz = 15.0f;
-        const char *lines[6];
-        int lens[6];
+        const char *lines[16];
+        int lens[16];
         int line_count = 0;
         const char *cursor = out->tooltip_text;
-        while (*cursor && line_count < 6) {
+        while (*cursor && line_count < 16) {
             const char *nl = strchr(cursor, '\n');
             int len = nl ? (int)(nl - cursor) : (int)strlen(cursor);
             lines[line_count] = cursor;
@@ -938,6 +938,13 @@ static void render_overlays(const FrameOutput *out, Vec2 mp, int win_w, int win_
             line_buf[copy_len] = '\0';
             mu_Color text_col = index == 0 ? (mu_Color){234, 240, 248, 255}
                                            : (mu_Color){166, 178, 196, 255};
+            if (index > 0 && copy_len >= 4 && line_buf[0] == ' ' && line_buf[1] == ' ' &&
+                line_buf[2] == 'L' && line_buf[3] >= '0' && line_buf[3] <= '9') {
+                text_col = (mu_Color){242, 186, 118, 255};
+            } else if (index > 0 && copy_len >= 7 && memcmp(line_buf, "Linter:", 7) == 0) {
+                text_col = strstr(line_buf, "clean") ? (mu_Color){132, 204, 178, 255}
+                                                     : (mu_Color){246, 152, 108, 255};
+            }
             gl_draw_text(2, x + pad_x, y + pad_y + (float)index * line_h, sz, line_buf, text_col);
         }
     }

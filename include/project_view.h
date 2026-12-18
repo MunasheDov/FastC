@@ -15,6 +15,17 @@
 #define PROJECT_DECISION_RAW_DIFF_MAX 131072
 #define PROJECT_DECISION_RAW_LOG_MAX 16384
 #define PROJECT_DECISION_RAW_NOTES_MAX 8192
+#define PROJECT_LINT_DETAIL_MAX 4096
+
+enum {
+    PROJECT_LINT_LEGACY_TYPES = 0,
+    PROJECT_LINT_RAW_LONG = 1,
+    PROJECT_LINT_CRAMPED_COMMA = 2,
+    PROJECT_LINT_MULTI_STMT = 3,
+    PROJECT_LINT_LIBC_CALLS = 4,
+    PROJECT_LINT_POSIX_INCLUDES = 5,
+    PROJECT_LINT_RULE_COUNT = 6,
+};
 
 enum {
     PROJECT_GIT_NONE = 0,
@@ -122,7 +133,7 @@ typedef struct {
     unsigned code_lines;
     unsigned statements;
     unsigned char git_status;
-    unsigned char reserved_pad;
+    unsigned char lint_checked;
     unsigned short git_commits;
     unsigned short git_author_index;
     unsigned short git_dirty_files;
@@ -131,6 +142,8 @@ typedef struct {
     unsigned short git_lines_deleted;
     unsigned short fan_in;
     unsigned short fan_out;
+    unsigned short lint_total;
+    unsigned char lint_counts[PROJECT_LINT_RULE_COUNT];
 } ProjectTreeNode;
 
 #define PROJECT_HISTORY_MAX 256
@@ -157,7 +170,7 @@ typedef struct {
 } ProjectHistorySeries;
 
 #define PROJECT_META_PAGE_BYTES (208u * 4096u)
-#define PROJECT_TREE_PAGE_BYTES (360u * 4096u)
+#define PROJECT_TREE_PAGE_BYTES (392u * 4096u)
 #define PROJECT_VIEW_MAP_BYTES  (PROJECT_META_PAGE_BYTES + PROJECT_TREE_PAGE_BYTES)
 
 #define PROJECT_VIEW_META_FIELDS \
@@ -170,6 +183,7 @@ typedef struct {
     u64 diff_revision; \
     u64 decision_revision; \
     u64 history_revision; \
+    u64 lint_revision; \
     char root[1024], directory[1024], selected[1024], status[256]; \
     int recent_count, entry_count; \
     char recent[8][1024]; \
@@ -202,6 +216,13 @@ typedef struct {
     char git_authors[PROJECT_GIT_AUTHORS_MAX][48]; \
     unsigned max_fan_in; \
     unsigned max_fan_out; \
+    unsigned lint_max_file; \
+    unsigned lint_total_violations; \
+    unsigned lint_files_with_issues; \
+    unsigned lint_rule_totals[PROJECT_LINT_RULE_COUNT]; \
+    char lint_target[1024]; \
+    unsigned lint_detail_len; \
+    char lint_detail[PROJECT_LINT_DETAIL_MAX + 1]; \
     int diff_scanning; \
     int diff_truncated; \
     char diff_target[1024]; \

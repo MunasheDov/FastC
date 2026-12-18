@@ -212,7 +212,7 @@ int project_store_save_preferences(const char *root, const ProjectPreferences *p
     sb_cstr(&sb, "\nmetric=");
     sb_s64(&sb, clamp_int(preferences->metric, 0, 3));
     sb_cstr(&sb, "\ncolor_mode=");
-    sb_s64(&sb, clamp_int(preferences->color_mode, 0, 5));
+    sb_s64(&sb, clamp_int(preferences->color_mode, 0, 6));
     sb_cstr(&sb, "\nhide_wrappers=");
     sb_s64(&sb, preferences->hide_wrappers ? 1 : 0);
     sb_cstr(&sb, "\nhide_binaries=");
@@ -266,7 +266,7 @@ int project_store_load_preferences(const char *root, ProjectPreferences *prefere
         } else if (s8_eq(kv.head, s8_lit("metric")) && s8_parse_i64(kv.tail, &num)) {
             parsed.metric = clamp_int((int)num, 0, 3);
         } else if (s8_eq(kv.head, s8_lit("color_mode")) && s8_parse_i64(kv.tail, &num)) {
-            parsed.color_mode = clamp_int((int)num, 0, 5);
+            parsed.color_mode = clamp_int((int)num, 0, 6);
         } else if (s8_eq(kv.head, s8_lit("hide_wrappers")) && s8_parse_i64(kv.tail, &num)) {
             parsed.hide_wrappers = num != 0;
         } else if (s8_eq(kv.head, s8_lit("hide_binaries")) && s8_parse_i64(kv.tail, &num)) {
@@ -285,7 +285,7 @@ int project_store_load_preferences(const char *root, ProjectPreferences *prefere
 
 enum {
     METRICS_DISK_MAGIC = 0x4d434d32u,
-    METRICS_DISK_VERSION = 1u,
+    METRICS_DISK_VERSION = 3u,
     METRICS_DISK_MAX_BYTES = 16 * 1024 * 1024,
 };
 
@@ -307,7 +307,9 @@ typedef struct {
     u32 statements;
     u8 is_binary;
     u8 import_count;
-    u16 reserved;
+    u8 lint_checked;
+    u8 reserved;
+    u16 lint_counts[PROJECT_LINT_RULE_COUNT];
 } MetricsDiskFixed;
 
 int project_store_save_metrics(const char *root, const ProjectMetricRecord *records, int record_count) {
@@ -355,8 +357,10 @@ int project_store_save_metrics(const char *root, const ProjectMetricRecord *reco
             .statements = record->statements,
             .is_binary = record->is_binary,
             .import_count = imports,
+            .lint_checked = record->lint_checked,
             .reserved = 0,
         };
+        MemoryCopy(fixed.lint_counts, record->lint_counts, sizeof(fixed.lint_counts));
         MemoryCopy(buffer + offset, &fixed, sizeof fixed);
         offset += sizeof fixed;
         if (imports > 0) {
@@ -423,9 +427,11 @@ int project_store_load_metrics(const char *root, ProjectMetricRecord *records, i
         out->size = fixed.size;
         out->is_binary = fixed.is_binary;
         out->import_count = imports;
+        out->lint_checked = fixed.lint_checked;
         out->lines = fixed.lines;
         out->code_lines = fixed.code_lines;
         out->statements = fixed.statements;
+        MemoryCopy(out->lint_counts, fixed.lint_counts, sizeof(out->lint_counts));
         if (imports > 0) {
             MemoryCopy(out->import_hashes, buffer + offset, hash_bytes);
             offset += hash_bytes;
