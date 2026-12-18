@@ -324,6 +324,34 @@ b32 os_exec_capture_merged(const char *cwd, const char *const *argv,
                            u32 timeout_ms, usize max_bytes,
                            u8 **out_buf, usize *out_len, i32 *out_exit_code);
 
+/* Run a non-interactive git command; returns 0 on exit_code == 0 (caller frees *out_buf),
+ * otherwise frees partial output, clears outputs, and returns non-zero. */
+static inline i32 os_exec_git(const char *cwd, const char *const *argv,
+                              char **out_buf, usize *out_len,
+                              usize max_bytes, i32 timeout_ms) {
+    static const char *const git_env[] = {
+        "GIT_TERMINAL_PROMPT=0",
+        "GIT_OPTIONAL_LOCKS=0",
+        "GIT_ASKPASS=/bin/false",
+        NULL
+    };
+    u8 *buf = NULL;
+    usize len = 0;
+    i32 exit_code = -1;
+    if (!os_exec_capture(cwd, argv, git_env,
+                         (u32)(timeout_ms > 0 ? timeout_ms : 1000),
+                         max_bytes, &buf, &len, &exit_code) || exit_code != 0) {
+        os_mem_free(buf);
+        if (out_buf) *out_buf = NULL;
+        if (out_len) *out_len = 0;
+        return exit_code > 0 ? exit_code : -1;
+    }
+    if (out_buf) *out_buf = (char *)buf;
+    else os_mem_free(buf);
+    if (out_len) *out_len = len;
+    return 0;
+}
+
 /* Streaming-stdin subprocess (e.g. ffmpeg video pipe). */
 OsSubprocess *os_proc_spawn_stdin(const char *const *argv);
 b32           os_proc_write(OsSubprocess *proc, const void *data, usize len);

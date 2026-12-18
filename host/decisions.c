@@ -179,45 +179,16 @@ void decision_apply_triage_store(ProjectDecision *decisions, int count,
     if (out_explain) *out_explain = explain;
 }
 
-static int run_git_command(const char *root, char *const argv[],
-                           char **out_buffer, usize *out_length,
-                           usize max_bytes, int timeout_ms) {
-    static const char *const git_env[] = {
-        "GIT_TERMINAL_PROMPT=0",
-        "GIT_OPTIONAL_LOCKS=0",
-        NULL
-    };
-    u8 *buf = NULL;
-    usize len = 0;
-    i32 exit_code = -1;
-    if (!os_exec_capture(root, (const char *const *)argv, git_env,
-                         (u32)(timeout_ms > 0 ? timeout_ms : 1000),
-                         max_bytes, &buf, &len, &exit_code)) {
-        *out_buffer = NULL;
-        *out_length = 0;
-        return -1;
-    }
-    if (exit_code != 0) {
-        os_mem_free(buf);
-        *out_buffer = NULL;
-        *out_length = 0;
-        return -1;
-    }
-    *out_buffer = (char *)buf;
-    *out_length = len;
-    return 0;
-}
-
 static int git_verify_revision(const char *root, const char *revision, char out_short[48]) {
     if (out_short) out_short[0] = '\0';
     if (!root || !*root || !revision || !*revision) return 0;
-    char *argv[] = {
+    const char *argv[] = {
         "git", "--no-optional-locks", "rev-parse", "--verify", "--short=12",
-        (char *)revision, NULL
+        revision, NULL
     };
     char *output = NULL;
     usize length = 0;
-    if (run_git_command(root, argv, &output, &length, 256, 1500) != 0) return 0;
+    if (os_exec_git(root, argv, &output, &length, 256, 1500) != 0) return 0;
     if (out_short) dscan_trim_copy(output, length, out_short, 48);
     os_mem_free(output);
     return !out_short || out_short[0] != '\0';
@@ -282,18 +253,18 @@ static void run_decision_scan(const char *root, int scope, const char *checkpoin
             } else {
                 use_show_head = 1;
             }
-            char *log_argv[] = {
+            const char *log_argv[] = {
                 "git", "--no-optional-locks", "log", "-n", "1", "--format=%B", NULL
             };
-            run_git_command(root, log_argv, &log_buffer, &log_length,
-                            DECISION_LOG_MAX_BYTES, 2000);
+            os_exec_git(root, log_argv, &log_buffer, &log_length,
+                        DECISION_LOG_MAX_BYTES, 2000);
         } else if (effective_scope == PROJECT_DECISION_SCOPE_LAST_5) {
-            char *rev_argv[] = {
+            const char *rev_argv[] = {
                 "git", "--no-optional-locks", "rev-list", "--first-parent", "--max-count=6", "HEAD", NULL
             };
             char *rev_output = NULL;
             usize rev_length = 0;
-            if (run_git_command(root, rev_argv, &rev_output, &rev_length, 1024, 1500) == 0 &&
+            if (os_exec_git(root, rev_argv, &rev_output, &rev_length, 1024, 1500) == 0 &&
                 rev_length > 0) {
                 int line_count = 0;
                 char last_sha[64] = "";
@@ -315,35 +286,35 @@ static void run_decision_scan(const char *root, int scope, const char *checkpoin
             } else {
                 use_show_head = 1;
             }
-            char *log_argv[] = {
+            const char *log_argv[] = {
                 "git", "--no-optional-locks", "log", "-n", "5", "--format=%B", NULL
             };
-            run_git_command(root, log_argv, &log_buffer, &log_length,
-                            DECISION_LOG_MAX_BYTES, 2000);
+            os_exec_git(root, log_argv, &log_buffer, &log_length,
+                        DECISION_LOG_MAX_BYTES, 2000);
         } else if (effective_scope == PROJECT_DECISION_SCOPE_CHECKPOINT && base_revision[0]) {
             char range[112];
             cstr_fmt(range, sizeof range, "%s..HEAD", base_revision);
-            char *log_argv[] = {
+            const char *log_argv[] = {
                 "git", "--no-optional-locks", "log", "-n", "32", "--format=%B", range, NULL
             };
-            run_git_command(root, log_argv, &log_buffer, &log_length,
-                            DECISION_LOG_MAX_BYTES, 2000);
+            os_exec_git(root, log_argv, &log_buffer, &log_length,
+                        DECISION_LOG_MAX_BYTES, 2000);
         }
 
         if (use_show_head) {
-            char *show_argv[] = {
+            const char *show_argv[] = {
                 "git", "--no-optional-locks", "show", "--no-ext-diff", "--no-color",
                 "--format=", "-U1", "HEAD", NULL
             };
-            run_git_command(root, show_argv, &diff_buffer, &diff_length,
-                            DECISION_DIFF_MAX_BYTES, DECISION_CMD_TIMEOUT_MS);
+            os_exec_git(root, show_argv, &diff_buffer, &diff_length,
+                        DECISION_DIFF_MAX_BYTES, DECISION_CMD_TIMEOUT_MS);
         } else if (base_revision[0]) {
-            char *diff_argv[] = {
+            const char *diff_argv[] = {
                 "git", "--no-optional-locks", "diff", "--no-ext-diff", "--no-color",
                 "-U1", base_revision, NULL
             };
-            run_git_command(root, diff_argv, &diff_buffer, &diff_length,
-                            DECISION_DIFF_MAX_BYTES, DECISION_CMD_TIMEOUT_MS);
+            os_exec_git(root, diff_argv, &diff_buffer, &diff_length,
+                        DECISION_DIFF_MAX_BYTES, DECISION_CMD_TIMEOUT_MS);
         }
     }
 

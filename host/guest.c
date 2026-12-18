@@ -598,14 +598,6 @@ static void guest_fatal_crash_handler(const OsCrashSignal *info) {
     os_exit_immediate(GUEST_EXIT_CRASH);
 }
 
-void crash_report_write_signal(int sig) {
-    OsCrashSignal info;
-    MemoryZero(&info, sizeof(info));
-    info.kind = 2;
-    info.sig = sig;
-    guest_fatal_crash_handler(&info);
-}
-
 void guest_install_crash_handlers(void) {
     os_install_crash_signals(guest_fatal_crash_handler);
 }

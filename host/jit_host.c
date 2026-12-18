@@ -897,27 +897,8 @@ void input_commit_frame(const FrameInput *in) {
     g_rt.has_prev_input = 1;
 }
 
-FrameInput *input_step_scratch_in(void) { return &g_rt.step_in_scratch; }
-FrameOutput *input_step_scratch_out(void) { return &g_rt.step_out_scratch; }
-
 char *input_schema_for_marshal(void) {
     return input_schema_render();
-}
-
-int input_migrate_frame_marshal(const char *old_schema, const void *old_in,
-                                FrameInput *out_in, double *out_ms) {
-    if (!out_in) return 0;
-    MemoryZero(out_in, sizeof(*out_in));
-    if (!old_schema || !old_in) return 0;
-    char *new_schema = input_schema_render();
-    if (!new_schema) return 0;
-    /* Marshal mem->mem leaves brand-new fields uninitialized, so the zeroed
-       destination above is also the migration default-fill. */
-    int ok = jit_migrate_state_marshal(old_schema, old_in, new_schema, out_in,
-                                       (u64)sizeof(FrameInput), out_ms);
-    os_mem_free(new_schema);
-    if (ok) out_in->struct_size = (u32)sizeof(FrameInput);
-    return ok;
 }
 
 /* ---- Background Clang Static Checker ---- */

@@ -194,27 +194,6 @@ static unsigned short snapshot_intern_author(GitSnapshot *snapshot, const char *
     return (unsigned short)(slot + 1);
 }
 
-static int run_git_command(const char *const arguments[],
-                           char **out_buffer, usize *out_length,
-                           usize max_bytes, int timeout_milliseconds) {
-    static const char *const git_env[] = {
-        "GIT_TERMINAL_PROMPT=0",
-        "GIT_ASKPASS=/bin/false",
-        NULL
-    };
-    u8 *buf = NULL;
-    i32 exit_code = -1;
-    if (!os_exec_capture(NULL, arguments, git_env,
-                         (u32)(timeout_milliseconds > 0 ? timeout_milliseconds : 1000),
-                         max_bytes, &buf, out_length, &exit_code)) {
-        *out_buffer = NULL;
-        *out_length = 0;
-        return -1;
-    }
-    *out_buffer = (char *)buf;
-    return (int)exit_code;
-}
-
 static unsigned char status_priority(unsigned char status) {
     switch (status) {
         case PROJECT_GIT_CONFLICT:  return 4;
@@ -395,8 +374,8 @@ static void scan_git_repository(const char *root, GitSnapshot *snapshot) {
         "git", "--no-optional-locks", "-C", root,
         "rev-parse", "--show-toplevel", "--show-prefix", NULL
     };
-    int exit_code = run_git_command(rev_args, &output, &output_length, 8192, GIT_COMMAND_TIMEOUT_MS);
-    if (exit_code != 0 || !output || output_length == 0) {
+    if (os_exec_git(NULL, rev_args, &output, &output_length, 8192, GIT_COMMAND_TIMEOUT_MS) != 0 ||
+        !output || output_length == 0) {
         os_mem_free(output);
         fastc_prof_end();
         return;
@@ -426,7 +405,7 @@ static void scan_git_repository(const char *root, GitSnapshot *snapshot) {
         "git", "--no-optional-locks", "-C", root,
         "symbolic-ref", "--short", "HEAD", NULL
     };
-    if (run_git_command(branch_args, &output, &output_length, 512, GIT_COMMAND_TIMEOUT_MS) == 0 &&
+    if (os_exec_git(NULL, branch_args, &output, &output_length, 512, GIT_COMMAND_TIMEOUT_MS) == 0 &&
         output && output_length > 0) {
         while (output_length > 0 && (output[output_length - 1] == '\n' || output[output_length - 1] == '\r'))
             output[--output_length] = '\0';
@@ -440,7 +419,7 @@ static void scan_git_repository(const char *root, GitSnapshot *snapshot) {
             "git", "--no-optional-locks", "-C", root,
             "rev-parse", "--short", "HEAD", NULL
         };
-        if (run_git_command(head_args, &output, &output_length, 512, GIT_COMMAND_TIMEOUT_MS) == 0 &&
+        if (os_exec_git(NULL, head_args, &output, &output_length, 512, GIT_COMMAND_TIMEOUT_MS) == 0 &&
             output && output_length > 0) {
             while (output_length > 0 && (output[output_length - 1] == '\n' || output[output_length - 1] == '\r'))
                 output[--output_length] = '\0';
@@ -459,8 +438,8 @@ static void scan_git_repository(const char *root, GitSnapshot *snapshot) {
         "git", "--no-optional-locks", "-C", root,
         "status", "--porcelain=v1", "-z", "-uall", "--", ".", NULL
     };
-    if (run_git_command(status_args, &output, &output_length,
-                        GIT_COMMAND_MAX_BYTES, GIT_COMMAND_TIMEOUT_MS) == 0 && output) {
+    if (os_exec_git(NULL, status_args, &output, &output_length,
+                    GIT_COMMAND_MAX_BYTES, GIT_COMMAND_TIMEOUT_MS) == 0 && output) {
         parse_status_output(snapshot, output, output_length, prefix, prefix_length);
     }
     os_mem_free(output);
@@ -473,19 +452,16 @@ static void scan_git_repository(const char *root, GitSnapshot *snapshot) {
             "git", "--no-optional-locks", "-C", root,
             "diff", "--numstat", "-z", "HEAD", "--", ".", NULL
         };
-        int ns_rc = run_git_command(numstat_args, &output, &output_length,
-                                    GIT_COMMAND_MAX_BYTES, GIT_COMMAND_TIMEOUT_MS);
-        if (ns_rc == 0 && output) {
+        if (os_exec_git(NULL, numstat_args, &output, &output_length,
+                        GIT_COMMAND_MAX_BYTES, GIT_COMMAND_TIMEOUT_MS) == 0 && output) {
             parse_numstat_output(snapshot, output, output_length, prefix, prefix_length);
         } else {
-            os_mem_free(output);
-            output = NULL;
             const char *cached_args[] = {
                 "git", "--no-optional-locks", "-C", root,
                 "diff", "--numstat", "--cached", "-z", "--", ".", NULL
             };
-            if (run_git_command(cached_args, &output, &output_length,
-                                GIT_COMMAND_MAX_BYTES, GIT_COMMAND_TIMEOUT_MS) == 0 && output) {
+            if (os_exec_git(NULL, cached_args, &output, &output_length,
+                            GIT_COMMAND_MAX_BYTES, GIT_COMMAND_TIMEOUT_MS) == 0 && output) {
                 parse_numstat_output(snapshot, output, output_length, prefix, prefix_length);
             }
         }
@@ -502,8 +478,8 @@ static void scan_git_repository(const char *root, GitSnapshot *snapshot) {
         "log", "-n", limit_text, "--no-renames",
         "--format=\x1e%ct\t%aN", "--name-only", "-z", "--", ".", NULL
     };
-    if (run_git_command(log_args, &output, &output_length,
-                        GIT_COMMAND_MAX_BYTES, GIT_COMMAND_TIMEOUT_MS) == 0 && output) {
+    if (os_exec_git(NULL, log_args, &output, &output_length,
+                    GIT_COMMAND_MAX_BYTES, GIT_COMMAND_TIMEOUT_MS) == 0 && output) {
         parse_log_output(snapshot, output, output_length, prefix, prefix_length);
     }
     os_mem_free(output);
@@ -820,19 +796,14 @@ static void fetch_git_diff(const char *root, const char *relative_path, GitDiffS
         "git", "--no-optional-locks", "-C", root,
         "diff", "HEAD", "--no-color", "--unified=3", "--", path_arg, NULL
     };
-    int exit_code = run_git_command(head_diff_args, &buffer, &length,
-                                    PROJECT_DIFF_MAX + 1, GIT_COMMAND_TIMEOUT_MS);
-    if (exit_code != 0) {
-        os_mem_free(buffer);
-        buffer = NULL;
-        length = 0;
+    if (os_exec_git(NULL, head_diff_args, &buffer, &length,
+                    PROJECT_DIFF_MAX + 1, GIT_COMMAND_TIMEOUT_MS) != 0) {
         const char *work_diff_args[] = {
             "git", "--no-optional-locks", "-C", root,
             "diff", "--no-color", "--unified=3", "--", path_arg, NULL
         };
-        exit_code = run_git_command(work_diff_args, &buffer, &length,
-                                    PROJECT_DIFF_MAX + 1, GIT_COMMAND_TIMEOUT_MS);
-        if ((exit_code != 0 || length == 0)) {
+        if (os_exec_git(NULL, work_diff_args, &buffer, &length,
+                        PROJECT_DIFF_MAX + 1, GIT_COMMAND_TIMEOUT_MS) != 0 || length == 0) {
             os_mem_free(buffer);
             buffer = NULL;
             length = 0;
@@ -840,8 +811,8 @@ static void fetch_git_diff(const char *root, const char *relative_path, GitDiffS
                 "git", "--no-optional-locks", "-C", root,
                 "diff", "--cached", "--no-color", "--unified=3", "--", path_arg, NULL
             };
-            exit_code = run_git_command(cached_diff_args, &buffer, &length,
-                                        PROJECT_DIFF_MAX + 1, GIT_COMMAND_TIMEOUT_MS);
+            (void)os_exec_git(NULL, cached_diff_args, &buffer, &length,
+                              PROJECT_DIFF_MAX + 1, GIT_COMMAND_TIMEOUT_MS);
         }
     }
 
@@ -861,15 +832,11 @@ static void fetch_git_diff(const char *root, const char *relative_path, GitDiffS
     os_mem_free(buffer);
 
     if (relative_path && *relative_path) {
-        char *ls_buffer = NULL;
-        usize ls_length = 0;
         const char *ls_args[] = {
             "git", "--no-optional-locks", "-C", root,
             "ls-files", "--error-unmatch", "--", relative_path, NULL
         };
-        int tracked = run_git_command(ls_args, &ls_buffer, &ls_length, 512, GIT_COMMAND_TIMEOUT_MS);
-        os_mem_free(ls_buffer);
-        if (tracked != 0) {
+        if (os_exec_git(NULL, ls_args, NULL, NULL, 512, GIT_COMMAND_TIMEOUT_MS) != 0) {
             synthesize_untracked_diff(root, relative_path, output);
         }
     }
@@ -1072,8 +1039,7 @@ static void fetch_git_history(const char *root, GitHistorySnapshot *snap) {
         "rev-parse", "--show-prefix", NULL
     };
     char prefix[512] = "";
-    if (run_git_command(prefix_args, &output, &output_length, 4096, 1000) != 0) {
-        os_mem_free(output);
+    if (os_exec_git(NULL, prefix_args, &output, &output_length, 4096, 1000) != 0) {
         fastc_prof_end();
         return;
     }
@@ -1092,9 +1058,8 @@ static void fetch_git_history(const char *root, GitHistorySnapshot *snap) {
         "--numstat", "-z", "--no-renames",
         "--format=\x1e%h\t%ct\t%s\x1f", "--", ".", NULL
     };
-    if (run_git_command(log_args, &output, &output_length,
-                        GIT_HISTORY_MAX_BYTES, GIT_HISTORY_TIMEOUT_MS) != 0 || !output) {
-        os_mem_free(output);
+    if (os_exec_git(NULL, log_args, &output, &output_length,
+                    GIT_HISTORY_MAX_BYTES, GIT_HISTORY_TIMEOUT_MS) != 0 || !output) {
         fastc_prof_end();
         return;
     }

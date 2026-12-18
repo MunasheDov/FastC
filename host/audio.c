@@ -225,7 +225,6 @@ static void audio_backend_write(const f32 *s, i32 f) {
 static void audio_backend_close(void) {}
 #else
 #define AUDIO_BACKEND_NULL 1
-static int null_open(void) { return 1; }
 static void audio_backend_write(const f32 *s, i32 frames) {
     (void)s;
     g_audio.frames_dropped += (u64)(frames > 0 ? frames : 0);
@@ -273,13 +272,7 @@ int audio_init(void) {
 }
 
 void audio_shutdown(void) {
-#if defined(AUDIO_BACKEND_LINUX)
     audio_backend_close();
-#elif defined(AUDIO_BACKEND_WASAPI)
-    audio_backend_close();
-#elif defined(AUDIO_BACKEND_WASM)
-    audio_backend_close();
-#endif
     free(g_audio.ring);
     g_audio.ring = NULL;
     free(g_audio.queue);

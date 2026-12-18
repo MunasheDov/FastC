@@ -289,13 +289,9 @@ int   jit_reload_app(int force, int *out_cached, int *out_crashed, int *out_repr
                      int *out_migrated, double *out_compile_ms, double *out_migrate_ms);
 FrameOutput jit_safe_step(FrameInput in, InputPrev prev, int *out_crashed);
 void        input_prefill_frame(FrameInput *in, float dt);
-FrameInput *input_step_scratch_in(void);
-FrameOutput *input_step_scratch_out(void);
 void        input_commit_frame(const FrameInput *in);
 void        input_append_text(FrameInput *in, const char *txt, int tlen);
 char       *input_schema_for_marshal(void);
-int         input_migrate_frame_marshal(const char *old_schema, const void *old_in,
-                                        FrameInput *out_in, double *out_ms);
 void  jit_eval_c_snippet(const char *snippet, OutBuf *reply, FrameInput *in, InputPrev prev);
 void  jit_shutdown_all(void);
 const char *jit_last_error(void);
@@ -383,7 +379,6 @@ int   host_supervisor_kill_guest(int grace_ms);
 void  host_supervisor_shutdown(void);
 void  host_supervisor_note_frame(const FrameInput *in);
 int   host_supervisor_respawn_with_replay(void);
-void  crash_report_write_signal(int sig);
 void  crash_report_write_bounds(const char *file, int line, const char *func, const char *msg);
 void  crash_report_write_bounds_ex(const char *file, int line, const char *func, const char *msg,
                                    u64 fault_addr, u64 access_size,
