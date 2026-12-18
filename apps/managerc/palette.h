@@ -37,6 +37,12 @@ typedef enum {
     CMD_DECISION_CHECKPOINT,
     CMD_DECISION_COPY_REDIRECTS,
     CMD_DECISION_ACCEPT_ALL,
+    CMD_SIM_FAKE_EDIT,
+    CMD_SIM_FAKE_UNTRACKED,
+    CMD_SIM_FAKE_COMMIT,
+    CMD_SIM_FAKE_DISCARD,
+    CMD_SIM_SHOWCASE,
+    CMD_SIM_CLEAR,
 } ManagerCommandId;
 
 typedef struct {
@@ -84,6 +90,12 @@ static const ManagerCommandSpec STATIC_COMMANDS[] = {
     { CMD_DECISION_CHECKPOINT,   0,                   "Decisions: Mark Checkpoint at HEAD", "" },
     { CMD_DECISION_COPY_REDIRECTS, 0,                 "Decisions: Copy Redirects & Questions", "" },
     { CMD_DECISION_ACCEPT_ALL,   0,                   "Decisions: Accept All Pending",   "" },
+    { CMD_SIM_FAKE_EDIT,         0,                   "Sim: Fake Edit (Hovered / Next File)", "Ctrl+Shift+E" },
+    { CMD_SIM_FAKE_UNTRACKED,    0,                   "Sim: Fake Untracked File",        "" },
+    { CMD_SIM_FAKE_COMMIT,       0,                   "Sim: Fake Commit (Seal Dirty Tiles)", "Ctrl+Shift+G" },
+    { CMD_SIM_FAKE_DISCARD,      0,                   "Sim: Fake Discard (Fade Dirty Tiles)", "" },
+    { CMD_SIM_SHOWCASE,          0,                   "Sim: Play Agent Edit & Commit Showcase", "Ctrl+Shift+D" },
+    { CMD_SIM_CLEAR,             0,                   "Sim: Clear Fake Git Events",      "" },
 };
 
 enum {
@@ -321,20 +333,42 @@ static void manager_execute_command(App *app, AppState *state, const ProjectAPI 
             if (api->request && view->decision_head[0]) api->request("decision-checkpoint");
         } break;
         case CMD_DECISION_COPY_REDIRECTS: {
-            decision_copy_redirects(app, state, view);
+            DecisionDataSource src;
+            decision_resolve_source(app, view, &src);
+            decision_copy_redirects(app, state, &src);
         } break;
         case CMD_DECISION_ACCEPT_ALL: {
+            DecisionDataSource src;
+            decision_resolve_source(app, view, &src);
             U64 pending_mask = 0;
-            int total = Clamp(0, view->decision_count, PROJECT_DECISIONS_MAX);
+            int total = Clamp(0, src.count, PROJECT_DECISIONS_MAX);
             for (int index = 0; index < total; ++index) {
-                if (view->decisions[index].status == PROJECT_DECISION_PENDING) {
+                if (src.items && src.items[index].status == PROJECT_DECISION_PENDING) {
                     pending_mask |= (1ULL << (U32)index);
                 }
             }
             if (pending_mask) {
-                decision_send_batch(api, view, pending_mask, "accept", "");
+                decision_send_batch(api, &src, pending_mask, "accept", "");
                 state->decision_sel_mask = 0;
             }
+        } break;
+        case CMD_SIM_FAKE_EDIT: {
+            tm_sim_fake_edit(state, view, PROJECT_GIT_MODIFIED);
+        } break;
+        case CMD_SIM_FAKE_UNTRACKED: {
+            tm_sim_fake_edit(state, view, PROJECT_GIT_UNTRACKED);
+        } break;
+        case CMD_SIM_FAKE_COMMIT: {
+            tm_sim_fake_commit_or_discard(state, view, 1);
+        } break;
+        case CMD_SIM_FAKE_DISCARD: {
+            tm_sim_fake_commit_or_discard(state, view, 0);
+        } break;
+        case CMD_SIM_SHOWCASE: {
+            tm_sim_start_showcase(state, view);
+        } break;
+        case CMD_SIM_CLEAR: {
+            tm_sim_clear();
         } break;
         default: break;
     }

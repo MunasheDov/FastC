@@ -9,10 +9,33 @@ enum {
     TM_NAV_MAX = 32,
     TM_SLOTS_MAX = 4,
     TM_ANIM_CAP = 8192,
+    TM_SIM_SLOTS = 32,
     TREEMAP_TILE_CAP = 4096,
     TREEMAP_COLOR_LUT_SIZE = 65,
     TREEMAP_COLOR_CACHE_CAP = 64,
 };
+
+typedef struct {
+    int active;
+    U64 sim_rev;
+    U64 root_hash;
+    int slot_count;
+    int node_idx[TM_SIM_SLOTS];
+    U8 git_status[TM_SIM_SLOTS];
+    U32 extra_commits[TM_SIM_SLOTS];
+    U32 extra_edits[TM_SIM_SLOTS];
+    int cursor_pick;
+    int script_active;
+    int script_stage;
+    int script_just_started;
+    F32 script_timer;
+    int script_targets[6];
+    int script_target_count;
+    U8 pending_edit_status;
+    int pending_commit_mode; /* 1=commit, 2=discard */
+} TreemapGitSim;
+
+static TreemapGitSim g_tm_sim;
 
 typedef struct {
     U64 path_hash;
@@ -86,6 +109,7 @@ typedef struct {
     int slot_index;
     int owner_pane;
     unsigned long long revision;
+    U64 sim_rev;
     const ProjectView *view;
     int zoom;
     int metric;
@@ -158,6 +182,393 @@ static U64 tm_hash_cstr(U64 seed, const char *s) {
     return h ? h : 1ULL;
 }
 
+static TreemapCache *tm_slot_for_pane(int pane_index);
+static TreemapAnimEntry *tm_anim_lookup(int slot_idx, U64 path_hash, int create);
+static void treemap_init_palettes(void);
+
+static int tm_sim_find_slot(int node_idx) {
+    if (!g_tm_sim.active || node_idx <= 0) return -1;
+    for (int i = 0; i < g_tm_sim.slot_count; ++i) {
+        if (g_tm_sim.node_idx[i] == node_idx) return i;
+    }
+    return -1;
+}
+
+static int tm_sim_get_or_add_slot(const ProjectView *v, int node_idx) {
+    if (!v || node_idx <= 0 || node_idx >= v->tree_count) return -1;
+    U64 rh = tm_hash_cstr(0xcbf29ce484222325ULL, v->root);
+    if (g_tm_sim.root_hash != rh) {
+        g_tm_sim.slot_count = 0;
+        g_tm_sim.script_active = 0;
+        g_tm_sim.root_hash = rh;
+    }
+    for (int i = 0; i < g_tm_sim.slot_count; ++i) {
+        if (g_tm_sim.node_idx[i] == node_idx) return i;
+    }
+    int slot = g_tm_sim.slot_count;
+    if (slot >= TM_SIM_SLOTS) {
+        for (int i = 1; i < TM_SIM_SLOTS; ++i) {
+            g_tm_sim.node_idx[i - 1] = g_tm_sim.node_idx[i];
+            g_tm_sim.git_status[i - 1] = g_tm_sim.git_status[i];
+            g_tm_sim.extra_commits[i - 1] = g_tm_sim.extra_commits[i];
+            g_tm_sim.extra_edits[i - 1] = g_tm_sim.extra_edits[i];
+        }
+        slot = TM_SIM_SLOTS - 1;
+    } else {
+        g_tm_sim.slot_count++;
+    }
+    g_tm_sim.node_idx[slot] = node_idx;
+    g_tm_sim.git_status[slot] = v->tree[node_idx].git_status;
+    g_tm_sim.extra_commits[slot] = 0;
+    g_tm_sim.extra_edits[slot] = 0;
+    return slot;
+}
+
+static int tm_effective_git_available(const ProjectView *v) {
+    return (v && v->git_available) || g_tm_sim.active;
+}
+
+static U8 tm_effective_file_status(const ProjectView *v, int node_idx) {
+    if (!v || node_idx < 0 || node_idx >= v->tree_count) return PROJECT_GIT_NONE;
+    if (g_tm_sim.active) {
+        int slot = tm_sim_find_slot(node_idx);
+        if (slot >= 0) return g_tm_sim.git_status[slot];
+    }
+    return v->tree[node_idx].git_status;
+}
+
+static U32 tm_effective_commits(const ProjectView *v, int node_idx) {
+    if (!v || node_idx < 0 || node_idx >= v->tree_count) return 0;
+    U32 base = v->tree[node_idx].git_commits;
+    if (g_tm_sim.active) {
+        int slot = tm_sim_find_slot(node_idx);
+        if (slot >= 0) return base + g_tm_sim.extra_commits[slot];
+    }
+    return base;
+}
+
+static U32 tm_effective_edit_token(const ProjectView *v, int node_idx) {
+    if (!v || node_idx < 0 || node_idx >= v->tree_count) return 0;
+    U32 tok = v->tree[node_idx].bytes ^ (v->tree[node_idx].lines * 2654435761u);
+    if (g_tm_sim.active) {
+        int slot = tm_sim_find_slot(node_idx);
+        if (slot >= 0) tok ^= (g_tm_sim.extra_edits[slot] * 1597334677u);
+    }
+    return tok;
+}
+
+static void tm_effective_dir_git(const ProjectView *v, int dir_idx,
+                                 int *out_dirty_files, U8 *out_status, U32 *out_commit_bump) {
+    int dirty = (v && dir_idx >= 0 && dir_idx < v->tree_count) ? (int)v->tree[dir_idx].git_dirty_files : 0;
+    U8 status = (v && dir_idx >= 0 && dir_idx < v->tree_count) ? v->tree[dir_idx].git_status : PROJECT_GIT_NONE;
+    U32 cbump = 0;
+    if (g_tm_sim.active && v && dir_idx >= 0 && dir_idx < v->tree_count) {
+        for (int s = 0; s < g_tm_sim.slot_count; ++s) {
+            int ni = g_tm_sim.node_idx[s];
+            if (ni <= 0 || ni >= v->tree_count) continue;
+            int cur = v->tree[ni].parent;
+            int guard = 0;
+            int inside_dir = 0;
+            while (cur >= 0 && cur < v->tree_count && guard++ < PROJECT_TREE_DEPTH_MAX + 2) {
+                if (cur == dir_idx) { inside_dir = 1; break; }
+                if (cur == 0) break;
+                int next_p = v->tree[cur].parent;
+                if (next_p < 0 || next_p >= cur) break;
+                cur = next_p;
+            }
+            if (!inside_dir) continue;
+            int real_dirty = (v->tree[ni].git_status != PROJECT_GIT_NONE);
+            int sim_dirty = (g_tm_sim.git_status[s] != PROJECT_GIT_NONE);
+            dirty += sim_dirty - real_dirty;
+            if (sim_dirty && g_tm_sim.git_status[s] > status) status = g_tm_sim.git_status[s];
+            cbump += g_tm_sim.extra_commits[s];
+        }
+        if (dirty < 0) dirty = 0;
+        if (dirty == 0) status = PROJECT_GIT_NONE;
+        else if (status == PROJECT_GIT_NONE) status = PROJECT_GIT_MODIFIED;
+    }
+    if (out_dirty_files) *out_dirty_files = dirty;
+    if (out_status) *out_status = status;
+    if (out_commit_bump) *out_commit_bump = cbump;
+}
+
+static void tm_sim_clear(void) {
+    if (!g_tm_sim.active && !g_tm_sim.script_active && g_tm_sim.slot_count == 0) return;
+    g_tm_sim.active = 0;
+    g_tm_sim.slot_count = 0;
+    g_tm_sim.script_active = 0;
+    g_tm_sim.script_stage = 0;
+    g_tm_sim.script_timer = 0.0f;
+    g_tm_sim.sim_rev++;
+}
+
+static int tm_sim_pick_visible_file(const AppState *st, const ProjectView *v, int avoid_dirty) {
+    if (!v || v->tree_count <= 1) return -1;
+    if (st && st->treemap_hover > 0 && st->treemap_hover < v->tree_count &&
+        !v->tree[st->treemap_hover].is_dir) {
+        return st->treemap_hover;
+    }
+    int primary = st ? pane_primary_treemap(st) : 0;
+    TreemapCache *tm = (primary >= 0 && primary < PANE_MAX) ? tm_slot_for_pane(primary) : &g_tm_slots[0];
+    int candidates[64];
+    int count = 0;
+    for (int i = 0; i < tm->tile_count && count < 64; ++i) {
+        const TreemapTile *t = &tm->tiles[i];
+        if (t->is_dir || t->node_index <= 0 || t->node_index >= v->tree_count) continue;
+        if (t->w < 36.0f || t->h < 22.0f) continue;
+        if (avoid_dirty && tm_effective_file_status(v, t->node_index) != PROJECT_GIT_NONE) continue;
+        candidates[count++] = t->node_index;
+    }
+    if (count == 0 && avoid_dirty) {
+        for (int i = 0; i < tm->tile_count && count < 64; ++i) {
+            const TreemapTile *t = &tm->tiles[i];
+            if (t->is_dir || t->node_index <= 0 || t->node_index >= v->tree_count) continue;
+            candidates[count++] = t->node_index;
+        }
+    }
+    if (count <= 0) return -1;
+    int pick = candidates[g_tm_sim.cursor_pick % count];
+    g_tm_sim.cursor_pick = (g_tm_sim.cursor_pick + 1) % Max(1, count);
+    return pick;
+}
+
+static void tm_sim_ensure_git_lens(AppState *st) {
+    if (!st) return;
+    if (st->color_mode != COLOR_GIT_DIFF) {
+        st->color_mode = COLOR_GIT_DIFF;
+        st->preview_color = COLOR_GIT_DIFF;
+        int primary = pane_primary_treemap(st);
+        if (primary >= 0 && primary < PANE_MAX) st->pane_color[primary] = COLOR_GIT_DIFF;
+    }
+}
+
+static void tm_sim_fake_edit(AppState *st, const ProjectView *v, U8 status_kind) {
+    if (st && st->color_mode != COLOR_GIT_DIFF) {
+        tm_sim_ensure_git_lens(st);
+        g_tm_sim.active = 1;
+        g_tm_sim.root_hash = v ? tm_hash_cstr(0xcbf29ce484222325ULL, v->root) : 0;
+        g_tm_sim.pending_edit_status = status_kind;
+        g_tm_any_animating = 1;
+        return;
+    }
+    int target = tm_sim_pick_visible_file(st, v, 1);
+    if (target <= 0) return;
+    g_tm_sim.active = 1;
+    int slot = tm_sim_get_or_add_slot(v, target);
+    if (slot < 0) return;
+    g_tm_sim.git_status[slot] = status_kind;
+    g_tm_sim.extra_edits[slot]++;
+    g_tm_sim.sim_rev++;
+}
+
+static void tm_sim_fake_commit_or_discard(AppState *st, const ProjectView *v, int is_commit) {
+    if (st && st->color_mode != COLOR_GIT_DIFF) {
+        tm_sim_ensure_git_lens(st);
+        g_tm_sim.active = 1;
+        g_tm_sim.root_hash = v ? tm_hash_cstr(0xcbf29ce484222325ULL, v->root) : 0;
+        g_tm_sim.pending_commit_mode = is_commit ? 1 : 2;
+        g_tm_any_animating = 1;
+        return;
+    }
+    treemap_init_palettes();
+    int affected = 0;
+    if (g_tm_sim.active) {
+        for (int i = 0; i < g_tm_sim.slot_count; ++i) {
+            if (g_tm_sim.git_status[i] != PROJECT_GIT_NONE) {
+                g_tm_sim.git_status[i] = PROJECT_GIT_NONE;
+                if (is_commit) g_tm_sim.extra_commits[i]++;
+                affected++;
+            }
+        }
+    }
+    /* Also allow committing/discarding real dirty files visually (without touching git!)
+     * or, if the repo is completely clean, trigger the seal directly on hovered/prominent tiles. */
+    if (affected == 0 && v) {
+        g_tm_sim.active = 1;
+        for (int ni = 1; ni < v->tree_count && affected < 8; ++ni) {
+            if (!v->tree[ni].is_dir && v->tree[ni].git_status != PROJECT_GIT_NONE) {
+                int slot = tm_sim_get_or_add_slot(v, ni);
+                if (slot >= 0) {
+                    g_tm_sim.git_status[slot] = PROJECT_GIT_NONE;
+                    if (is_commit) g_tm_sim.extra_commits[slot]++;
+                    affected++;
+                }
+            }
+        }
+    }
+    if (affected == 0 && v && is_commit) {
+        /* Repo is clean: trigger a clean preview seal directly on hovered or top 3 tiles. */
+        int primary = st ? pane_primary_treemap(st) : 0;
+        TreemapCache *tm = (primary >= 0 && primary < PANE_MAX) ? tm_slot_for_pane(primary) : &g_tm_slots[0];
+        int targets[3];
+        int tcount = 0;
+        if (st && st->treemap_hover > 0 && st->treemap_hover < v->tree_count &&
+            !v->tree[st->treemap_hover].is_dir) {
+            targets[tcount++] = st->treemap_hover;
+        }
+        for (int i = 0; i < tm->tile_count && tcount < 3; ++i) {
+            const TreemapTile *t = &tm->tiles[i];
+            if (t->is_dir || t->node_index <= 0 || t->node_index >= v->tree_count) continue;
+            if (t->w < 44.0f || t->h < 24.0f) continue;
+            int dup = 0;
+            for (int k = 0; k < tcount; ++k) if (targets[k] == t->node_index) dup = 1;
+            if (!dup) targets[tcount++] = t->node_index;
+        }
+        for (int k = 0; k < tcount; ++k) {
+            U64 ph = tm->node_path_hash[targets[k]];
+            TreemapAnimEntry *entry = tm_anim_lookup(tm->slot_index, ph, 1);
+            if (entry) {
+                Oklab clean_lab = tm_oklab_from_srgb_cached(g_tm_palettes.git_diff_colors[PROJECT_GIT_NONE]);
+                entry->current = tm_oklab_from_srgb_cached(g_tm_palettes.git_diff_colors[PROJECT_GIT_MODIFIED]);
+                entry->target = clean_lab;
+                entry->target_srgb = g_tm_palettes.git_diff_colors[PROJECT_GIT_NONE];
+                entry->flash = 0.0f;
+                entry->commit_seal = 1.0f;
+                entry->speed = 5.0f;
+                entry->active = 1;
+                entry->just_started = 1;
+                entry->initialized = 1;
+                affected++;
+            }
+        }
+    }
+    if (affected > 0) g_tm_sim.sim_rev++;
+}
+
+static void tm_sim_start_showcase(AppState *st, const ProjectView *v) {
+    if (!v || v->tree_count <= 1) return;
+    tm_sim_clear();
+    tm_sim_ensure_git_lens(st);
+    int primary = st ? pane_primary_treemap(st) : 0;
+    TreemapCache *tm = (primary >= 0 && primary < PANE_MAX) ? tm_slot_for_pane(primary) : &g_tm_slots[0];
+
+    /* Pick up to 5 well-sized, visually spread-out visible files in the current treemap. */
+    int pool[96];
+    int pool_count = 0;
+    for (int i = 0; i < tm->tile_count && pool_count < 96; ++i) {
+        const TreemapTile *t = &tm->tiles[i];
+        if (t->is_dir || t->node_index <= 0 || t->node_index >= v->tree_count) continue;
+        if (t->w < 38.0f || t->h < 22.0f) continue;
+        pool[pool_count++] = t->node_index;
+    }
+    if (pool_count == 0) {
+        for (int ni = 1; ni < v->tree_count && pool_count < 16; ++ni) {
+            if (!v->tree[ni].is_dir) pool[pool_count++] = ni;
+        }
+    }
+    if (pool_count == 0) return;
+
+    int want = Min(5, pool_count);
+    g_tm_sim.script_target_count = 0;
+    for (int k = 0; k < want; ++k) {
+        int idx = (k * pool_count) / want;
+        g_tm_sim.script_targets[g_tm_sim.script_target_count++] = pool[idx];
+    }
+    g_tm_sim.active = 1;
+    g_tm_sim.script_active = 1;
+    g_tm_sim.script_stage = 0;
+    g_tm_sim.script_just_started = 1;
+    g_tm_sim.script_timer = 0.0f;
+    g_tm_sim.root_hash = tm_hash_cstr(0xcbf29ce484222325ULL, v->root);
+    g_tm_sim.sim_rev++;
+}
+
+static void tm_sim_tick(AppState *st, const ProjectView *v, F32 raw_dt) {
+    if (!g_tm_sim.active) return;
+    U64 rh = v ? tm_hash_cstr(0xcbf29ce484222325ULL, v->root) : 0;
+    if (rh && g_tm_sim.root_hash != rh) {
+        tm_sim_clear();
+        return;
+    }
+    if (g_tm_sim.pending_edit_status) {
+        U8 status = g_tm_sim.pending_edit_status;
+        g_tm_sim.pending_edit_status = 0;
+        tm_sim_fake_edit(st, v, status);
+    }
+    if (g_tm_sim.pending_commit_mode) {
+        int mode = g_tm_sim.pending_commit_mode;
+        g_tm_sim.pending_commit_mode = 0;
+        tm_sim_fake_commit_or_discard(st, v, mode == 1);
+    }
+    if (!g_tm_sim.script_active) return;
+
+    F32 step_dt = g_tm_sim.script_just_started ? 0.016f : Clamp(0.001f, raw_dt, 0.05f);
+    g_tm_sim.script_just_started = 0;
+    g_tm_sim.script_timer += step_dt;
+    g_tm_any_animating = 1;
+
+    int n = g_tm_sim.script_target_count;
+    if (n <= 0) { tm_sim_clear(); return; }
+
+    /* Stage 0 (0.00s): File 0 becomes Modified (amber flare). */
+    if (g_tm_sim.script_stage == 0 && g_tm_sim.script_timer >= 0.02f) {
+        int s = tm_sim_get_or_add_slot(v, g_tm_sim.script_targets[0]);
+        if (s >= 0) { g_tm_sim.git_status[s] = PROJECT_GIT_MODIFIED; g_tm_sim.extra_edits[s]++; }
+        g_tm_sim.script_stage = 1;
+        g_tm_sim.sim_rev++;
+    }
+    /* Stage 1 (0.60s): File 1 Added + File 2 Modified. */
+    else if (g_tm_sim.script_stage == 1 && g_tm_sim.script_timer >= 0.60f) {
+        if (n > 1) {
+            int s = tm_sim_get_or_add_slot(v, g_tm_sim.script_targets[1]);
+            if (s >= 0) { g_tm_sim.git_status[s] = PROJECT_GIT_ADDED; g_tm_sim.extra_edits[s]++; }
+        }
+        if (n > 2) {
+            int s = tm_sim_get_or_add_slot(v, g_tm_sim.script_targets[2]);
+            if (s >= 0) { g_tm_sim.git_status[s] = PROJECT_GIT_MODIFIED; g_tm_sim.extra_edits[s]++; }
+        }
+        g_tm_sim.script_stage = 2;
+        g_tm_sim.sim_rev++;
+    }
+    /* Stage 2 (1.25s): File 0 re-edit pulse + File 3 Untracked. */
+    else if (g_tm_sim.script_stage == 2 && g_tm_sim.script_timer >= 1.25f) {
+        int s0 = tm_sim_get_or_add_slot(v, g_tm_sim.script_targets[0]);
+        if (s0 >= 0) g_tm_sim.extra_edits[s0]++;
+        if (n > 3) {
+            int s3 = tm_sim_get_or_add_slot(v, g_tm_sim.script_targets[3]);
+            if (s3 >= 0) { g_tm_sim.git_status[s3] = PROJECT_GIT_UNTRACKED; g_tm_sim.extra_edits[s3]++; }
+        }
+        g_tm_sim.script_stage = 3;
+        g_tm_sim.sim_rev++;
+    }
+    /* Stage 3 (1.90s): File 4 Modified. */
+    else if (g_tm_sim.script_stage == 3 && g_tm_sim.script_timer >= 1.90f) {
+        if (n > 4) {
+            int s4 = tm_sim_get_or_add_slot(v, g_tm_sim.script_targets[4]);
+            if (s4 >= 0) { g_tm_sim.git_status[s4] = PROJECT_GIT_MODIFIED; g_tm_sim.extra_edits[s4]++; }
+        }
+        g_tm_sim.script_stage = 4;
+        g_tm_sim.sim_rev++;
+    }
+    /* Stage 4 (3.00s): Commit Files 0, 1, 2, 4 -> pearl-white -> sage -> gray commit seal! */
+    else if (g_tm_sim.script_stage == 4 && g_tm_sim.script_timer >= 3.00f) {
+        for (int k = 0; k < n; ++k) {
+            if (k == 3 && n > 3) continue; /* leave File 3 for Discard contrast */
+            int s = tm_sim_find_slot(g_tm_sim.script_targets[k]);
+            if (s >= 0) {
+                g_tm_sim.git_status[s] = PROJECT_GIT_NONE;
+                g_tm_sim.extra_commits[s]++;
+            }
+        }
+        g_tm_sim.script_stage = 5;
+        g_tm_sim.sim_rev++;
+    }
+    /* Stage 5 (4.35s): Discard File 3 -> quiet direct fade to gray (contrasts with Commit). */
+    else if (g_tm_sim.script_stage == 5 && g_tm_sim.script_timer >= 4.35f) {
+        if (n > 3) {
+            int s3 = tm_sim_find_slot(g_tm_sim.script_targets[3]);
+            if (s3 >= 0) g_tm_sim.git_status[s3] = PROJECT_GIT_NONE;
+        }
+        g_tm_sim.script_stage = 6;
+        g_tm_sim.sim_rev++;
+    }
+    /* Stage 6 (5.80s): Finish showcase and restore exact real Git state. */
+    else if (g_tm_sim.script_stage == 6 && g_tm_sim.script_timer >= 5.80f) {
+        tm_sim_clear();
+        (void)st;
+    }
+}
+
 static TreemapAnimEntry *tm_anim_lookup(int slot_idx, U64 path_hash, int create) {
     if (slot_idx < 0 || slot_idx >= TM_SLOTS_MAX || !path_hash) return NULL;
     TreemapAnimEntry *table = g_tm_anim[slot_idx];
@@ -209,7 +620,13 @@ static void tm_anim_sync_targets(TreemapCache *tm, const ProjectView *v, int col
         TreemapAnimEntry *entry = tm_anim_lookup(slot, ph, 1);
         if (!entry) continue;
         mu_Color target_srgb = pn->is_dir ? tm->tile_target_hdr[i] : tm->tile_target_fill[i];
-        U8 cur_status = pn->is_dir ? (pn->git_dirty_files > 0 ? 1 : 0) : pn->git_status;
+        int dir_dirty = 0;
+        U8 dir_status = PROJECT_GIT_NONE;
+        U32 dir_cbump = 0;
+        if (pn->is_dir) tm_effective_dir_git(v, ni, &dir_dirty, &dir_status, &dir_cbump);
+        U8 cur_status = pn->is_dir ? (dir_dirty > 0 ? 1 : 0) : tm_effective_file_status(v, ni);
+        U32 cur_commits = pn->is_dir ? (pn->git_commits + dir_cbump) : tm_effective_commits(v, ni);
+        U32 cur_edit_tok = pn->is_dir ? 0u : tm_effective_edit_token(v, ni);
 
         if (!entry->initialized || mode_switched) {
             Oklab tgt = tm_oklab_from_srgb_cached(target_srgb);
@@ -219,9 +636,9 @@ static void tm_anim_sync_targets(TreemapCache *tm, const ProjectView *v, int col
             entry->flash = 0.0f;
             entry->commit_seal = 0.0f;
             entry->speed = 8.0f;
-            entry->last_bytes = pn->bytes;
+            entry->last_bytes = cur_edit_tok;
             entry->last_lines = pn->lines;
-            entry->last_git_commits = pn->git_commits;
+            entry->last_git_commits = cur_commits;
             entry->last_git_last_commit = pn->git_last_commit;
             entry->last_git_status = cur_status;
             entry->active = 0;
@@ -240,14 +657,13 @@ static void tm_anim_sync_targets(TreemapCache *tm, const ProjectView *v, int col
         int became_dirty = (was_clean && now_dirty);
         int became_clean = (!was_clean && !now_dirty);
         int was_committed = became_clean &&
-                            (pn->git_commits > entry->last_git_commits ||
+                            (cur_commits > entry->last_git_commits ||
                              pn->git_last_commit > entry->last_git_last_commit);
-        int content_changed = (!pn->is_dir && now_dirty &&
-                               (pn->bytes != entry->last_bytes || pn->lines != entry->last_lines));
+        int content_changed = (!pn->is_dir && now_dirty && cur_edit_tok != entry->last_bytes);
         entry->last_git_status = cur_status;
-        entry->last_bytes = pn->bytes;
+        entry->last_bytes = cur_edit_tok;
         entry->last_lines = pn->lines;
-        entry->last_git_commits = pn->git_commits;
+        entry->last_git_commits = cur_commits;
         entry->last_git_last_commit = pn->git_last_commit;
 
         if (same_srgb && !became_dirty && !became_clean && !content_changed) {
@@ -681,8 +1097,8 @@ static mu_Color tm_file_base_color(const TreemapCache *tm, const ProjectView *v,
     }
 
     if (color_mode == COLOR_GIT_DIFF) {
-        if (!v || !v->git_available) return g_tm_palettes.git_diff_colors[PROJECT_GIT_NONE];
-        int status = Clamp(0, (int)n->git_status, PROJECT_GIT_CONFLICT);
+        if (!tm_effective_git_available(v)) return g_tm_palettes.git_diff_colors[PROJECT_GIT_NONE];
+        int status = Clamp(0, (int)tm_effective_file_status(v, node_idx), PROJECT_GIT_CONFLICT);
         return g_tm_palettes.git_diff_colors[status];
     }
 
@@ -776,14 +1192,24 @@ static void tm_dir_wrapper_colors(const TreemapCache *tm, const ProjectView *v, 
         body   = oklch_to_srgb(0.24f + d * 0.022f, 0.036f, hue, 255);
         hdr    = oklch_to_srgb(0.32f + d * 0.020f, 0.068f, hue, 255);
         border = oklch_to_srgb(0.48f + d * 0.015f, 0.088f, hue, 255);
-    } else if (color_mode == COLOR_GIT_DIFF && v && v->git_available &&
-               node_idx >= 0 && node_idx < v->tree_count && v->tree[node_idx].git_dirty_files > 0) {
-        F32 d = (F32)Min(depth, 5);
-        int status = Clamp(0, (int)v->tree[node_idx].git_status, PROJECT_GIT_CONFLICT);
-        mu_Color accent = g_tm_palettes.git_diff_colors[status];
-        body   = oklab_lerp(oklch_to_srgb(0.22f + d * 0.022f, 0.014f, tm_deg_to_rad(252.0f), 255), accent, 0.14f);
-        hdr    = oklab_lerp(oklch_to_srgb(0.30f + d * 0.020f, 0.022f, tm_deg_to_rad(250.0f), 255), accent, 0.34f);
-        border = oklab_lerp(oklch_to_srgb(0.45f + d * 0.018f, 0.030f, tm_deg_to_rad(248.0f), 255), accent, 0.55f);
+    } else if (color_mode == COLOR_GIT_DIFF && tm_effective_git_available(v) &&
+               node_idx >= 0 && node_idx < v->tree_count) {
+        int dir_dirty = 0;
+        U8 dir_status = PROJECT_GIT_NONE;
+        tm_effective_dir_git(v, node_idx, &dir_dirty, &dir_status, NULL);
+        if (dir_dirty > 0) {
+            F32 d = (F32)Min(depth, 5);
+            int status = Clamp(0, (int)dir_status, PROJECT_GIT_CONFLICT);
+            mu_Color accent = g_tm_palettes.git_diff_colors[status];
+            body   = oklab_lerp(oklch_to_srgb(0.22f + d * 0.022f, 0.014f, tm_deg_to_rad(252.0f), 255), accent, 0.14f);
+            hdr    = oklab_lerp(oklch_to_srgb(0.30f + d * 0.020f, 0.022f, tm_deg_to_rad(250.0f), 255), accent, 0.34f);
+            border = oklab_lerp(oklch_to_srgb(0.45f + d * 0.018f, 0.030f, tm_deg_to_rad(248.0f), 255), accent, 0.55f);
+        } else {
+            F32 d = (F32)Min(depth, 5);
+            body   = oklch_to_srgb(0.22f + d * 0.026f, 0.016f, tm_deg_to_rad(255.0f), 255);
+            hdr    = oklch_to_srgb(0.30f + d * 0.024f, 0.026f, tm_deg_to_rad(250.0f), 255);
+            border = oklch_to_srgb(0.45f + d * 0.020f, 0.036f, tm_deg_to_rad(248.0f), 255);
+        }
     } else {
         F32 d = (F32)Min(depth, 5);
         body   = oklch_to_srgb(0.22f + d * 0.026f, 0.016f, tm_deg_to_rad(255.0f), 255);
@@ -1077,7 +1503,7 @@ static void tm_rebuild_layout(App *app, TreemapCache *tm, const ProjectView *v, 
     int layout_dirty = geometry_dirty || (tm->hide_wrappers != hide_wrappers ||
                        tm->canvas_x != cx || tm->canvas_y != cy ||
                        tm->canvas_w != cw || tm->canvas_h != ch);
-    int color_dirty = layout_dirty || (tm->color_mode != color_mode || tm->font_px != fpx);
+    int color_dirty = layout_dirty || (tm->color_mode != color_mode || tm->font_px != fpx || tm->sim_rev != g_tm_sim.sim_rev);
     if (!color_dirty) return;
 
     prof_begin("tm_rebuild_layout");
@@ -1195,8 +1621,9 @@ static void tm_rebuild_layout(App *app, TreemapCache *tm, const ProjectView *v, 
         tm->root_total = (zoom >= 0 && zoom < n) ? g_tm_scratch.agg_weights[zoom] : 0.0;
     }
 
-    int recolor_only = !layout_dirty && (tm->color_mode != color_mode);
+    int recolor_only = !layout_dirty && (tm->color_mode != color_mode || tm->sim_rev != g_tm_sim.sim_rev);
     tm->color_mode = color_mode;
+    tm->sim_rev = g_tm_sim.sim_rev;
 
     /* Level 2 (viewport + color pass): cached colors and ellipsis labels for emitted tiles. */
     prof_begin("tm_colors_labels");
@@ -1232,9 +1659,13 @@ static void tm_rebuild_layout(App *app, TreemapCache *tm, const ProjectView *v, 
                 StrBuf hb = sb_from_buf(full_hdr, sizeof(full_hdr));
                 sb_cstr(&hb, name);
                 if (w >= 120.0f) {
-                    if (color_mode == COLOR_GIT_DIFF && v->git_available && pn->git_dirty_files > 0) {
+                    int dir_dirty = 0;
+                    if (color_mode == COLOR_GIT_DIFF && tm_effective_git_available(v)) {
+                        tm_effective_dir_git(v, ni, &dir_dirty, NULL, NULL);
+                    }
+                    if (color_mode == COLOR_GIT_DIFF && dir_dirty > 0) {
                         sb_cstr(&hb, "  \xc2\xb7  ");
-                        sb_u64(&hb, (U64)pn->git_dirty_files);
+                        sb_u64(&hb, (U64)dir_dirty);
                         sb_cstr(&hb, " dirty");
                     } else {
                         char mtxt[32];
@@ -1275,8 +1706,9 @@ static void tm_rebuild_layout(App *app, TreemapCache *tm, const ProjectView *v, 
                 } else if (color_mode == COLOR_RECENCY && v->git_available) {
                     format_relative_age(v->git_now, pn->git_last_commit,
                                         tm->tile_sub[i], (int)sizeof(tm->tile_sub[i]));
-                } else if (color_mode == COLOR_GIT_DIFF && v->git_available && pn->git_status != PROJECT_GIT_NONE) {
-                    sb_cstr(&sb, git_status_label(pn->git_status));
+                } else if (color_mode == COLOR_GIT_DIFF && tm_effective_git_available(v) &&
+                           tm_effective_file_status(v, ni) != PROJECT_GIT_NONE) {
+                    sb_cstr(&sb, git_status_label(tm_effective_file_status(v, ni)));
                 } else if (color_mode == COLOR_COUPLING) {
                     if (pn->fan_in == 0 && pn->fan_out == 0) {
                         sb_cstr(&sb, "isolated");
@@ -2200,6 +2632,7 @@ static PaneHeaderAction treemap_pane(App *app, AppState *st, const ProjectAPI *a
             } else {
                 sb_cstr(&gb, "  \xc2\xb7  clean");
             }
+            if (g_tm_sim.active) sb_cstr(&gb, "  [sim]");
             sb_cstr(&gb, "  ");
         } else {
             sb_cstr(&gb, "git: scanning\xe2\x80\xa6  ");

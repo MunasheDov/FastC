@@ -414,12 +414,22 @@ void draw(App *app, AppState *st) {
     ui_end(app);
 
     if (!st->modal && !st->decision_editing &&
-        (toggle_inbox || (key_is_held(&app->input,KEY_CTRL) && key_went_down(&app->input,'d')))) {
+        (toggle_inbox || (key_is_held(&app->input,KEY_CTRL) && !key_is_held(&app->input,KEY_SHIFT) && key_went_down(&app->input,'d')))) {
         manager_execute_command(app, st, api, CMD_TOGGLE_DECISIONS, 0);
     }
     if (!st->modal && !st->decision_editing &&
-        (toggle_src || (key_is_held(&app->input,KEY_CTRL) && key_went_down(&app->input,'e')))) {
+        (toggle_src || (key_is_held(&app->input,KEY_CTRL) && !key_is_held(&app->input,KEY_SHIFT) && key_went_down(&app->input,'e')))) {
         manager_execute_command(app, st, api, CMD_TOGGLE_SOURCE, 0);
+    }
+    if (!st->modal && !st->decision_editing &&
+        key_is_held(&app->input,KEY_CTRL) && key_is_held(&app->input,KEY_SHIFT)) {
+        if (key_went_down(&app->input,'e')) {
+            manager_execute_command(app, st, api, CMD_SIM_FAKE_EDIT, 0);
+        } else if (key_went_down(&app->input,'g')) {
+            manager_execute_command(app, st, api, CMD_SIM_FAKE_COMMIT, 0);
+        } else if (key_went_down(&app->input,'d')) {
+            manager_execute_command(app, st, api, CMD_SIM_SHOWCASE, 0);
+        }
     }
     if (!st->modal && !st->decision_editing &&
         (open || recent || (key_is_held(&app->input,KEY_CTRL) && key_went_down(&app->input,'o')))) {
@@ -550,6 +560,7 @@ void draw(App *app, AppState *st) {
     primary_tm = pane_primary_treemap(st);
     tm_release_stale_slots(st);
     g_tm_any_animating = 0;
+    tm_sim_tick(st, v, app->input.dt);
     tm_diff_tip_begin_frame();
 
     UIWidget *body = ui_row(app,"workspace");
