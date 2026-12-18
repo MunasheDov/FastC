@@ -238,11 +238,11 @@ int main(void) {
     for(U32 i=0;i<ds.cmd_count;i++) {
         const DrawCmd *cmd=&ds.cmds[i];
         if(cmd->type==DRAW_CMD_RECT && cmd->u.rect.rect.x==2) {
-            assert(cmd->u.rect.rect.y==3 && cmd->u.rect.rect.w==20); mono++;
+            assert(cmd->u.rect.rect.y==3 && cmd->u.rect.rect.w==20 && cmd->u.rect.rect.h==21); mono++;
         }
         if(cmd->type==DRAW_CMD_TEXT) {
             if(cmd->u.text.font_tag==FONT_MONO_ID) { assert(flow); mono++; }
-            else { assert(cmd->u.text.pos.y==15); flow++; }
+            else { assert(cmd->u.text.pos.y==16); flow++; }
         }
     }
     assert(mono==2 && flow==1);

@@ -134,13 +134,16 @@ void plugin_draw_pane(AppState *state, App *app, S32 x, S32 y, S32 w, S32 h, S32
 
     /* 3. Quantitative telemetry well (Tufte tabular readout). */
     UIWidget *well = ui_column(app, "rec_well");
-    rec_style(well, 0, 146, 10, well_bg);
+    rec_style(well, 0, rs && rs->last_error[0] ? 168 : 144, 10, well_bg);
     well->border = (mu_Color){40, 48, 60, 255};
-    well->gap = 6;
+    well->gap = 4;
     ui_begin(app, well);
 
     if (!rs) {
         UIWidget *unavail = ui_label(app, "rec_na", "Recorder service unavailable in this Host");
+        unavail->width = ui_fill();
+        unavail->height = ui_px(20);
+        unavail->flags |= UI_ELLIPSIS;
         unavail->color = muted_fg;
     } else {
         unsigned ms = rs->elapsed_ms;
@@ -151,34 +154,51 @@ void plugin_draw_pane(AppState *state, App *app, S32 x, S32 y, S32 w, S32 h, S32
 
         UIWidget *st_line = ui_label(app, "rec_st",
                                      is_rec ? "\xe2\x97\x8f  RECORDING   %02u:%02u.%u"
-                                            : "Status: Idle   (last clip %02u:%02u.%u)",
+                                            : "Status: Idle  \xc2\xb7  last clip %02u:%02u.%u",
                                      mins, rem_s, tenths);
-        st_line->flags |= UI_BOLD;
+        st_line->width = ui_fill();
+        st_line->height = ui_px(22);
+        st_line->flags |= UI_BOLD | UI_ELLIPSIS;
         st_line->color = is_rec ? (mu_Color){248, 142, 146, 255} : light_fg;
 
         char size_str[32];
         rec_format_bytes(rs->bytes_written, size_str);
         UIWidget *fr_line = ui_label(app, "rec_fr",
-                                     "Frames:  %u captured   \xc2\xb7   %u dropped   \xc2\xb7   %s",
+                                     "Frames:  %u captured \xc2\xb7 %u dropped \xc2\xb7 %s",
                                      rs->frames_captured, rs->frames_dropped, size_str);
-        fr_line->flags |= UI_MONO;
+        fr_line->width = ui_fill();
+        fr_line->height = ui_px(20);
+        fr_line->flags |= UI_MONO | UI_ELLIPSIS;
         fr_line->color = muted_fg;
 
         UIWidget *dim_line = ui_label(app, "rec_dim",
-                                      "Format:  %dx%d @ %d fps   \xc2\xb7   encoder: %s",
-                                      rs->width, rs->height, rs->fps,
-                                      rs->encoder[0] ? rs->encoder : "auto (ffmpeg / gst-vp9)");
-        dim_line->flags |= UI_MONO;
+                                      "Format:  %dx%d @ %d fps",
+                                      rs->width, rs->height, rs->fps);
+        dim_line->width = ui_fill();
+        dim_line->height = ui_px(20);
+        dim_line->flags |= UI_MONO | UI_ELLIPSIS;
         dim_line->color = muted_fg;
+
+        UIWidget *enc_line = ui_label(app, "rec_enc",
+                                      "Encoder: %s",
+                                      rs->encoder[0] ? rs->encoder : "auto (ffmpeg / gst-vp9)");
+        enc_line->width = ui_fill();
+        enc_line->height = ui_px(20);
+        enc_line->flags |= UI_MONO | UI_ELLIPSIS;
+        enc_line->color = muted_fg;
 
         UIWidget *out_line = ui_label(app, "rec_out",
                                       "File:    %s",
                                       rs->output_path[0] ? rs->output_path : REC_PATH_LABELS[state->preview_path]);
+        out_line->width = ui_fill();
+        out_line->height = ui_px(20);
         out_line->flags |= UI_MONO | UI_ELLIPSIS;
         out_line->color = dim_fg;
 
         if (rs->last_error[0]) {
             UIWidget *err_line = ui_label(app, "rec_err", "Error: %s", rs->last_error);
+            err_line->width = ui_fill();
+            err_line->height = ui_px(20);
             err_line->color = (mu_Color){246, 152, 148, 255};
             err_line->flags |= UI_ELLIPSIS;
         }
@@ -187,12 +207,16 @@ void plugin_draw_pane(AppState *state, App *app, S32 x, S32 y, S32 w, S32 h, S32
 
     /* 4. Concise workflow hints. */
     UIWidget *hint1 = ui_label(app, "rec_h1",
-                               "Tip: Press Ctrl+Shift+D to run the simulated edit/commit showcase while recording.");
+                               "Tip: Ctrl+Shift+D runs the edit/commit showcase while recording.");
+    hint1->width = ui_fill();
+    hint1->height = ui_px(20);
     hint1->flags |= UI_ELLIPSIS;
     hint1->color = dim_fg;
 
     UIWidget *hint2 = ui_label(app, "rec_h2",
-                               "CLI: ./bin/fastc ctl \"record start demos/clip.webm 30\"  /  \"record stop\"");
+                               "CLI: fastc ctl \"record start demos/clip.webm 30\" / \"record stop\"");
+    hint2->width = ui_fill();
+    hint2->height = ui_px(20);
     hint2->flags |= UI_MONO | UI_ELLIPSIS;
     hint2->color = dim_fg;
 

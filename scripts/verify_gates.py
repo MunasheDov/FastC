@@ -158,7 +158,7 @@ def gate_layout():
             count, fields, issues = parse_audit(s.ok("audit layout"))
             label = f"layout:{app_name}@1280x800"
             if count != 0:
-                failures.append((label, f"issues={count} (dup={fields.get('duplicates')} w_oob={fields.get('widget_oob')} t_oob={fields.get('text_oob')} overlaps={fields.get('text_overlaps')})", issues))
+                failures.append((label, f"issues={count} (dup={fields.get('duplicates')} w_oob={fields.get('widget_oob')} t_oob={fields.get('text_oob')} clipped={fields.get('text_clipped')} overlaps={fields.get('text_overlaps')})", issues))
             else:
                 checks.append(f"{label} (widgets={fields.get('widgets')}, text={fields.get('text_runs')})")
         finally:
@@ -177,6 +177,7 @@ def gate_layout():
                     ("color_dropdown", ["input click-widget color_mode", "step 2"]),
                     ("palette_open", ["input key esc", "step 1", "input keydown ctrl", "input keydown shift", "input key p", "step 2", "input keyup shift", "input keyup ctrl"]),
                     ("options_open", ["input key esc", "step 1", "input click-widget options_toggle", "step 2"]),
+                    ("recorder_open", ["input key esc", "step 1", "input click-widget p0_split_h", "step 2", "input click-widget p2_view", "step 1", "input click-widget p2_view:Plugin: recorder", "step 2"]),
                 ])
             else:
                 states.extend([
@@ -188,7 +189,7 @@ def gate_layout():
                 count, fields, issues = parse_audit(s.ok("audit layout"))
                 label = f"layout:managerc/{state_name}@{size}"
                 if count != 0:
-                    failures.append((label, f"issues={count} (dup={fields.get('duplicates')} w_oob={fields.get('widget_oob')} t_oob={fields.get('text_oob')} overlaps={fields.get('text_overlaps')})", issues))
+                    failures.append((label, f"issues={count} (dup={fields.get('duplicates')} w_oob={fields.get('widget_oob')} t_oob={fields.get('text_oob')} clipped={fields.get('text_clipped')} overlaps={fields.get('text_overlaps')})", issues))
                 else:
                     checks.append(f"{label} (widgets={fields.get('widgets')}, text={fields.get('text_runs')})")
         finally:

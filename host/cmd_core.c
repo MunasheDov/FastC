@@ -362,6 +362,7 @@ static void ctl_write_layout_audit(FILE *out, const DrawStream *stream) {
     int widget_oob = 0;
     int text_runs = 0;
     int text_oob = 0;
+    int text_clipped = 0;
     int text_overlaps = 0;
 
     char issues[AUDIT_REPORT_MAX][256];
@@ -426,18 +427,19 @@ static void ctl_write_layout_audit(FILE *out, const DrawStream *stream) {
                 }
             } else if (cmd->type == DRAW_CMD_TEXT) {
                 const char *text = draw_stream_text_str(stream, cmd);
-                int has_visible_char = 0;
-                for (U32 k = 0; k < cmd->u.text.text_len; ++k) {
-                    if ((unsigned char)text[k] > 32) { has_visible_char = 1; break; }
-                }
-                if (!has_visible_char) continue;
+                U32 trimmed_len = cmd->u.text.text_len;
+                while (trimmed_len > 0 && (unsigned char)text[trimmed_len - 1] <= 32) trimmed_len--;
+                if (trimmed_len == 0) continue;
                 text_runs++;
                 float measured_w = backend_measure_text(cmd->u.text.font_tag, font_px,
-                                                        text, (int32)cmd->u.text.text_len);
+                                                        text, (int32)trimmed_len);
+                float font_scale = audit_font_scale(cmd->u.text.font_tag);
                 int text_w = (int)(measured_w + 0.5f);
-                int text_h = (int)(font_px * audit_font_scale(cmd->u.text.font_tag) + 0.5f);
+                int text_h = (int)(font_px * font_scale + 0.5f);
+                int glyph_h = (int)(font_px * font_scale * ((cmd->u.text.font_tag == 5) ? 1.28f : 1.18f) + 0.5f);
                 if (text_w < 1) text_w = 1;
                 if (text_h < 1) text_h = 1;
+                if (glyph_h < text_h) glyph_h = text_h;
                 mu_Rect raw = mu_rect(cmd->u.text.pos.x, cmd->u.text.pos.y, text_w, text_h);
                 mu_Rect vis = ds__rect_intersect(raw, active_clip);
                 if (vis.w <= 0 || vis.h <= 0) continue;
@@ -454,6 +456,30 @@ static void ctl_write_layout_audit(FILE *out, const DrawStream *stream) {
                         snprintf(issues[issue_lines++], sizeof(issues[0]),
                                  "ISSUE text_oob text=\"%s\" rect=%d,%d,%d,%d viewport=%dx%d",
                                  safe, raw.x, raw.y, raw.w, raw.h, viewport_w, viewport_h);
+                    }
+                }
+
+                /* Single-line widget/header clipping detector: when a text run's active clip
+                   is single-line height (< 2.2x line height), horizontal slicing or vertical
+                   descender cropping is always unintentional (intentional truncation uses
+                   UI_ELLIPSIS so the emitted run stays inside active_clip). */
+                int single_line_clip = (!unclipped_to_viewport && active_clip.h > 0 &&
+                                        active_clip.h < (int)(glyph_h * 2.2f));
+                if (single_line_clip) {
+                    int over_x = (raw.x + raw.w) - (active_clip.x + active_clip.w);
+                    int cut_top = active_clip.y - raw.y;
+                    int cut_bot = (raw.y + glyph_h) - (active_clip.y + active_clip.h);
+                    if (over_x > 3 || cut_top > 1 || cut_bot > 2) {
+                        text_clipped++;
+                        if (issue_lines < AUDIT_REPORT_MAX) {
+                            char safe[48];
+                            audit_sanitize_text(text, safe, sizeof(safe));
+                            snprintf(issues[issue_lines++], sizeof(issues[0]),
+                                     "ISSUE text_clipped text=\"%s\" over_x=%d cut_y=%d/%d text=%dx%d clip=%d,%d,%d,%d",
+                                     safe, over_x > 0 ? over_x : 0,
+                                     cut_top > 0 ? cut_top : 0, cut_bot > 0 ? cut_bot : 0,
+                                     raw.w, glyph_h, active_clip.x, active_clip.y, active_clip.w, active_clip.h);
+                        }
                     }
                 }
 
@@ -503,9 +529,9 @@ static void ctl_write_layout_audit(FILE *out, const DrawStream *stream) {
     free(opaques);
     free(boxes);
 
-    int total_issues = duplicate_keys + widget_oob + text_oob + text_overlaps;
-    fprintf(out, "OK issues=%d duplicates=%d widget_oob=%d text_oob=%d text_overlaps=%d widgets=%d text_runs=%d viewport=%dx%d\n",
-            total_issues, duplicate_keys, widget_oob, text_oob, text_overlaps,
+    int total_issues = duplicate_keys + widget_oob + text_oob + text_clipped + text_overlaps;
+    fprintf(out, "OK issues=%d duplicates=%d widget_oob=%d text_oob=%d text_clipped=%d text_overlaps=%d widgets=%d text_runs=%d viewport=%dx%d\n",
+            total_issues, duplicate_keys, widget_oob, text_oob, text_clipped, text_overlaps,
             widget_count, text_runs, viewport_w, viewport_h);
     for (int i = 0; i < issue_lines; ++i) {
         fprintf(out, "%s\n", issues[i]);

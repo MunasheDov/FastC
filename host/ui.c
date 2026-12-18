@@ -711,14 +711,16 @@ static void draw_widget_text(App *a, DrawStream *ds, const UINode *n) {
     if (!has_text && !has_icon) return;
 
     int pad = (int)n->w.padding;
-    int th = (int)(a->text.size * 1.14f + 0.5f);
+    int th = (int)(a->text.size * ((n->w.flags & UI_MONO) ? 1.24f : 1.16f) + 0.5f);
     int ty = n->rect.y + Max(0, (n->rect.h - th) / 2);
     S32 ftag = (S32)(usize)widget_font(&n->w);
+    int clip_right = (n->clip.w > 0) ? (n->clip.x + n->clip.w) : (n->rect.x + n->rect.w);
 
     if (is_dropdown) {
         int caret_slot = 18;
         int tx = n->rect.x + pad;
-        F32 avail = (F32)(n->rect.w - pad - caret_slot - 4);
+        int right_edge = Min(n->rect.x + n->rect.w - caret_slot - 4, clip_right - caret_slot - 4);
+        F32 avail = (F32)(right_edge - tx);
         if (has_text) {
             int len = (int)strlen(s);
             if ((n->w.flags & UI_ELLIPSIS) && avail > 14.0f && measure_str(a, &n->w, s, len) > avail + 0.5f) {
@@ -766,7 +768,8 @@ static void draw_widget_text(App *a, DrawStream *ds, const UINode *n) {
     }
 
     int len = (int)strlen(s);
-    F32 avail = (F32)(n->rect.w - left_inset - pad);
+    int right_edge = Min(n->rect.x + n->rect.w - pad, clip_right);
+    F32 avail = (F32)(right_edge - (n->rect.x + left_inset));
     const char *draw_s = s;
     int draw_len = len;
     char tmp[256];
@@ -791,9 +794,10 @@ static void draw_widget_text(App *a, DrawStream *ds, const UINode *n) {
     int tx = n->rect.x + left_inset;
     if (center) {
         F32 tw = measure_str(a, &n->w, draw_s, draw_len);
-        int inner_w = n->rect.w - 2 * pad;
+        int vis_w = Min(n->rect.w, Max(0, clip_right - n->rect.x));
+        int inner_w = vis_w - 2 * pad;
         if (tw < (F32)inner_w) {
-            tx = n->rect.x + (n->rect.w - (int)(tw + 0.5f)) / 2;
+            tx = n->rect.x + (vis_w - (int)(tw + 0.5f)) / 2;
         }
     }
     draw_stream_text(ds, ftag, mu_vec2(tx, ty), n->w.color, draw_s, draw_len);
@@ -808,7 +812,7 @@ static void intrinsic_all(App *a, int axis) {
         F32 text = 0;
         if (n->w.text && (*n->w.text || n->kind == UI_KIND_TEXTBOX)) {
             int len = (int)strlen(n->w.text);
-            if (axis) text = a->text.size;
+            if (axis) text = (F32)(int)(a->text.size * ((n->w.flags & UI_MONO) ? 1.32f : 1.22f) + 0.5f);
             else if (a->host && a->host->measure_text)
                 text = a->host->measure_text((S32)(usize)widget_font(&n->w), a->text.size, n->w.text, len);
             else text = len * a->text.size * ((n->w.flags & UI_MONO) ? FONT_MONO_ADVANCE : .55f);

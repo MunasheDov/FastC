@@ -403,7 +403,7 @@ static PaneHeaderAction diff_view_pane(App *app, AppState *state, const ProjectA
             chip->width = ui_text_size();
             chip->height = ui_px(22);
             chip->padding = 6;
-            chip->flags |= UI_RAISED;
+            chip->flags |= UI_RAISED | UI_ELLIPSIS;
             chip->background = active_chip ? ACTIVE_BG : EDGE_BG;
             unsigned char st_code = view->tree[node_index].git_status;
             chip->color = active_chip ? (mu_Color){244, 248, 255, 255}
