@@ -47,6 +47,25 @@ void *os_mem_calloc(usize count, usize elem_size);
 void *os_mem_realloc(void *ptr, usize size);
 void  os_mem_free(void *ptr);
 
+internal inline char *os_strdup(const char *s) {
+    if (!s) return NULL;
+    usize n = cstr_len(s) + 1;
+    char *copy = (char *)os_mem_alloc(n);
+    if (copy) MemoryCopy(copy, s, n);
+    return copy;
+}
+
+/* --- Console & Fatal Exit --- */
+void  os_stdout_write(const char *data, usize len);
+void  os_stderr_write(const char *data, usize len);
+void  os_stdout_fmt(const char *fmt, ...) FASTC_PRINTF(1, 2);
+void  os_stderr_fmt(const char *fmt, ...) FASTC_PRINTF(1, 2);
+void  os_abort(void);
+
+/* --- Dynamic Libraries (Linux: dlsym/dlclose | Win32: GetProcAddress/FreeLibrary) --- */
+void *os_lib_sym(void *handle, const char *name);
+void  os_lib_close(void *handle);
+
 /* --- Clocks & Process Info (Linux: clock_gettime/sysconf | Win32: QPC/GetSystemInfo) --- */
 u64   os_now_ns(void);
 i64   os_now_ms(void);
@@ -63,6 +82,8 @@ b32   os_config_dir(char *out, usize cap); /* Linux: $XDG_CONFIG_HOME or ~/.conf
 b32   os_state_dir(char *out, usize cap);  /* Linux: $XDG_STATE_HOME or ~/.local/state | Win32: %LOCALAPPDATA% */
 
 /* --- Filesystem & Directory Iteration (UTF-8) --- */
+b32    os_cwd(char *out, usize cap);
+b32    os_file_readable(const char *path);
 b32    os_path_realpath(const char *path, char *out, usize cap);
 b32    os_dir_ensure(const char *dir_path);
 b32    os_dir_ensure_parent(const char *file_path);
@@ -77,6 +98,8 @@ b32    os_file_read_prefix(const char *path, void *dst, usize cap, usize *out_le
 u8    *os_file_read_alloc(const char *path, usize max_bytes, usize *out_len);
 /* Atomic write via sibling temp file + rename (Win32: MoveFileExW REPLACE_EXISTING). */
 b32    os_file_write_atomic(const char *path, const void *data, usize len);
+b32    os_file_write_atomic_parts(const char *path, const void *head, usize head_len,
+                                  const void *body, usize body_len);
 b32    os_file_remove(const char *path);
 b32    os_file_rename(const char *src_path, const char *dst_path);
 
@@ -134,5 +157,9 @@ b32 os_exec_capture(const char *cwd, const char *const *argv,
                     const char *const *env_kv,
                     u32 timeout_ms, usize max_bytes,
                     u8 **out_buf, usize *out_len, i32 *out_exit_code);
+b32 os_exec_capture_merged(const char *cwd, const char *const *argv,
+                           const char *const *env_kv,
+                           u32 timeout_ms, usize max_bytes,
+                           u8 **out_buf, usize *out_len, i32 *out_exit_code);
 
 #endif /* FASTC_OS_H */

@@ -1098,7 +1098,10 @@ int cmd_execute_line(char *cmd_line, FILE *reply, FrameInput *in_template, Input
         } else fprintf(reply, "ERR guest_unavailable\n");
     } else if (strcmp(cmd_line, "plugins") == 0) {
 #ifdef USE_LIBTCC_JIT
-        plugins_format_list(reply);
+        char pbuf[4096];
+        StrBuf psb = sb_from_buf(pbuf, sizeof(pbuf));
+        plugins_format_list(&psb);
+        fwrite(psb.buf, 1, (usize)psb.len, reply);
 #else
         fprintf(reply, "OK plugins=1\nPLUGIN slot=0 name=%s abi=2 gen=%d state_bytes=%llu bounds=%d caps=none app=%s\nEND\n",
                 g_rt.plugin_name[0] ? g_rt.plugin_name : "app", g_rt.active_gen,

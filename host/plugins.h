@@ -1,8 +1,7 @@
 #ifndef FASTC_PLUGINS_H
 #define FASTC_PLUGINS_H
 
-#include <stddef.h>
-#include <stdio.h>
+#include "base.h"
 #include "plugin_api.h"
 
 enum {
@@ -27,7 +26,7 @@ int  plugins_activate_slot(int slot, const char *name, const char *dir, int fd,
 int  plugins_unload_slot(int slot);
 void plugins_tick_all(const HostAPI *host);
 void plugins_shutdown_all(void);
-void plugins_format_list(FILE *out);
+void plugins_format_list(StrBuf *out);
 int  plugins_find_module_address(uptr address, uptr *out_load_base);
 
 /* HostAPI callbacks exposed to primary and auxiliary plugins. */

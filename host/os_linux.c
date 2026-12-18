@@ -3,9 +3,12 @@
 #endif
 
 #include "os.h"
-#include "fastc_prof.h"
+
+extern void fastc_prof_thread_name(const char *name) __attribute__((weak));
+extern void fastc_prof_flush(void) __attribute__((weak));
 
 #include <dirent.h>
+#include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
@@ -54,6 +57,87 @@ void *os_mem_realloc(void *ptr, usize size) {
 
 void os_mem_free(void *ptr) {
     free(ptr);
+}
+
+void os_stdout_write(const char *data, usize len) {
+    if (!data || len == 0) return;
+    usize written = 0;
+    while (written < len) {
+        isize n = write(STDOUT_FILENO, data + written, len - written);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) break;
+        written += (usize)n;
+    }
+}
+
+void os_stderr_write(const char *data, usize len) {
+    if (!data || len == 0) return;
+    usize written = 0;
+    while (written < len) {
+        isize n = write(STDERR_FILENO, data + written, len - written);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) break;
+        written += (usize)n;
+    }
+}
+
+void os_stdout_fmt(const char *fmt, ...) {
+    if (!fmt) return;
+    char stack_buf[4096];
+    va_list ap;
+    va_start(ap, fmt);
+    usize need = cstr_vfmt(stack_buf, sizeof(stack_buf), fmt, ap);
+    va_end(ap);
+    if (need < sizeof(stack_buf)) {
+        os_stdout_write(stack_buf, need);
+        return;
+    }
+    char *heap_buf = (char *)malloc(need + 1);
+    if (!heap_buf) {
+        os_stdout_write(stack_buf, sizeof(stack_buf) - 1);
+        return;
+    }
+    va_start(ap, fmt);
+    cstr_vfmt(heap_buf, need + 1, fmt, ap);
+    va_end(ap);
+    os_stdout_write(heap_buf, need);
+    free(heap_buf);
+}
+
+void os_stderr_fmt(const char *fmt, ...) {
+    if (!fmt) return;
+    char stack_buf[4096];
+    va_list ap;
+    va_start(ap, fmt);
+    usize need = cstr_vfmt(stack_buf, sizeof(stack_buf), fmt, ap);
+    va_end(ap);
+    if (need < sizeof(stack_buf)) {
+        os_stderr_write(stack_buf, need);
+        return;
+    }
+    char *heap_buf = (char *)malloc(need + 1);
+    if (!heap_buf) {
+        os_stderr_write(stack_buf, sizeof(stack_buf) - 1);
+        return;
+    }
+    va_start(ap, fmt);
+    cstr_vfmt(heap_buf, need + 1, fmt, ap);
+    va_end(ap);
+    os_stderr_write(heap_buf, need);
+    free(heap_buf);
+}
+
+void os_abort(void) {
+    abort();
+}
+
+void *os_lib_sym(void *handle, const char *name) {
+    if (!handle || !name) return NULL;
+    return dlsym(handle, name);
+}
+
+void os_lib_close(void *handle) {
+    if (handle) dlclose(handle);
 }
 
 /* --- Clocks & Process Info --- */
@@ -146,6 +230,16 @@ b32 os_state_dir(char *out, usize cap) {
 }
 
 /* --- Filesystem & Directory Iteration --- */
+
+b32 os_cwd(char *out, usize cap) {
+    if (!out || cap == 0) return 0;
+    return getcwd(out, cap) != NULL;
+}
+
+b32 os_file_readable(const char *path) {
+    if (!path || !path[0]) return 0;
+    return access(path, R_OK) == 0;
+}
 
 b32 os_path_realpath(const char *path, char *out, usize cap) {
     if (!path || !out || cap == 0) return 0;
@@ -302,7 +396,8 @@ u8 *os_file_read_alloc(const char *path, usize max_bytes, usize *out_len) {
     return buf;
 }
 
-b32 os_file_write_atomic(const char *path, const void *data, usize len) {
+b32 os_file_write_atomic_parts(const char *path, const void *head, usize head_len,
+                               const void *body, usize body_len) {
     if (!path || !path[0]) return 0;
     if (!os_dir_ensure_parent(path)) return 0;
     char temp[OS_PATH_MAX + 32];
@@ -312,24 +407,19 @@ b32 os_file_write_atomic(const char *path, const void *data, usize len) {
     if (sb.len + 1 >= sb.cap) return 0;
     int fd = mkstemp(temp);
     if (fd < 0) return 0;
-    const u8 *bytes = (const u8 *)data;
-    usize off = 0;
     b32 ok = 1;
-    while (off < len) {
-        isize written = write(fd, bytes + off, len - off);
-        if (written < 0 && errno == EINTR) continue;
-        if (written <= 0) {
-            ok = 0;
-            break;
-        }
-        off += (usize)written;
-    }
+    if (head && head_len > 0 && !os_file_write_handle(fd, head, head_len)) ok = 0;
+    if (ok && body && body_len > 0 && !os_file_write_handle(fd, body, body_len)) ok = 0;
     if (close(fd) != 0) ok = 0;
     if (!ok || rename(temp, path) != 0) {
         unlink(temp);
         return 0;
     }
     return 1;
+}
+
+b32 os_file_write_atomic(const char *path, const void *data, usize len) {
+    return os_file_write_atomic_parts(path, data, len, NULL, 0);
 }
 
 b32 os_file_remove(const char *path) {
@@ -563,7 +653,7 @@ struct OsAsyncWorker {
 
 static void *os_worker_main(void *raw) {
     OsAsyncWorker *w = (OsAsyncWorker *)raw;
-    if (w->thread_name[0]) fastc_prof_thread_name(w->thread_name);
+    if (w->thread_name[0] && fastc_prof_thread_name) fastc_prof_thread_name(w->thread_name);
 
     for (;;) {
         pthread_mutex_lock(&w->mu);
@@ -592,7 +682,7 @@ static void *os_worker_main(void *raw) {
         pthread_mutex_unlock(&w->mu);
     }
 
-    fastc_prof_flush();
+    if (fastc_prof_flush) fastc_prof_flush();
     return NULL;
 }
 
@@ -696,10 +786,11 @@ b32 os_worker_wait_timeout(OsAsyncWorker *w, u32 timeout_ms) {
 
 /* --- Bounded Subprocess Execution --- */
 
-b32 os_exec_capture(const char *cwd, const char *const *argv,
-                    const char *const *env_kv,
-                    u32 timeout_ms, usize max_bytes,
-                    u8 **out_buf, usize *out_len, i32 *out_exit_code) {
+static b32 os_exec_capture_impl(const char *cwd, const char *const *argv,
+                                const char *const *env_kv,
+                                u32 timeout_ms, usize max_bytes,
+                                b32 merge_stderr,
+                                u8 **out_buf, usize *out_len, i32 *out_exit_code) {
     if (out_buf) *out_buf = NULL;
     if (out_len) *out_len = 0;
     if (out_exit_code) *out_exit_code = -1;
@@ -729,10 +820,11 @@ b32 os_exec_capture(const char *cwd, const char *const *argv,
         int dev_null = open("/dev/null", O_RDWR);
         if (dev_null >= 0) {
             dup2(dev_null, STDIN_FILENO);
-            dup2(dev_null, STDERR_FILENO);
+            if (!merge_stderr) dup2(dev_null, STDERR_FILENO);
             if (dev_null > STDERR_FILENO) close(dev_null);
         }
         dup2(pipe_fds[1], STDOUT_FILENO);
+        if (merge_stderr) dup2(pipe_fds[1], STDERR_FILENO);
         close(pipe_fds[0]);
         close(pipe_fds[1]);
         execvp(argv[0], (char *const *)argv);
@@ -825,4 +917,20 @@ b32 os_exec_capture(const char *cwd, const char *const *argv,
     else free(buffer);
     if (out_len) *out_len = used;
     return 1;
+}
+
+b32 os_exec_capture(const char *cwd, const char *const *argv,
+                    const char *const *env_kv,
+                    u32 timeout_ms, usize max_bytes,
+                    u8 **out_buf, usize *out_len, i32 *out_exit_code) {
+    return os_exec_capture_impl(cwd, argv, env_kv, timeout_ms, max_bytes, 0,
+                                out_buf, out_len, out_exit_code);
+}
+
+b32 os_exec_capture_merged(const char *cwd, const char *const *argv,
+                           const char *const *env_kv,
+                           u32 timeout_ms, usize max_bytes,
+                           u8 **out_buf, usize *out_len, i32 *out_exit_code) {
+    return os_exec_capture_impl(cwd, argv, env_kv, timeout_ms, max_bytes, 1,
+                                out_buf, out_len, out_exit_code);
 }

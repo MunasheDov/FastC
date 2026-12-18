@@ -1,10 +1,8 @@
 /* Hashless two-tree immediate UI (sibling-walk correspondence + monotonic
  * lifetime handles) emitting directly into FastC's pointer-free DrawStream. */
-#include <stdlib.h>
-#include <stdio.h>
-#include <stdarg.h>
 #define DRAW_STREAM_OPS
 #include "fastc.h"
+#include "os.h"
 
 extern void fastc_prof_begin(const char *name) __attribute__((weak));
 extern void fastc_prof_end(void) __attribute__((weak));
@@ -257,8 +255,8 @@ static int inside(mu_Rect r, f32 x, f32 y) {
     return x >= r.x && y >= r.y && x < r.x + r.w && y < r.y + r.h;
 }
 static void ui_fail(const char *message) {
-    fprintf(stderr, "FastC UI: %s\n", message);
-    abort();
+    os_stderr_fmt("FastC UI: %s\n", message);
+    os_abort();
 }
 static UINode *node(UIWidget *w) { return (UINode *)w; }
 static UITree *cur_tree(UIStorage *u) { return &u->trees[u->cur]; }
@@ -1016,7 +1014,7 @@ void fastc_init(App *a, DrawStream *ds, const HostAPI *host) {
     a->host = host;
     a->text.size = 18;
     a->window.title = "FastC";
-    a->ui = (UIStorage *)calloc(1, sizeof(UIStorage));
+    a->ui = (UIStorage *)os_mem_calloc(1, sizeof(UIStorage));
     if (!a->ui) ui_fail("allocation failed");
     a->ui->ds = ds;
     a->ui->next_lifetime = 1;
@@ -1024,7 +1022,7 @@ void fastc_init(App *a, DrawStream *ds, const HostAPI *host) {
 
 void fastc_reset_ui(App *a) {
     if (a->ui) {
-        free(a->ui->undo.data);
+        os_mem_free(a->ui->undo.data);
         DrawStream *ds = a->ui->ds;
         u64 next = a->ui->next_lifetime ? a->ui->next_lifetime : 1;
         MemoryZero(a->ui, sizeof(*a->ui));
@@ -1056,8 +1054,8 @@ void fastc_invalidate_ui_cache(App *a) {
 }
 
 void fastc_shutdown(App *a) {
-    if (a->ui) free(a->ui->undo.data);
-    free(a->ui);
+    if (a->ui) os_mem_free(a->ui->undo.data);
+    os_mem_free(a->ui);
     a->ui = NULL;
 }
 

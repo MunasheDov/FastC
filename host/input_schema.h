@@ -73,7 +73,8 @@ static inline char *input_schema_render(void) {
     }
     sb_cstr(&sb, "} FrameInput;\n");
     if (sb.len + 1 >= sb.cap) return NULL;
-    char *out = (char *)malloc((usize)sb.len + 1);
+    extern void *os_mem_alloc(usize size);
+    char *out = (char *)os_mem_alloc((usize)sb.len + 1);
     if (!out) return NULL;
     MemoryCopy(out, buf, sb.len + 1);
     return out;

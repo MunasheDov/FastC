@@ -76,8 +76,19 @@ static int sdf_init(void) {
     const char *version = (const char *)glGetString(GL_VERSION);
     int major = 0, minor = 0;
     GLint profile = 0;
-    if (version && sscanf(version, "%d.%d", &major, &minor) == 2 &&
-        (major > 3 || (major == 3 && minor >= 3))) {
+    if (version) {
+        const char *dot = NULL;
+        const char *end = NULL;
+        i64 maj = cstr_parse_i64_prefix(version, &dot);
+        if (dot && dot > version && *dot == '.') {
+            i64 min = cstr_parse_i64_prefix(dot + 1, &end);
+            if (end && end > dot + 1) {
+                major = (int)maj;
+                minor = (int)min;
+            }
+        }
+    }
+    if (major > 3 || (major == 3 && minor >= 3)) {
         glGetIntegerv(GL_CONTEXT_PROFILE_MASK, &profile);
     }
     if (!(profile & GL_CONTEXT_COMPATIBILITY_PROFILE_BIT)) {

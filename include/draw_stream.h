@@ -96,6 +96,8 @@ typedef struct {
 } DrawStream;
 
 #ifdef DRAW_STREAM_OPS
+extern void *os_mem_alloc(usize size);
+extern void  os_mem_free(void *ptr);
 
 static inline int ds__rect_eq(mu_Rect a, mu_Rect b) {
     return a.x == b.x && a.y == b.y && a.w == b.w && a.h == b.h;
@@ -125,11 +127,11 @@ static inline int ds__grow_cmds(DrawStream *ds, u32 need) {
     u32 cap = ds->cmd_cap ? ds->cmd_cap * 2u : 512u;
     while (cap < need && cap < DRAW_STREAM_MAX_CMDS) cap *= 2u;
     if (cap > DRAW_STREAM_MAX_CMDS) cap = DRAW_STREAM_MAX_CMDS;
-    DrawCmd *buf = (DrawCmd *)malloc((usize)cap * sizeof(DrawCmd));
+    DrawCmd *buf = (DrawCmd *)os_mem_alloc((usize)cap * sizeof(DrawCmd));
     if (!buf) return 0;
     if (ds->cmds && ds->cmd_count > 0)
         MemoryCopy(buf, ds->cmds, (usize)ds->cmd_count * sizeof(DrawCmd));
-    free(ds->cmds);
+    os_mem_free(ds->cmds);
     ds->cmds = buf;
     ds->cmd_cap = cap;
     return 1;
@@ -141,11 +143,11 @@ static inline int ds__grow_text(DrawStream *ds, u32 need) {
     u32 cap = ds->text_cap ? ds->text_cap * 2u : 4096u;
     while (cap < need && cap < DRAW_STREAM_MAX_TEXT) cap *= 2u;
     if (cap > DRAW_STREAM_MAX_TEXT) cap = DRAW_STREAM_MAX_TEXT;
-    char *buf = (char *)malloc((usize)cap);
+    char *buf = (char *)os_mem_alloc((usize)cap);
     if (!buf) return 0;
     if (ds->text && ds->text_len > 0)
         MemoryCopy(buf, ds->text, (usize)ds->text_len);
-    free(ds->text);
+    os_mem_free(ds->text);
     ds->text = buf;
     ds->text_cap = cap;
     return 1;
@@ -166,8 +168,8 @@ static inline void draw_stream_reset(DrawStream *ds) {
 
 static inline void draw_stream_free(DrawStream *ds) {
     if (!ds) return;
-    free(ds->cmds);
-    free(ds->text);
+    os_mem_free(ds->cmds);
+    os_mem_free(ds->text);
     MemoryZero(ds, sizeof(*ds));
 }
 

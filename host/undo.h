@@ -26,8 +26,8 @@ void undo_bind(App *a, void *state, usize size) {
 static void undo_reserve(Undo *h, usize n) {
     if(n<=h->capacity) return;
     h->capacity=Max(n, Min(2*h->capacity+256, 2*UNDO_LIMIT));
-    h->data=realloc(h->data, h->capacity);
-    if(!h->data) abort();
+    h->data = (u8 *)os_mem_realloc(h->data, h->capacity);
+    if (!h->data) os_abort();
 }
 /* Keep redo intact until there is an actual change. Drop oldest complete
  * groups on overflow. An oversized action invalidates the whole timeline. */

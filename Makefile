@@ -46,17 +46,17 @@ all: fastc prof-dump
 
 prof-dump:
 	@mkdir -p bin
-	$(CC) -O2 -Wall -Wextra -Iinclude -Ithird_party tools/prof_dump.c -o bin/prof_dump
+	$(CC) -O2 -Wall -Wextra -Werror=format -Iinclude -Ithird_party tools/prof_dump.c -o bin/prof_dump
 
 test-prof: prof-dump
 	@mkdir -p build
-	$(CC) -O0 -Wall -Wextra -Werror=format -Ithird_party -Iinclude -Ihost tests/prof_test.c host/prof.c host/os_linux.c -lpthread -o build/prof-test
+	$(CC) -O0 -Wall -Wextra -Werror=format -Ithird_party -Iinclude -Ihost tests/prof_test.c host/prof.c host/os_linux.c -ldl -lpthread -o build/prof-test
 	./build/prof-test ./bin/prof_dump
 
 .PHONY: test-modules
 test-modules:
 	@mkdir -p build
-	$(CC) -Wall -Wextra -rdynamic $(HOST_INC) tools/module_probe.c host/ui.c $(HOME)/.local/lib/libtcc.a -Wl,--no-as-needed -latomic -ldl -lm -lpthread -o build/module-probe
+	$(CC) -Wall -Wextra -Werror=format -rdynamic $(HOST_INC) tools/module_probe.c host/ui.c host/os_linux.c $(HOME)/.local/lib/libtcc.a -Wl,--no-as-needed -latomic -ldl -lm -lpthread -o build/module-probe
 	./build/module-probe
 	FASTC_PROBE_DEMO=1 timeout 10 ./build/module-probe
 	FASTC_PROBE_DEMO=1 FASTC_BOUNDS_OBJECT=$(HOME)/.local/lib/tcc/bcheck.o FASTC_BACKTRACE_OBJECT=$(HOME)/.local/lib/tcc/bt-exe.o timeout 10 ./build/module-probe --bounds
@@ -83,23 +83,23 @@ test-render:
 	@mkdir -p build
 	$(CC) -O0 -Wall -Wextra -Werror=format -ffunction-sections -fdata-sections $(HOST_INC) \
 	  tests/guest_render_test.c host/prof.c host/os_linux.c \
-	  -Wl,--gc-sections -lm -lpthread -o build/guest-render-test
+	  -Wl,--gc-sections -ldl -lm -lpthread -o build/guest-render-test
 	./build/guest-render-test
 
 .PHONY: test-ui test-treemap test-decisions
 test-ui:
 	@mkdir -p build
-	$(CC) -O0 -Wall -Wextra $(HOST_INC) tests/ui_test.c host/ui.c -lm -o build/ui-test
+	$(CC) -O0 -Wall -Wextra -Werror=format $(HOST_INC) tests/ui_test.c host/ui.c host/os_linux.c -ldl -lm -lpthread -o build/ui-test
 	./build/ui-test
 
 test-treemap:
 	@mkdir -p build
-	$(CC) -O0 -Wall -Wextra $(HOST_INC) tests/treemap_test.c -lm -o build/treemap-test
+	$(CC) -O0 -Wall -Wextra -Werror=format $(HOST_INC) tests/treemap_test.c -lm -o build/treemap-test
 	./build/treemap-test
 
 test-decisions:
 	@mkdir -p build
-	$(CC) -O0 -Wall -Wextra $(HOST_INC) tests/decisions_test.c host/decisions.c host/os_linux.c host/prof.c -lpthread -o build/decisions-test
+	$(CC) -O0 -Wall -Wextra -Werror=format $(HOST_INC) tests/decisions_test.c host/decisions.c host/os_linux.c host/prof.c -ldl -lpthread -o build/decisions-test
 	./build/decisions-test .
 
 lint:

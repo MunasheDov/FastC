@@ -200,3 +200,11 @@ int wasm_load_file(const char *name, void *buf, u64 cap, u64 *out_size) {
     if (out_size) *out_size = 0;
     return 0;
 }
+
+/* --- FastC OS layer shims for freestanding WASM --- */
+void *os_mem_alloc(usize size) { return malloc(size); }
+void *os_mem_calloc(usize count, usize elem_size) { return calloc(count, elem_size); }
+void *os_mem_realloc(void *ptr, usize size) { return realloc(ptr, size); }
+void  os_mem_free(void *ptr) { free(ptr); }
+void  os_stderr_fmt(const char *fmt, ...) { (void)fmt; }
+void  os_abort(void) { __builtin_trap(); }
