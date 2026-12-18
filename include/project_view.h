@@ -9,6 +9,8 @@
 #define PROJECT_HIDDEN_MAX 32
 #define PROJECT_HIDDEN_PATH_MAX 256
 #define PROJECT_GIT_AUTHORS_MAX 64
+#define PROJECT_DECISIONS_MAX 64
+#define PROJECT_DECISION_NOTE_MAX 128
 
 enum {
     PROJECT_GIT_NONE = 0,
@@ -17,6 +19,50 @@ enum {
     PROJECT_GIT_UNTRACKED = 3,
     PROJECT_GIT_CONFLICT = 4,
 };
+
+enum {
+    PROJECT_DECISION_CAP = 0,
+    PROJECT_DECISION_FALLBACK = 1,
+    PROJECT_DECISION_FOOTPRINT = 2,
+    PROJECT_DECISION_SCHEMA = 3,
+    PROJECT_DECISION_TEST = 4,
+    PROJECT_DECISION_NOTE = 5,
+    PROJECT_DECISION_CATEGORY_COUNT = 6,
+};
+
+enum {
+    PROJECT_DECISION_SEVERITY_INFO = 0,
+    PROJECT_DECISION_SEVERITY_MEDIUM = 1,
+    PROJECT_DECISION_SEVERITY_HIGH = 2,
+};
+
+enum {
+    PROJECT_DECISION_PENDING = 0,
+    PROJECT_DECISION_ACCEPTED = 1,
+    PROJECT_DECISION_LOCKED = 2,
+    PROJECT_DECISION_REJECTED = 3,
+};
+
+enum {
+    PROJECT_DECISION_SCOPE_WORKING = 0,
+    PROJECT_DECISION_SCOPE_LAST_COMMIT = 1,
+    PROJECT_DECISION_SCOPE_LAST_5 = 2,
+    PROJECT_DECISION_SCOPE_CHECKPOINT = 3,
+    PROJECT_DECISION_SCOPE_COUNT = 4,
+};
+
+typedef struct {
+    unsigned long long fingerprint;
+    unsigned line;
+    unsigned char category;
+    unsigned char severity;
+    unsigned char status;
+    unsigned char reserved_pad;
+    char path[128];
+    char title[96];
+    char detail[160];
+    char note[PROJECT_DECISION_NOTE_MAX];
+} ProjectDecision;
 
 typedef struct {
     int loaded;
@@ -56,7 +102,7 @@ typedef struct {
     unsigned short fan_out;
 } ProjectTreeNode;
 
-#define PROJECT_META_PAGE_BYTES (140u * 4096u)
+#define PROJECT_META_PAGE_BYTES (152u * 4096u)
 #define PROJECT_TREE_PAGE_BYTES (340u * 4096u)
 #define PROJECT_VIEW_MAP_BYTES  (PROJECT_META_PAGE_BYTES + PROJECT_TREE_PAGE_BYTES)
 
@@ -67,6 +113,7 @@ typedef struct {
     unsigned long long prefs_revision; \
     unsigned long long git_revision; \
     unsigned long long diff_revision; \
+    unsigned long long decision_revision; \
     char root[1024], directory[1024], selected[1024], status[256]; \
     int recent_count, entry_count; \
     char recent[8][1024]; \
@@ -99,7 +146,18 @@ typedef struct {
     int diff_truncated; \
     char diff_target[1024]; \
     unsigned diff_length; \
-    char diff_text[PROJECT_DIFF_MAX + 1];
+    char diff_text[PROJECT_DIFF_MAX + 1]; \
+    int decision_scanning; \
+    int decision_scope; \
+    int decision_count; \
+    int decision_total_found; \
+    int decision_pending_count; \
+    int decision_rejected_count; \
+    int decision_locked_count; \
+    int decision_accepted_count; \
+    char decision_checkpoint[48]; \
+    char decision_head[48]; \
+    ProjectDecision decisions[PROJECT_DECISIONS_MAX];
 
 typedef struct {
     PROJECT_VIEW_META_FIELDS

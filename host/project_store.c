@@ -502,3 +502,289 @@ int project_store_load_metrics(const char *root, ProjectMetricRecord *records, i
     free(buffer);
     return loaded;
 }
+
+static void decisions_filename(const char *root, char name[40]) {
+    unsigned long long hash = 14695981039346656037ULL;
+    while (*root) hash = (hash ^ (unsigned char)*root++) * 1099511628211ULL;
+    snprintf(name, 40, "decisions-%016llx.conf", hash);
+}
+
+static int valid_git_revision(const char *revision) {
+    if (!revision || !*revision) return 0;
+    size_t length = 0;
+    while (revision[length]) {
+        char character = revision[length];
+        int is_hex = (character >= '0' && character <= '9') ||
+                     (character >= 'a' && character <= 'f') ||
+                     (character >= 'A' && character <= 'F');
+        if (!is_hex || length >= 40) return 0;
+        length++;
+    }
+    return length >= 7;
+}
+
+static void sanitize_single_line(const char *source, char *destination, size_t capacity) {
+    if (!destination || capacity == 0) return;
+    size_t out_index = 0;
+    if (source) {
+        for (size_t index = 0; source[index] && out_index + 1 < capacity; ++index) {
+            unsigned char byte = (unsigned char)source[index];
+            if (byte == '\r' || byte == '\n' || byte == '\t') {
+                destination[out_index++] = ' ';
+            } else if (byte >= 32 && byte != 127) {
+                destination[out_index++] = (char)byte;
+            }
+        }
+    }
+    while (out_index > 0 && destination[out_index - 1] == ' ') out_index--;
+    destination[out_index] = '\0';
+}
+
+int project_store_save_decisions(const char *root, const ProjectDecisionStore *store) {
+    enum { DECISION_STORE_BUFFER_BYTES = 65536 };
+    char canonical_root[1024];
+    char state_directory[PATH_MAX];
+    char temp_path[PATH_MAX];
+    char destination_path[PATH_MAX];
+    char file_name[40];
+    if (!store || !canonical(root, canonical_root) || !directory(state_directory, 1)) return 0;
+    decisions_filename(canonical_root, file_name);
+    if (snprintf(destination_path, sizeof destination_path, "%s/%s", state_directory, file_name) >= PATH_MAX ||
+        snprintf(temp_path, sizeof temp_path, "%s/.decisions-XXXXXX", state_directory) >= PATH_MAX)
+        return 0;
+
+    char *output = (char *)malloc(DECISION_STORE_BUFFER_BYTES);
+    if (!output) return 0;
+
+    int scope = clamp_int(store->scope, 0, PROJECT_DECISION_SCOPE_COUNT - 1);
+    int used = snprintf(output, DECISION_STORE_BUFFER_BYTES,
+                        "root=%s\nscope=%d\n", canonical_root, scope);
+    if (used < 0 || used >= DECISION_STORE_BUFFER_BYTES) {
+        free(output);
+        return 0;
+    }
+
+    if (valid_git_revision(store->checkpoint)) {
+        int added = snprintf(output + used, (size_t)(DECISION_STORE_BUFFER_BYTES - used),
+                             "checkpoint=%s\n", store->checkpoint);
+        if (added < 0 || used + added >= DECISION_STORE_BUFFER_BYTES) {
+            free(output);
+            return 0;
+        }
+        used += added;
+    }
+
+    int entry_count = clamp_int(store->entry_count, 0, PROJECT_DECISION_TRIAGE_MAX);
+    for (int index = 0; index < entry_count; ++index) {
+        const ProjectDecisionTriageEntry *entry = &store->entries[index];
+        if (!entry->fingerprint) continue;
+        if (entry->status == PROJECT_DECISION_PENDING && !entry->note[0]) continue;
+        unsigned status = entry->status <= PROJECT_DECISION_REJECTED ? entry->status : PROJECT_DECISION_PENDING;
+        char clean_note[PROJECT_DECISION_NOTE_MAX];
+        sanitize_single_line(entry->note, clean_note, sizeof clean_note);
+        int added = snprintf(output + used, (size_t)(DECISION_STORE_BUFFER_BYTES - used),
+                             "entry=%016llx %u %s\n",
+                             (unsigned long long)entry->fingerprint, status, clean_note);
+        if (added < 0 || used + added >= DECISION_STORE_BUFFER_BYTES) break;
+        used += added;
+    }
+
+    int file_descriptor = mkstemp(temp_path);
+    if (file_descriptor < 0) {
+        free(output);
+        return 0;
+    }
+    int write_ok = write_all(file_descriptor, output, (size_t)used);
+    free(output);
+    if (close(file_descriptor) || !write_ok || rename(temp_path, destination_path)) {
+        unlink(temp_path);
+        return 0;
+    }
+    return 1;
+}
+
+int project_store_load_decisions(const char *root, ProjectDecisionStore *store) {
+    enum { DECISION_STORE_BUFFER_BYTES = 65536 };
+    if (!store) return 0;
+    memset(store, 0, sizeof *store);
+    store->scope = PROJECT_DECISION_SCOPE_LAST_5;
+
+    char canonical_root[1024];
+    char state_directory[PATH_MAX];
+    char file_path[PATH_MAX];
+    char file_name[40];
+    if (!canonical(root, canonical_root) || !directory(state_directory, 0)) return 0;
+    decisions_filename(canonical_root, file_name);
+    if (snprintf(file_path, sizeof file_path, "%s/%s", state_directory, file_name) >= PATH_MAX)
+        return 0;
+
+    int file_descriptor = open(file_path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+    if (file_descriptor < 0) return 0;
+    struct stat file_stat;
+    if (fstat(file_descriptor, &file_stat) != 0 || !S_ISREG(file_stat.st_mode) ||
+        file_stat.st_uid != geteuid() || file_stat.st_size <= 0 ||
+        file_stat.st_size >= DECISION_STORE_BUFFER_BYTES) {
+        close(file_descriptor);
+        return 0;
+    }
+
+    char *buffer = (char *)malloc(DECISION_STORE_BUFFER_BYTES);
+    if (!buffer) {
+        close(file_descriptor);
+        return 0;
+    }
+    size_t total = 0;
+    while (total + 1 < DECISION_STORE_BUFFER_BYTES) {
+        ssize_t count = read(file_descriptor, buffer + total, DECISION_STORE_BUFFER_BYTES - 1 - total);
+        if (count < 0 && errno == EINTR) continue;
+        if (count <= 0) break;
+        total += (size_t)count;
+    }
+    close(file_descriptor);
+    if (total == 0) {
+        free(buffer);
+        return 0;
+    }
+    buffer[total] = '\0';
+
+    ProjectDecisionStore parsed;
+    memset(&parsed, 0, sizeof parsed);
+    parsed.scope = PROJECT_DECISION_SCOPE_LAST_5;
+    int root_matched = 0;
+    char *cursor = buffer;
+    while (*cursor) {
+        char *line_end = strchr(cursor, '\n');
+        if (line_end) *line_end = '\0';
+        if (!strncmp(cursor, "root=", 5)) {
+            root_matched = !strcmp(cursor + 5, canonical_root);
+        } else if (!strncmp(cursor, "scope=", 6)) {
+            parsed.scope = clamp_int(atoi(cursor + 6), 0, PROJECT_DECISION_SCOPE_COUNT - 1);
+        } else if (!strncmp(cursor, "checkpoint=", 11)) {
+            if (valid_git_revision(cursor + 11)) {
+                snprintf(parsed.checkpoint, sizeof parsed.checkpoint, "%s", cursor + 11);
+            }
+        } else if (!strncmp(cursor, "entry=", 6) && parsed.entry_count < PROJECT_DECISION_TRIAGE_MAX) {
+            char *after_hash = NULL;
+            unsigned long long fingerprint = strtoull(cursor + 6, &after_hash, 16);
+            if (fingerprint && after_hash && *after_hash == ' ') {
+                char *after_status = NULL;
+                long status_value = strtol(after_hash + 1, &after_status, 10);
+                if (after_status && after_status > after_hash + 1 &&
+                    status_value >= PROJECT_DECISION_PENDING && status_value <= PROJECT_DECISION_REJECTED) {
+                    const char *note_start = (*after_status == ' ') ? after_status + 1 : "";
+                    ProjectDecisionTriageEntry *entry = &parsed.entries[parsed.entry_count++];
+                    memset(entry, 0, sizeof *entry);
+                    entry->fingerprint = (uint64_t)fingerprint;
+                    entry->status = (unsigned char)status_value;
+                    sanitize_single_line(note_start, entry->note, sizeof entry->note);
+                }
+            }
+        }
+        if (!line_end) break;
+        cursor = line_end + 1;
+    }
+    free(buffer);
+    if (!root_matched) return 0;
+    parsed.loaded = 1;
+    *store = parsed;
+    return 1;
+}
+
+static const char *decision_category_token(unsigned char category) {
+    static const char *const names[PROJECT_DECISION_CATEGORY_COUNT] = {
+        "cap", "fallback", "footprint", "schema", "test", "note"
+    };
+    return category < PROJECT_DECISION_CATEGORY_COUNT ? names[category] : "other";
+}
+
+/* Record a locked decision in <project_root>/.managerc_contracts without duplicating
+ * existing fingerprints so programmatic contract runners can consume the file directly. */
+int project_store_append_contract(const char *root, const ProjectDecision *decision) {
+    enum { CONTRACTS_FILE_MAX_BYTES = 262144 };
+    char canonical_root[1024];
+    char destination_path[PATH_MAX];
+    char temp_path[PATH_MAX];
+    if (!decision || !decision->fingerprint || !canonical(root, canonical_root)) return 0;
+    if (snprintf(destination_path, sizeof destination_path, "%s/.managerc_contracts", canonical_root) >= PATH_MAX ||
+        snprintf(temp_path, sizeof temp_path, "%s/.managerc_contracts.XXXXXX", canonical_root) >= PATH_MAX)
+        return 0;
+
+    char *existing = NULL;
+    size_t existing_length = 0;
+    int read_fd = open(destination_path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+    if (read_fd >= 0) {
+        struct stat file_stat;
+        if (fstat(read_fd, &file_stat) == 0 && S_ISREG(file_stat.st_mode) &&
+            file_stat.st_size > 0 && file_stat.st_size < CONTRACTS_FILE_MAX_BYTES) {
+            existing = (char *)malloc((size_t)file_stat.st_size + 1);
+            if (existing) {
+                while (existing_length < (size_t)file_stat.st_size) {
+                    ssize_t count = read(read_fd, existing + existing_length,
+                                         (size_t)file_stat.st_size - existing_length);
+                    if (count < 0 && errno == EINTR) continue;
+                    if (count <= 0) break;
+                    existing_length += (size_t)count;
+                }
+                existing[existing_length] = '\0';
+            }
+        }
+        close(read_fd);
+    }
+
+    char fingerprint_tag[32];
+    snprintf(fingerprint_tag, sizeof fingerprint_tag, "lock %016llx ",
+             (unsigned long long)decision->fingerprint);
+    if (existing && strstr(existing, fingerprint_tag)) {
+        free(existing);
+        return 1;
+    }
+
+    char clean_path[128];
+    char clean_title[96];
+    char clean_note[160];
+    sanitize_single_line(decision->path, clean_path, sizeof clean_path);
+    sanitize_single_line(decision->title, clean_title, sizeof clean_title);
+    sanitize_single_line(decision->note[0] ? decision->note : decision->detail,
+                         clean_note, sizeof clean_note);
+
+    const char *header =
+        "# ManagerC locked architectural contracts\n"
+        "# format: lock <fingerprint> <category> <path>:<line> | <title> | <rule>\n";
+    char new_line[512];
+    int new_line_length = snprintf(new_line, sizeof new_line,
+                                   "lock %016llx %s %s:%u | %s | %s\n",
+                                   (unsigned long long)decision->fingerprint,
+                                   decision_category_token(decision->category),
+                                   clean_path[0] ? clean_path : ".",
+                                   decision->line,
+                                   clean_title[0] ? clean_title : "Locked decision",
+                                   clean_note);
+    if (new_line_length < 0 || new_line_length >= (int)sizeof new_line) {
+        free(existing);
+        return 0;
+    }
+
+    int write_fd = mkstemp(temp_path);
+    if (write_fd < 0) {
+        free(existing);
+        return 0;
+    }
+    int write_ok = 1;
+    if (existing && existing_length > 0) {
+        write_ok = write_all(write_fd, existing, existing_length);
+        if (write_ok && existing[existing_length - 1] != '\n') {
+            write_ok = write_all(write_fd, "\n", 1);
+        }
+    } else {
+        write_ok = write_all(write_fd, header, strlen(header));
+    }
+    if (write_ok) {
+        write_ok = write_all(write_fd, new_line, (size_t)new_line_length);
+    }
+    free(existing);
+    if (close(write_fd) || !write_ok || rename(temp_path, destination_path)) {
+        unlink(temp_path);
+        return 0;
+    }
+    return 1;
+}

@@ -6,7 +6,22 @@
 
 enum {
     PROJECT_FILE_IMPORTS_MAX = 24,
+    PROJECT_DECISION_TRIAGE_MAX = 256,
 };
+
+typedef struct {
+    uint64_t fingerprint;
+    unsigned char status;
+    char note[PROJECT_DECISION_NOTE_MAX];
+} ProjectDecisionTriageEntry;
+
+typedef struct {
+    int loaded;
+    int scope;
+    char checkpoint[48];
+    int entry_count;
+    ProjectDecisionTriageEntry entries[PROJECT_DECISION_TRIAGE_MAX];
+} ProjectDecisionStore;
 
 typedef struct {
     uint64_t dev;
@@ -29,6 +44,9 @@ int project_store_load_preferences(const char *root, ProjectPreferences *prefere
 int project_store_save_preferences(const char *root, const ProjectPreferences *preferences);
 int project_store_load_metrics(const char *root, ProjectMetricRecord *records, int max_records);
 int project_store_save_metrics(const char *root, const ProjectMetricRecord *records, int record_count);
+int project_store_load_decisions(const char *root, ProjectDecisionStore *store);
+int project_store_save_decisions(const char *root, const ProjectDecisionStore *store);
+int project_store_append_contract(const char *root, const ProjectDecision *decision);
 /* Returns 0..8 existing canonical roots, newest save first. */
 int project_store_recent(char paths[8][1024]);
 
