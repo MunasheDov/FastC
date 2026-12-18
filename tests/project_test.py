@@ -526,10 +526,11 @@ with tempfile.TemporaryDirectory() as tmp:
                     eng_txt = cmd('dump layout text')
                     m_rend = re.search(r'TEXT (\d+) (\d+) font=0 "renderer\.c"', eng_txt)
                     assert m_rend, eng_txt
-                    # Currently in Git diff lens (color_mode == 4) -> left-click enters Git Diff viewer (view 1).
+                    # Currently in Git diff lens (color_mode == 4):
+                    # Clean (unmodified) file engine/renderer.c opens Source text view (view 0), NOT an empty diff.
                     cmd(f'input click {int(m_rend.group(1)) + 8} {int(m_rend.group(2)) + 6}')
                     cmd('step 2')
-                    assert state_array('pane_view')[0] == '1', state_array('pane_view')
+                    assert state_array('pane_view')[0] == '0', state_array('pane_view')
                     assert 'selected=engine/renderer.c' in cmd('project status'), cmd('project status')
                     assert 'WIDGET "p0_nav_back"' in cmd('dump layout widgets'), cmd('dump layout widgets')
                     # Back returns to Treemap zoomed right back to engine/!
@@ -537,10 +538,10 @@ with tempfile.TemporaryDirectory() as tmp:
                     cmd('step 2')
                     assert state_array('pane_view')[0] == '5', state_array('pane_view')
                     assert int(state_fields()['treemap_zoom']) == eng_zoom, state_fields()
-                    # Forward re-enters Git Diff on engine/renderer.c; Back returns to engine/.
+                    # Forward re-enters Source on engine/renderer.c; Back returns to engine/.
                     cmd('input nav forward')
                     cmd('step 2')
-                    assert state_array('pane_view')[0] == '1', state_array('pane_view')
+                    assert state_array('pane_view')[0] == '0', state_array('pane_view')
                     cmd('input nav back')
                     cmd('step 2')
                     assert state_array('pane_view')[0] == '5' and int(state_fields()['treemap_zoom']) == eng_zoom, state_fields()
@@ -548,10 +549,18 @@ with tempfile.TemporaryDirectory() as tmp:
                     cmd('step 1')
                     assert int(state_fields()['treemap_zoom']) == 0, state_fields()
 
-                    # Middle-click file tile in Git diff lens opens it in a new Git Diff tab in the current pane.
+                    # Modified file (hot.c) in Git diff lens: left-click enters Git Diff viewer (view 1)
+                    # and middle-click opens a new Git Diff tab in the current pane.
                     root_txt = cmd('dump layout text')
                     m_hot_mc = re.search(r'TEXT (\d+) (\d+) font=0 "hot\.c"', root_txt)
                     assert m_hot_mc, root_txt
+                    cmd(f'input click {int(m_hot_mc.group(1)) + 8} {int(m_hot_mc.group(2)) + 6}')
+                    cmd('step 2')
+                    assert state_array('pane_view')[0] == '1', state_array('pane_view')
+                    assert 'selected=hot.c' in cmd('project status'), cmd('project status')
+                    cmd('input click-widget p0_nav_back')
+                    cmd('step 2')
+                    assert state_array('pane_view')[0] == '5', state_array('pane_view')
                     cmd(f'input mclick {int(m_hot_mc.group(1)) + 8} {int(m_hot_mc.group(2)) + 6}')
                     cmd('step 2')
                     assert state_fields()['pane_leaf_count'] == '1', state_fields()

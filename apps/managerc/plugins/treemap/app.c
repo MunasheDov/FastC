@@ -1882,7 +1882,7 @@ static void tm_draw_hover_tooltip(App *app, const ProjectAPI *api,
     }
     const char *action_hint = in->is_dir
         ? "\nClick header: zoom  \xc2\xb7  Mid: new tab  \xc2\xb7  Right-click: menu"
-        : (pane_live_color == COLOR_GIT_DIFF)
+        : (pane_live_color == COLOR_GIT_DIFF && v->git_available && in->git_status != PROJECT_GIT_NONE)
             ? "\nClick: git diff  \xc2\xb7  Mid: diff tab  \xc2\xb7  Shift+Click: source  \xc2\xb7  Right-click: menu"
             : (v->git_available && in->git_status != PROJECT_GIT_NONE)
                 ? "\nClick: open  \xc2\xb7  Mid: new tab  \xc2\xb7  Shift+Click: git diff  \xc2\xb7  Right-click: menu"

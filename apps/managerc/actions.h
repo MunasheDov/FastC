@@ -402,7 +402,11 @@ static i32 viewer_rank_for_target(u32 ctx, const ProjectView *v, TargetRef targe
 
         i32 score = c->base_priority;
         if (exact_ext) score += 45;
-        if (c->preferred_ctx && (ctx & c->preferred_ctx)) score += 40;
+        if (c->preferred_ctx && (ctx & c->preferred_ctx)) {
+            if (e->view_kind != VIEW_GIT_DIFF || !(traits & VIEWER_CAP_FILE) || (traits & VIEWER_CAP_DIRTY)) {
+                score += 40;
+            }
+        }
         if (e->view_kind == VIEW_GIT_DIFF && (traits & VIEWER_CAP_DIRTY)) score += 10;
         if ((traits & VIEWER_CAP_BINARY) && !(c->accepts & VIEWER_CAP_BINARY) && !exact_ext) score -= 25;
         if (ini_pref_scheme && cstr_match(c->scheme, ini_pref_scheme)) score += 100;
