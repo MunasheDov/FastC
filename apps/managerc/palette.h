@@ -33,6 +33,9 @@ typedef enum {
     CMD_PANE_CLOSE,
     CMD_PANE_COMPARE_TREEMAPS,
     CMD_PANE_SET_VIEW,
+    CMD_TOGGLE_DECISIONS,
+    CMD_DECISION_CHECKPOINT,
+    CMD_DECISION_COPY_REDIRECTS,
 } ManagerCommandId;
 
 typedef struct {
@@ -75,6 +78,10 @@ static const ManagerCommandSpec STATIC_COMMANDS[] = {
     { CMD_PANE_SET_VIEW,         VIEW_GIT_DIFF,       "Pane: View Git Diff",             "" },
     { CMD_PANE_SET_VIEW,         VIEW_METRICS_TABLE,  "Pane: View Metrics Table",        "" },
     { CMD_PANE_SET_VIEW,         VIEW_FILES,          "Pane: View Files",                "" },
+    { CMD_PANE_SET_VIEW,         VIEW_DECISIONS,      "Pane: View Decision Inbox",       "" },
+    { CMD_TOGGLE_DECISIONS,      0,                   "View: Toggle Decision Inbox",     "Ctrl+D" },
+    { CMD_DECISION_CHECKPOINT,   0,                   "Decisions: Mark Checkpoint at HEAD", "" },
+    { CMD_DECISION_COPY_REDIRECTS, 0,                 "Decisions: Copy Redirects Prompt", "" },
 };
 
 enum {
@@ -304,6 +311,15 @@ static void manager_execute_command(App *app, AppState *state, const ProjectAPI 
                 undo_commit(app);
             }
         } break;
+        case CMD_TOGGLE_DECISIONS: {
+            pane_toggle_decisions_view(app, state);
+        } break;
+        case CMD_DECISION_CHECKPOINT: {
+            if (api->request && view->decision_head[0]) api->request("decision-checkpoint");
+        } break;
+        case CMD_DECISION_COPY_REDIRECTS: {
+            decision_copy_redirects(app, state, view);
+        } break;
         default: break;
     }
 }
@@ -422,6 +438,8 @@ static void palette_rebuild_matches(const AppState *state, const ProjectView *vi
             if (spec->id == CMD_NAV_BACK && state->nav_pos <= 0) continue;
             if (spec->id == CMD_NAV_FORWARD && state->nav_pos + 1 >= state->nav_len) continue;
             if (spec->id == CMD_REFRESH_GIT && !view->git_available) continue;
+            if (spec->id == CMD_DECISION_CHECKPOINT && !view->decision_head[0]) continue;
+            if (spec->id == CMD_DECISION_COPY_REDIRECTS && view->decision_rejected_count <= 0) continue;
 
             S32 title_len = (S32)cstring8_length(spec->title);
             S32 score = fastc_fuzzy_score(query, query_len, spec->title, title_len);

@@ -1,0 +1,932 @@
+#ifndef MANAGERC_DECISION_VIEW_H
+#define MANAGERC_DECISION_VIEW_H
+
+enum {
+    DEC_FILTER_PENDING = 0,
+    DEC_FILTER_ALL = 1,
+    DEC_FILTER_CAPS = 2,
+    DEC_FILTER_FALLBACKS = 3,
+    DEC_FILTER_FOOTPRINT = 4,
+    DEC_FILTER_SCHEMA = 5,
+    DEC_FILTER_TESTS = 6,
+    DEC_FILTER_NOTES = 7,
+    DEC_FILTER_REJECTED = 8,
+    DEC_FILTER_LOCKED = 9,
+    DEC_FILTER_COUNT = 10,
+};
+
+static const char *const DECISION_FILTER_LABELS[DEC_FILTER_COUNT] = {
+    "Pending",
+    "All",
+    "Caps",
+    "Fallbacks",
+    "Footprint",
+    "Schema",
+    "Tests",
+    "Notes",
+    "Redirected",
+    "Locked",
+};
+
+static const char *const DECISION_SCOPE_LABELS[PROJECT_DECISION_SCOPE_COUNT] = {
+    "Working tree",
+    "Last commit",
+    "Last 5 commits",
+    "Since checkpoint",
+};
+
+static const char *const DECISION_CAT_TAGS[PROJECT_DECISION_CATEGORY_COUNT] = {
+    "CAP",
+    "FALLBACK",
+    "FOOTPRINT",
+    "SCHEMA",
+    "TEST",
+    "NOTE",
+};
+
+enum {
+    DEC_SUMMARY_H = 30,
+    DEC_CARD_H = 82,
+    DEC_ACT_NONE = 0,
+    DEC_ACT_ACCEPT = 1,
+    DEC_ACT_LOCK = 2,
+    DEC_ACT_REDIRECT = 3,
+    DEC_ACT_PEEK = 4,
+    DEC_ACT_RESET = 5,
+    DEC_ACT_SAVE_NOTE = 6,
+    DEC_ACT_CANCEL_NOTE = 7,
+};
+
+typedef struct {
+    int indices[PROJECT_DECISIONS_MAX];
+    int count;
+    int category_counts[PROJECT_DECISION_CATEGORY_COUNT];
+} DecisionFilterResult;
+
+typedef struct {
+    const ProjectView *view;
+    int filtered[PROJECT_DECISIONS_MAX];
+    int count;
+    int first_card;
+    int selected_row;
+    int hovered_row;
+    int hovered_action;
+    int editing;
+    U64 edit_fp;
+    const char *edit_note;
+    int edit_cursor;
+    int edit_sel_all;
+    int active_pane;
+} DecisionDrawContext;
+
+static DecisionDrawContext g_dec_draw[PANE_MAX];
+static int g_dec_colors_ready;
+static mu_Color g_dec_cat_accent[PROJECT_DECISION_CATEGORY_COUNT];
+static mu_Color g_dec_cat_pill_bg[PROJECT_DECISION_CATEGORY_COUNT];
+static mu_Color g_dec_cat_pill_fg[PROJECT_DECISION_CATEGORY_COUNT];
+static int g_dec_live_scope_sent = -1;
+
+static void decision_init_colors(void) {
+    if (g_dec_colors_ready) return;
+    g_dec_colors_ready = 1;
+    static const F32 hues[PROJECT_DECISION_CATEGORY_COUNT] = {
+        62.0f,   /* CAP: amber */
+        24.0f,   /* FALLBACK: coral-rust */
+        204.0f,  /* FOOTPRINT: slate-teal */
+        266.0f,  /* SCHEMA: cobalt-violet */
+        12.0f,   /* TEST: crimson-rose */
+        152.0f,  /* NOTE: sage-green */
+    };
+    for (int index = 0; index < PROJECT_DECISION_CATEGORY_COUNT; ++index) {
+        F32 rad = tm_deg_to_rad(hues[index]);
+        g_dec_cat_accent[index]  = oklch_to_srgb(0.64f, 0.135f, rad, 255);
+        g_dec_cat_pill_bg[index] = oklch_to_srgb(0.28f, 0.055f, rad, 255);
+        g_dec_cat_pill_fg[index] = oklch_to_srgb(0.84f, 0.085f, rad, 255);
+    }
+}
+
+static void decision_sb_hex64(StrBuf *buffer, U64 value) {
+    static const char hex[16] = "0123456789abcdef";
+    for (int shift = 60; shift >= 0; shift -= 4) {
+        sb_char(buffer, hex[(value >> shift) & 0xfu]);
+    }
+}
+
+static void decision_send_triage(const ProjectAPI *api, U64 fingerprint,
+                                 const char *action_name, const char *note) {
+    if (!api || !api->request || !fingerprint || !action_name) return;
+    char command[320];
+    StrBuf buffer = sb_from_buf(command, sizeof(command));
+    sb_cstr(&buffer, "decision-triage ");
+    decision_sb_hex64(&buffer, fingerprint);
+    sb_char(&buffer, ' ');
+    sb_cstr(&buffer, action_name);
+    if (note && *note) {
+        sb_char(&buffer, ' ');
+        sb_cstr(&buffer, note);
+    }
+    api->request(command);
+}
+
+static void decision_send_scope(const ProjectAPI *api, int scope, int preview_only) {
+    if (!api || !api->request) return;
+    char command[48];
+    StrBuf buffer = sb_from_buf(command, sizeof(command));
+    sb_cstr(&buffer, preview_only ? "decision-preview " : "decision-scope ");
+    sb_u64(&buffer, (U64)(U32)Clamp(0, scope, PROJECT_DECISION_SCOPE_COUNT - 1));
+    api->request(command);
+}
+
+static void decision_copy_redirects(App *app, AppState *state, const ProjectView *view) {
+    if (!view || !app || !app->host || !app->host->set_clipboard) return;
+    static char prompt_buf[16384];
+    StrBuf out = sb_from_buf(prompt_buf, sizeof(prompt_buf));
+    sb_cstr(&out, "Please address these decision redirects from ManagerC:\n\n");
+    int count = 0;
+    for (int index = 0; index < view->decision_count && index < PROJECT_DECISIONS_MAX; ++index) {
+        const ProjectDecision *item = &view->decisions[index];
+        if (item->status != PROJECT_DECISION_REJECTED) continue;
+        count++;
+        sb_u64(&out, (U64)(U32)count);
+        sb_cstr(&out, ". [");
+        sb_cstr(&out, item->category < PROJECT_DECISION_CATEGORY_COUNT
+                      ? DECISION_CAT_TAGS[item->category] : "OTHER");
+        sb_cstr(&out, "] `");
+        sb_cstr(&out, item->path);
+        sb_char(&out, ':');
+        sb_u64(&out, (U64)item->line);
+        sb_cstr(&out, "` — ");
+        sb_cstr(&out, item->title);
+        sb_char(&out, '\n');
+        if (item->detail[0]) {
+            sb_cstr(&out, "   Detail: `");
+            sb_cstr(&out, item->detail);
+            sb_cstr(&out, "`\n");
+        }
+        sb_cstr(&out, "   Directive: ");
+        sb_cstr(&out, item->note[0] ? item->note : "Reconsider or remove this decision");
+        sb_char(&out, '\n');
+    }
+    if (count > 0) {
+        app->host->set_clipboard(prompt_buf);
+        state->decision_copied_flash = 90;
+    }
+}
+
+static int decision_matches_filter(const ProjectDecision *item, int filter_mode) {
+    switch (filter_mode) {
+        case DEC_FILTER_PENDING:   return item->status == PROJECT_DECISION_PENDING;
+        case DEC_FILTER_ALL:       return 1;
+        case DEC_FILTER_CAPS:      return item->category == PROJECT_DECISION_CAP;
+        case DEC_FILTER_FALLBACKS: return item->category == PROJECT_DECISION_FALLBACK;
+        case DEC_FILTER_FOOTPRINT: return item->category == PROJECT_DECISION_FOOTPRINT;
+        case DEC_FILTER_SCHEMA:    return item->category == PROJECT_DECISION_SCHEMA;
+        case DEC_FILTER_TESTS:     return item->category == PROJECT_DECISION_TEST;
+        case DEC_FILTER_NOTES:     return item->category == PROJECT_DECISION_NOTE;
+        case DEC_FILTER_REJECTED:  return item->status == PROJECT_DECISION_REJECTED;
+        case DEC_FILTER_LOCKED:    return item->status == PROJECT_DECISION_LOCKED;
+        default:                   return 1;
+    }
+}
+
+static void decision_build_filtered(const ProjectView *view, int filter_mode,
+                                    DecisionFilterResult *out) {
+    out->count = 0;
+    for (int cat = 0; cat < PROJECT_DECISION_CATEGORY_COUNT; ++cat) out->category_counts[cat] = 0;
+    if (!view) return;
+    int total = Clamp(0, view->decision_count, PROJECT_DECISIONS_MAX);
+    for (int index = 0; index < total; ++index) {
+        const ProjectDecision *item = &view->decisions[index];
+        if (item->category < PROJECT_DECISION_CATEGORY_COUNT) {
+            out->category_counts[item->category]++;
+        }
+        if (decision_matches_filter(item, filter_mode)) {
+            out->indices[out->count++] = index;
+        }
+    }
+}
+
+typedef struct {
+    int action_id;
+    int x, y, w, h;
+    const char *label;
+    const char *tooltip;
+} DecisionCardButton;
+
+static int decision_card_buttons(int card_x, int card_y, int card_w,
+                                 const ProjectDecision *item, int editing,
+                                 DecisionCardButton out[6]) {
+    int count = 0;
+    int row_y = card_y + 52;
+    int btn_h = 22;
+    if (editing) {
+        int cancel_w = 58;
+        int save_w = 54;
+        int right = card_x + card_w - 10;
+        out[count++] = (DecisionCardButton){
+            DEC_ACT_SAVE_NOTE, right - cancel_w - 6 - save_w, row_y, save_w, btn_h,
+            "Save", "Save redirect directive (Enter)"
+        };
+        out[count++] = (DecisionCardButton){
+            DEC_ACT_CANCEL_NOTE, right - cancel_w, row_y, cancel_w, btn_h,
+            "Cancel", "Cancel redirect note (Esc)"
+        };
+        return count;
+    }
+
+    int cursor_x = card_x + 12;
+    int max_x = card_x + card_w - 10;
+    if (item->status != PROJECT_DECISION_ACCEPTED && cursor_x + 62 <= max_x) {
+        out[count++] = (DecisionCardButton){
+            DEC_ACT_ACCEPT, cursor_x, row_y, 62, btn_h,
+            "Accept", "Approve this decision and clear from Pending (A)"
+        };
+        cursor_x += 68;
+    }
+    if (item->status != PROJECT_DECISION_LOCKED && cursor_x + 56 <= max_x) {
+        out[count++] = (DecisionCardButton){
+            DEC_ACT_LOCK, cursor_x, row_y, 56, btn_h,
+            "Lock", "Lock as a permanent rule in .managerc_contracts (L)"
+        };
+        cursor_x += 62;
+    }
+    if (cursor_x + 72 <= max_x) {
+        out[count++] = (DecisionCardButton){
+            DEC_ACT_REDIRECT, cursor_x, row_y, 72, btn_h,
+            item->status == PROJECT_DECISION_REJECTED ? "Edit Note" : "Redirect",
+            "Flag for change with a steering note for agents (R)"
+        };
+        cursor_x += 78;
+    }
+    if (item->path[0] && item->path[0] != '.' && cursor_x + 52 <= max_x) {
+        out[count++] = (DecisionCardButton){
+            DEC_ACT_PEEK, cursor_x, row_y, 52, btn_h,
+            "Peek", "Open file and jump to this line in Source (Enter)"
+        };
+        cursor_x += 58;
+    }
+    if (item->status != PROJECT_DECISION_PENDING && cursor_x + 54 <= max_x) {
+        out[count++] = (DecisionCardButton){
+            DEC_ACT_RESET, cursor_x, row_y, 54, btn_h,
+            "Reset", "Return this card to Pending status (U)"
+        };
+    }
+    return count;
+}
+
+static void decision_peek(App *app, AppState *state, const ProjectAPI *api,
+                          const ProjectDecision *item) {
+    if (!item || !item->path[0] || !str8_match(str8_cstring(item->path), str8_lit("git-log"))) {
+        if (!item || !item->path[0]) return;
+        send_path(api, "select ", str8_cstring(item->path));
+        state->anchor = state->caret = state->finding = 0;
+        state->pending_source_line = item->line > 0 ? (S32)item->line : 1;
+        StrBuf path_buf = sb_from_buf((char *)state->pending_source_path, sizeof(state->pending_source_path));
+        sb_cstr(&path_buf, item->path);
+
+        int width = (int)app->input.screen_w;
+        int inner_w = Max(1, width - 20);
+        int maximum = Max(1, inner_w - Divider - 220);
+        int minimum = Min(120, maximum);
+        int split = Clamp(minimum, state->split ? state->split : Min(280, width / 4), maximum);
+        int remain = Max(1, inner_w - split - Divider);
+        pane_ensure_source_open(app, state, remain);
+    }
+}
+
+static void decision_begin_edit_note(AppState *state, const ProjectDecision *item) {
+    state->decision_editing = 1;
+    state->decision_edit_fp = item->fingerprint;
+    StrBuf nb = sb_from_buf((char *)state->decision_note, sizeof(state->decision_note));
+    sb_cstr(&nb, item->note);
+    state->decision_note_cursor = (S32)nb.len;
+    state->decision_note_sel_all = nb.len > 0 ? 1 : 0;
+}
+
+static F32 decision_text_width(App *app, const char *text, int mono) {
+    if (!text || !*text) return 0.0f;
+    S32 len = (S32)cstring8_length(text);
+    if (app && app->host && app->host->measure_text) {
+        return app->host->measure_text(mono ? 2 : 0, app->text.size, text, len);
+    }
+    return (F32)len * app->text.size * (mono ? FONT_MONO_ADVANCE : 0.56f);
+}
+
+static void decision_summary_draw(App *app, mu_Rect bounds, void *data) {
+    decision_init_colors();
+    const ProjectView *view = (const ProjectView *)data;
+    if (!view || bounds.w <= 0 || bounds.h <= 0) return;
+
+    app_rect(app, (F32)bounds.x, (F32)bounds.y, (F32)bounds.w, (F32)bounds.h, (mu_Color){19, 23, 30, 255});
+    app_rect(app, (F32)bounds.x, (F32)(bounds.y + bounds.h - 1), (F32)bounds.w, 1.0f, SEAM_BG);
+
+    /* Tufte stacked category proportion bar along the bottom 3px edge. */
+    int total = Clamp(0, view->decision_count, PROJECT_DECISIONS_MAX);
+    if (total > 0) {
+        int cat_counts[PROJECT_DECISION_CATEGORY_COUNT] = {0};
+        for (int index = 0; index < total; ++index) {
+            unsigned char cat = view->decisions[index].category;
+            if (cat < PROJECT_DECISION_CATEGORY_COUNT) cat_counts[cat]++;
+        }
+        F32 cursor_x = (F32)bounds.x;
+        for (int cat = 0; cat < PROJECT_DECISION_CATEGORY_COUNT; ++cat) {
+            if (cat_counts[cat] <= 0) continue;
+            F32 seg_w = ((F32)cat_counts[cat] / (F32)total) * (F32)bounds.w;
+            if (seg_w < 2.0f) seg_w = 2.0f;
+            app_rect(app, cursor_x, (F32)(bounds.y + bounds.h - 4), seg_w, 3.0f, g_dec_cat_accent[cat]);
+            cursor_x += seg_w;
+        }
+    }
+
+    char left_text[160];
+    StrBuf lb = sb_from_buf(left_text, sizeof(left_text));
+    if (view->decision_scanning) {
+        sb_cstr(&lb, "Scanning diff\xe2\x80\xa6");
+    } else {
+        sb_u64(&lb, (U64)(U32)view->decision_pending_count);
+        sb_cstr(&lb, " pending");
+        if (view->decision_rejected_count > 0) {
+            sb_cstr(&lb, "  \xc2\xb7  ");
+            sb_u64(&lb, (U64)(U32)view->decision_rejected_count);
+            sb_cstr(&lb, " redirected");
+        }
+        if (view->decision_locked_count > 0) {
+            sb_cstr(&lb, "  \xc2\xb7  ");
+            sb_u64(&lb, (U64)(U32)view->decision_locked_count);
+            sb_cstr(&lb, " locked");
+        }
+        if (view->decision_accepted_count > 0) {
+            sb_cstr(&lb, "  \xc2\xb7  ");
+            sb_u64(&lb, (U64)(U32)view->decision_accepted_count);
+            sb_cstr(&lb, " accepted");
+        }
+    }
+
+    char right_text[96];
+    StrBuf rb = sb_from_buf(right_text, sizeof(right_text));
+    if (view->decision_head[0]) {
+        sb_cstr(&rb, "HEAD ");
+        int head_len = (int)cstring8_length(view->decision_head);
+        sb_str8(&rb, str8((U8 *)view->decision_head, (U64)Min(head_len, 8)));
+        if (view->decision_checkpoint[0]) {
+            sb_cstr(&rb, "  \xc2\xb7  cp ");
+            int cp_len = (int)cstring8_length(view->decision_checkpoint);
+            sb_str8(&rb, str8((U8 *)view->decision_checkpoint, (U64)Min(cp_len, 8)));
+        }
+    }
+
+    F32 text_y = (F32)(bounds.y + 6);
+    F32 right_w = right_text[0] ? decision_text_width(app, right_text, 1) : 0.0f;
+    int left_max_w = Max(40, bounds.w - (int)right_w - 28);
+    mu_Rect left_clip = mu_rect(bounds.x + 10, bounds.y, left_max_w, bounds.h - 4);
+    app_text(app, (F32)(bounds.x + 10), text_y, left_clip,
+             view->decision_pending_count > 0 ? LIGHT_FG : MUTED_FG, 0, "%s", left_text);
+    if (right_text[0] && bounds.w > (int)right_w + 130) {
+        mu_Rect right_clip = mu_rect(bounds.x + bounds.w - (int)right_w - 14, bounds.y,
+                                     (int)right_w + 8, bounds.h - 4);
+        app_text(app, (F32)(bounds.x + bounds.w - (int)right_w - 10), text_y,
+                 right_clip, DIM_FG, UI_MONO, "%s", right_text);
+    }
+}
+
+static void decision_custom_draw(App *app, mu_Rect bounds, void *data) {
+    prof_begin("decision_custom_draw");
+    decision_init_colors();
+    const DecisionDrawContext *ctx = (const DecisionDrawContext *)data;
+    if (!ctx || !ctx->view || bounds.w <= 0 || bounds.h <= 0) { prof_end(); return; }
+
+    const ProjectView *view = ctx->view;
+    app_rect(app, (F32)bounds.x, (F32)bounds.y, (F32)bounds.w, (F32)bounds.h, SUNKEN_BG);
+
+    if (ctx->count <= 0) {
+        const char *msg = "No decisions match this filter";
+        if (view->decision_scanning) msg = "Scanning Git diffs for decisions\xe2\x80\xa6";
+        else if (!view->decision_head[0] && view->decision_count == 0) msg = "Open a Git repository or add .managerc_decisions";
+        else if (view->decision_count > 0 && view->decision_pending_count == 0) msg = "Inbox clear \xe2\x80\x94 all decisions triaged (switch filter to All)";
+        else if (view->decision_count == 0) msg = "No judgment calls detected in this scope (try Last 5 commits)";
+        app_text(app, (F32)(bounds.x + 14), (F32)(bounds.y + 16), bounds, MUTED_FG, 0, "%s", msg);
+        prof_end();
+        return;
+    }
+
+    int visible = Min(32, (bounds.h + DEC_CARD_H - 1) / DEC_CARD_H + 1);
+    int first = Clamp(0, ctx->first_card, Max(0, ctx->count - 1));
+    int last = Min(ctx->count, first + visible);
+    mu_Color sel_bg = (mu_Color){28, 36, 48, 255};
+    mu_Color hov_bg = (mu_Color){22, 28, 38, 255};
+    mu_Color rej_bg = (mu_Color){36, 24, 28, 255};
+    mu_Color lock_bg = (mu_Color){22, 32, 28, 255};
+
+    /* Pass 1: card backgrounds, category stripes, pill frames, and inline action buttons. */
+    for (int row = first; row < last; ++row) {
+        int item_index = ctx->filtered[row];
+        const ProjectDecision *item = &view->decisions[item_index];
+        int cy = bounds.y + (row - first) * DEC_CARD_H;
+        if (cy >= bounds.y + bounds.h) break;
+        int is_selected = (row == ctx->selected_row);
+        int is_hovered = (row == ctx->hovered_row);
+        int is_editing = (ctx->editing && item->fingerprint == ctx->edit_fp);
+        unsigned char cat = item->category < PROJECT_DECISION_CATEGORY_COUNT
+                          ? item->category : PROJECT_DECISION_NOTE;
+
+        mu_Color bg = SUNKEN_BG;
+        if (is_selected) bg = sel_bg;
+        else if (is_hovered) bg = hov_bg;
+        else if (item->status == PROJECT_DECISION_REJECTED) bg = rej_bg;
+        else if (item->status == PROJECT_DECISION_LOCKED) bg = lock_bg;
+        app_rect(app, (F32)bounds.x, (F32)cy, (F32)bounds.w, (F32)DEC_CARD_H, bg);
+
+        /* Left category stripe. */
+        mu_Color stripe = g_dec_cat_accent[cat];
+        if (item->status == PROJECT_DECISION_ACCEPTED) {
+            stripe = (mu_Color){58, 66, 80, 255};
+        }
+        app_rect(app, (F32)bounds.x, (F32)cy, 3.0f, (F32)(DEC_CARD_H - 1), stripe);
+
+        /* Category pill background. */
+        int pill_w = cat == PROJECT_DECISION_FOOTPRINT ? 76 : (cat == PROJECT_DECISION_FALLBACK ? 72 : 58);
+        app_rect(app, (F32)(bounds.x + 12), (F32)(cy + 8), (F32)pill_w, 18.0f, g_dec_cat_pill_bg[cat]);
+
+        /* Bottom hairline divider. */
+        app_rect(app, (F32)bounds.x, (F32)(cy + DEC_CARD_H - 1), (F32)bounds.w, 1.0f, (mu_Color){34, 40, 50, 255});
+
+        /* Inline redirect editor input box OR action buttons on selected/hovered card. */
+        if (is_editing) {
+            int input_x = bounds.x + 12;
+            int input_w = Max(60, bounds.w - 144);
+            app_rect(app, (F32)input_x, (F32)(cy + 52), (F32)input_w, 22.0f, (mu_Color){12, 15, 20, 255});
+            app_rect(app, (F32)input_x, (F32)(cy + 52), (F32)input_w, 1.0f, (mu_Color){84, 142, 216, 255});
+            app_rect(app, (F32)input_x, (F32)(cy + 73), (F32)input_w, 1.0f, (mu_Color){84, 142, 216, 255});
+            DecisionCardButton buttons[6];
+            int btn_count = decision_card_buttons(bounds.x, cy, bounds.w, item, 1, buttons);
+            for (int b = 0; b < btn_count; ++b) {
+                int hot = is_hovered && ctx->hovered_action == buttons[b].action_id;
+                mu_Color bbg = buttons[b].action_id == DEC_ACT_SAVE_NOTE
+                             ? (hot ? (mu_Color){58, 118, 198, 255} : ACTIVE_BG)
+                             : (hot ? (mu_Color){54, 62, 76, 255} : EDGE_BG);
+                app_rect(app, (F32)buttons[b].x, (F32)buttons[b].y, (F32)buttons[b].w, (F32)buttons[b].h, bbg);
+            }
+        } else if (is_selected || is_hovered) {
+            DecisionCardButton buttons[6];
+            int btn_count = decision_card_buttons(bounds.x, cy, bounds.w, item, 0, buttons);
+            for (int b = 0; b < btn_count; ++b) {
+                int hot = is_hovered && ctx->hovered_action == buttons[b].action_id;
+                mu_Color bbg = hot ? (mu_Color){58, 68, 84, 255} : (mu_Color){34, 40, 51, 255};
+                if (hot && buttons[b].action_id == DEC_ACT_REDIRECT) bbg = (mu_Color){116, 48, 56, 255};
+                if (hot && buttons[b].action_id == DEC_ACT_LOCK) bbg = (mu_Color){40, 96, 72, 255};
+                if (hot && buttons[b].action_id == DEC_ACT_ACCEPT) bbg = ACTIVE_BG;
+                app_rect(app, (F32)buttons[b].x, (F32)buttons[b].y, (F32)buttons[b].w, (F32)buttons[b].h, bbg);
+            }
+        }
+    }
+
+    /* Pass 2: crisp text labels (pills, titles, path:line, detail/note, buttons). */
+    for (int row = first; row < last; ++row) {
+        int item_index = ctx->filtered[row];
+        const ProjectDecision *item = &view->decisions[item_index];
+        int cy = bounds.y + (row - first) * DEC_CARD_H;
+        if (cy >= bounds.y + bounds.h) break;
+        int is_selected = (row == ctx->selected_row);
+        int is_hovered = (row == ctx->hovered_row);
+        int is_editing = (ctx->editing && item->fingerprint == ctx->edit_fp);
+        unsigned char cat = item->category < PROJECT_DECISION_CATEGORY_COUNT
+                          ? item->category : PROJECT_DECISION_NOTE;
+        int dimmed = (item->status == PROJECT_DECISION_ACCEPTED);
+
+        int pill_w = cat == PROJECT_DECISION_FOOTPRINT ? 76 : (cat == PROJECT_DECISION_FALLBACK ? 72 : 58);
+        mu_Rect pill_clip = mu_rect(bounds.x + 12, cy + 8, pill_w, 18);
+        app_text(app, (F32)(bounds.x + 18), (F32)(cy + 10), pill_clip,
+                 dimmed ? MUTED_FG : g_dec_cat_pill_fg[cat], UI_BOLD, "%s", DECISION_CAT_TAGS[cat]);
+
+        /* Right-aligned path:line + optional status badge. */
+        char loc_buf[160];
+        StrBuf loc = sb_from_buf(loc_buf, sizeof(loc_buf));
+        if (item->status == PROJECT_DECISION_LOCKED) sb_cstr(&loc, "[LOCKED]  ");
+        else if (item->status == PROJECT_DECISION_REJECTED) sb_cstr(&loc, "[REDIRECT]  ");
+        else if (item->status == PROJECT_DECISION_ACCEPTED) sb_cstr(&loc, "[OK]  ");
+        sb_cstr(&loc, item->path);
+        if (item->line > 0) {
+            sb_char(&loc, ':');
+            sb_u64(&loc, (U64)item->line);
+        }
+        F32 loc_w = decision_text_width(app, loc_buf, 1);
+        int show_loc = bounds.w >= 340;
+        int loc_draw_w = show_loc ? Min((int)loc_w + 4, bounds.w / 3) : 0;
+
+        int title_x = bounds.x + 12 + pill_w + 8;
+        int title_w = Max(40, bounds.w - (title_x - bounds.x) - loc_draw_w - 16);
+        mu_Rect title_clip = mu_rect(title_x, cy + 6, title_w, 22);
+        app_text(app, (F32)title_x, (F32)(cy + 10), title_clip,
+                 dimmed ? MUTED_FG : LIGHT_FG, UI_BOLD, "%s", item->title);
+
+        if (show_loc && loc_draw_w > 24) {
+            int loc_x = bounds.x + bounds.w - loc_draw_w - 10;
+            mu_Rect loc_clip = mu_rect(loc_x, cy + 6, loc_draw_w + 4, 22);
+            mu_Color loc_col = item->status == PROJECT_DECISION_REJECTED ? (mu_Color){244, 152, 148, 255}
+                             : item->status == PROJECT_DECISION_LOCKED ? (mu_Color){142, 224, 174, 255}
+                             : DIM_FG;
+            app_text(app, (F32)loc_x, (F32)(cy + 10), loc_clip, loc_col, UI_MONO, "%s", loc_buf);
+        }
+
+        /* Row 2: concise detail or saved directive note. */
+        mu_Rect detail_clip = mu_rect(bounds.x + 12, cy + 30, Max(40, bounds.w - 24), 20);
+        if (item->note[0] && !is_editing) {
+            mu_Color note_col = item->status == PROJECT_DECISION_REJECTED
+                              ? (mu_Color){248, 198, 134, 255}
+                              : (mu_Color){156, 216, 178, 255};
+            app_text(app, (F32)(bounds.x + 12), (F32)(cy + 32), detail_clip,
+                     note_col, 0, "Directive: %s", item->note);
+        } else if (item->detail[0]) {
+            app_text(app, (F32)(bounds.x + 12), (F32)(cy + 32), detail_clip,
+                     dimmed ? DIM_FG : MUTED_FG, UI_MONO, "%s", item->detail);
+        }
+
+        /* Row 3: inline note editor OR action buttons OR subtle hint when idle. */
+        if (is_editing) {
+            int input_x = bounds.x + 12;
+            int input_w = Max(60, bounds.w - 144);
+            mu_Rect in_clip = mu_rect(input_x + 6, cy + 52, Max(20, input_w - 12), 22);
+            const char *note_str = ctx->edit_note ? ctx->edit_note : "";
+            if (*note_str) {
+                app_text(app, (F32)(input_x + 6), (F32)(cy + 56), in_clip, LIGHT_FG, 0, "%s", note_str);
+            } else {
+                app_text(app, (F32)(input_x + 6), (F32)(cy + 56), in_clip, DIM_FG, 0,
+                         "Type steering directive for agent (Enter to save)\xe2\x80\xa6");
+            }
+            DecisionCardButton buttons[6];
+            int btn_count = decision_card_buttons(bounds.x, cy, bounds.w, item, 1, buttons);
+            for (int b = 0; b < btn_count; ++b) {
+                mu_Rect bclip = mu_rect(buttons[b].x, buttons[b].y, buttons[b].w, buttons[b].h);
+                app_text(app, (F32)(buttons[b].x + 8), (F32)(buttons[b].y + 4), bclip,
+                         LIGHT_FG, 0, "%s", buttons[b].label);
+            }
+        } else if (is_selected || is_hovered) {
+            DecisionCardButton buttons[6];
+            int btn_count = decision_card_buttons(bounds.x, cy, bounds.w, item, 0, buttons);
+            for (int b = 0; b < btn_count; ++b) {
+                mu_Rect bclip = mu_rect(buttons[b].x, buttons[b].y, buttons[b].w, buttons[b].h);
+                int hot = is_hovered && ctx->hovered_action == buttons[b].action_id;
+                app_text(app, (F32)(buttons[b].x + 8), (F32)(buttons[b].y + 4), bclip,
+                         hot ? LIGHT_FG : (mu_Color){200, 210, 224, 255}, 0, "%s", buttons[b].label);
+            }
+        } else if (item->note[0] && item->detail[0]) {
+            mu_Rect sub_clip = mu_rect(bounds.x + 12, cy + 54, Max(40, bounds.w - 24), 18);
+            app_text(app, (F32)(bounds.x + 12), (F32)(cy + 55), sub_clip, DIM_FG, UI_MONO, "%s", item->detail);
+        }
+    }
+    prof_end();
+}
+
+static PaneHeaderAction decision_view_pane(App *app, AppState *state, const ProjectAPI *api,
+                                           int pane_index, int pane_x, int pane_y,
+                                           int width, int height, int hovered, int locked) {
+    const ProjectView *view = api->view;
+    if (state->decision_copied_flash > 0) state->decision_copied_flash--;
+    if (!state->decision_scope_synced && view->decision_revision > 0) {
+        state->decision_scope_ui = Clamp(0, view->decision_scope, PROJECT_DECISION_SCOPE_COUNT - 1);
+        state->decision_scope_synced = 1;
+    }
+
+    int committed_scope = Clamp(0, state->decision_scope_ui, PROJECT_DECISION_SCOPE_COUNT - 1);
+    S32 live_scope = committed_scope;
+    S32 live_filter = Clamp(0, state->decision_filter, DEC_FILTER_COUNT - 1);
+
+    /* Responsive header layout budgeting. */
+    int inline_splits = pane_show_inline_splits(width);
+    int filter_w = width >= 540 ? 104 : 82;
+    int scope_w = width >= 540 ? 128 : 96;
+    int copy_w = 78;
+    int cp_w = 78;
+    int ref_w = 60;
+    int full_mid = filter_w + 4 + scope_w + 4 + copy_w + 4 + cp_w + 4 + ref_w;
+    int compact_mid = filter_w + 4 + scope_w;
+    int show_actions = inline_splits && (pane_middle_budget(state, width, 0) >= full_mid);
+    int show_scope = pane_middle_budget(state, width, !show_actions) >= compact_mid;
+    int has_view_overflow = !show_actions || !show_scope;
+
+    pane_header_begin(app, state, pane_index, width, locked);
+    char key[64];
+
+    pane_make_key(key, pane_index, "dec_filt");
+    UIWidget *fdd = ui_dropdown(app, key, &state->decision_filter, &live_filter,
+                                DECISION_FILTER_LABELS, DEC_FILTER_COUNT);
+    style(fdd, filter_w, 24, 6, EDGE_BG);
+    fdd->tooltip = "Filter decision cards\nHover options for live preview";
+    if (locked) fdd->flags |= UI_DISABLED;
+    state->decision_preview_filter = Clamp(0, live_filter, DEC_FILTER_COUNT - 1);
+
+    if (show_scope) {
+        pane_make_key(key, pane_index, "dec_scope");
+        UIWidget *sdd = ui_dropdown(app, key, &state->decision_scope_ui, &live_scope,
+                                    DECISION_SCOPE_LABELS, PROJECT_DECISION_SCOPE_COUNT);
+        style(sdd, scope_w, 24, 6, EDGE_BG);
+        sdd->tooltip = "Git range scanned for decisions\nHover options for live preview";
+        if (locked) sdd->flags |= UI_DISABLED;
+    }
+
+    int trigger_copy = 0;
+    int trigger_checkpoint = 0;
+    int trigger_refresh = 0;
+
+    if (show_actions) {
+        pane_make_key(key, pane_index, "dec_copy");
+        char copy_label[32];
+        StrBuf cb = sb_from_buf(copy_label, sizeof(copy_label));
+        if (state->decision_copied_flash > 0) {
+            sb_cstr(&cb, "Copied!");
+        } else if (view->decision_rejected_count > 0) {
+            sb_cstr(&cb, "Copy (");
+            sb_u64(&cb, (U64)(U32)view->decision_rejected_count);
+            sb_char(&cb, ')');
+        } else {
+            sb_cstr(&cb, "Copy");
+        }
+        UIWidget *copy_btn = ui_button(app, key, "%s", copy_label);
+        copy_btn->tooltip = view->decision_rejected_count > 0
+            ? "Copy all redirected decisions as a compact agent prompt"
+            : "Redirect at least one decision card to export a prompt";
+        trigger_copy = action(app, copy_btn, copy_w, state->decision_copied_flash > 0,
+                              locked || view->decision_rejected_count <= 0);
+
+        pane_make_key(key, pane_index, "dec_cp");
+        UIWidget *cp_btn = ui_button(app, key, "Checkpoint");
+        ui_tooltip(app, cp_btn,
+                   view->decision_checkpoint[0]
+                       ? "Mark current HEAD as reviewed checkpoint\nCurrent checkpoint: %s"
+                       : "Mark current HEAD as reviewed checkpoint for 'Since checkpoint' scope",
+                   view->decision_checkpoint);
+        trigger_checkpoint = action(app, cp_btn, cp_w, 0, locked || !view->decision_head[0]);
+
+        pane_make_key(key, pane_index, "dec_ref");
+        UIWidget *ref_btn = ui_button(app, key, "Refresh");
+        ref_btn->tooltip = "Re-scan Git diffs and .managerc_decisions";
+        trigger_refresh = action(app, ref_btn, ref_w, 0, locked);
+    }
+
+    UIWidget *spacer = ui_label(app, "dec_pad", "");
+    style(spacer, 0, 24, 0, CHROME_BG);
+    spacer->flags &= ~UI_DRAW_BACKGROUND;
+
+    PaneHeaderAction header_action = pane_header_end(app, state, pane_index, width, locked, has_view_overflow);
+
+    if (header_action.overflow_open) {
+        int extra_rows = (show_actions ? 0 : 3) + (show_scope ? 0 : 1);
+        PaneOverflowMenu ov = pane_overflow_begin(app, pane_index, pane_x, pane_y, width, extra_rows + 2);
+        if (!show_scope) {
+            int next_scope = (committed_scope + 1) % PROJECT_DECISION_SCOPE_COUNT;
+            char slabel[48];
+            StrBuf sb = sb_from_buf(slabel, sizeof(slabel));
+            sb_cstr(&sb, "Scope: ");
+            sb_cstr(&sb, DECISION_SCOPE_LABELS[committed_scope]);
+            if (pane_overflow_item(app, &ov, "scope_cycle", slabel, 0, 0)) {
+                state->decision_scope_ui = next_scope;
+                live_scope = next_scope;
+                g_pane_overflow_open = -1;
+            }
+        }
+        if (!show_actions) {
+            if (pane_overflow_item(app, &ov, "copy", "Copy Redirects to Clipboard",
+                                   0, view->decision_rejected_count <= 0)) {
+                trigger_copy = 1;
+                g_pane_overflow_open = -1;
+            }
+            if (pane_overflow_item(app, &ov, "cp", "Mark Checkpoint at HEAD", 0, !view->decision_head[0])) {
+                trigger_checkpoint = 1;
+                g_pane_overflow_open = -1;
+            }
+            if (pane_overflow_item(app, &ov, "ref", "Refresh Decisions", 0, 0)) {
+                trigger_refresh = 1;
+                g_pane_overflow_open = -1;
+            }
+        }
+        pane_overflow_end(app, state, &ov, &header_action);
+    }
+
+    /* Handle live-preview & committed scope transitions cleanly. */
+    if (!locked) {
+        int new_committed = Clamp(0, state->decision_scope_ui, PROJECT_DECISION_SCOPE_COUNT - 1);
+        int preview_scope = Clamp(0, live_scope, PROJECT_DECISION_SCOPE_COUNT - 1);
+        if (new_committed != committed_scope) {
+            g_dec_live_scope_sent = new_committed;
+            decision_send_scope(api, new_committed, 0);
+        } else if (preview_scope != new_committed) {
+            if (g_dec_live_scope_sent != preview_scope) {
+                g_dec_live_scope_sent = preview_scope;
+                decision_send_scope(api, preview_scope, 1);
+            }
+        } else if (g_dec_live_scope_sent >= 0 && g_dec_live_scope_sent != new_committed) {
+            g_dec_live_scope_sent = new_committed;
+            decision_send_scope(api, new_committed, 1);
+        }
+        if (trigger_copy) decision_copy_redirects(app, state, view);
+        if (trigger_checkpoint && api->request) api->request("decision-checkpoint");
+        if (trigger_refresh && api->request) api->request("decision-refresh");
+    }
+
+    /* 2. Summary & Tufte stacked proportion strip. */
+    pane_make_key(key, pane_index, "dec_sum");
+    UIWidget *summary = ui_column(app, key);
+    style(summary, 0, DEC_SUMMARY_H, 0, PANEL_BG);
+    summary->custom_draw = decision_summary_draw;
+    summary->draw_data = (void *)view;
+    ui_tooltip(app, summary, "Decisions found: %d (showing %d)\n%d pending · %d redirected · %d locked · %d accepted",
+               view->decision_total_found, view->decision_count,
+               view->decision_pending_count, view->decision_rejected_count,
+               view->decision_locked_count, view->decision_accepted_count);
+
+    /* 3. Filtered card list + scrollbar + interaction. */
+    DecisionFilterResult filtered;
+    decision_build_filtered(view, state->decision_preview_filter, &filtered);
+    if (filtered.count > 0) {
+        state->decision_selected = Clamp(0, state->decision_selected, filtered.count - 1);
+    } else {
+        state->decision_selected = 0;
+        state->decision_editing = 0;
+    }
+
+    int body_top = pane_y + PANE_HEADER_HEIGHT + DEC_SUMMARY_H;
+    int viewport_h = Max(1, height - PANE_HEADER_HEIGHT - DEC_SUMMARY_H);
+    int total_px = filtered.count * DEC_CARD_H;
+    int max_px = Max(0, total_px - viewport_h);
+    int max_row = max_px > 0 ? (max_px + DEC_CARD_H - 1) / DEC_CARD_H : 0;
+
+    int mouse_x = (int)app->input.mouse_x;
+    int mouse_y = (int)app->input.mouse_y;
+    int over_body = !locked && hovered && g_pane_overflow_open < 0 &&
+                    mouse_x >= pane_x && mouse_x < pane_x + width &&
+                    mouse_y >= body_top && mouse_y < body_top + viewport_h;
+
+    if (over_body && !state->drag && app->input.wheel_y != 0.0f) {
+        int step_cards = app->input.wheel_y > 0.0f ? -1 : 1;
+        state->pane_scroll[pane_index] = Clamp(0, state->pane_scroll[pane_index] + step_cards, max_row);
+    }
+
+    int first_card = Clamp(0, state->pane_scroll[pane_index], max_row);
+    state->pane_scroll[pane_index] = first_card;
+
+    int content_w = Max(1, width - Bar);
+    int hovered_row = -1;
+    int hovered_action = DEC_ACT_NONE;
+    const char *hovered_tooltip = NULL;
+    if (over_body && mouse_x < pane_x + content_w && filtered.count > 0) {
+        int rel_y = mouse_y - body_top;
+        int candidate_row = first_card + rel_y / DEC_CARD_H;
+        if (candidate_row >= 0 && candidate_row < filtered.count) {
+            hovered_row = candidate_row;
+            int card_y = body_top + (candidate_row - first_card) * DEC_CARD_H;
+            const ProjectDecision *item = &view->decisions[filtered.indices[candidate_row]];
+            int is_editing = (state->decision_editing && item->fingerprint == state->decision_edit_fp);
+            DecisionCardButton buttons[6];
+            int btn_count = decision_card_buttons(pane_x, card_y, content_w, item, is_editing, buttons);
+            for (int b = 0; b < btn_count; ++b) {
+                if (mouse_x >= buttons[b].x && mouse_x < buttons[b].x + buttons[b].w &&
+                    mouse_y >= buttons[b].y && mouse_y < buttons[b].y + buttons[b].h) {
+                    hovered_action = buttons[b].action_id;
+                    hovered_tooltip = buttons[b].tooltip;
+                    break;
+                }
+            }
+        }
+    }
+
+    /* Inline redirect note keyboard editing. */
+    if (!locked && state->decision_editing) {
+        ModalLineEdit edit = {
+            .buffer = (char *)state->decision_note,
+            .capacity = (int)sizeof(state->decision_note),
+            .cursor = &state->decision_note_cursor,
+            .select_all = &state->decision_note_sel_all,
+            .record_undo = 0,
+            .skip_text_input = 0,
+            .allow_copy = 1,
+            .word_break_on_space = 1,
+        };
+        modal_edit_line(app, &edit);
+        if (pressed(app, KEY_ESCAPE)) {
+            state->decision_editing = 0;
+        } else if (pressed(app, KEY_ENTER)) {
+            decision_send_triage(api, state->decision_edit_fp, "reject", (const char *)state->decision_note);
+            state->decision_editing = 0;
+        }
+    } else if (!locked && state->active_pane == pane_index && !state->source_focus &&
+               filtered.count > 0 && !key_is_held(&app->input, KEY_CTRL)) {
+        int moved = 0;
+        if (pressed(app, KEY_DOWN) || pressed(app, 'j')) {
+            state->decision_selected = Min(filtered.count - 1, state->decision_selected + 1);
+            moved = 1;
+        } else if (pressed(app, KEY_UP) || pressed(app, 'k')) {
+            state->decision_selected = Max(0, state->decision_selected - 1);
+            moved = 1;
+        }
+        if (moved) {
+            int visible_cards = Max(1, viewport_h / DEC_CARD_H);
+            if (state->decision_selected < first_card) {
+                first_card = state->decision_selected;
+            } else if (state->decision_selected >= first_card + visible_cards) {
+                first_card = state->decision_selected - visible_cards + 1;
+            }
+            state->pane_scroll[pane_index] = Clamp(0, first_card, max_row);
+        }
+
+        const ProjectDecision *sel_item = &view->decisions[filtered.indices[state->decision_selected]];
+        if (key_went_down(&app->input, 'a')) {
+            decision_send_triage(api, sel_item->fingerprint, "accept", "");
+        } else if (key_went_down(&app->input, 'l')) {
+            decision_send_triage(api, sel_item->fingerprint, "lock", sel_item->note);
+        } else if (key_went_down(&app->input, 'r')) {
+            decision_begin_edit_note(state, sel_item);
+        } else if (key_went_down(&app->input, 'u')) {
+            decision_send_triage(api, sel_item->fingerprint, "reset", "");
+        } else if (key_went_down(&app->input, KEY_ENTER)) {
+            decision_peek(app, state, api, sel_item);
+        }
+    }
+
+    int draw_slot = Clamp(0, pane_index, PANE_MAX - 1);
+    g_dec_draw[draw_slot] = (DecisionDrawContext){
+        .view = view,
+        .count = filtered.count,
+        .first_card = first_card,
+        .selected_row = state->decision_selected,
+        .hovered_row = hovered_row,
+        .hovered_action = hovered_action,
+        .editing = state->decision_editing,
+        .edit_fp = state->decision_edit_fp,
+        .edit_note = (const char *)state->decision_note,
+        .edit_cursor = state->decision_note_cursor,
+        .edit_sel_all = state->decision_note_sel_all,
+        .active_pane = (state->active_pane == pane_index),
+    };
+    if (filtered.count > 0) {
+        MemoryCopy(g_dec_draw[draw_slot].filtered, filtered.indices,
+                   (U64)filtered.count * sizeof(int));
+    }
+
+    int thumb_size = max_px > 0 ? Min(viewport_h, Max(28, (int)((F32)viewport_h * viewport_h / (F32)Max(1, total_px)))) : viewport_h;
+    int travel = viewport_h - thumb_size;
+    int pos_px = first_card * DEC_CARD_H;
+    Thumb thumb = {
+        max_px > 0 ? (int)((F32)travel * Clamp(0.0f, (F32)pos_px, (F32)max_px) / (F32)max_px + 0.5f) : 0,
+        thumb_size,
+        over_body && mouse_x >= pane_x + width - Bar,
+    };
+
+    pane_make_key(key, pane_index, "dec_body");
+    UIWidget *body = ui_row(app, key);
+    style(body, 0, 0, 0, SUNKEN_BG);
+    ui_begin(app, body);
+    pane_make_key(key, pane_index, "dec_canvas");
+    UIWidget *canvas = ui_column(app, key);
+    canvas->width = canvas->height = ui_fill();
+    canvas->flags |= UI_INTERACTIVE;
+    canvas->custom_draw = decision_custom_draw;
+    canvas->draw_data = &g_dec_draw[draw_slot];
+    if (hovered_tooltip) {
+        ui_tooltip(app, canvas, "%s", hovered_tooltip);
+    } else if (hovered_row >= 0 && hovered_row < filtered.count) {
+        const ProjectDecision *item = &view->decisions[filtered.indices[hovered_row]];
+        if (item->note[0]) {
+            ui_tooltip(app, canvas, "%s\n%s:%u\n%s\nDirective: %s",
+                       item->title, item->path, item->line, item->detail, item->note);
+        } else {
+            ui_tooltip(app, canvas, "%s\n%s:%u\n%s",
+                       item->title, item->path, item->line, item->detail);
+        }
+    }
+    scrollbar(app, thumb);
+    ui_end(app);
+
+    /* Mouse click on cards and inline action buttons (gated on live UI hit-test). */
+    if (hovered_row >= 0 && hovered_row < filtered.count &&
+        ui_signal(app, canvas).hovered &&
+        mouse_button_went_down(&app->input, MOUSE_BUTTON_LEFT)) {
+        const ProjectDecision *item = &view->decisions[filtered.indices[hovered_row]];
+        state->decision_selected = hovered_row;
+        if (hovered_action == DEC_ACT_ACCEPT) {
+            state->decision_editing = 0;
+            decision_send_triage(api, item->fingerprint, "accept", "");
+        } else if (hovered_action == DEC_ACT_LOCK) {
+            state->decision_editing = 0;
+            decision_send_triage(api, item->fingerprint, "lock", item->note);
+        } else if (hovered_action == DEC_ACT_REDIRECT) {
+            decision_begin_edit_note(state, item);
+        } else if (hovered_action == DEC_ACT_PEEK) {
+            state->decision_editing = 0;
+            decision_peek(app, state, api, item);
+        } else if (hovered_action == DEC_ACT_RESET) {
+            state->decision_editing = 0;
+            decision_send_triage(api, item->fingerprint, "reset", "");
+        } else if (hovered_action == DEC_ACT_SAVE_NOTE) {
+            decision_send_triage(api, state->decision_edit_fp, "reject", (const char *)state->decision_note);
+            state->decision_editing = 0;
+        } else if (hovered_action == DEC_ACT_CANCEL_NOTE) {
+            state->decision_editing = 0;
+        } else if (state->decision_editing && item->fingerprint != state->decision_edit_fp) {
+            state->decision_editing = 0;
+        }
+    }
+
+    return header_action;
+}
+
+#endif

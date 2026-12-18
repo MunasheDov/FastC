@@ -53,7 +53,8 @@ typedef enum {
     VIEW_GIT_DIFF = 2,
     VIEW_METRICS_TABLE = 3,
     VIEW_FILES = 4,
-    VIEW_KIND_COUNT = 5,
+    VIEW_DECISIONS = 5,
+    VIEW_KIND_COUNT = 6,
 } ViewKind;
 
 static const char *const VIEW_LABELS[VIEW_KIND_COUNT] = {
@@ -62,6 +63,7 @@ static const char *const VIEW_LABELS[VIEW_KIND_COUNT] = {
     "Git Diff",
     "Metrics Table",
     "Files",
+    "Decisions",
 };
 
 typedef struct {
@@ -385,6 +387,24 @@ static int pane_ensure_source_open(App *app, AppState *state, int workspace_widt
     }
     pane_toggle_source_view(app, state, workspace_width);
     return pane_find_view(state, VIEW_SOURCE);
+}
+
+static int pane_toggle_decisions_view(App *app, AppState *state) {
+    pane_ensure_init(state);
+    int existing = pane_find_view(state, VIEW_DECISIONS);
+    if (existing >= 0) {
+        if (state->pane_leaf_count > 1) {
+            return pane_close_leaf(app, state, existing);
+        }
+        pane_undo_push(app, state);
+        state->pane_view[existing] = VIEW_TREEMAP;
+        state->pane_preview_view[existing] = VIEW_TREEMAP;
+        pane_sync_flags(state);
+        undo_commit(app);
+        return 1;
+    }
+    int created = pane_split_node(app, state, state->pane_root, PANE_SPLIT_H, VIEW_DECISIONS, 0.56f);
+    return created >= 0;
 }
 
 static void pane_compute_layout(const AppState *state, int workspace_x, int workspace_y,

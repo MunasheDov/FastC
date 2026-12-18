@@ -427,6 +427,20 @@ static PaneHeaderAction source(App *app, AppState *st, const ProjectView *v,
             pane_overflow_end(app, st, &ov, &header_action);
         }
     }
+    if (st->pending_source_line > 0 && len > 0 && *v->selected &&
+        (!st->pending_source_path[0] || str8_match(str8_cstring(v->selected), str8_cstring((const char *)st->pending_source_path)))) {
+        int target_line = Clamp(0, st->pending_source_line - 1, Max(0, g_src_idx.line_count - 1));
+        if (g_src_idx.line_count > 0) {
+            match = g_src_idx.line_prefix[target_line];
+            st->anchor = g_src_idx.line_off[target_line];
+            st->caret = g_src_idx.line_off[target_line + 1];
+            while (st->caret > st->anchor && (v->source[st->caret - 1] == '\n' || v->source[st->caret - 1] == '\r')) {
+                st->caret--;
+            }
+        }
+        st->pending_source_line = 0;
+        st->pending_source_path[0] = '\0';
+    }
     int right = pane_x + width, top = pane_y + Header;
     int y = (int)app->input.mouse_y - (top + SourceTopPad);
     int pos = st->source_offset * Pitch + (int)st->source_px;

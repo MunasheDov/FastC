@@ -254,6 +254,7 @@ static void files(App *app, AppState *st, const ProjectAPI *api,
 #include "treemap_view.h"
 #include "diff_view.h"
 #include "table_view.h"
+#include "decision_view.h"
 #include "palette.h"
 
 static void sync_tokens(AppState *st, const ProjectView *v) {
@@ -299,6 +300,12 @@ void draw(App *app, AppState *st) {
             st->hidden_count = 0;
             st->nav_len = 0;
             st->nav_pos = 0;
+            st->decision_selected = 0;
+            st->decision_editing = 0;
+            st->decision_scope_synced = 0;
+            st->pending_source_line = 0;
+            st->pending_source_path[0] = '\0';
+            g_dec_live_scope_sent = -1;
             for (int index = 0; index < PANE_MAX; ++index) {
                 st->pane_zoom[index] = 0;
                 st->pane_scroll[index] = 0;
@@ -356,6 +363,20 @@ void draw(App *app, AppState *st) {
     mdd->tooltip = "Treemap tile area metric\nHover options for live preview";
     if (st->modal) mdd->flags |= UI_DISABLED;
     st->preview_metric = live_metric;
+    int decisions_open = pane_find_view(st, VIEW_DECISIONS) >= 0;
+    char inbox_label[32];
+    StrBuf ib = sb_from_buf(inbox_label, sizeof(inbox_label));
+    sb_cstr(&ib, "Inbox");
+    if (v->decision_pending_count > 0) {
+        sb_cstr(&ib, " (");
+        sb_u64(&ib, (U64)(U32)v->decision_pending_count);
+        sb_char(&ib, ')');
+    }
+    UIWidget *inbox_btn = ui_button(app, "decisions_toggle", "%s", inbox_label);
+    ui_tooltip(app, inbox_btn,
+               "Toggle Agent Decision & Assumption Inbox (Ctrl+D)\n%d pending · %d redirected · %d locked",
+               v->decision_pending_count, v->decision_rejected_count, v->decision_locked_count);
+    int toggle_inbox = action(app, inbox_btn, narrow_tb ? 72 : 84, decisions_open, st->modal);
     UIWidget *src_btn = ui_button(app,"source_toggle",
                                   narrow_tb ? (st->show_source ? "Src: On" : "Src")
                                             : (st->show_source ? "Source: On" : "Source"));
@@ -363,10 +384,16 @@ void draw(App *app, AppState *st) {
     int toggle_src = action(app,src_btn,narrow_tb ? 64 : 90,st->show_source,st->modal);
     ui_end(app);
 
-    if (!st->modal && (toggle_src || (key_is_held(&app->input,KEY_CTRL) && key_went_down(&app->input,'e')))) {
+    if (!st->modal && !st->decision_editing &&
+        (toggle_inbox || (key_is_held(&app->input,KEY_CTRL) && key_went_down(&app->input,'d')))) {
+        manager_execute_command(app, st, api, CMD_TOGGLE_DECISIONS, 0);
+    }
+    if (!st->modal && !st->decision_editing &&
+        (toggle_src || (key_is_held(&app->input,KEY_CTRL) && key_went_down(&app->input,'e')))) {
         manager_execute_command(app, st, api, CMD_TOGGLE_SOURCE, 0);
     }
-    if (!st->modal && (open || recent || (key_is_held(&app->input,KEY_CTRL) && key_went_down(&app->input,'o')))) {
+    if (!st->modal && !st->decision_editing &&
+        (open || recent || (key_is_held(&app->input,KEY_CTRL) && key_went_down(&app->input,'o')))) {
         manager_execute_command(app, st, api, CMD_OPEN_PROJECT, 0);
     }
     int modal_was_open = st->modal != MODAL_NONE;
@@ -556,6 +583,8 @@ void draw(App *app, AppState *st) {
                 act = diff_view_pane(app, st, api, node, px, py, pw, ph, pane_hov, workspace_locked);
             } else if (live_view == VIEW_METRICS_TABLE) {
                 act = table_view_pane(app, st, api, node, px, py, pw, ph, pane_hov, workspace_locked);
+            } else if (live_view == VIEW_DECISIONS) {
+                act = decision_view_pane(app, st, api, node, px, py, pw, ph, pane_hov, workspace_locked);
             } else {
                 files(app, st, api, px, py, pw, ph, pane_hov, workspace_locked, 1, node, &act);
             }
@@ -609,6 +638,7 @@ void draw(App *app, AppState *st) {
     }
     treemap_preferences_flush(st, api);
     app->window.event_driven = (st->files_velocity == 0.0f && st->source_velocity == 0.0f &&
-                                !st->pending && st->drag == 0 && !palette_needs_settle);
+                                !st->pending && st->drag == 0 && !palette_needs_settle &&
+                                st->decision_copied_flash == 0);
     ui_end(app);
 }

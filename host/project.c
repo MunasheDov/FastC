@@ -2042,6 +2042,15 @@ int project_request(const char *command)
         next.decision_scope = (int)scope;
         next.decision_scanning = 1;
         decision_service_request_refresh(decision_store.scope, decision_store.checkpoint);
+    } else if (!strncmp(command, "decision-preview ", 17)) {
+        char *end = NULL;
+        errno = 0;
+        long scope = strtol(command + 17, &end, 10);
+        if (errno || end == command + 17 || scope < 0 || scope >= PROJECT_DECISION_SCOPE_COUNT)
+            return fail("Invalid decision scope");
+        next.decision_scope = (int)scope;
+        next.decision_scanning = 1;
+        decision_service_request_refresh((int)scope, decision_store.checkpoint);
     } else if (!strcmp(command, "decision-refresh")) {
         next.decision_scanning = 1;
         decision_service_request_refresh(decision_store.scope, decision_store.checkpoint);
