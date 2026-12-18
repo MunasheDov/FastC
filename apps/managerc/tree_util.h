@@ -63,19 +63,13 @@ enum {
 
 typedef enum {
     TM_ACTION_NONE = 0,
-    TM_ACTION_ENTER_FILE = 1,
-    TM_ACTION_ENTER_DIFF = 2,
-    TM_ACTION_OPEN_FILE_NEW_PANE = 3,
-    TM_ACTION_OPEN_DIR_NEW_PANE = 4,
-    TM_ACTION_ZOOM_DIR = 5,
-    TM_ACTION_NAV_BACK = 6,
-    TM_ACTION_NAV_FORWARD = 7,
-    TM_ACTION_STATE_EDITED = 8,
-    TM_ACTION_OPEN_DIFF_NEW_PANE = 10,
-    TM_ACTION_OPEN_FILE_SPLIT = 11,
-    TM_ACTION_OPEN_DIFF_SPLIT = 12,
-    TM_ACTION_TOGGLE_TM_OPTIONS = 13,
-    TM_ACTION_OPEN_PALETTE_QUERY = 14,
+    TM_ACTION_TARGET_OPEN = 1,
+    TM_ACTION_CTX_MENU = 2,
+    TM_ACTION_ZOOM_DIR = 3,
+    TM_ACTION_NAV_BACK = 4,
+    TM_ACTION_NAV_FORWARD = 5,
+    TM_ACTION_TOGGLE_TM_OPTIONS = 6,
+    TM_ACTION_OPEN_PALETTE_QUERY = 7,
 } TreemapActionKind;
 
 enum {
@@ -87,11 +81,17 @@ enum {
 };
 
 typedef struct {
-    i32 kind;
-    i32 pane_index;
-    i32 node_index;
-    i32 prior_zoom;
-    char relpath[256];
+    i32       kind;
+    i32       pane_index;
+    i32       node_index;
+    i32       prior_zoom;
+    TargetRef target;
+    u8        placement; /* ActionPlacement */
+    u8        alt_view;  /* 1 = ACT_OPEN_ALT (Shift+Click) */
+    u16       pad;
+    i32       mouse_x;
+    i32       mouse_y;
+    char      relpath[256];
 } TreemapAction;
 
 typedef struct {

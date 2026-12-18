@@ -415,7 +415,23 @@ static PaneHeaderAction table_view_pane(App *app, AppState *state, const Project
                        node->git_commits, node->fan_in, node->fan_out);
     }
 
-    if (hover_row >= 0 && mouse_button_went_down(&app->input, MOUSE_BUTTON_LEFT)) {
+    if (hover_row >= 0 && mouse_button_went_down(&app->input, MOUSE_BUTTON_RIGHT)) {
+        int node_index = g_table_cache.rows[hover_row];
+        TargetRef tref = target_from_node(view, node_index, 0);
+        u32 actx = action_build_context(state, view, pane_index, tref);
+        target_ctx_menu_open(pane_index, tref, actx, (int)app->input.mouse_x, (int)app->input.mouse_y);
+    } else if (hover_row >= 0 && mouse_button_went_down(&app->input, MOUSE_BUTTON_MIDDLE)) {
+        int node_index = g_table_cache.rows[hover_row];
+        TargetRef tref = target_from_node(view, node_index, 0);
+        u32 actx = action_build_context(state, view, pane_index, tref);
+        ActionInvocation inv = {
+            .verb = key_is_held(&app->input, KEY_SHIFT) ? ACT_OPEN_ALT : ACT_OPEN,
+            .placement = PLACE_NEW_TAB,
+            .target = tref,
+            .source_pane = pane_index,
+        };
+        action_dispatch(app, state, api, actx, inv);
+    } else if (hover_row >= 0 && mouse_button_went_down(&app->input, MOUSE_BUTTON_LEFT)) {
         int node_index = g_table_cache.rows[hover_row];
         const char *relpath = g_table_cache.path_pool + g_table_cache.path_offset[node_index];
         if (*relpath) {

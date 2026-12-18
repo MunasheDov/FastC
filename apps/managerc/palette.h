@@ -175,19 +175,6 @@ static void palette_open_with_query(AppState *state, int modal_mode, const char 
     }
 }
 
-static int node_is_descendant(const ProjectView *view, int node_index, int ancestor_index) {
-    if (!view || ancestor_index <= 0) return 1;
-    int current = node_index;
-    int guard = 0;
-    while (current > 0 && current < view->tree_count && guard++ < PROJECT_TREE_DEPTH_MAX + 2) {
-        if (current == ancestor_index) return 1;
-        int parent = view->tree[current].parent;
-        if (parent < 0 || parent >= current) break;
-        current = parent;
-    }
-    return 0;
-}
-
 static void manager_jump_to_node(App *app, AppState *state, const ProjectAPI *api, int node_index) {
     const ProjectView *view = api->view;
     if (!view || node_index < 0 || node_index >= view->tree_count) return;
@@ -197,28 +184,15 @@ static void manager_jump_to_node(App *app, AppState *state, const ProjectAPI *ap
         nav_zoom_treemap(app, state, api, tp, node_index);
         return;
     }
-    char relative_path[1024];
-    if (tm_relpath(view, node_index, relative_path, sizeof(relative_path)) > 0) {
-        int ap = Clamp(0, state->active_pane, PANE_MAX - 1);
-        if (pane_is_leaf_kind(state->pane_kind[ap]) && pane_is_treemap_view(state->pane_view[ap])) {
-            int open_diff = (state->pane_color[ap] == COLOR_GIT_DIFF);
-            nav_enter_file_from_treemap(app, state, api, ap, node_index,
-                                        state->pane_zoom[ap], relative_path, open_diff);
-            return;
-        }
-        send_path(api, "select ", str8_cstring(relative_path));
-        if (pane_is_leaf_kind(state->pane_kind[ap]) && state->pane_view[ap] == VIEW_GIT_DIFF) {
-            state->diff_all_files = 0;
-            send_path(api, "diff ", str8_cstring(relative_path));
-        }
-        state->anchor = state->caret = state->finding = 0;
-        state->source_offset = 0;
-        state->source_px = state->source_velocity = 0;
-    }
-    if (state->treemap_zoom > 0 && !node_is_descendant(view, node_index, state->treemap_zoom)) {
-        int parent = view->tree[node_index].parent;
-        nav_zoom_treemap(app, state, api, pane_primary_treemap(state), parent >= 0 ? parent : 0);
-    }
+    TargetRef tref = target_from_node(view, node_index, 0);
+    u32 ctx = action_build_context(state, view, state->active_pane, tref);
+    ActionInvocation inv = {
+        .verb = ACT_OPEN,
+        .placement = PLACE_IN_PLACE,
+        .target = tref,
+        .source_pane = state->active_pane,
+    };
+    action_dispatch(app, state, api, ctx, inv);
 }
 
 static void manager_execute_command(App *app, AppState *state, const ProjectAPI *api,
@@ -499,6 +473,27 @@ static void palette_insert_result(const PaletteResult *candidate) {
     if (count < PALETTE_MAX_RESULTS) g_palette.match_count = count + 1;
 }
 
+static ActionId palette_action_for_cmd(ManagerCommandId id) {
+    switch (id) {
+        case CMD_NAV_BACK:         return ACT_NAV_BACK;
+        case CMD_NAV_FORWARD:      return ACT_NAV_FORWARD;
+        case CMD_QUICK_JUMP:       return ACT_QUICK_JUMP;
+        case CMD_FIND_IN_PANE:     return ACT_FIND;
+        case CMD_OPEN_PROJECT:     return ACT_OPEN_PROJECT;
+        case CMD_TAB_NEW:          return ACT_TAB_NEW;
+        case CMD_TAB_CLOSE:        return ACT_TAB_CLOSE;
+        case CMD_TAB_REOPEN:       return ACT_TAB_REOPEN;
+        case CMD_TAB_NEXT:         return ACT_TAB_NEXT;
+        case CMD_TAB_PREV:         return ACT_TAB_PREV;
+        case CMD_TOGGLE_FILE_RAIL: return ACT_TOGGLE_FILE_RAIL;
+        case CMD_TOGGLE_DECISIONS: return ACT_TOGGLE_DECISIONS;
+        case CMD_SIM_FAKE_EDIT:    return ACT_SIM_FAKE_EDIT;
+        case CMD_SIM_FAKE_COMMIT:  return ACT_SIM_FAKE_COMMIT;
+        case CMD_SIM_SHOWCASE:     return ACT_SIM_SHOWCASE;
+        default:                   return ACT_NONE;
+    }
+}
+
 static void palette_rebuild_matches(AppState *state, const ProjectView *view) {
     const char *query = (const char *)state->palette_query;
     u64 hidden_sig = tm_hidden_signature(state);
@@ -636,8 +631,13 @@ static void palette_rebuild_matches(AppState *state, const ProjectView *view) {
             item.result_kind = PAL_RES_CMD;
             StrBuf title = sb_from_buf(item.title, sizeof(item.title));
             sb_cstr(&title, spec->title);
-            StrBuf shortcut = sb_from_buf(item.shortcut, sizeof(item.shortcut));
-            sb_cstr(&shortcut, spec->shortcut);
+            ActionId mapped_act = palette_action_for_cmd(spec->id);
+            if (mapped_act != ACT_NONE) {
+                keymap_format_shortcut(mapped_act, 0, item.shortcut, (i32)sizeof(item.shortcut));
+            } else {
+                StrBuf shortcut = sb_from_buf(item.shortcut, sizeof(item.shortcut));
+                sb_cstr(&shortcut, spec->shortcut);
+            }
             palette_insert_result(&item);
         }
 

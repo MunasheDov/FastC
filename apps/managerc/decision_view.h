@@ -445,18 +445,20 @@ static void decision_peek_verb(App *app, AppState *state, const ProjectAPI *api,
                                int pane_index, const ProjectDecision *item,
                                ViewNavVerb verb, int open_diff) {
     if (!item || !item->path[0] || str8_match(str8_cstring(item->path), str8_lit("git-log"))) return;
-    char uri_str[320];
-    if (open_diff) {
-        cstr_fmt(uri_str, sizeof uri_str, "diff://%s", item->path);
-    } else if (item->line > 0) {
-        cstr_fmt(uri_str, sizeof uri_str, "source://%s#L%u", item->path, (unsigned)item->line);
-    } else {
-        cstr_fmt(uri_str, sizeof uri_str, "source://%s", item->path);
-    }
-    ViewURI u;
-    if (view_uri_parse(uri_str, &u)) {
-        view_uri_navigate(app, state, api, pane_index, &u, verb);
-    }
+    const ProjectView *v = api ? api->view : NULL;
+    TargetRef tref = target_from_relpath(v, item->path, (i32)item->line);
+    u32 ctx = action_build_context(state, v, pane_index, tref);
+    ActionPlacement place = verb == VIEW_NAV_NEW_TAB   ? PLACE_NEW_TAB
+                          : verb == VIEW_NAV_NEW_SPLIT ? PLACE_NEW_SPLIT
+                                                       : PLACE_IN_PLACE;
+    ActionInvocation inv = {
+        .verb = ACT_OPEN_WITH_VIEW,
+        .placement = place,
+        .target = tref,
+        .source_pane = pane_index,
+        .arg = open_diff ? VIEW_GIT_DIFF : VIEW_SOURCE,
+    };
+    action_dispatch(app, state, api, ctx, inv);
 }
 
 static void decision_begin_edit_note(AppState *state, const ProjectDecision *item, int edit_mode) {

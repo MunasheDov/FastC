@@ -243,3 +243,12 @@ void plugin_draw_pane(AppState *state, App *app, i32 x, i32 y, i32 w, i32 h, i32
     (void)hovered;
     rec_draw_body(state, app, w, locked, 1);
 }
+
+void plugin_viewer_caps(ViewerCap *out) {
+    if (!out) return;
+    MemoryZero(out, sizeof(*out));
+    cstr_fmt(out->scheme, sizeof(out->scheme), "recorder");
+    cstr_fmt(out->label, sizeof(out->label), "Recorder");
+    out->accepts = VIEWER_CAP_PROJECT_ROOT;
+    out->base_priority = 20;
+}

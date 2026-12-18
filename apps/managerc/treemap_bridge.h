@@ -321,22 +321,18 @@ static void tm_bridge_apply_deferred(App *app, AppState *st, const ProjectAPI *a
     g_tm_bridge.active_git_badge[0] = '\0';
     g_tm_bridge.active_hover_valid = 0;
 
-    if (act.kind == TM_ACTION_ENTER_FILE) {
-        nav_enter_file_from_treemap(app, st, api, act.pane_index, act.node_index,
-                                    act.prior_zoom, act.relpath, 0);
-    } else if (act.kind == TM_ACTION_ENTER_DIFF) {
-        nav_enter_file_from_treemap(app, st, api, act.pane_index, act.node_index,
-                                    act.prior_zoom, act.relpath, 1);
-    } else if (act.kind == TM_ACTION_OPEN_FILE_NEW_PANE) {
-        pane_open_file_in_new_pane(app, st, api, act.pane_index, act.relpath);
-    } else if (act.kind == TM_ACTION_OPEN_DIFF_NEW_PANE) {
-        pane_open_diff_in_new_pane(app, st, api, act.pane_index, act.relpath);
-    } else if (act.kind == TM_ACTION_OPEN_FILE_SPLIT) {
-        pane_open_file_in_split(app, st, api, act.pane_index, act.relpath, 0);
-    } else if (act.kind == TM_ACTION_OPEN_DIFF_SPLIT) {
-        pane_open_file_in_split(app, st, api, act.pane_index, act.relpath, 1);
-    } else if (act.kind == TM_ACTION_OPEN_DIR_NEW_PANE) {
-        pane_open_treemap_in_new_pane(app, st, api, act.pane_index, act.node_index);
+    if (act.kind == TM_ACTION_TARGET_OPEN) {
+        u32 ctx = action_build_context(st, api ? api->view : NULL, act.pane_index, act.target);
+        ActionInvocation inv = {
+            .verb = act.alt_view ? ACT_OPEN_ALT : ACT_OPEN,
+            .placement = (ActionPlacement)act.placement,
+            .target = act.target,
+            .source_pane = act.pane_index,
+        };
+        action_dispatch(app, st, api, ctx, inv);
+    } else if (act.kind == TM_ACTION_CTX_MENU) {
+        u32 ctx = action_build_context(st, api ? api->view : NULL, act.pane_index, act.target);
+        target_ctx_menu_open(act.pane_index, act.target, ctx, act.mouse_x, act.mouse_y);
     } else if (act.kind == TM_ACTION_NAV_BACK) {
         nav_step(app, st, api, -1);
     } else if (act.kind == TM_ACTION_NAV_FORWARD) {

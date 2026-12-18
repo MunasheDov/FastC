@@ -1050,3 +1050,12 @@ void plugin_draw_pane_ex(AppState *state, App *app, PluginPaneParams *params) {
 void plugin_draw_pane(AppState *state, App *app, i32 x, i32 y, i32 w, i32 h, i32 hovered, i32 locked) {
     graph_draw_body(state, app, x, y, w, h, hovered, locked, 1);
 }
+
+void plugin_viewer_caps(ViewerCap *out) {
+    if (!out) return;
+    MemoryZero(out, sizeof(*out));
+    cstr_fmt(out->scheme, sizeof(out->scheme), "graph");
+    cstr_fmt(out->label, sizeof(out->label), "Graph");
+    out->accepts = VIEWER_CAP_PROJECT_ROOT;
+    out->base_priority = 30;
+}

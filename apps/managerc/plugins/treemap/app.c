@@ -211,17 +211,6 @@ typedef struct {
 typedef struct {
     i32 active;
     i32 pane_index;
-    i32 node_index;
-    i32 is_dir;
-    i32 color_mode;
-    i32 x;
-    i32 y;
-    i32 just_opened;
-} TmContextMenu;
-
-typedef struct {
-    i32 active;
-    i32 pane_index;
     i32 cursor;
     i32 select_all;
     i32 init;
@@ -255,7 +244,6 @@ static i32 g_tm_ov_open_pane = -1;
 static i32 g_tm_ov_just_opened;
 static i32 g_tm_hidden_pop_pane = -1;
 static i32 g_tm_hidden_pop_just_opened;
-static TmContextMenu g_tm_ctx_menu;
 static TmFindState g_tm_find;
 static u8 g_tm_find_tile_match[TREEMAP_TILE_CAP];
 
@@ -277,7 +265,28 @@ static Oklab tm_oklab_from_srgb_cached(DrawColor c) {
 #include "treemap_sim.h"
 #include "treemap_diff_tip.h"
 
-static void tm_push_action(i32 kind, i32 pane_index, i32 node_index, i32 prior_zoom, const char *relpath) {
+static TargetRef tm_make_target(const ProjectView *v, i32 node_index) {
+    TargetRef r;
+    MemoryZero(&r, sizeof r);
+    if (!v || node_index < 0 || node_index >= v->tree_count) return r;
+    const ProjectTreeNode *n = &v->tree[node_index];
+    r.kind = TARGET_NODE;
+    r.index = node_index;
+    r.flags = n->is_dir ? TARGET_FLAG_DIR : TARGET_FLAG_FILE;
+    if (n->is_binary) r.flags |= TARGET_FLAG_BINARY;
+    if (v->git_available && n->git_status != PROJECT_GIT_NONE) r.flags |= TARGET_FLAG_DIRTY;
+    if (node_index > 0) {
+        char rel[512];
+        if (tm_relpath(v, node_index, rel, (i32)sizeof rel) > 0) {
+            r.id_hash = tm_hash_cstr(FNV1A_64_OFFSET, rel);
+        }
+    }
+    return r;
+}
+
+static void tm_push_target_action(i32 kind, i32 pane_index, i32 node_index, i32 prior_zoom,
+                                  TargetRef target, u8 placement, u8 alt_view, i32 mx, i32 my,
+                                  const char *relpath) {
     if (g_tm_action_count >= TM_ACTION_QUEUE_CAP) {
         g_tm_action_head = (g_tm_action_head + 1) % TM_ACTION_QUEUE_CAP;
         g_tm_action_count--;
@@ -289,11 +298,22 @@ static void tm_push_action(i32 kind, i32 pane_index, i32 node_index, i32 prior_z
     a->pane_index = pane_index;
     a->node_index = node_index;
     a->prior_zoom = prior_zoom;
+    a->target = target;
+    a->placement = placement;
+    a->alt_view = alt_view;
+    a->mouse_x = mx;
+    a->mouse_y = my;
     if (relpath && relpath[0]) {
         StrBuf sb = sb_from_buf(a->relpath, sizeof a->relpath);
         sb_cstr(&sb, relpath);
     }
     g_tm_action_count++;
+}
+
+static void tm_push_action(i32 kind, i32 pane_index, i32 node_index, i32 prior_zoom, const char *relpath) {
+    TargetRef empty;
+    MemoryZero(&empty, sizeof empty);
+    tm_push_target_action(kind, pane_index, node_index, prior_zoom, empty, PLACE_IN_PLACE, 0, 0, 0, relpath);
 }
 
 static i32 tm_pop_action(TreemapAction *out) {
@@ -2000,7 +2020,7 @@ static void tm_update_readout_and_tooltip(App *app, const ProjectAPI *api,
             }
         }
         if (can_interact && tm->hover_node >= 0 && !g_tm_ctx.outer_ov_open &&
-            g_tm_ov_open_pane < 0 && g_tm_hidden_pop_pane < 0 && !g_tm_ctx_menu.active) {
+            g_tm_ov_open_pane < 0 && g_tm_hidden_pop_pane < 0) {
             tm_draw_hover_tooltip(app, api, tm, in, rpath, btxt, pct10,
                                   pane_live_color, locked, is_preview);
         }
@@ -2080,6 +2100,7 @@ static void tm_request_zoom(App *app, AppState *st, i32 pane_index, i32 target_z
 static void tm_trigger_node_left_click(App *app, AppState *st, const ProjectAPI *api,
                                        i32 pane_index, i32 nidx, i32 cur_zoom,
                                        i32 pane_live_color, i32 shift) {
+    (void)pane_live_color;
     const ProjectView *v = api->view;
     if (!v || nidx < 0 || nidx >= v->tree_count) return;
     if (v->tree[nidx].is_dir) {
@@ -2088,11 +2109,11 @@ static void tm_trigger_node_left_click(App *app, AppState *st, const ProjectAPI 
     }
     char rel[256];
     tm_relpath(v, nidx, rel, (i32)sizeof rel);
-    i32 is_dirty = (v->git_available && v->tree[nidx].git_status != PROJECT_GIT_NONE);
-    i32 open_diff = (pane_live_color == COLOR_GIT_DIFF) ? !shift : (is_dirty && shift);
     if (g_tm_ctx.host_bridge) {
-        tm_push_action(open_diff ? TM_ACTION_ENTER_DIFF : TM_ACTION_ENTER_FILE,
-                       pane_index, nidx, cur_zoom, rel);
+        TargetRef tref = tm_make_target(v, nidx);
+        u8 place = key_is_held(&app->input, KEY_CTRL) ? (u8)PLACE_NEW_SPLIT : (u8)PLACE_IN_PLACE;
+        tm_push_target_action(TM_ACTION_TARGET_OPEN, pane_index, nidx, cur_zoom,
+                              tref, place, shift ? 1u : 0u, 0, 0, rel);
     } else if (api->request && rel[0]) {
         char cmd[320];
         StrBuf cb = sb_from_buf(cmd, sizeof cmd);
@@ -2109,7 +2130,7 @@ static void tm_handle_canvas_input(App *app, AppState *st, const ProjectAPI *api
                                    i32 can_interact, UIWidget *canvas) {
     const ProjectView *v = api->view;
     i32 popup_blocking = (g_tm_ov_open_pane >= 0 || g_tm_hidden_pop_pane >= 0 ||
-                          g_tm_ctx_menu.active || g_tm_ctx.tm_options_open_pane >= 0);
+                          g_tm_ctx.outer_ov_open || g_tm_ctx.tm_options_open_pane >= 0);
     i32 canvas_hov = can_interact && !popup_blocking && ui_signal(app, canvas).hovered;
     i32 hover_tile = -1;
     i32 header_hit = 0;
@@ -2122,17 +2143,14 @@ static void tm_handle_canvas_input(App *app, AppState *st, const ProjectAPI *api
     tm->hover_node = (hover_tile >= 0) ? tm->tiles[hover_tile].node_index : -1;
     st->pane_hover[pane_index] = tm->hover_node;
 
-    /* Right-click opens tile context menu (no longer silently hides). */
+    /* Right-click opens ManagerC's unified capability-ranked target context menu. */
     if (canvas_hov && hover_tile >= 0 && mouse_button_went_down(&app->input, MOUSE_BUTTON_RIGHT)) {
         const TreemapTile *ht = &tm->tiles[hover_tile];
-        g_tm_ctx_menu.active = 1;
-        g_tm_ctx_menu.pane_index = pane_index;
-        g_tm_ctx_menu.node_index = ht->node_index;
-        g_tm_ctx_menu.is_dir = ht->is_dir != 0;
-        g_tm_ctx_menu.color_mode = pane_live_color;
-        g_tm_ctx_menu.x = (i32)mx;
-        g_tm_ctx_menu.y = (i32)my;
-        g_tm_ctx_menu.just_opened = 1;
+        TargetRef tref = tm_make_target(v, ht->node_index);
+        char rel[256];
+        tm_relpath(v, ht->node_index, rel, (i32)sizeof rel);
+        tm_push_target_action(TM_ACTION_CTX_MENU, pane_index, ht->node_index, cur_zoom,
+                              tref, PLACE_IN_PLACE, 0, (i32)mx, (i32)my, rel);
         return;
     }
 
@@ -2160,16 +2178,10 @@ static void tm_handle_canvas_input(App *app, AppState *st, const ProjectAPI *api
         i32 nidx = ht->node_index;
         char rel[256];
         tm_relpath(v, nidx, rel, (i32)sizeof rel);
-        if (ht->is_dir) {
-            tm_push_action(TM_ACTION_OPEN_DIR_NEW_PANE, pane_index, nidx, cur_zoom, rel);
-        } else {
-            i32 shift = key_is_held(&app->input, KEY_SHIFT);
-            i32 is_dirty = (nidx >= 0 && nidx < v->tree_count && v->git_available &&
-                            v->tree[nidx].git_status != PROJECT_GIT_NONE);
-            i32 open_diff = (pane_live_color == COLOR_GIT_DIFF) ? !shift : (is_dirty && shift);
-            tm_push_action(open_diff ? TM_ACTION_OPEN_DIFF_NEW_PANE : TM_ACTION_OPEN_FILE_NEW_PANE,
-                           pane_index, nidx, cur_zoom, rel);
-        }
+        TargetRef tref = tm_make_target(v, nidx);
+        u8 alt = (!ht->is_dir && key_is_held(&app->input, KEY_SHIFT)) ? 1u : 0u;
+        tm_push_target_action(TM_ACTION_TARGET_OPEN, pane_index, nidx, cur_zoom,
+                              tref, PLACE_NEW_TAB, alt, 0, 0, rel);
         return;
     }
 
@@ -2189,177 +2201,8 @@ static void tm_handle_canvas_input(App *app, AppState *st, const ProjectAPI *api
         return;
     }
 
-    /* Left-clicking a file tile opens Git Diff in the Git diff lens (Shift+Click: Source),
-     * or enters Source in all other lenses (Shift+Click on dirty file: Git Diff). */
     tm_trigger_node_left_click(app, st, api, pane_index, nidx, cur_zoom,
                                pane_live_color, key_is_held(&app->input, KEY_SHIFT));
-}
-
-static void tm_draw_context_menu(App *app, AppState *st, const ProjectView *v,
-                                 i32 pane_index, i32 cur_zoom, i32 locked) {
-    if (!g_tm_ctx_menu.active || g_tm_ctx_menu.pane_index != pane_index || locked) {
-        if (locked) g_tm_ctx_menu.active = 0;
-        return;
-    }
-    i32 nidx = g_tm_ctx_menu.node_index;
-    if (!v || nidx <= 0 || nidx >= v->tree_count) {
-        g_tm_ctx_menu.active = 0;
-        return;
-    }
-    const ProjectTreeNode *pn = &v->tree[nidx];
-    const char *name = tm_node_name(v, nidx);
-    i32 is_dir = pn->is_dir != 0;
-    i32 parent = pn->parent;
-    i32 has_parent = (!is_dir && parent > 0 && parent != cur_zoom && parent < v->tree_count);
-    i32 in_diff_lens = (g_tm_ctx_menu.color_mode == COLOR_GIT_DIFF);
-    i32 has_alt_view = (!is_dir && (in_diff_lens || v->git_available));
-
-    i32 items = is_dir ? 3 : (4 + (has_alt_view ? 1 : 0) + (has_parent ? 1 : 0));
-    i32 row_h = 26;
-    i32 pad = 6;
-    i32 pop_w = 216;
-    i32 pop_h = items * row_h + Max(0, items - 1) * 2 + pad * 2;
-    i32 sw = Max(1, app->input.screen_w);
-    i32 sh = Max(1, app->input.screen_h);
-    i32 pop_x = Clamp(6, g_tm_ctx_menu.x + 2, Max(6, sw - pop_w - 6));
-    i32 pop_y = Clamp(6, g_tm_ctx_menu.y + 2, Max(6, sh - pop_h - 6));
-
-    UIWidget *pop = ui_column(app, "tm_ctx_menu");
-    pop->flags |= UI_FLOATING | UI_POPUP | UI_DRAW_BACKGROUND | UI_SHADOW;
-    pop->x = pop_x;
-    pop->y = pop_y;
-    pop->width = ui_px((f32)pop_w);
-    pop->height = ui_px((f32)pop_h);
-    pop->padding = (f32)pad;
-    pop->gap = 2;
-    pop->radius = 5.0f;
-    pop->background = (DrawColor){24, 28, 36, 250};
-    pop->border = (DrawColor){68, 78, 94, 255};
-    ui_begin(app, pop);
-
-    char rel[256];
-    tm_relpath(v, nidx, rel, (i32)sizeof rel);
-    i32 any_clicked = 0;
-
-    if (is_dir) {
-        UIWidget *zb = ui_button(app, "tm_ctx_zoom", "Zoom into %s", name);
-        ui_apply_role(zb, UI_ROLE_QUIET);
-        zb->width = ui_fill();
-        zb->height = ui_px((f32)row_h);
-        zb->flags |= UI_ALIGN_LEFT | UI_ELLIPSIS;
-        if (ui_clicked(app, zb)) {
-            any_clicked = 1;
-            tm_request_zoom(app, st, pane_index, nidx, cur_zoom);
-        }
-
-        UIWidget *tb = ui_button(app, "tm_ctx_newtab", "Open in New Tab");
-        ui_apply_role(tb, UI_ROLE_QUIET);
-        tb->width = ui_fill();
-        tb->height = ui_px((f32)row_h);
-        tb->flags |= UI_ALIGN_LEFT | UI_ELLIPSIS;
-        if (ui_clicked(app, tb)) {
-            any_clicked = 1;
-            tm_push_action(TM_ACTION_OPEN_DIR_NEW_PANE, pane_index, nidx, cur_zoom, rel);
-        }
-
-        UIWidget *hb = ui_button(app, "tm_ctx_hide", "Hide %s  (H)", name);
-        ui_apply_role(hb, UI_ROLE_QUIET);
-        hb->width = ui_fill();
-        hb->height = ui_px((f32)row_h);
-        hb->flags |= UI_ALIGN_LEFT | UI_ELLIPSIS;
-        if (nidx == cur_zoom) hb->flags |= UI_DISABLED;
-        if (ui_clicked(app, hb) && nidx != cur_zoom) {
-            any_clicked = 1;
-            undo_push(app, &st->hidden_count, sizeof(st->hidden_count));
-            undo_push(app, st->hidden_nodes, sizeof(st->hidden_nodes));
-            if (tm_hide_node_local(st, pane_index, nidx)) undo_commit(app);
-        }
-    } else {
-        UIWidget *ob = ui_button(app, "tm_ctx_open", "%s", in_diff_lens ? "Open Git Diff" : "Open Source");
-        ui_apply_role(ob, UI_ROLE_QUIET);
-        ob->width = ui_fill();
-        ob->height = ui_px((f32)row_h);
-        ob->flags |= UI_ALIGN_LEFT | UI_ELLIPSIS;
-        if (ui_clicked(app, ob)) {
-            any_clicked = 1;
-            tm_push_action(in_diff_lens ? TM_ACTION_ENTER_DIFF : TM_ACTION_ENTER_FILE,
-                           pane_index, nidx, cur_zoom, rel);
-        }
-
-        UIWidget *tb = ui_button(app, "tm_ctx_newtab", "Open in New Tab");
-        ui_apply_role(tb, UI_ROLE_QUIET);
-        tb->width = ui_fill();
-        tb->height = ui_px((f32)row_h);
-        tb->flags |= UI_ALIGN_LEFT | UI_ELLIPSIS;
-        if (ui_clicked(app, tb)) {
-            any_clicked = 1;
-            tm_push_action(in_diff_lens ? TM_ACTION_OPEN_DIFF_NEW_PANE : TM_ACTION_OPEN_FILE_NEW_PANE,
-                           pane_index, nidx, cur_zoom, rel);
-        }
-
-        UIWidget *sb = ui_button(app, "tm_ctx_split", "Open in Split");
-        ui_apply_role(sb, UI_ROLE_QUIET);
-        sb->width = ui_fill();
-        sb->height = ui_px((f32)row_h);
-        sb->flags |= UI_ALIGN_LEFT | UI_ELLIPSIS;
-        if (ui_clicked(app, sb)) {
-            any_clicked = 1;
-            tm_push_action(in_diff_lens ? TM_ACTION_OPEN_DIFF_SPLIT : TM_ACTION_OPEN_FILE_SPLIT,
-                           pane_index, nidx, cur_zoom, rel);
-        }
-
-        if (has_alt_view) {
-            UIWidget *ab = ui_button(app, "tm_ctx_alt", "%s", in_diff_lens ? "Open Source" : "Open Git Diff");
-            ui_apply_role(ab, UI_ROLE_QUIET);
-            ab->width = ui_fill();
-            ab->height = ui_px((f32)row_h);
-            ab->flags |= UI_ALIGN_LEFT | UI_ELLIPSIS;
-            if (ui_clicked(app, ab)) {
-                any_clicked = 1;
-                tm_push_action(in_diff_lens ? TM_ACTION_ENTER_FILE : TM_ACTION_ENTER_DIFF,
-                               pane_index, nidx, cur_zoom, rel);
-            }
-        }
-
-        UIWidget *hb = ui_button(app, "tm_ctx_hide", "Hide %s  (H)", name);
-        ui_apply_role(hb, UI_ROLE_QUIET);
-        hb->width = ui_fill();
-        hb->height = ui_px((f32)row_h);
-        hb->flags |= UI_ALIGN_LEFT | UI_ELLIPSIS;
-        if (ui_clicked(app, hb)) {
-            any_clicked = 1;
-            undo_push(app, &st->hidden_count, sizeof(st->hidden_count));
-            undo_push(app, st->hidden_nodes, sizeof(st->hidden_nodes));
-            if (tm_hide_node_local(st, pane_index, nidx)) undo_commit(app);
-        }
-
-        if (has_parent) {
-            const char *pname = tm_node_name(v, parent);
-            UIWidget *pb = ui_button(app, "tm_ctx_hide_dir", "Hide folder %s", pname);
-            ui_apply_role(pb, UI_ROLE_QUIET);
-            pb->width = ui_fill();
-            pb->height = ui_px((f32)row_h);
-            pb->flags |= UI_ALIGN_LEFT | UI_ELLIPSIS;
-            if (ui_clicked(app, pb)) {
-                any_clicked = 1;
-                undo_push(app, &st->hidden_count, sizeof(st->hidden_count));
-                undo_push(app, st->hidden_nodes, sizeof(st->hidden_nodes));
-                if (tm_hide_node_local(st, pane_index, parent)) undo_commit(app);
-            }
-        }
-    }
-    ui_end(app);
-
-    i32 mx = (i32)app->input.mouse_x;
-    i32 my = (i32)app->input.mouse_y;
-    i32 inside = mx >= pop_x && mx < pop_x + pop_w && my >= pop_y && my < pop_y + pop_h;
-    if (any_clicked || key_went_down(&app->input, KEY_ESCAPE)) {
-        g_tm_ctx_menu.active = 0;
-    } else if (!g_tm_ctx_menu.just_opened &&
-               (mouse_button_went_down(&app->input, MOUSE_BUTTON_LEFT) ||
-                mouse_button_went_down(&app->input, MOUSE_BUTTON_RIGHT)) && !inside) {
-        g_tm_ctx_menu.active = 0;
-    }
 }
 
 static void tm_draw_find_bar(App *app, AppState *st, const ProjectAPI *api,
@@ -2626,6 +2469,17 @@ static void tm_draw_overflow_popup(App *app, AppState *st, i32 pane_index, i32 c
     }
 }
 
+i32 plugin_viewer_caps(ViewerCap *out) {
+    if (!out) return 0;
+    MemoryZero(out, sizeof *out);
+    cstr_fmt(out->scheme, sizeof out->scheme, "treemap");
+    cstr_fmt(out->label, sizeof out->label, "Treemap");
+    out->accepts = VIEWER_CAP_DIR | VIEWER_CAP_PROJECT_ROOT | VIEWER_CAP_TOOLTIP;
+    out->preferred_ctx = CTX_VIEW_TREEMAP;
+    out->base_priority = 65;
+    return 1;
+}
+
 void plugin_setup(AppState *state, const HostAPI *host) {
     (void)host;
     if (!state) return;
@@ -2642,7 +2496,6 @@ void plugin_on_reload(AppState *state, const HostAPI *host) {
     g_tm_slots_ready = 0;
     g_tm_ov_open_pane = -1;
     g_tm_hidden_pop_pane = -1;
-    g_tm_ctx_menu.active = 0;
     g_tm_find.active = 0;
     g_tm_app = NULL;
     g_tm_ctx.palette_preview_pane = -1;
@@ -2705,7 +2558,6 @@ i32 plugin_call(AppState *state, const HostAPI *host, u32 op,
             g_tm_any_animating = 0;
             g_tm_ov_just_opened = 0;
             g_tm_hidden_pop_just_opened = 0;
-            g_tm_ctx_menu.just_opened = 0;
             if (g_tm_find.active && g_tm_find.query[0]) {
                 g_tm_find.pulse_t += Clamp(0.001f, fb->dt, 0.05f) * 1.45f;
             }
@@ -2817,7 +2669,6 @@ i32 plugin_call(AppState *state, const HostAPI *host, u32 op,
             g_tm_find.select_all = g_tm_find.query[0] != '\0';
             g_tm_find.cursor = (i32)cstring8_length(g_tm_find.query);
             g_tm_find.pulse_t = 0.0f;
-            g_tm_ctx_menu.active = 0;
             return 1;
         }
         default: break;
@@ -3270,7 +3121,6 @@ void plugin_draw_pane_ex(AppState *state, App *app, PluginPaneParams *params) {
         tm_draw_hidden_popover(app, state, v, pane_index, is_primary,
                                params->x, params->y, params->w, locked);
     }
-    tm_draw_context_menu(app, state, v, pane_index, cur_zoom, locked);
     tm_draw_find_bar(app, state, api, pane_index, cur_zoom, pane_live_color,
                      params->x, params->y, params->w, locked);
 
@@ -3283,7 +3133,7 @@ void plugin_draw_pane_ex(AppState *state, App *app, PluginPaneParams *params) {
 
     tm_diff_tip_emit_floating(app, pane_index, locked,
                               g_tm_ctx.outer_ov_open || g_tm_ov_open_pane >= 0 ||
-                              g_tm_hidden_pop_pane >= 0 || g_tm_ctx_menu.active);
+                              g_tm_hidden_pop_pane >= 0);
     i32 find_pulsing = (g_tm_find.active && g_tm_find.pane_index == pane_index &&
                         g_tm_find.query[0] != '\0' && g_tm_find.match_count > 0);
     params->want_redraw = (g_tm_any_animating || tm_diff_tip_needs_redraw() || find_pulsing) ? 1 : 0;

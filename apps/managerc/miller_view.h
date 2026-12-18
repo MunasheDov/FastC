@@ -212,6 +212,7 @@ static void miller_view_body(App *app, AppState *st, const ProjectAPI *api,
 
     int left_click = in_body && mouse_button_went_down(&app->input, MOUSE_BUTTON_LEFT);
     int mid_click  = in_body && mouse_button_went_down(&app->input, MOUSE_BUTTON_MIDDLE);
+    int right_click = in_body && mouse_button_went_down(&app->input, MOUSE_BUTTON_RIGHT);
     int shift = key_is_held(&app->input, KEY_SHIFT);
     int ctrl  = key_is_held(&app->input, KEY_CTRL);
 
@@ -235,7 +236,15 @@ static void miller_view_body(App *app, AppState *st, const ProjectAPI *api,
         }
     }
 
-    /* Column 2 click / middle-click: enter directory or open file via unified View URI verbs. */
+    /* Column 2 right-click: auto-generated ViewerCap context menu. */
+    if (right_click && ctx.col2_hover >= 0) {
+        int n = ctx.col2_nodes[ctx.col2_hover];
+        TargetRef tref = target_from_node(v, n, 0);
+        u32 actx = action_build_context(st, v, pane_index, tref);
+        target_ctx_menu_open(pane_index, tref, actx, mx, my);
+    }
+
+    /* Column 2 click / middle-click: enter directory or open file via ViewerCap action_dispatch. */
     if ((left_click || mid_click) && ctx.col2_hover >= 0) {
         int n = ctx.col2_nodes[ctx.col2_hover];
         st->miller_col_cursor = ctx.col2_hover;
@@ -243,25 +252,31 @@ static void miller_view_body(App *app, AppState *st, const ProjectAPI *api,
         tm_relpath(v, n, rel, (i32)sizeof rel);
         if (v->tree[n].is_dir) {
             if (mid_click) {
-                ViewURI u;
-                char uri_str[320];
-                cstr_fmt(uri_str, sizeof uri_str, "miller://%s", rel);
-                if (view_uri_parse(uri_str, &u)) view_uri_navigate(app, st, api, pane_index, &u, VIEW_NAV_NEW_TAB);
+                TargetRef tref = target_from_node(v, n, 0);
+                u32 actx = action_build_context(st, v, pane_index, tref);
+                ActionInvocation inv = {
+                    .verb = ACT_OPEN_WITH_VIEW,
+                    .placement = PLACE_NEW_TAB,
+                    .target = tref,
+                    .source_pane = pane_index,
+                    .arg = VIEWER_SENTINEL_MILLER,
+                };
+                action_dispatch(app, st, api, actx, inv);
             } else {
                 send_path(api, "cd ", str8_cstring(rel[0] ? rel : "."));
                 st->miller_col_cursor = 0;
                 st->pane_scroll[pane_index] = 0;
             }
         } else if (rel[0]) {
-            ViewURI u;
-            char uri_str[320];
-            cstr_fmt(uri_str, sizeof uri_str, "%s://%s", shift ? "diff" : "source", rel);
-            ViewNavVerb verb = mid_click ? VIEW_NAV_NEW_TAB
-                             : ctrl      ? VIEW_NAV_NEW_SPLIT
-                                         : VIEW_NAV_IN_PLACE;
-            if (view_uri_parse(uri_str, &u)) {
-                view_uri_navigate(app, st, api, pane_index, &u, verb);
-            }
+            TargetRef tref = target_from_node(v, n, 0);
+            u32 actx = action_build_context(st, v, pane_index, tref);
+            ActionInvocation inv = {
+                .verb = shift ? ACT_OPEN_ALT : ACT_OPEN,
+                .placement = mid_click ? PLACE_NEW_TAB : (ctrl ? PLACE_NEW_SPLIT : PLACE_IN_PLACE),
+                .target = tref,
+                .source_pane = pane_index,
+            };
+            action_dispatch(app, st, api, actx, inv);
         }
     }
 

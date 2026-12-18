@@ -327,3 +327,12 @@ void draw(App *app, AppState *state) {
     (void)app;
     (void)state;
 }
+
+void plugin_viewer_caps(ViewerCap *out) {
+    if (!out) return;
+    MemoryZero(out, sizeof(*out));
+    cstr_fmt(out->scheme, sizeof(out->scheme), "hotspots");
+    cstr_fmt(out->label, sizeof(out->label), "Hotspots");
+    out->accepts = VIEWER_CAP_PROJECT_ROOT | VIEWER_CAP_DIR;
+    out->base_priority = 32;
+}

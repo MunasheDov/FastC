@@ -192,6 +192,8 @@ static void scrollbar(App *app, Thumb t) {
 #include "views.h"
 #include "doc_cache.h"
 #include "view_uri.h"
+#include "actions.h"
+#include "keymap.h"
 #include "miller_view.h"
 
 static void files(App *app, AppState *st, const ProjectAPI *api,
@@ -386,6 +388,7 @@ static void palette_open_with_query(AppState *state, int modal_mode, const char 
 #include "decision_view.h"
 #include "palette.h"
 #include "confirm_modal.h"
+#include "action_dispatch.h"
 
 static void sync_tokens(AppState *st, const ProjectView *v) {
     int len = v->selected[0] ? (int)v->length : 0;
@@ -479,53 +482,29 @@ static void draw_top_toolbar_and_shortcuts(App *app, AppState *st, const Project
     int toggle_opt = btn_quiet(app, opt_btn, narrow_tb ? 46 : 68, st->options_open, st->modal);
     ui_end(app);
 
-    if (!st->modal && !st->decision_editing) {
-        if (app->input.nav_back) nav_step(app, st, api, -1);
-        if (app->input.nav_forward) nav_step(app, st, api, +1);
-        int ctrl = key_is_held(&app->input, KEY_CTRL);
-        int shift = key_is_held(&app->input, KEY_SHIFT);
-        if (toggle_opt || (ctrl && key_went_down(&app->input, ','))) {
-            st->options_open = !st->options_open;
-            if (st->options_open) g_tm_options_pane = -1;
-        }
-        if (toggle_inbox || (ctrl && !shift && key_went_down(&app->input, 'd'))) {
-            manager_execute_command(app, st, api, CMD_TOGGLE_DECISIONS, 0);
-        }
-        if (ctrl && !shift && key_went_down(&app->input, 'b')) {
-            manager_execute_command(app, st, api, CMD_TOGGLE_FILE_RAIL, 0);
-        }
-        if (ctrl && !shift && key_went_down(&app->input, 't')) {
-            tab_open_default_in_pane(app, st, api, st->active_pane);
-        }
-        if (ctrl && shift && key_went_down(&app->input, 't')) {
-            tab_reopen_closed(app, st, api);
-        }
-        if (ctrl && !shift && key_went_down(&app->input, 'w')) {
-            tab_close(app, st, api, st->active_pane, st->pane_active_tab[st->active_pane]);
-        }
-        if (ctrl && pressed(app, KEY_TAB)) {
-            tab_cycle(app, st, api, st->active_pane, shift ? -1 : +1);
-        }
-        if (ctrl && !shift) {
-            for (int d = 0; d < 9; ++d) {
-                if (key_went_down(&app->input, '1' + d)) {
-                    tab_select_slot(app, st, api, st->active_pane, d);
-                    break;
-                }
-            }
-        }
-        if (ctrl && shift) {
-            if (key_went_down(&app->input, 'e')) manager_execute_command(app, st, api, CMD_SIM_FAKE_EDIT, 0);
-            else if (key_went_down(&app->input, 'g')) manager_execute_command(app, st, api, CMD_SIM_FAKE_COMMIT, 0);
-            else if (key_went_down(&app->input, 'd')) manager_execute_command(app, st, api, CMD_SIM_SHOWCASE, 0);
-        }
-        if (open || recent || (ctrl && key_went_down(&app->input, 'o'))) {
-            manager_execute_command(app, st, api, CMD_OPEN_PROJECT, 0);
+    u32 ctx = action_build_context(st, v, st->active_pane, target_none());
+    if (toggle_opt) {
+        action_dispatch(app, st, api, ctx, (ActionInvocation){ .verb = ACT_TOGGLE_OPTIONS, .source_pane = st->active_pane });
+    } else if (toggle_inbox) {
+        action_dispatch(app, st, api, ctx, (ActionInvocation){ .verb = ACT_TOGGLE_DECISIONS, .source_pane = st->active_pane });
+    } else if (open || recent) {
+        action_dispatch(app, st, api, ctx, (ActionInvocation){ .verb = ACT_OPEN_PROJECT, .source_pane = st->active_pane });
+    } else {
+        KeymapBinding kb;
+        if (keymap_resolve(app, ctx, &kb)) {
+            ActionInvocation inv = {
+                .verb = kb.verb,
+                .placement = kb.placement,
+                .target = target_none(),
+                .source_pane = st->active_pane,
+                .arg = kb.arg,
+            };
+            action_dispatch(app, st, api, ctx, inv);
         }
     }
 }
 
-static void handle_workspace_splits_and_focus(App *app, AppState *st, const ProjectAPI *api,
+static void handle_workspace_splits_and_focus(App *app, AppState *st,
                                               int width, int height, int workspace_locked,
                                               int pointer_blocked, int inside, int mx, int my,
                                               int *out_split, int *out_div1_x,
@@ -678,11 +657,6 @@ static void handle_workspace_splits_and_focus(App *app, AppState *st, const Proj
             }
         }
     }
-    if (!workspace_locked && key_is_held(&app->input, KEY_CTRL) && key_went_down(&app->input, 'f')) {
-        manager_execute_command(app, st, api, CMD_FIND_IN_PANE, 0);
-        pane_compute_layout(st, ws_x, 47, remain, height);
-    }
-
     *out_split = split;
     *out_div1_x = div1_x;
     *out_divider_hit = divider;
@@ -951,7 +925,7 @@ static void draw_pane_tree(App *app, AppState *st, const ProjectAPI *api,
     if (out_any_plugin_redraw) *out_any_plugin_redraw = any_plugin_redraw;
 }
 
-static void draw_footer_bar(App *app, const ProjectView *v) {
+static void draw_footer_bar(App *app, const AppState *st, const ProjectView *v) {
     band(app, "footer", 24, 0);
     if (app->host && app->host->recorder && app->host->recorder->status &&
         app->host->recorder->status->active) {
@@ -965,9 +939,12 @@ static void draw_footer_bar(App *app, const ProjectView *v) {
         rec_badge->color = (DrawColor){248, 134, 140, 255};
         ui_tooltip(app, rec_badge, "Recording %s (%u frames)", rs->output_path, rs->frames_captured);
     }
+    char footer_hints[192];
+    keymap_format_footer_hints(action_build_context(st, v, st->active_pane, target_none()),
+                               footer_hints, (i32)sizeof footer_hints);
     const char *status_msg = *v->status ? v->status
                            : g_tm_bridge.active_readout[0] ? g_tm_bridge.active_readout
-                           : "Ctrl+P Jump  \xc2\xb7  Ctrl+Shift+P Commands  \xc2\xb7  Ctrl+F Find  \xc2\xb7  Ctrl+B Sidebar  \xc2\xb7  Ctrl+, Options";
+                           : footer_hints;
     UIWidget *status = ui_label(app, "status", " %s", status_msg);
     style(status, 0, 24, 6, CHROME_BG);
     status->flags &= ~(u32)UI_DRAW_BACKGROUND;
@@ -1006,10 +983,14 @@ void draw(App *app, AppState *st) {
     }
 
     g_pane_overflow_just_opened = 0;
-    if (st->modal) g_pane_overflow_open = -1;
+    if (st->modal) {
+        g_pane_overflow_open = -1;
+        target_ctx_menu_close();
+    }
     const ProjectView *v = api->view;
     sync_tokens(st, v);
     views_refresh_plugins(app);
+    viewer_caps_refresh(app);
     pane_ensure_init(st);
     int max_views = Max(VIEW_KIND_COUNT, g_view_registry.total_views);
     int def_view = view_default_kind();
@@ -1030,24 +1011,23 @@ void draw(App *app, AppState *st) {
     i32 live_metric = st->metric;
     i32 live_color = st->color_mode;
     int modal_was_open = st->modal != MODAL_NONE;
-    if (st->modal != MODAL_OPEN_PROJECT && key_is_held(&app->input, KEY_CTRL) && key_went_down(&app->input, 'p')) {
-        palette_open(st, key_is_held(&app->input, KEY_SHIFT) ? MODAL_COMMAND_PALETTE : MODAL_QUICK_JUMP);
-    }
     palette_update_input(app, st, api, &live_metric, &live_color);
     int palette_preview = (st->modal == MODAL_COMMAND_PALETTE) &&
                           (live_metric != st->metric || live_color != st->color_mode);
     int workspace_locked = modal_was_open || (st->modal != MODAL_NONE);
     options_drawer_draw(app, st, api, workspace_locked);
+    target_ctx_menu_draw(app, st, api, workspace_locked);
 
     int width = app->input.screen_w;
     int height = Max(1, (int)app->input.screen_h - 82);
     int mx = (int)app->input.mouse_x, my = (int)app->input.mouse_y;
-    int pointer_blocked = options_drawer_contains(app, st, mx, my) || ui_pointer_in_popup(app);
+    int pointer_blocked = options_drawer_contains(app, st, mx, my) ||
+                          target_ctx_menu_contains(app, mx, my) || ui_pointer_in_popup(app);
     int inside = !workspace_locked && !pointer_blocked &&
                  app->input.mouse_y >= 47 && app->input.mouse_y < (float)(47 + height);
 
     int split = 0, div1_x = 0, divider = 0, hit_split_node = -1;
-    handle_workspace_splits_and_focus(app, st, api, width, height, workspace_locked,
+    handle_workspace_splits_and_focus(app, st, width, height, workspace_locked,
                                       pointer_blocked, inside, mx, my,
                                       &split, &div1_x, &divider, &hit_split_node);
 
@@ -1056,7 +1036,7 @@ void draw(App *app, AppState *st) {
     tm_bridge_begin_frame(app, st, primary_tm, palette_preview,
                           palette_preview ? live_metric : -1,
                           palette_preview ? live_color : -1,
-                          g_pane_overflow_open >= 0);
+                          g_pane_overflow_open >= 0 || g_target_ctx_menu.active);
 
     UIWidget *body = ui_row(app, "workspace");
     style(body, 0, 0, 0, SEAM_BG);
@@ -1083,7 +1063,7 @@ void draw(App *app, AppState *st) {
     g_tm_find_active = g_tm_bridge.find_active;
     ui_end(app);
 
-    draw_footer_bar(app, v);
+    draw_footer_bar(app, st, v);
 
     int palette_needs_settle = 0;
     if (st->modal == MODAL_OPEN_PROJECT) {
