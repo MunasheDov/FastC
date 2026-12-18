@@ -81,14 +81,20 @@ Prioritized roadmap items deferred while we upgrade UI visual quality and text r
 - [x] Phase 5C: Unified `(view, path)` View URI engine (`apps/managerc/view_uri.h`), 4-slot LRU Guest multi-doc/multi-diff cache (`apps/managerc/doc_cache.h`) with zero `/dev/shm` bloat, universal click verbs across Treemap + Decisions `Peek` + Table + Files, unified `Ctrl+Z`/`Ctrl+Y` Decisions undo (`decision_tx` + Host `decision-snap`/`decision-goto`), reusable `MODAL_CONFIRM` gating `Reset managerc.ini`, collapsible `Ctrl+B` file rail, and Ranger-style 3-column Miller view (`apps/managerc/miller_view.h`).
 - [x] Phase 5D: Cross-pane tab drag with drop-zone split/dock/tear-off previews (`apps/managerc/views.h` + `app.c`), `Ctrl+Shift+T` closed-tab reopen stack, and unified `Ctrl+P` Omnibar (open tabs + files/folders + `>` commands + `@` recent projects + `view://` URIs).
 
-### Milestone 6 — Scrollable, Pinnable & Promotable Tooltips
-- [ ] Add mouse-wheel scrolling for tall tooltips (linter violations, git diffs, decision details).
-- [ ] Add Old World–style tooltip pinning/stacking (lock-in-place via hover delay / middle-click / hotkey so cursor can enter, scroll, click links, and push nested child tooltips).
-- [ ] Support promoting a pinned tooltip into a persistent floating panel or window/tab.
+### Milestone 6 — Completed: Viewer Capabilities, Binary `TargetRef`, & Unified Action/Keymap System
+- [x] Extend the Host/Plugin ABI (`include/plugin_api.h`, `host/plugins.c`, `host/jit_host.c`) with flat-POD binary `TargetRef` (24-byte rescan-healing target), `ViewerCap` (format/extension/target capability registration via `plugin_viewer_caps()`), and universal `PluginAction` (`verb`, `placement`, `target`).
+- [x] Build ManagerC's unified `ViewerRegistry` capability ranker (`apps/managerc/actions.h`) and declarative `(trigger, require_ctx, forbid_ctx) -> (ActionId, Placement)` keymap engine (`apps/managerc/keymap.h`) with per-frame `ContextBits` (preventing bare-key leaks inside `CTX_TEXT_INPUT`).
+- [x] Migrate ManagerC's scattered keyboard/mouse handlers (`app.c`, `palette.h`, `treemap`, `decision_view.h`, `miller_view.h`, `table_view.h`, `source.h`), auto-generate right-click `"Open in <Viewer>"` menus and footer/palette hotkey hints from the single keymap & capability registry, and keep text URIs strictly as an edge adapter (`managerc.ini` `[viewers]` overrides + Command Palette/CLI).
 
-### Milestone 7 — Performance Observability Plugins (Perf Trend Graph + Spall Viewer)
-- [ ] **7A. Multi-Run Perf Trend Graph plugin:** Automatically archive compact per-zone/per-frame traces from the canonical `gate:perf` battery (`make test-all` / `make gate`), and visualize the last N runs as an unfilled overlaid multi-trace line graph where recency maps to Oklab luminance (newest in near-white, older runs fading out).
-- [ ] **7B. Native Spall Trace Viewer plugin:** Native C flamegraph & spike-table viewer plugin in ManagerC backed by our zero-dep Spall v3 parser (`tools/prof_dump.c`).
+### Milestone 7 — Old World–Style Immediate-Mode Rich Tooltips
+- [ ] Add an immediate-mode C rich-flow builder (`ui_rich_*` emitting binary `RichSpan[]` — text, styled spans, inline vector icons, `DRAW_IMAGE` textures, custom draws, and `TargetRef` links) in `host/ui.c` + `host/backend_x11_gl.c` (no string markup DSL).
+- [ ] Add mouse-wheel scrolling for tall tooltips (linter violations, git diffs, decision details).
+- [ ] Add Old World–style tooltip pinning/stacking (lock-in-place via hover delay / middle-click / hotkey so cursor can enter, scroll, hover `TargetRef` links for nested child tooltips via `ViewerCap`, click/middle-click links via `action_dispatch`, and pop layers with `Esc`).
+- [ ] Support promoting a pinned tooltip into a persistent floating panel or window/tab (`ACT_OPEN` + `PLACE_FLOATING` / `PLACE_NEW_TAB`).
+
+### Milestone 8 — Performance Observability Plugins (Perf Trend Graph + Spall Viewer)
+- [ ] **8A. Multi-Run Perf Trend Graph plugin:** Automatically archive compact per-zone/per-frame traces from the canonical `gate:perf` battery (`make test-all` / `make gate`), and visualize the last N runs as an unfilled overlaid multi-trace line graph where recency maps to Oklab luminance (newest in near-white, older runs fading out).
+- [ ] **8B. Native Spall Trace Viewer plugin:** Native C flamegraph & spike-table viewer plugin in ManagerC backed by our zero-dep Spall v3 parser (`tools/prof_dump.c`), registering `extensions=".spall"` via `ViewerCap`.
 
 ---
 

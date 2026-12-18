@@ -1253,6 +1253,61 @@ with tempfile.TemporaryDirectory() as tmp:
                     cmd('step 1')
                     assert state_fields()['modal'] == '0', state_fields()
 
+                    # Milestone 6: capability-ranked right-click context menu on a Treemap directory.
+                    cmd('input click-widget p0_view')
+                    cmd('step 1')
+                    cmd('input click-widget p0_view:Treemap')
+                    cmd('step 2')
+                    cmd('input click-widget color_mode')
+                    cmd('step 1')
+                    cmd('input click-widget "color_mode:File type"')
+                    cmd('step 2')
+                    cmd('input click-widget p0_tm_more')
+                    cmd('step 1')
+                    if state_fields()['hide_wrappers'] == '1':
+                        cmd('input click-widget opt_wrap')
+                        cmd('step 1')
+                    cmd('input key esc')
+                    cmd('step 1')
+                    # Hide long_lines.c (90% of root treemap bytes) so engine/ folder tile is labeled.
+                    tm_pre_txt = cmd('dump layout text')
+                    m_long = re.search(r'TEXT (\d+) (\d+) font=0 "long_lines\.c"', tm_pre_txt)
+                    if m_long:
+                        cmd(f'input rclick {int(m_long.group(1)) + 8} {int(m_long.group(2)) + 6}')
+                        cmd('step 2')
+                        cmd('input click-widget tm_ctx_hide')
+                        cmd('step 2')
+                    tm_m6_txt = cmd('dump layout text')
+                    m_eng = re.search(r'TEXT (\d+) (\d+) font=1 "engine(?:  |")', tm_m6_txt)
+                    assert m_eng, tm_m6_txt
+                    cmd(f'input rclick {int(m_eng.group(1)) + 8} {int(m_eng.group(2)) + 4}')
+                    cmd('step 2')
+                    ctx_w = cmd('dump layout widgets')
+                    assert 'WIDGET "tm_ctx_zoom"' in ctx_w, ctx_w
+                    assert 'WIDGET "tm_ctx_alt_1"' in ctx_w and 'label="Open in Miller Columns"' in ctx_w, ctx_w
+                    assert 'WIDGET "tm_ctx_alt_2"' in ctx_w and 'label="Open in Metrics Table"' in ctx_w, ctx_w
+                    cmd('input click-widget tm_ctx_alt_1')
+                    cmd('step 2')
+                    assert state_fields()['files_miller_mode'] == '1', state_fields()
+                    assert state_array('pane_view')[0] == '3', state_array('pane_view')
+
+                    # Milestone 6: [viewers] INI extension override opens .c files in Git Diff even in File type lens.
+                    cmd('input click-widget p0_view')
+                    cmd('step 1')
+                    cmd('input click-widget p0_view:Treemap')
+                    cmd('step 2')
+                    ini_text_m6 = ini_file.read_text()
+                    ini_file.write_text(ini_text_m6 + '\n[viewers]\n.c = diff\n')
+                    os.utime(ini_file, (time.time() + 4, time.time() + 4))
+                    cmd('project open ' + str(git_root))
+                    cmd('step 3')
+                    tm_ini_txt = cmd('dump layout text')
+                    m_cfile = re.search(r'TEXT (\d+) (\d+) font=0 "(?:hot|renderer)\.c"', tm_ini_txt)
+                    assert m_cfile, tm_ini_txt
+                    cmd(f'input click {int(m_cfile.group(1)) + 8} {int(m_cfile.group(2)) + 6}')
+                    cmd('step 2')
+                    assert state_array('pane_view')[0] == '1', state_array('pane_view')
+
                     # Exercise two-phase SPMD background metric scan (>32 uncached files).
                     batch_root = Path(tmp) / 'batch project'
                     batch_root.mkdir()
