@@ -126,6 +126,7 @@ struct UIStorage {
     DrawRect pending_dropdown_rect;
     char pending_focus_path[256];
     int screen_w, screen_h;
+    i32 cursor_override;
 };
 
 #include "undo.h"
@@ -904,6 +905,12 @@ void ui_set_root_padding(App *a, f32 pad) {
     if (!a || !a->ui || !a->ui->in_frame) return;
     UITree *cur = cur_tree(a->ui);
     if (cur->count > 0) cur->nodes[0].w.padding = pad > 0.0f ? pad : 0.0f;
+}
+
+void ui_set_cursor(App *a, i32 cursor) {
+    if (!a || !a->ui || !a->ui->in_frame) return;
+    if (cursor < UI_CURSOR_DEFAULT || cursor >= UI_CURSOR_COUNT) cursor = UI_CURSOR_DEFAULT;
+    a->ui->cursor_override = cursor;
 }
 
 static void widget_text(App *a, UIWidget *w, const char *fmt, ...) {
@@ -1692,6 +1699,7 @@ void fastc_invalidate_ui_cache(App *a) {
     u->tooltip_target = 0;
     u->tooltip_visible = 0;
     u->explicit_tooltip[0] = '\0';
+    u->cursor_override = -1;
     u->active_tooltip[0] = '\0';
     u->dropdown_open = 0;
     u->dropdown_kbd = -1;
@@ -1731,6 +1739,7 @@ void fastc_begin(App *a, FrameInput *in, Arena *arena) {
     u->pointer_in_popup = 0;
     u->dropdown_was_open = (u->dropdown_open != 0 || u->pending_dropdown_path[0] != '\0');
     u->explicit_tooltip[0] = '\0';
+    u->cursor_override = -1;
     if (!u->valid_previous) u->active = 0;
     if (u->valid_previous) {
         for (int i = prev->paint_count - 1; i >= 0; i--) {
@@ -1850,7 +1859,18 @@ FrameOutput fastc_end(App *a) {
                 if (u->focus && u->focus == n->lifetime) focus_alive = 1;
                 if (u->dropdown_open && u->dropdown_open == n->lifetime) dropdown_alive = 1;
             }
-            if (n->signal.hovered && !(n->w.flags & UI_DISABLED)) out.want_hand_cursor = 1;
+            if (n->signal.held && !(n->w.flags & UI_DISABLED) && n->kind == UI_KIND_SLIDER) {
+                out.cursor_kind = UI_CURSOR_GRABBING;
+            } else if (n->signal.hovered && !(n->w.flags & UI_DISABLED)) {
+                if (n->kind == UI_KIND_TEXTBOX) {
+                    out.cursor_kind = UI_CURSOR_TEXT;
+                } else if (n->kind == UI_KIND_SLIDER) {
+                    if (out.cursor_kind == UI_CURSOR_DEFAULT) out.cursor_kind = UI_CURSOR_HAND;
+                } else if (n->kind == UI_KIND_BUTTON || n->kind == UI_KIND_CHECKBOX ||
+                           n->kind == UI_KIND_DROPDOWN) {
+                    if (out.cursor_kind == UI_CURSOR_DEFAULT) out.cursor_kind = UI_CURSOR_HAND;
+                }
+            }
             if (!ds || n->clip.w <= 0 || n->clip.h <= 0) continue;
             int disabled = (n->w.flags & UI_DISABLED) != 0;
             int hovered  = n->signal.hovered && !disabled;
@@ -2113,6 +2133,11 @@ FrameOutput fastc_end(App *a) {
         u->active = 0;
     if (u->undo.owner && u->undo.owner != (u->undo.slider ? u->active : u->focus)) undo_commit(a);
     if (!u->undo.owner && !mouse_button_is_held(&a->input, MOUSE_BUTTON_LEFT)) undo_commit(a);
+
+    if (u->cursor_override >= UI_CURSOR_DEFAULT && u->cursor_override < UI_CURSOR_COUNT) {
+        out.cursor_kind = u->cursor_override;
+    }
+    out.want_hand_cursor = (out.cursor_kind == UI_CURSOR_HAND) ? 1 : 0;
 
     u->pending_dropdown_path[0] = '\0';
     u->pending_dropdown_kbd = -1;

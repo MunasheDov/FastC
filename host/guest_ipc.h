@@ -93,6 +93,7 @@ typedef struct {
     i32  did_draw;
     i32  want_continuous_redraw;
     i32  want_hand_cursor;
+    i32  cursor_kind;
     f32  font_px;
     f32  window_width;
     f32  window_height;

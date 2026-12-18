@@ -89,9 +89,8 @@ static Atom       g_wm_delete  = 0;
 static Atom       g_atom_clip, g_atom_utf8, g_atom_targets, g_atom_string;
 static Atom       g_atom_wm_state, g_atom_max_horz, g_atom_max_vert;
 static Atom       g_atom_frame_extents, g_atom_workarea;
-static Cursor     g_cur_def    = 0;
-static Cursor     g_cur_hand   = 0;
-static int        g_last_hand  = -1;
+static Cursor     g_cursors[UI_CURSOR_COUNT];
+static i32        g_last_cursor = -1;
 static int        g_vsync_active = 0;
 static WindowGeometry g_win_geom;
 static int        g_suppress_initial_app_resize = 0;
@@ -532,11 +531,27 @@ void backend_set_clipboard(const char *text) {
     }
 }
 
-void backend_set_cursor_hand(int hand) {
+static Cursor backend_resolve_cursor(i32 cursor) {
+    if (cursor < UI_CURSOR_DEFAULT || cursor >= UI_CURSOR_COUNT) cursor = UI_CURSOR_DEFAULT;
+    if (g_cursors[cursor]) return g_cursors[cursor];
+    /* Safe contextual fallbacks if a target platform/theme lacks specialized cursors. */
+    if (cursor == UI_CURSOR_GRABBING) {
+        if (g_cursors[UI_CURSOR_MOVE]) return g_cursors[UI_CURSOR_MOVE];
+        if (g_cursors[UI_CURSOR_HAND]) return g_cursors[UI_CURSOR_HAND];
+    } else if (cursor == UI_CURSOR_GRAB) {
+        if (g_cursors[UI_CURSOR_HAND]) return g_cursors[UI_CURSOR_HAND];
+    } else if (cursor == UI_CURSOR_RESIZE_NWSE || cursor == UI_CURSOR_RESIZE_NESW) {
+        if (g_cursors[UI_CURSOR_RESIZE_EW]) return g_cursors[UI_CURSOR_RESIZE_EW];
+    }
+    return g_cursors[UI_CURSOR_DEFAULT] ? g_cursors[UI_CURSOR_DEFAULT] : None;
+}
+
+void backend_set_cursor(i32 cursor) {
     if (g_headless || !g_dpy || !g_win) return;
-    if (hand != g_last_hand) {
-        g_last_hand = hand;
-        XDefineCursor(g_dpy, g_win, hand ? g_cur_hand : g_cur_def);
+    if (cursor < UI_CURSOR_DEFAULT || cursor >= UI_CURSOR_COUNT) cursor = UI_CURSOR_DEFAULT;
+    if (cursor != g_last_cursor) {
+        g_last_cursor = cursor;
+        XDefineCursor(g_dpy, g_win, backend_resolve_cursor(cursor));
     }
 }
 
@@ -1178,7 +1193,7 @@ void backend_present(const DrawStream *ds, const FrameOutput *out, Vec2 mp, int 
     if (g_headless) return;
 #ifdef USE_LIBTCC_JIT
     if (launcher_visible()) {
-        backend_set_cursor_hand(0);
+        backend_set_cursor(UI_CURSOR_DEFAULT);
         render_launcher(win_w, win_h);
         glXSwapBuffers(g_dpy, g_win);
         return;
@@ -1220,10 +1235,15 @@ void backend_present(const DrawStream *ds, const FrameOutput *out, Vec2 mp, int 
 #ifndef FASTC_STANDALONE
     float right_edge = render_clang_badge(win_w, win_h);
     int pill_hovered = render_host_update_pill(win_w, win_h, mp, right_edge);
-    backend_set_cursor_hand(out->want_hand_cursor || pill_hovered);
+    i32 cur = pill_hovered ? UI_CURSOR_HAND
+            : (out->cursor_kind != UI_CURSOR_DEFAULT ? out->cursor_kind
+               : (out->want_hand_cursor ? UI_CURSOR_HAND : UI_CURSOR_DEFAULT));
+    backend_set_cursor(cur);
     render_crash_overlay(win_w, win_h);
 #else
-    backend_set_cursor_hand(out->want_hand_cursor);
+    i32 cur = out->cursor_kind != UI_CURSOR_DEFAULT ? out->cursor_kind
+            : (out->want_hand_cursor ? UI_CURSOR_HAND : UI_CURSOR_DEFAULT);
+    backend_set_cursor(cur);
 #endif
     render_flush_all();
 #ifndef FASTC_STANDALONE
@@ -1576,9 +1596,23 @@ int backend_init(int headless, int win_w, int win_h) {
     }
     XFlush(g_dpy);
 
-    g_cur_def  = XCreateFontCursor(g_dpy, XC_left_ptr);
-    g_cur_hand = XCreateFontCursor(g_dpy, XC_hand2);
-    g_last_hand = -1;
+    static const unsigned int cursor_shapes[UI_CURSOR_COUNT] = {
+        [UI_CURSOR_DEFAULT]     = XC_left_ptr,
+        [UI_CURSOR_HAND]        = XC_hand2,
+        [UI_CURSOR_TEXT]        = XC_xterm,
+        [UI_CURSOR_RESIZE_EW]   = XC_sb_h_double_arrow,
+        [UI_CURSOR_RESIZE_NS]   = XC_sb_v_double_arrow,
+        [UI_CURSOR_RESIZE_NWSE] = XC_bottom_right_corner,
+        [UI_CURSOR_RESIZE_NESW] = XC_bottom_left_corner,
+        [UI_CURSOR_MOVE]        = XC_fleur,
+        [UI_CURSOR_GRAB]        = XC_hand1,
+        [UI_CURSOR_GRABBING]    = XC_fleur,
+        [UI_CURSOR_NOT_ALLOWED] = XC_X_cursor,
+    };
+    for (int ci = 0; ci < UI_CURSOR_COUNT; ++ci) {
+        g_cursors[ci] = XCreateFontCursor(g_dpy, cursor_shapes[ci]);
+    }
+    g_last_cursor = -1;
 
     init_fonts();
     return 1;
@@ -1622,6 +1656,13 @@ void backend_shutdown(void) {
             sdf_shutdown();
             glXMakeCurrent(g_dpy, None, NULL);
         }
+        for (int ci = 0; ci < UI_CURSOR_COUNT; ++ci) {
+            if (g_cursors[ci]) {
+                XFreeCursor(g_dpy, g_cursors[ci]);
+                g_cursors[ci] = 0;
+            }
+        }
+        g_last_cursor = -1;
         if (g_glc) glXDestroyContext(g_dpy, g_glc);
         if (g_win) XDestroyWindow(g_dpy, g_win);
         XCloseDisplay(g_dpy);

@@ -1350,6 +1350,107 @@ int main(void) {
         fastc_shutdown(&a);
     }
 
+    /* Semantic contextual cursors (automatic per widget + ui_set_cursor override). */
+    {
+        App a;
+        fastc_init(&a, &ds, NULL);
+        char text_buf[32] = "hello";
+        f32 sl_val = 0.5f;
+        FrameInput fi = {0};
+        fi.screen_w = 400;
+        fi.screen_h = 200;
+
+        /* Frame 1: seed hitboxes; pointer away from widgets -> UI_CURSOR_DEFAULT. */
+        fi.mouse_x = 380.0f;
+        fi.mouse_y = 180.0f;
+        fastc_begin(&a, &fi, NULL);
+        UIWidget *b = ui_button(&a, "cur_btn", "Click");
+        b->width = ui_px(80);
+        b->height = ui_px(24);
+        UIWidget *tb = ui_textbox(&a, "cur_tb", text_buf, sizeof text_buf);
+        tb->width = ui_px(120);
+        tb->height = ui_px(24);
+        UIWidget *sl = ui_slider(&a, "cur_sl", &sl_val, 0.0f, 1.0f);
+        sl->width = ui_px(120);
+        sl->height = ui_px(24);
+        FrameOutput out = fastc_end(&a);
+        assert(out.cursor_kind == UI_CURSOR_DEFAULT);
+        assert(out.want_hand_cursor == 0);
+
+        int bx = 0, by = 0, tx = 0, ty = 0, sx = 0, sy = 0;
+        assert(fastc_find_widget_center(&a, "cur_btn", &bx, &by));
+        assert(fastc_find_widget_center(&a, "cur_tb", &tx, &ty));
+        assert(fastc_find_widget_center(&a, "cur_sl", &sx, &sy));
+
+        /* Hover button -> UI_CURSOR_HAND */
+        fi.mouse_x = (f32)bx;
+        fi.mouse_y = (f32)by;
+        fastc_begin(&a, &fi, NULL);
+        b = ui_button(&a, "cur_btn", "Click");
+        b->width = ui_px(80);
+        b->height = ui_px(24);
+        tb = ui_textbox(&a, "cur_tb", text_buf, sizeof text_buf);
+        tb->width = ui_px(120);
+        tb->height = ui_px(24);
+        sl = ui_slider(&a, "cur_sl", &sl_val, 0.0f, 1.0f);
+        sl->width = ui_px(120);
+        sl->height = ui_px(24);
+        out = fastc_end(&a);
+        assert(out.cursor_kind == UI_CURSOR_HAND);
+        assert(out.want_hand_cursor == 1);
+
+        /* Hover textbox -> UI_CURSOR_TEXT */
+        fi.mouse_x = (f32)tx;
+        fi.mouse_y = (f32)ty;
+        fastc_begin(&a, &fi, NULL);
+        b = ui_button(&a, "cur_btn", "Click");
+        b->width = ui_px(80);
+        b->height = ui_px(24);
+        tb = ui_textbox(&a, "cur_tb", text_buf, sizeof text_buf);
+        tb->width = ui_px(120);
+        tb->height = ui_px(24);
+        sl = ui_slider(&a, "cur_sl", &sl_val, 0.0f, 1.0f);
+        sl->width = ui_px(120);
+        sl->height = ui_px(24);
+        out = fastc_end(&a);
+        assert(out.cursor_kind == UI_CURSOR_TEXT);
+        assert(out.want_hand_cursor == 0);
+
+        /* Hold slider -> UI_CURSOR_GRABBING */
+        fi.mouse_x = (f32)sx;
+        fi.mouse_y = (f32)sy;
+        fi.mouse_went_down = (1u << MOUSE_BUTTON_LEFT);
+        fi.mouse_held = (1u << MOUSE_BUTTON_LEFT);
+        fastc_begin(&a, &fi, NULL);
+        b = ui_button(&a, "cur_btn", "Click");
+        b->width = ui_px(80);
+        b->height = ui_px(24);
+        tb = ui_textbox(&a, "cur_tb", text_buf, sizeof text_buf);
+        tb->width = ui_px(120);
+        tb->height = ui_px(24);
+        sl = ui_slider(&a, "cur_sl", &sl_val, 0.0f, 1.0f);
+        sl->width = ui_px(120);
+        sl->height = ui_px(24);
+        out = fastc_end(&a);
+        assert(out.cursor_kind == UI_CURSOR_GRABBING);
+
+        /* Explicit ui_set_cursor override wins for that frame and resets next frame. */
+        fi.mouse_went_down = 0;
+        fi.mouse_held = 0;
+        fi.mouse_x = 380.0f;
+        fi.mouse_y = 180.0f;
+        fastc_begin(&a, &fi, NULL);
+        ui_set_cursor(&a, UI_CURSOR_RESIZE_EW);
+        out = fastc_end(&a);
+        assert(out.cursor_kind == UI_CURSOR_RESIZE_EW);
+
+        fastc_begin(&a, &fi, NULL);
+        out = fastc_end(&a);
+        assert(out.cursor_kind == UI_CURSOR_DEFAULT);
+
+        fastc_shutdown(&a);
+    }
+
     draw_stream_free(&ds);
 
     /* Freestanding cstr_fmt / sb_fmt formatting coverage. */

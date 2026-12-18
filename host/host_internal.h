@@ -396,7 +396,7 @@ int   backend_get_window_geometry(WindowGeometry *out);
 int   backend_event_fd(void);
 int   backend_has_vsync(void);
 void  backend_pump_events(void);
-void  backend_set_cursor_hand(int hand);
+void  backend_set_cursor(i32 cursor);
 void  backend_set_window_title(const char *title);
 void  backend_present(const DrawStream *ds, const FrameOutput *out, Vec2 mp, int win_w, int win_h);
 int   backend_save_screenshot(const char *path, int win_w, int win_h);

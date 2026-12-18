@@ -613,6 +613,7 @@ static PaneHeaderAction source(App *app, AppState *st, const ProjectAPI *api,
     ui_end(app);
 
     int canvas_hov = !locked && hovered && g_pane_overflow_open < 0 && ui_signal(app, canvas).hovered;
+    if (canvas_hov || st->drag == SelectDrag) ui_set_cursor(app, UI_CURSOR_TEXT);
     if (canvas_hov && !st->drag && mouse_button_went_down(&app->input, MOUSE_BUTTON_LEFT)) {
         st->drag = SelectDrag;
     }

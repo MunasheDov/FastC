@@ -919,6 +919,7 @@ static int build_frame_payload(const FrameOutput *out, unsigned char **out_buf, 
     hdr.did_draw = out->did_draw;
     hdr.want_continuous_redraw = out->want_continuous_redraw;
     hdr.want_hand_cursor = out->want_hand_cursor;
+    hdr.cursor_kind = out->cursor_kind;
     hdr.font_px = out->font_px;
     hdr.window_width = out->window_size.x;
     hdr.window_height = out->window_size.y;
@@ -2129,6 +2130,7 @@ int host_supervisor_step(const FrameInput *in, FrameOutput *out, int *crashed) {
             out->did_draw = h->did_draw;
             out->want_continuous_redraw = h->want_continuous_redraw;
             out->want_hand_cursor = h->want_hand_cursor;
+            out->cursor_kind = h->cursor_kind;
             out->font_px = h->font_px;
             out->window_size.x = h->window_width;
             out->window_size.y = h->window_height;

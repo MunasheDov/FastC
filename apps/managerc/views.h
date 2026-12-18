@@ -1776,6 +1776,7 @@ static PaneTabStripAction pane_draw_tab_strip(App *app, AppState *state, const P
 
     if (g_tab_drag_pane == pane_index && g_tab_drag_tab >= 0 && !locked &&
         mouse_button_is_held(&app->input, MOUSE_BUTTON_LEFT)) {
+        ui_set_cursor(app, UI_CURSOR_GRABBING);
         int mx = (int)app->input.mouse_x;
         int my = (int)app->input.mouse_y;
         int dy = my - g_tab_drag_start_y;

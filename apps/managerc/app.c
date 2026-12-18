@@ -657,6 +657,31 @@ static void handle_workspace_splits_and_focus(App *app, AppState *st,
         }
     }
 
+    if (st->float_drag_mode != 0) {
+        if (st->float_drag_mode == 1) ui_set_cursor(app, UI_CURSOR_MOVE);
+        else if (st->float_drag_mode == 2) ui_set_cursor(app, UI_CURSOR_RESIZE_EW);
+        else if (st->float_drag_mode == 3) ui_set_cursor(app, UI_CURSOR_RESIZE_NS);
+        else if (st->float_drag_mode == 4) ui_set_cursor(app, UI_CURSOR_RESIZE_NWSE);
+    } else if (hit_float >= 0 && !pointer_blocked && g_pane_overflow_open < 0) {
+        int fx = st->pane_float_x[hit_float];
+        int fy = st->pane_float_y[hit_float];
+        int fw = st->pane_float_w[hit_float];
+        int fh = st->pane_float_h[hit_float];
+        int on_r = (mx >= fx + fw - 8);
+        int on_b = (my >= fy + fh - 8);
+        if (on_r && on_b) ui_set_cursor(app, UI_CURSOR_RESIZE_NWSE);
+        else if (on_r) ui_set_cursor(app, UI_CURSOR_RESIZE_EW);
+        else if (on_b) ui_set_cursor(app, UI_CURSOR_RESIZE_NS);
+    } else if (st->drag == SplitDrag || divider) {
+        ui_set_cursor(app, UI_CURSOR_RESIZE_EW);
+    } else if (st->drag == SourceSplitDrag && st->pane_drag_node >= 0 && st->pane_drag_node < PANE_MAX) {
+        ui_set_cursor(app, st->pane_kind[st->pane_drag_node] == PANE_SPLIT_H
+                               ? UI_CURSOR_RESIZE_EW : UI_CURSOR_RESIZE_NS);
+    } else if (hit_split_node >= 0 && hit_split_node < PANE_MAX) {
+        ui_set_cursor(app, st->pane_kind[hit_split_node] == PANE_SPLIT_H
+                               ? UI_CURSOR_RESIZE_EW : UI_CURSOR_RESIZE_NS);
+    }
+
     if (!workspace_locked && !pointer_blocked && down && g_pane_overflow_open < 0) {
         if (inside && (hit_float >= 0 || (mx >= div1_x && !divider && hit_split_node < 0))) st->cursor = -1;
     }

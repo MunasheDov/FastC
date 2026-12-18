@@ -348,11 +348,28 @@ internal inline b32 get_held_modifier_ctrl(const FrameInput *in) {
 
 /* (Legacy input_key_down/input_key_pressed aliases removed in the UDP-strip cleanup; use key_is_held/key_went_down.) */
 
+/* Semantic OS mouse cursor shapes (platform backends apply safe fallbacks when unavailable). */
+typedef enum {
+    UI_CURSOR_DEFAULT     = 0,  /* Standard arrow pointer */
+    UI_CURSOR_HAND        = 1,  /* Clickable button / link / tab */
+    UI_CURSOR_TEXT        = 2,  /* Text input / selectable text (I-beam) */
+    UI_CURSOR_RESIZE_EW   = 3,  /* Horizontal split / column divider / left-right edge */
+    UI_CURSOR_RESIZE_NS   = 4,  /* Vertical split / top-bottom edge */
+    UI_CURSOR_RESIZE_NWSE = 5,  /* Diagonal corner resize (TL-BR) */
+    UI_CURSOR_RESIZE_NESW = 6,  /* Diagonal corner resize (TR-BL) */
+    UI_CURSOR_MOVE        = 7,  /* Window / panel move drag */
+    UI_CURSOR_GRAB        = 8,  /* Grabbable handle (slider / scrubber / draggable item) */
+    UI_CURSOR_GRABBING    = 9,  /* Actively dragging / scrubbing / reordering */
+    UI_CURSOR_NOT_ALLOWED = 10, /* Disabled / invalid drop target */
+    UI_CURSOR_COUNT       = 11,
+} UICursor;
+
 /* Interchangeable OutputPort metadata returned by plugin step() */
 typedef struct {
     i32         did_draw;
     i32         want_continuous_redraw;
     i32         want_hand_cursor;
+    i32         cursor_kind; /* UICursor */
     f32         font_px;
     const char *window_title;
     Vec2        window_size; /* desired pixels; nonpositive dimensions mean no request */
