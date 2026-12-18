@@ -10,3 +10,4 @@ demos/*.webm
 
 __pycache__/
 *.pyc
+test_timings.tsv

@@ -57,7 +57,7 @@ Notes:
 - `ui_clicked` fires on press. Use `undo_push(app, ptr, size)` before mutating `AppState`.
 - `make test-modules` tests `apps/demo` across two generations with a fixed click at `(50, 70)` on `+ Increment` (keep the `+ Increment` button covering `(50, 70)`).
 - Headless verification gates: `make gate` (checks `audit layout`, frame-1 visual-effect `dump layout hash`, Spall latency budgets via `bin/prof_dump --budget`, async `clang` errors, and `redirects`/`.managerc_contracts`).
-- Full test suite: `make test-ui test-treemap test-decisions test-render test-prof test-recovery test-project test-plugins test-modules gate export`.
+- Full test suite (parallel, logs per-target wall times to `test_timings.tsv`): `make test-all` (or `make -j$(nproc) build-tests` + individual targets).
 - Deeper docs (only if needed): `docs/WORKFLOW.md`, `docs/RECOVERY_CONTRACT.md`, `include/fastc.h`.
 
 ## 6. UI & data display style

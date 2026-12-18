@@ -13,11 +13,13 @@ Usage:
                                   [--budget-scale 1.0] [--skip-redirects]
 """
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import os
 from pathlib import Path
 import re
 import select
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -108,6 +110,10 @@ class HeadlessSession:
                 self.proc.wait(timeout=3.0)
         finally:
             try:
+                os.killpg(self.proc.pid, signal.SIGTERM)
+            except OSError:
+                pass
+            try:
                 self.sock.close()
             except OSError:
                 pass
@@ -147,55 +153,71 @@ def wait_managerc_ready(session, timeout=8.0):
         time.sleep(0.03)
 
 
-def gate_layout():
+def _layout_small_app(app_name):
+    s = HeadlessSession(f"apps/{app_name}", size="1280x800")
+    try:
+        s.ok("step 2")
+        count, fields, issues = parse_audit(s.ok("audit layout"))
+        label = f"layout:{app_name}@1280x800"
+        if count != 0:
+            return ([(label, f"issues={count} (dup={fields.get('duplicates')} w_oob={fields.get('widget_oob')} t_oob={fields.get('text_oob')} clipped={fields.get('text_clipped')} overlaps={fields.get('text_overlaps')})", issues)], [])
+        return ([], [f"{label} (widgets={fields.get('widgets')}, text={fields.get('text_runs')})"])
+    finally:
+        s.close()
+
+
+def _layout_managerc(size):
     failures = []
     checks = []
-
-    for app_name in ("demo", "features", "controlpad", "tetris"):
-        s = HeadlessSession(f"apps/{app_name}", size="1280x800")
-        try:
-            s.ok("step 2")
+    s = HeadlessSession("apps/managerc", size=size)
+    try:
+        wait_managerc_ready(s)
+        states = [("default", [])]
+        if size == "1280x800":
+            states.extend([
+                ("source_open", ["project select host/main.c", "step 2", "input click-widget source_toggle", "step 2"]),
+                ("inbox_open", ["input click-widget decisions_toggle", "step 2"]),
+                ("color_dropdown", ["input click-widget color_mode", "step 2"]),
+                ("palette_open", ["input key esc", "step 1", "input keydown ctrl", "input keydown shift", "input key p", "step 2", "input keyup shift", "input keyup ctrl"]),
+                ("options_open", ["input key esc", "step 1", "input click-widget options_toggle", "step 2"]),
+                ("recorder_open", ["input key esc", "step 1", "input click-widget p0_split_h", "step 2", "input click-widget p2_view", "step 1", "input click-widget p2_view:Recorder", "step 2"]),
+                ("graph_open", ["project history-sync", "step 1", "input click-widget p2_view", "step 1", "input click-widget p2_view:Graph", "step 2"]),
+            ])
+        else:
+            states.extend([
+                ("options_open", ["input click-widget options_toggle", "step 2"]),
+            ])
+        for state_name, cmds in states:
+            for c in cmds:
+                s.ok(c)
             count, fields, issues = parse_audit(s.ok("audit layout"))
-            label = f"layout:{app_name}@1280x800"
+            label = f"layout:managerc/{state_name}@{size}"
             if count != 0:
                 failures.append((label, f"issues={count} (dup={fields.get('duplicates')} w_oob={fields.get('widget_oob')} t_oob={fields.get('text_oob')} clipped={fields.get('text_clipped')} overlaps={fields.get('text_overlaps')})", issues))
             else:
                 checks.append(f"{label} (widgets={fields.get('widgets')}, text={fields.get('text_runs')})")
-        finally:
-            s.close()
+    finally:
+        s.close()
+    return failures, checks
 
-    # ManagerC across multiple interactive states and both 1280x800 and compact 1040x700 viewports.
-    for size in ("1280x800", "1040x700"):
-        s = HeadlessSession("apps/managerc", size=size)
-        try:
-            wait_managerc_ready(s)
-            states = [("default", [])]
-            if size == "1280x800":
-                states.extend([
-                    ("source_open", ["project select host/main.c", "step 2", "input click-widget source_toggle", "step 2"]),
-                    ("inbox_open", ["input click-widget decisions_toggle", "step 2"]),
-                    ("color_dropdown", ["input click-widget color_mode", "step 2"]),
-                    ("palette_open", ["input key esc", "step 1", "input keydown ctrl", "input keydown shift", "input key p", "step 2", "input keyup shift", "input keyup ctrl"]),
-                    ("options_open", ["input key esc", "step 1", "input click-widget options_toggle", "step 2"]),
-                    ("recorder_open", ["input key esc", "step 1", "input click-widget p0_split_h", "step 2", "input click-widget p2_view", "step 1", "input click-widget p2_view:Recorder", "step 2"]),
-                    ("graph_open", ["project history-sync", "step 1", "input click-widget p2_view", "step 1", "input click-widget p2_view:Graph", "step 2"]),
-                ])
-            else:
-                states.extend([
-                    ("options_open", ["input click-widget options_toggle", "step 2"]),
-                ])
-            for state_name, cmds in states:
-                for c in cmds:
-                    s.ok(c)
-                count, fields, issues = parse_audit(s.ok("audit layout"))
-                label = f"layout:managerc/{state_name}@{size}"
-                if count != 0:
-                    failures.append((label, f"issues={count} (dup={fields.get('duplicates')} w_oob={fields.get('widget_oob')} t_oob={fields.get('text_oob')} clipped={fields.get('text_clipped')} overlaps={fields.get('text_overlaps')})", issues))
-                else:
-                    checks.append(f"{label} (widgets={fields.get('widgets')}, text={fields.get('text_runs')})")
-        finally:
-            s.close()
 
+def gate_layout(jobs=1):
+    failures = []
+    checks = []
+    tasks = [
+        *[lambda a=a: _layout_small_app(a) for a in ("demo", "features", "controlpad", "tetris")],
+        *[lambda sz=sz: _layout_managerc(sz) for sz in ("1280x800", "1040x700")],
+    ]
+    if jobs > 1:
+        with ThreadPoolExecutor(max_workers=min(jobs, len(tasks))) as pool:
+            for f, c in pool.map(lambda fn: fn(), tasks):
+                failures.extend(f)
+                checks.extend(c)
+    else:
+        for fn in tasks:
+            f, c = fn()
+            failures.extend(f)
+            checks.extend(c)
     return failures, checks
 
 
@@ -395,6 +417,7 @@ def main():
     parser.add_argument("--only", default="", help="Comma-separated subset of gates: layout,stale,perf,clang,contracts")
     parser.add_argument("--budget-scale", type=float, default=1.0, help="Multiplier applied to Spall ms budgets")
     parser.add_argument("--skip-redirects", action="store_true", help="Skip failing on open ManagerC redirects")
+    parser.add_argument("--jobs", type=int, default=min(4, os.cpu_count() or 4), help="Parallel worker count (1 = serial)")
     args = parser.parse_args()
 
     if not FASTC_BIN.exists() or not PROF_DUMP_BIN.exists():
@@ -411,9 +434,14 @@ def main():
     t0 = time.monotonic()
     total_failures = []
     total_checks = []
+    jobs = max(1, args.jobs)
+
+    # Run non-perf gates in parallel; keep `perf` isolated so Spall budgets run on idle cores.
+    parallel_gates = [g for g in selected if g != "perf"]
+    layout_jobs = jobs if len(parallel_gates) == 1 else 1
 
     runners = {
-        "layout": gate_layout,
+        "layout": lambda: gate_layout(layout_jobs),
         "stale": gate_stale_frames,
         "perf": lambda: gate_perf(args.budget_scale),
         "clang": gate_clang,
@@ -421,10 +449,29 @@ def main():
         "style": gate_style,
     }
 
-    for name in selected:
+    def run_one(name):
         gt0 = time.monotonic()
         failures, checks = runners[name]()
-        dt_ms = (time.monotonic() - gt0) * 1000.0
+        return name, failures, checks, (time.monotonic() - gt0) * 1000.0
+
+    results = {}
+    # Run `perf` first on idle cores so Spall latency budgets are completely free of
+    # background clang or parallel-gate CPU contention.
+    if "perf" in selected:
+        _, failures, checks, dt_ms = run_one("perf")
+        results["perf"] = (failures, checks, dt_ms)
+
+    if jobs > 1 and len(parallel_gates) > 1:
+        with ThreadPoolExecutor(max_workers=min(jobs, len(parallel_gates))) as pool:
+            for name, failures, checks, dt_ms in pool.map(run_one, parallel_gates):
+                results[name] = (failures, checks, dt_ms)
+    else:
+        for name in parallel_gates:
+            _, failures, checks, dt_ms = run_one(name)
+            results[name] = (failures, checks, dt_ms)
+
+    for name in selected:
+        failures, checks, dt_ms = results[name]
         total_checks.extend(checks)
         total_failures.extend(failures)
         status = "FAIL" if failures else "PASS"

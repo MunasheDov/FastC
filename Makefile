@@ -1,4 +1,4 @@
-.PHONY: all fastc prof-dump test-prof gate run-demo run-tetris export wasm clean
+.PHONY: all fastc prof-dump build-tests test test-all test-ui test-treemap test-decisions test-render test-prof test-recovery test-project test-plugins test-modules lint gate run-demo run-tetris export wasm clean
 
 CC    = clang
 CLANG ?= clang
@@ -14,12 +14,26 @@ UNRAVEL_SRCS := $(shell ls third_party/unravel/marshal_*.c | grep -vE '(test|dem
                 third_party/unravel/f_text.c
 UNRAVEL_OBJS := $(patsubst third_party/unravel/%.c,build/unravel/%.o,$(UNRAVEL_SRCS))
 UNRAVEL_LIB  := build/libunravel.a
-KERNEL_CFLAGS := -O2 -fsanitize=array-bounds,object-size -fsanitize-trap=array-bounds,object-size -Wall -Wextra -Werror=format
-KERNEL_OBJS  := build/text_ops.o build/treemap_ops.o
+
+KERNEL_CFLAGS := -O2 -fsanitize=array-bounds,object-size -fsanitize-trap=array-bounds,object-size -Wall -Wextra -Werror=format -MMD -MP
+KERNEL_OBJS   := build/text_ops.o build/treemap_ops.o
 
 BACKEND_SRC  ?= host/backend_x11_gl.c
-HOST_SRCS    := host/main.c host/os_linux.c host/jit_host.c host/cmd_core.c host/probes.c host/audio.c host/recorder.c host/guest.c host/stdio_transport.c host/ui.c host/prof.c $(BACKEND_SRC)
 HOST_INC     := -Ithird_party -Ithird_party/unravel -Ithird_party/stb -Iinclude -Ihost -I$(HOME)/.local/include $(FT_CFLAGS)
+BASE_CFLAGS  := -O0 -Wall -Wextra -Werror=format -MMD -MP $(HOST_INC)
+FASTC_CFLAGS := $(BASE_CFLAGS) -DUSE_LIBTCC_JIT -DFASTC_TCC_DIR='"$(HOME)/.local/lib/tcc"'
+
+FASTC_SRCS := host/main.c host/os_linux.c host/jit_host.c host/cmd_core.c host/probes.c \
+              host/audio.c host/recorder.c host/guest.c host/stdio_transport.c host/ui.c \
+              host/prof.c $(BACKEND_SRC) host/modules.c host/plugins.c host/launcher.c \
+              host/project.c host/config_ini.c host/project_store.c host/git.c \
+              host/decisions.c host/lanes.c
+FASTC_OBJS := $(patsubst %.c,build/.obj/fastc/%.o,$(FASTC_SRCS))
+
+EXPORT_HOST_SRCS := host/os_linux.c host/ui.c host/prof.c host/stdio_transport.c \
+                    $(BACKEND_SRC) host/jit_host.c host/cmd_core.c host/probes.c \
+                    host/audio.c host/recorder.c host/guest.c
+EXPORT_HOST_OBJS := $(patsubst %.c,build/.obj/plain/%.o,$(EXPORT_HOST_SRCS))
 
 # Build Unravel once quietly into a static library so host rebuilds are sub-second & warning-clean
 build/unravel/%.o: third_party/unravel/%.c
@@ -29,34 +43,53 @@ build/unravel/%.o: third_party/unravel/%.c
 $(UNRAVEL_LIB): $(UNRAVEL_OBJS)
 	@ar rcs $@ $^
 
-build/text_ops.o: host/text_ops.c include/fastc_text.h
+build/text_ops.o: host/text_ops.c
 	@mkdir -p build
-	$(CC) $(KERNEL_CFLAGS) -Iinclude -c host/text_ops.c -o $@
+	$(CC) $(KERNEL_CFLAGS) -Iinclude -c $< -o $@
 
-build/treemap_ops.o: host/treemap_ops.c include/treemap.h
+build/treemap_ops.o: host/treemap_ops.c
 	@mkdir -p build
-	$(CC) $(KERNEL_CFLAGS) -Iinclude -c host/treemap_ops.c -o $@
+	$(CC) $(KERNEL_CFLAGS) -Iinclude -c $< -o $@
 
-# Single binary: host (`bin/fastc --app ...`), MCP proxy (`bin/fastc mcp ...`)
-fastc: $(UNRAVEL_LIB) $(KERNEL_OBJS)
+build/.obj/fastc/%.o: %.c
+	@mkdir -p $(dir $@)
+	$(CC) $(FASTC_CFLAGS) -c $< -o $@
+
+build/.obj/plain/%.o: %.c
+	@mkdir -p $(dir $@)
+	$(CC) $(BASE_CFLAGS) -c $< -o $@
+
+build/.obj/opt/%.o: %.c
+	@mkdir -p $(dir $@)
+	$(CC) -O2 -Wall -Wextra -Werror=format -MMD -MP $(HOST_INC) -c $< -o $@
+
+# Single binary: host (`bin/fastc --app ...`), control client (`bin/fastc ctl ...`)
+bin/fastc: $(FASTC_OBJS) $(KERNEL_OBJS) $(UNRAVEL_LIB)
 	@mkdir -p bin
-	$(CC) -O0 -Wall -Wextra -Werror=format -rdynamic -DUSE_LIBTCC_JIT -DFASTC_TCC_DIR='"$(HOME)/.local/lib/tcc"' $(HOST_INC) -o bin/fastc $(HOST_SRCS) $(KERNEL_OBJS) host/modules.c host/plugins.c host/launcher.c host/project.c host/config_ini.c host/project_store.c host/git.c host/decisions.c host/lanes.c -Wl,--no-as-needed -latomic $(UNRAVEL_LIB) $(HOME)/.local/lib/libtcc.a $(LIBS) -ldl -lasound
+	$(CC) -rdynamic -o $@ $(FASTC_OBJS) $(KERNEL_OBJS) -Wl,--no-as-needed -latomic $(UNRAVEL_LIB) $(HOME)/.local/lib/libtcc.a $(LIBS) -ldl -lasound
 
-all: fastc prof-dump
+fastc: bin/fastc
 
-prof-dump:
+all: bin/fastc bin/prof_dump
+
+bin/prof_dump: build/.obj/opt/tools/prof_dump.o build/.obj/opt/host/os_linux.o
 	@mkdir -p bin
-	$(CC) -O2 -Wall -Wextra -Werror=format -Iinclude -Ihost -Ithird_party tools/prof_dump.c host/os_linux.c -ldl -lpthread -o bin/prof_dump
+	$(CC) -O2 -o $@ $^ -ldl -lpthread
 
-test-prof: prof-dump
+prof-dump: bin/prof_dump
+
+build/prof-test: build/.obj/plain/tests/prof_test.o build/.obj/plain/host/prof.o build/.obj/plain/host/os_linux.o
 	@mkdir -p build
-	$(CC) -O0 -Wall -Wextra -Werror=format -Ithird_party -Iinclude -Ihost tests/prof_test.c host/prof.c host/os_linux.c -ldl -lpthread -o build/prof-test
+	$(CC) -o $@ $^ -ldl -lpthread
+
+test-prof: bin/prof_dump build/prof-test
 	./build/prof-test ./bin/prof_dump
 
-.PHONY: test-modules
-test-modules:
+build/module-probe: build/.obj/plain/tools/module_probe.o build/.obj/plain/host/ui.o build/.obj/plain/host/os_linux.o
 	@mkdir -p build
-	$(CC) -Wall -Wextra -Werror=format -rdynamic $(HOST_INC) tools/module_probe.c host/ui.c host/os_linux.c $(HOME)/.local/lib/libtcc.a -Wl,--no-as-needed -latomic -ldl -lm -lpthread -o build/module-probe
+	$(CC) -rdynamic -o $@ $^ $(HOME)/.local/lib/libtcc.a -Wl,--no-as-needed -latomic -ldl -lm -lpthread
+
+test-modules: build/module-probe
 	./build/module-probe
 	FASTC_PROBE_DEMO=1 timeout 10 ./build/module-probe
 	FASTC_PROBE_DEMO=1 FASTC_BOUNDS_OBJECT=$(HOME)/.local/lib/tcc/bcheck.o FASTC_BACKTRACE_OBJECT=$(HOME)/.local/lib/tcc/bt-exe.o timeout 10 ./build/module-probe --bounds
@@ -64,62 +97,91 @@ test-modules:
 	@FASTC_BOUNDS_OBJECT=$(HOME)/.local/lib/tcc/bcheck.o FASTC_BACKTRACE_OBJECT=$(HOME)/.local/lib/tcc/bt-exe.o FASTC_PROBE_FAULT=stack ./build/module-probe --bounds; result=$$?; test $$result -eq 75
 	@FASTC_BOUNDS_OBJECT=$(HOME)/.local/lib/tcc/bcheck.o FASTC_BACKTRACE_OBJECT=$(HOME)/.local/lib/tcc/bt-exe.o FASTC_PROBE_FAULT=state ./build/module-probe --bounds; result=$$?; test $$result -eq 75
 
-.PHONY: test-recovery
-test-recovery: fastc
+build/recovery-fault-test: build/.obj/plain/tests/recovery_fault_test.o build/.obj/plain/host/os_linux.o
 	@mkdir -p build
-	$(CC) -O0 -Wall -Wextra -Werror=format $(HOST_INC) tests/recovery_fault_test.c host/os_linux.c $(HOME)/.local/lib/libtcc.a -ldl -lm -lpthread -o build/recovery-fault-test
+	$(CC) -o $@ $^ $(HOME)/.local/lib/libtcc.a -ldl -lm -lpthread
+
+test-recovery: bin/fastc build/recovery-fault-test
 	./build/recovery-fault-test
 	python3 tests/recovery_test.py
 
-.PHONY: test-project test-plugins
-test-project: fastc
+test-project: bin/fastc
 	python3 tests/project_test.py
 
-test-plugins: fastc
+test-plugins: bin/fastc
 	python3 tests/multi_plugin_test.py
 
-.PHONY: test-render
-test-render:
+build/.obj/render/tests/guest_render_test.o: tests/guest_render_test.c
+	@mkdir -p $(dir $@)
+	$(CC) $(BASE_CFLAGS) -ffunction-sections -fdata-sections -c $< -o $@
+
+build/guest-render-test: build/.obj/render/tests/guest_render_test.o build/.obj/plain/host/prof.o build/.obj/plain/host/os_linux.o
 	@mkdir -p build
-	$(CC) -O0 -Wall -Wextra -Werror=format -ffunction-sections -fdata-sections $(HOST_INC) \
-	  tests/guest_render_test.c host/prof.c host/os_linux.c \
-	  -Wl,--gc-sections -ldl -lm -lpthread -o build/guest-render-test
+	$(CC) -Wl,--gc-sections -o $@ $^ -ldl -lm -lpthread
+
+test-render: build/guest-render-test
 	./build/guest-render-test
 
-.PHONY: test-ui test-treemap test-decisions
-test-ui:
+build/ui-test: build/.obj/plain/tests/ui_test.o build/.obj/plain/host/ui.o build/.obj/plain/host/os_linux.o
 	@mkdir -p build
-	$(CC) -O0 -Wall -Wextra -Werror=format $(HOST_INC) tests/ui_test.c host/ui.c host/os_linux.c -ldl -lm -lpthread -o build/ui-test
+	$(CC) -o $@ $^ -ldl -lm -lpthread
+
+test-ui: build/ui-test
 	./build/ui-test
 
-test-treemap:
+build/treemap-test: build/.obj/plain/tests/treemap_test.o build/.obj/plain/host/os_linux.o
 	@mkdir -p build
-	$(CC) -O0 -Wall -Wextra -Werror=format $(HOST_INC) tests/treemap_test.c host/os_linux.c -ldl -lm -lpthread -o build/treemap-test
+	$(CC) -o $@ $^ -ldl -lm -lpthread
+
+test-treemap: build/treemap-test
 	./build/treemap-test
 
-test-decisions:
+build/decisions-test: build/.obj/plain/tests/decisions_test.o build/.obj/plain/host/decisions.o build/.obj/plain/host/os_linux.o build/.obj/plain/host/prof.o
 	@mkdir -p build
-	$(CC) -O0 -Wall -Wextra -Werror=format $(HOST_INC) tests/decisions_test.c host/decisions.c host/os_linux.c host/prof.c -ldl -lpthread -o build/decisions-test
+	$(CC) -o $@ $^ -ldl -lpthread
+
+test-decisions: build/decisions-test
 	./build/decisions-test .
 
 lint:
 	python3 scripts/style_check.py
 
-gate: fastc prof-dump
+gate: bin/fastc bin/prof_dump
 	python3 scripts/verify_gates.py
-
-run-demo: fastc
-	./bin/fastc --app apps/demo
-
-run-tetris: fastc
-	./bin/fastc --app apps/tetris
 
 # Standalone export: link the app directly (no libtcc/IPC/agent code).
 # Usage: make export APP=tetris   ->   bin/tetris-standalone
 APP ?= demo
-export: $(KERNEL_OBJS)
+build/.obj/export/$(APP)/main.o: export/main.c
+	@mkdir -p $(dir $@)
+	$(CC) $(BASE_CFLAGS) -Iapps/$(APP) -c $< -o $@
+
+build/.obj/export/$(APP)/guest_adapter.o: export/guest_adapter.c
+	@mkdir -p $(dir $@)
+	$(CC) $(BASE_CFLAGS) -Iapps/$(APP) -c $< -o $@
+
+build/.obj/export/$(APP)/app.o: apps/$(APP)/app.c
+	@mkdir -p $(dir $@)
+	$(CC) $(BASE_CFLAGS) -Iapps/$(APP) -c $< -o $@
+
+bin/$(APP)-standalone: build/.obj/export/$(APP)/main.o build/.obj/export/$(APP)/guest_adapter.o build/.obj/export/$(APP)/app.o $(EXPORT_HOST_OBJS) $(KERNEL_OBJS) $(UNRAVEL_LIB)
 	@mkdir -p bin
-	$(CC) -O0 -Wall -Wextra -Werror=format $(HOST_INC) -Iapps/$(APP) -o bin/$(APP)-standalone export/main.c export/guest_adapter.c host/os_linux.c host/ui.c host/prof.c $(KERNEL_OBJS) host/stdio_transport.c apps/$(APP)/app.c host/backend_x11_gl.c host/jit_host.c host/cmd_core.c host/probes.c host/audio.c host/recorder.c host/guest.c $(UNRAVEL_LIB) $(LIBS) -ldl -lasound
+	$(CC) -o $@ $^ $(LIBS) -ldl -lasound
+
+export: bin/$(APP)-standalone
+
+build-tests: bin/fastc bin/prof_dump bin/$(APP)-standalone build/ui-test build/treemap-test build/decisions-test build/guest-render-test build/prof-test build/module-probe build/recovery-fault-test
+
+test-all:
+	python3 scripts/run_tests.py
+
+test: test-all
+
+run-demo: bin/fastc
+	./bin/fastc --app apps/demo
+
+run-tetris: bin/fastc
+	./bin/fastc --app apps/tetris
 
 # Freestanding WASM export (clang wasm32, no emscripten/wasi sysroot):
 #   make wasm APP=tetris   ->   bin/<app>.wasm (+ export/wasm_host.js to run)
@@ -138,3 +200,6 @@ wasm:
 
 clean:
 	rm -rf build bin
+
+ALL_DEPS := $(shell find build -name '*.d' 2>/dev/null)
+-include $(ALL_DEPS)
