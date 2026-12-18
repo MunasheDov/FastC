@@ -888,7 +888,7 @@ with tempfile.TemporaryDirectory() as tmp:
                     assert 'total=' in hist_out and 'own=' in hist_out, hist_out
                     cmd('input click-widget p0_view')
                     cmd('step 1')
-                    cmd('input click-widget "p0_view:Plugin: graph"')
+                    cmd('input click-widget p0_view:Graph')
                     cmd('step 2')
                     assert 'issues=0' in cmd('audit layout')
                     g_all_txt = cmd('dump layout text')

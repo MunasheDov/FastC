@@ -94,6 +94,8 @@ UIWidget *ui_textbox(App *, const char *key, char *buffer, S32 capacity);
  * click/Enter commits *value (with undo), Escape/click-outside cancels. */
 UIWidget *ui_dropdown(App *, const char *key, S32 *value, S32 *preview,
                       const char *const *options, S32 count);
+/* Optional one-shot divider drawn before option `before_index` in the next ui_dropdown. */
+void ui_dropdown_section(App *, S32 before_index, const char *title);
 void ui_tooltip(App *, UIWidget *, const char *format, ...);
 void ui_set_tooltip(App *, const char *format, ...);
 /* Focus a current-frame textbox for subsequent input; NULL clears focus. */

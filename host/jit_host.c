@@ -1076,7 +1076,7 @@ static void bind_host_ui_symbols(TCCState *s) {
     SYM(ui_column); SYM(ui_row); SYM(ui_button); SYM(ui_label); SYM(ui_checkbox);
     SYM(app_rect); SYM(app_text);
     SYM(undo_push); SYM(undo_commit);
-    SYM(ui_slider); SYM(ui_textbox); SYM(ui_dropdown); SYM(ui_tooltip); SYM(ui_set_tooltip);
+    SYM(ui_slider); SYM(ui_textbox); SYM(ui_dropdown); SYM(ui_dropdown_section); SYM(ui_tooltip); SYM(ui_set_tooltip);
     SYM(ui_focus); SYM(ui_progress); SYM(ui_begin); SYM(ui_end);
     SYM(ui_push_size); SYM(ui_pop_size); SYM(ui_signal); SYM(ui_clicked);
     SYM(ui_handle); SYM(ui_handle_alive); SYM(ui_pointer_in_floating);

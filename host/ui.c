@@ -107,6 +107,9 @@ struct UIStorage {
     int dropdown_scroll;
     int dropdown_was_open;
     int pointer_in_floating;
+    S32 dropdown_sep_before;
+    char dropdown_sep_label[32];
+    char dropdown_active_sep_label[32];
     int screen_w, screen_h;
 };
 
@@ -484,11 +487,51 @@ UIWidget *ui_textbox(App *a, const char *key, char *buf, S32 cap) {
 
 static mu_Font widget_font(const UIWidget *w);
 
+static void dropdown_sep_draw(App *a, mu_Rect b, void *data) {
+    const char *title = (const char *)data;
+    mu_Color line_col = mu_color(58, 67, 82, 255);
+    if (title && title[0]) {
+        int len = (int)strlen(title);
+        F32 fpx = a->text.size > 0.0f ? a->text.size : 14.0f;
+        F32 tw = (a->host && a->host->measure_text)
+                 ? a->host->measure_text((S32)(usize)FONT_REGULAR_TAG, fpx, title, len)
+                 : (F32)len * fpx * 0.55f;
+        int tx = b.x + 8;
+        int th = (int)(fpx * 1.16f + 0.5f);
+        int ty = b.y + Max(0, (b.h - th) / 2);
+        app_text(a, (F32)tx, (F32)ty, b, mu_color(122, 134, 152, 255), 0, "%s", title);
+        int lx = tx + (int)(tw + 0.5f) + 8;
+        int lw = (b.x + b.w - 6) - lx;
+        if (lw > 4) {
+            app_rect(a, (F32)lx, (F32)(b.y + b.h / 2), (F32)lw, 1.0f, line_col);
+        }
+    } else {
+        int lw = Max(0, b.w - 12);
+        if (lw > 0) {
+            app_rect(a, (F32)(b.x + 6), (F32)(b.y + b.h / 2), (F32)lw, 1.0f, line_col);
+        }
+    }
+}
+
+void ui_dropdown_section(App *a, S32 before_index, const char *title) {
+    if (!a || !a->ui) return;
+    UIStorage *u = a->ui;
+    u->dropdown_sep_before = before_index;
+    copy_short(u->dropdown_sep_label, sizeof(u->dropdown_sep_label), title ? title : "");
+}
+
 UIWidget *ui_dropdown(App *a, const char *key, S32 *value, S32 *preview,
                       const char *const *options, S32 count) {
     if (!value || !options || count <= 0) ui_fail("dropdown requires valid value and options");
     *value = Clamp(0, *value, count - 1);
     UIStorage *u = a->ui;
+    S32 sep_before = u->dropdown_sep_before;
+    char sep_label[32];
+    copy_short(sep_label, sizeof(sep_label), u->dropdown_sep_label);
+    u->dropdown_sep_before = -1;
+    u->dropdown_sep_label[0] = '\0';
+    int has_sep = (sep_before > 0 && sep_before < count);
+    int sep_h = has_sep ? (sep_label[0] ? 20 : 9) : 0;
     UINode *n = build(a, UI_KIND_DROPDOWN, key, -1, 1);
     UIWidget *w = &n->w;
     if (!u->sizes) w->width = ui_px(150);
@@ -533,14 +576,14 @@ UIWidget *ui_dropdown(App *a, const char *key, S32 *value, S32 *preview,
             const char *opt = options[i] ? options[i] : "";
             int len = (int)strlen(opt);
             F32 tw = (a->host && a->host->measure_text)
-                         ? a->host->measure_text((S32)(usize)FONT_REGULAR_TAG, a->text.size, opt, len)
-                         : (F32)len * a->text.size * 0.58f;
+                         ? a->host->measure_text((S32)(usize)FONT_BOLD_TAG, a->text.size, opt, len)
+                         : (F32)len * a->text.size * 0.60f;
             if (tw > max_tw) max_tw = tw;
         }
-        int pop_w = Max(tr.w, (int)max_tw + 38);
+        int pop_w = Max(tr.w, (int)max_tw + 24);
         if (u->screen_w > 16 && pop_w > u->screen_w - 8) pop_w = u->screen_w - 8;
         int pop_pad = 3;
-        int full_h = count * row_h + pop_pad * 2 + Max(0, count - 1);
+        int full_h = count * row_h + pop_pad * 2 + Max(0, count - 1) + (has_sep ? (sep_h + 1) : 0);
         int max_pop_h = (u->screen_h > 64) ? Min(310, u->screen_h - 16) : 310;
         int pop_h = Min(full_h, max_pop_h);
         int max_scroll = Max(0, full_h - pop_h);
@@ -589,6 +632,16 @@ UIWidget *ui_dropdown(App *a, const char *key, S32 *value, S32 *preview,
         S32 tracked = count < 64 ? count : 64;
 
         for (S32 i = 0; i < count; i++) {
+            if (has_sep && i == sep_before) {
+                char sep_key[64];
+                snprintf(sep_key, sizeof(sep_key), "%s__sep", key ? key : "dd");
+                UIWidget *sep = ui_column(a, sep_key);
+                sep->width = ui_fill();
+                sep->height = ui_px((F32)sep_h);
+                sep->custom_draw = dropdown_sep_draw;
+                copy_short(u->dropdown_active_sep_label, sizeof(u->dropdown_active_sep_label), sep_label);
+                sep->draw_data = u->dropdown_active_sep_label;
+            }
             const char *opt = options[i] ? options[i] : "";
             char opt_key[64];
             snprintf(opt_key, sizeof(opt_key), "%s:%s", key ? key : "dd", opt);
@@ -598,8 +651,8 @@ UIWidget *ui_dropdown(App *a, const char *key, S32 *value, S32 *preview,
             item->padding = 8;
             item->radius = 2.5f;
             item->flags |= UI_ALIGN_LEFT | UI_ELLIPSIS;
-            item->icon = (i == *value) ? UI_ICON_CHECK : -1; /* -1 reserves check gutter for column alignment */
-            item->color = (i == *value) ? mu_color(242, 246, 252, 255) : mu_color(214, 222, 234, 255);
+            if (i == *value) item->flags |= UI_BOLD;
+            item->color = (i == *value) ? mu_color(246, 249, 255, 255) : mu_color(208, 217, 230, 255);
             item->background = (i == *value) ? mu_color(38, 72, 118, 255) : mu_color(24, 28, 36, 255);
             if (i < tracked) opt_widgets[i] = item;
             UISignal sig = ui_signal(a, item);
@@ -987,6 +1040,8 @@ void fastc_begin(App *a, FrameInput *in, Arena *arena) {
         if (u->undo.owner) undo_commit(a);
     }
 
+    u->dropdown_sep_before = -1;
+    u->dropdown_sep_label[0] = '\0';
     u->overlay_count = 0;
     u->overlay_text_used = 0;
     u->depth = 0;

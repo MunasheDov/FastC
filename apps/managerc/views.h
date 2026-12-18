@@ -96,8 +96,18 @@ static void views_refresh_plugins(App *app) {
             StrBuf nb = sb_from_buf(g_view_registry.names[idx], sizeof(g_view_registry.names[idx]));
             sb_cstr(&nb, pname);
             StrBuf lb = sb_from_buf(g_view_registry.labels[idx], sizeof(g_view_registry.labels[idx]));
-            sb_cstr(&lb, "Plugin: ");
-            sb_cstr(&lb, pname);
+            int cap_next = 1;
+            for (const char *p = pname; *p; ++p) {
+                char ch = *p;
+                if (ch == '_' || ch == '-') {
+                    sb_char(&lb, ' ');
+                    cap_next = 1;
+                } else {
+                    if (cap_next && ch >= 'a' && ch <= 'z') ch = (char)(ch - 'a' + 'A');
+                    sb_char(&lb, ch);
+                    cap_next = 0;
+                }
+            }
             g_view_registry.dropdown_labels[VIEW_KIND_COUNT + idx] = g_view_registry.labels[idx];
         }
     }
@@ -644,6 +654,9 @@ static void pane_header_begin(App *app, AppState *state, int pane_index, int pan
         state->pane_view[pane_index] = VIEW_TREEMAP;
     }
     S32 live_view = state->pane_view[pane_index];
+    if (g_view_registry.count > 0) {
+        ui_dropdown_section(app, VIEW_KIND_COUNT, "Plugins");
+    }
     UIWidget *dropdown = ui_dropdown(app, view_key, &state->pane_view[pane_index], &live_view,
                                      g_view_registry.dropdown_labels, max_views);
     int preview_kind = Clamp(0, live_view, max_views - 1);
