@@ -28,6 +28,14 @@ enum {
 };
 
 enum {
+    PROJECT_LINT_STATUS_UNCHECKED   = 0, /* non-C/H file or binary */
+    PROJECT_LINT_STATUS_CHECKED     = 1, /* C/H file checked with all 6 rules */
+    PROJECT_LINT_STATUS_OS_LAYER    = 2, /* OS boundary file (libc/POSIX checks excluded) */
+    PROJECT_LINT_STATUS_EXCLUDED    = 3, /* C/H file excluded by SKIP_DIRS (third_party/, wasm-shim/, build/, bin/) */
+    PROJECT_LINT_STATUS_BASE_EXEMPT = 4, /* base typedef header (legacy_types/raw_long excluded) */
+};
+
+enum {
     PROJECT_GIT_NONE = 0,
     PROJECT_GIT_MODIFIED = 1,
     PROJECT_GIT_ADDED = 2,

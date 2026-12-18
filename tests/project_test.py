@@ -377,8 +377,11 @@ with tempfile.TemporaryDirectory() as tmp:
                     pkg = git_root / 'engine'
                     pkg.mkdir()
                     (pkg / 'renderer.c').write_text('#include "../util.h"\nvoid draw_scene(void) {}\n' * 6)
-                    git('add', 'engine/renderer.c')
-                    git('commit', '-m', 'Add engine renderer')
+                    tp = git_root / 'third_party'
+                    tp.mkdir()
+                    (tp / 'vendor.c').write_text('#include <unistd.h>\nlong legacy_fn(int32_t x) { return (long)x; }\n' * 6)
+                    git('add', 'engine/renderer.c', 'third_party/vendor.c')
+                    git('commit', '-m', 'Add engine renderer and vendored file')
                     # Leave 1 modified, 1 staged new, and 1 untracked file.
                     (git_root / 'hot.c').write_text('#include "util.h"\nint hot(void) {\n  return 3;\n}\n' * 14)
                     (git_root / 'staged.c').write_text('int staged(void) {\n  return 4;\n}\n' * 10)
@@ -437,8 +440,25 @@ with tempfile.TemporaryDirectory() as tmp:
                     cmd('input hover-widget color_mode:Linter')
                     cmd('step 1')
                     assert state_fields()['preview_color'] == '6', state_fields()
+                    lint_txt = cmd('dump layout text')
+                    # Clean tiles must not emit needless "clean" subtitle non-data ink.
+                    assert '"clean"' not in lint_txt, lint_txt
                     lint_summary = cmd('project lint')
-                    assert 'OK total=' in lint_summary and 'posix_includes=' in lint_summary, lint_summary
+                    assert 'OK total=' in lint_summary and 'posix_includes=0' in lint_summary, lint_summary
+                    cmd('input click-widget color_mode:Linter')
+                    cmd('step 1')
+                    # Hovering an excluded file (third_party/vendor.c) reports exclusion & config filepath.
+                    lint_layout = cmd('dump layout text')
+                    m_vendor = re.search(r'TEXT (\d+) (\d+) font=\d+ "vendor\.c"', lint_layout)
+                    assert m_vendor, lint_layout
+                    cmd(f'input move {int(m_vendor.group(1)) + 8} {int(m_vendor.group(2)) + 4}')
+                    cmd('step 1')
+                    hover_txt = cmd('dump layout text')
+                    assert 'excluded by scripts/style_check' in hover_txt, hover_txt
+                    cmd('input click-widget color_mode')
+                    cmd('step 1')
+                    cmd('input hover-widget color_mode:Activity heat')
+                    cmd('step 1')
                     cmd('input key esc')
                     cmd('step 1')
                     assert state_fields()['preview_color'] == state_fields()['color_mode']

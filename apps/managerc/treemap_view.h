@@ -143,6 +143,7 @@ typedef struct {
     mu_Color lint_ramp[TREEMAP_COLOR_LUT_SIZE];
     mu_Color lint_unchecked;
     mu_Color lint_clean;
+    mu_Color lint_excluded;
     mu_Color git_diff_colors[5];
     FileTypeColorSlot filetype_color_cache[TREEMAP_COLOR_CACHE_CAP];
     DirectoryColorSlot directory_color_cache[TREEMAP_COLOR_CACHE_CAP];
@@ -1120,9 +1121,11 @@ static void treemap_init_palettes(void) {
     }
 
     /* Linter heat map: unchecked neutral graphite, clean deep slate-teal,
-     * violations ramp perceptually in Oklab from amber -> hot orange -> crimson. */
+     * excluded files in lighter muted grayish-blue, and violations ramping
+     * perceptually in Oklab from amber -> hot orange -> crimson. */
     g_tm_palettes.lint_unchecked = oklch_to_srgb(0.245f, 0.008f, tm_deg_to_rad(245.0f), 255);
     g_tm_palettes.lint_clean     = oklch_to_srgb(0.315f, 0.022f, tm_deg_to_rad(215.0f), 255);
+    g_tm_palettes.lint_excluded  = oklch_to_srgb(0.415f, 0.036f, tm_deg_to_rad(242.0f), 255);
     Oklab lint_stops[4] = {
         oklab_from_lch(0.50f, 0.115f, tm_deg_to_rad(84.0f)),
         oklab_from_lch(0.57f, 0.150f, tm_deg_to_rad(62.0f)),
@@ -1145,12 +1148,22 @@ static void treemap_init_palettes(void) {
 
 static void tm_format_lint_summary(const ProjectTreeNode *n, char *out, int cap) {
     StrBuf sb = sb_from_buf(out, (u64)cap);
-    if (!n || !n->lint_checked) {
-        sb_cstr(&sb, "not linted");
+    if (!n || n->lint_checked == PROJECT_LINT_STATUS_UNCHECKED) {
+        sb_cstr(&sb, "not linted (non-C/H)");
+        return;
+    }
+    if (n->lint_checked == PROJECT_LINT_STATUS_EXCLUDED) {
+        sb_cstr(&sb, "excluded by scripts/style_check.py (SKIP_DIRS)");
         return;
     }
     if (n->lint_total == 0) {
-        sb_cstr(&sb, "clean (0 violations)");
+        if (n->lint_checked == PROJECT_LINT_STATUS_OS_LAYER) {
+            sb_cstr(&sb, "clean (0 violations) \xc2\xb7 libc/POSIX excluded by scripts/style_check.py (OS_LAYER_FILES)");
+        } else if (n->lint_checked == PROJECT_LINT_STATUS_BASE_EXEMPT) {
+            sb_cstr(&sb, "clean (0 violations) \xc2\xb7 legacy_types/raw_long excluded by scripts/style_check.py");
+        } else {
+            sb_cstr(&sb, "clean (0 violations)");
+        }
         return;
     }
     sb_u64(&sb, (u64)n->lint_total);
@@ -1168,6 +1181,11 @@ static void tm_format_lint_summary(const ProjectTreeNode *n, char *out, int cap)
         parts++;
     }
     sb_char(&sb, ')');
+    if (n->lint_checked == PROJECT_LINT_STATUS_OS_LAYER) {
+        sb_cstr(&sb, " \xc2\xb7 libc/POSIX excluded by scripts/style_check.py (OS_LAYER_FILES)");
+    } else if (n->lint_checked == PROJECT_LINT_STATUS_BASE_EXEMPT) {
+        sb_cstr(&sb, " \xc2\xb7 legacy_types/raw_long excluded by scripts/style_check.py");
+    }
 }
 
 static char g_tm_lint_req_path[1024];
@@ -1364,8 +1382,15 @@ static mu_Color tm_file_base_color(const TreemapCache *tm, const ProjectView *v,
     }
 
     if (color_mode == COLOR_LINT_HEAT) {
-        if (!n->lint_checked) return g_tm_palettes.lint_unchecked;
-        if (n->lint_total == 0) return g_tm_palettes.lint_clean;
+        if (n->lint_checked == PROJECT_LINT_STATUS_UNCHECKED) return g_tm_palettes.lint_unchecked;
+        if (n->lint_checked == PROJECT_LINT_STATUS_EXCLUDED) return g_tm_palettes.lint_excluded;
+        if (n->lint_total == 0) {
+            if (n->lint_checked == PROJECT_LINT_STATUS_OS_LAYER ||
+                n->lint_checked == PROJECT_LINT_STATUS_BASE_EXEMPT) {
+                return g_tm_palettes.lint_excluded;
+            }
+            return g_tm_palettes.lint_clean;
+        }
         unsigned max_v = (v && v->lint_max_file > 0) ? v->lint_max_file : 1u;
         f32 ratio = oklab__log2f(1.0f + (f32)n->lint_total) / oklab__log2f(1.0f + (f32)max_v);
         int bucket = Clamp(0, (int)(Clamp(0.0f, ratio, 1.0f) * (f32)(TREEMAP_COLOR_LUT_SIZE - 1) + 0.5f),
@@ -1492,6 +1517,13 @@ static void tm_dir_wrapper_colors(const TreemapCache *tm, const ProjectView *v, 
         body   = oklab_lerp(oklch_to_srgb(0.22f + d * 0.022f, 0.014f, tm_deg_to_rad(252.0f), 255), accent, 0.14f);
         hdr    = oklab_lerp(oklch_to_srgb(0.30f + d * 0.020f, 0.022f, tm_deg_to_rad(250.0f), 255), accent, 0.34f);
         border = oklab_lerp(oklch_to_srgb(0.45f + d * 0.018f, 0.030f, tm_deg_to_rad(248.0f), 255), accent, 0.55f);
+    } else if (color_mode == COLOR_LINT_HEAT && v && node_idx >= 0 && node_idx < v->tree_count &&
+               v->tree[node_idx].lint_checked == PROJECT_LINT_STATUS_EXCLUDED) {
+        f32 d = (f32)Min(depth, 5);
+        mu_Color accent = g_tm_palettes.lint_excluded;
+        body   = oklab_lerp(oklch_to_srgb(0.24f + d * 0.022f, 0.016f, tm_deg_to_rad(242.0f), 255), accent, 0.25f);
+        hdr    = oklab_lerp(oklch_to_srgb(0.32f + d * 0.020f, 0.024f, tm_deg_to_rad(242.0f), 255), accent, 0.45f);
+        border = oklab_lerp(oklch_to_srgb(0.46f + d * 0.018f, 0.032f, tm_deg_to_rad(242.0f), 255), accent, 0.60f);
     } else {
         f32 d = (f32)Min(depth, 5);
         body   = oklch_to_srgb(0.22f + d * 0.026f, 0.016f, tm_deg_to_rad(255.0f), 255);
@@ -2035,11 +2067,7 @@ static void tm_rebuild_layout(App *app, TreemapCache *tm, const ProjectView *v, 
                         sb_cstr(&sb, " out");
                     }
                 } else if (color_mode == COLOR_LINT_HEAT) {
-                    if (!pn->lint_checked) {
-                        sb_cstr(&sb, "\xe2\x80\x94");
-                    } else if (pn->lint_total == 0) {
-                        sb_cstr(&sb, "clean");
-                    } else {
+                    if (pn->lint_total > 0) {
                         sb_u64(&sb, (u64)pn->lint_total);
                         sb_cstr(&sb, " lint");
                     }

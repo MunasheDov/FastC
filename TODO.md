@@ -45,6 +45,45 @@ Prioritized roadmap items deferred while we upgrade UI visual quality and text r
 - [x] Define a clean `ViewPlugin` pane contract (`plugin_draw_pane`, `plugin_query`, `plugin_info`, live `plugin load` / `reload plugin` / `plugin unload` via `fastc ctl` or `plugins.conf`) so any single-file C visualization or analysis plugin compiles via TCC and hot-loads live into ManagerC with crash isolation and Marshal state migration; shipped Tufte Hotspots & Coupling scatter plot (`apps/managerc/plugins/hotspots/`), hot-reloadable Decision Scanner (`apps/managerc/plugins/decision_scanner/`), and WebM Video Recorder (`apps/managerc/plugins/recorder/`).
 - [x] Pair with programmatic headless verification gates (`make gate` / `scripts/verify_gates.py`): Spall latency budgets (`bin/prof_dump --budget` / `--budget-steady` / `--budget-avg`), `audit layout` (duplicate sibling keys, out-of-viewport widgets/text, opaque-occlusion-aware text overlaps), frame-1 visual-effect stale-frame detection (`dump layout hash`), async `clang` zero-error check, and `fastc redirects --check` + `.managerc_contracts` integrity validation.
 
+## 10. Completed: Style/Boundary Cleanup, Linter Lens, Plugin UI Restore & Fast Test Suite
+- [x] Normalized typedefs (`i8..i64`, `u8..u64`, `f32/f64`, `b32`, `isize/usize/uptr`, `s8`), eliminated libc calls outside OS boundary files, added `FASTC_PRINTF` / `-Werror=format`, and pushed all POSIX includes out of `host/`, `include/`, `apps/`, and `export/` behind `host/os.h` + `host/os_linux.c`.
+- [x] Added native zero-libc C linter (`host/style_lint.h`) + ManagerC `Linter` Oklab heat map lens with line-level violation tooltips.
+- [x] Added app-owned auxiliary plugin state + key-path `UIStateSnapshot` (open dropdowns, keyboard highlight, scroll, trigger rect, focus) restoration across restarts, crashes, and hot-reloads (`GuestSnapshotHeader` v2).
+- [x] Converted `Makefile` to incremental `.o` builds under `build/.obj/` (`-MMD -MP`), parallelized `scripts/verify_gates.py`, and added parallel `make test-all` with `test_timings.tsv` logging (`25.0s -> 6.7s`).
+
+---
+
+## Active Ordered Milestones
+
+### Milestone 1 — Completed: Quick Polish & UI Ergonomics Foundation
+- [x] Linter treemap lens: detect files with linter exclusions (`OS_LAYER_FILES`, `third_party/`, `export/wasm-shim/`, `build/`, `bin/`, `include/base.h`), color them distinctly (muted grayish-blue), and explain the exclusion + source filepath (`scripts/style_check.py`) in their tooltip/readout.
+- [x] Remove the needless `"clean"` subtitle non-data ink from treemap tiles (color encoding + hover tooltip already convey clean status).
+- [x] Eliminate dead space between elements in lists and list-like widget layouts (`host/ui.c` + dropdowns, file lists, metrics table, decision cards, palette/picker) by assigning every pixel of inter-item gap to an adjacent item's hit region.
+
+### Milestone 2 — Semantic Compression, `sane_cpp` / Chris Wellons Cleanup & Dual Scratch Arenas
+- [ ] Add thread-local dual scratch arenas (`scratch_begin(conflicts, n)` / `scratch_end`, 4coder / Allen Webster model) backed by `os_vm_reserve` + on-demand commit with high-water-mark tracking and optional debug poisoning/Spall markers; replace oversized stack arrays and temporary `os_mem_alloc`/`os_mem_free` pairs.
+- [ ] Semantic compression & Chris Wellons cleanup pass across `host/` and `apps/managerc/` (consolidate duplicated helpers, break up oversized monoliths like `host/guest.c`, clear remaining `host_internal.h` libc includes, tighten `scripts/style_check.py`).
+
+### Milestone 3 — Promote Treemap to a Real Plugin + Direct File-Click Navigation
+- [ ] Extract Treemap into `apps/managerc/plugins/treemap/` so lens settings live inside the treemap pane instead of the outer app toolbar, supporting multiple independent instances per app.
+- [ ] Left-clicking a file tile in the treemap enters the file directly (with Back/Forward history returning to the treemap at its prior zoom).
+- [ ] Middle-clicking a file tile opens it in a new pane/tab (integrated with Milestone 4's tab system).
+
+### Milestone 4 — EssenceOS Windowing/Tabs Model & Panel Chrome Workshop
+- [ ] Explore and implement an EssenceOS-inspired windowing/tab UX model (clean tabbed containers, split/floating panes, keyboard & mouse tab lifecycle, middle-click open in new tab).
+- [ ] Workshop panel selection highlight and pane headers/borders (exploring a treemap-directory-wrapper-inspired subtle Oklab tinted header + crisp hairline border, with an Options drawer toggle to A/B styles live).
+
+### Milestone 5 — Scrollable, Pinnable & Promotable Tooltips
+- [ ] Add mouse-wheel scrolling for tall tooltips (linter violations, git diffs, decision details).
+- [ ] Add Old World–style tooltip pinning/stacking (lock-in-place via hover delay / middle-click / hotkey so cursor can enter, scroll, click links, and push nested child tooltips).
+- [ ] Support promoting a pinned tooltip into a persistent floating panel or window/tab.
+
+### Milestone 6 — Performance Observability Plugins (Perf Trend Graph + Spall Viewer)
+- [ ] **6A. Multi-Run Perf Trend Graph plugin:** Automatically archive compact per-zone/per-frame traces from the canonical `gate:perf` battery (`make test-all` / `make gate`), and visualize the last N runs as an unfilled overlaid multi-trace line graph where recency maps to Oklab luminance (newest in near-white, older runs fading out).
+- [ ] **6B. Native Spall Trace Viewer plugin:** Native C flamegraph & spike-table viewer plugin in ManagerC backed by our zero-dep Spall v3 parser (`tools/prof_dump.c`).
+
+---
+
 ## Completed Infrastructure Refactors
 - [x] Zero-copy read-only `memfd` page-swapped `ProjectView` (`meta` + `tree` pools via `SCM_RIGHTS` + `MAP_FIXED` + `FALLOC_FL_PUNCH_HOLE`).
 - [x] Multi-threaded-by-default SPMD lane pool (`host/lanes.c`) and two-phase non-blocking project metric scanner.

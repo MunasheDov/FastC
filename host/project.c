@@ -424,7 +424,7 @@ static void measure_file_path(const char *full_path, const char *rel_path, const
     enum { SCAN_CAP = 1024 * 1024 };
     usize read_cap = file_size > 0 && file_size < (u64)SCAN_CAP ? (usize)file_size : (usize)SCAN_CAP;
     if (read_cap == 0) {
-        if (out_lint_checked && rel_path && style_lint_is_c_file(rel_path)) *out_lint_checked = 1;
+        if (out_lint_checked && rel_path) *out_lint_checked = style_lint_classify_path(rel_path);
         return;
     }
     u8 *file_buf = (u8 *)os_mem_alloc(read_cap);
@@ -442,7 +442,7 @@ static void measure_file_path(const char *full_path, const char *rel_path, const
         return;
     }
 
-    if (out_lint_counts && rel_path && style_lint_is_c_file(rel_path)) {
+    if (out_lint_counts && rel_path) {
         style_lint_scan_buffer(rel_path, file_buf, file_len, out_lint_counts, out_lint_checked, NULL, 0);
     }
 
@@ -1160,7 +1160,14 @@ static void aggregate_tree_directories(ProjectView *view)
             p->statements = sat_add_u32(p->statements, c->statements);
             p->fan_in = sat_add_u16(p->fan_in, c->fan_in);
             p->fan_out = sat_add_u16(p->fan_out, c->fan_out);
-            if (c->lint_checked) p->lint_checked = 1;
+            if (c->lint_checked == PROJECT_LINT_STATUS_CHECKED ||
+                c->lint_checked == PROJECT_LINT_STATUS_OS_LAYER ||
+                c->lint_checked == PROJECT_LINT_STATUS_BASE_EXEMPT) {
+                p->lint_checked = PROJECT_LINT_STATUS_CHECKED;
+            } else if (c->lint_checked == PROJECT_LINT_STATUS_EXCLUDED &&
+                       p->lint_checked == PROJECT_LINT_STATUS_UNCHECKED) {
+                p->lint_checked = PROJECT_LINT_STATUS_EXCLUDED;
+            }
             p->lint_total = sat_add_u16(p->lint_total, c->lint_total);
             for (int r = 0; r < PROJECT_LINT_RULE_COUNT; ++r) {
                 p->lint_counts[r] = sat_add_u8(p->lint_counts[r], c->lint_counts[r]);

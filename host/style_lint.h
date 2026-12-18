@@ -19,17 +19,25 @@ static inline b32 style_lint_is_ident_char(u8 c) {
     return ascii_is_alnum(c) || c == '_';
 }
 
-static inline b32 style_lint_is_c_file(const char *rel_path) {
+static inline b32 style_lint_has_c_ext(const char *rel_path) {
     if (!rel_path || !rel_path[0]) return 0;
     s8 p = s8_from_cstr(rel_path);
-    if (s8_starts_with(p, s8_lit("third_party/")) ||
-        s8_find(p, s8_lit("/third_party/")) >= 0 ||
-        s8_starts_with(p, s8_lit("export/wasm-shim/")) ||
-        s8_starts_with(p, s8_lit("build/")) ||
-        s8_starts_with(p, s8_lit("bin/"))) {
-        return 0;
-    }
     return s8_ends_with(p, s8_lit(".c")) || s8_ends_with(p, s8_lit(".h"));
+}
+
+static inline b32 style_lint_is_skip_dir_path(const char *rel_path) {
+    if (!rel_path || !rel_path[0]) return 0;
+    s8 p = s8_from_cstr(rel_path);
+    return s8_starts_with(p, s8_lit("third_party/")) ||
+           s8_find(p, s8_lit("/third_party/")) >= 0 ||
+           s8_starts_with(p, s8_lit("export/wasm-shim/")) ||
+           s8_starts_with(p, s8_lit("build/")) ||
+           s8_starts_with(p, s8_lit("bin/"));
+}
+
+static inline b32 style_lint_is_c_file(const char *rel_path) {
+    if (!style_lint_has_c_ext(rel_path)) return 0;
+    return !style_lint_is_skip_dir_path(rel_path);
 }
 
 static inline b32 style_lint_is_os_layer_file(const char *rel_path) {
@@ -47,6 +55,14 @@ static inline b32 style_lint_is_os_layer_file(const char *rel_path) {
         if (cstr_eq(rel_path, OS_FILES[i])) return 1;
     }
     return 0;
+}
+
+static inline u8 style_lint_classify_path(const char *rel_path) {
+    if (!style_lint_has_c_ext(rel_path)) return PROJECT_LINT_STATUS_UNCHECKED;
+    if (style_lint_is_skip_dir_path(rel_path)) return PROJECT_LINT_STATUS_EXCLUDED;
+    if (style_lint_is_os_layer_file(rel_path)) return PROJECT_LINT_STATUS_OS_LAYER;
+    if (cstr_eq(rel_path, "include/base.h")) return PROJECT_LINT_STATUS_BASE_EXEMPT;
+    return PROJECT_LINT_STATUS_CHECKED;
 }
 
 static inline b32 style_lint_is_legacy_type(s8 tok) {
@@ -180,13 +196,13 @@ static inline void style_lint_scan_buffer(const char *rel_path, const u8 *buf, u
                                           u8 *out_checked,
                                           StrBuf *detail, int max_detail) {
     for (int r = 0; r < PROJECT_LINT_RULE_COUNT; ++r) out_counts[r] = 0;
-    if (out_checked) *out_checked = 0;
-    if (!style_lint_is_c_file(rel_path)) return;
-    if (out_checked) *out_checked = 1;
+    u8 status = style_lint_classify_path(rel_path);
+    if (out_checked) *out_checked = status;
+    if (status == PROJECT_LINT_STATUS_UNCHECKED || status == PROJECT_LINT_STATUS_EXCLUDED) return;
     if (!buf || len == 0) return;
 
-    b32 is_base = cstr_eq(rel_path, "include/base.h");
-    b32 is_os = style_lint_is_os_layer_file(rel_path);
+    b32 is_base = (status == PROJECT_LINT_STATUS_BASE_EXEMPT);
+    b32 is_os = (status == PROJECT_LINT_STATUS_OS_LAYER);
 
     int detail_count = 0;
     int overflow_count = 0;
