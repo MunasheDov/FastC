@@ -620,6 +620,9 @@ static int detect_footprint_symbol(const char *raw_line, size_t raw_length,
                                 (raw_line[1] == '"' || (raw_line[1] == ' ' && raw_line[2] == '"')));
     int looks_like_ui_string = (raw_length >= 1 && raw_line[0] == '"') ||
                                contains_ci(code_line, code_length, "tooltip") ||
+                               contains_ci(code_line, code_length, "fprintf(") ||
+                               contains_ci(code_line, code_length, "printf(") ||
+                               contains_ci(code_line, code_length, "msg =") ||
                                contains_ci(code_line, code_length, "strcpy(next.status");
     for (size_t index = 0; index < sizeof(patterns) / sizeof(patterns[0]); ++index) {
         if (patterns[index].match_in_strings && (looks_like_table_row || looks_like_ui_string)) continue;
@@ -773,6 +776,7 @@ static void parse_agent_notes(const char *notes, size_t length, DecisionCollecto
             else if (!strcasecmp(first_clean, "schema")) category = PROJECT_DECISION_SCHEMA;
             else if (!strcasecmp(first_clean, "test")) category = PROJECT_DECISION_TEST;
             else if (!strcasecmp(first_clean, "note") || !strcasecmp(first_clean, "decision")) category = PROJECT_DECISION_NOTE;
+            else if (!strcasecmp(first_clean, "dep") || !strcasecmp(first_clean, "lib")) category = PROJECT_DECISION_DEP;
             else {
                 path_field = 0;
                 title_field = 1;
@@ -819,7 +823,8 @@ static int decision_priority_key(const ProjectDecision *item) {
     else if (item->status == PROJECT_DECISION_EXPLAIN) status_weight = 230;
     else if (item->status == PROJECT_DECISION_LOCKED) status_weight = 100;
     int category_weight = 0;
-    if (item->category == PROJECT_DECISION_TEST) category_weight = 30;
+    if (item->category == PROJECT_DECISION_DEP) category_weight = 34;
+    else if (item->category == PROJECT_DECISION_TEST) category_weight = 30;
     else if (item->category == PROJECT_DECISION_SCHEMA) category_weight = 25;
     else if (item->category == PROJECT_DECISION_NOTE) category_weight = 22;
     else if (item->category == PROJECT_DECISION_CAP) category_weight = 18;
@@ -851,11 +856,385 @@ static void sort_decisions(ProjectDecision *items, int count) {
     }
 }
 
-int decision_scan_diff(const char *diff_text, size_t diff_length,
-                       const char *commit_messages, size_t commit_messages_length,
-                       const char *agent_notes, size_t agent_notes_length,
-                       ProjectDecision *out_decisions, int max_decisions,
-                       int *out_total_found) {
+enum {
+    DECISION_VENDOR_DEPS_MAX = 32,
+    DECISION_MANIFEST_DEPS_MAX = 32,
+};
+
+typedef struct {
+    char dep_root[128];
+    char first_path[128];
+    int added_files;
+    int removed_files;
+    unsigned added_lines;
+    unsigned removed_lines;
+    unsigned long long added_bytes;
+    unsigned long long removed_bytes;
+    int has_readme_desc;
+    char description[160];
+} VendorDepSummary;
+
+typedef struct {
+    char token[64];
+    unsigned line;
+} ManifestDepToken;
+
+static int extract_vendor_dep_root(const char *path, char out_root[128]) {
+    static const char *const prefixes[] = {
+        "third_party/", "vendor/", "deps/", "external/", "extern/", "submodules/",
+    };
+    if (!path || !*path) return 0;
+    for (size_t index = 0; index < sizeof(prefixes) / sizeof(prefixes[0]); ++index) {
+        size_t prefix_len = strlen(prefixes[index]);
+        if (strncmp(path, prefixes[index], prefix_len) != 0) continue;
+        const char *rest = path + prefix_len;
+        if (!*rest) return 0;
+        const char *slash = strchr(rest, '/');
+        size_t root_len = slash ? (size_t)(slash - path) : strlen(path);
+        if (root_len == 0 || root_len >= 128) return 0;
+        memcpy(out_root, path, root_len);
+        out_root[root_len] = '\0';
+        return 1;
+    }
+    return 0;
+}
+
+static int is_dep_manifest_file(const char *path) {
+    if (!path || !*path) return 0;
+    const char *base = strrchr(path, '/');
+    base = base ? base + 1 : path;
+    if (!strcmp(base, "Makefile") || !strcmp(base, "CMakeLists.txt") ||
+        !strcmp(base, "meson.build") || !strcmp(base, "package.json") ||
+        !strcmp(base, "Cargo.toml") || !strcmp(base, "go.mod") ||
+        !strcmp(base, "pyproject.toml") || !strcmp(base, "requirements.txt") ||
+        !strcmp(path, "Packages/manifest.json") || path_ends_with(base, ".csproj")) {
+        return 1;
+    }
+    return 0;
+}
+
+static int is_readme_path(const char *path) {
+    const char *base = strrchr(path, '/');
+    base = base ? base + 1 : path;
+    return ascii_starts_with_ci(base, strlen(base), "readme");
+}
+
+static int is_useful_description_line(const char *text) {
+    size_t length = strlen(text);
+    if (length < 12) return 0;
+    /* Skip URLs, markdown badges/links/fences, license boilerplate, and raw code. */
+    if (text[0] == '!' || text[0] == '[' || text[0] == '`' || text[0] == '=' ||
+        text[0] == '-' || text[0] == '<' || text[0] == '#' || text[0] == '{' ||
+        text[0] == '}') {
+        return 0;
+    }
+    if (contains_ci(text, length, "copyright") ||
+        contains_ci(text, length, "permission is hereby") ||
+        contains_ci(text, length, "spdx-license") ||
+        contains_ci(text, length, "all rights reserved") ||
+        contains_ci(text, length, "http://") ||
+        contains_ci(text, length, "https://") ||
+        contains_ci(text, length, "#include") ||
+        contains_ci(text, length, "#ifndef") ||
+        contains_ci(text, length, "#define") ||
+        contains_ci(text, length, "pragma once")) {
+        return 0;
+    }
+    int letters = 0;
+    for (size_t index = 0; index < length; ++index) {
+        if (isalpha((unsigned char)text[index])) letters++;
+    }
+    return letters >= 10;
+}
+
+static void extract_sentence_from_line(const char *raw, size_t raw_length,
+                                       char out[160]) {
+    out[0] = '\0';
+    size_t pos = 0;
+    while (pos < raw_length && (raw[pos] == ' ' || raw[pos] == '\t' ||
+                                raw[pos] == '/' || raw[pos] == '*' ||
+                                raw[pos] == '#' || raw[pos] == '>')) {
+        pos++;
+    }
+    size_t end = raw_length;
+    while (end > pos && (raw[end - 1] == ' ' || raw[end - 1] == '\t' ||
+                         raw[end - 1] == '*' || raw[end - 1] == '/' ||
+                         raw[end - 1] == '\r' || raw[end - 1] == '\n')) {
+        end--;
+    }
+    if (end <= pos) return;
+    char cleaned[160];
+    trim_copy(raw + pos, end - pos, cleaned, sizeof cleaned);
+    if (!is_useful_description_line(cleaned)) return;
+    /* Cap at the end of the first sentence if a period + space appears after 24 chars. */
+    size_t len = strlen(cleaned);
+    for (size_t index = 24; index + 1 < len; ++index) {
+        if (cleaned[index] == '.' && cleaned[index + 1] == ' ') {
+            cleaned[index + 1] = '\0';
+            break;
+        }
+    }
+    snprintf(out, 160, "%s", cleaned);
+}
+
+static void read_vendor_readme_sentence(const char *repo_root, const char *dep_root,
+                                        char out[160]) {
+    out[0] = '\0';
+    if (!repo_root || !*repo_root || !dep_root || !*dep_root) return;
+    static const char *const candidates[] = {
+        "README.md", "readme.md", "README.txt", "README", "Readme.md",
+    };
+    char path[PATH_MAX];
+    char buffer[4096];
+    int fd = -1;
+    for (size_t index = 0; index < sizeof(candidates) / sizeof(candidates[0]); ++index) {
+        if (snprintf(path, sizeof path, "%s/%s/%s", repo_root, dep_root, candidates[index]) >= PATH_MAX)
+            continue;
+        fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+        if (fd >= 0) break;
+    }
+    if (fd < 0) {
+        /* Single-file library (e.g. third_party/spall.h): inspect top comment block. */
+        if (snprintf(path, sizeof path, "%s/%s", repo_root, dep_root) >= PATH_MAX) return;
+        struct stat st;
+        if (stat(path, &st) != 0 || !S_ISREG(st.st_mode)) return;
+        fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+        if (fd < 0) return;
+    }
+    size_t total = 0;
+    while (total + 1 < sizeof buffer) {
+        ssize_t count = read(fd, buffer + total, sizeof buffer - 1 - total);
+        if (count < 0 && errno == EINTR) continue;
+        if (count <= 0) break;
+        total += (size_t)count;
+    }
+    close(fd);
+    buffer[total] = '\0';
+
+    size_t pos = 0;
+    int scanned_lines = 0;
+    while (pos < total && scanned_lines < 48) {
+        size_t end = pos;
+        while (end < total && buffer[end] != '\n') end++;
+        extract_sentence_from_line(buffer + pos, end - pos, out);
+        if (out[0]) return;
+        pos = (end < total) ? end + 1 : total;
+        scanned_lines++;
+    }
+}
+
+static void format_dep_stats(unsigned lines, unsigned long long bytes, char out[48]) {
+    char lines_str[24];
+    char bytes_str[24];
+    if (lines >= 1000u) {
+        snprintf(lines_str, sizeof lines_str, "%.1fk ln", (double)lines / 1000.0);
+    } else {
+        snprintf(lines_str, sizeof lines_str, "%u ln", lines);
+    }
+    if (bytes >= 1024ULL * 1024ULL) {
+        snprintf(bytes_str, sizeof bytes_str, "%.1f MB", (double)bytes / (1024.0 * 1024.0));
+    } else if (bytes >= 1024ULL) {
+        snprintf(bytes_str, sizeof bytes_str, "%.1f KB", (double)bytes / 1024.0);
+    } else {
+        snprintf(bytes_str, sizeof bytes_str, "%llu B", bytes);
+    }
+    snprintf(out, 48, "%s, %s", lines_str, bytes_str);
+}
+
+static VendorDepSummary *find_or_add_vendor_dep(VendorDepSummary deps[DECISION_VENDOR_DEPS_MAX],
+                                                int *count, const char *dep_root,
+                                                const char *first_path) {
+    for (int index = 0; index < *count; ++index) {
+        if (strcmp(deps[index].dep_root, dep_root) == 0) return &deps[index];
+    }
+    if (*count >= DECISION_VENDOR_DEPS_MAX) return NULL;
+    VendorDepSummary *entry = &deps[(*count)++];
+    memset(entry, 0, sizeof *entry);
+    snprintf(entry->dep_root, sizeof entry->dep_root, "%s", dep_root);
+    snprintf(entry->first_path, sizeof entry->first_path, "%s", first_path);
+    return entry;
+}
+
+static void add_manifest_dep_token(ManifestDepToken list[DECISION_MANIFEST_DEPS_MAX],
+                                   int *count, const char *token, unsigned line) {
+    if (!token || !*token || *count >= DECISION_MANIFEST_DEPS_MAX) return;
+    for (int index = 0; index < *count; ++index) {
+        if (strcmp(list[index].token, token) == 0) return;
+    }
+    snprintf(list[*count].token, sizeof list[*count].token, "%s", token);
+    list[*count].line = line;
+    (*count)++;
+}
+
+static void collect_manifest_tokens(const char *path, const char *line, size_t length,
+                                    unsigned line_number,
+                                    ManifestDepToken list[DECISION_MANIFEST_DEPS_MAX],
+                                    int *count) {
+    if (is_comment_only_line(line, length)) return;
+    const char *base = strrchr(path, '/');
+    base = base ? base + 1 : path;
+
+    if (!strcmp(base, "Makefile") || !strcmp(base, "CMakeLists.txt") || !strcmp(base, "meson.build")) {
+        /* Scan for -l<lib> linker flags and find_package(<Pkg>). */
+        for (size_t index = 0; index + 2 < length; ++index) {
+            if (line[index] == '-' && line[index + 1] == 'l' &&
+                (index == 0 || line[index - 1] == ' ' || line[index - 1] == '\t' || line[index - 1] == '=') &&
+                is_identifier_start(line[index + 2])) {
+                size_t start = index;
+                size_t end = index + 2;
+                while (end < length && (is_identifier_char(line[end]) || line[end] == '-' || line[end] == '+')) end++;
+                char token[64];
+                size_t tlen = end - start;
+                if (tlen >= 3 && tlen < sizeof token) {
+                    memcpy(token, line + start, tlen);
+                    token[tlen] = '\0';
+                    add_manifest_dep_token(list, count, token, line_number);
+                }
+                index = end;
+            }
+        }
+        const char *fp = strstr(line, "find_package(");
+        if (fp) {
+            const char *p = fp + 13;
+            while (*p == ' ' || *p == '\t') p++;
+            const char *start = p;
+            while (*p && (is_identifier_char(*p) || *p == '-' || *p == '.')) p++;
+            size_t tlen = (size_t)(p - start);
+            if (tlen >= 2 && tlen < 64) {
+                char token[64];
+                memcpy(token, start, tlen);
+                token[tlen] = '\0';
+                add_manifest_dep_token(list, count, token, line_number);
+            }
+        }
+        return;
+    }
+
+    if (!strcmp(base, "package.json") || !strcmp(path, "Packages/manifest.json")) {
+        /* Match `"package-name": "version"` entries. */
+        size_t pos = 0;
+        while (pos < length && (line[pos] == ' ' || line[pos] == '\t')) pos++;
+        if (pos < length && line[pos] == '"') {
+            size_t start = pos + 1;
+            size_t end = start;
+            while (end < length && line[end] != '"') end++;
+            size_t tlen = end - start;
+            if (tlen >= 2 && tlen < 64 && end + 1 < length && line[end + 1] == ':') {
+                const char *after = line + end + 2;
+                size_t rem = length - (end + 2);
+                while (rem > 0 && (*after == ' ' || *after == '\t')) { after++; rem--; }
+                if (rem >= 3 && after[0] == '"' &&
+                    (isdigit((unsigned char)after[1]) || after[1] == '^' || after[1] == '~' ||
+                     after[1] == '>' || after[1] == '*' || !strncmp(after + 1, "file:", 5) ||
+                     !strncmp(after + 1, "git", 3))) {
+                    char token[64];
+                    memcpy(token, line + start, tlen);
+                    token[tlen] = '\0';
+                    add_manifest_dep_token(list, count, token, line_number);
+                }
+            }
+        }
+        return;
+    }
+
+    if (!strcmp(base, "requirements.txt") || !strcmp(base, "Cargo.toml")) {
+        size_t pos = 0;
+        while (pos < length && (line[pos] == ' ' || line[pos] == '\t')) pos++;
+        if (pos < length && is_identifier_start(line[pos])) {
+            size_t start = pos;
+            while (pos < length && (is_identifier_char(line[pos]) || line[pos] == '-' || line[pos] == '.')) pos++;
+            size_t tlen = pos - start;
+            if (tlen >= 2 && tlen < 64 && pos < length &&
+                (line[pos] == '=' || line[pos] == '>' || line[pos] == '<' || line[pos] == ' ')) {
+                char token[64];
+                memcpy(token, line + start, tlen);
+                token[tlen] = '\0';
+                if (strcmp(token, "name") && strcmp(token, "version") && strcmp(token, "edition")) {
+                    add_manifest_dep_token(list, count, token, line_number);
+                }
+            }
+        }
+    }
+}
+
+static void flush_manifest_deps(DecisionCollector *collector, const char *path,
+                                ManifestDepToken added[DECISION_MANIFEST_DEPS_MAX], int added_count,
+                                ManifestDepToken removed[DECISION_MANIFEST_DEPS_MAX], int removed_count) {
+    if (!path || !*path) return;
+    for (int index = 0; index < added_count; ++index) {
+        int also_removed = 0;
+        for (int r = 0; r < removed_count; ++r) {
+            if (strcmp(added[index].token, removed[r].token) == 0) { also_removed = 1; break; }
+        }
+        if (also_removed) continue;
+        char title[96];
+        char key[80];
+        snprintf(title, sizeof title, "Dependency added: %s", added[index].token);
+        snprintf(key, sizeof key, "dep_add_%s", added[index].token);
+        collector_add(collector, PROJECT_DECISION_DEP, PROJECT_DECISION_SEVERITY_HIGH,
+                      path, added[index].line ? added[index].line : 1u, key, title, path);
+    }
+    for (int index = 0; index < removed_count; ++index) {
+        int also_added = 0;
+        for (int a = 0; a < added_count; ++a) {
+            if (strcmp(removed[index].token, added[a].token) == 0) { also_added = 1; break; }
+        }
+        if (also_added) continue;
+        char title[96];
+        char key[80];
+        snprintf(title, sizeof title, "Dependency removed: %s", removed[index].token);
+        snprintf(key, sizeof key, "dep_rem_%s", removed[index].token);
+        collector_add(collector, PROJECT_DECISION_DEP, PROJECT_DECISION_SEVERITY_HIGH,
+                      path, removed[index].line ? removed[index].line : 1u, key, title, path);
+    }
+}
+
+static void flush_vendor_deps(DecisionCollector *collector, const char *repo_root,
+                              VendorDepSummary deps[DECISION_VENDOR_DEPS_MAX], int count) {
+    for (int index = 0; index < count; ++index) {
+        VendorDepSummary *dep = &deps[index];
+        int is_added = (dep->added_files > 0 && dep->added_lines >= dep->removed_lines);
+        int is_removed = (dep->removed_files > 0 && dep->added_files == 0);
+        if (!is_added && !is_removed) continue;
+
+        if (is_added && !dep->has_readme_desc && repo_root && *repo_root) {
+            char disk_desc[160];
+            read_vendor_readme_sentence(repo_root, dep->dep_root, disk_desc);
+            if (disk_desc[0]) {
+                snprintf(dep->description, sizeof dep->description, "%s", disk_desc);
+            }
+        }
+
+        char stats[48];
+        if (is_added) format_dep_stats(dep->added_lines, dep->added_bytes, stats);
+        else format_dep_stats(dep->removed_lines, dep->removed_bytes, stats);
+
+        char title[96];
+        snprintf(title, sizeof title, "Dependency %s: %s (%s)",
+                 is_added ? "added" : "removed", dep->dep_root, stats);
+        char detail[160];
+        if (dep->description[0]) {
+            snprintf(detail, sizeof detail, "%s", dep->description);
+        } else {
+            snprintf(detail, sizeof detail, "%d %s %s (%s)",
+                     is_added ? dep->added_files : dep->removed_files,
+                     (is_added ? dep->added_files : dep->removed_files) == 1 ? "file" : "files",
+                     is_added ? "added" : "removed", stats);
+        }
+        char key[144];
+        snprintf(key, sizeof key, "vendor_%s_%s", is_added ? "add" : "rem", dep->dep_root);
+        collector_add(collector, PROJECT_DECISION_DEP, PROJECT_DECISION_SEVERITY_HIGH,
+                      dep->first_path[0] ? dep->first_path : dep->dep_root, 1u,
+                      key, title, detail);
+    }
+}
+
+static int decision_scan_diff_at(const char *repo_root,
+                                 const char *diff_text, size_t diff_length,
+                                 const char *commit_messages, size_t commit_messages_length,
+                                 const char *agent_notes, size_t agent_notes_length,
+                                 ProjectDecision *out_decisions, int max_decisions,
+                                 int *out_total_found) {
     if (out_total_found) *out_total_found = 0;
     if (!out_decisions || max_decisions <= 0) return 0;
 
@@ -866,15 +1245,28 @@ int decision_scan_diff(const char *diff_text, size_t diff_length,
     parse_commit_trailers(commit_messages, commit_messages_length, collector);
 
     char current_path[128] = "";
+    char old_path[128] = "";
     int skip_file = 1;
     int file_is_test = 0;
     int file_is_schema = 0;
+    int file_is_manifest = 0;
+    int file_is_new = 0;
+    int file_is_deleted = 0;
+    int file_is_readme = 0;
     unsigned current_line = 0;
+    VendorDepSummary *active_vendor_dep = NULL;
 
     SchemaFileSummary schema_summary;
     memset(&schema_summary, 0, sizeof schema_summary);
     AddedCapSummary cap_summary;
     memset(&cap_summary, 0, sizeof cap_summary);
+
+    VendorDepSummary *vendor_deps = (VendorDepSummary *)calloc(DECISION_VENDOR_DEPS_MAX, sizeof(VendorDepSummary));
+    int vendor_dep_count = 0;
+    ManifestDepToken manifest_added[DECISION_MANIFEST_DEPS_MAX];
+    ManifestDepToken manifest_removed[DECISION_MANIFEST_DEPS_MAX];
+    int manifest_added_count = 0;
+    int manifest_removed_count = 0;
 
     RemovedConstant hunk_removed[DECISION_HUNK_REMOVED_MAX];
     int hunk_removed_count = 0;
@@ -903,16 +1295,44 @@ int decision_scan_diff(const char *diff_text, size_t diff_length,
             }
             flush_schema_summary(collector, &schema_summary);
             flush_added_caps(collector, &cap_summary);
+            if (file_is_manifest && current_path[0]) {
+                flush_manifest_deps(collector, current_path,
+                                    manifest_added, manifest_added_count,
+                                    manifest_removed, manifest_removed_count);
+            }
+            manifest_added_count = 0;
+            manifest_removed_count = 0;
             hunk_removed_count = 0;
             hunk_removed_assertions = 0;
             hunk_added_assertions = 0;
             hunk_removed_assert_line = 0;
             hunk_removed_assert_sample[0] = '\0';
             current_path[0] = '\0';
+            old_path[0] = '\0';
             skip_file = 1;
             file_is_test = 0;
             file_is_schema = 0;
+            file_is_manifest = 0;
+            file_is_new = 0;
+            file_is_deleted = 0;
+            file_is_readme = 0;
+            active_vendor_dep = NULL;
             current_line = 0;
+            continue;
+        }
+
+        if (length >= 6 && memcmp(line, "--- a/", 6) == 0) {
+            size_t path_length = length - 6;
+            if (path_length >= sizeof old_path) path_length = sizeof old_path - 1;
+            memcpy(old_path, line + 6, path_length);
+            old_path[path_length] = '\0';
+            file_is_new = 0;
+            continue;
+        }
+
+        if (length >= 13 && memcmp(line, "--- /dev/null", 13) == 0) {
+            old_path[0] = '\0';
+            file_is_new = 1;
             continue;
         }
 
@@ -921,7 +1341,21 @@ int decision_scan_diff(const char *diff_text, size_t diff_length,
             if (path_length >= sizeof current_path) path_length = sizeof current_path - 1;
             memcpy(current_path, line + 6, path_length);
             current_path[path_length] = '\0';
-            skip_file = is_doc_or_data_file(current_path);
+            file_is_deleted = 0;
+            file_is_readme = is_readme_path(current_path);
+            file_is_manifest = is_dep_manifest_file(current_path);
+
+            char dep_root[128];
+            if (vendor_deps && extract_vendor_dep_root(current_path, dep_root)) {
+                active_vendor_dep = find_or_add_vendor_dep(vendor_deps, &vendor_dep_count,
+                                                           dep_root, current_path);
+                if (active_vendor_dep && file_is_new) active_vendor_dep->added_files++;
+                /* Summarize vendored code as one DEP card rather than scanning internal library lines. */
+                skip_file = 1;
+                continue;
+            }
+
+            skip_file = file_is_manifest ? 0 : is_doc_or_data_file(current_path);
             file_is_test = is_test_file(current_path);
             file_is_schema = is_schema_or_public_file(current_path);
             if (file_is_schema) {
@@ -932,7 +1366,19 @@ int decision_scan_diff(const char *diff_text, size_t diff_length,
         }
 
         if (length >= 4 && memcmp(line, "+++ ", 4) == 0) {
-            current_path[0] = '\0';
+            file_is_deleted = (length >= 13 && memcmp(line, "+++ /dev/null", 13) == 0);
+            if (file_is_deleted && old_path[0]) {
+                snprintf(current_path, sizeof current_path, "%s", old_path);
+                file_is_readme = is_readme_path(current_path);
+                char dep_root[128];
+                if (vendor_deps && extract_vendor_dep_root(current_path, dep_root)) {
+                    active_vendor_dep = find_or_add_vendor_dep(vendor_deps, &vendor_dep_count,
+                                                               dep_root, current_path);
+                    if (active_vendor_dep) active_vendor_dep->removed_files++;
+                }
+            } else {
+                current_path[0] = '\0';
+            }
             skip_file = 1;
             continue;
         }
@@ -955,6 +1401,41 @@ int decision_scan_diff(const char *diff_text, size_t diff_length,
             continue;
         }
 
+        /* Track line count, byte size, and README/header description for vendored dependencies. */
+        if (active_vendor_dep && length > 0) {
+            char vprefix = line[0];
+            const char *vbody = line + 1;
+            size_t vlen = length - 1;
+            if (vprefix == '+' && !(length >= 3 && line[1] == '+' && line[2] == '+')) {
+                active_vendor_dep->added_lines++;
+                active_vendor_dep->added_bytes += (unsigned long long)(vlen + 1);
+                if (!active_vendor_dep->has_readme_desc &&
+                    (file_is_readme || !active_vendor_dep->description[0])) {
+                    char candidate[160];
+                    extract_sentence_from_line(vbody, vlen, candidate);
+                    if (candidate[0]) {
+                        snprintf(active_vendor_dep->description, sizeof active_vendor_dep->description,
+                                 "%s", candidate);
+                        if (file_is_readme) active_vendor_dep->has_readme_desc = 1;
+                    }
+                }
+            } else if (vprefix == '-' && !(length >= 3 && line[1] == '-' && line[2] == '-')) {
+                active_vendor_dep->removed_lines++;
+                active_vendor_dep->removed_bytes += (unsigned long long)(vlen + 1);
+                if (!active_vendor_dep->has_readme_desc &&
+                    (file_is_readme || !active_vendor_dep->description[0])) {
+                    char candidate[160];
+                    extract_sentence_from_line(vbody, vlen, candidate);
+                    if (candidate[0]) {
+                        snprintf(active_vendor_dep->description, sizeof active_vendor_dep->description,
+                                 "%s", candidate);
+                        if (file_is_readme) active_vendor_dep->has_readme_desc = 1;
+                    }
+                }
+            }
+            continue;
+        }
+
         if (skip_file || !current_path[0] || length == 0) continue;
 
         char prefix = line[0];
@@ -968,6 +1449,12 @@ int decision_scan_diff(const char *diff_text, size_t diff_length,
 
         if (prefix == '-') {
             if (length >= 3 && line[1] == '-' && line[2] == '-') continue;
+            if (file_is_manifest) {
+                collect_manifest_tokens(current_path, body, body_length,
+                                        current_line > 0 ? current_line : 1u,
+                                        manifest_removed, &manifest_removed_count);
+                continue;
+            }
             if (file_is_schema && !is_comment_only_line(body, body_length)) {
                 schema_summary.removed_lines++;
                 if (is_structural_schema_line(body, body_length)) {
@@ -999,6 +1486,12 @@ int decision_scan_diff(const char *diff_text, size_t diff_length,
 
         unsigned line_number = current_line > 0 ? current_line : 1u;
         current_line++;
+
+        if (file_is_manifest) {
+            collect_manifest_tokens(current_path, body, body_length, line_number,
+                                    manifest_added, &manifest_added_count);
+            continue;
+        }
 
         char trimmed[160];
         trim_copy(body, body_length, trimmed, sizeof trimmed);
@@ -1111,6 +1604,15 @@ int decision_scan_diff(const char *diff_text, size_t diff_length,
     }
     flush_schema_summary(collector, &schema_summary);
     flush_added_caps(collector, &cap_summary);
+    if (file_is_manifest && current_path[0]) {
+        flush_manifest_deps(collector, current_path,
+                            manifest_added, manifest_added_count,
+                            manifest_removed, manifest_removed_count);
+    }
+    if (vendor_deps) {
+        flush_vendor_deps(collector, repo_root, vendor_deps, vendor_dep_count);
+        free(vendor_deps);
+    }
 
     sort_decisions(collector->items, collector->count);
     int copy_count = collector->count < max_decisions ? collector->count : max_decisions;
@@ -1120,6 +1622,17 @@ int decision_scan_diff(const char *diff_text, size_t diff_length,
     if (out_total_found) *out_total_found = collector->total_found;
     free(collector);
     return copy_count;
+}
+
+int decision_scan_diff(const char *diff_text, size_t diff_length,
+                       const char *commit_messages, size_t commit_messages_length,
+                       const char *agent_notes, size_t agent_notes_length,
+                       ProjectDecision *out_decisions, int max_decisions,
+                       int *out_total_found) {
+    return decision_scan_diff_at(NULL, diff_text, diff_length,
+                                 commit_messages, commit_messages_length,
+                                 agent_notes, agent_notes_length,
+                                 out_decisions, max_decisions, out_total_found);
 }
 
 void decision_apply_triage_store(ProjectDecision *decisions, int count,
@@ -1441,11 +1954,11 @@ static void run_decision_scan(const char *root, int scope, const char *checkpoin
         }
     }
 
-    out_snapshot->count = decision_scan_diff(diff_buffer, diff_length,
-                                             log_buffer, log_length,
-                                             notes_buffer, notes_length,
-                                             out_snapshot->items, PROJECT_DECISIONS_MAX,
-                                             &out_snapshot->total_found);
+    out_snapshot->count = decision_scan_diff_at(root, diff_buffer, diff_length,
+                                                log_buffer, log_length,
+                                                notes_buffer, notes_length,
+                                                out_snapshot->items, PROJECT_DECISIONS_MAX,
+                                                &out_snapshot->total_found);
     free(diff_buffer);
     free(log_buffer);
     free(notes_buffer);

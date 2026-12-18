@@ -494,7 +494,7 @@ int cmd_execute_line(char *cmd_line, FILE *reply, FrameInput *in_template, Input
         }
         else if (!strcmp(op,"decisions")) {
             static const char *const cat_names[PROJECT_DECISION_CATEGORY_COUNT] = {
-                "cap","fallback","footprint","schema","test","note"
+                "cap","fallback","footprint","schema","test","note","dep"
             };
             static const char *const status_names[5] = {
                 "pending","accepted","locked","rejected","explain"
@@ -518,7 +518,7 @@ int cmd_execute_line(char *cmd_line, FILE *reply, FrameInput *in_template, Input
         }
         else if (!strcmp(op,"redirects")) {
             static const char *const cat_names[PROJECT_DECISION_CATEGORY_COUNT] = {
-                "cap","fallback","footprint","schema","test","note"
+                "cap","fallback","footprint","schema","test","note","dep"
             };
             fprintf(reply,"OK redirects=%d explain=%d locked=%d root=%s\n",
                     v->decision_rejected_count,v->decision_explain_count,

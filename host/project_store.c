@@ -692,7 +692,7 @@ int project_store_load_decisions(const char *root, ProjectDecisionStore *store) 
 
 static const char *decision_category_token(unsigned char category) {
     static const char *const names[PROJECT_DECISION_CATEGORY_COUNT] = {
-        "cap", "fallback", "footprint", "schema", "test", "note"
+        "cap", "fallback", "footprint", "schema", "test", "note", "dep"
     };
     return category < PROJECT_DECISION_CATEGORY_COUNT ? names[category] : "other";
 }

@@ -40,6 +40,35 @@ static void test_synthetic_diff(void) {
         "-        self.assertIn(\"host/\", labels)\n"
         "-        self.assertEqual(count, 42)\n"
         "+        # relaxed assertion\n"
+        "diff --git a/third_party/spall/README.md b/third_party/spall/README.md\n"
+        "new file mode 100644\n"
+        "--- /dev/null\n"
+        "+++ b/third_party/spall/README.md\n"
+        "@@ -0,0 +1,3 @@\n"
+        "+# Spall\n"
+        "+Single-header binary tracing profiler for C and C++ applications. Fast and lock-free.\n"
+        "+See docs.\n"
+        "diff --git a/third_party/spall/spall.h b/third_party/spall/spall.h\n"
+        "new file mode 100644\n"
+        "--- /dev/null\n"
+        "+++ b/third_party/spall/spall.h\n"
+        "@@ -0,0 +1,2 @@\n"
+        "+#define SPALL_BUFFER_MAX 65536\n"
+        "+int spall_init(void);\n"
+        "diff --git a/third_party/microui/microui.c b/third_party/microui/microui.c\n"
+        "deleted file mode 100644\n"
+        "--- a/third_party/microui/microui.c\n"
+        "+++ /dev/null\n"
+        "@@ -1,3 +0,0 @@\n"
+        "-/* Tiny portable immediate-mode UI library written in ANSI C. */\n"
+        "-void mu_init(void) {}\n"
+        "-void mu_end(void) {}\n"
+        "diff --git a/Makefile b/Makefile\n"
+        "--- a/Makefile\n"
+        "+++ b/Makefile\n"
+        "@@ -6,1 +6,1 @@\n"
+        "-LIBS := -lX11 -lGL -loldlib\n"
+        "+LIBS := -lX11 -lGL -lfreetype\n"
         "diff --git a/docs/NOTES.md b/docs/NOTES.md\n"
         "--- a/docs/NOTES.md\n"
         "+++ b/docs/NOTES.md\n"
@@ -105,6 +134,21 @@ static void test_synthetic_diff(void) {
 
     int note_item = find_category(items, count, PROJECT_DECISION_NOTE, "Tradeoff:");
     assert(note_item >= 0);
+
+    int dep_vendor_add = find_category(items, count, PROJECT_DECISION_DEP, "Dependency added: third_party/spall (5 ln,");
+    assert(dep_vendor_add >= 0);
+    assert(strstr(items[dep_vendor_add].detail, "Single-header binary tracing profiler for C and C++ applications.") != NULL);
+    /* Internal vendored macro SPALL_BUFFER_MAX must not spam a separate Cap card. */
+    assert(find_category(items, count, PROJECT_DECISION_CAP, "SPALL_BUFFER_MAX") < 0);
+
+    int dep_vendor_rem = find_category(items, count, PROJECT_DECISION_DEP, "Dependency removed: third_party/microui (3 ln,");
+    assert(dep_vendor_rem >= 0);
+    assert(strstr(items[dep_vendor_rem].detail, "Tiny portable immediate-mode UI library written in ANSI C.") != NULL);
+
+    int dep_lib_add = find_category(items, count, PROJECT_DECISION_DEP, "Dependency added: -lfreetype");
+    assert(dep_lib_add >= 0);
+    int dep_lib_rem = find_category(items, count, PROJECT_DECISION_DEP, "Dependency removed: -loldlib");
+    assert(dep_lib_rem >= 0);
 
     int custom_cap = find_category(items, count, PROJECT_DECISION_CAP, "Cache capped at 32768");
     assert(custom_cap >= 0);
