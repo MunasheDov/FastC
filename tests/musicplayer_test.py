@@ -1,0 +1,418 @@
+#!/usr/bin/env python3
+"""End-to-end headless tests for FastC's Zero-Latency Music Player (apps/musicplayer)."""
+import math
+import os
+import re
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+FASTC_BIN = ROOT / "bin" / "fastc"
+
+
+def write_wav(path: Path, dur_sec: float, freq: float, rate: int = 48000):
+    n = int(dur_sec * rate)
+    samples = bytearray()
+    for i in range(n):
+        v = int(9000 * math.sin(2.0 * math.pi * freq * i / rate))
+        samples += struct.pack("<hh", v, v)
+    data_sz = len(samples)
+    hdr = struct.pack(
+        "<4sI4s4sIHHIIHH4sI",
+        b"RIFF", 36 + data_sz, b"WAVE",
+        b"fmt ", 16, 1, 2, rate, rate * 4, 4, 16,
+        b"data", data_sz,
+    )
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "wb") as f:
+        f.write(hdr)
+        f.write(samples)
+
+
+def write_pcm(path: Path, dur_sec: float, freq: float, rate: int = 48000):
+    n = int(dur_sec * rate)
+    samples = bytearray()
+    for i in range(n):
+        v = int(9000 * math.sin(2.0 * math.pi * freq * i / rate))
+        samples += struct.pack("<hh", v, v)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "wb") as f:
+        f.write(samples)
+
+
+class FastCSession:
+    def __init__(self, env):
+        self.proc = subprocess.Popen(
+            [str(FASTC_BIN), "--app", "apps/musicplayer", "--headless", "--no-watch", "--stdio"],
+            cwd=ROOT,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            env=env,
+        )
+
+    def cmd(self, line: str) -> str:
+        assert self.proc.stdin and self.proc.stdout
+        self.proc.stdin.write(line + "\n")
+        self.proc.stdin.flush()
+        out = []
+        while True:
+            ln = self.proc.stdout.readline()
+            if not ln:
+                raise RuntimeError(f"fastc exited early during '{line}'")
+            ln = ln.rstrip("\r\n")
+            if ln == "END":
+                break
+            out.append(ln)
+        return "\n".join(out)
+
+    def step(self, n: int = 1, dt_ms: float = 16.67) -> str:
+        rep = self.cmd(f"step {n} {dt_ms}")
+        assert rep.startswith("OK "), f"step failed: {rep}"
+        return rep
+
+    def widgets(self) -> dict:
+        rep = self.cmd("dump layout widgets")
+        res = {}
+        pat = re.compile(
+            r'^WIDGET "([^"]*)" x=(-?\d+) y=(-?\d+) w=(\d+) h=(\d+) cx=(-?\d+) cy=(-?\d+) label="([^"]*)"(.*)$'
+        )
+        for ln in rep.splitlines():
+            m = pat.match(ln)
+            if m:
+                res[m.group(1)] = {
+                    "x": int(m.group(2)),
+                    "y": int(m.group(3)),
+                    "w": int(m.group(4)),
+                    "h": int(m.group(5)),
+                    "cx": int(m.group(6)),
+                    "cy": int(m.group(7)),
+                    "label": m.group(8),
+                    "disabled": "disabled=1" in m.group(9),
+                }
+        return res
+
+    def texts(self) -> list:
+        rep = self.cmd("dump layout text")
+        out = []
+        pat = re.compile(r'^TEXT (-?\d+) (-?\d+) font=\d+ "(.*)"$')
+        for ln in rep.splitlines():
+            m = pat.match(ln)
+            if m:
+                out.append(m.group(3))
+        return out
+
+    def state(self) -> dict:
+        rep = self.cmd("dump state")
+        res = {}
+        for ln in rep.splitlines():
+            if "=" in ln and not ln.startswith("OK "):
+                k, v = ln.split("=", 1)
+                res[k.strip()] = v.strip()
+        return res
+
+    def wait_scan(self, expected_count: int):
+        for _ in range(40):
+            self.step(2)
+            txts = self.texts()
+            if any(f"Music ({expected_count} " in t for t in txts):
+                return
+            time.sleep(0.03)
+        raise AssertionError(f"scan did not find {expected_count} tracks; texts={self.texts()[:12]}")
+
+    def ctrl_key(self, key: str):
+        self.cmd("input keydown ctrl")
+        self.cmd(f"input key {key}")
+        self.step(1)
+        self.cmd("input keyup ctrl")
+        self.step(2)
+
+    def close(self):
+        try:
+            self.cmd("host_stop")
+            self.proc.wait(timeout=5)
+        except Exception:
+            self.proc.kill()
+
+
+def run_tests():
+    with tempfile.TemporaryDirectory(prefix="fastc_mp_test_") as td:
+        root_tmp = Path(td)
+        mdir = root_tmp / "music"
+        sdir = root_tmp / "state"
+        mdir.mkdir()
+        sdir.mkdir()
+
+        # Create 4 distinct audio files (WAV + PCM, CJK + Cyrillic + nested subdir)
+        f_cjk = mdir / "日本語曲.wav"
+        f_cyr = mdir / "Кириллица_трек.wav"
+        f_eng = mdir / "alpha_track.wav"
+        f_pcm = mdir / "sub" / "raw_clip.pcm"
+
+        write_wav(f_eng, 3.0, 261.6)
+        write_wav(f_cyr, 5.0, 329.6)
+        write_wav(f_cjk, 4.0, 440.0)
+        write_pcm(f_pcm, 2.0, 523.2)
+
+        # Distinct mtimes so Modified/Added sort order is deterministic
+        base_t = 1700000000
+        os.utime(f_eng, (base_t + 100, base_t + 100))
+        os.utime(f_pcm, (base_t + 200, base_t + 200))
+        os.utime(f_cyr, (base_t + 300, base_t + 300))
+        os.utime(f_cjk, (base_t + 400, base_t + 400))
+
+        env = os.environ.copy()
+        env["MUSICPLAYER_DIR"] = str(mdir)
+        env["XDG_STATE_HOME"] = str(sdir)
+        env["FASTC_NO_CLANG"] = "1"
+
+        s = FastCSession(env)
+        try:
+            # 1. Initial scan, CJK + Cyrillic + PCM support, zero layout audit issues
+            s.wait_scan(4)
+            audit = s.cmd("audit layout")
+            assert "issues=0" in audit, f"layout audit failed: {audit}"
+            w = s.widgets()
+            labels = [w[f"ln_{i}"]["label"] for i in range(4)]
+            assert "日本語曲.wav" in labels, f"CJK filename missing: {labels}"
+            assert "Кириллица_трек.wav" in labels, f"Cyrillic filename missing: {labels}"
+            assert "raw_clip.pcm" in labels, f"PCM file missing: {labels}"
+            assert "alpha_track.wav" in labels, f"English WAV missing: {labels}"
+            print("[1/11] CJK/Cyrillic/WAV/PCM scan & layout audit=0: PASS")
+
+            # 2. Column sorting (Name, Length, Right-click Date toggle) + column resize + undo
+            s.cmd("input click-widget mp_sort_name")
+            s.step(2)
+            w = s.widgets()
+            assert w["ln_0"]["label"] == "alpha_track.wav", f"expected alpha_track.wav first by name asc, got {w['ln_0']}"
+
+            s.cmd("input click-widget mp_sort_len")
+            s.step(2)
+            w = s.widgets()
+            assert w["ln_0"]["label"] == "Кириллица_трек.wav", f"expected 5s track first by length desc, got {w['ln_0']}"
+
+            # Right-click Date header to switch Added -> Modified (newest first: 日本語曲.wav)
+            dt_w = w["mp_sort_date"]
+            s.cmd(f"input rclick {dt_w['cx']} {dt_w['cy']}")
+            s.step(2)
+            w = s.widgets()
+            assert "Modified" in w["mp_sort_date"]["label"], f"right-click did not switch to Modified: {w['mp_sort_date']}"
+            assert w["ln_0"]["label"] == "日本語曲.wav", f"expected newest modified first, got {w['ln_0']}"
+
+            # Drag column divider between Name and Length + Ctrl+Z undo
+            col_before = float(s.state()["col_len_w"])
+            div_x = w["mp_sort_len"]["x"]
+            div_y = w["mp_sort_len"]["cy"]
+            s.cmd(f"input mousedown {div_x} {div_y}")
+            s.step(1)
+            s.cmd(f"input move {div_x - 30} {div_y}")
+            s.step(1)
+            s.cmd(f"input mouseup {div_x - 30} {div_y}")
+            s.step(2)
+            col_after = float(s.state()["col_len_w"])
+            assert col_after > col_before + 20.0, f"column drag failed: {col_before} -> {col_after}"
+            s.ctrl_key("z")
+            col_undone = float(s.state()["col_len_w"])
+            assert abs(col_undone - col_before) < 1.0, f"column resize undo failed: {col_undone} vs {col_before}"
+            print("[2/11] Column sorting, Modified toggle, column resize & undo: PASS")
+
+            # 3. Double-click to play single song from library -> title updates & PLAYING SINGLE badge
+            w = s.widgets()
+            r0 = w["ln_0"]  # 日本語曲.wav (4.0s)
+            s.cmd(f"input click {r0['cx']} {r0['cy']}")
+            s.step(1)
+            s.cmd(f"input click {r0['cx']} {r0['cy']}")
+            s.step(3)
+            txts = s.texts()
+            assert any("PLAYING SINGLE" in t for t in txts), f"missing PLAYING SINGLE badge: {txts}"
+            st = s.state()
+            assert "Music Player" in st["title_buf"] and "日本語曲.wav" in st["title_buf"], f"bad title: {st['title_buf']}"
+            print("[3/11] Double-click library play, source badge & dynamic window title: PASS")
+
+            # 4. Painting semantics via '+' gutter drag across rows 0..2 + atomic Ctrl+Z / Ctrl+Y
+            w = s.widgets()
+            g0, g1, g2 = w["lg_0"], w["lg_1"], w["lg_2"]
+            s.cmd(f"input mousedown {g0['cx']} {g0['cy']}")
+            s.step(1)
+            s.cmd(f"input move {g1['cx']} {g1['cy']}")
+            s.step(1)
+            s.cmd(f"input move {g2['cx']} {g2['cy']}")
+            s.step(1)
+            s.cmd(f"input mouseup {g2['cx']} {g2['cy']}")
+            s.step(2)
+            txts = s.texts()
+            # 4s (cjk) + 5s (cyr) + 2s (pcm) = 11s -> "Playlist (3 · 00:11)"
+            assert any("Playlist (3 " in t and "00:11" in t for t in txts), f"paint playlist runtime wrong: {txts}"
+
+            # Undo entire paint stroke in ONE Ctrl+Z, then Redo in ONE Ctrl+Y
+            s.ctrl_key("z")
+            txts = s.texts()
+            assert any("Playlist (0 " in t for t in txts), f"Ctrl+Z did not undo paint stroke atomically: {txts}"
+            s.ctrl_key("y")
+            txts = s.texts()
+            assert any("Playlist (3 " in t and "00:11" in t for t in txts), f"Ctrl+Y did not redo paint stroke: {txts}"
+
+            # Test Clear + Ctrl+Z restore
+            s.cmd("input click-widget mp_pl_clr")
+            s.step(2)
+            assert any("Playlist (0 " in t for t in s.texts()), "Clear did not empty playlist"
+            s.ctrl_key("z")
+            assert any("Playlist (3 " in t for t in s.texts()), "Ctrl+Z did not restore cleared playlist"
+            print("[4/11] Painting drag into playlist, total runtime, Clear & unified Ctrl+Z/Y: PASS")
+
+            # 5. Double-click playlist item -> switches to PLAYING FROM PLAYLIST & shifts split ratio
+            w = s.widgets()
+            p0 = w["pn_0"]
+            s.cmd(f"input click {p0['cx']} {p0['cy']}")
+            s.step(1)
+            s.cmd(f"input click {p0['cx']} {p0['cy']}")
+            s.step(3)
+            txts = s.texts()
+            assert any("PLAYING FROM PLAYLIST" in t for t in txts), f"missing PLAYING FROM PLAYLIST indicator: {txts}"
+            split_pl = float(s.state()["split_ratio"])
+            assert split_pl < 0.50, f"expected split_ratio to shift toward playlist (<0.50), got {split_pl}"
+            print("[5/11] Playlist double-click playback indicator & split shift: PASS")
+
+            # 6. Non-destructive Crop (scrubber seek + Set In + Set Out) + Clear Crop + Undo/Redo
+            # Pause playback so position stays deterministic at seek target
+            s.cmd("input click-widget mp_play")
+            s.step(2)
+            # Scrubber bar is at view_x+6+10 .. view_x+win_w-6-10 (x=26..1254), y ~ scrub_y+28+11
+            # Seek to ~25% of 4.0s (= 1.0s) and press Set In
+            scrub_y = 800 - 10 - 40 - 15
+            s.cmd(f"input click {int(26 + (1254 - 26) * 0.25)} {scrub_y}")
+            s.step(2)
+            s.cmd("input click-widget mp_crop_in")
+            s.step(2)
+            # Seek to ~75% of 4.0s (= 3.0s) and press Set Out -> active length ~2.0s (saves ~2.0s)
+            s.cmd(f"input click {int(26 + (1254 - 26) * 0.75)} {scrub_y}")
+            s.step(2)
+            s.cmd("input click-widget mp_crop_out")
+            s.step(2)
+            w = s.widgets()
+            assert not w["mp_crop_clr"]["disabled"], "Clear Crop button should be enabled when cropped"
+            assert "[trim]" in w["pn_0"]["label"], f"expected [trim] badge on cropped track, got {w['pn_0']}"
+            # Playlist total should drop from 11s to ~9s!
+            txts = s.texts()
+            assert any("Playlist (3 " in t and "00:09" in t for t in txts), f"playlist total should reflect crop (00:09): {txts}"
+
+            # Clear Crop + Ctrl+Z restores crop (keeping crop persisted for restart/rename test!)
+            s.cmd("input click-widget mp_crop_clr")
+            s.step(2)
+            w = s.widgets()
+            assert w["mp_crop_clr"]["disabled"], "Clear Crop should disable after clearing"
+            assert "[trim]" not in w["pn_0"]["label"], "trim badge should clear"
+            s.ctrl_key("z")
+            w = s.widgets()
+            assert "[trim]" in w["pn_0"]["label"], "Ctrl+Z should restore cleared crop"
+            print("[6/11] Non-destructive song crop, playlist runtime update, Clear Crop & Undo: PASS")
+
+            # 7. Loop & No-Repeat Shuffle (without reordering visible playlist)
+            w_before = [s.widgets()[f"pn_{i}"]["label"] for i in range(3)]
+            s.cmd("input click-widget mp_loop")      # Loop: All
+            s.cmd("input click-widget mp_shuffle")   # Shuffle ON
+            s.step(2)
+            seen_titles = set()
+            for _ in range(3):
+                seen_titles.add(s.state()["title_buf"])
+                s.cmd("input click-widget mp_to_end")
+                s.step(2)
+            assert len(seen_titles) == 3, f"no-repeat shuffle repeated a track within 1 cycle: {seen_titles}"
+            w_after = [s.widgets()[f"pn_{i}"]["label"] for i in range(3)]
+            assert w_after == w_before, f"shuffle must NOT reorder visible playlist: {w_before} vs {w_after}"
+            print("[7/11] Loop & no-repeat Shuffle without reordering visible playlist: PASS")
+
+            # 8. Textbox focus blocks bare-key hotkeys (typing 's'/'m'/'l' into Filter)
+            shuf_before = s.state()["shuffle"]
+            mute_before = s.state()["muted"]
+            s.cmd("input click-widget mp_filter")
+            s.step(1)
+            s.cmd("input key s")
+            s.cmd("input text alpha")
+            s.step(2)
+            assert s.state()["shuffle"] == shuf_before, "typing in filter textbox must not toggle shuffle!"
+            assert s.state()["muted"] == mute_before, "typing in filter textbox must not toggle mute!"
+            assert any("Music (1 / 4" in t for t in s.texts()), f"filter 'alpha' did not filter to 1/4: {s.texts()[:10]}"
+            s.cmd("input click-widget mp_flt_clr")
+            s.step(2)
+            print("[8/11] Filter textbox focus hotkey safety & live UTF-8 filtering: PASS")
+        finally:
+            s.close()
+
+        # Verify app-scoped persistence file location (NO fastc/ coupling!)
+        state_file = sdir / "musicplayer" / "state.ini"
+        assert state_file.exists(), f"expected app-named state file at {state_file}"
+        assert not (sdir / "fastc" / "musicplayer.ini").exists(), "state must not live under fastc/"
+
+        # 9. Restart persistence + Rename resilience (content-hash fallback + auto-heal!)
+        renamed_cjk = mdir / "リネーム後_renamed.wav"
+        shutil.move(str(f_cjk), str(renamed_cjk))
+
+        s2 = FastCSession(env)
+        try:
+            s2.wait_scan(4)
+            w2 = s2.widgets()
+            # Playlist should still have all 3 tracks, AND the renamed CJK track should keep BOTH
+            # its playlist slot and its [trim] crop!
+            pl_labels = [w2[f"pn_{i}"]["label"] for i in range(3)]
+            assert any("リネーム後_renamed.wav" in lbl and "[trim]" in lbl for lbl in pl_labels), (
+                f"rename resilience failed to preserve playlist+crop: {pl_labels}"
+            )
+            # And state.ini should have auto-healed the renamed filename on disk
+            saved_txt = state_file.read_text(encoding="utf-8")
+            assert "リネーム後_renamed.wav" in saved_txt, f"state.ini did not auto-heal renamed track:\n{saved_txt}"
+            print("[9/11] Persistence across restarts & content-hash rename auto-healing: PASS")
+        finally:
+            s2.close()
+
+        # 10. Arbitrary-size library (> MEDIA_WINDOW_ROWS = 128) with virtualized O(visible) scroll
+        big_dir = root_tmp / "big_music"
+        big_state = root_tmp / "big_state"
+        big_dir.mkdir()
+        big_state.mkdir()
+        tiny_pcm = struct.pack("<hh", 1000, -1000) * 4800  # 0.1s valid raw PCM
+        for idx in range(260):
+            (big_dir / f"track_{idx:04d}.pcm").write_bytes(tiny_pcm)
+        env_big = os.environ.copy()
+        env_big["MUSICPLAYER_DIR"] = str(big_dir)
+        env_big["XDG_STATE_HOME"] = str(big_state)
+        env_big["FASTC_NO_CLANG"] = "1"
+        s3 = FastCSession(env_big)
+        try:
+            s3.wait_scan(260)
+            # Scroll past row 128 using mouse wheel over library list
+            s3.cmd("input move 200 300")
+            for _ in range(55):
+                s3.cmd("input scroll 0 -1")
+                s3.step(1)
+            s3.step(2)
+            assert int(s3.state()["lib_scroll"]) >= 130, f"failed to scroll past window 128: {s3.state()['lib_scroll']}"
+            audit_big = s3.cmd("audit layout")
+            assert "issues=0" in audit_big, f"big library layout audit failed: {audit_big}"
+            print("[10/11] Arbitrary-size library (260 tracks > 128 window) scroll & audit=0: PASS")
+        finally:
+            s3.close()
+
+        # 11. Standalone export binary smoke test (if built, or build via make export)
+        standalone_bin = ROOT / "bin" / "musicplayer-standalone"
+        if standalone_bin.exists():
+            res = subprocess.run(
+                [str(standalone_bin), "--headless", "--dir", str(mdir), "--frames", "8"],
+                cwd=ROOT, env=env, capture_output=True, text=True, timeout=15,
+            )
+            assert res.returncode == 0, f"standalone export failed: rc={res.returncode} stderr={res.stderr}"
+            print("[11/11] Standalone export binary (--headless --dir --frames 8): PASS")
+        else:
+            print("[11/11] Standalone export binary not built yet (skipped in fast test): SKIP")
+
+    print("MusicPlayer tests: ALL PASS")
+
+
+if __name__ == "__main__":
+    run_tests()
