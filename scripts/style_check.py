@@ -23,7 +23,7 @@ import sys
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 BASELINE_PATH = ROOT / "scripts/style_baseline.json"
 
-SCAN_DIRS = ("include", "host", "apps", "export", "tools", "tests")
+SCAN_DIRS = ("include", "host", "apps", "plugins", "export", "tools", "tests")
 SKIP_PREFIXES = ("export/wasm-shim/",)
 
 LEGACY_TYPE_RE = re.compile(

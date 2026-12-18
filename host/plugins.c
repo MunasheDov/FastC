@@ -134,6 +134,12 @@ int plugins_parse_manifest(const char *app_dir, PluginManifestEntry *out_entries
                         cstr_fmt(out_entries[entry_count].name, sizeof out_entries[entry_count].name, "%s", name);
                         cstr_fmt(out_entries[entry_count].dir, sizeof out_entries[entry_count].dir, "%s", rel_dir);
                         entry_count++;
+                    } else if (cstr_fmt(joined, sizeof joined, "%s/../../%s", app_dir, rel_dir) < sizeof joined &&
+                               cstr_fmt(probe, sizeof probe, "%s/app.c", joined) < sizeof probe &&
+                               os_file_readable(probe)) {
+                        cstr_fmt(out_entries[entry_count].name, sizeof out_entries[entry_count].name, "%s", name);
+                        cstr_fmt(out_entries[entry_count].dir, sizeof out_entries[entry_count].dir, "%s", joined);
+                        entry_count++;
                     }
                 }
             }
