@@ -73,23 +73,14 @@ static int g_scanned_count = 0;
 static int g_scanned_total = 0;
 static u64 g_cached_revision = 0;
 
-/* --- Pure C string/char helpers (no libc headers required) --- */
+/* --- Thin adapters over include/base.h s8 primitives --- */
 
 static u64 sc_strlen(const char *s) {
-    if (!s) return 0;
-    u64 n = 0;
-    while (s[n]) n++;
-    return n;
+    return cstring8_length(s);
 }
 
 static int sc_strcmp(const char *a, const char *b) {
-    if (!a) a = "";
-    if (!b) b = "";
-    while (*a && *a == *b) {
-        a++;
-        b++;
-    }
-    return (int)(u8)*a - (int)(u8)*b;
+    return (int)s8_cmp(s8_from_cstr(a), s8_from_cstr(b));
 }
 
 static int sc_strncmp(const char *a, const char *b, u64 n) {
@@ -100,7 +91,7 @@ static int sc_strncmp(const char *a, const char *b, u64 n) {
 }
 
 static char sc_lower(char c) {
-    return (c >= 'A' && c <= 'Z') ? (char)(c + 32) : c;
+    return (char)ascii_lower((u8)c);
 }
 
 static int sc_is_space(char c) {
@@ -124,35 +115,13 @@ static int sc_is_id_char(char c) {
 }
 
 static const char *sc_strstr_n(const char *hay, u64 hay_len, const char *needle) {
-    char first = needle[0];
-    if (!first) return hay;
-    u64 nlen = 1;
-    while (needle[nlen]) nlen++;
-    if (nlen > hay_len) return 0;
-    u64 limit = hay_len - nlen;
-    for (u64 i = 0; i <= limit; ++i) {
-        if (hay[i] != first) continue;
-        u64 j = 1;
-        while (j < nlen && hay[i + j] == needle[j]) j++;
-        if (j == nlen) return hay + i;
-    }
-    return 0;
+    isize idx = s8_find(s8_from_parts((const u8 *)hay, (isize)hay_len), s8_from_cstr(needle));
+    return idx >= 0 ? (hay + idx) : 0;
 }
 
 static const char *sc_strcasestr_n(const char *hay, u64 hay_len, const char *needle) {
-    char first = sc_lower(needle[0]);
-    if (!first) return hay;
-    u64 nlen = 1;
-    while (needle[nlen]) nlen++;
-    if (nlen > hay_len) return 0;
-    u64 limit = hay_len - nlen;
-    for (u64 i = 0; i <= limit; ++i) {
-        if (sc_lower(hay[i]) != first) continue;
-        u64 j = 1;
-        while (j < nlen && sc_lower(hay[i + j]) == sc_lower(needle[j])) j++;
-        if (j == nlen) return hay + i;
-    }
-    return 0;
+    isize idx = s8_find_nocase(s8_from_parts((const u8 *)hay, (isize)hay_len), s8_from_cstr(needle));
+    return idx >= 0 ? (hay + idx) : 0;
 }
 
 static int sc_contains_word(const char *hay, u64 hay_len, const char *word) {

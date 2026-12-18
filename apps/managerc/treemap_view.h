@@ -1986,64 +1986,14 @@ static int tm_hit_test(const TreemapCache *tm, f32 mx, f32 my, int *out_header_h
 
 static void tm_fit_ellipsis_fast(App *app, const char *src, u32 flags, f32 known_full_w,
                                  f32 ew, f32 max_w, char *out, int cap) {
-    if (!out || cap <= 0) return;
-    out[0] = '\0';
-    if (!src || !*src) return;
-    int len = (int)cstring8_length(src);
-    if (len >= cap) len = cap - 1;
     i32 ftag = (flags & UI_MONO) ? (i32)(usize)FONT_MONO_TAG
              : (flags & UI_BOLD) ? (i32)(usize)FONT_BOLD_TAG
              : (i32)(usize)FONT_REGULAR_TAG;
-    f32 full_w = known_full_w;
-    if (full_w < 0.0f) {
-        full_w = (app->host && app->host->measure_text)
-                 ? app->host->measure_text(ftag, app->text.size, src, len)
-                 : (f32)len * app->text.size * 0.55f;
-    }
-    if (max_w <= 12.0f) return;
-    if (full_w <= max_w + 0.5f) {
-        MemoryMove(out, src, (u64)len);
-        out[len] = '\0';
+    if (max_w <= 12.0f) {
+        if (out && cap > 0) out[0] = '\0';
         return;
     }
-    f32 avail = max_w - ew;
-    if (avail <= 0.0f) return;
-    /* Interpolated initial guess hits within 1-2 chars on the first probe. */
-    int est = (int)((f32)len * (avail / full_w));
-    est = Clamp(0, est, len);
-    int lo = 0, hi = len;
-    if (app->host && app->host->measure_text) {
-        f32 w0 = app->host->measure_text(ftag, app->text.size, src, est);
-        if (w0 <= avail) {
-            lo = est;
-            while (lo < len) {
-                int nxt = lo + 1;
-                if (app->host->measure_text(ftag, app->text.size, src, nxt) > avail) break;
-                lo = nxt;
-            }
-        } else {
-            hi = est;
-            while (hi > 0) {
-                --hi;
-                if (app->host->measure_text(ftag, app->text.size, src, hi) <= avail) break;
-            }
-            lo = hi;
-        }
-    } else {
-        lo = est;
-    }
-    while (lo > 0 && ((u8)src[lo] & 0xc0) == 0x80) --lo;
-    if (lo > cap - 4) lo = cap - 4;
-    int kept_chars = 0;
-    for (int idx = 0; idx < lo; ++idx) {
-        if (((u8)src[idx] & 0xc0) != 0x80) kept_chars++;
-    }
-    if (kept_chars < 4) return;
-    MemoryMove(out, src, (u64)lo);
-    out[lo + 0] = '\xe2';
-    out[lo + 1] = '\x80';
-    out[lo + 2] = '\xa6';
-    out[lo + 3] = '\0';
+    ui_fit_ellipsis(app, ftag, src, max_w, known_full_w, ew, 4, out, cap);
 }
 
 /* Two-pass renderer: Pass 1 submits ALL solid rectangles in one unbroken GL batch;

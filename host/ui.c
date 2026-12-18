@@ -3,7 +3,6 @@
 #include <stdlib.h>
 #include <stdio.h>
 #include <stdarg.h>
-#include <string.h>
 #define DRAW_STREAM_OPS
 #include "fastc.h"
 
@@ -256,14 +255,7 @@ static UITree *cur_tree(UIStorage *u) { return &u->trees[u->cur]; }
 static UITree *prev_tree(UIStorage *u) { return &u->trees[u->cur ^ 1]; }
 
 static void copy_short(char *dst, usize cap, const char *src) {
-    if (!cap) return;
-    if (!src) {
-        dst[0] = '\0';
-        return;
-    }
-    usize n = strnlen(src, cap - 1);
-    memcpy(dst, src, n);
-    dst[n] = '\0';
+    s8_copy_z(s8_from_cstr(src), dst, cap);
 }
 
 /* Simultaneous walk: match against unclaimed prior siblings of the same kind
@@ -279,7 +271,7 @@ static UINode *build(App *app, UIKind kind, const char *key, int row, int intera
     UIScope *sc = &u->scopes[u->depth];
     int index = cur->count++;
     UINode *n = &cur->nodes[index];
-    memset(n, 0, sizeof(*n));
+    MemoryZero(n, sizeof(*n));
     n->kind = (u8)kind;
     n->parent = sc->cur_node;
     n->row = row;
@@ -291,7 +283,7 @@ static UINode *build(App *app, UIKind kind, const char *key, int row, int intera
     UINode *parent = &cur->nodes[sc->cur_node];
     if (n->name[0]) {
         for (int s = parent->first_child; s; s = cur->nodes[s].next_sibling) {
-            if (cur->nodes[s].kind == n->kind && strcmp(cur->nodes[s].name, n->name) == 0) {
+            if (cur->nodes[s].kind == n->kind && s8_eq(s8_from_cstr(cur->nodes[s].name), s8_from_cstr(n->name))) {
                 cur->duplicate_count++;
                 break;
             }
@@ -307,7 +299,7 @@ static UINode *build(App *app, UIKind kind, const char *key, int row, int intera
         int p = start;
         while (p > 0) {
             UINode *cand = &prev->nodes[p];
-            if (!cand->claimed && cand->kind == n->kind && strcmp(cand->name, n->name) == 0) {
+            if (!cand->claimed && cand->kind == n->kind && s8_eq(s8_from_cstr(cand->name), s8_from_cstr(n->name))) {
                 cand->claimed = 1;
                 cand->next_match = index;
                 n->prev_match = p;
@@ -549,7 +541,7 @@ UIWidget *ui_textbox(App *a, const char *key, char *buf, i32 cap) {
             }
             if (size > (u32)(cap - 1 - len)) break;
             if (!n->signal.changed) undo_track(a, n->lifetime, 0, buf, cap);
-            memcpy(buf + len, a->input.text + i, size);
+            MemoryCopy(buf + len, a->input.text + i, size);
             len += (int)size;
             i += size;
             n->signal.changed = 1;
@@ -568,7 +560,7 @@ static void dropdown_sep_draw(App *a, mu_Rect b, void *data) {
     const char *title = (const char *)data;
     mu_Color line_col = mu_color(58, 67, 82, 255);
     if (title && title[0]) {
-        int len = (int)strlen(title);
+        int len = (int)cstring8_length(title);
         f32 fpx = a->text.size > 0.0f ? a->text.size : 14.0f;
         f32 tw = (a->host && a->host->measure_text)
                  ? a->host->measure_text((i32)(usize)FONT_REGULAR_TAG, fpx, title, len)
@@ -651,7 +643,7 @@ UIWidget *ui_dropdown(App *a, const char *key, i32 *value, i32 *preview,
         f32 max_tw = 0;
         for (i32 i = 0; i < count; i++) {
             const char *opt = options[i] ? options[i] : "";
-            int len = (int)strlen(opt);
+            int len = (int)cstring8_length(opt);
             f32 tw = (a->host && a->host->measure_text)
                          ? a->host->measure_text((i32)(usize)FONT_BOLD_TAG, a->text.size, opt, len)
                          : (f32)len * a->text.size * 0.60f;
@@ -688,7 +680,9 @@ UIWidget *ui_dropdown(App *a, const char *key, i32 *value, i32 *preview,
         u->dropdown_scroll = Clamp(0, u->dropdown_scroll, max_scroll);
 
         char pop_key[64];
-        snprintf(pop_key, sizeof(pop_key), "%s__menu", key ? key : "dd");
+        StrBuf pkb = sb_from_buf(pop_key, sizeof(pop_key));
+        sb_cstr(&pkb, key ? key : "dd");
+        sb_cstr(&pkb, "__menu");
         UIWidget *popup = ui_column(a, pop_key);
         popup->flags |= UI_FLOATING | UI_DRAW_BACKGROUND | UI_SHADOW;
         popup->x = pop_x;
@@ -711,7 +705,9 @@ UIWidget *ui_dropdown(App *a, const char *key, i32 *value, i32 *preview,
         for (i32 i = 0; i < count; i++) {
             if (has_sep && i == sep_before) {
                 char sep_key[64];
-                snprintf(sep_key, sizeof(sep_key), "%s__sep", key ? key : "dd");
+                StrBuf skb = sb_from_buf(sep_key, sizeof(sep_key));
+                sb_cstr(&skb, key ? key : "dd");
+                sb_cstr(&skb, "__sep");
                 UIWidget *sep = ui_column(a, sep_key);
                 sep->width = ui_fill();
                 sep->height = ui_px((f32)sep_h);
@@ -721,7 +717,10 @@ UIWidget *ui_dropdown(App *a, const char *key, i32 *value, i32 *preview,
             }
             const char *opt = options[i] ? options[i] : "";
             char opt_key[64];
-            snprintf(opt_key, sizeof(opt_key), "%s:%s", key ? key : "dd", opt);
+            StrBuf okb = sb_from_buf(opt_key, sizeof(opt_key));
+            sb_cstr(&okb, key ? key : "dd");
+            sb_char(&okb, ':');
+            sb_cstr(&okb, opt);
             UIWidget *item = ui_button(a, opt_key, "%s", opt);
             item->width = ui_fill();
             item->height = ui_px((f32)row_h);
@@ -855,21 +854,11 @@ static void draw_widget_text(App *a, DrawStream *ds, const UINode *n) {
         int right_edge = Min(n->rect.x + n->rect.w - caret_slot - 4, clip_right - caret_slot - 4);
         f32 avail = (f32)(right_edge - tx);
         if (has_text) {
-            int len = (int)strlen(s);
+            int len = (int)cstring8_length(s);
             if ((n->w.flags & UI_ELLIPSIS) && avail > 14.0f && measure_str(a, &n->w, s, len) > avail + 0.5f) {
-                const char *ell = "\xe2\x80\xa6";
-                f32 ew = measure_str(a, &n->w, ell, 3);
-                int fit = len;
-                while (fit > 0) {
-                    --fit;
-                    while (fit > 0 && ((u8)s[fit] & 0xc0) == 0x80) --fit;
-                    if (measure_str(a, &n->w, s, fit) + ew <= avail) break;
-                }
                 char tmp[256];
-                int cp = Min(fit, (int)sizeof(tmp) - 5);
-                if (cp > 0) memcpy(tmp, s, (usize)cp);
-                memcpy(tmp + cp, ell, 4);
-                draw_stream_text(ds, ftag, mu_vec2(tx, ty), n->w.color, tmp, cp + 3);
+                ui_fit_ellipsis(a, ftag, s, avail, -1.0f, 0.0f, 0, tmp, (i32)sizeof(tmp));
+                draw_stream_text(ds, ftag, mu_vec2(tx, ty), n->w.color, tmp, -1);
             } else {
                 draw_stream_text(ds, ftag, mu_vec2(tx, ty), n->w.color, s, -1);
             }
@@ -900,26 +889,16 @@ static void draw_widget_text(App *a, DrawStream *ds, const UINode *n) {
         left_inset = pad + 18;
     }
 
-    int len = (int)strlen(s);
+    int len = (int)cstring8_length(s);
     int right_edge = Min(n->rect.x + n->rect.w - pad, clip_right);
     f32 avail = (f32)(right_edge - (n->rect.x + left_inset));
     const char *draw_s = s;
     int draw_len = len;
     char tmp[256];
     if ((n->w.flags & UI_ELLIPSIS) && avail > 14.0f && measure_str(a, &n->w, s, len) > avail + 0.5f) {
-        const char *ell = "\xe2\x80\xa6";
-        f32 ew = measure_str(a, &n->w, ell, 3);
-        int fit = len;
-        while (fit > 0) {
-            --fit;
-            while (fit > 0 && ((u8)s[fit] & 0xc0) == 0x80) --fit;
-            if (measure_str(a, &n->w, s, fit) + ew <= avail) break;
-        }
-        int cp = Min(fit, (int)sizeof(tmp) - 5);
-        if (cp > 0) memcpy(tmp, s, (usize)cp);
-        memcpy(tmp + cp, ell, 4);
+        ui_fit_ellipsis(a, ftag, s, avail, -1.0f, 0.0f, 0, tmp, (i32)sizeof(tmp));
         draw_s = tmp;
-        draw_len = cp + 3;
+        draw_len = (int)cstring8_length(tmp);
     }
 
     int center = (n->w.flags & UI_ALIGN_CENTER) ||
@@ -944,7 +923,7 @@ static void intrinsic_all(App *a, int axis) {
         UISize s = axis ? n->w.height : n->w.width;
         f32 text = 0;
         if (n->w.text && (*n->w.text || n->kind == UI_KIND_TEXTBOX)) {
-            int len = (int)strlen(n->w.text);
+            int len = (int)cstring8_length(n->w.text);
             if (axis) text = (f32)(int)(a->text.size * ((n->w.flags & UI_MONO) ? 1.32f : 1.22f) + 0.5f);
             else if (a->host && a->host->measure_text)
                 text = a->host->measure_text((i32)(usize)widget_font(&n->w), a->text.size, n->w.text, len);
@@ -1023,7 +1002,7 @@ static void layout_all(App *a, mu_Rect screen) {
 }
 
 void fastc_init(App *a, DrawStream *ds, const HostAPI *host) {
-    memset(a, 0, sizeof(*a));
+    MemoryZero(a, sizeof(*a));
     a->host = host;
     a->text.size = 18;
     a->window.title = "FastC";
@@ -1038,7 +1017,7 @@ void fastc_reset_ui(App *a) {
         free(a->ui->undo.data);
         DrawStream *ds = a->ui->ds;
         u64 next = a->ui->next_lifetime ? a->ui->next_lifetime : 1;
-        memset(a->ui, 0, sizeof(*a->ui));
+        MemoryZero(a->ui, sizeof(*a->ui));
         a->ui->ds = ds;
         a->ui->next_lifetime = next;
     }
@@ -1136,7 +1115,7 @@ void fastc_begin(App *a, FrameInput *in, Arena *arena) {
     cur->duplicate_count = 0;
 
     UINode *root = &cur->nodes[0];
-    memset(root, 0, sizeof(*root));
+    MemoryZero(root, sizeof(*root));
     root->kind = UI_KIND_ROOT;
     root->lifetime = 1;
     root->parent = -1;
@@ -1387,7 +1366,7 @@ FrameOutput fastc_end(App *a) {
         if (candidate && candidate[0]) {
             int target_changed = (candidate_target != u->tooltip_target) ||
                                  (candidate_target == explicit_target &&
-                                  strcmp(candidate, u->active_tooltip) != 0);
+                                  !s8_eq(s8_from_cstr(candidate), s8_from_cstr(u->active_tooltip)));
             if (target_changed) {
                 u->tooltip_target = candidate_target;
                 copy_short(u->active_tooltip, sizeof(u->active_tooltip), candidate);
@@ -1464,7 +1443,7 @@ int fastc_find_widget_center(const App *a, const char *query, int *out_x, int *o
             if (!(n->w.flags & UI_INTERACTIVE) || (n->w.flags & UI_DISABLED)) continue;
             if (n->clip.w <= 0 || n->clip.h <= 0) continue;
             const char *cand = pass == 0 ? n->name : n->label;
-            if (cand[0] && strcmp(cand, query) == 0) {
+            if (cand[0] && s8_eq(s8_from_cstr(cand), s8_from_cstr(query))) {
                 if (out_x) *out_x = n->clip.x + n->clip.w / 2;
                 if (out_y) *out_y = n->clip.y + n->clip.h / 2;
                 return 1;

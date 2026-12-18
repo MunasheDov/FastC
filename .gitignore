@@ -7,3 +7,6 @@ apps/*/.save/
 .managerc_tucache/
 codebase_index.marshal
 demos/*.webm
+
+__pycache__/
+*.pyc

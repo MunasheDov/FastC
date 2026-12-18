@@ -473,44 +473,6 @@ static f32 decision_text_width_tag(App *app, int font_tag, const char *text, int
     return (f32)len * app->text.size * (font_tag == FONT_MONO_ID ? FONT_MONO_ADVANCE : 0.56f);
 }
 
-static void decision_fit_ellipsis(App *app, int font_tag, const char *src, f32 max_w,
-                                  char *out, int out_cap) {
-    if (!out || out_cap <= 0) return;
-    out[0] = '\0';
-    if (!src || !*src || max_w <= 8.0f) return;
-    int len = (int)cstring8_length(src);
-    if (decision_text_width_tag(app, font_tag, src, len) <= max_w) {
-        int copy = Min(len, out_cap - 1);
-        MemoryCopy(out, src, (u64)copy);
-        out[copy] = '\0';
-        return;
-    }
-    static const char ell[4] = "\xe2\x80\xa6";
-    f32 ell_w = decision_text_width_tag(app, font_tag, ell, 3);
-    f32 avail = max_w - ell_w;
-    if (avail <= 4.0f) return;
-
-    int lo = 0;
-    int hi = Min(len, out_cap - 4);
-    while (lo < hi) {
-        int mid = (lo + hi + 1) / 2;
-        int adj = mid;
-        while (adj > 0 && ((u8)src[adj] & 0xc0) == 0x80) --adj;
-        if (decision_text_width_tag(app, font_tag, src, adj) <= avail) {
-            lo = mid;
-        } else {
-            hi = mid - 1;
-        }
-    }
-    while (lo > 0 && ((u8)src[lo] & 0xc0) == 0x80) --lo;
-    while (lo > 0 && src[lo - 1] == ' ') --lo;
-    if (lo > 0) MemoryCopy(out, src, (u64)lo);
-    out[lo] = '\xe2';
-    out[lo + 1] = '\x80';
-    out[lo + 2] = '\xa6';
-    out[lo + 3] = '\0';
-}
-
 static int decision_pill_width(unsigned char cat) {
     static const int widths[PROJECT_DECISION_CATEGORY_COUNT] = {
         42,  /* CAP */
@@ -779,14 +741,14 @@ static void decision_custom_draw(App *app, mu_Rect bounds, void *data) {
         int title_x = left_x + pill_w + 8;
         int title_w = Max(40, bounds.w - (title_x - bounds.x) - loc_draw_w - 20);
         char fitted_title[128];
-        decision_fit_ellipsis(app, 1, item->title, (f32)title_w, fitted_title, (int)sizeof(fitted_title));
+        ui_fit_ellipsis(app, 1, item->title, (f32)title_w, -1.0f, 0.0f, 0, fitted_title, (int)sizeof(fitted_title));
         mu_Rect title_clip = mu_rect(title_x, cy + 6, title_w + 2, 22);
         app_text(app, (f32)title_x, (f32)(cy + 10), title_clip,
                  dimmed ? MUTED_FG : LIGHT_FG, UI_BOLD, "%s", fitted_title);
 
         if (show_loc && loc_draw_w > 24) {
             char fitted_loc[160];
-            decision_fit_ellipsis(app, FONT_MONO_ID, loc_buf, (f32)loc_draw_w, fitted_loc, (int)sizeof(fitted_loc));
+            ui_fit_ellipsis(app, FONT_MONO_ID, loc_buf, (f32)loc_draw_w, -1.0f, 0.0f, 0, fitted_loc, (int)sizeof(fitted_loc));
             f32 actual_loc_w = decision_text_width(app, fitted_loc, 1);
             int loc_x = bounds.x + bounds.w - (int)actual_loc_w - 10;
             mu_Rect loc_clip = mu_rect(loc_x - 2, cy + 6, (int)actual_loc_w + 6, 22);
@@ -806,7 +768,7 @@ static void decision_custom_draw(App *app, mu_Rect bounds, void *data) {
             sb_cstr(&nlb, item->status == PROJECT_DECISION_EXPLAIN ? "Question: " : "Directive: ");
             sb_cstr(&nlb, item->note);
             char fitted_note[160];
-            decision_fit_ellipsis(app, 0, note_line, (f32)detail_w, fitted_note, (int)sizeof(fitted_note));
+            ui_fit_ellipsis(app, 0, note_line, (f32)detail_w, -1.0f, 0.0f, 0, fitted_note, (int)sizeof(fitted_note));
             mu_Color note_col = item->status == PROJECT_DECISION_REJECTED
                               ? (mu_Color){248, 198, 134, 255}
                               : item->status == PROJECT_DECISION_EXPLAIN
@@ -816,7 +778,7 @@ static void decision_custom_draw(App *app, mu_Rect bounds, void *data) {
                      note_col, 0, "%s", fitted_note);
         } else if (item->detail[0]) {
             char fitted_detail[160];
-            decision_fit_ellipsis(app, FONT_MONO_ID, item->detail, (f32)detail_w, fitted_detail, (int)sizeof(fitted_detail));
+            ui_fit_ellipsis(app, FONT_MONO_ID, item->detail, (f32)detail_w, -1.0f, 0.0f, 0, fitted_detail, (int)sizeof(fitted_detail));
             app_text(app, (f32)left_x, (f32)(cy + 32), detail_clip,
                      dimmed ? DIM_FG : MUTED_FG, UI_MONO, "%s", fitted_detail);
         }

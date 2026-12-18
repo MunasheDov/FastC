@@ -76,94 +76,18 @@ static u64 g_graph_cache_rev;
 static u64 g_graph_cache_prefs_rev;
 static int g_graph_cache_filter = -1;
 
-static u64 graph_hash_cstr(const char *s) {
-    u64 h = 14695981039346656037ULL;
-    if (!s) return h;
-    for (const u8 *p = (const u8 *)s; *p; ++p) {
-        h ^= (u64)*p;
-        h *= 1099511628211ULL;
-    }
-    return h;
-}
-
 static int graph_is_hidden_in_treemap(const ProjectView *view, const char *series_name) {
     if (!view || !series_name || !series_name[0]) return 0;
+    s8 name = s8_from_cstr(series_name);
     int count = Clamp(0, view->prefs.hidden_count, PROJECT_HIDDEN_MAX);
     for (int i = 0; i < count; ++i) {
-        const char *hp = view->prefs.hidden_paths[i];
-        if (!hp || !hp[0]) continue;
-        u64 hlen = cstring8_length(hp);
-        while (hlen > 0 && hp[hlen - 1] == '/') hlen--;
-        if (hlen == 0) continue;
-        u64 slen = cstring8_length(series_name);
-        if (slen == hlen) {
-            int same = 1;
-            for (u64 k = 0; k < hlen; ++k) {
-                if (series_name[k] != hp[k]) {
-                    same = 0;
-                    break;
-                }
-            }
-            if (same) return 1;
-        } else if (slen > hlen && series_name[hlen] == '/') {
-            int same = 1;
-            for (u64 k = 0; k < hlen; ++k) {
-                if (series_name[k] != hp[k]) {
-                    same = 0;
-                    break;
-                }
-            }
-            if (same) return 1;
-        }
+        s8 hp = s8_from_cstr(view->prefs.hidden_paths[i]);
+        while (hp.len > 0 && hp.data[hp.len - 1] == '/') hp.len--;
+        if (hp.len == 0) continue;
+        if (s8_eq(name, hp)) return 1;
+        if (name.len > hp.len && name.data[hp.len] == '/' && s8_starts_with(name, hp)) return 1;
     }
     return 0;
-}
-
-static void graph_format_lines(u32 count, char out[24]) {
-    StrBuf sb = sb_from_buf(out, 24);
-    if (count >= 1000000u) {
-        u32 m10 = (count + 50000u) / 100000u;
-        sb_u64(&sb, m10 / 10u);
-        sb_char(&sb, '.');
-        sb_u64(&sb, m10 % 10u);
-        sb_char(&sb, 'M');
-    } else if (count >= 1000u) {
-        u32 k10 = (count + 50u) / 100u;
-        sb_u64(&sb, k10 / 10u);
-        sb_char(&sb, '.');
-        sb_u64(&sb, k10 % 10u);
-        sb_char(&sb, 'k');
-    } else {
-        sb_u64(&sb, count);
-    }
-}
-
-/* Howard Hinnant civil-from-days conversion (no libc time.h needed in TCC plugin). */
-static void graph_format_date(u32 unix_sec, char out[16]) {
-    if (unix_sec == 0) {
-        StrBuf sb = sb_from_buf(out, 16);
-        sb_cstr(&sb, "unknown");
-        return;
-    }
-    i64 z = (i64)(unix_sec / 86400u) + 719468;
-    i64 era = (z >= 0 ? z : z - 146096) / 146097;
-    u64 doe = (u64)(z - era * 146097);
-    u64 yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
-    i64 y = (i64)yoe + era * 400;
-    u64 doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    u64 mp = (5 * doy + 2) / 153;
-    u64 d = doy - (153 * mp + 2) / 5 + 1;
-    u64 m = mp < 10 ? mp + 3 : mp - 9;
-    y += (m <= 2);
-
-    StrBuf sb = sb_from_buf(out, 16);
-    sb_s64(&sb, y);
-    sb_char(&sb, '-');
-    if (m < 10) sb_char(&sb, '0');
-    sb_u64(&sb, m);
-    sb_char(&sb, '-');
-    if (d < 10) sb_char(&sb, '0');
-    sb_u64(&sb, d);
 }
 
 /* Unified single-hue Oklab ramp with rising lightness/chroma and subtle hue shift. */
@@ -416,41 +340,6 @@ static f32 graph_sample_value(const GraphDrawData *ctx, const GraphStrip *strip,
     return (f32)strip->lines[lo] * (1.0f - alpha) + (f32)strip->lines[hi] * alpha;
 }
 
-static void graph_fit_label(App *app, const char *src, f32 max_w, char *out, int cap) {
-    out[0] = '\0';
-    if (!src || !src[0] || cap < 5) return;
-    int len = (int)cstring8_length(src);
-    if (len >= cap) len = cap - 1;
-    f32 fpx = app->text.size > 0.0f ? app->text.size : 14.0f;
-    f32 full_w = (app->host && app->host->measure_text)
-                 ? app->host->measure_text(0, fpx, src, len)
-                 : (f32)len * fpx * 0.54f;
-    if (full_w <= max_w) {
-        MemoryMove(out, src, (u64)len);
-        out[len] = '\0';
-        return;
-    }
-    const char *ell = "\xe2\x80\xa6";
-    f32 ew = (app->host && app->host->measure_text) ? app->host->measure_text(0, fpx, ell, 3) : 10.0f;
-    f32 avail = max_w - ew;
-    if (avail <= 4.0f) return;
-    int fit = len;
-    while (fit > 0) {
-        fit--;
-        while (fit > 0 && ((u8)src[fit] & 0xc0) == 0x80) fit--;
-        f32 w = (app->host && app->host->measure_text)
-                ? app->host->measure_text(0, fpx, src, fit)
-                : (f32)fit * fpx * 0.54f;
-        if (w <= avail) break;
-    }
-    int cp = Min(fit, cap - 4);
-    if (cp > 0) MemoryMove(out, src, (u64)cp);
-    out[cp + 0] = '\xe2';
-    out[cp + 1] = '\x80';
-    out[cp + 2] = '\xa6';
-    out[cp + 3] = '\0';
-}
-
 /* Draw single full-height stacked proportional hill graph (Own code layered with libraries). */
 static void graph_draw_layered(App *app, mu_Rect bounds, const GraphDrawData *ctx) {
     mu_Color axis_col  = (mu_Color){54, 64, 80, 255};
@@ -543,7 +432,7 @@ static void graph_draw_layered(App *app, mu_Rect bounds, const GraphDrawData *ct
     for (int g = 0; g <= 4; g += 2) {
         u32 tv = (max_y * (u32)g) / 4u;
         char tstr[24];
-        graph_format_lines(tv, tstr);
+        fmt_compact_count(tv, tstr, sizeof(tstr));
         int gy = plot_y + plot_h - (plot_h * g) / 4 - th / 2;
         app_text(app, (f32)(bounds.x + 6), (f32)Clamp(bounds.y + 2, gy, bounds.y + bounds.h - th - 2),
                  bounds, dim_fg, UI_MONO, "%s", tstr);
@@ -552,8 +441,8 @@ static void graph_draw_layered(App *app, mu_Rect bounds, const GraphDrawData *ct
     /* X-axis start / end dates or commit indices. */
     char x_start[24], x_end[24];
     if (ctx->x_mode == 1) {
-        graph_format_date(ctx->mono_ts[0], x_start);
-        graph_format_date(ctx->mono_ts[ctx->point_count - 1], x_end);
+        fmt_utc_date(ctx->mono_ts[0], x_start, sizeof(x_start));
+        fmt_utc_date(ctx->mono_ts[ctx->point_count - 1], x_end, sizeof(x_end));
     } else {
         StrBuf s0 = sb_from_buf(x_start, sizeof(x_start));
         sb_cstr(&s0, "#1");
@@ -617,12 +506,12 @@ static void graph_draw_layered(App *app, mu_Rect bounds, const GraphDrawData *ct
             int l = lbl_idx[i];
             u32 v = ctx->layers[l].lines[active_pt];
             char val_s[24], full[80], fitted[80];
-            graph_format_lines(v, val_s);
+            fmt_compact_count(v, val_s, sizeof(val_s));
             StrBuf sb = sb_from_buf(full, sizeof(full));
             sb_cstr(&sb, ctx->layers[l].label);
             sb_cstr(&sb, "  ");
             sb_cstr(&sb, val_s);
-            graph_fit_label(app, full, (f32)(right_label_w - 14), fitted, (int)sizeof(fitted));
+            ui_fit_ellipsis(app, 0, full, (f32)(right_label_w - 14), -1.0f, 0.0f, 0, fitted, (int)sizeof(fitted));
             app_rect(app, (f32)lx, (f32)(lbl_y[i] + 4), 8.0f, 8.0f, edge_col[l]);
             mu_Color col = ctx->layers[l].is_dep ? muted_fg : light_fg;
             app_text(app, (f32)(lx + 12), (f32)lbl_y[i], bounds, col,
@@ -786,7 +675,7 @@ static void graph_draw_canvas(App *app, mu_Rect bounds, void *data) {
         const GraphStrip *st = &ctx->strips[s];
         int ty = sy + Max(0, (sh - th) / 2);
         char fitted[56];
-        graph_fit_label(app, st->label, (f32)(label_w - 10), fitted, (int)sizeof(fitted));
+        ui_fit_ellipsis(app, 0, st->label, (f32)(label_w - 10), -1.0f, 0.0f, 0, fitted, (int)sizeof(fitted));
 
         mu_Color lcol = st->is_hero ? light_fg : (st->is_dep ? (mu_Color){168, 174, 214, 255} : muted_fg);
         u32 lflags = st->is_hero ? UI_BOLD : 0;
@@ -795,14 +684,14 @@ static void graph_draw_canvas(App *app, mu_Rect bounds, void *data) {
             int y1 = sy + 34;
             app_text(app, (f32)(bounds.x + pad_x), (f32)y0, bounds, lcol, lflags, "%s", fitted);
             char peak_s[24];
-            graph_format_lines(st->max_lines, peak_s);
+            fmt_compact_count(st->max_lines, peak_s, sizeof(peak_s));
             app_text(app, (f32)(bounds.x + pad_x), (f32)y1, bounds, dim_fg, 0, "peak %s ln", peak_s);
         } else {
             app_text(app, (f32)(bounds.x + pad_x), (f32)ty, bounds, lcol, lflags, "%s", fitted);
         }
 
         char val_s[24];
-        graph_format_lines(st->lines[active_pt], val_s);
+        fmt_compact_count(st->lines[active_pt], val_s, sizeof(val_s));
         mu_Color vcol = (ctx->hovered_point >= 0) ? light_fg : muted_fg;
         app_text(app, (f32)val_x, (f32)ty, bounds, vcol, UI_MONO, "%s", val_s);
     }
@@ -846,7 +735,7 @@ void plugin_draw_pane(AppState *state, App *app, i32 x, i32 y, i32 w, i32 h, i32
     const ProjectView *v = api ? api->view : NULL;
 
     if (v && v->root[0] && v->git_available && api && api->request) {
-        u64 rhash = graph_hash_cstr(v->root);
+        u64 rhash = s8_hash(s8_from_cstr(v->root));
         if (!v->history_available && !v->history_scanning && state->requested_root_hash != rhash) {
             state->requested_root_hash = rhash;
             api->request("history");
@@ -1076,10 +965,10 @@ void plugin_draw_pane(AppState *state, App *app, i32 x, i32 y, i32 w, i32 h, i32
         int idx = (hover_pt >= 0 && hover_pt < g_graph.point_count) ? hover_pt : (g_graph.point_count - 1);
         const ProjectHistoryPoint *pt = &v->history_points[idx];
         char date_s[16], tot_s[24], own_s[24], dep_s[24];
-        graph_format_date(pt->timestamp, date_s);
-        graph_format_lines(g_graph.total_at[idx], tot_s);
-        graph_format_lines(g_graph.own_at[idx], own_s);
-        graph_format_lines(g_graph.dep_at[idx], dep_s);
+        fmt_utc_date(pt->timestamp, date_s, sizeof(date_s));
+        fmt_compact_count(g_graph.total_at[idx], tot_s, sizeof(tot_s));
+        fmt_compact_count(g_graph.own_at[idx], own_s, sizeof(own_s));
+        fmt_compact_count(g_graph.dep_at[idx], dep_s, sizeof(dep_s));
         if (hover_pt >= 0) {
             sb_cstr(&fb, pt->hash[0] ? pt->hash : "commit");
             sb_cstr(&fb, "  \xc2\xb7  ");

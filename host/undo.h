@@ -5,12 +5,12 @@
 typedef struct { usize offset, size; } UndoBlock;
 static usize undo_length(const u8 *p) {
     usize n;
-    memcpy(&n, p, sizeof n);
+    MemoryCopy(&n, p, sizeof n);
     return n;
 }
 static UndoBlock undo_block(const u8 *p) {
     UndoBlock b;
-    memcpy(&b, p, sizeof b);
+    MemoryCopy(&b, p, sizeof b);
     return b;
 }
 static void undo_clear(Undo *h) {
@@ -40,21 +40,21 @@ void undo_commit(App *a) {
     usize start=h->cursor, write=start+sizeof(usize);
     for(usize p=h->end+sizeof(usize);p<h->used;) {
         UndoBlock b=undo_block(h->data+p);
-        if(memcmp(h->data+p+sizeof b, h->state+b.offset, b.size)) {
-            memmove(h->data+write, h->data+p, sizeof b+b.size);
-            write+=sizeof b+b.size;
+        if (!MemoryMatch(h->data + p + sizeof b, h->state + b.offset, b.size)) {
+            MemoryMove(h->data + write, h->data + p, sizeof b + b.size);
+            write += sizeof b + b.size;
         }
-        p+=sizeof b+b.size;
+        p += sizeof b + b.size;
     }
-    h->used=h->end;
-    if(write==start+sizeof(usize)) return;
-    usize len=write+sizeof(usize)-start;
-    memcpy(h->data+start, &len, sizeof len);
-    memcpy(h->data+write, &len, sizeof len);
-    usize skip=0;
-    while(start+len-skip>UNDO_LIMIT) skip+=undo_length(h->data+skip);
-    h->used=h->end=h->cursor=start+len-skip;
-    if(skip) memmove(h->data, h->data+skip, h->used);
+    h->used = h->end;
+    if (write == start + sizeof(usize)) return;
+    usize len = write + sizeof(usize) - start;
+    MemoryCopy(h->data + start, &len, sizeof len);
+    MemoryCopy(h->data + write, &len, sizeof len);
+    usize skip = 0;
+    while (start + len - skip > UNDO_LIMIT) skip += undo_length(h->data + skip);
+    h->used = h->end = h->cursor = start + len - skip;
+    if (skip) MemoryMove(h->data, h->data + skip, h->used);
 }
 static void undo_track(App *a, u64 owner, int slider, void *ptr, usize size) {
     Undo *h=&a->ui->undo;
@@ -84,14 +84,14 @@ static void undo_track(App *a, u64 owner, int slider, void *ptr, usize size) {
         if(h->used==h->end) h->used=p;
         usize bytes=sizeof b+b.size;
         undo_reserve(h, h->used+bytes+sizeof(usize));
-        memmove(h->data+p+bytes, h->data+p, h->used-p);
-        memcpy(h->data+p, &b, sizeof b);
-        memcpy(h->data+p+sizeof b, h->state+off, b.size);
-        h->used+=bytes;
-        p+=bytes;
-        off=next;
-        usize len=h->used-h->end;
-        memcpy(h->data+h->end, &len, sizeof len);
+        MemoryMove(h->data + p + bytes, h->data + p, h->used - p);
+        MemoryCopy(h->data + p, &b, sizeof b);
+        MemoryCopy(h->data + p + sizeof b, h->state + off, b.size);
+        h->used += bytes;
+        p += bytes;
+        off = next;
+        usize len = h->used - h->end;
+        MemoryCopy(h->data + h->end, &len, sizeof len);
     }
 }
 void undo_push(App *a, void *ptr, usize size) { undo_track(a, 0, 0, ptr, size); }
@@ -130,8 +130,8 @@ usize undo_save(App *a, void *dst, usize capacity) {
     usize n=sizeof header+h->used;
     if(!dst) return n;
     if(capacity<n) return 0;
-    memcpy(dst, &header, sizeof header);
-    if(h->used) memcpy((u8 *)dst+sizeof header, h->data, h->used);
+    MemoryCopy(dst, &header, sizeof header);
+    if (h->used) MemoryCopy((u8 *)dst + sizeof header, h->data, h->used);
     return n;
 }
 /* Validate every boundary before replacing the live history, including the
@@ -144,7 +144,7 @@ int undo_load(App *a, const void *src, usize size) {
     }
     UndoHeader v;
     if(!src || size<sizeof v) return 0;
-    memcpy(&v, src, sizeof v);
+    MemoryCopy(&v, src, sizeof v);
     if(v.magic!=UNDO_MAGIC || (h->state && h->size!=v.size) || v.used!=size-sizeof v ||
        v.cursor>v.end || v.end>UNDO_LIMIT || v.used<v.end || v.used-v.end>UNDO_LIMIT-sizeof(usize) ||
        v.slider>1 || (v.slider && !v.owner) || (v.owner && v.used==v.end)) return 0;
@@ -170,7 +170,7 @@ int undo_load(App *a, const void *src, usize size) {
         p=end;
     }
     undo_reserve(h, v.used+sizeof(usize));
-    if(v.used) memcpy(h->data, data, v.used);
+    if (v.used) MemoryCopy(h->data, data, v.used);
     h->size=v.size;
     h->used=v.used;
     h->end=v.end;

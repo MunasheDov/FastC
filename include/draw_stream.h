@@ -128,7 +128,7 @@ static inline int ds__grow_cmds(DrawStream *ds, u32 need) {
     DrawCmd *buf = (DrawCmd *)malloc((usize)cap * sizeof(DrawCmd));
     if (!buf) return 0;
     if (ds->cmds && ds->cmd_count > 0)
-        memcpy(buf, ds->cmds, (usize)ds->cmd_count * sizeof(DrawCmd));
+        MemoryCopy(buf, ds->cmds, (usize)ds->cmd_count * sizeof(DrawCmd));
     free(ds->cmds);
     ds->cmds = buf;
     ds->cmd_cap = cap;
@@ -144,7 +144,7 @@ static inline int ds__grow_text(DrawStream *ds, u32 need) {
     char *buf = (char *)malloc((usize)cap);
     if (!buf) return 0;
     if (ds->text && ds->text_len > 0)
-        memcpy(buf, ds->text, (usize)ds->text_len);
+        MemoryCopy(buf, ds->text, (usize)ds->text_len);
     free(ds->text);
     ds->text = buf;
     ds->text_cap = cap;
@@ -153,7 +153,7 @@ static inline int ds__grow_text(DrawStream *ds, u32 need) {
 
 static inline void draw_stream_init(DrawStream *ds) {
     if (!ds) return;
-    memset(ds, 0, sizeof(*ds));
+    MemoryZero(ds, sizeof(*ds));
 }
 
 static inline void draw_stream_reset(DrawStream *ds) {
@@ -168,7 +168,7 @@ static inline void draw_stream_free(DrawStream *ds) {
     if (!ds) return;
     free(ds->cmds);
     free(ds->text);
-    memset(ds, 0, sizeof(*ds));
+    MemoryZero(ds, sizeof(*ds));
 }
 
 static inline mu_Rect draw_stream_top_clip(const DrawStream *ds) {
@@ -191,7 +191,7 @@ static inline void draw_stream_pop_clip(DrawStream *ds) {
 static inline DrawCmd *ds__push_cmd(DrawStream *ds, i32 type) {
     if (!ds || !ds__grow_cmds(ds, ds->cmd_count + 1u)) return NULL;
     DrawCmd *cmd = &ds->cmds[ds->cmd_count++];
-    memset(cmd, 0, sizeof(*cmd));
+    MemoryZero(cmd, sizeof(*cmd));
     cmd->type = type;
     return cmd;
 }
@@ -239,17 +239,17 @@ static inline void draw_stream_text_raw(DrawStream *ds, i32 font_tag, mu_Vec2 po
         str = "";
         len = 0;
     }
-    else if (len < 0) len = (i32)strlen(str);
+    else if (len < 0) len = (i32)cstring8_length(str);
     u32 ulen = (u32)len;
     if (ulen > DRAW_STREAM_MAX_TEXT - 1u) return;
     if (!ds__grow_text(ds, ds->text_len + ulen + 1u)) return;
     if (!ds__grow_cmds(ds, ds->cmd_count + 1u)) return;
     u32 off = ds->text_len;
-    if (ulen > 0) memcpy(ds->text + off, str, (usize)ulen);
+    if (ulen > 0) MemoryCopy(ds->text + off, str, (usize)ulen);
     ds->text[off + ulen] = '\0';
     ds->text_len += ulen + 1u;
     DrawCmd *cmd = &ds->cmds[ds->cmd_count++];
-    memset(cmd, 0, sizeof(*cmd));
+    MemoryZero(cmd, sizeof(*cmd));
     cmd->type = DRAW_CMD_TEXT;
     cmd->u.text.font_tag = font_tag;
     cmd->u.text.pos = pos;

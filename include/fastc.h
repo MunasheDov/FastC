@@ -135,4 +135,75 @@ void fastc_shutdown(App *);
 /* Optional Spall profiling zones (no-op when profiler is disabled). */
 void prof_begin(const char *name);
 void prof_end(void);
+
+/* Shared UTF-8 ellipsis label fitter.
+ * Pass known_full_w < 0 or ellipsis_w <= 0 to measure on demand; min_chars > 0 suppresses
+ * unreadable stub labels on narrow treemap tiles. */
+static inline void ui_fit_ellipsis(const App *app, i32 font_tag, const char *src,
+                                   f32 max_w, f32 known_full_w, f32 ellipsis_w,
+                                   i32 min_chars, char *out, i32 cap) {
+    if (!out || cap <= 0) return;
+    out[0] = '\0';
+    if (!src || !src[0] || max_w <= 8.0f || cap < 5) return;
+
+    i32 len = (i32)cstring8_length(src);
+    if (len >= cap) len = cap - 1;
+    f32 fpx = (app && app->text.size > 0.0f) ? app->text.size : 14.0f;
+    b32 has_measure = (app && app->host && app->host->measure_text);
+    f32 approx_char = (font_tag == FONT_MONO_ID) ? 0.60f : 0.55f;
+
+    f32 full_w = known_full_w;
+    if (full_w < 0.0f) {
+        full_w = has_measure
+            ? app->host->measure_text(font_tag, fpx, src, len)
+            : (f32)len * fpx * approx_char;
+    }
+    if (full_w <= max_w + 0.5f) {
+        MemoryMove(out, src, (usize)len);
+        out[len] = '\0';
+        return;
+    }
+
+    static const char ell[4] = "\xe2\x80\xa6";
+    f32 ew = ellipsis_w;
+    if (ew <= 0.0f) {
+        ew = has_measure ? app->host->measure_text(font_tag, fpx, ell, 3) : 10.0f;
+    }
+    f32 avail = max_w - ew;
+    if (avail <= 2.0f) return;
+
+    i32 limit = Min(len, cap - 4);
+    i32 est = full_w > 0.0f ? (i32)((f32)len * (avail / full_w)) : limit;
+    est = Clamp(0, est, limit);
+    i32 lo = est;
+    if (has_measure) {
+        f32 w0 = app->host->measure_text(font_tag, fpx, src, est);
+        if (w0 <= avail) {
+            while (lo < limit) {
+                i32 nxt = lo + 1;
+                if (app->host->measure_text(font_tag, fpx, src, nxt) > avail) break;
+                lo = nxt;
+            }
+        } else {
+            while (lo > 0) {
+                lo--;
+                if (app->host->measure_text(font_tag, fpx, src, lo) <= avail) break;
+            }
+        }
+    }
+    while (lo > 0 && ((u8)src[lo] & 0xc0u) == 0x80u) lo--;
+    while (lo > 0 && src[lo - 1] == ' ') lo--;
+    if (min_chars > 0) {
+        i32 kept_chars = 0;
+        for (i32 idx = 0; idx < lo; ++idx) {
+            if (((u8)src[idx] & 0xc0u) != 0x80u) kept_chars++;
+        }
+        if (kept_chars < min_chars) return;
+    }
+    if (lo > 0) MemoryMove(out, src, (usize)lo);
+    out[lo + 0] = '\xe2';
+    out[lo + 1] = '\x80';
+    out[lo + 2] = '\xa6';
+    out[lo + 3] = '\0';
+}
 #endif

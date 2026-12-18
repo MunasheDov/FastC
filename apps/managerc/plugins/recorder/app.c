@@ -25,26 +25,6 @@ static void rec_style(UIWidget *w, int width, int height, int pad, mu_Color bg) 
     w->color = (mu_Color){230, 235, 242, 255};
 }
 
-static void rec_format_bytes(u64 bytes, char out[32]) {
-    StrBuf sb = sb_from_buf(out, 32);
-    if (bytes >= 1024ULL * 1024ULL) {
-        u64 mb10 = (bytes * 10ULL) / (1024ULL * 1024ULL);
-        sb_u64(&sb, mb10 / 10ULL);
-        sb_char(&sb, '.');
-        sb_u64(&sb, mb10 % 10ULL);
-        sb_cstr(&sb, " MB");
-    } else if (bytes >= 1024ULL) {
-        u64 kb10 = (bytes * 10ULL) / 1024ULL;
-        sb_u64(&sb, kb10 / 10ULL);
-        sb_char(&sb, '.');
-        sb_u64(&sb, kb10 % 10ULL);
-        sb_cstr(&sb, " KB");
-    } else {
-        sb_u64(&sb, bytes);
-        sb_cstr(&sb, " B");
-    }
-}
-
 void plugin_setup(AppState *state, const HostAPI *host) {
     (void)host;
     if (!state) return;
@@ -166,7 +146,7 @@ void plugin_draw_pane(AppState *state, App *app, i32 x, i32 y, i32 w, i32 h, i32
         st_line->color = is_rec ? (mu_Color){248, 142, 146, 255} : light_fg;
 
         char size_str[32];
-        rec_format_bytes(rs->bytes_written, size_str);
+        fmt_bytes_iec(rs->bytes_written, size_str, sizeof(size_str));
         UIWidget *fr_line = ui_label(app, "rec_fr",
                                      "Frames:  %u captured \xc2\xb7 %u dropped \xc2\xb7 %s",
                                      rs->frames_captured, rs->frames_dropped, size_str);

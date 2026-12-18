@@ -59,19 +59,23 @@ static const InputSchemaField INPUT_SCHEMA_FIELDS[] = {
    Caller frees. Returns NULL on overflow. */
 static inline char *input_schema_render(void) {
     char buf[4096];
-    int off = 0;
-    off += snprintf(buf + off, sizeof(buf) - (usize)off, "typedef struct {\n");
+    StrBuf sb = sb_from_buf(buf, sizeof(buf));
+    sb_cstr(&sb, "typedef struct {\n");
     for (int i = 0; i < INPUT_SCHEMA_FIELD_COUNT; i++) {
         const InputSchemaField *f = &INPUT_SCHEMA_FIELDS[i];
-        off += snprintf(buf + off, sizeof(buf) - (usize)off, "  %s %s%s;\n",
-                        f->dec_type, f->name, f->array);
-        if (off < 0 || (usize)off >= sizeof(buf)) return NULL;
+        sb_cstr(&sb, "  ");
+        sb_cstr(&sb, f->dec_type);
+        sb_char(&sb, ' ');
+        sb_cstr(&sb, f->name);
+        sb_cstr(&sb, f->array);
+        sb_cstr(&sb, ";\n");
+        if (sb.len + 1 >= sb.cap) return NULL;
     }
-    off += snprintf(buf + off, sizeof(buf) - (usize)off, "} FrameInput;\n");
-    if (off < 0 || (usize)off >= sizeof(buf)) return NULL;
-    char *out = (char *)malloc((usize)off + 1);
+    sb_cstr(&sb, "} FrameInput;\n");
+    if (sb.len + 1 >= sb.cap) return NULL;
+    char *out = (char *)malloc((usize)sb.len + 1);
     if (!out) return NULL;
-    memcpy(out, buf, (usize)off + 1);
+    MemoryCopy(out, buf, sb.len + 1);
     return out;
 }
 
@@ -81,9 +85,10 @@ static inline unsigned int input_schema_packed_size(void) {
     unsigned int packed = 0;
     for (int i = 0; i < INPUT_SCHEMA_FIELD_COUNT; i++) {
         const InputSchemaField *f = &INPUT_SCHEMA_FIELDS[i];
+        s8 ty = s8_from_cstr(f->dec_type);
         unsigned int elem;
-        if (strcmp(f->dec_type, "uint64") == 0 || strcmp(f->dec_type, "int64") == 0) elem = 8;
-        else if (strcmp(f->dec_type, "uint8") == 0 || strcmp(f->dec_type, "int8") == 0) elem = 1;
+        if (s8_eq(ty, s8_lit("uint64")) || s8_eq(ty, s8_lit("int64"))) elem = 8;
+        else if (s8_eq(ty, s8_lit("uint8")) || s8_eq(ty, s8_lit("int8"))) elem = 1;
         else elem = 4; /* uint32/int32/float */
         unsigned int count = 1;
         if (f->array[0] == '[') {

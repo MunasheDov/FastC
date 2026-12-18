@@ -228,6 +228,7 @@ typedef struct {
 } s8_cut_result;
 
 #define s8(lit) ((s8){ (u8 *)(lit), (isize)(sizeof(lit) - 1) })
+#define s8_lit(lit) s8(lit)
 
 internal inline isize cstr_len(const char *c) {
     if (!c) return 0;
@@ -260,6 +261,14 @@ internal inline b32 s8_eq(s8 a, s8 b) {
     return base_mem_match(a.data, b.data, (u64)a.len);
 }
 
+internal inline i32 s8_cmp(s8 a, s8 b) {
+    isize n = a.len < b.len ? a.len : b.len;
+    for (isize i = 0; i < n; i++) {
+        if (a.data[i] != b.data[i]) return (i32)a.data[i] - (i32)b.data[i];
+    }
+    return a.len < b.len ? -1 : (a.len > b.len ? 1 : 0);
+}
+
 internal inline u8 ascii_lower(u8 c) {
     return (c >= 'A' && c <= 'Z') ? (u8)(c + ('a' - 'A')) : c;
 }
@@ -280,6 +289,54 @@ internal inline b32 s8_starts_with(s8 s, s8 prefix) {
 internal inline b32 s8_ends_with(s8 s, s8 suffix) {
     if (suffix.len > s.len) return 0;
     return s8_eq(s8_from_parts(s.data + (s.len - suffix.len), suffix.len), suffix);
+}
+
+internal inline isize s8_find(s8 hay, s8 needle) {
+    if (needle.len <= 0) return 0;
+    if (needle.len > hay.len) return -1;
+    u8 first = needle.data[0];
+    isize limit = hay.len - needle.len;
+    for (isize i = 0; i <= limit; i++) {
+        if (hay.data[i] != first) continue;
+        isize j = 1;
+        while (j < needle.len && hay.data[i + j] == needle.data[j]) j++;
+        if (j == needle.len) return i;
+    }
+    return -1;
+}
+
+internal inline isize s8_find_nocase(s8 hay, s8 needle) {
+    if (needle.len <= 0) return 0;
+    if (needle.len > hay.len) return -1;
+    u8 first = ascii_lower(needle.data[0]);
+    isize limit = hay.len - needle.len;
+    for (isize i = 0; i <= limit; i++) {
+        if (ascii_lower(hay.data[i]) != first) continue;
+        isize j = 1;
+        while (j < needle.len && ascii_lower(hay.data[i + j]) == ascii_lower(needle.data[j])) j++;
+        if (j == needle.len) return i;
+    }
+    return -1;
+}
+
+internal inline usize s8_copy_z(s8 s, char *dst, usize cap) {
+    if (!dst || cap == 0) return 0;
+    usize n = (usize)(s.len > 0 ? s.len : 0);
+    if (n >= cap) n = cap - 1;
+    if (n > 0) MemoryCopy(dst, s.data, n);
+    dst[n] = '\0';
+    return n;
+}
+
+internal inline usize s8_copy_lower_z(s8 s, char *dst, usize cap) {
+    if (!dst || cap == 0) return 0;
+    usize n = (usize)(s.len > 0 ? s.len : 0);
+    if (n >= cap) n = cap - 1;
+    for (usize i = 0; i < n; i++) {
+        dst[i] = (char)ascii_lower(s.data[i]);
+    }
+    dst[n] = '\0';
+    return n;
 }
 
 internal inline s8_cut_result s8_cut(s8 s, u8 sep) {
@@ -361,6 +418,23 @@ internal inline b32 s8_parse_i64(s8 s, i64 *out) {
         acc = acc * 10ULL + digit;
     }
     if (out) *out = neg ? -(i64)acc : (i64)acc;
+    return 1;
+}
+
+internal inline b32 s8_parse_hex64(s8 s, u64 *out) {
+    s = s8_trim(s);
+    if (s.len <= 0 || s.len > 16) return 0;
+    u64 acc = 0;
+    for (isize i = 0; i < s.len; i++) {
+        u8 ch = s.data[i];
+        u64 nib = 0;
+        if (ch >= '0' && ch <= '9') nib = (u64)(ch - '0');
+        else if (ch >= 'a' && ch <= 'f') nib = (u64)(ch - 'a' + 10);
+        else if (ch >= 'A' && ch <= 'F') nib = (u64)(ch - 'A' + 10);
+        else return 0;
+        acc = (acc << 4) | nib;
+    }
+    if (out) *out = acc;
     return 1;
 }
 
@@ -537,6 +611,13 @@ internal inline void sb_u64_pad(StrBuf *sb, u64 v, i32 min_digits, char pad_char
 
 internal inline void sb_u64(StrBuf *sb, u64 v) {
     sb_u64_pad(sb, v, 1, '0');
+}
+
+internal inline void sb_hex64(StrBuf *sb, u64 v) {
+    static const char hex[] = "0123456789abcdef";
+    for (i32 shift = 60; shift >= 0; shift -= 4) {
+        sb_char(sb, hex[(v >> shift) & 0xfu]);
+    }
 }
 
 internal inline void sb_s64(StrBuf *sb, i64 v) {
