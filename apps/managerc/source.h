@@ -271,8 +271,6 @@ typedef struct {
     int lo, hi;
     f32 cell;
 } SourceDrawCtx;
-
-static SourceDrawCtx g_src_draw[PANE_MAX];
 static int g_src_last_digits[PANE_MAX];
 
 /* Single-canvas custom_draw (raddbg rd_code_slice pattern):
@@ -525,15 +523,12 @@ static PaneHeaderAction source(App *app, AppState *st, const ProjectView *v,
         g_src_last_digits[pane_index] = 1;
     }
 
-    int draw_slot = pane_index;
     UIWidget *body = ui_row(app, "workspace");
     style(body, 0, 0, 0, SUNKEN_BG);
     ui_begin(app, body);
     UIWidget *canvas = ui_column(app, "lines");
     canvas->width = canvas->height = ui_fill();
     canvas->flags |= UI_INTERACTIVE;
-    canvas->custom_draw = source_custom_draw;
-    canvas->draw_data = &g_src_draw[draw_slot];
     scrollbar(app, thumb);
     ui_end(app);
 
@@ -569,10 +564,11 @@ static PaneHeaderAction source(App *app, AppState *st, const ProjectView *v,
         text[hi-lo] = 0;
         app->host->set_clipboard(text);
     }
-    g_src_draw[draw_slot] = (SourceDrawCtx){
+    SourceDrawCtx draw_ctx = {
         .view = v, .len = len, .digits = digits, .gutter = gutter, .text_pad = text_pad,
         .columns = columns, .first = first, .total = total, .shift = shift,
         .lo = lo, .hi = hi, .cell = cell,
     };
+    ui_custom_draw(app, canvas, source_custom_draw, &draw_ctx, sizeof(draw_ctx));
     return header_action;
 }

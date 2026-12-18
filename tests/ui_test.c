@@ -23,6 +23,12 @@ static UIWidget *scene(App *a) {
     ui_end(a);
     return b;
 }
+static void paint_copied_ctx(App *a, mu_Rect bounds, void *data) {
+    (void)bounds;
+    const i32 *vals = (const i32 *)data;
+    assert(vals && vals[0] == 1337 && vals[1] == 42);
+    app_rect(a, 0, 0, 10, 10, mu_color(7, 8, 9, 255));
+}
 static void paint(App *a, mu_Rect bounds, void *data) {
     assert(bounds.x==10 && bounds.y==10 && bounds.w==147 && bounds.h==32);
     (*(int *)data)++;
@@ -453,6 +459,33 @@ int main(void) {
     }
     assert(canvas_sdfs == 3000);
     assert(canvas_texts == 500);
+
+    /* app_rect pointer stability across chunk boundary (>2048 overlays) & ui_custom_draw copy. */
+    {
+        fastc_begin(&a, &in, NULL);
+        AppRect *first_r = app_rect(&a, 1, 2, 10, 10, mu_color(10, 20, 30, 255));
+        for (int k = 0; k < 2100; ++k) {
+            app_rect(&a, (f32)(k & 63), 0, 2, 2, mu_color(1, 1, 1, 255));
+        }
+        /* Mutating first_r after chunk allocation must remain valid and reflected in DrawStream. */
+        first_r->radii[0] = 6.5f;
+        i32 local_ctx[2] = {1337, 42};
+        UIWidget *cw = ui_column(&a, "copied_canvas");
+        cw->width = ui_px(20);
+        cw->height = ui_px(20);
+        ui_custom_draw(&a, cw, paint_copied_ctx, local_ctx, sizeof(local_ctx));
+        local_ctx[0] = -1;
+        local_ctx[1] = -1;
+        fastc_end(&a);
+        int found_first = 0, found_copied = 0;
+        for (u32 i = 0; i < ds.cmd_count; ++i) {
+            if (ds.cmds[i].type == DRAW_CMD_SDF) {
+                if (ds.cmds[i].u.sdf.rect.x == 1.0f && ds.cmds[i].u.sdf.rect.radii[0] == 6.5f) found_first = 1;
+                if (ds.cmds[i].u.sdf.rect.colors[0].r == 7 && ds.cmds[i].u.sdf.rect.colors[0].g == 8) found_copied = 1;
+            }
+        }
+        assert(found_first == 1 && found_copied == 1);
+    }
 
     /* ui_dropdown: live preview on hover, Escape cancel, click commit + undo/redo. */
     {

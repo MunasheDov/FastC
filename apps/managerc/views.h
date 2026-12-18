@@ -146,8 +146,6 @@ typedef struct {
     int vertical;
 } PaneSplitterDraw;
 
-static PaneSplitterDraw g_pane_splitter_draws[PANE_MAX];
-
 static void pane_splitter_draw(App *app, mu_Rect bounds, void *data) {
     const PaneSplitterDraw *info = (const PaneSplitterDraw *)data;
     int hot = info ? info->hot : 0;
@@ -588,7 +586,6 @@ static void pane_make_key(char out[64], int pane_index, const char *suffix) {
     sb_cstr(&buffer, suffix);
 }
 
-static int g_pane_header_active[PANE_MAX];
 static int g_pane_overflow_open = -1;
 static int g_pane_overflow_just_opened = 0;
 
@@ -653,9 +650,8 @@ static void pane_header_begin(App *app, AppState *state, int pane_index, int pan
     style(row, 0, PANE_HEADER_HEIGHT, 4, CHROME_BG);
     row->flags &= ~(u32)UI_DRAW_BACKGROUND;
     row->gap = 4;
-    g_pane_header_active[pane_index] = (state->active_pane == pane_index && state->pane_leaf_count > 1);
-    row->custom_draw = pane_header_draw;
-    row->draw_data = &g_pane_header_active[pane_index];
+    int hdr_active = (state->active_pane == pane_index && state->pane_leaf_count > 1);
+    ui_custom_draw(app, row, pane_header_draw, &hdr_active, sizeof(hdr_active));
     ui_begin(app, row);
 
     char view_key[64];
@@ -665,11 +661,10 @@ static void pane_header_begin(App *app, AppState *state, int pane_index, int pan
         state->pane_view[pane_index] = VIEW_TREEMAP;
     }
     i32 live_view = state->pane_view[pane_index];
-    if (g_view_registry.count > 0) {
-        ui_dropdown_section(app, VIEW_KIND_COUNT, "Plugins");
-    }
-    UIWidget *dropdown = ui_dropdown(app, view_key, &state->pane_view[pane_index], &live_view,
-                                     g_view_registry.dropdown_labels, max_views);
+    UIDropdownSection plugin_section = { VIEW_KIND_COUNT, "Plugins" };
+    UIWidget *dropdown = ui_dropdown_ex(app, view_key, &state->pane_view[pane_index], &live_view,
+                                        g_view_registry.dropdown_labels, max_views,
+                                        g_view_registry.count > 0 ? &plugin_section : NULL);
     int preview_kind = Clamp(0, live_view, max_views - 1);
     style(dropdown, pane_view_dropdown_width_for_view(app, state, pane_width, preview_kind), 24, 8, EDGE_BG);
     dropdown->tooltip = "Switch pane view\nHover options for live preview";

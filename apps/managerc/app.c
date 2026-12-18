@@ -62,7 +62,6 @@ static void splitter_draw(App *app, mu_Rect b, void *data) {
         app_rect(app, (f32)(cx - 1), (f32)(mid_y + i * 5), 2.0f, 2.0f, dot);
     }
 }
-static int g_div1_hot, g_div2_hot;
 static int g_tm_sel_active;
 
 static int pressed(App *app, int key) {
@@ -577,15 +576,14 @@ static void draw_pane_tree(App *app, AppState *st, const ProjectAPI *api,
             char dkey[64];
             pane_make_key(dkey, node, "div");
             int is_vert = (kind == PANE_SPLIT_H);
-            g_pane_splitter_draws[node] = (PaneSplitterDraw){
+            PaneSplitterDraw split_draw = {
                 .hot = (hit_split_node == node) || (st->drag == SourceSplitDrag && st->pane_drag_node == node),
                 .vertical = is_vert,
             };
             UIWidget *div_widget = ui_column(app, dkey);
             style(div_widget, is_vert ? Divider : g_workspace.rect_w[node],
                   is_vert ? g_workspace.rect_h[node] : Divider, 0, PANEL_BG);
-            div_widget->custom_draw = pane_splitter_draw;
-            div_widget->draw_data = &g_pane_splitter_draws[node];
+            ui_custom_draw(app, div_widget, pane_splitter_draw, &split_draw, sizeof(split_draw));
             continue;
         }
 
@@ -764,11 +762,10 @@ void draw(App *app, AppState *st) {
     ui_begin(app, left);
     files(app, st, api, 10, 47, split, height, inside && mx >= 10 && mx < div1_x, workspace_locked, 0, -1, 0);
     ui_end(app);
-    g_div1_hot = divider || st->drag == SplitDrag;
+    int div1_hot = divider || st->drag == SplitDrag;
     UIWidget *div1 = ui_column(app, "divider");
     style(div1, Divider, 0, 0, PANEL_BG);
-    div1->custom_draw = splitter_draw;
-    div1->draw_data = &g_div1_hot;
+    ui_custom_draw(app, div1, splitter_draw, &div1_hot, sizeof(div1_hot));
 
     draw_pane_tree(app, st, api, primary_tm, hit_split_node, live_metric, live_color,
                    inside, mx, my, workspace_locked, pointer_blocked);

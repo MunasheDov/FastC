@@ -32,7 +32,6 @@ typedef struct {
 } DiffDrawContext;
 
 static DiffLineIndex g_diff_idx;
-static DiffDrawContext g_diff_draw[PANE_MAX];
 static int g_diff_palettes_ready;
 static mu_Color g_diff_bg_add;
 static mu_Color g_diff_bg_del;
@@ -448,7 +447,7 @@ static PaneHeaderAction diff_view_pane(App *app, AppState *state, const ProjectA
         : 0;
     Thumb thumb = { thumb_top, thumb_size, 0 };
 
-    g_diff_draw[pane_index] = (DiffDrawContext){
+    DiffDrawContext draw_ctx = {
         .view = view,
         .first_row = state->pane_scroll[pane_index],
         .row_count = g_diff_idx.line_count,
@@ -462,8 +461,7 @@ static PaneHeaderAction diff_view_pane(App *app, AppState *state, const ProjectA
     pane_make_key(key, pane_index, "diff_canvas");
     UIWidget *canvas = ui_column(app, key);
     canvas->width = canvas->height = ui_fill();
-    canvas->custom_draw = diff_custom_draw;
-    canvas->draw_data = &g_diff_draw[pane_index];
+    ui_custom_draw(app, canvas, diff_custom_draw, &draw_ctx, sizeof(draw_ctx));
     scrollbar(app, thumb);
     ui_end(app);
 

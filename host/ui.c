@@ -13,6 +13,8 @@ static inline void ui_prof_end(void)               { if (fastc_prof_end) fastc_p
 #define UI_MAX_WIDGETS 1024
 #define UI_MAX_SCOPES 64
 #define UI_TEXT_BYTES (256 * 1024)
+#define UI_OVERLAY_CHUNK 2048
+#define UI_OVERLAY_CHUNKS_MAX 32
 
 typedef enum {
     UI_KIND_ROOT = 0,
@@ -78,10 +80,10 @@ typedef struct {
 struct UIStorage {
     Undo undo;
     DrawStream *ds;
+    Arena *frame_arena;
     void (*bound_reg)(void *, usize);
-    UIOverlay *overlays;
+    UIOverlay *overlay_chunks[UI_OVERLAY_CHUNKS_MAX];
     int overlay_count;
-    int overlay_cap;
     char *overlay_strings;
     usize overlay_text_used;
     usize overlay_text_cap;
@@ -106,9 +108,6 @@ struct UIStorage {
     int dropdown_scroll;
     int dropdown_was_open;
     int pointer_in_floating;
-    i32 dropdown_sep_before;
-    char dropdown_sep_label[32];
-    char dropdown_active_sep_label[32];
     char pending_dropdown_path[256];
     i32 pending_dropdown_kbd;
     int pending_dropdown_scroll;
@@ -123,8 +122,10 @@ void fastc_register_bounds(App *app, void (*reg)(void *, usize)) {
     if (app && app->ui && reg) {
         app->ui->bound_reg = reg;
         reg(app->ui, sizeof(*app->ui));
-        if (app->ui->overlays && app->ui->overlay_cap > 0) {
-            reg(app->ui->overlays, (usize)app->ui->overlay_cap * sizeof(UIOverlay));
+        for (int c = 0; c < UI_OVERLAY_CHUNKS_MAX; c++) {
+            if (app->ui->overlay_chunks[c]) {
+                reg(app->ui->overlay_chunks[c], (usize)UI_OVERLAY_CHUNK * sizeof(UIOverlay));
+            }
         }
     }
 }
@@ -133,19 +134,29 @@ static void ui_fail(const char *message);
 static mu_Rect intersect(mu_Rect a, mu_Rect b);
 static void draw_range(UIStorage *u, int first, mu_Rect screen);
 
-static void ui_grow_overlays(UIStorage *u, int need) {
-    if (need <= u->overlay_cap) return;
-    int next = u->overlay_cap > 0 ? u->overlay_cap * 2 : 256;
-    while (next < need) next *= 2;
-    UIOverlay *buf = (UIOverlay *)os_mem_alloc((usize)next * sizeof(UIOverlay));
-    if (!buf) ui_fail("overlay allocation failed");
-    if (u->overlays && u->overlay_count > 0) {
-        MemoryCopy(buf, u->overlays, (usize)u->overlay_count * sizeof(UIOverlay));
+static UIOverlay *ui_overlay_slot(UIStorage *u, int index) {
+    int chunk = index / UI_OVERLAY_CHUNK;
+    int slot = index % UI_OVERLAY_CHUNK;
+    if (chunk < 0 || chunk >= UI_OVERLAY_CHUNKS_MAX) ui_fail("overlay limit exceeded");
+    if (!u->overlay_chunks[chunk]) {
+        UIOverlay *buf = (UIOverlay *)os_mem_alloc((usize)UI_OVERLAY_CHUNK * sizeof(UIOverlay));
+        if (!buf) ui_fail("overlay allocation failed");
+        u->overlay_chunks[chunk] = buf;
+        if (u->bound_reg) u->bound_reg(buf, (usize)UI_OVERLAY_CHUNK * sizeof(UIOverlay));
     }
-    os_mem_free(u->overlays);
-    u->overlays = buf;
-    u->overlay_cap = next;
-    if (u->bound_reg) u->bound_reg(u->overlays, (usize)u->overlay_cap * sizeof(UIOverlay));
+    return &u->overlay_chunks[chunk][slot];
+}
+
+static void ui_free_overlays(UIStorage *u) {
+    for (int c = 0; c < UI_OVERLAY_CHUNKS_MAX; c++) {
+        os_mem_free(u->overlay_chunks[c]);
+        u->overlay_chunks[c] = NULL;
+    }
+    os_mem_free(u->overlay_strings);
+    u->overlay_strings = NULL;
+    u->overlay_text_used = 0;
+    u->overlay_text_cap = 0;
+    u->overlay_count = 0;
 }
 
 static void ui_grow_overlay_text(UIStorage *u, usize need) {
@@ -172,14 +183,38 @@ static void flush_custom_overlays(UIStorage *u) {
 AppRect *app_rect(App *a, f32 x, f32 y, f32 w, f32 h, mu_Color color) {
     UIStorage *u = a ? a->ui : NULL;
     if (!u || !u->in_frame) ui_fail("app_rect outside active frame");
-    if (u->in_custom_draw && u->overlay_count >= 2048 && u->overlay_count >= u->overlay_cap) {
+    if (u->in_custom_draw && u->overlay_count >= UI_OVERLAY_CHUNK &&
+        (u->overlay_count % UI_OVERLAY_CHUNK) == 0) {
         flush_custom_overlays(u);
     }
-    ui_grow_overlays(u, u->overlay_count + 1);
-    UIOverlay *ov = &u->overlays[u->overlay_count++];
+    UIOverlay *ov = ui_overlay_slot(u, u->overlay_count++);
     ov->kind = 0;
     ov->u.rect = (AppRect){x, y, w, h, {color, color, color, color}, {0}, 0, 1};
     return &ov->u.rect;
+}
+
+void ui_custom_draw(App *a, UIWidget *w, void (*fn)(App *, mu_Rect bounds, void *data),
+                    const void *data, usize data_size) {
+    if (!a || !a->ui || !w) return;
+    UIStorage *u = a->ui;
+    if (!u->in_frame) ui_fail("ui_custom_draw outside active frame");
+    w->custom_draw = fn;
+    if (!data || data_size == 0) {
+        w->draw_data = (void *)data;
+        return;
+    }
+    void *copy = NULL;
+    if (u->frame_arena && u->frame_arena->base && u->frame_arena->cap > 0) {
+        copy = arena_push(u->frame_arena, data_size, 8, 0);
+    }
+    if (!copy) {
+        usize aligned = ((usize)u->text_used + 7u) & ~(usize)7u;
+        if (aligned + data_size > sizeof(u->strings)) ui_fail("custom_draw frame storage exhausted");
+        copy = u->strings + aligned;
+        u->text_used = (int)(aligned + data_size);
+    }
+    MemoryCopy(copy, data, data_size);
+    w->draw_data = copy;
 }
 
 void app_text(App *a, f32 x, f32 y, mu_Rect clip, mu_Color color, u32 flags, const char *fmt, ...) {
@@ -228,7 +263,6 @@ void app_text(App *a, f32 x, f32 y, mu_Rect clip, mu_Color color, u32 flags, con
     usize n = cstr_vfmt(probe, sizeof(probe), fmt, ap);
     va_end(ap);
     if (n == 0) return;
-    ui_grow_overlays(u, u->overlay_count + 1);
     ui_grow_overlay_text(u, u->overlay_text_used + n + 1);
     usize off = u->overlay_text_used;
     char *dst = u->overlay_strings + off;
@@ -241,7 +275,7 @@ void app_text(App *a, f32 x, f32 y, mu_Rect clip, mu_Color color, u32 flags, con
         va_end(ap2);
     }
     u->overlay_text_used += n + 1;
-    UIOverlay *ov = &u->overlays[u->overlay_count++];
+    UIOverlay *ov = ui_overlay_slot(u, u->overlay_count++);
     ov->kind = 1;
     ov->u.text.x = x;
     ov->u.text.y = y;
@@ -256,7 +290,7 @@ static void draw_range(UIStorage *u, int first, mu_Rect screen) {
     if (!ds || first == u->overlay_count || screen.w <= 0 || screen.h <= 0) return;
     draw_stream_set_clip(ds, screen);
     for (int i = first; i < u->overlay_count; i++) {
-        UIOverlay *ov = &u->overlays[i];
+        UIOverlay *ov = ui_overlay_slot(u, i);
         if (ov->kind == 0) {
             AppRect *r = &ov->u.rect;
             if (!(r->w > 0 && r->h > 0)) continue;
@@ -765,23 +799,20 @@ static void dropdown_sep_draw(App *a, mu_Rect b, void *data) {
     }
 }
 
-void ui_dropdown_section(App *a, i32 before_index, const char *title) {
-    if (!a || !a->ui) return;
-    UIStorage *u = a->ui;
-    u->dropdown_sep_before = before_index;
-    copy_short(u->dropdown_sep_label, sizeof(u->dropdown_sep_label), title ? title : "");
-}
-
 UIWidget *ui_dropdown(App *a, const char *key, i32 *value, i32 *preview,
                       const char *const *options, i32 count) {
+    return ui_dropdown_ex(a, key, value, preview, options, count, NULL);
+}
+
+UIWidget *ui_dropdown_ex(App *a, const char *key, i32 *value, i32 *preview,
+                         const char *const *options, i32 count,
+                         const UIDropdownSection *section) {
     if (!value || !options || count <= 0) ui_fail("dropdown requires valid value and options");
     *value = Clamp(0, *value, count - 1);
     UIStorage *u = a->ui;
-    i32 sep_before = u->dropdown_sep_before;
+    i32 sep_before = section ? section->before_index : -1;
     char sep_label[32];
-    copy_short(sep_label, sizeof(sep_label), u->dropdown_sep_label);
-    u->dropdown_sep_before = -1;
-    u->dropdown_sep_label[0] = '\0';
+    copy_short(sep_label, sizeof(sep_label), (section && section->title) ? section->title : "");
     int has_sep = (sep_before > 0 && sep_before < count);
     int sep_h = has_sep ? (sep_label[0] ? 20 : 9) : 0;
     UINode *n = build(a, UI_KIND_DROPDOWN, key, -1, 1);
@@ -892,9 +923,7 @@ UIWidget *ui_dropdown(App *a, const char *key, i32 *value, i32 *preview,
                 UIWidget *sep = ui_column(a, sep_key);
                 sep->width = ui_fill();
                 sep->height = ui_px((f32)sep_h);
-                sep->custom_draw = dropdown_sep_draw;
-                copy_short(u->dropdown_active_sep_label, sizeof(u->dropdown_active_sep_label), sep_label);
-                sep->draw_data = u->dropdown_active_sep_label;
+                ui_custom_draw(a, sep, dropdown_sep_draw, sep_label, sizeof(sep_label));
             }
             const char *opt = options[i] ? options[i] : "";
             char opt_key[64];
@@ -1315,8 +1344,7 @@ void fastc_init(App *a, DrawStream *ds, const HostAPI *host) {
 void fastc_reset_ui(App *a) {
     if (a->ui) {
         os_mem_free(a->ui->undo.data);
-        os_mem_free(a->ui->overlays);
-        os_mem_free(a->ui->overlay_strings);
+        ui_free_overlays(a->ui);
         DrawStream *ds = a->ui->ds;
         void (*bound_reg)(void *, usize) = a->ui->bound_reg;
         u64 next = a->ui->next_lifetime ? a->ui->next_lifetime : 1;
@@ -1356,18 +1384,17 @@ void fastc_invalidate_ui_cache(App *a) {
 void fastc_shutdown(App *a) {
     if (a->ui) {
         os_mem_free(a->ui->undo.data);
-        os_mem_free(a->ui->overlays);
-        os_mem_free(a->ui->overlay_strings);
+        ui_free_overlays(a->ui);
     }
     os_mem_free(a->ui);
     a->ui = NULL;
 }
 
 void fastc_begin(App *a, FrameInput *in, Arena *arena) {
-    (void)arena;
     if (in) a->input = *in;
     UIStorage *u = a->ui;
     if (!u) return;
+    u->frame_arena = arena;
     undo_shortcuts(a);
 
     /* Swap pools: last completed tree becomes prior; fresh pool becomes current. */
@@ -1416,8 +1443,6 @@ void fastc_begin(App *a, FrameInput *in, Arena *arena) {
         if (u->undo.owner) undo_commit(a);
     }
 
-    u->dropdown_sep_before = -1;
-    u->dropdown_sep_label[0] = '\0';
     u->overlay_count = 0;
     u->overlay_text_used = 0;
     u->depth = 0;
@@ -1725,6 +1750,7 @@ FrameOutput fastc_end(App *a) {
     u->pending_dropdown_scroll = 0;
     u->pending_dropdown_rect = mu_rect(0, 0, 0, 0);
     u->pending_focus_path[0] = '\0';
+    u->frame_arena = NULL;
     u->in_frame = 0;
     u->screen_w = a->input.screen_w;
     u->screen_h = a->input.screen_h;

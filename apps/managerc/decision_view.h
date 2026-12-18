@@ -109,7 +109,6 @@ typedef struct {
 } DecisionDrawContext;
 
 static DecisionDataSource g_dec_source[PANE_MAX];
-static DecisionDrawContext g_dec_draw[PANE_MAX];
 static ProjectDecision g_dec_plugin_items[PROJECT_DECISIONS_MAX];
 static u64 g_dec_plugin_bytes;
 static i32 g_dec_plugin_meta[3];
@@ -1246,7 +1245,7 @@ static PaneHeaderAction decision_view_pane(App *app, AppState *state, const Proj
     decision_handle_keyboard(app, state, api, source, &filtered, pane_index,
                              viewport_h, max_row, &first_card, locked);
 
-    g_dec_draw[draw_slot] = (DecisionDrawContext){
+    DecisionDrawContext draw_ctx = {
         .source = source,
         .count = filtered.count,
         .first_card = first_card,
@@ -1264,7 +1263,7 @@ static PaneHeaderAction decision_view_pane(App *app, AppState *state, const Proj
         .active_pane = (state->active_pane == pane_index),
     };
     if (filtered.count > 0) {
-        MemoryCopy(g_dec_draw[draw_slot].filtered, filtered.indices,
+        MemoryCopy(draw_ctx.filtered, filtered.indices,
                    (u64)filtered.count * sizeof(int));
     }
 
@@ -1286,8 +1285,7 @@ static PaneHeaderAction decision_view_pane(App *app, AppState *state, const Proj
     UIWidget *canvas = ui_column(app, key);
     canvas->width = canvas->height = ui_fill();
     canvas->flags |= UI_INTERACTIVE;
-    canvas->custom_draw = decision_custom_draw;
-    canvas->draw_data = &g_dec_draw[draw_slot];
+    ui_custom_draw(app, canvas, decision_custom_draw, &draw_ctx, sizeof(draw_ctx));
     if (hovered_tooltip) {
         ui_tooltip(app, canvas, "%s", hovered_tooltip);
     } else if (hovered_row >= 0 && hovered_row < filtered.count && source->items) {

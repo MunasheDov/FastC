@@ -72,7 +72,6 @@ typedef struct {
 } TableDrawContext;
 
 static MetricsTableCache g_table_cache;
-static TableDrawContext g_table_draw[PANE_MAX];
 
 static void table_ensure_paths(const ProjectView *view) {
     if (!view || view->tree_count <= 0) {
@@ -392,8 +391,6 @@ static PaneHeaderAction table_view_pane(App *app, AppState *state, const Project
     UIWidget *canvas = ui_column(app, key);
     canvas->width = canvas->height = ui_fill();
     canvas->flags |= UI_INTERACTIVE;
-    canvas->custom_draw = table_custom_draw;
-    canvas->draw_data = &g_table_draw[pane_index];
     scrollbar(app, thumb);
     ui_end(app);
 
@@ -435,7 +432,7 @@ static PaneHeaderAction table_view_pane(App *app, AppState *state, const Project
         }
     }
 
-    g_table_draw[pane_index] = (TableDrawContext){
+    TableDrawContext draw_ctx = {
         .view = view,
         .first_row = state->pane_scroll[pane_index],
         .row_count = g_table_cache.row_count,
@@ -445,6 +442,7 @@ static PaneHeaderAction table_view_pane(App *app, AppState *state, const Project
         .file_col_w = file_w,
         .show_cols = show_cols,
     };
+    ui_custom_draw(app, canvas, table_custom_draw, &draw_ctx, sizeof(draw_ctx));
 
     return header_action;
 }

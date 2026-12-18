@@ -57,7 +57,7 @@ typedef struct UIWidget {
     i32 icon;            /* optional UIIcon drawn centered (icon-only) or leading */
     /* Called after layout for visible widgets, before children. Only submit
      * app_rect / app_text draws (screen coordinates, clipped to the widget).
-     * Data must outlive draw() through fastc_end; never pass a draw-local address. */
+     * Prefer ui_custom_draw() to copy stack-local context safely into frame storage. */
     void (*custom_draw)(App *, mu_Rect bounds, void *data);
     void *draw_data;
     /* UI_FLOATING: screen origin, ui_px width and height, outside parent
@@ -68,14 +68,17 @@ typedef struct UIWidget {
 
 /* Screen-space overlays, drawn after widgets in submission order (or inside
  * custom_draw, clipped to the widget). Colors and radii run TL, TR, BR, BL.
- * Zero border fills. Edit until fastc_end only. Returns NULL outside a frame
- * or after 2048 submissions. If the command buffer fills, remaining overlays
- * are omitted. */
+ * Zero border fills. Returned pointer stays address-stable until fastc_end
+ * (or custom_draw flush). */
 typedef mu_SDFRect AppRect;
 AppRect *app_rect(App *, f32 x, f32 y, f32 w, f32 h, mu_Color color);
 /* Clipped text overlay in submission order with app_rect. Pass zero-area clip
  * to inherit the active screen/custom_draw clip. */
 void app_text(App *, f32 x, f32 y, mu_Rect clip, mu_Color color, u32 flags, const char *format, ...) FASTC_PRINTF(7, 8);
+/* Attach a custom_draw callback with an optional frame-scoped copy of `data`
+ * (safe to pass stack-local structs; valid through fastc_end). */
+void ui_custom_draw(App *, UIWidget *, void (*fn)(App *, mu_Rect bounds, void *data),
+                    const void *data, usize data_size);
 
 UISize ui_px(f32 value);
 UISize ui_fill(void);
@@ -89,13 +92,19 @@ UIWidget *ui_label(App *, const char *key, const char *format, ...) FASTC_PRINTF
 UIWidget *ui_checkbox(App *, const char *key, b32 *value, const char *label);
 UIWidget *ui_slider(App *, const char *key, f32 *value, f32 minimum, f32 maximum);
 UIWidget *ui_textbox(App *, const char *key, char *buffer, i32 capacity);
+/* Optional visual divider inserted before `before_index` inside ui_dropdown_ex(). */
+typedef struct {
+    i32 before_index;
+    const char *title;
+} UIDropdownSection;
 /* Live-preview dropdown: *value is committed [0..count-1]. While open, hovering
  * or arrow-keying an option sets *preview immediately without mutating *value;
  * click/Enter commits *value (with undo), Escape/click-outside cancels. */
 UIWidget *ui_dropdown(App *, const char *key, i32 *value, i32 *preview,
                       const char *const *options, i32 count);
-/* Optional one-shot divider drawn before option `before_index` in the next ui_dropdown. */
-void ui_dropdown_section(App *, i32 before_index, const char *title);
+UIWidget *ui_dropdown_ex(App *, const char *key, i32 *value, i32 *preview,
+                         const char *const *options, i32 count,
+                         const UIDropdownSection *section);
 void ui_tooltip(App *, UIWidget *, const char *format, ...) FASTC_PRINTF(3, 4);
 void ui_set_tooltip(App *, const char *format, ...) FASTC_PRINTF(2, 3);
 /* Focus a current-frame textbox for subsequent input; NULL clears focus. */

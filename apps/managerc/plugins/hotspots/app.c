@@ -45,8 +45,6 @@ typedef struct {
     int selected_node;
 } HotspotsDrawData;
 
-static HotspotsDrawData g_hotspots_draw;
-
 static void hotspots_draw_canvas(App *app, mu_Rect bounds, void *data) {
     const HotspotsDrawData *ctx = (const HotspotsDrawData *)data;
     if (!ctx || !ctx->view || bounds.w < 40 || bounds.h < 40) return;
@@ -245,7 +243,7 @@ void plugin_draw_pane(AppState *state, App *app, int pane_x, int pane_y,
     }
     state->hovered_node = best_node;
 
-    g_hotspots_draw = (HotspotsDrawData){
+    HotspotsDrawData draw_data = {
         .view = view,
         .y_mode = state->y_mode,
         .hovered_node = state->hovered_node,
@@ -255,8 +253,7 @@ void plugin_draw_pane(AppState *state, App *app, int pane_x, int pane_y,
     UIWidget *canvas = ui_column(app, "hs_canvas");
     canvas->width = canvas->height = ui_fill();
     canvas->flags |= UI_INTERACTIVE;
-    canvas->custom_draw = hotspots_draw_canvas;
-    canvas->draw_data = &g_hotspots_draw;
+    ui_custom_draw(app, canvas, hotspots_draw_canvas, &draw_data, sizeof(draw_data));
 
     if (best_node > 0 && best_node < view->tree_count) {
         const ProjectTreeNode *node = &view->tree[best_node];
