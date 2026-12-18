@@ -1,0 +1,10 @@
+{
+  "totals": {
+    "legacy_types": 4531,
+    "raw_long": 241,
+    "cramped_comma": 439,
+    "multi_stmt": 513,
+    "libc_calls": 1679,
+    "posix_includes": 116
+  }
+}

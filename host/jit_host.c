@@ -424,6 +424,52 @@ void jit_record_and_emit_crash(int failed_gen, int rolled_back_gen) {
     }
 }
 
+static char *translate_wellons_schema_types(const char *src) {
+    static const struct { const char *from; const char *to; } map[] = {
+        {"i8", "int8"}, {"i16", "int16"}, {"i32", "int32"}, {"i64", "int64"},
+        {"u8", "uint8"}, {"u16", "uint16"}, {"u32", "uint32"}, {"u64", "uint64"},
+        {"f32", "float"}, {"f64", "double"}, {"b32", "int32"}, {"byte", "uint8"},
+        {NULL, NULL}
+    };
+    size_t len = strlen(src);
+    char *out = (char *)malloc(len * 2 + 16);
+    if (!out) return NULL;
+    size_t op = 0;
+    for (size_t i = 0; i < len;) {
+        unsigned char c = (unsigned char)src[i];
+        int is_id_start = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_';
+        if (is_id_start) {
+            size_t j = i + 1;
+            while (j < len) {
+                unsigned char d = (unsigned char)src[j];
+                if ((d >= 'a' && d <= 'z') || (d >= 'A' && d <= 'Z') || (d >= '0' && d <= '9') || d == '_') j++;
+                else break;
+            }
+            size_t tlen = j - i;
+            const char *rep = NULL;
+            for (int k = 0; map[k].from; k++) {
+                if (strlen(map[k].from) == tlen && memcmp(src + i, map[k].from, tlen) == 0) {
+                    rep = map[k].to;
+                    break;
+                }
+            }
+            if (rep) {
+                size_t rlen = strlen(rep);
+                memcpy(out + op, rep, rlen);
+                op += rlen;
+            } else {
+                memcpy(out + op, src + i, tlen);
+                op += tlen;
+            }
+            i = j;
+        } else {
+            out[op++] = src[i++];
+        }
+    }
+    out[op] = '\0';
+    return out;
+}
+
 /* ---- Unravel / Marshal AppState Live Schema Migration ---- */
 char *jit_read_schema_for_marshal(const char *path) {
     FILE *f = fopen(path, "rb");
@@ -464,6 +510,11 @@ char *jit_read_schema_for_marshal(const char *path) {
     if (s) {
         s += 8;
         memmove(b, s, strlen(s) + 1);
+    }
+    char *translated = translate_wellons_schema_types(b);
+    if (translated) {
+        free(b);
+        return translated;
     }
     return b;
 }
@@ -522,6 +573,8 @@ int schema_text_is_valid(const char *path, char *err, size_t ecap) {
     if (ok) {
         static const char *allowed[] = {
             "int8","int16","int32","int64","uint8","uint16","uint32","uint64",
+            "i8","i16","i32","i64","u8","u16","u32","u64",
+            "f32","f64","b32","byte",
             "float","double","int","uint","char","short","long","unsigned","signed",
             "bool","boolean","real32","real64","bound8","bound16","bound32","bound64", NULL
         };
@@ -553,7 +606,12 @@ int schema_text_is_valid(const char *path, char *err, size_t ecap) {
                         if (sscanf(line, "%63s", word) != 1) continue;
                         if (strcmp(word, "{") == 0) continue;
                         /* Same order as allowed[]. Marshal stores inline bytes - 1 in uint8. */
-                        static const unsigned widths[] = {1,2,4,8,1,2,4,8,4,8,4,4,1,2,8,4,4,1,1,4,8,1,2,4,8};
+                        static const unsigned widths[] = {
+                            1,2,4,8,1,2,4,8,
+                            1,2,4,8,1,2,4,8,
+                            4,8,4,1,
+                            4,8,4,4,1,2,8,4,4,1,1,4,8,1,2,4,8
+                        };
                         int a = 0;
                         while (allowed[a] && strcmp(word, allowed[a])) a++;
                         if (!allowed[a]) {

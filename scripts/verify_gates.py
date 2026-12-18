@@ -374,6 +374,21 @@ def gate_contracts(repo_path, skip_redirects):
     return failures, checks
 
 
+def gate_style():
+    failures = []
+    checks = []
+    proc = subprocess.run(
+        ["python3", str(ROOT / "scripts/style_check.py")],
+        cwd=ROOT, capture_output=True, text=True, timeout=30,
+    )
+    if proc.returncode != 0:
+        details = [ln for ln in (proc.stderr or proc.stdout).splitlines() if ln.strip()]
+        failures.append(("style:lint", "style check regression detected", details))
+    else:
+        checks.append(proc.stdout.strip() or "style:lint ok")
+    return failures, checks
+
+
 def main():
     parser = argparse.ArgumentParser(description="Run FastC programmatic headless verification gates.")
     parser.add_argument("--repo", default=str(ROOT), help="Repository path for redirects/contracts check")
@@ -386,7 +401,7 @@ def main():
         print("ERR missing binaries: run `make fastc prof-dump` first", file=sys.stderr)
         return 2
 
-    all_gates = ["layout", "stale", "perf", "clang", "contracts"]
+    all_gates = ["layout", "stale", "perf", "clang", "contracts", "style"]
     selected = [g.strip() for g in args.only.split(",") if g.strip()] if args.only else all_gates
     for g in selected:
         if g not in all_gates:
@@ -403,6 +418,7 @@ def main():
         "perf": lambda: gate_perf(args.budget_scale),
         "clang": gate_clang,
         "contracts": lambda: gate_contracts(args.repo, args.skip_redirects),
+        "style": gate_style,
     }
 
     for name in selected:
