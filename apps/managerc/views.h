@@ -210,20 +210,23 @@ static int pane_first_leaf(const AppState *state, int start_node) {
 }
 
 static int pane_find_view(const AppState *state, int view_kind) {
-    if (!state->pane_initialized || state->pane_root < 0 || state->pane_root >= PANE_MAX) return -1;
+    if (!state->pane_initialized) return -1;
+    FASTC_ASSERT(state->pane_root >= 0 && state->pane_root < PANE_MAX);
     int stack[PANE_MAX];
     int top = 0;
     stack[top++] = state->pane_root;
     int guard = 0;
-    while (top > 0 && guard++ < PANE_MAX * 2) {
+    while (top > 0) {
+        FASTC_ASSERT(guard++ < PANE_MAX * 2);
         int node = stack[--top];
-        if (node < 0 || node >= PANE_MAX) continue;
+        FASTC_ASSERT(node >= 0 && node < PANE_MAX);
         int kind = state->pane_kind[node];
         if (kind == PANE_LEAF) {
             if (state->pane_view[node] == view_kind) return node;
         } else if (kind == PANE_SPLIT_H || kind == PANE_SPLIT_V) {
-            if (top < PANE_MAX) stack[top++] = state->pane_right[node];
-            if (top < PANE_MAX) stack[top++] = state->pane_left[node];
+            FASTC_ASSERT(top + 2 <= PANE_MAX);
+            stack[top++] = state->pane_right[node];
+            stack[top++] = state->pane_left[node];
         }
     }
     return -1;
@@ -234,21 +237,24 @@ static int pane_primary_treemap(const AppState *state) {
 }
 
 static int pane_count_leaves(const AppState *state) {
-    if (!state->pane_initialized || state->pane_root < 0 || state->pane_root >= PANE_MAX) return 0;
+    if (!state->pane_initialized) return 0;
+    FASTC_ASSERT(state->pane_root >= 0 && state->pane_root < PANE_MAX);
     int stack[PANE_MAX];
     int top = 0;
     int leaves = 0;
     stack[top++] = state->pane_root;
     int guard = 0;
-    while (top > 0 && guard++ < PANE_MAX * 2) {
+    while (top > 0) {
+        FASTC_ASSERT(guard++ < PANE_MAX * 2);
         int node = stack[--top];
-        if (node < 0 || node >= PANE_MAX) continue;
+        FASTC_ASSERT(node >= 0 && node < PANE_MAX);
         int kind = state->pane_kind[node];
         if (kind == PANE_LEAF) {
             leaves++;
         } else if (kind == PANE_SPLIT_H || kind == PANE_SPLIT_V) {
-            if (top < PANE_MAX) stack[top++] = state->pane_right[node];
-            if (top < PANE_MAX) stack[top++] = state->pane_left[node];
+            FASTC_ASSERT(top + 2 <= PANE_MAX);
+            stack[top++] = state->pane_right[node];
+            stack[top++] = state->pane_left[node];
         }
     }
     return leaves;
@@ -372,12 +378,12 @@ static int pane_split_node(App *app, AppState *state, int target_node,
 
 static int pane_close_leaf(App *app, AppState *state, int leaf) {
     pane_ensure_init(state);
-    if (leaf < 0 || leaf >= PANE_MAX || state->pane_kind[leaf] != PANE_LEAF) return 0;
-    if (leaf == state->pane_root) return 0;
+    FASTC_ASSERT(leaf >= 0 && leaf < PANE_MAX);
+    if (state->pane_kind[leaf] != PANE_LEAF || leaf == state->pane_root) return 0;
     int parent = state->pane_parent[leaf];
-    if (parent < 0 || parent >= PANE_MAX) return 0;
+    FASTC_ASSERT(parent >= 0 && parent < PANE_MAX);
     int sibling = (state->pane_left[parent] == leaf) ? state->pane_right[parent] : state->pane_left[parent];
-    if (sibling < 0 || sibling >= PANE_MAX) return 0;
+    FASTC_ASSERT(sibling >= 0 && sibling < PANE_MAX);
     int grandparent = state->pane_parent[parent];
 
     pane_undo_push(app, state);
@@ -485,7 +491,8 @@ static void pane_compute_layout(const AppState *state, int workspace_x, int work
                                 int workspace_w, int workspace_h) {
     g_workspace.leaf_count = 0;
     g_workspace.split_count = 0;
-    if (!state->pane_initialized || state->pane_root < 0 || state->pane_root >= PANE_MAX) return;
+    if (!state->pane_initialized) return;
+    FASTC_ASSERT(state->pane_root >= 0 && state->pane_root < PANE_MAX);
 
     int stack[PANE_MAX];
     int top = 0;
@@ -496,9 +503,10 @@ static void pane_compute_layout(const AppState *state, int workspace_x, int work
     stack[top++] = state->pane_root;
 
     int guard = 0;
-    while (top > 0 && guard++ < PANE_MAX * 2) {
+    while (top > 0) {
+        FASTC_ASSERT(guard++ < PANE_MAX * 2);
         int node = stack[--top];
-        if (node < 0 || node >= PANE_MAX) continue;
+        FASTC_ASSERT(node >= 0 && node < PANE_MAX);
         int kind = state->pane_kind[node];
         int x = g_workspace.rect_x[node];
         int y = g_workspace.rect_y[node];
@@ -506,12 +514,13 @@ static void pane_compute_layout(const AppState *state, int workspace_x, int work
         int h = g_workspace.rect_h[node];
 
         if (kind == PANE_LEAF) {
-            if (g_workspace.leaf_count < PANE_MAX) g_workspace.leaf_order[g_workspace.leaf_count++] = node;
+            FASTC_ASSERT(g_workspace.leaf_count < PANE_MAX);
+            g_workspace.leaf_order[g_workspace.leaf_count++] = node;
             continue;
         }
         int left = state->pane_left[node];
         int right = state->pane_right[node];
-        if (left < 0 || left >= PANE_MAX || right < 0 || right >= PANE_MAX) continue;
+        FASTC_ASSERT(left >= 0 && left < PANE_MAX && right >= 0 && right < PANE_MAX);
 
         float ratio = Clamp(0.15f, state->pane_ratio[node], 0.85f);
         if (kind == PANE_SPLIT_H) {
@@ -563,9 +572,11 @@ static void pane_compute_layout(const AppState *state, int workspace_x, int work
             continue;
         }
 
-        if (g_workspace.split_count < PANE_MAX) g_workspace.split_order[g_workspace.split_count++] = node;
-        if (top < PANE_MAX) stack[top++] = right;
-        if (top < PANE_MAX) stack[top++] = left;
+        FASTC_ASSERT(g_workspace.split_count < PANE_MAX);
+        g_workspace.split_order[g_workspace.split_count++] = node;
+        FASTC_ASSERT(top + 2 <= PANE_MAX);
+        stack[top++] = right;
+        stack[top++] = left;
     }
 }
 
@@ -638,6 +649,7 @@ static int pane_view_dropdown_width_for_view(App *app, const AppState *state, in
 /* Compact 32px Tufte pane header: live-preview View switcher on the left,
  * view-specific content in the middle, and responsive Split / Overflow / Close on the right. */
 static void pane_header_begin(App *app, AppState *state, int pane_index, int pane_width, int locked) {
+    FASTC_ASSERT(pane_index >= 0 && pane_index < PANE_MAX);
     char key[64];
     pane_make_key(key, pane_index, "hdr");
     UIWidget *row = ui_row(app, key);

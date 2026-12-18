@@ -914,12 +914,9 @@ typedef struct {
 
 #define SCAN_CHILDREN_MAX 4096
 #define SCAN_PATH_POOL_MAX (1024 * 1024)
-#define COUPLING_TABLE_CAP 65536
-#define COUPLING_CHAIN_CAP (PROJECT_TREE_MAX * 2)
 
 typedef struct {
     u64 hash;
-    u32 generation;
     int head_chain;
 } CouplingBucket;
 
@@ -928,35 +925,40 @@ typedef struct {
     int next_chain;
 } CouplingChainEntry;
 
+typedef struct {
+    CouplingBucket *buckets;
+    u32 bucket_cap;
+    CouplingChainEntry *chains;
+    int chain_cap;
+    int chain_used;
+} CouplingTable;
+
 static DirectoryQueueEntry scan_directory_queue[PROJECT_TREE_MAX];
 static char scan_directory_paths[SCAN_PATH_POOL_MAX];
 static ScanChild scan_children[SCAN_CHILDREN_MAX];
 static TreeNodeMetricKey tree_node_keys[PROJECT_TREE_MAX];
-static CouplingBucket coupling_table[COUPLING_TABLE_CAP];
-static CouplingChainEntry coupling_chains[COUPLING_CHAIN_CAP];
-static u32 coupling_table_generation = 0;
 
-static void coupling_table_insert(u64 hash, int node_index, int *chain_used)
+static void coupling_table_insert(CouplingTable *tbl, u64 hash, int node_index)
 {
-    if (!hash || *chain_used >= COUPLING_CHAIN_CAP) return;
-    u32 mask = COUPLING_TABLE_CAP - 1;
+    if (!hash) return;
+    OS_ASSERT(tbl->chain_used < tbl->chain_cap, "coupling chain overflow");
+    u32 mask = tbl->bucket_cap - 1u;
     u32 slot = (u32)((hash ^ (hash >> 32)) & mask);
-    for (int probe = 0; probe < 32; ++probe) {
-        CouplingBucket *bucket = &coupling_table[(slot + (u32)probe) & mask];
-        if (bucket->generation != coupling_table_generation) {
-            int entry_index = (*chain_used)++;
-            coupling_chains[entry_index] = (CouplingChainEntry){
+    for (u32 probe = 0; probe < tbl->bucket_cap; ++probe) {
+        CouplingBucket *bucket = &tbl->buckets[(slot + probe) & mask];
+        if (bucket->hash == 0) {
+            int entry_index = tbl->chain_used++;
+            tbl->chains[entry_index] = (CouplingChainEntry){
                 .node_index = node_index,
                 .next_chain = -1,
             };
             bucket->hash = hash;
-            bucket->generation = coupling_table_generation;
             bucket->head_chain = entry_index;
             return;
         }
         if (bucket->hash == hash) {
-            int entry_index = (*chain_used)++;
-            coupling_chains[entry_index] = (CouplingChainEntry){
+            int entry_index = tbl->chain_used++;
+            tbl->chains[entry_index] = (CouplingChainEntry){
                 .node_index = node_index,
                 .next_chain = bucket->head_chain,
             };
@@ -964,22 +966,22 @@ static void coupling_table_insert(u64 hash, int node_index, int *chain_used)
             return;
         }
     }
+    OS_ASSERT(0, "coupling hash table full");
 }
 
-static int coupling_table_lookup(const ProjectView *view, u64 hash, int caller_index)
+static int coupling_table_lookup(const CouplingTable *tbl, const ProjectView *view, u64 hash, int caller_index)
 {
     if (!hash) return -1;
-    u32 mask = COUPLING_TABLE_CAP - 1;
+    u32 mask = tbl->bucket_cap - 1u;
     u32 slot = (u32)((hash ^ (hash >> 32)) & mask);
     int caller_parent = view->tree[caller_index].parent;
-    for (int probe = 0; probe < 32; ++probe) {
-        const CouplingBucket *bucket = &coupling_table[(slot + (u32)probe) & mask];
-        if (bucket->generation != coupling_table_generation) return -1;
+    for (u32 probe = 0; probe < tbl->bucket_cap; ++probe) {
+        const CouplingBucket *bucket = &tbl->buckets[(slot + probe) & mask];
+        if (bucket->hash == 0) return -1;
         if (bucket->hash != hash) continue;
         int fallback = -1;
-        int steps = 0;
-        for (int chain = bucket->head_chain; chain >= 0 && steps < 16; chain = coupling_chains[chain].next_chain, ++steps) {
-            int candidate = coupling_chains[chain].node_index;
+        for (int chain = bucket->head_chain; chain >= 0; chain = tbl->chains[chain].next_chain) {
+            int candidate = tbl->chains[chain].node_index;
             if (candidate == caller_index) continue;
             if (view->tree[candidate].parent == caller_parent) return candidate;
             if (fallback < 0) fallback = candidate;
@@ -1000,22 +1002,30 @@ static void compute_tree_coupling(ProjectView *view)
         view->tree[index].fan_out = 0;
     }
 
-    if (++coupling_table_generation == 0) {
-        MemoryZero(coupling_table, sizeof coupling_table);
-        coupling_table_generation = 1;
-    }
-    int chain_used = 0;
+    int chain_cap = Max(2, view->tree_count * 2);
+    u32 bucket_cap = 256u;
+    while (bucket_cap < (u32)chain_cap * 2u) bucket_cap *= 2u;
+
+    Scratch sc = scratch_begin(NULL, 0);
+    CouplingTable tbl = {
+        .buckets = scratch_push_array_zero(sc.arena, CouplingBucket, bucket_cap),
+        .bucket_cap = bucket_cap,
+        .chains = scratch_push_array_zero(sc.arena, CouplingChainEntry, (usize)chain_cap),
+        .chain_cap = chain_cap,
+        .chain_used = 0,
+    };
+    OS_ASSERT(tbl.buckets && tbl.chains, "coupling table scratch allocation failed");
 
     for (int index = 1; index < view->tree_count; ++index) {
         const ProjectTreeNode *node = &view->tree[index];
         if (node->is_dir || node->name_len == 0) continue;
         const char *name = view->tree_names + node->name_off;
         usize name_length = node->name_len;
-        coupling_table_insert(import_hash_lower(name, name_length), index, &chain_used);
+        coupling_table_insert(&tbl, import_hash_lower(name, name_length), index);
         usize dot_pos = name_length;
         while (dot_pos > 0 && name[dot_pos - 1] != '.') dot_pos--;
         if (dot_pos >= 3) {
-            coupling_table_insert(import_hash_lower(name, dot_pos - 1), index, &chain_used);
+            coupling_table_insert(&tbl, import_hash_lower(name, dot_pos - 1), index);
         }
     }
 
@@ -1030,7 +1040,7 @@ static void compute_tree_coupling(ProjectView *view)
         int resolved[PROJECT_FILE_IMPORTS_MAX];
         int resolved_count = 0;
         for (unsigned char imp = 0; imp < cached->import_count; ++imp) {
-            int target = coupling_table_lookup(view, cached->import_hashes[imp], index);
+            int target = coupling_table_lookup(&tbl, view, cached->import_hashes[imp], index);
             if (target <= 0 || target >= view->tree_count) continue;
             int duplicate = 0;
             for (int r = 0; r < resolved_count; ++r) {
@@ -1045,6 +1055,7 @@ static void compute_tree_coupling(ProjectView *view)
             view->tree[target].fan_in = sat_add_u16(view->tree[target].fan_in, 1);
         }
     }
+    scratch_end(sc);
 
     for (int index = 1; index < view->tree_count; ++index) {
         if (view->tree[index].is_dir) continue;

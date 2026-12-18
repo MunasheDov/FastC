@@ -516,14 +516,16 @@ static PaneHeaderAction source(App *app, AppState *st, const ProjectView *v,
             }
             (void)prev_digits;
         }
-        if (pane_index >= 0 && pane_index < PANE_MAX) g_src_last_digits[pane_index] = digits;
+        FASTC_ASSERT(pane_index >= 0 && pane_index < PANE_MAX);
+        g_src_last_digits[pane_index] = digits;
     } else {
         digits = 1;
         source_compute_geometry(width, cell, digits, &gutter, &text_pad, &columns);
-        if (pane_index >= 0 && pane_index < PANE_MAX) g_src_last_digits[pane_index] = 1;
+        FASTC_ASSERT(pane_index >= 0 && pane_index < PANE_MAX);
+        g_src_last_digits[pane_index] = 1;
     }
 
-    int draw_slot = Clamp(0, pane_index, PANE_MAX - 1);
+    int draw_slot = pane_index;
     UIWidget *body = ui_row(app, "workspace");
     style(body, 0, 0, 0, SUNKEN_BG);
     ui_begin(app, body);

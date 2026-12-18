@@ -646,7 +646,8 @@ static void tm_sim_tick(AppState *st, const ProjectView *v, f32 raw_dt) {
 }
 
 static TreemapAnimEntry *tm_anim_lookup(int slot_idx, u64 path_hash, int create) {
-    if (slot_idx < 0 || slot_idx >= TM_SLOTS_MAX || !path_hash) return NULL;
+    FASTC_ASSERT(slot_idx >= 0 && slot_idx < TM_SLOTS_MAX);
+    if (!path_hash) return NULL;
     TreemapAnimEntry *table = g_tm_anim[slot_idx];
     u32 mask = TM_ANIM_CAP - 1u;
     u32 idx = (u32)(path_hash ^ (path_hash >> 32)) & mask;
@@ -667,7 +668,7 @@ static TreemapAnimEntry *tm_anim_lookup(int slot_idx, u64 path_hash, int create)
 }
 
 static void tm_anim_reset_slot(int slot_idx, u64 root_hash) {
-    if (slot_idx < 0 || slot_idx >= TM_SLOTS_MAX) return;
+    FASTC_ASSERT(slot_idx >= 0 && slot_idx < TM_SLOTS_MAX);
     MemoryZero(g_tm_anim[slot_idx], sizeof(g_tm_anim[slot_idx]));
     g_tm_anim_root_hash[slot_idx] = root_hash;
 }
@@ -675,7 +676,7 @@ static void tm_anim_reset_slot(int slot_idx, u64 root_hash) {
 static void tm_anim_sync_targets(TreemapCache *tm, const ProjectView *v, int color_mode) {
     if (!tm || !v) return;
     int slot = tm->slot_index;
-    if (slot < 0 || slot >= TM_SLOTS_MAX) return;
+    FASTC_ASSERT(slot >= 0 && slot < TM_SLOTS_MAX);
     u64 root_hash = tm_hash_cstr(0xcbf29ce484222325ULL, v->root);
     int mode_switched = (tm->anim_color_mode != color_mode);
     tm->anim_color_mode = color_mode;
@@ -797,11 +798,7 @@ static void tm_anim_sync_targets(TreemapCache *tm, const ProjectView *v, int col
 static void tm_anim_step(TreemapCache *tm, const ProjectView *v, f32 raw_dt) {
     if (!tm || !v || !tm->anim_active || tm->anim_list_count <= 0) return;
     int slot = tm->slot_index;
-    if (slot < 0 || slot >= TM_SLOTS_MAX) {
-        tm->anim_active = 0;
-        tm->anim_list_count = 0;
-        return;
-    }
+    FASTC_ASSERT(slot >= 0 && slot < TM_SLOTS_MAX);
     int n = Min(v->tree_count, PROJECT_TREE_MAX);
     f32 speed_mul = Clamp(0.25f, g_tm_opt.anim_speed > 0.0f ? g_tm_opt.anim_speed : 1.0f, 3.00f);
     f32 clamped_dt = Clamp(0.001f, raw_dt, 0.05f) * speed_mul;
@@ -883,6 +880,7 @@ static void tm_anim_step(TreemapCache *tm, const ProjectView *v, f32 raw_dt) {
 }
 
 static TreemapCache *tm_slot_for_pane(int pane_index) {
+    FASTC_ASSERT(pane_index >= 0 && pane_index < PANE_MAX);
     if (!g_tm_slots_ready) {
         g_tm_slots_ready = 1;
         for (int index = 0; index < TM_SLOTS_MAX; ++index) {
@@ -2252,7 +2250,8 @@ static void tm_pane_zoom(App *app, AppState *st, const ProjectAPI *api,
         tm_navigate(app, st, api, target_zoom);
         return;
     }
-    if (pane_index < 0 || pane_index >= PANE_MAX || st->pane_zoom[pane_index] == target_zoom) return;
+    FASTC_ASSERT(pane_index >= 0 && pane_index < PANE_MAX);
+    if (st->pane_zoom[pane_index] == target_zoom) return;
     undo_push(app, &st->pane_zoom[pane_index], sizeof(st->pane_zoom[pane_index]));
     st->pane_zoom[pane_index] = target_zoom;
     undo_commit(app);

@@ -12,9 +12,7 @@ static inline void ui_prof_end(void)               { if (fastc_prof_end) fastc_p
 
 #define UI_MAX_WIDGETS 1024
 #define UI_MAX_SCOPES 64
-#define UI_TEXT_BYTES 65536
-#define UI_MAX_OVERLAYS 2048
-#define UI_OVERLAY_TEXT_BYTES 32768
+#define UI_TEXT_BYTES (256 * 1024)
 
 typedef enum {
     UI_KIND_ROOT = 0,
@@ -38,7 +36,7 @@ typedef struct {
             mu_Rect clip;
             mu_Color color;
             u32 flags;
-            const char *text;
+            usize text_off;
         } text;
     } u;
 } UIOverlay;
@@ -80,13 +78,16 @@ typedef struct {
 struct UIStorage {
     Undo undo;
     DrawStream *ds;
-    UIOverlay overlays[UI_MAX_OVERLAYS];
+    void (*bound_reg)(void *, usize);
+    UIOverlay *overlays;
     int overlay_count;
-    int overlay_text_used;
-    char overlay_strings[UI_OVERLAY_TEXT_BYTES];
+    int overlay_cap;
+    char *overlay_strings;
+    usize overlay_text_used;
+    usize overlay_text_cap;
     int in_custom_draw;
     int custom_first;
-    int custom_first_text;
+    usize custom_first_text;
     mu_Rect custom_clip;
     UITree trees[2];
     int cur, in_frame;
@@ -119,11 +120,47 @@ struct UIStorage {
 #include "undo.h"
 
 void fastc_register_bounds(App *app, void (*reg)(void *, usize)) {
-    if (app && app->ui && reg) reg(app->ui, sizeof(*app->ui));
+    if (app && app->ui && reg) {
+        app->ui->bound_reg = reg;
+        reg(app->ui, sizeof(*app->ui));
+        if (app->ui->overlays && app->ui->overlay_cap > 0) {
+            reg(app->ui->overlays, (usize)app->ui->overlay_cap * sizeof(UIOverlay));
+        }
+    }
 }
 
+static void ui_fail(const char *message);
 static mu_Rect intersect(mu_Rect a, mu_Rect b);
 static void draw_range(UIStorage *u, int first, mu_Rect screen);
+
+static void ui_grow_overlays(UIStorage *u, int need) {
+    if (need <= u->overlay_cap) return;
+    int next = u->overlay_cap > 0 ? u->overlay_cap * 2 : 256;
+    while (next < need) next *= 2;
+    UIOverlay *buf = (UIOverlay *)os_mem_alloc((usize)next * sizeof(UIOverlay));
+    if (!buf) ui_fail("overlay allocation failed");
+    if (u->overlays && u->overlay_count > 0) {
+        MemoryCopy(buf, u->overlays, (usize)u->overlay_count * sizeof(UIOverlay));
+    }
+    os_mem_free(u->overlays);
+    u->overlays = buf;
+    u->overlay_cap = next;
+    if (u->bound_reg) u->bound_reg(u->overlays, (usize)u->overlay_cap * sizeof(UIOverlay));
+}
+
+static void ui_grow_overlay_text(UIStorage *u, usize need) {
+    if (need <= u->overlay_text_cap) return;
+    usize next = u->overlay_text_cap > 0 ? u->overlay_text_cap * 2 : 4096;
+    while (next < need) next *= 2;
+    char *buf = (char *)os_mem_alloc(next);
+    if (!buf) ui_fail("overlay text allocation failed");
+    if (u->overlay_strings && u->overlay_text_used > 0) {
+        MemoryCopy(buf, u->overlay_strings, u->overlay_text_used);
+    }
+    os_mem_free(u->overlay_strings);
+    u->overlay_strings = buf;
+    u->overlay_text_cap = next;
+}
 
 static void flush_custom_overlays(UIStorage *u) {
     if (!u || !u->in_custom_draw) return;
@@ -133,13 +170,12 @@ static void flush_custom_overlays(UIStorage *u) {
 }
 
 AppRect *app_rect(App *a, f32 x, f32 y, f32 w, f32 h, mu_Color color) {
-    UIStorage *u = a->ui;
-    if (!u || !u->in_frame) return NULL;
-    if (u->overlay_count >= UI_MAX_OVERLAYS) {
-        if (!u->in_custom_draw) return NULL;
+    UIStorage *u = a ? a->ui : NULL;
+    if (!u || !u->in_frame) ui_fail("app_rect outside active frame");
+    if (u->in_custom_draw && u->overlay_count >= 2048 && u->overlay_count >= u->overlay_cap) {
         flush_custom_overlays(u);
-        if (u->overlay_count >= UI_MAX_OVERLAYS) return NULL;
     }
+    ui_grow_overlays(u, u->overlay_count + 1);
     UIOverlay *ov = &u->overlays[u->overlay_count++];
     ov->kind = 0;
     ov->u.rect = (AppRect){x, y, w, h, {color, color, color, color}, {0}, 0, 1};
@@ -148,7 +184,7 @@ AppRect *app_rect(App *a, f32 x, f32 y, f32 w, f32 h, mu_Color color) {
 
 void app_text(App *a, f32 x, f32 y, mu_Rect clip, mu_Color color, u32 flags, const char *fmt, ...) {
     UIStorage *u = a ? a->ui : NULL;
-    if (!u || !u->in_frame) return;
+    if (!u || !u->in_frame) ui_fail("app_text outside active frame");
     if (u->in_custom_draw && u->ds) {
         flush_custom_overlays(u);
         if (u->custom_clip.w <= 0 || u->custom_clip.h <= 0) return;
@@ -157,43 +193,54 @@ void app_text(App *a, f32 x, f32 y, mu_Rect clip, mu_Color color, u32 flags, con
                             : u->custom_clip;
         if (text_clip.w <= 0 || text_clip.h <= 0) return;
         char formatted[512];
-        int length = 0;
+        usize length = 0;
         if (fmt) {
             va_list args;
             va_start(args, fmt);
-            length = (int)cstr_vfmt(formatted, sizeof(formatted), fmt, args);
+            length = cstr_vfmt(formatted, sizeof(formatted), fmt, args);
             va_end(args);
         } else {
             formatted[0] = '\0';
         }
-        if (length <= 0) return;
-        if (length >= (int)sizeof(formatted)) length = (int)sizeof(formatted) - 1;
+        if (length == 0) return;
         i32 font_tag = (flags & UI_MONO) ? FONT_MONO_ID
                      : (flags & UI_BOLD) ? 1
                      : 0;
         draw_stream_set_clip(u->ds, text_clip);
-        draw_stream_text_raw(u->ds, font_tag, mu_vec2((int)x, (int)y), color, formatted, length);
+        if (length < sizeof(formatted)) {
+            draw_stream_text_raw(u->ds, font_tag, mu_vec2((int)x, (int)y), color, formatted, (i32)length);
+        } else {
+            char *heap_buf = (char *)os_mem_alloc(length + 1);
+            if (!heap_buf) ui_fail("app_text allocation failed");
+            va_list args2;
+            va_start(args2, fmt);
+            cstr_vfmt(heap_buf, length + 1, fmt, args2);
+            va_end(args2);
+            draw_stream_text_raw(u->ds, font_tag, mu_vec2((int)x, (int)y), color, heap_buf, (i32)length);
+            os_mem_free(heap_buf);
+        }
         return;
     }
-    if (u->overlay_count >= UI_MAX_OVERLAYS) return;
-    int left = UI_OVERLAY_TEXT_BYTES - u->overlay_text_used;
-    if (left < 2) return;
-    char *dst = u->overlay_strings + u->overlay_text_used;
-    int n = 0;
-    if (fmt) {
-        va_list ap;
-        va_start(ap, fmt);
-        n = (int)cstr_vfmt(dst, (usize)left, fmt, ap);
-        va_end(ap);
+    if (!fmt) return;
+    char probe[256];
+    va_list ap;
+    va_start(ap, fmt);
+    usize n = cstr_vfmt(probe, sizeof(probe), fmt, ap);
+    va_end(ap);
+    if (n == 0) return;
+    ui_grow_overlays(u, u->overlay_count + 1);
+    ui_grow_overlay_text(u, u->overlay_text_used + n + 1);
+    usize off = u->overlay_text_used;
+    char *dst = u->overlay_strings + off;
+    if (n < sizeof(probe)) {
+        MemoryCopy(dst, probe, n + 1);
     } else {
-        *dst = '\0';
+        va_list ap2;
+        va_start(ap2, fmt);
+        cstr_vfmt(dst, n + 1, fmt, ap2);
+        va_end(ap2);
     }
-    if (n <= 0) {
-        *dst = '\0';
-        return;
-    }
-    int used = Min(n, left - 1);
-    u->overlay_text_used += used + 1;
+    u->overlay_text_used += n + 1;
     UIOverlay *ov = &u->overlays[u->overlay_count++];
     ov->kind = 1;
     ov->u.text.x = x;
@@ -201,7 +248,7 @@ void app_text(App *a, f32 x, f32 y, mu_Rect clip, mu_Color color, u32 flags, con
     ov->u.text.clip = clip;
     ov->u.text.color = color;
     ov->u.text.flags = flags;
-    ov->u.text.text = dst;
+    ov->u.text.text_off = off;
 }
 
 static void draw_range(UIStorage *u, int first, mu_Rect screen) {
@@ -215,7 +262,9 @@ static void draw_range(UIStorage *u, int first, mu_Rect screen) {
             if (!(r->w > 0 && r->h > 0)) continue;
             draw_stream_set_clip(ds, screen);
             draw_stream_sdf_raw(ds, *r);
-        } else if (ov->kind == 1 && ov->u.text.text && ov->u.text.text[0]) {
+        } else if (ov->kind == 1 && u->overlay_strings && ov->u.text.text_off < u->overlay_text_used) {
+            const char *txt = u->overlay_strings + ov->u.text.text_off;
+            if (!txt[0]) continue;
             mu_Rect tc = (ov->u.text.clip.w > 0 && ov->u.text.clip.h > 0)
                              ? intersect(ov->u.text.clip, screen)
                              : screen;
@@ -225,7 +274,7 @@ static void draw_range(UIStorage *u, int first, mu_Rect screen) {
                      : 0;
             draw_stream_set_clip(ds, tc);
             draw_stream_text_raw(ds, ftag, mu_vec2((int)ov->u.text.x, (int)ov->u.text.y),
-                                 ov->u.text.color, ov->u.text.text, -1);
+                                 ov->u.text.color, txt, -1);
         }
     }
 }
@@ -472,11 +521,12 @@ static UINode *build(App *app, UIKind kind, const char *key, int row, int intera
 static const char *format_text(App *a, const char *fmt, va_list ap) {
     UIStorage *u = a->ui;
     int left = UI_TEXT_BYTES - u->text_used;
-    if (left < 1) return "";
+    if (left < 1) ui_fail("UI text capacity exceeded");
     char *p = u->strings + u->text_used;
     int n = fmt ? (int)cstr_vfmt(p, (usize)left, fmt, ap) : 0;
     if (!fmt) *p = 0;
-    u->text_used += Min(n, left - 1) + 1;
+    if (n >= left) ui_fail("UI text capacity exceeded");
+    u->text_used += n + 1;
     return p;
 }
 
@@ -540,16 +590,21 @@ void ui_begin(App *a, UIWidget *w) {
     };
 }
 void ui_end(App *a) {
-    UIStorage *u = a->ui;
-    if (u && u->depth) --u->depth;
+    UIStorage *u = a ? a->ui : NULL;
+    if (!u || !u->in_frame || u->depth <= 0) ui_fail("unmatched ui_end");
+    --u->depth;
 }
 void ui_push_size(App *a, UISize w, UISize h) {
-    UIStorage *u = a->ui;
-    if (!u || u->sizes >= UI_MAX_SCOPES) ui_fail("size scope capacity exceeded");
+    UIStorage *u = a ? a->ui : NULL;
+    if (!u || !u->in_frame || u->sizes >= UI_MAX_SCOPES) ui_fail("size scope capacity exceeded");
     u->widths[u->sizes] = w;
     u->heights[u->sizes++] = h;
 }
-void ui_pop_size(App *a) { if (a->ui && a->ui->sizes) --a->ui->sizes; }
+void ui_pop_size(App *a) {
+    UIStorage *u = a ? a->ui : NULL;
+    if (!u || !u->in_frame || u->sizes <= 0) ui_fail("unmatched ui_pop_size");
+    --u->sizes;
+}
 
 UISignal ui_signal(App *a, UIWidget *w) {
     UISignal s = {0};
@@ -831,8 +886,6 @@ UIWidget *ui_dropdown(App *a, const char *key, i32 *value, i32 *preview,
 
         i32 hovered_idx = -1, clicked_idx = -1;
         int any_opt_pressed = 0;
-        UIWidget *opt_widgets[64];
-        i32 tracked = count < 64 ? count : 64;
 
         for (i32 i = 0; i < count; i++) {
             if (has_sep && i == sep_before) {
@@ -862,7 +915,6 @@ UIWidget *ui_dropdown(App *a, const char *key, i32 *value, i32 *preview,
             if (i == *value) item->flags |= UI_BOLD;
             item->color = (i == *value) ? mu_color(246, 249, 255, 255) : mu_color(208, 217, 230, 255);
             item->background = (i == *value) ? mu_color(38, 72, 118, 255) : mu_color(24, 28, 36, 255);
-            if (i < tracked) opt_widgets[i] = item;
             UISignal sig = ui_signal(a, item);
             if (sig.hovered) hovered_idx = i;
             if (sig.pressed) {
@@ -904,8 +956,17 @@ UIWidget *ui_dropdown(App *a, const char *key, i32 *value, i32 *preview,
             clicked_idx = live;
         }
 
-        if (live >= 0 && live < tracked && live != hovered_idx) {
-            opt_widgets[live]->background = mu_color(44, 82, 134, 255);
+        UITree *cur = cur_tree(u);
+        if (live >= 0 && live != hovered_idx) {
+            i32 opt_idx = 0;
+            for (int c = node(popup)->first_child; c; c = cur->nodes[c].next_sibling) {
+                if (cur->nodes[c].kind != UI_KIND_BUTTON) continue;
+                if (opt_idx == live) {
+                    cur->nodes[c].w.background = mu_color(44, 82, 134, 255);
+                    break;
+                }
+                opt_idx++;
+            }
         }
 
         int closing = 0;
@@ -934,7 +995,9 @@ UIWidget *ui_dropdown(App *a, const char *key, i32 *value, i32 *preview,
             popup->flags &= ~(UI_DRAW_BACKGROUND | UI_SHADOW);
             popup->flags |= UI_DISABLED;
             popup->border.a = 0;
-            for (i32 i = 0; i < tracked; i++) opt_widgets[i]->flags |= UI_DISABLED;
+            for (int c = node(popup)->first_child; c; c = cur->nodes[c].next_sibling) {
+                if (cur->nodes[c].kind == UI_KIND_BUTTON) cur->nodes[c].w.flags |= UI_DISABLED;
+            }
             is_open = 0;
         }
     }
@@ -1261,10 +1324,14 @@ void fastc_init(App *a, DrawStream *ds, const HostAPI *host) {
 void fastc_reset_ui(App *a) {
     if (a->ui) {
         os_mem_free(a->ui->undo.data);
+        os_mem_free(a->ui->overlays);
+        os_mem_free(a->ui->overlay_strings);
         DrawStream *ds = a->ui->ds;
+        void (*bound_reg)(void *, usize) = a->ui->bound_reg;
         u64 next = a->ui->next_lifetime ? a->ui->next_lifetime : 1;
         MemoryZero(a->ui, sizeof(*a->ui));
         a->ui->ds = ds;
+        a->ui->bound_reg = bound_reg;
         a->ui->next_lifetime = next;
     }
 }
@@ -1296,7 +1363,11 @@ void fastc_invalidate_ui_cache(App *a) {
 }
 
 void fastc_shutdown(App *a) {
-    if (a->ui) os_mem_free(a->ui->undo.data);
+    if (a->ui) {
+        os_mem_free(a->ui->undo.data);
+        os_mem_free(a->ui->overlays);
+        os_mem_free(a->ui->overlay_strings);
+    }
     os_mem_free(a->ui);
     a->ui = NULL;
 }
@@ -1567,7 +1638,7 @@ FrameOutput fastc_end(App *a) {
             if (n->w.custom_draw) {
                 ui_prof_begin("ui_custom_draw");
                 int first = u->overlay_count;
-                int first_text = u->overlay_text_used;
+                usize first_text = u->overlay_text_used;
                 u->in_custom_draw = 1;
                 u->custom_first = first;
                 u->custom_first_text = first_text;

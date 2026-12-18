@@ -849,7 +849,8 @@ static PaneHeaderAction decision_view_pane(App *app, AppState *state, const Proj
                                            int pane_index, int pane_x, int pane_y,
                                            int width, int height, int hovered, int locked) {
     const ProjectView *view = api->view;
-    int draw_slot = Clamp(0, pane_index, PANE_MAX - 1);
+    FASTC_ASSERT(pane_index >= 0 && pane_index < PANE_MAX);
+    int draw_slot = pane_index;
     DecisionDataSource *source = &g_dec_source[draw_slot];
     decision_resolve_source(app, view, source);
 

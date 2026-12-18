@@ -16,6 +16,13 @@
 #define FASTC_PRINTF(fmt_idx, arg_idx)
 #endif
 
+#if defined(__TINYC__)
+#define FASTC_TRAP() (*(volatile u8 *)0 = 0)
+#else
+#define FASTC_TRAP() __builtin_trap()
+#endif
+#define FASTC_ASSERT(cond) do { if (!(cond)) FASTC_TRAP(); } while (0)
+
 #include <stdarg.h>
 
 typedef signed char        i8;
@@ -147,6 +154,29 @@ internal inline u64 hash64_u64(u64 x) {
     x ^= x >> 27;
     x *= 0x94d049bb133111ebULL;
     return x ^ (x >> 31);
+}
+
+#define FNV1A_64_OFFSET 14695981039346656037ULL
+#define FNV1A_64_PRIME  1099511628211ULL
+
+internal inline u64 fnv1a_bytes(u64 seed, const void *data, usize len) {
+    u64 h = seed;
+    const u8 *p = (const u8 *)data;
+    for (usize i = 0; i < len; i++) {
+        h ^= (u64)p[i];
+        h *= FNV1A_64_PRIME;
+    }
+    return h;
+}
+
+internal inline u64 fnv1a_cstr(u64 seed, const char *s) {
+    u64 h = seed;
+    if (!s) return h;
+    for (const u8 *p = (const u8 *)s; *p; p++) {
+        h ^= (u64)*p;
+        h *= FNV1A_64_PRIME;
+    }
+    return h;
 }
 
 /* Masked-Step-Index (MSI) hash table probe step (nullprogram.com).
@@ -617,6 +647,10 @@ internal inline s8 s8_trim(s8 s) {
 
 internal inline u64 s8_hash(s8 s) {
     return hash64_bytes(s.data, s.len);
+}
+
+internal inline u64 fnv1a_s8(u64 seed, s8 s) {
+    return fnv1a_bytes(seed, s.data, (usize)(s.len > 0 ? s.len : 0));
 }
 
 internal inline s8 s8_clone(Arena *a, s8 s) {

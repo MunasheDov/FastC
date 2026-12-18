@@ -620,10 +620,11 @@ void draw(App *app, AppState *st) {
     emit_top++;
 
     int emit_guard = 0;
-    while (emit_top > 0 && emit_guard++ < PANE_MAX * 8) {
+    while (emit_top > 0) {
+        FASTC_ASSERT(emit_guard++ < PANE_MAX * 8);
         int node = emit_node[--emit_top];
         u8 phase = emit_phase[emit_top];
-        if (node < 0 || node >= PANE_MAX) continue;
+        FASTC_ASSERT(node >= 0 && node < PANE_MAX);
         int kind = st->pane_kind[node];
 
         if (phase == 2) {
@@ -704,20 +705,19 @@ void draw(App *app, AppState *st) {
             style(split_box, g_workspace.rect_w[node], g_workspace.rect_h[node], 0, SEAM_BG);
             split_box->gap = 0;
             ui_begin(app, split_box);
-            if (emit_top + 4 <= PANE_MAX * 4) {
-                emit_node[emit_top] = node;
-                emit_phase[emit_top] = 2;
-                emit_top++;
-                emit_node[emit_top] = st->pane_right[node];
-                emit_phase[emit_top] = 0;
-                emit_top++;
-                emit_node[emit_top] = node;
-                emit_phase[emit_top] = 1;
-                emit_top++;
-                emit_node[emit_top] = st->pane_left[node];
-                emit_phase[emit_top] = 0;
-                emit_top++;
-            }
+            FASTC_ASSERT(emit_top + 4 <= PANE_MAX * 4);
+            emit_node[emit_top] = node;
+            emit_phase[emit_top] = 2;
+            emit_top++;
+            emit_node[emit_top] = st->pane_right[node];
+            emit_phase[emit_top] = 0;
+            emit_top++;
+            emit_node[emit_top] = node;
+            emit_phase[emit_top] = 1;
+            emit_top++;
+            emit_node[emit_top] = st->pane_left[node];
+            emit_phase[emit_top] = 0;
+            emit_top++;
         }
     }
     ui_end(app);

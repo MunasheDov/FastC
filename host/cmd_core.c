@@ -343,7 +343,7 @@ static void audit_sanitize_text(const char *src, char *dst, usize dst_cap) {
 }
 
 static void ctl_write_layout_audit(OutBuf *out, const DrawStream *stream) {
-    enum { AUDIT_TEXT_MAX = 512, AUDIT_OPAQUE_MAX = 1024, AUDIT_REPORT_MAX = 24 };
+    enum { AUDIT_REPORT_MAX = 24 };
     typedef struct {
         u32  cmd_idx;
         int  x0, y0, x1, y1;
@@ -391,8 +391,9 @@ static void ctl_write_layout_audit(OutBuf *out, const DrawStream *stream) {
     }
 
     Scratch sc = scratch_begin(NULL, 0);
-    AuditTextBox *boxes = scratch_push_array_zero(sc.arena, AuditTextBox, AUDIT_TEXT_MAX);
-    AuditOpaqueBox *opaques = scratch_push_array_zero(sc.arena, AuditOpaqueBox, AUDIT_OPAQUE_MAX);
+    u32 max_boxes = (stream && stream->cmd_count > 0) ? stream->cmd_count : 1u;
+    AuditTextBox *boxes = scratch_push_array_zero(sc.arena, AuditTextBox, max_boxes);
+    AuditOpaqueBox *opaques = scratch_push_array_zero(sc.arena, AuditOpaqueBox, max_boxes);
     int box_count = 0;
     int opaque_count = 0;
     mu_Rect viewport_rect = mu_rect(0, 0, viewport_w, viewport_h);
@@ -422,7 +423,8 @@ static void ctl_write_layout_audit(OutBuf *out, const DrawStream *stream) {
                     opaque = ds__rect_intersect(sdf_r, active_clip);
                     is_opaque = (opaque.w > 0 && opaque.h > 0);
                 }
-                if (is_opaque && opaque_count < AUDIT_OPAQUE_MAX) {
+                if (is_opaque) {
+                    OS_ASSERT((u32)opaque_count < max_boxes, "layout audit opaque overflow");
                     opaques[opaque_count].cmd_idx = i;
                     opaques[opaque_count].x0 = opaque.x;
                     opaques[opaque_count].y0 = opaque.y;
@@ -509,15 +511,14 @@ static void ctl_write_layout_audit(OutBuf *out, const DrawStream *stream) {
                         }
                     }
                 }
-                if (box_count < AUDIT_TEXT_MAX) {
-                    boxes[box_count].cmd_idx = i;
-                    boxes[box_count].x0 = vx0;
-                    boxes[box_count].y0 = vy0;
-                    boxes[box_count].x1 = vx1;
-                    boxes[box_count].y1 = vy1;
-                    cstr_fmt(boxes[box_count].text, sizeof(boxes[box_count].text), "%s", safe);
-                    box_count++;
-                }
+                OS_ASSERT((u32)box_count < max_boxes, "layout audit text box overflow");
+                boxes[box_count].cmd_idx = i;
+                boxes[box_count].x0 = vx0;
+                boxes[box_count].y0 = vy0;
+                boxes[box_count].x1 = vx1;
+                boxes[box_count].y1 = vy1;
+                cstr_fmt(boxes[box_count].text, sizeof(boxes[box_count].text), "%s", safe);
+                box_count++;
             }
         }
     }

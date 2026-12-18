@@ -8,7 +8,6 @@ enum {
     GIT_COMMAND_MAX_BYTES = 4 * 1024 * 1024,
     GIT_LOG_COMMIT_LIMIT = 500,
     GIT_INITIAL_TABLE_CAP = 1024,
-    GIT_MAX_TABLE_CAP = 65536,
 };
 
 typedef struct {
@@ -95,10 +94,10 @@ static int snapshot_init_table(GitSnapshot *snapshot, unsigned capacity) {
 }
 
 static int snapshot_grow_table(GitSnapshot *snapshot) {
-    unsigned new_capacity = snapshot->table_capacity * 2;
-    if (new_capacity > GIT_MAX_TABLE_CAP) return 0;
+    OS_ASSERT(snapshot->table_capacity <= (1u << 28), "git snapshot table capacity overflow");
+    unsigned new_capacity = snapshot->table_capacity * 2u;
     GitPathEntry *new_entries = (GitPathEntry *)os_mem_calloc(new_capacity, sizeof(GitPathEntry));
-    if (!new_entries) return 0;
+    OS_ASSERT(new_entries != NULL, "git snapshot table allocation failed");
     unsigned mask = new_capacity - 1;
     for (unsigned index = 0; index < snapshot->table_capacity; ++index) {
         GitPathEntry *entry = &snapshot->entries[index];
@@ -118,9 +117,8 @@ static int snapshot_append_path(GitSnapshot *snapshot, const char *path, usize l
     if (needed > snapshot->path_pool_capacity) {
         usize new_capacity = snapshot->path_pool_capacity * 2;
         while (new_capacity < needed) new_capacity *= 2;
-        if (new_capacity > 8 * 1024 * 1024) return 0;
         char *grown = (char *)os_mem_realloc(snapshot->path_pool, new_capacity);
-        if (!grown) return 0;
+        OS_ASSERT(grown != NULL, "git snapshot path pool allocation failed");
         snapshot->path_pool = grown;
         snapshot->path_pool_capacity = new_capacity;
     }

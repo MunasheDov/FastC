@@ -397,7 +397,6 @@ int main(void) {
     assert(!text[1]);
     fastc_end(&a);
     mu_Color color=mu_color(1, 2, 3, 255);
-    assert(!app_rect(&a, 0, 0, 1, 1, color));
     fastc_begin(&a, &in, NULL);
     ui_label(&a, "clip", "Clipped")->width=ui_px(3);
     AppRect *r=app_rect(&a,-2.5f, 8, 60, 30, color);
@@ -406,8 +405,7 @@ int main(void) {
     r->radii[3]=9;
     r->border=3;
     r->softness=2;
-    for(int i=1;i<2048;i++) assert(app_rect(&a, i, 0, 2, 2, color));
-    assert(!app_rect(&a, 0, 0, 1, 1, color));
+    for(int i=1;i<2050;i++) assert(app_rect(&a, i, 0, 2, 2, color));
     fastc_end(&a);
     int count=0;
     clip=(mu_Rect){0};
@@ -423,7 +421,7 @@ int main(void) {
         } else assert(v.x==count);
         count++;
     }
-    assert(count==2048);
+    assert(count==2050);
     /* app_text clipped overlay */
     fastc_begin(&a, &in, NULL);
     app_text(&a, 12, 18, mu_rect(10, 10, 80, 24), color, UI_MONO, "tile %d", 42);
@@ -923,6 +921,74 @@ int main(void) {
             fastc_end(&a);
             assert(preview == 0 || preview == 1);
         }
+        /* 4. Dynamic overlays (>2048) & unlimited dropdown options (>64). */
+        fastc_reset_ui(&a);
+        fi = (FrameInput){ .screen_w = 640, .screen_h = 480, .dt = 0.016f };
+        fastc_begin(&a, &fi, NULL);
+        for (int i = 0; i < 2500; ++i) {
+            app_rect(&a, (f32)(i & 63), (f32)((i >> 6) & 63), 4.0f, 4.0f, mu_color(100, 140, 200, 255));
+            app_text(&a, 10.0f, 10.0f, mu_rect(0, 0, 640, 480), mu_color(240, 240, 240, 255), 0, "ov_%d", i);
+        }
+        fastc_end(&a);
+        int found_first = 0, found_last = 0;
+        for (u32 i = 0; i < ds.cmd_count; ++i) {
+            if (ds.cmds[i].type == DRAW_CMD_TEXT) {
+                const char *txt = draw_stream_text_str(&ds, &ds.cmds[i]);
+                if (cstr_eq(txt, "ov_0")) found_first = 1;
+                if (cstr_eq(txt, "ov_2499")) found_last = 1;
+            }
+        }
+        assert(found_first && found_last);
+
+        fastc_reset_ui(&a);
+        char opt_bufs[80][16];
+        const char *many_opts[80];
+        for (int i = 0; i < 80; ++i) {
+            cstr_fmt(opt_bufs[i], sizeof opt_bufs[i], "Item_%d", i);
+            many_opts[i] = opt_bufs[i];
+        }
+        i32 many_val = 0, many_prev = 0;
+        fi = (FrameInput){ .screen_w = 640, .screen_h = 480, .dt = 0.016f };
+        fastc_begin(&a, &fi, NULL);
+        UIWidget *mdd = ui_dropdown(&a, "many_dd", &many_val, &many_prev, many_opts, 80);
+        mdd->width = ui_px(140);
+        mdd->height = ui_px(26);
+        fastc_end(&a);
+        int mcx = 0, mcy = 0;
+        assert(fastc_find_widget_center(&a, "many_dd", &mcx, &mcy));
+        fi.mouse_x = (f32)mcx;
+        fi.mouse_y = (f32)mcy;
+        fi.mouse_went_down = 2;
+        fi.mouse_held = 2;
+        fastc_begin(&a, &fi, NULL);
+        mdd = ui_dropdown(&a, "many_dd", &many_val, &many_prev, many_opts, 80);
+        mdd->width = ui_px(140);
+        mdd->height = ui_px(26);
+        fastc_end(&a);
+        fi.mouse_went_down = 0;
+        fi.mouse_held = 0;
+        fi.mouse_x = 0;
+        fi.mouse_y = 0;
+        /* First KEY_UP activates keyboard focus at *value=0, then 5 more wrap to 75 (past old 64 cap). */
+        for (int step = 0; step < 6; ++step) {
+            MemoryZero(fi.keys_went_down, sizeof fi.keys_went_down);
+            fi.keys_went_down[KEY_UP >> 5] |= 1u << (KEY_UP & 31);
+            fastc_begin(&a, &fi, NULL);
+            mdd = ui_dropdown(&a, "many_dd", &many_val, &many_prev, many_opts, 80);
+            mdd->width = ui_px(140);
+            mdd->height = ui_px(26);
+            fastc_end(&a);
+        }
+        assert(many_prev == 75);
+        MemoryZero(fi.keys_went_down, sizeof fi.keys_went_down);
+        fi.keys_went_down[KEY_ENTER >> 5] |= 1u << (KEY_ENTER & 31);
+        fastc_begin(&a, &fi, NULL);
+        mdd = ui_dropdown(&a, "many_dd", &many_val, &many_prev, many_opts, 80);
+        mdd->width = ui_px(140);
+        mdd->height = ui_px(26);
+        fastc_end(&a);
+        assert(many_val == 75 && many_prev == 75);
+
         fastc_shutdown(&a);
     }
 

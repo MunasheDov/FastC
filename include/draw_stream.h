@@ -66,9 +66,9 @@ typedef enum {
     UI_ICON_CHECK = 9,
 } UIIcon;
 
-#define DRAW_STREAM_CLIP_STACK_MAX 32
-#define DRAW_STREAM_MAX_CMDS       65536u
-#define DRAW_STREAM_MAX_TEXT       (4u * 1024u * 1024u)
+#define DRAW_STREAM_CLIP_STACK_MAX 64
+#define DRAW_STREAM_MAX_CMDS       (1u << 20)
+#define DRAW_STREAM_MAX_TEXT       (64u * 1024u * 1024u)
 #define DRAW_STREAM_UNCLIPPED      0x1000000
 
 typedef struct {
@@ -121,36 +121,34 @@ static inline int ds__rect_contains(mu_Rect outer, mu_Rect inner) {
 }
 
 /* Explicit malloc+memcpy+free avoids freestanding WASM realloc's 4096-byte cap. */
-static inline int ds__grow_cmds(DrawStream *ds, u32 need) {
-    if (need <= ds->cmd_cap) return 1;
-    if (need > DRAW_STREAM_MAX_CMDS) return 0;
+static inline void ds__grow_cmds(DrawStream *ds, u32 need) {
+    if (need <= ds->cmd_cap) return;
+    FASTC_ASSERT(need <= DRAW_STREAM_MAX_CMDS);
     u32 cap = ds->cmd_cap ? ds->cmd_cap * 2u : 512u;
     while (cap < need && cap < DRAW_STREAM_MAX_CMDS) cap *= 2u;
     if (cap > DRAW_STREAM_MAX_CMDS) cap = DRAW_STREAM_MAX_CMDS;
     DrawCmd *buf = (DrawCmd *)os_mem_alloc((usize)cap * sizeof(DrawCmd));
-    if (!buf) return 0;
+    FASTC_ASSERT(buf != NULL);
     if (ds->cmds && ds->cmd_count > 0)
         MemoryCopy(buf, ds->cmds, (usize)ds->cmd_count * sizeof(DrawCmd));
     os_mem_free(ds->cmds);
     ds->cmds = buf;
     ds->cmd_cap = cap;
-    return 1;
 }
 
-static inline int ds__grow_text(DrawStream *ds, u32 need) {
-    if (need <= ds->text_cap) return 1;
-    if (need > DRAW_STREAM_MAX_TEXT) return 0;
+static inline void ds__grow_text(DrawStream *ds, u32 need) {
+    if (need <= ds->text_cap) return;
+    FASTC_ASSERT(need <= DRAW_STREAM_MAX_TEXT);
     u32 cap = ds->text_cap ? ds->text_cap * 2u : 4096u;
     while (cap < need && cap < DRAW_STREAM_MAX_TEXT) cap *= 2u;
     if (cap > DRAW_STREAM_MAX_TEXT) cap = DRAW_STREAM_MAX_TEXT;
     char *buf = (char *)os_mem_alloc((usize)cap);
-    if (!buf) return 0;
+    FASTC_ASSERT(buf != NULL);
     if (ds->text && ds->text_len > 0)
         MemoryCopy(buf, ds->text, (usize)ds->text_len);
     os_mem_free(ds->text);
     ds->text = buf;
     ds->text_cap = cap;
-    return 1;
 }
 
 static inline void draw_stream_init(DrawStream *ds) {
@@ -180,18 +178,21 @@ static inline mu_Rect draw_stream_top_clip(const DrawStream *ds) {
 }
 
 static inline void draw_stream_push_clip(DrawStream *ds, mu_Rect r) {
-    if (!ds || ds->clip_depth >= DRAW_STREAM_CLIP_STACK_MAX) return;
+    FASTC_ASSERT(ds != NULL);
+    FASTC_ASSERT(ds->clip_depth >= 0 && ds->clip_depth < DRAW_STREAM_CLIP_STACK_MAX);
     if (ds->clip_depth > 0) r = ds__rect_intersect(ds->clip_stack[ds->clip_depth - 1], r);
     ds->clip_stack[ds->clip_depth++] = r;
 }
 
 static inline void draw_stream_pop_clip(DrawStream *ds) {
-    if (!ds || ds->clip_depth <= 0) return;
+    FASTC_ASSERT(ds != NULL);
+    FASTC_ASSERT(ds->clip_depth > 0);
     ds->clip_depth--;
 }
 
 static inline DrawCmd *ds__push_cmd(DrawStream *ds, i32 type) {
-    if (!ds || !ds__grow_cmds(ds, ds->cmd_count + 1u)) return NULL;
+    FASTC_ASSERT(ds != NULL);
+    ds__grow_cmds(ds, ds->cmd_count + 1u);
     DrawCmd *cmd = &ds->cmds[ds->cmd_count++];
     MemoryZero(cmd, sizeof(*cmd));
     cmd->type = type;
@@ -236,16 +237,16 @@ static inline void draw_stream_rect(DrawStream *ds, mu_Rect r, mu_Color c) {
 
 static inline void draw_stream_text_raw(DrawStream *ds, i32 font_tag, mu_Vec2 pos,
                                         mu_Color c, const char *str, i32 len) {
-    if (!ds) return;
+    FASTC_ASSERT(ds != NULL);
     if (!str) {
         str = "";
         len = 0;
     }
     else if (len < 0) len = (i32)cstring8_length(str);
     u32 ulen = (u32)len;
-    if (ulen > DRAW_STREAM_MAX_TEXT - 1u) return;
-    if (!ds__grow_text(ds, ds->text_len + ulen + 1u)) return;
-    if (!ds__grow_cmds(ds, ds->cmd_count + 1u)) return;
+    FASTC_ASSERT(ulen <= DRAW_STREAM_MAX_TEXT - 1u);
+    ds__grow_text(ds, ds->text_len + ulen + 1u);
+    ds__grow_cmds(ds, ds->cmd_count + 1u);
     u32 off = ds->text_len;
     if (ulen > 0) MemoryCopy(ds->text + off, str, (usize)ulen);
     ds->text[off + ulen] = '\0';

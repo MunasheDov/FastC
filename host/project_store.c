@@ -205,30 +205,26 @@ int project_store_save_preferences(const char *root, const ProjectPreferences *p
     hashed_filename(canonical_root, "prefs-", ".conf", file_name, sizeof(file_name));
     if (!join_path(destination_path, state_directory, file_name)) return 0;
 
-    char output[16384];
-    StrBuf sb = sb_from_buf(output, sizeof(output));
-    sb_cstr(&sb, "root=");
-    sb_cstr(&sb, canonical_root);
-    sb_cstr(&sb, "\nmetric=");
-    sb_s64(&sb, clamp_int(preferences->metric, 0, 3));
-    sb_cstr(&sb, "\ncolor_mode=");
-    sb_s64(&sb, clamp_int(preferences->color_mode, 0, 6));
-    sb_cstr(&sb, "\nhide_wrappers=");
-    sb_s64(&sb, preferences->hide_wrappers ? 1 : 0);
-    sb_cstr(&sb, "\nhide_binaries=");
-    sb_s64(&sb, preferences->hide_binaries ? 1 : 0);
-    sb_char(&sb, '\n');
+    OutBuf out;
+    out_init(&out, 4096);
+    out_fmt(&out, "root=%s\nmetric=%d\ncolor_mode=%d\nhide_wrappers=%d\nhide_binaries=%d\n",
+            canonical_root,
+            clamp_int(preferences->metric, 0, 3),
+            clamp_int(preferences->color_mode, 0, 6),
+            preferences->hide_wrappers ? 1 : 0,
+            preferences->hide_binaries ? 1 : 0);
 
     int hidden_count = clamp_int(preferences->hidden_count, 0, PROJECT_HIDDEN_MAX);
     for (int index = 0; index < hidden_count; ++index) {
         s8 hp = s8_from_cstr(preferences->hidden_paths[index]);
         if (!valid_hidden_path(hp)) continue;
-        sb_cstr(&sb, "hidden=");
-        sb_s8(&sb, hp);
-        sb_char(&sb, '\n');
+        out_cstr(&out, "hidden=");
+        out_bytes(&out, hp.data, (usize)hp.len);
+        out_char(&out, '\n');
     }
-    if (sb.len + 1 >= sb.cap) return 0;
-    return os_file_write_atomic(destination_path, output, (usize)sb.len) ? 1 : 0;
+    int ok = os_file_write_atomic(destination_path, out.data ? out.data : "", out.len) ? 1 : 0;
+    out_free(&out);
+    return ok;
 }
 
 int project_store_load_preferences(const char *root, ProjectPreferences *preferences) {
@@ -469,7 +465,6 @@ static void sanitize_single_line(s8 source, char *destination, usize capacity) {
 }
 
 int project_store_save_decisions(const char *root, const ProjectDecisionStore *store) {
-    enum { DECISION_STORE_BUFFER_BYTES = 65536 };
     char canonical_root[1024];
     char state_directory[OS_PATH_MAX];
     char destination_path[OS_PATH_MAX];
@@ -478,21 +473,16 @@ int project_store_save_decisions(const char *root, const ProjectDecisionStore *s
     hashed_filename(canonical_root, "decisions-", ".conf", file_name, sizeof(file_name));
     if (!join_path(destination_path, state_directory, file_name)) return 0;
 
-    char *output = (char *)os_mem_alloc(DECISION_STORE_BUFFER_BYTES);
-    if (!output) return 0;
-
-    StrBuf sb = sb_from_buf(output, DECISION_STORE_BUFFER_BYTES);
-    sb_cstr(&sb, "root=");
-    sb_cstr(&sb, canonical_root);
-    sb_cstr(&sb, "\nscope=");
-    sb_s64(&sb, clamp_int(store->scope, 0, PROJECT_DECISION_SCOPE_COUNT - 1));
-    sb_char(&sb, '\n');
+    OutBuf out;
+    out_init(&out, 4096);
+    out_fmt(&out, "root=%s\nscope=%d\n",
+            canonical_root, clamp_int(store->scope, 0, PROJECT_DECISION_SCOPE_COUNT - 1));
 
     s8 ckpt = s8_from_cstr(store->checkpoint);
     if (valid_git_revision(ckpt)) {
-        sb_cstr(&sb, "checkpoint=");
-        sb_s8(&sb, ckpt);
-        sb_char(&sb, '\n');
+        out_cstr(&out, "checkpoint=");
+        out_bytes(&out, ckpt.data, (usize)ckpt.len);
+        out_char(&out, '\n');
     }
 
     int entry_count = clamp_int(store->entry_count, 0, PROJECT_DECISION_TRIAGE_MAX);
@@ -503,22 +493,15 @@ int project_store_save_decisions(const char *root, const ProjectDecisionStore *s
         unsigned status = entry->status <= PROJECT_DECISION_EXPLAIN ? entry->status : PROJECT_DECISION_PENDING;
         char clean_note[PROJECT_DECISION_NOTE_MAX];
         sanitize_single_line(s8_from_cstr(entry->note), clean_note, sizeof clean_note);
-        sb_cstr(&sb, "entry=");
-        sb_hex64(&sb, (u64)entry->fingerprint);
-        sb_char(&sb, ' ');
-        sb_u64(&sb, (u64)status);
-        sb_char(&sb, ' ');
-        sb_cstr(&sb, clean_note);
-        sb_char(&sb, '\n');
+        out_fmt(&out, "entry=%016llx %u %s\n", (u64)entry->fingerprint, status, clean_note);
     }
 
-    int ok = os_file_write_atomic(destination_path, output, (usize)sb.len) ? 1 : 0;
-    os_mem_free(output);
+    int ok = os_file_write_atomic(destination_path, out.data ? out.data : "", out.len) ? 1 : 0;
+    out_free(&out);
     return ok;
 }
 
 int project_store_load_decisions(const char *root, ProjectDecisionStore *store) {
-    enum { DECISION_STORE_BUFFER_BYTES = 65536 };
     if (!store) return 0;
     MemoryZero(store, sizeof *store);
     store->scope = PROJECT_DECISION_SCOPE_LAST_5;
@@ -534,7 +517,7 @@ int project_store_load_decisions(const char *root, ProjectDecisionStore *store) 
     OsStat st;
     if (!os_lstat(file_path, &st) || !st.is_file || !st.owned_by_user) return 0;
     usize total = 0;
-    u8 *buffer = os_file_read_alloc(file_path, DECISION_STORE_BUFFER_BYTES - 1, &total);
+    u8 *buffer = os_file_read_alloc(file_path, MB(16), &total);
     if (!buffer || total == 0) {
         os_mem_free(buffer);
         return 0;
@@ -664,15 +647,11 @@ int project_store_append_contract(const char *root, const ProjectDecision *decis
     return ok;
 }
 
-static void append_feedback_section(StrBuf *sb, const char *heading, const char *label,
+static void append_feedback_section(OutBuf *out, const char *heading, const char *label,
                                     const char *fallback, u8 target_status,
                                     const ProjectDecision *decisions, int safe_count, int section_count) {
     if (section_count <= 0) return;
-    sb_cstr(sb, "\n## ");
-    sb_cstr(sb, heading);
-    sb_cstr(sb, " (");
-    sb_s64(sb, section_count);
-    sb_cstr(sb, ")\n");
+    out_fmt(out, "\n## %s (%d)\n", heading, section_count);
     int number = 0;
     for (int index = 0; index < safe_count; ++index) {
         const ProjectDecision *item = &decisions[index];
@@ -680,27 +659,19 @@ static void append_feedback_section(StrBuf *sb, const char *heading, const char 
         number++;
         char clean_note[PROJECT_DECISION_NOTE_MAX];
         sanitize_single_line(s8_from_cstr(item->note), clean_note, sizeof clean_note);
-        sb_s64(sb, number);
-        sb_cstr(sb, ". [");
-        sb_cstr(sb, decision_category_token(item->category));
-        sb_cstr(sb, "] `");
-        sb_cstr(sb, item->path);
-        sb_char(sb, ':');
-        sb_u64(sb, (u64)item->line);
-        sb_cstr(sb, "` -- ");
-        sb_cstr(sb, item->title);
-        sb_cstr(sb, "\n   Detail: `");
-        sb_cstr(sb, item->detail[0] ? item->detail : "-");
-        sb_cstr(sb, "`\n   ");
-        sb_cstr(sb, label);
-        sb_cstr(sb, ": ");
-        sb_cstr(sb, clean_note[0] ? clean_note : fallback);
-        sb_char(sb, '\n');
+        out_fmt(out, "%d. [%s] `%s:%u` -- %s\n   Detail: `%s`\n   %s: %s\n",
+                number,
+                decision_category_token(item->category),
+                item->path,
+                (unsigned)item->line,
+                item->title,
+                item->detail[0] ? item->detail : "-",
+                label,
+                clean_note[0] ? clean_note : fallback);
     }
 }
 
 int project_store_save_redirects(const char *root, const ProjectDecision *decisions, int count) {
-    enum { REDIRECTS_BUFFER_BYTES = 65536 };
     char canonical_root[1024];
     char state_directory[OS_PATH_MAX];
     char destination_path[OS_PATH_MAX];
@@ -722,22 +693,19 @@ int project_store_save_redirects(const char *root, const ProjectDecision *decisi
         return 1;
     }
 
-    char *output = (char *)os_mem_alloc(REDIRECTS_BUFFER_BYTES);
-    if (!output) return 0;
-    StrBuf sb = sb_from_buf(output, REDIRECTS_BUFFER_BYTES);
-    sb_cstr(&sb, "# ManagerC Agent Feedback (");
-    sb_cstr(&sb, canonical_root);
-    sb_cstr(&sb, ")\n");
+    OutBuf out;
+    out_init(&out, 4096);
+    out_fmt(&out, "# ManagerC Agent Feedback (%s)\n", canonical_root);
 
-    append_feedback_section(&sb, "Redirects", "Directive",
+    append_feedback_section(&out, "Redirects", "Directive",
                             "Reconsider or revise this decision",
                             PROJECT_DECISION_REJECTED, decisions, safe_count, redirect_count);
-    append_feedback_section(&sb, "Explain", "Question",
+    append_feedback_section(&out, "Explain", "Question",
                             "Explain why this was chosen and what alternatives were considered",
                             PROJECT_DECISION_EXPLAIN, decisions, safe_count, explain_count);
 
-    int ok = os_file_write_atomic(destination_path, output, (usize)sb.len) ? 1 : 0;
-    os_mem_free(output);
+    int ok = os_file_write_atomic(destination_path, out.data ? out.data : "", out.len) ? 1 : 0;
+    out_free(&out);
     return ok;
 }
 

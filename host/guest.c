@@ -132,11 +132,12 @@ static int accepting_request;
 static void defer_project_request(const char *command) {
     GuestShared *shared = (GuestShared *)g_rt.crash_report;
     if (!accepting_request || !shared || !command || !*command) return;
-    if (shared->project_command_count >= PROJECT_COMMAND_QUEUE_MAX) return;
+    OS_ASSERT(shared->project_command_count < PROJECT_COMMAND_QUEUE_MAX,
+              "Guest project command queue overflow");
     usize available = PROJECT_COMMAND_BUFFER_MAX - shared->project_command_used;
-    if (available <= 1) return;
     usize length = cstr_nlen(command, available);
-    if (length == 0 || length >= available) return;
+    OS_ASSERT(available > 1 && length > 0 && length < available,
+              "Guest project command buffer overflow");
     unsigned offset = shared->project_command_used;
     MemoryCopy(shared->project_command_buffer + offset, command, length + 1);
     shared->project_command_offsets[shared->project_command_count++] = offset;

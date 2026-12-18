@@ -89,19 +89,13 @@ int plugins_parse_manifest(const char *app_dir, PluginManifestEntry *out_entries
     if (cstr_fmt(manifest_path, sizeof manifest_path, "%s/plugins.conf", app_dir) >= sizeof manifest_path)
         return 0;
 
-    Scratch sc = scratch_begin(NULL, 0);
-    enum { MANIFEST_CAP = 16384 };
-    char *buffer = scratch_push_array(sc.arena, char, MANIFEST_CAP);
     usize used = 0;
-    if (!os_file_read_prefix(manifest_path, buffer, MANIFEST_CAP - 1, &used, NULL)) {
-        scratch_end(sc);
-        return 0;
-    }
-    buffer[used] = '\0';
+    u8 *buffer = os_file_read_alloc(manifest_path, MB(1), &used);
+    if (!buffer) return 0;
 
     int entry_count = 0;
-    s8 rem = s8_from_parts((const u8 *)buffer, (isize)used);
-    while (rem.len > 0 && entry_count < max_entries) {
+    s8 rem = s8_from_parts(buffer, (isize)used);
+    while (rem.len > 0) {
         s8_cut_result ln = s8_cut(rem, '\n');
         rem = ln.tail;
         s8 line = s8_cut(ln.head, '#').head;
@@ -124,6 +118,7 @@ int plugins_parse_manifest(const char *app_dir, PluginManifestEntry *out_entries
                     }
                 }
                 if (!duplicate) {
+                    OS_ASSERT(entry_count < max_entries, "plugins.conf exceeds maximum auxiliary plugin slots");
                     char joined[512];
                     char probe[640];
                     if (cstr_fmt(joined, sizeof joined, "%s/%s", app_dir, rel_dir) < sizeof joined &&
@@ -142,7 +137,7 @@ int plugins_parse_manifest(const char *app_dir, PluginManifestEntry *out_entries
             }
         }
     }
-    scratch_end(sc);
+    os_mem_free(buffer);
     return entry_count;
 }
 
