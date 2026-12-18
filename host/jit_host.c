@@ -7,10 +7,6 @@
 #endif
 #include "treemap.h"
 
-/* Weak defaults so apps without native host extensions link with zero extra files */
-__attribute__((weak)) void platform_init_app_extensions(void) {}
-__attribute__((weak)) void platform_shutdown_app_extensions(void) {}
-
 void jit_settings_restore(const AppSettingsSnapshot *settings) {
     g_rt.committed_settings = *settings;
     g_rt.committed_settings.title[255] = 0;
@@ -56,80 +52,7 @@ void platform_emit_status(const char *line) {
     }
 }
 
-/* ---- HostAPI Services (Math, RNG, Scoped Persistence, Extensions) ---- */
-static float host_math_powf(float x, float y) { return powf(x, y); }
-static float host_math_cbrtf(float x)         { return cbrtf(x); }
-static float host_math_expf(float x)          { return expf(x); }
-
-static u64 host_rng_seed(void) {
-    return os_random_u64();
-}
-
-static int sanitize_save_name(const char *name) {
-    if (!name || !name[0]) return 0;
-    for (const char *p = name; *p; p++) {
-        char c = *p;
-        int ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
-                 (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.';
-        if (!ok) return 0;
-    }
-    if ((char *)cstr_find(name, "..") != NULL) return 0;
-    return 1;
-}
-
-static i32 host_save_file(const char *name, const void *data, u64 size) {
-    if (!sanitize_save_name(name) || (!data && size > 0)) return 0;
-    char dir[384], path[512];
-    cstr_fmt(dir, sizeof(dir), "%s/.save", g_rt.app_dir);
-    os_dir_ensure(dir);
-    cstr_fmt(path, sizeof(path), "%s/%s", dir, name);
-    return os_file_write_all(path, data, (usize)size) ? 1 : 0;
-}
-
-static i32 host_load_file(const char *name, void *buf, u64 cap, u64 *out_size) {
-    if (out_size) *out_size = 0;
-    if (!sanitize_save_name(name) || !buf || cap == 0) return 0;
-    char path[512];
-    cstr_fmt(path, sizeof(path), "%s/.save/%s", g_rt.app_dir, name);
-    usize got = 0;
-    if (!os_file_read_prefix(path, buf, (usize)cap, &got, NULL)) return 0;
-    if (out_size) *out_size = (u64)got;
-    return 1;
-}
-
-/* ---- VM Guard Pages & Extension Registry ---- */
-void *platform_vm_alloc_guarded(usize payload_bytes, usize *out_aligned, usize *out_total) {
-    return os_vm_alloc_guarded(payload_bytes, out_aligned, out_total);
-}
-
-void platform_vm_protect(void *ptr, usize aligned_bytes, int writable) {
-    if (!ptr || aligned_bytes == 0) return;
-    os_vm_protect(ptr, aligned_bytes, writable ? OS_VM_PROT_RW : OS_VM_PROT_READ);
-}
-
-void platform_vm_free_guarded(void *ptr, usize total_bytes) {
-    if (ptr && total_bytes > 0) os_vm_release(ptr, total_bytes);
-}
-
-void platform_register_extension(const char *name, void *ext_vtable, usize vtable_size,
-                                 void *extra_region, usize extra_size) {
-    if (!name || g_rt.extension_count >= 16) return;
-    HostExtension *e = &g_rt.extensions[g_rt.extension_count++];
-    e->name         = name;
-    e->vtable       = ext_vtable;
-    e->vtable_size  = vtable_size;
-    e->extra_region = extra_region;
-    e->extra_size   = extra_size;
-}
-
-static void *host_get_extension(const char *name) {
-    if (!name) return NULL;
-    for (int i = 0; i < g_rt.extension_count; i++) {
-        if (cstr_eq(g_rt.extensions[i].name, name)) return g_rt.extensions[i].vtable;
-    }
-    return NULL;
-}
-
+/* ---- Guarded Double-Buffered Frame Arenas & HostAPI ---- */
 void jit_host_init_arenas(void) {
     g_rt.frame_arenas[0] = (u8 *)os_vm_alloc_guarded(FRAME_ARENA_SIZE, &g_rt.frame_arena_al, &g_rt.frame_arena_tot);
     g_rt.frame_arenas[1] = (u8 *)os_vm_alloc_guarded(FRAME_ARENA_SIZE, &g_rt.frame_arena_al, &g_rt.frame_arena_tot);
@@ -158,14 +81,6 @@ void jit_host_init_host_api(void) {
     g_rt.host_api.struct_size    = (u32)sizeof(HostAPI);
     g_rt.host_api.measure_text   = backend_measure_text;
     g_rt.host_api.set_clipboard  = backend_set_clipboard;
-    g_rt.host_api.math_powf      = host_math_powf;
-    g_rt.host_api.math_cbrtf     = host_math_cbrtf;
-    g_rt.host_api.math_expf      = host_math_expf;
-    g_rt.host_api.get_extension  = host_get_extension;
-    g_rt.host_api.upload_texture = backend_upload_texture;
-    g_rt.host_api.rng_seed       = host_rng_seed;
-    g_rt.host_api.save_file      = host_save_file;
-    g_rt.host_api.load_file      = host_load_file;
     g_rt.host_api.audio_push     = host_audio_push;
     g_rt.host_api.audio_tone     = host_audio_tone;
     g_rt.host_api.audio_stats    = host_audio_stats;
@@ -839,12 +754,6 @@ static void register_jit_bounds_state(TccBoundNewRegionFn reg, void *app_state, 
                                       DrawStream *ds, const HostAPI *host_api, Arena *frame_arena) {
     if (!g_rt.use_bounds || !reg) return;
     if (app_state && app_state_sz > 0) reg(app_state, (usize)app_state_sz);
-    for (int i = 0; i < g_rt.extension_count; i++) {
-        if (g_rt.extensions[i].vtable && g_rt.extensions[i].vtable_size > 0)
-            reg(g_rt.extensions[i].vtable, (usize)g_rt.extensions[i].vtable_size);
-        if (g_rt.extensions[i].extra_region && g_rt.extensions[i].extra_size > 0)
-            reg(g_rt.extensions[i].extra_region, (usize)g_rt.extensions[i].extra_size);
-    }
     fastc_register_bounds(&g_rt.app, reg);
     reg(&g_rt.app, sizeof(g_rt.app));
     reg(g_rt.app_title, sizeof(g_rt.app_title));

@@ -110,14 +110,6 @@ void backend_set_clipboard(const char *text) {
     /* Clipboard bridge is a JS host concern (navigator.clipboard). */
 }
 
-i32 backend_upload_texture(i32 tex_id, i32 w, i32 h, const u8 *rgba) {
-    (void)tex_id;
-    (void)w;
-    (void)h;
-    (void)rgba;
-    return 0; /* v1: no texture upload in freestanding wasm */
-}
-
 /* ---- JS host injection points (called from wasm_host.js) ---- */
 /* These write the same pending queues the X11 backend fills. */
 __attribute__((export_name("fastc_inject_key")))

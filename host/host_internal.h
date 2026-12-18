@@ -10,7 +10,6 @@
 #include "fastc.h"
 #include "os.h"
 #include "scratch.h"
-#include "platform_ext.h"
 #include "input_schema.h"
 #include "guest_ipc.h"
 #include "fastc_prof.h"
@@ -43,14 +42,6 @@ typedef struct {
     int   bt_count;
     float close_btn_x, close_btn_y, close_btn_w, close_btn_h;
 } CrashOverlay;
-
-typedef struct {
-    const char *name;
-    void       *vtable;
-    usize       vtable_size;
-    void       *extra_region;
-    usize       extra_size;
-} HostExtension;
 
 enum {
     HOST_WIN_MIN_W = 320,
@@ -206,10 +197,6 @@ typedef struct {
     char      plugin_name[64];
     u32       plugin_caps;
     char      last_tooltip[2048];
-
-    /* Extension registry */
-    HostExtension extensions[16];
-    int           extension_count;
 } PlatformRuntime;
 
 extern PlatformRuntime g_rt;
@@ -372,6 +359,5 @@ void  backend_present(const DrawStream *ds, const FrameOutput *out, Vec2 mp, int
 int   backend_save_screenshot(const char *path, int win_w, int win_h);
 float backend_measure_text(i32 font_tag, float font_px, const char *text, i32 len);
 void  backend_set_clipboard(const char *text);
-i32   backend_upload_texture(i32 tex_id, i32 w, i32 h, const u8 *rgba);
 
 #endif /* HOST_INTERNAL_H */

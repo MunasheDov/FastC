@@ -142,22 +142,6 @@ int fastc_init_wasm(int win_w, int win_h) {
     g_host_api.struct_size = (u32)sizeof(HostAPI);
     g_host_api.measure_text = backend_measure_text;
     g_host_api.set_clipboard = backend_set_clipboard;
-    g_host_api.math_powf = NULL; /* filled below via libm-free shims */
-    extern float wasm_powf(float, float);
-    extern float wasm_cbrtf(float);
-    extern float wasm_expf(float);
-    g_host_api.math_powf = wasm_powf;
-    g_host_api.math_cbrtf = wasm_cbrtf;
-    g_host_api.math_expf = wasm_expf;
-    g_host_api.get_extension = NULL;
-    g_host_api.upload_texture = backend_upload_texture;
-    g_host_api.rng_seed = NULL; /* set below */
-    extern u64 wasm_rng_seed(void);
-    g_host_api.rng_seed = wasm_rng_seed;
-    extern i32 wasm_save_file(const char *, const void *, u64);
-    extern i32 wasm_load_file(const char *, void *, u64, u64 *);
-    g_host_api.save_file = wasm_save_file;
-    g_host_api.load_file = wasm_load_file;
     g_host_api.audio_push = wasm_audio_push;
     g_host_api.audio_tone = wasm_audio_tone;
     g_host_api.audio_stats = wasm_audio_stats;

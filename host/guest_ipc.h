@@ -87,9 +87,6 @@ typedef struct {
     f32  font_px;
     f32  window_width;
     f32  window_height;
-    f32  copy_toast_timer;
-    f32  copy_toast_x;
-    f32  copy_toast_y;
     u32  title_len;                 /* bytes follow header in payload order below */
     u32  tooltip_len;
     u32  cmd_count;

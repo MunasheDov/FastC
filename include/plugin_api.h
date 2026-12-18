@@ -22,10 +22,6 @@
 #define FONT_MONO_TAG    ((mu_Font)(usize)FONT_MONO_ID)
 #define FONT_MONO_ADVANCE 0.625f /* 10 px at 16 px */
 
-/* Custom RGBA texture icon IDs: pass MU_ICON_TEX(tex_id) to mu_draw_icon() */
-#define MU_ICON_TEX_BASE 100
-#define MU_ICON_TEX(id)  (MU_ICON_TEX_BASE + (id))
-#define HOST_MAX_TEXTURES 32
 #define HOST_AUDIO_SAMPLE_RATE 48000
 #define HOST_AUDIO_CHANNELS 2
 
@@ -59,23 +55,7 @@ typedef struct {
     /* font_tag: 0=regular, 1=bold, 2=small (0.8x), 3=large (1.35x), 4=title (1.75x bold), 5=mono */
     f32   (*measure_text)(i32 font_tag, f32 font_px, const char *text, i32 len);
     void  (*set_clipboard)(const char *text);
-    f32   (*math_powf)(f32 x, f32 y);
-    f32   (*math_cbrtf)(f32 x);
-    f32   (*math_expf)(f32 x);
-    /* Extension registry: plugins request optional host modules by name (e.g. "sysinfo") */
-    void *(*get_extension)(const char *name);
-    /* Upload RGBA8888 pixels into texture slot 1..HOST_MAX_TEXTURES; draw via mu_draw_icon(ctx, MU_ICON_TEX(id), r, tint) */
-    i32   (*upload_texture)(i32 tex_id, i32 w, i32 h, const u8 *rgba);
-    /* Non-zero entropy seed from OS clock/urandom for PRNG initialization */
-    u64   (*rng_seed)(void);
-    /* Scoped persistence under <app_dir>/.save/<name> (returns 1 on success, 0 on error) */
-    i32   (*save_file)(const char *name, const void *data, u64 size);
-    i32   (*load_file)(const char *name, void *buf, u64 cap, u64 *out_size);
-    /* Audio (appended API; check struct_size before use in old plugins).
-       Samples are float32 interleaved in [-1,1] (clipped by host).
-       audio_push returns frames accepted. audio_tone is a convenience
-       oscillator blip (sine, 10% fade in/out). agent introspection via
-       the audio_stats MCP tool (see docs/AGENTS.md). */
+    /* Audio: float32 interleaved samples in [-1, 1] (clipped by host). */
     i32   (*audio_push)(const f32 *samples, i32 frames, i32 channels);
     i32   (*audio_tone)(f32 freq_hz, i32 duration_ms, f32 volume);
     i32   (*audio_stats)(AudioStats *out_stats);
@@ -261,8 +241,6 @@ typedef struct {
     const char *window_title;
     Vec2        window_size; /* desired pixels; nonpositive dimensions mean no request */
     const char *tooltip_text;
-    f32         copy_toast_timer;
-    Vec2        copy_toast_pos;
 } FrameOutput;
 
 struct App;

@@ -25,7 +25,6 @@ extern int   backend_event_fd(void);
 extern void  backend_present(const DrawStream *ds, const FrameOutput *out, Vec2 mp, int win_w, int win_h);
 extern float backend_measure_text(i32 font_tag, float font_px, const char *text, i32 len);
 extern void  backend_set_clipboard(const char *text);
-extern i32   backend_upload_texture(i32 tex_id, i32 w, i32 h, const u8 *rgba);
 
 extern u32 app_api_version(void);
 extern u64 app_state_size(void);
@@ -34,50 +33,7 @@ extern FrameOutput app_step(void *state, Arena *arena, DrawStream *ds, FrameInpu
 extern void app_shutdown(void *state);
 
 static volatile i32 g_running = 1;
-
-static float math_powf_(float x, float y) { return powf(x, y); }
-static float math_cbrtf_(float x) { return cbrtf(x); }
-static float math_expf_(float x) { return expf(x); }
-
 static const char *g_app_dir = "apps/demo";
-
-static u64 rng_seed_fn(void) {
-    return os_random_u64();
-}
-
-static int save_ok(const char *name) {
-    if (!name || !name[0]) return 0;
-    for (const char *p = name; *p; p++) {
-        u8 c = (u8)*p;
-        if (!(ascii_is_alnum(c) || c == '_' || c == '-' || c == '.')) return 0;
-    }
-    if (cstr_find(name, "..")) return 0;
-    return 1;
-}
-
-static i32 save_file_fn(const char *name, const void *data, u64 size) {
-    if (!save_ok(name) || (!data && size > 0)) return 0;
-    char dir[384], path[512];
-    cstr_fmt(dir, sizeof(dir), "%s/.save", g_app_dir);
-    os_dir_ensure(dir);
-    cstr_fmt(path, sizeof(path), "%s/%s", dir, name);
-    return os_file_write_all(path, data, (usize)size) ? 1 : 0;
-}
-
-static i32 load_file_fn(const char *name, void *buf, u64 cap, u64 *out_size) {
-    if (!save_ok(name) || !buf) return 0;
-    char path[512];
-    cstr_fmt(path, sizeof(path), "%s/.save/%s", g_app_dir, name);
-    usize r = 0;
-    if (!os_file_read_prefix(path, buf, (usize)cap, &r, NULL)) return 0;
-    if (out_size) *out_size = (u64)r;
-    return 1;
-}
-
-static void *no_extension(const char *name) {
-    (void)name;
-    return NULL;
-}
 
 static double now_sec(void) {
     return (double)os_now_ns() * 1e-9;
@@ -119,14 +75,6 @@ int main(int argc, char **argv) {
     host.struct_size = (u32)sizeof(HostAPI);
     host.measure_text = backend_measure_text;
     host.set_clipboard = backend_set_clipboard;
-    host.math_powf = math_powf_;
-    host.math_cbrtf = math_cbrtf_;
-    host.math_expf = math_expf_;
-    host.get_extension = no_extension;
-    host.upload_texture = backend_upload_texture;
-    host.rng_seed = rng_seed_fn;
-    host.save_file = save_file_fn;
-    host.load_file = load_file_fn;
     host.audio_push = host_audio_push;
     host.audio_tone = host_audio_tone;
     host.audio_stats = host_audio_stats;

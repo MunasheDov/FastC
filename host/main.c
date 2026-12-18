@@ -431,7 +431,6 @@ static int host_shutdown_and_restart(int launch, int mcp_stdio_on,
     probes_shutdown_all();
     fastc_shutdown(&g_rt.app);
     draw_stream_free(&g_rt.draw_stream);
-    platform_shutdown_app_extensions();
     os_mem_free(g_rt.app_state);
     os_mem_free(g_rt.state_schema);
     if (mcp_stdio_on) mcp_stdio_shutdown();
@@ -540,7 +539,6 @@ int main(int argc, char **argv) {
         if (g_rt.status_fd >= 0) os_file_close_handle(g_rt.status_fd);
         return 1;
     }
-    platform_init_app_extensions();
     jit_host_init_arenas();
     jit_host_init_host_api();
     g_rt.start_time_ns = platform_now_ns();

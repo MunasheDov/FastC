@@ -25,7 +25,7 @@ int main(void) {
         draw_stream_sdf_raw(ds, sdf);
         draw_stream_clip_raw(ds, mu_rect(0, 0, DRAW_STREAM_UNCLIPPED, DRAW_STREAM_UNCLIPPED));
         draw_stream_rect_raw(ds, mu_rect(200, 100, 80, 60), mu_color(1, 2, 3, 255));
-        draw_stream_icon_raw(ds, MU_ICON_TEX(1), mu_rect(210, 110, 16, 16), mu_color(4, 5, 6, 255));
+        draw_stream_icon_raw(ds, UI_ICON_CHECK, mu_rect(210, 110, 16, 16), mu_color(4, 5, 6, 255));
     }
     FrameOutput out = {0};
     out.window_title = "odd"; /* Also exercise unaligned wire records. */

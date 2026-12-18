@@ -712,9 +712,6 @@ static int build_frame_payload(const FrameOutput *out, unsigned char **out_buf, 
     hdr.font_px = out->font_px;
     hdr.window_width = out->window_size.x;
     hdr.window_height = out->window_size.y;
-    hdr.copy_toast_timer = out->copy_toast_timer;
-    hdr.copy_toast_x = out->copy_toast_pos.x;
-    hdr.copy_toast_y = out->copy_toast_pos.y;
     hdr.title_len = out->window_title ? (u32)(usize)cstr_len(out->window_title) + 1 : 0;
     hdr.tooltip_len = out->tooltip_text ? (u32)(usize)cstr_len(out->tooltip_text) + 1 : 0;
 
@@ -1091,7 +1088,6 @@ int guest_run(int ipc_fd, int crash_fd, const char *app_dir) {
     guest_install_crash_handlers();
 
     g_rt.clang_mu = os_mutex_create();
-    platform_init_app_extensions();
     jit_host_init_arenas();
     jit_host_init_host_api();
     g_rt.host_api.set_clipboard = stage_clipboard;
@@ -1804,9 +1800,6 @@ int host_supervisor_step(const FrameInput *in, FrameOutput *out, int *crashed) {
             out->font_px = h->font_px;
             out->window_size.x = h->window_width;
             out->window_size.y = h->window_height;
-            out->copy_toast_timer = h->copy_toast_timer;
-            out->copy_toast_pos.x = h->copy_toast_x;
-            out->copy_toast_pos.y = h->copy_toast_y;
             /* Strings: point into wire buffer (valid until next step/recv). */
             const char *sp = (const char *)pl + sizeof(FrameWireHeader);
             out->window_title = h->title_len ? sp : "";

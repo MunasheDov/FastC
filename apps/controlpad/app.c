@@ -42,6 +42,27 @@ internal void pad_slider(App *app, const char *key, const char *name, f32 *value
     ui_end(app);
 }
 
+static f32 midi_note_hz(i32 note) {
+    static const f32 semitone[12] = {
+        1.0000000f, 1.0594631f, 1.1224620f, 1.1892071f,
+        1.2599210f, 1.3348399f, 1.4142136f, 1.4983071f,
+        1.5874011f, 1.6817928f, 1.7817974f, 1.8877486f,
+    };
+    i32 diff = note - 69;
+    i32 oct = diff >= 0 ? diff / 12 : (diff - 11) / 12;
+    i32 rem = diff - oct * 12;
+    f32 hz = 440.0f * semitone[rem];
+    while (oct > 0) {
+        hz *= 2.0f;
+        oct--;
+    }
+    while (oct < 0) {
+        hz *= 0.5f;
+        oct++;
+    }
+    return hz;
+}
+
 void draw(App *app, AppState *st) {
     FrameInput *in = &app->input;
     const mu_Color accents[5] = {{70, 130, 245, 255}, {46, 205, 140, 255}, {240, 170, 60, 255}, {230, 80, 120, 255}, {170, 110, 240, 255}};
@@ -68,8 +89,8 @@ void draw(App *app, AppState *st) {
             st->seq_timer -= duration;
             st->seq_step = (st->seq_step + 1) & 15;
             i32 note = st->seq_note[st->seq_step];
-            if (st->seq_on[st->seq_step] && note >= 0 && (st->toggles & 1) && app->host && app->host->audio_tone && app->host->math_powf) {
-                f32 hz = 440.0f * app->host->math_powf(2.0f, (f32)(note - 69) / 12.0f);
+            if (st->seq_on[st->seq_step] && note >= 0 && (st->toggles & 1) && app->host && app->host->audio_tone) {
+                f32 hz = midi_note_hz(note);
                 app->host->audio_tone(hz, Max(30, (i32)(duration * 900)), st->vol_master);
             }
         }

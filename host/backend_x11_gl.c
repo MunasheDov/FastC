@@ -78,15 +78,6 @@ static unsigned char *g_ttf_mono_buf = NULL;
 static usize         g_ttf_mono_sz  = 0;
 static BakedFont      g_fonts[FONT_SLOTS]; /* 0:reg, 1:med/bold, 2:small, 3:large, 4:title(bold), 5:mono */
 
-/* ---- Custom RGBA Texture Slots (1..HOST_MAX_TEXTURES) ---- */
-typedef struct {
-    GLuint tex;
-    int    w;
-    int    h;
-} UserTex;
-
-static UserTex g_user_tex[HOST_MAX_TEXTURES + 1];
-
 /* ---- X11 / GLX State ---- */
 static int        g_headless   = 0;
 static Display   *g_dpy        = NULL;
@@ -495,21 +486,6 @@ float backend_measure_text(i32 font_tag, float font_px, const char *text, i32 le
 #endif
 }
 
-i32 backend_upload_texture(i32 tex_id, i32 w, i32 h, const u8 *rgba) {
-    if (tex_id < 1 || tex_id > HOST_MAX_TEXTURES || w <= 0 || h <= 0 || !rgba) return 0;
-    UserTex *ut = &g_user_tex[tex_id];
-    ut->w = w;
-    ut->h = h;
-    if (!g_headless) {
-        if (!ut->tex) glGenTextures(1, &ut->tex);
-        glBindTexture(GL_TEXTURE_2D, ut->tex);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
-    }
-    return tex_id;
-}
-
 void backend_set_clipboard(const char *text) {
     if (!text) return;
     usize raw_len = strnlen(text, HOST_CLIPBOARD_MAX);
@@ -848,27 +824,8 @@ static void render_draw_stream(const DrawStream *ds, int win_w, int win_h, float
                 break;
             }
             case DRAW_CMD_ICON: {
-                if (cmd->u.icon.id > UI_ICON_NONE && cmd->u.icon.id < MU_ICON_TEX_BASE) {
+                if (cmd->u.icon.id > UI_ICON_NONE) {
                     gl_draw_ui_icon(cmd->u.icon.id, cmd->u.icon.rect, cmd->u.icon.color);
-                } else if (cmd->u.icon.id >= MU_ICON_TEX_BASE && cmd->u.icon.id <= MU_ICON_TEX_BASE + HOST_MAX_TEXTURES) {
-                    int tid = cmd->u.icon.id - MU_ICON_TEX_BASE;
-                    UserTex *ut = &g_user_tex[tid];
-                    if (ut->tex) {
-                        mu_Rect r = cmd->u.icon.rect;
-                        glEnable(GL_TEXTURE_2D);
-                        glBindTexture(GL_TEXTURE_2D, ut->tex);
-                        glColor4ub(cmd->u.icon.color.r, cmd->u.icon.color.g, cmd->u.icon.color.b, cmd->u.icon.color.a);
-                        glBegin(GL_QUADS);
-                        glTexCoord2f(0.0f, 0.0f);
-                        glVertex2f((float)r.x,         (float)r.y);
-                        glTexCoord2f(1.0f, 0.0f);
-                        glVertex2f((float)(r.x + r.w), (float)r.y);
-                        glTexCoord2f(1.0f, 1.0f);
-                        glVertex2f((float)(r.x + r.w), (float)(r.y + r.h));
-                        glTexCoord2f(0.0f, 1.0f);
-                        glVertex2f((float)r.x,         (float)(r.y + r.h));
-                        glEnd();
-                    }
                 }
                 break;
             }
@@ -947,21 +904,6 @@ static void render_overlays(const FrameOutput *out, Vec2 mp, int win_w, int win_
             }
             gl_draw_text(2, x + pad_x, y + pad_y + (float)index * line_h, sz, line_buf, text_col);
         }
-    }
-
-    if (out->copy_toast_timer > 0.0f) {
-        float af = out->copy_toast_timer / 0.45f;
-        if (af > 1.0f) af = 1.0f;
-        u8 a = (u8)(af * 240.0f);
-        float drift = (1.1f - out->copy_toast_timer) * 24.0f;
-        float sz = 15.0f;
-        float tw = backend_measure_text(2, sz, "Copied!", 7);
-        float bw = ceilf(tw + 20.0f), bh = ceilf(sz * 0.80f + 10.0f);
-        float x = floorf(out->copy_toast_pos.x + 12.0f);
-        float y = floorf(out->copy_toast_pos.y - bh - 8.0f - drift);
-        gl_draw_rect(x, y, bw, bh, (mu_Color){31, 34, 39, a});
-        gl_draw_rect_outline(x, y, bw, bh, (mu_Color){58, 63, 72, a});
-        gl_draw_text(2, x + 10.0f, y + 5.0f, sz, "Copied!", (mu_Color){228, 233, 240, a});
     }
     render_flush_all();
 }
@@ -1590,7 +1532,6 @@ void backend_shutdown(void) {
     g_ttf_mono_buf = NULL;
     free(g_ttf_reg_buf);
     memset(g_fonts, 0, sizeof(g_fonts));
-    memset(g_user_tex, 0, sizeof(g_user_tex));
     g_ttf_reg_buf = g_ttf_bold_buf = NULL;
 }
 
