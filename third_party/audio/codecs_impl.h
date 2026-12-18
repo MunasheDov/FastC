@@ -23,4 +23,15 @@ i32           media_codec_read_48k_stereo(MediaDecoder *dec, f32 *out_stereo, i3
 f32           media_codec_position_sec(const MediaDecoder *dec);
 void          media_codec_close(MediaDecoder *dec);
 
+/* Fast prefix scan (stops at first audible block, capped at 60s) for instant head deadspace trim. */
+b32           media_codec_find_lead_silence(const char *path, u8 fmt,
+                                            f32 rms_thresh, f32 margin_sec, f32 min_silence_sec,
+                                            f32 *out_auto_start);
+
+/* Full native-rate single-pass analysis: perceptual dB audio strength envelope [0..255]
+ * plus exact leading/trailing deadspace auto-crop points. */
+b32           media_codec_analyze(const char *path, u8 fmt, u8 *out_bins, i32 bin_count,
+                                  f32 rms_thresh, f32 margin_sec, f32 min_silence_sec,
+                                  f32 *out_auto_start, f32 *out_auto_end);
+
 #endif /* FASTC_AUDIO_CODECS_IMPL_H */

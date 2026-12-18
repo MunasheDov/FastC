@@ -19,6 +19,7 @@ enum {
     MEDIA_PATH_MAX    = 384,
     MEDIA_QUERY_MAX   = 128,
     MEDIA_BROWSE_MAX  = 64,
+    MEDIA_WAVE_BINS   = 256,
     MEDIA_VIEW_MAP_BYTES = 256 * 1024,
 };
 
@@ -107,6 +108,10 @@ typedef struct {
     f32  duration_sec;     /* full file duration */
     f32  crop_start_sec;   /* active start trim */
     f32  crop_end_sec;     /* active end trim (<= 0 = full duration) */
+    b32  crop_is_auto;     /* 1 if active crop came from automatic deadspace trim */
+    b32  wave_ready;       /* 1 if wave_bins holds the active track's strength graph */
+    u64  wave_track_hash;
+    u8   wave_bins[MEDIA_WAVE_BINS];
     u64  track_hash;
     char track_relpath[MEDIA_PATH_MAX];
     char track_name[MEDIA_NAME_MAX];

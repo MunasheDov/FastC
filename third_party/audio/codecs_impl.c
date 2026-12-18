@@ -23,6 +23,7 @@
 #undef int64
 #undef uint64
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -331,4 +332,140 @@ void media_codec_close(MediaDecoder *d) {
     else if (d->fmt == CODEC_FMT_OGG && d->ogg) stb_vorbis_close(d->ogg);
     else if (d->fmt == CODEC_FMT_PCM && d->pcm_fp) fclose(d->pcm_fp);
     free(d);
+}
+
+static f32 stereo_block_rms(const f32 *samples, i32 frames) {
+    if (!samples || frames <= 0) return 0.0f;
+    double sum = 0.0;
+    for (i32 i = 0; i < frames * 2; ++i) {
+        double v = (double)samples[i];
+        sum += v * v;
+    }
+    return (f32)sqrt(sum / (double)(frames * 2));
+}
+
+static u8 rms_to_u8_db(f32 rms) {
+    if (rms <= 1e-6f) return 0u;
+    f32 db = 20.0f * log10f(rms);
+    /* Map -54 dBFS .. 0 dBFS linearly onto 0 .. 255 for Tufte perceptual strength graphs. */
+    f32 norm = (db + 54.0f) / 54.0f;
+    if (norm <= 0.0f) return 0u;
+    if (norm >= 1.0f) return 255u;
+    return (u8)(norm * 255.0f + 0.5f);
+}
+
+b32 media_codec_find_lead_silence(const char *path, u8 fmt,
+                                  f32 rms_thresh, f32 margin_sec, f32 min_silence_sec,
+                                  f32 *out_auto_start) {
+    if (out_auto_start) *out_auto_start = 0.0f;
+    f32 dur = 0.0f;
+    u32 sr = 48000u;
+    MediaDecoder *d = media_codec_open(path, fmt, &dur, &sr);
+    if (!d) return 0;
+    if (sr == 0u) sr = 48000u;
+
+    f32 buf[CODEC_SRC_BUF_FRAMES * 2];
+    u64 max_frames = (u64)sr * 60u; /* cap prefix probe to 60s */
+    u64 seen = 0;
+    b32 found = 0;
+    while (seen < max_frames) {
+        i32 got = decode_raw_stereo(d, buf, CODEC_SRC_BUF_FRAMES);
+        if (got <= 0) break;
+        if (stereo_block_rms(buf, got) >= rms_thresh) {
+            found = 1;
+            break;
+        }
+        seen += (u64)got;
+    }
+    media_codec_close(d);
+
+    if (found && out_auto_start) {
+        f32 lead_sec = (f32)((f64)seen / (f64)sr);
+        if (lead_sec > min_silence_sec) {
+            f32 trim = lead_sec - margin_sec;
+            if (trim > 0.05f && (dur <= 0.0f || trim < dur - 0.25f)) {
+                *out_auto_start = trim;
+            }
+        }
+    }
+    return 1;
+}
+
+b32 media_codec_analyze(const char *path, u8 fmt, u8 *out_bins, i32 bin_count,
+                        f32 rms_thresh, f32 margin_sec, f32 min_silence_sec,
+                        f32 *out_auto_start, f32 *out_auto_end) {
+    if (out_auto_start) *out_auto_start = 0.0f;
+    if (out_auto_end) *out_auto_end = 0.0f;
+    if (out_bins && bin_count > 0) memset(out_bins, 0, (size_t)bin_count);
+
+    f32 dur = 0.0f;
+    u32 sr = 48000u;
+    MediaDecoder *d = media_codec_open(path, fmt, &dur, &sr);
+    if (!d) return 0;
+    if (sr == 0u) sr = 48000u;
+
+    u64 total_est = d->total_src_frames;
+    f32 *bin_max = NULL;
+    if (out_bins && bin_count > 0) {
+        bin_max = (f32 *)calloc((size_t)bin_count, sizeof(f32));
+    }
+
+    f32 buf[CODEC_SRC_BUF_FRAMES * 2];
+    u64 frame_pos = 0;
+    u64 first_audible = 0;
+    u64 last_audible = 0;
+    b32 any_audible = 0;
+
+    for (;;) {
+        i32 got = decode_raw_stereo(d, buf, CODEC_SRC_BUF_FRAMES);
+        if (got <= 0) break;
+        f32 rms = stereo_block_rms(buf, got);
+        if (rms >= rms_thresh) {
+            if (!any_audible) {
+                first_audible = frame_pos;
+                any_audible = 1;
+            }
+            last_audible = frame_pos + (u64)got;
+        }
+        if (bin_max && total_est > 0u) {
+            i32 b0 = (i32)((frame_pos * (u64)bin_count) / total_est);
+            i32 b1 = (i32)(((frame_pos + (u64)got) * (u64)bin_count) / total_est);
+            if (b0 < 0) b0 = 0;
+            if (b0 >= bin_count) b0 = bin_count - 1;
+            if (b1 < b0) b1 = b0;
+            if (b1 >= bin_count) b1 = bin_count - 1;
+            for (i32 b = b0; b <= b1; ++b) {
+                if (rms > bin_max[b]) bin_max[b] = rms;
+            }
+        }
+        frame_pos += (u64)got;
+    }
+
+    f32 actual_dur = (frame_pos > 0u) ? (f32)((f64)frame_pos / (f64)sr) : dur;
+    media_codec_close(d);
+
+    if (out_bins && bin_max) {
+        for (i32 b = 0; b < bin_count; ++b) {
+            out_bins[b] = rms_to_u8_db(bin_max[b]);
+        }
+        free(bin_max);
+    }
+
+    if (any_audible && actual_dur > 0.5f) {
+        f32 first_sec = (f32)((f64)first_audible / (f64)sr);
+        f32 last_sec = (f32)((f64)last_audible / (f64)sr);
+        f32 cs = 0.0f;
+        f32 ce = 0.0f;
+        if (first_sec > min_silence_sec) {
+            f32 trim_s = first_sec - margin_sec;
+            if (trim_s > 0.05f && trim_s < actual_dur - 0.35f) cs = trim_s;
+        }
+        if (actual_dur - last_sec > min_silence_sec) {
+            f32 trim_e = last_sec + margin_sec;
+            if (trim_e > cs + 0.35f && trim_e < actual_dur - 0.05f) ce = trim_e;
+        }
+        if (out_auto_start) *out_auto_start = cs;
+        if (out_auto_end) *out_auto_end = ce;
+    }
+    return 1;
 }

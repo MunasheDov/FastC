@@ -19,6 +19,10 @@ enum {
     MEDIA_UNDO_MAX_HIST = 256,
 };
 
+#define MEDIA_AUTO_RMS_THRESH  0.008f /* ~-42 dBFS silence floor */
+#define MEDIA_AUTO_MARGIN_SEC  0.35f  /* keep 0.35s breathing space before/after audio */
+#define MEDIA_AUTO_MIN_SILENCE 0.60f  /* trigger auto-crop when lead/trail silence > 0.60s */
+
 /* ---- Dynamic Host-side Data Structures (zero fixed track/playlist/crop limits) ---- */
 
 typedef struct {
@@ -30,6 +34,10 @@ typedef struct {
     i64   modified_sec;
     u64   file_size;
     u64   content_hash;
+    f32   auto_crop_start;
+    f32   auto_crop_end;
+    u8   *wave_bins;     /* MEDIA_WAVE_BINS perceptual strength bins (lazy-allocated per analyzed track) */
+    u8    auto_analyzed; /* 0=none, 1=head-only, 2=full wave + head/tail */
     u8    format;
 } TrackItem;
 
@@ -44,6 +52,7 @@ typedef struct {
     u64   content_hash;
     f32   crop_start_sec;
     f32   crop_end_sec;
+    u8    cleared; /* 1 = user explicitly clicked Clear Crop (suppresses auto-crop) */
 } CropEntry;
 
 typedef struct {
@@ -68,6 +77,13 @@ typedef struct {
 } MediaScanReq;
 
 typedef struct {
+    char full_path[OS_PATH_MAX];
+    char relpath[MEDIA_PATH_MAX];
+    u64  content_hash;
+    u8   format;
+} MediaAnalyzeReq;
+
+typedef struct {
     int            initialized;
     int            headless;
     i32            shm_rw_fd;
@@ -77,6 +93,7 @@ typedef struct {
     char           app_name[64];
 
     OsAsyncWorker *scanner;
+    OsAsyncWorker *analyzer;
     OsMutex       *mu;
     OsCond        *cv;
     OsThread      *play_thread;
@@ -139,6 +156,7 @@ typedef struct {
     f32            cmd_crop_start;
     f32            cmd_crop_end;
     b32            cmd_paused;
+    b32            cmd_probe_auto_head;
 } MediaRuntime;
 
 static MediaRuntime g_media = {
@@ -239,6 +257,7 @@ static void free_track_array(TrackItem *arr, u32 count) {
     for (u32 i = 0; i < count; ++i) {
         os_mem_free(arr[i].name);
         os_mem_free(arr[i].relpath);
+        os_mem_free(arr[i].wave_bins);
     }
     os_mem_free(arr);
 }
@@ -315,22 +334,36 @@ static CropEntry *find_crop_locked(const char *relpath, u64 content_hash) {
     return NULL;
 }
 
-static f32 effective_track_duration_locked(u32 tid, f32 *out_cs, f32 *out_ce, u8 *out_has_crop) {
+static f32 effective_track_duration_locked(u32 tid, f32 *out_cs, f32 *out_ce,
+                                           u8 *out_has_crop, b32 *out_is_auto) {
     if (out_cs) *out_cs = 0.0f;
     if (out_ce) *out_ce = 0.0f;
     if (out_has_crop) *out_has_crop = 0;
+    if (out_is_auto) *out_is_auto = 0;
     if (tid >= g_media.track_count) return 0.0f;
     const TrackItem *t = &g_media.tracks[tid];
     f32 dur = t->duration_sec;
     const CropEntry *c = find_crop_locked(t->relpath, t->content_hash);
-    if (!c) return dur;
-    f32 cs = Clamp(0.0f, c->crop_start_sec, Max(0.0f, dur - 0.05f));
-    f32 ce = (c->crop_end_sec > cs + 0.05f && (dur <= 0.0f || c->crop_end_sec < dur - 0.01f))
-        ? c->crop_end_sec : 0.0f;
+    f32 raw_cs = 0.0f;
+    f32 raw_ce = 0.0f;
+    b32 is_auto = 0;
+    if (c) {
+        if (c->cleared) return dur;
+        raw_cs = c->crop_start_sec;
+        raw_ce = c->crop_end_sec;
+    } else {
+        raw_cs = t->auto_crop_start;
+        raw_ce = t->auto_crop_end;
+        is_auto = 1;
+    }
+    f32 cs = Clamp(0.0f, raw_cs, Max(0.0f, dur - 0.05f));
+    f32 ce = (raw_ce > cs + 0.05f && (dur <= 0.0f || raw_ce < dur - 0.01f))
+        ? raw_ce : 0.0f;
     u8 cropped = (cs > 0.01f || ce > 0.0f) ? 1u : 0u;
     if (out_cs) *out_cs = cs;
     if (out_ce) *out_ce = ce;
     if (out_has_crop) *out_has_crop = cropped;
+    if (out_is_auto) *out_is_auto = (cropped && is_auto) ? 1 : 0;
     if (!cropped) return dur;
     f32 end = (ce > 0.0f) ? ce : dur;
     return Max(0.0f, end - cs);
@@ -489,11 +522,17 @@ static void persist_state_locked(void) {
                 g_media.playlist[i].relpath ? g_media.playlist[i].relpath : "");
     }
     for (u32 i = 0; i < g_media.crop_count; ++i) {
-        out_fmt(&out, "crop\t%016llx\t%.3f\t%.3f\t%s\n",
-                (u64)g_media.crops[i].content_hash,
-                (f64)g_media.crops[i].crop_start_sec,
-                (f64)g_media.crops[i].crop_end_sec,
-                g_media.crops[i].relpath ? g_media.crops[i].relpath : "");
+        if (g_media.crops[i].cleared) {
+            out_fmt(&out, "nocrop\t%016llx\t%s\n",
+                    (u64)g_media.crops[i].content_hash,
+                    g_media.crops[i].relpath ? g_media.crops[i].relpath : "");
+        } else {
+            out_fmt(&out, "crop\t%016llx\t%.3f\t%.3f\t%s\n",
+                    (u64)g_media.crops[i].content_hash,
+                    (f64)g_media.crops[i].crop_start_sec,
+                    (f64)g_media.crops[i].crop_end_sec,
+                    g_media.crops[i].relpath ? g_media.crops[i].relpath : "");
+        }
     }
     os_file_write_atomic(path, out.data ? out.data : "", out.len);
     out_free(&out);
@@ -555,12 +594,13 @@ static void push_playlist_entry_locked(const char *relpath, u64 hash, i32 tid) {
     e->track_id = tid;
 }
 
-static void upsert_crop_entry_locked(const char *relpath, u64 hash, f32 cs, f32 ce) {
+static void upsert_crop_entry_locked(const char *relpath, u64 hash, f32 cs, f32 ce, u8 cleared) {
     if (!relpath || !relpath[0]) return;
     CropEntry *ex = find_crop_locked(relpath, hash);
     if (ex) {
         ex->crop_start_sec = cs;
         ex->crop_end_sec = ce;
+        ex->cleared = cleared;
         if (hash) ex->content_hash = hash;
         return;
     }
@@ -577,6 +617,7 @@ static void upsert_crop_entry_locked(const char *relpath, u64 hash, f32 cs, f32 
     e->content_hash = hash;
     e->crop_start_sec = cs;
     e->crop_end_sec = ce;
+    e->cleared = cleared;
 }
 
 static void load_persisted_state_locked(char *out_saved_dir, usize saved_dir_cap) {
@@ -639,7 +680,16 @@ static void load_persisted_state_locked(char *out_saved_dir, usize saved_dir_cap
                 u64 h = parse_hex_u64(c1.head);
                 f32 cs = parse_f32_s8(c2.head);
                 f32 ce = parse_f32_s8(c3.head);
-                upsert_crop_entry_locked(rel, h, cs, ce);
+                u8 cleared = (cs <= 0.01f && ce <= 0.01f) ? 1u : 0u;
+                upsert_crop_entry_locked(rel, h, cs, ce, cleared);
+            }
+        } else if (s8_eq(c0.head, s8_lit("nocrop"))) {
+            s8_cut_result c1 = s8_cut(c0.tail, '\t');
+            if (c1.ok && c1.tail.len > 0) {
+                char rel[MEDIA_PATH_MAX];
+                s8_copy_z(c1.tail, rel, sizeof(rel));
+                u64 h = parse_hex_u64(c1.head);
+                upsert_crop_entry_locked(rel, h, 0.0f, 0.0f, 1u);
             }
         }
     }
@@ -670,6 +720,7 @@ static void capture_undo_snap_locked(MediaUndoSnap *dst) {
                 dst->crops[i].content_hash = g_media.crops[i].content_hash;
                 dst->crops[i].crop_start_sec = g_media.crops[i].crop_start_sec;
                 dst->crops[i].crop_end_sec = g_media.crops[i].crop_end_sec;
+                dst->crops[i].cleared = g_media.crops[i].cleared;
             }
         }
     }
@@ -718,7 +769,8 @@ static void restore_undo_snap_locked(i32 idx) {
     g_media.crop_count = g_media.crop_cap = 0;
     for (u32 i = 0; i < s->crop_count; ++i) {
         upsert_crop_entry_locked(s->crops[i].relpath, s->crops[i].content_hash,
-                                 s->crops[i].crop_start_sec, s->crops[i].crop_end_sec);
+                                 s->crops[i].crop_start_sec, s->crops[i].crop_end_sec,
+                                 s->crops[i].cleared);
     }
     g_media.undo_cursor = idx;
     rebind_playlist_ids_locked();
@@ -728,13 +780,15 @@ static void restore_undo_snap_locked(i32 idx) {
     /* Re-apply active track's crop immediately to live audio thread and UI telemetry. */
     if (g_media.active_track_id >= 0 && (u32)g_media.active_track_id < g_media.track_count) {
         f32 cs = 0.0f, ce = 0.0f;
-        effective_track_duration_locked((u32)g_media.active_track_id, &cs, &ce, NULL);
+        b32 is_auto = 0;
+        effective_track_duration_locked((u32)g_media.active_track_id, &cs, &ce, NULL, &is_auto);
         g_media.cmd_crop_start = cs;
         g_media.cmd_crop_end = ce;
         g_media.cmd_mask |= MEDIA_CMD_BIT_CROP;
         if (g_media.view) {
             g_media.view->crop_start_sec = cs;
             g_media.view->crop_end_sec = ce;
+            g_media.view->crop_is_auto = is_auto;
         }
         os_cond_signal(g_media.cv);
     }
@@ -756,7 +810,7 @@ static void publish_view_locked(void) {
     for (u32 i = 0; i < g_media.playlist_count; ++i) {
         i32 tid = g_media.playlist[i].track_id;
         if (tid >= 0 && (u32)tid < g_media.track_count) {
-            pl_total += (f64)effective_track_duration_locked((u32)tid, NULL, NULL, NULL);
+            pl_total += (f64)effective_track_duration_locked((u32)tid, NULL, NULL, NULL, NULL);
         }
     }
     v->playlist_count = g_media.playlist_count;
@@ -793,7 +847,7 @@ static void publish_view_locked(void) {
         r->file_size = t->file_size;
         r->content_hash = t->content_hash;
         r->format = t->format;
-        effective_track_duration_locked(tid, &r->crop_start_sec, &r->crop_end_sec, &r->has_crop);
+        effective_track_duration_locked(tid, &r->crop_start_sec, &r->crop_end_sec, &r->has_crop, NULL);
         for (u32 p = 0; p < g_media.playlist_count; ++p) {
             if (g_media.playlist[p].track_id == (i32)tid) {
                 r->in_playlist = 1;
@@ -827,7 +881,7 @@ static void publish_view_locked(void) {
             r->modified_sec = t->modified_sec;
             r->file_size = t->file_size;
             r->format = t->format;
-            effective_track_duration_locked((u32)pe->track_id, &r->crop_start_sec, &r->crop_end_sec, &r->has_crop);
+            effective_track_duration_locked((u32)pe->track_id, &r->crop_start_sec, &r->crop_end_sec, &r->has_crop, NULL);
         } else {
             r->track_id = 0xFFFFFFFFu;
             const char *sl = pe->relpath ? cstr_find_last_char(pe->relpath, '/') : NULL;
@@ -845,7 +899,10 @@ static void queue_open_track_locked(u32 tid, u32 source, i32 pl_idx, f32 start_o
     if (tid >= g_media.track_count) return;
     const TrackItem *t = &g_media.tracks[tid];
     f32 cs = 0.0f, ce = 0.0f;
-    effective_track_duration_locked(tid, &cs, &ce, NULL);
+    b32 is_auto = 0;
+    effective_track_duration_locked(tid, &cs, &ce, NULL, &is_auto);
+    const CropEntry *ce_entry = find_crop_locked(t->relpath, t->content_hash);
+    b32 need_head_probe = (!ce_entry && t->auto_analyzed == 0 && start_override < 0.0f) ? 1 : 0;
 
     g_media.play_source = source;
     g_media.active_track_id = (i32)tid;
@@ -860,6 +917,7 @@ static void queue_open_track_locked(u32 tid, u32 source, i32 pl_idx, f32 start_o
     g_media.cmd_crop_start = cs;
     g_media.cmd_crop_end = ce;
     g_media.cmd_open_start_sec = (start_override >= 0.0f) ? start_override : cs;
+    g_media.cmd_probe_auto_head = need_head_probe;
     g_media.cmd_mask &= ~(MEDIA_CMD_BIT_STOP | MEDIA_CMD_BIT_SEEK | MEDIA_CMD_BIT_PAUSE);
     g_media.cmd_mask |= MEDIA_CMD_BIT_OPEN;
 
@@ -871,10 +929,30 @@ static void queue_open_track_locked(u32 tid, u32 source, i32 pl_idx, f32 start_o
     g_media.view->position_sec = g_media.cmd_open_start_sec;
     g_media.view->crop_start_sec = cs;
     g_media.view->crop_end_sec = ce;
+    g_media.view->crop_is_auto = is_auto;
     g_media.view->track_hash = t->content_hash;
     s8_copy_z(s8_from_cstr(t->relpath), g_media.view->track_relpath, sizeof(g_media.view->track_relpath));
     s8_copy_z(s8_from_cstr(t->name), g_media.view->track_name, sizeof(g_media.view->track_name));
     g_media.view->error_text[0] = '\0';
+
+    if (t->auto_analyzed >= 2 && t->wave_bins) {
+        MemoryCopy(g_media.view->wave_bins, t->wave_bins, MEDIA_WAVE_BINS);
+        g_media.view->wave_track_hash = t->content_hash;
+        g_media.view->wave_ready = 1;
+    } else {
+        MemoryZero(g_media.view->wave_bins, MEDIA_WAVE_BINS);
+        g_media.view->wave_track_hash = t->content_hash;
+        g_media.view->wave_ready = 0;
+        if (g_media.analyzer) {
+            MediaAnalyzeReq areq;
+            MemoryZero(&areq, sizeof(areq));
+            s8_copy_z(s8_from_cstr(g_media.cmd_full_path), areq.full_path, sizeof(areq.full_path));
+            s8_copy_z(s8_from_cstr(t->relpath), areq.relpath, sizeof(areq.relpath));
+            areq.content_hash = t->content_hash;
+            areq.format = t->format;
+            os_worker_submit(g_media.analyzer, &areq);
+        }
+    }
 
     publish_view_locked();
     os_cond_signal(g_media.cv);
@@ -1081,6 +1159,55 @@ static void media_scan_job(const void *raw_req, void *user_ctx) {
     os_mutex_unlock(g_media.mu);
 }
 
+/* ---- Background Perceptual Audio Strength & Deadspace Auto-Crop Analyzer ---- */
+static void media_analyze_job(const void *raw_req, void *user_ctx) {
+    (void)user_ctx;
+    const MediaAnalyzeReq *req = (const MediaAnalyzeReq *)raw_req;
+    if (!req || !req->full_path[0]) return;
+
+    u8 bins[MEDIA_WAVE_BINS];
+    f32 auto_cs = 0.0f;
+    f32 auto_ce = 0.0f;
+    if (!media_codec_analyze(req->full_path, req->format, bins, MEDIA_WAVE_BINS,
+                             MEDIA_AUTO_RMS_THRESH, MEDIA_AUTO_MARGIN_SEC,
+                             MEDIA_AUTO_MIN_SILENCE, &auto_cs, &auto_ce)) {
+        return;
+    }
+
+    os_mutex_lock(g_media.mu);
+    i32 tid = resolve_track_id_locked(req->relpath, req->content_hash, NULL);
+    if (tid >= 0 && (u32)tid < g_media.track_count) {
+        TrackItem *t = &g_media.tracks[tid];
+        t->auto_crop_start = auto_cs;
+        t->auto_crop_end = auto_ce;
+        t->auto_analyzed = 2;
+        if (!t->wave_bins) t->wave_bins = (u8 *)os_mem_alloc(MEDIA_WAVE_BINS);
+        if (t->wave_bins) MemoryCopy(t->wave_bins, bins, MEDIA_WAVE_BINS);
+
+        if (g_media.active_track_id == tid && g_media.view) {
+            MemoryCopy(g_media.view->wave_bins, bins, MEDIA_WAVE_BINS);
+            g_media.view->wave_track_hash = t->content_hash;
+            g_media.view->wave_ready = 1;
+
+            /* Only apply automatic crop if user has neither manually cropped nor cleared crop. */
+            if (!find_crop_locked(t->relpath, t->content_hash)) {
+                f32 cs = 0.0f, ce = 0.0f;
+                b32 is_auto = 0;
+                effective_track_duration_locked((u32)tid, &cs, &ce, NULL, &is_auto);
+                g_media.cmd_crop_start = cs;
+                g_media.cmd_crop_end = ce;
+                g_media.cmd_mask |= MEDIA_CMD_BIT_CROP;
+                g_media.view->crop_start_sec = cs;
+                g_media.view->crop_end_sec = ce;
+                g_media.view->crop_is_auto = is_auto;
+                os_cond_signal(g_media.cv);
+            }
+        }
+        publish_view_locked();
+    }
+    os_mutex_unlock(g_media.mu);
+}
+
 /* ---- Dedicated Low-Latency Streaming Audio Playback Thread ---- */
 static void media_playback_thread(void *arg) {
     (void)arg;
@@ -1116,6 +1243,7 @@ static void media_playback_thread(void *arg) {
         u8 open_fmt = MEDIA_FMT_UNKNOWN;
         f32 arg_open_start = 0.0f, arg_seek = 0.0f, arg_cs = 0.0f, arg_ce = 0.0f;
         b32 arg_paused = 0;
+        b32 arg_probe_head = 0;
         if (mask & MEDIA_CMD_BIT_OPEN) {
             s8_copy_z(s8_from_cstr(g_media.cmd_full_path), open_full, sizeof(open_full));
             s8_copy_z(s8_from_cstr(g_media.cmd_relpath), open_rel, sizeof(open_rel));
@@ -1125,6 +1253,7 @@ static void media_playback_thread(void *arg) {
             arg_open_start = g_media.cmd_open_start_sec;
             arg_cs = g_media.cmd_crop_start;
             arg_ce = g_media.cmd_crop_end;
+            arg_probe_head = g_media.cmd_probe_auto_head;
         }
         if (mask & MEDIA_CMD_BIT_CROP) {
             arg_cs = g_media.cmd_crop_start;
@@ -1177,6 +1306,18 @@ static void media_playback_thread(void *arg) {
                 bump_view_rev();
             } else {
                 cur_dur = dur;
+                b32 probed_auto = 0;
+                if (arg_probe_head && arg_cs <= 0.01f) {
+                    f32 head_trim = 0.0f;
+                    if (media_codec_find_lead_silence(open_full, open_fmt,
+                                                      MEDIA_AUTO_RMS_THRESH, MEDIA_AUTO_MARGIN_SEC,
+                                                      MEDIA_AUTO_MIN_SILENCE, &head_trim) &&
+                        head_trim > 0.01f) {
+                        arg_cs = head_trim;
+                        arg_open_start = head_trim;
+                        probed_auto = 1;
+                    }
+                }
                 crop_start = Clamp(0.0f, arg_cs, Max(0.0f, cur_dur - 0.05f));
                 crop_end = (arg_ce > crop_start + 0.05f && arg_ce <= cur_dur) ? arg_ce : 0.0f;
                 f32 eff_end = (crop_end > 0.0f) ? crop_end : cur_dur;
@@ -1188,6 +1329,13 @@ static void media_playback_thread(void *arg) {
                 is_playing = 1;
                 is_paused = 0;
                 os_mutex_lock(g_media.mu);
+                if (probed_auto && g_media.active_track_id >= 0 &&
+                    (u32)g_media.active_track_id < g_media.track_count &&
+                    g_media.tracks[g_media.active_track_id].content_hash == open_hash &&
+                    g_media.tracks[g_media.active_track_id].auto_analyzed == 0) {
+                    g_media.tracks[g_media.active_track_id].auto_crop_start = crop_start;
+                    g_media.tracks[g_media.active_track_id].auto_analyzed = 1;
+                }
                 g_media.view->has_track = 1;
                 g_media.view->playing = 1;
                 g_media.view->paused = 0;
@@ -1195,6 +1343,7 @@ static void media_playback_thread(void *arg) {
                 g_media.view->position_sec = start_pos;
                 g_media.view->crop_start_sec = crop_start;
                 g_media.view->crop_end_sec = crop_end;
+                if (probed_auto) g_media.view->crop_is_auto = 1;
                 g_media.view->track_hash = open_hash;
                 s8_copy_z(s8_from_cstr(open_rel), g_media.view->track_relpath, sizeof(g_media.view->track_relpath));
                 s8_copy_z(s8_from_cstr(open_name), g_media.view->track_name, sizeof(g_media.view->track_name));
@@ -1655,12 +1804,14 @@ void media_set_crop(f32 crop_start_sec, f32 crop_end_sec, b32 record_undo) {
         f32 dur = g_media.view->duration_sec > 0.0f ? g_media.view->duration_sec : t->duration_sec;
         f32 cs = Clamp(0.0f, crop_start_sec, Max(0.0f, dur - 0.1f));
         f32 ce = (crop_end_sec > cs + 0.1f && crop_end_sec < dur - 0.02f) ? crop_end_sec : 0.0f;
-        upsert_crop_entry_locked(t->relpath, t->content_hash, cs, ce);
+        u8 cleared = (cs <= 0.01f && ce <= 0.01f) ? 1u : 0u;
+        upsert_crop_entry_locked(t->relpath, t->content_hash, cs, ce, cleared);
         g_media.cmd_crop_start = cs;
         g_media.cmd_crop_end = ce;
         g_media.cmd_mask |= MEDIA_CMD_BIT_CROP;
         g_media.view->crop_start_sec = cs;
         g_media.view->crop_end_sec = ce;
+        g_media.view->crop_is_auto = 0;
         os_cond_signal(g_media.cv);
         if (record_undo) mark_mutated_locked();
         else publish_view_locked();
@@ -1673,25 +1824,16 @@ void media_clear_crop(void) {
     os_mutex_lock(g_media.mu);
     if (g_media.active_track_id >= 0 && (u32)g_media.active_track_id < g_media.track_count) {
         const TrackItem *t = &g_media.tracks[g_media.active_track_id];
-        int removed = 0;
-        for (u32 i = 0; i < g_media.crop_count; ++i) {
-            if ((g_media.crops[i].relpath && cstr_eq(g_media.crops[i].relpath, t->relpath)) ||
-                (t->content_hash && g_media.crops[i].content_hash == t->content_hash)) {
-                os_mem_free(g_media.crops[i].relpath);
-                for (u32 j = i + 1u; j < g_media.crop_count; ++j) g_media.crops[j - 1u] = g_media.crops[j];
-                g_media.crop_count--;
-                removed = 1;
-                break;
-            }
-        }
+        /* Record explicit cleared override so auto-crop deadspace does NOT re-apply. */
+        upsert_crop_entry_locked(t->relpath, t->content_hash, 0.0f, 0.0f, 1u);
         g_media.cmd_crop_start = 0.0f;
         g_media.cmd_crop_end = 0.0f;
         g_media.cmd_mask |= MEDIA_CMD_BIT_CROP;
         g_media.view->crop_start_sec = 0.0f;
         g_media.view->crop_end_sec = 0.0f;
+        g_media.view->crop_is_auto = 0;
         os_cond_signal(g_media.cv);
-        if (removed) mark_mutated_locked();
-        else publish_view_locked();
+        mark_mutated_locked();
     }
     os_mutex_unlock(g_media.mu);
 }
@@ -1885,6 +2027,7 @@ int media_init(int headless) {
     g_media.mu = os_mutex_create();
     g_media.cv = os_cond_create();
     g_media.scanner = os_worker_create("MediaScan", sizeof(MediaScanReq), media_scan_job, NULL);
+    g_media.analyzer = os_worker_create("MediaAnalyze", sizeof(MediaAnalyzeReq), media_analyze_job, NULL);
     g_media.play_thread = os_thread_spawn(media_playback_thread, NULL);
     g_media.initialized = 1;
     g_media.state_loaded = 0;
@@ -1896,6 +2039,10 @@ void media_shutdown(void) {
     if (g_media.scanner) {
         os_worker_destroy(g_media.scanner);
         g_media.scanner = NULL;
+    }
+    if (g_media.analyzer) {
+        os_worker_destroy(g_media.analyzer);
+        g_media.analyzer = NULL;
     }
     os_mutex_lock(g_media.mu);
     g_media.stopping = 1;
