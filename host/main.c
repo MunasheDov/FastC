@@ -125,92 +125,45 @@ static int fastc_redirects_cli_main(int argc, char **argv) {
     return (strict_check && has_redirects) ? 1 : 0;
 }
 
-int main(int argc, char **argv) {
-    if (argc >= 2 && cstr_eq(argv[1], "ctl")) {
-        return fastc_ctl_client_main(argc, argv);
-    }
-    if (argc >= 2 && cstr_eq(argv[1], "redirects")) {
-        return fastc_redirects_cli_main(argc, argv);
-    }
-    char resolved_exe[1024];
-    resolved_exe[0] = '\0';
-    if (!startup_paths(argc, argv, resolved_exe, sizeof(resolved_exe))) {
-        os_stderr_fmt("ERR project_root_unavailable (expected fastc in project/bin)\n");
-        return 2;
-    }
-    if (flag_present(argc, argv, "--guest")) {
-        const char *app_dir = "apps/demo";
-        const char *ipc_s = NULL, *crash_s = NULL;
-        flag_value(argc, argv, "--app", &app_dir);
-        flag_value(argc, argv, "--ipc-fd", &ipc_s);
-        flag_value(argc, argv, "--crash-fd", &crash_s);
-        if (!ipc_s) {
-            os_stderr_fmt("guest: --ipc-fd required\n");
-            return 2;
-        }
-        return guest_run((int)cstr_parse_i64_prefix(ipc_s, NULL),
-                         crash_s ? (int)cstr_parse_i64_prefix(crash_s, NULL) : -1,
-                         app_dir);
-    }
-    char **saved_argv = (char **)os_mem_calloc((usize)argc + 1, sizeof(char *));
-    if (saved_argv) {
-        for (int i = 0; i < argc; ++i) saved_argv[i] = argv[i];
-        saved_argv[argc] = NULL;
-    }
-    char prof_env_probe[16];
-    int caller_prof_env = os_env_get("FASTC_PROF_PATH", prof_env_probe, sizeof(prof_env_probe));
+typedef struct {
+    int jit_bench_only;
+    int mcp_stdio_on;
+    int split_on;
+    int split_off;
+    int fresh;
+    int explicit_app;
+    int explicit_size;
+    const char *status_out_path;
+} HostCliOpts;
 
-    MemoryZero(&g_rt, sizeof(g_rt));
-    g_rt.clang_mu = os_mutex_create();
-    cstr_fmt(g_rt.app_dir, sizeof(g_rt.app_dir), "apps/demo");
-    cstr_fmt(g_rt.exe_path, sizeof(g_rt.exe_path), "%s", resolved_exe);
-    {
-        OsStat exe_stat;
-        if (g_rt.exe_path[0] && os_stat(g_rt.exe_path, &exe_stat)) {
-            g_rt.exe_dev = exe_stat.dev;
-            g_rt.exe_ino = exe_stat.ino;
-            g_rt.exe_size = exe_stat.size;
-            g_rt.exe_mtim.sec = exe_stat.mtime_sec;
-            g_rt.exe_mtim.nsec = exe_stat.mtime_nsec;
-        }
-    }
-    g_rt.use_bounds  = 1;
-    g_rt.win_w       = 1280;
-    g_rt.win_h       = 800;
-    g_rt.status_fd   = -1;
-    g_rt.status_path = "/tmp/fastc.log";
-    g_rt.running     = 1;
-
-    int jit_bench_only = 0;
-    int mcp_stdio_on = 1;
-    int split_on = 1; /* default: supervised Guest (see docs/HOST_GUEST.md) */
-    int split_off = 0, fresh = 0, explicit_app = 0, explicit_size = 0;
-    const char *status_out_path = NULL;
+/* Returns: 0 = continue startup, 1 = exit 0 (--help), 2 = exit 2 (error). */
+static int parse_cli_args(int argc, char **argv, HostCliOpts *opts) {
     static const char *const CLI_FLAGS[] = {
         "--app", "--fresh", "--size", "--headless", "--no-watch", "--no-host-watch",
-        "--no-bounds", "--status-out", "--jit-bench", "--stdio", "--no-stdio", "--mcp-stdio", "--split", "--no-split", "--help", "--usage"
+        "--no-bounds", "--status-out", "--jit-bench", "--stdio", "--no-stdio",
+        "--mcp-stdio", "--split", "--no-split", "--help", "--usage"
     };
+    *opts = (HostCliOpts){ .mcp_stdio_on = 1, .split_on = 1 };
 
     for (int i = 1; i < argc; i++) {
         if (cstr_eq(argv[i], "--help") || cstr_eq(argv[i], "--usage") || cstr_eq(argv[i], "-h")) {
             OutBuf out;
             out_init_fd(&out, 1);
             ctl_print_cli_usage(&out);
-            return 0;
+            return 1;
         } else if (cstr_eq(argv[i], "--jit-bench")) {
-            jit_bench_only = 1;
+            opts->jit_bench_only = 1;
         } else if (cstr_eq(argv[i], "--fresh")) {
-            fresh = 1;
+            opts->fresh = 1;
         } else if (cstr_eq(argv[i], "--stdio") || cstr_eq(argv[i], "--mcp-stdio")) {
-            mcp_stdio_on = 1;
+            opts->mcp_stdio_on = 1;
         } else if (cstr_eq(argv[i], "--no-stdio")) {
-            mcp_stdio_on = 0;
-
+            opts->mcp_stdio_on = 0;
         } else if (cstr_eq(argv[i], "--split")) {
-            split_on = 1;
+            opts->split_on = 1;
         } else if (cstr_eq(argv[i], "--no-split")) {
-            split_off = 1;
-            split_on = 0;
+            opts->split_off = 1;
+            opts->split_on = 0;
         } else if (cstr_eq(argv[i], "--no-bounds")) {
             g_rt.use_bounds = 0;
         } else if (cstr_eq(argv[i], "--headless")) {
@@ -220,28 +173,28 @@ int main(int argc, char **argv) {
         } else if (cstr_eq(argv[i], "--no-host-watch")) {
             g_rt.no_host_watch = 1;
         } else if (cstr_eq(argv[i], "--status-out") && i + 1 < argc) {
-            status_out_path = argv[++i];
+            opts->status_out_path = argv[++i];
         } else if (cstr_eq(argv[i], "--size") && i + 1 < argc) {
             int w = 0, h = 0;
             const char *size_arg = argv[++i];
             const char *ex = NULL, *ey = NULL;
             i64 pw = cstr_parse_i64_prefix(size_arg, &ex);
-            i64 ph = (ex && ex > size_arg && (*ex == 'x' || *ex == 'X')) ? cstr_parse_i64_prefix(ex + 1, &ey) : 0;
+            i64 ph = (ex && ex > size_arg && (*ex == 'x' || *ex == 'X'))
+                   ? cstr_parse_i64_prefix(ex + 1, &ey) : 0;
             if (ey && ey > ex + 1 && *ey == '\0') {
                 w = (int)pw;
                 h = (int)ph;
             }
-            if (w >= HOST_WIN_MIN_W && h >= HOST_WIN_MIN_H) {
-                g_rt.win_w = w;
-                g_rt.win_h = h;
-                explicit_size = 1;
-            } else {
+            if (w < HOST_WIN_MIN_W || h < HOST_WIN_MIN_H) {
                 os_stderr_fmt("ERR bad_size expected=WxH (min %dx%d, e.g. --size 960x720)\n",
                               HOST_WIN_MIN_W, HOST_WIN_MIN_H);
                 return 2;
             }
+            g_rt.win_w = w;
+            g_rt.win_h = h;
+            opts->explicit_size = 1;
         } else if (cstr_eq(argv[i], "--app") && i + 1 < argc) {
-            explicit_app = 1;
+            opts->explicit_app = 1;
             cstr_fmt(g_rt.app_dir, sizeof(g_rt.app_dir), "%s", argv[++i]);
         } else {
             const char *sug = platform_suggest(argv[i], CLI_FLAGS, (int)ArrayCount(CLI_FLAGS));
@@ -250,39 +203,41 @@ int main(int argc, char **argv) {
             return 2;
         }
     }
+    return 0;
+}
 
+static void restore_initial_window_geometry(const HostCliOpts *opts,
+                                            char handoff_path[OS_PATH_MAX],
+                                            int *out_have_handoff,
+                                            int *io_explicit_app) {
+    handoff_path[0] = '\0';
+    *out_have_handoff = 0;
     g_rt.win_geom.w = g_rt.win_w;
     g_rt.win_geom.h = g_rt.win_h;
-    if (explicit_size) g_rt.win_geometry_restored = 1;
+    if (opts->explicit_size) g_rt.win_geometry_restored = 1;
 
-    char handoff_path[OS_PATH_MAX];
-    handoff_path[0] = '\0';
-    int have_handoff = 0;
-    {
-        if (os_env_get("FASTC_HANDOFF_PATH", handoff_path, sizeof(handoff_path))) {
-            os_env_unset("FASTC_HANDOFF_PATH");
-            WindowGeometry handoff_geom;
-            MemoryZero(&handoff_geom, sizeof(handoff_geom));
-            char handoff_app[sizeof(g_rt.app_dir)];
-            handoff_app[0] = '\0';
-            if (host_handoff_peek(handoff_path, &handoff_geom,
-                                  handoff_app, sizeof(handoff_app))) {
-                have_handoff = 1;
-                g_rt.win_geom = handoff_geom;
-                g_rt.win_w = handoff_geom.w;
-                g_rt.win_h = handoff_geom.h;
-                g_rt.win_geometry_restored = 1;
-                if (handoff_app[0]) {
-                    cstr_fmt(g_rt.app_dir, sizeof(g_rt.app_dir), "%s", handoff_app);
-                    explicit_app = 1;
-                }
+    if (os_env_get("FASTC_HANDOFF_PATH", handoff_path, OS_PATH_MAX)) {
+        os_env_unset("FASTC_HANDOFF_PATH");
+        WindowGeometry handoff_geom;
+        MemoryZero(&handoff_geom, sizeof(handoff_geom));
+        char handoff_app[sizeof(g_rt.app_dir)];
+        handoff_app[0] = '\0';
+        if (host_handoff_peek(handoff_path, &handoff_geom, handoff_app, sizeof(handoff_app))) {
+            *out_have_handoff = 1;
+            g_rt.win_geom = handoff_geom;
+            g_rt.win_w = handoff_geom.w;
+            g_rt.win_h = handoff_geom.h;
+            g_rt.win_geometry_restored = 1;
+            if (handoff_app[0]) {
+                cstr_fmt(g_rt.app_dir, sizeof(g_rt.app_dir), "%s", handoff_app);
+                *io_explicit_app = 1;
             }
         }
     }
-    if (!have_handoff && !g_rt.headless && !fresh) {
+    if (!*out_have_handoff && !g_rt.headless && !opts->fresh) {
         WindowGeometry saved_geom;
         if (host_window_state_load(&saved_geom)) {
-            if (explicit_size) {
+            if (opts->explicit_size) {
                 saved_geom.w = g_rt.win_w;
                 saved_geom.h = g_rt.win_h;
                 saved_geom.maximized = 0;
@@ -293,137 +248,40 @@ int main(int argc, char **argv) {
             g_rt.win_geometry_restored = 1;
         }
     }
+}
 
-    int launch = split_on && !split_off && !g_rt.headless && !jit_bench_only;
-    if (launch) launcher_init(explicit_app, fresh || have_handoff);
-    cstr_fmt(g_rt.app_c_path, sizeof(g_rt.app_c_path), "%s/app.c", g_rt.app_dir);
-    cstr_fmt(g_rt.app_state_path, sizeof(g_rt.app_state_path), "%s/app_state.h", g_rt.app_dir);
+static void poll_watch_reload(double dt, double *reload_accum) {
+    if (g_rt.no_watch) return;
+    *reload_accum += dt;
+    if (*reload_accum < 0.10) return;
+    *reload_accum = 0.0;
 
-    if (!os_file_readable(g_rt.app_c_path) || !os_file_readable(g_rt.app_state_path)) {
-        os_stderr_fmt("ERR app_not_found path=%s (requires readable app.c and app_state.h)\n", g_rt.app_dir);
-        return 2;
+    if (!g_rt.split_mode) {
+        int cached = 0, crashed = 0, repro_fixed = 0, migrated = 0;
+        double cms = 0.0, mms = 0.0;
+        (void)jit_reload_app(0, &cached, &crashed, &repro_fixed, &migrated, &cms, &mms);
+        return;
     }
 
-    g_rt.status_path = status_out_path ? status_out_path : "/tmp/fastc.log";
-    g_rt.status_fd   = os_file_open_append(g_rt.status_path, 1);
-
-    os_install_quit_signals(&g_rt.running);
-
-#ifdef USE_LIBTCC_JIT
-    if (jit_bench_only) {
-        for (int i = 0; i < 4; i++) {
-            PluginProcs bp;
-            double ms = 0.0;
-            int ok = jit_compile_app(&bp, &ms);
-            os_stdout_fmt("libtcc JIT compile #%d: %s in %.2f ms\n", i + 1, ok ? "OK" : "FAIL", ms);
-            if (!ok) os_stdout_fmt("%s\n", jit_last_error());
+    OsFileStamp st_app, st_state;
+    int have_app = os_file_stamp(g_rt.app_c_path, &st_app);
+    int have_state = os_file_stamp(g_rt.app_state_path, &st_state);
+    int changed = (have_app && !os_file_stamp_eq(st_app, g_rt.app_mtim)) ||
+                  (have_state && !os_file_stamp_eq(st_state, g_rt.state_mtim));
+    if (changed && host_supervisor_alive()) {
+        Scratch sc = scratch_begin(NULL, 0);
+        enum { WATCH_REPLY_CAP = 65536 };
+        char *rbuf = scratch_push_array(sc.arena, char, WATCH_REPLY_CAP);
+        if (host_supervisor_rpc("reload", rbuf, WATCH_REPLY_CAP)) {
+            os_stderr_fmt("[watch] guest reload: %s", rbuf);
+            if (have_app) g_rt.app_mtim = st_app;
+            if (have_state) g_rt.state_mtim = st_state;
         }
-        jit_shutdown_all();
-        if (g_rt.status_fd >= 0) os_file_close_handle(g_rt.status_fd);
-        return 0;
+        scratch_end(sc);
     }
-#else
-    (void)jit_bench_only;
-#endif
+}
 
-    if (!backend_init(g_rt.headless, g_rt.win_w, g_rt.win_h)) {
-        if (g_rt.status_fd >= 0) os_file_close_handle(g_rt.status_fd);
-        return 1;
-    }
-
-    platform_init_app_extensions();
-    jit_host_init_arenas();
-    jit_host_init_host_api();
-    g_rt.start_time_ns = platform_now_ns();
-
-    /* Always-on Spall tracing for windowed sessions (and headless runs when
-       FASTC_PROF_PATH is explicitly set); FASTC_NO_PROF=1 disables. */
-    {
-        char no_prof[32];
-        char prof_env[OS_PATH_MAX];
-        b32 have_no_prof = os_env_get("FASTC_NO_PROF", no_prof, sizeof(no_prof));
-        b32 have_prof = os_env_get("FASTC_PROF_PATH", prof_env, sizeof(prof_env));
-        if ((!have_no_prof || no_prof[0] == '0') &&
-            (!g_rt.headless || have_prof)) {
-            if (fastc_prof_init(have_prof ? prof_env : NULL)) {
-                os_env_set("FASTC_PROF_PATH", fastc_prof_path());
-            }
-        }
-    }
-
-    if (mcp_stdio_on) {
-        g_rt.mcp_stdio_on = 1; /* before any status emission below */
-        mcp_stdio_init(1);
-    }
-
-    if (split_on && !split_off) {
-        /* Host/Guest split: spawn + supervise Guest (see docs/HOST_GUEST.md).
-           Runs AFTER mcp init so Host transports stay live even if the
-           Guest dies. Skips in-process JIT init below. */
-        char self_exe[OS_PATH_MAX];
-        if (os_exe_path(self_exe, sizeof(self_exe))) {
-            int started = host_supervisor_init(self_exe, g_rt.app_dir) == 0;
-            if (launch) launcher_started(started);
-            if (have_handoff) {
-                if (started) host_handoff_restore(handoff_path);
-                else os_file_remove(handoff_path);
-                have_handoff = 0;
-            }
-            if (!started && !launch) {
-                os_stderr_fmt("ERR split_spawn_failed\n");
-                return 1;
-            }
-        } else {
-            if (have_handoff) {
-                os_file_remove(handoff_path);
-                have_handoff = 0;
-            }
-            os_stderr_fmt("ERR split_self_exe_unavailable\n");
-            return 1;
-        }
-        goto split_ready;
-    }
-    if (have_handoff) {
-        os_file_remove(handoff_path);
-        have_handoff = 0;
-    }
-
-#ifdef USE_LIBTCC_JIT
-    os_file_stamp(g_rt.app_c_path, &g_rt.app_mtim);
-    os_file_stamp(g_rt.app_state_path, &g_rt.state_mtim);
-
-    double init_ms = 0.0;
-    if (!jit_compile_app(&g_rt.procs, &init_ms)) {
-        os_stderr_fmt("Initial libtcc JIT compile of %s failed:\n%s\n", g_rt.app_c_path, jit_last_error());
-        jit_host_shutdown_arenas();
-        platform_shutdown_app_extensions();
-        backend_shutdown();
-        if (g_rt.status_fd >= 0) os_file_close_handle(g_rt.status_fd);
-        return 1;
-    }
-    g_rt.active_gen = jit_total_gens();
-    g_rt.app_state_sz = g_rt.procs.state_size();
-    char line[256];
-    cstr_fmt(line, sizeof(line), "COMPILE_OK gen=%d compile_ms=%.2f state_bytes=%llu headless=%d", g_rt.active_gen, init_ms, (u64)g_rt.app_state_sz, g_rt.headless);
-    platform_emit_status(line);
-#else
-    os_stderr_fmt("ERR jit_disabled\n");
-    return 1;
-#endif
-
-    g_rt.app_state    = os_mem_calloc(1, (usize)g_rt.app_state_sz);
-    g_rt.state_schema = jit_read_schema_for_marshal(g_rt.app_state_path);
-    g_rt.pre_step_state = os_mem_alloc((usize)g_rt.app_state_sz);
-    g_rt.pre_step_cap   = g_rt.app_state_sz;
-
-    jit_register_bounds(g_rt.active_gen, g_rt.app_state, g_rt.app_state_sz,
-                        &g_rt.draw_stream, &g_rt.host_api, &g_rt.frame_arena);
-    jit_start_bg_clang(g_rt.active_gen);
-    g_rt.procs.init(g_rt.app_state, &g_rt.draw_stream, &g_rt.host_api);
-
-split_ready:
-    ;
-
+static void host_run_event_loop(int launch, int mcp_stdio_on) {
     double prev_t = platform_now_sec();
     double reload_accum = 0.0;
     double next_host_watch = prev_t + 0.15;
@@ -475,40 +333,8 @@ split_ready:
             os_sleep_ms(10);
             continue;
         }
-        if (!g_rt.no_watch && !g_rt.split_mode) {
-            reload_accum += (double)dt;
-            if (reload_accum >= 0.10) {
-                reload_accum = 0.0;
-                int cached = 0, crashed = 0, repro_fixed = 0, migrated = 0;
-                double cms = 0.0, mms = 0.0;
-                (void)jit_reload_app(0, &cached, &crashed, &repro_fixed, &migrated, &cms, &mms);
-            }
-        } else if (!g_rt.no_watch && g_rt.split_mode) {
-            /* Split mode: Host watches mtimes and forwards reloads to the
-               Guest (which owns the JIT). Same 100ms cadence/dedup as the
-               in-process path; Guest replies are logged, not shown. */
-            reload_accum += (double)dt;
-            if (reload_accum >= 0.10) {
-                reload_accum = 0.0;
-                OsFileStamp st_app, st_state;
-                int have_app = os_file_stamp(g_rt.app_c_path, &st_app);
-                int have_state = os_file_stamp(g_rt.app_state_path, &st_state);
-                int changed = 0;
-                if (have_app && !os_file_stamp_eq(st_app, g_rt.app_mtim)) changed = 1;
-                if (have_state && !os_file_stamp_eq(st_state, g_rt.state_mtim)) changed = 1;
-                if (changed && host_supervisor_alive()) {
-                    Scratch sc = scratch_begin(NULL, 0);
-                    enum { WATCH_REPLY_CAP = 65536 };
-                    char *rbuf = scratch_push_array(sc.arena, char, WATCH_REPLY_CAP);
-                    if (host_supervisor_rpc("reload", rbuf, WATCH_REPLY_CAP)) {
-                        os_stderr_fmt("[watch] guest reload: %s", rbuf);
-                        if (have_app) g_rt.app_mtim = st_app;
-                        if (have_state) g_rt.state_mtim = st_state;
-                    }
-                    scratch_end(sc);
-                }
-            }
-        }
+
+        poll_watch_reload((double)dt, &reload_accum);
 
         if (g_rt.clang_dirty_redraw) {
             g_rt.clang_dirty_redraw = 0;
@@ -517,9 +343,7 @@ split_ready:
         if (g_rt.split_mode && host_supervisor_alive() && host_project_needs_redraw()) {
             g_rt.force_redraw = 1;
         }
-        if (!g_rt.headless && recorder_is_active()) {
-            want_redraw = 1;
-        }
+        if (!g_rt.headless && recorder_is_active()) want_redraw = 1;
 
         int had_input_events = in.has_events;
         if (g_rt.force_redraw) {
@@ -538,24 +362,16 @@ split_ready:
                 fastc_prof_begin("host_supervisor_step");
                 host_supervisor_step(&in, prev, &out, &step_crashed);
                 fastc_prof_end();
-                if (g_rt.guest_respawn_pending && !g_rt.overlay.active) {
-                    /* respawn requested via overlay close / reload verb path */
-                }
             } else {
                 out = jit_safe_step(in, prev, &step_crashed);
             }
             int immediate_project_update = 0;
             if (!step_crashed) {
                 want_redraw = out.want_continuous_redraw ? 1 : 0;
-                if (want_redraw) {
-                    settle_frames = 0;
-                } else if (had_input_events && !g_rt.headless) {
-                    /* Immediate-mode settle pass after interactive input so
-                       post-click state transitions repaint before sleeping. */
-                    settle_frames = 1;
-                } else if (settle_frames > 0) {
-                    settle_frames--;
-                }
+                if (want_redraw) settle_frames = 0;
+                else if (had_input_events && !g_rt.headless) settle_frames = 1;
+                else if (settle_frames > 0) settle_frames--;
+
                 if (g_rt.split_mode && host_project_needs_redraw()) {
                     g_rt.force_redraw = 1;
                     if (!g_rt.headless && !project_fast_pass) {
@@ -586,7 +402,6 @@ split_ready:
             }
         }
         host_publish_status_snapshot();
-
         if (mcp_stdio_on) mcp_stdio_poll(&in, prev);
 
         if (!g_rt.headless && g_rt.win_geom_dirty &&
@@ -595,10 +410,6 @@ split_ready:
             g_rt.win_geom_dirty = 0;
         }
 
-        /* When VSync paced a presented frame and continuous redraw is active,
-         * glXSwapBuffers already synced to vblank (no extra poll sleep).
-         * When an event-driven app is idle, sleep in poll() up to the watch /
-         * project-refresh cadence and wake immediately on X11 or stdio input. */
         int active_loop = want_redraw || settle_frames > 0 || g_rt.force_redraw || g_rt.overlay.active;
         int vsync_paced = presented && active_loop && backend_has_vsync();
         double elapsed = platform_now_sec() - frame_t0;
@@ -618,7 +429,10 @@ split_ready:
             else os_sleep_ms((u32)wait_ms);
         }
     }
+}
 
+static int host_shutdown_and_restart(int launch, int mcp_stdio_on,
+                                     int caller_prof_env, char **saved_argv) {
     WindowGeometry final_geom;
     MemoryZero(&final_geom, sizeof(final_geom));
     backend_get_window_geometry(&final_geom);
@@ -648,6 +462,7 @@ split_ready:
     os_mem_free(g_rt.repro_schema);
     if (mcp_stdio_on) mcp_stdio_shutdown();
     recorder_shutdown();
+    audio_shutdown();
     jit_host_shutdown_arenas();
     jit_shutdown_all();
     backend_shutdown();
@@ -673,4 +488,171 @@ split_ready:
     os_mem_free(saved_argv);
     scratch_thread_release();
     return 0;
+}
+
+int main(int argc, char **argv) {
+    if (argc >= 2 && cstr_eq(argv[1], "ctl")) return fastc_ctl_client_main(argc, argv);
+    if (argc >= 2 && cstr_eq(argv[1], "redirects")) return fastc_redirects_cli_main(argc, argv);
+
+    char resolved_exe[1024] = "";
+    if (!startup_paths(argc, argv, resolved_exe, sizeof(resolved_exe))) {
+        os_stderr_fmt("ERR project_root_unavailable (expected fastc in project/bin)\n");
+        return 2;
+    }
+    if (flag_present(argc, argv, "--guest")) {
+        const char *app_dir = "apps/demo";
+        const char *ipc_s = NULL, *crash_s = NULL;
+        flag_value(argc, argv, "--app", &app_dir);
+        flag_value(argc, argv, "--ipc-fd", &ipc_s);
+        flag_value(argc, argv, "--crash-fd", &crash_s);
+        if (!ipc_s) {
+            os_stderr_fmt("guest: --ipc-fd required\n");
+            return 2;
+        }
+        return guest_run((int)cstr_parse_i64_prefix(ipc_s, NULL),
+                         crash_s ? (int)cstr_parse_i64_prefix(crash_s, NULL) : -1,
+                         app_dir);
+    }
+
+    char **saved_argv = (char **)os_mem_calloc((usize)argc + 1, sizeof(char *));
+    if (saved_argv) {
+        for (int i = 0; i < argc; ++i) saved_argv[i] = argv[i];
+        saved_argv[argc] = NULL;
+    }
+    char prof_env_probe[16];
+    int caller_prof_env = os_env_get("FASTC_PROF_PATH", prof_env_probe, sizeof(prof_env_probe));
+
+    MemoryZero(&g_rt, sizeof(g_rt));
+    g_rt.clang_mu = os_mutex_create();
+    cstr_fmt(g_rt.app_dir, sizeof(g_rt.app_dir), "apps/demo");
+    cstr_fmt(g_rt.exe_path, sizeof(g_rt.exe_path), "%s", resolved_exe);
+    OsStat exe_stat;
+    if (g_rt.exe_path[0] && os_stat(g_rt.exe_path, &exe_stat)) {
+        g_rt.exe_dev = exe_stat.dev;
+        g_rt.exe_ino = exe_stat.ino;
+        g_rt.exe_size = exe_stat.size;
+        g_rt.exe_mtim.sec = exe_stat.mtime_sec;
+        g_rt.exe_mtim.nsec = exe_stat.mtime_nsec;
+    }
+    g_rt.use_bounds  = 1;
+    g_rt.win_w       = 1280;
+    g_rt.win_h       = 800;
+    g_rt.status_fd   = -1;
+    g_rt.status_path = "/tmp/fastc.log";
+    g_rt.running     = 1;
+
+    HostCliOpts opts;
+    int cli_rc = parse_cli_args(argc, argv, &opts);
+    if (cli_rc != 0) return cli_rc == 1 ? 0 : 2;
+
+    char handoff_path[OS_PATH_MAX];
+    int have_handoff = 0;
+    restore_initial_window_geometry(&opts, handoff_path, &have_handoff, &opts.explicit_app);
+
+    int launch = opts.split_on && !opts.split_off && !g_rt.headless && !opts.jit_bench_only;
+    if (launch) launcher_init(opts.explicit_app, opts.fresh || have_handoff);
+    cstr_fmt(g_rt.app_c_path, sizeof(g_rt.app_c_path), "%s/app.c", g_rt.app_dir);
+    cstr_fmt(g_rt.app_state_path, sizeof(g_rt.app_state_path), "%s/app_state.h", g_rt.app_dir);
+    if (!os_file_readable(g_rt.app_c_path) || !os_file_readable(g_rt.app_state_path)) {
+        os_stderr_fmt("ERR app_not_found path=%s (requires readable app.c and app_state.h)\n", g_rt.app_dir);
+        return 2;
+    }
+
+    g_rt.status_path = opts.status_out_path ? opts.status_out_path : "/tmp/fastc.log";
+    g_rt.status_fd   = os_file_open_append(g_rt.status_path, 1);
+    os_install_quit_signals(&g_rt.running);
+
+#ifdef USE_LIBTCC_JIT
+    if (opts.jit_bench_only) {
+        for (int i = 0; i < 4; i++) {
+            PluginProcs bp;
+            double ms = 0.0;
+            int ok = jit_compile_app(&bp, &ms);
+            os_stdout_fmt("libtcc JIT compile #%d: %s in %.2f ms\n", i + 1, ok ? "OK" : "FAIL", ms);
+            if (!ok) os_stdout_fmt("%s\n", jit_last_error());
+        }
+        jit_shutdown_all();
+        if (g_rt.status_fd >= 0) os_file_close_handle(g_rt.status_fd);
+        return 0;
+    }
+#endif
+
+    if (!backend_init(g_rt.headless, g_rt.win_w, g_rt.win_h)) {
+        if (g_rt.status_fd >= 0) os_file_close_handle(g_rt.status_fd);
+        return 1;
+    }
+    platform_init_app_extensions();
+    jit_host_init_arenas();
+    jit_host_init_host_api();
+    g_rt.start_time_ns = platform_now_ns();
+
+    {
+        char no_prof[32], prof_env[OS_PATH_MAX];
+        b32 have_no_prof = os_env_get("FASTC_NO_PROF", no_prof, sizeof(no_prof));
+        b32 have_prof = os_env_get("FASTC_PROF_PATH", prof_env, sizeof(prof_env));
+        if ((!have_no_prof || no_prof[0] == '0') && (!g_rt.headless || have_prof)) {
+            if (fastc_prof_init(have_prof ? prof_env : NULL)) {
+                os_env_set("FASTC_PROF_PATH", fastc_prof_path());
+            }
+        }
+    }
+
+    if (opts.mcp_stdio_on) {
+        g_rt.mcp_stdio_on = 1;
+        mcp_stdio_init(1);
+    }
+
+    if (opts.split_on && !opts.split_off) {
+        char self_exe[OS_PATH_MAX];
+        if (!os_exe_path(self_exe, sizeof(self_exe))) {
+            if (have_handoff) os_file_remove(handoff_path);
+            os_stderr_fmt("ERR split_self_exe_unavailable\n");
+            return 1;
+        }
+        int started = host_supervisor_init(self_exe, g_rt.app_dir) == 0;
+        if (launch) launcher_started(started);
+        if (have_handoff) {
+            if (started) host_handoff_restore(handoff_path);
+            else os_file_remove(handoff_path);
+        }
+        if (!started && !launch) {
+            os_stderr_fmt("ERR split_spawn_failed\n");
+            return 1;
+        }
+    } else {
+        if (have_handoff) os_file_remove(handoff_path);
+#ifdef USE_LIBTCC_JIT
+        os_file_stamp(g_rt.app_c_path, &g_rt.app_mtim);
+        os_file_stamp(g_rt.app_state_path, &g_rt.state_mtim);
+        double init_ms = 0.0;
+        if (!jit_compile_app(&g_rt.procs, &init_ms)) {
+            os_stderr_fmt("Initial libtcc JIT compile of %s failed:\n%s\n", g_rt.app_c_path, jit_last_error());
+            jit_host_shutdown_arenas();
+            platform_shutdown_app_extensions();
+            backend_shutdown();
+            if (g_rt.status_fd >= 0) os_file_close_handle(g_rt.status_fd);
+            return 1;
+        }
+        g_rt.active_gen = jit_total_gens();
+        g_rt.app_state_sz = g_rt.procs.state_size();
+        char line[256];
+        cstr_fmt(line, sizeof(line), "COMPILE_OK gen=%d compile_ms=%.2f state_bytes=%llu headless=%d",
+                 g_rt.active_gen, init_ms, (u64)g_rt.app_state_sz, g_rt.headless);
+        platform_emit_status(line);
+        g_rt.app_state      = os_mem_calloc(1, (usize)g_rt.app_state_sz);
+        g_rt.state_schema   = jit_read_schema_for_marshal(g_rt.app_state_path);
+        g_rt.pre_step_state = os_mem_alloc((usize)g_rt.app_state_sz);
+        g_rt.pre_step_cap   = g_rt.app_state_sz;
+        jit_register_bounds(g_rt.active_gen, g_rt.app_state, g_rt.app_state_sz,
+                            &g_rt.draw_stream, &g_rt.host_api, &g_rt.frame_arena);
+        jit_start_bg_clang(g_rt.active_gen);
+        g_rt.procs.init(g_rt.app_state, &g_rt.draw_stream, &g_rt.host_api);
+#else
+        os_stderr_fmt("ERR jit_disabled\n");
+        return 1;
+#endif
+    }
+
+    host_run_event_loop(launch, opts.mcp_stdio_on);
+    return host_shutdown_and_restart(launch, opts.mcp_stdio_on, caller_prof_env, saved_argv);
 }

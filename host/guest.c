@@ -785,14 +785,316 @@ static void send_status(int fd, const char *line) {
     ipc_send(fd, GMSG_STATUS, line, (u32)(usize)cstr_len(line));
 }
 
+static void guest_handle_step(int ipc_fd, FrameInput *cur, int *have_cur, b32 guest_debug) {
+    if (!*have_cur) {
+        MemoryZero(cur, sizeof(*cur));
+        *have_cur = 1;
+    }
+    InputPrev prev = g_rt.has_prev_input ? (InputPrev)&g_rt.prev_input : NULL;
+    int crashed = 0;
+    if (guest_debug) os_stderr_fmt("[guest] step in\n");
+    GuestShared *shared = (GuestShared *)g_rt.crash_report;
+    if (g_rt.host_api.project && shared) {
+        shared->project_command_count = 0;
+        shared->project_command_used = 0;
+        accepting_request = 1;
+    }
+    if (shared) {
+        shared->clipboard_pending = 0;
+        shared->recorder_cmd = 0;
+    }
+    fastc_prof_begin("guest_step");
+#ifdef USE_LIBTCC_JIT
+    plugins_tick_all(&g_rt.host_api);
+#endif
+    FrameOutput out = jit_safe_step(*cur, prev, &crashed);
+    fastc_prof_end();
+    accepting_request = 0;
+    if (guest_debug) os_stderr_fmt("[guest] step done crashed=%d did_draw=%d\n", crashed, out.did_draw);
+    /* Never publish a commit for a trapped/rolled-back step. */
+    if (crashed) {
+        fastc_prof_emergency_flush();
+        os_exit_immediate(GUEST_EXIT_CRASH);
+    }
+    probe_fire_all(cur, prev, g_rt.committed_tick + 1);
+    unsigned char *fb = NULL;
+    u32 flen = 0;
+    if (guest_debug) os_stderr_fmt("[guest] building frame\n");
+    fastc_prof_begin("build_frame_payload");
+    int build_rc = build_frame_payload(&out, &fb, &flen);
+    fastc_prof_end();
+    if (build_rc == 0) {
+        if (guest_debug) os_stderr_fmt("[guest] frame built len=%u sending\n", flen);
+        stage_state(g_rt.committed_tick + 1);
+        ipc_send(ipc_fd, GMSG_FRAME, fb, flen);
+        if (guest_debug) os_stderr_fmt("[guest] frame sent\n");
+        os_mem_free(fb);
+    } else {
+        ipc_send(ipc_fd, GMSG_FRAME, NULL, 0);
+    }
+    input_commit_frame(cur);
+    g_rt.committed_tick++;
+}
+
+#ifdef USE_LIBTCC_JIT
+static void guest_handle_aux_plugin(int ipc_fd, const unsigned char *payload, u32 len) {
+    int fd = module_receive(ipc_fd);
+    if (fd < 0) os_exit_immediate(2);
+    char line[1200], err[1024] = "";
+    if (!payload || len <= sizeof(AuxPluginMsgHeader)) {
+        os_fd_close(fd);
+        cstr_fmt(line, sizeof(line), "ERR invalid_aux_plugin_msg\n");
+    } else {
+        AuxPluginMsgHeader hdr;
+        MemoryCopy(&hdr, payload, sizeof(hdr));
+        hdr.name[sizeof(hdr.name) - 1] = '\0';
+        hdr.dir[sizeof(hdr.dir) - 1] = '\0';
+        const char *schema_text = (const char *)(payload + sizeof(hdr));
+        int gen = 0, migrated = 0;
+        usize bytes = 0;
+        if (plugins_activate_slot(hdr.slot, hdr.name, hdr.dir, fd, schema_text,
+                                  hdr.is_reload, &g_rt.host_api,
+                                  &gen, &bytes, &migrated, err, sizeof(err))) {
+            if (hdr.is_reload) fastc_invalidate_ui_cache(&g_rt.app);
+            cstr_fmt(line, sizeof(line), "OK plugin=%s slot=%d gen=%d state_migrated=%d state_bytes=%zu\n",
+                     hdr.name, hdr.slot, gen, migrated, bytes);
+        } else {
+            cstr_fmt(line, sizeof(line), "ERR aux_activation_failed plugin=%s %s\n", hdr.name, err);
+        }
+    }
+    ipc_send(ipc_fd, GMSG_REPLY, line, (u32)(usize)cstr_len(line));
+}
+
+static void guest_handle_aux_unload(int ipc_fd, const unsigned char *payload, u32 len) {
+    char line[128];
+    if (!payload || len != sizeof(i32)) {
+        cstr_fmt(line, sizeof(line), "ERR invalid_aux_unload_msg\n");
+    } else {
+        i32 slot = 0;
+        MemoryCopy(&slot, payload, sizeof(slot));
+        if (plugins_unload_slot((int)slot)) {
+            fastc_invalidate_ui_cache(&g_rt.app);
+            cstr_fmt(line, sizeof(line), "OK unloaded slot=%d\n", (int)slot);
+        } else {
+            cstr_fmt(line, sizeof(line), "ERR aux_slot_not_active slot=%d\n", (int)slot);
+        }
+    }
+    ipc_send(ipc_fd, GMSG_REPLY, line, (u32)(usize)cstr_len(line));
+}
+
+static void guest_handle_module_msg(int ipc_fd, u32 type, const unsigned char *payload, u32 len) {
+    int fd = module_receive(ipc_fd);
+    if (fd < 0) os_exit_immediate(2);
+    char line[1200], err[1024] = "";
+    if (type == GMSG_MODULE) {
+        u64 start = platform_now_ns();
+        if (jit_activate_module(fd, (const char *)payload, 0, err, sizeof(err))) {
+            stage_state(g_rt.committed_tick);
+            undo_load(&g_rt.app, NULL, 0);
+            for (int i = 0; i < PROBE_SLOTS; i++) probe_clear(i);
+            cstr_fmt(line, sizeof(line),
+                     "OK gen=%d cached=0 bounds=%d state_migrated=1 migrate_ms=%.2f state_bytes=%llu repro_fixed=0\n",
+                     g_rt.active_gen, g_rt.use_bounds, (platform_now_ns() - start) / 1e6, (u64)g_rt.app_state_sz);
+        } else {
+            cstr_fmt(line, sizeof(line), "ERR activation_failed kept_gen=%d %s\n", g_rt.active_gen, err);
+        }
+    } else {
+        i32 args[2];
+        if (len != sizeof(args)) {
+            os_fd_close(fd);
+            os_exit_immediate(2);
+        }
+        MemoryCopy(args, payload, sizeof(args));
+        if (probe_install_module(args[0], args[1], fd, err, sizeof(err))) {
+            cstr_fmt(line, sizeof(line), "OK probe_set slot=%d max_hits=%d\n", args[0], args[1]);
+        } else {
+            cstr_fmt(line, sizeof(line), "ERR probe_install_failed %s\n", err);
+        }
+    }
+    ipc_send(ipc_fd, GMSG_REPLY, line, (u32)(usize)cstr_len(line));
+}
+#endif
+
+static void guest_handle_generic_cmd(int ipc_fd, u32 type, unsigned char *payload, u32 len, FrameInput *cur) {
+    const char *cmd = payload ? (char *)payload : "";
+    while (*cmd == ' ' || *cmd == '\t') cmd++;
+    if (type != GMSG_GENERIC || !*cmd ||
+        cstr_find_char(cmd, '\r') || cstr_find_char(cmd, '\n') ||
+        cstr_starts_with(cmd, "eval") || cstr_starts_with(cmd, "reload") ||
+        cstr_starts_with(cmd, "probe set")) {
+        const char msg[] = "ERR guest_compile_disabled\n";
+        ipc_send(ipc_fd, GMSG_REPLY, msg, sizeof(msg) - 1);
+        return;
+    }
+    OutBuf mf;
+    out_init(&mf, 1024);
+    if (payload) payload[len < 60000 ? len : 60000] = '\0';
+    InputPrev prev = g_rt.has_prev_input ? (InputPrev)&g_rt.prev_input : NULL;
+    cmd_execute_packet((const char *)payload, len, cur, prev, &mf);
+    ipc_send(ipc_fd, GMSG_REPLY, mf.data ? mf.data : "", (u32)mf.len);
+    out_free(&mf);
+}
+
+static void guest_handle_restore(int ipc_fd, u32 type, const unsigned char *payload, u32 len, int *have_cur) {
+    int restored = 0;
+    GuestSnapshotHeader snapshot;
+    const unsigned char *state_payload = payload;
+    u32 state_len = len;
+    const u8 *aux_payload = NULL;
+    u32 aux_len = 0, aux_count = 0;
+    if (type == GMSG_RESTORE) {
+        if (len <= sizeof(snapshot)) {
+            ipc_send(ipc_fd, GMSG_REPLY, "ERR invalid_snapshot\n", 21);
+            return;
+        }
+        MemoryCopy(&snapshot, payload, sizeof(snapshot));
+        u32 body_len = len - (u32)sizeof(snapshot);
+        if (snapshot.magic != GUEST_SNAPSHOT_MAGIC ||
+            snapshot.version != GUEST_SNAPSHOT_VERSION ||
+            snapshot.has_prev_input > 1 ||
+            snapshot.prev_input.text_len > HOST_TEXT_INPUT_MAX ||
+            !mem_find_byte(snapshot.settings.title, 0, sizeof(snapshot.settings.title)) ||
+            !isfinite(snapshot.settings.font_size) ||
+            !isfinite(snapshot.settings.window_size.x) ||
+            !isfinite(snapshot.settings.window_size.y) ||
+            !mem_find_byte(snapshot.ui.dropdown_path, 0, sizeof(snapshot.ui.dropdown_path)) ||
+            !mem_find_byte(snapshot.ui.focus_path, 0, sizeof(snapshot.ui.focus_path)) ||
+            snapshot.app_state_len == 0 ||
+            snapshot.app_state_len > body_len ||
+            snapshot.aux_plugin_count > FASTC_AUX_PLUGINS_MAX ||
+            snapshot.aux_section_len != body_len - snapshot.app_state_len ||
+            (snapshot.aux_plugin_count == 0 && snapshot.aux_section_len != 0) ||
+            (snapshot.aux_plugin_count > 0 && snapshot.aux_section_len == 0)) {
+            ipc_send(ipc_fd, GMSG_REPLY, "ERR invalid_snapshot\n", 21);
+            return;
+        }
+        state_payload = payload + sizeof(snapshot);
+        state_len = snapshot.app_state_len;
+        aux_payload = state_payload + snapshot.app_state_len;
+        aux_len = snapshot.aux_section_len;
+        aux_count = snapshot.aux_plugin_count;
+    }
+
+    if (payload && state_len > 0) {
+        Scratch sc = scratch_begin(NULL, 0);
+        void *staged_primary = scratch_push_zero(sc.arena, (usize)g_rt.app_state_sz, 16);
+        int primary_ok = 0;
+        if (staged_primary) {
+            MarshalHandleHeader mh;
+            if (marshal_handle_create_static(&mh, (void *)state_payload, state_len, MARSHAL_VL_VERIFY)) {
+                MarshalHandleHeader *to = marshal_parser_from_c_code(g_rt.state_schema, 0, TRUE);
+                void *cache = to ? marshal_transform_create(&mh, to, FALSE, TRUE) : NULL;
+                if (cache && marshal_transform(cache, &mh, to, NULL, (u8 *)staged_primary)) {
+                    primary_ok = 1;
+                }
+                if (cache) marshal_transform_destroy(cache);
+                if (to) marshal_handle_free(to);
+            }
+        }
+        int aux_ok = 1;
+#ifdef USE_LIBTCC_JIT
+        AuxPluginStagedRestore staged_aux;
+        MemoryZero(&staged_aux, sizeof(staged_aux));
+        if (primary_ok && type == GMSG_RESTORE) {
+            aux_ok = plugins_stage_restore_states(aux_payload, aux_len, aux_count, &staged_aux);
+        }
+#else
+        (void)aux_payload;
+        if (type == GMSG_RESTORE && (aux_count != 0 || aux_len != 0)) aux_ok = 0;
+#endif
+        if (primary_ok && aux_ok) {
+            MemoryCopy(g_rt.app_state, staged_primary, (usize)g_rt.app_state_sz);
+#ifdef USE_LIBTCC_JIT
+            if (type == GMSG_RESTORE) plugins_commit_restore_states(&staged_aux, &g_rt.host_api);
+#endif
+            restored = 1;
+        } else {
+#ifdef USE_LIBTCC_JIT
+            plugins_discard_restore_states(&staged_aux);
+#endif
+        }
+        scratch_end(sc);
+        if (restored && g_rt.procs.reloaded) {
+            g_rt.procs.reloaded(g_rt.app_state, &g_rt.draw_stream, &g_rt.host_api);
+        }
+        if (restored && type == GMSG_RESTORE) {
+            GuestShared *sh = (GuestShared *)g_rt.crash_report;
+            usize n = sh->undo_bytes;
+            restored = n <= sizeof(sh->undo) && undo_load(&g_rt.app, n ? sh->undo : NULL, n);
+        }
+        if (restored && type == GMSG_RESTORE) {
+            jit_settings_restore(&snapshot.settings);
+            fastc_ui_state_restore(&g_rt.app, &snapshot.ui);
+            g_rt.prev_input = snapshot.prev_input;
+            g_rt.has_prev_input = (int)snapshot.has_prev_input;
+            g_rt.committed_tick = snapshot.committed_tick;
+            *have_cur = 0;
+        }
+    }
+    if (restored) stage_state(g_rt.committed_tick);
+    const char *result = restored ? "OK state_pushed\n" : "ERR state_restore_failed\n";
+    ipc_send(ipc_fd, GMSG_REPLY, result, (u32)(usize)cstr_len(result));
+}
+
+static void guest_handle_snapshot(int ipc_fd) {
+    MarshalHandleHeader *from = marshal_parser_from_c_code(g_rt.state_schema, 0, TRUE);
+    MarshalHandleHeader *to = from ? marshal_parser_from_c_code(g_rt.state_schema, 0, FALSE) : NULL;
+    int ok = 0;
+    if (from && to) {
+        void *cache = marshal_transform_create(from, to, TRUE, FALSE);
+        if (cache && marshal_transform(cache, from, to, (u8 *)g_rt.app_state, NULL)) {
+            usize need = marshal_handle_write_buffer_size(to);
+            u8 *aux_buf = NULL;
+            u32 aux_len = 0, aux_count = 0;
+            int aux_ok = 1;
+#ifdef USE_LIBTCC_JIT
+            aux_ok = plugins_serialize_states(&aux_buf, &aux_len, &aux_count);
+#endif
+            Scratch sc = scratch_begin(NULL, 0);
+            usize total = sizeof(GuestSnapshotHeader) + need + (usize)aux_len;
+            unsigned char *blob = (aux_ok && need > 0 && total <= GMSG_MAX_PAYLOAD)
+                                  ? scratch_push_array(sc.arena, unsigned char, total) : NULL;
+            GuestShared *sh = (GuestShared *)g_rt.crash_report;
+            usize n = undo_save(&g_rt.app, NULL, 0);
+            if (blob && n <= sizeof(sh->undo) &&
+                (!n || undo_save(&g_rt.app, sh->undo, n) == n)) {
+                sh->undo_bytes = n;
+                GuestSnapshotHeader snapshot;
+                MemoryZero(&snapshot, sizeof(snapshot));
+                snapshot.magic = GUEST_SNAPSHOT_MAGIC;
+                snapshot.version = GUEST_SNAPSHOT_VERSION;
+                snapshot.committed_tick = g_rt.committed_tick;
+                snapshot.has_prev_input = g_rt.has_prev_input;
+                snapshot.app_state_len = (u32)need;
+                snapshot.aux_plugin_count = aux_count;
+                snapshot.aux_section_len = aux_len;
+                snapshot.prev_input = g_rt.prev_input;
+                snapshot.settings = g_rt.committed_settings;
+                fastc_ui_state_save(&g_rt.app, &snapshot.ui);
+                MemoryCopy(blob, &snapshot, sizeof(snapshot));
+                marshal_handle_write_buffer(to, blob + sizeof(snapshot));
+                if (aux_len > 0 && aux_buf) {
+                    MemoryCopy(blob + sizeof(snapshot) + need, aux_buf, aux_len);
+                }
+                ipc_send(ipc_fd, GMSG_STATE_BLOB, blob, (u32)total);
+                ok = 1;
+            }
+            os_mem_free(aux_buf);
+            scratch_end(sc);
+        }
+        if (cache) marshal_transform_destroy(cache);
+    }
+    if (from) marshal_handle_free(from);
+    if (to) marshal_handle_free(to);
+    if (!ok) ipc_send(ipc_fd, GMSG_STATE_BLOB, NULL, 0);
+}
+
 int guest_run(int ipc_fd, int crash_fd, const char *app_dir) {
     g_rt.is_guest = 1;
     g_rt.guest_ipc_fd = ipc_fd;
-    {
-        char prof_env[OS_PATH_MAX];
-        if (os_env_get("FASTC_PROF_PATH", prof_env, sizeof(prof_env))) {
-            fastc_prof_attach(prof_env, "fastc_guest", "Guest");
-        }
+    char prof_env[OS_PATH_MAX];
+    if (os_env_get("FASTC_PROF_PATH", prof_env, sizeof(prof_env))) {
+        fastc_prof_attach(prof_env, "fastc_guest", "Guest");
     }
     cstr_fmt(g_rt.app_dir, sizeof(g_rt.app_dir), "%s", app_dir);
     cstr_fmt(g_rt.app_c_path, sizeof(g_rt.app_c_path), "%s/app.c", app_dir);
@@ -800,8 +1102,6 @@ int guest_run(int ipc_fd, int crash_fd, const char *app_dir) {
     g_rt.use_bounds = 1;
     g_rt.win_w = 1280;
     g_rt.win_h = 800;
-    /* Load the same font metrics as the windowed Host, without creating GL.
-       Otherwise layout uses the fallback width while Host draws real glyphs. */
     g_rt.headless = 1;
     if (!backend_init(1, g_rt.win_w, g_rt.win_h)) return 1;
     g_rt.status_path = "/tmp/fastc-guest.log";
@@ -809,7 +1109,6 @@ int guest_run(int ipc_fd, int crash_fd, const char *app_dir) {
     MemoryZero(&g_rt.prev_input, sizeof(g_rt.prev_input));
     g_rt.has_prev_input = 0;
 
-    /* CrashReport mapping */
     if (crash_fd >= 0) {
         void *m = os_shm_map(crash_fd, sizeof(GuestShared), 1);
         if (m) g_rt.crash_report = (CrashReport *)m;
@@ -825,16 +1124,12 @@ int guest_run(int ipc_fd, int crash_fd, const char *app_dir) {
         guest_recorder.status = &((GuestShared *)g_rt.crash_report)->recorder_status;
         g_rt.host_api.recorder = &guest_recorder;
     }
-    /* Guest audio is forwarded to the Host (which owns the device):
-       replace local tone/push with IPC-emitting shims. */
     {
         extern i32 guest_audio_tone_fwd(f32 freq, i32 ms, f32 vol);
         extern i32 guest_audio_push_fwd(const f32 *s, i32 frames, i32 ch);
         g_rt.host_api.audio_tone = guest_audio_tone_fwd;
         g_rt.host_api.audio_push = guest_audio_push_fwd;
     }
-    /* Guest never trusts HostAPI file paths from Host; saves stay Guest-local
-       under app_dir/.save via host_api (same code as in-process mode). */
 
 #ifdef USE_LIBTCC_JIT
     u32 first_type, first_len;
@@ -860,7 +1155,8 @@ int guest_run(int ipc_fd, int crash_fd, const char *app_dir) {
     }
     os_mem_free(schema);
     stage_state(0);
-    cstr_fmt(status, sizeof(status), "COMPILE_OK gen=%d state_bytes=%llu headless=1 guest=1", g_rt.active_gen, (u64)g_rt.app_state_sz);
+    cstr_fmt(status, sizeof(status), "COMPILE_OK gen=%d state_bytes=%llu headless=1 guest=1",
+             g_rt.active_gen, (u64)g_rt.app_state_sz);
     send_status(ipc_fd, status);
     platform_emit_status(status);
 #else
@@ -877,340 +1173,41 @@ int guest_run(int ipc_fd, int crash_fd, const char *app_dir) {
     for (;;) {
         u32 type = 0, len = 0;
         unsigned char *payload = NULL;
-        if (ipc_recv(ipc_fd, &type, &payload, &len) < 0) break; /* Host gone */
+        if (ipc_recv(ipc_fd, &type, &payload, &len) < 0) break;
 
         switch (type) {
-            case GMSG_PROJECT_POOLS:
-                install_project_pools(ipc_fd, payload, len);
-                break;
+            case GMSG_PROJECT_POOLS: install_project_pools(ipc_fd, payload, len); break;
             case GMSG_PROJECT:
                 if (!g_rt.host_api.project) os_exit_immediate(2);
                 install_project_swap(payload, len);
                 break;
-            case GMSG_PREFILL: {
+            case GMSG_PREFILL:
                 if (len >= sizeof(FrameInput)) {
                     MemoryCopy(&cur, payload, sizeof(FrameInput));
                     have_cur = 1;
                 }
                 break;
-            }
-            case GMSG_STEP: {
-                if (!have_cur) {
-                    FrameInput z;
-                    MemoryZero(&z, sizeof(z));
-                    cur = z;
-                    have_cur = 1;
-                }
-                InputPrev prev = g_rt.has_prev_input ? (InputPrev)&g_rt.prev_input : NULL;
-                int crashed = 0;
-                if (guest_debug) os_stderr_fmt("[guest] step in\n");
-                if (g_rt.host_api.project) {
-                    GuestShared *shared = (GuestShared *)g_rt.crash_report;
-                    shared->project_command_count = 0;
-                    shared->project_command_used = 0;
-                    accepting_request = 1;
-                }
-                ((GuestShared *)g_rt.crash_report)->clipboard_pending = 0;
-                ((GuestShared *)g_rt.crash_report)->recorder_cmd = 0;
-                fastc_prof_begin("guest_step");
+            case GMSG_STEP: guest_handle_step(ipc_fd, &cur, &have_cur, guest_debug); break;
 #ifdef USE_LIBTCC_JIT
-                plugins_tick_all(&g_rt.host_api);
-#endif
-                FrameOutput out = jit_safe_step(cur, prev, &crashed);
-                fastc_prof_end();
-                accepting_request = 0;
-                if (guest_debug) os_stderr_fmt("[guest] step done crashed=%d did_draw=%d\n", crashed, out.did_draw);
-                /* Never publish a commit for a trapped/rolled-back step. */
-                if (crashed) {
-                    fastc_prof_emergency_flush();
-                    os_exit_immediate(GUEST_EXIT_CRASH);
-                }
-                probe_fire_all(&cur, prev, g_rt.committed_tick + 1);
-                unsigned char *fb = NULL;
-                u32 flen = 0;
-                if (guest_debug) os_stderr_fmt("[guest] building frame\n");
-                fastc_prof_begin("build_frame_payload");
-                int build_rc = build_frame_payload(&out, &fb, &flen);
-                fastc_prof_end();
-                if (build_rc == 0) {
-                    if (guest_debug) os_stderr_fmt("[guest] frame built len=%u sending\n", flen);
-                    stage_state(g_rt.committed_tick + 1);
-                    ipc_send(ipc_fd, GMSG_FRAME, fb, flen);
-                    if (guest_debug) os_stderr_fmt("[guest] frame sent\n");
-                    os_mem_free(fb);
-                } else {
-                    ipc_send(ipc_fd, GMSG_FRAME, NULL, 0);
-                }
-                input_commit_frame(&cur);
-                g_rt.committed_tick++;
-                break;
-            }
-#ifdef USE_LIBTCC_JIT
-            case GMSG_AUX_PLUGIN: {
-                int fd = module_receive(ipc_fd);
-                if (fd < 0) os_exit_immediate(2);
-                char line[1200];
-                err[0] = 0;
-                if (!payload || len <= sizeof(AuxPluginMsgHeader)) {
-                    os_fd_close(fd);
-                    cstr_fmt(line, sizeof(line), "ERR invalid_aux_plugin_msg\n");
-                } else {
-                    AuxPluginMsgHeader hdr;
-                    MemoryCopy(&hdr, payload, sizeof(hdr));
-                    hdr.name[sizeof(hdr.name) - 1] = '\0';
-                    hdr.dir[sizeof(hdr.dir) - 1] = '\0';
-                    const char *schema_text = (const char *)(payload + sizeof(hdr));
-                    int gen = 0, migrated = 0;
-                    usize bytes = 0;
-                    if (plugins_activate_slot(hdr.slot, hdr.name, hdr.dir, fd, schema_text,
-                                              hdr.is_reload, &g_rt.host_api,
-                                              &gen, &bytes, &migrated, err, sizeof(err))) {
-                        if (hdr.is_reload) fastc_invalidate_ui_cache(&g_rt.app);
-                        cstr_fmt(line, sizeof(line), "OK plugin=%s slot=%d gen=%d state_migrated=%d state_bytes=%zu\n", hdr.name, hdr.slot, gen, migrated, bytes);
-                    } else {
-                        cstr_fmt(line, sizeof(line), "ERR aux_activation_failed plugin=%s %s\n", hdr.name, err);
-                    }
-                }
-                ipc_send(ipc_fd, GMSG_REPLY, line, (u32)(usize)cstr_len(line));
-                break;
-            }
-            case GMSG_AUX_UNLOAD: {
-                char line[128];
-                if (!payload || len != sizeof(i32)) {
-                    cstr_fmt(line, sizeof(line), "ERR invalid_aux_unload_msg\n");
-                } else {
-                    i32 slot = 0;
-                    MemoryCopy(&slot, payload, sizeof(slot));
-                    if (plugins_unload_slot((int)slot)) {
-                        fastc_invalidate_ui_cache(&g_rt.app);
-                        cstr_fmt(line, sizeof(line), "OK unloaded slot=%d\n", (int)slot);
-                    } else {
-                        cstr_fmt(line, sizeof(line), "ERR aux_slot_not_active slot=%d\n", (int)slot);
-                    }
-                }
-                ipc_send(ipc_fd, GMSG_REPLY, line, (u32)(usize)cstr_len(line));
-                break;
-            }
+            case GMSG_AUX_PLUGIN: guest_handle_aux_plugin(ipc_fd, payload, len); break;
+            case GMSG_AUX_UNLOAD: guest_handle_aux_unload(ipc_fd, payload, len); break;
             case GMSG_MODULE:
-            case GMSG_PROBE_MODULE: {
-                int fd = module_receive(ipc_fd);
-                if (fd < 0) os_exit_immediate(2);
-                char line[1200];
-                err[0] = 0;
-                if (type == GMSG_MODULE) {
-                    u64 start = platform_now_ns();
-                    if (jit_activate_module(fd, (char *)payload, 0, err, sizeof(err))) {
-                        stage_state(g_rt.committed_tick);
-                        undo_load(&g_rt.app, NULL, 0);
-                        /* Probe code embeds the previous AppState layout. */
-                        for (int i = 0; i < PROBE_SLOTS; i++) probe_clear(i);
-                        cstr_fmt(line, sizeof(line), "OK gen=%d cached=0 bounds=%d state_migrated=1 migrate_ms=%.2f state_bytes=%llu repro_fixed=0\n", g_rt.active_gen, g_rt.use_bounds, (platform_now_ns()-start)/1e6, (u64)g_rt.app_state_sz);
-                    } else cstr_fmt(line, sizeof(line), "ERR activation_failed kept_gen=%d %s\n", g_rt.active_gen, err);
-                } else {
-                    i32 args[2];
-                    if (len != sizeof(args)) {
-                        os_fd_close(fd);
-                        os_exit_immediate(2);
-                    }
-                    MemoryCopy(args, payload, sizeof(args));
-                    if (probe_install_module(args[0], args[1], fd, err, sizeof(err)))
-                        cstr_fmt(line, sizeof(line), "OK probe_set slot=%d max_hits=%d\n", args[0], args[1]);
-                    else cstr_fmt(line, sizeof(line), "ERR probe_install_failed %s\n", err);
-                }
-                ipc_send(ipc_fd, GMSG_REPLY, line, (u32)(usize)cstr_len(line));
-                break;
-            }
+            case GMSG_PROBE_MODULE: guest_handle_module_msg(ipc_fd, type, payload, len); break;
 #endif
             case GMSG_EVAL:
             case GMSG_RELOAD:
-            case GMSG_GENERIC: {
-                const char *cmd = payload ? (char *)payload : "";
-                while (*cmd == ' ' || *cmd == '\t') cmd++;
-                if (type != GMSG_GENERIC || !*cmd ||
-                    cstr_find_char(cmd, '\r') || cstr_find_char(cmd, '\n') ||
-                    cstr_starts_with(cmd, "eval") || cstr_starts_with(cmd, "reload") ||
-                    cstr_starts_with(cmd, "probe set")) {
-                    const char msg[] = "ERR guest_compile_disabled\n";
-                    ipc_send(ipc_fd, GMSG_REPLY, msg, sizeof(msg)-1);
-                    break;
-                }
-                OutBuf mf;
-                out_init(&mf, 1024);
-                if (payload) payload[len < 60000 ? len : 60000] = '\0';
-                FrameInput *ein = &cur;
-                InputPrev prev = g_rt.has_prev_input ? (InputPrev)&g_rt.prev_input : NULL;
-                cmd_execute_packet((const char *)payload, len, ein, prev, &mf);
-                ipc_send(ipc_fd, GMSG_REPLY, mf.data ? mf.data : "", (u32)mf.len);
-                out_free(&mf);
-                break;
-            }
+            case GMSG_GENERIC: guest_handle_generic_cmd(ipc_fd, type, payload, len, &cur); break;
             case GMSG_RESTORE:
-            case GMSG_STATE_PUSH: {
-                int restored = 0;
-                GuestSnapshotHeader snapshot;
-                unsigned char *state_payload = payload;
-                u32 state_len = len;
-                const u8 *aux_payload = NULL;
-                u32 aux_len = 0;
-                u32 aux_count = 0;
-                if (type == GMSG_RESTORE) {
-                    if (len <= sizeof(snapshot)) {
-                        ipc_send(ipc_fd, GMSG_REPLY, "ERR invalid_snapshot\n", 21);
-                        break;
-                    }
-                    MemoryCopy(&snapshot, payload, sizeof(snapshot));
-                    u32 body_len = len - (u32)sizeof(snapshot);
-                    if (snapshot.magic != GUEST_SNAPSHOT_MAGIC ||
-                        snapshot.version != GUEST_SNAPSHOT_VERSION ||
-                        snapshot.has_prev_input > 1 ||
-                        snapshot.prev_input.text_len > HOST_TEXT_INPUT_MAX ||
-                        !mem_find_byte(snapshot.settings.title, 0, sizeof(snapshot.settings.title)) ||
-                        !isfinite(snapshot.settings.font_size) ||
-                        !isfinite(snapshot.settings.window_size.x) ||
-                        !isfinite(snapshot.settings.window_size.y) ||
-                        !mem_find_byte(snapshot.ui.dropdown_path, 0, sizeof(snapshot.ui.dropdown_path)) ||
-                        !mem_find_byte(snapshot.ui.focus_path, 0, sizeof(snapshot.ui.focus_path)) ||
-                        snapshot.app_state_len == 0 ||
-                        snapshot.app_state_len > body_len ||
-                        snapshot.aux_plugin_count > FASTC_AUX_PLUGINS_MAX ||
-                        snapshot.aux_section_len != body_len - snapshot.app_state_len ||
-                        (snapshot.aux_plugin_count == 0 && snapshot.aux_section_len != 0) ||
-                        (snapshot.aux_plugin_count > 0 && snapshot.aux_section_len == 0)) {
-                        ipc_send(ipc_fd, GMSG_REPLY, "ERR invalid_snapshot\n", 21);
-                        break;
-                    }
-                    state_payload = payload + sizeof(snapshot);
-                    state_len = snapshot.app_state_len;
-                    aux_payload = state_payload + snapshot.app_state_len;
-                    aux_len = snapshot.aux_section_len;
-                    aux_count = snapshot.aux_plugin_count;
-                }
-                /* Stage BOTH primary AppState and auxiliary plugin states before mutating live state. */
-                if (payload && state_len > 0) {
-                    Scratch sc = scratch_begin(NULL, 0);
-                    void *staged_primary = scratch_push_zero(sc.arena, (usize)g_rt.app_state_sz, 16);
-                    int primary_ok = 0;
-                    if (staged_primary) {
-                        MarshalHandleHeader mh;
-                        if (marshal_handle_create_static(&mh, state_payload, state_len, MARSHAL_VL_VERIFY)) {
-                            MarshalHandleHeader *to = marshal_parser_from_c_code(g_rt.state_schema, 0, TRUE);
-                            void *cache = to ? marshal_transform_create(&mh, to, FALSE, TRUE) : NULL;
-                            if (cache && marshal_transform(cache, &mh, to, NULL, (u8 *)staged_primary)) {
-                                primary_ok = 1;
-                            }
-                            if (cache) marshal_transform_destroy(cache);
-                            if (to) marshal_handle_free(to);
-                        }
-                    }
-                    int aux_ok = 1;
-#ifdef USE_LIBTCC_JIT
-                    AuxPluginStagedRestore staged_aux;
-                    MemoryZero(&staged_aux, sizeof(staged_aux));
-                    if (primary_ok && type == GMSG_RESTORE) {
-                        aux_ok = plugins_stage_restore_states(aux_payload, aux_len, aux_count, &staged_aux);
-                    }
-#else
-                    (void)aux_payload;
-                    if (type == GMSG_RESTORE && (aux_count != 0 || aux_len != 0)) aux_ok = 0;
-#endif
-                    if (primary_ok && aux_ok) {
-                        MemoryCopy(g_rt.app_state, staged_primary, (usize)g_rt.app_state_sz);
-#ifdef USE_LIBTCC_JIT
-                        if (type == GMSG_RESTORE) {
-                            plugins_commit_restore_states(&staged_aux, &g_rt.host_api);
-                        }
-#endif
-                        restored = 1;
-                    } else {
-#ifdef USE_LIBTCC_JIT
-                        plugins_discard_restore_states(&staged_aux);
-#endif
-                    }
-                    scratch_end(sc);
-                    /* Rebind text callbacks and reset UI caches before restoring
-                       the checkpoint undo sidecar and transient UI state. */
-                    if (restored && g_rt.procs.reloaded) g_rt.procs.reloaded(g_rt.app_state, &g_rt.draw_stream, &g_rt.host_api);
-                    if (restored && type == GMSG_RESTORE) {
-                        GuestShared *sh = (GuestShared *)g_rt.crash_report;
-                        usize n = sh->undo_bytes;
-                        restored = n <= sizeof(sh->undo) && undo_load(&g_rt.app, n ? sh->undo : NULL, n);
-                    }
-                    if (restored && type == GMSG_RESTORE) {
-                        jit_settings_restore(&snapshot.settings);
-                        fastc_ui_state_restore(&g_rt.app, &snapshot.ui);
-                        g_rt.prev_input = snapshot.prev_input;
-                        g_rt.has_prev_input = (int)snapshot.has_prev_input;
-                        g_rt.committed_tick = snapshot.committed_tick;
-                        have_cur = 0;
-                    }
-                }
-                if (restored) stage_state(g_rt.committed_tick);
-                const char *result = restored ? "OK state_pushed\n" : "ERR state_restore_failed\n";
-                ipc_send(ipc_fd, GMSG_REPLY, result, (u32)(usize)cstr_len(result));
-                break;
-            }
-            case GMSG_SNAPSHOT: {
-                /* Serialize live AppState + active auxiliary plugin states + transient UI state. */
-                MarshalHandleHeader *from = marshal_parser_from_c_code(g_rt.state_schema, 0, TRUE);
-                MarshalHandleHeader *to = from ? marshal_parser_from_c_code(g_rt.state_schema, 0, FALSE) : NULL;
-                int ok = 0;
-                if (from && to) {
-                    void *cache = marshal_transform_create(from, to, TRUE, FALSE);
-                    if (cache && marshal_transform(cache, from, to, (u8 *)g_rt.app_state, NULL)) {
-                        usize need = marshal_handle_write_buffer_size(to);
-                        u8 *aux_buf = NULL;
-                        u32 aux_len = 0, aux_count = 0;
-                        int aux_ok = 1;
-#ifdef USE_LIBTCC_JIT
-                        aux_ok = plugins_serialize_states(&aux_buf, &aux_len, &aux_count);
-#endif
-                        Scratch sc = scratch_begin(NULL, 0);
-                        usize total = sizeof(GuestSnapshotHeader) + need + (usize)aux_len;
-                        unsigned char *blob = (aux_ok && need > 0 && total <= GMSG_MAX_PAYLOAD)
-                                              ? scratch_push_array(sc.arena, unsigned char, total) : NULL;
-                        GuestShared *sh = (GuestShared *)g_rt.crash_report;
-                        usize n = undo_save(&g_rt.app, NULL, 0);
-                        if (blob && n <= sizeof(sh->undo) &&
-                            (!n || undo_save(&g_rt.app, sh->undo, n) == n)) {
-                            sh->undo_bytes = n;
-                            GuestSnapshotHeader snapshot;
-                            MemoryZero(&snapshot, sizeof(snapshot));
-                            snapshot.magic = GUEST_SNAPSHOT_MAGIC;
-                            snapshot.version = GUEST_SNAPSHOT_VERSION;
-                            snapshot.committed_tick = g_rt.committed_tick;
-                            snapshot.has_prev_input = g_rt.has_prev_input;
-                            snapshot.app_state_len = (u32)need;
-                            snapshot.aux_plugin_count = aux_count;
-                            snapshot.aux_section_len = aux_len;
-                            snapshot.prev_input = g_rt.prev_input;
-                            snapshot.settings = g_rt.committed_settings;
-                            fastc_ui_state_save(&g_rt.app, &snapshot.ui);
-                            MemoryCopy(blob, &snapshot, sizeof(snapshot));
-                            marshal_handle_write_buffer(to, blob + sizeof(snapshot));
-                            if (aux_len > 0 && aux_buf) {
-                                MemoryCopy(blob + sizeof(snapshot) + need, aux_buf, aux_len);
-                            }
-                            ipc_send(ipc_fd, GMSG_STATE_BLOB, blob, (u32)total);
-                            ok = 1;
-                        }
-                        os_mem_free(aux_buf);
-                        scratch_end(sc);
-                    }
-                    if (cache) marshal_transform_destroy(cache);
-                }
-                if (from) marshal_handle_free(from);
-                if (to) marshal_handle_free(to);
-                if (!ok) ipc_send(ipc_fd, GMSG_STATE_BLOB, NULL, 0);
-                break;
-            }
+            case GMSG_STATE_PUSH: guest_handle_restore(ipc_fd, type, payload, len, &have_cur); break;
+            case GMSG_SNAPSHOT: guest_handle_snapshot(ipc_fd); break;
             case GMSG_SHUTDOWN:
                 os_mem_free(payload);
                 goto shutdown_guest;
-            default:
-                break;
+            default: break;
         }
         os_mem_free(payload);
     }
+
 shutdown_guest:
     if (g_rt.procs.shutdown) g_rt.procs.shutdown(g_rt.app_state);
 #ifdef USE_LIBTCC_JIT
@@ -1226,11 +1223,8 @@ shutdown_guest:
 }
 
 /* ================= Host supervisor =================
- * Owns: Guest lifecycle, IPC step loop, wire->mu replay for rendering is
- * done by backend_present via Host mu_Context rebuilt from wire commands.
- * (Guest already built commands with its own mu_Context; Host re-emits
- * equivalent draw calls by pushing commands into its command list through
- * the mu_* draw API equivalents — see host_supervisor_step rendering.) */
+ * Owns Guest lifecycle, framed IPC stepping, and DrawStream wire replay into
+ * Host's DrawStream for rendering via backend_present. */
 static char g_self_exe[512];
 static unsigned char *g_wire_buf = NULL;
 static u32 g_wire_len = 0;
