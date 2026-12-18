@@ -875,10 +875,35 @@ with tempfile.TemporaryDirectory() as tmp:
                     cmd('step 1')
                     assert 'WIDGET "opt_git_style"' not in cmd('dump layout widgets')
 
-                    # Verify ManagerC co-loads decision_scanner + hotspots plugins and hot-reloads live.
+                    # Verify ManagerC co-loads decision_scanner + hotspots + graph plugins and hot-reloads live.
                     plist = cmd('plugins')
                     assert 'name=decision_scanner' in plist and 'query' in plist, plist
                     assert 'name=hotspots' in plist and 'draw_pane' in plist, plist
+                    assert 'name=graph' in plist and 'draw_pane' in plist, plist
+                    # Verify Host commit-size history and Horizon Graph plugin (All vs Hide deps).
+                    cmd('project history-sync')
+                    cmd('step 2')
+                    hist_out = cmd('project history')
+                    assert 'available=1 scanning=0' in hist_out and 'points=' in hist_out, hist_out
+                    assert 'total=' in hist_out and 'own=' in hist_out, hist_out
+                    cmd('input click-widget p0_view')
+                    cmd('step 1')
+                    cmd('input click-widget "p0_view:Plugin: graph"')
+                    cmd('step 2')
+                    assert 'issues=0' in cmd('audit layout')
+                    g_all_txt = cmd('dump layout text')
+                    assert '"Total codebase"' in g_all_txt, g_all_txt
+                    h_gr_all = cmd('dump layout hash')
+                    cmd('input click-widget gr_hide_deps')
+                    cmd('step 2')
+                    g_own_txt = cmd('dump layout text')
+                    assert '"Own code"' in g_own_txt and '"Total codebase"' not in g_own_txt, g_own_txt
+                    assert cmd('dump layout hash') != h_gr_all
+                    cmd('input click-widget gr_xmode')
+                    cmd('step 1')
+                    assert '"By time"' in cmd('dump layout text')
+                    rel_gr = cmd('reload plugin graph')
+                    assert 'OK plugin=graph' in rel_gr and 'state_migrated=1' in rel_gr, rel_gr
                     rel_ds = cmd('reload plugin decision_scanner')
                     assert 'OK plugin=decision_scanner' in rel_ds and 'state_migrated=1' in rel_ds, rel_ds
                     rel_hs = cmd('reload plugin hotspots')

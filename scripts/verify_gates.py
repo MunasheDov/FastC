@@ -178,6 +178,7 @@ def gate_layout():
                     ("palette_open", ["input key esc", "step 1", "input keydown ctrl", "input keydown shift", "input key p", "step 2", "input keyup shift", "input keyup ctrl"]),
                     ("options_open", ["input key esc", "step 1", "input click-widget options_toggle", "step 2"]),
                     ("recorder_open", ["input key esc", "step 1", "input click-widget p0_split_h", "step 2", "input click-widget p2_view", "step 1", "input click-widget p2_view:Plugin: recorder", "step 2"]),
+                    ("graph_open", ["project history-sync", "step 1", "input click-widget p2_view", "step 1", "input click-widget p2_view:Plugin: graph", "step 2"]),
                 ])
             else:
                 states.extend([
