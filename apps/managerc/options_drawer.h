@@ -46,38 +46,15 @@ static OptionsDrawerScratch g_opt_ui;
 static void options_send_str(const ProjectAPI *api, const char *section, const char *key, const char *val) {
     if (!api || !api->request || !section || !key || !val) return;
     char cmd[256];
-    StrBuf sb = sb_from_buf(cmd, sizeof(cmd));
-    sb_cstr(&sb, "opt ");
-    sb_cstr(&sb, section);
-    sb_char(&sb, ' ');
-    sb_cstr(&sb, key);
-    sb_char(&sb, ' ');
-    sb_cstr(&sb, val);
+    cstr_fmt(cmd, sizeof cmd, "opt %s %s %s", section, key, val);
     api->request(cmd);
 }
 
 static void options_send_fixed(const ProjectAPI *api, const char *section, const char *key, f32 val, int decimals) {
-    if (!api || !api->request) return;
-    char vbuf[32];
-    StrBuf vb = sb_from_buf(vbuf, sizeof(vbuf));
-    if (val < 0.0f) {
-        sb_char(&vb, '-');
-        val = -val;
-    }
-    u32 scale = 1u;
-    for (int i = 0; i < decimals; ++i) scale *= 10u;
-    u64 scaled = (u64)(val * (f32)scale + 0.5f);
-    sb_u64(&vb, scaled / (u64)scale);
-    if (decimals > 0) {
-        sb_char(&vb, '.');
-        u64 frac = scaled % (u64)scale;
-        u64 div = (u64)scale / 10u;
-        for (int i = 0; i < decimals; ++i) {
-            sb_char(&vb, (char)('0' + (int)((frac / div) % 10u)));
-            div = div > 1u ? div / 10u : 1u;
-        }
-    }
-    options_send_str(api, section, key, vbuf);
+    if (!api || !api->request || !section || !key) return;
+    char cmd[256];
+    cstr_fmt(cmd, sizeof cmd, "opt %s %s %.*f", section, key, decimals, (f64)val);
+    api->request(cmd);
 }
 
 static void options_sync_from_view(App *app, AppState *st, const ProjectView *v) {
@@ -240,6 +217,14 @@ static void options_slider_row(App *app, const ProjectAPI *api,
     ui_end(app);
 }
 
+static void options_begin_row(App *app, const char *key) {
+    UIWidget *row = ui_row(app, key);
+    row->width = ui_fill();
+    row->height = ui_px(24);
+    row->gap = 6;
+    ui_begin(app, row);
+}
+
 static void options_drawer_draw(App *app, AppState *st, const ProjectAPI *api, int locked) {
     const ProjectView *v = api ? api->view : NULL;
     if (!st || !st->options_open || locked) {
@@ -263,11 +248,7 @@ static void options_drawer_draw(App *app, AppState *st, const ProjectAPI *api, i
     ui_begin(app, drawer);
 
     /* Header row */
-    UIWidget *hdr = ui_row(app, "opt_hdr");
-    hdr->width = ui_fill();
-    hdr->height = ui_px(24);
-    hdr->gap = 6;
-    ui_begin(app, hdr);
+    options_begin_row(app, "opt_hdr");
     UIWidget *title = ui_label(app, "opt_title", "Options");
     title->width = ui_fill();
     title->height = ui_px(24);
@@ -285,20 +266,14 @@ static void options_drawer_draw(App *app, AppState *st, const ProjectAPI *api, i
     UIWidget *close_btn = ui_button(app, "opt_close", "");
     close_btn->icon = UI_ICON_CLOSE;
     close_btn->tooltip = "Close Options (Esc or Ctrl+,)";
-    if (action(app, close_btn, 24, 0, 0)) {
-        st->options_open = 0;
-    }
+    if (action(app, close_btn, 24, 0, 0)) st->options_open = 0;
     ui_end(app);
 
     /* ---- Git Diff section ---- */
     options_section_header(app, "opt_sec_git", "Git Diff");
 
     i32 live_style = Clamp(0, st->opt_git_diff_style, GIT_DIFF_STYLE_COUNT - 1);
-    UIWidget *row_style = ui_row(app, "opt_r_style");
-    row_style->width = ui_fill();
-    row_style->height = ui_px(24);
-    row_style->gap = 6;
-    ui_begin(app, row_style);
+    options_begin_row(app, "opt_r_style");
     UIWidget *slbl = ui_label(app, "opt_l_style", "Color style");
     slbl->width = ui_px(96);
     slbl->height = ui_px(24);
@@ -313,18 +288,13 @@ static void options_drawer_draw(App *app, AppState *st, const ProjectAPI *api, i
     }
     ui_end(app);
 
-    /* Live Oklab ramp preview strip (Clean gray chip + 28-stop ramp + midpoint hairline). */
     UIWidget *ramp = ui_column(app, "opt_ramp_preview");
     ramp->width = ui_fill();
     ramp->height = ui_px(22);
     ramp->custom_draw = options_ramp_preview_draw;
-    ramp->tooltip = "Left: untouched gray  ·  Right: modified ramp with center-point tick";
+    ramp->tooltip = "Left: untouched gray  \xc2\xb7  Right: modified ramp with center-point tick";
 
-    UIWidget *row_scale = ui_row(app, "opt_r_scale");
-    row_scale->width = ui_fill();
-    row_scale->height = ui_px(24);
-    row_scale->gap = 6;
-    ui_begin(app, row_scale);
+    options_begin_row(app, "opt_r_scale");
     UIWidget *sclbl = ui_label(app, "opt_l_scale", "Line scale");
     sclbl->width = ui_px(96);
     sclbl->height = ui_px(24);
@@ -353,11 +323,7 @@ static void options_drawer_draw(App *app, AppState *st, const ProjectAPI *api, i
     options_slider_row(app, api, "chroma", "Chroma boost", &st->opt_chroma_boost, 0.60f, 1.50f,
                        3, "treemap", "chroma_boost", 2);
 
-    UIWidget *row_toggles = ui_row(app, "opt_r_toggles");
-    row_toggles->width = ui_fill();
-    row_toggles->height = ui_px(24);
-    row_toggles->gap = 6;
-    ui_begin(app, row_toggles);
+    options_begin_row(app, "opt_r_toggles");
     UIWidget *wbtn = ui_button(app, "opt_wrap", st->hide_wrappers ? "Folders: Off" : "Folders: On");
     if (action(app, wbtn, 0, st->hide_wrappers, 0)) {
         undo_push(app, &st->hide_wrappers, sizeof(st->hide_wrappers));
@@ -374,12 +340,7 @@ static void options_drawer_draw(App *app, AppState *st, const ProjectAPI *api, i
     }
     ui_end(app);
 
-    /* Save current lens / metric as INI defaults */
-    UIWidget *row_def = ui_row(app, "opt_r_def");
-    row_def->width = ui_fill();
-    row_def->height = ui_px(24);
-    row_def->gap = 6;
-    ui_begin(app, row_def);
+    options_begin_row(app, "opt_r_def");
     UIWidget *save_def = ui_button(app, "opt_save_defaults", "Save current lens & metric as default");
     save_def->tooltip = "Write current Color lens and Metric into [treemap] in managerc.ini";
     if (action(app, save_def, 0, 0, 0)) {
@@ -399,12 +360,7 @@ static void options_drawer_draw(App *app, AppState *st, const ProjectAPI *api, i
         st->opt_hue_ext_index = Clamp(0, st->opt_hue_ext_index, ext_count - 1);
         i32 live_ext = st->opt_hue_ext_index;
 
-        UIWidget *row_ext = ui_row(app, "opt_r_ext");
-        row_ext->width = ui_fill();
-        row_ext->height = ui_px(24);
-        row_ext->gap = 6;
-        ui_begin(app, row_ext);
-
+        options_begin_row(app, "opt_r_ext");
         UIWidget *edd = ui_dropdown(app, "opt_hue_ext", &st->opt_hue_ext_index, &live_ext,
                                     ext_labels, ext_count);
         style(edd, 112, 24, 8, EDGE_BG);
