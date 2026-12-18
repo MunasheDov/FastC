@@ -1565,6 +1565,7 @@ static void publish(void)
                             next.decision_total_found != current.decision_total_found ||
                             next.decision_pending_count != current.decision_pending_count ||
                             next.decision_rejected_count != current.decision_rejected_count ||
+                            next.decision_explain_count != current.decision_explain_count ||
                             next.decision_locked_count != current.decision_locked_count ||
                             next.decision_accepted_count != current.decision_accepted_count ||
                             strcmp(next.decision_checkpoint, current.decision_checkpoint) != 0 ||
@@ -1807,6 +1808,7 @@ const ProjectView *project_current(void)
         }
         if (decision_service_has_update(applied_decision_sequence)) {
             decision_service_apply(&next, &decision_store, &applied_decision_sequence);
+            project_store_save_redirects(next.root, next.decisions, next.decision_count);
         }
         if (memcmp(&next, &current, sizeof next)) publish();
         return &current;
@@ -1900,30 +1902,19 @@ static int parse_preferences_command(const char *arguments, ProjectPreferences *
     return 1;
 }
 
-static int update_decision_triage(const char *arguments)
+static int parse_triage_action(const char *action_token, unsigned char *out_status)
 {
-    if (!arguments || !*arguments) return 0;
-    char *after_hash = NULL;
-    unsigned long long fingerprint = strtoull(arguments, &after_hash, 16);
-    if (!fingerprint || !after_hash || (*after_hash != ' ' && *after_hash != '\t')) return 0;
-    const char *cursor = after_hash;
-    while (*cursor == ' ' || *cursor == '\t') cursor++;
+    if (!strcmp(action_token, "accept")) { *out_status = PROJECT_DECISION_ACCEPTED; return 1; }
+    if (!strcmp(action_token, "lock")) { *out_status = PROJECT_DECISION_LOCKED; return 1; }
+    if (!strcmp(action_token, "reject")) { *out_status = PROJECT_DECISION_REJECTED; return 1; }
+    if (!strcmp(action_token, "explain")) { *out_status = PROJECT_DECISION_EXPLAIN; return 1; }
+    if (!strcmp(action_token, "reset")) { *out_status = PROJECT_DECISION_PENDING; return 1; }
+    return 0;
+}
 
-    char action_token[24];
-    int token_len = 0;
-    while (*cursor && *cursor != ' ' && *cursor != '\t' && token_len < (int)sizeof action_token - 1) {
-        action_token[token_len++] = *cursor++;
-    }
-    action_token[token_len] = '\0';
-    while (*cursor == ' ' || *cursor == '\t') cursor++;
-
-    unsigned char new_status = PROJECT_DECISION_PENDING;
-    if (!strcmp(action_token, "accept")) new_status = PROJECT_DECISION_ACCEPTED;
-    else if (!strcmp(action_token, "lock")) new_status = PROJECT_DECISION_LOCKED;
-    else if (!strcmp(action_token, "reject")) new_status = PROJECT_DECISION_REJECTED;
-    else if (!strcmp(action_token, "reset")) new_status = PROJECT_DECISION_PENDING;
-    else return 0;
-
+static void apply_single_triage_entry(unsigned long long fingerprint,
+                                      unsigned char new_status, const char *note)
+{
     int slot = -1;
     for (int index = 0; index < decision_store.entry_count; ++index) {
         if (decision_store.entries[index].fingerprint == (uint64_t)fingerprint) {
@@ -1948,9 +1939,9 @@ static int update_decision_triage(const char *arguments)
     }
 
     decision_store.entries[slot].status = new_status;
-    if (*cursor || new_status == PROJECT_DECISION_PENDING) {
+    if ((note && *note) || new_status == PROJECT_DECISION_PENDING) {
         snprintf(decision_store.entries[slot].note, sizeof decision_store.entries[slot].note,
-                 "%s", new_status == PROJECT_DECISION_PENDING ? "" : cursor);
+                 "%s", new_status == PROJECT_DECISION_PENDING ? "" : note);
     }
 
     if (new_status == PROJECT_DECISION_LOCKED) {
@@ -1966,7 +1957,10 @@ static int update_decision_triage(const char *arguments)
             }
         }
     }
+}
 
+static void finish_decision_triage_update(void)
+{
     decision_store.loaded = 1;
     if (!project_store_save_decisions(next.root, &decision_store)) {
         strcpy(next.status, "Could not save decision triage");
@@ -1975,7 +1969,69 @@ static int update_decision_triage(const char *arguments)
                                 &next.decision_pending_count,
                                 &next.decision_accepted_count,
                                 &next.decision_locked_count,
-                                &next.decision_rejected_count);
+                                &next.decision_rejected_count,
+                                &next.decision_explain_count);
+    project_store_save_redirects(next.root, next.decisions, next.decision_count);
+}
+
+static int update_decision_triage(const char *arguments)
+{
+    if (!arguments || !*arguments) return 0;
+    char *after_hash = NULL;
+    unsigned long long fingerprint = strtoull(arguments, &after_hash, 16);
+    if (!fingerprint || !after_hash || (*after_hash != ' ' && *after_hash != '\t')) return 0;
+    const char *cursor = after_hash;
+    while (*cursor == ' ' || *cursor == '\t') cursor++;
+
+    char action_token[24];
+    int token_len = 0;
+    while (*cursor && *cursor != ' ' && *cursor != '\t' && token_len < (int)sizeof action_token - 1) {
+        action_token[token_len++] = *cursor++;
+    }
+    action_token[token_len] = '\0';
+    while (*cursor == ' ' || *cursor == '\t') cursor++;
+
+    unsigned char new_status = PROJECT_DECISION_PENDING;
+    if (!parse_triage_action(action_token, &new_status)) return 0;
+
+    apply_single_triage_entry(fingerprint, new_status, cursor);
+    finish_decision_triage_update();
+    return 1;
+}
+
+/* Format: <accept|lock|reject|explain|reset> <fp1>,<fp2>,...[\t<note>] */
+static int update_decision_triage_batch(const char *arguments)
+{
+    if (!arguments || !*arguments) return 0;
+    const char *cursor = arguments;
+    while (*cursor == ' ') cursor++;
+    char action_token[24];
+    int token_len = 0;
+    while (*cursor && *cursor != ' ' && *cursor != '\t' && token_len < (int)sizeof action_token - 1) {
+        action_token[token_len++] = *cursor++;
+    }
+    action_token[token_len] = '\0';
+    unsigned char new_status = PROJECT_DECISION_PENDING;
+    if (!parse_triage_action(action_token, &new_status)) return 0;
+
+    while (*cursor == ' ') cursor++;
+    const char *note_tab = strchr(cursor, '\t');
+    const char *note = note_tab ? note_tab + 1 : "";
+    const char *list_end = note_tab ? note_tab : (cursor + strlen(cursor));
+
+    int updated = 0;
+    while (cursor < list_end && updated < PROJECT_DECISIONS_MAX) {
+        while (cursor < list_end && (*cursor == ',' || *cursor == ' ')) cursor++;
+        if (cursor >= list_end) break;
+        char *after = NULL;
+        unsigned long long fingerprint = strtoull(cursor, &after, 16);
+        if (!fingerprint || !after || after == cursor) break;
+        apply_single_triage_entry(fingerprint, new_status, note);
+        updated++;
+        cursor = after;
+    }
+    if (updated <= 0) return 0;
+    finish_decision_triage_update();
     return 1;
 }
 
@@ -2057,6 +2113,7 @@ int project_request(const char *command)
     } else if (!strcmp(command, "decision-sync")) {
         decision_service_sync(3500);
         decision_service_apply(&next, &decision_store, &applied_decision_sequence);
+        project_store_save_redirects(next.root, next.decisions, next.decision_count);
     } else if (!strcmp(command, "decision-checkpoint")) {
         if (!next.decision_head[0]) return fail("No Git HEAD for checkpoint");
         snprintf(decision_store.checkpoint, sizeof decision_store.checkpoint, "%s", next.decision_head);
@@ -2070,6 +2127,9 @@ int project_request(const char *command)
     } else if (!strncmp(command, "decision-triage ", 16)) {
         if (!update_decision_triage(command + 16))
             return fail("Invalid decision triage command");
+    } else if (!strncmp(command, "decision-triage-batch ", 22)) {
+        if (!update_decision_triage_batch(command + 22))
+            return fail("Invalid decision batch triage command");
     } else return fail("Unknown project request");
     publish();
     return 1;

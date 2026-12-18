@@ -20,15 +20,17 @@ static void test_synthetic_diff(void) {
         "diff --git a/include/project_view.h b/include/project_view.h\n"
         "--- a/include/project_view.h\n"
         "+++ b/include/project_view.h\n"
-        "@@ -58,2 +58,3 @@\n"
+        "@@ -58,2 +58,4 @@\n"
         "-#define PROJECT_META_PAGE_BYTES (140u * 4096u)\n"
         "+#define PROJECT_META_PAGE_BYTES (152u * 4096u)\n"
         "+#define PROJECT_DECISIONS_MAX 64\n"
+        "+    int decision_count;\n"
         "diff --git a/host/ui.c b/host/ui.c\n"
         "--- a/host/ui.c\n"
         "+++ b/host/ui.c\n"
-        "@@ -100,2 +100,5 @@\n"
+        "@@ -100,2 +100,6 @@\n"
         "+    if (overlay_count >= UI_MAX_OVERLAYS) return;\n"
+        "+    if (snprintf(path, sizeof path, \"%s\", root) >= PATH_MAX) return;\n"
         "+    char *override = getenv(\"FASTC_OVERLAY\");\n"
         "+    execvp(\"xdg-open\", args);\n"
         "diff --git a/tests/project_test.py b/tests/project_test.py\n"
@@ -78,13 +80,19 @@ static void test_synthetic_diff(void) {
     assert(cap_added >= 0);
     assert(items[cap_added].line == 59);
 
-    int schema_item = find_category(items, count, PROJECT_DECISION_SCHEMA, "Public/state schema");
+    int schema_item = find_category(items, count, PROJECT_DECISION_SCHEMA, "ABI/state layout");
     assert(schema_item >= 0);
     assert(strcmp(items[schema_item].path, "include/project_view.h") == 0);
 
     int fallback_item = find_category(items, count, PROJECT_DECISION_FALLBACK, "Silent drop");
     assert(fallback_item >= 0);
     assert(strcmp(items[fallback_item].path, "host/ui.c") == 0);
+    /* Ensure snprintf/PATH_MAX bounds hygiene did not produce a second fallback card. */
+    int fallback_count = 0;
+    for (int index = 0; index < count; ++index) {
+        if (items[index].category == PROJECT_DECISION_FALLBACK) fallback_count++;
+    }
+    assert(fallback_count == 1);
 
     int footprint_env = find_category(items, count, PROJECT_DECISION_FOOTPRINT, "getenv");
     assert(footprint_env >= 0);
@@ -102,22 +110,26 @@ static void test_synthetic_diff(void) {
     assert(custom_cap >= 0);
     assert(items[custom_cap].line == 44);
 
-    /* Apply triage store and verify sorting puts pending before accepted/locked. */
+    /* Apply triage store and verify sorting puts pending/rejected/explain before accepted. */
     ProjectDecisionStore store;
     memset(&store, 0, sizeof store);
-    store.entry_count = 2;
+    store.entry_count = 3;
     store.entries[0].fingerprint = items[test_item].fingerprint;
     store.entries[0].status = PROJECT_DECISION_REJECTED;
     snprintf(store.entries[0].note, sizeof store.entries[0].note, "Restore assertion");
     store.entries[1].fingerprint = items[cap_added].fingerprint;
     store.entries[1].status = PROJECT_DECISION_ACCEPTED;
+    store.entries[2].fingerprint = items[fallback_item].fingerprint;
+    store.entries[2].status = PROJECT_DECISION_EXPLAIN;
+    snprintf(store.entries[2].note, sizeof store.entries[2].note, "Why drop silently?");
 
-    int pending = 0, accepted = 0, locked = 0, rejected = 0;
-    decision_apply_triage_store(items, count, &store, &pending, &accepted, &locked, &rejected);
+    int pending = 0, accepted = 0, locked = 0, rejected = 0, explain = 0;
+    decision_apply_triage_store(items, count, &store, &pending, &accepted, &locked, &rejected, &explain);
     assert(accepted == 1);
     assert(rejected == 1);
+    assert(explain == 1);
     assert(locked == 0);
-    assert(pending == count - 2);
+    assert(pending == count - 3);
     assert(items[count - 1].status == PROJECT_DECISION_ACCEPTED);
 }
 

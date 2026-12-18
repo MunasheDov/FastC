@@ -9,6 +9,7 @@
  */
 
 #include "host_internal.h"
+#include "project_store.h"
 #include <poll.h>
 #include <signal.h>
 #include <limits.h>
@@ -61,9 +62,59 @@ static int flag_present(int argc, char **argv, const char *name) {
     return 0;
 }
 
+static int fastc_redirects_cli_main(int argc, char **argv) {
+    const char *repo_path = ".";
+    int strict_check = 0;
+    for (int index = 2; index < argc; ++index) {
+        if (strcmp(argv[index], "--check") == 0) {
+            strict_check = 1;
+        } else if (strcmp(argv[index], "--help") == 0 || strcmp(argv[index], "-h") == 0) {
+            fprintf(stdout,
+                    "Usage: fastc redirects [repo_path] [--check]\n"
+                    "  Prints pending ManagerC redirects, explain questions, and .managerc_contracts.\n"
+                    "  With --check, exits 1 when unresolved redirects or explain questions exist.\n");
+            return 0;
+        } else if (argv[index][0] != '-') {
+            repo_path = argv[index];
+        }
+    }
+
+    char *redirects_text = (char *)malloc(65536);
+    char *contracts_text = (char *)malloc(65536);
+    if (!redirects_text || !contracts_text) {
+        free(redirects_text);
+        free(contracts_text);
+        return 2;
+    }
+
+    size_t redirects_len = 0;
+    size_t contracts_len = 0;
+    int has_redirects = project_store_read_redirects(repo_path, redirects_text, 65536, &redirects_len);
+    int has_contracts = project_store_read_contracts(repo_path, contracts_text, 65536, &contracts_len);
+
+    if (has_redirects) {
+        fwrite(redirects_text, 1, redirects_len, stdout);
+        if (redirects_len > 0 && redirects_text[redirects_len - 1] != '\n') fputc('\n', stdout);
+    } else {
+        fprintf(stdout, "No pending ManagerC redirects or explain questions for %s\n", repo_path);
+    }
+    if (has_contracts) {
+        fprintf(stdout, "\n## Locked Contracts (.managerc_contracts)\n");
+        fwrite(contracts_text, 1, contracts_len, stdout);
+        if (contracts_len > 0 && contracts_text[contracts_len - 1] != '\n') fputc('\n', stdout);
+    }
+
+    free(redirects_text);
+    free(contracts_text);
+    return (strict_check && has_redirects) ? 1 : 0;
+}
+
 int main(int argc, char **argv) {
     if (argc >= 2 && strcmp(argv[1], "ctl") == 0) {
         return fastc_ctl_client_main(argc, argv);
+    }
+    if (argc >= 2 && strcmp(argv[1], "redirects") == 0) {
+        return fastc_redirects_cli_main(argc, argv);
     }
     if (!startup_paths(argc, argv)) {
         fprintf(stderr, "ERR project_root_unavailable (expected fastc in project/bin)\n");

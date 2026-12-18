@@ -15,6 +15,7 @@ printf "step 1\ndump layout text\nhost_stop\n" | ./bin/fastc --app apps/demo --h
 Notes:
 - Stdio transport is enabled by default (`--no-stdio` disables it); pass `--headless --no-watch` for scripted inspection/testing.
 - To interrogate an already-open windowed instance, run `./bin/fastc ctl [--pid <pid>] "<cmd>"` (connects to `~/.local/state/fastc/ctl.sock`).
+- To read ManagerC decision feedback (human redirects, explain questions, and locked `.managerc_contracts`) for any repo, run `./bin/fastc redirects [repo_path]` (or `./bin/fastc ctl "project redirects"` against a live window). Pass `--check` to exit non-zero if unresolved redirects or questions exist.
 - Keep stderr (`2>&1` or a log file) only if you need `COMPILE_OK`/`GUEST_CRASH` status lines; all command replies go to stdout.
 - To keep one Host alive across edits, run `./bin/fastc --app apps/<name> --headless --no-watch` in a background process (or pipe), edit `app.c`, then send `reload` (which recompiles and respawns if the Guest died) instead of restarting the Host.
 

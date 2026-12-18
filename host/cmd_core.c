@@ -496,23 +496,43 @@ int cmd_execute_line(char *cmd_line, FILE *reply, FrameInput *in_template, Input
             static const char *const cat_names[PROJECT_DECISION_CATEGORY_COUNT] = {
                 "cap","fallback","footprint","schema","test","note"
             };
-            static const char *const status_names[4] = {
-                "pending","accepted","locked","rejected"
+            static const char *const status_names[5] = {
+                "pending","accepted","locked","rejected","explain"
             };
-            fprintf(reply,"OK decision_rev=%llu scanning=%d scope=%d head=%s checkpoint=%s count=%d total=%d pending=%d rejected=%d locked=%d accepted=%d\n",
+            fprintf(reply,"OK decision_rev=%llu scanning=%d scope=%d head=%s checkpoint=%s count=%d total=%d pending=%d rejected=%d explain=%d locked=%d accepted=%d\n",
                     v->decision_revision,v->decision_scanning,v->decision_scope,
                     v->decision_head[0] ? v->decision_head : "none",
                     v->decision_checkpoint[0] ? v->decision_checkpoint : "none",
                     v->decision_count,v->decision_total_found,
                     v->decision_pending_count,v->decision_rejected_count,
-                    v->decision_locked_count,v->decision_accepted_count);
+                    v->decision_explain_count,v->decision_locked_count,
+                    v->decision_accepted_count);
             for (int i = 0; i < v->decision_count && i < PROJECT_DECISIONS_MAX; ++i) {
                 const ProjectDecision *d = &v->decisions[i];
                 const char *cat = d->category < PROJECT_DECISION_CATEGORY_COUNT ? cat_names[d->category] : "other";
-                const char *st_name = d->status < 4 ? status_names[d->status] : "pending";
+                const char *st_name = d->status < 5 ? status_names[d->status] : "pending";
                 fprintf(reply,"DECISION %016llx %s sev=%u %s %s:%u | %s | %s | %s\n",
                         d->fingerprint, cat, (unsigned)d->severity, st_name,
                         d->path, d->line, d->title, d->detail, d->note);
+            }
+        }
+        else if (!strcmp(op,"redirects")) {
+            static const char *const cat_names[PROJECT_DECISION_CATEGORY_COUNT] = {
+                "cap","fallback","footprint","schema","test","note"
+            };
+            fprintf(reply,"OK redirects=%d explain=%d locked=%d root=%s\n",
+                    v->decision_rejected_count,v->decision_explain_count,
+                    v->decision_locked_count,v->root);
+            for (int i = 0; i < v->decision_count && i < PROJECT_DECISIONS_MAX; ++i) {
+                const ProjectDecision *d = &v->decisions[i];
+                if (d->status != PROJECT_DECISION_REJECTED && d->status != PROJECT_DECISION_EXPLAIN) continue;
+                const char *cat = d->category < PROJECT_DECISION_CATEGORY_COUNT ? cat_names[d->category] : "other";
+                const char *kind = d->status == PROJECT_DECISION_REJECTED ? "REDIRECT" : "EXPLAIN";
+                fprintf(reply,"%s %016llx %s %s:%u | %s | %s | %s\n",
+                        kind, d->fingerprint, cat, d->path, d->line, d->title, d->detail,
+                        d->note[0] ? d->note : (d->status == PROJECT_DECISION_EXPLAIN
+                            ? "Explain why this was chosen and what alternatives exist"
+                            : "Reconsider or revise this decision"));
             }
         }
         else if (g_rt.timeline_paused || !host_supervisor_alive()) fprintf(reply,"ERR project_not_live\n");

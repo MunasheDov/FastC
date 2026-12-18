@@ -1,6 +1,7 @@
 #ifndef MANAGERC_PROJECT_STORE_H
 #define MANAGERC_PROJECT_STORE_H
 
+#include <stddef.h>
 #include <stdint.h>
 #include "project_view.h"
 
@@ -47,6 +48,9 @@ int project_store_save_metrics(const char *root, const ProjectMetricRecord *reco
 int project_store_load_decisions(const char *root, ProjectDecisionStore *store);
 int project_store_save_decisions(const char *root, const ProjectDecisionStore *store);
 int project_store_append_contract(const char *root, const ProjectDecision *decision);
+int project_store_save_redirects(const char *root, const ProjectDecision *decisions, int count);
+int project_store_read_redirects(const char *root, char *buffer, size_t capacity, size_t *out_length);
+int project_store_read_contracts(const char *root, char *buffer, size_t capacity, size_t *out_length);
 /* Returns 0..8 existing canonical roots, newest save first. */
 int project_store_recent(char paths[8][1024]);
 

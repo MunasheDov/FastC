@@ -579,7 +579,7 @@ int project_store_save_decisions(const char *root, const ProjectDecisionStore *s
         const ProjectDecisionTriageEntry *entry = &store->entries[index];
         if (!entry->fingerprint) continue;
         if (entry->status == PROJECT_DECISION_PENDING && !entry->note[0]) continue;
-        unsigned status = entry->status <= PROJECT_DECISION_REJECTED ? entry->status : PROJECT_DECISION_PENDING;
+        unsigned status = entry->status <= PROJECT_DECISION_EXPLAIN ? entry->status : PROJECT_DECISION_PENDING;
         char clean_note[PROJECT_DECISION_NOTE_MAX];
         sanitize_single_line(entry->note, clean_note, sizeof clean_note);
         int added = snprintf(output + used, (size_t)(DECISION_STORE_BUFFER_BYTES - used),
@@ -670,7 +670,7 @@ int project_store_load_decisions(const char *root, ProjectDecisionStore *store) 
                 char *after_status = NULL;
                 long status_value = strtol(after_hash + 1, &after_status, 10);
                 if (after_status && after_status > after_hash + 1 &&
-                    status_value >= PROJECT_DECISION_PENDING && status_value <= PROJECT_DECISION_REJECTED) {
+                    status_value >= PROJECT_DECISION_PENDING && status_value <= PROJECT_DECISION_EXPLAIN) {
                     const char *note_start = (*after_status == ' ') ? after_status + 1 : "";
                     ProjectDecisionTriageEntry *entry = &parsed.entries[parsed.entry_count++];
                     memset(entry, 0, sizeof *entry);
@@ -787,4 +787,149 @@ int project_store_append_contract(const char *root, const ProjectDecision *decis
         return 0;
     }
     return 1;
+}
+
+static void redirects_filename(const char *root, char name[44]) {
+    unsigned long long hash = 14695981039346656037ULL;
+    while (*root) hash = (hash ^ (unsigned char)*root++) * 1099511628211ULL;
+    snprintf(name, 44, "redirects-%016llx.md", hash);
+}
+
+static int read_small_text_file(const char *file_path, char *buffer, size_t capacity, size_t *out_length) {
+    if (out_length) *out_length = 0;
+    if (!file_path || !buffer || capacity == 0) return 0;
+    buffer[0] = '\0';
+    int file_descriptor = open(file_path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+    if (file_descriptor < 0) return 0;
+    struct stat file_stat;
+    if (fstat(file_descriptor, &file_stat) != 0 || !S_ISREG(file_stat.st_mode) ||
+        file_stat.st_size < 0 || (size_t)file_stat.st_size >= capacity) {
+        close(file_descriptor);
+        return 0;
+    }
+    size_t total = 0;
+    while (total + 1 < capacity) {
+        ssize_t count = read(file_descriptor, buffer + total, capacity - 1 - total);
+        if (count < 0 && errno == EINTR) continue;
+        if (count <= 0) break;
+        total += (size_t)count;
+    }
+    close(file_descriptor);
+    buffer[total] = '\0';
+    if (out_length) *out_length = total;
+    return total > 0;
+}
+
+int project_store_save_redirects(const char *root, const ProjectDecision *decisions, int count) {
+    enum { REDIRECTS_BUFFER_BYTES = 65536 };
+    char canonical_root[1024];
+    char state_directory[PATH_MAX];
+    char destination_path[PATH_MAX];
+    char temp_path[PATH_MAX];
+    char file_name[44];
+    if (!canonical(root, canonical_root) || !directory(state_directory, 1)) return 0;
+    redirects_filename(canonical_root, file_name);
+    if (snprintf(destination_path, sizeof destination_path, "%s/%s", state_directory, file_name) >= PATH_MAX ||
+        snprintf(temp_path, sizeof temp_path, "%s/.redirects-XXXXXX", state_directory) >= PATH_MAX)
+        return 0;
+
+    int safe_count = clamp_int(count, 0, PROJECT_DECISIONS_MAX);
+    int redirect_count = 0;
+    int explain_count = 0;
+    for (int index = 0; index < safe_count; ++index) {
+        if (decisions[index].status == PROJECT_DECISION_REJECTED) redirect_count++;
+        else if (decisions[index].status == PROJECT_DECISION_EXPLAIN) explain_count++;
+    }
+
+    if (redirect_count == 0 && explain_count == 0) {
+        unlink(destination_path);
+        return 1;
+    }
+
+    char *output = (char *)malloc(REDIRECTS_BUFFER_BYTES);
+    if (!output) return 0;
+    int used = snprintf(output, REDIRECTS_BUFFER_BYTES,
+                        "# ManagerC Agent Feedback (%s)\n", canonical_root);
+    if (used < 0 || used >= REDIRECTS_BUFFER_BYTES) {
+        free(output);
+        return 0;
+    }
+
+    if (redirect_count > 0) {
+        int added = snprintf(output + used, (size_t)(REDIRECTS_BUFFER_BYTES - used),
+                             "\n## Redirects (%d)\n", redirect_count);
+        if (added > 0 && used + added < REDIRECTS_BUFFER_BYTES) used += added;
+        int number = 0;
+        for (int index = 0; index < safe_count; ++index) {
+            const ProjectDecision *item = &decisions[index];
+            if (item->status != PROJECT_DECISION_REJECTED) continue;
+            number++;
+            char clean_note[PROJECT_DECISION_NOTE_MAX];
+            sanitize_single_line(item->note, clean_note, sizeof clean_note);
+            added = snprintf(output + used, (size_t)(REDIRECTS_BUFFER_BYTES - used),
+                             "%d. [%s] `%s:%u` -- %s\n   Detail: `%s`\n   Directive: %s\n",
+                             number, decision_category_token(item->category),
+                             item->path, item->line, item->title,
+                             item->detail[0] ? item->detail : "-",
+                             clean_note[0] ? clean_note : "Reconsider or revise this decision");
+            if (added < 0 || used + added >= REDIRECTS_BUFFER_BYTES) break;
+            used += added;
+        }
+    }
+
+    if (explain_count > 0) {
+        int added = snprintf(output + used, (size_t)(REDIRECTS_BUFFER_BYTES - used),
+                             "\n## Explain (%d)\n", explain_count);
+        if (added > 0 && used + added < REDIRECTS_BUFFER_BYTES) used += added;
+        int number = 0;
+        for (int index = 0; index < safe_count; ++index) {
+            const ProjectDecision *item = &decisions[index];
+            if (item->status != PROJECT_DECISION_EXPLAIN) continue;
+            number++;
+            char clean_note[PROJECT_DECISION_NOTE_MAX];
+            sanitize_single_line(item->note, clean_note, sizeof clean_note);
+            added = snprintf(output + used, (size_t)(REDIRECTS_BUFFER_BYTES - used),
+                             "%d. [%s] `%s:%u` -- %s\n   Detail: `%s`\n   Question: %s\n",
+                             number, decision_category_token(item->category),
+                             item->path, item->line, item->title,
+                             item->detail[0] ? item->detail : "-",
+                             clean_note[0] ? clean_note : "Explain why this was chosen and what alternatives were considered");
+            if (added < 0 || used + added >= REDIRECTS_BUFFER_BYTES) break;
+            used += added;
+        }
+    }
+
+    int write_fd = mkstemp(temp_path);
+    if (write_fd < 0) {
+        free(output);
+        return 0;
+    }
+    int write_ok = write_all(write_fd, output, (size_t)used);
+    free(output);
+    if (close(write_fd) || !write_ok || rename(temp_path, destination_path)) {
+        unlink(temp_path);
+        return 0;
+    }
+    return 1;
+}
+
+int project_store_read_redirects(const char *root, char *buffer, size_t capacity, size_t *out_length) {
+    char canonical_root[1024];
+    char state_directory[PATH_MAX];
+    char file_path[PATH_MAX];
+    char file_name[44];
+    if (!canonical(root, canonical_root) || !directory(state_directory, 0)) return 0;
+    redirects_filename(canonical_root, file_name);
+    if (snprintf(file_path, sizeof file_path, "%s/%s", state_directory, file_name) >= PATH_MAX)
+        return 0;
+    return read_small_text_file(file_path, buffer, capacity, out_length);
+}
+
+int project_store_read_contracts(const char *root, char *buffer, size_t capacity, size_t *out_length) {
+    char canonical_root[1024];
+    char file_path[PATH_MAX];
+    if (!canonical(root, canonical_root)) return 0;
+    if (snprintf(file_path, sizeof file_path, "%s/.managerc_contracts", canonical_root) >= PATH_MAX)
+        return 0;
+    return read_small_text_file(file_path, buffer, capacity, out_length);
 }

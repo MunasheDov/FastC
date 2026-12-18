@@ -14,7 +14,8 @@ int decision_scan_diff(const char *diff_text, size_t diff_length,
 void decision_apply_triage_store(ProjectDecision *decisions, int count,
                                  const ProjectDecisionStore *store,
                                  int *out_pending, int *out_accepted,
-                                 int *out_locked, int *out_rejected);
+                                 int *out_locked, int *out_rejected,
+                                 int *out_explain);
 
 void decision_service_set_root(const char *root, int scope, const char *checkpoint);
 void decision_service_request_refresh(int scope, const char *checkpoint);

@@ -41,6 +41,7 @@ enum {
     PROJECT_DECISION_ACCEPTED = 1,
     PROJECT_DECISION_LOCKED = 2,
     PROJECT_DECISION_REJECTED = 3,
+    PROJECT_DECISION_EXPLAIN = 4,
 };
 
 enum {
@@ -153,6 +154,7 @@ typedef struct {
     int decision_total_found; \
     int decision_pending_count; \
     int decision_rejected_count; \
+    int decision_explain_count; \
     int decision_locked_count; \
     int decision_accepted_count; \
     char decision_checkpoint[48]; \

@@ -41,8 +41,19 @@ typedef struct {
     unsigned first_line;
     int added_lines;
     int removed_lines;
+    int structural_changes;
     char sample[120];
 } SchemaFileSummary;
+
+typedef struct {
+    char path[128];
+    unsigned first_line;
+    int count;
+    char first_name[64];
+    char first_value[64];
+    char first_line_text[160];
+    char summary[160];
+} AddedCapSummary;
 
 typedef struct {
     ProjectDecision items[DECISION_COLLECT_MAX];
@@ -212,9 +223,47 @@ static int is_schema_or_public_file(const char *path) {
     if (!path || !*path) return 0;
     if (!strncmp(path, "include/", 8) && path_ends_with(path, ".h")) return 1;
     if (path_ends_with(path, "app_state.h") || path_ends_with(path, "guest_ipc.h") ||
-        path_ends_with(path, "plugin_api.h") || path_ends_with(path, "project_view.h") ||
-        path_ends_with(path, "project_store.h")) {
+        path_ends_with(path, "plugin_api.h") || path_ends_with(path, "project_view.h")) {
         return 1;
+    }
+    return 0;
+}
+
+static int is_structural_schema_line(const char *code, size_t length) {
+    if (length == 0) return 0;
+    size_t pos = 0;
+    while (pos < length && (code[pos] == ' ' || code[pos] == '\t')) pos++;
+    if (pos >= length) return 0;
+    /* Ignore pure macro defines and enum value lines (handled by Cap detector). */
+    if (code[pos] == '#') return 0;
+    if (code[pos] == '{' || code[pos] == '}' || code[pos] == ';') return 0;
+    if (contains_word(code, length, "enum")) return 0;
+    if (memchr(code + pos, '=', length - pos) != NULL &&
+        memchr(code + pos, '(', length - pos) == NULL) {
+        return 0;
+    }
+    /* Match actual field declarations or function prototypes rather than bare `typedef struct {`. */
+    if (contains_word(code, length, "typedef") && memchr(code + pos, ';', length - pos) == NULL) {
+        return 0;
+    }
+    if (contains_word(code, length, "struct") && memchr(code + pos, ';', length - pos) == NULL) {
+        return 0;
+    }
+    if (memchr(code + pos, ';', length - pos) != NULL) {
+        return 1;
+    }
+    return 0;
+}
+
+static int is_internal_scratch_cap(const char *name) {
+    static const char *const ignored[] = {
+        "BUFFER_BYTES", "SCRATCH", "HUNK_", "_TMP_", "NOTE_MAX",
+        "PATH_MAX", "NAME_MAX", "LINE_MAX", "CMD_TIMEOUT", "LOG_MAX",
+        "NOTES_MAX", "COLLECT_MAX", "FILE_MAX_BYTES",
+    };
+    size_t length = strlen(name);
+    for (size_t index = 0; index < sizeof(ignored) / sizeof(ignored[0]); ++index) {
+        if (contains_ci(name, length, ignored[index])) return 1;
     }
     return 0;
 }
@@ -478,19 +527,28 @@ static int is_assertion_line(const char *line, size_t length) {
 static int has_capacity_overflow_guard(const char *line, size_t length) {
     int has_comparison = (memchr(line, '>', length) != NULL || memchr(line, '<', length) != NULL);
     if (!has_comparison) return 0;
-    int has_limit = contains_ci(line, length, "_MAX") ||
-                    contains_ci(line, length, "_CAP") ||
-                    contains_ci(line, length, "_LIMIT") ||
-                    contains_word(line, length, "capacity") ||
-                    contains_word(line, length, "sizeof");
+    /* Ignore standard safe C string/path/buffer bounds hygiene. */
+    if (contains_ci(line, length, "snprintf") ||
+        contains_ci(line, length, "PATH_MAX") ||
+        contains_word(line, length, "sizeof") ||
+        contains_word(line, length, "capacity") ||
+        contains_ci(line, length, "_cap") ||
+        contains_ci(line, length, "buffer") ||
+        contains_ci(line, length, "buf")) {
+        return 0;
+    }
+    int has_limit = (strstr(line, "_MAX") != NULL) ||
+                    (strstr(line, "_LIMIT") != NULL) ||
+                    (strstr(line, "MAX_") != NULL);
     if (!has_limit) return 0;
     int has_drop = contains_word(line, length, "return") ||
                    contains_word(line, length, "break") ||
                    contains_word(line, length, "continue");
     if (!has_drop) return 0;
-    /* Ignore explicit error returns (`return 0` / `return -1` / `fail(`) — focus on silent drops. */
+    /* Ignore explicit error returns or diagnostics — focus on silent drops. */
     if (contains_ci(line, length, "return -1") ||
         contains_ci(line, length, "return 0") ||
+        contains_ci(line, length, "return NULL") ||
         contains_ci(line, length, "fail(") ||
         contains_ci(line, length, "fprintf") ||
         contains_ci(line, length, "ERR ")) {
@@ -558,7 +616,13 @@ static int detect_footprint_symbol(const char *raw_line, size_t raw_length,
         { "UnityWebRequest", 0, 0, "web_request", "Network request via UnityWebRequest" },
         { "HttpClient", 1, 0, "http_client", "Network request via HttpClient" },
     };
+    int looks_like_table_row = (raw_length >= 3 && raw_line[0] == '{' &&
+                                (raw_line[1] == '"' || (raw_line[1] == ' ' && raw_line[2] == '"')));
+    int looks_like_ui_string = (raw_length >= 1 && raw_line[0] == '"') ||
+                               contains_ci(code_line, code_length, "tooltip") ||
+                               contains_ci(code_line, code_length, "strcpy(next.status");
     for (size_t index = 0; index < sizeof(patterns) / sizeof(patterns[0]); ++index) {
+        if (patterns[index].match_in_strings && (looks_like_table_row || looks_like_ui_string)) continue;
         const char *haystack = patterns[index].match_in_strings ? raw_line : code_line;
         size_t haystack_length = patterns[index].match_in_strings ? raw_length : code_length;
         int matched = patterns[index].whole_word
@@ -574,15 +638,58 @@ static int detect_footprint_symbol(const char *raw_line, size_t raw_length,
 
 static void flush_schema_summary(DecisionCollector *collector, SchemaFileSummary *summary) {
     if (!summary || !summary->path[0]) return;
-    if (summary->added_lines == 0 && summary->removed_lines == 0) return;
+    if (summary->structural_changes <= 0) {
+        memset(summary, 0, sizeof *summary);
+        return;
+    }
 
     char title[96];
-    snprintf(title, sizeof title, "Public/state schema updated (+%d / -%d)",
+    snprintf(title, sizeof title, "ABI/state layout changed (+%d / -%d)",
              summary->added_lines, summary->removed_lines);
     collector_add(collector, PROJECT_DECISION_SCHEMA, PROJECT_DECISION_SEVERITY_HIGH,
                   summary->path, summary->first_line ? summary->first_line : 1u,
                   "schema_file", title,
                   summary->sample[0] ? summary->sample : summary->path);
+    memset(summary, 0, sizeof *summary);
+}
+
+static void record_added_cap(AddedCapSummary *summary, const char *path, unsigned line,
+                             const char *name, const char *value, const char *raw_line) {
+    if (!summary) return;
+    if (summary->count == 0) {
+        snprintf(summary->path, sizeof summary->path, "%s", path ? path : "");
+        summary->first_line = line;
+        snprintf(summary->first_name, sizeof summary->first_name, "%s", name);
+        snprintf(summary->first_value, sizeof summary->first_value, "%s", value);
+        snprintf(summary->first_line_text, sizeof summary->first_line_text, "%s", raw_line);
+        snprintf(summary->summary, sizeof summary->summary, "%s=%s", name, value);
+    } else {
+        size_t used = strlen(summary->summary);
+        if (used + 4 < sizeof summary->summary) {
+            snprintf(summary->summary + used, sizeof summary->summary - used,
+                     ", %s=%s", name, value);
+        }
+    }
+    summary->count++;
+}
+
+static void flush_added_caps(DecisionCollector *collector, AddedCapSummary *summary) {
+    if (!summary || summary->count <= 0 || !summary->path[0]) return;
+    if (summary->count == 1) {
+        char title[96];
+        snprintf(title, sizeof title, "Hard limit added: %s = %s",
+                 summary->first_name, summary->first_value);
+        collector_add(collector, PROJECT_DECISION_CAP, PROJECT_DECISION_SEVERITY_MEDIUM,
+                      summary->path, summary->first_line ? summary->first_line : 1u,
+                      summary->first_name, title, summary->first_line_text);
+    } else {
+        char title[96];
+        snprintf(title, sizeof title, "%d limits added (%s, ...)",
+                 summary->count, summary->first_name);
+        collector_add(collector, PROJECT_DECISION_CAP, PROJECT_DECISION_SEVERITY_MEDIUM,
+                      summary->path, summary->first_line ? summary->first_line : 1u,
+                      "caps_grouped", title, summary->summary);
+    }
     memset(summary, 0, sizeof *summary);
 }
 
@@ -707,8 +814,9 @@ static void parse_agent_notes(const char *notes, size_t length, DecisionCollecto
 
 static int decision_priority_key(const ProjectDecision *item) {
     int status_weight = 0;
-    if (item->status == PROJECT_DECISION_PENDING) status_weight = 300;
-    else if (item->status == PROJECT_DECISION_REJECTED) status_weight = 200;
+    if (item->status == PROJECT_DECISION_PENDING) status_weight = 350;
+    else if (item->status == PROJECT_DECISION_REJECTED) status_weight = 260;
+    else if (item->status == PROJECT_DECISION_EXPLAIN) status_weight = 230;
     else if (item->status == PROJECT_DECISION_LOCKED) status_weight = 100;
     int category_weight = 0;
     if (item->category == PROJECT_DECISION_TEST) category_weight = 30;
@@ -765,6 +873,8 @@ int decision_scan_diff(const char *diff_text, size_t diff_length,
 
     SchemaFileSummary schema_summary;
     memset(&schema_summary, 0, sizeof schema_summary);
+    AddedCapSummary cap_summary;
+    memset(&cap_summary, 0, sizeof cap_summary);
 
     RemovedConstant hunk_removed[DECISION_HUNK_REMOVED_MAX];
     int hunk_removed_count = 0;
@@ -792,6 +902,7 @@ int decision_scan_diff(const char *diff_text, size_t diff_length,
                               "removed_assert", title, hunk_removed_assert_sample);
             }
             flush_schema_summary(collector, &schema_summary);
+            flush_added_caps(collector, &cap_summary);
             hunk_removed_count = 0;
             hunk_removed_assertions = 0;
             hunk_added_assertions = 0;
@@ -859,6 +970,9 @@ int decision_scan_diff(const char *diff_text, size_t diff_length,
             if (length >= 3 && line[1] == '-' && line[2] == '-') continue;
             if (file_is_schema && !is_comment_only_line(body, body_length)) {
                 schema_summary.removed_lines++;
+                if (is_structural_schema_line(body, body_length)) {
+                    schema_summary.structural_changes++;
+                }
             }
             if (hunk_removed_count < DECISION_HUNK_REMOVED_MAX && !is_comment_only_line(body, body_length)) {
                 char name[64];
@@ -892,9 +1006,12 @@ int decision_scan_diff(const char *diff_text, size_t diff_length,
 
         if (file_is_schema && !is_comment_only_line(body, body_length)) {
             schema_summary.added_lines++;
-            if (!schema_summary.first_line) schema_summary.first_line = line_number;
-            if (!schema_summary.sample[0]) {
-                snprintf(schema_summary.sample, sizeof schema_summary.sample, "%s", trimmed);
+            if (is_structural_schema_line(body, body_length)) {
+                schema_summary.structural_changes++;
+                if (!schema_summary.first_line) schema_summary.first_line = line_number;
+                if (!schema_summary.sample[0]) {
+                    snprintf(schema_summary.sample, sizeof schema_summary.sample, "%s", trimmed);
+                }
             }
         }
 
@@ -944,10 +1061,10 @@ int decision_scan_diff(const char *diff_text, size_t diff_length,
                 snprintf(detail, sizeof detail, "%s -> %s", previous_value, cap_value);
                 collector_add(collector, PROJECT_DECISION_CAP, PROJECT_DECISION_SEVERITY_HIGH,
                               current_path, line_number, cap_name, title, detail);
-            } else if (!previous_value && !is_trivial_zero_or_one(cap_value)) {
-                snprintf(title, sizeof title, "Hard limit added: %s = %s", cap_name, cap_value);
-                collector_add(collector, PROJECT_DECISION_CAP, PROJECT_DECISION_SEVERITY_MEDIUM,
-                              current_path, line_number, cap_name, title, trimmed);
+            } else if (!previous_value && !is_trivial_zero_or_one(cap_value) &&
+                       (file_is_schema || !is_internal_scratch_cap(cap_name))) {
+                record_added_cap(&cap_summary, current_path, line_number,
+                                 cap_name, cap_value, trimmed);
             }
         }
 
@@ -955,7 +1072,7 @@ int decision_scan_diff(const char *diff_text, size_t diff_length,
         if (!file_is_test) {
             if (has_capacity_overflow_guard(code_only, code_length)) {
                 collector_add(collector, PROJECT_DECISION_FALLBACK, PROJECT_DECISION_SEVERITY_MEDIUM,
-                              current_path, line_number, trimmed,
+                              current_path, line_number, "capacity_drop",
                               "Silent drop/truncation on capacity guard", trimmed);
             } else if (contains_ci(code_only, code_length, "except:") ||
                        contains_ci(code_only, code_length, "except Exception") ||
@@ -993,6 +1110,7 @@ int decision_scan_diff(const char *diff_text, size_t diff_length,
                       "removed_assert", title, hunk_removed_assert_sample);
     }
     flush_schema_summary(collector, &schema_summary);
+    flush_added_caps(collector, &cap_summary);
 
     sort_decisions(collector->items, collector->count);
     int copy_count = collector->count < max_decisions ? collector->count : max_decisions;
@@ -1007,11 +1125,13 @@ int decision_scan_diff(const char *diff_text, size_t diff_length,
 void decision_apply_triage_store(ProjectDecision *decisions, int count,
                                  const ProjectDecisionStore *store,
                                  int *out_pending, int *out_accepted,
-                                 int *out_locked, int *out_rejected) {
+                                 int *out_locked, int *out_rejected,
+                                 int *out_explain) {
     int pending = 0;
     int accepted = 0;
     int locked = 0;
     int rejected = 0;
+    int explain = 0;
     for (int index = 0; index < count; ++index) {
         ProjectDecision *item = &decisions[index];
         item->status = PROJECT_DECISION_PENDING;
@@ -1028,6 +1148,7 @@ void decision_apply_triage_store(ProjectDecision *decisions, int count,
         if (item->status == PROJECT_DECISION_ACCEPTED) accepted++;
         else if (item->status == PROJECT_DECISION_LOCKED) locked++;
         else if (item->status == PROJECT_DECISION_REJECTED) rejected++;
+        else if (item->status == PROJECT_DECISION_EXPLAIN) explain++;
         else pending++;
     }
     sort_decisions(decisions, count);
@@ -1035,6 +1156,7 @@ void decision_apply_triage_store(ProjectDecision *decisions, int count,
     if (out_accepted) *out_accepted = accepted;
     if (out_locked) *out_locked = locked;
     if (out_rejected) *out_rejected = rejected;
+    if (out_explain) *out_explain = explain;
 }
 
 static int run_git_command(const char *root, char *const argv[],
@@ -1464,7 +1586,8 @@ void decision_service_apply(ProjectView *view, const ProjectDecisionStore *store
                                 &view->decision_pending_count,
                                 &view->decision_accepted_count,
                                 &view->decision_locked_count,
-                                &view->decision_rejected_count);
+                                &view->decision_rejected_count,
+                                &view->decision_explain_count);
     if (applied_sequence && sequence > *applied_sequence) {
         *applied_sequence = sequence;
     }
