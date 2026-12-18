@@ -18,6 +18,7 @@ typedef struct {
     U64 path_hash;
     Oklab current;
     Oklab target;
+    mu_Color target_srgb;
     F32 flash;
     F32 speed;
     U32 last_bytes;
@@ -27,6 +28,25 @@ typedef struct {
     U8 just_started;
     U8 initialized;
 } TreemapAnimEntry;
+
+typedef struct {
+    U32 rgb_key;
+    U8 valid;
+    Oklab lab;
+} TmSrgbLabSlot;
+
+static TmSrgbLabSlot g_tm_srgb_lab_cache[64];
+
+static Oklab tm_oklab_from_srgb_cached(mu_Color c) {
+    U32 key = ((U32)c.r << 16) | ((U32)c.g << 8) | (U32)c.b;
+    U32 slot = (key * 2654435761u) & 63u;
+    if (g_tm_srgb_lab_cache[slot].valid && g_tm_srgb_lab_cache[slot].rgb_key == key) {
+        return g_tm_srgb_lab_cache[slot].lab;
+    }
+    Oklab lab = oklab_from_srgb(c);
+    g_tm_srgb_lab_cache[slot] = (TmSrgbLabSlot){ .rgb_key = key, .valid = 1, .lab = lab };
+    return lab;
+}
 
 typedef struct {
     U64 key_hash;
@@ -76,12 +96,16 @@ typedef struct {
     int selected_node;
     int hover_node;
     int anim_active;
+    int anim_list_count;
+    int anim_color_mode;
     int canvas_x, canvas_y, canvas_w, canvas_h;
     int tile_count;
     int file_count;
     F64 root_total;
     U8 hidden_mask[PROJECT_TREE_MAX];
     U64 node_path_hash[PROJECT_TREE_MAX];
+    U64 path_hash_rev;
+    int anim_tile_indices[TREEMAP_TILE_CAP];
     int dir_group_rank[PROJECT_TREE_MAX]; /* top-level dir index under zoom (-1 if root file) */
     int dir_sub_depth[PROJECT_TREE_MAX];  /* nesting depth beneath top-level dir */
     mu_Color node_fill[PROJECT_TREE_MAX];
@@ -159,11 +183,15 @@ static void tm_anim_sync_targets(TreemapCache *tm, const ProjectView *v, int col
     int slot = tm->slot_index;
     if (slot < 0 || slot >= TM_SLOTS_MAX) return;
     U64 root_hash = tm_hash_cstr(0xcbf29ce484222325ULL, v->root);
+    int mode_switched = (tm->anim_color_mode != color_mode);
+    tm->anim_color_mode = color_mode;
     if (g_tm_anim_root_hash[slot] != root_hash) {
         tm_anim_reset_slot(slot, root_hash);
+        mode_switched = 1;
     }
     int n = Min(v->tree_count, PROJECT_TREE_MAX);
-    int any_active = 0;
+    int active_count = 0;
+
     for (int i = 0; i < tm->tile_count; ++i) {
         const TreemapTile *t = &tm->tiles[i];
         int ni = t->node_index;
@@ -174,16 +202,18 @@ static void tm_anim_sync_targets(TreemapCache *tm, const ProjectView *v, int col
         TreemapAnimEntry *entry = tm_anim_lookup(slot, ph, 1);
         if (!entry) continue;
         mu_Color target_srgb = pn->is_dir ? tm->tile_target_hdr[i] : tm->tile_target_fill[i];
-        Oklab tgt = oklab_from_srgb(target_srgb);
+        U8 cur_status = pn->is_dir ? (pn->git_dirty_files > 0 ? 1 : 0) : pn->git_status;
 
-        if (!entry->initialized) {
+        if (!entry->initialized || mode_switched) {
+            Oklab tgt = tm_oklab_from_srgb_cached(target_srgb);
             entry->current = tgt;
             entry->target = tgt;
+            entry->target_srgb = target_srgb;
             entry->flash = 0.0f;
             entry->speed = 8.0f;
             entry->last_bytes = pn->bytes;
             entry->last_lines = pn->lines;
-            entry->last_git_status = pn->is_dir ? (pn->git_dirty_files > 0 ? 1 : 0) : pn->git_status;
+            entry->last_git_status = cur_status;
             entry->active = 0;
             entry->just_started = 0;
             entry->initialized = 1;
@@ -192,7 +222,9 @@ static void tm_anim_sync_targets(TreemapCache *tm, const ProjectView *v, int col
             continue;
         }
 
-        U8 cur_status = pn->is_dir ? (pn->git_dirty_files > 0 ? 1 : 0) : pn->git_status;
+        int same_srgb = (target_srgb.r == entry->target_srgb.r &&
+                         target_srgb.g == entry->target_srgb.g &&
+                         target_srgb.b == entry->target_srgb.b);
         int was_clean = (entry->last_git_status == PROJECT_GIT_NONE);
         int now_dirty = (cur_status != PROJECT_GIT_NONE);
         int became_dirty = (was_clean && now_dirty);
@@ -203,10 +235,18 @@ static void tm_anim_sync_targets(TreemapCache *tm, const ProjectView *v, int col
         entry->last_bytes = pn->bytes;
         entry->last_lines = pn->lines;
 
-        F32 dL = tgt.L - entry->current.L; if (dL < 0.0f) dL = -dL;
-        F32 da = tgt.a - entry->current.a; if (da < 0.0f) da = -da;
-        F32 db = tgt.b - entry->current.b; if (db < 0.0f) db = -db;
-        F32 dist = dL + da + db;
+        if (same_srgb && !became_dirty && !became_clean && !content_changed) {
+            if (entry->active && active_count < TREEMAP_TILE_CAP) {
+                tm->anim_tile_indices[active_count++] = i;
+            } else {
+                if (pn->is_dir) tm->tile_hdr[i] = target_srgb;
+                else tm->tile_fill[i] = target_srgb;
+            }
+            continue;
+        }
+
+        Oklab tgt = tm_oklab_from_srgb_cached(target_srgb);
+        entry->target_srgb = target_srgb;
 
         if (color_mode == COLOR_GIT_DIFF && (became_dirty || content_changed)) {
             entry->target = tgt;
@@ -220,32 +260,32 @@ static void tm_anim_sync_targets(TreemapCache *tm, const ProjectView *v, int col
             entry->speed = 3.4f;
             entry->active = 1;
             entry->just_started = 1;
-        } else if (dist > 0.003f) {
+        } else {
             entry->target = tgt;
             if (!entry->active) entry->just_started = 1;
-            entry->speed = (color_mode == COLOR_GIT_DIFF && now_dirty) ? 4.5f : 9.5f;
+            entry->speed = 5.5f;
             entry->active = 1;
-        } else if (!entry->active) {
-            entry->target = tgt;
-            entry->current = tgt;
-            if (pn->is_dir) tm->tile_hdr[i] = target_srgb;
-            else tm->tile_fill[i] = target_srgb;
         }
 
-        if (entry->active) any_active = 1;
+        if (entry->active && active_count < TREEMAP_TILE_CAP) {
+            tm->anim_tile_indices[active_count++] = i;
+        }
     }
-    tm->anim_active = any_active;
+    tm->anim_list_count = active_count;
+    tm->anim_active = (active_count > 0);
 }
 
 static void tm_anim_step(TreemapCache *tm, const ProjectView *v, F32 raw_dt) {
-    if (!tm || !v || !tm->anim_active) return;
+    if (!tm || !v || !tm->anim_active || tm->anim_list_count <= 0) return;
     int slot = tm->slot_index;
-    if (slot < 0 || slot >= TM_SLOTS_MAX) { tm->anim_active = 0; return; }
+    if (slot < 0 || slot >= TM_SLOTS_MAX) { tm->anim_active = 0; tm->anim_list_count = 0; return; }
     int n = Min(v->tree_count, PROJECT_TREE_MAX);
     F32 clamped_dt = Clamp(0.001f, raw_dt, 0.05f);
-    int still_active = 0;
+    int next_count = 0;
 
-    for (int i = 0; i < tm->tile_count; ++i) {
+    for (int k = 0; k < tm->anim_list_count; ++k) {
+        int i = tm->anim_tile_indices[k];
+        if (i < 0 || i >= tm->tile_count) continue;
         const TreemapTile *t = &tm->tiles[i];
         int ni = t->node_index;
         if (ni < 0 || ni >= n) continue;
@@ -287,12 +327,13 @@ static void tm_anim_step(TreemapCache *tm, const ProjectView *v, F32 raw_dt) {
             mu_Color c = oklab_to_srgb(disp, 255);
             if (pn->is_dir) tm->tile_hdr[i] = c;
             else tm->tile_fill[i] = c;
-            still_active = 1;
+            tm->anim_tile_indices[next_count++] = i;
         }
     }
 
-    tm->anim_active = still_active;
-    if (still_active) g_tm_any_animating = 1;
+    tm->anim_list_count = next_count;
+    tm->anim_active = (next_count > 0);
+    if (tm->anim_active) g_tm_any_animating = 1;
 }
 
 static TreemapCache *tm_slot_for_pane(int pane_index) {
@@ -1033,13 +1074,17 @@ static void tm_rebuild_layout(App *app, TreemapCache *tm, const ProjectView *v, 
 
         tm_assign_dir_groups(tm, v, zoom);
 
+        int need_hashes = (tm->path_hash_rev != v->tree_revision);
+        if (need_hashes) tm->path_hash_rev = v->tree_revision;
         for (int i = 0; i < n; ++i) {
             const ProjectTreeNode *pn = &v->tree[i];
-            U64 parent_h = (i > 0 && pn->parent >= 0 && pn->parent < i)
-                         ? tm->node_path_hash[pn->parent]
-                         : 0xcbf29ce484222325ULL;
-            U64 h = (parent_h ^ (U64)'/') * 0x100000001b3ULL;
-            tm->node_path_hash[i] = tm_hash_cstr(h, tm_node_name(v, i));
+            if (need_hashes) {
+                U64 parent_h = (i > 0 && pn->parent >= 0 && pn->parent < i)
+                             ? tm->node_path_hash[pn->parent]
+                             : 0xcbf29ce484222325ULL;
+                U64 h = (parent_h ^ (U64)'/') * 0x100000001b3ULL;
+                tm->node_path_hash[i] = tm_hash_cstr(h, tm_node_name(v, i));
+            }
             F64 w = 0.0;
             if (!pn->is_dir) {
                 int allow_bin = (!hide_binaries && metric == METRIC_BYTES);
