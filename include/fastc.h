@@ -35,7 +35,49 @@ enum {
     UI_ALIGN_CENTER    = 2048,
     UI_PASS_THROUGH    = 4096,
     UI_POPUP           = 8192,
+    UI_DRAW_CHECKBOX   = 16384,
+    UI_CHECKED         = 32768,
+    UI_ICON_RIGHT      = 65536,
+    UI_FOCUS_UNDERLINE = 131072,
+    UI_LAYOUT_ROW      = 262144,
 };
+
+typedef enum {
+    UI_ROLE_NONE = 0,
+    UI_ROLE_QUIET = 1,
+    UI_ROLE_SECONDARY = 2,
+    UI_ROLE_PRIMARY = 3,
+    UI_ROLE_DANGER = 4,
+    UI_ROLE_CHECKBOX = 5,
+    UI_ROLE_PILL = 6,
+    UI_ROLE_DROPDOWN = 7,
+} UIRole;
+
+typedef struct {
+    DrawColor canvas_bg;
+    DrawColor panel_bg;
+    DrawColor sunken_bg;
+    DrawColor chrome_bg;
+    DrawColor chrome_active_bg;
+    DrawColor control_bg;
+    DrawColor control_hot_bg;
+    DrawColor control_active_bg;
+    DrawColor primary_bg;
+    DrawColor primary_hot_bg;
+    DrawColor primary_border;
+    DrawColor danger_bg;
+    DrawColor danger_border;
+    DrawColor seam;
+    DrawColor border;
+    DrawColor border_hot;
+    DrawColor focus_border;
+    DrawColor accent_fill;
+    DrawColor text;
+    DrawColor text_muted;
+    DrawColor text_dim;
+    DrawColor popup_bg;
+    DrawColor popup_border;
+} UITheme;
 /* Limits: 1023 authored widgets, 64 nested scopes/defaults, 64 KiB formatted
  * text per frame. Widget/scope exhaustion and invalid textbox buffers fail
  * deterministically with a diagnostic and abort; formatted text truncates.
@@ -50,13 +92,17 @@ enum {
 typedef struct UIWidget {
     UISize width, height;
     f32 padding, gap;
+    f32 pad_x, pad_y;    /* optional separate horizontal/vertical padding (<=0 uses padding) */
     DrawColor color, background;
-    DrawColor border; /* optional 1px enclosing border when border.a > 0 */
+    DrawColor bg_hot, bg_active;
+    DrawColor border, border_hot; /* optional 1px enclosing border when .a > 0 */
+    DrawColor color_hot, accent;
     f32 radius;      /* optional corner radius in px (0 = sharp or style default) */
     const char *text;
     const char *tooltip; /* optional hover tooltip (supports '\n' for secondary lines) */
     u32 flags;
-    i32 icon;            /* optional UIIcon drawn centered (icon-only) or leading */
+    i32 icon;            /* optional UIIcon drawn centered (icon-only), leading, or right (UI_ICON_RIGHT) */
+    u8 role;             /* optional UIRole semantic styling preset resolved by the unified pipeline */
     /* Called after layout for visible widgets, before children. Only submit
      * app_rect / app_text draws (screen coordinates, clipped to the widget).
      * Prefer ui_custom_draw() to copy stack-local context safely into frame storage. */
@@ -87,6 +133,9 @@ UISize ui_fill(void);
 UISize ui_percent(f32 fraction);
 UISize ui_text_size(void);
 UISize ui_children_size(void);
+const UITheme *ui_theme(void);
+void ui_apply_role(UIWidget *w, UIRole role);
+UIWidget *ui_box(App *, const char *key, u32 flags);
 UIWidget *ui_column(App *, const char *key);
 UIWidget *ui_row(App *, const char *key);
 UIWidget *ui_button(App *, const char *key, const char *format, ...) FASTC_PRINTF(3, 4);

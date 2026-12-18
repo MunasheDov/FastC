@@ -1206,6 +1206,91 @@ int main(void) {
         fastc_shutdown(&a);
     }
 
+    /* Unified UIWidget fat-struct pipeline: UITheme, UIRole, ui_box, pad_x/pad_y, classical vector ui_checkbox. */
+    {
+        const UITheme *t = ui_theme();
+        assert(t != NULL);
+        assert(t->panel_bg.a == 255 && t->text.a == 255 && t->primary_bg.a == 255 && t->danger_bg.a == 255);
+
+        App a;
+        fastc_init(&a, &ds, NULL);
+        struct { b32 folders; } st = { .folders = 0 };
+        undo_bind(&a, &st, sizeof(st));
+
+        FrameInput fi = {0};
+        fi.screen_w = 320;
+        fi.screen_h = 200;
+
+        /* Frame 1: unchecked classical checkbox + role-styled boxes. */
+        fastc_begin(&a, &fi, NULL);
+        UIWidget *qbtn = ui_box(&a, "qbtn", UI_INTERACTIVE);
+        ui_apply_role(qbtn, UI_ROLE_QUIET);
+        assert(qbtn->role == UI_ROLE_QUIET && qbtn->background.a == 0 && qbtn->bg_hot.a == 255);
+        qbtn->width = ui_px(40);
+        qbtn->height = ui_px(24);
+
+        UIWidget *sbtn = ui_box(&a, "sbtn", UI_INTERACTIVE);
+        ui_apply_role(sbtn, UI_ROLE_SECONDARY);
+        assert(sbtn->role == UI_ROLE_SECONDARY && sbtn->background.a == 255 && sbtn->border.a == 255);
+        sbtn->width = ui_px(60);
+        sbtn->height = ui_px(24);
+
+        UIWidget *pbtn = ui_box(&a, "pbtn", UI_INTERACTIVE);
+        ui_apply_role(pbtn, UI_ROLE_PRIMARY);
+        assert(pbtn->role == UI_ROLE_PRIMARY && pbtn->background.b > pbtn->background.r);
+        pbtn->width = ui_px(60);
+        pbtn->height = ui_px(24);
+
+        UIWidget *dbtn = ui_box(&a, "dbtn", UI_INTERACTIVE);
+        ui_apply_role(dbtn, UI_ROLE_DANGER);
+        assert(dbtn->role == UI_ROLE_DANGER && dbtn->background.r > dbtn->background.b);
+        dbtn->width = ui_px(60);
+        dbtn->height = ui_px(24);
+
+        UIWidget *chk = ui_checkbox(&a, "chk_folders", &st.folders, "Folders");
+        assert((chk->flags & UI_DRAW_CHECKBOX) != 0);
+        assert((chk->flags & UI_CHECKED) == 0);
+        assert(cstr_eq(chk->text, "Folders"));
+        chk->pad_x = 6.0f;
+        chk->pad_y = 2.0f;
+        fastc_end(&a);
+
+        /* Unchecked: must NOT emit UI_ICON_CHECK. */
+        int check_icons = 0;
+        for (u32 i = 0; i < ds.cmd_count; ++i) {
+            if (ds.cmds[i].type == DRAW_CMD_ICON && ds.cmds[i].u.icon.id == UI_ICON_CHECK) check_icons++;
+        }
+        assert(check_icons == 0);
+
+        /* Click checkbox via resolved hitbox center. */
+        int cx = 0, cy = 0;
+        assert(fastc_find_widget_center(&a, "chk_folders", &cx, &cy));
+        fi.mouse_x = (f32)cx;
+        fi.mouse_y = (f32)cy;
+        fi.mouse_went_down = (1u << MOUSE_BUTTON_LEFT);
+        fastc_begin(&a, &fi, NULL);
+        chk = ui_checkbox(&a, "chk_folders", &st.folders, "Folders");
+        assert(st.folders == 1);
+        assert((chk->flags & UI_CHECKED) != 0);
+        assert(ui_signal(&a, chk).changed);
+        fastc_end(&a);
+
+        /* Checked: MUST emit UI_ICON_CHECK inside the classical recessed square. */
+        check_icons = 0;
+        for (u32 i = 0; i < ds.cmd_count; ++i) {
+            if (ds.cmds[i].type == DRAW_CMD_ICON && ds.cmds[i].u.icon.id == UI_ICON_CHECK) check_icons++;
+        }
+        assert(check_icons == 1);
+
+        /* Ctrl+Z undoes checkbox toggle cleanly. */
+        shortcut(&a, 'z', 0);
+        assert(st.folders == 0);
+        shortcut(&a, 'y', 0);
+        assert(st.folders == 1);
+
+        fastc_shutdown(&a);
+    }
+
     draw_stream_free(&ds);
 
     /* Freestanding cstr_fmt / sb_fmt formatting coverage. */

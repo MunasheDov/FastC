@@ -2,6 +2,7 @@
  * lifetime handles) emitting directly into FastC's pointer-free DrawStream. */
 #define DRAW_STREAM_OPS
 #include "fastc.h"
+#include "oklab.h"
 #include "guest_ipc.h"
 #include "os.h"
 
@@ -574,12 +575,134 @@ static const char *format_text(App *a, const char *fmt, va_list ap) {
     return p;
 }
 
+static UITheme g_ui_theme;
+static int g_ui_theme_ready;
+
+const UITheme *ui_theme(void) {
+    if (!g_ui_theme_ready) {
+        g_ui_theme_ready = 1;
+        f32 h_cool = 248.0f * (3.14159265f / 180.0f);
+        f32 h_act  = 244.0f * (3.14159265f / 180.0f);
+        f32 h_red  = 24.0f  * (3.14159265f / 180.0f);
+        g_ui_theme = (UITheme){
+            .canvas_bg         = oklch_to_srgb(0.165f, 0.010f, h_cool, 255),
+            .panel_bg          = oklch_to_srgb(0.205f, 0.011f, h_cool, 255),
+            .sunken_bg         = oklch_to_srgb(0.180f, 0.010f, h_cool, 255),
+            .chrome_bg         = oklch_to_srgb(0.232f, 0.012f, h_cool, 255),
+            .chrome_active_bg  = oklch_to_srgb(0.268f, 0.020f, h_act,  255),
+            .control_bg        = oklch_to_srgb(0.265f, 0.013f, h_cool, 255),
+            .control_hot_bg    = oklch_to_srgb(0.315f, 0.016f, h_cool, 255),
+            .control_active_bg = oklch_to_srgb(0.238f, 0.014f, h_cool, 255),
+            .primary_bg        = oklch_to_srgb(0.345f, 0.056f, h_act,  255),
+            .primary_hot_bg    = oklch_to_srgb(0.395f, 0.066f, h_act,  255),
+            .primary_border    = oklch_to_srgb(0.560f, 0.082f, h_act,  255),
+            .danger_bg         = oklch_to_srgb(0.335f, 0.085f, h_red,  255),
+            .danger_border     = oklch_to_srgb(0.540f, 0.125f, h_red,  255),
+            .seam              = oklch_to_srgb(0.295f, 0.013f, h_cool, 255),
+            .border            = oklch_to_srgb(0.355f, 0.015f, h_cool, 255),
+            .border_hot        = oklch_to_srgb(0.455f, 0.022f, h_cool, 255),
+            .focus_border      = oklch_to_srgb(0.565f, 0.078f, h_act,  255),
+            .accent_fill       = oklch_to_srgb(0.460f, 0.072f, h_act,  255),
+            .text              = oklch_to_srgb(0.915f, 0.008f, h_cool, 255),
+            .text_muted        = oklch_to_srgb(0.700f, 0.012f, h_cool, 255),
+            .text_dim          = oklch_to_srgb(0.500f, 0.010f, h_cool, 255),
+            .popup_bg          = oklch_to_srgb(0.228f, 0.013f, h_cool, 255),
+            .popup_border      = oklch_to_srgb(0.385f, 0.018f, h_cool, 255),
+        };
+    }
+    return &g_ui_theme;
+}
+
+void ui_apply_role(UIWidget *w, UIRole role) {
+    if (!w) return;
+    w->role = (u8)role;
+    const UITheme *t = ui_theme();
+    if (role == UI_ROLE_QUIET) {
+        w->flags &= ~(u32)(UI_RAISED | UI_SUNKEN);
+        w->flags |= UI_DRAW_BACKGROUND;
+        w->background = draw_color(0, 0, 0, 0);
+        w->bg_hot = t->control_hot_bg;
+        w->bg_active = t->control_active_bg;
+        w->border = draw_color(0, 0, 0, 0);
+        w->border_hot = t->border;
+        w->color = t->text_muted;
+        w->color_hot = t->text;
+        w->radius = 3.0f;
+    } else if (role == UI_ROLE_SECONDARY || role == UI_ROLE_DROPDOWN) {
+        w->flags &= ~(u32)(UI_RAISED | UI_SUNKEN);
+        w->flags |= UI_DRAW_BACKGROUND;
+        w->background = t->control_bg;
+        w->bg_hot = t->control_hot_bg;
+        w->bg_active = t->control_active_bg;
+        w->border = t->border;
+        w->border_hot = t->border_hot;
+        w->color = t->text;
+        w->color_hot = t->text;
+        w->radius = 3.0f;
+    } else if (role == UI_ROLE_PRIMARY) {
+        w->flags &= ~(u32)(UI_RAISED | UI_SUNKEN);
+        w->flags |= UI_DRAW_BACKGROUND;
+        w->background = t->primary_bg;
+        w->bg_hot = t->primary_hot_bg;
+        w->bg_active = t->control_active_bg;
+        w->border = t->primary_border;
+        w->border_hot = t->focus_border;
+        w->color = t->text;
+        w->color_hot = t->text;
+        w->radius = 3.0f;
+    } else if (role == UI_ROLE_DANGER) {
+        w->flags &= ~(u32)(UI_RAISED | UI_SUNKEN);
+        w->flags |= UI_DRAW_BACKGROUND;
+        w->background = t->danger_bg;
+        w->bg_hot = t->danger_border;
+        w->bg_active = t->control_active_bg;
+        w->border = t->danger_border;
+        w->border_hot = t->danger_border;
+        w->color = t->text;
+        w->color_hot = t->text;
+        w->radius = 3.0f;
+    } else if (role == UI_ROLE_CHECKBOX) {
+        w->flags &= ~(u32)(UI_RAISED | UI_SUNKEN);
+        w->flags |= UI_DRAW_BACKGROUND | UI_DRAW_CHECKBOX | UI_ALIGN_LEFT;
+        w->background = draw_color(0, 0, 0, 0);
+        w->bg_hot = draw_color(t->control_hot_bg.r, t->control_hot_bg.g, t->control_hot_bg.b, 140);
+        w->bg_active = t->control_active_bg;
+        w->border = draw_color(0, 0, 0, 0);
+        w->border_hot = draw_color(0, 0, 0, 0);
+        w->color = t->text;
+        w->color_hot = t->text;
+        w->accent = t->focus_border;
+        w->radius = 3.0f;
+    } else if (role == UI_ROLE_PILL) {
+        w->flags &= ~(u32)(UI_RAISED | UI_SUNKEN);
+        w->flags |= UI_DRAW_BACKGROUND;
+        w->background = t->chrome_bg;
+        w->bg_hot = t->control_hot_bg;
+        w->bg_active = t->control_active_bg;
+        w->border = t->border;
+        w->border_hot = t->border_hot;
+        w->color = t->text_muted;
+        w->color_hot = t->text;
+        w->radius = 3.0f;
+    }
+}
+
+UIWidget *ui_box(App *a, const char *key, u32 flags) {
+    int is_row = (flags & UI_LAYOUT_ROW) ? 1 : 0;
+    int inter = (flags & UI_INTERACTIVE) ? 1 : 0;
+    UINode *n = build(a, is_row ? UI_KIND_ROW : UI_KIND_COLUMN, key, is_row, inter);
+    if (!n) return NULL;
+    n->w.flags |= flags;
+    return &n->w;
+}
+
 UIWidget *ui_column(App *a, const char *key) {
     UINode *n = build(a, UI_KIND_COLUMN, key, 0, 0);
     return n ? &n->w : NULL;
 }
 UIWidget *ui_row(App *a, const char *key) {
     UINode *n = build(a, UI_KIND_ROW, key, 1, 0);
+    if (n) n->w.flags |= UI_LAYOUT_ROW;
     return n ? &n->w : NULL;
 }
 UIWidget *ui_label(App *a, const char *key, const char *fmt, ...) {
@@ -700,7 +823,12 @@ UIWidget *ui_checkbox(App *a, const char *key, b32 *v, const char *label) {
         undo_commit(a);
         node(w)->signal.changed = 1;
     }
-    widget_text(a, w, "%s %s", *v ? "[x]" : "[ ]", label);
+    ui_apply_role(w, UI_ROLE_CHECKBOX);
+    w->pad_x = 5.0f;
+    w->pad_y = 2.0f;
+    if (*v) w->flags |= UI_CHECKED;
+    else w->flags &= ~(u32)UI_CHECKED;
+    widget_text(a, w, "%s", label ? label : "");
     return w;
 }
 
@@ -746,6 +874,7 @@ UIWidget *ui_textbox(App *a, const char *key, char *buf, i32 cap) {
     if (length == cap) ui_fail("textbox buffer is not terminated within capacity");
     UINode *n = build(a, UI_KIND_TEXTBOX, key, -1, 1);
     UIWidget *w = &n->w;
+    w->flags |= UI_FOCUS_UNDERLINE;
     widget_text(a, w, "%s", buf);
     if (!a->ui->sizes) w->width = ui_px(220);
     int enabled = 1;
@@ -927,8 +1056,8 @@ UIWidget *ui_dropdown_ex(App *a, const char *key, i32 *value, i32 *preview,
         popup->gap = 1;
         popup->scroll_y = u->dropdown_scroll;
         popup->radius = 4.0f;
-        popup->background = draw_color(24, 28, 36, 255);
-        popup->border = draw_color(66, 76, 92, 255);
+        popup->background = ui_theme()->popup_bg;
+        popup->border = ui_theme()->popup_border;
         ui_begin(a, popup);
 
         i32 hovered_idx = -1, clicked_idx = -1;
@@ -1049,7 +1178,8 @@ UIWidget *ui_dropdown_ex(App *a, const char *key, i32 *value, i32 *preview,
 
     if (preview) *preview = live;
     const char *label = options[live] ? options[live] : "";
-    w->flags |= UI_RAISED | UI_ELLIPSIS | UI_ALIGN_LEFT;
+    ui_apply_role(w, UI_ROLE_DROPDOWN);
+    w->flags |= UI_ICON_RIGHT | UI_ELLIPSIS | UI_ALIGN_LEFT;
     w->icon = is_open ? UI_ICON_CHEVRON_UP : UI_ICON_CHEVRON_DOWN;
     widget_text(a, w, "%s", label);
     return w;
@@ -1071,23 +1201,32 @@ static f32 measure_str(App *a, const UIWidget *w, const char *s, int len) {
     return ui_measure_text(a, widget_font(w), s, len);
 }
 
-static void draw_widget_text(App *a, DrawStream *ds, const UINode *n) {
+static f32 widget_pad_x(const UIWidget *w) {
+    return w->pad_x > 0.0f ? w->pad_x : positive(w->padding);
+}
+
+static f32 widget_pad_y(const UIWidget *w) {
+    return w->pad_y > 0.0f ? w->pad_y : positive(w->padding);
+}
+
+static void draw_widget_text(App *a, DrawStream *ds, const UINode *n, DrawColor fg, int hovered, int disabled) {
     const char *s = n->w.text;
     int has_text = (s && *s);
-    int is_dropdown = (n->kind == UI_KIND_DROPDOWN);
+    int has_checkbox = (n->w.flags & UI_DRAW_CHECKBOX) != 0;
+    int icon_right = (n->w.flags & UI_ICON_RIGHT) != 0;
     int has_icon = (n->w.icon > UI_ICON_NONE);
     int reserve_gutter = (n->w.icon == -1);
-    if (!has_text && !has_icon) return;
+    if (!has_text && !has_icon && !has_checkbox) return;
 
-    int pad = (int)n->w.padding;
+    int pad_x = (int)widget_pad_x(&n->w);
     int th = (int)(a->text.size * ((n->w.flags & UI_MONO) ? 1.24f : 1.16f) + 0.5f);
     int ty = n->rect.y + Max(0, (n->rect.h - th) / 2);
     i32 ftag = widget_font(&n->w);
     int clip_right = (n->clip.w > 0) ? (n->clip.x + n->clip.w) : (n->rect.x + n->rect.w);
 
-    if (is_dropdown) {
+    if (icon_right) {
         int caret_slot = 18;
-        int tx = n->rect.x + pad;
+        int tx = n->rect.x + pad_x;
         int right_edge = Min(n->rect.x + n->rect.w - caret_slot - 4, clip_right - caret_slot - 4);
         f32 avail = (f32)(right_edge - tx);
         if (has_text) {
@@ -1096,40 +1235,63 @@ static void draw_widget_text(App *a, DrawStream *ds, const UINode *n) {
                 if (avail > 14.0f) {
                     char tmp[256];
                     ui_fit_ellipsis(a, ftag, s, avail, -1.0f, 0.0f, 0, tmp, (i32)sizeof(tmp));
-                    draw_stream_text(ds, ftag, draw_vec2(tx, ty), n->w.color, tmp, -1);
+                    draw_stream_text(ds, ftag, draw_vec2(tx, ty), fg, tmp, -1);
                 }
             } else {
-                draw_stream_text(ds, ftag, draw_vec2(tx, ty), n->w.color, s, -1);
+                draw_stream_text(ds, ftag, draw_vec2(tx, ty), fg, s, -1);
             }
         }
         if (has_icon) {
             DrawRect ir = draw_rect(n->rect.x + n->rect.w - caret_slot - 3, n->rect.y, caret_slot, n->rect.h);
             DrawColor ic = draw_color(
-                (u8)((int)n->w.color.r * 4 / 5),
-                (u8)((int)n->w.color.g * 4 / 5),
-                (u8)((int)n->w.color.b * 4 / 5),
-                n->w.color.a);
+                (u8)((int)fg.r * 4 / 5),
+                (u8)((int)fg.g * 4 / 5),
+                (u8)((int)fg.b * 4 / 5),
+                fg.a);
             draw_stream_icon(ds, n->clip, n->w.icon, ir, ic);
         }
         return;
     }
 
-    if (has_icon && !has_text) {
-        draw_stream_icon(ds, n->clip, n->w.icon, n->rect, n->w.color);
+    if (has_icon && !has_text && !has_checkbox) {
+        draw_stream_icon(ds, n->clip, n->w.icon, n->rect, fg);
         return;
     }
 
-    int left_inset = pad;
-    if (has_icon || reserve_gutter) {
-        if (has_icon) {
-            DrawRect ir = draw_rect(n->rect.x + pad, n->rect.y, 14, n->rect.h);
-            draw_stream_icon(ds, n->clip, n->w.icon, ir, n->w.color);
+    int left_inset = pad_x;
+    if (has_checkbox) {
+        /* Classical recessed square checkbox (13x13) with crisp 1px border & checkmark. */
+        const UITheme *t = ui_theme();
+        int box_sz = 13;
+        int bx = n->rect.x + pad_x;
+        int by = n->rect.y + Max(0, (n->rect.h - box_sz) / 2);
+        int checked = (n->w.flags & UI_CHECKED) != 0;
+        DrawColor box_bg = t->sunken_bg;
+        DrawColor box_bd = disabled ? t->seam
+                         : hovered  ? t->border_hot
+                         : checked  ? (n->w.accent.a > 0 ? n->w.accent : t->focus_border)
+                                    : t->border;
+        draw_stream_rect(ds, draw_rect(bx, by, box_sz, box_sz), box_bg);
+        draw_stream_rect(ds, draw_rect(bx, by, box_sz, 1), box_bd);
+        draw_stream_rect(ds, draw_rect(bx, by + box_sz - 1, box_sz, 1), box_bd);
+        draw_stream_rect(ds, draw_rect(bx, by, 1, box_sz), box_bd);
+        draw_stream_rect(ds, draw_rect(bx + box_sz - 1, by, 1, box_sz), box_bd);
+        if (checked) {
+            DrawColor chk = disabled ? t->text_dim : t->text;
+            draw_stream_icon(ds, n->clip, UI_ICON_CHECK, draw_rect(bx, by, box_sz, box_sz), chk);
         }
-        left_inset = pad + 18;
+        left_inset = pad_x + box_sz + 6;
+    } else if (has_icon || reserve_gutter) {
+        if (has_icon) {
+            DrawRect ir = draw_rect(n->rect.x + pad_x, n->rect.y, 14, n->rect.h);
+            draw_stream_icon(ds, n->clip, n->w.icon, ir, fg);
+        }
+        left_inset = pad_x + 18;
     }
 
+    if (!has_text) return;
     int len = (int)cstring8_length(s);
-    int right_edge = Min(n->rect.x + n->rect.w - pad, clip_right);
+    int right_edge = Min(n->rect.x + n->rect.w - pad_x, clip_right);
     f32 avail = (f32)(right_edge - (n->rect.x + left_inset));
     const char *draw_s = s;
     int draw_len = len;
@@ -1141,18 +1303,19 @@ static void draw_widget_text(App *a, DrawStream *ds, const UINode *n) {
         draw_len = (int)cstring8_length(tmp);
     }
 
-    int center = (n->w.flags & UI_ALIGN_CENTER) ||
-                 (n->kind == UI_KIND_BUTTON && !(n->w.flags & UI_ALIGN_LEFT) && !has_icon && !reserve_gutter);
+    int center = ((n->w.flags & UI_ALIGN_CENTER) ||
+                  (n->kind == UI_KIND_BUTTON && !(n->w.flags & UI_ALIGN_LEFT) && !has_icon && !reserve_gutter && !has_checkbox)) &&
+                 !(n->w.flags & UI_ALIGN_LEFT);
     int tx = n->rect.x + left_inset;
     if (center) {
         f32 tw = measure_str(a, &n->w, draw_s, draw_len);
         int vis_w = Min(n->rect.w, Max(0, clip_right - n->rect.x));
-        int inner_w = vis_w - 2 * pad;
+        int inner_w = vis_w - 2 * pad_x;
         if (tw < (f32)inner_w) {
             tx = n->rect.x + (vis_w - (int)(tw + 0.5f)) / 2;
         }
     }
-    draw_stream_text(ds, ftag, draw_vec2(tx, ty), n->w.color, draw_s, draw_len);
+    draw_stream_text(ds, ftag, draw_vec2(tx, ty), fg, draw_s, draw_len);
 }
 
 /* Iterative bottom-up intrinsic sizing: parent < child holds for every node. */
@@ -1162,27 +1325,30 @@ static void intrinsic_all(App *a, int axis) {
         UINode *n = &cur->nodes[idx];
         UISize s = axis ? n->w.height : n->w.width;
         f32 text = 0;
-        if (n->w.text && (*n->w.text || n->kind == UI_KIND_TEXTBOX)) {
+        if (n->w.text && (*n->w.text || (n->w.flags & UI_FOCUS_UNDERLINE))) {
             int len = (int)cstring8_length(n->w.text);
             if (axis) text = (f32)(int)(a->text.size * ((n->w.flags & UI_MONO) ? 1.32f : 1.22f) + 0.5f);
             else text = ui_measure_text(a, widget_font(&n->w), n->w.text, len);
-            if (!axis && n->kind == UI_KIND_DROPDOWN) text += 20.0f;
+            if (!axis && (n->w.flags & UI_ICON_RIGHT)) text += 20.0f;
+            else if (!axis && (n->w.flags & UI_DRAW_CHECKBOX)) text += 20.0f;
             else if (!axis && (n->w.icon > UI_ICON_NONE || n->w.icon == -1)) text += 18.0f;
-        } else if (n->w.icon > UI_ICON_NONE) {
+        } else if (n->w.icon > UI_ICON_NONE || (n->w.flags & UI_DRAW_CHECKBOX)) {
             text = 14.0f;
         }
+        int is_row = (n->row > 0) || ((n->w.flags & UI_LAYOUT_ROW) != 0);
         f32 children = 0;
         int count = 0;
         for (int i = n->first_child; i; i = cur->nodes[i].next_sibling) {
             if (cur->nodes[i].w.flags & UI_FLOATING) continue;
             f32 v = cur->nodes[i].natural[axis];
-            if (axis == (n->row ? 0 : 1)) children += v;
+            if (axis == (is_row ? 0 : 1)) children += v;
             else children = Max(children, v);
             count++;
         }
-        if (count > 1 && axis == (n->row ? 0 : 1)) children += (count - 1) * positive(n->w.gap);
+        if (count > 1 && axis == (is_row ? 0 : 1)) children += (count - 1) * positive(n->w.gap);
+        f32 pad = axis ? widget_pad_y(&n->w) : widget_pad_x(&n->w);
         f32 v = s.kind == UI_SIZE_PX ? s.value
-                                     : ((s.kind == UI_SIZE_TEXT ? text : Max(text, children)) + 2 * positive(n->w.padding));
+                                     : ((s.kind == UI_SIZE_TEXT ? text : Max(text, children)) + 2 * pad);
         n->natural[axis] = positive(v);
     }
 }
@@ -1204,8 +1370,11 @@ static void layout_all(App *a, DrawRect screen) {
     for (int idx = 0; idx < cur->count; ++idx) {
         UINode *n = &cur->nodes[idx];
         DrawRect rect = n->rect;
-        int pad = (int)positive(n->w.padding), axis = n->row ? 0 : 1, count = 0, fills = 0;
-        DrawRect inner = draw_rect(rect.x + pad, rect.y + pad, Max(0, rect.w - 2 * pad), Max(0, rect.h - 2 * pad));
+        int pad_x = (int)widget_pad_x(&n->w);
+        int pad_y = (int)widget_pad_y(&n->w);
+        int axis = ((n->row > 0) || ((n->w.flags & UI_LAYOUT_ROW) != 0)) ? 0 : 1;
+        int count = 0, fills = 0;
+        DrawRect inner = draw_rect(rect.x + pad_x, rect.y + pad_y, Max(0, rect.w - 2 * pad_x), Max(0, rect.h - 2 * pad_y));
         f32 available = axis ? inner.h : inner.w, used = 0;
         for (int i = n->first_child; i; i = cur->nodes[i].next_sibling) {
             UINode *c = &cur->nodes[i];
@@ -1295,7 +1464,7 @@ static void layout_all(App *a, DrawRect screen) {
                 prev_idx = i;
             }
             if ((n->w.flags & UI_FLOATING) && first_vis > 0) {
-                int pad_lim = pad + 2;
+                int pad_lim = Max(pad_x, pad_y) + 2;
                 for (int i = n->first_child; i; i = cur->nodes[i].next_sibling) {
                     UINode *c = &cur->nodes[i];
                     if ((c->w.flags & UI_FLOATING) || !(c->w.flags & UI_INTERACTIVE) ||
@@ -1572,9 +1741,25 @@ FrameOutput fastc_end(App *a) {
             int disabled = (n->w.flags & UI_DISABLED) != 0;
             int hovered  = n->signal.hovered && !disabled;
             int pressed  = n->signal.held && !disabled;
-            int use_sdf_round = (n->w.radius >= 3.5f);
+            DrawColor bg = n->w.background;
+            DrawColor bc = n->w.border;
+            DrawColor fg = n->w.color;
+            if (pressed) {
+                if (n->w.bg_active.a > 0) bg = n->w.bg_active;
+                else if (bg.a > 0) bg = shade_rgb(bg, -6);
+            } else if (hovered) {
+                if (n->w.bg_hot.a > 0) bg = n->w.bg_hot;
+                else if (bg.a > 0) bg = shade_rgb(bg, (n->w.flags & (UI_RAISED | UI_SUNKEN)) ? 12 : 20);
+                if (n->w.border_hot.a > 0) bc = n->w.border_hot;
+                else if (bc.a > 0) bc = shade_rgb(bc, +16);
+                if (n->w.color_hot.a > 0) fg = n->w.color_hot;
+            }
+            if (disabled && n->w.role != UI_ROLE_NONE) {
+                fg = ui_theme()->text_dim;
+            }
+            int use_sdf_round = (n->w.radius >= 2.5f) && (bg.a > 0 || bc.a > 0);
             int styled = (n->w.flags & (UI_RAISED | UI_SUNKEN | UI_SHADOW)) ||
-                         n->w.radius > 0.0f || n->w.border.a > 0;
+                         n->w.radius > 0.0f || bc.a > 0;
             if (n->w.flags & UI_SHADOW) {
                 f32 sr = (n->w.radius > 0.0f ? n->w.radius : 4.0f) + 2.0f;
                 DrawColor sc = draw_color(0, 0, 0, 130);
@@ -1585,16 +1770,9 @@ FrameOutput fastc_end(App *a) {
                 });
             }
             draw_stream_push_clip(ds, n->clip);
-            DrawColor bg = n->w.background;
-            if (hovered) {
-                int lift = styled ? 12 : 20;
-                bg = shade_rgb(bg, lift);
-            } else if (pressed && styled) {
-                bg = shade_rgb(bg, -6);
-            }
             if (use_sdf_round) {
                 f32 rad = n->w.radius;
-                if (n->w.flags & UI_DRAW_BACKGROUND) {
+                if ((n->w.flags & UI_DRAW_BACKGROUND) && bg.a > 0) {
                     DrawColor top = bg, bot = bg;
                     if (n->w.flags & UI_RAISED) {
                         if (pressed) {
@@ -1614,19 +1792,17 @@ FrameOutput fastc_end(App *a) {
                         {top, top, bot, bot}, {rad, rad, rad, rad}, 0.0f, 0.75f
                     });
                 }
-                DrawColor bc = n->w.border;
                 if (bc.a > 0) {
-                    if (hovered) bc = shade_rgb(bc, +16);
                     draw_stream_sdf(ds, n->clip, (AppRect){
                         (f32)n->rect.x, (f32)n->rect.y, (f32)n->rect.w, (f32)n->rect.h,
                         {bc, bc, bc, bc}, {rad, rad, rad, rad}, 1.0f, 0.65f
                     });
                 }
             } else if (styled) {
-                /* Classic desktop tactile bevel + 1px crisp chamfered border using the
+                /* Classic desktop tactile bevel + 1px crisp border using the
                  * fast batched vertical-gradient quad path (0 SDF shader switches). */
                 DrawRect r = n->rect;
-                if (n->w.flags & UI_DRAW_BACKGROUND) {
+                if ((n->w.flags & UI_DRAW_BACKGROUND) && bg.a > 0) {
                     DrawColor top = bg, bot = bg;
                     if (n->w.flags & UI_RAISED) {
                         if (pressed) {
@@ -1660,15 +1836,13 @@ FrameOutput fastc_end(App *a) {
                         draw_stream_rect(ds, r, bg);
                     }
                 }
-                DrawColor bc = n->w.border;
                 if (bc.a == 0 && (n->w.flags & (UI_RAISED | UI_SUNKEN))) {
                     if (n->w.flags & UI_RAISED)
                         bc = disabled ? shade_rgb(bg, +8) : hovered ? shade_rgb(bg, +36) : shade_rgb(bg, +22);
                     else
-                        bc = (u->focus == n->lifetime) ? draw_color(90, 152, 224, 255) : shade_rgb(bg, +20);
+                        bc = (u->focus == n->lifetime) ? ui_theme()->focus_border : shade_rgb(bg, +20);
                 }
                 if (bc.a > 0 && r.w > 2 && r.h > 2) {
-                    if (hovered && n->w.border.a > 0) bc = shade_rgb(bc, +18);
                     int ch = (n->w.flags & (UI_RAISED | UI_SUNKEN)) ? 1 : 0; /* subtle 1px corner chamfer */
                     draw_stream_rect(ds, draw_rect(r.x + ch, r.y, r.w - 2 * ch, 1), bc);
                     draw_stream_rect(ds, draw_rect(r.x + ch, r.y + r.h - 1, r.w - 2 * ch, 1), bc);
@@ -1676,20 +1850,20 @@ FrameOutput fastc_end(App *a) {
                     draw_stream_rect(ds, draw_rect(r.x + r.w - 1, r.y + ch, 1, r.h - 2 * ch), bc);
                 }
             } else {
-                if (n->w.flags & UI_DRAW_BACKGROUND) draw_stream_rect(ds, n->rect, bg);
+                if ((n->w.flags & UI_DRAW_BACKGROUND) && bg.a > 0) draw_stream_rect(ds, n->rect, bg);
             }
             if (n->progress >= 0) {
                 DrawRect r = n->rect;
                 r.w = (int)(r.w * n->progress);
-                draw_stream_rect(ds, r, draw_color(55, 112, 165, 255));
+                draw_stream_rect(ds, r, ui_theme()->accent_fill);
             }
-            if ((n->w.text && *n->w.text) || n->w.icon > UI_ICON_NONE)
-                draw_widget_text(a, ds, n);
-            if (n->kind == UI_KIND_TEXTBOX && u->focus == n->lifetime) {
+            if ((n->w.text && *n->w.text) || n->w.icon > UI_ICON_NONE || (n->w.flags & UI_DRAW_CHECKBOX))
+                draw_widget_text(a, ds, n, fg, hovered, disabled);
+            if ((n->w.flags & UI_FOCUS_UNDERLINE) && u->focus == n->lifetime) {
                 DrawRect line = n->rect;
                 line.y += line.h - 2;
                 line.h = 2;
-                draw_stream_rect(ds, line, draw_color(100, 185, 255, 255));
+                draw_stream_rect(ds, line, ui_theme()->focus_border);
             }
             if (n->w.custom_draw) {
                 ui_prof_begin("ui_custom_draw");
