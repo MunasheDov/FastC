@@ -110,6 +110,9 @@ UISignal ui_signal(App *, UIWidget *);
 B32 ui_clicked(App *, UIWidget *);
 UIHandle ui_handle(App *, UIWidget *);
 B32 ui_handle_alive(App *, UIHandle);
+/* Non-zero if the pointer is over a UI_FLOATING container/popup or a dropdown
+ * popup menu is open (suppresses hover/scroll/click-through on background canvases). */
+B32 ui_pointer_in_floating(App *);
 /* Push state ranges BEFORE mutation, commit after the entire action. Only
  * ranges within the bound state are tracked. Editors automatically group
  * checkbox presses, slider drags and textbox typing. Ctrl+Z undoes; Ctrl+Y

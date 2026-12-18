@@ -339,12 +339,15 @@ int main(void) {
         int ox = 0, oy = 0;
         assert(fastc_find_widget_center(&a,"metric:Bytes",&ox,&oy));
 
-        /* Frame 3: hover "Bytes" option -> live preview updates to 3 without committing! */
+        /* Frame 3: hover "Bytes" option -> live preview updates to 3 without committing,
+         * and ui_pointer_in_floating reports true over the open popup! */
         in = (FrameInput){.screen_w=320, .screen_h=240, .mouse_x=(F32)ox, .mouse_y=(F32)oy};
         fastc_begin(&a,&in,NULL);
+        assert(ui_pointer_in_floating(&a));
         dd = ui_dropdown(&a,"metric",&dd_state.metric,&preview,opts,4);
         dd->width = ui_px(140); dd->height = ui_px(26);
         assert(dd_state.metric == 0 && preview == 3);
+        assert(ui_pointer_in_floating(&a));
         fastc_end(&a);
 
         /* Frame 4: press Escape -> closes and reverts preview back to committed 0. */
@@ -356,6 +359,14 @@ int main(void) {
         assert(dd_state.metric == 0 && preview == 0);
         fastc_end(&a);
         assert(!fastc_find_widget_center(&a,"metric:Bytes",&ox,&oy));
+
+        /* Frame 4b: next frame after closing, pointer is no longer blocked by floating popup. */
+        in = (FrameInput){.screen_w=320, .screen_h=240, .mouse_x=(F32)ox, .mouse_y=(F32)oy};
+        fastc_begin(&a,&in,NULL);
+        assert(!ui_pointer_in_floating(&a));
+        dd = ui_dropdown(&a,"metric",&dd_state.metric,&preview,opts,4);
+        dd->width = ui_px(140); dd->height = ui_px(26);
+        fastc_end(&a);
 
         /* Frame 5: re-open and click "Statements" -> commits 2 with undo support. */
         in = (FrameInput){.screen_w=320, .screen_h=240, .mouse_x=(F32)tx, .mouse_y=(F32)ty, .mouse_went_down=1u<<MOUSE_BUTTON_LEFT};
@@ -371,6 +382,8 @@ int main(void) {
         dd->width = ui_px(140); dd->height = ui_px(26);
         assert(ui_signal(&a, dd).changed);
         assert(dd_state.metric == 2 && preview == 2);
+        /* Dismiss/commit frame still reports floating active so background canvases ignore click-through. */
+        assert(ui_pointer_in_floating(&a));
         fastc_end(&a);
 
         /* Frame 6: Ctrl+Z undoes dropdown selection back to 0. */

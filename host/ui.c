@@ -105,6 +105,8 @@ struct UIStorage {
     U64 dropdown_open;
     S32 dropdown_kbd;
     int dropdown_scroll;
+    int dropdown_was_open;
+    int pointer_in_floating;
     int screen_w, screen_h;
 };
 
@@ -385,6 +387,12 @@ B32 ui_handle_alive(App *a, UIHandle h) {
     return 0;
 }
 
+B32 ui_pointer_in_floating(App *a) {
+    if (!a || !a->ui) return 0;
+    const UIStorage *u = a->ui;
+    return (u->pointer_in_floating || u->dropdown_open != 0 || u->dropdown_was_open) ? 1 : 0;
+}
+
 static void widget_text(App *a, UIWidget *w, const char *fmt, ...) {
     va_list ap; va_start(ap, fmt); w->text = format_text(a, fmt, ap); va_end(ap);
 }
@@ -555,6 +563,7 @@ UIWidget *ui_dropdown(App *a, const char *key, S32 *value, S32 *preview,
             inside(mu_rect(pop_x, pop_y, pop_w, pop_h), a->input.mouse_x, a->input.mouse_y)) {
             int next_scroll = u->dropdown_scroll - (int)(a->input.wheel_y * 36.0f);
             u->dropdown_scroll = Clamp(0, next_scroll, max_scroll);
+            a->input.wheel_y = 0.0f;
         }
         u->dropdown_scroll = Clamp(0, u->dropdown_scroll, max_scroll);
 
@@ -917,27 +926,32 @@ void fastc_begin(App *a, FrameInput *in, Arena *arena) {
                         u->screen_w == a->input.screen_w && u->screen_h == a->input.screen_h;
     u->hover = 0;
     u->tooltip_hover = 0;
+    u->pointer_in_floating = 0;
+    u->dropdown_was_open = (u->dropdown_open != 0);
     u->explicit_tooltip[0] = '\0';
     if (!u->valid_previous) u->active = 0;
     if (u->valid_previous) {
         for (int i = prev->paint_count - 1; i >= 0; i--) {
             const UINode *p = &prev->nodes[prev->paint_order[i]];
-            if ((p->w.flags & UI_INTERACTIVE) && !(p->w.flags & UI_DISABLED) &&
-                inside(p->clip, a->input.mouse_x, a->input.mouse_y)) {
+            if ((p->w.flags & UI_DISABLED) || !inside(p->clip, a->input.mouse_x, a->input.mouse_y))
+                continue;
+            if (p->floating > 0) u->pointer_in_floating = 1;
+            if (p->w.flags & UI_INTERACTIVE) {
                 u->hover = p->lifetime;
                 break;
             }
-            if ((p->w.flags & UI_FLOATING) && inside(p->clip, a->input.mouse_x, a->input.mouse_y))
+            if (p->w.flags & UI_FLOATING)
                 break;
         }
         for (int i = prev->paint_count - 1; i >= 0; i--) {
             const UINode *p = &prev->nodes[prev->paint_order[i]];
-            if (!inside(p->clip, a->input.mouse_x, a->input.mouse_y)) continue;
+            if (!inside(p->clip, a->input.mouse_x, a->input.mouse_y))
+                continue;
             if (p->w.tooltip && p->w.tooltip[0]) {
                 u->tooltip_hover = p->lifetime;
                 break;
             }
-            if ((p->w.flags & UI_INTERACTIVE) || (p->w.flags & UI_FLOATING))
+            if ((p->w.flags & UI_INTERACTIVE) || ((p->w.flags & UI_FLOATING) && !(p->w.flags & UI_DISABLED)))
                 break;
         }
     }

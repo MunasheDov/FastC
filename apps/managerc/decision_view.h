@@ -1181,7 +1181,7 @@ static PaneHeaderAction decision_view_pane(App *app, AppState *state, const Proj
     int mouse_y = (int)app->input.mouse_y;
     int in_pane = (mouse_x >= pane_x && mouse_x < pane_x + width &&
                    mouse_y >= pane_y && mouse_y < pane_y + height);
-    if (!locked && g_pane_overflow_open < 0 && !in_pane &&
+    if (!locked && !ui_pointer_in_floating(app) && g_pane_overflow_open < 0 && !in_pane &&
         mouse_button_went_down(&app->input, MOUSE_BUTTON_LEFT)) {
         state->decision_sel_mask = 0;
         state->decision_selected = -1;

@@ -463,8 +463,8 @@ void draw(App *app, AppState *st) {
 
     int mx = (int)app->input.mouse_x;
     int my = (int)app->input.mouse_y;
-    int mouse_in_options = options_drawer_contains(app, st, mx, my);
-    int inside = !workspace_locked && !mouse_in_options &&
+    int pointer_blocked = options_drawer_contains(app, st, mx, my) || ui_pointer_in_floating(app);
+    int inside = !workspace_locked && !pointer_blocked &&
                  app->input.mouse_y >= 47 && app->input.mouse_y < (float)(47+height);
     int down = mouse_button_went_down(&app->input,MOUSE_BUTTON_LEFT);
     if (st->modal || (!down && !mouse_button_is_held(&app->input,MOUSE_BUTTON_LEFT))) {
@@ -530,7 +530,7 @@ void draw(App *app, AppState *st) {
         }
     }
 
-    if (!workspace_locked && down && g_pane_overflow_open < 0) {
+    if (!workspace_locked && !pointer_blocked && down && g_pane_overflow_open < 0) {
         int clicked_treemap = 0;
         if (inside && mx >= div1_x && !divider && hit_split_node < 0) {
             for (int index = 0; index < g_workspace.leaf_count; ++index) {
@@ -665,7 +665,7 @@ void draw(App *app, AppState *st) {
                 int tm_metric = is_prim ? live_metric : st->pane_metric[node];
                 int tm_color = is_prim ? live_color : st->pane_color[node];
                 act = treemap_pane(app, st, api, node, is_prim, px, py, pw, ph,
-                                   tm_metric, tm_color, !workspace_locked && !st->drag, workspace_locked);
+                                   tm_metric, tm_color, !workspace_locked && !pointer_blocked && !st->drag, workspace_locked);
             } else if (live_view == VIEW_SOURCE) {
                 act = source(app, st, v, node, px, py, pw, ph, pane_hov, workspace_locked);
             } else if (live_view == VIEW_GIT_DIFF) {

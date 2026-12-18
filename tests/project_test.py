@@ -857,6 +857,20 @@ with tempfile.TemporaryDirectory() as tmp:
                     cmd('step 2')
                     opt_reset = cmd('project options')
                     assert 'style=0' in opt_reset and 'intensity=1.00' in opt_reset and 'diag=none' in opt_reset, opt_reset
+                    # Floating dropdown extending below Options drawer must not hover/click Decisions underneath.
+                    cmd('input click-widget decisions_toggle')
+                    cmd('step 2')
+                    cmd('input click-widget opt_hue_ext')
+                    cmd('step 2')
+                    cmd('input hover-widget opt_hue_ext:.md')
+                    cmd('step 2')
+                    drop_txt = cmd('dump layout text')
+                    assert '"Accept"' not in drop_txt and '"Redirect"' not in drop_txt, drop_txt
+                    cmd('input click-widget opt_hue_ext:.md')
+                    cmd('step 2')
+                    assert state_fields()['decision_selected'] == '-1', state_fields()
+                    cmd('input click-widget decisions_toggle')
+                    cmd('step 1')
                     cmd('input key esc')
                     cmd('step 1')
                     assert 'WIDGET "opt_git_style"' not in cmd('dump layout widgets')
