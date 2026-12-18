@@ -17,7 +17,7 @@ typedef struct App {
 
 typedef enum { UI_SIZE_PX, UI_SIZE_FILL, UI_SIZE_PERCENT, UI_SIZE_TEXT, UI_SIZE_CHILDREN } UISizeKind;
 typedef struct { UISizeKind kind; f32 value; } UISize;
-typedef struct { b32 hovered, pressed, held, clicked, changed; } UISignal;
+typedef struct { b32 hovered, pressed, held, clicked, changed, middle_clicked, right_clicked; } UISignal;
 /* Monotonic per-appearance handle inherited across matched two-tree frames. */
 typedef struct { u64 id; } UIHandle;
 enum {
@@ -34,6 +34,7 @@ enum {
     UI_ALIGN_LEFT      = 1024,
     UI_ALIGN_CENTER    = 2048,
     UI_PASS_THROUGH    = 4096,
+    UI_POPUP           = 8192,
 };
 /* Limits: 1023 authored widgets, 64 nested scopes/defaults, 64 KiB formatted
  * text per frame. Widget/scope exhaustion and invalid textbox buffers fail
@@ -125,6 +126,11 @@ b32 ui_handle_alive(App *, UIHandle);
 /* Non-zero if the pointer is over a UI_FLOATING container/popup or a dropdown
  * popup menu is open (suppresses hover/scroll/click-through on background canvases). */
 b32 ui_pointer_in_floating(App *);
+/* Non-zero if the pointer is over a Layer 2+ popup/drawer/modal (UI_POPUP) or a
+ * dropdown menu is open; excludes Layer 1 floating workspace panes. */
+b32 ui_pointer_in_popup(App *);
+/* Non-zero if an interactive UI widget currently has pointer hover. */
+b32 ui_has_hover(App *);
 /* Push state ranges BEFORE mutation, commit after the entire action. Only
  * ranges within the bound state are tracked. Editors automatically group
  * checkbox presses, slider drags and textbox typing. Ctrl+Z undoes; Ctrl+Y

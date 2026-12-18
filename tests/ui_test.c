@@ -1127,6 +1127,82 @@ int main(void) {
         tip->height = ui_px(60);
         fastc_end(&a);
 
+        /* 4. UISignal.middle_clicked / right_clicked + 4-layer UI_POPUP z-order + ui_pointer_in_popup/ui_has_hover. */
+        MemoryZero(&fi, sizeof fi);
+        fi.screen_w = 400;
+        fi.screen_h = 300;
+        fi.dt = 0.016f;
+        fi.mouse_x = 40.0f;
+        fi.mouse_y = 25.0f;
+        /* Frame 1: Layer-1 floating pane with button, overlaid by Layer-2 UI_POPUP at (0,0,60,60). */
+        fastc_begin(&a, &fi, NULL);
+        UIWidget *fp = ui_column(&a, "float_pane");
+        fp->flags |= UI_FLOATING | UI_DRAW_BACKGROUND;
+        fp->x = 0;
+        fp->y = 0;
+        fp->width = ui_px(200);
+        fp->height = ui_px(120);
+        ui_begin(&a, fp);
+        UIWidget *tab_btn = ui_button(&a, "tab_btn", "Tab");
+        tab_btn->width = ui_px(160);
+        tab_btn->height = ui_px(40);
+        ui_end(&a);
+        UIWidget *pop = ui_column(&a, "layer2_pop");
+        pop->flags |= UI_FLOATING | UI_POPUP | UI_DRAW_BACKGROUND;
+        pop->x = 0;
+        pop->y = 0;
+        pop->width = ui_px(60);
+        pop->height = ui_px(60);
+        fastc_end(&a);
+
+        /* Pointer at (40,25) is inside Layer-2 popup: ui_pointer_in_popup == 1 and tab_btn underneath is occluded. */
+        fastc_begin(&a, &fi, NULL);
+        assert(ui_pointer_in_floating(&a));
+        assert(ui_pointer_in_popup(&a));
+        assert(!ui_has_hover(&a));
+        fp = ui_column(&a, "float_pane");
+        fp->flags |= UI_FLOATING | UI_DRAW_BACKGROUND;
+        fp->x = 0;
+        fp->y = 0;
+        fp->width = ui_px(200);
+        fp->height = ui_px(120);
+        ui_begin(&a, fp);
+        tab_btn = ui_button(&a, "tab_btn", "Tab");
+        tab_btn->width = ui_px(160);
+        tab_btn->height = ui_px(40);
+        assert(!ui_signal(&a, tab_btn).hovered);
+        ui_end(&a);
+        pop = ui_column(&a, "layer2_pop");
+        pop->flags |= UI_FLOATING | UI_POPUP | UI_DRAW_BACKGROUND;
+        pop->x = 0;
+        pop->y = 0;
+        pop->width = ui_px(60);
+        pop->height = ui_px(60);
+        fastc_end(&a);
+
+        /* Move pointer to (100,25): over Layer-1 tab_btn (outside Layer-2 popup), middle-click fires cleanly! */
+        fi.mouse_x = 100.0f;
+        fi.mouse_y = 25.0f;
+        fi.mouse_went_down = (1u << MOUSE_BUTTON_MIDDLE);
+        fastc_begin(&a, &fi, NULL);
+        assert(ui_pointer_in_floating(&a));
+        assert(!ui_pointer_in_popup(&a));
+        assert(ui_has_hover(&a));
+        fp = ui_column(&a, "float_pane");
+        fp->flags |= UI_FLOATING | UI_DRAW_BACKGROUND;
+        fp->x = 0;
+        fp->y = 0;
+        fp->width = ui_px(200);
+        fp->height = ui_px(120);
+        ui_begin(&a, fp);
+        tab_btn = ui_button(&a, "tab_btn", "Tab");
+        tab_btn->width = ui_px(160);
+        tab_btn->height = ui_px(40);
+        UISignal tsig = ui_signal(&a, tab_btn);
+        assert(tsig.hovered && tsig.middle_clicked && !tsig.clicked && !tsig.right_clicked);
+        ui_end(&a);
+        fastc_end(&a);
+
         fastc_shutdown(&a);
     }
 

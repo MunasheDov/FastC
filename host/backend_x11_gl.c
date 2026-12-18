@@ -704,6 +704,33 @@ static void gl_draw_ui_icon(i32 icon_id, DrawRect r, DrawColor c) {
             gl_draw_stroke(cx - 1.0f, cy + 3.0f, cx + 4.2f, cy - 3.0f, 1.55f, c);
             break;
         }
+        case UI_ICON_PLUS: {
+            gl_draw_rect(cx - 4.0f, cy - 0.5f, 9.0f, 1.5f, c);
+            gl_draw_rect(cx - 0.5f, cy - 4.0f, 1.5f, 9.0f, c);
+            solid_flush();
+            break;
+        }
+        case UI_ICON_FLOAT: {
+            /* Crisp pop-out floating window glyph (offset overlapping frame). */
+            DrawColor dim = draw_color(c.r, c.g, c.b, (u8)((int)c.a * 2 / 3));
+            gl_draw_rect_outline(cx - 5.5f, cy - 2.5f, 8.0f, 7.5f, dim);
+            gl_draw_rect(cx - 2.5f, cy - 5.0f, 8.0f, 2.0f, c);
+            gl_draw_rect_outline(cx - 2.5f, cy - 5.0f, 8.0f, 7.5f, c);
+            solid_flush();
+            break;
+        }
+        case UI_ICON_DOCK: {
+            /* Dock back into tiled workspace frame (outer frame + inset docked panel). */
+            DrawColor tint = draw_color(c.r, c.g, c.b, (u8)((int)c.a / 3));
+            gl_draw_rect(cx - 5.0f, cy - 4.0f, 11.0f, 2.0f, tint);
+            gl_draw_rect_outline(cx - 5.5f, cy - 4.5f, 12.0f, 10.0f, c);
+            gl_draw_rect(cx - 4.5f, cy - 2.0f, 10.0f, 1.0f, c);
+            gl_draw_stroke(cx, cy + 3.5f, cx, cy - 0.5f, 1.3f, c);
+            gl_draw_stroke(cx - 2.2f, cy + 1.5f, cx, cy - 0.5f, 1.3f, c);
+            gl_draw_stroke(cx + 2.2f, cy + 1.5f, cx, cy - 0.5f, 1.3f, c);
+            solid_flush();
+            break;
+        }
         default:
             break;
     }

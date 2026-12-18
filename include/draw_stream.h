@@ -58,6 +58,9 @@ typedef enum {
     UI_ICON_SPLIT_H = 7,
     UI_ICON_MORE = 8,
     UI_ICON_CHECK = 9,
+    UI_ICON_PLUS = 10,
+    UI_ICON_FLOAT = 11,
+    UI_ICON_DOCK = 12,
 } UIIcon;
 
 #define DRAW_STREAM_CLIP_STACK_MAX 64

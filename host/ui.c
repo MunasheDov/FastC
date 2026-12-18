@@ -115,6 +115,7 @@ struct UIStorage {
     int dropdown_scroll;
     int dropdown_was_open;
     int pointer_in_floating;
+    int pointer_in_popup;
     char pending_dropdown_path[256];
     i32 pending_dropdown_kbd;
     int pending_dropdown_scroll;
@@ -555,6 +556,8 @@ static UINode *build(App *app, UIKind kind, const char *key, int row, int intera
         }
         n->signal.held = (u->active == n->lifetime) && mouse_button_is_held(&app->input, MOUSE_BUTTON_LEFT);
         n->signal.clicked = n->signal.pressed;
+        n->signal.middle_clicked = n->signal.hovered && mouse_button_went_down(&app->input, MOUSE_BUTTON_MIDDLE);
+        n->signal.right_clicked = n->signal.hovered && mouse_button_went_down(&app->input, MOUSE_BUTTON_RIGHT);
     }
     return n;
 }
@@ -670,6 +673,16 @@ b32 ui_pointer_in_floating(App *a) {
     if (!a || !a->ui) return 0;
     const UIStorage *u = a->ui;
     return (u->pointer_in_floating || u->dropdown_open != 0 || u->dropdown_was_open) ? 1 : 0;
+}
+
+b32 ui_pointer_in_popup(App *a) {
+    if (!a || !a->ui) return 0;
+    const UIStorage *u = a->ui;
+    return (u->pointer_in_popup || u->dropdown_open != 0 || u->dropdown_was_open) ? 1 : 0;
+}
+
+b32 ui_has_hover(App *a) {
+    return (a && a->ui && a->ui->hover != 0) ? 1 : 0;
 }
 
 static void widget_text(App *a, UIWidget *w, const char *fmt, ...) {
@@ -905,7 +918,7 @@ UIWidget *ui_dropdown_ex(App *a, const char *key, i32 *value, i32 *preview,
         sb_cstr(&pkb, key ? key : "dd");
         sb_cstr(&pkb, "__menu");
         UIWidget *popup = ui_column(a, pop_key);
-        popup->flags |= UI_FLOATING | UI_DRAW_BACKGROUND | UI_SHADOW;
+        popup->flags |= UI_FLOATING | UI_POPUP | UI_DRAW_BACKGROUND | UI_SHADOW;
         popup->x = pop_x;
         popup->y = pop_y;
         popup->width = ui_px((f32)pop_w);
@@ -1079,10 +1092,12 @@ static void draw_widget_text(App *a, DrawStream *ds, const UINode *n) {
         f32 avail = (f32)(right_edge - tx);
         if (has_text) {
             int len = (int)cstring8_length(s);
-            if ((n->w.flags & UI_ELLIPSIS) && avail > 14.0f && measure_str(a, &n->w, s, len) > avail + 0.5f) {
-                char tmp[256];
-                ui_fit_ellipsis(a, ftag, s, avail, -1.0f, 0.0f, 0, tmp, (i32)sizeof(tmp));
-                draw_stream_text(ds, ftag, draw_vec2(tx, ty), n->w.color, tmp, -1);
+            if ((n->w.flags & UI_ELLIPSIS) && measure_str(a, &n->w, s, len) > avail + 0.5f) {
+                if (avail > 14.0f) {
+                    char tmp[256];
+                    ui_fit_ellipsis(a, ftag, s, avail, -1.0f, 0.0f, 0, tmp, (i32)sizeof(tmp));
+                    draw_stream_text(ds, ftag, draw_vec2(tx, ty), n->w.color, tmp, -1);
+                }
             } else {
                 draw_stream_text(ds, ftag, draw_vec2(tx, ty), n->w.color, s, -1);
             }
@@ -1119,7 +1134,8 @@ static void draw_widget_text(App *a, DrawStream *ds, const UINode *n) {
     const char *draw_s = s;
     int draw_len = len;
     char tmp[256];
-    if ((n->w.flags & UI_ELLIPSIS) && avail > 14.0f && measure_str(a, &n->w, s, len) > avail + 0.5f) {
+    if ((n->w.flags & UI_ELLIPSIS) && measure_str(a, &n->w, s, len) > avail + 0.5f) {
+        if (avail <= 14.0f) return;
         ui_fit_ellipsis(a, ftag, s, avail, -1.0f, 0.0f, 0, tmp, (i32)sizeof(tmp));
         draw_s = tmp;
         draw_len = (int)cstring8_length(tmp);
@@ -1205,7 +1221,13 @@ static void layout_all(App *a, DrawRect screen) {
         DrawRect child_clip = intersect(n->clip, inner);
         for (int i = n->first_child; i; i = cur->nodes[i].next_sibling) {
             UINode *c = &cur->nodes[i];
-            c->floating = Min(2, n->floating + ((c->w.flags & UI_FLOATING) ? 1 : 0));
+            if (c->w.flags & UI_POPUP) {
+                c->floating = Min(3, Max(n->floating + 1, 2));
+            } else if (c->w.flags & UI_FLOATING) {
+                c->floating = Min(3, n->floating + 1);
+            } else {
+                c->floating = n->floating;
+            }
             if (c->w.flags & UI_FLOATING) {
                 if (c->w.width.kind != UI_SIZE_PX || c->w.height.kind != UI_SIZE_PX)
                     ui_fail("floating widgets require pixel width and height");
@@ -1423,6 +1445,7 @@ void fastc_begin(App *a, FrameInput *in, Arena *arena) {
     u->hover = 0;
     u->tooltip_hover = 0;
     u->pointer_in_floating = 0;
+    u->pointer_in_popup = 0;
     u->dropdown_was_open = (u->dropdown_open != 0 || u->pending_dropdown_path[0] != '\0');
     u->explicit_tooltip[0] = '\0';
     if (!u->valid_previous) u->active = 0;
@@ -1433,6 +1456,7 @@ void fastc_begin(App *a, FrameInput *in, Arena *arena) {
             if ((p->w.flags & (UI_DISABLED | UI_PASS_THROUGH)) || !inside(hr, a->input.mouse_x, a->input.mouse_y))
                 continue;
             if (p->floating > 0) u->pointer_in_floating = 1;
+            if (p->floating >= 2) u->pointer_in_popup = 1;
             if (p->w.flags & UI_INTERACTIVE) {
                 u->hover = p->lifetime;
                 break;
@@ -1443,7 +1467,7 @@ void fastc_begin(App *a, FrameInput *in, Arena *arena) {
         for (int i = prev->paint_count - 1; i >= 0; i--) {
             const UINode *p = &prev->nodes[prev->paint_order[i]];
             DrawRect hr = (p->w.flags & UI_INTERACTIVE) ? p->hit : p->clip;
-            if (!inside(hr, a->input.mouse_x, a->input.mouse_y))
+            if ((p->w.flags & UI_PASS_THROUGH) || !inside(hr, a->input.mouse_x, a->input.mouse_y))
                 continue;
             if (p->w.tooltip && p->w.tooltip[0]) {
                 u->tooltip_hover = p->lifetime;
@@ -1520,7 +1544,7 @@ FrameOutput fastc_end(App *a) {
     const char *hovered_widget_tooltip = NULL;
     u64 hovered_widget_target = 0;
     /* Keep paint and reverse hit-test order identical. */
-    for (int layer = 0; layer < 3; layer++) {
+    for (int layer = 0; layer < 4; layer++) {
         for (int i = 1; i < cur->count; i++) {
             UINode *n = &cur->nodes[i];
             if (n->floating != layer) continue;
