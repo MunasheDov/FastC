@@ -692,15 +692,11 @@ void draw(App *app, AppState *st) {
         pane_sync_flags(st);
     }
     band(app,"footer",24,0);
-    UIWidget *status = ui_label(app,"status"," %s",*v->status ? v->status : "Ctrl+P Jump  \xc2\xb7  Ctrl+Shift+P Commands  \xc2\xb7  Ctrl+E Source  \xc2\xb7  Ctrl+F Find  \xc2\xb7  Right-click / H Hide");
-    style(status,0,24,6,CHROME_BG);
-    status->flags |= UI_ELLIPSIS;
-    status->color = MUTED_FG;
     if (app->host && app->host->recorder && app->host->recorder->status &&
         app->host->recorder->status->active) {
         const RecorderStatus *rs = app->host->recorder->status;
         unsigned secs = rs->elapsed_ms / 1000u;
-        UIWidget *rec_badge = ui_label(app, "rec_badge", "\xe2\x97\x8f REC %02u:%02u  ",
+        UIWidget *rec_badge = ui_label(app, "rec_badge", " \xe2\x97\x8f REC %02u:%02u ",
                                        secs / 60u, secs % 60u);
         rec_badge->width = ui_text_size();
         rec_badge->height = ui_px(24);
@@ -709,6 +705,10 @@ void draw(App *app, AppState *st) {
         rec_badge->color = (mu_Color){248, 134, 140, 255};
         ui_tooltip(app, rec_badge, "Recording %s (%u frames)", rs->output_path, rs->frames_captured);
     }
+    UIWidget *status = ui_label(app,"status"," %s",*v->status ? v->status : "Ctrl+P Jump  \xc2\xb7  Ctrl+Shift+P Commands  \xc2\xb7  Ctrl+E Source  \xc2\xb7  Ctrl+F Find  \xc2\xb7  Right-click / H Hide");
+    style(status,0,24,6,CHROME_BG);
+    status->flags |= UI_ELLIPSIS;
+    status->color = MUTED_FG;
     UIWidget *rev = ui_label(app,"revision","rev %llu  ",v->revision);
     rev->width = ui_text_size();
     rev->height = ui_px(24);

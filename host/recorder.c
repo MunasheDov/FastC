@@ -26,6 +26,7 @@ typedef struct {
     int height;
     int cursor_x;
     int cursor_y;
+    int repeat_count;
     int ready;
 } RecorderSlot;
 
@@ -60,6 +61,7 @@ static struct {
     int read_index;
     int queued_count;
     int in_flight_slot;
+    int pending_repeat;
 } g_rec = {
     .child_pid = -1,
     .pipe_fd = -1,
@@ -192,12 +194,18 @@ static void *recorder_worker_main(void *arg) {
         pthread_mutex_unlock(&g_rec_mu);
 
         int ok = 0;
+        int written_frames = 0;
         if (slot.rgba && fd >= 0 && row_scratch) {
             fastc_prof_begin("recorder_encode_frame");
             flip_rgba_vertical(slot.rgba, slot.width, slot.height, row_scratch);
             stamp_cursor_rgba(slot.rgba, slot.width, slot.height, slot.cursor_x, slot.cursor_y);
             size_t frame_bytes = (size_t)slot.width * (size_t)slot.height * 4u;
-            ok = write_all_pipe(fd, slot.rgba, frame_bytes);
+            int reps = slot.repeat_count > 0 ? slot.repeat_count : 1;
+            ok = 1;
+            for (int r = 0; r < reps; ++r) {
+                if (!write_all_pipe(fd, slot.rgba, frame_bytes)) { ok = 0; break; }
+                written_frames++;
+            }
             fastc_prof_end();
         }
 
@@ -206,7 +214,7 @@ static void *recorder_worker_main(void *arg) {
         g_rec.read_index = (g_rec.read_index + 1) % REC_RING_SLOTS;
         g_rec.queued_count--;
         if (ok) {
-            g_rec.frames_captured++;
+            g_rec.frames_captured += (unsigned)written_frames;
         } else {
             g_rec.stopping = 1;
             snprintf(g_rec.last_error, sizeof(g_rec.last_error),
@@ -254,9 +262,9 @@ static int spawn_encoder_child(const char *output_path, int w, int h, int fps,
                 "ffmpeg", "-loglevel", "error", "-y",
                 "-f", "rawvideo", "-pix_fmt", "rgba",
                 "-s", size_arg, "-r", fps_arg, "-i", "pipe:0",
-                "-c:v", "libvpx-vp9", "-crf", "28", "-b:v", "0",
-                "-deadline", "realtime", "-cpu-used", "6", "-row-mt", "1",
-                "-pix_fmt", "yuv420p", output_path, NULL
+                "-c:v", "libvpx-vp9", "-crf", "20", "-b:v", "0",
+                "-deadline", "realtime", "-cpu-used", "5", "-row-mt", "1",
+                "-g", "60", "-pix_fmt", "yuv420p", output_path, NULL
             };
             execvp("ffmpeg", (char *const *)argv);
         } else {
@@ -270,8 +278,9 @@ static int spawn_encoder_child(const char *output_path, int w, int h, int fps,
                 "fdsrc", "fd=0", "!",
                 "rawvideoparse", "format=rgba", w_arg, h_arg, fps_arg, "!",
                 "videoconvert", "!", "video/x-raw,format=I420", "!",
-                "vp9enc", "deadline=1", "cpu-used=6", "end-usage=cq",
-                "cq-level=28", "target-bitrate=0", "threads=4", "!",
+                "vp9enc", "deadline=1", "cpu-used=5", "end-usage=cq",
+                "cq-level=18", "target-bitrate=4000000", "keyframe-max-dist=60",
+                "threads=4", "!",
                 "webmmux", "!",
                 "filesink", loc_arg, NULL
             };
@@ -485,10 +494,17 @@ int recorder_want_frame(int win_w, int win_h, double now_sec, int *out_w, int *o
         pthread_mutex_unlock(&g_rec_mu);
         return 0;
     }
-    g_rec.next_capture_sec += period;
+    int repeats = 1;
+    double behind = now_sec - g_rec.next_capture_sec;
+    if (behind > period * 0.5) {
+        repeats = 1 + (int)(behind / period + 0.5);
+        if (repeats > 4) repeats = 4;
+    }
+    g_rec.next_capture_sec += (double)repeats * period;
     if (g_rec.next_capture_sec < now_sec - period * 2.0) {
         g_rec.next_capture_sec = now_sec + period;
     }
+    g_rec.pending_repeat = repeats;
     if (out_w) *out_w = g_rec.width;
     if (out_h) *out_h = g_rec.height;
     pthread_mutex_unlock(&g_rec_mu);
@@ -526,6 +542,7 @@ void recorder_submit_capture(unsigned char *buffer, int w, int h, int cursor_x, 
     g_rec.slots[slot].height = h;
     g_rec.slots[slot].cursor_x = cursor_x;
     g_rec.slots[slot].cursor_y = cursor_y;
+    g_rec.slots[slot].repeat_count = g_rec.pending_repeat > 0 ? g_rec.pending_repeat : 1;
     g_rec.slots[slot].ready = 1;
     g_rec.write_index = (g_rec.write_index + 1) % REC_RING_SLOTS;
     g_rec.queued_count++;
