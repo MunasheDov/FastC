@@ -39,6 +39,7 @@ void media_playlist_move_row(u32 from_idx, u32 to_idx);
 void media_playlist_clear(void);
 void media_set_crop(f32 crop_start_sec, f32 crop_end_sec, b32 record_undo);
 void media_clear_crop(void);
+void media_auto_crop(void);
 void media_sync_undo_cursor(i32 target_cursor);
 void media_browse_dir(const char *dir_or_prefix);
 

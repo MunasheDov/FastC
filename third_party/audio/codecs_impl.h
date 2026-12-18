@@ -28,10 +28,12 @@ b32           media_codec_find_lead_silence(const char *path, u8 fmt,
                                             f32 rms_thresh, f32 margin_sec, f32 min_silence_sec,
                                             f32 *out_auto_start);
 
-/* Full native-rate single-pass analysis: perceptual dB audio strength envelope [0..255]
- * plus exact leading/trailing deadspace auto-crop points. */
-b32           media_codec_analyze(const char *path, u8 fmt, u8 *out_bins, i32 bin_count,
+/* Full native-rate single-pass analysis: Blick-style frequency-tinted Peak + RMS
+ * audio strength envelopes [0..255], proportional silence-floor level, plus exact
+ * leading/trailing deadspace auto-crop points. */
+b32           media_codec_analyze(const char *path, u8 fmt,
+                                  u8 *out_peak, u8 *out_rms, u8 *out_freq, i32 bin_count,
                                   f32 rms_thresh, f32 margin_sec, f32 min_silence_sec,
-                                  f32 *out_auto_start, f32 *out_auto_end);
+                                  u8 *out_thresh_u8, f32 *out_auto_start, f32 *out_auto_end);
 
 #endif /* FASTC_AUDIO_CODECS_IMPL_H */

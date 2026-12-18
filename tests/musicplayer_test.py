@@ -542,11 +542,13 @@ def run_tests():
                     break
                 time.sleep(0.02)
             assert auto_ok, f"auto-crop deadspace did not trim 5s padded track to ~3s: {s_auto.texts()}"
-            # Hover Clear Crop to inspect auto-crop audio strength popover
+            # Hover Clear Crop to inspect auto-crop audio strength popover (no instructional filler!)
             cc = s_auto.widgets()["mp_crop_clr"]
             s_auto.cmd(f"input move {cc['cx']} {cc['cy']}")
             s_auto.step(2)
-            assert any("(auto)" in t for t in s_auto.texts()), f"wave popover should mark auto-crop: {s_auto.texts()}"
+            pop_texts = s_auto.texts()
+            assert any("(auto)" in t for t in pop_texts), f"wave popover should mark auto-crop: {pop_texts}"
+            assert not any("drag [ ]" in t.lower() for t in pop_texts), f"popover should not show instructions: {pop_texts}"
             # Click Clear Crop -> restores full 00:05 and writes explicit nocrop override
             s_auto.cmd("input click-widget mp_crop_clr")
             s_auto.step(3)
@@ -568,7 +570,24 @@ def run_tests():
                 time.sleep(0.02)
             assert s_auto2.widgets()["mp_crop_clr"]["disabled"], "auto-crop must NOT re-apply after explicit Clear Crop!"
             assert any("/ 00:05" in t for t in s_auto2.texts()), f"cleared track should stay 00:05: {s_auto2.texts()}"
-            print("[11/13] Auto-crop deadspace (0.35s margin), wave graph & Clear Crop override persistence: PASS")
+            # Command Palette: run "Auto-Crop Deadspace" -> re-enables auto-crop & undoable via Ctrl+Z!
+            s_auto2.ctrl_key("p")
+            s_auto2.cmd("input text Auto-Crop")
+            s_auto2.step(2)
+            s_auto2.cmd("input key enter")
+            recrop_ok = False
+            for _ in range(25):
+                s_auto2.step(2)
+                if not s_auto2.widgets()["mp_crop_clr"]["disabled"] and any("/ 00:03" in t for t in s_auto2.texts()):
+                    recrop_ok = True
+                    break
+                time.sleep(0.02)
+            assert recrop_ok, f"Auto-Crop Deadspace command failed to re-apply trim: {s_auto2.texts()}"
+            s_auto2.ctrl_key("z")
+            s_auto2.step(2)
+            assert s_auto2.widgets()["mp_crop_clr"]["disabled"], "Ctrl+Z did not undo Auto-Crop Deadspace!"
+            assert any("/ 00:05" in t for t in s_auto2.texts()), f"Ctrl+Z did not restore 00:05: {s_auto2.texts()}"
+            print("[11/13] Auto-crop deadspace (0.35s margin), Blick wave graph, Clear Crop persistence & palette Auto-Crop + undo: PASS")
         finally:
             s_auto2.close()
 

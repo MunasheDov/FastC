@@ -233,7 +233,7 @@ internal void mp_draw_scrubber(App *app, DrawRect bounds, void *raw) {
     thumb->radii[0] = thumb->radii[1] = thumb->radii[2] = thumb->radii[3] = tr;
 }
 
-/* ---- Tufte Contextual Audio Strength Graph Popover (Appears When Cropping or Scrubbing) ---- */
+/* ---- Blick-Style Frequency-Tinted Peak + RMS Audio Strength Graph Popover ---- */
 typedef struct {
     f32 duration;
     f32 position;
@@ -243,8 +243,27 @@ typedef struct {
     i32 hover_part;
     b32 wave_ready;
     b32 crop_is_auto;
-    u8  bins[MEDIA_WAVE_BINS];
+    u8  thresh_u8;
+    u8  peak[MEDIA_WAVE_BINS];
+    u8  rms[MEDIA_WAVE_BINS];
+    u8  freq[MEDIA_WAVE_BINS];
 } WavePopoverData;
+
+/* Restrained Tufte Oklab spectral tint: bass (warm amber) -> mid (teal-slate) -> treble (cool ice-blue). */
+internal DrawColor mp_wave_freq_color(f32 L, u8 freq, u8 alpha) {
+    f32 t = (f32)freq / 255.0f;
+    f32 a, b;
+    if (t < 0.5f) {
+        f32 u = t * 2.0f;
+        a = 0.062f + (-0.036f - 0.062f) * u;
+        b = 0.052f + (-0.014f - 0.052f) * u;
+    } else {
+        f32 u = (t - 0.5f) * 2.0f;
+        a = -0.036f + (-0.022f - (-0.036f)) * u;
+        b = -0.014f + (-0.088f - (-0.014f)) * u;
+    }
+    return mp_oklab(L, a, b, alpha);
+}
 
 internal void mp_draw_wave_popover(App *app, DrawRect bounds, void *raw) {
     const WavePopoverData *d = (const WavePopoverData *)raw;
@@ -288,29 +307,40 @@ internal void mp_draw_wave_popover(App *app, DrawRect bounds, void *raw) {
         app_rect(app, x_ce, plot_top, (plot_x + plot_w) - x_ce, plot_h, cut_shade);
     }
 
-    /* Whisper-subtle baseline + auto-crop deadspace threshold hairline (-42 dBFS = 57/255). */
+    /* Whisper-subtle baseline + proportional auto-crop deadspace floor hairline. */
     app_rect(app, plot_x, plot_bot - 1.0f, plot_w, 1.0f, draw_color(64, 70, 82, 130));
-    f32 thresh_y = plot_bot - (57.0f / 255.0f) * plot_h;
-    app_rect(app, plot_x, thresh_y, plot_w, 1.0f, draw_color(148, 160, 178, 46));
+    if (d->thresh_u8 > 0u) {
+        f32 thresh_y = plot_bot - ((f32)d->thresh_u8 / 255.0f) * plot_h;
+        app_rect(app, plot_x, thresh_y, plot_w, 1.0f, draw_color(148, 160, 178, 48));
+    }
 
-    /* Perceptual audio strength bars (bottom-anchored: full vertical resolution, zero mirrored redundancy). */
+    /* Blick-style dual-layer Peak (outer transient crest) + RMS (inner loudness core), frequency-tinted. */
     if (d->wave_ready) {
-        DrawColor col_cut    = draw_color(74, 80, 92, 135);
-        DrawColor col_active = mp_oklab(0.56f, -0.02f, -0.05f, 224);
-        DrawColor col_played = mp_oklab(0.72f, -0.04f, -0.09f, 245);
+        DrawColor cut_pk  = draw_color(72, 78, 90, 96);
+        DrawColor cut_rms = draw_color(92, 98, 112, 148);
         f32 step = plot_w / (f32)MEDIA_WAVE_BINS;
         for (i32 i = 0; i < MEDIA_WAVE_BINS; ++i) {
-            f32 amp = (f32)d->bins[i] / 255.0f;
-            if (amp <= 0.005f) continue;
+            f32 pk = (f32)d->peak[i] / 255.0f;
+            if (pk <= 0.005f) continue;
+            f32 rm = (f32)d->rms[i] / 255.0f;
             f32 x0 = plot_x + (f32)i * step;
             f32 x1 = plot_x + (f32)(i + 1) * step;
-            f32 w = Max(1.0f, (x1 - x0) - (step >= 2.5f ? 0.6f : 0.0f));
-            f32 h = Max(1.0f, amp * plot_h);
+            f32 w = Max(1.0f, (x1 - x0) - (step >= 2.5f ? 0.55f : 0.0f));
+            f32 hp = Max(1.0f, pk * plot_h);
+            f32 hr = rm > 0.005f ? Max(1.0f, rm * plot_h) : 0.0f;
             f32 xc = (x0 + x1) * 0.5f;
-            DrawColor col = (xc < x_cs || xc > x_ce) ? col_cut
-                          : (xc <= x_pos)            ? col_played
-                                                     : col_active;
-            app_rect(app, x0, plot_bot - h, w, h, col);
+            b32 in_cut = (xc < x_cs || xc > x_ce);
+            b32 played = (!in_cut && xc <= x_pos);
+
+            DrawColor pk_col = in_cut ? cut_pk
+                             : mp_wave_freq_color(played ? 0.66f : 0.54f, d->freq[i], played ? 168 : 124);
+            app_rect(app, x0, plot_bot - hp, w, hp, pk_col);
+
+            if (hr > 0.0f) {
+                DrawColor rms_col = in_cut ? cut_rms
+                                  : mp_wave_freq_color(played ? 0.78f : 0.65f, d->freq[i], played ? 248 : 220);
+                app_rect(app, x0, plot_bot - hr, w, hr, rms_col);
+            }
         }
     } else {
         app_text(app, plot_x + 4.0f, plot_top + plot_h * 0.5f - 7.0f,
@@ -327,7 +357,7 @@ internal void mp_draw_wave_popover(App *app, DrawRect bounds, void *raw) {
     }
     app_rect(app, x_pos - 0.75f, plot_top, 1.5f, plot_h, draw_color(242, 246, 252, 235));
 
-    /* Direct, non-overlapping top readout strip (Tufte direct labeling, zero detached legend). */
+    /* Direct, non-overlapping top readout strip (pure data, zero instructional text). */
     char p_s[20], d_s[20], cs_s[20], ce_s[20], act_s[20];
     mp_format_time_tenths((f64)pos, p_s, sizeof(p_s));
     mp_format_time_tenths((f64)dur, d_s, sizeof(d_s));
@@ -348,7 +378,7 @@ internal void mp_draw_wave_popover(App *app, DrawRect bounds, void *raw) {
         cstr_fmt(info, sizeof(info), "In %s  \xc2\xb7  Out %s  \xc2\xb7  %s active%s",
                  cs_s, ce_s, act_s, d->crop_is_auto ? "  (auto)" : "");
     } else {
-        cstr_fmt(info, sizeof(info), "Full track  \xc2\xb7  %s  (drag [ ] handles to trim)", d_s);
+        cstr_fmt(info, sizeof(info), "Full track  \xc2\xb7  %s", d_s);
     }
     app_text(app, plot_x, by + 4.0f, bounds, th->text_muted, UI_MONO, "%s", info);
 
@@ -511,11 +541,12 @@ enum {
     PCMD_CROP_IN     = 9,
     PCMD_CROP_OUT    = 10,
     PCMD_CROP_CLEAR  = 11,
-    PCMD_PL_CLEAR    = 12,
-    PCMD_SORT_ADDED  = 13,
-    PCMD_SORT_MOD    = 14,
-    PCMD_SORT_NAME   = 15,
-    PCMD_SORT_LEN    = 16,
+    PCMD_CROP_AUTO   = 12,
+    PCMD_PL_CLEAR    = 13,
+    PCMD_SORT_ADDED  = 14,
+    PCMD_SORT_MOD    = 15,
+    PCMD_SORT_NAME   = 16,
+    PCMD_SORT_LEN    = 17,
 };
 
 internal void mp_exec_palette_cmd(App *app, AppState *st, const MediaAPI *m, const MediaView *v, i32 cmd_id) {
@@ -562,6 +593,10 @@ internal void mp_exec_palette_cmd(App *app, AppState *st, const MediaAPI *m, con
     } else if (cmd_id == PCMD_CROP_CLEAR && v->has_track && m->clear_crop) {
         mp_record_media_undo(app, st);
         m->clear_crop();
+        undo_commit(app);
+    } else if (cmd_id == PCMD_CROP_AUTO && v->has_track && m->auto_crop) {
+        mp_record_media_undo(app, st);
+        m->auto_crop();
         undo_commit(app);
     } else if (cmd_id == PCMD_PL_CLEAR && v->playlist_count > 0 && m->playlist_clear) {
         mp_record_media_undo(app, st);
@@ -802,6 +837,7 @@ internal void mp_draw_palette_modal(App *app, AppState *st, const MediaAPI *m, c
         { PCMD_MUTE,        "Mute / Unmute",            "M"      },
         { PCMD_CROP_IN,     "Set Crop Start (In)",      "I"      },
         { PCMD_CROP_OUT,    "Set Crop End (Out)",       "O"      },
+        { PCMD_CROP_AUTO,   "Auto-Crop Deadspace",      ""       },
         { PCMD_CROP_CLEAR,  "Clear Song Crop",          ""       },
         { PCMD_PL_CLEAR,    "Clear Playlist",           ""       },
         { PCMD_SORT_ADDED,  "Sort by Recently Added",   ""       },
@@ -1940,9 +1976,6 @@ void draw(App *app, AppState *st) {
     UIWidget *scrub_w = ui_column(app, "mp_scrubber");
     scrub_w->width = ui_fill();
     scrub_w->height = ui_px((f32)s_h);
-    scrub_w->tooltip = (hover_part == 2 || hover_part == 3)
-        ? "Crop Trim Handle\nDrag or scroll wheel to adjust (Shift for fine)"
-        : "Playback Scrubber\nClick, drag, or scroll wheel to seek (Shift for fine)";
     ScrubberDrawData sdata = {
         .duration = cur_dur,
         .position = cur_pos,
@@ -1975,7 +2008,7 @@ void draw(App *app, AppState *st) {
     in_btn->icon = UI_ICON_CROP_IN;
     in_btn->width = ui_px((f32)crop_in_w);
     in_btn->height = ui_px((f32)s_h);
-    in_btn->tooltip = "Set Crop Start  (I)\nTrim track beginning to current position";
+    in_btn->tooltip = "Set Crop Start  (I)";
     if (!v->has_track || modal_open) in_btn->flags |= UI_DISABLED;
     UISignal in_sig = ui_signal(app, in_btn);
     if (!modal_open && v->has_track && in_sig.clicked && m->set_crop) {
@@ -1989,7 +2022,7 @@ void draw(App *app, AppState *st) {
     out_btn->icon = UI_ICON_CROP_OUT;
     out_btn->width = ui_px((f32)crop_out_w);
     out_btn->height = ui_px((f32)s_h);
-    out_btn->tooltip = "Set Crop End  (O)\nTrim track end to current position";
+    out_btn->tooltip = "Set Crop End  (O)";
     if (!v->has_track || modal_open) out_btn->flags |= UI_DISABLED;
     UISignal out_sig = ui_signal(app, out_btn);
     if (!modal_open && v->has_track && out_sig.clicked && m->set_crop) {
@@ -2002,9 +2035,7 @@ void draw(App *app, AppState *st) {
     ui_apply_role(clr_crop, is_cropped ? UI_ROLE_SECONDARY : UI_ROLE_QUIET);
     clr_crop->width = ui_px((f32)crop_clr_w);
     clr_crop->height = ui_px((f32)s_h);
-    clr_crop->tooltip = v->crop_is_auto
-        ? "Clear Auto-Crop\nRestore full uncropped track and disable auto-trim (Ctrl+Z to undo)"
-        : "Clear Song Crop\nRestore full uncropped length (Ctrl+Z to undo)";
+    clr_crop->tooltip = v->crop_is_auto ? "Clear Auto-Crop" : "Clear Crop";
     if (!is_cropped || modal_open) clr_crop->flags |= UI_DISABLED;
     UISignal clr_sig = ui_signal(app, clr_crop);
     if (!modal_open && is_cropped && clr_sig.clicked && m->clear_crop) {
@@ -2037,9 +2068,9 @@ void draw(App *app, AppState *st) {
     if (!v->has_track || modal_open) btn_back5->flags |= UI_DISABLED;
     if (!modal_open && v->has_track && ui_clicked(app, btn_back5) && m->seek) m->seek(v->position_sec - 5.0f);
 
-    /* Obvious primary Play/Pause button: crisp vector icon, intentionally no tooltip. */
+    /* Focal Play/Pause button: calm neutral elevated chrome (no loud blue highlight), crisp icon, no tooltip. */
     UIWidget *btn_play = ui_button(app, "mp_play", "");
-    ui_apply_role(btn_play, UI_ROLE_PRIMARY);
+    ui_apply_role(btn_play, UI_ROLE_SECONDARY);
     btn_play->icon = v->playing ? UI_ICON_PAUSE : UI_ICON_PLAY;
     btn_play->width = ui_px(42);
     btn_play->height = ui_px(26);
@@ -2205,8 +2236,28 @@ void draw(App *app, AppState *st) {
         wdata.wave_ready = v->wave_ready;
         wdata.crop_is_auto = (st->drag_mode == DRAG_CROP_START || st->drag_mode == DRAG_CROP_END)
                            ? 0 : v->crop_is_auto;
-        if (v->wave_ready) MemoryCopy(wdata.bins, v->wave_bins, MEDIA_WAVE_BINS);
+        wdata.thresh_u8 = v->wave_thresh_u8;
+        if (v->wave_ready) {
+            MemoryCopy(wdata.peak, v->wave_peak, MEDIA_WAVE_BINS);
+            MemoryCopy(wdata.rms,  v->wave_rms,  MEDIA_WAVE_BINS);
+            MemoryCopy(wdata.freq, v->wave_freq, MEDIA_WAVE_BINS);
+        }
         ui_custom_draw(app, wpop, mp_draw_wave_popover, &wdata, sizeof(wdata));
+    }
+
+    /* OS-standard contextual mouse cursor feedback (with platform fallback). */
+    if (!modal_open) {
+        if (st->drag_mode == DRAG_PANE_SPLIT || st->drag_mode == DRAG_COL_LEN ||
+            st->drag_mode == DRAG_COL_DATE || st->drag_mode == DRAG_COL_PL_LEN ||
+            st->drag_mode == DRAG_CROP_START || st->drag_mode == DRAG_CROP_END ||
+            div_hot || cdiv_len_hot || cdiv_date_hot || cdiv_pl_len_hot ||
+            hover_part == 2 || hover_part == 3) {
+            ui_set_cursor(app, UI_CURSOR_RESIZE_EW);
+        } else if (st->drag_mode == DRAG_SCRUB || st->drag_mode == DRAG_PL_REORDER) {
+            ui_set_cursor(app, UI_CURSOR_GRABBING);
+        } else if (hover_part == 1) {
+            ui_set_cursor(app, UI_CURSOR_HAND);
+        }
     }
 
     /* Floating Modals (Folder Picker / Command Palette) */

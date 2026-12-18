@@ -109,9 +109,13 @@ typedef struct {
     f32  crop_start_sec;   /* active start trim */
     f32  crop_end_sec;     /* active end trim (<= 0 = full duration) */
     b32  crop_is_auto;     /* 1 if active crop came from automatic deadspace trim */
-    b32  wave_ready;       /* 1 if wave_bins holds the active track's strength graph */
+    b32  wave_ready;       /* 1 if wave_* arrays hold the active track's strength graph */
+    u8   wave_thresh_u8;   /* proportional silence floor level on wave_peak/wave_rms scale */
+    u8   wave_pad[7];
     u64  wave_track_hash;
-    u8   wave_bins[MEDIA_WAVE_BINS];
+    u8   wave_peak[MEDIA_WAVE_BINS]; /* outer peak transient silhouette [0..255] */
+    u8   wave_rms[MEDIA_WAVE_BINS];  /* inner RMS energy core [0..255] */
+    u8   wave_freq[MEDIA_WAVE_BINS]; /* Blick-style spectral balance: 0=bass, 128=mid, 255=treble */
     u64  track_hash;
     char track_relpath[MEDIA_PATH_MAX];
     char track_name[MEDIA_NAME_MAX];
@@ -166,6 +170,7 @@ typedef struct {
     /* Non-destructive crop editing (persisted by name + content hash). */
     void (*set_crop)(f32 crop_start_sec, f32 crop_end_sec, b32 record_undo);
     void (*clear_crop)(void);
+    void (*auto_crop)(void);
 
     /* Sync Host dynamic undo stack to AppState's unified Ctrl+Z / Ctrl+Y cursor. */
     void (*sync_undo_cursor)(i32 target_cursor);

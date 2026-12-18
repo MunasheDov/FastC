@@ -171,6 +171,7 @@ enum {
     MC_CLEAR_CROP = 25,
     MC_SYNC_UNDO = 26,
     MC_BROWSE_DIR = 27,
+    MC_AUTO_CROP = 28,
 };
 
 static void stage_media_cmd(u32 op, u32 a0, u32 a1, f32 f0, f32 f1, const char *str) {
@@ -211,6 +212,7 @@ static void gmedia_pl_move(u32 f, u32 t)                { stage_media_cmd(MC_PL_
 static void gmedia_pl_clear(void)                       { stage_media_cmd(MC_PL_CLEAR, 0, 0, 0, 0, NULL); }
 static void gmedia_set_crop(f32 cs, f32 ce, b32 u)      { stage_media_cmd(MC_SET_CROP, (u32)u, 0, cs, ce, NULL); }
 static void gmedia_clear_crop(void)                     { stage_media_cmd(MC_CLEAR_CROP, 0, 0, 0, 0, NULL); }
+static void gmedia_auto_crop(void)                      { stage_media_cmd(MC_AUTO_CROP, 0, 0, 0, 0, NULL); }
 static void gmedia_sync_undo(i32 cur)                   { stage_media_cmd(MC_SYNC_UNDO, (u32)cur, 0, 0, 0, NULL); }
 static void gmedia_browse_dir(const char *s)            { stage_media_cmd(MC_BROWSE_DIR, 0, 0, 0, 0, s); }
 
@@ -241,6 +243,7 @@ static MediaAPI guest_media = {
     .playlist_clear = gmedia_pl_clear,
     .set_crop = gmedia_set_crop,
     .clear_crop = gmedia_clear_crop,
+    .auto_crop = gmedia_auto_crop,
     .sync_undo_cursor = gmedia_sync_undo,
     .browse_dir = gmedia_browse_dir,
 };
@@ -292,6 +295,7 @@ static void host_drain_media_cmds(const GuestShared *stage) {
             case MC_PL_CLEAR:     media_playlist_clear(); break;
             case MC_SET_CROP:     media_set_crop(c.f0, c.f1, (b32)c.a0); break;
             case MC_CLEAR_CROP:   media_clear_crop(); break;
+            case MC_AUTO_CROP:    media_auto_crop(); break;
             case MC_SYNC_UNDO:    media_sync_undo_cursor((i32)c.a0); break;
             case MC_BROWSE_DIR:   media_browse_dir(c.str); break;
             default: break;

@@ -344,14 +344,16 @@ static f32 stereo_block_rms(const f32 *samples, i32 frames) {
     return (f32)sqrt(sum / (double)(frames * 2));
 }
 
-static u8 rms_to_u8_db(f32 rms) {
-    if (rms <= 1e-6f) return 0u;
-    f32 db = 20.0f * log10f(rms);
-    /* Map -54 dBFS .. 0 dBFS linearly onto 0 .. 255 for Tufte perceptual strength graphs. */
-    f32 norm = (db + 54.0f) / 54.0f;
-    if (norm <= 0.0f) return 0u;
-    if (norm >= 1.0f) return 255u;
-    return (u8)(norm * 255.0f + 0.5f);
+static u8 amp_to_u8_curved(f32 norm_amp) {
+    if (norm_amp <= 1e-5f) return 0u;
+    if (norm_amp >= 1.0f) return 255u;
+    /* Punchy power curve (gamma 0.72) preserves dynamic crest contrast on mastered music
+     * while keeping quiet intros/outros clearly legible (avoids flat dB-brick compression). */
+    f32 curved = powf(norm_amp, 0.72f);
+    i32 v = (i32)(curved * 255.0f + 0.5f);
+    if (v < 0) v = 0;
+    if (v > 255) v = 255;
+    return (u8)v;
 }
 
 b32 media_codec_find_lead_silence(const char *path, u8 fmt,
@@ -391,12 +393,16 @@ b32 media_codec_find_lead_silence(const char *path, u8 fmt,
     return 1;
 }
 
-b32 media_codec_analyze(const char *path, u8 fmt, u8 *out_bins, i32 bin_count,
+b32 media_codec_analyze(const char *path, u8 fmt,
+                        u8 *out_peak, u8 *out_rms, u8 *out_freq, i32 bin_count,
                         f32 rms_thresh, f32 margin_sec, f32 min_silence_sec,
-                        f32 *out_auto_start, f32 *out_auto_end) {
+                        u8 *out_thresh_u8, f32 *out_auto_start, f32 *out_auto_end) {
     if (out_auto_start) *out_auto_start = 0.0f;
     if (out_auto_end) *out_auto_end = 0.0f;
-    if (out_bins && bin_count > 0) memset(out_bins, 0, (size_t)bin_count);
+    if (out_thresh_u8) *out_thresh_u8 = 0u;
+    if (out_peak && bin_count > 0) memset(out_peak, 0, (size_t)bin_count);
+    if (out_rms  && bin_count > 0) memset(out_rms,  0, (size_t)bin_count);
+    if (out_freq && bin_count > 0) memset(out_freq, 128, (size_t)bin_count);
 
     f32 dur = 0.0f;
     u32 sr = 48000u;
@@ -405,37 +411,74 @@ b32 media_codec_analyze(const char *path, u8 fmt, u8 *out_bins, i32 bin_count,
     if (sr == 0u) sr = 48000u;
 
     u64 total_est = d->total_src_frames;
-    f32 *bin_max = NULL;
-    if (out_bins && bin_count > 0) {
-        bin_max = (f32 *)calloc((size_t)bin_count, sizeof(f32));
+    f32 *bin_peak = NULL;
+    f64 *bin_sq   = NULL;
+    f64 *bin_low  = NULL;
+    f64 *bin_mid  = NULL;
+    f64 *bin_high = NULL;
+    u64 *bin_n    = NULL;
+    if (bin_count > 0 && (out_peak || out_rms || out_freq)) {
+        bin_peak = (f32 *)calloc((size_t)bin_count, sizeof(f32));
+        bin_sq   = (f64 *)calloc((size_t)bin_count, sizeof(f64));
+        bin_low  = (f64 *)calloc((size_t)bin_count, sizeof(f64));
+        bin_mid  = (f64 *)calloc((size_t)bin_count, sizeof(f64));
+        bin_high = (f64 *)calloc((size_t)bin_count, sizeof(f64));
+        bin_n    = (u64 *)calloc((size_t)bin_count, sizeof(u64));
     }
+
+    /* Two cheap 1-pole IIR splitters (280 Hz lowpass & 2600 Hz mid/high split) for Blick-style spectral tinting. */
+    const f32 pi2 = 6.283185307f;
+    f32 a_low = 1.0f - expf(-pi2 * 280.0f / (f32)sr);
+    f32 a_mid = 1.0f - expf(-pi2 * 2600.0f / (f32)sr);
+    f32 lp_low = 0.0f;
+    f32 lp_mid = 0.0f;
 
     f32 buf[CODEC_SRC_BUF_FRAMES * 2];
     u64 frame_pos = 0;
     u64 first_audible = 0;
     u64 last_audible = 0;
     b32 any_audible = 0;
+    f32 global_peak = 0.0f;
 
     for (;;) {
         i32 got = decode_raw_stereo(d, buf, CODEC_SRC_BUF_FRAMES);
         if (got <= 0) break;
-        f32 rms = stereo_block_rms(buf, got);
-        if (rms >= rms_thresh) {
+        f32 block_rms = stereo_block_rms(buf, got);
+        if (block_rms >= rms_thresh) {
             if (!any_audible) {
                 first_audible = frame_pos;
                 any_audible = 1;
             }
             last_audible = frame_pos + (u64)got;
         }
-        if (bin_max && total_est > 0u) {
-            i32 b0 = (i32)((frame_pos * (u64)bin_count) / total_est);
-            i32 b1 = (i32)(((frame_pos + (u64)got) * (u64)bin_count) / total_est);
-            if (b0 < 0) b0 = 0;
-            if (b0 >= bin_count) b0 = bin_count - 1;
-            if (b1 < b0) b1 = b0;
-            if (b1 >= bin_count) b1 = bin_count - 1;
-            for (i32 b = b0; b <= b1; ++b) {
-                if (rms > bin_max[b]) bin_max[b] = rms;
+        if (bin_peak && bin_sq && bin_low && bin_mid && bin_high && bin_n && total_est > 0u) {
+            for (i32 i = 0; i < got; ++i) {
+                u64 fp = frame_pos + (u64)i;
+                i32 b = (i32)((fp * (u64)bin_count) / total_est);
+                if (b < 0) b = 0;
+                if (b >= bin_count) b = bin_count - 1;
+
+                f32 sl = buf[i * 2 + 0];
+                f32 sr_s = buf[i * 2 + 1];
+                f32 mono = 0.5f * (sl + sr_s);
+                f32 absl = fabsf(sl);
+                f32 absr = fabsf(sr_s);
+                f32 pk = absl > absr ? absl : absr;
+                if (pk > bin_peak[b]) bin_peak[b] = pk;
+                if (pk > global_peak) global_peak = pk;
+
+                bin_sq[b] += (f64)(mono * mono);
+                bin_n[b]++;
+
+                /* 3-band spectral energy decomposition (bass / mid / treble). */
+                lp_low += a_low * (mono - lp_low);
+                lp_mid += a_mid * (mono - lp_mid);
+                f32 band_lo = lp_low;
+                f32 band_md = lp_mid - lp_low;
+                f32 band_hi = mono - lp_mid;
+                bin_low[b]  += (f64)(band_lo * band_lo);
+                bin_mid[b]  += (f64)(band_md * band_md);
+                bin_high[b] += (f64)(band_hi * band_hi);
             }
         }
         frame_pos += (u64)got;
@@ -444,12 +487,40 @@ b32 media_codec_analyze(const char *path, u8 fmt, u8 *out_bins, i32 bin_count,
     f32 actual_dur = (frame_pos > 0u) ? (f32)((f64)frame_pos / (f64)sr) : dur;
     media_codec_close(d);
 
-    if (out_bins && bin_max) {
+    f32 norm_ref = global_peak > 0.05f ? global_peak : 1.0f;
+    if (out_thresh_u8) *out_thresh_u8 = amp_to_u8_curved(rms_thresh / norm_ref);
+
+    if (bin_peak && bin_sq && bin_low && bin_mid && bin_high && bin_n) {
         for (i32 b = 0; b < bin_count; ++b) {
-            out_bins[b] = rms_to_u8_db(bin_max[b]);
+            f32 pk_n = bin_peak[b] / norm_ref;
+            f32 rms_v = (bin_n[b] > 0u) ? (f32)sqrt(bin_sq[b] / (f64)bin_n[b]) : 0.0f;
+            /* Scale RMS slightly (~1.35x) so typical music core fills ~65% of peak crest nicely. */
+            f32 rms_n = (rms_v * 1.35f) / norm_ref;
+            if (rms_n > pk_n) rms_n = pk_n;
+
+            if (out_peak) out_peak[b] = amp_to_u8_curved(pk_n);
+            if (out_rms)  out_rms[b]  = amp_to_u8_curved(rms_n);
+            if (out_freq) {
+                /* Perceptual band weighting so vocals/mids center around 128, bass near 0, treble near 255. */
+                f64 le = sqrt(bin_low[b] > 0.0 ? bin_low[b] : 0.0);
+                f64 me = sqrt(bin_mid[b] > 0.0 ? bin_mid[b] : 0.0);
+                f64 he = sqrt(bin_high[b] > 0.0 ? bin_high[b] : 0.0) * 1.35;
+                f64 tot = le + me + he;
+                f32 cent = (tot > 1e-9) ? (f32)((0.5 * me + 1.0 * he) / tot) : 0.5f;
+                /* Stretch typical music centroid range [0.16 .. 0.68] cleanly across [0 .. 255]. */
+                f32 mapped = (cent - 0.16f) / 0.52f;
+                if (mapped < 0.0f) mapped = 0.0f;
+                if (mapped > 1.0f) mapped = 1.0f;
+                out_freq[b] = (u8)(mapped * 255.0f + 0.5f);
+            }
         }
-        free(bin_max);
     }
+    free(bin_peak);
+    free(bin_sq);
+    free(bin_low);
+    free(bin_mid);
+    free(bin_high);
+    free(bin_n);
 
     if (any_audible && actual_dur > 0.5f) {
         f32 first_sec = (f32)((f64)first_audible / (f64)sr);
