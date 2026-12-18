@@ -254,6 +254,7 @@ typedef struct {
     int decision_explain_count; \
     int decision_locked_count; \
     int decision_accepted_count; \
+    int decision_tx; \
     char decision_checkpoint[48]; \
     char decision_head[48]; \
     ProjectDecision decisions[PROJECT_DECISIONS_MAX]; \

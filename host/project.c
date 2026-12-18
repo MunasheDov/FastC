@@ -18,7 +18,78 @@ static u64 applied_diff_sequence;
 static u64 applied_decision_sequence;
 static u64 applied_history_sequence;
 static ProjectDecisionStore decision_store;
+enum { DECISION_TX_RING_MAX = 64 };
+typedef struct {
+    i32 valid;
+    i32 tx_id;
+    ProjectDecisionStore store;
+} DecisionTxSnap;
+static DecisionTxSnap decision_tx_ring[DECISION_TX_RING_MAX];
+static int decision_tx_head;
 static u64 last_git_stamp;
+
+static void decision_tx_reset(void)
+{
+    MemoryZero(decision_tx_ring, sizeof decision_tx_ring);
+    decision_tx_head = 0;
+    decision_tx_ring[0].valid = 1;
+    decision_tx_ring[0].tx_id = 0;
+    decision_tx_ring[0].store = decision_store;
+    decision_tx_head = 1;
+    next.decision_tx = 0;
+}
+
+static void decision_tx_record(i32 tx_id)
+{
+    int slot = -1;
+    for (int i = 0; i < DECISION_TX_RING_MAX; ++i) {
+        if (decision_tx_ring[i].valid && decision_tx_ring[i].tx_id == tx_id) {
+            slot = i;
+            break;
+        }
+    }
+    if (slot < 0) {
+        slot = decision_tx_head % DECISION_TX_RING_MAX;
+        decision_tx_head++;
+    }
+    decision_tx_ring[slot].valid = 1;
+    decision_tx_ring[slot].tx_id = tx_id;
+    decision_tx_ring[slot].store = decision_store;
+    next.decision_tx = tx_id;
+}
+
+static int decision_tx_restore(i32 tx_id)
+{
+    int slot = -1;
+    for (int i = 0; i < DECISION_TX_RING_MAX; ++i) {
+        if (decision_tx_ring[i].valid && decision_tx_ring[i].tx_id == tx_id) {
+            slot = i;
+            break;
+        }
+    }
+    if (slot < 0) return 0;
+    int prev_scope = decision_store.scope;
+    int cp_changed = !cstr_eq(decision_store.checkpoint, decision_tx_ring[slot].store.checkpoint);
+    decision_store = decision_tx_ring[slot].store;
+    next.decision_scope = decision_store.scope;
+    cstr_fmt(next.decision_checkpoint, sizeof next.decision_checkpoint, "%s", decision_store.checkpoint);
+    next.decision_tx = tx_id;
+    if (!project_store_save_decisions(next.root, &decision_store)) {
+        s8_copy_z(s8_lit("Could not save decision triage"), next.status, sizeof next.status);
+    }
+    decision_apply_triage_store(next.decisions, next.decision_count, &decision_store,
+                                &next.decision_pending_count,
+                                &next.decision_accepted_count,
+                                &next.decision_locked_count,
+                                &next.decision_rejected_count,
+                                &next.decision_explain_count);
+    project_store_save_redirects(next.root, next.decisions, next.decision_count);
+    if (prev_scope != decision_store.scope || cp_changed) {
+        next.decision_scanning = 1;
+        decision_service_request_refresh(decision_store.scope, decision_store.checkpoint);
+    }
+    return 1;
+}
 
 static u64 compute_git_stamp(const char *root)
 {
@@ -1774,6 +1845,7 @@ static int open_project(const char *path, int initial)
     project_store_load_preferences(next.root, &next.prefs);
     next.prefs_revision = current.prefs_revision + 1;
     project_store_load_decisions(next.root, &decision_store);
+    decision_tx_reset();
     next.decision_scope = decision_store.scope;
     cstr_fmt(next.decision_checkpoint, sizeof next.decision_checkpoint, "%s",
              decision_store.checkpoint);
@@ -2233,6 +2305,7 @@ int project_request(const char *command)
         i64 scope = cstr_parse_i64_prefix(command + 15, &end);
         if (end == command + 15 || scope < 0 || scope >= PROJECT_DECISION_SCOPE_COUNT)
             return fail("Invalid decision scope");
+        decision_tx_record(current.decision_tx);
         decision_store.scope = (int)scope;
         decision_store.loaded = 1;
         project_store_save_decisions(next.root, &decision_store);
@@ -2256,6 +2329,7 @@ int project_request(const char *command)
         project_store_save_redirects(next.root, next.decisions, next.decision_count);
     } else if (!cstr_cmp(command, "decision-checkpoint")) {
         if (!next.decision_head[0]) return fail("No Git HEAD for checkpoint");
+        decision_tx_record(current.decision_tx);
         cstr_fmt(decision_store.checkpoint, sizeof decision_store.checkpoint, "%s", next.decision_head);
         cstr_fmt(next.decision_checkpoint, sizeof next.decision_checkpoint, "%s", next.decision_head);
         decision_store.loaded = 1;
@@ -2265,11 +2339,26 @@ int project_request(const char *command)
             decision_service_request_refresh(decision_store.scope, decision_store.checkpoint);
         }
     } else if (cstr_starts_with(command, "decision-triage ")) {
+        decision_tx_record(current.decision_tx);
         if (!update_decision_triage(command + 16))
             return fail("Invalid decision triage command");
     } else if (cstr_starts_with(command, "decision-triage-batch ")) {
+        decision_tx_record(current.decision_tx);
         if (!update_decision_triage_batch(command + 22))
             return fail("Invalid decision batch triage command");
+    } else if (cstr_starts_with(command, "decision-snap ")) {
+        const char *end = NULL;
+        i64 tx_id = cstr_parse_i64_prefix(command + 14, &end);
+        if (end == command + 14 || tx_id < 0 || tx_id > 1000000000LL)
+            return fail("Invalid decision-snap tx id");
+        decision_tx_record((i32)tx_id);
+    } else if (cstr_starts_with(command, "decision-goto ")) {
+        const char *end = NULL;
+        i64 tx_id = cstr_parse_i64_prefix(command + 14, &end);
+        if (end == command + 14 || tx_id < 0 || tx_id > 1000000000LL)
+            return fail("Invalid decision-goto tx id");
+        if (!decision_tx_restore((i32)tx_id))
+            return fail("Decision transaction not found");
     } else return fail("Unknown project request");
     publish();
     return 1;
