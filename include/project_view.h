@@ -33,6 +33,7 @@ enum {
     PROJECT_LINT_STATUS_OS_LAYER    = 2, /* OS boundary file (libc/POSIX checks excluded) */
     PROJECT_LINT_STATUS_EXCLUDED    = 3, /* C/H file excluded by SKIP_DIRS (third_party/, wasm-shim/, build/, bin/) */
     PROJECT_LINT_STATUS_BASE_EXEMPT = 4, /* base typedef header (legacy_types/raw_long excluded) */
+    PROJECT_LINT_STATUS_OS_TEST     = 5, /* Linux process-isolation harness (POSIX includes exempt) */
 };
 
 enum {

@@ -285,7 +285,7 @@ int project_store_load_preferences(const char *root, ProjectPreferences *prefere
 
 enum {
     METRICS_DISK_MAGIC = 0x4d434d32u,
-    METRICS_DISK_VERSION = 4u,
+    METRICS_DISK_VERSION = 5u,
     METRICS_DISK_MAX_BYTES = 16 * 1024 * 1024,
 };
 

@@ -1162,7 +1162,8 @@ static void aggregate_tree_directories(ProjectView *view)
             p->fan_out = sat_add_u16(p->fan_out, c->fan_out);
             if (c->lint_checked == PROJECT_LINT_STATUS_CHECKED ||
                 c->lint_checked == PROJECT_LINT_STATUS_OS_LAYER ||
-                c->lint_checked == PROJECT_LINT_STATUS_BASE_EXEMPT) {
+                c->lint_checked == PROJECT_LINT_STATUS_BASE_EXEMPT ||
+                c->lint_checked == PROJECT_LINT_STATUS_OS_TEST) {
                 p->lint_checked = PROJECT_LINT_STATUS_CHECKED;
             } else if (c->lint_checked == PROJECT_LINT_STATUS_EXCLUDED &&
                        p->lint_checked == PROJECT_LINT_STATUS_UNCHECKED) {

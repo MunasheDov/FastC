@@ -56,6 +56,12 @@ OS_LAYER_FILES = {
     "export/wasm-shim.c",
 }
 
+OS_TEST_HARNESS_FILES = {
+    "tools/module_probe.c",
+    "tests/recovery_fault_test.c",
+    "tests/prof_test.c",
+}
+
 
 def strip_comments_and_strings(text):
     """Replace comments and string/char literal bodies with spaces, preserving newlines."""
@@ -133,6 +139,7 @@ def check_file(path):
 
     is_base = (rel == "include/base.h")
     is_os = (rel in OS_LAYER_FILES)
+    is_os_test = (rel in OS_TEST_HARNESS_FILES)
 
     for idx, (rline, cline) in enumerate(zip(raw_lines, clean_lines), start=1):
         stripped = cline.strip()
@@ -143,7 +150,7 @@ def check_file(path):
         if not is_os:
             if LIBC_INCLUDE_RE.match(rline):
                 findings["libc_calls"].append((idx, rline.strip()))
-            if POSIX_INCLUDE_RE.match(rline):
+            if not is_os_test and POSIX_INCLUDE_RE.match(rline):
                 findings["posix_includes"].append((idx, rline.strip()))
 
         # Skip preprocessor lines for code-body token checks

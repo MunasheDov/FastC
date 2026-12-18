@@ -57,10 +57,24 @@ static inline b32 style_lint_is_os_layer_file(const char *rel_path) {
     return 0;
 }
 
+static inline b32 style_lint_is_os_test_harness(const char *rel_path) {
+    if (!rel_path) return 0;
+    static const char *const TEST_FILES[] = {
+        "tools/module_probe.c",
+        "tests/recovery_fault_test.c",
+        "tests/prof_test.c",
+    };
+    for (usize i = 0; i < ArrayCount(TEST_FILES); ++i) {
+        if (cstr_eq(rel_path, TEST_FILES[i])) return 1;
+    }
+    return 0;
+}
+
 static inline u8 style_lint_classify_path(const char *rel_path) {
     if (!style_lint_has_c_ext(rel_path)) return PROJECT_LINT_STATUS_UNCHECKED;
     if (style_lint_is_skip_dir_path(rel_path)) return PROJECT_LINT_STATUS_EXCLUDED;
     if (style_lint_is_os_layer_file(rel_path)) return PROJECT_LINT_STATUS_OS_LAYER;
+    if (style_lint_is_os_test_harness(rel_path)) return PROJECT_LINT_STATUS_OS_TEST;
     if (cstr_eq(rel_path, "include/base.h")) return PROJECT_LINT_STATUS_BASE_EXEMPT;
     return PROJECT_LINT_STATUS_CHECKED;
 }
@@ -203,6 +217,7 @@ static inline void style_lint_scan_buffer(const char *rel_path, const u8 *buf, u
 
     b32 is_base = (status == PROJECT_LINT_STATUS_BASE_EXEMPT);
     b32 is_os = (status == PROJECT_LINT_STATUS_OS_LAYER);
+    b32 is_os_test = (status == PROJECT_LINT_STATUS_OS_TEST);
 
     int detail_count = 0;
     int overflow_count = 0;
@@ -288,7 +303,7 @@ static inline void style_lint_scan_buffer(const char *rel_path, const u8 *buf, u
                     style_lint_record_detail(detail, &detail_count, max_detail, &overflow_count,
                                              line_no, "libc", raw_line);
                 }
-                if (is_posix_inc) {
+                if (is_posix_inc && !is_os_test) {
                     if (out_counts[PROJECT_LINT_POSIX_INCLUDES] < 65535u) out_counts[PROJECT_LINT_POSIX_INCLUDES]++;
                     style_lint_record_detail(detail, &detail_count, max_detail, &overflow_count,
                                              line_no, "posix", raw_line);
