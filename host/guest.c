@@ -3042,14 +3042,14 @@ int host_handoff_save(const char *path, const WindowGeometry *geom) {
         }
     }
 
+    Scratch sc = scratch_begin(NULL, 0);
     usize total_bytes = sizeof(header) + (usize)header.snapshot_len + (usize)header.undo_len;
-    u8 *blob = (u8 *)os_mem_alloc(total_bytes);
-    if (!blob) return 0;
+    u8 *blob = scratch_push_array(sc.arena, u8, total_bytes);
     MemoryCopy(blob, &header, sizeof(header));
     if (header.snapshot_len) MemoryCopy(blob + sizeof(header), snapshot_data, header.snapshot_len);
     if (header.undo_len) MemoryCopy(blob + sizeof(header) + header.snapshot_len, undo_data, header.undo_len);
     b32 ok = os_file_write_atomic(path, blob, total_bytes);
-    os_mem_free(blob);
+    scratch_end(sc);
     return ok ? 1 : 0;
 }
 

@@ -32,6 +32,7 @@ PARALLEL_TARGETS = [
     ("test-prof",       ["./build/prof-test", "./bin/prof_dump"]),
     ("test-decisions",  ["./build/decisions-test", "."]),
     ("test-ui",         ["./build/ui-test"]),
+    ("test-scratch",    ["./build/scratch-test"]),
     ("test-treemap",    ["./build/treemap-test"]),
     ("test-render",     ["./build/guest-render-test"]),
     ("test-recovery-c", ["./build/recovery-fault-test"]),

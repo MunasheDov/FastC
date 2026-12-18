@@ -98,18 +98,15 @@ static int fastc_redirects_cli_main(int argc, char **argv) {
         }
     }
 
-    char *redirects_text = (char *)os_mem_alloc(65536);
-    char *contracts_text = (char *)os_mem_alloc(65536);
-    if (!redirects_text || !contracts_text) {
-        os_mem_free(redirects_text);
-        os_mem_free(contracts_text);
-        return 2;
-    }
+    Scratch sc = scratch_begin(NULL, 0);
+    enum { REDIRECTS_CAP = 65536 };
+    char *redirects_text = scratch_push_array(sc.arena, char, REDIRECTS_CAP);
+    char *contracts_text = scratch_push_array(sc.arena, char, REDIRECTS_CAP);
 
     usize redirects_len = 0;
     usize contracts_len = 0;
-    int has_redirects = project_store_read_redirects(repo_path, redirects_text, 65536, &redirects_len);
-    int has_contracts = project_store_read_contracts(repo_path, contracts_text, 65536, &contracts_len);
+    int has_redirects = project_store_read_redirects(repo_path, redirects_text, REDIRECTS_CAP, &redirects_len);
+    int has_contracts = project_store_read_contracts(repo_path, contracts_text, REDIRECTS_CAP, &contracts_len);
 
     if (has_redirects) {
         os_stdout_write(redirects_text, redirects_len);
@@ -123,8 +120,8 @@ static int fastc_redirects_cli_main(int argc, char **argv) {
         if (contracts_len > 0 && contracts_text[contracts_len - 1] != '\n') os_stdout_write("\n", 1);
     }
 
-    os_mem_free(redirects_text);
-    os_mem_free(contracts_text);
+    scratch_end(sc);
+    scratch_thread_release();
     return (strict_check && has_redirects) ? 1 : 0;
 }
 
@@ -500,12 +497,15 @@ split_ready:
                 if (have_app && !os_file_stamp_eq(st_app, g_rt.app_mtim)) changed = 1;
                 if (have_state && !os_file_stamp_eq(st_state, g_rt.state_mtim)) changed = 1;
                 if (changed && host_supervisor_alive()) {
-                    char rbuf[65536];
-                    if (host_supervisor_rpc("reload", rbuf, sizeof(rbuf))) {
+                    Scratch sc = scratch_begin(NULL, 0);
+                    enum { WATCH_REPLY_CAP = 65536 };
+                    char *rbuf = scratch_push_array(sc.arena, char, WATCH_REPLY_CAP);
+                    if (host_supervisor_rpc("reload", rbuf, WATCH_REPLY_CAP)) {
                         os_stderr_fmt("[watch] guest reload: %s", rbuf);
                         if (have_app) g_rt.app_mtim = st_app;
                         if (have_state) g_rt.state_mtim = st_state;
                     }
+                    scratch_end(sc);
                 }
             }
         }
@@ -671,5 +671,6 @@ split_ready:
         return 1;
     }
     os_mem_free(saved_argv);
+    scratch_thread_release();
     return 0;
 }

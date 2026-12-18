@@ -1,4 +1,4 @@
-.PHONY: all fastc prof-dump build-tests test test-all test-ui test-treemap test-decisions test-render test-prof test-recovery test-project test-plugins test-modules lint gate run-demo run-tetris export wasm clean
+.PHONY: all fastc prof-dump build-tests test test-all test-ui test-scratch test-treemap test-decisions test-render test-prof test-recovery test-project test-plugins test-modules lint gate run-demo run-tetris export wasm clean
 
 CC    = clang
 CLANG ?= clang
@@ -23,14 +23,14 @@ HOST_INC     := -Ithird_party -Ithird_party/unravel -Ithird_party/stb -Iinclude 
 BASE_CFLAGS  := -O0 -Wall -Wextra -Werror=format -MMD -MP $(HOST_INC)
 FASTC_CFLAGS := $(BASE_CFLAGS) -DUSE_LIBTCC_JIT -DFASTC_TCC_DIR='"$(HOME)/.local/lib/tcc"'
 
-FASTC_SRCS := host/main.c host/os_linux.c host/jit_host.c host/cmd_core.c host/probes.c \
+FASTC_SRCS := host/main.c host/os_linux.c host/scratch.c host/jit_host.c host/cmd_core.c host/probes.c \
               host/audio.c host/recorder.c host/guest.c host/stdio_transport.c host/ui.c \
               host/prof.c $(BACKEND_SRC) host/modules.c host/plugins.c host/launcher.c \
               host/project.c host/config_ini.c host/project_store.c host/git.c \
               host/decisions.c host/lanes.c
 FASTC_OBJS := $(patsubst %.c,build/.obj/fastc/%.o,$(FASTC_SRCS))
 
-EXPORT_HOST_SRCS := host/os_linux.c host/ui.c host/prof.c host/stdio_transport.c \
+EXPORT_HOST_SRCS := host/os_linux.c host/scratch.c host/ui.c host/prof.c host/stdio_transport.c \
                     $(BACKEND_SRC) host/jit_host.c host/cmd_core.c host/probes.c \
                     host/audio.c host/recorder.c host/guest.c
 EXPORT_HOST_OBJS := $(patsubst %.c,build/.obj/plain/%.o,$(EXPORT_HOST_SRCS))
@@ -115,12 +115,19 @@ build/.obj/render/tests/guest_render_test.o: tests/guest_render_test.c
 	@mkdir -p $(dir $@)
 	$(CC) $(BASE_CFLAGS) -ffunction-sections -fdata-sections -c $< -o $@
 
-build/guest-render-test: build/.obj/render/tests/guest_render_test.o build/.obj/plain/host/prof.o build/.obj/plain/host/os_linux.o
+build/guest-render-test: build/.obj/render/tests/guest_render_test.o build/.obj/plain/host/scratch.o build/.obj/plain/host/prof.o build/.obj/plain/host/os_linux.o
 	@mkdir -p build
 	$(CC) -Wl,--gc-sections -o $@ $^ -ldl -lm -lpthread
 
 test-render: build/guest-render-test
 	./build/guest-render-test
+
+build/scratch-test: build/.obj/plain/tests/scratch_test.o build/.obj/plain/host/scratch.o build/.obj/plain/host/os_linux.o
+	@mkdir -p build
+	$(CC) -o $@ $^ -ldl -lpthread
+
+test-scratch: build/scratch-test
+	./build/scratch-test
 
 build/ui-test: build/.obj/plain/tests/ui_test.o build/.obj/plain/host/ui.o build/.obj/plain/host/os_linux.o
 	@mkdir -p build
@@ -136,7 +143,7 @@ build/treemap-test: build/.obj/plain/tests/treemap_test.o build/.obj/plain/host/
 test-treemap: build/treemap-test
 	./build/treemap-test
 
-build/decisions-test: build/.obj/plain/tests/decisions_test.o build/.obj/plain/host/decisions.o build/.obj/plain/host/os_linux.o build/.obj/plain/host/prof.o
+build/decisions-test: build/.obj/plain/tests/decisions_test.o build/.obj/plain/host/decisions.o build/.obj/plain/host/scratch.o build/.obj/plain/host/os_linux.o build/.obj/plain/host/prof.o
 	@mkdir -p build
 	$(CC) -o $@ $^ -ldl -lpthread
 
@@ -170,7 +177,7 @@ bin/$(APP)-standalone: build/.obj/export/$(APP)/main.o build/.obj/export/$(APP)/
 
 export: bin/$(APP)-standalone
 
-build-tests: bin/fastc bin/prof_dump bin/$(APP)-standalone build/ui-test build/treemap-test build/decisions-test build/guest-render-test build/prof-test build/module-probe build/recovery-fault-test
+build-tests: bin/fastc bin/prof_dump bin/$(APP)-standalone build/ui-test build/scratch-test build/treemap-test build/decisions-test build/guest-render-test build/prof-test build/module-probe build/recovery-fault-test
 
 test-all:
 	python3 scripts/run_tests.py

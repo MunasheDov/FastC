@@ -1,5 +1,6 @@
 #include "project.h"
 #include "os.h"
+#include "scratch.h"
 #include "config_ini.h"
 #include "project_store.h"
 #include "git.h"
@@ -427,18 +428,18 @@ static void measure_file_path(const char *full_path, const char *rel_path, const
         if (out_lint_checked && rel_path) *out_lint_checked = style_lint_classify_path(rel_path);
         return;
     }
-    u8 *file_buf = (u8 *)os_mem_alloc(read_cap);
-    if (!file_buf) return;
+    Scratch sc = scratch_begin(NULL, 0);
+    u8 *file_buf = scratch_push_array(sc.arena, u8, read_cap);
     usize file_len = 0;
     if (!os_file_read_prefix(full_path, file_buf, read_cap, &file_len, NULL) || file_len == 0) {
-        os_mem_free(file_buf);
+        scratch_end(sc);
         return;
     }
 
     usize probe_len = file_len < 4096 ? file_len : 4096;
     if (mem_find_byte(file_buf, 0, probe_len)) {
         *out_binary = 1;
-        os_mem_free(file_buf);
+        scratch_end(sc);
         return;
     }
 
@@ -627,7 +628,7 @@ static void measure_file_path(const char *full_path, const char *rel_path, const
             prev_backslash = (c == '\\');
         }
     }
-    os_mem_free(file_buf);
+    scratch_end(sc);
 
     if (!*out_binary && scanned > 0 && !ended_with_nl) {
         if (line_buffer_length > 0 && *out_import_count < PROJECT_FILE_IMPORTS_MAX) {

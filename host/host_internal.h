@@ -10,6 +10,7 @@
 #define DRAW_STREAM_OPS
 #include "fastc.h"
 #include "os.h"
+#include "scratch.h"
 #include "platform_ext.h"
 #include "input_schema.h"
 #include "guest_ipc.h"

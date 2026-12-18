@@ -1700,9 +1700,9 @@ void jit_eval_c_snippet(const char *snippet, OutBuf *reply, FrameInput *in, Inpu
     tcc_set_lib_path(s, "/home/munashe/.local/lib/tcc");
     bind_host_ui_symbols(s);
 
-    usize src_cap = (usize)cstr_len(snippet) + 512;
-    char *src = (char *)os_mem_alloc(src_cap);
-    cstr_fmt(src, src_cap, "#include \"fastc.h\"\n"
+    Scratch sc = scratch_begin(NULL, 0);
+    s8 src = scratch_fmt(sc.arena,
+             "#include \"fastc.h\"\n"
              "#include \"app_state.h\"\n"
              "void eval_entry(AppState *st, Arena *arena, DrawStream *ds, const HostAPI *host, "
              "PluginProcs *procs, FrameInput *in, InputPrev prev, StrBuf *out, App *app) {\n"
@@ -1710,24 +1710,25 @@ void jit_eval_c_snippet(const char *snippet, OutBuf *reply, FrameInput *in, Inpu
              "%s\n"
              "}\n", snippet);
 
-    if (tcc_compile_string(s, src) == -1 || tcc_relocate(s) < 0) {
+    if (tcc_compile_string(s, (const char *)src.data) == -1 || tcc_relocate(s) < 0) {
         double ms = (platform_now_sec() - t0) * 1000.0;
         out_fmt(reply, "ERR eval_compile_error eval_ms=%.2f\n%s\nEND\n", ms, g_jit_err_buf);
-        os_mem_free(src);
+        scratch_end(sc);
         tcc_delete(s);
         return;
     }
-    os_mem_free(src);
 
     EvalEntryFn entry = (EvalEntryFn)tcc_get_symbol(s, "eval_entry");
     if (!entry) {
         out_fmt(reply, "ERR eval_no_entry\n");
+        scratch_end(sc);
         tcc_delete(s);
         return;
     }
 
-    char out_mem[8192];
-    StrBuf out_sb = sb_from_buf(out_mem, sizeof(out_mem));
+    enum { EVAL_OUT_CAP = 8192 };
+    char *out_mem = scratch_push_array(sc.arena, char, EVAL_OUT_CAP);
+    StrBuf out_sb = sb_from_buf(out_mem, EVAL_OUT_CAP);
     TccBoundNewRegionFn reg = (TccBoundNewRegionFn)tcc_get_symbol(s, "__bound_new_region");
     if (reg) {
         register_jit_bounds_state(reg, g_rt.app_state, g_rt.app_state_sz,
@@ -1736,7 +1737,7 @@ void jit_eval_c_snippet(const char *snippet, OutBuf *reply, FrameInput *in, Inpu
         reg(in, sizeof(FrameInput));
         if (prev) reg((void *)prev, sizeof(FrameInput));
         reg(&out_sb, sizeof(StrBuf));
-        reg(out_mem, sizeof(out_mem));
+        reg(out_mem, EVAL_OUT_CAP);
     }
 
     g_bt_count = 0;
@@ -1760,6 +1761,7 @@ void jit_eval_c_snippet(const char *snippet, OutBuf *reply, FrameInput *in, Inpu
         }
         out_fmt(reply, "END\n");
     }
+    scratch_end(sc);
     tcc_delete(s);
 }
 

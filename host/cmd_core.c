@@ -390,8 +390,9 @@ static void ctl_write_layout_audit(OutBuf *out, const DrawStream *stream) {
         }
     }
 
-    AuditTextBox *boxes = (AuditTextBox *)os_mem_calloc(AUDIT_TEXT_MAX, sizeof(AuditTextBox));
-    AuditOpaqueBox *opaques = (AuditOpaqueBox *)os_mem_calloc(AUDIT_OPAQUE_MAX, sizeof(AuditOpaqueBox));
+    Scratch sc = scratch_begin(NULL, 0);
+    AuditTextBox *boxes = scratch_push_array_zero(sc.arena, AuditTextBox, AUDIT_TEXT_MAX);
+    AuditOpaqueBox *opaques = scratch_push_array_zero(sc.arena, AuditOpaqueBox, AUDIT_OPAQUE_MAX);
     int box_count = 0;
     int opaque_count = 0;
     mu_Rect viewport_rect = mu_rect(0, 0, viewport_w, viewport_h);
@@ -520,8 +521,7 @@ static void ctl_write_layout_audit(OutBuf *out, const DrawStream *stream) {
             }
         }
     }
-    os_mem_free(opaques);
-    os_mem_free(boxes);
+    scratch_end(sc);
 
     int total_issues = duplicate_keys + widget_oob + text_oob + text_clipped + text_overlaps;
     out_fmt(out, "OK issues=%d duplicates=%d widget_oob=%d text_oob=%d text_clipped=%d text_overlaps=%d widgets=%d text_runs=%d viewport=%dx%d\n",
@@ -569,7 +569,8 @@ static void ctl_write_diff(OutBuf *out) {
     MarshalStructMembersHandle handle;
     uint count = 0;
     if (h) marshal_struct_iterator(h, &offset, NULL, NULL, &total, NULL, &count, &handle);
-    MarshalStructMember *fields = count ? os_mem_calloc(count, sizeof(*fields)) : NULL;
+    Scratch sc = scratch_begin(NULL, 0);
+    MarshalStructMember *fields = count ? scratch_push_array_zero(sc.arena, MarshalStructMember, count) : NULL;
     if (!fields || total != bytes) goto invalid;
     marshal_struct_members(handle, fields, count, 0);
     /* Validate the complete packed layout before emitting a success header. */
@@ -595,11 +596,11 @@ static void ctl_write_diff(OutBuf *out) {
             out_char(out, '\n');
         }
     }
-    os_mem_free(fields);
+    scratch_end(sc);
     marshal_handle_free(h);
     return;
 invalid:
-    os_mem_free(fields);
+    scratch_end(sc);
     if (h) marshal_handle_free(h);
     out_fmt(out, "ERR invalid_diff_layout\n");
 }
@@ -685,14 +686,25 @@ int cmd_execute_marshal(const unsigned char *data, usize len, OutBuf *reply) {
     return 1;
 }
 
+/* Forward one command packet to the split-mode Guest supervisor using a scratch reply buffer. */
+static b32 ctl_forward_supervisor(OutBuf *reply, const char *packet) {
+    Scratch sc = scratch_begin(NULL, 0);
+    enum { RPC_REPLY_CAP = 65536 };
+    char *rbuf = scratch_push_array(sc.arena, char, RPC_REPLY_CAP);
+    b32 ok = host_supervisor_rpc(packet, rbuf, RPC_REPLY_CAP) != 0;
+    if (ok) out_cstr(reply, rbuf);
+    else out_fmt(reply, "ERR guest_unavailable\n");
+    scratch_end(sc);
+    return ok;
+}
+
 /* ---- Core: eval (live in-app C snippet) ---- */
 int cmd_execute_eval(const char *code, OutBuf *reply, FrameInput *in, InputPrev prev) {
     if (g_rt.split_mode) {
-        char packet[16384];
-        cstr_fmt(packet, sizeof(packet), "eval %s", code);
-        char rbuf[65536];
-        if (host_supervisor_rpc(packet, rbuf, sizeof(rbuf))) out_cstr(reply, rbuf);
-        else out_fmt(reply, "ERR guest_unavailable\n");
+        Scratch sc = scratch_begin(NULL, 0);
+        s8 pkt = scratch_fmt(sc.arena, "eval %s", code ? code : "");
+        ctl_forward_supervisor(reply, (const char *)pkt.data);
+        scratch_end(sc);
         return 1;
     }
 #ifdef USE_LIBTCC_JIT
@@ -1186,11 +1198,9 @@ int cmd_execute_line(char *cmd_line, OutBuf *reply, FrameInput *in_template, Inp
                                      cstr_starts_with(cmd_line, "set settings ") ||
                                      cstr_eq(cmd_line, "plugins"))) {
         /* State/layout/settings/plugin metadata live in the Guest; forward verbatim. */
-        char rbuf[65536];
-        if (host_supervisor_rpc(cmd_line, rbuf, sizeof(rbuf))) {
-            if (cstr_starts_with(cmd_line, "set settings ")) g_rt.force_redraw = 1;
-            out_cstr(reply, rbuf);
-        } else out_fmt(reply, "ERR guest_unavailable\n");
+        if (ctl_forward_supervisor(reply, cmd_line) && cstr_starts_with(cmd_line, "set settings ")) {
+            g_rt.force_redraw = 1;
+        }
     } else if (cstr_eq(cmd_line, "plugins")) {
 #ifdef USE_LIBTCC_JIT
         char pbuf[4096];
@@ -1349,9 +1359,7 @@ int cmd_execute_line(char *cmd_line, OutBuf *reply, FrameInput *in_template, Inp
     } else if (g_rt.split_mode && !g_rt.is_guest && cstr_starts_with(cmd_line, "probe ") &&
                (cstr_starts_with(cmd_line + 6, "list") || cstr_starts_with(cmd_line + 6, "clear"))) {
         /* Probe registry lives Guest-side in split mode; forward verbatim. */
-        char rbuf[65536];
-        if (host_supervisor_rpc(cmd_line, rbuf, sizeof(rbuf))) out_cstr(reply, rbuf);
-        else out_fmt(reply, "ERR guest_unavailable\n");
+        ctl_forward_supervisor(reply, cmd_line);
     } else if (cstr_starts_with(cmd_line, "probe ")) {
         /* probe set <slot> <max_hits> <C statements...> | probe list | probe clear [slot] */
         char sub[32] = "";
@@ -1402,11 +1410,10 @@ int cmd_execute_line(char *cmd_line, OutBuf *reply, FrameInput *in_template, Inp
                 }
                 while (*rest == ' ') rest++;
                 if (g_rt.split_mode && !g_rt.is_guest) {
-                    char pkt[16384];
-                    cstr_fmt(pkt, sizeof(pkt), "probe set %d %d %s", slot, max_hits, rest);
-                    char rbuf[65536];
-                    if (host_supervisor_rpc(pkt, rbuf, sizeof(rbuf))) out_cstr(reply, rbuf);
-                    else out_fmt(reply, "ERR guest_unavailable\n");
+                    Scratch sc = scratch_begin(NULL, 0);
+                    s8 pkt = scratch_fmt(sc.arena, "probe set %d %d %s", slot, max_hits, rest);
+                    ctl_forward_supervisor(reply, (const char *)pkt.data);
+                    scratch_end(sc);
                 } else {
                     char err[512] = "";
                     if (probe_set(slot, rest, max_hits, err, sizeof(err)))
@@ -1684,9 +1691,7 @@ int cmd_execute_line(char *cmd_line, OutBuf *reply, FrameInput *in_template, Inp
         } else if (!host_supervisor_alive()) {
             out_fmt(reply, "ERR guest_unavailable\n");
         } else {
-            char rbuf[65536];
-            if (host_supervisor_rpc(cmd_line, rbuf, sizeof(rbuf))) out_cstr(reply, rbuf);
-            else out_fmt(reply, "ERR guest_unavailable\n");
+            ctl_forward_supervisor(reply, cmd_line);
         }
 #else
         out_fmt(reply, "ERR jit_disabled\n");
@@ -1715,11 +1720,7 @@ int cmd_execute_line(char *cmd_line, OutBuf *reply, FrameInput *in_template, Inp
                             }
                         } else {
                             /* Live Guest reloads itself; Host mirrors reply. */
-                            char rpkt[64];
-                            cstr_fmt(rpkt, sizeof(rpkt), "%s", force ? "reload force" : "reload");
-                            char rbuf[65536];
-                            if (host_supervisor_rpc(rpkt, rbuf, sizeof(rbuf))) out_cstr(reply, rbuf);
-                            else out_fmt(reply, "ERR guest_unavailable\n");
+                            ctl_forward_supervisor(reply, force ? "reload force" : "reload");
                         }
                     }
                     else if (jit_reload_app(force, &cached, &crashed, &repro_fixed, &migrated, &compile_ms, &migrate_ms)) {
@@ -1761,8 +1762,8 @@ int cmd_execute_packet(const char *packet, usize len, FrameInput *in_template, I
     if (cstr_starts_with(packet, "eval ") || cstr_starts_with(packet, "eval\n")) {
         return cmd_execute_eval(packet + 5, reply, in_template, prev);
     }
-    char *buf = (char *)os_mem_alloc(len + 1);
-    if (!buf) return 0;
+    Scratch sc = scratch_begin(NULL, 0);
+    char *buf = scratch_push_array(sc.arena, char, len + 1);
     MemoryCopy(buf, packet, len);
     buf[len] = '\0';
     char *p = buf;
@@ -1774,6 +1775,6 @@ int cmd_execute_packet(const char *packet, usize len, FrameInput *in_template, I
         if (*p) *p++ = '\0';
         cmd_execute_line(line, reply, in_template, prev);
     }
-    os_mem_free(buf);
+    scratch_end(sc);
     return 1;
 }
