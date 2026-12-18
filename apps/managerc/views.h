@@ -834,6 +834,18 @@ static int g_pane_overflow_just_opened = 0;
 static int g_tab_drag_pane = -1;
 static int g_tab_drag_tab = -1;
 static int g_tab_drag_start_x = 0;
+static int g_tab_drag_start_y = 0;
+static int g_tab_drag_detached = 0;
+
+enum {
+    TAB_DROP_NONE = 0,
+    TAB_DROP_CENTER = 1,
+    TAB_DROP_LEFT = 2,
+    TAB_DROP_RIGHT = 3,
+    TAB_DROP_TOP = 4,
+    TAB_DROP_BOTTOM = 5,
+    TAB_DROP_FLOAT = 6,
+};
 
 static int pane_can_split(const AppState *state) {
     int first_slot = pane_alloc_slot(state, -1);
@@ -1435,6 +1447,208 @@ static int pane_dock_floating(App *app, AppState *state, int pane_index) {
     return 1;
 }
 
+static int tab_drag_resolve_drop(const AppState *state, int mx, int my,
+                                 int *out_pane, int *out_zone, DrawRect *out_rect) {
+    *out_pane = -1;
+    *out_zone = TAB_DROP_NONE;
+    *out_rect = draw_rect(0, 0, 0, 0);
+    if (!state || g_tab_drag_pane < 0 || g_tab_drag_tab < 0) return 0;
+
+    int hit = pane_hit_floating(state, mx, my);
+    int rx = 0, ry = 0, rw = 0, rh = 0;
+    if (hit >= 0) {
+        rx = state->pane_float_x[hit];
+        ry = state->pane_float_y[hit];
+        rw = state->pane_float_w[hit];
+        rh = state->pane_float_h[hit];
+    } else {
+        for (int i = 0; i < g_workspace.leaf_count; ++i) {
+            int leaf = g_workspace.leaf_order[i];
+            int lx = g_workspace.rect_x[leaf], ly = g_workspace.rect_y[leaf];
+            int lw = g_workspace.rect_w[leaf], lh = g_workspace.rect_h[leaf];
+            if (mx >= lx && mx < lx + lw && my >= ly && my < ly + lh) {
+                hit = leaf;
+                rx = lx;
+                ry = ly;
+                rw = lw;
+                rh = lh;
+                break;
+            }
+        }
+    }
+
+    if (hit < 0) {
+        *out_zone = TAB_DROP_FLOAT;
+        *out_rect = draw_rect(Max(16, mx - 180), Max(48, my - 24), 360, 240);
+        return 1;
+    }
+
+    *out_pane = hit;
+    int edge_x = Clamp(40, rw / 4, 140);
+    int edge_y = Clamp(40, rh / 4, 120);
+    int is_floating = (state->pane_kind[hit] == PANE_FLOATING);
+    int can_split = !is_floating && pane_can_split(state);
+
+    if (my < ry + PANE_TAB_HEIGHT + PANE_HEADER_HEIGHT) {
+        *out_zone = TAB_DROP_CENTER;
+        *out_rect = draw_rect(rx + 2, ry + 2, Max(1, rw - 4), PANE_TAB_HEIGHT + PANE_HEADER_HEIGHT);
+    } else if (can_split && mx < rx + edge_x) {
+        *out_zone = TAB_DROP_LEFT;
+        *out_rect = draw_rect(rx + 2, ry + 2, Max(1, rw / 2 - 4), Max(1, rh - 4));
+    } else if (can_split && mx >= rx + rw - edge_x) {
+        *out_zone = TAB_DROP_RIGHT;
+        *out_rect = draw_rect(rx + rw / 2 + 2, ry + 2, Max(1, rw / 2 - 4), Max(1, rh - 4));
+    } else if (can_split && my < ry + PANE_HEADER_HEIGHT + edge_y) {
+        *out_zone = TAB_DROP_TOP;
+        *out_rect = draw_rect(rx + 2, ry + 2, Max(1, rw - 4), Max(1, rh / 2 - 4));
+    } else if (can_split && my >= ry + rh - edge_y) {
+        *out_zone = TAB_DROP_BOTTOM;
+        *out_rect = draw_rect(rx + 2, ry + rh / 2 + 2, Max(1, rw - 4), Max(1, rh / 2 - 4));
+    } else {
+        *out_zone = TAB_DROP_CENTER;
+        *out_rect = draw_rect(rx + 4, ry + 4, Max(1, rw - 8), Max(1, rh - 8));
+    }
+    return 1;
+}
+
+static void tab_drop_zone_draw(App *app, DrawRect bounds, void *data) {
+    (void)data;
+    f32 h_rad = tm_deg_to_rad(245.0f);
+    DrawColor fill = oklch_to_srgb(0.48f, 0.085f, h_rad, 84);
+    DrawColor edge = oklch_to_srgb(0.68f, 0.105f, h_rad, 224);
+    app_rect(app, (f32)bounds.x, (f32)bounds.y, (f32)bounds.w, (f32)bounds.h, fill);
+    app_rect(app, (f32)bounds.x, (f32)bounds.y, (f32)bounds.w, 2.0f, edge);
+    app_rect(app, (f32)bounds.x, (f32)(bounds.y + bounds.h - 2), (f32)bounds.w, 2.0f, edge);
+    app_rect(app, (f32)bounds.x, (f32)bounds.y, 2.0f, (f32)bounds.h, edge);
+    app_rect(app, (f32)(bounds.x + bounds.w - 2), (f32)bounds.y, 2.0f, (f32)bounds.h, edge);
+}
+
+static int tab_drop_execute(App *app, AppState *state, const ProjectAPI *api,
+                            int src_pane, int tab_idx, int dst_pane, int zone) {
+    if (!app || !state || src_pane < 0 || src_pane >= PANE_MAX ||
+        tab_idx < 0 || tab_idx >= TAB_MAX || state->tab_pane[tab_idx] != src_pane) return 0;
+    if (zone == TAB_DROP_NONE) return 0;
+    if (zone == TAB_DROP_CENTER && dst_pane == src_pane) return 0;
+
+    int src_tabs[TAB_MAX];
+    int src_count = tab_collect_for_pane(state, src_pane, src_tabs);
+    if (src_count <= 0) return 0;
+
+    if (zone == TAB_DROP_FLOAT) {
+        state->pane_active_tab[src_pane] = tab_idx;
+        return pane_float_active(app, state, api, src_pane) >= 0;
+    }
+
+    if (dst_pane < 0 || dst_pane >= PANE_MAX || !pane_is_leaf_kind(state->pane_kind[dst_pane])) return 0;
+
+    if (zone == TAB_DROP_CENTER) {
+        if (src_count == 1 && state->pane_kind[src_pane] != PANE_FLOATING &&
+            pane_count_tiled_leaves(state) <= 1) return 0;
+        int remain_tab = -1;
+        for (int i = 0; i < src_count; ++i) {
+            if (src_tabs[i] != tab_idx) {
+                remain_tab = src_tabs[i];
+                break;
+            }
+        }
+        pane_undo_push(app, state);
+        state->tab_pane[tab_idx] = dst_pane;
+        state->tab_order[tab_idx] = ++state->tab_next_order;
+        state->pane_active_tab[dst_pane] = tab_idx;
+        state->pane_view[dst_pane] = state->tab_view[tab_idx];
+        state->pane_preview_view[dst_pane] = state->tab_view[tab_idx];
+        state->pane_scroll[dst_pane] = state->tab_scroll[tab_idx];
+        if (remain_tab >= 0) {
+            state->pane_active_tab[src_pane] = remain_tab;
+            state->pane_view[src_pane] = state->tab_view[remain_tab];
+            state->pane_preview_view[src_pane] = state->tab_view[remain_tab];
+            state->pane_scroll[src_pane] = state->tab_scroll[remain_tab];
+        } else {
+            if (state->pane_kind[src_pane] == PANE_FLOATING) {
+                state->pane_kind[src_pane] = PANE_EMPTY;
+                state->pane_float_z[src_pane] = 0;
+            } else {
+                int par = state->pane_parent[src_pane];
+                if (par >= 0 && par < PANE_MAX) {
+                    int sib = (state->pane_left[par] == src_pane) ? state->pane_right[par] : state->pane_left[par];
+                    int gp = state->pane_parent[par];
+                    state->pane_parent[sib] = gp;
+                    if (gp < 0) state->pane_root = sib;
+                    else if (state->pane_left[gp] == par) state->pane_left[gp] = sib;
+                    else state->pane_right[gp] = sib;
+                    state->pane_kind[par] = PANE_EMPTY;
+                    state->pane_kind[src_pane] = PANE_EMPTY;
+                }
+            }
+        }
+        state->active_pane = dst_pane;
+        state->source_focus = (state->tab_view[tab_idx] == VIEW_SOURCE) ? 1 : 0;
+        pane_sync_flags(state);
+        undo_commit(app);
+        tab_sync_active_to_host(app, state, api, dst_pane, tab_idx);
+        return 1;
+    }
+
+    if (src_count < 2 && src_pane == dst_pane) return 0;
+    int split_kind = (zone == TAB_DROP_LEFT || zone == TAB_DROP_RIGHT) ? PANE_SPLIT_H : PANE_SPLIT_V;
+    int put_first  = (zone == TAB_DROP_LEFT || zone == TAB_DROP_TOP);
+    int split_slot = pane_alloc_slot(state, -1);
+    int new_leaf   = pane_alloc_slot(state, split_slot);
+    if (split_slot < 0 || new_leaf < 0) return 0;
+
+    int remain_tab = -1;
+    for (int i = 0; i < src_count; ++i) {
+        if (src_tabs[i] != tab_idx) {
+            remain_tab = src_tabs[i];
+            break;
+        }
+    }
+
+    pane_undo_push(app, state);
+    int parent = state->pane_parent[dst_pane];
+    state->pane_kind[split_slot] = split_kind;
+    state->pane_parent[split_slot] = parent;
+    state->pane_left[split_slot] = put_first ? new_leaf : dst_pane;
+    state->pane_right[split_slot] = put_first ? dst_pane : new_leaf;
+    state->pane_ratio[split_slot] = 0.5f;
+    if (parent < 0) state->pane_root = split_slot;
+    else if (state->pane_left[parent] == dst_pane) state->pane_left[parent] = split_slot;
+    else state->pane_right[parent] = split_slot;
+    state->pane_parent[dst_pane] = split_slot;
+
+    state->pane_kind[new_leaf] = PANE_LEAF;
+    state->pane_parent[new_leaf] = split_slot;
+    state->pane_left[new_leaf] = -1;
+    state->pane_right[new_leaf] = -1;
+    state->pane_ratio[new_leaf] = 0.5f;
+    state->pane_view[new_leaf] = state->tab_view[tab_idx];
+    state->pane_preview_view[new_leaf] = state->tab_view[tab_idx];
+    state->pane_metric[new_leaf] = state->pane_metric[src_pane];
+    state->pane_color[new_leaf] = state->pane_color[src_pane];
+    state->pane_zoom[new_leaf] = pane_is_treemap_view(state->tab_view[tab_idx]) ? state->tab_node[tab_idx] : state->pane_zoom[src_pane];
+    state->pane_hide_wrappers[new_leaf] = state->pane_hide_wrappers[src_pane];
+    state->pane_hide_binaries[new_leaf] = state->pane_hide_binaries[src_pane];
+    state->pane_scroll[new_leaf] = state->tab_scroll[tab_idx];
+    state->pane_sort_col[new_leaf] = 1;
+    state->pane_sort_desc[new_leaf] = 1;
+    state->pane_active_tab[new_leaf] = tab_idx;
+
+    state->tab_pane[tab_idx] = new_leaf;
+    state->tab_order[tab_idx] = ++state->tab_next_order;
+    if (remain_tab >= 0) {
+        state->pane_active_tab[src_pane] = remain_tab;
+        state->pane_view[src_pane] = state->tab_view[remain_tab];
+        state->pane_preview_view[src_pane] = state->tab_view[remain_tab];
+        state->pane_scroll[src_pane] = state->tab_scroll[remain_tab];
+    }
+    state->active_pane = new_leaf;
+    state->source_focus = (state->tab_view[tab_idx] == VIEW_SOURCE) ? 1 : 0;
+    pane_sync_flags(state);
+    undo_commit(app);
+    tab_sync_active_to_host(app, state, api, new_leaf, tab_idx);
+    return 1;
+}
+
 typedef struct {
     int activate_tab;
     int close_tab;
@@ -1471,12 +1685,7 @@ static PaneTabStripAction pane_draw_tab_strip(App *app, AppState *state, const P
     if (tab_w < 38) tab_w = Max(28, avail / count);
     int show_x = (tab_w >= 64);
 
-    if (!mouse_button_is_held(&app->input, MOUSE_BUTTON_LEFT)) {
-        if (g_tab_drag_pane == pane_index) {
-            g_tab_drag_pane = -1;
-            g_tab_drag_tab = -1;
-        }
-    }
+    /* Tab drag release is finalized after draw_pane_tree so cross-pane drop zones execute cleanly. */
 
     const ProjectView *v = api ? api->view : NULL;
     for (int i = 0; i < count; ++i) {
@@ -1519,6 +1728,8 @@ static PaneTabStripAction pane_draw_tab_strip(App *app, AppState *state, const P
             g_tab_drag_pane = pane_index;
             g_tab_drag_tab = t;
             g_tab_drag_start_x = (int)app->input.mouse_x;
+            g_tab_drag_start_y = (int)app->input.mouse_y;
+            g_tab_drag_detached = 0;
         } else if (lsig.middle_clicked) {
             act.close_tab = t;
         }
@@ -1543,12 +1754,18 @@ static PaneTabStripAction pane_draw_tab_strip(App *app, AppState *state, const P
     if (g_tab_drag_pane == pane_index && g_tab_drag_tab >= 0 && !locked &&
         mouse_button_is_held(&app->input, MOUSE_BUTTON_LEFT)) {
         int mx = (int)app->input.mouse_x;
-        int dx = mx - g_tab_drag_start_x;
-        if (dx > 10 || dx < -10) {
-            int target_pos = Clamp(0, (mx - px) / Max(1, tab_w), count - 1);
-            act.reorder_tab = g_tab_drag_tab;
-            act.reorder_pos = target_pos;
-            g_tab_drag_start_x = mx;
+        int my = (int)app->input.mouse_y;
+        int dy = my - g_tab_drag_start_y;
+        if (dy > 24 || dy < -24 || mx < px - 12 || mx >= px + pw + 12) {
+            g_tab_drag_detached = 1;
+        } else if (!g_tab_drag_detached) {
+            int dx = mx - g_tab_drag_start_x;
+            if (dx > 10 || dx < -10) {
+                int target_pos = Clamp(0, (mx - px) / Max(1, tab_w), count - 1);
+                act.reorder_tab = g_tab_drag_tab;
+                act.reorder_pos = target_pos;
+                g_tab_drag_start_x = mx;
+            }
         }
     }
 

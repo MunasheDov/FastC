@@ -930,6 +930,39 @@ static void draw_pane_tree(App *app, AppState *st, const ProjectAPI *api,
         tm_bridge_apply_deferred(app, st, api);
         pane_sync_flags(st);
     }
+    if (g_tab_drag_pane >= 0 && g_tab_drag_tab >= 0) {
+        int held = mouse_button_is_held(&app->input, MOUSE_BUTTON_LEFT);
+        if (workspace_locked) {
+            g_tab_drag_pane = -1;
+            g_tab_drag_tab = -1;
+            g_tab_drag_detached = 0;
+        } else if (g_tab_drag_detached) {
+            int dp = -1, dz = TAB_DROP_NONE;
+            DrawRect drect = draw_rect(0, 0, 0, 0);
+            tab_drag_resolve_drop(st, mx, my, &dp, &dz, &drect);
+            if (held) {
+                if (dz != TAB_DROP_NONE && drect.w > 4 && drect.h > 4) {
+                    UIWidget *ov = ui_column(app, "tab_drop_preview");
+                    ov->flags |= UI_FLOATING | UI_POPUP | UI_PASS_THROUGH;
+                    ov->x = drect.x;
+                    ov->y = drect.y;
+                    ov->width = ui_px((f32)drect.w);
+                    ov->height = ui_px((f32)drect.h);
+                    ui_custom_draw(app, ov, tab_drop_zone_draw, NULL, 0);
+                }
+            } else {
+                tab_drop_execute(app, st, api, g_tab_drag_pane, g_tab_drag_tab, dp, dz);
+                g_tab_drag_pane = -1;
+                g_tab_drag_tab = -1;
+                g_tab_drag_detached = 0;
+            }
+        } else if (!held) {
+            g_tab_drag_pane = -1;
+            g_tab_drag_tab = -1;
+            g_tab_drag_detached = 0;
+        }
+    }
+
     if (out_any_plugin_redraw) *out_any_plugin_redraw = any_plugin_redraw;
 }
 

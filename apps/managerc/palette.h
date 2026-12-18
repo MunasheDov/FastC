@@ -121,12 +121,20 @@ enum {
     PALETTE_DYNAMIC_CMD_MAX = 64,
 };
 
+enum {
+    PAL_RES_NODE = 0,
+    PAL_RES_TAB = 1,
+    PAL_RES_RECENT_PROJ = 2,
+    PAL_RES_CMD = 3,
+};
+
 typedef struct {
     i32 score;
     i32 node_index;
     ManagerCommandId command_id;
     i32 argument;
     u8 is_dir;
+    u8 result_kind;
     char title[128];
     char subtitle[128];
     char shortcut[24];
@@ -534,7 +542,7 @@ static void palette_insert_result(const PaletteResult *candidate) {
     if (count < PALETTE_MAX_RESULTS) g_palette.match_count = count + 1;
 }
 
-static void palette_rebuild_matches(const AppState *state, const ProjectView *view) {
+static void palette_rebuild_matches(AppState *state, const ProjectView *view) {
     const char *query = (const char *)state->palette_query;
     u64 hidden_sig = tm_hidden_signature(state);
     if (g_palette.query_modal == state->modal &&
@@ -554,7 +562,57 @@ static void palette_rebuild_matches(const AppState *state, const ProjectView *vi
 
     i32 query_len = (i32)cstring8_length(query);
 
-    if (state->modal == MODAL_QUICK_JUMP) {
+    if (state->modal == MODAL_QUICK_JUMP && query[0] == '@') {
+        /* @project: fuzzy-filter recent projects directly in the unified Omnibar. */
+        const char *pq = query + 1;
+        i32 pq_len = (i32)cstring8_length(pq);
+        int rcnt = Clamp(0, view->recent_count, 8);
+        for (int i = 0; i < rcnt; ++i) {
+            const char *rp = view->recent[i];
+            if (!rp[0]) continue;
+            i32 rlen = (i32)cstring8_length(rp);
+            i32 sc = pq_len > 0 ? fastc_fuzzy_score(pq, pq_len, rp, rlen) : (3000 - i * 10);
+            if (sc < 0) continue;
+            PaletteResult item = {0};
+            item.score = sc;
+            item.node_index = -1;
+            item.argument = i;
+            item.result_kind = PAL_RES_RECENT_PROJ;
+            int base = basename_at(str8_cstring(rp));
+            StrBuf tb = sb_from_buf(item.title, sizeof item.title);
+            sb_cstr(&tb, rp + base);
+            StrBuf sb = sb_from_buf(item.subtitle, sizeof item.subtitle);
+            sb_cstr(&sb, rp);
+            StrBuf sh = sb_from_buf(item.shortcut, sizeof item.shortcut);
+            sb_cstr(&sh, "project");
+            palette_insert_result(&item);
+        }
+    } else if (state->modal == MODAL_QUICK_JUMP) {
+        /* Open tabs first (switch directly to any open tab across panes). */
+        for (int t = 0; t < TAB_MAX; ++t) {
+            int tp = state->tab_pane[t];
+            if (tp < 0 || tp >= PANE_MAX || !pane_is_leaf_kind(state->pane_kind[tp])) continue;
+            char tlabel[64];
+            tab_format_label(view, state, t, tlabel, sizeof tlabel);
+            if (!tlabel[0]) continue;
+            i32 sc = query_len > 0
+                ? fastc_fuzzy_score(query, query_len, tlabel, (i32)cstring8_length(tlabel))
+                : (4000 - t * 4);
+            if (sc < 0) continue;
+            PaletteResult item = {0};
+            item.score = sc + (query_len > 0 ? 12 : 0);
+            item.node_index = tp;
+            item.argument = t;
+            item.result_kind = PAL_RES_TAB;
+            StrBuf tb = sb_from_buf(item.title, sizeof item.title);
+            sb_cstr(&tb, tlabel);
+            StrBuf sb = sb_from_buf(item.subtitle, sizeof item.subtitle);
+            sb_fmt(&sb, "Open tab  \xc2\xb7  pane %d", tp + 1);
+            StrBuf sh = sb_from_buf(item.shortcut, sizeof item.shortcut);
+            sb_cstr(&sh, "tab");
+            palette_insert_result(&item);
+        }
+
         palette_ensure_paths(view);
         i32 ranked_indices[PALETTE_MAX_RESULTS];
         i32 ranked_scores[PALETTE_MAX_RESULTS];
@@ -573,6 +631,7 @@ static void palette_rebuild_matches(const AppState *state, const ProjectView *vi
             item.score = ranked_scores[rank];
             item.node_index = index;
             item.is_dir = node->is_dir;
+            item.result_kind = PAL_RES_NODE;
 
             const char *name = tm_node_name(view, index);
             StrBuf title = sb_from_buf(item.title, sizeof(item.title));
@@ -590,7 +649,7 @@ static void palette_rebuild_matches(const AppState *state, const ProjectView *vi
                 tm_format_metric(tm_node_metric(node, state->metric), state->metric,
                                  item.shortcut, sizeof(item.shortcut));
             }
-            g_palette.matches[g_palette.match_count++] = item;
+            palette_insert_result(&item);
         }
     } else if (state->modal == MODAL_COMMAND_PALETTE) {
         int static_count = (int)(sizeof(STATIC_COMMANDS) / sizeof(STATIC_COMMANDS[0]));
@@ -693,7 +752,20 @@ static void palette_activate_match(App *app, AppState *state, const ProjectAPI *
     state->modal = MODAL_NONE;
     g_palette.mouse_choice = -1;
     if (modal_mode == MODAL_QUICK_JUMP) {
-        manager_jump_to_node(app, state, api, chosen.node_index);
+        if (chosen.result_kind == PAL_RES_TAB) {
+            tab_activate(app, state, api, chosen.node_index, chosen.argument, 1);
+            state->active_pane = chosen.node_index;
+            if (state->pane_kind[chosen.node_index] == PANE_FLOATING) {
+                pane_raise_floating(state, chosen.node_index);
+            }
+        } else if (chosen.result_kind == PAL_RES_RECENT_PROJ && api && api->view &&
+                   chosen.argument >= 0 && chosen.argument < api->view->recent_count) {
+            state->open_revision = api->view->revision;
+            state->pending = 1;
+            send_path(api, "open ", str8_cstring(api->view->recent[chosen.argument]));
+        } else {
+            manager_jump_to_node(app, state, api, chosen.node_index);
+        }
     } else if (modal_mode == MODAL_COMMAND_PALETTE) {
         manager_execute_command(app, state, api, chosen.command_id, chosen.argument);
     }
@@ -883,8 +955,8 @@ static void palette_draw(App *app, AppState *state, const ProjectAPI *api) {
     style(ui_column(app, "palette_caret"), 2, 18, 0, LIGHT_FG);
     UIWidget *right = ui_label(app, "palette_suffix", "%s",
                                *query ? (query + position)
-                                      : (is_commands ? "Type a command (hover or Up/Down previews)"
-                                                     : "Type a file or folder name (> for commands)"));
+                                      : (is_commands ? "Type a command or view://uri (Up/Down previews)"
+                                                     : "File, tab, >command, @project, or view://uri"));
     right->flags |= UI_MONO | UI_ELLIPSIS;
     right->color = *query ? LIGHT_FG : MUTED_FG;
     ui_end(app);
