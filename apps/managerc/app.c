@@ -268,6 +268,7 @@ static void files(App *app, AppState *st, const ProjectAPI *api,
 #include "source.h"
 #include "treemap_view.h"
 #include "diff_view.h"
+#include "treemap_diff_tip.h"
 #include "table_view.h"
 #include "decision_view.h"
 #include "palette.h"
@@ -549,6 +550,7 @@ void draw(App *app, AppState *st) {
     primary_tm = pane_primary_treemap(st);
     tm_release_stale_slots(st);
     g_tm_any_animating = 0;
+    tm_diff_tip_begin_frame();
 
     UIWidget *body = ui_row(app,"workspace");
     style(body,0,0,0,SEAM_BG);
@@ -699,9 +701,11 @@ void draw(App *app, AppState *st) {
         palette_draw(app, st, api);
         palette_needs_settle = (g_palette.mouse_choice != prev_mouse_choice);
     }
+    tm_diff_tip_end_frame(app, st);
     treemap_preferences_flush(st, api);
     app->window.event_driven = (st->files_velocity == 0.0f && st->source_velocity == 0.0f &&
                                 !st->pending && st->drag == 0 && !palette_needs_settle &&
-                                st->decision_copied_flash == 0 && !g_tm_any_animating);
+                                st->decision_copied_flash == 0 && !g_tm_any_animating &&
+                                !tm_diff_tip_needs_redraw());
     ui_end(app);
 }

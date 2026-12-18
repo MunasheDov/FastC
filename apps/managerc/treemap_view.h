@@ -1430,6 +1430,11 @@ static F32 tm_measure_ui_text(App *app, const char *text, int bold) {
     return (F32)len * app->text.size * 0.56f;
 }
 
+static int tm_diff_tip_track(App *app, const AppState *st, const ProjectAPI *api,
+                             const ProjectTreeNode *node, const char *relpath,
+                             int suppressed, int *out_too_large,
+                             int *out_added, int *out_removed, int *out_total_lines);
+
 static PaneHeaderAction treemap_pane(App *app, AppState *st, const ProjectAPI *api,
                                      int pane_index, int is_primary,
                                      int x, int y, int width, int height,
@@ -2018,24 +2023,41 @@ static PaneHeaderAction treemap_pane(App *app, AppState *st, const ProjectAPI *a
         info->color = tm->hover_node >= 0 ? LIGHT_FG : MUTED_FG;
         ui_tooltip(app, info, "%s", readout_text + 1);
         if (can_interact && tm->hover_node >= 0 && g_pane_overflow_open < 0) {
-            if (v->git_available) {
-                char age_text[32];
-                age_text[0] = '\0';
-                if (in->git_last_commit > 0) {
-                    format_relative_age(v->git_now, in->git_last_commit, age_text, sizeof(age_text));
+            int diff_too_large = 0, diff_add = 0, diff_rem = 0, diff_total = 0;
+            int rich_diff_tip = tm_diff_tip_track(app, st, api, in, rpath,
+                                                  locked || is_preview,
+                                                  &diff_too_large, &diff_add,
+                                                  &diff_rem, &diff_total);
+            if (!rich_diff_tip) {
+                if (v->git_available) {
+                    char age_text[32];
+                    age_text[0] = '\0';
+                    if (in->git_last_commit > 0) {
+                        format_relative_age(v->git_now, in->git_last_commit, age_text, sizeof(age_text));
+                    }
+                    if (diff_too_large) {
+                        ui_set_tooltip(app, "%s\n%u lines  \xc2\xb7  %u code  \xc2\xb7  %u stmts  \xc2\xb7  %s (%d.%d%%)\n%u %s%s%s  \xc2\xb7  %s\nDiff: +%d / -%d (%d lines \xc2\xb7 open Git Diff pane)",
+                                       rpath, in->lines, in->code_lines, in->statements, btxt,
+                                       pct10 / 10, pct10 % 10,
+                                       in->git_commits, in->git_commits == 1 ? "commit" : "commits",
+                                       age_text[0] ? "  \xc2\xb7  " : "", age_text,
+                                       git_status_label(in->git_status),
+                                       diff_add, diff_rem, diff_total);
+                    } else {
+                        ui_set_tooltip(app, "%s\n%u lines  \xc2\xb7  %u code  \xc2\xb7  %u stmts  \xc2\xb7  %s (%d.%d%%)\n%u %s%s%s%s%s  \xc2\xb7  %u in / %u out",
+                                       rpath, in->lines, in->code_lines, in->statements, btxt,
+                                       pct10 / 10, pct10 % 10,
+                                       in->git_commits, in->git_commits == 1 ? "commit" : "commits",
+                                       age_text[0] ? "  \xc2\xb7  " : "", age_text,
+                                       in->git_status != PROJECT_GIT_NONE ? "  \xc2\xb7  " : "",
+                                       in->git_status != PROJECT_GIT_NONE ? git_status_label(in->git_status) : "",
+                                       in->fan_in, in->fan_out);
+                    }
+                } else {
+                    ui_set_tooltip(app, "%s\n%u lines  \xc2\xb7  %u code  \xc2\xb7  %u stmts  \xc2\xb7  %s (%d.%d%%)\n%u in / %u out",
+                                   rpath, in->lines, in->code_lines, in->statements, btxt,
+                                   pct10 / 10, pct10 % 10, in->fan_in, in->fan_out);
                 }
-                ui_set_tooltip(app, "%s\n%u lines  \xc2\xb7  %u code  \xc2\xb7  %u stmts  \xc2\xb7  %s (%d.%d%%)\n%u %s%s%s%s%s  \xc2\xb7  %u in / %u out",
-                               rpath, in->lines, in->code_lines, in->statements, btxt,
-                               pct10 / 10, pct10 % 10,
-                               in->git_commits, in->git_commits == 1 ? "commit" : "commits",
-                               age_text[0] ? "  \xc2\xb7  " : "", age_text,
-                               in->git_status != PROJECT_GIT_NONE ? "  \xc2\xb7  " : "",
-                               in->git_status != PROJECT_GIT_NONE ? git_status_label(in->git_status) : "",
-                               in->fan_in, in->fan_out);
-            } else {
-                ui_set_tooltip(app, "%s\n%u lines  \xc2\xb7  %u code  \xc2\xb7  %u stmts  \xc2\xb7  %s (%d.%d%%)\n%u in / %u out",
-                               rpath, in->lines, in->code_lines, in->statements, btxt,
-                               pct10 / 10, pct10 % 10, in->fan_in, in->fan_out);
             }
         }
     } else {
