@@ -1181,7 +1181,17 @@ static PaneHeaderAction decision_view_pane(App *app, AppState *state, const Proj
             DecisionCardButton buttons[7];
             int btn_count = decision_card_buttons(pane_x, card_y, content_w, item, is_editing, buttons);
             for (int b = 0; b < btn_count; ++b) {
-                if (mouse_x >= buttons[b].x && mouse_x < buttons[b].x + buttons[b].w &&
+                int x0 = buttons[b].x;
+                int x1 = buttons[b].x + buttons[b].w;
+                if (b > 0) {
+                    int prev_end = buttons[b - 1].x + buttons[b - 1].w;
+                    if (x0 > prev_end) x0 = prev_end + (x0 - prev_end + 1) / 2;
+                }
+                if (b + 1 < btn_count) {
+                    int next_start = buttons[b + 1].x;
+                    if (next_start > x1) x1 = x1 + (next_start - x1 + 1) / 2;
+                }
+                if (mouse_x >= x0 && mouse_x < x1 &&
                     mouse_y >= buttons[b].y && mouse_y < buttons[b].y + buttons[b].h) {
                     hovered_action = buttons[b].action_id;
                     hovered_tooltip = buttons[b].tooltip;

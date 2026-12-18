@@ -53,7 +53,7 @@ typedef struct UINode {
     int first_child, last_child, next_sibling;
     int prev_match, next_match;
     f32 natural[2];
-    mu_Rect rect, clip;
+    mu_Rect rect, clip, hit;
     UISignal signal;
     f32 progress;
 } UINode;
@@ -1094,6 +1094,7 @@ static void layout_all(App *a, mu_Rect screen) {
     UITree *cur = cur_tree(u);
     cur->nodes[0].rect = screen;
     cur->nodes[0].clip = screen;
+    cur->nodes[0].hit  = screen;
     for (int idx = 0; idx < cur->count; ++idx) {
         UINode *n = &cur->nodes[idx];
         mu_Rect rect = n->rect;
@@ -1120,6 +1121,7 @@ static void layout_all(App *a, mu_Rect screen) {
                     ui_fail("floating widgets require pixel width and height");
                 c->rect = mu_rect(c->w.x, c->w.y, (int)c->natural[0], (int)c->natural[1]);
                 c->clip = intersect(c->rect, cur->nodes[0].clip);
+                c->hit  = c->clip;
                 continue;
             }
             f32 w = resolve(c->w.width, c->natural[0], inner.w);
@@ -1128,7 +1130,119 @@ static void layout_all(App *a, mu_Rect screen) {
             if (axis == 1 && c->w.height.kind == UI_SIZE_FILL) h = share;
             c->rect = mu_rect(axis ? inner.x : (int)cursor, axis ? (int)cursor : inner.y, (int)w, (int)h);
             c->clip = intersect(c->rect, child_clip);
+            c->hit  = c->clip;
             cursor += (axis ? h : w) + positive(n->w.gap);
+        }
+        /* Eliminate dead-space hit gaps between consecutive interactive siblings in
+         * lists, menus, and toolbars while keeping visual rect/clip untouched. */
+        if (n->row >= 0 && n->clip.w > 0 && n->clip.h > 0) {
+            int prev_idx = 0;
+            int first_vis = 0;
+            int last_vis = 0;
+            for (int i = n->first_child; i; i = cur->nodes[i].next_sibling) {
+                UINode *c = &cur->nodes[i];
+                if (c->w.flags & UI_FLOATING) continue;
+                int c_live = (c->w.flags & UI_INTERACTIVE) && !(c->w.flags & UI_DISABLED) &&
+                             c->clip.w > 0 && c->clip.h > 0;
+                if (c_live) {
+                    if (!first_vis) first_vis = i;
+                    last_vis = i;
+                }
+                if (prev_idx > 0 && c_live) {
+                    UINode *p = &cur->nodes[prev_idx];
+                    int p_live = (p->w.flags & UI_INTERACTIVE) && !(p->w.flags & UI_DISABLED) &&
+                                 p->clip.w > 0 && p->clip.h > 0;
+                    if (p_live) {
+                        if (axis == 1) {
+                            int p_end = p->hit.y + p->hit.h;
+                            int c_start = c->hit.y;
+                            if (c_start > p_end) {
+                                int mid = p_end + (c_start - p_end + 1) / 2;
+                                p->hit.h = Max(0, mid - p->hit.y);
+                                int c_end = c->hit.y + c->hit.h;
+                                c->hit.y = mid;
+                                c->hit.h = Max(0, c_end - mid);
+                                p->hit = intersect(p->hit, n->clip);
+                                c->hit = intersect(c->hit, n->clip);
+                            }
+                        } else {
+                            int p_end = p->hit.x + p->hit.w;
+                            int c_start = c->hit.x;
+                            if (c_start > p_end) {
+                                int mid = p_end + (c_start - p_end + 1) / 2;
+                                p->hit.w = Max(0, mid - p->hit.x);
+                                int c_end = c->hit.x + c->hit.w;
+                                c->hit.x = mid;
+                                c->hit.w = Max(0, c_end - mid);
+                                p->hit = intersect(p->hit, n->clip);
+                                c->hit = intersect(c->hit, n->clip);
+                            }
+                        }
+                    }
+                }
+                prev_idx = i;
+            }
+            if ((n->w.flags & UI_FLOATING) && first_vis > 0) {
+                int pad_lim = pad + 2;
+                for (int i = n->first_child; i; i = cur->nodes[i].next_sibling) {
+                    UINode *c = &cur->nodes[i];
+                    if ((c->w.flags & UI_FLOATING) || !(c->w.flags & UI_INTERACTIVE) ||
+                        (c->w.flags & UI_DISABLED) || c->clip.w <= 0 || c->clip.h <= 0) {
+                        continue;
+                    }
+                    if (axis == 1) {
+                        if (c->hit.x > n->clip.x && c->hit.x - n->clip.x <= pad_lim) {
+                            int x_end = c->hit.x + c->hit.w;
+                            c->hit.x = n->clip.x;
+                            c->hit.w = Max(0, x_end - c->hit.x);
+                        }
+                        int n_right = n->clip.x + n->clip.w;
+                        int c_right = c->hit.x + c->hit.w;
+                        if (n_right > c_right && n_right - c_right <= pad_lim) {
+                            c->hit.w = n_right - c->hit.x;
+                        }
+                    } else {
+                        if (c->hit.y > n->clip.y && c->hit.y - n->clip.y <= pad_lim) {
+                            int y_end = c->hit.y + c->hit.h;
+                            c->hit.y = n->clip.y;
+                            c->hit.h = Max(0, y_end - c->hit.y);
+                        }
+                        int n_bot = n->clip.y + n->clip.h;
+                        int c_bot = c->hit.y + c->hit.h;
+                        if (n_bot > c_bot && n_bot - c_bot <= pad_lim) {
+                            c->hit.h = n_bot - c->hit.y;
+                        }
+                    }
+                    c->hit = intersect(c->hit, n->clip);
+                }
+                UINode *first_n = &cur->nodes[first_vis];
+                UINode *last_n  = &cur->nodes[last_vis];
+                if (axis == 1) {
+                    if (first_n->hit.y > n->clip.y && first_n->hit.y - n->clip.y <= pad_lim) {
+                        int y_end = first_n->hit.y + first_n->hit.h;
+                        first_n->hit.y = n->clip.y;
+                        first_n->hit.h = Max(0, y_end - first_n->hit.y);
+                    }
+                    int n_bot = n->clip.y + n->clip.h;
+                    int l_bot = last_n->hit.y + last_n->hit.h;
+                    if (n_bot > l_bot && n_bot - l_bot <= pad_lim) {
+                        last_n->hit.h = n_bot - last_n->hit.y;
+                    }
+                } else {
+                    if (first_n->hit.x > n->clip.x && first_n->hit.x - n->clip.x <= pad_lim) {
+                        int x_end = first_n->hit.x + first_n->hit.w;
+                        first_n->hit.x = n->clip.x;
+                        first_n->hit.w = Max(0, x_end - first_n->hit.x);
+                    }
+                    int n_right = n->clip.x + n->clip.w;
+                    int l_right = last_n->hit.x + last_n->hit.w;
+                    if (n_right > l_right && n_right - l_right <= pad_lim) {
+                        last_n->hit.w = n_right - last_n->hit.x;
+                    }
+                }
+                first_n->hit = intersect(first_n->hit, n->clip);
+                last_n->hit  = intersect(last_n->hit, n->clip);
+            }
         }
     }
 }
@@ -1210,7 +1324,8 @@ void fastc_begin(App *a, FrameInput *in, Arena *arena) {
     if (u->valid_previous) {
         for (int i = prev->paint_count - 1; i >= 0; i--) {
             const UINode *p = &prev->nodes[prev->paint_order[i]];
-            if ((p->w.flags & UI_DISABLED) || !inside(p->clip, a->input.mouse_x, a->input.mouse_y))
+            mu_Rect hr = (p->w.flags & UI_INTERACTIVE) ? p->hit : p->clip;
+            if ((p->w.flags & UI_DISABLED) || !inside(hr, a->input.mouse_x, a->input.mouse_y))
                 continue;
             if (p->floating > 0) u->pointer_in_floating = 1;
             if (p->w.flags & UI_INTERACTIVE) {
@@ -1222,7 +1337,8 @@ void fastc_begin(App *a, FrameInput *in, Arena *arena) {
         }
         for (int i = prev->paint_count - 1; i >= 0; i--) {
             const UINode *p = &prev->nodes[prev->paint_order[i]];
-            if (!inside(p->clip, a->input.mouse_x, a->input.mouse_y))
+            mu_Rect hr = (p->w.flags & UI_INTERACTIVE) ? p->hit : p->clip;
+            if (!inside(hr, a->input.mouse_x, a->input.mouse_y))
                 continue;
             if (p->w.tooltip && p->w.tooltip[0]) {
                 u->tooltip_hover = p->lifetime;

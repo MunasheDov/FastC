@@ -756,6 +756,176 @@ int main(void) {
         fastc_shutdown(&a);
     }
 
+    /* Zero dead-space hit-testing in lists, rows, and floating dropdown menus. */
+    {
+        App a;
+        fastc_init(&a, &ds, NULL);
+        FrameInput fi = {0};
+        fi.screen_w = 480;
+        fi.screen_h = 360;
+
+        /* 1. Vertical list with 6px gaps: every pixel from top of item_0 to bottom of item_2 hits one item. */
+        int x_mid = 60;
+        fastc_begin(&a, &fi, NULL);
+        UIWidget *col = ui_column(&a, "vlist");
+        col->width = ui_px(160);
+        col->gap = 6;
+        ui_begin(&a, col);
+        for (int i = 0; i < 3; ++i) {
+            char key[16];
+            cstr_fmt(key, sizeof(key), "v_%d", i);
+            UIWidget *btn = ui_button(&a, key, "Item %d", i);
+            btn->width = ui_fill();
+            btn->height = ui_px(24);
+        }
+        ui_end(&a);
+        fastc_end(&a);
+
+        /* Items sit at y=10..34, 40..64, 70..94 (gaps at 34..40 and 64..70). */
+        for (int y = 10; y < 94; ++y) {
+            fi.mouse_x = (f32)x_mid;
+            fi.mouse_y = (f32)y;
+            fastc_begin(&a, &fi, NULL);
+            col = ui_column(&a, "vlist");
+            col->width = ui_px(160);
+            col->gap = 6;
+            ui_begin(&a, col);
+            int hits = 0;
+            int hit_idx = -1;
+            for (int i = 0; i < 3; ++i) {
+                char key[16];
+                cstr_fmt(key, sizeof(key), "v_%d", i);
+                UIWidget *btn = ui_button(&a, key, "Item %d", i);
+                btn->width = ui_fill();
+                btn->height = ui_px(24);
+                if (ui_signal(&a, btn).hovered) {
+                    hits++;
+                    hit_idx = i;
+                }
+            }
+            ui_end(&a);
+            fastc_end(&a);
+            assert(hits == 1);
+            if (y < 37) assert(hit_idx == 0);
+            else if (y < 67) assert(hit_idx == 1);
+            else assert(hit_idx == 2);
+        }
+
+        /* 2. Horizontal row with 6px gaps + non-interactive spacer isolation. */
+        fi.mouse_x = 0;
+        fi.mouse_y = 0;
+        fastc_begin(&a, &fi, NULL);
+        UIWidget *row = ui_row(&a, "hlist");
+        row->width = ui_px(300);
+        row->height = ui_px(26);
+        row->gap = 6;
+        ui_begin(&a, row);
+        UIWidget *h0 = ui_button(&a, "h0", "A");
+        h0->width = ui_px(40);
+        h0->height = ui_px(26);
+        UIWidget *h1 = ui_button(&a, "h1", "B");
+        h1->width = ui_px(40);
+        h1->height = ui_px(26);
+        UIWidget *sp = ui_label(&a, "sp", "");
+        sp->width = ui_fill();
+        UIWidget *h2 = ui_button(&a, "h2", "C");
+        h2->width = ui_px(40);
+        h2->height = ui_px(26);
+        ui_end(&a);
+        fastc_end(&a);
+
+        /* h0 is x=10..50, gap 50..56, h1 is x=56..96. Every pixel x=10..95 must hit h0 or h1. */
+        for (int x = 10; x < 96; ++x) {
+            fi.mouse_x = (f32)x;
+            fi.mouse_y = 22.0f;
+            fastc_begin(&a, &fi, NULL);
+            row = ui_row(&a, "hlist");
+            row->width = ui_px(300);
+            row->height = ui_px(26);
+            row->gap = 6;
+            ui_begin(&a, row);
+            h0 = ui_button(&a, "h0", "A");
+            h0->width = ui_px(40);
+            h0->height = ui_px(26);
+            h1 = ui_button(&a, "h1", "B");
+            h1->width = ui_px(40);
+            h1->height = ui_px(26);
+            sp = ui_label(&a, "sp", "");
+            sp->width = ui_fill();
+            h2 = ui_button(&a, "h2", "C");
+            h2->width = ui_px(40);
+            h2->height = ui_px(26);
+            int hits = (ui_signal(&a, h0).hovered ? 1 : 0) + (ui_signal(&a, h1).hovered ? 1 : 0);
+            ui_end(&a);
+            fastc_end(&a);
+            assert(hits == 1);
+        }
+        /* Center of spacer (x=180) must NOT hit h1 or h2. */
+        fi.mouse_x = 180.0f;
+        fi.mouse_y = 22.0f;
+        fastc_begin(&a, &fi, NULL);
+        row = ui_row(&a, "hlist");
+        row->width = ui_px(300);
+        row->height = ui_px(26);
+        row->gap = 6;
+        ui_begin(&a, row);
+        h0 = ui_button(&a, "h0", "A");
+        h0->width = ui_px(40);
+        h0->height = ui_px(26);
+        h1 = ui_button(&a, "h1", "B");
+        h1->width = ui_px(40);
+        h1->height = ui_px(26);
+        sp = ui_label(&a, "sp", "");
+        sp->width = ui_fill();
+        h2 = ui_button(&a, "h2", "C");
+        h2->width = ui_px(40);
+        h2->height = ui_px(26);
+        assert(!ui_signal(&a, h1).hovered && !ui_signal(&a, h2).hovered);
+        ui_end(&a);
+        fastc_end(&a);
+
+        /* 3. Floating dropdown popup: zero dead pixels across 1px inter-option gaps and 3px border padding. */
+        fastc_reset_ui(&a);
+        const char *opts[] = { "Alpha", "Beta", "Gamma" };
+        i32 val = 2, preview = 2;
+        fi.mouse_x = 0;
+        fi.mouse_y = 0;
+        fi.mouse_went_down = 0;
+        fi.mouse_held = 0;
+        fastc_begin(&a, &fi, NULL);
+        UIWidget *dd = ui_dropdown(&a, "zdd", &val, &preview, opts, 3);
+        dd->width = ui_px(140);
+        dd->height = ui_px(26);
+        fastc_end(&a);
+        int dcx = 0, dcy = 0;
+        assert(fastc_find_widget_center(&a, "zdd", &dcx, &dcy));
+        fi.mouse_x = (f32)dcx;
+        fi.mouse_y = (f32)dcy;
+        fi.mouse_went_down = 2;
+        fi.mouse_held = 2;
+        fastc_begin(&a, &fi, NULL);
+        dd = ui_dropdown(&a, "zdd", &val, &preview, opts, 3);
+        dd->width = ui_px(140);
+        dd->height = ui_px(26);
+        fastc_end(&a);
+        fi.mouse_went_down = 0;
+        fi.mouse_held = 0;
+
+        /* Popup is at x=10..150, y=38..38+(3*28+2+6)=130 (row_h=28 at text.size=18, pad=3, gap=1).
+         * Sweep y across top padding, row 0, gap 0-1, row 1 (never reverting to val=2!). */
+        for (int y = 38; y < 98; ++y) {
+            fi.mouse_x = 11.0f; /* inside 3px left border padding! */
+            fi.mouse_y = (f32)y;
+            fastc_begin(&a, &fi, NULL);
+            dd = ui_dropdown(&a, "zdd", &val, &preview, opts, 3);
+            dd->width = ui_px(140);
+            dd->height = ui_px(26);
+            fastc_end(&a);
+            assert(preview == 0 || preview == 1);
+        }
+        fastc_shutdown(&a);
+    }
+
     draw_stream_free(&ds);
 
     /* Freestanding cstr_fmt / sb_fmt formatting coverage. */
