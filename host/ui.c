@@ -900,6 +900,12 @@ b32 ui_is_focused(App *a, UIWidget *w) {
     return (a && a->ui && w && a->ui->focus != 0 && a->ui->focus == node(w)->lifetime) ? 1 : 0;
 }
 
+void ui_set_root_padding(App *a, f32 pad) {
+    if (!a || !a->ui || !a->ui->in_frame) return;
+    UITree *cur = cur_tree(a->ui);
+    if (cur->count > 0) cur->nodes[0].w.padding = pad > 0.0f ? pad : 0.0f;
+}
+
 static void widget_text(App *a, UIWidget *w, const char *fmt, ...) {
     va_list ap;
     va_start(ap, fmt);
@@ -939,6 +945,18 @@ UIWidget *ui_slider(App *a, const char *key, f32 *v, f32 low, f32 high) {
             undo_track(a, n->lifetime, 1, v, sizeof(*v));
             n->signal.changed = 1;
             *v = next;
+        }
+    } else if (n->signal.hovered && a->input.wheel_y != 0.0f && high > low && n->prev_match >= 0) {
+        const UINode *pn = &prev_tree(a->ui)->nodes[n->prev_match];
+        if (!(pn->w.flags & UI_DISABLED)) {
+            b32 fine = (a->input.modifiers & MODIFIER_SHIFT) != 0 || key_is_held(&a->input, KEY_SHIFT);
+            f32 step = (high - low) * (fine ? 0.01f : 0.05f);
+            f32 next = Clamp(low, *v + a->input.wheel_y * step, high);
+            if (next != *v) {
+                undo_track(a, n->lifetime, 1, v, sizeof(*v));
+                n->signal.changed = 1;
+                *v = next;
+            }
         }
     }
     widget_text(a, w, "%.2f", (double)*v);

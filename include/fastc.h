@@ -169,6 +169,8 @@ void ui_begin(App *, UIWidget *);
 void ui_end(App *);
 void ui_push_size(App *, UISize width, UISize height);
 void ui_pop_size(App *);
+/* Override the implicit root viewport padding (defaults to 10px per frame). */
+void ui_set_root_padding(App *, f32 pad);
 /* Signals use last frame's clipped geometry matched via two-tree sibling walk.
  * New appearances and resize frames do not interact. Click fires on press
  * (clicked aliases pressed). Local keys should be unique per kind within a parent. */

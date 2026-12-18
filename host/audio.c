@@ -425,10 +425,10 @@ AudioStream *audio_stream_open(int headless) {
         if (!dev) dev = "default";
         snd_pcm_t *pcm = NULL;
         if (snd_pcm_open(&pcm, dev, SND_PCM_STREAM_PLAYBACK, 0) == 0) {
-            /* 45ms latency target: responsive seek/pause with glitch-free streaming. */
+            /* 60ms latency target: instant seek/pause with glitch-free PulseAudio/ALSA streaming. */
             if (snd_pcm_set_params(pcm, SND_PCM_FORMAT_FLOAT_LE,
                                    SND_PCM_ACCESS_RW_INTERLEAVED,
-                                   HOST_AUDIO_CHANNELS, HOST_AUDIO_SAMPLE_RATE, 1, 45000) == 0) {
+                                   HOST_AUDIO_CHANNELS, HOST_AUDIO_SAMPLE_RATE, 1, 60000) == 0) {
                 s->pcm = pcm;
             } else {
                 snd_pcm_close(pcm);
@@ -439,14 +439,31 @@ AudioStream *audio_stream_open(int headless) {
     return s;
 }
 
-void audio_stream_flush(AudioStream *s) {
+void audio_stream_stop(AudioStream *s) {
     if (!s) return;
 #if defined(AUDIO_BACKEND_LINUX)
     if (s->pcm) {
         snd_pcm_drop(s->pcm);
-        snd_pcm_prepare(s->pcm);
     }
 #endif
+}
+
+void audio_stream_prepare(AudioStream *s) {
+    if (!s) return;
+#if defined(AUDIO_BACKEND_LINUX)
+    if (s->pcm) {
+        snd_pcm_prepare(s->pcm);
+        /* Prime a tiny 5.3ms silent cushion so PulseAudio/ALSA never starts on an
+         * underrun/resampler drift spike right after a seek or track switch. */
+        static const f32 silence[256 * 2];
+        snd_pcm_writei(s->pcm, silence, 256);
+    }
+#endif
+}
+
+void audio_stream_flush(AudioStream *s) {
+    audio_stream_stop(s);
+    audio_stream_prepare(s);
 }
 
 i32 audio_stream_write(AudioStream *s, const f32 *samples, i32 frames) {

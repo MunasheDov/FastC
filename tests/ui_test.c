@@ -1291,6 +1291,65 @@ int main(void) {
         fastc_shutdown(&a);
     }
 
+    /* Slider mouse wheel adjustment (normal 5%, Shift fine 1%, undo) & ui_set_root_padding(0). */
+    {
+        typedef struct { f32 gain; } WheelState;
+        WheelState st = { .gain = 0.50f };
+        App a;
+        fastc_init(&a, &ds, NULL);
+        undo_bind(&a, &st, sizeof st);
+        FrameInput fi = {0};
+        fi.screen_w = 400;
+        fi.screen_h = 200;
+
+        fastc_begin(&a, &fi, NULL);
+        ui_set_root_padding(&a, 0.0f);
+        UIWidget *sl = ui_slider(&a, "gain_sl", &st.gain, 0.0f, 1.0f);
+        sl->width = ui_px(120);
+        sl->height = ui_px(24);
+        sl->radius = 4.0f;
+        sl->flags |= UI_NO_TEXT;
+        fastc_end(&a);
+
+        int cx = 0, cy = 0;
+        assert(fastc_find_widget_center(&a, "gain_sl", &cx, &cy));
+        /* Root padding = 0 places the 120x24 slider at x=0..120, y=0..24 -> center (60, 12). */
+        assert(cx == 60 && cy == 12);
+
+        /* Normal scroll up (+1) -> +0.05 */
+        fi.mouse_x = (f32)cx;
+        fi.mouse_y = (f32)cy;
+        fi.wheel_y = 1.0f;
+        fastc_begin(&a, &fi, NULL);
+        ui_set_root_padding(&a, 0.0f);
+        sl = ui_slider(&a, "gain_sl", &st.gain, 0.0f, 1.0f);
+        sl->width = ui_px(120);
+        sl->height = ui_px(24);
+        assert(ui_signal(&a, sl).changed);
+        fastc_end(&a);
+        assert(st.gain > 0.549f && st.gain < 0.551f);
+
+        /* Shift+scroll down (-1) -> -0.01 */
+        fi.modifiers = MODIFIER_SHIFT;
+        fi.wheel_y = -1.0f;
+        fastc_begin(&a, &fi, NULL);
+        ui_set_root_padding(&a, 0.0f);
+        sl = ui_slider(&a, "gain_sl", &st.gain, 0.0f, 1.0f);
+        sl->width = ui_px(120);
+        sl->height = ui_px(24);
+        assert(ui_signal(&a, sl).changed);
+        fastc_end(&a);
+        assert(st.gain > 0.539f && st.gain < 0.541f);
+
+        /* Ctrl+Z undoes Shift step, then normal step. */
+        shortcut(&a, 'z', 0);
+        assert(st.gain > 0.549f && st.gain < 0.551f);
+        shortcut(&a, 'z', 0);
+        assert(st.gain > 0.499f && st.gain < 0.501f);
+
+        fastc_shutdown(&a);
+    }
+
     draw_stream_free(&ds);
 
     /* Freestanding cstr_fmt / sb_fmt formatting coverage. */
