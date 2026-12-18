@@ -1914,6 +1914,175 @@ dead: {
     }
 }
 
+#ifdef USE_LIBTCC_JIT
+static int host_find_manifest_slot(const char *name) {
+    if (!name || !*name) return -1;
+    for (int index = 0; index < FASTC_AUX_PLUGINS_MAX; ++index) {
+        if (host_manifest[index].name[0] && cstr_eq(host_manifest[index].name, name)) {
+            return index;
+        }
+    }
+    return -1;
+}
+
+static void supervisor_rpc_reload_plugin(const char *args, char *reply, usize cap) {
+    char pname[64] = "", err[4096] = "";
+    s8 cur = s8_from_cstr(args);
+    s8 w = s8_next_word(&cur);
+    if (w.len <= 0) {
+        cstr_fmt(reply, cap, "ERR bad_args cmd=reload_plugin\n");
+        return;
+    }
+    s8_copy_z(w, pname, sizeof pname);
+    int found = host_find_manifest_slot(pname);
+    if (found < 0) {
+        cstr_fmt(reply, cap, "ERR unknown_plugin name=%s\n", pname);
+        return;
+    }
+    if (send_aux_plugin_slot(g_rt.guest_ipc_fd, found + 1, &host_manifest[found], 1,
+                             reply, cap, err, sizeof err) < 0) {
+        cstr_fmt(reply, cap, "ERR plugin_reload_failed plugin=%s %s\n", pname, err);
+    } else {
+        host_capture_snapshot();
+    }
+}
+
+static void supervisor_rpc_load_plugin(const char *args, char *reply, usize cap) {
+    char pname[64] = "", raw_dir[512] = "", err[4096] = "";
+    s8 cur = s8_from_cstr(args);
+    s8 w_name = s8_next_word(&cur);
+    s8 w_dir = s8_next_word(&cur);
+    s8_copy_z(w_name, pname, sizeof pname);
+    s8_copy_z(w_dir, raw_dir, sizeof raw_dir);
+    if (w_name.len <= 0 || w_dir.len <= 0 || !valid_dynamic_plugin_name(pname)) {
+        cstr_fmt(reply, cap, "ERR bad_args cmd=plugin_load usage=\"plugin load <name> <dir>\"\n");
+        return;
+    }
+    char resolved_dir[512];
+    if (raw_dir[0] == '/') {
+        cstr_fmt(resolved_dir, sizeof resolved_dir, "%s", raw_dir);
+    } else {
+        char probe[1024];
+        cstr_fmt(probe, sizeof probe, "%s/%s/app.c", g_rt.app_dir, raw_dir);
+        if (os_file_readable(probe)) cstr_fmt(resolved_dir, sizeof resolved_dir, "%s/%s", g_rt.app_dir, raw_dir);
+        else cstr_fmt(resolved_dir, sizeof resolved_dir, "%s", raw_dir);
+    }
+    int slot_index = host_find_manifest_slot(pname);
+    int is_reload = (slot_index >= 0);
+    if (slot_index < 0) {
+        for (int index = 0; index < FASTC_AUX_PLUGINS_MAX; ++index) {
+            if (!host_manifest[index].name[0]) {
+                slot_index = index;
+                break;
+            }
+        }
+    }
+    if (slot_index < 0) {
+        cstr_fmt(reply, cap, "ERR no_free_plugin_slots max=%d\n", FASTC_AUX_PLUGINS_MAX);
+        return;
+    }
+    PluginManifestEntry candidate;
+    MemoryZero(&candidate, sizeof candidate);
+    cstr_fmt(candidate.name, sizeof candidate.name, "%s", pname);
+    cstr_fmt(candidate.dir, sizeof candidate.dir, "%s", resolved_dir);
+    if (send_aux_plugin_slot(g_rt.guest_ipc_fd, slot_index + 1, &candidate, is_reload,
+                             reply, cap, err, sizeof err) < 0) {
+        cstr_fmt(reply, cap, "ERR plugin_load_failed plugin=%s %s\n", pname, err);
+        return;
+    }
+    host_manifest[slot_index] = candidate;
+    if (slot_index + 1 > host_manifest_count) host_manifest_count = slot_index + 1;
+    host_capture_snapshot();
+}
+
+static void supervisor_rpc_unload_plugin(const char *args, char *reply, usize cap) {
+    char pname[64] = "";
+    s8 cur = s8_from_cstr(args);
+    s8 w = s8_next_word(&cur);
+    if (w.len <= 0) {
+        cstr_fmt(reply, cap, "ERR bad_args cmd=plugin_unload\n");
+        return;
+    }
+    s8_copy_z(w, pname, sizeof pname);
+    int found = host_find_manifest_slot(pname);
+    if (found < 0) {
+        cstr_fmt(reply, cap, "ERR unknown_plugin name=%s\n", pname);
+        return;
+    }
+    i32 slot_id = (i32)(found + 1);
+    u32 t = 0, l = 0;
+    unsigned char *pl = NULL;
+    if (ipc_send(g_rt.guest_ipc_fd, GMSG_AUX_UNLOAD, &slot_id, sizeof(slot_id)) < 0 ||
+        ipc_recv_timeout(g_rt.guest_ipc_fd, &t, &pl, &l, 3000) < 0 || t != GMSG_REPLY || !pl) {
+        os_mem_free(pl);
+        cstr_fmt(reply, cap, "ERR guest_unavailable\n");
+        return;
+    }
+    usize copy = l < cap - 1 ? l : cap - 1;
+    MemoryCopy(reply, pl, copy);
+    reply[copy] = '\0';
+    int ok = cstr_starts_with((const char *)pl, "OK ");
+    os_mem_free(pl);
+    if (ok) {
+        MemoryZero(&host_manifest[found], sizeof host_manifest[found]);
+        host_capture_snapshot();
+    }
+}
+
+/* Returns: 1 = sent cleanly, 0 = bad args/compile error (reply filled), -1 = IPC send failed. */
+static int supervisor_rpc_send_probe(const char *code, char *reply, usize cap) {
+    i32 args[2];
+    for (int i = 0; i < 2; i++) {
+        const char *end = NULL;
+        i64 n = cstr_parse_i64_prefix(code, &end);
+        if (!end || code == end || (*end != ' ' && *end != '\t') ||
+            n < -2147483647LL - 1LL || n > 2147483647LL || (!i && (n < 0 || n >= PROBE_SLOTS))) {
+            cstr_fmt(reply, cap, "ERR bad_args cmd=probe_set\n");
+            return 0;
+        }
+        args[i] = (i32)n;
+        while (*end == ' ' || *end == '\t') end++;
+        code = end;
+    }
+    char err[4096] = "";
+    int fd = module_compile_probe(code, err, sizeof(err));
+    if (fd < 0) {
+        cstr_fmt(reply, cap, "ERR probe_compile_failed %s\n", err);
+        return 0;
+    }
+    int sent = send_candidate(g_rt.guest_ipc_fd, GMSG_PROBE_MODULE, args, sizeof(args), fd);
+    os_fd_close(fd);
+    return sent == 0 ? 1 : -1;
+}
+#endif
+
+static int supervisor_commit_app_reload(const char *candidate_schema, int *pending_fd,
+                                        char *reply, usize cap) {
+#ifdef USE_LIBTCC_JIT
+    if (*pending_fd >= 0) {
+        module_artifact_retain(g_rt.active_gen, *pending_fd);
+        *pending_fd = -1;
+    }
+#endif
+    /* Never fall back to the previous module's checkpoint if capture fails. */
+    os_mem_free(g_rt.state_snapshot);
+    g_rt.state_snapshot = NULL;
+    g_rt.state_snapshot_len = 0;
+    os_mem_free(checkpoint_undo.data);
+    MemoryZero(&checkpoint_undo, sizeof(checkpoint_undo));
+    s8_copy_z(s8_from_cstr(candidate_schema), runner_schema, sizeof runner_schema);
+    if (!commit_stage(g_rt.committed_tick, 1)) {
+        cstr_fmt(reply, cap, "ERR invalid_state_stage\n");
+        os_ipc_shutdown(g_rt.guest_ipc_fd);
+        return 0;
+    }
+#ifdef USE_LIBTCC_JIT
+    jit_start_bg_clang(g_rt.active_gen);
+#endif
+    host_capture_snapshot();
+    return 1;
+}
+
 int host_supervisor_rpc(const char *packet, char *reply, usize cap) {
     if (!host_supervisor_alive()) {
         cstr_fmt(reply, cap, "ERR guest_unavailable (dead or wedged; see overlay/log)\n");
@@ -1924,144 +2093,28 @@ int host_supervisor_rpc(const char *packet, char *reply, usize cap) {
         cstr_fmt(reply, cap, "ERR eval_disabled_in_split\n");
         return 1;
     }
-    int reload = cstr_eq(packet, "reload") || cstr_eq(packet, "reload force");
-    int sent;
-    int pending_fd = -1;
-    char candidate_schema[sizeof(runner_schema)];
 #ifdef USE_LIBTCC_JIT
-    char err[4096] = "";
     if (cstr_starts_with(packet, "reload plugin ")) {
-        char pname[64] = "";
-        s8 cur = s8_from_cstr(packet + 14);
-        s8 w = s8_next_word(&cur);
-        if (w.len <= 0) {
-            cstr_fmt(reply, cap, "ERR bad_args cmd=reload_plugin\n");
-            return 1;
-        }
-        s8_copy_z(w, pname, sizeof pname);
-        int found = -1;
-        for (int index = 0; index < FASTC_AUX_PLUGINS_MAX; ++index) {
-            if (host_manifest[index].name[0] && cstr_eq(host_manifest[index].name, pname)) {
-                found = index;
-                break;
-            }
-        }
-        if (found < 0) {
-            cstr_fmt(reply, cap, "ERR unknown_plugin name=%s\n", pname);
-            return 1;
-        }
-        if (send_aux_plugin_slot(g_rt.guest_ipc_fd, found + 1, &host_manifest[found], 1,
-                                 reply, cap, err, sizeof err) < 0) {
-            cstr_fmt(reply, cap, "ERR plugin_reload_failed plugin=%s %s\n", pname, err);
-        } else {
-            host_capture_snapshot();
-        }
+        supervisor_rpc_reload_plugin(packet + 14, reply, cap);
         return 1;
     }
     if (cstr_starts_with(packet, "plugin load ")) {
-        char pname[64] = "";
-        char raw_dir[512] = "";
-        s8 cur = s8_from_cstr(packet + 12);
-        s8 w_name = s8_next_word(&cur);
-        s8 w_dir = s8_next_word(&cur);
-        s8_copy_z(w_name, pname, sizeof pname);
-        s8_copy_z(w_dir, raw_dir, sizeof raw_dir);
-        if (w_name.len <= 0 || w_dir.len <= 0 || !valid_dynamic_plugin_name(pname)) {
-            cstr_fmt(reply, cap, "ERR bad_args cmd=plugin_load usage=\"plugin load <name> <dir>\"\n");
-            return 1;
-        }
-        char resolved_dir[512];
-        if (raw_dir[0] == '/') {
-            cstr_fmt(resolved_dir, sizeof resolved_dir, "%s", raw_dir);
-        } else {
-            char probe[1024];
-            cstr_fmt(probe, sizeof probe, "%s/%s/app.c", g_rt.app_dir, raw_dir);
-            if (os_file_readable(probe)) {
-                cstr_fmt(resolved_dir, sizeof resolved_dir, "%s/%s", g_rt.app_dir, raw_dir);
-            } else {
-                cstr_fmt(resolved_dir, sizeof resolved_dir, "%s", raw_dir);
-            }
-        }
-        int slot_index = -1;
-        int is_reload = 0;
-        for (int index = 0; index < FASTC_AUX_PLUGINS_MAX; ++index) {
-            if (host_manifest[index].name[0] && cstr_eq(host_manifest[index].name, pname)) {
-                slot_index = index;
-                is_reload = 1;
-                break;
-            }
-        }
-        if (slot_index < 0) {
-            for (int index = 0; index < FASTC_AUX_PLUGINS_MAX; ++index) {
-                if (!host_manifest[index].name[0]) {
-                    slot_index = index;
-                    break;
-                }
-            }
-        }
-        if (slot_index < 0) {
-            cstr_fmt(reply, cap, "ERR no_free_plugin_slots max=%d\n", FASTC_AUX_PLUGINS_MAX);
-            return 1;
-        }
-        PluginManifestEntry candidate;
-        MemoryZero(&candidate, sizeof candidate);
-        cstr_fmt(candidate.name, sizeof candidate.name, "%s", pname);
-        cstr_fmt(candidate.dir, sizeof candidate.dir, "%s", resolved_dir);
-        if (send_aux_plugin_slot(g_rt.guest_ipc_fd, slot_index + 1, &candidate, is_reload,
-                                 reply, cap, err, sizeof err) < 0) {
-            cstr_fmt(reply, cap, "ERR plugin_load_failed plugin=%s %s\n", pname, err);
-            return 1;
-        }
-        host_manifest[slot_index] = candidate;
-        if (slot_index + 1 > host_manifest_count) host_manifest_count = slot_index + 1;
-        host_capture_snapshot();
+        supervisor_rpc_load_plugin(packet + 12, reply, cap);
         return 1;
     }
     if (cstr_starts_with(packet, "plugin unload ")) {
-        char pname[64] = "";
-        s8 cur = s8_from_cstr(packet + 14);
-        s8 w = s8_next_word(&cur);
-        if (w.len <= 0) {
-            cstr_fmt(reply, cap, "ERR bad_args cmd=plugin_unload\n");
-            return 1;
-        }
-        s8_copy_z(w, pname, sizeof pname);
-        int found = -1;
-        for (int index = 0; index < FASTC_AUX_PLUGINS_MAX; ++index) {
-            if (host_manifest[index].name[0] && cstr_eq(host_manifest[index].name, pname)) {
-                found = index;
-                break;
-            }
-        }
-        if (found < 0) {
-            cstr_fmt(reply, cap, "ERR unknown_plugin name=%s\n", pname);
-            return 1;
-        }
-        i32 slot_id = (i32)(found + 1);
-        if (ipc_send(g_rt.guest_ipc_fd, GMSG_AUX_UNLOAD, &slot_id, sizeof(slot_id)) < 0) {
-            cstr_fmt(reply, cap, "ERR guest_unavailable\n");
-            return 1;
-        }
-        u32 t = 0, l = 0;
-        unsigned char *pl = NULL;
-        if (ipc_recv_timeout(g_rt.guest_ipc_fd, &t, &pl, &l, 3000) < 0 || t != GMSG_REPLY || !pl) {
-            os_mem_free(pl);
-            cstr_fmt(reply, cap, "ERR guest_unavailable\n");
-            return 1;
-        }
-        usize copy = l < cap - 1 ? l : cap - 1;
-        MemoryCopy(reply, pl, copy);
-        reply[copy] = '\0';
-        int ok = (!cstr_starts_with((const char *)pl, "OK ")) == 0;
-        os_mem_free(pl);
-        if (ok) {
-            MemoryZero(&host_manifest[found], sizeof host_manifest[found]);
-            host_capture_snapshot();
-        }
+        supervisor_rpc_unload_plugin(packet + 14, reply, cap);
         return 1;
     }
+#endif
+
+    int reload = cstr_eq(packet, "reload") || cstr_eq(packet, "reload force");
+    int sent = -1;
+    int pending_fd = -1;
+    char candidate_schema[sizeof(runner_schema)];
+#ifdef USE_LIBTCC_JIT
     if (reload) {
-        char *schema;
+        char *schema = NULL, err[4096] = "";
         int fd = compile_app_module(&schema, err, sizeof(err));
         if (fd < 0) {
             cstr_fmt(reply, cap, "ERR compile_error kept_gen=%d %s\n", g_rt.active_gen, err);
@@ -2073,32 +2126,15 @@ int host_supervisor_rpc(const char *packet, char *reply, usize cap) {
         if (sent == 0) pending_fd = fd;
         else os_fd_close(fd);
     } else if (cstr_starts_with(packet, "probe set ")) {
-        const char *code = packet + 10;
-        i32 args[2];
-        for (int i = 0; i < 2; i++) {
-            const char *end = NULL;
-            i64 n = cstr_parse_i64_prefix(code, &end);
-            if (!end || code == end || (*end != ' ' && *end != '\t') ||
-                n < -2147483647LL - 1LL || n > 2147483647LL || (!i && (n < 0 || n >= PROBE_SLOTS))) {
-                cstr_fmt(reply, cap, "ERR bad_args cmd=probe_set\n");
-                return 1;
-            }
-            args[i] = (i32)n;
-            while (*end == ' ' || *end == '\t') end++;
-            code = end;
-        }
-        int fd = module_compile_probe(code, err, sizeof(err));
-        if (fd < 0) {
-            cstr_fmt(reply, cap, "ERR probe_compile_failed %s\n", err);
-            return 1;
-        }
-        sent = send_candidate(g_rt.guest_ipc_fd, GMSG_PROBE_MODULE, args, sizeof(args), fd);
-        os_fd_close(fd);
+        int prc = supervisor_rpc_send_probe(packet + 10, reply, cap);
+        if (prc == 0) return 1;
+        sent = prc > 0 ? 0 : -1;
     } else
 #endif
     {
         sent = ipc_send_timeout(g_rt.guest_ipc_fd, GMSG_GENERIC, packet, (u32)(usize)cstr_len(packet), 2000);
     }
+
     if (sent < 0) {
         if (pending_fd >= 0) os_fd_close(pending_fd);
         cstr_fmt(reply, cap, "ERR guest_unavailable (send failed)\n");
@@ -2112,39 +2148,16 @@ int host_supervisor_rpc(const char *packet, char *reply, usize cap) {
         cstr_fmt(reply, cap, "ERR guest_unavailable (no reply; wedged?)\n");
         return 0;
     }
-    int reload_ok = 0;
     if (reload && cstr_starts_with((const char *)pl, "OK gen=")) {
         const char *eg = NULL;
         i64 parsed_gen = cstr_parse_i64_prefix((const char *)pl + 7, &eg);
         if (eg && eg != (const char *)pl + 7) {
             g_rt.active_gen = (int)parsed_gen;
-            reload_ok = 1;
+            if (!supervisor_commit_app_reload(candidate_schema, &pending_fd, reply, cap)) {
+                os_mem_free(pl);
+                return 0;
+            }
         }
-    }
-    if (reload_ok) {
-#ifdef USE_LIBTCC_JIT
-        if (pending_fd >= 0) {
-            module_artifact_retain(g_rt.active_gen, pending_fd);
-            pending_fd = -1;
-        }
-#endif
-        /* Never fall back to the previous module's checkpoint if capture fails. */
-        os_mem_free(g_rt.state_snapshot);
-        g_rt.state_snapshot = NULL;
-        g_rt.state_snapshot_len = 0;
-        os_mem_free(checkpoint_undo.data);
-        MemoryZero(&checkpoint_undo, sizeof(checkpoint_undo));
-        s8_copy_z(s8_from_cstr(candidate_schema), runner_schema, sizeof runner_schema);
-        if (!commit_stage(g_rt.committed_tick, 1)) {
-            os_mem_free(pl);
-            cstr_fmt(reply, cap, "ERR invalid_state_stage\n");
-            os_ipc_shutdown(g_rt.guest_ipc_fd);
-            return 0;
-        }
-#ifdef USE_LIBTCC_JIT
-        jit_start_bg_clang(g_rt.active_gen);
-#endif
-        host_capture_snapshot();
     }
     if (pending_fd >= 0) os_fd_close(pending_fd);
     usize n = l < cap - 1 ? l : cap - 1;
