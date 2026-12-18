@@ -703,17 +703,27 @@ with tempfile.TemporaryDirectory() as tmp:
                     assert '## Redirects' in cli_res.stdout and 'Make growable' in cli_res.stdout, cli_res.stdout
                     assert '## Explain' in cli_res.stdout and '## Locked Contracts' in cli_res.stdout, cli_res.stdout
 
-                    # Switch filter to All, select all visible via Ctrl+A, and bulk-reset then bulk-accept via Space/A.
+                    # Switch filter to All, verify multi-select keeps dec_canvas stationary (0px shift),
+                    # and clicking away deselects both mask and focused row (Win32 semantics).
                     cmd(f'input click-widget {filt_key}')
                     cmd('step 1')
                     cmd(f'input click-widget {filt_key}:All')
                     cmd('step 1')
+                    dec_prefix = filt_key.split('_')[0]
+                    m_cv_before = re.search(rf'WIDGET "{dec_prefix}_dec_canvas" x=\d+ y=(\d+) ', cmd('dump layout widgets'))
+                    assert m_cv_before, cmd('dump layout widgets')
                     chord('a')
                     cmd('step 1')
                     assert int(state_fields()['decision_sel_mask']) > 0, state_fields()
-                    cmd('input key esc')
+                    w_multi = cmd('dump layout widgets')
+                    assert f'WIDGET "{dec_prefix}_dec_bacc"' in w_multi, w_multi
+                    m_cv_after = re.search(rf'WIDGET "{dec_prefix}_dec_canvas" x=\d+ y=(\d+) ', w_multi)
+                    assert m_cv_after and m_cv_after.group(1) == m_cv_before.group(1), (m_cv_before.group(1), m_cv_after)
+                    # Click away (left Files pane footer) -> Win32 click-away deselects Decisions.
+                    cmd('input click 40 770')
                     cmd('step 1')
-                    assert state_fields()['decision_sel_mask'] == '0', state_fields()
+                    st_away = state_fields()
+                    assert st_away['decision_sel_mask'] == '0' and st_away['decision_selected'] == '-1', st_away
 
                     cmd('project decision-checkpoint')
                     cmd('step 1')
@@ -727,6 +737,64 @@ with tempfile.TemporaryDirectory() as tmp:
                     dec_reloaded = cmd('project decisions')
                     assert 'accepted=1' in dec_reloaded and 'locked=1' in dec_reloaded and 'rejected=1' in dec_reloaded and 'explain=1' in dec_reloaded, dec_reloaded
                     assert 'checkpoint=none' not in dec_reloaded, dec_reloaded
+
+                    # Verify DEP card in decision_scanner plugin (README sentence + line/byte stats).
+                    dep_dir = git_root / 'third_party' / 'minijson'
+                    dep_dir.mkdir(parents=True)
+                    (dep_dir / 'README.md').write_text('# minijson\n\nTiny zero-allocation JSON parser for embedded C. More info.\n')
+                    (dep_dir / 'minijson.h').write_text('/* minijson header */\nint mj_parse(const char *s);\n')
+                    subprocess.run(['git', '-C', str(git_root), 'add', 'third_party/minijson'], check=True, stdout=subprocess.DEVNULL)
+                    subprocess.run(['git', '-C', str(git_root), '-c', 'user.name=Test', '-c', 'user.email=test@example.com',
+                                    'commit', '-m', 'Add minijson'], check=True, stdout=subprocess.DEVNULL)
+                    cmd('project decision-scope 1')
+                    cmd('project decision-sync')
+                    cmd('step 2')
+                    dec_dep_out = cmd('project decisions')
+                    assert 'Dependency added: third_party/minijson (' in dec_dep_out, dec_dep_out
+                    assert 'Tiny zero-allocation JSON parser for embedded C.' in dec_dep_out, dec_dep_out
+                    dec_dep_text = cmd('dump layout text')
+                    assert 'TEXT ' in dec_dep_text and '"DEP"' in dec_dep_text, dec_dep_text
+                    assert 'Dependency added: third_party/' in dec_dep_text, dec_dep_text
+                    assert 'Tiny zero-allocation JSON parser' in dec_dep_text, dec_dep_text
+
+                    # Verify Treemap Win32 click-away deselection, large-diff fallback tooltip (hot.c),
+                    # and small-diff highlighted tooltip (cold.c, 1-line edit).
+                    cmd('input click-widget decisions_toggle')
+                    cmd('step 2')
+                    (git_root / 'cold.c').write_text((git_root / 'cold.c').read_text() + '\nint cold_tip_marker = 7;\n')
+                    cmd('project open ' + str(git_root))
+                    cmd('project git-sync')
+                    cmd('project decision-scope 0')
+                    cmd('project decision-sync')
+                    cmd('step 2')
+                    tm_txt = cmd('dump layout text')
+                    m_hot = re.search(r'TEXT (\d+) (\d+) font=0 "hot\.c"', tm_txt)
+                    m_cold = re.search(r'TEXT (\d+) (\d+) font=0 "cold\.c"', tm_txt)
+                    assert m_hot and m_cold, tm_txt
+                    hx, hy = int(m_hot.group(1)) + 8, int(m_hot.group(2)) + 6
+                    cx, cy = int(m_cold.group(1)) + 8, int(m_cold.group(2)) + 6
+                    # Select tile -> move away -> readout shows hot.c; click footer -> deselected.
+                    cmd(f'input click {hx} {hy}')
+                    cmd('step 2')
+                    cmd('input move 20 20')
+                    cmd('step 1')
+                    assert 'hot.c   \u00b7' in cmd('dump layout text'), cmd('dump layout text')
+                    cmd('input click 20 790')
+                    cmd('step 1')
+                    assert 'Click folder: zoom' in cmd('dump layout text'), cmd('dump layout text')
+                    # Hover large-diff hot.c -> falls back to Host tooltip noting diff size.
+                    cmd(f'input move {hx} {hy}')
+                    cmd('step 28 20')
+                    hot_tip = cmd('dump tooltip')
+                    assert 'open Git Diff pane' in hot_tip, hot_tip
+                    # Hover small-diff cold.c -> rich highlighted diff tooltip renders added line
+                    # right over the treemap (x < 780) and suppresses plain Host tooltip.
+                    cmd(f'input move {cx} {cy}')
+                    cmd('step 28 20')
+                    tip_txt = cmd('dump layout text')
+                    m_tip_line = re.search(r'TEXT (\d+) \d+ font=5 "\+int cold_tip_marker = 7;"', tip_txt)
+                    assert m_tip_line and int(m_tip_line.group(1)) < 780, tip_txt
+                    assert 'OK tooltip=""' in cmd('dump tooltip'), cmd('dump tooltip')
 
                     # Verify ManagerC co-loads decision_scanner + hotspots plugins and hot-reloads live.
                     plist = cmd('plugins')
