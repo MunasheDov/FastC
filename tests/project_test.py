@@ -83,14 +83,17 @@ with tempfile.TemporaryDirectory() as tmp:
                     assert cmd('project status') == after
                     cmd('resume')
 
-                    # Exercise ManagerC find bar (auto-opens Source split), text selection, copy (>1 KiB), and split drag + undo.
+                    # Exercise ManagerC find bar (in Source pane), text selection, copy (>1 KiB), and split drag + undo.
                     cmd('project select search.c')
                     cmd('step 1')
                     assert ('bytes=%d' % len(big_text)) in cmd('project status')
-                    assert state_fields()['show_source'] == '0'
+                    cmd('input click-widget p0_view')
+                    cmd('step 1')
+                    cmd('input click-widget p0_view:Source')
+                    cmd('step 1')
                     chord('f')
                     st = state_fields()
-                    assert st['show_source'] == '1' and st['finding'] == '1' and st['source_focus'] == '1', st
+                    assert st['finding'] == '1' and st['source_focus'] == '1', st
                     cmd('input text alpha')
                     cmd('step 1')
                     st = state_fields()
@@ -118,10 +121,7 @@ with tempfile.TemporaryDirectory() as tmp:
                     inp = dict(re.findall(r'(\w+) = (-?\d+)', cmd('dump input')))
                     win_w = int(inp.get('screen_w', '1160'))
                     default_split = min(280, win_w // 4)
-                    remain = (win_w - 20) - default_split - 8
-                    src_w = max(200, remain * 42 // 100)
-                    tm_w = remain - 8 - src_w
-                    src_x1 = 10 + default_split + 8 + tm_w + 8 + 70
+                    src_x1 = 10 + default_split + 8 + 70
                     src_x2 = src_x1 + 50
                     src_y = 47 + 32 + 10
                     cmd(f'input mousedown {src_x1} {src_y}')
@@ -206,35 +206,29 @@ with tempfile.TemporaryDirectory() as tmp:
                     cmd('step 1')
                     tree_info = cmd('project tree')
                     assert 'truncated=0' in tree_info, tree_info
-                    # Collapse Source back to default [Files | Treemap] via toggle button.
-                    cmd('input click-widget source_toggle')
+                    # Switch back to default single Treemap pane via view switcher.
+                    cmd('input click-widget p0_view')
                     cmd('step 1')
-                    assert state_fields()['show_source'] == '0'
-                    # Default metric = Lines (0): includes text files (.c, .md) and excludes binary.
-                    tiles_lines = int(state_fields()['treemap_tiles'])
-                    assert tiles_lines > 0, state_fields()
-                    # Open metric dropdown and hover Statements -> live preview updates without committing.
+                    cmd('input click-widget p0_view:Treemap')
+                    cmd('step 1')
+                    # Default metric = Code lines (1): includes text files (.c, .md) and excludes binary.
+                    tiles_code = int(state_fields()['treemap_tiles'])
+                    assert tiles_code > 0 and state_fields()['metric'] == '1', state_fields()
+                    # Open metric dropdown and hover Bytes -> live preview includes blob.bin without committing.
                     cmd('input click-widget metric')
                     cmd('step 1')
-                    cmd('input hover-widget metric:Statements')
-                    cmd('step 1')
-                    st_prev = state_fields()
-                    assert st_prev['metric'] == '0' and st_prev['preview_metric'] == '2', st_prev
-                    tiles_stmts = int(st_prev['treemap_tiles'])
-                    assert tiles_stmts < tiles_lines, (tiles_stmts, tiles_lines)
-                    # Hover Bytes -> live preview includes blob.bin.
                     cmd('input hover-widget metric:Bytes')
                     cmd('step 1')
                     st_bprev = state_fields()
-                    assert st_bprev['metric'] == '0' and st_bprev['preview_metric'] == '3', st_bprev
+                    assert st_bprev['metric'] == '1' and st_bprev['preview_metric'] == '3', st_bprev
                     tiles_bytes = int(st_bprev['treemap_tiles'])
-                    assert tiles_bytes > tiles_lines, (tiles_bytes, tiles_lines)
-                    # Escape cancels dropdown and reverts preview cleanly back to Lines.
+                    assert tiles_bytes > tiles_code, (tiles_bytes, tiles_code)
+                    # Escape cancels dropdown and reverts preview cleanly back to Code lines.
                     cmd('input key esc')
                     cmd('step 1')
                     st_esc = state_fields()
-                    assert st_esc['metric'] == '0' and st_esc['preview_metric'] == '0', st_esc
-                    assert int(st_esc['treemap_tiles']) == tiles_lines, st_esc
+                    assert st_esc['metric'] == '1' and st_esc['preview_metric'] == '1', st_esc
+                    assert int(st_esc['treemap_tiles']) == tiles_code, st_esc
                     # Re-open and commit Bytes, verify undo/redo.
                     cmd('input click-widget metric')
                     cmd('step 1')
@@ -242,7 +236,7 @@ with tempfile.TemporaryDirectory() as tmp:
                     cmd('step 1')
                     assert state_fields()['metric'] == '3'
                     chord('z')
-                    assert state_fields()['metric'] == '0'
+                    assert state_fields()['metric'] == '1'
                     chord('y')
                     assert state_fields()['metric'] == '3'
                     # Click a tile inside treemap canvas -> verifies hover + click interactivity.
@@ -290,24 +284,33 @@ with tempfile.TemporaryDirectory() as tmp:
                     cmd('step 1')
                     assert state_fields()['color_mode'] == '1', state_fields()
 
-                    # Right-click "sub/" folder header hides it; Show all restores it; Folders toggle switches to flat mode.
+                    # Right-click "sub/" folder header opens context menu; Hide hides it; Hidden (N) popover -> Show all restores it.
                     tiles_before_hide = int(state_fields()['treemap_tiles'])
                     cmd(f'input rclick {sub_x} {sub_y}')
                     cmd('step 1')
+                    assert 'WIDGET "tm_ctx_hide"' in cmd('dump layout widgets')
+                    cmd('input click-widget tm_ctx_hide')
+                    cmd('step 1')
                     assert state_fields()['hidden_count'] == '1', state_fields()
                     assert int(state_fields()['treemap_tiles']) < tiles_before_hide, state_fields()
+                    cmd('input click-widget tm_hidden_btn')
+                    cmd('step 1')
                     cmd('input click-widget tm_show_all')
                     cmd('step 1')
                     assert state_fields()['hidden_count'] == '0', state_fields()
 
-                    # Right-click a single file ("search.c") hides just that file; Show all restores it.
+                    # Right-click a single file ("search.c") opens context menu; Hide hides just that file; Show all restores it.
                     layout_txt2 = cmd('dump layout text')
                     fm = re.search(r'TEXT (\d+) (\d+) font=\d+ "search\.c"', layout_txt2)
                     assert fm, layout_txt2
                     cmd(f'input rclick {int(fm.group(1)) + 8} {int(fm.group(2)) + 6}')
                     cmd('step 1')
+                    cmd('input click-widget tm_ctx_hide')
+                    cmd('step 1')
                     assert state_fields()['hidden_count'] == '1', state_fields()
                     assert int(state_fields()['treemap_tiles']) == tiles_before_hide - 1, state_fields()
+                    cmd('input click-widget tm_hidden_btn')
+                    cmd('step 1')
                     cmd('input click-widget tm_show_all')
                     cmd('step 1')
                     assert state_fields()['hidden_count'] == '0', state_fields()
@@ -330,6 +333,8 @@ with tempfile.TemporaryDirectory() as tmp:
 
                     # Leave distinct treemap preferences saved and verify persistence in run 1.
                     cmd(f'input rclick {sub_x} {sub_y}')
+                    cmd('step 1')
+                    cmd('input click-widget tm_ctx_hide')
                     cmd('step 1')
                     cmd('input click-widget binaries_toggle')
                     cmd('step 1')
@@ -468,7 +473,7 @@ with tempfile.TemporaryDirectory() as tmp:
                     cmd('step 1')
                     assert state_fields()['color_mode'] == '4', state_fields()
 
-                    # Exercise Ctrl+P Quick-Jump: fuzzy file jump + folder zoom + '>' switch to commands.
+                    # Exercise Ctrl+P Quick-Jump: fuzzy file jump (opens via lens verb) + folder zoom + '>' switch to commands.
                     chord('p')
                     assert state_fields()['modal'] == '2', state_fields()
                     cmd('input text rend')
@@ -479,13 +484,16 @@ with tempfile.TemporaryDirectory() as tmp:
                     cmd('step 1')
                     assert state_fields()['modal'] == '0'
                     assert 'selected=engine/renderer.c' in cmd('project status')
+                    # Return from Git Diff back to Treemap view via Back before folder zoom test.
+                    cmd('input click-widget p0_nav_back')
+                    cmd('step 2')
 
                     # Quick-Jump to directory zooms treemap into engine/.
                     chord('p')
                     cmd('input text engine')
                     cmd('step 1')
                     cmd('input key enter')
-                    cmd('step 1')
+                    cmd('step 2')
                     assert int(state_fields()['treemap_zoom']) > 0, state_fields()
                     cmd('input click-widget tm_crumb_root')
                     cmd('step 1')
@@ -659,9 +667,9 @@ with tempfile.TemporaryDirectory() as tmp:
                     assert state_array('pane_color')[0] == '4' and state_array('pane_color')[2] == '5', state_array('pane_color')
                     cmd('input click-widget p2_metric')
                     cmd('step 1')
-                    cmd('input click-widget p2_metric:Statements')
+                    cmd('input click-widget p2_metric:Code lines')
                     cmd('step 1')
-                    assert state_array('pane_metric')[0] != '2' and state_array('pane_metric')[2] == '2', state_array('pane_metric')
+                    assert state_array('pane_metric')[0] == '3' and state_array('pane_metric')[2] == '1', state_array('pane_metric')
                     # Switch right pane (slot 2) to Metrics Table and sort by Fan-In (column 3).
                     cmd('input click-widget p2_view')
                     cmd('step 1')
@@ -699,7 +707,7 @@ with tempfile.TemporaryDirectory() as tmp:
                     st_esc = state_fields()
                     assert st_esc['modal'] == '0' and st_esc['color_mode'] == '4' and st_esc['preview_color'] == '4', st_esc
 
-                    # Ctrl+Shift+P Command Palette commits Zoom to Project Root and Metric: Statements (with undo).
+                    # Ctrl+Shift+P Command Palette commits Zoom to Project Root and Metric: Code lines (with undo).
                     chord('p', shift=True)
                     assert state_fields()['modal'] == '3', state_fields()
                     cmd('input text zoom root')
@@ -709,15 +717,15 @@ with tempfile.TemporaryDirectory() as tmp:
                     assert state_fields()['treemap_zoom'] == '0', state_fields()
 
                     chord('p', shift=True)
-                    cmd('input text statements')
+                    cmd('input text code lines')
                     cmd('step 1')
                     st_mp = state_fields()
-                    assert st_mp['preview_metric'] == '2' and st_mp['metric'] != '2', st_mp
+                    assert st_mp['preview_metric'] == '1' and st_mp['metric'] != '1', st_mp
                     cmd('input key enter')
                     cmd('step 1')
-                    assert state_fields()['metric'] == '2', state_fields()
+                    assert state_fields()['metric'] == '1', state_fields()
                     chord('z')
-                    assert state_fields()['metric'] != '2', state_fields()
+                    assert state_fields()['metric'] != '1', state_fields()
 
                     # Exercise tooltip dwell, narrow pane header overflow, and dynamic visible-line source gutter.
                     cmd('input hover-widget open')
@@ -937,13 +945,13 @@ with tempfile.TemporaryDirectory() as tmp:
                     assert m_hot and m_cold, tm_txt
                     hx, hy = int(m_hot.group(1)) + 8, int(m_hot.group(2)) + 6
                     cx, cy = int(m_cold.group(1)) + 8, int(m_cold.group(2)) + 6
-                    # Hover hot.c -> readout shows hot.c; move away -> shows hint.
+                    # Hover hot.c -> readout shows hot.c; move away -> readout clears (no selection semantics).
                     cmd(f'input move {hx} {hy}')
                     cmd('step 1')
                     assert 'hot.c   \u00b7' in cmd('dump layout text'), cmd('dump layout text')
                     cmd('input click 20 790')
                     cmd('step 1')
-                    assert 'Click file:' in cmd('dump layout text'), cmd('dump layout text')
+                    assert 'hot.c   \u00b7' not in cmd('dump layout text'), cmd('dump layout text')
                     # Hover large-diff hot.c -> falls back to Host tooltip noting diff size.
                     cmd(f'input move {hx} {hy}')
                     cmd('step 28 20')
@@ -966,11 +974,23 @@ with tempfile.TemporaryDirectory() as tmp:
                     cmd('step 1')
                     cmd('input click-widget "color_mode:Git diff"')
                     cmd('step 2')
+                    # Main Options Drawer (global Interface settings + jump to Treemap options).
                     cmd('input click-widget options_toggle')
                     cmd('step 1')
                     opt_audit = cmd('audit layout')
                     assert 'issues=0' in opt_audit, opt_audit
-                    # Escape layering: open dropdown -> Esc closes dropdown only -> drawer stays open.
+                    opt_drawer_w = cmd('dump layout widgets')
+                    assert 'WIDGET "opt_panel_chrome"' in opt_drawer_w, opt_drawer_w
+                    assert 'WIDGET "opt_open_tm"' in opt_drawer_w, opt_drawer_w
+                    # Jump from global Options Drawer directly into Treemap Options Popover.
+                    cmd('input click-widget opt_open_tm')
+                    cmd('step 1')
+                    tm_pop_w = cmd('dump layout widgets')
+                    assert 'WIDGET "opt_git_style"' in tm_pop_w, tm_pop_w
+                    assert 'WIDGET "opt_hue_ext"' in tm_pop_w, tm_pop_w
+                    assert 'WIDGET "opt_wrap"' in tm_pop_w, tm_pop_w
+                    assert 'WIDGET "opt_bins"' in tm_pop_w, tm_pop_w
+                    # Escape layering: open dropdown -> Esc closes dropdown only -> popover stays open.
                     cmd('input click-widget opt_git_style')
                     cmd('step 1')
                     assert 'issues=0' in cmd('audit layout')
@@ -1018,8 +1038,10 @@ with tempfile.TemporaryDirectory() as tmp:
                     cmd('step 2')
                     opt_reset = cmd('project options')
                     assert 'style=0' in opt_reset and 'intensity=1.00' in opt_reset and 'diag=none' in opt_reset, opt_reset
-                    # Floating dropdown extending below Options drawer must not hover/click Decisions underneath.
+                    # Floating dropdown extending below Treemap Options popover must not hover/click Decisions underneath.
                     cmd('input click-widget decisions_toggle')
+                    cmd('step 2')
+                    cmd('input click-widget p0_tm_more')
                     cmd('step 2')
                     cmd('input click-widget opt_hue_ext')
                     cmd('step 2')
@@ -1181,6 +1203,47 @@ with tempfile.TemporaryDirectory() as tmp:
                     rel_hs = cmd('reload plugin hotspots')
                     assert 'OK plugin=hotspots' in rel_hs and 'state_migrated=1' in rel_hs, rel_hs
                     cmd('step 1')
+
+                    # Exercise Treemap panel-specific Ctrl+F (unique match opens directly; multi-match escalates to Quick-Jump).
+                    cmd('input click-widget p0_view')
+                    cmd('step 1')
+                    cmd('input click-widget p0_view:Treemap')
+                    cmd('step 2')
+                    chord('f')
+                    assert 'WIDGET "tm_find_close"' in cmd('dump layout widgets'), cmd('dump layout widgets')
+                    cmd('input text renderer.c')
+                    cmd('step 1')
+                    cmd('input key enter')
+                    cmd('step 2')
+                    assert 'selected=engine/renderer.c' in cmd('project status'), cmd('project status')
+                    # Return to Treemap if lens verb switched pane view.
+                    cmd('input click-widget p0_view')
+                    cmd('step 1')
+                    cmd('input click-widget p0_view:Treemap')
+                    cmd('step 2')
+                    # Multi-match query escalates to Quick-Jump palette (modal == 2); Tab + Enter opens match.
+                    chord('f')
+                    cmd('input text .c')
+                    cmd('step 1')
+                    cmd('input key enter')
+                    cmd('step 2')
+                    assert state_fields()['modal'] == '2', state_fields()
+                    cmd('input key tab')
+                    cmd('step 1')
+                    cmd('input key enter')
+                    cmd('step 2')
+                    assert state_fields()['modal'] == '0', state_fields()
+
+                    # Exercise Command Palette inline settings (Ctrl+Shift+P -> font -> pal_sctl_0).
+                    chord('p', shift=True)
+                    assert state_fields()['modal'] == '3', state_fields()
+                    cmd('input text font')
+                    cmd('step 1')
+                    pal_w = cmd('dump layout widgets')
+                    assert 'WIDGET "pal_sctl_0"' in pal_w, pal_w
+                    cmd('input key esc')
+                    cmd('step 1')
+                    assert state_fields()['modal'] == '0', state_fields()
 
                     # Exercise two-phase SPMD background metric scan (>32 uncached files).
                     batch_root = Path(tmp) / 'batch project'

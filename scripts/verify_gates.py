@@ -178,11 +178,11 @@ def _layout_managerc(size):
                 ("tabbed_pane", ["input click-widget p0_new_tab", "step 2"]),
                 ("floating_pane", ["input click-widget p0_float", "step 2"]),
                 ("color_dropdown", ["input click-widget p1_close", "step 1", "input click-widget color_mode", "step 2"]),
-                ("source_open", ["input key esc", "step 1", "project select host/main.c", "step 2", "input click-widget source_toggle", "step 2"]),
+                ("source_open", ["input key esc", "step 1", "project select host/main.c", "step 2", "input click-widget p0_split_h", "step 2", "input click-widget p2_view", "step 1", "input click-widget p2_view:Source", "step 2"]),
                 ("inbox_open", ["input click-widget decisions_toggle", "step 2"]),
                 ("palette_open", ["input keydown ctrl", "input keydown shift", "input key p", "step 2", "input keyup shift", "input keyup ctrl"]),
                 ("options_open", ["input key esc", "step 1", "input click-widget options_toggle", "step 2"]),
-                ("recorder_open", ["input key esc", "step 1", "input click-widget p0_split_h", "step 2", "input click-widget p2_view", "step 1", "input click-widget p2_view:Recorder", "step 2"]),
+                ("recorder_open", ["input key esc", "step 1", "input click-widget p2_view", "step 1", "input click-widget p2_view:Recorder", "step 2"]),
                 ("graph_open", ["project history-sync", "step 1", "input click-widget p2_view", "step 1", "input click-widget p2_view:Graph", "step 2"]),
             ])
         else:
@@ -250,7 +250,7 @@ def gate_stale_frames():
     s = HeadlessSession("apps/managerc", size="1280x800")
     try:
         wait_managerc_ready(s)
-        for widget_key in ("wrappers_toggle", "source_toggle", "decisions_toggle", "options_toggle"):
+        for widget_key in ("wrappers_toggle", "decisions_toggle", "options_toggle", "p0_tm_more"):
             h0 = parse_hash(s.ok("dump layout hash"))
             s.ok(f"input click-widget {widget_key}")
             s.ok("step 1")
@@ -284,7 +284,7 @@ def gate_perf(budget_scale):
             s.ok("step 3")
             s.ok("input click-widget wrappers_toggle")
             s.ok("step 3")
-            s.ok("input click-widget source_toggle")
+            s.ok("input click-widget p0_new_tab")
             s.ok("step 2")
             s.ok("project select third_party/stb/stb_truetype.h")
             s.ok("step 3")
