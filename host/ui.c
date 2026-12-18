@@ -70,9 +70,16 @@ typedef struct {
     int prior_cursor;
 } UIScope;
 
+enum { UNDO_SLOTS_MAX = 8 };
 typedef struct {
-    u8 *state, *data;
-    usize size, capacity, cursor, end, used;
+    u8 *state;
+    usize size;
+} UndoTarget;
+
+typedef struct {
+    UndoTarget targets[UNDO_SLOTS_MAX];
+    u8 *data;
+    usize capacity, cursor, end, used;
     u64 owner;
     int slider;
 } Undo;
@@ -1423,7 +1430,7 @@ void fastc_begin(App *a, FrameInput *in, Arena *arena) {
         for (int i = prev->paint_count - 1; i >= 0; i--) {
             const UINode *p = &prev->nodes[prev->paint_order[i]];
             DrawRect hr = (p->w.flags & UI_INTERACTIVE) ? p->hit : p->clip;
-            if ((p->w.flags & UI_DISABLED) || !inside(hr, a->input.mouse_x, a->input.mouse_y))
+            if ((p->w.flags & (UI_DISABLED | UI_PASS_THROUGH)) || !inside(hr, a->input.mouse_x, a->input.mouse_y))
                 continue;
             if (p->floating > 0) u->pointer_in_floating = 1;
             if (p->w.flags & UI_INTERACTIVE) {

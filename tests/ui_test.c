@@ -1025,6 +1025,111 @@ int main(void) {
         fastc_shutdown(&a);
     }
 
+    /* Multi-slot Undo/Redo (primary slot 0 + aux plugin slot 1) & UI_PASS_THROUGH hit-testing. */
+    {
+        typedef struct {
+            i32 primary_val;
+            i32 primary_pad;
+        } PrimaryState;
+        typedef struct {
+            i32 plugin_val;
+            i32 plugin_extra;
+        } AuxState;
+
+        PrimaryState ps = { .primary_val = 10, .primary_pad = 0 };
+        AuxState as = { .plugin_val = 100, .plugin_extra = 200 };
+
+        App a;
+        fastc_init(&a, &ds, NULL);
+        undo_bind(&a, &ps, sizeof ps);
+        undo_bind_slot(&a, 1, &as, sizeof as);
+
+        /* 1. Plugin-only edit -> Ctrl+Z -> Ctrl+Y. */
+        undo_push(&a, &as.plugin_val, sizeof as.plugin_val);
+        as.plugin_val = 150;
+        undo_commit(&a);
+
+        /* 2. Atomic cross-slot edit (slot 0 + slot 1 in one commit). */
+        undo_push(&a, &ps.primary_val, sizeof ps.primary_val);
+        undo_push(&a, &as.plugin_val, sizeof as.plugin_val);
+        undo_push(&a, &as.plugin_extra, sizeof as.plugin_extra);
+        ps.primary_val = 25;
+        as.plugin_val = 250;
+        as.plugin_extra = 350;
+        undo_commit(&a);
+
+        /* Serialize multi-slot undo snapshot and restore into fresh App instance. */
+        u8 snap[512];
+        usize n = undo_save(&a, snap, sizeof snap);
+        assert(n > 0 && n <= sizeof snap);
+        fastc_shutdown(&a);
+
+        fastc_init(&a, &ds, NULL);
+        undo_bind(&a, &ps, sizeof ps);
+        undo_bind_slot(&a, 1, &as, sizeof as);
+        assert(undo_load(&a, snap, n));
+
+        FrameInput fi = { .screen_w = 400, .screen_h = 300, .dt = 0.016f };
+        fi.keys_held[KEY_CTRL >> 5] = 1u << (KEY_CTRL & 31);
+        fi.keys_went_down['z' >> 5] = 1u << ('z' & 31);
+        fastc_begin(&a, &fi, NULL);
+        fastc_end(&a);
+        assert(ps.primary_val == 10 && as.plugin_val == 150 && as.plugin_extra == 200);
+
+        /* Second Ctrl+Z undoes the plugin-only edit. */
+        fastc_begin(&a, &fi, NULL);
+        fastc_end(&a);
+        assert(ps.primary_val == 10 && as.plugin_val == 100 && as.plugin_extra == 200);
+
+        /* Two Ctrl+Y redos restore both steps cleanly. */
+        MemoryZero(fi.keys_went_down, sizeof fi.keys_went_down);
+        fi.keys_went_down['y' >> 5] = 1u << ('y' & 31);
+        fastc_begin(&a, &fi, NULL);
+        fastc_end(&a);
+        assert(ps.primary_val == 10 && as.plugin_val == 150 && as.plugin_extra == 200);
+        fastc_begin(&a, &fi, NULL);
+        fastc_end(&a);
+        assert(ps.primary_val == 25 && as.plugin_val == 250 && as.plugin_extra == 350);
+
+        /* 3. UI_PASS_THROUGH floating overlay lets clicks pass to widgets underneath. */
+        MemoryZero(&fi, sizeof fi);
+        fi.screen_w = 400;
+        fi.screen_h = 300;
+        fi.dt = 0.016f;
+        fi.mouse_x = 30.0f;
+        fi.mouse_y = 20.0f;
+        /* Frame 1: lay out underlying button and a floating UI_PASS_THROUGH overlay on top. */
+        fastc_begin(&a, &fi, NULL);
+        UIWidget *under = ui_button(&a, "under_btn", "Click");
+        under->width = ui_px(100);
+        under->height = ui_px(40);
+        UIWidget *tip = ui_column(&a, "pt_tip");
+        tip->flags |= UI_FLOATING | UI_DRAW_BACKGROUND | UI_PASS_THROUGH;
+        tip->x = 0;
+        tip->y = 0;
+        tip->width = ui_px(120);
+        tip->height = ui_px(60);
+        fastc_end(&a);
+
+        /* Frame 2: click at (30, 20) must reach under_btn right through pt_tip! */
+        fi.mouse_went_down = 2;
+        fi.mouse_held = 2;
+        fastc_begin(&a, &fi, NULL);
+        under = ui_button(&a, "under_btn", "Click");
+        under->width = ui_px(100);
+        under->height = ui_px(40);
+        assert(ui_clicked(&a, under));
+        tip = ui_column(&a, "pt_tip");
+        tip->flags |= UI_FLOATING | UI_DRAW_BACKGROUND | UI_PASS_THROUGH;
+        tip->x = 0;
+        tip->y = 0;
+        tip->width = ui_px(120);
+        tip->height = ui_px(60);
+        fastc_end(&a);
+
+        fastc_shutdown(&a);
+    }
+
     draw_stream_free(&ds);
 
     /* Freestanding cstr_fmt / sb_fmt formatting coverage. */

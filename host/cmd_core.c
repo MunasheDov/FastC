@@ -31,6 +31,7 @@ void ctl_write_help(OutBuf *out, const char *topic) {
             "  step <N> [dt_ms]              Run N deterministic frames immediately (default dt=16.67ms)\n"
             "  input click <x> <y>           Inject left mouse click (went_down+went_up) at window coordinates\n"
             "  input rclick <x> <y>          Inject right mouse click at window coordinates\n"
+            "  input mclick <x> <y>          Inject middle mouse click at window coordinates\n"
             "  input click-widget <key|lbl>  Resolve live widget center by key or label and inject left click\n"
             "  input move <x> <y>            Move mouse pointer to window coordinates (hover/preview)\n"
             "  input hover-widget <key|lbl>  Resolve live widget center by key or label and move pointer there\n"
@@ -1597,6 +1598,20 @@ static int cmd_handle_input(const CmdCtx *ctx) {
             out_fmt(reply, "OK rclick=%d,%d\n", cx, cy);
         } else {
             out_fmt(reply, "ERR bad_args cmd=input_rclick expected=\"input rclick <x:int> <y:int>\" hint=\"help input\"\n");
+        }
+        return 1;
+    }
+    if (cstr_starts_with(cmd_line, "input mclick ")) {
+        int cx = 0, cy = 0;
+        if (parse_two_ints(cmd_line + 13, &cx, &cy)) {
+            g_rt.in.mouse_pos.x = (float)cx;
+            g_rt.in.mouse_pos.y = (float)cy;
+            g_rt.in.pending_mouse_down |= (1u << MOUSE_BUTTON_MIDDLE);
+            g_rt.in.pending_mouse_up |= (1u << MOUSE_BUTTON_MIDDLE);
+            g_rt.force_redraw = 1;
+            out_fmt(reply, "OK mclick=%d,%d\n", cx, cy);
+        } else {
+            out_fmt(reply, "ERR bad_args cmd=input_mclick expected=\"input mclick <x:int> <y:int>\" hint=\"help input\"\n");
         }
         return 1;
     }

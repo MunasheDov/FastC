@@ -33,6 +33,7 @@ enum {
     UI_ELLIPSIS        = 512,
     UI_ALIGN_LEFT      = 1024,
     UI_ALIGN_CENTER    = 2048,
+    UI_PASS_THROUGH    = 4096,
 };
 /* Limits: 1023 authored widgets, 64 nested scopes/defaults, 64 KiB formatted
  * text per frame. Widget/scope exhaustion and invalid textbox buffers fail
@@ -134,6 +135,7 @@ void undo_commit(App *);
  * queries size, short buffers return 0. Load returns nonzero on success;
  * (NULL, 0) clears history. */
 void undo_bind(App *, void *state, usize size);
+void undo_bind_slot(App *, i32 slot, void *state, usize size);
 usize undo_save(App *, void *dst, usize capacity);
 int undo_load(App *, const void *src, usize size);
 void fastc_init(App *, DrawStream *, const HostAPI *);
