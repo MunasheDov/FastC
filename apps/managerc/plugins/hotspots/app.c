@@ -1,0 +1,277 @@
+#include "fastc.h"
+#include "project_view.h"
+#include "oklab.h"
+#include "app_state.h"
+
+/* Auxiliary view plugin entrypoints (loaded dynamically via plugins.conf or `plugin load`). */
+
+static F32 fast_log2_pos(F32 value) {
+    if (value <= 1.0f) return 0.0f;
+    F32 result = 0.0f;
+    while (value >= 2.0f) { value *= 0.5f; result += 1.0f; }
+    F32 frac = value - 1.0f;
+    return result + frac * (1.442695f - 0.5f * frac);
+}
+
+static int node_relpath(const ProjectView *view, int node_index, char *out, int cap) {
+    if (!view || node_index <= 0 || node_index >= view->tree_count || cap <= 1) return 0;
+    int chain[PROJECT_TREE_DEPTH_MAX + 2];
+    int depth = 0;
+    int cursor = node_index;
+    while (cursor > 0 && cursor < view->tree_count && depth < PROJECT_TREE_DEPTH_MAX + 2) {
+        chain[depth++] = cursor;
+        int parent = view->tree[cursor].parent;
+        if (parent < 0 || parent >= cursor) break;
+        cursor = parent;
+    }
+    StrBuf buf = sb_from_buf(out, (U64)cap);
+    for (int index = depth - 1; index >= 0; --index) {
+        const ProjectTreeNode *node = &view->tree[chain[index]];
+        if (index != depth - 1) sb_char(&buf, '/');
+        if (node->name_off < view->tree_names_used) {
+            sb_cstr(&buf, view->tree_names + node->name_off);
+        }
+    }
+    return (int)buf.len;
+}
+
+typedef struct {
+    const ProjectView *view;
+    int y_mode;
+    int hovered_node;
+    int selected_node;
+} HotspotsDrawData;
+
+static HotspotsDrawData g_hotspots_draw;
+
+static void hotspots_draw_canvas(App *app, mu_Rect bounds, void *data) {
+    const HotspotsDrawData *ctx = (const HotspotsDrawData *)data;
+    if (!ctx || !ctx->view || bounds.w < 40 || bounds.h < 40) return;
+    const ProjectView *view = ctx->view;
+
+    app_rect(app, (F32)bounds.x, (F32)bounds.y, (F32)bounds.w, (F32)bounds.h, (mu_Color){14, 17, 22, 255});
+
+    int pad_left = 48;
+    int pad_right = 20;
+    int pad_top = 18;
+    int pad_bottom = 34;
+    int plot_x = bounds.x + pad_left;
+    int plot_y = bounds.y + pad_top;
+    int plot_w = Max(1, bounds.w - pad_left - pad_right);
+    int plot_h = Max(1, bounds.h - pad_top - pad_bottom);
+
+    /* Tufte range-frame axes (minimal hairlines, no heavy box). */
+    mu_Color axis_col = (mu_Color){56, 66, 82, 255};
+    mu_Color grid_col = (mu_Color){24, 29, 38, 255};
+    for (int step = 1; step <= 3; ++step) {
+        F32 gy = (F32)plot_y + (F32)plot_h * (F32)step / 4.0f;
+        app_rect(app, (F32)plot_x, gy, (F32)plot_w, 1.0f, grid_col);
+    }
+    app_rect(app, (F32)plot_x, (F32)plot_y, 1.0f, (F32)plot_h, axis_col);
+    app_rect(app, (F32)plot_x, (F32)(plot_y + plot_h), (F32)plot_w, 1.0f, axis_col);
+
+    F32 max_log_lines = 4.0f;
+    F32 max_y = 1.0f;
+    for (int index = 1; index < view->tree_count; ++index) {
+        const ProjectTreeNode *node = &view->tree[index];
+        if (node->is_dir || node->is_binary || node->lines == 0) continue;
+        F32 lx = fast_log2_pos((F32)node->lines);
+        if (lx > max_log_lines) max_log_lines = lx;
+        F32 yv = ctx->y_mode == 0 ? (F32)node->git_commits : (F32)(node->fan_in + node->fan_out);
+        if (yv > max_y) max_y = yv;
+    }
+
+    /* Track top 6 outliers for direct Tufte labeling. */
+    int top_nodes[6] = { -1, -1, -1, -1, -1, -1 };
+    F32 top_scores[6] = { 0 };
+    F32 top_px[6] = { 0 };
+    F32 top_py[6] = { 0 };
+
+    /* Pass 1: scatter points (batched solid rects). */
+    for (int index = 1; index < view->tree_count; ++index) {
+        const ProjectTreeNode *node = &view->tree[index];
+        if (node->is_dir || node->is_binary || node->lines == 0) continue;
+        F32 nx = fast_log2_pos((F32)node->lines) / max_log_lines;
+        F32 yv = ctx->y_mode == 0 ? (F32)node->git_commits : (F32)(node->fan_in + node->fan_out);
+        F32 ny = yv / max_y;
+        F32 px = (F32)plot_x + 4.0f + nx * (F32)(plot_w - 8);
+        F32 py = (F32)(plot_y + plot_h) - 4.0f - ny * (F32)(plot_h - 8);
+
+        int is_hot = (index == ctx->hovered_node || index == ctx->selected_node);
+        F32 size = is_hot ? 9.0f : (yv > 0.0f ? 6.0f : 4.0f);
+        mu_Color dot_col;
+        if (is_hot) {
+            dot_col = (mu_Color){248, 224, 132, 255};
+        } else if (node->git_status != PROJECT_GIT_NONE) {
+            dot_col = oklch_to_srgb(0.68f, 0.145f, 0.55f, 255);
+        } else if (ny > 0.01f) {
+            dot_col = oklch_to_srgb(0.46f + 0.24f * ny, 0.06f + 0.10f * ny, 0.95f - 0.65f * ny, 255);
+        } else {
+            dot_col = (mu_Color){72, 86, 108, 210};
+        }
+        app_rect(app, px - size * 0.5f, py - size * 0.5f, size, size, dot_col);
+
+        F32 score = ny * 2.0f + nx * 0.7f;
+        if (score > 0.35f) {
+            for (int slot = 0; slot < 6; ++slot) {
+                if (score > top_scores[slot]) {
+                    for (int move = 5; move > slot; --move) {
+                        top_scores[move] = top_scores[move - 1];
+                        top_nodes[move] = top_nodes[move - 1];
+                        top_px[move] = top_px[move - 1];
+                        top_py[move] = top_py[move - 1];
+                    }
+                    top_scores[slot] = score;
+                    top_nodes[slot] = index;
+                    top_px[slot] = px;
+                    top_py[slot] = py;
+                    break;
+                }
+            }
+        }
+    }
+
+    /* Pass 2: axis labels & direct outlier annotations. */
+    mu_Color dim = (mu_Color){112, 124, 144, 255};
+    mu_Color bright = (mu_Color){216, 224, 236, 255};
+    app_text(app, (F32)(bounds.x + 8), (F32)plot_y, bounds, dim, UI_MONO, "%d", (int)(max_y + 0.5f));
+    app_text(app, (F32)(bounds.x + 8), (F32)(plot_y + plot_h - 12), bounds, dim, UI_MONO, "0");
+    app_text(app, (F32)plot_x, (F32)(plot_y + plot_h + 8), bounds, dim, 0,
+             "Lines (log2)  \xc2\xb7  Y: %s",
+             ctx->y_mode == 0 ? "Git commits (churn)" : "Coupling (fan-in + fan-out)");
+
+    for (int slot = 0; slot < 6; ++slot) {
+        int node_index = top_nodes[slot];
+        if (node_index <= 0 || node_index >= view->tree_count) continue;
+        const ProjectTreeNode *node = &view->tree[node_index];
+        if (node->name_off >= view->tree_names_used) continue;
+        const char *name = view->tree_names + node->name_off;
+        F32 lx = top_px[slot] + 7.0f;
+        if (lx + 110.0f > (F32)(bounds.x + bounds.w)) lx = top_px[slot] - 110.0f;
+        app_text(app, lx, top_py[slot] - 7.0f, bounds, bright, UI_MONO, "%s", name);
+    }
+}
+
+void plugin_setup(AppState *state, const HostAPI *host) {
+    (void)host;
+    state->y_mode = 0;
+    state->hovered_node = -1;
+    state->selected_node = -1;
+}
+
+void plugin_draw_pane(AppState *state, App *app, int pane_x, int pane_y,
+                      int width, int height, int hovered, int locked) {
+    const ProjectAPI *api = (app && app->host) ? app->host->project : 0;
+    const ProjectView *view = api ? api->view : 0;
+    if (!view) {
+        ui_label(app, "hs_empty", "No project loaded");
+        return;
+    }
+
+    /* Compact 28px sub-toolbar for switching Y-axis lens live. */
+    UIWidget *bar = ui_row(app, "hs_bar");
+    bar->width = ui_fill();
+    bar->height = ui_px(28);
+    bar->padding = 4;
+    bar->gap = 6;
+    bar->flags |= UI_DRAW_BACKGROUND;
+    bar->background = (mu_Color){22, 26, 33, 255};
+    ui_begin(app, bar);
+
+    UIWidget *btn_churn = ui_button(app, "hs_churn", "Y: Churn");
+    btn_churn->width = ui_px(82);
+    btn_churn->height = ui_px(20);
+    btn_churn->flags |= UI_DRAW_BACKGROUND | UI_RAISED;
+    btn_churn->background = state->y_mode == 0 ? (mu_Color){44, 96, 166, 255} : (mu_Color){42, 49, 61, 255};
+    btn_churn->color = (mu_Color){230, 235, 242, 255};
+    btn_churn->tooltip = "Plot Git commit churn on Y-axis";
+    if (!locked && ui_clicked(app, btn_churn)) state->y_mode = 0;
+
+    UIWidget *btn_coup = ui_button(app, "hs_coup", "Y: Coupling");
+    btn_coup->width = ui_px(94);
+    btn_coup->height = ui_px(20);
+    btn_coup->flags |= UI_DRAW_BACKGROUND | UI_RAISED;
+    btn_coup->background = state->y_mode == 1 ? (mu_Color){44, 96, 166, 255} : (mu_Color){42, 49, 61, 255};
+    btn_coup->color = (mu_Color){230, 235, 242, 255};
+    btn_coup->tooltip = "Plot import coupling (fan-in + fan-out) on Y-axis";
+    if (!locked && ui_clicked(app, btn_coup)) state->y_mode = 1;
+
+    UIWidget *hint = ui_label(app, "hs_hint", "Click any point to inspect file");
+    hint->width = ui_fill();
+    hint->height = ui_px(20);
+    hint->flags |= UI_ELLIPSIS;
+    hint->color = (mu_Color){148, 160, 178, 255};
+    ui_end(app);
+
+    /* Hit-test nearest scatter point under cursor. */
+    int plot_x = pane_x + 48;
+    int plot_y = pane_y + 28 + 18;
+    int plot_w = Max(1, width - 68);
+    int plot_h = Max(1, height - 28 - 52);
+    int best_node = -1;
+    if (!locked && hovered && app->input.mouse_x >= plot_x - 8 && app->input.mouse_x <= plot_x + plot_w + 8 &&
+        app->input.mouse_y >= plot_y - 8 && app->input.mouse_y <= plot_y + plot_h + 8) {
+        F32 max_log_lines = 4.0f;
+        F32 max_y = 1.0f;
+        for (int index = 1; index < view->tree_count; ++index) {
+            const ProjectTreeNode *node = &view->tree[index];
+            if (node->is_dir || node->is_binary || node->lines == 0) continue;
+            F32 lx = fast_log2_pos((F32)node->lines);
+            if (lx > max_log_lines) max_log_lines = lx;
+            F32 yv = state->y_mode == 0 ? (F32)node->git_commits : (F32)(node->fan_in + node->fan_out);
+            if (yv > max_y) max_y = yv;
+        }
+        F32 best_d2 = 144.0f;
+        for (int index = 1; index < view->tree_count; ++index) {
+            const ProjectTreeNode *node = &view->tree[index];
+            if (node->is_dir || node->is_binary || node->lines == 0) continue;
+            F32 nx = fast_log2_pos((F32)node->lines) / max_log_lines;
+            F32 yv = state->y_mode == 0 ? (F32)node->git_commits : (F32)(node->fan_in + node->fan_out);
+            F32 ny = yv / max_y;
+            F32 px = (F32)plot_x + 4.0f + nx * (F32)(plot_w - 8);
+            F32 py = (F32)(plot_y + plot_h) - 4.0f - ny * (F32)(plot_h - 8);
+            F32 dx = app->input.mouse_x - px;
+            F32 dy = app->input.mouse_y - py;
+            F32 d2 = dx * dx + dy * dy;
+            if (d2 < best_d2) { best_d2 = d2; best_node = index; }
+        }
+    }
+    state->hovered_node = best_node;
+
+    g_hotspots_draw = (HotspotsDrawData){
+        .view = view,
+        .y_mode = state->y_mode,
+        .hovered_node = state->hovered_node,
+        .selected_node = state->selected_node,
+    };
+
+    UIWidget *canvas = ui_column(app, "hs_canvas");
+    canvas->width = canvas->height = ui_fill();
+    canvas->flags |= UI_INTERACTIVE;
+    canvas->custom_draw = hotspots_draw_canvas;
+    canvas->draw_data = &g_hotspots_draw;
+
+    if (best_node > 0 && best_node < view->tree_count) {
+        const ProjectTreeNode *node = &view->tree[best_node];
+        char rel[256];
+        if (node_relpath(view, best_node, rel, sizeof(rel)) > 0) {
+            ui_tooltip(app, canvas, "%s\n%u lines  \xc2\xb7  %u commits  \xc2\xb7  %u in / %u out",
+                       rel, node->lines, (unsigned)node->git_commits,
+                       (unsigned)node->fan_in, (unsigned)node->fan_out);
+            if (!locked && ui_signal(app, canvas).hovered &&
+                mouse_button_went_down(&app->input, MOUSE_BUTTON_LEFT) && api->request) {
+                state->selected_node = best_node;
+                char cmd[300];
+                StrBuf cb = sb_from_buf(cmd, sizeof(cmd));
+                sb_cstr(&cb, "select ");
+                sb_cstr(&cb, rel);
+                api->request(cmd);
+            }
+        }
+    }
+}
+
+void draw(App *app, AppState *state) {
+    (void)app;
+    (void)state;
+}

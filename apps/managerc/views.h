@@ -66,6 +66,50 @@ static const char *const VIEW_LABELS[VIEW_KIND_COUNT] = {
     "Decisions",
 };
 
+enum {
+    VIEW_PLUGINS_MAX = 7,
+    VIEW_TOTAL_MAX = VIEW_KIND_COUNT + VIEW_PLUGINS_MAX,
+};
+
+typedef struct {
+    int count;
+    int total_views;
+    char names[VIEW_PLUGINS_MAX][64];
+    char labels[VIEW_PLUGINS_MAX][80];
+    const char *dropdown_labels[VIEW_TOTAL_MAX];
+} DynamicViewRegistry;
+
+static DynamicViewRegistry g_view_registry;
+
+static void views_refresh_plugins(App *app) {
+    for (int index = 0; index < VIEW_KIND_COUNT; ++index) {
+        g_view_registry.dropdown_labels[index] = VIEW_LABELS[index];
+    }
+    g_view_registry.count = 0;
+    if (app && app->host && app->host->plugin_info) {
+        for (S32 slot = 0; slot < VIEW_PLUGINS_MAX; ++slot) {
+            char pname[64];
+            S32 has_draw = 0;
+            if (!app->host->plugin_info(slot, pname, sizeof(pname), &has_draw)) continue;
+            if (!has_draw || !pname[0]) continue;
+            int idx = g_view_registry.count++;
+            StrBuf nb = sb_from_buf(g_view_registry.names[idx], sizeof(g_view_registry.names[idx]));
+            sb_cstr(&nb, pname);
+            StrBuf lb = sb_from_buf(g_view_registry.labels[idx], sizeof(g_view_registry.labels[idx]));
+            sb_cstr(&lb, "Plugin: ");
+            sb_cstr(&lb, pname);
+            g_view_registry.dropdown_labels[VIEW_KIND_COUNT + idx] = g_view_registry.labels[idx];
+        }
+    }
+    g_view_registry.total_views = VIEW_KIND_COUNT + g_view_registry.count;
+}
+
+static const char *view_plugin_name_for_kind(int view_kind) {
+    int idx = view_kind - VIEW_KIND_COUNT;
+    if (idx < 0 || idx >= g_view_registry.count) return NULL;
+    return g_view_registry.names[idx];
+}
+
 typedef struct {
     int rect_x[PANE_MAX];
     int rect_y[PANE_MAX];
@@ -560,13 +604,17 @@ static void pane_header_begin(App *app, AppState *state, int pane_index, int pan
 
     char view_key[64];
     pane_make_key(view_key, pane_index, "view");
+    int max_views = Max(VIEW_KIND_COUNT, g_view_registry.total_views);
+    if (state->pane_view[pane_index] >= max_views) {
+        state->pane_view[pane_index] = VIEW_TREEMAP;
+    }
     S32 live_view = state->pane_view[pane_index];
     UIWidget *dropdown = ui_dropdown(app, view_key, &state->pane_view[pane_index], &live_view,
-                                     VIEW_LABELS, VIEW_KIND_COUNT);
+                                     g_view_registry.dropdown_labels, max_views);
     style(dropdown, pane_view_dropdown_width(pane_width), 24, 6, EDGE_BG);
     dropdown->tooltip = "Switch pane view\nHover options for live preview";
     if (locked) dropdown->flags |= UI_DISABLED;
-    state->pane_preview_view[pane_index] = live_view;
+    state->pane_preview_view[pane_index] = Clamp(0, live_view, max_views - 1);
 }
 
 typedef struct {

@@ -289,6 +289,14 @@ void draw(App *app, AppState *st) {
     const ProjectView *v = api->view;
     sync_tokens(st, v);
     pane_ensure_init(st);
+    views_refresh_plugins(app);
+    int max_views = Max(VIEW_KIND_COUNT, g_view_registry.total_views);
+    for (int index = 0; index < PANE_MAX; ++index) {
+        if (st->pane_kind[index] == PANE_LEAF) {
+            if (st->pane_view[index] >= max_views) st->pane_view[index] = VIEW_TREEMAP;
+            if (st->pane_preview_view[index] >= max_views) st->pane_preview_view[index] = st->pane_view[index];
+        }
+    }
     if (st->pending && v->revision != st->open_revision && v->open_result) {
         st->pending = 0;
         st->failed = v->open_result < 0;
@@ -564,17 +572,32 @@ void draw(App *app, AppState *st) {
             int pw = g_workspace.rect_w[node];
             int ph = g_workspace.rect_h[node];
             int pane_hov = inside && mx >= px && mx < px + pw && my >= py && my < py + ph;
-            int live_view = Clamp(0, st->pane_preview_view[node], VIEW_KIND_COUNT - 1);
-            if (live_view != st->pane_view[node]) {
-                /* Keep live preview synced until pane_header_begin refreshes it. */
-            }
+            int live_view = Clamp(0, st->pane_preview_view[node], Max(VIEW_KIND_COUNT, g_view_registry.total_views) - 1);
             char pkey[64];
             pane_make_key(pkey, node, "leaf");
             UIWidget *leaf_box = ui_column(app, pkey);
             style(leaf_box, pw, ph, 0, live_view == VIEW_SOURCE ? SUNKEN_BG : PANEL_BG);
             ui_begin(app, leaf_box);
             PaneHeaderAction act = {0};
-            if (live_view == VIEW_TREEMAP) {
+            if (live_view >= VIEW_KIND_COUNT) {
+                const char *pname = view_plugin_name_for_kind(live_view);
+                pane_header_begin(app, st, node, pw, workspace_locked);
+                UIWidget *plbl = ui_label(app, "plg_lbl", " %s  \xc2\xb7  live plugin pane", pname ? pname : "plugin");
+                style(plbl, 0, 24, 6, CHROME_BG);
+                plbl->flags &= ~UI_DRAW_BACKGROUND;
+                plbl->flags |= UI_ELLIPSIS;
+                plbl->color = MUTED_FG;
+                act = pane_header_end(app, st, node, pw, workspace_locked, 0);
+                if (act.overflow_open) {
+                    PaneOverflowMenu ov = pane_overflow_begin(app, node, px, py, pw, 2);
+                    pane_overflow_end(app, st, &ov, &act);
+                }
+                int body_y = py + PANE_HEADER_HEIGHT;
+                int body_h = Max(1, ph - PANE_HEADER_HEIGHT);
+                if (pname && app->host && app->host->plugin_draw_pane) {
+                    app->host->plugin_draw_pane(pname, app, px, body_y, pw, body_h, pane_hov, workspace_locked);
+                }
+            } else if (live_view == VIEW_TREEMAP) {
                 int is_prim = (node == primary_tm);
                 int tm_metric = is_prim ? live_metric : st->pane_metric[node];
                 int tm_color = is_prim ? live_color : st->pane_color[node];

@@ -303,7 +303,8 @@ static void manager_execute_command(App *app, AppState *state, const ProjectAPI 
         case CMD_PANE_SET_VIEW: {
             pane_ensure_init(state);
             int target = state->active_pane;
-            S32 clamped = Clamp(0, argument, VIEW_KIND_COUNT - 1);
+            int max_views = Max(VIEW_KIND_COUNT, g_view_registry.total_views);
+            S32 clamped = Clamp(0, argument, max_views - 1);
             if (target >= 0 && target < PANE_MAX && state->pane_kind[target] == PANE_LEAF &&
                 state->pane_view[target] != clamped) {
                 pane_undo_push(app, state);
@@ -475,6 +476,23 @@ static void palette_rebuild_matches(const AppState *state, const ProjectView *vi
         }
 
         int hidden_count = Clamp(0, state->hidden_count, TM_HIDDEN_MAX);
+        for (int pslot = 0; pslot < g_view_registry.count; ++pslot) {
+            char label[128];
+            StrBuf lb = sb_from_buf(label, sizeof(label));
+            sb_cstr(&lb, "Pane: View ");
+            sb_cstr(&lb, g_view_registry.labels[pslot]);
+            S32 score = fastc_fuzzy_score(query, query_len, label, (S32)lb.len);
+            if (score < 0) continue;
+            if (query_len == 0) score = 1850 - pslot * 4;
+            PaletteResult item = {0};
+            item.score = score;
+            item.node_index = -1;
+            item.command_id = CMD_PANE_SET_VIEW;
+            item.argument = VIEW_KIND_COUNT + pslot;
+            StrBuf title = sb_from_buf(item.title, sizeof(item.title));
+            sb_cstr(&title, label);
+            palette_insert_result(&item);
+        }
         for (int slot = 0; slot < hidden_count; ++slot) {
             int hidden_node = state->hidden_nodes[slot];
             if (hidden_node <= 0 || hidden_node >= view->tree_count) continue;
