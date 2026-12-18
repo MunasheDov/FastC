@@ -8,21 +8,21 @@
 #include "treemap.h"
 
 void jit_settings_restore(const AppSettingsSnapshot *settings) {
-    g_rt.committed_settings = *settings;
-    g_rt.committed_settings.title[255] = 0;
-    MemoryCopy(g_rt.app_title, g_rt.committed_settings.title, sizeof(g_rt.app_title));
-    g_rt.app.window.title = g_rt.app_title;
-    g_rt.app.window.size = settings->window_size;
-    g_rt.app.window.event_driven = settings->event_driven;
-    g_rt.app.text.size = settings->font_size;
+    g_rt.guest.committed_settings = *settings;
+    g_rt.guest.committed_settings.title[255] = 0;
+    MemoryCopy(g_rt.guest.app_title, g_rt.guest.committed_settings.title, sizeof(g_rt.guest.app_title));
+    g_rt.guest.app.window.title = g_rt.guest.app_title;
+    g_rt.guest.app.window.size = settings->window_size;
+    g_rt.guest.app.window.event_driven = settings->event_driven;
+    g_rt.guest.app.text.size = settings->font_size;
 }
 
 void jit_settings_commit(void) {
     AppSettingsSnapshot settings = {0};
-    cstr_fmt(settings.title, sizeof(settings.title), "%s", g_rt.app.window.title ? g_rt.app.window.title : "FastC");
-    settings.window_size = g_rt.app.window.size;
-    settings.event_driven = g_rt.app.window.event_driven ? 1 : 0;
-    settings.font_size = g_rt.app.text.size;
+    cstr_fmt(settings.title, sizeof(settings.title), "%s", g_rt.guest.app.window.title ? g_rt.guest.app.window.title : "FastC");
+    settings.window_size = g_rt.guest.app.window.size;
+    settings.event_driven = g_rt.guest.app.window.event_driven ? 1 : 0;
+    settings.font_size = g_rt.guest.app.text.size;
     jit_settings_restore(&settings);
 }
 
@@ -54,25 +54,25 @@ void platform_emit_status(const char *line) {
 
 /* ---- Guarded Double-Buffered Frame Arenas & HostAPI ---- */
 void jit_host_init_arenas(void) {
-    g_rt.frame_arenas[0] = (u8 *)os_vm_alloc_guarded(FRAME_ARENA_SIZE, &g_rt.frame_arena_al, &g_rt.frame_arena_tot);
-    g_rt.frame_arenas[1] = (u8 *)os_vm_alloc_guarded(FRAME_ARENA_SIZE, &g_rt.frame_arena_al, &g_rt.frame_arena_tot);
-    if (g_rt.frame_arenas[1]) os_vm_protect(g_rt.frame_arenas[1], g_rt.frame_arena_al, OS_VM_PROT_NONE);
-    g_rt.frame_arena_idx = 0;
-    g_rt.frame_arena = arena_from_buffer(g_rt.frame_arenas[0], FRAME_ARENA_SIZE);
+    g_rt.guest.frame_arenas[0] = (u8 *)os_vm_alloc_guarded(FRAME_ARENA_SIZE, &g_rt.guest.frame_arena_al, &g_rt.guest.frame_arena_tot);
+    g_rt.guest.frame_arenas[1] = (u8 *)os_vm_alloc_guarded(FRAME_ARENA_SIZE, &g_rt.guest.frame_arena_al, &g_rt.guest.frame_arena_tot);
+    if (g_rt.guest.frame_arenas[1]) os_vm_protect(g_rt.guest.frame_arenas[1], g_rt.guest.frame_arena_al, OS_VM_PROT_NONE);
+    g_rt.guest.frame_arena_idx = 0;
+    g_rt.guest.frame_arena = arena_from_buffer(g_rt.guest.frame_arenas[0], FRAME_ARENA_SIZE);
 }
 
 void jit_host_shutdown_arenas(void) {
-    if (g_rt.frame_arenas[0]) os_vm_release(g_rt.frame_arenas[0], g_rt.frame_arena_tot);
-    if (g_rt.frame_arenas[1]) os_vm_release(g_rt.frame_arenas[1], g_rt.frame_arena_tot);
-    g_rt.frame_arenas[0] = g_rt.frame_arenas[1] = NULL;
+    if (g_rt.guest.frame_arenas[0]) os_vm_release(g_rt.guest.frame_arenas[0], g_rt.guest.frame_arena_tot);
+    if (g_rt.guest.frame_arenas[1]) os_vm_release(g_rt.guest.frame_arenas[1], g_rt.guest.frame_arena_tot);
+    g_rt.guest.frame_arenas[0] = g_rt.guest.frame_arenas[1] = NULL;
 }
 
 void jit_host_swap_arena(void) {
-    int prev_idx = g_rt.frame_arena_idx;
-    g_rt.frame_arena_idx ^= 1;
-    os_vm_protect(g_rt.frame_arenas[g_rt.frame_arena_idx], g_rt.frame_arena_al, OS_VM_PROT_RW);
-    os_vm_protect(g_rt.frame_arenas[prev_idx],             g_rt.frame_arena_al, OS_VM_PROT_NONE);
-    g_rt.frame_arena = arena_from_buffer(g_rt.frame_arenas[g_rt.frame_arena_idx], FRAME_ARENA_SIZE);
+    int prev_idx = g_rt.guest.frame_arena_idx;
+    g_rt.guest.frame_arena_idx ^= 1;
+    os_vm_protect(g_rt.guest.frame_arenas[g_rt.guest.frame_arena_idx], g_rt.guest.frame_arena_al, OS_VM_PROT_RW);
+    os_vm_protect(g_rt.guest.frame_arenas[prev_idx],             g_rt.guest.frame_arena_al, OS_VM_PROT_NONE);
+    g_rt.guest.frame_arena = arena_from_buffer(g_rt.guest.frame_arenas[g_rt.guest.frame_arena_idx], FRAME_ARENA_SIZE);
 }
 
 void jit_host_init_host_api(void) {
@@ -149,7 +149,7 @@ void jit_load_source_snippet(CrashOverlay *ov, const char *file, int target_line
 }
 
 void jit_populate_compile_error(int failed_gen, int kept_gen, const char *err_text) {
-    CrashOverlay *ov = &g_rt.overlay;
+    CrashOverlay *ov = &g_rt.sup.overlay;
     MemoryZero(ov, sizeof(*ov));
     ov->active = 1;
     ov->is_runtime_crash = 0;
@@ -550,19 +550,19 @@ int jit_marshal_unpack(const char *schema, const void *blob, usize blob_len,
    the MCP reader thread answers status/ping from these atomics even when
    the loop is wedged inside app_step. */
 void host_publish_status_snapshot(void) {
-    int phase = g_rt.guest_dead ? 2 : (g_rt.overlay.active ? 3 : 0);
-    __atomic_store_n(&g_rt.snap_phase, phase, __ATOMIC_RELAXED);
-    __atomic_store_n(&g_rt.snap_gen, g_rt.active_gen, __ATOMIC_RELAXED);
-    __atomic_store_n(&g_rt.snap_overlay, g_rt.overlay.active, __ATOMIC_RELAXED);
-    __atomic_store_n(&g_rt.snap_guest_alive,
+    int phase = g_rt.sup.guest_dead ? 2 : (g_rt.sup.overlay.active ? 3 : 0);
+    __atomic_store_n(&g_rt.sup.snap_phase, phase, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_rt.sup.snap_gen, g_rt.active_gen, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_rt.sup.snap_overlay, g_rt.sup.overlay.active, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_rt.sup.snap_guest_alive,
                      host_supervisor_alive() ? 1 : 0, __ATOMIC_RELAXED);
-    __atomic_store_n(&g_rt.snap_host_outdated, g_rt.host_outdated, __ATOMIC_RELAXED);
-    __atomic_store_n(&g_rt.snap_frame, g_rt.history_total, __ATOMIC_RELAXED);
-    __atomic_store_n(&g_rt.snap_committed_tick, g_rt.committed_tick, __ATOMIC_RELAXED);
-    __atomic_store_n(&g_rt.snap_recovery_error_tick, g_rt.recovery_error_tick, __ATOMIC_RELAXED);
-    for (usize i = 0; i < sizeof(g_rt.snap_recovery_error_stage); i++)
-        __atomic_store_n(&g_rt.snap_recovery_error_stage[i], g_rt.recovery_error_stage[i], __ATOMIC_RELAXED);
-    __atomic_store_n(&g_rt.snap_phase_since_ns, platform_now_ns(), __ATOMIC_RELAXED);
+    __atomic_store_n(&g_rt.sup.snap_host_outdated, g_rt.sup.host_outdated, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_rt.sup.snap_frame, g_rt.sup.history_total, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_rt.sup.snap_committed_tick, g_rt.committed_tick, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_rt.sup.snap_recovery_error_tick, g_rt.sup.recovery_error_tick, __ATOMIC_RELAXED);
+    for (usize i = 0; i < sizeof(g_rt.sup.snap_recovery_error_stage); i++)
+        __atomic_store_n(&g_rt.sup.snap_recovery_error_stage[i], g_rt.sup.recovery_error_stage[i], __ATOMIC_RELAXED);
+    __atomic_store_n(&g_rt.sup.snap_phase_since_ns, platform_now_ns(), __ATOMIC_RELAXED);
 }
 
 /* ---- FrameInput Prefill (single snapshot path for live/step/replay) ---- */
@@ -571,21 +571,21 @@ static int input_mask_nonzero(const u32 mask[4]) {
 }
 
 static void input_clear_pending(void) {
-    MemoryZero(g_rt.pending_keys_down, sizeof(g_rt.pending_keys_down));
-    MemoryZero(g_rt.pending_keys_up, sizeof(g_rt.pending_keys_up));
-    MemoryZero(g_rt.pending_keys_repeat, sizeof(g_rt.pending_keys_repeat));
-    g_rt.pending_mouse_down = 0;
-    g_rt.pending_mouse_up = 0;
-    g_rt.pending_nav_back = 0;
-    g_rt.pending_nav_forward = 0;
-    g_rt.pending_font_inc = 0;
-    g_rt.pending_font_dec = 0;
-    g_rt.pending_font_reset = 0;
-    g_rt.pending_resized = 0;
-    g_rt.pending_wheel_x = 0.0f;
-    g_rt.pending_wheel_y = 0.0f;
-    MemoryZero(g_rt.pending_text, sizeof(g_rt.pending_text));
-    g_rt.pending_text_len = 0;
+    MemoryZero(g_rt.in.pending_keys_down, sizeof(g_rt.in.pending_keys_down));
+    MemoryZero(g_rt.in.pending_keys_up, sizeof(g_rt.in.pending_keys_up));
+    MemoryZero(g_rt.in.pending_keys_repeat, sizeof(g_rt.in.pending_keys_repeat));
+    g_rt.in.pending_mouse_down = 0;
+    g_rt.in.pending_mouse_up = 0;
+    g_rt.in.pending_nav_back = 0;
+    g_rt.in.pending_nav_forward = 0;
+    g_rt.in.pending_font_inc = 0;
+    g_rt.in.pending_font_dec = 0;
+    g_rt.in.pending_font_reset = 0;
+    g_rt.in.pending_resized = 0;
+    g_rt.in.pending_wheel_x = 0.0f;
+    g_rt.in.pending_wheel_y = 0.0f;
+    MemoryZero(g_rt.in.pending_text, sizeof(g_rt.in.pending_text));
+    g_rt.in.pending_text_len = 0;
 }
 
 void input_append_text(FrameInput *in, const char *txt, int tlen) {
@@ -601,41 +601,41 @@ void input_append_text(FrameInput *in, const char *txt, int tlen) {
 
 void input_prefill_frame(FrameInput *in, float dt) {
     if (!in) return;
-    FrameInput *prev = g_rt.has_prev_input ? &g_rt.prev_input : NULL;
+    FrameInput *prev = g_rt.in.has_prev_input ? &g_rt.in.prev_input : NULL;
 
     in->struct_size = (u32)sizeof(FrameInput);
     in->screen_w = g_rt.win_w;
     in->screen_h = g_rt.win_h;
     in->dt = dt;
     in->time_ns = platform_now_ns() - g_rt.start_time_ns;
-    in->mouse_x = g_rt.mouse_pos.x;
-    in->mouse_y = g_rt.mouse_pos.y;
+    in->mouse_x = g_rt.in.mouse_pos.x;
+    in->mouse_y = g_rt.in.mouse_pos.y;
     in->mouse_dx = prev ? (in->mouse_x - prev->mouse_x) : 0.0f;
     in->mouse_dy = prev ? (in->mouse_y - prev->mouse_y) : 0.0f;
 
     /* Merge queued ctl/backend-edge events, then consume them exactly once. */
     for (int i = 0; i < 4; i++) {
-        in->keys_went_down[i] |= g_rt.pending_keys_down[i];
-        in->keys_went_up[i] |= g_rt.pending_keys_up[i];
-        in->keys_repeat[i] |= g_rt.pending_keys_repeat[i];
+        in->keys_went_down[i] |= g_rt.in.pending_keys_down[i];
+        in->keys_went_up[i] |= g_rt.in.pending_keys_up[i];
+        in->keys_repeat[i] |= g_rt.in.pending_keys_repeat[i];
     }
-    in->mouse_went_down |= g_rt.pending_mouse_down;
-    in->mouse_went_up |= g_rt.pending_mouse_up;
-    if (g_rt.pending_nav_back) in->nav_back = 1;
-    if (g_rt.pending_nav_forward) in->nav_forward = 1;
-    if (g_rt.pending_font_inc) in->font_inc = 1;
-    if (g_rt.pending_font_dec) in->font_dec = 1;
-    if (g_rt.pending_font_reset) in->font_reset = 1;
-    if (g_rt.pending_resized) in->resized = 1;
-    in->wheel_x += g_rt.pending_wheel_x;
-    in->wheel_y += g_rt.pending_wheel_y;
-    if (g_rt.pending_text_len > 0) {
-        input_append_text(in, (const char *)g_rt.pending_text, (int)g_rt.pending_text_len);
+    in->mouse_went_down |= g_rt.in.pending_mouse_down;
+    in->mouse_went_up |= g_rt.in.pending_mouse_up;
+    if (g_rt.in.pending_nav_back) in->nav_back = 1;
+    if (g_rt.in.pending_nav_forward) in->nav_forward = 1;
+    if (g_rt.in.pending_font_inc) in->font_inc = 1;
+    if (g_rt.in.pending_font_dec) in->font_dec = 1;
+    if (g_rt.in.pending_font_reset) in->font_reset = 1;
+    if (g_rt.in.pending_resized) in->resized = 1;
+    in->wheel_x += g_rt.in.pending_wheel_x;
+    in->wheel_y += g_rt.in.pending_wheel_y;
+    if (g_rt.in.pending_text_len > 0) {
+        input_append_text(in, (const char *)g_rt.in.pending_text, (int)g_rt.in.pending_text_len);
     }
     input_clear_pending();
 
-    MemoryCopy(in->keys_held, g_rt.held_keys, sizeof(in->keys_held));
-    in->mouse_held = g_rt.held_mouse;
+    MemoryCopy(in->keys_held, g_rt.in.held_keys, sizeof(in->keys_held));
+    in->mouse_held = g_rt.in.held_mouse;
     in->modifiers = 0;
     if (platform_key_mask_get(in->keys_held, KEY_SHIFT)) in->modifiers |= MODIFIER_SHIFT;
     if (platform_key_mask_get(in->keys_held, KEY_CTRL))  in->modifiers |= MODIFIER_CTRL;
@@ -654,8 +654,8 @@ void input_prefill_frame(FrameInput *in, float dt) {
 
 void input_commit_frame(const FrameInput *in) {
     if (!in) return;
-    g_rt.prev_input = *in;
-    g_rt.has_prev_input = 1;
+    g_rt.in.prev_input = *in;
+    g_rt.in.has_prev_input = 1;
 }
 
 char *input_schema_for_marshal(void) {
@@ -698,16 +698,16 @@ static void bg_clang_worker(const void *raw_req, void *user_ctx) {
     }
     os_mem_free(out_buf);
 
-    if (g_rt.clang_mu) os_mutex_lock(g_rt.clang_mu);
-    if (gen >= g_rt.clang_gen) {
-        g_rt.clang_gen   = gen;
-        g_rt.clang_warns = warns;
-        g_rt.clang_errs  = errs;
-        g_rt.clang_done  = 1;
-        cstr_fmt(g_rt.clang_sample, sizeof(g_rt.clang_sample), "%s", sample);
-        g_rt.clang_dirty_redraw = 1;
+    if (g_rt.sup.clang_mu) os_mutex_lock(g_rt.sup.clang_mu);
+    if (gen >= g_rt.sup.clang_gen) {
+        g_rt.sup.clang_gen   = gen;
+        g_rt.sup.clang_warns = warns;
+        g_rt.sup.clang_errs  = errs;
+        g_rt.sup.clang_done  = 1;
+        cstr_fmt(g_rt.sup.clang_sample, sizeof(g_rt.sup.clang_sample), "%s", sample);
+        g_rt.sup.clang_dirty_redraw = 1;
     }
-    if (g_rt.clang_mu) os_mutex_unlock(g_rt.clang_mu);
+    if (g_rt.sup.clang_mu) os_mutex_unlock(g_rt.sup.clang_mu);
 
     char msg[128];
     cstr_fmt(msg, sizeof(msg), "STATIC_CHECK gen=%d warnings=%d errors=%d", gen, warns, errs);
@@ -719,10 +719,10 @@ static void bg_clang_worker(const void *raw_req, void *user_ctx) {
 
 void jit_start_bg_clang(int gen) {
     if (g_rt.is_guest) return;
-    if (g_rt.clang_mu) os_mutex_lock(g_rt.clang_mu);
-    g_rt.clang_gen  = gen;
-    g_rt.clang_done = 0;
-    if (g_rt.clang_mu) os_mutex_unlock(g_rt.clang_mu);
+    if (g_rt.sup.clang_mu) os_mutex_lock(g_rt.sup.clang_mu);
+    g_rt.sup.clang_gen  = gen;
+    g_rt.sup.clang_done = 0;
+    if (g_rt.sup.clang_mu) os_mutex_unlock(g_rt.sup.clang_mu);
     if (!g_bg_clang_worker) {
         g_bg_clang_worker = os_worker_create("bg_clang", sizeof(int), bg_clang_worker, NULL);
     }
@@ -846,61 +846,61 @@ void jit_register_bounds(void *state, u64 sz, DrawStream *ds, const HostAPI *hos
     ModuleBoundRegFn reg = g_primary_mod.bound_reg;
     loaded_module_register_host_bounds(&g_primary_mod, host);
     if (state && sz > 0) reg(state, (usize)sz);
-    fastc_register_bounds(&g_rt.app, reg);
-    reg(&g_rt.app, sizeof(g_rt.app));
-    reg(g_rt.app_title, sizeof(g_rt.app_title));
+    fastc_register_bounds(&g_rt.guest.app, reg);
+    reg(&g_rt.guest.app, sizeof(g_rt.guest.app));
+    reg(g_rt.guest.app_title, sizeof(g_rt.guest.app_title));
     if (ds)                   reg(ds, sizeof(DrawStream));
     if (arena)                reg(arena, sizeof(Arena));
-    if (g_rt.frame_arenas[0]) reg(g_rt.frame_arenas[0], FRAME_ARENA_SIZE);
-    if (g_rt.frame_arenas[1]) reg(g_rt.frame_arenas[1], FRAME_ARENA_SIZE);
+    if (g_rt.guest.frame_arenas[0]) reg(g_rt.guest.frame_arenas[0], FRAME_ARENA_SIZE);
+    if (g_rt.guest.frame_arenas[1]) reg(g_rt.guest.frame_arenas[1], FRAME_ARENA_SIZE);
 }
 
 static void jit_guest_init(void *state, DrawStream *ds, const HostAPI *host) {
     draw_stream_reset(ds);
-    fastc_init(&g_rt.app, ds, host);
-    undo_bind(&g_rt.app, state, g_rt.app_state_sz);
-    jit_register_bounds(state, g_rt.app_state_sz, ds, host, &g_rt.frame_arena);
-    if (g_rt.procs.setup) g_rt.procs.setup(&g_rt.app, state);
+    fastc_init(&g_rt.guest.app, ds, host);
+    undo_bind(&g_rt.guest.app, state, g_rt.guest.app_state_sz);
+    jit_register_bounds(state, g_rt.guest.app_state_sz, ds, host, &g_rt.guest.frame_arena);
+    if (g_rt.guest.procs.setup) g_rt.guest.procs.setup(&g_rt.guest.app, state);
     jit_settings_commit();
 }
 
 void jit_guest_reloaded(void) {
-    if (!g_rt.app.ui) fastc_init(&g_rt.app, &g_rt.draw_stream, &g_rt.host_api);
+    if (!g_rt.guest.app.ui) fastc_init(&g_rt.guest.app, &g_rt.draw_stream, &g_rt.host_api);
     draw_stream_reset(&g_rt.draw_stream);
-    fastc_reset_ui(&g_rt.app);
-    undo_bind(&g_rt.app, g_rt.app_state, g_rt.app_state_sz);
-    jit_register_bounds(g_rt.app_state, g_rt.app_state_sz, &g_rt.draw_stream, &g_rt.host_api, &g_rt.frame_arena);
+    fastc_reset_ui(&g_rt.guest.app);
+    undo_bind(&g_rt.guest.app, g_rt.guest.app_state, g_rt.guest.app_state_sz);
+    jit_register_bounds(g_rt.guest.app_state, g_rt.guest.app_state_sz, &g_rt.draw_stream, &g_rt.host_api, &g_rt.guest.frame_arena);
 }
 
 FrameOutput jit_guest_step(const FrameInput *in, int *out_crashed) {
     FrameOutput out;
     MemoryZero(&out, sizeof(out));
     if (out_crashed) *out_crashed = 0;
-    if (!g_primary_mod.handle || !g_rt.procs.draw || !in) {
+    if (!g_primary_mod.handle || !g_rt.guest.procs.draw || !in) {
         if (out_crashed) *out_crashed = 1;
         return out;
     }
     jit_host_swap_arena();
     FrameInput copy = *in;
-    fastc_begin(&g_rt.app, &copy, &g_rt.frame_arena);
-    g_rt.procs.draw(&g_rt.app, g_rt.app_state);
-    out = fastc_end(&g_rt.app);
+    fastc_begin(&g_rt.guest.app, &copy, &g_rt.guest.frame_arena);
+    g_rt.guest.procs.draw(&g_rt.guest.app, g_rt.guest.app_state);
+    out = fastc_end(&g_rt.guest.app);
     jit_settings_commit();
-    out.window_title = g_rt.app_title;
+    out.window_title = g_rt.guest.app_title;
     return out;
 }
 
 void jit_guest_shutdown(void) {
-    fastc_shutdown(&g_rt.app);
+    fastc_shutdown(&g_rt.guest.app);
 }
 
 void jit_close_module(void) {
     if (!g_primary_mod.handle) return;
-    g_rt.procs = (PluginProcs){0};
-    g_rt.guest_mod_load = g_rt.guest_mod_lo = g_rt.guest_mod_hi = 0;
-    g_rt.app_state = NULL;
-    g_rt.app_state_sz = 0;
-    g_rt.state_schema = NULL;
+    g_rt.guest.procs = (PluginProcs){0};
+    g_rt.guest.mod_load = g_rt.guest.mod_lo = g_rt.guest.mod_hi = 0;
+    g_rt.guest.app_state = NULL;
+    g_rt.guest.app_state_sz = 0;
+    g_rt.guest.state_schema = NULL;
     loaded_module_release(&g_primary_mod);
 }
 
@@ -928,28 +928,28 @@ int jit_activate_module(int fd, const char *schema, int initial, char *err, usiz
     /* Publish only after all fallible work. Guest callback faults are fatal. */
     LoadedModule old = g_primary_mod;
     g_primary_mod = staged;
-    g_rt.guest_mod_load = staged.mod_load;
-    g_rt.guest_mod_lo   = staged.mod_lo;
-    g_rt.guest_mod_hi   = staged.mod_hi;
-    cstr_fmt(g_rt.plugin_name, sizeof(g_rt.plugin_name), "%s", staged.desc_name);
-    g_rt.plugin_caps = staged.capabilities |
+    g_rt.guest.mod_load = staged.mod_load;
+    g_rt.guest.mod_lo   = staged.mod_lo;
+    g_rt.guest.mod_hi   = staged.mod_hi;
+    cstr_fmt(g_rt.guest.plugin_name, sizeof(g_rt.guest.plugin_name), "%s", staged.desc_name);
+    g_rt.guest.plugin_caps = staged.capabilities |
                        (next.setup ? MODULE_CAP_SETUP : 0u) |
                        (next.on_reload ? MODULE_CAP_ON_RELOAD : 0u);
     g_rt.use_bounds = staged.bounds;
-    g_rt.procs = next;
+    g_rt.guest.procs = next;
     g_rt.active_gen = ++g_next_gen;
-    g_rt.app_state = staged.state;
-    g_rt.app_state_sz = staged.state_size;
-    g_rt.state_schema = staged.schema;
+    g_rt.guest.app_state = staged.state;
+    g_rt.guest.app_state_sz = staged.state_size;
+    g_rt.guest.state_schema = staged.schema;
     if (initial) {
         jit_guest_init(staged.state, &g_rt.draw_stream, &g_rt.host_api);
     } else {
         UIStateSnapshot saved_ui;
-        fastc_ui_state_save(&g_rt.app, &saved_ui);
+        fastc_ui_state_save(&g_rt.guest.app, &saved_ui);
         jit_guest_reloaded();
-        fastc_ui_state_restore(&g_rt.app, &saved_ui);
+        fastc_ui_state_restore(&g_rt.guest.app, &saved_ui);
         if (next.on_reload) {
-            next.on_reload(&g_rt.app, staged.state);
+            next.on_reload(&g_rt.guest.app, staged.state);
             jit_settings_commit();
         }
     }
@@ -976,6 +976,6 @@ FrameOutput jit_guest_step(const FrameInput *in, int *out_crashed) {
     MemoryZero(&out, sizeof(out));
     return out;
 }
-void jit_guest_shutdown(void) { fastc_shutdown(&g_rt.app); }
+void jit_guest_shutdown(void) { fastc_shutdown(&g_rt.guest.app); }
 void jit_shutdown_all(void) { jit_stop_bg_clang(); }
 #endif /* USE_LIBTCC_JIT */

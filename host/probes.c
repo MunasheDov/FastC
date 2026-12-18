@@ -59,7 +59,7 @@ int probe_install_module(int slot, int max_hits, int fd, char *err, usize cap) {
     if (!handle) goto fail;
     const ModuleDescriptor *desc = (const ModuleDescriptor *)os_lib_sym(handle, "fastc_descriptor");
     if (!desc || desc->abi != FASTC_MODULE_ABI || desc->descriptor_size != sizeof(*desc) ||
-        desc->state_size != g_rt.app_state_sz ||
+        desc->state_size != g_rt.guest.app_state_sz ||
         desc->app_size != sizeof(App) || desc->bounds != (unsigned)!!g_rt.use_bounds) {
         cstr_fmt(err, cap, "ERR probe_descriptor_mismatch slot=%d", slot);
         goto fail;
@@ -121,19 +121,19 @@ void probe_fire_all(const FrameInput *in, u64 frame_no) {
             typedef void (*RegFn)(void *, usize);
             RegFn reg = (RegFn)os_lib_sym(probe_modules[i].handle, "__bound_new_region");
             if (reg) {
-                reg(g_rt.app_state, (usize)g_rt.app_state_sz);
+                reg(g_rt.guest.app_state, (usize)g_rt.guest.app_state_sz);
                 reg(&g_rt.draw_stream, sizeof(DrawStream));
                 reg((void *)&g_rt.host_api, sizeof(HostAPI));
-                reg(&g_rt.frame_arena, sizeof(Arena));
-                reg(&g_rt.procs, sizeof(PluginProcs));
+                reg(&g_rt.guest.frame_arena, sizeof(Arena));
+                reg(&g_rt.guest.procs, sizeof(PluginProcs));
                 reg((void *)in, sizeof(FrameInput));
                 reg(&out_sb, sizeof(StrBuf));
                 reg(out_mem, sizeof(out_mem));
             }
         }
 #endif
-        b32 hit = fn(g_rt.app_state, &g_rt.frame_arena, &g_rt.draw_stream, &g_rt.host_api,
-                     &g_rt.procs, in, &out_sb);
+        b32 hit = fn(g_rt.guest.app_state, &g_rt.guest.frame_arena, &g_rt.draw_stream, &g_rt.host_api,
+                     &g_rt.guest.procs, in, &out_sb);
         if (hit) {
             ps->hits++;
             ps->last_frame = frame_no;

@@ -204,9 +204,9 @@ static void restore_initial_window_geometry(const HostCliOpts *opts,
                                             int *io_explicit_app) {
     handoff_path[0] = '\0';
     *out_have_handoff = 0;
-    g_rt.win_geom.w = g_rt.win_w;
-    g_rt.win_geom.h = g_rt.win_h;
-    if (opts->explicit_size) g_rt.win_geometry_restored = 1;
+    g_rt.sup.win_geom.w = g_rt.win_w;
+    g_rt.sup.win_geom.h = g_rt.win_h;
+    if (opts->explicit_size) g_rt.sup.win_geometry_restored = 1;
 
     if (os_env_get("FASTC_HANDOFF_PATH", handoff_path, OS_PATH_MAX)) {
         os_env_unset("FASTC_HANDOFF_PATH");
@@ -216,10 +216,10 @@ static void restore_initial_window_geometry(const HostCliOpts *opts,
         handoff_app[0] = '\0';
         if (host_handoff_peek(handoff_path, &handoff_geom, handoff_app, sizeof(handoff_app))) {
             *out_have_handoff = 1;
-            g_rt.win_geom = handoff_geom;
+            g_rt.sup.win_geom = handoff_geom;
             g_rt.win_w = handoff_geom.w;
             g_rt.win_h = handoff_geom.h;
-            g_rt.win_geometry_restored = 1;
+            g_rt.sup.win_geometry_restored = 1;
             if (handoff_app[0]) {
                 cstr_fmt(g_rt.app_dir, sizeof(g_rt.app_dir), "%s", handoff_app);
                 *io_explicit_app = 1;
@@ -234,10 +234,10 @@ static void restore_initial_window_geometry(const HostCliOpts *opts,
                 saved_geom.h = g_rt.win_h;
                 saved_geom.maximized = 0;
             }
-            g_rt.win_geom = saved_geom;
+            g_rt.sup.win_geom = saved_geom;
             g_rt.win_w = saved_geom.w;
             g_rt.win_h = saved_geom.h;
-            g_rt.win_geometry_restored = 1;
+            g_rt.sup.win_geometry_restored = 1;
         }
     }
 }
@@ -251,16 +251,16 @@ static void poll_watch_reload(double dt, double *reload_accum) {
     OsFileStamp st_app, st_state;
     int have_app = os_file_stamp(g_rt.app_c_path, &st_app);
     int have_state = os_file_stamp(g_rt.app_state_path, &st_state);
-    int changed = (have_app && !os_file_stamp_eq(st_app, g_rt.app_mtim)) ||
-                  (have_state && !os_file_stamp_eq(st_state, g_rt.state_mtim));
+    int changed = (have_app && !os_file_stamp_eq(st_app, g_rt.sup.app_mtim)) ||
+                  (have_state && !os_file_stamp_eq(st_state, g_rt.sup.state_mtim));
     if (changed && host_supervisor_alive()) {
         Scratch sc = scratch_begin(NULL, 0);
         enum { WATCH_REPLY_CAP = 65536 };
         char *rbuf = scratch_push_array(sc.arena, char, WATCH_REPLY_CAP);
         if (host_supervisor_rpc("reload", rbuf, WATCH_REPLY_CAP)) {
             os_stderr_fmt("[watch] guest reload: %s", rbuf);
-            if (have_app) g_rt.app_mtim = st_app;
-            if (have_state) g_rt.state_mtim = st_state;
+            if (have_app) g_rt.sup.app_mtim = st_app;
+            if (have_state) g_rt.sup.state_mtim = st_state;
         }
         scratch_end(sc);
     }
@@ -290,14 +290,14 @@ static void host_run_event_loop(int launch, int mcp_stdio_on) {
         fastc_prof_end();
         if (launch) launcher_poll();
 
-        if (g_rt.host_outdated && !g_rt.host_restart_requested &&
+        if (g_rt.sup.host_outdated && !g_rt.sup.host_restart_requested &&
             !g_rt.headless && !g_rt.no_watch && !g_rt.no_host_watch &&
-            !g_rt.timeline_paused && !g_rt.overlay.active &&
+            !g_rt.sup.timeline_paused && !g_rt.sup.overlay.active &&
             !recorder_is_active() && !launcher_visible() &&
-            g_rt.held_mouse == 0) {
+            g_rt.in.held_mouse == 0) {
             os_stderr_fmt("[host] auto-restarting with updated binary...\n");
             platform_emit_status("HOST_AUTO_RESTART");
-            g_rt.host_restart_requested = 1;
+            g_rt.sup.host_restart_requested = 1;
             g_rt.running = 0;
             break;
         }
@@ -307,10 +307,10 @@ static void host_run_event_loop(int launch, int mcp_stdio_on) {
         MemoryZero(&in, sizeof(in));
         input_prefill_frame(&in, dt);
 
-        if (g_rt.timeline_paused || launcher_visible()) {
+        if (g_rt.sup.timeline_paused || launcher_visible()) {
             if (launcher_visible()) {
                 FrameOutput blank = {0};
-                backend_present(&g_rt.draw_stream, &blank, g_rt.mouse_pos, g_rt.win_w, g_rt.win_h);
+                backend_present(&g_rt.draw_stream, &blank, g_rt.in.mouse_pos, g_rt.win_w, g_rt.win_h);
             }
             host_publish_status_snapshot();
             if (mcp_stdio_on) mcp_stdio_poll(&in);
@@ -320,8 +320,8 @@ static void host_run_event_loop(int launch, int mcp_stdio_on) {
 
         poll_watch_reload((double)dt, &reload_accum);
 
-        if (g_rt.clang_dirty_redraw) {
-            g_rt.clang_dirty_redraw = 0;
+        if (g_rt.sup.clang_dirty_redraw) {
+            g_rt.sup.clang_dirty_redraw = 0;
             if (!g_rt.headless) g_rt.force_redraw = 1;
         }
         if (host_supervisor_alive() && host_project_needs_redraw()) {
@@ -337,7 +337,7 @@ static void host_run_event_loop(int launch, int mcp_stdio_on) {
         }
 
         int presented = 0;
-        if (want_redraw || settle_frames > 0 || in.has_events || g_rt.overlay.active) {
+        if (want_redraw || settle_frames > 0 || in.has_events || g_rt.sup.overlay.active) {
             fastc_prof_begin("host_frame");
             int step_crashed = 0;
             FrameOutput out;
@@ -369,7 +369,7 @@ static void host_run_event_loop(int launch, int mcp_stdio_on) {
             }
             if (out.did_draw && !immediate_project_update) {
                 fastc_prof_begin("backend_present");
-                backend_present(&g_rt.draw_stream, &out, g_rt.mouse_pos, g_rt.win_w, g_rt.win_h);
+                backend_present(&g_rt.draw_stream, &out, g_rt.in.mouse_pos, g_rt.win_w, g_rt.win_h);
                 fastc_prof_end();
                 presented = 1;
             }
@@ -384,13 +384,13 @@ static void host_run_event_loop(int launch, int mcp_stdio_on) {
         host_publish_status_snapshot();
         if (mcp_stdio_on) mcp_stdio_poll(&in);
 
-        if (!g_rt.headless && g_rt.win_geom_dirty &&
-            (frame_t0 - g_rt.win_geom_dirty_sec) >= 1.5) {
-            host_window_state_save(&g_rt.win_geom);
-            g_rt.win_geom_dirty = 0;
+        if (!g_rt.headless && g_rt.sup.win_geom_dirty &&
+            (frame_t0 - g_rt.sup.win_geom_dirty_sec) >= 1.5) {
+            host_window_state_save(&g_rt.sup.win_geom);
+            g_rt.sup.win_geom_dirty = 0;
         }
 
-        int active_loop = want_redraw || settle_frames > 0 || g_rt.force_redraw || g_rt.overlay.active;
+        int active_loop = want_redraw || settle_frames > 0 || g_rt.force_redraw || g_rt.sup.overlay.active;
         int vsync_paced = presented && active_loop && backend_has_vsync();
         double elapsed = platform_now_sec() - frame_t0;
         int wait_ms = 0;
@@ -421,7 +421,7 @@ static int host_shutdown_and_restart(int launch, int mcp_stdio_on,
     char next_handoff_path[OS_PATH_MAX];
     next_handoff_path[0] = '\0';
     int saved_handoff = 0;
-    int do_restart = g_rt.host_restart_requested && g_rt.exe_path[0] && saved_argv != NULL;
+    int do_restart = g_rt.sup.host_restart_requested && g_rt.sup.exe_path[0] && saved_argv != NULL;
     if (do_restart && build_handoff_path(next_handoff_path)) {
         saved_handoff = host_handoff_save(next_handoff_path, &final_geom);
     }
@@ -429,10 +429,10 @@ static int host_shutdown_and_restart(int launch, int mcp_stdio_on,
     if (launch) launcher_save();
     host_supervisor_shutdown();
     probes_shutdown_all();
-    fastc_shutdown(&g_rt.app);
+    fastc_shutdown(&g_rt.guest.app);
     draw_stream_free(&g_rt.draw_stream);
-    os_mem_free(g_rt.app_state);
-    os_mem_free(g_rt.state_schema);
+    os_mem_free(g_rt.guest.app_state);
+    os_mem_free(g_rt.guest.state_schema);
     if (mcp_stdio_on) mcp_stdio_shutdown();
     recorder_shutdown();
     audio_shutdown();
@@ -440,9 +440,9 @@ static int host_shutdown_and_restart(int launch, int mcp_stdio_on,
     jit_shutdown_all();
     backend_shutdown();
     fastc_prof_shutdown();
-    if (g_rt.clang_mu) {
-        os_mutex_destroy(g_rt.clang_mu);
-        g_rt.clang_mu = NULL;
+    if (g_rt.sup.clang_mu) {
+        os_mutex_destroy(g_rt.sup.clang_mu);
+        g_rt.sup.clang_mu = NULL;
     }
     if (g_rt.status_fd >= 0) {
         os_file_close_handle(g_rt.status_fd);
@@ -452,8 +452,8 @@ static int host_shutdown_and_restart(int launch, int mcp_stdio_on,
     if (do_restart) {
         if (saved_handoff) os_env_set("FASTC_HANDOFF_PATH", next_handoff_path);
         if (!caller_prof_env) os_env_unset("FASTC_PROF_PATH");
-        os_exec_replace(g_rt.exe_path, saved_argv);
-        os_stderr_fmt("host: exec restart failed path=%s\n", g_rt.exe_path);
+        os_exec_replace(g_rt.sup.exe_path, saved_argv);
+        os_stderr_fmt("host: exec restart failed path=%s\n", g_rt.sup.exe_path);
         if (saved_handoff) os_file_remove(next_handoff_path);
         os_mem_free(saved_argv);
         return 1;
@@ -496,16 +496,16 @@ int main(int argc, char **argv) {
     int caller_prof_env = os_env_get("FASTC_PROF_PATH", prof_env_probe, sizeof(prof_env_probe));
 
     MemoryZero(&g_rt, sizeof(g_rt));
-    g_rt.clang_mu = os_mutex_create();
+    g_rt.sup.clang_mu = os_mutex_create();
     cstr_fmt(g_rt.app_dir, sizeof(g_rt.app_dir), "apps/demo");
-    cstr_fmt(g_rt.exe_path, sizeof(g_rt.exe_path), "%s", resolved_exe);
+    cstr_fmt(g_rt.sup.exe_path, sizeof(g_rt.sup.exe_path), "%s", resolved_exe);
     OsStat exe_stat;
-    if (g_rt.exe_path[0] && os_stat(g_rt.exe_path, &exe_stat)) {
-        g_rt.exe_dev = exe_stat.dev;
-        g_rt.exe_ino = exe_stat.ino;
-        g_rt.exe_size = exe_stat.size;
-        g_rt.exe_mtim.sec = exe_stat.mtime_sec;
-        g_rt.exe_mtim.nsec = exe_stat.mtime_nsec;
+    if (g_rt.sup.exe_path[0] && os_stat(g_rt.sup.exe_path, &exe_stat)) {
+        g_rt.sup.exe_dev = exe_stat.dev;
+        g_rt.sup.exe_ino = exe_stat.ino;
+        g_rt.sup.exe_size = exe_stat.size;
+        g_rt.sup.exe_mtim.sec = exe_stat.mtime_sec;
+        g_rt.sup.exe_mtim.nsec = exe_stat.mtime_nsec;
     }
     g_rt.use_bounds  = 1;
     g_rt.win_w       = 1280;

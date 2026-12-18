@@ -395,14 +395,14 @@ void plugins_format_list(StrBuf *out) {
     }
     char caps_buf[64];
     StrBuf caps = sb_from_buf(caps_buf, sizeof caps_buf);
-    if (g_rt.plugin_caps & MODULE_CAP_SETUP) append_cap_flag(&caps, "setup");
-    if (g_rt.plugin_caps & MODULE_CAP_ON_RELOAD) append_cap_flag(&caps, "on_reload");
-    if (g_rt.use_bounds || (g_rt.plugin_caps & MODULE_CAP_BOUNDS)) append_cap_flag(&caps, "bounds");
+    if (g_rt.guest.plugin_caps & MODULE_CAP_SETUP) append_cap_flag(&caps, "setup");
+    if (g_rt.guest.plugin_caps & MODULE_CAP_ON_RELOAD) append_cap_flag(&caps, "on_reload");
+    if (g_rt.use_bounds || (g_rt.guest.plugin_caps & MODULE_CAP_BOUNDS)) append_cap_flag(&caps, "bounds");
     sb_fmt(out, "OK plugins=%d\nPLUGIN slot=0 name=%s abi=%d gen=%d state_bytes=%llu bounds=%d caps=%s app=%s\n",
            total,
-           g_rt.plugin_name[0] ? g_rt.plugin_name : "app",
+           g_rt.guest.plugin_name[0] ? g_rt.guest.plugin_name : "app",
            FASTC_MODULE_ABI, g_rt.active_gen,
-           (u64)g_rt.app_state_sz, g_rt.use_bounds,
+           (u64)g_rt.guest.app_state_sz, g_rt.use_bounds,
            caps.len > 0 ? sb_cstr_out(&caps) : "none", g_rt.app_dir);
 
     for (int index = 0; index < FASTC_AUX_PLUGINS_MAX; ++index) {

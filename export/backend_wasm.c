@@ -116,28 +116,28 @@ __attribute__((export_name("fastc_inject_key")))
 void wasm_inject_key(int keycode, int down) {
     if (keycode <= 0 || keycode >= 128) return;
     if (down) {
-        if (!platform_key_mask_get(g_rt.held_keys, keycode))
-            platform_key_mask_set(g_rt.pending_keys_down, keycode);
-        platform_key_mask_set(g_rt.held_keys, keycode);
+        if (!platform_key_mask_get(g_rt.in.held_keys, keycode))
+            platform_key_mask_set(g_rt.in.pending_keys_down, keycode);
+        platform_key_mask_set(g_rt.in.held_keys, keycode);
     } else {
-        if (platform_key_mask_get(g_rt.held_keys, keycode))
-            platform_key_mask_set(g_rt.pending_keys_up, keycode);
-        platform_key_mask_clear(g_rt.held_keys, keycode);
+        if (platform_key_mask_get(g_rt.in.held_keys, keycode))
+            platform_key_mask_set(g_rt.in.pending_keys_up, keycode);
+        platform_key_mask_clear(g_rt.in.held_keys, keycode);
     }
 }
 
 __attribute__((export_name("fastc_inject_mouse")))
 void wasm_inject_mouse(int x, int y, int button, int down) {
-    g_rt.mouse_pos.x = (float)x;
-    g_rt.mouse_pos.y = (float)y;
+    g_rt.in.mouse_pos.x = (float)x;
+    g_rt.in.mouse_pos.y = (float)y;
     if (button >= 1 && button <= 3) {
         u32 bit = 1u << button;
         if (down) {
-            if ((g_rt.held_mouse & bit) == 0) g_rt.pending_mouse_down |= bit;
-            g_rt.held_mouse |= bit;
+            if ((g_rt.in.held_mouse & bit) == 0) g_rt.in.pending_mouse_down |= bit;
+            g_rt.in.held_mouse |= bit;
         } else {
-            if ((g_rt.held_mouse & bit) != 0) g_rt.pending_mouse_up |= bit;
-            g_rt.held_mouse &= ~bit;
+            if ((g_rt.in.held_mouse & bit) != 0) g_rt.in.pending_mouse_up |= bit;
+            g_rt.in.held_mouse &= ~bit;
         }
     }
 }
@@ -145,18 +145,18 @@ void wasm_inject_mouse(int x, int y, int button, int down) {
 __attribute__((export_name("fastc_inject_text")))
 void wasm_inject_text(const char *s, int len) {
     if (!s || len <= 0) return;
-    u32 room = (u32)HOST_TEXT_INPUT_MAX - g_rt.pending_text_len;
+    u32 room = (u32)HOST_TEXT_INPUT_MAX - g_rt.in.pending_text_len;
     u32 n = (u32)len < room ? (u32)len : room;
     if (n > 0) {
-        memcpy(g_rt.pending_text + g_rt.pending_text_len, s, n);
-        g_rt.pending_text_len += n;
+        memcpy(g_rt.in.pending_text + g_rt.in.pending_text_len, s, n);
+        g_rt.in.pending_text_len += n;
     }
 }
 
 __attribute__((export_name("fastc_inject_wheel")))
 void wasm_inject_wheel(float dx, float dy) {
-    g_rt.pending_wheel_x += dx;
-    g_rt.pending_wheel_y += dy;
+    g_rt.in.pending_wheel_x += dx;
+    g_rt.in.pending_wheel_y += dy;
 }
 
 __attribute__((export_name("fastc_resize")))
@@ -164,6 +164,6 @@ void wasm_resize(int w, int h) {
     if (w > 0 && h > 0) {
         g_rt.win_w = w;
         g_rt.win_h = h;
-        g_rt.pending_resized = 1;
+        g_rt.in.pending_resized = 1;
     }
 }

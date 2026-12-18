@@ -56,20 +56,20 @@ static int try_fast_reply(char *line, OsLocalConn *reply_conn) {
     int is_ping = (cstr_starts_with(line, "ping") && (line[4] == '\0' || line[4] == ' '));
     if (!is_status && !is_ping) return 0;
 
-    int phase = __atomic_load_n(&g_rt.snap_phase, __ATOMIC_RELAXED);
-    int gen = __atomic_load_n(&g_rt.snap_gen, __ATOMIC_RELAXED);
-    int overlay = __atomic_load_n(&g_rt.snap_overlay, __ATOMIC_RELAXED);
-    int alive = __atomic_load_n(&g_rt.snap_guest_alive, __ATOMIC_RELAXED);
-    int host_outdated = __atomic_load_n(&g_rt.snap_host_outdated, __ATOMIC_RELAXED);
-    u64 frame = __atomic_load_n(&g_rt.snap_frame, __ATOMIC_RELAXED);
-    u64 committed = __atomic_load_n(&g_rt.snap_committed_tick, __ATOMIC_RELAXED);
-    u64 error_tick = __atomic_load_n(&g_rt.snap_recovery_error_tick, __ATOMIC_RELAXED);
+    int phase = __atomic_load_n(&g_rt.sup.snap_phase, __ATOMIC_RELAXED);
+    int gen = __atomic_load_n(&g_rt.sup.snap_gen, __ATOMIC_RELAXED);
+    int overlay = __atomic_load_n(&g_rt.sup.snap_overlay, __ATOMIC_RELAXED);
+    int alive = __atomic_load_n(&g_rt.sup.snap_guest_alive, __ATOMIC_RELAXED);
+    int host_outdated = __atomic_load_n(&g_rt.sup.snap_host_outdated, __ATOMIC_RELAXED);
+    u64 frame = __atomic_load_n(&g_rt.sup.snap_frame, __ATOMIC_RELAXED);
+    u64 committed = __atomic_load_n(&g_rt.sup.snap_committed_tick, __ATOMIC_RELAXED);
+    u64 error_tick = __atomic_load_n(&g_rt.sup.snap_recovery_error_tick, __ATOMIC_RELAXED);
     char error_stage[32];
     for (usize index = 0; index < sizeof(error_stage) - 1; index++)
-        error_stage[index] = __atomic_load_n(&g_rt.snap_recovery_error_stage[index], __ATOMIC_RELAXED);
+        error_stage[index] = __atomic_load_n(&g_rt.sup.snap_recovery_error_stage[index], __ATOMIC_RELAXED);
     error_stage[sizeof(error_stage) - 1] = 0;
     u64 now = platform_now_ns();
-    u64 since = __atomic_load_n(&g_rt.snap_phase_since_ns, __ATOMIC_RELAXED);
+    u64 since = __atomic_load_n(&g_rt.sup.snap_phase_since_ns, __ATOMIC_RELAXED);
     double age_ms = since ? (double)(now - since) / 1e6 : 0.0;
     static const char *const phases[] = { "running", "stepping", "guest_dead", "overlay" };
     char text[1024];
@@ -79,7 +79,7 @@ static int try_fast_reply(char *line, OsLocalConn *reply_conn) {
                  phases[phase & 3], g_rt.app_dir, alive, gen, overlay,
                  (u64)frame, (u64)frame, (u64)committed,
                  error_stage[0] ? error_stage : "none", (u64)error_tick, age_ms,
-                 g_rt.headless, g_rt.use_bounds, g_rt.host_stop_requested, host_outdated,
+                 g_rt.headless, g_rt.use_bounds, g_rt.sup.host_stop_requested, host_outdated,
                  overlay ? " hint=fault" : "");
     } else {
         cstr_fmt(text, sizeof(text),

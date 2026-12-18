@@ -57,146 +57,146 @@ typedef struct {
     i32 maximized; /* bit 0 = horz, bit 1 = vert */
 } WindowGeometry;
 
+/* Per-session staged input shared by backend, cmd_core, and transports. */
 typedef struct {
-    /* Config */
-    char  app_dir[256];
-    char  app_c_path[320];
-    char  app_state_path[320];
-    int   headless;
-    int   no_watch;
-    int   no_host_watch;
-    int   use_bounds;
-    int   win_w;
-    int   win_h;
-    WindowGeometry win_geom;
-    int   win_geometry_restored;
-    int   win_geom_dirty;
-    double win_geom_dirty_sec;
+    Vec2       mouse_pos;
+    FrameInput prev_input;
+    int        has_prev_input;
+    u32        held_keys[4];
+    u32        pending_keys_down[4];
+    u32        pending_keys_up[4];
+    u32        pending_mouse_down;
+    u32        pending_mouse_up;
+    u32        held_mouse;
+    u32        pending_keys_repeat[4];
+    u32        pending_nav_back;
+    u32        pending_nav_forward;
+    u32        pending_font_inc;
+    u32        pending_font_dec;
+    u32        pending_font_reset;
+    u32        pending_resized;
+    float      pending_wheel_x;
+    float      pending_wheel_y;
+    u8         pending_text[HOST_TEXT_INPUT_MAX];
+    u32        pending_text_len;
+} InputStaging;
 
-    /* Live plugin & state (Guest) */
-    App         app; /* runtime/settings; never part of migrated AppState */
-    char        app_title[256];
+/* Guest-owned execution, UI, guarded arena, and loaded-module metadata. */
+typedef struct {
+    App                 app; /* runtime/settings; never part of migrated AppState */
+    char                app_title[256];
     AppSettingsSnapshot committed_settings;
-    PluginProcs procs;
-    int         active_gen;
-    void       *app_state;
-    u64         app_state_sz;
-    char       *state_schema;
+    PluginProcs         procs;
+    void               *app_state;
+    u64                 app_state_sz;
+    char               *state_schema;
+    u8                 *frame_arenas[2];
+    usize               frame_arena_al;
+    usize               frame_arena_tot;
+    int                 frame_arena_idx;
+    Arena               frame_arena;
+    u8                  _bcheck_pad0[16]; /* keep libtcc -b one-past-end regions disjoint */
+    uptr                mod_load;
+    uptr                mod_lo;
+    uptr                mod_hi;
+    char                plugin_name[64];
+    u32                 plugin_caps;
+} GuestRuntime;
 
-    /* Guarded double-buffered frame arena */
-    u8         *frame_arenas[2];
-    usize      frame_arena_al;
-    usize      frame_arena_tot;
-    int         frame_arena_idx;
-    Arena       frame_arena;
-    u8          _bcheck_pad0[16]; /* keep libtcc -b one-past-end regions disjoint */
+/* Host-owned supervision, replay history, window persistence, binary watch, clang, and overlay. */
+typedef struct {
+    WindowGeometry win_geom;
+    int            win_geometry_restored;
+    int            win_geom_dirty;
+    double         win_geom_dirty_sec;
+    i64            guest_pid;
+    int            timeline_paused;
+    int            guest_dead;
+    int            guest_respawn_pending;
+    FrameInput     history_ring[INPUT_HISTORY_MAX];
+    int            history_len;
+    int            history_head;
+    u64            history_total;
+    char           recovery_error_stage[32];
+    u64            recovery_error_tick;
+    unsigned char *state_snapshot;
+    usize          state_snapshot_len;
+    u64            state_snapshot_frame;
+    u64            frames_since_snapshot;
+    int            host_stop_requested;
+    int            host_restart_requested;
+    int            host_outdated;
+    char           exe_path[1024];
+    u64            exe_dev;
+    u64            exe_ino;
+    u64            exe_size;
+    OsFileStamp    exe_mtim;
+    u64            exe_pending_ino;
+    u64            exe_pending_size;
+    OsFileStamp    exe_pending_mtim;
+    double         exe_change_seen_sec;
+    float          host_pill_x;
+    float          host_pill_y;
+    float          host_pill_w;
+    float          host_pill_h;
+    /* Atomic status snapshot (comms-thread readable; frame loop publishes). */
+    volatile i32   snap_phase; /* 0 running, 1 stepping, 2 guest_dead, 3 overlay */
+    volatile i32   snap_gen;
+    volatile i32   snap_overlay;
+    volatile i32   snap_guest_alive;
+    volatile i32   snap_host_outdated;
+    volatile u64   snap_frame;
+    volatile u64   snap_committed_tick;
+    volatile u64   snap_recovery_error_tick;
+    volatile char  snap_recovery_error_stage[32];
+    volatile u64   snap_phase_since_ns;
+    CrashOverlay   overlay;
+    OsMutex       *clang_mu;
+    int            clang_done;
+    int            clang_warns;
+    int            clang_errs;
+    int            clang_gen;
+    char           clang_sample[2048];
+    volatile int   clang_dirty_redraw;
+    OsFileStamp    app_mtim;
+    OsFileStamp    state_mtim;
+    char           last_tooltip[2048];
+} HostSupervisor;
 
-    /* UI & HostAPI */
-    DrawStream  draw_stream;
-    u8          _bcheck_pad1[16];
-    HostAPI     host_api;
-    u8          _bcheck_pad2[16];
-
-    /* Input state shared between backend, cmd_core & transports */
+typedef struct {
+    /* Shared process config & IPC identity */
+    char         app_dir[256];
+    char         app_c_path[320];
+    char         app_state_path[320];
+    int          headless;
+    int          no_watch;
+    int          no_host_watch;
+    int          use_bounds;
+    int          win_w;
+    int          win_h;
+    int          active_gen;
+    u64          committed_tick;
     volatile i32 running;
-    int         force_redraw;
-    Vec2        mouse_pos;        /* current persistent mouse position */
-    FrameInput  prev_input;       /* previous frame snapshot (deltas for plugins) */
-    int         has_prev_input;
-    u32         held_keys[4];
-    u32         pending_keys_down[4];
-    u32         pending_keys_up[4];
-    u32         pending_mouse_down;
-    u32         pending_mouse_up;
-    u32         held_mouse;
-    u32         pending_keys_repeat[4];
-    u32         pending_nav_back;
-    u32         pending_nav_forward;
-    u32         pending_font_inc;
-    u32         pending_font_dec;
-    u32         pending_font_reset;
-    u32         pending_resized;
-    float       pending_wheel_x;
-    float       pending_wheel_y;
-    u8          pending_text[HOST_TEXT_INPUT_MAX];
-    u32         pending_text_len;
-    u64         start_time_ns;
+    int          force_redraw;
+    u64          start_time_ns;
+    int          is_guest;
+    int          guest_ipc_fd;
+    int          guest_memfd;
+    CrashReport *crash_report;
+    int          mcp_stdio_on;
+    i32          status_fd;
+    const char  *status_path;
 
-    /* Host/Guest split supervision. */
-    int         is_guest;
-    int         guest_ipc_fd;     /* socketpair fd (both sides) */
-    i64         guest_pid;
-    int         guest_memfd;      /* CrashReport backing fd */
-    CrashReport *crash_report;    /* shared mapping */
-    int timeline_paused;
-    int         guest_dead;
-    int         guest_respawn_pending;
-    FrameInput  history_ring[INPUT_HISTORY_MAX];
-    int         history_len;      /* valid entries (ring, oldest first) */
-    int         history_head;     /* next write index */
-    u64         history_total;    /* attempted ticks, including a faulting input */
-    u64         committed_tick;   /* last validated successful tick */
-    char        recovery_error_stage[32];
-    u64         recovery_error_tick;
-    unsigned char *state_snapshot; /* last serialized AppState (Guest blob) */
-    usize      state_snapshot_len;
-    u64         state_snapshot_frame; /* history_total when snapshot taken */
-    u64         frames_since_snapshot;
+    /* DrawStream & HostAPI (separate bcheck pads keep -b regions disjoint) */
+    DrawStream   draw_stream;
+    u8           _bcheck_pad1[16];
+    HostAPI      host_api;
+    u8           _bcheck_pad2[16];
 
-    /* Diagnostics */
-    int         mcp_stdio_on;     /* stdout is JSON-RPC; status goes to stderr */
-    int         host_stop_requested; /* graceful stop deferred to frame boundary */
-    int         host_restart_requested; /* state-preserving execv restart at frame boundary */
-    int         host_outdated;    /* running Host binary was replaced on disk */
-    char        exe_path[1024];   /* resolved Host executable path watched for rebuilds */
-    u64         exe_dev;
-    u64         exe_ino;
-    u64         exe_size;
-    OsFileStamp exe_mtim;
-    u64         exe_pending_ino;
-    u64         exe_pending_size;
-    OsFileStamp exe_pending_mtim;
-    double      exe_change_seen_sec;
-    float       host_pill_x;
-    float       host_pill_y;
-    float       host_pill_w;
-    float       host_pill_h;
-    /* Atomic status snapshot (comms-thread readable; frame loop publishes).
-       Plain int32/uint64 fields updated with __atomic stores only. */
-    volatile i32  snap_phase;       /* 0 running, 1 stepping, 2 guest_dead, 3 overlay */
-    volatile i32  snap_gen;
-    volatile i32  snap_overlay;
-    volatile i32  snap_guest_alive;
-    volatile i32  snap_host_outdated;
-    volatile u64 snap_frame;       /* history_total at publish */
-    volatile u64 snap_committed_tick;
-    volatile u64 snap_recovery_error_tick;
-    volatile char snap_recovery_error_stage[32];
-    volatile u64 snap_phase_since_ns;
-    CrashOverlay overlay;
-    i32         status_fd;
-    const char *status_path;
-
-    /* Background clang check */
-    OsMutex        *clang_mu;
-    int             clang_done;
-    int             clang_warns;
-    int             clang_errs;
-    int             clang_gen;
-    char            clang_sample[2048];
-    volatile int    clang_dirty_redraw;
-
-    /* File mtimes for live watch & reload dedup */
-    OsFileStamp app_mtim;
-    OsFileStamp state_mtim;
-
-    /* Active Guest module virtual address span (async-signal-safe lookup) */
-    uptr guest_mod_load;
-    uptr guest_mod_lo;
-    uptr guest_mod_hi;
-    char      plugin_name[64];
-    u32       plugin_caps;
-    char      last_tooltip[2048];
+    /* Disjoint lifetime domains */
+    InputStaging   in;
+    GuestRuntime   guest;
+    HostSupervisor sup;
 } PlatformRuntime;
 
 extern PlatformRuntime g_rt;

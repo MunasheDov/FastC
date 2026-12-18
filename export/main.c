@@ -96,11 +96,11 @@ int main(int argc, char **argv) {
     cstr_fmt(g_rt.app_dir, sizeof(g_rt.app_dir), "%s", g_app_dir);
     cstr_fmt(g_rt.app_c_path, sizeof(g_rt.app_c_path), "%s/app.c", g_app_dir);
     cstr_fmt(g_rt.app_state_path, sizeof(g_rt.app_state_path), "%s/app_state.h", g_app_dir);
-    g_rt.clang_mu = os_mutex_create();
+    g_rt.sup.clang_mu = os_mutex_create();
 
     DrawStream *ds = &g_rt.draw_stream;
     draw_stream_init(ds);
-    Arena *arena = &g_rt.frame_arena;
+    Arena *arena = &g_rt.guest.frame_arena;
     static unsigned char arena_mem[4 * 1024 * 1024];
     *arena = arena_from_buffer(arena_mem, sizeof(arena_mem));
 

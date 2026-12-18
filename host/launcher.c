@@ -195,16 +195,16 @@ static void resume(void) {
 }
 
 void launcher_save(void) {
-    if (!*state_dir || !*active || g_rt.timeline_paused || g_rt.guest_dead ||
+    if (!*state_dir || !*active || g_rt.sup.timeline_paused || g_rt.sup.guest_dead ||
         !cstr_eq(g_rt.app_dir, active)) return;
     if (!host_save_blob()) return;
-    usize len = g_rt.state_snapshot_len;
-    if (!g_rt.state_snapshot || !len || len > GMSG_MAX_PAYLOAD) return;
+    usize len = g_rt.sup.state_snapshot_len;
+    if (!g_rt.sup.state_snapshot || !len || len > GMSG_MAX_PAYLOAD) return;
     SnapshotHeader h = { "FASTCSAV", 1, (u32)len,
-                         fnv1a_bytes(path_key(active), g_rt.state_snapshot, len) };
+                         fnv1a_bytes(path_key(active), g_rt.sup.state_snapshot, len) };
     char path[OS_PATH_MAX + 32];
     snapshot_path(path, sizeof path);
-    atomic_store(path, &h, sizeof h, g_rt.state_snapshot, len);
+    atomic_store(path, &h, sizeof h, g_rt.sup.state_snapshot, len);
 }
 
 void launcher_init(int explicit_app, int fresh) {

@@ -246,42 +246,42 @@ int host_handoff_restore(const char *path) {
 }
 
 void host_poll_binary_update(double now_sec) {
-    if (!g_rt.exe_path[0] || g_rt.exe_ino == 0) return;
+    if (!g_rt.sup.exe_path[0] || g_rt.sup.exe_ino == 0) return;
     OsStat current;
-    if (!os_stat(g_rt.exe_path, &current)) {
-        g_rt.exe_change_seen_sec = 0.0;
+    if (!os_stat(g_rt.sup.exe_path, &current)) {
+        g_rt.sup.exe_change_seen_sec = 0.0;
         return;
     }
     OsFileStamp cur_mtim = { current.mtime_sec, current.mtime_nsec };
-    int changed = (current.dev != g_rt.exe_dev ||
-                   current.ino != g_rt.exe_ino ||
-                   current.size != g_rt.exe_size ||
-                   !os_file_stamp_eq(cur_mtim, g_rt.exe_mtim));
+    int changed = (current.dev != g_rt.sup.exe_dev ||
+                   current.ino != g_rt.sup.exe_ino ||
+                   current.size != g_rt.sup.exe_size ||
+                   !os_file_stamp_eq(cur_mtim, g_rt.sup.exe_mtim));
     if (!changed) {
-        g_rt.exe_change_seen_sec = 0.0;
+        g_rt.sup.exe_change_seen_sec = 0.0;
         return;
     }
-    if (g_rt.host_outdated) return;
+    if (g_rt.sup.host_outdated) return;
 
-    int pending_matches = g_rt.exe_change_seen_sec > 0.0 &&
-                          current.ino == g_rt.exe_pending_ino &&
-                          current.size == g_rt.exe_pending_size &&
-                          os_file_stamp_eq(cur_mtim, g_rt.exe_pending_mtim);
+    int pending_matches = g_rt.sup.exe_change_seen_sec > 0.0 &&
+                          current.ino == g_rt.sup.exe_pending_ino &&
+                          current.size == g_rt.sup.exe_pending_size &&
+                          os_file_stamp_eq(cur_mtim, g_rt.sup.exe_pending_mtim);
     if (!pending_matches) {
-        g_rt.exe_pending_ino = current.ino;
-        g_rt.exe_pending_size = current.size;
-        g_rt.exe_pending_mtim = cur_mtim;
-        g_rt.exe_change_seen_sec = now_sec;
+        g_rt.sup.exe_pending_ino = current.ino;
+        g_rt.sup.exe_pending_size = current.size;
+        g_rt.sup.exe_pending_mtim = cur_mtim;
+        g_rt.sup.exe_change_seen_sec = now_sec;
         return;
     }
-    if (now_sec - g_rt.exe_change_seen_sec >= 0.25 &&
-        current.size > 0 && os_file_executable(g_rt.exe_path)) {
-        g_rt.host_outdated = 1;
-        __atomic_store_n(&g_rt.snap_host_outdated, 1, __ATOMIC_RELAXED);
+    if (now_sec - g_rt.sup.exe_change_seen_sec >= 0.25 &&
+        current.size > 0 && os_file_executable(g_rt.sup.exe_path)) {
+        g_rt.sup.host_outdated = 1;
+        __atomic_store_n(&g_rt.sup.snap_host_outdated, 1, __ATOMIC_RELAXED);
         g_rt.force_redraw = 1;
         char status_line[1100];
-        cstr_fmt(status_line, sizeof(status_line), "HOST_OUTDATED path=%s", g_rt.exe_path);
+        cstr_fmt(status_line, sizeof(status_line), "HOST_OUTDATED path=%s", g_rt.sup.exe_path);
         platform_emit_status(status_line);
-        os_stderr_fmt("[host] binary updated on disk: %s\n", g_rt.exe_path);
+        os_stderr_fmt("[host] binary updated on disk: %s\n", g_rt.sup.exe_path);
     }
 }

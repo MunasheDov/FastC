@@ -71,54 +71,54 @@ static i32 wasm_audio_stats(AudioStats *out) {
 /* Minimal prefill (mirrors host/jit_host.c semantics, wasm-local copy so
    the freestanding link needs no JIT-host TUs). */
 static void wasm_prefill(FrameInput *in, float dt) {
-    FrameInput *prev = g_rt.has_prev_input ? &g_rt.prev_input : NULL;
+    FrameInput *prev = g_rt.in.has_prev_input ? &g_rt.in.prev_input : NULL;
     in->struct_size = (u32)sizeof(FrameInput);
     in->screen_w = g_rt.win_w;
     in->screen_h = g_rt.win_h;
     in->dt = dt;
     in->time_ns = (u64)(host_now_ms() * 1000000.0);
-    in->mouse_x = g_rt.mouse_pos.x;
-    in->mouse_y = g_rt.mouse_pos.y;
+    in->mouse_x = g_rt.in.mouse_pos.x;
+    in->mouse_y = g_rt.in.mouse_pos.y;
     in->mouse_dx = prev ? (in->mouse_x - prev->mouse_x) : 0.0f;
     in->mouse_dy = prev ? (in->mouse_y - prev->mouse_y) : 0.0f;
     for (int i = 0; i < 4; i++) {
-        in->keys_went_down[i] |= g_rt.pending_keys_down[i];
-        in->keys_went_up[i] |= g_rt.pending_keys_up[i];
-        in->keys_repeat[i] |= g_rt.pending_keys_repeat[i];
+        in->keys_went_down[i] |= g_rt.in.pending_keys_down[i];
+        in->keys_went_up[i] |= g_rt.in.pending_keys_up[i];
+        in->keys_repeat[i] |= g_rt.in.pending_keys_repeat[i];
     }
-    in->mouse_went_down |= g_rt.pending_mouse_down;
-    in->mouse_went_up |= g_rt.pending_mouse_up;
-    if (g_rt.pending_nav_back) in->nav_back = 1;
-    if (g_rt.pending_nav_forward) in->nav_forward = 1;
-    if (g_rt.pending_font_inc) in->font_inc = 1;
-    if (g_rt.pending_font_dec) in->font_dec = 1;
-    if (g_rt.pending_font_reset) in->font_reset = 1;
-    if (g_rt.pending_resized) in->resized = 1;
-    in->wheel_x += g_rt.pending_wheel_x;
-    in->wheel_y += g_rt.pending_wheel_y;
-    if (g_rt.pending_text_len > 0) {
+    in->mouse_went_down |= g_rt.in.pending_mouse_down;
+    in->mouse_went_up |= g_rt.in.pending_mouse_up;
+    if (g_rt.in.pending_nav_back) in->nav_back = 1;
+    if (g_rt.in.pending_nav_forward) in->nav_forward = 1;
+    if (g_rt.in.pending_font_inc) in->font_inc = 1;
+    if (g_rt.in.pending_font_dec) in->font_dec = 1;
+    if (g_rt.in.pending_font_reset) in->font_reset = 1;
+    if (g_rt.in.pending_resized) in->resized = 1;
+    in->wheel_x += g_rt.in.pending_wheel_x;
+    in->wheel_y += g_rt.in.pending_wheel_y;
+    if (g_rt.in.pending_text_len > 0) {
         u32 room = (u32)HOST_TEXT_INPUT_MAX - in->text_len;
-        u32 n = g_rt.pending_text_len < room ? g_rt.pending_text_len : room;
-        MemoryCopy(in->text + in->text_len, g_rt.pending_text, n);
+        u32 n = g_rt.in.pending_text_len < room ? g_rt.in.pending_text_len : room;
+        MemoryCopy(in->text + in->text_len, g_rt.in.pending_text, n);
         in->text_len += n;
     }
-    MemoryZero(g_rt.pending_keys_down, sizeof(g_rt.pending_keys_down));
-    MemoryZero(g_rt.pending_keys_up, sizeof(g_rt.pending_keys_up));
-    MemoryZero(g_rt.pending_keys_repeat, sizeof(g_rt.pending_keys_repeat));
-    g_rt.pending_mouse_down = 0;
-    g_rt.pending_mouse_up = 0;
-    g_rt.pending_nav_back = 0;
-    g_rt.pending_nav_forward = 0;
-    g_rt.pending_font_inc = 0;
-    g_rt.pending_font_dec = 0;
-    g_rt.pending_font_reset = 0;
-    g_rt.pending_resized = 0;
-    g_rt.pending_wheel_x = 0.0f;
-    g_rt.pending_wheel_y = 0.0f;
-    MemoryZero(g_rt.pending_text, sizeof(g_rt.pending_text));
-    g_rt.pending_text_len = 0;
-    MemoryCopy(in->keys_held, g_rt.held_keys, sizeof(in->keys_held));
-    in->mouse_held = g_rt.held_mouse;
+    MemoryZero(g_rt.in.pending_keys_down, sizeof(g_rt.in.pending_keys_down));
+    MemoryZero(g_rt.in.pending_keys_up, sizeof(g_rt.in.pending_keys_up));
+    MemoryZero(g_rt.in.pending_keys_repeat, sizeof(g_rt.in.pending_keys_repeat));
+    g_rt.in.pending_mouse_down = 0;
+    g_rt.in.pending_mouse_up = 0;
+    g_rt.in.pending_nav_back = 0;
+    g_rt.in.pending_nav_forward = 0;
+    g_rt.in.pending_font_inc = 0;
+    g_rt.in.pending_font_dec = 0;
+    g_rt.in.pending_font_reset = 0;
+    g_rt.in.pending_resized = 0;
+    g_rt.in.pending_wheel_x = 0.0f;
+    g_rt.in.pending_wheel_y = 0.0f;
+    MemoryZero(g_rt.in.pending_text, sizeof(g_rt.in.pending_text));
+    g_rt.in.pending_text_len = 0;
+    MemoryCopy(in->keys_held, g_rt.in.held_keys, sizeof(in->keys_held));
+    in->mouse_held = g_rt.in.held_mouse;
     in->modifiers = 0;
     if (platform_key_mask_get(in->keys_held, KEY_SHIFT)) in->modifiers |= MODIFIER_SHIFT;
     if (platform_key_mask_get(in->keys_held, KEY_CTRL)) in->modifiers |= MODIFIER_CTRL;
@@ -151,7 +151,7 @@ int fastc_init_wasm(int win_w, int win_h) {
     if (!g_state) return 0;
     g_ds = &g_rt.draw_stream;
     draw_stream_init(g_ds);
-    g_arena = &g_rt.frame_arena;
+    g_arena = &g_rt.guest.frame_arena;
     static unsigned char arena_mem[4 * 1024 * 1024];
     *g_arena = arena_from_buffer(arena_mem, sizeof(arena_mem));
     app_init(g_state, g_ds, &g_host_api);
@@ -177,8 +177,8 @@ int fastc_frame_wasm(float dt_ms) {
         mp.y = in.mouse_y;
         backend_present(g_ds, &out, mp, g_rt.win_w, g_rt.win_h);
     }
-    g_rt.prev_input = in;
-    g_rt.has_prev_input = 1;
+    g_rt.in.prev_input = in;
+    g_rt.in.has_prev_input = 1;
     g_last_ms = host_now_ms();
     return out.did_draw ? 1 : 0;
 }

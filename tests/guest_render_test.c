@@ -6,10 +6,10 @@
 PlatformRuntime g_rt;
 
 int main(void) {
-    g_rt.clang_mu = os_mutex_create();
-    g_rt.clang_done = 1;
-    g_rt.clang_gen = 3;
-    g_rt.clang_warns = 7;
+    g_rt.sup.clang_mu = os_mutex_create();
+    g_rt.sup.clang_done = 1;
+    g_rt.sup.clang_gen = 3;
+    g_rt.sup.clang_warns = 7;
     DrawStream *ds = &g_rt.draw_stream;
     draw_stream_init(ds);
     /* More clip resets than the clip stack can hold: these are renderer states,

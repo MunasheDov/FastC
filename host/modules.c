@@ -283,9 +283,9 @@ void tcc_backtrace(const char *format, ...) {
 
     /* TCC emits frame pointers; skip the checked runtime's own frames. */
     void **frame = __builtin_frame_address(0);
-    uptr mod_load = g_rt.guest_mod_load;
-    uptr mod_lo   = g_rt.guest_mod_lo;
-    uptr mod_hi   = g_rt.guest_mod_hi;
+    uptr mod_load = g_rt.guest.mod_load;
+    uptr mod_lo   = g_rt.guest.mod_lo;
+    uptr mod_hi   = g_rt.guest.mod_hi;
     for (int i = 0; frame && i < 32 && frame_count < CRASH_BT_MAX; ++i) {
         uptr ret = (uptr)frame[1];
         if (ret > 0) {

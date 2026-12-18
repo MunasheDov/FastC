@@ -214,13 +214,13 @@ static void format_fault_analysis(const CrashReport *cr, const char *runner_sche
 static void format_trigger_context(u64 tick, char *out, usize cap) {
     if (!out || !cap) return;
     out[0] = '\0';
-    if (g_rt.history_len <= 0 || g_rt.history_total == 0) {
+    if (g_rt.sup.history_len <= 0 || g_rt.sup.history_total == 0) {
         if (tick) cstr_fmt(out, cap, "tick=%llu", (u64)tick);
         return;
     }
-    int last = (g_rt.history_head + INPUT_HISTORY_MAX - 1) % INPUT_HISTORY_MAX;
-    const FrameInput *in = &g_rt.history_ring[last];
-    u64 t = tick ? tick : g_rt.history_total;
+    int last = (g_rt.sup.history_head + INPUT_HISTORY_MAX - 1) % INPUT_HISTORY_MAX;
+    const FrameInput *in = &g_rt.sup.history_ring[last];
+    u64 t = tick ? tick : g_rt.sup.history_total;
     int pos = cstr_fmt(out, cap, "tick=%llu dt=%.1fms", (u64)t, (double)in->dt * 1000.0);
     int any = 0;
     if (in->mouse_went_down || in->mouse_went_up || in->mouse_held) {
@@ -265,7 +265,7 @@ static void format_trigger_context(u64 tick, char *out, usize cap) {
 }
 
 void host_format_fault_report(OutBuf *out, const char *header_line) {
-    CrashOverlay *ov = &g_rt.overlay;
+    CrashOverlay *ov = &g_rt.sup.overlay;
     ov->reported = 1;
     if (header_line && header_line[0]) out_fmt(out, "%s\n", header_line);
     if (ov->raw_msg[0]) out_fmt(out, "  msg: %s\n", ov->raw_msg);
@@ -298,13 +298,13 @@ void host_format_fault_report(OutBuf *out, const char *header_line) {
 }
 
 void host_fill_overlay_from_report(const CrashReport *cr, int status, const char *runner_schema) {
-    CrashOverlay *ov = &g_rt.overlay;
+    CrashOverlay *ov = &g_rt.sup.overlay;
     MemoryZero(ov, sizeof(*ov));
     ov->active = 1;
     ov->is_runtime_crash = 1;
     ov->failed_gen = (cr && cr->gen) ? (int)cr->gen : g_rt.active_gen;
     ov->kept_gen = g_rt.active_gen;
-    ov->tick = (cr && cr->tick) ? cr->tick : g_rt.history_total;
+    ov->tick = (cr && cr->tick) ? cr->tick : g_rt.sup.history_total;
     cstr_fmt(ov->kind, sizeof(ov->kind), "%s",
              (cr && cr->magic == CRASH_REPORT_MAGIC) ? crash_kind_name(cr->kind) : "exit");
     cstr_fmt(ov->title, sizeof(ov->title), "GUEST CRASH (exit %d) — host alive", status);

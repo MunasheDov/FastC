@@ -909,9 +909,9 @@ static void render_overlays(const FrameOutput *out, Vec2 mp, int win_w, int win_
 }
 
 static float render_clang_badge(int win_w, int win_h) {
-    if (g_rt.clang_mu) os_mutex_lock(g_rt.clang_mu);
-    int done = g_rt.clang_done, warns = g_rt.clang_warns, errs = g_rt.clang_errs;
-    if (g_rt.clang_mu) os_mutex_unlock(g_rt.clang_mu);
+    if (g_rt.sup.clang_mu) os_mutex_lock(g_rt.sup.clang_mu);
+    int done = g_rt.sup.clang_done, warns = g_rt.sup.clang_warns, errs = g_rt.sup.clang_errs;
+    if (g_rt.sup.clang_mu) os_mutex_unlock(g_rt.sup.clang_mu);
     if (!done) return (float)win_w - 10.0f;
 
     char badge[64];
@@ -936,9 +936,9 @@ static float render_clang_badge(int win_w, int win_h) {
 }
 
 static int render_host_update_pill(int win_w, int win_h, Vec2 mp, float right_x) {
-    if (!g_rt.host_outdated) {
-        g_rt.host_pill_x = g_rt.host_pill_y = 0.0f;
-        g_rt.host_pill_w = g_rt.host_pill_h = 0.0f;
+    if (!g_rt.sup.host_outdated) {
+        g_rt.sup.host_pill_x = g_rt.sup.host_pill_y = 0.0f;
+        g_rt.sup.host_pill_w = g_rt.sup.host_pill_h = 0.0f;
         return 0;
     }
     const char *label = recorder_is_active()
@@ -951,12 +951,12 @@ static int render_host_update_pill(int win_w, int win_h, Vec2 mp, float right_x)
     if (x < 10.0f) x = 10.0f;
     float y = floorf((float)win_h - bh - 8.0f);
     (void)win_w;
-    g_rt.host_pill_x = x;
-    g_rt.host_pill_y = y;
-    g_rt.host_pill_w = bw;
-    g_rt.host_pill_h = bh;
+    g_rt.sup.host_pill_x = x;
+    g_rt.sup.host_pill_y = y;
+    g_rt.sup.host_pill_w = bw;
+    g_rt.sup.host_pill_h = bh;
 
-    int hovered = !g_rt.overlay.active &&
+    int hovered = !g_rt.sup.overlay.active &&
                   mp.x >= x && mp.x <= x + bw &&
                   mp.y >= y && mp.y <= y + bh;
     DrawColor bg = hovered ? (DrawColor){46, 62, 86, 246} : (DrawColor){34, 44, 58, 238};
@@ -969,7 +969,7 @@ static int render_host_update_pill(int win_w, int win_h, Vec2 mp, float right_x)
 }
 
 static void render_crash_overlay(int win_w, int win_h) {
-    CrashOverlay *ov = &g_rt.overlay;
+    CrashOverlay *ov = &g_rt.sup.overlay;
     if (!ov->active) return;
 
     gl_draw_rect(0, 0, (float)win_w, (float)win_h, (DrawColor){14, 16, 20, 170});
@@ -1289,7 +1289,7 @@ static void sync_window_geometry(void) {
     if (xa.width != g_rt.win_w || xa.height != g_rt.win_h) {
         g_rt.win_w = xa.width;
         g_rt.win_h = xa.height;
-        g_rt.pending_resized = 1;
+        g_rt.in.pending_resized = 1;
     }
     if (xa.map_state != IsViewable) return;
 
@@ -1313,9 +1313,9 @@ static void sync_window_geometry(void) {
     }
     if (memcmp(&next, &g_win_geom, sizeof(next)) != 0) {
         g_win_geom = next;
-        g_rt.win_geom = next;
-        g_rt.win_geom_dirty = 1;
-        g_rt.win_geom_dirty_sec = platform_now_sec();
+        g_rt.sup.win_geom = next;
+        g_rt.sup.win_geom_dirty = 1;
+        g_rt.sup.win_geom_dirty_sec = platform_now_sec();
     }
 }
 
@@ -1326,12 +1326,12 @@ int backend_get_window_geometry(WindowGeometry *out) {
         *out = g_win_geom;
         return 1;
     }
-    out->x = g_rt.win_geom.x;
-    out->y = g_rt.win_geom.y;
+    out->x = g_rt.sup.win_geom.x;
+    out->y = g_rt.sup.win_geom.y;
     out->w = g_rt.win_w >= HOST_WIN_MIN_W ? g_rt.win_w : 1280;
     out->h = g_rt.win_h >= HOST_WIN_MIN_H ? g_rt.win_h : 800;
-    out->has_pos = g_rt.win_geom.has_pos;
-    out->maximized = g_rt.win_geom.maximized & 3;
+    out->has_pos = g_rt.sup.win_geom.has_pos;
+    out->maximized = g_rt.sup.win_geom.maximized & 3;
     return 1;
 }
 
@@ -1339,9 +1339,9 @@ int backend_get_window_geometry(WindowGeometry *out) {
 int backend_init(int headless, int win_w, int win_h) {
     g_headless = headless;
     g_desired_w = g_desired_h = 0;
-    g_suppress_initial_app_resize = g_rt.win_geometry_restored ? 1 : 0;
+    g_suppress_initial_app_resize = g_rt.sup.win_geometry_restored ? 1 : 0;
     memset(&g_win_geom, 0, sizeof(g_win_geom));
-    g_win_geom = g_rt.win_geom;
+    g_win_geom = g_rt.sup.win_geom;
     if (g_win_geom.w < HOST_WIN_MIN_W) g_win_geom.w = win_w >= HOST_WIN_MIN_W ? win_w : 1280;
     if (g_win_geom.h < HOST_WIN_MIN_H) g_win_geom.h = win_h >= HOST_WIN_MIN_H ? win_h : 800;
     if (headless) {
@@ -1364,7 +1364,7 @@ int backend_init(int headless, int win_w, int win_h) {
 
     query_desktop_workarea(screen, &g_work_x, &g_work_y, &g_work_w, &g_work_h);
     host_window_clamp(&g_win_geom, g_work_x, g_work_y, g_work_w, g_work_h);
-    g_rt.win_geom = g_win_geom;
+    g_rt.sup.win_geom = g_win_geom;
     g_rt.win_w = g_win_geom.w;
     g_rt.win_h = g_win_geom.h;
 
@@ -1551,15 +1551,15 @@ static int backend_mouse_button_index(unsigned int button) {
    Discard both input channels, retaining window events such as resize. */
 static void launch_clear_input(void) {
     g_paste_target = None;
-    memset(g_rt.held_keys, 0, sizeof(g_rt.held_keys));
-    memset(g_rt.pending_keys_down, 0, sizeof(g_rt.pending_keys_down));
-    memset(g_rt.pending_keys_up, 0, sizeof(g_rt.pending_keys_up));
-    memset(g_rt.pending_keys_repeat, 0, sizeof(g_rt.pending_keys_repeat));
-    g_rt.held_mouse = g_rt.pending_mouse_down = g_rt.pending_mouse_up = 0;
-    g_rt.pending_nav_back = g_rt.pending_nav_forward = 0;
-    g_rt.pending_font_inc = g_rt.pending_font_dec = g_rt.pending_font_reset = 0;
-    g_rt.pending_wheel_x = g_rt.pending_wheel_y = 0;
-    g_rt.pending_text_len = 0;
+    memset(g_rt.in.held_keys, 0, sizeof(g_rt.in.held_keys));
+    memset(g_rt.in.pending_keys_down, 0, sizeof(g_rt.in.pending_keys_down));
+    memset(g_rt.in.pending_keys_up, 0, sizeof(g_rt.in.pending_keys_up));
+    memset(g_rt.in.pending_keys_repeat, 0, sizeof(g_rt.in.pending_keys_repeat));
+    g_rt.in.held_mouse = g_rt.in.pending_mouse_down = g_rt.in.pending_mouse_up = 0;
+    g_rt.in.pending_nav_back = g_rt.in.pending_nav_forward = 0;
+    g_rt.in.pending_font_inc = g_rt.in.pending_font_dec = g_rt.in.pending_font_reset = 0;
+    g_rt.in.pending_wheel_x = g_rt.in.pending_wheel_y = 0;
+    g_rt.in.pending_text_len = 0;
 }
 
 static int launch_key_down(XKeyEvent *key, KeySym ks) {
@@ -1605,9 +1605,9 @@ static void launch_button(XButtonEvent *button) {
 #endif
 
 static void queue_text(const unsigned char *text, usize len) {
-    usize n = text_prefix(text, len, HOST_TEXT_INPUT_MAX - g_rt.pending_text_len);
-    memcpy(g_rt.pending_text + g_rt.pending_text_len, text, n);
-    g_rt.pending_text_len += (u32)n;
+    usize n = text_prefix(text, len, HOST_TEXT_INPUT_MAX - g_rt.in.pending_text_len);
+    memcpy(g_rt.in.pending_text + g_rt.in.pending_text_len, text, n);
+    g_rt.in.pending_text_len += (u32)n;
 }
 
 static void request_paste(Atom target, Time time) {
@@ -1689,7 +1689,7 @@ void backend_pump_events(void) {
                 if (ev.xconfigure.width != g_rt.win_w || ev.xconfigure.height != g_rt.win_h) {
                     g_rt.win_w = ev.xconfigure.width;
                     g_rt.win_h = ev.xconfigure.height;
-                    g_rt.pending_resized = 1;
+                    g_rt.in.pending_resized = 1;
                 }
                 sync_window_geometry();
                 break;
@@ -1702,8 +1702,8 @@ void backend_pump_events(void) {
 #ifdef USE_LIBTCC_JIT
                 if (launcher_visible()) break;
 #endif
-                g_rt.mouse_pos.x = (float)ev.xmotion.x;
-                g_rt.mouse_pos.y = (float)ev.xmotion.y;
+                g_rt.in.mouse_pos.x = (float)ev.xmotion.x;
+                g_rt.in.mouse_pos.y = (float)ev.xmotion.y;
                 break;
             case ButtonPress: {
 #ifdef USE_LIBTCC_JIT
@@ -1712,24 +1712,24 @@ void backend_pump_events(void) {
                     break;
                 }
 #endif
-                g_rt.mouse_pos.x = (float)ev.xbutton.x;
-                g_rt.mouse_pos.y = (float)ev.xbutton.y;
-                if (g_rt.overlay.active && ev.xbutton.button == 1 &&
-                    g_rt.mouse_pos.x >= g_rt.overlay.close_btn_x &&
-                    g_rt.mouse_pos.x <= g_rt.overlay.close_btn_x + g_rt.overlay.close_btn_w &&
-                    g_rt.mouse_pos.y >= g_rt.overlay.close_btn_y &&
-                    g_rt.mouse_pos.y <= g_rt.overlay.close_btn_y + g_rt.overlay.close_btn_h) {
-                    g_rt.overlay.active = 0;
+                g_rt.in.mouse_pos.x = (float)ev.xbutton.x;
+                g_rt.in.mouse_pos.y = (float)ev.xbutton.y;
+                if (g_rt.sup.overlay.active && ev.xbutton.button == 1 &&
+                    g_rt.in.mouse_pos.x >= g_rt.sup.overlay.close_btn_x &&
+                    g_rt.in.mouse_pos.x <= g_rt.sup.overlay.close_btn_x + g_rt.sup.overlay.close_btn_w &&
+                    g_rt.in.mouse_pos.y >= g_rt.sup.overlay.close_btn_y &&
+                    g_rt.in.mouse_pos.y <= g_rt.sup.overlay.close_btn_y + g_rt.sup.overlay.close_btn_h) {
+                    g_rt.sup.overlay.active = 0;
                     g_rt.force_redraw = 1;
                     break;
                 }
-                if (!g_rt.overlay.active && g_rt.host_outdated && ev.xbutton.button == 1 &&
-                    g_rt.host_pill_w > 0.0f &&
-                    g_rt.mouse_pos.x >= g_rt.host_pill_x &&
-                    g_rt.mouse_pos.x <= g_rt.host_pill_x + g_rt.host_pill_w &&
-                    g_rt.mouse_pos.y >= g_rt.host_pill_y &&
-                    g_rt.mouse_pos.y <= g_rt.host_pill_y + g_rt.host_pill_h) {
-                    g_rt.host_restart_requested = 1;
+                if (!g_rt.sup.overlay.active && g_rt.sup.host_outdated && ev.xbutton.button == 1 &&
+                    g_rt.sup.host_pill_w > 0.0f &&
+                    g_rt.in.mouse_pos.x >= g_rt.sup.host_pill_x &&
+                    g_rt.in.mouse_pos.x <= g_rt.sup.host_pill_x + g_rt.sup.host_pill_w &&
+                    g_rt.in.mouse_pos.y >= g_rt.sup.host_pill_y &&
+                    g_rt.in.mouse_pos.y <= g_rt.sup.host_pill_y + g_rt.sup.host_pill_h) {
+                    g_rt.sup.host_restart_requested = 1;
                     g_rt.running = 0;
                     g_rt.force_redraw = 1;
                     break;
@@ -1737,21 +1737,21 @@ void backend_pump_events(void) {
                 int btn = backend_mouse_button_index(ev.xbutton.button);
                 if (btn != MOUSE_BUTTON_NONE) {
                     u32 bit = 1u << btn;
-                    if ((g_rt.held_mouse & bit) == 0) g_rt.pending_mouse_down |= bit;
-                    g_rt.held_mouse |= bit;
+                    if ((g_rt.in.held_mouse & bit) == 0) g_rt.in.pending_mouse_down |= bit;
+                    g_rt.in.held_mouse |= bit;
                 } else if (ev.xbutton.button == 4) {
-                    g_rt.pending_wheel_y += 1.0f;
+                    g_rt.in.pending_wheel_y += 1.0f;
                 } else if (ev.xbutton.button == 5) {
-                    g_rt.pending_wheel_y -= 1.0f;
+                    g_rt.in.pending_wheel_y -= 1.0f;
                 } else if (ev.xbutton.button == 6) {
-                    g_rt.pending_wheel_x -= 1.0f;
+                    g_rt.in.pending_wheel_x -= 1.0f;
                 } else if (ev.xbutton.button == 7) {
-                    g_rt.pending_wheel_x += 1.0f;
-                } else if (ev.xbutton.button == 8) g_rt.pending_nav_back = 1;
-                else if (ev.xbutton.button == 9) g_rt.pending_nav_forward = 1;
-                if (ev.xbutton.state & ControlMask) platform_key_mask_set(g_rt.held_keys, KEY_CTRL);
-                if (ev.xbutton.state & Mod1Mask) platform_key_mask_set(g_rt.held_keys, KEY_ALT);
-                if (ev.xbutton.state & ShiftMask) platform_key_mask_set(g_rt.held_keys, KEY_SHIFT);
+                    g_rt.in.pending_wheel_x += 1.0f;
+                } else if (ev.xbutton.button == 8) g_rt.in.pending_nav_back = 1;
+                else if (ev.xbutton.button == 9) g_rt.in.pending_nav_forward = 1;
+                if (ev.xbutton.state & ControlMask) platform_key_mask_set(g_rt.in.held_keys, KEY_CTRL);
+                if (ev.xbutton.state & Mod1Mask) platform_key_mask_set(g_rt.in.held_keys, KEY_ALT);
+                if (ev.xbutton.state & ShiftMask) platform_key_mask_set(g_rt.in.held_keys, KEY_SHIFT);
                 break;
             }
             case ButtonRelease: {
@@ -1759,10 +1759,10 @@ void backend_pump_events(void) {
                 if (btn != MOUSE_BUTTON_NONE) {
                     u32 bit = 1u << btn;
 #ifdef USE_LIBTCC_JIT
-                    if (launcher_visible() || !(g_rt.held_mouse & bit)) break;
+                    if (launcher_visible() || !(g_rt.in.held_mouse & bit)) break;
 #endif
-                    if ((g_rt.held_mouse & bit) != 0) g_rt.pending_mouse_up |= bit;
-                    g_rt.held_mouse &= ~bit;
+                    if ((g_rt.in.held_mouse & bit) != 0) g_rt.in.pending_mouse_up |= bit;
+                    g_rt.in.held_mouse &= ~bit;
                 }
                 break;
             }
@@ -1771,30 +1771,30 @@ void backend_pump_events(void) {
 #ifdef USE_LIBTCC_JIT
                 if (launch_key_down(&ev.xkey, ks)) break;
 #endif
-                if (ks == XK_Escape && g_rt.overlay.active) {
-                    g_rt.overlay.active = 0;
+                if (ks == XK_Escape && g_rt.sup.overlay.active) {
+                    g_rt.sup.overlay.active = 0;
                     g_rt.force_redraw = 1;
                     break;
                 }
                 int ctrl = (ev.xkey.state & ControlMask) != 0;
                 int alt  = (ev.xkey.state & Mod1Mask) != 0;
                 if (ctrl) {
-                    platform_key_mask_set(g_rt.held_keys, KEY_CTRL);
-                    if (ks == XK_equal || ks == XK_plus) g_rt.pending_font_inc = 1;
-                    else if (ks == XK_minus)             g_rt.pending_font_dec = 1;
-                    else if (ks == XK_0)                 g_rt.pending_font_reset = 1;
+                    platform_key_mask_set(g_rt.in.held_keys, KEY_CTRL);
+                    if (ks == XK_equal || ks == XK_plus) g_rt.in.pending_font_inc = 1;
+                    else if (ks == XK_minus)             g_rt.in.pending_font_dec = 1;
+                    else if (ks == XK_0)                 g_rt.in.pending_font_reset = 1;
                 }
                 if (alt) {
-                    if (ks == XK_Left)       g_rt.pending_nav_back = 1;
-                    else if (ks == XK_Right) g_rt.pending_nav_forward = 1;
+                    if (ks == XK_Left)       g_rt.in.pending_nav_back = 1;
+                    else if (ks == XK_Right) g_rt.in.pending_nav_forward = 1;
                 }
                 int kc = keysym_to_keycode(ks);
                 int is_repeat = 0;
                 if (kc != KEY_NONE) {
-                    is_repeat = platform_key_mask_get(g_rt.held_keys, kc) != 0;
-                    if (!is_repeat) platform_key_mask_set(g_rt.pending_keys_down, kc);
-                    else platform_key_mask_set(g_rt.pending_keys_repeat, kc);
-                    platform_key_mask_set(g_rt.held_keys, kc);
+                    is_repeat = platform_key_mask_get(g_rt.in.held_keys, kc) != 0;
+                    if (!is_repeat) platform_key_mask_set(g_rt.in.pending_keys_down, kc);
+                    else platform_key_mask_set(g_rt.in.pending_keys_repeat, kc);
+                    platform_key_mask_set(g_rt.in.held_keys, kc);
                 }
                 if (ctrl && !alt && !is_repeat && (ks == XK_v || ks == XK_V))
                     request_paste(g_atom_utf8, ev.xkey.time);
@@ -1825,9 +1825,9 @@ void backend_pump_events(void) {
                 KeySym ks = XLookupKeysym(&ev.xkey, 0);
                 int kc = keysym_to_keycode(ks);
                 if (kc != KEY_NONE) {
-                    if (platform_key_mask_get(g_rt.held_keys, kc))
-                        platform_key_mask_set(g_rt.pending_keys_up, kc);
-                    platform_key_mask_clear(g_rt.held_keys, kc);
+                    if (platform_key_mask_get(g_rt.in.held_keys, kc))
+                        platform_key_mask_set(g_rt.in.pending_keys_up, kc);
+                    platform_key_mask_clear(g_rt.in.held_keys, kc);
                 }
                 break;
             }
@@ -1839,8 +1839,8 @@ void backend_pump_events(void) {
 #ifdef USE_LIBTCC_JIT
                 memset(launch_keys, 0, sizeof(launch_keys));
 #endif
-                memset(g_rt.held_keys, 0, sizeof(g_rt.held_keys));
-                g_rt.held_mouse = 0;
+                memset(g_rt.in.held_keys, 0, sizeof(g_rt.in.held_keys));
+                g_rt.in.held_mouse = 0;
                 break;
             case SelectionRequest: {
                 XSelectionRequestEvent *req = &ev.xselectionrequest;
