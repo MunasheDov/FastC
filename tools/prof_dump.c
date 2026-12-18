@@ -1,8 +1,10 @@
 /*
- * tools/prof_dump.c — Zero-dependency CLI inspector for .spall v3 traces.
+ * tools/prof_dump.c — Zero-dependency CLI inspector and latency gate for .spall v3 traces.
  *
  * Usage:
  *   bin/prof_dump <trace.spall> [--spikes <ms>] [--zone <substr>]
+ *                 [--budget <zone>=<max_ms>] [--budget-steady <zone>=<max_ms>]
+ *                 [--budget-avg <zone>=<avg_ms>] [--quiet]
  */
 #include "spall.h"
 
@@ -11,11 +13,21 @@
 #include <stdlib.h>
 #include <string.h>
 
+enum { BUDGET_MAX = 64 };
+enum { BUDGET_MAX_ALL = 0, BUDGET_AVG = 1, BUDGET_STEADY_MAX = 2 };
+
+typedef struct {
+    char   zone[256];
+    double limit_ms;
+    int    mode;
+} BudgetRule;
+
 typedef struct {
     char     name[256];
     uint64_t calls;
     double   total_ms;
     double   max_ms;
+    double   steady_max_ms;
 } ZoneStat;
 
 typedef struct {
@@ -84,19 +96,57 @@ static int cmp_zone_total(const void *a, const void *b) {
     return 0;
 }
 
+static int parse_budget_rule(const char *spec, int mode, BudgetRule *out) {
+    const char *eq = strchr(spec, '=');
+    if (!eq || eq == spec || !eq[1]) return 0;
+    size_t name_len = (size_t)(eq - spec);
+    if (name_len >= sizeof(out->zone)) return 0;
+    char *end = NULL;
+    double value = strtod(eq + 1, &end);
+    if (!end || *end != '\0' || value < 0.0) return 0;
+    memcpy(out->zone, spec, name_len);
+    out->zone[name_len] = '\0';
+    out->limit_ms = value;
+    out->mode = mode;
+    return 1;
+}
+
 int main(int argc, char **argv) {
     if (argc < 2) {
-        fprintf(stderr, "Usage: %s <trace.spall> [--spikes <ms>] [--zone <substr>]\n", argv[0]);
+        fprintf(stderr, "Usage: %s <trace.spall> [--spikes <ms>] [--zone <substr>] [--budget <zone>=<max_ms>] [--budget-steady <zone>=<max_ms>] [--budget-avg <zone>=<avg_ms>] [--quiet]\n", argv[0]);
         return 1;
     }
     const char *path = argv[1];
     double spike_ms = -1.0;
     const char *zone_filter = NULL;
+    int quiet = 0;
+    BudgetRule budgets[BUDGET_MAX];
+    int budget_count = 0;
     for (int i = 2; i < argc; i++) {
         if (strcmp(argv[i], "--spikes") == 0 && i + 1 < argc) {
             spike_ms = atof(argv[++i]);
         } else if (strcmp(argv[i], "--zone") == 0 && i + 1 < argc) {
             zone_filter = argv[++i];
+        } else if (strcmp(argv[i], "--quiet") == 0) {
+            quiet = 1;
+        } else if ((strcmp(argv[i], "--budget") == 0 ||
+                    strcmp(argv[i], "--budget-avg") == 0 ||
+                    strcmp(argv[i], "--budget-steady") == 0) && i + 1 < argc) {
+            int mode = BUDGET_MAX_ALL;
+            if (strcmp(argv[i], "--budget-avg") == 0) mode = BUDGET_AVG;
+            else if (strcmp(argv[i], "--budget-steady") == 0) mode = BUDGET_STEADY_MAX;
+            if (budget_count >= BUDGET_MAX) {
+                fprintf(stderr, "Too many --budget rules (max %d)\n", BUDGET_MAX);
+                return 1;
+            }
+            if (!parse_budget_rule(argv[++i], mode, &budgets[budget_count])) {
+                fprintf(stderr, "Invalid budget spec: %s (expected zone=ms)\n", argv[i]);
+                return 1;
+            }
+            budget_count++;
+        } else {
+            fprintf(stderr, "Unknown argument: %s\n", argv[i]);
+            return 1;
         }
     }
 
@@ -180,6 +230,7 @@ int main(int argc, char **argv) {
                     StackFrame *sf = &t->stack[--t->depth];
                     double dur_ms = (ev.when >= sf->t0) ? (double)(ev.when - sf->t0) * ts_to_ms : 0.0;
                     ZoneStat *z = get_zone(t, sf->name);
+                    if (z->calls > 0 && dur_ms > z->steady_max_ms) z->steady_max_ms = dur_ms;
                     z->calls++;
                     z->total_ms += dur_ms;
                     if (dur_ms > z->max_ms) z->max_ms = dur_ms;
@@ -222,26 +273,82 @@ int main(int argc, char **argv) {
     if (pos != (size_t)fsize) goto malformed;
 
     double span_ms = (t_min != UINT64_MAX && t_max >= t_min) ? (double)(t_max - t_min) * ts_to_ms : 0.0;
-    printf("\n=== Spall Trace: %s (%.1f KB, %d chunks, %.1f ms span, %zu threads) ===\n",
-           path, (double)fsize / 1024.0, chunks, span_ms, g_nthreads);
+    if (!quiet) {
+        printf("\n=== Spall Trace: %s (%.1f KB, %d chunks, %.1f ms span, %zu threads) ===\n",
+               path, (double)fsize / 1024.0, chunks, span_ms, g_nthreads);
 
-    for (size_t i = 0; i < g_nthreads; i++) {
-        ThreadState *t = &g_threads[i];
-        if (t->n_zones > 1) qsort(t->zones, t->n_zones, sizeof(ZoneStat), cmp_zone_total);
-        printf("\nThread [%s%s%s] (pid=%u, tid=%u, %llu events):\n",
-               t->proc_name[0] ? t->proc_name : "", t->proc_name[0] ? "/" : "",
-               t->name, t->pid, t->tid, (unsigned long long)t->events);
-        printf("  %-30s  %7s  %9s  %8s  %8s\n", "Zone", "Calls", "Total ms", "Avg ms", "Max ms");
-        for (size_t k = 0; k < t->n_zones; k++) {
-            ZoneStat *z = &t->zones[k];
-            if (zone_filter && !strstr(z->name, zone_filter)) continue;
-            printf("  %-30s  %7llu  %9.2f  %8.2f  %8.2f\n",
-                   z->name, (unsigned long long)z->calls, z->total_ms,
-                   z->calls ? z->total_ms / (double)z->calls : 0.0, z->max_ms);
+        for (size_t i = 0; i < g_nthreads; i++) {
+            ThreadState *t = &g_threads[i];
+            if (t->n_zones > 1) qsort(t->zones, t->n_zones, sizeof(ZoneStat), cmp_zone_total);
+            printf("\nThread [%s%s%s] (pid=%u, tid=%u, %llu events):\n",
+                   t->proc_name[0] ? t->proc_name : "", t->proc_name[0] ? "/" : "",
+                   t->name, t->pid, t->tid, (unsigned long long)t->events);
+            printf("  %-30s  %7s  %9s  %8s  %8s\n", "Zone", "Calls", "Total ms", "Avg ms", "Max ms");
+            for (size_t k = 0; k < t->n_zones; k++) {
+                ZoneStat *z = &t->zones[k];
+                if (zone_filter && !strstr(z->name, zone_filter)) continue;
+                printf("  %-30s  %7llu  %9.2f  %8.2f  %8.2f\n",
+                       z->name, (unsigned long long)z->calls, z->total_ms,
+                       z->calls ? z->total_ms / (double)z->calls : 0.0, z->max_ms);
+            }
         }
     }
 
     int status = 0;
+    if (budget_count > 0) {
+        int failed = 0;
+        for (int b = 0; b < budget_count; b++) {
+            const BudgetRule *rule = &budgets[b];
+            uint64_t total_calls = 0;
+            uint64_t steady_calls = 0;
+            double total_ms = 0.0;
+            double max_ms = 0.0;
+            double steady_max_ms = 0.0;
+            for (size_t i = 0; i < g_nthreads; i++) {
+                const ThreadState *t = &g_threads[i];
+                for (size_t k = 0; k < t->n_zones; k++) {
+                    const ZoneStat *z = &t->zones[k];
+                    if (strcmp(z->name, rule->zone) != 0) continue;
+                    total_calls += z->calls;
+                    if (z->calls > 1) {
+                        steady_calls += z->calls - 1;
+                        if (z->steady_max_ms > steady_max_ms) steady_max_ms = z->steady_max_ms;
+                    }
+                    total_ms += z->total_ms;
+                    if (z->max_ms > max_ms) max_ms = z->max_ms;
+                }
+            }
+            if (total_calls == 0 || (rule->mode == BUDGET_STEADY_MAX && steady_calls == 0)) {
+                printf("FAIL budget zone=%s reason=%s budget_ms=%.2f\n",
+                       rule->zone,
+                       total_calls == 0 ? "missing_zone" : "need_at_least_2_calls",
+                       rule->limit_ms);
+                failed++;
+                continue;
+            }
+            double avg_ms = total_ms / (double)total_calls;
+            double measured = max_ms;
+            const char *kind = "max_ms";
+            if (rule->mode == BUDGET_AVG) {
+                measured = avg_ms;
+                kind = "avg_ms";
+            } else if (rule->mode == BUDGET_STEADY_MAX) {
+                measured = steady_max_ms;
+                kind = "steady_max_ms";
+            }
+            if (measured > rule->limit_ms) {
+                printf("FAIL budget zone=%s %s=%.2f budget_ms=%.2f calls=%llu avg_ms=%.2f max_ms=%.2f\n",
+                       rule->zone, kind, measured, rule->limit_ms,
+                       (unsigned long long)total_calls, avg_ms, max_ms);
+                failed++;
+            } else {
+                printf("PASS budget zone=%s %s=%.2f budget_ms=%.2f calls=%llu avg_ms=%.2f max_ms=%.2f\n",
+                       rule->zone, kind, measured, rule->limit_ms,
+                       (unsigned long long)total_calls, avg_ms, max_ms);
+            }
+        }
+        if (failed > 0) status = 2;
+    }
     goto cleanup;
 malformed:
     fprintf(stderr, "Malformed or truncated trace at byte %zu\n", pos);

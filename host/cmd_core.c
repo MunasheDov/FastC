@@ -53,7 +53,8 @@ void ctl_write_help(FILE *out, const char *topic) {
             "  dump settings                 Desired title, text size, window size, event_driven\n"
             "  set settings <k> <val>        Edit live App settings (text.size, window.size, window.title, window.event_driven)\n"
             "  dump input                    Marshal print of last completed FrameInput snapshot\n"
-            "  dump layout [all|text|rects|widgets] Dump draw commands or interactive widget keys/hitboxes\n"
+            "  dump layout [all|text|rects|widgets|hash] Dump draw commands, widget hitboxes, or 64-bit frame hash\n"
+            "  audit layout                  Check duplicate keys, out-of-viewport widgets/text, and overlapping labels\n"
             "  warnings                      Return latest async clang -Wall/-Wextra/-Wshadow/-Wconversion check\n"
             "  host_restart                  Re-exec the Host binary on disk while preserving live Guest state and undo history\n"
             "  help <cmd>                    Detailed syntax and example for a single command\n"
@@ -83,7 +84,9 @@ void ctl_write_help(FILE *out, const char *topic) {
     } else if (strcmp(topic, "fault") == 0) {
         fprintf(out, "OK cmd=fault\n  syntax: fault\n  reply:  OK fault none | OK fault kind=.. loc=file:line func=.. (+ msg, analysis, trigger, code snippet, symbolized backtrace)\nEND\n");
     } else if (strcmp(topic, "dump") == 0) {
-        fprintf(out, "OK cmd=dump\n  syntax: dump state [field] | dump settings | dump input | dump layout [all|text|rects|widgets]\n  example: dump layout widgets\nEND\n");
+        fprintf(out, "OK cmd=dump\n  syntax: dump state [field] | dump settings | dump input | dump layout [all|text|rects|widgets|hash]\n  example: dump layout hash\nEND\n");
+    } else if (strcmp(topic, "audit") == 0) {
+        fprintf(out, "OK cmd=audit\n  syntax: audit layout\n  reply:  OK issues=<N> duplicates=.. widget_oob=.. text_oob=.. text_overlaps=.. (+ ISSUE lines) END\nEND\n");
     } else if (strcmp(topic, "set") == 0) {
         fprintf(out, "OK cmd=set\n  syntax: set settings <text.size|window.size|window.title|window.event_driven> <value>\n  example: set settings text.size 22\nEND\n");
     } else if (strcmp(topic, "probe") == 0) {
@@ -103,7 +106,7 @@ void ctl_write_help(FILE *out, const char *topic) {
     } else if (strcmp(topic, "ping") == 0) {
         fprintf(out, "OK cmd=ping\n  syntax: ping\n  reply:  OK pong app=<dir> gen=<N> bounds=<0|1> headless=<0|1> overlay=<0|1>\nEND\n");
     } else {
-        static const char *const CMDS[] = {"ping","status","fault","guest_kill","guest_restart","host_restart","host_stop","host_kill","reload","step","eval","input","screenshot","dump","inspect","diff","warnings","audio_stats","audio_tone","audio_dump","probe","help"};
+        static const char *const CMDS[] = {"ping","status","fault","guest_kill","guest_restart","host_restart","host_stop","host_kill","reload","step","eval","input","screenshot","dump","audit","inspect","diff","warnings","audio_stats","audio_tone","audio_dump","probe","help"};
         const char *sug = platform_suggest(topic, CMDS, (int)(sizeof(CMDS)/sizeof(CMDS[0])));
         fprintf(out, "ERR unknown_topic got=%s%s%s valid=ping,reload,step,eval,input,screenshot,dump,inspect,diff,fault,warnings,help\n",
                 topic, sug ? " did_you_mean=" : "", sug ? sug : "");
@@ -267,6 +270,245 @@ static void ctl_write_layout_dump(FILE *out, const DrawStream *ds, int mode) {
                         draw_stream_text_str(ds, cmd));
             }
         }
+    }
+    fprintf(out, "END\n");
+}
+
+static uint64_t fnv1a_mix_bytes(uint64_t hash, const void *data, size_t length) {
+    const unsigned char *bytes = (const unsigned char *)data;
+    for (size_t index = 0; index < length; ++index) {
+        hash = (hash ^ bytes[index]) * UINT64_C(1099511628211);
+    }
+    return hash;
+}
+
+static void ctl_write_layout_hash(FILE *out, const DrawStream *stream) {
+    uint64_t hash = UINT64_C(14695981039346656037);
+    U32 text_cmds = 0;
+    U32 text_bytes = 0;
+    if (stream) {
+        for (U32 index = 0; index < stream->cmd_count; ++index) {
+            const DrawCmd *cmd = &stream->cmds[index];
+            hash = fnv1a_mix_bytes(hash, &cmd->type, sizeof(cmd->type));
+            if (cmd->type == DRAW_CMD_CLIP) {
+                hash = fnv1a_mix_bytes(hash, &cmd->u.clip.rect, sizeof(cmd->u.clip.rect));
+            } else if (cmd->type == DRAW_CMD_RECT) {
+                hash = fnv1a_mix_bytes(hash, &cmd->u.rect.rect, sizeof(cmd->u.rect.rect));
+                hash = fnv1a_mix_bytes(hash, &cmd->u.rect.color, sizeof(cmd->u.rect.color));
+            } else if (cmd->type == DRAW_CMD_SDF) {
+                hash = fnv1a_mix_bytes(hash, &cmd->u.sdf.rect, sizeof(cmd->u.sdf.rect));
+            } else if (cmd->type == DRAW_CMD_ICON) {
+                hash = fnv1a_mix_bytes(hash, &cmd->u.icon.rect, sizeof(cmd->u.icon.rect));
+                hash = fnv1a_mix_bytes(hash, &cmd->u.icon.id, sizeof(cmd->u.icon.id));
+                hash = fnv1a_mix_bytes(hash, &cmd->u.icon.color, sizeof(cmd->u.icon.color));
+            } else if (cmd->type == DRAW_CMD_TEXT) {
+                const char *text = draw_stream_text_str(stream, cmd);
+                hash = fnv1a_mix_bytes(hash, &cmd->u.text.font_tag, sizeof(cmd->u.text.font_tag));
+                hash = fnv1a_mix_bytes(hash, &cmd->u.text.pos, sizeof(cmd->u.text.pos));
+                hash = fnv1a_mix_bytes(hash, &cmd->u.text.color, sizeof(cmd->u.text.color));
+                hash = fnv1a_mix_bytes(hash, &cmd->u.text.text_len, sizeof(cmd->u.text.text_len));
+                hash = fnv1a_mix_bytes(hash, text, cmd->u.text.text_len);
+                text_cmds++;
+                text_bytes += cmd->u.text.text_len;
+            }
+        }
+    }
+    fprintf(out, "OK hash=0x%016llx cmds=%u text_cmds=%u text_bytes=%u\nEND\n",
+            (unsigned long long)hash, stream ? stream->cmd_count : 0u, text_cmds, text_bytes);
+}
+
+static float audit_font_scale(int32 font_tag) {
+    switch (font_tag) {
+        case 2:  return 0.85f;
+        case 3:  return 1.35f;
+        case 4:  return 1.65f;
+        default: return 1.00f;
+    }
+}
+
+static void audit_sanitize_text(const char *src, char *dst, size_t dst_cap) {
+    size_t out_len = 0;
+    for (size_t i = 0; src && src[i] && out_len + 1 < dst_cap; ++i) {
+        char ch = src[i];
+        if (ch == '"' || ch == '\n' || ch == '\r' || ch == '\t') ch = ' ';
+        dst[out_len++] = ch;
+    }
+    dst[out_len] = '\0';
+}
+
+static void ctl_write_layout_audit(FILE *out, const DrawStream *stream) {
+    enum { AUDIT_TEXT_MAX = 512, AUDIT_OPAQUE_MAX = 1024, AUDIT_REPORT_MAX = 24 };
+    typedef struct {
+        U32  cmd_idx;
+        int  x0, y0, x1, y1;
+        char text[48];
+    } AuditTextBox;
+    typedef struct {
+        U32 cmd_idx;
+        int x0, y0, x1, y1;
+    } AuditOpaqueBox;
+
+    int viewport_w = (g_rt.has_prev_input && g_rt.prev_input.screen_w > 0)
+                     ? (int)g_rt.prev_input.screen_w : g_rt.win_w;
+    int viewport_h = (g_rt.has_prev_input && g_rt.prev_input.screen_h > 0)
+                     ? (int)g_rt.prev_input.screen_h : g_rt.win_h;
+    if (viewport_w <= 0) viewport_w = 1280;
+    if (viewport_h <= 0) viewport_h = 800;
+    float font_px = g_rt.committed_settings.font_size > 0.0f
+                    ? g_rt.committed_settings.font_size : 16.0f;
+
+    int duplicate_keys = fastc_ui_duplicate_count(&g_rt.app);
+    int widget_count = 0;
+    int widget_oob = 0;
+    int text_runs = 0;
+    int text_oob = 0;
+    int text_overlaps = 0;
+
+    char issues[AUDIT_REPORT_MAX][256];
+    int issue_lines = 0;
+
+    int total_widgets = fastc_widget_count(&g_rt.app);
+    for (int i = 0; i < total_widgets; ++i) {
+        const char *name = NULL;
+        mu_Rect rect, clip;
+        U32 flags = 0;
+        if (!fastc_widget_at(&g_rt.app, i, &name, NULL, &rect, &clip, &flags)) continue;
+        if (!(flags & UI_INTERACTIVE) || clip.w <= 0 || clip.h <= 0) continue;
+        widget_count++;
+        if (clip.x < 0 || clip.y < 0 || clip.x + clip.w > viewport_w || clip.y + clip.h > viewport_h) {
+            widget_oob++;
+            if (issue_lines < AUDIT_REPORT_MAX) {
+                snprintf(issues[issue_lines++], sizeof(issues[0]),
+                         "ISSUE widget_oob key=\"%s\" rect=%d,%d,%d,%d viewport=%dx%d",
+                         name ? name : "", clip.x, clip.y, clip.w, clip.h, viewport_w, viewport_h);
+            }
+        }
+    }
+
+    AuditTextBox *boxes = (AuditTextBox *)calloc(AUDIT_TEXT_MAX, sizeof(AuditTextBox));
+    AuditOpaqueBox *opaques = (AuditOpaqueBox *)calloc(AUDIT_OPAQUE_MAX, sizeof(AuditOpaqueBox));
+    int box_count = 0;
+    int opaque_count = 0;
+    mu_Rect viewport_rect = mu_rect(0, 0, viewport_w, viewport_h);
+    mu_Rect active_clip = viewport_rect;
+
+    if (stream && boxes && opaques) {
+        for (U32 i = 0; i < stream->cmd_count; ++i) {
+            const DrawCmd *cmd = &stream->cmds[i];
+            if (cmd->type == DRAW_CMD_CLIP) {
+                mu_Rect r = cmd->u.clip.rect;
+                if (r.w >= DRAW_STREAM_UNCLIPPED || r.h >= DRAW_STREAM_UNCLIPPED) {
+                    active_clip = viewport_rect;
+                } else {
+                    active_clip = ds__rect_intersect(r, viewport_rect);
+                }
+            } else if (cmd->type == DRAW_CMD_RECT || cmd->type == DRAW_CMD_SDF) {
+                mu_Rect opaque = mu_rect(0, 0, 0, 0);
+                int is_opaque = 0;
+                if (cmd->type == DRAW_CMD_RECT && cmd->u.rect.color.a >= 200) {
+                    opaque = ds__rect_intersect(cmd->u.rect.rect, active_clip);
+                    is_opaque = (opaque.w > 0 && opaque.h > 0);
+                } else if (cmd->type == DRAW_CMD_SDF && cmd->u.sdf.rect.border <= 0.0f &&
+                           cmd->u.sdf.rect.colors[0].a >= 200 && cmd->u.sdf.rect.colors[1].a >= 200 &&
+                           cmd->u.sdf.rect.colors[2].a >= 200 && cmd->u.sdf.rect.colors[3].a >= 200) {
+                    mu_Rect sdf_r = mu_rect((int)cmd->u.sdf.rect.x, (int)cmd->u.sdf.rect.y,
+                                            (int)cmd->u.sdf.rect.w, (int)cmd->u.sdf.rect.h);
+                    opaque = ds__rect_intersect(sdf_r, active_clip);
+                    is_opaque = (opaque.w > 0 && opaque.h > 0);
+                }
+                if (is_opaque && opaque_count < AUDIT_OPAQUE_MAX) {
+                    opaques[opaque_count].cmd_idx = i;
+                    opaques[opaque_count].x0 = opaque.x;
+                    opaques[opaque_count].y0 = opaque.y;
+                    opaques[opaque_count].x1 = opaque.x + opaque.w;
+                    opaques[opaque_count].y1 = opaque.y + opaque.h;
+                    opaque_count++;
+                }
+            } else if (cmd->type == DRAW_CMD_TEXT) {
+                const char *text = draw_stream_text_str(stream, cmd);
+                int has_visible_char = 0;
+                for (U32 k = 0; k < cmd->u.text.text_len; ++k) {
+                    if ((unsigned char)text[k] > 32) { has_visible_char = 1; break; }
+                }
+                if (!has_visible_char) continue;
+                text_runs++;
+                float measured_w = backend_measure_text(cmd->u.text.font_tag, font_px,
+                                                        text, (int32)cmd->u.text.text_len);
+                int text_w = (int)(measured_w + 0.5f);
+                int text_h = (int)(font_px * audit_font_scale(cmd->u.text.font_tag) + 0.5f);
+                if (text_w < 1) text_w = 1;
+                if (text_h < 1) text_h = 1;
+                mu_Rect raw = mu_rect(cmd->u.text.pos.x, cmd->u.text.pos.y, text_w, text_h);
+                mu_Rect vis = ds__rect_intersect(raw, active_clip);
+                if (vis.w <= 0 || vis.h <= 0) continue;
+
+                /* Flag text that starts outside the viewport without an explicit interior clip. */
+                int unclipped_to_viewport = (active_clip.x == 0 && active_clip.y == 0 &&
+                                             active_clip.w == viewport_w && active_clip.h == viewport_h);
+                if (unclipped_to_viewport &&
+                    (raw.x < 0 || raw.y < 0 || raw.x + raw.w > viewport_w || raw.y + raw.h > viewport_h)) {
+                    text_oob++;
+                    if (issue_lines < AUDIT_REPORT_MAX) {
+                        char safe[48];
+                        audit_sanitize_text(text, safe, sizeof(safe));
+                        snprintf(issues[issue_lines++], sizeof(issues[0]),
+                                 "ISSUE text_oob text=\"%s\" rect=%d,%d,%d,%d viewport=%dx%d",
+                                 safe, raw.x, raw.y, raw.w, raw.h, viewport_w, viewport_h);
+                    }
+                }
+
+                int vx0 = vis.x, vy0 = vis.y, vx1 = vis.x + vis.w, vy1 = vis.y + vis.h;
+                char safe[48];
+                audit_sanitize_text(text, safe, sizeof(safe));
+                for (int j = 0; j < box_count; ++j) {
+                    int ix0 = vx0 > boxes[j].x0 ? vx0 : boxes[j].x0;
+                    int iy0 = vy0 > boxes[j].y0 ? vy0 : boxes[j].y0;
+                    int ix1 = vx1 < boxes[j].x1 ? vx1 : boxes[j].x1;
+                    int iy1 = vy1 < boxes[j].y1 ? vy1 : boxes[j].y1;
+                    if (ix1 - ix0 >= 4 && iy1 - iy0 >= 4) {
+                        /* If an opaque surface painted over the intersection between the two
+                           text runs (e.g. a floating dropdown or modal), they do not collide. */
+                        int occluded = 0;
+                        for (int q = opaque_count - 1; q >= 0 && opaques[q].cmd_idx > boxes[j].cmd_idx; --q) {
+                            if (opaques[q].x0 <= ix0 && opaques[q].y0 <= iy0 &&
+                                opaques[q].x1 >= ix1 && opaques[q].y1 >= iy1) {
+                                occluded = 1;
+                                break;
+                            }
+                        }
+                        if (!occluded) {
+                            text_overlaps++;
+                            if (issue_lines < AUDIT_REPORT_MAX) {
+                                snprintf(issues[issue_lines++], sizeof(issues[0]),
+                                         "ISSUE text_overlap a=\"%s\" rect_a=%d,%d,%d,%d b=\"%s\" rect_b=%d,%d,%d,%d overlap=%dx%d",
+                                         boxes[j].text, boxes[j].x0, boxes[j].y0,
+                                         boxes[j].x1 - boxes[j].x0, boxes[j].y1 - boxes[j].y0,
+                                         safe, vx0, vy0, vis.w, vis.h, ix1 - ix0, iy1 - iy0);
+                            }
+                        }
+                    }
+                }
+                if (box_count < AUDIT_TEXT_MAX) {
+                    boxes[box_count].cmd_idx = i;
+                    boxes[box_count].x0 = vx0;
+                    boxes[box_count].y0 = vy0;
+                    boxes[box_count].x1 = vx1;
+                    boxes[box_count].y1 = vy1;
+                    snprintf(boxes[box_count].text, sizeof(boxes[box_count].text), "%s", safe);
+                    box_count++;
+                }
+            }
+        }
+    }
+    free(opaques);
+    free(boxes);
+
+    int total_issues = duplicate_keys + widget_oob + text_oob + text_overlaps;
+    fprintf(out, "OK issues=%d duplicates=%d widget_oob=%d text_oob=%d text_overlaps=%d widgets=%d text_runs=%d viewport=%dx%d\n",
+            total_issues, duplicate_keys, widget_oob, text_oob, text_overlaps,
+            widget_count, text_runs, viewport_w, viewport_h);
+    for (int i = 0; i < issue_lines; ++i) {
+        fprintf(out, "%s\n", issues[i]);
     }
     fprintf(out, "END\n");
 }
@@ -747,7 +989,11 @@ int cmd_execute_line(char *cmd_line, FILE *reply, FrameInput *in_template, Input
         pthread_mutex_lock(&g_rt.clang_mu);
         fprintf(reply, "OK gen=%d warnings=%d errors=%d done=%d\n",
                 g_rt.clang_gen, g_rt.clang_warns, g_rt.clang_errs, g_rt.clang_done);
-        if (g_rt.clang_sample[0]) fputs(g_rt.clang_sample, reply);
+        if (g_rt.clang_sample[0]) {
+            size_t slen = strlen(g_rt.clang_sample);
+            fwrite(g_rt.clang_sample, 1, slen, reply);
+            if (g_rt.clang_sample[slen - 1] != '\n') fputc('\n', reply);
+        }
         fprintf(reply, "END\n");
         pthread_mutex_unlock(&g_rt.clang_mu);
     } else if (!strcmp(cmd_line, "diff") || !strcmp(cmd_line, "diff state")) {
@@ -768,6 +1014,7 @@ int cmd_execute_line(char *cmd_line, FILE *reply, FrameInput *in_template, Input
         }
     } else if (g_rt.split_mode && (strncmp(cmd_line, "dump state", 10) == 0 ||
                                      strncmp(cmd_line, "dump layout", 11) == 0 ||
+                                     strcmp(cmd_line, "audit layout") == 0 ||
                                      strcmp(cmd_line, "dump settings") == 0 ||
                                      strncmp(cmd_line, "set settings ", 13) == 0 ||
                                      strcmp(cmd_line, "plugins") == 0)) {
@@ -793,6 +1040,10 @@ int cmd_execute_line(char *cmd_line, FILE *reply, FrameInput *in_template, Input
         ctl_write_layout_dump(reply, &g_rt.draw_stream, 2);
     } else if (strcmp(cmd_line, "dump layout widgets") == 0) {
         ctl_write_widget_dump(reply);
+    } else if (strcmp(cmd_line, "dump layout hash") == 0) {
+        ctl_write_layout_hash(reply, &g_rt.draw_stream);
+    } else if (strcmp(cmd_line, "audit layout") == 0) {
+        ctl_write_layout_audit(reply, &g_rt.draw_stream);
     } else if (strcmp(cmd_line, "dump tooltip") == 0) {
         fprintf(reply, "OK tooltip=\"%s\"\nEND\n", g_rt.last_tooltip);
     } else if (strncmp(cmd_line, "widget_rect ", 12) == 0) {

@@ -537,6 +537,63 @@ void draw(App *app, AppState *st) {
         (directory / 'app_state.h').write_text(STATE)
         (directory / 'app.c').write_text(APP)
 
+def layout_audit_and_hash(directory):
+    (directory / 'app_state.h').write_text('typedef struct AppState { int mode; } AppState;\n')
+    (directory / 'app.c').write_text('''#include "fastc.h"
+#include "app_state.h"
+void setup(App *app, AppState *st) { (void)st; app->window.event_driven = 1; }
+void draw(App *app, AppState *st) {
+    if (key_went_down(&app->input, '1')) st->mode = 1;
+    if (key_went_down(&app->input, '2')) st->mode = 2;
+    if (key_went_down(&app->input, '3')) st->mode = 3;
+    mu_Rect noclip = mu_rect(0, 0, 0, 0);
+    app_rect(app, 0, 0, 1280, 800, mu_color(20, 22, 26, 255));
+    if (st->mode == 0) {
+        app_text(app, 20, 20, noclip, mu_color(230, 230, 230, 255), 0, "Clean A");
+        app_text(app, 20, 50, noclip, mu_color(230, 230, 230, 255), 0, "Clean B");
+    } else if (st->mode == 1) {
+        /* Intentional overlapping text on the same layer */
+        app_text(app, 20, 20, noclip, mu_color(230, 230, 230, 255), 0, "Overlap Alpha");
+        app_text(app, 30, 22, noclip, mu_color(230, 230, 230, 255), 0, "Overlap Beta");
+    } else if (st->mode == 2) {
+        /* Covered by an opaque modal surface -> must NOT flag overlap */
+        app_text(app, 20, 20, noclip, mu_color(230, 230, 230, 255), 0, "Under Modal");
+        app_rect(app, 10, 10, 220, 80, mu_color(30, 34, 42, 255));
+        app_text(app, 25, 22, noclip, mu_color(240, 240, 240, 255), 0, "Modal Title");
+    } else if (st->mode == 3) {
+        /* Duplicate sibling widget keys */
+        ui_button(app, "dup_btn", "First");
+        ui_button(app, "dup_btn", "Second");
+    }
+}
+''')
+    h = Host(directory, split=True)
+    try:
+        h.ok('step 1')
+        h0 = h.ok('dump layout hash')
+        h.ok('step 1')
+        assert h.ok('dump layout hash') == h0, 'identical frame hash drifted'
+        a0 = h.ok('audit layout')
+        assert 'issues=0 ' in a0, a0
+
+        h.ok('input key 1'); h.ok('step 1')
+        h1 = h.ok('dump layout hash')
+        assert h1 != h0, 'hash did not change on visual change'
+        a1 = h.ok('audit layout')
+        assert 'text_overlaps=1' in a1 and 'ISSUE text_overlap' in a1, a1
+
+        h.ok('input key 2'); h.ok('step 1')
+        a2 = h.ok('audit layout')
+        assert 'issues=0 ' in a2 and 'text_overlaps=0' in a2, a2
+
+        h.ok('input key 3'); h.ok('step 1')
+        a3 = h.ok('audit layout')
+        assert 'duplicates=1' in a3, a3
+    finally:
+        h.close()
+        (directory / 'app_state.h').write_text(STATE)
+        (directory / 'app.c').write_text(APP)
+
 def main():
     SCRATCH.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='recovery-', dir=SCRATCH) as tmp:
@@ -548,6 +605,7 @@ def main():
         history_gap(directory)
         guest_api_polish(directory)
         host_binary_restart(directory)
+        layout_audit_and_hash(directory)
         # Autonomous ticks also advance between commands. Change on every tick.
         (directory / 'app.c').write_text('''#include "fastc.h"
 #include "app_state.h"

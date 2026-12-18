@@ -85,8 +85,49 @@ int main(int argc, char **argv) {
     CHECK(waitpid(dp, &st, 0) == dp && WIFEXITED(st) && WEXITSTATUS(st) == 0);
     CHECK(saw_host >= 1 && saw_guest >= 1 && workers >= WORKERS);
 
+    /* Budget pass check (--quiet) */
+    pid_t bp = fork();
+    CHECK(bp >= 0);
+    if (bp == 0) {
+        execl(argv[1], argv[1], path, "--quiet",
+              "--budget", "host_zone=5000", "--budget", "guest_zone=5000",
+              "--budget-avg", "worker_scope=5000", (char *)NULL);
+        _exit(127);
+    }
+    CHECK(waitpid(bp, &st, 0) == bp && WIFEXITED(st) && WEXITSTATUS(st) == 0);
+
+    /* Budget failure check: missing zone must fail with exit code 2 */
+    pid_t mf = fork();
+    CHECK(mf >= 0);
+    if (mf == 0) {
+        execl(argv[1], argv[1], path, "--quiet",
+              "--budget", "nonexistent_zone=100", (char *)NULL);
+        _exit(127);
+    }
+    CHECK(waitpid(mf, &st, 0) == mf && WIFEXITED(st) && WEXITSTATUS(st) == 2);
+
+    /* Budget failure check: impossible 0.00ms budget on host_zone must fail with exit code 2 */
+    pid_t bf = fork();
+    CHECK(bf >= 0);
+    if (bf == 0) {
+        execl(argv[1], argv[1], path, "--quiet",
+              "--budget", "host_zone=0.0", (char *)NULL);
+        _exit(127);
+    }
+    CHECK(waitpid(bf, &st, 0) == bf && WIFEXITED(st) && WEXITSTATUS(st) == 2);
+
+    /* Steady budget requires >=2 calls on a thread; host_zone has only 1 call so must fail (exit 2). */
+    pid_t sf = fork();
+    CHECK(sf >= 0);
+    if (sf == 0) {
+        execl(argv[1], argv[1], path, "--quiet",
+              "--budget-steady", "host_zone=5000", (char *)NULL);
+        _exit(127);
+    }
+    CHECK(waitpid(sf, &st, 0) == sf && WIFEXITED(st) && WEXITSTATUS(st) == 2);
+
     unlink(path);
     rmdir(dir);
-    puts("prof_test: Host+Guest unified trace + workers OK");
+    puts("prof_test: Host+Guest unified trace + workers + budgets OK");
     return 0;
 }
