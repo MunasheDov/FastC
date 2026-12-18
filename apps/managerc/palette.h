@@ -9,11 +9,8 @@ typedef enum {
     CMD_NONE = 0,
     CMD_SET_METRIC,
     CMD_SET_COLOR_MODE,
-    CMD_TOGGLE_SOURCE,
-    CMD_TOGGLE_WRAPPERS,
-    CMD_TOGGLE_BINARIES,
     CMD_SHOW_ALL_HIDDEN,
-    CMD_HIDE_SELECTED_FILE,
+    CMD_HIDE_CURRENT_FILE,
     CMD_HIDE_CURRENT_FOLDER,
     CMD_UNHIDE_SLOT,
     CMD_ZOOM_ROOT,
@@ -21,7 +18,7 @@ typedef enum {
     CMD_NAV_FORWARD,
     CMD_OPEN_PROJECT,
     CMD_QUICK_JUMP,
-    CMD_FIND_IN_FILE,
+    CMD_FIND_IN_PANE,
     CMD_REFRESH_GIT,
     CMD_PANE_SPLIT_RIGHT,
     CMD_PANE_SPLIT_DOWN,
@@ -37,7 +34,6 @@ typedef enum {
     CMD_TOGGLE_FILE_RAIL,
     CMD_OPEN_MILLER_VIEW,
     CMD_COPY_VIEW_URI,
-    CMD_PANEL_CHROME,
     CMD_TOGGLE_DECISIONS,
     CMD_DECISION_CHECKPOINT,
     CMD_DECISION_COPY_REDIRECTS,
@@ -58,9 +54,7 @@ typedef struct {
 } ManagerCommandSpec;
 
 static const ManagerCommandSpec STATIC_COMMANDS[] = {
-    { CMD_SET_METRIC,          METRIC_LINES,        "Metric: Lines",                   "" },
     { CMD_SET_METRIC,          METRIC_CODE_LINES,   "Metric: Code lines",              "" },
-    { CMD_SET_METRIC,          METRIC_STATEMENTS,   "Metric: Statements",              "" },
     { CMD_SET_METRIC,          METRIC_BYTES,        "Metric: Bytes",                   "" },
     { CMD_SET_COLOR_MODE,      COLOR_FILE_TYPE,     "Color: File type",                "" },
     { CMD_SET_COLOR_MODE,      COLOR_DIRECTORY,     "Color: Directory",                "" },
@@ -69,17 +63,14 @@ static const ManagerCommandSpec STATIC_COMMANDS[] = {
     { CMD_SET_COLOR_MODE,      COLOR_GIT_DIFF,      "Color: Git diff",                 "" },
     { CMD_SET_COLOR_MODE,      COLOR_COUPLING,      "Color: Coupling",                 "" },
     { CMD_SET_COLOR_MODE,      COLOR_LINT_HEAT,     "Color: Linter",                   "" },
-    { CMD_TOGGLE_SOURCE,       0,                   "View: Toggle Source Pane",        "Ctrl+E" },
-    { CMD_TOGGLE_WRAPPERS,     0,                   "View: Toggle Folder Wrappers",    "" },
-    { CMD_TOGGLE_BINARIES,     0,                   "View: Toggle Binary Files",       "" },
     { CMD_ZOOM_ROOT,           0,                   "Navigation: Zoom to Project Root", "" },
     { CMD_NAV_BACK,            0,                   "Navigation: Back",                "Alt+Left" },
     { CMD_NAV_FORWARD,         0,                   "Navigation: Forward",             "Alt+Right" },
     { CMD_SHOW_ALL_HIDDEN,     0,                   "Filter: Show All Hidden Items",   "" },
-    { CMD_HIDE_SELECTED_FILE,  0,                   "Filter: Hide Selected File",      "" },
+    { CMD_HIDE_CURRENT_FILE,   0,                   "Filter: Hide Current File",       "" },
     { CMD_HIDE_CURRENT_FOLDER, 0,                   "Filter: Hide Current Folder",     "" },
     { CMD_QUICK_JUMP,          0,                   "Jump: Go to File or Folder",      "Ctrl+P" },
-    { CMD_FIND_IN_FILE,        0,                   "Source: Find in File",            "Ctrl+F" },
+    { CMD_FIND_IN_PANE,        0,                   "Pane: Find in Active Pane",       "Ctrl+F" },
     { CMD_OPEN_PROJECT,          0,                   "Project: Open Project",           "Ctrl+O" },
     { CMD_REFRESH_GIT,           0,                   "Project: Refresh Git Metadata",   "" },
     { CMD_PANE_SPLIT_RIGHT,      0,                   "Pane: Split Right",               "" },
@@ -95,9 +86,6 @@ static const ManagerCommandSpec STATIC_COMMANDS[] = {
     { CMD_TOGGLE_FILE_RAIL,      0,                   "View: Toggle File Sidebar",       "Ctrl+B" },
     { CMD_OPEN_MILLER_VIEW,      0,                   "View: Open Miller Columns",       "miller://" },
     { CMD_COPY_VIEW_URI,         0,                   "View: Copy Current View URI",     "" },
-    { CMD_PANEL_CHROME,          PANEL_CHROME_CLASSIC,       "Chrome: Tonal Lift",       "" },
-    { CMD_PANEL_CHROME,          PANEL_CHROME_OKLAB_TINT,    "Chrome: Oklab Tinted Wrapper",    "" },
-    { CMD_PANEL_CHROME,          PANEL_CHROME_ESSENCE_FRAME, "Chrome: Essence Flat Frame",      "" },
     { CMD_PANE_SET_VIEW,         VIEW_SOURCE,         "Pane: View Source",               "" },
     { CMD_PANE_SET_VIEW,         VIEW_GIT_DIFF,       "Pane: View Git Diff",             "" },
     { CMD_PANE_SET_VIEW,         VIEW_METRICS_TABLE,  "Pane: View Metrics Table",        "" },
@@ -126,6 +114,7 @@ enum {
     PAL_RES_TAB = 1,
     PAL_RES_RECENT_PROJ = 2,
     PAL_RES_CMD = 3,
+    PAL_RES_SETTING = 4,
 };
 
 typedef struct {
@@ -177,6 +166,15 @@ static void palette_open(AppState *state, int modal_mode) {
     g_palette.query_modal = 0;
 }
 
+static void palette_open_with_query(AppState *state, int modal_mode, const char *initial_query) {
+    palette_open(state, modal_mode);
+    if (initial_query && initial_query[0]) {
+        StrBuf qb = sb_from_buf((char *)state->palette_query, sizeof(state->palette_query));
+        sb_cstr(&qb, initial_query);
+        state->palette_cursor = (i32)qb.len;
+    }
+}
+
 static int node_is_descendant(const ProjectView *view, int node_index, int ancestor_index) {
     if (!view || ancestor_index <= 0) return 1;
     int current = node_index;
@@ -194,12 +192,25 @@ static void manager_jump_to_node(App *app, AppState *state, const ProjectAPI *ap
     const ProjectView *view = api->view;
     if (!view || node_index < 0 || node_index >= view->tree_count) return;
     if (view->tree[node_index].is_dir) {
-        nav_zoom_treemap(app, state, api, pane_primary_treemap(state), node_index);
+        int tp = pane_primary_treemap(state);
+        if (tp < 0) tp = Clamp(0, state->active_pane, PANE_MAX - 1);
+        nav_zoom_treemap(app, state, api, tp, node_index);
         return;
     }
     char relative_path[1024];
     if (tm_relpath(view, node_index, relative_path, sizeof(relative_path)) > 0) {
+        int ap = Clamp(0, state->active_pane, PANE_MAX - 1);
+        if (pane_is_leaf_kind(state->pane_kind[ap]) && pane_is_treemap_view(state->pane_view[ap])) {
+            int open_diff = (state->pane_color[ap] == COLOR_GIT_DIFF);
+            nav_enter_file_from_treemap(app, state, api, ap, node_index,
+                                        state->pane_zoom[ap], relative_path, open_diff);
+            return;
+        }
         send_path(api, "select ", str8_cstring(relative_path));
+        if (pane_is_leaf_kind(state->pane_kind[ap]) && state->pane_view[ap] == VIEW_GIT_DIFF) {
+            state->diff_all_files = 0;
+            send_path(api, "diff ", str8_cstring(relative_path));
+        }
         state->anchor = state->caret = state->finding = 0;
         state->source_offset = 0;
         state->source_px = state->source_velocity = 0;
@@ -244,41 +255,10 @@ static void manager_execute_command(App *app, AppState *state, const ProjectAPI 
                 undo_commit(app);
             }
         } break;
-        case CMD_TOGGLE_SOURCE: {
-            int width = (int)app->input.screen_w;
-            int inner_w = Max(1, width - 20);
-            int maximum = Max(1, inner_w - Divider - 220);
-            int minimum = Min(120, maximum);
-            int split = Clamp(minimum, state->split ? state->split : Min(280, width / 4), maximum);
-            int remain = Max(1, inner_w - split - Divider);
-            pane_toggle_source_view(app, state, remain);
-        } break;
-        case CMD_TOGGLE_WRAPPERS: {
-            int primary = pane_primary_treemap(state);
-            undo_push(app, &state->hide_wrappers, sizeof(state->hide_wrappers));
-            state->hide_wrappers = !state->hide_wrappers;
-            if (primary >= 0 && primary < PANE_MAX) {
-                undo_push(app, &state->pane_hide_wrappers[primary], sizeof(state->pane_hide_wrappers[primary]));
-                state->pane_hide_wrappers[primary] = state->hide_wrappers;
-                tm_rpc_sync_pane(app, primary, -1, -1, -1, state->hide_wrappers, -1, 2);
-            }
-            undo_commit(app);
-        } break;
-        case CMD_TOGGLE_BINARIES: {
-            int primary = pane_primary_treemap(state);
-            undo_push(app, &state->hide_binaries, sizeof(state->hide_binaries));
-            state->hide_binaries = !state->hide_binaries;
-            if (primary >= 0 && primary < PANE_MAX) {
-                undo_push(app, &state->pane_hide_binaries[primary], sizeof(state->pane_hide_binaries[primary]));
-                state->pane_hide_binaries[primary] = state->hide_binaries;
-                tm_rpc_sync_pane(app, primary, -1, -1, -1, -1, state->hide_binaries, 2);
-            }
-            undo_commit(app);
-        } break;
         case CMD_SHOW_ALL_HIDDEN: {
             tm_unhide_all(app, state);
         } break;
-        case CMD_HIDE_SELECTED_FILE: {
+        case CMD_HIDE_CURRENT_FILE: {
             int node_index = tm_find_by_relpath(view, view->selected);
             if (node_index > 0) tm_hide_node(app, state, node_index);
         } break;
@@ -310,17 +290,19 @@ static void manager_execute_command(App *app, AppState *state, const ProjectAPI 
         case CMD_QUICK_JUMP: {
             palette_open(state, MODAL_QUICK_JUMP);
         } break;
-        case CMD_FIND_IN_FILE: {
-            int width = (int)app->input.screen_w;
-            int inner_w = Max(1, width - 20);
-            int maximum = Max(1, inner_w - Divider - 220);
-            int minimum = Min(120, maximum);
-            int split = Clamp(minimum, state->split ? state->split : Min(280, width / 4), maximum);
-            int remain = Max(1, inner_w - split - Divider);
-            pane_ensure_source_open(app, state, remain);
-            state->finding = 1;
-            state->find_all = 1;
-            state->source_focus = 1;
+        case CMD_FIND_IN_PANE: {
+            pane_ensure_init(state);
+            int ap = Clamp(0, state->active_pane, PANE_MAX - 1);
+            int av = pane_is_leaf_kind(state->pane_kind[ap]) ? state->pane_view[ap] : -1;
+            if (pane_is_treemap_view(av)) {
+                tm_bridge_start_find(app, ap, 0);
+            } else if (av == VIEW_SOURCE) {
+                state->finding = 1;
+                state->find_all = 1;
+                state->source_focus = 1;
+            } else {
+                palette_open(state, MODAL_QUICK_JUMP);
+            }
         } break;
         case CMD_REFRESH_GIT: {
             if (api->request) api->request("git-refresh");
@@ -433,16 +415,6 @@ static void manager_execute_command(App *app, AppState *state, const ProjectAPI 
                 char uri_buf[320];
                 view_uri_format_pane(view, state, state->active_pane, uri_buf, (int)sizeof uri_buf);
                 if (uri_buf[0]) app->host->set_clipboard(uri_buf);
-            }
-        } break;
-        case CMD_PANEL_CHROME: {
-            i32 clamped = Clamp(0, argument, PANEL_CHROME_COUNT - 1);
-            if (state->opt_panel_chrome != clamped) {
-                undo_push(app, &state->opt_panel_chrome, sizeof(state->opt_panel_chrome));
-                state->opt_panel_chrome = clamped;
-                undo_commit(app);
-                g_panel_chrome_live = clamped;
-                options_send_str(api, "ui", "panel_chrome", OPT_PANEL_CHROME_KEYS[clamped]);
             }
         } break;
         case CMD_TOGGLE_DECISIONS: {
@@ -657,7 +629,7 @@ static void palette_rebuild_matches(AppState *state, const ProjectView *view) {
             const ManagerCommandSpec *spec = &STATIC_COMMANDS[index];
             if (spec->id == CMD_SHOW_ALL_HIDDEN && state->hidden_count <= 0) continue;
             if (spec->id == CMD_HIDE_CURRENT_FOLDER && state->treemap_zoom <= 0) continue;
-            if (spec->id == CMD_HIDE_SELECTED_FILE && !view->selected[0]) continue;
+            if (spec->id == CMD_HIDE_CURRENT_FILE && !view->selected[0]) continue;
             if (spec->id == CMD_ZOOM_ROOT && state->treemap_zoom <= 0) continue;
             if (spec->id == CMD_NAV_BACK && state->nav_pos <= 0) continue;
             if (spec->id == CMD_NAV_FORWARD && state->nav_pos + 1 >= state->nav_len) continue;
@@ -676,10 +648,31 @@ static void palette_rebuild_matches(AppState *state, const ProjectView *view) {
             item.node_index = -1;
             item.command_id = spec->id;
             item.argument = spec->argument;
+            item.result_kind = PAL_RES_CMD;
             StrBuf title = sb_from_buf(item.title, sizeof(item.title));
             sb_cstr(&title, spec->title);
             StrBuf shortcut = sb_from_buf(item.shortcut, sizeof(item.shortcut));
             sb_cstr(&shortcut, spec->shortcut);
+            palette_insert_result(&item);
+        }
+
+        /* Metadata-driven inline settings (raddbg + File Pilot style). */
+        for (int sid = 0; sid < SETTING_COUNT; ++sid) {
+            const SettingDef *def = &SETTINGS_SCHEMA[sid];
+            i32 title_len = (i32)cstring8_length(def->palette_title);
+            i32 score = fastc_fuzzy_score(query, query_len, def->palette_title, title_len);
+            if (score < 0 && query_len > 0 && def->label) {
+                score = fastc_fuzzy_score(query, query_len, def->label, (i32)cstring8_length(def->label));
+            }
+            if (score < 0) continue;
+            if (query_len == 0) score = 1920 - sid * 4;
+            PaletteResult item = {0};
+            item.score = score;
+            item.node_index = -1;
+            item.argument = sid;
+            item.result_kind = PAL_RES_SETTING;
+            StrBuf title = sb_from_buf(item.title, sizeof(item.title));
+            sb_cstr(&title, def->palette_title);
             palette_insert_result(&item);
         }
 
@@ -697,6 +690,7 @@ static void palette_rebuild_matches(AppState *state, const ProjectView *view) {
             item.node_index = -1;
             item.command_id = CMD_PANE_SET_VIEW;
             item.argument = VIEW_KIND_COUNT + pslot;
+            item.result_kind = PAL_RES_CMD;
             StrBuf title = sb_from_buf(item.title, sizeof(item.title));
             sb_cstr(&title, label);
             palette_insert_result(&item);
@@ -717,6 +711,7 @@ static void palette_rebuild_matches(AppState *state, const ProjectView *view) {
             item.node_index = hidden_node;
             item.command_id = CMD_UNHIDE_SLOT;
             item.argument = slot;
+            item.result_kind = PAL_RES_CMD;
             StrBuf title = sb_from_buf(item.title, sizeof(item.title));
             sb_cstr(&title, label);
             palette_insert_result(&item);
@@ -749,6 +744,32 @@ static void palette_activate_match(App *app, AppState *state, const ProjectAPI *
     if (index < 0 || index >= g_palette.match_count) return;
     PaletteResult chosen = g_palette.matches[index];
     int modal_mode = state->modal;
+    if (modal_mode == MODAL_COMMAND_PALETTE && chosen.result_kind == PAL_RES_SETTING) {
+        int sid = Clamp(0, chosen.argument, SETTING_COUNT - 1);
+        const SettingDef *def = &SETTINGS_SCHEMA[sid];
+        if (def->kind == SETTING_BOOL) {
+            setting_apply_bool(app, state, api, def->id, !setting_get_bool(state, def->id));
+        } else if (def->kind == SETTING_ENUM && def->enum_count > 0) {
+            i32 *ptr = setting_enum_ptr(state, def->id);
+            i32 cur = ptr ? Clamp(0, *ptr, def->enum_count - 1) : 0;
+            setting_apply_enum(app, state, api, def, (cur + 1) % def->enum_count);
+        } else if (def->kind == SETTING_FLOAT) {
+            setting_nudge_float(app, state, api, def, key_is_held(&app->input, KEY_SHIFT) ? -1 : +1);
+        } else if (def->kind == SETTING_HUE_EXT) {
+            state->modal = MODAL_NONE;
+            g_palette.mouse_choice = -1;
+            int ptm = pane_primary_treemap(state);
+            if (ptm >= 0) {
+                g_tm_options_pane = ptm;
+                g_tm_options_just_opened = 1;
+            }
+        } else {
+            state->modal = MODAL_NONE;
+            g_palette.mouse_choice = -1;
+            setting_run_action(state, api, def->id);
+        }
+        return;
+    }
     state->modal = MODAL_NONE;
     g_palette.mouse_choice = -1;
     if (modal_mode == MODAL_QUICK_JUMP) {
@@ -808,12 +829,32 @@ static void palette_update_input(App *app, AppState *state, const ProjectAPI *ap
     state->palette_matches = g_palette.match_count;
 
     int count = g_palette.match_count;
-    int delta = pressed(app, KEY_DOWN) - pressed(app, KEY_UP);
+    int tab_delta = pressed(app, KEY_TAB) ? (key_is_held(&app->input, KEY_SHIFT) ? -1 : 1) : 0;
+    int delta = pressed(app, KEY_DOWN) - pressed(app, KEY_UP) + tab_delta;
     if (count > 0) {
         state->palette_choice = Clamp(0, state->palette_choice, count - 1);
         if (delta != 0) {
             state->palette_choice = (state->palette_choice + delta + count) % count;
             g_palette.mouse_choice = -1;
+        }
+        int sel = (g_palette.mouse_choice >= 0 && g_palette.mouse_choice < count)
+                  ? g_palette.mouse_choice : state->palette_choice;
+        if (state->modal == MODAL_COMMAND_PALETTE && g_palette.matches[sel].result_kind == PAL_RES_SETTING) {
+            int allow_lr = (state->palette_query[0] == '\0') || key_is_held(&app->input, KEY_ALT);
+            int nudge = allow_lr ? (pressed(app, KEY_RIGHT) - pressed(app, KEY_LEFT)) : 0;
+            if (nudge != 0) {
+                int sid = Clamp(0, g_palette.matches[sel].argument, SETTING_COUNT - 1);
+                const SettingDef *def = &SETTINGS_SCHEMA[sid];
+                if (def->kind == SETTING_FLOAT) {
+                    setting_nudge_float(app, state, api, def, nudge);
+                } else if (def->kind == SETTING_ENUM && def->enum_count > 0) {
+                    i32 *ptr = setting_enum_ptr(state, def->id);
+                    i32 cur = ptr ? Clamp(0, *ptr, def->enum_count - 1) : 0;
+                    setting_apply_enum(app, state, api, def, (cur + nudge + def->enum_count) % def->enum_count);
+                } else if (def->kind == SETTING_BOOL) {
+                    setting_apply_bool(app, state, api, def->id, nudge > 0 ? 1 : 0);
+                }
+            }
         }
     } else {
         state->palette_choice = 0;
@@ -860,9 +901,6 @@ static void palette_update_input(App *app, AppState *state, const ProjectAPI *ap
 static int palette_command_is_active(const AppState *state, const PaletteResult *item) {
     if (item->command_id == CMD_SET_METRIC) return state->metric == item->argument;
     if (item->command_id == CMD_SET_COLOR_MODE) return state->color_mode == item->argument;
-    if (item->command_id == CMD_TOGGLE_SOURCE) return state->show_source != 0;
-    if (item->command_id == CMD_TOGGLE_WRAPPERS) return state->hide_wrappers == 0;
-    if (item->command_id == CMD_TOGGLE_BINARIES) return state->hide_binaries == 0;
     return 0;
 }
 
@@ -873,8 +911,9 @@ static void palette_draw(App *app, AppState *state, const ProjectAPI *api) {
     int screen_h = app->input.screen_h;
     int width = Clamp(300, screen_w - 40, 620);
     int count = g_palette.match_count;
-    int visible_rows = Clamp(0, (screen_h - 160) / 28, Min(count, 10));
-    int height = Clamp(110, screen_h - 60, 114 + visible_rows * 28);
+    int row_pitch = is_commands ? 31 : 29;
+    int visible_rows = Clamp(0, (screen_h - 160) / row_pitch, Min(count, 10));
+    int height = Clamp(110, screen_h - 60, 118 + visible_rows * row_pitch);
     int frame_x = (screen_w - width) / 2;
     int frame_y = Clamp(46, screen_h / 9, Max(46, screen_h - height - 20));
 
@@ -980,6 +1019,25 @@ static void palette_draw(App *app, AppState *state, const ProjectAPI *api) {
         int index = state->palette_first + row;
         const PaletteResult *item = &g_palette.matches[index];
         int is_selected = (index == active);
+
+        if (is_commands && item->result_kind == PAL_RES_SETTING) {
+            int sid = Clamp(0, item->argument, SETTING_COUNT - 1);
+            int row_hov = 0;
+            int row_interacted = 0;
+            settings_draw_palette_row(app, state, api, &SETTINGS_SCHEMA[sid], row, is_selected,
+                                      &row_hov, &row_interacted);
+            if (row_hov) hovered_index = index;
+            if (row_interacted && SETTINGS_SCHEMA[sid].kind == SETTING_HUE_EXT) {
+                state->modal = MODAL_NONE;
+                g_palette.mouse_choice = -1;
+                int ptm = pane_primary_treemap(state);
+                if (ptm >= 0) {
+                    g_tm_options_pane = ptm;
+                    g_tm_options_just_opened = 1;
+                }
+            }
+            continue;
+        }
 
         char row_key[32];
         StrBuf kb = sb_from_buf(row_key, sizeof(row_key));

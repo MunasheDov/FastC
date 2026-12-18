@@ -91,7 +91,7 @@ static void confirm_modal_draw(App *app, AppState *st, const ProjectAPI *api) {
         st->confirm_action = CONFIRM_ACTION_NONE;
         if (act == CONFIRM_ACTION_RESET_INI && api && api->request) {
             api->request("opt-reset");
-            g_opt_ui.dirty_mask = 0;
+            g_settings_dirty_mask = 0;
             g_opt_ui.hue_slider_init = 0;
         }
     }
