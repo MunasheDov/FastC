@@ -165,10 +165,15 @@ static inline void ui_fit_ellipsis(const App *app, i32 font_tag, const char *src
     if (len >= cap) len = cap - 1;
     f32 fpx = (app && app->text.size > 0.0f) ? app->text.size : 14.0f;
     b32 has_measure = (app && app->host && app->host->measure_text);
+    f32 approx_char = (font_tag == FONT_MONO_ID) ? FONT_MONO_ADVANCE
+                    : (font_tag == 1)            ? 0.58f
+                    : 0.55f;
 
     f32 full_w = known_full_w;
     if (full_w < 0.0f) {
-        full_w = ui_measure_text(app, font_tag, src, len);
+        full_w = has_measure
+            ? app->host->measure_text(font_tag, fpx, src, len)
+            : (f32)len * fpx * approx_char;
     }
     if (full_w <= max_w + 0.5f) {
         MemoryMove(out, src, (usize)len);

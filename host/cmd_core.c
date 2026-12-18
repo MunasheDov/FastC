@@ -768,225 +768,251 @@ static b32 parse_ok_xy(const char *s, int *x, int *y) {
     return 1;
 }
 
-/* ---- Core: one text verb line (mutable buffer; offsets into it are used) ---- */
-int cmd_execute_line(char *cmd_line, OutBuf *reply, FrameInput *in_template, InputPrev prev) {
-    (void)prev;
-    char verb[24] = "", arg[32] = "";
-    int argc = 0;
-    const char *after_verb = NULL, *after_arg = NULL;
-    if (parse_one_word(cmd_line, verb, sizeof verb, &after_verb)) {
-        argc = 1;
-        if (parse_one_word(after_verb, arg, sizeof arg, &after_arg)) {
-            argc = 2;
-            char extra[4];
-            if (parse_one_word(after_arg, extra, sizeof extra, NULL)) argc = 3;
-        }
+typedef struct {
+    const char *cmd_line;
+    const char *verb;
+    const char *arg;
+    int         argc;
+    OutBuf     *reply;
+    FrameInput *in_template;
+} CmdCtx;
+
+typedef int (*CmdHandlerFn)(const CmdCtx *ctx);
+
+static void cmd_emit_guest_dead(OutBuf *reply) {
+    out_fmt(reply, "ERR guest_dead gen=%d loc=%s:%d (use \"fault\" for report or \"reload\" to respawn)\n",
+            g_rt.overlay.failed_gen ? g_rt.overlay.failed_gen : g_rt.active_gen,
+            g_rt.overlay.src_file[0] ? g_rt.overlay.src_file : "?",
+            g_rt.overlay.src_line);
+}
+
+static void cmd_emit_fault_summary(OutBuf *reply, const char *prefix) {
+    char hdr[512];
+    const char *kind = g_rt.overlay.kind[0] ? g_rt.overlay.kind : "fault";
+    const char *file = g_rt.overlay.src_file[0] ? g_rt.overlay.src_file : "?";
+    const char *func = g_rt.overlay.func[0] ? g_rt.overlay.func : "?";
+    if (cstr_starts_with(prefix, "OK")) {
+        cstr_fmt(hdr, sizeof(hdr), "%s kind=%s gen=%d kept_gen=%d loc=%s:%d func=%s tick=%llu",
+                 prefix, kind, g_rt.overlay.failed_gen, g_rt.overlay.kept_gen,
+                 file, g_rt.overlay.src_line, func, (u64)g_rt.overlay.tick);
+    } else {
+        cstr_fmt(hdr, sizeof(hdr), "%s gen=%d rolled_back_to=%d kind=%s loc=%s:%d func=%s tick=%llu",
+                 prefix, g_rt.overlay.failed_gen, g_rt.overlay.kept_gen, kind,
+                 file, g_rt.overlay.src_line, func, (u64)g_rt.overlay.tick);
     }
+    host_format_fault_report(reply, hdr);
+}
+
 #ifdef USE_LIBTCC_JIT
-    if (cstr_eq(verb, "project")) {
-        const ProjectView *v = host_project_view();
-        const char *op = cmd_line + 7;
-        while (*op == ' ' || *op == '\t') op++;
-        if (!v || g_rt.is_guest) out_fmt(reply, "ERR requires_managerc_split\n");
-        else if (!*op || cstr_eq(op, "status"))
-            out_fmt(reply, "OK revision=%llu bytes=%u status=%s\nroot=%s\ndirectory=%s\nselected=%s\nsuggestions=%d first=%s\nopen_result=%d\n",
-                    v->revision, v->length, v->status, v->root, v->directory, v->selected,
-                    v->suggestion_count, v->suggestions[0], v->open_result);
-        else if (cstr_eq(op, "tree")) {
-            unsigned tb = v->tree_count > 0 ? v->tree[0].bytes : 0;
-            unsigned tl = v->tree_count > 0 ? v->tree[0].lines : 0;
-            unsigned tc = v->tree_count > 0 ? v->tree[0].code_lines : 0;
-            unsigned ts = v->tree_count > 0 ? v->tree[0].statements : 0;
-            out_fmt(reply, "OK tree_count=%d truncated=%d scanning=%d bytes=%u lines=%u code_lines=%u statements=%u max_fan_in=%u max_fan_out=%u lint_total=%u lint_files=%u lint_max=%u\n",
-                    v->tree_count, v->tree_truncated, v->tree_scanning, tb, tl, tc, ts, v->max_fan_in, v->max_fan_out,
-                    v->lint_total_violations, v->lint_files_with_issues, v->lint_max_file);
+static int cmd_handle_project(const CmdCtx *ctx) {
+    OutBuf *reply = ctx->reply;
+    const ProjectView *v = host_project_view();
+    const char *op = ctx->cmd_line + 7;
+    while (*op == ' ' || *op == '\t') op++;
+    if (!v || g_rt.is_guest) {
+        out_fmt(reply, "ERR requires_managerc_split\n");
+    } else if (!*op || cstr_eq(op, "status")) {
+        out_fmt(reply, "OK revision=%llu bytes=%u status=%s\nroot=%s\ndirectory=%s\nselected=%s\nsuggestions=%d first=%s\nopen_result=%d\n",
+                v->revision, v->length, v->status, v->root, v->directory, v->selected,
+                v->suggestion_count, v->suggestions[0], v->open_result);
+    } else if (cstr_eq(op, "tree")) {
+        unsigned tb = v->tree_count > 0 ? v->tree[0].bytes : 0;
+        unsigned tl = v->tree_count > 0 ? v->tree[0].lines : 0;
+        unsigned tc = v->tree_count > 0 ? v->tree[0].code_lines : 0;
+        unsigned ts = v->tree_count > 0 ? v->tree[0].statements : 0;
+        out_fmt(reply, "OK tree_count=%d truncated=%d scanning=%d bytes=%u lines=%u code_lines=%u statements=%u max_fan_in=%u max_fan_out=%u lint_total=%u lint_files=%u lint_max=%u\n",
+                v->tree_count, v->tree_truncated, v->tree_scanning, tb, tl, tc, ts, v->max_fan_in, v->max_fan_out,
+                v->lint_total_violations, v->lint_files_with_issues, v->lint_max_file);
+    } else if (cstr_eq(op, "lint")) {
+        out_fmt(reply, "OK total=%u files=%u max_file=%u legacy_types=%u raw_long=%u cramped_comma=%u multi_stmt=%u libc_calls=%u posix_includes=%u target=%s\n",
+                v->lint_total_violations, v->lint_files_with_issues, v->lint_max_file,
+                v->lint_rule_totals[PROJECT_LINT_LEGACY_TYPES],
+                v->lint_rule_totals[PROJECT_LINT_RAW_LONG],
+                v->lint_rule_totals[PROJECT_LINT_CRAMPED_COMMA],
+                v->lint_rule_totals[PROJECT_LINT_MULTI_STMT],
+                v->lint_rule_totals[PROJECT_LINT_LIBC_CALLS],
+                v->lint_rule_totals[PROJECT_LINT_POSIX_INCLUDES],
+                v->lint_target[0] ? v->lint_target : "none");
+        if (v->lint_detail[0]) out_fmt(reply, "%s\n", v->lint_detail);
+    } else if (cstr_eq(op, "colors")) {
+        out_fmt(reply, "OK hue_rules=%d\n", v->hue_rule_count);
+        for (int i = 0; i < v->hue_rule_count; ++i)
+            out_fmt(reply, "HUE %s %.1f %.3f\n", v->hue_rules[i].ext, v->hue_rules[i].hue_deg, v->hue_rules[i].chroma);
+    } else if (cstr_eq(op, "prefs")) {
+        out_fmt(reply, "OK loaded=%d metric=%d color_mode=%d hide_wrappers=%d hide_binaries=%d hidden=%d\n",
+                v->prefs.loaded, v->prefs.metric, v->prefs.color_mode,
+                v->prefs.hide_wrappers, v->prefs.hide_binaries, v->prefs.hidden_count);
+        for (int i = 0; i < v->prefs.hidden_count && i < PROJECT_HIDDEN_MAX; ++i)
+            out_fmt(reply, "HIDDEN %s\n", v->prefs.hidden_paths[i]);
+    } else if (cstr_eq(op, "options")) {
+        const ProjectOptions *o = &v->options;
+        out_fmt(reply, "OK options_rev=%llu style=%d log_scale=%d intensity=%.2f center_hue=%.1f center_chroma=%.3f metric=%d color=%d hide_wrappers=%d hide_binaries=%d chroma_boost=%.2f font_size=%.1f anim_speed=%.2f\npath=%s\ndiag=%s\n",
+                v->options_revision, o->git_diff_style, o->git_diff_log_scale,
+                o->git_diff_intensity, o->git_diff_center_hue, o->git_diff_center_chroma,
+                o->default_metric, o->default_color_mode, o->hide_wrappers, o->hide_binaries,
+                o->chroma_boost, o->font_size, o->anim_speed,
+                v->options_path, v->options_diag[0] ? v->options_diag : "none");
+    } else if (cstr_eq(op, "git")) {
+        out_fmt(reply, "OK available=%d scanning=%d branch=%s max_commits=%u modified=%d added=%d untracked=%d conflicts=%d authors=%d max_diff_lines=%u\n",
+                v->git_available, v->git_scanning, v->git_branch, v->git_max_commits,
+                v->git_modified_files, v->git_added_files, v->git_untracked_files,
+                v->git_conflict_files, v->git_author_count, v->git_max_diff_lines);
+    } else if (cstr_eq(op, "history")) {
+        unsigned last_total = v->history_count > 0 ? v->history_points[v->history_count - 1].total_lines : 0;
+        unsigned last_own = v->history_count > 0 ? v->history_points[v->history_count - 1].own_lines : 0;
+        unsigned last_dep = v->history_count > 0 ? v->history_points[v->history_count - 1].dep_lines : 0;
+        out_fmt(reply, "OK history_rev=%llu available=%d scanning=%d total_commits=%d points=%d series=%d total=%u own=%u dep=%u\n",
+                v->history_revision, v->history_available, v->history_scanning,
+                v->history_total_commits, v->history_count, v->history_series_count,
+                last_total, last_own, last_dep);
+        for (int i = 0; i < v->history_series_count && i < PROJECT_HISTORY_SERIES_MAX; ++i) {
+            const ProjectHistorySeries *s = &v->history_series[i];
+            out_fmt(reply, "SERIES %s dep=%u current=%u max=%u\n",
+                    s->name, (unsigned)s->is_dep, s->current_lines, s->max_lines);
         }
-        else if (cstr_eq(op, "lint")) {
-            out_fmt(reply, "OK total=%u files=%u max_file=%u legacy_types=%u raw_long=%u cramped_comma=%u multi_stmt=%u libc_calls=%u posix_includes=%u target=%s\n",
-                    v->lint_total_violations, v->lint_files_with_issues, v->lint_max_file,
-                    v->lint_rule_totals[PROJECT_LINT_LEGACY_TYPES],
-                    v->lint_rule_totals[PROJECT_LINT_RAW_LONG],
-                    v->lint_rule_totals[PROJECT_LINT_CRAMPED_COMMA],
-                    v->lint_rule_totals[PROJECT_LINT_MULTI_STMT],
-                    v->lint_rule_totals[PROJECT_LINT_LIBC_CALLS],
-                    v->lint_rule_totals[PROJECT_LINT_POSIX_INCLUDES],
-                    v->lint_target[0] ? v->lint_target : "none");
-            if (v->lint_detail[0]) out_fmt(reply, "%s\n", v->lint_detail);
+    } else if (cstr_eq(op, "diff-status")) {
+        out_fmt(reply, "OK diff_rev=%llu scanning=%d truncated=%d bytes=%u target=%s\n",
+                v->diff_revision, v->diff_scanning, v->diff_truncated, v->diff_length, v->diff_target);
+        if (v->diff_length > 0) {
+            unsigned preview = v->diff_length < 4096u ? v->diff_length : 4096u;
+            out_bytes(reply, v->diff_text, preview);
+            if (v->diff_text[preview - 1] != '\n') out_char(reply, '\n');
         }
-        else if (cstr_eq(op, "colors")) {
-            out_fmt(reply, "OK hue_rules=%d\n", v->hue_rule_count);
-            for (int i = 0; i < v->hue_rule_count; ++i)
-                out_fmt(reply, "HUE %s %.1f %.3f\n", v->hue_rules[i].ext, v->hue_rules[i].hue_deg, v->hue_rules[i].chroma);
+    } else if (cstr_eq(op, "decisions")) {
+        static const char *const cat_names[PROJECT_DECISION_CATEGORY_COUNT] = {
+            "cap", "fallback", "footprint", "schema", "test", "note", "dep"
+        };
+        static const char *const status_names[5] = {
+            "pending", "accepted", "locked", "rejected", "explain"
+        };
+        out_fmt(reply, "OK decision_rev=%llu scanning=%d scope=%d head=%s checkpoint=%s count=%d total=%d pending=%d rejected=%d explain=%d locked=%d accepted=%d\n",
+                v->decision_revision, v->decision_scanning, v->decision_scope,
+                v->decision_head[0] ? v->decision_head : "none",
+                v->decision_checkpoint[0] ? v->decision_checkpoint : "none",
+                v->decision_count, v->decision_total_found,
+                v->decision_pending_count, v->decision_rejected_count,
+                v->decision_explain_count, v->decision_locked_count,
+                v->decision_accepted_count);
+        for (int i = 0; i < v->decision_count && i < PROJECT_DECISIONS_MAX; ++i) {
+            const ProjectDecision *d = &v->decisions[i];
+            const char *cat = d->category < PROJECT_DECISION_CATEGORY_COUNT ? cat_names[d->category] : "other";
+            const char *st_name = d->status < 5 ? status_names[d->status] : "pending";
+            out_fmt(reply, "DECISION %016llx %s sev=%u %s %s:%u | %s | %s | %s\n",
+                    d->fingerprint, cat, (unsigned)d->severity, st_name,
+                    d->path, d->line, d->title, d->detail, d->note);
         }
-        else if (cstr_eq(op, "prefs")) {
-            out_fmt(reply, "OK loaded=%d metric=%d color_mode=%d hide_wrappers=%d hide_binaries=%d hidden=%d\n",
-                    v->prefs.loaded, v->prefs.metric, v->prefs.color_mode,
-                    v->prefs.hide_wrappers, v->prefs.hide_binaries, v->prefs.hidden_count);
-            for (int i = 0; i < v->prefs.hidden_count && i < PROJECT_HIDDEN_MAX; ++i)
-                out_fmt(reply, "HIDDEN %s\n", v->prefs.hidden_paths[i]);
+    } else if (cstr_eq(op, "redirects")) {
+        static const char *const cat_names[PROJECT_DECISION_CATEGORY_COUNT] = {
+            "cap", "fallback", "footprint", "schema", "test", "note", "dep"
+        };
+        out_fmt(reply, "OK redirects=%d explain=%d locked=%d root=%s\n",
+                v->decision_rejected_count, v->decision_explain_count,
+                v->decision_locked_count, v->root);
+        for (int i = 0; i < v->decision_count && i < PROJECT_DECISIONS_MAX; ++i) {
+            const ProjectDecision *d = &v->decisions[i];
+            if (d->status != PROJECT_DECISION_REJECTED && d->status != PROJECT_DECISION_EXPLAIN) continue;
+            const char *cat = d->category < PROJECT_DECISION_CATEGORY_COUNT ? cat_names[d->category] : "other";
+            const char *kind = d->status == PROJECT_DECISION_REJECTED ? "REDIRECT" : "EXPLAIN";
+            out_fmt(reply, "%s %016llx %s %s:%u | %s | %s | %s\n",
+                    kind, d->fingerprint, cat, d->path, d->line, d->title, d->detail,
+                    d->note[0] ? d->note : (d->status == PROJECT_DECISION_EXPLAIN
+                        ? "Explain why this was chosen and what alternatives exist"
+                        : "Reconsider or revise this decision"));
         }
-        else if (cstr_eq(op, "options")) {
-            const ProjectOptions *o = &v->options;
-            out_fmt(reply, "OK options_rev=%llu style=%d log_scale=%d intensity=%.2f center_hue=%.1f center_chroma=%.3f metric=%d color=%d hide_wrappers=%d hide_binaries=%d chroma_boost=%.2f font_size=%.1f anim_speed=%.2f\npath=%s\ndiag=%s\n",
-                    v->options_revision, o->git_diff_style, o->git_diff_log_scale,
-                    o->git_diff_intensity, o->git_diff_center_hue, o->git_diff_center_chroma,
-                    o->default_metric, o->default_color_mode, o->hide_wrappers, o->hide_binaries,
-                    o->chroma_boost, o->font_size, o->anim_speed,
-                    v->options_path, v->options_diag[0] ? v->options_diag : "none");
-        }
-        else if (cstr_eq(op, "git")) {
-            out_fmt(reply, "OK available=%d scanning=%d branch=%s max_commits=%u modified=%d added=%d untracked=%d conflicts=%d authors=%d max_diff_lines=%u\n",
-                    v->git_available, v->git_scanning, v->git_branch, v->git_max_commits,
-                    v->git_modified_files, v->git_added_files, v->git_untracked_files,
-                    v->git_conflict_files, v->git_author_count, v->git_max_diff_lines);
-        }
-        else if (cstr_eq(op, "history")) {
-            unsigned last_total = v->history_count > 0 ? v->history_points[v->history_count - 1].total_lines : 0;
-            unsigned last_own = v->history_count > 0 ? v->history_points[v->history_count - 1].own_lines : 0;
-            unsigned last_dep = v->history_count > 0 ? v->history_points[v->history_count - 1].dep_lines : 0;
-            out_fmt(reply, "OK history_rev=%llu available=%d scanning=%d total_commits=%d points=%d series=%d total=%u own=%u dep=%u\n",
-                    v->history_revision, v->history_available, v->history_scanning,
-                    v->history_total_commits, v->history_count, v->history_series_count,
-                    last_total, last_own, last_dep);
-            for (int i = 0; i < v->history_series_count && i < PROJECT_HISTORY_SERIES_MAX; ++i) {
-                const ProjectHistorySeries *s = &v->history_series[i];
-                out_fmt(reply, "SERIES %s dep=%u current=%u max=%u\n",
-                        s->name, (unsigned)s->is_dep, s->current_lines, s->max_lines);
-            }
-        }
-        else if (cstr_eq(op, "diff-status")) {
-            out_fmt(reply, "OK diff_rev=%llu scanning=%d truncated=%d bytes=%u target=%s\n",
-                    v->diff_revision, v->diff_scanning, v->diff_truncated, v->diff_length, v->diff_target);
-            if (v->diff_length > 0) {
-                unsigned preview = v->diff_length < 4096u ? v->diff_length : 4096u;
-                out_bytes(reply, v->diff_text, preview);
-                if (v->diff_text[preview - 1] != '\n') out_char(reply, '\n');
-            }
-        }
-        else if (cstr_eq(op, "decisions")) {
-            static const char *const cat_names[PROJECT_DECISION_CATEGORY_COUNT] = {
-                "cap", "fallback", "footprint", "schema", "test", "note", "dep"
-            };
-            static const char *const status_names[5] = {
-                "pending", "accepted", "locked", "rejected", "explain"
-            };
-            out_fmt(reply, "OK decision_rev=%llu scanning=%d scope=%d head=%s checkpoint=%s count=%d total=%d pending=%d rejected=%d explain=%d locked=%d accepted=%d\n",
-                    v->decision_revision, v->decision_scanning, v->decision_scope,
-                    v->decision_head[0] ? v->decision_head : "none",
-                    v->decision_checkpoint[0] ? v->decision_checkpoint : "none",
-                    v->decision_count, v->decision_total_found,
-                    v->decision_pending_count, v->decision_rejected_count,
-                    v->decision_explain_count, v->decision_locked_count,
-                    v->decision_accepted_count);
-            for (int i = 0; i < v->decision_count && i < PROJECT_DECISIONS_MAX; ++i) {
-                const ProjectDecision *d = &v->decisions[i];
-                const char *cat = d->category < PROJECT_DECISION_CATEGORY_COUNT ? cat_names[d->category] : "other";
-                const char *st_name = d->status < 5 ? status_names[d->status] : "pending";
-                out_fmt(reply, "DECISION %016llx %s sev=%u %s %s:%u | %s | %s | %s\n",
-                        d->fingerprint, cat, (unsigned)d->severity, st_name,
-                        d->path, d->line, d->title, d->detail, d->note);
-            }
-        }
-        else if (cstr_eq(op, "redirects")) {
-            static const char *const cat_names[PROJECT_DECISION_CATEGORY_COUNT] = {
-                "cap", "fallback", "footprint", "schema", "test", "note", "dep"
-            };
-            out_fmt(reply, "OK redirects=%d explain=%d locked=%d root=%s\n",
-                    v->decision_rejected_count, v->decision_explain_count,
-                    v->decision_locked_count, v->root);
-            for (int i = 0; i < v->decision_count && i < PROJECT_DECISIONS_MAX; ++i) {
-                const ProjectDecision *d = &v->decisions[i];
-                if (d->status != PROJECT_DECISION_REJECTED && d->status != PROJECT_DECISION_EXPLAIN) continue;
-                const char *cat = d->category < PROJECT_DECISION_CATEGORY_COUNT ? cat_names[d->category] : "other";
-                const char *kind = d->status == PROJECT_DECISION_REJECTED ? "REDIRECT" : "EXPLAIN";
-                out_fmt(reply, "%s %016llx %s %s:%u | %s | %s | %s\n",
-                        kind, d->fingerprint, cat, d->path, d->line, d->title, d->detail,
-                        d->note[0] ? d->note : (d->status == PROJECT_DECISION_EXPLAIN
-                            ? "Explain why this was chosen and what alternatives exist"
-                            : "Reconsider or revise this decision"));
-            }
-        }
-        else if (g_rt.timeline_paused || !host_supervisor_alive()) out_fmt(reply, "ERR project_not_live\n");
-        else if (project_request(op)) out_fmt(reply, "OK project_updated next_tick=1\n");
-        else out_fmt(reply, "ERR project %s\n", project_current()->status);
-        return 1;
+    } else if (g_rt.timeline_paused || !host_supervisor_alive()) {
+        out_fmt(reply, "ERR project_not_live\n");
+    } else if (project_request(op)) {
+        out_fmt(reply, "OK project_updated next_tick=1\n");
+    } else {
+        out_fmt(reply, "ERR project %s\n", project_current()->status);
     }
-    if (cstr_eq(verb, "apps")) {
-        if (g_rt.headless || !g_rt.split_mode || g_rt.is_guest) out_fmt(reply, "ERR graphical_split_only\n");
-        else if (argc == 1) {
-            launcher_refresh();
-            out_fmt(reply, "OK apps=%d\n", launcher_count());
-            for (int i=0;i<launcher_count();i++) out_fmt(reply, "%d %s\n", i, launcher_path(i));
-        } else if (argc == 2 && cstr_eq(arg, "show")) {
-            launcher_toggle();
-            out_fmt(reply, "OK visible=%d\n", launcher_visible());
-        } else if (argc == 2) {
-            const char *ae = NULL;
-            i64 idx = cstr_parse_i64_prefix(arg, &ae);
-            if (arg[0] >= '0' && arg[0] <= '9' && ae && *ae == '\0' && idx >= 0 && idx < (i64)launcher_count()) {
-                launcher_select((int)idx);
-                out_fmt(reply, "OK switch_queued\n");
-            } else {
-                out_fmt(reply, "ERR usage_apps\n");
-            }
-        } else out_fmt(reply, "ERR usage_apps\n");
-        return 1;
+    return 1;
+}
+
+static int cmd_handle_apps(const CmdCtx *ctx) {
+    OutBuf *reply = ctx->reply;
+    if (g_rt.headless || !g_rt.split_mode || g_rt.is_guest) {
+        out_fmt(reply, "ERR graphical_split_only\n");
+    } else if (ctx->argc == 1) {
+        launcher_refresh();
+        out_fmt(reply, "OK apps=%d\n", launcher_count());
+        for (int i = 0; i < launcher_count(); i++) out_fmt(reply, "%d %s\n", i, launcher_path(i));
+    } else if (ctx->argc == 2 && cstr_eq(ctx->arg, "show")) {
+        launcher_toggle();
+        out_fmt(reply, "OK visible=%d\n", launcher_visible());
+    } else if (ctx->argc == 2) {
+        const char *ae = NULL;
+        i64 idx = cstr_parse_i64_prefix(ctx->arg, &ae);
+        if (ctx->arg[0] >= '0' && ctx->arg[0] <= '9' && ae && *ae == '\0' && idx >= 0 && idx < (i64)launcher_count()) {
+            launcher_select((int)idx);
+            out_fmt(reply, "OK switch_queued\n");
+        } else {
+            out_fmt(reply, "ERR usage_apps\n");
+        }
+    } else {
+        out_fmt(reply, "ERR usage_apps\n");
     }
+    return 1;
+}
 #endif
-    int rewind_cmd = cstr_eq(verb, "rewind"), replay = cstr_eq(verb, "replay");
-    if (rewind_cmd || replay || cstr_eq(verb, "pause") || cstr_eq(verb, "resume") || cstr_eq(verb, "timeline")) {
-        if (!g_rt.split_mode) {
-            out_fmt(reply, "ERR timeline_requires_split\n");
-            return 1;
-        }
-        u64 cursor = g_rt.committed_tick, tip = g_rt.history_total;
-        int arg_is_uint = 0;
-        u64 arg_val = 0;
-        if (argc == 2 && arg[0] >= '0' && arg[0] <= '9') {
-            const char *ae = NULL;
-            i64 parsed = cstr_parse_i64_prefix(arg, &ae);
-            if (ae && *ae == '\0' && parsed >= 0) {
-                arg_is_uint = 1;
-                arg_val = (u64)parsed;
-            }
-        }
-        if (argc > 2 || (argc == 2 && ((!rewind_cmd && !replay) || !arg_is_uint))) {
-            out_fmt(reply, "ERR usage_timeline\n");
-            return 1;
-        }
-        if (cstr_cmp(verb, "timeline")) {
-            if (cstr_eq(verb, "resume")) {
-                if (!g_rt.timeline_paused) {
-                    out_fmt(reply, "ERR not_paused\n");
-                    return 1;
-                }
-                int discard = (int)(tip - cursor);
-                g_rt.history_head = (g_rt.history_head + INPUT_HISTORY_MAX - discard) % INPUT_HISTORY_MAX;
-                g_rt.history_len -= discard;
-                g_rt.history_total = cursor;
-                g_rt.timeline_paused = 0;
-            } else {
-                u64 target = argc == 2 ? arg_val : rewind_cmd ? g_rt.state_snapshot_frame : replay ? tip : cursor;
-                if ((rewind_cmd && target > cursor) || (replay && target < cursor) || host_timeline_seek(target)) {
-                    out_fmt(reply, "ERR timeline_seek_failed\n");
-                    return 1;
-                }
-            }
-        }
-        out_fmt(reply, "OK timeline paused=%d base=%llu cursor=%llu tip=%llu\n", g_rt.timeline_paused,
-                (u64)g_rt.state_snapshot_frame, (u64)g_rt.committed_tick,
-                (u64)g_rt.history_total);
+
+static int cmd_handle_timeline(const CmdCtx *ctx) {
+    OutBuf *reply = ctx->reply;
+    if (!g_rt.split_mode) {
+        out_fmt(reply, "ERR timeline_requires_split\n");
         return 1;
     }
-    if (g_rt.timeline_paused && (cstr_eq(verb, "step") || cstr_eq(verb, "reload") || cstr_eq(verb, "input") ||
-        cstr_eq(verb, "guest_restart") || cstr_eq(verb, "guest_kill"))) {
-        out_fmt(reply, "ERR timeline_paused\n");
+    int rewind_cmd = cstr_eq(ctx->verb, "rewind");
+    int replay = cstr_eq(ctx->verb, "replay");
+    u64 cursor = g_rt.committed_tick, tip = g_rt.history_total;
+    int arg_is_uint = 0;
+    u64 arg_val = 0;
+    if (ctx->argc == 2 && ctx->arg[0] >= '0' && ctx->arg[0] <= '9') {
+        const char *ae = NULL;
+        i64 parsed = cstr_parse_i64_prefix(ctx->arg, &ae);
+        if (ae && *ae == '\0' && parsed >= 0) {
+            arg_is_uint = 1;
+            arg_val = (u64)parsed;
+        }
+    }
+    if (ctx->argc > 2 || (ctx->argc == 2 && ((!rewind_cmd && !replay) || !arg_is_uint))) {
+        out_fmt(reply, "ERR usage_timeline\n");
         return 1;
     }
+    if (cstr_cmp(ctx->verb, "timeline")) {
+        if (cstr_eq(ctx->verb, "resume")) {
+            if (!g_rt.timeline_paused) {
+                out_fmt(reply, "ERR not_paused\n");
+                return 1;
+            }
+            int discard = (int)(tip - cursor);
+            g_rt.history_head = (g_rt.history_head + INPUT_HISTORY_MAX - discard) % INPUT_HISTORY_MAX;
+            g_rt.history_len -= discard;
+            g_rt.history_total = cursor;
+            g_rt.timeline_paused = 0;
+        } else {
+            u64 target = ctx->argc == 2 ? arg_val : rewind_cmd ? g_rt.state_snapshot_frame : replay ? tip : cursor;
+            if ((rewind_cmd && target > cursor) || (replay && target < cursor) || host_timeline_seek(target)) {
+                out_fmt(reply, "ERR timeline_seek_failed\n");
+                return 1;
+            }
+        }
+    }
+    out_fmt(reply, "OK timeline paused=%d base=%llu cursor=%llu tip=%llu\n", g_rt.timeline_paused,
+            (u64)g_rt.state_snapshot_frame, (u64)g_rt.committed_tick,
+            (u64)g_rt.history_total);
+    return 1;
+}
+
+static int cmd_handle_status_info(const CmdCtx *ctx) {
+    OutBuf *reply = ctx->reply;
+    const char *cmd_line = ctx->cmd_line;
     if (cstr_eq(cmd_line, "ping")) {
         out_fmt(reply, "OK pong app=%s gen=%d bounds=%d headless=%d overlay=%d\n",
                 g_rt.app_dir, g_rt.active_gen, g_rt.use_bounds, g_rt.headless, g_rt.overlay.active);
-    } else if (cstr_eq(cmd_line, "status")) {
+        return 1;
+    }
+    if (cstr_eq(cmd_line, "status")) {
         host_poll_binary_update(platform_now_sec());
         const char *phase = g_rt.guest_dead ? "guest_dead" : (g_rt.overlay.active ? "overlay" : "running");
         out_fmt(reply, "OK phase=%s app=%s split=%d guest_alive=%d guest_pid=%d gen=%d overlay=%d headless=%d bounds=%d history=%d history_total=%llu committed_tick=%llu recovery_error_stage=%s recovery_error_tick=%llu stopping=%d mcp_stdio=%d host_outdated=%d\n",
@@ -1005,15 +1031,55 @@ int cmd_execute_line(char *cmd_line, OutBuf *reply, FrameInput *in_template, Inp
                     g_rt.overlay.src_line,
                     g_rt.overlay.func[0] ? g_rt.overlay.func : "?",
                     g_rt.overlay.summary);
-    } else if (cstr_eq(cmd_line, "fault")) {
+        return 1;
+    }
+    if (cstr_eq(cmd_line, "fault")) {
         if (!g_rt.overlay.active) {
             out_fmt(reply, "OK fault none\n");
         } else {
-            char hdr[512];
-            cstr_fmt(hdr, sizeof(hdr), "OK fault kind=%s gen=%d kept_gen=%d loc=%s:%d func=%s tick=%llu", g_rt.overlay.kind[0] ? g_rt.overlay.kind : "fault", g_rt.overlay.failed_gen, g_rt.overlay.kept_gen, g_rt.overlay.src_file[0] ? g_rt.overlay.src_file : "?", g_rt.overlay.src_line, g_rt.overlay.func[0] ? g_rt.overlay.func : "?", (u64)g_rt.overlay.tick);
-            host_format_fault_report(reply, hdr);
+            cmd_emit_fault_summary(reply, "OK fault");
         }
-    } else if (cstr_starts_with(cmd_line, "guest_kill")) {
+        return 1;
+    }
+    if (cstr_eq(cmd_line, "warnings")) {
+        if (g_rt.clang_mu) os_mutex_lock(g_rt.clang_mu);
+        out_fmt(reply, "OK gen=%d warnings=%d errors=%d done=%d\n",
+                g_rt.clang_gen, g_rt.clang_warns, g_rt.clang_errs, g_rt.clang_done);
+        if (g_rt.clang_sample[0]) {
+            usize slen = (usize)cstr_len(g_rt.clang_sample);
+            out_bytes(reply, g_rt.clang_sample, slen);
+            if (g_rt.clang_sample[slen - 1] != '\n') out_char(reply, '\n');
+        }
+        out_fmt(reply, "END\n");
+        if (g_rt.clang_mu) os_mutex_unlock(g_rt.clang_mu);
+        return 1;
+    }
+    if (cstr_eq(cmd_line, "diff") || cstr_eq(cmd_line, "diff state")) {
+        ctl_write_diff(reply);
+        return 1;
+    }
+    if (cstr_eq(cmd_line, "inspect") || cstr_eq(cmd_line, "inspect state")) {
+        const char *schema;
+        const void *state;
+        usize bytes;
+        u64 tick;
+        int gen;
+        if (host_committed_view(&schema, &state, &bytes, &tick, &gen)) {
+            char header[128];
+            cstr_fmt(header, sizeof(header), "OK inspect state tick=%llu gen=%d bytes=%zu", (u64)tick, gen, bytes);
+            ctl_write_state_dump(reply, schema, state, NULL, header);
+        } else {
+            out_fmt(reply, "ERR no_committed_state\n");
+        }
+        return 1;
+    }
+    return 0;
+}
+
+static int cmd_handle_lifecycle(const CmdCtx *ctx) {
+    OutBuf *reply = ctx->reply;
+    const char *cmd_line = ctx->cmd_line;
+    if (cstr_starts_with(cmd_line, "guest_kill")) {
         if (!g_rt.split_mode) {
             out_fmt(reply, "ERR guest_kill requires --split (in-process app cannot be killed separately)\n");
         } else {
@@ -1021,12 +1087,13 @@ int cmd_execute_line(char *cmd_line, OutBuf *reply, FrameInput *in_template, Inp
             const char *end = NULL;
             i64 parsed = cstr_parse_i64_prefix(cmd_line + 10, &end);
             if (end && end != cmd_line + 10) grace = parsed;
-            if (grace < 0) grace = 0;
-            if (grace > 5000) grace = 5000;
+            grace = Clamp(0, grace, 5000);
             int killed = host_supervisor_kill_guest((int)grace);
             out_fmt(reply, "OK guest_killed=%d grace_ms=%lld (reload to respawn)\n", killed, grace);
         }
-    } else if (cstr_starts_with(cmd_line, "guest_restart")) {
+        return 1;
+    }
+    if (cstr_starts_with(cmd_line, "guest_restart")) {
         if (!g_rt.split_mode) {
             out_fmt(reply, "ERR guest_restart requires --split\n");
         } else {
@@ -1052,7 +1119,9 @@ int cmd_execute_line(char *cmd_line, OutBuf *reply, FrameInput *in_template, Inp
                     host_format_fault_report(reply, NULL);
             }
         }
-    } else if (cstr_eq(cmd_line, "host_restart")) {
+        return 1;
+    }
+    if (cstr_eq(cmd_line, "host_restart")) {
         if (!g_rt.exe_path[0] || !os_file_executable(g_rt.exe_path)) {
             out_fmt(reply, "ERR host_restart_unavailable path=%s\n",
                     g_rt.exe_path[0] ? g_rt.exe_path : "unknown");
@@ -1061,71 +1130,95 @@ int cmd_execute_line(char *cmd_line, OutBuf *reply, FrameInput *in_template, Inp
             g_rt.running = 0;
             out_fmt(reply, "OK host_restarting path=%s\n", g_rt.exe_path);
         }
-    } else if (cstr_eq(cmd_line, "host_stop")) {
+        return 1;
+    }
+    if (cstr_eq(cmd_line, "host_stop")) {
         g_rt.host_stop_requested = 1;
         g_rt.running = 0;
         out_fmt(reply, "OK host_stopping (graceful; guest terminated first)\n");
-    } else if (cstr_eq(cmd_line, "host_kill")) {
+        return 1;
+    }
+    if (cstr_eq(cmd_line, "host_kill")) {
         out_fmt(reply, "OK host_kill (immediate exit, no cleanup)\n");
         out_flush(reply);
         os_exit_immediate(70);
-    } else if (cstr_eq(cmd_line, "help") || cstr_eq(cmd_line, "usage")) {
+        return 1;
+    }
+    if (cstr_eq(cmd_line, "help") || cstr_eq(cmd_line, "usage")) {
         ctl_write_help(reply, NULL);
-    } else if (cstr_starts_with(cmd_line, "usage ")) {
+        return 1;
+    }
+    if (cstr_starts_with(cmd_line, "usage ")) {
         ctl_write_help(reply, cmd_line + 6);
-    } else if (cstr_starts_with(cmd_line, "help ")) {
+        return 1;
+    }
+    if (cstr_starts_with(cmd_line, "help ")) {
         ctl_write_help(reply, cmd_line + 5);
-    } else if (cstr_starts_with(cmd_line, "record") && (cmd_line[6] == '\0' || cmd_line[6] == ' ')) {
-        const char *sub = cmd_line[6] == ' ' ? cmd_line + 7 : "status";
-        while (*sub == ' ') sub++;
-        if (cstr_starts_with(sub, "start ")) {
-            char out_path[256] = "";
-            int fps = 30;
-            const char *after_path = NULL;
-            int n = parse_one_word(sub + 6, out_path, sizeof out_path, &after_path) ? 1 : 0;
-            if (n == 1 && after_path) {
-                const char *ef = NULL;
-                i64 pf = cstr_parse_i64_prefix(after_path, &ef);
-                if (ef && ef != after_path) {
-                    fps = (int)pf;
-                    n = 2;
-                }
+        return 1;
+    }
+    return 0;
+}
+
+static int cmd_handle_record(const CmdCtx *ctx) {
+    OutBuf *reply = ctx->reply;
+    const char *cmd_line = ctx->cmd_line;
+    if (cmd_line[6] != '\0' && cmd_line[6] != ' ') return 0;
+    const char *sub = cmd_line[6] == ' ' ? cmd_line + 7 : "status";
+    while (*sub == ' ') sub++;
+    if (cstr_starts_with(sub, "start ")) {
+        char out_path[256] = "";
+        int fps = 30;
+        const char *after_path = NULL;
+        int n = parse_one_word(sub + 6, out_path, sizeof out_path, &after_path) ? 1 : 0;
+        if (n == 1 && after_path) {
+            const char *ef = NULL;
+            i64 pf = cstr_parse_i64_prefix(after_path, &ef);
+            if (ef && ef != after_path) {
+                fps = (int)pf;
+                n = 2;
             }
-            if (n < 1 || !out_path[0]) {
-                out_fmt(reply, "ERR bad_args usage=\"record start <path.webm> [fps]\"\n");
-            } else if (g_rt.headless) {
-                out_fmt(reply, "ERR record_requires_window (headless mode has no GL framebuffer)\n");
-            } else if (recorder_start(out_path, fps, g_rt.win_w, g_rt.win_h)) {
-                RecorderStatus rs;
-                recorder_get_status(&rs);
-                g_rt.force_redraw = 1;
-                out_fmt(reply, "OK record_started path=%s width=%d height=%d fps=%d encoder=%s\n",
-                        rs.output_path, rs.width, rs.height, rs.fps, rs.encoder);
-            } else {
-                RecorderStatus rs;
-                recorder_get_status(&rs);
-                out_fmt(reply, "ERR record_start_failed error=\"%s\"\n",
-                        rs.last_error[0] ? rs.last_error : "unknown");
-            }
-        } else if (cstr_eq(sub, "stop")) {
-            recorder_stop();
+        }
+        if (n < 1 || !out_path[0]) {
+            out_fmt(reply, "ERR bad_args usage=\"record start <path.webm> [fps]\"\n");
+        } else if (g_rt.headless) {
+            out_fmt(reply, "ERR record_requires_window (headless mode has no GL framebuffer)\n");
+        } else if (recorder_start(out_path, fps, g_rt.win_w, g_rt.win_h)) {
             RecorderStatus rs;
             recorder_get_status(&rs);
             g_rt.force_redraw = 1;
-            out_fmt(reply, "OK record_stopped path=%s frames=%u dropped=%u bytes=%llu encoder=%s%s%s\n",
-                    rs.output_path, rs.frames_captured, rs.frames_dropped,
-                    rs.bytes_written, rs.encoder,
-                    rs.last_error[0] ? " error=" : "",
-                    rs.last_error[0] ? rs.last_error : "");
+            out_fmt(reply, "OK record_started path=%s width=%d height=%d fps=%d encoder=%s\n",
+                    rs.output_path, rs.width, rs.height, rs.fps, rs.encoder);
         } else {
             RecorderStatus rs;
             recorder_get_status(&rs);
-            out_fmt(reply, "OK record active=%d path=%s width=%d height=%d fps=%d frames=%u dropped=%u elapsed_ms=%u bytes=%llu encoder=%s\n",
-                    rs.active, rs.output_path[0] ? rs.output_path : "none",
-                    rs.width, rs.height, rs.fps, rs.frames_captured, rs.frames_dropped,
-                    rs.elapsed_ms, rs.bytes_written, rs.encoder[0] ? rs.encoder : "none");
+            out_fmt(reply, "ERR record_start_failed error=\"%s\"\n",
+                    rs.last_error[0] ? rs.last_error : "unknown");
         }
-    } else if (cstr_eq(cmd_line, "audio_stats")) {
+    } else if (cstr_eq(sub, "stop")) {
+        recorder_stop();
+        RecorderStatus rs;
+        recorder_get_status(&rs);
+        g_rt.force_redraw = 1;
+        out_fmt(reply, "OK record_stopped path=%s frames=%u dropped=%u bytes=%llu encoder=%s%s%s\n",
+                rs.output_path, rs.frames_captured, rs.frames_dropped,
+                rs.bytes_written, rs.encoder,
+                rs.last_error[0] ? " error=" : "",
+                rs.last_error[0] ? rs.last_error : "");
+    } else {
+        RecorderStatus rs;
+        recorder_get_status(&rs);
+        out_fmt(reply, "OK record active=%d path=%s width=%d height=%d fps=%d frames=%u dropped=%u elapsed_ms=%u bytes=%llu encoder=%s\n",
+                rs.active, rs.output_path[0] ? rs.output_path : "none",
+                rs.width, rs.height, rs.fps, rs.frames_captured, rs.frames_dropped,
+                rs.elapsed_ms, rs.bytes_written, rs.encoder[0] ? rs.encoder : "none");
+    }
+    return 1;
+}
+
+static int cmd_handle_audio(const CmdCtx *ctx) {
+    OutBuf *reply = ctx->reply;
+    const char *cmd_line = ctx->cmd_line;
+    if (cstr_eq(cmd_line, "audio_stats")) {
         AudioStats as;
         MemoryZero(&as, sizeof(as));
         host_audio_stats(&as);
@@ -1137,7 +1230,9 @@ int cmd_execute_line(char *cmd_line, OutBuf *reply, FrameInput *in_template, Inp
         out_fmt(reply, "spectrum:");
         for (int i = 0; i < 32; i++) out_fmt(reply, " %.2f", as.spectrum[i]);
         out_fmt(reply, "\nEND\n");
-    } else if (cstr_starts_with(cmd_line, "audio_tone ")) {
+        return 1;
+    }
+    if (cstr_starts_with(cmd_line, "audio_tone ")) {
         float f = 440.0f;
         int ms = 250;
         float v = 0.5f;
@@ -1154,271 +1249,355 @@ int cmd_execute_line(char *cmd_line, OutBuf *reply, FrameInput *in_template, Inp
         }
         i32 pushed = host_audio_tone(f, ms, v);
         out_fmt(reply, "OK audio_tone freq=%.1f ms=%d vol=%.2f frames=%d\n", f, ms, v, pushed);
-    } else if (cstr_starts_with(cmd_line, "audio_dump ")) {
+        return 1;
+    }
+    if (cstr_starts_with(cmd_line, "audio_dump ")) {
         const char *path = cmd_line + 11;
         if (audio_dump_wav(path)) out_fmt(reply, "OK audio_dump path=%s\n", path);
         else out_fmt(reply, "ERR audio_dump_failed path=%s\n", path);
-    } else if (cstr_eq(cmd_line, "warnings")) {
-        if (g_rt.clang_mu) os_mutex_lock(g_rt.clang_mu);
-        out_fmt(reply, "OK gen=%d warnings=%d errors=%d done=%d\n",
-                g_rt.clang_gen, g_rt.clang_warns, g_rt.clang_errs, g_rt.clang_done);
-        if (g_rt.clang_sample[0]) {
-            usize slen = (usize)cstr_len(g_rt.clang_sample);
-            out_bytes(reply, g_rt.clang_sample, slen);
-            if (g_rt.clang_sample[slen - 1] != '\n') out_char(reply, '\n');
-        }
-        out_fmt(reply, "END\n");
-        if (g_rt.clang_mu) os_mutex_unlock(g_rt.clang_mu);
-    } else if (cstr_eq(cmd_line, "diff") || cstr_eq(cmd_line, "diff state")) {
-        ctl_write_diff(reply);
-    } else if (cstr_eq(cmd_line, "inspect") || cstr_eq(cmd_line, "inspect state")) {
-        const char *schema;
-        const void *state;
-        usize bytes;
-        u64 tick;
-        int gen;
-        if (host_committed_view(&schema, &state, &bytes, &tick, &gen)) {
-            char header[128];
-            cstr_fmt(header, sizeof(header), "OK inspect state tick=%llu gen=%d bytes=%zu", (u64)tick, gen, bytes);
-            ctl_write_state_dump(reply, schema, state, NULL, header);
-        } else {
-            out_fmt(reply, "ERR no_committed_state\n");
-        }
-    } else if (g_rt.split_mode && (cstr_starts_with(cmd_line, "dump state") ||
-                                     cstr_starts_with(cmd_line, "dump layout") ||
-                                     cstr_eq(cmd_line, "audit layout") ||
-                                     cstr_eq(cmd_line, "dump settings") ||
-                                     cstr_starts_with(cmd_line, "set settings ") ||
-                                     cstr_eq(cmd_line, "plugins"))) {
-        /* State/layout/settings/plugin metadata live in the Guest; forward verbatim. */
+        return 1;
+    }
+    return 0;
+}
+
+static int cmd_handle_dump_set(const CmdCtx *ctx) {
+    OutBuf *reply = ctx->reply;
+    const char *cmd_line = ctx->cmd_line;
+    if (g_rt.split_mode && (cstr_starts_with(cmd_line, "dump state") ||
+                            cstr_starts_with(cmd_line, "dump layout") ||
+                            cstr_eq(cmd_line, "audit layout") ||
+                            cstr_eq(cmd_line, "dump settings") ||
+                            cstr_starts_with(cmd_line, "set settings ") ||
+                            cstr_eq(cmd_line, "plugins"))) {
         if (ctl_forward_supervisor(reply, cmd_line) && cstr_starts_with(cmd_line, "set settings ")) {
             g_rt.force_redraw = 1;
         }
-    } else if (cstr_eq(cmd_line, "plugins")) {
+        return 1;
+    }
+    if (cstr_eq(cmd_line, "plugins")) {
 #ifdef USE_LIBTCC_JIT
-        char pbuf[4096];
-        StrBuf psb = sb_from_buf(pbuf, sizeof(pbuf));
+        Scratch sc = scratch_begin(NULL, 0);
+        char *pbuf = scratch_push_array(sc.arena, char, 4096);
+        StrBuf psb = sb_from_buf(pbuf, 4096);
         plugins_format_list(&psb);
         out_bytes(reply, psb.buf, (usize)psb.len);
+        scratch_end(sc);
 #else
         out_fmt(reply, "OK plugins=1\nPLUGIN slot=0 name=%s abi=2 gen=%d state_bytes=%llu bounds=%d caps=none app=%s\nEND\n",
                 g_rt.plugin_name[0] ? g_rt.plugin_name : "app", g_rt.active_gen,
                 (u64)g_rt.app_state_sz, g_rt.use_bounds, g_rt.app_dir);
 #endif
-    } else if (cstr_eq(cmd_line, "dump layout") || cstr_eq(cmd_line, "dump layout all")) {
+        return 1;
+    }
+    if (cstr_eq(cmd_line, "dump layout") || cstr_eq(cmd_line, "dump layout all")) {
         ctl_write_layout_dump(reply, &g_rt.draw_stream, 0);
-    } else if (cstr_eq(cmd_line, "dump layout text")) {
+        return 1;
+    }
+    if (cstr_eq(cmd_line, "dump layout text")) {
         ctl_write_layout_dump(reply, &g_rt.draw_stream, 1);
-    } else if (cstr_eq(cmd_line, "dump layout rects")) {
+        return 1;
+    }
+    if (cstr_eq(cmd_line, "dump layout rects")) {
         ctl_write_layout_dump(reply, &g_rt.draw_stream, 2);
-    } else if (cstr_eq(cmd_line, "dump layout widgets")) {
+        return 1;
+    }
+    if (cstr_eq(cmd_line, "dump layout widgets")) {
         ctl_write_widget_dump(reply);
-    } else if (cstr_eq(cmd_line, "dump layout hash")) {
+        return 1;
+    }
+    if (cstr_eq(cmd_line, "dump layout hash")) {
         ctl_write_layout_hash(reply, &g_rt.draw_stream);
-    } else if (cstr_eq(cmd_line, "audit layout")) {
+        return 1;
+    }
+    if (cstr_eq(cmd_line, "audit layout")) {
         ctl_write_layout_audit(reply, &g_rt.draw_stream);
-    } else if (cstr_eq(cmd_line, "dump tooltip")) {
+        return 1;
+    }
+    if (cstr_eq(cmd_line, "dump tooltip")) {
         out_fmt(reply, "OK tooltip=\"%s\"\nEND\n", g_rt.last_tooltip);
-    } else if (cstr_starts_with(cmd_line, "widget_rect ")) {
+        return 1;
+    }
+    if (cstr_starts_with(cmd_line, "widget_rect ")) {
         const char *q = cmd_line + 12;
         int cx = 0, cy = 0;
         if (fastc_find_widget_center(&g_rt.app, q, &cx, &cy))
             out_fmt(reply, "OK x=%d y=%d\n", cx, cy);
         else
             out_fmt(reply, "ERR widget_not_found key=%s\n", q);
-    } else if (cstr_eq(cmd_line, "dump settings")) {
+        return 1;
+    }
+    if (cstr_eq(cmd_line, "dump settings")) {
         const AppSettingsSnapshot *s = &g_rt.committed_settings;
         out_fmt(reply, "OK settings\nwindow.title=%s\nwindow.size=%.9g,%.9g\nwindow.event_driven=%d\ntext.size=%.9g\nEND\n",
                 s->title, s->window_size.x, s->window_size.y, s->event_driven ? 1 : 0, s->font_size);
-    } else if (cstr_starts_with(cmd_line, "set settings ")) {
+        return 1;
+    }
+    if (cstr_starts_with(cmd_line, "set settings ")) {
         const char *p = cmd_line + 13;
         while (*p == ' ' || *p == '\t') p++;
         char field[64] = "";
         const char *after_field = NULL;
         if (!parse_one_word(p, field, sizeof field, &after_field)) {
             out_fmt(reply, "ERR bad_args cmd=set_settings expected=\"set settings <field> <value>\" hint=\"help set\"\n");
-        } else {
-            const char *val = after_field;
-            while (*val == ' ' || *val == '\t') val++;
-            int ok = 0;
-            if (cstr_eq(field, "text.size")) {
-                const char *end = NULL;
-                float px = (float)cstr_parse_f64_prefix(val, &end);
-                if (end != val && isfinite(px) && px >= 6.0f && px <= 128.0f) {
-                    g_rt.app.text.size = px;
-                    ok = 1;
-                }
-            } else if (cstr_eq(field, "window.size")) {
-                float w = 0, h = 0;
-                if (parse_two_floats(val, &w, &h, 1) &&
-                    isfinite(w) && isfinite(h) && w >= 0.0f && h >= 0.0f && w <= 16384.0f && h <= 16384.0f) {
-                    g_rt.app.window.size = (Vec2){w, h};
-                    ok = 1;
-                }
-            } else if (cstr_eq(field, "window.title") && val[0]) {
-                char title[256];
-                usize len = (usize)cstr_len(val);
-                if (len >= 2 && val[0] == '"' && val[len - 1] == '"') {
-                    val++;
-                    len -= 2;
-                }
-                if (len >= sizeof(title)) len = sizeof(title) - 1;
-                MemoryCopy(title, val, len);
-                title[len] = '\0';
-                MemoryCopy(g_rt.app_title, title, len + 1);
-                g_rt.app.window.title = g_rt.app_title;
+            return 1;
+        }
+        const char *val = after_field;
+        while (*val == ' ' || *val == '\t') val++;
+        int ok = 0;
+        if (cstr_eq(field, "text.size")) {
+            const char *end = NULL;
+            float px = (float)cstr_parse_f64_prefix(val, &end);
+            if (end != val && isfinite(px) && px >= 6.0f && px <= 128.0f) {
+                g_rt.app.text.size = px;
                 ok = 1;
-            } else if (cstr_eq(field, "window.event_driven")) {
-                if (cstr_eq(val, "0") || cstr_eq(val, "1")) {
-                    g_rt.app.window.event_driven = (val[0] == '1');
-                    ok = 1;
-                }
             }
-            if (ok) {
-                jit_settings_commit();
-                g_rt.force_redraw = 1;
-                const AppSettingsSnapshot *s = &g_rt.committed_settings;
-                out_fmt(reply, "OK settings\nwindow.title=%s\nwindow.size=%.9g,%.9g\nwindow.event_driven=%d\ntext.size=%.9g\nEND\n",
-                        s->title, s->window_size.x, s->window_size.y, s->event_driven ? 1 : 0, s->font_size);
-            } else {
-                out_fmt(reply, "ERR invalid_setting field=%s valid=text.size,window.size,window.title,window.event_driven\n", field);
+        } else if (cstr_eq(field, "window.size")) {
+            float w = 0, h = 0;
+            if (parse_two_floats(val, &w, &h, 1) &&
+                isfinite(w) && isfinite(h) && w >= 0.0f && h >= 0.0f && w <= 16384.0f && h <= 16384.0f) {
+                g_rt.app.window.size = (Vec2){w, h};
+                ok = 1;
             }
-        }
-    } else if (cstr_eq(cmd_line, "dump state")) {
-        ctl_write_state_dump(reply, g_rt.state_schema, g_rt.app_state, NULL, "OK");
-    } else if (cstr_starts_with(cmd_line, "dump state ")) {
-        ctl_write_state_dump(reply, g_rt.state_schema, g_rt.app_state, cmd_line + 11, "OK");
-    } else if (cstr_starts_with(cmd_line, "step ") || cstr_eq(cmd_line, "step")) {
-        int steps = 1;
-        float dt_ms = 16.6667f;
-        if (cmd_line[4] == ' ') {
-            const char *e1 = NULL, *e2 = NULL;
-            i64 psteps = cstr_parse_i64_prefix(cmd_line + 5, &e1);
-            int got = (e1 && e1 != cmd_line + 5) ? 1 : 0;
-            if (got == 1) {
-                steps = (int)psteps;
-                f64 pdt = cstr_parse_f64_prefix(e1, &e2);
-                if (e2 && e2 != e1) dt_ms = (float)pdt;
+        } else if (cstr_eq(field, "window.title") && val[0]) {
+            char title[256];
+            usize len = (usize)cstr_len(val);
+            if (len >= 2 && val[0] == '"' && val[len - 1] == '"') {
+                val++;
+                len -= 2;
             }
-            if (got < 1) {
-                out_fmt(reply, "ERR bad_args cmd=step expected=\"step <frames:1..6000> [dt_ms:float]\"\n");
-                steps = 0;
+            if (len >= sizeof(title)) len = sizeof(title) - 1;
+            MemoryCopy(title, val, len);
+            title[len] = '\0';
+            MemoryCopy(g_rt.app_title, title, len + 1);
+            g_rt.app.window.title = g_rt.app_title;
+            ok = 1;
+        } else if (cstr_eq(field, "window.event_driven")) {
+            if (cstr_eq(val, "0") || cstr_eq(val, "1")) {
+                g_rt.app.window.event_driven = (val[0] == '1');
+                ok = 1;
             }
         }
-        if (steps > 0) {
-            if (g_rt.split_mode && !host_supervisor_alive() && g_rt.overlay.reported) {
-                out_fmt(reply, "ERR guest_dead gen=%d loc=%s:%d (use \"fault\" for report or \"reload\" to respawn)\n",
-                        g_rt.overlay.failed_gen ? g_rt.overlay.failed_gen : g_rt.active_gen,
-                        g_rt.overlay.src_file[0] ? g_rt.overlay.src_file : "?",
-                        g_rt.overlay.src_line);
-            } else {
-                if (steps > 6000) steps = 6000; /* fast deterministic replay headroom */
-                if (dt_ms <= 0.0f) dt_ms = 16.6667f;
-                int crashed = 0;
-                FrameOutput last_out;
-                MemoryZero(&last_out, sizeof(last_out));
-                for (int si = 0; si < steps; si++) {
-                    FrameInput sin;
-                    MemoryZero(&sin, sizeof(sin));
-                    input_prefill_frame(&sin, dt_ms * 0.001f);
-                    InputPrev sprev = g_rt.has_prev_input ? (InputPrev)&g_rt.prev_input : NULL;
-                    if (g_rt.split_mode) {
-                                    FrameOutput so;
-                                    if (host_supervisor_step(&sin, sprev, &so, &crashed) < 0) {
-                                        last_out = so;
-                                        break;
-                                    }
-                                    last_out = so;
-                                } else {
-                                    last_out = jit_safe_step(sin, sprev, &crashed);
-                                }
-                    if (!g_rt.split_mode) probe_fire_all(&sin, sprev, g_rt.history_total);
-                    input_commit_frame(&sin);
-                    if (crashed) break;
-                }
-                if (last_out.did_draw && !g_rt.headless) {
-                    backend_present(&g_rt.draw_stream, &last_out, g_rt.mouse_pos, g_rt.win_w, g_rt.win_h);
-                }
-                if (last_out.want_continuous_redraw) g_rt.force_redraw = 1;
-                if (crashed) {
-                    char hdr[512];
-                    cstr_fmt(hdr, sizeof(hdr), "ERR runtime_crash gen=%d rolled_back_to=%d kind=%s loc=%s:%d func=%s tick=%llu", g_rt.overlay.failed_gen, g_rt.overlay.kept_gen, g_rt.overlay.kind[0] ? g_rt.overlay.kind : "fault", g_rt.overlay.src_file[0] ? g_rt.overlay.src_file : "?", g_rt.overlay.src_line, g_rt.overlay.func[0] ? g_rt.overlay.func : "?", (u64)g_rt.overlay.tick);
-                    host_format_fault_report(reply, hdr);
-                } else {
-                    out_fmt(reply, "OK steps=%d dt_ms=%.2f\n", steps, dt_ms);
-                }
-            }
-        }
-    } else if (g_rt.split_mode && !g_rt.is_guest && cstr_starts_with(cmd_line, "probe ") &&
-               (cstr_starts_with(cmd_line + 6, "list") || cstr_starts_with(cmd_line + 6, "clear"))) {
-        /* Probe registry lives Guest-side in split mode; forward verbatim. */
-        ctl_forward_supervisor(reply, cmd_line);
-    } else if (cstr_starts_with(cmd_line, "probe ")) {
-        /* probe set <slot> <max_hits> <C statements...> | probe list | probe clear [slot] */
-        char sub[32] = "";
-        const char *after_sub = NULL;
-        if (!parse_one_word(cmd_line + 6, sub, sizeof sub, &after_sub)) {
-            out_fmt(reply, "ERR bad_args cmd=probe expected=\"probe set <slot> <max_hits> <code> | probe list | probe clear [slot]\"\n");
-        } else if (cstr_eq(sub, "list")) {
-            int any = 0;
-            for (int i = 0; i < PROBE_SLOTS; i++) {
-                ProbeSlot *ps = &g_probes[i];
-                if (!ps->active && ps->hits == 0) continue;
-                any = 1;
-                out_fmt(reply, "slot=%d active=%d hits=%d max=%d last_frame=%llu last_hit=%s\n",
-                        i, ps->active, ps->hits, ps->max_hits,
-                        (u64)ps->last_frame, ps->last_hit);
-            }
-            if (!any) out_fmt(reply, "(no probes)\n");
-            out_fmt(reply, "END\n");
-        } else if (cstr_eq(sub, "clear")) {
-            int slot = -1;
-            const char *es = NULL;
-            i64 pslot = cstr_parse_i64_prefix(after_sub, &es);
-            if (es && es != after_sub) slot = (int)pslot;
-            if (slot >= 0) {
-                probe_clear(slot);
-                out_fmt(reply, "OK probe_clear slot=%d\n", slot);
-            }
-            else {
-                probes_shutdown_all();
-                out_fmt(reply, "OK probe_clear_all\n");
-            }
-        } else if (cstr_eq(sub, "set")) {
-            int slot = -1, max_hits = 0;
-            const char *rest = cmd_line + 6 + 3; /* past "set" */
-            while (*rest == ' ') rest++;
-            const char *endp = NULL;
-            i64 sv = cstr_parse_i64_prefix(rest, &endp);
-            if (!endp || endp == rest) {
-                out_fmt(reply, "ERR bad_args cmd=probe_set expected=\"probe set <slot> <max_hits> <code>\"\n");
-            } else {
-                slot = (int)sv;
-                rest = endp;
-                while (*rest == ' ') rest++;
-                i64 mh = cstr_parse_i64_prefix(rest, &endp);
-                if (endp && endp != rest) {
-                    max_hits = (int)mh;
-                    rest = endp;
-                }
-                while (*rest == ' ') rest++;
-                if (g_rt.split_mode && !g_rt.is_guest) {
-                    Scratch sc = scratch_begin(NULL, 0);
-                    s8 pkt = scratch_fmt(sc.arena, "probe set %d %d %s", slot, max_hits, rest);
-                    ctl_forward_supervisor(reply, (const char *)pkt.data);
-                    scratch_end(sc);
-                } else {
-                    char err[512] = "";
-                    if (probe_set(slot, rest, max_hits, err, sizeof(err)))
-                        out_fmt(reply, "OK probe_set slot=%d max_hits=%d\n", slot, max_hits);
-                    else
-                        out_fmt(reply, "%s\n", err);
-                }
-            }
+        if (ok) {
+            jit_settings_commit();
+            g_rt.force_redraw = 1;
+            const AppSettingsSnapshot *s = &g_rt.committed_settings;
+            out_fmt(reply, "OK settings\nwindow.title=%s\nwindow.size=%.9g,%.9g\nwindow.event_driven=%d\ntext.size=%.9g\nEND\n",
+                    s->title, s->window_size.x, s->window_size.y, s->event_driven ? 1 : 0, s->font_size);
         } else {
-            out_fmt(reply, "ERR unknown_probe_sub got=%s valid=set,list,clear hint=\"help probe\"\n", sub);
+            out_fmt(reply, "ERR invalid_setting field=%s valid=text.size,window.size,window.title,window.event_driven\n", field);
         }
-    } else if (cstr_starts_with(cmd_line, "input move ")) {
+        return 1;
+    }
+    if (cstr_eq(cmd_line, "dump state")) {
+        ctl_write_state_dump(reply, g_rt.state_schema, g_rt.app_state, NULL, "OK");
+        return 1;
+    }
+    if (cstr_starts_with(cmd_line, "dump state ")) {
+        ctl_write_state_dump(reply, g_rt.state_schema, g_rt.app_state, cmd_line + 11, "OK");
+        return 1;
+    }
+    if (cstr_eq(cmd_line, "dump input") || cstr_starts_with(cmd_line, "dump input ")) {
+        char *schema = input_schema_for_marshal();
+        if (!schema || !input_schema_layout_matches((unsigned)sizeof(FrameInput))) {
+            out_fmt(reply, "ERR input_layout_mismatch packed=%u c=%u\n",
+                    schema ? input_schema_packed_size() : 0u, (unsigned)sizeof(FrameInput));
+        } else {
+            const char *filter = (cmd_line[10] == ' ') ? cmd_line + 11 : NULL;
+            ctl_write_state_dump(reply, schema,
+                                 g_rt.has_prev_input ? (const void *)&g_rt.prev_input
+                                                     : (const void *)ctx->in_template, filter, "OK");
+        }
+        os_mem_free(schema);
+        return 1;
+    }
+    return 0;
+}
+
+static int cmd_handle_step(const CmdCtx *ctx) {
+    OutBuf *reply = ctx->reply;
+    const char *cmd_line = ctx->cmd_line;
+    if (cmd_line[4] != '\0' && cmd_line[4] != ' ') return 0;
+    int steps = 1;
+    float dt_ms = 16.6667f;
+    if (cmd_line[4] == ' ') {
+        const char *e1 = NULL, *e2 = NULL;
+        i64 psteps = cstr_parse_i64_prefix(cmd_line + 5, &e1);
+        int got = (e1 && e1 != cmd_line + 5) ? 1 : 0;
+        if (got == 1) {
+            steps = (int)psteps;
+            f64 pdt = cstr_parse_f64_prefix(e1, &e2);
+            if (e2 && e2 != e1) dt_ms = (float)pdt;
+        }
+        if (got < 1) {
+            out_fmt(reply, "ERR bad_args cmd=step expected=\"step <frames:1..6000> [dt_ms:float]\"\n");
+            return 1;
+        }
+    }
+    if (steps <= 0) return 1;
+    if (g_rt.split_mode && !host_supervisor_alive() && g_rt.overlay.reported) {
+        cmd_emit_guest_dead(reply);
+        return 1;
+    }
+    if (steps > 6000) steps = 6000;
+    if (dt_ms <= 0.0f) dt_ms = 16.6667f;
+    int crashed = 0;
+    FrameOutput last_out;
+    MemoryZero(&last_out, sizeof(last_out));
+    for (int si = 0; si < steps; si++) {
+        FrameInput sin;
+        MemoryZero(&sin, sizeof(sin));
+        input_prefill_frame(&sin, dt_ms * 0.001f);
+        InputPrev sprev = g_rt.has_prev_input ? (InputPrev)&g_rt.prev_input : NULL;
+        if (g_rt.split_mode) {
+            FrameOutput so;
+            if (host_supervisor_step(&sin, sprev, &so, &crashed) < 0) {
+                last_out = so;
+                break;
+            }
+            last_out = so;
+        } else {
+            last_out = jit_safe_step(sin, sprev, &crashed);
+        }
+        if (!g_rt.split_mode) probe_fire_all(&sin, sprev, g_rt.history_total);
+        input_commit_frame(&sin);
+        if (crashed) break;
+    }
+    if (last_out.did_draw && !g_rt.headless) {
+        backend_present(&g_rt.draw_stream, &last_out, g_rt.mouse_pos, g_rt.win_w, g_rt.win_h);
+    }
+    if (last_out.want_continuous_redraw) g_rt.force_redraw = 1;
+    if (crashed) {
+        cmd_emit_fault_summary(reply, "ERR runtime_crash");
+    } else {
+        out_fmt(reply, "OK steps=%d dt_ms=%.2f\n", steps, dt_ms);
+    }
+    return 1;
+}
+
+static int cmd_handle_probe(const CmdCtx *ctx) {
+    OutBuf *reply = ctx->reply;
+    const char *cmd_line = ctx->cmd_line;
+    if (!cstr_starts_with(cmd_line, "probe ")) return 0;
+    if (g_rt.split_mode && !g_rt.is_guest &&
+        (cstr_starts_with(cmd_line + 6, "list") || cstr_starts_with(cmd_line + 6, "clear"))) {
+        ctl_forward_supervisor(reply, cmd_line);
+        return 1;
+    }
+    char sub[32] = "";
+    const char *after_sub = NULL;
+    if (!parse_one_word(cmd_line + 6, sub, sizeof sub, &after_sub)) {
+        out_fmt(reply, "ERR bad_args cmd=probe expected=\"probe set <slot> <max_hits> <code> | probe list | probe clear [slot]\"\n");
+        return 1;
+    }
+    if (cstr_eq(sub, "list")) {
+        int any = 0;
+        for (int i = 0; i < PROBE_SLOTS; i++) {
+            ProbeSlot *ps = &g_probes[i];
+            if (!ps->active && ps->hits == 0) continue;
+            any = 1;
+            out_fmt(reply, "slot=%d active=%d hits=%d max=%d last_frame=%llu last_hit=%s\n",
+                    i, ps->active, ps->hits, ps->max_hits,
+                    (u64)ps->last_frame, ps->last_hit);
+        }
+        if (!any) out_fmt(reply, "(no probes)\n");
+        out_fmt(reply, "END\n");
+    } else if (cstr_eq(sub, "clear")) {
+        int slot = -1;
+        const char *es = NULL;
+        i64 pslot = cstr_parse_i64_prefix(after_sub, &es);
+        if (es && es != after_sub) slot = (int)pslot;
+        if (slot >= 0) {
+            probe_clear(slot);
+            out_fmt(reply, "OK probe_clear slot=%d\n", slot);
+        } else {
+            probes_shutdown_all();
+            out_fmt(reply, "OK probe_clear_all\n");
+        }
+    } else if (cstr_eq(sub, "set")) {
+        int slot = -1, max_hits = 0;
+        const char *rest = cmd_line + 9;
+        while (*rest == ' ') rest++;
+        const char *endp = NULL;
+        i64 sv = cstr_parse_i64_prefix(rest, &endp);
+        if (!endp || endp == rest) {
+            out_fmt(reply, "ERR bad_args cmd=probe_set expected=\"probe set <slot> <max_hits> <code>\"\n");
+            return 1;
+        }
+        slot = (int)sv;
+        rest = endp;
+        while (*rest == ' ') rest++;
+        i64 mh = cstr_parse_i64_prefix(rest, &endp);
+        if (endp && endp != rest) {
+            max_hits = (int)mh;
+            rest = endp;
+        }
+        while (*rest == ' ') rest++;
+        if (g_rt.split_mode && !g_rt.is_guest) {
+            Scratch sc = scratch_begin(NULL, 0);
+            s8 pkt = scratch_fmt(sc.arena, "probe set %d %d %s", slot, max_hits, rest);
+            ctl_forward_supervisor(reply, (const char *)pkt.data);
+            scratch_end(sc);
+        } else {
+            char err[512] = "";
+            if (probe_set(slot, rest, max_hits, err, sizeof(err)))
+                out_fmt(reply, "OK probe_set slot=%d max_hits=%d\n", slot, max_hits);
+            else
+                out_fmt(reply, "%s\n", err);
+        }
+    } else {
+        out_fmt(reply, "ERR unknown_probe_sub got=%s valid=set,list,clear hint=\"help probe\"\n", sub);
+    }
+    return 1;
+}
+
+static void cmd_input_widget_action(OutBuf *reply, const char *raw, int is_click) {
+    while (*raw == ' ' || *raw == '\t') raw++;
+    char key[128] = "";
+    usize len = (usize)cstr_len(raw);
+    while (len > 0 && (raw[len - 1] == ' ' || raw[len - 1] == '\t')) len--;
+    if (len >= 2 && raw[0] == '"' && raw[len - 1] == '"') {
+        raw++;
+        len -= 2;
+    }
+    if (len >= sizeof(key)) len = sizeof(key) - 1;
+    MemoryCopy(key, raw, len);
+    key[len] = '\0';
+    if (!key[0]) {
+        out_fmt(reply, "ERR bad_args cmd=input_%s_widget expected=\"input %s-widget <key|label>\" hint=\"dump layout widgets\"\n",
+                is_click ? "click" : "hover", is_click ? "click" : "hover");
+        return;
+    }
+    if (g_rt.split_mode && !host_supervisor_alive()) {
+        cmd_emit_guest_dead(reply);
+        return;
+    }
+    int cx = 0, cy = 0, found = 0;
+    if (g_rt.split_mode) {
+        char pkt[160], rbuf[256];
+        cstr_fmt(pkt, sizeof(pkt), "widget_rect %s", key);
+        if (host_supervisor_rpc(pkt, rbuf, sizeof(rbuf)) && parse_ok_xy(rbuf, &cx, &cy))
+            found = 1;
+    } else {
+        found = fastc_find_widget_center(&g_rt.app, key, &cx, &cy);
+    }
+    if (!found) {
+        out_fmt(reply, "ERR widget_not_found key=%s hint=\"dump layout widgets\"\n", key);
+        return;
+    }
+    g_rt.mouse_pos.x = (float)cx;
+    g_rt.mouse_pos.y = (float)cy;
+    if (is_click) {
+        g_rt.pending_mouse_down |= (1u << MOUSE_BUTTON_LEFT);
+        g_rt.pending_mouse_up |= (1u << MOUSE_BUTTON_LEFT);
+    }
+    g_rt.force_redraw = 1;
+    out_fmt(reply, "OK %s_widget=%s pos=%d,%d\n", is_click ? "click" : "hover", key, cx, cy);
+}
+
+static int cmd_handle_input(const CmdCtx *ctx) {
+    OutBuf *reply = ctx->reply;
+    const char *cmd_line = ctx->cmd_line;
+    if (cstr_starts_with(cmd_line, "input move ")) {
         int cx = 0, cy = 0;
         if (parse_two_ints(cmd_line + 11, &cx, &cy)) {
             g_rt.mouse_pos.x = (float)cx;
@@ -1428,46 +1607,17 @@ int cmd_execute_line(char *cmd_line, OutBuf *reply, FrameInput *in_template, Inp
         } else {
             out_fmt(reply, "ERR bad_args cmd=input_move expected=\"input move <x:int> <y:int>\" hint=\"help input\"\n");
         }
-    } else if (cstr_starts_with(cmd_line, "input hover-widget ")) {
-        const char *raw = cmd_line + 19;
-        while (*raw == ' ' || *raw == '\t') raw++;
-        char key[128] = "";
-        usize len = (usize)cstr_len(raw);
-        while (len > 0 && (raw[len - 1] == ' ' || raw[len - 1] == '\t')) len--;
-        if (len >= 2 && raw[0] == '"' && raw[len - 1] == '"') {
-            raw++;
-            len -= 2;
-        }
-        if (len >= sizeof(key)) len = sizeof(key) - 1;
-        MemoryCopy(key, raw, len);
-        key[len] = '\0';
-        if (!key[0]) {
-            out_fmt(reply, "ERR bad_args cmd=input_hover_widget expected=\"input hover-widget <key|label>\" hint=\"dump layout widgets\"\n");
-        } else if (g_rt.split_mode && !host_supervisor_alive()) {
-            out_fmt(reply, "ERR guest_dead gen=%d loc=%s:%d (use \"fault\" for report or \"reload\" to respawn)\n",
-                    g_rt.overlay.failed_gen ? g_rt.overlay.failed_gen : g_rt.active_gen,
-                    g_rt.overlay.src_file[0] ? g_rt.overlay.src_file : "?",
-                    g_rt.overlay.src_line);
-        } else {
-            int cx = 0, cy = 0, found = 0;
-            if (g_rt.split_mode) {
-                char pkt[160], rbuf[256];
-                cstr_fmt(pkt, sizeof(pkt), "widget_rect %s", key);
-                if (host_supervisor_rpc(pkt, rbuf, sizeof(rbuf)) && parse_ok_xy(rbuf, &cx, &cy))
-                    found = 1;
-            } else {
-                found = fastc_find_widget_center(&g_rt.app, key, &cx, &cy);
-            }
-            if (found) {
-                g_rt.mouse_pos.x = (float)cx;
-                g_rt.mouse_pos.y = (float)cy;
-                g_rt.force_redraw = 1;
-                out_fmt(reply, "OK hover_widget=%s pos=%d,%d\n", key, cx, cy);
-            } else {
-                out_fmt(reply, "ERR widget_not_found key=%s hint=\"dump layout widgets\"\n", key);
-            }
-        }
-    } else if (cstr_starts_with(cmd_line, "input mousedown ")) {
+        return 1;
+    }
+    if (cstr_starts_with(cmd_line, "input hover-widget ")) {
+        cmd_input_widget_action(reply, cmd_line + 19, 0);
+        return 1;
+    }
+    if (cstr_starts_with(cmd_line, "input click-widget ")) {
+        cmd_input_widget_action(reply, cmd_line + 19, 1);
+        return 1;
+    }
+    if (cstr_starts_with(cmd_line, "input mousedown ")) {
         int cx = 0, cy = 0;
         if (parse_two_ints(cmd_line + 16, &cx, &cy)) {
             g_rt.mouse_pos.x = (float)cx;
@@ -1480,7 +1630,9 @@ int cmd_execute_line(char *cmd_line, OutBuf *reply, FrameInput *in_template, Inp
         } else {
             out_fmt(reply, "ERR bad_args cmd=input_mousedown expected=\"input mousedown <x:int> <y:int>\" hint=\"help input\"\n");
         }
-    } else if (cstr_starts_with(cmd_line, "input mouseup ")) {
+        return 1;
+    }
+    if (cstr_starts_with(cmd_line, "input mouseup ")) {
         int cx = 0, cy = 0;
         if (parse_two_ints(cmd_line + 14, &cx, &cy)) {
             g_rt.mouse_pos.x = (float)cx;
@@ -1493,48 +1645,9 @@ int cmd_execute_line(char *cmd_line, OutBuf *reply, FrameInput *in_template, Inp
         } else {
             out_fmt(reply, "ERR bad_args cmd=input_mouseup expected=\"input mouseup <x:int> <y:int>\" hint=\"help input\"\n");
         }
-    } else if (cstr_starts_with(cmd_line, "input click-widget ")) {
-        const char *raw = cmd_line + 19;
-        while (*raw == ' ' || *raw == '\t') raw++;
-        char key[128] = "";
-        usize len = (usize)cstr_len(raw);
-        while (len > 0 && (raw[len - 1] == ' ' || raw[len - 1] == '\t')) len--;
-        if (len >= 2 && raw[0] == '"' && raw[len - 1] == '"') {
-            raw++;
-            len -= 2;
-        }
-        if (len >= sizeof(key)) len = sizeof(key) - 1;
-        MemoryCopy(key, raw, len);
-        key[len] = '\0';
-        if (!key[0]) {
-            out_fmt(reply, "ERR bad_args cmd=input_click_widget expected=\"input click-widget <key|label>\" hint=\"dump layout widgets\"\n");
-        } else if (g_rt.split_mode && !host_supervisor_alive()) {
-            out_fmt(reply, "ERR guest_dead gen=%d loc=%s:%d (use \"fault\" for report or \"reload\" to respawn)\n",
-                    g_rt.overlay.failed_gen ? g_rt.overlay.failed_gen : g_rt.active_gen,
-                    g_rt.overlay.src_file[0] ? g_rt.overlay.src_file : "?",
-                    g_rt.overlay.src_line);
-        } else {
-            int cx = 0, cy = 0, found = 0;
-            if (g_rt.split_mode) {
-                char pkt[160], rbuf[256];
-                cstr_fmt(pkt, sizeof(pkt), "widget_rect %s", key);
-                if (host_supervisor_rpc(pkt, rbuf, sizeof(rbuf)) && parse_ok_xy(rbuf, &cx, &cy))
-                    found = 1;
-            } else {
-                found = fastc_find_widget_center(&g_rt.app, key, &cx, &cy);
-            }
-            if (found) {
-                g_rt.mouse_pos.x = (float)cx;
-                g_rt.mouse_pos.y = (float)cy;
-                g_rt.pending_mouse_down |= (1u << MOUSE_BUTTON_LEFT);
-                g_rt.pending_mouse_up |= (1u << MOUSE_BUTTON_LEFT);
-                g_rt.force_redraw = 1;
-                out_fmt(reply, "OK click_widget=%s pos=%d,%d\n", key, cx, cy);
-            } else {
-                out_fmt(reply, "ERR widget_not_found key=%s hint=\"dump layout widgets\"\n", key);
-            }
-        }
-    } else if (cstr_starts_with(cmd_line, "input rclick ")) {
+        return 1;
+    }
+    if (cstr_starts_with(cmd_line, "input rclick ")) {
         int cx = 0, cy = 0;
         if (parse_two_ints(cmd_line + 13, &cx, &cy)) {
             g_rt.mouse_pos.x = (float)cx;
@@ -1546,7 +1659,23 @@ int cmd_execute_line(char *cmd_line, OutBuf *reply, FrameInput *in_template, Inp
         } else {
             out_fmt(reply, "ERR bad_args cmd=input_rclick expected=\"input rclick <x:int> <y:int>\" hint=\"help input\"\n");
         }
-    } else if (cstr_starts_with(cmd_line, "input nav ")) {
+        return 1;
+    }
+    if (cstr_starts_with(cmd_line, "input click ")) {
+        int cx = 0, cy = 0;
+        if (parse_two_ints(cmd_line + 12, &cx, &cy)) {
+            g_rt.mouse_pos.x = (float)cx;
+            g_rt.mouse_pos.y = (float)cy;
+            g_rt.pending_mouse_down |= (1u << MOUSE_BUTTON_LEFT);
+            g_rt.pending_mouse_up |= (1u << MOUSE_BUTTON_LEFT);
+            g_rt.force_redraw = 1;
+            out_fmt(reply, "OK click=%d,%d\n", cx, cy);
+        } else {
+            out_fmt(reply, "ERR bad_args cmd=input_click expected=\"input click <x:int> <y:int>\" hint=\"help input\"\n");
+        }
+        return 1;
+    }
+    if (cstr_starts_with(cmd_line, "input nav ")) {
         const char *dir = cmd_line + 10;
         while (*dir == ' ' || *dir == '\t') dir++;
         if (cstr_eq(dir, "back")) {
@@ -1560,19 +1689,9 @@ int cmd_execute_line(char *cmd_line, OutBuf *reply, FrameInput *in_template, Inp
         } else {
             out_fmt(reply, "ERR bad_args cmd=input_nav expected=\"input nav back|forward\" hint=\"help input\"\n");
         }
-    } else if (cstr_starts_with(cmd_line, "input click ")) {
-        int cx = 0, cy = 0;
-        if (parse_two_ints(cmd_line + 12, &cx, &cy)) {
-            g_rt.mouse_pos.x = (float)cx;
-            g_rt.mouse_pos.y = (float)cy;
-            g_rt.pending_mouse_down |= (1u << MOUSE_BUTTON_LEFT);
-            g_rt.pending_mouse_up |= (1u << MOUSE_BUTTON_LEFT);
-            g_rt.force_redraw = 1;
-            out_fmt(reply, "OK click=%d,%d\n", cx, cy);
-        } else {
-            out_fmt(reply, "ERR bad_args cmd=input_click expected=\"input click <x:int> <y:int>\" hint=\"help input\"\n");
-        }
-    } else if (cstr_starts_with(cmd_line, "input scroll ")) {
+        return 1;
+    }
+    if (cstr_starts_with(cmd_line, "input scroll ")) {
         float sx = 0, sy = 0;
         if (parse_two_floats(cmd_line + 13, &sx, &sy, 0)) {
             g_rt.pending_wheel_x += sx;
@@ -1582,7 +1701,9 @@ int cmd_execute_line(char *cmd_line, OutBuf *reply, FrameInput *in_template, Inp
         } else {
             out_fmt(reply, "ERR bad_args cmd=input_scroll expected=\"input scroll <dx:float> <dy:float>\" hint=\"help input\"\n");
         }
-    } else if (cstr_starts_with(cmd_line, "input key ")) {
+        return 1;
+    }
+    if (cstr_starts_with(cmd_line, "input key ")) {
         char kname[32] = "";
         if (parse_one_word(cmd_line + 10, kname, sizeof kname, NULL)) {
             int kc = platform_keyname_to_keycode(kname);
@@ -1596,7 +1717,9 @@ int cmd_execute_line(char *cmd_line, OutBuf *reply, FrameInput *in_template, Inp
         } else {
             out_fmt(reply, "ERR bad_args cmd=input_key expected=\"input key <name>\" hint=\"help input\"\n");
         }
-    } else if (cstr_starts_with(cmd_line, "input keydown ")) {
+        return 1;
+    }
+    if (cstr_starts_with(cmd_line, "input keydown ")) {
         char kname[32] = "";
         if (parse_one_word(cmd_line + 14, kname, sizeof kname, NULL)) {
             int kc = platform_keyname_to_keycode(kname);
@@ -1612,7 +1735,9 @@ int cmd_execute_line(char *cmd_line, OutBuf *reply, FrameInput *in_template, Inp
         } else {
             out_fmt(reply, "ERR bad_args cmd=input_keydown expected=\"input keydown <name>\"\n");
         }
-    } else if (cstr_starts_with(cmd_line, "input keyup ")) {
+        return 1;
+    }
+    if (cstr_starts_with(cmd_line, "input keyup ")) {
         char kname[32] = "";
         if (parse_one_word(cmd_line + 12, kname, sizeof kname, NULL)) {
             int kc = platform_keyname_to_keycode(kname);
@@ -1628,7 +1753,9 @@ int cmd_execute_line(char *cmd_line, OutBuf *reply, FrameInput *in_template, Inp
         } else {
             out_fmt(reply, "ERR bad_args cmd=input_keyup expected=\"input keyup <name>\"\n");
         }
-    } else if (cstr_starts_with(cmd_line, "input text ")) {
+        return 1;
+    }
+    if (cstr_starts_with(cmd_line, "input text ")) {
         const char *txt = cmd_line + 11;
         int tlen = (int)(usize)cstr_len(txt);
         u32 room = (u32)HOST_TEXT_INPUT_MAX - g_rt.pending_text_len;
@@ -1639,45 +1766,47 @@ int cmd_execute_line(char *cmd_line, OutBuf *reply, FrameInput *in_template, Inp
         }
         g_rt.force_redraw = 1;
         out_fmt(reply, "OK text_len=%u queued=%u\n", (unsigned)tlen, (unsigned)n);
-    } else if (cstr_eq(cmd_line, "dump input") || cstr_starts_with(cmd_line, "dump input ")) {
-        char *schema = input_schema_for_marshal();
-        if (!schema || !input_schema_layout_matches((unsigned)sizeof(FrameInput))) {
-            out_fmt(reply, "ERR input_layout_mismatch packed=%u c=%u\n",
-                    schema ? input_schema_packed_size() : 0u, (unsigned)sizeof(FrameInput));
-        } else {
-            const char *filter = (cmd_line[10] == ' ') ? cmd_line + 11 : NULL;
-            ctl_write_state_dump(reply, schema,
-                                 g_rt.has_prev_input ? (const void *)&g_rt.prev_input
-                                                     : (const void *)in_template, filter, "OK");
-        }
-        os_mem_free(schema);
-    } else if (cstr_starts_with(cmd_line, "screenshot ")) {
-        const char *out_path = cmd_line + 11;
-        FrameInput sin;
-        MemoryZero(&sin, sizeof(sin));
-        input_prefill_frame(&sin, g_rt.has_prev_input ? g_rt.prev_input.dt : 0.016f);
-        InputPrev sprev = g_rt.has_prev_input ? (InputPrev)&g_rt.prev_input : NULL;
-        sin.has_events = 1;
-        int crashed = 0;
-        FrameOutput sout;
-                    if (g_rt.split_mode) {
-                        if (host_supervisor_step(&sin, sprev, &sout, &crashed) < 0) sout.did_draw = 0;
-                    } else {
-                        sout = jit_safe_step(sin, sprev, &crashed);
-                    }
-        input_commit_frame(&sin);
-        if (sout.did_draw) {
-            backend_present(&g_rt.draw_stream, &sout, g_rt.mouse_pos, g_rt.win_w, g_rt.win_h);
-        }
-        if (backend_save_screenshot(out_path, g_rt.win_w, g_rt.win_h)) {
-            out_fmt(reply, "OK path=%s w=%d h=%d\n", out_path, g_rt.win_w, g_rt.win_h);
-        } else {
-            out_fmt(reply, "ERR screenshot_failed path=%s%s\n", out_path,
-                    g_rt.headless ? " reason=headless_no_gl" : "");
-        }
-    } else if (cstr_starts_with(cmd_line, "reload plugin ") ||
-               cstr_starts_with(cmd_line, "plugin load ") ||
-               cstr_starts_with(cmd_line, "plugin unload ")) {
+        return 1;
+    }
+    return 0;
+}
+
+static int cmd_handle_screenshot(const CmdCtx *ctx) {
+    OutBuf *reply = ctx->reply;
+    const char *cmd_line = ctx->cmd_line;
+    if (!cstr_starts_with(cmd_line, "screenshot ")) return 0;
+    const char *out_path = cmd_line + 11;
+    FrameInput sin;
+    MemoryZero(&sin, sizeof(sin));
+    input_prefill_frame(&sin, g_rt.has_prev_input ? g_rt.prev_input.dt : 0.016f);
+    InputPrev sprev = g_rt.has_prev_input ? (InputPrev)&g_rt.prev_input : NULL;
+    sin.has_events = 1;
+    int crashed = 0;
+    FrameOutput sout;
+    if (g_rt.split_mode) {
+        if (host_supervisor_step(&sin, sprev, &sout, &crashed) < 0) sout.did_draw = 0;
+    } else {
+        sout = jit_safe_step(sin, sprev, &crashed);
+    }
+    input_commit_frame(&sin);
+    if (sout.did_draw) {
+        backend_present(&g_rt.draw_stream, &sout, g_rt.mouse_pos, g_rt.win_w, g_rt.win_h);
+    }
+    if (backend_save_screenshot(out_path, g_rt.win_w, g_rt.win_h)) {
+        out_fmt(reply, "OK path=%s w=%d h=%d\n", out_path, g_rt.win_w, g_rt.win_h);
+    } else {
+        out_fmt(reply, "ERR screenshot_failed path=%s%s\n", out_path,
+                g_rt.headless ? " reason=headless_no_gl" : "");
+    }
+    return 1;
+}
+
+static int cmd_handle_reload(const CmdCtx *ctx) {
+    OutBuf *reply = ctx->reply;
+    const char *cmd_line = ctx->cmd_line;
+    if (cstr_starts_with(cmd_line, "reload plugin ") ||
+        cstr_starts_with(cmd_line, "plugin load ") ||
+        cstr_starts_with(cmd_line, "plugin unload ")) {
 #ifdef USE_LIBTCC_JIT
         if (!g_rt.split_mode) {
             out_fmt(reply, "ERR reload_plugin_requires_split\n");
@@ -1689,42 +1818,38 @@ int cmd_execute_line(char *cmd_line, OutBuf *reply, FrameInput *in_template, Inp
 #else
         out_fmt(reply, "ERR jit_disabled\n");
 #endif
-    } else if (cstr_eq(cmd_line, "reload") || cstr_eq(cmd_line, "reload force")) {
+        return 1;
+    }
+    if (cstr_eq(cmd_line, "reload") || cstr_eq(cmd_line, "reload force")) {
 #ifdef USE_LIBTCC_JIT
-        int force = (cstr_eq(cmd_line, "reload force"));
+        int force = cstr_eq(cmd_line, "reload force");
         int cached = 0, crashed = 0, repro_fixed = 0, migrated = 0;
         double compile_ms = 0.0, migrate_ms = 0.0;
         if (g_rt.split_mode) {
-                        if (!host_supervisor_alive()) {
-                            /* Recovery path: respawn Guest + replay history,
-                               then clear the crash overlay. */
-                            if (host_supervisor_respawn_with_replay() == 0) {
-                                g_rt.overlay.active = 0;
-                                out_fmt(reply, "OK guest_respawned replayed=%d gen=%d\n",
-                                        g_rt.history_len, g_rt.active_gen);
-                            } else {
-                                out_fmt(reply, "ERR guest_respawn_failed stage=%s tick=%llu committed_tick=%llu history_total=%llu\n",
-                        g_rt.recovery_error_stage[0] ? g_rt.recovery_error_stage : "unknown",
-                        (u64)g_rt.recovery_error_tick,
-                        (u64)g_rt.committed_tick,
-                        (u64)g_rt.history_total);
-                                if (cstr_eq(g_rt.recovery_error_stage, "reproduced_crash") && g_rt.overlay.active)
-                                    host_format_fault_report(reply, NULL);
-                            }
-                        } else {
-                            /* Live Guest reloads itself; Host mirrors reply. */
-                            ctl_forward_supervisor(reply, force ? "reload force" : "reload");
-                        }
-                    }
-                    else if (jit_reload_app(force, &cached, &crashed, &repro_fixed, &migrated, &compile_ms, &migrate_ms)) {
+            if (!host_supervisor_alive()) {
+                if (host_supervisor_respawn_with_replay() == 0) {
+                    g_rt.overlay.active = 0;
+                    out_fmt(reply, "OK guest_respawned replayed=%d gen=%d\n",
+                            g_rt.history_len, g_rt.active_gen);
+                } else {
+                    out_fmt(reply, "ERR guest_respawn_failed stage=%s tick=%llu committed_tick=%llu history_total=%llu\n",
+                            g_rt.recovery_error_stage[0] ? g_rt.recovery_error_stage : "unknown",
+                            (u64)g_rt.recovery_error_tick,
+                            (u64)g_rt.committed_tick,
+                            (u64)g_rt.history_total);
+                    if (cstr_eq(g_rt.recovery_error_stage, "reproduced_crash") && g_rt.overlay.active)
+                        host_format_fault_report(reply, NULL);
+                }
+            } else {
+                ctl_forward_supervisor(reply, force ? "reload force" : "reload");
+            }
+        } else if (jit_reload_app(force, &cached, &crashed, &repro_fixed, &migrated, &compile_ms, &migrate_ms)) {
             if (!crashed) {
                 out_fmt(reply, "OK gen=%d compile_ms=%.2f cached=%d bounds=%d state_migrated=%d migrate_ms=%.2f state_bytes=%llu repro_fixed=%d\n",
                         g_rt.active_gen, compile_ms, cached, g_rt.use_bounds, migrated, migrate_ms,
                         (u64)g_rt.app_state_sz, repro_fixed);
             } else {
-                char hdr[512];
-                cstr_fmt(hdr, sizeof(hdr), "ERR runtime_crash gen=%d rolled_back_to=%d kind=%s loc=%s:%d func=%s tick=%llu", g_rt.overlay.failed_gen, g_rt.overlay.kept_gen, g_rt.overlay.kind[0] ? g_rt.overlay.kind : "fault", g_rt.overlay.src_file[0] ? g_rt.overlay.src_file : "?", g_rt.overlay.src_line, g_rt.overlay.func[0] ? g_rt.overlay.func : "?", (u64)g_rt.overlay.tick);
-                host_format_fault_report(reply, hdr);
+                cmd_emit_fault_summary(reply, "ERR runtime_crash");
             }
         } else {
             out_fmt(reply, "ERR compile_error gen=%d kept_gen=%d loc=%s:%d\n",
@@ -1736,14 +1861,97 @@ int cmd_execute_line(char *cmd_line, OutBuf *reply, FrameInput *in_template, Inp
 #else
         out_fmt(reply, "ERR jit_disabled\n");
 #endif
-    } else {
-        static const char *const CMDS[] = {"ping", "status", "fault", "guest_kill", "guest_restart", "host_stop", "host_kill", "reload", "step", "eval", "input", "screenshot", "dump", "inspect", "diff", "warnings", "audio_stats", "audio_tone", "audio_dump", "probe", "help"};
-        char first_tok[64] = "";
-        parse_one_word(cmd_line, first_tok, sizeof first_tok, NULL);
-        const char *sug = platform_suggest(first_tok, CMDS, (int)(sizeof(CMDS)/sizeof(CMDS[0])));
-        out_fmt(reply, "ERR unknown_cmd got=%s%s%s valid=ping,reload,step,eval,input,screenshot,dump,inspect,diff,fault,warnings,help hint=\"help\"\n",
-                first_tok, sug ? " did_you_mean=" : "", sug ? sug : "");
+        return 1;
     }
+    return 0;
+}
+
+typedef struct {
+    const char  *verb;
+    b32          block_when_paused;
+    CmdHandlerFn fn;
+} CmdDispatch;
+
+static const CmdDispatch g_cmd_table[] = {
+#ifdef USE_LIBTCC_JIT
+    { "project",       0, cmd_handle_project },
+    { "apps",          0, cmd_handle_apps },
+#endif
+    { "rewind",        0, cmd_handle_timeline },
+    { "replay",        0, cmd_handle_timeline },
+    { "pause",         0, cmd_handle_timeline },
+    { "resume",        0, cmd_handle_timeline },
+    { "timeline",      0, cmd_handle_timeline },
+    { "ping",          0, cmd_handle_status_info },
+    { "status",        0, cmd_handle_status_info },
+    { "fault",         0, cmd_handle_status_info },
+    { "warnings",      0, cmd_handle_status_info },
+    { "diff",          0, cmd_handle_status_info },
+    { "inspect",       0, cmd_handle_status_info },
+    { "guest_kill",    1, cmd_handle_lifecycle },
+    { "guest_restart", 1, cmd_handle_lifecycle },
+    { "host_restart",  0, cmd_handle_lifecycle },
+    { "host_stop",     0, cmd_handle_lifecycle },
+    { "host_kill",     0, cmd_handle_lifecycle },
+    { "help",          0, cmd_handle_lifecycle },
+    { "usage",         0, cmd_handle_lifecycle },
+    { "record",        0, cmd_handle_record },
+    { "audio_stats",   0, cmd_handle_audio },
+    { "audio_tone",    0, cmd_handle_audio },
+    { "audio_dump",    0, cmd_handle_audio },
+    { "plugins",       0, cmd_handle_dump_set },
+    { "dump",          0, cmd_handle_dump_set },
+    { "audit",         0, cmd_handle_dump_set },
+    { "widget_rect",   0, cmd_handle_dump_set },
+    { "set",           0, cmd_handle_dump_set },
+    { "step",          1, cmd_handle_step },
+    { "probe",         0, cmd_handle_probe },
+    { "input",         1, cmd_handle_input },
+    { "screenshot",    0, cmd_handle_screenshot },
+    { "reload",        1, cmd_handle_reload },
+    { "plugin",        0, cmd_handle_reload },
+};
+
+/* ---- Core: one text verb line (mutable buffer; offsets into it are used) ---- */
+int cmd_execute_line(char *cmd_line, OutBuf *reply, FrameInput *in_template, InputPrev prev) {
+    (void)prev;
+    char verb[24] = "", arg[32] = "";
+    int argc = 0;
+    const char *after_verb = NULL, *after_arg = NULL;
+    if (parse_one_word(cmd_line, verb, sizeof verb, &after_verb)) {
+        argc = 1;
+        if (parse_one_word(after_verb, arg, sizeof arg, &after_arg)) {
+            argc = 2;
+            char extra[4];
+            if (parse_one_word(after_arg, extra, sizeof extra, NULL)) argc = 3;
+        }
+    }
+
+    CmdCtx ctx = {
+        .cmd_line = cmd_line,
+        .verb = verb,
+        .arg = arg,
+        .argc = argc,
+        .reply = reply,
+        .in_template = in_template,
+    };
+
+    for (usize i = 0; i < ArrayCount(g_cmd_table); ++i) {
+        if (!cstr_eq(verb, g_cmd_table[i].verb)) continue;
+        if (g_rt.timeline_paused && g_cmd_table[i].block_when_paused) {
+            out_fmt(reply, "ERR timeline_paused\n");
+            return 1;
+        }
+        if (g_cmd_table[i].fn(&ctx)) return 1;
+        break;
+    }
+
+    const char *known[ArrayCount(g_cmd_table) + 1];
+    for (usize i = 0; i < ArrayCount(g_cmd_table); ++i) known[i] = g_cmd_table[i].verb;
+    known[ArrayCount(g_cmd_table)] = "eval";
+    const char *sug = platform_suggest(verb, known, (int)ArrayCount(known));
+    out_fmt(reply, "ERR unknown_cmd got=%s%s%s valid=ping,reload,step,eval,input,screenshot,dump,inspect,diff,fault,warnings,help hint=\"help\"\n",
+            verb, sug ? " did_you_mean=" : "", sug ? sug : "");
     return 1;
 }
 

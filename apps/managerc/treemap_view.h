@@ -131,6 +131,10 @@ typedef struct {
 
 typedef struct {
     int initialized;
+    u8 heat_ready;
+    u8 recency_ready;
+    u8 coupling_ready;
+    u8 lint_ready;
     mu_Color heat_ramp[TREEMAP_COLOR_LUT_SIZE];
     mu_Color recency_ramp[TREEMAP_COLOR_LUT_SIZE];
     mu_Color coupling_ramp[TREEMAP_COLOR_LUT_SIZE];
@@ -140,6 +144,17 @@ typedef struct {
     mu_Color lint_excluded;
     mu_Color lint_accepted;
     mu_Color git_diff_colors[5];
+    mu_Color dir_neutral_body[6];
+    mu_Color dir_neutral_hdr[6];
+    mu_Color dir_neutral_border[6];
+    mu_Color dir_git_body[6][5];
+    mu_Color dir_git_hdr[6][5];
+    mu_Color dir_git_border[6][5];
+    u8 dir_git_ready[6][5];
+    mu_Color dir_lint_excl_body[6];
+    mu_Color dir_lint_excl_hdr[6];
+    mu_Color dir_lint_excl_border[6];
+    u8 dir_lint_excl_ready[6];
     FileTypeColorSlot filetype_color_cache[TREEMAP_COLOR_CACHE_CAP];
     DirectoryColorSlot directory_color_cache[TREEMAP_COLOR_CACHE_CAP];
 } TreemapPalettes;
@@ -166,6 +181,7 @@ typedef struct {
     int hide_binaries;
     u64 hidden_sig;
     u64 opt_hash;
+    u64 hue_rules_hash;
     f32 font_px;
     f32 ellipsis_w_reg;
     f32 ellipsis_w_bold;
@@ -659,7 +675,11 @@ static TreemapAnimEntry *tm_anim_lookup(int slot_idx, u64 path_hash, int create)
 
 static void tm_anim_reset_slot(int slot_idx, u64 root_hash) {
     FASTC_ASSERT(slot_idx >= 0 && slot_idx < TM_SLOTS_MAX);
-    MemoryZero(g_tm_anim[slot_idx], sizeof(g_tm_anim[slot_idx]));
+    if (g_tm_anim_root_hash[slot_idx] != 0) {
+        for (int i = 0; i < TM_ANIM_CAP; ++i) {
+            g_tm_anim[slot_idx][i].path_hash = 0;
+        }
+    }
     g_tm_anim_root_hash[slot_idx] = root_hash;
 }
 
@@ -1030,10 +1050,25 @@ static f32 tm_dir_hue_rad(int group_rank, int sub_depth) {
     return tm_deg_to_rad(base_deg);
 }
 
-static void treemap_init_palettes(void) {
-    if (g_tm_palettes.initialized) return;
-    g_tm_palettes.initialized = 1;
+static void treemap_init_ramp4(mu_Color out[TREEMAP_COLOR_LUT_SIZE],
+                               const Oklab stops[4], f32 s1, f32 s2) {
+    for (int index = 0; index < TREEMAP_COLOR_LUT_SIZE; ++index) {
+        f32 position = (f32)index / (f32)(TREEMAP_COLOR_LUT_SIZE - 1);
+        Oklab sample;
+        if (position <= s1) {
+            sample = oklab_mix_struct(stops[0], stops[1], position / s1);
+        } else if (position <= s2) {
+            sample = oklab_mix_struct(stops[1], stops[2], (position - s1) / (s2 - s1));
+        } else {
+            sample = oklab_mix_struct(stops[2], stops[3], (position - s2) / (1.0f - s2));
+        }
+        out[index] = oklab_to_srgb(sample, 255);
+    }
+}
 
+static void treemap_ensure_heat_ramp(void) {
+    if (g_tm_palettes.heat_ready) return;
+    g_tm_palettes.heat_ready = 1;
     /* Activity heat ramp: recessed cool slate -> indigo-teal -> amber -> vermilion. */
     Oklab heat_stops[4] = {
         oklab_from_lch(0.31f, 0.016f, tm_deg_to_rad(250.0f)),
@@ -1041,19 +1076,12 @@ static void treemap_init_palettes(void) {
         oklab_from_lch(0.55f, 0.135f, tm_deg_to_rad(74.0f)),
         oklab_from_lch(0.60f, 0.175f, tm_deg_to_rad(32.0f)),
     };
-    for (int index = 0; index < TREEMAP_COLOR_LUT_SIZE; ++index) {
-        f32 position = (f32)index / (f32)(TREEMAP_COLOR_LUT_SIZE - 1);
-        Oklab sample;
-        if (position <= 0.33f) {
-            sample = oklab_mix_struct(heat_stops[0], heat_stops[1], position / 0.33f);
-        } else if (position <= 0.68f) {
-            sample = oklab_mix_struct(heat_stops[1], heat_stops[2], (position - 0.33f) / 0.35f);
-        } else {
-            sample = oklab_mix_struct(heat_stops[2], heat_stops[3], (position - 0.68f) / 0.32f);
-        }
-        g_tm_palettes.heat_ramp[index] = oklab_to_srgb(sample, 255);
-    }
+    treemap_init_ramp4(g_tm_palettes.heat_ramp, heat_stops, 0.33f, 0.68f);
+}
 
+static void treemap_ensure_recency_ramp(void) {
+    if (g_tm_palettes.recency_ready) return;
+    g_tm_palettes.recency_ready = 1;
     /* Recency ramp: ancient deep graphite -> slate-blue -> steel-teal -> fresh emerald. */
     Oklab recency_stops[4] = {
         oklab_from_lch(0.29f, 0.014f, tm_deg_to_rad(255.0f)),
@@ -1061,25 +1089,12 @@ static void treemap_init_palettes(void) {
         oklab_from_lch(0.48f, 0.095f, tm_deg_to_rad(194.0f)),
         oklab_from_lch(0.58f, 0.135f, tm_deg_to_rad(158.0f)),
     };
-    for (int index = 0; index < TREEMAP_COLOR_LUT_SIZE; ++index) {
-        f32 position = (f32)index / (f32)(TREEMAP_COLOR_LUT_SIZE - 1);
-        Oklab sample;
-        if (position <= 0.34f) {
-            sample = oklab_mix_struct(recency_stops[0], recency_stops[1], position / 0.34f);
-        } else if (position <= 0.68f) {
-            sample = oklab_mix_struct(recency_stops[1], recency_stops[2], (position - 0.34f) / 0.34f);
-        } else {
-            sample = oklab_mix_struct(recency_stops[2], recency_stops[3], (position - 0.68f) / 0.32f);
-        }
-        g_tm_palettes.recency_ramp[index] = oklab_to_srgb(sample, 255);
-    }
+    treemap_init_ramp4(g_tm_palettes.recency_ramp, recency_stops, 0.34f, 0.68f);
+}
 
-    g_tm_palettes.git_diff_colors[PROJECT_GIT_NONE]      = oklch_to_srgb(0.30f, 0.014f, tm_deg_to_rad(250.0f), 255);
-    g_tm_palettes.git_diff_colors[PROJECT_GIT_MODIFIED]  = oklch_to_srgb(0.56f, 0.145f, tm_deg_to_rad(76.0f), 255);
-    g_tm_palettes.git_diff_colors[PROJECT_GIT_ADDED]     = oklch_to_srgb(0.54f, 0.135f, tm_deg_to_rad(152.0f), 255);
-    g_tm_palettes.git_diff_colors[PROJECT_GIT_UNTRACKED] = oklch_to_srgb(0.52f, 0.115f, tm_deg_to_rad(226.0f), 255);
-    g_tm_palettes.git_diff_colors[PROJECT_GIT_CONFLICT]  = oklch_to_srgb(0.54f, 0.175f, tm_deg_to_rad(28.0f), 255);
-
+static void treemap_ensure_coupling_ramp(void) {
+    if (g_tm_palettes.coupling_ready) return;
+    g_tm_palettes.coupling_ready = 1;
     /* Coupling ramp: isolated slate -> cool blue -> violet -> hub coral. */
     Oklab coupling_stops[4] = {
         oklab_from_lch(0.30f, 0.015f, tm_deg_to_rad(252.0f)),
@@ -1087,18 +1102,30 @@ static void treemap_init_palettes(void) {
         oklab_from_lch(0.51f, 0.135f, tm_deg_to_rad(315.0f)),
         oklab_from_lch(0.59f, 0.170f, tm_deg_to_rad(15.0f)),
     };
-    for (int index = 0; index < TREEMAP_COLOR_LUT_SIZE; ++index) {
-        f32 position = (f32)index / (f32)(TREEMAP_COLOR_LUT_SIZE - 1);
-        Oklab sample;
-        if (position <= 0.33f) {
-            sample = oklab_mix_struct(coupling_stops[0], coupling_stops[1], position / 0.33f);
-        } else if (position <= 0.68f) {
-            sample = oklab_mix_struct(coupling_stops[1], coupling_stops[2], (position - 0.33f) / 0.35f);
-        } else {
-            sample = oklab_mix_struct(coupling_stops[2], coupling_stops[3], (position - 0.68f) / 0.32f);
-        }
-        g_tm_palettes.coupling_ramp[index] = oklab_to_srgb(sample, 255);
-    }
+    treemap_init_ramp4(g_tm_palettes.coupling_ramp, coupling_stops, 0.33f, 0.68f);
+}
+
+static void treemap_ensure_lint_ramp(void) {
+    if (g_tm_palettes.lint_ready) return;
+    g_tm_palettes.lint_ready = 1;
+    Oklab lint_stops[4] = {
+        oklab_from_lch(0.50f, 0.115f, tm_deg_to_rad(84.0f)),
+        oklab_from_lch(0.57f, 0.150f, tm_deg_to_rad(62.0f)),
+        oklab_from_lch(0.56f, 0.180f, tm_deg_to_rad(38.0f)),
+        oklab_from_lch(0.52f, 0.195f, tm_deg_to_rad(24.0f)),
+    };
+    treemap_init_ramp4(g_tm_palettes.lint_ramp, lint_stops, 0.33f, 0.68f);
+}
+
+static void treemap_init_palettes(void) {
+    if (g_tm_palettes.initialized) return;
+    g_tm_palettes.initialized = 1;
+
+    g_tm_palettes.git_diff_colors[PROJECT_GIT_NONE]      = oklch_to_srgb(0.30f, 0.014f, tm_deg_to_rad(250.0f), 255);
+    g_tm_palettes.git_diff_colors[PROJECT_GIT_MODIFIED]  = oklch_to_srgb(0.56f, 0.145f, tm_deg_to_rad(76.0f), 255);
+    g_tm_palettes.git_diff_colors[PROJECT_GIT_ADDED]     = oklch_to_srgb(0.54f, 0.135f, tm_deg_to_rad(152.0f), 255);
+    g_tm_palettes.git_diff_colors[PROJECT_GIT_UNTRACKED] = oklch_to_srgb(0.52f, 0.115f, tm_deg_to_rad(226.0f), 255);
+    g_tm_palettes.git_diff_colors[PROJECT_GIT_CONFLICT]  = oklch_to_srgb(0.54f, 0.175f, tm_deg_to_rad(28.0f), 255);
 
     /* Linter heat map:
      * - unchecked non-C/H: clean mid-dark neutral charcoal (no black voids)
@@ -1110,24 +1137,22 @@ static void treemap_init_palettes(void) {
     g_tm_palettes.lint_clean     = oklch_to_srgb(0.44f, 0.048f, tm_deg_to_rad(178.0f), 255);
     g_tm_palettes.lint_excluded  = oklch_to_srgb(0.43f, 0.004f, tm_deg_to_rad(245.0f), 255);
     g_tm_palettes.lint_accepted  = oklch_to_srgb(0.51f, 0.006f, tm_deg_to_rad(245.0f), 255);
-    Oklab lint_stops[4] = {
-        oklab_from_lch(0.50f, 0.115f, tm_deg_to_rad(84.0f)),
-        oklab_from_lch(0.57f, 0.150f, tm_deg_to_rad(62.0f)),
-        oklab_from_lch(0.56f, 0.180f, tm_deg_to_rad(38.0f)),
-        oklab_from_lch(0.52f, 0.195f, tm_deg_to_rad(24.0f)),
-    };
-    for (int index = 0; index < TREEMAP_COLOR_LUT_SIZE; ++index) {
-        f32 position = (f32)index / (f32)(TREEMAP_COLOR_LUT_SIZE - 1);
-        Oklab sample;
-        if (position <= 0.33f) {
-            sample = oklab_mix_struct(lint_stops[0], lint_stops[1], position / 0.33f);
-        } else if (position <= 0.68f) {
-            sample = oklab_mix_struct(lint_stops[1], lint_stops[2], (position - 0.33f) / 0.35f);
-        } else {
-            sample = oklab_mix_struct(lint_stops[2], lint_stops[3], (position - 0.68f) / 0.32f);
-        }
-        g_tm_palettes.lint_ramp[index] = oklab_to_srgb(sample, 255);
+    for (int depth = 0; depth < 6; ++depth) {
+        f32 d = (f32)depth;
+        g_tm_palettes.dir_neutral_body[depth]   = oklch_to_srgb(0.22f + d * 0.026f, 0.016f, tm_deg_to_rad(255.0f), 255);
+        g_tm_palettes.dir_neutral_hdr[depth]    = oklch_to_srgb(0.30f + d * 0.024f, 0.026f, tm_deg_to_rad(250.0f), 255);
+        g_tm_palettes.dir_neutral_border[depth] = oklch_to_srgb(0.45f + d * 0.020f, 0.036f, tm_deg_to_rad(248.0f), 255);
     }
+}
+
+static u64 tm_compute_hue_rules_hash(const ProjectView *v) {
+    if (!v) return 1ULL;
+    int rcnt = Clamp(0, v->hue_rule_count, PROJECT_HUE_RULES_MAX);
+    u64 h = fnv1a_bytes(FNV1A_64_OFFSET, &rcnt, sizeof(rcnt));
+    if (rcnt > 0) {
+        h = fnv1a_bytes(h, v->hue_rules, (usize)rcnt * sizeof(v->hue_rules[0]));
+    }
+    return h ? h : 1ULL;
 }
 
 static void tm_format_lint_summary(const ProjectTreeNode *n, char *out, int cap) {
@@ -1295,6 +1320,7 @@ static mu_Color tm_file_base_color(const TreemapCache *tm, const ProjectView *v,
     f32 cboost = g_tm_opt.chroma_boost > 0.0f ? g_tm_opt.chroma_boost : 1.0f;
 
     if (color_mode == COLOR_ACTIVITY_HEAT) {
+        treemap_ensure_heat_ramp();
         if (!v || !v->git_available || v->git_max_commits == 0 || n->git_commits == 0) {
             return g_tm_palettes.heat_ramp[0];
         }
@@ -1307,6 +1333,7 @@ static mu_Color tm_file_base_color(const TreemapCache *tm, const ProjectView *v,
     }
 
     if (color_mode == COLOR_RECENCY) {
+        treemap_ensure_recency_ramp();
         if (!v || !v->git_available) return g_tm_palettes.recency_ramp[0];
         if (n->git_last_commit == 0) {
             if (n->git_status == PROJECT_GIT_UNTRACKED || n->git_status == PROJECT_GIT_ADDED)
@@ -1359,6 +1386,7 @@ static mu_Color tm_file_base_color(const TreemapCache *tm, const ProjectView *v,
     }
 
     if (color_mode == COLOR_COUPLING) {
+        treemap_ensure_coupling_ramp();
         unsigned max_score = v ? (v->max_fan_in * 2u + v->max_fan_out) : 0u;
         unsigned score = (unsigned)n->fan_in * 2u + (unsigned)n->fan_out;
         if (max_score == 0u || score == 0u) return g_tm_palettes.coupling_ramp[0];
@@ -1370,6 +1398,7 @@ static mu_Color tm_file_base_color(const TreemapCache *tm, const ProjectView *v,
     }
 
     if (color_mode == COLOR_LINT_HEAT) {
+        treemap_ensure_lint_ramp();
         if (n->lint_checked == PROJECT_LINT_STATUS_UNCHECKED) return g_tm_palettes.lint_unchecked;
         if (n->lint_checked == PROJECT_LINT_STATUS_EXCLUDED) return g_tm_palettes.lint_excluded;
         if (n->lint_total == 0) {
@@ -1425,12 +1454,12 @@ static mu_Color tm_file_base_color(const TreemapCache *tm, const ProjectView *v,
     }
 
     u64 key_hash = fnv1a_cstr(FNV1A_64_OFFSET ^ (u64)(n->is_binary != 0), lookup_key);
-    u64 view_rev = v ? v->tree_revision : 0;
+    u64 rules_sig = (tm && tm->hue_rules_hash) ? tm->hue_rules_hash : tm_compute_hue_rules_hash(v);
     u32 cache_slot = (u32)(key_hash & (TREEMAP_COLOR_CACHE_CAP - 1));
     if (g_tm_opt_palette_hash == g_tm_opt_hash &&
-        g_tm_palettes.filetype_color_cache[cache_slot].revision == view_rev &&
+        g_tm_palettes.filetype_color_cache[cache_slot].revision == rules_sig &&
         g_tm_palettes.filetype_color_cache[cache_slot].key_hash == key_hash &&
-        view_rev != 0) {
+        rules_sig != 0) {
         return g_tm_palettes.filetype_color_cache[cache_slot].color;
     }
 
@@ -1456,7 +1485,7 @@ static mu_Color tm_file_base_color(const TreemapCache *tm, const ProjectView *v,
                    : oklch_to_srgb(0.475f, Clamp(0.04f, 0.102f * cboost, 0.20f), tm_deg_to_rad(stable_deg), 255);
     }
     g_tm_palettes.filetype_color_cache[cache_slot] = (FileTypeColorSlot){
-        .key_hash = key_hash, .revision = view_rev, .color = resolved
+        .key_hash = key_hash, .revision = rules_sig, .color = resolved
     };
     return resolved;
 }
@@ -1480,20 +1509,31 @@ static void tm_dir_wrapper_colors(const TreemapCache *tm, const ProjectView *v, 
         u8 dir_status = PROJECT_GIT_NONE;
         tm_effective_dir_git(v, node_idx, &dir_dirty, &dir_status, NULL);
         if (dir_dirty > 0) {
-            f32 d = (f32)Min(depth, 5);
+            int dep = Clamp(0, depth, 5);
             int status = Clamp(0, (int)dir_status, PROJECT_GIT_CONFLICT);
-            mu_Color accent = g_tm_palettes.git_diff_colors[status];
-            body   = oklab_lerp(oklch_to_srgb(0.22f + d * 0.022f, 0.014f, tm_deg_to_rad(252.0f), 255), accent, 0.14f);
-            hdr    = oklab_lerp(oklch_to_srgb(0.30f + d * 0.020f, 0.022f, tm_deg_to_rad(250.0f), 255), accent, 0.34f);
-            border = oklab_lerp(oklch_to_srgb(0.45f + d * 0.018f, 0.030f, tm_deg_to_rad(248.0f), 255), accent, 0.55f);
+            if (!g_tm_palettes.dir_git_ready[dep][status]) {
+                f32 d = (f32)dep;
+                mu_Color accent = g_tm_palettes.git_diff_colors[status];
+                g_tm_palettes.dir_git_body[dep][status] =
+                    oklab_lerp(oklch_to_srgb(0.22f + d * 0.022f, 0.014f, tm_deg_to_rad(252.0f), 255), accent, 0.14f);
+                g_tm_palettes.dir_git_hdr[dep][status] =
+                    oklab_lerp(oklch_to_srgb(0.30f + d * 0.020f, 0.022f, tm_deg_to_rad(250.0f), 255), accent, 0.34f);
+                g_tm_palettes.dir_git_border[dep][status] =
+                    oklab_lerp(oklch_to_srgb(0.45f + d * 0.018f, 0.030f, tm_deg_to_rad(248.0f), 255), accent, 0.55f);
+                g_tm_palettes.dir_git_ready[dep][status] = 1;
+            }
+            body   = g_tm_palettes.dir_git_body[dep][status];
+            hdr    = g_tm_palettes.dir_git_hdr[dep][status];
+            border = g_tm_palettes.dir_git_border[dep][status];
         } else {
-            f32 d = (f32)Min(depth, 5);
-            body   = oklch_to_srgb(0.22f + d * 0.026f, 0.016f, tm_deg_to_rad(255.0f), 255);
-            hdr    = oklch_to_srgb(0.30f + d * 0.024f, 0.026f, tm_deg_to_rad(250.0f), 255);
-            border = oklch_to_srgb(0.45f + d * 0.020f, 0.036f, tm_deg_to_rad(248.0f), 255);
+            int dep = Clamp(0, depth, 5);
+            body   = g_tm_palettes.dir_neutral_body[dep];
+            hdr    = g_tm_palettes.dir_neutral_hdr[dep];
+            border = g_tm_palettes.dir_neutral_border[dep];
         }
     } else if (color_mode == COLOR_LINT_HEAT && v && node_idx >= 0 && node_idx < v->tree_count &&
                v->tree[node_idx].lint_total > 0) {
+        treemap_ensure_lint_ramp();
         f32 d = (f32)Min(depth, 5);
         unsigned max_v = v->lint_max_file > 0 ? v->lint_max_file : 1u;
         unsigned scale_max = Max(max_v, 24u);
@@ -1506,15 +1546,22 @@ static void tm_dir_wrapper_colors(const TreemapCache *tm, const ProjectView *v, 
         border = oklab_lerp(oklch_to_srgb(0.46f + d * 0.018f, 0.018f, tm_deg_to_rad(245.0f), 255), accent, 0.55f);
     } else if (color_mode == COLOR_LINT_HEAT && v && node_idx >= 0 && node_idx < v->tree_count &&
                v->tree[node_idx].lint_checked == PROJECT_LINT_STATUS_EXCLUDED) {
-        f32 d = (f32)Min(depth, 5);
-        body   = oklch_to_srgb(0.28f + d * 0.020f, 0.004f, tm_deg_to_rad(245.0f), 255);
-        hdr    = oklch_to_srgb(0.36f + d * 0.018f, 0.005f, tm_deg_to_rad(245.0f), 255);
-        border = oklch_to_srgb(0.50f + d * 0.015f, 0.006f, tm_deg_to_rad(245.0f), 255);
+        int dep = Clamp(0, depth, 5);
+        if (!g_tm_palettes.dir_lint_excl_ready[dep]) {
+            f32 d = (f32)dep;
+            g_tm_palettes.dir_lint_excl_body[dep]   = oklch_to_srgb(0.28f + d * 0.020f, 0.004f, tm_deg_to_rad(245.0f), 255);
+            g_tm_palettes.dir_lint_excl_hdr[dep]    = oklch_to_srgb(0.36f + d * 0.018f, 0.005f, tm_deg_to_rad(245.0f), 255);
+            g_tm_palettes.dir_lint_excl_border[dep] = oklch_to_srgb(0.50f + d * 0.015f, 0.006f, tm_deg_to_rad(245.0f), 255);
+            g_tm_palettes.dir_lint_excl_ready[dep] = 1;
+        }
+        body   = g_tm_palettes.dir_lint_excl_body[dep];
+        hdr    = g_tm_palettes.dir_lint_excl_hdr[dep];
+        border = g_tm_palettes.dir_lint_excl_border[dep];
     } else {
-        f32 d = (f32)Min(depth, 5);
-        body   = oklch_to_srgb(0.22f + d * 0.026f, 0.016f, tm_deg_to_rad(255.0f), 255);
-        hdr    = oklch_to_srgb(0.30f + d * 0.024f, 0.026f, tm_deg_to_rad(250.0f), 255);
-        border = oklch_to_srgb(0.45f + d * 0.020f, 0.036f, tm_deg_to_rad(248.0f), 255);
+        int dep = Clamp(0, depth, 5);
+        body   = g_tm_palettes.dir_neutral_body[dep];
+        hdr    = g_tm_palettes.dir_neutral_hdr[dep];
+        border = g_tm_palettes.dir_neutral_border[dep];
     }
     if (is_hov) {
         hdr    = oklab_adjust(hdr, +0.08f, 1.25f);
@@ -1817,6 +1864,7 @@ static void tm_rebuild_layout(App *app, TreemapCache *tm, const ProjectView *v, 
     if (!color_dirty) return;
 
     prof_begin("tm_rebuild_layout");
+    treemap_init_palettes();
     int n = v->tree_count;
     if (n > PROJECT_TREE_MAX) n = PROJECT_TREE_MAX;
 
@@ -1838,6 +1886,7 @@ static void tm_rebuild_layout(App *app, TreemapCache *tm, const ProjectView *v, 
         tm->metric = metric;
         tm->hide_binaries = hide_binaries;
         tm->hidden_sig = hsig;
+        tm->hue_rules_hash = tm_compute_hue_rules_hash(v);
 
         for (int i = 0; i < n; ++i) tm->hidden_mask[i] = 0;
         int hcnt = Clamp(0, st->hidden_count, TM_HIDDEN_MAX);
@@ -1853,11 +1902,19 @@ static void tm_rebuild_layout(App *app, TreemapCache *tm, const ProjectView *v, 
         for (int i = 0; i < n; ++i) {
             const ProjectTreeNode *pn = &v->tree[i];
             if (need_hashes) {
+                u64 prev_h = tm->node_path_hash[i];
                 u64 parent_h = (i > 0 && pn->parent >= 0 && pn->parent < i)
                              ? tm->node_path_hash[pn->parent]
                              : FNV1A_64_OFFSET;
                 u64 h = (parent_h ^ (u64)'/') * FNV1A_64_PRIME;
-                tm->node_path_hash[i] = tm_hash_cstr(h, tm_node_name(v, i));
+                const char *np = v->tree_names + pn->name_off;
+                int nlen = (int)pn->name_len;
+                for (int k = 0; k < nlen; ++k) {
+                    h = (h ^ (u64)(u8)np[k]) * FNV1A_64_PRIME;
+                }
+                u64 new_h = h ? h : 1ULL;
+                tm->node_path_hash[i] = new_h;
+                if (new_h != prev_h) tm->node_name_w[i] = -1.0f;
             }
             f64 w = 0.0;
             if (!pn->is_dir) {
@@ -1882,7 +1939,6 @@ static void tm_rebuild_layout(App *app, TreemapCache *tm, const ProjectView *v, 
             int u = g_tm_scratch.visit_order[head++];
             const ProjectTreeNode *pn = &v->tree[u];
             tm->node_color_ready[u] = 0;
-            tm->node_name_w[u] = -1.0f;
             if (!pn->is_dir && tm->nodes[u].self_weight > 0.0) {
                 files++;
             }
@@ -1933,7 +1989,8 @@ static void tm_rebuild_layout(App *app, TreemapCache *tm, const ProjectView *v, 
         MemoryZero(g_tm_palettes.directory_color_cache, sizeof(g_tm_palettes.directory_color_cache));
         g_tm_opt_palette_hash = g_tm_opt_hash;
     }
-    int recolor_only = !layout_dirty && (tm->color_mode != color_mode || tm->sim_rev != g_tm_sim.sim_rev || opt_changed);
+    int color_or_sim_changed = (tm->color_mode != color_mode || tm->sim_rev != g_tm_sim.sim_rev || opt_changed);
+    int recolor_only = !layout_dirty && color_or_sim_changed;
     tm->color_mode = color_mode;
     tm->sim_rev = g_tm_sim.sim_rev;
     tm->opt_hash = g_tm_opt_hash;
@@ -1992,8 +2049,9 @@ static void tm_rebuild_layout(App *app, TreemapCache *tm, const ProjectView *v, 
                         sb_cstr(&hb, mtxt);
                     }
                 }
-                tm_fit_ellipsis_fast(app, full_hdr, UI_BOLD, -1.0f, tm->ellipsis_w_bold,
-                                     w - 10.0f, tm->tile_label[i], (int)sizeof(tm->tile_label[i]));
+                ui_fit_ellipsis(app, (i32)(usize)FONT_BOLD_TAG, full_hdr,
+                                w - 10.0f, -1.0f, tm->ellipsis_w_bold, 4,
+                                tm->tile_label[i], (i32)sizeof(tm->tile_label[i]));
             }
         } else {
             if (!tm->node_color_ready[ni]) {
@@ -2005,11 +2063,21 @@ static void tm_rebuild_layout(App *app, TreemapCache *tm, const ProjectView *v, 
             if (!recolor_only) {
                 tm->tile_label[i][0] = '\0';
                 if (w >= 24.0f && h >= 22.0f) {
+                    int nlen = (int)pn->name_len;
                     if (tm->node_name_w[ni] < 0.0f) {
-                        tm->node_name_w[ni] = ui_measure_text(app, (i32)(usize)FONT_REGULAR_TAG, name, -1);
+                        tm->node_name_w[ni] = (app->host && app->host->measure_text)
+                                            ? app->host->measure_text((i32)(usize)FONT_REGULAR_TAG, fpx, name, nlen)
+                                            : (f32)nlen * fpx * 0.55f;
                     }
-                    tm_fit_ellipsis_fast(app, name, 0, tm->node_name_w[ni], tm->ellipsis_w_reg,
-                                         w - 10.0f, tm->tile_label[i], (int)sizeof(tm->tile_label[i]));
+                    f32 max_lw = w - 10.0f;
+                    if (tm->node_name_w[ni] <= max_lw + 0.5f && nlen < (int)sizeof(tm->tile_label[i])) {
+                        MemoryCopy(tm->tile_label[i], name, (usize)nlen);
+                        tm->tile_label[i][nlen] = '\0';
+                    } else {
+                        ui_fit_ellipsis(app, (i32)(usize)FONT_REGULAR_TAG, name,
+                                        max_lw, tm->node_name_w[ni], tm->ellipsis_w_reg, 4,
+                                        tm->tile_label[i], (i32)sizeof(tm->tile_label[i]));
+                    }
                 }
             }
             tm->tile_sub[i][0] = '\0';
@@ -2061,7 +2129,11 @@ static void tm_rebuild_layout(App *app, TreemapCache *tm, const ProjectView *v, 
             }
         }
     }
-    tm_anim_sync_targets(tm, v, color_mode);
+    if (geometry_dirty || color_or_sim_changed || tm->anim_active) {
+        prof_begin("tm_anim_sync");
+        tm_anim_sync_targets(tm, v, color_mode);
+        prof_end();
+    }
     prof_end();
     prof_end();
 }

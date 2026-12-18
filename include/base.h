@@ -89,13 +89,28 @@ typedef u64 uint64;
 /* Freestanding memory helpers */
 internal inline void base_mem_zero(void *ptr, u64 size) {
     u8 *p = (u8 *)ptr;
-    for (u64 i = 0; i < size; i++) p[i] = 0;
+    u64 i = 0;
+    if ((((uptr)p) & 7u) == 0u) {
+        u64 *w = (u64 *)ptr;
+        u64 n = size >> 3;
+        for (u64 k = 0; k < n; k++) w[k] = 0;
+        i = n << 3;
+    }
+    for (; i < size; i++) p[i] = 0;
 }
 
 internal inline void base_mem_copy(void *dst, const void *src, u64 size) {
     u8 *d = (u8 *)dst;
     const u8 *s = (const u8 *)src;
-    for (u64 i = 0; i < size; i++) d[i] = s[i];
+    u64 i = 0;
+    if (((((uptr)d) | ((uptr)s)) & 7u) == 0u) {
+        u64 *dw = (u64 *)dst;
+        const u64 *sw = (const u64 *)src;
+        u64 n = size >> 3;
+        for (u64 k = 0; k < n; k++) dw[k] = sw[k];
+        i = n << 3;
+    }
+    for (; i < size; i++) d[i] = s[i];
 }
 
 internal inline void base_mem_move(void *dst, const void *src, u64 size) {
