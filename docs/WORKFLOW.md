@@ -8,7 +8,7 @@ Launch `bin/fastc --app apps/managerc --stdio` in split mode. Press Ctrl+O for t
 ## Pick up where you left off
 Run `bin/fastc` or `tools/run-host.sh` without an app to reopen the last successful graphical split app (initially demo). Ctrl+P lists recent apps followed by direct `apps/` children with readable `app.c` and `app_state.h`. Use arrows and Enter, click, or Escape. Discovery does not guarantee compilation. Stdio: `apps`, `apps show`, `apps <index>`.
 
-`--app` overrides selection. `--fresh` skips restoring on startup but still saves afterwards. Project-local recents and per-app Marshal snapshots live under XDG state storage. Checkpoints run every five seconds and on switch or graceful shutdown; paused timelines are not saved. Expect to lose recent changes on abrupt exit. Resume restores state and settings after setup, not input, history, or external effects. Headless and no-split sessions do not auto-resume.
+`--app` overrides selection. `--fresh` skips restoring on startup but still saves afterwards. Project-local recents and per-app Marshal snapshots live under XDG state storage. Checkpoints run every five seconds and on switch or graceful shutdown; paused timelines are not saved. Expect to lose recent changes on abrupt exit. Resume restores state and settings after setup, not input, history, or external effects. Headless sessions do not auto-resume.
 
 ## Discover only what you need
 1. `bin/fastc --usage`: launch options.
@@ -22,7 +22,7 @@ Run `bin/fastc` or `tools/run-host.sh` without an app to reopen the last success
 ## Run and iterate
 Build with `make fastc`. Launch `bin/fastc --app apps/demo --stdio`, or `tools/run-host.sh apps/demo`. Commands use ordinary stdin, replies stdout, diagnostics stderr. A persistent controller retains its stdin pipe. EOF ends command intake but leaves the GUI running; send `host_stop` for explicit shutdown. No named-pipe ownership or automatic stdin reopening.
 
-Commands are plain text, one per line; replies end with `END`. Semicolons batch commands on a line (eval bodies are exempt).
+Commands are plain text, one per line; replies end with `END`. Semicolons batch commands on a line (`probe set` bodies are exempt).
 
 - `status`: liveness, attempted/committed progress, fault context (adds `hint=fault` when an overlay/fault is active).
 - `fault`: symbolized file/line, memory/signal analysis (region, byte overshoot, nearest `AppState` field, `si_code`), triggering tick/input, 5-line source snippet, and module call stack for the active fault (also embedded directly in `ERR runtime_crash` and `reproduced_crash` replies).
@@ -31,7 +31,7 @@ Commands are plain text, one per line; replies end with `END`. Semicolons batch 
 - `diff state`: compare the last two committed split ticks, including autonomous frames. Only changed fields and array elements appear. Reload and successful recovery start a fresh baseline.
 - `dump layout widgets` (interactive widget keys, hitboxes, centers, labels) or `dump layout text` (geometry); `screenshot <absolute-path.png>`: visual verification.
 - `input click-widget <key|label>; step 1; dump state` (or `input click 50 70; step 1`, `input move <x> <y>`, `input hover-widget <key|label>`): ordered input/action/inspection.
-- `usage probe`: Host-compiled observers. Put `probe set 0 1 return st->counter > 0;` on its own line. Reinstall after reload or restart. `eval` is available only in `--no-split`.
+- `usage probe`: Host-compiled observers. Put `probe set 0 1 return st->counter > 0;` on its own line. Reinstall after reload or restart.
 - `timeline` shows snapshot base, cursor and tip. `pause` stops autonomous ticks and watch reload. `rewind [tick]` restores from the latest snapshot; `replay [tick]` advances through recorded input. Targets are absolute, defaulting to base and tip respectively. Both leave execution paused. Use `inspect` for state, not screenshots: replay does not present frames. `resume` discards any remaining future, so replay to tip first to keep it. Split only; external effects and transient UI caches are not rewound.
 - `guest_restart`: snapshot/replay recovery; `host_stop`: finish the session.
 
@@ -43,12 +43,12 @@ Call `undo_push(app, ptr, size)` before mutating fields inside `AppState` and `u
 In graphical X11 sessions, `Ctrl+V` pastes X11 `CLIPBOARD` text (`UTF8_STRING` with `XA_STRING` fallback) into text input, and `app->host->set_clipboard(text)` copies UTF-8 text up to 1 MiB (staged Guest→Host on commit in split mode).
 
 ## Drawing rectangles and clipped text
-Linux graphical sessions require OpenGL 3.3 compatibility; headless sessions need no GL context. During `draw`, call `AppRect *r = app_rect(app, x, y, w, h, mu_color(80, 120, 220, 255));` or `app_text(app, x, y, clip, color, flags, fmt, ...)`. Check `app_rect` for NULL (2,048 overlay submissions per frame). Edit `r->colors[4]` and `r->radii[4]` in TL, TR, BR, BL order, `border` for an inward outline and `softness` for edge smoothing. Never persist the pointer. These are screen-clipped overlays after widgets, in submission order, subject to command buffer capacity. See `apps/features/app.c` and `apps/managerc/treemap_view.h`.
+Linux graphical sessions require OpenGL 3.3 compatibility; headless sessions need no GL context. During `draw`, call `AppRect *r = app_rect(app, x, y, w, h, draw_color(80, 120, 220, 255));` or `app_text(app, x, y, clip, color, flags, fmt, ...)`. Returned `AppRect *` pointers are address-stable for the frame via chunked storage (never persist across frames). Edit `r->colors[4]` and `r->radii[4]` in TL, TR, BR, BL order, `border` for an inward outline and `softness` for edge smoothing. These are screen-clipped overlays after widgets, in submission order. See `apps/features/app.c` and `apps/managerc/treemap_view.h`.
 
-For post-layout drawing set `widget->custom_draw` and `widget->draw_data` each frame. The callback receives `(App *, mu_Rect bounds, void *data)` after `draw` returns. Pass live state, not a local variable. Submit only `app_rect` and `app_text` commands in screen coordinates; they are clipped to the visible widget and drawn before its children. Fully clipped widgets skip the callback.
+For post-layout drawing call `ui_custom_draw(app, widget, fn, &ctx, sizeof(ctx))` each frame (safely copies `ctx` into frame storage) or set `widget->custom_draw` and `widget->draw_data` to live state. The callback receives `(App *, DrawRect bounds, void *data)` after `draw` returns. Submit only `app_rect` and `app_text` commands in screen coordinates; they are clipped to the visible widget and drawn before its children. Fully clipped widgets skip the callback.
 
 ## Current versus planned architecture
-Current: single app; default split mode uses Host-compiled sealed Linux modules, Guest-side loading and Marshal migration, Host-owned window/audio and input history, and serialized snapshots. `--no-split` retains the in-process JIT. Recovery is not a complete log of external effects.
+Current: split Host/Guest runtime using Host-compiled sealed Linux modules, Guest-side loading and Marshal migration, Host-owned window/audio and input history, co-loaded manifest plugins, and serialized snapshots. Recovery is not a complete log of external effects.
 
 Use `inspect state` for the Host's last committed AppState, even after Guest death. Inline fields must fit the original Marshal codec (256 bytes per field); split larger arrays explicitly. Multi-plugin manifests/commands and restrictive sandboxing remain future work. `HOT_RELOAD_ARCHITECTURE.md` is a target design, not implemented behavior.
 

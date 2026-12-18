@@ -13,13 +13,13 @@ Use fastc.h and app_state.h. AppState is flat pointer-free Marshal-compatible da
 - `warnings`: clang diagnostics.
 - `dump state`, `dump settings`, `dump input`: inspect before guessing.
 - `dump layout text`: geometry before screenshot; `screenshot <absolute-path.png>` captures via the app.
-- `input click 50 70; step 1; dump state`: ordered operations. Commands are plain text, replies END-terminated. Use semicolons for batching; eval bodies contain C semicolons and are exempt.
-- `usage eval`, `usage probe`: advanced debugging. Eval is restricted to --no-split. Split probes are Host-compiled observers; put each probe on its own line and reinstall after reload.
+- `input click 50 70; step 1; dump state`: ordered operations. Commands are plain text, replies END-terminated. Use semicolons for batching; `probe set` bodies contain C semicolons and are exempt.
+- `usage probe`: Host-compiled observers; put each `probe set` on its own line and reinstall after reload.
 - `guest_restart`: recovery; `status`: liveness and attempted/committed progress; `fault`: symbolized location, memory/signal analysis, source snippet, and module call stack for active crashes.
 
 All transport commands funnel through host/cmd_core.c. Never duplicate dispatch in adapters. Commands and protocol help must stay synchronized. Unknown commands should provide discovery hints.
 
 ## Verification and safety
-Run make test-ui, test-render, test-recovery, and test-project after relevant changes. Use native export with make export APP=demo; WASM requires its linker toolchain. Bounds checking and process isolation aid debugging, but are not a security sandbox. Read RECOVERY_CONTRACT.md: replay does not reproduce arbitrary eval mutations or roll back external effects. Do not advertise universal crash recovery.
+Run make test-all after relevant changes. Use native export with make export APP=demo; WASM requires its linker toolchain. Bounds checking and process isolation aid debugging, but are not a security sandbox. Read RECOVERY_CONTRACT.md: replay does not roll back external effects. Do not advertise universal crash recovery.
 
 HOT_RELOAD_ARCHITECTURE.md is a target design, not implemented behavior. HOST_MODULE_MILESTONE.md records the next loading boundary and feasibility gate. Keep current behavior and future proposals clearly separated.
