@@ -10,6 +10,7 @@
 
 #include "host_internal.h"
 #include "os.h"
+#include "plugins.h"
 #include "recorder.h"
 #include "project_store.h"
 
@@ -242,18 +243,80 @@ static void restore_initial_window_geometry(const HostCliOpts *opts,
     }
 }
 
+static u64 watch_dir_source_hash(const char *dir_path) {
+    if (!dir_path || !dir_path[0]) return 0;
+    OsDir *dir = os_dir_open(dir_path);
+    if (!dir) return 0;
+    u64 hash = FNV1A_64_OFFSET;
+    char name[256];
+    b32 is_dir = 0;
+    while (os_dir_next(dir, name, sizeof name, &is_dir)) {
+        if (is_dir) continue;
+        usize len = cstr_len(name);
+        if (len < 3) continue;
+        if (!(name[len - 2] == '.' && (name[len - 1] == 'c' || name[len - 1] == 'h'))) continue;
+        char full[1024];
+        if (cstr_fmt(full, sizeof full, "%s/%s", dir_path, name) >= sizeof full) continue;
+        OsFileStamp st;
+        if (!os_file_stamp(full, &st)) continue;
+        u64 fh = fnv1a_cstr(FNV1A_64_OFFSET, name);
+        fh = fnv1a_bytes(fh, &st.sec, sizeof st.sec);
+        fh = fnv1a_bytes(fh, &st.nsec, sizeof st.nsec);
+        hash ^= fh;
+    }
+    os_dir_close(dir);
+    return hash ? hash : 1ULL;
+}
+
+typedef struct {
+    char app_dir[512];
+    u64 app_dir_hash;
+    OsFileStamp conf_stamp;
+    int have_conf_stamp;
+    int plugin_count;
+    PluginManifestEntry plugins[FASTC_AUX_PLUGINS_MAX];
+    u64 plugin_hashes[FASTC_AUX_PLUGINS_MAX];
+} WatchState;
+
+static WatchState g_watch_state;
+
+static void watch_refresh_manifest(void) {
+    char conf_path[1024];
+    OsFileStamp st = {0};
+    int have = (cstr_fmt(conf_path, sizeof conf_path, "%s/plugins.conf", g_rt.app_dir) < sizeof conf_path) &&
+               os_file_stamp(conf_path, &st);
+    int app_changed = !cstr_eq(g_watch_state.app_dir, g_rt.app_dir);
+    int conf_changed = (have != g_watch_state.have_conf_stamp) ||
+                       (have && !os_file_stamp_eq(st, g_watch_state.conf_stamp));
+    if (!app_changed && !conf_changed) return;
+
+    cstr_fmt(g_watch_state.app_dir, sizeof g_watch_state.app_dir, "%s", g_rt.app_dir);
+    g_watch_state.app_dir_hash = watch_dir_source_hash(g_rt.app_dir);
+    g_watch_state.have_conf_stamp = have;
+    g_watch_state.conf_stamp = st;
+    g_watch_state.plugin_count = plugins_parse_manifest(g_rt.app_dir, g_watch_state.plugins, FASTC_AUX_PLUGINS_MAX);
+    for (int i = 0; i < g_watch_state.plugin_count; ++i) {
+        g_watch_state.plugin_hashes[i] = watch_dir_source_hash(g_watch_state.plugins[i].dir);
+    }
+}
+
 static void poll_watch_reload(double dt, double *reload_accum) {
     if (g_rt.no_watch) return;
     *reload_accum += dt;
     if (*reload_accum < 0.10) return;
     *reload_accum = 0.0;
 
+    watch_refresh_manifest();
+    if (!host_supervisor_alive()) return;
+
     OsFileStamp st_app, st_state;
     int have_app = os_file_stamp(g_rt.app_c_path, &st_app);
     int have_state = os_file_stamp(g_rt.app_state_path, &st_state);
+    u64 cur_app_hash = watch_dir_source_hash(g_rt.app_dir);
     int changed = (have_app && !os_file_stamp_eq(st_app, g_rt.sup.app_mtim)) ||
-                  (have_state && !os_file_stamp_eq(st_state, g_rt.sup.state_mtim));
-    if (changed && host_supervisor_alive()) {
+                  (have_state && !os_file_stamp_eq(st_state, g_rt.sup.state_mtim)) ||
+                  (cur_app_hash != 0 && g_watch_state.app_dir_hash != 0 && cur_app_hash != g_watch_state.app_dir_hash);
+    if (changed) {
         Scratch sc = scratch_begin(NULL, 0);
         enum { WATCH_REPLY_CAP = 65536 };
         char *rbuf = scratch_push_array(sc.arena, char, WATCH_REPLY_CAP);
@@ -261,8 +324,25 @@ static void poll_watch_reload(double dt, double *reload_accum) {
             os_stderr_fmt("[watch] guest reload: %s", rbuf);
             if (have_app) g_rt.sup.app_mtim = st_app;
             if (have_state) g_rt.sup.state_mtim = st_state;
+            g_watch_state.app_dir_hash = cur_app_hash;
         }
         scratch_end(sc);
+    }
+
+    for (int i = 0; i < g_watch_state.plugin_count; ++i) {
+        u64 ph = watch_dir_source_hash(g_watch_state.plugins[i].dir);
+        if (ph != 0 && g_watch_state.plugin_hashes[i] != 0 && ph != g_watch_state.plugin_hashes[i]) {
+            Scratch sc = scratch_begin(NULL, 0);
+            enum { WATCH_REPLY_CAP = 16384 };
+            char *rbuf = scratch_push_array(sc.arena, char, WATCH_REPLY_CAP);
+            char rpc[128];
+            cstr_fmt(rpc, sizeof rpc, "reload_plugin %s", g_watch_state.plugins[i].name);
+            if (host_supervisor_rpc(rpc, rbuf, WATCH_REPLY_CAP)) {
+                os_stderr_fmt("[watch] plugin reload (%s): %s", g_watch_state.plugins[i].name, rbuf);
+                g_watch_state.plugin_hashes[i] = ph;
+            }
+            scratch_end(sc);
+        }
     }
 }
 

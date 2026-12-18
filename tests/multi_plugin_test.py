@@ -616,6 +616,129 @@ def run_plugin_ui_restore_and_isolation_test():
     finally:
         _stop_fastc(proc_m)
 
+    # 4. Typed plugin_call, plugin_draw_header, plugin_draw_pane_ex (instance_id + want_redraw),
+    #    and native multi-slot plugin Ctrl+Z/Ctrl+Y surviving guest_restart.
+    with tempfile.TemporaryDirectory() as tmp2:
+        t2 = Path(tmp2)
+        plug_dir = t2 / 'plugins' / 'counter'
+        plug_dir.mkdir(parents=True)
+        (t2 / 'plugins.conf').write_text('plugin counter plugins/counter\n')
+        (t2 / 'app_state.h').write_text(
+            'typedef struct {\n'
+            '    int32 last_rpc_sum;\n'
+            '    int32 last_redraw;\n'
+            '    int32 header_drawn;\n'
+            '    int32 pad;\n'
+            '} AppState;\n'
+        )
+        (t2 / 'app.c').write_text(
+            '#include "fastc.h"\n'
+            '#include "app_state.h"\n'
+            'void draw(App *app, AppState *st) {\n'
+            '    UIWidget *root = ui_column(app, "root");\n'
+            '    ui_begin(app, root);\n'
+            '    if (app->host && app->host->plugin_call) {\n'
+            '        i32 pair[2] = { 17, 25 };\n'
+            '        i32 out = 0;\n'
+            '        u64 out_sz = 0;\n'
+            '        if (app->host->plugin_call("counter", 1, pair, sizeof pair, &out, sizeof out, &out_sz) && out_sz == sizeof out) {\n'
+            '            st->last_rpc_sum = out;\n'
+            '        }\n'
+            '    }\n'
+            '    UIWidget *hdr = ui_row(app, "hdr");\n'
+            '    hdr->height = ui_px(32);\n'
+            '    ui_begin(app, hdr);\n'
+            '    if (app->host && app->host->plugin_draw_header) {\n'
+            '        PluginPaneHeaderParams hp = { .instance_id = 3, .pane_x = 0, .pane_y = 0, .pane_w = 400, .middle_budget = 300, .is_primary = 1 };\n'
+            '        st->header_drawn = app->host->plugin_draw_header("counter", app, &hp);\n'
+            '    }\n'
+            '    ui_end(app);\n'
+            '    if (app->host && app->host->plugin_draw_pane_ex) {\n'
+            '        PluginPaneParams pp = { .x = 0, .y = 32, .w = 400, .h = 200, .instance_id = 3, .is_primary = 1, .can_interact = 1 };\n'
+            '        app->host->plugin_draw_pane_ex("counter", app, &pp);\n'
+            '        st->last_redraw = pp.want_redraw;\n'
+            '    }\n'
+            '    ui_end(app);\n'
+            '}\n'
+        )
+        (plug_dir / 'app_state.h').write_text(
+            'typedef struct {\n'
+            '    int32 inst_val[8];\n'
+            '} AppState;\n'
+        )
+        (plug_dir / 'app.c').write_text(
+            '#include "fastc.h"\n'
+            '#include "app_state.h"\n'
+            'void plugin_setup(AppState *st, const HostAPI *host) {\n'
+            '    (void)host;\n'
+            '    st->inst_val[3] = 5;\n'
+            '}\n'
+            'i32 plugin_call(AppState *st, const HostAPI *host, u32 op, const void *in, u64 in_sz, void *out, u64 out_cap, u64 *out_sz) {\n'
+            '    (void)st; (void)host;\n'
+            '    if (op == 1 && in && in_sz == sizeof(i32) * 2 && out && out_cap >= sizeof(i32)) {\n'
+            '        const i32 *p = (const i32 *)in;\n'
+            '        *(i32 *)out = p[0] + p[1];\n'
+            '        if (out_sz) *out_sz = sizeof(i32);\n'
+            '        return 1;\n'
+            '    }\n'
+            '    return 0;\n'
+            '}\n'
+            'i32 plugin_draw_header(AppState *st, App *app, PluginPaneHeaderParams *p) {\n'
+            '    u32 id = p->instance_id < 8 ? p->instance_id : 0;\n'
+            '    UIWidget *btn = ui_button(app, "cnt_inc", "Inc (%d)", st->inst_val[id]);\n'
+            '    btn->width = ui_px(100);\n'
+            '    btn->height = ui_px(24);\n'
+            '    if (ui_clicked(app, btn)) {\n'
+            '        undo_push(app, &st->inst_val[id], sizeof(st->inst_val[id]));\n'
+            '        st->inst_val[id] += 1;\n'
+            '        undo_commit(app);\n'
+            '    }\n'
+            '    return 1;\n'
+            '}\n'
+            'void plugin_draw_pane_ex(AppState *st, App *app, PluginPaneParams *p) {\n'
+            '    u32 id = p->instance_id < 8 ? p->instance_id : 0;\n'
+            '    ui_label(app, "cnt_lbl", "Instance %u val=%d", id, st->inst_val[id]);\n'
+            '    p->want_redraw = (st->inst_val[id] > 5) ? 1 : 0;\n'
+            '}\n'
+        )
+        proc_c = _start_fastc(t2)
+        try:
+            _send_cmd(proc_c, 'step 2')
+            st_txt = _send_cmd(proc_c, 'dump state')
+            assert 'last_rpc_sum = 42' in st_txt, st_txt
+            assert 'header_drawn = 1' in st_txt, st_txt
+            assert 'last_redraw = 0' in st_txt, st_txt
+            assert 'Instance 3 val=5' in _send_cmd(proc_c, 'dump layout text')
+            assert 'caps=setup,call,draw_pane,draw_header,bounds' in _send_cmd(proc_c, 'plugins')
+
+            # Click inline header button -> plugin increments inst_val[3] to 6 & sets want_redraw=1.
+            assert _send_cmd(proc_c, 'input click-widget cnt_inc').startswith('OK')
+            _send_cmd(proc_c, 'step 1')
+            assert 'Instance 3 val=6' in _send_cmd(proc_c, 'dump layout text')
+            assert 'last_redraw = 1' in _send_cmd(proc_c, 'dump state')
+
+            # Restart Guest -> plugin undo history must survive and Ctrl+Z must undo back to 5!
+            assert 'OK guest_restarted' in _send_cmd(proc_c, 'guest_restart')
+            _send_cmd(proc_c, 'step 1')
+            assert 'Instance 3 val=6' in _send_cmd(proc_c, 'dump layout text')
+            _send_cmd(proc_c, 'input keydown ctrl')
+            _send_cmd(proc_c, 'input key z')
+            _send_cmd(proc_c, 'step 1')
+            _send_cmd(proc_c, 'input keyup ctrl')
+            _send_cmd(proc_c, 'step 1')
+            assert 'Instance 3 val=5' in _send_cmd(proc_c, 'dump layout text')
+            assert 'last_redraw = 0' in _send_cmd(proc_c, 'dump state')
+
+            # Ctrl+Y redoes back to 6!
+            _send_cmd(proc_c, 'input keydown ctrl')
+            _send_cmd(proc_c, 'input key y')
+            _send_cmd(proc_c, 'step 1')
+            _send_cmd(proc_c, 'input keyup ctrl')
+            _send_cmd(proc_c, 'step 1')
+            assert 'Instance 3 val=6' in _send_cmd(proc_c, 'dump layout text')
+        finally:
+            _stop_fastc(proc_c)
+
 
 if __name__ == '__main__':
     run_test()

@@ -10,7 +10,11 @@ typedef void (*AuxReloadFn)(void *state, const HostAPI *host);
 typedef void (*AuxTickFn)(void *state, const HostAPI *host);
 typedef void (*AuxCommandFn)(void *state, const HostAPI *host, const char *command);
 typedef void (*AuxDrawPaneFn)(void *state, App *app, int x, int y, int w, int h, int hovered, int locked);
+typedef void (*AuxDrawPaneExFn)(void *state, App *app, PluginPaneParams *params);
+typedef i32  (*AuxDrawHeaderFn)(void *state, App *app, PluginPaneHeaderParams *params);
 typedef i32  (*AuxQueryFn)(void *state, const HostAPI *host, const char *topic, void *dst, u64 cap, u64 *out_size);
+typedef i32  (*AuxCallFn)(void *state, const HostAPI *host, u32 op, const void *in, u64 in_size,
+                          void *out, u64 out_cap, u64 *out_size);
 
 typedef struct {
     int active;
@@ -24,10 +28,18 @@ typedef struct {
     AuxTickFn tick_fn;
     AuxCommandFn command_fn;
     AuxDrawPaneFn draw_pane_fn;
+    AuxDrawPaneExFn draw_pane_ex_fn;
+    AuxDrawHeaderFn draw_header_fn;
     AuxQueryFn query_fn;
+    AuxCallFn call_fn;
     int outbox_head;
     int outbox_count;
     char outbox[FASTC_PLUGIN_OUTBOX_CAP][FASTC_PLUGIN_MSG_MAX];
+    const HostAPI *bound_host;
+    const void *bound_project_view;
+    const void *bound_recorder_status;
+    const void *bound_app;
+    int bound_stage_ok;
 } AuxPluginSlot;
 
 static AuxPluginSlot aux_slots[FASTC_AUX_PLUGINS_MAX];
@@ -164,8 +176,11 @@ int plugins_activate_slot(int slot_id, const char *name, const char *dir, int fd
     AuxReloadFn reload_fn   = (AuxReloadFn)os_lib_sym(staged.handle, "plugin_on_reload");
     AuxTickFn tick_fn       = (AuxTickFn)os_lib_sym(staged.handle, "plugin_tick");
     AuxCommandFn command_fn = (AuxCommandFn)os_lib_sym(staged.handle, "plugin_command");
-    AuxDrawPaneFn draw_fn   = (AuxDrawPaneFn)os_lib_sym(staged.handle, "plugin_draw_pane");
-    AuxQueryFn query_fn     = (AuxQueryFn)os_lib_sym(staged.handle, "plugin_query");
+    AuxDrawPaneFn draw_fn       = (AuxDrawPaneFn)os_lib_sym(staged.handle, "plugin_draw_pane");
+    AuxDrawPaneExFn draw_ex_fn  = (AuxDrawPaneExFn)os_lib_sym(staged.handle, "plugin_draw_pane_ex");
+    AuxDrawHeaderFn hdr_fn      = (AuxDrawHeaderFn)os_lib_sym(staged.handle, "plugin_draw_header");
+    AuxQueryFn query_fn         = (AuxQueryFn)os_lib_sym(staged.handle, "plugin_query");
+    AuxCallFn call_fn           = (AuxCallFn)os_lib_sym(staged.handle, "plugin_call");
 
     LoadedModule old_mod = slot->mod;
     int was_active = slot->active;
@@ -183,13 +198,22 @@ int plugins_activate_slot(int slot_id, const char *name, const char *dir, int fd
     slot->tick_fn = tick_fn;
     slot->command_fn = command_fn;
     slot->draw_pane_fn = draw_fn;
+    slot->draw_pane_ex_fn = draw_ex_fn;
+    slot->draw_header_fn = hdr_fn;
     slot->query_fn = query_fn;
+    slot->call_fn = call_fn;
+    slot->bound_host = NULL;
+    slot->bound_project_view = NULL;
+    slot->bound_recorder_status = NULL;
+    slot->bound_app = NULL;
+    slot->bound_stage_ok = 0;
     if (!was_active) {
         slot->outbox_head = 0;
         slot->outbox_count = 0;
     }
 
     loaded_module_register_host_bounds(&slot->mod, host);
+    undo_bind_slot(&g_rt.guest.app, slot_id, slot->mod.state, slot->mod.state_size);
     if (!is_reload || !was_active) {
         if (slot->setup_fn) slot->setup_fn(slot->mod.state, host);
     } else if (slot->reload_fn) {
@@ -207,10 +231,20 @@ int plugins_unload_slot(int slot_id) {
     if (slot_id < 1 || slot_id > FASTC_AUX_PLUGINS_MAX) return 0;
     AuxPluginSlot *slot = &aux_slots[slot_id - 1];
     if (!slot->active) return 0;
+    undo_bind_slot(&g_rt.guest.app, slot_id, NULL, 0);
     loaded_module_release(&slot->mod);
     MemoryZero(slot, sizeof *slot);
     slot->mod.fd = -1;
     return 1;
+}
+
+void plugins_rebind_undo(void) {
+    for (int index = 0; index < FASTC_AUX_PLUGINS_MAX; ++index) {
+        AuxPluginSlot *slot = &aux_slots[index];
+        if (slot->active && slot->mod.state && slot->mod.state_size > 0) {
+            undo_bind_slot(&g_rt.guest.app, index + 1, slot->mod.state, slot->mod.state_size);
+        }
+    }
 }
 
 void plugins_tick_all(const HostAPI *host) {
@@ -414,7 +448,9 @@ void plugins_format_list(StrBuf *out) {
         if (slot->reload_fn) append_cap_flag(&acaps, "on_reload");
         if (slot->tick_fn) append_cap_flag(&acaps, "tick");
         if (slot->command_fn) append_cap_flag(&acaps, "command");
-        if (slot->draw_pane_fn) append_cap_flag(&acaps, "draw_pane");
+        if (slot->call_fn) append_cap_flag(&acaps, "call");
+        if (slot->draw_pane_fn || slot->draw_pane_ex_fn) append_cap_flag(&acaps, "draw_pane");
+        if (slot->draw_header_fn) append_cap_flag(&acaps, "draw_header");
         if (slot->query_fn) append_cap_flag(&acaps, "query");
         if (slot->mod.bounds) append_cap_flag(&acaps, "bounds");
         sb_fmt(out, "PLUGIN slot=%d name=%s abi=%d gen=%d state_bytes=%zu bounds=%d caps=%s app=%s\n",
@@ -443,14 +479,41 @@ i32 plugins_api_state_copy(const char *name, void *dst, u64 cap, u64 *out_size) 
     return 1;
 }
 
+typedef struct {
+    char send_buf[FASTC_PLUGIN_MSG_MAX];
+    char query_topic[64];
+    u64  query_out_size;
+    PluginPaneParams pane_params;
+    PluginPaneHeaderParams header_params;
+    u8   call_in_stage[65536];
+    u8   query_stage[131072];
+} PluginApiStage;
+
+static PluginApiStage g_plugin_stage;
+
+static void register_plugin_stage_bounds(AuxPluginSlot *slot) {
+    const void *pv = (aux_active_host && aux_active_host->project) ? (const void *)aux_active_host->project->view : NULL;
+    const void *rs = (aux_active_host && aux_active_host->recorder) ? (const void *)aux_active_host->recorder->status : NULL;
+    if (slot->bound_host != aux_active_host ||
+        slot->bound_project_view != pv ||
+        slot->bound_recorder_status != rs) {
+        loaded_module_register_host_bounds(&slot->mod, aux_active_host);
+        slot->bound_host = aux_active_host;
+        slot->bound_project_view = pv;
+        slot->bound_recorder_status = rs;
+    }
+    if (!slot->bound_stage_ok && slot->mod.bound_reg) {
+        slot->mod.bound_reg(&g_plugin_stage, sizeof g_plugin_stage);
+        slot->bound_stage_ok = 1;
+    }
+}
+
 i32 plugins_api_send(const char *name, const char *command) {
     AuxPluginSlot *slot = find_slot_by_name(name);
     if (!slot || !slot->command_fn || !command) return 0;
-    char bounded[FASTC_PLUGIN_MSG_MAX];
-    cstr_fmt(bounded, sizeof bounded, "%s", command);
-    loaded_module_register_host_bounds(&slot->mod, aux_active_host);
-    if (slot->mod.bound_reg) slot->mod.bound_reg(bounded, sizeof bounded);
-    slot->command_fn(slot->mod.state, aux_active_host, bounded);
+    cstr_fmt(g_plugin_stage.send_buf, sizeof g_plugin_stage.send_buf, "%s", command);
+    register_plugin_stage_bounds(slot);
+    slot->command_fn(slot->mod.state, aux_active_host, g_plugin_stage.send_buf);
     return 1;
 }
 
@@ -487,31 +550,117 @@ i32 plugins_api_info(i32 index, char *name_dst, u64 name_cap, i32 *out_has_draw)
     if (name_dst && name_cap > 0) {
         cstr_fmt(name_dst, (usize)name_cap, "%s", slot->name);
     }
-    if (out_has_draw) *out_has_draw = slot->draw_pane_fn != NULL;
+    if (out_has_draw) *out_has_draw = (slot->draw_pane_fn != NULL || slot->draw_pane_ex_fn != NULL);
     return 1;
+}
+
+static void register_plugin_app_bounds(AuxPluginSlot *slot, void *app_ptr) {
+    if (slot->bound_app != app_ptr && slot->mod.bound_reg) {
+        slot->mod.bound_reg(app_ptr, sizeof(App));
+        slot->bound_app = app_ptr;
+    }
 }
 
 i32 plugins_api_draw_pane(const char *name, void *app_ptr, i32 x, i32 y, i32 w, i32 h, i32 hovered, i32 locked) {
     AuxPluginSlot *slot = find_slot_by_name(name);
-    if (!slot || !slot->draw_pane_fn || !app_ptr) return 0;
+    if (!slot || (!slot->draw_pane_fn && !slot->draw_pane_ex_fn) || !app_ptr) return 0;
     App *app = (App *)app_ptr;
-    loaded_module_register_host_bounds(&slot->mod, aux_active_host);
-    if (slot->mod.bound_reg) slot->mod.bound_reg(app, sizeof(*app));
-    slot->draw_pane_fn(slot->mod.state, app, x, y, w, h, hovered, locked);
+    register_plugin_stage_bounds(slot);
+    register_plugin_app_bounds(slot, app_ptr);
+    if (slot->draw_pane_fn) {
+        slot->draw_pane_fn(slot->mod.state, app, x, y, w, h, hovered, locked);
+    } else {
+        g_plugin_stage.pane_params = (PluginPaneParams){
+            .x = x, .y = y, .w = w, .h = h,
+            .instance_id = 0, .hovered = hovered, .locked = locked,
+            .is_primary = 1, .can_interact = !locked, .want_redraw = 0,
+        };
+        slot->draw_pane_ex_fn(slot->mod.state, app, &g_plugin_stage.pane_params);
+    }
     return 1;
+}
+
+i32 plugins_api_draw_pane_ex(const char *name, void *app_ptr, PluginPaneParams *params) {
+    AuxPluginSlot *slot = find_slot_by_name(name);
+    if (!slot || (!slot->draw_pane_ex_fn && !slot->draw_pane_fn) || !app_ptr || !params) return 0;
+    App *app = (App *)app_ptr;
+    register_plugin_stage_bounds(slot);
+    register_plugin_app_bounds(slot, app_ptr);
+    if (slot->draw_pane_ex_fn) {
+        g_plugin_stage.pane_params = *params;
+        g_plugin_stage.pane_params.want_redraw = 0;
+        slot->draw_pane_ex_fn(slot->mod.state, app, &g_plugin_stage.pane_params);
+        *params = g_plugin_stage.pane_params;
+    } else {
+        params->want_redraw = 0;
+        slot->draw_pane_fn(slot->mod.state, app, params->x, params->y, params->w, params->h,
+                           params->hovered, params->locked);
+    }
+    return 1;
+}
+
+i32 plugins_api_draw_header(const char *name, void *app_ptr, PluginPaneHeaderParams *params) {
+    AuxPluginSlot *slot = find_slot_by_name(name);
+    if (!slot || !slot->draw_header_fn || !app_ptr || !params) return 0;
+    App *app = (App *)app_ptr;
+    register_plugin_stage_bounds(slot);
+    register_plugin_app_bounds(slot, app_ptr);
+    g_plugin_stage.header_params = *params;
+    i32 handled = slot->draw_header_fn(slot->mod.state, app, &g_plugin_stage.header_params);
+    *params = g_plugin_stage.header_params;
+    return handled;
+}
+
+i32 plugins_api_call(const char *name, u32 op, const void *in, u64 in_size,
+                     void *out, u64 out_cap, u64 *out_size) {
+    if (out_size) *out_size = 0;
+    AuxPluginSlot *slot = find_slot_by_name(name);
+    if (!slot || !slot->call_fn) return 0;
+    g_plugin_stage.query_out_size = 0;
+    register_plugin_stage_bounds(slot);
+
+    const void *target_in = in;
+    if (in && in_size > 0) {
+        if (in_size <= sizeof(g_plugin_stage.call_in_stage)) {
+            MemoryCopy(g_plugin_stage.call_in_stage, in, (usize)in_size);
+            target_in = g_plugin_stage.call_in_stage;
+        } else if (slot->mod.bound_reg) {
+            slot->mod.bound_reg((void *)in, (uptr)in_size);
+        }
+    }
+    int use_stage = (out != NULL && out_cap > 0 && out_cap <= sizeof(g_plugin_stage.query_stage));
+    void *target_out = use_stage ? (void *)g_plugin_stage.query_stage : out;
+    if (!use_stage && out && out_cap > 0 && slot->mod.bound_reg) {
+        slot->mod.bound_reg(out, (uptr)out_cap);
+    }
+    i32 ok = slot->call_fn(slot->mod.state, aux_active_host, op, target_in, in_size,
+                           target_out, out_cap, &g_plugin_stage.query_out_size);
+    if (ok && use_stage) {
+        u64 copy_n = g_plugin_stage.query_out_size > 0 ? Min(g_plugin_stage.query_out_size, out_cap) : out_cap;
+        if (copy_n > 0) MemoryCopy(out, g_plugin_stage.query_stage, (usize)copy_n);
+    }
+    if (out_size) *out_size = g_plugin_stage.query_out_size;
+    return ok;
 }
 
 i32 plugins_api_query(const char *name, const char *topic, void *dst, u64 cap, u64 *out_size) {
     if (out_size) *out_size = 0;
     AuxPluginSlot *slot = find_slot_by_name(name);
     if (!slot || !slot->query_fn || !topic) return 0;
-    char bounded_topic[64];
-    cstr_fmt(bounded_topic, sizeof bounded_topic, "%s", topic);
-    loaded_module_register_host_bounds(&slot->mod, aux_active_host);
-    if (slot->mod.bound_reg) {
-        slot->mod.bound_reg(bounded_topic, sizeof bounded_topic);
-        if (dst && cap > 0) slot->mod.bound_reg(dst, (uptr)cap);
-        if (out_size) slot->mod.bound_reg(out_size, sizeof(*out_size));
+    cstr_fmt(g_plugin_stage.query_topic, sizeof g_plugin_stage.query_topic, "%s", topic);
+    g_plugin_stage.query_out_size = 0;
+    register_plugin_stage_bounds(slot);
+    int use_stage = (dst != NULL && cap > 0 && cap <= sizeof(g_plugin_stage.query_stage));
+    void *target_dst = use_stage ? (void *)g_plugin_stage.query_stage : dst;
+    if (!use_stage && dst && cap > 0 && slot->mod.bound_reg) {
+        slot->mod.bound_reg(dst, (uptr)cap);
     }
-    return slot->query_fn(slot->mod.state, aux_active_host, bounded_topic, dst, cap, out_size);
+    i32 ok = slot->query_fn(slot->mod.state, aux_active_host, g_plugin_stage.query_topic,
+                            target_dst, cap, &g_plugin_stage.query_out_size);
+    if (ok && use_stage) {
+        u64 copy_n = g_plugin_stage.query_out_size > 0 ? Min(g_plugin_stage.query_out_size, cap) : cap;
+        if (copy_n > 0) MemoryCopy(dst, g_plugin_stage.query_stage, (usize)copy_n);
+    }
+    if (out_size) *out_size = g_plugin_stage.query_out_size;
+    return ok;
 }

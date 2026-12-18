@@ -93,6 +93,9 @@ void jit_host_init_host_api(void) {
     g_rt.host_api.plugin_info    = plugins_api_info;
     g_rt.host_api.plugin_draw_pane = plugins_api_draw_pane;
     g_rt.host_api.plugin_query   = plugins_api_query;
+    g_rt.host_api.plugin_call    = plugins_api_call;
+    g_rt.host_api.plugin_draw_pane_ex = plugins_api_draw_pane_ex;
+    g_rt.host_api.plugin_draw_header = plugins_api_draw_header;
 #endif
     audio_init();
 }
@@ -719,6 +722,17 @@ static void bg_clang_worker(const void *raw_req, void *user_ctx) {
 
 void jit_start_bg_clang(int gen) {
     if (g_rt.is_guest) return;
+    char no_clang[16];
+    if (os_env_get("FASTC_NO_CLANG", no_clang, sizeof(no_clang)) && no_clang[0] == '1') {
+        if (g_rt.sup.clang_mu) os_mutex_lock(g_rt.sup.clang_mu);
+        g_rt.sup.clang_gen = gen;
+        g_rt.sup.clang_warns = 0;
+        g_rt.sup.clang_errs = 0;
+        g_rt.sup.clang_done = 1;
+        g_rt.sup.clang_sample[0] = '\0';
+        if (g_rt.sup.clang_mu) os_mutex_unlock(g_rt.sup.clang_mu);
+        return;
+    }
     if (g_rt.sup.clang_mu) os_mutex_lock(g_rt.sup.clang_mu);
     g_rt.sup.clang_gen  = gen;
     g_rt.sup.clang_done = 0;
@@ -814,7 +828,7 @@ int loaded_module_prepare(LoadedModule *out, int fd, const char *schema,
         marshal_handle_free(layout);
     }
     if (bytes != desc->state_size) {
-        cstr_fmt(err, cap, "AppState schema mismatch: Marshal=%zu module=%u", bytes, desc->state_size);
+        cstr_fmt(err, cap, "AppState schema mismatch: Marshal=%zu module=%u (check struct padding: place u64/f64 first, then i32/f32, then u8)", bytes, desc->state_size);
         goto fail;
     }
     out->state = os_mem_calloc(1, bytes);
@@ -869,6 +883,7 @@ void jit_guest_reloaded(void) {
     draw_stream_reset(&g_rt.draw_stream);
     fastc_reset_ui(&g_rt.guest.app);
     undo_bind(&g_rt.guest.app, g_rt.guest.app_state, g_rt.guest.app_state_sz);
+    plugins_rebind_undo();
     jit_register_bounds(g_rt.guest.app_state, g_rt.guest.app_state_sz, &g_rt.draw_stream, &g_rt.host_api, &g_rt.guest.frame_arena);
 }
 

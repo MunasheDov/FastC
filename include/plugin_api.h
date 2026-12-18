@@ -49,6 +49,33 @@ typedef struct {
 
 #include "project_view.h"
 #include "recorder_view.h"
+
+/* Multi-instance pane draw contract for auxiliary ViewPlugins. */
+typedef struct {
+    i32 x;
+    i32 y;
+    i32 w;
+    i32 h;
+    u32 instance_id;
+    i32 hovered;
+    i32 locked;
+    i32 is_primary;
+    i32 can_interact;
+    i32 want_redraw; /* out: plugin sets non-zero while animating or dwelling */
+} PluginPaneParams;
+
+/* Optional inline pane header slot rendered inside the host app's 32px pane header. */
+typedef struct {
+    u32 instance_id;
+    i32 pane_x;
+    i32 pane_y;
+    i32 pane_w;
+    i32 middle_budget;
+    i32 locked;
+    i32 is_primary;
+    i32 inline_splits;
+} PluginPaneHeaderParams;
+
 /* Generic host services provided to every app plugin */
 typedef struct {
     u32   api_version;
@@ -71,6 +98,11 @@ typedef struct {
     i32   (*plugin_draw_pane)(const char *name, void *app, i32 x, i32 y, i32 w, i32 h, i32 hovered, i32 locked);
     i32   (*plugin_query)(const char *name, const char *topic, void *dst, u64 cap, u64 *out_size);
     const RecorderAPI *recorder;
+    /* Typed binary RPC + multi-instance pane & inline header hooks. */
+    i32   (*plugin_call)(const char *name, u32 op, const void *in, u64 in_size,
+                         void *out, u64 out_cap, u64 *out_size);
+    i32   (*plugin_draw_pane_ex)(const char *name, void *app, PluginPaneParams *params);
+    i32   (*plugin_draw_header)(const char *name, void *app, PluginPaneHeaderParams *params);
 } HostAPI;
 
 
