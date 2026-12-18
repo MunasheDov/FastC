@@ -2818,6 +2818,220 @@ int host_save_blob(void) {
            g_rt.state_snapshot_frame == committed.tick;
 }
 
+#define HOST_HANDOFF_MAGIC   0x4643484FU /* "FCHO" */
+#define HOST_HANDOFF_VERSION 1u
+
+typedef struct {
+    U32  magic;
+    U32  version;
+    S32  win_w;
+    S32  win_h;
+    U32  snapshot_len;
+    U32  undo_len;
+    char app_dir[256];
+} HostHandoffHeader;
+
+static int handoff_header_valid(const HostHandoffHeader *header) {
+    if (!header) return 0;
+    if (header->magic != HOST_HANDOFF_MAGIC || header->version != HOST_HANDOFF_VERSION) return 0;
+    if (!memchr(header->app_dir, 0, sizeof(header->app_dir))) return 0;
+    if (header->win_w < 200 || header->win_w > 65535 ||
+        header->win_h < 200 || header->win_h > 65535) return 0;
+    if (header->snapshot_len > GMSG_MAX_PAYLOAD) return 0;
+    if (header->undo_len > sizeof(((GuestShared *)0)->undo)) return 0;
+    if (header->snapshot_len > 0 && header->snapshot_len <= sizeof(GuestSnapshotHeader)) return 0;
+    return 1;
+}
+
+int host_handoff_peek(const char *path, int *out_win_w, int *out_win_h,
+                      char *out_app_dir, size_t app_dir_cap) {
+    if (!path || !path[0]) return 0;
+    FILE *file = fopen(path, "rb");
+    if (!file) return 0;
+    HostHandoffHeader header;
+    int valid = fread(&header, sizeof(header), 1, file) == 1 && handoff_header_valid(&header);
+    fclose(file);
+    if (!valid) {
+        unlink(path);
+        return 0;
+    }
+    if (out_win_w) *out_win_w = header.win_w;
+    if (out_win_h) *out_win_h = header.win_h;
+    if (out_app_dir && app_dir_cap > 0 && header.app_dir[0])
+        snprintf(out_app_dir, app_dir_cap, "%s", header.app_dir);
+    return 1;
+}
+
+int host_handoff_save(const char *path, int win_w, int win_h) {
+    if (!path || !path[0]) return 0;
+    if (g_rt.split_mode && host_supervisor_alive()) host_capture_snapshot();
+
+    HostHandoffHeader header;
+    memset(&header, 0, sizeof(header));
+    header.magic = HOST_HANDOFF_MAGIC;
+    header.version = HOST_HANDOFF_VERSION;
+    header.win_w = win_w >= 200 ? win_w : 1280;
+    header.win_h = win_h >= 200 ? win_h : 800;
+    snprintf(header.app_dir, sizeof(header.app_dir), "%s", g_rt.app_dir);
+
+    const unsigned char *snapshot_data = NULL;
+    const unsigned char *undo_data = NULL;
+    if (g_rt.state_snapshot &&
+        g_rt.state_snapshot_len > sizeof(GuestSnapshotHeader) &&
+        g_rt.state_snapshot_len <= GMSG_MAX_PAYLOAD) {
+        header.snapshot_len = (U32)g_rt.state_snapshot_len;
+        snapshot_data = g_rt.state_snapshot;
+        if (checkpoint_undo.data && checkpoint_undo.bytes > 0 &&
+            checkpoint_undo.bytes <= sizeof(((GuestShared *)0)->undo)) {
+            header.undo_len = (U32)checkpoint_undo.bytes;
+            undo_data = checkpoint_undo.data;
+        }
+    }
+
+    char temp_path[1024];
+    int temp_len = snprintf(temp_path, sizeof(temp_path), "%s.tmp.XXXXXX", path);
+    if (temp_len < 0 || (size_t)temp_len >= sizeof(temp_path)) return 0;
+    int fd = mkstemp(temp_path);
+    if (fd < 0) return 0;
+    FILE *file = fdopen(fd, "wb");
+    if (!file) {
+        close(fd);
+        unlink(temp_path);
+        return 0;
+    }
+    int ok = fwrite(&header, sizeof(header), 1, file) == 1 &&
+             (!header.snapshot_len || fwrite(snapshot_data, 1, header.snapshot_len, file) == header.snapshot_len) &&
+             (!header.undo_len || fwrite(undo_data, 1, header.undo_len, file) == header.undo_len) &&
+             fflush(file) == 0;
+    if (fclose(file) != 0) ok = 0;
+    if (!ok || rename(temp_path, path) != 0) {
+        unlink(temp_path);
+        return 0;
+    }
+    return 1;
+}
+
+int host_handoff_restore(const char *path) {
+    if (!path || !path[0]) return 0;
+    FILE *file = fopen(path, "rb");
+    unlink(path);
+    if (!file) return 0;
+
+    HostHandoffHeader header;
+    if (fread(&header, sizeof(header), 1, file) != 1 || !handoff_header_valid(&header)) {
+        fclose(file);
+        return 0;
+    }
+    if (header.snapshot_len == 0) {
+        fclose(file);
+        return 1;
+    }
+    if (!g_rt.split_mode || !host_supervisor_alive() || g_rt.history_total || g_rt.committed_tick) {
+        fclose(file);
+        return 0;
+    }
+
+    unsigned char *snapshot_bytes = (unsigned char *)malloc(header.snapshot_len);
+    unsigned char *undo_bytes = header.undo_len ? (unsigned char *)malloc(header.undo_len) : NULL;
+    if (!snapshot_bytes || (header.undo_len && !undo_bytes)) {
+        free(snapshot_bytes);
+        free(undo_bytes);
+        fclose(file);
+        return 0;
+    }
+    int read_ok = fread(snapshot_bytes, 1, header.snapshot_len, file) == header.snapshot_len &&
+                  (!header.undo_len || fread(undo_bytes, 1, header.undo_len, file) == header.undo_len) &&
+                  fgetc(file) == EOF && !ferror(file);
+    fclose(file);
+    if (!read_ok) {
+        free(snapshot_bytes);
+        free(undo_bytes);
+        return 0;
+    }
+
+    GuestSnapshotHeader guest_header;
+    memcpy(&guest_header, snapshot_bytes, sizeof(guest_header));
+    if (guest_header.magic != GUEST_SNAPSHOT_MAGIC || guest_header.version != GUEST_SNAPSHOT_VERSION) {
+        free(snapshot_bytes);
+        free(undo_bytes);
+        return 0;
+    }
+    guest_header.committed_tick = 0;
+    guest_header.has_prev_input = 0;
+    memset(&guest_header.prev_input, 0, sizeof(guest_header.prev_input));
+    memcpy(snapshot_bytes, &guest_header, sizeof(guest_header));
+
+    unsigned char *old_snapshot = g_rt.state_snapshot;
+    size_t old_snapshot_len = g_rt.state_snapshot_len;
+    unsigned char *old_undo = checkpoint_undo.data;
+    size_t old_undo_bytes = checkpoint_undo.bytes;
+
+    g_rt.state_snapshot = snapshot_bytes;
+    g_rt.state_snapshot_len = header.snapshot_len;
+    checkpoint_undo.data = undo_bytes;
+    checkpoint_undo.bytes = header.undo_len;
+
+    if (replay_range(0, 0, 1) < 0) {
+        g_rt.state_snapshot = old_snapshot;
+        g_rt.state_snapshot_len = old_snapshot_len;
+        checkpoint_undo.data = old_undo;
+        checkpoint_undo.bytes = old_undo_bytes;
+        free(snapshot_bytes);
+        free(undo_bytes);
+        if (host_supervisor_respawn_with_replay() == 0)
+            memset(&g_rt.overlay, 0, sizeof(g_rt.overlay));
+        return 0;
+    }
+
+    free(old_snapshot);
+    free(old_undo);
+    reset_session_input();
+    g_rt.state_snapshot_frame = g_rt.frames_since_snapshot = 0;
+    host_capture_snapshot();
+    platform_emit_status("HOST_HANDOFF_RESTORED");
+    return 1;
+}
+
+void host_poll_binary_update(double now_sec) {
+    if (!g_rt.exe_path[0] || g_rt.exe_ino == 0) return;
+    struct stat current;
+    if (stat(g_rt.exe_path, &current) != 0) {
+        g_rt.exe_change_seen_sec = 0.0;
+        return;
+    }
+    int changed = (current.st_dev != g_rt.exe_dev ||
+                   current.st_ino != g_rt.exe_ino ||
+                   current.st_size != g_rt.exe_size ||
+                   !platform_timespec_eq(current.st_mtim, g_rt.exe_mtim));
+    if (!changed) {
+        g_rt.exe_change_seen_sec = 0.0;
+        return;
+    }
+    if (g_rt.host_outdated) return;
+
+    int pending_matches = g_rt.exe_change_seen_sec > 0.0 &&
+                          current.st_ino == g_rt.exe_pending_ino &&
+                          current.st_size == g_rt.exe_pending_size &&
+                          platform_timespec_eq(current.st_mtim, g_rt.exe_pending_mtim);
+    if (!pending_matches) {
+        g_rt.exe_pending_ino = current.st_ino;
+        g_rt.exe_pending_size = current.st_size;
+        g_rt.exe_pending_mtim = current.st_mtim;
+        g_rt.exe_change_seen_sec = now_sec;
+        return;
+    }
+    if (now_sec - g_rt.exe_change_seen_sec >= 0.25 &&
+        current.st_size > 0 && access(g_rt.exe_path, X_OK) == 0) {
+        g_rt.host_outdated = 1;
+        __atomic_store_n(&g_rt.snap_host_outdated, 1, __ATOMIC_RELAXED);
+        g_rt.force_redraw = 1;
+        char status_line[1100];
+        snprintf(status_line, sizeof(status_line), "HOST_OUTDATED path=%s", g_rt.exe_path);
+        platform_emit_status(status_line);
+        fprintf(stderr, "[host] binary updated on disk: %s\n", g_rt.exe_path);
+    }
+}
+
 /* ================= Guest audio forwarding (IPC to Host) ================= */
 /* Wire payload: {float freq; int32 ms; float vol; int32 frames; int32 channels;
    float samples[frames*channels]} — freq<0 means raw push (no tone gen). */

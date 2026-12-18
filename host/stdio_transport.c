@@ -95,6 +95,7 @@ static int try_fast_reply(char *line, int reply_fd) {
     int gen = __atomic_load_n(&g_rt.snap_gen, __ATOMIC_RELAXED);
     int overlay = __atomic_load_n(&g_rt.snap_overlay, __ATOMIC_RELAXED);
     int alive = __atomic_load_n(&g_rt.snap_guest_alive, __ATOMIC_RELAXED);
+    int host_outdated = __atomic_load_n(&g_rt.snap_host_outdated, __ATOMIC_RELAXED);
     uint64 frame = __atomic_load_n(&g_rt.snap_frame, __ATOMIC_RELAXED);
     uint64 committed = __atomic_load_n(&g_rt.snap_committed_tick, __ATOMIC_RELAXED);
     uint64 error_tick = __atomic_load_n(&g_rt.snap_recovery_error_tick, __ATOMIC_RELAXED);
@@ -109,11 +110,11 @@ static int try_fast_reply(char *line, int reply_fd) {
     char text[1024];
     if (is_status) {
         snprintf(text, sizeof(text),
-                 "OK phase=%s app=%s split=%d guest_alive=%d gen=%d overlay=%d frame=%llu history_total=%llu committed_tick=%llu recovery_error_stage=%s recovery_error_tick=%llu phase_age_ms=%.1f headless=%d bounds=%d stopping=%d stdio=1%s\nEND\n",
+                 "OK phase=%s app=%s split=%d guest_alive=%d gen=%d overlay=%d frame=%llu history_total=%llu committed_tick=%llu recovery_error_stage=%s recovery_error_tick=%llu phase_age_ms=%.1f headless=%d bounds=%d stopping=%d stdio=1 host_outdated=%d%s\nEND\n",
                  phases[phase & 3], g_rt.app_dir, g_rt.split_mode, alive, gen, overlay,
                  (unsigned long long)frame, (unsigned long long)frame, (unsigned long long)committed,
                  error_stage[0] ? error_stage : "none", (unsigned long long)error_tick, age_ms,
-                 g_rt.headless, g_rt.use_bounds, g_rt.host_stop_requested,
+                 g_rt.headless, g_rt.use_bounds, g_rt.host_stop_requested, host_outdated,
                  overlay ? " hint=fault" : "");
     } else {
         snprintf(text, sizeof(text),

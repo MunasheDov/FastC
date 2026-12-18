@@ -72,6 +72,7 @@ typedef struct {
     char  app_state_path[320];
     int   headless;
     int   no_watch;
+    int   no_host_watch;
     int   use_bounds;
     int   win_w;
     int   win_h;
@@ -174,12 +175,28 @@ typedef struct {
     /* Diagnostics */
     int         mcp_stdio_on;     /* stdout is JSON-RPC; status goes to stderr */
     int         host_stop_requested; /* graceful stop deferred to frame boundary */
+    int         host_restart_requested; /* state-preserving execv restart at frame boundary */
+    int         host_outdated;    /* running Host binary was replaced on disk */
+    char        exe_path[1024];   /* resolved Host executable path watched for rebuilds */
+    dev_t       exe_dev;
+    ino_t       exe_ino;
+    off_t       exe_size;
+    struct timespec exe_mtim;
+    ino_t       exe_pending_ino;
+    off_t       exe_pending_size;
+    struct timespec exe_pending_mtim;
+    double      exe_change_seen_sec;
+    float       host_pill_x;
+    float       host_pill_y;
+    float       host_pill_w;
+    float       host_pill_h;
     /* Atomic status snapshot (comms-thread readable; frame loop publishes).
        Plain int32/uint64 fields updated with __atomic stores only. */
     volatile int32  snap_phase;       /* 0 running, 1 stepping, 2 guest_dead, 3 overlay */
     volatile int32  snap_gen;
     volatile int32  snap_overlay;
     volatile int32  snap_guest_alive;
+    volatile int32  snap_host_outdated;
     volatile uint64 snap_frame;       /* history_total at publish */
     volatile uint64 snap_committed_tick;
     volatile uint64 snap_recovery_error_tick;
@@ -325,6 +342,11 @@ int host_timeline_seek(U64 target);
 int host_switch_app(const char *canonical_path);
 int host_save_blob(void);
 int host_resume_blob(const void *data, size_t len);
+int host_handoff_peek(const char *path, int *out_win_w, int *out_win_h,
+                      char *out_app_dir, size_t app_dir_cap);
+int host_handoff_save(const char *path, int win_w, int win_h);
+int host_handoff_restore(const char *path);
+void host_poll_binary_update(double now_sec);
 void launcher_init(int explicit_app, int fresh);
 void launcher_started(int success);
 void launcher_poll(void);

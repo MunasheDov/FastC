@@ -721,6 +721,7 @@ void host_publish_status_snapshot(void) {
     __atomic_store_n(&g_rt.snap_overlay, g_rt.overlay.active, __ATOMIC_RELAXED);
     __atomic_store_n(&g_rt.snap_guest_alive,
                      g_rt.split_mode ? (host_supervisor_alive() ? 1 : 0) : 1, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_rt.snap_host_outdated, g_rt.host_outdated, __ATOMIC_RELAXED);
     __atomic_store_n(&g_rt.snap_frame, g_rt.history_total, __ATOMIC_RELAXED);
     __atomic_store_n(&g_rt.snap_committed_tick, g_rt.committed_tick, __ATOMIC_RELAXED);
     __atomic_store_n(&g_rt.snap_recovery_error_tick, g_rt.recovery_error_tick, __ATOMIC_RELAXED);

@@ -825,11 +825,11 @@ static void render_overlays(const FrameOutput *out, Vec2 mp, int win_w, int win_
     render_flush_all();
 }
 
-static void render_clang_badge(int win_w, int win_h) {
+static float render_clang_badge(int win_w, int win_h) {
     pthread_mutex_lock(&g_rt.clang_mu);
     int done = g_rt.clang_done, warns = g_rt.clang_warns, errs = g_rt.clang_errs;
     pthread_mutex_unlock(&g_rt.clang_mu);
-    if (!done) return;
+    if (!done) return (float)win_w - 10.0f;
 
     char badge[64];
     mu_Color fg = {152, 160, 174, 215};
@@ -849,6 +849,40 @@ static void render_clang_badge(int win_w, int win_h) {
     gl_draw_rect(x, y, bw, bh, (mu_Color){28, 31, 37, 225});
     gl_draw_rect_outline(x, y, bw, bh, (mu_Color){58, 63, 72, 220});
     gl_draw_text(2, x + 8.0f, y + 4.0f, sz, badge, fg);
+    return x - 8.0f;
+}
+
+static int render_host_update_pill(int win_w, int win_h, Vec2 mp, float right_x) {
+    if (!g_rt.host_outdated) {
+        g_rt.host_pill_x = g_rt.host_pill_y = 0.0f;
+        g_rt.host_pill_w = g_rt.host_pill_h = 0.0f;
+        return 0;
+    }
+    const char *label = recorder_is_active()
+        ? "Host updated · Restart after rec"
+        : "Host updated · Restart";
+    float sz = 15.0f;
+    float tw = backend_measure_text(2, sz, label, (int32)strlen(label));
+    float bw = ceilf(tw + 18.0f), bh = 22.0f;
+    float x = floorf(right_x - bw);
+    if (x < 10.0f) x = 10.0f;
+    float y = floorf((float)win_h - bh - 8.0f);
+    (void)win_w;
+    g_rt.host_pill_x = x;
+    g_rt.host_pill_y = y;
+    g_rt.host_pill_w = bw;
+    g_rt.host_pill_h = bh;
+
+    int hovered = !g_rt.overlay.active &&
+                  mp.x >= x && mp.x <= x + bw &&
+                  mp.y >= y && mp.y <= y + bh;
+    mu_Color bg = hovered ? (mu_Color){46, 62, 86, 246} : (mu_Color){34, 44, 58, 238};
+    mu_Color border = hovered ? (mu_Color){118, 156, 210, 255} : (mu_Color){86, 114, 154, 240};
+    mu_Color fg = hovered ? (mu_Color){240, 246, 254, 255} : (mu_Color){216, 228, 244, 245};
+    gl_draw_rect(x, y, bw, bh, bg);
+    gl_draw_rect_outline(x, y, bw, bh, border);
+    gl_draw_text(2, x + 9.0f, y + 4.0f, sz, label, fg);
+    return hovered;
 }
 
 static void render_crash_overlay(int win_w, int win_h) {
@@ -998,12 +1032,13 @@ void backend_present(const DrawStream *ds, const FrameOutput *out, Vec2 mp, int 
         if (desired_w && desired_h && (desired_w != win_w || desired_h != win_h))
             XResizeWindow(g_dpy, g_win, (unsigned)desired_w, (unsigned)desired_h);
     }
-    backend_set_cursor_hand(out->want_hand_cursor);
     fastc_prof_begin("render_draw_stream");
     render_draw_stream(ds, win_w, win_h, out->font_px > 0.0f ? out->font_px : 16.0f);
     fastc_prof_end();
     render_overlays(out, mp, win_w, win_h);
-    render_clang_badge(win_w, win_h);
+    float right_edge = render_clang_badge(win_w, win_h);
+    int pill_hovered = render_host_update_pill(win_w, win_h, mp, right_edge);
+    backend_set_cursor_hand(out->want_hand_cursor || pill_hovered);
     render_crash_overlay(win_w, win_h);
     render_flush_all();
     {
@@ -1384,6 +1419,17 @@ void backend_pump_events(void) {
                     g_rt.mouse_pos.y >= g_rt.overlay.close_btn_y &&
                     g_rt.mouse_pos.y <= g_rt.overlay.close_btn_y + g_rt.overlay.close_btn_h) {
                     g_rt.overlay.active = 0;
+                    g_rt.force_redraw = 1;
+                    break;
+                }
+                if (!g_rt.overlay.active && g_rt.host_outdated && ev.xbutton.button == 1 &&
+                    g_rt.host_pill_w > 0.0f &&
+                    g_rt.mouse_pos.x >= g_rt.host_pill_x &&
+                    g_rt.mouse_pos.x <= g_rt.host_pill_x + g_rt.host_pill_w &&
+                    g_rt.mouse_pos.y >= g_rt.host_pill_y &&
+                    g_rt.mouse_pos.y <= g_rt.host_pill_y + g_rt.host_pill_h) {
+                    g_rt.host_restart_requested = 1;
+                    g_rt.running = 0;
                     g_rt.force_redraw = 1;
                     break;
                 }

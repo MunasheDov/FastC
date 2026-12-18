@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import re
 import select
+import shutil
 import signal
 import socket
 import subprocess
@@ -39,13 +40,13 @@ void draw(App *app, AppState *st) {
 '''
 
 class Host:
-    def __init__(self, directory, split=True, bounds=True, env=None):
+    def __init__(self, directory, split=True, bounds=True, env=None, exe=None):
         self.directory = directory
         parent, child = socket.socketpair()
         self.sock = parent
         self.buf = b''
         self.log = open(directory / ('split.log' if split else 'local.log'), 'wb')
-        args = [str(ROOT / 'bin/fastc'), '--app', str(directory),
+        args = [str(exe or (ROOT / 'bin/fastc')), '--app', str(directory),
                 '--headless', '--no-watch', '--stdio', '--split' if split else '--no-split',
                 '--status-out', str(directory / 'status.log')]
         if not bounds:
@@ -468,6 +469,74 @@ void draw(App *app, AppState *st) {
         (directory / 'app_state.h').write_text(STATE)
         (directory / 'app.c').write_text(APP)
 
+def host_binary_restart(directory):
+    (directory / 'app_state.h').write_text('typedef struct AppState { int value; } AppState;\n')
+    (directory / 'app.c').write_text('''#include "fastc.h"
+#include "app_state.h"
+void setup(App *app, AppState *st) { (void)st; app->window.event_driven = 1; }
+void draw(App *app, AppState *st) {
+    if (key_went_down(&app->input, '1')) {
+        undo_push(app, &st->value, sizeof(st->value));
+        st->value += 10;
+    }
+}
+''')
+    temp_exe = ROOT / 'bin' / f'.fastc-restart-test-{os.getpid()}'
+    temp_new = ROOT / 'bin' / f'.fastc-restart-test-new-{os.getpid()}'
+    state_home = directory / 'xdg_state'
+    state_home.mkdir(exist_ok=True)
+    shutil.copy2(ROOT / 'bin/fastc', temp_exe)
+    h = Host(directory, split=True, exe=temp_exe, env={'XDG_STATE_HOME': str(state_home)})
+    try:
+        def val():
+            return int(re.search(r'value = (-?\d+)', h.ok('dump state'))[1])
+        orig_pid = h.proc.pid
+        assert 'host_outdated=0' in h.ok('status')
+        h.ok('input key 1'); h.ok('step 1')
+        h.ok('input key 1'); h.ok('step 1')
+        assert val() == 20
+
+        # Atomically replace the running Host binary on disk (new inode).
+        shutil.copy2(ROOT / 'bin/fastc', temp_new)
+        os.replace(temp_new, temp_exe)
+        deadline = time.monotonic() + 2.0
+        st = ''
+        while time.monotonic() < deadline:
+            st = h.ok('status')
+            if 'host_outdated=1' in st:
+                break
+            time.sleep(0.05)
+        assert 'host_outdated=1' in st, st
+
+        # Trigger state-preserving execv restart; same PID comes back with live state + undo.
+        reply = h.ok('host_restart')
+        assert 'OK host_restarting' in reply, reply
+        deadline = time.monotonic() + 5.0
+        st2 = ''
+        while time.monotonic() < deadline:
+            time.sleep(0.05)
+            assert h.proc.poll() is None, 'restarted host exited unexpectedly'
+            st2 = h.ok('status')
+            if 'guest_alive=1' in st2 and 'host_outdated=0' in st2:
+                break
+        assert h.proc.pid == orig_pid
+        assert 'host_outdated=0' in st2 and 'guest_alive=1' in st2, st2
+        assert val() == 20, 'AppState did not survive host_restart'
+
+        # Undo stack must also survive execv.
+        h.ok('input keydown ctrl'); h.ok('input key z'); h.ok('step 1'); h.ok('input keyup ctrl')
+        assert val() == 10, 'undo history did not survive host_restart'
+
+        handoffs = list((state_home / 'fastc').glob('handoff-*.bin')) if (state_home / 'fastc').exists() else []
+        assert not handoffs, f'stale handoff files left behind: {handoffs}'
+    finally:
+        h.close()
+        for p in (temp_exe, temp_new):
+            if p.exists():
+                p.unlink()
+        (directory / 'app_state.h').write_text(STATE)
+        (directory / 'app.c').write_text(APP)
+
 def main():
     SCRATCH.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='recovery-', dir=SCRATCH) as tmp:
@@ -478,6 +547,7 @@ def main():
         undo_split(directory)
         history_gap(directory)
         guest_api_polish(directory)
+        host_binary_restart(directory)
         # Autonomous ticks also advance between commands. Change on every tick.
         (directory / 'app.c').write_text('''#include "fastc.h"
 #include "app_state.h"

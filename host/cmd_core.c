@@ -55,6 +55,7 @@ void ctl_write_help(FILE *out, const char *topic) {
             "  dump input                    Marshal print of last completed FrameInput snapshot\n"
             "  dump layout [all|text|rects|widgets] Dump draw commands or interactive widget keys/hitboxes\n"
             "  warnings                      Return latest async clang -Wall/-Wextra/-Wshadow/-Wconversion check\n"
+            "  host_restart                  Re-exec the Host binary on disk while preserving live Guest state and undo history\n"
             "  help <cmd>                    Detailed syntax and example for a single command\n"
             "END\n");
         return;
@@ -97,12 +98,12 @@ void ctl_write_help(FILE *out, const char *topic) {
         fprintf(out, "OK cmd=status\n  syntax: status\n  reply:  OK phase=.. split=.. guest=.. overlay=.. gen=.. history=.. (see also ping)\nEND\n");
     } else if (strcmp(topic, "guest_kill") == 0 || strcmp(topic, "guest_restart") == 0) {
         fprintf(out, "OK cmd=guest\n  syntax: guest_kill [grace_ms] | guest_restart [noreplay]\n  reply:  OK guest_killed/guest_restarted ...\nEND\n");
-    } else if (strcmp(topic, "host_stop") == 0 || strcmp(topic, "host_kill") == 0) {
-        fprintf(out, "OK cmd=host\n  syntax: host_stop | host_kill\n  reply:  OK host_stopping / (kill: no reply guarantee)\nEND\n");
+    } else if (strcmp(topic, "host_stop") == 0 || strcmp(topic, "host_kill") == 0 || strcmp(topic, "host_restart") == 0) {
+        fprintf(out, "OK cmd=host\n  syntax: host_restart | host_stop | host_kill\n  reply:  OK host_restarting (state-preserving execv) / OK host_stopping / (kill: no reply guarantee)\nEND\n");
     } else if (strcmp(topic, "ping") == 0) {
         fprintf(out, "OK cmd=ping\n  syntax: ping\n  reply:  OK pong app=<dir> gen=<N> bounds=<0|1> headless=<0|1> overlay=<0|1>\nEND\n");
     } else {
-        static const char *const CMDS[] = {"ping","status","fault","guest_kill","guest_restart","host_stop","host_kill","reload","step","eval","input","screenshot","dump","inspect","diff","warnings","audio_stats","audio_tone","audio_dump","probe","help"};
+        static const char *const CMDS[] = {"ping","status","fault","guest_kill","guest_restart","host_restart","host_stop","host_kill","reload","step","eval","input","screenshot","dump","inspect","diff","warnings","audio_stats","audio_tone","audio_dump","probe","help"};
         const char *sug = platform_suggest(topic, CMDS, (int)(sizeof(CMDS)/sizeof(CMDS[0])));
         fprintf(out, "ERR unknown_topic got=%s%s%s valid=ping,reload,step,eval,input,screenshot,dump,inspect,diff,fault,warnings,help\n",
                 topic, sug ? " did_you_mean=" : "", sug ? sug : "");
@@ -195,7 +196,8 @@ void ctl_print_cli_usage(FILE *fp) {
         "  --size <WxH>        Initial window / virtual viewport size (default: 1280x800)\n"
         "  --headless          Run without X11/GL window (for CI / agent-only testing)\n"
         "  --fresh             Skip saved state on graphical split startup (Ctrl+P selects apps)\n"
-        "  --no-watch          Disable 100ms file-watcher auto-reload\n"
+        "  --no-watch          Disable 100ms file-watcher auto-reload (and auto Host self-restart)\n"
+        "  --no-host-watch     Show an update pill instead of auto-restarting when bin/fastc is rebuilt\n"
         "  --no-bounds         Disable libtcc -b bounds checking (default: ON)\n"
         "  --status-out <path> Plain-text status/crash log file (default: /tmp/fastc.log)\n"
         "  --jit-bench         Run 4 in-memory JIT compiles and exit\n"
@@ -592,8 +594,9 @@ int cmd_execute_line(char *cmd_line, FILE *reply, FrameInput *in_template, Input
         fprintf(reply, "OK pong app=%s gen=%d bounds=%d headless=%d overlay=%d\n",
                 g_rt.app_dir, g_rt.active_gen, g_rt.use_bounds, g_rt.headless, g_rt.overlay.active);
     } else if (strcmp(cmd_line, "status") == 0) {
+        host_poll_binary_update(platform_now_sec());
         const char *phase = g_rt.guest_dead ? "guest_dead" : (g_rt.overlay.active ? "overlay" : "running");
-        fprintf(reply, "OK phase=%s app=%s split=%d guest_alive=%d guest_pid=%d gen=%d overlay=%d headless=%d bounds=%d history=%d history_total=%llu committed_tick=%llu recovery_error_stage=%s recovery_error_tick=%llu stopping=%d mcp_stdio=%d\n",
+        fprintf(reply, "OK phase=%s app=%s split=%d guest_alive=%d guest_pid=%d gen=%d overlay=%d headless=%d bounds=%d history=%d history_total=%llu committed_tick=%llu recovery_error_stage=%s recovery_error_tick=%llu stopping=%d mcp_stdio=%d host_outdated=%d\n",
                 phase, g_rt.app_dir, g_rt.split_mode,
                 host_supervisor_alive(), (int)g_rt.guest_pid, g_rt.active_gen,
                 g_rt.overlay.active, g_rt.headless, g_rt.use_bounds,
@@ -601,7 +604,7 @@ int cmd_execute_line(char *cmd_line, FILE *reply, FrameInput *in_template, Input
                 (unsigned long long)g_rt.committed_tick,
                 g_rt.recovery_error_stage[0] ? g_rt.recovery_error_stage : "none",
                 (unsigned long long)g_rt.recovery_error_tick,
-                g_rt.host_stop_requested, g_rt.mcp_stdio_on);
+                g_rt.host_stop_requested, g_rt.mcp_stdio_on, g_rt.host_outdated);
         if (g_rt.overlay.active && g_rt.overlay.summary[0])
             fprintf(reply, "  overlay: kind=%s loc=%s:%d func=%s %s (use \"fault\" for snippet/bt)\n",
                     g_rt.overlay.kind[0] ? g_rt.overlay.kind : "fault",
@@ -654,6 +657,15 @@ int cmd_execute_line(char *cmd_line, FILE *reply, FrameInput *in_template, Input
                 if (!strcmp(g_rt.recovery_error_stage, "reproduced_crash") && g_rt.overlay.active)
                     host_format_fault_report(reply, NULL);
             }
+        }
+    } else if (strcmp(cmd_line, "host_restart") == 0) {
+        if (!g_rt.exe_path[0] || access(g_rt.exe_path, X_OK) != 0) {
+            fprintf(reply, "ERR host_restart_unavailable path=%s\n",
+                    g_rt.exe_path[0] ? g_rt.exe_path : "unknown");
+        } else {
+            g_rt.host_restart_requested = 1;
+            g_rt.running = 0;
+            fprintf(reply, "OK host_restarting path=%s\n", g_rt.exe_path);
         }
     } else if (strcmp(cmd_line, "host_stop") == 0) {
         g_rt.host_stop_requested = 1;
