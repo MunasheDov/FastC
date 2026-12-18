@@ -109,4 +109,21 @@ typedef struct {
     i32  applied_board_w;
     i32  applied_board_h;
     i32  applied_board_hidden;
+    /* Visual polish & QoL (appended; zero-defaults work cleanly on migration). */
+    i32  muted;
+    i32  hide_ghost;
+    i32  last_was_rotate;
+    i32  last_tspin;
+    float elapsed_sec;
+    float drop_trail_timer;
+    i32  drop_trail_type;
+    i32  drop_trail_rot;
+    i32  drop_trail_x;
+    i32  drop_trail_y0;
+    i32  drop_trail_y1;
+    float lock_flash_timer;
+    i32  lock_flash_type;
+    i32  lock_flash_rot;
+    i32  lock_flash_x;
+    i32  lock_flash_y;
 } AppState;
