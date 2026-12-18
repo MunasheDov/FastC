@@ -273,7 +273,7 @@ static PaneHeaderAction diff_view_pane(App *app, AppState *state, const ProjectA
     int nav_w = want_nav ? 56 : 0;
     int inline_splits = pane_show_inline_splits(state, pane_index, width);
     int budget_no_ov = pane_middle_budget(state, width, 0);
-    int scope_w = 98;
+    int scope_w = 82;
     int hunks_w = 58 + 4 + 58;
     int all_req_w = nav_w + scope_w + 4 + hunks_w + 8;
     int has_view_overflow = 0;
@@ -313,37 +313,27 @@ static PaneHeaderAction diff_view_pane(App *app, AppState *state, const ProjectA
     if (show_nav) {
         pane_make_key(key, pane_index, "nav_back");
         UIWidget *b_btn = ui_button(app, key, "");
-        style(b_btn, 24, 24, 0, EDGE_BG);
-        b_btn->flags |= UI_RAISED;
         b_btn->icon = UI_ICON_CHEVRON_LEFT;
-        b_btn->color = can_back ? LIGHT_FG : DIM_FG;
         b_btn->tooltip = can_back ? "Back to previous location\nAlt+Left or Mouse Back"
                                   : "No previous location";
-        if (locked || !can_back) b_btn->flags |= UI_DISABLED;
-        if (ui_clicked(app, b_btn)) nav_step(app, state, api, -1);
+        if (btn_quiet(app, b_btn, 24, 0, locked || !can_back)) nav_step(app, state, api, -1);
 
         pane_make_key(key, pane_index, "nav_fwd");
         UIWidget *f_btn = ui_button(app, key, "");
-        style(f_btn, 24, 24, 0, EDGE_BG);
-        f_btn->flags |= UI_RAISED;
         f_btn->icon = UI_ICON_CHEVRON_RIGHT;
-        f_btn->color = can_fwd ? LIGHT_FG : DIM_FG;
         f_btn->tooltip = can_fwd ? "Forward to next location\nAlt+Right or Mouse Forward"
                                  : "No forward location";
-        if (locked || !can_fwd) f_btn->flags |= UI_DISABLED;
-        if (ui_clicked(app, f_btn)) nav_step(app, state, api, +1);
+        if (btn_quiet(app, f_btn, 24, 0, locked || !can_fwd)) nav_step(app, state, api, +1);
     }
     if (show_scope) {
         pane_make_key(key, pane_index, "diff_scope");
-        UIWidget *scope_btn = ui_button(app, key, state->diff_all_files ? "All changes" : "Selected file");
-        style(scope_btn, scope_w, 24, 6, state->diff_all_files ? ACTIVE_BG : EDGE_BG);
-        scope_btn->flags |= UI_RAISED;
-        if (state->diff_all_files) scope_btn->border = (DrawColor){84, 142, 216, 255};
+        UIWidget *scope_btn = ui_button(app, key, "All files");
         scope_btn->tooltip = state->diff_all_files
-            ? "Showing all uncommitted repository changes\nClick to show only the selected file"
-            : "Showing diff for the selected file\nClick to show all repository changes";
-        if (locked) scope_btn->flags |= UI_DISABLED;
-        if (ui_clicked(app, scope_btn)) diff_toggle_scope(app, state, api, pane_index);
+            ? "Showing all uncommitted repository changes\nUncheck to show only the selected file"
+            : "Showing diff for the selected file\nCheck to show all repository changes";
+        if (checkbox_btn(app, scope_btn, scope_w, state->diff_all_files, locked)) {
+            diff_toggle_scope(app, state, api, pane_index);
+        }
     }
 
     if (show_stats) {
@@ -368,21 +358,13 @@ static PaneHeaderAction diff_view_pane(App *app, AppState *state, const ProjectA
     if (show_hunks) {
         pane_make_key(key, pane_index, "hunk_prev");
         UIWidget *prev_btn = ui_button(app, key, "\xe2\x80\xb9 Hunk");
-        style(prev_btn, 58, 24, 5, EDGE_BG);
-        prev_btn->flags |= UI_RAISED;
-        prev_btn->color = has_hunks ? LIGHT_FG : DIM_FG;
         prev_btn->tooltip = has_hunks ? "Jump to previous diff hunk" : "No diff hunks available";
-        if (locked || !has_hunks) prev_btn->flags |= UI_DISABLED;
-        if (ui_clicked(app, prev_btn)) diff_jump_hunk(state, pane_index, -1);
+        if (btn_quiet(app, prev_btn, 58, 0, locked || !has_hunks)) diff_jump_hunk(state, pane_index, -1);
 
         pane_make_key(key, pane_index, "hunk_next");
         UIWidget *next_btn = ui_button(app, key, "Hunk \xe2\x80\xba");
-        style(next_btn, 58, 24, 5, EDGE_BG);
-        next_btn->flags |= UI_RAISED;
-        next_btn->color = has_hunks ? LIGHT_FG : DIM_FG;
         next_btn->tooltip = has_hunks ? "Jump to next diff hunk" : "No diff hunks available";
-        if (locked || !has_hunks) next_btn->flags |= UI_DISABLED;
-        if (ui_clicked(app, next_btn)) diff_jump_hunk(state, pane_index, +1);
+        if (btn_quiet(app, next_btn, 58, 0, locked || !has_hunks)) diff_jump_hunk(state, pane_index, +1);
     }
 
     PaneHeaderAction header_action = pane_header_end(app, state, pane_index, width, locked, has_view_overflow);
@@ -435,13 +417,14 @@ static PaneHeaderAction diff_view_pane(App *app, AppState *state, const ProjectA
             sb_u64(&cb, (u64)(u32)node_index);
 
             UIWidget *chip = ui_button(app, ckey, "%s", name);
+            ui_apply_role(chip, active_chip ? UI_ROLE_SECONDARY : UI_ROLE_QUIET);
             chip->width = ui_text_size();
             chip->height = ui_px(22);
-            chip->padding = 6;
-            chip->flags |= UI_RAISED | UI_ELLIPSIS;
-            chip->background = active_chip ? ACTIVE_BG : EDGE_BG;
+            chip->pad_x = 6.0f;
+            chip->pad_y = 2.0f;
+            chip->flags |= UI_ELLIPSIS;
             unsigned char st_code = view->tree[node_index].git_status;
-            chip->color = active_chip ? (DrawColor){244, 248, 255, 255}
+            chip->color = active_chip ? LIGHT_FG
                         : st_code == PROJECT_GIT_ADDED ? (DrawColor){146, 224, 168, 255}
                         : st_code == PROJECT_GIT_UNTRACKED ? (DrawColor){142, 196, 248, 255}
                         : (DrawColor){242, 200, 132, 255};

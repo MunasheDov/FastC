@@ -282,7 +282,7 @@ static void options_drawer_draw(App *app, AppState *st, const ProjectAPI *api, i
 
     UIWidget *reset_btn = ui_button(app, "opt_reset", "Reset");
     reset_btn->tooltip = "Reset managerc.ini to commented defaults";
-    if (action(app, reset_btn, 52, 0, 0) && api && api->request) {
+    if (btn_quiet(app, reset_btn, 52, 0, 0) && api && api->request) {
         api->request("opt-reset");
         g_opt_ui.dirty_mask = 0;
         g_opt_ui.hue_slider_init = 0;
@@ -290,7 +290,7 @@ static void options_drawer_draw(App *app, AppState *st, const ProjectAPI *api, i
     UIWidget *close_btn = ui_button(app, "opt_close", "");
     close_btn->icon = UI_ICON_CLOSE;
     close_btn->tooltip = "Close Options (Esc or Ctrl+,)";
-    if (action(app, close_btn, 24, 0, 0)) st->options_open = 0;
+    if (btn_quiet(app, close_btn, 24, 0, 0)) st->options_open = 0;
     ui_end(app);
 
     /* ---- Git Diff section ---- */
@@ -305,7 +305,7 @@ static void options_drawer_draw(App *app, AppState *st, const ProjectAPI *api, i
     slbl->color = MUTED_FG;
     UIWidget *sdd = ui_dropdown(app, "opt_git_style", &st->opt_git_diff_style, &live_style,
                                 OPT_GIT_STYLE_LABELS, GIT_DIFF_STYLE_COUNT);
-    style(sdd, 0, 24, 8, EDGE_BG);
+    dropdown_size(sdd, 0);
     sdd->tooltip = "How modified files scale by lines changed\nHover options for live treemap preview";
     if (ui_signal(app, sdd).changed) {
         options_send_str(api, "git_diff", "style", OPT_GIT_STYLE_KEYS[Clamp(0, st->opt_git_diff_style, GIT_DIFF_STYLE_COUNT - 1)]);
@@ -319,18 +319,11 @@ static void options_drawer_draw(App *app, AppState *st, const ProjectAPI *api, i
     ramp->tooltip = "Left: untouched gray  \xc2\xb7  Right: modified ramp with center-point tick";
 
     options_begin_row(app, "opt_r_scale");
-    UIWidget *sclbl = ui_label(app, "opt_l_scale", "Line scale");
-    sclbl->width = ui_px(96);
-    sclbl->height = ui_px(24);
-    sclbl->padding = 0;
-    sclbl->color = MUTED_FG;
-    UIWidget *scale_btn = ui_button(app, "opt_git_scale",
-                                    st->opt_git_diff_log_scale ? "Log relative" : "Linear relative");
-    scale_btn->tooltip = "Log highlights small vs large diffs; Linear scales strictly proportionally";
-    if (action(app, scale_btn, 0, st->opt_git_diff_log_scale, 0)) {
-        undo_push(app, &st->opt_git_diff_log_scale, sizeof(st->opt_git_diff_log_scale));
-        st->opt_git_diff_log_scale = !st->opt_git_diff_log_scale;
-        undo_commit(app);
+    UIWidget *scale_cb = ui_checkbox(app, "opt_git_scale", &st->opt_git_diff_log_scale, "Log relative line scale");
+    scale_cb->width = ui_fill();
+    scale_cb->height = ui_px(24);
+    scale_cb->tooltip = "Log highlights small vs large diffs; unchecked scales strictly linearly";
+    if (ui_signal(app, scale_cb).changed) {
         options_send_str(api, "git_diff", "scale", st->opt_git_diff_log_scale ? "log" : "linear");
     }
     ui_end(app);
@@ -348,8 +341,8 @@ static void options_drawer_draw(App *app, AppState *st, const ProjectAPI *api, i
                        3, "treemap", "chroma_boost", 2);
 
     options_begin_row(app, "opt_r_toggles");
-    UIWidget *wbtn = ui_button(app, "opt_wrap", st->hide_wrappers ? "Folders: Off" : "Folders: On");
-    if (action(app, wbtn, 0, st->hide_wrappers, 0)) {
+    UIWidget *wbtn = ui_button(app, "opt_wrap", "Show folders");
+    if (checkbox_btn(app, wbtn, 0, !st->hide_wrappers, 0)) {
         int primary = pane_primary_treemap(st);
         undo_push(app, &st->hide_wrappers, sizeof(st->hide_wrappers));
         st->hide_wrappers = !st->hide_wrappers;
@@ -361,8 +354,8 @@ static void options_drawer_draw(App *app, AppState *st, const ProjectAPI *api, i
         undo_commit(app);
         options_send_str(api, "treemap", "hide_wrappers", st->hide_wrappers ? "true" : "false");
     }
-    UIWidget *bbtn = ui_button(app, "opt_bins", st->hide_binaries ? "Bins: Off" : "Bins: On");
-    if (action(app, bbtn, 0, st->hide_binaries, 0)) {
+    UIWidget *bbtn = ui_button(app, "opt_bins", "Show binaries");
+    if (checkbox_btn(app, bbtn, 0, !st->hide_binaries, 0)) {
         int primary = pane_primary_treemap(st);
         undo_push(app, &st->hide_binaries, sizeof(st->hide_binaries));
         st->hide_binaries = !st->hide_binaries;
@@ -379,7 +372,7 @@ static void options_drawer_draw(App *app, AppState *st, const ProjectAPI *api, i
     options_begin_row(app, "opt_r_def");
     UIWidget *save_def = ui_button(app, "opt_save_defaults", "Save current lens & metric as default");
     save_def->tooltip = "Write current Color lens and Metric into [treemap] in managerc.ini";
-    if (action(app, save_def, 0, 0, 0)) {
+    if (btn_secondary(app, save_def, 0, 0)) {
         options_send_str(api, "treemap", "default_metric", OPT_METRIC_KEYS[Clamp(0, st->metric, METRIC_COUNT - 1)]);
         options_send_str(api, "treemap", "default_color", OPT_COLOR_KEYS[Clamp(0, st->color_mode, COLOR_MODE_COUNT - 1)]);
     }
@@ -399,7 +392,7 @@ static void options_drawer_draw(App *app, AppState *st, const ProjectAPI *api, i
         options_begin_row(app, "opt_r_ext");
         UIWidget *edd = ui_dropdown(app, "opt_hue_ext", &st->opt_hue_ext_index, &live_ext,
                                     ext_labels, ext_count);
-        style(edd, 112, 24, 8, EDGE_BG);
+        dropdown_size(edd, 112);
         edd->tooltip = "Select filetype extension to tune its Oklch hue";
 
         int chosen_ext = Clamp(0, live_ext, ext_count - 1);
@@ -447,7 +440,7 @@ static void options_drawer_draw(App *app, AppState *st, const ProjectAPI *api, i
     clbl->color = MUTED_FG;
     UIWidget *cdd = ui_dropdown(app, "opt_panel_chrome", &st->opt_panel_chrome, &live_chrome,
                                 OPT_PANEL_CHROME_LABELS, PANEL_CHROME_COUNT);
-    style(cdd, 0, 24, 8, EDGE_BG);
+    dropdown_size(cdd, 0);
     cdd->tooltip = "A/B pane header & hairline frame style\nHover options for live preview";
     if (ui_signal(app, cdd).changed) {
         options_send_str(api, "ui", "panel_chrome",

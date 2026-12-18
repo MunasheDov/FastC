@@ -220,22 +220,23 @@ static int find_bar(App *app, AppState *st, const ProjectView *v, int width, int
     }
     band(app, "find", Header, 3);
     UIWidget *field = ui_button(app, "query", "Find: %s|", q);
-    field->flags |= UI_ALIGN_LEFT | UI_ELLIPSIS;
     field->tooltip = "Type to search in file\nEnter: next  ·  Shift+Enter: previous  ·  Esc: close";
-    if (action(app, field, 0, st->find_all, st->modal)) st->find_all = st->source_focus = 1;
+    if (btn_secondary(app, field, 0, st->modal)) st->find_all = st->source_focus = 1;
+    field->flags |= UI_ALIGN_LEFT;
+    if (st->find_all) field->background = ACTIVE_BG;
     int compact = width < 280;
     UIWidget *prev_btn = ui_button(app, "prev", compact ? "" : "Prev");
     if (compact) prev_btn->icon = UI_ICON_CHEVRON_LEFT;
     prev_btn->tooltip = "Previous match (Shift+Enter)";
-    int prev = action(app, prev_btn, compact ? 26 : 48, 0, st->modal);
+    int prev = btn_quiet(app, prev_btn, compact ? 26 : 48, 0, st->modal);
     UIWidget *next_btn = ui_button(app, "next", compact ? "" : "Next");
     if (compact) next_btn->icon = UI_ICON_CHEVRON_RIGHT;
     next_btn->tooltip = "Next match (Enter)";
-    int next = action(app, next_btn, compact ? 26 : 48, 0, st->modal);
+    int next = btn_quiet(app, next_btn, compact ? 26 : 48, 0, st->modal);
     UIWidget *close_btn = ui_button(app, "close", "");
     close_btn->icon = UI_ICON_CLOSE;
     close_btn->tooltip = "Close find bar (Esc)";
-    int close = action(app, close_btn, 26, 0, st->modal);
+    int close = btn_quiet(app, close_btn, 26, 0, st->modal);
     ui_end(app);
     if (st->modal) return -1;
     if (close || pressed(app, KEY_ESCAPE)) st->finding = 0;
@@ -425,25 +426,17 @@ static PaneHeaderAction source(App *app, AppState *st, const ProjectAPI *api,
             char nkey[64];
             pane_make_key(nkey, pane_index, "nav_back");
             UIWidget *b_btn = ui_button(app, nkey, "");
-            style(b_btn, 24, 24, 0, EDGE_BG);
-            b_btn->flags |= UI_RAISED;
             b_btn->icon = UI_ICON_CHEVRON_LEFT;
-            b_btn->color = can_back ? LIGHT_FG : DIM_FG;
             b_btn->tooltip = can_back ? "Back to previous location\nAlt+Left or Mouse Back"
                                       : "No previous location";
-            if (locked || !can_back) b_btn->flags |= UI_DISABLED;
-            if (ui_clicked(app, b_btn)) nav_step(app, st, api, -1);
+            if (btn_quiet(app, b_btn, 24, 0, locked || !can_back)) nav_step(app, st, api, -1);
 
             pane_make_key(nkey, pane_index, "nav_fwd");
             UIWidget *f_btn = ui_button(app, nkey, "");
-            style(f_btn, 24, 24, 0, EDGE_BG);
-            f_btn->flags |= UI_RAISED;
             f_btn->icon = UI_ICON_CHEVRON_RIGHT;
-            f_btn->color = can_fwd ? LIGHT_FG : DIM_FG;
             f_btn->tooltip = can_fwd ? "Forward to next location\nAlt+Right or Mouse Forward"
                                      : "No forward location";
-            if (locked || !can_fwd) f_btn->flags |= UI_DISABLED;
-            if (ui_clicked(app, f_btn)) nav_step(app, st, api, +1);
+            if (btn_quiet(app, f_btn, 24, 0, locked || !can_fwd)) nav_step(app, st, api, +1);
         }
         UIWidget *file = len
             ? ui_label(app, "file", " %s  \xc2\xb7  %d tok (%d kw, %d id, %d num, %d str, %d cmt, %d pp)",

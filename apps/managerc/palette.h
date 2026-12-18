@@ -811,10 +811,10 @@ static void palette_draw(App *app, AppState *state, const ProjectAPI *api) {
                                is_commands ? "Command Palette" : "Go to File or Folder");
     style(title, 0, 24, 2, PANEL_BG);
     title->flags |= UI_BOLD;
-    int switch_mode = action(app, ui_button(app, "palette_switch",
-                                            is_commands ? "Files  Ctrl+P" : "Commands  >"),
-                             112, 0, 0);
-    int close_btn = action(app, ui_button(app, "palette_close", "Esc"), 44, 0, 0);
+    int switch_mode = btn_quiet(app, ui_button(app, "palette_switch",
+                                               is_commands ? "Files  Ctrl+P" : "Commands  >"),
+                                112, 0, 0);
+    int close_btn = btn_quiet(app, ui_button(app, "palette_close", "Esc"), 44, 0, 0);
     ui_end(app);
 
     const char *query = (const char *)state->palette_query;

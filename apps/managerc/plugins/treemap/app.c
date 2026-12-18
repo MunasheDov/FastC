@@ -10,15 +10,15 @@
  * Bins/Folders/Breadcrumb controls, direct file-click navigation, middle-click
  * open in new pane, Oklab color ramps & transitions, and rich small-diff tooltips. */
 
-#define TM_CHROME_BG (DrawColor){30, 35, 44, 255}
-#define TM_PANEL_BG  (DrawColor){22, 26, 33, 255}
-#define TM_SUNKEN_BG (DrawColor){14, 17, 22, 255}
-#define TM_SEAM_BG   (DrawColor){44, 51, 63, 255}
-#define TM_EDGE_BG   (DrawColor){42, 49, 61, 255}
-#define TM_ACTIVE_BG (DrawColor){44, 96, 166, 255}
-#define TM_MUTED_FG  (DrawColor){148, 160, 178, 255}
-#define TM_DIM_FG    (DrawColor){98, 109, 126, 255}
-#define TM_LIGHT_FG  (DrawColor){230, 235, 242, 255}
+#define TM_CHROME_BG (ui_theme()->chrome_bg)
+#define TM_PANEL_BG  (ui_theme()->panel_bg)
+#define TM_SUNKEN_BG (ui_theme()->sunken_bg)
+#define TM_SEAM_BG   (ui_theme()->seam)
+#define TM_EDGE_BG   (ui_theme()->control_bg)
+#define TM_ACTIVE_BG (ui_theme()->accent_fill)
+#define TM_MUTED_FG  (ui_theme()->text_muted)
+#define TM_DIM_FG    (ui_theme()->text_dim)
+#define TM_LIGHT_FG  (ui_theme()->text)
 
 enum {
     TM_SLOTS_MAX = 4,
@@ -1567,7 +1567,7 @@ static TmToolbarPlan tm_plan_toolbar(i32 budget_w, i32 full_crumbs_w) {
     p.metric_w = inner >= 520 ? 98 : 84;
 
     i32 nav_w = 56;
-    i32 toggles_w = 70 + 4 + 86 + 4;
+    i32 toggles_w = 82 + 4 + 78 + 4;
     i32 color_req = p.color_w + 4;
     i32 metric_req = p.metric_w + 4;
     i32 all_w = nav_w + full_crumbs_w + color_req + metric_req + toggles_w;
@@ -1638,11 +1638,13 @@ static void tm_draw_hidden_bar(App *app, AppState *st, const ProjectView *v,
         if (is_primary) cstr_fmt(key, sizeof key, "tm_unhide_%u", (u32)hnode);
         else cstr_fmt(key, sizeof key, "p%d_tm_unhide_%u", pane_index, (u32)hnode);
         UIWidget *chip = ui_button(app, key, "%s  \xc3\x97", hname);
+        ui_apply_role(chip, UI_ROLE_QUIET);
         chip->width = ui_text_size();
         chip->height = ui_px(22);
-        chip->padding = 6;
-        chip->flags |= UI_RAISED;
+        chip->pad_x = 6.0f;
+        chip->pad_y = 2.0f;
         chip->background = TM_EDGE_BG;
+        chip->border = ui_theme()->border;
         chip->color = is_dir ? (DrawColor){142, 196, 248, 255} : TM_LIGHT_FG;
         ui_tooltip(app, chip, "Restore hidden %s %s", is_dir ? "folder" : "file", hname);
         if (locked) chip->flags |= UI_DISABLED;
@@ -1654,12 +1656,11 @@ static void tm_draw_hidden_bar(App *app, AppState *st, const ProjectView *v,
 
     tm_widget_key(wkey, is_primary, pane_index, "tm_show_all");
     UIWidget *show_all = ui_button(app, wkey, "Show all");
+    ui_apply_role(show_all, UI_ROLE_SECONDARY);
     show_all->width = ui_text_size();
     show_all->height = ui_px(22);
-    show_all->padding = 7;
-    show_all->flags |= UI_RAISED;
-    show_all->background = TM_EDGE_BG;
-    show_all->color = TM_LIGHT_FG;
+    show_all->pad_x = 7.0f;
+    show_all->pad_y = 2.0f;
     show_all->tooltip = "Restore all hidden files and folders";
     if (locked) show_all->flags |= UI_DISABLED;
     i32 clear_all = ui_clicked(app, show_all);
@@ -2063,9 +2064,14 @@ static void tm_draw_overflow_popup(App *app, AppState *st, i32 pane_index, i32 c
     }
     if (!plan->show_toggles) {
         cstr_fmt(key, sizeof key, "p%d_tm_ov_bins", pane_index);
-        UIWidget *bb = ui_button(app, key, st->pane_hide_binaries[pane_index] ? "Binaries: Off (show)" : "Binaries: On (hide)");
-        tm_style_widget(bb, 0, row_h, 6, st->pane_hide_binaries[pane_index] ? (DrawColor){38, 72, 118, 255} : (DrawColor){24, 28, 36, 255});
-        bb->flags |= UI_ALIGN_LEFT | UI_ELLIPSIS;
+        UIWidget *bb = ui_button(app, key, "Show binaries");
+        ui_apply_role(bb, UI_ROLE_CHECKBOX);
+        bb->width = ui_fill();
+        bb->height = ui_px((f32)row_h);
+        bb->pad_x = 6.0f;
+        bb->pad_y = 2.0f;
+        bb->flags |= UI_ELLIPSIS;
+        if (!st->pane_hide_binaries[pane_index]) bb->flags |= UI_CHECKED;
         if (ui_clicked(app, bb)) {
             any_clicked = 1;
             undo_push(app, &st->pane_hide_binaries[pane_index], sizeof(st->pane_hide_binaries[pane_index]));
@@ -2074,9 +2080,14 @@ static void tm_draw_overflow_popup(App *app, AppState *st, i32 pane_index, i32 c
         }
 
         cstr_fmt(key, sizeof key, "p%d_tm_ov_wrap", pane_index);
-        UIWidget *wb = ui_button(app, key, st->pane_hide_wrappers[pane_index] ? "Folders: Off (show)" : "Folders: On (hide)");
-        tm_style_widget(wb, 0, row_h, 6, st->pane_hide_wrappers[pane_index] ? (DrawColor){38, 72, 118, 255} : (DrawColor){24, 28, 36, 255});
-        wb->flags |= UI_ALIGN_LEFT | UI_ELLIPSIS;
+        UIWidget *wb = ui_button(app, key, "Show folders");
+        ui_apply_role(wb, UI_ROLE_CHECKBOX);
+        wb->width = ui_fill();
+        wb->height = ui_px((f32)row_h);
+        wb->pad_x = 6.0f;
+        wb->pad_y = 2.0f;
+        wb->flags |= UI_ELLIPSIS;
+        if (!st->pane_hide_wrappers[pane_index]) wb->flags |= UI_CHECKED;
         if (ui_clicked(app, wb)) {
             any_clicked = 1;
             undo_push(app, &st->pane_hide_wrappers[pane_index], sizeof(st->pane_hide_wrappers[pane_index]));
@@ -2382,32 +2393,36 @@ i32 plugin_draw_header(AppState *state, App *app, PluginPaneHeaderParams *params
     if (plan.show_nav) {
         tm_widget_key(wkey, is_primary, pane_index, "tm_back");
         UIWidget *back_btn = ui_button(app, wkey, "");
+        ui_apply_role(back_btn, UI_ROLE_QUIET);
         back_btn->width = ui_px(24);
         back_btn->height = ui_px(24);
-        back_btn->padding = 0;
-        back_btn->flags |= UI_RAISED;
+        back_btn->pad_x = 0.0f;
+        back_btn->pad_y = 0.0f;
         back_btn->icon = UI_ICON_CHEVRON_LEFT;
-        back_btn->background = TM_EDGE_BG;
-        back_btn->color = can_back ? TM_LIGHT_FG : TM_DIM_FG;
         back_btn->tooltip = can_back ? "Back in navigation history\nAlt+Left or Mouse Back"
                                      : "No previous location in history";
-        if (locked || !can_back) back_btn->flags |= UI_DISABLED;
+        if (locked || !can_back) {
+            back_btn->flags |= UI_DISABLED;
+            back_btn->color = TM_DIM_FG;
+        }
         if (ui_clicked(app, back_btn)) {
             tm_push_action(TM_ACTION_NAV_BACK, pane_index, -1, cur_zoom, "");
         }
 
         tm_widget_key(wkey, is_primary, pane_index, "tm_forward");
         UIWidget *fwd_btn = ui_button(app, wkey, "");
+        ui_apply_role(fwd_btn, UI_ROLE_QUIET);
         fwd_btn->width = ui_px(24);
         fwd_btn->height = ui_px(24);
-        fwd_btn->padding = 0;
-        fwd_btn->flags |= UI_RAISED;
+        fwd_btn->pad_x = 0.0f;
+        fwd_btn->pad_y = 0.0f;
         fwd_btn->icon = UI_ICON_CHEVRON_RIGHT;
-        fwd_btn->background = TM_EDGE_BG;
-        fwd_btn->color = can_fwd ? TM_LIGHT_FG : TM_DIM_FG;
         fwd_btn->tooltip = can_fwd ? "Forward in navigation history\nAlt+Right or Mouse Forward"
                                    : "No forward location in history";
-        if (locked || !can_fwd) fwd_btn->flags |= UI_DISABLED;
+        if (locked || !can_fwd) {
+            fwd_btn->flags |= UI_DISABLED;
+            fwd_btn->color = TM_DIM_FG;
+        }
         if (ui_clicked(app, fwd_btn)) {
             tm_push_action(TM_ACTION_NAV_FORWARD, pane_index, -1, cur_zoom, "");
         }
@@ -2416,16 +2431,14 @@ i32 plugin_draw_header(AppState *state, App *app, PluginPaneHeaderParams *params
     if (plan.show_full_crumbs) {
         tm_widget_key(wkey, is_primary, pane_index, "tm_crumb_root");
         UIWidget *rb = ui_button(app, wkey, "%s", root_label);
+        ui_apply_role(rb, UI_ROLE_QUIET);
         rb->width = ui_text_size();
         rb->height = ui_px(24);
-        rb->padding = 5;
+        rb->pad_x = 5.0f;
+        rb->pad_y = 2.0f;
         if (depth > 0) {
-            rb->flags |= UI_RAISED;
-            rb->background = TM_EDGE_BG;
-            rb->color = TM_MUTED_FG;
             ui_tooltip(app, rb, "Zoom out to project root\n%s", v->root);
         } else {
-            rb->flags &= ~(u32)UI_DRAW_BACKGROUND;
             rb->flags |= UI_BOLD;
             rb->color = TM_LIGHT_FG;
             ui_tooltip(app, rb, "Project root\n%s", v->root);
@@ -2443,16 +2456,14 @@ i32 plugin_draw_header(AppState *state, App *app, PluginPaneHeaderParams *params
             else cstr_fmt(ckey, sizeof ckey, "p%d_tm_crumb_%u", pane_index, (u32)node_i);
             const char *cname = tm_node_name(v, node_i);
             UIWidget *cb = ui_button(app, ckey, "/ %s", cname);
+            ui_apply_role(cb, UI_ROLE_QUIET);
             cb->width = ui_text_size();
             cb->height = ui_px(24);
-            cb->padding = 5;
+            cb->pad_x = 5.0f;
+            cb->pad_y = 2.0f;
             if (i > 0) {
-                cb->flags |= UI_RAISED;
-                cb->background = TM_EDGE_BG;
-                cb->color = TM_MUTED_FG;
                 ui_tooltip(app, cb, "Zoom to folder %s", cname);
             } else {
-                cb->flags &= ~(u32)UI_DRAW_BACKGROUND;
                 cb->flags |= UI_BOLD;
                 cb->color = TM_LIGHT_FG;
                 char cur_path[512];
@@ -2471,11 +2482,12 @@ i32 plugin_draw_header(AppState *state, App *app, PluginPaneHeaderParams *params
         const char *compact_label = depth > 0 ? tm_node_name(v, chain[0]) : root_label;
         tm_widget_key(wkey, is_primary, pane_index, "tm_crumb_root");
         UIWidget *rb = ui_button(app, wkey, "%s%s", depth > 0 ? "\xe2\x80\xa6 / " : "", compact_label);
+        ui_apply_role(rb, UI_ROLE_QUIET);
         rb->width = ui_fill();
         rb->height = ui_px(24);
-        rb->padding = 4;
+        rb->pad_x = 4.0f;
+        rb->pad_y = 2.0f;
         rb->flags |= UI_ELLIPSIS | UI_BOLD | UI_ALIGN_LEFT;
-        rb->flags &= ~(u32)UI_DRAW_BACKGROUND;
         rb->color = TM_LIGHT_FG;
         if (depth > 0) {
             char cur_path[512];
@@ -2502,7 +2514,10 @@ i32 plugin_draw_header(AppState *state, App *app, PluginPaneHeaderParams *params
         else cstr_fmt(wkey, sizeof wkey, "p%d_color", pane_index);
         UIWidget *cdd = ui_dropdown(app, wkey, &state->pane_color[pane_index], &pane_live_color,
                                     COLOR_LABELS, COLOR_MODE_COUNT);
-        tm_style_widget(cdd, plan.color_w, 24, 7, TM_EDGE_BG);
+        cdd->width = ui_px((f32)plan.color_w);
+        cdd->height = ui_px(24.0f);
+        cdd->pad_x = 7.0f;
+        cdd->pad_y = 2.0f;
         cdd->tooltip = "Treemap color lens\nHover options for live preview";
         if (locked) cdd->flags |= UI_DISABLED;
     }
@@ -2512,24 +2527,27 @@ i32 plugin_draw_header(AppState *state, App *app, PluginPaneHeaderParams *params
         else cstr_fmt(wkey, sizeof wkey, "p%d_metric", pane_index);
         UIWidget *mdd = ui_dropdown(app, wkey, &state->pane_metric[pane_index], &pane_live_metric,
                                     METRIC_LABELS, METRIC_COUNT);
-        tm_style_widget(mdd, plan.metric_w, 24, 7, TM_EDGE_BG);
+        mdd->width = ui_px((f32)plan.metric_w);
+        mdd->height = ui_px(24.0f);
+        mdd->pad_x = 7.0f;
+        mdd->pad_y = 2.0f;
         mdd->tooltip = "Treemap tile area metric\nHover options for live preview";
         if (locked) mdd->flags |= UI_DISABLED;
     }
 
     if (plan.show_toggles) {
         tm_widget_key(wkey, is_primary, pane_index, "binaries_toggle");
-        UIWidget *bbtn = ui_button(app, wkey, state->pane_hide_binaries[pane_index] ? "Bins: Off" : "Bins: On");
-        bbtn->width = ui_px(70);
+        UIWidget *bbtn = ui_button(app, wkey, "Binaries");
+        ui_apply_role(bbtn, UI_ROLE_CHECKBOX);
+        bbtn->width = ui_px(82);
         bbtn->height = ui_px(24);
-        bbtn->padding = 6;
-        bbtn->flags |= UI_RAISED;
-        bbtn->background = state->pane_hide_binaries[pane_index] ? TM_ACTIVE_BG : TM_EDGE_BG;
-        if (state->pane_hide_binaries[pane_index]) bbtn->border = (DrawColor){84, 142, 216, 255};
-        bbtn->color = TM_LIGHT_FG;
+        bbtn->pad_x = 5.0f;
+        bbtn->pad_y = 2.0f;
+        bbtn->flags |= UI_ELLIPSIS;
+        if (!state->pane_hide_binaries[pane_index]) bbtn->flags |= UI_CHECKED;
         bbtn->tooltip = state->pane_hide_binaries[pane_index]
-                        ? "Binary files hidden\nClick to include binaries in Bytes mode"
-                        : "Binary files shown in Bytes mode\nClick to hide all binaries";
+                        ? "Binary files hidden\nCheck to include binaries in Bytes mode"
+                        : "Binary files shown in Bytes mode\nUncheck to hide all binaries";
         if (locked) bbtn->flags |= UI_DISABLED;
         if (ui_clicked(app, bbtn)) {
             undo_push(app, &state->pane_hide_binaries[pane_index], sizeof(state->pane_hide_binaries[pane_index]));
@@ -2538,17 +2556,17 @@ i32 plugin_draw_header(AppState *state, App *app, PluginPaneHeaderParams *params
         }
 
         tm_widget_key(wkey, is_primary, pane_index, "wrappers_toggle");
-        UIWidget *wbtn = ui_button(app, wkey, state->pane_hide_wrappers[pane_index] ? "Folders: Off" : "Folders: On");
-        wbtn->width = ui_px(86);
+        UIWidget *wbtn = ui_button(app, wkey, "Folders");
+        ui_apply_role(wbtn, UI_ROLE_CHECKBOX);
+        wbtn->width = ui_px(78);
         wbtn->height = ui_px(24);
-        wbtn->padding = 6;
-        wbtn->flags |= UI_RAISED;
-        wbtn->background = state->pane_hide_wrappers[pane_index] ? TM_ACTIVE_BG : TM_EDGE_BG;
-        if (state->pane_hide_wrappers[pane_index]) wbtn->border = (DrawColor){84, 142, 216, 255};
-        wbtn->color = TM_LIGHT_FG;
+        wbtn->pad_x = 5.0f;
+        wbtn->pad_y = 2.0f;
+        wbtn->flags |= UI_ELLIPSIS;
+        if (!state->pane_hide_wrappers[pane_index]) wbtn->flags |= UI_CHECKED;
         wbtn->tooltip = state->pane_hide_wrappers[pane_index]
-                        ? "Flat file view (folder wrappers hidden)\nClick to group files in folders"
-                        : "Nested folder frames enabled\nClick to flatten all files";
+                        ? "Flat file view (folder wrappers hidden)\nCheck to group files in folders"
+                        : "Nested folder frames enabled\nUncheck to flatten all files";
         if (locked) wbtn->flags |= UI_DISABLED;
         if (ui_clicked(app, wbtn)) {
             undo_push(app, &state->pane_hide_wrappers[pane_index], sizeof(state->pane_hide_wrappers[pane_index]));
@@ -2591,10 +2609,17 @@ i32 plugin_draw_header(AppState *state, App *app, PluginPaneHeaderParams *params
         cstr_fmt(wkey, sizeof wkey, "p%d_tm_more", pane_index);
         i32 ov_open = (g_tm_ov_open_pane == pane_index);
         UIWidget *mbtn = ui_button(app, wkey, "");
-        tm_style_widget(mbtn, 24, 24, 0, ov_open ? TM_ACTIVE_BG : TM_EDGE_BG);
-        mbtn->flags |= UI_RAISED;
+        ui_apply_role(mbtn, UI_ROLE_QUIET);
+        mbtn->width = ui_px(24);
+        mbtn->height = ui_px(24);
+        mbtn->pad_x = 0.0f;
+        mbtn->pad_y = 0.0f;
         mbtn->icon = UI_ICON_MORE;
-        if (ov_open) mbtn->border = (DrawColor){84, 142, 216, 255};
+        if (ov_open) {
+            mbtn->background = TM_EDGE_BG;
+            mbtn->border = ui_theme()->border;
+            mbtn->color = TM_LIGHT_FG;
+        }
         mbtn->tooltip = "More treemap controls";
         if (locked) mbtn->flags |= UI_DISABLED;
         if (ui_clicked(app, mbtn)) {

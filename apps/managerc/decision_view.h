@@ -818,7 +818,7 @@ static void decision_draw_bulk_or_summary(App *app, AppState *state, const Proje
     pane_make_key(key, pane_index, "dec_bacc");
     UIWidget *b_acc = ui_button(app, key, "Accept");
     b_acc->tooltip = "Accept all selected cards (A)";
-    if (action(app, b_acc, 62, 1, locked)) {
+    if (btn_primary(app, b_acc, 62, locked)) {
         decision_send_batch(api, source, state->decision_sel_mask, "accept", "");
         decision_clear_selection(state, 1);
     }
@@ -826,7 +826,7 @@ static void decision_draw_bulk_or_summary(App *app, AppState *state, const Proje
     pane_make_key(key, pane_index, "dec_bexp");
     UIWidget *b_exp = ui_button(app, key, "Explain");
     b_exp->tooltip = "Ask the agent to explain all selected cards (E)";
-    if (action(app, b_exp, 66, 0, locked)) {
+    if (btn_quiet(app, b_exp, 66, 0, locked)) {
         decision_send_batch(api, source, state->decision_sel_mask, "explain", "");
         decision_clear_selection(state, 1);
     }
@@ -835,7 +835,7 @@ static void decision_draw_bulk_or_summary(App *app, AppState *state, const Proje
         pane_make_key(key, pane_index, "dec_bred");
         UIWidget *b_red = ui_button(app, key, "Redirect");
         b_red->tooltip = "Redirect all selected cards with one shared note (R)";
-        if (action(app, b_red, 70, 0, locked) && filtered->count > 0 && source->items) {
+        if (btn_quiet(app, b_red, 70, 0, locked) && filtered->count > 0 && source->items) {
             int target_row = state->decision_selected >= 0 ? Clamp(0, state->decision_selected, filtered->count - 1) : 0;
             decision_begin_edit_note(state, &source->items[filtered->indices[target_row]], DEC_EDIT_REDIRECT);
         }
@@ -844,7 +844,7 @@ static void decision_draw_bulk_or_summary(App *app, AppState *state, const Proje
         pane_make_key(key, pane_index, "dec_brst");
         UIWidget *b_rst = ui_button(app, key, "Reset");
         b_rst->tooltip = "Reset all selected cards back to Pending (U)";
-        if (action(app, b_rst, 54, 0, locked)) {
+        if (btn_quiet(app, b_rst, 54, 0, locked)) {
             decision_send_batch(api, source, state->decision_sel_mask, "reset", "");
             decision_clear_selection(state, 1);
         }
@@ -853,7 +853,7 @@ static void decision_draw_bulk_or_summary(App *app, AppState *state, const Proje
     UIWidget *b_clr = ui_button(app, key, "");
     b_clr->icon = UI_ICON_CLOSE;
     b_clr->tooltip = "Clear multi-selection (Esc)";
-    if (action(app, b_clr, 24, 0, locked)) decision_clear_selection(state, 0);
+    if (btn_quiet(app, b_clr, 24, 0, locked)) decision_clear_selection(state, 0);
     ui_end(app);
 }
 
@@ -1046,7 +1046,7 @@ static PaneHeaderAction decision_view_pane(App *app, AppState *state, const Proj
     pane_make_key(key, pane_index, "dec_filt");
     UIWidget *fdd = ui_dropdown(app, key, &state->decision_filter, &live_filter,
                                 DECISION_FILTER_LABELS, DEC_FILTER_COUNT);
-    style(fdd, filter_w, 24, 6, EDGE_BG);
+    dropdown_size(fdd, filter_w);
     fdd->tooltip = "Filter decision cards\nHover options for live preview";
     if (locked) fdd->flags |= UI_DISABLED;
     state->decision_preview_filter = Clamp(0, live_filter, DEC_FILTER_COUNT - 1);
@@ -1055,7 +1055,7 @@ static PaneHeaderAction decision_view_pane(App *app, AppState *state, const Proj
         pane_make_key(key, pane_index, "dec_scope");
         UIWidget *sdd = ui_dropdown(app, key, &state->decision_scope_ui, &live_scope,
                                     DECISION_SCOPE_LABELS, PROJECT_DECISION_SCOPE_COUNT);
-        style(sdd, scope_w, 24, 6, EDGE_BG);
+        dropdown_size(sdd, scope_w);
         sdd->tooltip = "Git range scanned for decisions\nHover options for live preview";
         if (locked) sdd->flags |= UI_DISABLED;
     }
@@ -1073,7 +1073,7 @@ static PaneHeaderAction decision_view_pane(App *app, AppState *state, const Proj
         }
         UIWidget *aa_btn = ui_button(app, key, "%s", lbl);
         aa_btn->tooltip = "Accept all pending cards matching the current filter";
-        trigger_accept_all = action(app, aa_btn, 88, 0, locked || pending_vis_count <= 0);
+        trigger_accept_all = btn_quiet(app, aa_btn, 88, 0, locked || pending_vis_count <= 0);
 
         pane_make_key(key, pane_index, "dec_copy");
         if (state->decision_copied_flash > 0) {
@@ -1088,7 +1088,7 @@ static PaneHeaderAction decision_view_pane(App *app, AppState *state, const Proj
         copy_btn->tooltip = feedback_count > 0
             ? "Copy all Redirects and Explain questions as a compact agent prompt"
             : "Redirect or mark Explain on at least one card to export a prompt";
-        trigger_copy = action(app, copy_btn, 78, state->decision_copied_flash > 0, locked || feedback_count <= 0);
+        trigger_copy = btn_quiet(app, copy_btn, 78, state->decision_copied_flash > 0, locked || feedback_count <= 0);
 
         pane_make_key(key, pane_index, "dec_cp");
         UIWidget *cp_btn = ui_button(app, key, "Checkpoint");
@@ -1097,12 +1097,12 @@ static PaneHeaderAction decision_view_pane(App *app, AppState *state, const Proj
                        ? "Mark current HEAD as reviewed checkpoint\nCurrent checkpoint: %s"
                        : "Mark current HEAD as reviewed checkpoint for 'Since checkpoint' scope",
                    view->decision_checkpoint);
-        trigger_checkpoint = action(app, cp_btn, 78, 0, locked || !view->decision_head[0]);
+        trigger_checkpoint = btn_quiet(app, cp_btn, 78, 0, locked || !view->decision_head[0]);
 
         pane_make_key(key, pane_index, "dec_ref");
         UIWidget *ref_btn = ui_button(app, key, "Refresh");
         ref_btn->tooltip = "Re-scan Git diffs and .managerc_decisions";
-        trigger_refresh = action(app, ref_btn, 60, 0, locked);
+        trigger_refresh = btn_quiet(app, ref_btn, 60, 0, locked);
     }
 
     UIWidget *spacer = ui_label(app, "dec_pad", "");

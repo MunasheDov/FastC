@@ -119,8 +119,8 @@ static void dialog(App *app, AppState *st, const ProjectAPI *api) {
     UIWidget *tlbl = ui_label(app, "title", "Open project");
     style(tlbl, 0, 26, 2, PANEL_BG);
     tlbl->flags |= UI_BOLD;
-    int cancel = action(app, ui_button(app, "cancel", "Cancel  Esc"), 98, 0, 0);
-    int enter = action(app, ui_button(app, "submit", "Open"), 62, 1, st->pending || (!count && recent));
+    int cancel = btn_secondary(app, ui_button(app, "cancel", "Cancel  Esc"), 98, 0);
+    int enter = btn_primary(app, ui_button(app, "submit", "Open"), 62, st->pending || (!count && recent));
     ui_end(app);
     picker_field(app, st, width-22);
     const char *hint = recent ? (count ? "Recent projects    Up/Down to select    Enter to open" : "No recent projects")

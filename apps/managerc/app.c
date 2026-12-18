@@ -3,15 +3,15 @@
 #include "app_state.h"
 
 
-#define CHROME_BG (DrawColor){30,35,44,255}
-#define PANEL_BG  (DrawColor){22,26,33,255}
-#define SUNKEN_BG (DrawColor){14,17,22,255}
-#define SEAM_BG   (DrawColor){44,51,63,255}
-#define EDGE_BG   (DrawColor){42,49,61,255}
-#define ACTIVE_BG (DrawColor){44,96,166,255}
-#define MUTED_FG  (DrawColor){148,160,178,255}
-#define DIM_FG    (DrawColor){98,109,126,255}
-#define LIGHT_FG  (DrawColor){230,235,242,255}
+#define CHROME_BG (ui_theme()->chrome_bg)
+#define PANEL_BG  (ui_theme()->panel_bg)
+#define SUNKEN_BG (ui_theme()->sunken_bg)
+#define SEAM_BG   (ui_theme()->seam)
+#define EDGE_BG   (ui_theme()->control_bg)
+#define ACTIVE_BG (ui_theme()->accent_fill)
+#define MUTED_FG  (ui_theme()->text_muted)
+#define DIM_FG    (ui_theme()->text_dim)
+#define LIGHT_FG  (ui_theme()->text)
 
 void setup(App *app, AppState *st) {
     (void)st;
@@ -38,13 +38,67 @@ static void band(App *app, const char *key, int height, int pad) {
     ui_begin(app, w);
 }
 
-static int action(App *app, UIWidget *b, int width, int active, int disabled) {
-    style(b, width, 24, 8, active ? ACTIVE_BG : EDGE_BG);
-    b->flags |= UI_RAISED | UI_ELLIPSIS;
-    if (active) b->border = (DrawColor){84, 142, 216, 255};
+static void dropdown_size(UIWidget *dd, int width) {
+    dd->width = width ? ui_px((float)width) : ui_fill();
+    dd->height = ui_px(24.0f);
+    dd->pad_x = 7.0f;
+    dd->pad_y = 2.0f;
+}
+
+static int btn_role(App *app, UIWidget *b, UIRole role, int width, int disabled) {
+    ui_apply_role(b, role);
+    b->width = width ? ui_px((float)width) : ui_fill();
+    b->height = ui_px(24.0f);
+    b->pad_x = (width > 0 && width <= 28) ? 0.0f : 7.0f;
+    b->pad_y = 2.0f;
+    b->flags |= UI_ELLIPSIS;
     if (disabled) {
         b->flags |= UI_DISABLED;
-        b->color = DIM_FG;
+        b->color = ui_theme()->text_dim;
+    }
+    return ui_clicked(app, b);
+}
+
+static int btn_quiet(App *app, UIWidget *b, int width, int active, int disabled) {
+    ui_apply_role(b, UI_ROLE_QUIET);
+    b->width = width ? ui_px((float)width) : ui_fill();
+    b->height = ui_px(24.0f);
+    b->pad_x = (width > 0 && width <= 28) ? 0.0f : 7.0f;
+    b->pad_y = 2.0f;
+    b->flags |= UI_ELLIPSIS;
+    if (active) {
+        const UITheme *t = ui_theme();
+        b->background = t->control_bg;
+        b->border = t->border;
+        b->color = t->text;
+    }
+    if (disabled) {
+        b->flags |= UI_DISABLED;
+        b->color = ui_theme()->text_dim;
+    }
+    return ui_clicked(app, b);
+}
+
+static int btn_secondary(App *app, UIWidget *b, int width, int disabled) {
+    return btn_role(app, b, UI_ROLE_SECONDARY, width, disabled);
+}
+
+static int btn_primary(App *app, UIWidget *b, int width, int disabled) {
+    return btn_role(app, b, UI_ROLE_PRIMARY, width, disabled);
+}
+
+static int checkbox_btn(App *app, UIWidget *b, int width, int checked, int disabled) {
+    ui_apply_role(b, UI_ROLE_CHECKBOX);
+    b->width = width ? ui_px((float)width) : ui_fill();
+    b->height = ui_px(24.0f);
+    b->pad_x = 5.0f;
+    b->pad_y = 2.0f;
+    b->flags |= UI_ELLIPSIS;
+    if (checked) b->flags |= UI_CHECKED;
+    else b->flags &= ~(u32)UI_CHECKED;
+    if (disabled) {
+        b->flags |= UI_DISABLED;
+        b->color = ui_theme()->text_dim;
     }
     return ui_clicked(app, b);
 }
@@ -150,10 +204,10 @@ static void files(App *app, AppState *st, const ProjectAPI *api,
         if (show_nav) {
             UIWidget *root_btn = ui_button(app, "root", "Root");
             root_btn->tooltip = "Return to project root directory";
-            root = action(app, root_btn, 48, 0, locked);
+            root = btn_quiet(app, root_btn, 44, 0, locked);
             UIWidget *up_btn = ui_button(app, "up", "Up");
             up_btn->tooltip = dir.size ? "Go to parent directory" : "Already at project root";
-            up = action(app, up_btn, 36, 0, locked || !dir.size);
+            up = btn_quiet(app, up_btn, 34, 0, locked || !dir.size);
         }
         UIWidget *cwd = ui_label(app, "dir", "/%s", v->directory);
         style(cwd, 0, 24, 6, CHROME_BG);
@@ -176,10 +230,10 @@ static void files(App *app, AppState *st, const ProjectAPI *api,
         int compact_nav = width < 150;
         UIWidget *root_btn = ui_button(app, "root", "Root");
         root_btn->tooltip = "Return to project root directory";
-        root = action(app, root_btn, compact_nav ? 40 : 48, 0, locked);
+        root = btn_quiet(app, root_btn, compact_nav ? 40 : 44, 0, locked);
         UIWidget *up_btn = ui_button(app, "up", "Up");
         up_btn->tooltip = dir.size ? "Go to parent directory" : "Already at project root";
-        up = action(app, up_btn, compact_nav ? 30 : 36, 0, locked || !dir.size);
+        up = btn_quiet(app, up_btn, compact_nav ? 30 : 34, 0, locked || !dir.size);
         UIWidget *cwd = ui_label(app, "dir", "/%s", v->directory);
         style(cwd, 0, 24, 6, CHROME_BG);
         cwd->flags |= UI_ELLIPSIS;
@@ -340,15 +394,16 @@ static void draw_top_toolbar_and_shortcuts(App *app, AppState *st, const Project
     band(app, "toolbar", 36, 6);
     UIWidget *open_btn = ui_button(app, "open", compact_tb ? "Open" : "Open  Ctrl+O");
     open_btn->tooltip = "Open a project folder (Ctrl+O)";
-    int open = action(app, open_btn, compact_tb ? 56 : 108, 1, st->modal);
+    int open = btn_secondary(app, open_btn, compact_tb ? 56 : 108, st->modal);
     int recent = 0;
     if (!narrow_tb) {
         UIWidget *recent_btn = ui_button(app, "recent", "Recent");
         recent_btn->tooltip = "Switch to a recently opened project (Ctrl+O)";
-        recent = action(app, recent_btn, 64, 0, st->modal);
+        recent = btn_quiet(app, recent_btn, 62, 0, st->modal);
     }
     UIWidget *path = ui_label(app, "root", "%s", v->root);
     style(path, 0, 24, 6, CHROME_BG);
+    path->flags &= ~(u32)UI_DRAW_BACKGROUND;
     path->flags |= UI_ELLIPSIS;
     path->color = MUTED_FG;
     ui_tooltip(app, path, "Project root: %s", v->root);
@@ -364,17 +419,18 @@ static void draw_top_toolbar_and_shortcuts(App *app, AppState *st, const Project
                "Toggle Agent Decision & Assumption Inbox (Ctrl+D)\n%d pending \xc2\xb7 %d redir \xc2\xb7 %d explain \xc2\xb7 %d locked",
                top_dec.pending_count, top_dec.rejected_count,
                top_dec.explain_count, top_dec.locked_count);
-    int toggle_inbox = action(app, inbox_btn, narrow_tb ? 72 : 84, decisions_open, st->modal);
+    int toggle_inbox = btn_quiet(app, inbox_btn, narrow_tb ? 72 : 84, decisions_open, st->modal);
+    if (top_dec.pending_count > 0 && !st->modal) {
+        inbox_btn->color = (DrawColor){236, 198, 128, 255};
+    }
 
-    UIWidget *src_btn = ui_button(app, "source_toggle",
-                                  narrow_tb ? (st->show_source ? "Src: On" : "Src")
-                                            : (st->show_source ? "Source: On" : "Source"));
+    UIWidget *src_btn = ui_button(app, "source_toggle", narrow_tb ? "Src" : "Source");
     src_btn->tooltip = "Show or hide Source viewer pane (Ctrl+E)";
-    int toggle_src = action(app, src_btn, narrow_tb ? 64 : 90, st->show_source, st->modal);
+    int toggle_src = btn_quiet(app, src_btn, narrow_tb ? 48 : 66, st->show_source, st->modal);
 
     UIWidget *opt_btn = ui_button(app, "options_toggle", narrow_tb ? "Opt" : "Options");
     opt_btn->tooltip = "Live options & managerc.ini settings (Ctrl+,)";
-    int toggle_opt = action(app, opt_btn, narrow_tb ? 46 : 68, st->options_open, st->modal);
+    int toggle_opt = btn_quiet(app, opt_btn, narrow_tb ? 46 : 68, st->options_open, st->modal);
     ui_end(app);
 
     if (!st->modal && !st->decision_editing) {

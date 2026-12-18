@@ -1537,7 +1537,7 @@ static void pane_header_begin(App *app, AppState *state, int pane_index, int pan
         }
     }
     int preview_kind = Clamp(0, live_view, max_views - 1);
-    style(dropdown, pane_view_dropdown_width_for_view(app, state, pane_index, pane_width, preview_kind), 24, 8, EDGE_BG);
+    dropdown_size(dropdown, pane_view_dropdown_width_for_view(app, state, pane_index, pane_width, preview_kind));
     dropdown->tooltip = "Switch pane view\nHover options for live preview";
     if (locked) dropdown->flags |= UI_DISABLED;
     state->pane_preview_view[pane_index] = preview_kind;
@@ -1577,14 +1577,9 @@ static PaneHeaderAction pane_header_end(App *app, AppState *state, int pane_inde
         pane_make_key(key, pane_index, "more");
         int is_open = (g_pane_overflow_open == pane_index);
         UIWidget *more_btn = ui_button(app, key, "");
-        style(more_btn, 24, 24, 0, is_open ? ACTIVE_BG : EDGE_BG);
-        more_btn->flags |= UI_RAISED;
         more_btn->icon = UI_ICON_MORE;
-        if (is_open) more_btn->border = (DrawColor){84, 142, 216, 255};
-        more_btn->color = LIGHT_FG;
         more_btn->tooltip = "More pane actions";
-        if (locked) more_btn->flags |= UI_DISABLED;
-        if (ui_clicked(app, more_btn)) {
+        if (btn_quiet(app, more_btn, 24, is_open, locked)) {
             if (is_open) {
                 g_pane_overflow_open = -1;
             } else {
@@ -1598,62 +1593,42 @@ static PaneHeaderAction pane_header_end(App *app, AppState *state, int pane_inde
         int can_tab = tab_alloc_slot(state) >= 0;
         pane_make_key(key, pane_index, "new_tab");
         UIWidget *nt_btn = ui_button(app, key, "");
-        style(nt_btn, 24, 24, 0, EDGE_BG);
-        nt_btn->flags |= UI_RAISED;
         nt_btn->icon = UI_ICON_PLUS;
-        nt_btn->color = can_tab ? LIGHT_FG : DIM_FG;
         nt_btn->tooltip = can_tab ? "New tab in pane (Ctrl+T)" : "Maximum tab count reached";
-        if (locked || !can_tab) nt_btn->flags |= UI_DISABLED;
-        if (ui_clicked(app, nt_btn)) result.new_tab = 1;
+        if (btn_quiet(app, nt_btn, 24, 0, locked || !can_tab)) result.new_tab = 1;
     }
 
     if (inline_float) {
         pane_make_key(key, pane_index, is_floating ? "dock" : "float");
         UIWidget *fl_btn = ui_button(app, key, "");
-        style(fl_btn, 24, 24, 0, EDGE_BG);
-        fl_btn->flags |= UI_RAISED;
         fl_btn->icon = is_floating ? UI_ICON_DOCK : UI_ICON_FLOAT;
-        fl_btn->color = LIGHT_FG;
         fl_btn->tooltip = is_floating ? "Dock floating pane into workspace"
                         : (pane_tab_count(state, pane_index) >= 2
                            ? "Tear off active tab into floating pane"
                            : "Float pane above workspace");
-        if (locked) fl_btn->flags |= UI_DISABLED;
-        if (ui_clicked(app, fl_btn)) result.float_or_dock = 1;
+        if (btn_quiet(app, fl_btn, 24, 0, locked)) result.float_or_dock = 1;
     }
 
     if (inline_splits) {
         pane_make_key(key, pane_index, "split_h");
         UIWidget *split_h = ui_button(app, key, "");
-        style(split_h, 24, 24, 0, EDGE_BG);
-        split_h->flags |= UI_RAISED;
         split_h->icon = UI_ICON_SPLIT_V;
-        split_h->color = can_split ? LIGHT_FG : DIM_FG;
         split_h->tooltip = can_split ? "Split pane right" : "Maximum pane count reached";
-        if (locked || !can_split) split_h->flags |= UI_DISABLED;
-        if (ui_clicked(app, split_h)) result.split_h = 1;
+        if (btn_quiet(app, split_h, 24, 0, locked || !can_split)) result.split_h = 1;
 
         pane_make_key(key, pane_index, "split_v");
         UIWidget *split_v = ui_button(app, key, "");
-        style(split_v, 24, 24, 0, EDGE_BG);
-        split_v->flags |= UI_RAISED;
         split_v->icon = UI_ICON_SPLIT_H;
-        split_v->color = can_split ? LIGHT_FG : DIM_FG;
         split_v->tooltip = can_split ? "Split pane down" : "Maximum pane count reached";
-        if (locked || !can_split) split_v->flags |= UI_DISABLED;
-        if (ui_clicked(app, split_v)) result.split_v = 1;
+        if (btn_quiet(app, split_v, 24, 0, locked || !can_split)) result.split_v = 1;
     }
 
     if (pane_show_close_btn(state, pane_index)) {
         pane_make_key(key, pane_index, "close");
         UIWidget *close_btn = ui_button(app, key, "");
-        style(close_btn, 24, 24, 0, EDGE_BG);
-        close_btn->flags |= UI_RAISED;
         close_btn->icon = UI_ICON_CLOSE;
-        close_btn->color = MUTED_FG;
         close_btn->tooltip = "Close pane";
-        if (locked) close_btn->flags |= UI_DISABLED;
-        if (ui_clicked(app, close_btn)) {
+        if (btn_quiet(app, close_btn, 24, 0, locked)) {
             if (g_pane_overflow_open == pane_index) g_pane_overflow_open = -1;
             result.close_pane = 1;
         }
