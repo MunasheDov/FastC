@@ -929,8 +929,11 @@ UIWidget *ui_slider(App *a, const char *key, f32 *v, f32 low, f32 high) {
     UIWidget *w = &n->w;
     if (!a->ui->sizes) w->width = ui_px(180);
     if ((n->signal.held || n->signal.pressed) && n->prev_match >= 0) {
-        DrawRect r = prev_tree(a->ui)->nodes[n->prev_match].rect;
-        f32 t = r.w > 0 ? (a->input.mouse_x - r.x) / (f32)r.w : 0;
+        const UINode *pn = &prev_tree(a->ui)->nodes[n->prev_match];
+        DrawRect r = pn->rect;
+        f32 inset = (pn->w.radius >= 2.5f && r.w > 16) ? 6.0f : 0.0f;
+        f32 span = (f32)r.w - inset * 2.0f;
+        f32 t = span > 0.0f ? (a->input.mouse_x - ((f32)r.x + inset)) / span : 0.0f;
         f32 next = low + Clamp(0, t, 1) * (high - low);
         if (next != *v) {
             undo_track(a, n->lifetime, 1, v, sizeof(*v));
@@ -1302,7 +1305,7 @@ static f32 widget_pad_y(const UIWidget *w) {
 }
 
 static void draw_widget_text(App *a, DrawStream *ds, const UINode *n, DrawColor fg, int hovered, int disabled) {
-    const char *s = n->w.text;
+    const char *s = (n->w.flags & UI_NO_TEXT) ? NULL : n->w.text;
     int has_text = (s && *s);
     int has_checkbox = (n->w.flags & UI_DRAW_CHECKBOX) != 0;
     int icon_right = (n->w.flags & UI_ICON_RIGHT) != 0;
@@ -1863,7 +1866,47 @@ FrameOutput fastc_end(App *a) {
                 });
             }
             draw_stream_push_clip(ds, n->clip);
-            if (use_sdf_round) {
+            int pill_slider = (n->kind == UI_KIND_SLIDER && n->w.radius >= 2.5f);
+            if (pill_slider) {
+                const UITheme *t = ui_theme();
+                f32 inset = (n->rect.w > 16) ? 6.0f : 2.0f;
+                f32 tx = (f32)n->rect.x + inset;
+                f32 tw = Max(8.0f, (f32)n->rect.w - inset * 2.0f);
+                f32 th = 6.0f;
+                f32 ty = (f32)n->rect.y + ((f32)n->rect.h - th) * 0.5f;
+                f32 tr = th * 0.5f;
+                DrawColor rail_bg = t->sunken_bg;
+                DrawColor rail_bd = hovered ? t->border_hot : t->border;
+                draw_stream_sdf(ds, n->clip, (AppRect){
+                    tx, ty, tw, th,
+                    {rail_bg, rail_bg, rail_bg, rail_bg}, {tr, tr, tr, tr}, 0.0f, 0.75f
+                });
+                f32 p = Clamp(0.0f, n->progress, 1.0f);
+                f32 fw = tw * p;
+                if (fw > 1.0f) {
+                    DrawColor fill_c = (n->w.accent.a > 0) ? n->w.accent : t->focus_border;
+                    if (disabled) fill_c = t->border;
+                    draw_stream_sdf(ds, n->clip, (AppRect){
+                        tx, ty, fw, th,
+                        {fill_c, fill_c, fill_c, fill_c}, {tr, tr, tr, tr}, 0.0f, 0.75f
+                    });
+                }
+                draw_stream_sdf(ds, n->clip, (AppRect){
+                    tx, ty, tw, th,
+                    {rail_bd, rail_bd, rail_bd, rail_bd}, {tr, tr, tr, tr}, 1.0f, 0.65f
+                });
+                f32 kd = (hovered || pressed) ? 12.0f : 10.0f;
+                f32 kr = kd * 0.5f;
+                f32 kx = tx + fw - kr;
+                f32 ky = (f32)n->rect.y + ((f32)n->rect.h - kd) * 0.5f;
+                DrawColor knob_c = disabled ? t->text_dim
+                                 : (hovered || pressed) ? draw_color(246, 250, 255, 255)
+                                                        : draw_color(216, 224, 236, 255);
+                draw_stream_sdf(ds, n->clip, (AppRect){
+                    kx, ky, kd, kd,
+                    {knob_c, knob_c, knob_c, knob_c}, {kr, kr, kr, kr}, 0.0f, 0.75f
+                });
+            } else if (use_sdf_round) {
                 f32 rad = n->w.radius;
                 if ((n->w.flags & UI_DRAW_BACKGROUND) && bg.a > 0) {
                     DrawColor top = bg, bot = bg;
@@ -1945,12 +1988,13 @@ FrameOutput fastc_end(App *a) {
             } else {
                 if ((n->w.flags & UI_DRAW_BACKGROUND) && bg.a > 0) draw_stream_rect(ds, n->rect, bg);
             }
-            if (n->progress >= 0) {
+            if (n->progress >= 0 && !pill_slider) {
                 DrawRect r = n->rect;
                 r.w = (int)(r.w * n->progress);
                 draw_stream_rect(ds, r, ui_theme()->accent_fill);
             }
-            if ((n->w.text && *n->w.text) || n->w.icon > UI_ICON_NONE || (n->w.flags & UI_DRAW_CHECKBOX))
+            if ((!(n->w.flags & UI_NO_TEXT) && n->w.text && *n->w.text) ||
+                n->w.icon > UI_ICON_NONE || (n->w.flags & UI_DRAW_CHECKBOX))
                 draw_widget_text(a, ds, n, fg, hovered, disabled);
             if ((n->w.flags & UI_FOCUS_UNDERLINE) && u->focus == n->lifetime) {
                 DrawRect line = n->rect;

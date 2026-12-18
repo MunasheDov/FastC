@@ -40,6 +40,7 @@ enum {
     UI_ICON_RIGHT      = 65536,
     UI_FOCUS_UNDERLINE = 131072,
     UI_LAYOUT_ROW      = 262144,
+    UI_NO_TEXT         = 524288,
 };
 
 typedef enum {

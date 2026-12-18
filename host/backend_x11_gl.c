@@ -757,6 +757,182 @@ static void gl_draw_ui_icon(i32 icon_id, DrawRect r, DrawColor c) {
             solid_flush();
             break;
         }
+        case UI_ICON_PLAY: {
+            glDisable(GL_TEXTURE_2D);
+            glColor4ub(c.r, c.g, c.b, c.a);
+            glBegin(GL_TRIANGLES);
+            glVertex2f(cx - 3.2f, cy - 5.0f);
+            glVertex2f(cx + 5.0f, cy);
+            glVertex2f(cx - 3.2f, cy + 5.0f);
+            glEnd();
+            break;
+        }
+        case UI_ICON_PAUSE: {
+            gl_draw_rect(cx - 4.0f, cy - 4.5f, 2.8f, 9.0f, c);
+            gl_draw_rect(cx + 1.2f, cy - 4.5f, 2.8f, 9.0f, c);
+            solid_flush();
+            break;
+        }
+        case UI_ICON_SKIP_PREV: {
+            gl_draw_rect(cx - 5.2f, cy - 4.5f, 1.8f, 9.0f, c);
+            solid_flush();
+            glDisable(GL_TEXTURE_2D);
+            glColor4ub(c.r, c.g, c.b, c.a);
+            glBegin(GL_TRIANGLES);
+            glVertex2f(cx - 2.4f, cy);
+            glVertex2f(cx + 4.8f, cy - 4.5f);
+            glVertex2f(cx + 4.8f, cy + 4.5f);
+            glEnd();
+            break;
+        }
+        case UI_ICON_SKIP_NEXT: {
+            glDisable(GL_TEXTURE_2D);
+            glColor4ub(c.r, c.g, c.b, c.a);
+            glBegin(GL_TRIANGLES);
+            glVertex2f(cx - 4.8f, cy - 4.5f);
+            glVertex2f(cx + 2.4f, cy);
+            glVertex2f(cx - 4.8f, cy + 4.5f);
+            glEnd();
+            gl_draw_rect(cx + 3.4f, cy - 4.5f, 1.8f, 9.0f, c);
+            solid_flush();
+            break;
+        }
+        case UI_ICON_VOLUME:
+        case UI_ICON_VOLUME_MUTE: {
+            /* Crisp geometric speaker body + flare */
+            glDisable(GL_TEXTURE_2D);
+            glColor4ub(c.r, c.g, c.b, c.a);
+            glBegin(GL_QUADS);
+            glVertex2f(cx - 6.0f, cy - 2.2f);
+            glVertex2f(cx - 3.2f, cy - 2.2f);
+            glVertex2f(cx - 3.2f, cy + 2.2f);
+            glVertex2f(cx - 6.0f, cy + 2.2f);
+            glVertex2f(cx - 3.2f, cy - 2.2f);
+            glVertex2f(cx + 0.6f, cy - 4.8f);
+            glVertex2f(cx + 0.6f, cy + 4.8f);
+            glVertex2f(cx - 3.2f, cy + 2.2f);
+            glEnd();
+            if (icon_id == UI_ICON_VOLUME) {
+                /* Two clean acoustic wave arcs */
+                gl_draw_stroke(cx + 2.4f, cy - 2.6f, cx + 3.4f, cy - 0.8f, 1.3f, c);
+                gl_draw_stroke(cx + 3.4f, cy - 0.8f, cx + 3.4f, cy + 0.8f, 1.3f, c);
+                gl_draw_stroke(cx + 3.4f, cy + 0.8f, cx + 2.4f, cy + 2.6f, 1.3f, c);
+                gl_draw_stroke(cx + 4.4f, cy - 4.2f, cx + 5.8f, cy - 1.5f, 1.3f, c);
+                gl_draw_stroke(cx + 5.8f, cy - 1.5f, cx + 5.8f, cy + 1.5f, 1.3f, c);
+                gl_draw_stroke(cx + 5.8f, cy + 1.5f, cx + 4.4f, cy + 4.2f, 1.3f, c);
+            } else {
+                gl_draw_stroke(cx + 2.2f, cy - 2.4f, cx + 6.2f, cy + 2.4f, 1.45f, c);
+                gl_draw_stroke(cx + 6.2f, cy - 2.4f, cx + 2.2f, cy + 2.4f, 1.45f, c);
+            }
+            break;
+        }
+        case UI_ICON_REPEAT:
+        case UI_ICON_REPEAT_ONE: {
+            /* Top forward arrow + bottom return arrow */
+            gl_draw_stroke(cx - 5.0f, cy - 3.2f, cx + 3.8f, cy - 3.2f, 1.35f, c);
+            gl_draw_stroke(cx - 5.0f, cy - 3.2f, cx - 5.0f, cy - 0.5f, 1.35f, c);
+            gl_draw_stroke(cx + 1.6f, cy - 5.4f, cx + 4.4f, cy - 3.2f, 1.35f, c);
+            gl_draw_stroke(cx + 1.6f, cy - 1.0f, cx + 4.4f, cy - 3.2f, 1.35f, c);
+
+            gl_draw_stroke(cx + 5.0f, cy + 3.2f, cx - 3.8f, cy + 3.2f, 1.35f, c);
+            gl_draw_stroke(cx + 5.0f, cy + 3.2f, cx + 5.0f, cy + 0.5f, 1.35f, c);
+            gl_draw_stroke(cx - 1.6f, cy + 1.0f, cx - 4.4f, cy + 3.2f, 1.35f, c);
+            gl_draw_stroke(cx - 1.6f, cy + 5.4f, cx - 4.4f, cy + 3.2f, 1.35f, c);
+            if (icon_id == UI_ICON_REPEAT_ONE) {
+                gl_draw_rect(cx - 0.7f, cy - 2.0f, 1.5f, 4.2f, c);
+                solid_flush();
+            }
+            break;
+        }
+        case UI_ICON_SHUFFLE: {
+            /* Crossing paths with right-pointing arrowheads */
+            gl_draw_stroke(cx - 5.5f, cy + 3.2f, cx - 2.0f, cy + 3.2f, 1.35f, c);
+            gl_draw_stroke(cx - 2.0f, cy + 3.2f, cx + 2.0f, cy - 3.2f, 1.35f, c);
+            gl_draw_stroke(cx + 2.0f, cy - 3.2f, cx + 5.0f, cy - 3.2f, 1.35f, c);
+            gl_draw_stroke(cx + 2.8f, cy - 5.2f, cx + 5.4f, cy - 3.2f, 1.35f, c);
+            gl_draw_stroke(cx + 2.8f, cy - 1.2f, cx + 5.4f, cy - 3.2f, 1.35f, c);
+
+            gl_draw_stroke(cx - 5.5f, cy - 3.2f, cx - 2.0f, cy - 3.2f, 1.35f, c);
+            gl_draw_stroke(cx - 2.0f, cy - 3.2f, cx + 2.0f, cy + 3.2f, 1.35f, c);
+            gl_draw_stroke(cx + 2.0f, cy + 3.2f, cx + 5.0f, cy + 3.2f, 1.35f, c);
+            gl_draw_stroke(cx + 2.8f, cy + 1.2f, cx + 5.4f, cy + 3.2f, 1.35f, c);
+            gl_draw_stroke(cx + 2.8f, cy + 5.2f, cx + 5.4f, cy + 3.2f, 1.35f, c);
+            break;
+        }
+        case UI_ICON_FOLDER: {
+            DrawColor tint = draw_color(c.r, c.g, c.b, (u8)((int)c.a / 5));
+            gl_draw_rect(cx - 5.5f, cy - 2.0f, 11.0f, 6.5f, tint);
+            gl_draw_stroke(cx - 6.0f, cy - 4.5f, cx - 1.5f, cy - 4.5f, 1.3f, c);
+            gl_draw_stroke(cx - 1.5f, cy - 4.5f, cx + 0.0f, cy - 2.8f, 1.3f, c);
+            gl_draw_stroke(cx + 0.0f, cy - 2.8f, cx + 6.0f, cy - 2.8f, 1.3f, c);
+            gl_draw_stroke(cx + 6.0f, cy - 2.8f, cx + 6.0f, cy + 4.8f, 1.3f, c);
+            gl_draw_stroke(cx + 6.0f, cy + 4.8f, cx - 6.0f, cy + 4.8f, 1.3f, c);
+            gl_draw_stroke(cx - 6.0f, cy + 4.8f, cx - 6.0f, cy - 4.5f, 1.3f, c);
+            solid_flush();
+            break;
+        }
+        case UI_ICON_REFRESH: {
+            float rad = 4.6f;
+            int segs = 10;
+            float a0 = -0.35f;
+            float a1 = 4.55f;
+            for (int si = 0; si < segs; ++si) {
+                float t0 = a0 + (a1 - a0) * ((float)si / (float)segs);
+                float t1 = a0 + (a1 - a0) * ((float)(si + 1) / (float)segs);
+                gl_draw_stroke(cx + cosf(t0) * rad, cy + sinf(t0) * rad,
+                               cx + cosf(t1) * rad, cy + sinf(t1) * rad, 1.35f, c);
+            }
+            /* Crisp arrowhead at top-right */
+            float ax = cx + cosf(a0) * rad;
+            float ay = cy + sinf(a0) * rad;
+            gl_draw_stroke(ax - 3.2f, ay - 0.6f, ax + 0.4f, ay + 0.4f, 1.35f, c);
+            gl_draw_stroke(ax + 0.2f, ay - 3.2f, ax + 0.4f, ay + 0.4f, 1.35f, c);
+            break;
+        }
+        case UI_ICON_SEARCH: {
+            float sx = cx - 1.4f;
+            float sy = cy - 1.4f;
+            float rad = 3.7f;
+            int segs = 12;
+            for (int si = 0; si < segs; ++si) {
+                float t0 = 6.2831853f * ((float)si / (float)segs);
+                float t1 = 6.2831853f * ((float)(si + 1) / (float)segs);
+                gl_draw_stroke(sx + cosf(t0) * rad, sy + sinf(t0) * rad,
+                               sx + cosf(t1) * rad, sy + sinf(t1) * rad, 1.35f, c);
+            }
+            gl_draw_stroke(sx + 2.6f, sy + 2.6f, cx + 5.2f, cy + 5.2f, 1.55f, c);
+            break;
+        }
+        case UI_ICON_CROP_IN: {
+            gl_draw_stroke(cx - 3.5f, cy - 4.5f, cx - 3.5f, cy + 4.5f, 1.5f, c);
+            gl_draw_stroke(cx - 3.5f, cy - 4.5f, cx + 0.5f, cy - 4.5f, 1.4f, c);
+            gl_draw_stroke(cx - 3.5f, cy + 4.5f, cx + 0.5f, cy + 4.5f, 1.4f, c);
+            gl_draw_stroke(cx + 0.2f, cy, cx + 4.2f, cy, 1.35f, c);
+            gl_draw_stroke(cx + 2.0f, cy - 2.2f, cx + 4.4f, cy, 1.35f, c);
+            gl_draw_stroke(cx + 2.0f, cy + 2.2f, cx + 4.4f, cy, 1.35f, c);
+            break;
+        }
+        case UI_ICON_CROP_OUT: {
+            gl_draw_stroke(cx + 3.5f, cy - 4.5f, cx + 3.5f, cy + 4.5f, 1.5f, c);
+            gl_draw_stroke(cx - 0.5f, cy - 4.5f, cx + 3.5f, cy - 4.5f, 1.4f, c);
+            gl_draw_stroke(cx - 0.5f, cy + 4.5f, cx + 3.5f, cy + 4.5f, 1.4f, c);
+            gl_draw_stroke(cx - 4.2f, cy, cx - 0.2f, cy, 1.35f, c);
+            gl_draw_stroke(cx - 2.0f, cy - 2.2f, cx - 4.4f, cy, 1.35f, c);
+            gl_draw_stroke(cx - 2.0f, cy + 2.2f, cx - 4.4f, cy, 1.35f, c);
+            break;
+        }
+        case UI_ICON_COMMAND: {
+            gl_draw_stroke(cx - 5.0f, cy - 3.2f, cx - 1.2f, cy, 1.45f, c);
+            gl_draw_stroke(cx - 1.2f, cy, cx - 5.0f, cy + 3.2f, 1.45f, c);
+            gl_draw_stroke(cx + 0.4f, cy + 3.2f, cx + 5.2f, cy + 3.2f, 1.45f, c);
+            break;
+        }
+        case UI_ICON_ARROW_RIGHT: {
+            gl_draw_stroke(cx - 4.2f, cy, cx + 3.8f, cy, 1.35f, c);
+            gl_draw_stroke(cx + 1.0f, cy - 3.0f, cx + 4.2f, cy, 1.35f, c);
+            gl_draw_stroke(cx + 1.0f, cy + 3.0f, cx + 4.2f, cy, 1.35f, c);
+            break;
+        }
         default:
             break;
     }

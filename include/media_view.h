@@ -18,6 +18,7 @@ enum {
     MEDIA_NAME_MAX    = 192,
     MEDIA_PATH_MAX    = 384,
     MEDIA_QUERY_MAX   = 128,
+    MEDIA_BROWSE_MAX  = 64,
     MEDIA_VIEW_MAP_BYTES = 256 * 1024,
 };
 
@@ -114,6 +115,14 @@ typedef struct {
     i32  undo_cursor;
     i32  undo_max;
 
+    /* Folder browser snapshot for the Open Music Folder modal (cross-platform). */
+    u32  browse_revision;
+    b32  browse_valid;
+    u32  browse_count;
+    u32  browse_audio_count;
+    char browse_dir[MEDIA_PATH_MAX];
+    char browse_entries[MEDIA_BROWSE_MAX][128];
+
     MediaRow lib_rows[MEDIA_WINDOW_ROWS];
     MediaRow pl_rows[MEDIA_WINDOW_ROWS];
 } MediaView;
@@ -155,6 +164,9 @@ typedef struct {
 
     /* Sync Host dynamic undo stack to AppState's unified Ctrl+Z / Ctrl+Y cursor. */
     void (*sync_undo_cursor)(i32 target_cursor);
+
+    /* Browse filesystem subdirectories for the Open Music Folder modal. */
+    void (*browse_dir)(const char *dir_or_prefix);
 } MediaAPI;
 
 #endif /* FASTC_MEDIA_VIEW_H */

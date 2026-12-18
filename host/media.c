@@ -1689,6 +1689,112 @@ void media_sync_undo_cursor(i32 target_cursor) {
     os_mutex_unlock(g_media.mu);
 }
 
+void media_browse_dir(const char *dir_or_prefix) {
+    if (!g_media.initialized || !g_media.view) return;
+    char raw[MEDIA_PATH_MAX];
+    if (dir_or_prefix && dir_or_prefix[0]) {
+        s8_copy_z(s8_from_cstr(dir_or_prefix), raw, sizeof(raw));
+    } else if (g_media.view->music_dir[0]) {
+        s8_copy_z(s8_from_cstr(g_media.view->music_dir), raw, sizeof(raw));
+    } else if (!os_music_dir(raw, sizeof(raw))) {
+        s8_copy_z(s8_lit("/"), raw, sizeof(raw));
+    }
+
+    /* Strip trailing slashes except root '/'. */
+    usize rlen = (usize)cstr_len(raw);
+    while (rlen > 1 && raw[rlen - 1] == '/') raw[--rlen] = '\0';
+
+    char scan_dir[MEDIA_PATH_MAX];
+    char prefix[128];
+    prefix[0] = '\0';
+    b32 valid_dir = 0;
+
+    OsStat st;
+    if (os_stat(raw, &st) && st.exists && st.is_dir) {
+        s8_copy_z(s8_from_cstr(raw), scan_dir, sizeof(scan_dir));
+        valid_dir = 1;
+    } else {
+        /* Split into parent dir + partial filename prefix for live completion. */
+        const char *sl = cstr_find_last_char(raw, '/');
+        if (sl) {
+            usize dlen = (usize)(sl - raw);
+            if (dlen == 0) {
+                s8_copy_z(s8_lit("/"), scan_dir, sizeof(scan_dir));
+            } else {
+                if (dlen >= sizeof(scan_dir)) dlen = sizeof(scan_dir) - 1;
+                MemoryCopy(scan_dir, raw, dlen);
+                scan_dir[dlen] = '\0';
+            }
+            s8_copy_z(s8_from_cstr(sl + 1), prefix, sizeof(prefix));
+        } else {
+            s8_copy_z(s8_lit("."), scan_dir, sizeof(scan_dir));
+            s8_copy_z(s8_from_cstr(raw), prefix, sizeof(prefix));
+        }
+    }
+
+    char names[MEDIA_BROWSE_MAX][128];
+    u32 count = 0;
+    u32 audio_n = 0;
+    OsDir *d = os_dir_open(scan_dir);
+    if (d) {
+        char ename[512];
+        b32 is_dir_hint = 0;
+        usize plen = (usize)cstr_len(prefix);
+        while (os_dir_next(d, ename, sizeof(ename), &is_dir_hint)) {
+            if (ename[0] == '.') continue;
+            char full[OS_PATH_MAX];
+            if (cstr_eq(scan_dir, "/")) cstr_fmt(full, sizeof(full), "/%s", ename);
+            else cstr_fmt(full, sizeof(full), "%s/%s", scan_dir, ename);
+            OsStat cst;
+            if (!os_stat(full, &cst) || !cst.exists) continue;
+            if (cst.is_dir) {
+                if (plen > 0) {
+                    b32 match = 1;
+                    for (usize k = 0; k < plen; ++k) {
+                        if (ascii_lower((u8)ename[k]) != ascii_lower((u8)prefix[k])) {
+                            match = 0;
+                            break;
+                        }
+                    }
+                    if (!match) continue;
+                }
+                if (count < MEDIA_BROWSE_MAX) {
+                    s8_copy_z(s8_from_cstr(ename), names[count], sizeof(names[count]));
+                    count++;
+                }
+            } else if (cst.is_file && valid_dir && detect_audio_format(ename) != MEDIA_FMT_UNKNOWN) {
+                audio_n++;
+            }
+        }
+        os_dir_close(d);
+    }
+
+    /* Insertion sort up to 64 folder names case-insensitively. */
+    for (u32 i = 1; i < count; ++i) {
+        char key[128];
+        s8_copy_z(s8_from_cstr(names[i]), key, sizeof(key));
+        u32 j = i;
+        while (j > 0 && cstr_cmp_ci(names[j - 1], key) > 0) {
+            s8_copy_z(s8_from_cstr(names[j - 1]), names[j], sizeof(names[j]));
+            j--;
+        }
+        s8_copy_z(s8_from_cstr(key), names[j], sizeof(names[j]));
+    }
+
+    os_mutex_lock(g_media.mu);
+    MediaView *v = g_media.view;
+    s8_copy_z(s8_from_cstr(scan_dir), v->browse_dir, sizeof(v->browse_dir));
+    v->browse_valid = valid_dir;
+    v->browse_count = count;
+    v->browse_audio_count = audio_n;
+    for (u32 i = 0; i < count; ++i) {
+        s8_copy_z(s8_from_cstr(names[i]), v->browse_entries[i], sizeof(v->browse_entries[i]));
+    }
+    v->browse_revision++;
+    bump_view_rev();
+    os_mutex_unlock(g_media.mu);
+}
+
 static MediaAPI g_media_api = {
     .view = NULL,
     .set_app_name = media_set_app_name,
@@ -1717,6 +1823,7 @@ static MediaAPI g_media_api = {
     .set_crop = media_set_crop,
     .clear_crop = media_clear_crop,
     .sync_undo_cursor = media_sync_undo_cursor,
+    .browse_dir = media_browse_dir,
 };
 
 int media_init(int headless) {
