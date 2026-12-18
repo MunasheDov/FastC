@@ -50,6 +50,84 @@ typedef struct {
 #include "project_view.h"
 #include "recorder_view.h"
 
+/* Flat-POD binary target reference (real source of truth; text URIs are edge adapters). */
+typedef enum {
+    TARGET_NONE     = 0,
+    TARGET_NODE     = 1, /* file or directory in ProjectView (auto-heals via path_hash) */
+    TARGET_PANE     = 2, /* workspace pane/tab */
+    TARGET_DECISION = 3, /* agent decision item (by u64 fingerprint) */
+    TARGET_SETTING  = 4, /* metadata-driven setting id */
+    TARGET_SYMBOL   = 5, /* future: code symbol / Spall zone / commit */
+} TargetKind;
+
+enum {
+    TARGET_FLAG_DIR    = 1u << 0,
+    TARGET_FLAG_BINARY = 1u << 1,
+    TARGET_FLAG_DIRTY  = 1u << 2,
+    TARGET_FLAG_FILE   = 1u << 3,
+};
+
+typedef struct {
+    u16 kind;     /* TargetKind */
+    u16 flags;    /* TARGET_FLAG_* */
+    i32 index;    /* node_idx / pane_idx / setting_id */
+    i32 line;     /* optional 1-based line (0 = none) */
+    u64 id_hash;  /* path_hash / decision_fp / symbol_hash */
+} TargetRef;
+
+/* Orthogonal placement modifier for navigation/open actions. */
+typedef enum {
+    PLACE_IN_PLACE  = 0,
+    PLACE_NEW_TAB   = 1,
+    PLACE_NEW_SPLIT = 2,
+    PLACE_FLOATING  = 3,
+} ActionPlacement;
+
+/* Shared interaction context bitmask (derived per frame from active view + live state). */
+enum {
+    CTX_GLOBAL         = 1u << 0,
+    CTX_WORKSPACE      = 1u << 1,  /* no blocking modal open */
+    CTX_MODAL          = 1u << 2,
+    CTX_TEXT_INPUT     = 1u << 3,  /* caret inside any text input — blocks bare-key hotkeys */
+    CTX_POPUP          = 1u << 4,  /* floating popover/menu open */
+    CTX_VIEW_TREEMAP   = 1u << 5,
+    CTX_VIEW_SOURCE    = 1u << 6,
+    CTX_VIEW_DIFF      = 1u << 7,
+    CTX_VIEW_TABLE     = 1u << 8,
+    CTX_VIEW_FILES     = 1u << 9,
+    CTX_VIEW_DECISIONS = 1u << 10,
+    CTX_LENS_GIT_DIFF  = 1u << 11, /* treemap is in Git Diff lens */
+    CTX_TARGET_FILE    = 1u << 12,
+    CTX_TARGET_DIR     = 1u << 13,
+    CTX_TARGET_DIRTY   = 1u << 14,
+    CTX_TARGET_BINARY  = 1u << 15,
+    CTX_HAS_SELECTION  = 1u << 16,
+    CTX_CAN_BACK       = 1u << 17,
+    CTX_CAN_FORWARD    = 1u << 18,
+};
+
+/* Viewer capability flags & flat descriptor registered by built-ins and auxiliary plugins. */
+enum {
+    VIEWER_CAP_NONE         = 0,
+    VIEWER_CAP_FILE         = 1u << 0,
+    VIEWER_CAP_DIR          = 1u << 1,
+    VIEWER_CAP_BINARY       = 1u << 2,
+    VIEWER_CAP_DIRTY        = 1u << 3,
+    VIEWER_CAP_PROJECT_ROOT = 1u << 4,
+    VIEWER_CAP_DECISION     = 1u << 5,
+    VIEWER_CAP_TOOLTIP      = 1u << 6, /* viewer can describe targets for rich tooltips */
+};
+
+typedef struct {
+    char scheme[32];      /* "treemap", "source", "diff", "miller", "spall", ... */
+    char label[48];       /* "Treemap", "Source", "Git Diff", ... */
+    u32  accepts;         /* VIEWER_CAP_* traits supported */
+    u32  requires_all;    /* VIEWER_CAP_* traits required (0 = none) */
+    char extensions[128]; /* comma list ".spall,.trace", "*" for any text file, or "" */
+    u32  preferred_ctx;   /* ContextBits bonus when active */
+    i32  base_priority;   /* tie-breaker (format-specific > generic text > fallback) */
+} ViewerCap;
+
 /* Multi-instance pane draw contract for auxiliary ViewPlugins. */
 typedef struct {
     i32 x;
@@ -103,6 +181,7 @@ typedef struct {
                          void *out, u64 out_cap, u64 *out_size);
     i32   (*plugin_draw_pane_ex)(const char *name, void *app, PluginPaneParams *params);
     i32   (*plugin_draw_header)(const char *name, void *app, PluginPaneHeaderParams *params);
+    i32   (*plugin_viewer_caps)(const char *name, ViewerCap *out_cap);
 } HostAPI;
 
 

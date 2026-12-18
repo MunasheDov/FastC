@@ -52,7 +52,12 @@ static const char MANAGERC_INI_TEMPLATE[] =
     "# .c = 248.0 0.112\n"
     "# .h = 194.0 0.102\n"
     "# .py = 148.0 0.108\n"
-    "# .md = 68.0 0.104\n";
+    "# .md = 68.0 0.104\n"
+    "\n"
+    "[viewers]\n"
+    "# Preferred default viewer scheme per extension (overrides ViewerCap priority):\n"
+    "# .spall = spall\n"
+    "# .md = source\n";
 
 void config_options_defaults(ProjectOptions *out) {
     if (!out) return;
@@ -276,6 +281,29 @@ static void apply_ini_kv(const char *path, int lineno,
             hue_upsert(hue_rules, hue_count, key, deg, second.len > 0 ? chroma : 0.0f);
         } else {
             record_diag(diag, diag_cap, path, lineno, s8_lit("invalid color hue (expected degrees [chroma])"));
+        }
+    } else if (s8_eq(section, s8_lit("viewers"))) {
+        char ext_buf[24];
+        char sch_buf[32];
+        usize elen = s8_copy_lower_z(key, ext_buf, sizeof(ext_buf));
+        usize slen = s8_copy_lower_z(s8_trim(val), sch_buf, sizeof(sch_buf));
+        if (elen > 0 && slen > 0) {
+            int found = 0;
+            for (int i = 0; i < options->viewer_rule_count; ++i) {
+                if (s8_eq(s8_from_cstr(options->viewer_rules[i].ext), s8_from_parts((const u8 *)ext_buf, (isize)elen))) {
+                    MemoryCopy(options->viewer_rules[i].scheme, sch_buf, slen + 1);
+                    found = 1;
+                    break;
+                }
+            }
+            if (!found && options->viewer_rule_count < PROJECT_VIEWER_RULES_MAX) {
+                ProjectViewerRule *vr = &options->viewer_rules[options->viewer_rule_count++];
+                MemoryZero(vr, sizeof(*vr));
+                MemoryCopy(vr->ext, ext_buf, elen + 1);
+                MemoryCopy(vr->scheme, sch_buf, slen + 1);
+            }
+        } else {
+            record_diag(diag, diag_cap, path, lineno, s8_lit("invalid [viewers] mapping (expected .ext = scheme)"));
         }
     } else {
         record_diag(diag, diag_cap, path, lineno, s8_lit("unknown INI section"));

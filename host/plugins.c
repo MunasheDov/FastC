@@ -15,6 +15,7 @@ typedef i32  (*AuxDrawHeaderFn)(void *state, App *app, PluginPaneHeaderParams *p
 typedef i32  (*AuxQueryFn)(void *state, const HostAPI *host, const char *topic, void *dst, u64 cap, u64 *out_size);
 typedef i32  (*AuxCallFn)(void *state, const HostAPI *host, u32 op, const void *in, u64 in_size,
                           void *out, u64 out_cap, u64 *out_size);
+typedef i32  (*AuxViewerCapsFn)(ViewerCap *out_cap);
 
 typedef struct {
     int active;
@@ -32,6 +33,7 @@ typedef struct {
     AuxDrawHeaderFn draw_header_fn;
     AuxQueryFn query_fn;
     AuxCallFn call_fn;
+    AuxViewerCapsFn viewer_caps_fn;
     int outbox_head;
     int outbox_count;
     char outbox[FASTC_PLUGIN_OUTBOX_CAP][FASTC_PLUGIN_MSG_MAX];
@@ -181,6 +183,7 @@ int plugins_activate_slot(int slot_id, const char *name, const char *dir, int fd
     AuxDrawHeaderFn hdr_fn      = (AuxDrawHeaderFn)os_lib_sym(staged.handle, "plugin_draw_header");
     AuxQueryFn query_fn         = (AuxQueryFn)os_lib_sym(staged.handle, "plugin_query");
     AuxCallFn call_fn           = (AuxCallFn)os_lib_sym(staged.handle, "plugin_call");
+    AuxViewerCapsFn vcaps_fn    = (AuxViewerCapsFn)os_lib_sym(staged.handle, "plugin_viewer_caps");
 
     LoadedModule old_mod = slot->mod;
     int was_active = slot->active;
@@ -202,6 +205,7 @@ int plugins_activate_slot(int slot_id, const char *name, const char *dir, int fd
     slot->draw_header_fn = hdr_fn;
     slot->query_fn = query_fn;
     slot->call_fn = call_fn;
+    slot->viewer_caps_fn = vcaps_fn;
     slot->bound_host = NULL;
     slot->bound_project_view = NULL;
     slot->bound_recorder_status = NULL;
@@ -485,6 +489,7 @@ typedef struct {
     u64  query_out_size;
     PluginPaneParams pane_params;
     PluginPaneHeaderParams header_params;
+    ViewerCap viewer_cap;
     u8   call_in_stage[65536];
     u8   query_stage[131072];
 } PluginApiStage;
@@ -609,6 +614,18 @@ i32 plugins_api_draw_header(const char *name, void *app_ptr, PluginPaneHeaderPar
     i32 handled = slot->draw_header_fn(slot->mod.state, app, &g_plugin_stage.header_params);
     *params = g_plugin_stage.header_params;
     return handled;
+}
+
+i32 plugins_api_viewer_caps(const char *name, ViewerCap *out_cap) {
+    if (!name || !out_cap) return 0;
+    AuxPluginSlot *slot = find_slot_by_name(name);
+    if (!slot || !slot->viewer_caps_fn) return 0;
+    register_plugin_stage_bounds(slot);
+    MemoryZero(&g_plugin_stage.viewer_cap, sizeof g_plugin_stage.viewer_cap);
+    i32 ok = slot->viewer_caps_fn(&g_plugin_stage.viewer_cap);
+    if (!ok) return 0;
+    *out_cap = g_plugin_stage.viewer_cap;
+    return 1;
 }
 
 i32 plugins_api_call(const char *name, u32 op, const void *in, u64 in_size,

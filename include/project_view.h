@@ -104,6 +104,13 @@ enum {
     PANEL_CHROME_COUNT = 3,
 };
 
+#define PROJECT_VIEWER_RULES_MAX 16
+
+typedef struct {
+    char ext[24];    /* lowercase extension (".spall", ".md") or "*" */
+    char scheme[32]; /* preferred viewer scheme ("spall", "source", "diff", ...) */
+} ProjectViewerRule;
+
 typedef struct {
     int   loaded;
     int   git_diff_style;        /* 0=intensity, 1=magnitude ramp, 2=diverging +/- ramp */
@@ -119,6 +126,8 @@ typedef struct {
     float font_size;             /* 11.0..20.0 */
     float anim_speed;            /* 0.25..3.00 */
     int   panel_chrome_style;    /* 0=classic, 1=oklab_tint, 2=essence_frame */
+    int   viewer_rule_count;
+    ProjectViewerRule viewer_rules[PROJECT_VIEWER_RULES_MAX];
 } ProjectOptions;
 
 typedef struct {

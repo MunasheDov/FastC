@@ -53,5 +53,6 @@ i32 plugins_api_call(const char *name, u32 op, const void *in, u64 in_size,
                      void *out, u64 out_cap, u64 *out_size);
 i32 plugins_api_draw_pane_ex(const char *name, void *app, PluginPaneParams *params);
 i32 plugins_api_draw_header(const char *name, void *app, PluginPaneHeaderParams *params);
+i32 plugins_api_viewer_caps(const char *name, ViewerCap *out_cap);
 
 #endif /* FASTC_PLUGINS_H */

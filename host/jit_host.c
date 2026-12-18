@@ -96,6 +96,7 @@ void jit_host_init_host_api(void) {
     g_rt.host_api.plugin_call    = plugins_api_call;
     g_rt.host_api.plugin_draw_pane_ex = plugins_api_draw_pane_ex;
     g_rt.host_api.plugin_draw_header = plugins_api_draw_header;
+    g_rt.host_api.plugin_viewer_caps = plugins_api_viewer_caps;
 #endif
     audio_init();
 }
