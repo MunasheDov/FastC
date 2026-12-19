@@ -29,11 +29,37 @@ extern float backend_measure_text(i32 font_tag, float font_px, const char *text,
 extern void  backend_set_clipboard(const char *text);
 
 /* Optional MediaAPI service (linked only when exporting media-enabled applets). */
+#ifdef _WIN32
+#ifdef FASTC_EXPORT_MEDIA
+extern int             media_init(int headless);
+extern void            media_shutdown(void);
+extern const MediaAPI *media_api(void);
+extern void            media_set_dir(const char *dir_path);
+extern int             media_needs_redraw(void);
+static int             (*const g_media_init)(int) = media_init;
+static void            (*const g_media_shutdown)(void) = media_shutdown;
+static const MediaAPI *(*const g_media_api)(void) = media_api;
+static void            (*const g_media_set_dir)(const char *) = media_set_dir;
+static int             (*const g_media_needs_redraw)(void) = media_needs_redraw;
+#else
+static int             (*const g_media_init)(int) = NULL;
+static void            (*const g_media_shutdown)(void) = NULL;
+static const MediaAPI *(*const g_media_api)(void) = NULL;
+static void            (*const g_media_set_dir)(const char *) = NULL;
+static int             (*const g_media_needs_redraw)(void) = NULL;
+#endif
+#define media_init         g_media_init
+#define media_shutdown     g_media_shutdown
+#define media_api          g_media_api
+#define media_set_dir      g_media_set_dir
+#define media_needs_redraw g_media_needs_redraw
+#else
 extern int             media_init(int headless) __attribute__((weak));
 extern void            media_shutdown(void) __attribute__((weak));
 extern const MediaAPI *media_api(void) __attribute__((weak));
 extern void            media_set_dir(const char *dir_path) __attribute__((weak));
 extern int             media_needs_redraw(void) __attribute__((weak));
+#endif
 
 extern u32 app_api_version(void);
 extern u64 app_state_size(void);

@@ -1524,7 +1524,7 @@ void media_rescan(void) {
 void media_set_sort(u32 sort_col, b32 sort_desc) {
     if (!g_media.initialized) return;
     os_mutex_lock(g_media.mu);
-    g_media.sort_col = Clamp(0u, sort_col, 3u);
+    g_media.sort_col = Min(sort_col, 3u);
     g_media.sort_desc = sort_desc ? 1 : 0;
     rebuild_filtered_sorted_locked();
     persist_state_locked();
@@ -1673,7 +1673,7 @@ void media_to_end(void) {
 void media_set_loop(u32 loop_mode) {
     if (!g_media.initialized) return;
     os_mutex_lock(g_media.mu);
-    g_media.loop_mode = Clamp(0u, loop_mode, 2u);
+    g_media.loop_mode = Min(loop_mode, 2u);
     persist_state_locked();
     publish_view_locked();
     os_mutex_unlock(g_media.mu);

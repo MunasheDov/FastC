@@ -1,4 +1,4 @@
-.PHONY: all fastc prof-dump build-tests test test-all test-ui test-scratch test-treemap test-decisions test-render test-prof test-recovery test-project test-plugins test-modules lint gate run-demo run-tetris export wasm clean
+.PHONY: all fastc prof-dump build-tests test test-all test-ui test-scratch test-treemap test-decisions test-render test-prof test-recovery test-project test-plugins test-modules lint gate run-demo run-tetris export export-win wasm clean
 
 CC    = clang
 CLANG ?= clang
@@ -191,6 +191,42 @@ bin/$(APP)-standalone: build/.obj/export/$(APP)/main.o build/.obj/export/$(APP)/
 	$(CC) -Wl,--gc-sections -s -o $@ $^ $(LIBS) -ldl -lasound
 
 export: bin/$(APP)-standalone
+
+# Native Windows standalone cross-build (zero external DLLs; copy .exe straight to Windows):
+#   make export-win APP=musicplayer   ->   bin/musicplayer-standalone.exe
+WIN_CC          ?= x86_64-w64-mingw32-gcc
+WIN_MEDIA_ON    := $(if $(filter musicplayer,$(APP))$(EXPORT_MEDIA),1,)
+WIN_CFLAGS      := -Os -D_WIN32_WINNT=0x0601 -DFASTC_STANDALONE $(if $(WIN_MEDIA_ON),-DFASTC_EXPORT_MEDIA,) -ffunction-sections -Wall -Wextra -Werror=format -Wno-format-zero-length -MMD -MP -Ithird_party -Ithird_party/unravel -Ithird_party/stb -Iinclude -Ihost
+WIN_HOST_SRCS   := host/os_win32.c host/input.c host/ui.c host/audio.c host/backend_win32_gl.c
+WIN_HOST_OBJS   := $(patsubst %.c,build/.obj/export_win/%.o,$(WIN_HOST_SRCS))
+WIN_MEDIA_OBJS  := $(if $(WIN_MEDIA_ON),build/.obj/export_win/host/media.o build/audio_codecs_win.o,)
+WIN_LIBS        := -lopengl32 -lgdi32 -luser32 -lole32 -lm
+
+build/.obj/export_win/%.o: %.c
+	@mkdir -p $(dir $@)
+	$(WIN_CC) $(WIN_CFLAGS) -c $< -o $@
+
+build/audio_codecs_win.o: third_party/audio/codecs_impl.c
+	@mkdir -p build
+	$(WIN_CC) -Os -w -ffunction-sections -fdata-sections -Iinclude -Ithird_party/audio -c $< -o $@
+
+build/.obj/export_win/$(APP)/main.o: export/main.c
+	@mkdir -p $(dir $@)
+	$(WIN_CC) $(WIN_CFLAGS) -Iapps/$(APP) -c $< -o $@
+
+build/.obj/export_win/$(APP)/guest_adapter.o: export/guest_adapter.c
+	@mkdir -p $(dir $@)
+	$(WIN_CC) $(WIN_CFLAGS) -Iapps/$(APP) -c $< -o $@
+
+build/.obj/export_win/$(APP)/app.o: apps/$(APP)/app.c
+	@mkdir -p $(dir $@)
+	$(WIN_CC) $(WIN_CFLAGS) -Iapps/$(APP) -c $< -o $@
+
+bin/$(APP)-standalone.exe: build/.obj/export_win/$(APP)/main.o build/.obj/export_win/$(APP)/guest_adapter.o build/.obj/export_win/$(APP)/app.o $(WIN_HOST_OBJS) $(WIN_MEDIA_OBJS)
+	@mkdir -p bin
+	$(WIN_CC) -mwindows -Wl,--gc-sections -s -static-libgcc -o $@ $^ $(WIN_LIBS)
+
+export-win: bin/$(APP)-standalone.exe
 
 build-tests: bin/fastc bin/prof_dump bin/$(APP)-standalone build/ui-test build/scratch-test build/treemap-test build/decisions-test build/guest-render-test build/prof-test build/module-probe build/recovery-fault-test
 

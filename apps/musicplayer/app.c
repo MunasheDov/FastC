@@ -569,12 +569,22 @@ internal void mp_open_palette_modal(AppState *st) {
 
 internal void mp_parent_dir(char *path, usize cap) {
     usize n = (usize)cstr_len(path);
-    while (n > 1 && path[n - 1] == '/') path[--n] = '\0';
+    while (n > 1 && path[n - 1] == '/') {
+        if (n == 3 && path[1] == ':') return;
+        path[--n] = '\0';
+    }
     const char *sl = cstr_find_last_char(path, '/');
     if (!sl) {
-        s8_copy_z(s8_lit("/"), path, cap);
+        if (n >= 2 && path[1] == ':') {
+            path[2] = '/';
+            path[3] = '\0';
+        } else {
+            s8_copy_z(s8_lit("/"), path, cap);
+        }
     } else if (sl == path) {
         path[1] = '\0';
+    } else if ((usize)(sl - path) == 2 && path[1] == ':') {
+        path[3] = '\0';
     } else {
         usize d = (usize)(sl - path);
         path[d] = '\0';

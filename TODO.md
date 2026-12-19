@@ -96,9 +96,9 @@ Prioritized roadmap items deferred while we upgrade UI visual quality and text r
 - [x] Fix background/idle resource consumption in `export/main.c`, `host/audio.c`, and `host/backend_x11_gl.c` (true `event_driven` sleep via `backend_wait_events()`, lazy `audio_init()`, verified `0.000%` idle CPU & `8.79 MB` RSS).
 - [x] Apply semantic compression (`include/base.h` reuse, contiguous paint-remove range, shared sort/toggle/modal/crop helpers) and binary-size reductions (`600 KB` → `444 KB` on disk, `6.10 MB` → `1.28 MB` BSS).
 
-### Milestone 9 — Native Windows Standalone Build (`make export-win`)
-- [ ] Implement Win32 platform layer (`host/os_win32.c`: UTF-8↔UTF-16 filesystem/dirs, threads/mutex/cond/workers, clock) and Win32/WGL/WASAPI backend (`host/backend_win32_gl.c` + WASAPI in `host/audio.c`).
-- [ ] Cross-compile zero-dependency `bin/musicplayer-standalone.exe` via `x86_64-w64-mingw32-gcc` for direct copying & testing on Windows.
+### Milestone 9 — Completed: Native Windows Standalone Build (`make export-win`)
+- [x] Implement Win32 platform layer (`host/os_win32.c`: UTF-8↔UTF-16 filesystem/dirs, SRWLOCK/CONDITION_VARIABLE/CreateThread/async worker, QPC clock) and Win32/WGL/WASAPI backend (`host/backend_win32_gl.c` + WASAPI shared-mode `AudioStream` in `host/audio.c` + UTF-16 `_w` file opening in `third_party/audio/codecs_impl.c`).
+- [x] Cross-compile zero-dependency `459 KB` `bin/musicplayer-standalone.exe` via `make export-win APP=musicplayer` (`x86_64-w64-mingw32-gcc`, links only built-in Windows system DLLs, verified under `wine64`).
 
 ### Milestone 10 — Auto-Updater Research & Architecture
 - [ ] Audit original `/home/munashe/Projects/ManagerC` auto-updating system.
