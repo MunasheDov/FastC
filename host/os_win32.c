@@ -33,6 +33,206 @@ static wchar_t *win_utf8_to_wide_alloc(const char *utf8) {
     return w;
 }
 
+static b32 win_has_win32_device_prefix(const wchar_t *w) {
+    return w && w[0] == L'\\' && w[1] == L'\\' &&
+           (w[2] == L'?' || w[2] == L'.') && w[3] == L'\\';
+}
+
+static b32 win_is_drive_abs_w(const wchar_t *w) {
+    if (!w) return 0;
+    wchar_t c = w[0];
+    b32 alpha = (c >= L'A' && c <= L'Z') || (c >= L'a' && c <= L'z');
+    return alpha && w[1] == L':' && (w[2] == L'\\' || w[2] == L'/');
+}
+
+static void win_norm_wide_slashes(wchar_t *w) {
+    if (!w) return;
+    for (wchar_t *p = w; *p; ++p) {
+        if (*p == L'/') *p = L'\\';
+    }
+}
+
+static usize win_wlen(const wchar_t *w) {
+    if (!w) return 0;
+    usize n = 0;
+    while (w[n]) n++;
+    return n;
+}
+
+static b32 utf8_to_wide_long(const char *utf8, wchar_t *out, i32 cap) {
+    if (!utf8 || !utf8[0] || !out || cap <= 0) return 0;
+    out[0] = L'\0';
+    int need = MultiByteToWideChar(CP_UTF8, 0, utf8, -1, NULL, 0);
+    if (need <= 0) return 0;
+
+    wchar_t raw_stack[512];
+    wchar_t *raw = raw_stack;
+    b32 raw_heap = 0;
+    if (need > 512) {
+        raw = (wchar_t *)malloc((usize)need * sizeof(wchar_t));
+        if (!raw) return 0;
+        raw_heap = 1;
+    }
+    int conv = MultiByteToWideChar(CP_UTF8, 0, utf8, -1, raw, need);
+    if (conv <= 0) {
+        if (raw_heap) free(raw);
+        return 0;
+    }
+    usize len = (usize)(conv - 1);
+
+    if (win_has_win32_device_prefix(raw) || len < 240) {
+        b32 ok = (len + 1 <= (usize)cap);
+        if (ok) MemoryCopy(out, raw, (len + 1) * sizeof(wchar_t));
+        if (raw_heap) free(raw);
+        return ok;
+    }
+
+    win_norm_wide_slashes(raw);
+    b32 is_unc = (raw[0] == L'\\' && raw[1] == L'\\');
+    b32 is_abs = win_is_drive_abs_w(raw) || is_unc;
+
+    wchar_t *src = raw;
+    usize src_len = len;
+    wchar_t *full = NULL;
+    if (!is_abs) {
+        DWORD full_cap = (DWORD)(cap > 1024 ? cap : 1024);
+        full = (wchar_t *)malloc((usize)full_cap * sizeof(wchar_t));
+        if (!full) {
+            if (raw_heap) free(raw);
+            return 0;
+        }
+        DWORD fn = GetFullPathNameW(raw, full_cap, full, NULL);
+        if (fn > 0 && fn < full_cap) {
+            src = full;
+            src_len = (usize)fn;
+            is_unc = (src[0] == L'\\' && src[1] == L'\\');
+            if (win_has_win32_device_prefix(src)) {
+                b32 ok = (src_len + 1 <= (usize)cap);
+                if (ok) MemoryCopy(out, src, (src_len + 1) * sizeof(wchar_t));
+                free(full);
+                if (raw_heap) free(raw);
+                return ok;
+            }
+        }
+    }
+
+    b32 ok = 0;
+    if (src_len >= 240) {
+        if (is_unc) {
+            /* \\server\share -> \\?\UNC\server\share */
+            const wchar_t prefix[] = L"\\\\?\\UNC\\";
+            usize plen = 8;
+            usize tail_len = src_len >= 2 ? src_len - 2 : 0;
+            if (plen + tail_len + 1 <= (usize)cap) {
+                MemoryCopy(out, prefix, plen * sizeof(wchar_t));
+                MemoryCopy(out + plen, src + 2, (tail_len + 1) * sizeof(wchar_t));
+                ok = 1;
+            }
+        } else {
+            const wchar_t prefix[] = L"\\\\?\\";
+            usize plen = 4;
+            if (plen + src_len + 1 <= (usize)cap) {
+                MemoryCopy(out, prefix, plen * sizeof(wchar_t));
+                MemoryCopy(out + plen, src, (src_len + 1) * sizeof(wchar_t));
+                ok = 1;
+            }
+        }
+    } else if (src_len + 1 <= (usize)cap) {
+        MemoryCopy(out, src, (src_len + 1) * sizeof(wchar_t));
+        ok = 1;
+    }
+
+    if (full) free(full);
+    if (raw_heap) free(raw);
+    return ok;
+}
+
+static void win_strip_long_prefix_w(const wchar_t *in, wchar_t *out, usize out_cap) {
+    if (!out || out_cap == 0) return;
+    out[0] = L'\0';
+    if (!in) return;
+    if (in[0] == L'\\' && in[1] == L'\\' && in[2] == L'?' && in[3] == L'\\') {
+        if ((in[4] == L'U' || in[4] == L'u') &&
+            (in[5] == L'N' || in[5] == L'n') &&
+            (in[6] == L'C' || in[6] == L'c') &&
+            in[7] == L'\\') {
+            usize tail_len = win_wlen(in + 8);
+            if (tail_len + 3 <= out_cap) {
+                out[0] = L'\\';
+                out[1] = L'\\';
+                MemoryCopy(out + 2, in + 8, (tail_len + 1) * sizeof(wchar_t));
+                return;
+            }
+        } else {
+            usize tail_len = win_wlen(in + 4);
+            if (tail_len + 1 <= out_cap) {
+                MemoryCopy(out, in + 4, (tail_len + 1) * sizeof(wchar_t));
+                return;
+            }
+        }
+    }
+    usize len = win_wlen(in);
+    if (len >= out_cap) len = out_cap - 1;
+    MemoryCopy(out, in, len * sizeof(wchar_t));
+    out[len] = L'\0';
+}
+
+static b32 win32_is_transient_lock_err(DWORD err) {
+    return err == ERROR_SHARING_VIOLATION ||
+           err == ERROR_ACCESS_DENIED ||
+           err == ERROR_LOCK_VIOLATION;
+}
+
+static BOOL win32_move_file_retry(const wchar_t *src, const wchar_t *dst, DWORD flags) {
+    static const DWORD delays[5] = { 10, 20, 40, 80, 120 };
+    for (i32 attempt = 0; attempt < 6; ++attempt) {
+        if (MoveFileExW(src, dst, flags)) return TRUE;
+        DWORD err = GetLastError();
+        if (attempt == 5 || !win32_is_transient_lock_err(err)) {
+            SetLastError(err);
+            return FALSE;
+        }
+        Sleep(delays[attempt]);
+    }
+    return FALSE;
+}
+
+static BOOL win32_delete_file_retry(const wchar_t *path) {
+    static const DWORD delays[5] = { 10, 20, 40, 80, 120 };
+    for (i32 attempt = 0; attempt < 6; ++attempt) {
+        if (DeleteFileW(path)) return TRUE;
+        DWORD err = GetLastError();
+        if (attempt == 5 || !win32_is_transient_lock_err(err)) {
+            SetLastError(err);
+            return FALSE;
+        }
+        Sleep(delays[attempt]);
+    }
+    return FALSE;
+}
+
+#ifndef IO_REPARSE_TAG_MOUNT_POINT
+#define IO_REPARSE_TAG_MOUNT_POINT (0xA0000003u)
+#endif
+#ifndef IO_REPARSE_TAG_SYMLINK
+#define IO_REPARSE_TAG_SYMLINK (0xA000000Cu)
+#endif
+
+static b32 win32_is_symlink_reparse(DWORD attrs, DWORD reparse_tag) {
+    if ((attrs & FILE_ATTRIBUTE_REPARSE_POINT) == 0) return 0;
+    return (reparse_tag == IO_REPARSE_TAG_SYMLINK ||
+            reparse_tag == IO_REPARSE_TAG_MOUNT_POINT) ? 1 : 0;
+}
+
+static DWORD win32_query_reparse_tag(const wchar_t *wpath) {
+    WIN32_FIND_DATAW wfd;
+    HANDLE h = FindFirstFileW(wpath, &wfd);
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    DWORD tag = wfd.dwReserved0;
+    FindClose(h);
+    return tag;
+}
+
 static b32 win_wide_to_utf8(const wchar_t *w, char *out, usize cap) {
     if (!out || cap == 0) return 0;
     out[0] = '\0';
@@ -287,15 +487,29 @@ b32 os_dir_ensure(const char *dir_path) {
         if (len == 3 && tmp[1] == ':') break;
         tmp[--len] = '\0';
     }
-    for (usize i = 1; i <= len; ++i) {
+    usize start = 1;
+    if (len >= 2 && tmp[0] == '/' && tmp[1] == '/') {
+        /* Skip //server/share prefix on UNC paths */
+        usize slashes = 0;
+        start = len;
+        for (usize j = 2; j < len; ++j) {
+            if (tmp[j] == '/') {
+                slashes++;
+                if (slashes == 2) {
+                    start = j + 1;
+                    break;
+                }
+            }
+        }
+    }
+    wchar_t w[OS_PATH_MAX];
+    for (usize i = start; i <= len; ++i) {
         if (tmp[i] == '/' || tmp[i] == '\0') {
             if (i == 2 && tmp[1] == ':') continue;
             char saved = tmp[i];
             tmp[i] = '\0';
-            wchar_t *w = win_utf8_to_wide_alloc(tmp);
-            if (w) {
+            if (utf8_to_wide_long(tmp, w, OS_PATH_MAX)) {
                 CreateDirectoryW(w, NULL);
-                free(w);
             }
             tmp[i] = saved;
         }
@@ -333,8 +547,55 @@ b32 os_app_data_dir(const char *app_name, char *out, usize cap) {
     return 1;
 }
 
+typedef struct {
+    DWORD Data1;
+    WORD  Data2;
+    WORD  Data3;
+    BYTE  Data4[8];
+} FcGuid;
+
 b32 os_music_dir(char *out, usize cap) {
     if (!out || cap == 0) return 0;
+    out[0] = '\0';
+
+    /* FOLDERID_Music = {4BD8D571-6D19-48D3-BE97-422220080E43} */
+    static const FcGuid k_folder_music = {
+        0x4BD8D571u, 0x6D19u, 0x48D3u,
+        { 0xBE, 0x97, 0x42, 0x22, 0x20, 0x08, 0x0E, 0x43 }
+    };
+    typedef LONG (WINAPI *FnSHGetKnownFolderPath)(const FcGuid *, DWORD, HANDLE, LPWSTR *);
+    typedef void (WINAPI *FnCoTaskMemFree)(LPVOID);
+
+    HMODULE shell = LoadLibraryW(L"shell32.dll");
+    HMODULE ole = LoadLibraryW(L"ole32.dll");
+    if (shell && ole) {
+        FnSHGetKnownFolderPath pKnown =
+            (FnSHGetKnownFolderPath)(void *)GetProcAddress(shell, "SHGetKnownFolderPath");
+        FnCoTaskMemFree pCoFree =
+            (FnCoTaskMemFree)(void *)GetProcAddress(ole, "CoTaskMemFree");
+        if (pKnown && pCoFree) {
+            LPWSTR wpath = NULL;
+            if (pKnown(&k_folder_music, 0, NULL, &wpath) == 0 && wpath && wpath[0]) {
+                wchar_t stripped[OS_PATH_MAX];
+                win_strip_long_prefix_w(wpath, stripped, OS_PATH_MAX);
+                b32 ok = win_wide_to_utf8(stripped, out, cap);
+                pCoFree(wpath);
+                FreeLibrary(ole);
+                FreeLibrary(shell);
+                if (ok && out[0]) {
+                    win_norm_slashes(out);
+                    usize n = cstr_len(out);
+                    while (n > 1 && out[n - 1] == '/') out[--n] = '\0';
+                    return 1;
+                }
+            } else if (wpath) {
+                pCoFree(wpath);
+            }
+        }
+    }
+    if (ole) FreeLibrary(ole);
+    if (shell) FreeLibrary(shell);
+
     char home[OS_PATH_MAX];
     if (!os_env_get("USERPROFILE", home, sizeof(home))) return 0;
     win_norm_slashes(home);
@@ -347,36 +608,69 @@ b32 os_music_dir(char *out, usize cap) {
 /* ---- Filesystem & Directory Iteration ---- */
 b32 os_path_realpath(const char *path, char *out, usize cap) {
     if (!path || !path[0] || !out || cap == 0) return 0;
-    wchar_t *wpath = win_utf8_to_wide_alloc(path);
-    if (!wpath) return 0;
+    wchar_t wpath[OS_PATH_MAX];
+    if (!utf8_to_wide_long(path, wpath, OS_PATH_MAX)) return 0;
     wchar_t wfull[OS_PATH_MAX];
     DWORD n = GetFullPathNameW(wpath, OS_PATH_MAX, wfull, NULL);
-    free(wpath);
     if (n == 0 || n >= OS_PATH_MAX) return 0;
-    if (!win_wide_to_utf8(wfull, out, cap)) return 0;
+    wchar_t wclean[OS_PATH_MAX];
+    win_strip_long_prefix_w(wfull, wclean, OS_PATH_MAX);
+    if (!win_wide_to_utf8(wclean, out, cap)) return 0;
     win_norm_slashes(out);
     return 1;
+}
+
+static void win_fill_stat_fad(OsStat *out, const WIN32_FILE_ATTRIBUTE_DATA *fad,
+                              const wchar_t *wpath) {
+    out->exists = 1;
+    out->is_dir = (fad->dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+    out->is_file = !out->is_dir;
+    if (fad->dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) {
+        DWORD tag = win32_query_reparse_tag(wpath);
+        out->is_symlink = win32_is_symlink_reparse(fad->dwFileAttributes, tag);
+    } else {
+        out->is_symlink = 0;
+    }
+    out->owned_by_user = 1;
+    out->size = ((u64)fad->nFileSizeHigh << 32) | (u64)fad->nFileSizeLow;
+    out->ctime_sec = win_filetime_to_unix_sec(fad->ftCreationTime);
+    out->mtime_sec = win_filetime_to_unix_sec(fad->ftLastWriteTime);
+    if (out->ctime_sec <= 0) out->ctime_sec = out->mtime_sec;
 }
 
 b32 os_stat(const char *path, OsStat *out) {
     if (!out) return 0;
     MemoryZero(out, sizeof(*out));
     if (!path || !path[0]) return 0;
-    wchar_t *wpath = win_utf8_to_wide_alloc(path);
-    if (!wpath) return 0;
+    wchar_t wpath[OS_PATH_MAX];
+    if (!utf8_to_wide_long(path, wpath, OS_PATH_MAX)) return 0;
     WIN32_FILE_ATTRIBUTE_DATA fad;
-    BOOL ok = GetFileAttributesExW(wpath, GetFileExInfoStandard, &fad);
-    free(wpath);
-    if (!ok) return 0;
-    out->exists = 1;
-    out->is_dir = (fad.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
-    out->is_file = !out->is_dir;
-    out->is_symlink = (fad.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
-    out->owned_by_user = 1;
-    out->size = ((u64)fad.nFileSizeHigh << 32) | (u64)fad.nFileSizeLow;
-    out->ctime_sec = win_filetime_to_unix_sec(fad.ftCreationTime);
-    out->mtime_sec = win_filetime_to_unix_sec(fad.ftLastWriteTime);
-    if (out->ctime_sec <= 0) out->ctime_sec = out->mtime_sec;
+    if (!GetFileAttributesExW(wpath, GetFileExInfoStandard, &fad)) return 0;
+    win_fill_stat_fad(out, &fad, wpath);
+    return 1;
+}
+
+b32 os_lstat(const char *path, OsStat *out) {
+    if (!out) return 0;
+    MemoryZero(out, sizeof(*out));
+    if (!path || !path[0]) return 0;
+    wchar_t wpath[OS_PATH_MAX];
+    if (!utf8_to_wide_long(path, wpath, OS_PATH_MAX)) return 0;
+    WIN32_FILE_ATTRIBUTE_DATA fad;
+    if (!GetFileAttributesExW(wpath, GetFileExInfoStandard, &fad)) return 0;
+    win_fill_stat_fad(out, &fad, wpath);
+    return 1;
+}
+
+b32 os_file_readable(const char *path) {
+    if (!path || !path[0]) return 0;
+    wchar_t wpath[OS_PATH_MAX];
+    if (!utf8_to_wide_long(path, wpath, OS_PATH_MAX)) return 0;
+    HANDLE h = CreateFileW(wpath, GENERIC_READ,
+                           FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                           NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    CloseHandle(h);
     return 1;
 }
 
@@ -384,11 +678,10 @@ b32 os_file_read_prefix(const char *path, void *dst, usize cap, usize *out_len, 
     if (out_len) *out_len = 0;
     if (out_truncated) *out_truncated = 0;
     if (!path || !path[0] || !dst || cap == 0) return 0;
-    wchar_t *wpath = win_utf8_to_wide_alloc(path);
-    if (!wpath) return 0;
+    wchar_t wpath[OS_PATH_MAX];
+    if (!utf8_to_wide_long(path, wpath, OS_PATH_MAX)) return 0;
     HANDLE h = CreateFileW(wpath, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                            NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
-    free(wpath);
     if (h == INVALID_HANDLE_VALUE) return 0;
     LARGE_INTEGER fsz = {0};
     GetFileSizeEx(h, &fsz);
@@ -405,11 +698,10 @@ b32 os_file_read_prefix(const char *path, void *dst, usize cap, usize *out_len, 
 u8 *os_file_read_alloc(const char *path, usize max_bytes, usize *out_len) {
     if (out_len) *out_len = 0;
     if (!path || !path[0]) return NULL;
-    wchar_t *wpath = win_utf8_to_wide_alloc(path);
-    if (!wpath) return NULL;
+    wchar_t wpath[OS_PATH_MAX];
+    if (!utf8_to_wide_long(path, wpath, OS_PATH_MAX)) return NULL;
     HANDLE h = CreateFileW(wpath, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                            NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
-    free(wpath);
     if (h == INVALID_HANDLE_VALUE) return NULL;
     LARGE_INTEGER fsz = {0};
     if (!GetFileSizeEx(h, &fsz) || fsz.QuadPart < 0) {
@@ -439,44 +731,47 @@ u8 *os_file_read_alloc(const char *path, usize max_bytes, usize *out_len) {
     return buf;
 }
 
-b32 os_file_write_atomic(const char *path, const void *data, usize len) {
+static b32 win_write_all_handle(HANDLE h, const void *data, usize len) {
+    if (!data && len > 0) return 0;
+    const u8 *src = (const u8 *)data;
+    usize written_total = 0;
+    while (written_total < len) {
+        DWORD chunk = (DWORD)((len - written_total) > (1u << 24) ? (1u << 24) : (len - written_total));
+        DWORD w = 0;
+        if (!WriteFile(h, src + written_total, chunk, &w, NULL) || w == 0) return 0;
+        written_total += (usize)w;
+    }
+    return 1;
+}
+
+b32 os_file_write_atomic_parts(const char *path, const void *head, usize head_len,
+                               const void *body, usize body_len) {
     if (!path || !path[0]) return 0;
     os_dir_ensure_parent(path);
     char tmp_path[OS_PATH_MAX];
     cstr_fmt(tmp_path, sizeof(tmp_path), "%s.tmp.%u", path, (u32)GetCurrentProcessId());
-    wchar_t *wtmp = win_utf8_to_wide_alloc(tmp_path);
-    wchar_t *wdst = win_utf8_to_wide_alloc(path);
-    if (!wtmp || !wdst) {
-        free(wtmp);
-        free(wdst);
+    wchar_t wtmp[OS_PATH_MAX];
+    wchar_t wdst[OS_PATH_MAX];
+    if (!utf8_to_wide_long(tmp_path, wtmp, OS_PATH_MAX) ||
+        !utf8_to_wide_long(path, wdst, OS_PATH_MAX)) {
         return 0;
     }
     HANDLE h = CreateFileW(wtmp, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
-    if (h == INVALID_HANDLE_VALUE) {
-        free(wtmp);
-        free(wdst);
-        return 0;
-    }
-    const u8 *src = (const u8 *)data;
-    usize written_total = 0;
+    if (h == INVALID_HANDLE_VALUE) return 0;
     b32 ok = 1;
-    while (written_total < len) {
-        DWORD chunk = (DWORD)((len - written_total) > (1u << 24) ? (1u << 24) : (len - written_total));
-        DWORD w = 0;
-        if (!WriteFile(h, src + written_total, chunk, &w, NULL) || w == 0) {
-            ok = 0;
-            break;
-        }
-        written_total += (usize)w;
-    }
+    if (head && head_len > 0 && !win_write_all_handle(h, head, head_len)) ok = 0;
+    if (ok && body && body_len > 0 && !win_write_all_handle(h, body, body_len)) ok = 0;
+    if (ok) FlushFileBuffers(h);
     CloseHandle(h);
     if (ok) {
-        ok = MoveFileExW(wtmp, wdst, MOVEFILE_REPLACE_EXISTING) ? 1 : 0;
+        ok = win32_move_file_retry(wtmp, wdst, MOVEFILE_REPLACE_EXISTING) ? 1 : 0;
     }
-    if (!ok) DeleteFileW(wtmp);
-    free(wtmp);
-    free(wdst);
+    if (!ok) win32_delete_file_retry(wtmp);
     return ok;
+}
+
+b32 os_file_write_atomic(const char *path, const void *data, usize len) {
+    return os_file_write_atomic_parts(path, data, len, NULL, 0);
 }
 
 struct OsDir {
@@ -502,19 +797,15 @@ OsDir *os_dir_open(const char *path) {
     char glob[OS_PATH_MAX];
     if (n > 0 && pat[n - 1] == '/') cstr_fmt(glob, sizeof(glob), "%s*", pat);
     else cstr_fmt(glob, sizeof(glob), "%s/*", pat);
-    wchar_t *wglob = win_utf8_to_wide_alloc(glob);
-    if (!wglob) return NULL;
+    wchar_t wglob[OS_PATH_MAX];
+    if (!utf8_to_wide_long(glob, wglob, OS_PATH_MAX)) return NULL;
     OsDir *d = (OsDir *)os_mem_calloc(1, sizeof(*d));
-    if (!d) {
-        free(wglob);
-        return NULL;
-    }
+    if (!d) return NULL;
     d->find = FindFirstFileExW(wglob, FindExInfoBasic, &d->data, FindExSearchNameMatch, NULL,
                                FIND_FIRST_EX_LARGE_FETCH);
     if (d->find == INVALID_HANDLE_VALUE) {
         d->find = FindFirstFileW(wglob, &d->data);
     }
-    free(wglob);
     if (d->find == INVALID_HANDLE_VALUE) {
         os_mem_free(d);
         return NULL;
@@ -542,7 +833,8 @@ b32 os_dir_next_stat(OsDir *dir, char *name_out, usize name_cap, OsStat *out_sta
             out_stat->exists = 1;
             out_stat->is_dir = (dir->data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
             out_stat->is_file = !out_stat->is_dir;
-            out_stat->is_symlink = (dir->data.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
+            out_stat->is_symlink = win32_is_symlink_reparse(dir->data.dwFileAttributes,
+                                                            dir->data.dwReserved0);
             out_stat->owned_by_user = 1;
             out_stat->size = ((u64)dir->data.nFileSizeHigh << 32) | (u64)dir->data.nFileSizeLow;
             out_stat->ctime_sec = win_filetime_to_unix_sec(dir->data.ftCreationTime);
@@ -836,21 +1128,19 @@ b32 os_state_dir(char *out, usize cap) {
 
 b32 os_file_exists(const char *path) {
     if (!path || !path[0]) return 0;
-    wchar_t *w = win_utf8_to_wide_alloc(path);
-    if (!w) return 0;
+    wchar_t w[OS_PATH_MAX];
+    if (!utf8_to_wide_long(path, w, OS_PATH_MAX)) return 0;
     DWORD attr = GetFileAttributesW(w);
-    free(w);
     return attr != INVALID_FILE_ATTRIBUTES ? 1 : 0;
 }
 
 b32 os_file_read(const char *path, void *dst, usize cap, usize *out_len) {
     if (out_len) *out_len = 0;
     if (!path || !path[0] || (!dst && cap > 0)) return 0;
-    wchar_t *w = win_utf8_to_wide_alloc(path);
-    if (!w) return 0;
+    wchar_t w[OS_PATH_MAX];
+    if (!utf8_to_wide_long(path, w, OS_PATH_MAX)) return 0;
     HANDLE h = CreateFileW(w, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                            NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
-    free(w);
     if (h == INVALID_HANDLE_VALUE) return 0;
     LARGE_INTEGER sz;
     if (!GetFileSizeEx(h, &sz) || sz.QuadPart < 0 || (u64)sz.QuadPart > (u64)cap) {
@@ -876,10 +1166,9 @@ b32 os_file_read(const char *path, void *dst, usize cap, usize *out_len) {
 
 b32 os_file_write_all(const char *path, const void *data, usize len) {
     if (!path || !path[0] || (!data && len > 0)) return 0;
-    wchar_t *w = win_utf8_to_wide_alloc(path);
-    if (!w) return 0;
+    wchar_t w[OS_PATH_MAX];
+    if (!utf8_to_wide_long(path, w, OS_PATH_MAX)) return 0;
     HANDLE h = CreateFileW(w, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
-    free(w);
     if (h == INVALID_HANDLE_VALUE) return 0;
     usize written = 0;
     while (written < len) {
@@ -898,28 +1187,25 @@ b32 os_file_write_all(const char *path, const void *data, usize len) {
 
 b32 os_file_remove(const char *path) {
     if (!path || !path[0]) return 0;
-    wchar_t *w = win_utf8_to_wide_alloc(path);
-    if (!w) return 0;
-    b32 ok = DeleteFileW(w) ? 1 : 0;
+    wchar_t w[OS_PATH_MAX];
+    if (!utf8_to_wide_long(path, w, OS_PATH_MAX)) return 0;
+    b32 ok = win32_delete_file_retry(w) ? 1 : 0;
     if (!ok) {
         DWORD err = GetLastError();
         if (err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND) ok = 1;
     }
-    free(w);
     return ok;
 }
 
 b32 os_file_rename(const char *src_path, const char *dst_path) {
     if (!src_path || !src_path[0] || !dst_path || !dst_path[0]) return 0;
-    wchar_t *sw = win_utf8_to_wide_alloc(src_path);
-    wchar_t *dw = win_utf8_to_wide_alloc(dst_path);
-    b32 ok = 0;
-    if (sw && dw) {
-        ok = MoveFileExW(sw, dw, MOVEFILE_REPLACE_EXISTING) ? 1 : 0;
+    wchar_t sw[OS_PATH_MAX];
+    wchar_t dw[OS_PATH_MAX];
+    if (!utf8_to_wide_long(src_path, sw, OS_PATH_MAX) ||
+        !utf8_to_wide_long(dst_path, dw, OS_PATH_MAX)) {
+        return 0;
     }
-    free(sw);
-    free(dw);
-    return ok;
+    return win32_move_file_retry(sw, dw, MOVEFILE_REPLACE_EXISTING) ? 1 : 0;
 }
 
 b32 os_random_bytes(u8 *dst, usize len) {
@@ -935,9 +1221,9 @@ b32 os_random_bytes(u8 *dst, usize len) {
 
 b32 os_file_remove_or_defer(const char *path) {
     if (!path || !path[0]) return 0;
-    wchar_t *w = win_utf8_to_wide_alloc(path);
-    if (!w) return 0;
-    b32 ok = DeleteFileW(w) ? 1 : 0;
+    wchar_t w[OS_PATH_MAX];
+    if (!utf8_to_wide_long(path, w, OS_PATH_MAX)) return 0;
+    b32 ok = win32_delete_file_retry(w) ? 1 : 0;
     if (!ok) {
         DWORD err = GetLastError();
         if (err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND) {
@@ -946,22 +1232,19 @@ b32 os_file_remove_or_defer(const char *path) {
             MoveFileExW(w, NULL, MOVEFILE_DELAY_UNTIL_REBOOT);
         }
     }
-    free(w);
     return ok;
 }
 
 b32 os_file_hardlink(const char *existing_path, const char *new_path) {
     if (!existing_path || !existing_path[0] || !new_path || !new_path[0]) return 0;
-    wchar_t *ew = win_utf8_to_wide_alloc(existing_path);
-    wchar_t *nw = win_utf8_to_wide_alloc(new_path);
-    b32 ok = 0;
-    if (ew && nw) {
-        DeleteFileW(nw);
-        ok = CreateHardLinkW(nw, ew, NULL) ? 1 : 0;
+    wchar_t ew[OS_PATH_MAX];
+    wchar_t nw[OS_PATH_MAX];
+    if (!utf8_to_wide_long(existing_path, ew, OS_PATH_MAX) ||
+        !utf8_to_wide_long(new_path, nw, OS_PATH_MAX)) {
+        return 0;
     }
-    free(ew);
-    free(nw);
-    return ok;
+    win32_delete_file_retry(nw);
+    return CreateHardLinkW(nw, ew, NULL) ? 1 : 0;
 }
 
 b32 os_file_make_executable(const char *path) {
@@ -972,11 +1255,10 @@ b32 os_file_make_executable(const char *path) {
 b32 os_file_read_range(const char *path, u64 offset, void *dst, usize len, usize *out_len) {
     if (out_len) *out_len = 0;
     if (!path || !path[0] || (!dst && len > 0)) return 0;
-    wchar_t *w = win_utf8_to_wide_alloc(path);
-    if (!w) return 0;
+    wchar_t w[OS_PATH_MAX];
+    if (!utf8_to_wide_long(path, w, OS_PATH_MAX)) return 0;
     HANDLE h = CreateFileW(w, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                            NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
-    free(w);
     if (h == INVALID_HANDLE_VALUE) return 0;
     LARGE_INTEGER pos;
     pos.QuadPart = (LONGLONG)offset;
@@ -1117,23 +1399,47 @@ typedef struct {
     DWORD  dwExtraInfoLength;
 } FcUrlComponentsW;
 
+typedef struct {
+    BOOL   fAutoDetect;
+    LPWSTR lpszAutoConfigUrl;
+    LPWSTR lpszProxy;
+    LPWSTR lpszProxyBypass;
+} FcWinHttpIeProxyConfig;
+
 enum {
-    FC_WINHTTP_ACCESS_TYPE_DEFAULT_PROXY   = 0,
-    FC_WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY = 4,
-    FC_INTERNET_SCHEME_HTTP                = 1,
-    FC_INTERNET_SCHEME_HTTPS               = 2,
-    FC_WINHTTP_FLAG_SECURE                 = 0x00800000,
-    FC_WINHTTP_ADDREQ_FLAG_ADD             = 0x20000000,
-    FC_WINHTTP_ADDREQ_FLAG_REPLACE         = 0x80000000,
-    FC_WINHTTP_QUERY_CONTENT_LENGTH        = 5,
-    FC_WINHTTP_QUERY_STATUS_CODE           = 19,
-    FC_WINHTTP_QUERY_FLAG_NUMBER           = 0x20000000,
+    FC_WINHTTP_ACCESS_TYPE_DEFAULT_PROXY     = 0,
+    FC_WINHTTP_ACCESS_TYPE_NAMED_PROXY       = 3,
+    FC_WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY   = 4,
+    FC_INTERNET_SCHEME_HTTP                  = 1,
+    FC_INTERNET_SCHEME_HTTPS                 = 2,
+    FC_WINHTTP_FLAG_SECURE                   = 0x00800000,
+    FC_WINHTTP_ADDREQ_FLAG_ADD               = 0x20000000,
+    FC_WINHTTP_ADDREQ_FLAG_REPLACE           = 0x80000000,
+    FC_WINHTTP_QUERY_CONTENT_LENGTH          = 5,
+    FC_WINHTTP_QUERY_DATE                    = 9,
+    FC_WINHTTP_QUERY_STATUS_CODE             = 19,
+    FC_WINHTTP_QUERY_LOCATION                = 33,
+    FC_WINHTTP_QUERY_FLAG_NUMBER             = 0x20000000,
+    FC_WINHTTP_OPTION_AUTOLOGON_POLICY       = 77,
+    FC_WINHTTP_OPTION_SECURE_PROTOCOLS       = 84,
+    FC_WINHTTP_OPTION_REDIRECT_POLICY        = 88,
+    FC_WINHTTP_OPTION_REDIRECT_POLICY_NEVER  = 0,
+    FC_WINHTTP_AUTOLOGON_SECURITY_LEVEL_LOW  = 2,
+    FC_WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2   = 0x00000800,
+    FC_WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_3   = 0x00002000,
+    FC_WINHTTP_AUTH_TARGET_PROXY             = 1,
+    FC_WINHTTP_AUTH_SCHEME_NTLM              = 0x00000002,
+    FC_WINHTTP_AUTH_SCHEME_NEGOTIATE         = 0x00000010,
 };
 
 typedef FcHInternet (WINAPI *FnWinHttpOpen)(LPCWSTR, DWORD, LPCWSTR, LPCWSTR, DWORD);
 typedef FcHInternet (WINAPI *FnWinHttpConnect)(FcHInternet, LPCWSTR, WORD, DWORD);
 typedef FcHInternet (WINAPI *FnWinHttpOpenRequest)(FcHInternet, LPCWSTR, LPCWSTR, LPCWSTR, LPCWSTR, LPCWSTR *, DWORD);
 typedef BOOL (WINAPI *FnWinHttpSetTimeouts)(FcHInternet, int, int, int, int);
+typedef BOOL (WINAPI *FnWinHttpSetOption)(FcHInternet, DWORD, LPVOID, DWORD);
+typedef BOOL (WINAPI *FnWinHttpSetCredentials)(FcHInternet, DWORD, DWORD, LPCWSTR, LPCWSTR, LPVOID);
+typedef BOOL (WINAPI *FnWinHttpQueryAuthSchemes)(FcHInternet, LPDWORD, LPDWORD, LPDWORD);
+typedef BOOL (WINAPI *FnWinHttpGetIeProxyCfg)(FcWinHttpIeProxyConfig *);
 typedef BOOL (WINAPI *FnWinHttpAddRequestHeaders)(FcHInternet, LPCWSTR, DWORD, DWORD);
 typedef BOOL (WINAPI *FnWinHttpSendRequest)(FcHInternet, LPCWSTR, DWORD, LPVOID, DWORD, DWORD, DWORD_PTR);
 typedef BOOL (WINAPI *FnWinHttpReceiveResponse)(FcHInternet, LPVOID);
@@ -1141,6 +1447,175 @@ typedef BOOL (WINAPI *FnWinHttpQueryHeaders)(FcHInternet, DWORD, LPCWSTR, LPVOID
 typedef BOOL (WINAPI *FnWinHttpReadData)(FcHInternet, LPVOID, DWORD, LPDWORD);
 typedef BOOL (WINAPI *FnWinHttpCloseHandle)(FcHInternet);
 typedef BOOL (WINAPI *FnWinHttpCrackUrl)(LPCWSTR, DWORD, DWORD, FcUrlComponentsW *);
+
+static b32 win_ascii_is_digit(char c) {
+    return c >= '0' && c <= '9';
+}
+
+static char win_ascii_lower(char c) {
+    return (c >= 'A' && c <= 'Z') ? (char)(c + ('a' - 'A')) : c;
+}
+
+static b32 win_hdr_is_fc_token(s8 line) {
+    static const char k_tok[] = "x-fc-token:";
+    if (line.len < 11) return 0;
+    for (usize i = 0; i < 11; ++i) {
+        if (win_ascii_lower(line.data[i]) != k_tok[i]) return 0;
+    }
+    return 1;
+}
+
+static b32 win_parse_fixed_u32(const char *s, usize digits, u32 *out) {
+    u32 v = 0;
+    for (usize i = 0; i < digits; ++i) {
+        if (!win_ascii_is_digit(s[i])) return 0;
+        v = v * 10u + (u32)(s[i] - '0');
+    }
+    *out = v;
+    return 1;
+}
+
+static i32 win_parse_http_month(const char *m) {
+    static const char *const k_months[12] = {
+        "jan", "feb", "mar", "apr", "may", "jun",
+        "jul", "aug", "sep", "oct", "nov", "dec"
+    };
+    char lo[4];
+    lo[0] = win_ascii_lower(m[0]);
+    lo[1] = win_ascii_lower(m[1]);
+    lo[2] = win_ascii_lower(m[2]);
+    lo[3] = '\0';
+    for (i32 i = 0; i < 12; ++i) {
+        if (lo[0] == k_months[i][0] && lo[1] == k_months[i][1] && lo[2] == k_months[i][2]) {
+            return i + 1;
+        }
+    }
+    return 0;
+}
+
+/* Howard Hinnant days_from_civil (Gregorian calendar, pure integer math). */
+static i64 win_days_from_civil(i64 y, u32 m, u32 d) {
+    y -= (m <= 2u) ? 1 : 0;
+    i64 era = (y >= 0 ? y : y - 399) / 400;
+    u64 yoe = (u64)(y - era * 400);
+    u64 mp = (u64)(m > 2u ? m - 3u : m + 9u);
+    u64 doy = (153u * mp + 2u) / 5u + (u64)d - 1u;
+    u64 doe = yoe * 365u + yoe / 4u - yoe / 100u + doy;
+    return era * 146097 + (i64)doe - 719468;
+}
+
+/* Parses RFC 7231 IMF-fixdate, e.g. "Fri, 18 Dec 2026 22:00:00 GMT". */
+static i64 win_parse_http_date(const char *s) {
+    if (!s || !s[0]) return 0;
+    const char *comma = cstr_find_char(s, ',');
+    const char *p = comma ? comma + 1 : s;
+    while (*p == ' ' || *p == '\t') p++;
+    u32 day = 0;
+    u32 year = 0;
+    u32 hour = 0;
+    u32 minute = 0;
+    u32 second = 0;
+    if (cstr_len(p) < 20) return 0;
+    if (!win_parse_fixed_u32(p, 2, &day)) return 0;
+    p += 2;
+    if (*p != ' ') return 0;
+    p++;
+    i32 month = win_parse_http_month(p);
+    if (month <= 0) return 0;
+    p += 3;
+    if (*p != ' ') return 0;
+    p++;
+    if (!win_parse_fixed_u32(p, 4, &year)) return 0;
+    p += 4;
+    if (*p != ' ') return 0;
+    p++;
+    if (!win_parse_fixed_u32(p, 2, &hour)) return 0;
+    p += 2;
+    if (*p != ':') return 0;
+    p++;
+    if (!win_parse_fixed_u32(p, 2, &minute)) return 0;
+    p += 2;
+    if (*p != ':') return 0;
+    p++;
+    if (!win_parse_fixed_u32(p, 2, &second)) return 0;
+    if (year < 1970u || year > 9999u || day < 1u || day > 31u ||
+        hour > 23u || minute > 59u || second > 60u) {
+        return 0;
+    }
+    i64 days = win_days_from_civil((i64)year, (u32)month, day);
+    return days * 86400 + (i64)hour * 3600 + (i64)minute * 60 + (i64)second;
+}
+
+static void win_format_origin(int scheme, const char *host, u16 port, char *out, usize cap) {
+    const char *sch = (scheme == FC_INTERNET_SCHEME_HTTPS) ? "https" : "http";
+    u16 def_port = (scheme == FC_INTERNET_SCHEME_HTTPS) ? 443u : 80u;
+    b32 is_v6 = (cstr_find_char(host, ':') != NULL && host[0] != '[');
+    if (port == 0 || port == def_port) {
+        if (is_v6) cstr_fmt(out, cap, "%s://[%s]", sch, host);
+        else cstr_fmt(out, cap, "%s://%s", sch, host);
+    } else {
+        if (is_v6) cstr_fmt(out, cap, "%s://[%s]:%u", sch, host, (u32)port);
+        else cstr_fmt(out, cap, "%s://%s:%u", sch, host, (u32)port);
+    }
+}
+
+static b32 win_starts_with_nocase(const char *s, const char *prefix) {
+    if (!s || !prefix) return 0;
+    while (*prefix) {
+        if (win_ascii_lower(*s) != win_ascii_lower(*prefix)) return 0;
+        s++;
+        prefix++;
+    }
+    return 1;
+}
+
+static b32 win_resolve_redirect_url(int cur_scheme, const char *cur_host, u16 cur_port,
+                                    const char *cur_path, const char *loc,
+                                    char *out, usize cap) {
+    if (!loc || !loc[0] || !out || cap == 0) return 0;
+    if (win_starts_with_nocase(loc, "http://") || win_starts_with_nocase(loc, "https://")) {
+        s8_copy_z(s8_from_cstr(loc), out, cap);
+        return 1;
+    }
+    if (cstr_starts_with(loc, "//")) {
+        const char *sch = (cur_scheme == FC_INTERNET_SCHEME_HTTPS) ? "https" : "http";
+        cstr_fmt(out, cap, "%s:%s", sch, loc);
+        return 1;
+    }
+    char origin[384];
+    win_format_origin(cur_scheme, cur_host, cur_port, origin, sizeof(origin));
+    if (loc[0] == '/') {
+        cstr_fmt(out, cap, "%s%s", origin, loc);
+        return 1;
+    }
+    char base[4096];
+    s8_copy_z(s8_from_cstr(cur_path && cur_path[0] ? cur_path : "/"), base, sizeof(base));
+    const char *q = cstr_find_char(base, '?');
+    if (q) base[(usize)(q - base)] = '\0';
+    const char *frag = cstr_find_char(base, '#');
+    if (frag) base[(usize)(frag - base)] = '\0';
+    if (loc[0] == '?') {
+        cstr_fmt(out, cap, "%s%s%s", origin, base, loc);
+        return 1;
+    }
+    const char *sl = cstr_find_last_char(base, '/');
+    if (sl) base[(usize)(sl - base) + 1] = '\0';
+    else {
+        base[0] = '/';
+        base[1] = '\0';
+    }
+    cstr_fmt(out, cap, "%s%s%s", origin, base, loc);
+    return 1;
+}
+
+static b32 win_check_cancelled(const OsHttpRequest *req, OsHttpResponse *resp) {
+    if (req->cancel_flag && __atomic_load_n(req->cancel_flag, __ATOMIC_ACQUIRE)) {
+        resp->cancelled = 1;
+        cstr_fmt(resp->err, sizeof(resp->err), "Download cancelled");
+        return 1;
+    }
+    return 0;
+}
 
 b32 os_http_get(const OsHttpRequest *req, OsHttpResponse *resp) {
     if (!resp) return 0;
@@ -1159,6 +1634,10 @@ b32 os_http_get(const OsHttpRequest *req, OsHttpResponse *resp) {
     FnWinHttpConnect           pConnect    = (FnWinHttpConnect)(void *)GetProcAddress(lib, "WinHttpConnect");
     FnWinHttpOpenRequest       pOpenReq    = (FnWinHttpOpenRequest)(void *)GetProcAddress(lib, "WinHttpOpenRequest");
     FnWinHttpSetTimeouts       pTimeouts   = (FnWinHttpSetTimeouts)(void *)GetProcAddress(lib, "WinHttpSetTimeouts");
+    FnWinHttpSetOption         pSetOpt     = (FnWinHttpSetOption)(void *)GetProcAddress(lib, "WinHttpSetOption");
+    FnWinHttpSetCredentials    pSetCreds   = (FnWinHttpSetCredentials)(void *)GetProcAddress(lib, "WinHttpSetCredentials");
+    FnWinHttpQueryAuthSchemes  pQueryAuth  = (FnWinHttpQueryAuthSchemes)(void *)GetProcAddress(lib, "WinHttpQueryAuthSchemes");
+    FnWinHttpGetIeProxyCfg     pGetIeProxy = (FnWinHttpGetIeProxyCfg)(void *)GetProcAddress(lib, "WinHttpGetIEProxyConfigForCurrentUser");
     FnWinHttpAddRequestHeaders pAddHdr     = (FnWinHttpAddRequestHeaders)(void *)GetProcAddress(lib, "WinHttpAddRequestHeaders");
     FnWinHttpSendRequest       pSend       = (FnWinHttpSendRequest)(void *)GetProcAddress(lib, "WinHttpSendRequest");
     FnWinHttpReceiveResponse   pRecvResp   = (FnWinHttpReceiveResponse)(void *)GetProcAddress(lib, "WinHttpReceiveResponse");
@@ -1173,39 +1652,34 @@ b32 os_http_get(const OsHttpRequest *req, OsHttpResponse *resp) {
         return 0;
     }
 
-    wchar_t *url_w = win_utf8_to_wide_alloc(req->url);
-    if (!url_w) {
-        FreeLibrary(lib);
-        cstr_fmt(resp->err, sizeof(resp->err), "URL UTF-16 encode failed");
-        return 0;
-    }
-
-    wchar_t host_w[256];
-    wchar_t path_w[2048];
-    FcUrlComponentsW uc;
-    MemoryZero(&uc, sizeof(uc));
-    uc.dwStructSize = sizeof(uc);
-    uc.lpszHostName = host_w;
-    uc.dwHostNameLength = 256;
-    uc.lpszUrlPath = path_w;
-    uc.dwUrlPathLength = 2048;
-
     b32 ok = 0;
     FcHInternet hSession = NULL;
     FcHInternet hConnect = NULL;
     FcHInternet hReq = NULL;
     u8 *buf = NULL;
+    char cur_url[4096];
+    char orig_host[256];
+    u16 orig_port = 0;
+    b32 strip_token = 0;
 
-    if (!pCrackUrl(url_w, 0, 0, &uc) || (uc.nScheme != FC_INTERNET_SCHEME_HTTP && uc.nScheme != FC_INTERNET_SCHEME_HTTPS)) {
-        cstr_fmt(resp->err, sizeof(resp->err), "WinHttpCrackUrl failed");
-        goto cleanup;
-    }
-    if (uc.dwUrlPathLength == 0) {
-        path_w[0] = L'/';
-        path_w[1] = L'\0';
-    }
+    s8_copy_z(s8_from_cstr(req->url), cur_url, sizeof(cur_url));
+    orig_host[0] = '\0';
 
+    /* Open session: AUTOMATIC_PROXY (Win8.1+) -> IE proxy config (Win7) -> DEFAULT_PROXY */
     hSession = pOpen(L"FastC-Updater/1.0", FC_WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, NULL, NULL, 0);
+    if (!hSession && pGetIeProxy) {
+        FcWinHttpIeProxyConfig ie;
+        MemoryZero(&ie, sizeof(ie));
+        if (pGetIeProxy(&ie)) {
+            if (ie.lpszProxy && ie.lpszProxy[0]) {
+                hSession = pOpen(L"FastC-Updater/1.0", FC_WINHTTP_ACCESS_TYPE_NAMED_PROXY,
+                                 ie.lpszProxy, ie.lpszProxyBypass, 0);
+            }
+            if (ie.lpszAutoConfigUrl) GlobalFree(ie.lpszAutoConfigUrl);
+            if (ie.lpszProxy) GlobalFree(ie.lpszProxy);
+            if (ie.lpszProxyBypass) GlobalFree(ie.lpszProxyBypass);
+        }
+    }
     if (!hSession) {
         hSession = pOpen(L"FastC-Updater/1.0", FC_WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, NULL, NULL, 0);
     }
@@ -1213,57 +1687,202 @@ b32 os_http_get(const OsHttpRequest *req, OsHttpResponse *resp) {
         cstr_fmt(resp->err, sizeof(resp->err), "WinHttpOpen failed (%u)", (u32)GetLastError());
         goto cleanup;
     }
+
+    /* Enable TLS 1.2 + TLS 1.3 (fallback to TLS 1.2 on Win7/8.1). */
+    if (pSetOpt) {
+        DWORD protos_12_13 = FC_WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2 |
+                             FC_WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_3;
+        if (!pSetOpt(hSession, FC_WINHTTP_OPTION_SECURE_PROTOCOLS,
+                     &protos_12_13, sizeof(protos_12_13))) {
+            DWORD protos_12 = FC_WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2;
+            pSetOpt(hSession, FC_WINHTTP_OPTION_SECURE_PROTOCOLS,
+                    &protos_12, sizeof(protos_12));
+        }
+    }
     if (pTimeouts) {
         int tms = (int)(req->timeout_ms > 0 ? req->timeout_ms : 15000u);
         pTimeouts(hSession, tms < 8000 ? tms : 8000, tms < 8000 ? tms : 8000, tms, tms);
     }
-    hConnect = pConnect(hSession, host_w, uc.nPort, 0);
-    if (!hConnect) {
-        cstr_fmt(resp->err, sizeof(resp->err), "WinHttpConnect failed (%u)", (u32)GetLastError());
-        goto cleanup;
-    }
-    DWORD req_flags = (uc.nScheme == FC_INTERNET_SCHEME_HTTPS) ? (DWORD)FC_WINHTTP_FLAG_SECURE : 0u;
-    hReq = pOpenReq(hConnect, L"GET", path_w, NULL, NULL, NULL, req_flags);
-    if (!hReq) {
-        cstr_fmt(resp->err, sizeof(resp->err), "WinHttpOpenRequest failed (%u)", (u32)GetLastError());
-        goto cleanup;
-    }
-    if (req->range_header && req->range_header[0] && pAddHdr) {
-        char rh[96];
-        cstr_fmt(rh, sizeof(rh), "Range: %s\r\n", req->range_header);
-        wchar_t *rh_w = win_utf8_to_wide_alloc(rh);
-        if (rh_w) {
-            pAddHdr(hReq, rh_w, (DWORD)-1, FC_WINHTTP_ADDREQ_FLAG_ADD | FC_WINHTTP_ADDREQ_FLAG_REPLACE);
-            free(rh_w);
+
+    for (i32 hop = 0; hop <= 8; ++hop) {
+        if (win_check_cancelled(req, resp)) goto cleanup;
+
+        wchar_t *url_w = win_utf8_to_wide_alloc(cur_url);
+        if (!url_w) {
+            cstr_fmt(resp->err, sizeof(resp->err), "URL UTF-16 encode failed");
+            goto cleanup;
         }
-    }
-    if (req->extra_headers && req->extra_headers[0] && pAddHdr) {
-        s8 rem = s8_from_cstr(req->extra_headers);
-        while (rem.len > 0) {
-            s8_cut_result ln = s8_cut(rem, '\n');
-            s8 line = s8_trim(ln.ok ? ln.head : rem);
-            rem = ln.ok ? ln.tail : s8_from_parts(NULL, 0);
-            if (line.len <= 0) continue;
-            char hb[280];
-            char hline[256];
-            s8_copy_z(line, hline, sizeof(hline));
-            cstr_fmt(hb, sizeof(hb), "%s\r\n", hline);
-            wchar_t *hw = win_utf8_to_wide_alloc(hb);
-            if (hw) {
-                pAddHdr(hReq, hw, (DWORD)-1, FC_WINHTTP_ADDREQ_FLAG_ADD | FC_WINHTTP_ADDREQ_FLAG_REPLACE);
-                free(hw);
+        wchar_t host_w[256];
+        wchar_t path_w[4096];
+        FcUrlComponentsW uc;
+        MemoryZero(&uc, sizeof(uc));
+        uc.dwStructSize = sizeof(uc);
+        uc.lpszHostName = host_w;
+        uc.dwHostNameLength = 256;
+        uc.lpszUrlPath = path_w;
+        uc.dwUrlPathLength = 4096;
+
+        BOOL cracked = pCrackUrl(url_w, 0, 0, &uc);
+        free(url_w);
+        if (!cracked || (uc.nScheme != FC_INTERNET_SCHEME_HTTP && uc.nScheme != FC_INTERNET_SCHEME_HTTPS)) {
+            cstr_fmt(resp->err, sizeof(resp->err), "WinHttpCrackUrl failed");
+            goto cleanup;
+        }
+        if (uc.dwUrlPathLength == 0) {
+            path_w[0] = L'/';
+            path_w[1] = L'\0';
+        }
+        char cur_host[256];
+        char cur_path[4096];
+        if (!win_wide_to_utf8(host_w, cur_host, sizeof(cur_host)) ||
+            !win_wide_to_utf8(path_w, cur_path, sizeof(cur_path))) {
+            cstr_fmt(resp->err, sizeof(resp->err), "URL UTF-8 decode failed");
+            goto cleanup;
+        }
+        if (hop == 0) {
+            s8_copy_z(s8_from_cstr(cur_host), orig_host, sizeof(orig_host));
+            orig_port = uc.nPort;
+        } else if (!cstr_eq_nocase(orig_host, cur_host) || orig_port != uc.nPort) {
+            strip_token = 1;
+        }
+
+        if (hReq) {
+            pClose(hReq);
+            hReq = NULL;
+        }
+        if (hConnect) {
+            pClose(hConnect);
+            hConnect = NULL;
+        }
+        hConnect = pConnect(hSession, host_w, uc.nPort, 0);
+        if (!hConnect) {
+            cstr_fmt(resp->err, sizeof(resp->err), "WinHttpConnect failed (%u)", (u32)GetLastError());
+            goto cleanup;
+        }
+        DWORD req_flags = (uc.nScheme == FC_INTERNET_SCHEME_HTTPS) ? (DWORD)FC_WINHTTP_FLAG_SECURE : 0u;
+        hReq = pOpenReq(hConnect, L"GET", path_w, NULL, NULL, NULL, req_flags);
+        if (!hReq) {
+            cstr_fmt(resp->err, sizeof(resp->err), "WinHttpOpenRequest failed (%u)", (u32)GetLastError());
+            goto cleanup;
+        }
+        if (pSetOpt) {
+            DWORD redir_policy = FC_WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
+            pSetOpt(hReq, FC_WINHTTP_OPTION_REDIRECT_POLICY, &redir_policy, sizeof(redir_policy));
+        }
+
+        if (req->range_header && req->range_header[0] && pAddHdr) {
+            char rh[256];
+            cstr_fmt(rh, sizeof(rh), "Range: %s\r\n", req->range_header);
+            wchar_t *rh_w = win_utf8_to_wide_alloc(rh);
+            if (rh_w) {
+                pAddHdr(hReq, rh_w, (DWORD)-1, FC_WINHTTP_ADDREQ_FLAG_ADD | FC_WINHTTP_ADDREQ_FLAG_REPLACE);
+                free(rh_w);
             }
         }
-    }
-    if (!pSend(hReq, NULL, 0, NULL, 0, 0, 0) || !pRecvResp(hReq, NULL)) {
-        cstr_fmt(resp->err, sizeof(resp->err), "HTTP request failed (err %u)", (u32)GetLastError());
-        goto cleanup;
+        if (req->extra_headers && req->extra_headers[0] && pAddHdr) {
+            s8 rem = s8_from_cstr(req->extra_headers);
+            while (rem.len > 0) {
+                s8_cut_result ln = s8_cut(rem, '\n');
+                s8 line = s8_trim(ln.ok ? ln.head : rem);
+                rem = ln.ok ? ln.tail : s8_from_parts(NULL, 0);
+                if (line.len <= 0) continue;
+                if (strip_token && win_hdr_is_fc_token(line)) continue;
+                char hline[1024];
+                char hb[1056];
+                s8_copy_z(line, hline, sizeof(hline));
+                cstr_fmt(hb, sizeof(hb), "%s\r\n", hline);
+                wchar_t *hw = win_utf8_to_wide_alloc(hb);
+                if (hw) {
+                    pAddHdr(hReq, hw, (DWORD)-1, FC_WINHTTP_ADDREQ_FLAG_ADD | FC_WINHTTP_ADDREQ_FLAG_REPLACE);
+                    free(hw);
+                }
+            }
+        }
+
+        if (!pSend(hReq, NULL, 0, NULL, 0, 0, 0) || !pRecvResp(hReq, NULL)) {
+            cstr_fmt(resp->err, sizeof(resp->err), "HTTP request failed (err %u)", (u32)GetLastError());
+            goto cleanup;
+        }
+
+        DWORD status = 0;
+        DWORD status_sz = sizeof(status);
+        pQueryHdr(hReq, FC_WINHTTP_QUERY_STATUS_CODE | FC_WINHTTP_QUERY_FLAG_NUMBER, NULL, &status, &status_sz, NULL);
+
+        /* Retry once on HTTP 407 proxy authentication using current Windows credentials. */
+        if (status == 407u && (pSetOpt || pSetCreds)) {
+            DWORD scheme = FC_WINHTTP_AUTH_SCHEME_NEGOTIATE;
+            if (pQueryAuth) {
+                DWORD supported = 0;
+                DWORD first = 0;
+                DWORD target = 0;
+                if (pQueryAuth(hReq, &supported, &first, &target)) {
+                    if (supported & FC_WINHTTP_AUTH_SCHEME_NEGOTIATE) {
+                        scheme = FC_WINHTTP_AUTH_SCHEME_NEGOTIATE;
+                    } else if (supported & FC_WINHTTP_AUTH_SCHEME_NTLM) {
+                        scheme = FC_WINHTTP_AUTH_SCHEME_NTLM;
+                    }
+                }
+            }
+            if (pSetOpt) {
+                DWORD autologon = FC_WINHTTP_AUTOLOGON_SECURITY_LEVEL_LOW;
+                pSetOpt(hReq, FC_WINHTTP_OPTION_AUTOLOGON_POLICY, &autologon, sizeof(autologon));
+            }
+            if (pSetCreds) {
+                pSetCreds(hReq, FC_WINHTTP_AUTH_TARGET_PROXY, scheme, NULL, NULL, NULL);
+            }
+            if (pSend(hReq, NULL, 0, NULL, 0, 0, 0) && pRecvResp(hReq, NULL)) {
+                status = 0;
+                status_sz = sizeof(status);
+                pQueryHdr(hReq, FC_WINHTTP_QUERY_STATUS_CODE | FC_WINHTTP_QUERY_FLAG_NUMBER,
+                          NULL, &status, &status_sz, NULL);
+            }
+        }
+
+        resp->status_code = (i32)status;
+
+        if (status == 301u || status == 302u || status == 303u ||
+            status == 307u || status == 308u) {
+            if (hop == 8) {
+                cstr_fmt(resp->err, sizeof(resp->err), "Too many HTTP redirects");
+                goto cleanup;
+            }
+            wchar_t loc_w[4096];
+            DWORD loc_sz = sizeof(loc_w);
+            if (!pQueryHdr(hReq, FC_WINHTTP_QUERY_LOCATION, NULL, loc_w, &loc_sz, NULL)) {
+                cstr_fmt(resp->err, sizeof(resp->err), "Redirect missing Location header");
+                goto cleanup;
+            }
+            char loc_u8[4096];
+            if (!win_wide_to_utf8(loc_w, loc_u8, sizeof(loc_u8))) {
+                cstr_fmt(resp->err, sizeof(resp->err), "Redirect Location decode failed");
+                goto cleanup;
+            }
+            char next_url[4096];
+            if (!win_resolve_redirect_url(uc.nScheme, cur_host, uc.nPort, cur_path,
+                                          loc_u8, next_url, sizeof(next_url))) {
+                cstr_fmt(resp->err, sizeof(resp->err), "Invalid redirect Location");
+                goto cleanup;
+            }
+            if (uc.nScheme == FC_INTERNET_SCHEME_HTTPS && win_starts_with_nocase(next_url, "http://")) {
+                cstr_fmt(resp->err, sizeof(resp->err), "Blocked HTTPS to HTTP redirect downgrade");
+                goto cleanup;
+            }
+            s8_copy_z(s8_from_cstr(next_url), cur_url, sizeof(cur_url));
+            continue;
+        }
+        break;
     }
 
-    DWORD status = 0;
-    DWORD status_sz = sizeof(status);
-    pQueryHdr(hReq, FC_WINHTTP_QUERY_STATUS_CODE | FC_WINHTTP_QUERY_FLAG_NUMBER, NULL, &status, &status_sz, NULL);
-    resp->status_code = (i32)status;
+    s8_copy_z(s8_from_cstr(cur_url), resp->effective_url, sizeof(resp->effective_url));
+
+    wchar_t date_w[128];
+    DWORD date_sz = sizeof(date_w);
+    if (pQueryHdr(hReq, FC_WINHTTP_QUERY_DATE, NULL, date_w, &date_sz, NULL)) {
+        char date_u8[128];
+        if (win_wide_to_utf8(date_w, date_u8, sizeof(date_u8))) {
+            resp->server_unix_sec = win_parse_http_date(date_u8);
+        }
+    }
 
     u64 content_len = 0;
     wchar_t cl_w[32];
@@ -1291,11 +1910,7 @@ b32 os_http_get(const OsHttpRequest *req, OsHttpResponse *resp) {
     usize len = 0;
     u8 chunk[16384];
     for (;;) {
-        if (req->cancel_flag && __atomic_load_n(req->cancel_flag, __ATOMIC_ACQUIRE)) {
-            resp->cancelled = 1;
-            cstr_fmt(resp->err, sizeof(resp->err), "Download cancelled");
-            goto cleanup;
-        }
+        if (win_check_cancelled(req, resp)) goto cleanup;
         DWORD rd = 0;
         if (!pReadData(hReq, chunk, sizeof(chunk), &rd)) {
             cstr_fmt(resp->err, sizeof(resp->err), "WinHttpReadData failed (%u)", (u32)GetLastError());
@@ -1333,52 +1948,488 @@ cleanup:
     if (hReq) pClose(hReq);
     if (hConnect) pClose(hConnect);
     if (hSession) pClose(hSession);
-    free(url_w);
     FreeLibrary(lib);
     return ok;
 }
 
-/* ---- TCP Server Stubs (Windows standalone apps run updater client only; server runs on Linux Host/CLI) ---- */
+/* ---- TCP Server Sockets (Dynamic Winsock2 ws2_32.dll — zero static imports, IPv4 + IPv6) ---- */
+
+typedef UINT_PTR FcSocket;
+#define FC_INVALID_SOCKET ((FcSocket)(~(UINT_PTR)0))
+
+enum {
+    FC_SOCKET_ERROR   = -1,
+    FC_AF_UNSPEC      = 0,
+    FC_AF_INET        = 2,
+    FC_AF_INET6       = 23,
+    FC_SOCK_STREAM    = 1,
+    FC_SOCK_DGRAM     = 2,
+    FC_IPPROTO_TCP    = 6,
+    FC_IPPROTO_UDP    = 17,
+    FC_IPPROTO_IPV6   = 41,
+    FC_SOL_SOCKET     = 0xFFFF,
+    FC_SO_REUSEADDR   = 0x0004,
+    FC_IPV6_V6ONLY    = 27,
+    FC_AI_PASSIVE     = 1,
+    FC_AI_NUMERICHOST = 4,
+    FC_SD_BOTH        = 2,
+};
+
+typedef struct {
+    u8 raw[4];
+} FcInAddr;
+
+typedef struct {
+    u8 raw[16];
+} FcIn6Addr;
+
+typedef struct {
+    USHORT   sa_family;
+    char     sa_data[14];
+} FcSockAddr;
+
+typedef struct {
+    USHORT   sin_family;
+    USHORT   sin_port;
+    FcInAddr sin_addr;
+    char     sin_zero[8];
+} FcSockAddrIn;
+
+typedef struct {
+    USHORT    sin6_family;
+    USHORT    sin6_port;
+    ULONG     sin6_flowinfo;
+    FcIn6Addr sin6_addr;
+    ULONG     sin6_scope_id;
+} FcSockAddrIn6;
+
+typedef struct {
+    USHORT ss_family;
+    char   ss_pad1[6];
+    i64    ss_align;
+    char   ss_pad2[112];
+} FcSockAddrStorage;
+
+typedef struct FcAddrInfo {
+    int                ai_flags;
+    int                ai_family;
+    int                ai_socktype;
+    int                ai_protocol;
+    SIZE_T             ai_addrlen;
+    char              *ai_canonname; /* Win32 ordering: ai_canonname precedes ai_addr */
+    FcSockAddr        *ai_addr;
+    struct FcAddrInfo *ai_next;
+} FcAddrInfo;
+
+typedef struct {
+    UINT     fd_count;
+    FcSocket fd_array[64];
+} FcFdSet;
+
+typedef struct {
+    LONG tv_sec;
+    LONG tv_usec;
+} FcTimeVal;
+
+typedef struct {
+    BYTE pad[512];
+} FcWsaData;
+
+typedef int      (WINAPI *FnWsaStartup)(WORD, FcWsaData *);
+typedef int      (WINAPI *FnWsaGetLastError)(void);
+typedef FcSocket (WINAPI *FnSocket)(int, int, int);
+typedef int      (WINAPI *FnSetSockOpt)(FcSocket, int, int, const char *, int);
+typedef int      (WINAPI *FnBind)(FcSocket, const FcSockAddr *, int);
+typedef int      (WINAPI *FnListen)(FcSocket, int);
+typedef int      (WINAPI *FnGetSockName)(FcSocket, FcSockAddr *, int *);
+typedef FcSocket (WINAPI *FnAccept)(FcSocket, FcSockAddr *, int *);
+typedef int      (WINAPI *FnSelect)(int, FcFdSet *, FcFdSet *, FcFdSet *, const FcTimeVal *);
+typedef int      (WINAPI *FnRecv)(FcSocket, char *, int, int);
+typedef int      (WINAPI *FnSend)(FcSocket, const char *, int, int);
+typedef int      (WINAPI *FnCloseSocket)(FcSocket);
+typedef int      (WINAPI *FnShutdown)(FcSocket, int);
+typedef int      (WINAPI *FnConnect)(FcSocket, const FcSockAddr *, int);
+typedef int      (WINAPI *FnGetAddrInfo)(const char *, const char *, const FcAddrInfo *, FcAddrInfo **);
+typedef void     (WINAPI *FnFreeAddrInfo)(FcAddrInfo *);
+typedef const char *(WINAPI *FnInetNtop)(int, const void *, char *, SIZE_T);
+typedef int      (WINAPI *FnInetPton)(int, const char *, void *);
+
+typedef struct {
+    b32               init_done;
+    b32               ok;
+    HMODULE           lib;
+    FnWsaStartup      wsa_startup;
+    FnWsaGetLastError wsa_last_err;
+    FnSocket          socket_fn;
+    FnSetSockOpt      setsockopt_fn;
+    FnBind            bind_fn;
+    FnListen          listen_fn;
+    FnGetSockName     getsockname_fn;
+    FnAccept          accept_fn;
+    FnSelect          select_fn;
+    FnRecv            recv_fn;
+    FnSend            send_fn;
+    FnCloseSocket     closesocket_fn;
+    FnShutdown        shutdown_fn;
+    FnConnect         connect_fn;
+    FnGetAddrInfo     getaddrinfo_fn;
+    FnFreeAddrInfo    freeaddrinfo_fn;
+    FnInetNtop        inet_ntop_fn;
+    FnInetPton        inet_pton_fn;
+} FcWs2;
+
+static FcWs2 g_ws2 = {0};
+static SRWLOCK g_ws2_lock = SRWLOCK_INIT;
+
+static u16 fc_htons(u16 v) {
+    return (u16)(((v & 0x00FFu) << 8) | ((v & 0xFF00u) >> 8));
+}
+
+static u16 fc_ntohs(u16 v) {
+    return fc_htons(v);
+}
+
+static b32 win_ws2_init(void) {
+    AcquireSRWLockExclusive(&g_ws2_lock);
+    if (!g_ws2.init_done) {
+        g_ws2.init_done = 1;
+        HMODULE lib = LoadLibraryW(L"ws2_32.dll");
+        if (lib) {
+            g_ws2.lib            = lib;
+            g_ws2.wsa_startup    = (FnWsaStartup)(void *)GetProcAddress(lib, "WSAStartup");
+            g_ws2.wsa_last_err   = (FnWsaGetLastError)(void *)GetProcAddress(lib, "WSAGetLastError");
+            g_ws2.socket_fn      = (FnSocket)(void *)GetProcAddress(lib, "socket");
+            g_ws2.setsockopt_fn  = (FnSetSockOpt)(void *)GetProcAddress(lib, "setsockopt");
+            g_ws2.bind_fn        = (FnBind)(void *)GetProcAddress(lib, "bind");
+            g_ws2.listen_fn      = (FnListen)(void *)GetProcAddress(lib, "listen");
+            g_ws2.getsockname_fn = (FnGetSockName)(void *)GetProcAddress(lib, "getsockname");
+            g_ws2.accept_fn      = (FnAccept)(void *)GetProcAddress(lib, "accept");
+            g_ws2.select_fn      = (FnSelect)(void *)GetProcAddress(lib, "select");
+            g_ws2.recv_fn        = (FnRecv)(void *)GetProcAddress(lib, "recv");
+            g_ws2.send_fn        = (FnSend)(void *)GetProcAddress(lib, "send");
+            g_ws2.closesocket_fn = (FnCloseSocket)(void *)GetProcAddress(lib, "closesocket");
+            g_ws2.shutdown_fn    = (FnShutdown)(void *)GetProcAddress(lib, "shutdown");
+            g_ws2.connect_fn     = (FnConnect)(void *)GetProcAddress(lib, "connect");
+            g_ws2.getaddrinfo_fn = (FnGetAddrInfo)(void *)GetProcAddress(lib, "getaddrinfo");
+            g_ws2.freeaddrinfo_fn = (FnFreeAddrInfo)(void *)GetProcAddress(lib, "freeaddrinfo");
+            g_ws2.inet_ntop_fn   = (FnInetNtop)(void *)GetProcAddress(lib, "inet_ntop");
+            g_ws2.inet_pton_fn   = (FnInetPton)(void *)GetProcAddress(lib, "inet_pton");
+
+            if (g_ws2.wsa_startup && g_ws2.socket_fn && g_ws2.setsockopt_fn &&
+                g_ws2.bind_fn && g_ws2.listen_fn && g_ws2.getsockname_fn &&
+                g_ws2.accept_fn && g_ws2.select_fn && g_ws2.recv_fn &&
+                g_ws2.send_fn && g_ws2.closesocket_fn && g_ws2.shutdown_fn &&
+                g_ws2.connect_fn && g_ws2.getaddrinfo_fn && g_ws2.freeaddrinfo_fn &&
+                g_ws2.inet_ntop_fn && g_ws2.inet_pton_fn) {
+                FcWsaData wsa;
+                MemoryZero(&wsa, sizeof(wsa));
+                if (g_ws2.wsa_startup(0x0202u, &wsa) == 0) {
+                    g_ws2.ok = 1;
+                }
+            }
+        }
+    }
+    b32 ready = g_ws2.ok;
+    ReleaseSRWLockExclusive(&g_ws2_lock);
+    return ready;
+}
+
+static int win_ws2_err(void) {
+    return g_ws2.wsa_last_err ? g_ws2.wsa_last_err() : 0;
+}
+
+static void win_sockaddr_to_ip(const FcSockAddrStorage *ss, char *out, usize cap) {
+    if (!out || cap == 0) return;
+    out[0] = '\0';
+    if (!ss) return;
+    if (ss->ss_family == FC_AF_INET) {
+        const FcSockAddrIn *s4 = (const FcSockAddrIn *)ss;
+        g_ws2.inet_ntop_fn(FC_AF_INET, &s4->sin_addr, out, (SIZE_T)cap);
+    } else if (ss->ss_family == FC_AF_INET6) {
+        const FcSockAddrIn6 *s6 = (const FcSockAddrIn6 *)ss;
+        char tmp[64];
+        tmp[0] = '\0';
+        if (g_ws2.inet_ntop_fn(FC_AF_INET6, &s6->sin6_addr, tmp, sizeof(tmp))) {
+            if (cstr_starts_with(tmp, "::ffff:")) {
+                s8_copy_z(s8_from_cstr(tmp + 7), out, cap);
+            } else {
+                s8_copy_z(s8_from_cstr(tmp), out, cap);
+            }
+        }
+    }
+}
+
+struct OsTcpServer {
+    volatile FcSocket sock;
+    u16               bound_port;
+};
+
+struct OsTcpConn {
+    FcSocket sock;
+};
+
 OsTcpServer *os_tcp_listen(const char *bind_ip, u16 port, char *err_buf, usize err_cap) {
-    (void)bind_ip;
-    (void)port;
-    if (err_buf && err_cap > 0) cstr_fmt(err_buf, err_cap, "TCP server not enabled in Win32 standalone");
-    return NULL;
+    if (err_buf && err_cap > 0) err_buf[0] = '\0';
+    if (!win_ws2_init()) {
+        if (err_buf && err_cap > 0) cstr_fmt(err_buf, err_cap, "ws2_32.dll unavailable");
+        return NULL;
+    }
+
+    FcSocket s = FC_INVALID_SOCKET;
+    b32 try_dual = (!bind_ip || !bind_ip[0] || cstr_eq(bind_ip, "::"));
+
+    if (try_dual) {
+        s = g_ws2.socket_fn(FC_AF_INET6, FC_SOCK_STREAM, FC_IPPROTO_TCP);
+        if (s != FC_INVALID_SOCKET) {
+            int reuse = 1;
+            int v6only = 0;
+            g_ws2.setsockopt_fn(s, FC_SOL_SOCKET, FC_SO_REUSEADDR, (const char *)&reuse, sizeof(reuse));
+            g_ws2.setsockopt_fn(s, FC_IPPROTO_IPV6, FC_IPV6_V6ONLY, (const char *)&v6only, sizeof(v6only));
+            FcSockAddrIn6 a6;
+            MemoryZero(&a6, sizeof(a6));
+            a6.sin6_family = FC_AF_INET6;
+            a6.sin6_port = fc_htons(port);
+            if (g_ws2.bind_fn(s, (const FcSockAddr *)&a6, sizeof(a6)) != 0 ||
+                g_ws2.listen_fn(s, 32) != 0) {
+                g_ws2.closesocket_fn(s);
+                s = FC_INVALID_SOCKET;
+            }
+        }
+        if (s == FC_INVALID_SOCKET && (!bind_ip || !bind_ip[0])) {
+            bind_ip = "0.0.0.0";
+        }
+    }
+
+    if (s == FC_INVALID_SOCKET && (!bind_ip || cstr_eq(bind_ip, "0.0.0.0"))) {
+        s = g_ws2.socket_fn(FC_AF_INET, FC_SOCK_STREAM, FC_IPPROTO_TCP);
+        if (s == FC_INVALID_SOCKET) {
+            if (err_buf && err_cap > 0) cstr_fmt(err_buf, err_cap, "socket failed (wsa %d)", win_ws2_err());
+            return NULL;
+        }
+        int reuse = 1;
+        g_ws2.setsockopt_fn(s, FC_SOL_SOCKET, FC_SO_REUSEADDR, (const char *)&reuse, sizeof(reuse));
+        FcSockAddrIn a4;
+        MemoryZero(&a4, sizeof(a4));
+        a4.sin_family = FC_AF_INET;
+        a4.sin_port = fc_htons(port);
+        if (g_ws2.bind_fn(s, (const FcSockAddr *)&a4, sizeof(a4)) != 0) {
+            int e = win_ws2_err();
+            if (err_buf && err_cap > 0) cstr_fmt(err_buf, err_cap, "bind :%u failed (wsa %d)", (u32)port, e);
+            g_ws2.closesocket_fn(s);
+            return NULL;
+        }
+        if (g_ws2.listen_fn(s, 32) != 0) {
+            int e = win_ws2_err();
+            if (err_buf && err_cap > 0) cstr_fmt(err_buf, err_cap, "listen failed (wsa %d)", e);
+            g_ws2.closesocket_fn(s);
+            return NULL;
+        }
+    } else if (s == FC_INVALID_SOCKET) {
+        char port_str[16];
+        cstr_fmt(port_str, sizeof(port_str), "%u", (u32)port);
+        FcAddrInfo hints;
+        MemoryZero(&hints, sizeof(hints));
+        hints.ai_family = FC_AF_UNSPEC;
+        hints.ai_socktype = FC_SOCK_STREAM;
+        hints.ai_flags = FC_AI_PASSIVE;
+        FcAddrInfo *res = NULL;
+        if (g_ws2.getaddrinfo_fn(bind_ip, port_str, &hints, &res) != 0 || !res) {
+            if (err_buf && err_cap > 0) cstr_fmt(err_buf, err_cap, "Invalid bind IP: %s", bind_ip);
+            return NULL;
+        }
+        int last_err = 0;
+        for (FcAddrInfo *ai = res; ai; ai = ai->ai_next) {
+            s = g_ws2.socket_fn(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
+            if (s == FC_INVALID_SOCKET) {
+                last_err = win_ws2_err();
+                continue;
+            }
+            int reuse = 1;
+            g_ws2.setsockopt_fn(s, FC_SOL_SOCKET, FC_SO_REUSEADDR, (const char *)&reuse, sizeof(reuse));
+            if (g_ws2.bind_fn(s, ai->ai_addr, (int)ai->ai_addrlen) == 0 &&
+                g_ws2.listen_fn(s, 32) == 0) {
+                break;
+            }
+            last_err = win_ws2_err();
+            g_ws2.closesocket_fn(s);
+            s = FC_INVALID_SOCKET;
+        }
+        g_ws2.freeaddrinfo_fn(res);
+        if (s == FC_INVALID_SOCKET) {
+            if (err_buf && err_cap > 0) cstr_fmt(err_buf, err_cap, "bind :%u failed (wsa %d)", (u32)port, last_err);
+            return NULL;
+        }
+    }
+
+    u16 actual_port = port;
+    FcSockAddrStorage bound;
+    int blen = (int)sizeof(bound);
+    MemoryZero(&bound, sizeof(bound));
+    if (g_ws2.getsockname_fn(s, (FcSockAddr *)&bound, &blen) == 0) {
+        if (bound.ss_family == FC_AF_INET) {
+            actual_port = fc_ntohs(((const FcSockAddrIn *)&bound)->sin_port);
+        } else if (bound.ss_family == FC_AF_INET6) {
+            actual_port = fc_ntohs(((const FcSockAddrIn6 *)&bound)->sin6_port);
+        }
+    }
+
+    OsTcpServer *srv = (OsTcpServer *)os_mem_calloc(1, sizeof(*srv));
+    if (!srv) {
+        g_ws2.closesocket_fn(s);
+        return NULL;
+    }
+    srv->sock = s;
+    srv->bound_port = actual_port;
+    return srv;
 }
+
 u16 os_tcp_server_port(OsTcpServer *srv) {
-    (void)srv;
-    return 0;
+    return srv ? srv->bound_port : 0;
 }
+
 OsTcpConn *os_tcp_accept(OsTcpServer *srv, i32 timeout_ms, char *peer_ip_out, usize peer_cap) {
-    (void)srv;
-    (void)timeout_ms;
     if (peer_ip_out && peer_cap > 0) peer_ip_out[0] = '\0';
-    return NULL;
+    if (!srv || !g_ws2.ok) return NULL;
+    FcSocket ls = __atomic_load_n(&srv->sock, __ATOMIC_ACQUIRE);
+    if (ls == FC_INVALID_SOCKET) return NULL;
+    if (timeout_ms >= 0) {
+        FcFdSet rfds;
+        rfds.fd_count = 1;
+        rfds.fd_array[0] = ls;
+        FcTimeVal tv;
+        tv.tv_sec = (LONG)(timeout_ms / 1000);
+        tv.tv_usec = (LONG)((timeout_ms % 1000) * 1000);
+        int ready = g_ws2.select_fn(0, &rfds, NULL, NULL, &tv);
+        if (ready <= 0) return NULL;
+    }
+    if (__atomic_load_n(&srv->sock, __ATOMIC_ACQUIRE) == FC_INVALID_SOCKET) return NULL;
+    FcSockAddrStorage peer;
+    int plen = (int)sizeof(peer);
+    MemoryZero(&peer, sizeof(peer));
+    FcSocket cs = g_ws2.accept_fn(ls, (FcSockAddr *)&peer, &plen);
+    if (cs == FC_INVALID_SOCKET) return NULL;
+    if (peer_ip_out && peer_cap > 0) {
+        win_sockaddr_to_ip(&peer, peer_ip_out, peer_cap);
+    }
+    OsTcpConn *conn = (OsTcpConn *)os_mem_calloc(1, sizeof(*conn));
+    if (!conn) {
+        g_ws2.closesocket_fn(cs);
+        return NULL;
+    }
+    conn->sock = cs;
+    return conn;
 }
+
 void os_tcp_server_stop(OsTcpServer *srv) {
-    (void)srv;
+    if (!srv || !g_ws2.ok) return;
+    FcSocket ls = __atomic_exchange_n(&srv->sock, FC_INVALID_SOCKET, __ATOMIC_ACQ_REL);
+    if (ls != FC_INVALID_SOCKET) {
+        g_ws2.shutdown_fn(ls, FC_SD_BOTH);
+        g_ws2.closesocket_fn(ls);
+    }
 }
+
 void os_tcp_server_close(OsTcpServer *srv) {
-    (void)srv;
+    if (!srv) return;
+    os_tcp_server_stop(srv);
+    os_mem_free(srv);
 }
+
 isize os_tcp_read(OsTcpConn *conn, void *buf, usize cap, i32 timeout_ms) {
-    (void)conn;
-    (void)buf;
-    (void)cap;
-    (void)timeout_ms;
-    return -1;
+    if (!conn || conn->sock == FC_INVALID_SOCKET || !buf || cap == 0 || !g_ws2.ok) return -1;
+    if (timeout_ms >= 0) {
+        FcFdSet rfds;
+        rfds.fd_count = 1;
+        rfds.fd_array[0] = conn->sock;
+        FcTimeVal tv;
+        tv.tv_sec = (LONG)(timeout_ms / 1000);
+        tv.tv_usec = (LONG)((timeout_ms % 1000) * 1000);
+        int r = g_ws2.select_fn(0, &rfds, NULL, NULL, &tv);
+        if (r <= 0) return r == 0 ? 0 : -1;
+    }
+    int want = (cap > 0x7FFFFFFFu) ? 0x7FFFFFFF : (int)cap;
+    return (isize)g_ws2.recv_fn(conn->sock, (char *)buf, want, 0);
 }
+
 b32 os_tcp_write_all(OsTcpConn *conn, const void *data, usize len, i32 timeout_ms) {
-    (void)conn;
-    (void)data;
-    (void)len;
-    (void)timeout_ms;
-    return 0;
+    if (!conn || conn->sock == FC_INVALID_SOCKET || !g_ws2.ok) return 0;
+    const u8 *p = (const u8 *)data;
+    usize left = len;
+    while (left > 0) {
+        if (timeout_ms >= 0) {
+            FcFdSet wfds;
+            wfds.fd_count = 1;
+            wfds.fd_array[0] = conn->sock;
+            FcTimeVal tv;
+            tv.tv_sec = (LONG)(timeout_ms / 1000);
+            tv.tv_usec = (LONG)((timeout_ms % 1000) * 1000);
+            int r = g_ws2.select_fn(0, NULL, &wfds, NULL, &tv);
+            if (r <= 0) return 0;
+        }
+        int chunk = (left > 0x7FFFFFFFu) ? 0x7FFFFFFF : (int)left;
+        int n = g_ws2.send_fn(conn->sock, (const char *)p, chunk, 0);
+        if (n <= 0) return 0;
+        p += (usize)n;
+        left -= (usize)n;
+    }
+    return 1;
 }
+
 void os_tcp_close(OsTcpConn *conn) {
-    (void)conn;
+    if (!conn) return;
+    if (conn->sock != FC_INVALID_SOCKET && g_ws2.ok) {
+        g_ws2.closesocket_fn(conn->sock);
+    }
+    os_mem_free(conn);
 }
+
 b32 os_local_lan_ip(char *out, usize cap) {
-    if (out && cap > 0) out[0] = '\0';
+    if (!out || cap < 16) return 0;
+    out[0] = '\0';
+    if (!win_ws2_init()) return 0;
+
+    FcSocket s = g_ws2.socket_fn(FC_AF_INET, FC_SOCK_DGRAM, FC_IPPROTO_UDP);
+    if (s != FC_INVALID_SOCKET) {
+        FcSockAddrIn dst;
+        MemoryZero(&dst, sizeof(dst));
+        dst.sin_family = FC_AF_INET;
+        dst.sin_port = fc_htons(53u);
+        if (g_ws2.inet_pton_fn(FC_AF_INET, "8.8.8.8", &dst.sin_addr) == 1 &&
+            g_ws2.connect_fn(s, (const FcSockAddr *)&dst, sizeof(dst)) == 0) {
+            FcSockAddrStorage local;
+            int llen = (int)sizeof(local);
+            MemoryZero(&local, sizeof(local));
+            if (g_ws2.getsockname_fn(s, (FcSockAddr *)&local, &llen) == 0) {
+                win_sockaddr_to_ip(&local, out, cap);
+                if (out[0]) {
+                    g_ws2.closesocket_fn(s);
+                    return 1;
+                }
+            }
+        }
+        g_ws2.closesocket_fn(s);
+    }
+
+    s = g_ws2.socket_fn(FC_AF_INET6, FC_SOCK_DGRAM, FC_IPPROTO_UDP);
+    if (s != FC_INVALID_SOCKET) {
+        FcSockAddrIn6 dst6;
+        MemoryZero(&dst6, sizeof(dst6));
+        dst6.sin6_family = FC_AF_INET6;
+        dst6.sin6_port = fc_htons(53u);
+        if (g_ws2.inet_pton_fn(FC_AF_INET6, "2001:4860:4860::8888", &dst6.sin6_addr) == 1 &&
+            g_ws2.connect_fn(s, (const FcSockAddr *)&dst6, sizeof(dst6)) == 0) {
+            FcSockAddrStorage local;
+            int llen = (int)sizeof(local);
+            MemoryZero(&local, sizeof(local));
+            if (g_ws2.getsockname_fn(s, (FcSockAddr *)&local, &llen) == 0) {
+                win_sockaddr_to_ip(&local, out, cap);
+                if (out[0]) {
+                    g_ws2.closesocket_fn(s);
+                    return 1;
+                }
+            }
+        }
+        g_ws2.closesocket_fn(s);
+    }
     return 0;
 }

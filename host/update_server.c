@@ -2,7 +2,8 @@
  * host/update_server.c - Self-hosted HTTP/1.1 update endpoint & Ed25519 release publisher.
  *
  * Security invariants:
- *   - Serves ONLY `<root>/<app>/manifest.txt` and `<root>/<app>/files/<filename>`.
+ *   - Serves ONLY `<root>/<app>/manifest.txt`, `<root>/<app>/<app>-manifest.txt`,
+ *     `<root>/<app>/<safe>.zst|.zpatch`, and `<root>/<app>/files/<filename>`.
  *   - Rejects dot-segments, symlinks, non-ASCII/percent-encoded paths, and path traversal.
  *   - Streams files in bounded 64 KiB chunks (supports GET, HEAD, Range: bytes=a-b).
  *   - Never hardcodes any personal IP; manifests use relative `files/...` URLs.
@@ -14,20 +15,40 @@
 #include "updater_crypto.h"
 
 enum {
-    SRV_REQ_BUF_MAX    = 4096,
-    SRV_CHUNK_BYTES    = 65536,
-    SRV_MAX_DELTAS     = 3,
-    SRV_DEFAULT_EXP_D  = 90,
+    SRV_REQ_BUF_MAX       = 4096,
+    SRV_HDR_TIMEOUT_MS    = 5000,
+    SRV_CHUNK_BYTES       = 65536,
+    SRV_MAX_DELTAS        = 3,
+    SRV_MAX_ARCH_CANDS    = 64,
+    SRV_DEFAULT_EXP_D     = 90,
+    SRV_MAX_BACKEND_USERS = 256,
+    SRV_WORKER_THREADS    = 4,
+    SRV_QUEUE_CAP         = 32,
 };
 
 typedef struct {
-    OsMutex         *mu;
-    OsTcpServer     *tcp;
-    OsThread        *thread;
-    volatile i32     stop_flag;
-    volatile u32     rev;
-    b32              initialized;
-    UpdateServerView view;
+    OsTcpConn *conn;
+    char       peer_ip[48];
+} SrvJob;
+
+typedef struct {
+    OsMutex             *mu;
+    OsMutex             *q_mu;
+    OsCond              *q_cond;
+    OsTcpServer         *tcp;
+    OsThread            *thread;
+    OsThread            *workers[SRV_WORKER_THREADS];
+    i32                  worker_count;
+    SrvJob               queue[SRV_QUEUE_CAP];
+    u32                  q_head;
+    u32                  q_count;
+    volatile i32         stop_flag;
+    volatile u32         rev;
+    b32                  initialized;
+    b32                  users_truncated;
+    u32                  user_count;
+    UpdateServerUserInfo users[SRV_MAX_BACKEND_USERS];
+    UpdateServerView     view;
 } ServerRuntime;
 
 static ServerRuntime g_srv;
@@ -37,11 +58,16 @@ static void srv_bump_rev_locked(void) {
     g_srv.view.revision = __atomic_add_fetch(&g_srv.rev, 1, __ATOMIC_RELEASE);
 }
 
+static void srv_note_error_locked(const char *msg) {
+    if (!msg) return;
+    s8_copy_z(s8_from_cstr(msg), g_srv.view.last_error, sizeof(g_srv.view.last_error));
+    srv_bump_rev_locked();
+}
+
 static void srv_note_error(const char *msg) {
     if (!g_srv.initialized || !g_srv.mu || !msg) return;
     os_mutex_lock(g_srv.mu);
-    s8_copy_z(s8_from_cstr(msg), g_srv.view.last_error, sizeof(g_srv.view.last_error));
-    srv_bump_rev_locked();
+    srv_note_error_locked(msg);
     os_mutex_unlock(g_srv.mu);
 }
 
@@ -286,30 +312,51 @@ static b32 hash_file_hex(const char *path, char hex_out[65], u64 *size_out) {
     return 1;
 }
 
+static b32 is_supported_target(const char *target) {
+    if (!target) return 0;
+    return cstr_eq(target, "win-x64") ||
+           cstr_eq(target, "win-arm64") ||
+           cstr_eq(target, "linux-x64") ||
+           cstr_eq(target, "linux-arm64") ||
+           cstr_eq(target, "linux-riscv64") ||
+           cstr_eq(target, "freebsd-x64") ||
+           cstr_eq(target, "freebsd-arm64");
+}
+
 static b32 run_zstd_compress(const char *in_path, const char *out_path, const char *patch_from) {
-    const char *argv[12];
-    i32 n = 0;
-    argv[n++] = "/usr/bin/zstd";
-    argv[n++] = "-19";
-    argv[n++] = "--quiet";
-    argv[n++] = "--force";
+    static const char *const k_zstd_bins[] = { "zstd", "/usr/local/bin/zstd", "/usr/bin/zstd" };
     char pf_arg[OS_PATH_MAX];
     if (patch_from && patch_from[0]) {
-        argv[n++] = "--long=27";
         cstr_fmt(pf_arg, sizeof(pf_arg), "--patch-from=%s", patch_from);
-        argv[n++] = pf_arg;
+    } else {
+        pf_arg[0] = '\0';
     }
-    argv[n++] = in_path;
-    argv[n++] = "-o";
-    argv[n++] = out_path;
-    argv[n++] = NULL;
+    for (usize bi = 0; bi < ArrayCount(k_zstd_bins); ++bi) {
+        const char *argv[12];
+        i32 n = 0;
+        argv[n++] = k_zstd_bins[bi];
+        argv[n++] = "-19";
+        argv[n++] = "--quiet";
+        argv[n++] = "--force";
+        if (pf_arg[0]) {
+            argv[n++] = "--long=27";
+            argv[n++] = pf_arg;
+        }
+        argv[n++] = in_path;
+        argv[n++] = "-o";
+        argv[n++] = out_path;
+        argv[n++] = NULL;
 
-    u8 *out = NULL;
-    usize out_len = 0;
-    i32 ec = -1;
-    b32 ok = os_exec_capture(NULL, argv, NULL, 60000, 64 * 1024, &out, &out_len, &ec) && ec == 0;
-    os_mem_free(out);
-    return ok && os_file_exists(out_path);
+        u8 *out = NULL;
+        usize out_len = 0;
+        i32 ec = -1;
+        b32 ran = os_exec_capture(NULL, argv, NULL, 60000, 64 * 1024, &out, &out_len, &ec);
+        os_mem_free(out);
+        if (ran && ec == 0 && os_file_exists(out_path)) return 1;
+        /* Retry next candidate only when execvp could not find the binary (exit 127 or spawn failure). */
+        if (ran && ec != 127) return 0;
+    }
+    return 0;
 }
 
 static void load_existing_manifest_targets(const char *manifest_path, const char *expected_ver,
@@ -392,8 +439,8 @@ b32 update_server_publish(const char *root_dir, const char *app_name,
         srv_note_error(m);
         return 0;
     }
-    if (!cstr_eq(target, "win-x64") && !cstr_eq(target, "linux-x64")) {
-        const char *m = "Target must be win-x64 or linux-x64";
+    if (!is_supported_target(target)) {
+        const char *m = "Target must be win-x64, win-arm64, linux-x64, linux-arm64, linux-riscv64, freebsd-x64, or freebsd-arm64";
         if (err_buf && err_cap > 0) cstr_fmt(err_buf, err_cap, "%s", m);
         srv_note_error(m);
         return 0;
@@ -437,7 +484,7 @@ b32 update_server_publish(const char *root_dir, const char *app_name,
         return 0;
     }
 
-    const char *ext = cstr_eq(target, "win-x64") ? ".exe" : "";
+    const char *ext = cstr_starts_with(target, "win-") ? ".exe" : "";
     char wire_file[OS_PATH_MAX];
     /* Flat relative URLs work identically on self-hosted servers AND GitHub Releases downloads. */
     cstr_fmt(cur.rel_url, sizeof(cur.rel_url), "%s-%s-%s%s.zst", app_name, target, version, ext);
@@ -467,7 +514,16 @@ b32 update_server_publish(const char *root_dir, const char *app_name,
     }
     cur.valid = 1;
 
-    /* Generate zstd --patch-from deltas from up to SRV_MAX_DELTAS previous archived versions. */
+    /* Generate zstd --patch-from deltas from the newest SRV_MAX_DELTAS archived versions. */
+    typedef struct {
+        char ename[128];
+        char old_ver[32];
+        i64  mtime_sec;
+        i64  mtime_nsec;
+    } ArchCand;
+    ArchCand cands[SRV_MAX_ARCH_CANDS];
+    i32 cand_count = 0;
+
     PubDelta deltas[SRV_MAX_DELTAS];
     i32 delta_count = 0;
     char prefix[64];
@@ -477,7 +533,7 @@ b32 update_server_publish(const char *root_dir, const char *app_name,
     if (ad) {
         char ename[128];
         b32 is_d = 0;
-        while (os_dir_next(ad, ename, sizeof(ename), &is_d) && delta_count < SRV_MAX_DELTAS) {
+        while (os_dir_next(ad, ename, sizeof(ename), &is_d) && cand_count < SRV_MAX_ARCH_CANDS) {
             if (is_d || !cstr_starts_with(ename, prefix)) continue;
             usize elen = cstr_len(ename);
             if (elen <= prefix_len + 4 || !cstr_eq(ename + elen - 4, ".bin")) continue;
@@ -490,26 +546,53 @@ b32 update_server_publish(const char *root_dir, const char *app_name,
 
             char old_bin[OS_PATH_MAX];
             cstr_fmt(old_bin, sizeof(old_bin), "%s/%s", arch_dir, ename);
-            PubDelta pd;
-            MemoryZero(&pd, sizeof(pd));
-            s8_copy_z(s8_from_cstr(target), pd.target, sizeof(pd.target));
-            s8_copy_z(s8_from_cstr(old_ver), pd.from_ver, sizeof(pd.from_ver));
-            cstr_fmt(pd.rel_url, sizeof(pd.rel_url), "%s-%s-%s-to-%s.zpatch",
-                     app_name, target, old_ver, version);
-            char patch_path[OS_PATH_MAX];
-            cstr_fmt(patch_path, sizeof(patch_path), "%s/%s", app_dir, pd.rel_url);
+            OsStat ast;
+            MemoryZero(&ast, sizeof(ast));
+            os_stat(old_bin, &ast);
 
-            u64 old_sz = 0;
-            if (hash_file_hex(old_bin, pd.from_sha, &old_sz) &&
-                run_zstd_compress(bin_path, patch_path, old_bin) &&
-                hash_file_hex(patch_path, pd.wire_sha, &pd.wire_size) &&
-                pd.wire_size < cur.wire_size) {
-                deltas[delta_count++] = pd;
-            } else {
-                os_file_remove(patch_path);
-            }
+            ArchCand *c = &cands[cand_count++];
+            s8_copy_z(s8_from_cstr(ename), c->ename, sizeof(c->ename));
+            s8_copy_z(s8_from_cstr(old_ver), c->old_ver, sizeof(c->old_ver));
+            c->mtime_sec = ast.exists ? ast.mtime_sec : 0;
+            c->mtime_nsec = ast.exists ? ast.mtime_nsec : 0;
         }
         os_dir_close(ad);
+    }
+
+    /* Insertion sort candidates by mtime descending (newest first, no recursion). */
+    for (i32 i = 1; i < cand_count; ++i) {
+        ArchCand key = cands[i];
+        i32 j = i - 1;
+        while (j >= 0 &&
+               (cands[j].mtime_sec < key.mtime_sec ||
+                (cands[j].mtime_sec == key.mtime_sec && cands[j].mtime_nsec < key.mtime_nsec))) {
+            cands[j + 1] = cands[j];
+            j--;
+        }
+        cands[j + 1] = key;
+    }
+
+    for (i32 ci = 0; ci < cand_count && delta_count < SRV_MAX_DELTAS; ++ci) {
+        char old_bin[OS_PATH_MAX];
+        cstr_fmt(old_bin, sizeof(old_bin), "%s/%s", arch_dir, cands[ci].ename);
+        PubDelta pd;
+        MemoryZero(&pd, sizeof(pd));
+        s8_copy_z(s8_from_cstr(target), pd.target, sizeof(pd.target));
+        s8_copy_z(s8_from_cstr(cands[ci].old_ver), pd.from_ver, sizeof(pd.from_ver));
+        cstr_fmt(pd.rel_url, sizeof(pd.rel_url), "%s-%s-%s-to-%s.zpatch",
+                 app_name, target, cands[ci].old_ver, version);
+        char patch_path[OS_PATH_MAX];
+        cstr_fmt(patch_path, sizeof(patch_path), "%s/%s", app_dir, pd.rel_url);
+
+        u64 old_sz = 0;
+        if (hash_file_hex(old_bin, pd.from_sha, &old_sz) &&
+            run_zstd_compress(bin_path, patch_path, old_bin) &&
+            hash_file_hex(patch_path, pd.wire_sha, &pd.wire_size) &&
+            pd.wire_size < cur.wire_size) {
+            deltas[delta_count++] = pd;
+        } else {
+            os_file_remove(patch_path);
+        }
     }
 
     /* Archive this raw binary for future --patch-from deltas. */
@@ -655,19 +738,21 @@ static void srv_recompute_user_up_to_date(UpdateServerUserInfo *u,
     }
 }
 
-b32 update_server_load_users_file(const char *root_dir, UpdateServerUserInfo *out_users,
-                                  u32 max_users, u32 *out_count) {
+static b32 load_users_file_ex(const char *root_dir, UpdateServerUserInfo *out_users,
+                              u32 max_users, u32 *out_count, b32 *out_truncated) {
     if (out_count) *out_count = 0;
+    if (out_truncated) *out_truncated = 0;
     if (!root_dir || !root_dir[0] || !out_users || max_users == 0) return 0;
     char path[OS_PATH_MAX];
     if (cstr_fmt(path, sizeof(path), "%s/.users.tsv", root_dir) >= OS_PATH_MAX) return 0;
     usize len = 0;
-    u8 *buf = os_file_read_alloc(path, 256 * 1024, &len);
+    u8 *buf = os_file_read_alloc(path, 1024 * 1024, &len);
     if (!buf) return 0;
 
     u32 count = 0;
+    b32 truncated = 0;
     s8 rem = s8_from_parts(buf, (isize)len);
-    while (rem.len > 0 && count < max_users) {
+    while (rem.len > 0) {
         s8_cut_result ln = s8_cut(rem, '\n');
         s8 line = s8_trim(ln.ok ? ln.head : rem);
         rem = ln.ok ? ln.tail : s8_from_parts(NULL, 0);
@@ -702,12 +787,22 @@ b32 update_server_load_users_file(const char *root_dir, UpdateServerUserInfo *ou
         if (ncol > 9 && s8_parse_i64(cols[9], &v) && v >= 0) u.download_count = (u32)v;
         if (ncol > 10) s8_copy_z(cols[10], u.last_ip, sizeof(u.last_ip));
         if (u.name[0] && u.token[0]) {
+            if (count >= max_users) {
+                truncated = 1;
+                break;
+            }
             out_users[count++] = u;
         }
     }
     os_mem_free(buf);
     if (out_count) *out_count = count;
+    if (out_truncated) *out_truncated = truncated;
     return 1;
+}
+
+b32 update_server_load_users_file(const char *root_dir, UpdateServerUserInfo *out_users,
+                                  u32 max_users, u32 *out_count) {
+    return load_users_file_ex(root_dir, out_users, max_users, out_count, NULL);
 }
 
 static b32 save_users_file(const char *root_dir, const UpdateServerUserInfo *users, u32 count) {
@@ -766,14 +861,31 @@ static void save_server_conf_locked(void) {
     if (n > 0) os_file_write_atomic(path, buf, (usize)n);
 }
 
+static void sync_users_to_view_locked(void) {
+    u32 vis = g_srv.user_count < UPDATER_SERVER_MAX_USERS ? g_srv.user_count : UPDATER_SERVER_MAX_USERS;
+    g_srv.view.user_count = vis;
+    for (u32 i = 0; i < vis; ++i) {
+        g_srv.view.users[i] = g_srv.users[i];
+    }
+}
+
 static void reload_users_locked(void) {
+    g_srv.user_count = 0;
+    g_srv.users_truncated = 0;
     g_srv.view.user_count = 0;
     if (!g_srv.view.root_dir[0]) return;
-    update_server_load_users_file(g_srv.view.root_dir, g_srv.view.users,
-                                  UPDATER_SERVER_MAX_USERS, &g_srv.view.user_count);
-    for (u32 i = 0; i < g_srv.view.user_count; ++i) {
-        srv_recompute_user_up_to_date(&g_srv.view.users[i], g_srv.view.apps, g_srv.view.app_count);
+    load_users_file_ex(g_srv.view.root_dir, g_srv.users,
+                       SRV_MAX_BACKEND_USERS, &g_srv.user_count, &g_srv.users_truncated);
+    for (u32 i = 0; i < g_srv.user_count; ++i) {
+        srv_recompute_user_up_to_date(&g_srv.users[i], g_srv.view.apps, g_srv.view.app_count);
     }
+    sync_users_to_view_locked();
+}
+
+static void srv_user_err(b32 locked, const char *msg, char *err_buf, usize err_cap) {
+    if (err_buf && err_cap > 0) cstr_fmt(err_buf, err_cap, "%s", msg);
+    if (locked) srv_note_error_locked(msg);
+    else srv_note_error(msg);
 }
 
 b32 update_server_user_add(const char *root_dir, const char *name,
@@ -789,38 +901,44 @@ b32 update_server_user_add(const char *root_dir, const char *name,
     s8 trimmed = s8_trim(s8_from_cstr(clean_name));
     s8_copy_z(trimmed, clean_name, sizeof(clean_name));
     if (!clean_name[0]) {
-        const char *m = "User name cannot be empty";
-        if (err_buf && err_cap > 0) cstr_fmt(err_buf, err_cap, "%s", m);
-        srv_note_error(m);
+        srv_user_err(0, "User name cannot be empty", err_buf, err_cap);
         return 0;
     }
 
-    UpdateServerUserInfo list[UPDATER_SERVER_MAX_USERS];
-    u32 count = 0;
-    update_server_load_users_file(root_dir, list, UPDATER_SERVER_MAX_USERS, &count);
-    if (count >= UPDATER_SERVER_MAX_USERS) {
-        const char *m = "Maximum user limit reached";
-        if (err_buf && err_cap > 0) cstr_fmt(err_buf, err_cap, "%s", m);
-        srv_note_error(m);
+    UpdateServerUserInfo *list = (UpdateServerUserInfo *)os_mem_calloc(SRV_MAX_BACKEND_USERS, sizeof(*list));
+    if (!list) {
+        srv_user_err(0, "Out of memory", err_buf, err_cap);
         return 0;
+    }
+
+    b32 locked = (g_srv.initialized && g_srv.mu) ? 1 : 0;
+    if (locked) os_mutex_lock(g_srv.mu);
+
+    b32 ok = 0;
+    u32 count = 0;
+    b32 truncated = 0;
+    load_users_file_ex(root_dir, list, SRV_MAX_BACKEND_USERS, &count, &truncated);
+    if (truncated) {
+        srv_user_err(locked, "User database exceeds 256 entries; refusing to overwrite", err_buf, err_cap);
+        goto done;
+    }
+    if (count >= SRV_MAX_BACKEND_USERS) {
+        srv_user_err(locked, "Maximum user limit reached", err_buf, err_cap);
+        goto done;
     }
     u32 max_id = 0;
     for (u32 i = 0; i < count; ++i) {
         if (list[i].id > max_id) max_id = list[i].id;
         if (cstr_eq_nocase(list[i].name, clean_name)) {
-            const char *m = "A user with that name already exists";
-            if (err_buf && err_cap > 0) cstr_fmt(err_buf, err_cap, "%s", m);
-            srv_note_error(m);
-            return 0;
+            srv_user_err(locked, "A user with that name already exists", err_buf, err_cap);
+            goto done;
         }
     }
 
     u8 raw_tok[16];
     if (!os_random_bytes(raw_tok, sizeof(raw_tok))) {
-        const char *m = "Failed generating random token";
-        if (err_buf && err_cap > 0) cstr_fmt(err_buf, err_cap, "%s", m);
-        srv_note_error(m);
-        return 0;
+        srv_user_err(locked, "Failed generating random token", err_buf, err_cap);
+        goto done;
     }
     UpdateServerUserInfo nu;
     MemoryZero(&nu, sizeof(nu));
@@ -831,32 +949,48 @@ b32 update_server_user_add(const char *root_dir, const char *name,
     list[count++] = nu;
 
     if (!save_users_file(root_dir, list, count)) {
-        const char *m = "Failed writing .users.tsv";
-        if (err_buf && err_cap > 0) cstr_fmt(err_buf, err_cap, "%s", m);
-        srv_note_error(m);
-        return 0;
+        srv_user_err(locked, "Failed writing .users.tsv", err_buf, err_cap);
+        goto done;
     }
     if (token_out) s8_copy_z(s8_from_cstr(nu.token), token_out, 40);
 
-    if (g_srv.initialized && g_srv.mu) {
-        os_mutex_lock(g_srv.mu);
+    if (locked) {
         reload_users_locked();
         cstr_fmt(g_srv.view.last_status, sizeof(g_srv.view.last_status),
                  "Added user '%s' (key %.10s...)", nu.name, nu.token);
         g_srv.view.last_error[0] = '\0';
         srv_bump_rev_locked();
-        os_mutex_unlock(g_srv.mu);
     }
-    return 1;
+    ok = 1;
+
+done:
+    if (locked) os_mutex_unlock(g_srv.mu);
+    os_mem_free(list);
+    return ok;
 }
 
 b32 update_server_user_set_revoked(const char *root_dir, const char *name_or_token,
                                    b32 revoked, char *err_buf, usize err_cap) {
     if (err_buf && err_cap > 0) err_buf[0] = '\0';
     if (!root_dir || !name_or_token || !name_or_token[0]) return 0;
-    UpdateServerUserInfo list[UPDATER_SERVER_MAX_USERS];
+
+    UpdateServerUserInfo *list = (UpdateServerUserInfo *)os_mem_calloc(SRV_MAX_BACKEND_USERS, sizeof(*list));
+    if (!list) {
+        srv_user_err(0, "Out of memory", err_buf, err_cap);
+        return 0;
+    }
+
+    b32 locked = (g_srv.initialized && g_srv.mu) ? 1 : 0;
+    if (locked) os_mutex_lock(g_srv.mu);
+
+    b32 ok = 0;
     u32 count = 0;
-    update_server_load_users_file(root_dir, list, UPDATER_SERVER_MAX_USERS, &count);
+    b32 truncated = 0;
+    load_users_file_ex(root_dir, list, SRV_MAX_BACKEND_USERS, &count, &truncated);
+    if (truncated) {
+        srv_user_err(locked, "User database exceeds 256 entries; refusing to overwrite", err_buf, err_cap);
+        goto done;
+    }
     i32 hit = -1;
     for (u32 i = 0; i < count; ++i) {
         if (cstr_eq_nocase(list[i].name, name_or_token) || cstr_eq(list[i].token, name_or_token)) {
@@ -865,23 +999,27 @@ b32 update_server_user_set_revoked(const char *root_dir, const char *name_or_tok
         }
     }
     if (hit < 0) {
-        const char *m = "User not found";
-        if (err_buf && err_cap > 0) cstr_fmt(err_buf, err_cap, "%s", m);
-        srv_note_error(m);
-        return 0;
+        srv_user_err(locked, "User not found", err_buf, err_cap);
+        goto done;
     }
     list[hit].revoked = revoked ? 1 : 0;
-    if (!save_users_file(root_dir, list, count)) return 0;
-    if (g_srv.initialized && g_srv.mu) {
-        os_mutex_lock(g_srv.mu);
+    if (!save_users_file(root_dir, list, count)) {
+        srv_user_err(locked, "Failed writing .users.tsv", err_buf, err_cap);
+        goto done;
+    }
+    if (locked) {
         reload_users_locked();
         cstr_fmt(g_srv.view.last_status, sizeof(g_srv.view.last_status),
                  "%s user '%s'", revoked ? "Revoked" : "Restored", list[hit].name);
         g_srv.view.last_error[0] = '\0';
         srv_bump_rev_locked();
-        os_mutex_unlock(g_srv.mu);
     }
-    return 1;
+    ok = 1;
+
+done:
+    if (locked) os_mutex_unlock(g_srv.mu);
+    os_mem_free(list);
+    return ok;
 }
 
 b32 update_server_user_rename(const char *root_dir, const char *old_name,
@@ -893,28 +1031,52 @@ b32 update_server_user_rename(const char *root_dir, const char *old_name,
     s8_copy_z(s8_trim(s8_from_cstr(clean_new)), clean_new, sizeof(clean_new));
     if (!clean_new[0]) return 0;
 
-    UpdateServerUserInfo list[UPDATER_SERVER_MAX_USERS];
-    u32 count = 0;
-    update_server_load_users_file(root_dir, list, UPDATER_SERVER_MAX_USERS, &count);
-    i32 hit = -1;
-    for (u32 i = 0; i < count; ++i) {
-        if (cstr_eq_nocase(list[i].name, old_name) || cstr_eq(list[i].token, old_name)) hit = (i32)i;
-    }
-    if (hit < 0) {
-        if (err_buf && err_cap > 0) cstr_fmt(err_buf, err_cap, "User not found");
+    UpdateServerUserInfo *list = (UpdateServerUserInfo *)os_mem_calloc(SRV_MAX_BACKEND_USERS, sizeof(*list));
+    if (!list) {
+        srv_user_err(0, "Out of memory", err_buf, err_cap);
         return 0;
     }
+
+    b32 locked = (g_srv.initialized && g_srv.mu) ? 1 : 0;
+    if (locked) os_mutex_lock(g_srv.mu);
+
+    b32 ok = 0;
+    u32 count = 0;
+    b32 truncated = 0;
+    load_users_file_ex(root_dir, list, SRV_MAX_BACKEND_USERS, &count, &truncated);
+    if (truncated) {
+        srv_user_err(locked, "User database exceeds 256 entries; refusing to overwrite", err_buf, err_cap);
+        goto done;
+    }
+    i32 hit = -1;
+    for (u32 i = 0; i < count; ++i) {
+        if (cstr_eq_nocase(list[i].name, old_name) || cstr_eq(list[i].token, old_name)) {
+            hit = (i32)i;
+            break;
+        }
+    }
+    if (hit < 0) {
+        srv_user_err(locked, "User not found", err_buf, err_cap);
+        goto done;
+    }
     s8_copy_z(s8_from_cstr(clean_new), list[hit].name, sizeof(list[hit].name));
-    if (!save_users_file(root_dir, list, count)) return 0;
-    if (g_srv.initialized && g_srv.mu) {
-        os_mutex_lock(g_srv.mu);
+    if (!save_users_file(root_dir, list, count)) {
+        srv_user_err(locked, "Failed writing .users.tsv", err_buf, err_cap);
+        goto done;
+    }
+    if (locked) {
         reload_users_locked();
         cstr_fmt(g_srv.view.last_status, sizeof(g_srv.view.last_status),
                  "Renamed user to '%s'", clean_new);
+        g_srv.view.last_error[0] = '\0';
         srv_bump_rev_locked();
-        os_mutex_unlock(g_srv.mu);
     }
-    return 1;
+    ok = 1;
+
+done:
+    if (locked) os_mutex_unlock(g_srv.mu);
+    os_mem_free(list);
+    return ok;
 }
 
 void update_server_set_require_token(b32 require_token) {
@@ -1089,12 +1251,42 @@ static b32 buf_has_hdr_end(const char *buf, usize len) {
     return 0;
 }
 
+static b32 const_time_cstr_eq(const char *a, const char *b) {
+    if (!a || !b) return 0;
+    usize la = (usize)cstr_len(a);
+    usize lb = (usize)cstr_len(b);
+    usize n = la > lb ? la : lb;
+    u8 diff = (u8)((la != lb) ? 1u : 0u);
+    for (usize i = 0; i < n; ++i) {
+        u8 ca = i < la ? (u8)a[i] : 0u;
+        u8 cb = i < lb ? (u8)b[i] : 0u;
+        diff |= (u8)(ca ^ cb);
+    }
+    return diff == 0 ? 1 : 0;
+}
+
 static void handle_http_conn(OsTcpConn *c, const char *peer_ip, const char *root_dir) {
     char req_buf[SRV_REQ_BUF_MAX];
     usize got = 0;
+    i64 deadline_ms = os_now_ms() + SRV_HDR_TIMEOUT_MS;
+    i32 fast_zeros = 0;
     while (got < sizeof(req_buf) - 1) {
-        isize r = os_tcp_read(c, req_buf + got, sizeof(req_buf) - 1 - got, 3000);
-        if (r <= 0) break;
+        if (__atomic_load_n(&g_srv.stop_flag, __ATOMIC_ACQUIRE)) return;
+        i64 rem_ms = deadline_ms - os_now_ms();
+        if (rem_ms <= 0) break;
+        i32 wait_ms = (i32)(rem_ms > 500 ? 500 : rem_ms);
+        i64 t0 = os_now_ms();
+        isize r = os_tcp_read(c, req_buf + got, sizeof(req_buf) - 1 - got, wait_ms);
+        if (r < 0) break;
+        if (r == 0) {
+            /* Immediate 0 return indicates peer EOF rather than poll timeout. */
+            if (os_now_ms() - t0 < (wait_ms / 2)) {
+                fast_zeros++;
+                if (fast_zeros >= 2) break;
+            }
+            continue;
+        }
+        fast_zeros = 0;
         got += (usize)r;
         req_buf[got] = '\0';
         if (buf_has_hdr_end(req_buf, got)) break;
@@ -1166,13 +1358,13 @@ static void handle_http_conn(OsTcpConn *c, const char *peer_ip, const char *root
         reload_users_locked();
         load_server_conf_locked();
         if (hdr_token[0]) {
-            for (u32 i = 0; i < g_srv.view.user_count; ++i) {
-                if (cstr_eq(g_srv.view.users[i].token, hdr_token)) {
-                    s8_copy_z(s8_from_cstr(g_srv.view.users[i].name), user_name, sizeof(user_name));
-                    if (g_srv.view.users[i].revoked) {
+            for (u32 i = 0; i < g_srv.user_count; ++i) {
+                if (const_time_cstr_eq(g_srv.users[i].token, hdr_token)) {
+                    s8_copy_z(s8_from_cstr(g_srv.users[i].name), user_name, sizeof(user_name));
+                    if (g_srv.users[i].revoked) {
                         auth_denied = 1;
                     } else {
-                        matched_uid = (i32)g_srv.view.users[i].id;
+                        matched_uid = (i32)g_srv.users[i].id;
                     }
                     break;
                 }
@@ -1249,7 +1441,7 @@ static void handle_http_conn(OsTcpConn *c, const char *peer_ip, const char *root
         u8 *chunk = (u8 *)os_mem_alloc(SRV_CHUNK_BYTES);
         if (chunk) {
             u64 off = r_start;
-            while (sent < send_len) {
+            while (sent < send_len && !__atomic_load_n(&g_srv.stop_flag, __ATOMIC_ACQUIRE)) {
                 usize want = (usize)((send_len - sent) > SRV_CHUNK_BYTES ? SRV_CHUNK_BYTES : (send_len - sent));
                 usize rd = 0;
                 if (!os_file_read_range(file_path, off, chunk, want, &rd) || rd == 0) break;
@@ -1261,23 +1453,27 @@ static void handle_http_conn(OsTcpConn *c, const char *peer_ip, const char *root
         }
     }
 
-    /* Persist per-user transfer & version telemetry. */
+    /* Persist per-user transfer & version telemetry (serialized under g_srv.mu). */
     if (matched_uid > 0 && g_srv.initialized && g_srv.mu) {
         os_mutex_lock(g_srv.mu);
         scan_published_apps_locked();
-        for (u32 i = 0; i < g_srv.view.user_count; ++i) {
-            if ((i32)g_srv.view.users[i].id == matched_uid) {
-                UpdateServerUserInfo *u = &g_srv.view.users[i];
-                u->last_seen_unix = os_wall_unix_sec();
-                u->bytes_transferred += sent;
-                if (is_manifest) u->check_count++;
-                else u->download_count++;
-                if (hdr_app[0]) s8_copy_z(s8_from_cstr(hdr_app), u->last_app, sizeof(u->last_app));
-                if (hdr_ver[0]) s8_copy_z(s8_from_cstr(hdr_ver), u->last_version, sizeof(u->last_version));
-                if (peer_ip && peer_ip[0]) s8_copy_z(s8_from_cstr(peer_ip), u->last_ip, sizeof(u->last_ip));
-                srv_recompute_user_up_to_date(u, g_srv.view.apps, g_srv.view.app_count);
-                save_users_file(g_srv.view.root_dir, g_srv.view.users, g_srv.view.user_count);
-                break;
+        reload_users_locked();
+        if (!g_srv.users_truncated) {
+            for (u32 i = 0; i < g_srv.user_count; ++i) {
+                if ((i32)g_srv.users[i].id == matched_uid) {
+                    UpdateServerUserInfo *u = &g_srv.users[i];
+                    u->last_seen_unix = os_wall_unix_sec();
+                    u->bytes_transferred += sent;
+                    if (is_manifest) u->check_count++;
+                    else u->download_count++;
+                    if (hdr_app[0]) s8_copy_z(s8_from_cstr(hdr_app), u->last_app, sizeof(u->last_app));
+                    if (hdr_ver[0]) s8_copy_z(s8_from_cstr(hdr_ver), u->last_version, sizeof(u->last_version));
+                    if (peer_ip && peer_ip[0]) s8_copy_z(s8_from_cstr(peer_ip), u->last_ip, sizeof(u->last_ip));
+                    srv_recompute_user_up_to_date(u, g_srv.view.apps, g_srv.view.app_count);
+                    save_users_file(g_srv.view.root_dir, g_srv.users, g_srv.user_count);
+                    sync_users_to_view_locked();
+                    break;
+                }
             }
         }
         os_mutex_unlock(g_srv.mu);
@@ -1286,18 +1482,54 @@ static void handle_http_conn(OsTcpConn *c, const char *peer_ip, const char *root
     srv_log_request(peer_ip, user_name, method, url_path, status, sent);
 }
 
+static void worker_thread_fn(void *arg) {
+    (void)arg;
+    for (;;) {
+        os_mutex_lock(g_srv.q_mu);
+        while (g_srv.q_count == 0 && !__atomic_load_n(&g_srv.stop_flag, __ATOMIC_ACQUIRE)) {
+            os_cond_wait(g_srv.q_cond, g_srv.q_mu);
+        }
+        if (g_srv.q_count == 0) {
+            os_mutex_unlock(g_srv.q_mu);
+            break;
+        }
+        SrvJob job = g_srv.queue[g_srv.q_head];
+        g_srv.q_head = (g_srv.q_head + 1) % SRV_QUEUE_CAP;
+        g_srv.q_count--;
+        os_mutex_unlock(g_srv.q_mu);
+
+        if (!__atomic_load_n(&g_srv.stop_flag, __ATOMIC_ACQUIRE)) {
+            char root[OS_PATH_MAX];
+            os_mutex_lock(g_srv.mu);
+            s8_copy_z(s8_from_cstr(g_srv.view.root_dir), root, sizeof(root));
+            os_mutex_unlock(g_srv.mu);
+            handle_http_conn(job.conn, job.peer_ip, root);
+        }
+        os_tcp_close(job.conn);
+    }
+}
+
 static void server_thread_fn(void *arg) {
     (void)arg;
     while (!__atomic_load_n(&g_srv.stop_flag, __ATOMIC_ACQUIRE)) {
-        char peer[32];
+        char peer[48];
         OsTcpConn *c = os_tcp_accept(g_srv.tcp, 150, peer, sizeof(peer));
         if (!c) continue;
-        char root[OS_PATH_MAX];
-        os_mutex_lock(g_srv.mu);
-        s8_copy_z(s8_from_cstr(g_srv.view.root_dir), root, sizeof(root));
-        os_mutex_unlock(g_srv.mu);
-        handle_http_conn(c, peer, root);
-        os_tcp_close(c);
+        b32 queued = 0;
+        os_mutex_lock(g_srv.q_mu);
+        if (g_srv.q_count < SRV_QUEUE_CAP && !__atomic_load_n(&g_srv.stop_flag, __ATOMIC_ACQUIRE)) {
+            u32 idx = (g_srv.q_head + g_srv.q_count) % SRV_QUEUE_CAP;
+            g_srv.queue[idx].conn = c;
+            s8_copy_z(s8_from_cstr(peer), g_srv.queue[idx].peer_ip, sizeof(g_srv.queue[idx].peer_ip));
+            g_srv.q_count++;
+            os_cond_signal(g_srv.q_cond);
+            queued = 1;
+        }
+        os_mutex_unlock(g_srv.q_mu);
+        if (!queued) {
+            send_http_simple(c, 503, "Service Unavailable", "text/plain", "Server busy\n", 0);
+            os_tcp_close(c);
+        }
     }
 }
 
@@ -1307,7 +1539,23 @@ b32 update_server_init(const char *default_root_dir, const char *default_key_pat
     if (g_srv.initialized) return 1;
     MemoryZero(&g_srv, sizeof(g_srv));
     g_srv.mu = os_mutex_create();
-    if (!g_srv.mu) return 0;
+    g_srv.q_mu = os_mutex_create();
+    g_srv.q_cond = os_cond_create();
+    if (!g_srv.mu || !g_srv.q_mu || !g_srv.q_cond) {
+        if (g_srv.q_cond) {
+            os_cond_destroy(g_srv.q_cond);
+            g_srv.q_cond = NULL;
+        }
+        if (g_srv.q_mu) {
+            os_mutex_destroy(g_srv.q_mu);
+            g_srv.q_mu = NULL;
+        }
+        if (g_srv.mu) {
+            os_mutex_destroy(g_srv.mu);
+            g_srv.mu = NULL;
+        }
+        return 0;
+    }
 
     g_srv.view.port = UPDATER_SERVER_DEFAULT_PORT;
     s8_copy_z(s8_lit("0.0.0.0"), g_srv.view.bind_ip, sizeof(g_srv.view.bind_ip));
@@ -1376,8 +1624,35 @@ b32 update_server_start(u16 port, const char *bind_ip, const char *root_dir,
     u16 actual_port = os_tcp_server_port(tcp);
     __atomic_store_n(&g_srv.stop_flag, 0, __ATOMIC_RELEASE);
     g_srv.tcp = tcp;
+    os_mutex_lock(g_srv.q_mu);
+    g_srv.q_head = 0;
+    g_srv.q_count = 0;
+    os_mutex_unlock(g_srv.q_mu);
+
+    g_srv.worker_count = 0;
+    for (i32 i = 0; i < SRV_WORKER_THREADS; ++i) {
+        OsThread *wt = os_thread_spawn(worker_thread_fn, NULL);
+        if (!wt) break;
+        g_srv.workers[g_srv.worker_count++] = wt;
+    }
+    if (g_srv.worker_count == 0) {
+        os_tcp_server_close(tcp);
+        g_srv.tcp = NULL;
+        if (err_buf && err_cap > 0) cstr_fmt(err_buf, err_cap, "Failed spawning worker threads");
+        return 0;
+    }
+
     g_srv.thread = os_thread_spawn(server_thread_fn, NULL);
     if (!g_srv.thread) {
+        __atomic_store_n(&g_srv.stop_flag, 1, __ATOMIC_RELEASE);
+        os_mutex_lock(g_srv.q_mu);
+        os_cond_broadcast(g_srv.q_cond);
+        os_mutex_unlock(g_srv.q_mu);
+        for (i32 i = 0; i < g_srv.worker_count; ++i) {
+            os_thread_join(g_srv.workers[i]);
+            g_srv.workers[i] = NULL;
+        }
+        g_srv.worker_count = 0;
         os_tcp_server_close(tcp);
         g_srv.tcp = NULL;
         if (err_buf && err_cap > 0) cstr_fmt(err_buf, err_cap, "Failed spawning server thread");
@@ -1401,12 +1676,34 @@ b32 update_server_start(u16 port, const char *bind_ip, const char *root_dir,
 
 void update_server_stop(void) {
     if (!g_srv.initialized) return;
-    if (!g_srv.tcp && !g_srv.thread) return;
+    if (!g_srv.tcp && !g_srv.thread && g_srv.worker_count == 0) return;
     __atomic_store_n(&g_srv.stop_flag, 1, __ATOMIC_RELEASE);
     if (g_srv.tcp) os_tcp_server_stop(g_srv.tcp);
     if (g_srv.thread) {
         os_thread_join(g_srv.thread);
         g_srv.thread = NULL;
+    }
+    if (g_srv.q_mu && g_srv.q_cond) {
+        os_mutex_lock(g_srv.q_mu);
+        os_cond_broadcast(g_srv.q_cond);
+        os_mutex_unlock(g_srv.q_mu);
+    }
+    for (i32 i = 0; i < g_srv.worker_count; ++i) {
+        if (g_srv.workers[i]) {
+            os_thread_join(g_srv.workers[i]);
+            g_srv.workers[i] = NULL;
+        }
+    }
+    g_srv.worker_count = 0;
+    if (g_srv.q_mu) {
+        os_mutex_lock(g_srv.q_mu);
+        while (g_srv.q_count > 0) {
+            OsTcpConn *c = g_srv.queue[g_srv.q_head].conn;
+            g_srv.q_head = (g_srv.q_head + 1) % SRV_QUEUE_CAP;
+            g_srv.q_count--;
+            if (c) os_tcp_close(c);
+        }
+        os_mutex_unlock(g_srv.q_mu);
     }
     if (g_srv.tcp) {
         os_tcp_server_close(g_srv.tcp);
@@ -1422,6 +1719,14 @@ void update_server_stop(void) {
 void update_server_shutdown(void) {
     if (!g_srv.initialized) return;
     update_server_stop();
+    if (g_srv.q_cond) {
+        os_cond_destroy(g_srv.q_cond);
+        g_srv.q_cond = NULL;
+    }
+    if (g_srv.q_mu) {
+        os_mutex_destroy(g_srv.q_mu);
+        g_srv.q_mu = NULL;
+    }
     if (g_srv.mu) {
         os_mutex_destroy(g_srv.mu);
         g_srv.mu = NULL;

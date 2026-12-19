@@ -254,7 +254,7 @@ b32    os_dir_ensure_parent(const char *file_path);
 b32    os_stat(const char *path, OsStat *out);  /* Follows symlinks (stat) */
 b32    os_lstat(const char *path, OsStat *out); /* Does not follow symlinks (lstat) */
 
-/* Bounded read of a regular file (refuses symlinks). Returns 1 on success. */
+/* Bounded read of a regular file (follows symlinks). Returns 1 on success. */
 b32    os_file_read(const char *path, void *dst, usize cap, usize *out_len);
 /* Read up to cap bytes of a regular file (even if larger), setting *out_truncated if more bytes remain. */
 b32    os_file_read_prefix(const char *path, void *dst, usize cap, usize *out_len, b32 *out_truncated);
@@ -449,11 +449,13 @@ typedef struct {
 } OsHttpRequest;
 
 typedef struct {
-    i32   status_code; /* HTTP status (200, 206, 404, ...), or 0 on transport error */
-    u8   *body;        /* os_mem_alloc'd NUL-terminated buffer (caller frees via os_http_response_free) */
+    i32   status_code;        /* HTTP status (200, 206, 404, ...), or 0 on transport error */
+    u8   *body;               /* os_mem_alloc'd NUL-terminated buffer (caller frees via os_http_response_free) */
     usize body_len;
     b32   cancelled;
     char  err[160];
+    char  effective_url[512]; /* final URL after HTTP redirects (empty if unchanged/unknown) */
+    i64   server_unix_sec;    /* parsed HTTP Date header (0 if absent/unparsed) */
 } OsHttpResponse;
 
 b32  os_http_get(const OsHttpRequest *req, OsHttpResponse *resp);

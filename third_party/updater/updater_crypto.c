@@ -184,8 +184,9 @@ b32 fc_zstd_decompress(const u8 *src, usize src_len,
     ZSTD_DCtx *dctx = ZSTD_createDCtx();
     if (!dctx) return 0;
 
-    /* Allow up to 128 MB window for --patch-from --long=27 deltas. */
-    size_t r = ZSTD_DCtx_setParameter(dctx, ZSTD_d_windowLogMax, 27);
+    /* Allow up to 128 MB window on 64-bit targets (32 MB on 32-bit) for --patch-from deltas. */
+    i32 max_wlog = (sizeof(usize) <= 4) ? 25 : 27;
+    usize r = ZSTD_DCtx_setParameter(dctx, ZSTD_d_windowLogMax, max_wlog);
     if (ZSTD_isError(r)) {
         ZSTD_freeDCtx(dctx);
         return 0;
@@ -199,7 +200,7 @@ b32 fc_zstd_decompress(const u8 *src, usize src_len,
         }
     }
 
-    size_t res = ZSTD_decompressDCtx(dctx, dst, dst_cap, src, src_len);
+    usize res = ZSTD_decompressDCtx(dctx, dst, dst_cap, src, src_len);
     ZSTD_freeDCtx(dctx);
     if (ZSTD_isError(res) || res > dst_cap) return 0;
     if (out_len) *out_len = (usize)res;

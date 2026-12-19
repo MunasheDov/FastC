@@ -29,7 +29,7 @@ typedef enum {
 } UpdaterJobKind;
 
 typedef struct {
-    char url[256];
+    char url[1024];
     char encoding[24]; /* "zstd", "raw", "zstd-patch" */
     u64  raw_size;
     u64  wire_size;
@@ -70,6 +70,8 @@ typedef struct {
     u64             staged_seq;
     b32             staged_ready;
     b32             has_manifest;
+    char            active_base_url[512];
+    b32             active_from_downgrade;
     ParsedManifest  manifest;
     UpdaterView     view;
     int             orig_argc;
@@ -81,19 +83,39 @@ static UpdaterAPI     g_upd_api;
 static char           g_boot_app_name[48];
 static char           g_boot_exe_path[OS_PATH_MAX];
 
+static b32            g_boot_attempt_recorded;
+
 const char *updater_platform_tag(void) {
-#ifdef _WIN32
+#if defined(_WIN32)
+#  if defined(__aarch64__) || defined(_M_ARM64)
+    return "win-arm64";
+#  else
     return "win-x64";
+#  endif
+#elif defined(__FreeBSD__)
+#  if defined(__aarch64__)
+    return "freebsd-arm64";
+#  else
+    return "freebsd-x64";
+#  endif
 #else
+#  if defined(__aarch64__)
+    return "linux-arm64";
+#  elif defined(__riscv)
+    return "linux-riscv64";
+#  else
     return "linux-x64";
+#  endif
 #endif
 }
 
-/* --- SemVer Parser & Comparison ("vMAJOR.MINOR.PATCH" or "MAJOR.MINOR.PATCH") --- */
-static b32 parse_semver(const char *s, i32 out[3]) {
+/* --- SemVer Parser & Comparison ("vMAJOR.MINOR.PATCH[-PRERELEASE][+BUILD]") --- */
+static b32 parse_semver(const char *s, i32 out[3], const char **out_pre, usize *out_pre_len) {
     out[0] = 0;
     out[1] = 0;
     out[2] = 0;
+    if (out_pre) *out_pre = NULL;
+    if (out_pre_len) *out_pre_len = 0;
     if (!s || !s[0]) return 0;
     if (*s == 'v' || *s == 'V') s++;
     const char *p = s;
@@ -105,21 +127,39 @@ static b32 parse_semver(const char *s, i32 out[3]) {
         out[i] = (i32)v;
         p = end;
         if (i < 2) {
-            if (*p != '.') return (i == 1 && (*p == '\0' || *p == '-' || *p == '+'));
+            if (*p != '.') {
+                if (i == 1 && (*p == '\0' || *p == '-' || *p == '+')) break;
+                return 0;
+            }
             p++;
         }
     }
-    return (*p == '\0' || *p == '-' || *p == '+') ? 1 : 0;
+    if (*p == '-') {
+        const char *pre_start = p + 1;
+        const char *pre_end = pre_start;
+        while (*pre_end && *pre_end != '+') pre_end++;
+        if (pre_end > pre_start) {
+            if (out_pre) *out_pre = pre_start;
+            if (out_pre_len) *out_pre_len = (usize)(pre_end - pre_start);
+        }
+        p = pre_end;
+    }
+    return (*p == '\0' || *p == '+') ? 1 : 0;
 }
 
 i32 updater_semver_cmp(const char *a, const char *b) {
     i32 va[3], vb[3];
-    if (!parse_semver(a, va) || !parse_semver(b, vb)) return 0;
+    const char *pa = NULL, *pb = NULL;
+    usize la = 0, lb = 0;
+    if (!parse_semver(a, va, &pa, &la) || !parse_semver(b, vb, &pb, &lb)) return 0;
     for (i32 i = 0; i < 3; ++i) {
         if (va[i] < vb[i]) return -1;
         if (va[i] > vb[i]) return 1;
     }
-    return 0;
+    if (la == 0 && lb == 0) return 0;
+    if (la > 0 && lb == 0) return -1; /* SemVer 2.0: 1.2.0-alpha < 1.2.0 */
+    if (la == 0 && lb > 0) return 1;
+    return s8_cmp(s8_from_parts(pa, (isize)la), s8_from_parts(pb, (isize)lb));
 }
 
 /* --- State & Config Paths --- */
@@ -381,10 +421,13 @@ void updater_boot_begin(const char *app_name, const char *current_version,
     if (!os_exe_path(g_boot_exe_path, sizeof(g_boot_exe_path))) g_boot_exe_path[0] = '\0';
 
     /* 1. If launched by a previous version right after swap, wait for old PID to release file locks. */
+    b32 prev_pid_still_alive = 0;
     for (int i = 1; i + 1 < argc; ++i) {
         if (cstr_eq(argv[i], "--updated-from-pid")) {
             i64 prev_pid = cstr_parse_i64_prefix(argv[i + 1], NULL);
-            if (prev_pid > 0) os_wait_pid_exit((u64)prev_pid, 5000);
+            if (prev_pid > 0 && !os_wait_pid_exit((u64)prev_pid, 5000)) {
+                prev_pid_still_alive = 1;
+            }
             break;
         }
     }
@@ -455,12 +498,16 @@ void updater_boot_begin(const char *app_name, const char *current_version,
         return;
     }
 
-    /* Record this boot attempt before heavy initialization begins. */
-    char next_buf[256];
-    i32 nn = cstr_fmt(next_buf, sizeof(next_buf), "from_version=%s\nto_version=%s\nattempts=%lld\n",
-                      from_ver, to_ver, attempts + 1);
-    if (nn > 0 && (usize)nn < sizeof(next_buf)) {
-        os_file_write_atomic(pend_path, next_buf, (usize)nn);
+    /* Record this boot attempt once per process before heavy initialization begins.
+     * Skip incrementing if the previous updater PID is still alive to avoid racing on attempts. */
+    if (!g_boot_attempt_recorded && !prev_pid_still_alive) {
+        g_boot_attempt_recorded = 1;
+        char next_buf[256];
+        i32 nn = cstr_fmt(next_buf, sizeof(next_buf), "from_version=%s\nto_version=%s\nattempts=%lld\n",
+                          from_ver, to_ver, attempts + 1);
+        if (nn > 0 && (usize)nn < sizeof(next_buf)) {
+            os_file_write_atomic(pend_path, next_buf, (usize)nn);
+        }
     }
 }
 
@@ -508,13 +555,19 @@ void updater_boot_confirm(void) {
 /* --- Iterative Signed Manifest Parser & TUF-Lite Verifier --- */
 
 static b32 resolve_artifact_url(const char *feed_url, const char *art_url,
-                                char out[512], char err[192]) {
+                                char out[1024], char err[192]) {
     if (!art_url || !art_url[0]) {
         cstr_fmt(err, 192, "Empty artifact URL in manifest");
         return 0;
     }
-    if (cstr_starts_with(art_url, "http://") || cstr_starts_with(art_url, "https://")) {
-        s8_copy_z(s8_from_cstr(art_url), out, 512);
+    s8 art_s = s8_from_cstr(art_url);
+    if (s8_starts_with_nocase(art_s, s8_lit("http://")) ||
+        s8_starts_with_nocase(art_s, s8_lit("https://"))) {
+        if ((usize)art_s.len >= 1024) {
+            cstr_fmt(err, 192, "Artifact URL too long");
+            return 0;
+        }
+        s8_copy_z(art_s, out, 1024);
         return 1;
     }
     /* Reject path traversal or backslashes in relative URLs. */
@@ -532,14 +585,36 @@ static b32 resolve_artifact_url(const char *feed_url, const char *art_url,
         if (!sl) break;
         p = sl + 1;
     }
-    const char *last_sl = cstr_find_last_char(feed_url, '/');
-    if (!last_sl) {
+    if (!feed_url || !feed_url[0]) {
+        cstr_fmt(err, 192, "Cannot resolve relative URL against empty feed");
+        return 0;
+    }
+    /* Strip ?query and #fragment before locating the base directory slash. */
+    usize base_len = (usize)cstr_len(feed_url);
+    const char *q = cstr_find_char(feed_url, '?');
+    const char *h = cstr_find_char(feed_url, '#');
+    if (q && (usize)(q - feed_url) < base_len) base_len = (usize)(q - feed_url);
+    if (h && (usize)(h - feed_url) < base_len) base_len = (usize)(h - feed_url);
+
+    s8 feed_s = s8_from_parts(feed_url, (isize)base_len);
+    isize scheme_end = 0;
+    isize sep = s8_find(feed_s, s8_lit("://"));
+    if (sep >= 0) scheme_end = sep + 3;
+
+    isize last_sl = -1;
+    for (isize i = (isize)base_len - 1; i >= scheme_end; --i) {
+        if (feed_url[i] == '/') {
+            last_sl = i;
+            break;
+        }
+    }
+    if (last_sl < 0) {
         cstr_fmt(err, 192, "Cannot resolve relative URL against feed");
         return 0;
     }
-    usize dir_len = (usize)(last_sl - feed_url + 1);
-    usize rel_len = cstr_len(art_url);
-    if (dir_len + rel_len >= 512) {
+    usize dir_len = (usize)(last_sl + 1);
+    usize rel_len = (usize)art_s.len;
+    if (dir_len + rel_len >= 1024) {
         cstr_fmt(err, 192, "Resolved URL too long");
         return 0;
     }
@@ -552,6 +627,7 @@ static b32 resolve_artifact_url(const char *feed_url, const char *art_url,
 static b32 parse_and_verify_manifest(const u8 *raw, usize raw_len,
                                      const char *expected_app,
                                      const char *current_ver,
+                                     i64 server_unix_sec,
                                      b32 have_pk1, const u8 pk1[32],
                                      b32 have_pk2, const u8 pk2[32],
                                      ParsedManifest *out, char err[192]) {
@@ -682,7 +758,15 @@ static b32 parse_and_verify_manifest(const u8 *raw, usize raw_len,
     }
     i64 now = os_wall_unix_sec();
     if (out->expires_unix <= 0 || now > out->expires_unix) {
-        cstr_fmt(err, 192, "Manifest expired (freeze protection)");
+        i64 skew = 0;
+        if (server_unix_sec > 0) {
+            skew = now > server_unix_sec ? (now - server_unix_sec) : (server_unix_sec - now);
+        }
+        if (server_unix_sec > 0 && skew > 300) {
+            cstr_fmt(err, 192, "Manifest expired (freeze protection; check system clock)");
+        } else {
+            cstr_fmt(err, 192, "Manifest expired (freeze protection)");
+        }
         return 0;
     }
     if (out->full.url[0] && out->full.raw_size > 0 && out->full.wire_size > 0 &&
@@ -741,24 +825,57 @@ static void dl_progress_cb(u64 received, u64 total, void *ctx) {
 
 /* --- Background Job Implementation (Multi-URL HTTPS -> HTTP -> GitHub Fallback + User Telemetry) --- */
 
-static b32 url_is_third_party_git(const char *url) {
-    if (!url) return 0;
-    const char *p = url;
-    if (cstr_starts_with(p, "https://")) p += 8;
-    else if (cstr_starts_with(p, "http://")) p += 7;
-    return cstr_starts_with(p, "github.com/") ||
-           cstr_starts_with(p, "raw.githubusercontent.com/") ||
-           cstr_starts_with(p, "objects.githubusercontent.com/") ||
-           cstr_starts_with(p, "gitlab.com/");
+typedef struct {
+    char url[256];
+    b32  is_auto_downgrade;
+} FeedCandidate;
+
+static b32 url_is_https(const char *url) {
+    return url && s8_starts_with_nocase(s8_from_cstr(url), s8_lit("https://"));
 }
 
-static void format_client_headers(const char *url, const char *app_name,
-                                  const char *cur_ver, const char *token,
-                                  char out[256]) {
+static b32 url_is_loopback_http(const char *url) {
+    if (!url) return 0;
+    s8 s = s8_from_cstr(url);
+    if (!s8_starts_with_nocase(s, s8_lit("http://"))) return 0;
+    s8 host = s8_from_parts(s.data + 7, s.len - 7);
+    static const char *const k_hosts[] = { "127.0.0.1", "localhost", "[::1]" };
+    for (usize i = 0; i < ArrayCount(k_hosts); ++i) {
+        s8 h = s8_from_cstr(k_hosts[i]);
+        if (s8_starts_with_nocase(host, h)) {
+            if (host.len == h.len) return 1;
+            u8 c = host.data[h.len];
+            if (c == ':' || c == '/' || c == '?' || c == '#') return 1;
+        }
+    }
+    return 0;
+}
+
+static b32 url_is_third_party_git(const char *url) {
+    if (!url) return 0;
+    s8 s = s8_from_cstr(url);
+    if (s8_starts_with_nocase(s, s8_lit("https://"))) s = s8_from_parts(s.data + 8, s.len - 8);
+    else if (s8_starts_with_nocase(s, s8_lit("http://"))) s = s8_from_parts(s.data + 7, s.len - 7);
+    return s8_starts_with_nocase(s, s8_lit("github.com/")) ||
+           s8_starts_with_nocase(s, s8_lit("api.github.com/")) ||
+           s8_starts_with_nocase(s, s8_lit("raw.githubusercontent.com/")) ||
+           s8_starts_with_nocase(s, s8_lit("release-assets.githubusercontent.com/")) ||
+           s8_starts_with_nocase(s, s8_lit("objects.githubusercontent.com/")) ||
+           s8_starts_with_nocase(s, s8_lit("gitlab.com/")) ||
+           s8_starts_with_nocase(s, s8_lit("codeberg.org/")) ||
+           s8_starts_with_nocase(s, s8_lit("bitbucket.org/"));
+}
+
+static void format_client_headers(const char *url, b32 is_auto_downgrade,
+                                  const char *app_name, const char *cur_ver,
+                                  const char *token, char out[256]) {
     out[0] = '\0';
     /* Never send private per-user access keys or client telemetry headers to third-party Git hosts. */
     if (url_is_third_party_git(url)) return;
-    if (token && token[0]) {
+    /* Never leak X-FC-Token over an auto-downgraded http:// fallback. */
+    b32 send_token = token && token[0] &&
+                     (!is_auto_downgrade || url_is_https(url) || url_is_loopback_http(url));
+    if (send_token) {
         cstr_fmt(out, 256, "X-FC-Token: %s\nX-FC-App: %s\nX-FC-Version: %s\n",
                  token, app_name, cur_ver);
     } else {
@@ -766,17 +883,24 @@ static void format_client_headers(const char *url, const char *app_name,
     }
 }
 
-static void add_candidate_url(char list[8][256], i32 *count, const char *url) {
+static void add_candidate_url(FeedCandidate list[8], i32 *count, const char *url, b32 is_auto_downgrade) {
     if (!url || !url[0] || *count >= 8) return;
-    if (!cstr_starts_with(url, "http://") && !cstr_starts_with(url, "https://")) return;
+    s8 u = s8_from_cstr(url);
+    if (!s8_starts_with_nocase(u, s8_lit("http://")) &&
+        !s8_starts_with_nocase(u, s8_lit("https://"))) return;
     for (i32 i = 0; i < *count; ++i) {
-        if (cstr_eq(list[i], url)) return;
+        if (cstr_eq(list[i].url, url)) {
+            /* Explicit user-configured HTTP overrides an earlier auto-downgraded entry. */
+            if (!is_auto_downgrade) list[i].is_auto_downgrade = 0;
+            return;
+        }
     }
-    s8_copy_z(s8_from_cstr(url), list[*count], 256);
+    s8_copy_z(u, list[*count].url, sizeof(list[*count].url));
+    list[*count].is_auto_downgrade = is_auto_downgrade;
     (*count)++;
 }
 
-static void append_url_list(char list[8][256], i32 *count, const char *raw_csv, const char *app_name) {
+static void append_url_list(FeedCandidate list[8], i32 *count, const char *raw_csv, const char *app_name) {
     if (!raw_csv || !raw_csv[0]) return;
     s8 rem = s8_from_cstr(raw_csv);
     while (rem.len > 0 && *count < 8) {
@@ -794,7 +918,8 @@ static void append_url_list(char list[8][256], i32 *count, const char *raw_csv, 
         char u[256];
         s8_copy_z(tok, u, sizeof(u));
         /* If user pasted a bare host or IP:PORT (e.g. "1.2.3.4:8080" or "updates.example.com"), expand cleanly. */
-        if (!cstr_starts_with(u, "http://") && !cstr_starts_with(u, "https://")) {
+        if (!s8_starts_with_nocase(s8_from_cstr(u), s8_lit("http://")) &&
+            !s8_starts_with_nocase(s8_from_cstr(u), s8_lit("https://"))) {
             if (cstr_find_char(u, '/') == NULL && cstr_find_char(u, ' ') == NULL) {
                 char expanded[256];
                 const char *app = (app_name && app_name[0]) ? app_name : "app";
@@ -802,12 +927,12 @@ static void append_url_list(char list[8][256], i32 *count, const char *raw_csv, 
                 s8_copy_z(s8_from_cstr(expanded), u, sizeof(u));
             }
         }
-        add_candidate_url(list, count, u);
-        /* For self-hosted HTTPS endpoints, automatically add HTTP fallback next. */
-        if (cstr_starts_with(u, "https://") && !url_is_third_party_git(u)) {
+        add_candidate_url(list, count, u, 0);
+        /* For self-hosted HTTPS endpoints, automatically add HTTP fallback next (without X-FC-Token). */
+        if (url_is_https(u) && !url_is_third_party_git(u)) {
             char http_fb[256];
             cstr_fmt(http_fb, sizeof(http_fb), "http://%s", u + 8);
-            add_candidate_url(list, count, http_fb);
+            add_candidate_url(list, count, http_fb, 1);
         }
     }
 }
@@ -835,7 +960,8 @@ static void run_check_job(void) {
     MemoryCopy(pk1, g_upd.pubkey1, 32);
     MemoryCopy(pk2, g_upd.pubkey2, 32);
 
-    char candidates[8][256];
+    FeedCandidate candidates[8];
+    MemoryZero(candidates, sizeof(candidates));
     i32 cand_count = 0;
     append_url_list(candidates, &cand_count, feed_url, app_name);
     append_url_list(candidates, &cand_count, fallback_url, app_name);
@@ -855,8 +981,9 @@ static void run_check_job(void) {
 
     ParsedManifest pm;
     MemoryZero(&pm, sizeof(pm));
-    char active_url[256];
+    char active_url[512];
     active_url[0] = '\0';
+    b32 active_from_downgrade = 0;
     char last_err[192];
     last_err[0] = '\0';
     b32 got_valid = 0;
@@ -868,11 +995,12 @@ static void run_check_job(void) {
             break;
         }
         char hdrs[256];
-        format_client_headers(candidates[ci], app_name, cur_ver, token, hdrs);
+        format_client_headers(candidates[ci].url, candidates[ci].is_auto_downgrade,
+                              app_name, cur_ver, token, hdrs);
 
         OsHttpRequest req;
         MemoryZero(&req, sizeof(req));
-        req.url = candidates[ci];
+        req.url = candidates[ci].url;
         req.extra_headers = hdrs[0] ? hdrs : NULL;
         req.timeout_ms = 8000;
         req.max_bytes = UPDATER_MAX_MANIFEST_BYTES;
@@ -905,13 +1033,17 @@ static void run_check_job(void) {
         char verr[192];
         verr[0] = '\0';
         b32 ok = parse_and_verify_manifest(resp.body, resp.body_len, app_name, cur_ver,
+                                           resp.server_unix_sec,
                                            have_pk1, pk1, have_pk2, pk2, &pm, verr);
-        os_http_response_free(&resp);
         if (ok) {
-            s8_copy_z(s8_from_cstr(candidates[ci]), active_url, sizeof(active_url));
+            const char *eff = resp.effective_url[0] ? resp.effective_url : candidates[ci].url;
+            s8_copy_z(s8_from_cstr(eff), active_url, sizeof(active_url));
+            active_from_downgrade = candidates[ci].is_auto_downgrade;
+            os_http_response_free(&resp);
             got_valid = 1;
             break;
         }
+        os_http_response_free(&resp);
         /* Keep cryptographic/verification error if no later fallback succeeds. */
         s8_copy_z(s8_from_cstr(verr), last_err, sizeof(last_err));
     }
@@ -957,6 +1089,8 @@ static void run_check_job(void) {
 
     os_mutex_lock(g_upd.mu);
     g_upd.view.last_check_unix = ps.last_check_unix;
+    s8_copy_z(s8_from_cstr(active_url), g_upd.active_base_url, sizeof(g_upd.active_base_url));
+    g_upd.active_from_downgrade = active_from_downgrade;
     s8_copy_z(s8_from_cstr(active_url), g_upd.view.active_source_url, sizeof(g_upd.view.active_source_url));
     if (cmp <= 0 || quarantined) {
         g_upd.has_manifest = 0;
@@ -986,6 +1120,7 @@ static void run_check_job(void) {
 }
 
 static b32 download_and_decode_artifact(const char *feed_url,
+                                        b32 from_auto_downgrade,
                                         const ManifestArtifact *art,
                                         b32 is_delta,
                                         const u8 *old_exe_bytes, usize old_exe_len,
@@ -995,7 +1130,7 @@ static b32 download_and_decode_artifact(const char *feed_url,
     *out_raw_len = 0;
     *out_cancelled = 0;
 
-    char url[512];
+    char url[1024];
     if (!resolve_artifact_url(feed_url, art->url, url, err)) return 0;
 
     os_mutex_lock(g_upd.mu);
@@ -1007,7 +1142,8 @@ static b32 download_and_decode_artifact(const char *feed_url,
 
     char hdrs[256];
     os_mutex_lock(g_upd.mu);
-    format_client_headers(url, g_upd.app_name, g_upd.current_version, g_upd.view.access_token, hdrs);
+    format_client_headers(url, from_auto_downgrade,
+                          g_upd.app_name, g_upd.current_version, g_upd.view.access_token, hdrs);
     os_mutex_unlock(g_upd.mu);
 
     OsHttpRequest req;
@@ -1098,8 +1234,9 @@ static b32 download_and_decode_artifact(const char *feed_url,
 }
 
 static void run_download_job(void) {
-    char feed_url[256];
+    char feed_url[512];
     char exe_path[OS_PATH_MAX];
+    b32 from_downgrade = 0;
     ParsedManifest pm;
 
     os_mutex_lock(g_upd.mu);
@@ -1108,8 +1245,10 @@ static void run_download_job(void) {
         return;
     }
     pm = g_upd.manifest;
-    const char *src_u = g_upd.view.active_source_url[0] ? g_upd.view.active_source_url : g_upd.view.feed_url;
+    const char *src_u = g_upd.active_base_url[0] ? g_upd.active_base_url
+                      : (g_upd.view.active_source_url[0] ? g_upd.view.active_source_url : g_upd.view.feed_url);
     s8_copy_z(s8_from_cstr(src_u), feed_url, sizeof(feed_url));
+    from_downgrade = g_upd.active_from_downgrade;
     s8_copy_z(s8_from_cstr(g_upd.exe_path), exe_path, sizeof(exe_path));
     g_upd.view.state = UPDATER_DOWNLOADING;
     g_upd.view.error[0] = '\0';
@@ -1141,7 +1280,7 @@ static void run_download_job(void) {
         usize old_len = 0;
         if (hash_file_sha256(exe_path, cur_hash, &old_bytes, &old_len) &&
             MemoryMatch(cur_hash, pm.delta.from_sha256, 32)) {
-            if (download_and_decode_artifact(feed_url, &pm.delta, 1, old_bytes, old_len,
+            if (download_and_decode_artifact(feed_url, from_downgrade, &pm.delta, 1, old_bytes, old_len,
                                              &raw_bin, &raw_len, &cancelled, err)) {
                 used_delta = 1;
             }
@@ -1152,7 +1291,7 @@ static void run_download_job(void) {
     /* 2. Fallback to full verified download if delta unavailable or failed (unless cancelled). */
     if (!raw_bin && !cancelled) {
         err[0] = '\0';
-        download_and_decode_artifact(feed_url, &pm.full, 0, NULL, 0,
+        download_and_decode_artifact(feed_url, from_downgrade, &pm.full, 0, NULL, 0,
                                      &raw_bin, &raw_len, &cancelled, err);
     }
 
@@ -1260,8 +1399,21 @@ b32 updater_commit_staged_swap(char *err_buf, usize err_cap) {
         return 0;
     }
 #else
-    /* Linux: hardlink backup to .old, then POSIX atomic rename(.new, exe). */
-    os_file_hardlink(exe_path, old_exe);
+    /* Linux/BSD: hardlink backup to .old, falling back to full copy on FAT32/exFAT/NFS/FUSE. */
+    if (!os_file_hardlink(exe_path, old_exe)) {
+        usize cur_len = 0;
+        u8 *cur_bytes = os_file_read_alloc(exe_path, UPDATER_MAX_BINARY_BYTES, &cur_len);
+        b32 copied = cur_bytes && cur_len > 0 &&
+                     os_file_write_all(old_exe, cur_bytes, cur_len) &&
+                     os_file_make_executable(old_exe);
+        os_mem_free(cur_bytes);
+        if (!copied) {
+            os_file_remove(old_exe);
+            os_file_remove(pend_path);
+            if (err_buf && err_cap > 0) cstr_fmt(err_buf, err_cap, "Failed backing up current executable to .old");
+            return 0;
+        }
+    }
     if (!os_file_rename(staged, exe_path)) {
         os_file_remove(old_exe);
         os_file_remove(pend_path);
@@ -1408,7 +1560,9 @@ b32 updater_init(const UpdaterConfig *cfg) {
     }
     if (!skip_flag && g_upd.view.auto_check && g_upd.view.configured) {
         i64 now = os_wall_unix_sec();
-        if (ps.last_check_unix == 0 || (now - ps.last_check_unix) >= UPDATER_CHECK_INTERVAL_SEC) {
+        if (ps.last_check_unix == 0 ||
+            now < ps.last_check_unix ||
+            (now - ps.last_check_unix) >= UPDATER_CHECK_INTERVAL_SEC) {
             updater_check_now();
         }
     }

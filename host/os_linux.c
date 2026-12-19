@@ -12,8 +12,11 @@ extern void fastc_prof_flush(void) __attribute__((weak));
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <ifaddrs.h>
 #include <limits.h>
 #include <link.h>
+#include <net/if.h>
+#include <netdb.h>
 #include <netinet/in.h>
 #include <poll.h>
 #include <pthread.h>
@@ -24,13 +27,16 @@ extern void fastc_prof_flush(void) __attribute__((weak));
 #include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
-#include <sys/syscall.h>
 #include <sys/un.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 #if defined(__linux__)
 #include <linux/falloc.h>
+#include <sys/syscall.h>
+#include <ucontext.h>
+#elif defined(__FreeBSD__)
+#include <sys/sysctl.h>
 #include <ucontext.h>
 #endif
 
@@ -467,7 +473,7 @@ b32 os_lstat(const char *path, OsStat *out) {
 b32 os_file_read(const char *path, void *dst, usize cap, usize *out_len) {
     if (out_len) *out_len = 0;
     if (!path || !dst || cap == 0) return 0;
-    int fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+    int fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
     if (fd < 0) return 0;
     struct stat st;
     if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size < 0 ||
@@ -493,7 +499,7 @@ b32 os_file_read_prefix(const char *path, void *dst, usize cap, usize *out_len, 
     if (out_len) *out_len = 0;
     if (out_truncated) *out_truncated = 0;
     if (!path || !dst || cap == 0) return 0;
-    int fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+    int fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
     if (fd < 0) return 0;
     struct stat st;
     if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
@@ -520,7 +526,7 @@ b32 os_file_read_prefix(const char *path, void *dst, usize cap, usize *out_len, 
 u8 *os_file_read_alloc(const char *path, usize max_bytes, usize *out_len) {
     if (out_len) *out_len = 0;
     if (!path || !path[0]) return NULL;
-    int fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+    int fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
     if (fd < 0) return NULL;
     struct stat st;
     if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size < 0 ||
@@ -596,6 +602,7 @@ i32 os_file_open_append(const char *path, b32 create_truncate) {
     if (!path || !path[0]) return -1;
     int flags = O_WRONLY | O_APPEND | O_CLOEXEC;
     if (create_truncate) flags |= O_CREAT | O_TRUNC;
+    if (cstr_starts_with(path, "/tmp/")) flags |= O_NOFOLLOW;
     return (i32)open(path, flags, 0644);
 }
 
@@ -615,8 +622,13 @@ b32 os_file_write_handle(i32 handle, const void *data, usize len) {
     return 1;
 }
 
+static void os_memfile_untrack_unlink(i32 fd);
+
 void os_file_close_handle(i32 handle) {
-    if (handle >= 0) close((int)handle);
+    if (handle >= 0) {
+        os_memfile_untrack_unlink(handle);
+        close((int)handle);
+    }
 }
 
 struct OsDir {
@@ -642,7 +654,17 @@ b32 os_dir_next(OsDir *dir, char *name_out, usize name_cap, b32 *out_is_dir) {
     if (!ent) return 0;
     s8_copy_z(s8_from_cstr(ent->d_name), name_out, name_cap);
     if (out_is_dir) {
-        *out_is_dir = (ent->d_type == DT_DIR) ? 1 : 0;
+        if (ent->d_type == DT_UNKNOWN) {
+            struct stat st;
+            int dfd = dirfd(dir->handle);
+            if (dfd >= 0 && fstatat(dfd, ent->d_name, &st, AT_SYMLINK_NOFOLLOW) == 0) {
+                *out_is_dir = S_ISDIR(st.st_mode) ? 1 : 0;
+            } else {
+                *out_is_dir = 0;
+            }
+        } else {
+            *out_is_dir = (ent->d_type == DT_DIR) ? 1 : 0;
+        }
     }
     return 1;
 }
@@ -670,6 +692,7 @@ b32 os_dir_next_stat(OsDir *dir, char *name_out, usize name_cap, OsStat *out_sta
                     out_stat->is_symlink = (ent->d_type == DT_LNK) ? 1 : 0;
                     out_stat->owned_by_user = (stx.stx_uid == geteuid()) ? 1 : 0;
                     out_stat->size = (u64)stx.stx_size;
+                    out_stat->dev = ((u64)stx.stx_dev_major << 32) | (u64)stx.stx_dev_minor;
                     out_stat->ino = (u64)stx.stx_ino;
                     out_stat->mtime_sec = (i64)stx.stx_mtime.tv_sec;
                     out_stat->mtime_nsec = (i64)stx.stx_mtime.tv_nsec;
@@ -1172,6 +1195,16 @@ b32 os_exec_capture_merged(const char *cwd, const char *const *argv,
 
 b32 os_exe_path(char *out, usize cap) {
     if (!out || cap == 0) return 0;
+#if defined(__FreeBSD__)
+    int mib[4] = { CTL_KERN, KERN_PROC, KERN_PROC_PATHNAME, -1 };
+    usize len = cap;
+    if (sysctl(mib, 4, out, &len, NULL, 0) != 0 || len == 0) {
+        out[0] = '\0';
+        return 0;
+    }
+    out[len < cap ? len : cap - 1] = '\0';
+    return 1;
+#else
     isize n = readlink("/proc/self/exe", out, cap - 1);
     if (n <= 0) {
         out[0] = '\0';
@@ -1184,6 +1217,7 @@ b32 os_exe_path(char *out, usize cap) {
         out[(usize)n - suffix_len] = '\0';
     }
     return 1;
+#endif
 }
 
 b32 os_chdir(const char *path) {
@@ -1322,27 +1356,262 @@ void os_proc_kill_wait(OsSubprocess *proc) {
 
 /* --- Sealed Memory Files, Dynamic Module Bounds & FD Passing --- */
 
+#if defined(F_SEAL_WRITE) && defined(F_SEAL_GROW) && defined(F_SEAL_SHRINK) && defined(F_SEAL_SEAL)
 #define OS_MEMFILE_SEALS (F_SEAL_WRITE | F_SEAL_GROW | F_SEAL_SHRINK | F_SEAL_SEAL)
+#endif
+
+#define OS_MEMFILE_TABLE_MAX 64
+
+typedef struct {
+    i32  fd;
+    char path[OS_PATH_MAX];
+} OsMemfileEntry;
+
+static pthread_mutex_t g_memfile_mu = PTHREAD_MUTEX_INITIALIZER;
+static OsMemfileEntry  g_memfile_table[OS_MEMFILE_TABLE_MAX];
+static volatile i32    g_memfile_tracked_count = 0;
+
+static b32 os_memfile_table_set(i32 fd, const char *path) {
+    if (fd < 0 || !path || !path[0]) return 0;
+    isize len = cstr_len(path);
+    if (len <= 0 || (usize)len >= sizeof(g_memfile_table[0].path)) return 0;
+    pthread_mutex_lock(&g_memfile_mu);
+    i32 free_idx = -1;
+    i32 hit_idx = -1;
+    for (i32 i = 0; i < OS_MEMFILE_TABLE_MAX; i++) {
+        if (g_memfile_table[i].path[0] && g_memfile_table[i].fd == fd) {
+            hit_idx = i;
+            break;
+        }
+        if (free_idx < 0 && !g_memfile_table[i].path[0]) free_idx = i;
+    }
+    i32 slot = (hit_idx >= 0) ? hit_idx : free_idx;
+    b32 ok = 0;
+    if (slot >= 0) {
+        if (hit_idx < 0) __atomic_add_fetch(&g_memfile_tracked_count, 1, __ATOMIC_RELEASE);
+        g_memfile_table[slot].fd = fd;
+        s8_copy_z(s8_from_parts(path, len), g_memfile_table[slot].path, sizeof(g_memfile_table[slot].path));
+        ok = 1;
+    }
+    pthread_mutex_unlock(&g_memfile_mu);
+    return ok;
+}
+
+static b32 os_memfile_table_get(i32 fd, char *out, usize cap, b32 *out_found) {
+    if (out_found) *out_found = 0;
+    if (fd < 0) return 0;
+    if (__atomic_load_n(&g_memfile_tracked_count, __ATOMIC_ACQUIRE) <= 0) return 0;
+    b32 fits = 0;
+    pthread_mutex_lock(&g_memfile_mu);
+    for (i32 i = 0; i < OS_MEMFILE_TABLE_MAX; i++) {
+        if (g_memfile_table[i].path[0] && g_memfile_table[i].fd == fd) {
+            if (out_found) *out_found = 1;
+            isize len = cstr_len(g_memfile_table[i].path);
+            if (out && cap > 0 && (usize)len < cap) {
+                s8_copy_z(s8_from_parts(g_memfile_table[i].path, len), out, cap);
+                fits = 1;
+            }
+            break;
+        }
+    }
+    pthread_mutex_unlock(&g_memfile_mu);
+    return fits;
+}
+
+static b32 os_memfile_table_take(i32 fd, char *out, usize cap) {
+    if (fd < 0) return 0;
+    if (__atomic_load_n(&g_memfile_tracked_count, __ATOMIC_ACQUIRE) <= 0) return 0;
+    b32 found = 0;
+    pthread_mutex_lock(&g_memfile_mu);
+    for (i32 i = 0; i < OS_MEMFILE_TABLE_MAX; i++) {
+        if (g_memfile_table[i].path[0] && g_memfile_table[i].fd == fd) {
+            if (out && cap > 0) {
+                s8_copy_z(s8_from_cstr(g_memfile_table[i].path), out, cap);
+            }
+            g_memfile_table[i].path[0] = '\0';
+            g_memfile_table[i].fd = -1;
+            __atomic_sub_fetch(&g_memfile_tracked_count, 1, __ATOMIC_RELEASE);
+            found = 1;
+            break;
+        }
+    }
+    pthread_mutex_unlock(&g_memfile_mu);
+    return found;
+}
+
+static void os_memfile_untrack_unlink(i32 fd) {
+    if (fd < 0) return;
+    if (__atomic_load_n(&g_memfile_tracked_count, __ATOMIC_ACQUIRE) <= 0) return;
+    char path[OS_PATH_MAX];
+    path[0] = '\0';
+    if (os_memfile_table_take(fd, path, sizeof(path)) && path[0]) {
+        unlink(path);
+    }
+}
+
+static i32 os_memfile_collect_temp_dirs(const char *dirs[3]) {
+    i32 count = 0;
+    const char *xdg_rt = getenv("XDG_RUNTIME_DIR");
+    if (xdg_rt && xdg_rt[0] == '/' && access(xdg_rt, W_OK | X_OK) == 0) {
+        dirs[count++] = xdg_rt;
+    }
+    const char *xdg_cache = getenv("XDG_CACHE_HOME");
+    if (xdg_cache && xdg_cache[0] == '/' && access(xdg_cache, W_OK | X_OK) == 0) {
+        dirs[count++] = xdg_cache;
+    }
+    dirs[count++] = "/tmp";
+    return count;
+}
+
+static int os_memfile_create_temp_in(const char *dir, const char *prefix, const char *suffix,
+                                     mode_t mode, b32 cloexec, char *path_out, usize path_cap) {
+    if (!dir || !dir[0] || !path_out || path_cap == 0) return -1;
+    usize dir_len = (usize)cstr_len(dir);
+    b32 need_slash = (dir_len > 0 && dir[dir_len - 1] != '/') ? 1 : 0;
+    int flags = O_RDWR | O_CREAT | O_EXCL | (cloexec ? O_CLOEXEC : 0);
+    for (i32 attempt = 0; attempt < 32; attempt++) {
+        u32 rnd = (u32)(os_random_u64() & 0xffffffffu);
+        usize n = cstr_fmt(path_out, path_cap, "%s%s%s%08x%s",
+                           dir, need_slash ? "/" : "", prefix ? prefix : "fc-",
+                           rnd, suffix ? suffix : "");
+        if (n >= path_cap) return -1;
+        int fd = open(path_out, flags, mode);
+        if (fd >= 0) return fd;
+        if (errno != EEXIST) return -1;
+    }
+    return -1;
+}
+
+static int os_memfile_create_temp(const char *prefix, const char *suffix, mode_t mode,
+                                  b32 cloexec, char *path_out, usize path_cap) {
+    const char *dirs[3];
+    i32 count = os_memfile_collect_temp_dirs(dirs);
+    for (i32 i = 0; i < count; i++) {
+        int fd = os_memfile_create_temp_in(dirs[i], prefix, suffix, mode, cloexec, path_out, path_cap);
+        if (fd >= 0) return fd;
+    }
+    return -1;
+}
+
+static b32 os_fd_copy_to_fd(i32 src_fd, int dst_fd) {
+    u8 buf[16384];
+    u64 offset = 0;
+    for (;;) {
+        isize r = pread((int)src_fd, buf, sizeof(buf), (off_t)offset);
+        if (r < 0) {
+            if (errno == EINTR) continue;
+            return 0;
+        }
+        if (r == 0) return 1;
+        usize written = 0;
+        while (written < (usize)r) {
+            isize w = write(dst_fd, buf + written, (usize)r - written);
+            if (w < 0) {
+                if (errno == EINTR) continue;
+                return 0;
+            }
+            if (w == 0) return 0;
+            written += (usize)w;
+        }
+        offset += (u64)r;
+    }
+}
+
+static int os_try_memfd_create(const char *name, unsigned int flags) {
+    const char *label = (name && name[0]) ? name : "fastc-module";
+#if defined(__linux__) && defined(MFD_CLOEXEC)
+    int fd = memfd_create(label, flags);
+    if (fd >= 0) return fd;
+#ifdef SYS_memfd_create
+    if (errno == ENOSYS) {
+        fd = (int)syscall(SYS_memfd_create, label, flags);
+        if (fd >= 0) return fd;
+    }
+#endif
+    return -1;
+#elif defined(__FreeBSD__) && defined(MFD_CLOEXEC)
+    return memfd_create(label, flags);
+#else
+    (void)label;
+    (void)flags;
+    errno = ENOSYS;
+    return -1;
+#endif
+}
 
 i32 os_memfile_create(const char *name) {
-    int fd = memfd_create(name ? name : "fastc-module", MFD_ALLOW_SEALING | MFD_CLOEXEC);
+    unsigned int flags = 0;
+#ifdef MFD_ALLOW_SEALING
+    flags |= MFD_ALLOW_SEALING;
+#endif
+#ifdef MFD_CLOEXEC
+    flags |= MFD_CLOEXEC;
+#endif
+    int fd = os_try_memfd_create(name, flags);
+    if (fd >= 0) return (i32)fd;
+
+    char path[64];
+    fd = os_memfile_create_temp("fc-", ".so", 0700, 1, path, sizeof(path));
+    if (fd < 0) return -1;
+    if (!os_memfile_table_set((i32)fd, path)) {
+        unlink(path);
+        close(fd);
+        return -1;
+    }
     return (i32)fd;
 }
 
 b32 os_memfile_path(i32 fd, char *out, usize cap) {
     if (fd < 0 || !out || cap == 0) return 0;
+    b32 tracked = 0;
+    b32 fits = os_memfile_table_get(fd, out, cap, &tracked);
+    if (tracked) return fits;
     return cstr_fmt(out, cap, "/proc/self/fd/%d", (int)fd) < cap;
 }
 
 b32 os_memfile_seal(i32 fd) {
     if (fd < 0) return 0;
-    return fcntl((int)fd, F_ADD_SEALS, OS_MEMFILE_SEALS) == 0;
+    b32 tracked = 0;
+    (void)os_memfile_table_get(fd, NULL, 0, &tracked);
+    b32 need_fallback = tracked;
+#if defined(F_ADD_SEALS) && defined(OS_MEMFILE_SEALS)
+    if (!tracked) {
+        if (fcntl((int)fd, F_ADD_SEALS, OS_MEMFILE_SEALS) == 0) return 1;
+        need_fallback = (errno == EINVAL || errno == ENOSYS || errno == EPERM) ? 1 : 0;
+    }
+#else
+    need_fallback = 1;
+#endif
+    if (need_fallback) {
+        if (fchmod((int)fd, 0500) != 0) return 0;
+        if (tracked) {
+            char path[OS_PATH_MAX];
+            path[0] = '\0';
+            if (os_memfile_table_take(fd, path, sizeof(path)) && path[0]) {
+                unlink(path);
+            }
+        }
+        return 1;
+    }
+    return 0;
 }
 
 b32 os_memfile_is_sealed(i32 fd) {
     if (fd < 0) return 0;
+#if defined(F_GET_SEALS) && defined(OS_MEMFILE_SEALS)
     int flags = fcntl((int)fd, F_GET_SEALS);
-    return flags >= 0 && (flags & OS_MEMFILE_SEALS) == OS_MEMFILE_SEALS;
+    if (flags >= 0) {
+        return (flags & OS_MEMFILE_SEALS) == OS_MEMFILE_SEALS;
+    }
+    if (errno != EINVAL && errno != ENOSYS) return 0;
+#endif
+    struct stat st;
+    if (fstat((int)fd, &st) != 0) return 0;
+    if (!S_ISREG(st.st_mode)) return 0;
+    if (st.st_uid != geteuid()) return 0;
+    if ((st.st_mode & 0222) != 0) return 0;
+    if (st.st_nlink != 0) return 0;
+    return 1;
 }
 
 void *os_lib_open_fd(i32 fd, char *err, usize cap) {
@@ -1350,11 +1619,53 @@ void *os_lib_open_fd(i32 fd, char *err, usize cap) {
         if (err && cap) cstr_fmt(err, cap, "Invalid or unsealed module");
         return NULL;
     }
-    char path[64];
-    os_memfile_path(fd, path, sizeof(path));
-    void *handle = dlopen(path, RTLD_NOW | RTLD_LOCAL);
-    if (err && cap) cstr_fmt(err, cap, "%s", handle ? "" : dlerror());
-    return handle;
+    char path[OS_PATH_MAX];
+    char first_err[256];
+    first_err[0] = '\0';
+    void *handle = NULL;
+    if (os_memfile_path(fd, path, sizeof(path))) {
+        handle = dlopen(path, RTLD_NOW | RTLD_LOCAL);
+        if (handle) {
+            os_memfile_untrack_unlink(fd);
+            if (err && cap) err[0] = '\0';
+            return handle;
+        }
+        const char *de = dlerror();
+        if (de && de[0]) s8_copy_z(s8_from_cstr(de), first_err, sizeof(first_err));
+    }
+
+    /* Fallback when /proc/self/fd is absent or memfd is non-executable (vm.memfd_noexec, SELinux). */
+    const char *dirs[3];
+    i32 dir_count = os_memfile_collect_temp_dirs(dirs);
+    char last_err[256];
+    last_err[0] = '\0';
+    for (i32 i = 0; i < dir_count; i++) {
+        char tmp_path[OS_PATH_MAX];
+        int tmp_fd = os_memfile_create_temp_in(dirs[i], "fc-dl-", ".so", 0700, 1,
+                                               tmp_path, sizeof(tmp_path));
+        if (tmp_fd < 0) continue;
+        b32 copied = os_fd_copy_to_fd(fd, tmp_fd);
+        if (copied && fchmod(tmp_fd, 0700) != 0) copied = 0;
+        if (close(tmp_fd) != 0) copied = 0;
+        if (!copied) {
+            unlink(tmp_path);
+            continue;
+        }
+        handle = dlopen(tmp_path, RTLD_NOW | RTLD_LOCAL);
+        unlink(tmp_path);
+        if (handle) {
+            os_memfile_untrack_unlink(fd);
+            if (err && cap) err[0] = '\0';
+            return handle;
+        }
+        const char *de = dlerror();
+        if (de && de[0]) s8_copy_z(s8_from_cstr(de), last_err, sizeof(last_err));
+    }
+    if (err && cap) {
+        const char *msg = last_err[0] ? last_err : (first_err[0] ? first_err : "dlopen failed");
+        cstr_fmt(err, cap, "%s", msg);
+    }
+    return NULL;
 }
 
 typedef struct {
@@ -1466,8 +1777,27 @@ b32 os_exec_addr2line_fd(i32 mod_fd, const u64 *offsets, i32 count,
     if (out_len) *out_len = 0;
     if (mod_fd < 0 || !offsets || count <= 0 || count > 32) return 0;
 
+    char tmp_path[OS_PATH_MAX];
+    tmp_path[0] = '\0';
+    b32 use_tmp = 0;
+#if !defined(__linux__)
+    if (access("/proc/self/fd", R_OK | X_OK) != 0) use_tmp = 1;
+#endif
+    if (use_tmp) {
+        int tmp_fd = os_memfile_create_temp("fc-sym-", ".so", 0600, 1, tmp_path, sizeof(tmp_path));
+        if (tmp_fd < 0) return 0;
+        b32 copied = os_fd_copy_to_fd(mod_fd, tmp_fd);
+        if (close(tmp_fd) != 0 || !copied) {
+            unlink(tmp_path);
+            return 0;
+        }
+    }
+
     int pipefd[2];
-    if (pipe2(pipefd, O_CLOEXEC) < 0) return 0;
+    if (pipe2(pipefd, O_CLOEXEC) < 0) {
+        if (use_tmp && tmp_path[0]) unlink(tmp_path);
+        return 0;
+    }
 
     char hex_args[32][24];
     for (int i = 0; i < count; i++) {
@@ -1478,6 +1808,7 @@ b32 os_exec_addr2line_fd(i32 mod_fd, const u64 *offsets, i32 count,
     if (pid < 0) {
         close(pipefd[0]);
         close(pipefd[1]);
+        if (use_tmp && tmp_path[0]) unlink(tmp_path);
         return 0;
     }
     if (pid == 0) {
@@ -1490,16 +1821,20 @@ b32 os_exec_addr2line_fd(i32 mod_fd, const u64 *offsets, i32 count,
         }
         dup2(pipefd[1], STDOUT_FILENO);
         if (pipefd[1] > 2) close(pipefd[1]);
-        int sym_fd = dup((int)mod_fd);
-        if (sym_fd < 0) _exit(127);
         char fd_path[64];
-        cstr_fmt(fd_path, sizeof(fd_path), "/proc/self/fd/%d", sym_fd);
+        const char *target_path = tmp_path;
+        if (!use_tmp) {
+            int sym_fd = dup((int)mod_fd);
+            if (sym_fd < 0) _exit(127);
+            cstr_fmt(fd_path, sizeof(fd_path), "/proc/self/fd/%d", sym_fd);
+            target_path = fd_path;
+        }
         char *argv[5 + 32];
         int argc = 0;
         argv[argc++] = "addr2line";
         argv[argc++] = "-f";
         argv[argc++] = "-e";
-        argv[argc++] = fd_path;
+        argv[argc++] = (char *)target_path;
         for (int i = 0; i < count; i++) argv[argc++] = hex_args[i];
         argv[argc] = NULL;
         execvp("addr2line", argv);
@@ -1513,6 +1848,7 @@ b32 os_exec_addr2line_fd(i32 mod_fd, const u64 *offsets, i32 count,
         close(pipefd[0]);
         kill(pid, SIGKILL);
         waitpid(pid, NULL, 0);
+        if (use_tmp && tmp_path[0]) unlink(tmp_path);
         return 0;
     }
     usize used = 0;
@@ -1546,6 +1882,7 @@ b32 os_exec_addr2line_fd(i32 mod_fd, const u64 *offsets, i32 count,
     } else if (waited < 0) {
         while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
     }
+    if (use_tmp && tmp_path[0]) unlink(tmp_path);
     if (used == 0 || !WIFEXITED(status) || WEXITSTATUS(status) != 0) {
         free(buf);
         return 0;
@@ -1613,8 +1950,15 @@ OsLocalServer *os_local_server_open(const char *socket_path, const char *latest_
     struct sockaddr_un address;
     memset(&address, 0, sizeof(address));
     address.sun_family = AF_UNIX;
-    usize path_len = cstr_len(socket_path);
-    if (path_len == 0 || path_len >= sizeof(address.sun_path)) return NULL;
+    isize raw_len = cstr_len(socket_path);
+    if (raw_len <= 0 || (usize)raw_len >= sizeof(address.sun_path)) {
+        if ((usize)raw_len >= sizeof(address.sun_path)) {
+            os_stderr_fmt("FastC: local socket path too long (%llu >= %llu): %s\n",
+                          (u64)raw_len, (u64)sizeof(address.sun_path), socket_path);
+        }
+        return NULL;
+    }
+    usize path_len = (usize)raw_len;
 
     int listen_fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
     if (listen_fd < 0) return NULL;
@@ -1709,11 +2053,15 @@ OsLocalConn *os_local_connect(const char *socket_path, char *err_buf, usize err_
     struct sockaddr_un address;
     memset(&address, 0, sizeof(address));
     address.sun_family = AF_UNIX;
-    usize path_len = cstr_len(socket_path);
-    if (path_len == 0 || path_len >= sizeof(address.sun_path)) {
-        if (err_buf && err_cap > 0) cstr_fmt(err_buf, err_cap, "path too long");
+    isize raw_len = cstr_len(socket_path);
+    if (raw_len <= 0 || (usize)raw_len >= sizeof(address.sun_path)) {
+        if (err_buf && err_cap > 0) {
+            cstr_fmt(err_buf, err_cap, "socket path too long (%llu >= %llu)",
+                     (u64)(raw_len > 0 ? raw_len : 0), (u64)sizeof(address.sun_path));
+        }
         return NULL;
     }
+    usize path_len = (usize)raw_len;
     int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
     if (fd < 0) {
         if (err_buf && err_cap > 0) cstr_fmt(err_buf, err_cap, "%s", strerror(errno));
@@ -1769,14 +2117,32 @@ void os_local_close(OsLocalConn *conn) {
 /* --- Split-Guest Shared Memory, Framed IPC, Process Supervision & Crash Capture --- */
 
 void os_fd_close(i32 fd) {
-    if (fd >= 0) close(fd);
+    if (fd >= 0) {
+        os_memfile_untrack_unlink(fd);
+        close(fd);
+    }
 }
 
 i32 os_shm_create(const char *name, usize size, b32 inheritable) {
     if (!name || !name[0] || size == 0) return -1;
-    int fd = memfd_create(name, inheritable ? 0u : MFD_CLOEXEC);
-    if (fd < 0) return -1;
+    unsigned int flags = 0;
+#ifdef MFD_CLOEXEC
+    if (!inheritable) flags |= MFD_CLOEXEC;
+#endif
+    int fd = os_try_memfd_create(name, flags);
+    if (fd < 0) {
+        char path[OS_PATH_MAX];
+        fd = os_memfile_create_temp("fc-shm-", ".bin", 0600, inheritable ? 0 : 1,
+                                    path, sizeof(path));
+        if (fd < 0) return -1;
+        if (!os_memfile_table_set((i32)fd, path)) {
+            unlink(path);
+            close(fd);
+            return -1;
+        }
+    }
     if (ftruncate(fd, (off_t)size) != 0) {
+        os_memfile_untrack_unlink((i32)fd);
         close(fd);
         return -1;
     }
@@ -1787,7 +2153,14 @@ i32 os_shm_open_readonly(i32 rw_fd) {
     if (rw_fd < 0) return -1;
     char proc_path[64];
     cstr_fmt(proc_path, sizeof(proc_path), "/proc/self/fd/%d", rw_fd);
-    return open(proc_path, O_RDONLY | O_CLOEXEC);
+    int fd = open(proc_path, O_RDONLY | O_CLOEXEC);
+    if (fd >= 0) return fd;
+    char path[OS_PATH_MAX];
+    b32 tracked = 0;
+    if (os_memfile_table_get(rw_fd, path, sizeof(path), &tracked) && tracked) {
+        return open(path, O_RDONLY | O_CLOEXEC);
+    }
+    return -1;
 }
 
 void *os_shm_map(i32 fd, usize size, b32 writable) {
@@ -2054,6 +2427,30 @@ static void os_crash_sigaction(int sig, siginfo_t *si, void *uctx) {
             info.pc = (uptr)uc->uc_mcontext.gregs[REG_RIP];
             info.fp = (uptr)uc->uc_mcontext.gregs[REG_RBP];
         }
+#elif defined(__linux__) && defined(__aarch64__)
+        if (uctx) {
+            const ucontext_t *uc = (const ucontext_t *)uctx;
+            info.pc = (uptr)uc->uc_mcontext.pc;
+            info.fp = (uptr)uc->uc_mcontext.regs[29];
+        }
+#elif defined(__linux__) && defined(__riscv)
+        if (uctx) {
+            const ucontext_t *uc = (const ucontext_t *)uctx;
+            info.pc = (uptr)uc->uc_mcontext.__gregs[REG_PC];
+            info.fp = (uptr)uc->uc_mcontext.__gregs[REG_S0];
+        }
+#elif defined(__FreeBSD__) && defined(__x86_64__)
+        if (uctx) {
+            const ucontext_t *uc = (const ucontext_t *)uctx;
+            info.pc = (uptr)uc->uc_mcontext.mc_rip;
+            info.fp = (uptr)uc->uc_mcontext.mc_rbp;
+        }
+#elif defined(__FreeBSD__) && defined(__aarch64__)
+        if (uctx) {
+            const ucontext_t *uc = (const ucontext_t *)uctx;
+            info.pc = (uptr)uc->uc_mcontext.mc_gpregs.gp_elr;
+            info.fp = (uptr)uc->uc_mcontext.mc_gpregs.gp_x[29];
+        }
 #else
         (void)uctx;
 #endif
@@ -2151,14 +2548,18 @@ f32 os_system_scroll_lines(void) {
         i64 v = cstr_parse_i64_prefix(env, &ep);
         if (ep && ep > env && v >= 1 && v <= 100) return Clamp(1.0f, (f32)v, 30.0f);
     }
-    const char *home = getenv("HOME");
-    if (home && home[0]) {
+    char cfg_dir[OS_PATH_MAX];
+    if (os_config_dir(cfg_dir, sizeof(cfg_dir))) {
         char cfg[OS_PATH_MAX];
         f32 val = 3.0f;
-        cstr_fmt(cfg, sizeof(cfg), "%s/.config/kcminputrc", home);
-        if (parse_scroll_lines_key(cfg, &val)) return val;
-        cstr_fmt(cfg, sizeof(cfg), "%s/.config/kdeglobals", home);
-        if (parse_scroll_lines_key(cfg, &val)) return val;
+        if (cstr_fmt(cfg, sizeof(cfg), "%s/kcminputrc", cfg_dir) < sizeof(cfg) &&
+            parse_scroll_lines_key(cfg, &val)) {
+            return val;
+        }
+        if (cstr_fmt(cfg, sizeof(cfg), "%s/kdeglobals", cfg_dir) < sizeof(cfg) &&
+            parse_scroll_lines_key(cfg, &val)) {
+            return val;
+        }
     }
     return 3.0f;
 }
@@ -2205,7 +2606,7 @@ b32 os_file_make_executable(const char *path) {
 b32 os_file_read_range(const char *path, u64 offset, void *dst, usize len, usize *out_len) {
     if (out_len) *out_len = 0;
     if (!path || !path[0] || (!dst && len > 0)) return 0;
-    int fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
     if (fd < 0) return 0;
     struct stat st;
     if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
@@ -2238,13 +2639,248 @@ b32 os_wait_pid_exit(u64 pid, u32 timeout_ms) {
     }
 }
 
-/* --- HTTP/HTTPS Client (dlopen libcurl.so.4 with /usr/bin/curl fallback) --- */
+/* --- HTTP/HTTPS Client (dlopen libcurl.so.4 with curl CLI fallback) --- */
 
 void os_http_response_free(OsHttpResponse *resp) {
     if (!resp) return;
     if (resp->body) os_mem_free(resp->body);
     resp->body = NULL;
     resp->body_len = 0;
+}
+
+typedef struct {
+    char scheme[8];
+    char host[256];
+    u16  port;
+    b32  is_https;
+} LinuxUrlOrigin;
+
+static b32 linux_url_is_http(const char *url) {
+    if (!url) return 0;
+    s8 s = s8_from_cstr(url);
+    return s8_starts_with_nocase(s, s8("http://")) || s8_starts_with_nocase(s, s8("https://"));
+}
+
+static b32 linux_parse_url_origin(const char *url, LinuxUrlOrigin *out) {
+    if (!url || !out) return 0;
+    MemoryZero(out, sizeof(*out));
+    s8 s = s8_from_cstr(url);
+    const char *p = url;
+    if (s8_starts_with_nocase(s, s8("https://"))) {
+        s8_copy_z(s8("https"), out->scheme, sizeof(out->scheme));
+        out->port = 443;
+        out->is_https = 1;
+        p += 8;
+    } else if (s8_starts_with_nocase(s, s8("http://"))) {
+        s8_copy_z(s8("http"), out->scheme, sizeof(out->scheme));
+        out->port = 80;
+        out->is_https = 0;
+        p += 7;
+    } else {
+        return 0;
+    }
+    const char *auth_start = p;
+    const char *auth_end = p;
+    while (*auth_end && *auth_end != '/' && *auth_end != '?' && *auth_end != '#') {
+        if ((u8)*auth_end <= ' ' || (u8)*auth_end == 0x7f) return 0;
+        auth_end++;
+    }
+    if (auth_end == auth_start) return 0;
+    const char *at = NULL;
+    for (const char *q = auth_start; q < auth_end; q++) {
+        if (*q == '@') at = q;
+    }
+    const char *host_start = at ? (at + 1) : auth_start;
+    if (host_start >= auth_end) return 0;
+    const char *host_end = host_start;
+    const char *port_start = NULL;
+    if (*host_start == '[') {
+        host_end = host_start + 1;
+        while (host_end < auth_end && *host_end != ']') host_end++;
+        if (host_end >= auth_end || host_end == host_start + 1) return 0;
+        host_end++;
+        if (host_end < auth_end) {
+            if (*host_end != ':') return 0;
+            port_start = host_end + 1;
+        }
+    } else {
+        while (host_end < auth_end && *host_end != ':') host_end++;
+        if (host_end < auth_end && *host_end == ':') port_start = host_end + 1;
+    }
+    usize host_len = (usize)(host_end - host_start);
+    if (host_len == 0 || host_len >= sizeof(out->host)) return 0;
+    for (usize i = 0; i < host_len; i++) {
+        out->host[i] = (char)ascii_lower((u8)host_start[i]);
+    }
+    out->host[host_len] = '\0';
+    if (port_start && port_start < auth_end) {
+        u32 port_val = 0;
+        for (const char *q = port_start; q < auth_end; q++) {
+            if (!ascii_is_digit((u8)*q)) return 0;
+            port_val = port_val * 10u + (u32)(*q - '0');
+            if (port_val > 65535u) return 0;
+        }
+        if (port_val == 0) return 0;
+        out->port = (u16)port_val;
+    }
+    return 1;
+}
+
+static b32 linux_url_same_origin(const LinuxUrlOrigin *a, const LinuxUrlOrigin *b) {
+    if (!a || !b) return 0;
+    return a->is_https == b->is_https && a->port == b->port && cstr_eq_nocase(a->host, b->host);
+}
+
+static b32 linux_resolve_redirect_url(const char *base_url, const char *location,
+                                      char *out, usize cap) {
+    if (!base_url || !location || !out || cap == 0) return 0;
+    s8 loc = s8_trim(s8_from_cstr(location));
+    if (loc.len <= 0) return 0;
+    for (isize i = 0; i < loc.len; i++) {
+        if (loc.data[i] < ' ' || loc.data[i] == 0x7f) return 0;
+    }
+    if (s8_starts_with_nocase(loc, s8("http://")) || s8_starts_with_nocase(loc, s8("https://"))) {
+        if ((usize)loc.len >= cap) return 0;
+        s8_copy_z(loc, out, cap);
+        return 1;
+    }
+    LinuxUrlOrigin base_org;
+    if (!linux_parse_url_origin(base_url, &base_org)) return 0;
+    const char *scheme_sep = base_org.is_https ? "https://" : "http://";
+    isize scheme_len = base_org.is_https ? 8 : 7;
+    if (s8_starts_with(loc, s8("//"))) {
+        s8 rest = s8_slice(loc, 2, loc.len);
+        usize n = cstr_fmt(out, cap, "%s%.*s", scheme_sep, (int)rest.len, (const char *)rest.data);
+        return n < cap && linux_url_is_http(out);
+    }
+    const char *base_auth = base_url + scheme_len;
+    const char *path_start = base_auth;
+    while (*path_start && *path_start != '/' && *path_start != '?' && *path_start != '#') {
+        path_start++;
+    }
+    isize origin_len = (isize)(path_start - base_url);
+    if (loc.data[0] == '/') {
+        usize n = cstr_fmt(out, cap, "%.*s%.*s", (int)origin_len, base_url,
+                           (int)loc.len, (const char *)loc.data);
+        return n < cap && linux_url_is_http(out);
+    }
+    if (loc.data[0] == '?' || loc.data[0] == '#') {
+        const char *q = path_start;
+        while (*q && *q != '?' && *q != '#') q++;
+        isize prefix_len = (isize)(q - base_url);
+        usize n = cstr_fmt(out, cap, "%.*s%.*s", (int)prefix_len, base_url,
+                           (int)loc.len, (const char *)loc.data);
+        return n < cap && linux_url_is_http(out);
+    }
+    const char *path_end = path_start;
+    while (*path_end && *path_end != '?' && *path_end != '#') path_end++;
+    const char *last_slash = path_end;
+    while (last_slash > path_start && last_slash[-1] != '/') last_slash--;
+    if (last_slash > path_start) {
+        isize prefix_len = (isize)(last_slash - base_url);
+        usize n = cstr_fmt(out, cap, "%.*s%.*s", (int)prefix_len, base_url,
+                           (int)loc.len, (const char *)loc.data);
+        return n < cap && linux_url_is_http(out);
+    }
+    usize n = cstr_fmt(out, cap, "%.*s/%.*s", (int)origin_len, base_url,
+                       (int)loc.len, (const char *)loc.data);
+    return n < cap && linux_url_is_http(out);
+}
+
+static i64 linux_days_from_civil(i64 y, i32 m, i32 d) {
+    y -= (m <= 2) ? 1 : 0;
+    i64 era = (y >= 0 ? y : y - 399) / 400;
+    i64 yoe = y - era * 400;
+    i64 mp = (m > 2) ? (m - 3) : (m + 9);
+    i64 doy = (153 * mp + 2) / 5 + (d - 1);
+    i64 doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    return era * 146097 + doe - 719468;
+}
+
+static i32 linux_parse_http_month(s8 mon) {
+    static const char *const names[12] = {
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun",
+        "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"
+    };
+    if (mon.len != 3) return 0;
+    for (i32 i = 0; i < 12; i++) {
+        if (s8_eq_nocase(mon, s8_from_cstr(names[i]))) return i + 1;
+    }
+    return 0;
+}
+
+static i64 linux_parse_http_date(s8 val) {
+    /* Parse RFC 7231 IMF-fixdate: "Sun, 06 Nov 1994 08:49:37 GMT" */
+    s8 s = s8_trim(val);
+    s8_cut_result after_comma = s8_cut(s, ',');
+    if (after_comma.ok) s = s8_trim(after_comma.tail);
+    isize i = 0;
+    if (i >= s.len || !ascii_is_digit(s.data[i])) return 0;
+    i32 day = 0;
+    while (i < s.len && ascii_is_digit(s.data[i])) {
+        day = day * 10 + (i32)(s.data[i] - '0');
+        i++;
+    }
+    while (i < s.len && s.data[i] == ' ') i++;
+    if (i + 3 > s.len) return 0;
+    i32 month = linux_parse_http_month(s8_slice(s, i, i + 3));
+    if (month <= 0) return 0;
+    i += 3;
+    while (i < s.len && s.data[i] == ' ') i++;
+    if (i + 4 > s.len) return 0;
+    i32 year = 0;
+    for (i32 k = 0; k < 4; k++) {
+        if (!ascii_is_digit(s.data[i + k])) return 0;
+        year = year * 10 + (i32)(s.data[i + k] - '0');
+    }
+    i += 4;
+    while (i < s.len && s.data[i] == ' ') i++;
+    if (i + 8 > s.len) return 0;
+    if (!ascii_is_digit(s.data[i]) || !ascii_is_digit(s.data[i + 1]) || s.data[i + 2] != ':' ||
+        !ascii_is_digit(s.data[i + 3]) || !ascii_is_digit(s.data[i + 4]) || s.data[i + 5] != ':' ||
+        !ascii_is_digit(s.data[i + 6]) || !ascii_is_digit(s.data[i + 7])) {
+        return 0;
+    }
+    i32 hh = (s.data[i] - '0') * 10 + (s.data[i + 1] - '0');
+    i32 mm = (s.data[i + 3] - '0') * 10 + (s.data[i + 4] - '0');
+    i32 ss = (s.data[i + 6] - '0') * 10 + (s.data[i + 7] - '0');
+    if (year < 1970 || year > 9999 || day < 1 || day > 31) return 0;
+    static const i32 mdays[12] = { 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 };
+    i32 max_day = mdays[month - 1];
+    b32 leap = ((year % 4 == 0) && (year % 100 != 0)) || (year % 400 == 0);
+    if (month == 2 && leap) max_day = 29;
+    if (day > max_day) return 0;
+    if (hh < 0 || hh > 23 || mm < 0 || mm > 59 || ss < 0 || ss > 60) return 0;
+    if (ss == 60) ss = 59;
+    i64 days = linux_days_from_civil((i64)year, month, day);
+    return days * 86400LL + (i64)hh * 3600LL + (i64)mm * 60LL + (i64)ss;
+}
+
+static b32 linux_header_is_fc_token(s8 line) {
+    s8_cut_result kv = s8_cut(line, ':');
+    if (!kv.ok) return 0;
+    return s8_eq_nocase(s8_trim(kv.head), s8("X-FC-Token"));
+}
+
+static void linux_parse_http_header_line(s8 raw_line, char *location_out, usize loc_cap,
+                                         i64 *server_unix_sec) {
+    s8 line = s8_trim(raw_line);
+    if (line.len <= 0) return;
+    if (s8_starts_with_nocase(line, s8("HTTP/"))) {
+        if (location_out && loc_cap > 0) location_out[0] = '\0';
+        if (server_unix_sec) *server_unix_sec = 0;
+        return;
+    }
+    s8_cut_result kv = s8_cut(line, ':');
+    if (!kv.ok) return;
+    s8 name = s8_trim(kv.head);
+    s8 val = s8_trim(kv.tail);
+    if (location_out && loc_cap > 0 && s8_eq_nocase(name, s8("Location"))) {
+        s8_copy_z(val, location_out, loc_cap);
+    } else if (server_unix_sec && s8_eq_nocase(name, s8("Date"))) {
+        i64 parsed = linux_parse_http_date(val);
+        if (parsed > 0) *server_unix_sec = parsed;
+    }
 }
 
 typedef struct {
@@ -2257,6 +2893,8 @@ typedef struct {
     volatile i32 *cancel_flag;
     void        (*on_progress)(u64 received, u64 total, void *ctx);
     void         *progress_ctx;
+    char          location[512];
+    i64           server_unix_sec;
 } LinuxHttpBuf;
 
 static usize linux_curl_write_cb(char *ptr, usize size, usize nmemb, void *userdata) {
@@ -2287,6 +2925,15 @@ static usize linux_curl_write_cb(char *ptr, usize size, usize nmemb, void *userd
     memcpy(b->buf + b->len, ptr, n);
     b->len += n;
     b->buf[b->len] = '\0';
+    return n;
+}
+
+static usize linux_curl_header_cb(char *ptr, usize size, usize nmemb, void *userdata) {
+    LinuxHttpBuf *b = (LinuxHttpBuf *)userdata;
+    usize n = size * nmemb;
+    if (!b || !ptr || n == 0) return n;
+    linux_parse_http_header_line(s8_from_parts(ptr, (isize)n),
+                                 b->location, sizeof(b->location), &b->server_unix_sec);
     return n;
 }
 
@@ -2350,9 +2997,273 @@ static b32 linux_curl_load(void) {
     return ok;
 }
 
-static b32 linux_url_is_http(const char *url) {
-    if (!url) return 0;
-    return cstr_starts_with(url, "http://") || cstr_starts_with(url, "https://");
+static void *linux_curl_build_slist(const char *extra_headers, b32 strip_token) {
+    if (!extra_headers || !extra_headers[0] ||
+        !g_curl_api.slist_append || !g_curl_api.slist_free_all) {
+        return NULL;
+    }
+    void *hdr_list = NULL;
+    s8 rem = s8_from_cstr(extra_headers);
+    while (rem.len > 0) {
+        s8_cut_result ln = s8_cut(rem, '\n');
+        s8 line = s8_trim(ln.ok ? ln.head : rem);
+        rem = ln.ok ? ln.tail : s8_from_parts(NULL, 0);
+        if (line.len <= 0) continue;
+        if (strip_token && linux_header_is_fc_token(line)) continue;
+        char stack_buf[512];
+        char *hbuf = stack_buf;
+        if ((usize)line.len + 1 > sizeof(stack_buf)) {
+            hbuf = (char *)malloc((usize)line.len + 1);
+            if (!hbuf) continue;
+        }
+        s8_copy_z(line, hbuf, (usize)line.len + 1);
+        hdr_list = g_curl_api.slist_append(hdr_list, hbuf);
+        if (hbuf != stack_buf) free(hbuf);
+    }
+    return hdr_list;
+}
+
+static void linux_curl_config_append_header(OutBuf *cfg, s8 line) {
+    out_cstr(cfg, "header = \"");
+    for (isize i = 0; i < line.len; i++) {
+        u8 ch = line.data[i];
+        if (ch == '\r' || ch == '\n') continue;
+        if (ch == '\\' || ch == '"') out_char(cfg, '\\');
+        out_char(cfg, (char)ch);
+    }
+    out_cstr(cfg, "\"\n");
+}
+
+static b32 linux_curl_cli_exec(const char *const *argv, const char *stdin_cfg, usize stdin_len,
+                               u32 timeout_ms, usize max_bytes, volatile i32 *cancel_flag,
+                               u8 **out_buf, usize *out_len, i32 *out_exit_code, b32 *out_cancelled) {
+    if (out_buf) *out_buf = NULL;
+    if (out_len) *out_len = 0;
+    if (out_exit_code) *out_exit_code = -1;
+    if (out_cancelled) *out_cancelled = 0;
+    if (!argv || !argv[0]) return 0;
+
+    int in_sv[2] = { -1, -1 };
+    int out_pipe[2] = { -1, -1 };
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, in_sv) != 0) return 0;
+    if (pipe2(out_pipe, O_CLOEXEC | O_NONBLOCK) != 0) {
+        close(in_sv[0]);
+        close(in_sv[1]);
+        return 0;
+    }
+    fcntl(in_sv[0], F_SETFD, FD_CLOEXEC);
+    fcntl(in_sv[1], F_SETFD, FD_CLOEXEC);
+    int fl = fcntl(in_sv[1], F_GETFL);
+    if (fl >= 0) fcntl(in_sv[1], F_SETFL, fl | O_NONBLOCK);
+
+    pid_t pid = fork();
+    if (pid < 0) {
+        close(in_sv[0]);
+        close(in_sv[1]);
+        close(out_pipe[0]);
+        close(out_pipe[1]);
+        return 0;
+    }
+    if (pid == 0) {
+        close(in_sv[1]);
+        close(out_pipe[0]);
+        dup2(in_sv[0], STDIN_FILENO);
+        if (in_sv[0] > STDERR_FILENO) close(in_sv[0]);
+        int dev_null = open("/dev/null", O_WRONLY);
+        if (dev_null >= 0) {
+            dup2(dev_null, STDERR_FILENO);
+            if (dev_null > STDERR_FILENO) close(dev_null);
+        }
+        dup2(out_pipe[1], STDOUT_FILENO);
+        if (out_pipe[1] > STDERR_FILENO) close(out_pipe[1]);
+        execvp("curl", (char *const *)argv);
+        execv("/usr/local/bin/curl", (char *const *)argv);
+        execv("/usr/bin/curl", (char *const *)argv);
+        _exit(127);
+    }
+
+    close(in_sv[0]);
+    close(out_pipe[1]);
+    int in_fd = in_sv[1];
+    usize in_sent = 0;
+    if (!stdin_cfg || stdin_len == 0) {
+        close(in_fd);
+        in_fd = -1;
+    }
+
+    usize capacity = 4096;
+    if (max_bytes > 0 && capacity > max_bytes) capacity = max_bytes;
+    u8 *buffer = (u8 *)malloc(capacity + 1);
+    if (!buffer) {
+        if (in_fd >= 0) close(in_fd);
+        close(out_pipe[0]);
+        kill(pid, SIGKILL);
+        waitpid(pid, NULL, 0);
+        return 0;
+    }
+    usize used = 0;
+    i64 deadline = os_now_ms() + (i64)timeout_ms;
+    b32 timed_out = 0;
+    b32 cancelled = 0;
+    b32 truncated = 0;
+    b32 stdout_open = 1;
+
+    while (stdout_open || in_fd >= 0) {
+        if (cancel_flag && __atomic_load_n(cancel_flag, __ATOMIC_ACQUIRE)) {
+            cancelled = 1;
+            break;
+        }
+        i64 remaining = deadline - os_now_ms();
+        if (remaining <= 0) {
+            timed_out = 1;
+            break;
+        }
+        int wait_ms = (remaining > 50) ? 50 : (int)remaining;
+        struct pollfd pfds[2];
+        nfds_t nfds = 0;
+        int out_idx = -1;
+        int in_idx = -1;
+        if (stdout_open) {
+            out_idx = (int)nfds;
+            pfds[nfds].fd = out_pipe[0];
+            pfds[nfds].events = POLLIN | POLLHUP | POLLERR;
+            pfds[nfds].revents = 0;
+            nfds++;
+        }
+        if (in_fd >= 0) {
+            in_idx = (int)nfds;
+            pfds[nfds].fd = in_fd;
+            pfds[nfds].events = POLLOUT | POLLERR;
+            pfds[nfds].revents = 0;
+            nfds++;
+        }
+        int ready = poll(pfds, nfds, wait_ms);
+        if (ready < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        if (ready == 0) continue;
+
+        if (in_idx >= 0 && (pfds[in_idx].revents & (POLLOUT | POLLERR | POLLHUP))) {
+            isize w = send(in_fd, stdin_cfg + in_sent, stdin_len - in_sent, MSG_NOSIGNAL);
+            if (w > 0) {
+                in_sent += (usize)w;
+                if (in_sent >= stdin_len) {
+                    close(in_fd);
+                    in_fd = -1;
+                }
+            } else if (w == 0 || (errno != EINTR && errno != EAGAIN && errno != EWOULDBLOCK)) {
+                close(in_fd);
+                in_fd = -1;
+            }
+        }
+        if (out_idx >= 0 && (pfds[out_idx].revents & (POLLIN | POLLHUP | POLLERR))) {
+            u8 chunk[8192];
+            isize n = read(out_pipe[0], chunk, sizeof(chunk));
+            if (n < 0) {
+                if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK) continue;
+                stdout_open = 0;
+            } else if (n == 0) {
+                stdout_open = 0;
+            } else if (!truncated) {
+                usize to_copy = (usize)n;
+                if (max_bytes > 0 && used + to_copy > max_bytes) {
+                    to_copy = max_bytes - used;
+                    truncated = 1;
+                }
+                if (used + to_copy > capacity) {
+                    usize next_cap = capacity * 2;
+                    while (next_cap < used + to_copy) next_cap *= 2;
+                    if (max_bytes > 0 && next_cap > max_bytes) next_cap = max_bytes;
+                    u8 *grown = (u8 *)realloc(buffer, next_cap + 1);
+                    if (!grown) {
+                        truncated = 1;
+                        to_copy = capacity - used;
+                    } else {
+                        buffer = grown;
+                        capacity = next_cap;
+                    }
+                }
+                if (to_copy > 0) {
+                    MemoryCopy(buffer + used, chunk, to_copy);
+                    used += to_copy;
+                }
+            }
+        }
+    }
+    if (in_fd >= 0) close(in_fd);
+    close(out_pipe[0]);
+
+    int status = 0;
+    if (timed_out || cancelled) {
+        kill(pid, SIGKILL);
+        while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+        free(buffer);
+        if (out_cancelled) *out_cancelled = cancelled;
+        return 0;
+    }
+    while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+    buffer[used] = '\0';
+    if (!WIFEXITED(status)) {
+        free(buffer);
+        return 0;
+    }
+    if (out_exit_code) *out_exit_code = WEXITSTATUS(status);
+    if (out_buf) *out_buf = buffer;
+    else free(buffer);
+    if (out_len) *out_len = used;
+    return 1;
+}
+
+static b32 linux_is_redirect_status(i32 code) {
+    return code == 301 || code == 302 || code == 303 || code == 307 || code == 308;
+}
+
+static usize linux_parse_http_response_headers(const u8 *raw, usize msg_len,
+                                               char *location_out, usize loc_cap,
+                                               i64 *server_unix_sec) {
+    if (location_out && loc_cap > 0) location_out[0] = '\0';
+    if (server_unix_sec) *server_unix_sec = 0;
+    usize pos = 0;
+    while (pos < msg_len) {
+        s8 rem = s8_from_parts(raw + pos, (isize)(msg_len - pos));
+        if (!s8_starts_with_nocase(rem, s8("HTTP/"))) break;
+        usize hdr_end = msg_len;
+        usize sep_len = 0;
+        for (usize i = pos; i + 1 < msg_len; i++) {
+            if (raw[i] == '\n' && raw[i + 1] == '\n') {
+                hdr_end = i;
+                sep_len = 2;
+                break;
+            }
+            if (i + 3 < msg_len && raw[i] == '\r' && raw[i + 1] == '\n' &&
+                raw[i + 2] == '\r' && raw[i + 3] == '\n') {
+                hdr_end = i;
+                sep_len = 4;
+                break;
+            }
+        }
+        if (sep_len == 0) break;
+        i32 block_status = 0;
+        s8 block = s8_from_parts(raw + pos, (isize)(hdr_end - pos));
+        s8_cut_result first = s8_cut(block, '\n');
+        s8 status_line = s8_trim(first.ok ? first.head : block);
+        s8_cut_result after_ver = s8_cut(status_line, ' ');
+        if (after_ver.ok) {
+            block_status = (i32)cstr_parse_i64_prefix((const char *)s8_trim(after_ver.tail).data, NULL);
+        }
+        s8 cur = block;
+        while (cur.len > 0) {
+            s8_cut_result ln = s8_cut(cur, '\n');
+            s8 line = ln.ok ? ln.head : cur;
+            cur = ln.ok ? ln.tail : s8_from_parts(NULL, 0);
+            linux_parse_http_header_line(line, location_out, loc_cap, server_unix_sec);
+        }
+        pos = hdr_end + sep_len;
+        if (block_status >= 100 && block_status < 200) continue;
+        break;
+    }
+    return pos;
 }
 
 b32 os_http_get(const OsHttpRequest *req, OsHttpResponse *resp) {
@@ -2364,6 +3275,19 @@ b32 os_http_get(const OsHttpRequest *req, OsHttpResponse *resp) {
     }
     u32 timeout_ms = req->timeout_ms > 0 ? req->timeout_ms : 15000u;
     usize max_bytes = req->max_bytes > 0 ? req->max_bytes : (64u * 1024u * 1024u);
+    char current_url[512];
+    if ((usize)cstr_len(req->url) >= sizeof(current_url)) {
+        cstr_fmt(resp->err, sizeof(resp->err), "URL too long");
+        return 0;
+    }
+    s8_copy_z(s8_from_cstr(req->url), current_url, sizeof(current_url));
+    LinuxUrlOrigin orig_origin;
+    if (!linux_parse_url_origin(current_url, &orig_origin)) {
+        cstr_fmt(resp->err, sizeof(resp->err), "Invalid HTTP/HTTPS URL");
+        return 0;
+    }
+    b32 strip_token = 0;
+    i64 deadline_ms = os_now_ms() + (i64)timeout_ms;
 
     if (linux_curl_load()) {
         void *c = g_curl_api.easy_init();
@@ -2371,13 +3295,6 @@ b32 os_http_get(const OsHttpRequest *req, OsHttpResponse *resp) {
             cstr_fmt(resp->err, sizeof(resp->err), "libcurl init failed");
             return 0;
         }
-        LinuxHttpBuf hb;
-        MemoryZero(&hb, sizeof(hb));
-        hb.max_bytes = max_bytes;
-        hb.cancel_flag = req->cancel_flag;
-        hb.on_progress = req->on_progress;
-        hb.progress_ctx = req->progress_ctx;
-
         /* libcurl option constants (stable ABI across libcurl 7.32+/8.x). */
         enum {
             FC_CURLOPT_WRITEDATA        = 10001,
@@ -2385,156 +3302,271 @@ b32 os_http_get(const OsHttpRequest *req, OsHttpResponse *resp) {
             FC_CURLOPT_RANGE            = 10007,
             FC_CURLOPT_USERAGENT        = 10018,
             FC_CURLOPT_HTTPHEADER       = 10023,
+            FC_CURLOPT_HEADERDATA       = 10029,
             FC_CURLOPT_NOPROGRESS       = 43,
             FC_CURLOPT_FOLLOWLOCATION   = 52,
-            FC_CURLOPT_MAXREDIRS        = 68,
             FC_CURLOPT_NOSIGNAL         = 99,
             FC_CURLOPT_TIMEOUT_MS       = 155,
             FC_CURLOPT_CONNECTTIMEOUT   = 156,
             FC_CURLOPT_PROTOCOLS        = 181,
             FC_CURLOPT_REDIR_PROTOCOLS  = 182,
             FC_CURLOPT_WRITEFUNCTION    = 20011,
+            FC_CURLOPT_HEADERFUNCTION   = 20079,
             FC_CURLOPT_XFERINFOFUNCTION = 20219,
             FC_CURLOPT_XFERINFODATA     = 10057,
+            FC_CURLINFO_EFFECTIVE_URL   = 0x100001,
             FC_CURLINFO_RESPONSE_CODE   = 0x200002,
         };
         isize protos = 3; /* HTTP (1) | HTTPS (2) */
-        g_curl_api.easy_setopt(c, FC_CURLOPT_URL, req->url);
-        g_curl_api.easy_setopt(c, FC_CURLOPT_USERAGENT, "FastC-Updater/1.0");
-        g_curl_api.easy_setopt(c, FC_CURLOPT_FOLLOWLOCATION, (isize)1);
-        g_curl_api.easy_setopt(c, FC_CURLOPT_MAXREDIRS, (isize)5);
-        g_curl_api.easy_setopt(c, FC_CURLOPT_NOSIGNAL, (isize)1);
-        g_curl_api.easy_setopt(c, FC_CURLOPT_TIMEOUT_MS, (isize)timeout_ms);
-        g_curl_api.easy_setopt(c, FC_CURLOPT_CONNECTTIMEOUT, (isize)(timeout_ms < 8000u ? timeout_ms : 8000u));
-        g_curl_api.easy_setopt(c, FC_CURLOPT_PROTOCOLS, protos);
-        g_curl_api.easy_setopt(c, FC_CURLOPT_REDIR_PROTOCOLS, protos);
-        g_curl_api.easy_setopt(c, FC_CURLOPT_WRITEFUNCTION, linux_curl_write_cb);
-        g_curl_api.easy_setopt(c, FC_CURLOPT_WRITEDATA, &hb);
-        g_curl_api.easy_setopt(c, FC_CURLOPT_NOPROGRESS, (isize)0);
-        g_curl_api.easy_setopt(c, FC_CURLOPT_XFERINFOFUNCTION, linux_curl_xferinfo_cb);
-        g_curl_api.easy_setopt(c, FC_CURLOPT_XFERINFODATA, &hb);
-        if (req->range_header && req->range_header[0]) {
-            const char *r = req->range_header;
-            if (cstr_starts_with(r, "bytes=")) r += 6;
-            g_curl_api.easy_setopt(c, FC_CURLOPT_RANGE, r);
+        for (i32 hop = 0; ; hop++) {
+            if (req->cancel_flag && __atomic_load_n(req->cancel_flag, __ATOMIC_ACQUIRE)) {
+                g_curl_api.easy_cleanup(c);
+                resp->cancelled = 1;
+                cstr_fmt(resp->err, sizeof(resp->err), "Download cancelled");
+                return 0;
+            }
+            i64 rem_ms = deadline_ms - os_now_ms();
+            if (rem_ms <= 0) {
+                g_curl_api.easy_cleanup(c);
+                cstr_fmt(resp->err, sizeof(resp->err), "HTTP request timed out");
+                return 0;
+            }
+            LinuxHttpBuf hb;
+            MemoryZero(&hb, sizeof(hb));
+            hb.max_bytes = max_bytes;
+            hb.cancel_flag = req->cancel_flag;
+            hb.on_progress = req->on_progress;
+            hb.progress_ctx = req->progress_ctx;
+
+            g_curl_api.easy_setopt(c, FC_CURLOPT_URL, current_url);
+            g_curl_api.easy_setopt(c, FC_CURLOPT_USERAGENT, "FastC-Updater/1.0");
+            g_curl_api.easy_setopt(c, FC_CURLOPT_FOLLOWLOCATION, (isize)0);
+            g_curl_api.easy_setopt(c, FC_CURLOPT_NOSIGNAL, (isize)1);
+            g_curl_api.easy_setopt(c, FC_CURLOPT_TIMEOUT_MS, (isize)rem_ms);
+            g_curl_api.easy_setopt(c, FC_CURLOPT_CONNECTTIMEOUT, (isize)(rem_ms < 8000 ? rem_ms : 8000));
+            g_curl_api.easy_setopt(c, FC_CURLOPT_PROTOCOLS, protos);
+            g_curl_api.easy_setopt(c, FC_CURLOPT_REDIR_PROTOCOLS, protos);
+            g_curl_api.easy_setopt(c, FC_CURLOPT_WRITEFUNCTION, linux_curl_write_cb);
+            g_curl_api.easy_setopt(c, FC_CURLOPT_WRITEDATA, &hb);
+            g_curl_api.easy_setopt(c, FC_CURLOPT_HEADERFUNCTION, linux_curl_header_cb);
+            g_curl_api.easy_setopt(c, FC_CURLOPT_HEADERDATA, &hb);
+            g_curl_api.easy_setopt(c, FC_CURLOPT_NOPROGRESS, (isize)0);
+            g_curl_api.easy_setopt(c, FC_CURLOPT_XFERINFOFUNCTION, linux_curl_xferinfo_cb);
+            g_curl_api.easy_setopt(c, FC_CURLOPT_XFERINFODATA, &hb);
+            if (req->range_header && req->range_header[0]) {
+                const char *r = req->range_header;
+                if (cstr_starts_with(r, "bytes=")) r += 6;
+                g_curl_api.easy_setopt(c, FC_CURLOPT_RANGE, r);
+            }
+            void *hdr_list = linux_curl_build_slist(req->extra_headers, strip_token);
+            g_curl_api.easy_setopt(c, FC_CURLOPT_HTTPHEADER, hdr_list);
+
+            i32 rc = g_curl_api.easy_perform(c);
+            isize http_code = 0;
+            g_curl_api.easy_getinfo(c, FC_CURLINFO_RESPONSE_CODE, &http_code);
+            const char *eff_url = NULL;
+            g_curl_api.easy_getinfo(c, FC_CURLINFO_EFFECTIVE_URL, &eff_url);
+            if (eff_url && eff_url[0]) {
+                s8_copy_z(s8_from_cstr(eff_url), resp->effective_url, sizeof(resp->effective_url));
+            } else {
+                s8_copy_z(s8_from_cstr(current_url), resp->effective_url, sizeof(resp->effective_url));
+            }
+            resp->server_unix_sec = hb.server_unix_sec;
+            resp->status_code = (i32)http_code;
+            resp->cancelled = hb.cancelled;
+            if (hdr_list && g_curl_api.slist_free_all) g_curl_api.slist_free_all(hdr_list);
+
+            if (rc != 0) {
+                g_curl_api.easy_cleanup(c);
+                if (hb.buf) os_mem_free(hb.buf);
+                if (hb.cancelled) {
+                    cstr_fmt(resp->err, sizeof(resp->err), "Download cancelled");
+                } else if (hb.overflow) {
+                    cstr_fmt(resp->err, sizeof(resp->err), "Response exceeded size limit");
+                } else {
+                    const char *msg = g_curl_api.easy_strerror ? g_curl_api.easy_strerror(rc) : "HTTP error";
+                    cstr_fmt(resp->err, sizeof(resp->err), "%s", msg ? msg : "HTTP error");
+                }
+                return 0;
+            }
+
+            if (linux_is_redirect_status(resp->status_code) && hb.location[0]) {
+                if (hb.buf) os_mem_free(hb.buf);
+                if (hop >= 8) {
+                    g_curl_api.easy_cleanup(c);
+                    cstr_fmt(resp->err, sizeof(resp->err), "Too many HTTP redirects");
+                    return 0;
+                }
+                char next_url[512];
+                if (!linux_resolve_redirect_url(resp->effective_url, hb.location, next_url, sizeof(next_url))) {
+                    g_curl_api.easy_cleanup(c);
+                    cstr_fmt(resp->err, sizeof(resp->err), "Invalid redirect URL");
+                    return 0;
+                }
+                LinuxUrlOrigin cur_org;
+                LinuxUrlOrigin next_org;
+                if (!linux_parse_url_origin(resp->effective_url, &cur_org) ||
+                    !linux_parse_url_origin(next_url, &next_org)) {
+                    g_curl_api.easy_cleanup(c);
+                    cstr_fmt(resp->err, sizeof(resp->err), "Invalid redirect URL");
+                    return 0;
+                }
+                if (cur_org.is_https && !next_org.is_https) {
+                    g_curl_api.easy_cleanup(c);
+                    cstr_fmt(resp->err, sizeof(resp->err), "Blocked HTTPS to HTTP redirect downgrade");
+                    return 0;
+                }
+                if (!linux_url_same_origin(&orig_origin, &next_org)) {
+                    strip_token = 1;
+                }
+                s8_copy_z(s8_from_cstr(next_url), current_url, sizeof(current_url));
+                continue;
+            }
+
+            g_curl_api.easy_cleanup(c);
+            if (!hb.buf) hb.buf = (u8 *)os_mem_calloc(1, 1);
+            resp->body = hb.buf;
+            resp->body_len = hb.len;
+            return 1;
         }
-        void *hdr_list = NULL;
-        if (req->extra_headers && req->extra_headers[0] &&
-            g_curl_api.slist_append && g_curl_api.slist_free_all) {
+    }
+
+    /* Fallback: curl CLI via PATH (with /usr/local/bin/curl and /usr/bin/curl fallbacks).
+     * Headers are passed on stdin via `-K -` so tokens never appear in /proc/<pid>/cmdline. */
+    for (i32 hop = 0; ; hop++) {
+        if (req->cancel_flag && __atomic_load_n(req->cancel_flag, __ATOMIC_ACQUIRE)) {
+            resp->cancelled = 1;
+            cstr_fmt(resp->err, sizeof(resp->err), "Download cancelled");
+            return 0;
+        }
+        i64 rem_ms = deadline_ms - os_now_ms();
+        if (rem_ms <= 0) {
+            cstr_fmt(resp->err, sizeof(resp->err), "HTTP request timed out");
+            return 0;
+        }
+        char max_time_s[32];
+        cstr_fmt(max_time_s, sizeof(max_time_s), "%u", (u32)((rem_ms + 999) / 1000));
+        OutBuf cfg;
+        out_init(&cfg, 256);
+        if (req->extra_headers && req->extra_headers[0]) {
             s8 rem = s8_from_cstr(req->extra_headers);
             while (rem.len > 0) {
                 s8_cut_result ln = s8_cut(rem, '\n');
                 s8 line = s8_trim(ln.ok ? ln.head : rem);
                 rem = ln.ok ? ln.tail : s8_from_parts(NULL, 0);
                 if (line.len <= 0) continue;
-                char hbuf[256];
-                s8_copy_z(line, hbuf, sizeof(hbuf));
-                hdr_list = g_curl_api.slist_append(hdr_list, hbuf);
+                if (strip_token && linux_header_is_fc_token(line)) continue;
+                linux_curl_config_append_header(&cfg, line);
             }
-            if (hdr_list) g_curl_api.easy_setopt(c, FC_CURLOPT_HTTPHEADER, hdr_list);
         }
+        const char *argv[20];
+        int n = 0;
+        argv[n++] = "curl";
+        argv[n++] = "-sS";
+        argv[n++] = "-i";
+        argv[n++] = "--no-location";
+        argv[n++] = "--max-time";
+        argv[n++] = max_time_s;
+        argv[n++] = "--proto";
+        argv[n++] = "=http,https";
+        argv[n++] = "-K";
+        argv[n++] = "-";
+        char range_arg[64];
+        if (req->range_header && req->range_header[0]) {
+            const char *r = req->range_header;
+            if (cstr_starts_with(r, "bytes=")) r += 6;
+            cstr_fmt(range_arg, sizeof(range_arg), "%s", r);
+            argv[n++] = "-r";
+            argv[n++] = range_arg;
+        }
+        argv[n++] = "-w";
+        argv[n++] = "\n%{http_code}";
+        argv[n++] = current_url;
+        argv[n++] = NULL;
 
-        i32 rc = g_curl_api.easy_perform(c);
-        isize http_code = 0;
-        g_curl_api.easy_getinfo(c, FC_CURLINFO_RESPONSE_CODE, &http_code);
-        if (hdr_list && g_curl_api.slist_free_all) g_curl_api.slist_free_all(hdr_list);
-        g_curl_api.easy_cleanup(c);
-
-        resp->status_code = (i32)http_code;
-        resp->cancelled = hb.cancelled;
-        if (rc != 0) {
-            if (hb.buf) os_mem_free(hb.buf);
-            if (hb.cancelled) {
+        u8 *raw = NULL;
+        usize raw_len = 0;
+        i32 ec = -1;
+        b32 cancelled = 0;
+        usize cap_with_hdrs = (max_bytes > 0 && max_bytes < (usize)(~(usize)0) - 65536u)
+            ? (max_bytes + 65536u) : max_bytes;
+        b32 ok = linux_curl_cli_exec(argv, cfg.data, cfg.len, (u32)rem_ms + 2000u,
+                                     cap_with_hdrs, req->cancel_flag,
+                                     &raw, &raw_len, &ec, &cancelled);
+        out_free(&cfg);
+        if (!ok || ec != 0) {
+            os_mem_free(raw);
+            resp->cancelled = cancelled;
+            if (cancelled) {
                 cstr_fmt(resp->err, sizeof(resp->err), "Download cancelled");
-            } else if (hb.overflow) {
-                cstr_fmt(resp->err, sizeof(resp->err), "Response exceeded size limit");
             } else {
-                const char *msg = g_curl_api.easy_strerror ? g_curl_api.easy_strerror(rc) : "HTTP error";
-                cstr_fmt(resp->err, sizeof(resp->err), "%s", msg ? msg : "HTTP error");
+                cstr_fmt(resp->err, sizeof(resp->err), "curl fallback failed (exit %d)", ec);
             }
             return 0;
         }
-        if (!hb.buf) {
-            hb.buf = (u8 *)os_mem_calloc(1, 1);
+        /* Strip trailing "\n<code>". */
+        usize sep = raw_len;
+        while (sep > 0 && raw[sep - 1] != '\n') sep--;
+        if (sep == 0) {
+            os_mem_free(raw);
+            cstr_fmt(resp->err, sizeof(resp->err), "Malformed curl output");
+            return 0;
         }
-        resp->body = hb.buf;
-        resp->body_len = hb.len;
+        i64 code = cstr_parse_i64_prefix((const char *)(raw + sep), NULL);
+        usize msg_len = sep - 1;
+        char location[512];
+        i64 server_unix_sec = 0;
+        usize body_off = linux_parse_http_response_headers(raw, msg_len,
+                                                           location, sizeof(location),
+                                                           &server_unix_sec);
+        s8_copy_z(s8_from_cstr(current_url), resp->effective_url, sizeof(resp->effective_url));
+        resp->status_code = (i32)code;
+        resp->server_unix_sec = server_unix_sec;
+
+        if (linux_is_redirect_status(resp->status_code) && location[0]) {
+            os_mem_free(raw);
+            if (hop >= 8) {
+                cstr_fmt(resp->err, sizeof(resp->err), "Too many HTTP redirects");
+                return 0;
+            }
+            char next_url[512];
+            if (!linux_resolve_redirect_url(current_url, location, next_url, sizeof(next_url))) {
+                cstr_fmt(resp->err, sizeof(resp->err), "Invalid redirect URL");
+                return 0;
+            }
+            LinuxUrlOrigin cur_org;
+            LinuxUrlOrigin next_org;
+            if (!linux_parse_url_origin(current_url, &cur_org) ||
+                !linux_parse_url_origin(next_url, &next_org)) {
+                cstr_fmt(resp->err, sizeof(resp->err), "Invalid redirect URL");
+                return 0;
+            }
+            if (cur_org.is_https && !next_org.is_https) {
+                cstr_fmt(resp->err, sizeof(resp->err), "Blocked HTTPS to HTTP redirect downgrade");
+                return 0;
+            }
+            if (!linux_url_same_origin(&orig_origin, &next_org)) {
+                strip_token = 1;
+            }
+            s8_copy_z(s8_from_cstr(next_url), current_url, sizeof(current_url));
+            continue;
+        }
+
+        usize body_len = (body_off <= msg_len) ? (msg_len - body_off) : 0;
+        if (body_len > max_bytes) {
+            os_mem_free(raw);
+            cstr_fmt(resp->err, sizeof(resp->err), "Response exceeded size limit");
+            return 0;
+        }
+        if (body_off > 0 && body_len > 0) memmove(raw, raw + body_off, body_len);
+        raw[body_len] = '\0';
+        resp->body = raw;
+        resp->body_len = body_len;
         return 1;
     }
-
-    /* Fallback: absolute-path /usr/bin/curl (immune to PATH hijack). */
-    char max_time_s[32];
-    cstr_fmt(max_time_s, sizeof(max_time_s), "%u", (u32)((timeout_ms + 999u) / 1000u));
-    const char *argv[28];
-    int n = 0;
-    argv[n++] = "/usr/bin/curl";
-    argv[n++] = "-sS";
-    argv[n++] = "-L";
-    argv[n++] = "--max-redirs";
-    argv[n++] = "5";
-    argv[n++] = "--max-time";
-    argv[n++] = max_time_s;
-    argv[n++] = "--proto";
-    argv[n++] = "=http,https";
-    char range_arg[64];
-    if (req->range_header && req->range_header[0]) {
-        const char *r = req->range_header;
-        if (cstr_starts_with(r, "bytes=")) r += 6;
-        cstr_fmt(range_arg, sizeof(range_arg), "%s", r);
-        argv[n++] = "-r";
-        argv[n++] = range_arg;
-    }
-    char hdr_args[4][256];
-    i32 hdr_cnt = 0;
-    if (req->extra_headers && req->extra_headers[0]) {
-        s8 rem = s8_from_cstr(req->extra_headers);
-        while (rem.len > 0 && hdr_cnt < 4) {
-            s8_cut_result ln = s8_cut(rem, '\n');
-            s8 line = s8_trim(ln.ok ? ln.head : rem);
-            rem = ln.ok ? ln.tail : s8_from_parts(NULL, 0);
-            if (line.len <= 0) continue;
-            s8_copy_z(line, hdr_args[hdr_cnt], sizeof(hdr_args[0]));
-            argv[n++] = "-H";
-            argv[n++] = hdr_args[hdr_cnt++];
-        }
-    }
-    argv[n++] = "-w";
-    argv[n++] = "\n%{http_code}";
-    argv[n++] = req->url;
-    argv[n++] = NULL;
-
-    u8 *raw = NULL;
-    usize raw_len = 0;
-    i32 ec = -1;
-    if (!os_exec_capture(NULL, argv, NULL, timeout_ms + 2000u, max_bytes + 32u,
-                         &raw, &raw_len, &ec) || ec != 0) {
-        os_mem_free(raw);
-        cstr_fmt(resp->err, sizeof(resp->err), "curl fallback failed (exit %d)", ec);
-        return 0;
-    }
-    /* Strip trailing "\n<code>". */
-    usize sep = raw_len;
-    while (sep > 0 && raw[sep - 1] != '\n') sep--;
-    if (sep == 0) {
-        os_mem_free(raw);
-        cstr_fmt(resp->err, sizeof(resp->err), "Malformed curl output");
-        return 0;
-    }
-    i64 code = cstr_parse_i64_prefix((const char *)(raw + sep), NULL);
-    usize body_len = sep - 1;
-    if (body_len > max_bytes) {
-        os_mem_free(raw);
-        cstr_fmt(resp->err, sizeof(resp->err), "Response exceeded size limit");
-        return 0;
-    }
-    raw[body_len] = '\0';
-    resp->status_code = (i32)code;
-    resp->body = raw;
-    resp->body_len = body_len;
-    return 1;
 }
 
-/* --- TCP Server Sockets (Linux) --- */
+/* --- TCP Server Sockets (Linux / FreeBSD, IPv4 + IPv6 Dual-Stack) --- */
 
 struct OsTcpServer {
     volatile i32 listen_fd;
@@ -2545,43 +3577,94 @@ struct OsTcpConn {
     i32 fd;
 };
 
+static int linux_tcp_try_bind(const char *host, u16 port, int family, b32 dual_stack,
+                              u16 *out_port, char *err_buf, usize err_cap) {
+    char port_s[16];
+    cstr_fmt(port_s, sizeof(port_s), "%u", (u32)port);
+    struct addrinfo hints;
+    memset(&hints, 0, sizeof(hints));
+    hints.ai_family = family;
+    hints.ai_socktype = SOCK_STREAM;
+    hints.ai_flags = AI_PASSIVE;
+    struct addrinfo *res = NULL;
+    int gai_rc = getaddrinfo(host, port_s, &hints, &res);
+    if (gai_rc != 0 || !res) {
+        if (err_buf && err_cap > 0) {
+            cstr_fmt(err_buf, err_cap, "Invalid bind IP '%s': %s",
+                     host ? host : "*", gai_strerror(gai_rc));
+        }
+        return -1;
+    }
+    int bound_fd = -1;
+    int last_errno = 0;
+    for (struct addrinfo *ai = res; ai; ai = ai->ai_next) {
+        int fd = socket(ai->ai_family, ai->ai_socktype | SOCK_CLOEXEC, ai->ai_protocol);
+        if (fd < 0) {
+            last_errno = errno;
+            continue;
+        }
+        int opt = 1;
+        setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt));
+        if (ai->ai_family == AF_INET6 && dual_stack) {
+            int v6only = 0;
+            setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &v6only, sizeof(v6only));
+        }
+        if (bind(fd, ai->ai_addr, ai->ai_addrlen) != 0) {
+            last_errno = errno;
+            close(fd);
+            continue;
+        }
+        if (listen(fd, 32) != 0) {
+            last_errno = errno;
+            close(fd);
+            continue;
+        }
+        struct sockaddr_storage actual;
+        socklen_t alen = sizeof(actual);
+        u16 actual_port = port;
+        if (getsockname(fd, (struct sockaddr *)&actual, &alen) == 0) {
+            if (actual.ss_family == AF_INET) {
+                actual_port = ntohs(((const struct sockaddr_in *)&actual)->sin_port);
+            } else if (actual.ss_family == AF_INET6) {
+                actual_port = ntohs(((const struct sockaddr_in6 *)&actual)->sin6_port);
+            }
+        }
+        if (out_port) *out_port = actual_port;
+        bound_fd = fd;
+        break;
+    }
+    freeaddrinfo(res);
+    if (bound_fd < 0 && err_buf && err_cap > 0) {
+        cstr_fmt(err_buf, err_cap, "bind :%u failed: %s", (u32)port, strerror(last_errno));
+    }
+    return bound_fd;
+}
+
 OsTcpServer *os_tcp_listen(const char *bind_ip, u16 port, char *err_buf, usize err_cap) {
     if (err_buf && err_cap > 0) err_buf[0] = '\0';
-    int fd = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
-    if (fd < 0) {
-        if (err_buf && err_cap > 0) cstr_fmt(err_buf, err_cap, "socket failed: %s", strerror(errno));
-        return NULL;
-    }
-    int opt = 1;
-    setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt));
-
-    struct sockaddr_in addr;
-    memset(&addr, 0, sizeof(addr));
-    addr.sin_family = AF_INET;
-    addr.sin_port = htons(port);
-    if (!bind_ip || !bind_ip[0] || cstr_eq(bind_ip, "0.0.0.0")) {
-        addr.sin_addr.s_addr = htonl(INADDR_ANY);
-    } else if (inet_pton(AF_INET, bind_ip, &addr.sin_addr) != 1) {
-        if (err_buf && err_cap > 0) cstr_fmt(err_buf, err_cap, "Invalid bind IP: %s", bind_ip);
-        close(fd);
-        return NULL;
-    }
-
-    if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
-        if (err_buf && err_cap > 0) cstr_fmt(err_buf, err_cap, "bind :%u failed: %s", (u32)port, strerror(errno));
-        close(fd);
-        return NULL;
-    }
-    if (listen(fd, 32) != 0) {
-        if (err_buf && err_cap > 0) cstr_fmt(err_buf, err_cap, "listen failed: %s", strerror(errno));
-        close(fd);
-        return NULL;
-    }
-    socklen_t alen = sizeof(addr);
+    int fd = -1;
     u16 actual_port = port;
-    if (getsockname(fd, (struct sockaddr *)&addr, &alen) == 0) {
-        actual_port = ntohs(addr.sin_port);
+    if (!bind_ip || !bind_ip[0]) {
+        fd = linux_tcp_try_bind("::", port, AF_INET6, 1, &actual_port, err_buf, err_cap);
+        if (fd < 0) {
+            if (err_buf && err_cap > 0) err_buf[0] = '\0';
+            fd = linux_tcp_try_bind("0.0.0.0", port, AF_INET, 0, &actual_port, err_buf, err_cap);
+        }
+    } else {
+        char host_buf[128];
+        s8 raw = s8_trim(s8_from_cstr(bind_ip));
+        if (raw.len >= 2 && raw.data[0] == '[' && raw.data[raw.len - 1] == ']') {
+            raw = s8_slice(raw, 1, raw.len - 1);
+        }
+        if (raw.len <= 0 || (usize)raw.len >= sizeof(host_buf)) {
+            if (err_buf && err_cap > 0) cstr_fmt(err_buf, err_cap, "Invalid bind IP: %s", bind_ip);
+            return NULL;
+        }
+        s8_copy_z(raw, host_buf, sizeof(host_buf));
+        b32 is_any_v6 = cstr_eq(host_buf, "::");
+        fd = linux_tcp_try_bind(host_buf, port, AF_UNSPEC, is_any_v6, &actual_port, err_buf, err_cap);
     }
+    if (fd < 0) return NULL;
     OsTcpServer *srv = (OsTcpServer *)calloc(1, sizeof(*srv));
     if (!srv) {
         close(fd);
@@ -2605,12 +3688,24 @@ OsTcpConn *os_tcp_accept(OsTcpServer *srv, i32 timeout_ms, char *peer_ip_out, us
     int ready = poll(&pfd, 1, timeout_ms);
     if (ready <= 0) return NULL;
     if (__atomic_load_n(&srv->listen_fd, __ATOMIC_ACQUIRE) < 0) return NULL;
-    struct sockaddr_in peer;
+    struct sockaddr_storage peer;
     socklen_t plen = sizeof(peer);
     int cfd = accept4(lfd, (struct sockaddr *)&peer, &plen, SOCK_CLOEXEC);
     if (cfd < 0) return NULL;
     if (peer_ip_out && peer_cap > 0) {
-        inet_ntop(AF_INET, &peer.sin_addr, peer_ip_out, (socklen_t)peer_cap);
+        if (peer.ss_family == AF_INET) {
+            const struct sockaddr_in *s4 = (const struct sockaddr_in *)&peer;
+            inet_ntop(AF_INET, &s4->sin_addr, peer_ip_out, (socklen_t)peer_cap);
+        } else if (peer.ss_family == AF_INET6) {
+            const struct sockaddr_in6 *s6 = (const struct sockaddr_in6 *)&peer;
+            if (IN6_IS_ADDR_V4MAPPED(&s6->sin6_addr)) {
+                struct in_addr v4;
+                memcpy(&v4, &s6->sin6_addr.s6_addr[12], 4);
+                inet_ntop(AF_INET, &v4, peer_ip_out, (socklen_t)peer_cap);
+            } else {
+                inet_ntop(AF_INET6, &s6->sin6_addr, peer_ip_out, (socklen_t)peer_cap);
+            }
+        }
     }
     OsTcpConn *conn = (OsTcpConn *)calloc(1, sizeof(*conn));
     if (!conn) {
@@ -2682,22 +3777,70 @@ b32 os_local_lan_ip(char *out, usize cap) {
     if (!out || cap < 16) return 0;
     out[0] = '\0';
     int fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
-    if (fd < 0) return 0;
-    struct sockaddr_in dst;
-    memset(&dst, 0, sizeof(dst));
-    dst.sin_family = AF_INET;
-    dst.sin_port = htons(53);
-    inet_pton(AF_INET, "8.8.8.8", &dst.sin_addr);
     b32 ok = 0;
-    if (connect(fd, (struct sockaddr *)&dst, sizeof(dst)) == 0) {
-        struct sockaddr_in local;
-        socklen_t llen = sizeof(local);
-        if (getsockname(fd, (struct sockaddr *)&local, &llen) == 0) {
-            if (inet_ntop(AF_INET, &local.sin_addr, out, (socklen_t)cap) != NULL) {
-                ok = 1;
+    if (fd >= 0) {
+        struct sockaddr_in dst;
+        memset(&dst, 0, sizeof(dst));
+        dst.sin_family = AF_INET;
+        dst.sin_port = htons(53);
+        inet_pton(AF_INET, "8.8.8.8", &dst.sin_addr);
+        if (connect(fd, (struct sockaddr *)&dst, sizeof(dst)) == 0) {
+            struct sockaddr_in local;
+            socklen_t llen = sizeof(local);
+            if (getsockname(fd, (struct sockaddr *)&local, &llen) == 0) {
+                if (inet_ntop(AF_INET, &local.sin_addr, out, (socklen_t)cap) != NULL &&
+                    out[0] && !cstr_eq(out, "0.0.0.0") && !cstr_eq(out, "127.0.0.1")) {
+                    ok = 1;
+                }
             }
         }
+        close(fd);
     }
-    close(fd);
+    if (ok) return 1;
+
+    /* Offline fallback: enumerate active non-loopback interfaces via getifaddrs(). */
+    struct ifaddrs *ifas = NULL;
+    if (getifaddrs(&ifas) != 0 || !ifas) return 0;
+    char link_local_v4[INET_ADDRSTRLEN];
+    link_local_v4[0] = '\0';
+    char global_v6[INET6_ADDRSTRLEN];
+    global_v6[0] = '\0';
+    for (struct ifaddrs *ifa = ifas; ifa; ifa = ifa->ifa_next) {
+        if (!ifa->ifa_addr) continue;
+        if ((ifa->ifa_flags & IFF_UP) == 0 || (ifa->ifa_flags & IFF_LOOPBACK) != 0) continue;
+        if (ifa->ifa_addr->sa_family == AF_INET) {
+            const struct sockaddr_in *s4 = (const struct sockaddr_in *)ifa->ifa_addr;
+            u32 addr_h = ntohl(s4->sin_addr.s_addr);
+            if (addr_h == 0 || (addr_h >> 24) == 127u) continue;
+            if ((addr_h >> 16) == 0xa9feu) {
+                if (!link_local_v4[0]) {
+                    inet_ntop(AF_INET, &s4->sin_addr, link_local_v4, sizeof(link_local_v4));
+                }
+                continue;
+            }
+            if (inet_ntop(AF_INET, &s4->sin_addr, out, (socklen_t)cap) != NULL) {
+                ok = 1;
+                break;
+            }
+        } else if (ifa->ifa_addr->sa_family == AF_INET6 && !global_v6[0]) {
+            const struct sockaddr_in6 *s6 = (const struct sockaddr_in6 *)ifa->ifa_addr;
+            if (IN6_IS_ADDR_UNSPECIFIED(&s6->sin6_addr) ||
+                IN6_IS_ADDR_LOOPBACK(&s6->sin6_addr) ||
+                IN6_IS_ADDR_LINKLOCAL(&s6->sin6_addr) ||
+                IN6_IS_ADDR_MULTICAST(&s6->sin6_addr)) {
+                continue;
+            }
+            inet_ntop(AF_INET6, &s6->sin6_addr, global_v6, sizeof(global_v6));
+        }
+    }
+    freeifaddrs(ifas);
+    if (!ok && link_local_v4[0] && (usize)cstr_len(link_local_v4) < cap) {
+        s8_copy_z(s8_from_cstr(link_local_v4), out, cap);
+        ok = 1;
+    }
+    if (!ok && global_v6[0] && (usize)cstr_len(global_v6) < cap) {
+        s8_copy_z(s8_from_cstr(global_v6), out, cap);
+        ok = 1;
+    }
     return ok;
 }

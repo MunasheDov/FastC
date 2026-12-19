@@ -67,7 +67,7 @@ typedef struct {
     i32  status;
     u32  pad;
     u64  bytes_sent;
-    char peer_ip[32];
+    char peer_ip[48];
     char user_name[40];
     char method[8];
     char path[128];
@@ -86,7 +86,7 @@ typedef struct {
     char token[40];
     char last_app[32];
     char last_version[24];
-    char last_ip[32];
+    char last_ip[48];
 } UpdateServerUserInfo;
 
 typedef struct {

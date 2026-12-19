@@ -3,7 +3,7 @@
  *
  * Usage:
  *   fc_release keygen [--out <key_path>]
- *   fc_release publish --app <name> --version <x.y.z> --target <win-x64|linux-x64>
+ *   fc_release publish --app <name> --version <x.y.z> --target <win-x64|win-arm64|linux-x64|linux-arm64|linux-riscv64|freebsd-x64|freebsd-arm64>
  *                      --bin <file> [--dir <releases_dir>] [--key <key_path>]
  *                      [--notes "Note 1|Note 2"] [--expires-days 90]
  *   fc_release verify --manifest <manifest.txt> --pubkey <64-hex>
@@ -35,7 +35,7 @@ static void print_usage(void) {
     os_stderr_fmt(
         "Usage:\n"
         "  fc_release keygen [--out <key_path>]\n"
-        "  fc_release publish --app <name> --version <x.y.z> --target <win-x64|linux-x64>\n"
+        "  fc_release publish --app <name> --version <x.y.z> --target <win-x64|win-arm64|linux-x64|linux-arm64|linux-riscv64|freebsd-x64|freebsd-arm64>\n"
         "                     --bin <path> [--dir <releases_dir>] [--key <key_path>]\n"
         "                     [--notes \"Note 1|Note 2\"] [--expires-days 90]\n"
         "  fc_release verify --manifest <manifest.txt> --pubkey <64-hex>\n"
@@ -215,9 +215,15 @@ static int cmd_user(int argc, char **argv) {
         return 0;
     }
     if (cstr_eq(sub, "list")) {
-        UpdateServerUserInfo users[UPDATER_SERVER_MAX_USERS];
+        enum { FC_REL_MAX_LIST_USERS = 256 };
+        UpdateServerUserInfo *users = (UpdateServerUserInfo *)os_mem_calloc(
+            FC_REL_MAX_LIST_USERS, sizeof(*users));
+        if (!users) {
+            os_stderr_fmt("ERROR: Out of memory\n");
+            return 1;
+        }
         u32 count = 0;
-        update_server_load_users_file(dir, users, UPDATER_SERVER_MAX_USERS, &count);
+        update_server_load_users_file(dir, users, FC_REL_MAX_LIST_USERS, &count);
         for (u32 i = 0; i < count; ++i) {
             const UpdateServerUserInfo *u = &users[i];
             os_stdout_fmt("id=%u name=%s status=%s app=%s ver=%s bytes=%llu checks=%u downloads=%u ip=%s token=%s\n",
@@ -227,6 +233,7 @@ static int cmd_user(int argc, char **argv) {
                           u->bytes_transferred, u->check_count, u->download_count,
                           u->last_ip[0] ? u->last_ip : "-", u->token);
         }
+        os_mem_free(users);
         return 0;
     }
     print_usage();
