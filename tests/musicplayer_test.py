@@ -385,13 +385,14 @@ def run_tests():
             s.cmd(f"input move {ci['cx']} {ci['cy']}")
             s.step(3)
             wave_txts = s.texts()
-            assert any("active" in t for t in wave_txts), f"audio strength graph popover did not appear on crop hover: {wave_txts}"
+            assert any(t.startswith("In ") and "Out " in t for t in wave_txts), f"audio strength graph popover did not appear on crop hover: {wave_txts}"
+            assert "issues=0" in s.cmd("audit layout"), f"wave popover overlap detected: {s.cmd('audit layout')}"
             assert "issues=0" in s.cmd("audit layout"), f"wave popover layout audit failed: {s.cmd('audit layout')}"
 
             # Drag scrubber -> audio strength graph popover also appears while scrubbing
             s.cmd(f"input mousedown {int(bar_x + bar_w * 0.50)} {scrub_y}")
             s.step(2)
-            assert any("crop " in t for t in s.texts()), f"wave popover did not appear during scrubber drag: {s.texts()}"
+            assert any("(" in t and "\u2013" in t for t in s.texts()), f"wave popover did not appear during scrubber drag: {s.texts()}"
             assert "issues=0" in s.cmd("audit layout"), "wave popover audit failed during scrub drag"
             s.cmd(f"input mouseup {int(bar_x + bar_w * 0.50)} {scrub_y}")
             s.step(2)
@@ -558,13 +559,15 @@ def run_tests():
                     break
                 time.sleep(0.02)
             assert auto_ok, f"auto-crop deadspace did not trim 5s padded track to ~3s: {s_auto.texts()}"
-            # Hover Clear Crop to inspect auto-crop audio strength popover (no instructional filler!)
+            # Hover Clear Crop to inspect audio strength popover (zero overlap, no auto/instruction filler)
             cc = s_auto.widgets()["mp_crop_clr"]
             s_auto.cmd(f"input move {cc['cx']} {cc['cy']}")
             s_auto.step(2)
             pop_texts = s_auto.texts()
-            assert any("(auto)" in t for t in pop_texts), f"wave popover should mark auto-crop: {pop_texts}"
+            assert any(t.startswith("In ") and "Out " in t for t in pop_texts), f"wave popover missing In/Out readout: {pop_texts}"
+            assert not any("(auto)" in t for t in pop_texts), f"popover should not show (auto): {pop_texts}"
             assert not any("drag [ ]" in t.lower() for t in pop_texts), f"popover should not show instructions: {pop_texts}"
+            assert "issues=0" in s_auto.cmd("audit layout"), f"crop popover overlap detected: {s_auto.cmd('audit layout')}"
             # Click Clear Crop -> restores full 00:05 and writes explicit nocrop override
             s_auto.cmd("input click-widget mp_crop_clr")
             s_auto.step(3)

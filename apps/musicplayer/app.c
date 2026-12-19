@@ -241,8 +241,8 @@ typedef struct {
     f32 crop_end;
     i32 drag_mode;
     i32 hover_part;
+    i32 hover_btn; /* 0=none, 1=in_btn, 2=out_btn */
     b32 wave_ready;
-    b32 crop_is_auto;
     u8  thresh_u8;
     u8  peak[MEDIA_WAVE_BINS];
     u8  rms[MEDIA_WAVE_BINS];
@@ -369,23 +369,34 @@ internal void mp_draw_wave_popover(App *app, DrawRect bounds, void *raw) {
     char info[128];
     if (d->drag_mode == DRAG_SCRUB) {
         if (cropped) {
-            cstr_fmt(info, sizeof(info), "%s / %s   (crop %s \xe2\x80\x93 %s%s)",
-                     p_s, d_s, cs_s, ce_s, d->crop_is_auto ? " auto" : "");
+            cstr_fmt(info, sizeof(info), "%s / %s  (%s \xe2\x80\x93 %s)",
+                     p_s, d_s, cs_s, ce_s);
         } else {
             cstr_fmt(info, sizeof(info), "%s / %s", p_s, d_s);
         }
     } else if (cropped) {
-        cstr_fmt(info, sizeof(info), "In %s  \xc2\xb7  Out %s  \xc2\xb7  %s active%s",
-                 cs_s, ce_s, act_s, d->crop_is_auto ? "  (auto)" : "");
+        cstr_fmt(info, sizeof(info), "In %s \xc2\xb7 Out %s \xc2\xb7 %s",
+                 cs_s, ce_s, act_s);
     } else {
-        cstr_fmt(info, sizeof(info), "Full track  \xc2\xb7  %s", d_s);
+        cstr_fmt(info, sizeof(info), "Full track \xc2\xb7 %s", d_s);
     }
-    app_text(app, plot_x, by + 4.0f, bounds, th->text_muted, UI_MONO, "%s", info);
 
-    if (plot_w >= 340.0f) {
-        const char *ref_lbl = "-42 dB floor";
-        f32 rw = ui_measure_text(app, 0, ref_lbl, -1);
-        app_text(app, plot_x + plot_w - rw, by + 4.0f, bounds, th->text_dim, 0, "%s", ref_lbl);
+    const char *right_lbl = (d->hover_btn == 1) ? "Set Crop Start (I)"
+                          : (d->hover_btn == 2) ? "Set Crop End (O)"
+                          : "-42 dB";
+    f32 info_w = ui_measure_text(app, 5, info, -1);
+    f32 right_w = ui_measure_text(app, 0, right_lbl, -1);
+    b32 show_right = (info_w + 16.0f + right_w <= plot_w);
+
+    DrawRect info_clip = draw_rect((i32)plot_x, bounds.y,
+                                   (i32)Max(8.0f, show_right ? (plot_w - right_w - 12.0f) : plot_w),
+                                   20);
+    app_text(app, plot_x, by + 4.0f, info_clip, th->text_muted, UI_MONO, "%s", info);
+
+    if (show_right) {
+        DrawRect r_clip = draw_rect((i32)(plot_x + plot_w - right_w - 2.0f), bounds.y,
+                                    (i32)(right_w + 4.0f), 20);
+        app_text(app, plot_x + plot_w - right_w, by + 4.0f, r_clip, th->text_dim, 0, "%s", right_lbl);
     }
 }
 
@@ -2008,7 +2019,7 @@ void draw(App *app, AppState *st) {
     in_btn->icon = UI_ICON_CROP_IN;
     in_btn->width = ui_px((f32)crop_in_w);
     in_btn->height = ui_px((f32)s_h);
-    in_btn->tooltip = "Set Crop Start  (I)";
+    if (!v->has_track) in_btn->tooltip = "Set Crop Start  (I)";
     if (!v->has_track || modal_open) in_btn->flags |= UI_DISABLED;
     UISignal in_sig = ui_signal(app, in_btn);
     if (!modal_open && v->has_track && in_sig.clicked && m->set_crop) {
@@ -2022,7 +2033,7 @@ void draw(App *app, AppState *st) {
     out_btn->icon = UI_ICON_CROP_OUT;
     out_btn->width = ui_px((f32)crop_out_w);
     out_btn->height = ui_px((f32)s_h);
-    out_btn->tooltip = "Set Crop End  (O)";
+    if (!v->has_track) out_btn->tooltip = "Set Crop End  (O)";
     if (!v->has_track || modal_open) out_btn->flags |= UI_DISABLED;
     UISignal out_sig = ui_signal(app, out_btn);
     if (!modal_open && v->has_track && out_sig.clicked && m->set_crop) {
@@ -2035,7 +2046,6 @@ void draw(App *app, AppState *st) {
     ui_apply_role(clr_crop, is_cropped ? UI_ROLE_SECONDARY : UI_ROLE_QUIET);
     clr_crop->width = ui_px((f32)crop_clr_w);
     clr_crop->height = ui_px((f32)s_h);
-    clr_crop->tooltip = v->crop_is_auto ? "Clear Auto-Crop" : "Clear Crop";
     if (!is_cropped || modal_open) clr_crop->flags |= UI_DISABLED;
     UISignal clr_sig = ui_signal(app, clr_crop);
     if (!modal_open && is_cropped && clr_sig.clicked && m->clear_crop) {
@@ -2228,9 +2238,8 @@ void draw(App *app, AppState *st) {
         wdata.crop_end = cur_ce;
         wdata.drag_mode = st->drag_mode;
         wdata.hover_part = hover_part;
+        wdata.hover_btn = in_sig.hovered ? 1 : (out_sig.hovered ? 2 : 0);
         wdata.wave_ready = v->wave_ready;
-        wdata.crop_is_auto = (st->drag_mode == DRAG_CROP_START || st->drag_mode == DRAG_CROP_END)
-                           ? 0 : v->crop_is_auto;
         wdata.thresh_u8 = v->wave_thresh_u8;
         if (v->wave_ready) {
             MemoryCopy(wdata.peak, v->wave_peak, MEDIA_WAVE_BINS);
