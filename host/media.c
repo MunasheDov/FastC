@@ -141,6 +141,7 @@ void media_publish_view_locked(void) {
         r->is_playing = (g_media.play_source == MEDIA_SOURCE_PLAYLIST &&
                          g_media.playlist_playing_idx == (i32)pidx) ? 1u : 0u;
     }
+    media_sf_publish_view_locked();
     media_bump_view_rev();
 }
 
@@ -154,6 +155,9 @@ void media_set_app_name(const char *app_name) {
     int need_load = changed || !g_media.state_loaded;
     if (need_load) {
         media_load_persisted_state_locked(saved_dir, sizeof(saved_dir));
+        b32 sf_healed = 0;
+        media_sf_discover_and_heal_locked(&sf_healed);
+        if (sf_healed) media_persist_state_locked();
         media_rebind_playlist_ids_locked();
         media_rebuild_filtered_sorted_locked();
         media_init_undo_baseline_locked();
@@ -550,6 +554,12 @@ static MediaAPI g_media_api = {
     .set_autoplay = media_set_autoplay,
     .set_columns = media_set_columns,
     .set_col_width = media_set_col_width,
+    .browse_files = media_browse_files,
+    .soundfont_rescan = media_soundfont_rescan,
+    .soundfont_add = media_soundfont_add,
+    .soundfont_remove = media_soundfont_remove,
+    .soundfont_set_default = media_soundfont_set_default,
+    .soundfont_set_track = media_soundfont_set_track,
 };
 
 int media_init(int headless) {
@@ -656,7 +666,16 @@ void media_shutdown(void) {
     media_free_crop_entries(g_media.crops, g_media.crop_count);
     g_media.crops = NULL;
     g_media.crop_count = g_media.crop_cap = 0;
-    media_free_ext_paths_locked();
+    media_free_sf_user_entries(g_media.sf_users, g_media.sf_user_count);
+    g_media.sf_users = NULL;
+    g_media.sf_user_count = g_media.sf_user_cap = 0;
+    media_free_sf_overrides(g_media.sf_overrides, g_media.sf_override_count);
+    g_media.sf_overrides = NULL;
+    g_media.sf_override_count = g_media.sf_override_cap = 0;
+    os_mem_free(g_media.sf_catalog);
+    g_media.sf_catalog = NULL;
+    g_media.sf_catalog_count = g_media.sf_catalog_cap = 0;
+    media_codec_clear_soundfont_cache();
     os_mem_free(g_media.shuffle_order);
     g_media.shuffle_order = NULL;
     g_media.shuffle_len = 0;

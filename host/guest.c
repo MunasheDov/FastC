@@ -29,7 +29,7 @@
 enum {
     PROJECT_COMMAND_QUEUE_MAX = 8,
     PROJECT_COMMAND_BUFFER_MAX = 16384,
-    MEDIA_CMD_QUEUE_MAX = 32,
+    MEDIA_CMD_QUEUE_MAX = 96,
 };
 
 typedef struct {
@@ -304,11 +304,21 @@ enum {
     MC_SET_COLUMNS = 35,
     MC_SET_COL_WIDTH = 36,
     MC_SET_AUTOPLAY = 37,
+    MC_BROWSE_FILES = 38,
+    MC_SF_RESCAN = 39,
+    MC_SF_ADD = 40,
+    MC_SF_REMOVE = 41,
+    MC_SF_SET_DEFAULT = 42,
+    MC_SF_SET_TRACK = 43,
 };
 
 static void stage_media_cmd(u32 op, u32 a0, u32 a1, f32 f0, f32 f1, const char *str) {
     GuestShared *sh = (GuestShared *)g_rt.crash_report;
-    if (!sh || sh->media_cmd_count >= MEDIA_CMD_QUEUE_MAX) return;
+    if (!sh) return;
+    /* Reserve the final queue slot exclusively for MC_UNDO_END so grouped undo
+       cannot wedge undo_group_depth > 0 permanently on Host under saturation. */
+    u32 limit = (op == MC_UNDO_END) ? (u32)MEDIA_CMD_QUEUE_MAX : (u32)(MEDIA_CMD_QUEUE_MAX - 1);
+    if (sh->media_cmd_count >= limit) return;
     MediaWireCmd *c = &sh->media_cmds[sh->media_cmd_count++];
     MemoryZero(c, sizeof(*c));
     c->op = op;
@@ -360,6 +370,14 @@ static void gmedia_set_columns(u32 mask, i32 dm, const char *ckey) {
     stage_media_cmd(MC_SET_COLUMNS, mask, (u32)dm, 0, 0, ckey);
 }
 static void gmedia_set_col_width(u32 idx, f32 w)        { stage_media_cmd(MC_SET_COL_WIDTH, idx, 0, w, 0, NULL); }
+static void gmedia_browse_files(const char *s, u32 mode) { stage_media_cmd(MC_BROWSE_FILES, mode, 0, 0, 0, s); }
+static void gmedia_sf_rescan(void)                      { stage_media_cmd(MC_SF_RESCAN, 0, 0, 0, 0, NULL); }
+static void gmedia_sf_add(const char *p, b32 act, b32 def) {
+    stage_media_cmd(MC_SF_ADD, (u32)act, (u32)def, 0, 0, p);
+}
+static void gmedia_sf_remove(const char *p)             { stage_media_cmd(MC_SF_REMOVE, 0, 0, 0, 0, p); }
+static void gmedia_sf_set_default(const char *r)        { stage_media_cmd(MC_SF_SET_DEFAULT, 0, 0, 0, 0, r); }
+static void gmedia_sf_set_track(const char *r)          { stage_media_cmd(MC_SF_SET_TRACK, 0, 0, 0, 0, r); }
 
 static MediaAPI guest_media = {
     .view = NULL,
@@ -400,6 +418,12 @@ static MediaAPI guest_media = {
     .set_autoplay = gmedia_set_autoplay,
     .set_columns = gmedia_set_columns,
     .set_col_width = gmedia_set_col_width,
+    .browse_files = gmedia_browse_files,
+    .soundfont_rescan = gmedia_sf_rescan,
+    .soundfont_add = gmedia_sf_add,
+    .soundfont_remove = gmedia_sf_remove,
+    .soundfont_set_default = gmedia_sf_set_default,
+    .soundfont_set_track = gmedia_sf_set_track,
 };
 
 static MediaView *guest_media_map = NULL;
@@ -461,6 +485,12 @@ static void host_drain_media_cmds(const GuestShared *stage) {
             case MC_SET_AUTOPLAY:    media_set_autoplay((b32)c.a0); break;
             case MC_SET_COLUMNS:     media_set_columns(c.a0, (i32)c.a1, c.str); break;
             case MC_SET_COL_WIDTH:   media_set_col_width(c.a0, c.f0); break;
+            case MC_BROWSE_FILES:    media_browse_files(c.str, c.a0); break;
+            case MC_SF_RESCAN:       media_soundfont_rescan(); break;
+            case MC_SF_ADD:          media_soundfont_add(c.str, (b32)c.a0, (b32)c.a1); break;
+            case MC_SF_REMOVE:       media_soundfont_remove(c.str); break;
+            case MC_SF_SET_DEFAULT:  media_soundfont_set_default(c.str); break;
+            case MC_SF_SET_TRACK:    media_soundfont_set_track(c.str); break;
             default: break;
         }
     }

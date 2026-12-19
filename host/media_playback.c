@@ -50,6 +50,20 @@ b32 media_queue_open_track_locked(u32 tid, u32 source, i32 pl_idx, f32 start_ove
     s8_copy_z(s8_from_cstr(t->name), g_media.cmd_name, sizeof(g_media.cmd_name));
     g_media.cmd_hash = t->content_hash;
     g_media.cmd_fmt = t->format;
+    g_media.cmd_soundfont_path[0] = '\0';
+    g_media.active_soundfont_path[0] = '\0';
+    if (t->format == MEDIA_FMT_MIDI) {
+        char sf_eff_path[MEDIA_PATH_MAX];
+        char sf_eff_name[MEDIA_SF_NAME_MAX];
+        b32 sf_is_ov = 0;
+        b32 sf_miss = 0;
+        media_sf_resolve_for_track_locked(t->relpath, t->content_hash,
+                                          sf_eff_path, sizeof(sf_eff_path),
+                                          sf_eff_name, sizeof(sf_eff_name),
+                                          &sf_is_ov, &sf_miss, NULL, 0u);
+        s8_copy_z(s8_from_cstr(sf_eff_path), g_media.cmd_soundfont_path, sizeof(g_media.cmd_soundfont_path));
+        s8_copy_z(s8_from_cstr(sf_eff_path), g_media.active_soundfont_path, sizeof(g_media.active_soundfont_path));
+    }
     g_media.cmd_crop_start = cs;
     g_media.cmd_crop_end = ce;
     g_media.cmd_open_start_sec = (start_override >= 0.0f) ? start_override : cs;
@@ -92,6 +106,7 @@ b32 media_queue_open_track_locked(u32 tid, u32 source, i32 pl_idx, f32 start_ove
             MemoryZero(&areq, sizeof(areq));
             s8_copy_z(s8_from_cstr(g_media.cmd_full_path), areq.full_path, sizeof(areq.full_path));
             s8_copy_z(s8_from_cstr(t->relpath), areq.relpath, sizeof(areq.relpath));
+            s8_copy_z(s8_from_cstr(g_media.cmd_soundfont_path), areq.soundfont_path, sizeof(areq.soundfont_path));
             areq.content_hash = t->content_hash;
             areq.gen = agen;
             areq.format = t->format;
@@ -102,6 +117,42 @@ b32 media_queue_open_track_locked(u32 tid, u32 source, i32 pl_idx, f32 start_ove
     media_publish_view_locked();
     os_cond_signal(g_media.cv);
     return 1;
+}
+
+void media_hot_reload_active_midi_locked(void) {
+    if (!g_media.view || !g_media.view->has_track) return;
+    if (g_media.active_track_id < 0 || (u32)g_media.active_track_id >= g_media.track_count) return;
+    TrackItem *t = &g_media.tracks[g_media.active_track_id];
+    if (t->format != MEDIA_FMT_MIDI) return;
+
+    char next_sf[MEDIA_PATH_MAX];
+    char next_name[MEDIA_SF_NAME_MAX];
+    b32 sf_is_ov = 0;
+    b32 sf_miss = 0;
+    media_sf_resolve_for_track_locked(t->relpath, t->content_hash,
+                                      next_sf, sizeof(next_sf),
+                                      next_name, sizeof(next_name),
+                                      &sf_is_ov, &sf_miss, NULL, 0u);
+    if (media_path_eq(next_sf, g_media.active_soundfont_path)) {
+        return;
+    }
+
+    /* Hot-swap SoundFont at the exact current playback position, preserving paused state. */
+    f32 keep_pos = g_media.view->position_sec;
+    b32 keep_paused = g_media.view->paused;
+    t->auto_analyzed = 0;
+    os_mem_free(t->wave);
+    t->wave = NULL;
+    if (media_queue_open_track_locked((u32)g_media.active_track_id, g_media.play_source,
+                                      g_media.playlist_playing_idx, keep_pos)) {
+        if (keep_paused) {
+            g_media.cmd_paused = 1;
+            g_media.cmd_mask |= MEDIA_CMD_BIT_PAUSE;
+            g_media.view->paused = 1;
+            g_media.view->playing = 0;
+            os_cond_signal(g_media.cv);
+        }
+    }
 }
 
 void media_advance_track_locked(int direction, int from_eof) {
@@ -216,11 +267,11 @@ void media_analyze_job(const void *raw_req, void *user_ctx) {
     MemoryZero(&w, sizeof(w));
     f32 auto_cs = 0.0f;
     f32 auto_ce = 0.0f;
-    b32 ok = media_codec_analyze_ex(req->full_path, req->format,
-                                    w.peak, w.rms, w.freq, MEDIA_WAVE_BINS,
-                                    MEDIA_AUTO_RMS_THRESH, MEDIA_AUTO_MARGIN_SEC,
-                                    MEDIA_AUTO_MIN_SILENCE, &w.thresh_u8, &auto_cs, &auto_ce,
-                                    &g_media.analyze_gen, req->gen);
+    b32 ok = media_codec_analyze_ex2(req->full_path, req->format, req->soundfont_path,
+                                     w.peak, w.rms, w.freq, MEDIA_WAVE_BINS,
+                                     MEDIA_AUTO_RMS_THRESH, MEDIA_AUTO_MARGIN_SEC,
+                                     MEDIA_AUTO_MIN_SILENCE, &w.thresh_u8, &auto_cs, &auto_ce,
+                                     &g_media.analyze_gen, req->gen);
     if (!ok) {
         /* If an explicit Auto-Crop paused playback while analyzing and failed/cancelled,
          * resume cleanly so playback is never stranded paused. */
@@ -397,6 +448,8 @@ void media_playback_thread(void *arg) {
         char open_full[OS_PATH_MAX];
         char open_rel[MEDIA_PATH_MAX];
         char open_name[MEDIA_NAME_MAX];
+        char open_sf[MEDIA_PATH_MAX];
+        open_sf[0] = '\0';
         u64 open_hash = 0;
         u8 open_fmt = MEDIA_FMT_UNKNOWN;
         f32 arg_open_start = 0.0f, arg_seek = 0.0f, arg_cs = 0.0f, arg_ce = 0.0f;
@@ -407,6 +460,7 @@ void media_playback_thread(void *arg) {
             s8_copy_z(s8_from_cstr(g_media.cmd_full_path), open_full, sizeof(open_full));
             s8_copy_z(s8_from_cstr(g_media.cmd_relpath), open_rel, sizeof(open_rel));
             s8_copy_z(s8_from_cstr(g_media.cmd_name), open_name, sizeof(open_name));
+            s8_copy_z(s8_from_cstr(g_media.cmd_soundfont_path), open_sf, sizeof(open_sf));
             open_hash = g_media.cmd_hash;
             open_fmt = g_media.cmd_fmt;
             arg_open_start = g_media.cmd_open_start_sec;
@@ -433,15 +487,18 @@ void media_playback_thread(void *arg) {
                 media_codec_close(dec);
                 dec = NULL;
             }
+            media_codec_clear_soundfont_cache();
             is_playing = 0;
             is_paused = 0;
             norm_gain = 1.0f;
             os_mutex_lock(g_media.mu);
             g_media.active_norm_gain = 1.0f;
+            g_media.active_soundfont_path[0] = '\0';
             g_media.view->has_track = 0;
             g_media.view->playing = 0;
             g_media.view->paused = 0;
             g_media.view->position_sec = 0.0f;
+            g_media.view->track_format = MEDIA_FMT_UNKNOWN;
             os_mutex_unlock(g_media.mu);
             media_bump_view_rev();
         }
@@ -453,9 +510,13 @@ void media_playback_thread(void *arg) {
                 media_codec_close(dec);
                 dec = NULL;
             }
+            if (open_fmt != MEDIA_FMT_MIDI || !open_sf[0]) {
+                media_codec_clear_soundfont_cache();
+            }
             f32 dur = 0.0f;
             u32 sr = 48000u;
-            dec = media_codec_open(open_full, open_fmt, &dur, &sr);
+            b32 used_sf2 = 0;
+            dec = media_codec_open_ex(open_full, open_fmt, open_sf, &dur, &sr, &used_sf2);
             if (!dec) {
                 is_playing = 0;
                 is_paused = 0;
@@ -540,7 +601,12 @@ void media_playback_thread(void *arg) {
                     g_media.view->track_hash = open_hash;
                     s8_copy_z(s8_from_cstr(open_rel), g_media.view->track_relpath, sizeof(g_media.view->track_relpath));
                     s8_copy_z(s8_from_cstr(open_name), g_media.view->track_name, sizeof(g_media.view->track_name));
-                    g_media.view->error_text[0] = '\0';
+                    if (open_fmt == MEDIA_FMT_MIDI && open_sf[0] && !used_sf2) {
+                        s8_copy_z(s8_lit("SoundFont failed to load (using OPL3 FM fallback)"),
+                                  g_media.view->error_text, sizeof(g_media.view->error_text));
+                    } else {
+                        g_media.view->error_text[0] = '\0';
+                    }
                 }
                 os_mutex_unlock(g_media.mu);
                 if (!superseded) {
@@ -991,6 +1057,17 @@ void media_auto_crop(void) {
                                        areq.full_path, sizeof(areq.full_path))) {
                 u32 agen = __atomic_add_fetch(&g_media.analyze_gen, 1u, __ATOMIC_ACQ_REL);
                 s8_copy_z(s8_from_cstr(t->relpath), areq.relpath, sizeof(areq.relpath));
+                if (t->format == MEDIA_FMT_MIDI) {
+                    char sf_eff_path[MEDIA_PATH_MAX];
+                    char sf_eff_name[MEDIA_SF_NAME_MAX];
+                    b32 sf_is_ov = 0;
+                    b32 sf_miss = 0;
+                    media_sf_resolve_for_track_locked(t->relpath, t->content_hash,
+                                                      sf_eff_path, sizeof(sf_eff_path),
+                                                      sf_eff_name, sizeof(sf_eff_name),
+                                                      &sf_is_ov, &sf_miss, NULL, 0u);
+                    s8_copy_z(s8_from_cstr(sf_eff_path), areq.soundfont_path, sizeof(areq.soundfont_path));
+                }
                 areq.content_hash = t->content_hash;
                 areq.gen = agen;
                 areq.format = t->format;

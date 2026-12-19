@@ -45,6 +45,7 @@ set(FC_MEDIA_SRCS
     host/media_state.c
     host/media_scan.c
     host/media_playback.c
+    host/media_soundfont.c
 )
 if(NOT FASTC_TARGET_PLATFORM STREQUAL "win-x64")
     list(APPEND FC_MEDIA_SRCS host/mpris_linux.c)

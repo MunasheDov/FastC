@@ -26,8 +26,40 @@ enum {
     MEDIA_CUSTOM_KEY_MAX  = 32,
     MEDIA_CUSTOM_KEYS_CAP = 16,
     MEDIA_COL_COUNT       = 10,
+    MEDIA_SF_MAX          = 32,
+    MEDIA_SF_NAME_MAX     = 96,
     MEDIA_VIEW_MAP_BYTES  = 512 * 1024,
 };
+
+typedef enum {
+    MEDIA_BROWSE_DIR       = 0,
+    MEDIA_BROWSE_SOUNDFONT = 1,
+} MediaBrowseMode;
+
+typedef enum {
+    MEDIA_SF_SRC_SYSTEM     = 0,
+    MEDIA_SF_SRC_USER_DIR   = 1,
+    MEDIA_SF_SRC_MUSIC_DIR  = 2,
+    MEDIA_SF_SRC_USER_ADDED = 3,
+} MediaSfSource;
+
+#define MEDIA_SF_OPL3_REF "@opl3"
+
+typedef struct {
+    char name[MEDIA_SF_NAME_MAX]; /* clean display stem (e.g. "TimGM6mb") */
+    char path[MEDIA_PATH_MAX];    /* canonical path */
+    char bank_name[64];           /* INFO/INAM */
+    char author[64];              /* INFO/IENG */
+    char comment[128];            /* INFO/ICMT (single clean line) */
+    u64  file_size;
+    u32  preset_count;            /* number of presets from pdta/phdr */
+    u16  ver_major;               /* INFO/ifil major version */
+    u16  ver_minor;               /* INFO/ifil minor version */
+    u8   source;                  /* MediaSfSource */
+    u8   missing;                 /* 1 if file is currently not found at expected path */
+    u8   is_sf3;                  /* 1 if .sf3 or ifil major >= 3 */
+    u8   pad[5];
+} MediaSoundFontEntry;
 
 typedef enum {
     MEDIA_FMT_UNKNOWN = 0,
@@ -204,6 +236,26 @@ typedef struct {
     i32  col_date_mode; /* 0 = Added, 1 = Modified */
     char custom_col_key[MEDIA_CUSTOM_KEY_MAX];
     f32  col_widths[MEDIA_COL_COUNT];
+
+    /* Extended file browser metadata (supports folder picker & SoundFont file picker). */
+    u32  browse_mode; /* MediaBrowseMode */
+    u32  track_format; /* MediaFormat of active track, or MEDIA_FMT_UNKNOWN */
+    u8   browse_entry_is_dir[MEDIA_BROWSE_MAX];
+
+    /* MIDI SoundFont discovery, global default ("" = Auto, "@opl3" = OPL3 FM, or path),
+     * and active track per-song override state. */
+    u32  sf_count;
+    b32  track_sf_is_override;
+    b32  track_sf_missing;
+    u32  sf_pad;
+    char sf_default_ref[MEDIA_PATH_MAX];
+    char sf_auto_path[MEDIA_PATH_MAX];
+    char sf_auto_name[MEDIA_SF_NAME_MAX];
+    char sf_global_resolved_name[MEDIA_SF_NAME_MAX];
+    char track_sf_override_ref[MEDIA_PATH_MAX];
+    char track_sf_effective_path[MEDIA_PATH_MAX];
+    char track_sf_effective_name[MEDIA_SF_NAME_MAX];
+    MediaSoundFontEntry sf_entries[MEDIA_SF_MAX];
 } MediaView;
 
 typedef struct {
@@ -264,6 +316,14 @@ typedef struct {
     /* Persisted library column visibility, date mode, custom tag column, and column widths. */
     void (*set_columns)(u32 col_mask, i32 date_mode, const char *custom_col_key);
     void (*set_col_width)(u32 col_idx, f32 width_px);
+
+    /* Extended filesystem browser (folders or .sf2/.sf3 SoundFont files) & MIDI SoundFont API. */
+    void (*browse_files)(const char *dir_or_prefix, u32 mode);
+    void (*soundfont_rescan)(void);
+    void (*soundfont_add)(const char *path, b32 apply_to_active, b32 set_as_default);
+    void (*soundfont_remove)(const char *path);
+    void (*soundfont_set_default)(const char *sf_ref);
+    void (*soundfont_set_track)(const char *sf_ref);
 } MediaAPI;
 
 #endif /* FASTC_MEDIA_VIEW_H */

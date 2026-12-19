@@ -84,6 +84,37 @@ typedef struct {
     u8    cleared; /* 1 = user explicitly clicked Clear Crop (suppresses auto-crop) */
 } CropEntry;
 
+typedef struct {
+    char *path;
+    u64   content_hash;
+    u64   file_size;
+} SoundFontUserEntry;
+
+typedef struct {
+    char *relpath;
+    u64   content_hash;
+    char *sf_ref; /* "@opl3" or absolute path to .sf2/.sf3 */
+    u64   sf_hash;
+    u64   sf_size;
+} TrackSoundFontOverride;
+
+typedef struct {
+    char name[MEDIA_SF_NAME_MAX];
+    char path[MEDIA_PATH_MAX];
+    char bank_name[64];
+    char author[64];
+    char comment[128];
+    u64  file_size;
+    u64  content_hash;
+    u32  preset_count;
+    u16  ver_major;
+    u16  ver_minor;
+    u8   source;   /* MediaSfSource */
+    u8   missing;  /* 1 if expected file is currently missing on disk */
+    u8   priority; /* higher = preferred for Auto default */
+    u8   is_sf3;   /* 1 if .sf3 or ifil major >= 3 */
+} SoundFontItem;
+
 enum {
     MEDIA_SNAP_STRUCTURAL = 0, /* playlist/crop edit: keep audio flowing if track unchanged */
     MEDIA_SNAP_PLAYBACK   = 1, /* track switch / play / pause / seek: restore playback state */
@@ -97,7 +128,13 @@ typedef struct {
     u32            crop_count;
     char         **ext_paths;
     u32            ext_count;
-    char           music_dir[MEDIA_PATH_MAX];
+    char                   music_dir[MEDIA_PATH_MAX];
+    /* SoundFont default, user-added list, and per-song overrides for unified Ctrl+Z / Ctrl+Y. */
+    char                   sf_default_ref[MEDIA_PATH_MAX];
+    SoundFontUserEntry    *sf_users;
+    u32                    sf_user_count;
+    TrackSoundFontOverride *sf_overrides;
+    u32                    sf_override_count;
     /* Full playback state for unified Ctrl+Z / Ctrl+Y. */
     u32            play_source;
     i32            playlist_playing_idx;
@@ -132,6 +169,7 @@ typedef struct {
 typedef struct {
     char full_path[OS_PATH_MAX];
     char relpath[MEDIA_PATH_MAX];
+    char soundfont_path[MEDIA_PATH_MAX];
     u64  content_hash;
     u32  gen;
     u8   format;
@@ -231,12 +269,27 @@ typedef struct {
     f64            library_total_sec;
 
     /* Dynamic persistent playlist & non-destructive crops (arbitrary count). */
-    PlaylistEntry *playlist;
-    u32            playlist_count;
-    u32            playlist_cap;
-    CropEntry     *crops;
-    u32            crop_count;
-    u32            crop_cap;
+    PlaylistEntry          *playlist;
+    u32                     playlist_count;
+    u32                     playlist_cap;
+    CropEntry              *crops;
+    u32                     crop_count;
+    u32                     crop_cap;
+
+    /* MIDI SoundFont catalog (auto-discovered + user-added), global default & per-song overrides. */
+    SoundFontItem          *sf_catalog;
+    u32                     sf_catalog_count;
+    u32                     sf_catalog_cap;
+    SoundFontUserEntry     *sf_users;
+    u32                     sf_user_count;
+    u32                     sf_user_cap;
+    TrackSoundFontOverride *sf_overrides;
+    u32                     sf_override_count;
+    u32                     sf_override_cap;
+    char                    sf_default_ref[MEDIA_PATH_MAX];
+    char                    sf_auto_path[MEDIA_PATH_MAX];
+    char                    sf_auto_name[MEDIA_SF_NAME_MAX];
+    char                    active_soundfont_path[MEDIA_PATH_MAX];
 
     /* Dynamic no-repeat Fisher-Yates shuffle bag (arbitrary playlist size). */
     u32           *shuffle_order;
@@ -287,6 +340,7 @@ typedef struct {
     char           cmd_full_path[OS_PATH_MAX];
     char           cmd_relpath[MEDIA_PATH_MAX];
     char           cmd_name[MEDIA_NAME_MAX];
+    char           cmd_soundfont_path[MEDIA_PATH_MAX];
     u64            cmd_hash;
     u8             cmd_fmt;
     f32            cmd_open_start_sec;
@@ -392,9 +446,30 @@ void media_set_dir_internal(const char *dir_path, b32 record_undo);
 f32  media_compute_norm_gain(const TrackWave *w);
 void media_apply_crop_cmd_locked(f32 cs, f32 ce, b32 is_auto);
 b32  media_queue_open_track_locked(u32 tid, u32 source, i32 pl_idx, f32 start_override);
+void media_hot_reload_active_midi_locked(void);
 void media_advance_track_locked(int direction, int from_eof);
 u8   media_resolve_removed_playing_locked(i32 removed_idx, b32 was_paused);
 void media_analyze_job(const void *raw_req, void *user_ctx);
 void media_playback_thread(void *arg);
+
+/* ---- host/media_soundfont.c ---- */
+b32  media_is_soundfont_filename(const char *name);
+void media_sf_stem_from_path(const char *path, char *out, usize cap);
+void media_free_sf_user_entries(SoundFontUserEntry *arr, u32 count);
+void media_free_sf_overrides(TrackSoundFontOverride *arr, u32 count);
+void media_sf_upsert_user_locked(const char *path, u64 hash, u64 size);
+void media_sf_upsert_override_locked(const char *relpath, u64 content_hash,
+                                     const char *sf_ref, u64 sf_hash, u64 sf_size);
+void media_sf_remove_override_locked(const char *relpath, u64 content_hash);
+TrackSoundFontOverride *media_sf_find_override_locked(const char *relpath, u64 content_hash);
+void media_sf_rewrite_track_relpath_locked(const char *old_rel, const char *new_rel);
+void media_sf_discover_and_heal_locked(b32 *out_healed);
+void media_sf_resolve_for_track_locked(const char *relpath, u64 content_hash,
+                                       char *out_path, usize path_cap,
+                                       char *out_name, usize name_cap,
+                                       b32 *out_is_override, b32 *out_missing,
+                                       char *out_override_ref, usize ov_cap);
+void media_sf_publish_view_locked(void);
+b32  media_sf_handle_dropped_locked(const char *const *paths, u32 count, b32 *out_need_reload);
 
 #endif /* FASTC_HOST_MEDIA_INTERNAL_H */

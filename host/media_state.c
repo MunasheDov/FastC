@@ -290,6 +290,8 @@ void media_free_undo_snap(MediaUndoSnap *s) {
     if (!s) return;
     media_free_playlist_entries(s->playlist, s->playlist_count);
     media_free_crop_entries(s->crops, s->crop_count);
+    media_free_sf_user_entries(s->sf_users, s->sf_user_count);
+    media_free_sf_overrides(s->sf_overrides, s->sf_override_count);
     for (u32 i = 0; i < s->ext_count; ++i) os_mem_free(s->ext_paths[i]);
     os_mem_free(s->ext_paths);
     MemoryZero(s, sizeof(*s));
@@ -315,9 +317,9 @@ void media_free_track_indices_locked(void) {
 void media_rebuild_track_indices_locked(void) {
     media_free_track_indices_locked();
     u32 n = g_media.track_count;
-    if (n == 0u) return;
+    if (n == 0u || n >= 0x20000000u) return;
     u32 cap = 64u;
-    while (cap < n * 2u) cap *= 2u;
+    while (cap < n * 2u && cap < 0x40000000u) cap *= 2u;
     i32 *rht = (i32 *)os_mem_alloc((usize)cap * sizeof(i32));
     i32 *hht = (i32 *)os_mem_alloc((usize)cap * sizeof(i32));
     if (!rht || !hht) {
@@ -558,6 +560,7 @@ void media_rewrite_relpath_refs_locked(const char *old_rel, const char *new_rel,
             }
         }
     }
+    media_sf_rewrite_track_relpath_locked(old_rel, new_rel);
     for (i32 u = 0; u < g_media.undo_count; ++u) {
         MediaUndoSnap *s = &g_media.undo_snaps[u];
         for (u32 i = 0; i < s->playlist_count; ++i) {
@@ -647,10 +650,16 @@ i32 media_heal_moved_track_locked(const char *rel_or_abs, b32 is_ext, const char
     if (is_ext) media_push_ext_path_locked(rel_or_abs);
 
     f32 old_dur = t->duration_sec;
-    os_mem_free(t->name);
-    os_mem_free(t->relpath);
-    t->name = os_strdup(name && name[0] ? name : media_basename(rel_or_abs));
-    t->relpath = os_strdup(rel_or_abs);
+    char *dup_name = os_strdup(name && name[0] ? name : media_basename(rel_or_abs));
+    char *dup_rel = os_strdup(rel_or_abs);
+    if (dup_name) {
+        os_mem_free(t->name);
+        t->name = dup_name;
+    }
+    if (dup_rel) {
+        os_mem_free(t->relpath);
+        t->relpath = dup_rel;
+    }
     t->relpath_hash = media_path_hash(rel_or_abs);
     t->is_external = is_ext ? 1u : 0u;
     t->missing = 0u;
@@ -1109,7 +1118,8 @@ static void sift_down_locked(u32 *arr, u32 start, u32 end) {
 void media_rebuild_filtered_sorted_locked(void) {
     if (g_media.track_count > g_media.filtered_cap) {
         u32 next_cap = g_media.filtered_cap ? g_media.filtered_cap * 2u : 256u;
-        while (next_cap < g_media.track_count) next_cap *= 2u;
+        while (next_cap < g_media.track_count && next_cap < 0x40000000u) next_cap *= 2u;
+        if (next_cap < g_media.track_count) return;
         u32 *nb = (u32 *)os_mem_realloc(g_media.filtered, (usize)next_cap * sizeof(u32));
         if (!nb) return;
         g_media.filtered = nb;
@@ -1235,6 +1245,27 @@ void media_persist_state_locked(void) {
                     g_media.crops[i].relpath ? g_media.crops[i].relpath : "");
         }
     }
+    if (g_media.sf_default_ref[0]) {
+        out_fmt(&out, "sf_def\t%s\n", g_media.sf_default_ref);
+    }
+    for (u32 i = 0; i < g_media.sf_user_count; ++i) {
+        if (g_media.sf_users[i].path && g_media.sf_users[i].path[0]) {
+            out_fmt(&out, "sf\t%016llx\t%llu\t%s\n",
+                    (u64)g_media.sf_users[i].content_hash,
+                    (u64)g_media.sf_users[i].file_size,
+                    g_media.sf_users[i].path);
+        }
+    }
+    for (u32 i = 0; i < g_media.sf_override_count; ++i) {
+        if (g_media.sf_overrides[i].sf_ref && g_media.sf_overrides[i].sf_ref[0]) {
+            out_fmt(&out, "sft\t%016llx\t%016llx\t%llu\t%s\t%s\n",
+                    (u64)g_media.sf_overrides[i].content_hash,
+                    (u64)g_media.sf_overrides[i].sf_hash,
+                    (u64)g_media.sf_overrides[i].sf_size,
+                    g_media.sf_overrides[i].sf_ref,
+                    g_media.sf_overrides[i].relpath ? g_media.sf_overrides[i].relpath : "");
+        }
+    }
     if (g_media.view && g_media.view->has_track &&
         g_media.active_track_id >= 0 && (u32)g_media.active_track_id < g_media.track_count) {
         const TrackItem *t = &g_media.tracks[g_media.active_track_id];
@@ -1336,6 +1367,13 @@ void media_load_persisted_state_locked(char *out_saved_dir, usize saved_dir_cap)
     media_free_crop_entries(g_media.crops, g_media.crop_count);
     g_media.crops = NULL;
     g_media.crop_count = g_media.crop_cap = 0;
+    media_free_sf_user_entries(g_media.sf_users, g_media.sf_user_count);
+    g_media.sf_users = NULL;
+    g_media.sf_user_count = g_media.sf_user_cap = 0;
+    media_free_sf_overrides(g_media.sf_overrides, g_media.sf_override_count);
+    g_media.sf_overrides = NULL;
+    g_media.sf_override_count = g_media.sf_override_cap = 0;
+    g_media.sf_default_ref[0] = '\0';
     media_free_ext_paths_locked();
     g_media.restore_play_pending = 0;
     g_media.restore_play_source = MEDIA_SOURCE_NONE;
@@ -1453,6 +1491,41 @@ void media_load_persisted_state_locked(char *out_saved_dir, usize saved_dir_cap)
                 u64 h = media_parse_hex_u64(c1.head);
                 media_upsert_crop_entry_locked(rel, h, 0.0f, 0.0f, 1u);
             }
+        } else if (s8_eq(c0.head, s8_lit("sf_def"))) {
+            if (c0.tail.len > 0) {
+                s8_copy_z(c0.tail, g_media.sf_default_ref, sizeof(g_media.sf_default_ref));
+            }
+        } else if (s8_eq(c0.head, s8_lit("sf"))) {
+            s8_cut_result c1 = s8_cut(c0.tail, '\t');
+            s8_cut_result c2 = c1.ok ? s8_cut(c1.tail, '\t') : (s8_cut_result){0};
+            if (c1.ok && c2.ok && c2.tail.len > 0) {
+                u64 h = media_parse_hex_u64(c1.head);
+                u64 sz = 0ULL;
+                i64 sz_i = 0;
+                if (s8_parse_i64(c2.head, &sz_i) && sz_i > 0) sz = (u64)sz_i;
+                char pbuf[OS_PATH_MAX];
+                s8_copy_z(c2.tail, pbuf, sizeof(pbuf));
+                if (pbuf[0]) media_sf_upsert_user_locked(pbuf, h, sz);
+            }
+        } else if (s8_eq(c0.head, s8_lit("sft"))) {
+            s8_cut_result c1 = s8_cut(c0.tail, '\t');
+            s8_cut_result c2 = c1.ok ? s8_cut(c1.tail, '\t') : (s8_cut_result){0};
+            s8_cut_result c3 = c2.ok ? s8_cut(c2.tail, '\t') : (s8_cut_result){0};
+            s8_cut_result c4 = c3.ok ? s8_cut(c3.tail, '\t') : (s8_cut_result){0};
+            if (c1.ok && c2.ok && c3.ok && c4.ok && c4.head.len > 0) {
+                u64 thash = media_parse_hex_u64(c1.head);
+                u64 sfh = media_parse_hex_u64(c2.head);
+                u64 sfsz = 0ULL;
+                i64 sfsz_i = 0;
+                if (s8_parse_i64(c3.head, &sfsz_i) && sfsz_i > 0) sfsz = (u64)sfsz_i;
+                char sfref[MEDIA_PATH_MAX];
+                char rel[MEDIA_PATH_MAX];
+                s8_copy_z(c4.head, sfref, sizeof(sfref));
+                s8_copy_z(c4.tail, rel, sizeof(rel));
+                if (sfref[0] && (rel[0] || thash != 0ULL)) {
+                    media_sf_upsert_override_locked(rel, thash, sfref, sfh, sfsz);
+                }
+            }
         } else if (s8_eq(c0.head, s8_lit("play"))) {
             s8_cut_result c1 = s8_cut(c0.tail, '\t');
             s8_cut_result c2 = c1.ok ? s8_cut(c1.tail, '\t') : (s8_cut_result){0};
@@ -1537,6 +1610,32 @@ static void capture_undo_snap_locked(MediaUndoSnap *dst, u8 snap_kind) {
     if (g_media.view && g_media.view->music_dir[0]) {
         s8_copy_z(s8_from_cstr(g_media.view->music_dir), dst->music_dir, sizeof(dst->music_dir));
     }
+    s8_copy_z(s8_from_cstr(g_media.sf_default_ref), dst->sf_default_ref, sizeof(dst->sf_default_ref));
+    if (g_media.sf_user_count > 0u) {
+        dst->sf_users = (SoundFontUserEntry *)os_mem_calloc(g_media.sf_user_count, sizeof(SoundFontUserEntry));
+        if (dst->sf_users) {
+            dst->sf_user_count = g_media.sf_user_count;
+            for (u32 i = 0; i < g_media.sf_user_count; ++i) {
+                dst->sf_users[i].path = os_strdup(g_media.sf_users[i].path);
+                dst->sf_users[i].content_hash = g_media.sf_users[i].content_hash;
+                dst->sf_users[i].file_size = g_media.sf_users[i].file_size;
+            }
+        }
+    }
+    if (g_media.sf_override_count > 0u) {
+        dst->sf_overrides = (TrackSoundFontOverride *)os_mem_calloc(
+            g_media.sf_override_count, sizeof(TrackSoundFontOverride));
+        if (dst->sf_overrides) {
+            dst->sf_override_count = g_media.sf_override_count;
+            for (u32 i = 0; i < g_media.sf_override_count; ++i) {
+                dst->sf_overrides[i].relpath = os_strdup(g_media.sf_overrides[i].relpath);
+                dst->sf_overrides[i].content_hash = g_media.sf_overrides[i].content_hash;
+                dst->sf_overrides[i].sf_ref = os_strdup(g_media.sf_overrides[i].sf_ref);
+                dst->sf_overrides[i].sf_hash = g_media.sf_overrides[i].sf_hash;
+                dst->sf_overrides[i].sf_size = g_media.sf_overrides[i].sf_size;
+            }
+        }
+    }
     dst->play_source = g_media.play_source;
     dst->playlist_playing_idx = g_media.playlist_playing_idx;
     dst->has_track = g_media.view ? g_media.view->has_track : 0;
@@ -1611,6 +1710,33 @@ void media_restore_undo_snap_locked(i32 idx) {
         media_upsert_crop_entry_locked(s->crops[i].relpath, s->crops[i].content_hash,
                                  s->crops[i].crop_start_sec, s->crops[i].crop_end_sec,
                                  s->crops[i].cleared);
+    }
+    s8_copy_z(s8_from_cstr(s->sf_default_ref), g_media.sf_default_ref, sizeof(g_media.sf_default_ref));
+    media_free_sf_user_entries(g_media.sf_users, g_media.sf_user_count);
+    g_media.sf_users = NULL;
+    g_media.sf_user_count = g_media.sf_user_cap = 0;
+    for (u32 i = 0; i < s->sf_user_count; ++i) {
+        if (s->sf_users[i].path && s->sf_users[i].path[0]) {
+            media_sf_upsert_user_locked(s->sf_users[i].path,
+                                        s->sf_users[i].content_hash,
+                                        s->sf_users[i].file_size);
+        }
+    }
+    media_free_sf_overrides(g_media.sf_overrides, g_media.sf_override_count);
+    g_media.sf_overrides = NULL;
+    g_media.sf_override_count = g_media.sf_override_cap = 0;
+    for (u32 i = 0; i < s->sf_override_count; ++i) {
+        if (s->sf_overrides[i].sf_ref && s->sf_overrides[i].sf_ref[0]) {
+            media_sf_upsert_override_locked(s->sf_overrides[i].relpath,
+                                            s->sf_overrides[i].content_hash,
+                                            s->sf_overrides[i].sf_ref,
+                                            s->sf_overrides[i].sf_hash,
+                                            s->sf_overrides[i].sf_size);
+        }
+    }
+    {
+        b32 sf_healed = 0;
+        media_sf_discover_and_heal_locked(&sf_healed);
     }
     media_free_ext_paths_locked();
     g_media.restore_play_pending = 0;
@@ -1742,13 +1868,14 @@ void media_restore_undo_snap_locked(i32 idx) {
 
         if (tid >= 0 && (u32)tid < g_media.track_count) {
             if (prev_has && prev_tid == tid) {
-                /* Same track: update context & crop without restarting audio. */
+                /* Same track: update context & crop without restarting audio (unless MIDI SoundFont changed). */
                 g_media.play_source = use_src;
                 g_media.playlist_playing_idx = use_pl_idx;
                 f32 cs = 0.0f, ce = 0.0f;
                 b32 is_auto = 0;
                 media_effective_track_duration_locked((u32)tid, &cs, &ce, NULL, &is_auto);
                 media_apply_crop_cmd_locked(cs, ce, is_auto);
+                media_hot_reload_active_midi_locked();
                 if (step_was_playback && g_media.view) {
                     f32 dur = g_media.view->duration_sec > 0.0f
                             ? g_media.view->duration_sec : g_media.tracks[tid].duration_sec;
@@ -1822,9 +1949,9 @@ static void meta_cache_rebuild_ht(MetaCache *mc) {
     os_mem_free(mc->ht);
     mc->ht = NULL;
     mc->ht_mask = 0u;
-    if (mc->count == 0u) return;
+    if (mc->count == 0u || mc->count >= 0x20000000u) return;
     u32 cap = 64u;
-    while (cap < mc->count * 2u) cap *= 2u;
+    while (cap < mc->count * 2u && cap < 0x40000000u) cap *= 2u;
     i32 *ht = (i32 *)os_mem_alloc((usize)cap * sizeof(i32));
     if (!ht) return;
     for (u32 i = 0; i < cap; ++i) ht[i] = -1;
