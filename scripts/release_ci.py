@@ -131,6 +131,8 @@ def seed_previous_channel(repo: str, app: str, rel_dir: Path):
                 res = subprocess.run(["zstd", "-d", "-q", "-f", str(zst_dst), "-o", str(arch_out)])
                 if res.returncode != 0 and arch_out.exists():
                     arch_out.unlink()
+            if zst_dst.exists():
+                zst_dst.unlink()
 
 
 def build_targets(info: dict, update_url: str, fallback_url: str, pubkey: str) -> dict[str, Path]:
@@ -162,7 +164,12 @@ def build_targets(info: dict, update_url: str, fallback_url: str, pubkey: str) -
     if "win-x64" in targets:
         run(["cmake", "--preset", "win64", *cmake_defs])
         run(["cmake", "--build", "build/win64", "--target", f"app_{app}", f"-j{os.cpu_count() or 4}"])
-        built["win-x64"] = ROOT / "bin" / f"{app}.exe"
+        exe_path = ROOT / "bin" / f"{app}.exe"
+        if (ROOT / "apps" / app / "icon.rc").exists() and shutil.which("x86_64-w64-mingw32-objdump"):
+            hdrs = subprocess.check_output(["x86_64-w64-mingw32-objdump", "-h", str(exe_path)], text=True)
+            if ".rsrc" not in hdrs:
+                raise RuntimeError(f"{exe_path} is missing PE .rsrc section (icon/VERSIONINFO not linked!)")
+        built["win-x64"] = exe_path
 
     if "wasm" in targets:
         run(["cmake", "--preset", "wasm32"])

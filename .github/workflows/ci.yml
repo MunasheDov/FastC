@@ -82,6 +82,7 @@ jobs:
         run: |
           cmake --preset win64
           cmake --build build/win64 --target all_apps -j$(nproc)
+          x86_64-w64-mingw32-objdump -h bin/musicplayer.exe | grep -q '\.rsrc'
 
       - name: Build all freestanding WASM32 apps
         if: always()

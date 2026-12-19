@@ -361,9 +361,11 @@ static b32 run_zstd_compress(const char *in_path, const char *out_path, const ch
 
 static void load_existing_manifest_targets(const char *manifest_path, const char *expected_ver,
                                            u64 *out_prev_seq, PubTarget *other_target,
+                                           PubDelta *other_deltas, i32 *other_delta_count, i32 other_delta_cap,
                                            const char *skip_target) {
     *out_prev_seq = 0;
     MemoryZero(other_target, sizeof(*other_target));
+    if (other_delta_count) *other_delta_count = 0;
     char buf[16384];
     usize len = 0;
     if (!os_file_read(manifest_path, buf, sizeof(buf) - 1, &len)) return;
@@ -372,7 +374,9 @@ static void load_existing_manifest_targets(const char *manifest_path, const char
     char prev_ver[32];
     prev_ver[0] = '\0';
     b32 in_body = 0;
-    b32 in_other = 0;
+    i32 sec_kind = 0; /* 0 = header, 1 = other target, 2 = other delta */
+    PubDelta cur_delta;
+    MemoryZero(&cur_delta, sizeof(cur_delta));
     s8 rem = s8_from_parts((const u8 *)buf, (isize)len);
     while (rem.len > 0) {
         s8_cut_result ln = s8_cut(rem, '\n');
@@ -384,13 +388,26 @@ static void load_existing_manifest_targets(const char *manifest_path, const char
         }
         if (line.len == 0 || line.data[0] == '#') continue;
         if (line.data[0] == '[' && line.data[line.len - 1] == ']') {
+            if (sec_kind == 2 && other_deltas && other_delta_count && *other_delta_count < other_delta_cap &&
+                cur_delta.target[0] && cur_delta.from_ver[0] && cur_delta.rel_url[0] && cur_delta.wire_size > 0) {
+                other_deltas[(*other_delta_count)++] = cur_delta;
+            }
+            MemoryZero(&cur_delta, sizeof(cur_delta));
             s8 name = s8_from_parts(line.data + 1, line.len - 2);
-            in_other = 0;
+            sec_kind = 0;
             if (s8_starts_with(name, s8_lit("target.")) && cstr_eq(prev_ver, expected_ver)) {
                 s8 t = s8_from_parts(name.data + 7, name.len - 7);
                 if (!s8_eq(t, s8_from_cstr(skip_target))) {
                     s8_copy_z(t, other_target->target, sizeof(other_target->target));
-                    in_other = 1;
+                    sec_kind = 1;
+                }
+            } else if (s8_starts_with(name, s8_lit("delta.")) && cstr_eq(prev_ver, expected_ver)) {
+                s8 rest = s8_from_parts(name.data + 6, name.len - 6);
+                s8_cut_result dt = s8_cut(rest, '.');
+                if (dt.ok && dt.head.len > 0 && dt.tail.len > 0 && !s8_eq(dt.head, s8_from_cstr(skip_target))) {
+                    s8_copy_z(dt.head, cur_delta.target, sizeof(cur_delta.target));
+                    s8_copy_z(dt.tail, cur_delta.from_ver, sizeof(cur_delta.from_ver));
+                    sec_kind = 2;
                 }
             }
             continue;
@@ -399,14 +416,14 @@ static void load_existing_manifest_targets(const char *manifest_path, const char
         if (!kv.ok) continue;
         s8 k = s8_trim(kv.head);
         s8 v = s8_trim(kv.tail);
-        if (!in_other) {
+        if (sec_kind == 0) {
             if (s8_eq(k, s8_lit("seq"))) {
                 i64 n = 0;
                 if (s8_parse_i64(v, &n) && n >= 0) *out_prev_seq = (u64)n;
             } else if (s8_eq(k, s8_lit("version"))) {
                 s8_copy_z(v, prev_ver, sizeof(prev_ver));
             }
-        } else {
+        } else if (sec_kind == 1) {
             if (s8_eq(k, s8_lit("url"))) s8_copy_z(v, other_target->rel_url, sizeof(other_target->rel_url));
             else if (s8_eq(k, s8_lit("encoding"))) s8_copy_z(v, other_target->encoding, sizeof(other_target->encoding));
             else if (s8_eq(k, s8_lit("raw_size"))) {
@@ -417,7 +434,19 @@ static void load_existing_manifest_targets(const char *manifest_path, const char
                 if (s8_parse_i64(v, &n) && n > 0) other_target->wire_size = (u64)n;
             } else if (s8_eq(k, s8_lit("raw_sha256"))) s8_copy_z(v, other_target->raw_sha, sizeof(other_target->raw_sha));
             else if (s8_eq(k, s8_lit("wire_sha256"))) s8_copy_z(v, other_target->wire_sha, sizeof(other_target->wire_sha));
+        } else if (sec_kind == 2) {
+            if (s8_eq(k, s8_lit("url"))) s8_copy_z(v, cur_delta.rel_url, sizeof(cur_delta.rel_url));
+            else if (s8_eq(k, s8_lit("from_sha256"))) s8_copy_z(v, cur_delta.from_sha, sizeof(cur_delta.from_sha));
+            else if (s8_eq(k, s8_lit("wire_sha256"))) s8_copy_z(v, cur_delta.wire_sha, sizeof(cur_delta.wire_sha));
+            else if (s8_eq(k, s8_lit("wire_size"))) {
+                i64 n = 0;
+                if (s8_parse_i64(v, &n) && n > 0) cur_delta.wire_size = (u64)n;
+            }
         }
+    }
+    if (sec_kind == 2 && other_deltas && other_delta_count && *other_delta_count < other_delta_cap &&
+        cur_delta.target[0] && cur_delta.from_ver[0] && cur_delta.rel_url[0] && cur_delta.wire_size > 0) {
+        other_deltas[(*other_delta_count)++] = cur_delta;
     }
     if (other_target->target[0] && other_target->rel_url[0] && other_target->wire_size > 0) {
         other_target->valid = 1;
@@ -607,12 +636,15 @@ b32 update_server_publish(const char *root_dir, const char *app_name,
         }
     }
 
-    /* Build manifest body (preserving other platform target if publishing same version). */
+    /* Build manifest body (preserving other platform target & deltas if publishing same version). */
     char manifest_path[OS_PATH_MAX];
     cstr_fmt(manifest_path, sizeof(manifest_path), "%s/manifest.txt", app_dir);
     u64 prev_seq = 0;
     PubTarget other;
-    load_existing_manifest_targets(manifest_path, version, &prev_seq, &other, target);
+    PubDelta other_deltas[SRV_MAX_DELTAS];
+    i32 other_delta_count = 0;
+    load_existing_manifest_targets(manifest_path, version, &prev_seq, &other,
+                                   other_deltas, &other_delta_count, SRV_MAX_DELTAS, target);
     u64 next_seq = prev_seq + 1;
     i64 now = os_wall_unix_sec();
     i64 exp_days = expires_days > 0 ? expires_days : SRV_DEFAULT_EXP_D;
@@ -638,6 +670,12 @@ b32 update_server_publish(const char *root_dir, const char *app_name,
                 "\n[delta.%s.%s]\nurl=%s\nencoding=zstd-patch\nfrom_sha256=%s\nwire_size=%llu\nwire_sha256=%s\n",
                 deltas[i].target, deltas[i].from_ver, deltas[i].rel_url,
                 deltas[i].from_sha, deltas[i].wire_size, deltas[i].wire_sha);
+    }
+    for (i32 i = 0; i < other_delta_count; ++i) {
+        out_fmt(&body,
+                "\n[delta.%s.%s]\nurl=%s\nencoding=zstd-patch\nfrom_sha256=%s\nwire_size=%llu\nwire_sha256=%s\n",
+                other_deltas[i].target, other_deltas[i].from_ver, other_deltas[i].rel_url,
+                other_deltas[i].from_sha, other_deltas[i].wire_size, other_deltas[i].wire_sha);
     }
 
     u8 *signed_buf = NULL;

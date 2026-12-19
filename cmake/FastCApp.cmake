@@ -145,7 +145,7 @@ function(fastc_add_standalone_app app_name)
         string(REGEX REPLACE "-.*$" "" _ver_base "${_ver}")
         string(REPLACE "." "," _ver_csv "${_ver_base}")
         set(_ver_csv "${_ver_csv},0")
-        set(_res_out "${CMAKE_CURRENT_BINARY_DIR}/res/${app_name}/icon.res")
+        set(_res_out "${CMAKE_CURRENT_BINARY_DIR}/res/${app_name}/icon.res.obj")
         set(_res_deps "${_app_dir}/icon.rc")
         if(EXISTS "${_app_dir}/icon.ico")
             list(APPEND _res_deps "${_app_dir}/icon.ico")
@@ -163,6 +163,10 @@ function(fastc_add_standalone_app app_name)
             DEPENDS ${_res_deps}
             COMMENT "Compiling Win32 resources for ${app_name} (${_ver})"
             VERBATIM
+        )
+        set_source_files_properties("${_res_out}" PROPERTIES
+            EXTERNAL_OBJECT TRUE
+            GENERATED TRUE
         )
         list(APPEND _extra_srcs "${_res_out}")
     endif()
