@@ -488,7 +488,7 @@ typedef struct {
     usize body_len;
     b32   cancelled;
     char  err[160];
-    char  effective_url[512]; /* final URL after HTTP redirects (empty if unchanged/unknown) */
+    char  effective_url[4096]; /* final URL after HTTP redirects (empty if unchanged/unknown) */
     i64   server_unix_sec;    /* parsed HTTP Date header (0 if absent/unparsed) */
 } OsHttpResponse;
 

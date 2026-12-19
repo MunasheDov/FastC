@@ -2890,7 +2890,11 @@ static void linux_parse_http_header_line(s8 raw_line, char *location_out, usize 
     s8 name = s8_trim(kv.head);
     s8 val = s8_trim(kv.tail);
     if (location_out && loc_cap > 0 && s8_eq_nocase(name, s8("Location"))) {
-        s8_copy_z(val, location_out, loc_cap);
+        if ((usize)val.len >= loc_cap) {
+            location_out[0] = '\0';
+        } else {
+            s8_copy_z(val, location_out, loc_cap);
+        }
     } else if (server_unix_sec && s8_eq_nocase(name, s8("Date"))) {
         i64 parsed = linux_parse_http_date(val);
         if (parsed > 0) *server_unix_sec = parsed;
@@ -2907,7 +2911,7 @@ typedef struct {
     volatile i32 *cancel_flag;
     void        (*on_progress)(u64 received, u64 total, void *ctx);
     void         *progress_ctx;
-    char          location[512];
+    char          location[4096];
     i64           server_unix_sec;
 } LinuxHttpBuf;
 
@@ -2925,8 +2929,15 @@ static usize linux_curl_write_cb(char *ptr, usize size, usize nmemb, void *userd
         return 0;
     }
     if (b->len + n + 1 > b->cap) {
+        usize need = b->len + n + 1;
         usize next = b->cap ? b->cap * 2 : 16384;
-        while (next < b->len + n + 1) next *= 2;
+        for (u32 step = 0; step < 64 && next < need; ++step) {
+            if (next > (~(usize)0) / 2) {
+                next = need;
+                break;
+            }
+            next *= 2;
+        }
         if (b->max_bytes > 0 && next > b->max_bytes + 1) next = b->max_bytes + 1;
         u8 *grown = (u8 *)os_mem_realloc(b->buf, next);
         if (!grown) {
@@ -3289,7 +3300,7 @@ b32 os_http_get(const OsHttpRequest *req, OsHttpResponse *resp) {
     }
     u32 timeout_ms = req->timeout_ms > 0 ? req->timeout_ms : 15000u;
     usize max_bytes = req->max_bytes > 0 ? req->max_bytes : (64u * 1024u * 1024u);
-    char current_url[512];
+    char current_url[4096];
     if ((usize)cstr_len(req->url) >= sizeof(current_url)) {
         cstr_fmt(resp->err, sizeof(resp->err), "URL too long");
         return 0;
@@ -3332,7 +3343,7 @@ b32 os_http_get(const OsHttpRequest *req, OsHttpResponse *resp) {
             FC_CURLINFO_RESPONSE_CODE   = 0x200002,
         };
         isize protos = 3; /* HTTP (1) | HTTPS (2) */
-        for (i32 hop = 0; ; hop++) {
+        for (i32 hop = 0; hop <= 8; hop++) {
             if (req->cancel_flag && __atomic_load_n(req->cancel_flag, __ATOMIC_ACQUIRE)) {
                 g_curl_api.easy_cleanup(c);
                 resp->cancelled = 1;
@@ -3404,22 +3415,27 @@ b32 os_http_get(const OsHttpRequest *req, OsHttpResponse *resp) {
                 return 0;
             }
 
-            if (linux_is_redirect_status(resp->status_code) && hb.location[0]) {
+            if (linux_is_redirect_status(resp->status_code)) {
                 if (hb.buf) os_mem_free(hb.buf);
+                if (!hb.location[0]) {
+                    g_curl_api.easy_cleanup(c);
+                    cstr_fmt(resp->err, sizeof(resp->err), "Redirect Location missing or too long");
+                    return 0;
+                }
                 if (hop >= 8) {
                     g_curl_api.easy_cleanup(c);
                     cstr_fmt(resp->err, sizeof(resp->err), "Too many HTTP redirects");
                     return 0;
                 }
-                char next_url[512];
-                if (!linux_resolve_redirect_url(resp->effective_url, hb.location, next_url, sizeof(next_url))) {
+                char next_url[4096];
+                if (!linux_resolve_redirect_url(current_url, hb.location, next_url, sizeof(next_url))) {
                     g_curl_api.easy_cleanup(c);
                     cstr_fmt(resp->err, sizeof(resp->err), "Invalid redirect URL");
                     return 0;
                 }
                 LinuxUrlOrigin cur_org;
                 LinuxUrlOrigin next_org;
-                if (!linux_parse_url_origin(resp->effective_url, &cur_org) ||
+                if (!linux_parse_url_origin(current_url, &cur_org) ||
                     !linux_parse_url_origin(next_url, &next_org)) {
                     g_curl_api.easy_cleanup(c);
                     cstr_fmt(resp->err, sizeof(resp->err), "Invalid redirect URL");
@@ -3443,11 +3459,14 @@ b32 os_http_get(const OsHttpRequest *req, OsHttpResponse *resp) {
             resp->body_len = hb.len;
             return 1;
         }
+        g_curl_api.easy_cleanup(c);
+        cstr_fmt(resp->err, sizeof(resp->err), "Too many HTTP redirects");
+        return 0;
     }
 
     /* Fallback: curl CLI via PATH (with /usr/local/bin/curl and /usr/bin/curl fallbacks).
      * Headers are passed on stdin via `-K -` so tokens never appear in /proc/<pid>/cmdline. */
-    for (i32 hop = 0; ; hop++) {
+    for (i32 hop = 0; hop <= 8; hop++) {
         if (req->cancel_flag && __atomic_load_n(req->cancel_flag, __ATOMIC_ACQUIRE)) {
             resp->cancelled = 1;
             cstr_fmt(resp->err, sizeof(resp->err), "Download cancelled");
@@ -3528,7 +3547,7 @@ b32 os_http_get(const OsHttpRequest *req, OsHttpResponse *resp) {
         }
         i64 code = cstr_parse_i64_prefix((const char *)(raw + sep), NULL);
         usize msg_len = sep - 1;
-        char location[512];
+        char location[4096];
         i64 server_unix_sec = 0;
         usize body_off = linux_parse_http_response_headers(raw, msg_len,
                                                            location, sizeof(location),
@@ -3537,13 +3556,17 @@ b32 os_http_get(const OsHttpRequest *req, OsHttpResponse *resp) {
         resp->status_code = (i32)code;
         resp->server_unix_sec = server_unix_sec;
 
-        if (linux_is_redirect_status(resp->status_code) && location[0]) {
+        if (linux_is_redirect_status(resp->status_code)) {
             os_mem_free(raw);
+            if (!location[0]) {
+                cstr_fmt(resp->err, sizeof(resp->err), "Redirect Location missing or too long");
+                return 0;
+            }
             if (hop >= 8) {
                 cstr_fmt(resp->err, sizeof(resp->err), "Too many HTTP redirects");
                 return 0;
             }
-            char next_url[512];
+            char next_url[4096];
             if (!linux_resolve_redirect_url(current_url, location, next_url, sizeof(next_url))) {
                 cstr_fmt(resp->err, sizeof(resp->err), "Invalid redirect URL");
                 return 0;
@@ -3578,6 +3601,8 @@ b32 os_http_get(const OsHttpRequest *req, OsHttpResponse *resp) {
         resp->body_len = body_len;
         return 1;
     }
+    cstr_fmt(resp->err, sizeof(resp->err), "Too many HTTP redirects");
+    return 0;
 }
 
 /* --- TCP Server Sockets (Linux / FreeBSD, IPv4 + IPv6 Dual-Stack) --- */

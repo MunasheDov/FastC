@@ -192,6 +192,55 @@ def main():
             )
             print("[PASS] Multi-source fallback chain verified (HTTPS -> HTTP -> GitHub-style secondary)")
 
+            # 5c. Long (>950-byte) presigned CDN 302 redirect test (mirrors GitHub Releases Azure SAS+JWT).
+            # Returns HTTP 618 if Location URL was truncated past 512 bytes (regression guard).
+            import http.server
+            import threading
+            long_jwt = "eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiJ9." + ("a" * 860) + ".sig_tail_ok"
+            manifest_bytes = manifest_path.read_bytes()
+
+            class LongRedirHandler(http.server.BaseHTTPRequestHandler):
+                def log_message(self, fmt, *args):
+                    pass
+
+                def do_GET(self):
+                    if self.path == "/dl/manifest.txt":
+                        target = f"http://127.0.0.1:{redir_port}/cdn/blob?sp=r&sv=2018-11-09&jwt={long_jwt}"
+                        assert len(target) > 900
+                        self.send_response(302)
+                        self.send_header("Location", target)
+                        self.send_header("Content-Length", "0")
+                        self.end_headers()
+                    elif self.path.startswith("/cdn/blob"):
+                        if f"jwt={long_jwt}" in self.path:
+                            self.send_response(200)
+                            self.send_header("Content-Length", str(len(manifest_bytes)))
+                            self.end_headers()
+                            self.wfile.write(manifest_bytes)
+                        else:
+                            self.send_response(618)
+                            self.send_header("Content-Length", "0")
+                            self.end_headers()
+                    else:
+                        self.send_response(404)
+                        self.end_headers()
+
+            redir_srv = http.server.HTTPServer(("127.0.0.1", 0), LongRedirHandler)
+            redir_port = redir_srv.server_address[1]
+            redir_thr = threading.Thread(target=redir_srv.serve_forever, daemon=True)
+            redir_thr.start()
+            try:
+                lr_env = base_env.copy()
+                lr_env["FASTC_UPDATE_URL"] = f"http://127.0.0.1:{redir_port}/dl/manifest.txt"
+                r_lr = run([str(live_exe), "--check-only"], env=lr_env)
+                assert "CHECK state=3 avail=1.1.0" in r_lr.stdout, (
+                    f"Long (>950B) presigned 302 redirect failed: {r_lr.stdout}"
+                )
+            finally:
+                redir_srv.shutdown()
+                redir_srv.server_close()
+            print("[PASS] Long (>950B) presigned 302 redirect verified (no 512B truncation / HTTP 618)")
+
             # 6. Delta update v1.0.0 -> v1.1.0 with real atomic swap & execv relaunch!
             ru = run([str(live_exe), "--update-relaunch"], env=base_env)
             assert "CHECK state=3 avail=1.1.0 delta=1" in ru.stdout, f"Delta not chosen: {ru.stdout}"
