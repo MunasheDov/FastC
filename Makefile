@@ -33,7 +33,7 @@ FASTC_SRCS := host/main.c host/os_linux.c host/scratch.c host/input.c host/jit_h
 FASTC_OBJS := $(patsubst %.c,build/.obj/fastc/%.o,$(FASTC_SRCS))
 
 # Truly minimal standalone runtime: zero libtcc, zero supervisor/IPC, zero Unravel/Marshal, zero recorder/profiler.
-EXPORT_CFLAGS    := -Os -DFASTC_STANDALONE -ffunction-sections -fdata-sections -Wall -Wextra -Werror=format -MMD -MP $(HOST_INC)
+EXPORT_CFLAGS    := -Os -DFASTC_STANDALONE -ffunction-sections -fdata-sections -fno-asynchronous-unwind-tables -fno-unwind-tables -Wall -Wextra -Werror=format -MMD -MP $(HOST_INC)
 EXPORT_HOST_SRCS := host/os_linux.c host/input.c host/ui.c host/audio.c $(BACKEND_SRC)
 EXPORT_HOST_OBJS := $(patsubst %.c,build/.obj/export_host/%.o,$(EXPORT_HOST_SRCS))
 EXPORT_MEDIA_OBJS := $(if $(filter musicplayer,$(APP))$(EXPORT_MEDIA),build/.obj/export_host/host/media.o $(CODEC_OPT_OBJ),)
@@ -60,7 +60,7 @@ $(CODEC_OBJ): third_party/audio/codecs_impl.c
 
 $(CODEC_OPT_OBJ): third_party/audio/codecs_impl.c
 	@mkdir -p build
-	$(CC) -Os -w -ffunction-sections -fdata-sections -Iinclude -Ithird_party/audio -c $< -o $@
+	$(CC) -Os -w -ffunction-sections -fdata-sections -fno-asynchronous-unwind-tables -fno-unwind-tables -Iinclude -Ithird_party/audio -c $< -o $@
 
 build/.obj/fastc/%.o: %.c
 	@mkdir -p $(dir $@)
@@ -194,16 +194,16 @@ bin/$(APP)-standalone: build/.obj/export/$(APP)/main.o build/.obj/export/$(APP)/
 export: bin/$(APP)-standalone
 
 # Native Windows standalone cross-build (zero external DLLs; copy .exe straight to Windows):
-#   make export-win APP=musicplayer   ->   bin/musicplayer-standalone.exe
+#   make export-win APP=musicplayer   ->   bin/musicplayer.exe
 WIN_CC          ?= x86_64-w64-mingw32-gcc
 WIN_WINDRES     ?= x86_64-w64-mingw32-windres
 WIN_MEDIA_ON    := $(if $(filter musicplayer,$(APP))$(EXPORT_MEDIA),1,)
 WIN_ICON_RES    := $(if $(wildcard apps/$(APP)/icon.rc),build/.obj/export_win/$(APP)/icon.res,)
-WIN_CFLAGS      := -Os -D_WIN32_WINNT=0x0601 -DFASTC_STANDALONE $(if $(WIN_MEDIA_ON),-DFASTC_EXPORT_MEDIA,) -ffunction-sections -Wall -Wextra -Werror=format -Wno-format-zero-length -MMD -MP -Ithird_party -Ithird_party/unravel -Ithird_party/stb -Iinclude -Ihost
+WIN_CFLAGS      := -Os -flto -D_WIN32_WINNT=0x0601 -DFASTC_STANDALONE $(if $(WIN_MEDIA_ON),-DFASTC_EXPORT_MEDIA,) -ffunction-sections -fdata-sections -fno-asynchronous-unwind-tables -fno-unwind-tables -Wall -Wextra -Werror=format -Wno-format-zero-length -MMD -MP -Ithird_party -Ithird_party/unravel -Ithird_party/stb -Iinclude -Ihost
 WIN_HOST_SRCS   := host/os_win32.c host/input.c host/ui.c host/audio.c host/backend_win32_d3d11.c
 WIN_HOST_OBJS   := $(patsubst %.c,build/.obj/export_win/%.o,$(WIN_HOST_SRCS))
 WIN_MEDIA_OBJS  := $(if $(WIN_MEDIA_ON),build/.obj/export_win/host/media.o build/audio_codecs_win.o,)
-WIN_LIBS        := -ld3d11 -ldxgi -lgdi32 -luser32 -lole32 -lm
+WIN_LIBS        := -ld3d11 -ldxgi -lgdi32 -luser32 -lshell32 -lole32 -lm
 
 build/.obj/export_win/%.o: %.c
 	@mkdir -p $(dir $@)
@@ -211,7 +211,7 @@ build/.obj/export_win/%.o: %.c
 
 build/audio_codecs_win.o: third_party/audio/codecs_impl.c
 	@mkdir -p build
-	$(WIN_CC) -Os -w -ffunction-sections -fdata-sections -Iinclude -Ithird_party/audio -c $< -o $@
+	$(WIN_CC) -Os -flto -w -ffunction-sections -fdata-sections -fno-asynchronous-unwind-tables -fno-unwind-tables -Iinclude -Ithird_party/audio -c $< -o $@
 
 build/.obj/export_win/$(APP)/main.o: export/main.c
 	@mkdir -p $(dir $@)
@@ -229,11 +229,11 @@ build/.obj/export_win/$(APP)/icon.res: apps/$(APP)/icon.rc $(wildcard apps/$(APP
 	@mkdir -p $(dir $@)
 	$(WIN_WINDRES) -I apps/$(APP) -O coff -i $< -o $@
 
-bin/$(APP)-standalone.exe: build/.obj/export_win/$(APP)/main.o build/.obj/export_win/$(APP)/guest_adapter.o build/.obj/export_win/$(APP)/app.o $(WIN_HOST_OBJS) $(WIN_MEDIA_OBJS) $(WIN_ICON_RES)
+bin/$(APP).exe: build/.obj/export_win/$(APP)/main.o build/.obj/export_win/$(APP)/guest_adapter.o build/.obj/export_win/$(APP)/app.o $(WIN_HOST_OBJS) $(WIN_MEDIA_OBJS) $(WIN_ICON_RES)
 	@mkdir -p bin
-	$(WIN_CC) -mwindows -Wl,--gc-sections -s -static-libgcc -o $@ $^ $(WIN_LIBS)
+	$(WIN_CC) -Os -flto -mwindows -Wl,--gc-sections -s -static-libgcc -o $@ $^ $(WIN_LIBS)
 
-export-win: bin/$(APP)-standalone.exe
+export-win: bin/$(APP).exe
 
 build-tests: bin/fastc bin/prof_dump bin/$(APP)-standalone build/ui-test build/scratch-test build/treemap-test build/decisions-test build/guest-render-test build/prof-test build/module-probe build/recovery-fault-test
 

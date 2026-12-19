@@ -159,24 +159,54 @@ def encode_png(w, h, rgba):
     return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", idat) + chunk(b"IEND", b"")
 
 
+def encode_dib_ico(w, h, rgba):
+    """Encode standard 32-bit BGRA DIB + 1-bpp AND mask for <256px ICO entries.
+    Windows Task Manager / Explorer ExtractIconEx requires DIB format for small sizes."""
+    # BITMAPINFOHEADER: biHeight is 2*h (XOR color bitmap + AND mask)
+    bih = struct.pack("<IiiHHIIiiII", 40, w, h * 2, 1, 32, 0, w * h * 4, 0, 0, 0, 0)
+    xor_bits = bytearray(w * h * 4)
+    # Bottom-up BGRA rows
+    dst = 0
+    for y in range(h - 1, -1, -1):
+        row_off = y * w * 4
+        for x in range(w):
+            p = row_off + x * 4
+            xor_bits[dst] = rgba[p + 2]      # B
+            xor_bits[dst + 1] = rgba[p + 1]  # G
+            xor_bits[dst + 2] = rgba[p]      # R
+            xor_bits[dst + 3] = rgba[p + 3]  # A
+            dst += 4
+    # 1-bpp AND mask (bottom-up, rows padded to 4-byte boundary; 1 = transparent, 0 = opaque)
+    and_stride = ((w + 31) // 32) * 4
+    and_bits = bytearray(and_stride * h)
+    for y in range(h):
+        src_y = h - 1 - y
+        row_off = src_y * w * 4
+        and_row = y * and_stride
+        for x in range(w):
+            if rgba[row_off + x * 4 + 3] < 16:
+                and_bits[and_row + (x >> 3)] |= 0x80 >> (x & 7)
+    return bih + bytes(xor_bits) + bytes(and_bits)
+
+
 def encode_ico(sizes):
     images = []
     for s in sizes:
         rgba = render_rgba(s)
-        png = encode_png(s, s, rgba)
-        images.append((s, png, rgba))
+        payload = encode_png(s, s, rgba) if s >= 256 else encode_dib_ico(s, s, rgba)
+        images.append((s, payload, rgba))
 
     header = struct.pack("<HHH", 0, 1, len(images))
     entries = bytearray()
     offset = 6 + 16 * len(images)
-    for s, png, _ in images:
+    for s, payload, _ in images:
         dim = 0 if s >= 256 else s
-        entries.extend(struct.pack("<BBBBHHII", dim, dim, 0, 0, 1, 32, len(png), offset))
-        offset += len(png)
+        entries.extend(struct.pack("<BBBBHHII", dim, dim, 0, 0, 1, 32, len(payload), offset))
+        offset += len(payload)
     blob = bytearray(header)
     blob.extend(entries)
-    for _, png, _ in images:
-        blob.extend(png)
+    for _, payload, _ in images:
+        blob.extend(payload)
     return bytes(blob), images
 
 
@@ -215,11 +245,38 @@ def main():
     rc_path = os.path.join(out_dir, "icon.rc")
     x11_path = os.path.join(out_dir, "icon_x11.h")
 
-    ico_bytes, images = encode_ico([16, 32, 48, 256])
+    ico_bytes, images = encode_ico([16, 24, 32, 48, 256])
     with open(ico_path, "wb") as f:
         f.write(ico_bytes)
+    rc_text = (
+        '1 ICON "icon.ico"\n'
+        '\n'
+        '1 VERSIONINFO\n'
+        'FILEVERSION 1,0,0,0\n'
+        'PRODUCTVERSION 1,0,0,0\n'
+        'FILEOS 0x40004L\n'
+        'FILETYPE 0x1L\n'
+        'BEGIN\n'
+        '    BLOCK "StringFileInfo"\n'
+        '    BEGIN\n'
+        '        BLOCK "040904B0"\n'
+        '        BEGIN\n'
+        '            VALUE "FileDescription", "Music Player\\0"\n'
+        '            VALUE "ProductName", "Music Player\\0"\n'
+        '            VALUE "InternalName", "musicplayer\\0"\n'
+        '            VALUE "OriginalFilename", "musicplayer.exe\\0"\n'
+        '            VALUE "FileVersion", "1.0.0.0\\0"\n'
+        '            VALUE "ProductVersion", "1.0.0.0\\0"\n'
+        '        END\n'
+        '    END\n'
+        '    BLOCK "VarFileInfo"\n'
+        '    BEGIN\n'
+        '        VALUE "Translation", 0x0409, 1200\n'
+        '    END\n'
+        'END\n'
+    )
     with open(rc_path, "w", encoding="utf-8") as f:
-        f.write('1 ICON "icon.ico"\n')
+        f.write(rc_text)
 
     # Use 32x32 ARGB for compact Linux X11 _NET_WM_ICON (4 KiB in .rodata)
     rgba32 = [rgba for (s, _, rgba) in images if s == 32][0]
