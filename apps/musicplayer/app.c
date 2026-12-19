@@ -316,24 +316,134 @@ internal void mp_draw_playing_accent(App *app, DrawRect bounds, void *raw) {
              ui_theme()->ok);
 }
 
-internal b32 mp_str_contains_ci(const char *hay, const char *needle) {
-    if (!needle || !needle[0]) return 1;
-    if (!hay || !hay[0]) return 0;
-    usize nlen = cstr_len(needle);
-    for (usize i = 0u; hay[i] && i < 4096u; ++i) {
-        usize j = 0u;
-        while (j < nlen && hay[i + j]) {
-            char a = hay[i + j];
-            char b = needle[j];
-            if (a >= 'A' && a <= 'Z') a = (char)(a + ('a' - 'A'));
-            if (b >= 'A' && b <= 'Z') b = (char)(b + ('a' - 'A'));
-            if (a != b) break;
-            j++;
-        }
-        if (j == nlen) return 1;
-    }
-    return 0;
+internal b32 mp_is_word_sep(u8 c) {
+    return (c == ' ' || c == '_' || c == '-' || c == '/' || c == '\\' ||
+            c == '.' || c == '(' || c == '[' || c == ':') ? 1 : 0;
 }
+
+internal i32 mp_fuzzy_single_score(const char *hay, const char *needle, usize nlen) {
+    if (!needle || nlen == 0u) return 1000;
+    if (!hay || !hay[0]) return -1;
+    usize hlen = (usize)cstr_len(hay);
+    if (nlen > hlen) return -1;
+    for (usize i = 0; i + nlen <= hlen; ++i) {
+        usize k = 0u;
+        while (k < nlen && ascii_lower((u8)hay[i + k]) == ascii_lower((u8)needle[k])) k++;
+        if (k == nlen) {
+            i32 sc = 1200;
+            if (i == 0u) sc += 200;
+            else if (mp_is_word_sep((u8)hay[i - 1u])) sc += 120;
+            return sc - (i32)Min(i, (usize)200u);
+        }
+    }
+    i32 best = -1;
+    for (usize start = 0; start < hlen; ++start) {
+        if (ascii_lower((u8)hay[start]) != ascii_lower((u8)needle[0])) continue;
+        if (start > 0u && !mp_is_word_sep((u8)hay[start - 1u]) &&
+            !(hay[start] >= 'A' && hay[start] <= 'Z' && hay[start - 1u] >= 'a' && hay[start - 1u] <= 'z') &&
+            best >= 0) {
+            continue;
+        }
+        usize hi = start;
+        usize ni = 0u;
+        usize prev = start;
+        i32 sc = 500;
+        i32 streak = 0;
+        usize b_hits = 0u;
+        while (hi < hlen && ni < nlen) {
+            if (ascii_lower((u8)hay[hi]) == ascii_lower((u8)needle[ni])) {
+                b32 bnd = (hi == 0u || mp_is_word_sep((u8)hay[hi - 1u]) ||
+                           (hay[hi] >= 'A' && hay[hi] <= 'Z' && hay[hi - 1u] >= 'a' && hay[hi - 1u] <= 'z')) ? 1 : 0;
+                if (bnd) {
+                    b_hits++;
+                    sc += 24;
+                }
+                if (ni > 0u) {
+                    if (hi == prev + 1u) {
+                        streak++;
+                        sc += 14 + (streak < 6 ? streak * 4 : 24);
+                    } else {
+                        streak = 0;
+                        usize gap = hi - prev - 1u;
+                        sc -= (gap < 20u) ? (i32)(gap * 2u) : 40;
+                    }
+                }
+                prev = hi;
+                ni++;
+            }
+            hi++;
+        }
+        if (ni < nlen) break;
+        usize span = prev - start + 1u;
+        b32 ok = (nlen <= 2u)
+            ? ((span <= 24u || b_hits >= 1u) ? 1 : 0)
+            : ((span <= nlen * 4u + 8u || b_hits * 2u >= nlen) ? 1 : 0);
+        if (!ok) continue;
+        sc -= (i32)Min(span, (usize)200u);
+        if (sc < 1) sc = 1;
+        if (sc > best) best = sc;
+    }
+    return best;
+}
+
+internal i32 mp_fuzzy_score(const char *hay, const char *query) {
+    if (!query || !query[0]) return 1000;
+    if (!hay || !hay[0]) return -1;
+    usize qlen = (usize)cstr_len(query);
+    i32 direct = mp_fuzzy_single_score(hay, query, qlen);
+    if (direct >= 0) return direct + 40;
+    b32 has_space = 0;
+    for (usize i = 0; i < qlen; ++i) {
+        if (query[i] == ' ') {
+            has_space = 1;
+            break;
+        }
+    }
+    if (!has_space) return -1;
+    i32 sum = 0;
+    i32 words = 0;
+    usize p = 0u;
+    while (p < qlen && words < 8) {
+        while (p < qlen && query[p] == ' ') p++;
+        if (p >= qlen) break;
+        usize ws = p;
+        while (p < qlen && query[p] != ' ') p++;
+        i32 s = mp_fuzzy_single_score(hay, query + ws, p - ws);
+        if (s < 0) return -1;
+        sum += s;
+        words++;
+    }
+    return words > 0 ? (sum / words) : -1;
+}
+
+typedef struct {
+    f32 thumb_frac;
+    f32 scroll_frac;
+    b32 hot;
+    b32 dragging;
+    DrawRect *out_bounds;
+    b32 *out_has_bounds;
+} MpModalSbDraw;
+
+internal void mp_draw_modal_sb(App *app, DrawRect bounds, void *raw) {
+    const MpModalSbDraw *d = (const MpModalSbDraw *)raw;
+    if (!d || bounds.w <= 0 || bounds.h <= 0) return;
+    if (d->out_bounds) *d->out_bounds = bounds;
+    if (d->out_has_bounds) *d->out_has_bounds = 1;
+    const UITheme *th = ui_theme();
+    app_rect(app, (f32)bounds.x, (f32)bounds.y, (f32)bounds.w, (f32)bounds.h, th->sunken_bg);
+    f32 th_px = Max(20.0f, (f32)bounds.h * Clamp(0.05f, d->thumb_frac, 1.0f));
+    if (th_px > (f32)bounds.h) th_px = (f32)bounds.h;
+    f32 travel = Max(0.0f, (f32)bounds.h - th_px);
+    f32 ty = (f32)bounds.y + travel * Clamp(0.0f, d->scroll_frac, 1.0f);
+    DrawColor col = d->dragging ? th->focus_border : (d->hot ? th->text_muted : th->border);
+    app_rect(app, (f32)bounds.x + 1.0f, ty + 1.0f, Max(2.0f, (f32)bounds.w - 2.0f), Max(6.0f, th_px - 2.0f), col);
+}
+
+static DrawRect g_sfm_sb_bounds = { 0, 0, 0, 0 };
+static b32      g_sfm_has_sb_bounds = 0;
+static b32      g_sfm_dragging_sb = 0;
+static f32      g_sfm_drag_grab_y = 0.0f;
 
 typedef struct {
     u32  kind;
@@ -1618,23 +1728,37 @@ internal void mp_draw_folder_modal(App *app, AppState *st, const MediaAPI *m, co
     i32 count = (i32)v->browse_count;
     b32 pbox_focused = ui_is_focused(app, pbox);
     if (count > 0) {
+        b32 kb_moved = 0;
         if (key_went_down(&app->input, KEY_DOWN) || key_repeat(&app->input, KEY_DOWN)) {
             st->modal_choice = (st->modal_choice + 1) % count;
+            kb_moved = 1;
         }
         if (key_went_down(&app->input, KEY_UP) || key_repeat(&app->input, KEY_UP)) {
             st->modal_choice = (st->modal_choice + count - 1) % count;
+            kb_moved = 1;
         }
         if (key_went_down(&app->input, KEY_PAGEDOWN) || key_repeat(&app->input, KEY_PAGEDOWN)) {
             st->modal_choice = Min(count - 1, st->modal_choice + Max(1, max_rows - 1));
+            kb_moved = 1;
         }
         if (key_went_down(&app->input, KEY_PAGEUP) || key_repeat(&app->input, KEY_PAGEUP)) {
             st->modal_choice = Max(0, st->modal_choice - Max(1, max_rows - 1));
+            kb_moved = 1;
         }
-        if (!pbox_focused && key_went_down(&app->input, KEY_HOME)) st->modal_choice = 0;
-        if (!pbox_focused && key_went_down(&app->input, KEY_END)) st->modal_choice = count - 1;
+        if (!pbox_focused && key_went_down(&app->input, KEY_HOME)) {
+            st->modal_choice = 0;
+            kb_moved = 1;
+        }
+        if (!pbox_focused && key_went_down(&app->input, KEY_END)) {
+            st->modal_choice = count - 1;
+            kb_moved = 1;
+        }
         st->modal_choice = Clamp(0, st->modal_choice, count - 1);
-        if (st->modal_choice < st->modal_scroll) st->modal_scroll = st->modal_choice;
-        if (st->modal_choice >= st->modal_scroll + max_rows) st->modal_scroll = st->modal_choice - max_rows + 1;
+        if (kb_moved) {
+            if (st->modal_choice < st->modal_scroll) st->modal_scroll = st->modal_choice;
+            if (st->modal_choice >= st->modal_scroll + max_rows) st->modal_scroll = st->modal_choice - max_rows + 1;
+        }
+        st->modal_scroll = Clamp(0, st->modal_scroll, Max(0, count - max_rows));
     } else {
         st->modal_choice = 0;
         st->modal_scroll = 0;
@@ -2295,23 +2419,37 @@ internal void mp_draw_sf_picker_modal(App *app, AppState *st, const MediaAPI *m,
     i32 count = (i32)v->browse_count;
     b32 pbox_focused = ui_is_focused(app, pbox);
     if (count > 0) {
+        b32 kb_moved = 0;
         if (key_went_down(&app->input, KEY_DOWN) || key_repeat(&app->input, KEY_DOWN)) {
             st->modal_choice = (st->modal_choice + 1) % count;
+            kb_moved = 1;
         }
         if (key_went_down(&app->input, KEY_UP) || key_repeat(&app->input, KEY_UP)) {
             st->modal_choice = (st->modal_choice + count - 1) % count;
+            kb_moved = 1;
         }
         if (key_went_down(&app->input, KEY_PAGEDOWN) || key_repeat(&app->input, KEY_PAGEDOWN)) {
             st->modal_choice = Min(count - 1, st->modal_choice + Max(1, max_rows - 1));
+            kb_moved = 1;
         }
         if (key_went_down(&app->input, KEY_PAGEUP) || key_repeat(&app->input, KEY_PAGEUP)) {
             st->modal_choice = Max(0, st->modal_choice - Max(1, max_rows - 1));
+            kb_moved = 1;
         }
-        if (!pbox_focused && key_went_down(&app->input, KEY_HOME)) st->modal_choice = 0;
-        if (!pbox_focused && key_went_down(&app->input, KEY_END)) st->modal_choice = count - 1;
+        if (!pbox_focused && key_went_down(&app->input, KEY_HOME)) {
+            st->modal_choice = 0;
+            kb_moved = 1;
+        }
+        if (!pbox_focused && key_went_down(&app->input, KEY_END)) {
+            st->modal_choice = count - 1;
+            kb_moved = 1;
+        }
         st->modal_choice = Clamp(0, st->modal_choice, count - 1);
-        if (st->modal_choice < st->modal_scroll) st->modal_scroll = st->modal_choice;
-        if (st->modal_choice >= st->modal_scroll + max_rows) st->modal_scroll = st->modal_choice - max_rows + 1;
+        if (kb_moved) {
+            if (st->modal_choice < st->modal_scroll) st->modal_scroll = st->modal_choice;
+            if (st->modal_choice >= st->modal_scroll + max_rows) st->modal_scroll = st->modal_choice - max_rows + 1;
+        }
+        st->modal_scroll = Clamp(0, st->modal_scroll, Max(0, count - max_rows));
     } else {
         st->modal_choice = 0;
         st->modal_scroll = 0;
@@ -2614,22 +2752,40 @@ internal void mp_draw_soundfonts_modal(App *app, AppState *st, const MediaAPI *m
     }
     ui_end(app);
 
-    /* Filter SoundFont catalog case-insensitively across name, bank, author, and path. */
+    /* Fuzzy-filter & score-rank SoundFont catalog across name, bank, author, and path. */
     i32 sf_vis_idx[MEDIA_SF_MAX];
+    i32 sf_vis_sc[MEDIA_SF_MAX];
     i32 sf_vis_n = 0;
+    b32 sf_has_q = (st->sf_filter_buf[0] != '\0') ? 1 : 0;
     for (u32 i = 0; i < v->sf_count && i < MEDIA_SF_MAX; ++i) {
         const MediaSoundFontEntry *e = &v->sf_entries[i];
-        if (!st->sf_filter_buf[0] ||
-            mp_str_contains_ci(e->name, st->sf_filter_buf) ||
-            mp_str_contains_ci(e->bank_name, st->sf_filter_buf) ||
-            mp_str_contains_ci(e->author, st->sf_filter_buf) ||
-            mp_str_contains_ci(e->path, st->sf_filter_buf)) {
-            sf_vis_idx[sf_vis_n++] = (i32)i;
+        i32 best_sc = 0;
+        if (sf_has_q) {
+            i32 s_name = mp_fuzzy_score(e->name, st->sf_filter_buf);
+            i32 s_bank = mp_fuzzy_score(e->bank_name, st->sf_filter_buf);
+            i32 s_auth = mp_fuzzy_score(e->author, st->sf_filter_buf);
+            i32 s_path = mp_fuzzy_score(e->path, st->sf_filter_buf);
+            best_sc = -1;
+            if (s_name >= 0 && s_name + 100 > best_sc) best_sc = s_name + 100;
+            if (s_bank >= 0 && s_bank + 60 > best_sc) best_sc = s_bank + 60;
+            if (s_auth >= 0 && s_auth + 40 > best_sc) best_sc = s_auth + 40;
+            if (s_path >= 0 && s_path > best_sc) best_sc = s_path;
+            if (best_sc < 0) continue;
         }
+        i32 pos = sf_vis_n++;
+        if (sf_has_q) {
+            while (pos > 0 && sf_vis_sc[pos - 1] < best_sc) {
+                sf_vis_sc[pos] = sf_vis_sc[pos - 1];
+                sf_vis_idx[pos] = sf_vis_idx[pos - 1];
+                pos--;
+            }
+        }
+        sf_vis_sc[pos] = best_sc;
+        sf_vis_idx[pos] = (i32)i;
     }
 
     char hdr_buf[160];
-    if (st->sf_filter_buf[0]) {
+    if (sf_has_q) {
         cstr_fmt(hdr_buf, sizeof(hdr_buf), "Matching SoundFonts (%d of %u)  \xc2\xb7  Ctrl+F to search",
                  sf_vis_n, v->sf_count);
     } else {
@@ -2644,17 +2800,25 @@ internal void mp_draw_soundfonts_modal(App *app, AppState *st, const MediaAPI *m
     hdr->color = th->text_dim;
 
     i32 list_max_rows = active_midi ? 5 : 6;
+    i32 sf_max_scroll = Max(0, sf_vis_n - list_max_rows);
+    st->sf_modal_scroll = Clamp(0, st->sf_modal_scroll, sf_max_scroll);
     if (sf_vis_n > 0) {
+        b32 sf_kb_moved = 0;
         if (key_went_down(&app->input, KEY_DOWN) || key_repeat(&app->input, KEY_DOWN)) {
             st->sf_modal_choice = (st->sf_modal_choice + 1) % sf_vis_n;
+            sf_kb_moved = 1;
         }
         if (key_went_down(&app->input, KEY_UP) || key_repeat(&app->input, KEY_UP)) {
             st->sf_modal_choice = (st->sf_modal_choice + sf_vis_n - 1) % sf_vis_n;
+            sf_kb_moved = 1;
         }
         st->sf_modal_choice = Clamp(0, st->sf_modal_choice, sf_vis_n - 1);
-        if (st->sf_modal_choice < st->sf_modal_scroll) st->sf_modal_scroll = st->sf_modal_choice;
-        if (st->sf_modal_choice >= st->sf_modal_scroll + list_max_rows) {
-            st->sf_modal_scroll = st->sf_modal_choice - list_max_rows + 1;
+        if (sf_kb_moved) {
+            if (st->sf_modal_choice < st->sf_modal_scroll) st->sf_modal_scroll = st->sf_modal_choice;
+            if (st->sf_modal_choice >= st->sf_modal_scroll + list_max_rows) {
+                st->sf_modal_scroll = st->sf_modal_choice - list_max_rows + 1;
+            }
+            st->sf_modal_scroll = Clamp(0, st->sf_modal_scroll, sf_max_scroll);
         }
         if (key_went_down(&app->input, KEY_ENTER)) {
             const MediaSoundFontEntry *sel = &v->sf_entries[sf_vis_idx[st->sf_modal_choice]];
@@ -2675,16 +2839,57 @@ internal void mp_draw_soundfonts_modal(App *app, AppState *st, const MediaAPI *m
         st->sf_modal_choice = 0;
     }
 
-    if (sf_vis_n > list_max_rows) {
+    b32 sf_show_sb = (sf_vis_n > list_max_rows) ? 1 : 0;
+    if (sf_show_sb) {
         if (app->input.wheel_y != 0.0f) {
             f32 lines = get_scroll_lines(&app->input, list_max_rows);
-            st->sf_modal_scroll = Clamp(0, st->sf_modal_scroll - (i32)(app->input.wheel_y * lines),
-                                        sf_vis_n - list_max_rows);
+            f32 raw_d = -app->input.wheel_y * lines;
+            i32 delta = (i32)(raw_d >= 0.0f ? (raw_d + 0.5f) : (raw_d - 0.5f));
+            if (delta == 0) delta = (app->input.wheel_y < 0.0f) ? 1 : -1;
+            st->sf_modal_scroll = Clamp(0, st->sf_modal_scroll + delta, sf_max_scroll);
         }
-        st->sf_modal_scroll = Clamp(0, st->sf_modal_scroll, sf_vis_n - list_max_rows);
+        if (!mouse_button_is_held(&app->input, MOUSE_BUTTON_LEFT)) g_sfm_dragging_sb = 0;
+        if (g_sfm_has_sb_bounds && g_sfm_sb_bounds.h > 0) {
+            f32 ty0 = (f32)g_sfm_sb_bounds.y;
+            f32 th0 = (f32)g_sfm_sb_bounds.h;
+            f32 thumb_h = Max(20.0f, th0 * ((f32)list_max_rows / (f32)sf_vis_n));
+            if (thumb_h > th0) thumb_h = th0;
+            f32 travel = Max(1.0f, th0 - thumb_h);
+            f32 thumb_y = ty0 + travel * ((f32)st->sf_modal_scroll / (f32)Max(1, sf_max_scroll));
+            f32 mx0 = app->input.mouse_x;
+            f32 my0 = app->input.mouse_y;
+            b32 in_sb = (mx0 >= (f32)g_sfm_sb_bounds.x - 2.0f &&
+                         mx0 <= (f32)(g_sfm_sb_bounds.x + g_sfm_sb_bounds.w) + 2.0f &&
+                         my0 >= ty0 && my0 <= ty0 + th0) ? 1 : 0;
+            if (in_sb && mouse_button_went_down(&app->input, MOUSE_BUTTON_LEFT)) {
+                g_sfm_dragging_sb = 1;
+                if (my0 >= thumb_y && my0 <= thumb_y + thumb_h) {
+                    g_sfm_drag_grab_y = my0 - thumb_y;
+                } else {
+                    g_sfm_drag_grab_y = thumb_h * 0.5f;
+                    f32 t = Clamp(0.0f, (my0 - ty0 - g_sfm_drag_grab_y) / travel, 1.0f);
+                    st->sf_modal_scroll = Clamp(0, (i32)(t * (f32)sf_max_scroll + 0.5f), sf_max_scroll);
+                }
+            }
+            if (g_sfm_dragging_sb && mouse_button_is_held(&app->input, MOUSE_BUTTON_LEFT)) {
+                f32 t = Clamp(0.0f, (my0 - ty0 - g_sfm_drag_grab_y) / travel, 1.0f);
+                st->sf_modal_scroll = Clamp(0, (i32)(t * (f32)sf_max_scroll + 0.5f), sf_max_scroll);
+                ui_set_cursor(app, UI_CURSOR_HAND);
+            } else if (in_sb) {
+                ui_set_cursor(app, UI_CURSOR_HAND);
+            }
+        }
+        st->sf_modal_scroll = Clamp(0, st->sf_modal_scroll, sf_max_scroll);
     } else {
         st->sf_modal_scroll = 0;
+        g_sfm_dragging_sb = 0;
     }
+
+    UIWidget *sbrow = ui_row(app, "mp_sfm_brow");
+    sbrow->width = ui_fill();
+    sbrow->height = ui_fill();
+    sbrow->gap = sf_show_sb ? 6 : 0;
+    ui_begin(app, sbrow);
 
     UIWidget *slist = ui_column(app, "mp_sfm_list");
     slist->width = ui_fill();
@@ -2783,7 +2988,23 @@ internal void mp_draw_soundfonts_modal(App *app, AppState *st, const MediaAPI *m
             ui_end(app);
         }
     }
-    ui_end(app);
+    ui_end(app); /* slist */
+    if (sf_show_sb) {
+        UIWidget *sf_sb = ui_box(app, "mp_sfm_sb", UI_INTERACTIVE);
+        sf_sb->width = ui_px(10.0f);
+        sf_sb->height = ui_fill();
+        UISignal sb_sig = ui_signal(app, sf_sb);
+        MpModalSbDraw sbd;
+        MemoryZero(&sbd, sizeof(sbd));
+        sbd.thumb_frac = (f32)list_max_rows / (f32)Max(1, sf_vis_n);
+        sbd.scroll_frac = (f32)st->sf_modal_scroll / (f32)Max(1, sf_max_scroll);
+        sbd.hot = sb_sig.hovered;
+        sbd.dragging = g_sfm_dragging_sb;
+        sbd.out_bounds = &g_sfm_sb_bounds;
+        sbd.out_has_bounds = &g_sfm_has_sb_bounds;
+        ui_custom_draw(app, sf_sb, mp_draw_modal_sb, &sbd, sizeof(sbd));
+    }
+    ui_end(app); /* sbrow */
 
     UIWidget *arow = ui_row(app, "mp_sfm_acts");
     arow->width = ui_fill();

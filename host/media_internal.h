@@ -385,6 +385,7 @@ void media_set_normalize(b32 enabled);
 int  media_cstr_ends_with_ci(const char *s, const char *suffix);
 int  media_cstr_cmp_ci(const char *a, const char *b);
 int  media_cstr_contains_ci(const char *hay, const char *needle);
+i32  media_cstr_fuzzy_score(const char *hay, const char *needle);
 b32  media_path_eq(const char *a, const char *b);
 u64  media_path_hash(const char *s);
 b32  media_path_is_abs(const char *p);

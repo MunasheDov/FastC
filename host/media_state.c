@@ -1046,8 +1046,95 @@ static b32 filter_field_is_empty(const TrackItem *t, const char *field) {
     return !media_extra_tag_lookup(t->extra_tags, field, NULL, 0u);
 }
 
+static b32 media_is_word_sep(u8 c) {
+    return (c == ' ' || c == '_' || c == '-' || c == '/' || c == '\\' ||
+            c == '.' || c == '(' || c == '[' || c == ':' || c == '\x1f') ? 1 : 0;
+}
+
+/* Word-boundary-aware fuzzy match score (>= 0 on match, -1 on miss).
+ * Exact substring always matches with highest score (>= 1000).
+ * Fuzzy subsequence matches when compact or acronym/word-boundary aligned so 500-song
+ * libraries stay crisp without random scattered-letter noise. */
+i32 media_cstr_fuzzy_score(const char *hay, const char *needle) {
+    if (!needle || !needle[0]) return 1000;
+    if (!hay || !hay[0]) return -1;
+    usize hlen = (usize)cstr_len(hay);
+    usize nlen = (usize)cstr_len(needle);
+    if (nlen > hlen) return -1;
+
+    /* 1. Fast exact case-insensitive substring check (always top-ranked). */
+    for (usize i = 0; i + nlen <= hlen; ++i) {
+        usize k = 0u;
+        while (k < nlen && ascii_lower((u8)hay[i + k]) == ascii_lower((u8)needle[k])) k++;
+        if (k == nlen) {
+            i32 sc = 1200;
+            if (i == 0u) sc += 200;
+            else if (media_is_word_sep((u8)hay[i - 1u])) sc += 120;
+            i32 pen = (i < 200u) ? (i32)i : 200;
+            return sc - pen;
+        }
+    }
+
+    /* 2. Fuzzy subsequence scan (prefer word starts, camelCase, and tight spans). */
+    i32 best_score = -1;
+    for (usize start = 0; start < hlen; ++start) {
+        if (ascii_lower((u8)hay[start]) != ascii_lower((u8)needle[0])) continue;
+        if (start > 0u && !media_is_word_sep((u8)hay[start - 1u]) &&
+            !(hay[start] >= 'A' && hay[start] <= 'Z' && hay[start - 1u] >= 'a' && hay[start - 1u] <= 'z') &&
+            best_score >= 0) {
+            continue;
+        }
+        usize hi = start;
+        usize ni = 0u;
+        usize prev = start;
+        i32 score = 500;
+        i32 streak = 0;
+        usize b_hits = 0u;
+        while (hi < hlen && ni < nlen) {
+            if (ascii_lower((u8)hay[hi]) == ascii_lower((u8)needle[ni])) {
+                b32 is_bnd = (hi == 0u || media_is_word_sep((u8)hay[hi - 1u]) ||
+                              (hay[hi] >= 'A' && hay[hi] <= 'Z' && hay[hi - 1u] >= 'a' && hay[hi - 1u] <= 'z')) ? 1 : 0;
+                if (is_bnd) {
+                    b_hits++;
+                    score += 24;
+                }
+                if (ni > 0u) {
+                    if (hi == prev + 1u) {
+                        streak++;
+                        score += 14 + (streak < 6 ? streak * 4 : 24);
+                    } else {
+                        streak = 0;
+                        usize gap = hi - prev - 1u;
+                        score -= (gap < 20u) ? (i32)(gap * 2u) : 40;
+                    }
+                }
+                prev = hi;
+                ni++;
+            }
+            hi++;
+        }
+        if (ni < nlen) break;
+        usize span = prev - start + 1u;
+        b32 quality_ok = (nlen <= 2u)
+            ? ((span <= 24u || b_hits >= 1u) ? 1 : 0)
+            : ((span <= nlen * 4u + 8u || b_hits * 2u >= nlen) ? 1 : 0);
+        if (!quality_ok) continue;
+        score -= (i32)Min(span, (usize)200u);
+        if (score < 1) score = 1;
+        if (score > best_score) best_score = score;
+    }
+    return best_score;
+}
+
+static b32 filter_field_matches(const char *field, const char *val, b32 allow_fuzzy) {
+    if (!field || !field[0]) return 0;
+    if (!val || !val[0]) return 1;
+    if (!allow_fuzzy) return media_cstr_contains_ci(field, val) ? 1 : 0;
+    return media_cstr_fuzzy_score(field, val) >= 0 ? 1 : 0;
+}
+
 static b32 filter_term_matches(const TrackItem *t, const char *key, b32 has_key,
-                               const char *val, b32 empty_quoted) {
+                               const char *val, b32 empty_quoted, b32 allow_fuzzy) {
     if (has_key) {
         if (media_cstr_cmp_ci(key, "missing") == 0 || media_cstr_cmp_ci(key, "no") == 0) {
             return filter_field_is_empty(t, val);
@@ -1058,42 +1145,43 @@ static b32 filter_term_matches(const TrackItem *t, const char *key, b32 has_key,
         if (!val[0]) return 1;
         if (media_cstr_cmp_ci(key, "artist") == 0 || media_cstr_cmp_ci(key, "author") == 0 ||
             media_cstr_cmp_ci(key, "a") == 0) {
-            return (t->artist && media_cstr_contains_ci(t->artist, val)) ? 1 : 0;
+            return filter_field_matches(t->artist, val, allow_fuzzy);
         }
         if (media_cstr_cmp_ci(key, "album") == 0) {
-            return (t->album && media_cstr_contains_ci(t->album, val)) ? 1 : 0;
+            return filter_field_matches(t->album, val, allow_fuzzy);
         }
         if (media_cstr_cmp_ci(key, "title") == 0) {
-            return (t->title && media_cstr_contains_ci(t->title, val)) ? 1 : 0;
+            return filter_field_matches(t->title, val, allow_fuzzy);
         }
         if (media_cstr_cmp_ci(key, "genre") == 0) {
-            return (t->genre && media_cstr_contains_ci(t->genre, val)) ? 1 : 0;
+            return filter_field_matches(t->genre, val, allow_fuzzy);
         }
         if (media_cstr_cmp_ci(key, "year") == 0) {
             return filter_year_matches(t->year, val);
         }
         if (media_cstr_cmp_ci(key, "name") == 0 || media_cstr_cmp_ci(key, "file") == 0) {
-            return (media_cstr_contains_ci(t->name, val) || media_cstr_contains_ci(t->relpath, val)) ? 1 : 0;
+            return (filter_field_matches(t->name, val, allow_fuzzy) ||
+                    filter_field_matches(t->relpath, val, allow_fuzzy)) ? 1 : 0;
         }
         /* Arbitrary extended/custom tag key lookup (e.g., mood:chill, composer:bach, bpm:120). */
         char ex_val[MEDIA_TAG_STR_MAX];
         if (!media_extra_tag_lookup(t->extra_tags, key, ex_val, sizeof(ex_val))) return 0;
         if (val[0] == '*' && val[1] == '\0') return ex_val[0] != '\0';
-        return media_cstr_contains_ci(ex_val, val) ? 1 : 0;
+        return filter_field_matches(ex_val, val, allow_fuzzy);
     }
     if (!val[0]) return 1;
-    if (media_cstr_contains_ci(t->name, val)) return 1;
-    if (media_cstr_contains_ci(t->relpath, val)) return 1;
-    if (t->artist && media_cstr_contains_ci(t->artist, val)) return 1;
-    if (t->album && media_cstr_contains_ci(t->album, val)) return 1;
-    if (t->title && media_cstr_contains_ci(t->title, val)) return 1;
-    if (t->genre && media_cstr_contains_ci(t->genre, val)) return 1;
+    if (filter_field_matches(t->name, val, allow_fuzzy)) return 1;
+    if (filter_field_matches(t->relpath, val, allow_fuzzy)) return 1;
+    if (filter_field_matches(t->artist, val, allow_fuzzy)) return 1;
+    if (filter_field_matches(t->album, val, allow_fuzzy)) return 1;
+    if (filter_field_matches(t->title, val, allow_fuzzy)) return 1;
+    if (filter_field_matches(t->genre, val, allow_fuzzy)) return 1;
     if (t->year > 0u) {
         char ybuf[12];
         cstr_fmt(ybuf, sizeof(ybuf), "%u", (u32)t->year);
         if (media_cstr_contains_ci(ybuf, val)) return 1;
     }
-    if (t->extra_tags && media_cstr_contains_ci(t->extra_tags, val)) return 1;
+    if (filter_field_matches(t->extra_tags, val, allow_fuzzy)) return 1;
     return 0;
 }
 
@@ -1128,7 +1216,9 @@ static b32 media_track_matches_filter(const TrackItem *t, const char *q) {
             has_key = 1;
             p = scan + 1;
         }
+        b32 is_quoted = 0;
         if (*p == '"' || *p == '\'') {
+            is_quoted = 1;
             char qch = *p++;
             usize vw = 0u;
             while (*p && *p != qch) {
@@ -1154,7 +1244,8 @@ static b32 media_track_matches_filter(const TrackItem *t, const char *q) {
             }
             val[vw] = '\0';
         }
-        b32 hit = filter_term_matches(t, key, has_key, val, empty_quoted);
+        b32 allow_fuzzy = (!neg && !is_quoted) ? 1 : 0;
+        b32 hit = filter_term_matches(t, key, has_key, val, empty_quoted, allow_fuzzy);
         if (neg) hit = !hit;
         if (!hit) return 0;
     }

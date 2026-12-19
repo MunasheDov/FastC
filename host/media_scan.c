@@ -2360,6 +2360,7 @@ void media_browse_files(const char *dir_or_prefix, u32 mode) {
 
     char names[MEDIA_BROWSE_MAX][128];
     u8 is_dirs[MEDIA_BROWSE_MAX];
+    i32 scores[MEDIA_BROWSE_MAX];
     u32 count = 0;
     u32 item_n = 0;
     OsDir *d = os_dir_open(scan_dir);
@@ -2372,38 +2373,30 @@ void media_browse_files(const char *dir_or_prefix, u32 mode) {
             dir_entries++;
             if (ename[0] == '.' || !cst.exists) continue;
             if (cst.is_dir) {
-                if (plen > 0) {
-                    b32 match = 1;
-                    for (usize k = 0; k < plen; ++k) {
-                        if (ascii_lower((u8)ename[k]) != ascii_lower((u8)prefix[k])) {
-                            match = 0;
-                            break;
-                        }
-                    }
-                    if (!match) continue;
+                i32 sc = 0;
+                if (plen > 0u) {
+                    sc = media_cstr_fuzzy_score(ename, prefix);
+                    if (sc < 0) continue;
                 }
                 if (count < MEDIA_BROWSE_MAX) {
                     s8_copy_z(s8_from_cstr(ename), names[count], sizeof(names[count]));
                     is_dirs[count] = 1u;
+                    scores[count] = sc;
                     count++;
                 }
             } else if (cst.is_file) {
                 if (sf_mode) {
                     if (media_is_soundfont_filename(ename)) {
                         item_n++;
-                        if (plen > 0) {
-                            b32 match = 1;
-                            for (usize k = 0; k < plen; ++k) {
-                                if (ascii_lower((u8)ename[k]) != ascii_lower((u8)prefix[k])) {
-                                    match = 0;
-                                    break;
-                                }
-                            }
-                            if (!match) continue;
+                        i32 sc = 0;
+                        if (plen > 0u) {
+                            sc = media_cstr_fuzzy_score(ename, prefix);
+                            if (sc < 0) continue;
                         }
                         if (count < MEDIA_BROWSE_MAX) {
                             s8_copy_z(s8_from_cstr(ename), names[count], sizeof(names[count]));
                             is_dirs[count] = 0u;
+                            scores[count] = sc;
                             count++;
                         }
                     }
@@ -2415,16 +2408,19 @@ void media_browse_files(const char *dir_or_prefix, u32 mode) {
         os_dir_close(d);
     }
 
-    /* Insertion sort: SoundFont files first (or dirs first? Dirs first is standard & clean!),
-     * then SoundFont files, each group sorted case-insensitively. */
+    /* Sort: when fuzzy-filtering by prefix, rank highest score first; otherwise dirs first, alphabetical. */
+    b32 has_prefix = (prefix[0] != '\0') ? 1 : 0;
     for (u32 i = 1; i < count; ++i) {
         char key[128];
         u8 kdir = is_dirs[i];
+        i32 ksc = scores[i];
         s8_copy_z(s8_from_cstr(names[i]), key, sizeof(key));
         u32 j = i;
         while (j > 0) {
             b32 prev_after = 0;
-            if (is_dirs[j - 1] != kdir) {
+            if (has_prefix && scores[j - 1] != ksc) {
+                prev_after = scores[j - 1] < ksc;
+            } else if (is_dirs[j - 1] != kdir) {
                 prev_after = is_dirs[j - 1] < kdir;
             } else {
                 prev_after = media_cstr_cmp_ci(names[j - 1], key) > 0;
@@ -2432,10 +2428,12 @@ void media_browse_files(const char *dir_or_prefix, u32 mode) {
             if (!prev_after) break;
             s8_copy_z(s8_from_cstr(names[j - 1]), names[j], sizeof(names[j]));
             is_dirs[j] = is_dirs[j - 1];
+            scores[j] = scores[j - 1];
             j--;
         }
         s8_copy_z(s8_from_cstr(key), names[j], sizeof(names[j]));
         is_dirs[j] = kdir;
+        scores[j] = ksc;
     }
 
     os_mutex_lock(g_media.mu);

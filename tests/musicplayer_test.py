@@ -684,7 +684,46 @@ def shard_core(root_tmp: Path):
         assert "handled=1" in drop_r, f"expected folder drop handled=1: {drop_r}"
         s.wait_scan(4)
         assert s.state()["modal"] == "0", "dropping a folder onto the window should dismiss folder modal"
-        print("[9/14] Command Palette, Folder Picker selection/paste & folder drag-drop: PASS")
+
+        # 9a-2. Command Palette: scrollbar, wheel scrolling while hovered, gap-click safety, mouse click & fuzzy match
+        s.ctrl_key("p")
+        s.step(2)
+        w_pal = s.widgets()
+        assert "mp_m_pal__sb" in w_pal, f"Command Palette scrollbar missing: {list(w_pal.keys())}"
+        assert "mp_m_pal__r0" in w_pal and "mp_m_pal__r1" in w_pal
+        assert "issues=0" in s.cmd("audit layout"), f"Command Palette layout audit failed: {s.cmd('audit layout')}"
+        # Clicking non-interactive header/padding inside the Command Palette card must NOT dismiss the modal!
+        hdr_x = w_pal["mp_m_pal__r0"]["x"] + 20
+        hdr_y = w_pal["mp_m_pal__close"]["cy"]
+        s.cmd(f"input click {hdr_x} {hdr_y}")
+        s.step(2)
+        assert s.state()["modal"] == "2", "Clicking header inside Command Palette wrongly dismissed modal!"
+        # Hovering row 2 and scrolling wheel down must scroll the list (NOT snap back to row 2!)
+        r2 = w_pal["mp_m_pal__r2"]
+        s.cmd(f"input move {r2['cx']} {r2['cy']}")
+        s.step(1)
+        s.cmd("input scroll 0 -3")
+        s.step(2)
+        w_pal_sc = s.widgets()
+        assert "mp_m_pal__r0" not in w_pal_sc, f"Wheel down did not scroll Command Palette: {list(w_pal_sc.keys())}"
+        # Clicking near bottom of scrollbar jumps near the end of the 40 commands!
+        sb = w_pal_sc["mp_m_pal__sb"]
+        s.cmd(f"input click {sb['cx']} {sb['y'] + sb['h'] - 8}")
+        s.step(2)
+        w_pal_bot = s.widgets()
+        assert any(k.startswith("mp_m_pal__r3") for k in w_pal_bot), (
+            f"Clicking bottom of Command Palette scrollbar did not jump to bottom: {list(w_pal_bot.keys())}"
+        )
+        # Multi-word out-of-order fuzzy search ("crop clear" -> "Clear Song Crop") + mouse click execution!
+        s.cmd("input text crop clear")
+        s.step(2)
+        assert any("Clear Song Crop" in t for t in s.texts()), f"Out-of-order fuzzy search failed: {s.texts()[:20]}"
+        w_pal_q = s.widgets()
+        assert "mp_m_pal__r0" in w_pal_q, f"Filtered palette row 0 missing: {list(w_pal_q.keys())}"
+        s.cmd("input click-widget mp_m_pal__r0")
+        s.step(2)
+        assert s.state()["modal"] == "0", "Clicking Command Palette row did not execute & close modal"
+        print("[9/14] Command Palette (scrollbar, wheel, mouse click, fuzzy), Folder Picker & drag-drop: PASS")
 
         # 9b. Live-preview Font Size dropdown (stable 14px self-size, hover preview, Esc revert, click commit, audit=0)
         s.cmd("input click-widget mp_font_dd")
@@ -1828,6 +1867,15 @@ def shard_tags(root_tmp: Path):
         set_filter("-artist:bob mood:chill")
         assert any("Music (2 / 5" in t for t in st1.texts()), f"combined -artist:bob mood:chill failed: {st1.texts()[:6]}"
 
+        # Fuzzy finding in Library Track Filter (unquoted free-text & tag values)
+        set_filter("strl")
+        assert any("Music (1 / 5" in t for t in st1.texts()), f"fuzzy 'strl' did not match Starlight: {st1.texts()[:8]}"
+        assert st1.widgets()["ln_0"]["label"] == "t1_starlight.mp3"
+        set_filter("author:alc")
+        assert any("Music (1 / 5" in t for t in st1.texts()), f"fuzzy 'author:alc' did not match Alice: {st1.texts()[:8]}"
+        set_filter("skmt")
+        assert any("Music (1 / 5" in t for t in st1.texts()), f"fuzzy 'skmt' did not match sakamoto: {st1.texts()[:8]}"
+
         set_filter("")
         assert any("Music (5 ·" in t for t in st1.texts()), f"filter clear failed: {st1.texts()[:6]}"
 
@@ -2647,14 +2695,14 @@ def shard_tags(root_tmp: Path):
             f"MIDI SoundFonts modal/search did not open: {list(w_sfm.keys())}"
         )
         assert "issues=0" in ssf1.cmd("audit layout"), f"MIDI SoundFonts modal layout audit failed: {ssf1.cmd('audit layout')}"
-        # Ctrl+F focuses SoundFont search box and filters live
+        # Ctrl+F focuses SoundFont search box and fuzzy-filters live ("cbrs" -> CustomBrass)
         ssf1.ctrl_key("f")
         ssf1.step(1)
-        ssf1.cmd("input text CustomBrass")
+        ssf1.cmd("input text cbrs")
         ssf1.step(2)
         w_sfm_flt = ssf1.widgets()
         sf_btns = [v["label"] for k, v in w_sfm_flt.items() if k.startswith("mp_sfb_")]
-        assert len(sf_btns) == 1 and "CustomBrass" in sf_btns[0], f"SoundFont search filter failed: {sf_btns}"
+        assert len(sf_btns) == 1 and "CustomBrass" in sf_btns[0], f"SoundFont fuzzy search filter failed: {sf_btns}"
         assert "mp_sfx_0" in w_sfm_flt, f"Remove button missing on filtered SoundFont: {w_sfm_flt.keys()}"
         # First Esc clears the SoundFont search filter while keeping the modal open
         ssf1.cmd("input key esc")
