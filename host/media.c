@@ -1490,11 +1490,15 @@ static void media_playback_thread(void *arg) {
             }
 
             os_mutex_lock(g_media.mu);
-            g_media.view->position_sec = hit_end ? eff_end : pos;
-            if (hit_end) {
-                is_playing = 0;
-                g_media.view->playing = 0;
-                advance_track_locked(+1, 1);
+            /* Do not clobber a freshly queued open/seek/stop/crop with a pre-command position. */
+            if (!(g_media.cmd_mask & (MEDIA_CMD_BIT_OPEN | MEDIA_CMD_BIT_SEEK |
+                                      MEDIA_CMD_BIT_STOP | MEDIA_CMD_BIT_CROP))) {
+                g_media.view->position_sec = hit_end ? eff_end : pos;
+                if (hit_end) {
+                    is_playing = 0;
+                    g_media.view->playing = 0;
+                    advance_track_locked(+1, 1);
+                }
             }
             os_mutex_unlock(g_media.mu);
             bump_view_rev();

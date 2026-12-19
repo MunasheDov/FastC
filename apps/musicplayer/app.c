@@ -317,9 +317,10 @@ internal void mp_draw_wave_popover(App *app, DrawRect bounds, void *raw) {
     bd->radii[0] = bd->radii[1] = bd->radii[2] = bd->radii[3] = 4.0f;
 
     /* Plot region aligned 1:1 horizontally with scrubber rail below (pad_x = 10px). */
+    f32 hdr_h = Max(20.0f, app->text.size + 6.0f);
     f32 plot_x = bx + 10.0f;
     f32 plot_w = Max(16.0f, bw - 20.0f);
-    f32 plot_top = by + 20.0f;
+    f32 plot_top = by + hdr_h;
     f32 plot_bot = by + bh - 6.0f;
     f32 plot_h = Max(12.0f, plot_bot - plot_top);
 
@@ -461,13 +462,13 @@ internal void mp_draw_wave_popover(App *app, DrawRect bounds, void *raw) {
 
     DrawRect info_clip = draw_rect((i32)plot_x, bounds.y,
                                    (i32)Max(8.0f, show_right ? (plot_w - right_w - 12.0f) : plot_w),
-                                   20);
-    app_text(app, plot_x, by + 4.0f, info_clip, th->text_muted, UI_MONO, "%s", info);
+                                   (i32)hdr_h);
+    app_text(app, plot_x, by + 3.0f, info_clip, th->text_muted, UI_MONO, "%s", info);
 
     if (show_right) {
         DrawRect r_clip = draw_rect((i32)(plot_x + plot_w - right_w - 2.0f), bounds.y,
-                                    (i32)(right_w + 4.0f), 20);
-        app_text(app, plot_x + plot_w - right_w, by + 4.0f, r_clip, th->text_dim, 0, "%s", right_lbl);
+                                    (i32)(right_w + 4.0f), (i32)hdr_h);
+        app_text(app, plot_x + plot_w - right_w, by + 3.0f, r_clip, th->text_dim, 0, "%s", right_lbl);
     }
 }
 
@@ -1079,6 +1080,21 @@ void setup(App *app, AppState *st) {
     }
 }
 
+enum { OPT_POS = 1u, OPT_CROP = 2u };
+
+internal void mp_opt_pos(AppState *st, const MediaView *v, f32 pos) {
+    st->opt_view_rev = v->revision;
+    st->opt_pos = Max(0.0f, pos);
+    st->opt_mask |= OPT_POS;
+}
+
+internal void mp_opt_crop(AppState *st, const MediaView *v, f32 cs, f32 ce) {
+    st->opt_view_rev = v->revision;
+    st->opt_crop_start = Max(0.0f, cs);
+    st->opt_crop_end = Max(0.0f, ce);
+    st->opt_mask |= OPT_CROP;
+}
+
 void draw(App *app, AppState *st) {
     const UITheme *th = ui_theme();
     const MediaAPI *m = (app->host && app->host->media) ? app->host->media : NULL;
@@ -1107,6 +1123,12 @@ void draw(App *app, AppState *st) {
     if (!v->music_dir[0] && !v->scan_busy && m->set_app_name) {
         m->set_app_name("musicplayer");
     }
+
+    /* Clear optimistic scrubber overrides once Host publishes a newer MediaView revision. */
+    if (st->opt_mask && v->revision != st->opt_view_rev) {
+        st->opt_mask = 0;
+    }
+    b32 media_cmd_sent = 0;
 
     /* Unified Ctrl+Z / Ctrl+Y sync with Host dynamic playlist/crop snapshots. */
     if (st->media_undo_cursor != st->synced_undo_cursor) {
@@ -1144,9 +1166,9 @@ void draw(App *app, AppState *st) {
     }
     f32 live_font_px = MP_FONT_SIZES[Clamp(0, st->font_preview_idx, MP_FONT_COUNT - 1)];
     app->text.size = live_font_px;
-    i32 pane_title_h = Max(26, (i32)(live_font_px * 1.80f + 0.5f));
-    i32 hdr_row_h    = Max(24, (i32)(live_font_px * 1.70f + 0.5f));
-    i32 list_row_h   = Max(22, (i32)(live_font_px * 1.65f + 0.5f));
+    i32 pane_title_h = Max(24, (i32)(live_font_px + 14.0f));
+    i32 hdr_row_h    = Max(22, (i32)(live_font_px + 12.0f));
+    i32 list_row_h   = Max(20, (i32)(live_font_px + 10.0f));
     i32 title_ctrl_h = pane_title_h - 6;
 
     /* Dynamic Window Title: app name + currently playing song. */
@@ -1178,24 +1200,48 @@ void draw(App *app, AppState *st) {
                 if (m->set_paused) m->set_paused(v->playing ? 1 : 0);
             } else if (v->playlist_count > 0 && m->play_playlist_row) {
                 m->play_playlist_row(0);
+                mp_opt_pos(st, v, 0.0f);
+                media_cmd_sent = 1;
             } else if (v->filtered_tracks > 0 && m->play_library_row) {
                 m->play_library_row(0);
+                mp_opt_pos(st, v, 0.0f);
+                media_cmd_sent = 1;
             }
         } else if (key_went_down(&app->input, KEY_LEFT) && v->has_track && m->seek) {
-            m->seek(v->position_sec - 5.0f);
+            f32 base_p = (st->opt_mask & OPT_POS) ? st->opt_pos : v->position_sec;
+            f32 next_p = Max(0.0f, base_p - 5.0f);
+            m->seek(next_p);
+            mp_opt_pos(st, v, next_p);
+            media_cmd_sent = 1;
         } else if (key_went_down(&app->input, KEY_RIGHT) && v->has_track && m->seek) {
-            m->seek(v->position_sec + 5.0f);
+            f32 base_p = (st->opt_mask & OPT_POS) ? st->opt_pos : v->position_sec;
+            f32 next_p = Min(v->duration_sec, base_p + 5.0f);
+            m->seek(next_p);
+            mp_opt_pos(st, v, next_p);
+            media_cmd_sent = 1;
         } else if (key_went_down(&app->input, KEY_HOME) && m->to_start) {
             m->to_start();
+            mp_opt_pos(st, v, v->crop_start_sec);
+            media_cmd_sent = 1;
         } else if (key_went_down(&app->input, KEY_END) && m->to_end) {
             m->to_end();
+            mp_opt_pos(st, v, 0.0f);
+            media_cmd_sent = 1;
         } else if (key_went_down(&app->input, 'i') && v->has_track && m->set_crop) {
+            f32 p = (st->opt_mask & OPT_POS) ? st->opt_pos : v->position_sec;
+            f32 ce = (st->opt_mask & OPT_CROP) ? st->opt_crop_end : v->crop_end_sec;
             mp_record_media_undo(app, st);
-            m->set_crop(v->position_sec, v->crop_end_sec, 1);
+            m->set_crop(p, ce, 1);
+            mp_opt_crop(st, v, p, ce);
+            media_cmd_sent = 1;
             undo_commit(app);
         } else if (key_went_down(&app->input, 'o') && v->has_track && m->set_crop) {
+            f32 p = (st->opt_mask & OPT_POS) ? st->opt_pos : v->position_sec;
+            f32 cs = (st->opt_mask & OPT_CROP) ? st->opt_crop_start : v->crop_start_sec;
             mp_record_media_undo(app, st);
-            m->set_crop(v->crop_start_sec, v->position_sec, 1);
+            m->set_crop(cs, p, 1);
+            mp_opt_crop(st, v, cs, p);
+            media_cmd_sent = 1;
             undo_commit(app);
         } else if (key_went_down(&app->input, 'm') && m->set_volume) {
             undo_push(app, &st->muted, sizeof(st->muted));
@@ -1238,6 +1284,8 @@ void draw(App *app, AppState *st) {
             } else if (st->pl_drag_from >= 0 && (u32)st->pl_drag_from < v->playlist_count) {
                 /* Clean single-click on a Playlist row plays immediately. */
                 if (m->play_playlist_row) m->play_playlist_row((u32)st->pl_drag_from);
+                mp_opt_pos(st, v, 0.0f);
+                media_cmd_sent = 1;
                 if (st->split_ratio > 0.48f) {
                     undo_push(app, &st->split_ratio, sizeof(st->split_ratio));
                     st->split_ratio = 0.44f;
@@ -1247,9 +1295,14 @@ void draw(App *app, AppState *st) {
             st->paint_dirty = 0;
         } else if (st->drag_mode == DRAG_PAINT_REMOVE) {
             mp_commit_paint_remove(app, st, m, v);
+        } else if (st->drag_mode == DRAG_SCRUB) {
+            mp_opt_pos(st, v, st->scrub_preview_sec);
+            media_cmd_sent = 1;
         } else if (st->drag_mode == DRAG_CROP_START || st->drag_mode == DRAG_CROP_END) {
             mp_record_media_undo(app, st);
             if (m->set_crop) m->set_crop(st->crop_preview_start, st->crop_preview_end, 1);
+            mp_opt_crop(st, v, st->crop_preview_start, st->crop_preview_end);
+            media_cmd_sent = 1;
             undo_commit(app);
         } else if (st->drag_mode == DRAG_PANE_SPLIT || st->drag_mode == DRAG_COL_LEN ||
                    st->drag_mode == DRAG_COL_DATE || st->drag_mode == DRAG_COL_PL_LEN) {
@@ -1601,6 +1654,8 @@ void draw(App *app, AppState *st) {
                     }
                 } else {
                     if (m->play_library_row) m->play_library_row(abs_idx);
+                    mp_opt_pos(st, v, 0.0f);
+                    media_cmd_sent = 1;
                     if (st->split_ratio < 0.62f) {
                         undo_push(app, &st->split_ratio, sizeof(st->split_ratio));
                         st->split_ratio = 0.66f;
@@ -1984,10 +2039,14 @@ void draw(App *app, AppState *st) {
 
     f32 cur_dur = v->duration_sec;
     f32 cur_cs  = (st->drag_mode == DRAG_CROP_START || st->drag_mode == DRAG_CROP_END)
-                ? st->crop_preview_start : v->crop_start_sec;
+                ? st->crop_preview_start
+                : ((st->opt_mask & OPT_CROP) ? st->opt_crop_start : v->crop_start_sec);
     f32 cur_ce  = (st->drag_mode == DRAG_CROP_START || st->drag_mode == DRAG_CROP_END)
-                ? st->crop_preview_end : v->crop_end_sec;
-    f32 cur_pos = (st->drag_mode == DRAG_SCRUB) ? st->scrub_preview_sec : v->position_sec;
+                ? st->crop_preview_end
+                : ((st->opt_mask & OPT_CROP) ? st->opt_crop_end : v->crop_end_sec);
+    f32 cur_pos = (st->drag_mode == DRAG_SCRUB)
+                ? st->scrub_preview_sec
+                : ((st->opt_mask & OPT_POS) ? st->opt_pos : v->position_sec);
     f32 eff_end = (cur_ce > cur_cs + 0.05f && cur_ce < cur_dur - 0.02f) ? cur_ce : cur_dur;
     b32 is_cropped = v->has_track && (cur_cs > 0.01f || (cur_ce > 0.05f && cur_ce < cur_dur - 0.02f));
 
@@ -2032,6 +2091,8 @@ void draw(App *app, AppState *st) {
                     if (next_s != cur_cs) {
                         mp_record_media_undo(app, st);
                         m->set_crop(next_s, cur_ce, 1);
+                        mp_opt_crop(st, v, next_s, cur_ce);
+                        media_cmd_sent = 1;
                         undo_commit(app);
                     }
                 } else if (hover_part == 3 && m->set_crop) {
@@ -2042,11 +2103,16 @@ void draw(App *app, AppState *st) {
                     if (store_e != cur_ce) {
                         mp_record_media_undo(app, st);
                         m->set_crop(cur_cs, store_e, 1);
+                        mp_opt_crop(st, v, cur_cs, store_e);
+                        media_cmd_sent = 1;
                         undo_commit(app);
                     }
                 } else if (hover_part == 1 && m->seek) {
                     f32 delta = app->input.wheel_y * (shift_held ? 0.5f : 3.0f);
-                    m->seek(Clamp(cur_cs, v->position_sec + delta, eff_end));
+                    f32 next_p = Clamp(cur_cs, cur_pos + delta, eff_end);
+                    m->seek(next_p);
+                    mp_opt_pos(st, v, next_p);
+                    media_cmd_sent = 1;
                 }
             }
 
@@ -2064,6 +2130,8 @@ void draw(App *app, AppState *st) {
                     st->drag_mode = DRAG_SCRUB;
                     st->scrub_preview_sec = Clamp(cur_cs, t, eff_end);
                     if (m->seek) m->seek(st->scrub_preview_sec);
+                    mp_opt_pos(st, v, st->scrub_preview_sec);
+                    media_cmd_sent = 1;
                 }
             }
         }
@@ -2072,6 +2140,8 @@ void draw(App *app, AppState *st) {
             if (st->drag_mode == DRAG_SCRUB) {
                 st->scrub_preview_sec = Clamp(cur_cs, t, eff_end);
                 if (m->seek) m->seek(st->scrub_preview_sec);
+                mp_opt_pos(st, v, st->scrub_preview_sec);
+                media_cmd_sent = 1;
             } else if (st->drag_mode == DRAG_CROP_START) {
                 /* Visual-only preview while dragging (commits cleanly on release; zero seek stutter). */
                 f32 max_s = Max(0.0f, (st->crop_preview_end > 0.05f ? st->crop_preview_end : cur_dur) - 0.25f);
@@ -2084,19 +2154,22 @@ void draw(App *app, AppState *st) {
         }
     }
 
+    /* Recompute live scrubber/crop coordinates immediately after scrubber input (zero 1-frame lag). */
+    cur_cs  = (st->drag_mode == DRAG_CROP_START || st->drag_mode == DRAG_CROP_END)
+            ? st->crop_preview_start
+            : ((st->opt_mask & OPT_CROP) ? st->opt_crop_start : v->crop_start_sec);
+    cur_ce  = (st->drag_mode == DRAG_CROP_START || st->drag_mode == DRAG_CROP_END)
+            ? st->crop_preview_end
+            : ((st->opt_mask & OPT_CROP) ? st->opt_crop_end : v->crop_end_sec);
+    cur_pos = (st->drag_mode == DRAG_SCRUB)
+            ? st->scrub_preview_sec
+            : ((st->opt_mask & OPT_POS) ? st->opt_pos : v->position_sec);
+    eff_end = (cur_ce > cur_cs + 0.05f && cur_ce < cur_dur - 0.02f) ? cur_ce : cur_dur;
+    is_cropped = v->has_track && (cur_cs > 0.01f || (cur_ce > 0.05f && cur_ce < cur_dur - 0.02f));
+
     UIWidget *scrub_w = ui_column(app, "mp_scrubber");
     scrub_w->width = ui_fill();
     scrub_w->height = ui_px((f32)s_h);
-    ScrubberDrawData sdata = {
-        .duration = cur_dur,
-        .position = cur_pos,
-        .crop_start = cur_cs,
-        .crop_end = cur_ce,
-        .has_track = v->has_track,
-        .drag_mode = st->drag_mode,
-        .hover_part = hover_part,
-    };
-    ui_custom_draw(app, scrub_w, mp_draw_scrubber, &sdata, sizeof(sdata));
 
     /* Always show tabular time readout (00:00 / 00:00 when idle). */
     char time_buf[48];
@@ -2124,7 +2197,9 @@ void draw(App *app, AppState *st) {
     UISignal in_sig = ui_signal(app, in_btn);
     if (!modal_open && v->has_track && in_sig.clicked && m->set_crop) {
         mp_record_media_undo(app, st);
-        m->set_crop(v->position_sec, v->crop_end_sec, 1);
+        m->set_crop(cur_pos, cur_ce, 1);
+        mp_opt_crop(st, v, cur_pos, cur_ce);
+        media_cmd_sent = 1;
         undo_commit(app);
     }
 
@@ -2138,7 +2213,9 @@ void draw(App *app, AppState *st) {
     UISignal out_sig = ui_signal(app, out_btn);
     if (!modal_open && v->has_track && out_sig.clicked && m->set_crop) {
         mp_record_media_undo(app, st);
-        m->set_crop(v->crop_start_sec, v->position_sec, 1);
+        m->set_crop(cur_cs, cur_pos, 1);
+        mp_opt_crop(st, v, cur_cs, cur_pos);
+        media_cmd_sent = 1;
         undo_commit(app);
     }
 
@@ -2152,6 +2229,8 @@ void draw(App *app, AppState *st) {
     if (!modal_open && is_cropped && clr_sig.clicked && m->clear_crop) {
         mp_record_media_undo(app, st);
         m->clear_crop();
+        mp_opt_crop(st, v, 0.0f, 0.0f);
+        media_cmd_sent = 1;
         undo_commit(app);
     }
     ui_end(app); /* mp_scrub_bar */
@@ -2169,7 +2248,11 @@ void draw(App *app, AppState *st) {
     btn_start->height = ui_px(26);
     btn_start->tooltip = "Previous / Restart  (Home)";
     if (modal_open) btn_start->flags |= UI_DISABLED;
-    if (!modal_open && ui_clicked(app, btn_start) && m->to_start) m->to_start();
+    if (!modal_open && ui_clicked(app, btn_start) && m->to_start) {
+        m->to_start();
+        mp_opt_pos(st, v, cur_cs);
+        media_cmd_sent = 1;
+    }
 
     UIWidget *btn_back5 = ui_button(app, "mp_back5", "-5s");
     ui_apply_role(btn_back5, UI_ROLE_QUIET);
@@ -2179,7 +2262,12 @@ void draw(App *app, AppState *st) {
     btn_back5->flags |= UI_ELLIPSIS;
     btn_back5->tooltip = "Seek Backward 5s  (Left)";
     if (!v->has_track || modal_open) btn_back5->flags |= UI_DISABLED;
-    if (!modal_open && v->has_track && ui_clicked(app, btn_back5) && m->seek) m->seek(v->position_sec - 5.0f);
+    if (!modal_open && v->has_track && ui_clicked(app, btn_back5) && m->seek) {
+        f32 next_p = Clamp(cur_cs, cur_pos - 5.0f, eff_end);
+        m->seek(next_p);
+        mp_opt_pos(st, v, next_p);
+        media_cmd_sent = 1;
+    }
 
     /* Focal Play/Pause button: calm neutral elevated chrome (no loud blue highlight), crisp icon, no tooltip. */
     UIWidget *btn_play = ui_button(app, "mp_play", "");
@@ -2192,10 +2280,15 @@ void draw(App *app, AppState *st) {
     if (!modal_open && ui_clicked(app, btn_play)) {
         if (v->has_track) {
             if (m->set_paused) m->set_paused(v->playing ? 1 : 0);
+            media_cmd_sent = 1;
         } else if (v->playlist_count > 0 && m->play_playlist_row) {
             m->play_playlist_row(0);
+            mp_opt_pos(st, v, 0.0f);
+            media_cmd_sent = 1;
         } else if (v->filtered_tracks > 0 && m->play_library_row) {
             m->play_library_row(0);
+            mp_opt_pos(st, v, 0.0f);
+            media_cmd_sent = 1;
         }
     }
 
@@ -2207,7 +2300,12 @@ void draw(App *app, AppState *st) {
     btn_fwd5->flags |= UI_ELLIPSIS;
     btn_fwd5->tooltip = "Seek Forward 5s  (Right)";
     if (!v->has_track || modal_open) btn_fwd5->flags |= UI_DISABLED;
-    if (!modal_open && v->has_track && ui_clicked(app, btn_fwd5) && m->seek) m->seek(v->position_sec + 5.0f);
+    if (!modal_open && v->has_track && ui_clicked(app, btn_fwd5) && m->seek) {
+        f32 next_p = Clamp(cur_cs, cur_pos + 5.0f, eff_end);
+        m->seek(next_p);
+        mp_opt_pos(st, v, next_p);
+        media_cmd_sent = 1;
+    }
 
     UIWidget *btn_end = ui_button(app, "mp_to_end", "");
     ui_apply_role(btn_end, UI_ROLE_QUIET);
@@ -2216,7 +2314,11 @@ void draw(App *app, AppState *st) {
     btn_end->height = ui_px(26);
     btn_end->tooltip = "Next Track  (End)";
     if (modal_open) btn_end->flags |= UI_DISABLED;
-    if (!modal_open && ui_clicked(app, btn_end) && m->to_end) m->to_end();
+    if (!modal_open && ui_clicked(app, btn_end) && m->to_end) {
+        m->to_end();
+        mp_opt_pos(st, v, 0.0f);
+        media_cmd_sent = 1;
+    }
 
     UIWidget *tsep1 = ui_column(app, "mp_tsep1");
     tsep1->width = ui_px(7);
@@ -2333,6 +2435,27 @@ void draw(App *app, AppState *st) {
     ui_end(app); /* mp_trans */
     ui_end(app); /* mp_root */
 
+    /* Finalize scrubber & waveform draw state AFTER all crop/transport buttons ran (zero stale frame!). */
+    cur_cs  = (st->drag_mode == DRAG_CROP_START || st->drag_mode == DRAG_CROP_END)
+            ? st->crop_preview_start
+            : ((st->opt_mask & OPT_CROP) ? st->opt_crop_start : v->crop_start_sec);
+    cur_ce  = (st->drag_mode == DRAG_CROP_START || st->drag_mode == DRAG_CROP_END)
+            ? st->crop_preview_end
+            : ((st->opt_mask & OPT_CROP) ? st->opt_crop_end : v->crop_end_sec);
+    cur_pos = (st->drag_mode == DRAG_SCRUB)
+            ? st->scrub_preview_sec
+            : ((st->opt_mask & OPT_POS) ? st->opt_pos : v->position_sec);
+    ScrubberDrawData sdata = {
+        .duration = cur_dur,
+        .position = cur_pos,
+        .crop_start = cur_cs,
+        .crop_end = cur_ce,
+        .has_track = v->has_track,
+        .drag_mode = st->drag_mode,
+        .hover_part = hover_part,
+    };
+    ui_custom_draw(app, scrub_w, mp_draw_scrubber, &sdata, sizeof(sdata));
+
     /* Contextual Tufte Audio Strength Graph Popover above scrubber when cropping or scrubbing. */
     b32 show_wave = (!modal_open && v->has_track && cur_dur > 0.01f &&
                      (st->drag_mode == DRAG_SCRUB ||
@@ -2388,9 +2511,9 @@ void draw(App *app, AppState *st) {
         mp_draw_palette_modal(app, st, m, v);
     }
 
-    /* Target VSync continuously while playing, scanning, analyzing, dragging, or live-previewing font size. */
+    /* Target VSync continuously while playing, scanning, analyzing, dragging, or applying live UI/media updates. */
     app->window.event_driven = (!v->playing && !v->scan_busy &&
                                 !(v->has_track && !v->wave_ready) &&
-                                !font_changed &&
+                                !font_changed && !media_cmd_sent &&
                                 st->drag_mode == DRAG_NONE);
 }

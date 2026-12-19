@@ -102,6 +102,7 @@ typedef struct {
     char    *text;
     u32      text_len;
     u32      text_cap;
+    f32      font_px;
     DrawRect  clip_stack[DRAW_STREAM_CLIP_STACK_MAX];
     i32      clip_depth;
     DrawRect  active_clip;
@@ -173,6 +174,7 @@ static inline void draw_stream_reset(DrawStream *ds) {
     if (!ds) return;
     ds->cmd_count = 0;
     ds->text_len = 0;
+    ds->font_px = 0.0f;
     ds->clip_depth = 0;
     ds->active_clip_valid = 0;
 }

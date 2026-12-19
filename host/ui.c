@@ -243,7 +243,8 @@ void ui_blit_draw_stream(App *a, DrawRect bounds, const DrawStream *src) {
                 DrawVec2 pos = c->u.text.pos;
                 pos.x += bounds.x;
                 pos.y += bounds.y;
-                draw_stream_text_sized_raw(ds, c->u.text.font_tag, c->u.text.font_px, pos, c->u.text.color,
+                f32 eff_px = (c->u.text.font_px > 0.0f) ? c->u.text.font_px : src->font_px;
+                draw_stream_text_sized_raw(ds, c->u.text.font_tag, eff_px, pos, c->u.text.color,
                                            src->text + c->u.text.text_off, (i32)c->u.text.text_len);
                 break;
             }
@@ -1863,6 +1864,7 @@ FrameOutput fastc_end(App *a) {
     DrawStream *ds = u->ds;
     if (ds) {
         draw_stream_reset(ds);
+        ds->font_px = a->text.size;
         draw_stream_push_clip(ds, screen);
         draw_stream_set_clip(ds, screen);
         draw_stream_rect(ds, screen, draw_color(27, 29, 34, 255));

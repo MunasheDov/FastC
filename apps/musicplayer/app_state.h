@@ -36,7 +36,11 @@ typedef struct {
     int font_idx;
     int font_preview_idx;
     int last_font_idx;
-    int reserved0;
+    u32 opt_view_rev;
+    u32 opt_mask;
+    float opt_pos;
+    float opt_crop_start;
+    float opt_crop_end;
     char picker_path[256];
     char last_browse_sent[256];
     char palette_query[128];

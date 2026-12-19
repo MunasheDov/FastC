@@ -29,6 +29,10 @@ static void paint_copied_ctx(App *a, DrawRect bounds, void *data) {
     assert(vals && vals[0] == 1337 && vals[1] == 42);
     app_rect(a, 0, 0, 10, 10, draw_color(7, 8, 9, 255));
 }
+static void blit_child_stream_cb(App *a, DrawRect bounds, void *data) {
+    const DrawStream *child = *(const DrawStream *const *)data;
+    ui_blit_draw_stream(a, bounds, child);
+}
 static void paint(App *a, DrawRect bounds, void *data) {
     assert(bounds.x==10 && bounds.y==10 && bounds.w==147 && bounds.h==32);
     (*(int *)data)++;
@@ -1530,6 +1534,38 @@ int main(void) {
             }
         }
         assert(saw_body == 1 && saw_pinned >= 2); /* trigger label + popup item both pinned at 14px */
+        assert(ds.font_px == 22.0f);
+
+        /* Blitting child DrawStream (22px) into a 14px parent (e.g. Applet Preview in ManagerC)
+         * must resolve child's inherited 0.0f text to 22px while keeping pinned dropdown text at 14px! */
+        DrawStream parent_ds = {0};
+        draw_stream_init(&parent_ds);
+        App parent;
+        fastc_init(&parent, &parent_ds, NULL);
+        parent.text.size = 14.0f;
+        fastc_begin(&parent, &fi, NULL);
+        UIWidget *host_surf = ui_column(&parent, "preview_surf");
+        host_surf->width = ui_fill();
+        host_surf->height = ui_fill();
+        const DrawStream *child_ptr = &ds;
+        ui_custom_draw(&parent, host_surf, blit_child_stream_cb, &child_ptr, sizeof(child_ptr));
+        fastc_end(&parent);
+
+        int blit_body = 0, blit_pinned = 0;
+        for (u32 i = 0; i < parent_ds.cmd_count; ++i) {
+            if (parent_ds.cmds[i].type != DRAW_CMD_TEXT) continue;
+            const char *txt = parent_ds.text + parent_ds.cmds[i].u.text.text_off;
+            if (parent_ds.cmds[i].u.text.text_len == 8 && MemoryMatch(txt, "App Body", 8)) {
+                assert(parent_ds.cmds[i].u.text.font_px == 22.0f);
+                blit_body++;
+            } else if (parent_ds.cmds[i].u.text.text_len == 5 && MemoryMatch(txt, "22 px", 5)) {
+                assert(parent_ds.cmds[i].u.text.font_px == 14.0f);
+                blit_pinned++;
+            }
+        }
+        assert(blit_body == 1 && blit_pinned >= 2);
+        fastc_shutdown(&parent);
+        draw_stream_free(&parent_ds);
         fastc_shutdown(&a);
     }
 
