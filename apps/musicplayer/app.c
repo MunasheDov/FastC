@@ -14,8 +14,7 @@
 enum {
     DRAG_NONE         = 0,
     DRAG_PANE_SPLIT   = 1,
-    DRAG_COL_LEN      = 2,
-    DRAG_COL_DATE     = 3,
+    DRAG_COL_DIV      = 2,
     DRAG_PAINT_PL     = 4,
     DRAG_SCRUB        = 5,
     DRAG_CROP_START   = 6,
@@ -53,6 +52,147 @@ static const f32 MP_FONT_SIZES[MP_FONT_COUNT] = {
 static const char *const MP_FONT_LABELS[MP_FONT_COUNT] = {
     "11 px", "12 px", "13 px", "14 px", "15 px", "16 px", "18 px", "20 px", "22 px"
 };
+
+/* Preconfigured library column profiles (default is Minimal: zero tag noise). */
+enum {
+    MP_PROFILE_MINIMAL = 0,
+    MP_PROFILE_ARTIST  = 1,
+    MP_PROFILE_ALBUM   = 2,
+    MP_PROFILE_FULL    = 3,
+    MP_PROFILE_COUNT   = 4,
+    MP_PROFILE_CUSTOM  = 4,
+};
+
+typedef struct {
+    const char *name;
+    const char *palette_label;
+    u32         mask;
+} MpColProfile;
+
+static const MpColProfile MP_COL_PROFILES[MP_PROFILE_COUNT] = {
+    { "Minimal", "Columns: Minimal (Name, Length, Date)",
+      MEDIA_COL_NAME | MEDIA_COL_LENGTH | MEDIA_COL_DATE },
+    { "Artist",  "Columns: Artist (Name, Artist, Length, Date)",
+      MEDIA_COL_NAME | MEDIA_COL_ARTIST | MEDIA_COL_LENGTH | MEDIA_COL_DATE },
+    { "Album",   "Columns: Album (Name, Artist, Album, Length)",
+      MEDIA_COL_NAME | MEDIA_COL_ARTIST | MEDIA_COL_ALBUM | MEDIA_COL_LENGTH },
+    { "Full",    "Columns: Full Tags (Standard 5 + Length)",
+      MEDIA_COL_NAME | MEDIA_COL_TITLE | MEDIA_COL_ARTIST | MEDIA_COL_ALBUM |
+      MEDIA_COL_GENRE | MEDIA_COL_YEAR | MEDIA_COL_LENGTH },
+};
+
+static const char *const MP_PROFILE_LABELS[MP_PROFILE_COUNT + 1] = {
+    "Minimal", "Artist", "Album", "Full", "Custom"
+};
+
+internal i32 mp_profile_for_mask(u32 mask) {
+    u32 norm = (mask & MEDIA_COL_ALL_BITS) | MEDIA_COL_NAME;
+    for (i32 i = 0; i < MP_PROFILE_COUNT; ++i) {
+        if (MP_COL_PROFILES[i].mask == norm) return i;
+    }
+    return MP_PROFILE_CUSTOM;
+}
+
+typedef struct {
+    u32         bit;
+    u32         width_idx;
+    u32         sort_col;
+    b32         default_desc;
+    b32         is_mono;
+    f32         default_w;
+    f32         min_w;
+    f32         max_w;
+    const char *label;
+    const char *hdr_key;
+    const char *div_key;
+} MpOptColDef;
+
+enum { MP_OPT_COL_MAX = 8 };
+
+static const MpOptColDef MP_OPT_COLS[MP_OPT_COL_MAX] = {
+    { MEDIA_COL_TITLE,  MEDIA_COL_IDX_TITLE,  MEDIA_SORT_TITLE,  0, 0, 160.0f, 76.0f, 320.0f, "Title",  "mp_sort_title",  "mp_cdiv_title"  },
+    { MEDIA_COL_ARTIST, MEDIA_COL_IDX_ARTIST, MEDIA_SORT_ARTIST, 0, 0, 136.0f, 72.0f, 280.0f, "Artist", "mp_sort_artist", "mp_cdiv_artist" },
+    { MEDIA_COL_ALBUM,  MEDIA_COL_IDX_ALBUM,  MEDIA_SORT_ALBUM,  0, 0, 144.0f, 72.0f, 280.0f, "Album",  "mp_sort_album",  "mp_cdiv_album"  },
+    { MEDIA_COL_GENRE,  MEDIA_COL_IDX_GENRE,  MEDIA_SORT_GENRE,  0, 0,  96.0f, 60.0f, 200.0f, "Genre",  "mp_sort_genre",  "mp_cdiv_genre"  },
+    { MEDIA_COL_YEAR,   MEDIA_COL_IDX_YEAR,   MEDIA_SORT_YEAR,   1, 1,  56.0f, 48.0f,  92.0f, "Year",   "mp_sort_year",   "mp_cdiv_year"   },
+    { MEDIA_COL_CUSTOM, MEDIA_COL_IDX_CUSTOM, MEDIA_SORT_CUSTOM, 0, 0, 110.0f, 64.0f, 240.0f, "Tag",    "mp_sort_custom", "mp_cdiv_custom" },
+    { MEDIA_COL_LENGTH, MEDIA_COL_IDX_LENGTH, MEDIA_SORT_LENGTH, 1, 1,  70.0f, 52.0f, 180.0f, "Length", "mp_sort_len",    "mp_cdiv_len"    },
+    { MEDIA_COL_DATE,   MEDIA_COL_IDX_DATE,   MEDIA_SORT_CREATED, 1, 1, 114.0f, 76.0f, 220.0f, "Date",   "mp_sort_date",   "mp_cdiv_date"   },
+};
+
+internal void mp_init_default_col_widths(f32 widths[MEDIA_COL_COUNT]) {
+    widths[MEDIA_COL_IDX_PL_LEN] = 64.0f;
+    widths[MEDIA_COL_IDX_ARTIST] = 136.0f;
+    widths[MEDIA_COL_IDX_ALBUM]  = 144.0f;
+    widths[MEDIA_COL_IDX_TITLE]  = 160.0f;
+    widths[MEDIA_COL_IDX_GENRE]  = 96.0f;
+    widths[MEDIA_COL_IDX_YEAR]   = 56.0f;
+    widths[MEDIA_COL_IDX_LENGTH] = 70.0f;
+    widths[MEDIA_COL_IDX_DATE]   = 114.0f;
+    widths[MEDIA_COL_IDX_CUSTOM] = 110.0f;
+}
+
+internal void mp_format_tag_key_label(const char *key, char *out, usize cap) {
+    if (!out || cap == 0u) return;
+    out[0] = '\0';
+    if (!key || !key[0]) return;
+    usize w = 0u;
+    b32 cap_next = 1;
+    for (usize i = 0u; key[i] && w + 1u < cap; ++i) {
+        u8 c = (u8)key[i];
+        if (c == '_' || c == '-') {
+            out[w++] = ' ';
+            cap_next = 1;
+        } else if (cap_next && c >= 'a' && c <= 'z') {
+            out[w++] = (char)(c - 32u);
+            cap_next = 0;
+        } else {
+            out[w++] = (char)c;
+            cap_next = 0;
+        }
+    }
+    out[w] = '\0';
+}
+
+internal b32 mp_lookup_extra_tag(const char *extra, const char *key, char *out, usize cap) {
+    if (out && cap > 0u) out[0] = '\0';
+    if (!extra || !extra[0] || !key || !key[0]) return 0;
+    usize klen = (usize)cstr_len(key);
+    const char *p = extra;
+    while (*p) {
+        const char *sep = cstr_find_char(p, '\x1f');
+        const char *end = sep ? sep : (p + cstr_len(p));
+        const char *eq = cstr_find_char(p, '=');
+        if (eq && eq < end && (usize)(eq - p) == klen) {
+            b32 match = 1;
+            for (usize i = 0u; i < klen; ++i) {
+                if (ascii_lower((u8)p[i]) != ascii_lower((u8)key[i])) {
+                    match = 0;
+                    break;
+                }
+            }
+            if (match) {
+                const char *vs = eq + 1;
+                usize vlen = (usize)(end - vs);
+                if (out && cap > 0u) {
+                    usize copy = (vlen < cap - 1u) ? vlen : (cap - 1u);
+                    if (copy > 0u) MemoryCopy(out, vs, copy);
+                    out[copy] = '\0';
+                }
+                return vlen > 0u ? 1 : 0;
+            }
+        }
+        if (!sep) break;
+        p = sep + 1;
+    }
+    return 0;
+}
+
+internal b32 mp_row_has_tags(const MediaRow *r) {
+    if (!r) return 0;
+    return (r->artist[0] || r->album[0] || r->title[0] || r->genre[0] ||
+            r->year > 0u || r->extra_tags[0]) ? 1 : 0;
+}
 
 internal i32 mp_font_idx_for_px(f32 px) {
     i32 best = MP_FONT_DEFAULT;
@@ -569,6 +709,7 @@ internal void mp_commit_paint_remove(App *app, AppState *st, const MediaAPI *m, 
 }
 
 internal void mp_open_folder_modal(AppState *st, const MediaAPI *m, const MediaView *v) {
+    st->col_menu_open = 0;
     st->modal = MODAL_FOLDER;
     st->modal_choice = 0;
     st->modal_scroll = 0;
@@ -583,6 +724,7 @@ internal void mp_open_folder_modal(AppState *st, const MediaAPI *m, const MediaV
 }
 
 internal void mp_open_palette_modal(AppState *st) {
+    st->col_menu_open = 0;
     st->modal = MODAL_PALETTE;
     st->modal_choice = 0;
     st->modal_scroll = 0;
@@ -729,6 +871,12 @@ typedef enum {
     MP_ACT_SORT_MOD,
     MP_ACT_SORT_NAME,
     MP_ACT_SORT_LEN,
+    MP_ACT_SORT_ARTIST,
+    MP_ACT_SORT_ALBUM,
+    MP_ACT_SORT_TITLE,
+    MP_ACT_SORT_GENRE,
+    MP_ACT_SORT_YEAR,
+    MP_ACT_COL_PROFILE,
     MP_ACT_LIST_HOME,
     MP_ACT_LIST_END,
     MP_ACT_LIST_PAGE_UP,
@@ -930,7 +1078,11 @@ internal void mp_dispatch_action(App *app, AppState *st, const MediaAPI *m, cons
             mp_toggle_mute(app, st, m);
             break;
         case MP_ACT_NORMALIZE:
-            if (m->set_normalize) m->set_normalize(!v->normalize);
+            undo_push(app, &st->normalize, sizeof(st->normalize));
+            st->normalize = !st->normalize;
+            st->last_normalize = st->normalize;
+            undo_commit(app);
+            if (m->set_normalize) m->set_normalize(st->normalize);
             break;
         case MP_ACT_CROP_IN:
             if (v->has_track && m->set_crop) {
@@ -993,6 +1145,35 @@ internal void mp_dispatch_action(App *app, AppState *st, const MediaAPI *m, cons
         case MP_ACT_SORT_LEN:
             mp_set_sort(app, st, m, MEDIA_SORT_LENGTH, 1, 0, -1);
             break;
+        case MP_ACT_SORT_ARTIST:
+            mp_set_sort(app, st, m, MEDIA_SORT_ARTIST, 0, 0, -1);
+            break;
+        case MP_ACT_SORT_ALBUM:
+            mp_set_sort(app, st, m, MEDIA_SORT_ALBUM, 0, 0, -1);
+            break;
+        case MP_ACT_SORT_TITLE:
+            mp_set_sort(app, st, m, MEDIA_SORT_TITLE, 0, 0, -1);
+            break;
+        case MP_ACT_SORT_GENRE:
+            mp_set_sort(app, st, m, MEDIA_SORT_GENRE, 0, 0, -1);
+            break;
+        case MP_ACT_SORT_YEAR:
+            mp_set_sort(app, st, m, MEDIA_SORT_YEAR, 1, 0, -1);
+            break;
+        case MP_ACT_COL_PROFILE: {
+            i32 pidx = Clamp(0, arg, MP_PROFILE_COUNT - 1);
+            u32 next_mask = MP_COL_PROFILES[pidx].mask;
+            if (st->col_mask != next_mask) {
+                undo_push(app, &st->col_mask, sizeof(st->col_mask));
+                undo_push(app, &st->col_profile_idx, sizeof(st->col_profile_idx));
+                st->col_mask = next_mask;
+                st->last_col_mask = next_mask;
+                st->col_profile_idx = pidx;
+                st->col_profile_preview = pidx;
+                undo_commit(app);
+                if (m->set_columns) m->set_columns(st->col_mask, st->date_mode, st->custom_col_key);
+            }
+        } break;
         case MP_ACT_LIST_HOME:
         case MP_ACT_LIST_END:
         case MP_ACT_LIST_PAGE_UP:
@@ -1217,6 +1398,10 @@ internal void mp_draw_folder_modal(App *app, AppState *st, const MediaAPI *m, co
         return;
     }
     if ((ui_clicked(app, open_btn) || key_went_down(&app->input, KEY_ENTER)) && v->browse_valid) {
+        if (v->music_dir[0] && !cstr_eq(v->browse_dir, v->music_dir)) {
+            mp_record_media_undo(app, st);
+            undo_commit(app);
+        }
         if (m->set_dir) m->set_dir(v->browse_dir);
         st->modal = MODAL_NONE;
         ui_focus(app, NULL);
@@ -1247,11 +1432,20 @@ internal void mp_draw_palette_modal(App *app, AppState *st, const MediaAPI *m, c
         { MP_ACT_CROP_CLEAR,     0,   "Clear Song Crop",              NULL      },
         { MP_ACT_PL_CLEAR,       0,   "Clear Playlist",               NULL      },
         { MP_ACT_PRUNE_MISSING,  0,   "Remove Missing Tracks",        NULL      },
-        { MP_ACT_SORT_ADDED,     0,   "Sort by Recently Added",       NULL      },
-        { MP_ACT_SORT_MOD,       0,   "Sort by Modified Date",        NULL      },
-        { MP_ACT_SORT_NAME,      0,   "Sort by Name",                 NULL      },
-        { MP_ACT_SORT_LEN,       0,   "Sort by Length",               NULL      },
-        { MP_ACT_OPEN_UPDATER,   0,   "Check for Updates / Settings", NULL      },
+        { MP_ACT_SORT_ADDED,     0,                  "Sort by Recently Added",                           NULL },
+        { MP_ACT_SORT_MOD,       0,                  "Sort by Modified Date",                            NULL },
+        { MP_ACT_SORT_NAME,      0,                  "Sort by Name",                                     NULL },
+        { MP_ACT_SORT_LEN,       0,                  "Sort by Length",                                   NULL },
+        { MP_ACT_SORT_ARTIST,    0,                  "Sort by Artist / Author",                          NULL },
+        { MP_ACT_SORT_ALBUM,     0,                  "Sort by Album",                                    NULL },
+        { MP_ACT_SORT_TITLE,     0,                  "Sort by Title",                                    NULL },
+        { MP_ACT_SORT_GENRE,     0,                  "Sort by Genre",                                    NULL },
+        { MP_ACT_SORT_YEAR,      0,                  "Sort by Year",                                     NULL },
+        { MP_ACT_COL_PROFILE,    MP_PROFILE_MINIMAL, "Columns: Minimal Profile (Name, Length, Date)",    NULL },
+        { MP_ACT_COL_PROFILE,    MP_PROFILE_ARTIST,  "Columns: Artist Profile (Name, Artist, Length)",   NULL },
+        { MP_ACT_COL_PROFILE,    MP_PROFILE_ALBUM,   "Columns: Album Profile (Name, Artist, Album)",     NULL },
+        { MP_ACT_COL_PROFILE,    MP_PROFILE_FULL,    "Columns: Full Tags Profile (Standard 5 + Length)", NULL },
+        { MP_ACT_OPEN_UPDATER,   0,                  "Check for Updates / Settings",                     NULL },
     };
     const i32 total_cmds = (i32)(sizeof(CMDS) / sizeof(CMDS[0]));
 
@@ -1260,11 +1454,13 @@ internal void mp_draw_palette_modal(App *app, AppState *st, const MediaAPI *m, c
         st->modal_focus_req = 0;
     }
 
-    char hints[32][24];
-    UICommandItem items[32];
+    char hints[48][24];
+    UICommandItem items[48];
     for (i32 i = 0; i < total_cmds; ++i) {
         if (CMDS[i].action == MP_ACT_NORMALIZE) {
-            s8_copy_z(v->normalize ? s8_lit("ON") : s8_lit("OFF"), hints[i], sizeof(hints[i]));
+            s8_copy_z(st->normalize ? s8_lit("ON") : s8_lit("OFF"), hints[i], sizeof(hints[i]));
+        } else if (CMDS[i].action == MP_ACT_COL_PROFILE) {
+            s8_copy_z((st->col_profile_idx == CMDS[i].arg) ? s8_lit("ACTIVE") : s8_lit(""), hints[i], sizeof(hints[i]));
         } else if (CMDS[i].extra_hint && CMDS[i].extra_hint[0]) {
             s8_copy_z(s8_from_cstr(CMDS[i].extra_hint), hints[i], sizeof(hints[i]));
         } else {
@@ -1498,12 +1694,18 @@ void setup(App *app, AppState *st) {
 
     st->initialized = 1;
     st->split_ratio = 0.62f;
-    st->col_len_w = 70.0f;
-    st->col_date_w = 114.0f;
-    st->col_pl_len_w = 64.0f;
+    mp_init_default_col_widths(st->col_widths);
+    mp_init_default_col_widths(st->last_col_widths);
+    st->col_mask = MEDIA_COL_DEFAULT;
+    st->last_col_mask = MEDIA_COL_DEFAULT;
+    st->col_profile_idx = MP_PROFILE_MINIMAL;
+    st->col_profile_preview = MP_PROFILE_MINIMAL;
+    st->col_menu_open = 0;
+    st->col_drag_slot = -1;
     st->sort_col = MEDIA_SORT_CREATED;
     st->sort_desc = 1;
     st->date_mode = 0;
+    st->last_date_mode = 0;
     st->paint_last_row = -1;
     st->paint_rm_start = -1;
     st->pl_drag_from = -1;
@@ -1511,10 +1713,12 @@ void setup(App *app, AppState *st) {
     st->muted = 0;
     st->loop_mode = MEDIA_LOOP_OFF;
     st->shuffle = 0;
+    st->normalize = 0;
     st->last_volume = st->volume;
     st->last_muted = st->muted;
     st->last_loop_mode = st->loop_mode;
     st->last_shuffle = st->shuffle;
+    st->last_normalize = st->normalize;
     st->last_play_source = MEDIA_SOURCE_NONE;
     st->last_lib_playing_idx = -1;
     st->last_pl_playing_idx = -1;
@@ -1553,6 +1757,268 @@ internal void mp_format_expected_path(const MediaView *v, const MediaRow *row, c
     }
 }
 
+/* Concise Tufte multi-line hover tooltip: shows all 5 standard tags + custom/extended tags
+ * on both Library and Playlist rows even when tag columns are hidden. */
+internal b32 mp_format_track_tooltip(const MediaView *v, const MediaRow *row, char *out, usize cap) {
+    if (!out || cap == 0u || !row) return 0;
+    out[0] = '\0';
+    b32 has_tags = mp_row_has_tags(row);
+    if (!row->missing && !has_tags && !row->has_crop) return 0;
+
+    StrBuf sb = sb_from_buf(out, (u64)cap);
+    if (row->missing) {
+        char exp_p[MEDIA_PATH_MAX];
+        mp_format_expected_path(v, row, exp_p, sizeof(exp_p));
+        sb_cstr(&sb, "File not found\nExpected: ");
+        sb_cstr(&sb, exp_p);
+    } else if (row->title[0]) {
+        sb_cstr(&sb, row->title);
+        sb_cstr(&sb, "  (");
+        sb_cstr(&sb, row->name);
+        sb_cstr(&sb, ")");
+    } else {
+        sb_cstr(&sb, row->name);
+    }
+
+    if (row->artist[0] || row->album[0] || row->genre[0] || row->year > 0u) {
+        sb_char(&sb, '\n');
+        b32 first = 1;
+        if (row->artist[0]) {
+            sb_cstr(&sb, "Artist: ");
+            sb_cstr(&sb, row->artist);
+            first = 0;
+        }
+        if (row->album[0]) {
+            if (!first) sb_cstr(&sb, "  \xc2\xb7  ");
+            sb_cstr(&sb, "Album: ");
+            sb_cstr(&sb, row->album);
+            if (row->year > 0u) {
+                char yb[12];
+                cstr_fmt(yb, sizeof(yb), " (%u)", (u32)row->year);
+                sb_cstr(&sb, yb);
+            }
+            first = 0;
+        } else if (row->year > 0u) {
+            if (!first) sb_cstr(&sb, "  \xc2\xb7  ");
+            char yb[20];
+            cstr_fmt(yb, sizeof(yb), "Year: %u", (u32)row->year);
+            sb_cstr(&sb, yb);
+            first = 0;
+        }
+        if (row->genre[0]) {
+            if (!first) sb_cstr(&sb, "  \xc2\xb7  ");
+            sb_cstr(&sb, "Genre: ");
+            sb_cstr(&sb, row->genre);
+        }
+    }
+
+    if (row->extra_tags[0]) {
+        const char *p = row->extra_tags;
+        i32 pair_i = 0;
+        while (*p && sb.len + 12u < sb.cap) {
+            const char *sep = cstr_find_char(p, '\x1f');
+            const char *end = sep ? sep : (p + cstr_len(p));
+            const char *eq = cstr_find_char(p, '=');
+            if (eq && eq > p && eq < end) {
+                char kbuf[MEDIA_CUSTOM_KEY_MAX];
+                char klbl[MEDIA_CUSTOM_KEY_MAX];
+                usize kl = Min((usize)(eq - p), sizeof(kbuf) - 1u);
+                MemoryCopy(kbuf, p, kl);
+                kbuf[kl] = '\0';
+                mp_format_tag_key_label(kbuf, klbl, sizeof(klbl));
+                sb_cstr(&sb, (pair_i % 3 == 0) ? "\n" : "  \xc2\xb7  ");
+                sb_cstr(&sb, klbl);
+                sb_cstr(&sb, ": ");
+                sb_s8(&sb, s8_from_parts((const u8 *)(eq + 1), (isize)(end - (eq + 1))));
+                pair_i++;
+            }
+            if (!sep) break;
+            p = sep + 1;
+        }
+    }
+
+    if (row->has_crop && !row->missing) {
+        char cs_s[20], ce_s[20];
+        mp_format_time((f64)row->crop_start_sec, cs_s, sizeof(cs_s));
+        f32 eff_end = (row->crop_end_sec > row->crop_start_sec + 0.05f) ? row->crop_end_sec : row->duration_sec;
+        mp_format_time((f64)eff_end, ce_s, sizeof(ce_s));
+        sb_cstr(&sb, "\nCrop: ");
+        sb_cstr(&sb, cs_s);
+        sb_cstr(&sb, " \xe2\x80\x93 ");
+        sb_cstr(&sb, ce_s);
+    }
+    return out[0] != '\0' ? 1 : 0;
+}
+
+internal void mp_draw_col_menu(App *app, AppState *st, const MediaAPI *m, const MediaView *v, b32 just_opened) {
+    if (!st->col_menu_open) return;
+    const UITheme *th = ui_theme();
+    const f32 menu_fpx = 13.0f;
+    ui_push_font_px(app, menu_fpx);
+
+    static const struct { u32 bit; const char *key; const char *label; } STD_COLS[7] = {
+        { MEDIA_COL_ARTIST, "mp_cm_artist", "Artist / Author" },
+        { MEDIA_COL_ALBUM,  "mp_cm_album",  "Album"           },
+        { MEDIA_COL_TITLE,  "mp_cm_title",  "Title"           },
+        { MEDIA_COL_GENRE,  "mp_cm_genre",  "Genre"           },
+        { MEDIA_COL_YEAR,   "mp_cm_year",   "Year"            },
+        { MEDIA_COL_LENGTH, "mp_cm_len",    "Length"          },
+        { MEDIA_COL_DATE,   "mp_cm_date",   "Date"            },
+    };
+
+    i32 row_h = 24;
+    i32 gap_px = 1;
+    i32 pad_px = 6;
+    i32 chdr_h = row_h - 2;
+    i32 sw = Max(320, app->input.screen_w);
+    i32 sh = Max(240, app->input.screen_h);
+
+    /* Base section: 7 standard checkboxes + 1 "Date shows" button. */
+    i32 base_inner_h = 8 * row_h + 7 * gap_px;
+    i32 custom_avail = Min((i32)v->custom_tag_key_count, 8);
+    i32 custom_n = 0;
+    if (custom_avail > 0) {
+        /* Custom section overhead: gap + 1px sep + gap + chdr_h. */
+        i32 max_menu_h = Max(120, sh - 12);
+        i32 rem_h = max_menu_h - (pad_px * 2 + 2 + base_inner_h + gap_px + 1 + gap_px + chdr_h);
+        i32 fit_custom = (rem_h > 0) ? (rem_h / (row_h + gap_px)) : 0;
+        custom_n = Clamp(0, fit_custom, custom_avail);
+    }
+
+    i32 inner_h = base_inner_h;
+    if (custom_n > 0) {
+        inner_h += gap_px + 1 + gap_px + chdr_h + custom_n * (gap_px + row_h);
+    }
+    i32 menu_h = pad_px * 2 + inner_h + 2;
+
+    f32 max_tw = ui_measure_text_px(app, FONT_REGULAR, menu_fpx, "Date shows: Modified", -1);
+    for (i32 i = 0; i < 7; ++i) {
+        f32 tw = ui_measure_text_px(app, FONT_REGULAR, menu_fpx, STD_COLS[i].label, -1) + 22.0f;
+        if (tw > max_tw) max_tw = tw;
+    }
+    for (i32 i = 0; i < custom_n; ++i) {
+        const char *ckey = v->custom_tag_keys[i];
+        if (!ckey[0]) continue;
+        char wlbl[MEDIA_CUSTOM_KEY_MAX];
+        mp_format_tag_key_label(ckey, wlbl, sizeof(wlbl));
+        f32 tw = ui_measure_text_px(app, FONT_REGULAR, menu_fpx, wlbl, -1) + 22.0f;
+        if (tw > max_tw) max_tw = tw;
+    }
+    i32 menu_w = Clamp(188, (i32)(max_tw + 0.999f) + pad_px * 2 + 18, Min(320, sw - 12));
+    i32 mx0 = Clamp(6, st->col_menu_x, Max(6, sw - menu_w - 6));
+    i32 my0 = Clamp(6, st->col_menu_y, Max(6, sh - menu_h - 6));
+
+    b32 click_outside = !just_opened &&
+                        (mouse_button_went_down(&app->input, MOUSE_BUTTON_LEFT) ||
+                         mouse_button_went_down(&app->input, MOUSE_BUTTON_RIGHT)) &&
+                        (app->input.mouse_x < (f32)mx0 || app->input.mouse_x >= (f32)(mx0 + menu_w) ||
+                         app->input.mouse_y < (f32)my0 || app->input.mouse_y >= (f32)(my0 + menu_h));
+    if (key_went_down(&app->input, KEY_ESCAPE) || click_outside) {
+        st->col_menu_open = 0;
+        ui_pop_font_px(app);
+        return;
+    }
+
+    UIWidget *pop = ui_column(app, "mp_col_menu");
+    pop->flags |= UI_FLOATING | UI_POPUP | UI_DRAW_BACKGROUND | UI_SHADOW;
+    pop->x = mx0;
+    pop->y = my0;
+    pop->width = ui_px((f32)menu_w);
+    pop->height = ui_px((f32)menu_h);
+    pop->padding = (f32)pad_px;
+    pop->gap = (f32)gap_px;
+    pop->background = th->chrome_bg;
+    pop->border = th->border;
+    pop->radius = 4.0f;
+    ui_begin(app, pop);
+
+    for (i32 i = 0; i < 7; ++i) {
+        b32 on = (st->col_mask & STD_COLS[i].bit) != 0u;
+        b32 prev = on;
+        UIWidget *cb = ui_checkbox(app, STD_COLS[i].key, &on, STD_COLS[i].label);
+        cb->width = ui_fill();
+        cb->height = ui_px((f32)row_h);
+        cb->flags |= UI_ELLIPSIS;
+        if (on != prev) {
+            undo_push(app, &st->col_mask, sizeof(st->col_mask));
+            if (on) st->col_mask |= STD_COLS[i].bit;
+            else st->col_mask &= ~STD_COLS[i].bit;
+            st->col_mask |= MEDIA_COL_NAME;
+            st->last_col_mask = st->col_mask;
+            st->col_profile_idx = mp_profile_for_mask(st->col_mask);
+            st->col_profile_preview = st->col_profile_idx;
+            undo_commit(app);
+            if (m->set_columns) m->set_columns(st->col_mask, st->date_mode, st->custom_col_key);
+        }
+    }
+
+    UIWidget *dm_btn = ui_button(app, "mp_cm_dmode", "Date shows: %s",
+                                 st->date_mode ? "Modified" : "Added");
+    ui_apply_role(dm_btn, UI_ROLE_QUIET);
+    dm_btn->width = ui_fill();
+    dm_btn->height = ui_px((f32)row_h);
+    dm_btn->pad_x = 6.0f;
+    dm_btn->flags |= UI_ALIGN_LEFT | UI_ELLIPSIS;
+    dm_btn->color = th->text_muted;
+    if (ui_clicked(app, dm_btn)) {
+        i32 next_dm = !st->date_mode;
+        undo_push(app, &st->date_mode, sizeof(st->date_mode));
+        st->date_mode = next_dm;
+        st->last_date_mode = next_dm;
+        if (st->sort_col == MEDIA_SORT_CREATED || st->sort_col == MEDIA_SORT_MODIFIED) {
+            undo_push(app, &st->sort_col, sizeof(st->sort_col));
+            st->sort_col = next_dm ? MEDIA_SORT_MODIFIED : MEDIA_SORT_CREATED;
+            if (m->set_sort) m->set_sort((u32)st->sort_col, st->sort_desc);
+        }
+        undo_commit(app);
+        if (m->set_columns) m->set_columns(st->col_mask, st->date_mode, st->custom_col_key);
+    }
+
+    if (custom_n > 0) {
+        ui_separator_h(app, "mp_cm_sep");
+        UIWidget *chdr = ui_label(app, "mp_cm_chdr", "Custom Tags");
+        chdr->width = ui_fill();
+        chdr->height = ui_px((f32)chdr_h);
+        chdr->pad_x = 4.0f;
+        chdr->flags |= UI_BOLD | UI_ALIGN_LEFT;
+        chdr->color = th->text_muted;
+
+        for (i32 i = 0; i < custom_n; ++i) {
+            const char *ckey = v->custom_tag_keys[i];
+            if (!ckey[0]) continue;
+            b32 active = ((st->col_mask & MEDIA_COL_CUSTOM) != 0u) && cstr_eq(st->custom_col_key, ckey);
+            b32 prev = active;
+            char wkey[32], wlbl[MEDIA_CUSTOM_KEY_MAX];
+            cstr_fmt(wkey, sizeof(wkey), "mp_cm_x_%d", i);
+            mp_format_tag_key_label(ckey, wlbl, sizeof(wlbl));
+            UIWidget *cb = ui_checkbox(app, wkey, &active, wlbl);
+            cb->width = ui_fill();
+            cb->height = ui_px((f32)row_h);
+            cb->flags |= UI_ELLIPSIS;
+            if (active != prev) {
+                undo_push(app, &st->col_mask, sizeof(st->col_mask));
+                undo_push(app, st->custom_col_key, sizeof(st->custom_col_key));
+                if (active) {
+                    st->col_mask |= MEDIA_COL_CUSTOM;
+                    s8_copy_z(s8_from_cstr(ckey), st->custom_col_key, sizeof(st->custom_col_key));
+                } else {
+                    st->col_mask &= ~MEDIA_COL_CUSTOM;
+                    st->custom_col_key[0] = '\0';
+                }
+                st->last_col_mask = st->col_mask;
+                s8_copy_z(s8_from_cstr(st->custom_col_key), st->last_custom_col_key, sizeof(st->last_custom_col_key));
+                st->col_profile_idx = mp_profile_for_mask(st->col_mask);
+                st->col_profile_preview = st->col_profile_idx;
+                undo_commit(app);
+                if (m->set_columns) m->set_columns(st->col_mask, st->date_mode, st->custom_col_key);
+            }
+        }
+    }
+
+    ui_end(app);
+    ui_pop_font_px(app);
+}
+
 void draw(App *app, AppState *st) {
     const UITheme *th = ui_theme();
     const MediaAPI *m = (app->host && app->host->media) ? app->host->media : NULL;
@@ -1561,9 +2027,18 @@ void draw(App *app, AppState *st) {
     if (!st->initialized) setup(app, st);
     ui_set_root_padding(app, (f32)ROOT_PAD);
     if (st->split_ratio < 0.25f || st->split_ratio > 0.80f) st->split_ratio = 0.62f;
-    if (st->col_len_w < 52.0f || st->col_len_w > 180.0f) st->col_len_w = 68.0f;
-    if (st->col_date_w < 76.0f || st->col_date_w > 220.0f) st->col_date_w = 100.0f;
-    if (st->col_pl_len_w < 52.0f || st->col_pl_len_w > 160.0f) st->col_pl_len_w = 62.0f;
+    if ((st->col_mask & MEDIA_COL_NAME) == 0u) st->col_mask = MEDIA_COL_DEFAULT;
+    if (st->col_widths[MEDIA_COL_IDX_PL_LEN] < 40.0f || st->col_widths[MEDIA_COL_IDX_PL_LEN] > 200.0f) {
+        st->col_widths[MEDIA_COL_IDX_PL_LEN] = 64.0f;
+    }
+    for (i32 ci = 0; ci < MP_OPT_COL_MAX; ++ci) {
+        u32 wi = MP_OPT_COLS[ci].width_idx;
+        if (st->col_widths[wi] < 40.0f || st->col_widths[wi] > 420.0f) {
+            st->col_widths[wi] = MP_OPT_COLS[ci].default_w;
+        }
+    }
+    st->col_profile_idx = Clamp(0, st->col_profile_idx, MP_PROFILE_CUSTOM);
+    st->col_profile_preview = Clamp(0, st->col_profile_preview, MP_PROFILE_CUSTOM);
     if (st->font_idx < 0 || st->font_idx >= MP_FONT_COUNT) st->font_idx = MP_FONT_DEFAULT;
     if (st->font_preview_idx < 0 || st->font_preview_idx >= MP_FONT_COUNT) st->font_preview_idx = st->font_idx;
     if (st->last_font_idx < 0 || st->last_font_idx >= MP_FONT_COUNT) st->last_font_idx = st->font_idx;
@@ -1622,18 +2097,33 @@ void draw(App *app, AppState *st) {
         st->last_host_undo_cursor = v->undo_cursor;
     }
 
-    /* Sync initial persisted sort/loop/shuffle/volume once after first scan. */
+    /* Sync initial persisted sort/columns/loop/shuffle/volume once after first scan. */
     if (st->last_scan_rev == 0 && v->scan_revision > 0) {
         st->last_scan_rev = (i32)v->scan_revision;
         st->sort_col = (i32)v->sort_col;
         st->sort_desc = v->sort_desc ? 1 : 0;
-        st->date_mode = (v->sort_col == MEDIA_SORT_MODIFIED) ? 1 : 0;
+        st->col_mask = (v->col_mask ? v->col_mask : (u32)MEDIA_COL_DEFAULT) | MEDIA_COL_NAME;
+        st->last_col_mask = st->col_mask;
+        st->date_mode = (v->col_date_mode || v->sort_col == MEDIA_SORT_MODIFIED) ? 1 : 0;
+        st->last_date_mode = st->date_mode;
+        s8_copy_z(s8_from_cstr(v->custom_col_key), st->custom_col_key, sizeof(st->custom_col_key));
+        s8_copy_z(s8_from_cstr(v->custom_col_key), st->last_custom_col_key, sizeof(st->last_custom_col_key));
+        for (u32 ci = 0u; ci < MEDIA_COL_COUNT; ++ci) {
+            if (v->col_widths[ci] >= 40.0f && v->col_widths[ci] <= 420.0f) {
+                st->col_widths[ci] = v->col_widths[ci];
+                st->last_col_widths[ci] = v->col_widths[ci];
+            }
+        }
+        st->col_profile_idx = mp_profile_for_mask(st->col_mask);
+        st->col_profile_preview = st->col_profile_idx;
         st->loop_mode = (i32)v->loop_mode;
         st->shuffle = v->shuffle ? 1 : 0;
+        st->normalize = v->normalize ? 1 : 0;
         st->volume = v->volume;
         st->muted = v->muted ? 1 : 0;
         st->last_loop_mode = st->loop_mode;
         st->last_shuffle = st->shuffle;
+        st->last_normalize = st->normalize;
         st->last_volume = st->volume;
         st->last_muted = st->muted;
         if (v->font_px >= 10.0f && v->font_px <= 28.0f) {
@@ -1651,9 +2141,28 @@ void draw(App *app, AppState *st) {
         }
         st->media_undo_cursor = v->undo_cursor;
         st->synced_undo_cursor = v->undo_cursor;
+        st->last_host_undo_cursor = v->undo_cursor;
     } else {
         if ((i32)v->sort_col != st->sort_col || (v->sort_desc ? 1 : 0) != st->sort_desc) {
             if (m->set_sort) m->set_sort((u32)st->sort_col, st->sort_desc);
+        }
+        if (st->col_mask != st->last_col_mask || st->date_mode != st->last_date_mode ||
+            !cstr_eq(st->custom_col_key, st->last_custom_col_key)) {
+            st->last_col_mask = st->col_mask;
+            st->last_date_mode = st->date_mode;
+            s8_copy_z(s8_from_cstr(st->custom_col_key), st->last_custom_col_key, sizeof(st->last_custom_col_key));
+            st->col_profile_idx = mp_profile_for_mask(st->col_mask);
+            st->col_profile_preview = st->col_profile_idx;
+            if (m->set_columns) m->set_columns(st->col_mask, st->date_mode, st->custom_col_key);
+        }
+        if (st->drag_mode == DRAG_NONE) {
+            for (u32 ci = 0u; ci < MEDIA_COL_COUNT; ++ci) {
+                f32 diff = st->col_widths[ci] - st->last_col_widths[ci];
+                if (diff < -0.25f || diff > 0.25f) {
+                    st->last_col_widths[ci] = st->col_widths[ci];
+                    if (m->set_col_width) m->set_col_width(ci, st->col_widths[ci]);
+                }
+            }
         }
         /* Propagate Ctrl+Z / Ctrl+Y restored playback toggles & volume back to Host audio engine. */
         if (st->loop_mode != st->last_loop_mode) {
@@ -1663,6 +2172,10 @@ void draw(App *app, AppState *st) {
         if (st->shuffle != st->last_shuffle) {
             st->last_shuffle = st->shuffle;
             if (m->set_shuffle) m->set_shuffle(st->shuffle);
+        }
+        if (st->normalize != st->last_normalize) {
+            st->last_normalize = st->normalize;
+            if (m->set_normalize) m->set_normalize(st->normalize);
         }
         if (st->volume != st->last_volume || st->muted != st->last_muted) {
             st->last_volume = st->volume;
@@ -1766,7 +2279,7 @@ void draw(App *app, AppState *st) {
     st->last_pl_playing_idx = v->playlist_playing_idx;
 
     b32 modal_open = (st->modal != MODAL_NONE);
-    b32 popup_block = ui_pointer_in_popup(app);
+    b32 popup_block = ui_pointer_in_popup(app) || st->col_menu_open;
 
     /* Track which list (Library vs Playlist) is hovered/active for Home/End/PgUp/PgDn. */
     if (!modal_open && !popup_block && my >= (f32)main_y && my < (f32)(main_y + main_h)) {
@@ -1817,15 +2330,25 @@ void draw(App *app, AppState *st) {
                 undo_commit(app);
             } else if (st->pl_drag_from >= 0 && (u32)st->pl_drag_from < v->playlist_count) {
                 /* Clean single-click on a Playlist row plays immediately (undoable with split shift). */
-                mp_record_media_undo(app, st);
-                if (m->play_playlist_row) m->play_playlist_row((u32)st->pl_drag_from);
-                mp_opt_pos(st, v, 0.0f);
-                media_cmd_sent = 1;
-                if (st->split_ratio > 0.48f) {
-                    undo_push(app, &st->split_ratio, sizeof(st->split_ratio));
-                    st->split_ratio = 0.44f;
+                b32 pl_missing = 0;
+                if ((u32)st->pl_drag_from >= v->pl_offset &&
+                    (u32)st->pl_drag_from < v->pl_offset + v->pl_count) {
+                    pl_missing = v->pl_rows[(u32)st->pl_drag_from - v->pl_offset].missing ? 1 : 0;
                 }
-                undo_commit(app);
+                if (pl_missing) {
+                    if (m->play_playlist_row) m->play_playlist_row((u32)st->pl_drag_from);
+                    media_cmd_sent = 1;
+                } else {
+                    mp_record_media_undo(app, st);
+                    if (m->play_playlist_row) m->play_playlist_row((u32)st->pl_drag_from);
+                    mp_opt_pos(st, v, 0.0f);
+                    media_cmd_sent = 1;
+                    if (st->split_ratio > 0.48f) {
+                        undo_push(app, &st->split_ratio, sizeof(st->split_ratio));
+                        st->split_ratio = 0.44f;
+                    }
+                    undo_commit(app);
+                }
             }
             st->paint_dirty = 0;
         } else if (st->drag_mode == DRAG_PAINT_REMOVE) {
@@ -1845,11 +2368,21 @@ void draw(App *app, AppState *st) {
             mp_opt_crop(st, v, st->crop_preview_start, st->crop_preview_end);
             media_cmd_sent = 1;
             undo_commit(app);
-        } else if (st->drag_mode == DRAG_PANE_SPLIT || st->drag_mode == DRAG_COL_LEN ||
-                   st->drag_mode == DRAG_COL_DATE || st->drag_mode == DRAG_COL_PL_LEN) {
+        } else if (st->drag_mode == DRAG_PANE_SPLIT || st->drag_mode == DRAG_COL_DIV ||
+                   st->drag_mode == DRAG_COL_PL_LEN) {
             undo_commit(app);
+            if (st->drag_mode == DRAG_COL_DIV || st->drag_mode == DRAG_COL_PL_LEN) {
+                for (u32 ci = 0u; ci < MEDIA_COL_COUNT; ++ci) {
+                    f32 diff = st->col_widths[ci] - st->last_col_widths[ci];
+                    if (diff < -0.25f || diff > 0.25f) {
+                        st->last_col_widths[ci] = st->col_widths[ci];
+                        if (m->set_col_width) m->set_col_width(ci, st->col_widths[ci]);
+                    }
+                }
+            }
         }
         st->drag_mode = DRAG_NONE;
+        st->col_drag_slot = -1;
         st->paint_last_row = -1;
         st->pl_drag_from = -1;
     }
@@ -1927,6 +2460,43 @@ void draw(App *app, AppState *st) {
         badge->color = th->ok;
     }
 
+    /* Subtle live-preview Column Profile dropdown (hover previews columns live; Esc reverts). */
+    i32 prev_prof_idx = st->col_profile_idx;
+    i32 prof_choice = st->col_profile_idx;
+    i32 prev_prof_pre = st->col_profile_preview;
+    i32 prof_count = (st->col_profile_idx == MP_PROFILE_CUSTOM) ? (MP_PROFILE_COUNT + 1) : MP_PROFILE_COUNT;
+    ui_push_font_px(app, 12.5f);
+    f32 prof_tw = ui_measure_text_px(app, FONT_REGULAR, 12.5f, "Minimal", -1);
+    f32 cust_tw = ui_measure_text_px(app, FONT_REGULAR, 12.5f, "Custom", -1);
+    f32 prof_dd_w = Max(84.0f, Max(prof_tw, cust_tw) + 34.0f);
+    UIWidget *prof_dd = ui_dropdown(app, "mp_col_profile_dd", &prof_choice, &st->col_profile_preview,
+                                    MP_PROFILE_LABELS, prof_count);
+    prof_dd->width = ui_px(prof_dd_w);
+    prof_dd->height = ui_px((f32)title_ctrl_h);
+    prof_dd->background = th->panel_bg;
+    prof_dd->border = th->seam;
+    prof_dd->color = th->text_muted;
+    prof_dd->tooltip = "Column Profile\nHover to preview live · Click to apply · Right-click column headers to customize";
+    if (modal_open) prof_dd->flags |= UI_DISABLED;
+    ui_pop_font_px(app);
+    if (!modal_open && prof_choice != st->col_profile_idx && prof_choice < MP_PROFILE_COUNT) {
+        u32 next_mask = MP_COL_PROFILES[prof_choice].mask;
+        undo_push(app, &st->col_mask, sizeof(st->col_mask));
+        undo_push(app, &st->col_profile_idx, sizeof(st->col_profile_idx));
+        st->col_mask = next_mask;
+        st->last_col_mask = next_mask;
+        st->col_profile_idx = prof_choice;
+        st->col_profile_preview = prof_choice;
+        undo_commit(app);
+        if (m->set_columns) m->set_columns(st->col_mask, st->date_mode, st->custom_col_key);
+    }
+    b32 prof_preview_changed = (st->col_profile_preview != prev_prof_pre || st->col_profile_idx != prev_prof_idx);
+    u32 live_col_mask = (st->col_profile_preview >= 0 && st->col_profile_preview < MP_PROFILE_COUNT &&
+                         st->col_profile_preview != st->col_profile_idx)
+                        ? MP_COL_PROFILES[st->col_profile_preview].mask
+                        : st->col_mask;
+    live_col_mask |= MEDIA_COL_NAME;
+
     UIWidget *search_ico = ui_label(app, "mp_flt_ico", "");
     search_ico->icon = UI_ICON_SEARCH;
     search_ico->width = ui_px(18);
@@ -1934,12 +2504,12 @@ void draw(App *app, AppState *st) {
     search_ico->color = th->text_dim;
 
     UIWidget *flt_box = ui_textbox(app, "mp_filter", st->filter_buf, (i32)sizeof(st->filter_buf));
-    flt_box->width = ui_px(Clamp(96, lib_w / 3, 180));
+    flt_box->width = ui_px(Clamp(84, lib_w / 3 - 20, 176));
     flt_box->height = ui_px((f32)title_ctrl_h);
     flt_box->background = th->sunken_bg;
     flt_box->border = th->border;
     flt_box->radius = 3.0f;
-    flt_box->tooltip = "Filter Tracks  (/ or Ctrl+F)\nMatch UTF-8 / CJK / Cyrillic filenames";
+    flt_box->tooltip = "Filter Tracks  (/ or Ctrl+F)\nSearch filename or tags: artist:\"joe hisaishi\", album:, title:, genre:, year:2000-2009, missing:artist, -negate, or custom key:value";
     if (modal_open) flt_box->flags |= UI_DISABLED;
     if (!modal_open && st->filter_focus_req) {
         ui_focus(app, flt_box);
@@ -1955,63 +2525,119 @@ void draw(App *app, AppState *st) {
         clr_f->height = ui_px((f32)title_ctrl_h);
         if (modal_open) clr_f->flags |= UI_DISABLED;
         if (!modal_open && ui_clicked(app, clr_f)) {
+            undo_push(app, st->filter_buf, sizeof(st->filter_buf));
             st->filter_buf[0] = '\0';
             st->last_filter_sent[0] = '\0';
+            undo_commit(app);
             if (m->set_filter) m->set_filter("");
         }
     }
     ui_end(app);
 
-    /* Column Layout: [Name | div | Length | div | Date | (sb + gap) | → Gutter | Safe Gap] */
+    /* Dynamic Column Layout: [Name | (div | OptCol_k)* | (sb + gap) | → Gutter | Safe Gap] */
     b32 lib_has_sb = (lib_max_px > 0.5f);
     i32 lib_sb_w   = lib_has_sb ? SCROLLBAR_W : 0;
     i32 lib_sb_gap = lib_has_sb ? SCROLLBAR_GUTTER_GAP : 0;
     i32 min_len_w  = Max(52, (i32)(ui_measure_text_px(app, FONT_MONO, live_font_px, "00:00", -1) + 10.0f));
     i32 min_date_w = Max(76, (i32)(ui_measure_text_px(app, FONT_MONO, live_font_px, "2026-12-31", -1) + 8.0f));
-    i32 cols_avail = Max(160, lib_w - GUTTER_W - GUTTER_SPLIT_GAP - lib_sb_w - lib_sb_gap - COL_DIV_W * 2);
-    i32 max_date_w = Min(240, Max(min_date_w, cols_avail - min_len_w - 64));
-    i32 date_w = Clamp(min_date_w, (i32)st->col_date_w, max_date_w);
-    i32 max_len_w  = Min(180, Max(min_len_w, cols_avail - date_w - 64));
-    i32 len_w  = Clamp(min_len_w, (i32)st->col_len_w, max_len_w);
-    i32 name_w = Max(56, cols_avail - len_w - date_w);
-    i32 song_area_w = name_w + COL_DIV_W + len_w + COL_DIV_W + date_w;
+    i32 min_year_w = Max(46, (i32)(ui_measure_text_px(app, FONT_MONO, live_font_px, "2026", -1) + 10.0f));
 
-    /* Dedicated 6px interactive column-split dividers (exact 1:1 mouse tracking, zero sort collision). */
-    f32 x_div_len  = (f32)(view_x + name_w);
-    f32 x_div_date = (f32)(view_x + name_w + COL_DIV_W + len_w);
-    b32 in_lib_hdr = (!modal_open && !popup_block && my >= (f32)col_hdr_y && my < (f32)(col_hdr_y + hdr_row_h));
-    i32 cdiv_len_hot  = (st->drag_mode == DRAG_COL_LEN) ||
-                        (in_lib_hdr && mx >= x_div_len - 2.0f && mx <= x_div_len + (f32)COL_DIV_W + 2.0f);
-    i32 cdiv_date_hot = (st->drag_mode == DRAG_COL_DATE) ||
-                        (in_lib_hdr && mx >= x_div_date - 2.0f && mx <= x_div_date + (f32)COL_DIV_W + 2.0f);
-    if (in_lib_hdr && ldown && st->drag_mode == DRAG_NONE) {
-        if (cdiv_len_hot) {
-            undo_push(app, &st->col_len_w, sizeof(st->col_len_w));
-            st->drag_mode = DRAG_COL_LEN;
-            st->drag_anchor_x = mx;
-            st->drag_start_val = (f32)len_w;
-        } else if (cdiv_date_hot) {
-            undo_push(app, &st->col_date_w, sizeof(st->col_date_w));
-            undo_push(app, &st->col_len_w, sizeof(st->col_len_w));
-            st->drag_mode = DRAG_COL_DATE;
-            st->drag_anchor_x = mx;
-            st->drag_start_val = (f32)date_w;
-            st->drag_start_val2 = (f32)len_w;
+    i32 act_def[MP_OPT_COL_MAX];
+    i32 act_w[MP_OPT_COL_MAX];
+    i32 act_min[MP_OPT_COL_MAX];
+    i32 act_max[MP_OPT_COL_MAX];
+    i32 act_div_hot[MP_OPT_COL_MAX];
+    i32 act_count = 0;
+    for (i32 ci = 0; ci < MP_OPT_COL_MAX; ++ci) {
+        u32 bit = MP_OPT_COLS[ci].bit;
+        if ((live_col_mask & bit) == 0u) continue;
+        if (bit == MEDIA_COL_CUSTOM && !st->custom_col_key[0]) continue;
+        i32 mn = (i32)MP_OPT_COLS[ci].min_w;
+        if (bit == MEDIA_COL_LENGTH) mn = min_len_w;
+        else if (bit == MEDIA_COL_DATE) mn = min_date_w;
+        else if (bit == MEDIA_COL_YEAR) mn = min_year_w;
+        act_def[act_count] = ci;
+        act_min[act_count] = mn;
+        act_max[act_count] = (i32)MP_OPT_COLS[ci].max_w;
+        act_w[act_count] = Clamp(mn, (i32)st->col_widths[MP_OPT_COLS[ci].width_idx], act_max[act_count]);
+        act_div_hot[act_count] = 0;
+        act_count++;
+    }
+
+    i32 cols_avail = Max(120, lib_w - GUTTER_W - GUTTER_SPLIT_GAP - lib_sb_w - lib_sb_gap - COL_DIV_W * act_count);
+    i32 min_name_w = 64;
+    i32 sum_opt_w = 0;
+    for (i32 k = 0; k < act_count; ++k) sum_opt_w += act_w[k];
+    i32 opt_budget = Max(0, cols_avail - min_name_w);
+    if (act_count > 0 && sum_opt_w > opt_budget) {
+        f32 scale = (sum_opt_w > 0) ? ((f32)opt_budget / (f32)sum_opt_w) : 1.0f;
+        i32 floor_w = Max(28, opt_budget / act_count);
+        sum_opt_w = 0;
+        for (i32 k = 0; k < act_count; ++k) {
+            i32 scaled = (i32)((f32)act_w[k] * scale);
+            act_w[k] = Max(Min(act_min[k], floor_w), scaled);
+            sum_opt_w += act_w[k];
+        }
+        while (sum_opt_w > opt_budget) {
+            i32 widest = -1;
+            for (i32 k = 0; k < act_count; ++k) {
+                if (act_w[k] > 28 && (widest < 0 || act_w[k] > act_w[widest])) widest = k;
+            }
+            if (widest < 0) break;
+            act_w[widest]--;
+            sum_opt_w--;
         }
     }
-    if (st->drag_mode == DRAG_COL_LEN && lheld) {
-        f32 dx = mx - st->drag_anchor_x;
-        st->col_len_w = Clamp((f32)min_len_w, st->drag_start_val - dx, (f32)max_len_w);
-    } else if (st->drag_mode == DRAG_COL_DATE && lheld) {
-        /* Move ONLY the Length|Date seam: Name stays fixed while Length & Date trade width 1:1. */
-        f32 dx = mx - st->drag_anchor_x;
-        f32 min_dx = Max((f32)min_len_w - st->drag_start_val2, st->drag_start_val - (f32)max_date_w);
-        f32 max_dx = Min(170.0f - st->drag_start_val2, st->drag_start_val - (f32)min_date_w);
-        if (min_dx > max_dx) min_dx = max_dx = 0.0f;
-        f32 eff_dx = Clamp(min_dx, dx, max_dx);
-        st->col_date_w = st->drag_start_val - eff_dx;
-        st->col_len_w  = st->drag_start_val2 + eff_dx;
+    i32 name_w = Max(56, cols_avail - sum_opt_w);
+    i32 song_area_w = name_w + sum_opt_w + COL_DIV_W * act_count;
+
+    /* Dedicated 6px interactive column-split dividers (exact 1:1 mouse tracking, zero sort collision). */
+    b32 in_lib_hdr = (!modal_open && !popup_block && my >= (f32)col_hdr_y && my < (f32)(col_hdr_y + hdr_row_h));
+    b32 any_cdiv_hot = 0;
+    f32 cur_div_x = (f32)(view_x + name_w);
+    for (i32 k = 0; k < act_count; ++k) {
+        i32 hot = (st->drag_mode == DRAG_COL_DIV && st->col_drag_slot == k) ||
+                  (in_lib_hdr && mx >= cur_div_x - 2.0f && mx <= cur_div_x + (f32)COL_DIV_W + 2.0f);
+        act_div_hot[k] = hot;
+        if (hot) any_cdiv_hot = 1;
+        if (in_lib_hdr && ldown && st->drag_mode == DRAG_NONE && hot) {
+            u32 wi = MP_OPT_COLS[act_def[k]].width_idx;
+            undo_push(app, &st->col_widths[wi], sizeof(st->col_widths[wi]));
+            if (k > 0) {
+                u32 prev_wi = MP_OPT_COLS[act_def[k - 1]].width_idx;
+                undo_push(app, &st->col_widths[prev_wi], sizeof(st->col_widths[prev_wi]));
+                st->drag_start_val2 = (f32)act_w[k - 1];
+            } else {
+                st->drag_start_val2 = 0.0f;
+            }
+            st->drag_mode = DRAG_COL_DIV;
+            st->col_drag_slot = k;
+            st->drag_anchor_x = mx;
+            st->drag_start_val = (f32)act_w[k];
+        }
+        cur_div_x += (f32)(COL_DIV_W + act_w[k]);
     }
+    if (st->drag_mode == DRAG_COL_DIV && lheld && st->col_drag_slot >= 0 && st->col_drag_slot < act_count) {
+        i32 k = st->col_drag_slot;
+        u32 wi = MP_OPT_COLS[act_def[k]].width_idx;
+        f32 dx = mx - st->drag_anchor_x;
+        if (k == 0) {
+            f32 max_fit = Min((f32)act_max[0], (f32)(cols_avail - min_name_w - (sum_opt_w - act_w[0])));
+            if (max_fit < (f32)act_min[0]) max_fit = (f32)act_min[0];
+            st->col_widths[wi] = Clamp((f32)act_min[0], st->drag_start_val - dx, max_fit);
+        } else {
+            u32 prev_wi = MP_OPT_COLS[act_def[k - 1]].width_idx;
+            f32 min_dx = Max((f32)act_min[k - 1] - st->drag_start_val2, st->drag_start_val - (f32)act_max[k]);
+            f32 max_dx = Min((f32)act_max[k - 1] - st->drag_start_val2, st->drag_start_val - (f32)act_min[k]);
+            if (min_dx > max_dx) min_dx = max_dx = 0.0f;
+            f32 eff_dx = Clamp(min_dx, dx, max_dx);
+            st->col_widths[wi] = st->drag_start_val - eff_dx;
+            st->col_widths[prev_wi] = st->drag_start_val2 + eff_dx;
+        }
+    }
+
+    b32 rdown = !modal_open && mouse_button_went_down(&app->input, MOUSE_BUTTON_RIGHT);
+    b32 open_col_menu = (in_lib_hdr && rdown && mx >= (f32)view_x && mx < (f32)(view_x + song_area_w));
 
     UIWidget *col_hdr = ui_row(app, "mp_col_hdr");
     mp_style_box(col_hdr, lib_w, hdr_row_h, 0.0f, th->chrome_bg);
@@ -2027,55 +2653,56 @@ void draw(App *app, AppState *st) {
     h_name->height = ui_px((f32)hdr_row_h);
     h_name->pad_x = 8.0f;
     h_name->flags |= UI_ALIGN_LEFT | UI_ELLIPSIS;
-    h_name->tooltip = "Sort by Name";
+    h_name->tooltip = "Sort by Name\nRight-click to choose columns";
     if (st->sort_col == MEDIA_SORT_NAME) h_name->flags |= UI_BOLD;
     if (modal_open) h_name->flags |= UI_DISABLED;
-    if (!modal_open && ui_clicked(app, h_name) && st->drag_mode == DRAG_NONE) {
+    UISignal h_name_sig = ui_signal(app, h_name);
+    if (!modal_open && h_name_sig.right_clicked) {
+        open_col_menu = 1;
+    } else if (!modal_open && h_name_sig.clicked && st->drag_mode == DRAG_NONE) {
         mp_set_sort(app, st, m, MEDIA_SORT_NAME, 0, 1, -1);
     }
 
-    UIWidget *cdiv_len = ui_column(app, "mp_cdiv_len");
-    cdiv_len->width = ui_px((f32)COL_DIV_W);
-    cdiv_len->height = ui_px((f32)hdr_row_h);
-    cdiv_len->tooltip = "Drag to resize Name / Length columns";
-    ui_custom_draw(app, cdiv_len, mp_draw_col_divider, &cdiv_len_hot, sizeof(cdiv_len_hot));
+    u32 date_sort_id = st->date_mode ? MEDIA_SORT_MODIFIED : MEDIA_SORT_CREATED;
+    for (i32 k = 0; k < act_count; ++k) {
+        const MpOptColDef *cd = &MP_OPT_COLS[act_def[k]];
+        UIWidget *cdiv = ui_column(app, cd->div_key);
+        cdiv->width = ui_px((f32)COL_DIV_W);
+        cdiv->height = ui_px((f32)hdr_row_h);
+        cdiv->tooltip = "Drag to resize column";
+        ui_custom_draw(app, cdiv, mp_draw_col_divider, &act_div_hot[k], sizeof(act_div_hot[k]));
 
-    UIWidget *h_len = ui_button(app, "mp_sort_len", "Length%s",
-                                st->sort_col == MEDIA_SORT_LENGTH ? arrow : "");
-    ui_apply_role(h_len, UI_ROLE_QUIET);
-    h_len->width = ui_px((f32)len_w);
-    h_len->height = ui_px((f32)hdr_row_h);
-    h_len->flags |= UI_ELLIPSIS;
-    h_len->tooltip = "Sort by Length";
-    if (st->sort_col == MEDIA_SORT_LENGTH) h_len->flags |= UI_BOLD;
-    if (modal_open) h_len->flags |= UI_DISABLED;
-    if (!modal_open && ui_clicked(app, h_len) && st->drag_mode == DRAG_NONE) {
-        mp_set_sort(app, st, m, MEDIA_SORT_LENGTH, 1, 1, -1);
+        u32 col_sort = (cd->bit == MEDIA_COL_DATE) ? date_sort_id : cd->sort_col;
+        char lbl_buf[MEDIA_CUSTOM_KEY_MAX];
+        const char *lbl = cd->label;
+        if (cd->bit == MEDIA_COL_DATE) {
+            lbl = st->date_mode ? "Modified" : "Added";
+        } else if (cd->bit == MEDIA_COL_CUSTOM) {
+            mp_format_tag_key_label(st->custom_col_key, lbl_buf, sizeof(lbl_buf));
+            lbl = lbl_buf[0] ? lbl_buf : "Tag";
+        }
+        UIWidget *hb = ui_button(app, cd->hdr_key, "%s%s",
+                                 lbl, (u32)st->sort_col == col_sort ? arrow : "");
+        ui_apply_role(hb, UI_ROLE_QUIET);
+        hb->width = ui_px((f32)act_w[k]);
+        hb->height = ui_px((f32)hdr_row_h);
+        hb->pad_x = cd->is_mono ? 4.0f : 6.0f;
+        hb->flags |= (cd->is_mono ? 0u : UI_ALIGN_LEFT) | UI_ELLIPSIS;
+        ui_tooltip(app, hb, "Sort by %s\nRight-click to choose columns", lbl);
+        if ((u32)st->sort_col == col_sort) hb->flags |= UI_BOLD;
+        if (modal_open) hb->flags |= UI_DISABLED;
+        UISignal hsig = ui_signal(app, hb);
+        if (!modal_open && hsig.right_clicked) {
+            open_col_menu = 1;
+        } else if (!modal_open && hsig.clicked && st->drag_mode == DRAG_NONE) {
+            mp_set_sort(app, st, m, (i32)col_sort, cd->default_desc, 1, -1);
+        }
     }
 
-    UIWidget *cdiv_date = ui_column(app, "mp_cdiv_date");
-    cdiv_date->width = ui_px((f32)COL_DIV_W);
-    cdiv_date->height = ui_px((f32)hdr_row_h);
-    cdiv_date->tooltip = "Drag to resize Length / Date columns";
-    ui_custom_draw(app, cdiv_date, mp_draw_col_divider, &cdiv_date_hot, sizeof(cdiv_date_hot));
-
-    u32 date_sort_id = st->date_mode ? MEDIA_SORT_MODIFIED : MEDIA_SORT_CREATED;
-    UIWidget *h_date = ui_button(app, "mp_sort_date", "%s%s",
-                                 st->date_mode ? "Modified" : "Added",
-                                 (u32)st->sort_col == date_sort_id ? arrow : "");
-    ui_apply_role(h_date, UI_ROLE_QUIET);
-    h_date->width = ui_px((f32)date_w);
-    h_date->height = ui_px((f32)hdr_row_h);
-    h_date->flags |= UI_ELLIPSIS;
-    h_date->tooltip = "Sort by Date\nRight-click to switch Added / Modified";
-    if ((u32)st->sort_col == date_sort_id) h_date->flags |= UI_BOLD;
-    if (modal_open) h_date->flags |= UI_DISABLED;
-    UISignal date_sig = ui_signal(app, h_date);
-    if (!modal_open && date_sig.right_clicked) {
-        i32 next_dm = !st->date_mode;
-        mp_set_sort(app, st, m, next_dm ? MEDIA_SORT_MODIFIED : MEDIA_SORT_CREATED, st->sort_desc, 0, next_dm);
-    } else if (!modal_open && date_sig.clicked && st->drag_mode == DRAG_NONE) {
-        mp_set_sort(app, st, m, (i32)date_sort_id, 1, 1, -1);
+    if (open_col_menu && !modal_open) {
+        st->col_menu_open = 1;
+        st->col_menu_x = (i32)mx;
+        st->col_menu_y = col_hdr_y + hdr_row_h + 1;
     }
 
     if (lib_has_sb) {
@@ -2185,7 +2812,10 @@ void draw(App *app, AppState *st) {
             DrawColor miss_fg = th->err;
             DrawColor miss_tag_fg = th->err;
 
-            /* Full-row clickable columns: Name, Length, and Date all trigger play / Shift+Click add. */
+            char tip_buf[512];
+            b32 has_tip = mp_format_track_tooltip(v, row, tip_buf, sizeof(tip_buf));
+
+            /* Full-row clickable columns: Name + every visible optional column. */
             char nk[32];
             cstr_fmt(nk, sizeof(nk), "ln_%d", r);
             UIWidget *nb = ui_button(app, nk, "%s%s",
@@ -2203,81 +2833,77 @@ void draw(App *app, AppState *st) {
                       : row->is_playing ? play_fg
                                         : th->text;
             nb->color_hot = nb->color;
-            if (row->missing) {
-                char exp_p[MEDIA_PATH_MAX];
-                mp_format_expected_path(v, row, exp_p, sizeof(exp_p));
-                ui_tooltip(app, nb, "File not found\nExpected: %s", exp_p);
-            }
+            if (has_tip) ui_tooltip(app, nb, "%s", tip_buf);
             if (modal_open) nb->flags |= UI_DISABLED;
             UISignal nsig = ui_signal(app, nb);
 
-            /* Subtle vertical column guide between Name and Length */
-            char d1k[32];
-            cstr_fmt(d1k, sizeof(d1k), "ld1_%d", r);
-            UIWidget *dg1 = ui_column(app, d1k);
-            dg1->width = ui_px((f32)COL_DIV_W);
-            dg1->height = ui_px((f32)list_row_h);
-            ui_custom_draw(app, dg1, mp_draw_col_guide, &cdiv_len_hot, sizeof(cdiv_len_hot));
+            b32 any_cell_pressed = nsig.pressed;
+            b32 any_cell_hovered = nsig.hovered;
+            for (i32 k = 0; k < act_count; ++k) {
+                const MpOptColDef *cd = &MP_OPT_COLS[act_def[k]];
+                char dgk[32];
+                cstr_fmt(dgk, sizeof(dgk), "ldg_%d_%d", k, r);
+                UIWidget *dg = ui_column(app, dgk);
+                dg->width = ui_px((f32)COL_DIV_W);
+                dg->height = ui_px((f32)list_row_h);
+                ui_custom_draw(app, dg, mp_draw_col_guide, &act_div_hot[k], sizeof(act_div_hot[k]));
 
-            /* Length column (clickable part of row) */
-            char lbuf[24];
-            if (row->missing) {
-                s8_copy_z(s8_lit("missing"), lbuf, sizeof(lbuf));
-            } else if (row->duration_sec <= 0.0f && v->scan_busy) {
-                s8_copy_z(s8_lit("--:--"), lbuf, sizeof(lbuf));
-            } else {
-                mp_format_time((f64)mp_row_effective_dur(row), lbuf, sizeof(lbuf));
+                char cell_buf[MEDIA_TAG_STR_MAX];
+                cell_buf[0] = '\0';
+                DrawColor cell_col = row->is_playing ? th->text : th->text_muted;
+                if (cd->bit == MEDIA_COL_ARTIST) {
+                    s8_copy_z(s8_from_cstr(row->artist), cell_buf, sizeof(cell_buf));
+                } else if (cd->bit == MEDIA_COL_ALBUM) {
+                    s8_copy_z(s8_from_cstr(row->album), cell_buf, sizeof(cell_buf));
+                } else if (cd->bit == MEDIA_COL_TITLE) {
+                    s8_copy_z(s8_from_cstr(row->title), cell_buf, sizeof(cell_buf));
+                } else if (cd->bit == MEDIA_COL_GENRE) {
+                    s8_copy_z(s8_from_cstr(row->genre), cell_buf, sizeof(cell_buf));
+                } else if (cd->bit == MEDIA_COL_YEAR) {
+                    if (row->year > 0u) cstr_fmt(cell_buf, sizeof(cell_buf), "%u", (u32)row->year);
+                    cell_col = row->is_playing ? th->text_muted : th->text_dim;
+                } else if (cd->bit == MEDIA_COL_CUSTOM) {
+                    mp_lookup_extra_tag(row->extra_tags, st->custom_col_key, cell_buf, sizeof(cell_buf));
+                } else if (cd->bit == MEDIA_COL_LENGTH) {
+                    if (row->missing) {
+                        s8_copy_z(s8_lit("missing"), cell_buf, sizeof(cell_buf));
+                    } else if (row->duration_sec <= 0.0f && v->scan_busy) {
+                        s8_copy_z(s8_lit("--:--"), cell_buf, sizeof(cell_buf));
+                    } else {
+                        mp_format_time((f64)mp_row_effective_dur(row), cell_buf, sizeof(cell_buf));
+                    }
+                    cell_col = row->missing    ? miss_tag_fg
+                             : row->has_crop   ? th->warn
+                             : row->is_playing ? play_fg
+                                               : th->text_muted;
+                } else if (cd->bit == MEDIA_COL_DATE) {
+                    mp_format_date(st->date_mode ? row->modified_sec : row->created_sec, cell_buf, sizeof(cell_buf));
+                    cell_col = row->is_playing ? th->text_muted : th->text_dim;
+                }
+
+                char ck[32];
+                if (cd->bit == MEDIA_COL_LENGTH) cstr_fmt(ck, sizeof(ck), "ll_%d", r);
+                else if (cd->bit == MEDIA_COL_DATE) cstr_fmt(ck, sizeof(ck), "ld_%d", r);
+                else cstr_fmt(ck, sizeof(ck), "lc_%u_%d", cd->width_idx, r);
+
+                UIWidget *cb = ui_button(app, ck, "%s", cell_buf);
+                ui_apply_role(cb, UI_ROLE_QUIET);
+                cb->width = ui_px((f32)act_w[k]);
+                cb->height = ui_px((f32)list_row_h);
+                cb->pad_x = cd->is_mono ? 3.0f : 6.0f;
+                cb->bg_hot = no_bg;
+                cb->bg_active = no_bg;
+                cb->flags |= (cd->is_mono ? (UI_MONO | UI_ALIGN_CENTER) : UI_ALIGN_LEFT) | UI_ELLIPSIS;
+                cb->color = cell_col;
+                cb->color_hot = cell_col;
+                if (has_tip) ui_tooltip(app, cb, "%s", tip_buf);
+                if (modal_open) cb->flags |= UI_DISABLED;
+                UISignal csig = ui_signal(app, cb);
+                if (csig.pressed) any_cell_pressed = 1;
+                if (csig.hovered) any_cell_hovered = 1;
             }
-            char lk[32];
-            cstr_fmt(lk, sizeof(lk), "ll_%d", r);
-            UIWidget *ll = ui_button(app, lk, "%s", lbuf);
-            ui_apply_role(ll, UI_ROLE_QUIET);
-            ll->width = ui_px((f32)len_w);
-            ll->height = ui_px((f32)list_row_h);
-            ll->pad_x = 3.0f;
-            ll->bg_hot = no_bg;
-            ll->bg_active = no_bg;
-            ll->flags |= UI_MONO | UI_ALIGN_CENTER | UI_ELLIPSIS;
-            ll->color = row->missing    ? miss_tag_fg
-                      : row->has_crop   ? th->warn
-                      : row->is_playing ? play_fg
-                                        : th->text_muted;
-            ll->color_hot = ll->color;
-            if (row->missing) {
-                char exp_p[MEDIA_PATH_MAX];
-                mp_format_expected_path(v, row, exp_p, sizeof(exp_p));
-                ui_tooltip(app, ll, "File not found\nExpected: %s", exp_p);
-            }
-            if (modal_open) ll->flags |= UI_DISABLED;
-            UISignal lsig = ui_signal(app, ll);
 
-            /* Subtle vertical column guide between Length and Date */
-            char d2k[32];
-            cstr_fmt(d2k, sizeof(d2k), "ld2_%d", r);
-            UIWidget *dg2 = ui_column(app, d2k);
-            dg2->width = ui_px((f32)COL_DIV_W);
-            dg2->height = ui_px((f32)list_row_h);
-            ui_custom_draw(app, dg2, mp_draw_col_guide, &cdiv_date_hot, sizeof(cdiv_date_hot));
-
-            /* Date column (Created or Modified — clickable part of row) */
-            char dbuf[24];
-            mp_format_date(st->date_mode ? row->modified_sec : row->created_sec, dbuf, sizeof(dbuf));
-            char dk[32];
-            cstr_fmt(dk, sizeof(dk), "ld_%d", r);
-            UIWidget *dl = ui_button(app, dk, "%s", dbuf);
-            ui_apply_role(dl, UI_ROLE_QUIET);
-            dl->width = ui_px((f32)date_w);
-            dl->height = ui_px((f32)list_row_h);
-            dl->pad_x = 3.0f;
-            dl->bg_hot = no_bg;
-            dl->bg_active = no_bg;
-            dl->flags |= UI_MONO | UI_ALIGN_CENTER | UI_ELLIPSIS;
-            dl->color = row->is_playing ? th->text_muted : th->text_dim;
-            dl->color_hot = dl->color;
-            if (modal_open) dl->flags |= UI_DISABLED;
-            UISignal dsig = ui_signal(app, dl);
-
-            b32 row_pressed = !modal_open && (nsig.pressed || lsig.pressed || dsig.pressed ||
+            b32 row_pressed = !modal_open && (any_cell_pressed ||
                                               (row_hov && ldown && st->drag_mode == DRAG_NONE));
             if (row_pressed) {
                 st->active_list = 0;
@@ -2314,7 +2940,7 @@ void draw(App *app, AppState *st) {
 
             /* Continuous paint-drag over library rows */
             if (st->drag_mode == DRAG_PAINT_PL && lheld &&
-                (row_hov || nsig.hovered || lsig.hovered || dsig.hovered)) {
+                (row_hov || any_cell_hovered)) {
                 if (st->paint_last_row != (i32)abs_idx) {
                     i32 step = (abs_idx > (u32)st->paint_last_row) ? 1 : -1;
                     i32 cur = st->paint_last_row;
@@ -2502,7 +3128,7 @@ void draw(App *app, AppState *st) {
     i32 pl_sb_w   = pl_has_sb ? SCROLLBAR_W : 0;
     i32 pl_avail  = Max(116, pl_w - GUTTER_SPLIT_GAP - GUTTER_W - pl_sb_w - COL_DIV_W);
     i32 max_pl_len_w = Min(160, Max(min_len_w, pl_avail - 64));
-    i32 pl_len_w = Clamp(min_len_w, (i32)st->col_pl_len_w, max_pl_len_w);
+    i32 pl_len_w = Clamp(min_len_w, (i32)st->col_widths[MEDIA_COL_IDX_PL_LEN], max_pl_len_w);
     i32 pl_name_w = Max(56, pl_avail - pl_len_w);
     i32 pl_row_w = pl_w - pl_sb_w;
 
@@ -2510,14 +3136,14 @@ void draw(App *app, AppState *st) {
     i32 cdiv_pl_len_hot = (st->drag_mode == DRAG_COL_PL_LEN) ||
                           (in_lib_hdr && mx >= x_div_pl_len - 2.0f && mx <= x_div_pl_len + (f32)COL_DIV_W + 2.0f);
     if (in_lib_hdr && ldown && st->drag_mode == DRAG_NONE && cdiv_pl_len_hot) {
-        undo_push(app, &st->col_pl_len_w, sizeof(st->col_pl_len_w));
+        undo_push(app, &st->col_widths[MEDIA_COL_IDX_PL_LEN], sizeof(st->col_widths[MEDIA_COL_IDX_PL_LEN]));
         st->drag_mode = DRAG_COL_PL_LEN;
         st->drag_anchor_x = mx;
         st->drag_start_val = (f32)pl_len_w;
     }
     if (st->drag_mode == DRAG_COL_PL_LEN && lheld) {
         f32 dx = mx - st->drag_anchor_x;
-        st->col_pl_len_w = Clamp((f32)min_len_w, st->drag_start_val - dx, (f32)max_pl_len_w);
+        st->col_widths[MEDIA_COL_IDX_PL_LEN] = Clamp((f32)min_len_w, st->drag_start_val - dx, (f32)max_pl_len_w);
     }
 
     UIWidget *pl_col = ui_row(app, "mp_pl_col");
@@ -2667,6 +3293,8 @@ void draw(App *app, AppState *st) {
             DrawColor miss_fg = th->err;
             DrawColor miss_tag_fg = th->err;
 
+            char pl_tip[512];
+            b32 has_pl_tip = mp_format_track_tooltip(v, row, pl_tip, sizeof(pl_tip));
             char nk[32];
             cstr_fmt(nk, sizeof(nk), "pn_%d", r);
             UIWidget *nb = ui_button(app, nk, "%s%s",
@@ -2685,11 +3313,7 @@ void draw(App *app, AppState *st) {
                       : row->is_playing ? play_fg
                                         : th->text;
             nb->color_hot = nb->color;
-            if (row->missing) {
-                char exp_p[MEDIA_PATH_MAX];
-                mp_format_expected_path(v, row, exp_p, sizeof(exp_p));
-                ui_tooltip(app, nb, "File not found\nExpected: %s", exp_p);
-            }
+            if (has_pl_tip) ui_tooltip(app, nb, "%s", pl_tip);
             if (modal_open) nb->flags |= UI_DISABLED;
             UISignal nsig = ui_signal(app, nb);
 
@@ -2722,11 +3346,7 @@ void draw(App *app, AppState *st) {
                       : row->is_playing ? play_fg
                                         : th->text_muted;
             ll->color_hot = ll->color;
-            if (row->missing) {
-                char exp_p[MEDIA_PATH_MAX];
-                mp_format_expected_path(v, row, exp_p, sizeof(exp_p));
-                ui_tooltip(app, ll, "File not found\nExpected: %s", exp_p);
-            }
+            if (has_pl_tip) ui_tooltip(app, ll, "%s", pl_tip);
             if (modal_open) ll->flags |= UI_DISABLED;
             UISignal lsig = ui_signal(app, ll);
 
@@ -3094,7 +3714,7 @@ void draw(App *app, AppState *st) {
     btn_norm->width = ui_px(Max(42.0f, norm_tw));
     btn_norm->height = ui_px((f32)ctrl_h);
     btn_norm->flags |= UI_ELLIPSIS | UI_ALIGN_CENTER;
-    if (v->normalize) {
+    if (st->normalize) {
         btn_norm->background = th->accent_subtle;
         btn_norm->bg_hot = th->row_selected;
         btn_norm->bg_active = th->chrome_active_bg;
@@ -3103,7 +3723,7 @@ void draw(App *app, AppState *st) {
         btn_norm->color = th->text;
         btn_norm->color_hot = th->text;
     }
-    btn_norm->tooltip = v->normalize
+    btn_norm->tooltip = st->normalize
         ? "Loudness Normalize: On\nReplayGain-style level matching across tracks"
         : "Loudness Normalize: Off\nReplayGain-style level matching across tracks";
     if (modal_open) btn_norm->flags |= UI_DISABLED;
@@ -3268,10 +3888,10 @@ void draw(App *app, AppState *st) {
 
     /* OS-standard contextual mouse cursor feedback (with platform fallback). */
     if (!modal_open) {
-        if (st->drag_mode == DRAG_PANE_SPLIT || st->drag_mode == DRAG_COL_LEN ||
-            st->drag_mode == DRAG_COL_DATE || st->drag_mode == DRAG_COL_PL_LEN ||
+        if (st->drag_mode == DRAG_PANE_SPLIT || st->drag_mode == DRAG_COL_DIV ||
+            st->drag_mode == DRAG_COL_PL_LEN ||
             st->drag_mode == DRAG_CROP_START || st->drag_mode == DRAG_CROP_END ||
-            div_hot || cdiv_len_hot || cdiv_date_hot || cdiv_pl_len_hot ||
+            div_hot || any_cdiv_hot || cdiv_pl_len_hot ||
             hover_part == 2 || hover_part == 3) {
             ui_set_cursor(app, UI_CURSOR_RESIZE_EW);
         } else if (st->drag_mode == DRAG_SCRUB || st->drag_mode == DRAG_PL_REORDER ||
@@ -3280,6 +3900,11 @@ void draw(App *app, AppState *st) {
         } else if (hover_part == 1 || lib_thumb.hot || pl_thumb.hot || any_song_row_hov) {
             ui_set_cursor(app, UI_CURSOR_HAND);
         }
+    }
+
+    /* Right-click Library Column Chooser Popup Menu */
+    if (!modal_open && st->col_menu_open) {
+        mp_draw_col_menu(app, st, m, v, open_col_menu);
     }
 
     /* Floating Modals (Folder Picker / Command Palette / Updater; click backdrop or Esc to dismiss) */
@@ -3307,7 +3932,8 @@ void draw(App *app, AppState *st) {
      * event_driven=1 lets media_needs_redraw() pace calm ~6 Hz scrubber ticks (0 Hz when minimized/paused). */
     app->window.event_driven = (!v->scan_busy &&
                                 !(v->has_track && !v->wave_ready) &&
-                                !font_changed && !media_cmd_sent && !scroll_anim &&
-                                hover_part == 0 && !show_wave &&
+                                !font_changed && !prof_preview_changed &&
+                                !media_cmd_sent && !scroll_anim &&
+                                hover_part == 0 && !show_wave && !st->col_menu_open &&
                                 st->drag_mode == DRAG_NONE);
 }

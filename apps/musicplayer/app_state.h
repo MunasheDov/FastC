@@ -1,9 +1,6 @@
 typedef struct {
     int initialized;
     float split_ratio;
-    float col_len_w;
-    float col_date_w;
-    float col_pl_len_w;
     int sort_col;
     int sort_desc;
     int date_mode;
@@ -71,4 +68,19 @@ typedef struct {
     int last_loop_mode;
     int last_shuffle;
     i32 scrub_was_playing;
+    u32 col_mask;
+    u32 last_col_mask;
+    i32 last_date_mode;
+    i32 col_profile_idx;
+    i32 col_profile_preview;
+    i32 col_menu_open;
+    i32 col_menu_x;
+    i32 col_menu_y;
+    i32 col_drag_slot;
+    f32 col_widths[9];
+    f32 last_col_widths[9];
+    char custom_col_key[32];
+    char last_custom_col_key[32];
+    b32 normalize;
+    b32 last_normalize;
 } AppState;

@@ -243,16 +243,24 @@ def run_tests():
             w = s.widgets()
             assert w["ln_0"]["label"] == "Кириллица_трек.wav", f"expected 5s track first by length desc, got {w['ln_0']}"
 
-            # Right-click Date header to switch Added -> Modified (newest first: 日本語曲.wav)
+            # Right-click Date header -> open Column Chooser menu -> switch Added -> Modified (newest first: 日本語曲.wav)
             dt_w = w["mp_sort_date"]
             s.cmd(f"input rclick {dt_w['cx']} {dt_w['cy']}")
             s.step(2)
             w = s.widgets()
-            assert "Modified" in w["mp_sort_date"]["label"], f"right-click did not switch to Modified: {w['mp_sort_date']}"
+            assert "mp_cm_dmode" in w, f"right-click header did not open column menu: {list(w.keys())}"
+            s.cmd("input click-widget mp_cm_dmode")
+            s.step(2)
+            s.cmd("input key esc")
+            s.step(2)
+            s.cmd("input click-widget mp_sort_date")
+            s.step(2)
+            w = s.widgets()
+            assert "Modified" in w["mp_sort_date"]["label"], f"column menu did not switch to Modified: {w['mp_sort_date']}"
             assert w["ln_0"]["label"] == "日本語曲.wav", f"expected newest modified first, got {w['ln_0']}"
 
             # Drag column divider between Name and Length + Ctrl+Z undo
-            col_before = float(s.state()["col_len_w"])
+            col_before = w["mp_sort_len"]["w"]
             div_x = w["mp_sort_len"]["x"] - 3
             div_y = w["mp_sort_len"]["cy"]
             s.cmd(f"input mousedown {div_x} {div_y}")
@@ -261,17 +269,17 @@ def run_tests():
             s.step(1)
             s.cmd(f"input mouseup {div_x - 30} {div_y}")
             s.step(2)
-            col_after = float(s.state()["col_len_w"])
-            assert col_after > col_before + 20.0, f"Name|Length column drag failed: {col_before} -> {col_after}"
+            col_after = s.widgets()["mp_sort_len"]["w"]
+            assert col_after > col_before + 20, f"Name|Length column drag failed: {col_before} -> {col_after}"
             s.ctrl_key("z")
-            col_undone = float(s.state()["col_len_w"])
-            assert abs(col_undone - col_before) < 1.0, f"column resize undo failed: {col_undone} vs {col_before}"
+            col_undone = s.widgets()["mp_sort_len"]["w"]
+            assert abs(col_undone - col_before) <= 1, f"column resize undo failed: {col_undone} vs {col_before}"
 
             # Drag Length|Date divider right by +20px: Name stays fixed while Length grows and Date shrinks 1:1
             w = s.widgets()
             name_w_before = w["mp_sort_name"]["w"]
-            len_before = float(s.state()["col_len_w"])
-            date_before = float(s.state()["col_date_w"])
+            len_before = w["mp_sort_len"]["w"]
+            date_before = w["mp_sort_date"]["w"]
             dd_x = w["mp_sort_date"]["x"] - 3
             dd_y = w["mp_sort_date"]["cy"]
             s.cmd(f"input mousedown {dd_x} {dd_y}")
@@ -284,10 +292,10 @@ def run_tests():
             assert abs(w_after_dd["mp_sort_name"]["w"] - name_w_before) <= 1, (
                 f"Length|Date drag must not shift Name column: {name_w_before} -> {w_after_dd['mp_sort_name']['w']}"
             )
-            assert float(s.state()["col_date_w"]) < date_before - 15.0, "Date column should shrink"
-            assert float(s.state()["col_len_w"]) > len_before + 15.0, "Length column should grow 1:1"
+            assert w_after_dd["mp_sort_date"]["w"] < date_before - 15, "Date column should shrink"
+            assert w_after_dd["mp_sort_len"]["w"] > len_before + 15, "Length column should grow 1:1"
             s.ctrl_key("z")
-            assert abs(float(s.state()["col_date_w"]) - date_before) < 1.0, "Length|Date drag undo failed"
+            assert abs(s.widgets()["mp_sort_date"]["w"] - date_before) <= 1, "Length|Date drag undo failed"
             print("[2/12] Column sorting, Modified toggle, 1:1 column resize & undo: PASS")
 
             # 3. Single-click plays immediately from library (zero row-selection state!) -> title updates & row lit up
@@ -1212,6 +1220,811 @@ def run_tests():
             print(f"[12/13] 500-MP3 phased scan (cold={cold_vis_ms:.0f}ms, warm={warm_ms:.0f}ms) & meta.tsv cache: PASS")
         finally:
             s5.close()
+
+        # 14. Read-only audio tags (MP3 ID3v2.3/2.4 + TXXX, FLAC Vorbis + CJK + custom, WAV LIST/INFO),
+        #     tag filtering, sorting, live-preview column profiles, right-click column menu, & restart persistence.
+        def synchsafe(n: int) -> bytes:
+            return bytes([(n >> 21) & 0x7F, (n >> 14) & 0x7F, (n >> 7) & 0x7F, n & 0x7F])
+
+        def id3v23_frame(fid: str, payload: bytes) -> bytes:
+            return fid.encode("ascii") + struct.pack(">IH", len(payload), 0) + payload
+
+        def id3v24_frame(fid: str, payload: bytes) -> bytes:
+            return fid.encode("ascii") + synchsafe(len(payload)) + b"\x00\x00" + payload
+
+        def write_tagged_mp3(path: Path, version: int, frames: list):
+            body = b"".join(frames)
+            tag = b"ID3" + bytes([version, 0, 0]) + synchsafe(len(body)) + body
+            mp3_frame = b"\xFF\xFB\x90\x00" + (b"\x00" * 413)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with open(path, "wb") as f:
+                f.write(tag + mp3_frame * 24)
+
+        def write_tagged_flac(path: Path, comments: list):
+            # STREAMINFO: 44100 Hz, 2 ch, 16-bit, 88200 total samples (2.0s)
+            rate = 44100
+            total = 88200
+            si = bytearray(34)
+            si[0:4] = struct.pack(">HH", 4096, 4096)
+            val = (rate << 44) | (1 << 41) | (15 << 36) | total
+            si[10:18] = val.to_bytes(8, "big")
+            vc = bytearray()
+            vendor = b"fastc-test"
+            vc += struct.pack("<I", len(vendor)) + vendor
+            vc += struct.pack("<I", len(comments))
+            for c in comments:
+                cb = c.encode("utf-8")
+                vc += struct.pack("<I", len(cb)) + cb
+            b0 = bytes([0x00, 0x00, 0x00, 34]) + bytes(si)
+            vlen = len(vc)
+            b1 = bytes([0x84, (vlen >> 16) & 0xFF, (vlen >> 8) & 0xFF, vlen & 0xFF]) + bytes(vc)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with open(path, "wb") as f:
+                f.write(b"fLaC" + b0 + b1)
+
+        def write_tagged_wav(path: Path, dur_sec: float, info_pairs: list):
+            write_wav(path, dur_sec, 440.0)
+            info = bytearray(b"INFO")
+            for k, v in info_pairs:
+                vb = v.encode("utf-8") + b"\x00"
+                info += k.encode("ascii") + struct.pack("<I", len(vb)) + vb
+                if len(vb) & 1:
+                    info += b"\x00"
+            list_chunk = b"LIST" + struct.pack("<I", len(info)) + bytes(info)
+            raw = bytearray(path.read_bytes()) + list_chunk
+            struct.pack_into("<I", raw, 4, len(raw) - 8)
+            path.write_bytes(bytes(raw))
+
+        tag_dir = root_tmp / "tagged_music"
+        tag_state = root_tmp / "tagged_state"
+        tag_dir.mkdir(parents=True, exist_ok=True)
+        tag_state.mkdir(parents=True, exist_ok=True)
+
+        # 1) MP3 ID3v2.3 + numeric genre (17)=Rock + TXXX mood + TCOM composer
+        write_tagged_mp3(tag_dir / "t1_starlight.mp3", 3, [
+            id3v23_frame("TPE1", b"\x03Alice Composer"),
+            id3v23_frame("TALB", b"\x03Midnight Echoes"),
+            id3v23_frame("TIT2", b"\x03Starlight"),
+            id3v23_frame("TCON", b"\x00(17)"),
+            id3v23_frame("TYER", b"\x002023"),
+            id3v23_frame("TCOM", b"\x03Johann Bach"),
+            id3v23_frame("TXXX", b"\x03mood\x00Chill"),
+        ])
+        # 2) MP3 ID3v2.4 UTF-8 + TDRC + TXXX mood
+        write_tagged_mp3(tag_dir / "t2_sunrise.mp3", 4, [
+            id3v24_frame("TPE1", b"\x03Bob Artist"),
+            id3v24_frame("TALB", b"\x03Dawn"),
+            id3v24_frame("TIT2", b"\x03Sunrise"),
+            id3v24_frame("TCON", b"\x03Ambient"),
+            id3v24_frame("TDRC", b"\x032021-06-15"),
+            id3v24_frame("TXXX", b"\x03mood\x00Focus"),
+        ])
+        # 3) FLAC Vorbis Comment with CJK Artist + custom MOOD & LABEL
+        write_tagged_flac(tag_dir / "t3_sakamoto.flac", [
+            "ARTIST=坂本龍一",
+            "ALBUM=Thousand Knives",
+            "TITLE=Merry",
+            "GENRE=Electronic",
+            "DATE=1978",
+            "MOOD=Chill",
+            "LABEL=Alfa",
+        ])
+        # 4) WAV with trailing LIST/INFO
+        write_tagged_wav(tag_dir / "t4_warm.wav", 1.2, [
+            ("IART", "Charlie Wave"),
+            ("IPRD", "Studio Sessions"),
+            ("INAM", "Warm Tape"),
+            ("IGNR", "Jazz"),
+            ("ICRD", "2019"),
+            ("ICMT", "Recorded live"),
+        ])
+        # 5) Untagged WAV (must sink to bottom when sorting by tags)
+        write_wav(tag_dir / "t5_untagged.wav", 1.0, 330.0)
+
+        env_tag = dict(env)
+        env_tag["MUSICPLAYER_DIR"] = str(tag_dir)
+        env_tag["XDG_STATE_HOME"] = str(tag_state)
+
+        st1 = FastCSession(env_tag)
+        try:
+            st1.wait_scan(5)
+            # Wait for Phase 2 probe to finish so meta.tsv v2 is written
+            for _ in range(40):
+                st1.step(2)
+                if (tag_state / "musicplayer" / "meta.tsv").exists():
+                    break
+                time.sleep(0.02)
+            meta_txt = (tag_state / "musicplayer" / "meta.tsv").read_text(encoding="utf-8")
+            assert meta_txt.startswith("# FastC MediaMeta v2\t"), f"expected v2 cache header: {meta_txt[:80]}"
+            assert "Alice Composer" in meta_txt and "坂本龍一" in meta_txt and "Charlie Wave" in meta_txt
+            assert "mood=Chill" in meta_txt and "composer=Johann Bach" in meta_txt
+
+            # Default profile is Minimal: zero tag columns shown by default, subtle profile dropdown present
+            w = st1.widgets()
+            assert "mp_sort_artist" not in w, "Artist column must be hidden in default Minimal profile"
+            assert "mp_col_profile_dd" in w, "Column Profile dropdown missing from Library banner"
+            assert "issues=0" in st1.cmd("audit layout"), f"Default tag layout audit failed"
+
+            def set_filter(q: str):
+                st1.cmd("input click-widget mp_filter")
+                st1.step(1)
+                st1.ctrl_key("a")
+                st1.cmd("input key backspace")
+                st1.step(1)
+                if q:
+                    st1.cmd(f"input text {q}")
+                st1.step(3)
+                st1.cmd("input key esc")
+                st1.step(2)
+
+            # Plain & prefixed tag filtering (author:/artist:/a:, album:"...", genre:, year range, custom key:, -neg, missing:)
+            set_filter("author:alice")
+            assert any("Music (1 / 5" in t for t in st1.texts()), f"author:alice failed: {st1.texts()[:6]}"
+            assert st1.widgets()["ln_0"]["label"] == "t1_starlight.mp3"
+
+            set_filter("genre:rock")
+            assert any("Music (1 / 5" in t for t in st1.texts()), f"genre:rock (ID3v1 (17)) failed: {st1.texts()[:6]}"
+
+            set_filter("year:2020-2024")
+            assert any("Music (2 / 5" in t for t in st1.texts()), f"year:2020-2024 failed: {st1.texts()[:6]}"
+
+            set_filter("mood:chill")
+            assert any("Music (2 / 5" in t for t in st1.texts()), f"custom mood:chill failed: {st1.texts()[:6]}"
+
+            set_filter("坂本龍一")
+            assert any("Music (1 / 5" in t for t in st1.texts()), f"plain CJK artist search failed: {st1.texts()[:6]}"
+
+            set_filter("missing:artist")
+            assert any("Music (1 / 5" in t for t in st1.texts()), f"missing:artist failed: {st1.texts()[:6]}"
+            assert st1.widgets()["ln_0"]["label"] == "t5_untagged.wav"
+
+            set_filter("-artist:bob mood:chill")
+            assert any("Music (2 / 5" in t for t in st1.texts()), f"combined -artist:bob mood:chill failed: {st1.texts()[:6]}"
+
+            set_filter("")
+            assert any("Music (5 ·" in t for t in st1.texts()), f"filter clear failed: {st1.texts()[:6]}"
+
+            # Live-preview Column Profile dropdown: hover Artist previews live, Esc reverts cleanly!
+            st1.cmd("input click-widget mp_col_profile_dd")
+            st1.step(2)
+            w_dd = st1.widgets()
+            assert "mp_col_profile_dd:Artist" in w_dd, f"profile dropdown options missing: {list(w_dd.keys())}"
+            art_opt = w_dd["mp_col_profile_dd:Artist"]
+            st1.cmd(f"input move {art_opt['cx']} {art_opt['cy']}")
+            st1.step(2)
+            assert "mp_sort_artist" in st1.widgets(), "hovering Artist profile did not live-preview Artist column"
+            st1.cmd("input key esc")
+            st1.step(2)
+            assert "mp_sort_artist" not in st1.widgets(), "Esc did not revert live-previewed Artist profile"
+
+            # Command Palette: switch to Full Tags profile
+            st1.ctrl_key("p")
+            st1.cmd("input text Full Tags")
+            st1.step(2)
+            st1.cmd("input key enter")
+            st1.step(3)
+            w_full = st1.widgets()
+            for ck in ("mp_sort_title", "mp_sort_artist", "mp_sort_album", "mp_sort_genre", "mp_sort_year", "mp_sort_len"):
+                assert ck in w_full, f"Full Tags profile missing {ck}: {list(w_full.keys())}"
+            assert "issues=0" in st1.cmd("audit layout"), f"Full Tags layout audit failed: {st1.cmd('audit layout')}"
+
+            # Sort by Artist asc & desc: untagged track MUST stay at bottom in BOTH directions!
+            st1.cmd("input click-widget mp_sort_artist")
+            st1.step(2)
+            w_asc = st1.widgets()
+            assert w_asc["ln_0"]["label"] == "t1_starlight.mp3", f"Artist asc first wrong: {w_asc['ln_0']}"
+            assert w_asc["ln_4"]["label"] == "t5_untagged.wav", f"Untagged must be last on Artist asc: {w_asc['ln_4']}"
+            st1.cmd("input click-widget mp_sort_artist")
+            st1.step(2)
+            w_desc = st1.widgets()
+            assert w_desc["ln_4"]["label"] == "t5_untagged.wav", f"Untagged must stay last on Artist desc: {w_desc['ln_4']}"
+
+            # Right-click column header -> enable custom tag column ('mood' is top frequency key -> mp_cm_x_0)
+            hdr_n = w_desc["mp_sort_name"]
+            st1.cmd(f"input rclick {hdr_n['cx']} {hdr_n['cy']}")
+            st1.step(2)
+            w_cm = st1.widgets()
+            assert "mp_cm_x_0" in w_cm, f"Custom tag checkbox missing in right-click column menu: {list(w_cm.keys())}"
+            st1.cmd("input click-widget mp_cm_x_0")
+            st1.step(2)
+            st1.cmd("input key esc")
+            st1.step(2)
+            w_cust = st1.widgets()
+            assert "mp_sort_custom" in w_cust, f"Custom tag column did not appear: {list(w_cust.keys())}"
+            assert "Mood" in w_cust["mp_sort_custom"]["label"], f"Expected Mood custom header: {w_cust['mp_sort_custom']}"
+            assert "issues=0" in st1.cmd("audit layout"), f"Custom tag column layout audit failed: {st1.cmd('audit layout')}"
+
+            # Switch to Artist profile via dropdown click, enable custom Mood column, resize Artist column, and restart!
+            st1.cmd("input click-widget mp_col_profile_dd")
+            st1.step(2)
+            st1.cmd("input click-widget mp_col_profile_dd:Artist")
+            st1.step(2)
+            hdr_n2 = st1.widgets()["mp_sort_name"]
+            st1.cmd(f"input rclick {hdr_n2['cx']} {hdr_n2['cy']}")
+            st1.step(2)
+            st1.cmd("input click-widget mp_cm_x_0")
+            st1.step(2)
+            st1.cmd("input key esc")
+            st1.step(2)
+            w_pre = st1.widgets()
+            art_w_before = w_pre["mp_sort_artist"]["w"]
+            adiv_x = w_pre["mp_sort_artist"]["x"] - 3
+            adiv_y = w_pre["mp_sort_artist"]["cy"]
+            st1.cmd(f"input mousedown {adiv_x} {adiv_y}")
+            st1.step(1)
+            st1.cmd(f"input move {adiv_x - 36} {adiv_y}")
+            st1.step(1)
+            st1.cmd(f"input mouseup {adiv_x - 36} {adiv_y}")
+            st1.step(3)
+            art_w_resized = st1.widgets()["mp_sort_artist"]["w"]
+            assert art_w_resized > art_w_before + 25, f"Artist column drag failed: {art_w_before} -> {art_w_resized}"
+
+            # Add first track to Playlist and verify Playlist remains plain (Track | Length only)
+            st1.cmd("input click-widget lg_0")
+            st1.step(2)
+            w_pl = st1.widgets()
+            assert "pn_0" in w_pl and "pl_0" in w_pl, "Playlist track row missing"
+        finally:
+            st1.close()
+
+        # Verify restart persistence of ALL column settings (col_mask, custom_col_key, resized Artist width) + warm cache tags!
+        st2 = FastCSession(env_tag)
+        try:
+            st2.wait_scan(5)
+            st2.step(3)
+            w_re = st2.widgets()
+            assert "mp_sort_artist" in w_re, f"Artist column did not persist across restart: {list(w_re.keys())}"
+            assert "mp_sort_custom" in w_re and "Mood" in w_re["mp_sort_custom"]["label"], (
+                f"Custom Mood column did not persist across restart: {w_re.get('mp_sort_custom')}"
+            )
+            assert abs(w_re["mp_sort_artist"]["w"] - art_w_resized) <= 2, (
+                f"Resized Artist width did not persist across restart: {w_re['mp_sort_artist']['w']} vs {art_w_resized}"
+            )
+            assert "issues=0" in st2.cmd("audit layout"), f"Restarted tag layout audit failed"
+            print("[14/14] Audio tags (MP3/FLAC/WAV + custom), filtering, sorting, live profiles & restart persistence: PASS")
+
+            # 15a. Song-click Undo/Redo + Normalize Undo/Redo + Clear Filter Undo/Redo + Font Dropdown Pinning
+            w15 = st2.widgets()
+            s_a_label = w15["ln_0"]["label"]
+            s_b_label = w15["ln_1"]["label"]
+            st2.cmd("input click-widget ln_0")
+            st2.step(3)
+            assert s_a_label in st2.state()["title_buf"], f"Song A did not play: {st2.state()['title_buf']}"
+            st2.cmd("input click-widget ln_1")
+            st2.step(3)
+            assert s_b_label in st2.state()["title_buf"], f"Song B did not play: {st2.state()['title_buf']}"
+            st2.ctrl_key("z")
+            st2.step(3)
+            assert s_a_label in st2.state()["title_buf"], f"Ctrl+Z did not return to Song A: {st2.state()['title_buf']}"
+            st2.ctrl_key("y")
+            st2.step(3)
+            assert s_b_label in st2.state()["title_buf"], f"Ctrl+Y did not redo back to Song B: {st2.state()['title_buf']}"
+
+            # Normalize toggle undo/redo
+            norm0 = int(st2.state()["normalize"])
+            st2.cmd("input click-widget mp_norm")
+            st2.step(2)
+            assert int(st2.state()["normalize"]) == (1 - norm0), "Normalize button did not toggle"
+            st2.ctrl_key("z")
+            st2.step(2)
+            assert int(st2.state()["normalize"]) == norm0, "Ctrl+Z did not undo Normalize"
+            st2.ctrl_key("y")
+            st2.step(2)
+            assert int(st2.state()["normalize"]) == (1 - norm0), "Ctrl+Y did not redo Normalize"
+
+            # Clear Filter button undo/redo
+            st2.cmd("input click-widget mp_filter")
+            st2.step(1)
+            st2.cmd("input text alice")
+            st2.step(3)
+            st2.cmd("input key esc")
+            st2.step(2)
+            assert "mp_flt_clr" in st2.widgets(), "Clear Filter button missing"
+            st2.cmd("input click-widget mp_flt_clr")
+            st2.step(2)
+            assert st2.state()["filter_buf"].strip('"') == "", f"Clear Filter did not clear filter_buf: {st2.state()['filter_buf']}"
+            st2.ctrl_key("z")
+            st2.step(2)
+            assert "alice" in st2.state()["filter_buf"], f"Ctrl+Z did not restore cleared filter: {st2.state()['filter_buf']}"
+            st2.ctrl_key("y")
+            st2.step(2)
+            assert st2.state()["filter_buf"].strip('"') == "", f"Ctrl+Y did not redo Clear Filter: {st2.state()['filter_buf']}"
+
+            # Dropdown trigger & popup pinning during live font-size reflow
+            st2.cmd("input click-widget mp_font_dd")
+            st2.step(2)
+            w_dd0 = st2.widgets()
+            trig0 = (w_dd0["mp_font_dd"]["x"], w_dd0["mp_font_dd"]["y"], w_dd0["mp_font_dd"]["w"], w_dd0["mp_font_dd"]["h"])
+            opt22_0 = (w_dd0["mp_font_dd:22 px"]["x"], w_dd0["mp_font_dd:22 px"]["y"], w_dd0["mp_font_dd:22 px"]["w"], w_dd0["mp_font_dd:22 px"]["h"])
+            st2.cmd(f"input move {w_dd0['mp_font_dd:22 px']['cx']} {w_dd0['mp_font_dd:22 px']['cy']}")
+            st2.step(3)
+            w_dd1 = st2.widgets()
+            trig1 = (w_dd1["mp_font_dd"]["x"], w_dd1["mp_font_dd"]["y"], w_dd1["mp_font_dd"]["w"], w_dd1["mp_font_dd"]["h"])
+            opt22_1 = (w_dd1["mp_font_dd:22 px"]["x"], w_dd1["mp_font_dd:22 px"]["y"], w_dd1["mp_font_dd:22 px"]["w"], w_dd1["mp_font_dd:22 px"]["h"])
+            assert trig1 == trig0, f"Open dropdown trigger moved during live font reflow: {trig0} -> {trig1}"
+            assert opt22_1 == opt22_0, f"Open dropdown popup moved during live font reflow: {opt22_0} -> {opt22_1}"
+            assert "issues=0" in st2.cmd("audit layout"), "Pinned dropdown layout audit failed"
+            st2.cmd("input key esc")
+            st2.step(2)
+            assert w_dd0["mp_font_dd"]["label"] == st2.widgets()["mp_font_dd"]["label"], "Esc did not revert font preview"
+        finally:
+            st2.close()
+
+        # 15b. Additional formats: MIDI (.mid), Opus (.opus & .oga), M4A (.m4a), MP4 audio (.mp4), WebM audio (.webm)
+        fmt_dir = root_tmp / "extra_formats"
+        fmt_state = root_tmp / "extra_state"
+        fmt_dir.mkdir(parents=True, exist_ok=True)
+        fmt_state.mkdir(parents=True, exist_ok=True)
+
+        # 1) SMF Type 1 MIDI (.mid) with title + tempo + A4 note
+        def write_test_midi(path: Path):
+            t0 = bytearray()
+            t0 += b"\x00\xFF\x03\x09OPL Theme"
+            t0 += b"\x00\xFF\x51\x03\x07\xA1\x20"  # 500000 us = 120 BPM
+            t0 += b"\x00\xFF\x2F\x00"
+            t1 = bytearray()
+            t1 += b"\x00\xC0\x00"                 # Piano
+            t1 += b"\x00\x90\x45\x64"             # Note On A4 vel 100
+            t1 += b"\x87\x40\x80\x45\x00"         # +960 ticks (1.0s at 480tpqn, 120bpm) Note Off
+            t1 += b"\x00\xFF\x2F\x00"
+            hdr = b"MThd" + struct.pack(">IHHH", 6, 1, 2, 480)
+            c0 = b"MTrk" + struct.pack(">I", len(t0)) + bytes(t0)
+            c1 = b"MTrk" + struct.pack(">I", len(t1)) + bytes(t1)
+            path.write_bytes(hdr + c0 + c1)
+
+        # 2) Ogg Opus (.opus and .oga) with OpusHead + OpusTags + tail granulepos
+        def write_test_ogg_opus(path: Path, artist: str, mood: str, samples_48k: int = 96000):
+            def ogg_page(payload: bytes, granule: int, seq: int, header_type: int, serial: int = 0x12345678) -> bytes:
+                segs = []
+                rem = len(payload)
+                while rem >= 255:
+                    segs.append(255)
+                    rem -= 255
+                segs.append(rem)
+                return struct.pack("<4sBBqIIIB", b"OggS", 0, header_type, granule, serial, seq, 0, len(segs)) + bytes(segs) + payload
+            head = b"OpusHead" + struct.pack("<BBHIhB", 1, 2, 312, 48000, 0, 0)
+            tags = bytearray(b"OpusTags")
+            vend = b"fastc"
+            tags += struct.pack("<I", len(vend)) + vend
+            clist = [f"ARTIST={artist}".encode("utf-8"), f"MOOD={mood}".encode("utf-8")]
+            tags += struct.pack("<I", len(clist))
+            for cb in clist:
+                tags += struct.pack("<I", len(cb)) + cb
+            p0 = ogg_page(head, 0, 0, 0x02)
+            p1 = ogg_page(bytes(tags), 0, 1, 0x00)
+            p2 = ogg_page(b"\xF8\xFF\xFE", samples_48k + 312, 2, 0x04)
+            path.write_bytes(p0 + p1 + p2)
+
+        # 3) MP4 / M4A container with skipped video track + audio track + iTunes tags
+        def write_test_mp4(path: Path, artist: str, title: str, include_video: bool):
+            def box(btype: bytes, body: bytes) -> bytes:
+                return struct.pack(">I4s", 8 + len(body), btype) + body
+            def itunes_str(atom: bytes, val: str) -> bytes:
+                vb = val.encode("utf-8")
+                return box(atom, box(b"data", struct.pack(">II", 1, 0) + vb))
+            ftyp = box(b"ftyp", b"M4A \x00\x00\x00\x00M4A isom")
+            mvhd = box(b"mvhd", struct.pack(">IIIIII", 0, 0, 0, 1000, 3000, 0x00010000) + (b"\x00" * 76))
+            traks = bytearray()
+            if include_video:
+                vhdlr = box(b"hdlr", struct.pack(">II4s", 0, 0, b"vide") + (b"\x00" * 13))
+                vmdhd = box(b"mdhd", struct.pack(">IIIIII", 0, 0, 0, 90000, 270000, 0))
+                traks += box(b"trak", box(b"mdia", vmdhd + vhdlr))
+            shdlr = box(b"hdlr", struct.pack(">II4s", 0, 0, b"soun") + (b"\x00" * 13))
+            smdhd = box(b"mdhd", struct.pack(">IIIIII", 0, 0, 0, 48000, 144000, 0))
+            mp4a_entry = (b"\x00" * 6) + struct.pack(">H", 1) + (b"\x00" * 8) + struct.pack(">HHII", 2, 16, 0, 48000 << 16)
+            stsd = box(b"stsd", struct.pack(">II", 0, 1) + box(b"mp4a", mp4a_entry))
+            stbl = box(b"stbl", stsd)
+            traks += box(b"trak", box(b"mdia", smdhd + shdlr + box(b"minf", stbl)))
+            ilst = box(b"ilst", itunes_str(b"\xa9ART", artist) + itunes_str(b"\xa9nam", title))
+            meta = box(b"meta", struct.pack(">I", 0) + ilst)
+            udta = box(b"udta", meta)
+            moov = box(b"moov", mvhd + bytes(traks) + udta)
+            mdat = box(b"mdat", b"\x00" * 64)
+            path.write_bytes(ftyp + mdat + moov)
+
+        # 4) WebM/Matroska with V_VP9 video track + A_PCM/INT/LIT audio track + Matroska Tags
+        def write_test_webm(path: Path, artist: str, title: str):
+            def vint_sz(n: int) -> bytes:
+                if n < 0x7F:
+                    return bytes([0x80 | n])
+                if n < 0x3FFF:
+                    return struct.pack(">H", 0x4000 | n)
+                return struct.pack(">I", 0x10000000 | n)
+            def elem(eid: bytes, body: bytes) -> bytes:
+                return eid + vint_sz(len(body)) + body
+            ebml = elem(b"\x1A\x45\xDF\xA3", elem(b"\x42\x82", b"webm"))
+            info = elem(b"\x15\x49\xA9\x66",
+                        elem(b"\x2A\xD7\xB1", struct.pack(">I", 1000000)) +
+                        elem(b"\x44\x89", struct.pack(">d", 1000.0)))
+            vtrack = elem(b"\xAE",
+                          elem(b"\xD7", b"\x01") +
+                          elem(b"\x83", b"\x01") +
+                          elem(b"\x86", b"V_VP9"))
+            audio_el = elem(b"\xE1",
+                            elem(b"\xB5", struct.pack(">d", 48000.0)) +
+                            elem(b"\x9F", b"\x02") +
+                            elem(b"\x62\x64", b"\x10"))
+            atrack = elem(b"\xAE",
+                          elem(b"\xD7", b"\x02") +
+                          elem(b"\x83", b"\x02") +
+                          elem(b"\x86", b"A_PCM/INT/LIT") +
+                          audio_el)
+            tracks = elem(b"\x16\x54\xAE\x6B", vtrack + atrack)
+            st_art = elem(b"\x67\xC8", elem(b"\x45\xA3", b"ARTIST") + elem(b"\x44\x87", artist.encode("utf-8")))
+            st_tit = elem(b"\x67\xC8", elem(b"\x45\xA3", b"TITLE") + elem(b"\x44\x87", title.encode("utf-8")))
+            tags = elem(b"\x12\x54\xC3\x67", elem(b"\x73\x73", st_art + st_tit))
+            # 1 cluster with 20ms stereo s16le 440Hz tone on track 2
+            pcm = bytearray()
+            for i in range(960):
+                sv = int(8000 * math.sin(2.0 * math.pi * 440.0 * i / 48000.0))
+                pcm += struct.pack("<hh", sv, sv)
+            sblk = elem(b"\xA3", b"\x82\x00\x00\x00" + bytes(pcm))
+            cluster = elem(b"\x1F\x43\xB6\x75", elem(b"\xE7", b"\x00") + sblk)
+            seg = elem(b"\x18\x53\x80\x67", info + tracks + tags + cluster)
+            path.write_bytes(ebml + seg)
+
+        write_test_midi(fmt_dir / "01_opl_song.mid")
+        write_test_ogg_opus(fmt_dir / "02_track.opus", "Opus Artist", "Energetic", 96000)
+        write_test_ogg_opus(fmt_dir / "03_stream.oga", "Oga Artist", "Calm", 144000)
+        write_test_mp4(fmt_dir / "04_audio.m4a", "M4A Singer", "M4A Song", False)
+        write_test_mp4(fmt_dir / "05_video_audio.mp4", "MP4 Band", "Video Song", True)
+        write_test_webm(fmt_dir / "06_clip.webm", "WebM Creator", "WebM Audio")
+
+        env_fmt = dict(env)
+        env_fmt["MUSICPLAYER_DIR"] = str(fmt_dir)
+        env_fmt["XDG_STATE_HOME"] = str(fmt_state)
+        sfmt = FastCSession(env_fmt)
+        try:
+            sfmt.wait_scan(6)
+            for _ in range(40):
+                sfmt.step(2)
+                if (fmt_state / "musicplayer" / "meta.tsv").exists():
+                    break
+                time.sleep(0.02)
+            mfmt = (fmt_state / "musicplayer" / "meta.tsv").read_text(encoding="utf-8")
+            assert "OPL Theme" in mfmt, f"MIDI tag missing from meta.tsv: {mfmt}"
+            assert "Opus Artist" in mfmt and "mood=Energetic" in mfmt, f"Opus tags missing: {mfmt}"
+            assert "Oga Artist" in mfmt, f".oga Opus tags missing: {mfmt}"
+            assert "M4A Singer" in mfmt and "MP4 Band" in mfmt, f"M4A/MP4 tags missing: {mfmt}"
+            assert "WebM Creator" in mfmt, f"WebM tags missing: {mfmt}"
+            # Click MIDI track and WebM track to verify real playback & Ctrl+Z undo back to MIDI!
+            sfmt.cmd("input click-widget mp_sort_name")
+            sfmt.step(2)
+            sfmt.cmd("input click-widget ln_0")
+            sfmt.step(4)
+            assert "01_opl_song.mid" in sfmt.state()["title_buf"], f"MIDI playback did not start: {sfmt.state()['title_buf']}"
+            sfmt.cmd("input click-widget ln_5")
+            sfmt.step(4)
+            assert "06_clip.webm" in sfmt.state()["title_buf"], f"WebM playback did not start: {sfmt.state()['title_buf']}"
+            sfmt.ctrl_key("z")
+            sfmt.step(3)
+            assert "01_opl_song.mid" in sfmt.state()["title_buf"], f"Ctrl+Z from WebM back to MIDI failed: {sfmt.state()['title_buf']}"
+
+            # Quoted multi-word tag filtering (double quotes, single quotes, unclosed typing, negation)
+            def set_filter_and_count(q: str) -> int:
+                if "mp_flt_clr" in sfmt.widgets():
+                    sfmt.cmd("input click-widget mp_flt_clr")
+                    sfmt.step(2)
+                sfmt.cmd("input click-widget mp_filter")
+                sfmt.step(1)
+                if q:
+                    sfmt.cmd(f"input text {q}")
+                    sfmt.step(3)
+                sfmt.cmd("input key esc")
+                sfmt.step(2)
+                txts = sfmt.texts()
+                for t in txts:
+                    if t.startswith("Music ("):
+                        m_cnt = re.match(r"Music \((\d+)", t)
+                        if m_cnt:
+                            return int(m_cnt.group(1))
+                return -1
+
+            assert set_filter_and_count('artist:"Opus Artist"') == 1, "Double-quoted artist:\"Opus Artist\" did not match exactly 1 track"
+            assert set_filter_and_count("artist:'M4A Singer'") == 1, "Single-quoted artist:'M4A Singer' did not match exactly 1 track"
+            assert set_filter_and_count('"WebM Creator"') == 1, "Quoted plain phrase \"WebM Creator\" did not match exactly 1 track"
+            assert set_filter_and_count('-artist:"Opus Artist"') == 5, "Negated quoted -artist:\"Opus Artist\" did not match 5 tracks"
+            assert set_filter_and_count('artist:"') == 6, "Unclosed artist:\" while typing falsely hid tagged tracks"
+            assert set_filter_and_count('artist:""') == 1, "Closed empty artist:\"\" did not match exactly 1 untagged MIDI track"
+            set_filter_and_count("")
+
+            assert "issues=0" in sfmt.cmd("audit layout"), "Extra formats layout audit failed"
+            print("[15/16] Song-click/UI undo, pinned dropdowns, quoted tag filters & MIDI/Opus/OGA/M4A/MP4/WebM: PASS")
+        finally:
+            sfmt.close()
+
+        # 16. Auto-crop silence/no-glitch + pathological corrupt/bomb files stress test
+        edge_dir = root_tmp / "edge_cases"
+        edge_state = root_tmp / "edge_state"
+        edge_dir.mkdir(parents=True, exist_ok=True)
+        edge_state.mkdir(parents=True, exist_ok=True)
+
+        # 16a) WAV with 1.5s leading silence + 1.0s 440Hz tone + 1.5s trailing silence (4.0s total)
+        sr_e = 48000
+        lead_s = b"\x00\x00" * (sr_e * 3 // 2)
+        tone_s = bytearray()
+        for i in range(sr_e):
+            sv = int(16000 * math.sin(2.0 * math.pi * 440.0 * i / sr_e))
+            tone_s += struct.pack("<h", sv)
+        trail_s = b"\x00\x00" * (sr_e * 3 // 2)
+        pcm_e = lead_s + bytes(tone_s) + trail_s
+        wav_e = struct.pack("<4sI4s4sIHHIIHH4sI",
+                            b"RIFF", 36 + len(pcm_e), b"WAVE", b"fmt ", 16,
+                            1, 1, sr_e, sr_e * 2, 2, 16, b"data", len(pcm_e)) + pcm_e
+        (edge_dir / "01_padded_tone.wav").write_bytes(wav_e)
+
+        # 16b) Pathological files: 0-byte, random garbage, 142-year MIDI duration bomb, corrupt MP4/WebM/Opus
+        (edge_dir / "02_empty.mp3").write_bytes(b"")
+        (edge_dir / "03_garbage.opus").write_bytes(b"OggS" + b"\xFF" * 64)
+        (edge_dir / "04_corrupt.m4a").write_bytes(b"\x00\x00\x00\x18ftypM4A \x00\x00\x00\x00" + b"\xFF" * 40)
+        (edge_dir / "05_corrupt.webm").write_bytes(b"\x1A\x45\xDF\xA3\xFF\xFF\xFF\xFF" + b"\x00" * 32)
+        # 142-year MIDI duration bomb: 1 tpqn, max tempo 16,777,215 us/qn, max VLQ delta 0x0FFFFFFF
+        bomb_t0 = b"\x00\xFF\x51\x03\xFF\xFF\xFF\xFF\xFF\xFF\x7F\x90\x45\x64\x00\x80\x45\x00\x00\xFF\x2F\x00"
+        bomb_mid = b"MThd" + struct.pack(">IHHH", 6, 0, 1, 1) + b"MTrk" + struct.pack(">I", len(bomb_t0)) + bomb_t0
+        (edge_dir / "06_bomb.mid").write_bytes(bomb_mid)
+
+        env_edge = dict(env)
+        env_edge["MUSICPLAYER_DIR"] = str(edge_dir)
+        env_edge["XDG_STATE_HOME"] = str(edge_state)
+        t_edge = time.perf_counter()
+        sedge = FastCSession(env_edge)
+        try:
+            sedge.wait_scan(6)
+            edge_scan_ms = (time.perf_counter() - t_edge) * 1000.0
+            assert edge_scan_ms < 2000.0, f"Pathological dir scan too slow: {edge_scan_ms:.1f}ms"
+            for _ in range(40):
+                sedge.step(2)
+                if (edge_state / "musicplayer" / "meta.tsv").exists():
+                    break
+                time.sleep(0.02)
+            # Verify 142-year MIDI bomb duration is capped at <= 3600s
+            medge = (edge_state / "musicplayer" / "meta.tsv").read_text(encoding="utf-8")
+            for ln in medge.splitlines():
+                if "06_bomb.mid" in ln:
+                    parts = ln.split("\t")
+                    dur_val = float(parts[2])
+                    assert 0.0 < dur_val <= 3600.01, f"MIDI bomb duration not capped: {dur_val}"
+
+            # Sort by name so 01_padded_tone.wav is row 0; play it and verify auto-crop skips leading silence!
+            sedge.cmd("input click-widget mp_sort_name")
+            sedge.step(2)
+            sedge.cmd("input click-widget ln_0")
+            for _ in range(30):
+                sedge.step(2)
+                if any("00:01" in t for t in sedge.texts()):
+                    break
+                time.sleep(0.02)
+            assert "01_padded_tone.wav" in sedge.state()["title_buf"], "Padded tone did not start playing"
+            # Wait for full analysis + auto-crop to settle; effective duration should be ~1.2-1.4s (not 4.0s!)
+            got_cropped_dur = False
+            for _ in range(50):
+                sedge.step(2)
+                txts = sedge.texts()
+                if any("/ 00:01" in t or "/ 00:02" in t for t in txts):
+                    got_cropped_dur = True
+                    break
+                time.sleep(0.02)
+            assert got_cropped_dur, f"Auto-crop did not trim 4.0s padded tone to ~1.3s: {sedge.texts()[:20]}"
+
+            # Clear crop -> run explicit Auto-Crop Deadspace via Command Palette -> verify clean crop + still playing
+            sedge.cmd("input click-widget mp_crop_clr")
+            sedge.step(3)
+            assert any("/ 00:04" in t for t in sedge.texts()), f"Clear Crop did not restore 00:04 duration: {sedge.texts()[:20]}"
+            sedge.ctrl_key("p")
+            sedge.step(2)
+            sedge.cmd("input text Auto-Crop")
+            sedge.step(2)
+            sedge.cmd("input key enter")
+            for _ in range(30):
+                sedge.step(2)
+                if any("/ 00:01" in t or "/ 00:02" in t for t in sedge.texts()):
+                    break
+                time.sleep(0.02)
+            assert any("/ 00:01" in t or "/ 00:02" in t for t in sedge.texts()), "Explicit Auto-Crop did not re-apply"
+            assert "[Paused]" not in sedge.state()["title_buf"], f"Auto-Crop left playback stranded paused: {sedge.state()['title_buf']}"
+
+            # Click corrupt files (0-byte MP3, bad Opus, corrupt M4A, corrupt WebM, bomb MIDI) -> zero crashes/hangs!
+            for r_idx in (1, 2, 3, 4, 5):
+                sedge.cmd(f"input click-widget ln_{r_idx}")
+                sedge.step(3)
+            # Click back to valid WAV -> still plays cleanly!
+            sedge.cmd("input click-widget ln_0")
+            sedge.step(4)
+            assert "01_padded_tone.wav" in sedge.state()["title_buf"], "Valid track failed after clicking corrupt files"
+            assert "issues=0" in sedge.cmd("audit layout"), "Edge-case layout audit failed"
+            print(f"[16/16] Auto-crop glitch-free + pathological/corrupt files stress ({edge_scan_ms:.0f}ms): PASS")
+        finally:
+            sedge.close()
+
+        # 17. Active song persistence across restarts (Library, mid-track position, cued paused, Space resume,
+        #     undo baseline, Playlist source + rename-resilient hash restore, and deleted-file idle fallback)
+        rp_dir = root_tmp / "resume_play_music"
+        rp_dir.mkdir()
+        rp_state = root_tmp / "resume_play_state"
+        rp_state.mkdir()
+        write_wav(rp_dir / "01_alpha.wav", 8.0, 261.63)
+        write_wav(rp_dir / "02_beta.wav",  8.0, 329.63)
+        write_wav(rp_dir / "03_gamma.wav", 8.0, 392.00)
+
+        env_rp = dict(env)
+        env_rp["MUSICPLAYER_DIR"] = str(rp_dir)
+        env_rp["XDG_STATE_HOME"] = str(rp_state)
+        srp1 = FastCSession(env_rp)
+        try:
+            srp1.wait_scan(3)
+            srp1.cmd("input click-widget mp_sort_name")
+            srp1.step(2)
+            # Play 02_beta.wav (row 1), seek to ~50% (~4s), then close
+            srp1.cmd("input click-widget ln_1")
+            srp1.step(4)
+            assert "02_beta.wav" in srp1.state()["title_buf"], f"expected 02_beta.wav playing: {srp1.state()['title_buf']}"
+            w_rp = srp1.widgets()
+            time_tx = next(x for x, _, t in srp1.texts_pos() if " / " in t)
+            s_x = 5 + 3
+            s_w = (time_tx - 12) - s_x
+            bar_x = s_x + 10
+            bar_w = s_w - 20
+            rail_y = w_rp["mp_crop_clr"]["y"] - 5 + 8
+            srp1.cmd(f"input click {int(bar_x + bar_w * 0.50)} {rail_y}")
+            srp1.step(3)
+            assert any(("00:03 /" in t or "00:04 /" in t or "00:05 /" in t) for t in srp1.texts()), (
+                f"seek to ~4s failed: {srp1.texts()[:20]}"
+            )
+        finally:
+            srp1.close()
+
+        rp_ini = rp_state / "musicplayer" / "state.ini"
+        rp_txt = rp_ini.read_text(encoding="utf-8")
+        assert "\nplay\t1\t-1\t" in rp_txt and "02_beta.wav" in rp_txt, f"state.ini missing saved Library play line:\n{rp_txt}"
+
+        # Restart without MUSICPLAYER_DIR (uses saved dir from state.ini): restores 02_beta.wav cued & paused at ~4s!
+        env_rp_resume = dict(env)
+        env_rp_resume.pop("MUSICPLAYER_DIR", None)
+        env_rp_resume["XDG_STATE_HOME"] = str(rp_state)
+        srp2 = FastCSession(env_rp_resume)
+        try:
+            srp2.wait_scan(3)
+            for _ in range(15):
+                srp2.step(2)
+                if "02_beta.wav" in srp2.state()["title_buf"]:
+                    break
+                time.sleep(0.02)
+            tb = srp2.state()["title_buf"]
+            assert "02_beta.wav" in tb and "[Paused]" in tb, f"saved track not restored cued & paused: {tb}"
+            assert any(("00:03 /" in t or "00:04 /" in t or "00:05 /" in t) for t in srp2.texts()), (
+                f"saved playback position not restored: {srp2.texts()[:20]}"
+            )
+            assert "issues=0" in srp2.cmd("audit layout"), f"restored song layout audit failed: {srp2.cmd('audit layout')}"
+            # Space resumes playback cleanly
+            srp2.cmd("input key space")
+            srp2.step(3)
+            assert "[Paused]" not in srp2.state()["title_buf"], f"Space failed to resume restored track: {srp2.state()['title_buf']}"
+            # Click 03_gamma.wav, then Ctrl+Z returns to 02_beta.wav (baseline snapshot captured restored track!)
+            w_srp2 = srp2.widgets()
+            gamma_k = next(k for k, v in w_srp2.items() if k.startswith("ln_") and "03_gamma.wav" in v["label"])
+            alpha_k = next(k for k, v in w_srp2.items() if k.startswith("ln_") and "01_alpha.wav" in v["label"])
+            gamma_idx = gamma_k.split("_", 1)[1]
+            alpha_idx = alpha_k.split("_", 1)[1]
+            srp2.cmd(f"input click-widget {gamma_k}")
+            srp2.step(3)
+            assert "03_gamma.wav" in srp2.state()["title_buf"], f"expected 03_gamma.wav: {srp2.state()['title_buf']}"
+            srp2.ctrl_key("z")
+            srp2.step(3)
+            assert "02_beta.wav" in srp2.state()["title_buf"], f"Ctrl+Z after restored track failed: {srp2.state()['title_buf']}"
+
+            # Add 01_alpha.wav & 03_gamma.wav to Playlist, play 03_gamma.wav from Playlist (pn_1), then close
+            srp2.cmd(f"input click-widget lg_{alpha_idx}")
+            srp2.step(2)
+            srp2.cmd(f"input click-widget lg_{gamma_idx}")
+            srp2.step(2)
+            srp2.cmd("input click-widget pn_1")
+            srp2.step(4)
+            assert "03_gamma.wav" in srp2.state()["title_buf"]
+        finally:
+            srp2.close()
+
+        rp_txt2 = rp_ini.read_text(encoding="utf-8")
+        assert "\nplay\t2\t1\t" in rp_txt2 and "03_gamma.wav" in rp_txt2, f"state.ini missing saved Playlist play line:\n{rp_txt2}"
+
+        # Rename 03_gamma.wav while closed -> restart restores 03_gamma_renamed.wav via content hash!
+        (rp_dir / "03_gamma.wav").rename(rp_dir / "03_gamma_renamed.wav")
+        srp3 = FastCSession(env_rp_resume)
+        try:
+            srp3.wait_scan(3)
+            for _ in range(30):
+                srp3.step(2)
+                if "03_gamma_renamed.wav" in srp3.state()["title_buf"]:
+                    break
+                time.sleep(0.02)
+            tb3 = srp3.state()["title_buf"]
+            assert "03_gamma_renamed.wav" in tb3 and "[Paused]" in tb3, (
+                f"renamed saved playlist track did not restore via content hash: {tb3}"
+            )
+        finally:
+            srp3.close()
+
+        # Delete saved track while closed -> restart stays cleanly idle with zero startup error banner!
+        (rp_dir / "03_gamma_renamed.wav").unlink()
+        srp4 = FastCSession(env_rp_resume)
+        try:
+            srp4.wait_scan(2)
+            srp4.step(4)
+            tb4 = srp4.state()["title_buf"]
+            assert "03_gamma_renamed.wav" not in tb4, f"deleted track should not be active: {tb4}"
+            assert not any("File not found:" in t for t in srp4.texts()), (
+                f"deleted saved track should not show startup error banner: {srp4.texts()[:20]}"
+            )
+            print("[17/17] Active song persistence (Library, seek pos, paused cue, Space resume, Playlist+rename hash, deleted fallback): PASS")
+        finally:
+            srp4.close()
+
+        # 18. Live refresh of changed tags (auto-detect via verify-media + force-rescan when mtime/size preserved)
+        tr_dir = root_tmp / "tag_refresh_music"
+        tr_state = root_tmp / "tag_refresh_state"
+        tr_dir.mkdir(parents=True, exist_ok=True)
+        tr_state.mkdir(parents=True, exist_ok=True)
+        tr_wav = tr_dir / "track_edit.wav"
+        write_tagged_wav(tr_wav, 2.0, [("IART", "Old Artist"), ("IPRD", "Old Album")])
+
+        env_tr = dict(env)
+        env_tr["MUSICPLAYER_DIR"] = str(tr_dir)
+        env_tr["XDG_STATE_HOME"] = str(tr_state)
+        str1 = FastCSession(env_tr)
+        try:
+            str1.wait_scan(1)
+            # Switch to Album profile so Artist/Album columns are visible
+            str1.cmd("input click-widget mp_col_profile_dd")
+            str1.step(2)
+            str1.cmd("input click-widget mp_col_profile_dd:Album")
+            str1.step(3)
+            assert any("Old Artist" in t for t in str1.texts()), f"initial tag missing: {str1.texts()[:25]}"
+
+            # Edit tags on disk (changed size/mtime) -> automatic verify-media refreshes live & updates meta.tsv!
+            write_tagged_wav(tr_wav, 2.0, [("IART", "Fresh Composer"), ("IPRD", "New Edition")])
+            st_fresh = tr_wav.stat()
+            os.utime(tr_wav, ns=(st_fresh.st_atime_ns, st_fresh.st_mtime_ns + 2_000_000_000))
+            assert "verify_submitted=1" in str1.cmd("input verify-media")
+            refreshed = False
+            for _ in range(30):
+                str1.step(2)
+                tx = str1.texts()
+                if any("Fresh Composer" in t for t in tx) and any("New Edition" in t for t in tx):
+                    refreshed = True
+                    break
+                time.sleep(0.02)
+            assert refreshed, f"live tag edit was not refreshed on verify-media: {str1.texts()[:25]}"
+            assert not any("Old Artist" in t for t in str1.texts()), "stale Old Artist tag remained after refresh"
+
+            # Same-size + preserved-mtime tag edit -> explicit Rescan Music Folder bypasses cache & refreshes!
+            st_before_same = tr_wav.stat()
+            write_tagged_wav(tr_wav, 2.0, [("IART", "SameSizeArtist"), ("IPRD", "SameSizeAlb")])
+            os.utime(tr_wav, ns=(st_before_same.st_atime_ns, st_before_same.st_mtime_ns))
+            assert tr_wav.stat().st_size == st_before_same.st_size, "expected identical byte size for padding-edit test"
+            str1.ctrl_key("p")
+            str1.step(2)
+            str1.cmd("input text Rescan Music Folder")
+            str1.step(2)
+            str1.cmd("input key enter")
+            refreshed_force = False
+            for _ in range(30):
+                str1.step(2)
+                if any("SameSizeArtist" in t for t in str1.texts()):
+                    refreshed_force = True
+                    break
+                time.sleep(0.02)
+            assert refreshed_force, f"explicit Rescan failed to refresh same-size/same-mtime tag edit: {str1.texts()[:25]}"
+        finally:
+            str1.close()
+
+        # Verify meta.tsv was updated so restarting immediately displays the refreshed tags!
+        str2 = FastCSession(env_tr)
+        try:
+            str2.wait_scan(1)
+            str2.step(3)
+            assert any("SameSizeArtist" in t for t in str2.texts()), f"refreshed tag not persisted in meta.tsv across restart: {str2.texts()[:25]}"
+            print("[18/18] Live tag refresh (mtime/size auto-detect, same-size/mtime force-rescan & meta.tsv update): PASS")
+        finally:
+            str2.close()
 
         # 13. Standalone export binary smoke test (if built, or build via make export)
         standalone_bin = ROOT / "bin" / "musicplayer"
