@@ -93,6 +93,7 @@ typedef struct {
 
 typedef struct {
     i32 initialized;
+    i32 theme_id;
     u8 heat_ready;
     u8 recency_ready;
     u8 coupling_ready;
@@ -691,6 +692,16 @@ static void treemap_init_ramp4(DrawColor out[TREEMAP_COLOR_LUT_SIZE],
 static void treemap_ensure_heat_ramp(void) {
     if (g_tm_palettes.heat_ready) return;
     g_tm_palettes.heat_ready = 1;
+    if (ui_theme()->is_light) {
+        Oklab stops[4] = {
+            oklab_from_lch(0.91f, 0.008f, tm_deg_to_rad(85.0f)),
+            oklab_from_lch(0.86f, 0.062f, tm_deg_to_rad(225.0f)),
+            oklab_from_lch(0.82f, 0.115f, tm_deg_to_rad(74.0f)),
+            oklab_from_lch(0.74f, 0.155f, tm_deg_to_rad(32.0f)),
+        };
+        treemap_init_ramp4(g_tm_palettes.heat_ramp, stops, 0.33f, 0.68f);
+        return;
+    }
     Oklab heat_stops[4] = {
         oklab_from_lch(0.31f, 0.016f, tm_deg_to_rad(250.0f)),
         oklab_from_lch(0.41f, 0.072f, tm_deg_to_rad(225.0f)),
@@ -703,6 +714,16 @@ static void treemap_ensure_heat_ramp(void) {
 static void treemap_ensure_recency_ramp(void) {
     if (g_tm_palettes.recency_ready) return;
     g_tm_palettes.recency_ready = 1;
+    if (ui_theme()->is_light) {
+        Oklab stops[4] = {
+            oklab_from_lch(0.91f, 0.008f, tm_deg_to_rad(85.0f)),
+            oklab_from_lch(0.87f, 0.045f, tm_deg_to_rad(238.0f)),
+            oklab_from_lch(0.83f, 0.085f, tm_deg_to_rad(194.0f)),
+            oklab_from_lch(0.77f, 0.120f, tm_deg_to_rad(158.0f)),
+        };
+        treemap_init_ramp4(g_tm_palettes.recency_ramp, stops, 0.34f, 0.68f);
+        return;
+    }
     Oklab recency_stops[4] = {
         oklab_from_lch(0.29f, 0.014f, tm_deg_to_rad(255.0f)),
         oklab_from_lch(0.38f, 0.048f, tm_deg_to_rad(238.0f)),
@@ -715,6 +736,16 @@ static void treemap_ensure_recency_ramp(void) {
 static void treemap_ensure_coupling_ramp(void) {
     if (g_tm_palettes.coupling_ready) return;
     g_tm_palettes.coupling_ready = 1;
+    if (ui_theme()->is_light) {
+        Oklab stops[4] = {
+            oklab_from_lch(0.91f, 0.008f, tm_deg_to_rad(85.0f)),
+            oklab_from_lch(0.86f, 0.062f, tm_deg_to_rad(222.0f)),
+            oklab_from_lch(0.81f, 0.115f, tm_deg_to_rad(315.0f)),
+            oklab_from_lch(0.74f, 0.150f, tm_deg_to_rad(15.0f)),
+        };
+        treemap_init_ramp4(g_tm_palettes.coupling_ramp, stops, 0.33f, 0.68f);
+        return;
+    }
     Oklab coupling_stops[4] = {
         oklab_from_lch(0.30f, 0.015f, tm_deg_to_rad(252.0f)),
         oklab_from_lch(0.41f, 0.072f, tm_deg_to_rad(222.0f)),
@@ -727,6 +758,16 @@ static void treemap_ensure_coupling_ramp(void) {
 static void treemap_ensure_lint_ramp(void) {
     if (g_tm_palettes.lint_ready) return;
     g_tm_palettes.lint_ready = 1;
+    if (ui_theme()->is_light) {
+        Oklab stops[4] = {
+            oklab_from_lch(0.86f, 0.090f, tm_deg_to_rad(84.0f)),
+            oklab_from_lch(0.82f, 0.125f, tm_deg_to_rad(62.0f)),
+            oklab_from_lch(0.78f, 0.150f, tm_deg_to_rad(38.0f)),
+            oklab_from_lch(0.73f, 0.165f, tm_deg_to_rad(24.0f)),
+        };
+        treemap_init_ramp4(g_tm_palettes.lint_ramp, stops, 0.33f, 0.68f);
+        return;
+    }
     Oklab lint_stops[4] = {
         oklab_from_lch(0.50f, 0.115f, tm_deg_to_rad(84.0f)),
         oklab_from_lch(0.57f, 0.150f, tm_deg_to_rad(62.0f)),
@@ -737,24 +778,52 @@ static void treemap_ensure_lint_ramp(void) {
 }
 
 static void treemap_init_palettes(void) {
-    if (g_tm_palettes.initialized) return;
+    UIThemeId tid = ui_theme_active_id();
+    if (g_tm_palettes.initialized && g_tm_palettes.theme_id == (i32)tid) return;
+    MemoryZero(&g_tm_palettes, sizeof(g_tm_palettes));
     g_tm_palettes.initialized = 1;
+    g_tm_palettes.theme_id = (i32)tid;
 
-    g_tm_palettes.git_diff_colors[PROJECT_GIT_NONE]      = oklch_to_srgb(0.30f, 0.014f, tm_deg_to_rad(250.0f), 255);
+    if (ui_theme()->is_light) {
+        g_tm_palettes.git_diff_colors[PROJECT_GIT_NONE]      = oklch_to_srgb(0.915f, 0.008f, tm_deg_to_rad(85.0f), 255);
+        g_tm_palettes.git_diff_colors[PROJECT_GIT_MODIFIED]  = oklch_to_srgb(0.820f, 0.115f, tm_deg_to_rad(76.0f), 255);
+        g_tm_palettes.git_diff_colors[PROJECT_GIT_ADDED]     = oklch_to_srgb(0.830f, 0.105f, tm_deg_to_rad(152.0f), 255);
+        g_tm_palettes.git_diff_colors[PROJECT_GIT_UNTRACKED] = oklch_to_srgb(0.840f, 0.095f, tm_deg_to_rad(226.0f), 255);
+        g_tm_palettes.git_diff_colors[PROJECT_GIT_CONFLICT]  = oklch_to_srgb(0.790f, 0.145f, tm_deg_to_rad(28.0f), 255);
+
+        g_tm_palettes.lint_unchecked = oklch_to_srgb(0.920f, 0.006f, tm_deg_to_rad(85.0f), 255);
+        g_tm_palettes.lint_clean     = oklch_to_srgb(0.870f, 0.052f, tm_deg_to_rad(178.0f), 255);
+        g_tm_palettes.lint_excluded  = oklch_to_srgb(0.885f, 0.008f, tm_deg_to_rad(245.0f), 255);
+        g_tm_palettes.lint_accepted  = oklch_to_srgb(0.855f, 0.012f, tm_deg_to_rad(245.0f), 255);
+        for (i32 depth = 0; depth < 6; ++depth) {
+            f32 d = (f32)depth;
+            g_tm_palettes.dir_neutral_body[depth]   = oklch_to_srgb(0.948f - d * 0.020f, 0.008f, tm_deg_to_rad(85.0f), 255);
+            g_tm_palettes.dir_neutral_hdr[depth]    = oklch_to_srgb(0.895f - d * 0.018f, 0.012f, tm_deg_to_rad(85.0f), 255);
+            g_tm_palettes.dir_neutral_border[depth] = oklch_to_srgb(0.755f - d * 0.020f, 0.014f, tm_deg_to_rad(85.0f), 255);
+        }
+        return;
+    }
+
+    f32 dark_base = (tid == UI_THEME_HIGH_CONTRAST) ? 0.09f : (tid == UI_THEME_MIDNIGHT ? 0.13f : 0.22f);
+    f32 dark_hdr  = (tid == UI_THEME_HIGH_CONTRAST) ? 0.17f : (tid == UI_THEME_MIDNIGHT ? 0.21f : 0.30f);
+    f32 dark_bdr  = (tid == UI_THEME_HIGH_CONTRAST) ? 0.62f : (tid == UI_THEME_MIDNIGHT ? 0.36f : 0.45f);
+    f32 none_l    = (tid == UI_THEME_HIGH_CONTRAST) ? 0.18f : (tid == UI_THEME_MIDNIGHT ? 0.22f : 0.30f);
+
+    g_tm_palettes.git_diff_colors[PROJECT_GIT_NONE]      = oklch_to_srgb(none_l, 0.014f, tm_deg_to_rad(250.0f), 255);
     g_tm_palettes.git_diff_colors[PROJECT_GIT_MODIFIED]  = oklch_to_srgb(0.56f, 0.145f, tm_deg_to_rad(76.0f), 255);
     g_tm_palettes.git_diff_colors[PROJECT_GIT_ADDED]     = oklch_to_srgb(0.54f, 0.135f, tm_deg_to_rad(152.0f), 255);
     g_tm_palettes.git_diff_colors[PROJECT_GIT_UNTRACKED] = oklch_to_srgb(0.52f, 0.115f, tm_deg_to_rad(226.0f), 255);
     g_tm_palettes.git_diff_colors[PROJECT_GIT_CONFLICT]  = oklch_to_srgb(0.54f, 0.175f, tm_deg_to_rad(28.0f), 255);
 
-    g_tm_palettes.lint_unchecked = oklch_to_srgb(0.35f, 0.005f, tm_deg_to_rad(245.0f), 255);
+    g_tm_palettes.lint_unchecked = oklch_to_srgb(none_l + 0.05f, 0.005f, tm_deg_to_rad(245.0f), 255);
     g_tm_palettes.lint_clean     = oklch_to_srgb(0.44f, 0.048f, tm_deg_to_rad(178.0f), 255);
     g_tm_palettes.lint_excluded  = oklch_to_srgb(0.43f, 0.004f, tm_deg_to_rad(245.0f), 255);
     g_tm_palettes.lint_accepted  = oklch_to_srgb(0.51f, 0.006f, tm_deg_to_rad(245.0f), 255);
     for (i32 depth = 0; depth < 6; ++depth) {
         f32 d = (f32)depth;
-        g_tm_palettes.dir_neutral_body[depth]   = oklch_to_srgb(0.22f + d * 0.026f, 0.016f, tm_deg_to_rad(255.0f), 255);
-        g_tm_palettes.dir_neutral_hdr[depth]    = oklch_to_srgb(0.30f + d * 0.024f, 0.026f, tm_deg_to_rad(250.0f), 255);
-        g_tm_palettes.dir_neutral_border[depth] = oklch_to_srgb(0.45f + d * 0.020f, 0.036f, tm_deg_to_rad(248.0f), 255);
+        g_tm_palettes.dir_neutral_body[depth]   = oklch_to_srgb(dark_base + d * 0.024f, 0.014f, tm_deg_to_rad(255.0f), 255);
+        g_tm_palettes.dir_neutral_hdr[depth]    = oklch_to_srgb(dark_hdr + d * 0.022f, 0.022f, tm_deg_to_rad(250.0f), 255);
+        g_tm_palettes.dir_neutral_border[depth] = oklch_to_srgb(dark_bdr + d * 0.018f, 0.030f, tm_deg_to_rad(248.0f), 255);
     }
 }
 
@@ -904,8 +973,11 @@ static DrawColor tm_file_base_color(const TreemapCache *tm, const ProjectView *v
                         ? (oklab__log2f(1.0f + (f32)total) / Max(0.001f, oklab__log2f(1.0f + (f32)max_tot)))
                         : 0.45f;
             f32 hue = (status == PROJECT_GIT_ADDED) ? 152.0f : 224.0f;
-            f32 L = Clamp(0.42f, 0.45f + 0.14f * mag_t, 0.64f);
-            f32 C = Clamp(0.065f, (0.095f + 0.060f * mag_t) * cboost, 0.19f);
+            b32 is_light = ui_theme()->is_light;
+            f32 L = is_light ? Clamp(0.74f, 0.87f - 0.11f * mag_t, 0.88f)
+                             : Clamp(0.42f, 0.45f + 0.14f * mag_t, 0.64f);
+            f32 C = is_light ? Clamp(0.055f, (0.075f + 0.055f * mag_t) * cboost, 0.16f)
+                             : Clamp(0.065f, (0.095f + 0.060f * mag_t) * cboost, 0.19f);
             return oklch_to_srgb(L, C, tm_deg_to_rad(hue), 255);
         }
         DrawColor c = g_tm_palettes.git_diff_colors[status];
@@ -949,7 +1021,9 @@ static DrawColor tm_file_base_color(const TreemapCache *tm, const ProjectView *v
         i32 rank = (tm && node_idx >= 0 && node_idx < PROJECT_TREE_MAX) ? tm->dir_group_rank[node_idx] : -1;
         i32 sdep = (tm && node_idx >= 0 && node_idx < PROJECT_TREE_MAX) ? tm->dir_sub_depth[node_idx] : 0;
         if (rank < 0) {
-            return oklch_to_srgb(0.45f, 0.032f, tm_deg_to_rad(252.0f), 255);
+            return ui_theme()->is_light
+                ? oklch_to_srgb(0.88f, 0.022f, tm_deg_to_rad(252.0f), 255)
+                : oklch_to_srgb(0.45f, 0.032f, tm_deg_to_rad(252.0f), 255);
         }
         i32 clamped_depth = Min(sdep, 4);
         u32 cache_key = ((u32)(rank + 1) << 4) | ((u32)clamped_depth << 1) | (u32)(n->is_binary != 0);
@@ -959,9 +1033,12 @@ static DrawColor tm_file_base_color(const TreemapCache *tm, const ProjectView *v
             g_tm_palettes.directory_color_cache[cache_slot].key == cache_key) {
             return g_tm_palettes.directory_color_cache[cache_slot].color;
         }
+        b32 is_light = ui_theme()->is_light;
         f32 hue = tm_dir_hue_rad(rank, clamped_depth);
-        f32 L = Clamp(0.38f, 0.48f - (f32)clamped_depth * 0.018f, 0.54f);
-        f32 C = Clamp(0.03f, (n->is_binary ? 0.055f : 0.112f) * cboost, 0.21f);
+        f32 L = is_light ? Clamp(0.77f, 0.86f - (f32)clamped_depth * 0.018f, 0.89f)
+                         : Clamp(0.38f, 0.48f - (f32)clamped_depth * 0.018f, 0.54f);
+        f32 C = is_light ? Clamp(0.025f, (n->is_binary ? 0.038f : 0.082f) * cboost, 0.15f)
+                         : Clamp(0.03f, (n->is_binary ? 0.055f : 0.112f) * cboost, 0.21f);
         DrawColor color = oklch_to_srgb(L, C, hue, 255);
         g_tm_palettes.directory_color_cache[cache_slot] = (DirectoryColorSlot){
             .key = cache_key, .valid = 1, .color = color
@@ -972,10 +1049,11 @@ static DrawColor tm_file_base_color(const TreemapCache *tm, const ProjectView *v
     char key[24];
     tm_filetype_key(name, key);
     const char *lookup_key = key[0] ? key : name;
+    b32 is_light = ui_theme()->is_light;
     if (g_tm_opt.hue_preview_active && g_tm_opt.hue_preview_ext[0] &&
         cstr_match(lookup_key, g_tm_opt.hue_preview_ext)) {
-        f32 L = n->is_binary ? 0.41f : 0.475f;
-        f32 C = Clamp(0.04f, 0.112f * cboost, 0.21f);
+        f32 L = is_light ? (n->is_binary ? 0.87f : 0.835f) : (n->is_binary ? 0.41f : 0.475f);
+        f32 C = is_light ? Clamp(0.035f, 0.084f * cboost, 0.15f) : Clamp(0.04f, 0.112f * cboost, 0.21f);
         return oklch_to_srgb(L, C, tm_deg_to_rad(g_tm_opt.hue_preview_deg), 255);
     }
 
@@ -996,8 +1074,11 @@ static DrawColor tm_file_base_color(const TreemapCache *tm, const ProjectView *v
         for (i32 i = 0; i < rcnt; ++i) {
             if (cstr_match(key, v->hue_rules[i].ext)) {
                 f32 hue_deg = v->hue_rules[i].hue_deg;
-                f32 chroma  = Clamp(0.04f, (v->hue_rules[i].chroma > 0.0f ? v->hue_rules[i].chroma : 0.105f) * cboost, 0.21f);
-                f32 L       = n->is_binary ? 0.41f : 0.475f;
+                f32 base_c  = v->hue_rules[i].chroma > 0.0f ? v->hue_rules[i].chroma : 0.105f;
+                f32 chroma  = is_light ? Clamp(0.030f, base_c * 0.76f * cboost, 0.15f)
+                                       : Clamp(0.04f, base_c * cboost, 0.21f);
+                f32 L       = is_light ? (n->is_binary ? 0.875f : 0.835f)
+                                       : (n->is_binary ? 0.41f : 0.475f);
                 resolved = oklch_to_srgb(L, chroma, tm_deg_to_rad(hue_deg), 255);
                 matched = 1;
                 break;
@@ -1006,9 +1087,15 @@ static DrawColor tm_file_base_color(const TreemapCache *tm, const ProjectView *v
     }
     if (!matched) {
         f32 stable_deg = tm_stable_hue_deg(lookup_key);
-        resolved = n->is_binary
-                   ? oklch_to_srgb(0.37f, Clamp(0.02f, 0.032f * cboost, 0.10f), tm_deg_to_rad(stable_deg), 255)
-                   : oklch_to_srgb(0.475f, Clamp(0.04f, 0.102f * cboost, 0.20f), tm_deg_to_rad(stable_deg), 255);
+        if (is_light) {
+            resolved = n->is_binary
+                       ? oklch_to_srgb(0.885f, Clamp(0.015f, 0.025f * cboost, 0.07f), tm_deg_to_rad(stable_deg), 255)
+                       : oklch_to_srgb(0.838f, Clamp(0.032f, 0.078f * cboost, 0.145f), tm_deg_to_rad(stable_deg), 255);
+        } else {
+            resolved = n->is_binary
+                       ? oklch_to_srgb(0.37f, Clamp(0.02f, 0.032f * cboost, 0.10f), tm_deg_to_rad(stable_deg), 255)
+                       : oklch_to_srgb(0.475f, Clamp(0.04f, 0.102f * cboost, 0.20f), tm_deg_to_rad(stable_deg), 255);
+        }
     }
     g_tm_palettes.filetype_color_cache[cache_slot] = (FileTypeColorSlot){
         .key_hash = key_hash, .revision = rules_sig, .color = resolved
@@ -1020,6 +1107,7 @@ static void tm_dir_wrapper_colors(const TreemapCache *tm, const ProjectView *v, 
                                   i32 color_mode, i32 is_hov,
                                   DrawColor *out_body, DrawColor *out_hdr, DrawColor *out_border) {
     treemap_init_palettes();
+    b32 is_light = ui_theme()->is_light;
     DrawColor body;
     DrawColor hdr;
     DrawColor border;
@@ -1029,9 +1117,15 @@ static void tm_dir_wrapper_colors(const TreemapCache *tm, const ProjectView *v, 
         if (rank < 0) rank = 0;
         f32 hue = tm_dir_hue_rad(rank, sdep);
         f32 d = (f32)Min(depth, 5);
-        body   = oklch_to_srgb(0.24f + d * 0.022f, 0.036f, hue, 255);
-        hdr    = oklch_to_srgb(0.32f + d * 0.020f, 0.068f, hue, 255);
-        border = oklch_to_srgb(0.48f + d * 0.015f, 0.088f, hue, 255);
+        if (is_light) {
+            body   = oklch_to_srgb(0.945f - d * 0.018f, 0.022f, hue, 255);
+            hdr    = oklch_to_srgb(0.892f - d * 0.016f, 0.044f, hue, 255);
+            border = oklch_to_srgb(0.735f - d * 0.018f, 0.062f, hue, 255);
+        } else {
+            body   = oklch_to_srgb(0.24f + d * 0.022f, 0.036f, hue, 255);
+            hdr    = oklch_to_srgb(0.32f + d * 0.020f, 0.068f, hue, 255);
+            border = oklch_to_srgb(0.48f + d * 0.015f, 0.088f, hue, 255);
+        }
     } else if (color_mode == COLOR_GIT_DIFF && tm_effective_git_available(v) &&
                node_idx >= 0 && node_idx < v->tree_count) {
         i32 dir_dirty = 0;
@@ -1041,14 +1135,13 @@ static void tm_dir_wrapper_colors(const TreemapCache *tm, const ProjectView *v, 
             i32 dep = Clamp(0, depth, 5);
             i32 status = Clamp(0, (i32)dir_status, PROJECT_GIT_CONFLICT);
             if (!g_tm_palettes.dir_git_ready[dep][status]) {
-                f32 d = (f32)dep;
                 DrawColor accent = g_tm_palettes.git_diff_colors[status];
                 g_tm_palettes.dir_git_body[dep][status] =
-                    oklab_lerp(oklch_to_srgb(0.22f + d * 0.022f, 0.014f, tm_deg_to_rad(252.0f), 255), accent, 0.14f);
+                    oklab_lerp(g_tm_palettes.dir_neutral_body[dep], accent, is_light ? 0.22f : 0.14f);
                 g_tm_palettes.dir_git_hdr[dep][status] =
-                    oklab_lerp(oklch_to_srgb(0.30f + d * 0.020f, 0.022f, tm_deg_to_rad(250.0f), 255), accent, 0.34f);
+                    oklab_lerp(g_tm_palettes.dir_neutral_hdr[dep], accent, is_light ? 0.42f : 0.34f);
                 g_tm_palettes.dir_git_border[dep][status] =
-                    oklab_lerp(oklch_to_srgb(0.45f + d * 0.018f, 0.030f, tm_deg_to_rad(248.0f), 255), accent, 0.55f);
+                    oklab_lerp(g_tm_palettes.dir_neutral_border[dep], accent, is_light ? 0.58f : 0.55f);
                 g_tm_palettes.dir_git_ready[dep][status] = 1;
             }
             body   = g_tm_palettes.dir_git_body[dep][status];
@@ -1063,24 +1156,30 @@ static void tm_dir_wrapper_colors(const TreemapCache *tm, const ProjectView *v, 
     } else if (color_mode == COLOR_LINT_HEAT && v && node_idx >= 0 && node_idx < v->tree_count &&
                v->tree[node_idx].lint_total > 0) {
         treemap_ensure_lint_ramp();
-        f32 d = (f32)Min(depth, 5);
+        i32 dep = Clamp(0, depth, 5);
         u32 max_v = v->lint_max_file > 0 ? v->lint_max_file : 1u;
         u32 scale_max = Max(max_v, 24u);
         f32 ratio = oklab__log2f(1.0f + (f32)v->tree[node_idx].lint_total) / oklab__log2f(1.0f + (f32)(scale_max * 2u));
         i32 bucket = Clamp(0, (i32)(Clamp(0.0f, ratio, 1.0f) * (f32)(TREEMAP_COLOR_LUT_SIZE - 1) + 0.5f),
                            TREEMAP_COLOR_LUT_SIZE - 1);
         DrawColor accent = g_tm_palettes.lint_ramp[bucket];
-        body   = oklab_lerp(oklch_to_srgb(0.24f + d * 0.022f, 0.010f, tm_deg_to_rad(245.0f), 255), accent, 0.14f);
-        hdr    = oklab_lerp(oklch_to_srgb(0.32f + d * 0.020f, 0.014f, tm_deg_to_rad(245.0f), 255), accent, 0.34f);
-        border = oklab_lerp(oklch_to_srgb(0.46f + d * 0.018f, 0.018f, tm_deg_to_rad(245.0f), 255), accent, 0.55f);
+        body   = oklab_lerp(g_tm_palettes.dir_neutral_body[dep], accent, is_light ? 0.22f : 0.14f);
+        hdr    = oklab_lerp(g_tm_palettes.dir_neutral_hdr[dep], accent, is_light ? 0.42f : 0.34f);
+        border = oklab_lerp(g_tm_palettes.dir_neutral_border[dep], accent, is_light ? 0.58f : 0.55f);
     } else if (color_mode == COLOR_LINT_HEAT && v && node_idx >= 0 && node_idx < v->tree_count &&
                v->tree[node_idx].lint_checked == PROJECT_LINT_STATUS_EXCLUDED) {
         i32 dep = Clamp(0, depth, 5);
         if (!g_tm_palettes.dir_lint_excl_ready[dep]) {
             f32 d = (f32)dep;
-            g_tm_palettes.dir_lint_excl_body[dep]   = oklch_to_srgb(0.28f + d * 0.020f, 0.004f, tm_deg_to_rad(245.0f), 255);
-            g_tm_palettes.dir_lint_excl_hdr[dep]    = oklch_to_srgb(0.36f + d * 0.018f, 0.005f, tm_deg_to_rad(245.0f), 255);
-            g_tm_palettes.dir_lint_excl_border[dep] = oklch_to_srgb(0.50f + d * 0.015f, 0.006f, tm_deg_to_rad(245.0f), 255);
+            if (is_light) {
+                g_tm_palettes.dir_lint_excl_body[dep]   = oklch_to_srgb(0.925f - d * 0.016f, 0.006f, tm_deg_to_rad(245.0f), 255);
+                g_tm_palettes.dir_lint_excl_hdr[dep]    = oklch_to_srgb(0.875f - d * 0.015f, 0.008f, tm_deg_to_rad(245.0f), 255);
+                g_tm_palettes.dir_lint_excl_border[dep] = oklch_to_srgb(0.745f - d * 0.015f, 0.010f, tm_deg_to_rad(245.0f), 255);
+            } else {
+                g_tm_palettes.dir_lint_excl_body[dep]   = oklch_to_srgb(0.28f + d * 0.020f, 0.004f, tm_deg_to_rad(245.0f), 255);
+                g_tm_palettes.dir_lint_excl_hdr[dep]    = oklch_to_srgb(0.36f + d * 0.018f, 0.005f, tm_deg_to_rad(245.0f), 255);
+                g_tm_palettes.dir_lint_excl_border[dep] = oklch_to_srgb(0.50f + d * 0.015f, 0.006f, tm_deg_to_rad(245.0f), 255);
+            }
             g_tm_palettes.dir_lint_excl_ready[dep] = 1;
         }
         body   = g_tm_palettes.dir_lint_excl_body[dep];
@@ -1093,8 +1192,8 @@ static void tm_dir_wrapper_colors(const TreemapCache *tm, const ProjectView *v, 
         border = g_tm_palettes.dir_neutral_border[dep];
     }
     if (is_hov) {
-        hdr    = oklab_adjust(hdr, +0.08f, 1.25f);
-        border = oklab_adjust(border, +0.16f, 1.30f);
+        hdr    = oklab_adjust(hdr, is_light ? -0.055f : +0.08f, 1.25f);
+        border = oklab_adjust(border, is_light ? -0.14f : +0.16f, 1.30f);
     }
     *out_body = body;
     *out_hdr = hdr;
@@ -1188,6 +1287,7 @@ static void tm_rebuild_layout(App *app, TreemapCache *tm, const ProjectView *v, 
     if (zoom < 0 || zoom >= v->tree_count) zoom = 0;
     u64 hsig = tm_hidden_signature(st);
     f32 fpx = app->text.size;
+    g_tm_opt_hash = tm_compute_opt_hash(&g_tm_opt);
 
     i32 geometry_dirty = (tm->view != v || tm->revision != v->tree_revision || tm->zoom != zoom ||
                           tm->metric != metric || tm->hide_binaries != hide_binaries ||
@@ -1582,19 +1682,21 @@ static void tm_custom_draw(App *app, DrawRect bounds, void *data) {
         i32 is_hov = (t->node_index == tm->hover_node);
         i32 is_find_match = (find_highlighting && i < TREEMAP_TILE_CAP && g_tm_find_tile_match[i]);
 
+        const UITheme *th = ui_theme();
+        b32 is_light = th->is_light;
         if (pn->is_dir) {
             DrawColor body   = tm->tile_fill[i];
             DrawColor hdr    = tm->tile_hdr[i];
             DrawColor border = tm->tile_border[i];
             if (is_find_match) {
-                hdr    = oklab_adjust(hdr, +0.09f + 0.07f * pulse, 1.25f);
-                border = oklab_lerp(border, (DrawColor){132, 214, 255, 255}, 0.55f + 0.35f * pulse);
+                hdr    = oklab_adjust(hdr, is_light ? (-0.06f - 0.05f * pulse) : (+0.09f + 0.07f * pulse), 1.25f);
+                border = oklab_lerp(border, th->focus_border, 0.55f + 0.35f * pulse);
             } else if (find_highlighting) {
-                hdr = oklab_adjust(hdr, -0.05f, 0.55f);
+                hdr = oklab_adjust(hdr, is_light ? +0.04f : -0.05f, 0.55f);
             }
             if (is_hov) {
-                hdr    = oklab_adjust(hdr, +0.08f, 1.25f);
-                border = oklab_adjust(border, +0.16f, 1.30f);
+                hdr    = oklab_adjust(hdr, is_light ? -0.055f : +0.08f, 1.25f);
+                border = oklab_adjust(border, is_light ? -0.14f : +0.16f, 1.30f);
             }
             app_rect(app, x, y, w, h, border);
             if (w > 2.0f && h > 2.0f) {
@@ -1607,23 +1709,22 @@ static void tm_custom_draw(App *app, DrawRect bounds, void *data) {
         } else {
             DrawColor fill = tm->tile_fill[i];
             if (is_find_match) {
-                fill = oklab_adjust(fill, +0.08f + 0.09f * pulse, 1.18f);
+                fill = oklab_adjust(fill, is_light ? (-0.06f - 0.06f * pulse) : (+0.08f + 0.09f * pulse), 1.18f);
             } else if (find_highlighting) {
-                fill = oklab_adjust(fill, -0.09f, 0.42f);
+                fill = oklab_adjust(fill, is_light ? +0.05f : -0.09f, 0.42f);
             }
-            if (is_hov) fill = oklab_adjust(fill, +0.09f, 1.18f);
+            if (is_hov) fill = oklab_adjust(fill, is_light ? -0.06f : +0.09f, 1.18f);
             app_rect(app, x, y, w, h, fill);
 
             if (is_find_match) {
-                DrawColor edge = oklab_lerp((DrawColor){118, 204, 255, 255},
-                                            (DrawColor){242, 250, 255, 255}, pulse);
+                DrawColor edge = oklab_lerp(th->focus_border, th->text, pulse * 0.55f);
                 f32 bw = (w >= 8.0f && h >= 8.0f) ? 2.0f : 1.0f;
                 app_rect(app, x, y, w, bw, edge);
                 app_rect(app, x, y + h - bw, w, bw, edge);
                 app_rect(app, x, y, bw, h, edge);
                 app_rect(app, x + w - bw, y, bw, h, edge);
             } else if (is_hov) {
-                DrawColor edge = oklab_adjust(fill, +0.24f, 1.10f);
+                DrawColor edge = oklab_adjust(fill, is_light ? -0.24f : +0.24f, 1.10f);
                 app_rect(app, x, y, w, 1.0f, edge);
                 app_rect(app, x, y + h - 1.0f, w, 1.0f, edge);
                 app_rect(app, x, y, 1.0f, h, edge);
@@ -1632,6 +1733,7 @@ static void tm_custom_draw(App *app, DrawRect bounds, void *data) {
         }
     }
 
+    const UITheme *lth = ui_theme();
     for (i32 i = 0; i < tm->tile_count; ++i) {
         const TreemapTile *t = &tm->tiles[i];
         if (t->node_index < 0 || t->node_index >= v->tree_count) continue;
@@ -1649,22 +1751,22 @@ static void tm_custom_draw(App *app, DrawRect bounds, void *data) {
         if (pn->is_dir) {
             if (t->header_h >= 14.0f && tm->tile_label[i][0]) {
                 DrawRect hclip = draw_rect((i32)x + 4, (i32)y + 1, Max(0, (i32)w - 8), Max(0, (i32)t->header_h - 1));
-                DrawColor hcol = (is_hov || is_find_match) ? (DrawColor){248, 250, 255, 255}
-                               : find_highlighting ? (DrawColor){142, 150, 166, 255}
-                               : (DrawColor){222, 229, 240, 255};
+                DrawColor hcol = (is_hov || is_find_match) ? lth->text
+                               : find_highlighting ? lth->text_dim
+                               : lth->text;
                 app_text(app, x + 5.0f, y + 3.0f, hclip, hcol, UI_BOLD, "%s", tm->tile_label[i]);
             }
         } else if (h >= 22.0f && tm->tile_label[i][0]) {
             DrawRect tclip = draw_rect((i32)x + 4, (i32)y + 1, Max(0, (i32)w - 8), Max(0, (i32)h - 2));
             f32 ty = h >= 26.0f ? y + 4.0f : y + 2.0f;
-            DrawColor fg = (is_hov || is_find_match) ? (DrawColor){252, 254, 255, 255}
-                         : find_highlighting ? (DrawColor){142, 150, 166, 255}
-                         : (DrawColor){236, 241, 248, 255};
+            DrawColor fg = (is_hov || is_find_match) ? lth->text
+                         : find_highlighting ? lth->text_dim
+                         : lth->text;
             app_text(app, x + 5.0f, ty, tclip, fg, is_find_match ? UI_BOLD : 0, "%s", tm->tile_label[i]);
             if (h >= 40.0f && tm->tile_sub[i][0]) {
-                DrawColor sub = (is_hov || is_find_match) ? (DrawColor){220, 234, 250, 255}
-                              : find_highlighting ? (DrawColor){118, 126, 142, 255}
-                              : (DrawColor){192, 204, 220, 255};
+                DrawColor sub = (is_hov || is_find_match) ? lth->text
+                              : find_highlighting ? lth->text_dim
+                              : lth->text_muted;
                 app_text(app, x + 5.0f, ty + 17.0f, tclip, sub, 0, "%s", tm->tile_sub[i]);
             }
         }

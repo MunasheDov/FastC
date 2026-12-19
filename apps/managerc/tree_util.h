@@ -386,8 +386,17 @@ static inline DrawColor tm_git_diff_modified_color(f32 mag_t, f32 net_balance, c
     f32 center_hue = opt ? opt->git_diff_center_hue : 68.0f;
     f32 center_chroma = (opt && opt->git_diff_center_chroma > 0.0f) ? opt->git_diff_center_chroma : 0.115f;
     i32 style = opt ? opt->git_diff_style : GIT_DIFF_STYLE_INTENSITY;
+    b32 is_light = ui_theme()->is_light;
 
     if (style == GIT_DIFF_STYLE_MAGNITUDE) {
+        if (is_light) {
+            Oklab low = oklab_from_lch(0.87f, Clamp(0.040f, 0.068f * cboost, 0.12f), tm_deg_to_rad(202.0f));
+            Oklab mid = oklab_from_lch(0.82f, Clamp(0.055f, center_chroma * 0.85f * intensity * cboost, 0.16f), tm_deg_to_rad(center_hue));
+            Oklab hi  = oklab_from_lch(0.75f, Clamp(0.085f, 0.145f * intensity * cboost, 0.19f), tm_deg_to_rad(26.0f));
+            Oklab mix = (t <= 0.5f) ? oklab_mix_struct(low, mid, t * 2.0f)
+                                    : oklab_mix_struct(mid, hi, (t - 0.5f) * 2.0f);
+            return oklab_to_srgb(mix, 255);
+        }
         Oklab low = oklab_from_lch(0.44f, Clamp(0.055f, 0.090f * cboost, 0.16f), tm_deg_to_rad(202.0f));
         Oklab mid = oklab_from_lch(0.55f, Clamp(0.060f, center_chroma * intensity * cboost, 0.20f), tm_deg_to_rad(center_hue));
         Oklab hi  = oklab_from_lch(0.61f, Clamp(0.090f, 0.178f * intensity * cboost, 0.23f), tm_deg_to_rad(26.0f));
@@ -399,6 +408,20 @@ static inline DrawColor tm_git_diff_modified_color(f32 mag_t, f32 net_balance, c
     if (style == GIT_DIFF_STYLE_DIVERGING) {
         f32 l_boost = 0.12f * t;
         f32 c_boost = 0.045f * t * intensity;
+        if (is_light) {
+            Oklab del_c = oklab_from_lch(Clamp(0.72f, 0.86f - l_boost * 0.85f, 0.88f),
+                                         Clamp(0.055f, (0.095f + c_boost) * cboost, 0.18f),
+                                         tm_deg_to_rad(24.0f));
+            Oklab mid_c = oklab_from_lch(Clamp(0.74f, 0.87f - l_boost * 0.80f, 0.89f),
+                                         Clamp(0.050f, (center_chroma * 0.82f + c_boost * 0.65f) * intensity * cboost, 0.16f),
+                                         tm_deg_to_rad(center_hue));
+            Oklab add_c = oklab_from_lch(Clamp(0.72f, 0.86f - l_boost * 0.85f, 0.88f),
+                                         Clamp(0.055f, (0.090f + c_boost) * cboost, 0.17f),
+                                         tm_deg_to_rad(152.0f));
+            Oklab mix = (b < 0.0f) ? oklab_mix_struct(mid_c, del_c, -b)
+                                   : oklab_mix_struct(mid_c, add_c, b);
+            return oklab_to_srgb(mix, 255);
+        }
         Oklab del_c = oklab_from_lch(Clamp(0.38f, 0.46f + l_boost, 0.68f),
                                      Clamp(0.065f, (0.115f + c_boost) * cboost, 0.22f),
                                      tm_deg_to_rad(24.0f));
@@ -413,13 +436,20 @@ static inline DrawColor tm_git_diff_modified_color(f32 mag_t, f32 net_balance, c
         return oklab_to_srgb(mix, 255);
     }
 
+    if (is_light) {
+        f32 L = Clamp(0.72f, 0.88f - (0.14f * t) * (0.85f + 0.15f * intensity), 0.89f);
+        f32 C = Clamp(0.050f, (center_chroma * 0.60f + 0.085f * t) * intensity * cboost, 0.18f);
+        return oklch_to_srgb(L, C, tm_deg_to_rad(center_hue), 255);
+    }
     f32 L = Clamp(0.38f, (0.42f + 0.26f * t) * (0.85f + 0.15f * intensity), 0.74f);
     f32 C = Clamp(0.055f, (center_chroma * 0.65f + 0.095f * t) * intensity * cboost, 0.21f);
     return oklch_to_srgb(L, C, tm_deg_to_rad(center_hue), 255);
 }
 
 static inline u64 tm_compute_opt_hash(const TreemapLiveVisuals *o) {
-    return fnv1a_bytes(FNV1A_64_OFFSET, o, sizeof(*o));
+    u64 h = fnv1a_bytes(FNV1A_64_OFFSET, o, sizeof(*o));
+    i32 tid = (i32)ui_theme_active_id();
+    return fnv1a_bytes(h, &tid, sizeof(tid));
 }
 
 #endif /* MANAGERC_TREE_UTIL_H */
