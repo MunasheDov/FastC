@@ -40,6 +40,8 @@ static const char MANAGERC_INI_TEMPLATE[] =
     "# hide_binaries = false\n"
     "\n"
     "[ui]\n"
+    "# theme: slate_dark | paper_light | midnight | high_contrast\n"
+    "# theme = slate_dark\n"
     "# font_size: 11.0 .. 20.0\n"
     "# font_size = 14.0\n"
     "# anim_speed: 0.25 .. 3.00\n"
@@ -76,6 +78,7 @@ void config_options_defaults(ProjectOptions *out) {
     out->font_size = 14.0f;
     out->anim_speed = 1.0f;
     out->panel_chrome_style = PANEL_CHROME_OKLAB_TINT;
+    out->theme_id = 0;
 }
 
 int config_ini_user_path(char out_path[PATH_MAX], int create_dir) {
@@ -266,6 +269,12 @@ static void apply_ini_kv(const char *path, int lineno,
             else if (s8_eq_nocase(val, s8_lit("oklab_tint"))) options->panel_chrome_style = PANEL_CHROME_OKLAB_TINT;
             else if (s8_eq_nocase(val, s8_lit("essence_frame"))) options->panel_chrome_style = PANEL_CHROME_ESSENCE_FRAME;
             else record_diag(diag, diag_cap, path, lineno, s8_lit("invalid ui.panel_chrome (use classic|oklab_tint|essence_frame)"));
+        } else if (s8_eq(key, s8_lit("theme"))) {
+            if (s8_eq_nocase(val, s8_lit("slate_dark")) || s8_eq_nocase(val, s8_lit("dark"))) options->theme_id = 0;
+            else if (s8_eq_nocase(val, s8_lit("paper_light")) || s8_eq_nocase(val, s8_lit("light"))) options->theme_id = 1;
+            else if (s8_eq_nocase(val, s8_lit("midnight"))) options->theme_id = 2;
+            else if (s8_eq_nocase(val, s8_lit("high_contrast"))) options->theme_id = 3;
+            else record_diag(diag, diag_cap, path, lineno, s8_lit("invalid ui.theme (use slate_dark|paper_light|midnight|high_contrast)"));
         } else {
             record_unknown_key(diag, diag_cap, path, lineno, key, "ui");
         }

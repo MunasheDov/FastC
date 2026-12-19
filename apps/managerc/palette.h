@@ -1043,9 +1043,12 @@ static void palette_draw(App *app, AppState *state, const ProjectAPI *api) {
     g_palette.last_mouse_x = app->input.mouse_x;
     g_palette.last_mouse_y = app->input.mouse_y;
 
+    const UITheme *t = ui_theme();
     /* Lighter scrim in Command Palette so live-previewed treemap changes stay legible. */
     UIWidget *shade = ui_column(app, "palette_shade");
-    style(shade, screen_w, screen_h, 0, is_commands ? (DrawColor){0, 3, 9, 92} : (DrawColor){0, 3, 9, 148});
+    DrawColor shade_bg = draw_color(t->scrim.r, t->scrim.g, t->scrim.b,
+                                    is_commands ? (u8)(t->scrim.a / 2) : t->scrim.a);
+    style(shade, screen_w, screen_h, 0, shade_bg);
     shade->flags |= UI_FLOATING | UI_POPUP | UI_INTERACTIVE;
     shade->x = 0;
     shade->y = 0;
@@ -1056,7 +1059,7 @@ static void palette_draw(App *app, AppState *state, const ProjectAPI *api) {
     frame->x = frame_x;
     frame->y = frame_y;
     frame->radius = 5.0f;
-    frame->border = (DrawColor){76, 88, 108, 255};
+    frame->border = t->popup_border;
     ui_begin(app, frame);
 
     UIWidget *box = ui_column(app, "palette_box");
@@ -1094,7 +1097,7 @@ static void palette_draw(App *app, AppState *state, const ProjectAPI *api) {
         UIWidget *prompt = ui_label(app, "palette_prompt", "> ");
         prompt->flags |= UI_MONO | UI_BOLD;
         prompt->width = ui_text_size();
-        prompt->color = (DrawColor){142, 196, 248, 255};
+        prompt->color = t->focus_border;
     }
     if (position > start) {
         UIWidget *left = ui_label(app, "palette_prefix", "%.*s", position - start, query + start);
@@ -1122,7 +1125,7 @@ static void palette_draw(App *app, AppState *state, const ProjectAPI *api) {
     style(meta, 0, 18, 2, PANEL_BG);
     meta->flags &= ~(u32)UI_DRAW_BACKGROUND;
     meta->flags |= UI_ELLIPSIS;
-    meta->color = has_typed_uri ? (DrawColor){142, 196, 248, 255} : MUTED_FG;
+    meta->color = has_typed_uri ? t->focus_border : MUTED_FG;
 
     int clicked_index = -1;
     int hovered_index = -1;
@@ -1183,7 +1186,9 @@ static void palette_draw(App *app, AppState *state, const ProjectAPI *api) {
         style(button, 0, 24, 6, is_selected ? ACTIVE_BG : EDGE_BG);
         button->flags |= UI_ELLIPSIS | UI_ALIGN_LEFT;
         if (!is_commands && item->is_dir && !is_selected) {
-            button->color = (DrawColor){142, 196, 248, 255};
+            button->color = t->focus_border;
+        } else if (is_selected) {
+            button->color = t->text_on_accent;
         }
         UISignal signal = ui_signal(app, button);
         if (signal.hovered) hovered_index = index;

@@ -50,19 +50,37 @@ static DrawColor g_diff_fg_add;
 static DrawColor g_diff_fg_del;
 static DrawColor g_diff_fg_hunk;
 
+static i32 g_diff_palette_theme = -1;
+
 static void diff_init_colors(void) {
-    if (g_diff_palettes_ready) return;
+    i32 tid = (i32)ui_theme_active_id();
+    if (g_diff_palettes_ready && g_diff_palette_theme == tid) return;
     g_diff_palettes_ready = 1;
-    g_diff_bg_add   = oklch_to_srgb(0.24f, 0.044f, tm_deg_to_rad(152.0f), 255);
-    g_diff_bg_del   = oklch_to_srgb(0.24f, 0.052f, tm_deg_to_rad(26.0f), 255);
-    g_diff_bg_hunk  = oklch_to_srgb(0.24f, 0.038f, tm_deg_to_rad(242.0f), 255);
-    g_diff_bg_hdr   = (DrawColor){28, 33, 42, 255};
-    g_diff_bar_add  = oklch_to_srgb(0.56f, 0.135f, tm_deg_to_rad(152.0f), 255);
-    g_diff_bar_del  = oklch_to_srgb(0.56f, 0.160f, tm_deg_to_rad(26.0f), 255);
-    g_diff_bar_hunk = oklch_to_srgb(0.56f, 0.120f, tm_deg_to_rad(242.0f), 255);
-    g_diff_fg_add   = (DrawColor){166, 232, 184, 255};
-    g_diff_fg_del   = (DrawColor){246, 174, 170, 255};
-    g_diff_fg_hunk  = (DrawColor){152, 198, 248, 255};
+    g_diff_palette_theme = tid;
+    const UITheme *t = ui_theme();
+    if (t->is_light) {
+        g_diff_bg_add   = oklch_to_srgb(0.93f, 0.036f, tm_deg_to_rad(152.0f), 255);
+        g_diff_bg_del   = oklch_to_srgb(0.93f, 0.040f, tm_deg_to_rad(26.0f), 255);
+        g_diff_bg_hunk  = oklch_to_srgb(0.92f, 0.030f, tm_deg_to_rad(242.0f), 255);
+        g_diff_bg_hdr   = t->chrome_bg;
+        g_diff_bar_add  = t->ok;
+        g_diff_bar_del  = t->err;
+        g_diff_bar_hunk = t->focus_border;
+        g_diff_fg_add   = t->ok;
+        g_diff_fg_del   = t->err;
+        g_diff_fg_hunk  = t->focus_border;
+    } else {
+        g_diff_bg_add   = oklch_to_srgb(0.24f, 0.044f, tm_deg_to_rad(152.0f), 255);
+        g_diff_bg_del   = oklch_to_srgb(0.24f, 0.052f, tm_deg_to_rad(26.0f), 255);
+        g_diff_bg_hunk  = oklch_to_srgb(0.24f, 0.038f, tm_deg_to_rad(242.0f), 255);
+        g_diff_bg_hdr   = t->chrome_bg;
+        g_diff_bar_add  = oklch_to_srgb(0.56f, 0.135f, tm_deg_to_rad(152.0f), 255);
+        g_diff_bar_del  = oklch_to_srgb(0.56f, 0.160f, tm_deg_to_rad(26.0f), 255);
+        g_diff_bar_hunk = oklch_to_srgb(0.56f, 0.120f, tm_deg_to_rad(242.0f), 255);
+        g_diff_fg_add   = t->ok;
+        g_diff_fg_del   = t->err;
+        g_diff_fg_hunk  = t->focus_border;
+    }
 }
 
 static DiffLineIndex *diff_rebuild_index_buf(const char *diff_text, int diff_len, u64 rev) {
@@ -189,8 +207,9 @@ static void diff_custom_draw(App *app, DrawRect bounds, void *data) {
     DrawRect no_clip = draw_rect(0, 0, 0, 0);
 
     if (gutter_w > 0) {
-        app_rect(app, (f32)bounds.x, (f32)bounds.y, (f32)gutter_w, (f32)bounds.h, (DrawColor){19, 23, 30, 255});
-        app_rect(app, (f32)(bounds.x + gutter_w - 1), (f32)bounds.y, 1.0f, (f32)bounds.h, (DrawColor){38, 45, 56, 255});
+        const UITheme *t = ui_theme();
+        app_rect(app, (f32)bounds.x, (f32)bounds.y, (f32)gutter_w, (f32)bounds.h, t->panel_bg);
+        app_rect(app, (f32)(bounds.x + gutter_w - 1), (f32)bounds.y, 1.0f, (f32)bounds.h, t->seam);
     }
 
     /* Pass 1: tinted row backgrounds and left accent stripes. */
@@ -245,7 +264,7 @@ static void diff_custom_draw(App *app, DrawRect bounds, void *data) {
                     : kind == 2 ? g_diff_fg_del
                     : kind == 3 ? g_diff_fg_hunk
                     : kind == 4 ? LIGHT_FG
-                    : (DrawColor){194, 204, 218, 255};
+                    : MUTED_FG;
         app_text(app, (f32)(bounds.x + gutter_w + text_pad_left), ry, no_clip, fg, UI_MONO, "%s", expanded);
     }
     prof_end();
@@ -479,10 +498,11 @@ static PaneHeaderAction diff_view_pane(App *app, AppState *state, const ProjectA
             chip->pad_y = 2.0f;
             chip->flags |= UI_ELLIPSIS;
             unsigned char st_code = view->tree[node_index].git_status;
-            chip->color = active_chip ? LIGHT_FG
-                        : st_code == PROJECT_GIT_ADDED ? (DrawColor){146, 224, 168, 255}
-                        : st_code == PROJECT_GIT_UNTRACKED ? (DrawColor){142, 196, 248, 255}
-                        : (DrawColor){242, 200, 132, 255};
+            const UITheme *t = ui_theme();
+            chip->color = active_chip ? t->text
+                        : st_code == PROJECT_GIT_ADDED ? t->ok
+                        : st_code == PROJECT_GIT_UNTRACKED ? t->focus_border
+                        : t->warn;
             ui_tooltip(app, chip, "%s (%s)\nClick to inspect file diff", relpath, git_status_label(st_code));
             if (locked) chip->flags |= UI_DISABLED;
             if (ui_clicked(app, chip)) {

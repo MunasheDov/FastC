@@ -60,13 +60,25 @@ static int tok_find_index(int off) {
 }
 
 static DrawColor tok_color(u8 kind) {
+    const UITheme *t = ui_theme();
+    if (t->is_light) {
+        switch (kind) {
+            case TOK_KEYWORD: return draw_color(28, 78, 168, 255);
+            case TOK_NUMBER:  return draw_color(154, 86, 18, 255);
+            case TOK_STRING:  return draw_color(34, 114, 52, 255);
+            case TOK_COMMENT: return draw_color(104, 118, 108, 255);
+            case TOK_PREPROC: return draw_color(142, 48, 120, 255);
+            case TOK_PUNCT:   return t->text_muted;
+            default:          return t->text;
+        }
+    }
     switch (kind) {
-        case TOK_KEYWORD: return (DrawColor){130, 175, 255, 255};
-        case TOK_NUMBER:  return (DrawColor){245, 195, 115, 255};
-        case TOK_STRING:  return (DrawColor){155, 220, 145, 255};
-        case TOK_COMMENT: return (DrawColor){118, 148, 132, 255};
-        case TOK_PREPROC: return (DrawColor){230, 145, 200, 255};
-        case TOK_PUNCT:   return (DrawColor){172, 184, 202, 255};
-        default:          return LIGHT_FG;
+        case TOK_KEYWORD: return draw_color(130, 175, 255, 255);
+        case TOK_NUMBER:  return draw_color(245, 195, 115, 255);
+        case TOK_STRING:  return draw_color(155, 220, 145, 255);
+        case TOK_COMMENT: return draw_color(118, 148, 132, 255);
+        case TOK_PREPROC: return draw_color(230, 145, 200, 255);
+        case TOK_PUNCT:   return t->text_muted;
+        default:          return t->text;
     }
 }

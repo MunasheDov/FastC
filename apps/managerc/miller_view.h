@@ -66,7 +66,7 @@ static void miller_custom_draw(App *app, DrawRect b, void *data) {
     app_rect(app, (f32)(c3x - 1), (f32)b.y, 1.0f, (f32)b.h, t->seam);
 
     int max_rows = Min(64, (b.h + row_h - 1) / row_h);
-    DrawColor dir_col = (DrawColor){142, 196, 248, 255};
+    DrawColor dir_col = t->focus_border;
     DrawColor hi_bg = t->control_bg;
     DrawColor sel_bg = t->accent_fill;
 

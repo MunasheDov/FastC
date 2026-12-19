@@ -149,7 +149,7 @@ typedef struct {
     i32 files_miller_mode;
     i32 miller_col_cursor;
     i32 closed_tab_count;
-    i32 closed_tab_pad;
+    i32 opt_theme;
     u64 closed_tab_hash[8];
     i32 closed_tab_view[8];
     i32 closed_tab_node[8];

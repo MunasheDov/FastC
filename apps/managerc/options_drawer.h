@@ -13,6 +13,8 @@ typedef struct {
 } OptionsDrawerScratch;
 
 static OptionsDrawerScratch g_opt_ui;
+static i32 g_theme_live = UI_THEME_SLATE_DARK;
+static i32 g_theme_changed_frame;
 
 static void options_sync_from_view(App *app, AppState *st, const ProjectView *v) {
     if (!st) return;
@@ -26,6 +28,7 @@ static void options_sync_from_view(App *app, AppState *st, const ProjectView *v)
         st->opt_font_size = 14.0f;
         st->opt_anim_speed = 1.0f;
         st->opt_panel_chrome = PANEL_CHROME_OKLAB_TINT;
+        st->opt_theme = UI_THEME_SLATE_DARK;
     }
     if (v && v->options_revision != 0 && v->options_revision != st->applied_options_revision) {
         const ProjectOptions *o = &v->options;
@@ -39,6 +42,8 @@ static void options_sync_from_view(App *app, AppState *st, const ProjectView *v)
         st->opt_font_size = Clamp(11.0f, o->font_size > 0.0f ? o->font_size : 14.0f, 20.0f);
         st->opt_anim_speed = Clamp(0.25f, o->anim_speed > 0.0f ? o->anim_speed : 1.0f, 3.00f);
         st->opt_panel_chrome = Clamp(0, o->panel_chrome_style, PANEL_CHROME_COUNT - 1);
+        st->opt_theme = Clamp(0, o->theme_id, UI_THEME_COUNT - 1);
+        g_theme_live = st->opt_theme;
         if (first_sync && !v->prefs.loaded) {
             st->metric = Clamp(0, o->default_metric, METRIC_COUNT - 1);
             st->color_mode = Clamp(0, o->default_color_mode, COLOR_MODE_COUNT - 1);
@@ -60,13 +65,14 @@ static void options_sync_from_view(App *app, AppState *st, const ProjectView *v)
     if (app && st->opt_font_size >= 11.0f && st->opt_font_size <= 20.0f) {
         app->text.size = st->opt_font_size;
     }
+    ui_set_theme_preset((UIThemeId)Clamp(0, st->options_open ? g_theme_live : st->opt_theme, UI_THEME_COUNT - 1));
 }
 
 static DrawRect options_drawer_rect(const App *app, int has_diag) {
     int sw = Max(320, app->input.screen_w);
     int sh = Max(240, app->input.screen_h);
     int w = Min(312, sw - 20);
-    int desired_h = has_diag ? 244 : 220;
+    int desired_h = has_diag ? 274 : 250;
     int h = Min(sh - 80, desired_h);
     if (h < 180) h = Max(120, sh - 60);
     return draw_rect(sw - w - 10, 46, w, h);
@@ -114,12 +120,13 @@ static int options_drawer_contains(const App *app, const AppState *st, int mx, i
 static void options_ramp_preview_draw(App *app, DrawRect b, void *data) {
     (void)data;
     if (b.w < 40 || b.h < 10) return;
+    const UITheme *t = ui_theme();
     int gray_w = 46;
-    DrawColor gray = oklch_to_srgb(0.305f, 0.012f, tm_deg_to_rad(248.0f), 255);
+    DrawColor gray = t->control_bg;
     app_rect(app, (f32)b.x, (f32)b.y, (f32)gray_w, (f32)b.h, gray);
-    app_rect(app, (f32)(b.x + gray_w), (f32)b.y, 1.0f, (f32)b.h, SEAM_BG);
+    app_rect(app, (f32)(b.x + gray_w), (f32)b.y, 1.0f, (f32)b.h, t->seam);
     app_text(app, (f32)(b.x + 5), (f32)(b.y + 3), draw_rect(b.x, b.y, gray_w, b.h),
-             (DrawColor){185, 194, 208, 255}, 0, "Clean");
+             t->text_muted, 0, "Clean");
 
     int rx = b.x + gray_w + 5;
     int rw = b.w - gray_w - 5;
@@ -140,8 +147,8 @@ static void options_ramp_preview_draw(App *app, DrawRect b, void *data) {
         app_rect(app, (f32)x0, (f32)b.y, (f32)Max(1, x1 - x0), (f32)b.h, c);
     }
     int mid_x = rx + rw / 2;
-    app_rect(app, (f32)mid_x, (f32)b.y, 1.0f, (f32)b.h, (DrawColor){244, 248, 255, 185});
-    DrawColor bd = (DrawColor){72, 82, 98, 255};
+    app_rect(app, (f32)mid_x, (f32)b.y, 1.0f, (f32)b.h, draw_color(t->text.r, t->text.g, t->text.b, 185));
+    DrawColor bd = t->border;
     app_rect(app, (f32)b.x, (f32)b.y, (f32)b.w, 1.0f, bd);
     app_rect(app, (f32)b.x, (f32)(b.y + b.h - 1), (f32)b.w, 1.0f, bd);
     app_rect(app, (f32)b.x, (f32)b.y, 1.0f, (f32)b.h, bd);
@@ -153,7 +160,7 @@ static DrawColor g_opt_hue_swatch_color;
 static void options_hue_swatch_draw(App *app, DrawRect b, void *data) {
     (void)data;
     app_rect(app, (f32)b.x, (f32)b.y, (f32)b.w, (f32)b.h, g_opt_hue_swatch_color);
-    DrawColor bd = (DrawColor){86, 98, 118, 255};
+    DrawColor bd = ui_theme()->border_hot;
     app_rect(app, (f32)b.x, (f32)b.y, (f32)b.w, 1.0f, bd);
     app_rect(app, (f32)b.x, (f32)(b.y + b.h - 1), (f32)b.w, 1.0f, bd);
     app_rect(app, (f32)b.x, (f32)b.y, 1.0f, (f32)b.h, bd);
@@ -166,7 +173,7 @@ static void options_section_header(App *app, const char *key, const char *title)
     lbl->height = ui_px(18);
     lbl->padding = 0;
     lbl->flags |= UI_BOLD;
-    lbl->color = (DrawColor){142, 186, 236, 255};
+    lbl->color = ui_theme()->focus_border;
 }
 
 static void options_begin_row(App *app, const char *key) {
@@ -178,6 +185,7 @@ static void options_begin_row(App *app, const char *key) {
 }
 
 static UIWidget *options_drawer_surface_begin(App *app, const char *key, DrawRect dr) {
+    const UITheme *t = ui_theme();
     UIWidget *drawer = ui_column(app, key);
     drawer->flags |= UI_FLOATING | UI_POPUP | UI_DRAW_BACKGROUND | UI_SHADOW;
     drawer->x = dr.x;
@@ -187,24 +195,29 @@ static UIWidget *options_drawer_surface_begin(App *app, const char *key, DrawRec
     drawer->padding = 10;
     drawer->gap = 6;
     drawer->radius = 5.0f;
-    drawer->background = (DrawColor){24, 28, 36, 248};
-    drawer->border = (DrawColor){68, 78, 94, 255};
+    drawer->background = draw_color(t->popup_bg.r, t->popup_bg.g, t->popup_bg.b, 248);
+    drawer->border = t->popup_border;
     ui_begin(app, drawer);
     return drawer;
 }
 
 static void options_drawer_draw(App *app, AppState *st, const ProjectAPI *api, int locked) {
     const ProjectView *v = api ? api->view : NULL;
+    g_theme_changed_frame = 0;
     if (!st || locked) {
         if (st) st->opt_hue_preview_active = 0;
         g_tm_options_pane = -1;
         g_panel_chrome_live = Clamp(0, st ? st->opt_panel_chrome : PANEL_CHROME_OKLAB_TINT, PANEL_CHROME_COUNT - 1);
+        g_theme_live = Clamp(0, st ? st->opt_theme : UI_THEME_SLATE_DARK, UI_THEME_COUNT - 1);
+        ui_set_theme_preset((UIThemeId)g_theme_live);
         if (st) tm_sync_live_visuals(st, st->opt_git_diff_style, 0, NULL, 0.0f);
         return;
     }
 
     i32 live_style = Clamp(0, st->opt_git_diff_style, GIT_DIFF_STYLE_COUNT - 1);
     i32 live_chrome = Clamp(0, st->opt_panel_chrome, PANEL_CHROME_COUNT - 1);
+    i32 prev_theme_live = g_theme_live;
+    i32 live_theme = Clamp(0, st->opt_theme, UI_THEME_COUNT - 1);
     const char *active_ext = NULL;
     int close_tm_popover = 0;
 
@@ -241,6 +254,7 @@ static void options_drawer_draw(App *app, AppState *st, const ProjectAPI *api, i
             if (def->kind == SETTING_ENUM) {
                 i32 live_val = 0;
                 settings_draw_enum_row(app, st, api, def, &live_val);
+                if (def->id == SET_THEME) live_theme = live_val;
                 if (def->id == SET_PANEL_CHROME) live_chrome = live_val;
             } else if (def->kind == SETTING_FLOAT) {
                 settings_draw_slider_row(app, st, api, def, "opt");
@@ -277,7 +291,7 @@ static void options_drawer_draw(App *app, AppState *st, const ProjectAPI *api, i
             diag->height = ui_px(18);
             diag->padding = 0;
             diag->flags |= UI_ELLIPSIS;
-            diag->color = (DrawColor){236, 192, 118, 255};
+            diag->color = ui_theme()->warn;
             ui_tooltip(app, diag, "INI diagnostic: %s", v->options_diag);
         }
         ui_end(app);
@@ -490,6 +504,9 @@ static void options_drawer_draw(App *app, AppState *st, const ProjectAPI *api, i
 
     g_tm_options_just_opened = 0;
     g_panel_chrome_live = Clamp(0, live_chrome, PANEL_CHROME_COUNT - 1);
+    g_theme_live = Clamp(0, live_theme, UI_THEME_COUNT - 1);
+    ui_set_theme_preset((UIThemeId)g_theme_live);
+    if (g_theme_live != prev_theme_live) g_theme_changed_frame = 1;
     app->text.size = Clamp(11.0f, st->opt_font_size, 20.0f);
     tm_sync_live_visuals(st, live_style, st->opt_hue_preview_active, active_ext, st->opt_hue_preview_deg);
 }

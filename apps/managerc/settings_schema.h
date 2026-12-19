@@ -20,7 +20,8 @@ typedef enum {
 } SettingScope;
 
 typedef enum {
-    SET_PANEL_CHROME = 0,
+    SET_THEME = 0,
+    SET_PANEL_CHROME,
     SET_FONT_SIZE,
     SET_ANIM_SPEED,
     SET_GIT_DIFF_STYLE,
@@ -86,6 +87,20 @@ static const char *const OPT_COLOR_KEYS[COLOR_MODE_COUNT] = {
     "linter",
 };
 
+static const char *const OPT_THEME_LABELS[UI_THEME_COUNT] = {
+    "Slate Dark",
+    "Paper Light",
+    "Midnight",
+    "High Contrast",
+};
+
+static const char *const OPT_THEME_KEYS[UI_THEME_COUNT] = {
+    "slate_dark",
+    "paper_light",
+    "midnight",
+    "high_contrast",
+};
+
 static const char *const OPT_PANEL_CHROME_LABELS[PANEL_CHROME_COUNT] = {
     "Tonal lift",
     "Oklab wrapper",
@@ -99,6 +114,22 @@ static const char *const OPT_PANEL_CHROME_KEYS[PANEL_CHROME_COUNT] = {
 };
 
 static const SettingDef SETTINGS_SCHEMA[SETTING_COUNT] = {
+    {
+        .id = SET_THEME,
+        .scope = SETTING_SCOPE_GLOBAL,
+        .kind = SETTING_ENUM,
+        .widget_key = "opt_theme",
+        .ini_section = "ui",
+        .ini_key = "theme",
+        .category = "Interface",
+        .label = "Theme",
+        .palette_title = "Setting: Theme",
+        .tooltip = "Global color theme across all panes, plugins, and host overlays\nHover options for live preview",
+        .enum_labels = OPT_THEME_LABELS,
+        .enum_keys = OPT_THEME_KEYS,
+        .enum_count = UI_THEME_COUNT,
+        .dirty_bit = -1,
+    },
     {
         .id = SET_PANEL_CHROME,
         .scope = SETTING_SCOPE_GLOBAL,
@@ -334,6 +365,7 @@ static f32 *setting_float_ptr(AppState *st, SettingId id) {
 
 static i32 *setting_enum_ptr(AppState *st, SettingId id) {
     switch (id) {
+        case SET_THEME:          return &st->opt_theme;
         case SET_PANEL_CHROME:   return &st->opt_panel_chrome;
         case SET_GIT_DIFF_STYLE: return &st->opt_git_diff_style;
         default:                 return NULL;
@@ -392,6 +424,7 @@ static void setting_apply_enum(App *app, AppState *st, const ProjectAPI *api, co
         *ptr = val;
         undo_commit(app);
     }
+    if (def->id == SET_THEME) ui_set_theme_preset((UIThemeId)val);
     if (def->id == SET_PANEL_CHROME) g_panel_chrome_live = val;
     if (def->enum_keys) settings_send_str(api, def->ini_section, def->ini_key, def->enum_keys[val]);
 }

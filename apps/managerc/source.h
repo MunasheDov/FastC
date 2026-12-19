@@ -316,10 +316,11 @@ static void source_custom_draw(App *app, DrawRect bounds, void *data) {
         return;
     }
 
-    app_rect(app, (f32)bounds.x, (f32)bounds.y, (f32)bounds.w, (f32)bounds.h, SUNKEN_BG);
+    const UITheme *t = ui_theme();
+    app_rect(app, (f32)bounds.x, (f32)bounds.y, (f32)bounds.w, (f32)bounds.h, t->sunken_bg);
     if (d->gutter > 0) {
-        app_rect(app, (f32)bounds.x, (f32)bounds.y, (f32)d->gutter, (f32)bounds.h, (DrawColor){18, 22, 29, 255});
-        app_rect(app, (f32)(bounds.x + d->gutter - 1), (f32)bounds.y, 1.0f, (f32)bounds.h, (DrawColor){38, 45, 56, 255});
+        app_rect(app, (f32)bounds.x, (f32)bounds.y, (f32)d->gutter, (f32)bounds.h, t->panel_bg);
+        app_rect(app, (f32)(bounds.x + d->gutter - 1), (f32)bounds.y, 1.0f, (f32)bounds.h, t->seam);
     }
     if (d->total <= 0) {
         prof_end();
@@ -406,7 +407,7 @@ static void source_custom_draw(App *app, DrawRect bounds, void *data) {
             int blen = bpos[run_end] - bpos[c];
             if (blen > 0) {
                 f32 tx = (f32)(text_origin_x + (int)((f32)c * d->cell));
-                DrawColor col = sel ? (DrawColor){244, 248, 255, 255} : tok_color(kind);
+                DrawColor col = sel ? t->text_on_accent : tok_color(kind);
                 app_text(app, tx, ry, no_clip, col, UI_MONO, "%.*s", blen, text + bpos[c]);
             }
             c = run_end;

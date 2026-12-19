@@ -35,13 +35,12 @@ static PanelChromeColors panel_chrome_resolve(i32 style_id, int is_active, int i
 
     if (st == PANEL_CHROME_CLASSIC) {
         /* Tonal lift: zero double borders on tiled panes; calm tonal separation on active header. */
-        c.header_bg = is_active ? oklch_to_srgb(0.258f, 0.015f, h_cool, 255)
-                                : oklch_to_srgb(0.222f, 0.011f, h_cool, 255);
-        c.header_top_accent = is_active ? oklch_to_srgb(0.56f, 0.082f, h_act, 255) : (DrawColor){0, 0, 0, 0};
+        c.header_bg = is_active ? t->chrome_active_bg : t->chrome_bg;
+        c.header_top_accent = is_active ? t->focus_border : draw_color(0, 0, 0, 0);
         c.header_bottom_rule = t->seam;
         c.frame_border = is_floating
             ? (is_active ? t->focus_border : t->popup_border)
-            : (DrawColor){0, 0, 0, 0};
+            : draw_color(0, 0, 0, 0);
         c.tab_strip_bg = t->sunken_bg;
         c.tab_active_bg = c.header_bg;
         c.tab_inactive_bg = t->panel_bg;
@@ -55,26 +54,38 @@ static PanelChromeColors panel_chrome_resolve(i32 style_id, int is_active, int i
     }
 
     if (st == PANEL_CHROME_OKLAB_TINT) {
-        /* Oklab wrapper: restrained perceptual tint (C=0.022) + single-seam focus hairline. */
+        /* Oklab wrapper: restrained perceptual tint + single-seam focus hairline. */
         if (is_active) {
-            c.header_bg = oklch_to_srgb(0.268f, 0.022f, h_act, 255);
-            c.header_top_accent = oklch_to_srgb(0.460f, 0.052f, h_act, 255);
-            c.header_bottom_rule = oklch_to_srgb(0.340f, 0.024f, h_act, 255);
-            c.frame_border = oklch_to_srgb(is_floating ? 0.54f : 0.45f, 0.048f, h_act, 255);
-            c.tab_strip_bg = oklch_to_srgb(0.195f, 0.012f, h_act, 255);
-            c.tab_active_bg = c.header_bg;
-            c.tab_inactive_bg = oklch_to_srgb(0.220f, 0.012f, h_act, 255);
+            if (t->is_light) {
+                c.header_bg = oklab_lerp(t->chrome_active_bg, t->accent_subtle, 0.45f);
+                c.header_top_accent = t->focus_border;
+                c.header_bottom_rule = oklab_lerp(t->seam, t->focus_border, 0.35f);
+                c.frame_border = is_floating ? t->focus_border : oklab_lerp(t->border, t->focus_border, 0.55f);
+                c.tab_strip_bg = t->sunken_bg;
+                c.tab_active_bg = c.header_bg;
+                c.tab_inactive_bg = t->panel_bg;
+                c.tab_top_edge = t->focus_border;
+                c.tab_sep = t->seam;
+            } else {
+                c.header_bg = oklab_lerp(t->chrome_active_bg, oklch_to_srgb(0.28f, 0.028f, h_act, 255), 0.65f);
+                c.header_top_accent = oklch_to_srgb(0.460f, 0.052f, h_act, 255);
+                c.header_bottom_rule = oklch_to_srgb(0.340f, 0.024f, h_act, 255);
+                c.frame_border = oklch_to_srgb(is_floating ? 0.54f : 0.45f, 0.048f, h_act, 255);
+                c.tab_strip_bg = t->sunken_bg;
+                c.tab_active_bg = c.header_bg;
+                c.tab_inactive_bg = t->panel_bg;
+                c.tab_top_edge = t->focus_border;
+                c.tab_sep = t->seam;
+            }
             c.tab_active_fg = t->text;
             c.tab_inactive_fg = t->text_muted;
-            c.tab_top_edge = oklch_to_srgb(0.54f, 0.062f, h_act, 255);
-            c.tab_sep = oklch_to_srgb(0.300f, 0.018f, h_act, 255);
             c.frame_pad = 1;
             c.accent_height = 1;
         } else {
             c.header_bg = t->chrome_bg;
-            c.header_top_accent = (DrawColor){0, 0, 0, 0};
+            c.header_top_accent = draw_color(0, 0, 0, 0);
             c.header_bottom_rule = t->seam;
-            c.frame_border = is_floating ? t->popup_border : (DrawColor){0, 0, 0, 0};
+            c.frame_border = is_floating ? t->popup_border : draw_color(0, 0, 0, 0);
             c.tab_strip_bg = t->sunken_bg;
             c.tab_active_bg = c.header_bg;
             c.tab_inactive_bg = t->panel_bg;
@@ -91,23 +102,23 @@ static PanelChromeColors panel_chrome_resolve(i32 style_id, int is_active, int i
     /* PANEL_CHROME_ESSENCE_FRAME: Minimal hairline — inactive headers flush with panel_bg,
      * zero color noise, crisp 2px neutral focus edge on active pane. */
     if (is_active) {
-        c.header_bg = oklch_to_srgb(0.250f, 0.011f, h_cool, 255);
-        c.header_top_accent = oklch_to_srgb(0.60f, 0.016f, h_cool, 255);
+        c.header_bg = t->chrome_active_bg;
+        c.header_top_accent = t->is_light ? t->border_hot : oklch_to_srgb(0.60f, 0.016f, h_cool, 255);
         c.header_bottom_rule = t->border;
-        c.frame_border = is_floating ? t->border_hot : (DrawColor){0, 0, 0, 0};
+        c.frame_border = is_floating ? t->border_hot : draw_color(0, 0, 0, 0);
         c.tab_strip_bg = t->sunken_bg;
         c.tab_active_bg = c.header_bg;
         c.tab_inactive_bg = t->panel_bg;
         c.tab_active_fg = t->text;
         c.tab_inactive_fg = t->text_muted;
-        c.tab_top_edge = oklch_to_srgb(0.64f, 0.016f, h_cool, 255);
+        c.tab_top_edge = c.header_top_accent;
         c.tab_sep = t->seam;
         c.accent_height = 2;
     } else {
         c.header_bg = t->panel_bg;
-        c.header_top_accent = (DrawColor){0, 0, 0, 0};
+        c.header_top_accent = draw_color(0, 0, 0, 0);
         c.header_bottom_rule = t->seam;
-        c.frame_border = is_floating ? t->border : (DrawColor){0, 0, 0, 0};
+        c.frame_border = is_floating ? t->border : draw_color(0, 0, 0, 0);
         c.tab_strip_bg = t->sunken_bg;
         c.tab_active_bg = c.header_bg;
         c.tab_inactive_bg = t->sunken_bg;
@@ -169,7 +180,7 @@ static void pane_tab_item_draw(App *app, DrawRect bounds, void *data) {
     int dragged = info ? info->dragged : 0;
     PanelChromeColors c = panel_chrome_resolve(g_panel_chrome_live, pane_active, floating);
     DrawColor bg = tab_active ? c.tab_active_bg : c.tab_inactive_bg;
-    if (dragged) bg = oklch_to_srgb(0.36f, 0.055f, tm_deg_to_rad(244.0f), 255);
+    if (dragged) bg = ui_theme()->accent_subtle;
     app_rect(app, (f32)bounds.x, (f32)bounds.y, (f32)bounds.w, (f32)bounds.h, bg);
     if (tab_active) {
         /* Top crisp highlight + erase bottom hairline so active tab fuses into header. */
@@ -185,7 +196,7 @@ static void pane_tab_item_draw(App *app, DrawRect bounds, void *data) {
 static void pane_floating_grip_draw(App *app, DrawRect bounds, void *data) {
     int active = data ? *(const int *)data : 0;
     PanelChromeColors c = panel_chrome_resolve(g_panel_chrome_live, active, 1);
-    DrawColor dot = c.frame_border.a > 0 ? c.frame_border : (DrawColor){96, 108, 128, 255};
+    DrawColor dot = c.frame_border.a > 0 ? c.frame_border : ui_theme()->border_hot;
     /* Subtle 3-dot diagonal resize grip in bottom-right corner. */
     int rx = bounds.x + bounds.w - 4;
     int ry = bounds.y + bounds.h - 4;

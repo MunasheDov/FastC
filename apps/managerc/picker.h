@@ -100,12 +100,13 @@ static void dialog(App *app, AppState *st, const ProjectAPI *api) {
     int focus = Max(0, st->choice);
     if (rows) st->picker_first = Clamp(0, Clamp(focus-rows+1, st->picker_first, focus), count-rows);
     else st->picker_first = 0;
-    floating(app, ui_column(app, "shade"), sw, sh, 0, (DrawColor){0, 3, 9, 174});
+    const UITheme *t = ui_theme();
+    floating(app, ui_column(app, "shade"), sw, sh, 0, t->scrim);
     UIWidget *frame = ui_column(app, "frame");
     floating(app, frame, width, height, 1, SEAM_BG);
     frame->flags |= UI_SHADOW;
     frame->radius = 5.0f;
-    frame->border = (DrawColor){72, 82, 100, 255};
+    frame->border = t->popup_border;
     ui_begin(app, frame);
     UIWidget *box = ui_column(app, "dialog");
     style(box, 0, 0, 10, PANEL_BG);
@@ -131,7 +132,7 @@ static void dialog(App *app, AppState *st, const ProjectAPI *api) {
     else if (st->failed == 3) hint = "Path too long. Shorten it before opening.";
     UIWidget *meta = ui_label(app, "hint", "%s", hint);
     style(meta, 0, 20, 2, PANEL_BG);
-    meta->color = st->failed ? (DrawColor){255, 144, 127, 255} : MUTED_FG;
+    meta->color = st->failed ? t->err : MUTED_FG;
     int tab = key_went_down(&app->input, KEY_TAB);
     for (int i = st->picker_first; i < st->picker_first+rows; ++i) {
         const char *item = recent ? v->recent[i] : v->suggestions[i];

@@ -146,9 +146,10 @@ static void pane_splitter_draw(App *app, DrawRect bounds, void *data) {
     const PaneSplitterDraw *info = (const PaneSplitterDraw *)data;
     int hot = info ? info->hot : 0;
     int vertical = info ? info->vertical : 1;
-    app_rect(app, (f32)bounds.x, (f32)bounds.y, (f32)bounds.w, (f32)bounds.h, PANEL_BG);
-    DrawColor line = hot ? (DrawColor){82, 146, 224, 255} : SEAM_BG;
-    DrawColor dot = hot ? (DrawColor){164, 206, 250, 255} : (DrawColor){74, 84, 100, 255};
+    const UITheme *t = ui_theme();
+    app_rect(app, (f32)bounds.x, (f32)bounds.y, (f32)bounds.w, (f32)bounds.h, t->panel_bg);
+    DrawColor line = hot ? t->focus_border : t->seam;
+    DrawColor dot = hot ? t->text_on_accent : t->border_hot;
     if (vertical) {
         int center_x = bounds.x + bounds.w / 2;
         int center_y = bounds.y + bounds.h / 2;
@@ -1988,8 +1989,9 @@ static PaneOverflowMenu pane_overflow_begin(App *app, const AppState *state, int
     popup->padding = (f32)pad;
     popup->gap = 2;
     popup->radius = 4.0f;
-    popup->background = (DrawColor){24, 28, 36, 255};
-    popup->border = (DrawColor){66, 76, 92, 255};
+    const UITheme *t = ui_theme();
+    popup->background = t->popup_bg;
+    popup->border = t->popup_border;
     ui_begin(app, popup);
 
     return (PaneOverflowMenu){
@@ -2008,8 +2010,9 @@ static int pane_overflow_item(App *app, PaneOverflowMenu *menu, const char *suff
     btn->padding = 6;
     btn->radius = 2.5f;
     btn->flags |= UI_ELLIPSIS | UI_ALIGN_LEFT;
-    btn->background = active ? (DrawColor){38, 72, 118, 255} : (DrawColor){24, 28, 36, 255};
-    btn->color = disabled ? DIM_FG : (active ? (DrawColor){244, 248, 255, 255} : LIGHT_FG);
+    const UITheme *t = ui_theme();
+    btn->background = active ? t->accent_fill : t->popup_bg;
+    btn->color = disabled ? t->text_dim : (active ? t->text_on_accent : t->text);
     if (disabled) btn->flags |= UI_DISABLED;
     int clicked = ui_clicked(app, btn);
     if (clicked) menu->any_clicked = 1;

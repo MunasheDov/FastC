@@ -126,6 +126,7 @@ typedef struct {
     float font_size;             /* 11.0..20.0 */
     float anim_speed;            /* 0.25..3.00 */
     int   panel_chrome_style;    /* 0=classic, 1=oklab_tint, 2=essence_frame */
+    int   theme_id;              /* UIThemeId: 0=slate_dark, 1=paper_light, 2=midnight, 3=high_contrast */
     int   viewer_rule_count;
     ProjectViewerRule viewer_rules[PROJECT_VIEWER_RULES_MAX];
 } ProjectOptions;

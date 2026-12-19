@@ -344,8 +344,9 @@ static void target_ctx_menu_draw(App *app, AppState *st, const ProjectAPI *api, 
     pop->padding = (f32)pad;
     pop->gap = 2;
     pop->radius = 5.0f;
-    pop->background = (DrawColor){24, 28, 36, 250};
-    pop->border = (DrawColor){68, 78, 94, 255};
+    const UITheme *th = ui_theme();
+    pop->background = draw_color(th->popup_bg.r, th->popup_bg.g, th->popup_bg.b, 250);
+    pop->border = th->popup_border;
     ui_begin(app, pop);
 
     i32 any_clicked = 0;

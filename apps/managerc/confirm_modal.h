@@ -27,35 +27,16 @@ static void confirm_modal_draw(App *app, AppState *st, const ProjectAPI *api) {
         is_danger = 1;
     }
 
-    int sw = Max(320, app->input.screen_w);
-    int sh = Max(240, app->input.screen_h);
-    int width = Clamp(280, sw - 40, 440);
-    int height = 132;
-
-    floating(app, ui_column(app, "confirm_shade"), sw, sh, 0, (DrawColor){0, 3, 9, 174});
-    UIWidget *frame = ui_column(app, "confirm_frame");
-    floating(app, frame, width, height, 1, t->popup_border);
-    frame->flags |= UI_SHADOW;
-    frame->radius = 5.0f;
-    frame->border = t->popup_border;
-    ui_begin(app, frame);
-
-    UIWidget *box = ui_column(app, "confirm_box");
-    style(box, 0, 0, 14, t->panel_bg);
-    box->radius = 4.0f;
-    box->gap = 8;
-    ui_begin(app, box);
-
-    UIWidget *tlbl = ui_label(app, "confirm_title", "%s", title);
-    tlbl->width = ui_fill();
-    tlbl->height = ui_px(22);
-    tlbl->padding = 0;
-    tlbl->flags |= UI_BOLD | UI_ELLIPSIS;
-    tlbl->color = t->text;
+    b32 open_flag = 1;
+    if (!ui_modal_begin(app, "confirm_modal", 440.0f, 152.0f, title, &open_flag)) {
+        st->modal = MODAL_NONE;
+        st->confirm_action = CONFIRM_ACTION_NONE;
+        return;
+    }
 
     UIWidget *blbl = ui_label(app, "confirm_body", "%s", body);
     blbl->width = ui_fill();
-    blbl->height = ui_px(36);
+    blbl->height = ui_px(38);
     blbl->padding = 0;
     blbl->flags |= UI_ELLIPSIS;
     blbl->color = t->text_muted;
@@ -76,10 +57,9 @@ static void confirm_modal_draw(App *app, AppState *st, const ProjectAPI *api) {
     int confirmed = btn_role(app, ok_btn, is_danger ? UI_ROLE_DANGER : UI_ROLE_PRIMARY, 96, 0);
 
     ui_end(app);
-    ui_end(app);
-    ui_end(app);
+    ui_modal_end(app);
 
-    if (cancelled || key_went_down(&app->input, KEY_ESCAPE)) {
+    if (!open_flag || cancelled) {
         st->modal = MODAL_NONE;
         st->confirm_action = CONFIRM_ACTION_NONE;
         return;

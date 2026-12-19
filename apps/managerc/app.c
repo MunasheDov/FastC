@@ -1,4 +1,5 @@
 #include "fastc.h"
+#include "fastc_widgets.h"
 #include "project_view.h"
 #include "app_state.h"
 
@@ -12,6 +13,9 @@
 #define MUTED_FG  (ui_theme()->text_muted)
 #define DIM_FG    (ui_theme()->text_dim)
 #define LIGHT_FG  (ui_theme()->text)
+
+static b32 g_drew_files_this_frame = 0;
+static b32 g_drew_source_this_frame = 0;
 
 void setup(App *app, AppState *st) {
     (void)st;
@@ -105,13 +109,14 @@ static int checkbox_btn(App *app, UIWidget *b, int width, int checked, int disab
 
 static void splitter_draw(App *app, DrawRect b, void *data) {
     int hot = *(int *)data;
-    app_rect(app, (f32)b.x, (f32)b.y, (f32)b.w, (f32)b.h, PANEL_BG);
+    const UITheme *t = ui_theme();
+    app_rect(app, (f32)b.x, (f32)b.y, (f32)b.w, (f32)b.h, t->panel_bg);
     int cx = b.x + b.w / 2;
-    DrawColor line = hot ? (DrawColor){82, 146, 224, 255} : SEAM_BG;
+    DrawColor line = hot ? t->focus_border : t->seam;
     app_rect(app, (f32)cx, (f32)b.y, hot ? 2.0f : 1.0f, (f32)b.h, line);
     /* Subtle classic desktop grip dots at vertical center. */
     int mid_y = b.y + b.h / 2;
-    DrawColor dot = hot ? (DrawColor){164, 206, 250, 255} : (DrawColor){74, 84, 100, 255};
+    DrawColor dot = hot ? t->text_on_accent : t->border_hot;
     for (int i = -2; i <= 2; ++i) {
         app_rect(app, (f32)(cx - 1), (f32)(mid_y + i * 5), 2.0f, 2.0f, dot);
     }
@@ -321,11 +326,12 @@ static void files(App *app, AppState *st, const ProjectAPI *api,
         UIWidget *b = ui_button(app, path, "%s %s", folder ? "\xe2\x96\xb8" : "  ", name);
         style(b, 0, 24, 6, PANEL_BG);
         b->flags |= UI_ELLIPSIS | UI_ALIGN_LEFT;
-        if (folder) b->color = (DrawColor){142, 196, 248, 255};
-        if (i == st->cursor) b->background = (DrawColor){34, 40, 51, 255};
+        const UITheme *t = ui_theme();
+        if (folder) b->color = t->focus_border;
+        if (i == st->cursor) b->background = t->row_hover;
         if (selected) {
-            b->background = ACTIVE_BG;
-            b->color = (DrawColor){244, 248, 255, 255};
+            b->background = t->accent_fill;
+            b->color = t->text_on_accent;
         }
         if (locked) b->flags |= UI_DISABLED;
         if (ui_clicked(app, b) || (activate && i == st->cursor && (folder || !pressed(app, KEY_RIGHT)))) {
@@ -470,7 +476,7 @@ static void draw_top_toolbar_and_shortcuts(App *app, AppState *st, const Project
                top_dec.explain_count, top_dec.locked_count);
     int toggle_inbox = btn_quiet(app, inbox_btn, narrow_tb ? 72 : 84, decisions_open, st->modal);
     if (top_dec.pending_count > 0 && !st->modal) {
-        inbox_btn->color = (DrawColor){236, 198, 128, 255};
+        inbox_btn->color = ui_theme()->warn;
     }
 
     const HostControlView *hcv = (app->host && app->host->control) ? app->host->control->view : NULL;
@@ -481,7 +487,7 @@ static void draw_top_toolbar_and_shortcuts(App *app, AppState *st, const Project
     host_btn->tooltip = "Host Control Panel: apps, live preview, new OS windows & event log\nShift+Click: Host Overlay (Ctrl+Alt+P)";
     int toggle_host = btn_quiet(app, host_btn, narrow_tb ? 46 : 56, hc_open, st->modal);
     if (hc_has_err && !st->modal) {
-        host_btn->color = (DrawColor){255, 134, 126, 255};
+        host_btn->color = ui_theme()->err;
     }
 
     const UpdaterAPI *uapi = (app->host && app->host->updater) ? app->host->updater : NULL;
@@ -504,14 +510,14 @@ static void draw_top_toolbar_and_shortcuts(App *app, AppState *st, const Project
         UIWidget *upd_btn = ui_button(app, "updater_pill", "%s", ulbl);
         upd_btn->tooltip = "Click to download or apply signed update";
         toggle_upd_pill = btn_quiet(app, upd_btn, 96, uview->state == UPDATER_READY_RESTART, st->modal);
-        upd_btn->color = (DrawColor){134, 226, 162, 255};
+        upd_btn->color = ui_theme()->ok;
     }
     int toggle_srv_pill = 0;
     if (usview && usview->running) {
         UIWidget *srv_btn = ui_button(app, "update_srv_pill", ":%u", (u32)usview->port);
         srv_btn->tooltip = "Self-hosted Update Server is live — click to open panel";
         toggle_srv_pill = btn_quiet(app, srv_btn, 58, 0, st->modal);
-        srv_btn->color = (DrawColor){134, 226, 162, 255};
+        srv_btn->color = ui_theme()->ok;
     }
 
     UIWidget *opt_btn = ui_button(app, "options_toggle", narrow_tb ? "Opt" : "Options");
@@ -831,6 +837,7 @@ static void draw_pane_leaf_content(App *app, AppState *st, const ProjectAPI *api
             }
         }
     } else if (live_view == VIEW_SOURCE) {
+        g_drew_source_this_frame = 1;
         act = source(app, st, api, node, ix, cy, iw, ch, pane_hov, workspace_locked);
     } else if (live_view == VIEW_GIT_DIFF) {
         act = diff_view_pane(app, st, api, node, ix, cy, iw, ch, pane_hov, workspace_locked);
@@ -839,6 +846,7 @@ static void draw_pane_leaf_content(App *app, AppState *st, const ProjectAPI *api
     } else if (live_view == VIEW_DECISIONS) {
         act = decision_view_pane(app, st, api, node, ix, cy, iw, ch, pane_hov, workspace_locked);
     } else {
+        g_drew_files_this_frame = 1;
         files(app, st, api, ix, cy, iw, ch, pane_hov, workspace_locked, 1, node, &act);
     }
     ui_end(app);
@@ -1014,7 +1022,7 @@ static void draw_footer_bar(App *app, const AppState *st, const ProjectView *v) 
         rec_badge->height = ui_px(24);
         rec_badge->padding = 6;
         rec_badge->flags |= UI_BOLD;
-        rec_badge->color = (DrawColor){248, 134, 140, 255};
+        rec_badge->color = ui_theme()->err;
         ui_tooltip(app, rec_badge, "Recording %s (%u frames)", rs->output_path, rs->frames_captured);
     }
     char footer_hints[192];
@@ -1121,11 +1129,14 @@ void draw(App *app, AppState *st) {
     body->gap = 0;
     if (workspace_locked) body->flags |= UI_DISABLED;
     ui_begin(app, body);
+    g_drew_files_this_frame = 0;
+    g_drew_source_this_frame = 0;
     if (!st->hide_file_rail) {
         UIWidget *left = ui_column(app, "files");
         style(left, split, 0, 0, PANEL_BG);
         ui_begin(app, left);
         int files_occluded = (!workspace_locked && !pointer_blocked && inside && pane_hit_floating(st, mx, my) >= 0);
+        g_drew_files_this_frame = 1;
         files(app, st, api, 10, 47, split, height, inside && !files_occluded && mx >= 10 && mx < div1_x, workspace_locked, 0, -1, 0);
         ui_end(app);
         int div1_hot = divider || st->drag == SplitDrag;
@@ -1162,8 +1173,11 @@ void draw(App *app, AppState *st) {
         palette_needs_settle = (g_palette.mouse_choice != prev_mouse_choice);
     }
     treemap_preferences_flush(st, api);
+    if (!g_drew_files_this_frame) st->files_velocity = 0.0f;
+    if (!g_drew_source_this_frame) st->source_velocity = 0.0f;
     app->window.event_driven = (st->files_velocity == 0.0f && st->source_velocity == 0.0f &&
                                 !st->pending && st->drag == 0 && st->float_drag_mode == 0 &&
-                                !palette_needs_settle && st->decision_copied_flash == 0 && !any_plugin_redraw);
+                                !palette_needs_settle && st->decision_copied_flash == 0 &&
+                                !any_plugin_redraw && !g_theme_changed_frame);
     ui_end(app);
 }
