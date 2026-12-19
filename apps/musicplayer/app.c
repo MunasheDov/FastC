@@ -746,6 +746,11 @@ static const KeymapBinding MP_KEYMAP[] = {
     { KM_KEY('f', MODIFIER_CTRL, 0),            MP_CTX_GLOBAL, MP_CTX_MODAL | MP_CTX_POPUP,   MP_ACT_FOCUS_FILTER,    0, 0 },
     { KM_KEY('/', 0, 0),                        MP_CTX_GLOBAL, MP_FORBID_BARE,                MP_ACT_FOCUS_FILTER,    0, 0 },
 
+    /* Hardware media keys & OS taskbar thumbnail Prev/Play/Next buttons (always active) */
+    { KM_KEY(KEY_MEDIA_PLAY_PAUSE, 0, 0),       MP_CTX_GLOBAL, 0,                             MP_ACT_PLAY_PAUSE,      0, 0 },
+    { KM_KEY(KEY_MEDIA_NEXT, 0, 0),             MP_CTX_GLOBAL, 0,                             MP_ACT_NEXT_TRACK,      0, 0 },
+    { KM_KEY(KEY_MEDIA_PREV, 0, 0),             MP_CTX_GLOBAL, 0,                             MP_ACT_PREV_TRACK,      0, 0 },
+
     /* YouTube-style playback & transport controls */
     { KM_KEY(KEY_SPACE, 0, 0),                  MP_CTX_GLOBAL, MP_FORBID_BARE,                MP_ACT_PLAY_PAUSE,      0, 0 },
     { KM_KEY('k', 0, 0),                        MP_CTX_GLOBAL, MP_FORBID_BARE,                MP_ACT_PLAY_PAUSE,      0, 0 },
@@ -996,7 +1001,8 @@ typedef struct {
     const char *extra_hint; /* optional non-keymap hint override (e.g. "0-9") */
 } MpPaletteCmd;
 
-internal void mp_draw_folder_modal(App *app, AppState *st, const MediaAPI *m, const MediaView *v) {
+internal void mp_draw_folder_modal(App *app, AppState *st, const MediaAPI *m, const MediaView *v,
+                                   b32 allow_backdrop_close) {
     const UITheme *th = ui_theme();
     if (key_went_down(&app->input, KEY_ESCAPE)) {
         st->modal = MODAL_NONE;
@@ -1018,8 +1024,22 @@ internal void mp_draw_folder_modal(App *app, AppState *st, const MediaAPI *m, co
     i32 max_rows = Clamp(3, (sh - chrome_h - 60) / m_row_h, 12);
     i32 vis_rows = Min(max_rows, Max(1, (i32)v->browse_count));
     i32 fh = Clamp(220, chrome_h + vis_rows * m_row_h, sh - 40);
+    i32 fx = (sw - fw) / 2;
+    i32 fy = (sh - fh) / 2;
 
-    mp_begin_modal(app, "mp_m_shade", "mp_m_folder", sw, sh, fw, fh, (sh - fh) / 2, 168);
+    if (allow_backdrop_close &&
+        (mouse_button_went_down(&app->input, MOUSE_BUTTON_LEFT) ||
+         mouse_button_went_down(&app->input, MOUSE_BUTTON_RIGHT))) {
+        f32 mx = app->input.mouse_x;
+        f32 my = app->input.mouse_y;
+        if (mx < (f32)fx || mx >= (f32)(fx + fw) || my < (f32)fy || my >= (f32)(fy + fh)) {
+            st->modal = MODAL_NONE;
+            ui_focus(app, NULL);
+            return;
+        }
+    }
+
+    mp_begin_modal(app, "mp_m_shade", "mp_m_folder", sw, sh, fw, fh, fy, 168);
 
     /* Title Row */
     UIWidget *trow = ui_row(app, "mp_mf_hdr");
@@ -1189,7 +1209,7 @@ internal void mp_draw_folder_modal(App *app, AppState *st, const MediaAPI *m, co
 }
 
 internal void mp_draw_palette_modal(App *app, AppState *st, const MediaAPI *m, const MediaView *v,
-                                    const MpActionEnv *env) {
+                                    const MpActionEnv *env, b32 allow_backdrop_close) {
     static const MpPaletteCmd CMDS[] = {
         { MP_ACT_OPEN_FOLDER,    0,   "Open Music Folder...",     NULL    },
         { MP_ACT_RESCAN,         0,   "Rescan Music Folder",      NULL    },
@@ -1250,6 +1270,20 @@ internal void mp_draw_palette_modal(App *app, AppState *st, const MediaAPI *m, c
     i32 max_vis = Clamp(4, (sh - m_ctrl_h - 80) / m_row_h, 11);
     i32 vis = Min(max_vis, Max(1, mcount));
     i32 fh = Clamp(110, m_ctrl_h + 34 + vis * m_row_h, sh - 40);
+    i32 fx = (sw - fw) / 2;
+    i32 fy = Max(24, (sh - fh) / 3);
+
+    if (allow_backdrop_close &&
+        (mouse_button_went_down(&app->input, MOUSE_BUTTON_LEFT) ||
+         mouse_button_went_down(&app->input, MOUSE_BUTTON_RIGHT))) {
+        f32 mx = app->input.mouse_x;
+        f32 my = app->input.mouse_y;
+        if (mx < (f32)fx || mx >= (f32)(fx + fw) || my < (f32)fy || my >= (f32)(fy + fh)) {
+            st->modal = MODAL_NONE;
+            ui_focus(app, NULL);
+            return;
+        }
+    }
 
     if (mcount > 0) {
         if (key_went_down(&app->input, KEY_DOWN) || key_repeat(&app->input, KEY_DOWN))
@@ -1267,7 +1301,7 @@ internal void mp_draw_palette_modal(App *app, AppState *st, const MediaAPI *m, c
         st->modal_choice = 0;
     }
 
-    mp_begin_modal(app, "mp_p_shade", "mp_m_pal", sw, sh, fw, fh, Max(24, (sh - fh) / 3), 150);
+    mp_begin_modal(app, "mp_p_shade", "mp_m_pal", sw, sh, fw, fh, fy, 150);
 
     UIWidget *qbox = ui_textbox(app, "mp_pal_query", st->palette_query, (i32)sizeof(st->palette_query));
     qbox->width = ui_fill();
@@ -1481,15 +1515,6 @@ void draw(App *app, AppState *st) {
     i32 ctrl_h       = Max(26, (i32)(live_font_px + 12.0f));
     i32 scrub_bar_h  = Max(38, (i32)(live_font_px + 24.0f));
     i32 trans_bar_h  = Max(34, ctrl_h + 8);
-
-    /* Dynamic Window Title: app name + currently playing song. */
-    if (v->has_track && v->track_name[0]) {
-        cstr_fmt(st->title_buf, sizeof(st->title_buf), "Music Player \xe2\x80\x94 %s%s",
-                 v->paused ? "[Paused] " : "", v->track_name);
-    } else {
-        s8_copy_z(s8_lit("Music Player"), st->title_buf, sizeof(st->title_buf));
-    }
-    app->window.title = st->title_buf;
 
     i32 view_x = ROOT_PAD;
     i32 view_y = ROOT_PAD;
@@ -2896,12 +2921,24 @@ void draw(App *app, AppState *st) {
         }
     }
 
-    /* Floating Modals (Folder Picker / Command Palette) */
+    /* Floating Modals (Folder Picker / Command Palette; click backdrop to dismiss) */
     if (st->modal == MODAL_FOLDER) {
-        mp_draw_folder_modal(app, st, m, v);
+        mp_draw_folder_modal(app, st, m, v, modal_open);
     } else if (st->modal == MODAL_PALETTE) {
-        mp_draw_palette_modal(app, st, m, v, &act_env);
+        mp_draw_palette_modal(app, st, m, v, &act_env, modal_open);
     }
+
+    /* Dynamic Window Title & OS Taskbar Media State (computed after actions/buttons for zero lag). */
+    if (v->has_track && v->track_name[0]) {
+        cstr_fmt(st->title_buf, sizeof(st->title_buf), "Music Player \xe2\x80\x94 %s%s",
+                 v->paused ? "[Paused] " : "", v->track_name);
+    } else {
+        s8_copy_z(s8_lit("Music Player"), st->title_buf, sizeof(st->title_buf));
+    }
+    app->window.title = st->title_buf;
+    app->window.media_flags = WINDOW_MEDIA_ENABLED
+                            | (v->playing ? WINDOW_MEDIA_PLAYING : 0u)
+                            | (v->has_track ? WINDOW_MEDIA_CAN_NAV : 0u);
 
     /* Keep 60+ FPS VSync during active interaction/animation; during untouched playback,
      * event_driven=1 lets media_needs_redraw() pace calm ~6 Hz scrubber ticks (0 Hz when minimized/paused). */

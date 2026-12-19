@@ -1129,7 +1129,9 @@ static void advance_track_locked(int direction, int from_eof) {
     i32 cur = (src == MEDIA_SOURCE_PLAYLIST) ? g_media.playlist_playing_idx : active_library_filtered_idx_locked();
     i32 next_idx = -1;
     if (g_media.shuffle) {
-        if (g_media.shuffle_source != src || g_media.shuffle_len != n || !g_media.shuffle_order) {
+        if (g_media.shuffle_source != src || g_media.shuffle_len != n || !g_media.shuffle_order ||
+            (cur >= 0 && (g_media.shuffle_pos >= g_media.shuffle_len ||
+                          g_media.shuffle_order[g_media.shuffle_pos] != (u32)cur))) {
             rebuild_shuffle_bag_locked(src, cur, 1);
         }
         if (direction >= 0) {
@@ -1302,6 +1304,13 @@ static void media_scan_job(const void *raw_req, void *user_ctx) {
     b32 healed = rebind_playlist_ids_locked();
     if (healed) persist_state_locked();
     rebuild_filtered_sorted_locked();
+    if (g_media.shuffle) {
+        if (g_media.play_source == MEDIA_SOURCE_LIBRARY) {
+            rebuild_shuffle_bag_locked(MEDIA_SOURCE_LIBRARY, active_library_filtered_idx_locked(), 1);
+        } else if (g_media.play_source == MEDIA_SOURCE_PLAYLIST) {
+            rebuild_shuffle_bag_locked(MEDIA_SOURCE_PLAYLIST, g_media.playlist_playing_idx, 1);
+        }
+    }
     if (g_media.undo_count == 0) init_undo_baseline_locked();
     else {
         /* Refresh baseline track_ids cleanly after directory scan. */
@@ -1699,6 +1708,9 @@ void media_set_sort(u32 sort_col, b32 sort_desc) {
     g_media.sort_col = Min(sort_col, 3u);
     g_media.sort_desc = sort_desc ? 1 : 0;
     rebuild_filtered_sorted_locked();
+    if (g_media.shuffle && g_media.play_source == MEDIA_SOURCE_LIBRARY) {
+        rebuild_shuffle_bag_locked(MEDIA_SOURCE_LIBRARY, active_library_filtered_idx_locked(), 1);
+    }
     persist_state_locked();
     publish_view_locked();
     os_mutex_unlock(g_media.mu);
@@ -1710,6 +1722,9 @@ void media_set_filter(const char *query) {
     s8_copy_z(s8_from_cstr(query ? query : ""), g_media.filter_query, sizeof(g_media.filter_query));
     g_media.lib_offset = 0;
     rebuild_filtered_sorted_locked();
+    if (g_media.shuffle && g_media.play_source == MEDIA_SOURCE_LIBRARY) {
+        rebuild_shuffle_bag_locked(MEDIA_SOURCE_LIBRARY, active_library_filtered_idx_locked(), 1);
+    }
     publish_view_locked();
     os_mutex_unlock(g_media.mu);
 }
@@ -2099,6 +2114,14 @@ void media_playlist_move_row(u32 from_idx, u32 to_idx) {
                  g_media.playlist_playing_idx <= (i32)to_idx) g_media.playlist_playing_idx--;
         else if (from_idx > to_idx && g_media.playlist_playing_idx >= (i32)to_idx &&
                  g_media.playlist_playing_idx < (i32)from_idx) g_media.playlist_playing_idx++;
+        if (g_media.shuffle && g_media.shuffle_source == MEDIA_SOURCE_PLAYLIST && g_media.shuffle_order) {
+            for (u32 k = 0; k < g_media.shuffle_len; ++k) {
+                u32 idx = g_media.shuffle_order[k];
+                if (idx == from_idx) g_media.shuffle_order[k] = to_idx;
+                else if (from_idx < to_idx && idx > from_idx && idx <= to_idx) g_media.shuffle_order[k] = idx - 1u;
+                else if (from_idx > to_idx && idx >= to_idx && idx < from_idx) g_media.shuffle_order[k] = idx + 1u;
+            }
+        }
         mark_mutated_locked(MEDIA_SNAP_STRUCTURAL);
     }
     os_mutex_unlock(g_media.mu);
@@ -2364,6 +2387,9 @@ int media_init(int headless) {
     g_media.playlist_playing_idx = -1;
     g_media.group_removed_playing_idx = -1;
     g_media.eof_advanced = 0;
+    u64 seed_ns = os_now_ns();
+    u32 seed = (u32)(seed_ns ^ (seed_ns >> 32)) ^ 0x51A7F3C9u;
+    g_media.shuffle_rng = seed ? seed : 0x51A7F3C9u;
     s8_copy_z(s8_lit("musicplayer"), g_media.app_name, sizeof(g_media.app_name));
 
     g_media.shm_rw_fd = os_shm_create("fastc-media", MEDIA_VIEW_MAP_BYTES, 0);

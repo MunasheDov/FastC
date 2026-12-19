@@ -467,29 +467,53 @@ def run_tests():
             s.cmd("input click-widget mp_loop")      # Loop: All
             s.cmd("input click-widget mp_shuffle")   # Shuffle ON
             s.step(2)
-            seen_titles = set()
-            for _ in range(3):
-                seen_titles.add(s.state()["title_buf"])
-                s.cmd("input click-widget mp_to_end")
+            # Record shuffled forward sequence via media_next, then verify media_prev walks back identically
+            def _song_title(tb: str) -> str:
+                return tb.replace("[Paused] ", "")
+
+            pl_seq = [_song_title(s.state()["title_buf"])]
+            for _ in range(2):
+                s.cmd("input key media_next")
                 s.step(2)
-            assert len(seen_titles) == 3, f"no-repeat shuffle repeated a track within 1 cycle: {seen_titles}"
+                pl_seq.append(_song_title(s.state()["title_buf"]))
+            assert len(set(pl_seq)) == 3, f"no-repeat shuffle repeated a track within 1 cycle: {pl_seq}"
+            s.cmd("input key media_play")  # Pause so playhead stays at 0s
+            s.step(2)
+            assert "[Paused]" in s.state()["title_buf"], f"media_play did not pause: {s.state()['title_buf']}"
+            s.cmd("input key media_prev")
+            s.step(2)
+            assert _song_title(s.state()["title_buf"]) == pl_seq[1], (
+                f"media_prev did not obey shuffle order (step 1): got {s.state()['title_buf']} vs {pl_seq}"
+            )
+            s.cmd("input key media_prev")
+            s.step(2)
+            assert _song_title(s.state()["title_buf"]) == pl_seq[0], (
+                f"media_prev did not obey shuffle order (step 2): got {s.state()['title_buf']} vs {pl_seq}"
+            )
             w_after = [s.widgets()[f"pn_{i}"]["label"].lstrip("\u25b8 ") for i in range(3)]
             assert w_after == w_before, f"shuffle must NOT reorder visible playlist: {w_before} vs {w_after}"
 
-            # Main Music lister: single-click ln_0 -> Shuffle visits all 4 tracks without repeat or reorder
+            # Main Music lister: single-click ln_0 -> Shuffle visits all 4 tracks without repeat or reorder,
+            # and media_prev walks backward through the exact shuffled history
             lib_before = [s.widgets()[f"ln_{i}"]["label"].lstrip("\u25b8 ") for i in range(4)]
             r0 = s.widgets()["ln_0"]
             s.cmd(f"input click {r0['cx']} {r0['cy']}")
             s.step(2)
-            lib_seen = set()
-            for _ in range(4):
-                lib_seen.add(s.state()["title_buf"])
-                s.cmd("input click-widget mp_to_end")
+            lib_seq = [_song_title(s.state()["title_buf"])]
+            for _ in range(3):
+                s.cmd("input key media_next")
                 s.step(2)
-            assert len(lib_seen) == 4, f"library shuffle failed to visit all 4 tracks without repeat: {lib_seen}"
+                lib_seq.append(_song_title(s.state()["title_buf"]))
+            assert len(set(lib_seq)) == 4, f"library shuffle failed to visit all 4 tracks without repeat: {lib_seq}"
+            for expected in reversed(lib_seq[:-1]):
+                s.cmd("input key media_prev")
+                s.step(2)
+                assert _song_title(s.state()["title_buf"]) == expected, (
+                    f"library media_prev did not obey shuffle order: got {s.state()['title_buf']} expected {expected} (seq={lib_seq})"
+                )
             lib_after = [s.widgets()[f"ln_{i}"]["label"].lstrip("\u25b8 ") for i in range(4)]
             assert lib_after == lib_before, f"library shuffle must NOT reorder visible lister: {lib_before} vs {lib_after}"
-            print("[7/13] Loop & no-repeat Shuffle in both Playlist & Music lister: PASS")
+            print("[7/14] Loop, media keys & no-repeat Shuffle Next/Prev in Playlist & Library: PASS")
 
             # 8. Textbox focus blocks bare-key hotkeys (typing 's'/'m'/'l' into Filter)
             shuf_before = s.state()["shuffle"]
@@ -506,7 +530,24 @@ def run_tests():
             s.step(2)
             print("[8/12] Filter textbox focus hotkey safety & live UTF-8 filtering: PASS")
 
-            # 9. Command Palette -> Open Music Folder modal -> descend into subfolder 'sub' -> switch back
+            # 9. Command Palette -> click backdrop closes modal; Enter -> Folder Picker modal -> click backdrop closes
+            s.cmd("input click-widget mp_cmd_btn")
+            s.step(2)
+            assert s.state()["modal"] == "2", f"clicking mp_cmd_btn should open palette: {s.state()['modal']}"
+            # Clicking outside palette frame closes it cleanly like Esc
+            s.cmd("input click 10 10")
+            s.step(2)
+            assert s.state()["modal"] == "0", f"clicking outside Command Palette did not close it: {s.state()['modal']}"
+
+            # Open Folder Picker via button, verify click outside closes it cleanly
+            s.cmd("input click-widget mp_open_folder")
+            s.step(2)
+            assert s.state()["modal"] == "1", f"clicking mp_open_folder should open folder modal: {s.state()['modal']}"
+            s.cmd("input click 10 10")
+            s.step(2)
+            assert s.state()["modal"] == "0", f"clicking outside Folder Picker did not close it: {s.state()['modal']}"
+
+            # Open Command Palette via Ctrl+P -> Enter -> descend into subfolder 'sub' -> switch back
             s.ctrl_key("p")
             pal_aud = s.cmd("audit layout")
             assert "issues=0" in pal_aud, f"palette audit failed: {pal_aud}"
