@@ -18,7 +18,6 @@ import tempfile
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
-SCRATCH = Path('/tmp/prospero-1000/20261215-183301-2336')
 STATE = '''typedef struct AppState { int ticks; int presses; int releases; int held; int audio; int crash; int values[2]; } AppState;
 '''
 APP = '''#include "fastc.h"
@@ -657,8 +656,7 @@ def window_geometry_persistence(directory):
     assert persisted['x'] == '140' and persisted['y'] == '90', persisted
 
 def main():
-    SCRATCH.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix='recovery-', dir=SCRATCH) as tmp:
+    with tempfile.TemporaryDirectory(prefix='fastc-recovery-') as tmp:
         directory = Path(tmp)
         (directory / 'app_state.h').write_text(STATE)
         (directory / 'app.c').write_text(APP)

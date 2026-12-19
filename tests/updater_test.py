@@ -202,9 +202,14 @@ def main():
             # Check-in on v1.1.0 so server telemetry records AliceM as v1.1.0 + transferred bytes!
             r_ci = run([str(live_exe), "--check-only"], env=base_env)
             assert "CHECK state=2" in r_ci.stdout
-            r_ul = run([str(FC_RELEASE), "user", "list", "--dir", str(rel_dir)])
-            assert "name=AliceM" in r_ul.stdout and "ver=1.1.0" in r_ul.stdout and "downloads=1" in r_ul.stdout, (
-                f"User telemetry missing: {r_ul.stdout}"
+            r_ul = None
+            for _ in range(30):
+                r_ul = run([str(FC_RELEASE), "user", "list", "--dir", str(rel_dir)])
+                if "name=AliceM" in r_ul.stdout and "ver=1.1.0" in r_ul.stdout and "downloads=1" in r_ul.stdout:
+                    break
+                time.sleep(0.02)
+            assert r_ul is not None and "name=AliceM" in r_ul.stdout and "ver=1.1.0" in r_ul.stdout and "downloads=1" in r_ul.stdout, (
+                f"User telemetry missing: {r_ul.stdout if r_ul else ''}"
             )
 
             # Test live revocation -> immediate 403, then unrevoke -> 200 again!

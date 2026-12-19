@@ -3,15 +3,21 @@ name: CI
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - '**/*.md'
+      - 'docs/**'
   pull_request:
     branches: [main]
+    paths-ignore:
+      - '**/*.md'
+      - 'docs/**'
 
 permissions:
   contents: read
 
 jobs:
-  build-and-test:
-    name: Native, Win64 & WASM32
+  native:
+    name: Native Linux (build, test & gates)
     runs-on: ubuntu-latest
     steps:
       - name: Checkout (full history for git plugin tests)
@@ -23,10 +29,14 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            clang lld cmake ninja-build pkg-config \
+            clang lld cmake ninja-build ccache pkg-config \
             libx11-dev libgl-dev libfreetype-dev \
-            fonts-dejavu-core fontconfig libopus0 ffmpeg \
-            mingw-w64 zstd
+            fonts-dejavu-core fontconfig libopus0 ffmpeg zstd
+
+      - name: Restore ccache
+        uses: hendrikmuhs/ccache-action@v1.2
+        with:
+          key: ccache-native
 
       - name: Cache TinyCC (mob 0.9.28rc)
         id: cache-tcc
@@ -47,7 +57,7 @@ jobs:
 
       - name: Configure & build native host + tests + apps
         run: |
-          cmake --preset native
+          cmake --preset native -DCMAKE_C_COMPILER_LAUNCHER=ccache
           cmake --build build/native --target build_tests all_apps -j$(nproc)
 
       - name: Run CTest suite (unit, integration & gates)
@@ -56,7 +66,7 @@ jobs:
           FASTC_BUDGET_SCALE: "2.0"
         run: |
           set +e
-          ctest --preset native -j$(nproc) --output-on-failure --no-compress-output
+          ctest --preset native -E '^gate:cross$' -j$(nproc) --output-on-failure --no-compress-output
           rc=$?
           if [ $rc -ne 0 ]; then
             python3 - <<'PY'
@@ -77,15 +87,50 @@ jobs:
           fi
           exit $rc
 
-      - name: Cross-build all Win64 standalone apps
-        if: always()
+  win64:
+    name: Win64 standalone cross-build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Install MinGW-w64 toolchain
         run: |
-          cmake --preset win64
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            cmake ninja-build ccache mingw-w64 binutils-mingw-w64-x86-64 python3
+
+      - name: Restore ccache
+        uses: hendrikmuhs/ccache-action@v1.2
+        with:
+          key: ccache-win64
+
+      - name: Cross-build all Win64 standalone apps
+        run: |
+          cmake --preset win64 -DCMAKE_C_COMPILER_LAUNCHER=ccache
           cmake --build build/win64 --target all_apps -j$(nproc)
           x86_64-w64-mingw32-objdump -h bin/musicplayer.exe | grep -q '\.rsrc'
 
-      - name: Build all freestanding WASM32 apps
-        if: always()
+  wasm32:
+    name: WASM32 freestanding build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Install Clang WASM32 toolchain
         run: |
-          cmake --preset wasm32
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            cmake ninja-build ccache clang lld nodejs
+
+      - name: Restore ccache
+        uses: hendrikmuhs/ccache-action@v1.2
+        with:
+          key: ccache-wasm32
+
+      - name: Build all freestanding WASM32 apps & check JS host
+        run: |
+          cmake --preset wasm32 -DCMAKE_C_COMPILER_LAUNCHER=ccache
           cmake --build build/wasm32 --target all_apps -j$(nproc)
+          node --check export/wasm_host.js

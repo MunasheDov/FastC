@@ -19,29 +19,61 @@ ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_TSV = ROOT / "test_timings.tsv"
 TSV_HEADER = "timestamp\tgit_sha\tdirty\tjobs\ttarget\twall_ms\tstatus\n"
 
+def find_tcc_dir():
+    cache_path = ROOT / "build" / "native" / "CMakeCache.txt"
+    if cache_path.exists():
+        try:
+            for line in cache_path.read_text(encoding="utf-8", errors="replace").splitlines():
+                if line.startswith("FASTC_TCC_DIR:"):
+                    val = line.split("=", 1)[1].strip()
+                    if val and Path(val).is_dir():
+                        return val
+        except OSError:
+            pass
+    for candidate in (Path.home() / ".local" / "lib" / "tcc", Path("/usr/lib/x86_64-linux-gnu/tcc"), Path("/usr/lib/tcc")):
+        if (candidate / "bcheck.o").exists():
+            return str(candidate)
+    return str(Path.home() / ".local" / "lib" / "tcc")
+
+
+def test_modules_cmd():
+    tcc_dir = find_tcc_dir()
+    script = "\n".join([
+        "./build/module-probe",
+        "FASTC_PROBE_DEMO=1 timeout 10 ./build/module-probe",
+        f'FASTC_PROBE_DEMO=1 FASTC_BOUNDS_OBJECT="{tcc_dir}/bcheck.o" FASTC_BACKTRACE_OBJECT="{tcc_dir}/bt-exe.o" timeout 10 ./build/module-probe --bounds',
+        f'FASTC_BOUNDS_OBJECT="{tcc_dir}/bcheck.o" FASTC_BACKTRACE_OBJECT="{tcc_dir}/bt-exe.o" ./build/module-probe --bounds',
+        f'rc=0; FASTC_BOUNDS_OBJECT="{tcc_dir}/bcheck.o" FASTC_BACKTRACE_OBJECT="{tcc_dir}/bt-exe.o" FASTC_PROBE_FAULT=stack ./build/module-probe --bounds || rc=$?; test $rc -eq 75',
+        f'rc=0; FASTC_BOUNDS_OBJECT="{tcc_dir}/bcheck.o" FASTC_BACKTRACE_OBJECT="{tcc_dir}/bt-exe.o" FASTC_PROBE_FAULT=state ./build/module-probe --bounds || rc=$?; test $rc -eq 75',
+    ])
+    return ["sh", "-ec", script]
+
+
 # Ordered longest-first so parallel workers pack tightly with minimal tail idle time.
 PARALLEL_TARGETS = [
-    ("test-project",    ["python3", "tests/project_test.py"]),
-    ("test-recovery",   ["python3", "tests/recovery_test.py"]),
-    ("gate:layout",     ["python3", "scripts/verify_gates.py", "--only", "layout", "--jobs", "1"]),
-    ("test-plugins",    ["python3", "tests/multi_plugin_test.py"]),
-    ("test-musicplayer", ["python3", "tests/musicplayer_test.py"]),
-    ("test-updater",    ["python3", "tests/updater_test.py"]),
-    ("gate:style",      ["python3", "scripts/verify_gates.py", "--only", "style", "--jobs", "1"]),
-    ("gate:cross",      ["python3", "scripts/verify_gates.py", "--only", "cross", "--jobs", "1"]),
-    ("gate:clang",      ["python3", "scripts/verify_gates.py", "--only", "clang", "--jobs", "1"]),
-    ("gate:stale",      ["python3", "scripts/verify_gates.py", "--only", "stale", "--jobs", "1"]),
-    ("test-modules",    ["ctest", "--test-dir", "build/native", "--output-on-failure", "-R", "^test-modules$"]),
-    ("test-prof",       ["./build/prof-test", "./bin/prof_dump"]),
-    ("test-decisions",  ["./build/decisions-test", "."]),
-    ("test-ui",         ["./build/ui-test"]),
-    ("test-widgets",    ["./build/widgets-test"]),
-    ("test-sw-render",  ["./build/sw-render-test"]),
-    ("test-scratch",    ["./build/scratch-test"]),
-    ("test-treemap",    ["./build/treemap-test"]),
-    ("test-render",     ["./build/guest-render-test"]),
-    ("test-recovery-c", ["./build/recovery-fault-test"]),
-    ("gate:contracts",  ["python3", "scripts/verify_gates.py", "--only", "contracts", "--jobs", "1"]),
+    ("test-musicplayer-core",  ["python3", "tests/musicplayer_test.py", "--shard", "core"]),
+    ("test-musicplayer-media", ["python3", "tests/musicplayer_test.py", "--shard", "media"]),
+    ("test-musicplayer-tags",  ["python3", "tests/musicplayer_test.py", "--shard", "tags"]),
+    ("test-project",           ["python3", "tests/project_test.py"]),
+    ("test-recovery",          ["python3", "tests/recovery_test.py"]),
+    ("gate:layout",            ["python3", "scripts/verify_gates.py", "--only", "layout", "--jobs", "1"]),
+    ("test-plugins",           ["python3", "tests/multi_plugin_test.py"]),
+    ("test-updater",           ["python3", "tests/updater_test.py"]),
+    ("gate:style",             ["python3", "scripts/verify_gates.py", "--only", "style", "--jobs", "1"]),
+    ("gate:cross",             ["python3", "scripts/verify_gates.py", "--only", "cross", "--jobs", "1"]),
+    ("gate:clang",             ["python3", "scripts/verify_gates.py", "--only", "clang", "--jobs", "1"]),
+    ("gate:stale",             ["python3", "scripts/verify_gates.py", "--only", "stale", "--jobs", "1"]),
+    ("test-modules",           test_modules_cmd()),
+    ("test-prof",              ["./build/prof-test", "./bin/prof_dump"]),
+    ("test-decisions",         ["./build/decisions-test", "."]),
+    ("test-ui",                ["./build/ui-test"]),
+    ("test-widgets",           ["./build/widgets-test"]),
+    ("test-sw-render",         ["./build/sw-render-test"]),
+    ("test-scratch",           ["./build/scratch-test"]),
+    ("test-treemap",           ["./build/treemap-test"]),
+    ("test-render",            ["./build/guest-render-test"]),
+    ("test-recovery-c",        ["./build/recovery-fault-test"]),
+    ("gate:contracts",         ["python3", "scripts/verify_gates.py", "--only", "contracts", "--jobs", "1"]),
 ]
 
 PERF_TARGET = ("gate:perf", ["python3", "scripts/verify_gates.py", "--only", "perf", "--jobs", "1"])
@@ -99,9 +131,13 @@ def append_timings(tsv_path, timestamp, sha, dirty, jobs, rows):
 
 def run_cmd(name, cmd, timeout_s):
     t0 = time.monotonic()
+    env = os.environ.copy()
+    if name != "gate:clang":
+        env["FASTC_NO_CLANG"] = "1"
     proc = subprocess.Popen(
         cmd,
         cwd=ROOT,
+        env=env,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,

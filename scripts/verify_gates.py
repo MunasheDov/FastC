@@ -327,59 +327,70 @@ def gate_perf(budget_scale):
 def gate_clang():
     failures = []
     checks = []
-    for app_name in ("demo", "managerc"):
-        s = HeadlessSession(f"apps/{app_name}", size="1280x800")
-        try:
-            deadline = time.monotonic() + 10.0
-            reply = ""
-            while time.monotonic() < deadline:
-                s.ok("step 1")
-                reply = s.ok("warnings")
-                if "done=1" in reply:
-                    break
-                time.sleep(0.05)
-            first = reply.splitlines()[0] if reply else ""
-            fields = dict(re.findall(r"(\w+)=([^\s]+)", first))
-            done = int(fields.get("done", "0"))
-            errors = int(fields.get("errors", "1"))
-            warnings = int(fields.get("warnings", "0"))
-            label = f"clang:{app_name}"
-            if not done:
-                failures.append((label, "async clang check did not finish within 10s", []))
-            elif errors > 0 or warnings > 0:
-                diag = [l for l in reply.splitlines()[1:] if l.strip()][:12]
-                failures.append((label, f"errors={errors} warnings={warnings}", diag))
-            else:
-                checks.append(f"{label} (errors=0, warnings={warnings})")
-        finally:
-            s.close()
+    # Run 1 async-clang check on apps/demo to verify Host jit_start_bg_clang IPC.
+    s = HeadlessSession("apps/demo", size="1280x800")
+    try:
+        deadline = time.monotonic() + 10.0
+        reply = ""
+        while time.monotonic() < deadline:
+            s.ok("step 1")
+            reply = s.ok("warnings")
+            if "done=1" in reply:
+                break
+            time.sleep(0.05)
+        first = reply.splitlines()[0] if reply else ""
+        fields = dict(re.findall(r"(\w+)=([^\s]+)", first))
+        done = int(fields.get("done", "0"))
+        errors = int(fields.get("errors", "1"))
+        warnings = int(fields.get("warnings", "0"))
+        label = "clang:demo"
+        if not done:
+            failures.append((label, "async clang check did not finish within 10s", []))
+        elif errors > 0 or warnings > 0:
+            diag = [l for l in reply.splitlines()[1:] if l.strip()][:12]
+            failures.append((label, f"errors={errors} warnings={warnings}", diag))
+        else:
+            checks.append(f"{label} (errors=0, warnings={warnings})")
+    finally:
+        s.close()
 
-    # Also verify all co-loaded ManagerC auxiliary plugins with clang -Wall -Wextra.
-    plugins_root = ROOT / "apps/managerc/plugins"
-    if plugins_root.is_dir():
-        for pdir in sorted(plugins_root.iterdir()):
+    # Directly verify all apps, top-level plugins, and ManagerC auxiliary plugins with clang -Wall -Wextra.
+    direct_targets = []
+    for base_rel, prefix in (
+        ("apps", "clang:app"),
+        ("plugins", "clang:plugin"),
+        ("apps/managerc/plugins", "clang:managerc-plugin"),
+    ):
+        base_dir = ROOT / base_rel
+        if not base_dir.is_dir():
+            continue
+        for pdir in sorted(base_dir.iterdir()):
             app_c = pdir / "app.c"
             if not app_c.is_file():
                 continue
-            label = f"clang:plugin/{pdir.name}"
-            proc = subprocess.run(
-                [
-                    "clang", "-fsyntax-only", "-Wall", "-Wextra",
-                    f"-I{pdir}",
-                    f"-I{ROOT / 'include'}",
-                    f"-I{ROOT / 'third_party/unravel'}",
-                    f"-I{ROOT / 'third_party/stb'}",
-                    str(app_c),
-                ],
-                cwd=ROOT,
-                capture_output=True,
-                text=True,
-            )
-            diag_lines = [l for l in proc.stderr.splitlines() if l.strip()]
-            if proc.returncode != 0 or any("warning:" in l or "error:" in l for l in diag_lines):
-                failures.append((label, f"clang exited {proc.returncode} ({len(diag_lines)} diag lines)", diag_lines[:12]))
-            else:
-                checks.append(f"{label} (errors=0, warnings=0)")
+            if base_rel == "apps" and pdir.name == "demo":
+                continue
+            direct_targets.append((f"{prefix}/{pdir.name}", pdir, app_c))
+
+    for label, pdir, app_c in direct_targets:
+        proc = subprocess.run(
+            [
+                "clang", "-fsyntax-only", "-Wall", "-Wextra",
+                f"-I{pdir}",
+                f"-I{ROOT / 'include'}",
+                f"-I{ROOT / 'third_party/unravel'}",
+                f"-I{ROOT / 'third_party/stb'}",
+                str(app_c),
+            ],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+        )
+        diag_lines = [l for l in proc.stderr.splitlines() if l.strip()]
+        if proc.returncode != 0 or any("warning:" in l or "error:" in l for l in diag_lines):
+            failures.append((label, f"clang exited {proc.returncode} ({len(diag_lines)} diag lines)", diag_lines[:12]))
+        else:
+            checks.append(f"{label} (errors=0, warnings=0)")
     return failures, checks
 
 
@@ -457,15 +468,18 @@ def gate_cross():
             "export/guest_adapter.c",
             "apps/musicplayer/app.c",
             "host/os_win32.c",
+            "host/window_state.c",
             "host/input.c",
             "host/ui.c",
             "host/ui_widgets.c",
+            "host/text_ops.c",
             "host/audio.c",
             "host/backend_win32_d3d11.c",
             "host/media.c",
             "host/media_state.c",
             "host/media_scan.c",
             "host/media_playback.c",
+            "host/media_soundfont.c",
             "host/updater.c",
         ]
         win_cmd = [

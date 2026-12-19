@@ -142,11 +142,13 @@ def build_targets(info: dict, update_url: str, fallback_url: str, pubkey: str) -
     built: dict[str, Path] = {}
 
     native_preset = "native" if shutil.which("clang") else "native-cc"
+    ccache_defs = ["-DCMAKE_C_COMPILER_LAUNCHER=ccache"] if shutil.which("ccache") else []
     cmake_defs = [
         f"-DFASTC_APP_VERSION={version}",
         f"-DFASTC_UPDATE_URL={update_url}",
         f"-DFASTC_UPDATE_FALLBACK_URL={fallback_url}",
         f"-DFASTC_UPDATE_PUBKEY={pubkey}",
+        *ccache_defs,
     ]
 
     # Always ensure native fc_release (and fastc for app tests) exist.
@@ -154,8 +156,13 @@ def build_targets(info: dict, update_url: str, fallback_url: str, pubkey: str) -
     native_targets = ["fc_release"]
     if "linux-x64" in targets:
         native_targets.append(f"app_{app}")
-    if info["test"]:
-        native_targets.append("build_tests")
+    for test_name in info["test"]:
+        if test_name == "test-recovery" or test_name.startswith(("test-musicplayer", "test-project", "test-plugins")):
+            tgt = "fastc"
+        else:
+            tgt = "build_tests"
+        if tgt not in native_targets:
+            native_targets.append(tgt)
     run(["cmake", "--build", "build/native", "--target", *native_targets, f"-j{os.cpu_count() or 4}"])
 
     if "linux-x64" in targets:
@@ -172,13 +179,13 @@ def build_targets(info: dict, update_url: str, fallback_url: str, pubkey: str) -
         built["win-x64"] = exe_path
 
     if "wasm" in targets:
-        run(["cmake", "--preset", "wasm32"])
+        run(["cmake", "--preset", "wasm32", *ccache_defs])
         run(["cmake", "--build", "build/wasm32", "--target", f"app_{app}", f"-j{os.cpu_count() or 4}"])
         built["wasm"] = ROOT / "bin" / f"{app}.wasm"
 
-    # Run app-declared CTest targets before publishing.
+    # Run app-declared CTest targets (including sharded suites like test-musicplayer-*) in parallel.
     for test_name in info["test"]:
-        run(["ctest", "--preset", "native", "-R", f"^{re.escape(test_name)}$"])
+        run(["ctest", "--preset", "native", "-R", f"^{re.escape(test_name)}(-|$)", f"-j{os.cpu_count() or 4}"])
 
     return built
 

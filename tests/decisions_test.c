@@ -175,37 +175,112 @@ static void test_synthetic_diff(void) {
     assert(items[count - 1].status == PROJECT_DECISION_ACCEPTED);
 }
 
-static void test_live_repo_scan(const char *repo_path) {
-    decision_service_set_root(repo_path, PROJECT_DECISION_SCOPE_LAST_5, "");
+static void run_git_ok(const char *cwd, const char *const *argv) {
+    char *out = NULL;
+    usize len = 0;
+    i32 rc = os_exec_git(cwd, argv, &out, &len, 65536, 5000);
+    os_mem_free(out);
+    assert(rc == 0);
+}
+
+static void remove_temp_tree(const char *path) {
+    const char *const rm_argv[] = { "rm", "-rf", path, NULL };
+    u8 *out = NULL;
+    usize len = 0;
+    i32 rc = -1;
+    os_exec_capture(".", rm_argv, NULL, 5000, 4096, &out, &len, &rc);
+    os_mem_free(out);
+}
+
+static void test_live_repo_scan(void) {
+    char tmp_root[256];
+    char fixture_dir[320];
+    char file_path[384];
+    if (!os_env_get("TMPDIR", tmp_root, sizeof tmp_root) || tmp_root[0] == '\0') {
+        cstr_fmt(tmp_root, sizeof tmp_root, "/tmp");
+    }
+    cstr_fmt(fixture_dir, sizeof fixture_dir, "%s/fastc-decisions-test-%llu-%llx",
+             tmp_root, (u64)os_pid(), (u64)os_random_u64());
+    assert(os_dir_ensure(fixture_dir));
+
+    /* Initialize a deterministic 2-commit git repo: 1 clean commit + 1 risky commit. */
+    const char *const git_init[] = { "git", "init", "-q", NULL };
+    const char *const git_name[] = { "git", "config", "user.name", "FastC Test", NULL };
+    const char *const git_mail[] = { "git", "config", "user.email", "test@fastc.local", NULL };
+    const char *const git_add_all[] = { "git", "add", "-A", NULL };
+    const char *const git_commit_1[] = { "git", "commit", "-q", "-m", "Add clean helper", NULL };
+    const char *const git_commit_2[] = {
+        "git", "commit", "-q", "-m",
+        "Add UI cache cap\n\nTradeoff: Skip retry to keep frame time flat\n",
+        NULL
+    };
+
+    run_git_ok(fixture_dir, git_init);
+    run_git_ok(fixture_dir, git_name);
+    run_git_ok(fixture_dir, git_mail);
+
+    /* Commit 1 (clean): pure arithmetic helper, zero decision triggers. */
+    cstr_fmt(file_path, sizeof file_path, "%s/src/clean.c", fixture_dir);
+    assert(os_dir_ensure_parent(file_path));
+    const char *clean_src = "int add_values(int a, int b) {\n    return a + b;\n}\n";
+    assert(os_file_write_all(file_path, clean_src, (usize)cstr_len(clean_src)));
+    run_git_ok(fixture_dir, git_add_all);
+    run_git_ok(fixture_dir, git_commit_1);
+
+    /* Commit 2 (risky): cap macro + silent drop + getenv + commit Tradeoff note. */
+    cstr_fmt(file_path, sizeof file_path, "%s/host/ui.c", fixture_dir);
+    assert(os_dir_ensure_parent(file_path));
+    const char *risky_src =
+        "#define DEMO_CACHE_MAX 256\n"
+        "void push_item(int count) {\n"
+        "    if (count >= DEMO_CACHE_MAX) return;\n"
+        "    char *mode = getenv(\"FASTC_DEMO\");\n"
+        "    (void)mode;\n"
+        "}\n";
+    assert(os_file_write_all(file_path, risky_src, (usize)cstr_len(risky_src)));
+    run_git_ok(fixture_dir, git_add_all);
+    run_git_ok(fixture_dir, git_commit_2);
+
+    decision_service_set_root(fixture_dir, PROJECT_DECISION_SCOPE_LAST_5, "");
     assert(decision_service_sync(5000));
 
     ProjectView *view = (ProjectView *)os_mem_calloc(1, sizeof(ProjectView));
     assert(view != NULL);
-    cstr_fmt(view->root, sizeof view->root, "%s", repo_path);
+    cstr_fmt(view->root, sizeof view->root, "%s", fixture_dir);
     u64 applied = 0;
     decision_service_apply(view, NULL, &applied);
     assert(applied > 0);
     assert(view->decision_head[0] != '\0');
-    assert(view->decision_count >= 0);
-    assert(view->decision_total_found >= view->decision_count);
+    assert(view->decision_count == 4);
+    assert(view->decision_total_found == 4);
 
-    os_stdout_fmt("Live scan on %s (HEAD=%s): %d cards (total=%d)\n",
-                  repo_path, view->decision_head, view->decision_count, view->decision_total_found);
-    for (int index = 0; index < view->decision_count && index < 15; ++index) {
-        const ProjectDecision *item = &view->decisions[index];
-        os_stdout_fmt("  [%u sev=%u] %s:%u  %s  |  %s\n",
-                      (unsigned)item->category, (unsigned)item->severity,
-                      item->path, item->line, item->title, item->detail);
+    /* Clean file must produce zero cards. */
+    for (int index = 0; index < view->decision_count; ++index) {
+        assert(cstr_cmp(view->decisions[index].path, "src/clean.c") != 0);
     }
+
+    assert(find_category(view->decisions, view->decision_count,
+                         PROJECT_DECISION_CAP, "DEMO_CACHE_MAX") >= 0);
+    assert(find_category(view->decisions, view->decision_count,
+                         PROJECT_DECISION_FALLBACK, "Silent drop") >= 0);
+    assert(find_category(view->decisions, view->decision_count,
+                         PROJECT_DECISION_FOOTPRINT, "getenv") >= 0);
+    assert(find_category(view->decisions, view->decision_count,
+                         PROJECT_DECISION_NOTE, "Tradeoff:") >= 0);
+
+    os_stdout_fmt("Fixture scan (HEAD=%s): %d cards (total=%d)\n",
+                  view->decision_head, view->decision_count, view->decision_total_found);
 
     os_mem_free(view);
     decision_service_shutdown();
+    remove_temp_tree(fixture_dir);
 }
 
 int main(int argc, char **argv) {
+    (void)argc;
+    (void)argv;
     test_synthetic_diff();
-    const char *repo_path = (argc > 1 && argv[1][0]) ? argv[1] : ".";
-    test_live_repo_scan(repo_path);
+    test_live_repo_scan();
     os_stdout_fmt("decisions_test OK\n");
     return 0;
 }

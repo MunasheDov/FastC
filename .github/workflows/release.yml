@@ -72,10 +72,15 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            clang lld cmake ninja-build pkg-config \
+            clang lld cmake ninja-build ccache pkg-config \
             libx11-dev libgl-dev libfreetype-dev \
             fonts-dejavu-core fontconfig libopus0 ffmpeg \
             mingw-w64 zstd
+
+      - name: Restore ccache
+        uses: hendrikmuhs/ccache-action@v1.2
+        with:
+          key: ccache-release-${{ matrix.app }}
 
       - name: Cache TinyCC (mob 0.9.28rc)
         id: cache-tcc
@@ -111,6 +116,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PRIMARY_URL: ${{ secrets.FC_UPDATE_PRIMARY_URL }}
           FASTC_BUDGET_SCALE: "2.0"
+          FASTC_CCACHE: "1"
         run: |
           ARGS=(--publish --app "${{ matrix.app }}" --repo "${{ github.repository }}")
           if [ -n "${{ steps.key.outputs.path }}" ]; then
