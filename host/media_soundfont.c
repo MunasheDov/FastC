@@ -226,6 +226,28 @@ static void media_sf_catalog_add_or_merge_locked(const char *raw_path, const cha
         }
     }
 
+    /* Deduplicate byte-identical SoundFont copies across different discovery directories. */
+    if (!missing && file_size > 0ULL) {
+        u64 probe_hash = content_hash;
+        for (u32 i = 0; i < g_media.sf_catalog_count; ++i) {
+            SoundFontItem *it = &g_media.sf_catalog[i];
+            if (it->missing || it->file_size != file_size) continue;
+            if (probe_hash == 0ULL) {
+                probe_hash = media_hash_audio_file_fast(canon, file_size);
+                if (probe_hash == 0ULL) break;
+            }
+            if (it->content_hash == 0ULL) {
+                it->content_hash = media_hash_audio_file_fast(it->path, it->file_size);
+            }
+            if (it->content_hash == probe_hash) {
+                if (prio > it->priority) it->priority = prio;
+                if (source == MEDIA_SF_SRC_USER_ADDED) it->source = MEDIA_SF_SRC_USER_ADDED;
+                return;
+            }
+        }
+        content_hash = probe_hash;
+    }
+
     if (g_media.sf_catalog_count == g_media.sf_catalog_cap) {
         u32 next_cap = g_media.sf_catalog_cap ? g_media.sf_catalog_cap * 2u : 16u;
         SoundFontItem *grown = (SoundFontItem *)os_mem_realloc(

@@ -2322,8 +2322,11 @@ def shard_tags(root_tmp: Path):
         assert "issues=0" in ssf1.cmd("audit layout"), f"AutoGM layout audit failed: {ssf1.cmd('audit layout')}"
 
         # Open SoundFont dropdown -> pick OPL3 FM (Built-in) as per-song override for 01_midi_alpha.mid
+        # Also verify AutoGM is NOT listed a second time when Default (AutoGM) is already option 0!
         ssf1.cmd("input click-widget mp_sf_dd")
         ssf1.step(2)
+        w_open = ssf1.widgets()
+        assert "mp_sf_dd:AutoGM" not in w_open, f"Duplicate AutoGM entry in SoundFont dropdown: {list(w_open.keys())}"
         ssf1.cmd("input click-widget mp_sf_dd:OPL3 FM (Built-in)")
         ssf1.step(4)
         w2 = ssf1.widgets()

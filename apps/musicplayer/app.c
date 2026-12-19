@@ -2122,11 +2122,13 @@ internal void mp_draw_soundfonts_modal(App *app, AppState *st, const MediaAPI *m
     i32 def_n = 0;
     i32 def_cur = 0;
 
+    const MediaSoundFontEntry *auto_e = mp_find_sf_entry(v, v->sf_auto_path);
+    b32 auto_is_opl3 = (auto_e == NULL) ? 1 : 0;
+
     cstr_fmt(g_mp_def_lbl_buf[def_n], sizeof(g_mp_def_lbl_buf[def_n]), "Auto (%s)",
              v->sf_auto_name[0] ? v->sf_auto_name : "OPL3 FM");
     g_mp_def_lbls[def_n] = g_mp_def_lbl_buf[def_n];
     {
-        const MediaSoundFontEntry *auto_e = mp_find_sf_entry(v, v->sf_auto_path);
         const char *auto_hint = "Auto-select highest-priority SoundFont found on this system";
         if (auto_e) {
             mp_format_sf_tooltip(auto_e, auto_hint,
@@ -2140,17 +2142,22 @@ internal void mp_draw_soundfonts_modal(App *app, AppState *st, const MediaAPI *m
     g_mp_def_refs[def_n][0] = '\0';
     def_n++;
 
-    s8_copy_z(s8_lit("OPL3 FM (Built-in)"), g_mp_def_lbl_buf[def_n], sizeof(g_mp_def_lbl_buf[def_n]));
-    g_mp_def_lbls[def_n] = g_mp_def_lbl_buf[def_n];
-    mp_format_opl3_tooltip("Set built-in OPL3 FM synth as Global Default",
-                           g_mp_sf_tip_buf[def_n], sizeof(g_mp_sf_tip_buf[def_n]));
-    g_mp_def_tips[def_n] = g_mp_sf_tip_buf[def_n];
-    s8_copy_z(s8_lit(MEDIA_SF_OPL3_REF), g_mp_def_refs[def_n], sizeof(g_mp_def_refs[def_n]));
-    if (cstr_eq(v->sf_default_ref, MEDIA_SF_OPL3_REF)) def_cur = def_n;
-    def_n++;
+    b32 def_is_opl3_explicit = cstr_eq(v->sf_default_ref, MEDIA_SF_OPL3_REF);
+    if (!auto_is_opl3 || def_is_opl3_explicit) {
+        s8_copy_z(s8_lit("OPL3 FM (Built-in)"), g_mp_def_lbl_buf[def_n], sizeof(g_mp_def_lbl_buf[def_n]));
+        g_mp_def_lbls[def_n] = g_mp_def_lbl_buf[def_n];
+        mp_format_opl3_tooltip("Set built-in OPL3 FM synth as Global Default",
+                               g_mp_sf_tip_buf[def_n], sizeof(g_mp_sf_tip_buf[def_n]));
+        g_mp_def_tips[def_n] = g_mp_sf_tip_buf[def_n];
+        s8_copy_z(s8_lit(MEDIA_SF_OPL3_REF), g_mp_def_refs[def_n], sizeof(g_mp_def_refs[def_n]));
+        if (def_is_opl3_explicit) def_cur = def_n;
+        def_n++;
+    }
 
     for (u32 i = 0; i < v->sf_count && i < MEDIA_SF_MAX; ++i) {
         const MediaSoundFontEntry *e = &v->sf_entries[i];
+        b32 is_explicit = (v->sf_default_ref[0] && cstr_eq(v->sf_default_ref, e->path)) ? 1 : 0;
+        if (auto_e && cstr_eq(auto_e->path, e->path) && !is_explicit) continue;
         if (e->missing) {
             cstr_fmt(g_mp_def_lbl_buf[def_n], sizeof(g_mp_def_lbl_buf[def_n]), "%s (missing)", e->name);
         } else {
@@ -2161,7 +2168,7 @@ internal void mp_draw_soundfonts_modal(App *app, AppState *st, const MediaAPI *m
                              g_mp_sf_tip_buf[def_n], sizeof(g_mp_sf_tip_buf[def_n]));
         g_mp_def_tips[def_n] = g_mp_sf_tip_buf[def_n];
         s8_copy_z(s8_from_cstr(e->path), g_mp_def_refs[def_n], sizeof(g_mp_def_refs[def_n]));
-        if (v->sf_default_ref[0] && cstr_eq(v->sf_default_ref, e->path)) def_cur = def_n;
+        if (is_explicit) def_cur = def_n;
         def_n++;
     }
 
@@ -4489,17 +4496,19 @@ void draw(App *app, AppState *st) {
         i32 sf_n = 0;
         i32 sf_cur = 0;
 
+        const char *gref = cstr_eq(v->sf_default_ref, MEDIA_SF_OPL3_REF)
+                               ? ""
+                               : (v->sf_default_ref[0] ? v->sf_default_ref : v->sf_auto_path);
+        const MediaSoundFontEntry *ge = mp_find_sf_entry(v, gref);
+        if (!ge && !cstr_eq(v->sf_default_ref, MEDIA_SF_OPL3_REF) && v->sf_auto_path[0]) {
+            ge = mp_find_sf_entry(v, v->sf_auto_path);
+        }
+        b32 g_is_opl3 = (ge == NULL) ? 1 : 0;
+
         cstr_fmt(g_mp_sf_lbl_buf[sf_n], sizeof(g_mp_sf_lbl_buf[sf_n]), "Default (%s)",
                  v->sf_global_resolved_name[0] ? v->sf_global_resolved_name : "OPL3 FM");
         g_mp_sf_lbls[sf_n] = g_mp_sf_lbl_buf[sf_n];
         {
-            const char *gref = cstr_eq(v->sf_default_ref, MEDIA_SF_OPL3_REF)
-                                   ? ""
-                                   : (v->sf_default_ref[0] ? v->sf_default_ref : v->sf_auto_path);
-            const MediaSoundFontEntry *ge = mp_find_sf_entry(v, gref);
-            if (!ge && !cstr_eq(v->sf_default_ref, MEDIA_SF_OPL3_REF) && v->sf_auto_path[0]) {
-                ge = mp_find_sf_entry(v, v->sf_auto_path);
-            }
             const char *ghint = "Use Global Default for this song";
             if (ge) {
                 mp_format_sf_tooltip(ge, ghint,
@@ -4513,19 +4522,22 @@ void draw(App *app, AppState *st) {
         g_mp_sf_refs[sf_n][0] = '\0';
         sf_n++;
 
-        s8_copy_z(s8_lit("OPL3 FM (Built-in)"), g_mp_sf_lbl_buf[sf_n], sizeof(g_mp_sf_lbl_buf[sf_n]));
-        g_mp_sf_lbls[sf_n] = g_mp_sf_lbl_buf[sf_n];
-        mp_format_opl3_tooltip("Click to use built-in OPL3 FM for this song",
-                               g_mp_sf_tip_buf[sf_n], sizeof(g_mp_sf_tip_buf[sf_n]));
-        g_mp_sf_tips[sf_n] = g_mp_sf_tip_buf[sf_n];
-        s8_copy_z(s8_lit(MEDIA_SF_OPL3_REF), g_mp_sf_refs[sf_n], sizeof(g_mp_sf_refs[sf_n]));
-        if (v->track_sf_is_override && cstr_eq(v->track_sf_override_ref, MEDIA_SF_OPL3_REF)) {
-            sf_cur = sf_n;
+        b32 ovr_is_opl3 = (v->track_sf_is_override && cstr_eq(v->track_sf_override_ref, MEDIA_SF_OPL3_REF)) ? 1 : 0;
+        if (!g_is_opl3 || ovr_is_opl3) {
+            s8_copy_z(s8_lit("OPL3 FM (Built-in)"), g_mp_sf_lbl_buf[sf_n], sizeof(g_mp_sf_lbl_buf[sf_n]));
+            g_mp_sf_lbls[sf_n] = g_mp_sf_lbl_buf[sf_n];
+            mp_format_opl3_tooltip("Click to use built-in OPL3 FM for this song",
+                                   g_mp_sf_tip_buf[sf_n], sizeof(g_mp_sf_tip_buf[sf_n]));
+            g_mp_sf_tips[sf_n] = g_mp_sf_tip_buf[sf_n];
+            s8_copy_z(s8_lit(MEDIA_SF_OPL3_REF), g_mp_sf_refs[sf_n], sizeof(g_mp_sf_refs[sf_n]));
+            if (ovr_is_opl3) sf_cur = sf_n;
+            sf_n++;
         }
-        sf_n++;
 
         for (u32 i = 0; i < v->sf_count && i < MEDIA_SF_MAX; ++i) {
             const MediaSoundFontEntry *e = &v->sf_entries[i];
+            b32 is_ovr = (v->track_sf_is_override && cstr_eq(v->track_sf_override_ref, e->path)) ? 1 : 0;
+            if (ge && cstr_eq(ge->path, e->path) && !is_ovr) continue;
             if (e->missing) {
                 cstr_fmt(g_mp_sf_lbl_buf[sf_n], sizeof(g_mp_sf_lbl_buf[sf_n]), "%s (missing)", e->name);
             } else {
@@ -4536,9 +4548,7 @@ void draw(App *app, AppState *st) {
                                  g_mp_sf_tip_buf[sf_n], sizeof(g_mp_sf_tip_buf[sf_n]));
             g_mp_sf_tips[sf_n] = g_mp_sf_tip_buf[sf_n];
             s8_copy_z(s8_from_cstr(e->path), g_mp_sf_refs[sf_n], sizeof(g_mp_sf_refs[sf_n]));
-            if (v->track_sf_is_override && cstr_eq(v->track_sf_override_ref, e->path)) {
-                sf_cur = sf_n;
-            }
+            if (is_ovr) sf_cur = sf_n;
             sf_n++;
         }
 
