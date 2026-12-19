@@ -230,6 +230,7 @@ i32   os_cpu_count(void);
 u64   os_pid(void);
 u64   os_tid(void);
 u64   os_random_u64(void);
+b32   os_random_bytes(u8 *dst, usize len);
 void  os_atexit(void (*fn)(void));
 
 /* --- Environment & Standard User Dirs (UTF-8) --- */
@@ -265,7 +266,12 @@ b32    os_file_write_atomic_parts(const char *path, const void *head, usize head
                                   const void *body, usize body_len);
 b32    os_file_write_all(const char *path, const void *data, usize len);
 b32    os_file_remove(const char *path);
+b32    os_file_remove_or_defer(const char *path);
 b32    os_file_rename(const char *src_path, const char *dst_path);
+b32    os_file_hardlink(const char *existing_path, const char *new_path);
+b32    os_file_make_executable(const char *path);
+b32    os_file_read_range(const char *path, u64 offset, void *dst, usize len, usize *out_len);
+b32    os_wait_pid_exit(u64 pid, u32 timeout_ms);
 
 /* Low-level append handle (used by Spall profiler & emergency signal-safe flush). */
 i32    os_file_open_append(const char *path, b32 create_truncate);
@@ -429,5 +435,42 @@ const char *os_crash_si_code_desc(i32 sig, i32 code);
 /* --- System UI Preferences --- */
 /* Returns OS-configured vertical scroll lines per wheel notch (>0), or -1.0f for page-scroll mode. */
 f32         os_system_scroll_lines(void);
+
+/* --- HTTP/HTTPS Client (Win32: dynamic WinHTTP | Linux: dlopen libcurl w/ /usr/bin/curl fallback) --- */
+typedef struct {
+    const char   *url;
+    const char   *range_header;  /* optional e.g. "bytes=0-4095", NULL for full GET */
+    const char   *extra_headers; /* optional "\n"-separated "Key: Value" lines */
+    u32           timeout_ms;    /* 0 -> default 15000 ms */
+    usize         max_bytes;     /* hard cap on response body size */
+    volatile i32 *cancel_flag;   /* optional; non-zero aborts immediately */
+    void        (*on_progress)(u64 received, u64 total, void *ctx);
+    void         *progress_ctx;
+} OsHttpRequest;
+
+typedef struct {
+    i32   status_code; /* HTTP status (200, 206, 404, ...), or 0 on transport error */
+    u8   *body;        /* os_mem_alloc'd NUL-terminated buffer (caller frees via os_http_response_free) */
+    usize body_len;
+    b32   cancelled;
+    char  err[160];
+} OsHttpResponse;
+
+b32  os_http_get(const OsHttpRequest *req, OsHttpResponse *resp);
+void os_http_response_free(OsHttpResponse *resp);
+
+/* --- TCP Server Sockets (used by self-hosted update server) --- */
+typedef struct OsTcpServer OsTcpServer;
+typedef struct OsTcpConn   OsTcpConn;
+
+OsTcpServer *os_tcp_listen(const char *bind_ip, u16 port, char *err_buf, usize err_cap);
+u16          os_tcp_server_port(OsTcpServer *srv);
+OsTcpConn   *os_tcp_accept(OsTcpServer *srv, i32 timeout_ms, char *peer_ip_out, usize peer_cap);
+void         os_tcp_server_stop(OsTcpServer *srv);
+void         os_tcp_server_close(OsTcpServer *srv);
+isize        os_tcp_read(OsTcpConn *conn, void *buf, usize cap, i32 timeout_ms);
+b32          os_tcp_write_all(OsTcpConn *conn, const void *data, usize len, i32 timeout_ms);
+void         os_tcp_close(OsTcpConn *conn);
+b32          os_local_lan_ip(char *out, usize cap);
 
 #endif /* FASTC_OS_H */
