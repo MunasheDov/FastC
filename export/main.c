@@ -80,6 +80,18 @@ int main(int argc, char **argv) {
         os_stderr_fmt("ERR standalone api_version mismatch\n");
         return 1;
     }
+
+    /* Initialize Host runtime state BEFORE backend_init (backend updates g_rt.win_w/h & win_geom). */
+    MemoryZero(&g_rt, sizeof(g_rt));
+    g_rt.headless = headless;
+    g_rt.win_w = win_w;
+    g_rt.win_h = win_h;
+    g_rt.start_time_ns = start_ns;
+    g_rt.running = 1;
+    cstr_fmt(g_rt.app_dir, sizeof(g_rt.app_dir), "%s", g_app_dir);
+    cstr_fmt(g_rt.app_c_path, sizeof(g_rt.app_c_path), "%s/app.c", g_app_dir);
+    cstr_fmt(g_rt.app_state_path, sizeof(g_rt.app_state_path), "%s/app_state.h", g_app_dir);
+
     if (!backend_init(headless, win_w, win_h)) return 1;
 
     HostAPI host;
@@ -100,19 +112,10 @@ int main(int argc, char **argv) {
     u64 state_sz = app_state_size();
     void *state = os_mem_calloc(1, (usize)state_sz);
     if (!state) {
+        if (media_shutdown) media_shutdown();
         backend_shutdown();
         return 1;
     }
-
-    /* Host runtime state (backend/prefill write here). */
-    MemoryZero(&g_rt, sizeof(g_rt));
-    g_rt.win_w = win_w;
-    g_rt.win_h = win_h;
-    g_rt.start_time_ns = start_ns;
-    g_rt.running = 1;
-    cstr_fmt(g_rt.app_dir, sizeof(g_rt.app_dir), "%s", g_app_dir);
-    cstr_fmt(g_rt.app_c_path, sizeof(g_rt.app_c_path), "%s/app.c", g_app_dir);
-    cstr_fmt(g_rt.app_state_path, sizeof(g_rt.app_state_path), "%s/app_state.h", g_app_dir);
 
     DrawStream *ds = &g_rt.draw_stream;
     draw_stream_init(ds);
@@ -141,6 +144,7 @@ int main(int argc, char **argv) {
         FrameInput in;
         MemoryZero(&in, sizeof(in));
         input_prefill_frame(&in, dt);
+        g_rt.force_redraw = 0;
 
         *arena = arena_from_buffer(arena_mem, sizeof(arena_mem));
         FrameOutput out = app_step(state, arena, ds, in);
@@ -148,7 +152,7 @@ int main(int argc, char **argv) {
             Vec2 mp;
             mp.x = in.mouse_x;
             mp.y = in.mouse_y;
-            backend_present(ds, &out, mp, win_w, win_h);
+            backend_present(ds, &out, mp, g_rt.win_w, g_rt.win_h);
         }
         input_commit_frame(&in);
         frames_run++;
