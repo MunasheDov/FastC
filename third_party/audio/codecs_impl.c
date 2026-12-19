@@ -35,6 +35,22 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+
+static int codec_utf8_to_wide(const char *utf8, wchar_t *out, int cap) {
+    if (!utf8 || !out || cap <= 0) return 0;
+    int n = MultiByteToWideChar(CP_UTF8, 0, utf8, -1, out, cap);
+    if (n <= 0) {
+        out[0] = L'\0';
+        return 0;
+    }
+    return 1;
+}
+#endif
 
 enum {
     CODEC_FMT_WAV  = 1,
@@ -70,8 +86,60 @@ struct MediaDecoder {
     int  eof;
 };
 
+static FILE *codec_fopen_rb(const char *path) {
+#ifdef _WIN32
+    wchar_t wpath[4096];
+    if (!codec_utf8_to_wide(path, wpath, 4096)) return NULL;
+    return _wfopen(wpath, L"rb");
+#else
+    return fopen(path, "rb");
+#endif
+}
+
+static int codec_wav_init(drwav *w, const char *path) {
+#ifdef _WIN32
+    wchar_t wpath[4096];
+    if (!codec_utf8_to_wide(path, wpath, 4096)) return 0;
+    return drwav_init_file_w(w, wpath, NULL) ? 1 : 0;
+#else
+    return drwav_init_file(w, path, NULL) ? 1 : 0;
+#endif
+}
+
+static drflac *codec_flac_open(const char *path) {
+#ifdef _WIN32
+    wchar_t wpath[4096];
+    if (!codec_utf8_to_wide(path, wpath, 4096)) return NULL;
+    return drflac_open_file_w(wpath, NULL);
+#else
+    return drflac_open_file(path, NULL);
+#endif
+}
+
+static int codec_mp3_init(drmp3 *m, const char *path) {
+#ifdef _WIN32
+    wchar_t wpath[4096];
+    if (!codec_utf8_to_wide(path, wpath, 4096)) return 0;
+    return drmp3_init_file_w(m, wpath, NULL) ? 1 : 0;
+#else
+    return drmp3_init_file(m, path, NULL) ? 1 : 0;
+#endif
+}
+
+static stb_vorbis *codec_ogg_open(const char *path, int *err) {
+#ifdef _WIN32
+    FILE *fp = codec_fopen_rb(path);
+    if (!fp) return NULL;
+    stb_vorbis *v = stb_vorbis_open_file(fp, 1, err, NULL);
+    if (!v) fclose(fp);
+    return v;
+#else
+    return stb_vorbis_open_filename(path, err, NULL);
+#endif
+}
+
 static int probe_pcm_file(const char *path, u64 *out_frames, u32 *out_rate, int *out_is_f32) {
-    FILE *fp = fopen(path, "rb");
+    FILE *fp = codec_fopen_rb(path);
     if (!fp) return 0;
     fseek(fp, 0, SEEK_END);
     long long sz = (long long)ftell(fp);
@@ -94,7 +162,7 @@ b32 media_codec_probe(const char *path, u8 fmt, f32 *out_duration_sec, u32 *out_
 
     if (fmt == CODEC_FMT_WAV) {
         drwav w;
-        if (!drwav_init_file(&w, path, NULL)) return 0;
+        if (!codec_wav_init(&w, path)) return 0;
         u32 rate = w.sampleRate > 0 ? w.sampleRate : 48000u;
         f32 dur = (f32)((f64)w.totalPCMFrameCount / (f64)rate);
         drwav_uninit(&w);
@@ -103,7 +171,7 @@ b32 media_codec_probe(const char *path, u8 fmt, f32 *out_duration_sec, u32 *out_
         return 1;
     }
     if (fmt == CODEC_FMT_FLAC) {
-        drflac *f = drflac_open_file(path, NULL);
+        drflac *f = codec_flac_open(path);
         if (!f) return 0;
         u32 rate = f->sampleRate > 0 ? f->sampleRate : 48000u;
         f32 dur = (f32)((f64)f->totalPCMFrameCount / (f64)rate);
@@ -114,7 +182,7 @@ b32 media_codec_probe(const char *path, u8 fmt, f32 *out_duration_sec, u32 *out_
     }
     if (fmt == CODEC_FMT_MP3) {
         drmp3 m;
-        if (!drmp3_init_file(&m, path, NULL)) return 0;
+        if (!codec_mp3_init(&m, path)) return 0;
         u32 rate = m.sampleRate > 0 ? m.sampleRate : 44100u;
         u64 frames = drmp3_get_pcm_frame_count(&m);
         f32 dur = (f32)((f64)frames / (f64)rate);
@@ -125,7 +193,7 @@ b32 media_codec_probe(const char *path, u8 fmt, f32 *out_duration_sec, u32 *out_
     }
     if (fmt == CODEC_FMT_OGG) {
         int err = 0;
-        stb_vorbis *v = stb_vorbis_open_filename(path, &err, NULL);
+        stb_vorbis *v = codec_ogg_open(path, &err);
         if (!v) return 0;
         stb_vorbis_info info = stb_vorbis_get_info(v);
         u32 rate = info.sample_rate > 0 ? info.sample_rate : 44100u;
@@ -154,24 +222,24 @@ MediaDecoder *media_codec_open(const char *path, u8 fmt, f32 *out_duration_sec, 
     d->fmt = fmt;
 
     if (fmt == CODEC_FMT_WAV) {
-        if (!drwav_init_file(&d->wav, path, NULL)) { free(d); return NULL; }
+        if (!codec_wav_init(&d->wav, path)) { free(d); return NULL; }
         d->src_rate = d->wav.sampleRate > 0 ? d->wav.sampleRate : 48000u;
         d->src_channels = d->wav.channels > 0 ? d->wav.channels : 2u;
         d->total_src_frames = d->wav.totalPCMFrameCount;
     } else if (fmt == CODEC_FMT_FLAC) {
-        d->flac = drflac_open_file(path, NULL);
+        d->flac = codec_flac_open(path);
         if (!d->flac) { free(d); return NULL; }
         d->src_rate = d->flac->sampleRate > 0 ? d->flac->sampleRate : 48000u;
         d->src_channels = d->flac->channels > 0 ? d->flac->channels : 2u;
         d->total_src_frames = d->flac->totalPCMFrameCount;
     } else if (fmt == CODEC_FMT_MP3) {
-        if (!drmp3_init_file(&d->mp3, path, NULL)) { free(d); return NULL; }
+        if (!codec_mp3_init(&d->mp3, path)) { free(d); return NULL; }
         d->src_rate = d->mp3.sampleRate > 0 ? d->mp3.sampleRate : 44100u;
         d->src_channels = d->mp3.channels > 0 ? d->mp3.channels : 2u;
         d->total_src_frames = drmp3_get_pcm_frame_count(&d->mp3);
     } else if (fmt == CODEC_FMT_OGG) {
         int err = 0;
-        d->ogg = stb_vorbis_open_filename(path, &err, NULL);
+        d->ogg = codec_ogg_open(path, &err);
         if (!d->ogg) { free(d); return NULL; }
         stb_vorbis_info info = stb_vorbis_get_info(d->ogg);
         d->src_rate = info.sample_rate > 0 ? info.sample_rate : 44100u;
@@ -182,7 +250,7 @@ MediaDecoder *media_codec_open(const char *path, u8 fmt, f32 *out_duration_sec, 
             free(d);
             return NULL;
         }
-        d->pcm_fp = fopen(path, "rb");
+        d->pcm_fp = codec_fopen_rb(path);
         if (!d->pcm_fp) { free(d); return NULL; }
         d->src_channels = 2u;
     } else {

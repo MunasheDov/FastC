@@ -10,7 +10,9 @@
 #define NO_DEPENDABLE_C_TYPES
 #endif
 
-#if defined(__clang__) || defined(__GNUC__)
+#if defined(__MINGW32__) && !defined(__clang__)
+#define FASTC_PRINTF(fmt_idx, arg_idx) __attribute__((format(gnu_printf, fmt_idx, arg_idx)))
+#elif defined(__clang__) || defined(__GNUC__)
 #define FASTC_PRINTF(fmt_idx, arg_idx) __attribute__((format(printf, fmt_idx, arg_idx)))
 #else
 #define FASTC_PRINTF(fmt_idx, arg_idx)

@@ -19,7 +19,9 @@
 
 #include "host_internal.h"
 #include <math.h>
-#include <pthread.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 
 #ifndef M_PI
 #define M_PI 3.14159265358979323846
@@ -198,10 +200,39 @@ static void audio_backend_close(void) {
 }
 #elif defined(_WIN32)
 #define AUDIO_BACKEND_WASAPI 1
-/* WASAPI shared-mode renderer: v1 is analysis-only (null output) with the
-   full COM activation path stubbed. The API shape (push/stats/capture) is
-   identical to Linux, so enabling real output later is localized here.
-   Cross-compiles warning-free under mingw-w64. */
+#ifndef COBJMACROS
+#define COBJMACROS
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#include <mmdeviceapi.h>
+#include <audioclient.h>
+
+#ifndef AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM
+#define AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM 0x80000000u
+#endif
+#ifndef AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY
+#define AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY 0x08000000u
+#endif
+
+static const GUID FASTC_CLSID_MMDeviceEnumerator = {
+    0xbcde0395u, 0xe52fu, 0x467cu, {0x8eu, 0x3du, 0xc4u, 0x57u, 0x92u, 0x91u, 0x69u, 0x2eu}
+};
+static const GUID FASTC_IID_IMMDeviceEnumerator = {
+    0xa95664d2u, 0x9614u, 0x4f35u, {0xa7u, 0x46u, 0xdeu, 0x8du, 0xb6u, 0x36u, 0x17u, 0xe6u}
+};
+static const GUID FASTC_IID_IAudioClient = {
+    0x1cb9ad4cu, 0xdbfau, 0x4c32u, {0xb1u, 0x78u, 0xc2u, 0xf5u, 0x68u, 0xa7u, 0x03u, 0xb2u}
+};
+static const GUID FASTC_IID_IAudioRenderClient = {
+    0xf294acfcU, 0x3146u, 0x4483u, {0xa7u, 0xbfu, 0xadu, 0xdcu, 0xa7u, 0xc2u, 0x60u, 0xe2u}
+};
+static const GUID FASTC_SUBTYPE_IEEE_FLOAT = {
+    0x00000003u, 0x0000u, 0x0010u, {0x80u, 0x00u, 0x00u, 0xaau, 0x00u, 0x38u, 0x9bu, 0x71u}
+};
+
 static int wasapi_open(void) { return 0; }
 static void audio_backend_write(const f32 *samples, i32 frames) {
     (void)samples;
@@ -377,6 +408,12 @@ int audio_dump_wav(const char *path) {
 typedef struct AudioStream {
 #if defined(AUDIO_BACKEND_LINUX)
     snd_pcm_t *pcm;
+#elif defined(AUDIO_BACKEND_WASAPI)
+    IAudioClient       *client;
+    IAudioRenderClient *render;
+    u32                 buf_frames;
+    int                 com_init;
+    int                 started;
 #else
     int dummy;
 #endif
@@ -406,6 +443,58 @@ AudioStream *audio_stream_open(int headless) {
             }
         }
     }
+#elif defined(AUDIO_BACKEND_WASAPI)
+    if (!want_null) {
+        HRESULT hr = CoInitializeEx(NULL, COINIT_MULTITHREADED);
+        if (SUCCEEDED(hr)) s->com_init = 1;
+        IMMDeviceEnumerator *en = NULL;
+        IMMDevice *dev = NULL;
+        IAudioClient *client = NULL;
+        IAudioRenderClient *render = NULL;
+        hr = CoCreateInstance(&FASTC_CLSID_MMDeviceEnumerator, NULL, CLSCTX_ALL,
+                              &FASTC_IID_IMMDeviceEnumerator, (void **)&en);
+        if (SUCCEEDED(hr) && en) {
+            hr = IMMDeviceEnumerator_GetDefaultAudioEndpoint(en, eRender, eConsole, &dev);
+        }
+        if (SUCCEEDED(hr) && dev) {
+            hr = IMMDevice_Activate(dev, &FASTC_IID_IAudioClient, CLSCTX_ALL, NULL, (void **)&client);
+        }
+        if (SUCCEEDED(hr) && client) {
+            WAVEFORMATEXTENSIBLE wf;
+            memset(&wf, 0, sizeof(wf));
+            wf.Format.wFormatTag = WAVE_FORMAT_EXTENSIBLE;
+            wf.Format.nChannels = HOST_AUDIO_CHANNELS;
+            wf.Format.nSamplesPerSec = HOST_AUDIO_SAMPLE_RATE;
+            wf.Format.wBitsPerSample = 32;
+            wf.Format.nBlockAlign = (WORD)(wf.Format.nChannels * (wf.Format.wBitsPerSample / 8));
+            wf.Format.nAvgBytesPerSec = wf.Format.nSamplesPerSec * wf.Format.nBlockAlign;
+            wf.Format.cbSize = sizeof(WAVEFORMATEXTENSIBLE) - sizeof(WAVEFORMATEX);
+            wf.Samples.wValidBitsPerSample = 32;
+            wf.dwChannelMask = 3u; /* SPEAKER_FRONT_LEFT | SPEAKER_FRONT_RIGHT */
+            wf.SubFormat = FASTC_SUBTYPE_IEEE_FLOAT;
+            REFERENCE_TIME dur = 600000; /* 60ms in 100ns units */
+            DWORD flags = AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
+            hr = IAudioClient_Initialize(client, AUDCLNT_SHAREMODE_SHARED, flags,
+                                         dur, 0, &wf.Format, NULL);
+            if (SUCCEEDED(hr)) {
+                UINT32 bf = 0;
+                IAudioClient_GetBufferSize(client, &bf);
+                s->buf_frames = (u32)bf;
+                hr = IAudioClient_GetService(client, &FASTC_IID_IAudioRenderClient, (void **)&render);
+            }
+        }
+        if (SUCCEEDED(hr) && client && render && s->buf_frames > 0) {
+            s->client = client;
+            s->render = render;
+            IAudioClient_Start(client);
+            s->started = 1;
+        } else {
+            if (render) IAudioRenderClient_Release(render);
+            if (client) IAudioClient_Release(client);
+        }
+        if (dev) IMMDevice_Release(dev);
+        if (en) IMMDeviceEnumerator_Release(en);
+    }
 #endif
     return s;
 }
@@ -415,6 +504,12 @@ void audio_stream_stop(AudioStream *s) {
 #if defined(AUDIO_BACKEND_LINUX)
     if (s->pcm) {
         snd_pcm_drop(s->pcm);
+    }
+#elif defined(AUDIO_BACKEND_WASAPI)
+    if (s->client) {
+        IAudioClient_Stop(s->client);
+        IAudioClient_Reset(s->client);
+        s->started = 0;
     }
 #endif
 }
@@ -428,6 +523,11 @@ void audio_stream_prepare(AudioStream *s) {
          * underrun/resampler drift spike right after a seek or track switch. */
         static const f32 silence[256 * 2];
         snd_pcm_writei(s->pcm, silence, 256);
+    }
+#elif defined(AUDIO_BACKEND_WASAPI)
+    if (s->client && !s->started) {
+        IAudioClient_Start(s->client);
+        s->started = 1;
     }
 #endif
 }
@@ -456,6 +556,33 @@ i32 audio_stream_write(AudioStream *s, const f32 *samples, i32 frames) {
         }
         return written;
     }
+#elif defined(AUDIO_BACKEND_WASAPI)
+    if (s->client && s->render && s->buf_frames > 0) {
+        if (!s->started) {
+            IAudioClient_Start(s->client);
+            s->started = 1;
+        }
+        i32 written = 0;
+        int guard = 0;
+        while (written < frames && guard++ < 64) {
+            UINT32 pad = 0;
+            if (FAILED(IAudioClient_GetCurrentPadding(s->client, &pad))) break;
+            u32 avail = (s->buf_frames > pad) ? (s->buf_frames - pad) : 0u;
+            if (avail == 0u) {
+                Sleep(4);
+                continue;
+            }
+            u32 want = (u32)(frames - written);
+            if (want > avail) want = avail;
+            BYTE *dst = NULL;
+            if (FAILED(IAudioRenderClient_GetBuffer(s->render, want, &dst)) || !dst) break;
+            memcpy(dst, samples + (usize)written * HOST_AUDIO_CHANNELS,
+                   (usize)want * HOST_AUDIO_CHANNELS * sizeof(f32));
+            IAudioRenderClient_ReleaseBuffer(s->render, want, 0);
+            written += (i32)want;
+        }
+        return written;
+    }
 #endif
     return frames;
 }
@@ -467,6 +594,20 @@ void audio_stream_close(AudioStream *s) {
         snd_pcm_drop(s->pcm);
         snd_pcm_close(s->pcm);
         s->pcm = NULL;
+    }
+#elif defined(AUDIO_BACKEND_WASAPI)
+    if (s->client) IAudioClient_Stop(s->client);
+    if (s->render) {
+        IAudioRenderClient_Release(s->render);
+        s->render = NULL;
+    }
+    if (s->client) {
+        IAudioClient_Release(s->client);
+        s->client = NULL;
+    }
+    if (s->com_init) {
+        CoUninitialize();
+        s->com_init = 0;
     }
 #endif
     free(s);
