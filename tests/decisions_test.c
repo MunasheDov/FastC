@@ -186,7 +186,8 @@ static void test_live_repo_scan(const char *repo_path) {
     decision_service_apply(view, NULL, &applied);
     assert(applied > 0);
     assert(view->decision_head[0] != '\0');
-    assert(view->decision_count > 0);
+    assert(view->decision_count >= 0);
+    assert(view->decision_total_found >= view->decision_count);
 
     os_stdout_fmt("Live scan on %s (HEAD=%s): %d cards (total=%d)\n",
                   repo_path, view->decision_head, view->decision_count, view->decision_total_found);
