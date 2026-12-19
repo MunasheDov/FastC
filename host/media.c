@@ -175,7 +175,7 @@ static MediaRuntime g_media = {
     .sort_desc = 1,
     .active_track_id = -1,
     .playlist_playing_idx = -1,
-    .volume = 0.85f,
+    .volume = 0.65f,
     .font_px = 14.0f,
     .shuffle_rng = 0x51A7F3C9u,
 };
@@ -1217,6 +1217,14 @@ static void media_analyze_job(const void *raw_req, void *user_ctx) {
 }
 
 /* ---- Dedicated Low-Latency Streaming Audio Playback Thread ---- */
+/* Perceptual cubic volume curve (v^3, matching PipeWire/PulseAudio/CoreAudio):
+ * 100% = 0 dB, 70% = -9.3 dB, 50% = -18.1 dB, 35% = -27.3 dB, 10% = -60 dB, 0% = silence. */
+static f32 media_volume_to_gain(f32 vol, b32 muted) {
+    if (muted) return 0.0f;
+    f32 v = Clamp(0.0f, vol, 1.0f);
+    return v * v * v;
+}
+
 static void media_playback_thread(void *arg) {
     (void)arg;
     AudioStream *stream = audio_stream_open(g_media.headless);
@@ -1228,8 +1236,9 @@ static void media_playback_thread(void *arg) {
     f32 cur_dur = 0.0f;
     f32 crop_start = 0.0f;
     f32 crop_end = 0.0f;
-    f32 vol = 0.85f;
+    f32 vol = 0.65f;
     b32 muted = 0;
+    f32 cur_gain = media_volume_to_gain(vol, muted);
     i32 fade_in_pos = 0;
     i32 fade_in_len = 0;
 
@@ -1431,15 +1440,18 @@ static void media_playback_thread(void *arg) {
             int hit_end = (got <= 0) || (eff_end > 0.0f && pos >= eff_end - 0.005f);
 
             if (got > 0) {
-                f32 gain = muted ? 0.0f : Clamp(0.0f, vol, 1.0f);
+                f32 target_gain = media_volume_to_gain(vol, muted);
                 for (i32 i = 0; i < got; ++i) {
-                    f32 env = gain;
+                    f32 dg = target_gain - cur_gain;
+                    if (dg > 1e-5f || dg < -1e-5f) cur_gain += dg * 0.006f;
+                    else cur_gain = target_gain;
+                    f32 env = cur_gain;
                     if (fade_in_pos < fade_in_len) {
                         env *= (f32)(fade_in_pos + 1) / (f32)fade_in_len;
                         fade_in_pos++;
                     }
-                    chunk[i * 2 + 0] *= env;
-                    chunk[i * 2 + 1] *= env;
+                    chunk[i * 2 + 0] = Clamp(-1.0f, chunk[i * 2 + 0] * env, 1.0f);
+                    chunk[i * 2 + 1] = Clamp(-1.0f, chunk[i * 2 + 1] * env, 1.0f);
                 }
                 audio_stream_write(stream, chunk, got);
                 if (g_media.headless) os_sleep_ms(5);
@@ -2058,7 +2070,7 @@ static MediaAPI g_media_api = {
 int media_init(int headless) {
     if (g_media.initialized) return 1;
     g_media.headless = headless ? 1 : 0;
-    g_media.volume = 0.85f;
+    g_media.volume = 0.65f;
     g_media.font_px = 14.0f;
     g_media.muted = 0;
     g_media.stopping = 0;

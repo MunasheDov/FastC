@@ -352,12 +352,28 @@ static void ctl_write_layout_audit(OutBuf *out, const DrawStream *stream) {
     char issues[AUDIT_REPORT_MAX][256];
     int issue_lines = 0;
 
+    Scratch sc = scratch_begin(NULL, 0);
+    typedef struct {
+        DrawRect clip;
+        u8       cropped_top;
+        u8       cropped_bot;
+    } AuditScrollCrop;
     int total_widgets = fastc_widget_count(&g_rt.guest.app);
+    u32 max_crops = (u32)(total_widgets > 0 ? total_widgets : 1);
+    AuditScrollCrop *crops = scratch_push_array_zero(sc.arena, AuditScrollCrop, max_crops);
+    int crop_count = 0;
     for (int i = 0; i < total_widgets; ++i) {
         const char *name = NULL;
         DrawRect rect, clip;
         u32 flags = 0;
         if (!fastc_widget_at(&g_rt.guest.app, i, &name, NULL, &rect, &clip, &flags)) continue;
+        if (clip.w > 0 && clip.h > 0 && (clip.y > rect.y || clip.y + clip.h < rect.y + rect.h) &&
+            (u32)crop_count < max_crops) {
+            crops[crop_count].clip = clip;
+            crops[crop_count].cropped_top = (clip.y > rect.y) ? 1u : 0u;
+            crops[crop_count].cropped_bot = (clip.y + clip.h < rect.y + rect.h) ? 1u : 0u;
+            crop_count++;
+        }
         if (!(flags & UI_INTERACTIVE) || clip.w <= 0 || clip.h <= 0) continue;
         widget_count++;
         if (clip.x < 0 || clip.y < 0 || clip.x + clip.w > viewport_w || clip.y + clip.h > viewport_h) {
@@ -368,7 +384,6 @@ static void ctl_write_layout_audit(OutBuf *out, const DrawStream *stream) {
         }
     }
 
-    Scratch sc = scratch_begin(NULL, 0);
     u32 max_boxes = (stream && stream->cmd_count > 0) ? stream->cmd_count : 1u;
     AuditTextBox *boxes = scratch_push_array_zero(sc.arena, AuditTextBox, max_boxes);
     AuditOpaqueBox *opaques = scratch_push_array_zero(sc.arena, AuditOpaqueBox, max_boxes);
@@ -450,9 +465,17 @@ static void ctl_write_layout_audit(OutBuf *out, const DrawStream *stream) {
                 int single_line_clip = (!unclipped_to_viewport && active_clip.h > 0 &&
                                         active_clip.h < (int)(glyph_h * 2.2f));
                 if (single_line_clip) {
+                    int scroll_top = 0, scroll_bot = 0;
+                    for (int ci = 0; ci < crop_count; ++ci) {
+                        if (crops[ci].clip.x == active_clip.x && crops[ci].clip.y == active_clip.y &&
+                            crops[ci].clip.w == active_clip.w && crops[ci].clip.h == active_clip.h) {
+                            scroll_top |= (int)crops[ci].cropped_top;
+                            scroll_bot |= (int)crops[ci].cropped_bot;
+                        }
+                    }
                     int over_x = (raw.x + raw.w) - (active_clip.x + active_clip.w);
-                    int cut_top = active_clip.y - raw.y;
-                    int cut_bot = (raw.y + glyph_h) - (active_clip.y + active_clip.h);
+                    int cut_top = scroll_top ? 0 : (active_clip.y - raw.y);
+                    int cut_bot = scroll_bot ? 0 : ((raw.y + glyph_h) - (active_clip.y + active_clip.h));
                     if (over_x > 3 || cut_top > 1 || cut_bot > 2) {
                         text_clipped++;
                         if (issue_lines < AUDIT_REPORT_MAX) {

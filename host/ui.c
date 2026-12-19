@@ -1216,7 +1216,9 @@ UIWidget *ui_dropdown_ex(App *a, const char *key, i32 *value, i32 *preview,
         }
         if (max_scroll > 0 && a->input.wheel_y != 0.0f &&
             inside(draw_rect(pop_x, pop_y, pop_w, pop_h), a->input.mouse_x, a->input.mouse_y)) {
-            int next_scroll = u->dropdown_scroll - (int)(a->input.wheel_y * 36.0f);
+            int vis_rows = Max(1, (pop_h - pop_pad * 2) / Max(1, row_step));
+            f32 lines = get_scroll_lines(&a->input, vis_rows);
+            int next_scroll = u->dropdown_scroll - (int)(a->input.wheel_y * lines * (f32)row_step * 0.5f);
             u->dropdown_scroll = Clamp(0, next_scroll, max_scroll);
             a->input.wheel_y = 0.0f;
         }

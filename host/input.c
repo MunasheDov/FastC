@@ -76,6 +76,10 @@ void input_prefill_frame(FrameInput *in, float dt) {
     if (g_rt.in.pending_resized) in->resized = 1;
     in->wheel_x += g_rt.in.pending_wheel_x;
     in->wheel_y += g_rt.in.pending_wheel_y;
+    if (g_rt.in.scroll_lines == 0.0f) {
+        g_rt.in.scroll_lines = os_system_scroll_lines();
+    }
+    in->scroll_lines = g_rt.in.scroll_lines;
     if (g_rt.in.pending_text_len > 0) {
         input_append_text(in, (const char *)g_rt.in.pending_text, (int)g_rt.in.pending_text_len);
     }

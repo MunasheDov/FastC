@@ -423,4 +423,8 @@ void        os_install_crash_signals(OsCrashHandlerFn handler);
 const char *os_crash_signal_name(i32 sig);
 const char *os_crash_si_code_desc(i32 sig, i32 code);
 
+/* --- System UI Preferences --- */
+/* Returns OS-configured vertical scroll lines per wheel notch (>0), or -1.0f for page-scroll mode. */
+f32         os_system_scroll_lines(void);
+
 #endif /* FASTC_OS_H */

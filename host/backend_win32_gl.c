@@ -983,6 +983,9 @@ static LRESULT CALLBACK win_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             g_rt.in.pending_mouse_up |= (1u << MOUSE_BUTTON_RIGHT);
             g_rt.force_redraw = 1;
             return 0;
+        case WM_SETTINGCHANGE:
+            g_rt.in.scroll_lines = os_system_scroll_lines();
+            return 0;
         case WM_MOUSEWHEEL: {
             f32 d = (f32)GET_WHEEL_DELTA_WPARAM(wp) / (f32)WHEEL_DELTA;
             g_rt.in.pending_wheel_y += d;

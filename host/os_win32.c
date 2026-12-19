@@ -728,3 +728,19 @@ void os_worker_wait(OsAsyncWorker *w) {
     while (w->busy || w->has_pending) os_cond_wait(w->cv, w->mu);
     os_mutex_unlock(w->mu);
 }
+
+f32 os_system_scroll_lines(void) {
+    char env[32];
+    if (os_env_get("FASTC_SCROLL_LINES", env, sizeof(env)) && env[0]) {
+        if (cstr_eq_nocase(env, "page")) return -1.0f;
+        const char *ep = NULL;
+        i64 v = cstr_parse_i64_prefix(env, &ep);
+        if (ep && ep > env && v >= 1 && v <= 100) return Clamp(1.0f, (f32)v, 30.0f);
+    }
+    UINT lines = 3;
+    if (SystemParametersInfoW(SPI_GETWHEELSCROLLLINES, 0, &lines, 0)) {
+        if (lines == WHEEL_PAGESCROLL) return -1.0f;
+        if (lines >= 1u) return Clamp(1.0f, (f32)lines, 30.0f);
+    }
+    return 3.0f;
+}

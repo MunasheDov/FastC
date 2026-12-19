@@ -33,6 +33,7 @@ static const InputSchemaField INPUT_SCHEMA_FIELDS[] = {
     { "f32",  "float",  "mouse_dy",         ""   },
     { "f32",  "float",  "wheel_x",          ""   },
     { "f32",  "float",  "wheel_y",          ""   },
+    { "f32",  "float",  "scroll_lines",     ""   },
     { "u32",  "uint32", "keys_held",        "[4]" },
     { "u32",  "uint32", "keys_went_down",   "[4]" },
     { "u32",  "uint32", "keys_went_up",     "[4]" },
@@ -50,7 +51,7 @@ static const InputSchemaField INPUT_SCHEMA_FIELDS[] = {
     { "u8",   "uint8",  "font_inc",         ""   },
     { "u8",   "uint8",  "font_dec",         ""   },
     { "u8",   "uint8",  "font_reset",       ""   },
-    { "u8",   "uint8",  "reserved",         "[5]" },
+    { "u8",   "uint8",  "reserved",         "[1]" },
 };
 
 #define INPUT_SCHEMA_FIELD_COUNT ((int)(sizeof(INPUT_SCHEMA_FIELDS) / sizeof(INPUT_SCHEMA_FIELDS[0])))

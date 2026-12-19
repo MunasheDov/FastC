@@ -2062,3 +2062,55 @@ const char *os_crash_si_code_desc(i32 sig, i32 code) {
     }
     return NULL;
 }
+
+static b32 parse_scroll_lines_key(const char *path, f32 *out) {
+    usize len = 0;
+    u8 *buf = os_file_read_alloc(path, 65536u, &len);
+    if (!buf || len == 0) {
+        os_mem_free(buf);
+        return 0;
+    }
+    const char *p = (const char *)buf;
+    const char *end = p + len;
+    b32 found = 0;
+    while (p < end) {
+        const char *nl = p;
+        while (nl < end && *nl != '\n') nl++;
+        while (p < nl && (*p == ' ' || *p == '\t')) p++;
+        static const char k[] = "WheelScrollLines=";
+        usize klen = sizeof(k) - 1;
+        if ((usize)(nl - p) > klen && memcmp(p, k, klen) == 0) {
+            const char *vp = p + klen;
+            const char *ep = NULL;
+            i64 v = cstr_parse_i64_prefix(vp, &ep);
+            if (ep && ep > vp && v >= 1 && v <= 100) {
+                *out = Clamp(1.0f, (f32)v, 30.0f);
+                found = 1;
+                break;
+            }
+        }
+        p = (nl < end) ? nl + 1 : end;
+    }
+    os_mem_free(buf);
+    return found;
+}
+
+f32 os_system_scroll_lines(void) {
+    const char *env = getenv("FASTC_SCROLL_LINES");
+    if (env && env[0]) {
+        if (cstr_eq_nocase(env, "page")) return -1.0f;
+        const char *ep = NULL;
+        i64 v = cstr_parse_i64_prefix(env, &ep);
+        if (ep && ep > env && v >= 1 && v <= 100) return Clamp(1.0f, (f32)v, 30.0f);
+    }
+    const char *home = getenv("HOME");
+    if (home && home[0]) {
+        char cfg[OS_PATH_MAX];
+        f32 val = 3.0f;
+        cstr_fmt(cfg, sizeof(cfg), "%s/.config/kcminputrc", home);
+        if (parse_scroll_lines_key(cfg, &val)) return val;
+        cstr_fmt(cfg, sizeof(cfg), "%s/.config/kdeglobals", home);
+        if (parse_scroll_lines_key(cfg, &val)) return val;
+    }
+    return 3.0f;
+}

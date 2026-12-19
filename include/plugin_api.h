@@ -260,6 +260,7 @@ typedef struct {
     f32   mouse_dy;
     f32   wheel_x;          /* wheel clicks this frame (get_mouse_wheel_delta_horizontal) */
     f32   wheel_y;          /* wheel clicks this frame, +up (get_mouse_wheel_delta) */
+    f32   scroll_lines;     /* OS lines per wheel notch (>0), or <0 for OS page-scroll mode */
     u32   keys_held[4];     /* 128-bit mask: currently held keys */
     u32   keys_went_down[4];/* 128-bit mask: pressed this frame (no OS repeat) */
     u32   keys_went_up[4];  /* 128-bit mask: released this frame */
@@ -277,7 +278,7 @@ typedef struct {
     u8    font_inc;
     u8    font_dec;
     u8    font_reset;
-    u8    reserved[5];      /* explicit tail padding: packed Marshal size == sizeof(FrameInput) */
+    u8    reserved[1];      /* explicit tail padding: packed Marshal size == sizeof(FrameInput) */
 } FrameInput;
 
 internal inline b32 input_bit_test(const u32 mask[4], i32 key) {
@@ -335,6 +336,12 @@ internal inline f32 get_mouse_wheel_delta(const FrameInput *in) {
 }
 internal inline f32 get_mouse_wheel_delta_horizontal(const FrameInput *in) {
     return in ? in->wheel_x : 0.0f;
+}
+/* Effective vertical scroll lines per wheel notch (honors OS mouse wheel config). */
+internal inline f32 get_scroll_lines(const FrameInput *in, i32 page_rows) {
+    f32 s = (in && in->scroll_lines != 0.0f) ? in->scroll_lines : 3.0f;
+    if (s < 0.0f) return (f32)Max(1, page_rows - 1);
+    return Clamp(1.0f, s, 30.0f);
 }
 /* Typed runes this frame (ASCII/UTF-8 bytes). Valid only for this frame. */
 internal inline const u8 *get_typed_runes(const FrameInput *in, u32 *out_len) {

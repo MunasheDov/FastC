@@ -77,6 +77,7 @@ typedef struct {
     u32        pending_resized;
     float      pending_wheel_x;
     float      pending_wheel_y;
+    float      scroll_lines;
     u8         pending_text[HOST_TEXT_INPUT_MAX];
     u32        pending_text_len;
 } InputStaging;
