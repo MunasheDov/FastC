@@ -400,6 +400,7 @@ void  backend_shutdown(void);
 int   backend_get_window_geometry(WindowGeometry *out);
 int   backend_event_fd(void);
 int   backend_has_vsync(void);
+int   backend_is_minimized(void);
 void  backend_pump_events(void);
 void  backend_set_cursor(i32 cursor);
 void  backend_set_window_title(const char *title);

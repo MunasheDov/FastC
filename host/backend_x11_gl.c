@@ -99,6 +99,7 @@ static int        g_suppress_initial_app_resize = 0;
 static int        g_work_x = 0, g_work_y = 0, g_work_w = 1280, g_work_h = 800;
 
 int backend_has_vsync(void) { return g_vsync_active; }
+int backend_is_minimized(void) { return 0; }
 static Atom       g_atom_paste, g_paste_target;
 static Time       g_paste_time;
 static char      *g_clip_text  = NULL;

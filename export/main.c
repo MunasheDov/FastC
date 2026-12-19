@@ -178,9 +178,10 @@ int main(int argc, char **argv) {
         FrameInput in;
         MemoryZero(&in, sizeof(in));
         input_prefill_frame(&in, dt);
-        int media_dirty = (media_needs_redraw && media_needs_redraw()) ? 1 : 0;
-        int should_step = (frames_run == 0 || max_frames > 0 || want_redraw ||
-                           settle_frames > 0 || in.has_events || g_rt.force_redraw || media_dirty);
+        int minimized = (!headless && backend_is_minimized()) ? 1 : 0;
+        int media_dirty = (!minimized && media_needs_redraw && media_needs_redraw()) ? 1 : 0;
+        int should_step = !minimized && (frames_run == 0 || max_frames > 0 || want_redraw ||
+                                         settle_frames > 0 || in.has_events || g_rt.force_redraw || media_dirty);
         g_rt.force_redraw = 0;
 
         int did_present = 0;
@@ -204,13 +205,13 @@ int main(int argc, char **argv) {
             if (max_frames > 0 && frames_run >= max_frames) break;
         }
 
-        if (media_needs_redraw && media_needs_redraw()) g_rt.force_redraw = 1;
-        int active_loop = (want_redraw || settle_frames > 0 || g_rt.force_redraw || max_frames > 0);
+        if (!minimized && media_needs_redraw && media_needs_redraw()) g_rt.force_redraw = 1;
+        int active_loop = !minimized && (want_redraw || settle_frames > 0 || g_rt.force_redraw || max_frames > 0);
         int vsync_paced = did_present && backend_has_vsync();
         double elapsed = now_sec() - t0;
         if (!active_loop) {
-            /* True idle sleep: zero draws/swaps and ~0% CPU when sitting in the background. */
-            backend_wait_events(250);
+            /* Sleep cleanly at ~0% CPU (120ms poll cap so ~6Hz scrubber updates wake promptly). */
+            backend_wait_events(minimized ? 250 : 120);
         } else if (!vsync_paced && elapsed < 0.016) {
             int wait_ms = (int)((0.016 - elapsed) * 1000.0);
             if (wait_ms > 0) backend_wait_events(wait_ms);

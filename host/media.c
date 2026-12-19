@@ -15,7 +15,7 @@ _Static_assert(sizeof(MediaView) <= MEDIA_VIEW_MAP_BYTES,
                "MediaView must fit inside MEDIA_VIEW_MAP_BYTES");
 
 enum {
-    MEDIA_CHUNK_FRAMES = 512, /* ~10.6ms at 48kHz for zero-lag play/pause/seek */
+    MEDIA_CHUNK_FRAMES = 1024, /* ~21.3ms at 48kHz: halves lock/IPC churn while keeping seek/pause instant */
     MEDIA_UNDO_MAX_HIST = 256,
 };
 
@@ -1239,6 +1239,7 @@ static void media_playback_thread(void *arg) {
     f32 vol = 0.65f;
     b32 muted = 0;
     f32 cur_gain = media_volume_to_gain(vol, muted);
+    u64 last_pos_bump_ns = 0;
     i32 fade_in_pos = 0;
     i32 fade_in_len = 0;
 
@@ -1469,7 +1470,13 @@ static void media_playback_thread(void *arg) {
                 }
             }
             os_mutex_unlock(g_media.mu);
-            bump_view_rev();
+            /* Structural changes (track end) wake UI immediately; steady playhead ticks pace at ~6 Hz
+             * so untouched playback doesn't burn 60-144 FPS OpenGL/DWM CPU. */
+            u64 now_ns = os_now_ns();
+            if (hit_end || (now_ns - last_pos_bump_ns) >= 160000000ull) {
+                last_pos_bump_ns = now_ns;
+                bump_view_rev();
+            }
         }
     }
 

@@ -2834,9 +2834,11 @@ void draw(App *app, AppState *st) {
         mp_draw_palette_modal(app, st, m, v, &act_env);
     }
 
-    /* Target VSync continuously while playing, scanning, analyzing, scrolling, dragging, or applying live updates. */
-    app->window.event_driven = (!v->playing && !v->scan_busy &&
+    /* Keep 60+ FPS VSync during active interaction/animation; during untouched playback,
+     * event_driven=1 lets media_needs_redraw() pace calm ~6 Hz scrubber ticks (0 Hz when minimized/paused). */
+    app->window.event_driven = (!v->scan_busy &&
                                 !(v->has_track && !v->wave_ready) &&
                                 !font_changed && !media_cmd_sent && !scroll_anim &&
+                                hover_part == 0 && !show_wave &&
                                 st->drag_mode == DRAG_NONE);
 }

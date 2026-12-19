@@ -173,10 +173,17 @@ static int wgl_load_sdf_procs(void) {
 
 /* ---- Dynamic Unicode / CJK / Cyrillic Font Atlas (stb_truetype, 0 external DLLs) ---- */
 #define FONT_ATLAS_W    512
-#define FONT_ATLAS_H    512
+#define FONT_ATLAS_H    256
 #define FONT_GLYPH_CAP  1024
 #define FONT_SLOTS      (FONT_MONO + 1)
 #define WIN_FB_MAX      8
+
+typedef struct {
+    HANDLE         file;
+    HANDLE         map;
+    unsigned char *data;
+    usize          size;
+} WinMappedFont;
 
 typedef struct {
     u32   codepoint;
@@ -204,13 +211,18 @@ typedef struct {
 } BakedFont;
 
 static BakedFont      g_fonts[FONT_SLOTS];
-static unsigned char *g_ttf_reg_buf  = NULL;
-static unsigned char *g_ttf_bold_buf = NULL;
-static unsigned char *g_ttf_mono_buf = NULL;
-static unsigned char *g_fb_bufs[WIN_FB_MAX];
+static WinMappedFont  g_ttf_reg;
+static WinMappedFont  g_ttf_bold;
+static WinMappedFont  g_ttf_mono;
+static WinMappedFont  g_fb_maps[WIN_FB_MAX];
 static stbtt_fontinfo g_fb_infos[WIN_FB_MAX];
 static int            g_fb_count = 0;
+static int            g_fb_next_idx = 0;
+static char           g_windir[256] = "C:/Windows";
 static u8             g_alpha_gamma[256];
+
+static int map_win_font_file(const char *path, WinMappedFont *out);
+static void ensure_next_fb_font(void);
 
 static int   g_headless = 0;
 static int   g_has_vsync = 0;
@@ -299,6 +311,20 @@ static const BakedGlyph *stb_get_glyph(BakedFont *bf, u32 cp) {
                     if (fg) {
                         fi = &g_fb_infos[i];
                         fidx = i;
+                        gid = fg;
+                        break;
+                    }
+                }
+                /* Lazily memory-map CJK/symbol fallback fonts only on actual glyph miss. */
+                while (!gid && g_fb_count < WIN_FB_MAX) {
+                    int prev_n = g_fb_count;
+                    ensure_next_fb_font();
+                    if (g_fb_count == prev_n) break;
+                    int idx = g_fb_count - 1;
+                    int fg = stbtt_FindGlyphIndex(&g_fb_infos[idx], (int)cp);
+                    if (fg) {
+                        fi = &g_fb_infos[idx];
+                        fidx = idx;
                         gid = fg;
                         break;
                     }
@@ -411,26 +437,81 @@ static void bake_font(BakedFont *bf, float px) {
     font_upload_if_dirty(bf);
 }
 
-static unsigned char *load_win_font_file(const char *path) {
-    usize sz = 0;
-    return os_file_read_alloc(path, 32 * 1024 * 1024, &sz);
+static int map_win_font_file(const char *path, WinMappedFont *out) {
+    memset(out, 0, sizeof(*out));
+    int wlen = MultiByteToWideChar(CP_UTF8, 0, path, -1, NULL, 0);
+    if (wlen <= 0 || wlen > 4096) return 0;
+    wchar_t wpath[4096];
+    MultiByteToWideChar(CP_UTF8, 0, path, -1, wpath, wlen);
+    HANDLE h = CreateFileW(wpath, GENERIC_READ,
+                           FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                           NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    LARGE_INTEGER sz;
+    if (!GetFileSizeEx(h, &sz) || sz.QuadPart <= 0 || sz.QuadPart > 64 * 1024 * 1024) {
+        CloseHandle(h);
+        return 0;
+    }
+    HANDLE m = CreateFileMappingW(h, NULL, PAGE_READONLY, 0, 0, NULL);
+    if (!m) {
+        CloseHandle(h);
+        return 0;
+    }
+    void *view = MapViewOfFile(m, FILE_MAP_READ, 0, 0, 0);
+    if (!view) {
+        CloseHandle(m);
+        CloseHandle(h);
+        return 0;
+    }
+    out->file = h;
+    out->map = m;
+    out->data = (unsigned char *)view;
+    out->size = (usize)sz.QuadPart;
+    return 1;
 }
 
-static unsigned char *try_load_win_font(const char *windir, const char *const *names) {
+static void unmap_win_font(WinMappedFont *f) {
+    if (!f) return;
+    if (f->data) UnmapViewOfFile(f->data);
+    if (f->map) CloseHandle(f->map);
+    if (f->file && f->file != INVALID_HANDLE_VALUE) CloseHandle(f->file);
+    memset(f, 0, sizeof(*f));
+}
+
+static int try_map_win_font(const char *windir, const char *const *names, WinMappedFont *out) {
     char full[512];
     for (int i = 0; names[i]; ++i) {
         cstr_fmt(full, sizeof(full), "%s/Fonts/%s", windir, names[i]);
-        unsigned char *b = load_win_font_file(full);
-        if (b) return b;
+        if (map_win_font_file(full, out)) return 1;
     }
-    return NULL;
+    return 0;
+}
+
+static void ensure_next_fb_font(void) {
+    static const char *const fb_names[] = {
+        "seguisym.ttf", "YuGothM.ttc", "meiryo.ttc", "msyh.ttc",
+        "malgun.ttf", "msgothic.ttc", "arial.ttf", NULL
+    };
+    char full[512];
+    while (fb_names[g_fb_next_idx] && g_fb_count < WIN_FB_MAX) {
+        const char *fn = fb_names[g_fb_next_idx++];
+        cstr_fmt(full, sizeof(full), "%s/Fonts/%s", g_windir, fn);
+        WinMappedFont mf;
+        if (!map_win_font_file(full, &mf)) continue;
+        int off = stbtt_GetFontOffsetForIndex(mf.data, 0);
+        if (off >= 0 && stbtt_InitFont(&g_fb_infos[g_fb_count], mf.data, off)) {
+            g_fb_maps[g_fb_count++] = mf;
+            return;
+        }
+        unmap_win_font(&mf);
+    }
 }
 
 static void init_fonts(void) {
     init_alpha_gamma();
-    char windir[256] = "C:/Windows";
-    if (os_env_get("WINDIR", windir, sizeof(windir))) {
-        for (char *p = windir; *p; ++p) {
+    s8_copy_z(s8_lit("C:/Windows"), g_windir, sizeof(g_windir));
+    if (os_env_get("WINDIR", g_windir, sizeof(g_windir))) {
+        for (char *p = g_windir; *p; ++p) {
             if (*p == '\\') *p = '/';
         }
     }
@@ -438,19 +519,20 @@ static void init_fonts(void) {
     static const char *const bold_names[] = { "segoeuib.ttf", "arialbd.ttf", "tahomabd.ttf", NULL };
     static const char *const mono_names[] = { "consola.ttf", "cour.ttf", "lucon.ttf", NULL };
 
-    g_ttf_reg_buf  = try_load_win_font(windir, reg_names);
-    g_ttf_bold_buf = try_load_win_font(windir, bold_names);
-    g_ttf_mono_buf = try_load_win_font(windir, mono_names);
-    if (!g_ttf_bold_buf) g_ttf_bold_buf = g_ttf_reg_buf;
-    if (!g_ttf_mono_buf) g_ttf_mono_buf = g_ttf_reg_buf;
+    try_map_win_font(g_windir, reg_names, &g_ttf_reg);
+    try_map_win_font(g_windir, bold_names, &g_ttf_bold);
+    try_map_win_font(g_windir, mono_names, &g_ttf_mono);
+    unsigned char *reg_p  = g_ttf_reg.data;
+    unsigned char *bold_p = g_ttf_bold.data ? g_ttf_bold.data : reg_p;
+    unsigned char *mono_p = g_ttf_mono.data ? g_ttf_mono.data : reg_p;
 
     unsigned char *slot_bufs[FONT_SLOTS] = {
-        g_ttf_reg_buf,  /* 0: REGULAR */
-        g_ttf_bold_buf, /* 1: BOLD */
-        g_ttf_reg_buf,  /* 2: SMALL */
-        g_ttf_reg_buf,  /* 3: LARGE */
-        g_ttf_bold_buf, /* 4: TITLE */
-        g_ttf_mono_buf, /* 5: MONO */
+        reg_p,  /* 0: REGULAR */
+        bold_p, /* 1: BOLD */
+        reg_p,  /* 2: SMALL */
+        reg_p,  /* 3: LARGE */
+        bold_p, /* 4: TITLE */
+        mono_p, /* 5: MONO */
     };
     for (int i = 0; i < FONT_SLOTS; ++i) {
         g_fonts[i].ttf_data = slot_bufs[i];
@@ -462,23 +544,8 @@ static void init_fonts(void) {
             }
         }
     }
-
-    static const char *const fb_names[] = {
-        "seguisym.ttf", "YuGothM.ttc", "meiryo.ttc", "msyh.ttc",
-        "malgun.ttf", "msgothic.ttc", "arial.ttf", NULL
-    };
-    char full[512];
-    for (int i = 0; fb_names[i] && g_fb_count < WIN_FB_MAX; ++i) {
-        cstr_fmt(full, sizeof(full), "%s/Fonts/%s", windir, fb_names[i]);
-        unsigned char *b = load_win_font_file(full);
-        if (!b) continue;
-        int off = stbtt_GetFontOffsetForIndex(b, 0);
-        if (off >= 0 && stbtt_InitFont(&g_fb_infos[g_fb_count], b, off)) {
-            g_fb_bufs[g_fb_count++] = b;
-        } else {
-            os_mem_free(b);
-        }
-    }
+    g_fb_count = 0;
+    g_fb_next_idx = 0;
 }
 
 /* ---- Batched OpenGL Primitives (reusing backend_x11_icons.h & backend_x11_sdf.h) ---- */
@@ -1167,12 +1234,17 @@ void backend_shutdown(void) {
             g_hwnd = NULL;
         }
     }
-    if (g_ttf_bold_buf && g_ttf_bold_buf != g_ttf_reg_buf) os_mem_free(g_ttf_bold_buf);
-    if (g_ttf_mono_buf && g_ttf_mono_buf != g_ttf_reg_buf) os_mem_free(g_ttf_mono_buf);
-    os_mem_free(g_ttf_reg_buf);
-    for (int i = 0; i < g_fb_count; ++i) os_mem_free(g_fb_bufs[i]);
+    unmap_win_font(&g_ttf_bold);
+    unmap_win_font(&g_ttf_mono);
+    unmap_win_font(&g_ttf_reg);
+    for (int i = 0; i < g_fb_count; ++i) unmap_win_font(&g_fb_maps[i]);
     g_fb_count = 0;
+    g_fb_next_idx = 0;
     memset(g_fonts, 0, sizeof(g_fonts));
+}
+
+int backend_is_minimized(void) {
+    return (!g_headless && g_hwnd && IsIconic(g_hwnd)) ? 1 : 0;
 }
 
 void backend_pump_events(void) {
