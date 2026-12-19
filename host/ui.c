@@ -31,7 +31,7 @@ typedef enum {
 } UIKind;
 
 typedef struct {
-    u8 kind; /* 0 = rect, 1 = text */
+    u8 kind; /* 0 = rect, 1 = text, 2 = icon */
     union {
         AppRect rect;
         struct {
@@ -41,6 +41,11 @@ typedef struct {
             u32 flags;
             usize text_off;
         } text;
+        struct {
+            i32 id;
+            DrawRect rect;
+            DrawColor color;
+        } icon;
     } u;
 } UIOverlay;
 
@@ -367,6 +372,24 @@ void app_text(App *a, f32 x, f32 y, DrawRect clip, DrawColor color, u32 flags, c
     ov->u.text.text_off = off;
 }
 
+void app_icon(App *a, i32 icon_id, DrawRect rect, DrawColor color) {
+    UIStorage *u = a ? a->ui : NULL;
+    if (!u || !u->in_frame) ui_fail("app_icon outside active frame");
+    if (icon_id <= UI_ICON_NONE || rect.w <= 0 || rect.h <= 0) return;
+    if (u->in_custom_draw && u->ds) {
+        flush_custom_overlays(u);
+        if (u->custom_clip.w <= 0 || u->custom_clip.h <= 0) return;
+        draw_stream_set_clip(u->ds, u->custom_clip);
+        draw_stream_icon_raw(u->ds, icon_id, rect, color);
+        return;
+    }
+    UIOverlay *ov = ui_overlay_slot(u, u->overlay_count++);
+    ov->kind = 2;
+    ov->u.icon.id = icon_id;
+    ov->u.icon.rect = rect;
+    ov->u.icon.color = color;
+}
+
 static void draw_range(UIStorage *u, int first, DrawRect screen) {
     DrawStream *ds = u->ds;
     if (!ds || first == u->overlay_count || screen.w <= 0 || screen.h <= 0) return;
@@ -391,6 +414,9 @@ static void draw_range(UIStorage *u, int first, DrawRect screen) {
             draw_stream_set_clip(ds, tc);
             draw_stream_text_raw(ds, ftag, draw_vec2((int)ov->u.text.x, (int)ov->u.text.y),
                                  ov->u.text.color, txt, -1);
+        } else if (ov->kind == 2 && ov->u.icon.id > UI_ICON_NONE) {
+            draw_stream_set_clip(ds, screen);
+            draw_stream_icon_raw(ds, ov->u.icon.id, ov->u.icon.rect, ov->u.icon.color);
         }
     }
 }

@@ -163,10 +163,8 @@ internal void mp_draw_scrubber(App *app, DrawRect bounds, void *raw) {
     f32 bar_x = (f32)bounds.x + pad_x;
     f32 bar_w = Max(16.0f, (f32)bounds.w - pad_x * 2.0f);
     f32 bar_h = 8.0f;
-    /* Upper lane: sharp seek rail + bright vertical playhead line. Lower lane: sharp white crop pins. */
+    /* Upper lane: sharp seek rail + bright vertical playhead line. Lower lane: pin-head crop handles. */
     f32 bar_y = (f32)bounds.y + 4.0f;
-    f32 pin_cy = (f32)bounds.y + 23.0f;
-    DrawColor edge_col = draw_color(20, 23, 29, 235);
 
     /* Base track rail (zero rounding — razor-sharp edges) */
     app_rect(app, bar_x, bar_y, bar_w, bar_h, th->sunken_bg);
@@ -221,8 +219,9 @@ internal void mp_draw_scrubber(App *app, DrawRect bounds, void *raw) {
     AppRect *border = app_rect(app, bar_x, bar_y, bar_w, bar_h, th->border);
     border->border = 1.0f;
 
-    /* Offset draggable Start & End crop pins cleanly below the scrubber rail.
-     * Razor-sharp 0px-radius white blades at rest, warm Tufte amber on hover/drag. */
+    /* Offset draggable Start & End crop pins cleanly below the scrubber rail:
+     * Circle base + sharp tangent triangle top + thin needle line piercing all the way
+     * through the bar to its top edge (bar_y) without protruding past it. */
     b32 hot_start = (d->drag_mode == DRAG_CROP_START || d->hover_part == 2);
     b32 hot_end   = (d->drag_mode == DRAG_CROP_END   || d->hover_part == 3);
     DrawColor pin_idle = draw_color(246, 248, 252, 248);
@@ -230,25 +229,20 @@ internal void mp_draw_scrubber(App *app, DrawRect bounds, void *raw) {
     DrawColor cs_col = hot_start ? pin_hot : pin_idle;
     DrawColor ce_col = hot_end   ? pin_hot : pin_idle;
 
-    /* Start crop pin (crisp 1px stem up to rail + sharp rectangular blade) */
-    f32 sw = hot_start ? 7.0f : 5.0f;
-    f32 sh = hot_start ? 11.0f : 10.0f;
-    f32 s_stem_w = hot_start ? 2.0f : 1.0f;
-    app_rect(app, x_cs - s_stem_w * 0.5f, bar_y + bar_h, s_stem_w,
-             (pin_cy - sh * 0.5f) - (bar_y + bar_h), cs_col);
-    app_rect(app, x_cs - sw * 0.5f, pin_cy - sh * 0.5f, sw, sh, cs_col);
-    AppRect *sb = app_rect(app, x_cs - sw * 0.5f, pin_cy - sh * 0.5f, sw, sh, edge_col);
-    sb->border = 1.0f;
+    f32 pin_y_center = (f32)bounds.y + 21.0f;
+    f32 pin_tip_y = pin_y_center - 5.0f;
+
+    /* Start crop pin */
+    f32 s_lw = hot_start ? 1.5f : 1.0f;
+    app_rect(app, x_cs - s_lw * 0.5f, bar_y, s_lw, pin_tip_y - bar_y, cs_col);
+    app_icon(app, UI_ICON_PIN_UP,
+             draw_rect((i32)(x_cs + 0.5f) - 10, (i32)pin_y_center - 10, 20, 20), cs_col);
 
     /* End crop pin */
-    f32 ew = hot_end ? 7.0f : 5.0f;
-    f32 eh = hot_end ? 11.0f : 10.0f;
-    f32 e_stem_w = hot_end ? 2.0f : 1.0f;
-    app_rect(app, x_ce - e_stem_w * 0.5f, bar_y + bar_h, e_stem_w,
-             (pin_cy - eh * 0.5f) - (bar_y + bar_h), ce_col);
-    app_rect(app, x_ce - ew * 0.5f, pin_cy - eh * 0.5f, ew, eh, ce_col);
-    AppRect *eb = app_rect(app, x_ce - ew * 0.5f, pin_cy - eh * 0.5f, ew, eh, edge_col);
-    eb->border = 1.0f;
+    f32 e_lw = hot_end ? 1.5f : 1.0f;
+    app_rect(app, x_ce - e_lw * 0.5f, bar_y, e_lw, pin_tip_y - bar_y, ce_col);
+    app_icon(app, UI_ICON_PIN_UP,
+             draw_rect((i32)(x_ce + 0.5f) - 10, (i32)pin_y_center - 10, 20, 20), ce_col);
 
     /* Single sharp bright vertical playhead line flush with rail inner height (no knob) */
     b32 hot_scrub = (d->drag_mode == DRAG_SCRUB || d->hover_part == 1);
