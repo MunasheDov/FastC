@@ -131,7 +131,7 @@ void fc_sha256_bytes(const u8 *data, usize len, u8 out[32]) {
 }
 
 void fc_hex_encode(const u8 *src, usize len, char *dst_hex) {
-    static const char lut[16] = "0123456789abcdef";
+    static const char lut[] = "0123456789abcdef";
     for (usize i = 0; i < len; ++i) {
         dst_hex[i * 2 + 0] = lut[(src[i] >> 4) & 0xfu];
         dst_hex[i * 2 + 1] = lut[src[i] & 0xfu];

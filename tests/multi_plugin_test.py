@@ -813,9 +813,10 @@ def run_plugin_ui_restore_and_isolation_test():
         pal_text = _send_cmd(proc_m, 'dump layout text')
         assert 'App: Preview tetris in Live Panel' in pal_text, pal_text
         _send_cmd(proc_m, 'input key enter')
-        _send_cmd(proc_m, 'step 3')
+        step_pv = _send_cmd(proc_m, 'step 3')
+        assert step_pv.startswith('OK'), f'step 3 failed: {step_pv}\nfault: {_send_cmd(proc_m, "fault")}'
         audit_pv = _send_cmd(proc_m, 'audit layout')
-        assert 'OK issues=0' in audit_pv, audit_pv
+        assert 'OK issues=0' in audit_pv, f'{audit_pv}\nfault: {_send_cmd(proc_m, "fault")}'
         pv_text = _send_cmd(proc_m, 'dump layout text')
         assert 'TETRIS' in pv_text and 'HOLD' in pv_text and 'NEXT' in pv_text, pv_text
 

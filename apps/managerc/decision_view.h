@@ -251,7 +251,7 @@ static void decision_init_colors(void) {
 }
 
 static void decision_sb_hex64(StrBuf *buffer, u64 value) {
-    static const char hex[16] = "0123456789abcdef";
+    static const char hex[] = "0123456789abcdef";
     for (int shift = 60; shift >= 0; shift -= 4) {
         sb_char(buffer, hex[(value >> shift) & 0xfu]);
     }
