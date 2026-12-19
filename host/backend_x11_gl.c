@@ -565,6 +565,20 @@ void backend_set_window_title(const char *title) {
     }
 }
 
+void backend_set_window_icon(const u32 *argb, i32 w, i32 h) {
+    if (g_headless || !g_dpy || !g_win || !argb || w <= 0 || h <= 0) return;
+    usize count = 2u + (usize)w * (usize)h;
+    usize *prop = (usize *)malloc(count * sizeof(usize));
+    if (!prop) return;
+    prop[0] = (usize)w;
+    prop[1] = (usize)h;
+    for (usize i = 0; i < (usize)w * (usize)h; ++i) prop[2u + i] = (usize)argb[i];
+    Atom net_wm_icon = XInternAtom(g_dpy, "_NET_WM_ICON", False);
+    XChangeProperty(g_dpy, g_win, net_wm_icon, XA_CARDINAL, 32, PropModeReplace,
+                    (const unsigned char *)prop, (int)count);
+    free(prop);
+}
+
 /* ---- OpenGL Rendering ---- */
 /* Fast-path batch for flat axis-aligned rectangles (solid or vertical gradient):
  * bypasses the GLSL SDF fragment shader on software/VM GL like llvmpipe while
@@ -795,9 +809,7 @@ static void render_overlays(const FrameOutput *out, Vec2 mp, int win_w, int win_
     /* Render tooltip/toast/badge using FONT_SMALL (slot 2) so they never
      * thrash g_fonts[0]'s baked_px against the app's primary UI font size. */
     if (out->tooltip_text && out->tooltip_text[0]) {
-        /* Use 15.0f with font_tag=2 (0.80x -> 12px), matching render_clang_badge so
-         * g_fonts[2] never rebakes between tooltip and badge draws. */
-        float sz = 15.0f;
+        float sz = (out->font_px > 0.0f) ? Clamp(13.0f, out->font_px, 20.0f) : 15.0f;
         const char *lines[16];
         int lens[16];
         int line_count = 0;
@@ -1328,6 +1340,8 @@ static int keysym_to_keycode(KeySym ks) {
         case XK_Alt_L:
         case XK_Alt_R:     return KEY_ALT;
         case XK_comma:     return ',';
+        case XK_period:    return '.';
+        case XK_slash:     return '/';
         default:           return KEY_NONE;
     }
 }

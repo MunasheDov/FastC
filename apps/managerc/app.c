@@ -177,16 +177,11 @@ static Thumb scroll(App *app, AppState *st, int id, int right, int y, int view,
     return (Thumb){ final_top, size, (st->drag == id) || over_bar };
 }
 
+#include "ui_scroll.h"
+
 static void scrollbar(App *app, Thumb t) {
-    UIWidget *track = ui_column(app, "track");
-    style(track, Bar, 0, 2, SUNKEN_BG);
-    track->border = (DrawColor){ 34, 40, 50, 255 };
-    ui_begin(app, track);
-    if (t.top) ui_column(app, "before")->height = ui_px((f32)t.top);
-    UIWidget *thumb = ui_column(app, "thumb");
-    style(thumb, 0, Max(16, t.size - 4), 0, t.hot ? (DrawColor){ 108, 122, 144, 255 } : (DrawColor){ 68, 78, 94, 255 });
-    thumb->radius = 3.5f;
-    ui_end(app);
+    UIScrollThumb st = { t.top, t.size, t.hot, 0, 1 };
+    ui_scrollbar_draw(app, "sb", Bar, 0, st);
 }
 
 #include "views.h"
@@ -515,8 +510,8 @@ static void draw_top_toolbar_and_shortcuts(App *app, AppState *st, const Project
         KeymapBinding kb;
         if (keymap_resolve(app, ctx, &kb)) {
             ActionInvocation inv = {
-                .verb = kb.verb,
-                .placement = kb.placement,
+                .verb = (ActionId)kb.verb,
+                .placement = (ActionPlacement)kb.placement,
                 .target = target_none(),
                 .source_pane = st->active_pane,
                 .arg = kb.arg,

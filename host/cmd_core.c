@@ -119,7 +119,7 @@ int platform_keyname_to_keycode(const char *name) {
     if (name[1] == '\0') {
         char c = name[0];
         if (c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 'a');
-        if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == ',') return (int)(unsigned char)c;
+        if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == ',' || c == '.' || c == '/') return (int)(unsigned char)c;
         if (c == ' ') return KEY_SPACE;
         return KEY_NONE;
     }

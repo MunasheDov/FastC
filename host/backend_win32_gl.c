@@ -269,10 +269,10 @@ static u32 utf8_next_cp(const unsigned char **p, const unsigned char *end) {
 
 static float font_tag_scale(i32 font_tag) {
     switch (font_tag) {
-        case 2: return 0.80f;
-        case 3: return 1.25f;
-        case 4: return 1.50f;
-        default: return 1.0f;
+        case 2: return 0.85f; /* FONT_SMALL */
+        case 3: return 1.35f; /* FONT_LARGE */
+        case 4: return 1.65f; /* FONT_TITLE */
+        default: return 1.00f;
     }
 }
 
@@ -719,7 +719,7 @@ static void render_draw_stream(const DrawStream *ds, int win_w, int win_h, float
 
 static void render_tooltip(const FrameOutput *out, Vec2 mp, int win_w, int win_h) {
     if (!out || !out->tooltip_text || !out->tooltip_text[0]) return;
-    float sz = 15.0f;
+    float sz = (out->font_px > 0.0f) ? Clamp(13.0f, out->font_px, 20.0f) : 15.0f;
     const char *lines[16];
     int lens[16];
     int line_count = 0;
@@ -857,9 +857,12 @@ static int vk_to_keycode(WPARAM vk) {
         case VK_LMENU:
         case VK_RMENU:   return KEY_ALT;
         case VK_OEM_PLUS:
-        case VK_ADD:      return '=';
+        case VK_ADD:        return '=';
         case VK_OEM_MINUS:
-        case VK_SUBTRACT: return '-';
+        case VK_SUBTRACT:   return '-';
+        case VK_OEM_COMMA:  return ',';
+        case VK_OEM_PERIOD: return '.';
+        case VK_OEM_2:      return '/';
         default: return KEY_NONE;
     }
 }
@@ -1036,6 +1039,12 @@ static LRESULT CALLBACK win_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     return DefWindowProcW(hwnd, msg, wp, lp);
 }
 
+void backend_set_window_icon(const u32 *argb, i32 w, i32 h) {
+    (void)argb;
+    (void)w;
+    (void)h;
+}
+
 /* ---- Backend Public API ---- */
 int backend_init(int headless, int win_w, int win_h) {
     g_headless = headless;
@@ -1054,14 +1063,23 @@ int backend_init(int headless, int win_w, int win_h) {
     g_win_cursors[UI_CURSOR_GRABBING]    = LoadCursorA(NULL, IDC_SIZEALL);
 
     HINSTANCE hinst = GetModuleHandleW(NULL);
-    WNDCLASSW wc;
+    HICON h_icon = (HICON)LoadImageW(hinst, MAKEINTRESOURCEW(1), IMAGE_ICON,
+                                     GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON), 0);
+    HICON h_icon_sm = (HICON)LoadImageW(hinst, MAKEINTRESOURCEW(1), IMAGE_ICON,
+                                        GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), 0);
+    if (!h_icon) h_icon = LoadIconA(NULL, IDI_APPLICATION);
+    if (!h_icon_sm) h_icon_sm = h_icon;
+    WNDCLASSEXW wc;
     memset(&wc, 0, sizeof(wc));
+    wc.cbSize = sizeof(wc);
     wc.style = CS_OWNDC | CS_HREDRAW | CS_VREDRAW;
     wc.lpfnWndProc = win_proc;
     wc.hInstance = hinst;
+    wc.hIcon = h_icon;
+    wc.hIconSm = h_icon_sm;
     wc.hCursor = g_win_cursors[UI_CURSOR_DEFAULT];
     wc.lpszClassName = L"FastCStandaloneWin";
-    RegisterClassW(&wc);
+    RegisterClassExW(&wc);
 
     DWORD style = WS_OVERLAPPEDWINDOW;
     RECT rc = { 0, 0, win_w, win_h };

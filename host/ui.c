@@ -113,6 +113,7 @@ struct UIStorage {
     f32 font_px_stack[UI_MAX_SCOPES];
     char strings[UI_TEXT_BYTES];
     u64 next_lifetime, active, focus, hover;
+    int focus_is_text, hover_is_text;
     u64 last_click_target, last_click_ns;
     f32 last_click_x, last_click_y;
     u64 tooltip_hover, tooltip_target;
@@ -630,6 +631,7 @@ static UINode *build(App *app, UIKind kind, const char *key, int row, int intera
         build_node_key_path(cur, index, path);
         if (s8_eq(s8_from_cstr(path), s8_from_cstr(u->pending_focus_path))) {
             u->focus = n->lifetime;
+            u->focus_is_text = (kind == UI_KIND_TEXTBOX) ? 1 : 0;
             u->pending_focus_path[0] = '\0';
         }
     }
@@ -671,6 +673,7 @@ static UINode *build(App *app, UIKind kind, const char *key, int row, int intera
             }
             u->active = n->lifetime;
             u->focus = n->lifetime;
+            u->focus_is_text = (kind == UI_KIND_TEXTBOX) ? 1 : 0;
         }
         n->signal.held = (u->active == n->lifetime) && mouse_button_is_held(&app->input, MOUSE_BUTTON_LEFT);
         n->signal.clicked = n->signal.pressed;
@@ -948,6 +951,10 @@ b32 ui_has_focus(App *a) {
     return (a && a->ui && a->ui->focus != 0) ? 1 : 0;
 }
 
+b32 ui_has_text_focus(App *a) {
+    return (a && a->ui && a->ui->focus != 0 && a->ui->focus_is_text) ? 1 : 0;
+}
+
 b32 ui_is_focused(App *a, UIWidget *w) {
     return (a && a->ui && w && a->ui->focus != 0 && a->ui->focus == node(w)->lifetime) ? 1 : 0;
 }
@@ -1036,6 +1043,7 @@ UIWidget *ui_progress(App *a, const char *key, f32 v) {
 
 void ui_focus(App *a, UIWidget *w) {
     a->ui->focus = (w && node(w)->kind == UI_KIND_TEXTBOX && !(w->flags & UI_DISABLED)) ? node(w)->lifetime : 0;
+    a->ui->focus_is_text = (a->ui->focus != 0) ? 1 : 0;
 }
 
 UIWidget *ui_textbox(App *a, const char *key, char *buf, i32 cap) {
@@ -1752,8 +1760,10 @@ void fastc_invalidate_ui_cache(App *a) {
     u->trees[1].count = u->trees[1].paint_count = 0;
     u->valid_previous = 0;
     u->hover = 0;
+    u->hover_is_text = 0;
     u->active = 0;
     u->focus = 0;
+    u->focus_is_text = 0;
     u->tooltip_hover = 0;
     u->tooltip_target = 0;
     u->tooltip_visible = 0;
@@ -1796,6 +1806,7 @@ void fastc_begin(App *a, FrameInput *in, Arena *arena) {
     u->valid_previous = prev->count > 0 && !a->input.resized &&
                         u->screen_w == a->input.screen_w && u->screen_h == a->input.screen_h;
     u->hover = 0;
+    u->hover_is_text = 0;
     u->tooltip_hover = 0;
     u->pointer_in_floating = 0;
     u->pointer_in_popup = 0;
@@ -1814,6 +1825,7 @@ void fastc_begin(App *a, FrameInput *in, Arena *arena) {
             if (p->floating >= 2) u->pointer_in_popup = 1;
             if (p->w.flags & UI_INTERACTIVE) {
                 u->hover = p->lifetime;
+                u->hover_is_text = (p->kind == UI_KIND_TEXTBOX) ? 1 : 0;
                 break;
             }
             if (p->w.flags & UI_FLOATING)
@@ -1835,6 +1847,7 @@ void fastc_begin(App *a, FrameInput *in, Arena *arena) {
     if (mouse_button_went_down(&a->input, MOUSE_BUTTON_LEFT)) {
         u->active = 0;
         u->focus = u->hover;
+        u->focus_is_text = u->hover_is_text;
         if (u->undo.owner) undo_commit(a);
     }
 
@@ -1914,7 +1927,10 @@ FrameOutput fastc_end(App *a) {
             }
             if (n->w.flags & UI_DISABLED) {
                 if (u->active == n->lifetime) u->active = 0;
-                if (u->focus == n->lifetime) u->focus = 0;
+                if (u->focus == n->lifetime) {
+                    u->focus = 0;
+                    u->focus_is_text = 0;
+                }
                 if (u->dropdown_open == n->lifetime) {
                     u->dropdown_open = 0;
                     u->dropdown_kbd = -1;
@@ -2120,7 +2136,10 @@ FrameOutput fastc_end(App *a) {
     ui_prof_end();
 
     if (!active_alive) u->active = 0;
-    if (!focus_alive) u->focus = 0;
+    if (!focus_alive) {
+        u->focus = 0;
+        u->focus_is_text = 0;
+    }
     if (!dropdown_alive) {
         u->dropdown_open = 0;
         u->dropdown_kbd = -1;

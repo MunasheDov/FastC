@@ -1,35 +1,11 @@
 #ifndef MANAGERC_KEYMAP_H
 #define MANAGERC_KEYMAP_H
 
-/* Declarative Keymap Table & Single Specificity-Based Dispatcher.
- * Every hotkey binding lives once in DEFAULT_KEYMAP[]; both input dispatch
- * and UI shortcut / footer hints query this table directly so displayed hints
- * can never drift from real behavior. */
+/* ManagerC Declarative Keymap Table built on the shared include/fastc_keymap.h engine.
+ * Every hotkey binding lives once in DEFAULT_KEYMAP[]; both input dispatch and
+ * UI shortcut / footer hints query this table directly so hints never drift. */
 
-typedef enum {
-    TRIG_KEY   = 0,
-    TRIG_NAV   = 1, /* 0 = Mouse/Alt Back, 1 = Mouse/Alt Forward */
-} TriggerKind;
-
-typedef struct {
-    u8  kind;         /* TriggerKind */
-    u8  mods;         /* exact MODIFIER_* bitmask required */
-    u8  allow_repeat; /* 1 = fire on key_repeat too */
-    u8  pad;
-    i32 code;         /* KEY_* or lowercase ASCII, or 0/1 for TRIG_NAV */
-} KeyTrigger;
-
-typedef struct {
-    KeyTrigger      trigger;
-    u32             require_ctx;
-    u32             forbid_ctx;
-    ActionId        verb;
-    ActionPlacement placement;
-    i32             arg;
-} KeymapBinding;
-
-#define KM_KEY(c, m, rep)  { TRIG_KEY, (u8)(m), (u8)(rep), 0, (i32)(c) }
-#define KM_NAV(dir)        { TRIG_NAV, 0, 0, 0, (i32)(dir) }
+#include "fastc_keymap.h"
 
 static const KeymapBinding DEFAULT_KEYMAP[] = {
     /* Global / Omnibar (Ctrl+P yields to a focused Applet Preview; Ctrl+Shift+P always stays global) */
@@ -73,108 +49,16 @@ static const KeymapBinding DEFAULT_KEYMAP[] = {
     { KM_KEY('d', MODIFIER_CTRL | MODIFIER_SHIFT, 0),  CTX_WORKSPACE,   CTX_MODAL | CTX_TEXT_INPUT, ACT_SIM_SHOWCASE,     PLACE_IN_PLACE, 0 },
 };
 
-static i32 keymap_popcount_u32(u32 v) {
-    i32 n = 0;
-    while (v) {
-        v &= (v - 1u);
-        n++;
-    }
-    return n;
-}
-
-static u8 keymap_current_mods(const App *app) {
-    if (!app) return 0;
-    u8 m = 0;
-    if (key_is_held(&app->input, KEY_SHIFT)) m |= MODIFIER_SHIFT;
-    if (key_is_held(&app->input, KEY_CTRL))  m |= MODIFIER_CTRL;
-    if (key_is_held(&app->input, KEY_ALT))   m |= MODIFIER_ALT;
-    return m;
-}
-
-static i32 keymap_trigger_fired(const App *app, const KeyTrigger *t, u8 mods) {
-    if (!app || !t) return 0;
-    if (t->kind == TRIG_NAV) {
-        return t->code == 0 ? (app->input.nav_back != 0) : (app->input.nav_forward != 0);
-    }
-    if (t->kind == TRIG_KEY) {
-        if (mods != t->mods) return 0;
-        if (t->allow_repeat) {
-            return key_went_down(&app->input, t->code) || key_repeat(&app->input, t->code);
-        }
-        return key_went_down(&app->input, t->code);
-    }
-    return 0;
-}
-
-/* Resolve the highest-specificity matching binding fired on this frame. */
-static i32 keymap_resolve(const App *app, u32 ctx, KeymapBinding *out) {
-    if (!app || !out) return 0;
-    u8 mods = keymap_current_mods(app);
-    i32 count = (i32)(sizeof(DEFAULT_KEYMAP) / sizeof(DEFAULT_KEYMAP[0]));
-    i32 best_idx = -1;
-    i32 best_spec = -1;
-
-    for (i32 i = 0; i < count; ++i) {
-        const KeymapBinding *b = &DEFAULT_KEYMAP[i];
-        if ((ctx & b->require_ctx) != b->require_ctx) continue;
-        if ((ctx & b->forbid_ctx) != 0) continue;
-        if (!keymap_trigger_fired(app, &b->trigger, mods)) continue;
-        i32 spec = keymap_popcount_u32(b->require_ctx) * 4 + keymap_popcount_u32((u32)b->trigger.mods);
-        if (spec > best_spec) {
-            best_spec = spec;
-            best_idx = i;
-        }
-    }
-    if (best_idx < 0) return 0;
-    *out = DEFAULT_KEYMAP[best_idx];
-    return 1;
-}
-
-static void keymap_format_trigger(const KeyTrigger *t, char *out, i32 cap) {
-    if (!out || cap <= 0) return;
-    out[0] = '\0';
-    if (!t) return;
-    StrBuf sb = sb_from_buf(out, (u64)cap);
-    if (t->kind == TRIG_NAV) {
-        sb_cstr(&sb, t->code == 0 ? "Alt+Left" : "Alt+Right");
-        return;
-    }
-    if (t->mods & MODIFIER_CTRL)  sb_cstr(&sb, "Ctrl+");
-    if (t->mods & MODIFIER_ALT)   sb_cstr(&sb, "Alt+");
-    if (t->mods & MODIFIER_SHIFT) sb_cstr(&sb, "Shift+");
-    if (t->code == KEY_TAB) sb_cstr(&sb, "Tab");
-    else if (t->code == KEY_ENTER) sb_cstr(&sb, "Enter");
-    else if (t->code == KEY_ESCAPE) sb_cstr(&sb, "Esc");
-    else if (t->code == KEY_BACKSPACE) sb_cstr(&sb, "Backspace");
-    else if (t->code >= 'a' && t->code <= 'z') sb_char(&sb, (char)(t->code - 'a' + 'A'));
-    else if (t->code >= 33 && t->code <= 126) sb_char(&sb, (char)t->code);
+static b32 keymap_resolve(const App *app, u32 ctx, KeymapBinding *out) {
+    return keymap_resolve_table(app, DEFAULT_KEYMAP,
+                                (i32)(sizeof(DEFAULT_KEYMAP) / sizeof(DEFAULT_KEYMAP[0])),
+                                ctx, out);
 }
 
 static void keymap_format_shortcut(ActionId verb, u32 ctx, char *out, i32 cap) {
-    if (!out || cap <= 0) return;
-    out[0] = '\0';
-    i32 count = (i32)(sizeof(DEFAULT_KEYMAP) / sizeof(DEFAULT_KEYMAP[0]));
-    i32 best = -1;
-    i32 best_spec = -1;
-    for (i32 i = 0; i < count; ++i) {
-        const KeymapBinding *b = &DEFAULT_KEYMAP[i];
-        if (b->verb != verb) continue;
-        if (ctx != 0 && (ctx & b->require_ctx) != b->require_ctx) continue;
-        i32 spec = keymap_popcount_u32(b->require_ctx);
-        if (spec > best_spec) {
-            best_spec = spec;
-            best = i;
-        }
-    }
-    if (best < 0) {
-        for (i32 i = 0; i < count; ++i) {
-            if (DEFAULT_KEYMAP[i].verb == verb) {
-                best = i;
-                break;
-            }
-        }
-    }
-    if (best >= 0) keymap_format_trigger(&DEFAULT_KEYMAP[best].trigger, out, cap);
+    keymap_format_shortcut_table(DEFAULT_KEYMAP,
+                                 (i32)(sizeof(DEFAULT_KEYMAP) / sizeof(DEFAULT_KEYMAP[0])),
+                                 (i32)verb, ctx, out, cap);
 }
 
 /* Generate bottom footer hotkey hints directly from the live keymap table. */

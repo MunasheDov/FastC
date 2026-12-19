@@ -197,6 +197,8 @@ b32 ui_pointer_in_popup(App *);
 b32 ui_has_hover(App *);
 /* Non-zero if any textbox (or specifically `w`) currently has keyboard focus. */
 b32 ui_has_focus(App *);
+/* Non-zero only when the currently focused widget is an active text input (UI_KIND_TEXTBOX). */
+b32 ui_has_text_focus(App *);
 b32 ui_is_focused(App *, UIWidget *);
 /* Push state ranges BEFORE mutation, commit after the entire action. Only
  * ranges within the bound state are tracked. Editors automatically group

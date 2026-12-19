@@ -402,6 +402,7 @@ int   backend_has_vsync(void);
 void  backend_pump_events(void);
 void  backend_set_cursor(i32 cursor);
 void  backend_set_window_title(const char *title);
+void  backend_set_window_icon(const u32 *argb, i32 w, i32 h);
 void  backend_present(const DrawStream *ds, const FrameOutput *out, Vec2 mp, int win_w, int win_h);
 int   backend_save_screenshot(const char *path, int win_w, int win_h);
 float backend_measure_text(i32 font_tag, float font_px, const char *text, i32 len);
