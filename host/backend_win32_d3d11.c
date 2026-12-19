@@ -1133,7 +1133,31 @@ static void d3d_rebuild_icon_atlas(void) {
     free(icon_r8);
 }
 
+typedef HRESULT (WINAPI *PFN_D3D11CreateDeviceAndSwapChain)(
+    IDXGIAdapter *, D3D_DRIVER_TYPE, HMODULE, UINT, const D3D_FEATURE_LEVEL *,
+    UINT, UINT, const DXGI_SWAP_CHAIN_DESC *, IDXGISwapChain **,
+    ID3D11Device **, D3D_FEATURE_LEVEL *, ID3D11DeviceContext **);
+
+static PFN_D3D11CreateDeviceAndSwapChain d3d_load_create_fn(void) {
+    static b32 s_tried = 0;
+    static HMODULE s_mod = NULL;
+    static PFN_D3D11CreateDeviceAndSwapChain s_fn = NULL;
+    if (!s_tried) {
+        s_tried = 1;
+        /* Keep d3d11.dll resident until process exit to avoid driver unload crashes. */
+        s_mod = LoadLibraryW(L"d3d11.dll");
+        if (s_mod) {
+            s_fn = (PFN_D3D11CreateDeviceAndSwapChain)(void *)GetProcAddress(
+                s_mod, "D3D11CreateDeviceAndSwapChain");
+        }
+    }
+    return s_fn;
+}
+
 static b32 d3d_try_create(D3D_DRIVER_TYPE drv, int cw, int ch) {
+    PFN_D3D11CreateDeviceAndSwapChain fn_create = d3d_load_create_fn();
+    if (!fn_create) return 0;
+
     DXGI_SWAP_CHAIN_DESC scd;
     memset(&scd, 0, sizeof(scd));
     scd.BufferDesc.Width = (UINT)Max(1, cw);
@@ -1152,7 +1176,7 @@ static b32 d3d_try_create(D3D_DRIVER_TYPE drv, int cw, int ch) {
         D3D_FEATURE_LEVEL_10_0,
     };
     D3D_FEATURE_LEVEL got_level = D3D_FEATURE_LEVEL_11_0;
-    HRESULT hr = D3D11CreateDeviceAndSwapChain(
+    HRESULT hr = fn_create(
         NULL, drv, NULL, D3D11_CREATE_DEVICE_SINGLETHREADED,
         levels, (UINT)ArrayCount(levels), D3D11_SDK_VERSION,
         &scd, &g_swap, &g_dev, &got_level, &g_ctx);
@@ -1160,7 +1184,7 @@ static b32 d3d_try_create(D3D_DRIVER_TYPE drv, int cw, int ch) {
         /* Fallback for Windows 7 / older DXGI / Wine without FLIP_DISCARD. */
         scd.SwapEffect = DXGI_SWAP_EFFECT_DISCARD;
         scd.BufferCount = 1;
-        hr = D3D11CreateDeviceAndSwapChain(
+        hr = fn_create(
             NULL, drv, NULL, D3D11_CREATE_DEVICE_SINGLETHREADED,
             levels, (UINT)ArrayCount(levels), D3D11_SDK_VERSION,
             &scd, &g_swap, &g_dev, &got_level, &g_ctx);
@@ -2564,7 +2588,12 @@ int backend_init(int headless, int win_w, int win_h) {
             (PFN_SetProcessDpiAwarenessContext)(void *)GetProcAddress(u32, "SetProcessDpiAwarenessContext");
         if (fn_dpi && fn_dpi((HANDLE)(isize)-4)) dpi_ok = 1;
     }
-    if (!dpi_ok) SetProcessDPIAware();
+    if (!dpi_ok && u32) {
+        typedef BOOL (WINAPI *PFN_SetProcessDPIAware)(void);
+        PFN_SetProcessDPIAware fn_dpi_legacy =
+            (PFN_SetProcessDPIAware)(void *)GetProcAddress(u32, "SetProcessDPIAware");
+        if (fn_dpi_legacy) fn_dpi_legacy();
+    }
     g_dpi_scale = win_query_dpi_scale(NULL);
 
     HRESULT hr_com = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
