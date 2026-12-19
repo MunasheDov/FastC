@@ -1,7 +1,10 @@
 #include "host_internal.h"
 #include "recorder.h"
+#include "sw_render.h"
 #include <dlfcn.h>
 #include <locale.h>
+#include <sys/ipc.h>
+#include <sys/shm.h>
 #include <X11/Xlib.h>
 #include <X11/Xutil.h>
 #include <X11/Xatom.h>
@@ -107,10 +110,10 @@ static XImage    *g_sw_img     = NULL;
 static u32       *g_sw_pixels  = NULL;
 static int        g_sw_w       = 0;
 static int        g_sw_h       = 0;
+static SwCanvas   g_sw_canvas  = {0};
 static int        g_sw_r_shift = 16, g_sw_g_shift = 8, g_sw_b_shift = 0;
 static int        g_sw_r_bits  = 8, g_sw_g_bits = 8, g_sw_b_bits = 8;
 static b32        g_sw_fast_xrgb = 1;
-static int        g_clip_x0 = 0, g_clip_y0 = 0, g_clip_x1 = 0, g_clip_y1 = 0;
 static Atom       g_wm_delete  = 0;
 static Atom       g_atom_clip, g_atom_utf8, g_atom_targets, g_atom_string, g_atom_incr;
 static Atom       g_atom_wm_state, g_atom_max_horz, g_atom_max_vert;
@@ -986,23 +989,134 @@ static void sw_init_visual_masks(void) {
                       g_dpy && ImageByteOrder(g_dpy) == LSBFirst);
 }
 
-static void sw_free_buffer(void) {
-    if (g_sw_img) {
-        g_sw_img->data = NULL;
-        XDestroyImage(g_sw_img);
-        g_sw_img = NULL;
+typedef struct {
+    usize shmseg;
+    int   shmid;
+    char *shmaddr;
+    Bool  readOnly;
+} FcXShmSegInfo;
+
+typedef Bool    (*XShmQueryExtFn)(Display *);
+typedef XImage *(*XShmCreateImageFn)(Display *, Visual *, unsigned int, int, char *,
+                                     FcXShmSegInfo *, unsigned int, unsigned int);
+typedef Status  (*XShmAttachFn)(Display *, FcXShmSegInfo *);
+typedef Status  (*XShmDetachFn)(Display *, FcXShmSegInfo *);
+typedef Status  (*XShmPutImageFn)(Display *, Drawable, GC, XImage *,
+                                  int, int, int, int, unsigned int, unsigned int, Bool);
+
+static struct {
+    b32               probed;
+    b32               avail;
+    void             *lib;
+    XShmQueryExtFn    query_ext;
+    XShmCreateImageFn create_image;
+    XShmAttachFn      attach;
+    XShmDetachFn      detach;
+    XShmPutImageFn    put_image;
+} g_xshm = {0};
+
+static FcXShmSegInfo g_sw_shminfo;
+static b32           g_sw_use_shm = 0;
+
+static b32 sw_load_xshm(void) {
+    if (g_xshm.probed) return g_xshm.avail;
+    g_xshm.probed = 1;
+    g_xshm.lib = dlopen("libXext.so.6", RTLD_LAZY);
+    if (!g_xshm.lib) g_xshm.lib = dlopen("libXext.so", RTLD_LAZY);
+    if (!g_xshm.lib) return 0;
+    g_xshm.query_ext = (XShmQueryExtFn)(uptr)dlsym(g_xshm.lib, "XShmQueryExtension");
+    g_xshm.create_image = (XShmCreateImageFn)(uptr)dlsym(g_xshm.lib, "XShmCreateImage");
+    g_xshm.attach = (XShmAttachFn)(uptr)dlsym(g_xshm.lib, "XShmAttach");
+    g_xshm.detach = (XShmDetachFn)(uptr)dlsym(g_xshm.lib, "XShmDetach");
+    g_xshm.put_image = (XShmPutImageFn)(uptr)dlsym(g_xshm.lib, "XShmPutImage");
+    if (g_xshm.query_ext && g_xshm.create_image && g_xshm.attach &&
+        g_xshm.detach && g_xshm.put_image && g_dpy && g_xshm.query_ext(g_dpy)) {
+        g_xshm.avail = 1;
     }
-    free(g_sw_pixels);
-    g_sw_pixels = NULL;
+    return g_xshm.avail;
+}
+
+static void sw_free_buffer(void) {
+    if (g_sw_use_shm) {
+        if (g_dpy && g_xshm.detach) {
+            XSync(g_dpy, False);
+            g_xshm.detach(g_dpy, &g_sw_shminfo);
+        }
+        if (g_sw_img) {
+            g_sw_img->data = NULL;
+            XDestroyImage(g_sw_img);
+            g_sw_img = NULL;
+        }
+        if (g_sw_shminfo.shmaddr && g_sw_shminfo.shmaddr != (char *)-1) {
+            shmdt(g_sw_shminfo.shmaddr);
+        }
+        memset(&g_sw_shminfo, 0, sizeof(g_sw_shminfo));
+        g_sw_use_shm = 0;
+        g_sw_pixels = NULL;
+    } else {
+        if (g_sw_img) {
+            if (g_sw_img->data == (char *)g_sw_pixels) g_sw_img->data = NULL;
+            XDestroyImage(g_sw_img);
+            g_sw_img = NULL;
+        }
+        free(g_sw_pixels);
+        g_sw_pixels = NULL;
+    }
     g_sw_w = 0;
     g_sw_h = 0;
+    sw_canvas_init(&g_sw_canvas, NULL, 0, 0, g_dpi_scale);
 }
 
 static b32 sw_ensure_buffer(int pw, int ph) {
     pw = Clamp(1, pw, 16384);
     ph = Clamp(1, ph, 16384);
-    if (g_sw_img && g_sw_pixels && g_sw_w == pw && g_sw_h == ph) return 1;
+    if (g_sw_img && g_sw_pixels && g_sw_w == pw && g_sw_h == ph) {
+        g_sw_canvas.dpi_scale = g_dpi_scale;
+        return 1;
+    }
     sw_free_buffer();
+
+    if (g_sw_fast_xrgb && g_sw_depth >= 24 && sw_load_xshm()) {
+        memset(&g_sw_shminfo, 0, sizeof(g_sw_shminfo));
+        XImage *shm_img = g_xshm.create_image(g_dpy, g_sw_visual, (unsigned)g_sw_depth, ZPixmap,
+                                              NULL, &g_sw_shminfo, (unsigned)pw, (unsigned)ph);
+        if (shm_img && shm_img->bits_per_pixel == 32 && shm_img->bytes_per_line == pw * 4) {
+            usize bytes = (usize)shm_img->bytes_per_line * (usize)ph;
+            int shmid = shmget(IPC_PRIVATE, bytes, IPC_CREAT | 0600);
+            if (shmid >= 0) {
+                char *addr = (char *)shmat(shmid, NULL, 0);
+                /* Mark for kernel cleanup immediately so crashes never leak SysV segments. */
+                shmctl(shmid, IPC_RMID, NULL);
+                if (addr && addr != (char *)-1) {
+                    g_sw_shminfo.shmid = shmid;
+                    g_sw_shminfo.shmaddr = addr;
+                    g_sw_shminfo.readOnly = False;
+                    shm_img->data = addr;
+                    g_x11_last_error = 0;
+                    Status ok = g_xshm.attach(g_dpy, &g_sw_shminfo);
+                    XSync(g_dpy, False);
+                    if (ok && g_x11_last_error == 0) {
+                        memset(addr, 0, bytes);
+                        g_sw_img = shm_img;
+                        g_sw_pixels = (u32 *)addr;
+                        g_sw_use_shm = 1;
+                        g_sw_w = pw;
+                        g_sw_h = ph;
+                        sw_canvas_init(&g_sw_canvas, g_sw_pixels, pw, ph, g_dpi_scale);
+                        return 1;
+                    }
+                    g_x11_last_error = 0;
+                    shmdt(addr);
+                    memset(&g_sw_shminfo, 0, sizeof(g_sw_shminfo));
+                }
+            }
+        }
+        if (shm_img) {
+            shm_img->data = NULL;
+            XDestroyImage(shm_img);
+        }
+    }
+
     usize n = (usize)pw * (usize)ph;
     g_sw_pixels = (u32 *)calloc(n, sizeof(u32));
     if (!g_sw_pixels) return 0;
@@ -1026,220 +1140,18 @@ static b32 sw_ensure_buffer(int pw, int ph) {
     }
     g_sw_w = pw;
     g_sw_h = ph;
+    sw_canvas_init(&g_sw_canvas, g_sw_pixels, pw, ph, g_dpi_scale);
     return 1;
-}
-
-static void sw_clear(u32 r, u32 g, u32 b) {
-    if (!g_sw_pixels) return;
-    u32 px = (r << 16) | (g << 8) | b;
-    usize n = (usize)g_sw_w * (usize)g_sw_h;
-    for (usize i = 0; i < n; ++i) g_sw_pixels[i] = px;
-}
-
-static inline void sw_blend_px(u32 *dst, u32 sr, u32 sg, u32 sb, u32 sa) {
-    if (sa == 0) return;
-    if (sa >= 255) {
-        *dst = (sr << 16) | (sg << 8) | sb;
-        return;
-    }
-    u32 d = *dst;
-    u32 dr = (d >> 16) & 255u;
-    u32 dg = (d >> 8) & 255u;
-    u32 db = d & 255u;
-    u32 inv = 255u - sa;
-    u32 r = (sr * sa + dr * inv + 127u) / 255u;
-    u32 g = (sg * sa + dg * inv + 127u) / 255u;
-    u32 b = (sb * sa + db * inv + 127u) / 255u;
-    *dst = (r << 16) | (g << 8) | b;
-}
-
-static void sw_draw_rect_px(int x0, int y0, int x1, int y1, DrawColor top, DrawColor bot) {
-    if (!g_sw_pixels) return;
-    if (x0 < g_clip_x0) x0 = g_clip_x0;
-    if (y0 < g_clip_y0) y0 = g_clip_y0;
-    if (x1 > g_clip_x1) x1 = g_clip_x1;
-    if (y1 > g_clip_y1) y1 = g_clip_y1;
-    if (x0 >= x1 || y0 >= y1) return;
-    b32 same = (top.r == bot.r && top.g == bot.g && top.b == bot.b && top.a == bot.a);
-    if (same) {
-        if (top.a == 0) return;
-        if (top.a == 255) {
-            u32 px = ((u32)top.r << 16) | ((u32)top.g << 8) | (u32)top.b;
-            for (int y = y0; y < y1; ++y) {
-                u32 *row = g_sw_pixels + (usize)y * (usize)g_sw_w;
-                for (int x = x0; x < x1; ++x) row[x] = px;
-            }
-        } else {
-            for (int y = y0; y < y1; ++y) {
-                u32 *row = g_sw_pixels + (usize)y * (usize)g_sw_w;
-                for (int x = x0; x < x1; ++x) sw_blend_px(&row[x], top.r, top.g, top.b, top.a);
-            }
-        }
-        return;
-    }
-    int h = y1 - y0;
-    for (int y = y0; y < y1; ++y) {
-        float t = (h > 1) ? (float)(y - y0) / (float)(h - 1) : 0.0f;
-        u32 sr = (u32)((float)top.r + ((float)bot.r - (float)top.r) * t + 0.5f);
-        u32 sg = (u32)((float)top.g + ((float)bot.g - (float)top.g) * t + 0.5f);
-        u32 sb = (u32)((float)top.b + ((float)bot.b - (float)top.b) * t + 0.5f);
-        u32 sa = (u32)((float)top.a + ((float)bot.a - (float)top.a) * t + 0.5f);
-        u32 *row = g_sw_pixels + (usize)y * (usize)g_sw_w;
-        for (int x = x0; x < x1; ++x) sw_blend_px(&row[x], sr, sg, sb, sa);
-    }
-}
-
-static void sw_draw_rect_grad(float x, float y, float w, float h, DrawColor top, DrawColor bot) {
-    if (!(w > 0.0f && h > 0.0f)) return;
-    float s = g_dpi_scale;
-    int x0 = (int)floorf(x * s + 0.5f);
-    int y0 = (int)floorf(y * s + 0.5f);
-    int x1 = (int)floorf((x + w) * s + 0.5f);
-    int y1 = (int)floorf((y + h) * s + 0.5f);
-    if (x1 <= x0) x1 = x0 + 1;
-    if (y1 <= y0) y1 = y0 + 1;
-    sw_draw_rect_px(x0, y0, x1, y1, top, bot);
-}
-
-static inline float sw_smoothstep(float e0, float e1, float x) {
-    float span = e1 - e0;
-    if (span <= 1e-6f) return x >= e0 ? 1.0f : 0.0f;
-    float t = Clamp(0.0f, (x - e0) / span, 1.0f);
-    return t * t * (3.0f - 2.0f * t);
-}
-
-static int color_eq(DrawColor a, DrawColor b);
-static int sdf_is_flat_vgrad(const DrawSDFRect *r);
-
-static void sw_draw_sdf(DrawSDFRect r) {
-    if (!g_sw_pixels || !(r.w > 0.0f && r.h > 0.0f)) return;
-    if (sdf_is_flat_vgrad(&r)) {
-        sw_draw_rect_grad(r.x, r.y, r.w, r.h, r.colors[0], r.colors[2]);
-        return;
-    }
-    float s = g_dpi_scale;
-    r.x *= s;
-    r.y *= s;
-    r.w *= s;
-    r.h *= s;
-    r.radii[0] *= s;
-    r.radii[1] *= s;
-    r.radii[2] *= s;
-    r.radii[3] *= s;
-    if (r.border > 0.0f) r.border = Max(1.0f, floorf(r.border * s + 0.5f));
-    if (r.softness > 1.25f) r.softness *= s;
-    else r.softness = 0.65f;
-
-    float ext_x = r.w * 0.5f;
-    float ext_y = r.h * 0.5f;
-    float min_ext = Min(ext_x, ext_y);
-    float rad0 = Clamp(0.0f, r.radii[0], min_ext);
-    float rad1 = Clamp(0.0f, r.radii[1], min_ext);
-    float rad2 = Clamp(0.0f, r.radii[2], min_ext);
-    float rad3 = Clamp(0.0f, r.radii[3], min_ext);
-    float edge_x = r.border;
-    float edge_y = Max(0.5f, r.softness);
-    float cx = r.x + ext_x;
-    float cy = r.y + ext_y;
-
-    int x0 = (int)floorf(r.x - edge_y);
-    int y0 = (int)floorf(r.y - edge_y);
-    int x1 = (int)ceilf(r.x + r.w + edge_y);
-    int y1 = (int)ceilf(r.y + r.h + edge_y);
-    if (x0 < g_clip_x0) x0 = g_clip_x0;
-    if (y0 < g_clip_y0) y0 = g_clip_y0;
-    if (x1 > g_clip_x1) x1 = g_clip_x1;
-    if (y1 > g_clip_y1) y1 = g_clip_y1;
-    if (x0 >= x1 || y0 >= y1) return;
-
-    b32 solid_col = color_eq(r.colors[0], r.colors[1]) &&
-                    color_eq(r.colors[0], r.colors[2]) &&
-                    color_eq(r.colors[0], r.colors[3]);
-    b32 has_border = (edge_x > 0.0f && edge_x < min_ext);
-    float inv_ext_x = ext_x > 1e-6f ? 0.5f / ext_x : 0.0f;
-    float inv_ext_y = ext_y > 1e-6f ? 0.5f / ext_y : 0.0f;
-
-    for (int y = y0; y < y1; ++y) {
-        float py = ((float)y + 0.5f) - cy;
-        float apy = fabsf(py);
-        float uy = Clamp(0.0f, 0.5f + py * inv_ext_y, 1.0f);
-        u32 *row = g_sw_pixels + (usize)y * (usize)g_sw_w;
-        for (int x = x0; x < x1; ++x) {
-            float px = ((float)x + 0.5f) - cx;
-            float apx = fabsf(px);
-            float rad = (py < 0.0f) ? (px < 0.0f ? rad0 : rad1)
-                                    : (px < 0.0f ? rad3 : rad2);
-            float qx = apx - ext_x + rad;
-            float qy = apy - ext_y + rad;
-            float ox = Max(qx, 0.0f);
-            float oy = Max(qy, 0.0f);
-            float d = sqrtf(ox * ox + oy * oy) + Min(Max(qx, qy), 0.0f) - rad;
-            float cov = 1.0f - sw_smoothstep(-edge_y, edge_y, d);
-            if (cov <= 0.002f) continue;
-            if (has_border) {
-                cov *= sw_smoothstep(-edge_y, edge_y, d + edge_x);
-                if (cov <= 0.002f) continue;
-            }
-            u32 sr, sg, sb;
-            float base_a;
-            if (solid_col) {
-                sr = r.colors[0].r;
-                sg = r.colors[0].g;
-                sb = r.colors[0].b;
-                base_a = (float)r.colors[0].a;
-            } else {
-                float ux = Clamp(0.0f, 0.5f + px * inv_ext_x, 1.0f);
-                float tr = (float)r.colors[0].r + ((float)r.colors[1].r - (float)r.colors[0].r) * ux;
-                float tg = (float)r.colors[0].g + ((float)r.colors[1].g - (float)r.colors[0].g) * ux;
-                float tb = (float)r.colors[0].b + ((float)r.colors[1].b - (float)r.colors[0].b) * ux;
-                float ta = (float)r.colors[0].a + ((float)r.colors[1].a - (float)r.colors[0].a) * ux;
-                float br = (float)r.colors[3].r + ((float)r.colors[2].r - (float)r.colors[3].r) * ux;
-                float bg = (float)r.colors[3].g + ((float)r.colors[2].g - (float)r.colors[3].g) * ux;
-                float bb = (float)r.colors[3].b + ((float)r.colors[2].b - (float)r.colors[3].b) * ux;
-                float ba = (float)r.colors[3].a + ((float)r.colors[2].a - (float)r.colors[3].a) * ux;
-                sr = (u32)(tr + (br - tr) * uy + 0.5f);
-                sg = (u32)(tg + (bg - tg) * uy + 0.5f);
-                sb = (u32)(tb + (bb - tb) * uy + 0.5f);
-                base_a = ta + (ba - ta) * uy;
-            }
-            u32 sa = (u32)(base_a * cov + 0.5f);
-            if (sa > 255u) sa = 255u;
-            sw_blend_px(&row[x], sr, sg, sb, sa);
-        }
-    }
-}
-
-static void sw_blit_alpha_mask(const unsigned char *src, int src_stride, int src_x, int src_y,
-                               int w, int h, int dst_x, int dst_y, int pix_step, int alpha_off,
-                               DrawColor c) {
-    if (!g_sw_pixels || !src || w <= 0 || h <= 0 || c.a == 0) return;
-    int sx0 = 0;
-    int sy0 = 0;
-    int sx1 = w;
-    int sy1 = h;
-    if (dst_x + sx0 < g_clip_x0) sx0 = g_clip_x0 - dst_x;
-    if (dst_y + sy0 < g_clip_y0) sy0 = g_clip_y0 - dst_y;
-    if (dst_x + sx1 > g_clip_x1) sx1 = g_clip_x1 - dst_x;
-    if (dst_y + sy1 > g_clip_y1) sy1 = g_clip_y1 - dst_y;
-    if (sx0 >= sx1 || sy0 >= sy1) return;
-    for (int row_i = sy0; row_i < sy1; ++row_i) {
-        const unsigned char *sp = src + (usize)(src_y + row_i) * (usize)src_stride +
-                                  (usize)(src_x + sx0) * (usize)pix_step + (usize)alpha_off;
-        u32 *dp = g_sw_pixels + (usize)(dst_y + row_i) * (usize)g_sw_w + (usize)(dst_x + sx0);
-        for (int col_i = sx0; col_i < sx1; ++col_i) {
-            u32 a = *sp;
-            sp += pix_step;
-            if (a) {
-                u32 sa = (c.a == 255) ? a : ((a * (u32)c.a + 127u) / 255u);
-                sw_blend_px(dp, c.r, c.g, c.b, sa);
-            }
-            dp++;
-        }
-    }
 }
 
 static void sw_present(void) {
     if (!g_dpy || !g_win || !g_sw_gc || !g_sw_img || !g_sw_pixels) return;
+    if (g_sw_use_shm) {
+        g_xshm.put_image(g_dpy, g_win, g_sw_gc, g_sw_img,
+                         0, 0, 0, 0, (unsigned)g_sw_w, (unsigned)g_sw_h, False);
+        XSync(g_dpy, False);
+        return;
+    }
     if (g_sw_img->bits_per_pixel != 32 || !g_sw_fast_xrgb) {
         for (int y = 0; y < g_sw_h; ++y) {
             const u32 *row = g_sw_pixels + (usize)y * (usize)g_sw_w;
@@ -1321,14 +1233,20 @@ static void render_flush_all(void) {
 
 static void gl_draw_rect_grad(float x, float y, float w, float h, DrawColor top, DrawColor bot) {
     if (!(w > 0.0f && h > 0.0f)) return;
+    float s = g_dpi_scale;
     if (g_sw_mode) {
-        sw_draw_rect_grad(x, y, w, h, top, bot);
+        i32 x0 = (i32)floorf(x * s + 0.5f);
+        i32 y0 = (i32)floorf(y * s + 0.5f);
+        i32 x1 = (i32)floorf((x + w) * s + 0.5f);
+        i32 y1 = (i32)floorf((y + h) * s + 0.5f);
+        if (x1 <= x0) x1 = x0 + 1;
+        if (y1 <= y0) y1 = y0 + 1;
+        sw_canvas_fill_rect_grad_phys(&g_sw_canvas, x0, y0, x1, y1, top, bot);
         return;
     }
     if (g_text_count) text_flush();
     if (g_sdf.count) sdf_flush();
     if (g_solid_count == SOLID_BATCH_CAP) solid_flush();
-    float s = g_dpi_scale;
     float x0 = floorf(x * s + 0.5f);
     float y0 = floorf(y * s + 0.5f);
     float x1 = floorf((x + w) * s + 0.5f);
@@ -1341,7 +1259,7 @@ static void gl_draw_rect_grad(float x, float y, float w, float h, DrawColor top,
 static void sdf_push_logical(DrawSDFRect r) {
     if (!(r.w > 0.0f && r.h > 0.0f)) return;
     if (g_sw_mode) {
-        sw_draw_sdf(r);
+        sw_canvas_draw_sdf(&g_sw_canvas, &r);
         return;
     }
     float s = g_dpi_scale;
@@ -1360,6 +1278,10 @@ static void sdf_push_logical(DrawSDFRect r) {
 }
 
 static void backend_set_scissor_logical(int x, int y, int w, int h) {
+    if (g_sw_mode) {
+        sw_canvas_set_clip(&g_sw_canvas, (DrawRect){ x, y, w, h });
+        return;
+    }
     float s = g_dpi_scale;
     int px0 = (int)floorf((float)x * s + 0.5f);
     int py0 = (int)floorf((float)y * s + 0.5f);
@@ -1369,49 +1291,36 @@ static void backend_set_scissor_logical(int x, int y, int w, int h) {
     py0 = Clamp(0, py0, g_phys_h);
     px1 = Clamp(px0, px1, g_phys_w);
     py1 = Clamp(py0, py1, g_phys_h);
-    g_clip_x0 = px0;
-    g_clip_y0 = py0;
-    g_clip_x1 = px1;
-    g_clip_y1 = py1;
-    if (!g_sw_mode) {
-        glEnable(GL_SCISSOR_TEST);
-        glScissor(px0, g_phys_h - py1, px1 - px0, py1 - py0);
-    }
+    glEnable(GL_SCISSOR_TEST);
+    glScissor(px0, g_phys_h - py1, px1 - px0, py1 - py0);
 }
 
 static void backend_reset_scissor(void) {
-    g_clip_x0 = 0;
-    g_clip_y0 = 0;
-    g_clip_x1 = g_phys_w;
-    g_clip_y1 = g_phys_h;
-    if (!g_sw_mode) {
-        glScissor(0, 0, g_phys_w, g_phys_h);
+    if (g_sw_mode) {
+        sw_canvas_reset_clip(&g_sw_canvas);
+        return;
     }
+    glScissor(0, 0, g_phys_w, g_phys_h);
 }
 
 static void backend_disable_scissor(void) {
-    g_clip_x0 = 0;
-    g_clip_y0 = 0;
-    g_clip_x1 = g_phys_w;
-    g_clip_y1 = g_phys_h;
-    if (!g_sw_mode) {
-        glDisable(GL_SCISSOR_TEST);
+    if (g_sw_mode) {
+        sw_canvas_reset_clip(&g_sw_canvas);
+        return;
     }
+    glDisable(GL_SCISSOR_TEST);
 }
 
 static void gl_draw_rect(float x, float y, float w, float h, DrawColor c) {
+    if (g_sw_mode) {
+        sw_canvas_draw_rect(&g_sw_canvas, x, y, w, h, c);
+        return;
+    }
     gl_draw_rect_grad(x, y, w, h, c, c);
 }
 
-static int color_eq(DrawColor a, DrawColor b) {
-    return a.r == b.r && a.g == b.g && a.b == b.b && a.a == b.a;
-}
-
 static int sdf_is_flat_vgrad(const DrawSDFRect *r) {
-    if (r->border > 0.0f) return 0;
-    if (r->radii[0] > 0.0f || r->radii[1] > 0.0f || r->radii[2] > 0.0f || r->radii[3] > 0.0f)
-        return 0;
-    return color_eq(r->colors[0], r->colors[1]) && color_eq(r->colors[2], r->colors[3]);
+    return sw_canvas__sdf_is_flat_vgrad(r);
 }
 
 #ifndef FASTC_STANDALONE
@@ -1496,8 +1405,10 @@ static void gl_draw_ui_icon(i32 icon_id, DrawRect r, DrawColor c, float dpi_scal
     float y0 = floorf(cy - (float)g_icon_cell_px * 0.5f + 0.5f);
 
     if (g_sw_mode) {
-        sw_blit_alpha_mask(g_icon_atlas_alpha, g_icon_atlas_w, ox, oy,
-                           g_icon_cell_px, g_icon_cell_px, (int)x0, (int)y0, 1, 0, c);
+        g_sw_canvas.dpi_scale = dpi_scale;
+        sw_canvas_draw_icon_atlas(&g_sw_canvas, g_icon_atlas_alpha, g_icon_atlas_w, g_icon_atlas_h,
+                                  g_icon_cell_px, ICON_PAD_PX, ICON_ATLAS_COLS, ICON_ATLAS_SLOTS,
+                                  icon_id, r, c);
         return;
     }
     if (!g_icon_atlas_tex) return;
@@ -1507,15 +1418,12 @@ static void gl_draw_ui_icon(i32 icon_id, DrawRect r, DrawColor c, float dpi_scal
     float t1 = (float)(oy + g_icon_cell_px) / (float)g_icon_atlas_h;
     float x1 = x0 + (float)g_icon_cell_px;
     float y1 = y0 + (float)g_icon_cell_px;
-    CoreQuadVert verts[6] = {
-        { x0, y0, s0, t0, c },
-        { x1, y0, s1, t0, c },
-        { x1, y1, s1, t1, c },
-        { x0, y0, s0, t0, c },
-        { x1, y1, s1, t1, c },
-        { x0, y1, s0, t1, c },
-    };
-    quad_flush_verts(verts, 6, g_icon_atlas_tex);
+    if (g_solid_count) solid_flush();
+    if (g_sdf.count) sdf_flush();
+    if (g_text_count && g_text_tex != g_icon_atlas_tex) text_flush();
+    if (g_text_count == TEXT_BATCH_CAP) text_flush();
+    g_text_tex = g_icon_atlas_tex;
+    g_text_quads[g_text_count++] = (TextQuad){ x0, y0, x1, y1, s0, t0, s1, t1, c };
 }
 
 static void draw_fallback_text(float x, float y, float px_sz, const char *str, DrawColor c) {
@@ -1540,7 +1448,7 @@ static void draw_fallback_text(float x, float y, float px_sz, const char *str, D
                         if (bx1 <= bx0) bx1 = bx0 + 1;
                         if (by1 <= by0) by1 = by0 + 1;
                         if (g_sw_mode) {
-                            sw_draw_rect_px(bx0, by0, bx1, by1, c, c);
+                            sw_canvas_fill_rect_grad_phys(&g_sw_canvas, bx0, by0, bx1, by1, c, c);
                         } else {
                             if (g_solid_count == SOLID_BATCH_CAP) solid_flush();
                             g_solid_quads[g_solid_count++] = (SolidQuad){
@@ -1597,8 +1505,8 @@ static void gl_draw_text(i32 font_tag, float x, float y, float font_px, const ch
                 int ay = (int)floorf(g->t0 * (float)FONT_ATLAS_H + 0.5f);
                 int gw = (int)floorf(g->x1 - g->x0 + 0.5f);
                 int gh = (int)floorf(g->y1 - g->y0 + 0.5f);
-                sw_blit_alpha_mask(bf->atlas_rgba, FONT_ATLAS_W * 4, ax, ay, gw, gh,
-                                   (int)(gx + g->x0), (int)(base_y + g->y0), 4, 3, c);
+                sw_canvas_blit_alpha_mask(&g_sw_canvas, bf->atlas_rgba, FONT_ATLAS_W, FONT_ATLAS_H,
+                                          ax, ay, gw, gh, (i32)(gx + g->x0), (i32)(base_y + g->y0), 4, 3, c);
             } else {
                 if (bf->dirty) {
                     text_flush();
@@ -1631,8 +1539,8 @@ static void gl_draw_text(i32 font_tag, float x, float y, float font_px, const ch
             int ay = (int)floorf(q.t0 * (float)FONT_ATLAS_H + 0.5f);
             int gw = (int)floorf(q.x1 - q.x0 + 0.5f);
             int gh = (int)floorf(q.y1 - q.y0 + 0.5f);
-            sw_blit_alpha_mask(bf->atlas_alpha, FONT_ATLAS_W, ax, ay, gw, gh,
-                               (int)floorf(q.x0 + 0.5f), (int)floorf(q.y0 + 0.5f), 1, 0, c);
+            sw_canvas_blit_r8_mask(&g_sw_canvas, bf->atlas_alpha, FONT_ATLAS_W, FONT_ATLAS_H,
+                                   ax, ay, gw, gh, (i32)floorf(q.x0 + 0.5f), (i32)floorf(q.y0 + 0.5f), c);
         } else {
             if (g_text_count == TEXT_BATCH_CAP) text_flush();
             g_text_quads[g_text_count++] = (TextQuad){ q.x0, q.y0, q.x1, q.y1, q.s0, q.t0, q.s1, q.t1, c };
@@ -1642,17 +1550,15 @@ static void gl_draw_text(i32 font_tag, float x, float y, float font_px, const ch
 }
 
 static void begin_frame(int win_w, int win_h) {
+    const UITheme *th = ui_theme();
     int pw = g_phys_w > 0 ? g_phys_w : Max(1, (int)floorf((float)win_w * g_dpi_scale + 0.5f));
     int ph = g_phys_h > 0 ? g_phys_h : Max(1, (int)floorf((float)win_h * g_dpi_scale + 0.5f));
     g_phys_w = pw;
     g_phys_h = ph;
-    g_clip_x0 = 0;
-    g_clip_y0 = 0;
-    g_clip_x1 = pw;
-    g_clip_y1 = ph;
     if (g_sw_mode) {
         sw_ensure_buffer(pw, ph);
-        sw_clear(23u, 25u, 29u);
+        sw_canvas_reset_clip(&g_sw_canvas);
+        sw_canvas_clear(&g_sw_canvas, th->canvas_bg);
         return;
     }
     sdf_set_viewport(pw, ph);
@@ -1661,7 +1567,8 @@ static void begin_frame(int win_w, int win_h) {
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
     glEnable(GL_SCISSOR_TEST);
     glScissor(0, 0, pw, ph);
-    glClearColor(23.0f / 255.0f, 25.0f / 255.0f, 29.0f / 255.0f, 1.0f);
+    glClearColor((float)th->canvas_bg.r / 255.0f, (float)th->canvas_bg.g / 255.0f,
+                 (float)th->canvas_bg.b / 255.0f, 1.0f);
     glClear(GL_COLOR_BUFFER_BIT);
 }
 
@@ -1753,9 +1660,10 @@ static void render_overlays(const FrameOutput *out, Vec2 mp, int win_w, int win_
         if (y + bh > win_h - 6) y = floorf(mp.y - bh - 10.0f);
         if (x < 6) x = 6;
         if (y < 6) y = 6;
-        DrawColor shadow = {0, 0, 0, 128};
-        DrawColor fill = {24, 28, 36, 248};
-        DrawColor border = {76, 86, 104, 255};
+        const UITheme *th = ui_theme();
+        DrawColor shadow = draw_color(0, 0, 0, th->is_light ? 44 : 128);
+        DrawColor fill = draw_color(th->popup_bg.r, th->popup_bg.g, th->popup_bg.b, 248);
+        DrawColor border = th->popup_border;
         sdf_push_logical((DrawSDFRect){
             x - 2.0f, y + 3.0f, bw + 4.0f, bh + 4.0f,
             {shadow, shadow, shadow, shadow}, {5.0f, 5.0f, 5.0f, 5.0f}, 0.0f, 6.0f
@@ -1775,14 +1683,12 @@ static void render_overlays(const FrameOutput *out, Vec2 mp, int win_w, int win_
             int copy_len = lens[index] < (int)sizeof(line_buf) - 1 ? lens[index] : (int)sizeof(line_buf) - 1;
             memcpy(line_buf, lines[index], (usize)copy_len);
             line_buf[copy_len] = '\0';
-            DrawColor text_col = index == 0 ? (DrawColor){234, 240, 248, 255}
-                                           : (DrawColor){166, 178, 196, 255};
+            DrawColor text_col = index == 0 ? th->text : th->text_muted;
             if (index > 0 && copy_len >= 4 && line_buf[0] == ' ' && line_buf[1] == ' ' &&
                 line_buf[2] == 'L' && line_buf[3] >= '0' && line_buf[3] <= '9') {
-                text_col = (DrawColor){242, 186, 118, 255};
+                text_col = th->warn;
             } else if (index > 0 && copy_len >= 7 && memcmp(line_buf, "Linter:", 7) == 0) {
-                text_col = strstr(line_buf, "clean") ? (DrawColor){132, 204, 178, 255}
-                                                     : (DrawColor){246, 152, 108, 255};
+                text_col = strstr(line_buf, "clean") ? th->ok : th->warn;
             }
             gl_draw_text(2, x + pad_x, y + pad_y + (float)index * line_h, sz, line_buf, text_col);
         }
@@ -1797,14 +1703,15 @@ static float render_clang_badge(int win_w, int win_h) {
     if (g_rt.sup.clang_mu) os_mutex_unlock(g_rt.sup.clang_mu);
     if (!done) return (float)win_w - 10.0f;
 
+    const UITheme *th = ui_theme();
     char badge[64];
-    DrawColor fg = {152, 160, 174, 215};
+    DrawColor fg = th->text_muted;
     if (errs > 0) {
         snprintf(badge, sizeof(badge), "clang: %d err, %d warn", errs, warns);
-        fg = (DrawColor){224, 152, 146, 235};
+        fg = th->err;
     } else if (warns > 0) {
         snprintf(badge, sizeof(badge), "clang: %d warn", warns);
-        fg = (DrawColor){226, 198, 134, 235};
+        fg = th->warn;
     } else {
         snprintf(badge, sizeof(badge), "clang: clean");
     }
@@ -1812,8 +1719,8 @@ static float render_clang_badge(int win_w, int win_h) {
     float tw = backend_measure_text(2, sz, badge, (i32)strlen(badge));
     float bw = ceilf(tw + 16.0f), bh = 22.0f;
     float x = floorf((float)win_w - bw - 10.0f), y = floorf((float)win_h - bh - 8.0f);
-    gl_draw_rect(x, y, bw, bh, (DrawColor){28, 31, 37, 225});
-    gl_draw_rect_outline(x, y, bw, bh, (DrawColor){58, 63, 72, 220});
+    gl_draw_rect(x, y, bw, bh, draw_color(th->panel_bg.r, th->panel_bg.g, th->panel_bg.b, 232));
+    gl_draw_rect_outline(x, y, bw, bh, th->border);
     gl_draw_text(2, x + 8.0f, y + 4.0f, sz, badge, fg);
     return x - 8.0f;
 }
@@ -1824,6 +1731,7 @@ static int render_host_update_pill(int win_w, int win_h, Vec2 mp, float right_x)
         g_rt.sup.host_pill_w = g_rt.sup.host_pill_h = 0.0f;
         return 0;
     }
+    const UITheme *th = ui_theme();
     const char *label = recorder_is_active()
         ? "Host updated · Restart after rec"
         : "Host updated · Restart";
@@ -1842,9 +1750,9 @@ static int render_host_update_pill(int win_w, int win_h, Vec2 mp, float right_x)
     int hovered = !g_rt.sup.overlay.active &&
                   mp.x >= x && mp.x <= x + bw &&
                   mp.y >= y && mp.y <= y + bh;
-    DrawColor bg = hovered ? (DrawColor){46, 62, 86, 246} : (DrawColor){34, 44, 58, 238};
-    DrawColor border = hovered ? (DrawColor){118, 156, 210, 255} : (DrawColor){86, 114, 154, 240};
-    DrawColor fg = hovered ? (DrawColor){240, 246, 254, 255} : (DrawColor){216, 228, 244, 245};
+    DrawColor bg = hovered ? th->primary_hot_bg : th->primary_bg;
+    DrawColor border = hovered ? th->focus_border : th->primary_border;
+    DrawColor fg = th->text_on_accent;
     gl_draw_rect(x, y, bw, bh, bg);
     gl_draw_rect_outline(x, y, bw, bh, border);
     gl_draw_text(2, x + 9.0f, y + 4.0f, sz, label, fg);
@@ -1854,8 +1762,9 @@ static int render_host_update_pill(int win_w, int win_h, Vec2 mp, float right_x)
 static void render_crash_overlay(int win_w, int win_h) {
     CrashOverlay *ov = &g_rt.sup.overlay;
     if (!ov->active) return;
+    const UITheme *th = ui_theme();
 
-    gl_draw_rect(0, 0, (float)win_w, (float)win_h, (DrawColor){14, 16, 20, 170});
+    gl_draw_rect(0, 0, (float)win_w, (float)win_h, th->scrim);
     float pw = (float)win_w - 100.0f;
     if (pw > 880.0f) pw = 880.0f;
     if (pw < 420.0f) pw = (float)win_w - 32.0f;
@@ -1866,41 +1775,41 @@ static void render_crash_overlay(int win_w, int win_h) {
     float px = floorf(((float)win_w - pw) * 0.5f);
     float py = floorf(((float)win_h - ph) * 0.5f);
 
-    gl_draw_rect(px, py, pw, ph, (DrawColor){28, 31, 37, 250});
-    gl_draw_rect_outline(px, py, pw, ph, (DrawColor){74, 80, 92, 255});
-    gl_draw_rect(px, py, pw, 38.0f, (DrawColor){38, 42, 50, 255});
-    gl_draw_rect(px, py + 38.0f, pw, 1.0f, (DrawColor){62, 68, 78, 255});
-    gl_draw_text(1, px + 16.0f, py + 11.0f, 15.0f, ov->title, (DrawColor){232, 236, 242, 255});
+    gl_draw_rect(px, py, pw, ph, draw_color(th->panel_bg.r, th->panel_bg.g, th->panel_bg.b, 252));
+    gl_draw_rect_outline(px, py, pw, ph, th->popup_border);
+    gl_draw_rect(px, py, pw, 38.0f, th->chrome_bg);
+    gl_draw_rect(px, py + 38.0f, pw, 1.0f, th->seam);
+    gl_draw_text(1, px + 16.0f, py + 11.0f, 15.0f, ov->title, th->err);
 
     float cbx = px + pw - 86.0f, cby = py + 7.0f, cbw = 74.0f, cbh = 24.0f;
     ov->close_btn_x = cbx;
     ov->close_btn_y = cby;
     ov->close_btn_w = cbw;
     ov->close_btn_h = cbh;
-    gl_draw_rect(cbx, cby, cbw, cbh, (DrawColor){50, 55, 65, 255});
-    gl_draw_rect_outline(cbx, cby, cbw, cbh, (DrawColor){86, 92, 105, 255});
-    gl_draw_text(0, cbx + 10.0f, cby + 5.0f, 13.0f, "Dismiss", (DrawColor){216, 222, 230, 255});
+    gl_draw_rect(cbx, cby, cbw, cbh, th->control_bg);
+    gl_draw_rect_outline(cbx, cby, cbw, cbh, th->border);
+    gl_draw_text(0, cbx + 10.0f, cby + 5.0f, 13.0f, "Dismiss", th->text);
 
     float y = py + 50.0f;
-    gl_draw_text(1, px + 16.0f, y, 14.0f, ov->summary, (DrawColor){222, 226, 232, 255});
+    gl_draw_text(1, px + 16.0f, y, 14.0f, ov->summary, th->text);
     y += 26.0f;
 
     if (ov->snippet_count > 0) {
         char hdr[320];
         snprintf(hdr, sizeof(hdr), "Source (%s:%d)", ov->src_file, ov->src_line);
-        gl_draw_text(0, px + 16.0f, y, 13.0f, hdr, (DrawColor){154, 162, 176, 255});
+        gl_draw_text(0, px + 16.0f, y, 13.0f, hdr, th->text_muted);
         y += 20.0f;
         float box_h = (float)(ov->snippet_count * 21 + 10);
-        gl_draw_rect(px + 16.0f, y, pw - 32.0f, box_h, (DrawColor){20, 22, 26, 255});
-        gl_draw_rect_outline(px + 16.0f, y, pw - 32.0f, box_h, (DrawColor){52, 56, 65, 255});
+        gl_draw_rect(px + 16.0f, y, pw - 32.0f, box_h, th->sunken_bg);
+        gl_draw_rect_outline(px + 16.0f, y, pw - 32.0f, box_h, th->seam);
         float sy = y + 5.0f;
         for (int i = 0; i < ov->snippet_count; i++) {
             int is_hit = (ov->snippet_line_no[i] == ov->src_line);
-            if (is_hit) gl_draw_rect(px + 17.0f, sy - 1.0f, pw - 34.0f, 20.0f, (DrawColor){54, 60, 72, 255});
+            if (is_hit) gl_draw_rect(px + 17.0f, sy - 1.0f, pw - 34.0f, 20.0f, th->row_selected);
             char ln[300];
             snprintf(ln, sizeof(ln), "%s %4d | %.220s", is_hit ? ">" : " ", ov->snippet_line_no[i], ov->snippet[i]);
             gl_draw_text(is_hit ? 1 : 0, px + 24.0f, sy + 2.0f, 13.0f, ln,
-                         is_hit ? (DrawColor){242, 245, 250, 255} : (DrawColor){174, 180, 190, 255});
+                         is_hit ? th->text : th->text_muted);
             sy += 21.0f;
         }
         y += box_h + 12.0f;
@@ -1908,16 +1817,16 @@ static void render_crash_overlay(int win_w, int win_h) {
 
     if (bt_show > 0) {
         gl_draw_text(0, px + 16.0f, y, 13.0f, ov->is_runtime_crash ? "Call stack" : "Compiler output",
-                     (DrawColor){154, 162, 176, 255});
+                     th->text_muted);
         y += 20.0f;
         for (int i = 0; i < bt_show; i++) {
-            gl_draw_text(0, px + 24.0f, y, 13.0f, ov->bt_lines[i], (DrawColor){184, 190, 200, 255});
+            gl_draw_text(0, px + 24.0f, y, 13.0f, ov->bt_lines[i], th->text_muted);
             y += 19.0f;
         }
     }
     gl_draw_text(0, px + 16.0f, py + ph - 24.0f, 12.0f,
                  "App rolled back to last working generation. Press Esc or Dismiss, or save a fix to auto-clear.",
-                 (DrawColor){142, 148, 160, 255});
+                 th->text_dim);
 }
 #endif /* !FASTC_STANDALONE */
 
@@ -1996,12 +1905,13 @@ static int gl_draw_wrapped_lines(int font_tag, int x, int y, int max_w, int line
 }
 
 static void render_launcher(int w, int h) {
+    const UITheme *th = ui_theme();
     LaunchLayout L = launch_layout(w, h);
     DrawRect panel = L.panel, list = L.list, right = L.right;
-    DrawColor bg = {24, 27, 33, 255}, card = {30, 34, 42, 255}, seam = {56, 63, 76, 255};
-    DrawColor fg = {234, 239, 248, 255}, muted = {152, 166, 188, 255};
-    DrawColor err_bg = {52, 26, 28, 255}, err_fg = {255, 162, 152, 255}, err_hdr = {255, 114, 108, 255};
-    DrawColor warn_fg = {246, 206, 126, 255}, ok_fg = {132, 214, 184, 255};
+    DrawColor bg = th->canvas_bg, card = th->panel_bg, seam = th->seam;
+    DrawColor fg = th->text, muted = th->text_muted;
+    DrawColor err_bg = th->danger_bg, err_fg = th->err, err_hdr = th->danger_border;
+    DrawColor warn_fg = th->warn, ok_fg = th->ok;
 
     int n = launcher_count();
     const char *active_base = strrchr(g_rt.app_dir, '/');
@@ -2011,10 +1921,10 @@ static void render_launcher(int w, int h) {
              g_rt.active_gen, n);
 
     begin_frame(w, h);
-    gl_draw_rect(0, 0, w, h, (DrawColor){14, 16, 20, 224});
-    gl_draw_rect(panel.x - 1, panel.y - 1, panel.w + 2, panel.h + 2, seam);
+    gl_draw_rect(0, 0, w, h, th->scrim);
+    gl_draw_rect(panel.x - 1, panel.y - 1, panel.w + 2, panel.h + 2, th->popup_border);
     gl_draw_rect(panel.x, panel.y, panel.w, panel.h, bg);
-    gl_draw_rect(panel.x, panel.y, panel.w, 42, card);
+    gl_draw_rect(panel.x, panel.y, panel.w, 42, th->chrome_bg);
     gl_draw_rect(panel.x, panel.y + 42, panel.w, 1, seam);
     gl_draw_text(1, (float)(panel.x + 16), (float)(panel.y + 11), 18, title, fg);
 
@@ -2030,23 +1940,23 @@ static void render_launcher(int w, int h) {
         const char *base = strrchr(path, '/');
         int is_cur = (strcmp(path, g_rt.app_dir) == 0);
         if (i == launch_index)
-            gl_draw_rect(list.x, y, list.w, LAUNCH_ROW, (DrawColor){46, 68, 98, 255});
+            gl_draw_rect(list.x, y, list.w, LAUNCH_ROW, th->row_selected);
         else if (row & 1)
-            gl_draw_rect(list.x, y, list.w, LAUNCH_ROW, (DrawColor){34, 38, 47, 255});
+            gl_draw_rect(list.x, y, list.w, LAUNCH_ROW, th->sunken_bg);
         int x = list.x + 10;
         if (is_cur) {
             gl_draw_text(1, (float)x, (float)(y + 6), 12, "ACTIVE", ok_fg);
             x += 54;
         } else if (launcher_recent(i)) {
-            gl_draw_text(0, (float)x, (float)(y + 6), 12, "Recent", (DrawColor){142, 190, 232, 255});
+            gl_draw_text(0, (float)x, (float)(y + 6), 12, "Recent", th->focus_border);
             x += 50;
         }
         gl_draw_text(1, (float)x, (float)(y + 4), 15, (base && base[1]) ? base + 1 : path, fg);
         gl_draw_text(0, (float)(list.x + 10), (float)(y + 24), 12, path, muted);
 
         DrawRect nb = launch_new_win_btn_rect(list, y);
-        gl_draw_rect(nb.x - 1, nb.y - 1, nb.w + 2, nb.h + 2, seam);
-        gl_draw_rect(nb.x, nb.y, nb.w, nb.h, (i == launch_index) ? (DrawColor){58, 74, 96, 255} : (DrawColor){39, 44, 54, 255});
+        gl_draw_rect(nb.x - 1, nb.y - 1, nb.w + 2, nb.h + 2, th->border);
+        gl_draw_rect(nb.x, nb.y, nb.w, nb.h, (i == launch_index) ? th->control_hot_bg : th->control_bg);
         gl_draw_text(0, (float)(nb.x + 8), (float)(nb.y + 5), 12, "New Window", fg);
     }
     render_flush_all();
@@ -2076,7 +1986,7 @@ static void render_launcher(int w, int h) {
     if (rh > 48) {
         gl_draw_rect(right.x - 1, ry - 1, right.w + 2, rh + 2, seam);
         gl_draw_rect(right.x, ry, right.w, rh, card);
-        gl_draw_rect(right.x, ry, right.w, 28, (DrawColor){36, 41, 50, 255});
+        gl_draw_rect(right.x, ry, right.w, 28, th->chrome_bg);
         gl_draw_rect(right.x, ry + 28, right.w, 1, seam);
         char log_hdr[64];
         u32 ev_n = host_event_count();
@@ -2721,17 +2631,29 @@ int backend_init(int headless, int win_w, int win_h) {
         if (fbcs) XFree(fbcs);
 
         b32 gl_ok = 0;
+        const char *sw_gl_name = NULL;
         if (g_win && g_glc) {
             g_x11_last_error = 0;
             if (glXMakeCurrent(g_dpy, g_win, g_glc) && g_x11_last_error == 0) {
                 XSync(g_dpy, False);
-                if (g_x11_last_error == 0 && sdf_init()) {
+                const char *gl_ren = (const char *)glGetString(GL_RENDERER);
+                const char *force_gl = getenv("FASTC_FORCE_GL");
+                b32 want_force_gl = (force_gl && force_gl[0] == '1') ? 1 : 0;
+                if (gl_ren && !want_force_gl &&
+                    (strstr(gl_ren, "llvmpipe") || strstr(gl_ren, "softpipe") || strstr(gl_ren, "swrast"))) {
+                    sw_gl_name = gl_ren;
+                } else if (g_x11_last_error == 0 && sdf_init()) {
                     gl_ok = 1;
                 }
             }
         }
         if (!gl_ok) {
-            fprintf(stderr, "host: OpenGL 3.3 unavailable, falling back to pure-CPU XImage software renderer\n");
+            if (sw_gl_name) {
+                fprintf(stderr, "host: software GL (%s) detected, using fast pure-CPU XImage renderer (FASTC_FORCE_GL=1 to override)\n",
+                        sw_gl_name);
+            } else {
+                fprintf(stderr, "host: OpenGL 3.3 unavailable, falling back to pure-CPU XImage software renderer\n");
+            }
             if (g_glc) {
                 g_x11_last_error = 0;
                 glXMakeCurrent(g_dpy, None, NULL);
@@ -3361,9 +3283,6 @@ static void xdnd_receive_drop(const XSelectionEvent *ev) {
 void backend_pump_events(void) {
     if (g_headless || !g_dpy) return;
     if (!XPending(g_dpy)) return;
-    /* Authoritative geometry sync: ConfigureNotify can be missed/coalesced
-       (and split-mode Guests never see X11 at all), so re-read when events arrive. */
-    sync_window_geometry();
 #ifdef USE_LIBTCC_JIT
     if (launcher_visible()) launch_clear_input();
 #endif

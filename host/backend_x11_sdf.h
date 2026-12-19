@@ -14,6 +14,7 @@ static struct {
     GLint       u_viewport;
     GLuint      quad_program, quad_vao, quad_buffer;
     GLint       quad_u_viewport, quad_u_tex, quad_u_textured;
+    GLsizeiptr  buf_cap, quad_buf_cap;
     f32         vp_w, vp_h;
     GLsizei     count;
     DrawSDFRect instances[SDF_CAPACITY];
@@ -239,11 +240,17 @@ static void sdf_set_viewport(i32 w, i32 h) {
 
 static void sdf_flush(void) {
     if (!g_sdf.count) return;
+    GLsizeiptr bytes = g_sdf.count * (GLsizeiptr)sizeof(DrawSDFRect);
     glUseProgram(g_sdf.program);
     glUniform2f(g_sdf.u_viewport, g_sdf.vp_w, g_sdf.vp_h);
     glBindVertexArray(g_sdf.vao);
     glBindBuffer(GL_ARRAY_BUFFER, g_sdf.buffer);
-    glBufferData(GL_ARRAY_BUFFER, g_sdf.count * (GLsizeiptr)sizeof(DrawSDFRect), g_sdf.instances, GL_STREAM_DRAW);
+    if (bytes > g_sdf.buf_cap) {
+        glBufferData(GL_ARRAY_BUFFER, bytes, g_sdf.instances, GL_STREAM_DRAW);
+        g_sdf.buf_cap = bytes;
+    } else {
+        glBufferSubData(GL_ARRAY_BUFFER, 0, bytes, g_sdf.instances);
+    }
     glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, g_sdf.count);
     glBindBuffer(GL_ARRAY_BUFFER, 0);
     glBindVertexArray(0);
@@ -253,6 +260,7 @@ static void sdf_flush(void) {
 
 static void quad_flush_verts(const CoreQuadVert *verts, i32 vert_count, GLuint tex) {
     if (!verts || vert_count <= 0) return;
+    GLsizeiptr bytes = (GLsizeiptr)vert_count * (GLsizeiptr)sizeof(CoreQuadVert);
     glUseProgram(g_sdf.quad_program);
     glUniform2f(g_sdf.quad_u_viewport, g_sdf.vp_w, g_sdf.vp_h);
     glUniform1i(g_sdf.quad_u_textured, tex ? 1 : 0);
@@ -263,8 +271,12 @@ static void quad_flush_verts(const CoreQuadVert *verts, i32 vert_count, GLuint t
     }
     glBindVertexArray(g_sdf.quad_vao);
     glBindBuffer(GL_ARRAY_BUFFER, g_sdf.quad_buffer);
-    glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)vert_count * (GLsizeiptr)sizeof(CoreQuadVert),
-                 verts, GL_STREAM_DRAW);
+    if (bytes > g_sdf.quad_buf_cap) {
+        glBufferData(GL_ARRAY_BUFFER, bytes, verts, GL_STREAM_DRAW);
+        g_sdf.quad_buf_cap = bytes;
+    } else {
+        glBufferSubData(GL_ARRAY_BUFFER, 0, bytes, verts);
+    }
     glDrawArrays(GL_TRIANGLES, 0, vert_count);
     glBindBuffer(GL_ARRAY_BUFFER, 0);
     glBindVertexArray(0);

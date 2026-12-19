@@ -35,6 +35,7 @@
 #include <string.h>
 
 #include "host_internal.h"
+#include "sw_render.h"
 
 #define STB_TRUETYPE_IMPLEMENTATION
 #include "stb_truetype.h"
@@ -200,7 +201,7 @@ static HBITMAP g_sw_bmp = NULL;
 static HBITMAP g_sw_old_bmp = NULL;
 static u32  *g_sw_pixels = NULL;
 static int   g_sw_w = 0, g_sw_h = 0;
-static int   g_sw_clip_x0 = 0, g_sw_clip_y0 = 0, g_sw_clip_x1 = 0, g_sw_clip_y1 = 0;
+static SwCanvas g_sw_canvas = {0};
 static u8   *g_icon_cpu_r8 = NULL;
 static int   g_icon_cpu_cell_px = 0;
 static int   g_icon_cpu_w = 0, g_icon_cpu_h = 0;
@@ -305,7 +306,6 @@ static b32  d3d_init_device(int cw, int ch);
 static void d3d_handle_device_lost(int cw, int ch);
 static void sw_release_dib(void);
 static void sw_rebuild_icon_atlas(void);
-static void sw_draw_sdf(DrawSDFRect r);
 static void sw_draw_text(i32 font_tag, float x, float y, float font_px, const char *str, DrawColor c);
 
 static void init_alpha_gamma(void) {
@@ -1214,11 +1214,15 @@ static void sw_release_dib(void) {
     g_sw_pixels = NULL;
     g_sw_w = 0;
     g_sw_h = 0;
+    sw_canvas_init(&g_sw_canvas, NULL, 0, 0, g_dpi_scale);
 }
 
 static b32 sw_ensure_dib(int w, int h) {
     if (w <= 0 || h <= 0 || !g_hwnd) return 0;
-    if (g_sw_pixels && g_sw_dc && g_sw_w == w && g_sw_h == h) return 1;
+    if (g_sw_pixels && g_sw_dc && g_sw_w == w && g_sw_h == h) {
+        g_sw_canvas.dpi_scale = g_dpi_scale;
+        return 1;
+    }
     sw_release_dib();
     HDC screen_dc = GetDC(g_hwnd);
     if (!screen_dc) return 0;
@@ -1248,6 +1252,7 @@ static b32 sw_ensure_dib(int w, int h) {
     g_sw_pixels = (u32 *)bits;
     g_sw_w = w;
     g_sw_h = h;
+    sw_canvas_init(&g_sw_canvas, g_sw_pixels, w, h, g_dpi_scale);
     return 1;
 }
 
@@ -1269,148 +1274,6 @@ static void sw_rebuild_icon_atlas(void) {
     g_icon_cpu_cell_px = cell_px;
     g_icon_cpu_w = aw;
     g_icon_cpu_h = ah;
-}
-
-static u32 sw_pack_rgb(u32 r, u32 g, u32 b) {
-    return (r << 16) | (g << 8) | b;
-}
-
-static u32 sw_blend_px(u32 dst, u32 sr, u32 sg, u32 sb, u32 sa) {
-    if (sa == 0) return dst;
-    if (sa >= 255) return sw_pack_rgb(sr, sg, sb);
-    u32 inv = 255u - sa;
-    u32 dr = (dst >> 16) & 0xFFu;
-    u32 dg = (dst >> 8) & 0xFFu;
-    u32 db = dst & 0xFFu;
-    u32 r = (sr * sa + dr * inv + 127u) / 255u;
-    u32 g = (sg * sa + dg * inv + 127u) / 255u;
-    u32 b = (sb * sa + db * inv + 127u) / 255u;
-    return sw_pack_rgb(r, g, b);
-}
-
-static void sw_clear(u32 rgb) {
-    if (!g_sw_pixels) return;
-    usize n = (usize)g_sw_w * (usize)g_sw_h;
-    for (usize i = 0; i < n; ++i) g_sw_pixels[i] = rgb;
-}
-
-static void sw_set_clip_phys(int x0, int y0, int x1, int y1) {
-    g_sw_clip_x0 = Clamp(0, x0, g_sw_w);
-    g_sw_clip_y0 = Clamp(0, y0, g_sw_h);
-    g_sw_clip_x1 = Clamp(g_sw_clip_x0, x1, g_sw_w);
-    g_sw_clip_y1 = Clamp(g_sw_clip_y0, y1, g_sw_h);
-}
-
-static void sw_set_clip(int x, int y, int w, int h) {
-    int x0 = (int)floorf((float)x * g_dpi_scale + 0.5f);
-    int y0 = (int)floorf((float)y * g_dpi_scale + 0.5f);
-    int x1 = (int)floorf((float)(x + w) * g_dpi_scale + 0.5f);
-    int y1 = (int)floorf((float)(y + h) * g_dpi_scale + 0.5f);
-    sw_set_clip_phys(x0, y0, x1, y1);
-}
-
-static void sw_fill_rect_grad_phys(int x0, int y0, int x1, int y1, DrawColor top, DrawColor bot) {
-    if (!g_sw_pixels || (top.a == 0 && bot.a == 0)) return;
-    int cx0 = Clamp(g_sw_clip_x0, x0, g_sw_clip_x1);
-    int cy0 = Clamp(g_sw_clip_y0, y0, g_sw_clip_y1);
-    int cx1 = Clamp(cx0, x1, g_sw_clip_x1);
-    int cy1 = Clamp(cy0, y1, g_sw_clip_y1);
-    if (cx1 <= cx0 || cy1 <= cy0) return;
-
-    b32 uniform = (top.r == bot.r && top.g == bot.g && top.b == bot.b && top.a == bot.a);
-    if (uniform) {
-        if (top.a == 255) {
-            u32 packed = sw_pack_rgb(top.r, top.g, top.b);
-            for (int y = cy0; y < cy1; ++y) {
-                u32 *row = g_sw_pixels + (usize)y * (usize)g_sw_w;
-                for (int x = cx0; x < cx1; ++x) row[x] = packed;
-            }
-        } else {
-            for (int y = cy0; y < cy1; ++y) {
-                u32 *row = g_sw_pixels + (usize)y * (usize)g_sw_w;
-                for (int x = cx0; x < cx1; ++x) {
-                    row[x] = sw_blend_px(row[x], top.r, top.g, top.b, top.a);
-                }
-            }
-        }
-        return;
-    }
-
-    int h = y1 - y0;
-    float inv_h = h > 1 ? 1.0f / (float)(h - 1) : 0.0f;
-    for (int y = cy0; y < cy1; ++y) {
-        float t = Clamp(0.0f, (float)(y - y0) * inv_h, 1.0f);
-        u32 sr = (u32)((float)top.r + ((float)bot.r - (float)top.r) * t + 0.5f);
-        u32 sg = (u32)((float)top.g + ((float)bot.g - (float)top.g) * t + 0.5f);
-        u32 sb = (u32)((float)top.b + ((float)bot.b - (float)top.b) * t + 0.5f);
-        u32 sa = (u32)((float)top.a + ((float)bot.a - (float)top.a) * t + 0.5f);
-        u32 *row = g_sw_pixels + (usize)y * (usize)g_sw_w;
-        if (sa >= 255) {
-            u32 packed = sw_pack_rgb(sr, sg, sb);
-            for (int x = cx0; x < cx1; ++x) row[x] = packed;
-        } else if (sa > 0) {
-            for (int x = cx0; x < cx1; ++x) {
-                row[x] = sw_blend_px(row[x], sr, sg, sb, sa);
-            }
-        }
-    }
-}
-
-static void sw_draw_rect(float x, float y, float w, float h, DrawColor c) {
-    if (c.a == 0 || w <= 0.0f || h <= 0.0f) return;
-    float s = g_dpi_scale;
-    int x0 = (int)floorf(x * s + 0.5f);
-    int y0 = (int)floorf(y * s + 0.5f);
-    int x1 = (int)floorf((x + w) * s + 0.5f);
-    int y1 = (int)floorf((y + h) * s + 0.5f);
-    if (x1 <= x0) x1 = x0 + 1;
-    if (y1 <= y0) y1 = y0 + 1;
-    sw_fill_rect_grad_phys(x0, y0, x1, y1, c, c);
-}
-
-static float sw_smoothstep(float e0, float e1, float x) {
-    float span = e1 - e0;
-    float t = span > 1e-6f ? Clamp(0.0f, (x - e0) / span, 1.0f) : (x >= e1 ? 1.0f : 0.0f);
-    return t * t * (3.0f - 2.0f * t);
-}
-
-static void sw_blit_r8_mask(const u8 *atlas, int atlas_w, int atlas_h,
-                            int src_x, int src_y, int w, int h,
-                            int dst_x, int dst_y, DrawColor c) {
-    if (!g_sw_pixels || !atlas || c.a == 0 || w <= 0 || h <= 0) return;
-    if (src_x < 0 || src_y < 0 || src_x + w > atlas_w || src_y + h > atlas_h) return;
-    int x0 = Clamp(g_sw_clip_x0, dst_x, g_sw_clip_x1);
-    int y0 = Clamp(g_sw_clip_y0, dst_y, g_sw_clip_y1);
-    int x1 = Clamp(x0, dst_x + w, g_sw_clip_x1);
-    int y1 = Clamp(y0, dst_y + h, g_sw_clip_y1);
-    if (x1 <= x0 || y1 <= y0) return;
-    for (int y = y0; y < y1; ++y) {
-        const u8 *src = atlas + (usize)(src_y + (y - dst_y)) * (usize)atlas_w + (usize)(src_x + (x0 - dst_x));
-        u32 *dst = g_sw_pixels + (usize)y * (usize)g_sw_w + (usize)x0;
-        int n = x1 - x0;
-        for (int i = 0; i < n; ++i) {
-            u32 ma = src[i];
-            if (ma == 0) continue;
-            u32 sa = (ma * (u32)c.a + 127u) / 255u;
-            if (sa > 0) dst[i] = sw_blend_px(dst[i], c.r, c.g, c.b, sa);
-        }
-    }
-}
-
-static void sw_draw_ui_icon(i32 icon_id, DrawRect r, DrawColor c) {
-    if (!g_icon_cpu_r8 || icon_id <= UI_ICON_NONE || icon_id >= ICON_ATLAS_SLOTS ||
-        g_icon_cpu_w <= 0 || r.w <= 0 || r.h <= 0) return;
-    int pitch = g_icon_cpu_cell_px + ICON_PAD_PX * 2;
-    int col = icon_id % ICON_ATLAS_COLS;
-    int row = icon_id / ICON_ATLAS_COLS;
-    int ox = col * pitch + ICON_PAD_PX;
-    int oy = row * pitch + ICON_PAD_PX;
-    float cx = ((float)r.x + (float)r.w * 0.5f) * g_dpi_scale;
-    float cy = ((float)r.y + (float)r.h * 0.5f) * g_dpi_scale;
-    int x0 = (int)floorf(cx - (float)g_icon_cpu_cell_px * 0.5f + 0.5f);
-    int y0 = (int)floorf(cy - (float)g_icon_cpu_cell_px * 0.5f + 0.5f);
-    sw_blit_r8_mask(g_icon_cpu_r8, g_icon_cpu_w, g_icon_cpu_h,
-                    ox, oy, g_icon_cpu_cell_px, g_icon_cpu_cell_px, x0, y0, c);
 }
 
 static void sw_draw_text(i32 font_tag, float x, float y, float font_px, const char *str, DrawColor c) {
@@ -1452,8 +1315,8 @@ static void sw_draw_text(i32 font_tag, float x, float y, float font_px, const ch
             int gh = (int)floorf((g->t1 - g->t0) * (float)FONT_ATLAS_H + 0.5f);
             int dx = (int)floorf(floorf(pen_x + 0.5f) + g->x0 + 0.5f);
             int dy = (int)floorf(base_y + g->y0 + 0.5f);
-            sw_blit_r8_mask(g_atlas.atlas_r8, FONT_ATLAS_W, FONT_ATLAS_H,
-                            ax, ay, gw, gh, dx, dy, c);
+            sw_canvas_blit_r8_mask(&g_sw_canvas, g_atlas.atlas_r8, FONT_ATLAS_W, FONT_ATLAS_H,
+                                   ax, ay, gw, gh, dx, dy, c);
         }
         pen_x += g->xadvance;
         prev_gid = g->glyph_index;
@@ -1565,125 +1428,7 @@ static void d3d_draw_rect(float x, float y, float w, float h, DrawColor c) {
 }
 
 static int sdf_is_flat_vgrad(const DrawSDFRect *r) {
-    return r->border <= 0.0f && r->softness <= 1.25f &&
-           r->radii[0] <= 0.0f && r->radii[1] <= 0.0f &&
-           r->radii[2] <= 0.0f && r->radii[3] <= 0.0f &&
-           r->colors[0].r == r->colors[1].r && r->colors[0].g == r->colors[1].g &&
-           r->colors[0].b == r->colors[1].b && r->colors[0].a == r->colors[1].a &&
-           r->colors[2].r == r->colors[3].r && r->colors[2].g == r->colors[3].g &&
-           r->colors[2].b == r->colors[3].b && r->colors[2].a == r->colors[3].a;
-}
-
-static void sw_draw_sdf(DrawSDFRect r) {
-    if (!g_sw_pixels || !(r.w > 0.0f && r.h > 0.0f)) return;
-    if (sdf_is_flat_vgrad(&r)) {
-        float s = g_dpi_scale;
-        int x0 = (int)floorf(r.x * s + 0.5f);
-        int y0 = (int)floorf(r.y * s + 0.5f);
-        int x1 = (int)floorf((r.x + r.w) * s + 0.5f);
-        int y1 = (int)floorf((r.y + r.h) * s + 0.5f);
-        if (x1 <= x0) x1 = x0 + 1;
-        if (y1 <= y0) y1 = y0 + 1;
-        sw_fill_rect_grad_phys(x0, y0, x1, y1, r.colors[0], r.colors[2]);
-        return;
-    }
-
-    DrawColor c0 = r.colors[0];
-    DrawColor c1 = r.colors[1];
-    DrawColor c2 = r.colors[2];
-    DrawColor c3 = r.colors[3];
-    if (c0.a == 0 && c1.a == 0 && c2.a == 0 && c3.a == 0) return;
-
-    float s = g_dpi_scale;
-    float bx = r.x * s;
-    float by = r.y * s;
-    float bw = r.w * s;
-    float bh = r.h * s;
-    float ext_x = bw * 0.5f;
-    float ext_y = bh * 0.5f;
-    float min_e = ext_x < ext_y ? ext_x : ext_y;
-    float rad[4];
-    float max_r = 0.0f;
-    for (int i = 0; i < 4; ++i) {
-        rad[i] = Clamp(0.0f, r.radii[i] * s, min_e);
-        if (rad[i] > max_r) max_r = rad[i];
-    }
-    float border = r.border > 0.0f ? Max(1.0f, floorf(r.border * s + 0.5f)) : 0.0f;
-    float edge_y = r.softness > 1.25f ? r.softness * s : 0.65f;
-    if (edge_y < 0.5f) edge_y = 0.5f;
-
-    float cx_f = bx + ext_x;
-    float cy_f = by + ext_y;
-    int px0 = Clamp(g_sw_clip_x0, (int)floorf(bx - edge_y), g_sw_clip_x1);
-    int py0 = Clamp(g_sw_clip_y0, (int)floorf(by - edge_y), g_sw_clip_y1);
-    int px1 = Clamp(px0, (int)ceilf(bx + bw + edge_y), g_sw_clip_x1);
-    int py1 = Clamp(py0, (int)ceilf(by + bh + edge_y), g_sw_clip_y1);
-    if (px1 <= px0 || py1 <= py0) return;
-
-    float inv_ex = ext_x > 1e-4f ? 0.5f / ext_x : 0.0f;
-    float inv_ey = ext_y > 1e-4f ? 0.5f / ext_y : 0.0f;
-    b32 has_border = (border > 0.0f && border < min_e);
-    b32 uniform_col = (c0.r == c1.r && c0.g == c1.g && c0.b == c1.b && c0.a == c1.a &&
-                       c0.r == c2.r && c0.g == c2.g && c0.b == c2.b && c0.a == c2.a &&
-                       c0.r == c3.r && c0.g == c3.g && c0.b == c3.b && c0.a == c3.a);
-    u32 packed_u = sw_pack_rgb(c0.r, c0.g, c0.b);
-
-    for (int py = py0; py < py1; ++py) {
-        float p_y = ((float)py + 0.5f) - cy_f;
-        float ap_y = fabsf(p_y);
-        float uv_y = Clamp(0.0f, 0.5f + p_y * inv_ey, 1.0f);
-        u32 *row = g_sw_pixels + (usize)py * (usize)g_sw_w;
-        float r_left = p_y < 0.0f ? rad[0] : rad[3];
-        float r_right = p_y < 0.0f ? rad[1] : rad[2];
-        int fast_x0 = px1;
-        int fast_x1 = px0;
-        if (uniform_col && !has_border && ap_y <= ext_y - max_r - edge_y && ext_x > edge_y) {
-            fast_x0 = Clamp(px0, (int)ceilf(cx_f - (ext_x - edge_y) - 0.5f), px1);
-            fast_x1 = Clamp(fast_x0, (int)floorf(cx_f + (ext_x - edge_y) - 0.5f) + 1, px1);
-        }
-        for (int px = px0; px < px1; ++px) {
-            if (px >= fast_x0 && px < fast_x1) {
-                row[px] = (c0.a == 255) ? packed_u : sw_blend_px(row[px], c0.r, c0.g, c0.b, c0.a);
-                continue;
-            }
-            float p_x = ((float)px + 0.5f) - cx_f;
-            float rad_c = p_x < 0.0f ? r_left : r_right;
-            float qx = fabsf(p_x) - ext_x + rad_c;
-            float qy = ap_y - ext_y + rad_c;
-            float ox = qx > 0.0f ? qx : 0.0f;
-            float oy = qy > 0.0f ? qy : 0.0f;
-            float mq = qx > qy ? qx : qy;
-            float d = sqrtf(ox * ox + oy * oy) + (mq < 0.0f ? mq : 0.0f) - rad_c;
-            float cov = 1.0f - sw_smoothstep(-edge_y, edge_y, d);
-            if (cov <= 0.002f) continue;
-            if (has_border) {
-                cov *= sw_smoothstep(-edge_y, edge_y, d + border);
-                if (cov <= 0.002f) continue;
-            }
-            u32 sr, sg, sb, sa;
-            if (uniform_col) {
-                sr = c0.r;
-                sg = c0.g;
-                sb = c0.b;
-                sa = (u32)((float)c0.a * cov + 0.5f);
-            } else {
-                float uv_x = Clamp(0.0f, 0.5f + p_x * inv_ex, 1.0f);
-                float tr = (float)c0.r + ((float)c1.r - (float)c0.r) * uv_x;
-                float tg = (float)c0.g + ((float)c1.g - (float)c0.g) * uv_x;
-                float tb = (float)c0.b + ((float)c1.b - (float)c0.b) * uv_x;
-                float ta = (float)c0.a + ((float)c1.a - (float)c0.a) * uv_x;
-                float br = (float)c3.r + ((float)c2.r - (float)c3.r) * uv_x;
-                float bg = (float)c3.g + ((float)c2.g - (float)c3.g) * uv_x;
-                float bb = (float)c3.b + ((float)c2.b - (float)c3.b) * uv_x;
-                float ba = (float)c3.a + ((float)c2.a - (float)c3.a) * uv_x;
-                sr = (u32)(tr + (br - tr) * uv_y + 0.5f);
-                sg = (u32)(tg + (bg - tg) * uv_y + 0.5f);
-                sb = (u32)(tb + (bb - tb) * uv_y + 0.5f);
-                sa = (u32)((ta + (ba - ta) * uv_y) * cov + 0.5f);
-            }
-            if (sa > 0) row[px] = sw_blend_px(row[px], sr, sg, sb, sa);
-        }
-    }
+    return sw_canvas__sdf_is_flat_vgrad(r);
 }
 
 static void d3d_draw_ui_icon(i32 icon_id, DrawRect r, DrawColor c) {
@@ -1826,7 +1571,13 @@ static void begin_frame(int win_w, int win_h) {
     vp.Height   = (float)ph;
     vp.MinDepth = 0.0f;
     vp.MaxDepth = 1.0f;
-    float clear_col[4] = { 23.0f / 255.0f, 25.0f / 255.0f, 29.0f / 255.0f, 1.0f };
+    const UITheme *th = ui_theme();
+    float clear_col[4] = {
+        (float)th->canvas_bg.r / 255.0f,
+        (float)th->canvas_bg.g / 255.0f,
+        (float)th->canvas_bg.b / 255.0f,
+        1.0f
+    };
     float blend_f[4]   = { 0.0f, 0.0f, 0.0f, 0.0f };
 
     ID3D11DeviceContext_OMSetRenderTargets(g_ctx, 1, &g_rtv, NULL);
@@ -1918,9 +1669,10 @@ static void render_tooltip(const FrameOutput *out, Vec2 mp, int win_w, int win_h
     if (y + bh > win_h - 6) y = floorf(mp.y - bh - 10.0f);
     if (x < 6) x = 6;
     if (y < 6) y = 6;
-    DrawColor shadow = {0, 0, 0, 128};
-    DrawColor fill   = {24, 28, 36, 248};
-    DrawColor border = {76, 86, 104, 255};
+    const UITheme *th = ui_theme();
+    DrawColor shadow = draw_color(0, 0, 0, th->is_light ? 44 : 128);
+    DrawColor fill   = draw_color(th->popup_bg.r, th->popup_bg.g, th->popup_bg.b, 248);
+    DrawColor border = th->popup_border;
     DrawSDFRect r_sh = {
         x - 2.0f, y + 3.0f, bw + 4.0f, bh + 4.0f,
         {shadow, shadow, shadow, shadow}, {5.0f, 5.0f, 5.0f, 5.0f}, 0.0f, 6.0f
@@ -1934,9 +1686,9 @@ static void render_tooltip(const FrameOutput *out, Vec2 mp, int win_w, int win_h
         {border, border, border, border}, {3.5f, 3.5f, 3.5f, 3.5f}, 1.0f, 0.65f
     };
     if (g_sw_mode) {
-        sw_draw_sdf(r_sh);
-        sw_draw_sdf(r_bg);
-        sw_draw_sdf(r_bd);
+        sw_canvas_draw_sdf(&g_sw_canvas, &r_sh);
+        sw_canvas_draw_sdf(&g_sw_canvas, &r_bg);
+        sw_canvas_draw_sdf(&g_sw_canvas, &r_bd);
     } else {
         d3d_push_sdf(r_sh);
         d3d_push_sdf(r_bg);
@@ -1948,7 +1700,7 @@ static void render_tooltip(const FrameOutput *out, Vec2 mp, int win_w, int win_h
         int copy_n = lens[i] < (int)sizeof(buf) - 1 ? lens[i] : (int)sizeof(buf) - 1;
         memcpy(buf, lines[i], (usize)copy_n);
         buf[copy_n] = '\0';
-        DrawColor tc = i == 0 ? (DrawColor){234, 240, 248, 255} : (DrawColor){166, 178, 196, 255};
+        DrawColor tc = i == 0 ? th->text : th->text_muted;
         if (g_sw_mode) {
             sw_draw_text(2, x + pad_x, y + pad_y + (float)i * line_h, sz, buf, tc);
         } else {
@@ -1966,27 +1718,21 @@ static void sw_render_frame(const DrawStream *ds, const FrameOutput *out, Vec2 m
     g_phys_h = ph;
     if (!sw_ensure_dib(pw, ph)) return;
     sw_rebuild_icon_atlas();
-    sw_set_clip_phys(0, 0, pw, ph);
-    sw_clear(sw_pack_rgb(23u, 25u, 29u));
+    sw_canvas_reset_clip(&g_sw_canvas);
+    sw_canvas_clear(&g_sw_canvas, ui_theme()->canvas_bg);
     if (ds) {
         for (u32 i = 0; i < ds->cmd_count; ++i) {
             const DrawCmd *cmd = &ds->cmds[i];
             switch (cmd->type) {
                 case DRAW_CMD_SDF:
-                    sw_draw_sdf(cmd->u.sdf.rect);
+                    sw_canvas_draw_sdf(&g_sw_canvas, &cmd->u.sdf.rect);
                     break;
-                case DRAW_CMD_CLIP: {
-                    DrawRect r = cmd->u.clip.rect;
-                    if (r.w >= DRAW_STREAM_UNCLIPPED || r.h >= DRAW_STREAM_UNCLIPPED) {
-                        sw_set_clip_phys(0, 0, pw, ph);
-                    } else {
-                        sw_set_clip(r.x, r.y, r.w, r.h);
-                    }
+                case DRAW_CMD_CLIP:
+                    sw_canvas_set_clip(&g_sw_canvas, cmd->u.clip.rect);
                     break;
-                }
                 case DRAW_CMD_RECT: {
                     DrawRect r = cmd->u.rect.rect;
-                    sw_draw_rect((float)r.x, (float)r.y, (float)r.w, (float)r.h, cmd->u.rect.color);
+                    sw_canvas_draw_rect(&g_sw_canvas, (f32)r.x, (f32)r.y, (f32)r.w, (f32)r.h, cmd->u.rect.color);
                     break;
                 }
                 case DRAW_CMD_TEXT: {
@@ -1997,14 +1743,16 @@ static void sw_render_frame(const DrawStream *ds, const FrameOutput *out, Vec2 m
                 }
                 case DRAW_CMD_ICON: {
                     if (cmd->u.icon.id > UI_ICON_NONE) {
-                        sw_draw_ui_icon(cmd->u.icon.id, cmd->u.icon.rect, cmd->u.icon.color);
+                        sw_canvas_draw_icon_atlas(&g_sw_canvas, g_icon_cpu_r8, g_icon_cpu_w, g_icon_cpu_h,
+                                                  g_icon_cpu_cell_px, ICON_PAD_PX, ICON_ATLAS_COLS, ICON_ATLAS_SLOTS,
+                                                  cmd->u.icon.id, cmd->u.icon.rect, cmd->u.icon.color);
                     }
                     break;
                 }
             }
         }
     }
-    sw_set_clip_phys(0, 0, pw, ph);
+    sw_canvas_reset_clip(&g_sw_canvas);
     render_tooltip(out, mp, win_w, win_h);
     HDC dst_dc = GetDC(g_hwnd);
     if (dst_dc) {
