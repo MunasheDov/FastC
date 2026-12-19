@@ -1,0 +1,109 @@
+name: Release Applets
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "apps/*/app.conf"
+    tags:
+      - "*-v*"
+  workflow_dispatch:
+    inputs:
+      app:
+        description: "Specific app name under apps/ (leave blank to release all due apps)"
+        required: false
+        default: ""
+      dry_run:
+        description: "Build & sign without publishing GitHub Releases"
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  plan:
+    name: Discover due applet releases
+    runs-on: ubuntu-latest
+    outputs:
+      apps: ${{ steps.discover.outputs.apps }}
+      has_apps: ${{ steps.discover.outputs.has_apps }}
+    steps:
+      - name: Checkout (with tags)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Determine apps to release
+        id: discover
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ -n "${{ inputs.app }}" ]; then
+            APPS='["${{ inputs.app }}"]'
+          elif [[ "${{ github.ref }}" == refs/tags/*-v* ]]; then
+            TAG="${GITHUB_REF#refs/tags/}"
+            APP_NAME="${TAG%-v*}"
+            APPS="[\"${APP_NAME}\"]"
+          else
+            APPS="$(python3 scripts/release_ci.py --list-due)"
+          fi
+          echo "apps=${APPS}" >> "$GITHUB_OUTPUT"
+          if [ "${APPS}" = "[]" ]; then
+            echo "has_apps=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_apps=true" >> "$GITHUB_OUTPUT"
+          fi
+          echo "Planned releases: ${APPS}"
+
+  release:
+    name: Release ${{ matrix.app }}
+    needs: plan
+    if: needs.plan.outputs.has_apps == 'true'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        app: ${{ fromJson(needs.plan.outputs.apps) }}
+    steps:
+      - name: Checkout (with tags)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install toolchain & dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang lld cmake ninja-build pkg-config \
+            libx11-dev libgl-dev libfreetype-dev \
+            mingw-w64 tcc libtcc-dev zstd
+
+      - name: Materialize Ed25519 signing key (if configured)
+        id: key
+        env:
+          SIGNING_KEY: ${{ secrets.FC_UPDATE_SIGNING_KEY }}
+        run: |
+          if [ -n "$SIGNING_KEY" ]; then
+            printf '%s\n' "$SIGNING_KEY" > "${RUNNER_TEMP}/update_signing.key"
+            chmod 600 "${RUNNER_TEMP}/update_signing.key"
+            echo "path=${RUNNER_TEMP}/update_signing.key" >> "$GITHUB_OUTPUT"
+          else
+            echo "path=" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build, sign & publish ${{ matrix.app }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PRIMARY_URL: ${{ secrets.FC_UPDATE_PRIMARY_URL }}
+        run: |
+          ARGS=(--publish --app "${{ matrix.app }}" --repo "${{ github.repository }}")
+          if [ -n "${{ steps.key.outputs.path }}" ]; then
+            ARGS+=(--key "${{ steps.key.outputs.path }}")
+          fi
+          if [ -n "$PRIMARY_URL" ]; then
+            ARGS+=(--primary-url "$PRIMARY_URL")
+          fi
+          if [ "${{ inputs.dry_run }}" = "true" ]; then
+            ARGS+=(--dry-run)
+          fi
+          python3 scripts/release_ci.py "${ARGS[@]}"

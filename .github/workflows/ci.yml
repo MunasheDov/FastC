@@ -1,0 +1,45 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    name: Native, Win64 & WASM32
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install toolchain & dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang lld cmake ninja-build pkg-config \
+            libx11-dev libgl-dev libfreetype-dev \
+            mingw-w64 tcc libtcc-dev zstd
+
+      - name: Configure & build native host + tests + apps
+        run: |
+          cmake --preset native
+          cmake --build build/native --target build_tests all_apps -j$(nproc)
+
+      - name: Run CTest suite (unit, integration & gates)
+        run: |
+          ctest --preset native -j$(nproc) --output-on-failure
+
+      - name: Cross-build all Win64 standalone apps
+        run: |
+          cmake --preset win64
+          cmake --build build/win64 --target all_apps -j$(nproc)
+
+      - name: Build all freestanding WASM32 apps
+        run: |
+          cmake --preset wasm32
+          cmake --build build/wasm32 --target all_apps -j$(nproc)

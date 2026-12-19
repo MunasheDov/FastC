@@ -2,10 +2,17 @@
 
 FastC runs editable C apps (`apps/<name>/app.c` + `app_state.h`) inside an isolated split-mode Guest supervised by the Host (`bin/fastc`). Bounds traps and fatal signals kill only the Guest; the Host stays alive and emits symbolized diagnostics (file, line, memory/signal analysis, 5-line code snippet, and module call stack).
 
-## 1. Build (only after Host/platform edits, not app edits)
+## 1. Build & Test (CMake + Ninja + CTest; thin `Makefile` shim)
 ```bash
-make fastc
+make fastc                          # or: cmake --preset native && cmake --build build/native --target fastc
+make test-all                       # full parallel suite + test_timings.tsv
+ctest --preset native -j$(nproc)    # direct CTest run (supports -R <regex>, -L unit|integration|gate, --rerun-failed)
+make export APP=musicplayer         # Linux/FreeBSD standalone -> bin/musicplayer
+make export-win APP=musicplayer     # Win64 standalone -> bin/musicplayer.exe
+make wasm APP=tetris                # Freestanding WASM32 -> bin/tetris.wasm
 ```
+- **Adding a new source file:** Add it once in `CMakeLists.txt` (shared `FC_*_SRCS` / library target) — it automatically propagates to `fastc`, standalone exports, Win64, and tests.
+- **Adding a new applet:** Create `apps/<name>/app.c`, `app_state.h`, and `app.conf` (`release = true|false`, `targets`, `services`, `version`). CMake auto-discovers `apps/*/app.conf`, and GitHub Actions (`.github/workflows/release.yml`) automatically releases any `release = true` app when its `version` is bumped.
 
 ## 2. Drive an app headlessly over stdio (fast, deterministic, never hangs)
 Send newline-separated commands (or `;`-batched on one line) and finish with `host_stop`. Each command reply ends with `END`:
@@ -57,7 +64,7 @@ Notes:
 - `ui_clicked` fires on press. Use `undo_push(app, ptr, size)` before mutating `AppState`.
 - `make test-modules` tests `apps/demo` across two generations with a fixed click at `(50, 70)` on `+ Increment` (keep the `+ Increment` button covering `(50, 70)`).
 - Headless verification gates: `make gate` (checks `audit layout`, frame-1 visual-effect `dump layout hash`, Spall latency budgets via `bin/prof_dump --budget`, async `clang` errors, `redirects`/`.managerc_contracts`, style lint, and read-only cross-target `win64`/`wasm32`/`wasm_host.js` syntax checks).
-- Full test suite (parallel, logs per-target wall times to `test_timings.tsv`): `make test-all` (or `make -j$(nproc) build-tests` + individual targets).
+- Full test suite (parallel, logs per-target wall times to `test_timings.tsv`): `make test-all` (or `ctest --preset native -j$(nproc)` / `ctest --preset native -R '^test-musicplayer$'`).
 - Deeper docs (only if needed): `docs/WORKFLOW.md`, `docs/RECOVERY_CONTRACT.md`, `include/fastc.h`.
 
 ### C Style, Portability & HostAPI Checklist
