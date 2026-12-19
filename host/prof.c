@@ -107,7 +107,24 @@ int fastc_prof_init(const char *path) {
             os_dir_ensure_parent(g_path);
             os_file_rename(g_path, prev);
         } else {
-            s8_copy_z(s8_lit("/tmp/fastc_last_run.spall"), g_path, sizeof(g_path));
+            char env_spall[OS_PATH_MAX];
+            if (os_env_get("FASTC_SPALL_PATH", env_spall, sizeof(env_spall)) && env_spall[0]) {
+                s8_copy_z(s8_from_cstr(env_spall), g_path, sizeof(g_path));
+            } else {
+                char raw[64], tag[64];
+                if (!os_env_get("USER", raw, sizeof(raw)) && !os_env_get("LOGNAME", raw, sizeof(raw))) {
+                    cstr_fmt(tag, sizeof(tag), "pid%llu", (u64)os_pid());
+                } else {
+                    usize w = 0;
+                    for (usize i = 0; raw[i] && w + 1 < sizeof(tag); i++) {
+                        u8 c = (u8)raw[i];
+                        tag[w++] = (ascii_is_alnum(c) || c == '_' || c == '-') ? (char)c : '_';
+                    }
+                    tag[w] = '\0';
+                    if (!tag[0]) cstr_fmt(tag, sizeof(tag), "pid%llu", (u64)os_pid());
+                }
+                cstr_fmt(g_path, sizeof(g_path), "/tmp/fastc-%s-last_run.spall", tag);
+            }
         }
     }
     os_dir_ensure_parent(g_path);

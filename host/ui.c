@@ -1305,11 +1305,20 @@ UIWidget *ui_textbox(App *a, const char *key, char *buf, i32 cap) {
         if (ctrl && has_sel && (key_went_down(&a->input, 'c') || key_went_down(&a->input, 'x'))) {
             int is_cut = key_went_down(&a->input, 'x');
             if (a->host && a->host->set_clipboard) {
-                char clip[4096];
-                int cn = Min(sel_hi - sel_lo, (int)sizeof(clip) - 1);
+                int cn = sel_hi - sel_lo;
+                char stack_clip[4096];
+                char *clip = stack_clip;
+                if (cn >= (int)sizeof(stack_clip)) {
+                    clip = (char *)os_mem_alloc((usize)cn + 1);
+                    if (!clip) {
+                        clip = stack_clip;
+                        cn = (int)sizeof(stack_clip) - 1;
+                    }
+                }
                 MemoryCopy(clip, buf + sel_lo, (usize)cn);
                 clip[cn] = '\0';
                 a->host->set_clipboard(clip);
+                if (clip != stack_clip) os_mem_free(clip);
             }
             if (is_cut) {
                 undo_track(a, n->lifetime, 0, buf, cap);
@@ -2154,6 +2163,7 @@ void fastc_init(App *a, DrawStream *ds, const HostAPI *host) {
 void fastc_reset_ui(App *a) {
     if (a->ui) {
         os_mem_free(a->ui->undo.data);
+        os_mem_free(a->ui->undo.targets);
         for (int c = 1; c < UI_OVERLAY_CHUNKS_MAX; c++) {
             os_mem_free(a->ui->overlay_chunks[c]);
             a->ui->overlay_chunks[c] = NULL;

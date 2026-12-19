@@ -35,6 +35,14 @@
 
 /* The JIT and clang checker use project-relative include paths. Resolve
    caller-owned paths before switching to the executable's project root. */
+static int dir_is_present(const char *parent, const char *child) {
+    char path[OS_PATH_MAX];
+    i32 n = cstr_fmt(path, sizeof(path), "%s/%s", parent, child);
+    if (n <= 0 || (usize)n >= sizeof(path)) return 0;
+    OsStat st;
+    return os_stat(path, &st) && st.exists && st.is_dir;
+}
+
 static int startup_paths(int argc, char **argv, char *exe_out, usize exe_cap) {
     char exe[OS_PATH_MAX], root[OS_PATH_MAX], cwd[OS_PATH_MAX];
     if (!os_exe_path(exe, sizeof(exe)) || !os_cwd(cwd, sizeof(cwd))) return 0;
@@ -52,6 +60,10 @@ static int startup_paths(int argc, char **argv, char *exe_out, usize exe_cap) {
     cstr_fmt(root, sizeof(root), "%s/..", exe);
     char resolved[OS_PATH_MAX];
     if (!os_path_realpath(root, resolved, sizeof(resolved))) return 0;
+    if (!dir_is_present(resolved, "apps") && !dir_is_present(resolved, "include")) {
+        /* Installed binary outside a source checkout (e.g. /usr/bin/fastc): stay in cwd. */
+        return 1;
+    }
     for (int i = 1; i + 1 < argc; ++i) {
         int app = cstr_eq(argv[i], "--app");
         if (!app && cstr_cmp(argv[i], "--status-out") != 0) continue;
@@ -69,6 +81,38 @@ static int startup_paths(int argc, char **argv, char *exe_out, usize exe_cap) {
     return os_chdir(resolved);
 }
 
+static void build_default_user_tag(char out[64]) {
+    char raw[64];
+    if (!os_env_get("USER", raw, sizeof(raw)) && !os_env_get("LOGNAME", raw, sizeof(raw))) {
+        cstr_fmt(out, 64, "pid%llu", (u64)os_pid());
+        return;
+    }
+    usize w = 0;
+    for (usize i = 0; raw[i] && w + 1 < 64; i++) {
+        u8 c = (u8)raw[i];
+        out[w++] = (ascii_is_alnum(c) || c == '_' || c == '-') ? (char)c : '_';
+    }
+    out[w] = '\0';
+    if (!out[0]) cstr_fmt(out, 64, "pid%llu", (u64)os_pid());
+}
+
+static const char *build_default_status_path(char out_path[OS_PATH_MAX]) {
+    char state_dir[OS_PATH_MAX];
+    if (os_state_dir(state_dir, sizeof(state_dir))) {
+        char directory[OS_PATH_MAX];
+        i32 length = cstr_fmt(directory, sizeof(directory), "%s/fastc", state_dir);
+        if (length > 0 && length < OS_PATH_MAX - 64 && os_dir_ensure(directory)) {
+            if (cstr_fmt(out_path, OS_PATH_MAX, "%s/fastc.log", directory) < OS_PATH_MAX) {
+                return out_path;
+            }
+        }
+    }
+    char user_tag[64];
+    build_default_user_tag(user_tag);
+    cstr_fmt(out_path, OS_PATH_MAX, "/tmp/fastc-%s.log", user_tag);
+    return out_path;
+}
+
 static int build_handoff_path(char out_path[OS_PATH_MAX]) {
     char state_dir[OS_PATH_MAX];
     if (os_state_dir(state_dir, sizeof(state_dir))) {
@@ -81,8 +125,10 @@ static int build_handoff_path(char out_path[OS_PATH_MAX]) {
             }
         }
     }
-    return cstr_fmt(out_path, OS_PATH_MAX, "/tmp/fastc-handoff-%llu.bin",
-                    (u64)os_pid()) < OS_PATH_MAX;
+    char user_tag[64];
+    build_default_user_tag(user_tag);
+    return cstr_fmt(out_path, OS_PATH_MAX, "/tmp/fastc-%s-handoff-%llu.bin",
+                    user_tag, (u64)os_pid()) < OS_PATH_MAX;
 }
 
 PlatformRuntime g_rt;
@@ -666,11 +712,13 @@ int main(int argc, char **argv) {
         g_rt.sup.exe_mtim.sec = exe_stat.mtime_sec;
         g_rt.sup.exe_mtim.nsec = exe_stat.mtime_nsec;
     }
+    static char default_status_path[OS_PATH_MAX];
+    build_default_status_path(default_status_path);
     g_rt.use_bounds  = 1;
     g_rt.win_w       = 1280;
     g_rt.win_h       = 800;
     g_rt.status_fd   = -1;
-    g_rt.status_path = "/tmp/fastc.log";
+    g_rt.status_path = default_status_path;
     g_rt.running     = 1;
 
     HostCliOpts opts;
@@ -690,7 +738,7 @@ int main(int argc, char **argv) {
         return 2;
     }
 
-    g_rt.status_path = opts.status_out_path ? opts.status_out_path : "/tmp/fastc.log";
+    g_rt.status_path = opts.status_out_path ? opts.status_out_path : default_status_path;
     g_rt.status_fd   = os_file_open_append(g_rt.status_path, 1);
     os_install_quit_signals(&g_rt.running);
 

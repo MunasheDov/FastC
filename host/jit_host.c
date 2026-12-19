@@ -354,7 +354,7 @@ int schema_text_is_valid(const char *path, char *err, usize ecap) {
             "int8", "int16", "int32", "int64", "uint8", "uint16", "uint32", "uint64",
             "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64",
             "f32", "f64", "b32", "byte",
-            "float", "double", "int", "uint", "char", "short", "long", "unsigned", "signed",
+            "float", "double", "int", "uint", "char", "short",
             "bool", "boolean", "real32", "real64", "bound8", "bound16", "bound32", "bound64", NULL
         };
         char *body = (char *)cstr_find(scan, "typedef struct");
@@ -403,7 +403,8 @@ int schema_text_is_valid(const char *path, char *err, usize ecap) {
                             1, 2, 4, 8, 1, 2, 4, 8,
                             1, 2, 4, 8, 1, 2, 4, 8,
                             4, 8, 4, 1,
-                            4, 8, 4, 4, 1, 2, 8, 4, 4, 1, 1, 4, 8, 1, 2, 4, 8
+                            4, 8, 4, 4, 1, 2,
+                            1, 1, 4, 8, 1, 2, 4, 8
                         };
                         int a = 0;
                         while (allowed[a] && !cstr_eq(word, allowed[a])) a++;
@@ -590,23 +591,42 @@ static void bg_clang_worker(const void *raw_req, void *user_ctx) {
     u8 *out_buf = NULL;
     usize out_len = 0;
     i32 exit_code = 0;
-    if (!os_exec_capture_merged(NULL, argv, NULL, 15000, 64 * 1024, &out_buf, &out_len, &exit_code)) {
-        return;
-    }
+    b32 ok = os_exec_capture_merged(NULL, argv, NULL, 15000, 64 * 1024, &out_buf, &out_len, &exit_code);
     int warns = 0, errs = 0;
+    int unavailable = 0;
     char sample[2048];
     StrBuf sb = sb_from_buf(sample, sizeof(sample));
-    s8 rem = s8_from_parts(out_buf, (isize)out_len);
-    while (rem.len > 0) {
-        s8_cut_result ln = s8_cut(rem, '\n');
-        rem = ln.tail;
-        b32 is_warn = s8_find(ln.head, s8_lit("warning:")) >= 0;
-        b32 is_err  = s8_find(ln.head, s8_lit("error:")) >= 0;
-        if (is_warn) warns++;
-        if (is_err)  errs++;
-        if ((is_warn || is_err) && sb.len + 2 < sb.cap) {
-            sb_s8(&sb, ln.head);
-            sb_char(&sb, '\n');
+    if (!ok) {
+        unavailable = 1;
+        errs = 1;
+        sb_cstr(&sb, "clang unavailable: failed to run static checker\n");
+    } else if (exit_code == 127) {
+        unavailable = 1;
+        errs = 1;
+        sb_cstr(&sb, "clang unavailable: 'clang' not found in PATH (exit=127)\n");
+    } else {
+        s8 rem = s8_from_parts(out_buf, (isize)out_len);
+        while (rem.len > 0) {
+            s8_cut_result ln = s8_cut(rem, '\n');
+            rem = ln.tail;
+            b32 is_warn = s8_find(ln.head, s8_lit("warning:")) >= 0;
+            b32 is_err  = s8_find(ln.head, s8_lit("error:")) >= 0;
+            if (is_warn) warns++;
+            if (is_err)  errs++;
+            if ((is_warn || is_err) && sb.len + 2 < sb.cap) {
+                sb_s8(&sb, ln.head);
+                sb_char(&sb, '\n');
+            }
+        }
+        if (exit_code != 0 && errs == 0) {
+            errs = 1;
+            char hdr[128];
+            cstr_fmt(hdr, sizeof(hdr), "clang failed with exit=%d\n", (int)exit_code);
+            sb_cstr(&sb, hdr);
+            if (out_buf && out_len > 0 && sb.len + 2 < sb.cap) {
+                sb_s8(&sb, s8_from_parts(out_buf, (isize)out_len));
+                if (sample[sb.len - 1] != '\n') sb_char(&sb, '\n');
+            }
         }
     }
     os_mem_free(out_buf);
@@ -623,7 +643,11 @@ static void bg_clang_worker(const void *raw_req, void *user_ctx) {
     if (g_rt.sup.clang_mu) os_mutex_unlock(g_rt.sup.clang_mu);
 
     char msg[128];
-    cstr_fmt(msg, sizeof(msg), "STATIC_CHECK gen=%d warnings=%d errors=%d", gen, warns, errs);
+    if (unavailable) {
+        cstr_fmt(msg, sizeof(msg), "STATIC_CHECK gen=%d status=unavailable warnings=%d errors=%d", gen, warns, errs);
+    } else {
+        cstr_fmt(msg, sizeof(msg), "STATIC_CHECK gen=%d warnings=%d errors=%d", gen, warns, errs);
+    }
     platform_emit_status(msg);
     if (sample[0] && g_rt.status_fd >= 0) {
         os_file_write_handle(g_rt.status_fd, sample, cstr_len(sample));

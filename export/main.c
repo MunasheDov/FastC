@@ -5,7 +5,7 @@
  * guest_adapter.c bridges setup/draw to the runtime entry points in-process.
  * Reuses the X11/GL backend + HostAPI services (measure/clipboard/rng/
  * scoped saves) with a minimal frame loop. Build with:
- *   make export APP=tetris        ->  bin/<app>-standalone
+ *   make export APP=tetris        ->  bin/<app>
  * Windows/WASM: same shape (swap backend_x11_gl.c for a platform backend;
  * the seam is backend_init/present/pump/measure only).
  */
@@ -14,6 +14,13 @@
 
 #include "host_internal.h"
 #include "updater.h"
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#include <shellapi.h>
+#endif
 #ifdef FASTC_HAS_APP_ICON
 #include "icon_x11.h"
 #endif
@@ -161,7 +168,72 @@ static u64 now_ns(void) {
 double platform_now_sec(void) { return now_sec(); }
 u64 platform_now_ns(void) { return now_ns(); }
 
+#ifdef _WIN32
+static int win32_utf8_argv(int *out_argc, char ***out_argv) {
+    int wargc = 0;
+    LPWSTR *wargv = CommandLineToArgvW(GetCommandLineW(), &wargc);
+    if (!wargv || wargc <= 0) {
+        if (wargv) LocalFree(wargv);
+        return 0;
+    }
+    char **uargv = (char **)os_mem_calloc((usize)wargc + 1, sizeof(char *));
+    if (!uargv) {
+        LocalFree(wargv);
+        return 0;
+    }
+    for (int i = 0; i < wargc; i++) {
+        int need = WideCharToMultiByte(CP_UTF8, 0, wargv[i], -1, NULL, 0, NULL, NULL);
+        if (need <= 0) {
+            for (int j = 0; j < i; j++) os_mem_free(uargv[j]);
+            os_mem_free(uargv);
+            LocalFree(wargv);
+            return 0;
+        }
+        char *arg = (char *)os_mem_alloc((usize)need);
+        if (!arg || WideCharToMultiByte(CP_UTF8, 0, wargv[i], -1, arg, need, NULL, NULL) <= 0) {
+            os_mem_free(arg);
+            for (int j = 0; j < i; j++) os_mem_free(uargv[j]);
+            os_mem_free(uargv);
+            LocalFree(wargv);
+            return 0;
+        }
+        uargv[i] = arg;
+    }
+    LocalFree(wargv);
+    *out_argc = wargc;
+    *out_argv = uargv;
+    return 1;
+}
+
+static void win32_free_utf8_argv(int argc, char **argv) {
+    if (!argv) return;
+    for (int i = 0; i < argc; i++) os_mem_free(argv[i]);
+    os_mem_free(argv);
+}
+#endif
+
 int main(int argc, char **argv) {
+#ifdef _WIN32
+    int utf8_argc = 0;
+    char **utf8_argv = NULL;
+    int owns_argv = win32_utf8_argv(&utf8_argc, &utf8_argv);
+    if (owns_argv) {
+        argc = utf8_argc;
+        argv = utf8_argv;
+    }
+#endif
+    int exit_code = 0;
+    u8 *arena_mem = NULL;
+#ifndef _WIN32
+    usize arena_total = 0;
+#endif
+    void *state = NULL;
+    DrawStream *ds = NULL;
+    int backend_ready = 0;
+    int media_ready = 0;
+    int updater_ready = 0;
+    int app_ready = 0;
+
     if (fc_upd_boot_begin) {
         fc_upd_boot_begin(FASTC_APP_NAME, FASTC_APP_VERSION, argc, argv);
     }
@@ -184,13 +256,14 @@ int main(int argc, char **argv) {
             }
         } else if (cstr_eq(argv[i], "--help") || cstr_eq(argv[i], "--usage")) {
             os_stdout_fmt("usage: %s [--dir <music_dir>] [--size WxH] [--headless] [--frames N]\n", argv[0]);
-            return 0;
+            goto cleanup;
         }
     }
 
     if (app_api_version() != PLATFORM_PLUGIN_API_VERSION) {
         os_stderr_fmt("ERR standalone api_version mismatch\n");
-        return 1;
+        exit_code = 1;
+        goto cleanup;
     }
 
     /* Initialize Host runtime state BEFORE backend_init (backend updates g_rt.win_w/h & win_geom). */
@@ -204,7 +277,11 @@ int main(int argc, char **argv) {
     cstr_fmt(g_rt.app_c_path, sizeof(g_rt.app_c_path), "%s/app.c", g_app_dir);
     cstr_fmt(g_rt.app_state_path, sizeof(g_rt.app_state_path), "%s/app_state.h", g_app_dir);
 
-    if (!backend_init(headless, win_w, win_h)) return 1;
+    if (!backend_init(headless, win_w, win_h)) {
+        exit_code = 1;
+        goto cleanup;
+    }
+    backend_ready = 1;
 #ifdef FASTC_HAS_APP_ICON
     backend_set_window_icon(FASTC_APP_ICON_ARGB, FASTC_APP_ICON_W, FASTC_APP_ICON_H);
 #endif
@@ -220,6 +297,7 @@ int main(int argc, char **argv) {
     host.audio_stats = host_audio_stats;
     if (media_init && media_api) {
         media_init(headless);
+        media_ready = 1;
         host.media = media_api();
     }
     if (fc_upd_init && fc_upd_api) {
@@ -234,26 +312,39 @@ int main(int argc, char **argv) {
         ucfg.pubkey2_hex = FASTC_UPDATE_PUBKEY2;
         ucfg.argc = argc;
         ucfg.argv = argv;
-        if (fc_upd_init(&ucfg)) host.updater = fc_upd_api();
+        if (fc_upd_init(&ucfg)) {
+            updater_ready = 1;
+            host.updater = fc_upd_api();
+        }
     }
 
     u64 state_sz = app_state_size();
-    void *state = os_mem_calloc(1, (usize)state_sz);
+    state = os_mem_calloc(1, (usize)state_sz);
     if (!state) {
-        if (media_shutdown) media_shutdown();
-        backend_shutdown();
-        return 1;
+        exit_code = 1;
+        goto cleanup;
     }
 
-    DrawStream *ds = &g_rt.draw_stream;
+    ds = &g_rt.draw_stream;
     draw_stream_init(ds);
     Arena *arena = &g_rt.guest.frame_arena;
-    static unsigned char arena_mem[128 * 1024];
-    *arena = arena_from_buffer(arena_mem, sizeof(arena_mem));
+#ifdef _WIN32
+    arena_mem = (u8 *)os_mem_alloc(FRAME_ARENA_SIZE);
+#else
+    usize arena_aligned = 0;
+    arena_mem = (u8 *)os_vm_alloc_guarded(FRAME_ARENA_SIZE, &arena_aligned, &arena_total);
+#endif
+    if (!arena_mem) {
+        os_stderr_fmt("ERR standalone frame arena allocation failed\n");
+        exit_code = 1;
+        goto cleanup;
+    }
+    *arena = arena_from_buffer(arena_mem, FRAME_ARENA_SIZE);
 
     os_install_quit_signals(&g_running);
 
     app_init(state, ds, &host);
+    app_ready = 1;
     if (media_dir_arg && media_set_dir) media_set_dir(media_dir_arg);
 
     double prev_t = now_sec();
@@ -304,7 +395,7 @@ int main(int argc, char **argv) {
 
         int did_present = 0;
         if (should_step) {
-            *arena = arena_from_buffer(arena_mem, sizeof(arena_mem));
+            *arena = arena_from_buffer(arena_mem, FRAME_ARENA_SIZE);
             FrameOutput out = app_step(state, arena, ds, in);
             want_redraw = (!minimized && out.want_continuous_redraw) ? 1 : 0;
             if (want_redraw) settle_frames = 0;
@@ -341,13 +432,23 @@ int main(int argc, char **argv) {
     }
 
     host_clear_dropped_paths();
-    app_shutdown(state);
-    audio_shutdown();
-    if (fc_upd_shutdown) fc_upd_shutdown();
-    if (media_shutdown) media_shutdown();
-    draw_stream_free(ds);
+cleanup:
+    if (app_ready) app_shutdown(state);
+    if (backend_ready) audio_shutdown();
+    if (updater_ready && fc_upd_shutdown) fc_upd_shutdown();
+    if (media_ready && media_shutdown) media_shutdown();
+    if (ds) draw_stream_free(ds);
+    if (arena_mem) {
+#ifdef _WIN32
+        os_mem_free(arena_mem);
+#else
+        os_vm_release(arena_mem, arena_total);
+#endif
+    }
     os_mem_free(state);
-    backend_shutdown();
-    (void)argc;
-    return 0;
+    if (backend_ready) backend_shutdown();
+#ifdef _WIN32
+    if (owns_argv) win32_free_utf8_argv(utf8_argc, utf8_argv);
+#endif
+    return exit_code;
 }

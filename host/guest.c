@@ -1466,7 +1466,35 @@ int guest_run(int ipc_fd, int crash_fd, const char *app_dir) {
     g_rt.win_h = 800;
     g_rt.headless = 1;
     if (!backend_init(1, g_rt.win_w, g_rt.win_h)) return 1;
-    g_rt.status_path = "/tmp/fastc-guest.log";
+    static char guest_status_path[OS_PATH_MAX];
+    {
+        char state_dir[OS_PATH_MAX];
+        int placed = 0;
+        if (os_state_dir(state_dir, sizeof(state_dir))) {
+            char directory[OS_PATH_MAX];
+            i32 dlen = cstr_fmt(directory, sizeof(directory), "%s/fastc", state_dir);
+            if (dlen > 0 && dlen < OS_PATH_MAX - 64 && os_dir_ensure(directory) &&
+                cstr_fmt(guest_status_path, sizeof(guest_status_path), "%s/fastc-guest.log", directory) < OS_PATH_MAX) {
+                placed = 1;
+            }
+        }
+        if (!placed) {
+            char raw[64], tag[64];
+            if (!os_env_get("USER", raw, sizeof(raw)) && !os_env_get("LOGNAME", raw, sizeof(raw))) {
+                cstr_fmt(tag, sizeof(tag), "pid%llu", (u64)os_pid());
+            } else {
+                usize w = 0;
+                for (usize i = 0; raw[i] && w + 1 < sizeof(tag); i++) {
+                    u8 c = (u8)raw[i];
+                    tag[w++] = (ascii_is_alnum(c) || c == '_' || c == '-') ? (char)c : '_';
+                }
+                tag[w] = '\0';
+                if (!tag[0]) cstr_fmt(tag, sizeof(tag), "pid%llu", (u64)os_pid());
+            }
+            cstr_fmt(guest_status_path, sizeof(guest_status_path), "/tmp/fastc-%s-guest.log", tag);
+        }
+    }
+    g_rt.status_path = guest_status_path;
     g_rt.status_fd = os_file_open_append(g_rt.status_path, 1);
     MemoryZero(&g_rt.in.prev_input, sizeof(g_rt.in.prev_input));
     g_rt.in.has_prev_input = 0;
@@ -1553,9 +1581,14 @@ int guest_run(int ipc_fd, int crash_fd, const char *app_dir) {
                 install_project_swap(payload, len);
                 break;
             case GMSG_PREFILL:
-                if (len >= sizeof(FrameInput)) {
-                    MemoryCopy(&cur, payload, sizeof(FrameInput));
-                    have_cur = 1;
+                if (len == sizeof(FrameInput)) {
+                    FrameInput tmp;
+                    MemoryCopy(&tmp, payload, sizeof(FrameInput));
+                    if (tmp.struct_size == 0u || tmp.struct_size == (u32)sizeof(FrameInput)) {
+                        tmp.struct_size = (u32)sizeof(FrameInput);
+                        cur = tmp;
+                        have_cur = 1;
+                    }
                 }
                 break;
             case GMSG_STEP: guest_handle_step(ipc_fd, &cur, &have_cur, guest_debug); break;

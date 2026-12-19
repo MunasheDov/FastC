@@ -84,7 +84,7 @@ typedef struct {
     DrawColor popup_bg;
     DrawColor popup_border;
 } UITheme;
-/* Limits: 1023 authored widgets, 64 nested scopes/defaults, 64 KiB formatted
+/* Limits: 1023 authored widgets, 64 nested scopes/defaults, 256 KiB formatted
  * text per frame. Widget/scope exhaustion and invalid textbox buffers fail
  * deterministically with a diagnostic and abort; formatted text truncates.
  * Match scope operations and keep below the nesting limit.

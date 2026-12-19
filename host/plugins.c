@@ -42,6 +42,11 @@ typedef struct {
     const void *bound_project_view;
     const void *bound_recorder_status;
     const void *bound_control_view;
+    const void *bound_media;
+    const void *bound_media_view;
+    const void *bound_updater;
+    const void *bound_updater_view;
+    const void *bound_server_view;
     const void *bound_app;
     int bound_stage_ok;
 } AuxPluginSlot;
@@ -214,7 +219,7 @@ int plugins_activate_slot(int slot_id, const char *name, const char *dir, int fd
     int migrated = 0;
     LoadedModule staged;
     const LoadedModule *prev = (is_reload && slot->active) ? &slot->mod : NULL;
-    if (!loaded_module_prepare(&staged, fd, schema, prev, 0, &migrated, err, cap)) {
+    if (!loaded_module_prepare(&staged, fd, schema, prev, 1, &migrated, err, cap)) {
         return 0;
     }
 
@@ -254,6 +259,11 @@ int plugins_activate_slot(int slot_id, const char *name, const char *dir, int fd
     slot->bound_project_view = NULL;
     slot->bound_recorder_status = NULL;
     slot->bound_control_view = NULL;
+    slot->bound_media = NULL;
+    slot->bound_media_view = NULL;
+    slot->bound_updater = NULL;
+    slot->bound_updater_view = NULL;
+    slot->bound_server_view = NULL;
     slot->bound_app = NULL;
     slot->bound_stage_ok = 0;
     if (!was_active) {
@@ -573,15 +583,30 @@ static void register_plugin_stage_bounds(AuxPluginSlot *slot) {
     const void *pv = (aux_active_host && aux_active_host->project) ? (const void *)aux_active_host->project->view : NULL;
     const void *rs = (aux_active_host && aux_active_host->recorder) ? (const void *)aux_active_host->recorder->status : NULL;
     const void *cv = (aux_active_host && aux_active_host->control) ? (const void *)aux_active_host->control->view : NULL;
+    const void *md = aux_active_host ? (const void *)aux_active_host->media : NULL;
+    const void *mv = (aux_active_host && aux_active_host->media) ? (const void *)aux_active_host->media->view : NULL;
+    const void *up = aux_active_host ? (const void *)aux_active_host->updater : NULL;
+    const void *uv = (aux_active_host && aux_active_host->updater) ? (const void *)aux_active_host->updater->view : NULL;
+    const void *sv = (aux_active_host && aux_active_host->updater) ? (const void *)aux_active_host->updater->server_view : NULL;
     if (slot->bound_host != aux_active_host ||
         slot->bound_project_view != pv ||
         slot->bound_recorder_status != rs ||
-        slot->bound_control_view != cv) {
+        slot->bound_control_view != cv ||
+        slot->bound_media != md ||
+        slot->bound_media_view != mv ||
+        slot->bound_updater != up ||
+        slot->bound_updater_view != uv ||
+        slot->bound_server_view != sv) {
         loaded_module_register_host_bounds(&slot->mod, aux_active_host);
         slot->bound_host = aux_active_host;
         slot->bound_project_view = pv;
         slot->bound_recorder_status = rs;
         slot->bound_control_view = cv;
+        slot->bound_media = md;
+        slot->bound_media_view = mv;
+        slot->bound_updater = up;
+        slot->bound_updater_view = uv;
+        slot->bound_server_view = sv;
     }
     if (!slot->bound_stage_ok && slot->mod.bound_reg) {
         slot->mod.bound_reg(&g_plugin_stage, sizeof g_plugin_stage);
@@ -788,11 +813,17 @@ typedef struct {
 
 static PreviewApplet g_preview;
 
+extern void fastc_register_bounds(App *app, void (*reg)(void *, usize));
+
 static void preview_register_bounds(PreviewApplet *pv) {
     if (!pv || !pv->mod.bounds || !pv->mod.bound_reg) return;
     ModuleBoundRegFn reg = pv->mod.bound_reg;
     loaded_module_register_host_bounds(&pv->mod, &pv->host_copy);
+    fastc_register_bounds(&pv->app, reg);
     reg(&pv->app, sizeof(pv->app));
+    if (pv->app.window.title) {
+        reg((void *)pv->app.window.title, cstr_len(pv->app.window.title) + 1);
+    }
     reg(&pv->ds, sizeof(pv->ds));
     reg(&pv->frame_arena, sizeof(pv->frame_arena));
     if (pv->arena_mem && pv->arena_cap > 0) reg(pv->arena_mem, pv->arena_cap);

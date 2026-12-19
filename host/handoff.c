@@ -3,6 +3,7 @@
  * and on-disk host binary update detection.
  */
 #include "host_internal.h"
+#include <stddef.h>
 
 enum {
     HOST_HANDOFF_MAGIC   = 0x4643484Fu, /* "FCHO" */
@@ -117,7 +118,7 @@ int host_window_state_save(const WindowGeometry *geom) {
 
 static usize handoff_parse_header(const u8 *buf, usize len, HostHandoffHeader *out) {
     if (!buf || !out) return 0;
-    const usize v2_size = (usize)((uptr)&((HostHandoffHeader *)0)->preview_dir);
+    const usize v2_size = offsetof(HostHandoffHeader, preview_dir);
     if (len < v2_size) return 0;
     MemoryZero(out, sizeof(*out));
     u32 magic = 0, version = 0;

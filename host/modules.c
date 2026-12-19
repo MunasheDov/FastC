@@ -42,6 +42,37 @@ static void module_basename(const char *dir, char *out, usize cap) {
     if (!out[0]) cstr_fmt(out, cap, "app");
 }
 
+static int tcc_dir_has_runtime(const char *dir) {
+    if (!dir || !dir[0]) return 0;
+    char bcheck[OS_PATH_MAX], btexe[OS_PATH_MAX], libtcc1[OS_PATH_MAX];
+    i32 n1 = cstr_fmt(bcheck, sizeof(bcheck), "%s/bcheck.o", dir);
+    i32 n2 = cstr_fmt(btexe, sizeof(btexe), "%s/bt-exe.o", dir);
+    i32 n3 = cstr_fmt(libtcc1, sizeof(libtcc1), "%s/libtcc1.a", dir);
+    if (n1 <= 0 || (usize)n1 >= sizeof(bcheck) ||
+        n2 <= 0 || (usize)n2 >= sizeof(btexe) ||
+        n3 <= 0 || (usize)n3 >= sizeof(libtcc1)) {
+        return 0;
+    }
+    return os_file_readable(bcheck) && os_file_readable(btexe) && os_file_readable(libtcc1);
+}
+
+static const char *resolve_tcc_dir(char *env_buf, usize env_cap) {
+    if (os_env_get("FASTC_TCC_DIR", env_buf, env_cap) && tcc_dir_has_runtime(env_buf)) {
+        return env_buf;
+    }
+    static const char *const candidates[] = {
+        FASTC_TCC_DIR,
+        "/usr/lib/tcc",
+        "/usr/lib/x86_64-linux-gnu/tcc",
+        "/usr/local/lib/tcc",
+        NULL
+    };
+    for (int i = 0; candidates[i]; ++i) {
+        if (tcc_dir_has_runtime(candidates[i])) return candidates[i];
+    }
+    return FASTC_TCC_DIR;
+}
+
 int module_compile(const char *app_dir, const char *probe_source, int bounds,
                    char *err, usize cap) {
     Diagnostics d = {err, cap};
@@ -68,6 +99,9 @@ int module_compile(const char *app_dir, const char *probe_source, int bounds,
         diagnostic(&d, "Cannot initialize libtcc");
         return -1;
     }
+    char tcc_env_dir[OS_PATH_MAX];
+    const char *tcc_dir = resolve_tcc_dir(tcc_env_dir, sizeof(tcc_env_dir));
+    tcc_set_lib_path(s, tcc_dir);
     tcc_set_error_func(s, &d, diagnostic);
     tcc_set_options(s, bounds ? "-g -b -fPIC" : "-g -fPIC");
     int ok = tcc_set_output_type(s, TCC_OUTPUT_DLL) == 0 &&
@@ -77,9 +111,19 @@ int module_compile(const char *app_dir, const char *probe_source, int bounds,
              tcc_add_include_path(s, "third_party/stb") == 0 &&
              tcc_compile_string(s, source) == 0;
     scratch_end(sc);
-    if (ok && bounds)
-        ok = tcc_add_file(s, FASTC_TCC_DIR "/bcheck.o") == 0 &&
-             tcc_add_file(s, FASTC_TCC_DIR "/bt-exe.o") == 0;
+    if (ok && bounds) {
+        char bcheck_path[OS_PATH_MAX], btexe_path[OS_PATH_MAX];
+        i32 n1 = cstr_fmt(bcheck_path, sizeof(bcheck_path), "%s/bcheck.o", tcc_dir);
+        i32 n2 = cstr_fmt(btexe_path, sizeof(btexe_path), "%s/bt-exe.o", tcc_dir);
+        if (n1 <= 0 || (usize)n1 >= sizeof(bcheck_path) ||
+            n2 <= 0 || (usize)n2 >= sizeof(btexe_path)) {
+            diagnostic(&d, "FASTC_TCC_DIR path too long");
+            ok = 0;
+        } else {
+            ok = tcc_add_file(s, bcheck_path) == 0 &&
+                 tcc_add_file(s, btexe_path) == 0;
+        }
+    }
 
     int fd = -1;
     if (ok) {
