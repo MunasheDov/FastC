@@ -44,6 +44,9 @@
 #include "backend_x11_icons.h"
 
 /* ---- GUIDs (defined locally so zero extra dxguid/uuid link deps are needed) ---- */
+static const GUID FASTC_IID_IDXGIFactory = {
+    0x7b7166ecu, 0x21c7u, 0x44aeu, {0xb2u, 0x1au, 0xc9u, 0xaeu, 0x32u, 0x1au, 0xe3u, 0x69u}
+};
 static const GUID FASTC_IID_IDXGIDevice3 = {
     0x6007896cu, 0x3244u, 0x4afdu, {0xbfu, 0x18u, 0xa6u, 0xd3u, 0xbeu, 0xdau, 0x50u, 0x23u}
 };
@@ -189,6 +192,19 @@ static float g_dpi_scale = 1.0f;
 static int   g_phys_w = 0, g_phys_h = 0;
 static int   g_rt_w = 0, g_rt_h = 0;
 static int   g_d3d_ready = 0;
+static b32   g_d3d_device_lost = 0;
+static u32   g_d3d_recovery_attempts = 0;
+static b32   g_sw_mode = 0;
+static HDC   g_sw_dc = NULL;
+static HBITMAP g_sw_bmp = NULL;
+static HBITMAP g_sw_old_bmp = NULL;
+static u32  *g_sw_pixels = NULL;
+static int   g_sw_w = 0, g_sw_h = 0;
+static int   g_sw_clip_x0 = 0, g_sw_clip_y0 = 0, g_sw_clip_x1 = 0, g_sw_clip_y1 = 0;
+static u8   *g_icon_cpu_r8 = NULL;
+static int   g_icon_cpu_cell_px = 0;
+static int   g_icon_cpu_w = 0, g_icon_cpu_h = 0;
+static HMODULE g_imm_mod = NULL;
 static int   g_headless = 0;
 static int   g_has_vsync = 0;
 static HWND  g_hwnd = NULL;
@@ -228,6 +244,7 @@ typedef struct {
     HANDLE         map;
     unsigned char *data;
     usize          size;
+    b32            heap_owned;
 } WinMappedFont;
 
 typedef struct {
@@ -283,6 +300,13 @@ static u8              g_alpha_gamma[256];
 static void quad_flush(void);
 static void sdf_flush(void);
 static void ensure_next_fb_font(void);
+static void d3d_release_all(void);
+static b32  d3d_init_device(int cw, int ch);
+static void d3d_handle_device_lost(int cw, int ch);
+static void sw_release_dib(void);
+static void sw_rebuild_icon_atlas(void);
+static void sw_draw_sdf(DrawSDFRect r);
+static void sw_draw_text(i32 font_tag, float x, float y, float font_px, const char *str, DrawColor c);
 
 static void init_alpha_gamma(void) {
     static int done = 0;
@@ -635,10 +659,64 @@ static int map_win_font_file(const char *path, WinMappedFont *out) {
 
 static void unmap_win_font(WinMappedFont *f) {
     if (!f) return;
-    if (f->data) UnmapViewOfFile(f->data);
+    if (f->heap_owned) {
+        free(f->data);
+    } else if (f->data) {
+        UnmapViewOfFile(f->data);
+    }
     if (f->map) CloseHandle(f->map);
     if (f->file && f->file != INVALID_HANDLE_VALUE) CloseHandle(f->file);
     memset(f, 0, sizeof(*f));
+}
+
+static int load_gdi_font_face(const wchar_t *family, int weight, DWORD pitch_family, WinMappedFont *out) {
+    memset(out, 0, sizeof(*out));
+    HDC hdc = CreateCompatibleDC(NULL);
+    if (!hdc) return 0;
+    HFONT hf = CreateFontW(-16, 0, 0, 0, weight, FALSE, FALSE, FALSE,
+                           DEFAULT_CHARSET, OUT_TT_ONLY_PRECIS, CLIP_DEFAULT_PRECIS,
+                           DEFAULT_QUALITY, pitch_family, family ? family : L"");
+    if (!hf) {
+        DeleteDC(hdc);
+        return 0;
+    }
+    HGDIOBJ old = SelectObject(hdc, hf);
+    DWORD tag = 0;
+    DWORD sz = GetFontData(hdc, 0x66637474u, 0, NULL, 0); /* 'ttcf' for TrueType collections */
+    if (sz != GDI_ERROR && sz > 0 && sz <= 64u * 1024u * 1024u) {
+        tag = 0x66637474u;
+    } else {
+        sz = GetFontData(hdc, 0, 0, NULL, 0);
+        tag = 0;
+    }
+    int ok = 0;
+    if (sz != GDI_ERROR && sz > 0 && sz <= 64u * 1024u * 1024u) {
+        unsigned char *buf = (unsigned char *)malloc((usize)sz);
+        if (buf) {
+            DWORD got = GetFontData(hdc, tag, 0, buf, sz);
+            stbtt_fontinfo test_fi;
+            int off = (got == sz) ? stbtt_GetFontOffsetForIndex(buf, 0) : -1;
+            if (off >= 0 && stbtt_InitFont(&test_fi, buf, off)) {
+                out->data = buf;
+                out->size = (usize)sz;
+                out->heap_owned = 1;
+                ok = 1;
+            } else {
+                free(buf);
+            }
+        }
+    }
+    SelectObject(hdc, old);
+    DeleteObject(hf);
+    DeleteDC(hdc);
+    return ok;
+}
+
+static int try_load_gdi_font(const wchar_t *const *families, int weight, DWORD pitch_family, WinMappedFont *out) {
+    for (int i = 0; families[i]; ++i) {
+        if (load_gdi_font_face(families[i], weight, pitch_family, out)) return 1;
+    }
+    return load_gdi_font_face(L"", weight, pitch_family, out);
 }
 
 static int try_map_win_font(const char *windir, const char *const *names, WinMappedFont *out) {
@@ -655,12 +733,26 @@ static void ensure_next_fb_font(void) {
         "seguisym.ttf", "YuGothM.ttc", "meiryo.ttc", "msyh.ttc",
         "malgun.ttf", "msgothic.ttc", "arial.ttf", NULL
     };
+    static const wchar_t *const gdi_fb_names[] = {
+        L"Segoe UI Symbol", L"Noto Sans CJK JP", L"Noto Sans CJK SC",
+        L"Yu Gothic", L"Meiryo", L"Microsoft YaHei", L"Malgun Gothic",
+        L"DejaVu Sans", NULL
+    };
+    int file_count = (int)ArrayCount(fb_names) - 1;
+    int gdi_count = (int)ArrayCount(gdi_fb_names) - 1;
     char full[512];
-    while (fb_names[g_fb_next_idx] && g_fb_count < WIN_FB_MAX) {
-        const char *fn = fb_names[g_fb_next_idx++];
-        cstr_fmt(full, sizeof(full), "%s/Fonts/%s", g_windir, fn);
+    while (g_fb_next_idx < file_count + gdi_count && g_fb_count < WIN_FB_MAX) {
+        int cur = g_fb_next_idx++;
         WinMappedFont mf;
-        if (!map_win_font_file(full, &mf)) continue;
+        if (cur < file_count) {
+            cstr_fmt(full, sizeof(full), "%s/Fonts/%s", g_windir, fb_names[cur]);
+            if (!map_win_font_file(full, &mf)) continue;
+        } else {
+            if (!load_gdi_font_face(gdi_fb_names[cur - file_count], FW_NORMAL,
+                                    DEFAULT_PITCH | FF_DONTCARE, &mf)) {
+                continue;
+            }
+        }
         int off = stbtt_GetFontOffsetForIndex(mf.data, 0);
         if (off >= 0 && stbtt_InitFont(&g_fb_infos[g_fb_count], mf.data, off)) {
             g_fb_maps[g_fb_count++] = mf;
@@ -681,10 +773,22 @@ static void init_fonts(void) {
     static const char *const reg_names[]  = { "segoeui.ttf", "arial.ttf", "tahoma.ttf", NULL };
     static const char *const bold_names[] = { "segoeuib.ttf", "arialbd.ttf", "tahomabd.ttf", NULL };
     static const char *const mono_names[] = { "consola.ttf", "cour.ttf", "lucon.ttf", NULL };
+    static const wchar_t *const gdi_sans[] = {
+        L"Segoe UI", L"Liberation Sans", L"DejaVu Sans", L"Arial", L"Tahoma", NULL
+    };
+    static const wchar_t *const gdi_mono[] = {
+        L"Consolas", L"DejaVu Sans Mono", L"Liberation Mono", L"Courier New", NULL
+    };
 
-    try_map_win_font(g_windir, reg_names, &g_ttf_reg);
-    try_map_win_font(g_windir, bold_names, &g_ttf_bold);
-    try_map_win_font(g_windir, mono_names, &g_ttf_mono);
+    if (!try_map_win_font(g_windir, reg_names, &g_ttf_reg)) {
+        try_load_gdi_font(gdi_sans, FW_NORMAL, VARIABLE_PITCH | FF_SWISS, &g_ttf_reg);
+    }
+    if (!try_map_win_font(g_windir, bold_names, &g_ttf_bold)) {
+        try_load_gdi_font(gdi_sans, FW_BOLD, VARIABLE_PITCH | FF_SWISS, &g_ttf_bold);
+    }
+    if (!try_map_win_font(g_windir, mono_names, &g_ttf_mono)) {
+        try_load_gdi_font(gdi_mono, FW_NORMAL, FIXED_PITCH | FF_MODERN, &g_ttf_mono);
+    }
     unsigned char *reg_p  = g_ttf_reg.data;
     unsigned char *bold_p = g_ttf_bold.data ? g_ttf_bold.data : reg_p;
     unsigned char *mono_p = g_ttf_mono.data ? g_ttf_mono.data : reg_p;
@@ -718,6 +822,69 @@ static void d3d_release_rtv(void) {
     }
 }
 
+static void d3d_release_all(void) {
+    if (g_atlas.srv) ID3D11ShaderResourceView_Release(g_atlas.srv);
+    if (g_atlas.tex) ID3D11Texture2D_Release(g_atlas.tex);
+    g_atlas.srv = NULL;
+    g_atlas.tex = NULL;
+    if (g_atlas.atlas_r8) {
+        g_atlas.dirty = 1;
+        g_atlas.dirty_y0 = 0;
+        g_atlas.dirty_y1 = FONT_ATLAS_H;
+    }
+    if (g_icon_srv) ID3D11ShaderResourceView_Release(g_icon_srv);
+    if (g_icon_tex) ID3D11Texture2D_Release(g_icon_tex);
+    if (g_white_srv) ID3D11ShaderResourceView_Release(g_white_srv);
+    if (g_white_tex) ID3D11Texture2D_Release(g_white_tex);
+    if (g_quad_vb) ID3D11Buffer_Release(g_quad_vb);
+    if (g_quad_il) ID3D11InputLayout_Release(g_quad_il);
+    if (g_quad_ps) ID3D11PixelShader_Release(g_quad_ps);
+    if (g_quad_vs) ID3D11VertexShader_Release(g_quad_vs);
+    if (g_sdf_vb) ID3D11Buffer_Release(g_sdf_vb);
+    if (g_sdf_il) ID3D11InputLayout_Release(g_sdf_il);
+    if (g_sdf_ps) ID3D11PixelShader_Release(g_sdf_ps);
+    if (g_sdf_vs) ID3D11VertexShader_Release(g_sdf_vs);
+    if (g_cbuf) ID3D11Buffer_Release(g_cbuf);
+    if (g_sampler) ID3D11SamplerState_Release(g_sampler);
+    if (g_depth_off) ID3D11DepthStencilState_Release(g_depth_off);
+    if (g_rast) ID3D11RasterizerState_Release(g_rast);
+    if (g_blend) ID3D11BlendState_Release(g_blend);
+    d3d_release_rtv();
+    if (g_ctx) ID3D11DeviceContext_Release(g_ctx);
+    if (g_swap) IDXGISwapChain_Release(g_swap);
+    if (g_dev) ID3D11Device_Release(g_dev);
+    g_icon_srv = g_white_srv = g_quad_srv = NULL;
+    g_icon_tex = g_white_tex = NULL;
+    g_quad_vb = g_sdf_vb = g_cbuf = NULL;
+    g_quad_il = g_sdf_il = NULL;
+    g_quad_ps = g_sdf_ps = NULL;
+    g_quad_vs = g_sdf_vs = NULL;
+    g_sampler = NULL;
+    g_depth_off = NULL;
+    g_rast = NULL;
+    g_blend = NULL;
+    g_ctx = NULL;
+    g_swap = NULL;
+    g_dev = NULL;
+    g_sdf_count = 0;
+    g_quad_count = 0;
+    g_rt_w = g_rt_h = 0;
+    g_d3d_ready = 0;
+}
+
+static b32 d3d_is_device_lost(HRESULT hr) {
+    return (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET) ? 1 : 0;
+}
+
+static void d3d_disable_alt_enter(IDXGISwapChain *swap, HWND hwnd) {
+    if (!swap || !hwnd) return;
+    IDXGIFactory *factory = NULL;
+    if (SUCCEEDED(IDXGISwapChain_GetParent(swap, &FASTC_IID_IDXGIFactory, (void **)&factory)) && factory) {
+        IDXGIFactory_MakeWindowAssociation(factory, hwnd, DXGI_MWA_NO_ALT_ENTER);
+        IDXGIFactory_Release(factory);
+    }
+}
+
 static int d3d_create_rtv(int w, int h) {
     if (!g_dev || !g_swap || w <= 0 || h <= 0) return 0;
     d3d_release_rtv();
@@ -737,7 +904,13 @@ static void d3d_ensure_size(int w, int h) {
     if (w == g_rt_w && h == g_rt_h && g_rtv) return;
     if (g_ctx) ID3D11DeviceContext_OMSetRenderTargets(g_ctx, 0, NULL, NULL);
     d3d_release_rtv();
-    if (SUCCEEDED(IDXGISwapChain_ResizeBuffers(g_swap, 0, (UINT)w, (UINT)h, DXGI_FORMAT_UNKNOWN, 0))) {
+    HRESULT hr = IDXGISwapChain_ResizeBuffers(g_swap, 0, (UINT)w, (UINT)h, DXGI_FORMAT_UNKNOWN, 0);
+    if (d3d_is_device_lost(hr)) {
+        g_d3d_device_lost = 1;
+        d3d_handle_device_lost(w, h);
+        return;
+    }
+    if (SUCCEEDED(hr)) {
         d3d_create_rtv(w, h);
     }
 }
@@ -958,6 +1131,341 @@ static void d3d_rebuild_icon_atlas(void) {
     free(icon_r8);
 }
 
+static b32 d3d_try_create(D3D_DRIVER_TYPE drv, int cw, int ch) {
+    DXGI_SWAP_CHAIN_DESC scd;
+    memset(&scd, 0, sizeof(scd));
+    scd.BufferDesc.Width = (UINT)Max(1, cw);
+    scd.BufferDesc.Height = (UINT)Max(1, ch);
+    scd.BufferDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    scd.SampleDesc.Count = 1;
+    scd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+    scd.BufferCount = 2;
+    scd.OutputWindow = g_hwnd;
+    scd.Windowed = TRUE;
+    scd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
+
+    static const D3D_FEATURE_LEVEL levels[] = {
+        D3D_FEATURE_LEVEL_11_0,
+        D3D_FEATURE_LEVEL_10_1,
+        D3D_FEATURE_LEVEL_10_0,
+    };
+    D3D_FEATURE_LEVEL got_level = D3D_FEATURE_LEVEL_11_0;
+    HRESULT hr = D3D11CreateDeviceAndSwapChain(
+        NULL, drv, NULL, D3D11_CREATE_DEVICE_SINGLETHREADED,
+        levels, (UINT)ArrayCount(levels), D3D11_SDK_VERSION,
+        &scd, &g_swap, &g_dev, &got_level, &g_ctx);
+    if (FAILED(hr)) {
+        /* Fallback for Windows 7 / older DXGI / Wine without FLIP_DISCARD. */
+        scd.SwapEffect = DXGI_SWAP_EFFECT_DISCARD;
+        scd.BufferCount = 1;
+        hr = D3D11CreateDeviceAndSwapChain(
+            NULL, drv, NULL, D3D11_CREATE_DEVICE_SINGLETHREADED,
+            levels, (UINT)ArrayCount(levels), D3D11_SDK_VERSION,
+            &scd, &g_swap, &g_dev, &got_level, &g_ctx);
+    }
+    if (FAILED(hr) || !g_dev || !g_ctx || !g_swap) {
+        d3d_release_all();
+        return 0;
+    }
+    d3d_disable_alt_enter(g_swap, g_hwnd);
+    if (!d3d_create_rtv(cw, ch) || !d3d_init_pipelines()) {
+        d3d_release_all();
+        return 0;
+    }
+    g_d3d_ready = 1;
+    g_sw_mode = 0;
+    g_has_vsync = 1;
+    d3d_rebuild_icon_atlas();
+    return 1;
+}
+
+static b32 d3d_init_device(int cw, int ch) {
+    if (d3d_try_create(D3D_DRIVER_TYPE_HARDWARE, cw, ch)) return 1;
+    if (d3d_try_create(D3D_DRIVER_TYPE_WARP, cw, ch)) return 1;
+    return 0;
+}
+
+static void d3d_handle_device_lost(int cw, int ch) {
+    d3d_release_all();
+    g_d3d_recovery_attempts++;
+    if (g_d3d_recovery_attempts <= 3u && d3d_init_device(Max(1, cw), Max(1, ch))) {
+        return;
+    }
+    g_sw_mode = 1;
+    g_has_vsync = 0;
+    sw_rebuild_icon_atlas();
+    g_rt.force_redraw = 1;
+}
+
+/* ---- Pure-CPU GDI CreateDIBSection Software Renderer Fallback ---- */
+static void sw_release_dib(void) {
+    if (g_sw_dc && g_sw_old_bmp) {
+        SelectObject(g_sw_dc, g_sw_old_bmp);
+        g_sw_old_bmp = NULL;
+    }
+    if (g_sw_bmp) {
+        DeleteObject(g_sw_bmp);
+        g_sw_bmp = NULL;
+    }
+    if (g_sw_dc) {
+        DeleteDC(g_sw_dc);
+        g_sw_dc = NULL;
+    }
+    g_sw_pixels = NULL;
+    g_sw_w = 0;
+    g_sw_h = 0;
+}
+
+static b32 sw_ensure_dib(int w, int h) {
+    if (w <= 0 || h <= 0 || !g_hwnd) return 0;
+    if (g_sw_pixels && g_sw_dc && g_sw_w == w && g_sw_h == h) return 1;
+    sw_release_dib();
+    HDC screen_dc = GetDC(g_hwnd);
+    if (!screen_dc) return 0;
+    HDC mem_dc = CreateCompatibleDC(screen_dc);
+    ReleaseDC(g_hwnd, screen_dc);
+    if (!mem_dc) return 0;
+
+    BITMAPINFO bmi;
+    memset(&bmi, 0, sizeof(bmi));
+    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bmi.bmiHeader.biWidth = w;
+    bmi.bmiHeader.biHeight = -h; /* top-down */
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biBitCount = 32;
+    bmi.bmiHeader.biCompression = BI_RGB;
+
+    void *bits = NULL;
+    HBITMAP bmp = CreateDIBSection(mem_dc, &bmi, DIB_RGB_COLORS, &bits, NULL, 0);
+    if (!bmp || !bits) {
+        if (bmp) DeleteObject(bmp);
+        DeleteDC(mem_dc);
+        return 0;
+    }
+    g_sw_old_bmp = (HBITMAP)SelectObject(mem_dc, bmp);
+    g_sw_dc = mem_dc;
+    g_sw_bmp = bmp;
+    g_sw_pixels = (u32 *)bits;
+    g_sw_w = w;
+    g_sw_h = h;
+    return 1;
+}
+
+static void sw_rebuild_icon_atlas(void) {
+    int cell_px = icon_cell_for_dpi(g_dpi_scale);
+    if (g_icon_cpu_r8 && g_icon_cpu_cell_px == cell_px) return;
+    free(g_icon_cpu_r8);
+    g_icon_cpu_r8 = NULL;
+    g_icon_cpu_cell_px = 0;
+    g_icon_cpu_w = 0;
+    g_icon_cpu_h = 0;
+    int pitch = cell_px + ICON_PAD_PX * 2;
+    int aw = ICON_ATLAS_COLS * pitch;
+    int ah = ICON_ATLAS_ROWS * pitch;
+    u8 *buf = (u8 *)calloc((usize)aw * (usize)ah, 1);
+    if (!buf) return;
+    icon_atlas_render_alpha(buf, cell_px);
+    g_icon_cpu_r8 = buf;
+    g_icon_cpu_cell_px = cell_px;
+    g_icon_cpu_w = aw;
+    g_icon_cpu_h = ah;
+}
+
+static u32 sw_pack_rgb(u32 r, u32 g, u32 b) {
+    return (r << 16) | (g << 8) | b;
+}
+
+static u32 sw_blend_px(u32 dst, u32 sr, u32 sg, u32 sb, u32 sa) {
+    if (sa == 0) return dst;
+    if (sa >= 255) return sw_pack_rgb(sr, sg, sb);
+    u32 inv = 255u - sa;
+    u32 dr = (dst >> 16) & 0xFFu;
+    u32 dg = (dst >> 8) & 0xFFu;
+    u32 db = dst & 0xFFu;
+    u32 r = (sr * sa + dr * inv + 127u) / 255u;
+    u32 g = (sg * sa + dg * inv + 127u) / 255u;
+    u32 b = (sb * sa + db * inv + 127u) / 255u;
+    return sw_pack_rgb(r, g, b);
+}
+
+static void sw_clear(u32 rgb) {
+    if (!g_sw_pixels) return;
+    usize n = (usize)g_sw_w * (usize)g_sw_h;
+    for (usize i = 0; i < n; ++i) g_sw_pixels[i] = rgb;
+}
+
+static void sw_set_clip_phys(int x0, int y0, int x1, int y1) {
+    g_sw_clip_x0 = Clamp(0, x0, g_sw_w);
+    g_sw_clip_y0 = Clamp(0, y0, g_sw_h);
+    g_sw_clip_x1 = Clamp(g_sw_clip_x0, x1, g_sw_w);
+    g_sw_clip_y1 = Clamp(g_sw_clip_y0, y1, g_sw_h);
+}
+
+static void sw_set_clip(int x, int y, int w, int h) {
+    int x0 = (int)floorf((float)x * g_dpi_scale + 0.5f);
+    int y0 = (int)floorf((float)y * g_dpi_scale + 0.5f);
+    int x1 = (int)floorf((float)(x + w) * g_dpi_scale + 0.5f);
+    int y1 = (int)floorf((float)(y + h) * g_dpi_scale + 0.5f);
+    sw_set_clip_phys(x0, y0, x1, y1);
+}
+
+static void sw_fill_rect_grad_phys(int x0, int y0, int x1, int y1, DrawColor top, DrawColor bot) {
+    if (!g_sw_pixels || (top.a == 0 && bot.a == 0)) return;
+    int cx0 = Clamp(g_sw_clip_x0, x0, g_sw_clip_x1);
+    int cy0 = Clamp(g_sw_clip_y0, y0, g_sw_clip_y1);
+    int cx1 = Clamp(cx0, x1, g_sw_clip_x1);
+    int cy1 = Clamp(cy0, y1, g_sw_clip_y1);
+    if (cx1 <= cx0 || cy1 <= cy0) return;
+
+    b32 uniform = (top.r == bot.r && top.g == bot.g && top.b == bot.b && top.a == bot.a);
+    if (uniform) {
+        if (top.a == 255) {
+            u32 packed = sw_pack_rgb(top.r, top.g, top.b);
+            for (int y = cy0; y < cy1; ++y) {
+                u32 *row = g_sw_pixels + (usize)y * (usize)g_sw_w;
+                for (int x = cx0; x < cx1; ++x) row[x] = packed;
+            }
+        } else {
+            for (int y = cy0; y < cy1; ++y) {
+                u32 *row = g_sw_pixels + (usize)y * (usize)g_sw_w;
+                for (int x = cx0; x < cx1; ++x) {
+                    row[x] = sw_blend_px(row[x], top.r, top.g, top.b, top.a);
+                }
+            }
+        }
+        return;
+    }
+
+    int h = y1 - y0;
+    float inv_h = h > 1 ? 1.0f / (float)(h - 1) : 0.0f;
+    for (int y = cy0; y < cy1; ++y) {
+        float t = Clamp(0.0f, (float)(y - y0) * inv_h, 1.0f);
+        u32 sr = (u32)((float)top.r + ((float)bot.r - (float)top.r) * t + 0.5f);
+        u32 sg = (u32)((float)top.g + ((float)bot.g - (float)top.g) * t + 0.5f);
+        u32 sb = (u32)((float)top.b + ((float)bot.b - (float)top.b) * t + 0.5f);
+        u32 sa = (u32)((float)top.a + ((float)bot.a - (float)top.a) * t + 0.5f);
+        u32 *row = g_sw_pixels + (usize)y * (usize)g_sw_w;
+        if (sa >= 255) {
+            u32 packed = sw_pack_rgb(sr, sg, sb);
+            for (int x = cx0; x < cx1; ++x) row[x] = packed;
+        } else if (sa > 0) {
+            for (int x = cx0; x < cx1; ++x) {
+                row[x] = sw_blend_px(row[x], sr, sg, sb, sa);
+            }
+        }
+    }
+}
+
+static void sw_draw_rect(float x, float y, float w, float h, DrawColor c) {
+    if (c.a == 0 || w <= 0.0f || h <= 0.0f) return;
+    float s = g_dpi_scale;
+    int x0 = (int)floorf(x * s + 0.5f);
+    int y0 = (int)floorf(y * s + 0.5f);
+    int x1 = (int)floorf((x + w) * s + 0.5f);
+    int y1 = (int)floorf((y + h) * s + 0.5f);
+    if (x1 <= x0) x1 = x0 + 1;
+    if (y1 <= y0) y1 = y0 + 1;
+    sw_fill_rect_grad_phys(x0, y0, x1, y1, c, c);
+}
+
+static float sw_smoothstep(float e0, float e1, float x) {
+    float span = e1 - e0;
+    float t = span > 1e-6f ? Clamp(0.0f, (x - e0) / span, 1.0f) : (x >= e1 ? 1.0f : 0.0f);
+    return t * t * (3.0f - 2.0f * t);
+}
+
+static void sw_blit_r8_mask(const u8 *atlas, int atlas_w, int atlas_h,
+                            int src_x, int src_y, int w, int h,
+                            int dst_x, int dst_y, DrawColor c) {
+    if (!g_sw_pixels || !atlas || c.a == 0 || w <= 0 || h <= 0) return;
+    if (src_x < 0 || src_y < 0 || src_x + w > atlas_w || src_y + h > atlas_h) return;
+    int x0 = Clamp(g_sw_clip_x0, dst_x, g_sw_clip_x1);
+    int y0 = Clamp(g_sw_clip_y0, dst_y, g_sw_clip_y1);
+    int x1 = Clamp(x0, dst_x + w, g_sw_clip_x1);
+    int y1 = Clamp(y0, dst_y + h, g_sw_clip_y1);
+    if (x1 <= x0 || y1 <= y0) return;
+    for (int y = y0; y < y1; ++y) {
+        const u8 *src = atlas + (usize)(src_y + (y - dst_y)) * (usize)atlas_w + (usize)(src_x + (x0 - dst_x));
+        u32 *dst = g_sw_pixels + (usize)y * (usize)g_sw_w + (usize)x0;
+        int n = x1 - x0;
+        for (int i = 0; i < n; ++i) {
+            u32 ma = src[i];
+            if (ma == 0) continue;
+            u32 sa = (ma * (u32)c.a + 127u) / 255u;
+            if (sa > 0) dst[i] = sw_blend_px(dst[i], c.r, c.g, c.b, sa);
+        }
+    }
+}
+
+static void sw_draw_ui_icon(i32 icon_id, DrawRect r, DrawColor c) {
+    if (!g_icon_cpu_r8 || icon_id <= UI_ICON_NONE || icon_id >= ICON_ATLAS_SLOTS ||
+        g_icon_cpu_w <= 0 || r.w <= 0 || r.h <= 0) return;
+    int pitch = g_icon_cpu_cell_px + ICON_PAD_PX * 2;
+    int col = icon_id % ICON_ATLAS_COLS;
+    int row = icon_id / ICON_ATLAS_COLS;
+    int ox = col * pitch + ICON_PAD_PX;
+    int oy = row * pitch + ICON_PAD_PX;
+    float cx = ((float)r.x + (float)r.w * 0.5f) * g_dpi_scale;
+    float cy = ((float)r.y + (float)r.h * 0.5f) * g_dpi_scale;
+    int x0 = (int)floorf(cx - (float)g_icon_cpu_cell_px * 0.5f + 0.5f);
+    int y0 = (int)floorf(cy - (float)g_icon_cpu_cell_px * 0.5f + 0.5f);
+    sw_blit_r8_mask(g_icon_cpu_r8, g_icon_cpu_w, g_icon_cpu_h,
+                    ox, oy, g_icon_cpu_cell_px, g_icon_cpu_cell_px, x0, y0, c);
+}
+
+static void sw_draw_text(i32 font_tag, float x, float y, float font_px, const char *str, DrawColor c) {
+    if (!str || !*str || c.a == 0) return;
+    int fk = font_face_kind(font_tag);
+    FontFace *ff = &g_faces[fk];
+    if (!ff->info_ok) return;
+    u32 px_int = font_phys_px(font_tag, font_px);
+    const FontSizeMetric *fm = font_get_metric(fk, px_int);
+    if (!fm) return;
+    const unsigned char *s = (const unsigned char *)str;
+    const unsigned char *end = s + strlen(str);
+    /* Pre-rasterize all glyphs into shared CPU R8 atlas without touching D3D11. */
+    for (int pass = 0; pass < 2; ++pass) {
+        u32 gen0 = g_atlas.reset_gen;
+        for (const unsigned char *p = s; p < end && *p; ) {
+            u32 cp = utf8_next_cp(&p, end);
+            if (cp >= 32) font_get_glyph(fk, px_int, cp, 1);
+        }
+        if (g_atlas.reset_gen == gen0) break;
+    }
+    if (!g_atlas.atlas_r8) return;
+    float pen_x = floorf(x * g_dpi_scale + 0.5f);
+    float base_y = floorf(y * g_dpi_scale + 0.5f) + fm->ascent;
+    int prev_gid = 0;
+    int prev_face = -2;
+    for (const unsigned char *p = s; p < end && *p; ) {
+        u32 cp = utf8_next_cp(&p, end);
+        if (cp < 32) continue;
+        const BakedGlyph *g = font_get_glyph(fk, px_int, cp, 1);
+        if (!g) continue;
+        if (!ff->is_mono && prev_gid && g->glyph_index && g->face_idx == -1 && prev_face == -1) {
+            pen_x += (float)stbtt_GetGlyphKernAdvance(&ff->info, prev_gid, g->glyph_index) * fm->scale;
+        }
+        if (g->x1 > g->x0 && g->y1 > g->y0) {
+            int ax = (int)floorf(g->s0 * (float)FONT_ATLAS_W + 0.5f);
+            int ay = (int)floorf(g->t0 * (float)FONT_ATLAS_H + 0.5f);
+            int gw = (int)floorf((g->s1 - g->s0) * (float)FONT_ATLAS_W + 0.5f);
+            int gh = (int)floorf((g->t1 - g->t0) * (float)FONT_ATLAS_H + 0.5f);
+            int dx = (int)floorf(floorf(pen_x + 0.5f) + g->x0 + 0.5f);
+            int dy = (int)floorf(base_y + g->y0 + 0.5f);
+            sw_blit_r8_mask(g_atlas.atlas_r8, FONT_ATLAS_W, FONT_ATLAS_H,
+                            ax, ay, gw, gh, dx, dy, c);
+        }
+        pen_x += g->xadvance;
+        prev_gid = g->glyph_index;
+        prev_face = g->face_idx;
+    }
+}
+
+static void sw_blit_to_dc(HDC dst_dc) {
+    if (!dst_dc || !g_sw_dc || !g_sw_pixels || g_sw_w <= 0 || g_sw_h <= 0) return;
+    BitBlt(dst_dc, 0, 0, g_sw_w, g_sw_h, g_sw_dc, 0, 0, SRCCOPY);
+}
+
 /* ---- Batched D3D11 Drawing ---- */
 static void sdf_flush(void) {
     if (!g_sdf_count || !g_ctx || !g_d3d_ready) {
@@ -1064,6 +1572,118 @@ static int sdf_is_flat_vgrad(const DrawSDFRect *r) {
            r->colors[0].b == r->colors[1].b && r->colors[0].a == r->colors[1].a &&
            r->colors[2].r == r->colors[3].r && r->colors[2].g == r->colors[3].g &&
            r->colors[2].b == r->colors[3].b && r->colors[2].a == r->colors[3].a;
+}
+
+static void sw_draw_sdf(DrawSDFRect r) {
+    if (!g_sw_pixels || !(r.w > 0.0f && r.h > 0.0f)) return;
+    if (sdf_is_flat_vgrad(&r)) {
+        float s = g_dpi_scale;
+        int x0 = (int)floorf(r.x * s + 0.5f);
+        int y0 = (int)floorf(r.y * s + 0.5f);
+        int x1 = (int)floorf((r.x + r.w) * s + 0.5f);
+        int y1 = (int)floorf((r.y + r.h) * s + 0.5f);
+        if (x1 <= x0) x1 = x0 + 1;
+        if (y1 <= y0) y1 = y0 + 1;
+        sw_fill_rect_grad_phys(x0, y0, x1, y1, r.colors[0], r.colors[2]);
+        return;
+    }
+
+    DrawColor c0 = r.colors[0];
+    DrawColor c1 = r.colors[1];
+    DrawColor c2 = r.colors[2];
+    DrawColor c3 = r.colors[3];
+    if (c0.a == 0 && c1.a == 0 && c2.a == 0 && c3.a == 0) return;
+
+    float s = g_dpi_scale;
+    float bx = r.x * s;
+    float by = r.y * s;
+    float bw = r.w * s;
+    float bh = r.h * s;
+    float ext_x = bw * 0.5f;
+    float ext_y = bh * 0.5f;
+    float min_e = ext_x < ext_y ? ext_x : ext_y;
+    float rad[4];
+    float max_r = 0.0f;
+    for (int i = 0; i < 4; ++i) {
+        rad[i] = Clamp(0.0f, r.radii[i] * s, min_e);
+        if (rad[i] > max_r) max_r = rad[i];
+    }
+    float border = r.border > 0.0f ? Max(1.0f, floorf(r.border * s + 0.5f)) : 0.0f;
+    float edge_y = r.softness > 1.25f ? r.softness * s : 0.65f;
+    if (edge_y < 0.5f) edge_y = 0.5f;
+
+    float cx_f = bx + ext_x;
+    float cy_f = by + ext_y;
+    int px0 = Clamp(g_sw_clip_x0, (int)floorf(bx - edge_y), g_sw_clip_x1);
+    int py0 = Clamp(g_sw_clip_y0, (int)floorf(by - edge_y), g_sw_clip_y1);
+    int px1 = Clamp(px0, (int)ceilf(bx + bw + edge_y), g_sw_clip_x1);
+    int py1 = Clamp(py0, (int)ceilf(by + bh + edge_y), g_sw_clip_y1);
+    if (px1 <= px0 || py1 <= py0) return;
+
+    float inv_ex = ext_x > 1e-4f ? 0.5f / ext_x : 0.0f;
+    float inv_ey = ext_y > 1e-4f ? 0.5f / ext_y : 0.0f;
+    b32 has_border = (border > 0.0f && border < min_e);
+    b32 uniform_col = (c0.r == c1.r && c0.g == c1.g && c0.b == c1.b && c0.a == c1.a &&
+                       c0.r == c2.r && c0.g == c2.g && c0.b == c2.b && c0.a == c2.a &&
+                       c0.r == c3.r && c0.g == c3.g && c0.b == c3.b && c0.a == c3.a);
+    u32 packed_u = sw_pack_rgb(c0.r, c0.g, c0.b);
+
+    for (int py = py0; py < py1; ++py) {
+        float p_y = ((float)py + 0.5f) - cy_f;
+        float ap_y = fabsf(p_y);
+        float uv_y = Clamp(0.0f, 0.5f + p_y * inv_ey, 1.0f);
+        u32 *row = g_sw_pixels + (usize)py * (usize)g_sw_w;
+        float r_left = p_y < 0.0f ? rad[0] : rad[3];
+        float r_right = p_y < 0.0f ? rad[1] : rad[2];
+        int fast_x0 = px1;
+        int fast_x1 = px0;
+        if (uniform_col && !has_border && ap_y <= ext_y - max_r - edge_y && ext_x > edge_y) {
+            fast_x0 = Clamp(px0, (int)ceilf(cx_f - (ext_x - edge_y) - 0.5f), px1);
+            fast_x1 = Clamp(fast_x0, (int)floorf(cx_f + (ext_x - edge_y) - 0.5f) + 1, px1);
+        }
+        for (int px = px0; px < px1; ++px) {
+            if (px >= fast_x0 && px < fast_x1) {
+                row[px] = (c0.a == 255) ? packed_u : sw_blend_px(row[px], c0.r, c0.g, c0.b, c0.a);
+                continue;
+            }
+            float p_x = ((float)px + 0.5f) - cx_f;
+            float rad_c = p_x < 0.0f ? r_left : r_right;
+            float qx = fabsf(p_x) - ext_x + rad_c;
+            float qy = ap_y - ext_y + rad_c;
+            float ox = qx > 0.0f ? qx : 0.0f;
+            float oy = qy > 0.0f ? qy : 0.0f;
+            float mq = qx > qy ? qx : qy;
+            float d = sqrtf(ox * ox + oy * oy) + (mq < 0.0f ? mq : 0.0f) - rad_c;
+            float cov = 1.0f - sw_smoothstep(-edge_y, edge_y, d);
+            if (cov <= 0.002f) continue;
+            if (has_border) {
+                cov *= sw_smoothstep(-edge_y, edge_y, d + border);
+                if (cov <= 0.002f) continue;
+            }
+            u32 sr, sg, sb, sa;
+            if (uniform_col) {
+                sr = c0.r;
+                sg = c0.g;
+                sb = c0.b;
+                sa = (u32)((float)c0.a * cov + 0.5f);
+            } else {
+                float uv_x = Clamp(0.0f, 0.5f + p_x * inv_ex, 1.0f);
+                float tr = (float)c0.r + ((float)c1.r - (float)c0.r) * uv_x;
+                float tg = (float)c0.g + ((float)c1.g - (float)c0.g) * uv_x;
+                float tb = (float)c0.b + ((float)c1.b - (float)c0.b) * uv_x;
+                float ta = (float)c0.a + ((float)c1.a - (float)c0.a) * uv_x;
+                float br = (float)c3.r + ((float)c2.r - (float)c3.r) * uv_x;
+                float bg = (float)c3.g + ((float)c2.g - (float)c3.g) * uv_x;
+                float bb = (float)c3.b + ((float)c2.b - (float)c3.b) * uv_x;
+                float ba = (float)c3.a + ((float)c2.a - (float)c3.a) * uv_x;
+                sr = (u32)(tr + (br - tr) * uv_y + 0.5f);
+                sg = (u32)(tg + (bg - tg) * uv_y + 0.5f);
+                sb = (u32)(tb + (bb - tb) * uv_y + 0.5f);
+                sa = (u32)((ta + (ba - ta) * uv_y) * cov + 0.5f);
+            }
+            if (sa > 0) row[px] = sw_blend_px(row[px], sr, sg, sb, sa);
+        }
+    }
 }
 
 static void d3d_draw_ui_icon(i32 icon_id, DrawRect r, DrawColor c) {
@@ -1267,7 +1887,8 @@ static void render_draw_stream(const DrawStream *ds, int win_w, int win_h, float
 }
 
 static void render_tooltip(const FrameOutput *out, Vec2 mp, int win_w, int win_h) {
-    if (!out || !out->tooltip_text || !out->tooltip_text[0] || !g_rtv) return;
+    if (!out || !out->tooltip_text || !out->tooltip_text[0]) return;
+    if (g_sw_mode ? !g_sw_pixels : !g_rtv) return;
     float sz = (out->font_px > 0.0f) ? Clamp(13.0f, out->font_px, 20.0f) : 15.0f;
     const char *lines[16];
     int lens[16];
@@ -1300,18 +1921,27 @@ static void render_tooltip(const FrameOutput *out, Vec2 mp, int win_w, int win_h
     DrawColor shadow = {0, 0, 0, 128};
     DrawColor fill   = {24, 28, 36, 248};
     DrawColor border = {76, 86, 104, 255};
-    d3d_push_sdf((DrawSDFRect){
+    DrawSDFRect r_sh = {
         x - 2.0f, y + 3.0f, bw + 4.0f, bh + 4.0f,
         {shadow, shadow, shadow, shadow}, {5.0f, 5.0f, 5.0f, 5.0f}, 0.0f, 6.0f
-    });
-    d3d_push_sdf((DrawSDFRect){
+    };
+    DrawSDFRect r_bg = {
         x, y, bw, bh,
         {fill, fill, fill, fill}, {3.5f, 3.5f, 3.5f, 3.5f}, 0.0f, 0.75f
-    });
-    d3d_push_sdf((DrawSDFRect){
+    };
+    DrawSDFRect r_bd = {
         x, y, bw, bh,
         {border, border, border, border}, {3.5f, 3.5f, 3.5f, 3.5f}, 1.0f, 0.65f
-    });
+    };
+    if (g_sw_mode) {
+        sw_draw_sdf(r_sh);
+        sw_draw_sdf(r_bg);
+        sw_draw_sdf(r_bd);
+    } else {
+        d3d_push_sdf(r_sh);
+        d3d_push_sdf(r_bg);
+        d3d_push_sdf(r_bd);
+    }
     for (int i = 0; i < line_count; ++i) {
         if (lens[i] <= 0) continue;
         char buf[256];
@@ -1319,9 +1949,68 @@ static void render_tooltip(const FrameOutput *out, Vec2 mp, int win_w, int win_h
         memcpy(buf, lines[i], (usize)copy_n);
         buf[copy_n] = '\0';
         DrawColor tc = i == 0 ? (DrawColor){234, 240, 248, 255} : (DrawColor){166, 178, 196, 255};
-        d3d_draw_text(2, x + pad_x, y + pad_y + (float)i * line_h, sz, buf, tc);
+        if (g_sw_mode) {
+            sw_draw_text(2, x + pad_x, y + pad_y + (float)i * line_h, sz, buf, tc);
+        } else {
+            d3d_draw_text(2, x + pad_x, y + pad_y + (float)i * line_h, sz, buf, tc);
+        }
     }
-    render_flush_all();
+    if (!g_sw_mode) render_flush_all();
+}
+
+static void sw_render_frame(const DrawStream *ds, const FrameOutput *out, Vec2 mp,
+                            int win_w, int win_h, float font_px) {
+    int pw = g_phys_w > 0 ? g_phys_w : Max(1, (int)floorf((float)win_w * g_dpi_scale + 0.5f));
+    int ph = g_phys_h > 0 ? g_phys_h : Max(1, (int)floorf((float)win_h * g_dpi_scale + 0.5f));
+    g_phys_w = pw;
+    g_phys_h = ph;
+    if (!sw_ensure_dib(pw, ph)) return;
+    sw_rebuild_icon_atlas();
+    sw_set_clip_phys(0, 0, pw, ph);
+    sw_clear(sw_pack_rgb(23u, 25u, 29u));
+    if (ds) {
+        for (u32 i = 0; i < ds->cmd_count; ++i) {
+            const DrawCmd *cmd = &ds->cmds[i];
+            switch (cmd->type) {
+                case DRAW_CMD_SDF:
+                    sw_draw_sdf(cmd->u.sdf.rect);
+                    break;
+                case DRAW_CMD_CLIP: {
+                    DrawRect r = cmd->u.clip.rect;
+                    if (r.w >= DRAW_STREAM_UNCLIPPED || r.h >= DRAW_STREAM_UNCLIPPED) {
+                        sw_set_clip_phys(0, 0, pw, ph);
+                    } else {
+                        sw_set_clip(r.x, r.y, r.w, r.h);
+                    }
+                    break;
+                }
+                case DRAW_CMD_RECT: {
+                    DrawRect r = cmd->u.rect.rect;
+                    sw_draw_rect((float)r.x, (float)r.y, (float)r.w, (float)r.h, cmd->u.rect.color);
+                    break;
+                }
+                case DRAW_CMD_TEXT: {
+                    float px = cmd->u.text.font_px > 0.0f ? cmd->u.text.font_px : font_px;
+                    sw_draw_text(cmd->u.text.font_tag, (float)cmd->u.text.pos.x, (float)cmd->u.text.pos.y,
+                                 px, draw_stream_text_str(ds, cmd), cmd->u.text.color);
+                    break;
+                }
+                case DRAW_CMD_ICON: {
+                    if (cmd->u.icon.id > UI_ICON_NONE) {
+                        sw_draw_ui_icon(cmd->u.icon.id, cmd->u.icon.rect, cmd->u.icon.color);
+                    }
+                    break;
+                }
+            }
+        }
+    }
+    sw_set_clip_phys(0, 0, pw, ph);
+    render_tooltip(out, mp, win_w, win_h);
+    HDC dst_dc = GetDC(g_hwnd);
+    if (dst_dc) {
+        sw_blit_to_dc(dst_dc);
+        ReleaseDC(g_hwnd, dst_dc);
+    }
 }
 
 /* ---- Win32 Clipboard, Cursor & Window Title ---- */
@@ -1406,10 +2095,12 @@ static void win_paste_clipboard(void) {
 
 void backend_set_window_title(const char *title) {
     if (g_headless || !g_hwnd || !title || !title[0]) return;
-    if (strcmp(g_last_title, title) == 0) return;
-    snprintf(g_last_title, sizeof(g_last_title), "%s", title);
+    usize nbytes = win_utf8_prefix((const unsigned char *)title, strlen(title), sizeof(g_last_title) - 1);
+    if (strlen(g_last_title) == nbytes && memcmp(g_last_title, title, nbytes) == 0) return;
+    memcpy(g_last_title, title, nbytes);
+    g_last_title[nbytes] = '\0';
     wchar_t wbuf[256];
-    int n = MultiByteToWideChar(CP_UTF8, 0, title, -1, wbuf, 256);
+    int n = MultiByteToWideChar(CP_UTF8, 0, g_last_title, -1, wbuf, (int)ArrayCount(wbuf));
     if (n > 0) SetWindowTextW(g_hwnd, wbuf);
 }
 
@@ -1660,6 +2351,67 @@ static void queue_utf8_cp(u32 cp) {
 #ifndef WM_DPICHANGED
 #define WM_DPICHANGED 0x02E0
 #endif
+#ifndef WM_IME_STARTCOMPOSITION
+#define WM_IME_STARTCOMPOSITION 0x010D
+#endif
+#ifndef CFS_POINT
+#define CFS_POINT 0x0002
+#endif
+
+typedef HANDLE FASTC_HIMC;
+typedef struct {
+    DWORD dwStyle;
+    POINT ptCurrentPos;
+    RECT  rcArea;
+} FASTC_COMPOSITIONFORM;
+typedef FASTC_HIMC (WINAPI *PFN_ImmGetContext)(HWND);
+typedef BOOL (WINAPI *PFN_ImmSetCompositionWindow)(FASTC_HIMC, FASTC_COMPOSITIONFORM *);
+typedef BOOL (WINAPI *PFN_ImmReleaseContext)(HWND, FASTC_HIMC);
+
+static void win_position_ime_window(HWND hwnd) {
+    static b32 s_imm_tried = 0;
+    static PFN_ImmGetContext s_get_ctx = NULL;
+    static PFN_ImmSetCompositionWindow s_set_comp = NULL;
+    static PFN_ImmReleaseContext s_rel_ctx = NULL;
+    if (!hwnd) return;
+    if (!s_imm_tried) {
+        s_imm_tried = 1;
+        g_imm_mod = LoadLibraryW(L"imm32.dll");
+        if (g_imm_mod) {
+            s_get_ctx = (PFN_ImmGetContext)(void *)GetProcAddress(g_imm_mod, "ImmGetContext");
+            s_set_comp = (PFN_ImmSetCompositionWindow)(void *)GetProcAddress(g_imm_mod, "ImmSetCompositionWindow");
+            s_rel_ctx = (PFN_ImmReleaseContext)(void *)GetProcAddress(g_imm_mod, "ImmReleaseContext");
+        }
+    }
+    if (!s_get_ctx || !s_set_comp || !s_rel_ctx) return;
+    FASTC_HIMC himc = s_get_ctx(hwnd);
+    if (!himc) return;
+    FASTC_COMPOSITIONFORM cf;
+    memset(&cf, 0, sizeof(cf));
+    cf.dwStyle = CFS_POINT;
+    int px = (int)floorf(g_rt.in.mouse_pos.x * g_dpi_scale + 0.5f);
+    int py = (int)floorf(g_rt.in.mouse_pos.y * g_dpi_scale + 0.5f);
+    int max_x = g_phys_w > 16 ? g_phys_w - 16 : 0;
+    int max_y = g_phys_h > 16 ? g_phys_h - 16 : 0;
+    cf.ptCurrentPos.x = Clamp(0, px, max_x);
+    cf.ptCurrentPos.y = Clamp(0, py, max_y);
+    s_set_comp(himc, &cf);
+    s_rel_ctx(hwnd, himc);
+}
+
+static void win_reset_input_state(void) {
+    g_rt.in.pending_mouse_up |= g_rt.in.held_mouse;
+    g_rt.in.held_mouse = 0;
+    g_rt.in.pending_mouse_down = 0;
+    for (int i = 0; i < 4; ++i) {
+        g_rt.in.pending_keys_up[i] |= g_rt.in.held_keys[i];
+        g_rt.in.held_keys[i] = 0;
+        g_rt.in.pending_keys_down[i] = 0;
+        g_rt.in.pending_keys_repeat[i] = 0;
+    }
+    g_high_surrogate = 0;
+    g_rt.force_redraw = 1;
+}
 
 static float win_query_dpi_scale(HWND hwnd) {
     char env_buf[32];
@@ -1709,6 +2461,7 @@ static void d3d_trim_memory(void) {
             IDXGIDevice3_Release(dxgi3);
         }
     }
+    sw_release_dib();
     SetProcessWorkingSetSize(GetCurrentProcess(), (SIZE_T)-1, (SIZE_T)-1);
 }
 
@@ -1750,7 +2503,11 @@ static LRESULT CALLBACK win_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 float ns = Clamp(1.0f, (float)new_dpi / 96.0f, 4.0f);
                 if (fabsf(ns - 1.0f) < 0.03f) ns = 1.0f;
                 g_dpi_scale = ns;
-                d3d_rebuild_icon_atlas();
+                if (g_sw_mode) {
+                    sw_rebuild_icon_atlas();
+                } else {
+                    d3d_rebuild_icon_atlas();
+                }
                 if (g_taskbar_added) {
                     win_taskbar_rebuild_icons();
                     win_taskbar_sync(hwnd, g_last_media_flags);
@@ -1790,6 +2547,29 @@ static LRESULT CALLBACK win_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         case WM_ERASEBKGND:
             return 1;
+        case WM_PAINT: {
+            PAINTSTRUCT ps;
+            HDC hdc = BeginPaint(hwnd, &ps);
+            if (g_sw_mode && hdc && g_sw_pixels) {
+                sw_blit_to_dc(hdc);
+            }
+            EndPaint(hwnd, &ps);
+            return 0;
+        }
+        case WM_CAPTURECHANGED:
+            if ((HWND)lp != hwnd) {
+                g_rt.in.pending_mouse_up |= g_rt.in.held_mouse;
+                g_rt.in.held_mouse = 0;
+                g_rt.in.pending_mouse_down = 0;
+                g_rt.force_redraw = 1;
+            }
+            return 0;
+        case WM_KILLFOCUS:
+            win_reset_input_state();
+            return 0;
+        case WM_IME_STARTCOMPOSITION:
+            win_position_ime_window(hwnd);
+            break;
         case WM_SETCURSOR:
             if (LOWORD(lp) == HTCLIENT && g_win_cursors[g_cur_cursor]) {
                 SetCursor(g_win_cursors[g_cur_cursor]);
@@ -1989,16 +2769,29 @@ int backend_init(int headless, int win_w, int win_h) {
     if (!adj_ok) AdjustWindowRectEx(&rc, style, FALSE, 0);
     int full_w = rc.right - rc.left;
     int full_h = rc.bottom - rc.top;
-    int sx = GetSystemMetrics(SM_CXSCREEN);
-    int sy = GetSystemMetrics(SM_CYSCREEN);
-    if (sx > 200 && full_w > sx - 40) full_w = sx - 40;
-    if (sy > 200 && full_h > sy - 60) full_h = sy - 60;
-    int wx = sx > full_w ? (sx - full_w) / 2 : CW_USEDEFAULT;
-    int wy = sy > full_h ? (sy - full_h) / 2 : CW_USEDEFAULT;
+    POINT cur_pt = { 0, 0 };
+    GetCursorPos(&cur_pt);
+    HMONITOR hmon = MonitorFromPoint(cur_pt, MONITOR_DEFAULTTOPRIMARY);
+    MONITORINFO mi;
+    memset(&mi, 0, sizeof(mi));
+    mi.cbSize = sizeof(mi);
+    RECT work = { 0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN) };
+    if (hmon && GetMonitorInfoW(hmon, &mi)) {
+        work = mi.rcWork;
+    }
+    int mon_w = work.right - work.left;
+    int mon_h = work.bottom - work.top;
+    if (mon_w > 200 && full_w > mon_w - 40) full_w = mon_w - 40;
+    if (mon_h > 200 && full_h > mon_h - 60) full_h = mon_h - 60;
+    int wx = mon_w > full_w ? work.left + (mon_w - full_w) / 2 : work.left;
+    int wy = mon_h > full_h ? work.top + (mon_h - full_h) / 2 : work.top;
 
     g_hwnd = CreateWindowExW(0, wc.lpszClassName, L"Music Player", style,
                              wx, wy, full_w, full_h, NULL, NULL, hinst, NULL);
-    if (!g_hwnd) return 0;
+    if (!g_hwnd) {
+        MessageBoxW(NULL, L"Failed to create application window.", L"FastC Error", MB_OK | MB_ICONERROR);
+        return 0;
+    }
     DragAcceptFiles(g_hwnd, TRUE);
     g_dpi_scale = win_query_dpi_scale(g_hwnd);
 
@@ -2021,51 +2814,25 @@ int backend_init(int headless, int win_w, int win_h) {
         ch = Max(1, (int)(crect.bottom - crect.top));
     }
 
-    DXGI_SWAP_CHAIN_DESC scd;
-    memset(&scd, 0, sizeof(scd));
-    scd.BufferDesc.Width = (UINT)cw;
-    scd.BufferDesc.Height = (UINT)ch;
-    scd.BufferDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
-    scd.SampleDesc.Count = 1;
-    scd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
-    scd.BufferCount = 2;
-    scd.OutputWindow = g_hwnd;
-    scd.Windowed = TRUE;
-    scd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
-
-    static const D3D_FEATURE_LEVEL levels[] = {
-        D3D_FEATURE_LEVEL_11_0,
-        D3D_FEATURE_LEVEL_10_1,
-        D3D_FEATURE_LEVEL_10_0,
-    };
-    D3D_FEATURE_LEVEL got_level = D3D_FEATURE_LEVEL_11_0;
-    HRESULT hr = D3D11CreateDeviceAndSwapChain(
-        NULL, D3D_DRIVER_TYPE_HARDWARE, NULL, D3D11_CREATE_DEVICE_SINGLETHREADED,
-        levels, (UINT)ArrayCount(levels), D3D11_SDK_VERSION,
-        &scd, &g_swap, &g_dev, &got_level, &g_ctx);
-    if (FAILED(hr)) {
-        /* Fallback for Windows 7 / older DXGI / Wine without FLIP_DISCARD. */
-        scd.SwapEffect = DXGI_SWAP_EFFECT_DISCARD;
-        scd.BufferCount = 1;
-        hr = D3D11CreateDeviceAndSwapChain(
-            NULL, D3D_DRIVER_TYPE_HARDWARE, NULL, D3D11_CREATE_DEVICE_SINGLETHREADED,
-            levels, (UINT)ArrayCount(levels), D3D11_SDK_VERSION,
-            &scd, &g_swap, &g_dev, &got_level, &g_ctx);
+    char sw_env[16];
+    b32 force_sw = 0;
+    if (os_env_get("FASTC_SW_RENDER", sw_env, sizeof(sw_env)) && sw_env[0] == '1') {
+        force_sw = 1;
     }
-    if (FAILED(hr)) {
-        hr = D3D11CreateDeviceAndSwapChain(
-            NULL, D3D_DRIVER_TYPE_WARP, NULL, D3D11_CREATE_DEVICE_SINGLETHREADED,
-            levels, (UINT)ArrayCount(levels), D3D11_SDK_VERSION,
-            &scd, &g_swap, &g_dev, &got_level, &g_ctx);
+    g_d3d_recovery_attempts = 0;
+    if (force_sw) {
+        g_sw_mode = 1;
+        g_d3d_ready = 0;
+        g_has_vsync = 0;
+        sw_rebuild_icon_atlas();
+    } else if (d3d_init_device(cw, ch)) {
+        d3d_trim_memory();
+    } else {
+        g_sw_mode = 1;
+        g_d3d_ready = 0;
+        g_has_vsync = 0;
+        sw_rebuild_icon_atlas();
     }
-    if (FAILED(hr) || !g_dev || !g_ctx || !g_swap) return 0;
-
-    if (!d3d_create_rtv(cw, ch)) return 0;
-    g_d3d_ready = d3d_init_pipelines();
-    if (!g_d3d_ready) return 0;
-    d3d_rebuild_icon_atlas();
-    d3d_trim_memory();
-    g_has_vsync = 1;
 
     ShowWindow(g_hwnd, SW_SHOW);
     UpdateWindow(g_hwnd);
@@ -2078,55 +2845,26 @@ int backend_init(int headless, int win_w, int win_h) {
 
 void backend_shutdown(void) {
     if (!g_headless) {
-        if (g_atlas.srv) ID3D11ShaderResourceView_Release(g_atlas.srv);
-        if (g_atlas.tex) ID3D11Texture2D_Release(g_atlas.tex);
-        g_atlas.srv = NULL;
-        g_atlas.tex = NULL;
-        if (g_icon_srv) ID3D11ShaderResourceView_Release(g_icon_srv);
-        if (g_icon_tex) ID3D11Texture2D_Release(g_icon_tex);
-        if (g_white_srv) ID3D11ShaderResourceView_Release(g_white_srv);
-        if (g_white_tex) ID3D11Texture2D_Release(g_white_tex);
-        if (g_quad_vb) ID3D11Buffer_Release(g_quad_vb);
-        if (g_quad_il) ID3D11InputLayout_Release(g_quad_il);
-        if (g_quad_ps) ID3D11PixelShader_Release(g_quad_ps);
-        if (g_quad_vs) ID3D11VertexShader_Release(g_quad_vs);
-        if (g_sdf_vb) ID3D11Buffer_Release(g_sdf_vb);
-        if (g_sdf_il) ID3D11InputLayout_Release(g_sdf_il);
-        if (g_sdf_ps) ID3D11PixelShader_Release(g_sdf_ps);
-        if (g_sdf_vs) ID3D11VertexShader_Release(g_sdf_vs);
-        if (g_cbuf) ID3D11Buffer_Release(g_cbuf);
-        if (g_sampler) ID3D11SamplerState_Release(g_sampler);
-        if (g_depth_off) ID3D11DepthStencilState_Release(g_depth_off);
-        if (g_rast) ID3D11RasterizerState_Release(g_rast);
-        if (g_blend) ID3D11BlendState_Release(g_blend);
-        d3d_release_rtv();
-        if (g_ctx) ID3D11DeviceContext_Release(g_ctx);
-        if (g_swap) IDXGISwapChain_Release(g_swap);
-        if (g_dev) ID3D11Device_Release(g_dev);
-        g_icon_srv = g_white_srv = g_quad_srv = NULL;
-        g_icon_tex = g_white_tex = NULL;
-        g_quad_vb = g_sdf_vb = g_cbuf = NULL;
-        g_quad_il = g_sdf_il = NULL;
-        g_quad_ps = g_sdf_ps = NULL;
-        g_quad_vs = g_sdf_vs = NULL;
-        g_sampler = NULL;
-        g_depth_off = NULL;
-        g_rast = NULL;
-        g_blend = NULL;
-        g_ctx = NULL;
-        g_swap = NULL;
-        g_dev = NULL;
-        g_d3d_ready = 0;
+        d3d_release_all();
+        sw_release_dib();
         win_taskbar_release();
         if (g_hwnd) {
             DestroyWindow(g_hwnd);
             g_hwnd = NULL;
+        }
+        if (g_imm_mod) {
+            FreeLibrary(g_imm_mod);
+            g_imm_mod = NULL;
         }
         if (g_com_init) {
             CoUninitialize();
             g_com_init = 0;
         }
     }
+    free(g_icon_cpu_r8);
+    g_icon_cpu_r8 = NULL;
+    g_icon_cpu_cell_px = 0;
+    g_icon_cpu_w = g_icon_cpu_h = 0;
     free(g_atlas.atlas_r8);
     free(g_atlas.glyphs);
     memset(&g_atlas, 0, sizeof(g_atlas));
@@ -2174,15 +2912,40 @@ int backend_has_vsync(void) {
 }
 
 void backend_present(const DrawStream *ds, const FrameOutput *out, Vec2 mp, int win_w, int win_h) {
-    if (g_headless || !g_swap || !g_d3d_ready) return;
+    if (g_headless) return;
     if (out) {
         backend_sync_window(out);
         backend_set_cursor(out->cursor_kind);
     }
     float font_px = (out && out->font_px > 0.0f) ? out->font_px : 14.0f;
+    if (g_sw_mode) {
+        sw_render_frame(ds, out, mp, win_w, win_h, font_px);
+        return;
+    }
+    if (!g_swap || !g_d3d_ready) return;
+    g_d3d_device_lost = 0;
     render_draw_stream(ds, win_w, win_h, font_px);
+    if (g_d3d_device_lost) {
+        if (g_sw_mode) {
+            sw_render_frame(ds, out, mp, win_w, win_h, font_px);
+        } else {
+            g_rt.force_redraw = 1;
+        }
+        return;
+    }
     render_tooltip(out, mp, win_w, win_h);
-    if (IDXGISwapChain_Present(g_swap, 1, 0) == DXGI_STATUS_OCCLUDED) {
+    HRESULT hr = IDXGISwapChain_Present(g_swap, 1, 0);
+    if (hr == DXGI_STATUS_OCCLUDED) {
+        g_d3d_recovery_attempts = 0;
         Sleep(16);
+    } else if (d3d_is_device_lost(hr)) {
+        d3d_handle_device_lost(g_phys_w, g_phys_h);
+        if (g_sw_mode) {
+            sw_render_frame(ds, out, mp, win_w, win_h, font_px);
+        } else {
+            g_rt.force_redraw = 1;
+        }
+    } else if (SUCCEEDED(hr)) {
+        g_d3d_recovery_attempts = 0;
     }
 }
