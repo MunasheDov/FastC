@@ -14,8 +14,10 @@ jobs:
     name: Native, Win64 & WASM32
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout
+      - name: Checkout (full history for git plugin tests)
         uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
 
       - name: Install toolchain & dependencies
         run: |
@@ -63,12 +65,14 @@ jobs:
           if log.exists():
               txt = log.read_text(encoding="utf-8", errors="replace")
               chunks = re.split(r"-{40,}\n", txt)
-              for ch in chunks:
-                  if "Test Failed." in ch or "Test Timeout." in ch or "***Failed" in ch:
-                      lines = [l for l in ch.splitlines() if l.strip()]
-                      hdr = lines[0] if lines else "CTest failure"
-                      tail = " | ".join(lines[-8:])[:700]
-                      print(f"::error title={hdr}::{tail}")
+              for idx, ch in enumerate(chunks):
+                  if "Test Failed." in ch or "Test Timeout." in ch:
+                      m = re.search(r'"([^"]+)" end time:', ch)
+                      name = m.group(1) if m else "CTest"
+                      out_chunk = chunks[idx - 1] if idx > 0 else ch
+                      lines = [l.strip() for l in out_chunk.splitlines() if l.strip() and l.strip() != "<end of output>"]
+                      tail = " | ".join(lines[-14:])[:900]
+                      print(f"::error title={name}::{tail}")
           PY
           fi
           exit $rc
