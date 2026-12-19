@@ -1,7 +1,7 @@
 /* Direct IPC fault-injection test against real `bin/fastc --guest`:
  * 1. Direct inspection of GuestSnapshotHeader.prev_input in GMSG_STATE_BLOB.
  * 2. Fail-closed rejection of malformed GMSG_RESTORE payloads (truncated, bad
- *    magic, bad version, NaN settings, corrupt Marshal body) without corrupting
+ *    magic, bad version, NaN settings, corrupt FCSC v1 body) without corrupting
  *    live Guest state. */
 #define _GNU_SOURCE
 #include "os.h"
@@ -19,6 +19,7 @@
 #include "fastc.h"
 #include "guest_ipc.h"
 #include "modules.h"
+#include "schema.h"
 
 #define MODULE_SEALS (F_SEAL_WRITE | F_SEAL_GROW | F_SEAL_SHRINK | F_SEAL_SEAL)
 
@@ -102,7 +103,6 @@ static int compile_demo_module(void) {
     assert(tcc_set_output_type(s, TCC_OUTPUT_DLL) == 0);
     assert(tcc_add_include_path(s, "apps/demo") == 0);
     assert(tcc_add_include_path(s, "include") == 0);
-    assert(tcc_add_include_path(s, "third_party/unravel") == 0);
     assert(tcc_add_include_path(s, "third_party/stb") == 0);
     char src[1024];
     cstr_fmt(src, sizeof(src), "#include <app.c>\n"
@@ -190,6 +190,13 @@ int main(void) {
     assert(hdr.prev_input.dt == 0.025f);
     assert((hdr.prev_input.keys_held['k' >> 5] & (1u << ('k' & 31))) != 0);
     assert(cstr_eq(hdr.settings.title, "Counter"));
+    /* Verify primary AppState payload is a valid self-describing FCSC v1 blob. */
+    assert(hdr.app_state_len >= FC_WIRE_HEADER_BYTES);
+    FcWireHeader fc_hdr;
+    assert(fc_schema_validate_blob(snap + sizeof(GuestSnapshotHeader), hdr.app_state_len, &fc_hdr, NULL, 0));
+    assert(fc_hdr.magic[0] == 'F' && fc_hdr.magic[1] == 'C' && fc_hdr.magic[2] == 'S' && fc_hdr.magic[3] == 'C');
+    assert(fc_hdr.wire_ver == FC_WIRE_VER);
+    assert((fc_hdr.flags & FC_WIRE_HAS_TABLE) != 0);
 
     /* Fault injection: malformed GMSG_RESTORE payloads must fail closed. */
     unsigned char tiny[16] = {0};
@@ -216,6 +223,40 @@ int main(void) {
     MemoryCopy(bad, snap, snap_len);
     for (usize i = sizeof(GuestSnapshotHeader); i < snap_len; i++) bad[i] = 0xFF;
     expect_restore_err(sv[0], bad, snap_len, "ERR state_restore_failed");
+
+    /* Single-bit CRC32 flip in FCSC payload must fail closed. */
+    MemoryCopy(bad, snap, snap_len);
+    bad[snap_len - 1] ^= 0x01;
+    expect_restore_err(sv[0], bad, snap_len, "ERR state_restore_failed");
+
+    /* Corrupt FCSC wire_ver with valid CRC32 must fail closed. */
+    MemoryCopy(bad, snap, snap_len);
+    {
+        u8 *fc = bad + sizeof(GuestSnapshotHeader);
+        fc[4] = 99u;
+        fc[5] = 0u;
+        u32 crc = fc_crc32(fc, 28);
+        /* Recompute CRC over header[0..28] + payload[32..len] */
+        usize flen = hdr.app_state_len;
+        u8 *tmp = os_mem_alloc(flen - 4u);
+        assert(tmp);
+        MemoryCopy(tmp, fc, 28);
+        MemoryCopy(tmp + 28, fc + FC_WIRE_HEADER_BYTES, flen - FC_WIRE_HEADER_BYTES);
+        crc = fc_crc32(tmp, flen - 4u);
+        os_mem_free(tmp);
+        fc[28] = (u8)(crc & 0xFFu);
+        fc[29] = (u8)((crc >> 8) & 0xFFu);
+        fc[30] = (u8)((crc >> 16) & 0xFFu);
+        fc[31] = (u8)((crc >> 24) & 0xFFu);
+    }
+    expect_restore_err(sv[0], bad, snap_len, "ERR state_restore_failed");
+
+    /* Truncated FCSC header must fail closed. */
+    MemoryCopy(bad, snap, snap_len);
+    hbad = hdr;
+    hbad.app_state_len = 12u;
+    MemoryCopy(bad, &hbad, sizeof(hbad));
+    expect_restore_err(sv[0], bad, (u32)sizeof(GuestSnapshotHeader) + 12u, "ERR state_restore_failed");
 
     /* v2 envelope checks: aux_plugin_count / aux_section_len / app_state_len mismatches must fail closed. */
     MemoryCopy(bad, snap, snap_len);

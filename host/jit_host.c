@@ -1,6 +1,5 @@
 #include "host_internal.h"
 #include "os.h"
-#include "marshal.h"
 #include "modules.h"
 #ifdef USE_LIBTCC_JIT
 #include "plugins.h"
@@ -197,104 +196,17 @@ void jit_populate_compile_error(int failed_gen, int kept_gen, const char *err_te
     if (first_line > 0) jit_load_source_snippet(ov, first_file, first_line);
 }
 
-static char *translate_wellons_schema_types(const char *src) {
-    static const struct { const char *from; const char *to; } map[] = {
-        {"i8", "int8"}, {"i16", "int16"}, {"i32", "int32"}, {"i64", "int64"},
-        {"u8", "uint8"}, {"u16", "uint16"}, {"u32", "uint32"}, {"u64", "uint64"},
-        {"f32", "float"}, {"f64", "double"}, {"b32", "int32"}, {"byte", "uint8"},
-        {NULL, NULL}
-    };
-    usize len = (usize)cstr_len(src);
-    char *out = (char *)os_mem_alloc(len * 2 + 16);
-    if (!out) return NULL;
-    usize op = 0;
-    for (usize i = 0; i < len;) {
-        unsigned char c = (unsigned char)src[i];
-        int is_id_start = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_';
-        if (is_id_start) {
-            usize j = i + 1;
-            while (j < len) {
-                unsigned char d = (unsigned char)src[j];
-                if ((d >= 'a' && d <= 'z') || (d >= 'A' && d <= 'Z') || (d >= '0' && d <= '9') || d == '_') j++;
-                else break;
-            }
-            usize tlen = j - i;
-            const char *rep = NULL;
-            for (int k = 0; map[k].from; k++) {
-                if ((usize)cstr_len(map[k].from) == tlen && MemoryMatch(src + i, map[k].from, tlen)) {
-                    rep = map[k].to;
-                    break;
-                }
-            }
-            if (rep) {
-                usize rlen = (usize)cstr_len(rep);
-                MemoryCopy(out + op, rep, rlen);
-                op += rlen;
-            } else {
-                MemoryCopy(out + op, src + i, tlen);
-                op += tlen;
-            }
-            i = j;
-        } else {
-            out[op++] = src[i++];
-        }
-    }
-    out[op] = '\0';
-    return out;
-}
-
-/* ---- Unravel / Marshal AppState Live Schema Migration ---- */
-char *jit_read_schema_for_marshal(const char *path) {
+/* ---- FcSchema AppState Reflection, Wire Codec & Live Migration ---- */
+char *jit_read_schema(const char *path) {
     usize got = 0;
     char *b = (char *)os_file_read_alloc(path, 256 * 1024, &got);
     if (!b || got == 0) {
         os_mem_free(b);
         return NULL;
     }
-    /* Strip C comments so marshal_parser_from_c_code() never hangs on inline struct comments */
-    for (usize i = 0; i < got; i++) {
-        if (b[i] == '/' && i + 1 < got && b[i + 1] == '*') {
-            b[i] = ' ';
-            b[i + 1] = ' ';
-            i += 2;
-            while (i < got) {
-                if (b[i] == '*' && i + 1 < got && b[i + 1] == '/') {
-                    b[i] = ' ';
-                    b[i + 1] = ' ';
-                    i++;
-                    break;
-                }
-                if (b[i] != '\n') b[i] = ' ';
-                i++;
-            }
-        } else if (b[i] == '/' && i + 1 < got && b[i + 1] == '/') {
-            while (i < got && b[i] != '\n') {
-                b[i] = ' ';
-                i++;
-            }
-        }
-    }
-    char *s = (char *)cstr_find(b, "typedef struct");
-    if (s) {
-        s += 8;
-        MemoryMove(b, s, (usize)cstr_len(s) + 1);
-    }
-    char *translated = translate_wellons_schema_types(b);
-    if (translated) {
-        os_mem_free(b);
-        return translated;
-    }
     return b;
 }
 
-/* ---- Reflection checks: Dependable-C / Marshal contract (compile-time) ----
- * Two layers, both cheap enough for the ~3ms reload budget:
- *  1. Schema-text rules on app_state.h (the raw file, pre-comment-strip):
- *     no pointers, no #define, no nested user structs, flat known types only.
- *  2. tcc size probe: compile a TU that includes plugin_api+app_state and
- *     returns sizeof(AppState); compare against Marshal's packed layout
- *     size. Mismatch (padding) means mem->mem migration would corrupt —
- *     reject before any JIT'd step runs. */
 int schema_text_is_valid(const char *path, char *err, usize ecap) {
     OsStat st;
     if (!os_stat(path, &st) || !st.is_file) {
@@ -311,244 +223,64 @@ int schema_text_is_valid(const char *path, char *err, usize ecap) {
         cstr_fmt(err, ecap, "schema_oom");
         return 0;
     }
-    /* Comments stripped copy for the pointer scan (pointers in comments OK). */
-    char *clean = os_strdup(b);
-    if (clean) {
-        for (usize i = 0; clean[i]; i++) {
-            if (clean[i] == '/' && clean[i + 1] == '*') {
-                clean[i] = ' ';
-                clean[i + 1] = ' ';
-                i += 2;
-                while (clean[i]) {
-                    if (clean[i] == '*' && clean[i + 1] == '/') {
-                        clean[i] = ' ';
-                        clean[i + 1] = ' ';
-                        i++;
-                        break;
-                    }
-                    if (clean[i] != '\n') clean[i] = ' ';
-                    i++;
-                }
-            } else if (clean[i] == '/' && clean[i + 1] == '/') {
-                while (clean[i] && clean[i] != '\n') clean[i++] = ' ';
-            }
-        }
-    }
-    const char *scan = clean ? clean : b;
-    int ok = 1;
-    /* #define inside the header makes sizes non-reproducible for Marshal. */
-    if ((char *)cstr_find(scan, "#define") || (char *)cstr_find(scan, "#include")) {
-        cstr_fmt(err, ecap, "schema_has_preprocessor (no #define/#include in app_state.h)");
-        ok = 0;
-    }
-    /* A '*' outside comments means a pointer member. */
-    if (ok) {
-        if ((char *)cstr_find_char(scan, '*')) {
-            cstr_fmt(err, ecap, "schema_has_pointer (AppState must be flat Dependable-C data)");
-            ok = 0;
-        }
-    }
-    /* Exactly one struct typedef; member types from the flat allowlist. */
-    if (ok) {
-        static const char *allowed[] = {
-            "int8", "int16", "int32", "int64", "uint8", "uint16", "uint32", "uint64",
-            "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64",
-            "f32", "f64", "b32", "byte",
-            "float", "double", "int", "uint", "char", "short",
-            "bool", "boolean", "real32", "real64", "bound8", "bound16", "bound32", "bound64", NULL
-        };
-        char *body = (char *)cstr_find(scan, "typedef struct");
-        if (!body) {
-            cstr_fmt(err, ecap, "schema_no_typedef");
-            ok = 0;
-        }
-        else {
-            char *open = (char *)cstr_find_char(body, '{');
-            char *close = open ? (char *)cstr_find_char(open, '}') : NULL;
-            if (!open || !close) {
-                cstr_fmt(err, ecap, "schema_unbalanced");
-                ok = 0;
-            }
-            else {
-                /* Nested struct/union/enum keywords inside the body are out. */
-                char saved = *close;
-                *close = '\0';
-                const char *nested_kw[] = { "struct ", "union ", "enum ", NULL };
-                for (int k = 0; nested_kw[k] && ok; k++) {
-                    if ((char *)cstr_find(open, nested_kw[k])) {
-                        cstr_fmt(err, ecap, "schema_nested_type (keyword: %s)", nested_kw[k]);
-                        ok = 0;
-                    }
-                }
-                /* Member type words must be allowlisted. */
-                if (ok) {
-                    s8 rem = s8_from_cstr(open + 1);
-                    while (rem.len > 0 && ok) {
-                        s8_cut_result stmt_cut = s8_cut(rem, ';');
-                        rem = stmt_cut.tail;
-                        s8 line_s = stmt_cut.head;
-                        while (line_s.len > 0 && (ascii_is_space(line_s.data[0]) || line_s.data[0] == '{')) {
-                            line_s.data++;
-                            line_s.len--;
-                        }
-                        if (line_s.len == 0) continue;
-                        s8 cur = line_s;
-                        s8 word_s = s8_next_word(&cur);
-                        if (word_s.len == 0) continue;
-                        char word[64];
-                        s8_copy_z(word_s, word, sizeof word);
-                        if (cstr_eq(word, "{")) continue;
-                        /* Same order as allowed[]. Marshal stores inline bytes - 1 in uint8. */
-                        static const unsigned widths[] = {
-                            1, 2, 4, 8, 1, 2, 4, 8,
-                            1, 2, 4, 8, 1, 2, 4, 8,
-                            4, 8, 4, 1,
-                            4, 8, 4, 4, 1, 2,
-                            1, 1, 4, 8, 1, 2, 4, 8
-                        };
-                        int a = 0;
-                        while (allowed[a] && !cstr_eq(word, allowed[a])) a++;
-                        if (!allowed[a]) {
-                            cstr_fmt(err, ecap, "schema_bad_type '%s' (Dependable-C flat types only)", word);
-                            ok = 0;
-                        } else if (s8_find(line_s, s8_lit("[")) >= 0) {
-                            /* Expect: <type> <ident> [ <u64> ] (no commas, no trailing junk). */
-                            s8 rest_arr = s8_trim(cur);
-                            isize id_len = 0;
-                            while (id_len < rest_arr.len &&
-                                   (ascii_is_alnum(rest_arr.data[id_len]) || rest_arr.data[id_len] == '_')) {
-                                id_len++;
-                            }
-                            char name[128] = "";
-                            s8_copy_z(s8_slice(rest_arr, 0, id_len), name, sizeof name);
-                            s8 after_id = s8_trim(s8_slice(rest_arr, id_len, rest_arr.len));
-                            b32 arr_ok = 0;
-                            u64 count = 0;
-                            if (id_len > 0 && after_id.len > 0 && after_id.data[0] == '[' &&
-                                s8_find(line_s, s8_lit(",")) < 0) {
-                                s8_cut_result br = s8_cut(s8_slice(after_id, 1, after_id.len), ']');
-                                if (br.ok && s8_trim(br.tail).len == 0) {
-                                    i64 parsed = 0;
-                                    if (s8_parse_i64(br.head, &parsed) && parsed > 0) {
-                                        count = (u64)parsed;
-                                        arr_ok = 1;
-                                    }
-                                }
-                            }
-                            if (!arr_ok) {
-                                cstr_fmt(err, ecap, "schema_invalid_array (one fixed array per declaration)");
-                                ok = 0;
-                            } else if (count > 256 / widths[a]) {
-                                cstr_fmt(err, ecap, "schema_field_too_large %s (Marshal limit 256 bytes, max %u elements)", name, 256 / widths[a]);
-                                ok = 0;
-                            }
-                        }
-                    }
-                }
-                *close = saved;
-            }
-        }
-    }
-    os_mem_free(clean);
+    FcSchema parsed;
+    b32 ok = fc_schema_parse_c(b, got, NULL, &parsed, err, ecap);
+    fc_schema_free(&parsed);
     os_mem_free(b);
-    return ok;
+    return ok ? 1 : 0;
 }
 
-int jit_migrate_state_marshal(const char *old_schema, const void *old_state,
-                              const char *new_schema, void *new_state, u64 new_size,
-                              double *out_ms) {
+int jit_migrate_state(const FcSchema *old_schema, const void *old_state,
+                      const FcSchema *new_schema, void *new_state, u64 new_size,
+                      double *out_ms) {
     double t0 = platform_now_sec();
     MemoryZero(new_state, (usize)new_size);
     if (!old_schema || !new_schema || !old_state) return 0;
-
-    MarshalHandleHeader *from = marshal_parser_from_c_code((char *)old_schema, 0, TRUE);
-    MarshalHandleHeader *to   = marshal_parser_from_c_code((char *)new_schema, 0, TRUE);
-    if (!from || !to) {
-        if (from) marshal_handle_free(from);
-        if (to)   marshal_handle_free(to);
-        return 0;
-    }
-
-    int ok = 0;
-    void *cache = marshal_transform_create(from, to, TRUE, TRUE);
-    if (cache) {
-        ok = marshal_transform(cache, from, to, (u8 *)old_state, (u8 *)new_state) ? 1 : 0;
-        marshal_transform_destroy(cache);
-    }
-    marshal_handle_free(from);
-    marshal_handle_free(to);
+    int ok = fc_schema_migrate_mem(old_schema, old_state, (usize)old_schema->struct_size,
+                                   new_schema, new_state, (usize)new_size, NULL) ? 1 : 0;
     if (out_ms) *out_ms = (platform_now_sec() - t0) * 1000.0;
     return ok;
 }
 
-static MarshalHandleHeader *marshal_transform_to_wire(const char *schema, const void *state) {
-    if (!schema || !state) return NULL;
-    MarshalHandleHeader *from = marshal_parser_from_c_code((char *)schema, 0, TRUE);
-    MarshalHandleHeader *to   = from ? marshal_parser_from_c_code((char *)schema, 0, FALSE) : NULL;
-    void *cache = (from && to) ? marshal_transform_create(from, to, TRUE, FALSE) : NULL;
-    int ok = cache && marshal_transform(cache, from, to, (u8 *)state, NULL);
-    if (cache) marshal_transform_destroy(cache);
-    if (from) marshal_handle_free(from);
-    if (!ok) {
-        if (to) marshal_handle_free(to);
-        return NULL;
-    }
-    return to;
-}
-
-usize jit_marshal_pack_into(const char *schema, const void *state, u8 *dst, usize cap) {
-    if (!dst || cap == 0) return 0;
-    MarshalHandleHeader *wire = marshal_transform_to_wire(schema, state);
-    if (!wire) return 0;
-    usize need = marshal_handle_write_buffer_size(wire);
-    if (need > 0 && need <= cap) marshal_handle_write_buffer(wire, dst);
-    else need = 0;
-    marshal_handle_free(wire);
-    return need;
-}
-
-int jit_marshal_pack_alloc(const char *schema, const void *state, usize max_bytes,
-                           u8 **out_blob, usize *out_len) {
+int jit_schema_pack_alloc(const FcSchema *schema, const void *state, usize state_bytes,
+                          usize max_bytes, u8 **out_blob, usize *out_len) {
     if (out_blob) *out_blob = NULL;
     if (out_len) *out_len = 0;
-    if (!out_blob || !out_len) return 0;
-    MarshalHandleHeader *wire = marshal_transform_to_wire(schema, state);
-    if (!wire) return 0;
-    usize need = marshal_handle_write_buffer_size(wire);
-    int ok = 0;
-    if (need > 0 && (max_bytes == 0 || need <= max_bytes)) {
-        u8 *buf = (u8 *)os_mem_alloc(need);
-        if (buf) {
-            marshal_handle_write_buffer(wire, buf);
-            *out_blob = buf;
-            *out_len = need;
-            ok = 1;
-        }
+    if (!schema || !state || !out_blob || !out_len) return 0;
+    OutBuf out;
+    out_init(&out, 0);
+    if (!fc_schema_pack(schema, state, state_bytes, &out) || out.oom || out.len == 0) {
+        out_free(&out);
+        return 0;
     }
-    marshal_handle_free(wire);
-    return ok;
+    if (max_bytes != 0 && out.len > max_bytes) {
+        out_free(&out);
+        return 0;
+    }
+    *out_blob = (u8 *)out.data;
+    *out_len = out.len;
+    return 1;
 }
 
-int jit_marshal_unpack(const char *schema, const void *blob, usize blob_len,
-                       void *out_state, int require_nonempty_struct) {
+int jit_schema_unpack(const FcSchema *schema, const void *blob, usize blob_len,
+                      void *out_state, usize out_bytes, int require_nonempty_struct) {
     if (!blob || blob_len == 0) return 0;
-    MarshalHandleHeader mh;
-    if (!marshal_handle_create_static(&mh, (u8 *)blob, blob_len, MARSHAL_VL_VERIFY)) return 0;
+    FcWireHeader hdr;
+    if (!fc_schema_validate_blob((const u8 *)blob, blob_len, &hdr, NULL, 0)) return 0;
     if (require_nonempty_struct) {
-        usize struct_off = 0, struct_bytes = 0;
-        if (!marshal_struct_iterator(&mh, &struct_off, NULL, NULL, &struct_bytes, NULL, NULL, NULL) ||
-            struct_bytes == 0) {
+        if ((hdr.flags & (u16)FC_WIRE_HAS_TABLE) == 0u ||
+            blob_len < (usize)FC_WIRE_HEADER_BYTES + 8u) {
             return 0;
         }
+        const u8 *tbl = (const u8 *)blob + FC_WIRE_HEADER_BYTES;
+        u32 field_count = (u32)tbl[0] | ((u32)tbl[1] << 8) | ((u32)tbl[2] << 16) | ((u32)tbl[3] << 24);
+        u32 payload_bytes = (u32)tbl[4] | ((u32)tbl[5] << 8) | ((u32)tbl[6] << 16) | ((u32)tbl[7] << 24);
+        if (field_count == 0u || payload_bytes == 0u) return 0;
     }
     if (!out_state) return 1;
     if (!schema) return -1;
-    MarshalHandleHeader *to = marshal_parser_from_c_code((char *)schema, 0, TRUE);
-    void *cache = to ? marshal_transform_create(&mh, to, FALSE, TRUE) : NULL;
-    int ok = cache && marshal_transform(cache, &mh, to, NULL, (u8 *)out_state);
-    if (cache) marshal_transform_destroy(cache);
-    if (to) marshal_handle_free(to);
-    return ok ? 1 : -1;
+    return fc_schema_unpack(schema, (const u8 *)blob, blob_len,
+                            out_state, out_bytes, NULL, NULL, 0) ? 1 : -1;
 }
 
 /* Publish the comms-readable status snapshot. Called by the frame loop;
@@ -572,10 +304,6 @@ void host_publish_status_snapshot(void) {
 
 /* (FrameInput prefill/commit moved to host/input.c so standalone exports link zero supervisor code.) */
 
-char *input_schema_for_marshal(void) {
-    return input_schema_render();
-}
-
 /* ---- Background Clang Static Checker ---- */
 static OsAsyncWorker *g_bg_clang_worker = NULL;
 
@@ -586,7 +314,7 @@ static void bg_clang_worker(const void *raw_req, void *user_ctx) {
     cstr_fmt(inc_app, sizeof(inc_app), "-I%s", g_rt.app_dir);
     const char *argv[] = {
         "clang", "-fsyntax-only", "-Wall", "-Wextra", "-Wshadow", "-Wconversion", "-Werror=format",
-        "-Ithird_party/unravel", "-Ithird_party/stb", "-Iinclude", inc_app, g_rt.app_c_path, NULL
+        "-Ithird_party/stb", "-Iinclude", inc_app, g_rt.app_c_path, NULL
     };
     u8 *out_buf = NULL;
     usize out_len = 0;
@@ -771,6 +499,7 @@ void loaded_module_release(LoadedModule *mod) {
     if (mod->fd >= 0) os_file_close_handle(mod->fd);
     os_mem_free(mod->state);
     os_mem_free(mod->schema);
+    fc_schema_free(&mod->parsed_schema);
     MemoryZero(mod, sizeof(*mod));
     mod->fd = -1;
 }
@@ -816,14 +545,14 @@ int loaded_module_prepare(LoadedModule *out, int fd, const char *schema,
     }
 
     out->schema = os_strdup(schema);
-    MarshalHandleHeader *layout = out->schema ? marshal_parser_from_c_code(out->schema, 0, TRUE) : NULL;
-    usize offset = 0, bytes = 0;
-    if (layout) {
-        marshal_struct_iterator(layout, &offset, NULL, NULL, &bytes, NULL, NULL, NULL);
-        marshal_handle_free(layout);
+    if (!out->schema || !fc_schema_parse_c(out->schema, (usize)cstr_len(out->schema), NULL,
+                                           &out->parsed_schema, err, cap)) {
+        if (cap && !err[0]) cstr_fmt(err, cap, "AppState schema parse failed");
+        goto fail;
     }
+    usize bytes = (usize)out->parsed_schema.struct_size;
     if (bytes != desc->state_size) {
-        cstr_fmt(err, cap, "AppState schema mismatch: Marshal=%zu module=%u (check struct padding: place u64/f64 first, then i32/f32, then u8)", bytes, desc->state_size);
+        cstr_fmt(err, cap, "AppState schema mismatch: schema=%zu module=%u", bytes, desc->state_size);
         goto fail;
     }
     out->state = os_mem_calloc(1, bytes);
@@ -833,10 +562,13 @@ int loaded_module_prepare(LoadedModule *out, int fd, const char *schema,
     }
     out->state_size = bytes;
 
-    if (prev && prev->state && prev->schema) {
-        if (bytes == prev->state_size && cstr_eq(out->schema, prev->schema)) {
+    if (prev && prev->state && prev->parsed_schema.fields) {
+        if (bytes == prev->state_size &&
+            out->parsed_schema.schema_hash == prev->parsed_schema.schema_hash &&
+            cstr_eq(out->schema, prev->schema)) {
             MemoryCopy(out->state, prev->state, bytes);
-        } else if (!jit_migrate_state_marshal(prev->schema, prev->state, out->schema, out->state, bytes, NULL)) {
+        } else if (!jit_migrate_state(&prev->parsed_schema, prev->state,
+                                      &out->parsed_schema, out->state, bytes, NULL)) {
             cstr_fmt(err, cap, "AppState migration failed");
             goto fail;
         }
@@ -911,6 +643,7 @@ void jit_close_module(void) {
     g_rt.guest.app_state = NULL;
     g_rt.guest.app_state_sz = 0;
     g_rt.guest.state_schema = NULL;
+    g_rt.guest.state_parsed = NULL;
     loaded_module_release(&g_primary_mod);
 }
 
@@ -951,6 +684,7 @@ int jit_activate_module(int fd, const char *schema, int initial, char *err, usiz
     g_rt.guest.app_state = staged.state;
     g_rt.guest.app_state_sz = staged.state_size;
     g_rt.guest.state_schema = staged.schema;
+    g_rt.guest.state_parsed = &g_primary_mod.parsed_schema;
     if (initial) {
         jit_guest_init(staged.state, &g_rt.draw_stream, &g_rt.host_api);
     } else {

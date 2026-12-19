@@ -1,9 +1,8 @@
 /*
- * Host-side crash analysis, Marshal AppState field decoding, backtrace
+ * Host-side crash analysis, FcSchema AppState field decoding, backtrace
  * symbolization, and compact agent-facing fault report formatting.
  */
 #include "host_internal.h"
-#include "marshal.h"
 #ifdef USE_LIBTCC_JIT
 #include "modules.h"
 #endif
@@ -32,78 +31,53 @@ static void crash_known_regions(const CrashReport *cr, KnownCrashRegion out[3]) 
     out[2] = (KnownCrashRegion){ "FrameArena", cr->arena_addr, cr->arena_bytes };
 }
 
-static void describe_appstate_field(const char *schema, u64 state_bytes, i64 off,
+static void describe_appstate_field(const char *runner_schema, u64 state_bytes, i64 off,
                                     char *out, usize cap) {
     if (!out || !cap) return;
     out[0] = '\0';
-    if (!schema || !schema[0] || state_bytes == 0) return;
-    MarshalHandleHeader *h = marshal_parser_from_c_code((char *)schema, 0, TRUE);
-    if (!h) return;
-    usize offset = 0, total = 0;
-    uint count = 0;
-    MarshalStructMembersHandle mh;
-    marshal_struct_iterator(h, &offset, NULL, NULL, &total, NULL, &count, &mh);
-    if (count == 0 || total != (usize)state_bytes) {
-        marshal_handle_free(h);
+    if (!runner_schema || !runner_schema[0] || state_bytes == 0) return;
+    FcSchema sc;
+    if (!fc_schema_parse_c(runner_schema, (usize)cstr_len(runner_schema), NULL, &sc, NULL, 0)) {
         return;
     }
-    Scratch sc = scratch_begin(NULL, 0);
-    MarshalStructMember *fields = scratch_push_array_zero(sc.arena, MarshalStructMember, count);
-    marshal_struct_members(mh, fields, count, 0);
+    if (sc.field_count == 0u || (u64)sc.struct_size != state_bytes) {
+        fc_schema_free(&sc);
+        return;
+    }
 
-    usize pos = 0;
-    const MarshalStructMember *picked = NULL;
-    usize picked_lo = 0, picked_hi = 0, picked_elem = 0;
-    const char *label = "field";
-    for (uint i = 0; i < count; i++) {
-        usize w = marshal_type_sizeof(h, fields[i].type);
-        if (!w || !fields[i].vector || fields[i].vector > ((usize)state_bytes - pos) / w) {
-            picked = NULL;
-            break;
-        }
-        usize lo = pos;
-        usize hi = pos + w * fields[i].vector;
-        if (off >= (i64)lo && off < (i64)hi) {
-            picked = &fields[i];
-            picked_lo = lo;
-            picked_hi = hi;
-            picked_elem = w;
-            label = "field";
-            break;
-        }
-        if (off < 0 && i == 0) {
-            picked = &fields[i];
-            picked_lo = lo;
-            picked_hi = hi;
-            picked_elem = w;
-            label = "first_field";
-            break;
-        }
-        if (off >= (i64)state_bytes && i + 1 == count) {
-            picked = &fields[i];
-            picked_lo = lo;
-            picked_hi = hi;
-            picked_elem = w;
-            label = "last_field";
-        }
-        pos = hi;
-    }
-    if (picked) {
-        if (picked->vector > 1) {
-            if (cstr_eq(label, "field") && picked_elem > 0) {
-                usize idx = (usize)(off - (i64)picked_lo) / picked_elem;
-                cstr_fmt(out, cap, "%s=%s[%zu/%u] @%zu..%zu", label, picked->name, idx,
-                         (unsigned)picked->vector, picked_lo, picked_hi);
+    if (off >= 0 && (u64)off < state_bytes) {
+        char path[FC_SCHEMA_MAX_PATH];
+        usize foff = 0, fsize = 0;
+        if (fc_schema_describe_offset(&sc, (usize)off, path, sizeof(path), &foff, &fsize)) {
+            const FcField *f = fc_schema_find_field(&sc, path);
+            if (f && f->count > 1u && f->elem_size > 0u) {
+                usize idx = ((usize)off - foff) / (usize)f->elem_size;
+                cstr_fmt(out, cap, "field=%s[%zu/%u] @%zu..%zu", path, idx,
+                         (unsigned)f->count, foff, foff + fsize);
             } else {
-                cstr_fmt(out, cap, "%s=%s[%u] @%zu..%zu", label, picked->name,
-                         (unsigned)picked->vector, picked_lo, picked_hi);
+                cstr_fmt(out, cap, "field=%s @%zu..%zu", path, foff, foff + fsize);
             }
+        }
+    } else if (off < 0) {
+        const FcField *f = &sc.fields[0];
+        if (f->count > 1u) {
+            cstr_fmt(out, cap, "first_field=%s[%u] @%u..%u", f->path,
+                     (unsigned)f->count, (unsigned)f->offset, (unsigned)(f->offset + f->byte_size));
         } else {
-            cstr_fmt(out, cap, "%s=%s @%zu..%zu", label, picked->name, picked_lo, picked_hi);
+            cstr_fmt(out, cap, "first_field=%s @%u..%u", f->path,
+                     (unsigned)f->offset, (unsigned)(f->offset + f->byte_size));
+        }
+    } else {
+        const FcField *f = &sc.fields[sc.field_count - 1u];
+        if (f->count > 1u) {
+            cstr_fmt(out, cap, "last_field=%s[%u] @%u..%u", f->path,
+                     (unsigned)f->count, (unsigned)f->offset, (unsigned)(f->offset + f->byte_size));
+        } else {
+            cstr_fmt(out, cap, "last_field=%s @%u..%u", f->path,
+                     (unsigned)f->offset, (unsigned)(f->offset + f->byte_size));
         }
     }
-    scratch_end(sc);
-    marshal_handle_free(h);
+    fc_schema_free(&sc);
 }
 
 static const char *match_known_region(const CrashReport *cr, u64 lo, u64 hi,

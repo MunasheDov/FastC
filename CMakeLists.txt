@@ -73,7 +73,6 @@ if(FASTC_TARGET_PLATFORM STREQUAL "wasm")
         export/wasm-shim
         include
         host
-        third_party/unravel
         third_party/stb
     )
     target_compile_options(fc_wasm_runtime PRIVATE
@@ -96,7 +95,6 @@ endif()
 if(FASTC_TARGET_PLATFORM STREQUAL "win-x64")
     set(FASTC_WIN_INCLUDES
         "${CMAKE_SOURCE_DIR}/third_party"
-        "${CMAKE_SOURCE_DIR}/third_party/unravel"
         "${CMAKE_SOURCE_DIR}/third_party/stb"
         "${CMAKE_SOURCE_DIR}/third_party/updater"
         "${CMAKE_SOURCE_DIR}/include"
@@ -229,7 +227,6 @@ endif()
 
 set(FASTC_HOST_INCLUDES
     "${CMAKE_SOURCE_DIR}/third_party"
-    "${CMAKE_SOURCE_DIR}/third_party/unravel"
     "${CMAKE_SOURCE_DIR}/third_party/stb"
     "${CMAKE_SOURCE_DIR}/third_party/updater"
     "${CMAKE_SOURCE_DIR}/include"
@@ -268,13 +265,7 @@ endif()
 
 # ---- Shared static libraries ----
 
-# 1. Unravel / Marshal (compiled quietly once)
-include(UnravelSources)
-add_library(fc_unravel STATIC ${FC_UNRAVEL_SRCS})
-target_include_directories(fc_unravel PRIVATE third_party/unravel)
-target_compile_options(fc_unravel PRIVATE -O0 -w)
-
-# 2. Bounds-sanitized kernel ops (OBJECT so -rdynamic exports them to JIT plugins)
+# 1. Bounds-sanitized kernel ops (OBJECT so -rdynamic exports them to JIT plugins)
 # Omit -ffunction-sections/-fdata-sections so --gc-sections on fastc keeps all
 # plugin-callable kernel symbols alive.
 add_library(fc_kernels OBJECT host/text_ops.c host/treemap_ops.c)
@@ -325,6 +316,7 @@ add_library(fc_host_core STATIC
     host/window_state.c
     host/config_ini.c
     host/decisions.c
+    host/schema.c
 )
 target_include_directories(fc_host_core PUBLIC ${FASTC_HOST_INCLUDES})
 target_compile_options(fc_host_core PRIVATE ${FASTC_BASE_FLAGS} -ffunction-sections -fdata-sections)
@@ -385,7 +377,7 @@ target_link_options(fastc PRIVATE -rdynamic -Wl,--gc-sections ${FASTC_OS_ATOMIC_
 target_link_libraries(fastc PRIVATE
     fc_kernels fc_host_core -Wl,--whole-archive fc_host_ui -Wl,--no-whole-archive
     fc_host_audio fc_media_opt fc_updater_opt
-    fc_unravel ${FASTC_TCC_LIB} ${FASTC_X11_LIBS} ${FASTC_OS_DL_LIB}
+    ${FASTC_TCC_LIB} ${FASTC_X11_LIBS} ${FASTC_OS_DL_LIB}
 )
 set_target_properties(fastc PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_SOURCE_DIR}/bin"

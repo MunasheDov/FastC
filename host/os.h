@@ -91,10 +91,6 @@ internal inline void os_fault(const char *file, i32 line, const char *msg) {
 }
 #define OS_ASSERT(cond, msg) do { if (!(cond)) os_fault(__FILE__, __LINE__, (msg)); } while (0)
 
-/* Capture output of a third-party C callback expecting a libc FILE* into an os_mem_free-able buffer. */
-b32   os_capture_file_stream(void (*fn)(void *fp, void *ctx), void *ctx,
-                             char **out_buf, usize *out_len);
-
 b32   os_file_write_handle(i32 handle, const void *data, usize len);
 
 enum {

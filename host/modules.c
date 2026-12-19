@@ -107,7 +107,6 @@ int module_compile(const char *app_dir, const char *probe_source, int bounds,
     int ok = tcc_set_output_type(s, TCC_OUTPUT_DLL) == 0 &&
              tcc_add_include_path(s, app_dir) == 0 &&
              tcc_add_include_path(s, "include") == 0 &&
-             tcc_add_include_path(s, "third_party/unravel") == 0 &&
              tcc_add_include_path(s, "third_party/stb") == 0 &&
              tcc_compile_string(s, source) == 0;
     scratch_end(sc);

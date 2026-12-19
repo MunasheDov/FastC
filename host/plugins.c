@@ -340,7 +340,8 @@ int plugins_serialize_states(u8 **out_buf, u32 *out_len, u32 *out_count) {
 
         u8 *packed = NULL;
         usize need = 0;
-        int ok = jit_marshal_pack_alloc(slot->mod.schema, slot->mod.state, GMSG_MAX_PAYLOAD, &packed, &need);
+        int ok = jit_schema_pack_alloc(&slot->mod.parsed_schema, slot->mod.state, slot->mod.state_size,
+                                       GMSG_MAX_PAYLOAD, &packed, &need);
         if (ok) {
             usize entry_bytes = sizeof(AuxPluginStateEntryHeader) + need;
             if (entry_bytes > GMSG_MAX_PAYLOAD - used) {
@@ -445,13 +446,14 @@ int plugins_stage_restore_states(const u8 *data, u32 data_len, u32 count,
             int idx = slot->slot - 1;
             void *buf = os_mem_calloc(1, slot->mod.state_size);
             if (!buf) goto fail;
-            if (jit_marshal_unpack(slot->mod.schema, blob, hdr.data_len, buf, 1) != 1) {
+            if (jit_schema_unpack(&slot->mod.parsed_schema, blob, hdr.data_len,
+                                  buf, slot->mod.state_size, 1) != 1) {
                 os_mem_free(buf);
                 goto fail;
             }
             out_staged->states[idx] = buf;
             out_staged->sizes[idx] = slot->mod.state_size;
-        } else if (jit_marshal_unpack(NULL, blob, hdr.data_len, NULL, 1) != 1) {
+        } else if (jit_schema_unpack(NULL, blob, hdr.data_len, NULL, 0, 1) != 1) {
             goto fail;
         }
     }

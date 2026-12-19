@@ -7,7 +7,6 @@
  */
 
 #include "base.h"
-#include "dependable_c.h"
 #include "draw_stream.h"
 
 #define PLATFORM_PLUGIN_API_VERSION 1
@@ -246,21 +245,13 @@ enum {
  * the *_went_* / mouse-delta fields are precomputed host-side deltas against
  * the previous frame (see input_key_went_down() etc. below); plugins never
  * need their own prev-frame bookkeeping.
- *
- * LAYOUT RULE (Marshal): this struct is also described by a Marshal schema
- * (see host/input_schema.h / `dump input`) used for inspection and
- * old->new migration. Marshal lays fields out packed with NO padding, so
- * this struct must stay alignment-free in C too: all 4-byte fields first
- * (the sole U64, time_ns, sits at offset 16), byte flags last, and explicit
- * `reserved` tail padding so packed size == C sizeof. Insert new 4-byte
- * fields before the U8 flag block and shrink `reserved` accordingly.
  */
 typedef struct {
     u32   struct_size;
     i32   screen_w;
     i32   screen_h;
     f32   dt;
-    u64   time_ns;          /* monotonic ns since host start; offset 16 keeps C==packed Marshal layout */
+    u64   time_ns;          /* monotonic ns since host start */
     f32   mouse_x;
     f32   mouse_y;
     f32   mouse_dx;         /* movement since previous frame (pixels) */
@@ -285,7 +276,7 @@ typedef struct {
     u8    font_inc;
     u8    font_dec;
     u8    font_reset;
-    u8    reserved[1];      /* explicit tail padding: packed Marshal size == sizeof(FrameInput) */
+    u8    reserved[1];      /* explicit tail padding */
 } FrameInput;
 
 internal inline b32 input_bit_test(const u32 mask[4], i32 key) {

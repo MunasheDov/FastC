@@ -136,14 +136,21 @@ def normal(directory):
             h.ok('step 1')
             assert values(h)[0] == baseline[0] + 1
             (directory / 'app.c').write_text(APP)
-            for field in ('uint8 oversized[257]', 'int32 oversized[65]'):
-                (directory / 'app_state.h').write_text(STATE.replace('int ticks;', field + '; int ticks;'))
-                assert 'schema_field_too_large oversized' in h.command('reload force')
-            (directory / 'app_state.h').write_text(STATE.replace('int ticks;', 'int added; int ticks; uint8 exact[256];'))
+            for bad_field, expect_err in (
+                ('u8 *ptr_field', 'schema_has_pointer'),
+                ('union { int a; float b; } bad_u', 'schema_has_union'),
+            ):
+                (directory / 'app_state.h').write_text(STATE.replace('int ticks;', bad_field + '; int ticks;'))
+                assert expect_err in h.command('reload force')
+            # Large arrays (>256B) and nested POD structs now validate and migrate cleanly.
+            (directory / 'app_state.h').write_text(
+                'typedef struct { u16 x; u16 y; } Pair;\n'
+                + STATE.replace('int ticks;', 'int added; int ticks; u8 big[1024]; i32 big_i32[256]; Pair pair;')
+            )
             h.ok('reload force')
             assert values(h)[0] == baseline[0] + 1
             migrated = h.ok('dump state')
-            assert 'added = 0' in migrated
+            assert 'added = 0' in migrated and 'big[1024]' in migrated and 'pair.x = 0' in migrated, migrated
             inspect_state(h, migrated, 'inspect state')
         finally:
             (directory / 'app.c').write_text(APP)

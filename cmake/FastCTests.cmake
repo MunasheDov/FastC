@@ -62,6 +62,10 @@ fastc_add_c_test(decisions-test
     SRCS tests/decisions_test.c
 )
 
+fastc_add_c_test(schema-test
+    SRCS tests/schema_test.c
+)
+
 fastc_add_c_test(updater-test
     SRCS tests/updater_test.c
     LIBS fc_updater_opt
@@ -71,7 +75,7 @@ add_custom_target(build_tests
     DEPENDS
         fastc prof_dump fc_release fc_update_server
         ui-test widgets-test sw-render-test scratch-test treemap-test
-        decisions-test guest-render-test prof-test module-probe
+        decisions-test schema-test guest-render-test prof-test module-probe
         recovery-fault-test updater-test
 )
 if(TARGET app_demo)
@@ -120,6 +124,7 @@ fastc_register_test(test-sw-render  COMMAND "${CMAKE_SOURCE_DIR}/build/sw-render
 fastc_register_test(test-scratch    COMMAND "${CMAKE_SOURCE_DIR}/build/scratch-test"       LABELS unit)
 fastc_register_test(test-treemap    COMMAND "${CMAKE_SOURCE_DIR}/build/treemap-test"       LABELS unit)
 fastc_register_test(test-decisions  COMMAND "${CMAKE_SOURCE_DIR}/build/decisions-test" .   LABELS unit)
+fastc_register_test(test-schema     COMMAND "${CMAKE_SOURCE_DIR}/build/schema-test"        LABELS unit)
 fastc_register_test(test-render     COMMAND "${CMAKE_SOURCE_DIR}/build/guest-render-test"  LABELS unit)
 fastc_register_test(test-prof       COMMAND "${CMAKE_SOURCE_DIR}/build/prof-test" "${CMAKE_SOURCE_DIR}/bin/prof_dump" LABELS unit)
 fastc_register_test(test-recovery-c COMMAND "${CMAKE_SOURCE_DIR}/build/recovery-fault-test" LABELS unit)

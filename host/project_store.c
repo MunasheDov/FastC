@@ -8,10 +8,10 @@ typedef struct {
     char selected[1024];
 } Project;
 
-static char schema[] =
+static const char project_schema_src[] =
     "typedef struct {"
-    " uint8 root0[256]; uint8 root1[256]; uint8 root2[256]; uint8 root3[256];"
-    " uint8 selected0[256]; uint8 selected1[256]; uint8 selected2[256]; uint8 selected3[256];"
+    " char root[1024];"
+    " char selected[1024];"
     "} ManagerProject;";
 
 static int join_path(char out[OS_PATH_MAX], const char *dir, const char *name) {
@@ -31,8 +31,9 @@ static void hashed_filename(const char *root, const char *prefix, const char *su
     sb_cstr(&sb, suffix);
 }
 
-static usize encode(Project *project, u8 blob[4096]) {
-    return jit_marshal_pack_into(schema, project, blob, 4096);
+static b32 project_parse_schema(FcSchema *out) {
+    return fc_schema_parse_c(project_schema_src, sizeof(project_schema_src) - 1,
+                             "ManagerProject", out, NULL, 0);
 }
 
 static int canonical(const char *root, char out[1024]) {
@@ -77,49 +78,52 @@ int project_store_save(const char *root, const char *selected) {
     s8 sel = s8_from_cstr(selected);
     if (!selected || sel.len >= 1024 || !canonical(root, project.root)) return 0;
     s8_copy_z(sel, project.selected, sizeof(project.selected));
-    Scratch sc = scratch_begin(NULL, 0);
-    u8 *blob = scratch_push_array(sc.arena, u8, 4096);
-    usize size = blob ? encode(&project, blob) : 0;
+    FcSchema sc;
     int ok = 0;
-    if (size && state_directory_path(dir, 1)) {
-        hashed_filename(project.root, "project-", ".marshal", name, sizeof(name));
-        if (join_path(dest, dir, name)) {
-            ok = os_file_write_atomic(dest, blob, size) ? 1 : 0;
+    if (project_parse_schema(&sc)) {
+        OutBuf out;
+        out_init(&out, 4096);
+        if (fc_schema_pack(&sc, &project, sizeof(project), &out) && !out.oom &&
+            out.len > 0 && out.len <= 4096 && state_directory_path(dir, 1)) {
+            hashed_filename(project.root, "project-", ".fcsc", name, sizeof(name));
+            if (join_path(dest, dir, name)) {
+                ok = os_file_write_atomic(dest, out.data, out.len) ? 1 : 0;
+            }
         }
+        out_free(&out);
+        fc_schema_free(&sc);
     }
-    scratch_end(sc);
     return ok;
 }
 
-/* This schema contains only byte arrays, so Marshal's payload is contiguous.
- * Match its entire generated header before exposing any bytes to the verifier. */
 static int read_project_path(const char *dir, const char *name, Project *project,
                              i64 *out_mtime_sec, i64 *out_mtime_nsec) {
     char full_path[OS_PATH_MAX];
     if (!join_path(full_path, dir, name)) return 0;
     OsStat st;
     if (!os_lstat(full_path, &st) || !st.is_file || !st.owned_by_user ||
-        st.size <= (u64)sizeof(Project) || st.size > 4096u) {
+        st.size <= (u64)FC_WIRE_HEADER_BYTES || st.size > 4096u) {
         return 0;
     }
-    Scratch sc = scratch_begin(NULL, 0);
-    u8 *blob = scratch_push_array(sc.arena, u8, 4096);
-    u8 *expected = scratch_push_array(sc.arena, u8, 4096);
+    Scratch sc_mem = scratch_begin(NULL, 0);
+    u8 *blob = scratch_push_array(sc_mem.arena, u8, 4096);
     usize read_len = 0;
-    if (!blob || !expected || !os_file_read(full_path, blob, 4096, &read_len) || read_len != (usize)st.size) {
-        scratch_end(sc);
+    if (!blob || !os_file_read(full_path, blob, 4096, &read_len) || read_len != (usize)st.size) {
+        scratch_end(sc_mem);
         return 0;
     }
-    Project empty = {0};
-    usize size = encode(&empty, expected);
-    int ok = (size == read_len &&
-              MemoryMatch(expected, blob, size - sizeof(Project)) &&
-              jit_marshal_unpack(schema, blob, size, project, 0) == 1);
-    scratch_end(sc);
+    FcSchema sc;
+    int ok = 0;
+    if (project_parse_schema(&sc)) {
+        MemoryZeroStruct(project);
+        ok = fc_schema_unpack(&sc, blob, read_len, project, sizeof(*project), NULL, NULL, 0) ? 1 : 0;
+        fc_schema_free(&sc);
+    }
+    scratch_end(sc_mem);
     if (!ok) return 0;
     if (project->root[1023] || project->selected[1023] || project->root[0] != '/') return 0;
     char key[40], path[1024];
-    hashed_filename(project->root, "project-", ".marshal", key, sizeof(key));
+    hashed_filename(project->root, "project-", ".fcsc", key, sizeof(key));
     if (out_mtime_sec) *out_mtime_sec = st.mtime_sec;
     if (out_mtime_nsec) *out_mtime_nsec = st.mtime_nsec;
     return s8_eq(s8_from_cstr(name), s8_from_cstr(key)) &&
@@ -131,7 +135,7 @@ int project_store_load(const char *root, char selected[1024]) {
     char path[1024], dir[OS_PATH_MAX], name[40];
     Project project;
     if (!selected || !canonical(root, path) || !state_directory_path(dir, 0)) return 0;
-    hashed_filename(path, "project-", ".marshal", name, sizeof(name));
+    hashed_filename(path, "project-", ".fcsc", name, sizeof(name));
     int ok = read_project_path(dir, name, &project, NULL, NULL) &&
              s8_eq(s8_from_cstr(path), s8_from_cstr(project.root));
     if (ok) s8_copy_z(s8_from_cstr(project.selected), selected, 1024);
@@ -150,8 +154,8 @@ int project_store_recent(char paths[8][1024]) {
         s8 name = s8_from_cstr(name_buf);
         Project project;
         i64 t_sec = 0, t_nsec = 0;
-        if (name.len != 32 || !s8_starts_with(name, s8_lit("project-")) ||
-            !s8_ends_with(name, s8_lit(".marshal")) ||
+        if (name.len != 29 || !s8_starts_with(name, s8_lit("project-")) ||
+            !s8_ends_with(name, s8_lit(".fcsc")) ||
             !read_project_path(dir, name_buf, &project, &t_sec, &t_nsec)) continue;
         int i = 0;
         while (i < count && (sec_arr[i] > t_sec ||

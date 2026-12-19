@@ -5,8 +5,7 @@
  *   - MCP stdio tools          (mcp/main.c, in-process direct transport)
  *   - future transports        (add an adapter; do not touch dispatch; UDP removed 2026-12)
  *
- * Packet framing (two shapes, dispatched by cmd_execute_packet):
- *   0x01 + Marshal bytes  -> cmd_execute_marshal (state injection)
+ * Packet framing (dispatched by cmd_execute_packet):
  *   newline-separated     -> cmd_execute_line per line (batch = many lines)
  *
  * All execution happens on the caller's thread (the host frame loop for
@@ -16,7 +15,6 @@
 #include "host_internal.h"
 #include "os.h"
 #include "recorder.h"
-#include "marshal.h"
 #include "project.h"
 #include "media.h"
 #ifdef USE_LIBTCC_JIT
@@ -45,7 +43,7 @@ void ctl_write_help(OutBuf *out, const char *topic) {
             "  input text <str>              Inject typed runes for this frame (get_typed_runes / microui textbox)\n"
             "  probe set/list/clear          Observer snippets; usage probe for syntax\n"
             "  screenshot <path.png>         Render fresh frame and save PNG (or PPM if .ppm)\n"
-            "  dump state [field]            Marshal print of live AppState (optional field substring filter)\n"
+            "  dump state [field]            Print live AppState (optional field substring filter)\n"
             "  project                       ManagerC source selection and status (usage project)\n"
             "  apps [show|index]             List, toggle Ctrl+P or switch app (graphical split)\n"
             "  plugins                       List active loaded plugin descriptors, ABI, and capabilities\n"
@@ -55,7 +53,7 @@ void ctl_write_help(OutBuf *out, const char *topic) {
             "  fault                         Symbolized location, memory/signal analysis, source snippet, and backtrace\n"
             "  dump settings                 Desired title, text size, window size, event_driven\n"
             "  set settings <k> <val>        Edit live App settings (text.size, window.size, window.title, window.event_driven)\n"
-            "  dump input                    Marshal print of last completed FrameInput snapshot\n"
+            "  dump input                    Print last completed FrameInput snapshot\n"
             "  dump layout [all|text|rects|widgets|hash] Dump draw commands, widget hitboxes, or 64-bit frame hash\n"
             "  audit layout                  Check duplicate keys, out-of-viewport widgets/text, and overlapping labels\n"
             "  warnings                      Return latest async clang -Wall/-Wextra/-Wshadow/-Wconversion check\n"
@@ -542,30 +540,10 @@ static void ctl_write_layout_audit(OutBuf *out, const DrawStream *stream) {
     out_fmt(out, "END\n");
 }
 
-static void diff_value(OutBuf *out, MarshalTypeID type, const unsigned char *p, usize width) {
-#define VALUE(id, T, fmt) case MARSHAL_TYPE_##id: { T v; MemoryCopy(&v, p, sizeof(v)); out_fmt(out, fmt, v); break; }
-    switch (type) {
-        VALUE(INT8, signed char, "%d")
-        VALUE(INT16, short, "%d")
-        VALUE(INT32, int, "%d")
-        VALUE(INT64, i64, "%lld")
-        VALUE(UINT8, unsigned char, "%u")
-        VALUE(UINT16, unsigned short, "%u")
-        VALUE(UINT32, unsigned, "%u")
-        VALUE(UINT64, u64, "%llu")
-        VALUE(REAL32, float, "%.9g")
-        VALUE(REAL64, double, "%.17g")
-        default:
-            out_cstr(out, "0x");
-            while (width) out_fmt(out, "%02x", p[--width]);
-    }
-#undef VALUE
-}
-
 static void ctl_write_diff(OutBuf *out) {
     const char *schema;
     const void *state;
-    usize bytes, offset = 0, total = 0, pos = 0;
+    usize bytes;
     u64 tick;
     int gen;
     const unsigned char *before = host_previous_state();
@@ -573,120 +551,128 @@ static void ctl_write_diff(OutBuf *out) {
         out_fmt(out, "ERR no_adjacent_commits\n");
         return;
     }
-    const unsigned char *after = state;
-    MarshalHandleHeader *h = marshal_parser_from_c_code((char *)schema, 0, TRUE);
-    MarshalStructMembersHandle handle;
-    uint count = 0;
-    if (h) marshal_struct_iterator(h, &offset, NULL, NULL, &total, NULL, &count, &handle);
-    Scratch sc = scratch_begin(NULL, 0);
-    MarshalStructMember *fields = count ? scratch_push_array_zero(sc.arena, MarshalStructMember, count) : NULL;
-    if (!fields || total != bytes) goto invalid;
-    marshal_struct_members(handle, fields, count, 0);
-    /* Validate the complete packed layout before emitting a success header. */
-    for (uint i = 0; i < count; i++) {
-        usize width = marshal_type_sizeof(h, fields[i].type);
-        if (!width || !fields[i].vector || fields[i].vector > (bytes-pos)/width) goto invalid;
-        pos += width * fields[i].vector;
+    FcSchema sc;
+    if (!schema || !fc_schema_parse_c(schema, (usize)cstr_len(schema), NULL, &sc, NULL, 0) ||
+        sc.field_count == 0u || (usize)sc.struct_size != bytes) {
+        fc_schema_free(&sc);
+        out_fmt(out, "ERR invalid_diff_layout\n");
+        return;
     }
-    if (pos != bytes) goto invalid;
-    out_fmt(out, "OK diff from=%llu to=%llu gen=%d\n", (u64)(tick-1), (u64)tick, gen);
-    pos = 0;
-    for (uint i = 0; i < count; i++) {
-        MarshalStructMember *m = fields+i;
-        usize width = marshal_type_sizeof(h, m->type);
-        for (uint j = 0; j < m->vector; j++, pos += width) {
-            if (MemoryMatch(before+pos, after+pos, width)) continue;
-            out_cstr(out, m->name);
-            if (m->vector > 1) out_fmt(out, "[%u]", j);
-            out_cstr(out, ": ");
-            diff_value(out, m->type, before+pos, width);
-            out_cstr(out, " -> ");
-            diff_value(out, m->type, after+pos, width);
-            out_char(out, '\n');
-        }
-    }
-    scratch_end(sc);
-    marshal_handle_free(h);
-    return;
-invalid:
-    scratch_end(sc);
-    if (h) marshal_handle_free(h);
-    out_fmt(out, "ERR invalid_diff_layout\n");
+    out_fmt(out, "OK diff from=%llu to=%llu gen=%d\n", (u64)(tick - 1), (u64)tick, gen);
+    fc_schema_diff(&sc, before, state, bytes, out);
+    fc_schema_free(&sc);
 }
 
-static void marshal_print_cb(void *fp, void *ctx) {
-    marshal_print((MarshalHandleHeader *)ctx, fp, FALSE);
-}
-
-static void ctl_write_state_dump(OutBuf *out, const char *schema, const void *state, const char *field_filter, const char *header) {
-    if (!schema || !state) {
+static void ctl_write_state_dump_parsed(OutBuf *out, const FcSchema *sc, const void *state,
+                                        usize state_bytes, const char *field_filter, const char *header) {
+    if (!sc || !sc->fields || !state) {
         out_fmt(out, "ERR no_state\n");
-        return;
-    }
-    MarshalHandleHeader *from = marshal_parser_from_c_code((char *)schema, 0, TRUE);
-    MarshalHandleHeader *to   = marshal_parser_from_c_code((char *)schema, 0, FALSE);
-    if (!from || !to) {
-        if (from) marshal_handle_free(from);
-        if (to)   marshal_handle_free(to);
-        out_fmt(out, "ERR marshal_parse_failed\n");
-        return;
-    }
-    void *cache = marshal_transform_create(from, to, TRUE, FALSE);
-    if (!cache || !marshal_transform(cache, from, to, (u8 *)state, NULL)) {
-        if (cache) marshal_transform_destroy(cache);
-        marshal_handle_free(from);
-        marshal_handle_free(to);
-        out_fmt(out, "ERR marshal_transform_failed\n");
-        return;
-    }
-    marshal_transform_destroy(cache);
-    marshal_handle_free(from);
-
-    char *full_buf = NULL;
-    usize full_len = 0;
-    if (!os_capture_file_stream(marshal_print_cb, to, &full_buf, &full_len)) {
-        out_fmt(out, "ERR memstream_failed\n");
-        marshal_handle_free(to);
         return;
     }
     if (field_filter && field_filter[0]) {
         out_fmt(out, "OK filter=%s\n", field_filter);
-        int matched = 0;
-        char *p = full_buf;
-        while (p && *p) {
-            char *nl = (char *)cstr_find_char(p, '\n');
-            if (nl) *nl = '\0';
-            if (cstr_find(p, field_filter) != NULL) {
-                out_fmt(out, "%s\n", p);
-                matched++;
-            }
-            if (!nl) break;
-            p = nl + 1;
-        }
-        if (matched == 0) out_fmt(out, "(no matching field)\n");
+        usize before_len = out->len;
+        fc_schema_dump(sc, state, state_bytes, field_filter, out);
+        if (out->len == before_len) out_fmt(out, "(no matching field)\n");
         out_fmt(out, "END\n");
     } else {
         out_fmt(out, "%s\n", header);
-        if (full_buf && full_len > 0) out_bytes(out, full_buf, full_len);
+        fc_schema_dump(sc, state, state_bytes, NULL, out);
         out_fmt(out, "END\n");
     }
-    os_mem_free(full_buf);
-    marshal_handle_free(to);
 }
 
-
-/* ---- Core: Marshal state injection ---- */
-int cmd_execute_marshal(const unsigned char *data, usize len, OutBuf *reply) {
-    int rc = jit_marshal_unpack(g_rt.guest.state_schema, data, len, g_rt.guest.app_state, 0);
-    if (rc == 1) {
-        g_rt.force_redraw = 1;
-        out_fmt(reply, "OK marshal_applied bytes=%lld\n", (i64)len);
-    } else if (rc == 0) {
-        out_fmt(reply, "ERR marshal_invalid_packet\n");
-    } else {
-        out_fmt(reply, "ERR marshal_apply_failed\n");
+static void ctl_write_state_dump_text(OutBuf *out, const char *schema, const void *state,
+                                      usize state_bytes, const char *field_filter, const char *header) {
+    if (!schema || !state) {
+        out_fmt(out, "ERR no_state\n");
+        return;
     }
-    return 1;
+    FcSchema sc;
+    char err[256] = "";
+    if (!fc_schema_parse_c(schema, (usize)cstr_len(schema), NULL, &sc, err, sizeof(err))) {
+        out_fmt(out, "ERR schema_parse_failed %s\n", err);
+        return;
+    }
+    ctl_write_state_dump_parsed(out, &sc, state, state_bytes, field_filter, header);
+    fc_schema_free(&sc);
+}
+
+static void fi_emit_line(OutBuf *out, const char *filter, const char *name, const char *fmt, ...) FASTC_PRINTF(4, 5);
+static void fi_emit_line(OutBuf *out, const char *filter, const char *name, const char *fmt, ...) {
+    if (filter && filter[0] && cstr_find(name, filter) == NULL) return;
+    out_fmt(out, "%s = ", name);
+    va_list ap;
+    va_start(ap, fmt);
+    char buf[512];
+    usize n = cstr_vfmt(buf, sizeof(buf), fmt, ap);
+    va_end(ap);
+    if (n > 0) out_bytes(out, buf, n < sizeof(buf) ? n : sizeof(buf) - 1);
+    out_char(out, '\n');
+}
+
+static void fi_emit_u32_arr4(OutBuf *out, const char *filter, const char *name, const u32 v[4]) {
+    if (filter && filter[0] && cstr_find(name, filter) == NULL) return;
+    out_fmt(out, "%s[4] = [%u, %u, %u, %u]\n", name, v[0], v[1], v[2], v[3]);
+}
+
+static void ctl_write_frame_input(OutBuf *out, const FrameInput *fi, const char *filter) {
+    if (!fi) {
+        out_fmt(out, "ERR no_input\n");
+        return;
+    }
+    b32 has_filter = (filter && filter[0]);
+    if (has_filter) out_fmt(out, "OK filter=%s\n", filter);
+    else out_fmt(out, "OK\n");
+    usize before_len = out->len;
+
+    fi_emit_line(out, filter, "struct_size", "%u", fi->struct_size);
+    fi_emit_line(out, filter, "screen_w", "%d", fi->screen_w);
+    fi_emit_line(out, filter, "screen_h", "%d", fi->screen_h);
+    fi_emit_line(out, filter, "dt", "%.6g", (double)fi->dt);
+    fi_emit_line(out, filter, "time_ns", "%llu", (u64)fi->time_ns);
+    fi_emit_line(out, filter, "mouse_x", "%.6g", (double)fi->mouse_x);
+    fi_emit_line(out, filter, "mouse_y", "%.6g", (double)fi->mouse_y);
+    fi_emit_line(out, filter, "mouse_dx", "%.6g", (double)fi->mouse_dx);
+    fi_emit_line(out, filter, "mouse_dy", "%.6g", (double)fi->mouse_dy);
+    fi_emit_line(out, filter, "wheel_x", "%.6g", (double)fi->wheel_x);
+    fi_emit_line(out, filter, "wheel_y", "%.6g", (double)fi->wheel_y);
+    fi_emit_line(out, filter, "scroll_lines", "%.6g", (double)fi->scroll_lines);
+    fi_emit_u32_arr4(out, filter, "keys_held", fi->keys_held);
+    fi_emit_u32_arr4(out, filter, "keys_went_down", fi->keys_went_down);
+    fi_emit_u32_arr4(out, filter, "keys_went_up", fi->keys_went_up);
+    fi_emit_u32_arr4(out, filter, "keys_repeat", fi->keys_repeat);
+    fi_emit_line(out, filter, "mouse_held", "%u", fi->mouse_held);
+    fi_emit_line(out, filter, "mouse_went_down", "%u", fi->mouse_went_down);
+    fi_emit_line(out, filter, "mouse_went_up", "%u", fi->mouse_went_up);
+    fi_emit_line(out, filter, "modifiers", "%u", fi->modifiers);
+    fi_emit_line(out, filter, "text_len", "%u", fi->text_len);
+    if (!has_filter || cstr_find("text", filter) != NULL) {
+        u32 n = fi->text_len < (u32)HOST_TEXT_INPUT_MAX ? fi->text_len : (u32)HOST_TEXT_INPUT_MAX;
+        out_cstr(out, "text = \"");
+        for (u32 i = 0; i < n; i++) {
+            u8 ch = fi->text[i];
+            if (ch == '"' || ch == '\\') {
+                out_char(out, '\\');
+                out_char(out, (char)ch);
+            } else if (ch >= 32 && ch < 127) {
+                out_char(out, (char)ch);
+            } else {
+                out_fmt(out, "\\x%02x", ch);
+            }
+        }
+        out_cstr(out, "\"\n");
+    }
+    fi_emit_line(out, filter, "has_events", "%u", (u32)fi->has_events);
+    fi_emit_line(out, filter, "resized", "%u", (u32)fi->resized);
+    fi_emit_line(out, filter, "nav_back", "%u", (u32)fi->nav_back);
+    fi_emit_line(out, filter, "nav_forward", "%u", (u32)fi->nav_forward);
+    fi_emit_line(out, filter, "font_inc", "%u", (u32)fi->font_inc);
+    fi_emit_line(out, filter, "font_dec", "%u", (u32)fi->font_dec);
+    fi_emit_line(out, filter, "font_reset", "%u", (u32)fi->font_reset);
+
+    if (has_filter && out->len == before_len) out_fmt(out, "(no matching field)\n");
+    out_fmt(out, "END\n");
 }
 
 /* Forward one command packet to the split-mode Guest supervisor using a scratch reply buffer. */
@@ -1115,7 +1101,7 @@ static int cmd_handle_status_info(const CmdCtx *ctx) {
         if (host_committed_view(&schema, &state, &bytes, &tick, &gen)) {
             char header[128];
             cstr_fmt(header, sizeof(header), "OK inspect state tick=%llu gen=%d bytes=%zu", (u64)tick, gen, bytes);
-            ctl_write_state_dump(reply, schema, state, NULL, header);
+            ctl_write_state_dump_text(reply, schema, state, bytes, NULL, header);
         } else {
             out_fmt(reply, "ERR no_committed_state\n");
         }
@@ -1429,25 +1415,20 @@ static int cmd_handle_dump_set(const CmdCtx *ctx) {
         return 1;
     }
     if (cstr_eq(cmd_line, "dump state")) {
-        ctl_write_state_dump(reply, g_rt.guest.state_schema, g_rt.guest.app_state, NULL, "OK");
+        ctl_write_state_dump_parsed(reply, g_rt.guest.state_parsed, g_rt.guest.app_state,
+                                    (usize)g_rt.guest.app_state_sz, NULL, "OK");
         return 1;
     }
     if (cstr_starts_with(cmd_line, "dump state ")) {
-        ctl_write_state_dump(reply, g_rt.guest.state_schema, g_rt.guest.app_state, cmd_line + 11, "OK");
+        ctl_write_state_dump_parsed(reply, g_rt.guest.state_parsed, g_rt.guest.app_state,
+                                    (usize)g_rt.guest.app_state_sz, cmd_line + 11, "OK");
         return 1;
     }
     if (cstr_eq(cmd_line, "dump input") || cstr_starts_with(cmd_line, "dump input ")) {
-        char *schema = input_schema_for_marshal();
-        if (!schema || !input_schema_layout_matches((unsigned)sizeof(FrameInput))) {
-            out_fmt(reply, "ERR input_layout_mismatch packed=%u c=%u\n",
-                    schema ? input_schema_packed_size() : 0u, (unsigned)sizeof(FrameInput));
-        } else {
-            const char *filter = (cmd_line[10] == ' ') ? cmd_line + 11 : NULL;
-            ctl_write_state_dump(reply, schema,
-                                 g_rt.in.has_prev_input ? (const void *)&g_rt.in.prev_input
-                                                     : (const void *)ctx->in_template, filter, "OK");
-        }
-        os_mem_free(schema);
+        const char *filter = (cmd_line[10] == ' ') ? cmd_line + 11 : NULL;
+        ctl_write_frame_input(reply,
+                              g_rt.in.has_prev_input ? &g_rt.in.prev_input : ctx->in_template,
+                              filter);
         return 1;
     }
     return 0;
@@ -2045,11 +2026,8 @@ int cmd_execute_line(char *cmd_line, OutBuf *reply, FrameInput *in_template) {
     return 1;
 }
 
-/* ---- Core: one packet (binary | newline batch) -> reply stream ---- */
+/* ---- Core: newline-separated command batch -> reply stream ---- */
 int cmd_execute_packet(const char *packet, usize len, FrameInput *in_template, OutBuf *reply) {
-    if (len > 1 && (unsigned char)packet[0] == 0x01) {
-        return cmd_execute_marshal((const unsigned char *)packet + 1, len - 1, reply);
-    }
     Scratch sc = scratch_begin(NULL, 0);
     char *buf = scratch_push_array(sc.arena, char, len + 1);
     MemoryCopy(buf, packet, len);

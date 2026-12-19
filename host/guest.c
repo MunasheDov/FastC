@@ -14,7 +14,6 @@
 
 #include "host_internal.h"
 #include "os.h"
-#include "marshal.h"
 #include "project_view.h"
 #include "recorder.h"
 #ifdef USE_LIBTCC_JIT
@@ -1412,7 +1411,8 @@ static void guest_handle_restore(int ipc_fd, u32 type, const unsigned char *payl
         Scratch sc = scratch_begin(NULL, 0);
         void *staged_primary = scratch_push_zero(sc.arena, (usize)g_rt.guest.app_state_sz, 16);
         int primary_ok = staged_primary &&
-                         jit_marshal_unpack(g_rt.guest.state_schema, state_payload, state_len, staged_primary, 0) == 1;
+                         jit_schema_unpack(g_rt.guest.state_parsed, state_payload, state_len,
+                                           staged_primary, (usize)g_rt.guest.app_state_sz, 0) == 1;
         int aux_ok = 1;
 #ifdef USE_LIBTCC_JIT
         AuxPluginStagedRestore staged_aux;
@@ -1462,7 +1462,8 @@ static void guest_handle_snapshot(int ipc_fd) {
     u8 *primary_buf = NULL;
     usize need = 0;
     int ok = 0;
-    if (jit_marshal_pack_alloc(g_rt.guest.state_schema, g_rt.guest.app_state, GMSG_MAX_PAYLOAD, &primary_buf, &need)) {
+    if (jit_schema_pack_alloc(g_rt.guest.state_parsed, g_rt.guest.app_state,
+                              (usize)g_rt.guest.app_state_sz, GMSG_MAX_PAYLOAD, &primary_buf, &need)) {
         u8 *aux_buf = NULL;
         u32 aux_len = 0, aux_count = 0;
         int aux_ok = 1;
@@ -1876,7 +1877,7 @@ static int compile_plugin_dir(const char *plugin_dir, char **schema, char *err, 
         return -1;
     }
     if (!schema_text_is_valid(state_path, err, cap)) return -1;
-    *schema = jit_read_schema_for_marshal(state_path);
+    *schema = jit_read_schema(state_path);
     if (!*schema || !**schema || (usize)cstr_len(*schema) >= sizeof(runner_schema)) {
         cstr_fmt(err, cap, "missing or invalid AppState schema in %s", state_path);
         os_mem_free(*schema);
@@ -1989,7 +1990,7 @@ static int valid_dynamic_plugin_name(const char *name) {
 
 static int compile_app_module(char **schema, char *err, usize cap) {
     if (!schema_text_is_valid(g_rt.app_state_path, err, cap)) return -1;
-    *schema = jit_read_schema_for_marshal(g_rt.app_state_path);
+    *schema = jit_read_schema(g_rt.app_state_path);
     if (!*schema || !**schema || (usize)cstr_len(*schema) >= sizeof(runner_schema)) {
         cstr_fmt(err, cap, "missing or invalid AppState schema");
         os_mem_free(*schema);
@@ -3153,7 +3154,7 @@ int host_preview_load(const char *path, int is_reload) {
         host_log_event(HOST_LOG_ERROR, "preview", "Schema error in '%s': %s", canon, err);
         return 0;
     }
-    char *schema = jit_read_schema_for_marshal(state_h);
+    char *schema = jit_read_schema(state_h);
     if (!schema || !*schema) {
         os_mem_free(schema);
         const char *msg = "Could not parse AppState struct from app_state.h";

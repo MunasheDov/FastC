@@ -502,7 +502,7 @@ with tempfile.TemporaryDirectory() as tmp:
                     # Git Diff view, and sortable Metrics Table view.
                     def state_array(name):
                         out = cmd('dump state ' + name)
-                        m = re.search(r'\{([^}]*)\}', out)
+                        m = re.search(r'=\s*[\{\[]([^}\]]*)[\}\]]', out)
                         assert m, (name, out)
                         return [x.strip() for x in m.group(1).split(',')]
 

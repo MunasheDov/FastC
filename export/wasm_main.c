@@ -9,7 +9,7 @@
  *
  * Build (see Makefile wasm-export):
  *   clang --target=wasm32 -nostdlib -ffreestanding -O2 \
- *     -Iinclude -Ihost -Ithird_party/unravel -Ithird_party/stb \
+ *     -Iinclude -Ihost -Ithird_party/stb \
  *     -Wl,--export=fastc_init -Wl,--export=fastc_frame ...
  *
  * libc gaps filled by export/freestanding.c (malloc/free/memcpy/clock stubs

@@ -173,22 +173,6 @@ isize os_stdin_read(void *dst, usize cap) {
     }
 }
 
-b32 os_capture_file_stream(void (*fn)(void *fp, void *ctx), void *ctx,
-                           char **out_buf, usize *out_len) {
-    if (out_buf) *out_buf = NULL;
-    if (out_len) *out_len = 0;
-    if (!fn || !out_buf) return 0;
-    char *buf = NULL;
-    usize len = 0;
-    FILE *fp = open_memstream(&buf, &len);
-    if (!fp) return 0;
-    fn((void *)fp, ctx);
-    fclose(fp);
-    *out_buf = buf;
-    if (out_len) *out_len = (usize)len;
-    return 1;
-}
-
 void os_abort(void) {
     abort();
 }

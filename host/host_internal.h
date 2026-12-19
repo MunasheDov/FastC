@@ -10,7 +10,7 @@
 #include "fastc.h"
 #include "os.h"
 #include "scratch.h"
-#include "input_schema.h"
+#include "schema.h"
 #include "guest_ipc.h"
 #include "fastc_prof.h"
 
@@ -91,6 +91,7 @@ typedef struct {
     void               *app_state;
     u64                 app_state_sz;
     char               *state_schema;
+    const FcSchema     *state_parsed;
     u8                 *frame_arenas[2];
     usize               frame_arena_al;
     usize               frame_arena_tot;
@@ -215,7 +216,7 @@ int    platform_keyname_to_keycode(const char *name);
 int    platform_levenshtein(const char *a, const char *b);
 const char *platform_suggest(const char *got, const char *const *candidates, int count);
 
-/* ---- jit_host.c (OS-agnostic JIT, bounds, Marshal, clang, eval, VM arenas) ---- */
+/* ---- jit_host.c (OS-agnostic JIT, bounds, FcSchema, clang, VM arenas) ---- */
 void  jit_settings_commit(void);
 void  jit_settings_restore(const AppSettingsSnapshot *settings);
 void  jit_host_init_arenas(void);
@@ -229,15 +230,14 @@ i32   host_audio_push(const f32 *samples, i32 frames, i32 channels);
 i32   host_audio_tone(f32 freq_hz, i32 duration_ms, f32 volume);
 i32   host_audio_stats(AudioStats *out);
 int   audio_dump_wav(const char *path);
-char *jit_read_schema_for_marshal(const char *path);
-int   jit_migrate_state_marshal(const char *old_schema, const void *old_state,
-                                const char *new_schema, void *new_state, u64 new_size,
-                                double *out_ms);
-usize jit_marshal_pack_into(const char *schema, const void *state, u8 *dst, usize cap);
-int   jit_marshal_pack_alloc(const char *schema, const void *state, usize max_bytes,
-                             u8 **out_blob, usize *out_len);
-int   jit_marshal_unpack(const char *schema, const void *blob, usize blob_len,
-                         void *out_state, int require_nonempty_struct);
+char *jit_read_schema(const char *path);
+int   jit_migrate_state(const FcSchema *old_schema, const void *old_state,
+                        const FcSchema *new_schema, void *new_state, u64 new_size,
+                        double *out_ms);
+int   jit_schema_pack_alloc(const FcSchema *schema, const void *state, usize state_bytes,
+                            usize max_bytes, u8 **out_blob, usize *out_len);
+int   jit_schema_unpack(const FcSchema *schema, const void *blob, usize blob_len,
+                        void *out_state, usize out_bytes, int require_nonempty_struct);
 void  jit_start_bg_clang(int gen);
 void  jit_populate_compile_error(int failed_gen, int kept_gen, const char *err_text);
 void  jit_load_source_snippet(CrashOverlay *ov, const char *file, int target_line);
@@ -275,8 +275,9 @@ typedef struct LoadedModule {
     ModuleBoundRegFn bound_reg;
     void *state;
     usize state_size;
-    char *schema;
-    char  desc_name[64];
+    char    *schema;
+    FcSchema parsed_schema;
+    char     desc_name[64];
 } LoadedModule;
 
 int   loaded_module_prepare(LoadedModule *out, int fd, const char *schema,
@@ -305,7 +306,6 @@ u32         host_take_dropped_paths(char **out_paths, u32 cap);
 void        host_clear_dropped_paths(void);
 void        host_note_window_focus(void);
 int         host_take_window_focus(void);
-char       *input_schema_for_marshal(void);
 void  jit_shutdown_all(void);
 
 /* ---- ui.c widget inspection (live layout queries for agents/tests) ---- */
@@ -325,7 +325,6 @@ void  ctl_print_cli_usage(OutBuf *fp);
 /* ---- cmd_core.c (transport-agnostic command execution) ---- */
 int   cmd_execute_packet(const char *packet, usize len, FrameInput *in_template, OutBuf *reply);
 int   cmd_execute_line(char *cmd_line, OutBuf *reply, FrameInput *in_template);
-int   cmd_execute_marshal(const unsigned char *data, usize len, OutBuf *reply);
 
 /* ---- probes (host/probes.c): read-only module probes, fired per step ---- */
 #define PROBE_SLOTS 8

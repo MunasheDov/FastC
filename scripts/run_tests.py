@@ -66,6 +66,7 @@ PARALLEL_TARGETS = [
     ("test-modules",           test_modules_cmd()),
     ("test-prof",              ["./build/prof-test", "./bin/prof_dump"]),
     ("test-decisions",         ["./build/decisions-test", "."]),
+    ("test-schema",            ["./build/schema-test"]),
     ("test-ui",                ["./build/ui-test"]),
     ("test-widgets",           ["./build/widgets-test"]),
     ("test-sw-render",         ["./build/sw-render-test"]),

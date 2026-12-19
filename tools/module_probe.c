@@ -224,7 +224,6 @@ static int compile_module(int bounds, int version, int increment) {
     const char *bt = os_env_get("FASTC_BACKTRACE_OBJECT", bt_buf, sizeof bt_buf) ? bt_buf : NULL;
     if (os_env_get("FASTC_PROBE_DEMO", demo_buf, sizeof demo_buf)) {
         tcc_add_include_path(s, "include");
-        tcc_add_include_path(s, "third_party/unravel");
         tcc_add_include_path(s, "apps/demo");
         cstr_fmt(src, sizeof(src), "#include \"app.c\"\nstruct Descriptor {unsigned abi,descriptor_size,state_size;}; const struct Descriptor module_descriptor={1,sizeof(struct Descriptor),sizeof(AppState)};\n");
     }
