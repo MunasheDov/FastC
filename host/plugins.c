@@ -761,9 +761,13 @@ typedef struct {
     char         dir[512];
     LoadedModule mod;
     PluginProcs  procs;
+    /* Separate bcheck pads keep adjacent -b regions disjoint in TinyCC's interval tree. */
     App          app;
+    u8           _bcheck_pad0[16];
     DrawStream   ds;
+    u8           _bcheck_pad1[16];
     HostAPI      host_copy;
+    u8           _bcheck_pad2[16];
     Arena        frame_arena;
     u8          *arena_mem;
     usize        arena_cap;
