@@ -795,7 +795,9 @@ i32 ui_command_palette(App *app, const char *key, b32 *open_flag,
     }
 
     const char *base = (key && key[0]) ? key : "cmd_palette";
-    if (!ui_modal_begin(app, base, 520.0f, 380.0f, "Command Palette", open_flag)) {
+    const f32 pal_w = 560.0f;
+    const f32 pal_max_h = 384.0f;
+    if (!ui_modal_begin(app, base, pal_w, pal_max_h, "Command Palette", open_flag)) {
         return -1;
     }
 
@@ -806,8 +808,11 @@ i32 ui_command_palette(App *app, const char *key, b32 *open_flag,
     char tb_k[64];
     uiw_subkey(tb_k, sizeof(tb_k), base, "__q");
     UIWidget *tb = ui_textbox(app, tb_k, query_buf, query_cap);
+    f32 pal_fpx = (tb->font_px > 0.0f) ? tb->font_px : (app->text.size > 0.0f ? app->text.size : 14.0f);
+    i32 row_h = Max(28, (i32)(pal_fpx * 1.45f) + 8);
+    i32 tb_h  = Max(30, row_h + 2);
     tb->width = ui_fill();
-    tb->height = ui_px(30.0f);
+    tb->height = ui_px((f32)tb_h);
     tb->flags |= UI_MONO;
     tb->background = th->sunken_bg;
     tb->border = th->border;
@@ -884,6 +889,10 @@ i32 ui_command_palette(App *app, const char *key, b32 *open_flag,
         } else if (key_went_down(&app->input, KEY_UP) || key_repeat(&app->input, KEY_UP)) {
             sel = (sel + match_count - 1) % match_count;
             uiw_clear_key_down(app, KEY_UP);
+        } else if (app->input.wheel_y != 0.0f) {
+            i32 step = (app->input.wheel_y < 0.0f) ? 1 : -1;
+            sel = Clamp(0, sel + step, match_count - 1);
+            app->input.wheel_y = 0.0f;
         }
     }
     if (selected_idx) *selected_idx = sel;
@@ -914,11 +923,18 @@ i32 ui_command_palette(App *app, const char *key, b32 *open_flag,
         UIWidget *empty = ui_label(app, empty_k, "%s",
                                    (item_count <= 0) ? "No commands" : "No matching commands");
         empty->width = ui_fill();
-        empty->height = ui_px(28.0f);
+        empty->height = ui_px((f32)row_h);
         empty->flags |= UI_ALIGN_CENTER;
         empty->color = th->text_muted;
     } else {
-        i32 max_vis = 9;
+        /* Compute exact visible row count from actual modal height so bottom rows never clip. */
+        i32 sh = Max(0, app->input.screen_h);
+        f32 card_h = Min(pal_max_h, Max(120.0f, (f32)sh - 32.0f));
+        if (sh > 0 && card_h > (f32)sh) card_h = (f32)sh;
+        /* Chrome: 36 (hdr) + 1 (sep) + 24 (body pad) + tb_h + 8 (gap) + 1 (sep) + 8 (gap) = 78 + tb_h */
+        i32 list_avail = Max(row_h, (i32)card_h - (78 + tb_h));
+        i32 row_step = row_h + 2;
+        i32 max_vis = Clamp(1, (list_avail + 2) / Max(1, row_step), 9);
         i32 start = 0;
         if (sel >= max_vis) start = sel - max_vis + 1;
         i32 end = Min(match_count, start + max_vis);
@@ -931,7 +947,7 @@ i32 ui_command_palette(App *app, const char *key, b32 *open_flag,
             UIWidget *row = ui_box(app, row_k,
                                    UI_LAYOUT_ROW | UI_INTERACTIVE | UI_DRAW_BACKGROUND);
             row->width = ui_fill();
-            row->height = ui_px(28.0f);
+            row->height = ui_px((f32)row_h);
             row->pad_x = 8.0f;
             row->pad_y = 2.0f;
             row->gap = 8.0f;
@@ -977,6 +993,7 @@ i32 ui_command_palette(App *app, const char *key, b32 *open_flag,
                 UIWidget *hnt = ui_label(app, hnt_k, "%s", it->hint);
                 hnt->width = ui_text_size();
                 hnt->height = ui_fill();
+                hnt->pad_x = 2.0f;
                 hnt->flags |= UI_MONO;
                 hnt->color = th->text_muted;
             }

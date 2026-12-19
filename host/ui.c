@@ -127,6 +127,10 @@ struct UIStorage {
     i32 dropdown_kbd;
     int dropdown_scroll;
     int dropdown_was_open;
+    int dropdown_pinned;
+    DrawRect dropdown_pin_trigger;
+    DrawRect dropdown_pin_popup;
+    f32 dropdown_pin_font_px;
     int pointer_in_floating;
     int pointer_in_popup;
     char pending_dropdown_path[256];
@@ -634,6 +638,8 @@ static UINode *build(App *app, UIKind kind, const char *key, int row, int intera
             u->dropdown_open = n->lifetime;
             u->dropdown_kbd = u->pending_dropdown_kbd;
             u->dropdown_scroll = u->pending_dropdown_scroll;
+            u->dropdown_pinned = 0;
+            u->dropdown_pin_font_px = 0.0f;
             u->pending_dropdown_path[0] = '\0';
         }
     }
@@ -1764,11 +1770,15 @@ UIWidget *ui_dropdown_ex(App *a, const char *key, i32 *value, i32 *preview,
             u->dropdown_open = 0;
             u->dropdown_kbd = -1;
             u->dropdown_scroll = 0;
+            u->dropdown_pinned = 0;
+            u->dropdown_pin_font_px = 0.0f;
             is_open = 0;
         } else {
             u->dropdown_open = n->lifetime;
             u->dropdown_kbd = -1;
             u->dropdown_scroll = 0;
+            u->dropdown_pinned = 0;
+            u->dropdown_pin_font_px = 0.0f;
             is_open = 1;
             just_opened = 1;
         }
@@ -1779,41 +1789,61 @@ UIWidget *ui_dropdown_ex(App *a, const char *key, i32 *value, i32 *preview,
         u->dropdown_open = 0;
         u->dropdown_kbd = -1;
         u->dropdown_scroll = 0;
+        u->dropdown_pinned = 0;
+        u->dropdown_pin_font_px = 0.0f;
         is_open = 0;
         a->input.keys_went_down[KEY_ESCAPE >> 5] &= ~(1u << (KEY_ESCAPE & 31));
     }
 
     if (is_open) {
-        DrawRect tr = (n->prev_match >= 0) ? prev_tree(u)->nodes[n->prev_match].rect
-                                          : ((u->pending_dropdown_rect.w > 0 && u->pending_dropdown_rect.h > 0)
-                                                 ? u->pending_dropdown_rect
-                                                 : draw_rect(10, 40, 150, 26));
+        DrawRect tr;
+        int pop_x, pop_y, pop_w, pop_h;
         f32 dd_fpx = (w->font_px > 0.0f) ? w->font_px : (a->text.size > 0.0f ? a->text.size : 14.0f);
+        if (just_opened || !u->dropdown_pinned) {
+            tr = (n->prev_match >= 0) ? prev_tree(u)->nodes[n->prev_match].rect
+                                      : ((u->pending_dropdown_rect.w > 0 && u->pending_dropdown_rect.h > 0)
+                                             ? u->pending_dropdown_rect
+                                             : draw_rect(10, 40, 150, 26));
+            int cap_row_h = Max(24, (int)dd_fpx + 10);
+            f32 max_tw = 0;
+            for (i32 i = 0; i < count; i++) {
+                const char *opt = options[i] ? options[i] : "";
+                int len = (int)cstring8_length(opt);
+                f32 tw = ui_measure_text_px(a, FONT_BOLD, dd_fpx, opt, len);
+                if (tw > max_tw) max_tw = tw;
+            }
+            pop_w = Max(tr.w, (int)(max_tw + 0.999f) + 28);
+            if (u->screen_w > 16 && pop_w > u->screen_w - 8) pop_w = u->screen_w - 8;
+            int cap_pad = 3;
+            int cap_full_h = count * cap_row_h + cap_pad * 2 + Max(0, count - 1) + (has_sep ? (sep_h + 1) : 0);
+            int max_pop_h = (u->screen_h > 64) ? Min(310, u->screen_h - 16) : 310;
+            pop_h = Min(cap_full_h, max_pop_h);
+            pop_x = tr.x;
+            if (u->screen_w > 0 && pop_x + pop_w > u->screen_w - 4) pop_x = Max(4, u->screen_w - pop_w - 4);
+            pop_y = tr.y + tr.h + 2;
+            if (u->screen_h > 0 && pop_y + pop_h > u->screen_h - 4) {
+                if (tr.y - pop_h - 2 >= 4)
+                    pop_y = tr.y - pop_h - 2;
+                else
+                    pop_y = Max(4, u->screen_h - pop_h - 4);
+            }
+            u->dropdown_pin_trigger = tr;
+            u->dropdown_pin_popup = draw_rect(pop_x, pop_y, pop_w, pop_h);
+            u->dropdown_pin_font_px = dd_fpx;
+            u->dropdown_pinned = 1;
+        } else {
+            tr = u->dropdown_pin_trigger;
+            pop_x = u->dropdown_pin_popup.x;
+            pop_y = u->dropdown_pin_popup.y;
+            pop_w = u->dropdown_pin_popup.w;
+            pop_h = u->dropdown_pin_popup.h;
+            if (u->dropdown_pin_font_px > 0.0f) dd_fpx = u->dropdown_pin_font_px;
+        }
         int row_h = Max(24, (int)dd_fpx + 10);
         int row_step = row_h + 1;
-        f32 max_tw = 0;
-        for (i32 i = 0; i < count; i++) {
-            const char *opt = options[i] ? options[i] : "";
-            int len = (int)cstring8_length(opt);
-            f32 tw = ui_measure_text_px(a, FONT_BOLD, dd_fpx, opt, len);
-            if (tw > max_tw) max_tw = tw;
-        }
-        int pop_w = Max(tr.w, (int)max_tw + 24);
-        if (u->screen_w > 16 && pop_w > u->screen_w - 8) pop_w = u->screen_w - 8;
         int pop_pad = 3;
         int full_h = count * row_h + pop_pad * 2 + Max(0, count - 1) + (has_sep ? (sep_h + 1) : 0);
-        int max_pop_h = (u->screen_h > 64) ? Min(310, u->screen_h - 16) : 310;
-        int pop_h = Min(full_h, max_pop_h);
         int max_scroll = Max(0, full_h - pop_h);
-        int pop_x = tr.x;
-        if (u->screen_w > 0 && pop_x + pop_w > u->screen_w - 4) pop_x = Max(4, u->screen_w - pop_w - 4);
-        int pop_y = tr.y + tr.h + 2;
-        if (u->screen_h > 0 && pop_y + pop_h > u->screen_h - 4) {
-            if (tr.y - pop_h - 2 >= 4)
-                pop_y = tr.y - pop_h - 2;
-            else
-                pop_y = Max(4, u->screen_h - pop_h - 4);
-        }
 
         if (just_opened && max_scroll > 0) {
             int sel_y = (*value) * row_step;
@@ -1869,6 +1899,7 @@ UIWidget *ui_dropdown_ex(App *a, const char *key, i32 *value, i32 *preview,
             sb_char(&okb, ':');
             sb_cstr(&okb, opt);
             UIWidget *item = ui_button(a, opt_key, "%s", opt);
+            item->font_px = dd_fpx;
             item->width = ui_fill();
             item->height = ui_px((f32)row_h);
             item->padding = 8;
@@ -1950,12 +1981,16 @@ UIWidget *ui_dropdown_ex(App *a, const char *key, i32 *value, i32 *preview,
             live = *value;
             u->dropdown_open = 0;
             u->dropdown_kbd = -1;
+            u->dropdown_pinned = 0;
+            u->dropdown_pin_font_px = 0.0f;
             closing = 1;
         } else if (!just_opened && mouse_button_went_down(&a->input, MOUSE_BUTTON_LEFT) &&
                    !n->signal.pressed && !any_opt_pressed) {
             live = *value;
             u->dropdown_open = 0;
             u->dropdown_kbd = -1;
+            u->dropdown_pinned = 0;
+            u->dropdown_pin_font_px = 0.0f;
             closing = 1;
         }
 
@@ -1969,6 +2004,8 @@ UIWidget *ui_dropdown_ex(App *a, const char *key, i32 *value, i32 *preview,
                 if (cur->nodes[c].kind == UI_KIND_BUTTON) cur->nodes[c].w.flags |= UI_DISABLED;
             }
             is_open = 0;
+        } else {
+            w->font_px = dd_fpx;
         }
     }
 
@@ -2185,7 +2222,7 @@ static void intrinsic_all(App *a, int axis) {
             int len = (int)cstring8_length(n->w.text);
             f32 fpx = widget_font_px(a, &n->w);
             if (axis) text = (f32)(int)(fpx * ((n->w.flags & UI_MONO) ? 1.32f : 1.22f) + 0.5f);
-            else text = ui_measure_text_px(a, widget_font(&n->w), fpx, n->w.text, len);
+            else text = (f32)(int)(ui_measure_text_px(a, widget_font(&n->w), fpx, n->w.text, len) + 0.999f);
             if (!axis && (n->w.flags & UI_ICON_RIGHT)) text += 20.0f;
             else if (!axis && (n->w.flags & UI_DRAW_CHECKBOX)) text += 20.0f;
             else if (!axis && (n->w.icon > UI_ICON_NONE || n->w.icon == -1)) text += 18.0f;
@@ -2279,7 +2316,10 @@ static void layout_all(App *a, DrawRect screen) {
             int last_vis = 0;
             for (int i = n->first_child; i; i = cur->nodes[i].next_sibling) {
                 UINode *c = &cur->nodes[i];
-                if (c->w.flags & UI_FLOATING) continue;
+                if ((c->w.flags & UI_FLOATING) ||
+                    (u->dropdown_open != 0 && u->dropdown_pinned && c->lifetime == u->dropdown_open)) {
+                    continue;
+                }
                 int c_live = (c->w.flags & UI_INTERACTIVE) && !(c->w.flags & UI_DISABLED) &&
                              c->clip.w > 0 && c->clip.h > 0;
                 if (c_live) {
@@ -2383,6 +2423,18 @@ static void layout_all(App *a, DrawRect screen) {
             }
         }
     }
+    if (u->dropdown_open != 0 && u->dropdown_pinned) {
+        for (int i = 1; i < cur->count; ++i) {
+            UINode *n = &cur->nodes[i];
+            if (n->lifetime == u->dropdown_open && !(n->w.flags & UI_DISABLED)) {
+                n->rect = u->dropdown_pin_trigger;
+                n->clip = intersect(screen, u->dropdown_pin_trigger);
+                n->hit = n->clip;
+                if (n->floating < 1) n->floating = 1;
+                break;
+            }
+        }
+    }
 }
 
 void fastc_init(App *a, DrawStream *ds, const HostAPI *host) {
@@ -2447,6 +2499,8 @@ void fastc_invalidate_ui_cache(App *a) {
     u->dropdown_kbd = -1;
     u->dropdown_scroll = 0;
     u->dropdown_was_open = 0;
+    u->dropdown_pinned = 0;
+    u->dropdown_pin_font_px = 0.0f;
     u->pointer_in_floating = 0;
     fastc_ui_state_restore(a, &saved);
 }
@@ -2610,6 +2664,8 @@ FrameOutput fastc_end(App *a) {
                 if (u->dropdown_open == n->lifetime) {
                     u->dropdown_open = 0;
                     u->dropdown_kbd = -1;
+                    u->dropdown_pinned = 0;
+                    u->dropdown_pin_font_px = 0.0f;
                 }
             } else {
                 if (u->active && u->active == n->lifetime) active_alive = 1;
@@ -2825,6 +2881,8 @@ FrameOutput fastc_end(App *a) {
     if (!dropdown_alive) {
         u->dropdown_open = 0;
         u->dropdown_kbd = -1;
+        u->dropdown_pinned = 0;
+        u->dropdown_pin_font_px = 0.0f;
     }
 
     {
