@@ -60,7 +60,9 @@ Notes:
 
 ## 5. Guest rules & verification
 - Apps define flat POD `AppState` in `app_state.h`, plus optional `setup(App *, AppState *)` and required `draw(App *, AppState *)` in `app.c` (`#include "fastc.h"`).
-- **No recursion:** Recursion is banned; always write tree/graph/layout traversals iteratively with explicit bounded stacks and limits.
+- **No recursion & bounded loops (MISRA C / JPL Power-of-10):**
+  - Recursion is banned; always write tree/graph/layout traversals iteratively with explicit bounded stacks and limits.
+  - Every non-event-loop `while`/`for` loop must have a statically verifiable upper bound (no unbounded `while (1)` / `for (;;)` or loops whose iteration count depends solely on untrusted file/network/user input without an explicit constant cap and strict forward-progress check).
 - `ui_clicked` fires on press. Use `undo_push(app, ptr, size)` before mutating `AppState`.
 - `make test-modules` tests `apps/demo` across two generations with a fixed click at `(50, 70)` on `+ Increment` (keep the `+ Increment` button covering `(50, 70)`).
 - Headless verification gates: `make gate` (checks `audit layout`, frame-1 visual-effect `dump layout hash`, Spall latency budgets via `bin/prof_dump --budget`, async `clang` errors, `redirects`/`.managerc_contracts`, style lint, and read-only cross-target `win64`/`wasm32`/`wasm_host.js` syntax checks).

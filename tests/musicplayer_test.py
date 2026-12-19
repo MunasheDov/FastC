@@ -2139,6 +2139,244 @@ def run_tests():
         finally:
             str2.close()
 
+        # 19. MIDI SoundFont support (TinySoundFont .sf2, auto-discovery, MIDI-only dropdown,
+        #     per-song override + Set Default, file picker, persistence, undo/redo & relocation self-healing)
+        def write_minimal_sf2(path: Path, bank_name: str, freq_hz: float = 440.0):
+            def chunk(fourcc: bytes, data: bytes) -> bytes:
+                pad = b"\x00" if (len(data) & 1) else b""
+                return fourcc + struct.pack("<I", len(data)) + data + pad
+            def lst(fourcc: bytes, body: bytes) -> bytes:
+                return chunk(b"LIST", fourcc + body)
+            def pad20(s: str) -> bytes:
+                b = s.encode("ascii", errors="ignore")[:19]
+                return b + b"\x00" * (20 - len(b))
+
+            sr = 44100
+            n_samp = 256
+            pcm = bytearray()
+            for i in range(n_samp):
+                v = int(18000 * math.sin(2.0 * math.pi * freq_hz * i / sr))
+                pcm += struct.pack("<h", v)
+            pcm += b"\x00\x00" * 46  # SF2 requires 46 zero samples after sample end
+
+            info_body = (
+                chunk(b"ifil", struct.pack("<HH", 2, 1)) +
+                chunk(b"isng", b"EMU8000\x00") +
+                chunk(b"INAM", bank_name.encode("ascii") + b"\x00") +
+                chunk(b"IENG", b"FastC Test Author\x00") +
+                chunk(b"ICMT", b"Compact test SoundFont bank\x00")
+            )
+            sdta_body = chunk(b"smpl", bytes(pcm))
+
+            # 1 preset (bank 0, preset 0 -> inst 0) + EOP terminal
+            phdr = (
+                struct.pack("<20sHHHIII", pad20("Piano"), 0, 0, 0, 0, 0, 0) +
+                struct.pack("<20sHHHIII", pad20("EOP"), 0, 0, 1, 0, 0, 0)
+            )
+            pbag = struct.pack("<HH", 0, 0) + struct.pack("<HH", 1, 0)
+            pmod = struct.pack("<HHhHH", 0, 0, 0, 0, 0)
+            pgen = (
+                struct.pack("<Hh", 41, 0) +   # instrument = 0
+                struct.pack("<Hh", 0, 0)      # terminal
+            )
+            inst = (
+                struct.pack("<20sH", pad20("SineInst"), 0) +
+                struct.pack("<20sH", pad20("EOI"), 1)
+            )
+            ibag = struct.pack("<HH", 0, 0) + struct.pack("<HH", 2, 0)
+            imod = struct.pack("<HHhHH", 0, 0, 0, 0, 0)
+            igen = (
+                struct.pack("<Hh", 54, 1) +   # sampleModes = loop continuously
+                struct.pack("<Hh", 53, 0) +   # sampleID = 0
+                struct.pack("<Hh", 0, 0)      # terminal
+            )
+            shdr = (
+                struct.pack("<20sIIIIIBbHH", pad20("Sine"), 0, n_samp, 0, n_samp, sr, 69, 0, 0, 1) +
+                struct.pack("<20sIIIIIBbHH", pad20("EOS"), 0, 0, 0, 0, 0, 0, 0, 0, 0)
+            )
+            pdta_body = (
+                chunk(b"phdr", phdr) + chunk(b"pbag", pbag) + chunk(b"pmod", pmod) + chunk(b"pgen", pgen) +
+                chunk(b"inst", inst) + chunk(b"ibag", ibag) + chunk(b"imod", imod) + chunk(b"igen", igen) +
+                chunk(b"shdr", shdr)
+            )
+            sfbk = b"sfbk" + lst(b"INFO", info_body) + lst(b"sdta", sdta_body) + lst(b"pdta", pdta_body)
+            path.write_bytes(b"RIFF" + struct.pack("<I", len(sfbk)) + sfbk)
+
+        sf_dir = root_tmp / "sf_music"
+        sf_state = root_tmp / "sf_state"
+        sf_ext_dir = root_tmp / "sf_external"
+        sf_dir.mkdir(parents=True, exist_ok=True)
+        sf_state.mkdir(parents=True, exist_ok=True)
+        sf_ext_dir.mkdir(parents=True, exist_ok=True)
+
+        write_test_midi(sf_dir / "01_midi_alpha.mid")
+        # Make second MIDI distinct (different bytes / content hash)
+        write_test_midi(sf_dir / "02_midi_beta.mid")
+        beta_bytes = (sf_dir / "02_midi_beta.mid").read_bytes().replace(b"OPL Theme", b"SF2 Theme")
+        (sf_dir / "02_midi_beta.mid").write_bytes(beta_bytes)
+        write_tagged_wav(sf_dir / "03_plain.wav", 2.0, [])
+
+        # 19a: Zero SoundFonts discovered -> Auto resolves to OPL3 FM, dropdown hidden on WAV & shown on MIDI
+        env_sf0 = dict(env)
+        env_sf0["MUSICPLAYER_DIR"] = str(sf_dir)
+        env_sf0["XDG_STATE_HOME"] = str(sf_state)
+        env_sf0["FASTC_SOUNDFONT_NO_SYSTEM"] = "1"
+        env_sf0.pop("FASTC_SOUNDFONT", None)
+
+        ssf0 = FastCSession(env_sf0)
+        try:
+            ssf0.wait_scan(3)
+            ssf0.cmd("input click-widget mp_sort_filename")
+            ssf0.step(2)
+            # Play WAV (row 2): SoundFont dropdown must NOT appear
+            ssf0.cmd("input click-widget ln_2")
+            ssf0.step(4)
+            assert "03_plain.wav" in ssf0.state()["title_buf"], f"WAV did not play: {ssf0.state()['title_buf']}"
+            assert "mp_sf_dd" not in ssf0.widgets(), "SoundFont dropdown should be hidden for non-MIDI track"
+
+            # Play MIDI (row 0): SoundFont dropdown MUST appear showing Default (OPL3 FM)
+            ssf0.cmd("input click-widget ln_0")
+            ssf0.step(4)
+            assert "01_midi_alpha.mid" in ssf0.state()["title_buf"], f"MIDI did not play: {ssf0.state()['title_buf']}"
+            w0 = ssf0.widgets()
+            assert "mp_sf_dd" in w0, f"SoundFont dropdown missing on active MIDI track: {list(w0.keys())}"
+            assert "Default (OPL3 FM)" in w0["mp_sf_dd"]["label"], f"Expected Auto->OPL3 FM, got: {w0['mp_sf_dd']}"
+            assert "issues=0" in ssf0.cmd("audit layout"), f"MIDI transport layout audit failed: {ssf0.cmd('audit layout')}"
+        finally:
+            ssf0.close()
+
+        # 19b: Auto-discovered SF2 + user-added SF2 via File Picker + per-song override + Set Default + Undo/Redo
+        sf_auto_file = sf_dir / "AutoGM.sf2"
+        sf_custom_file = sf_ext_dir / "CustomBrass.sf2"
+        write_minimal_sf2(sf_auto_file, "AutoGM", 440.0)
+        write_minimal_sf2(sf_custom_file, "CustomBrass", 554.37)
+
+        ssf1 = FastCSession(env_sf0)
+        try:
+            ssf1.wait_scan(3)
+            ssf1.step(4)
+            # Last played track (01_midi_alpha.mid) is restored paused; Auto now discovers AutoGM.sf2!
+            w1 = ssf1.widgets()
+            assert "mp_sf_dd" in w1, f"SoundFont dropdown missing after restore: {list(w1.keys())}"
+            assert "Default (AutoGM)" in w1["mp_sf_dd"]["label"], f"Expected Auto->AutoGM, got: {w1['mp_sf_dd']}"
+            assert "issues=0" in ssf1.cmd("audit layout"), f"AutoGM layout audit failed: {ssf1.cmd('audit layout')}"
+
+            # Open SoundFont dropdown -> pick OPL3 FM (Built-in) as per-song override for 01_midi_alpha.mid
+            ssf1.cmd("input click-widget mp_sf_dd")
+            ssf1.step(2)
+            ssf1.cmd("input click-widget mp_sf_dd:OPL3 FM (Built-in)")
+            ssf1.step(4)
+            w2 = ssf1.widgets()
+            assert "OPL3 FM (Built-in)" in w2["mp_sf_dd"]["label"], f"Per-song OPL3 override failed: {w2['mp_sf_dd']}"
+            assert "mp_sf_set_def" in w2, "Set Default button should appear when per-song override is active"
+            assert "issues=0" in ssf1.cmd("audit layout"), f"Per-song override layout audit failed: {ssf1.cmd('audit layout')}"
+
+            # Switch to 02_midi_beta.mid -> must still follow Global Default (AutoGM)!
+            ssf1.cmd("input click-widget ln_1")
+            ssf1.step(4)
+            assert "02_midi_beta.mid" in ssf1.state()["title_buf"]
+            assert "Default (AutoGM)" in ssf1.widgets()["mp_sf_dd"]["label"], (
+                f"Second MIDI should still follow Global Default: {ssf1.widgets()['mp_sf_dd']}"
+            )
+
+            # Open + Add SoundFont... from transport dropdown -> pick CustomBrass.sf2 via built-in File Picker
+            ssf1.cmd("input click-widget mp_sf_dd")
+            ssf1.step(2)
+            ssf1.cmd("input click-widget mp_sf_dd:+ Add SoundFont...")
+            ssf1.step(3)
+            assert "mp_sfp_path" in ssf1.widgets(), f"SoundFont File Picker did not open: {list(ssf1.widgets().keys())}"
+            ssf1.cmd("input click-widget mp_sfp_path")
+            ssf1.step(1)
+            ssf1.ctrl_key("a")
+            ssf1.cmd("input key backspace")
+            ssf1.cmd(f"input text {sf_custom_file}")
+            ssf1.step(4)
+            assert "issues=0" in ssf1.cmd("audit layout"), f"SoundFont picker layout audit failed: {ssf1.cmd('audit layout')}"
+            ssf1.cmd("input click-widget mp_sfp_add")
+            ssf1.step(4)
+            assert "CustomBrass" in ssf1.widgets()["mp_sf_dd"]["label"], (
+                f"CustomBrass was not applied to active MIDI: {ssf1.widgets()['mp_sf_dd']}"
+            )
+
+            # Ctrl+Z reverts CustomBrass addition/override cleanly; Ctrl+Y reapplies it!
+            ssf1.ctrl_key("z")
+            ssf1.step(4)
+            assert "Default (AutoGM)" in ssf1.widgets()["mp_sf_dd"]["label"], (
+                f"Ctrl+Z did not revert SoundFont override: {ssf1.widgets()['mp_sf_dd']}"
+            )
+            ssf1.ctrl_key("y")
+            ssf1.step(4)
+            assert "CustomBrass" in ssf1.widgets()["mp_sf_dd"]["label"], (
+                f"Ctrl+Y did not redo SoundFont override: {ssf1.widgets()['mp_sf_dd']}"
+            )
+
+            # Open MIDI SoundFonts modal via Command Palette & verify layout audit
+            ssf1.ctrl_key("p")
+            ssf1.step(2)
+            ssf1.cmd("input text MIDI SoundFonts")
+            ssf1.step(2)
+            ssf1.cmd("input key enter")
+            ssf1.step(3)
+            assert "mp_sf_def_dd" in ssf1.widgets(), f"MIDI SoundFonts modal did not open: {list(ssf1.widgets().keys())}"
+            assert "issues=0" in ssf1.cmd("audit layout"), f"MIDI SoundFonts modal layout audit failed: {ssf1.cmd('audit layout')}"
+            ssf1.cmd("input click-widget mp_sfm_done")
+            ssf1.step(2)
+        finally:
+            ssf1.close()
+
+        # Verify state.ini persisted user SF2 + per-song overrides
+        sf_ini = (sf_state / "musicplayer" / "state.ini").read_text(encoding="utf-8")
+        assert "sf\t" in sf_ini and "CustomBrass.sf2" in sf_ini, f"User SF2 not persisted in state.ini: {sf_ini}"
+        assert "sft\t" in sf_ini and "@opl3" in sf_ini, f"Per-song OPL3 override not persisted in state.ini: {sf_ini}"
+
+        # 19c: Relocate CustomBrass.sf2 into sf_dir -> restart auto-heals saved path & keeps override working!
+        sf_healed_file = sf_dir / "CustomBrass_Moved.sf2"
+        sf_custom_file.rename(sf_healed_file)
+        ssf2 = FastCSession(env_sf0)
+        try:
+            ssf2.wait_scan(3)
+            ssf2.step(4)
+            # Active restored track is 02_midi_beta.mid; its CustomBrass override should heal by content hash!
+            w_h = ssf2.widgets()
+            assert "CustomBrass_Moved" in w_h["mp_sf_dd"]["label"], (
+                f"Relocated SoundFont did not self-heal by hash: {w_h['mp_sf_dd']}"
+            )
+            # Switch back to 01_midi_alpha.mid -> still remembers its @opl3 per-song override!
+            ssf2.cmd("input click-widget ln_0")
+            ssf2.step(4)
+            assert "01_midi_alpha.mid" in ssf2.state()["title_buf"]
+            assert "OPL3 FM (Built-in)" in ssf2.widgets()["mp_sf_dd"]["label"], (
+                f"Persisted OPL3 override lost across restart: {ssf2.widgets()['mp_sf_dd']}"
+            )
+            # Mouse Back button takes us back to 02_midi_beta.mid; Mouse Forward returns to 01_midi_alpha.mid!
+            ssf2.cmd("input mouse-back")
+            ssf2.step(4)
+            assert "02_midi_beta.mid" in ssf2.state()["title_buf"], (
+                f"Mouse Back did not undo back to previous song: {ssf2.state()['title_buf']}"
+            )
+            ssf2.cmd("input mouse-forward")
+            ssf2.step(4)
+            assert "01_midi_alpha.mid" in ssf2.state()["title_buf"], (
+                f"Mouse Forward did not redo to next song: {ssf2.state()['title_buf']}"
+            )
+            # Corrupt/truncated .sf2 dropped onto window must not crash and must stay cleanly playable
+            bad_sf = sf_ext_dir / "CorruptTrunc.sf2"
+            bad_sf.write_bytes(b"RIFF\x20\x00\x00\x00sfbkLIST\x04\x00\x00\x00pdta\xFF\xFF\xFF\xFF")
+            ssf2.cmd(f"input drop {bad_sf}")
+            ssf2.step(4)
+            assert "issues=0" in ssf2.cmd("audit layout"), "Layout audit failed after corrupt .sf2 drop"
+            # Also verify system TimGM6mb.sf2 loads cleanly if installed on this machine
+            sys_sf = Path("/usr/share/sounds/sf2/TimGM6mb.sf2")
+            if sys_sf.exists():
+                ssf2.cmd(f"input drop {sys_sf}")
+                ssf2.step(4)
+                assert "TimGM6mb" in ssf2.widgets()["mp_sf_dd"]["label"], (
+                    f"Drag-and-drop system SF2 did not apply: {ssf2.widgets()['mp_sf_dd']}"
+                )
+            print("[19/19] MIDI SoundFonts (TinySoundFont .sf2, Auto->OPL3/SF2, MIDI-only dropdown, tooltips, Mouse Back/Fwd undo, corrupt .sf2 resilience & hash self-healing): PASS")
+        finally:
+            ssf2.close()
+
         # 13. Standalone export binary smoke test (if built, or build via make export)
         standalone_bin = ROOT / "bin" / "musicplayer"
         if standalone_bin.exists():

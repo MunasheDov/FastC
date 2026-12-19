@@ -85,4 +85,9 @@ typedef struct {
     b32 last_normalize;
     b32 autoplay_on_launch;
     b32 last_autoplay_on_launch;
+    i32 sf_dd_preview;
+    i32 sf_def_preview;
+    i32 sf_picker_return_modal;
+    b32 sf_picker_set_default;
+    i32 sf_modal_scroll;
 } AppState;
