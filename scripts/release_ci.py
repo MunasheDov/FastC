@@ -14,6 +14,7 @@ Reads declarative `apps/<name>/app.conf` manifests to:
      zero-rate-limit manifest URL in a single monorepo.
 """
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -21,8 +22,10 @@ import re
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import urllib.error
+import zipfile
 import urllib.request
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -252,11 +255,18 @@ def publish_github(repo: str, info: dict, staging_app_dir: Path, extra_raw_files
     if not version_assets:
         version_assets = list(channel_assets)
 
+    sha_lines = []
+    for p in version_assets:
+        h = hashlib.sha256(p.read_bytes()).hexdigest()
+        sha_lines.append(f"- `{p.name}` — `{h}`")
+    sha_block = ("\n### SHA-256\n" + "\n".join(sha_lines) + "\n") if sha_lines else ""
+
     notes = (
         f"## {info['name']} v{ver}\n\n"
         f"{info['description']}\n\n"
-        f"- **Manifest URL:** `https://github.com/{repo}/releases/download/{channel_tag}/{app}-manifest.txt`\n"
+        f"- **Auto-Update Manifest:** `https://github.com/{repo}/releases/download/{channel_tag}/{app}-manifest.txt`\n"
         f"- **Signed:** {'Ed25519 verified' if signed else 'Unsigned (configure FC_UPDATE_SIGNING_KEY secret to enable signed auto-updates)'}\n"
+        f"{sha_block}"
     )
 
     # 1. Create or update immutable versioned release (<app>-v<version>)
@@ -392,24 +402,44 @@ def main() -> int:
                 ])
                 signed = True
 
-            # Stage clean version-free binary filenames (musicplayer.exe, musicplayer, <app>.wasm)
-            # for manual downloads; version metadata is embedded inside PE VERSIONINFO & the app UI.
+            # Package versioned, platform-tagged archives wrapping clean binary filenames
+            # (e.g. musicplayer-0.2.5-win-x64.zip -> musicplayer.exe,
+            #       musicplayer-0.2.5-linux-x64.tar.gz -> musicplayer with +x preserved).
+            # Updater .zst/.zpatch/manifest internals stay exclusively on the <app>-latest channel.
+            ver = info["version"]
             extra_raw = []
-            raw_dir = Path(tmp) / "raw"
-            raw_dir.mkdir()
+            pkg_dir = Path(tmp) / "pkg"
+            pkg_dir.mkdir()
             for plat, path in built.items():
                 if not path.exists():
                     continue
-                if plat == "win-x64":
-                    dst = raw_dir / f"{args.app}.exe"
-                elif plat == "linux-x64":
-                    dst = raw_dir / args.app
+                if plat.startswith("win-"):
+                    arc_path = pkg_dir / f"{args.app}-{ver}-{plat}.zip"
+                    inner_name = f"{args.app}.exe"
+                    with zipfile.ZipFile(arc_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
+                        zf.write(path, arcname=inner_name)
+                    extra_raw.append(arc_path)
+                elif plat.startswith(("linux-", "freebsd-")):
+                    arc_path = pkg_dir / f"{args.app}-{ver}-{plat}.tar.gz"
+                    with tarfile.open(arc_path, "w:gz", compresslevel=9) as tf:
+                        ti = tf.gettarinfo(str(path), arcname=args.app)
+                        ti.mode = 0o755
+                        ti.uid = 0
+                        ti.gid = 0
+                        ti.uname = ""
+                        ti.gname = ""
+                        with open(path, "rb") as fp:
+                            tf.addfile(ti, fp)
+                    extra_raw.append(arc_path)
                 elif plat == "wasm":
-                    dst = raw_dir / f"{args.app}.wasm"
+                    arc_path = pkg_dir / f"{args.app}-{ver}-wasm.zip"
+                    with zipfile.ZipFile(arc_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
+                        zf.write(path, arcname=f"{args.app}.wasm")
+                    extra_raw.append(arc_path)
                 else:
-                    dst = raw_dir / f"{args.app}-{plat}"
-                shutil.copy2(path, dst)
-                extra_raw.append(dst)
+                    dst = pkg_dir / f"{args.app}-{ver}-{plat}"
+                    shutil.copy2(path, dst)
+                    extra_raw.append(dst)
 
             if args.dry_run:
                 print(f"[dry-run] Ready to publish {args.app} v{info['version']} (signed={signed}):")
@@ -417,7 +447,7 @@ def main() -> int:
                     if p.is_file():
                         print(f"  channel: {p.name} ({p.stat().st_size} B)")
                 for p in extra_raw:
-                    print(f"  raw:     {p.name} ({p.stat().st_size} B)")
+                    print(f"  release: {p.name} ({p.stat().st_size} B)")
             else:
                 if not args.repo:
                     print("ERR --repo (or GITHUB_REPOSITORY) required when not in --dry-run", file=sys.stderr)

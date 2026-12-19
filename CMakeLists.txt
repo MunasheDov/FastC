@@ -260,7 +260,7 @@ set(FASTC_EXPORT_FLAGS
 if(CMAKE_C_COMPILER_ID MATCHES "Clang")
     set(FASTC_KERNEL_SAN_FLAGS -fsanitize=array-bounds,object-size -fsanitize-trap=array-bounds,object-size)
 else()
-    set(FASTC_KERNEL_SAN_FLAGS -fsanitize=array-bounds -fsanitize-trap=array-bounds)
+    set(FASTC_KERNEL_SAN_FLAGS -fsanitize=bounds -fsanitize-undefined-trap-on-error)
 endif()
 
 # X11, GL/GLX, and FreeType2 are loaded at runtime via dlopen().
