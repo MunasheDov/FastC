@@ -13,10 +13,33 @@
 #include <math.h>
 
 #include "host_internal.h"
+#include "updater.h"
 #ifdef FASTC_HAS_APP_ICON
 #include "icon_x11.h"
 #endif
 #include "os.h"
+
+#ifndef FASTC_APP_NAME
+#define FASTC_APP_NAME "fastc-app"
+#endif
+#ifndef FASTC_APP_VERSION
+#define FASTC_APP_VERSION "0.1.0"
+#endif
+#ifndef FASTC_UPDATE_URL
+#define FASTC_UPDATE_URL ""
+#endif
+#ifndef FASTC_UPDATE_FALLBACK_URL
+#define FASTC_UPDATE_FALLBACK_URL ""
+#endif
+#ifndef FASTC_UPDATE_TOKEN
+#define FASTC_UPDATE_TOKEN ""
+#endif
+#ifndef FASTC_UPDATE_PUBKEY
+#define FASTC_UPDATE_PUBKEY ""
+#endif
+#ifndef FASTC_UPDATE_PUBKEY2
+#define FASTC_UPDATE_PUBKEY2 ""
+#endif
 
 /* Backend + prefill share PlatformRuntime (host/host_internal.h). */
 PlatformRuntime g_rt;
@@ -82,6 +105,44 @@ extern int             media_handle_dropped_paths(const char *const *paths, u32 
 extern void            media_poll_presence(int minimized, int focus_gained) __attribute__((weak));
 #endif
 
+/* Optional Auto-Updater service (linked when exporting updater-enabled apps). */
+#ifdef _WIN32
+#ifdef FASTC_EXPORT_UPDATER
+static void              (*const g_upd_boot_begin)(const char *, const char *, int, char **) = updater_boot_begin;
+static void              (*const g_upd_boot_confirm)(void) = updater_boot_confirm;
+static b32               (*const g_upd_init)(const UpdaterConfig *) = updater_init;
+static void              (*const g_upd_shutdown)(void) = updater_shutdown;
+static const UpdaterAPI *(*const g_upd_api)(void) = updater_api;
+static b32               (*const g_upd_needs_redraw)(void) = updater_needs_redraw;
+#else
+static void              (*const g_upd_boot_begin)(const char *, const char *, int, char **) = NULL;
+static void              (*const g_upd_boot_confirm)(void) = NULL;
+static b32               (*const g_upd_init)(const UpdaterConfig *) = NULL;
+static void              (*const g_upd_shutdown)(void) = NULL;
+static const UpdaterAPI *(*const g_upd_api)(void) = NULL;
+static b32               (*const g_upd_needs_redraw)(void) = NULL;
+#endif
+#define fc_upd_boot_begin   g_upd_boot_begin
+#define fc_upd_boot_confirm g_upd_boot_confirm
+#define fc_upd_init         g_upd_init
+#define fc_upd_shutdown     g_upd_shutdown
+#define fc_upd_api          g_upd_api
+#define fc_upd_needs_redraw g_upd_needs_redraw
+#else
+extern void              updater_boot_begin(const char *, const char *, int, char **) __attribute__((weak));
+extern void              updater_boot_confirm(void) __attribute__((weak));
+extern b32               updater_init(const UpdaterConfig *) __attribute__((weak));
+extern void              updater_shutdown(void) __attribute__((weak));
+extern const UpdaterAPI *updater_api(void) __attribute__((weak));
+extern b32               updater_needs_redraw(void) __attribute__((weak));
+#define fc_upd_boot_begin   updater_boot_begin
+#define fc_upd_boot_confirm updater_boot_confirm
+#define fc_upd_init         updater_init
+#define fc_upd_shutdown     updater_shutdown
+#define fc_upd_api          updater_api
+#define fc_upd_needs_redraw updater_needs_redraw
+#endif
+
 extern u32 app_api_version(void);
 extern u64 app_state_size(void);
 extern void app_init(void *state, DrawStream *ds, const HostAPI *host);
@@ -101,6 +162,9 @@ double platform_now_sec(void) { return now_sec(); }
 u64 platform_now_ns(void) { return now_ns(); }
 
 int main(int argc, char **argv) {
+    if (fc_upd_boot_begin) {
+        fc_upd_boot_begin(FASTC_APP_NAME, FASTC_APP_VERSION, argc, argv);
+    }
     int headless = 0, win_w = 1280, win_h = 800, max_frames = 0;
     const char *media_dir_arg = NULL;
     u64 start_ns = now_ns();
@@ -157,6 +221,20 @@ int main(int argc, char **argv) {
     if (media_init && media_api) {
         media_init(headless);
         host.media = media_api();
+    }
+    if (fc_upd_init && fc_upd_api) {
+        UpdaterConfig ucfg;
+        MemoryZero(&ucfg, sizeof(ucfg));
+        ucfg.app_name = FASTC_APP_NAME;
+        ucfg.current_version = FASTC_APP_VERSION;
+        ucfg.default_feed_url = FASTC_UPDATE_URL;
+        ucfg.fallback_feed_url = FASTC_UPDATE_FALLBACK_URL;
+        ucfg.access_token = FASTC_UPDATE_TOKEN;
+        ucfg.pubkey1_hex = FASTC_UPDATE_PUBKEY;
+        ucfg.pubkey2_hex = FASTC_UPDATE_PUBKEY2;
+        ucfg.argc = argc;
+        ucfg.argv = argv;
+        if (fc_upd_init(&ucfg)) host.updater = fc_upd_api();
     }
 
     u64 state_sz = app_state_size();
@@ -217,7 +295,8 @@ int main(int argc, char **argv) {
         }
         int media_dirty = minimized
             ? ((media_needs_minimized_sync && media_needs_minimized_sync()) ? 1 : 0)
-            : ((media_needs_redraw && media_needs_redraw()) ? 1 : 0);
+            : (((media_needs_redraw && media_needs_redraw()) ||
+                (fc_upd_needs_redraw && fc_upd_needs_redraw())) ? 1 : 0);
         int should_step = (!minimized && (frames_run == 0 || max_frames > 0 || want_redraw ||
                                           settle_frames > 0 || in.has_events || g_rt.force_redraw || media_dirty))
                        || (minimized && (in.has_events || media_dirty));
@@ -243,10 +322,12 @@ int main(int argc, char **argv) {
             }
             input_commit_frame(&in);
             frames_run++;
+            if (frames_run == 1 && fc_upd_boot_confirm) fc_upd_boot_confirm();
             if (max_frames > 0 && frames_run >= max_frames) break;
         }
 
-        if (!minimized && media_needs_redraw && media_needs_redraw()) g_rt.force_redraw = 1;
+        if (!minimized && ((media_needs_redraw && media_needs_redraw()) ||
+                           (fc_upd_needs_redraw && fc_upd_needs_redraw()))) g_rt.force_redraw = 1;
         int active_loop = !minimized && (want_redraw || settle_frames > 0 || g_rt.force_redraw || max_frames > 0);
         int vsync_paced = did_present && backend_has_vsync();
         double elapsed = now_sec() - t0;
@@ -262,6 +343,7 @@ int main(int argc, char **argv) {
     host_clear_dropped_paths();
     app_shutdown(state);
     audio_shutdown();
+    if (fc_upd_shutdown) fc_upd_shutdown();
     if (media_shutdown) media_shutdown();
     draw_stream_free(ds);
     os_mem_free(state);

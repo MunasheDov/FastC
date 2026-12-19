@@ -484,6 +484,36 @@ static void draw_top_toolbar_and_shortcuts(App *app, AppState *st, const Project
         host_btn->color = (DrawColor){255, 134, 126, 255};
     }
 
+    const UpdaterAPI *uapi = (app->host && app->host->updater) ? app->host->updater : NULL;
+    const UpdaterView *uview = uapi ? uapi->view : NULL;
+    const UpdateServerView *usview = uapi ? uapi->server_view : NULL;
+    int toggle_upd_pill = 0;
+    if (uview && (uview->state == UPDATER_AVAILABLE || uview->state == UPDATER_DOWNLOADING ||
+                  uview->state == UPDATER_READY_RESTART)) {
+        char ulbl[48];
+        if (uview->state == UPDATER_READY_RESTART) {
+            cstr_fmt(ulbl, sizeof(ulbl), "Restart v%s", uview->available_version);
+        } else if (uview->state == UPDATER_DOWNLOADING) {
+            i32 pct = uview->download_total > 0
+                ? (i32)((uview->download_bytes * 100u) / uview->download_total)
+                : 0;
+            cstr_fmt(ulbl, sizeof(ulbl), "Updating %d%%", pct);
+        } else {
+            cstr_fmt(ulbl, sizeof(ulbl), "Update v%s", uview->available_version);
+        }
+        UIWidget *upd_btn = ui_button(app, "updater_pill", "%s", ulbl);
+        upd_btn->tooltip = "Click to download or apply signed update";
+        toggle_upd_pill = btn_quiet(app, upd_btn, 96, uview->state == UPDATER_READY_RESTART, st->modal);
+        upd_btn->color = (DrawColor){134, 226, 162, 255};
+    }
+    int toggle_srv_pill = 0;
+    if (usview && usview->running) {
+        UIWidget *srv_btn = ui_button(app, "update_srv_pill", ":%u", (u32)usview->port);
+        srv_btn->tooltip = "Self-hosted Update Server is live — click to open panel";
+        toggle_srv_pill = btn_quiet(app, srv_btn, 58, 0, st->modal);
+        srv_btn->color = (DrawColor){134, 226, 162, 255};
+    }
+
     UIWidget *opt_btn = ui_button(app, "options_toggle", narrow_tb ? "Opt" : "Options");
     opt_btn->tooltip = "Live options & managerc.ini settings (Ctrl+,)";
     int toggle_opt = btn_quiet(app, opt_btn, narrow_tb ? 46 : 68, st->options_open, st->modal);
@@ -494,7 +524,12 @@ static void draw_top_toolbar_and_shortcuts(App *app, AppState *st, const Project
         app->host->control->preview_is_focused()) {
         ctx |= CTX_EMBEDDED_FOCUS;
     }
-    if (toggle_host) {
+    if (toggle_upd_pill && uapi && uview) {
+        if (uview->state == UPDATER_READY_RESTART && uapi->apply_and_restart) uapi->apply_and_restart();
+        else if (uview->state == UPDATER_AVAILABLE && uapi->download) uapi->download();
+    } else if (toggle_srv_pill) {
+        pane_open_or_focus_plugin(app, st, api, "update_server");
+    } else if (toggle_host) {
         if ((app->input.modifiers & MODIFIER_SHIFT) && app->host && app->host->control &&
             app->host->control->open_overlay) {
             app->host->control->open_overlay();

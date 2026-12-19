@@ -32,6 +32,7 @@ enum {
     MODAL_NONE    = 0,
     MODAL_FOLDER  = 1,
     MODAL_PALETTE = 2,
+    MODAL_UPDATER = 3,
 };
 
 enum {
@@ -739,6 +740,7 @@ typedef enum {
     MP_ACT_LIST_END,
     MP_ACT_LIST_PAGE_UP,
     MP_ACT_LIST_PAGE_DOWN,
+    MP_ACT_OPEN_UPDATER,
 } MpActionId;
 
 #define MP_FORBID_BARE (MP_CTX_MODAL | MP_CTX_POPUP | MP_CTX_TEXT_INPUT)
@@ -836,6 +838,20 @@ internal void mp_dispatch_action(App *app, AppState *st, const MediaAPI *m, cons
         case MP_ACT_RESCAN:
             if (m->rescan) m->rescan();
             break;
+        case MP_ACT_OPEN_UPDATER: {
+            const UpdaterAPI *u = (app->host && app->host->updater) ? app->host->updater : NULL;
+            const UpdaterView *uv = u ? u->view : NULL;
+            st->modal = MODAL_UPDATER;
+            if (uv) {
+                s8_copy_z(s8_from_cstr(uv->feed_url), st->upd_url_buf, sizeof(st->upd_url_buf));
+                s8_copy_z(s8_from_cstr(uv->access_token), st->upd_tok_buf, sizeof(st->upd_tok_buf));
+                st->upd_url_loaded = 1;
+            }
+            if (u && u->check_now && uv && uv->configured &&
+                (uv->state == UPDATER_IDLE || uv->state == UPDATER_UP_TO_DATE || uv->state == UPDATER_ERROR)) {
+                u->check_now();
+            }
+        } break;
         case MP_ACT_PLAY_PAUSE:
             if (v->has_track) {
                 mp_record_media_undo(app, st);
@@ -1248,6 +1264,7 @@ internal void mp_draw_palette_modal(App *app, AppState *st, const MediaAPI *m, c
         { MP_ACT_SORT_MOD,       0,   "Sort by Modified Date",    NULL    },
         { MP_ACT_SORT_NAME,      0,   "Sort by Name",             NULL    },
         { MP_ACT_SORT_LEN,       0,   "Sort by Length",           NULL    },
+        { MP_ACT_OPEN_UPDATER,   0,   "Check for Updates / Settings", NULL },
     };
     const i32 total_cmds = (i32)(sizeof(CMDS) / sizeof(CMDS[0]));
     const UITheme *th = ui_theme();
@@ -1391,6 +1408,244 @@ internal void mp_draw_palette_modal(App *app, AppState *st, const MediaAPI *m, c
         ui_focus(app, NULL);
         mp_dispatch_action(app, st, m, v, CMDS[run_idx].action, CMDS[run_idx].arg, env);
     }
+}
+
+internal void mp_draw_updater_modal(App *app, AppState *st, b32 allow_backdrop_close) {
+    const UITheme *th = ui_theme();
+    const UpdaterAPI *u = (app->host && app->host->updater) ? app->host->updater : NULL;
+    const UpdaterView *uv = u ? u->view : NULL;
+
+    if (key_went_down(&app->input, KEY_ESCAPE)) {
+        st->modal = MODAL_NONE;
+        ui_focus(app, NULL);
+        return;
+    }
+
+    i32 sw = Max(480, app->input.screen_w);
+    i32 sh = Max(360, app->input.screen_h);
+    i32 fw = Clamp(400, sw - 48, 560);
+    i32 fh = Clamp(260, 380, sh - 48);
+    i32 fx = (sw - fw) / 2;
+    i32 fy = Max(24, (sh - fh) / 3);
+
+    if (allow_backdrop_close &&
+        (mouse_button_went_down(&app->input, MOUSE_BUTTON_LEFT) ||
+         mouse_button_went_down(&app->input, MOUSE_BUTTON_RIGHT))) {
+        f32 mx = app->input.mouse_x;
+        f32 my = app->input.mouse_y;
+        if (mx < (f32)fx || mx >= (f32)(fx + fw) || my < (f32)fy || my >= (f32)(fy + fh)) {
+            st->modal = MODAL_NONE;
+            ui_focus(app, NULL);
+            return;
+        }
+    }
+
+    ui_push_font_px(app, 14.0f);
+    UIWidget *box = ui_column(app, "mp_upd_modal");
+    box->flags |= UI_FLOATING | UI_DRAW_BACKGROUND;
+    box->x = fx;
+    box->y = fy;
+    box->width = ui_px((f32)fw);
+    box->height = ui_px((f32)fh);
+    box->padding = 16;
+    box->gap = 10;
+    box->background = th->popup_bg;
+    box->border = th->popup_border;
+    box->radius = 6.0f;
+    ui_begin(app, box);
+
+    /* Title row */
+    UIWidget *hdr = ui_row(app, "mp_upd_hdr");
+    hdr->width = ui_fill();
+    hdr->height = ui_px(24);
+    hdr->gap = 8;
+    ui_begin(app, hdr);
+    {
+        UIWidget *tl = ui_label(app, "mp_upd_title", "Software Updates  (v%s)",
+                                (uv && uv->current_version[0]) ? uv->current_version : "0.1.0");
+        tl->flags |= UI_BOLD;
+        tl->color = th->text;
+        tl->width = ui_fill();
+
+        UIWidget *cls = ui_button(app, "mp_upd_close", "Close");
+        ui_apply_role(cls, UI_ROLE_QUIET);
+        cls->height = ui_px(22);
+        if (ui_clicked(app, cls)) {
+            st->modal = MODAL_NONE;
+            ui_focus(app, NULL);
+        }
+    }
+    ui_end(app);
+
+    if (!u || !uv) {
+        UIWidget *na = ui_label(app, "mp_upd_na", "Auto-updater is not linked in this build.");
+        na->color = th->text_muted;
+        ui_end(app);
+        ui_pop_font_px(app);
+        return;
+    }
+
+    if (!st->upd_url_loaded) {
+        s8_copy_z(s8_from_cstr(uv->feed_url), st->upd_url_buf, sizeof(st->upd_url_buf));
+        s8_copy_z(s8_from_cstr(uv->access_token), st->upd_tok_buf, sizeof(st->upd_tok_buf));
+        st->upd_url_loaded = 1;
+    }
+
+    /* Status summary */
+    if (uv->rolled_back) {
+        UIWidget *rb = ui_label(app, "mp_upd_rb",
+                                "Recovered automatically: rolled back from v%s after startup failure.",
+                                uv->rolled_back_from);
+        rb->font_px = 12.5f;
+        rb->color = draw_color(240, 185, 110, 255);
+    }
+
+    const char *st_text = "Enter a signed manifest URL to check for updates.";
+    DrawColor st_col = th->text_muted;
+    char st_dyn[192];
+    if (uv->state == UPDATER_CHECKING) {
+        st_text = "Checking signed manifest...";
+        st_col = th->text;
+    } else if (uv->state == UPDATER_UP_TO_DATE) {
+        st_text = "You are on the latest signed release.";
+        st_col = draw_color(134, 226, 162, 255);
+    } else if (uv->state == UPDATER_AVAILABLE) {
+        u64 sz = uv->using_delta ? uv->delta_size : uv->full_size;
+        cstr_fmt(st_dyn, sizeof(st_dyn), "Update v%s available  (%.1f KB %s)",
+                 uv->available_version, (f64)sz / 1024.0,
+                 uv->using_delta ? "zstd delta" : "zstd");
+        st_text = st_dyn;
+        st_col = draw_color(134, 226, 162, 255);
+    } else if (uv->state == UPDATER_DOWNLOADING) {
+        i32 pct = uv->download_total > 0
+            ? (i32)((uv->download_bytes * 100u) / uv->download_total)
+            : 0;
+        cstr_fmt(st_dyn, sizeof(st_dyn), "Downloading v%s...  %d%%  (%.1f / %.1f KB)",
+                 uv->available_version, pct,
+                 (f64)uv->download_bytes / 1024.0, (f64)uv->download_total / 1024.0);
+        st_text = st_dyn;
+        st_col = th->text;
+    } else if (uv->state == UPDATER_APPLYING) {
+        st_text = "Verifying Ed25519 + SHA-256 and staging update...";
+        st_col = th->text;
+    } else if (uv->state == UPDATER_READY_RESTART) {
+        cstr_fmt(st_dyn, sizeof(st_dyn), "v%s verified and staged — restart to apply.",
+                 uv->available_version);
+        st_text = st_dyn;
+        st_col = draw_color(134, 226, 162, 255);
+    } else if (uv->state == UPDATER_ERROR) {
+        st_text = uv->error[0] ? uv->error : "Update check failed.";
+        st_col = draw_color(255, 148, 138, 255);
+    }
+
+    UIWidget *st_lbl = ui_label(app, "mp_upd_st", "%s", st_text);
+    st_lbl->font_px = 13.0f;
+    st_lbl->color = st_col;
+
+    if (uv->notes[0] && (uv->state == UPDATER_AVAILABLE || uv->state == UPDATER_DOWNLOADING ||
+                         uv->state == UPDATER_READY_RESTART)) {
+        UIWidget *n_lbl = ui_label(app, "mp_upd_notes", "Notes: %s", uv->notes);
+        n_lbl->font_px = 12.5f;
+        n_lbl->color = th->text_muted;
+        n_lbl->flags |= UI_ELLIPSIS;
+    }
+
+    /* Editable Feed URL or IP:PORT (auto-expands host[:port] -> /musicplayer/manifest.txt) */
+    UIWidget *ulbl = ui_label(app, "mp_upd_url_lbl", "Update Server Address or URL (paste IP:PORT, hostname, or full URL):");
+    ulbl->font_px = 12.0f;
+    ulbl->color = th->text_dim;
+
+    UIWidget *url_row = ui_row(app, "mp_upd_url_row");
+    url_row->width = ui_fill();
+    url_row->height = ui_px(28);
+    url_row->gap = 6;
+    ui_begin(app, url_row);
+    {
+        UIWidget *utb = ui_textbox(app, "mp_upd_url_tb", st->upd_url_buf, (i32)sizeof(st->upd_url_buf));
+        utb->width = ui_fill();
+        utb->height = ui_px(26);
+        utb->font_px = 12.5f;
+
+        UIWidget *svb = ui_button(app, "mp_upd_save_url", "Save");
+        ui_apply_role(svb, UI_ROLE_SECONDARY);
+        svb->height = ui_px(26);
+        if (ui_clicked(app, svb)) {
+            if (u->set_feed_url) u->set_feed_url(st->upd_url_buf);
+            if (u->set_access_token) u->set_access_token(st->upd_tok_buf);
+        }
+    }
+    ui_end(app);
+
+    /* Optional Per-User Access Key (sent only to self-hosted server, never GitHub) */
+    UIWidget *klbl = ui_label(app, "mp_upd_tok_lbl", "Personal Access Key (optional; required for private servers):");
+    klbl->font_px = 12.0f;
+    klbl->color = th->text_dim;
+
+    UIWidget *ktb = ui_textbox(app, "mp_upd_tok_tb", st->upd_tok_buf, (i32)sizeof(st->upd_tok_buf));
+    ktb->width = ui_fill();
+    ktb->height = ui_px(26);
+    ktb->font_px = 12.5f;
+
+    if (uv->active_source_url[0]) {
+        UIWidget *src_l = ui_label(app, "mp_upd_src", "Source: %s", uv->active_source_url);
+        src_l->flags |= UI_MONO | UI_ELLIPSIS;
+        src_l->font_px = 11.5f;
+        src_l->color = th->text_dim;
+    }
+
+    /* Auto-check toggle */
+    b32 ac = uv->auto_check;
+    UIWidget *ac_cb = ui_checkbox(app, "mp_upd_auto_cb", &ac, "Check quietly on startup (at most once every 24h)");
+    ac_cb->font_px = 12.5f;
+    if (ac != uv->auto_check && u->set_auto_check) {
+        u->set_auto_check(ac);
+    }
+
+    /* Action buttons */
+    UIWidget *act_row = ui_row(app, "mp_upd_acts");
+    act_row->width = ui_fill();
+    act_row->height = ui_px(28);
+    act_row->gap = 8;
+    ui_begin(app, act_row);
+    {
+        UIWidget *sp = ui_column(app, "mp_upd_sp");
+        sp->width = ui_fill();
+        sp->height = ui_px(28);
+
+        if (uv->state == UPDATER_DOWNLOADING || uv->state == UPDATER_CHECKING) {
+            UIWidget *cb = ui_button(app, "mp_upd_cancel", "Cancel");
+            ui_apply_role(cb, UI_ROLE_SECONDARY);
+            cb->height = ui_px(26);
+            if (ui_clicked(app, cb) && u->cancel) u->cancel();
+        } else if (uv->state == UPDATER_READY_RESTART) {
+            UIWidget *rb = ui_button(app, "mp_upd_restart", "Restart & Apply");
+            ui_apply_role(rb, UI_ROLE_PRIMARY);
+            rb->height = ui_px(26);
+            if (ui_clicked(app, rb) && u->apply_and_restart) u->apply_and_restart();
+        } else if (uv->state == UPDATER_AVAILABLE) {
+            UIWidget *db = ui_button(app, "mp_upd_dl", "Download Update");
+            ui_apply_role(db, UI_ROLE_PRIMARY);
+            db->height = ui_px(26);
+            if (ui_clicked(app, db) && u->download) u->download();
+        } else {
+            UIWidget *chk = ui_button(app, "mp_upd_chk", "Check Now");
+            ui_apply_role(chk, UI_ROLE_PRIMARY);
+            chk->height = ui_px(26);
+            if (ui_clicked(app, chk)) {
+                if (u->set_feed_url && !cstr_eq(st->upd_url_buf, uv->feed_url)) {
+                    u->set_feed_url(st->upd_url_buf);
+                }
+                if (u->set_access_token && !cstr_eq(st->upd_tok_buf, uv->access_token)) {
+                    u->set_access_token(st->upd_tok_buf);
+                }
+                if (u->check_now) u->check_now();
+            }
+        }
+    }
+    ui_end(app);
+
+    ui_end(app);
+    ui_pop_font_px(app);
 }
 
 void setup(App *app, AppState *st) {
@@ -2991,6 +3246,43 @@ void draw(App *app, AppState *st) {
     spacer->width = ui_fill();
     spacer->height = ui_px((f32)ctrl_h);
 
+    /* Subtle Tufte update pill (zero pixels at rest; appears only when actionable or rolled back). */
+    const UpdaterAPI *uapi = (app->host && app->host->updater) ? app->host->updater : NULL;
+    const UpdaterView *uview = uapi ? uapi->view : NULL;
+    if (uview && (uview->state == UPDATER_AVAILABLE || uview->state == UPDATER_DOWNLOADING ||
+                  uview->state == UPDATER_READY_RESTART || uview->rolled_back)) {
+        char ulbl[40];
+        if (uview->state == UPDATER_READY_RESTART) {
+            cstr_fmt(ulbl, sizeof(ulbl), "Restart v%s", uview->available_version);
+        } else if (uview->state == UPDATER_DOWNLOADING) {
+            i32 pct = uview->download_total > 0
+                ? (i32)((uview->download_bytes * 100u) / uview->download_total)
+                : 0;
+            cstr_fmt(ulbl, sizeof(ulbl), "Updating %d%%", pct);
+        } else if (uview->state == UPDATER_AVAILABLE) {
+            cstr_fmt(ulbl, sizeof(ulbl), "v%s ready", uview->available_version);
+        } else {
+            cstr_fmt(ulbl, sizeof(ulbl), "Rolled back");
+        }
+        ui_push_font_px(app, 13.0f);
+        UIWidget *upill = ui_button(app, "mp_upd_pill", "%s", ulbl);
+        ui_apply_role(upill, uview->state == UPDATER_READY_RESTART ? UI_ROLE_PRIMARY : UI_ROLE_PILL);
+        upill->height = ui_px((f32)ctrl_h);
+        upill->color = uview->rolled_back
+            ? draw_color(240, 185, 110, 255)
+            : draw_color(134, 226, 162, 255);
+        upill->tooltip = "Software Update\nClick to view release notes, download, or apply";
+        if (modal_open) upill->flags |= UI_DISABLED;
+        if (!modal_open && ui_clicked(app, upill)) {
+            if (uview->state == UPDATER_READY_RESTART && uapi->apply_and_restart) {
+                uapi->apply_and_restart();
+            } else {
+                mp_dispatch_action(app, st, m, v, MP_ACT_OPEN_UPDATER, 0, &act_env);
+            }
+        }
+        ui_pop_font_px(app);
+    }
+
     /* Live-preview Font Size dropdown: pins its own trigger + popup to 14px while previewing the app live. */
     i32 prev_font_preview = st->font_preview_idx;
     ui_push_font_px(app, 14.0f);
@@ -3116,11 +3408,13 @@ void draw(App *app, AppState *st) {
         }
     }
 
-    /* Floating Modals (Folder Picker / Command Palette; click backdrop to dismiss) */
+    /* Floating Modals (Folder Picker / Command Palette / Updater; click backdrop to dismiss) */
     if (st->modal == MODAL_FOLDER) {
         mp_draw_folder_modal(app, st, m, v, modal_open);
     } else if (st->modal == MODAL_PALETTE) {
         mp_draw_palette_modal(app, st, m, v, &act_env, modal_open);
+    } else if (st->modal == MODAL_UPDATER) {
+        mp_draw_updater_modal(app, st, modal_open);
     }
 
     /* Dynamic Window Title & OS Taskbar Media State (computed after actions/buttons for zero lag). */

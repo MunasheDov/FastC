@@ -23,6 +23,8 @@
 #include "modules.h"
 #include "plugins.h"
 #include "media.h"
+#include "updater.h"
+#include "update_server.h"
 
 enum {
     PROJECT_COMMAND_QUEUE_MAX = 8,
@@ -53,6 +55,21 @@ typedef struct {
     HostControlView host_control;
     int host_ctrl_cmd; /* 0=none, 1=switch, 2=window, 3=overlay, 4=refresh, 5=clear_err, 6=prev_load, 7=prev_unload, 8=prev_reload, 9=prev_restart, 10=restart */
     char host_ctrl_path[256];
+    /* Auto-Updater + Update Server snapshot (Host -> Guest) + queued command (Guest -> Host). */
+    u8               _bcheck_pad_upd0[16];
+    UpdaterView      updater_view;
+    u8               _bcheck_pad_upd1[16];
+    UpdateServerView update_server_view;
+    u8               _bcheck_pad_upd2[16];
+    int  updater_cmd; /* 1=check,2=dl,3=cancel,4=apply,5=set_url,6=set_auto,7=srv_start,8=srv_stop,9=srv_refresh,10=srv_keygen,11=srv_publish */
+    u16  updater_port;
+    b32  updater_flag;
+    char updater_s0[256];
+    char updater_s1[256];
+    char updater_s2[64];
+    char updater_s3[32];
+    char updater_s4[24];
+    char updater_s5[256];
     /* MediaAPI FIFO command queue (Guest -> Host, drained after frame step). */
     u32 media_cmd_count;
     MediaWireCmd media_cmds[MEDIA_CMD_QUEUE_MAX];
@@ -142,6 +159,111 @@ static HostControlAPI guest_host_control = {
     .preview_restart = stage_ctrl_preview_restart,
     .preview_draw = preview_applet_draw,
     .preview_is_focused = preview_applet_is_focused,
+};
+
+static void stage_upd_cmd(int cmd) {
+    GuestShared *sh = (GuestShared *)g_rt.crash_report;
+    if (!sh) return;
+    sh->updater_cmd = cmd;
+}
+static void stage_upd_check(void)  { stage_upd_cmd(1); }
+static void stage_upd_dl(void)     { stage_upd_cmd(2); }
+static void stage_upd_cancel(void) { stage_upd_cmd(3); }
+static void stage_upd_apply(void)  { stage_upd_cmd(4); }
+static void stage_upd_set_url(const char *url) {
+    GuestShared *sh = (GuestShared *)g_rt.crash_report;
+    if (!sh) return;
+    s8_copy_z(s8_from_cstr(url ? url : ""), sh->updater_s0, sizeof(sh->updater_s0));
+    sh->updater_cmd = 5;
+}
+static void stage_upd_set_auto(b32 enabled) {
+    GuestShared *sh = (GuestShared *)g_rt.crash_report;
+    if (!sh) return;
+    sh->updater_flag = enabled ? 1 : 0;
+    sh->updater_cmd = 6;
+}
+static void stage_upd_set_token(const char *token) {
+    GuestShared *sh = (GuestShared *)g_rt.crash_report;
+    if (!sh) return;
+    s8_copy_z(s8_from_cstr(token ? token : ""), sh->updater_s0, sizeof(sh->updater_s0));
+    sh->updater_cmd = 12;
+}
+static void stage_srv_start(u16 port, const char *bind_ip, const char *root_dir) {
+    GuestShared *sh = (GuestShared *)g_rt.crash_report;
+    if (!sh) return;
+    sh->updater_port = port;
+    s8_copy_z(s8_from_cstr(bind_ip ? bind_ip : ""), sh->updater_s2, sizeof(sh->updater_s2));
+    s8_copy_z(s8_from_cstr(root_dir ? root_dir : ""), sh->updater_s0, sizeof(sh->updater_s0));
+    sh->updater_cmd = 7;
+}
+static void stage_srv_stop(void)    { stage_upd_cmd(8); }
+static void stage_srv_refresh(void) { stage_upd_cmd(9); }
+static void stage_srv_keygen(const char *key_path) {
+    GuestShared *sh = (GuestShared *)g_rt.crash_report;
+    if (!sh) return;
+    s8_copy_z(s8_from_cstr(key_path ? key_path : ""), sh->updater_s0, sizeof(sh->updater_s0));
+    sh->updater_cmd = 10;
+}
+static void stage_srv_publish(const char *app_name, const char *version, const char *target,
+                              const char *bin_path, const char *notes, const char *key_path) {
+    GuestShared *sh = (GuestShared *)g_rt.crash_report;
+    if (!sh) return;
+    s8_copy_z(s8_from_cstr(app_name ? app_name : ""), sh->updater_s2, sizeof(sh->updater_s2));
+    s8_copy_z(s8_from_cstr(version ? version : ""), sh->updater_s3, sizeof(sh->updater_s3));
+    s8_copy_z(s8_from_cstr(target ? target : ""), sh->updater_s4, sizeof(sh->updater_s4));
+    s8_copy_z(s8_from_cstr(bin_path ? bin_path : ""), sh->updater_s0, sizeof(sh->updater_s0));
+    s8_copy_z(s8_from_cstr(notes ? notes : ""), sh->updater_s5, sizeof(sh->updater_s5));
+    s8_copy_z(s8_from_cstr(key_path ? key_path : ""), sh->updater_s1, sizeof(sh->updater_s1));
+    sh->updater_cmd = 11;
+}
+static void stage_srv_user_add(const char *name) {
+    GuestShared *sh = (GuestShared *)g_rt.crash_report;
+    if (!sh) return;
+    s8_copy_z(s8_from_cstr(name ? name : ""), sh->updater_s2, sizeof(sh->updater_s2));
+    sh->updater_cmd = 13;
+}
+static void stage_srv_user_set_revoked(const char *name, b32 revoked) {
+    GuestShared *sh = (GuestShared *)g_rt.crash_report;
+    if (!sh) return;
+    s8_copy_z(s8_from_cstr(name ? name : ""), sh->updater_s2, sizeof(sh->updater_s2));
+    sh->updater_flag = revoked ? 1 : 0;
+    sh->updater_cmd = 14;
+}
+static void stage_srv_user_rename(const char *old_name, const char *new_name) {
+    GuestShared *sh = (GuestShared *)g_rt.crash_report;
+    if (!sh) return;
+    s8_copy_z(s8_from_cstr(old_name ? old_name : ""), sh->updater_s2, sizeof(sh->updater_s2));
+    s8_copy_z(s8_from_cstr(new_name ? new_name : ""), sh->updater_s0, sizeof(sh->updater_s0));
+    sh->updater_cmd = 15;
+}
+static void stage_srv_set_require_token(b32 require_token) {
+    GuestShared *sh = (GuestShared *)g_rt.crash_report;
+    if (!sh) return;
+    sh->updater_flag = require_token ? 1 : 0;
+    sh->updater_cmd = 16;
+}
+
+static u8 g_bcheck_pad_guest_upd[16];
+
+static UpdaterAPI guest_updater = {
+    .view = NULL,
+    .check_now = stage_upd_check,
+    .download = stage_upd_dl,
+    .cancel = stage_upd_cancel,
+    .apply_and_restart = stage_upd_apply,
+    .set_feed_url = stage_upd_set_url,
+    .set_auto_check = stage_upd_set_auto,
+    .set_access_token = stage_upd_set_token,
+    .server_view = NULL,
+    .server_start = stage_srv_start,
+    .server_stop = stage_srv_stop,
+    .server_refresh = stage_srv_refresh,
+    .server_keygen = stage_srv_keygen,
+    .server_publish = stage_srv_publish,
+    .server_user_add = stage_srv_user_add,
+    .server_user_set_revoked = stage_srv_user_set_revoked,
+    .server_user_rename = stage_srv_user_rename,
+    .server_set_require_token = stage_srv_set_require_token,
 };
 
 enum {
@@ -1030,6 +1152,7 @@ static void guest_handle_step(int ipc_fd, FrameInput *cur, int *have_cur, b32 gu
         shared->clipboard_pending = 0;
         shared->recorder_cmd = 0;
         shared->host_ctrl_cmd = 0;
+        shared->updater_cmd = 0;
         shared->media_cmd_count = 0;
     }
     fastc_prof_begin("guest_step");
@@ -1363,6 +1486,9 @@ int guest_run(int ipc_fd, int crash_fd, const char *app_dir) {
         g_rt.host_api.recorder = &guest_recorder;
         guest_host_control.view = &((GuestShared *)g_rt.crash_report)->host_control;
         g_rt.host_api.control = &guest_host_control;
+        guest_updater.view = &((GuestShared *)g_rt.crash_report)->updater_view;
+        guest_updater.server_view = &((GuestShared *)g_rt.crash_report)->update_server_view;
+        g_rt.host_api.updater = &guest_updater;
     }
     {
         extern i32 guest_audio_tone_fwd(f32 freq, i32 ms, f32 vol);
@@ -2113,6 +2239,12 @@ int host_supervisor_step(const FrameInput *in, FrameOutput *out, int *crashed) {
             sh->host_control.host_outdated != (g_rt.sup.host_outdated ? 1 : 0)) {
             host_control_fill_view(&sh->host_control);
         }
+        if (sh->updater_view.revision != updater_revision()) {
+            updater_fill_view(&sh->updater_view);
+        }
+        if (sh->update_server_view.revision != update_server_revision()) {
+            update_server_fill_view(&sh->update_server_view);
+        }
     }
     /* Snapshot cadence is evaluated AFTER the step below (post-state), so
        snapshot_frame == history_total exactly at capture; tail replay then
@@ -2234,6 +2366,82 @@ int host_supervisor_step(const FrameInput *in, FrameOutput *out, int *crashed) {
             if (pp && pp[0]) host_preview_load(pp, 0);
         } else if (pending_ctrl_cmd == 10) {
             launcher_queue_restart();
+        }
+        {
+            const GuestShared *ust = (const GuestShared *)g_rt.crash_report;
+            int ucmd = ust ? ust->updater_cmd : 0;
+            if (ucmd == 1) {
+                updater_check_now();
+            } else if (ucmd == 2) {
+                updater_download();
+            } else if (ucmd == 3) {
+                updater_cancel();
+            } else if (ucmd == 4) {
+                updater_apply_and_restart();
+            } else if (ucmd == 5 && mem_find_byte(ust->updater_s0, 0, sizeof(ust->updater_s0))) {
+                updater_set_feed_url(ust->updater_s0);
+            } else if (ucmd == 6) {
+                updater_set_auto_check(ust->updater_flag);
+            } else if (ucmd == 7) {
+                char err[192];
+                const char *bip = mem_find_byte(ust->updater_s2, 0, sizeof(ust->updater_s2)) ? ust->updater_s2 : "";
+                const char *rdir = mem_find_byte(ust->updater_s0, 0, sizeof(ust->updater_s0)) ? ust->updater_s0 : "";
+                update_server_start(ust->updater_port, bip, rdir, err, sizeof(err));
+                g_rt.force_redraw = 1;
+            } else if (ucmd == 8) {
+                update_server_stop();
+                g_rt.force_redraw = 1;
+            } else if (ucmd == 9) {
+                update_server_refresh();
+                g_rt.force_redraw = 1;
+            } else if (ucmd == 10) {
+                char pub[65];
+                char err[192];
+                const char *kp = mem_find_byte(ust->updater_s0, 0, sizeof(ust->updater_s0)) ? ust->updater_s0 : "";
+                if (kp[0]) update_server_keygen(kp, pub, err, sizeof(err));
+                update_server_refresh();
+                g_rt.force_redraw = 1;
+            } else if (ucmd == 11) {
+                char st_buf[192];
+                char err[192];
+                UpdateServerView sv;
+                update_server_fill_view(&sv);
+                const char *an = mem_find_byte(ust->updater_s2, 0, sizeof(ust->updater_s2)) ? ust->updater_s2 : "";
+                const char *vr = mem_find_byte(ust->updater_s3, 0, sizeof(ust->updater_s3)) ? ust->updater_s3 : "";
+                const char *tg = mem_find_byte(ust->updater_s4, 0, sizeof(ust->updater_s4)) ? ust->updater_s4 : "";
+                const char *bp = mem_find_byte(ust->updater_s0, 0, sizeof(ust->updater_s0)) ? ust->updater_s0 : "";
+                const char *nt = mem_find_byte(ust->updater_s5, 0, sizeof(ust->updater_s5)) ? ust->updater_s5 : "";
+                const char *kp = mem_find_byte(ust->updater_s1, 0, sizeof(ust->updater_s1)) ? ust->updater_s1 : "";
+                update_server_publish(sv.root_dir, an, vr, tg, bp, nt, kp[0] ? kp : sv.key_path, 90,
+                                      st_buf, sizeof(st_buf), err, sizeof(err));
+                g_rt.force_redraw = 1;
+            } else if (ucmd == 12 && mem_find_byte(ust->updater_s0, 0, sizeof(ust->updater_s0))) {
+                updater_set_access_token(ust->updater_s0);
+            } else if (ucmd == 13 && mem_find_byte(ust->updater_s2, 0, sizeof(ust->updater_s2))) {
+                UpdateServerView sv;
+                update_server_fill_view(&sv);
+                char tok[40];
+                char err[192];
+                update_server_user_add(sv.root_dir, ust->updater_s2, tok, err, sizeof(err));
+                g_rt.force_redraw = 1;
+            } else if (ucmd == 14 && mem_find_byte(ust->updater_s2, 0, sizeof(ust->updater_s2))) {
+                UpdateServerView sv;
+                update_server_fill_view(&sv);
+                char err[192];
+                update_server_user_set_revoked(sv.root_dir, ust->updater_s2, ust->updater_flag, err, sizeof(err));
+                g_rt.force_redraw = 1;
+            } else if (ucmd == 15 &&
+                       mem_find_byte(ust->updater_s2, 0, sizeof(ust->updater_s2)) &&
+                       mem_find_byte(ust->updater_s0, 0, sizeof(ust->updater_s0))) {
+                UpdateServerView sv;
+                update_server_fill_view(&sv);
+                char err[192];
+                update_server_user_rename(sv.root_dir, ust->updater_s2, ust->updater_s0, err, sizeof(err));
+                g_rt.force_redraw = 1;
+            } else if (ucmd == 16) {
+                update_server_set_require_token(ust->updater_flag);
+                g_rt.force_redraw = 1;
+            }
         }
         return 0;
     }

@@ -46,6 +46,9 @@ typedef enum {
     CMD_SIM_CLEAR,
     CMD_HOST_OPEN_OVERLAY,
     CMD_HOST_CONTROL_PANEL,
+    CMD_UPDATE_SERVER_PANEL,
+    CMD_UPDATER_CHECK,
+    CMD_UPDATER_APPLY,
     CMD_HOST_RESTART_APP,
     CMD_HOST_RESTART_PREVIEW,
     CMD_HOST_SWITCH_APP,
@@ -109,6 +112,9 @@ static const ManagerCommandSpec STATIC_COMMANDS[] = {
     { CMD_SIM_SHOWCASE,          0,                   "Sim: Play Agent Edit & Commit Showcase", "Ctrl+Shift+D" },
     { CMD_SIM_CLEAR,             0,                   "Sim: Clear Fake Git Events",      "" },
     { CMD_HOST_CONTROL_PANEL,    0,                   "Host: Control Panel & Event Log", "" },
+    { CMD_UPDATE_SERVER_PANEL,   0,                   "Updates: Self-Hosted Update Server", "" },
+    { CMD_UPDATER_CHECK,         0,                   "Updates: Check for Updates", "" },
+    { CMD_UPDATER_APPLY,         0,                   "Updates: Download / Apply & Restart", "" },
     { CMD_HOST_OPEN_OVERLAY,     0,                   "Host: Open App Switcher Overlay", "Ctrl+Alt+P" },
     { CMD_HOST_RESTART_APP,      0,                   "Host: Restart Active App (Fresh State)", "" },
     { CMD_HOST_RESTART_PREVIEW,  0,                   "App: Restart Live Preview (Fresh State)", "" },
@@ -438,6 +444,23 @@ static void manager_execute_command(App *app, AppState *state, const ProjectAPI 
         } break;
         case CMD_HOST_CONTROL_PANEL: {
             pane_open_or_focus_plugin(app, state, api, "host_control");
+        } break;
+        case CMD_UPDATE_SERVER_PANEL: {
+            pane_open_or_focus_plugin(app, state, api, "update_server");
+        } break;
+        case CMD_UPDATER_CHECK: {
+            if (app && app->host && app->host->updater && app->host->updater->check_now) {
+                app->host->updater->check_now();
+            }
+        } break;
+        case CMD_UPDATER_APPLY: {
+            const UpdaterAPI *u = (app && app->host) ? app->host->updater : NULL;
+            const UpdaterView *uv = u ? u->view : NULL;
+            if (u && uv) {
+                if (uv->state == UPDATER_READY_RESTART && u->apply_and_restart) u->apply_and_restart();
+                else if (uv->state == UPDATER_AVAILABLE && u->download) u->download();
+                else if (u->check_now) u->check_now();
+            }
         } break;
         case CMD_HOST_OPEN_OVERLAY: {
             if (app && app->host && app->host->control && app->host->control->open_overlay) {

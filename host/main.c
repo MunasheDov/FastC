@@ -14,6 +14,24 @@
 #include "recorder.h"
 #include "project_store.h"
 #include "media.h"
+#include "updater.h"
+#include "update_server.h"
+
+#ifndef FASTC_APP_VERSION
+#define FASTC_APP_VERSION "0.1.0"
+#endif
+#ifndef FASTC_UPDATE_URL
+#define FASTC_UPDATE_URL ""
+#endif
+#ifndef FASTC_UPDATE_FALLBACK_URL
+#define FASTC_UPDATE_FALLBACK_URL ""
+#endif
+#ifndef FASTC_UPDATE_TOKEN
+#define FASTC_UPDATE_TOKEN ""
+#endif
+#ifndef FASTC_UPDATE_PUBKEY
+#define FASTC_UPDATE_PUBKEY ""
+#endif
 
 /* The JIT and clang checker use project-relative include paths. Resolve
    caller-owned paths before switching to the executable's project root. */
@@ -386,6 +404,8 @@ static void host_run_event_loop(int launch, int mcp_stdio_on) {
     int want_redraw = 1;
     int settle_frames = 0;
     int project_fast_pass = 0;
+    u32 last_srv_rev = update_server_revision();
+    b32 boot_confirmed = 0;
 
     while (g_rt.running) {
         double frame_t0 = platform_now_sec();
@@ -406,7 +426,7 @@ static void host_run_event_loop(int launch, int mcp_stdio_on) {
         if (g_rt.sup.host_outdated && !g_rt.sup.host_restart_requested &&
             !g_rt.headless && !g_rt.no_watch && !g_rt.no_host_watch &&
             !g_rt.sup.timeline_paused &&
-            !recorder_is_active() && !launcher_visible() &&
+            !recorder_is_active() && (!launcher_visible() || !host_supervisor_alive()) &&
             g_rt.in.held_mouse == 0) {
             os_stderr_fmt("[host] auto-restarting with updated binary...\n");
             platform_emit_status("HOST_AUTO_RESTART");
@@ -449,7 +469,10 @@ static void host_run_event_loop(int launch, int mcp_stdio_on) {
         }
         if (host_supervisor_alive()) {
             media_poll_presence(0, host_take_window_focus());
-            if (host_project_needs_redraw() || media_needs_redraw()) {
+            u32 cur_srv_rev = update_server_revision();
+            if (host_project_needs_redraw() || media_needs_redraw() ||
+                updater_needs_redraw() || cur_srv_rev != last_srv_rev) {
+                last_srv_rev = cur_srv_rev;
                 g_rt.force_redraw = 1;
             }
         }
@@ -498,6 +521,10 @@ static void host_run_event_loop(int launch, int mcp_stdio_on) {
                 backend_present(&g_rt.draw_stream, &out, g_rt.in.mouse_pos, g_rt.win_w, g_rt.win_h);
                 fastc_prof_end();
                 presented = 1;
+            }
+            if (!boot_confirmed && !step_crashed) {
+                boot_confirmed = 1;
+                updater_boot_confirm();
             }
             input_commit_frame(&in);
             fastc_prof_end();
@@ -561,6 +588,8 @@ static int host_shutdown_and_restart(int launch, int mcp_stdio_on,
     os_mem_free(g_rt.guest.state_schema);
     if (mcp_stdio_on) mcp_stdio_shutdown();
     host_clear_dropped_paths();
+    update_server_shutdown();
+    updater_shutdown();
     media_shutdown();
     recorder_shutdown();
     audio_shutdown();
@@ -614,6 +643,8 @@ int main(int argc, char **argv) {
                          crash_s ? (int)cstr_parse_i64_prefix(crash_s, NULL) : -1,
                          app_dir);
     }
+
+    updater_boot_begin("fastc", FASTC_APP_VERSION, argc, argv);
 
     char **saved_argv = (char **)os_mem_calloc((usize)argc + 1, sizeof(char *));
     if (saved_argv) {
@@ -670,6 +701,20 @@ int main(int argc, char **argv) {
     jit_host_init_arenas();
     jit_host_init_host_api();
     media_init(g_rt.headless);
+    {
+        UpdaterConfig ucfg;
+        MemoryZero(&ucfg, sizeof(ucfg));
+        ucfg.app_name = "fastc";
+        ucfg.current_version = FASTC_APP_VERSION;
+        ucfg.default_feed_url = FASTC_UPDATE_URL;
+        ucfg.fallback_feed_url = FASTC_UPDATE_FALLBACK_URL;
+        ucfg.access_token = FASTC_UPDATE_TOKEN;
+        ucfg.pubkey1_hex = FASTC_UPDATE_PUBKEY;
+        ucfg.argc = argc;
+        ucfg.argv = argv;
+        updater_init(&ucfg);
+        update_server_init(NULL, NULL);
+    }
     g_rt.start_time_ns = platform_now_ns();
 
     {

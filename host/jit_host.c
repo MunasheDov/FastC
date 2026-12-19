@@ -702,6 +702,11 @@ void loaded_module_register_host_bounds(const LoadedModule *mod, const HostAPI *
             reg((void *)host->media, sizeof(*host->media));
             if (host->media->view) reg((void *)host->media->view, sizeof(*host->media->view));
         }
+        if (host->updater) {
+            reg((void *)host->updater, sizeof(*host->updater));
+            if (host->updater->view) reg((void *)host->updater->view, sizeof(*host->updater->view));
+            if (host->updater->server_view) reg((void *)host->updater->server_view, sizeof(*host->updater->server_view));
+        }
     }
 }
 

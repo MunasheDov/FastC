@@ -56,6 +56,9 @@ typedef struct {
     char filter_buf[128];
     char last_filter_sent[128];
     char title_buf[256];
+    char upd_url_buf[256];
+    char upd_tok_buf[64];
+    int upd_url_loaded;
     int last_play_source;
     int last_lib_playing_idx;
     int last_pl_playing_idx;
