@@ -56,9 +56,18 @@ Notes:
 - **No recursion:** Recursion is banned; always write tree/graph/layout traversals iteratively with explicit bounded stacks and limits.
 - `ui_clicked` fires on press. Use `undo_push(app, ptr, size)` before mutating `AppState`.
 - `make test-modules` tests `apps/demo` across two generations with a fixed click at `(50, 70)` on `+ Increment` (keep the `+ Increment` button covering `(50, 70)`).
-- Headless verification gates: `make gate` (checks `audit layout`, frame-1 visual-effect `dump layout hash`, Spall latency budgets via `bin/prof_dump --budget`, async `clang` errors, and `redirects`/`.managerc_contracts`).
+- Headless verification gates: `make gate` (checks `audit layout`, frame-1 visual-effect `dump layout hash`, Spall latency budgets via `bin/prof_dump --budget`, async `clang` errors, `redirects`/`.managerc_contracts`, style lint, and read-only cross-target `win64`/`wasm32`/`wasm_host.js` syntax checks).
 - Full test suite (parallel, logs per-target wall times to `test_timings.tsv`): `make test-all` (or `make -j$(nproc) build-tests` + individual targets).
 - Deeper docs (only if needed): `docs/WORKFLOW.md`, `docs/RECOVERY_CONTRACT.md`, `include/fastc.h`.
+
+### C Style, Portability & HostAPI Checklist
+- **Style rules (`scripts/style_check.py`, `make lint`):**
+  - Use Wellons short types (`u8..u64`, `i8..i64`, `f32`/`f64`, `b32`, `usize`, `isize`, `uptr`) — NO `size_t`/`ssize_t`/`uint32_t`/`long`.
+  - Put a space after `,` in code (no `foo(a,b)`).
+  - One statement per line outside `for (...)` headers (no `{ a(); b(); }`).
+  - Keep libc headers/calls and POSIX/X11/OS headers quarantined inside OS/backend layer files (`host/os_linux.c`, `host/os_win32.c`, `host/backend_x11_gl.c`, `host/backend_win32_d3d11.c`, `host/audio.c`, `export/backend_wasm.c`, `export/freestanding.c`, `export/wasm-shim.c`).
+- **Adding a new `HostAPI` service:** Register its pointers in `host_api_register_bounds()` + `HostApiBoundsSnap` (`host/jit_host.c` / `host/host_internal.h`), pad guest copies with `_bcheck_pad_*` guards (`host/guest.c`), and wire it in `export/main.c`.
+- **Software rendering test mode:** Set `FASTC_SW_RENDER=1` to force pure-CPU software rendering on both Linux/FreeBSD (`XImage`) and Windows (`CreateDIBSection` GDI, works in Wine).
 
 ## 6. UI & data display style
 - Use Edward Tufte's *The Visual Display of Quantitative Information* as the guiding inspiration for UI design and data display:

@@ -132,6 +132,10 @@ Prioritized roadmap items deferred while we upgrade UI visual quality and text r
 - [ ] **15A. Multi-Run Perf Trend Graph plugin:** Automatically archive compact per-zone/per-frame traces from the canonical `gate:perf` battery (`make test-all` / `make gate`), and visualize the last N runs as an unfilled overlaid multi-trace line graph where recency maps to Oklab luminance (newest in near-white, older runs fading out).
 - [ ] **15B. Native Spall Trace Viewer plugin:** Native C flamegraph & spike-table viewer plugin in ManagerC backed by our zero-dep Spall v3 parser (`tools/prof_dump.c`), registering `extensions=".spall"` via `ViewerCap`.
 
+### Milestone 16 — Completed: UI/Theme Unification Sweep & Applet Preview Cleanup
+- [x] **Dead / Legacy UI & Theming Audit:** Swept remaining legacy/unmigrated UI surfaces onto `include/fastc_widgets.h` + mutable `UITheme`, propagating `FrameOutput.theme_id` across Host/Guest IPC so Host overlays (`render_launcher`, `render_crash_overlay`, `render_clang_badge`, `render_host_update_pill`, tooltips, and canvas clears on X11 & Win32/D3D11), ManagerC's global Options (`[ui] theme` live-preview dropdown + INI sync), panel chrome styles, confirm modal (`ui_modal_begin`/`end`), picker, palette, source/diff/table/decisions/miller views, and all plugins (`treemap`, `hotspots`, `graph`, `recorder`, `host_control`, `applet_preview`, `update_server`) follow all 4 `UITheme` presets cleanly.
+- [x] **Applet Preview Window UI/UX Cleanup Pass:** Cleaned up `plugins/applet_preview/app.c` + `host/plugins.c` with theme isolation across embedded previews, compact icon-button header chrome (`ui_icon_button`/`ui_separator_v`), always-visible `ui_toast_bar` stale-compile error banner, 1px live focus hairline + bottom viewport/gen status strip, and a scrollable Tufte applet catalog.
+
 ---
 
 ## Completed Infrastructure Refactors

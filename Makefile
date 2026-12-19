@@ -1,4 +1,4 @@
-.PHONY: all fastc prof-dump fc-release fc-update-server build-tests test test-all test-ui test-scratch test-treemap test-decisions test-render test-prof test-recovery test-project test-plugins test-modules test-updater lint gate run-demo run-tetris export export-win wasm clean
+.PHONY: all fastc prof-dump fc-release fc-update-server build-tests test test-all test-ui test-widgets test-sw-render test-scratch test-treemap test-decisions test-render test-prof test-recovery test-project test-plugins test-modules test-updater lint gate run-demo run-tetris export export-win wasm clean
 
 comma := ,
 ifeq ($(origin CC),default)
@@ -86,12 +86,12 @@ WIN_UPD_CRYPTO_OBJS := build/win_upd_monocypher.o build/win_upd_ed25519.o build/
 
 BACKEND_SRC  ?= host/backend_x11_gl.c
 HOST_INC     := -Ithird_party -Ithird_party/unravel -Ithird_party/stb -Ithird_party/updater -Iinclude -Ihost -I$(TCC_INC_DIR) $(OS_LOCAL_INC) $(FT_CFLAGS)
-BASE_CFLAGS  := -O0 -Wall -Wextra -Werror=format -Wno-format-zero-length -MMD -MP $(HOST_INC)
+BASE_CFLAGS  := -O2 -Wall -Wextra -Werror=format -Wno-format-zero-length -MMD -MP $(HOST_INC)
 FASTC_CFLAGS := $(BASE_CFLAGS) -DUSE_LIBTCC_JIT -DFASTC_TCC_DIR='"$(TCC_DIR)"'
 
 FASTC_SRCS := host/main.c host/os_linux.c host/scratch.c host/input.c host/jit_host.c host/cmd_core.c host/probes.c \
-              host/audio.c host/media.c host/recorder.c host/guest.c host/fault_report.c host/handoff.c \
-              host/stdio_transport.c host/ui.c host/prof.c $(BACKEND_SRC) host/modules.c \
+              host/audio.c host/media.c host/media_state.c host/media_scan.c host/media_playback.c host/mpris_linux.c host/recorder.c host/guest.c host/fault_report.c host/handoff.c \
+              host/stdio_transport.c host/ui.c host/ui_widgets.c host/prof.c $(BACKEND_SRC) host/modules.c \
               host/plugins.c host/launcher.c host/project.c host/config_ini.c host/project_store.c \
               host/git.c host/decisions.c host/lanes.c host/updater.c host/update_server.c
 FASTC_OBJS := $(patsubst %.c,build/.obj/fastc/%.o,$(FASTC_SRCS))
@@ -103,9 +103,9 @@ UPDATE_FALLBACK_URL ?=
 UPDATE_TOKEN        ?=
 UPDATE_PUBKEY       ?=
 EXPORT_CFLAGS    := -Os -DFASTC_STANDALONE -ffunction-sections -fdata-sections -fno-asynchronous-unwind-tables -fno-unwind-tables -Wall -Wextra -Werror=format -Wno-format-zero-length -MMD -MP $(HOST_INC)
-EXPORT_HOST_SRCS := host/os_linux.c host/input.c host/ui.c host/audio.c $(BACKEND_SRC)
+EXPORT_HOST_SRCS := host/os_linux.c host/input.c host/ui.c host/ui_widgets.c host/audio.c $(BACKEND_SRC)
 EXPORT_HOST_OBJS := $(patsubst %.c,build/.obj/export_host/%.o,$(EXPORT_HOST_SRCS))
-EXPORT_MEDIA_OBJS := $(if $(filter musicplayer,$(APP))$(EXPORT_MEDIA),build/.obj/export_host/host/media.o $(CODEC_OPT_OBJ),)
+EXPORT_MEDIA_OBJS := $(if $(filter musicplayer,$(APP))$(EXPORT_MEDIA),build/.obj/export_host/host/media.o build/.obj/export_host/host/media_state.o build/.obj/export_host/host/media_scan.o build/.obj/export_host/host/media_playback.o build/.obj/export_host/host/mpris_linux.o $(CODEC_OPT_OBJ),)
 EXPORT_UPD_ON     := $(if $(filter musicplayer,$(APP))$(EXPORT_UPDATER),1,)
 EXPORT_UPD_OBJS   := $(if $(EXPORT_UPD_ON),build/.obj/export_host/host/updater.o $(UPD_CRYPTO_OBJS),)
 
@@ -262,6 +262,20 @@ build/ui-test: build/.obj/plain/tests/ui_test.o build/.obj/plain/host/ui.o build
 test-ui: build/ui-test
 	./build/ui-test
 
+build/widgets-test: build/.obj/plain/tests/widgets_test.o build/.obj/plain/host/ui_widgets.o build/.obj/plain/host/ui.o build/.obj/plain/host/text_ops.o build/.obj/plain/host/os_linux.o
+	@mkdir -p build
+	$(CC) -o $@ $^ $(OS_DL_LIB) -lm -lpthread
+
+test-widgets: build/widgets-test
+	./build/widgets-test
+
+build/sw-render-test: build/.obj/plain/tests/sw_render_test.o build/.obj/plain/host/ui.o build/.obj/plain/host/os_linux.o
+	@mkdir -p build
+	$(CC) -o $@ $^ $(OS_DL_LIB) -lm -lpthread
+
+test-sw-render: build/sw-render-test
+	./build/sw-render-test
+
 build/treemap-test: build/.obj/plain/tests/treemap_test.o build/.obj/plain/host/os_linux.o
 	@mkdir -p build
 	$(CC) -o $@ $^ $(OS_DL_LIB) -lm -lpthread
@@ -315,9 +329,9 @@ WIN_ICON_RES    := $(if $(wildcard apps/$(APP)/icon.rc),build/.obj/export_win/$(
 WIN_VER_BASE    := $(firstword $(subst -, ,$(APP_VERSION)))
 WIN_VER_CSV     := $(subst .,$(comma),$(WIN_VER_BASE)),0
 WIN_CFLAGS      := -Os -flto -D_WIN32_WINNT=0x0601 -DFASTC_STANDALONE $(if $(WIN_MEDIA_ON),-DFASTC_EXPORT_MEDIA,) $(if $(WIN_UPD_ON),-DFASTC_EXPORT_UPDATER,) -ffunction-sections -fdata-sections -Wall -Wextra -Werror=format -Wno-format-zero-length -MMD -MP -Ithird_party -Ithird_party/unravel -Ithird_party/stb -Ithird_party/updater -Iinclude -Ihost
-WIN_HOST_SRCS   := host/os_win32.c host/input.c host/ui.c host/audio.c host/backend_win32_d3d11.c
+WIN_HOST_SRCS   := host/os_win32.c host/input.c host/ui.c host/ui_widgets.c host/text_ops.c host/audio.c host/backend_win32_d3d11.c
 WIN_HOST_OBJS   := $(patsubst %.c,build/.obj/export_win/%.o,$(WIN_HOST_SRCS))
-WIN_MEDIA_OBJS  := $(if $(WIN_MEDIA_ON),build/.obj/export_win/host/media.o build/audio_codecs_win.o,)
+WIN_MEDIA_OBJS  := $(if $(WIN_MEDIA_ON),build/.obj/export_win/host/media.o build/.obj/export_win/host/media_state.o build/.obj/export_win/host/media_scan.o build/.obj/export_win/host/media_playback.o build/audio_codecs_win.o,)
 WIN_UPD_OBJS    := $(if $(WIN_UPD_ON),build/.obj/export_win/host/updater.o $(WIN_UPD_CRYPTO_OBJS),)
 WIN_LIBS        := -ld3d11 -ldxgi -lgdi32 -luser32 -lshell32 -lole32 -lm
 
@@ -358,7 +372,7 @@ build/updater-test: build/.obj/plain/tests/updater_test.o build/.obj/plain/host/
 test-updater: bin/fc_release bin/fc_update_server build/updater-test
 	python3 tests/updater_test.py
 
-build-tests: bin/fastc bin/prof_dump bin/fc_release bin/fc_update_server bin/$(APP) build/ui-test build/scratch-test build/treemap-test build/decisions-test build/guest-render-test build/prof-test build/module-probe build/recovery-fault-test build/updater-test
+build-tests: bin/fastc bin/prof_dump bin/fc_release bin/fc_update_server bin/$(APP) build/ui-test build/widgets-test build/sw-render-test build/scratch-test build/treemap-test build/decisions-test build/guest-render-test build/prof-test build/module-probe build/recovery-fault-test build/updater-test
 
 test-all:
 	python3 scripts/run_tests.py
@@ -390,7 +404,7 @@ wasm:
 	  -Wl,--export=fastc_inject_text -Wl,--export=fastc_text_scratch -Wl,--export=fastc_inject_wheel -Wl,--export=fastc_resize \
 	  -Wl,--export=memory -Wl,--allow-undefined \
 	  -o bin/$(APP).wasm export/wasm_main.c export/backend_wasm.c export/freestanding.c export/wasm-shim.c \
-	     apps/$(APP)/app.c export/guest_adapter.c host/ui.c host/text_ops.c host/treemap_ops.c
+	     apps/$(APP)/app.c export/guest_adapter.c host/ui.c host/ui_widgets.c host/text_ops.c host/treemap_ops.c
 
 clean:
 	rm -rf build bin

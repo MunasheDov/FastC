@@ -1,15 +1,17 @@
 #!/usr/bin/env python3
 """Programmatic headless verification gates for FastC and ManagerC.
 
-Runs five agent-facing gates without requiring a window or manual inspection:
+Runs agent-facing gates without requiring a window or manual inspection:
   1. layout    - duplicate sibling keys, out-of-viewport widgets/text, overlapping labels
   2. stale     - interactive clicks must visibly change the DrawStream hash on frame 1
   3. perf      - Spall trace latency budgets verified by bin/prof_dump
   4. clang     - async clang static check reports zero errors on tested apps
   5. contracts - ManagerC unresolved redirects/explain check and .managerc_contracts integrity
+  6. style     - Chris Wellons C style & platform-boundary linter
+  7. cross     - read-only (-fsyntax-only) Windows x64, WASM32, and wasm_host.js checks
 
 Usage:
-  python3 scripts/verify_gates.py [--repo .] [--only layout,stale,perf,clang,contracts]
+  python3 scripts/verify_gates.py [--repo .] [--only layout,stale,perf,clang,contracts,style,cross]
                                   [--budget-scale 1.0] [--skip-redirects]
 """
 import argparse
@@ -440,25 +442,140 @@ def gate_style():
     return failures, checks
 
 
+def gate_cross():
+    """Read-only (-fsyntax-only) cross-target compile checks: zero writes to build/."""
+    failures = []
+    checks = []
+
+    # 1. Windows x64 cross-check (mirrors WIN_CFLAGS in Makefile, minus -flto/-MMD/-MP).
+    mingw = shutil.which("x86_64-w64-mingw32-gcc")
+    if not mingw:
+        checks.append("cross:win64 OK (skipped: mingw not installed)")
+    else:
+        win_srcs = [
+            "export/main.c",
+            "export/guest_adapter.c",
+            "apps/musicplayer/app.c",
+            "host/os_win32.c",
+            "host/input.c",
+            "host/ui.c",
+            "host/ui_widgets.c",
+            "host/audio.c",
+            "host/backend_win32_d3d11.c",
+            "host/media.c",
+            "host/media_state.c",
+            "host/media_scan.c",
+            "host/media_playback.c",
+            "host/updater.c",
+        ]
+        win_cmd = [
+            mingw,
+            "-Os",
+            "-D_WIN32_WINNT=0x0601",
+            "-DFASTC_STANDALONE",
+            "-DFASTC_EXPORT_MEDIA",
+            "-DFASTC_EXPORT_UPDATER",
+            "-DFASTC_APP_NAME=\"musicplayer\"",
+            "-Wall",
+            "-Wextra",
+            "-Werror=format",
+            "-Wno-format-zero-length",
+            "-fsyntax-only",
+            "-Ithird_party",
+            "-Ithird_party/unravel",
+            "-Ithird_party/stb",
+            "-Ithird_party/updater",
+            "-Iinclude",
+            "-Ihost",
+            "-Iapps/musicplayer",
+            *win_srcs,
+        ]
+        proc = subprocess.run(win_cmd, cwd=ROOT, capture_output=True, text=True, timeout=60)
+        diag = [ln for ln in (proc.stderr or proc.stdout).splitlines() if ln.strip()]
+        if proc.returncode != 0:
+            failures.append(("cross:win64", f"mingw exited {proc.returncode} ({len(diag)} diag lines)", diag[:12]))
+        else:
+            checks.append(f"cross:win64 ({len(win_srcs)} TUs ok)")
+
+    # 2. WASM32 freestanding cross-check (mirrors `wasm` target in Makefile).
+    clang = shutil.which("clang")
+    if not clang:
+        checks.append("cross:wasm32 OK (skipped: clang not installed)")
+    else:
+        wasm_srcs = [
+            "export/wasm_main.c",
+            "export/backend_wasm.c",
+            "export/freestanding.c",
+            "export/wasm-shim.c",
+            "apps/tetris/app.c",
+            "export/guest_adapter.c",
+            "host/ui.c",
+            "host/ui_widgets.c",
+            "host/text_ops.c",
+            "host/treemap_ops.c",
+        ]
+        wasm_cmd = [
+            clang,
+            "--target=wasm32",
+            "-nostdlib",
+            "-ffreestanding",
+            "-fno-builtin",
+            "-O2",
+            "-Wall",
+            "-fsyntax-only",
+            "-Iexport/wasm-shim",
+            "-Iinclude",
+            "-Ihost",
+            "-Ithird_party/unravel",
+            "-Ithird_party/stb",
+            "-Iapps/tetris",
+            *wasm_srcs,
+        ]
+        proc = subprocess.run(wasm_cmd, cwd=ROOT, capture_output=True, text=True, timeout=60)
+        diag = [ln for ln in (proc.stderr or proc.stdout).splitlines() if ln.strip()]
+        if proc.returncode != 0:
+            failures.append(("cross:wasm32", f"clang wasm32 exited {proc.returncode} ({len(diag)} diag lines)", diag[:12]))
+        else:
+            checks.append(f"cross:wasm32 ({len(wasm_srcs)} TUs ok)")
+
+    # 3. JavaScript syntax check for export/wasm_host.js (if node is installed).
+    node = shutil.which("node")
+    if node:
+        proc = subprocess.run([node, "--check", "export/wasm_host.js"], cwd=ROOT, capture_output=True, text=True, timeout=15)
+        diag = [ln for ln in (proc.stderr or proc.stdout).splitlines() if ln.strip()]
+        if proc.returncode != 0:
+            failures.append(("cross:wasm_host_js", f"node --check exited {proc.returncode}", diag[:12]))
+        else:
+            checks.append("cross:wasm_host_js (ok)")
+    else:
+        checks.append("cross:wasm_host_js OK (skipped: node not installed)")
+
+    return failures, checks
+
+
 def main():
     parser = argparse.ArgumentParser(description="Run FastC programmatic headless verification gates.")
     parser.add_argument("--repo", default=str(ROOT), help="Repository path for redirects/contracts check")
-    parser.add_argument("--only", default="", help="Comma-separated subset of gates: layout,stale,perf,clang,contracts")
+    parser.add_argument("--only", default="", help="Comma-separated subset of gates: layout,stale,perf,clang,contracts,style,cross")
     parser.add_argument("--budget-scale", type=float, default=1.0, help="Multiplier applied to Spall ms budgets")
     parser.add_argument("--skip-redirects", action="store_true", help="Skip failing on open ManagerC redirects")
     parser.add_argument("--jobs", type=int, default=min(4, os.cpu_count() or 4), help="Parallel worker count (1 = serial)")
     args = parser.parse_args()
 
-    if not FASTC_BIN.exists() or not PROF_DUMP_BIN.exists():
-        print("ERR missing binaries: run `make fastc prof-dump` first", file=sys.stderr)
-        return 2
-
-    all_gates = ["layout", "stale", "perf", "clang", "contracts", "style"]
+    all_gates = ["layout", "stale", "perf", "clang", "contracts", "style", "cross"]
     selected = [g.strip() for g in args.only.split(",") if g.strip()] if args.only else all_gates
     for g in selected:
         if g not in all_gates:
             print(f"ERR unknown gate {g!r} (valid: {','.join(all_gates)})", file=sys.stderr)
             return 2
+
+    needs_fastc = any(g in ("layout", "stale", "perf", "clang") for g in selected) or (
+        "contracts" in selected and not args.skip_redirects
+    )
+    needs_prof = "perf" in selected
+    if (needs_fastc and not FASTC_BIN.exists()) or (needs_prof and not PROF_DUMP_BIN.exists()):
+        print("ERR missing binaries: run `make fastc prof-dump` first", file=sys.stderr)
+        return 2
 
     t0 = time.monotonic()
     total_failures = []
@@ -476,6 +593,7 @@ def main():
         "clang": gate_clang,
         "contracts": lambda: gate_contracts(args.repo, args.skip_redirects),
         "style": gate_style,
+        "cross": gate_cross,
     }
 
     def run_one(name):
