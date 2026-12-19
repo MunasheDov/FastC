@@ -26,17 +26,468 @@
 #define internal static
 #endif
 
-#ifndef USE_FREETYPE
 #define STB_TRUETYPE_IMPLEMENTATION
 #include "stb_truetype.h"
-#endif
 #ifndef FASTC_STANDALONE
 #include "png_write.h"
 #endif
 
+/* ---- Dynamic libX11.so.6, libGL.so.1, and libfreetype.so.6 loaders ---- */
+#define FC_LOAD_REQ(lib, dst, name, ok) \
+    do { \
+        *(void **)(&(dst)) = dlsym((lib), (name)); \
+        if (!(dst)) (ok) = 0; \
+    } while (0)
+
+#define FC_LOAD_OPT(lib, dst, name) \
+    do { \
+        *(void **)(&(dst)) = dlsym((lib), (name)); \
+    } while (0)
+
+static struct {
+    b32 probed;
+    b32 loaded;
+    void *lib;
+    int (*change_property)(Display *, Window, Atom, Atom, int, int, const unsigned char *, int);
+    Bool (*check_typed_window_event)(Display *, Window, int, XEvent *);
+    int (*close_display)(Display *);
+    int (*close_im)(XIM);
+    int (*convert_selection)(Display *, Atom, Atom, Atom, Window, Time);
+    Colormap (*create_colormap)(Display *, Window, Visual *, int);
+    Cursor (*create_font_cursor)(Display *, unsigned int);
+    XIC (*create_ic)(XIM, ...);
+    XImage *(*create_image)(Display *, Visual *, unsigned int, int, int, char *, unsigned int, unsigned int, int, int);
+    Window (*create_window)(Display *, Window, int, int, unsigned int, unsigned int, unsigned int, int, unsigned int, Visual *, usize, XSetWindowAttributes *);
+    int (*define_cursor)(Display *, Window, Cursor);
+    int (*delete_property)(Display *, Window, Atom);
+    void (*destroy_ic)(XIC);
+    int (*destroy_window)(Display *, Window);
+    int (*events_queued)(Display *, int);
+    isize (*extended_max_request_size)(Display *);
+    Bool (*filter_event)(XEvent *, Window);
+    int (*flush)(Display *);
+    int (*xfree)(void *);
+    int (*free_colormap)(Display *, Colormap);
+    int (*free_cursor)(Display *, Cursor);
+    Status (*get_window_attributes)(Display *, Window, XWindowAttributes *);
+    int (*get_window_property)(Display *, Window, Atom, isize, isize, Bool, Atom, Atom *, int *, usize *, usize *, unsigned char **);
+    Atom (*intern_atom)(Display *, const char *, Bool);
+    KeySym (*lookup_keysym)(XKeyEvent *, int);
+    int (*lookup_string)(XKeyEvent *, char *, int, KeySym *, XComposeStatus *);
+    int (*map_window)(Display *, Window);
+    isize (*max_request_size)(Display *);
+    int (*move_window)(Display *, Window, int, int);
+    int (*next_event)(Display *, XEvent *);
+    Display *(*open_display)(const char *);
+    XIM (*open_im)(Display *, struct _XrmHashBucketRec *, char *, char *);
+    int (*peek_event)(Display *, XEvent *);
+    int (*pending)(Display *);
+    int (*put_image)(Display *, Drawable, GC, XImage *, int, int, int, int, unsigned int, unsigned int);
+    int (*resize_window)(Display *, Window, unsigned int, unsigned int);
+    char *(*resource_manager_string)(Display *);
+    Status (*send_event)(Display *, Window, Bool, isize, XEvent *);
+    XErrorHandler (*set_error_handler)(XErrorHandler);
+    void (*set_ic_focus)(XIC);
+    char *(*set_locale_modifiers)(const char *);
+    int (*set_selection_owner)(Display *, Atom, Window, Time);
+    void (*set_wm_normal_hints)(Display *, Window, XSizeHints *);
+    Status (*set_wm_protocols)(Display *, Window, Atom *, int);
+    int (*store_name)(Display *, Window, const char *);
+    int (*sync)(Display *, Bool);
+    Bool (*translate_coordinates)(Display *, Window, Window, int, int, int *, int *, Window *);
+    void (*unset_ic_focus)(XIC);
+    int (*utf8_lookup_string)(XIC, XKeyPressedEvent *, char *, int, KeySym *, Status *);
+} g_x11;
+
+static b32 x11_load(void) {
+    if (g_x11.probed) return g_x11.loaded;
+    g_x11.probed = 1;
+    g_x11.lib = dlopen("libX11.so.6", RTLD_LAZY);
+    if (!g_x11.lib) g_x11.lib = dlopen("libX11.so", RTLD_LAZY);
+    if (!g_x11.lib) return 0;
+
+    b32 ok = 1;
+    FC_LOAD_REQ(g_x11.lib, g_x11.change_property, "XChangeProperty", ok);
+    FC_LOAD_REQ(g_x11.lib, g_x11.check_typed_window_event, "XCheckTypedWindowEvent", ok);
+    FC_LOAD_REQ(g_x11.lib, g_x11.close_display, "XCloseDisplay", ok);
+    FC_LOAD_REQ(g_x11.lib, g_x11.convert_selection, "XConvertSelection", ok);
+    FC_LOAD_REQ(g_x11.lib, g_x11.create_colormap, "XCreateColormap", ok);
+    FC_LOAD_REQ(g_x11.lib, g_x11.create_font_cursor, "XCreateFontCursor", ok);
+    FC_LOAD_REQ(g_x11.lib, g_x11.create_image, "XCreateImage", ok);
+    FC_LOAD_REQ(g_x11.lib, g_x11.create_window, "XCreateWindow", ok);
+    FC_LOAD_REQ(g_x11.lib, g_x11.define_cursor, "XDefineCursor", ok);
+    FC_LOAD_REQ(g_x11.lib, g_x11.delete_property, "XDeleteProperty", ok);
+    FC_LOAD_REQ(g_x11.lib, g_x11.destroy_window, "XDestroyWindow", ok);
+    FC_LOAD_REQ(g_x11.lib, g_x11.events_queued, "XEventsQueued", ok);
+    FC_LOAD_REQ(g_x11.lib, g_x11.flush, "XFlush", ok);
+    FC_LOAD_REQ(g_x11.lib, g_x11.xfree, "XFree", ok);
+    FC_LOAD_REQ(g_x11.lib, g_x11.free_colormap, "XFreeColormap", ok);
+    FC_LOAD_REQ(g_x11.lib, g_x11.free_cursor, "XFreeCursor", ok);
+    FC_LOAD_REQ(g_x11.lib, g_x11.get_window_attributes, "XGetWindowAttributes", ok);
+    FC_LOAD_REQ(g_x11.lib, g_x11.get_window_property, "XGetWindowProperty", ok);
+    FC_LOAD_REQ(g_x11.lib, g_x11.intern_atom, "XInternAtom", ok);
+    FC_LOAD_REQ(g_x11.lib, g_x11.lookup_keysym, "XLookupKeysym", ok);
+    FC_LOAD_REQ(g_x11.lib, g_x11.lookup_string, "XLookupString", ok);
+    FC_LOAD_REQ(g_x11.lib, g_x11.map_window, "XMapWindow", ok);
+    FC_LOAD_REQ(g_x11.lib, g_x11.max_request_size, "XMaxRequestSize", ok);
+    FC_LOAD_REQ(g_x11.lib, g_x11.move_window, "XMoveWindow", ok);
+    FC_LOAD_REQ(g_x11.lib, g_x11.next_event, "XNextEvent", ok);
+    FC_LOAD_REQ(g_x11.lib, g_x11.open_display, "XOpenDisplay", ok);
+    FC_LOAD_REQ(g_x11.lib, g_x11.peek_event, "XPeekEvent", ok);
+    FC_LOAD_REQ(g_x11.lib, g_x11.pending, "XPending", ok);
+    FC_LOAD_REQ(g_x11.lib, g_x11.put_image, "XPutImage", ok);
+    FC_LOAD_REQ(g_x11.lib, g_x11.resize_window, "XResizeWindow", ok);
+    FC_LOAD_REQ(g_x11.lib, g_x11.resource_manager_string, "XResourceManagerString", ok);
+    FC_LOAD_REQ(g_x11.lib, g_x11.send_event, "XSendEvent", ok);
+    FC_LOAD_REQ(g_x11.lib, g_x11.set_error_handler, "XSetErrorHandler", ok);
+    FC_LOAD_REQ(g_x11.lib, g_x11.set_selection_owner, "XSetSelectionOwner", ok);
+    FC_LOAD_REQ(g_x11.lib, g_x11.set_wm_normal_hints, "XSetWMNormalHints", ok);
+    FC_LOAD_REQ(g_x11.lib, g_x11.set_wm_protocols, "XSetWMProtocols", ok);
+    FC_LOAD_REQ(g_x11.lib, g_x11.store_name, "XStoreName", ok);
+    FC_LOAD_REQ(g_x11.lib, g_x11.sync, "XSync", ok);
+    FC_LOAD_REQ(g_x11.lib, g_x11.translate_coordinates, "XTranslateCoordinates", ok);
+
+    FC_LOAD_OPT(g_x11.lib, g_x11.extended_max_request_size, "XExtendedMaxRequestSize");
+    FC_LOAD_OPT(g_x11.lib, g_x11.close_im, "XCloseIM");
+    FC_LOAD_OPT(g_x11.lib, g_x11.create_ic, "XCreateIC");
+    FC_LOAD_OPT(g_x11.lib, g_x11.destroy_ic, "XDestroyIC");
+    FC_LOAD_OPT(g_x11.lib, g_x11.filter_event, "XFilterEvent");
+    FC_LOAD_OPT(g_x11.lib, g_x11.open_im, "XOpenIM");
+    FC_LOAD_OPT(g_x11.lib, g_x11.set_ic_focus, "XSetICFocus");
+    FC_LOAD_OPT(g_x11.lib, g_x11.set_locale_modifiers, "XSetLocaleModifiers");
+    FC_LOAD_OPT(g_x11.lib, g_x11.unset_ic_focus, "XUnsetICFocus");
+    FC_LOAD_OPT(g_x11.lib, g_x11.utf8_lookup_string, "Xutf8LookupString");
+
+    g_x11.loaded = ok;
+    return ok;
+}
+
+static struct {
+    b32 glx_probed;
+    b32 glx_loaded;
+    b32 procs_probed;
+    b32 procs_loaded;
+    void *lib;
+
+    GLXFBConfig *(*glx_choose_fb_config)(Display *, int, const int *, int *);
+    XVisualInfo *(*glx_choose_visual)(Display *, int, int *);
+    GLXContext (*glx_create_context)(Display *, XVisualInfo *, GLXContext, Bool);
+    void (*glx_destroy_context)(Display *, GLXContext);
+    GLXContext (*glx_get_current_context)(void);
+    __GLXextFuncPtr (*glx_get_proc_address_arb)(const GLubyte *);
+    XVisualInfo *(*glx_get_visual_from_fb_config)(Display *, GLXFBConfig);
+    Bool (*glx_make_current)(Display *, GLXDrawable, GLXContext);
+    void (*glx_swap_buffers)(Display *, GLXDrawable);
+
+    void (*active_texture)(GLenum);
+    void (*attach_shader)(GLuint, GLuint);
+    void (*bind_buffer)(GLenum, GLuint);
+    void (*bind_texture)(GLenum, GLuint);
+    void (*bind_vertex_array)(GLuint);
+    void (*blend_func)(GLenum, GLenum);
+    void (*buffer_data)(GLenum, GLsizeiptr, const void *, GLenum);
+    void (*buffer_sub_data)(GLenum, GLintptr, GLsizeiptr, const void *);
+    void (*clear)(GLbitfield);
+    void (*clear_color)(GLfloat, GLfloat, GLfloat, GLfloat);
+    void (*compile_shader)(GLuint);
+    GLuint (*create_program)(void);
+    GLuint (*create_shader)(GLenum);
+    void (*delete_buffers)(GLsizei, const GLuint *);
+    void (*delete_program)(GLuint);
+    void (*delete_shader)(GLuint);
+    void (*delete_textures)(GLsizei, const GLuint *);
+    void (*delete_vertex_arrays)(GLsizei, const GLuint *);
+    void (*disable)(GLenum);
+    void (*draw_arrays)(GLenum, GLint, GLsizei);
+    void (*draw_arrays_instanced)(GLenum, GLint, GLsizei, GLsizei);
+    void (*enable)(GLenum);
+    void (*enable_vertex_attrib_array)(GLuint);
+    void (*gen_buffers)(GLsizei, GLuint *);
+    void (*gen_textures)(GLsizei, GLuint *);
+    void (*gen_vertex_arrays)(GLsizei, GLuint *);
+    GLenum (*get_error)(void);
+    void (*get_program_info_log)(GLuint, GLsizei, GLsizei *, GLchar *);
+    void (*get_programiv)(GLuint, GLenum, GLint *);
+    void (*get_shader_info_log)(GLuint, GLsizei, GLsizei *, GLchar *);
+    void (*get_shaderiv)(GLuint, GLenum, GLint *);
+    const GLubyte *(*get_string)(GLenum);
+    GLint (*get_uniform_location)(GLuint, const GLchar *);
+    void (*link_program)(GLuint);
+    void (*pixel_storei)(GLenum, GLint);
+    void (*read_pixels)(GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, void *);
+    void (*scissor)(GLint, GLint, GLsizei, GLsizei);
+    void (*shader_source)(GLuint, GLsizei, const GLchar *const *, const GLint *);
+    void (*tex_image_2d)(GLenum, GLint, GLint, GLsizei, GLsizei, GLint, GLenum, GLenum, const void *);
+    void (*tex_parameteri)(GLenum, GLenum, GLint);
+    void (*uniform_1i)(GLint, GLint);
+    void (*uniform_2f)(GLint, GLfloat, GLfloat);
+    void (*use_program)(GLuint);
+    void (*vertex_attrib_divisor)(GLuint, GLuint);
+    void (*vertex_attrib_pointer)(GLuint, GLint, GLenum, GLboolean, GLsizei, const void *);
+    void (*viewport)(GLint, GLint, GLsizei, GLsizei);
+} g_gl;
+
+static void *gl_sym(const char *name) {
+    void *p = NULL;
+    if (g_gl.glx_get_proc_address_arb) {
+        p = (void *)(uptr)g_gl.glx_get_proc_address_arb((const GLubyte *)name);
+    }
+    if (!p && g_gl.lib) p = dlsym(g_gl.lib, name);
+    return p;
+}
+
+#define FC_GL_REQ(dst, name, ok) \
+    do { \
+        *(void **)(&(dst)) = gl_sym(name); \
+        if (!(dst)) (ok) = 0; \
+    } while (0)
+
+static b32 gl_load_glx(void) {
+    if (g_gl.glx_probed) return g_gl.glx_loaded;
+    g_gl.glx_probed = 1;
+    /* Keep libGL.so.1 loaded for process lifetime: Mesa/Nvidia drivers can crash on dlclose(). */
+    g_gl.lib = dlopen("libGL.so.1", RTLD_LAZY);
+    if (!g_gl.lib) g_gl.lib = dlopen("libGL.so", RTLD_LAZY);
+    if (!g_gl.lib) return 0;
+
+    b32 ok = 1;
+    FC_LOAD_REQ(g_gl.lib, g_gl.glx_choose_fb_config, "glXChooseFBConfig", ok);
+    FC_LOAD_REQ(g_gl.lib, g_gl.glx_choose_visual, "glXChooseVisual", ok);
+    FC_LOAD_REQ(g_gl.lib, g_gl.glx_create_context, "glXCreateContext", ok);
+    FC_LOAD_REQ(g_gl.lib, g_gl.glx_destroy_context, "glXDestroyContext", ok);
+    FC_LOAD_REQ(g_gl.lib, g_gl.glx_get_current_context, "glXGetCurrentContext", ok);
+    FC_LOAD_REQ(g_gl.lib, g_gl.glx_get_visual_from_fb_config, "glXGetVisualFromFBConfig", ok);
+    FC_LOAD_REQ(g_gl.lib, g_gl.glx_make_current, "glXMakeCurrent", ok);
+    FC_LOAD_REQ(g_gl.lib, g_gl.glx_swap_buffers, "glXSwapBuffers", ok);
+    FC_LOAD_OPT(g_gl.lib, g_gl.glx_get_proc_address_arb, "glXGetProcAddressARB");
+    if (!g_gl.glx_get_proc_address_arb) {
+        FC_LOAD_OPT(g_gl.lib, g_gl.glx_get_proc_address_arb, "glXGetProcAddress");
+    }
+    g_gl.glx_loaded = ok;
+    return ok;
+}
+
+static b32 gl_load_procs(void) {
+    if (g_gl.procs_probed) return g_gl.procs_loaded;
+    g_gl.procs_probed = 1;
+    if (!g_gl.glx_loaded) return 0;
+
+    b32 ok = 1;
+    FC_GL_REQ(g_gl.active_texture, "glActiveTexture", ok);
+    FC_GL_REQ(g_gl.attach_shader, "glAttachShader", ok);
+    FC_GL_REQ(g_gl.bind_buffer, "glBindBuffer", ok);
+    FC_GL_REQ(g_gl.bind_texture, "glBindTexture", ok);
+    FC_GL_REQ(g_gl.bind_vertex_array, "glBindVertexArray", ok);
+    FC_GL_REQ(g_gl.blend_func, "glBlendFunc", ok);
+    FC_GL_REQ(g_gl.buffer_data, "glBufferData", ok);
+    FC_GL_REQ(g_gl.buffer_sub_data, "glBufferSubData", ok);
+    FC_GL_REQ(g_gl.clear, "glClear", ok);
+    FC_GL_REQ(g_gl.clear_color, "glClearColor", ok);
+    FC_GL_REQ(g_gl.compile_shader, "glCompileShader", ok);
+    FC_GL_REQ(g_gl.create_program, "glCreateProgram", ok);
+    FC_GL_REQ(g_gl.create_shader, "glCreateShader", ok);
+    FC_GL_REQ(g_gl.delete_buffers, "glDeleteBuffers", ok);
+    FC_GL_REQ(g_gl.delete_program, "glDeleteProgram", ok);
+    FC_GL_REQ(g_gl.delete_shader, "glDeleteShader", ok);
+    FC_GL_REQ(g_gl.delete_textures, "glDeleteTextures", ok);
+    FC_GL_REQ(g_gl.delete_vertex_arrays, "glDeleteVertexArrays", ok);
+    FC_GL_REQ(g_gl.disable, "glDisable", ok);
+    FC_GL_REQ(g_gl.draw_arrays, "glDrawArrays", ok);
+    FC_GL_REQ(g_gl.draw_arrays_instanced, "glDrawArraysInstanced", ok);
+    FC_GL_REQ(g_gl.enable, "glEnable", ok);
+    FC_GL_REQ(g_gl.enable_vertex_attrib_array, "glEnableVertexAttribArray", ok);
+    FC_GL_REQ(g_gl.gen_buffers, "glGenBuffers", ok);
+    FC_GL_REQ(g_gl.gen_textures, "glGenTextures", ok);
+    FC_GL_REQ(g_gl.gen_vertex_arrays, "glGenVertexArrays", ok);
+    FC_GL_REQ(g_gl.get_error, "glGetError", ok);
+    FC_GL_REQ(g_gl.get_program_info_log, "glGetProgramInfoLog", ok);
+    FC_GL_REQ(g_gl.get_programiv, "glGetProgramiv", ok);
+    FC_GL_REQ(g_gl.get_shader_info_log, "glGetShaderInfoLog", ok);
+    FC_GL_REQ(g_gl.get_shaderiv, "glGetShaderiv", ok);
+    FC_GL_REQ(g_gl.get_string, "glGetString", ok);
+    FC_GL_REQ(g_gl.get_uniform_location, "glGetUniformLocation", ok);
+    FC_GL_REQ(g_gl.link_program, "glLinkProgram", ok);
+    FC_GL_REQ(g_gl.pixel_storei, "glPixelStorei", ok);
+    FC_GL_REQ(g_gl.read_pixels, "glReadPixels", ok);
+    FC_GL_REQ(g_gl.scissor, "glScissor", ok);
+    FC_GL_REQ(g_gl.shader_source, "glShaderSource", ok);
+    FC_GL_REQ(g_gl.tex_image_2d, "glTexImage2D", ok);
+    FC_GL_REQ(g_gl.tex_parameteri, "glTexParameteri", ok);
+    FC_GL_REQ(g_gl.uniform_1i, "glUniform1i", ok);
+    FC_GL_REQ(g_gl.uniform_2f, "glUniform2f", ok);
+    FC_GL_REQ(g_gl.use_program, "glUseProgram", ok);
+    FC_GL_REQ(g_gl.vertex_attrib_divisor, "glVertexAttribDivisor", ok);
+    FC_GL_REQ(g_gl.vertex_attrib_pointer, "glVertexAttribPointer", ok);
+    FC_GL_REQ(g_gl.viewport, "glViewport", ok);
+
+    g_gl.procs_loaded = ok;
+    return ok;
+}
+
+#ifdef USE_FREETYPE
+static struct {
+    b32 probed;
+    b32 loaded;
+    void *lib;
+    FT_Error (*init_freetype)(FT_Library *);
+    FT_Error (*done_freetype)(FT_Library);
+    FT_Error (*new_face)(FT_Library, const char *, FT_Long, FT_Face *);
+    FT_Error (*new_memory_face)(FT_Library, const FT_Byte *, FT_Long, FT_Long, FT_Face *);
+    FT_Error (*done_face)(FT_Face);
+    FT_Error (*set_pixel_sizes)(FT_Face, FT_UInt, FT_UInt);
+    FT_UInt (*get_char_index)(FT_Face, FT_ULong);
+    FT_Error (*load_glyph)(FT_Face, FT_UInt, FT_Int32);
+    FT_Error (*get_kerning)(FT_Face, FT_UInt, FT_UInt, FT_UInt, FT_Vector *);
+} g_ft;
+
+static b32 ft_load(void) {
+    if (g_ft.probed) return g_ft.loaded;
+    g_ft.probed = 1;
+    g_ft.lib = dlopen("libfreetype.so.6", RTLD_LAZY);
+    if (!g_ft.lib) g_ft.lib = dlopen("libfreetype.so", RTLD_LAZY);
+    if (!g_ft.lib) return 0;
+
+    b32 ok = 1;
+    FC_LOAD_REQ(g_ft.lib, g_ft.init_freetype, "FT_Init_FreeType", ok);
+    FC_LOAD_REQ(g_ft.lib, g_ft.done_freetype, "FT_Done_FreeType", ok);
+    FC_LOAD_REQ(g_ft.lib, g_ft.new_face, "FT_New_Face", ok);
+    FC_LOAD_REQ(g_ft.lib, g_ft.new_memory_face, "FT_New_Memory_Face", ok);
+    FC_LOAD_REQ(g_ft.lib, g_ft.done_face, "FT_Done_Face", ok);
+    FC_LOAD_REQ(g_ft.lib, g_ft.set_pixel_sizes, "FT_Set_Pixel_Sizes", ok);
+    FC_LOAD_REQ(g_ft.lib, g_ft.get_char_index, "FT_Get_Char_Index", ok);
+    FC_LOAD_REQ(g_ft.lib, g_ft.load_glyph, "FT_Load_Glyph", ok);
+    FC_LOAD_REQ(g_ft.lib, g_ft.get_kerning, "FT_Get_Kerning", ok);
+    if (!ok) {
+        dlclose(g_ft.lib);
+        g_ft.lib = NULL;
+    }
+    g_ft.loaded = ok;
+    return ok;
+}
+
+#define FT_Init_FreeType    g_ft.init_freetype
+#define FT_Done_FreeType    g_ft.done_freetype
+#define FT_New_Face         g_ft.new_face
+#define FT_New_Memory_Face  g_ft.new_memory_face
+#define FT_Done_Face        g_ft.done_face
+#define FT_Set_Pixel_Sizes  g_ft.set_pixel_sizes
+#define FT_Get_Char_Index   g_ft.get_char_index
+#define FT_Load_Glyph       g_ft.load_glyph
+#define FT_Get_Kerning      g_ft.get_kerning
+#endif
+
+#define XChangeProperty          g_x11.change_property
+#define XCheckTypedWindowEvent   g_x11.check_typed_window_event
+#define XCloseDisplay            g_x11.close_display
+#define XCloseIM                 g_x11.close_im
+#define XConvertSelection        g_x11.convert_selection
+#define XCreateColormap          g_x11.create_colormap
+#define XCreateFontCursor        g_x11.create_font_cursor
+#define XCreateIC                g_x11.create_ic
+#define XCreateImage             g_x11.create_image
+#define XCreateWindow            g_x11.create_window
+#define XDefineCursor            g_x11.define_cursor
+#define XDeleteProperty          g_x11.delete_property
+#define XDestroyIC               g_x11.destroy_ic
+#define XDestroyWindow           g_x11.destroy_window
+#define XEventsQueued            g_x11.events_queued
+#define XExtendedMaxRequestSize  g_x11.extended_max_request_size
+#define XFilterEvent             g_x11.filter_event
+#define XFlush                   g_x11.flush
+#define XFree                    g_x11.xfree
+#define XFreeColormap            g_x11.free_colormap
+#define XFreeCursor              g_x11.free_cursor
+#define XGetWindowAttributes     g_x11.get_window_attributes
+#define XGetWindowProperty       g_x11.get_window_property
+#define XInternAtom              g_x11.intern_atom
+#define XLookupKeysym            g_x11.lookup_keysym
+#define XLookupString            g_x11.lookup_string
+#define XMapWindow               g_x11.map_window
+#define XMaxRequestSize          g_x11.max_request_size
+#define XMoveWindow              g_x11.move_window
+#define XNextEvent               g_x11.next_event
+#define XOpenDisplay             g_x11.open_display
+#define XOpenIM                  g_x11.open_im
+#define XPeekEvent               g_x11.peek_event
+#define XPending                 g_x11.pending
+#define XPutImage                g_x11.put_image
+#define XResizeWindow            g_x11.resize_window
+#define XResourceManagerString   g_x11.resource_manager_string
+#define XSendEvent               g_x11.send_event
+#define XSetErrorHandler         g_x11.set_error_handler
+#define XSetICFocus              g_x11.set_ic_focus
+#define XSetLocaleModifiers      g_x11.set_locale_modifiers
+#define XSetSelectionOwner       g_x11.set_selection_owner
+#define XSetWMNormalHints        g_x11.set_wm_normal_hints
+#define XSetWMProtocols          g_x11.set_wm_protocols
+#define XStoreName               g_x11.store_name
+#define XSync                    g_x11.sync
+#define XTranslateCoordinates    g_x11.translate_coordinates
+#define XUnsetICFocus            g_x11.unset_ic_focus
+#define Xutf8LookupString        g_x11.utf8_lookup_string
+
+#define glXChooseFBConfig        g_gl.glx_choose_fb_config
+#define glXChooseVisual          g_gl.glx_choose_visual
+#define glXCreateContext         g_gl.glx_create_context
+#define glXDestroyContext        g_gl.glx_destroy_context
+#define glXGetCurrentContext     g_gl.glx_get_current_context
+#define glXGetProcAddressARB     g_gl.glx_get_proc_address_arb
+#define glXGetVisualFromFBConfig g_gl.glx_get_visual_from_fb_config
+#define glXMakeCurrent           g_gl.glx_make_current
+#define glXSwapBuffers           g_gl.glx_swap_buffers
+
+#define glActiveTexture          g_gl.active_texture
+#define glAttachShader           g_gl.attach_shader
+#define glBindBuffer             g_gl.bind_buffer
+#define glBindTexture            g_gl.bind_texture
+#define glBindVertexArray        g_gl.bind_vertex_array
+#define glBlendFunc              g_gl.blend_func
+#define glBufferData             g_gl.buffer_data
+#define glBufferSubData          g_gl.buffer_sub_data
+#define glClear                  g_gl.clear
+#define glClearColor             g_gl.clear_color
+#define glCompileShader          g_gl.compile_shader
+#define glCreateProgram          g_gl.create_program
+#define glCreateShader           g_gl.create_shader
+#define glDeleteBuffers          g_gl.delete_buffers
+#define glDeleteProgram          g_gl.delete_program
+#define glDeleteShader           g_gl.delete_shader
+#define glDeleteTextures         g_gl.delete_textures
+#define glDeleteVertexArrays     g_gl.delete_vertex_arrays
+#define glDisable                g_gl.disable
+#define glDrawArrays             g_gl.draw_arrays
+#define glDrawArraysInstanced    g_gl.draw_arrays_instanced
+#define glEnable                 g_gl.enable
+#define glEnableVertexAttribArray g_gl.enable_vertex_attrib_array
+#define glGenBuffers             g_gl.gen_buffers
+#define glGenTextures            g_gl.gen_textures
+#define glGenVertexArrays        g_gl.gen_vertex_arrays
+#define glGetError               g_gl.get_error
+#define glGetProgramInfoLog      g_gl.get_program_info_log
+#define glGetProgramiv           g_gl.get_programiv
+#define glGetShaderInfoLog       g_gl.get_shader_info_log
+#define glGetShaderiv            g_gl.get_shaderiv
+#define glGetString              g_gl.get_string
+#define glGetUniformLocation     g_gl.get_uniform_location
+#define glLinkProgram            g_gl.link_program
+#define glPixelStorei            g_gl.pixel_storei
+#define glReadPixels             g_gl.read_pixels
+#define glScissor                g_gl.scissor
+#define glShaderSource           g_gl.shader_source
+#define glTexImage2D             g_gl.tex_image_2d
+#define glTexParameteri          g_gl.tex_parameteri
+#define glUniform1i              g_gl.uniform_1i
+#define glUniform2f              g_gl.uniform_2f
+#define glUseProgram             g_gl.use_program
+#define glVertexAttribDivisor    g_gl.vertex_attrib_divisor
+#define glVertexAttribPointer    g_gl.vertex_attrib_pointer
+#define glViewport               g_gl.viewport
+
 #include "backend_x11_sdf.h"
 
 /* ---- Multi-size Font Atlas (6 independent slots so per-call font tags never thrash) ---- */
+#define STBTT_ATLAS_W 512
+#define STBTT_ATLAS_H 512
 #ifdef USE_FREETYPE
 #define FONT_ATLAS_W 1024
 #define FONT_ATLAS_H 1024
@@ -49,9 +500,6 @@ typedef struct {
     float   xadvance;
     u8      valid;
 } BakedGlyph;
-#else
-#define FONT_ATLAS_W 512
-#define FONT_ATLAS_H 512
 #endif
 #define FONT_SLOTS   (FONT_MONO + 1)
 
@@ -66,10 +514,9 @@ typedef struct {
     int              dirty;
     int              is_mono;
     float            line_height;
-#else
+#endif
     stbtt_bakedchar  cdata[96];
     unsigned char   *atlas_alpha;
-#endif
     GLuint           tex;
     float            baked_px;
     float            ascent;
@@ -331,11 +778,65 @@ static void ft_upload_if_dirty(BakedFont *bf) {
                  GL_RGBA, GL_UNSIGNED_BYTE, bf->atlas_rgba);
     bf->dirty = 0;
 }
+#endif
 
 static void flush_text_if_bound(GLuint tex);
 
+static void bake_font_stbtt(BakedFont *bf, float px) {
+    if (!bf->ttf_data) return;
+    px = floorf(px + 0.5f);
+    if (px < 8.0f) px = 8.0f;
+    if (px > 64.0f) px = 64.0f;
+    if (bf->baked_px == px && bf->atlas_alpha) return;
+    flush_text_if_bound(bf->tex);
+    bf->baked_px = px;
+
+    unsigned char *alpha = (unsigned char *)calloc(STBTT_ATLAS_W * STBTT_ATLAS_H, 1);
+    if (!alpha) return;
+    stbtt_BakeFontBitmap(bf->ttf_data, 0, px, alpha, STBTT_ATLAS_W, STBTT_ATLAS_H, 32, 96, bf->cdata);
+
+    if (bf == &g_fonts[FONT_MONO]) {
+        for (int i = 0; i < 96; ++i) bf->cdata[i].xadvance = px * FONT_MONO_ADVANCE;
+    }
+    stbtt_fontinfo info;
+    if (stbtt_InitFont(&info, bf->ttf_data, 0)) {
+        int asc, desc, lg;
+        stbtt_GetFontVMetrics(&info, &asc, &desc, &lg);
+        bf->ascent = floorf(asc * stbtt_ScaleForPixelHeight(&info, px) + 0.5f);
+    } else {
+        bf->ascent = floorf(px * 0.8f);
+    }
+
+    free(bf->atlas_alpha);
+    bf->atlas_alpha = alpha;
+
+    if (!g_headless && !g_sw_mode) {
+        unsigned char *rgba = (unsigned char *)malloc(STBTT_ATLAS_W * STBTT_ATLAS_H * 4);
+        if (rgba) {
+            for (int i = 0; i < STBTT_ATLAS_W * STBTT_ATLAS_H; i++) {
+                rgba[i * 4 + 0] = 255;
+                rgba[i * 4 + 1] = 255;
+                rgba[i * 4 + 2] = 255;
+                rgba[i * 4 + 3] = alpha[i];
+            }
+            if (!bf->tex) glGenTextures(1, &bf->tex);
+            glBindTexture(GL_TEXTURE_2D, bf->tex);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, STBTT_ATLAS_W, STBTT_ATLAS_H, 0,
+                         GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+            free(rgba);
+        }
+    }
+}
+
 static void bake_font(BakedFont *bf, float logical_px) {
-    if (!bf->ttf_data || !g_ft_lib) return;
+#ifdef USE_FREETYPE
+    if (!bf->ttf_data) return;
+    if (!g_ft.loaded || !g_ft_lib) {
+        bake_font_stbtt(bf, logical_px);
+        return;
+    }
     float px = floorf(logical_px * g_dpi_scale + 0.5f);
     if (px < 8.0f) px = 8.0f;
     if (px > 128.0f) px = 128.0f;
@@ -382,58 +883,10 @@ static void bake_font(BakedFont *bf, float logical_px) {
     };
     for (usize i = 0; i < sizeof(ui_cps) / sizeof(ui_cps[0]); ++i) ft_get_glyph(bf, ui_cps[i]);
     ft_upload_if_dirty(bf);
-}
 #else
-static void flush_text_if_bound(GLuint tex);
-
-static void bake_font(BakedFont *bf, float px) {
-    if (!bf->ttf_data) return;
-    px = floorf(px + 0.5f);
-    if (px < 8.0f) px = 8.0f;
-    if (px > 64.0f) px = 64.0f;
-    if (bf->baked_px == px) return;
-    flush_text_if_bound(bf->tex);
-    bf->baked_px = px;
-
-    unsigned char *alpha = (unsigned char *)calloc(FONT_ATLAS_W * FONT_ATLAS_H, 1);
-    if (!alpha) return;
-    stbtt_BakeFontBitmap(bf->ttf_data, 0, px, alpha, FONT_ATLAS_W, FONT_ATLAS_H, 32, 96, bf->cdata);
-
-    if (bf == &g_fonts[FONT_MONO]) {
-        for (int i = 0; i < 96; ++i) bf->cdata[i].xadvance = px * FONT_MONO_ADVANCE;
-    }
-    stbtt_fontinfo info;
-    if (stbtt_InitFont(&info, bf->ttf_data, 0)) {
-        int asc, desc, lg;
-        stbtt_GetFontVMetrics(&info, &asc, &desc, &lg);
-        bf->ascent = floorf(asc * stbtt_ScaleForPixelHeight(&info, px) + 0.5f);
-    } else {
-        bf->ascent = floorf(px * 0.8f);
-    }
-
-    free(bf->atlas_alpha);
-    bf->atlas_alpha = alpha;
-
-    if (!g_headless && !g_sw_mode) {
-        unsigned char *rgba = (unsigned char *)malloc(FONT_ATLAS_W * FONT_ATLAS_H * 4);
-        if (rgba) {
-            for (int i = 0; i < FONT_ATLAS_W * FONT_ATLAS_H; i++) {
-                rgba[i * 4 + 0] = 255;
-                rgba[i * 4 + 1] = 255;
-                rgba[i * 4 + 2] = 255;
-                rgba[i * 4 + 3] = alpha[i];
-            }
-            if (!bf->tex) glGenTextures(1, &bf->tex);
-            glBindTexture(GL_TEXTURE_2D, bf->tex);
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, FONT_ATLAS_W, FONT_ATLAS_H, 0,
-                         GL_RGBA, GL_UNSIGNED_BYTE, rgba);
-            free(rgba);
-        }
-    }
-}
+    bake_font_stbtt(bf, logical_px);
 #endif
+}
 
 /* ---- Dynamic libfontconfig.so.1 (zero link-time dependency) ---- */
 typedef struct FcPattern FcPattern;
@@ -585,14 +1038,18 @@ static void ft_try_add_fallback_path(const char *path, char *seen_buf, int *seen
 
 static void init_fonts(void) {
 #ifdef USE_FREETYPE
-    if (!g_ft_lib) FT_Init_FreeType(&g_ft_lib);
-    /* Gamma-compensated dark-UI alpha LUT: restores proper stroke weight for
-     * light text blended over dark surfaces in sRGB without shader cost. */
-    for (int i = 0; i < 256; ++i) {
-        float a = (float)i / 255.0f;
-        float g = powf(a, 1.0f / 1.42f);
-        int v = (int)(g * 255.0f + 0.5f);
-        g_alpha_gamma[i] = (u8)(v < 0 ? 0 : v > 255 ? 255 : v);
+    if (ft_load() && !g_ft_lib) {
+        if (FT_Init_FreeType(&g_ft_lib) != 0) g_ft_lib = NULL;
+    }
+    if (g_ft_lib) {
+        /* Gamma-compensated dark-UI alpha LUT: restores proper stroke weight for
+         * light text blended over dark surfaces in sRGB without shader cost. */
+        for (int i = 0; i < 256; ++i) {
+            float a = (float)i / 255.0f;
+            float g = powf(a, 1.0f / 1.42f);
+            int v = (int)(g * 255.0f + 0.5f);
+            g_alpha_gamma[i] = (u8)(v < 0 ? 0 : v > 255 ? 255 : v);
+        }
     }
 #endif
     char exe_dir[OS_PATH_MAX];
@@ -713,7 +1170,7 @@ static void init_fonts(void) {
     g_fonts[FONT_MONO].ttf_size = g_ttf_mono_sz;
 #ifdef USE_FREETYPE
     g_fonts[FONT_MONO].is_mono = 1;
-    if (g_ft_lib && g_ft_fallback_count == 0) {
+    if (g_ft.loaded && g_ft_lib && g_ft_fallback_count == 0) {
         char *seen_buf = (char *)calloc(FT_FALLBACK_MAX, OS_PATH_MAX);
         int seen_n = 0;
         if (g_ttf_mono_buf && g_ft_fallback_count < FT_FALLBACK_MAX) {
@@ -783,33 +1240,34 @@ float backend_measure_text(i32 font_tag, float font_px, const char *text, i32 le
     bake_font(bf, px);
     if (!bf->ttf_data) return (float)len * (px * 0.55f);
 #ifdef USE_FREETYPE
-    float w = 0.0f;
-    FT_UInt prev_gid = 0;
-    int has_kern = bf->face && !bf->is_mono && FT_HAS_KERNING(bf->face);
-    const unsigned char *p = (const unsigned char *)text;
-    const unsigned char *end = p + len;
-    while (p < end && *p) {
-        u32 cp = utf8_next_cp(&p, end);
-        if (cp < 32) continue;
-        const BakedGlyph *g = ft_get_glyph(bf, cp);
-        if (!g) continue;
-        if (has_kern && prev_gid && g->glyph_index) {
-            FT_Vector kv;
-            if (FT_Get_Kerning(bf->face, prev_gid, g->glyph_index, FT_KERNING_DEFAULT, &kv) == 0)
-                w += (float)(kv.x >> 6);
+    if (g_ft.loaded && g_ft_lib) {
+        float w = 0.0f;
+        FT_UInt prev_gid = 0;
+        int has_kern = bf->face && !bf->is_mono && FT_HAS_KERNING(bf->face);
+        const unsigned char *p = (const unsigned char *)text;
+        const unsigned char *end = p + len;
+        while (p < end && *p) {
+            u32 cp = utf8_next_cp(&p, end);
+            if (cp < 32) continue;
+            const BakedGlyph *g = ft_get_glyph(bf, cp);
+            if (!g) continue;
+            if (has_kern && prev_gid && g->glyph_index) {
+                FT_Vector kv;
+                if (FT_Get_Kerning(bf->face, prev_gid, g->glyph_index, FT_KERNING_DEFAULT, &kv) == 0)
+                    w += (float)(kv.x >> 6);
+            }
+            w += g->xadvance;
+            prev_gid = g->glyph_index;
         }
-        w += g->xadvance;
-        prev_gid = g->glyph_index;
+        return w / g_dpi_scale;
     }
-    return w / g_dpi_scale;
-#else
+#endif
     float w = 0.0f;
     for (i32 i = 0; i < len && text[i]; i++) {
         unsigned char ch = (unsigned char)text[i];
         if (ch >= 32 && ch < 128) w += bf->cdata[ch - 32].xadvance;
     }
     return w / g_dpi_scale;
-#endif
 }
 
 void backend_set_clipboard(const char *text) {
@@ -1476,53 +1934,56 @@ static void gl_draw_text(i32 font_tag, float x, float y, float font_px, const ch
         return;
     }
 #ifdef USE_FREETYPE
-    if (!g_sw_mode && !bf->tex) return;
-    if (!g_sw_mode) {
-        if (g_text_count && g_text_tex != bf->tex) text_flush();
-        g_text_tex = bf->tex;
-    }
-    const unsigned char *s = (const unsigned char *)str;
-    const unsigned char *end = s + strlen(str);
-    float pen_x = floorf(x * g_dpi_scale + 0.5f);
-    float base_y = floorf(y * g_dpi_scale + 0.5f) + bf->ascent;
-    FT_UInt prev_gid = 0;
-    int has_kern = bf->face && !bf->is_mono && FT_HAS_KERNING(bf->face);
-    for (const unsigned char *p = s; p < end && *p; ) {
-        u32 cp = utf8_next_cp(&p, end);
-        if (cp < 32) continue;
-        const BakedGlyph *g = ft_get_glyph(bf, cp);
-        if (!g) continue;
-        if (has_kern && prev_gid && g->glyph_index) {
-            FT_Vector kv;
-            if (FT_Get_Kerning(bf->face, prev_gid, g->glyph_index, FT_KERNING_DEFAULT, &kv) == 0)
-                pen_x += (float)(kv.x >> 6);
+    if (g_ft.loaded && g_ft_lib) {
+        if (!g_sw_mode && !bf->tex) return;
+        if (!g_sw_mode) {
+            if (g_text_count && g_text_tex != bf->tex) text_flush();
+            g_text_tex = bf->tex;
         }
-        if (g->x1 > g->x0 && g->y1 > g->y0) {
-            float gx = floorf(pen_x + 0.5f);
-            if (g_sw_mode) {
-                int ax = (int)floorf(g->s0 * (float)FONT_ATLAS_W + 0.5f);
-                int ay = (int)floorf(g->t0 * (float)FONT_ATLAS_H + 0.5f);
-                int gw = (int)floorf(g->x1 - g->x0 + 0.5f);
-                int gh = (int)floorf(g->y1 - g->y0 + 0.5f);
-                sw_canvas_blit_alpha_mask(&g_sw_canvas, bf->atlas_rgba, FONT_ATLAS_W, FONT_ATLAS_H,
-                                          ax, ay, gw, gh, (i32)(gx + g->x0), (i32)(base_y + g->y0), 4, 3, c);
-            } else {
-                if (bf->dirty) {
-                    text_flush();
-                    ft_upload_if_dirty(bf);
-                }
-                if (g_text_count == TEXT_BATCH_CAP) text_flush();
-                g_text_quads[g_text_count++] = (TextQuad){
-                    gx + g->x0, base_y + g->y0, gx + g->x1, base_y + g->y1,
-                    g->s0, g->t0, g->s1, g->t1, c
-                };
+        const unsigned char *s = (const unsigned char *)str;
+        const unsigned char *end = s + strlen(str);
+        float pen_x = floorf(x * g_dpi_scale + 0.5f);
+        float base_y = floorf(y * g_dpi_scale + 0.5f) + bf->ascent;
+        FT_UInt prev_gid = 0;
+        int has_kern = bf->face && !bf->is_mono && FT_HAS_KERNING(bf->face);
+        for (const unsigned char *p = s; p < end && *p; ) {
+            u32 cp = utf8_next_cp(&p, end);
+            if (cp < 32) continue;
+            const BakedGlyph *g = ft_get_glyph(bf, cp);
+            if (!g) continue;
+            if (has_kern && prev_gid && g->glyph_index) {
+                FT_Vector kv;
+                if (FT_Get_Kerning(bf->face, prev_gid, g->glyph_index, FT_KERNING_DEFAULT, &kv) == 0)
+                    pen_x += (float)(kv.x >> 6);
             }
+            if (g->x1 > g->x0 && g->y1 > g->y0) {
+                float gx = floorf(pen_x + 0.5f);
+                if (g_sw_mode) {
+                    int ax = (int)floorf(g->s0 * (float)FONT_ATLAS_W + 0.5f);
+                    int ay = (int)floorf(g->t0 * (float)FONT_ATLAS_H + 0.5f);
+                    int gw = (int)floorf(g->x1 - g->x0 + 0.5f);
+                    int gh = (int)floorf(g->y1 - g->y0 + 0.5f);
+                    sw_canvas_blit_alpha_mask(&g_sw_canvas, bf->atlas_rgba, FONT_ATLAS_W, FONT_ATLAS_H,
+                                              ax, ay, gw, gh, (i32)(gx + g->x0), (i32)(base_y + g->y0), 4, 3, c);
+                } else {
+                    if (bf->dirty) {
+                        text_flush();
+                        ft_upload_if_dirty(bf);
+                    }
+                    if (g_text_count == TEXT_BATCH_CAP) text_flush();
+                    g_text_quads[g_text_count++] = (TextQuad){
+                        gx + g->x0, base_y + g->y0, gx + g->x1, base_y + g->y1,
+                        g->s0, g->t0, g->s1, g->t1, c
+                    };
+                }
+            }
+            pen_x += g->xadvance;
+            prev_gid = g->glyph_index;
         }
-        pen_x += g->xadvance;
-        prev_gid = g->glyph_index;
+        if (!g_sw_mode && bf->dirty) ft_upload_if_dirty(bf);
+        return;
     }
-    if (!g_sw_mode && bf->dirty) ft_upload_if_dirty(bf);
-#else
+#endif
     if (!g_sw_mode) {
         if (g_text_count && g_text_tex != bf->tex) text_flush();
         g_text_tex = bf->tex;
@@ -1532,20 +1993,19 @@ static void gl_draw_text(i32 font_tag, float x, float y, float font_px, const ch
     for (const unsigned char *p = (const unsigned char *)str; *p; p++) {
         if (*p < 32 || *p >= 128) continue;
         stbtt_aligned_quad q;
-        stbtt_GetBakedQuad(bf->cdata, FONT_ATLAS_W, FONT_ATLAS_H, *p - 32, &px, &py, &q, 1);
+        stbtt_GetBakedQuad(bf->cdata, STBTT_ATLAS_W, STBTT_ATLAS_H, *p - 32, &px, &py, &q, 1);
         if (g_sw_mode) {
-            int ax = (int)floorf(q.s0 * (float)FONT_ATLAS_W + 0.5f);
-            int ay = (int)floorf(q.t0 * (float)FONT_ATLAS_H + 0.5f);
+            int ax = (int)floorf(q.s0 * (float)STBTT_ATLAS_W + 0.5f);
+            int ay = (int)floorf(q.t0 * (float)STBTT_ATLAS_H + 0.5f);
             int gw = (int)floorf(q.x1 - q.x0 + 0.5f);
             int gh = (int)floorf(q.y1 - q.y0 + 0.5f);
-            sw_canvas_blit_r8_mask(&g_sw_canvas, bf->atlas_alpha, FONT_ATLAS_W, FONT_ATLAS_H,
+            sw_canvas_blit_r8_mask(&g_sw_canvas, bf->atlas_alpha, STBTT_ATLAS_W, STBTT_ATLAS_H,
                                    ax, ay, gw, gh, (i32)floorf(q.x0 + 0.5f), (i32)floorf(q.y0 + 0.5f), c);
         } else {
             if (g_text_count == TEXT_BATCH_CAP) text_flush();
             g_text_quads[g_text_count++] = (TextQuad){ q.x0, q.y0, q.x1, q.y1, q.s0, q.t0, q.s1, q.t1, c };
         }
     }
-#endif
 }
 
 static void begin_frame(int win_w, int win_h) {
@@ -2532,6 +2992,10 @@ int backend_init(int headless, int win_w, int win_h) {
         return 1;
     }
 
+    if (!x11_load()) {
+        fprintf(stderr, "host: libX11.so.6 unavailable (use --headless if no display)\n");
+        return 0;
+    }
     g_dpy = XOpenDisplay(NULL);
     if (!g_dpy) {
         fprintf(stderr, "host: XOpenDisplay failed (use --headless if no display)\n");
@@ -2575,6 +3039,9 @@ int backend_init(int headless, int win_w, int win_h) {
         force_sw = 1;
         fprintf(stderr, "host: FASTC_SW_RENDER=%s, using pure-CPU XImage software renderer\n", sw_env);
     }
+    if (!force_sw && !gl_load_glx()) {
+        force_sw = 1;
+    }
 
     if (!force_sw) {
         typedef GLXContext (*GlxCreateCtxAttribsFn)(Display *, GLXFBConfig, GLXContext, Bool, const int *);
@@ -2614,7 +3081,7 @@ int backend_init(int headless, int win_w, int win_h) {
             XSync(g_dpy, False);
 
             if (g_win && g_x11_last_error == 0) {
-                if (fbcs && fb_count > 0) {
+                if (fbcs && fb_count > 0 && g_gl.glx_get_proc_address_arb) {
                     GlxCreateCtxAttribsFn create_ctx =
                         (GlxCreateCtxAttribsFn)glXGetProcAddressARB((const GLubyte *)"glXCreateContextAttribsARB");
                     if (create_ctx) {
@@ -2654,14 +3121,16 @@ int backend_init(int headless, int win_w, int win_h) {
             g_x11_last_error = 0;
             if (glXMakeCurrent(g_dpy, g_win, g_glc) && g_x11_last_error == 0) {
                 XSync(g_dpy, False);
-                const char *gl_ren = (const char *)glGetString(GL_RENDERER);
-                const char *force_gl = getenv("FASTC_FORCE_GL");
-                b32 want_force_gl = (force_gl && force_gl[0] == '1') ? 1 : 0;
-                if (gl_ren && !want_force_gl &&
-                    (strstr(gl_ren, "llvmpipe") || strstr(gl_ren, "softpipe") || strstr(gl_ren, "swrast"))) {
-                    sw_gl_name = gl_ren;
-                } else if (g_x11_last_error == 0 && sdf_init()) {
-                    gl_ok = 1;
+                if (gl_load_procs()) {
+                    const char *gl_ren = (const char *)glGetString(GL_RENDERER);
+                    const char *force_gl = getenv("FASTC_FORCE_GL");
+                    b32 want_force_gl = (force_gl && force_gl[0] == '1') ? 1 : 0;
+                    if (gl_ren && !want_force_gl &&
+                        (strstr(gl_ren, "llvmpipe") || strstr(gl_ren, "softpipe") || strstr(gl_ren, "swrast"))) {
+                        sw_gl_name = gl_ren;
+                    } else if (g_x11_last_error == 0 && sdf_init()) {
+                        gl_ok = 1;
+                    }
                 }
             }
         }
@@ -2711,7 +3180,7 @@ int backend_init(int headless, int win_w, int win_h) {
     } else {
         /* Enable VSync (swap interval = 1) when GLX swap control is available. */
         g_vsync_active = 0;
-        {
+        if (g_gl.glx_get_proc_address_arb) {
             typedef void (*SwapExtFn)(Display *, GLXDrawable, int);
             typedef int  (*SwapMesaFn)(unsigned int);
             typedef int  (*SwapSgiFn)(int);
@@ -2834,19 +3303,21 @@ int backend_init(int headless, int win_w, int win_h) {
     g_last_cursor = -1;
 
     setlocale(LC_CTYPE, "");
-    XSetLocaleModifiers("");
-    g_xim = XOpenIM(g_dpy, NULL, NULL, NULL);
-    if (!g_xim) {
-        XSetLocaleModifiers("@im=none");
+    if (g_x11.set_locale_modifiers) XSetLocaleModifiers("");
+    if (g_x11.open_im && g_x11.create_ic) {
         g_xim = XOpenIM(g_dpy, NULL, NULL, NULL);
-    }
-    if (g_xim) {
-        g_xic = XCreateIC(g_xim,
-                          XNInputStyle, XIMPreeditNothing | XIMStatusNothing,
-                          XNClientWindow, g_win,
-                          XNFocusWindow, g_win,
-                          NULL);
-        if (g_xic) XSetICFocus(g_xic);
+        if (!g_xim && g_x11.set_locale_modifiers) {
+            XSetLocaleModifiers("@im=none");
+            g_xim = XOpenIM(g_dpy, NULL, NULL, NULL);
+        }
+        if (g_xim) {
+            g_xic = XCreateIC(g_xim,
+                              XNInputStyle, XIMPreeditNothing | XIMStatusNothing,
+                              XNClientWindow, g_win,
+                              XNFocusWindow, g_win,
+                              NULL);
+            if (g_xic && g_x11.set_ic_focus) XSetICFocus(g_xic);
+        }
     }
 
     init_fonts();
@@ -2865,22 +3336,24 @@ void backend_shutdown(void) {
     g_desired_w = g_desired_h = 0;
 #ifdef USE_FREETYPE
     for (int i = 0; i < FONT_SLOTS; ++i) {
-        if (g_fonts[i].face) {
+        if (g_ft.loaded && g_fonts[i].face) {
             FT_Done_Face(g_fonts[i].face);
             g_fonts[i].face = NULL;
         }
         free(g_fonts[i].atlas_rgba);
         g_fonts[i].atlas_rgba = NULL;
+        free(g_fonts[i].atlas_alpha);
+        g_fonts[i].atlas_alpha = NULL;
     }
     for (int fi = 0; fi < g_ft_fallback_count; ++fi) {
-        if (g_ft_fallbacks[fi]) {
+        if (g_ft.loaded && g_ft_fallbacks[fi]) {
             FT_Done_Face(g_ft_fallbacks[fi]);
             g_ft_fallbacks[fi] = NULL;
             g_ft_fallback_px[fi] = 0.0f;
         }
     }
     g_ft_fallback_count = 0;
-    if (g_ft_lib) {
+    if (g_ft.loaded && g_ft_lib) {
         FT_Done_FreeType(g_ft_lib);
         g_ft_lib = NULL;
     }
@@ -2891,20 +3364,20 @@ void backend_shutdown(void) {
     }
 #endif
     if (!g_headless && g_dpy) {
-        if (!g_sw_mode && g_glc && glXGetCurrentContext() == g_glc) {
+        if (g_gl.glx_loaded && !g_sw_mode && g_glc && glXGetCurrentContext() == g_glc) {
             icon_atlas_shutdown();
-            sdf_shutdown();
+            if (g_gl.procs_loaded) sdf_shutdown();
             glXMakeCurrent(g_dpy, None, NULL);
         } else {
             icon_atlas_shutdown();
         }
         sw_free_buffer();
         if (g_xic) {
-            XDestroyIC(g_xic);
+            if (g_x11.destroy_ic) XDestroyIC(g_xic);
             g_xic = NULL;
         }
         if (g_xim) {
-            XCloseIM(g_xim);
+            if (g_x11.close_im) XCloseIM(g_xim);
             g_xim = NULL;
         }
         for (int ci = 0; ci < UI_CURSOR_COUNT; ++ci) {
@@ -2914,7 +3387,7 @@ void backend_shutdown(void) {
             }
         }
         g_last_cursor = -1;
-        if (g_glc) glXDestroyContext(g_dpy, g_glc);
+        if (g_glc && g_gl.glx_loaded) glXDestroyContext(g_dpy, g_glc);
         if (g_win) XDestroyWindow(g_dpy, g_win);
         XCloseDisplay(g_dpy);
         g_dpy = NULL;
@@ -3309,7 +3782,7 @@ void backend_pump_events(void) {
     while (XPending(g_dpy)) {
         XEvent ev;
         XNextEvent(g_dpy, &ev);
-        if (XFilterEvent(&ev, None)) continue;
+        if (g_x11.filter_event && XFilterEvent(&ev, None)) continue;
         /* FrameInput is constructed by input_prefill_frame() after this pump:
            backend only updates persistent state + pending edge queues. */
         switch (ev.type) {
@@ -3510,7 +3983,7 @@ void backend_pump_events(void) {
                 if (!ctrl && !alt && !super) {
                     char txt[64];
                     int tlen = 0;
-                    if (g_xic) {
+                    if (g_xic && g_x11.utf8_lookup_string) {
                         Status status = 0;
                         KeySym ime_ks = NoSymbol;
                         tlen = Xutf8LookupString(g_xic, &ev.xkey, txt, (int)sizeof(txt) - 1, &ime_ks, &status);
@@ -3571,11 +4044,11 @@ void backend_pump_events(void) {
                 }
                 break;
             case FocusIn:
-                if (g_xic) XSetICFocus(g_xic);
+                if (g_xic && g_x11.set_ic_focus) XSetICFocus(g_xic);
                 host_note_window_focus();
                 break;
             case FocusOut:
-                if (g_xic) XUnsetICFocus(g_xic);
+                if (g_xic && g_x11.unset_ic_focus) XUnsetICFocus(g_xic);
                 g_paste_target = None;
 #ifdef USE_LIBTCC_JIT
                 memset(launch_keys, 0, sizeof(launch_keys));
@@ -3601,7 +4074,7 @@ void backend_pump_events(void) {
                     XChangeProperty(req->display, req->requestor, prop, XA_ATOM, 32, PropModeReplace, (unsigned char *)tgts, 3);
                     resp.xselection.property = prop;
                 } else if (req->target == g_atom_utf8 || req->target == g_atom_string) {
-                    i64 max_words = XExtendedMaxRequestSize(req->display);
+                    i64 max_words = g_x11.extended_max_request_size ? XExtendedMaxRequestSize(req->display) : 0;
                     if (max_words <= 0) max_words = XMaxRequestSize(req->display);
                     usize limit = max_words > 64 ? (usize)(max_words - 64) * 4 : 0;
                     const unsigned char *src = (const unsigned char *)(g_clip_text ? g_clip_text : "");

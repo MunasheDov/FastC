@@ -426,6 +426,13 @@ static void fill_stat(const struct stat *st, OsStat *out) {
     out->ctime_sec = (i64)st->st_ctim.tv_sec;
 }
 
+#if defined(__linux__) && defined(STATX_BTIME) && defined(SYS_statx)
+static int os_raw_statx(int dirfd, const char *path, int flags, unsigned int mask,
+                        struct statx *stx) {
+    return (int)syscall(SYS_statx, dirfd, path, flags, mask, stx);
+}
+#endif
+
 b32 os_stat(const char *path, OsStat *out) {
     if (!out) return 0;
     MemoryZero(out, sizeof(*out));
@@ -433,9 +440,9 @@ b32 os_stat(const char *path, OsStat *out) {
     struct stat st;
     if (stat(path, &st) != 0) return 0;
     fill_stat(&st, out);
-#if defined(STATX_BTIME)
+#if defined(__linux__) && defined(STATX_BTIME) && defined(SYS_statx)
     struct statx stx;
-    if (statx(AT_FDCWD, path, 0, STATX_BTIME, &stx) == 0 && (stx.stx_mask & STATX_BTIME) &&
+    if (os_raw_statx(AT_FDCWD, path, 0, STATX_BTIME, &stx) == 0 && (stx.stx_mask & STATX_BTIME) &&
         stx.stx_btime.tv_sec > 0) {
         out->ctime_sec = (i64)stx.stx_btime.tv_sec;
     }
@@ -692,9 +699,9 @@ b32 os_dir_next_stat(OsDir *dir, char *name_out, usize name_cap, OsStat *out_sta
         if (out_stat) {
             MemoryZero(out_stat, sizeof(*out_stat));
             if (dfd >= 0) {
-#if defined(STATX_BTIME)
+#if defined(__linux__) && defined(STATX_BTIME) && defined(SYS_statx)
                 struct statx stx;
-                if (statx(dfd, ent->d_name, 0, STATX_BASIC_STATS | STATX_BTIME, &stx) == 0) {
+                if (os_raw_statx(dfd, ent->d_name, 0, STATX_BASIC_STATS | STATX_BTIME, &stx) == 0) {
                     out_stat->exists = 1;
                     out_stat->is_dir = S_ISDIR(stx.stx_mode) ? 1 : 0;
                     out_stat->is_file = S_ISREG(stx.stx_mode) ? 1 : 0;
@@ -1528,16 +1535,9 @@ static b32 os_fd_copy_to_fd(i32 src_fd, int dst_fd) {
 
 static int os_try_memfd_create(const char *name, unsigned int flags) {
     const char *label = (name && name[0]) ? name : "fastc-module";
-#if defined(__linux__) && defined(MFD_CLOEXEC)
-    int fd = memfd_create(label, flags);
-    if (fd >= 0) return fd;
-#ifdef SYS_memfd_create
-    if (errno == ENOSYS) {
-        fd = (int)syscall(SYS_memfd_create, label, flags);
-        if (fd >= 0) return fd;
-    }
-#endif
-    return -1;
+#if defined(__linux__) && defined(SYS_memfd_create)
+    int fd = (int)syscall(SYS_memfd_create, label, flags);
+    return (fd >= 0) ? fd : -1;
 #elif defined(__FreeBSD__) && defined(MFD_CLOEXEC)
     return memfd_create(label, flags);
 #else

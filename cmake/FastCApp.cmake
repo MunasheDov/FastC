@@ -422,7 +422,11 @@ ${_upd_fields}
         )
     else()
         target_compile_options(${_target} PRIVATE ${FASTC_EXPORT_FLAGS})
-        target_link_options(${_target} PRIVATE -Wl,--gc-sections -s)
+        if(CMAKE_C_COMPILER_ID STREQUAL "GNU")
+            target_link_options(${_target} PRIVATE -Wl,--gc-sections -s -static-libgcc)
+        else()
+            target_link_options(${_target} PRIVATE -Wl,--gc-sections -s)
+        endif()
         set_target_properties(${_target} PROPERTIES
             OUTPUT_NAME "${app_name}"
             RUNTIME_OUTPUT_DIRECTORY "${CMAKE_SOURCE_DIR}/bin"
