@@ -17,6 +17,11 @@
 
 #include "container_codecs.h"
 
+#ifdef FASTC_HAS_BUILTIN_OPUS
+#include "opus.h"
+#include "opus_multistream.h"
+#endif
+
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -525,7 +530,10 @@ static void ctag_extra_append(MediaCodecTags *t, const char *raw_key, const char
         ctag_eq_ci(key, "minor_version") ||
         ctag_eq_ci(key, "compatible_brands") ||
         ctag_eq_ci(key, "tsse") ||
-        ctag_eq_ci(key, "tenc")) {
+        ctag_eq_ci(key, "tenc") ||
+        ctag_eq_ci(key, "metadata_block_picture") ||
+        ctag_eq_ci(key, "coverart") ||
+        ctag_eq_ci(key, "coverartmime")) {
         return;
     }
 
@@ -748,7 +756,43 @@ typedef struct {
 
 static CcOpusLib g_cc_opus;
 
-#ifdef _WIN32
+#ifdef FASTC_HAS_BUILTIN_OPUS
+static OpusDecoderHandle *cc_builtin_opus_create(i32 fs, i32 channels, i32 *error) {
+    int err = 0;
+    OpusDecoder *dec = opus_decoder_create((opus_int32)fs, (int)channels, &err);
+    if (error) *error = (i32)err;
+    return (OpusDecoderHandle *)dec;
+}
+
+static i32 cc_builtin_opus_decode_float(OpusDecoderHandle *st, const u8 *data, i32 len,
+                                        f32 *pcm, i32 frame_size, i32 decode_fec) {
+    return (i32)opus_decode_float((OpusDecoder *)st, data, (opus_int32)len,
+                                  pcm, (int)frame_size, (int)decode_fec);
+}
+
+static i32 cc_builtin_opus_ctl(OpusDecoderHandle *st, i32 request, ...) {
+    if (request == CC_OPUS_RESET_STATE) {
+        return (i32)opus_decoder_ctl((OpusDecoder *)st, OPUS_RESET_STATE);
+    }
+    return -1;
+}
+
+static void cc_builtin_opus_destroy(OpusDecoderHandle *st) {
+    opus_decoder_destroy((OpusDecoder *)st);
+}
+
+static b32 cc_load_opus(void) {
+    if (!g_cc_opus.ok) {
+        g_cc_opus.attempted    = 1;
+        g_cc_opus.create       = cc_builtin_opus_create;
+        g_cc_opus.decode_float = cc_builtin_opus_decode_float;
+        g_cc_opus.ctl          = cc_builtin_opus_ctl;
+        g_cc_opus.destroy      = cc_builtin_opus_destroy;
+        g_cc_opus.ok           = 1;
+    }
+    return 1;
+}
+#elif defined(_WIN32)
 static INIT_ONCE g_cc_opus_once = INIT_ONCE_STATIC_INIT;
 static BOOL CALLBACK cc_opus_init_cb(PINIT_ONCE once, PVOID param, PVOID *ctx) {
     (void)once; (void)param; (void)ctx;
@@ -1101,7 +1145,7 @@ static b32 cc_probe_opus(FILE *fp, const u8 *buf, usize got, u64 file_size,
     }
 
     if (out_tags && fp) {
-        /* Assemble OpusTags packet across page 1+ (bounded: max 16 pages / 256 KiB).
+        /* Assemble OpusTags packet across page 1+ (bounded: max 64 pages / 256 KiB).
          * Start with an 8 KiB buffer and grow only for unusually large tag packets (e.g. cover art). */
         u64 pos = (u64)(body0_off + body0_len);
         usize pcap = 8192u;
@@ -1110,7 +1154,7 @@ static b32 cc_probe_opus(FILE *fp, const u8 *buf, usize got, u64 file_size,
         if (pkt && pg) {
             usize plen = 0u;
             b32 done = 0;
-            for (int piter = 0; piter < 16 && !done; ++piter) {
+            for (int piter = 0; piter < 64 && !done && plen < CC_OGG_MAX_PKT_SIZE; ++piter) {
                 if (!cc_ogg_read_page_at(fp, pos, file_size, pg)) break;
                 pos = pg->next_off;
                 if (pg->serial != serial) continue;
@@ -2510,6 +2554,10 @@ struct ContainerDecoder {
 
     /* Opus handle (used by Ogg Opus, MKV A_OPUS, MP4 Opus) */
     OpusDecoderHandle *opus;
+#ifdef FASTC_HAS_BUILTIN_OPUS
+    OpusMSDecoder *opus_ms;
+    f32       *opus_ms_buf;
+#endif
     u16       opus_preskip;
     f32       opus_gain_lin;
     i64       opus_skip_samples;
@@ -2687,8 +2735,67 @@ static b32 cc_ogg_next_packet(ContainerDecoder *d, const u8 **out_pkt, usize *ou
     return 0;
 }
 
+static void cc_mix_opus_to_stereo(const f32 *in, i32 frames, u32 ch, f32 *out) {
+    if (frames <= 0) return;
+    if (ch <= 2u) {
+        cc_mix_interleaved_to_stereo(in, frames, ch, out);
+        return;
+    }
+    /* RFC 7845 / Vorbis channel mapping family 1 downmix to stereo. */
+    for (i32 i = 0; i < frames; ++i) {
+        const f32 *s = in + (usize)i * (usize)ch;
+        f32 l = 0.0f;
+        f32 r = 0.0f;
+        if (ch == 3u) {
+            l = s[0] + 0.70710678f * s[1];
+            r = s[2] + 0.70710678f * s[1];
+        } else if (ch == 4u) {
+            l = s[0] + 0.70710678f * s[2];
+            r = s[1] + 0.70710678f * s[3];
+        } else if (ch == 5u || ch == 6u) {
+            l = s[0] + 0.70710678f * s[1] + 0.70710678f * s[3];
+            r = s[2] + 0.70710678f * s[1] + 0.70710678f * s[4];
+        } else if (ch == 7u) {
+            l = s[0] + 0.70710678f * s[1] + 0.70710678f * s[3] + 0.5f * s[5];
+            r = s[2] + 0.70710678f * s[1] + 0.70710678f * s[4] + 0.5f * s[5];
+        } else {
+            l = s[0] + 0.70710678f * s[1] + 0.70710678f * s[3] + 0.5f * s[5];
+            r = s[2] + 0.70710678f * s[1] + 0.70710678f * s[4] + 0.5f * s[6];
+        }
+        out[i * 2] = l * 0.70710678f;
+        out[i * 2 + 1] = r * 0.70710678f;
+    }
+}
+
+static i32 cc_opus_decode_pkt(ContainerDecoder *d, const u8 *pkt, usize plen,
+                              f32 *stereo_tmp, f32 **out_pcm) {
+#ifdef FASTC_HAS_BUILTIN_OPUS
+    if (d->opus_ms && d->opus_ms_buf) {
+        *out_pcm = d->opus_ms_buf;
+        return (i32)opus_multistream_decode_float(d->opus_ms, pkt, (opus_int32)plen,
+                                                  d->opus_ms_buf, CC_OPUS_MAX_SAMPLES, 0);
+    }
+#endif
+    *out_pcm = stereo_tmp;
+    return g_cc_opus.decode_float(d->opus, pkt, (i32)plen, stereo_tmp, CC_OPUS_MAX_SAMPLES, 0);
+}
+
+static void cc_opus_reset_dec(ContainerDecoder *d) {
+#ifdef FASTC_HAS_BUILTIN_OPUS
+    if (d->opus_ms) {
+        opus_multistream_decoder_ctl(d->opus_ms, OPUS_RESET_STATE);
+        return;
+    }
+#endif
+    if (d->opus) g_cc_opus.ctl(d->opus, CC_OPUS_RESET_STATE);
+}
+
 static i32 cc_ogg_opus_fill(ContainerDecoder *d) {
+#ifdef FASTC_HAS_BUILTIN_OPUS
+    if ((!d->opus && !d->opus_ms) || d->eof) return 0;
+#else
     if (!d->opus || d->eof) return 0;
+#endif
     f32 tmp[CC_OPUS_MAX_SAMPLES * 2];
     for (int tries = 0; tries < 256; ++tries) {
         const u8 *pkt = NULL;
@@ -2699,8 +2806,8 @@ static i32 cc_ogg_opus_fill(ContainerDecoder *d) {
         }
         if (plen == 0u) continue;
         if (plen >= 8u && memcmp(pkt, "OpusTags", 8u) == 0) continue;
-        i32 dec_n = g_cc_opus.decode_float(d->opus, pkt, (i32)plen,
-                                           tmp, CC_OPUS_MAX_SAMPLES, 0);
+        f32 *pcm = tmp;
+        i32 dec_n = cc_opus_decode_pkt(d, pkt, plen, tmp, &pcm);
         if (dec_n <= 0) continue;
 
         i32 start = 0;
@@ -2715,8 +2822,8 @@ static i32 cc_ogg_opus_fill(ContainerDecoder *d) {
         i32 avail = dec_n - start;
         if (avail <= 0) continue;
         if (avail > CC_SRC_BUF_FRAMES) avail = CC_SRC_BUF_FRAMES;
-        u32 ch = (d->src_channels == 1u) ? 1u : 2u;
-        cc_mix_interleaved_to_stereo(tmp + (usize)start * (usize)ch, avail, ch, d->src_buf);
+        u32 ch = d->src_channels > 0u ? d->src_channels : 2u;
+        cc_mix_opus_to_stereo(pcm + (usize)start * (usize)ch, avail, ch, d->src_buf);
         cc_apply_gain(d->src_buf, avail, d->opus_gain_lin);
         d->src_len = avail;
         d->src_cursor = 0.0;
@@ -2769,7 +2876,7 @@ static b32 cc_ogg_opus_seek(ContainerDecoder *d, f32 pos_sec) {
     d->ogg_seg_idx = 0u;
     d->ogg_body_off = 0u;
     d->ogg_drop_continued = (start_off > d->ogg_data_start) ? 1 : 0;
-    g_cc_opus.ctl(d->opus, CC_OPUS_RESET_STATE);
+    cc_opus_reset_dec(d);
 
     if (start_off == d->ogg_data_start) {
         d->opus_skip_samples = target_gran;
@@ -2803,48 +2910,116 @@ static b32 cc_ogg_opus_open(ContainerDecoder *d, const char *path) {
         return 0;
     }
     if (!cc_ogg_read_page_at(fp, 0u, fsz, pg)) {
-        free(pg);
-        free(pkt);
-        fclose(fp);
-        return 0;
+        if (!cc_ogg_find_next_page(fp, 0u, fsz, 65536u, 0, 0u, pg)) {
+            free(pg);
+            free(pkt);
+            fclose(fp);
+            return 0;
+        }
     }
     u8 ch = 0u;
     u16 pre_skip = 0u;
     u32 in_sr = 0u;
     i16 gain_q8 = 0;
-    if (!cc_parse_opus_head(pg->body, pg->body_len, &ch, &pre_skip, &in_sr, &gain_q8) || ch > 2u) {
+    if (!cc_parse_opus_head(pg->body, pg->body_len, &ch, &pre_skip, &in_sr, &gain_q8)) {
         free(pg);
         free(pkt);
         fclose(fp);
         return 0;
     }
+    u8 mapping_family = pg->body[18];
+    u8 ms_streams = 0u;
+    u8 ms_coupled = 0u;
+    u8 ms_mapping[8];
+    memset(ms_mapping, 0, sizeof(ms_mapping));
+    if (ch > 2u) {
+#ifdef FASTC_HAS_BUILTIN_OPUS
+        if (ch > 8u || mapping_family == 0u || pg->body_len < 21u + (u32)ch) {
+            free(pg);
+            free(pkt);
+            fclose(fp);
+            return 0;
+        }
+        ms_streams = pg->body[19];
+        ms_coupled = pg->body[20];
+        memcpy(ms_mapping, pg->body + 21, ch);
+#else
+        free(pg);
+        free(pkt);
+        fclose(fp);
+        return 0;
+#endif
+    }
     u32 serial = pg->serial;
     u64 data_start = pg->next_off;
 
-    /* Skip OpusTags packet to find exact start of audio pages. */
+    /* Skip OpusTags packet (which may span hundreds of pages when cover art is embedded)
+     * to find the exact start of audio packets. If audio packets share the final OpusTags
+     * page, preserve that page and start at the segment immediately following OpusTags. */
     u64 cur = pg->next_off;
     b32 skipped_tags = 0;
-    for (int i = 0; i < 16 && !skipped_tags; ++i) {
+    b32 resume_mid_page = 0;
+    u32 resume_seg_idx = 0u;
+    u32 resume_body_off = 0u;
+    for (int i = 0; i < 4096 && !skipped_tags; ++i) {
         if (!cc_ogg_read_page_at(fp, cur, fsz, pg)) break;
         cur = pg->next_off;
         if (pg->serial != serial) continue;
+        u32 boff = 0u;
         for (u32 si = 0u; si < (u32)pg->nseg; ++si) {
-            if (pg->lace[si] < 255u) {
+            u8 sl = pg->lace[si];
+            boff += (u32)sl;
+            if (sl < 255u) {
                 skipped_tags = 1;
-                data_start = pg->next_off;
+                if (si + 1u < (u32)pg->nseg && boff <= pg->body_len) {
+                    data_start = pg->page_off;
+                    resume_mid_page = 1;
+                    resume_seg_idx = si + 1u;
+                    resume_body_off = boff;
+                } else {
+                    data_start = pg->next_off;
+                }
                 break;
             }
         }
     }
 
     i32 oerr = 0;
-    OpusDecoderHandle *opus = g_cc_opus.create(CC_OUT_RATE, (i32)ch, &oerr);
-    if (!opus || oerr != 0) {
-        if (opus) g_cc_opus.destroy(opus);
-        free(pg);
-        free(pkt);
-        fclose(fp);
-        return 0;
+    OpusDecoderHandle *opus = NULL;
+#ifdef FASTC_HAS_BUILTIN_OPUS
+    OpusMSDecoder *opus_ms = NULL;
+    f32 *opus_ms_buf = NULL;
+    if (ch > 2u) {
+        int merr = 0;
+        opus_ms = opus_multistream_decoder_create(CC_OUT_RATE, (int)ch,
+                                                  (int)ms_streams, (int)ms_coupled,
+                                                  ms_mapping, &merr);
+        if (!opus_ms || merr != OPUS_OK) {
+            if (opus_ms) opus_multistream_decoder_destroy(opus_ms);
+            free(pg);
+            free(pkt);
+            fclose(fp);
+            return 0;
+        }
+        opus_ms_buf = (f32 *)malloc((usize)CC_OPUS_MAX_SAMPLES * (usize)ch * sizeof(f32));
+        if (!opus_ms_buf) {
+            opus_multistream_decoder_destroy(opus_ms);
+            free(pg);
+            free(pkt);
+            fclose(fp);
+            return 0;
+        }
+    } else
+#endif
+    {
+        opus = g_cc_opus.create(CC_OUT_RATE, (i32)ch, &oerr);
+        if (!opus || oerr != 0) {
+            if (opus) g_cc_opus.destroy(opus);
+            free(pg);
+            free(pkt);
+            fclose(fp);
+            return 0;
+        }
     }
 
     i64 last_g = cc_ogg_find_last_granule(fp, fsz, serial);
@@ -2855,15 +3030,24 @@ static b32 cc_ogg_opus_open(ContainerDecoder *d, const char *path) {
     d->src_rate = CC_OUT_RATE;
     d->src_channels = (u32)ch;
     d->opus = opus;
+#ifdef FASTC_HAS_BUILTIN_OPUS
+    d->opus_ms = opus_ms;
+    d->opus_ms_buf = opus_ms_buf;
+#endif
     d->opus_preskip = pre_skip;
     d->opus_gain_lin = cc_opus_gain_to_linear(gain_q8);
     d->opus_skip_samples = (i64)pre_skip;
     d->ogg_serial = serial;
     d->ogg_data_start = data_start;
-    d->ogg_cur_off = data_start;
+    d->ogg_cur_off = resume_mid_page ? pg->next_off : data_start;
     d->ogg_total_granules = last_g;
     d->ogg_pg = pg;
-    d->ogg_pg->nseg = 0u;
+    if (resume_mid_page) {
+        d->ogg_seg_idx = resume_seg_idx;
+        d->ogg_body_off = resume_body_off;
+    } else {
+        d->ogg_pg->nseg = 0u;
+    }
     d->pkt_buf = pkt;
     d->duration_sec = (last_g > (i64)pre_skip) ? (f32)((f64)(last_g - (i64)pre_skip) / 48000.0) : 0.0f;
     return 1;
@@ -3856,7 +4040,14 @@ b32 container_probe_fast(const char *path, u8 fmt, FILE *fp,
     if (!buf || got == 0u) return 0;
 
     if (fmt == CONTAINER_FMT_OPUS) {
-        return cc_probe_opus(fp, buf, got, file_size, out_duration_sec, out_sample_rate, out_tags);
+        if (cc_probe_opus(fp, buf, got, file_size, out_duration_sec, out_sample_rate, out_tags)) {
+            return 1;
+        }
+        /* Some .opus downloads (e.g. yt-dlp) are WebM/Matroska containers with EBML magic. */
+        if (got >= 4u && buf[0] == 0x1Au && buf[1] == 0x45u && buf[2] == 0xDFu && buf[3] == 0xA3u) {
+            return cc_probe_webm(fp, buf, got, file_size, out_duration_sec, out_sample_rate, out_tags);
+        }
+        return 0;
     }
     if (fmt == CONTAINER_FMT_MP4) {
         return cc_probe_mp4(fp, buf, got, file_size, out_duration_sec, out_sample_rate, out_tags);
@@ -3884,6 +4075,9 @@ ContainerDecoder *container_decoder_open(const char *path, u8 fmt,
     b32 ok = 0;
     if (fmt == CONTAINER_FMT_OPUS) {
         ok = cc_ogg_opus_open(d, path);
+        if (!ok) {
+            ok = cc_mkv_open(d, path);
+        }
     } else if (fmt == CONTAINER_FMT_WEBM) {
         ok = cc_mkv_open(d, path);
     } else if (fmt == CONTAINER_FMT_MP4) {
@@ -4044,6 +4238,14 @@ void container_decoder_close(ContainerDecoder *dec) {
         g_cc_opus.destroy(dec->opus);
         dec->opus = NULL;
     }
+#ifdef FASTC_HAS_BUILTIN_OPUS
+    if (dec->opus_ms) {
+        opus_multistream_decoder_destroy(dec->opus_ms);
+        dec->opus_ms = NULL;
+    }
+    free(dec->opus_ms_buf);
+    dec->opus_ms_buf = NULL;
+#endif
     if (dec->vorbis) {
         cc_stbv_close(dec->vorbis);
         dec->vorbis = NULL;

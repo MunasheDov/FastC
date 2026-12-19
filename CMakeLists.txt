@@ -106,11 +106,21 @@ if(FASTC_TARGET_PLATFORM STREQUAL "win-x64")
         -Wall -Wextra -Werror=format -Wno-format-zero-length
     )
 
+    include(OpusSources)
+    add_library(fc_opus_opt STATIC ${FC_OPUS_SRCS})
+    target_include_directories(fc_opus_opt PRIVATE ${FC_OPUS_INCLUDES})
+    target_compile_definitions(fc_opus_opt PRIVATE ${FC_OPUS_DEFS})
+    target_compile_options(fc_opus_opt PRIVATE
+        -Os -flto -D_WIN32_WINNT=0x0601 -w -ffunction-sections -fdata-sections
+    )
+
     add_library(fc_thirdparty_codecs_opt STATIC ${FC_AUDIO_CODEC_SRCS})
-    target_include_directories(fc_thirdparty_codecs_opt PRIVATE include third_party/audio)
+    target_include_directories(fc_thirdparty_codecs_opt PRIVATE include third_party/audio third_party/opus/include)
+    target_compile_definitions(fc_thirdparty_codecs_opt PRIVATE FASTC_HAS_BUILTIN_OPUS=1)
     target_compile_options(fc_thirdparty_codecs_opt PRIVATE
         -Os -flto -D_WIN32_WINNT=0x0601 -w -ffunction-sections -fdata-sections
     )
+    target_link_libraries(fc_thirdparty_codecs_opt PUBLIC fc_opus_opt)
 
     add_library(fc_thirdparty_updater STATIC ${FC_UPDATER_3P_SRCS})
     target_include_directories(fc_thirdparty_updater PRIVATE include third_party/updater)
@@ -255,15 +265,32 @@ target_compile_options(fc_kernels PRIVATE
 )
 
 # 3. Audio codecs (-O2 for host, -Os for size-optimized standalone exports)
+include(OpusSources)
+add_library(fc_opus STATIC ${FC_OPUS_SRCS})
+target_include_directories(fc_opus PRIVATE ${FC_OPUS_INCLUDES})
+target_compile_definitions(fc_opus PRIVATE ${FC_OPUS_DEFS})
+target_compile_options(fc_opus PRIVATE -O2 -w -ffunction-sections -fdata-sections)
+
+add_library(fc_opus_opt STATIC ${FC_OPUS_SRCS})
+target_include_directories(fc_opus_opt PRIVATE ${FC_OPUS_INCLUDES})
+target_compile_definitions(fc_opus_opt PRIVATE ${FC_OPUS_DEFS})
+target_compile_options(fc_opus_opt PRIVATE
+    -Os -w -ffunction-sections -fdata-sections -fno-asynchronous-unwind-tables -fno-unwind-tables
+)
+
 add_library(fc_thirdparty_codecs STATIC ${FC_AUDIO_CODEC_SRCS})
-target_include_directories(fc_thirdparty_codecs PRIVATE include third_party/audio)
+target_include_directories(fc_thirdparty_codecs PRIVATE include third_party/audio third_party/opus/include)
+target_compile_definitions(fc_thirdparty_codecs PRIVATE FASTC_HAS_BUILTIN_OPUS=1)
 target_compile_options(fc_thirdparty_codecs PRIVATE -O2 -w -ffunction-sections -fdata-sections)
+target_link_libraries(fc_thirdparty_codecs PUBLIC fc_opus)
 
 add_library(fc_thirdparty_codecs_opt STATIC ${FC_AUDIO_CODEC_SRCS})
-target_include_directories(fc_thirdparty_codecs_opt PRIVATE include third_party/audio)
+target_include_directories(fc_thirdparty_codecs_opt PRIVATE include third_party/audio third_party/opus/include)
+target_compile_definitions(fc_thirdparty_codecs_opt PRIVATE FASTC_HAS_BUILTIN_OPUS=1)
 target_compile_options(fc_thirdparty_codecs_opt PRIVATE
     -Os -w -ffunction-sections -fdata-sections -fno-asynchronous-unwind-tables -fno-unwind-tables
 )
+target_link_libraries(fc_thirdparty_codecs_opt PUBLIC fc_opus_opt)
 
 # 4. Updater crypto + zstd decoder (shared across host, CLI tools, exports, and tests)
 add_library(fc_thirdparty_updater STATIC ${FC_UPDATER_3P_SRCS})
