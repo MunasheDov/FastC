@@ -2576,10 +2576,9 @@ void draw(App *app, AppState *st) {
     }
     ui_end(app);
 
-    /* Dynamic Column Layout: all columns are optional & hideable; leftmost visible column flex-fills. */
-    b32 lib_has_sb = (lib_max_px > 0.5f);
-    i32 lib_sb_w   = lib_has_sb ? SCROLLBAR_W : 0;
-    i32 lib_sb_gap = lib_has_sb ? SCROLLBAR_GUTTER_GAP : 0;
+    /* Dynamic Column Layout: all columns are optional & hideable; leftmost visible column flex-fills.
+     * When every column is hidden (vis_count == 0), treat the Library list as empty (no scrollbar,
+     * no clickable track rows, no transfer gutter buttons). */
     i32 min_len_w  = Max(52, (i32)(ui_measure_text_px(app, FONT_MONO, live_font_px, "00:00", -1) + 10.0f));
     i32 min_date_w = Max(76, (i32)(ui_measure_text_px(app, FONT_MONO, live_font_px, "2026-12-31", -1) + 8.0f));
     i32 min_year_w = Max(46, (i32)(ui_measure_text_px(app, FONT_MONO, live_font_px, "2026", -1) + 10.0f));
@@ -2607,6 +2606,12 @@ void draw(App *app, AppState *st) {
         vis_div_hot[vis_count] = 0;
         vis_count++;
     }
+
+    f32 eff_lib_content_px = (vis_count > 0) ? lib_content_px : 0.0f;
+    f32 eff_lib_max_px     = (vis_count > 0) ? lib_max_px : 0.0f;
+    b32 lib_has_sb = (eff_lib_max_px > 0.5f);
+    i32 lib_sb_w   = lib_has_sb ? SCROLLBAR_W : 0;
+    i32 lib_sb_gap = lib_has_sb ? SCROLLBAR_GUTTER_GAP : 0;
 
     i32 div_count = (vis_count > 1) ? (vis_count - 1) : 0;
     i32 cols_avail = Max(120, lib_w - GUTTER_W - GUTTER_SPLIT_GAP - lib_sb_w - lib_sb_gap - COL_DIV_W * div_count);
@@ -2775,33 +2780,41 @@ void draw(App *app, AppState *st) {
     ui_end(app);
 
     /* Virtualized Library Rows (O(visible rows)) + Smooth Sub-Pixel Scroll + Right-Side Scrollbar */
-    b32 in_lib = (!modal_open && !popup_block && mx >= (f32)view_x && mx < (f32)(view_x + lib_w) &&
+    b32 in_lib = (vis_count > 0 && !modal_open && !popup_block &&
+                  mx >= (f32)view_x && mx < (f32)(view_x + lib_w) &&
                   my >= (f32)lib_list_y && my < (f32)(lib_list_y + lib_list_h));
     if (in_lib && st->drag_mode == DRAG_NONE && app->input.wheel_y != 0.0f) {
         f32 lines = get_scroll_lines(&app->input, lib_vis);
-        st->lib_scroll_target = Clamp(0.0f, st->lib_scroll_target - app->input.wheel_y * lines * (f32)list_row_h, lib_max_px);
+        st->lib_scroll_target = Clamp(0.0f, st->lib_scroll_target - app->input.wheel_y * lines * (f32)list_row_h, eff_lib_max_px);
     }
     i32 lib_sb_x = view_x + song_area_w;
     UIScrollThumb lib_thumb = ui_scrollbar_update_px(
         app, lib_sb_x, lib_list_y, SCROLLBAR_W, lib_list_h,
-        lib_content_px, (f32)lib_list_h, &st->lib_scroll_px, &st->lib_scroll_target,
-        !modal_open && !popup_block, &st->drag_mode, DRAG_LIB_SCROLL, &st->scroll_drag_grab);
-    b32 scroll_anim = ui_scroll_smooth_step(&st->lib_scroll_px, &st->lib_scroll_target, lib_max_px, app->input.dt);
-    i32 lib_first_row = (v->filtered_tracks > 0)
+        eff_lib_content_px, (f32)lib_list_h, &st->lib_scroll_px, &st->lib_scroll_target,
+        vis_count > 0 && !modal_open && !popup_block, &st->drag_mode, DRAG_LIB_SCROLL, &st->scroll_drag_grab);
+    b32 scroll_anim = (vis_count > 0)
+                    ? ui_scroll_smooth_step(&st->lib_scroll_px, &st->lib_scroll_target, eff_lib_max_px, app->input.dt)
+                    : 0;
+    i32 lib_first_row = (vis_count > 0 && v->filtered_tracks > 0)
                       ? Clamp(0, (i32)(st->lib_scroll_px / (f32)list_row_h), (i32)v->filtered_tracks - 1)
                       : 0;
-    st->lib_scroll = (i32)(st->lib_scroll_target / (f32)list_row_h + 0.5f);
-    b32 lib_win_miss = (lib_first_row < (i32)v->lib_offset) ||
-                       ((u32)(lib_first_row + lib_vis + 2) > v->lib_offset + v->lib_count &&
-                        v->lib_offset + v->lib_count < v->filtered_tracks);
+    if (vis_count > 0) {
+        st->lib_scroll = (i32)(st->lib_scroll_target / (f32)list_row_h + 0.5f);
+    }
+    b32 lib_win_miss = (vis_count > 0) &&
+                       ((lib_first_row < (i32)v->lib_offset) ||
+                        ((u32)(lib_first_row + lib_vis + 2) > v->lib_offset + v->lib_count &&
+                         v->lib_offset + v->lib_count < v->filtered_tracks));
     if (lib_win_miss && m->set_lib_window) {
         u32 next_off = (u32)Max(0, lib_first_row - 32);
         m->set_lib_window(next_off);
     }
-    i32 lib_win_base = (lib_first_row >= (i32)v->lib_offset)
+    i32 lib_win_base = (vis_count > 0 && lib_first_row >= (i32)v->lib_offset)
                      ? Clamp(0, lib_first_row - (i32)v->lib_offset, (i32)v->lib_count)
                      : 0;
-    i32 lib_sub_px = (i32)(st->lib_scroll_px - (f32)(lib_first_row * list_row_h) + 0.5f);
+    i32 lib_sub_px = (vis_count > 0)
+                   ? (i32)(st->lib_scroll_px - (f32)(lib_first_row * list_row_h) + 0.5f)
+                   : 0;
 
     UIWidget *lib_body = ui_row(app, "mp_lib_body");
     mp_style_box(lib_body, lib_w, lib_list_h, 0.0f, th->panel_bg);
@@ -2815,7 +2828,14 @@ void draw(App *app, AppState *st) {
     ui_begin(app, lib_list);
 
     i32 lib_rows_to_draw = 0;
-    if (v->error_text[0] && v->total_tracks == 0) {
+    if (vis_count == 0) {
+        UIWidget *hid = ui_label(app, "mp_lib_hidden",
+            "  All columns hidden. Click the header or choose a column profile to show tracks.");
+        hid->width = ui_fill();
+        hid->height = ui_px((f32)(list_row_h + 4));
+        hid->flags |= UI_ELLIPSIS;
+        hid->color = th->text_muted;
+    } else if (v->error_text[0] && v->total_tracks == 0) {
         UIWidget *err = ui_label(app, "mp_lib_err", "  %s", v->error_text);
         err->width = ui_fill();
         err->height = ui_px((f32)(list_row_h + 4));
@@ -2869,29 +2889,7 @@ void draw(App *app, AppState *st) {
 
             b32 any_cell_pressed = 0;
             b32 any_cell_hovered = 0;
-            if (vis_count == 0) {
-                char nk[32];
-                cstr_fmt(nk, sizeof(nk), "ln_%d", r);
-                UIWidget *nb = ui_button(app, nk, "%s", row->is_playing ? "\xe2\x96\xb8" : "");
-                ui_apply_role(nb, UI_ROLE_QUIET);
-                nb->width = ui_px((f32)song_area_w);
-                nb->height = ui_px((f32)list_row_h);
-                nb->pad_x = 8.0f;
-                nb->bg_hot = no_bg;
-                nb->bg_active = no_bg;
-                nb->flags |= UI_ALIGN_LEFT | UI_ELLIPSIS;
-                if (row->is_playing) nb->flags |= UI_BOLD;
-                nb->color = row->missing    ? miss_fg
-                          : row->is_playing ? play_fg
-                                            : th->text;
-                nb->color_hot = nb->color;
-                if (has_tip) ui_tooltip(app, nb, "%s", tip_buf);
-                if (modal_open) nb->flags |= UI_DISABLED;
-                UISignal nsig = ui_signal(app, nb);
-                any_cell_pressed = nsig.pressed;
-                any_cell_hovered = nsig.hovered;
-            } else {
-                for (i32 k = 0; k < vis_count; ++k) {
+            for (i32 k = 0; k < vis_count; ++k) {
                     const MpLibColDef *cd = &MP_LIB_COLS[vis_def[k]];
                     if (k > 0) {
                         char dgk[32];
@@ -2970,7 +2968,6 @@ void draw(App *app, AppState *st) {
                     UISignal csig = ui_signal(app, cb);
                     if (csig.pressed) any_cell_pressed = 1;
                     if (csig.hovered) any_cell_hovered = 1;
-                }
             }
 
             b32 row_pressed = !modal_open && (any_cell_pressed ||
@@ -3803,9 +3800,17 @@ void draw(App *app, AppState *st) {
     spacer->width = ui_fill();
     spacer->height = ui_px((f32)ctrl_h);
 
-    /* Subtle Tufte update pill (zero pixels at rest; appears only when actionable or rolled back). */
+    /* Subtle Tufte update pill when actionable, or quiet low-ink version readout at rest
+     * (clicking either opens Software Updates / Settings). */
     const UpdaterAPI *uapi = (app->host && app->host->updater) ? app->host->updater : NULL;
     const UpdaterView *uview = uapi ? uapi->view : NULL;
+    const char *ver_str = (uview && uview->current_version[0])
+                        ? uview->current_version
+#ifdef FASTC_APP_VERSION
+                        : FASTC_APP_VERSION;
+#else
+                        : "dev";
+#endif
     if (uview && (uview->state == UPDATER_AVAILABLE || uview->state == UPDATER_DOWNLOADING ||
                   uview->state == UPDATER_READY_RESTART || uview->rolled_back)) {
         char ulbl[40];
@@ -3828,7 +3833,7 @@ void draw(App *app, AppState *st) {
         upill->color = (uview->state == UPDATER_READY_RESTART)
             ? th->text_on_accent
             : (uview->rolled_back ? th->warn : th->ok);
-        upill->tooltip = "Software Update\nClick to view release notes, download, or apply";
+        ui_tooltip(app, upill, "Music Player v%s — Software Update\nClick to view release notes, download, or apply", ver_str);
         if (modal_open) upill->flags |= UI_DISABLED;
         if (!modal_open && ui_clicked(app, upill)) {
             if (uview->state == UPDATER_READY_RESTART && uapi->apply_and_restart) {
@@ -3836,6 +3841,24 @@ void draw(App *app, AppState *st) {
             } else {
                 mp_dispatch_action(app, st, m, v, MP_ACT_OPEN_UPDATER, 0, &act_env);
             }
+        }
+        ui_pop_font_px(app);
+    } else if (win_w >= (i32)(740.0f + live_font_px * 6.0f)) {
+        char vlbl[32];
+        cstr_fmt(vlbl, sizeof(vlbl), "v%s", ver_str);
+        ui_push_font_px(app, 12.0f);
+        f32 ver_w = ui_measure_text_px(app, FONT_MONO, 12.0f, vlbl, -1) + 12.0f;
+        UIWidget *vbtn = ui_button(app, "mp_ver_btn", "%s", vlbl);
+        ui_apply_role(vbtn, UI_ROLE_QUIET);
+        vbtn->width = ui_px(Max(38.0f, ver_w));
+        vbtn->height = ui_px((f32)ctrl_h);
+        vbtn->flags |= UI_MONO | UI_ALIGN_CENTER | UI_ELLIPSIS;
+        vbtn->color = th->text_dim;
+        vbtn->color_hot = th->text_muted;
+        ui_tooltip(app, vbtn, "Music Player v%s\nClick to open Software Updates & Settings", ver_str);
+        if (modal_open) vbtn->flags |= UI_DISABLED;
+        if (!modal_open && ui_clicked(app, vbtn)) {
+            mp_dispatch_action(app, st, m, v, MP_ACT_OPEN_UPDATER, 0, &act_env);
         }
         ui_pop_font_px(app);
     }

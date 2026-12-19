@@ -307,8 +307,11 @@ int main(int argc, char **argv) {
                 win_h = (int)ph;
                 explicit_size = 1;
             }
+        } else if (cstr_eq(argv[i], "--version") || cstr_eq(argv[i], "-V")) {
+            os_stdout_fmt("%s %s\n", FASTC_APP_NAME, FASTC_APP_VERSION);
+            goto cleanup;
         } else if (cstr_eq(argv[i], "--help") || cstr_eq(argv[i], "--usage")) {
-            os_stdout_fmt("usage: %s [--dir <music_dir>] [--size WxH] [--headless] [--frames N]\n", argv[0]);
+            os_stdout_fmt("usage: %s [--dir <music_dir>] [--size WxH] [--headless] [--frames N] [--version]\n", argv[0]);
             goto cleanup;
         }
     }

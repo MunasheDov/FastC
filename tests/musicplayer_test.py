@@ -1572,18 +1572,33 @@ def run_tests():
             st2.step(2)
             w_zero = st2.widgets()
             assert "mp_sort_empty" in w_zero, f"Hiding all columns should show recovery header: {list(w_zero.keys())}"
+            assert "ln_0" not in w_zero and "lg_0" not in w_zero, (
+                f"Songs/gutter must NOT be clickable when all columns are hidden: {list(w_zero.keys())}"
+            )
             assert st2.state()["col_mask"] == "0", f"Expected col_mask=0 when all columns hidden: {st2.state()['col_mask']}"
             assert "issues=0" in st2.cmd("audit layout"), f"All-hidden columns audit failed: {st2.cmd('audit layout')}"
         finally:
             st2.close()
 
-        # Restart with ALL columns hidden: col_mask=0 must persist (never snap back) and click restores menu!
+        # Restart with ALL columns hidden: col_mask=0 must persist (never snap back), list acts empty, and click restores menu!
         st3 = FastCSession(env_tag)
         try:
             st3.wait_scan(5)
             st3.step(2)
+            w_st3 = st3.widgets()
             assert st3.state()["col_mask"] == "0", f"col_mask=0 did not persist across restart: {st3.state()['col_mask']}"
-            assert "mp_sort_empty" in st3.widgets(), "Recovery header missing after restart with all columns hidden"
+            assert "mp_sort_empty" in w_st3, "Recovery header missing after restart with all columns hidden"
+            assert "ln_0" not in w_st3 and "lg_0" not in w_st3, (
+                f"Hidden-columns list must have zero clickable song/gutter rows after restart: {list(w_st3.keys())}"
+            )
+            # Clicking inside the hidden library list area must NOT start playing any song
+            prev_title = st3.state()["title_buf"]
+            st3.cmd("input click 200 180")
+            st3.step(3)
+            assert st3.state()["title_buf"] == prev_title, (
+                f"Clicking empty hidden-columns list should not play a track: {st3.state()['title_buf']!r}"
+            )
+            assert "issues=0" in st3.cmd("audit layout"), f"Hidden-columns restart audit failed: {st3.cmd('audit layout')}"
             st3.cmd("input click-widget mp_sort_empty")
             st3.step(2)
             assert "mp_cm_filename" in st3.widgets(), "Clicking empty header did not reopen column menu"
@@ -1592,6 +1607,7 @@ def run_tests():
             st3.cmd("input key esc")
             st3.step(2)
             assert "mp_sort_filename" in st3.widgets(), "Restoring Filename column from empty state failed"
+            assert "ln_0" in st3.widgets(), "Restoring Filename column did not restore clickable track rows"
         finally:
             st3.close()
 
@@ -1617,28 +1633,53 @@ def run_tests():
             c1 = b"MTrk" + struct.pack(">I", len(t1)) + bytes(t1)
             path.write_bytes(hdr + c0 + c1)
 
-        # 2) Ogg Opus (.opus and .oga) with OpusHead + OpusTags + tail granulepos
-        def write_test_ogg_opus(path: Path, artist: str, mood: str, samples_48k: int = 96000):
-            def ogg_page(payload: bytes, granule: int, seq: int, header_type: int, serial: int = 0x12345678) -> bytes:
+        # 2) Ogg Opus (.opus and .oga) with OpusHead + OpusTags (optionally >20 Ogg pages cover art) + valid CELT packets
+        def write_test_ogg_opus(path: Path, artist: str, mood: str, samples_48k: int = 96000, big_art_bytes: int = 0):
+            def ogg_page(payload: bytes, granule: int, seq: int, header_type: int, serial: int = 0x12345678, terminate: bool = True) -> bytes:
                 segs = []
                 rem = len(payload)
                 while rem >= 255:
                     segs.append(255)
                     rem -= 255
-                segs.append(rem)
+                if terminate or rem > 0:
+                    segs.append(rem)
                 return struct.pack("<4sBBqIIIB", b"OggS", 0, header_type, granule, serial, seq, 0, len(segs)) + bytes(segs) + payload
             head = b"OpusHead" + struct.pack("<BBHIhB", 1, 2, 312, 48000, 0, 0)
             tags = bytearray(b"OpusTags")
             vend = b"fastc"
             tags += struct.pack("<I", len(vend)) + vend
             clist = [f"ARTIST={artist}".encode("utf-8"), f"MOOD={mood}".encode("utf-8")]
+            if big_art_bytes > 0:
+                clist.append(b"METADATA_BLOCK_PICTURE=" + (b"A" * big_art_bytes))
             tags += struct.pack("<I", len(clist))
             for cb in clist:
                 tags += struct.pack("<I", len(cb)) + cb
-            p0 = ogg_page(head, 0, 0, 0x02)
-            p1 = ogg_page(bytes(tags), 0, 1, 0x00)
-            p2 = ogg_page(b"\xF8\xFF\xFE", samples_48k + 312, 2, 0x04)
-            path.write_bytes(p0 + p1 + p2)
+            pages = [ogg_page(head, 0, 0, 0x02)]
+            off = 0
+            pno = 1
+            while off < len(tags):
+                chunk = bytes(tags[off:off + 4080])
+                cont = 0x01 if off > 0 else 0x00
+                off += len(chunk)
+                pages.append(ogg_page(chunk, 0, pno, cont, terminate=(off >= len(tags))))
+                pno += 1
+            # Real valid 20ms stereo CELT Opus packet (960 samples @ 48 kHz)
+            pkt = bytes([0xFC, 0x88, 0x42, 0x11, 0x22, 0x33, 0x44, 0x55])
+            n_pkts = max(10, samples_48k // 960)
+            gran = 0
+            idx = 0
+            while idx < n_pkts:
+                batch = min(10, n_pkts - idx)
+                idx += batch
+                gran += batch * 960
+                fl = 0x04 if idx >= n_pkts else 0x00
+                segs = [len(pkt)] * batch
+                pages.append(
+                    struct.pack("<4sBBqIIIB", b"OggS", 0, fl, gran + 312, 0x12345678, pno, 0, len(segs))
+                    + bytes(segs) + (pkt * batch)
+                )
+                pno += 1
+            path.write_bytes(b"".join(pages))
 
         # 3) MP4 / M4A container with skipped video track + audio track + iTunes tags
         def write_test_mp4(path: Path, artist: str, title: str, include_video: bool):
@@ -1709,7 +1750,7 @@ def run_tests():
             path.write_bytes(ebml + seg)
 
         write_test_midi(fmt_dir / "01_opl_song.mid")
-        write_test_ogg_opus(fmt_dir / "02_track.opus", "Opus Artist", "Energetic", 96000)
+        write_test_ogg_opus(fmt_dir / "02_track.opus", "Opus Artist", "Energetic", 96000, big_art_bytes=100000)
         write_test_ogg_opus(fmt_dir / "03_stream.oga", "Oga Artist", "Calm", 144000)
         write_test_mp4(fmt_dir / "04_audio.m4a", "M4A Singer", "M4A Song", False)
         write_test_mp4(fmt_dir / "05_video_audio.mp4", "MP4 Band", "Video Song", True)
@@ -1732,18 +1773,28 @@ def run_tests():
             assert "Oga Artist" in mfmt, f".oga Opus tags missing: {mfmt}"
             assert "M4A Singer" in mfmt and "MP4 Band" in mfmt, f"M4A/MP4 tags missing: {mfmt}"
             assert "WebM Creator" in mfmt, f"WebM tags missing: {mfmt}"
-            # Click MIDI track and WebM track to verify real playback & Ctrl+Z undo back to MIDI!
+            # Click MIDI, real Opus (with 100 KiB multi-page OpusTags cover art!), and WebM tracks
             sfmt.cmd("input click-widget mp_sort_filename")
             sfmt.step(2)
+            assert "mp_ver_btn" in sfmt.widgets(), f"In-app version indicator missing from transport bar: {list(sfmt.widgets().keys())}"
+            assert "issues=0" in sfmt.cmd("audit layout"), f"Version indicator layout audit failed: {sfmt.cmd('audit layout')}"
             sfmt.cmd("input click-widget ln_0")
             sfmt.step(4)
             assert "01_opl_song.mid" in sfmt.state()["title_buf"], f"MIDI playback did not start: {sfmt.state()['title_buf']}"
+            sfmt.cmd("input click-widget ln_1")
+            for _ in range(15):
+                sfmt.step(2)
+                if "02_track.opus" in sfmt.state()["title_buf"]:
+                    break
+                time.sleep(0.02)
+            assert "02_track.opus" in sfmt.state()["title_buf"], f"Opus playback did not start: {sfmt.state()['title_buf']}"
+            assert "mp_notice_bar" not in sfmt.widgets(), f"Opus playback raised error notice: {sfmt.texts()}"
             sfmt.cmd("input click-widget ln_5")
             sfmt.step(4)
             assert "06_clip.webm" in sfmt.state()["title_buf"], f"WebM playback did not start: {sfmt.state()['title_buf']}"
             sfmt.ctrl_key("z")
             sfmt.step(3)
-            assert "01_opl_song.mid" in sfmt.state()["title_buf"], f"Ctrl+Z from WebM back to MIDI failed: {sfmt.state()['title_buf']}"
+            assert "02_track.opus" in sfmt.state()["title_buf"], f"Ctrl+Z from WebM back to Opus failed: {sfmt.state()['title_buf']}"
 
             # Quoted multi-word tag filtering (double quotes, single quotes, unclosed typing, negation)
             def set_filter_and_count(q: str) -> int:
