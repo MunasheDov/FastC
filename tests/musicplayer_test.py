@@ -2577,22 +2577,141 @@ def shard_tags(root_tmp: Path):
         assert "01_midi_alpha.mid" in ssf2.state()["title_buf"], (
             f"Mouse Forward did not redo to next song: {ssf2.state()['title_buf']}"
         )
-        # Drop a second valid .sf2 onto the window -> verify toast & animated drop-to-dropdown pill + audit=0!
+        # Drop a second valid .sf2 onto the window while on a MIDI track -> flying pill animates straight
+        # into the visible SoundFont dropdown and suppresses the redundant text toast (zero clutter, audit=0)!
         sf_drop_file = sf_ext_dir / "DroppedOrgan.sf2"
         write_minimal_sf2(sf_drop_file, "DroppedOrgan", 659.25)
         drop_sf = ssf2.cmd(f"input drop-at 420 260 {sf_drop_file}")
         assert "handled=1" in drop_sf, f"Dropping .sf2 onto window failed: {drop_sf}"
         ssf2.step(2)
-        assert "DroppedOrgan" in ssf2.state()["toast_text"], (
-            f"SoundFont drop did not emit toast: {ssf2.state()['toast_text']}"
-        )
         assert float(ssf2.state()["sf_fly_t"]) > 0.0, (
             f"SoundFont drop did not trigger flying pill animation: {ssf2.state()['sf_fly_t']}"
         )
-        assert "issues=0" in ssf2.cmd("audit layout"), (
-            f"Layout audit failed during SoundFont drop toast/animation: {ssf2.cmd('audit layout')}"
+        assert "DroppedOrgan" in ssf2.state()["toast_badge"], (
+            f"SoundFont drop did not set flying pill badge: {ssf2.state()['toast_badge']}"
         )
+        assert ssf2.state()["toast_text"].strip('"') == "", (
+            f"Redundant toast should be suppressed when MIDI dropdown is visible: {ssf2.state()['toast_text']}"
+        )
+        assert "issues=0" in ssf2.cmd("audit layout"), (
+            f"Layout audit failed during SoundFont drop animation: {ssf2.cmd('audit layout')}"
+        )
+
+        # Remove a previously registered SoundFont and drag-drop it back in -> ZERO duplicate entries in mp_sf_dd!
+        ssf2.ctrl_key("p")
+        ssf2.step(2)
+        ssf2.cmd("input text MIDI SoundFonts")
+        ssf2.step(2)
+        ssf2.cmd("input key enter")
+        ssf2.step(3)
+        ssf2.ctrl_key("f")
+        ssf2.step(1)
+        ssf2.cmd("input text DroppedOrgan")
+        ssf2.step(2)
+        ssf2.cmd("input click-widget mp_sfx_0")
+        ssf2.step(3)
+        ssf2.cmd("input click-widget mp_sfm_done")
+        ssf2.step(2)
+        drop_sf2 = ssf2.cmd(f"input drop-at 420 260 {sf_drop_file}")
+        assert "handled=1" in drop_sf2
+        ssf2.step(3)
+        ssf2.cmd("input click-widget mp_sf_dd")
+        ssf2.step(2)
+        sf_dd_opts = [w["label"] for k, w in ssf2.widgets().items() if k.startswith("mp_sf_dd:")]
+        organ_hits = [lbl for lbl in sf_dd_opts if "DroppedOrgan" in lbl]
+        assert len(organ_hits) == 1, f"Duplicate SoundFont entries after remove+redrop: {sf_dd_opts}"
+        ssf2.cmd("input key esc")
+        ssf2.step(2)
+
+        # Switch to a non-MIDI WAV track -> dropping a SoundFont shows bottom-right toast cleanly!
+        ssf2.cmd("input click-widget ln_2")
+        ssf2.step(4)
+        sf_drop_nonmidi = sf_ext_dir / "NonMidiPiano.sf2"
+        write_minimal_sf2(sf_drop_nonmidi, "NonMidiPiano", 523.25)
+        drop_nm = ssf2.cmd(f"input drop-at 360 220 {sf_drop_nonmidi}")
+        assert "handled=1" in drop_nm
+        ssf2.step(2)
+        assert "NonMidiPiano" in ssf2.state()["toast_text"], (
+            f"SoundFont drop on non-MIDI track should show bottom-right toast: {ssf2.state()['toast_text']}"
+        )
+        toast_runs = [ln for ln in ssf2.cmd("dump layout text").splitlines() if "NonMidiPiano" in ln and "SoundFont added" in ln]
+        assert toast_runs, f"Bottom-right toast text missing from layout: {ssf2.texts()}"
+        toast_x_px = int(toast_runs[0].split()[1])
+        assert toast_x_px > 640, f"Toast should be positioned in bottom-right corner, got x={toast_x_px}: {toast_runs[0]}"
+        assert "issues=0" in ssf2.cmd("audit layout"), f"Layout audit failed with bottom-right toast: {ssf2.cmd('audit layout')}"
+
+        # Adaptive drag-hover overlay tests: mixed folder (songs + SoundFont + non-music junk), SF-only, unsupported, unknown!
+        mixed_dir = root_tmp / "mixed_drop"
+        mixed_dir.mkdir(parents=True, exist_ok=True)
+        write_wav(mixed_dir / "song_one.wav", 0.5, 440.0)
+        write_wav(mixed_dir / "song_two.wav", 0.5, 554.37)
+        write_minimal_sf2(mixed_dir / "HoverFont.sf2", "HoverFont", 587.33)
+        (mixed_dir / "readme.txt").write_text("not music", encoding="utf-8")
+        (mixed_dir / "cover.jpg").write_bytes(b"\xFF\xD8\xFF\xE0fakejpg")
+        (mixed_dir / "notes.pdf").write_bytes(b"%PDF-1.4 fake")
+
+        # Hover mixed folder over Library (x=200, y=300)
+        ssf2.cmd(f"input drag-hover 200 300 {mixed_dir}")
+        ssf2.step(2)
+        ov_lib = " | ".join(ssf2.texts())
+        assert 'Switch Library to "mixed_drop"' in ov_lib, f"Library folder hover title missing: {ov_lib}"
+        assert "2 audio files" in ov_lib and "HoverFont" in ov_lib and "3 non-audio files will be skipped" in ov_lib, (
+            f"Library folder hover details missing: {ov_lib}"
+        )
+        assert "issues=0" in ssf2.cmd("audit layout"), f"Audit failed during Library drag-hover: {ssf2.cmd('audit layout')}"
+
+        # Hover mixed folder over Playlist (x=1050, y=300)
+        ssf2.cmd(f"input drag-hover 1050 300 {mixed_dir}")
+        ssf2.step(2)
+        ov_pl = " | ".join(ssf2.texts())
+        assert 'Queue Folder "mixed_drop" in Playlist' in ov_pl, f"Playlist folder hover title missing: {ov_pl}"
+        assert "2 audio files" in ov_pl and "HoverFont" in ov_pl and "3 non-audio files will be skipped" in ov_pl, (
+            f"Playlist folder hover details missing: {ov_pl}"
+        )
+        assert "issues=0" in ssf2.cmd("audit layout"), f"Audit failed during Playlist drag-hover: {ssf2.cmd('audit layout')}"
+
+        # Hover SoundFont-only
+        ssf2.cmd(f"input drag-hover 500 300 {mixed_dir / 'HoverFont.sf2'}")
+        ssf2.step(2)
+        ov_sf = " | ".join(ssf2.texts())
+        assert "SOUNDFONT" in ov_sf and "Add SoundFont" in ov_sf and "HoverFont" in ov_sf, (
+            f"SoundFont-only hover overlay wrong: {ov_sf}"
+        )
+        assert "issues=0" in ssf2.cmd("audit layout"), f"Audit failed during SoundFont hover: {ssf2.cmd('audit layout')}"
+
+        # Hover unsupported-only files
+        ssf2.cmd(f"input drag-hover 500 300 {mixed_dir / 'readme.txt'}|{mixed_dir / 'notes.pdf'}")
+        ssf2.step(2)
+        ov_bad = " | ".join(ssf2.texts())
+        assert "UNSUPPORTED" in ov_bad and "2 unsupported files will be ignored" in ov_bad, (
+            f"Unsupported hover overlay wrong: {ov_bad}"
+        )
+        assert "issues=0" in ssf2.cmd("audit layout"), f"Audit failed during unsupported hover: {ssf2.cmd('audit layout')}"
+
+        # Hover with unknown paths (X11 fallback) + clear with drag-leave
+        ssf2.cmd("input drag-hover 1050 300")
+        ssf2.step(2)
+        ov_unk = " | ".join(ssf2.texts())
+        assert "Queue Folders or Songs in Playlist" in ov_unk, f"Unknown-paths hover overlay wrong: {ov_unk}"
+        assert "issues=0" in ssf2.cmd("audit layout"), f"Audit failed during unknown hover: {ssf2.cmd('audit layout')}"
+        ssf2.cmd("input drag-leave")
+        ssf2.step(2)
+        assert "Queue Folders or Songs in Playlist" not in " | ".join(ssf2.texts()), "drag-leave did not clear overlay"
+
+        # Actually drop mixed folder onto Playlist -> queues 2 audio songs + registers HoverFont + skips 3 junk files!
+        drop_mix = ssf2.cmd(f"input drop-at 1050 300 {mixed_dir}")
+        assert "handled=1" in drop_mix, f"Dropping mixed folder onto Playlist failed: {drop_mix}"
+        ssf2.step(4)
+        mix_txts = " | ".join(ssf2.texts())
+        assert "song_one.wav" in mix_txts and "song_two.wav" in mix_txts, f"Mixed folder audio not queued: {mix_txts}"
+        assert "readme.txt" not in mix_txts and "cover.jpg" not in mix_txts and "notes.pdf" not in mix_txts, (
+            f"Non-audio files leaked into UI: {mix_txts}"
+        )
+        assert "issues=0" in ssf2.cmd("audit layout"), f"Audit failed after mixed folder drop: {ssf2.cmd('audit layout')}"
+
         # Corrupt/truncated .sf2 dropped onto window must not crash and must stay cleanly playable
+        ssf2.cmd("input click-widget ln_0")
+        ssf2.step(3)
         bad_sf = sf_ext_dir / "CorruptTrunc.sf2"
         bad_sf.write_bytes(b"RIFF\x20\x00\x00\x00sfbkLIST\x04\x00\x00\x00pdta\xFF\xFF\xFF\xFF")
         ssf2.cmd(f"input drop {bad_sf}")

@@ -536,6 +536,7 @@ void media_sf_discover_and_heal_locked(b32 *out_healed) {
                 u->file_size = hit->file_size;
                 if (hit->content_hash != 0ULL) u->content_hash = hit->content_hash;
                 hit->source = MEDIA_SF_SRC_USER_ADDED;
+                if (hit->priority < 61u) hit->priority = 61u;
                 media_sf_rewrite_sf_refs_locked(old_p, hit->path, u->content_hash, u->file_size);
                 healed = 1;
             } else {
@@ -794,15 +795,28 @@ static void media_sf_set_track_ref_internal_locked(const char *sf_ref) {
     media_ensure_track_hash_locked((u32)g_media.active_track_id);
     t = &g_media.tracks[g_media.active_track_id];
 
+    char gpath[MEDIA_PATH_MAX];
+    char gname[MEDIA_SF_NAME_MAX];
+    b32 gmiss = 0;
+    media_sf_resolve_global_locked(gpath, sizeof(gpath), gname, sizeof(gname), &gmiss);
+
     if (!sf_ref || !sf_ref[0]) {
         media_sf_remove_override_locked(t->relpath, t->content_hash);
     } else if (cstr_eq(sf_ref, MEDIA_SF_OPL3_REF)) {
-        media_sf_upsert_override_locked(t->relpath, t->content_hash, MEDIA_SF_OPL3_REF, 0ULL, 0ULL);
+        if (g_media.sf_default_ref[0] && cstr_eq(g_media.sf_default_ref, MEDIA_SF_OPL3_REF)) {
+            media_sf_remove_override_locked(t->relpath, t->content_hash);
+        } else {
+            media_sf_upsert_override_locked(t->relpath, t->content_hash, MEDIA_SF_OPL3_REF, 0ULL, 0ULL);
+        }
     } else {
         char norm[OS_PATH_MAX];
         char resolved[OS_PATH_MAX];
         media_normalize_input_path(sf_ref, norm, sizeof(norm));
         const char *use_p = os_path_realpath(norm, resolved, sizeof(resolved)) ? resolved : norm;
+        if (g_media.sf_default_ref[0] && gpath[0] && media_path_eq(use_p, gpath)) {
+            media_sf_remove_override_locked(t->relpath, t->content_hash);
+            return;
+        }
         u64 sf_hash = 0ULL;
         u64 sf_size = 0ULL;
         OsStat st;
@@ -843,6 +857,7 @@ void media_soundfont_add(const char *path, b32 apply_to_active, b32 set_as_defau
     u64 hash = media_hash_audio_file_fast(use_p, st.size);
 
     os_mutex_lock(g_media.mu);
+    media_sf_unhide_locked(norm);
     media_sf_unhide_locked(use_p);
     media_sf_upsert_user_locked(use_p, hash, st.size);
     b32 healed = 0;
@@ -962,6 +977,24 @@ void media_soundfont_set_default(const char *sf_ref) {
     os_mutex_lock(g_media.mu);
     if (!cstr_eq(g_media.sf_default_ref, next_ref)) {
         s8_copy_z(s8_from_cstr(next_ref), g_media.sf_default_ref, sizeof(g_media.sf_default_ref));
+        /* If the active MIDI track had an override pointing to this exact new global default,
+         * drop the now-redundant override so it cleanly inherits Default without duplicating. */
+        if (g_media.active_track_id >= 0 && (u32)g_media.active_track_id < g_media.track_count &&
+            g_media.tracks[g_media.active_track_id].format == MEDIA_FMT_MIDI) {
+            TrackItem *t = &g_media.tracks[g_media.active_track_id];
+            TrackSoundFontOverride *ov = media_sf_find_override_locked(t->relpath, t->content_hash);
+            if (ov && ov->sf_ref && ov->sf_ref[0]) {
+                char gpath[MEDIA_PATH_MAX];
+                char gname[MEDIA_SF_NAME_MAX];
+                b32 gmiss = 0;
+                media_sf_resolve_global_locked(gpath, sizeof(gpath), gname, sizeof(gname), &gmiss);
+                b32 same_opl3 = (!gpath[0] && cstr_eq(ov->sf_ref, MEDIA_SF_OPL3_REF)) ? 1 : 0;
+                b32 same_file = (gpath[0] && media_path_eq(ov->sf_ref, gpath)) ? 1 : 0;
+                if (same_opl3 || same_file) {
+                    media_sf_remove_override_locked(t->relpath, t->content_hash);
+                }
+            }
+        }
         media_hot_reload_active_midi_locked();
         media_mark_mutated_locked(MEDIA_SNAP_STRUCTURAL);
     }
@@ -1007,6 +1040,7 @@ b32 media_sf_handle_dropped_locked(const char *const *paths, u32 count,
         const char *use_p = os_path_realpath(norm, resolved, sizeof(resolved)) ? resolved : norm;
         if (cstr_len(use_p) >= MEDIA_PATH_MAX) continue;
         u64 hash = media_hash_audio_file_fast(use_p, st.size);
+        media_sf_unhide_locked(norm);
         media_sf_unhide_locked(use_p);
         media_sf_upsert_user_locked(use_p, hash, st.size);
         if (!first_sf[0]) {

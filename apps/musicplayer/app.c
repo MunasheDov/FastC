@@ -406,6 +406,152 @@ internal void mp_draw_sf_fly_pill(App *app, DrawRect bounds, void *raw) {
     app_text(app, (f32)(bounds.x + 8), (f32)(bounds.y + (bounds.h - (i32)(fpx * 1.15f)) / 2), tclip, fg, 0, "%s", fit);
 }
 
+typedef struct {
+    i32  lib_x, lib_y, lib_w, lib_h;
+    i32  pl_x, pl_y, pl_w, pl_h;
+    b32  full_window;      /* 1 for SoundFont-only or unsupported drop (pane-agnostic) */
+    b32  on_playlist;      /* 1 if cursor is over Playlist pane */
+    b32  is_warn;          /* 1 if nothing supported in dropped payload */
+    b32  is_sf_accent;     /* 1 if SoundFont-only accent */
+    char badge[32];        /* e.g. "LIBRARY", "PLAYLIST", "SOUNDFONT", "UNSUPPORTED" */
+    char title[128];       /* primary action headline */
+    char line1[160];       /* concrete items / counts */
+    char line2[160];       /* SoundFont note or behavior / skipped summary */
+    char line3[128];       /* optional skipped-files line when line2 holds SoundFont info */
+    char other_title[48];  /* inactive pane label */
+    char other_hint[96];   /* inactive pane 1-line hint */
+} MpDragOverlayData;
+
+internal void mp_draw_box_outline(App *app, f32 x, f32 y, f32 w, f32 h, f32 t, DrawColor col) {
+    app_rect(app, x, y, w, t, col);
+    app_rect(app, x, y + h - t, w, t, col);
+    app_rect(app, x, y, t, h, col);
+    app_rect(app, x + w - t, y, t, h, col);
+}
+
+internal void mp_draw_drag_hover_overlay(App *app, DrawRect bounds, void *raw) {
+    const MpDragOverlayData *d = (const MpDragOverlayData *)raw;
+    if (!d) return;
+    const UITheme *th = ui_theme();
+    f32 base_fpx = (app && app->text.size > 0.0f) ? app->text.size : 14.0f;
+
+    /* Subtle full-area translucent veil so drop targets read cleanly over dense track lists. */
+    app_rect(app, (f32)bounds.x, (f32)bounds.y, (f32)bounds.w, (f32)bounds.h,
+             draw_color(0, 0, 0, 128));
+
+    DrawColor accent = d->is_warn ? th->warn : (d->is_sf_accent ? th->ok : th->focus_border);
+    DrawColor active_tint = draw_color(accent.r, accent.g, accent.b, 26);
+    DrawColor active_brd = draw_color(accent.r, accent.g, accent.b, 230);
+    DrawColor idle_brd = draw_color(th->border.r, th->border.g, th->border.b, 170);
+
+    i32 act_x = bounds.x + 8;
+    i32 act_y = bounds.y + 8;
+    i32 act_w = Max(160, bounds.w - 16);
+    i32 act_h = Max(120, bounds.h - 16);
+
+    if (d->full_window) {
+        app_rect(app, (f32)act_x, (f32)act_y, (f32)act_w, (f32)act_h, active_tint);
+        mp_draw_box_outline(app, (f32)act_x, (f32)act_y, (f32)act_w, (f32)act_h, 2.0f, active_brd);
+    } else {
+        i32 lx = d->lib_x + 6;
+        i32 ly = d->lib_y + 6;
+        i32 lw = Max(120, d->lib_w - 12);
+        i32 lh = Max(100, d->lib_h - 12);
+        i32 px = d->pl_x + 6;
+        i32 py = d->pl_y + 6;
+        i32 pw = Max(120, d->pl_w - 12);
+        i32 ph = Max(100, d->pl_h - 12);
+
+        if (d->on_playlist) {
+            act_x = px;
+            act_y = py;
+            act_w = pw;
+            act_h = ph;
+            mp_draw_box_outline(app, (f32)lx, (f32)ly, (f32)lw, (f32)lh, 1.0f, idle_brd);
+            app_rect(app, (f32)px, (f32)py, (f32)pw, (f32)ph, active_tint);
+            mp_draw_box_outline(app, (f32)px, (f32)py, (f32)pw, (f32)ph, 2.0f, active_brd);
+        } else {
+            act_x = lx;
+            act_y = ly;
+            act_w = lw;
+            act_h = lh;
+            app_rect(app, (f32)lx, (f32)ly, (f32)lw, (f32)lh, active_tint);
+            mp_draw_box_outline(app, (f32)lx, (f32)ly, (f32)lw, (f32)lh, 2.0f, active_brd);
+            mp_draw_box_outline(app, (f32)px, (f32)py, (f32)pw, (f32)ph, 1.0f, idle_brd);
+        }
+
+        /* Compact inactive-pane hint card so pane-aware dropping is immediately clear. */
+        i32 oth_x = d->on_playlist ? lx : px;
+        i32 oth_y = d->on_playlist ? ly : py;
+        i32 oth_w = d->on_playlist ? lw : pw;
+        i32 oth_h = d->on_playlist ? lh : ph;
+        if (d->other_title[0] && oth_w >= 170 && oth_h >= 90) {
+            i32 hw = Clamp(150, oth_w - 32, 310);
+            i32 hh = 56;
+            i32 hx = oth_x + (oth_w - hw) / 2;
+            i32 hy = oth_y + (oth_h - hh) / 2;
+            DrawColor hbg = draw_color(th->panel_bg.r, th->panel_bg.g, th->panel_bg.b, 232);
+            app_rect(app, (f32)hx, (f32)hy, (f32)hw, (f32)hh, hbg);
+            mp_draw_box_outline(app, (f32)hx, (f32)hy, (f32)hw, (f32)hh, 1.0f, idle_brd);
+            DrawRect hclip = draw_rect(hx + 10, hy + 4, Max(20, hw - 20), hh - 8);
+            char hfit[96];
+            ui_fit_ellipsis_px(app, FONT_BOLD, base_fpx, d->other_title, (f32)(hclip.w - 4), -1.0f, -1.0f, 0, hfit, (i32)sizeof(hfit));
+            app_text(app, (f32)(hx + 12), (f32)(hy + 10), hclip, th->text_muted, UI_BOLD, "%s", hfit);
+            if (d->other_hint[0]) {
+                ui_fit_ellipsis_px(app, FONT_REGULAR, base_fpx, d->other_hint, (f32)(hclip.w - 4), -1.0f, -1.0f, 0, hfit, (i32)sizeof(hfit));
+                app_text(app, (f32)(hx + 12), (f32)(hy + 30), hclip, th->text_dim, 0, "%s", hfit);
+            }
+        }
+    }
+
+    /* Primary Adaptive Action Card inside the active drop target. */
+    i32 nlines = 2;
+    if (d->line1[0]) nlines++;
+    if (d->line2[0]) nlines++;
+    if (d->line3[0]) nlines++;
+    i32 line_step = Max(20, (i32)(base_fpx * 1.55f));
+    i32 cw = Clamp(220, act_w - 36, d->full_window ? 520 : 450);
+    i32 ch = Min(act_h - 20, 26 + nlines * line_step + 12);
+    if (ch < 74) ch = Min(act_h - 8, 74);
+    i32 cx = act_x + (act_w - cw) / 2;
+    i32 cy = act_y + (act_h - ch) / 2;
+
+    DrawColor cbg = draw_color(th->chrome_bg.r, th->chrome_bg.g, th->chrome_bg.b, 248);
+    app_rect(app, (f32)cx, (f32)cy, (f32)cw, (f32)ch, cbg);
+    mp_draw_box_outline(app, (f32)cx, (f32)cy, (f32)cw, (f32)ch, 1.0f, active_brd);
+    app_rect(app, (f32)cx + 1.0f, (f32)cy + 4.0f, 4.0f, Max(8.0f, (f32)ch - 8.0f), active_brd);
+
+    DrawRect cclip = draw_rect(cx + 14, cy + 6, Max(24, cw - 26), Max(24, ch - 12));
+    i32 ty = cy + 12;
+    char fit[160];
+
+    if (d->badge[0]) {
+        ui_fit_ellipsis_px(app, FONT_BOLD, base_fpx, d->badge, (f32)(cclip.w - 4), -1.0f, -1.0f, 0, fit, (i32)sizeof(fit));
+        app_text(app, (f32)(cx + 16), (f32)ty, cclip, accent, UI_BOLD, "%s", fit);
+        ty += line_step;
+    }
+    if (d->title[0] && ty + line_step <= cy + ch - 4) {
+        ui_fit_ellipsis_px(app, FONT_BOLD, base_fpx, d->title, (f32)(cclip.w - 4), -1.0f, -1.0f, 0, fit, (i32)sizeof(fit));
+        app_text(app, (f32)(cx + 16), (f32)ty, cclip, th->text, UI_BOLD, "%s", fit);
+        ty += line_step + 2;
+    }
+    if (d->line1[0] && ty + line_step <= cy + ch - 4) {
+        ui_fit_ellipsis_px(app, FONT_REGULAR, base_fpx, d->line1, (f32)(cclip.w - 4), -1.0f, -1.0f, 0, fit, (i32)sizeof(fit));
+        app_text(app, (f32)(cx + 16), (f32)ty, cclip, th->text_muted, 0, "%s", fit);
+        ty += line_step;
+    }
+    if (d->line2[0] && ty + line_step <= cy + ch - 4) {
+        DrawColor c2 = (d->line3[0] || (!d->is_warn && !d->is_sf_accent && d->line2[0] == '+')) ? th->ok : th->text_dim;
+        ui_fit_ellipsis_px(app, FONT_REGULAR, base_fpx, d->line2, (f32)(cclip.w - 4), -1.0f, -1.0f, 0, fit, (i32)sizeof(fit));
+        app_text(app, (f32)(cx + 16), (f32)ty, cclip, c2, 0, "%s", fit);
+        ty += line_step;
+    }
+    if (d->line3[0] && ty + line_step <= cy + ch - 4) {
+        ui_fit_ellipsis_px(app, FONT_REGULAR, base_fpx, d->line3, (f32)(cclip.w - 4), -1.0f, -1.0f, 0, fit, (i32)sizeof(fit));
+        app_text(app, (f32)(cx + 16), (f32)ty, cclip, th->text_dim, 0, "%s", fit);
+    }
+}
+
 /* ---- Custom-Drawn Interactive Scrubber with Grayed-Out Cropped Slices & Trim Handles ---- */
 typedef struct {
     f32 duration;
@@ -1956,10 +2102,27 @@ internal const char *mp_sf_src_label(const MediaSoundFontEntry *e) {
     return "System";
 }
 
+internal b32 mp_path_eq(const char *a, const char *b) {
+    if (!a) a = "";
+    if (!b) b = "";
+    while (*a && *b) {
+        u8 ca = (u8)*a++;
+        u8 cb = (u8)*b++;
+        if (ca == '\\') ca = '/';
+        if (cb == '\\') cb = '/';
+#ifdef _WIN32
+        if (ca >= 'A' && ca <= 'Z') ca = (u8)(ca + ('a' - 'A'));
+        if (cb >= 'A' && cb <= 'Z') cb = (u8)(cb + ('a' - 'A'));
+#endif
+        if (ca != cb) return 0;
+    }
+    return (*a == '\0' && *b == '\0') ? 1 : 0;
+}
+
 internal const MediaSoundFontEntry *mp_find_sf_entry(const MediaView *v, const char *path) {
     if (!v || !path || !path[0]) return NULL;
     for (u32 i = 0; i < v->sf_count && i < MEDIA_SF_MAX; ++i) {
-        if (cstr_eq(v->sf_entries[i].path, path)) {
+        if (mp_path_eq(v->sf_entries[i].path, path)) {
             return &v->sf_entries[i];
         }
     }
@@ -3245,16 +3408,25 @@ void draw(App *app, AppState *st) {
     if (v->toast_seq != st->last_toast_seq) {
         st->last_toast_seq = v->toast_seq;
         if (v->toast_text[0]) {
+            b32 has_sf_drop = (v->toast_kind == MEDIA_TOAST_SF && v->toast_badge[0] &&
+                               v->toast_drop_x >= 0.0f && v->toast_drop_y >= 0.0f) ? 1 : 0;
+            b32 sf_dd_visible = (v->has_track && v->track_format == MEDIA_FMT_MIDI &&
+                                 st->modal == MODAL_NONE) ? 1 : 0;
             st->toast_kind = v->toast_kind;
-            s8_copy_z(s8_from_cstr(v->toast_text), st->toast_text, sizeof(st->toast_text));
             s8_copy_z(s8_from_cstr(v->toast_badge), st->toast_badge, sizeof(st->toast_badge));
-            st->toast_duration = (v->toast_kind == MEDIA_TOAST_ERR) ? 3.8f : 2.8f;
-            st->toast_timer = st->toast_duration;
-            if (v->toast_kind == MEDIA_TOAST_SF && v->toast_badge[0] &&
-                v->toast_drop_x >= 0.0f && v->toast_drop_y >= 0.0f) {
+            /* When on a MIDI track with the SoundFont dropdown visible, animate the pill straight
+             * into the dropdown and skip the redundant toast. Otherwise show a clean bottom-right toast. */
+            if (has_sf_drop && sf_dd_visible) {
                 st->sf_fly_x0 = v->toast_drop_x;
                 st->sf_fly_y0 = v->toast_drop_y;
                 st->sf_fly_t = 1.0f;
+                st->toast_text[0] = '\0';
+                st->toast_timer = 0.0f;
+            } else {
+                st->sf_fly_t = 0.0f;
+                s8_copy_z(s8_from_cstr(v->toast_text), st->toast_text, sizeof(st->toast_text));
+                st->toast_duration = (v->toast_kind == MEDIA_TOAST_ERR) ? 3.8f : 2.8f;
+                st->toast_timer = st->toast_duration;
             }
         }
     }
@@ -5061,7 +5233,7 @@ void draw(App *app, AppState *st) {
         sf_n++;
 
         b32 ovr_is_opl3 = (v->track_sf_is_override && cstr_eq(v->track_sf_override_ref, MEDIA_SF_OPL3_REF)) ? 1 : 0;
-        if (!g_is_opl3 || ovr_is_opl3) {
+        if (!g_is_opl3) {
             s8_copy_z(s8_lit("OPL3 FM (Built-in)"), g_mp_sf_lbl_buf[sf_n], sizeof(g_mp_sf_lbl_buf[sf_n]));
             g_mp_sf_lbls[sf_n] = g_mp_sf_lbl_buf[sf_n];
             mp_format_opl3_tooltip("Click to use built-in OPL3 FM for this song",
@@ -5074,8 +5246,8 @@ void draw(App *app, AppState *st) {
 
         for (u32 i = 0; i < v->sf_count && i < MEDIA_SF_MAX; ++i) {
             const MediaSoundFontEntry *e = &v->sf_entries[i];
-            b32 is_ovr = (v->track_sf_is_override && cstr_eq(v->track_sf_override_ref, e->path)) ? 1 : 0;
-            if (ge && cstr_eq(ge->path, e->path) && !is_ovr) continue;
+            if (ge && mp_path_eq(ge->path, e->path)) continue;
+            b32 is_ovr = (v->track_sf_is_override && mp_path_eq(v->track_sf_override_ref, e->path)) ? 1 : 0;
             if (e->missing) {
                 cstr_fmt(g_mp_sf_lbl_buf[sf_n], sizeof(g_mp_sf_lbl_buf[sf_n]), "%s (missing)", e->name);
             } else {
@@ -5164,7 +5336,10 @@ void draw(App *app, AppState *st) {
             }
         }
 
-        if (v->track_sf_is_override && !v->track_sf_missing && win_w >= 860) {
+        b32 ovr_matches_global = (v->track_sf_is_override &&
+                                  ((g_is_opl3 && cstr_eq(v->track_sf_override_ref, MEDIA_SF_OPL3_REF)) ||
+                                   (ge && mp_path_eq(ge->path, v->track_sf_override_ref)))) ? 1 : 0;
+        if (v->track_sf_is_override && !ovr_matches_global && !v->track_sf_missing && win_w >= 860) {
             ui_push_font_px(app, 12.0f);
             f32 sd_w = ui_measure_text_px(app, FONT_REGULAR, 12.0f, "Set Default", -1) + 14.0f;
             UIWidget *btn_sd = ui_button(app, "mp_sf_set_def", "Set Default");
@@ -5417,16 +5592,16 @@ void draw(App *app, AppState *st) {
         mp_draw_help_modal(app, st);
     }
 
-    /* Non-blocking Tufte Toast & Animated SoundFont Drop-to-Dropdown Pill. */
-    i32 toast_x = view_x + win_w / 2;
-    i32 toast_y = Max(view_y + 12, scrub_y - 36);
-    if (st->toast_timer > 0.0f && st->toast_text[0]) {
+    /* Non-blocking Tufte Toast (bottom-right) & Animated SoundFont Drop-to-Dropdown Pill. */
+    i32 toast_x = view_x + win_w - 110;
+    i32 toast_y = Max(view_y + 12, scrub_y - 24);
+    if (!v->drag_hover_active && st->toast_timer > 0.0f && st->toast_text[0]) {
         f32 t_alpha = (st->toast_timer < 0.45f) ? (st->toast_timer / 0.45f) : 1.0f;
         f32 tw = ui_measure_text_px(app, FONT_REGULAR, live_font_px, st->toast_text, -1);
-        i32 bw = Clamp(160, (i32)(tw + 32.0f), Max(200, win_w - 32));
+        i32 bw = Clamp(160, (i32)(tw + 32.0f), Max(200, win_w - 24));
         i32 bh = Max(28, (i32)(live_font_px * 1.9f));
-        i32 bx = Clamp(view_x + 8, view_x + (win_w - bw) / 2, view_x + win_w - bw - 8);
-        i32 by = Max(view_y + 12, scrub_y - bh - 8);
+        i32 bx = Clamp(view_x + 8, view_x + win_w - bw - 12, view_x + win_w - bw - 8);
+        i32 by = Max(view_y + 12, scrub_y - bh - 10);
         toast_x = bx + bw / 2;
         toast_y = by + bh / 2;
         UIWidget *tw_w = ui_column(app, "mp_toast");
@@ -5442,7 +5617,7 @@ void draw(App *app, AppState *st) {
         s8_copy_z(s8_from_cstr(st->toast_text), td.text, sizeof(td.text));
         ui_custom_draw(app, tw_w, mp_draw_toast_overlay, &td, sizeof(td));
     }
-    if (st->sf_fly_t > 0.0f && st->toast_badge[0]) {
+    if (!v->drag_hover_active && st->sf_fly_t > 0.0f && st->toast_badge[0]) {
         f32 p = 1.0f - Clamp(0.0f, st->sf_fly_t, 1.0f);
         f32 inv = 1.0f - p;
         f32 ease = 1.0f - inv * inv * inv;
@@ -5472,6 +5647,182 @@ void draw(App *app, AppState *st) {
         ui_custom_draw(app, fly_w, mp_draw_sf_fly_pill, &fd, sizeof(fd));
     }
 
+    /* Adaptive OS Drag-Hover Overlay (explains exact drop action by filetype and target pane). */
+    if (v->drag_hover_active) {
+        MpDragOverlayData dd;
+        MemoryZero(&dd, sizeof(dd));
+        dd.lib_x = view_x;
+        dd.lib_y = main_y;
+        dd.lib_w = lib_w;
+        dd.lib_h = main_h;
+        dd.pl_x = pl_x;
+        dd.pl_y = main_y;
+        dd.pl_w = pl_w;
+        dd.pl_h = main_h;
+        b32 on_pl = (v->drag_hover_x >= (f32)pl_x && v->drag_hover_x < (f32)(pl_x + pl_w) &&
+                     v->drag_hover_y >= (f32)main_y && v->drag_hover_y < (f32)(main_y + main_h)) ? 1 : 0;
+        dd.on_playlist = on_pl;
+
+        b32 known = v->drag_hover_known ? 1 : 0;
+        u32 nf = v->drag_hover_folders;
+        u32 na = v->drag_hover_audio;
+        u32 ns = v->drag_hover_sf;
+        u32 ni = v->drag_hover_ignored;
+        const char *plus = v->drag_hover_capped ? "+" : "";
+        b32 sf_only = (known && ns > 0u && na == 0u && nf == 0u) ? 1 : 0;
+        b32 none_ok = (known && na == 0u && ns == 0u && nf == 0u) ? 1 : 0;
+        dd.full_window = (sf_only || none_ok) ? 1 : 0;
+        dd.is_sf_accent = sf_only;
+        dd.is_warn = none_ok;
+
+        /* Format sample SoundFont list when needed. */
+        char sf_list[128];
+        sf_list[0] = '\0';
+        if (v->drag_hover_sf_sample_n == 1u) {
+            s8_copy_z(s8_from_cstr(v->drag_hover_sf_samples[0]), sf_list, sizeof(sf_list));
+        } else if (v->drag_hover_sf_sample_n >= 2u) {
+            if (ns > 2u) {
+                cstr_fmt(sf_list, sizeof(sf_list), "%s, %s +%u%s more",
+                         v->drag_hover_sf_samples[0], v->drag_hover_sf_samples[1], ns - 2u, plus);
+            } else {
+                cstr_fmt(sf_list, sizeof(sf_list), "%s, %s",
+                         v->drag_hover_sf_samples[0], v->drag_hover_sf_samples[1]);
+            }
+        }
+
+        /* Format sample audio list when needed. */
+        char au_list[140];
+        au_list[0] = '\0';
+        if (v->drag_hover_audio_sample_n == 1u) {
+            s8_copy_z(s8_from_cstr(v->drag_hover_audio_samples[0]), au_list, sizeof(au_list));
+        } else if (v->drag_hover_audio_sample_n == 2u) {
+            cstr_fmt(au_list, sizeof(au_list), "%s, %s",
+                     v->drag_hover_audio_samples[0], v->drag_hover_audio_samples[1]);
+        } else if (v->drag_hover_audio_sample_n >= 3u) {
+            cstr_fmt(au_list, sizeof(au_list), "%s, %s, %s",
+                     v->drag_hover_audio_samples[0], v->drag_hover_audio_samples[1], v->drag_hover_audio_samples[2]);
+        }
+
+        if (sf_only) {
+            s8_copy_z(s8_lit("SOUNDFONT"), dd.badge, sizeof(dd.badge));
+            if (ns == 1u) s8_copy_z(s8_lit("Add SoundFont"), dd.title, sizeof(dd.title));
+            else cstr_fmt(dd.title, sizeof(dd.title), "Add %u%s SoundFonts", ns, plus);
+            if (sf_list[0]) s8_copy_z(s8_from_cstr(sf_list), dd.line1, sizeof(dd.line1));
+            if (v->has_track && v->track_format == MEDIA_FMT_MIDI) {
+                s8_copy_z(s8_lit("Activates immediately on the current MIDI track"), dd.line2, sizeof(dd.line2));
+            } else {
+                s8_copy_z(s8_lit("Registers in the MIDI SoundFont picker"), dd.line2, sizeof(dd.line2));
+            }
+            if (ni > 0u) {
+                cstr_fmt(dd.line3, sizeof(dd.line3), "%u%s non-audio %s will be skipped",
+                         ni, plus, (ni == 1u && !v->drag_hover_capped) ? "file" : "files");
+            }
+        } else if (none_ok) {
+            s8_copy_z(s8_lit("UNSUPPORTED"), dd.badge, sizeof(dd.badge));
+            s8_copy_z(s8_lit("No Supported Audio or SoundFont Files"), dd.title, sizeof(dd.title));
+            cstr_fmt(dd.line1, sizeof(dd.line1), "%u%s unsupported %s will be ignored",
+                     ni > 0u ? ni : v->drag_hover_items, plus,
+                     ((ni > 0u ? ni : v->drag_hover_items) == 1u && !v->drag_hover_capped) ? "file" : "files");
+            s8_copy_z(s8_lit("Supports MP3, FLAC, OGG, Opus, WAV, MIDI, M4A, WebM, SF2/SF3"),
+                      dd.line2, sizeof(dd.line2));
+        } else if (!known) {
+            s8_copy_z(on_pl ? s8_lit("PLAYLIST") : s8_lit("LIBRARY"), dd.badge, sizeof(dd.badge));
+            if (on_pl) {
+                s8_copy_z(s8_lit("Queue Folders or Songs in Playlist"), dd.title, sizeof(dd.title));
+                s8_copy_z(s8_lit("Audio files are queued; SoundFonts (.sf2/.sf3) are added"), dd.line1, sizeof(dd.line1));
+                s8_copy_z(s8_lit("Non-audio files are skipped automatically"), dd.line2, sizeof(dd.line2));
+                s8_copy_z(s8_lit("LIBRARY"), dd.other_title, sizeof(dd.other_title));
+                s8_copy_z(s8_lit("Drop here to switch folder or pin songs"), dd.other_hint, sizeof(dd.other_hint));
+            } else {
+                s8_copy_z(s8_lit("Switch Library Folder or Add Songs"), dd.title, sizeof(dd.title));
+                s8_copy_z(s8_lit("Folders switch your Library; loose songs pin alongside it"), dd.line1, sizeof(dd.line1));
+                s8_copy_z(s8_lit("SoundFonts (.sf2/.sf3) register in the MIDI picker"), dd.line2, sizeof(dd.line2));
+                s8_copy_z(s8_lit("PLAYLIST"), dd.other_title, sizeof(dd.other_title));
+                s8_copy_z(s8_lit("Drop here to queue folders or songs instead"), dd.other_hint, sizeof(dd.other_hint));
+            }
+        } else {
+            s8_copy_z(on_pl ? s8_lit("PLAYLIST") : s8_lit("LIBRARY"), dd.badge, sizeof(dd.badge));
+            if (nf > 0u) {
+                if (on_pl) {
+                    if (nf == 1u && v->drag_hover_first_folder[0]) {
+                        cstr_fmt(dd.title, sizeof(dd.title), "Queue Folder \"%s\" in Playlist", v->drag_hover_first_folder);
+                    } else {
+                        cstr_fmt(dd.title, sizeof(dd.title), "Queue %u Folders in Playlist", nf);
+                    }
+                    s8_copy_z(s8_lit("LIBRARY"), dd.other_title, sizeof(dd.other_title));
+                    s8_copy_z(s8_lit("Drop here to switch Library folder instead"), dd.other_hint, sizeof(dd.other_hint));
+                } else {
+                    if (v->drag_hover_first_folder[0]) {
+                        cstr_fmt(dd.title, sizeof(dd.title), "Switch Library to \"%s\"", v->drag_hover_first_folder);
+                    } else {
+                        s8_copy_z(s8_lit("Switch Library Folder"), dd.title, sizeof(dd.title));
+                    }
+                    s8_copy_z(s8_lit("PLAYLIST"), dd.other_title, sizeof(dd.other_title));
+                    s8_copy_z(s8_lit("Drop here to queue folder in Playlist instead"), dd.other_hint, sizeof(dd.other_hint));
+                }
+            } else {
+                if (on_pl) {
+                    if (na == 1u) s8_copy_z(s8_lit("Queue 1 Song in Playlist"), dd.title, sizeof(dd.title));
+                    else cstr_fmt(dd.title, sizeof(dd.title), "Queue %u%s Songs in Playlist", na, plus);
+                    s8_copy_z(s8_lit("LIBRARY"), dd.other_title, sizeof(dd.other_title));
+                    s8_copy_z(s8_lit("Drop here to pin songs in Library instead"), dd.other_hint, sizeof(dd.other_hint));
+                } else {
+                    if (na == 1u) s8_copy_z(s8_lit("Add 1 Song to Library"), dd.title, sizeof(dd.title));
+                    else cstr_fmt(dd.title, sizeof(dd.title), "Add %u%s Songs to Library", na, plus);
+                    s8_copy_z(s8_lit("PLAYLIST"), dd.other_title, sizeof(dd.other_title));
+                    s8_copy_z(s8_lit("Drop here to queue songs in Playlist instead"), dd.other_hint, sizeof(dd.other_hint));
+                }
+            }
+
+            if (na > 0u) {
+                if (nf == 0u && na <= 3u && au_list[0]) {
+                    s8_copy_z(s8_from_cstr(au_list), dd.line1, sizeof(dd.line1));
+                } else if (au_list[0]) {
+                    cstr_fmt(dd.line1, sizeof(dd.line1), "%u%s audio %s (%s%s)",
+                             na, plus, (na == 1u && !v->drag_hover_capped) ? "file" : "files",
+                             au_list, (na > v->drag_hover_audio_sample_n || v->drag_hover_capped) ? ", ..." : "");
+                } else {
+                    cstr_fmt(dd.line1, sizeof(dd.line1), "%u%s audio %s will be %s",
+                             na, plus, (na == 1u && !v->drag_hover_capped) ? "file" : "files",
+                             on_pl ? "queued" : "loaded");
+                }
+            } else if (nf > 0u) {
+                s8_copy_z(s8_lit("No audio files found in this folder"), dd.line1, sizeof(dd.line1));
+            }
+
+            if (ns > 0u) {
+                if (sf_list[0]) {
+                    cstr_fmt(dd.line2, sizeof(dd.line2), "+ %u%s %s (%s) -> MIDI picker",
+                             ns, plus, (ns == 1u && !v->drag_hover_capped) ? "SoundFont" : "SoundFonts", sf_list);
+                } else {
+                    cstr_fmt(dd.line2, sizeof(dd.line2), "+ %u%s %s -> MIDI picker",
+                             ns, plus, (ns == 1u && !v->drag_hover_capped) ? "SoundFont" : "SoundFonts");
+                }
+                if (ni > 0u) {
+                    cstr_fmt(dd.line3, sizeof(dd.line3), "%u%s non-audio %s will be skipped",
+                             ni, plus, (ni == 1u && !v->drag_hover_capped) ? "file" : "files");
+                }
+            } else if (ni > 0u) {
+                cstr_fmt(dd.line2, sizeof(dd.line2), "%u%s non-audio %s will be skipped",
+                         ni, plus, (ni == 1u && !v->drag_hover_capped) ? "file" : "files");
+            } else if (on_pl) {
+                s8_copy_z(s8_lit("Appends to Playlist without changing your Library folder"), dd.line2, sizeof(dd.line2));
+            } else if (nf > 0u) {
+                s8_copy_z(s8_lit("Switches the Library directory (Ctrl+Z to undo)"), dd.line2, sizeof(dd.line2));
+            } else {
+                s8_copy_z(s8_lit("Pinned alongside your current folder (files are not moved)"), dd.line2, sizeof(dd.line2));
+            }
+        }
+
+        UIWidget *ov_w = ui_column(app, "mp_drag_ov");
+        ov_w->flags |= UI_FLOATING | UI_POPUP | UI_PASS_THROUGH;
+        ov_w->x = view_x;
+        ov_w->y = main_y;
+        ov_w->width = ui_px((f32)win_w);
+        ov_w->height = ui_px((f32)main_h);
+        ui_custom_draw(app, ov_w, mp_draw_drag_hover_overlay, &dd, sizeof(dd));
+    }
+
     /* Dynamic Window Title & OS Taskbar Media State (computed after actions/buttons for zero lag). */
     if (v->has_track && v->track_name[0]) {
         cstr_fmt(st->title_buf, sizeof(st->title_buf), "Music Player \xe2\x80\x94 %s%s",
@@ -5491,6 +5842,7 @@ void draw(App *app, AppState *st) {
                                 !font_changed && !prof_preview_changed &&
                                 !media_cmd_sent && !scroll_anim &&
                                 st->toast_timer <= 0.0f && st->sf_fly_t <= 0.0f &&
+                                !v->drag_hover_active &&
                                 hover_part == 0 && !show_wave && !st->col_menu_open &&
                                 st->drag_mode == DRAG_NONE);
 }
