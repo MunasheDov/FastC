@@ -28,9 +28,9 @@
 
 /* ---- Multi-size Font Atlas (6 independent slots so per-call font tags never thrash) ---- */
 #ifdef USE_FREETYPE
-#define FONT_ATLAS_W 512
-#define FONT_ATLAS_H 512
-#define FONT_GLYPH_CAP 1024 /* power of two (supports ASCII + Cyrillic + CJK) */
+#define FONT_ATLAS_W 1024
+#define FONT_ATLAS_H 1024
+#define FONT_GLYPH_CAP 1024 /* power of two (supports ASCII + Cyrillic + CJK + 2x HiDPI) */
 typedef struct {
     u32     codepoint;
     FT_UInt glyph_index;
@@ -97,6 +97,8 @@ static int        g_vsync_active = 0;
 static WindowGeometry g_win_geom;
 static int        g_suppress_initial_app_resize = 0;
 static int        g_work_x = 0, g_work_y = 0, g_work_w = 1280, g_work_h = 800;
+static float      g_dpi_scale = 1.0f;
+static int        g_phys_w = 0, g_phys_h = 0;
 
 int backend_has_vsync(void) { return g_vsync_active; }
 int backend_is_minimized(void) { return 0; }
@@ -285,11 +287,11 @@ static void ft_upload_if_dirty(BakedFont *bf) {
 
 static void flush_text_if_bound(GLuint tex);
 
-static void bake_font(BakedFont *bf, float px) {
+static void bake_font(BakedFont *bf, float logical_px) {
     if (!bf->ttf_data || !g_ft_lib) return;
-    px = floorf(px + 0.5f);
+    float px = floorf(logical_px * g_dpi_scale + 0.5f);
     if (px < 8.0f) px = 8.0f;
-    if (px > 64.0f) px = 64.0f;
+    if (px > 128.0f) px = 128.0f;
     if (bf->baked_px == px && bf->face) return;
     flush_text_if_bound(bf->tex);
 
@@ -503,14 +505,14 @@ float backend_measure_text(i32 font_tag, float font_px, const char *text, i32 le
         w += g->xadvance;
         prev_gid = g->glyph_index;
     }
-    return w;
+    return w / g_dpi_scale;
 #else
     float w = 0.0f;
     for (i32 i = 0; i < len && text[i]; i++) {
         unsigned char ch = (unsigned char)text[i];
         if (ch >= 32 && ch < 128) w += bf->cdata[ch - 32].xadvance;
     }
-    return w;
+    return w / g_dpi_scale;
 #endif
 }
 
@@ -650,7 +652,44 @@ static void gl_draw_rect_grad(float x, float y, float w, float h, DrawColor top,
     if (g_text_count) text_flush();
     if (g_sdf.count) sdf_flush();
     if (g_solid_count == SOLID_BATCH_CAP) solid_flush();
-    g_solid_quads[g_solid_count++] = (SolidQuad){ x, y, w, h, top, bot };
+    float s = g_dpi_scale;
+    float x0 = floorf(x * s + 0.5f);
+    float y0 = floorf(y * s + 0.5f);
+    float x1 = floorf((x + w) * s + 0.5f);
+    float y1 = floorf((y + h) * s + 0.5f);
+    if (x1 <= x0) x1 = x0 + 1.0f;
+    if (y1 <= y0) y1 = y0 + 1.0f;
+    g_solid_quads[g_solid_count++] = (SolidQuad){ x0, y0, x1 - x0, y1 - y0, top, bot };
+}
+
+static void sdf_push_logical(DrawSDFRect r) {
+    if (!(r.w > 0.0f && r.h > 0.0f)) return;
+    float s = g_dpi_scale;
+    r.x *= s;
+    r.y *= s;
+    r.w *= s;
+    r.h *= s;
+    r.radii[0] *= s;
+    r.radii[1] *= s;
+    r.radii[2] *= s;
+    r.radii[3] *= s;
+    if (r.border > 0.0f) r.border = Max(1.0f, floorf(r.border * s + 0.5f));
+    if (r.softness > 1.25f) r.softness *= s;
+    else r.softness = 0.65f;
+    sdf_push(r);
+}
+
+static void gl_set_scissor_logical(int x, int y, int w, int h) {
+    float s = g_dpi_scale;
+    int px0 = (int)floorf((float)x * s + 0.5f);
+    int py0 = (int)floorf((float)y * s + 0.5f);
+    int px1 = (int)floorf((float)(x + w) * s + 0.5f);
+    int py1 = (int)floorf((float)(y + h) * s + 0.5f);
+    px0 = Clamp(0, px0, g_phys_w);
+    py0 = Clamp(0, py0, g_phys_h);
+    px1 = Clamp(px0, px1, g_phys_w);
+    py1 = Clamp(py0, py1, g_phys_h);
+    glScissor(px0, g_phys_h - py1, px1 - px0, py1 - py0);
 }
 
 static void gl_draw_rect(float x, float y, float w, float h, DrawColor c) {
@@ -693,8 +732,8 @@ static void gl_draw_text(i32 font_tag, float x, float y, float font_px, const ch
     g_text_tex = bf->tex;
     const unsigned char *s = (const unsigned char *)str;
     const unsigned char *end = s + strlen(str);
-    float pen_x = floorf(x);
-    float base_y = floorf(y) + bf->ascent;
+    float pen_x = floorf(x * g_dpi_scale + 0.5f);
+    float base_y = floorf(y * g_dpi_scale + 0.5f) + bf->ascent;
     FT_UInt prev_gid = 0;
     int has_kern = bf->face && !bf->is_mono && FT_HAS_KERNING(bf->face);
     for (const unsigned char *p = s; p < end && *p; ) {
@@ -739,16 +778,20 @@ static void gl_draw_text(i32 font_tag, float x, float y, float font_px, const ch
 }
 
 static void begin_frame(int win_w, int win_h) {
-    glViewport(0, 0, win_w, win_h);
+    int pw = g_phys_w > 0 ? g_phys_w : Max(1, (int)floorf((float)win_w * g_dpi_scale + 0.5f));
+    int ph = g_phys_h > 0 ? g_phys_h : Max(1, (int)floorf((float)win_h * g_dpi_scale + 0.5f));
+    g_phys_w = pw;
+    g_phys_h = ph;
+    glViewport(0, 0, pw, ph);
     glMatrixMode(GL_PROJECTION);
     glLoadIdentity();
-    glOrtho(0, win_w, win_h, 0, -1, 1);
+    glOrtho(0, pw, ph, 0, -1, 1);
     glMatrixMode(GL_MODELVIEW);
     glLoadIdentity();
     glEnable(GL_BLEND);
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
     glEnable(GL_SCISSOR_TEST);
-    glScissor(0, 0, win_w, win_h);
+    glScissor(0, 0, pw, ph);
 
     glClearColor(23.0f / 255.0f, 25.0f / 255.0f, 29.0f / 255.0f, 1.0f);
     glClear(GL_COLOR_BUFFER_BIT);
@@ -771,15 +814,15 @@ static void render_draw_stream(const DrawStream *ds, int win_w, int win_h, float
                 } else {
                     if (g_text_count) text_flush();
                     if (g_solid_count) solid_flush();
-                    sdf_push(cmd->u.sdf.rect);
+                    sdf_push_logical(cmd->u.sdf.rect);
                 }
                 break;
             case DRAW_CMD_CLIP: {
                 DrawRect r = cmd->u.clip.rect;
                 if (r.w >= DRAW_STREAM_UNCLIPPED || r.h >= DRAW_STREAM_UNCLIPPED) {
-                    glScissor(0, 0, win_w, win_h);
+                    glScissor(0, 0, g_phys_w, g_phys_h);
                 } else {
-                    glScissor(r.x, win_h - (r.y + r.h), r.w, r.h);
+                    gl_set_scissor_logical(r.x, r.y, r.w, r.h);
                 }
                 break;
             }
@@ -796,7 +839,7 @@ static void render_draw_stream(const DrawStream *ds, int win_w, int win_h, float
             }
             case DRAW_CMD_ICON: {
                 if (cmd->u.icon.id > UI_ICON_NONE) {
-                    gl_draw_ui_icon(cmd->u.icon.id, cmd->u.icon.rect, cmd->u.icon.color);
+                    gl_draw_ui_icon(cmd->u.icon.id, cmd->u.icon.rect, cmd->u.icon.color, g_dpi_scale);
                 }
                 break;
             }
@@ -843,15 +886,15 @@ static void render_overlays(const FrameOutput *out, Vec2 mp, int win_w, int win_
         DrawColor shadow = {0, 0, 0, 128};
         DrawColor fill = {24, 28, 36, 248};
         DrawColor border = {76, 86, 104, 255};
-        sdf_push((DrawSDFRect){
+        sdf_push_logical((DrawSDFRect){
             x - 2.0f, y + 3.0f, bw + 4.0f, bh + 4.0f,
             {shadow, shadow, shadow, shadow}, {5.0f, 5.0f, 5.0f, 5.0f}, 0.0f, 6.0f
         });
-        sdf_push((DrawSDFRect){
+        sdf_push_logical((DrawSDFRect){
             x, y, bw, bh,
             {fill, fill, fill, fill}, {3.5f, 3.5f, 3.5f, 3.5f}, 0.0f, 0.75f
         });
-        sdf_push((DrawSDFRect){
+        sdf_push_logical((DrawSDFRect){
             x, y, bw, bh,
             {border, border, border, border}, {3.5f, 3.5f, 3.5f, 3.5f}, 1.0f, 0.65f
         });
@@ -1110,7 +1153,7 @@ static void render_launcher(int w, int h) {
     gl_draw_rect(list.x, list.y, list.w, list.h, card);
     render_flush_all();
     glEnable(GL_SCISSOR_TEST);
-    glScissor(list.x, h - list.y - list.h, list.w, list.h);
+    gl_set_scissor_logical(list.x, list.y, list.w, list.h);
     if (!n) gl_draw_text(0, (float)(list.x + 12), (float)(list.y + 12), 14, "No apps discovered in apps/*", muted);
     for (int row = 0; row < list.h / LAUNCH_ROW && launch_first + row < n; ++row) {
         int i = launch_first + row, y = list.y + row * LAUNCH_ROW;
@@ -1153,7 +1196,7 @@ static void render_launcher(int w, int h) {
                      (err_title && *err_title) ? err_title : "Launch / Runtime Error", err_hdr);
         render_flush_all();
         glEnable(GL_SCISSOR_TEST);
-        glScissor(right.x + 8, h - (ry + eh - 6), Max(1, right.w - 16), Max(1, eh - 32));
+        gl_set_scissor_logical(right.x + 8, ry + 26, Max(1, right.w - 16), Max(1, eh - 32));
         gl_draw_wrapped_lines(FONT_MONO, right.x + 12, ry + 30, right.w - 24, 16, 12.5f,
                               err_detail, err_fg, (eh - 36) / 16);
         render_flush_all();
@@ -1173,7 +1216,7 @@ static void render_launcher(int w, int h) {
         gl_draw_text(1, (float)(right.x + 10), (float)(ry + 6), 13, log_hdr, fg);
         render_flush_all();
         glEnable(GL_SCISSOR_TEST);
-        glScissor(right.x + 4, h - (ry + rh - 4), Max(1, right.w - 8), Max(1, rh - 34));
+        gl_set_scissor_logical(right.x + 4, ry + 30, Max(1, right.w - 8), Max(1, rh - 34));
         int log_y = ry + 34;
         int line_h = 18;
         int max_rows = Max(1, (rh - 40) / line_h);
@@ -1235,8 +1278,10 @@ void backend_present(const DrawStream *ds, const FrameOutput *out, Vec2 mp, int 
         if (desired_w && desired_h && (desired_w != win_w || desired_h != win_h) &&
             !(first_report && g_suppress_initial_app_resize) &&
             g_win_geom.maximized == 0) {
-            int cw = Clamp(HOST_WIN_MIN_W, desired_w, Max(HOST_WIN_MIN_W, g_work_w));
-            int ch = Clamp(HOST_WIN_MIN_H, desired_h, Max(HOST_WIN_MIN_H, g_work_h));
+            int pw = (int)floorf((float)desired_w * g_dpi_scale + 0.5f);
+            int ph = (int)floorf((float)desired_h * g_dpi_scale + 0.5f);
+            int cw = Clamp(HOST_WIN_MIN_W, pw, Max(HOST_WIN_MIN_W, g_work_w));
+            int ch = Clamp(HOST_WIN_MIN_H, ph, Max(HOST_WIN_MIN_H, g_work_h));
             XResizeWindow(g_dpy, g_win, (unsigned)cw, (unsigned)ch);
         }
     }
@@ -1265,14 +1310,18 @@ void backend_present(const DrawStream *ds, const FrameOutput *out, Vec2 mp, int 
 #ifndef FASTC_STANDALONE
     {
         int rec_w = 0, rec_h = 0;
-        if (recorder_want_frame(win_w, win_h, platform_now_sec(), &rec_w, &rec_h)) {
+        int cap_w = g_phys_w > 0 ? g_phys_w : win_w;
+        int cap_h = g_phys_h > 0 ? g_phys_h : win_h;
+        if (recorder_want_frame(cap_w, cap_h, platform_now_sec(), &rec_w, &rec_h)) {
             unsigned char *rec_buf = recorder_begin_capture(rec_w, rec_h);
             if (rec_buf) {
                 fastc_prof_begin("recorder_read_pixels");
                 glPixelStorei(GL_PACK_ALIGNMENT, 1);
-                glReadPixels(0, win_h - rec_h, rec_w, rec_h, GL_RGBA, GL_UNSIGNED_BYTE, rec_buf);
+                glReadPixels(0, cap_h - rec_h, rec_w, rec_h, GL_RGBA, GL_UNSIGNED_BYTE, rec_buf);
                 fastc_prof_end();
-                recorder_submit_capture(rec_buf, rec_w, rec_h, (int)mp.x, (int)mp.y);
+                recorder_submit_capture(rec_buf, rec_w, rec_h,
+                                        (int)(mp.x * g_dpi_scale + 0.5f),
+                                        (int)(mp.y * g_dpi_scale + 0.5f));
             }
         }
     }
@@ -1286,7 +1335,12 @@ void backend_present(const DrawStream *ds, const FrameOutput *out, Vec2 mp, int 
 
 #ifndef FASTC_STANDALONE
 int backend_save_screenshot(const char *path, int w, int h) {
-    if (g_headless || !path || !path[0] || w <= 0 || h <= 0) return 0;
+    if (g_headless || !path || !path[0]) return 0;
+    if (g_phys_w > 0 && g_phys_h > 0) {
+        w = g_phys_w;
+        h = g_phys_h;
+    }
+    if (w <= 0 || h <= 0) return 0;
     usize row_bytes = (usize)w * 3;
     unsigned char *pix = (unsigned char *)malloc(row_bytes * (usize)h);
     if (!pix) return 0;
@@ -1417,13 +1471,53 @@ static void query_frame_extents(int *out_left, int *out_top) {
     if (data) XFree(data);
 }
 
+static float x11_detect_dpi_scale(Display *dpy) {
+    char buf[64];
+    if (os_env_get("FASTC_DPI_SCALE", buf, sizeof(buf)) && buf[0]) {
+        f64 ev = 0.0;
+        if (s8_parse_f64(s8_from_cstr(buf), &ev) && ev >= 1.0 && ev <= 4.0) return (float)ev;
+    }
+    if (os_env_get("GDK_SCALE", buf, sizeof(buf)) && buf[0]) {
+        f64 ev = 0.0;
+        if (s8_parse_f64(s8_from_cstr(buf), &ev) && ev > 1.03 && ev <= 4.0) return (float)ev;
+    }
+    if (os_env_get("QT_SCALE_FACTOR", buf, sizeof(buf)) && buf[0]) {
+        f64 ev = 0.0;
+        if (s8_parse_f64(s8_from_cstr(buf), &ev) && ev > 1.03 && ev <= 4.0) return (float)ev;
+    }
+    if (dpy) {
+        char *rm = XResourceManagerString(dpy);
+        if (rm) {
+            const char *p = strstr(rm, "Xft.dpi:");
+            if (p) {
+                p += 8;
+                while (*p == ' ' || *p == '\t') p++;
+                f64 dpi = 0.0;
+                const char *q = p;
+                while ((*q >= '0' && *q <= '9') || *q == '.') q++;
+                if (q > p && s8_parse_f64(s8_from_parts((const u8 *)p, (isize)(q - p)), &dpi) &&
+                    dpi >= 72.0 && dpi <= 480.0) {
+                    float s = (float)(dpi / 96.0);
+                    if (fabsf(s - 1.0f) < 0.03f) s = 1.0f;
+                    return Clamp(1.0f, s, 4.0f);
+                }
+            }
+        }
+    }
+    return 1.0f;
+}
+
 static void sync_window_geometry(void) {
     if (g_headless || !g_dpy || !g_win) return;
     XWindowAttributes xa;
     if (!XGetWindowAttributes(g_dpy, g_win, &xa)) return;
-    if (xa.width != g_rt.win_w || xa.height != g_rt.win_h) {
-        g_rt.win_w = xa.width;
-        g_rt.win_h = xa.height;
+    int lw = Max(1, (int)floorf((float)xa.width / g_dpi_scale + 0.5f));
+    int lh = Max(1, (int)floorf((float)xa.height / g_dpi_scale + 0.5f));
+    g_phys_w = xa.width;
+    g_phys_h = xa.height;
+    if (lw != g_rt.win_w || lh != g_rt.win_h) {
+        g_rt.win_w = lw;
+        g_rt.win_h = lh;
         g_rt.in.pending_resized = 1;
     }
     if (xa.map_state != IsViewable) return;
@@ -1473,6 +1567,9 @@ int backend_get_window_geometry(WindowGeometry *out) {
 /* ---- Backend Lifecycle & Event Pump ---- */
 int backend_init(int headless, int win_w, int win_h) {
     g_headless = headless;
+    g_dpi_scale = 1.0f;
+    g_phys_w = win_w;
+    g_phys_h = win_h;
     g_desired_w = g_desired_h = 0;
     g_suppress_initial_app_resize = g_rt.sup.win_geometry_restored ? 1 : 0;
     memset(&g_win_geom, 0, sizeof(g_win_geom));
@@ -1491,6 +1588,7 @@ int backend_init(int headless, int win_w, int win_h) {
     }
 
     int screen = DefaultScreen(g_dpy);
+    g_dpi_scale = x11_detect_dpi_scale(g_dpy);
     g_atom_wm_state      = XInternAtom(g_dpy, "_NET_WM_STATE", False);
     g_atom_max_horz      = XInternAtom(g_dpy, "_NET_WM_STATE_MAXIMIZED_HORZ", False);
     g_atom_max_vert      = XInternAtom(g_dpy, "_NET_WM_STATE_MAXIMIZED_VERT", False);
@@ -1498,12 +1596,18 @@ int backend_init(int headless, int win_w, int win_h) {
     g_atom_workarea      = XInternAtom(g_dpy, "_NET_WORKAREA", False);
 
     query_desktop_workarea(screen, &g_work_x, &g_work_y, &g_work_w, &g_work_h);
+    if (!g_suppress_initial_app_resize && g_dpi_scale > 1.01f) {
+        g_win_geom.w = (int)floorf((float)g_win_geom.w * g_dpi_scale + 0.5f);
+        g_win_geom.h = (int)floorf((float)g_win_geom.h * g_dpi_scale + 0.5f);
+    }
 #ifndef FASTC_STANDALONE
     host_window_clamp(&g_win_geom, g_work_x, g_work_y, g_work_w, g_work_h);
 #endif
     g_rt.sup.win_geom = g_win_geom;
-    g_rt.win_w = g_win_geom.w;
-    g_rt.win_h = g_win_geom.h;
+    g_phys_w = g_win_geom.w;
+    g_phys_h = g_win_geom.h;
+    g_rt.win_w = Max(1, (int)floorf((float)g_phys_w / g_dpi_scale + 0.5f));
+    g_rt.win_h = Max(1, (int)floorf((float)g_phys_h / g_dpi_scale + 0.5f));
 
     int att[] = { GLX_RGBA, GLX_DEPTH_SIZE, 24, GLX_DOUBLEBUFFER, None };
     XVisualInfo *vi = glXChooseVisual(g_dpy, screen, att);
@@ -1537,7 +1641,7 @@ int backend_init(int headless, int win_w, int win_h) {
         fprintf(stderr, "host: SDF renderer setup failed\n");
         goto fail;
     }
-    icon_atlas_init();
+    icon_atlas_rebuild(g_dpi_scale);
     /* Enable VSync (swap interval = 1) when GLX swap control is available. */
     g_vsync_active = 0;
     {
@@ -1771,6 +1875,8 @@ static int launch_key_down(XKeyEvent *key, KeySym ks) {
 static void launch_button(XButtonEvent *button) {
     LaunchLayout L = launch_layout(g_rt.win_w, g_rt.win_h);
     DrawRect list = L.list;
+    int bx = (int)floorf((float)button->x / g_dpi_scale + 0.5f);
+    int by = (int)floorf((float)button->y / g_dpi_scale + 0.5f);
     int n = launcher_count();
     g_rt.force_redraw = 1;
     if (button->button == Button4 || button->button == Button5) {
@@ -1778,15 +1884,15 @@ static void launch_button(XButtonEvent *button) {
         int delta = button->button == Button4 ? -3 : 3;
         launch_first = Max(0, Min(launch_first + delta, n - rows));
         launch_index = Max(launch_first, Min(launch_index, launch_first + rows - 1));
-    } else if (button->button == Button1 && button->x >= list.x && button->x < list.x + list.w &&
-               button->y >= list.y && button->y < list.y + list.h) {
-        int row = (button->y - list.y) / LAUNCH_ROW;
+    } else if (button->button == Button1 && bx >= list.x && bx < list.x + list.w &&
+               by >= list.y && by < list.y + list.h) {
+        int row = (by - list.y) / LAUNCH_ROW;
         int i = launch_first + row;
         if (i < n) {
             launch_index = i;
             DrawRect nb = launch_new_win_btn_rect(list, list.y + row * LAUNCH_ROW);
-            int in_new_win = button->x >= nb.x && button->x < nb.x + nb.w &&
-                             button->y >= nb.y && button->y < nb.y + nb.h;
+            int in_new_win = bx >= nb.x && bx < nb.x + nb.w &&
+                             by >= nb.y && by < nb.y + nb.h;
             if (in_new_win || (button->state & ShiftMask)) {
                 launcher_launch_window_idx(i);
             } else {
@@ -1878,14 +1984,19 @@ void backend_pump_events(void) {
             case ClientMessage:
                 if ((Atom)ev.xclient.data.l[0] == g_wm_delete) g_rt.running = 0;
                 break;
-            case ConfigureNotify:
-                if (ev.xconfigure.width != g_rt.win_w || ev.xconfigure.height != g_rt.win_h) {
-                    g_rt.win_w = ev.xconfigure.width;
-                    g_rt.win_h = ev.xconfigure.height;
+            case ConfigureNotify: {
+                int lw = Max(1, (int)floorf((float)ev.xconfigure.width / g_dpi_scale + 0.5f));
+                int lh = Max(1, (int)floorf((float)ev.xconfigure.height / g_dpi_scale + 0.5f));
+                g_phys_w = ev.xconfigure.width;
+                g_phys_h = ev.xconfigure.height;
+                if (lw != g_rt.win_w || lh != g_rt.win_h) {
+                    g_rt.win_w = lw;
+                    g_rt.win_h = lh;
                     g_rt.in.pending_resized = 1;
                 }
                 sync_window_geometry();
                 break;
+            }
             case PropertyNotify:
                 if (ev.xproperty.atom == g_atom_wm_state || ev.xproperty.atom == g_atom_frame_extents) {
                     sync_window_geometry();
@@ -1895,8 +2006,8 @@ void backend_pump_events(void) {
 #ifdef USE_LIBTCC_JIT
                 if (launcher_visible()) break;
 #endif
-                g_rt.in.mouse_pos.x = (float)ev.xmotion.x;
-                g_rt.in.mouse_pos.y = (float)ev.xmotion.y;
+                g_rt.in.mouse_pos.x = (float)ev.xmotion.x / g_dpi_scale;
+                g_rt.in.mouse_pos.y = (float)ev.xmotion.y / g_dpi_scale;
                 break;
             case ButtonPress: {
 #ifdef USE_LIBTCC_JIT
@@ -1905,8 +2016,8 @@ void backend_pump_events(void) {
                     break;
                 }
 #endif
-                g_rt.in.mouse_pos.x = (float)ev.xbutton.x;
-                g_rt.in.mouse_pos.y = (float)ev.xbutton.y;
+                g_rt.in.mouse_pos.x = (float)ev.xbutton.x / g_dpi_scale;
+                g_rt.in.mouse_pos.y = (float)ev.xbutton.y / g_dpi_scale;
                 if (g_rt.sup.overlay.active && ev.xbutton.button == 1 &&
                     g_rt.in.mouse_pos.x >= g_rt.sup.overlay.close_btn_x &&
                     g_rt.in.mouse_pos.x <= g_rt.sup.overlay.close_btn_x + g_rt.sup.overlay.close_btn_w &&

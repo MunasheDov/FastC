@@ -123,7 +123,7 @@ static const char D3D_QUAD_HLSL[] =
     "    return o;\n"
     "}\n"
     "float4 ps_main(PSIn i) : SV_Target {\n"
-    "    return tex0.Sample(smp0, i.uv) * i.col;\n"
+    "    return float4(i.col.rgb, i.col.a * tex0.Sample(smp0, i.uv).r);\n"
     "}\n";
 
 /* ---- D3D11 Core State ---- */
@@ -170,7 +170,11 @@ static ID3D11Texture2D          *g_white_tex  = NULL;
 static ID3D11ShaderResourceView *g_white_srv  = NULL;
 static ID3D11Texture2D          *g_icon_tex   = NULL;
 static ID3D11ShaderResourceView *g_icon_srv   = NULL;
+static int   g_icon_cell_px = ICON_DESIGN_PX;
+static int   g_icon_atlas_w = 0, g_icon_atlas_h = 0;
 
+static float g_dpi_scale = 1.0f;
+static int   g_phys_w = 0, g_phys_h = 0;
 static int   g_rt_w = 0, g_rt_h = 0;
 static int   g_d3d_ready = 0;
 static int   g_headless = 0;
@@ -181,9 +185,9 @@ static char  g_last_title[256];
 static wchar_t g_high_surrogate = 0;
 static HCURSOR g_win_cursors[UI_CURSOR_COUNT];
 
-/* ---- Dynamic Unicode / CJK / Cyrillic Font Atlas (Memory-Mapped + Lazy Fallback) ---- */
-#define FONT_ATLAS_W    512
-#define FONT_ATLAS_H    512
+/* ---- Dynamic Unicode / CJK / Cyrillic Font Atlas (R8_UNORM: 4x smaller RAM, 1024x1024 HiDPI-ready) ---- */
+#define FONT_ATLAS_W    1024
+#define FONT_ATLAS_H    1024
 #define FONT_GLYPH_CAP  1024
 #define FONT_SLOTS      (FONT_MONO + 1)
 #define WIN_FB_MAX      8
@@ -210,7 +214,7 @@ typedef struct {
     stbtt_fontinfo            info;
     int                       info_ok;
     BakedGlyph                glyphs[FONT_GLYPH_CAP];
-    unsigned char            *atlas_rgba;
+    unsigned char            *atlas_r8;
     int                       pack_x, pack_y, shelf_h;
     int                       dirty;
     int                       is_mono;
@@ -337,7 +341,7 @@ static const BakedGlyph *stb_get_glyph(BakedFont *bf, u32 cp) {
             int bw = 0, bh = 0, xoff = 0, yoff = 0;
             unsigned char *bmp = stbtt_GetGlyphBitmap(fi, sc, sc, gid, &bw, &bh, &xoff, &yoff);
             int ax = 0, ay = 0;
-            if (bmp && bw > 0 && bh > 0 && bf->atlas_rgba) {
+            if (bmp && bw > 0 && bh > 0 && bf->atlas_r8) {
                 if (bf->pack_x + bw + 2 >= FONT_ATLAS_W) {
                     bf->pack_x = 1;
                     bf->pack_y += bf->shelf_h + 2;
@@ -350,12 +354,9 @@ static const BakedGlyph *stb_get_glyph(BakedFont *bf, u32 cp) {
                     if (bh > bf->shelf_h) bf->shelf_h = bh;
                     for (int row = 0; row < bh; ++row) {
                         const unsigned char *src = bmp + (usize)row * (usize)bw;
-                        unsigned char *dst = bf->atlas_rgba + ((usize)(ay + row) * FONT_ATLAS_W + (usize)ax) * 4u;
+                        unsigned char *dst = bf->atlas_r8 + ((usize)(ay + row) * FONT_ATLAS_W + (usize)ax);
                         for (int col = 0; col < bw; ++col) {
-                            dst[col * 4 + 0] = 255;
-                            dst[col * 4 + 1] = 255;
-                            dst[col * 4 + 2] = 255;
-                            dst[col * 4 + 3] = g_alpha_gamma[src[col]];
+                            dst[col] = g_alpha_gamma[src[col]];
                         }
                     }
                     bf->dirty = 1;
@@ -394,7 +395,7 @@ static const BakedGlyph *stb_get_glyph(BakedFont *bf, u32 cp) {
 }
 
 static void font_upload_if_dirty(BakedFont *bf) {
-    if (g_headless || !g_dev || !g_ctx || !bf->dirty || !bf->atlas_rgba) return;
+    if (g_headless || !g_dev || !g_ctx || !bf->dirty || !bf->atlas_r8) return;
     if (!bf->tex) {
         D3D11_TEXTURE2D_DESC td;
         memset(&td, 0, sizeof(td));
@@ -402,30 +403,30 @@ static void font_upload_if_dirty(BakedFont *bf) {
         td.Height = FONT_ATLAS_H;
         td.MipLevels = 1;
         td.ArraySize = 1;
-        td.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        td.Format = DXGI_FORMAT_R8_UNORM;
         td.SampleDesc.Count = 1;
         td.Usage = D3D11_USAGE_DEFAULT;
         td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
         D3D11_SUBRESOURCE_DATA init;
-        init.pSysMem = bf->atlas_rgba;
-        init.SysMemPitch = FONT_ATLAS_W * 4;
+        init.pSysMem = bf->atlas_r8;
+        init.SysMemPitch = FONT_ATLAS_W;
         init.SysMemSlicePitch = 0;
         if (SUCCEEDED(ID3D11Device_CreateTexture2D(g_dev, &td, &init, &bf->tex)) && bf->tex) {
             ID3D11Device_CreateShaderResourceView(g_dev, (ID3D11Resource *)bf->tex, NULL, &bf->srv);
         }
     } else {
         ID3D11DeviceContext_UpdateSubresource(g_ctx, (ID3D11Resource *)bf->tex, 0, NULL,
-                                              bf->atlas_rgba, FONT_ATLAS_W * 4, 0);
+                                              bf->atlas_r8, FONT_ATLAS_W, 0);
     }
     bf->dirty = 0;
 }
 
-static void bake_font(BakedFont *bf, float px) {
+static void bake_font(BakedFont *bf, float logical_px) {
     if (!bf->info_ok) return;
-    px = floorf(px + 0.5f);
+    float px = floorf(logical_px * g_dpi_scale + 0.5f);
     if (px < 8.0f) px = 8.0f;
-    if (px > 64.0f) px = 64.0f;
-    if (bf->baked_px == px && bf->atlas_rgba) {
+    if (px > 128.0f) px = 128.0f;
+    if (bf->baked_px == px && bf->atlas_r8) {
         if (!bf->srv) {
             bf->dirty = 1;
             font_upload_if_dirty(bf);
@@ -433,11 +434,11 @@ static void bake_font(BakedFont *bf, float px) {
         return;
     }
     if (g_quad_count && g_quad_srv == bf->srv) quad_flush();
-    if (!bf->atlas_rgba) {
-        bf->atlas_rgba = (unsigned char *)calloc(FONT_ATLAS_W * FONT_ATLAS_H, 4);
-        if (!bf->atlas_rgba) return;
+    if (!bf->atlas_r8) {
+        bf->atlas_r8 = (unsigned char *)calloc(FONT_ATLAS_W * FONT_ATLAS_H, 1);
+        if (!bf->atlas_r8) return;
     } else {
-        memset(bf->atlas_rgba, 0, FONT_ATLAS_W * FONT_ATLAS_H * 4);
+        memset(bf->atlas_r8, 0, FONT_ATLAS_W * FONT_ATLAS_H);
     }
     memset(bf->glyphs, 0, sizeof(bf->glyphs));
     bf->baked_px = px;
@@ -754,41 +755,69 @@ static int d3d_init_pipelines(void) {
     smd.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
     if (FAILED(ID3D11Device_CreateSamplerState(g_dev, &smd, &g_sampler))) return 0;
 
-    /* 1x1 white texture for solid & vertical-gradient quads */
-    u32 white_px = 0xFFFFFFFFu;
+    /* 1x1 white R8 texture for solid & vertical-gradient quads */
+    u8 white_px = 255u;
     D3D11_TEXTURE2D_DESC td;
     memset(&td, 0, sizeof(td));
     td.Width = 1;
     td.Height = 1;
     td.MipLevels = 1;
     td.ArraySize = 1;
-    td.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    td.Format = DXGI_FORMAT_R8_UNORM;
     td.SampleDesc.Count = 1;
     td.Usage = D3D11_USAGE_IMMUTABLE;
     td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
     D3D11_SUBRESOURCE_DATA init;
     init.pSysMem = &white_px;
-    init.SysMemPitch = 4;
+    init.SysMemPitch = 1;
     init.SysMemSlicePitch = 0;
     if (FAILED(ID3D11Device_CreateTexture2D(g_dev, &td, &init, &g_white_tex))) return 0;
     if (FAILED(ID3D11Device_CreateShaderResourceView(g_dev, (ID3D11Resource *)g_white_tex, NULL, &g_white_srv))) return 0;
 
-    /* Vector UI icon atlas (exact 4x4-supersampled SDF atlas shared with Linux) */
-    usize icon_bytes = (usize)ICON_ATLAS_W * (usize)ICON_ATLAS_H * 4u;
-    u8 *icon_rgba = (u8 *)calloc(icon_bytes, 1);
-    if (icon_rgba) {
-        icon_atlas_render_rgba(icon_rgba);
-        td.Width = ICON_ATLAS_W;
-        td.Height = ICON_ATLAS_H;
-        init.pSysMem = icon_rgba;
-        init.SysMemPitch = ICON_ATLAS_W * 4;
-        if (SUCCEEDED(ID3D11Device_CreateTexture2D(g_dev, &td, &init, &g_icon_tex)) && g_icon_tex) {
-            ID3D11Device_CreateShaderResourceView(g_dev, (ID3D11Resource *)g_icon_tex, NULL, &g_icon_srv);
-        }
-        free(icon_rgba);
-    }
-
     return 1;
+}
+
+static void d3d_rebuild_icon_atlas(void) {
+    if (!g_dev) return;
+    int cell_px = icon_cell_for_dpi(g_dpi_scale);
+    if (g_icon_srv && g_icon_cell_px == cell_px) return;
+    if (g_quad_count && g_quad_srv == g_icon_srv) quad_flush();
+    if (g_icon_srv) {
+        ID3D11ShaderResourceView_Release(g_icon_srv);
+        g_icon_srv = NULL;
+    }
+    if (g_icon_tex) {
+        ID3D11Texture2D_Release(g_icon_tex);
+        g_icon_tex = NULL;
+    }
+    int pitch = cell_px + ICON_PAD_PX * 2;
+    int aw = ICON_ATLAS_COLS * pitch;
+    int ah = ICON_ATLAS_ROWS * pitch;
+    u8 *icon_r8 = (u8 *)calloc((usize)aw * (usize)ah, 1);
+    if (!icon_r8) return;
+    icon_atlas_render_alpha(icon_r8, cell_px);
+
+    D3D11_TEXTURE2D_DESC td;
+    memset(&td, 0, sizeof(td));
+    td.Width = (UINT)aw;
+    td.Height = (UINT)ah;
+    td.MipLevels = 1;
+    td.ArraySize = 1;
+    td.Format = DXGI_FORMAT_R8_UNORM;
+    td.SampleDesc.Count = 1;
+    td.Usage = D3D11_USAGE_IMMUTABLE;
+    td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    D3D11_SUBRESOURCE_DATA init;
+    init.pSysMem = icon_r8;
+    init.SysMemPitch = (UINT)aw;
+    init.SysMemSlicePitch = 0;
+    if (SUCCEEDED(ID3D11Device_CreateTexture2D(g_dev, &td, &init, &g_icon_tex)) && g_icon_tex) {
+        ID3D11Device_CreateShaderResourceView(g_dev, (ID3D11Resource *)g_icon_tex, NULL, &g_icon_srv);
+        g_icon_cell_px = cell_px;
+        g_icon_atlas_w = aw;
+        g_icon_atlas_h = ah;
+    }
+    free(icon_r8);
 }
 
 /* ---- Batched D3D11 Drawing ---- */
@@ -844,6 +873,18 @@ static void render_flush_all(void) {
 
 static void d3d_push_sdf(DrawSDFRect r) {
     if (!(r.w > 0.0f && r.h > 0.0f)) return;
+    float s = g_dpi_scale;
+    r.x *= s;
+    r.y *= s;
+    r.w *= s;
+    r.h *= s;
+    r.radii[0] *= s;
+    r.radii[1] *= s;
+    r.radii[2] *= s;
+    r.radii[3] *= s;
+    if (r.border > 0.0f) r.border = Max(1.0f, floorf(r.border * s + 0.5f));
+    if (r.softness > 1.25f) r.softness *= s;
+    else r.softness = 0.65f;
     if (g_quad_count) quad_flush();
     if (g_sdf_count == SDF_BATCH_CAP) sdf_flush();
     g_sdf_batch[g_sdf_count++] = r;
@@ -860,14 +901,21 @@ static void d3d_push_quad(ID3D11ShaderResourceView *srv,
     g_quad_batch[g_quad_count++] = (D3DQuadInst){ x0, y0, x1, y1, u0, v0, u1, v1, ctop, cbot };
 }
 
-static void d3d_draw_rect(float x, float y, float w, float h, DrawColor c) {
-    if (c.a == 0 || w <= 0.0f || h <= 0.0f) return;
-    d3d_push_quad(g_white_srv, x, y, x + w, y + h, 0.0f, 0.0f, 1.0f, 1.0f, c, c);
-}
-
 static void d3d_draw_rect_grad(float x, float y, float w, float h, DrawColor top, DrawColor bot) {
     if ((top.a == 0 && bot.a == 0) || w <= 0.0f || h <= 0.0f) return;
-    d3d_push_quad(g_white_srv, x, y, x + w, y + h, 0.0f, 0.0f, 1.0f, 1.0f, top, bot);
+    float s = g_dpi_scale;
+    float x0 = floorf(x * s + 0.5f);
+    float y0 = floorf(y * s + 0.5f);
+    float x1 = floorf((x + w) * s + 0.5f);
+    float y1 = floorf((y + h) * s + 0.5f);
+    if (x1 <= x0) x1 = x0 + 1.0f;
+    if (y1 <= y0) y1 = y0 + 1.0f;
+    d3d_push_quad(g_white_srv, x0, y0, x1, y1, 0.0f, 0.0f, 1.0f, 1.0f, top, bot);
+}
+
+static void d3d_draw_rect(float x, float y, float w, float h, DrawColor c) {
+    if (c.a == 0 || w <= 0.0f || h <= 0.0f) return;
+    d3d_draw_rect_grad(x, y, w, h, c, c);
 }
 
 static int sdf_is_flat_vgrad(const DrawSDFRect *r) {
@@ -881,19 +929,23 @@ static int sdf_is_flat_vgrad(const DrawSDFRect *r) {
 }
 
 static void d3d_draw_ui_icon(i32 icon_id, DrawRect r, DrawColor c) {
-    if (!g_icon_srv || icon_id <= UI_ICON_NONE || icon_id >= ICON_ATLAS_SLOTS || r.w <= 0 || r.h <= 0) return;
+    if (!g_icon_srv || icon_id <= UI_ICON_NONE || icon_id >= ICON_ATLAS_SLOTS ||
+        g_icon_atlas_w <= 0 || r.w <= 0 || r.h <= 0) return;
+    int pitch = g_icon_cell_px + ICON_PAD_PX * 2;
     int col = icon_id % ICON_ATLAS_COLS;
     int row = icon_id / ICON_ATLAS_COLS;
-    int ox = col * ICON_PITCH_PX + ICON_PAD_PX;
-    int oy = row * ICON_PITCH_PX + ICON_PAD_PX;
-    float u0 = (float)ox / (float)ICON_ATLAS_W;
-    float v0 = (float)oy / (float)ICON_ATLAS_H;
-    float u1 = (float)(ox + ICON_CELL_PX) / (float)ICON_ATLAS_W;
-    float v1 = (float)(oy + ICON_CELL_PX) / (float)ICON_ATLAS_H;
-    float x0 = floorf((float)r.x + ((float)r.w - (float)ICON_CELL_PX) * 0.5f + 0.5f);
-    float y0 = floorf((float)r.y + ((float)r.h - (float)ICON_CELL_PX) * 0.5f + 0.5f);
-    float x1 = x0 + (float)ICON_CELL_PX;
-    float y1 = y0 + (float)ICON_CELL_PX;
+    int ox = col * pitch + ICON_PAD_PX;
+    int oy = row * pitch + ICON_PAD_PX;
+    float u0 = (float)ox / (float)g_icon_atlas_w;
+    float v0 = (float)oy / (float)g_icon_atlas_h;
+    float u1 = (float)(ox + g_icon_cell_px) / (float)g_icon_atlas_w;
+    float v1 = (float)(oy + g_icon_cell_px) / (float)g_icon_atlas_h;
+    float cx = ((float)r.x + (float)r.w * 0.5f) * g_dpi_scale;
+    float cy = ((float)r.y + (float)r.h * 0.5f) * g_dpi_scale;
+    float x0 = floorf(cx - (float)g_icon_cell_px * 0.5f + 0.5f);
+    float y0 = floorf(cy - (float)g_icon_cell_px * 0.5f + 0.5f);
+    float x1 = x0 + (float)g_icon_cell_px;
+    float y1 = y0 + (float)g_icon_cell_px;
     d3d_push_quad(g_icon_srv, x0, y0, x1, y1, u0, v0, u1, v1, c, c);
 }
 
@@ -905,8 +957,8 @@ static void d3d_draw_text(i32 font_tag, float x, float y, float font_px, const c
     if (!bf->info_ok || !bf->srv) return;
     const unsigned char *s = (const unsigned char *)str;
     const unsigned char *end = s + strlen(str);
-    float pen_x = floorf(x);
-    float base_y = floorf(y) + bf->ascent;
+    float pen_x = floorf(x * g_dpi_scale + 0.5f);
+    float base_y = floorf(y * g_dpi_scale + 0.5f) + bf->ascent;
     int prev_gid = 0;
     int prev_face = -2;
     for (const unsigned char *p = s; p < end && *p; ) {
@@ -960,27 +1012,39 @@ float backend_measure_text(i32 font_tag, float font_px, const char *text, i32 le
         prev_gid = g->glyph_index;
         prev_face = g->face_idx;
     }
-    return w;
+    return w / g_dpi_scale;
 }
 
-static void d3d_set_scissor(int x, int y, int w, int h, int win_w, int win_h) {
+static void d3d_set_scissor_phys(int x0, int y0, int x1, int y1) {
     D3D11_RECT rc;
-    rc.left   = Clamp(0, x, win_w);
-    rc.top    = Clamp(0, y, win_h);
-    rc.right  = Clamp(rc.left, x + w, win_w);
-    rc.bottom = Clamp(rc.top,  y + h, win_h);
+    rc.left   = Clamp(0, x0, g_phys_w);
+    rc.top    = Clamp(0, y0, g_phys_h);
+    rc.right  = Clamp(rc.left, x1, g_phys_w);
+    rc.bottom = Clamp(rc.top,  y1, g_phys_h);
     ID3D11DeviceContext_RSSetScissorRects(g_ctx, 1, &rc);
 }
 
+static void d3d_set_scissor(int x, int y, int w, int h) {
+    int x0 = (int)floorf((float)x * g_dpi_scale + 0.5f);
+    int y0 = (int)floorf((float)y * g_dpi_scale + 0.5f);
+    int x1 = (int)floorf((float)(x + w) * g_dpi_scale + 0.5f);
+    int y1 = (int)floorf((float)(y + h) * g_dpi_scale + 0.5f);
+    d3d_set_scissor_phys(x0, y0, x1, y1);
+}
+
 static void begin_frame(int win_w, int win_h) {
-    d3d_ensure_size(win_w, win_h);
+    int pw = g_phys_w > 0 ? g_phys_w : Max(1, (int)floorf((float)win_w * g_dpi_scale + 0.5f));
+    int ph = g_phys_h > 0 ? g_phys_h : Max(1, (int)floorf((float)win_h * g_dpi_scale + 0.5f));
+    g_phys_w = pw;
+    g_phys_h = ph;
+    d3d_ensure_size(pw, ph);
     if (!g_rtv || !g_ctx) return;
 
     D3D11_MAPPED_SUBRESOURCE mr;
     if (SUCCEEDED(ID3D11DeviceContext_Map(g_ctx, (ID3D11Resource *)g_cbuf, 0, D3D11_MAP_WRITE_DISCARD, 0, &mr))) {
         D3DCBData *cb = (D3DCBData *)mr.pData;
-        cb->inv_w = 1.0f / (float)Max(1, win_w);
-        cb->inv_h = 1.0f / (float)Max(1, win_h);
+        cb->inv_w = 1.0f / (float)Max(1, pw);
+        cb->inv_h = 1.0f / (float)Max(1, ph);
         cb->pad0 = cb->pad1 = 0.0f;
         ID3D11DeviceContext_Unmap(g_ctx, (ID3D11Resource *)g_cbuf, 0);
     }
@@ -988,8 +1052,8 @@ static void begin_frame(int win_w, int win_h) {
     D3D11_VIEWPORT vp;
     vp.TopLeftX = 0.0f;
     vp.TopLeftY = 0.0f;
-    vp.Width    = (float)win_w;
-    vp.Height   = (float)win_h;
+    vp.Width    = (float)pw;
+    vp.Height   = (float)ph;
     vp.MinDepth = 0.0f;
     vp.MaxDepth = 1.0f;
     float clear_col[4] = { 23.0f / 255.0f, 25.0f / 255.0f, 29.0f / 255.0f, 1.0f };
@@ -1002,7 +1066,7 @@ static void begin_frame(int win_w, int win_h) {
     ID3D11DeviceContext_OMSetBlendState(g_ctx, g_blend, blend_f, 0xFFFFFFFFu);
     ID3D11DeviceContext_OMSetDepthStencilState(g_ctx, g_depth_off, 0);
     ID3D11DeviceContext_VSSetConstantBuffers(g_ctx, 0, 1, &g_cbuf);
-    d3d_set_scissor(0, 0, win_w, win_h, win_w, win_h);
+    d3d_set_scissor_phys(0, 0, pw, ph);
 }
 
 static void render_draw_stream(const DrawStream *ds, int win_w, int win_h, float font_px) {
@@ -1023,9 +1087,9 @@ static void render_draw_stream(const DrawStream *ds, int win_w, int win_h, float
             case DRAW_CMD_CLIP: {
                 DrawRect r = cmd->u.clip.rect;
                 if (r.w >= DRAW_STREAM_UNCLIPPED || r.h >= DRAW_STREAM_UNCLIPPED) {
-                    d3d_set_scissor(0, 0, win_w, win_h, win_w, win_h);
+                    d3d_set_scissor_phys(0, 0, g_phys_w, g_phys_h);
                 } else {
-                    d3d_set_scissor(r.x, r.y, r.w, r.h, win_w, win_h);
+                    d3d_set_scissor(r.x, r.y, r.w, r.h);
                 }
                 break;
             }
@@ -1049,7 +1113,7 @@ static void render_draw_stream(const DrawStream *ds, int win_w, int win_h, float
         }
     }
     render_flush_all();
-    d3d_set_scissor(0, 0, win_w, win_h, win_w, win_h);
+    d3d_set_scissor_phys(0, 0, g_phys_w, g_phys_h);
 }
 
 static void render_tooltip(const FrameOutput *out, Vec2 mp, int win_w, int win_h) {
@@ -1249,6 +1313,46 @@ static void queue_utf8_cp(u32 cp) {
     }
 }
 
+#ifndef WM_DPICHANGED
+#define WM_DPICHANGED 0x02E0
+#endif
+
+static float win_query_dpi_scale(HWND hwnd) {
+    char env_buf[32];
+    if (os_env_get("FASTC_DPI_SCALE", env_buf, sizeof(env_buf)) && env_buf[0]) {
+        f64 ev = 0.0;
+        if (s8_parse_f64(s8_from_cstr(env_buf), &ev) && ev >= 1.0 && ev <= 4.0) {
+            return (float)ev;
+        }
+    }
+    UINT dpi = 96;
+    HMODULE u32 = GetModuleHandleW(L"user32.dll");
+    if (hwnd && u32) {
+        typedef UINT (WINAPI *PFN_GetDpiForWindow)(HWND);
+        PFN_GetDpiForWindow fn = (PFN_GetDpiForWindow)(void *)GetProcAddress(u32, "GetDpiForWindow");
+        if (fn) {
+            UINT d = fn(hwnd);
+            if (d >= 72 && d <= 480) dpi = d;
+        }
+    }
+    if (dpi == 96) {
+        HDC hdc = GetDC(hwnd);
+        if (hdc) {
+            int dx = GetDeviceCaps(hdc, LOGPIXELSX);
+            ReleaseDC(hwnd, hdc);
+            if (dx >= 72 && dx <= 480) dpi = (UINT)dx;
+        }
+    }
+    float s = (float)dpi / 96.0f;
+    if (fabsf(s - 1.0f) < 0.03f) s = 1.0f;
+    return Clamp(1.0f, s, 4.0f);
+}
+
+static void win_set_mouse(LPARAM lp) {
+    g_rt.in.mouse_pos.x = (f32)GET_X_LPARAM(lp) / g_dpi_scale;
+    g_rt.in.mouse_pos.y = (f32)GET_Y_LPARAM(lp) / g_dpi_scale;
+}
+
 static LRESULT CALLBACK win_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
         case WM_CLOSE:
@@ -1258,12 +1362,32 @@ static LRESULT CALLBACK win_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         case WM_DESTROY:
             g_rt.running = 0;
             return 0;
+        case WM_DPICHANGED: {
+            UINT new_dpi = HIWORD(wp);
+            if (new_dpi >= 72 && new_dpi <= 480) {
+                float ns = Clamp(1.0f, (float)new_dpi / 96.0f, 4.0f);
+                if (fabsf(ns - 1.0f) < 0.03f) ns = 1.0f;
+                g_dpi_scale = ns;
+                d3d_rebuild_icon_atlas();
+            }
+            const RECT *sr = (const RECT *)lp;
+            if (sr) {
+                SetWindowPos(hwnd, NULL, sr->left, sr->top,
+                             sr->right - sr->left, sr->bottom - sr->top,
+                             SWP_NOZORDER | SWP_NOACTIVATE);
+            }
+            g_rt.in.pending_resized = 1;
+            g_rt.force_redraw = 1;
+            return 0;
+        }
         case WM_SIZE: {
             int w = (int)LOWORD(lp);
             int h = (int)HIWORD(lp);
             if (w > 0 && h > 0) {
-                g_rt.win_w = w;
-                g_rt.win_h = h;
+                g_phys_w = w;
+                g_phys_h = h;
+                g_rt.win_w = Max(1, (int)floorf((float)w / g_dpi_scale + 0.5f));
+                g_rt.win_h = Max(1, (int)floorf((float)h / g_dpi_scale + 0.5f));
                 g_rt.in.pending_resized = 1;
                 g_rt.force_redraw = 1;
             }
@@ -1278,50 +1402,43 @@ static LRESULT CALLBACK win_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             }
             break;
         case WM_MOUSEMOVE:
-            g_rt.in.mouse_pos.x = (f32)GET_X_LPARAM(lp);
-            g_rt.in.mouse_pos.y = (f32)GET_Y_LPARAM(lp);
+            win_set_mouse(lp);
             g_rt.force_redraw = 1;
             return 0;
         case WM_LBUTTONDOWN:
             SetCapture(hwnd);
-            g_rt.in.mouse_pos.x = (f32)GET_X_LPARAM(lp);
-            g_rt.in.mouse_pos.y = (f32)GET_Y_LPARAM(lp);
+            win_set_mouse(lp);
             g_rt.in.held_mouse |= (1u << MOUSE_BUTTON_LEFT);
             g_rt.in.pending_mouse_down |= (1u << MOUSE_BUTTON_LEFT);
             g_rt.force_redraw = 1;
             return 0;
         case WM_LBUTTONUP:
             if (GetCapture() == hwnd) ReleaseCapture();
-            g_rt.in.mouse_pos.x = (f32)GET_X_LPARAM(lp);
-            g_rt.in.mouse_pos.y = (f32)GET_Y_LPARAM(lp);
+            win_set_mouse(lp);
             g_rt.in.held_mouse &= ~(1u << MOUSE_BUTTON_LEFT);
             g_rt.in.pending_mouse_up |= (1u << MOUSE_BUTTON_LEFT);
             g_rt.force_redraw = 1;
             return 0;
         case WM_MBUTTONDOWN:
-            g_rt.in.mouse_pos.x = (f32)GET_X_LPARAM(lp);
-            g_rt.in.mouse_pos.y = (f32)GET_Y_LPARAM(lp);
+            win_set_mouse(lp);
             g_rt.in.held_mouse |= (1u << MOUSE_BUTTON_MIDDLE);
             g_rt.in.pending_mouse_down |= (1u << MOUSE_BUTTON_MIDDLE);
             g_rt.force_redraw = 1;
             return 0;
         case WM_MBUTTONUP:
-            g_rt.in.mouse_pos.x = (f32)GET_X_LPARAM(lp);
-            g_rt.in.mouse_pos.y = (f32)GET_Y_LPARAM(lp);
+            win_set_mouse(lp);
             g_rt.in.held_mouse &= ~(1u << MOUSE_BUTTON_MIDDLE);
             g_rt.in.pending_mouse_up |= (1u << MOUSE_BUTTON_MIDDLE);
             g_rt.force_redraw = 1;
             return 0;
         case WM_RBUTTONDOWN:
-            g_rt.in.mouse_pos.x = (f32)GET_X_LPARAM(lp);
-            g_rt.in.mouse_pos.y = (f32)GET_Y_LPARAM(lp);
+            win_set_mouse(lp);
             g_rt.in.held_mouse |= (1u << MOUSE_BUTTON_RIGHT);
             g_rt.in.pending_mouse_down |= (1u << MOUSE_BUTTON_RIGHT);
             g_rt.force_redraw = 1;
             return 0;
         case WM_RBUTTONUP:
-            g_rt.in.mouse_pos.x = (f32)GET_X_LPARAM(lp);
-            g_rt.in.mouse_pos.y = (f32)GET_Y_LPARAM(lp);
+            win_set_mouse(lp);
             g_rt.in.held_mouse &= ~(1u << MOUSE_BUTTON_RIGHT);
             g_rt.in.pending_mouse_up |= (1u << MOUSE_BUTTON_RIGHT);
             g_rt.force_redraw = 1;
@@ -1388,10 +1505,24 @@ static LRESULT CALLBACK win_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 /* ---- Backend Public API ---- */
 int backend_init(int headless, int win_w, int win_h) {
     g_headless = headless;
+    g_dpi_scale = 1.0f;
+    g_phys_w = win_w;
+    g_phys_h = win_h;
     init_fonts();
     if (headless) return 1;
 
-    SetProcessDPIAware();
+    /* Opt into Per-Monitor DPI Awareness v2 (Win10 1703+) with clean fallback. */
+    HMODULE u32 = GetModuleHandleW(L"user32.dll");
+    int dpi_ok = 0;
+    if (u32) {
+        typedef BOOL (WINAPI *PFN_SetProcessDpiAwarenessContext)(HANDLE);
+        PFN_SetProcessDpiAwarenessContext fn_dpi =
+            (PFN_SetProcessDpiAwarenessContext)(void *)GetProcAddress(u32, "SetProcessDpiAwarenessContext");
+        if (fn_dpi && fn_dpi((HANDLE)(isize)-4)) dpi_ok = 1;
+    }
+    if (!dpi_ok) SetProcessDPIAware();
+    g_dpi_scale = win_query_dpi_scale(NULL);
+
     g_win_cursors[UI_CURSOR_DEFAULT]     = LoadCursorA(NULL, IDC_ARROW);
     g_win_cursors[UI_CURSOR_HAND]        = LoadCursorA(NULL, IDC_HAND);
     g_win_cursors[UI_CURSOR_TEXT]        = LoadCursorA(NULL, IDC_IBEAM);
@@ -1422,18 +1553,31 @@ int backend_init(int headless, int win_w, int win_h) {
     RegisterClassExW(&wc);
 
     DWORD style = WS_OVERLAPPEDWINDOW;
-    RECT rc = { 0, 0, win_w, win_h };
-    AdjustWindowRectEx(&rc, style, FALSE, 0);
+    int req_phys_w = Max(320, (int)floorf((float)win_w * g_dpi_scale + 0.5f));
+    int req_phys_h = Max(240, (int)floorf((float)win_h * g_dpi_scale + 0.5f));
+    RECT rc = { 0, 0, req_phys_w, req_phys_h };
+    UINT init_dpi = (UINT)floorf(g_dpi_scale * 96.0f + 0.5f);
+    int adj_ok = 0;
+    if (u32) {
+        typedef BOOL (WINAPI *PFN_AdjustWindowRectExForDpi)(LPRECT, DWORD, BOOL, DWORD, UINT);
+        PFN_AdjustWindowRectExForDpi fn_adj =
+            (PFN_AdjustWindowRectExForDpi)(void *)GetProcAddress(u32, "AdjustWindowRectExForDpi");
+        if (fn_adj && fn_adj(&rc, style, FALSE, 0, init_dpi)) adj_ok = 1;
+    }
+    if (!adj_ok) AdjustWindowRectEx(&rc, style, FALSE, 0);
     int full_w = rc.right - rc.left;
     int full_h = rc.bottom - rc.top;
     int sx = GetSystemMetrics(SM_CXSCREEN);
     int sy = GetSystemMetrics(SM_CYSCREEN);
+    if (sx > 200 && full_w > sx - 40) full_w = sx - 40;
+    if (sy > 200 && full_h > sy - 60) full_h = sy - 60;
     int wx = sx > full_w ? (sx - full_w) / 2 : CW_USEDEFAULT;
     int wy = sy > full_h ? (sy - full_h) / 2 : CW_USEDEFAULT;
 
     g_hwnd = CreateWindowExW(0, wc.lpszClassName, L"Music Player", style,
                              wx, wy, full_w, full_h, NULL, NULL, hinst, NULL);
     if (!g_hwnd) return 0;
+    g_dpi_scale = win_query_dpi_scale(g_hwnd);
 
     /* Opt into Windows 10/11 dark title bar without hard-linking dwmapi.dll. */
     HMODULE dwm = LoadLibraryW(L"dwmapi.dll");
@@ -1448,7 +1592,7 @@ int backend_init(int headless, int win_w, int win_h) {
     }
 
     RECT crect;
-    int cw = win_w, ch = win_h;
+    int cw = req_phys_w, ch = req_phys_h;
     if (GetClientRect(g_hwnd, &crect)) {
         cw = Max(1, (int)(crect.right - crect.left));
         ch = Max(1, (int)(crect.bottom - crect.top));
@@ -1496,12 +1640,15 @@ int backend_init(int headless, int win_w, int win_h) {
     if (!d3d_create_rtv(cw, ch)) return 0;
     g_d3d_ready = d3d_init_pipelines();
     if (!g_d3d_ready) return 0;
+    d3d_rebuild_icon_atlas();
     g_has_vsync = 1;
 
     ShowWindow(g_hwnd, SW_SHOW);
     UpdateWindow(g_hwnd);
-    g_rt.win_w = cw;
-    g_rt.win_h = ch;
+    g_phys_w = cw;
+    g_phys_h = ch;
+    g_rt.win_w = Max(1, (int)floorf((float)cw / g_dpi_scale + 0.5f));
+    g_rt.win_h = Max(1, (int)floorf((float)ch / g_dpi_scale + 0.5f));
     return 1;
 }
 
@@ -1551,7 +1698,7 @@ void backend_shutdown(void) {
             g_hwnd = NULL;
         }
     }
-    for (int i = 0; i < FONT_SLOTS; ++i) free(g_fonts[i].atlas_rgba);
+    for (int i = 0; i < FONT_SLOTS; ++i) free(g_fonts[i].atlas_r8);
     unmap_win_font(&g_ttf_bold);
     unmap_win_font(&g_ttf_mono);
     unmap_win_font(&g_ttf_reg);
