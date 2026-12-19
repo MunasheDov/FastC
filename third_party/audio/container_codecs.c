@@ -2181,6 +2181,7 @@ static void cc_mkv_parse_cues_at(FILE *fp, u64 start, u64 limit, CcMkvInfo *mi) 
     CcMkvCue *arr = (CcMkvCue *)malloc((usize)cap * sizeof(CcMkvCue));
     if (!arr) return;
     u32 count = 0u;
+    b32 have_audio_cues = 0;
 
     CcMkvFrame stack[6];
     int sp = 0;
@@ -2199,21 +2200,31 @@ static void cc_mkv_parse_cues_at(FILE *fp, u64 start, u64 limit, CcMkvInfo *mi) 
         CcMkvFrame *f = &stack[sp];
         if (f->pos + 2u > f->end) {
             if (f->id == 0xB7u && have_time && have_pos &&
-                cue_track == mi->audio_track_num && count < CC_MKV_MAX_CUES &&
                 cue_pos < mi->seg_end - mi->seg_data_off) {
-                if (count == cap) {
-                    u32 ncap = cap * 2u;
-                    if (ncap > CC_MKV_MAX_CUES) ncap = CC_MKV_MAX_CUES;
-                    CcMkvCue *narr = (CcMkvCue *)realloc(arr, (usize)ncap * sizeof(CcMkvCue));
-                    if (narr) {
-                        arr = narr;
-                        cap = ncap;
-                    }
+                b32 is_audio = (cue_track == mi->audio_track_num) ? 1 : 0;
+                if (is_audio && !have_audio_cues) {
+                    /* First audio-track cue seen: prefer audio cues over earlier video-track cues. */
+                    count = 0u;
+                    have_audio_cues = 1;
                 }
-                if (count < cap) {
-                    arr[count].time_ns = cue_time * mi->ts_scale_ns;
-                    arr[count].cluster_off = mi->seg_data_off + cue_pos;
-                    count++;
+                if ((is_audio || !have_audio_cues) && count < CC_MKV_MAX_CUES) {
+                    u64 coff = mi->seg_data_off + cue_pos;
+                    if (count == 0u || arr[count - 1u].cluster_off != coff) {
+                        if (count == cap) {
+                            u32 ncap = cap * 2u;
+                            if (ncap > CC_MKV_MAX_CUES) ncap = CC_MKV_MAX_CUES;
+                            CcMkvCue *narr = (CcMkvCue *)realloc(arr, (usize)ncap * sizeof(CcMkvCue));
+                            if (narr) {
+                                arr = narr;
+                                cap = ncap;
+                            }
+                        }
+                        if (count < cap) {
+                            arr[count].time_ns = cue_time * mi->ts_scale_ns;
+                            arr[count].cluster_off = coff;
+                            count++;
+                        }
+                    }
                 }
             }
             sp--;
@@ -2488,6 +2499,71 @@ static b32 cc_mkv_parse_header(FILE *fp, const u8 *buf, usize got, u64 file_size
 
     if (raw_dur > 0.0) {
         mi->duration_sec = raw_dur * ((f64)mi->ts_scale_ns * 1e-9);
+    } else if (fp && mi->seg_end > mi->seg_data_off + 16u) {
+        /* Fallback for streamed / MediaRecorder WebM files that omit Info.Duration:
+         * scan the last 256 KiB of the Segment for the final Cluster Timestamp (0xE7). */
+        u64 tail_win = 262144u;
+        u64 tail_start = (mi->seg_end > mi->seg_data_off + tail_win)
+            ? (mi->seg_end - tail_win) : mi->seg_data_off;
+        usize tail_len = (usize)(mi->seg_end - tail_start);
+        u8 *tbuf = (u8 *)malloc(tail_len);
+        if (tbuf) {
+            if (cc_fp_read_at(fp, tail_start, tbuf, tail_len)) {
+                u64 last_cluster = 0u;
+                for (usize i = tail_len >= 4u ? tail_len - 4u : 0u; ; --i) {
+                    if (tbuf[i] == 0x1Fu && tbuf[i + 1u] == 0x43u &&
+                        tbuf[i + 2u] == 0xB6u && tbuf[i + 3u] == 0x75u) {
+                        u32 cid = 0u;
+                        u64 chsz = 0u, csz = 0u;
+                        b32 cunk = 0;
+                        if (cc_ebml_read_elem_hdr(NULL, tbuf, tail_len, (u64)i, (u64)tail_len,
+                                                  &cid, &chsz, &csz, &cunk) && cid == 0x1F43B675u) {
+                            last_cluster = (u64)i + chsz;
+                            break;
+                        }
+                    }
+                    if (i == 0u) break;
+                }
+                if (last_cluster > 0u && last_cluster < (u64)tail_len) {
+                    u64 pos = last_cluster;
+                    u64 cl_ts = 0u;
+                    b32 got_ts = 0;
+                    i64 max_rel = 0;
+                    for (int k = 0; k < 2048 && pos + 2u <= (u64)tail_len; ++k) {
+                        u32 eid = 0u;
+                        u64 ehsz = 0u, esz = 0u;
+                        b32 eunk = 0;
+                        if (!cc_ebml_read_elem_hdr(NULL, tbuf, tail_len, pos, (u64)tail_len,
+                                                   &eid, &ehsz, &esz, &eunk)) break;
+                        u64 ps = pos + ehsz;
+                        u64 pe = (!eunk && esz <= (u64)tail_len - ps) ? (ps + esz) : (u64)tail_len;
+                        if (eid == 0xE7u && pe - ps <= 8u) {
+                            cl_ts = cc_ebml_read_uint(tbuf + ps, (usize)(pe - ps));
+                            got_ts = 1;
+                        } else if ((eid == 0xA3u || eid == 0xA1u) && pe - ps >= 4u) {
+                            u64 btrk = 0u;
+                            usize bn = 0u;
+                            if (cc_ebml_read_vint(tbuf + ps, (usize)(pe - ps), &btrk, &bn, NULL) &&
+                                ps + bn + 2u <= pe) {
+                                i16 rts = (i16)cc_rd_u16_be(tbuf + ps + bn);
+                                if ((i64)rts > max_rel) max_rel = (i64)rts;
+                            }
+                        } else if (eid == 0x1F43B675u || eid == 0x1C53BB6Bu || eid == 0x1254C367u) {
+                            break;
+                        }
+                        if (pe <= pos) break;
+                        pos = pe;
+                    }
+                    if (got_ts) {
+                        i64 total_ts = (i64)cl_ts + max_rel;
+                        if (total_ts > 0) {
+                            mi->duration_sec = (f64)total_ts * ((f64)mi->ts_scale_ns * 1e-9);
+                        }
+                    }
+                }
+            }
+            free(tbuf);
+        }
     }
     if (out_tags && !have_tags_inline && mi->tags_off > 0u && mi->tags_off < mi->seg_end && fp) {
         cc_mkv_parse_tags_at(fp, buf, got, mi->tags_off, mi->seg_end, out_tags);
@@ -2576,6 +2652,7 @@ struct ContainerDecoder {
     u32       vorbis_serial;
     u32       vorbis_pageno;
     i64       vorbis_granule;
+    b32       vorbis_need_resync;
     u8       *vorbis_page_buf;
 
     /* MP4 POSIX reader state */
@@ -3130,7 +3207,7 @@ static b32 cc_mkv_next_packet(ContainerDecoder *d, const u8 **out_pkt, usize *ou
     }
 
     int guard = 0;
-    while (guard++ < 16384 && d->mkv_cur_off + 2u <= d->mkv.seg_end) {
+    while (guard++ < 131072 && d->mkv_cur_off + 2u <= d->mkv.seg_end) {
         if (d->mkv_blk_group_end > 0u && d->mkv_cur_off >= d->mkv_blk_group_end) {
             d->mkv_blk_group_end = 0u;
         }
@@ -3183,7 +3260,17 @@ static b32 cc_mkv_next_packet(ContainerDecoder *d, const u8 **out_pkt, usize *ou
         if ((id == 0xA3u || id == 0xA1u) && d->mkv_in_cluster) {
             d->mkv_cur_off = pend;
             u64 plen = pend - pstart;
-            if (plen < 4u || plen > CC_OGG_MAX_PKT_SIZE) continue;
+            if (plen < 4u) continue;
+            /* Peek the track number VINT before reading the block payload so multi-megabyte
+             * VP9/AV1 video frames are skipped in O(1) without touching disk or memory! */
+            u8 peek[12];
+            usize peek_n = plen > sizeof(peek) ? sizeof(peek) : (usize)plen;
+            if (!cc_fp_read_at(d->fp, pstart, peek, peek_n)) continue;
+            u64 peek_trk = 0u;
+            usize peek_tn = 0u;
+            if (!cc_ebml_read_vint(peek, peek_n, &peek_trk, &peek_tn, NULL)) continue;
+            if (peek_trk != d->mkv.audio_track_num) continue;
+            if (plen > CC_OGG_MAX_PKT_SIZE) continue;
             if (plen > d->mkv_blk_len) {
                 u8 *nb = (u8 *)realloc(d->mkv_blk_buf, (usize)plen);
                 if (!nb) continue;
@@ -3231,10 +3318,15 @@ static i32 cc_mkv_fill(ContainerDecoder *d) {
         }
         if (plen == 0u) continue;
 
-        if (d->codec == CC_CODEC_OPUS && d->opus) {
+        if (d->codec == CC_CODEC_OPUS) {
+#ifdef FASTC_HAS_BUILTIN_OPUS
+            if (!d->opus && !d->opus_ms) continue;
+#else
+            if (!d->opus) continue;
+#endif
             f32 tmp[CC_OPUS_MAX_SAMPLES * 2];
-            i32 dec_n = g_cc_opus.decode_float(d->opus, pkt, (i32)plen,
-                                               tmp, CC_OPUS_MAX_SAMPLES, 0);
+            f32 *pcm = tmp;
+            i32 dec_n = cc_opus_decode_pkt(d, pkt, plen, tmp, &pcm);
             if (dec_n <= 0) continue;
             i32 start = 0;
             if (d->opus_skip_samples > 0) {
@@ -3247,8 +3339,8 @@ static i32 cc_mkv_fill(ContainerDecoder *d) {
             }
             i32 avail = dec_n - start;
             if (avail > CC_SRC_BUF_FRAMES) avail = CC_SRC_BUF_FRAMES;
-            u32 ch = (d->src_channels == 1u) ? 1u : 2u;
-            cc_mix_interleaved_to_stereo(tmp + (usize)start * (usize)ch, avail, ch, d->src_buf);
+            u32 ch = d->src_channels > 0u ? d->src_channels : 2u;
+            cc_mix_opus_to_stereo(pcm + (usize)start * (usize)ch, avail, ch, d->src_buf);
             cc_apply_gain(d->src_buf, avail, d->opus_gain_lin);
             d->src_len = avail;
             d->src_cursor = 0.0;
@@ -3258,8 +3350,20 @@ static i32 cc_mkv_fill(ContainerDecoder *d) {
         if (d->codec == CC_CODEC_VORBIS && d->vorbis && d->vorbis_page_buf) {
             usize w = cc_ogg_wrap_packet(d->vorbis_serial, &d->vorbis_pageno,
                                          d->vorbis_granule, 0u, 0u,
-                                         pkt, plen, d->vorbis_page_buf, CC_OGG_MAX_PKT_SIZE + 4096u);
+                                         pkt, plen, d->vorbis_page_buf, CC_OGG_MAX_PKT_SIZE + 4092u);
             if (w == 0u) continue;
+            if (d->vorbis_need_resync) {
+                /* vorbis_search_for_page_pushdata() subtracts 3 from data_len before scanning
+                 * CRC bytes; append 4 zero pad bytes so a single-page CRC completes cleanly. */
+                memset(d->vorbis_page_buf + w, 0, 4u);
+                int vch = 0;
+                f32 **vout = NULL;
+                int vsamp = 0;
+                (void)stb_vorbis_decode_frame_pushdata(d->vorbis, d->vorbis_page_buf,
+                                                       (int)(w + 4u), &vch, &vout, &vsamp);
+                d->vorbis_need_resync = 0;
+                continue;
+            }
             int vch = 0;
             f32 **vout = NULL;
             int vsamp = 0;
@@ -3363,12 +3467,13 @@ static b32 cc_mkv_seek(ContainerDecoder *d, f32 pos_sec) {
     d->mkv_seek_target_ns = target_ns;
     d->eof = 0;
     cc_reset_resampler(d);
-    if (d->codec == CC_CODEC_OPUS && d->opus) {
-        g_cc_opus.ctl(d->opus, CC_OPUS_RESET_STATE);
+    if (d->codec == CC_CODEC_OPUS) {
+        cc_opus_reset_dec(d);
         d->opus_skip_samples = (pos_sec <= 0.001f) ? (i64)d->opus_preskip : 0;
     }
     if (d->codec == CC_CODEC_VORBIS && d->vorbis) {
         stb_vorbis_flush_pushdata(d->vorbis);
+        d->vorbis_need_resync = 1;
     }
     d->seek_base_sec = (f64)pos_sec;
     d->out_frames_delivered = 0u;
@@ -3483,19 +3588,57 @@ static b32 cc_mkv_open(ContainerDecoder *d, const char *path) {
         if (pre_skip == 0u && mi.codec_delay_ns > 0u) {
             pre_skip = (u16)((mi.codec_delay_ns * 48u) / 1000000u);
         }
-        if (ch == 0u || ch > 2u) {
+        if (ch == 0u || ch > 8u) {
             cc_mkv_info_free(&mi);
             fclose(fp);
             return 0;
         }
         i32 oerr = 0;
-        OpusDecoderHandle *opus = g_cc_opus.create(CC_OUT_RATE, (i32)ch, &oerr);
+        OpusDecoderHandle *opus = NULL;
+#ifdef FASTC_HAS_BUILTIN_OPUS
+        OpusMSDecoder *opus_ms = NULL;
+        f32 *opus_ms_buf = NULL;
+        if (ch > 2u) {
+            if (!mi.codec_priv || mi.codec_priv_len < 21u + (usize)ch || mi.codec_priv[18] == 0u) {
+                cc_mkv_info_free(&mi);
+                fclose(fp);
+                return 0;
+            }
+            opus_ms = opus_multistream_decoder_create(CC_OUT_RATE, (int)ch,
+                                                      (int)mi.codec_priv[19],
+                                                      (int)mi.codec_priv[20],
+                                                      mi.codec_priv + 21, &oerr);
+            opus_ms_buf = opus_ms ? (f32 *)malloc((usize)CC_OPUS_MAX_SAMPLES * (usize)ch * sizeof(f32)) : NULL;
+            if (!opus_ms || oerr != 0 || !opus_ms_buf) {
+                if (opus_ms) opus_multistream_decoder_destroy(opus_ms);
+                free(opus_ms_buf);
+                cc_mkv_info_free(&mi);
+                fclose(fp);
+                return 0;
+            }
+        } else {
+            opus = g_cc_opus.create(CC_OUT_RATE, (i32)ch, &oerr);
+            if (!opus || oerr != 0) {
+                if (opus) g_cc_opus.destroy(opus);
+                cc_mkv_info_free(&mi);
+                fclose(fp);
+                return 0;
+            }
+        }
+#else
+        if (ch > 2u) {
+            cc_mkv_info_free(&mi);
+            fclose(fp);
+            return 0;
+        }
+        opus = g_cc_opus.create(CC_OUT_RATE, (i32)ch, &oerr);
         if (!opus || oerr != 0) {
             if (opus) g_cc_opus.destroy(opus);
             cc_mkv_info_free(&mi);
             fclose(fp);
             return 0;
         }
+#endif
         d->kind = CC_DEC_MKV;
         d->codec = CC_CODEC_OPUS;
         d->fp = fp;
@@ -3506,6 +3649,10 @@ static b32 cc_mkv_open(ContainerDecoder *d, const char *path) {
         d->src_channels = (u32)ch;
         d->duration_sec = mi.duration_sec > 0.0 ? (f32)mi.duration_sec : 0.0f;
         d->opus = opus;
+#ifdef FASTC_HAS_BUILTIN_OPUS
+        d->opus_ms = opus_ms;
+        d->opus_ms_buf = opus_ms_buf;
+#endif
         d->opus_preskip = pre_skip;
         d->opus_gain_lin = cc_opus_gain_to_linear(gain_q8);
         d->opus_skip_samples = (i64)pre_skip;
@@ -3695,8 +3842,8 @@ static b32 cc_mp4_posix_seek(ContainerDecoder *d, f32 pos_sec) {
     if (d->duration_sec > 0.0f && pos_sec > d->duration_sec) pos_sec = d->duration_sec;
     u32 sample_idx = cc_mp4_sec_to_sample(&d->mp4, pos_sec);
     if (!cc_mp4_seek_sample(&d->mp4, sample_idx)) return 0;
-    if (d->codec == CC_CODEC_OPUS && d->opus) {
-        g_cc_opus.ctl(d->opus, CC_OPUS_RESET_STATE);
+    if (d->codec == CC_CODEC_OPUS) {
+        cc_opus_reset_dec(d);
         d->opus_skip_samples = (pos_sec <= 0.001f) ? (i64)d->opus_preskip : 0;
     } else if (d->codec == CC_CODEC_AAC && d->faad && g_cc_faad.reset) {
         g_cc_faad.reset(d->faad, -1);
