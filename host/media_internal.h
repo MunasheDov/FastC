@@ -1,0 +1,360 @@
+#ifndef FASTC_HOST_MEDIA_INTERNAL_H
+#define FASTC_HOST_MEDIA_INTERNAL_H
+
+#include "media.h"
+#include "os.h"
+#include "audio/codecs_impl.h"
+
+/* Low-latency audio stream helpers defined in host/audio.c. */
+typedef struct AudioStream AudioStream;
+extern AudioStream *audio_stream_open(int headless);
+extern void         audio_stream_stop(AudioStream *s);
+extern void         audio_stream_prepare(AudioStream *s);
+extern void         audio_stream_flush(AudioStream *s);
+extern i32          audio_stream_write(AudioStream *s, const f32 *samples, i32 frames);
+extern void         audio_stream_close(AudioStream *s);
+
+_Static_assert(sizeof(MediaView) <= MEDIA_VIEW_MAP_BYTES,
+               "MediaView must fit inside MEDIA_VIEW_MAP_BYTES");
+
+enum {
+    MEDIA_CHUNK_FRAMES   = 1024, /* ~21.3ms at 48kHz: halves lock/IPC churn while keeping seek/pause instant */
+    MEDIA_UNDO_MAX_HIST  = 256,
+    MEDIA_MAX_SCAN_DEPTH = 32,
+};
+
+#define MEDIA_AUTO_RMS_THRESH  0.008f /* ~-42 dBFS silence floor */
+#define MEDIA_AUTO_MARGIN_SEC  0.35f  /* keep 0.35s breathing space before/after audio */
+#define MEDIA_AUTO_MIN_SILENCE 0.60f  /* trigger auto-crop when lead/trail silence > 0.60s */
+
+#define MEDIA_NORM_TARGET_RMS  0.16f  /* ~-16 dBFS ReplayGain-style target RMS loudness */
+#define MEDIA_NORM_GAIN_MIN    0.25f  /* minimum loudness normalization multiplier (-12 dB) */
+#define MEDIA_NORM_GAIN_MAX    2.50f  /* maximum loudness normalization multiplier (+8 dB) */
+#define MEDIA_NORM_PEAK_CEIL   0.96f  /* peak limiter ceiling so normalized audio never clips */
+
+/* ---- Dynamic Host-side Data Structures (zero fixed track/playlist/crop limits) ---- */
+
+typedef struct {
+    u8 peak[MEDIA_WAVE_BINS];
+    u8 rms[MEDIA_WAVE_BINS];
+    u8 freq[MEDIA_WAVE_BINS];
+    u8 thresh_u8;
+} TrackWave;
+
+typedef struct {
+    char      *name;
+    char      *relpath;
+    u64        relpath_hash;
+    f32        duration_sec;
+    u32        sample_rate;
+    i64        created_sec;
+    i64        modified_sec;
+    u64        file_size;
+    u64        content_hash;
+    f32        auto_crop_start;
+    f32        auto_crop_end;
+    TrackWave *wave;          /* lazy-allocated per analyzed track */
+    i32        crop_idx;      /* cached index into g_media.crops, or -1 */
+    u8         auto_analyzed; /* 0=none, 1=head-only, 2=full wave + head/tail */
+    u8         format;
+    u8         meta_ready;    /* 1 if duration_sec & content_hash are populated */
+    u8         in_playlist;   /* cached membership flag for O(1) viewport publish */
+    u8         is_external;   /* 1 if pinned outside music_dir (relpath holds absolute path) */
+    u8         missing;       /* 1 if file is currently not found at expected path */
+} TrackItem;
+
+typedef struct {
+    char *relpath;
+    u64   content_hash;
+    i32   track_id; /* -1 if currently not found in music_dir */
+} PlaylistEntry;
+
+typedef struct {
+    char *relpath;
+    u64   content_hash;
+    f32   crop_start_sec;
+    f32   crop_end_sec;
+    u8    cleared; /* 1 = user explicitly clicked Clear Crop (suppresses auto-crop) */
+} CropEntry;
+
+enum {
+    MEDIA_SNAP_STRUCTURAL = 0, /* playlist/crop edit: keep audio flowing if track unchanged */
+    MEDIA_SNAP_PLAYBACK   = 1, /* track switch / play / pause / seek: restore playback state */
+};
+
+typedef struct {
+    i32            seq_id;
+    PlaylistEntry *playlist;
+    u32            playlist_count;
+    CropEntry     *crops;
+    u32            crop_count;
+    char         **ext_paths;
+    u32            ext_count;
+    char           music_dir[MEDIA_PATH_MAX];
+    /* Full playback state for unified Ctrl+Z / Ctrl+Y. */
+    u32            play_source;
+    i32            playlist_playing_idx;
+    u64            active_hash;
+    char           active_relpath[MEDIA_PATH_MAX];
+    f32            position_sec;
+    b32            has_track;
+    b32            paused;
+    u8             snap_kind;
+} MediaUndoSnap;
+
+enum {
+    MEDIA_CMD_BIT_STOP   = 1u << 0,
+    MEDIA_CMD_BIT_OPEN   = 1u << 1,
+    MEDIA_CMD_BIT_CROP   = 1u << 2,
+    MEDIA_CMD_BIT_SEEK   = 1u << 3,
+    MEDIA_CMD_BIT_PAUSE  = 1u << 4,
+    MEDIA_CMD_BIT_VOLUME = 1u << 5,
+};
+
+enum {
+    MEDIA_SCAN_FULL   = 0,
+    MEDIA_SCAN_VERIFY = 1,
+};
+
+typedef struct {
+    u32  mode;
+    char dir[MEDIA_PATH_MAX];
+} MediaScanReq;
+
+typedef struct {
+    char full_path[OS_PATH_MAX];
+    char relpath[MEDIA_PATH_MAX];
+    u64  content_hash;
+    u8   format;
+} MediaAnalyzeReq;
+
+/* ---- Persistent Metadata Cache Types ---- */
+
+typedef struct {
+    char *relpath;
+    u64   relpath_hash;
+    u64   file_size;
+    i64   mtime_sec;
+    f32   duration_sec;
+    u32   sample_rate;
+    u64   content_hash;
+} MetaCacheEntry;
+
+typedef struct {
+    MetaCacheEntry *entries;
+    u32             count;
+    u32             cap;
+    i32            *ht;
+    u32             ht_mask;
+} MetaCache;
+
+/* ---- Iterative Directory Traversal Helpers ---- */
+
+typedef struct {
+    char *path;
+    u32   depth;
+} MediaDirStackItem;
+
+typedef struct {
+    u64   dev;
+    u64   ino;
+    u64   hash;
+    char *canon;
+} MediaVisitedDir;
+
+typedef struct {
+    MediaVisitedDir *items;
+    u32              count;
+    u32              cap;
+    i32             *ht;
+    u32              ht_mask;
+} MediaVisitedSet;
+
+/* ---- Shared Host Runtime State (single definition in host/media.c) ---- */
+
+typedef struct {
+    int            initialized;
+    int            headless;
+    i32            shm_rw_fd;
+    i32            shm_ro_fd;
+    MediaView     *view;
+    u32            last_seen_rev;
+    u64            last_min_sig;
+    char           app_name[64];
+
+    OsAsyncWorker *scanner;
+    OsAsyncWorker *analyzer;
+    OsMutex       *mu;
+    OsCond        *cv;
+    OsThread      *play_thread;
+    volatile i32   stopping;
+    volatile u32   scan_gen;
+    volatile i32   verify_inflight;
+    u64            last_verify_ns;
+    i64            music_dir_mtime;
+    b32            music_dir_missing;
+    i32            pl_rect_x;
+    i32            pl_rect_y;
+    i32            pl_rect_w;
+    i32            pl_rect_h;
+
+    /* Dynamic music library (arbitrary count) + O(1) open-addressing lookup tables. */
+    TrackItem     *tracks;
+    u32            track_count;
+    u32            track_cap;
+    char         **ext_paths;
+    u32            ext_count;
+    u32            ext_cap;
+    i32           *rel_ht;
+    u32            rel_ht_mask;
+    i32           *hash_ht;
+    u32            hash_ht_mask;
+    u32           *filtered;
+    u32            filtered_count;
+    u32            filtered_cap;
+    f64            library_total_sec;
+
+    /* Dynamic persistent playlist & non-destructive crops (arbitrary count). */
+    PlaylistEntry *playlist;
+    u32            playlist_count;
+    u32            playlist_cap;
+    CropEntry     *crops;
+    u32            crop_count;
+    u32            crop_cap;
+
+    /* Dynamic no-repeat Fisher-Yates shuffle bag (arbitrary playlist size). */
+    u32           *shuffle_order;
+    u32            shuffle_len;
+    u32            shuffle_pos;
+    u32            shuffle_source;
+    u32            shuffle_rng;
+
+    /* Dynamic undo/redo snapshots (arbitrary playlist/crop/playback count). */
+    MediaUndoSnap  undo_snaps[MEDIA_UNDO_MAX_HIST];
+    i32            undo_count;
+    i32            undo_cursor;
+    int            undo_group_depth;
+    int            undo_group_dirty;
+    u8             undo_group_snap_kind;
+    i32            group_removed_playing_idx;
+    b32            group_removed_was_paused;
+    b32            eof_advanced;
+    int            state_loaded;
+
+    /* Sort/filter/viewport state. */
+    u32            sort_col;
+    b32            sort_desc;
+    char           filter_query[MEDIA_QUERY_MAX];
+    u32            lib_offset;
+    u32            pl_offset;
+
+    /* Playback state & pending command to audio thread. */
+    u32            play_source;
+    i32            active_track_id;
+    i32            playlist_playing_idx;
+    u32            loop_mode;
+    b32            shuffle;
+    f32            volume;
+    f32            font_px;
+    i32            theme_id;
+    b32            normalize;
+    f32            active_norm_gain;
+    b32            muted;
+    u32            cmd_mask;
+    char           cmd_full_path[OS_PATH_MAX];
+    char           cmd_relpath[MEDIA_PATH_MAX];
+    char           cmd_name[MEDIA_NAME_MAX];
+    u64            cmd_hash;
+    u8             cmd_fmt;
+    f32            cmd_open_start_sec;
+    f32            cmd_seek_sec;
+    f32            cmd_crop_start;
+    f32            cmd_crop_end;
+    b32            cmd_paused;
+    b32            cmd_probe_auto_head;
+} MediaRuntime;
+
+extern MediaRuntime g_media;
+
+/* ---- host/media.c ---- */
+void media_bump_view_rev(void);
+void media_publish_view_locked(void);
+void media_set_theme_id(i32 theme_id);
+void media_set_normalize(b32 enabled);
+
+/* ---- host/media_state.c ---- */
+int  media_cstr_ends_with_ci(const char *s, const char *suffix);
+int  media_cstr_cmp_ci(const char *a, const char *b);
+int  media_cstr_contains_ci(const char *hay, const char *needle);
+b32  media_path_eq(const char *a, const char *b);
+u64  media_path_hash(const char *s);
+b32  media_path_is_abs(const char *p);
+b32  media_format_full_path(const char *root, const char *relpath, char *out, usize cap);
+b32  media_relpath_under_root(const char *root, const char *full, char *out_rel, usize out_cap);
+const char *media_basename(const char *path);
+b32  media_basename_eq(const char *a, const char *b);
+void media_normalize_input_path(const char *src, char *dst, usize cap);
+u8   media_detect_audio_format(const char *name);
+u64  media_hash_audio_file_fast(const char *path, u64 file_size);
+u32  media_next_rng_u32(void);
+u64  media_parse_hex_u64(s8 tok);
+f32  media_parse_f32_s8(s8 tok);
+
+void media_free_track_array(TrackItem *arr, u32 count);
+void media_free_playlist_entries(PlaylistEntry *arr, u32 count);
+void media_free_crop_entries(CropEntry *arr, u32 count);
+void media_free_undo_snap(MediaUndoSnap *s);
+void media_free_track_indices_locked(void);
+void media_rebuild_track_indices_locked(void);
+i32  media_resolve_track_id_locked(const char *relpath, u64 content_hash, char **io_relpath);
+void media_sync_track_flags_locked(void);
+void media_free_ext_paths_locked(void);
+void media_push_ext_path_locked(const char *abs_path);
+void media_remove_ext_path_locked(const char *abs_path);
+b32  media_has_ext_path_locked(const char *abs_path);
+void media_rewrite_relpath_refs_locked(const char *old_rel, const char *new_rel,
+                                       i32 new_tid, b32 new_is_ext);
+i32  media_heal_moved_track_locked(const char *rel_or_abs, b32 is_ext, const char *name,
+                                   u64 file_size, i64 ctime_sec, i64 mtime_sec,
+                                   f32 dur, u32 rate, u64 hash, u8 fmt);
+b32  media_dedupe_missing_external_against_live_locked(void);
+void media_ensure_track_hash_locked(u32 tid);
+CropEntry *media_find_crop_locked(const char *relpath, u64 content_hash);
+f32  media_effective_track_duration_locked(u32 tid, f32 *out_cs, f32 *out_ce,
+                                           u8 *out_has_crop, b32 *out_is_auto);
+b32  media_rebind_playlist_ids_locked(void);
+void media_rebuild_filtered_sorted_locked(void);
+i32  media_active_library_filtered_idx_locked(void);
+void media_rebuild_shuffle_bag_locked(u32 source, i32 ref_idx, b32 anchor_first);
+void media_push_playlist_entry_locked(const char *relpath, u64 hash, i32 tid);
+void media_upsert_crop_entry_locked(const char *relpath, u64 hash, f32 cs, f32 ce, u8 cleared);
+b32  media_playlist_has_track_locked(i32 tid, const char *rel);
+
+void media_persist_state_locked(void);
+void media_load_persisted_state_locked(char *out_saved_dir, usize saved_dir_cap);
+void media_stamp_live_playback_on_current_snap_locked(void);
+void media_record_undo_point_locked(u8 snap_kind);
+void media_init_undo_baseline_locked(void);
+void media_mark_mutated_locked(u8 snap_kind);
+void media_restore_undo_snap_locked(i32 idx);
+
+void media_meta_cache_free(MetaCache *mc);
+const MetaCacheEntry *media_meta_cache_find(const MetaCache *mc, const char *relpath, u64 rh,
+                                            u64 file_size, i64 mtime_sec);
+void media_meta_cache_load(MetaCache *mc, const char *app_name, const char *root);
+void media_meta_cache_save_text(const char *app_name, const char *data, usize len);
+
+/* ---- host/media_scan.c ---- */
+void media_scan_job(const void *raw_req, void *user_ctx);
+void media_set_dir_internal(const char *dir_path, b32 record_undo);
+
+/* ---- host/media_playback.c ---- */
+f32  media_compute_norm_gain(const TrackWave *w);
+void media_apply_crop_cmd_locked(f32 cs, f32 ce, b32 is_auto);
+b32  media_queue_open_track_locked(u32 tid, u32 source, i32 pl_idx, f32 start_override);
+void media_advance_track_locked(int direction, int from_eof);
+u8   media_resolve_removed_playing_locked(i32 removed_idx, b32 was_paused);
+void media_analyze_job(const void *raw_req, void *user_ctx);
+void media_playback_thread(void *arg);
+
+#endif /* FASTC_HOST_MEDIA_INTERNAL_H */

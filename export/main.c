@@ -112,6 +112,82 @@ extern int             media_handle_dropped_paths(const char *const *paths, u32 
 extern void            media_poll_presence(int minimized, int focus_gained) __attribute__((weak));
 #endif
 
+#if defined(FASTC_EXPORT_MEDIA) && !defined(_WIN32)
+#include "mpris_linux.h"
+
+static void export_mpris_play_pause(void *ctx) {
+    (void)ctx;
+    const MediaAPI *m = media_api ? media_api() : NULL;
+    if (m && m->view && m->set_paused) {
+        m->set_paused(!m->view->paused);
+        g_rt.force_redraw = 1;
+    }
+}
+
+static void export_mpris_play(void *ctx) {
+    (void)ctx;
+    const MediaAPI *m = media_api ? media_api() : NULL;
+    if (m && m->set_paused) {
+        m->set_paused(0);
+        g_rt.force_redraw = 1;
+    }
+}
+
+static void export_mpris_pause(void *ctx) {
+    (void)ctx;
+    const MediaAPI *m = media_api ? media_api() : NULL;
+    if (m && m->set_paused) {
+        m->set_paused(1);
+        g_rt.force_redraw = 1;
+    }
+}
+
+static void export_mpris_stop(void *ctx) {
+    (void)ctx;
+    const MediaAPI *m = media_api ? media_api() : NULL;
+    if (m && m->stop) {
+        m->stop();
+        g_rt.force_redraw = 1;
+    }
+}
+
+static void export_mpris_next(void *ctx) {
+    (void)ctx;
+    const MediaAPI *m = media_api ? media_api() : NULL;
+    if (m && m->to_end) {
+        m->to_end();
+        g_rt.force_redraw = 1;
+    }
+}
+
+static void export_mpris_prev(void *ctx) {
+    (void)ctx;
+    const MediaAPI *m = media_api ? media_api() : NULL;
+    if (m && m->to_start) {
+        m->to_start();
+        g_rt.force_redraw = 1;
+    }
+}
+
+static void export_mpris_push_state(void) {
+    const MediaAPI *m = media_api ? media_api() : NULL;
+    if (!m || !m->view) return;
+    const MediaView *v = m->view;
+    MprisState ms;
+    MemoryZero(&ms, sizeof(ms));
+    ms.has_track = v->has_track;
+    ms.playing = v->playing;
+    ms.paused = v->paused;
+    ms.can_nav = (v->playlist_count > 1 || v->filtered_tracks > 1) ? 1 : 0;
+    ms.track_hash = v->track_hash;
+    ms.duration_sec = (f64)v->duration_sec;
+    ms.position_sec = (f64)v->position_sec;
+    ms.title = v->track_name;
+    ms.artist = "";
+    mpris_update(&ms);
+}
+#endif
+
 /* Optional Auto-Updater service (linked when exporting updater-enabled apps). */
 #ifdef _WIN32
 #ifdef FASTC_EXPORT_UPDATER
@@ -231,6 +307,9 @@ int main(int argc, char **argv) {
     DrawStream *ds = NULL;
     int backend_ready = 0;
     int media_ready = 0;
+#if defined(FASTC_EXPORT_MEDIA) && !defined(_WIN32)
+    int mpris_ready = 0;
+#endif
     int updater_ready = 0;
     int app_ready = 0;
 
@@ -299,6 +378,19 @@ int main(int argc, char **argv) {
         media_init(headless);
         media_ready = 1;
         host.media = media_api();
+#if defined(FASTC_EXPORT_MEDIA) && !defined(_WIN32)
+        if (!headless) {
+            MprisCallbacks mcb;
+            MemoryZero(&mcb, sizeof(mcb));
+            mcb.on_play_pause = export_mpris_play_pause;
+            mcb.on_play = export_mpris_play;
+            mcb.on_pause = export_mpris_pause;
+            mcb.on_stop = export_mpris_stop;
+            mcb.on_next = export_mpris_next;
+            mcb.on_prev = export_mpris_prev;
+            mpris_ready = mpris_init("Music Player", &mcb) ? 1 : 0;
+        }
+#endif
     }
     if (fc_upd_init && fc_upd_api) {
         UpdaterConfig ucfg;
@@ -384,6 +476,12 @@ int main(int argc, char **argv) {
         if (media_poll_presence) {
             media_poll_presence(minimized, host_take_window_focus());
         }
+#if defined(FASTC_EXPORT_MEDIA) && !defined(_WIN32)
+        if (mpris_ready) {
+            mpris_poll();
+            export_mpris_push_state();
+        }
+#endif
         int media_dirty = minimized
             ? ((media_needs_minimized_sync && media_needs_minimized_sync()) ? 1 : 0)
             : (((media_needs_redraw && media_needs_redraw()) ||
@@ -436,6 +534,9 @@ cleanup:
     if (app_ready) app_shutdown(state);
     if (backend_ready) audio_shutdown();
     if (updater_ready && fc_upd_shutdown) fc_upd_shutdown();
+#if defined(FASTC_EXPORT_MEDIA) && !defined(_WIN32)
+    if (mpris_ready) mpris_shutdown();
+#endif
     if (media_ready && media_shutdown) media_shutdown();
     if (ds) draw_stream_free(ds);
     if (arena_mem) {

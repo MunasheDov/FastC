@@ -139,6 +139,9 @@ typedef struct {
 
     MediaRow lib_rows[MEDIA_WINDOW_ROWS];
     MediaRow pl_rows[MEDIA_WINDOW_ROWS];
+
+    i32  theme_id;
+    b32  normalize;
 } MediaView;
 
 typedef struct {
@@ -190,6 +193,10 @@ typedef struct {
 
     /* Report live Playlist pane rect (logical px) for pane-aware OS drag-and-drop. */
     void (*set_playlist_rect)(i32 x, i32 y, i32 w, i32 h);
+
+    /* Persisted UI theme index and ReplayGain-style loudness normalization toggle. */
+    void (*set_theme_id)(i32 theme_id);
+    void (*set_normalize)(b32 enabled);
 } MediaAPI;
 
 #endif /* FASTC_MEDIA_VIEW_H */

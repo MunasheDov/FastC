@@ -1215,9 +1215,7 @@ i32 audio_stream_write(AudioStream *s, const f32 *samples, i32 frames) {
                                 &s->last_reopen_ns, 0, &s->pace_next_ns, 1600000);
     }
 #endif
-    if (!s->headless_null) {
-        audio_pace_realtime(&s->pace_next_ns, frames);
-    }
+    audio_pace_realtime(&s->pace_next_ns, frames);
     return frames;
 }
 

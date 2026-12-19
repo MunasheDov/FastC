@@ -35,6 +35,8 @@ void media_set_loop(u32 loop_mode);
 void media_set_shuffle(b32 shuffle);
 void media_set_volume(f32 volume, b32 muted);
 void media_set_font_px(f32 font_px);
+void media_set_theme_id(i32 theme_id);
+void media_set_normalize(b32 enabled);
 void media_undo_begin_group(void);
 void media_undo_end_group(void);
 void media_playlist_add_lib_row(u32 filtered_idx);
