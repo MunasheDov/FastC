@@ -268,7 +268,7 @@ void plugin_draw_pane_ex(AppState *state, App *app, PluginPaneParams *params) {
     };
     static const char *const k_pub_apps[3]    = { "musicplayer", "musicplayer", "fastc" };
     static const char *const k_pub_targets[3] = { "win-x64", "linux-x64", "linux-x64" };
-    static const char *const k_pub_bins[3]    = { "bin/musicplayer.exe", "bin/musicplayer-standalone", "bin/fastc" };
+    static const char *const k_pub_bins[3]    = { "bin/musicplayer.exe", "bin/musicplayer", "bin/fastc" };
 
     UIWidget *pub_card = ui_column(app, "us_pub_card");
     pub_card->width = ui_fill();

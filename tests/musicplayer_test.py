@@ -1211,7 +1211,7 @@ def run_tests():
             s5.close()
 
         # 13. Standalone export binary smoke test (if built, or build via make export)
-        standalone_bin = ROOT / "bin" / "musicplayer-standalone"
+        standalone_bin = ROOT / "bin" / "musicplayer"
         if standalone_bin.exists():
             res = subprocess.run(
                 [str(standalone_bin), "--headless", "--dir", str(mdir), "--frames", "8"],

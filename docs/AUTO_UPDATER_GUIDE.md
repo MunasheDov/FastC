@@ -1,6 +1,6 @@
 # FastC Auto-Updater & Self-Hosted Update Server Guide
 
-This guide covers the full workflow for signing, publishing, serving updates (HTTPS via free Dynamic DNS + automatic HTTP fallback + GitHub Releases fallback), and managing per-user revocable access keys & telemetry for FastC apps (`bin/musicplayer.exe`, `bin/musicplayer-standalone`, and `bin/fastc`).
+This guide covers the full workflow for signing, publishing, serving updates (HTTPS via free Dynamic DNS + automatic HTTP fallback + GitHub Releases fallback), and managing per-user revocable access keys & telemetry for FastC apps (`bin/musicplayer.exe`, `bin/musicplayer`, and `bin/fastc`).
 
 For architectural background, see [AUTO_UPDATER_RESEARCH.md](AUTO_UPDATER_RESEARCH.md).
 
