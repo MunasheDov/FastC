@@ -257,8 +257,9 @@ void media_init_default_columns_locked(void) {
     g_media.col_widths[MEDIA_COL_IDX_GENRE]  = 96.0f;
     g_media.col_widths[MEDIA_COL_IDX_YEAR]   = 56.0f;
     g_media.col_widths[MEDIA_COL_IDX_LENGTH] = 70.0f;
-    g_media.col_widths[MEDIA_COL_IDX_DATE]   = 114.0f;
-    g_media.col_widths[MEDIA_COL_IDX_CUSTOM] = 110.0f;
+    g_media.col_widths[MEDIA_COL_IDX_DATE]     = 114.0f;
+    g_media.col_widths[MEDIA_COL_IDX_CUSTOM]   = 110.0f;
+    g_media.col_widths[MEDIA_COL_IDX_TAG_NAME] = 160.0f;
 }
 
 /* ---- Dynamic Free Helpers ---- */
@@ -1072,7 +1073,11 @@ static int track_cmp_locked(u32 ia, u32 ib) {
     }
 
     int cmp = 0;
-    if (sc == MEDIA_SORT_LENGTH) {
+    if (sc == MEDIA_SORT_TAG_NAME) {
+        const char *na = (a->title && a->title[0]) ? a->title : a->name;
+        const char *nb = (b->title && b->title[0]) ? b->title : b->name;
+        cmp = media_cstr_cmp_ci(na, nb);
+    } else if (sc == MEDIA_SORT_LENGTH) {
         if (a->duration_sec < b->duration_sec) cmp = -1;
         else if (a->duration_sec > b->duration_sec) cmp = 1;
     } else if (sc == MEDIA_SORT_CREATED) {
@@ -1203,9 +1208,10 @@ void media_persist_state_locked(void) {
             (f64)(g_media.font_px > 0.0f ? g_media.font_px : 14.0f),
             g_media.theme_id, g_media.normalize ? 1 : 0);
     out_fmt(&out, "cols\t%u\t%d\t%s\n",
-            g_media.col_mask ? g_media.col_mask : (u32)MEDIA_COL_DEFAULT,
+            g_media.col_mask & MEDIA_COL_ALL_BITS,
             g_media.col_date_mode ? 1 : 0,
             g_media.custom_col_key);
+    out_fmt(&out, "autoplay\t%d\n", g_media.autoplay_on_launch ? 1 : 0);
     out_fmt(&out, "colw");
     for (u32 i = 0u; i < MEDIA_COL_COUNT; ++i) {
         out_fmt(&out, "\t%.1f", (f64)g_media.col_widths[i]);
@@ -1233,19 +1239,17 @@ void media_persist_state_locked(void) {
         g_media.active_track_id >= 0 && (u32)g_media.active_track_id < g_media.track_count) {
         const TrackItem *t = &g_media.tracks[g_media.active_track_id];
         if (t->relpath && t->relpath[0]) {
-            out_fmt(&out, "play\t%u\t%d\t%016llx\t%.3f\t%s\n",
+            out_fmt(&out, "play\t%u\t%d\t%016llx\t0.000\t%s\n",
                     g_media.play_source,
                     g_media.playlist_playing_idx,
                     (u64)t->content_hash,
-                    (f64)g_media.view->position_sec,
                     t->relpath);
         }
     } else if (g_media.restore_play_pending && g_media.restore_play_relpath[0]) {
-        out_fmt(&out, "play\t%u\t%d\t%016llx\t%.3f\t%s\n",
+        out_fmt(&out, "play\t%u\t%d\t%016llx\t0.000\t%s\n",
                 g_media.restore_play_source,
                 g_media.restore_play_pl_idx,
                 (u64)g_media.restore_play_hash,
-                (f64)g_media.restore_play_pos_sec,
                 g_media.restore_play_relpath);
     }
     os_file_write_atomic(path, out.data ? out.data : "", out.len);
@@ -1337,7 +1341,6 @@ void media_load_persisted_state_locked(char *out_saved_dir, usize saved_dir_cap)
     g_media.restore_play_source = MEDIA_SOURCE_NONE;
     g_media.restore_play_pl_idx = -1;
     g_media.restore_play_hash = 0ULL;
-    g_media.restore_play_pos_sec = 0.0f;
     g_media.restore_play_relpath[0] = '\0';
 
     s8 rem = s8_from_parts(data, (isize)bytes);
@@ -1372,7 +1375,7 @@ void media_load_persisted_state_locked(char *out_saved_dir, usize saved_dir_cap)
             if (s8_parse_i64(t2.head, &sh)) g_media.shuffle = sh ? 1 : 0;
             g_media.volume = Clamp(0.0f, media_parse_f32_s8(t3.head), 1.0f);
             if (s8_parse_i64(t4.head, &mt)) g_media.muted = mt ? 1 : 0;
-            if (t5.ok && s8_parse_i64(t5.head, &sc)) g_media.sort_col = (u32)Clamp(0, (i32)sc, (i32)MEDIA_SORT_CUSTOM);
+            if (t5.ok && s8_parse_i64(t5.head, &sc)) g_media.sort_col = (u32)Clamp(0, (i32)sc, (i32)MEDIA_SORT_TAG_NAME);
             if (t6.ok) {
                 if (s8_parse_i64(t6.head, &sd)) g_media.sort_desc = sd ? 1 : 0;
                 if (t7.ok) {
@@ -1397,7 +1400,7 @@ void media_load_persisted_state_locked(char *out_saved_dir, usize saved_dir_cap)
             i64 cm = MEDIA_COL_DEFAULT;
             i64 dm = 0;
             if (s8_parse_i64(c1.ok ? c1.head : c0.tail, &cm)) {
-                g_media.col_mask = (((u32)cm) & MEDIA_COL_ALL_BITS) | MEDIA_COL_NAME;
+                g_media.col_mask = ((u32)cm) & MEDIA_COL_ALL_BITS;
             }
             if (c1.ok) {
                 if (s8_parse_i64(c2.ok ? c2.head : c1.tail, &dm)) {
@@ -1406,6 +1409,11 @@ void media_load_persisted_state_locked(char *out_saved_dir, usize saved_dir_cap)
                 if (c2.ok) {
                     s8_copy_z(c2.tail, g_media.custom_col_key, sizeof(g_media.custom_col_key));
                 }
+            }
+        } else if (s8_eq(c0.head, s8_lit("autoplay"))) {
+            i64 ap = 0;
+            if (s8_parse_i64(c0.tail, &ap)) {
+                g_media.autoplay_on_launch = ap ? 1 : 0;
             }
         } else if (s8_eq(c0.head, s8_lit("colw"))) {
             s8 rem_w = c0.tail;
@@ -1458,8 +1466,7 @@ void media_load_persisted_state_locked(char *out_saved_dir, usize saved_dir_cap)
                     g_media.restore_play_source = usrc;
                     g_media.restore_play_pl_idx = (usrc == MEDIA_SOURCE_PLAYLIST && pidx >= 0) ? (i32)pidx : -1;
                     g_media.restore_play_hash = media_parse_hex_u64(c3.head);
-                    f32 pos = media_parse_f32_s8(c4.head);
-                    g_media.restore_play_pos_sec = (pos > 0.0f) ? pos : 0.0f;
+                    /* Deliberately do not restore scrubber offset: always start at beginning. */
                     s8_copy_z(c4.tail, g_media.restore_play_relpath, sizeof(g_media.restore_play_relpath));
                     g_media.restore_play_pending = g_media.restore_play_relpath[0] ? 1 : 0;
                 }
@@ -1610,7 +1617,6 @@ void media_restore_undo_snap_locked(i32 idx) {
     g_media.restore_play_source = MEDIA_SOURCE_NONE;
     g_media.restore_play_pl_idx = -1;
     g_media.restore_play_hash = 0ULL;
-    g_media.restore_play_pos_sec = 0.0f;
     g_media.restore_play_relpath[0] = '\0';
     for (u32 i = 0; i < s->ext_count; ++i) {
         if (s->ext_paths[i] && s->ext_paths[i][0]) media_push_ext_path_locked(s->ext_paths[i]);

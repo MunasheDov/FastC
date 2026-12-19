@@ -37,6 +37,7 @@ void media_set_volume(f32 volume, b32 muted);
 void media_set_font_px(f32 font_px);
 void media_set_theme_id(i32 theme_id);
 void media_set_normalize(b32 enabled);
+void media_set_autoplay(b32 enabled);
 void media_set_columns(u32 col_mask, i32 date_mode, const char *custom_col_key);
 void media_set_col_width(u32 col_idx, f32 width_px);
 void media_undo_begin_group(void);

@@ -25,7 +25,7 @@ enum {
     MEDIA_TAG_EXTRA_MAX   = 256,
     MEDIA_CUSTOM_KEY_MAX  = 32,
     MEDIA_CUSTOM_KEYS_CAP = 16,
-    MEDIA_COL_COUNT       = 9,
+    MEDIA_COL_COUNT       = 10,
     MEDIA_VIEW_MAP_BYTES  = 512 * 1024,
 };
 
@@ -53,21 +53,24 @@ typedef enum {
     MEDIA_SORT_GENRE    = 7,
     MEDIA_SORT_YEAR     = 8,
     MEDIA_SORT_CUSTOM   = 9,
+    MEDIA_SORT_TAG_NAME = 10,
 } MediaSortCol;
 
-/* Persisted Library column bitmask & width slot indices. */
+/* Persisted Library column bitmask & width slot indices. All columns are hideable. */
 enum {
-    MEDIA_COL_IDX_PL_LEN = 0,
-    MEDIA_COL_IDX_ARTIST = 1,
-    MEDIA_COL_IDX_ALBUM  = 2,
-    MEDIA_COL_IDX_TITLE  = 3,
-    MEDIA_COL_IDX_GENRE  = 4,
-    MEDIA_COL_IDX_YEAR   = 5,
-    MEDIA_COL_IDX_LENGTH = 6,
-    MEDIA_COL_IDX_DATE   = 7,
-    MEDIA_COL_IDX_CUSTOM = 8,
+    MEDIA_COL_IDX_PL_LEN   = 0,
+    MEDIA_COL_IDX_ARTIST   = 1,
+    MEDIA_COL_IDX_ALBUM    = 2,
+    MEDIA_COL_IDX_TITLE    = 3,
+    MEDIA_COL_IDX_GENRE    = 4,
+    MEDIA_COL_IDX_YEAR     = 5,
+    MEDIA_COL_IDX_LENGTH   = 6,
+    MEDIA_COL_IDX_DATE     = 7,
+    MEDIA_COL_IDX_CUSTOM   = 8,
+    MEDIA_COL_IDX_TAG_NAME = 9,
 
-    MEDIA_COL_NAME       = 1u << 0, /* Name column is always visible */
+    MEDIA_COL_FILENAME   = 1u << 0, /* File name on disk (hideable) */
+    MEDIA_COL_NAME       = MEDIA_COL_FILENAME,
     MEDIA_COL_ARTIST     = 1u << MEDIA_COL_IDX_ARTIST,
     MEDIA_COL_ALBUM      = 1u << MEDIA_COL_IDX_ALBUM,
     MEDIA_COL_TITLE      = 1u << MEDIA_COL_IDX_TITLE,
@@ -76,7 +79,8 @@ enum {
     MEDIA_COL_LENGTH     = 1u << MEDIA_COL_IDX_LENGTH,
     MEDIA_COL_DATE       = 1u << MEDIA_COL_IDX_DATE,
     MEDIA_COL_CUSTOM     = 1u << MEDIA_COL_IDX_CUSTOM,
-    MEDIA_COL_DEFAULT    = MEDIA_COL_NAME | MEDIA_COL_LENGTH | MEDIA_COL_DATE,
+    MEDIA_COL_TAG_NAME   = 1u << MEDIA_COL_IDX_TAG_NAME, /* Tag-based display Name (Title tag, fallback filename) */
+    MEDIA_COL_DEFAULT    = MEDIA_COL_FILENAME | MEDIA_COL_LENGTH | MEDIA_COL_DATE,
     MEDIA_COL_ALL_BITS   = (1u << MEDIA_COL_COUNT) - 1u,
 };
 
@@ -189,6 +193,7 @@ typedef struct {
 
     i32  theme_id;
     b32  normalize;
+    b32  autoplay_on_launch;
 
     /* Discovered extended/custom tag keys across the library (sorted by frequency). */
     u32  custom_tag_key_count;
@@ -251,9 +256,10 @@ typedef struct {
     /* Report live Playlist pane rect (logical px) for pane-aware OS drag-and-drop. */
     void (*set_playlist_rect)(i32 x, i32 y, i32 w, i32 h);
 
-    /* Persisted UI theme index and ReplayGain-style loudness normalization toggle. */
+    /* Persisted UI theme index, loudness normalization, and auto-play on launch toggles. */
     void (*set_theme_id)(i32 theme_id);
     void (*set_normalize)(b32 enabled);
+    void (*set_autoplay)(b32 enabled);
 
     /* Persisted library column visibility, date mode, custom tag column, and column widths. */
     void (*set_columns)(u32 col_mask, i32 date_mode, const char *custom_col_key);

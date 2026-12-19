@@ -51,8 +51,9 @@ void media_publish_view_locked(void) {
     v->font_px = g_media.font_px > 0.0f ? g_media.font_px : 14.0f;
     v->theme_id = g_media.theme_id;
     v->normalize = g_media.normalize;
+    v->autoplay_on_launch = g_media.autoplay_on_launch;
     v->muted = g_media.muted;
-    v->col_mask = g_media.col_mask ? g_media.col_mask : (u32)MEDIA_COL_DEFAULT;
+    v->col_mask = g_media.col_mask & MEDIA_COL_ALL_BITS;
     v->col_date_mode = g_media.col_date_mode ? 1 : 0;
     s8_copy_z(s8_from_cstr(g_media.custom_col_key), v->custom_col_key, sizeof(v->custom_col_key));
     for (u32 i = 0u; i < MEDIA_COL_COUNT; ++i) v->col_widths[i] = g_media.col_widths[i];
@@ -273,10 +274,20 @@ void media_set_normalize(b32 enabled) {
     media_bump_view_rev();
 }
 
+void media_set_autoplay(b32 enabled) {
+    if (!g_media.initialized) return;
+    os_mutex_lock(g_media.mu);
+    g_media.autoplay_on_launch = enabled ? 1 : 0;
+    if (g_media.view) g_media.view->autoplay_on_launch = g_media.autoplay_on_launch;
+    media_persist_state_locked();
+    os_mutex_unlock(g_media.mu);
+    media_bump_view_rev();
+}
+
 void media_set_columns(u32 col_mask, i32 date_mode, const char *custom_col_key) {
     if (!g_media.initialized) return;
     os_mutex_lock(g_media.mu);
-    u32 next_mask = (col_mask & MEDIA_COL_ALL_BITS) | MEDIA_COL_NAME;
+    u32 next_mask = col_mask & MEDIA_COL_ALL_BITS;
     i32 next_dm = date_mode ? 1 : 0;
     char next_key[MEDIA_CUSTOM_KEY_MAX];
     s8_copy_z(s8_from_cstr(custom_col_key ? custom_col_key : ""), next_key, sizeof(next_key));
@@ -536,6 +547,7 @@ static MediaAPI g_media_api = {
     .set_playlist_rect = media_set_playlist_rect,
     .set_theme_id = media_set_theme_id,
     .set_normalize = media_set_normalize,
+    .set_autoplay = media_set_autoplay,
     .set_columns = media_set_columns,
     .set_col_width = media_set_col_width,
 };
@@ -550,6 +562,7 @@ int media_init(int headless) {
     g_media.font_px = 14.0f;
     g_media.theme_id = 0;
     g_media.normalize = 0;
+    g_media.autoplay_on_launch = 0;
     g_media.active_norm_gain = 1.0f;
     g_media.muted = 0;
     g_media.stopping = 0;
@@ -586,6 +599,7 @@ int media_init(int headless) {
     g_media.view->font_px = g_media.font_px;
     g_media.view->theme_id = g_media.theme_id;
     g_media.view->normalize = g_media.normalize;
+    g_media.view->autoplay_on_launch = g_media.autoplay_on_launch;
     g_media.view->col_mask = g_media.col_mask;
     g_media.view->col_date_mode = g_media.col_date_mode;
     for (u32 i = 0u; i < MEDIA_COL_COUNT; ++i) g_media.view->col_widths[i] = g_media.col_widths[i];

@@ -515,27 +515,40 @@ void media_playback_thread(void *arg) {
                 is_playing = 1;
                 is_paused = open_paused;
                 os_mutex_lock(g_media.mu);
-                if (probed_auto && g_media.active_track_id >= 0 &&
-                    (u32)g_media.active_track_id < g_media.track_count &&
-                    g_media.tracks[g_media.active_track_id].content_hash == open_hash &&
-                    g_media.tracks[g_media.active_track_id].auto_analyzed == 0) {
-                    g_media.tracks[g_media.active_track_id].auto_crop_start = crop_start;
-                    g_media.tracks[g_media.active_track_id].auto_analyzed = 1;
+                /* Do not clobber MediaView if a newer OPEN or STOP was queued while decoding header. */
+                b32 superseded = (g_media.cmd_mask & (MEDIA_CMD_BIT_OPEN | MEDIA_CMD_BIT_STOP)) != 0u;
+                if (!superseded) {
+                    if (probed_auto && g_media.active_track_id >= 0 &&
+                        (u32)g_media.active_track_id < g_media.track_count &&
+                        g_media.tracks[g_media.active_track_id].content_hash == open_hash &&
+                        g_media.tracks[g_media.active_track_id].auto_analyzed == 0) {
+                        g_media.tracks[g_media.active_track_id].auto_crop_start = crop_start;
+                        g_media.tracks[g_media.active_track_id].auto_analyzed = 1;
+                    }
+                    g_media.view->has_track = 1;
+                    g_media.view->playing = open_paused ? 0 : 1;
+                    g_media.view->paused = open_paused;
+                    g_media.view->duration_sec = cur_dur;
+                    if (!(g_media.cmd_mask & MEDIA_CMD_BIT_SEEK)) {
+                        g_media.view->position_sec = start_pos;
+                    }
+                    if (!(g_media.cmd_mask & MEDIA_CMD_BIT_CROP)) {
+                        g_media.view->crop_start_sec = crop_start;
+                        g_media.view->crop_end_sec = crop_end;
+                        if (probed_auto) g_media.view->crop_is_auto = 1;
+                    }
+                    g_media.view->track_hash = open_hash;
+                    s8_copy_z(s8_from_cstr(open_rel), g_media.view->track_relpath, sizeof(g_media.view->track_relpath));
+                    s8_copy_z(s8_from_cstr(open_name), g_media.view->track_name, sizeof(g_media.view->track_name));
+                    g_media.view->error_text[0] = '\0';
                 }
-                g_media.view->has_track = 1;
-                g_media.view->playing = open_paused ? 0 : 1;
-                g_media.view->paused = open_paused;
-                g_media.view->duration_sec = cur_dur;
-                g_media.view->position_sec = start_pos;
-                g_media.view->crop_start_sec = crop_start;
-                g_media.view->crop_end_sec = crop_end;
-                if (probed_auto) g_media.view->crop_is_auto = 1;
-                g_media.view->track_hash = open_hash;
-                s8_copy_z(s8_from_cstr(open_rel), g_media.view->track_relpath, sizeof(g_media.view->track_relpath));
-                s8_copy_z(s8_from_cstr(open_name), g_media.view->track_name, sizeof(g_media.view->track_name));
-                g_media.view->error_text[0] = '\0';
                 os_mutex_unlock(g_media.mu);
-                media_bump_view_rev();
+                if (!superseded) {
+                    media_bump_view_rev();
+                } else {
+                    audio_stream_stop(stream);
+                    continue;
+                }
             }
         }
         if ((mask & MEDIA_CMD_BIT_CROP) && !(mask & MEDIA_CMD_BIT_OPEN)) {
@@ -561,9 +574,13 @@ void media_playback_thread(void *arg) {
                     pos = next_pos;
                 }
                 os_mutex_lock(g_media.mu);
-                g_media.view->position_sec = pos;
-                g_media.view->crop_start_sec = crop_start;
-                g_media.view->crop_end_sec = crop_end;
+                if (!(g_media.cmd_mask & (MEDIA_CMD_BIT_OPEN | MEDIA_CMD_BIT_STOP | MEDIA_CMD_BIT_CROP))) {
+                    if (!(g_media.cmd_mask & MEDIA_CMD_BIT_SEEK)) {
+                        g_media.view->position_sec = pos;
+                    }
+                    g_media.view->crop_start_sec = crop_start;
+                    g_media.view->crop_end_sec = crop_end;
+                }
                 os_mutex_unlock(g_media.mu);
                 media_bump_view_rev();
             }
@@ -579,7 +596,9 @@ void media_playback_thread(void *arg) {
                 fade_in_len = 288;
             }
             os_mutex_lock(g_media.mu);
-            g_media.view->position_sec = clamped;
+            if (!(g_media.cmd_mask & (MEDIA_CMD_BIT_OPEN | MEDIA_CMD_BIT_STOP | MEDIA_CMD_BIT_SEEK))) {
+                g_media.view->position_sec = clamped;
+            }
             os_mutex_unlock(g_media.mu);
             media_bump_view_rev();
         }

@@ -280,6 +280,7 @@ typedef struct {
     f32            font_px;
     i32            theme_id;
     b32            normalize;
+    b32            autoplay_on_launch;
     f32            active_norm_gain;
     b32            muted;
     u32            cmd_mask;
@@ -303,7 +304,6 @@ typedef struct {
     u32            restore_play_source;
     i32            restore_play_pl_idx;
     u64            restore_play_hash;
-    f32            restore_play_pos_sec;
     char           restore_play_relpath[MEDIA_PATH_MAX];
 } MediaRuntime;
 

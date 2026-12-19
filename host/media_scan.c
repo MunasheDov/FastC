@@ -753,22 +753,18 @@ static void media_try_restore_playback_locked(b32 final_pass) {
     g_media.restore_play_pending = 0;
     f32 cs = 0.0f, ce = 0.0f;
     media_effective_track_duration_locked((u32)tid, &cs, &ce, NULL, NULL);
-    f32 dur = g_media.tracks[tid].duration_sec;
-    f32 eff_end = (ce > cs + 0.05f) ? ce : dur;
-    f32 start_pos = g_media.restore_play_pos_sec;
-    if (start_pos < cs) start_pos = cs;
-    if (eff_end > cs + 0.5f && start_pos >= eff_end - 0.5f) start_pos = cs;
-    else if (eff_end > cs && start_pos > eff_end) start_pos = eff_end;
 
     char prev_err[sizeof(g_media.view->error_text)];
     s8_copy_z(s8_from_cstr(g_media.view->error_text), prev_err, sizeof(prev_err));
-    if (media_queue_open_track_locked((u32)tid, use_src, use_pl_idx, start_pos)) {
-        /* Restore cued & paused so reopening the app displays the last track & position
-         * ready to resume without unexpectedly playing audio on launch. */
-        g_media.cmd_paused = 1;
-        g_media.cmd_mask |= MEDIA_CMD_BIT_PAUSE;
-        g_media.view->paused = 1;
-        g_media.view->playing = 0;
+    /* Always start restored track from the beginning (respecting crop_start_sec, never saved scrubber offset). */
+    if (media_queue_open_track_locked((u32)tid, use_src, use_pl_idx, -1.0f)) {
+        b32 start_paused = g_media.autoplay_on_launch ? 0 : 1;
+        if (start_paused) {
+            g_media.cmd_paused = 1;
+            g_media.cmd_mask |= MEDIA_CMD_BIT_PAUSE;
+            g_media.view->paused = 1;
+            g_media.view->playing = 0;
+        }
         if (g_media.undo_count == 1 && g_media.undo_cursor == 0 && !g_media.undo_snaps[0].has_track) {
             MediaUndoSnap *b = &g_media.undo_snaps[0];
             const TrackItem *t = &g_media.tracks[tid];
@@ -776,9 +772,9 @@ static void media_try_restore_playback_locked(b32 final_pass) {
             b->playlist_playing_idx = use_pl_idx;
             b->active_hash = t->content_hash;
             s8_copy_z(s8_from_cstr(t->relpath), b->active_relpath, sizeof(b->active_relpath));
-            b->position_sec = start_pos;
+            b->position_sec = cs;
             b->has_track = 1;
-            b->paused = 1;
+            b->paused = start_paused;
         }
     } else {
         s8_copy_z(s8_from_cstr(prev_err), g_media.view->error_text, sizeof(g_media.view->error_text));
