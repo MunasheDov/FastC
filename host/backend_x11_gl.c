@@ -102,6 +102,11 @@ static int        g_phys_w = 0, g_phys_h = 0;
 
 int backend_has_vsync(void) { return g_vsync_active; }
 int backend_is_minimized(void) { return 0; }
+void backend_sync_window(const FrameOutput *out) {
+    if (!g_headless && out && out->window_title && out->window_title[0]) {
+        backend_set_window_title(out->window_title);
+    }
+}
 static Atom       g_atom_paste, g_paste_target;
 static Time       g_paste_time;
 static char      *g_clip_text  = NULL;
@@ -1382,6 +1387,10 @@ static int keysym_to_keycode(KeySym ks) {
         case XK_Home:      return KEY_HOME;
         case XK_End:       return KEY_END;
         case XK_Delete:    return KEY_DELETE;
+        case 0x1008FF16:   return KEY_MEDIA_PREV;       /* XF86AudioPrev */
+        case 0x1008FF14:                                /* XF86AudioPlay */
+        case 0x1008FF31:   return KEY_MEDIA_PLAY_PAUSE; /* XF86AudioPause */
+        case 0x1008FF17:   return KEY_MEDIA_NEXT;       /* XF86AudioNext */
         case XK_space:     return KEY_SPACE;
         case XK_Return:
         case XK_KP_Enter:  return KEY_ENTER;

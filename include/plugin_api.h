@@ -207,10 +207,13 @@ enum {
     KEY_PAGEUP    = 19,
     KEY_PAGEDOWN  = 20,
     KEY_HOME      = 21,
-    KEY_END       = 22,
-    KEY_DELETE    = 23,
-    KEY_ESCAPE    = 27,
-    KEY_SPACE     = 32
+    KEY_END              = 22,
+    KEY_DELETE           = 23,
+    KEY_MEDIA_PREV       = 24,
+    KEY_MEDIA_PLAY_PAUSE = 25,
+    KEY_MEDIA_NEXT       = 26,
+    KEY_ESCAPE           = 27,
+    KEY_SPACE            = 32
 };
 
 /* Mouse buttons (bit indices into FrameInput.mouse_held/went_down/went_up) */
@@ -378,6 +381,7 @@ typedef struct {
     i32         want_continuous_redraw;
     i32         want_hand_cursor;
     i32         cursor_kind; /* UICursor */
+    u32         media_flags; /* WINDOW_MEDIA_* OS taskbar transport state */
     f32         font_px;
     const char *window_title;
     Vec2        window_size; /* desired pixels; nonpositive dimensions mean no request */

@@ -1889,6 +1889,7 @@ FrameOutput fastc_end(App *a) {
     out.want_continuous_redraw = !a->window.event_driven;
     out.font_px = a->text.size;
     out.window_title = a->window.title;
+    out.media_flags  = a->window.media_flags;
     out.window_size = a->window.size;
     UIStorage *u = a->ui;
     if (!u || !u->in_frame) return out;

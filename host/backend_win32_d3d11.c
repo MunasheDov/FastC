@@ -22,6 +22,7 @@
 #endif
 #include <windows.h>
 #include <windowsx.h>
+#include <shobjidl.h>
 #include <d3d11.h>
 #include <dxgi.h>
 #include <d3dcompiler.h>
@@ -43,6 +44,12 @@
 /* ---- GUIDs (defined locally so zero extra dxguid/uuid link deps are needed) ---- */
 static const GUID FASTC_IID_ID3D11Texture2D = {
     0x6f15aaf2u, 0xd208u, 0x4e89u, {0x9au, 0xb4u, 0x48u, 0x95u, 0x35u, 0xd3u, 0x4fu, 0x9cu}
+};
+static const GUID FASTC_CLSID_TaskbarList = {
+    0x56fdf344u, 0xfd6du, 0x11d0u, {0x95u, 0x8au, 0x00u, 0x60u, 0x97u, 0xc9u, 0xa0u, 0x90u}
+};
+static const GUID FASTC_IID_ITaskbarList3 = {
+    0xea1afb91u, 0x9e28u, 0x4b86u, {0x90u, 0xe9u, 0x9eu, 0x9fu, 0x8au, 0x5eu, 0xefu, 0xafu}
 };
 
 /* ---- HLSL Shaders (SM 4.0: works on every D3D10/11/12 GPU since 2007) ---- */
@@ -184,6 +191,21 @@ static int   g_cur_cursor = UI_CURSOR_DEFAULT;
 static char  g_last_title[256];
 static wchar_t g_high_surrogate = 0;
 static HCURSOR g_win_cursors[UI_CURSOR_COUNT];
+
+/* ---- Windows Taskbar Thumbnail Preview Controls (ITaskbarList3) ---- */
+enum {
+    TB_BTN_PREV = 101,
+    TB_BTN_PLAY = 102,
+    TB_BTN_NEXT = 103
+};
+static UINT           g_msg_taskbar_created = 0;
+static ITaskbarList3 *g_taskbar = NULL;
+static int            g_taskbar_added = 0;
+static int            g_com_init = 0;
+static u32            g_last_media_flags = 0;
+static u32            g_taskbar_synced_flags = 0xFFFFFFFFu;
+static HICON          g_tb_icons[4] = { NULL, NULL, NULL, NULL }; /* prev, play, pause, next */
+static int            g_tb_icon_px = 0;
 
 /* ---- Dynamic Unicode / CJK / Cyrillic Font Atlas (R8_UNORM: 4x smaller RAM, 1024x1024 HiDPI-ready) ---- */
 #define FONT_ATLAS_W    1024
@@ -1245,6 +1267,165 @@ void backend_set_window_icon(const u32 *argb, i32 w, i32 h) {
     (void)h;
 }
 
+/* ---- Windows Taskbar Thumbnail Preview Controls (Prev / Play-Pause / Next) ---- */
+static HICON win_create_sdf_hicon(i32 icon_id, int sz) {
+    if (sz < 16) sz = 16;
+    if (sz > 64) sz = 64;
+    BITMAPV5HEADER bi;
+    memset(&bi, 0, sizeof(bi));
+    bi.bV5Size        = sizeof(bi);
+    bi.bV5Width       = sz;
+    bi.bV5Height      = -sz; /* top-down */
+    bi.bV5Planes      = 1;
+    bi.bV5BitCount    = 32;
+    bi.bV5Compression = BI_BITFIELDS;
+    bi.bV5RedMask     = 0x00FF0000u;
+    bi.bV5GreenMask   = 0x0000FF00u;
+    bi.bV5BlueMask    = 0x000000FFu;
+    bi.bV5AlphaMask   = 0xFF000000u;
+    void *bits = NULL;
+    HBITMAP h_color = CreateDIBSection(NULL, (const BITMAPINFO *)&bi, DIB_RGB_COLORS, &bits, NULL, 0);
+    if (!h_color || !bits) {
+        if (h_color) DeleteObject(h_color);
+        return NULL;
+    }
+    u32 *px = (u32 *)bits;
+    const float design_span = (float)ICON_DESIGN_PX;
+    for (int y = 0; y < sz; ++y) {
+        for (int x = 0; x < sz; ++x) {
+            float sum = 0.0f;
+            for (int sy = 0; sy < 8; ++sy) {
+                float fy = (((float)y + ((float)sy + 0.5f) * 0.125f) / (float)sz - 0.5f) * design_span;
+                for (int sx = 0; sx < 8; ++sx) {
+                    float fx = (((float)x + ((float)sx + 0.5f) * 0.125f) / (float)sz - 0.5f) * design_span;
+                    sum += icon_sample_media(icon_id, fx, fy);
+                }
+            }
+            float cov = Clamp(0.0f, sum * (1.0f / 64.0f), 1.0f);
+            u32 a = (u32)floorf(cov * 255.0f + 0.5f);
+            /* Crisp light foreground with premultiplied alpha for dark taskbar thumbnail bar. */
+            u32 r = (244u * a + 127u) / 255u;
+            u32 g = (248u * a + 127u) / 255u;
+            u32 b = (252u * a + 127u) / 255u;
+            px[y * sz + x] = (a << 24) | (r << 16) | (g << 8) | b;
+        }
+    }
+    HBITMAP h_mask = CreateBitmap(sz, sz, 1, 1, NULL);
+    ICONINFO ii;
+    memset(&ii, 0, sizeof(ii));
+    ii.fIcon = TRUE;
+    ii.hbmColor = h_color;
+    ii.hbmMask = h_mask;
+    HICON hico = CreateIconIndirect(&ii);
+    DeleteObject(h_color);
+    if (h_mask) DeleteObject(h_mask);
+    return hico;
+}
+
+static void win_taskbar_destroy_icons(void) {
+    for (int i = 0; i < 4; ++i) {
+        if (g_tb_icons[i]) {
+            DestroyIcon(g_tb_icons[i]);
+            g_tb_icons[i] = NULL;
+        }
+    }
+    g_tb_icon_px = 0;
+}
+
+static void win_taskbar_rebuild_icons(void) {
+    int sz = Max(16, (int)floorf(16.0f * g_dpi_scale + 0.5f));
+    if (g_tb_icon_px == sz && g_tb_icons[0]) return;
+    win_taskbar_destroy_icons();
+    g_tb_icons[0] = win_create_sdf_hicon(UI_ICON_SKIP_PREV, sz);
+    g_tb_icons[1] = win_create_sdf_hicon(UI_ICON_PLAY, sz);
+    g_tb_icons[2] = win_create_sdf_hicon(UI_ICON_PAUSE, sz);
+    g_tb_icons[3] = win_create_sdf_hicon(UI_ICON_SKIP_NEXT, sz);
+    g_tb_icon_px = sz;
+    g_taskbar_synced_flags = 0xFFFFFFFFu;
+}
+
+static void win_taskbar_release(void) {
+    if (g_taskbar) {
+        ITaskbarList3_Release(g_taskbar);
+        g_taskbar = NULL;
+    }
+    g_taskbar_added = 0;
+    g_taskbar_synced_flags = 0xFFFFFFFFu;
+    win_taskbar_destroy_icons();
+}
+
+static void win_taskbar_init(HWND hwnd) {
+    if (g_headless || !hwnd) return;
+    if (g_taskbar) {
+        ITaskbarList3_Release(g_taskbar);
+        g_taskbar = NULL;
+    }
+    g_taskbar_added = 0;
+    g_taskbar_synced_flags = 0xFFFFFFFFu;
+    ITaskbarList3 *tb = NULL;
+    HRESULT hr = CoCreateInstance(&FASTC_CLSID_TaskbarList, NULL, CLSCTX_INPROC_SERVER,
+                                  &FASTC_IID_ITaskbarList3, (void **)&tb);
+    if (SUCCEEDED(hr) && tb) {
+        if (SUCCEEDED(ITaskbarList3_HrInit(tb))) {
+            g_taskbar = tb;
+            win_taskbar_rebuild_icons();
+        } else {
+            ITaskbarList3_Release(tb);
+        }
+    }
+}
+
+static void win_taskbar_sync(HWND hwnd, u32 media_flags) {
+    g_last_media_flags = media_flags;
+    if (g_headless || !hwnd || !g_taskbar) return;
+    if (!(media_flags & WINDOW_MEDIA_ENABLED)) return;
+    if (g_taskbar_added && media_flags == g_taskbar_synced_flags) return;
+    win_taskbar_rebuild_icons();
+
+    int playing = (media_flags & WINDOW_MEDIA_PLAYING) != 0;
+    int can_nav = (media_flags & WINDOW_MEDIA_CAN_NAV) != 0;
+    THUMBBUTTON btns[3];
+    memset(btns, 0, sizeof(btns));
+
+    btns[0].dwMask  = THB_ICON | THB_TOOLTIP | THB_FLAGS;
+    btns[0].iId     = TB_BTN_PREV;
+    btns[0].hIcon   = g_tb_icons[0];
+    btns[0].dwFlags = can_nav ? THBF_ENABLED : THBF_DISABLED;
+    lstrcpynW(btns[0].szTip, L"Previous", 260);
+
+    btns[1].dwMask  = THB_ICON | THB_TOOLTIP | THB_FLAGS;
+    btns[1].iId     = TB_BTN_PLAY;
+    btns[1].hIcon   = playing ? g_tb_icons[2] : g_tb_icons[1];
+    btns[1].dwFlags = THBF_ENABLED;
+    lstrcpynW(btns[1].szTip, playing ? L"Pause" : L"Play", 260);
+
+    btns[2].dwMask  = THB_ICON | THB_TOOLTIP | THB_FLAGS;
+    btns[2].iId     = TB_BTN_NEXT;
+    btns[2].hIcon   = g_tb_icons[3];
+    btns[2].dwFlags = can_nav ? THBF_ENABLED : THBF_DISABLED;
+    lstrcpynW(btns[2].szTip, L"Next", 260);
+
+    HRESULT hr;
+    if (!g_taskbar_added) {
+        hr = ITaskbarList3_ThumbBarAddButtons(g_taskbar, hwnd, 3, btns);
+        if (SUCCEEDED(hr)) {
+            g_taskbar_added = 1;
+            g_taskbar_synced_flags = media_flags;
+        }
+    } else {
+        hr = ITaskbarList3_ThumbBarUpdateButtons(g_taskbar, hwnd, 3, btns);
+        if (SUCCEEDED(hr)) {
+            g_taskbar_synced_flags = media_flags;
+        }
+    }
+}
+
+void backend_sync_window(const FrameOutput *out) {
+    if (g_headless || !out) return;
+    if (out->window_title && out->window_title[0]) backend_set_window_title(out->window_title);
+    win_taskbar_sync(g_hwnd, out->media_flags);
+}
+
 /* ---- Win32 Input Translation ---- */
 static int vk_to_keycode(WPARAM vk) {
     if (vk >= 'A' && vk <= 'Z') return (int)('a' + (vk - 'A'));
@@ -1280,6 +1461,9 @@ static int vk_to_keycode(WPARAM vk) {
         case VK_OEM_COMMA:  return ',';
         case VK_OEM_PERIOD: return '.';
         case VK_OEM_2:      return '/';
+        case VK_MEDIA_PREV_TRACK: return KEY_MEDIA_PREV;
+        case VK_MEDIA_PLAY_PAUSE: return KEY_MEDIA_PLAY_PAUSE;
+        case VK_MEDIA_NEXT_TRACK: return KEY_MEDIA_NEXT;
         default: return KEY_NONE;
     }
 }
@@ -1354,7 +1538,30 @@ static void win_set_mouse(LPARAM lp) {
 }
 
 static LRESULT CALLBACK win_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    if (g_msg_taskbar_created != 0 && msg == g_msg_taskbar_created) {
+        win_taskbar_init(hwnd);
+        if (g_last_media_flags & WINDOW_MEDIA_ENABLED) {
+            win_taskbar_sync(hwnd, g_last_media_flags);
+        }
+        return 0;
+    }
     switch (msg) {
+        case WM_COMMAND:
+            if (HIWORD(wp) == THBN_CLICKED) {
+                int k = KEY_NONE;
+                switch (LOWORD(wp)) {
+                    case TB_BTN_PREV: k = KEY_MEDIA_PREV; break;
+                    case TB_BTN_PLAY: k = KEY_MEDIA_PLAY_PAUSE; break;
+                    case TB_BTN_NEXT: k = KEY_MEDIA_NEXT; break;
+                    default: break;
+                }
+                if (k != KEY_NONE) {
+                    g_rt.in.pending_keys_down[k >> 5] |= (1u << (k & 31));
+                    g_rt.force_redraw = 1;
+                    return 0;
+                }
+            }
+            break;
         case WM_CLOSE:
             g_rt.running = 0;
             PostQuitMessage(0);
@@ -1369,6 +1576,10 @@ static LRESULT CALLBACK win_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 if (fabsf(ns - 1.0f) < 0.03f) ns = 1.0f;
                 g_dpi_scale = ns;
                 d3d_rebuild_icon_atlas();
+                if (g_taskbar_added) {
+                    win_taskbar_rebuild_icons();
+                    win_taskbar_sync(hwnd, g_last_media_flags);
+                }
             }
             const RECT *sr = (const RECT *)lp;
             if (sr) {
@@ -1522,6 +1733,10 @@ int backend_init(int headless, int win_w, int win_h) {
     }
     if (!dpi_ok) SetProcessDPIAware();
     g_dpi_scale = win_query_dpi_scale(NULL);
+
+    HRESULT hr_com = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+    g_com_init = (hr_com == S_OK || hr_com == S_FALSE) ? 1 : 0;
+    g_msg_taskbar_created = RegisterWindowMessageW(L"TaskbarButtonCreated");
 
     g_win_cursors[UI_CURSOR_DEFAULT]     = LoadCursorA(NULL, IDC_ARROW);
     g_win_cursors[UI_CURSOR_HAND]        = LoadCursorA(NULL, IDC_HAND);
@@ -1693,9 +1908,14 @@ void backend_shutdown(void) {
         g_swap = NULL;
         g_dev = NULL;
         g_d3d_ready = 0;
+        win_taskbar_release();
         if (g_hwnd) {
             DestroyWindow(g_hwnd);
             g_hwnd = NULL;
+        }
+        if (g_com_init) {
+            CoUninitialize();
+            g_com_init = 0;
         }
     }
     for (int i = 0; i < FONT_SLOTS; ++i) free(g_fonts[i].atlas_r8);
@@ -1745,7 +1965,7 @@ int backend_has_vsync(void) {
 void backend_present(const DrawStream *ds, const FrameOutput *out, Vec2 mp, int win_w, int win_h) {
     if (g_headless || !g_swap || !g_d3d_ready) return;
     if (out) {
-        if (out->window_title && out->window_title[0]) backend_set_window_title(out->window_title);
+        backend_sync_window(out);
         backend_set_cursor(out->cursor_kind);
     }
     float font_px = (out && out->font_px > 0.0f) ? out->font_px : 14.0f;

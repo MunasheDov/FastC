@@ -100,7 +100,7 @@ typedef struct {
     u32  title_len;                 /* bytes follow header in payload order below */
     u32  tooltip_len;
     u32  cmd_count;
-    u32  reserved;
+    u32  media_flags;
     i32  clang_done;                /* diagnostic badge snapshot */
     i32  clang_gen;
     i32  clang_warns;

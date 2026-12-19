@@ -3,8 +3,13 @@
 #include "plugin_api.h"
 #include "fastc_text.h"
 
+enum {
+    WINDOW_MEDIA_ENABLED = 1u << 0, /* expose OS taskbar/thumbnail Prev/Play/Next controls */
+    WINDOW_MEDIA_PLAYING = 1u << 1, /* show Pause icon instead of Play */
+    WINDOW_MEDIA_CAN_NAV = 1u << 2, /* enable Prev/Next transport buttons */
+};
 /* Persistent desired settings; runtime state is never part of AppState. */
-typedef struct { const char *title; Vec2 size; b32 event_driven; } AppWindowSettings;
+typedef struct { const char *title; Vec2 size; b32 event_driven; u32 media_flags; } AppWindowSettings;
 typedef struct { f32 size; } AppTextSettings;
 typedef struct UIStorage UIStorage;
 typedef struct App {

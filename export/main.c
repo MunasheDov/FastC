@@ -27,6 +27,7 @@ extern void  backend_pump_events(void);
 extern int   backend_event_fd(void);
 extern void  backend_wait_events(int timeout_ms);
 extern int   backend_has_vsync(void);
+extern void  backend_sync_window(const FrameOutput *out);
 extern void  backend_present(const DrawStream *ds, const FrameOutput *out, Vec2 mp, int win_w, int win_h);
 extern float backend_measure_text(i32 font_tag, float font_px, const char *text, i32 len);
 extern void  backend_set_clipboard(const char *text);
@@ -179,21 +180,24 @@ int main(int argc, char **argv) {
         MemoryZero(&in, sizeof(in));
         input_prefill_frame(&in, dt);
         int minimized = (!headless && backend_is_minimized()) ? 1 : 0;
-        int media_dirty = (!minimized && media_needs_redraw && media_needs_redraw()) ? 1 : 0;
-        int should_step = !minimized && (frames_run == 0 || max_frames > 0 || want_redraw ||
-                                         settle_frames > 0 || in.has_events || g_rt.force_redraw || media_dirty);
+        int media_dirty = (media_needs_redraw && media_needs_redraw()) ? 1 : 0;
+        int should_step = (!minimized && (frames_run == 0 || max_frames > 0 || want_redraw ||
+                                          settle_frames > 0 || in.has_events || g_rt.force_redraw || media_dirty))
+                       || (minimized && (in.has_events || media_dirty));
         g_rt.force_redraw = 0;
 
         int did_present = 0;
         if (should_step) {
             *arena = arena_from_buffer(arena_mem, sizeof(arena_mem));
             FrameOutput out = app_step(state, arena, ds, in);
-            want_redraw = out.want_continuous_redraw ? 1 : 0;
+            want_redraw = (!minimized && out.want_continuous_redraw) ? 1 : 0;
             if (want_redraw) settle_frames = 0;
-            else if (in.has_events && !headless) settle_frames = 1;
+            else if (in.has_events && !headless && !minimized) settle_frames = 1;
             else if (settle_frames > 0) settle_frames--;
 
-            if (out.did_draw) {
+            if (minimized) {
+                backend_sync_window(&out);
+            } else if (out.did_draw) {
                 Vec2 mp;
                 mp.x = in.mouse_x;
                 mp.y = in.mouse_y;

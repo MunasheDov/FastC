@@ -132,6 +132,9 @@ int platform_keyname_to_keycode(const char *name) {
     if (cstr_eq_nocase(name, "home"))        return KEY_HOME;
     if (cstr_eq_nocase(name, "end"))         return KEY_END;
     if (cstr_eq_nocase(name, "delete"))      return KEY_DELETE;
+    if (cstr_eq_nocase(name, "media_prev"))  return KEY_MEDIA_PREV;
+    if (cstr_eq_nocase(name, "media_play"))  return KEY_MEDIA_PLAY_PAUSE;
+    if (cstr_eq_nocase(name, "media_next"))  return KEY_MEDIA_NEXT;
     if (cstr_eq_nocase(name, "space"))     return KEY_SPACE;
     if (cstr_eq_nocase(name, "enter") || cstr_eq_nocase(name, "return")) return KEY_ENTER;
     if (cstr_eq_nocase(name, "esc") || cstr_eq_nocase(name, "escape"))   return KEY_ESCAPE;
