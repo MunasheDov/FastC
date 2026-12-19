@@ -19,6 +19,11 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+#include <io.h>
+#include <fcntl.h>
+#else
+#include <pthread.h>
+#include <sys/stat.h>
 #endif
 
 #if defined(__GNUC__) || defined(__clang__)
@@ -36,6 +41,19 @@
 
 #define OPL_IMPLEMENTATION
 #include "opl.h"
+
+/* Expose stb_vorbis pull-data/memory declarations (implementation lives in codecs_impl.c)
+ * so TinySoundFont gets .sf3 (Vorbis-compressed SoundFont) decoding at zero extra code cost. */
+#define STB_VORBIS_HEADER_ONLY
+#define STB_VORBIS_NO_PUSHDATA_API
+#define STB_VORBIS_NO_INTEGER_CONVERSION
+#define STB_VORBIS_NO_COMMENTS
+#define STB_VORBIS_MAX_CHANNELS 8
+#include "stb_vorbis.c"
+
+#define TSF_IMPLEMENTATION
+#define TSF_NO_STDIO
+#include "tsf.h"
 
 #if defined(__GNUC__) || defined(__clang__)
 #pragma GCC diagnostic pop
@@ -103,6 +121,7 @@ typedef struct {
 
 struct MidiDecoder {
     opl_t     *opl;
+    tsf       *sf;
     MidiEvent *events;
     u32        ev_count;
     u32        ev_idx;
@@ -126,6 +145,488 @@ struct MidiDecoder {
     f32        prev_r;
     b32        has_prev;
 };
+
+/* ---------- Thread-safe Single-Slot SoundFont Cache (tsf_copy shares fontSamples) ---------- */
+
+typedef struct {
+    tsf *base;
+    char path[1024];
+    u64  file_size;
+    i64  mtime_sec;
+} MidiSfCache;
+
+static MidiSfCache g_sf_cache;
+
+#ifdef _WIN32
+static SRWLOCK g_sf_lock = SRWLOCK_INIT;
+static SRWLOCK g_sf_load_lock = SRWLOCK_INIT;
+static void midi_sf_lock(void) {
+    AcquireSRWLockExclusive(&g_sf_lock);
+}
+static void midi_sf_unlock(void) {
+    ReleaseSRWLockExclusive(&g_sf_lock);
+}
+static void midi_sf_load_lock(void) {
+    AcquireSRWLockExclusive(&g_sf_load_lock);
+}
+static void midi_sf_load_unlock(void) {
+    ReleaseSRWLockExclusive(&g_sf_load_lock);
+}
+#else
+static pthread_mutex_t g_sf_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_mutex_t g_sf_load_lock = PTHREAD_MUTEX_INITIALIZER;
+static void midi_sf_lock(void) {
+    pthread_mutex_lock(&g_sf_lock);
+}
+static void midi_sf_unlock(void) {
+    pthread_mutex_unlock(&g_sf_lock);
+}
+static void midi_sf_load_lock(void) {
+    pthread_mutex_lock(&g_sf_load_lock);
+}
+static void midi_sf_load_unlock(void) {
+    pthread_mutex_unlock(&g_sf_load_lock);
+}
+#endif
+
+static FILE *midi_fopen_rb(const char *path);
+static b32   midi_fp_seek(FILE *fp, i64 offset, int origin);
+
+static b32 midi_stat_basic(const char *path, u64 *out_size, i64 *out_mtime) {
+    if (out_size) {
+        *out_size = 0u;
+    }
+    if (out_mtime) {
+        *out_mtime = 0;
+    }
+    if (!path || !path[0]) {
+        return 0;
+    }
+#ifdef _WIN32
+    wchar_t wide[4096];
+    wchar_t tmp[4096];
+    int n = MultiByteToWideChar(CP_UTF8, 0, path, -1, tmp, 4096);
+    if (n <= 0) {
+        return 0;
+    }
+    usize len = (usize)(n - 1);
+    int already_ext = (len >= 4u && tmp[0] == L'\\' && tmp[1] == L'\\' &&
+                       (tmp[2] == L'?' || tmp[2] == L'.') && tmp[3] == L'\\');
+    if (len >= 248u && !already_ext) {
+        for (usize i = 0; i < len; ++i) {
+            if (tmp[i] == L'/') {
+                tmp[i] = L'\\';
+            }
+        }
+        int is_unc = (len >= 2u && tmp[0] == L'\\' && tmp[1] == L'\\');
+        const wchar_t *prefix = is_unc ? L"\\\\?\\UNC\\" : L"\\\\?\\";
+        usize plen = is_unc ? 8u : 4u;
+        const wchar_t *src = is_unc ? (tmp + 2) : tmp;
+        usize slen = is_unc ? (len - 2u) : len;
+        if (plen + slen + 1u > 4096u) {
+            return 0;
+        }
+        memcpy(wide, prefix, plen * sizeof(wchar_t));
+        memcpy(wide + plen, src, (slen + 1u) * sizeof(wchar_t));
+    } else {
+        if (len + 1u > 4096u) {
+            return 0;
+        }
+        memcpy(wide, tmp, (len + 1u) * sizeof(wchar_t));
+    }
+    WIN32_FILE_ATTRIBUTE_DATA fad;
+    if (!GetFileAttributesExW(wide, GetFileExInfoStandard, &fad)) {
+        return 0;
+    }
+    if (fad.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+        return 0;
+    }
+    u64 sz = ((u64)fad.nFileSizeHigh << 32) | (u64)fad.nFileSizeLow;
+    u64 ft = ((u64)fad.ftLastWriteTime.dwHighDateTime << 32) | (u64)fad.ftLastWriteTime.dwLowDateTime;
+    i64 mt = (ft > 116444736000000000ULL) ? (i64)((ft - 116444736000000000ULL) / 10000000ULL) : 0;
+    if (out_size) {
+        *out_size = sz;
+    }
+    if (out_mtime) {
+        *out_mtime = mt;
+    }
+    return 1;
+#else
+    struct stat st;
+    if (stat(path, &st) != 0 || !S_ISREG(st.st_mode)) {
+        return 0;
+    }
+    if (out_size) {
+        *out_size = (u64)st.st_size;
+    }
+    if (out_mtime) {
+        *out_mtime = (i64)st.st_mtime;
+    }
+    return 1;
+#endif
+}
+
+static int midi_tsf_stream_read(void *data, void *ptr, unsigned int size) {
+    FILE *fp = (FILE *)data;
+    if (!fp || !ptr) {
+        return 0;
+    }
+    return (int)fread(ptr, 1, (usize)size, fp);
+}
+
+static int midi_tsf_stream_skip(void *data, unsigned int count) {
+    FILE *fp = (FILE *)data;
+    if (!fp) {
+        return 0;
+    }
+    return midi_fp_seek(fp, (i64)count, SEEK_CUR) ? 1 : 0;
+}
+
+static tsf *midi_sf_acquire(const char *path) {
+    if (!path || !path[0]) {
+        return NULL;
+    }
+    u64 fsize = 0u;
+    i64 mtime = 0;
+    if (!midi_stat_basic(path, &fsize, &mtime) || fsize < 24u || fsize > (512u * 1024u * 1024u)) {
+        return NULL;
+    }
+
+    midi_sf_lock();
+    if (g_sf_cache.base &&
+        g_sf_cache.file_size == fsize &&
+        g_sf_cache.mtime_sec == mtime &&
+        strcmp(g_sf_cache.path, path) == 0) {
+        tsf *copy = tsf_copy(g_sf_cache.base);
+        midi_sf_unlock();
+        return copy;
+    }
+    midi_sf_unlock();
+
+    /* Serialize cache-miss loads so concurrent threads never decode the same SF2/SF3 twice.
+     * Lock ordering: always acquire g_sf_load_lock before g_sf_lock. */
+    midi_sf_load_lock();
+
+    midi_sf_lock();
+    if (g_sf_cache.base &&
+        g_sf_cache.file_size == fsize &&
+        g_sf_cache.mtime_sec == mtime &&
+        strcmp(g_sf_cache.path, path) == 0) {
+        tsf *copy = tsf_copy(g_sf_cache.base);
+        midi_sf_unlock();
+        midi_sf_load_unlock();
+        return copy;
+    }
+    midi_sf_unlock();
+
+    /* Load & decode SoundFont off g_sf_lock so cache-hit callers aren't stalled during disk I/O. */
+    FILE *fp = midi_fopen_rb(path);
+    if (!fp) {
+        midi_sf_load_unlock();
+        return NULL;
+    }
+    struct tsf_stream stream;
+    stream.data = fp;
+    stream.read = midi_tsf_stream_read;
+    stream.skip = midi_tsf_stream_skip;
+    tsf *loaded = tsf_load(&stream);
+    fclose(fp);
+    if (!loaded) {
+        midi_sf_load_unlock();
+        return NULL;
+    }
+
+    midi_sf_lock();
+    if (g_sf_cache.base) {
+        tsf_close(g_sf_cache.base);
+        g_sf_cache.base = NULL;
+    }
+    g_sf_cache.base = loaded;
+    usize plen = strlen(path);
+    if (plen >= sizeof(g_sf_cache.path)) {
+        plen = sizeof(g_sf_cache.path) - 1u;
+    }
+    memcpy(g_sf_cache.path, path, plen);
+    g_sf_cache.path[plen] = '\0';
+    g_sf_cache.file_size = fsize;
+    g_sf_cache.mtime_sec = mtime;
+    tsf *copy = tsf_copy(g_sf_cache.base);
+    midi_sf_unlock();
+    midi_sf_load_unlock();
+    return copy;
+}
+
+static void midi_sf_release(tsf *inst) {
+    if (!inst) {
+        return;
+    }
+    midi_sf_lock();
+    tsf_close(inst);
+    midi_sf_unlock();
+}
+
+void midi_soundfont_clear_cache(void) {
+    midi_sf_lock();
+    if (g_sf_cache.base) {
+        tsf_close(g_sf_cache.base);
+        g_sf_cache.base = NULL;
+    }
+    g_sf_cache.path[0] = '\0';
+    g_sf_cache.file_size = 0u;
+    g_sf_cache.mtime_sec = 0;
+    midi_sf_unlock();
+}
+
+static u16 midi_read_le16(const u8 *p) {
+    return (u16)(((u16)p[1] << 8) | (u16)p[0]);
+}
+
+static u32 midi_read_le32(const u8 *p) {
+    return ((u32)p[3] << 24) | ((u32)p[2] << 16) | ((u32)p[1] << 8) | (u32)p[0];
+}
+
+static b32 midi_path_ends_with_sf3_ci(const char *path) {
+    if (!path) {
+        return 0;
+    }
+    usize len = strlen(path);
+    if (len < 4u) {
+        return 0;
+    }
+    const char *ext = path + (len - 4u);
+    if (ext[0] != '.') {
+        return 0;
+    }
+    char c1 = (ext[1] >= 'A' && ext[1] <= 'Z') ? (char)(ext[1] + 32) : ext[1];
+    char c2 = (ext[2] >= 'A' && ext[2] <= 'Z') ? (char)(ext[2] + 32) : ext[2];
+    return (c1 == 's' && c2 == 'f' && ext[3] == '3') ? 1 : 0;
+}
+
+static void midi_sf_clean_text(const char *src, usize src_len, char *dst, usize dst_cap) {
+    if (!dst || dst_cap == 0u) {
+        return;
+    }
+    dst[0] = '\0';
+    if (!src || src_len == 0u) {
+        return;
+    }
+    usize out_len = 0u;
+    usize max_out = dst_cap - 1u;
+    b32 pending_space = 0;
+    for (usize i = 0u; i < src_len && out_len < max_out; ++i) {
+        u8 ch = (u8)src[i];
+        if (ch == 0u) {
+            break;
+        }
+        b32 is_ws = (ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n' ||
+                     ch == '\v' || ch == '\f');
+        if (is_ws || ch < 0x20u || ch == 0x7Fu) {
+            if (out_len > 0u) {
+                pending_space = 1;
+            }
+            continue;
+        }
+        if (pending_space) {
+            if (out_len + 1u >= max_out) {
+                break;
+            }
+            dst[out_len++] = ' ';
+            pending_space = 0;
+        }
+        dst[out_len++] = (char)ch;
+    }
+    while (out_len > 0u && dst[out_len - 1u] == ' ') {
+        out_len--;
+    }
+    /* Avoid leaving a split UTF-8 continuation sequence at truncation boundary. */
+    if (out_len == max_out) {
+        while (out_len > 0u && (((u8)dst[out_len - 1u] & 0xC0u) == 0x80u)) {
+            out_len--;
+        }
+        if (out_len > 0u && ((u8)dst[out_len - 1u] >= 0xC0u)) {
+            out_len--;
+        }
+    }
+    dst[out_len] = '\0';
+}
+
+b32 midi_soundfont_probe_valid(const char *path) {
+    if (!path || !path[0]) {
+        return 0;
+    }
+    FILE *fp = midi_fopen_rb(path);
+    if (!fp) {
+        return 0;
+    }
+    u8 hdr[12];
+    usize n = fread(hdr, 1, sizeof(hdr), fp);
+    fclose(fp);
+    if (n < 12u) {
+        return 0;
+    }
+    return (memcmp(hdr, "RIFF", 4) == 0 && memcmp(hdr + 8, "sfbk", 4) == 0) ? 1 : 0;
+}
+
+b32 midi_soundfont_probe_info(const char *path, MediaSoundFontInfo *out) {
+    if (out) {
+        memset(out, 0, sizeof(*out));
+    }
+    if (!path || !path[0]) {
+        return 0;
+    }
+    u64 file_size = 0u;
+    if (!midi_stat_basic(path, &file_size, NULL) || file_size < 12u) {
+        return 0;
+    }
+    FILE *fp = midi_fopen_rb(path);
+    if (!fp) {
+        return 0;
+    }
+    u8 hdr[12];
+    if (fread(hdr, 1, sizeof(hdr), fp) < 12u) {
+        fclose(fp);
+        return 0;
+    }
+    if (memcmp(hdr, "RIFF", 4) != 0 || memcmp(hdr + 8, "sfbk", 4) != 0) {
+        fclose(fp);
+        return 0;
+    }
+    if (!out) {
+        fclose(fp);
+        return 1;
+    }
+    out->is_sf3 = midi_path_ends_with_sf3_ci(path) ? 1 : 0;
+
+    u32 riff_payload = midi_read_le32(hdr + 4);
+    if (riff_payload < 4u) {
+        fclose(fp);
+        return 0;
+    }
+    u64 declared_end = 8u + (u64)riff_payload;
+    u64 riff_end = (declared_end <= file_size) ? declared_end : file_size;
+    b32 got_info = 0;
+    b32 got_pdta = 0;
+    u64 pos = 12u;
+
+    for (u32 top_i = 0u; top_i < 64u && pos + 8u <= riff_end; ++top_i) {
+        if (got_info && got_pdta) {
+            break;
+        }
+        if (!midi_fp_seek(fp, (i64)pos, SEEK_SET)) {
+            break;
+        }
+        u8 ck[8];
+        if (fread(ck, 1, sizeof(ck), fp) < 8u) {
+            break;
+        }
+        u64 ck_size = (u64)midi_read_le32(ck + 4);
+        u64 data_pos = pos + 8u;
+        if (ck_size == 0u || ck_size > riff_end - data_pos) {
+            break;
+        }
+        u64 ck_pad = ck_size + (ck_size & 1u);
+
+        if (memcmp(ck, "LIST", 4) == 0 && ck_size >= 4u) {
+            u8 ltype[4];
+            if (fread(ltype, 1, sizeof(ltype), fp) < 4u) {
+                break;
+            }
+            u64 list_end = data_pos + ck_size;
+            u64 sub_pos = data_pos + 4u;
+
+            if (memcmp(ltype, "INFO", 4) == 0 && !got_info) {
+                got_info = 1;
+                for (u32 sub_i = 0u; sub_i < 128u && sub_pos + 8u <= list_end; ++sub_i) {
+                    if (!midi_fp_seek(fp, (i64)sub_pos, SEEK_SET)) {
+                        break;
+                    }
+                    u8 sub[8];
+                    if (fread(sub, 1, sizeof(sub), fp) < 8u) {
+                        break;
+                    }
+                    u64 s_sz = (u64)midi_read_le32(sub + 4);
+                    u64 s_data = sub_pos + 8u;
+                    if (s_sz == 0u || s_sz > list_end - s_data) {
+                        break;
+                    }
+
+                    if (memcmp(sub, "ifil", 4) == 0 && s_sz >= 4u) {
+                        u8 vbuf[4];
+                        if (fread(vbuf, 1, sizeof(vbuf), fp) == 4u) {
+                            out->ver_major = midi_read_le16(vbuf);
+                            out->ver_minor = midi_read_le16(vbuf + 2);
+                            if (out->ver_major >= 3u) {
+                                out->is_sf3 = 1;
+                            }
+                        }
+                    } else {
+                        char *dst = NULL;
+                        usize dst_cap = 0u;
+                        if (memcmp(sub, "INAM", 4) == 0) {
+                            dst = out->bank_name;
+                            dst_cap = sizeof(out->bank_name);
+                        } else if (memcmp(sub, "IENG", 4) == 0) {
+                            dst = out->author;
+                            dst_cap = sizeof(out->author);
+                        } else if (memcmp(sub, "ICMT", 4) == 0) {
+                            dst = out->comment;
+                            dst_cap = sizeof(out->comment);
+                        } else if (memcmp(sub, "ICOP", 4) == 0) {
+                            dst = out->copyright;
+                            dst_cap = sizeof(out->copyright);
+                        }
+                        if (dst && dst_cap > 0u) {
+                            char raw[512];
+                            usize to_read = (usize)((s_sz < (u64)sizeof(raw)) ? s_sz : (u64)sizeof(raw));
+                            usize got = fread(raw, 1, to_read, fp);
+                            midi_sf_clean_text(raw, got, dst, dst_cap);
+                        }
+                    }
+
+                    u64 s_pad = s_sz + (s_sz & 1u);
+                    if (s_pad > list_end - s_data) {
+                        break;
+                    }
+                    sub_pos = s_data + s_pad;
+                }
+            } else if (memcmp(ltype, "pdta", 4) == 0 && !got_pdta) {
+                got_pdta = 1;
+                for (u32 sub_i = 0u; sub_i < 64u && sub_pos + 8u <= list_end; ++sub_i) {
+                    if (!midi_fp_seek(fp, (i64)sub_pos, SEEK_SET)) {
+                        break;
+                    }
+                    u8 sub[8];
+                    if (fread(sub, 1, sizeof(sub), fp) < 8u) {
+                        break;
+                    }
+                    u64 s_sz = (u64)midi_read_le32(sub + 4);
+                    u64 s_data = sub_pos + 8u;
+                    if (s_sz == 0u || s_sz > list_end - s_data) {
+                        break;
+                    }
+                    if (memcmp(sub, "phdr", 4) == 0) {
+                        u64 recs = s_sz / 38u;
+                        out->preset_count = (recs > 1u) ? (u32)(recs - 1u) : 0u;
+                        break;
+                    }
+                    u64 s_pad = s_sz + (s_sz & 1u);
+                    if (s_pad > list_end - s_data) {
+                        break;
+                    }
+                    sub_pos = s_data + s_pad;
+                }
+            }
+        }
+
+        if (ck_pad > riff_end - data_pos) {
+            break;
+        }
+        pos = data_pos + ck_pad;
+    }
+
+    fclose(fp);
+    return 1;
+}
 
 /* ---------- File I/O helpers (UTF-8 Windows + POSIX) ---------- */
 
@@ -165,7 +666,24 @@ static FILE *midi_fopen_rb(const char *path) {
         }
         memcpy(wide, tmp, (len + 1u) * sizeof(wchar_t));
     }
-    return _wfopen(wide, L"rb");
+    HANDLE h = CreateFileW(wide, GENERIC_READ,
+                           FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                           NULL, OPEN_EXISTING,
+                           FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN, NULL);
+    if (h == INVALID_HANDLE_VALUE) {
+        return NULL;
+    }
+    int fd = _open_osfhandle((intptr_t)h, _O_RDONLY | _O_BINARY);
+    if (fd < 0) {
+        CloseHandle(h);
+        return NULL;
+    }
+    FILE *fp = _fdopen(fd, "rb");
+    if (!fp) {
+        _close(fd);
+        return NULL;
+    }
+    return fp;
 #else
     return fopen(path, "rb");
 #endif
@@ -659,7 +1177,11 @@ static b32 midi_parse_smf(const u8 *data, usize size, MidiParseCtx *ctx) {
     u16 tracks_parsed = 0u;
     u64 type2_base_tick = 0u;
 
-    while (offset + 8u <= size && tracks_parsed < num_tracks) {
+    u32 chunk_guard = 0u;
+    u32 total_ev_guard = 0u;
+
+    while (chunk_guard < 4096u && offset + 8u <= size && tracks_parsed < num_tracks) {
+        chunk_guard++;
         const u8 *chunk_id = data + offset;
         u32 chunk_len = midi_read_be32(data + offset + 4);
         usize trk_start = offset + 8u;
@@ -678,8 +1200,9 @@ static b32 midi_parse_smf(const u8 *data, usize size, MidiParseCtx *ctx) {
         u8 running_status = 0u;
         u32 ev_guard = 0u;
 
-        while (pos < trk_end && ev_guard < MIDI_MAX_EVENTS) {
+        while (pos < trk_end && ev_guard < MIDI_MAX_EVENTS && total_ev_guard < (MIDI_MAX_EVENTS * 4u)) {
             ev_guard++;
+            total_ev_guard++;
             u32 delta = 0u;
             if (!midi_read_vlq(data, trk_end, &pos, &delta)) {
                 break;
@@ -919,7 +1442,22 @@ b32 midi_probe_fast(const u8 *buf, usize got, FILE *fp, u64 file_size,
     return ok;
 }
 
-/* ---------- OPL3 Event Dispatch ---------- */
+/* ---------- Dual-Engine Event Dispatch (TinySoundFont SF2/SF3 or OPL3 FM) ---------- */
+
+static void midi_tsf_init_channels(tsf *sf) {
+    if (!sf) {
+        return;
+    }
+    tsf_set_output(sf, TSF_STEREO_INTERLEAVED, (int)MIDI_OUT_RATE, 0.0f);
+    tsf_set_max_voices(sf, 256);
+    for (i32 ch = 0; ch < 16; ++ch) {
+        if (ch == 9) {
+            tsf_channel_set_bank_preset(sf, ch, 128, 0);
+        } else {
+            tsf_channel_set_bank_preset(sf, ch, 0, 0);
+        }
+    }
+}
 
 static void midi_apply_channel_vol(MidiDecoder *dec, i32 ch) {
     i32 combined = ((i32)dec->ch_cc7[ch] * (i32)dec->ch_cc11[ch]) / 127;
@@ -936,6 +1474,28 @@ static void midi_apply_event(MidiDecoder *dec, const MidiEvent *ev, b32 seek_rep
     i32 ch = (i32)(ev->status & 0x0Fu);
     i32 d1 = (i32)(ev->d1 & 0x7Fu);
     i32 d2 = (i32)(ev->d2 & 0x7Fu);
+
+    if (dec->sf) {
+        if (type == 0xC0u) {
+            tsf_channel_set_presetnumber(dec->sf, ch, d1, ch == 9 ? 1 : 0);
+        } else if (type == 0xB0u) {
+            if (!seek_replay || (d1 != 120 && d1 != 123)) {
+                tsf_channel_midi_control(dec->sf, ch, d1, d2);
+            }
+        } else if (type == 0xE0u) {
+            i32 wheel = (d2 << 7) | d1;
+            tsf_channel_set_pitchwheel(dec->sf, ch, wheel);
+        } else if (!seek_replay && type == 0x80u) {
+            tsf_channel_note_off(dec->sf, ch, d1);
+        } else if (!seek_replay && type == 0x90u) {
+            if (d2 == 0) {
+                tsf_channel_note_off(dec->sf, ch, d1);
+            } else {
+                tsf_channel_note_on(dec->sf, ch, d1, (f32)d2 / 127.0f);
+            }
+        }
+        return;
+    }
 
     if (type == 0xC0u) {
         opl_midi_changeprog(dec->opl, ch, d1);
@@ -993,12 +1553,17 @@ static void midi_reset_channel_state(MidiDecoder *dec) {
 
 /* ---------- Public Streaming Decoder API ---------- */
 
-MidiDecoder *midi_decoder_open(const char *path, f32 *out_duration_sec, u32 *out_sample_rate) {
+MidiDecoder *midi_decoder_open_ex(const char *path, const char *soundfont_path,
+                                  f32 *out_duration_sec, u32 *out_sample_rate,
+                                  b32 *out_used_sf2) {
     if (out_duration_sec) {
         *out_duration_sec = 0.0f;
     }
     if (out_sample_rate) {
         *out_sample_rate = 0u;
+    }
+    if (out_used_sf2) {
+        *out_used_sf2 = 0;
     }
     if (!path || !path[0]) {
         return NULL;
@@ -1108,20 +1673,36 @@ MidiDecoder *midi_decoder_open(const char *path, f32 *out_duration_sec, u32 *out
     free(ctx.tempos);
     free(ctx.raw_events);
 
-    opl_t *opl = opl_create();
-    if (!opl) {
-        free(events);
-        return NULL;
+    tsf *sf = NULL;
+    opl_t *opl = NULL;
+    if (soundfont_path && soundfont_path[0]) {
+        sf = midi_sf_acquire(soundfont_path);
+        if (sf) {
+            midi_tsf_init_channels(sf);
+        }
+    }
+    if (!sf) {
+        opl = opl_create();
+        if (!opl) {
+            free(events);
+            return NULL;
+        }
     }
 
     MidiDecoder *dec = (MidiDecoder *)calloc(1, sizeof(MidiDecoder));
     if (!dec) {
-        opl_destroy(opl);
+        if (sf) {
+            midi_sf_release(sf);
+        }
+        if (opl) {
+            opl_destroy(opl);
+        }
         free(events);
         return NULL;
     }
 
     dec->opl = opl;
+    dec->sf = sf;
     dec->events = events;
     dec->ev_count = ctx.ev_count;
     dec->ev_idx = 0u;
@@ -1135,13 +1716,20 @@ MidiDecoder *midi_decoder_open(const char *path, f32 *out_duration_sec, u32 *out
         *out_duration_sec = dec->duration_sec;
     }
     if (out_sample_rate) {
-        *out_sample_rate = MIDI_OPL_NATIVE_RATE;
+        *out_sample_rate = sf ? MIDI_OUT_RATE : MIDI_OPL_NATIVE_RATE;
+    }
+    if (out_used_sf2) {
+        *out_used_sf2 = sf ? 1 : 0;
     }
     return dec;
 }
 
+MidiDecoder *midi_decoder_open(const char *path, f32 *out_duration_sec, u32 *out_sample_rate) {
+    return midi_decoder_open_ex(path, NULL, out_duration_sec, out_sample_rate, NULL);
+}
+
 b32 midi_decoder_seek_sec(MidiDecoder *dec, f32 pos_sec) {
-    if (!dec || !dec->opl) {
+    if (!dec || (!dec->opl && !dec->sf)) {
         return 0;
     }
     if (pos_sec < 0.0f) {
@@ -1150,28 +1738,30 @@ b32 midi_decoder_seek_sec(MidiDecoder *dec, f32 pos_sec) {
         pos_sec = dec->duration_sec;
     }
 
-    /* Recreate OPL3 for spotless envelope/LFO/feedback state on seek. */
-    opl_t *fresh = opl_create();
-    if (fresh) {
-        opl_destroy(dec->opl);
-        dec->opl = fresh;
+    if (dec->sf) {
+        tsf_reset(dec->sf);
+        midi_tsf_init_channels(dec->sf);
     } else {
-        opl_clear(dec->opl);
+        /* Recreate OPL3 for spotless envelope/LFO/feedback state on seek. */
+        opl_t *fresh = opl_create();
+        if (fresh) {
+            opl_destroy(dec->opl);
+            dec->opl = fresh;
+        } else {
+            opl_clear(dec->opl);
+        }
     }
     midi_reset_channel_state(dec);
 
-    /* Replay PC/CC/Pitch Bend up to pos_sec without retriggering notes. */
+    /* Replay PC/CC/Pitch Bend strictly before pos_sec without retriggering notes.
+     * Events at == pos_sec are applied once when rendering starts. */
     u32 idx = 0u;
-    while (idx < dec->ev_count && dec->events[idx].time_sec <= pos_sec) {
+    while (idx < dec->ev_count && dec->events[idx].time_sec < pos_sec) {
         u8 type = dec->events[idx].status & 0xF0u;
         if (type == 0xC0u || type == 0xB0u || type == 0xE0u) {
             midi_apply_event(dec, &dec->events[idx], 1);
         }
-        if (dec->events[idx].time_sec < pos_sec) {
-            idx++;
-        } else {
-            break;
-        }
+        idx++;
     }
 
     dec->ev_idx = idx;
@@ -1244,7 +1834,7 @@ static void midi_refill_src(MidiDecoder *dec) {
 }
 
 i32 midi_decoder_read_48k_stereo(MidiDecoder *dec, f32 *out_stereo, i32 out_frames) {
-    if (!dec || !dec->opl || !out_stereo || out_frames <= 0) {
+    if (!dec || (!dec->opl && !dec->sf) || !out_stereo || out_frames <= 0) {
         return 0;
     }
     if (dec->cur_out_frame >= dec->total_out_frames) {
@@ -1253,12 +1843,77 @@ i32 midi_decoder_read_48k_stereo(MidiDecoder *dec, f32 *out_stereo, i32 out_fram
 
     u64 rem = dec->total_out_frames - dec->cur_out_frame;
     i32 to_read = (rem < (u64)out_frames) ? (i32)rem : out_frames;
-    const f64 step = MIDI_NATIVE_RATE_F64 / (f64)MIDI_OUT_RATE;
     const u64 fade_frames = (u64)(MIDI_FADE_OUT_SEC * (f32)MIDI_OUT_RATE + 0.5f);
+
+    if (dec->sf) {
+        i32 produced = 0;
+        while (produced < to_read) {
+            while (dec->ev_idx < dec->ev_count &&
+                   (f64)dec->events[dec->ev_idx].time_sec <= dec->opl_sec) {
+                midi_apply_event(dec, &dec->events[dec->ev_idx], 0);
+                dec->ev_idx++;
+            }
+
+            i32 chunk = to_read - produced;
+            if (chunk > 256) {
+                chunk = 256;
+            }
+            if (dec->ev_idx < dec->ev_count) {
+                f64 dt = (f64)dec->events[dec->ev_idx].time_sec - dec->opl_sec;
+                if (dt > 0.0) {
+                    f64 f_until = dt * (f64)MIDI_OUT_RATE + 0.999999;
+                    if (f_until < (f64)chunk) {
+                        i32 frames_until = (i32)f_until;
+                        if (frames_until < 1) {
+                            frames_until = 1;
+                        }
+                        chunk = frames_until;
+                    }
+                } else {
+                    chunk = 1;
+                }
+            }
+
+            tsf_render_float(dec->sf, out_stereo + (usize)produced * 2u, chunk, 0);
+            for (i32 i = 0; i < chunk; ++i) {
+                f32 l = out_stereo[(produced + i) * 2];
+                f32 r = out_stereo[(produced + i) * 2 + 1];
+                if (l < -1.0f) {
+                    l = -1.0f;
+                } else if (l > 1.0f) {
+                    l = 1.0f;
+                }
+                if (r < -1.0f) {
+                    r = -1.0f;
+                } else if (r > 1.0f) {
+                    r = 1.0f;
+                }
+                u64 frame_idx = dec->cur_out_frame + (u64)(produced + i);
+                if (fade_frames > 0u && dec->total_out_frames > fade_frames) {
+                    u64 fade_start = dec->total_out_frames - fade_frames;
+                    if (frame_idx >= fade_start) {
+                        f32 gain = (f32)(dec->total_out_frames - frame_idx) / (f32)fade_frames;
+                        l *= gain;
+                        r *= gain;
+                    }
+                }
+                out_stereo[(produced + i) * 2] = l;
+                out_stereo[(produced + i) * 2 + 1] = r;
+            }
+            produced += chunk;
+            dec->opl_sec += (f64)chunk / (f64)MIDI_OUT_RATE;
+        }
+        dec->cur_out_frame += (u64)produced;
+        return produced;
+    }
+
+    const f64 step = MIDI_NATIVE_RATE_F64 / (f64)MIDI_OUT_RATE;
     i32 produced = 0;
 
     while (produced < to_read) {
-        while (dec->src_idx >= dec->src_len) {
+        i32 refill_guard = 0;
+        while (dec->src_idx >= dec->src_len && refill_guard < 8) {
+            refill_guard++;
             if (dec->src_len > 0) {
                 i32 overshoot = dec->src_idx - dec->src_len;
                 dec->prev_l = dec->src_buf[(dec->src_len - 1) * 2];
@@ -1274,6 +1929,9 @@ i32 midi_decoder_read_48k_stereo(MidiDecoder *dec, f32 *out_stereo, i32 out_fram
                     dec->has_prev = 1;
                 }
             }
+        }
+        if (dec->src_idx >= dec->src_len) {
+            break;
         }
 
         f32 l0 = (dec->src_idx == 0) ? dec->prev_l : dec->src_buf[(dec->src_idx - 1) * 2];
@@ -1300,7 +1958,9 @@ i32 midi_decoder_read_48k_stereo(MidiDecoder *dec, f32 *out_stereo, i32 out_fram
         produced++;
 
         dec->src_frac += step;
-        while (dec->src_frac >= 1.0) {
+        i32 frac_guard = 0;
+        while (dec->src_frac >= 1.0 && frac_guard < 8) {
+            frac_guard++;
             dec->src_frac -= 1.0;
             dec->src_idx++;
         }
@@ -1320,6 +1980,10 @@ f32 midi_decoder_position_sec(const MidiDecoder *dec) {
 void midi_decoder_close(MidiDecoder *dec) {
     if (!dec) {
         return;
+    }
+    if (dec->sf) {
+        midi_sf_release(dec->sf);
+        dec->sf = NULL;
     }
     if (dec->opl) {
         opl_destroy(dec->opl);

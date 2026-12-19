@@ -674,7 +674,9 @@ static usize cc_ogg_wrap_packet(u32 serial, u32 *io_pageno, i64 granule,
     usize written = 0u;
     usize off = 0u;
     int continued = 0;
-    for (;;) {
+    u32 page_guard = 0u;
+    while (page_guard < 4096u) {
+        page_guard++;
         usize rem = pkt_len - off;
         /* Max payload per Ogg page is 255 * 255 = 65025 bytes.
          * Use 255 segments only when continuing; otherwise end packet on last segment < 255. */
@@ -725,9 +727,9 @@ static usize cc_ogg_wrap_packet(u32 serial, u32 *io_pageno, i64 granule,
         written += page_sz;
         off += chunk;
         continued = 1;
-        if (is_last) break;
+        if (is_last) return written;
     }
-    return written;
+    return 0u;
 }
 
 /* ============================================================================
@@ -2057,15 +2059,21 @@ static b32 cc_mkv_split_vorbis_private(const u8 *priv, usize priv_len,
     usize lens[2] = { 0u, 0u };
     for (int i = 0; i < 2; ++i) {
         usize sum = 0u;
-        for (;;) {
+        b32 done = 0;
+        for (u32 iter = 0u; iter < 65536u; ++iter) {
             if (off >= priv_len) return 0;
             u8 b = priv[off++];
+            if ((usize)b > priv_len - sum) return 0;
             sum += (usize)b;
-            if (b < 255u) break;
+            if (b < 255u) {
+                done = 1;
+                break;
+            }
         }
+        if (!done) return 0;
         lens[i] = sum;
     }
-    if (off + lens[0] + lens[1] >= priv_len) return 0;
+    if (lens[0] >= priv_len - off || lens[1] >= priv_len - off - lens[0]) return 0;
     out_pkt[0] = priv + off;
     out_len[0] = lens[0];
     off += lens[0];
@@ -3086,16 +3094,23 @@ static b32 cc_mkv_parse_block_lacing(const u8 *blk, usize len,
         usize sum = 0u;
         for (u32 i = 0u; i + 1u < nframes; ++i) {
             usize fsz = 0u;
-            for (;;) {
+            b32 done = 0;
+            for (u32 iter = 0u; iter < 65536u; ++iter) {
                 if (p >= len) return 0;
                 u8 b = blk[p++];
+                if ((usize)b > len - fsz) return 0;
                 fsz += (usize)b;
-                if (b < 255u) break;
+                if (b < 255u) {
+                    done = 1;
+                    break;
+                }
             }
+            if (!done) return 0;
             out_lens[i] = fsz;
+            if (fsz > len - sum) return 0;
             sum += fsz;
         }
-        if (p + sum > len) return 0;
+        if (sum > len - p) return 0;
         out_lens[nframes - 1u] = len - p - sum;
     } else if (lacing == 2u) { /* Fixed-size lacing */
         usize rem = len - p;
@@ -4010,14 +4025,18 @@ static i32 cc_ff_read_exact(ContainerDecoder *d, f32 *out_stereo, i32 out_frames
     usize want = (usize)out_frames * 2u * sizeof(f32);
     u8 *dst = (u8 *)out_stereo;
     usize got = 0u;
+    u32 eintr_count = 0u;
     while (got < want) {
         ssize_t n = read(d->ff_fd, dst + got, want - got);
         if (n > 0) {
             got += (usize)n;
+            eintr_count = 0u;
         } else if (n == 0) {
             d->eof = 1;
             break;
-        } else if (errno != EINTR) {
+        } else if (errno == EINTR && eintr_count < 64u) {
+            eintr_count++;
+        } else {
             d->eof = 1;
             break;
         }

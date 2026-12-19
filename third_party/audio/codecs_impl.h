@@ -41,11 +41,31 @@ b32           media_codec_probe_fast(const char *path, u8 fmt, u64 file_size,
 
 /* Open a streaming decoder outputting resampled 48kHz interleaved float32 stereo. */
 MediaDecoder *media_codec_open(const char *path, u8 fmt, f32 *out_duration_sec, u32 *out_sample_rate);
+/* Extended open supporting optional MIDI SF2/SF3 soundfont_path (NULL/"" = OPL3 FM). */
+MediaDecoder *media_codec_open_ex(const char *path, u8 fmt, const char *soundfont_path,
+                                  f32 *out_duration_sec, u32 *out_sample_rate,
+                                  b32 *out_used_sf2);
 b32           media_codec_seek_sec(MediaDecoder *dec, f32 pos_sec);
 /* Read up to out_frames of 48kHz stereo float32 samples into out_stereo. Returns frames read (0 = EOF). */
 i32           media_codec_read_48k_stereo(MediaDecoder *dec, f32 *out_stereo, i32 out_frames);
 f32           media_codec_position_sec(const MediaDecoder *dec);
 void          media_codec_close(MediaDecoder *dec);
+
+typedef struct {
+    char bank_name[64]; /* INFO/INAM */
+    char author[64];    /* INFO/IENG */
+    char comment[128];  /* INFO/ICMT (single clean line, whitespace trimmed) */
+    char copyright[64]; /* INFO/ICOP */
+    u16  ver_major;     /* INFO/ifil major version */
+    u16  ver_minor;     /* INFO/ifil minor version */
+    u32  preset_count;  /* pdta/phdr size / 38 - 1 (O(1), zero sample reading) */
+    b32  is_sf3;        /* 1 if .sf3 extension or ifil major >= 3 */
+} MediaSoundFontInfo;
+
+/* SoundFont header validation, O(1) INFO/pdta probe & cache release (keeps non-MIDI memory flat). */
+b32           media_codec_probe_soundfont(const char *path);
+b32           media_codec_probe_soundfont_info(const char *path, MediaSoundFontInfo *out);
+void          media_codec_clear_soundfont_cache(void);
 
 /* Fast prefix scan (stops at first audible block, capped at 60s) for instant head deadspace trim. */
 b32           media_codec_find_lead_silence(const char *path, u8 fmt,
@@ -70,5 +90,11 @@ b32           media_codec_analyze_ex(const char *path, u8 fmt,
                                      f32 rms_thresh, f32 margin_sec, f32 min_silence_sec,
                                      u8 *out_thresh_u8, f32 *out_auto_start, f32 *out_auto_end,
                                      const volatile u32 *cancel_gen, u32 expected_gen);
+/* Same with optional MIDI SF2/SF3 soundfont_path. */
+b32           media_codec_analyze_ex2(const char *path, u8 fmt, const char *soundfont_path,
+                                      u8 *out_peak, u8 *out_rms, u8 *out_freq, i32 bin_count,
+                                      f32 rms_thresh, f32 margin_sec, f32 min_silence_sec,
+                                      u8 *out_thresh_u8, f32 *out_auto_start, f32 *out_auto_end,
+                                      const volatile u32 *cancel_gen, u32 expected_gen);
 
 #endif /* FASTC_AUDIO_CODECS_IMPL_H */

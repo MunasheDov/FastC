@@ -1489,7 +1489,10 @@ b32 media_codec_probe_fast(const char *path, u8 fmt, u64 file_size,
     return 1;
 }
 
-MediaDecoder *media_codec_open(const char *path, u8 fmt, f32 *out_duration_sec, u32 *out_sample_rate) {
+MediaDecoder *media_codec_open_ex(const char *path, u8 fmt, const char *soundfont_path,
+                                  f32 *out_duration_sec, u32 *out_sample_rate,
+                                  b32 *out_used_sf2) {
+    if (out_used_sf2) *out_used_sf2 = 0;
     if (!path || !path[0]) return NULL;
     MediaDecoder *d = (MediaDecoder *)calloc(1, sizeof(*d));
     if (!d) return NULL;
@@ -1579,7 +1582,7 @@ MediaDecoder *media_codec_open(const char *path, u8 fmt, f32 *out_duration_sec, 
     } else if (fmt == CODEC_FMT_MIDI) {
         f32 mdur = 0.0f;
         u32 mrate = 49716u;
-        d->midi = midi_decoder_open(path, &mdur, &mrate);
+        d->midi = midi_decoder_open_ex(path, soundfont_path, &mdur, &mrate, out_used_sf2);
         if (!d->midi) { free(d); return NULL; }
         d->src_rate = CODEC_OUT_RATE;
         d->src_channels = 2u;
@@ -1605,6 +1608,22 @@ MediaDecoder *media_codec_open(const char *path, u8 fmt, f32 *out_duration_sec, 
     if (out_duration_sec) *out_duration_sec = d->duration_sec;
     if (out_sample_rate) *out_sample_rate = d->src_rate;
     return d;
+}
+
+MediaDecoder *media_codec_open(const char *path, u8 fmt, f32 *out_duration_sec, u32 *out_sample_rate) {
+    return media_codec_open_ex(path, fmt, NULL, out_duration_sec, out_sample_rate, NULL);
+}
+
+b32 media_codec_probe_soundfont(const char *path) {
+    return midi_soundfont_probe_valid(path);
+}
+
+b32 media_codec_probe_soundfont_info(const char *path, MediaSoundFontInfo *out) {
+    return midi_soundfont_probe_info(path, out);
+}
+
+void media_codec_clear_soundfont_cache(void) {
+    midi_soundfont_clear_cache();
 }
 
 static i32 decode_raw_stereo(MediaDecoder *d, f32 *dst, i32 max_frames) {
@@ -1927,11 +1946,11 @@ b32 media_codec_find_lead_silence(const char *path, u8 fmt,
     return ok;
 }
 
-b32 media_codec_analyze_ex(const char *path, u8 fmt,
-                           u8 *out_peak, u8 *out_rms, u8 *out_freq, i32 bin_count,
-                           f32 rms_thresh, f32 margin_sec, f32 min_silence_sec,
-                           u8 *out_thresh_u8, f32 *out_auto_start, f32 *out_auto_end,
-                           const volatile u32 *cancel_gen, u32 expected_gen) {
+b32 media_codec_analyze_ex2(const char *path, u8 fmt, const char *soundfont_path,
+                            u8 *out_peak, u8 *out_rms, u8 *out_freq, i32 bin_count,
+                            f32 rms_thresh, f32 margin_sec, f32 min_silence_sec,
+                            u8 *out_thresh_u8, f32 *out_auto_start, f32 *out_auto_end,
+                            const volatile u32 *cancel_gen, u32 expected_gen) {
     if (out_auto_start) *out_auto_start = 0.0f;
     if (out_auto_end) *out_auto_end = 0.0f;
     if (out_thresh_u8) *out_thresh_u8 = 0u;
@@ -1945,7 +1964,7 @@ b32 media_codec_analyze_ex(const char *path, u8 fmt,
 
     f32 dur = 0.0f;
     u32 native_sr = 48000u;
-    MediaDecoder *d = media_codec_open(path, fmt, &dur, &native_sr);
+    MediaDecoder *d = media_codec_open_ex(path, fmt, soundfont_path, &dur, &native_sr, NULL);
     if (!d) return 0;
     /* decode_raw_stereo() outputs at d->src_rate (48000 Hz for MIDI/Opus/MP4/WebM). */
     u32 sr = d->src_rate > 0u ? d->src_rate : (native_sr > 0u ? native_sr : 48000u);
@@ -2100,6 +2119,17 @@ b32 media_codec_analyze_ex(const char *path, u8 fmt,
         if (out_auto_end) *out_auto_end = ce;
     }
     return 1;
+}
+
+b32 media_codec_analyze_ex(const char *path, u8 fmt,
+                           u8 *out_peak, u8 *out_rms, u8 *out_freq, i32 bin_count,
+                           f32 rms_thresh, f32 margin_sec, f32 min_silence_sec,
+                           u8 *out_thresh_u8, f32 *out_auto_start, f32 *out_auto_end,
+                           const volatile u32 *cancel_gen, u32 expected_gen) {
+    return media_codec_analyze_ex2(path, fmt, NULL, out_peak, out_rms, out_freq, bin_count,
+                                   rms_thresh, margin_sec, min_silence_sec,
+                                   out_thresh_u8, out_auto_start, out_auto_end,
+                                   cancel_gen, expected_gen);
 }
 
 b32 media_codec_analyze(const char *path, u8 fmt,
