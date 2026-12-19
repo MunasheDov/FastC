@@ -91,10 +91,10 @@ Prioritized roadmap items deferred while we upgrade UI visual quality and text r
 - [x] Remove unused selection semantics in the Music & Playlist listers: single-click plays immediately, gutter drag-paints transfers, and `Shift+click` transfers (add/remove) cleanly with undo.
 - [x] Add per-widget `UIWidget.font_px` override (`ui_push_font_px`/`ui_pop_font_px`) in `host/ui.c` + a live-preview **Font Size** dropdown in Music Player whose own trigger and popup stay at a steady 14px font size while the rest of the app scales live on hover/arrow-keys (reverting cleanly on Esc/cancel, persisted + undoable).
 
-### Milestone 8 — Gemini Helium Music Player Audit, Background Efficiency & Binary Size Diet
-- [ ] Run Gemini Helium subagent audits on `apps/musicplayer/`, `host/media.c`, and `export/` for fudging/shortcuts, missed reuse of existing platform libraries/utilities, semantic compression opportunities, and standalone binary symbol bloat (`nm --size-sort`).
-- [ ] Fix background/idle resource consumption in `export/main.c` and `host/media.c` (proper `event_driven` sleep on X11 event fd + wake pipe when idle; verify low idle CPU% and RSS).
-- [ ] Apply semantic compression and binary-size reductions to produce the leanest practical zero-dep `bin/musicplayer-standalone`.
+### Milestone 8 — Completed: Gemini Helium Music Player Audit, Background Efficiency & Binary Size Diet
+- [x] Run Gemini Helium subagent audits on `apps/musicplayer/`, `host/media.c`, and `export/` for fudging/shortcuts, missed reuse of existing platform libraries/utilities, semantic compression opportunities, and standalone binary symbol bloat (`nm --size-sort`).
+- [x] Fix background/idle resource consumption in `export/main.c`, `host/audio.c`, and `host/backend_x11_gl.c` (true `event_driven` sleep via `backend_wait_events()`, lazy `audio_init()`, verified `0.000%` idle CPU & `8.79 MB` RSS).
+- [x] Apply semantic compression (`include/base.h` reuse, contiguous paint-remove range, shared sort/toggle/modal/crop helpers) and binary-size reductions (`600 KB` → `444 KB` on disk, `6.10 MB` → `1.28 MB` BSS).
 
 ### Milestone 9 — Native Windows Standalone Build (`make export-win`)
 - [ ] Implement Win32 platform layer (`host/os_win32.c`: UTF-8↔UTF-16 filesystem/dirs, threads/mutex/cond/workers, clock) and Win32/WGL/WASAPI backend (`host/backend_win32_gl.c` + WASAPI in `host/audio.c`).

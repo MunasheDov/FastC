@@ -1,6 +1,4 @@
 typedef struct {
-    u64 paint_rm_lo;
-    u64 paint_rm_hi;
     int initialized;
     float split_ratio;
     float col_len_w;
@@ -15,6 +13,7 @@ typedef struct {
     int paint_last_row;
     int pl_drag_from;
     int paint_rm_base;
+    int paint_rm_start;
     float drag_anchor_x;
     float drag_start_val;
     float drag_start_val2;

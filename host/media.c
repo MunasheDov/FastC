@@ -180,16 +180,12 @@ static MediaRuntime g_media = {
     .shuffle_rng = 0x51A7F3C9u,
 };
 
-/* ---- String & Format Helpers (100% libc-free) ---- */
+/* ---- String & Format Helpers (reusing include/base.h s8 helpers) ---- */
 static int cstr_ends_with_ci(const char *s, const char *suffix) {
-    usize sl = cstr_len(s);
-    usize sufl = cstr_len(suffix);
-    if (sl < sufl) return 0;
-    const char *p = s + (sl - sufl);
-    for (usize i = 0; i < sufl; ++i) {
-        if (ascii_lower((u8)p[i]) != ascii_lower((u8)suffix[i])) return 0;
-    }
-    return 1;
+    s8 ss = s8_from_cstr(s);
+    s8 sf = s8_from_cstr(suffix);
+    if (ss.len < sf.len) return 0;
+    return s8_eq_nocase(s8_from_parts(ss.data + (ss.len - sf.len), sf.len), sf);
 }
 
 static int cstr_cmp_ci(const char *a, const char *b) {
@@ -208,15 +204,7 @@ static int cstr_cmp_ci(const char *a, const char *b) {
 static int cstr_contains_ci(const char *hay, const char *needle) {
     if (!needle || !*needle) return 1;
     if (!hay || !*hay) return 0;
-    usize nlen = cstr_len(needle);
-    usize hlen = cstr_len(hay);
-    if (nlen > hlen) return 0;
-    for (usize i = 0; i + nlen <= hlen; ++i) {
-        usize j = 0;
-        while (j < nlen && ascii_lower((u8)hay[i + j]) == ascii_lower((u8)needle[j])) j++;
-        if (j == nlen) return 1;
-    }
-    return 0;
+    return s8_find_nocase(s8_from_cstr(hay), s8_from_cstr(needle)) >= 0;
 }
 
 static u8 detect_audio_format(const char *name) {
@@ -560,42 +548,24 @@ static void persist_state_locked(void) {
 
 static u64 parse_hex_u64(s8 tok) {
     u64 v = 0;
-    for (isize i = 0; i < tok.len; ++i) {
-        u8 c = tok.data[i];
-        u64 d = 0;
-        if (c >= '0' && c <= '9') d = (u64)(c - '0');
-        else if (c >= 'a' && c <= 'f') d = (u64)(c - 'a' + 10);
-        else if (c >= 'A' && c <= 'F') d = (u64)(c - 'A' + 10);
-        else break;
-        v = (v << 4) | d;
-    }
-    return v;
+    return s8_parse_hex64(tok, &v) ? v : 0ULL;
 }
 
 static f32 parse_f32_s8(s8 tok) {
-    char buf[64];
-    s8_copy_z(tok, buf, sizeof(buf));
-    const char *p = buf;
-    int neg = 0;
-    if (*p == '-') {
-        neg = 1;
-        p++;
+    f64 v = 0.0;
+    return s8_parse_f64(tok, &v) ? (f32)v : 0.0f;
+}
+
+static void apply_crop_cmd_locked(f32 cs, f32 ce, b32 is_auto) {
+    g_media.cmd_crop_start = cs;
+    g_media.cmd_crop_end = ce;
+    g_media.cmd_mask |= MEDIA_CMD_BIT_CROP;
+    if (g_media.view) {
+        g_media.view->crop_start_sec = cs;
+        g_media.view->crop_end_sec = ce;
+        g_media.view->crop_is_auto = is_auto;
     }
-    const char *after = NULL;
-    i64 whole = cstr_parse_i64_prefix(p, &after);
-    f64 val = (f64)whole;
-    if (after && *after == '.') {
-        f64 frac = 0.0;
-        f64 scale = 0.1;
-        const char *q = after + 1;
-        while (*q >= '0' && *q <= '9') {
-            frac += (f64)(*q - '0') * scale;
-            scale *= 0.1;
-            q++;
-        }
-        val += frac;
-    }
-    return (f32)(neg ? -val : val);
+    os_cond_signal(g_media.cv);
 }
 
 static void push_playlist_entry_locked(const char *relpath, u64 hash, i32 tid) {
@@ -813,15 +783,7 @@ static void restore_undo_snap_locked(i32 idx) {
         f32 cs = 0.0f, ce = 0.0f;
         b32 is_auto = 0;
         effective_track_duration_locked((u32)g_media.active_track_id, &cs, &ce, NULL, &is_auto);
-        g_media.cmd_crop_start = cs;
-        g_media.cmd_crop_end = ce;
-        g_media.cmd_mask |= MEDIA_CMD_BIT_CROP;
-        if (g_media.view) {
-            g_media.view->crop_start_sec = cs;
-            g_media.view->crop_end_sec = ce;
-            g_media.view->crop_is_auto = is_auto;
-        }
-        os_cond_signal(g_media.cv);
+        apply_crop_cmd_locked(cs, ce, is_auto);
     }
 }
 
@@ -1246,13 +1208,7 @@ static void media_analyze_job(const void *raw_req, void *user_ctx) {
                 f32 cs = 0.0f, ce = 0.0f;
                 b32 is_auto = 0;
                 effective_track_duration_locked((u32)tid, &cs, &ce, NULL, &is_auto);
-                g_media.cmd_crop_start = cs;
-                g_media.cmd_crop_end = ce;
-                g_media.cmd_mask |= MEDIA_CMD_BIT_CROP;
-                g_media.view->crop_start_sec = cs;
-                g_media.view->crop_end_sec = ce;
-                g_media.view->crop_is_auto = is_auto;
-                os_cond_signal(g_media.cv);
+                apply_crop_cmd_locked(cs, ce, is_auto);
             }
         }
         publish_view_locked();
@@ -1889,13 +1845,7 @@ void media_set_crop(f32 crop_start_sec, f32 crop_end_sec, b32 record_undo) {
         f32 ce = (crop_end_sec > cs + 0.1f && crop_end_sec < dur - 0.02f) ? crop_end_sec : 0.0f;
         u8 cleared = (cs <= 0.01f && ce <= 0.01f) ? 1u : 0u;
         upsert_crop_entry_locked(t->relpath, t->content_hash, cs, ce, cleared);
-        g_media.cmd_crop_start = cs;
-        g_media.cmd_crop_end = ce;
-        g_media.cmd_mask |= MEDIA_CMD_BIT_CROP;
-        g_media.view->crop_start_sec = cs;
-        g_media.view->crop_end_sec = ce;
-        g_media.view->crop_is_auto = 0;
-        os_cond_signal(g_media.cv);
+        apply_crop_cmd_locked(cs, ce, 0);
         if (record_undo) mark_mutated_locked();
         else publish_view_locked();
     }
@@ -1909,13 +1859,7 @@ void media_clear_crop(void) {
         const TrackItem *t = &g_media.tracks[g_media.active_track_id];
         /* Record explicit cleared override so auto-crop deadspace does NOT re-apply. */
         upsert_crop_entry_locked(t->relpath, t->content_hash, 0.0f, 0.0f, 1u);
-        g_media.cmd_crop_start = 0.0f;
-        g_media.cmd_crop_end = 0.0f;
-        g_media.cmd_mask |= MEDIA_CMD_BIT_CROP;
-        g_media.view->crop_start_sec = 0.0f;
-        g_media.view->crop_end_sec = 0.0f;
-        g_media.view->crop_is_auto = 0;
-        os_cond_signal(g_media.cv);
+        apply_crop_cmd_locked(0.0f, 0.0f, 0);
         mark_mutated_locked();
     }
     os_mutex_unlock(g_media.mu);
@@ -1949,15 +1893,7 @@ void media_auto_crop(void) {
         f32 cs = 0.0f, ce = 0.0f;
         b32 is_auto = 0;
         effective_track_duration_locked(tid, &cs, &ce, NULL, &is_auto);
-        g_media.cmd_crop_start = cs;
-        g_media.cmd_crop_end = ce;
-        g_media.cmd_mask |= MEDIA_CMD_BIT_CROP;
-        if (g_media.view) {
-            g_media.view->crop_start_sec = cs;
-            g_media.view->crop_end_sec = ce;
-            g_media.view->crop_is_auto = is_auto;
-        }
-        os_cond_signal(g_media.cv);
+        apply_crop_cmd_locked(cs, ce, is_auto);
         mark_mutated_locked();
     }
     os_mutex_unlock(g_media.mu);
