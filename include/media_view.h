@@ -19,7 +19,7 @@ enum {
     MEDIA_PATH_MAX    = 384,
     MEDIA_QUERY_MAX   = 128,
     MEDIA_BROWSE_MAX  = 64,
-    MEDIA_WAVE_BINS   = 256,
+    MEDIA_WAVE_BINS   = 1024,
     MEDIA_VIEW_MAP_BYTES = 256 * 1024,
 };
 

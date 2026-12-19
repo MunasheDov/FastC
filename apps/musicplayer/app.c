@@ -314,31 +314,68 @@ internal void mp_draw_wave_popover(App *app, DrawRect bounds, void *raw) {
         app_rect(app, plot_x, thresh_y, plot_w, 1.0f, draw_color(148, 160, 178, 48));
     }
 
-    /* Blick-style dual-layer Peak (outer transient crest) + RMS (inner loudness core), frequency-tinted. */
+    /* Blick-style dual-layer Peak (outer transient crest) + RMS (inner loudness core), frequency-tinted.
+     * Snap every column cleanly to integer pixel edges (zero subpixel moire gaps at wide resolutions). */
     if (d->wave_ready) {
         DrawColor cut_pk  = draw_color(72, 78, 90, 96);
         DrawColor cut_rms = draw_color(92, 98, 112, 148);
-        f32 step = plot_w / (f32)MEDIA_WAVE_BINS;
-        for (i32 i = 0; i < MEDIA_WAVE_BINS; ++i) {
-            f32 pk = (f32)d->peak[i] / 255.0f;
+        i32 px_x0 = (i32)(plot_x + 0.5f);
+        i32 px_w  = Max(1, (i32)(plot_w + 0.5f));
+        /* Keep <= 900 flush pixel columns (single GL batch even at 4K) while matching 1px density up to 900px. */
+        i32 cols = Min(px_w, 900);
+        for (i32 c = 0; c < cols; ++c) {
+            i32 ix0 = px_x0 + (c * px_w) / cols;
+            i32 ix1 = px_x0 + ((c + 1) * px_w) / cols;
+            if (ix1 <= ix0) continue;
+
+            f32 pk = 0.0f;
+            f32 rm = 0.0f;
+            u8  fq = 128u;
+            i32 b0 = (c * MEDIA_WAVE_BINS) / cols;
+            i32 b1 = ((c + 1) * MEDIA_WAVE_BINS) / cols;
+            if (b1 > b0) {
+                /* Downsample bin range: preserve transient max peak, average RMS, peak-weighted frequency. */
+                f32 rm_sum = 0.0f;
+                f32 fq_wsum = 0.0f;
+                f32 fq_wtot = 0.0f;
+                for (i32 b = b0; b < b1; ++b) {
+                    f32 bpk = (f32)d->peak[b] / 255.0f;
+                    f32 brm = (f32)d->rms[b] / 255.0f;
+                    if (bpk > pk) pk = bpk;
+                    rm_sum += brm;
+                    f32 wt = bpk + 0.02f;
+                    fq_wsum += (f32)d->freq[b] * wt;
+                    fq_wtot += wt;
+                }
+                rm = rm_sum / (f32)(b1 - b0);
+                fq = (u8)Clamp(0.0f, fq_wtot > 0.0f ? (fq_wsum / fq_wtot + 0.5f) : 128.0f, 255.0f);
+            } else {
+                /* Upsample smoothly via linear interpolation between adjacent bins. */
+                f32 bf = ((f32)c + 0.5f) * (f32)(MEDIA_WAVE_BINS - 1) / (f32)Max(1, cols);
+                i32 i0 = Clamp(0, (i32)bf, MEDIA_WAVE_BINS - 1);
+                i32 i1 = Min(i0 + 1, MEDIA_WAVE_BINS - 1);
+                f32 frac = bf - (f32)i0;
+                pk = ((f32)d->peak[i0] * (1.0f - frac) + (f32)d->peak[i1] * frac) / 255.0f;
+                rm = ((f32)d->rms[i0]  * (1.0f - frac) + (f32)d->rms[i1]  * frac) / 255.0f;
+                fq = (u8)Clamp(0.0f, (f32)d->freq[i0] * (1.0f - frac) + (f32)d->freq[i1] * frac + 0.5f, 255.0f);
+            }
             if (pk <= 0.005f) continue;
-            f32 rm = (f32)d->rms[i] / 255.0f;
-            f32 x0 = plot_x + (f32)i * step;
-            f32 x1 = plot_x + (f32)(i + 1) * step;
-            f32 w = Max(1.0f, (x1 - x0) - (step >= 2.5f ? 0.55f : 0.0f));
+
+            f32 x0 = (f32)ix0;
+            f32 w  = (f32)(ix1 - ix0);
             f32 hp = Max(1.0f, pk * plot_h);
             f32 hr = rm > 0.005f ? Max(1.0f, rm * plot_h) : 0.0f;
-            f32 xc = (x0 + x1) * 0.5f;
+            f32 xc = x0 + w * 0.5f;
             b32 in_cut = (xc < x_cs || xc > x_ce);
             b32 played = (!in_cut && xc <= x_pos);
 
             DrawColor pk_col = in_cut ? cut_pk
-                             : mp_wave_freq_color(played ? 0.66f : 0.54f, d->freq[i], played ? 168 : 124);
+                             : mp_wave_freq_color(played ? 0.66f : 0.54f, fq, played ? 168 : 124);
             app_rect(app, x0, plot_bot - hp, w, hp, pk_col);
 
             if (hr > 0.0f) {
                 DrawColor rms_col = in_cut ? cut_rms
-                                  : mp_wave_freq_color(played ? 0.78f : 0.65f, d->freq[i], played ? 248 : 220);
+                                  : mp_wave_freq_color(played ? 0.78f : 0.65f, fq, played ? 248 : 220);
                 app_rect(app, x0, plot_bot - hr, w, hr, rms_col);
             }
         }
