@@ -41,6 +41,10 @@ typedef struct {
     int font_idx;
     int font_preview_idx;
     int last_font_idx;
+    i32 theme_idx;
+    i32 theme_preview;
+    i32 theme_last;
+    b32 theme_synced;
     int active_list;
     int scroll_drag_grab;
     int filter_focus_req;
