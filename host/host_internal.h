@@ -114,7 +114,9 @@ typedef struct {
     int            timeline_paused;
     int            guest_dead;
     int            guest_respawn_pending;
+#ifndef FASTC_STANDALONE
     FrameInput     history_ring[INPUT_HISTORY_MAX];
+#endif
     int            history_len;
     int            history_head;
     u64            history_total;
@@ -275,6 +277,14 @@ int   probe_install_module(int slot, int max_hits, int fd, char *err, usize cap)
 void        input_prefill_frame(FrameInput *in, float dt);
 void        input_commit_frame(const FrameInput *in);
 void        input_append_text(FrameInput *in, const char *txt, int tlen);
+enum { HOST_DROP_MAX = 64 };
+void        host_push_dropped_path(const char *path);
+void        host_set_drop_pos(f32 x, f32 y);
+int         host_take_drop_pos(f32 *out_x, f32 *out_y);
+u32         host_take_dropped_paths(char **out_paths, u32 cap);
+void        host_clear_dropped_paths(void);
+void        host_note_window_focus(void);
+int         host_take_window_focus(void);
 char       *input_schema_for_marshal(void);
 void  jit_shutdown_all(void);
 

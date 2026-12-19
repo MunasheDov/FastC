@@ -22,9 +22,11 @@
 #endif
 #include <windows.h>
 #include <windowsx.h>
+#include <shellapi.h>
 #include <shobjidl.h>
 #include <d3d11.h>
 #include <dxgi.h>
+#include <dxgi1_3.h>
 #include <d3dcompiler.h>
 #include <math.h>
 #include <stddef.h>
@@ -42,6 +44,9 @@
 #include "backend_x11_icons.h"
 
 /* ---- GUIDs (defined locally so zero extra dxguid/uuid link deps are needed) ---- */
+static const GUID FASTC_IID_IDXGIDevice3 = {
+    0x6007896cu, 0x3244u, 0x4afdu, {0xbfu, 0x18u, 0xa6u, 0xd3u, 0xbeu, 0xdau, 0x50u, 0x23u}
+};
 static const GUID FASTC_IID_ID3D11Texture2D = {
     0x6f15aaf2u, 0xd208u, 0x4e89u, {0x9au, 0xb4u, 0x48u, 0x95u, 0x35u, 0xd3u, 0x4fu, 0x9cu}
 };
@@ -134,8 +139,8 @@ static const char D3D_QUAD_HLSL[] =
     "}\n";
 
 /* ---- D3D11 Core State ---- */
-#define SDF_BATCH_CAP   2048
-#define QUAD_BATCH_CAP  4096
+#define SDF_BATCH_CAP   512
+#define QUAD_BATCH_CAP  1024
 
 typedef struct {
     float     x0, y0, x1, y1;
@@ -207,11 +212,15 @@ static u32            g_taskbar_synced_flags = 0xFFFFFFFFu;
 static HICON          g_tb_icons[4] = { NULL, NULL, NULL, NULL }; /* prev, play, pause, next */
 static int            g_tb_icon_px = 0;
 
-/* ---- Dynamic Unicode / CJK / Cyrillic Font Atlas (R8_UNORM: 4x smaller RAM, 1024x1024 HiDPI-ready) ---- */
-#define FONT_ATLAS_W    1024
-#define FONT_ATLAS_H    1024
-#define FONT_GLYPH_CAP  1024
-#define FONT_SLOTS      (FONT_MONO + 1)
+/* ---- Single Shared Multi-Size Unicode / CJK / Cyrillic Font Atlas (R8_UNORM 512x512 = 256 KiB) ----
+ * Keyed by (face_kind, px_int, codepoint) so Regular/Bold/Mono and mixed font sizes (e.g. 16px body
+ * + 14px dropdown) coexist with ZERO thrashing, ZERO GPU calls in backend_measure_text(), single-batch
+ * text rendering, and dirty-strip GPU uploads only inside backend_present(). */
+#define FONT_ATLAS_W    512
+#define FONT_ATLAS_H    512
+#define FONT_GLYPH_CAP  2048
+#define FONT_FACE_COUNT 3   /* 0=Regular, 1=Bold, 2=Mono */
+#define FONT_METRIC_CAP 16
 #define WIN_FB_MAX      8
 
 typedef struct {
@@ -222,41 +231,54 @@ typedef struct {
 } WinMappedFont;
 
 typedef struct {
-    u32   codepoint;
+    unsigned char  *ttf_data;
+    stbtt_fontinfo  info;
+    int             info_ok;
+    int             is_mono;
+} FontFace;
+
+typedef struct {
+    u64   key; /* (face_kind << 40) | (px_int << 32) | codepoint */
     int   glyph_index;
     int   face_idx; /* -1 = primary face, >=0 = fallback face */
     float x0, y0, x1, y1;
     float s0, t0, s1, t1;
     float xadvance;
-    u8    valid;
+    u8    valid; /* 0=empty, 1=metrics only, 2=metrics+bitmap in atlas */
 } BakedGlyph;
 
 typedef struct {
-    unsigned char            *ttf_data;
-    stbtt_fontinfo            info;
-    int                       info_ok;
-    BakedGlyph                glyphs[FONT_GLYPH_CAP];
+    u32   tag_key; /* (face_kind << 16) | px_int */
+    float scale;
+    float ascent;
+    u8    valid;
+} FontSizeMetric;
+
+typedef struct {
+    BakedGlyph               *glyphs;
+    u32                       glyph_count;
+    u32                       reset_gen;
     unsigned char            *atlas_r8;
     int                       pack_x, pack_y, shelf_h;
     int                       dirty;
-    int                       is_mono;
+    int                       dirty_y0, dirty_y1;
     ID3D11Texture2D          *tex;
     ID3D11ShaderResourceView *srv;
-    float                     baked_px;
-    float                     scale;
-    float                     ascent;
-} BakedFont;
+    FontSizeMetric            metrics[FONT_METRIC_CAP];
+    u32                       metric_next;
+} SharedFontAtlas;
 
-static BakedFont      g_fonts[FONT_SLOTS];
-static WinMappedFont  g_ttf_reg;
-static WinMappedFont  g_ttf_bold;
-static WinMappedFont  g_ttf_mono;
-static WinMappedFont  g_fb_maps[WIN_FB_MAX];
-static stbtt_fontinfo g_fb_infos[WIN_FB_MAX];
-static int            g_fb_count = 0;
-static int            g_fb_next_idx = 0;
-static char           g_windir[256] = "C:/Windows";
-static u8             g_alpha_gamma[256];
+static FontFace        g_faces[FONT_FACE_COUNT];
+static SharedFontAtlas g_atlas;
+static WinMappedFont   g_ttf_reg;
+static WinMappedFont   g_ttf_bold;
+static WinMappedFont   g_ttf_mono;
+static WinMappedFont   g_fb_maps[WIN_FB_MAX];
+static stbtt_fontinfo  g_fb_infos[WIN_FB_MAX];
+static int             g_fb_count = 0;
+static int             g_fb_next_idx = 0;
+static char            g_windir[256] = "C:/Windows";
+static u8              g_alpha_gamma[256];
 
 static void quad_flush(void);
 static void sdf_flush(void);
@@ -316,109 +338,230 @@ static float font_tag_scale(i32 font_tag) {
     }
 }
 
-static BakedFont *font_for_tag(i32 font_tag) {
-    if (font_tag < 0 || font_tag >= FONT_SLOTS) font_tag = 0;
-    return &g_fonts[font_tag];
+static int font_face_kind(i32 font_tag) {
+    if (font_tag == FONT_BOLD || font_tag == 4) return 1;
+    if (font_tag == FONT_MONO) return 2;
+    return 0;
 }
 
-static const BakedGlyph *stb_get_glyph(BakedFont *bf, u32 cp) {
-    if (!bf || !bf->info_ok) return NULL;
-    u32 mask = FONT_GLYPH_CAP - 1u;
-    u32 slot = (cp * 2654435761u) & mask;
-    for (u32 probe = 0; probe < FONT_GLYPH_CAP; ++probe) {
-        BakedGlyph *g = &bf->glyphs[(slot + probe) & mask];
-        if (!g->valid) {
-            const stbtt_fontinfo *fi = &bf->info;
-            int fidx = -1;
-            int gid = stbtt_FindGlyphIndex(fi, (int)cp);
-            if (!gid) {
-                for (int i = 0; i < g_fb_count; ++i) {
-                    int fg = stbtt_FindGlyphIndex(&g_fb_infos[i], (int)cp);
-                    if (fg) {
-                        fi = &g_fb_infos[i];
-                        fidx = i;
-                        gid = fg;
-                        break;
-                    }
-                }
-                while (!gid && g_fb_count < WIN_FB_MAX) {
-                    int prev_n = g_fb_count;
-                    ensure_next_fb_font();
-                    if (g_fb_count == prev_n) break;
-                    int idx = g_fb_count - 1;
-                    int fg = stbtt_FindGlyphIndex(&g_fb_infos[idx], (int)cp);
-                    if (fg) {
-                        fi = &g_fb_infos[idx];
-                        fidx = idx;
-                        gid = fg;
-                        break;
-                    }
-                }
-            }
-            if (!gid && cp != '?') gid = stbtt_FindGlyphIndex(fi, '?');
-            float sc = stbtt_ScaleForMappingEmToPixels(fi, bf->baked_px);
-            int adv_i = 0, lsb_i = 0;
-            stbtt_GetGlyphHMetrics(fi, gid, &adv_i, &lsb_i);
+static u32 font_phys_px(i32 font_tag, float logical_px) {
+    float px = floorf(logical_px * font_tag_scale(font_tag) * g_dpi_scale + 0.5f);
+    if (px < 8.0f) px = 8.0f;
+    if (px > 128.0f) px = 128.0f;
+    return (u32)px;
+}
 
-            int bw = 0, bh = 0, xoff = 0, yoff = 0;
-            unsigned char *bmp = stbtt_GetGlyphBitmap(fi, sc, sc, gid, &bw, &bh, &xoff, &yoff);
-            int ax = 0, ay = 0;
-            if (bmp && bw > 0 && bh > 0 && bf->atlas_r8) {
-                if (bf->pack_x + bw + 2 >= FONT_ATLAS_W) {
-                    bf->pack_x = 1;
-                    bf->pack_y += bf->shelf_h + 2;
-                    bf->shelf_h = 0;
-                }
-                if (bf->pack_y + bh + 2 < FONT_ATLAS_H) {
-                    ax = bf->pack_x;
-                    ay = bf->pack_y;
-                    bf->pack_x += bw + 2;
-                    if (bh > bf->shelf_h) bf->shelf_h = bh;
-                    for (int row = 0; row < bh; ++row) {
-                        const unsigned char *src = bmp + (usize)row * (usize)bw;
-                        unsigned char *dst = bf->atlas_r8 + ((usize)(ay + row) * FONT_ATLAS_W + (usize)ax);
-                        for (int col = 0; col < bw; ++col) {
-                            dst[col] = g_alpha_gamma[src[col]];
-                        }
-                    }
-                    bf->dirty = 1;
-                } else {
-                    bw = bh = 0;
-                }
-            }
-            if (bmp) stbtt_FreeBitmap(bmp, NULL);
+static void font_atlas_reset(void) {
+    if (g_quad_count && g_quad_srv == g_atlas.srv) quad_flush();
+    if (g_atlas.glyphs) memset(g_atlas.glyphs, 0, sizeof(BakedGlyph) * FONT_GLYPH_CAP);
+    if (g_atlas.atlas_r8) memset(g_atlas.atlas_r8, 0, FONT_ATLAS_W * FONT_ATLAS_H);
+    g_atlas.glyph_count = 0;
+    g_atlas.reset_gen++;
+    g_atlas.pack_x = 1;
+    g_atlas.pack_y = 1;
+    g_atlas.shelf_h = 0;
+    g_atlas.dirty = 1;
+    g_atlas.dirty_y0 = 0;
+    g_atlas.dirty_y1 = FONT_ATLAS_H;
+}
 
-            float nat_adv = (float)adv_i * sc;
-            float mono_adv = bf->baked_px * FONT_MONO_ADVANCE;
-            float adv = bf->is_mono ? (nat_adv > mono_adv * 1.35f ? nat_adv : mono_adv) : nat_adv;
-            float left_off = (float)xoff;
-            if (bf->is_mono && nat_adv > 0.0f && adv > nat_adv) {
-                left_off += floorf((adv - nat_adv) * 0.5f);
-            }
-
-            g->codepoint = cp;
-            g->glyph_index = gid;
-            g->face_idx = fidx;
-            g->x0 = left_off;
-            g->y0 = (float)yoff;
-            g->x1 = left_off + (float)bw;
-            g->y1 = (float)yoff + (float)bh;
-            g->s0 = (float)ax / (float)FONT_ATLAS_W;
-            g->t0 = (float)ay / (float)FONT_ATLAS_H;
-            g->s1 = (float)(ax + bw) / (float)FONT_ATLAS_W;
-            g->t1 = (float)(ay + bh) / (float)FONT_ATLAS_H;
-            g->xadvance = adv;
-            g->valid = 1;
-            return g;
+static const FontSizeMetric *font_get_metric(int face_kind, u32 px_int) {
+    u32 tk = ((u32)face_kind << 16) | (px_int & 0xFFFFu);
+    for (int i = 0; i < FONT_METRIC_CAP; ++i) {
+        if (g_atlas.metrics[i].valid && g_atlas.metrics[i].tag_key == tk) {
+            return &g_atlas.metrics[i];
         }
-        if (g->codepoint == cp) return g;
     }
-    return NULL;
+    FontFace *ff = &g_faces[face_kind];
+    if (!ff->info_ok) return NULL;
+    float px = (float)px_int;
+    float sc = stbtt_ScaleForMappingEmToPixels(&ff->info, px);
+    int cx0 = 0, cy0 = 0, cx1 = 0, cy1 = 0;
+    stbtt_GetCodepointBitmapBox(&ff->info, 'H', sc, sc, &cx0, &cy0, &cx1, &cy1);
+    float cap_h = (cy1 > cy0) ? (float)(-cy0) : (px * 0.72f);
+    float box_h = px * (ff->is_mono ? 1.24f : 1.16f);
+    float asc = floorf((box_h + cap_h) * 0.5f + 0.5f);
+    if (asc < 1.0f) asc = floorf(px * 0.8f);
+    u32 slot = g_atlas.metric_next++ % FONT_METRIC_CAP;
+    g_atlas.metrics[slot].tag_key = tk;
+    g_atlas.metrics[slot].scale = sc;
+    g_atlas.metrics[slot].ascent = asc;
+    g_atlas.metrics[slot].valid = 1;
+    return &g_atlas.metrics[slot];
 }
 
-static void font_upload_if_dirty(BakedFont *bf) {
-    if (g_headless || !g_dev || !g_ctx || !bf->dirty || !bf->atlas_r8) return;
-    if (!bf->tex) {
+static u32 font_hash_key(u64 k) {
+    k ^= k >> 33;
+    k *= 0xff51afd7ed558ccdULL;
+    k ^= k >> 33;
+    return (u32)k;
+}
+
+static const BakedGlyph *font_get_glyph(int face_kind, u32 px_int, u32 cp, int want_bitmap) {
+    FontFace *ff = &g_faces[face_kind];
+    if (!ff->info_ok) return NULL;
+    if (!g_atlas.glyphs) {
+        g_atlas.glyphs = (BakedGlyph *)calloc(FONT_GLYPH_CAP, sizeof(BakedGlyph));
+        if (!g_atlas.glyphs) return NULL;
+        g_atlas.pack_x = 1;
+        g_atlas.pack_y = 1;
+        g_atlas.dirty_y0 = FONT_ATLAS_H;
+        g_atlas.dirty_y1 = 0;
+    }
+    if (want_bitmap && !g_atlas.atlas_r8) {
+        g_atlas.atlas_r8 = (unsigned char *)calloc(FONT_ATLAS_W * FONT_ATLAS_H, 1);
+        if (!g_atlas.atlas_r8) return NULL;
+        g_atlas.pack_x = 1;
+        g_atlas.pack_y = 1;
+        g_atlas.shelf_h = 0;
+        g_atlas.dirty = 1;
+        g_atlas.dirty_y0 = 0;
+        g_atlas.dirty_y1 = FONT_ATLAS_H;
+    }
+
+    u64 key = ((u64)(u32)face_kind << 40) | ((u64)(px_int & 0xFFu) << 32) | (u64)cp;
+    u32 mask = FONT_GLYPH_CAP - 1u;
+    u32 slot = font_hash_key(key) & mask;
+    BakedGlyph *g = NULL;
+    for (u32 probe = 0; probe < FONT_GLYPH_CAP; ++probe) {
+        BakedGlyph *cand = &g_atlas.glyphs[(slot + probe) & mask];
+        if (!cand->valid) {
+            g = cand;
+            break;
+        }
+        if (cand->key == key) {
+            g = cand;
+            break;
+        }
+    }
+    if (!g) return NULL;
+
+    if (!g->valid) {
+        if (g_atlas.glyph_count >= (FONT_GLYPH_CAP * 3u) / 4u) {
+            font_atlas_reset();
+            g = &g_atlas.glyphs[slot];
+        }
+        const stbtt_fontinfo *fi = &ff->info;
+        int fidx = -1;
+        int gid = stbtt_FindGlyphIndex(fi, (int)cp);
+        if (!gid) {
+            for (int i = 0; i < g_fb_count; ++i) {
+                int fg = stbtt_FindGlyphIndex(&g_fb_infos[i], (int)cp);
+                if (fg) {
+                    fi = &g_fb_infos[i];
+                    fidx = i;
+                    gid = fg;
+                    break;
+                }
+            }
+            while (!gid && g_fb_count < WIN_FB_MAX) {
+                int prev_n = g_fb_count;
+                ensure_next_fb_font();
+                if (g_fb_count == prev_n) break;
+                int idx = g_fb_count - 1;
+                int fg = stbtt_FindGlyphIndex(&g_fb_infos[idx], (int)cp);
+                if (fg) {
+                    fi = &g_fb_infos[idx];
+                    fidx = idx;
+                    gid = fg;
+                    break;
+                }
+            }
+        }
+        if (!gid && cp != '?') gid = stbtt_FindGlyphIndex(fi, '?');
+        float px = (float)px_int;
+        float sc = stbtt_ScaleForMappingEmToPixels(fi, px);
+        int adv_i = 0, lsb_i = 0;
+        stbtt_GetGlyphHMetrics(fi, gid, &adv_i, &lsb_i);
+        float nat_adv = (float)adv_i * sc;
+        float mono_adv = px * FONT_MONO_ADVANCE;
+        float adv = ff->is_mono ? (nat_adv > mono_adv * 1.35f ? nat_adv : mono_adv) : nat_adv;
+
+        g->key = key;
+        g->glyph_index = gid;
+        g->face_idx = fidx;
+        g->x0 = g->y0 = g->x1 = g->y1 = 0.0f;
+        g->s0 = g->t0 = g->s1 = g->t1 = 0.0f;
+        g->xadvance = adv;
+        g->valid = 1;
+        g_atlas.glyph_count++;
+    }
+
+    if (want_bitmap && g->valid < 2 && g_atlas.atlas_r8) {
+        const stbtt_fontinfo *fi = (g->face_idx >= 0 && g->face_idx < g_fb_count)
+                                 ? &g_fb_infos[g->face_idx]
+                                 : &ff->info;
+        float px = (float)px_int;
+        float sc = stbtt_ScaleForMappingEmToPixels(fi, px);
+        int bw = 0, bh = 0, xoff = 0, yoff = 0;
+        unsigned char *bmp = stbtt_GetGlyphBitmap(fi, sc, sc, g->glyph_index, &bw, &bh, &xoff, &yoff);
+        int ax = 0, ay = 0;
+        if (bmp && bw > 0 && bh > 0) {
+            if (g_atlas.pack_x + bw + 2 >= FONT_ATLAS_W) {
+                g_atlas.pack_x = 1;
+                g_atlas.pack_y += g_atlas.shelf_h + 2;
+                g_atlas.shelf_h = 0;
+            }
+            if (g_atlas.pack_y + bh + 2 >= FONT_ATLAS_H) {
+                /* Save resolved metrics before resetting table + atlas cleanly. */
+                int saved_gid = g->glyph_index;
+                int saved_fidx = g->face_idx;
+                float saved_adv = g->xadvance;
+                font_atlas_reset();
+                g = &g_atlas.glyphs[slot];
+                g->key = key;
+                g->glyph_index = saved_gid;
+                g->face_idx = saved_fidx;
+                g->xadvance = saved_adv;
+                g->valid = 1;
+                g_atlas.glyph_count = 1;
+            }
+            if (g_atlas.pack_y + bh + 2 < FONT_ATLAS_H) {
+                ax = g_atlas.pack_x;
+                ay = g_atlas.pack_y;
+                g_atlas.pack_x += bw + 2;
+                if (bh > g_atlas.shelf_h) g_atlas.shelf_h = bh;
+                for (int row = 0; row < bh; ++row) {
+                    const unsigned char *src = bmp + (usize)row * (usize)bw;
+                    unsigned char *dst = g_atlas.atlas_r8 + ((usize)(ay + row) * FONT_ATLAS_W + (usize)ax);
+                    for (int col = 0; col < bw; ++col) {
+                        dst[col] = g_alpha_gamma[src[col]];
+                    }
+                }
+                if (!g_atlas.dirty || ay < g_atlas.dirty_y0) g_atlas.dirty_y0 = ay;
+                if (!g_atlas.dirty || (ay + bh) > g_atlas.dirty_y1) g_atlas.dirty_y1 = ay + bh;
+                g_atlas.dirty = 1;
+            } else {
+                bw = bh = 0;
+            }
+        }
+        if (bmp) stbtt_FreeBitmap(bmp, NULL);
+
+        float left_off = (float)xoff;
+        if (ff->is_mono) {
+            int adv_i = 0, lsb_i = 0;
+            stbtt_GetGlyphHMetrics(fi, g->glyph_index, &adv_i, &lsb_i);
+            float nat_adv = (float)adv_i * sc;
+            if (nat_adv > 0.0f && g->xadvance > nat_adv) {
+                left_off += floorf((g->xadvance - nat_adv) * 0.5f);
+            }
+        }
+        g->x0 = left_off;
+        g->y0 = (float)yoff;
+        g->x1 = left_off + (float)bw;
+        g->y1 = (float)yoff + (float)bh;
+        g->s0 = (float)ax / (float)FONT_ATLAS_W;
+        g->t0 = (float)ay / (float)FONT_ATLAS_H;
+        g->s1 = (float)(ax + bw) / (float)FONT_ATLAS_W;
+        g->t1 = (float)(ay + bh) / (float)FONT_ATLAS_H;
+        g->valid = 2;
+    }
+    return g;
+}
+
+static void font_atlas_upload_if_dirty(void) {
+    if (g_headless || !g_dev || !g_ctx || !g_atlas.atlas_r8) return;
+    if (!g_atlas.tex) {
         D3D11_TEXTURE2D_DESC td;
         memset(&td, 0, sizeof(td));
         td.Width = FONT_ATLAS_W;
@@ -430,57 +573,31 @@ static void font_upload_if_dirty(BakedFont *bf) {
         td.Usage = D3D11_USAGE_DEFAULT;
         td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
         D3D11_SUBRESOURCE_DATA init;
-        init.pSysMem = bf->atlas_r8;
+        init.pSysMem = g_atlas.atlas_r8;
         init.SysMemPitch = FONT_ATLAS_W;
         init.SysMemSlicePitch = 0;
-        if (SUCCEEDED(ID3D11Device_CreateTexture2D(g_dev, &td, &init, &bf->tex)) && bf->tex) {
-            ID3D11Device_CreateShaderResourceView(g_dev, (ID3D11Resource *)bf->tex, NULL, &bf->srv);
+        if (SUCCEEDED(ID3D11Device_CreateTexture2D(g_dev, &td, &init, &g_atlas.tex)) && g_atlas.tex) {
+            ID3D11Device_CreateShaderResourceView(g_dev, (ID3D11Resource *)g_atlas.tex, NULL, &g_atlas.srv);
         }
-    } else {
-        ID3D11DeviceContext_UpdateSubresource(g_ctx, (ID3D11Resource *)bf->tex, 0, NULL,
-                                              bf->atlas_r8, FONT_ATLAS_W, 0);
-    }
-    bf->dirty = 0;
-}
-
-static void bake_font(BakedFont *bf, float logical_px) {
-    if (!bf->info_ok) return;
-    float px = floorf(logical_px * g_dpi_scale + 0.5f);
-    if (px < 8.0f) px = 8.0f;
-    if (px > 128.0f) px = 128.0f;
-    if (bf->baked_px == px && bf->atlas_r8) {
-        if (!bf->srv) {
-            bf->dirty = 1;
-            font_upload_if_dirty(bf);
+    } else if (g_atlas.dirty) {
+        int y0 = Clamp(0, g_atlas.dirty_y0, FONT_ATLAS_H);
+        int y1 = Clamp(y0, g_atlas.dirty_y1, FONT_ATLAS_H);
+        if (y1 > y0) {
+            D3D11_BOX box;
+            box.left = 0;
+            box.top = (UINT)y0;
+            box.front = 0;
+            box.right = FONT_ATLAS_W;
+            box.bottom = (UINT)y1;
+            box.back = 1;
+            ID3D11DeviceContext_UpdateSubresource(
+                g_ctx, (ID3D11Resource *)g_atlas.tex, 0, &box,
+                g_atlas.atlas_r8 + (usize)y0 * FONT_ATLAS_W, FONT_ATLAS_W, 0);
         }
-        return;
     }
-    if (g_quad_count && g_quad_srv == bf->srv) quad_flush();
-    if (!bf->atlas_r8) {
-        bf->atlas_r8 = (unsigned char *)calloc(FONT_ATLAS_W * FONT_ATLAS_H, 1);
-        if (!bf->atlas_r8) return;
-    } else {
-        memset(bf->atlas_r8, 0, FONT_ATLAS_W * FONT_ATLAS_H);
-    }
-    memset(bf->glyphs, 0, sizeof(bf->glyphs));
-    bf->baked_px = px;
-    bf->scale = stbtt_ScaleForMappingEmToPixels(&bf->info, px);
-    int cx0 = 0, cy0 = 0, cx1 = 0, cy1 = 0;
-    stbtt_GetCodepointBitmapBox(&bf->info, 'H', bf->scale, bf->scale, &cx0, &cy0, &cx1, &cy1);
-    float cap_h = (cy1 > cy0) ? (float)(-cy0) : (px * 0.72f);
-    float box_h = px * (bf->is_mono ? 1.24f : 1.16f);
-    bf->ascent = floorf((box_h + cap_h) * 0.5f + 0.5f);
-    if (bf->ascent < 1.0f) bf->ascent = floorf(px * 0.8f);
-    bf->pack_x = 1;
-    bf->pack_y = 1;
-    bf->shelf_h = 0;
-    bf->dirty = 1;
-    for (u32 cp = 32; cp < 127; ++cp) stb_get_glyph(bf, cp);
-    static const u32 ui_cps[] = {
-        0x00B7, 0x00D7, 0x2014, 0x2022, 0x2026, 0x2039, 0x203A, 0x22EF, 0x25B4, 0x25B8, 0x25BE, 0x2713
-    };
-    for (usize i = 0; i < ArrayCount(ui_cps); ++i) stb_get_glyph(bf, ui_cps[i]);
-    font_upload_if_dirty(bf);
+    g_atlas.dirty = 0;
+    g_atlas.dirty_y0 = FONT_ATLAS_H;
+    g_atlas.dirty_y1 = 0;
 }
 
 static int map_win_font_file(const char *path, WinMappedFont *out) {
@@ -572,21 +689,20 @@ static void init_fonts(void) {
     unsigned char *bold_p = g_ttf_bold.data ? g_ttf_bold.data : reg_p;
     unsigned char *mono_p = g_ttf_mono.data ? g_ttf_mono.data : reg_p;
 
-    unsigned char *slot_bufs[FONT_SLOTS] = {
-        reg_p,  /* 0: REGULAR */
-        bold_p, /* 1: BOLD */
-        reg_p,  /* 2: SMALL */
-        reg_p,  /* 3: LARGE */
-        bold_p, /* 4: TITLE */
-        mono_p, /* 5: MONO */
+    unsigned char *face_bufs[FONT_FACE_COUNT] = {
+        reg_p,  /* 0: REGULAR / SMALL / LARGE */
+        bold_p, /* 1: BOLD / TITLE */
+        mono_p, /* 2: MONO */
     };
-    for (int i = 0; i < FONT_SLOTS; ++i) {
-        g_fonts[i].ttf_data = slot_bufs[i];
-        g_fonts[i].is_mono = (i == FONT_MONO) ? 1 : 0;
-        if (slot_bufs[i]) {
-            int off = stbtt_GetFontOffsetForIndex(slot_bufs[i], 0);
-            if (off >= 0 && stbtt_InitFont(&g_fonts[i].info, slot_bufs[i], off)) {
-                g_fonts[i].info_ok = 1;
+    memset(g_faces, 0, sizeof(g_faces));
+    memset(&g_atlas, 0, sizeof(g_atlas));
+    for (int i = 0; i < FONT_FACE_COUNT; ++i) {
+        g_faces[i].ttf_data = face_bufs[i];
+        g_faces[i].is_mono = (i == 2) ? 1 : 0;
+        if (face_bufs[i]) {
+            int off = stbtt_GetFontOffsetForIndex(face_bufs[i], 0);
+            if (off >= 0 && stbtt_InitFont(&g_faces[i].info, face_bufs[i], off)) {
+                g_faces[i].info_ok = 1;
             }
         }
     }
@@ -973,31 +1089,43 @@ static void d3d_draw_ui_icon(i32 icon_id, DrawRect r, DrawColor c) {
 
 static void d3d_draw_text(i32 font_tag, float x, float y, float font_px, const char *str, DrawColor c) {
     if (!str || !*str) return;
-    float px_sz = font_px * font_tag_scale(font_tag);
-    BakedFont *bf = font_for_tag(font_tag);
-    bake_font(bf, px_sz);
-    if (!bf->info_ok || !bf->srv) return;
+    int fk = font_face_kind(font_tag);
+    FontFace *ff = &g_faces[fk];
+    if (!ff->info_ok) return;
+    u32 px_int = font_phys_px(font_tag, font_px);
+    const FontSizeMetric *fm = font_get_metric(fk, px_int);
+    if (!fm) return;
     const unsigned char *s = (const unsigned char *)str;
     const unsigned char *end = s + strlen(str);
+    /* Pre-rasterize all glyphs for this string into the single shared atlas (retrying once if recycled). */
+    for (int pass = 0; pass < 2; ++pass) {
+        u32 gen0 = g_atlas.reset_gen;
+        for (const unsigned char *p = s; p < end && *p; ) {
+            u32 cp = utf8_next_cp(&p, end);
+            if (cp >= 32) font_get_glyph(fk, px_int, cp, 1);
+        }
+        if (g_atlas.reset_gen == gen0) break;
+    }
+    if (g_atlas.dirty || !g_atlas.srv) {
+        if (g_quad_count && g_quad_srv == g_atlas.srv) quad_flush();
+        font_atlas_upload_if_dirty();
+    }
+    if (!g_atlas.srv) return;
     float pen_x = floorf(x * g_dpi_scale + 0.5f);
-    float base_y = floorf(y * g_dpi_scale + 0.5f) + bf->ascent;
+    float base_y = floorf(y * g_dpi_scale + 0.5f) + fm->ascent;
     int prev_gid = 0;
     int prev_face = -2;
     for (const unsigned char *p = s; p < end && *p; ) {
         u32 cp = utf8_next_cp(&p, end);
         if (cp < 32) continue;
-        const BakedGlyph *g = stb_get_glyph(bf, cp);
+        const BakedGlyph *g = font_get_glyph(fk, px_int, cp, 1);
         if (!g) continue;
-        if (!bf->is_mono && prev_gid && g->glyph_index && g->face_idx == -1 && prev_face == -1) {
-            pen_x += (float)stbtt_GetGlyphKernAdvance(&bf->info, prev_gid, g->glyph_index) * bf->scale;
+        if (!ff->is_mono && prev_gid && g->glyph_index && g->face_idx == -1 && prev_face == -1) {
+            pen_x += (float)stbtt_GetGlyphKernAdvance(&ff->info, prev_gid, g->glyph_index) * fm->scale;
         }
         if (g->x1 > g->x0 && g->y1 > g->y0) {
-            if (bf->dirty) {
-                if (g_quad_count && g_quad_srv == bf->srv) quad_flush();
-                font_upload_if_dirty(bf);
-            }
             float gx = floorf(pen_x + 0.5f);
-            d3d_push_quad(bf->srv,
+            d3d_push_quad(g_atlas.srv,
                           gx + g->x0, base_y + g->y0, gx + g->x1, base_y + g->y1,
                           g->s0, g->t0, g->s1, g->t1, c, c);
         }
@@ -1005,18 +1133,18 @@ static void d3d_draw_text(i32 font_tag, float x, float y, float font_px, const c
         prev_gid = g->glyph_index;
         prev_face = g->face_idx;
     }
-    if (bf->dirty) {
-        if (g_quad_count && g_quad_srv == bf->srv) quad_flush();
-        font_upload_if_dirty(bf);
-    }
 }
 
 float backend_measure_text(i32 font_tag, float font_px, const char *text, i32 len) {
     if (!text || len <= 0) return 0.0f;
-    float px = font_px * font_tag_scale(font_tag);
-    BakedFont *bf = font_for_tag(font_tag);
-    bake_font(bf, px);
-    if (!bf->info_ok) return (float)len * (px * 0.55f);
+    int fk = font_face_kind(font_tag);
+    FontFace *ff = &g_faces[fk];
+    float px_logical = font_px * font_tag_scale(font_tag);
+    if (!ff->info_ok) return (float)len * (px_logical * 0.55f);
+    u32 px_int = font_phys_px(font_tag, font_px);
+    const FontSizeMetric *fm = font_get_metric(fk, px_int);
+    if (!fm) return (float)len * (px_logical * 0.55f);
+    /* Pure CPU measurement: ZERO bitmap rasterization, ZERO D3D11/UpdateSubresource calls! */
     float w = 0.0f;
     int prev_gid = 0;
     int prev_face = -2;
@@ -1025,10 +1153,10 @@ float backend_measure_text(i32 font_tag, float font_px, const char *text, i32 le
     while (p < end && *p) {
         u32 cp = utf8_next_cp(&p, end);
         if (cp < 32) continue;
-        const BakedGlyph *g = stb_get_glyph(bf, cp);
+        const BakedGlyph *g = font_get_glyph(fk, px_int, cp, 0);
         if (!g) continue;
-        if (!bf->is_mono && prev_gid && g->glyph_index && g->face_idx == -1 && prev_face == -1) {
-            w += (float)stbtt_GetGlyphKernAdvance(&bf->info, prev_gid, g->glyph_index) * bf->scale;
+        if (!ff->is_mono && prev_gid && g->glyph_index && g->face_idx == -1 && prev_face == -1) {
+            w += (float)stbtt_GetGlyphKernAdvance(&ff->info, prev_gid, g->glyph_index) * fm->scale;
         }
         w += g->xadvance;
         prev_gid = g->glyph_index;
@@ -1217,6 +1345,12 @@ void backend_set_clipboard(const char *text) {
     CloseClipboard();
 }
 
+static usize win_utf8_prefix(const unsigned char *text, usize len, usize room) {
+    if (len <= room) return len;
+    while (room && (text[room] & 0xc0) == 0x80) --room;
+    return room;
+}
+
 static void win_paste_clipboard(void) {
     if (!OpenClipboard(g_hwnd)) return;
     HANDLE h = GetClipboardData(CF_UNICODETEXT);
@@ -1224,19 +1358,45 @@ static void win_paste_clipboard(void) {
         const wchar_t *ws = (const wchar_t *)GlobalLock(h);
         if (ws) {
             int n = WideCharToMultiByte(CP_UTF8, 0, ws, -1, NULL, 0, NULL, NULL);
-            if (n > 1 && n <= 256) {
-                char buf[256];
-                int written = WideCharToMultiByte(CP_UTF8, 0, ws, -1, buf, (int)sizeof(buf), NULL, NULL);
+            if (n > 1) {
+                char stack_buf[HOST_TEXT_INPUT_MAX + 64];
+                char *buf = stack_buf;
+                int cap = (int)sizeof(stack_buf);
+                char *heap_buf = NULL;
+                if (n > cap) {
+                    int alloc_n = Min(n, 4096);
+                    heap_buf = (char *)malloc((usize)alloc_n);
+                    if (heap_buf) {
+                        buf = heap_buf;
+                        cap = alloc_n;
+                    }
+                }
+                int written = WideCharToMultiByte(CP_UTF8, 0, ws, -1, buf, cap, NULL, NULL);
+                if (written <= 0 && heap_buf) {
+                    /* Source exceeded 4096 UTF-8 bytes; convert first 1024 wchar_t code units safely. */
+                    written = WideCharToMultiByte(CP_UTF8, 0, ws, 1024, buf, cap - 1, NULL, NULL);
+                    if (written > 0) {
+                        buf[written] = '\0';
+                        written++;
+                    }
+                }
                 if (written > 1) {
-                    int tlen = written - 1;
+                    /* Strip CR/LF so single-line clipboard paths paste cleanly without wasting room. */
+                    usize clean_len = 0;
+                    for (int i = 0; i < written - 1; ++i) {
+                        unsigned char c = (unsigned char)buf[i];
+                        if (c == '\r' || c == '\n') continue;
+                        buf[clean_len++] = (char)c;
+                    }
                     u32 room = (u32)HOST_TEXT_INPUT_MAX - Min(g_rt.in.pending_text_len, (u32)HOST_TEXT_INPUT_MAX);
-                    u32 cp = Min((u32)tlen, room);
+                    usize cp = win_utf8_prefix((const unsigned char *)buf, clean_len, (usize)room);
                     if (cp > 0) {
                         memcpy(g_rt.in.pending_text + g_rt.in.pending_text_len, buf, cp);
-                        g_rt.in.pending_text_len += cp;
+                        g_rt.in.pending_text_len += (u32)cp;
                         g_rt.force_redraw = 1;
                     }
                 }
+                if (heap_buf) free(heap_buf);
             }
             GlobalUnlock(h);
         }
@@ -1537,6 +1697,21 @@ static void win_set_mouse(LPARAM lp) {
     g_rt.in.mouse_pos.y = (f32)GET_Y_LPARAM(lp) / g_dpi_scale;
 }
 
+static void d3d_trim_memory(void) {
+    if (g_ctx) {
+        ID3D11DeviceContext_ClearState(g_ctx);
+        ID3D11DeviceContext_Flush(g_ctx);
+    }
+    if (g_dev) {
+        IDXGIDevice3 *dxgi3 = NULL;
+        if (SUCCEEDED(ID3D11Device_QueryInterface(g_dev, &FASTC_IID_IDXGIDevice3, (void **)&dxgi3)) && dxgi3) {
+            IDXGIDevice3_Trim(dxgi3);
+            IDXGIDevice3_Release(dxgi3);
+        }
+    }
+    SetProcessWorkingSetSize(GetCurrentProcess(), (SIZE_T)-1, (SIZE_T)-1);
+}
+
 static LRESULT CALLBACK win_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     if (g_msg_taskbar_created != 0 && msg == g_msg_taskbar_created) {
         win_taskbar_init(hwnd);
@@ -1592,6 +1767,10 @@ static LRESULT CALLBACK win_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         }
         case WM_SIZE: {
+            if (wp == SIZE_MINIMIZED) {
+                d3d_trim_memory();
+                return 0;
+            }
             int w = (int)LOWORD(lp);
             int h = (int)HIWORD(lp);
             if (w > 0 && h > 0) {
@@ -1604,6 +1783,11 @@ static LRESULT CALLBACK win_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             }
             return 0;
         }
+        case WM_ACTIVATE:
+            if (LOWORD(wp) != WA_INACTIVE) {
+                host_note_window_focus();
+            }
+            return 0;
         case WM_ERASEBKGND:
             return 1;
         case WM_SETCURSOR:
@@ -1663,11 +1847,34 @@ static LRESULT CALLBACK win_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             g_rt.force_redraw = 1;
             return 0;
         }
+        case WM_DROPFILES: {
+            HDROP hdrop = (HDROP)wp;
+            POINT dpt = { 0, 0 };
+            if (DragQueryPoint(hdrop, &dpt)) {
+                host_set_drop_pos((f32)dpt.x / g_dpi_scale, (f32)dpt.y / g_dpi_scale);
+            } else {
+                host_set_drop_pos(g_rt.in.mouse_pos.x, g_rt.in.mouse_pos.y);
+            }
+            UINT count = DragQueryFileW(hdrop, 0xFFFFFFFFu, NULL, 0);
+            for (UINT i = 0; i < count && i < HOST_DROP_MAX; ++i) {
+                UINT wlen = DragQueryFileW(hdrop, i, NULL, 0);
+                if (wlen == 0 || wlen >= 4096) continue;
+                wchar_t wbuf[4096];
+                if (DragQueryFileW(hdrop, i, wbuf, (UINT)ArrayCount(wbuf)) > 0) {
+                    char u8buf[OS_PATH_MAX];
+                    int n = WideCharToMultiByte(CP_UTF8, 0, wbuf, -1, u8buf, (int)sizeof(u8buf), NULL, NULL);
+                    if (n > 1) host_push_dropped_path(u8buf);
+                }
+            }
+            DragFinish(hdrop);
+            return 0;
+        }
         case WM_KEYDOWN:
         case WM_SYSKEYDOWN: {
             int k = vk_to_keycode(wp);
             int ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
-            if (ctrl && (wp == 'V' || wp == 'v')) {
+            int alt = (GetKeyState(VK_MENU) & 0x8000) != 0;
+            if (ctrl && !alt && (wp == 'V' || wp == 'v')) {
                 win_paste_clipboard();
                 return 0;
             }
@@ -1792,6 +1999,7 @@ int backend_init(int headless, int win_w, int win_h) {
     g_hwnd = CreateWindowExW(0, wc.lpszClassName, L"Music Player", style,
                              wx, wy, full_w, full_h, NULL, NULL, hinst, NULL);
     if (!g_hwnd) return 0;
+    DragAcceptFiles(g_hwnd, TRUE);
     g_dpi_scale = win_query_dpi_scale(g_hwnd);
 
     /* Opt into Windows 10/11 dark title bar without hard-linking dwmapi.dll. */
@@ -1856,6 +2064,7 @@ int backend_init(int headless, int win_w, int win_h) {
     g_d3d_ready = d3d_init_pipelines();
     if (!g_d3d_ready) return 0;
     d3d_rebuild_icon_atlas();
+    d3d_trim_memory();
     g_has_vsync = 1;
 
     ShowWindow(g_hwnd, SW_SHOW);
@@ -1869,10 +2078,10 @@ int backend_init(int headless, int win_w, int win_h) {
 
 void backend_shutdown(void) {
     if (!g_headless) {
-        for (int i = 0; i < FONT_SLOTS; ++i) {
-            if (g_fonts[i].srv) ID3D11ShaderResourceView_Release(g_fonts[i].srv);
-            if (g_fonts[i].tex) ID3D11Texture2D_Release(g_fonts[i].tex);
-        }
+        if (g_atlas.srv) ID3D11ShaderResourceView_Release(g_atlas.srv);
+        if (g_atlas.tex) ID3D11Texture2D_Release(g_atlas.tex);
+        g_atlas.srv = NULL;
+        g_atlas.tex = NULL;
         if (g_icon_srv) ID3D11ShaderResourceView_Release(g_icon_srv);
         if (g_icon_tex) ID3D11Texture2D_Release(g_icon_tex);
         if (g_white_srv) ID3D11ShaderResourceView_Release(g_white_srv);
@@ -1918,14 +2127,16 @@ void backend_shutdown(void) {
             g_com_init = 0;
         }
     }
-    for (int i = 0; i < FONT_SLOTS; ++i) free(g_fonts[i].atlas_r8);
+    free(g_atlas.atlas_r8);
+    free(g_atlas.glyphs);
+    memset(&g_atlas, 0, sizeof(g_atlas));
+    memset(g_faces, 0, sizeof(g_faces));
     unmap_win_font(&g_ttf_bold);
     unmap_win_font(&g_ttf_mono);
     unmap_win_font(&g_ttf_reg);
     for (int i = 0; i < g_fb_count; ++i) unmap_win_font(&g_fb_maps[i]);
     g_fb_count = 0;
     g_fb_next_idx = 0;
-    memset(g_fonts, 0, sizeof(g_fonts));
 }
 
 int backend_is_minimized(void) {

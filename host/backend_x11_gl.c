@@ -108,6 +108,15 @@ void backend_sync_window(const FrameOutput *out) {
     }
 }
 static Atom       g_atom_paste, g_paste_target;
+static Atom       g_atom_xdnd_aware, g_atom_xdnd_enter, g_atom_xdnd_pos;
+static Atom       g_atom_xdnd_status, g_atom_xdnd_leave, g_atom_xdnd_drop;
+static Atom       g_atom_xdnd_fin, g_atom_xdnd_sel, g_atom_xdnd_copy;
+static Atom       g_atom_uri_list, g_atom_xdnd_prop;
+static Window     g_xdnd_src = None;
+static int        g_xdnd_accept = 0;
+static f32        g_xdnd_x = 0.0f;
+static f32        g_xdnd_y = 0.0f;
+static int        g_xdnd_has_pos = 0;
 static Time       g_paste_time;
 static char      *g_clip_text  = NULL;
 static usize     g_clip_len   = 0;
@@ -1697,6 +1706,22 @@ int backend_init(int headless, int win_w, int win_h) {
     g_atom_targets = XInternAtom(g_dpy, "TARGETS", False);
     g_atom_string  = XA_STRING;
     g_atom_paste   = XInternAtom(g_dpy, "FASTC_PASTE", False);
+    g_atom_xdnd_aware  = XInternAtom(g_dpy, "XdndAware", False);
+    g_atom_xdnd_enter  = XInternAtom(g_dpy, "XdndEnter", False);
+    g_atom_xdnd_pos    = XInternAtom(g_dpy, "XdndPosition", False);
+    g_atom_xdnd_status = XInternAtom(g_dpy, "XdndStatus", False);
+    g_atom_xdnd_leave  = XInternAtom(g_dpy, "XdndLeave", False);
+    g_atom_xdnd_drop   = XInternAtom(g_dpy, "XdndDrop", False);
+    g_atom_xdnd_fin    = XInternAtom(g_dpy, "XdndFinished", False);
+    g_atom_xdnd_sel    = XInternAtom(g_dpy, "XdndSelection", False);
+    g_atom_xdnd_copy   = XInternAtom(g_dpy, "XdndActionCopy", False);
+    g_atom_uri_list    = XInternAtom(g_dpy, "text/uri-list", False);
+    g_atom_xdnd_prop   = XInternAtom(g_dpy, "FASTC_XDND", False);
+    {
+        Atom xdnd_ver = 5;
+        XChangeProperty(g_dpy, g_win, g_atom_xdnd_aware, XA_ATOM, 32,
+                        PropModeReplace, (unsigned char *)&xdnd_ver, 1);
+    }
 
     if (g_win_geom.maximized && g_atom_wm_state != None) {
         Atom states[2];
@@ -1969,6 +1994,102 @@ static void receive_paste(const XSelectionEvent *ev) {
     XDeleteProperty(g_dpy, g_win, g_atom_paste);
 }
 
+static int hex_val(int c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+static void xdnd_send_status(Window src, int accept) {
+    if (!g_dpy || !g_win || src == None) return;
+    XEvent ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.xclient.type = ClientMessage;
+    ev.xclient.window = src;
+    ev.xclient.message_type = g_atom_xdnd_status;
+    ev.xclient.format = 32;
+    ev.xclient.data.l[0] = (isize)g_win;
+    ev.xclient.data.l[1] = accept ? 1 : 0;
+    ev.xclient.data.l[4] = accept ? (isize)g_atom_xdnd_copy : (isize)None;
+    XSendEvent(g_dpy, src, False, NoEventMask, &ev);
+    XFlush(g_dpy);
+}
+
+static void xdnd_send_finished(Window src, int accepted) {
+    if (!g_dpy || !g_win || src == None) return;
+    XEvent ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.xclient.type = ClientMessage;
+    ev.xclient.window = src;
+    ev.xclient.message_type = g_atom_xdnd_fin;
+    ev.xclient.format = 32;
+    ev.xclient.data.l[0] = (isize)g_win;
+    ev.xclient.data.l[1] = accepted ? 1 : 0;
+    ev.xclient.data.l[2] = accepted ? (isize)g_atom_xdnd_copy : (isize)None;
+    XSendEvent(g_dpy, src, False, NoEventMask, &ev);
+    XFlush(g_dpy);
+}
+
+static void xdnd_receive_drop(const XSelectionEvent *ev) {
+    int accepted = 0;
+    if (ev->property == g_atom_xdnd_prop) {
+        Atom type;
+        int format;
+        usize count, remaining;
+        unsigned char *data = NULL;
+        if (XGetWindowProperty(g_dpy, g_win, g_atom_xdnd_prop, 0, 16384,
+                               False, AnyPropertyType, &type, &format, &count, &remaining, &data) == Success &&
+            format == 8 && data && count > 0) {
+            if (g_xdnd_has_pos) host_set_drop_pos(g_xdnd_x, g_xdnd_y);
+            const char *p = (const char *)data;
+            const char *end = p + count;
+            while (p < end) {
+                while (p < end && (*p == '\r' || *p == '\n')) p++;
+                const char *ls = p;
+                while (p < end && *p != '\r' && *p != '\n') p++;
+                usize llen = (usize)(p - ls);
+                if (llen == 0 || ls[0] == '#') continue;
+                const char *body = NULL;
+                if (llen >= 7 && memcmp(ls, "file://", 7) == 0) {
+                    body = ls + 7;
+                    if ((usize)(p - body) >= 9 && memcmp(body, "localhost", 9) == 0 && body[9] == '/') {
+                        body += 9;
+                    }
+                    if (body >= p || *body != '/') continue;
+                } else {
+                    continue;
+                }
+                char path[OS_PATH_MAX];
+                usize out = 0;
+                for (const char *q = body; q < p && out + 1 < sizeof(path); ++q) {
+                    if (*q == '%' && q + 2 < p) {
+                        int hi = hex_val((unsigned char)q[1]);
+                        int lo = hex_val((unsigned char)q[2]);
+                        if (hi >= 0 && lo >= 0) {
+                            path[out++] = (char)((hi << 4) | lo);
+                            q += 2;
+                            continue;
+                        }
+                    }
+                    path[out++] = *q;
+                }
+                path[out] = '\0';
+                if (out > 0) {
+                    host_push_dropped_path(path);
+                    accepted = 1;
+                }
+            }
+        }
+        if (data) XFree(data);
+        XDeleteProperty(g_dpy, g_win, g_atom_xdnd_prop);
+    }
+    xdnd_send_finished(g_xdnd_src, accepted);
+    g_xdnd_src = None;
+    g_xdnd_accept = 0;
+    g_xdnd_has_pos = 0;
+}
+
 void backend_pump_events(void) {
     if (g_headless || !g_dpy) return;
     if (!XPending(g_dpy)) return;
@@ -1991,7 +2112,66 @@ void backend_pump_events(void) {
                 g_rt.force_redraw = 1;
                 break;
             case ClientMessage:
-                if ((Atom)ev.xclient.data.l[0] == g_wm_delete) g_rt.running = 0;
+                if ((Atom)ev.xclient.data.l[0] == g_wm_delete) {
+                    g_rt.running = 0;
+                } else if (ev.xclient.message_type == g_atom_xdnd_enter) {
+                    g_xdnd_src = (Window)ev.xclient.data.l[0];
+                    g_xdnd_accept = 0;
+                    if (ev.xclient.data.l[1] & 1L) {
+                        /* More than 3 types: query XdndTypeList on source window. */
+                        Atom type;
+                        int format;
+                        usize count = 0, rem = 0;
+                        unsigned char *data = NULL;
+                        Atom type_list = XInternAtom(g_dpy, "XdndTypeList", False);
+                        if (XGetWindowProperty(g_dpy, g_xdnd_src, type_list, 0, 64, False, XA_ATOM,
+                                               &type, &format, &count, &rem, &data) == Success && data) {
+                            Atom *atoms = (Atom *)data;
+                            for (usize i = 0; i < count; ++i) {
+                                if (atoms[i] == g_atom_uri_list) {
+                                    g_xdnd_accept = 1;
+                                    break;
+                                }
+                            }
+                            XFree(data);
+                        }
+                    } else {
+                        for (int i = 2; i <= 4; ++i) {
+                            if ((Atom)ev.xclient.data.l[i] == g_atom_uri_list) g_xdnd_accept = 1;
+                        }
+                    }
+                } else if (ev.xclient.message_type == g_atom_xdnd_pos) {
+                    Window src = (Window)ev.xclient.data.l[0];
+                    if (src != None) g_xdnd_src = src;
+                    int rx = (int)((ev.xclient.data.l[2] >> 16) & 0xFFFF);
+                    int ry = (int)(ev.xclient.data.l[2] & 0xFFFF);
+                    int lx = 0, ly = 0;
+                    Window child = None;
+                    if (XTranslateCoordinates(g_dpy, DefaultRootWindow(g_dpy), g_win, rx, ry, &lx, &ly, &child)) {
+                        g_xdnd_x = (f32)lx / g_dpi_scale;
+                        g_xdnd_y = (f32)ly / g_dpi_scale;
+                        g_xdnd_has_pos = 1;
+                    }
+                    xdnd_send_status(g_xdnd_src, g_xdnd_accept);
+                } else if (ev.xclient.message_type == g_atom_xdnd_leave) {
+                    g_xdnd_src = None;
+                    g_xdnd_accept = 0;
+                    g_xdnd_has_pos = 0;
+                } else if (ev.xclient.message_type == g_atom_xdnd_drop) {
+                    Window src = (Window)ev.xclient.data.l[0];
+                    if (src != None) g_xdnd_src = src;
+                    if (g_xdnd_accept && g_xdnd_src != None) {
+                        Time t = (Time)ev.xclient.data.l[2];
+                        XDeleteProperty(g_dpy, g_win, g_atom_xdnd_prop);
+                        XConvertSelection(g_dpy, g_atom_xdnd_sel, g_atom_uri_list,
+                                          g_atom_xdnd_prop, g_win, t ? t : CurrentTime);
+                        XFlush(g_dpy);
+                    } else {
+                        xdnd_send_finished(g_xdnd_src, 0);
+                        g_xdnd_src = None;
+                        g_xdnd_accept = 0;
+                    }
+                }
                 break;
             case ConfigureNotify: {
                 int lw = Max(1, (int)floorf((float)ev.xconfigure.width / g_dpi_scale + 0.5f));
@@ -2145,7 +2325,14 @@ void backend_pump_events(void) {
                 break;
             }
             case SelectionNotify:
-                receive_paste(&ev.xselection);
+                if (ev.xselection.selection == g_atom_xdnd_sel) {
+                    xdnd_receive_drop(&ev.xselection);
+                } else {
+                    receive_paste(&ev.xselection);
+                }
+                break;
+            case FocusIn:
+                host_note_window_focus();
                 break;
             case FocusOut:
                 g_paste_target = None;

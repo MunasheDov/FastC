@@ -108,3 +108,68 @@ void input_commit_frame(const FrameInput *in) {
     g_rt.in.prev_input = *in;
     g_rt.in.has_prev_input = 1;
 }
+
+static char *g_dropped_paths[HOST_DROP_MAX];
+static u32   g_dropped_count = 0;
+static int   g_drop_has_pos = 0;
+static f32   g_drop_x = 0.0f;
+static f32   g_drop_y = 0.0f;
+
+void host_set_drop_pos(f32 x, f32 y) {
+    g_drop_has_pos = 1;
+    g_drop_x = x;
+    g_drop_y = y;
+}
+
+int host_take_drop_pos(f32 *out_x, f32 *out_y) {
+    int has = g_drop_has_pos;
+    if (out_x) *out_x = g_drop_x;
+    if (out_y) *out_y = g_drop_y;
+    g_drop_has_pos = 0;
+    return has;
+}
+
+void host_push_dropped_path(const char *path) {
+    if (!path || !path[0]) return;
+    if (g_dropped_count >= HOST_DROP_MAX) return;
+    char *copy = os_strdup(path);
+    if (!copy) return;
+    g_dropped_paths[g_dropped_count++] = copy;
+    g_rt.force_redraw = 1;
+}
+
+u32 host_take_dropped_paths(char **out_paths, u32 cap) {
+    u32 n = g_dropped_count;
+    if (n == 0) return 0;
+    u32 take = (out_paths && cap > 0) ? Min(n, cap) : 0u;
+    for (u32 i = 0; i < take; ++i) {
+        out_paths[i] = g_dropped_paths[i];
+        g_dropped_paths[i] = NULL;
+    }
+    for (u32 i = take; i < n; ++i) {
+        os_mem_free(g_dropped_paths[i]);
+        g_dropped_paths[i] = NULL;
+    }
+    g_dropped_count = 0;
+    return take;
+}
+
+void host_clear_dropped_paths(void) {
+    for (u32 i = 0; i < g_dropped_count; ++i) {
+        os_mem_free(g_dropped_paths[i]);
+        g_dropped_paths[i] = NULL;
+    }
+    g_dropped_count = 0;
+}
+
+static int g_window_focus_gained = 0;
+
+void host_note_window_focus(void) {
+    g_window_focus_gained = 1;
+}
+
+int host_take_window_focus(void) {
+    int f = g_window_focus_gained;
+    g_window_focus_gained = 0;
+    return f;
+}
