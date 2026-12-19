@@ -108,22 +108,28 @@ Prioritized roadmap items deferred while we upgrade UI visual quality and text r
 - [x] Music Player UI polish: audit & harmonize font sizing across all chrome/rows/controls, make the entire song row clickable across all columns (Name, Modified, Duration), and keep hovered playing tracks distinctly green instead of overridden by plain hover highlight.
 - [x] Embed a crisp vector-rendered application icon into `bin/musicplayer-standalone.exe` (Win32 `.ico` + `.rc` resource via `windres` + `WM_SETICON`) and Linux X11 `_NET_WM_ICON`.
 
-### Milestone 11 — Auto-Updater Research & Architecture
+### Milestone 11 — Completed: Native Direct3D 11 Backend, HiDPI/SDF Polish, OS Audio/Scroll, Taskbar Controls & Seamless Playback
+- [x] Replace Windows WGL OpenGL with a native **Direct3D 11** backend (`host/backend_win32_d3d11.c`: HLSL SM 4.0 instanced SDF + quad pipelines, runtime load & unload of `d3dcompiler_47.dll`, lazy memory-mapped Windows system fonts with EM-to-pixel scaling & cap-height baseline alignment, ~6 Hz playback pacing and 0 Hz minimized GPU idle).
+- [x] Upgrade vector icon rendering (`host/backend_x11_icons.h`) with an 8×8 supersampled pixel-aligned SDF rasterizer and add native Per-Monitor HiDPI scaling on Windows (`WM_DPICHANGED`) and Linux X11 (`Xft.dpi` / `FASTC_DPI_SCALE`).
+- [x] Upgrade audio & scrolling ergonomics: perceptual cubic volume curve with smooth gain ramp (`host/media.c`), event-driven WASAPI with `FILE_SHARE_DELETE` and resampler seam fix (`host/audio.c`, `third_party/audio/codecs_impl.c`), and smooth sub-pixel scrolling respecting OS system scroll speed (`os_system_scroll_lines`) across Music Player and ManagerC.
+- [x] Music Player UX & OS integration: seamless playlist/library playback transitions, unified playback Undo/Redo, auto-scroll to active track, framed neutral transport buttons, modal backdrop-click dismissal (Command Palette & Folder Picker), OS media keys (`KEY_MEDIA_*`), Windows `ITaskbarList3` taskbar thumbnail preview controls (`Prev`, `Play/Pause`, `Next`, active even when minimized via `backend_sync_window()`), and seeded/synced shuffle `Next`/`Prev`.
+
+### Milestone 12 — Auto-Updater Research & Architecture
 - [ ] Audit original `/home/munashe/Projects/ManagerC` auto-updating system.
 - [ ] Research modern & uncommon update mechanisms online (Sparkle/Velopack/TUF, `bsdiff`/`Courgette`/`zstd --patch-from`, advanced rsync-family & CDC HTTP range protocols like `zsync`/`casync`/`desync`/`FastCDC`, atomic Linux `rename`+`execv` vs Windows rename-running-`.exe`) and produce `docs/AUTO_UPDATER_RESEARCH.md`.
 
-### Milestone 12 — Auto-Updater Implementation
+### Milestone 13 — Auto-Updater Implementation
 - [ ] Implement the chosen signed, atomic, delta/chunk-efficient updater as an optional platform module for ManagerC and exported standalone apps.
 
-### Milestone 13 — Old World–Style Immediate-Mode Rich Tooltips
+### Milestone 14 — Old World–Style Immediate-Mode Rich Tooltips
 - [ ] Add an immediate-mode C rich-flow builder (`ui_rich_*` emitting binary `RichSpan[]` — text, styled spans, inline vector icons, `DRAW_IMAGE` textures, custom draws, and `TargetRef` links) in `host/ui.c` + `host/backend_x11_gl.c` (no string markup DSL).
 - [ ] Add mouse-wheel scrolling for tall tooltips (linter violations, git diffs, decision details).
 - [ ] Add Old World–style tooltip pinning/stacking (lock-in-place via hover delay / middle-click / hotkey so cursor can enter, scroll, hover `TargetRef` links for nested child tooltips via `ViewerCap`, click/middle-click links via `action_dispatch`, and pop layers with `Esc`).
 - [ ] Support promoting a pinned tooltip into a persistent floating panel or window/tab (`ACT_OPEN` + `PLACE_FLOATING` / `PLACE_NEW_TAB`).
 
-### Milestone 14 — Performance Observability Plugins (Perf Trend Graph + Spall Viewer)
-- [ ] **14A. Multi-Run Perf Trend Graph plugin:** Automatically archive compact per-zone/per-frame traces from the canonical `gate:perf` battery (`make test-all` / `make gate`), and visualize the last N runs as an unfilled overlaid multi-trace line graph where recency maps to Oklab luminance (newest in near-white, older runs fading out).
-- [ ] **14B. Native Spall Trace Viewer plugin:** Native C flamegraph & spike-table viewer plugin in ManagerC backed by our zero-dep Spall v3 parser (`tools/prof_dump.c`), registering `extensions=".spall"` via `ViewerCap`.
+### Milestone 15 — Performance Observability Plugins (Perf Trend Graph + Spall Viewer)
+- [ ] **15A. Multi-Run Perf Trend Graph plugin:** Automatically archive compact per-zone/per-frame traces from the canonical `gate:perf` battery (`make test-all` / `make gate`), and visualize the last N runs as an unfilled overlaid multi-trace line graph where recency maps to Oklab luminance (newest in near-white, older runs fading out).
+- [ ] **15B. Native Spall Trace Viewer plugin:** Native C flamegraph & spike-table viewer plugin in ManagerC backed by our zero-dep Spall v3 parser (`tools/prof_dump.c`), registering `extensions=".spall"` via `ViewerCap`.
 
 ---
 
