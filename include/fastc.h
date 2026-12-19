@@ -190,6 +190,9 @@ typedef struct {
  * click/Enter commits *value (with undo), Escape/click-outside cancels. */
 UIWidget *ui_dropdown(App *, const char *key, i32 *value, i32 *preview,
                       const char *const *options, i32 count);
+UIWidget *ui_dropdown_tips(App *, const char *key, i32 *value, i32 *preview_out,
+                           const char *const *options,
+                           const char *const *option_tooltips, i32 count);
 UIWidget *ui_dropdown_ex(App *, const char *key, i32 *value, i32 *preview,
                          const char *const *options, i32 count,
                          const UIDropdownSection *section);

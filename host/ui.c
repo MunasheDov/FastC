@@ -1739,14 +1739,32 @@ static void dropdown_sep_draw(App *a, DrawRect b, void *data) {
     }
 }
 
+static UIWidget *ui_dropdown_impl(App *a, const char *key, i32 *value, i32 *preview,
+                                  const char *const *options,
+                                  const char *const *option_tooltips, i32 count,
+                                  const UIDropdownSection *section);
+
 UIWidget *ui_dropdown(App *a, const char *key, i32 *value, i32 *preview,
                       const char *const *options, i32 count) {
-    return ui_dropdown_ex(a, key, value, preview, options, count, NULL);
+    return ui_dropdown_impl(a, key, value, preview, options, NULL, count, NULL);
+}
+
+UIWidget *ui_dropdown_tips(App *a, const char *key, i32 *value, i32 *preview_out,
+                           const char *const *options,
+                           const char *const *option_tooltips, i32 count) {
+    return ui_dropdown_impl(a, key, value, preview_out, options, option_tooltips, count, NULL);
 }
 
 UIWidget *ui_dropdown_ex(App *a, const char *key, i32 *value, i32 *preview,
                          const char *const *options, i32 count,
                          const UIDropdownSection *section) {
+    return ui_dropdown_impl(a, key, value, preview, options, NULL, count, section);
+}
+
+static UIWidget *ui_dropdown_impl(App *a, const char *key, i32 *value, i32 *preview,
+                                  const char *const *options,
+                                  const char *const *option_tooltips, i32 count,
+                                  const UIDropdownSection *section) {
     if (!value || !options || count <= 0) ui_fail("dropdown requires valid value and options");
     *value = Clamp(0, *value, count - 1);
     UIStorage *u = a->ui;
@@ -1912,6 +1930,9 @@ UIWidget *ui_dropdown_ex(App *a, const char *key, i32 *value, i32 *preview,
             item->background = (i == *value) ? dt->accent_subtle : dt->popup_bg;
             item->bg_hot = dt->row_hover;
             item->bg_active = dt->chrome_active_bg;
+            if (option_tooltips && option_tooltips[i] && option_tooltips[i][0]) {
+                ui_tooltip(a, item, "%s", option_tooltips[i]);
+            }
             UISignal sig = ui_signal(a, item);
             if (sig.hovered) hovered_idx = i;
             if (sig.pressed) {
@@ -2643,6 +2664,7 @@ FrameOutput fastc_end(App *a) {
     int active_alive = 0, focus_alive = 0, dropdown_alive = 0;
     const char *hovered_widget_tooltip = NULL;
     u64 hovered_widget_target = 0;
+    int hovered_widget_floating = 0;
     /* Keep paint and reverse hit-test order identical. */
     for (int layer = 0; layer < 4; layer++) {
         for (int i = 1; i < cur->count; i++) {
@@ -2654,6 +2676,7 @@ FrameOutput fastc_end(App *a) {
                 n->w.tooltip && n->w.tooltip[0]) {
                 hovered_widget_tooltip = n->w.tooltip;
                 hovered_widget_target = n->lifetime;
+                hovered_widget_floating = n->floating;
             }
             if (n->w.flags & UI_DISABLED) {
                 if (u->active == n->lifetime) u->active = 0;
@@ -2890,15 +2913,17 @@ FrameOutput fastc_end(App *a) {
         const f32 tooltip_warm_sec = 0.35f;
         const u64 explicit_target = ~(u64)0;
         f32 dt = Clamp(0.0f, a->input.dt, 2.0f);
-        int suppress = (u->dropdown_open != 0) ||
-                       mouse_button_is_held(&a->input, MOUSE_BUTTON_LEFT) ||
-                       mouse_button_is_held(&a->input, MOUSE_BUTTON_RIGHT) ||
-                       mouse_button_went_down(&a->input, MOUSE_BUTTON_LEFT) ||
-                       mouse_button_went_down(&a->input, MOUSE_BUTTON_RIGHT);
+        int suppress_mouse = mouse_button_is_held(&a->input, MOUSE_BUTTON_LEFT) ||
+                             mouse_button_is_held(&a->input, MOUSE_BUTTON_RIGHT) ||
+                             mouse_button_went_down(&a->input, MOUSE_BUTTON_LEFT) ||
+                             mouse_button_went_down(&a->input, MOUSE_BUTTON_RIGHT);
+        int allow_popup_tip = (hovered_widget_tooltip && hovered_widget_tooltip[0] &&
+                               hovered_widget_floating >= 2);
+        int suppress = suppress_mouse || (u->dropdown_open != 0 && !allow_popup_tip);
         const char *candidate = NULL;
         u64 candidate_target = 0;
         if (!suppress) {
-            if (u->explicit_tooltip[0]) {
+            if (u->dropdown_open == 0 && u->explicit_tooltip[0]) {
                 candidate = u->explicit_tooltip;
                 candidate_target = explicit_target;
             } else if (hovered_widget_tooltip && hovered_widget_tooltip[0]) {
