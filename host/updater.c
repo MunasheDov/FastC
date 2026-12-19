@@ -353,11 +353,11 @@ static void load_user_config_locked(const char *default_url, const char *fallbac
                 if (!kv.ok) continue;
                 s8 k = s8_trim(kv.head);
                 s8 v = s8_trim(kv.tail);
-                if (s8_eq(k, s8_lit("url")) && v.len > 0) {
+                if (s8_eq(k, s8_lit("url"))) {
                     s8_copy_z(v, g_upd.view.feed_url, sizeof(g_upd.view.feed_url));
-                } else if (s8_eq(k, s8_lit("fallback_url")) && v.len > 0) {
+                } else if (s8_eq(k, s8_lit("fallback_url")) && !g_upd.view.fallback_url[0] && v.len > 0) {
                     s8_copy_z(v, g_upd.view.fallback_url, sizeof(g_upd.view.fallback_url));
-                } else if (s8_eq(k, s8_lit("token")) && v.len > 0) {
+                } else if (s8_eq(k, s8_lit("token"))) {
                     s8_copy_z(v, g_upd.view.access_token, sizeof(g_upd.view.access_token));
                 } else if (s8_eq(k, s8_lit("auto_check"))) {
                     i64 ac = 1;
@@ -1058,8 +1058,11 @@ static void run_check_job(void) {
                                            resp.server_unix_sec,
                                            have_pk1, pk1, have_pk2, pk2, &pm, verr);
         if (ok) {
-            const char *eff = resp.effective_url[0] ? resp.effective_url : candidates[ci].url;
-            s8_copy_z(s8_from_cstr(eff), active_url, sizeof(active_url));
+            /* Always keep the logical feed URL as the base for relative artifact resolution
+             * and UI display. Redirect targets (e.g., GitHub Releases -> release-assets.githubusercontent.com
+             * presigned Azure blob URLs with per-object UUIDs & JWTs) do not host sibling files
+             * and return HTTP 618 if queried directly with a relative filename. */
+            s8_copy_z(s8_from_cstr(candidates[ci].url), active_url, sizeof(active_url));
             active_from_downgrade = candidates[ci].is_auto_downgrade;
             os_http_response_free(&resp);
             got_valid = 1;
@@ -1495,9 +1498,27 @@ void updater_apply_and_restart(void) {
 void updater_set_feed_url(const char *url) {
     if (!g_upd.initialized) return;
     os_mutex_lock(g_upd.mu);
-    s8_copy_z(s8_from_cstr(url ? url : ""), g_upd.view.feed_url, sizeof(g_upd.view.feed_url));
+    const char *next = url ? url : "";
+    b32 changed = !cstr_eq(g_upd.view.feed_url, next);
+    s8_copy_z(s8_from_cstr(next), g_upd.view.feed_url, sizeof(g_upd.view.feed_url));
     g_upd.view.configured = (g_upd.view.feed_url[0] || g_upd.view.fallback_url[0]) ? 1 : 0;
     g_upd.view.error[0] = '\0';
+    if (changed) {
+        g_upd.active_base_url[0] = '\0';
+        g_upd.view.active_source_url[0] = '\0';
+        g_upd.has_manifest = 0;
+        if (g_upd.staged_path[0]) {
+            os_file_remove(g_upd.staged_path);
+            g_upd.staged_path[0] = '\0';
+        }
+        g_upd.staged_ready = 0;
+        if (g_upd.view.state != UPDATER_CHECKING && g_upd.view.state != UPDATER_DOWNLOADING &&
+            g_upd.view.state != UPDATER_APPLYING) {
+            g_upd.view.state = UPDATER_IDLE;
+            g_upd.view.available_version[0] = '\0';
+            g_upd.view.notes[0] = '\0';
+        }
+    }
     save_user_config_locked();
     bump_rev_locked();
     os_mutex_unlock(g_upd.mu);

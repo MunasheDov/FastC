@@ -1678,6 +1678,17 @@ internal void mp_draw_updater_modal(App *app, AppState *st) {
         utb->height = ui_px(26);
         utb->font_px = 12.5f;
 
+        if (st->upd_url_buf[0] || uv->feed_url[0]) {
+            UIWidget *clb = ui_button(app, "mp_upd_clear_url", "Clear");
+            ui_apply_role(clb, UI_ROLE_SECONDARY);
+            clb->height = ui_px(26);
+            if (ui_clicked(app, clb)) {
+                undo_push(app, st->upd_url_buf, sizeof(st->upd_url_buf));
+                st->upd_url_buf[0] = '\0';
+                if (u->set_feed_url) u->set_feed_url("");
+            }
+        }
+
         UIWidget *svb = ui_button(app, "mp_upd_save_url", "Save");
         ui_apply_role(svb, UI_ROLE_SECONDARY);
         svb->height = ui_px(26);
@@ -1693,10 +1704,29 @@ internal void mp_draw_updater_modal(App *app, AppState *st) {
     klbl->font_px = 12.0f;
     klbl->color = th->text_dim;
 
-    UIWidget *ktb = ui_textbox(app, "mp_upd_tok_tb", st->upd_tok_buf, (i32)sizeof(st->upd_tok_buf));
-    ktb->width = ui_fill();
-    ktb->height = ui_px(26);
-    ktb->font_px = 12.5f;
+    UIWidget *tok_row = ui_row(app, "mp_upd_tok_row");
+    tok_row->width = ui_fill();
+    tok_row->height = ui_px(28);
+    tok_row->gap = 6;
+    ui_begin(app, tok_row);
+    {
+        UIWidget *ktb = ui_textbox(app, "mp_upd_tok_tb", st->upd_tok_buf, (i32)sizeof(st->upd_tok_buf));
+        ktb->width = ui_fill();
+        ktb->height = ui_px(26);
+        ktb->font_px = 12.5f;
+
+        if (st->upd_tok_buf[0] || uv->access_token[0]) {
+            UIWidget *ctb = ui_button(app, "mp_upd_clear_tok", "Clear");
+            ui_apply_role(ctb, UI_ROLE_SECONDARY);
+            ctb->height = ui_px(26);
+            if (ui_clicked(app, ctb)) {
+                undo_push(app, st->upd_tok_buf, sizeof(st->upd_tok_buf));
+                st->upd_tok_buf[0] = '\0';
+                if (u->set_access_token) u->set_access_token("");
+            }
+        }
+    }
+    ui_end(app);
 
     if (uv->active_source_url[0]) {
         UIWidget *src_l = ui_label(app, "mp_upd_src", "Source: %s", uv->active_source_url);

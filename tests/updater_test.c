@@ -20,7 +20,11 @@ static const char *current_marker_ver(void) {
 }
 
 int main(int argc, char **argv) {
+    char app_buf[48];
     const char *app = "updtest";
+    if (os_env_get("FASTC_UPDATE_APP", app_buf, sizeof(app_buf)) && app_buf[0]) {
+        app = app_buf;
+    }
     const char *ver = current_marker_ver();
     b32 mode_print = 0;
     b32 mode_swap = 0;

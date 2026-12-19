@@ -967,7 +967,35 @@ def shard_core(root_tmp: Path):
         assert not any("File not found:" in t for t in srp4.texts()), (
             f"deleted saved track should not show startup error banner: {srp4.texts()[:20]}"
         )
-        print("[17/17] Active song persistence (start at 00:00, paused cue, Auto-Play on Launch + undo, Playlist+rename hash, deleted fallback): PASS")
+        # Updater modal: Clear buttons for Custom Update Server Override & Personal Access Key
+        srp4.cmd("input click-widget mp_ver_btn")
+        srp4.step(2)
+        srp4.cmd("input click-widget mp_upd_url_tb")
+        srp4.step(1)
+        srp4.cmd("input text http://127.0.0.1:47155/musicplayer/manifest.txt")
+        srp4.step(1)
+        srp4.cmd("input click-widget mp_upd_tok_tb")
+        srp4.step(1)
+        srp4.cmd("input text tok_abc")
+        srp4.step(2)
+        wu = srp4.widgets()
+        assert "mp_upd_clear_url" in wu and "mp_upd_clear_tok" in wu, (
+            f"Expected Clear buttons in updater modal: {sorted(k for k in wu if k.startswith('mp_upd_'))}"
+        )
+        assert "issues=0" in srp4.cmd("audit layout"), "Updater modal layout audit failed with Clear buttons"
+        srp4.cmd("input click-widget mp_upd_clear_url")
+        srp4.step(1)
+        srp4.cmd("input click-widget mp_upd_clear_tok")
+        srp4.step(2)
+        wu2 = srp4.widgets()
+        assert wu2["mp_upd_url_tb"]["label"] == "" and wu2["mp_upd_tok_tb"]["label"] == "", (
+            f"Clear buttons did not empty updater textboxes: {wu2.get('mp_upd_url_tb')} {wu2.get('mp_upd_tok_tb')}"
+        )
+        assert "mp_upd_clear_url" not in wu2 and "mp_upd_clear_tok" not in wu2
+        assert "issues=0" in srp4.cmd("audit layout"), "Updater modal layout audit failed after Clear"
+        srp4.cmd("input key esc")
+        srp4.step(2)
+        print("[17/17] Active song persistence + Updater modal Clear buttons: PASS")
     finally:
         srp4.close()
 
