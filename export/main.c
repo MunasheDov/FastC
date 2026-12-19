@@ -22,6 +22,7 @@ extern int   backend_init(int headless, int win_w, int win_h);
 extern void  backend_shutdown(void);
 extern void  backend_pump_events(void);
 extern int   backend_event_fd(void);
+extern void  backend_wait_events(int timeout_ms);
 extern int   backend_has_vsync(void);
 extern void  backend_present(const DrawStream *ds, const FrameOutput *out, Vec2 mp, int win_w, int win_h);
 extern float backend_measure_text(i32 font_tag, float font_px, const char *text, i32 len);
@@ -103,7 +104,6 @@ int main(int argc, char **argv) {
     host.audio_push = host_audio_push;
     host.audio_tone = host_audio_tone;
     host.audio_stats = host_audio_stats;
-    audio_init();
     if (media_init && media_api) {
         media_init(headless);
         host.media = media_api();
@@ -120,7 +120,7 @@ int main(int argc, char **argv) {
     DrawStream *ds = &g_rt.draw_stream;
     draw_stream_init(ds);
     Arena *arena = &g_rt.guest.frame_arena;
-    static unsigned char arena_mem[4 * 1024 * 1024];
+    static unsigned char arena_mem[256 * 1024];
     *arena = arena_from_buffer(arena_mem, sizeof(arena_mem));
 
     os_install_quit_signals(&g_running);
@@ -130,6 +130,8 @@ int main(int argc, char **argv) {
 
     double prev_t = now_sec();
     int frames_run = 0;
+    int want_redraw = 1;
+    int settle_frames = 0;
 
     while (g_running) {
         double t0 = now_sec();
@@ -144,33 +146,47 @@ int main(int argc, char **argv) {
         FrameInput in;
         MemoryZero(&in, sizeof(in));
         input_prefill_frame(&in, dt);
+        int media_dirty = (media_needs_redraw && media_needs_redraw()) ? 1 : 0;
+        int should_step = (frames_run == 0 || max_frames > 0 || want_redraw ||
+                           settle_frames > 0 || in.has_events || g_rt.force_redraw || media_dirty);
         g_rt.force_redraw = 0;
 
-        *arena = arena_from_buffer(arena_mem, sizeof(arena_mem));
-        FrameOutput out = app_step(state, arena, ds, in);
-        if (out.did_draw) {
-            Vec2 mp;
-            mp.x = in.mouse_x;
-            mp.y = in.mouse_y;
-            backend_present(ds, &out, mp, g_rt.win_w, g_rt.win_h);
-        }
-        input_commit_frame(&in);
-        frames_run++;
-        if (max_frames > 0 && frames_run >= max_frames) break;
+        int did_present = 0;
+        if (should_step) {
+            *arena = arena_from_buffer(arena_mem, sizeof(arena_mem));
+            FrameOutput out = app_step(state, arena, ds, in);
+            want_redraw = out.want_continuous_redraw ? 1 : 0;
+            if (want_redraw) settle_frames = 0;
+            else if (in.has_events && !headless) settle_frames = 1;
+            else if (settle_frames > 0) settle_frames--;
 
-        int vsync_paced = out.did_draw && backend_has_vsync();
-        if (media_needs_redraw && media_needs_redraw()) g_rt.force_redraw = 1;
-        double elapsed = now_sec() - t0;
-        if (!vsync_paced && elapsed < 0.016) {
-            int wait_ms = (int)((0.016 - elapsed) * 1000.0);
-            if (wait_ms > 0) {
-                i32 bfd = (i32)backend_event_fd();
-                os_poll_fds(&bfd, bfd >= 0 ? 1 : 0, wait_ms);
+            if (out.did_draw) {
+                Vec2 mp;
+                mp.x = in.mouse_x;
+                mp.y = in.mouse_y;
+                backend_present(ds, &out, mp, g_rt.win_w, g_rt.win_h);
+                did_present = 1;
             }
+            input_commit_frame(&in);
+            frames_run++;
+            if (max_frames > 0 && frames_run >= max_frames) break;
+        }
+
+        if (media_needs_redraw && media_needs_redraw()) g_rt.force_redraw = 1;
+        int active_loop = (want_redraw || settle_frames > 0 || g_rt.force_redraw || max_frames > 0);
+        int vsync_paced = did_present && backend_has_vsync();
+        double elapsed = now_sec() - t0;
+        if (!active_loop) {
+            /* True idle sleep: zero draws/swaps and ~0% CPU when sitting in the background. */
+            backend_wait_events(250);
+        } else if (!vsync_paced && elapsed < 0.016) {
+            int wait_ms = (int)((0.016 - elapsed) * 1000.0);
+            if (wait_ms > 0) backend_wait_events(wait_ms);
         }
     }
 
     app_shutdown(state);
+    audio_shutdown();
     if (media_shutdown) media_shutdown();
     draw_stream_free(ds);
     os_mem_free(state);

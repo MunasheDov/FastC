@@ -19,16 +19,18 @@
 #define STB_TRUETYPE_IMPLEMENTATION
 #include "stb_truetype.h"
 #endif
+#ifndef FASTC_STANDALONE
 #define STB_IMAGE_WRITE_IMPLEMENTATION
 #include "stb_image_write.h"
+#endif
 
 #include "backend_x11_sdf.h"
 
 /* ---- Multi-size Font Atlas (6 independent slots so per-call font tags never thrash) ---- */
 #ifdef USE_FREETYPE
-#define FONT_ATLAS_W 1024
-#define FONT_ATLAS_H 1024
-#define FONT_GLYPH_CAP 4096 /* power of two (supports ASCII + Cyrillic + CJK) */
+#define FONT_ATLAS_W 512
+#define FONT_ATLAS_H 512
+#define FONT_GLYPH_CAP 1024 /* power of two (supports ASCII + Cyrillic + CJK) */
 typedef struct {
     u32     codepoint;
     FT_UInt glyph_index;
@@ -1269,6 +1271,7 @@ void backend_present(const DrawStream *ds, const FrameOutput *out, Vec2 mp, int 
 #endif
 }
 
+#ifndef FASTC_STANDALONE
 int backend_save_screenshot(const char *path, int w, int h) {
     if (g_headless || !path || !path[0] || w <= 0 || h <= 0) return 0;
     usize row_bytes = (usize)w * 3;
@@ -1295,6 +1298,7 @@ int backend_save_screenshot(const char *path, int w, int h) {
     free(pix);
     return ok;
 }
+#endif
 
 /* ---- X11 Input Mapping ---- */
 static int keysym_to_keycode(KeySym ks) {
@@ -1683,6 +1687,17 @@ int backend_event_fd(void) {
     return (!g_headless && g_dpy) ? ConnectionNumber(g_dpy) : -1;
 }
 
+void backend_wait_events(int timeout_ms) {
+    if (timeout_ms <= 0) return;
+    if (g_headless || !g_dpy) {
+        os_sleep_ms((u32)timeout_ms);
+        return;
+    }
+    if (XPending(g_dpy)) return;
+    i32 fd = ConnectionNumber(g_dpy);
+    os_poll_fds(&fd, 1, timeout_ms);
+}
+
 static int backend_mouse_button_index(unsigned int button) {
     if (button == 1) return MOUSE_BUTTON_LEFT;
     if (button == 2) return MOUSE_BUTTON_MIDDLE;
@@ -1826,9 +1841,9 @@ static void receive_paste(const XSelectionEvent *ev) {
 
 void backend_pump_events(void) {
     if (g_headless || !g_dpy) return;
+    if (!XPending(g_dpy)) return;
     /* Authoritative geometry sync: ConfigureNotify can be missed/coalesced
-       (and split-mode Guests never see X11 at all), so re-read the actual
-       window size each pump. Cheap (cached by server) and always right. */
+       (and split-mode Guests never see X11 at all), so re-read when events arrive. */
     sync_window_geometry();
 #ifdef USE_LIBTCC_JIT
     if (launcher_visible()) launch_clear_input();

@@ -15,9 +15,10 @@ UNRAVEL_SRCS := $(shell ls third_party/unravel/marshal_*.c | grep -vE '(test|dem
 UNRAVEL_OBJS := $(patsubst third_party/unravel/%.c,build/unravel/%.o,$(UNRAVEL_SRCS))
 UNRAVEL_LIB  := build/libunravel.a
 
-KERNEL_CFLAGS := -O2 -fsanitize=array-bounds,object-size -fsanitize-trap=array-bounds,object-size -Wall -Wextra -Werror=format -MMD -MP
+KERNEL_CFLAGS := -O2 -ffunction-sections -fdata-sections -fsanitize=array-bounds,object-size -fsanitize-trap=array-bounds,object-size -Wall -Wextra -Werror=format -MMD -MP
 KERNEL_OBJS   := build/text_ops.o build/treemap_ops.o
 CODEC_OBJ     := build/audio_codecs.o
+CODEC_OPT_OBJ := build/audio_codecs_opt.o
 
 BACKEND_SRC  ?= host/backend_x11_gl.c
 HOST_INC     := -Ithird_party -Ithird_party/unravel -Ithird_party/stb -Iinclude -Ihost -I$(HOME)/.local/include $(FT_CFLAGS)
@@ -32,10 +33,10 @@ FASTC_SRCS := host/main.c host/os_linux.c host/scratch.c host/input.c host/jit_h
 FASTC_OBJS := $(patsubst %.c,build/.obj/fastc/%.o,$(FASTC_SRCS))
 
 # Truly minimal standalone runtime: zero libtcc, zero supervisor/IPC, zero Unravel/Marshal, zero recorder/profiler.
-EXPORT_CFLAGS    := -O2 -DFASTC_STANDALONE -ffunction-sections -fdata-sections -Wall -Wextra -Werror=format -MMD -MP $(HOST_INC)
+EXPORT_CFLAGS    := -Os -DFASTC_STANDALONE -ffunction-sections -fdata-sections -Wall -Wextra -Werror=format -MMD -MP $(HOST_INC)
 EXPORT_HOST_SRCS := host/os_linux.c host/input.c host/ui.c host/audio.c $(BACKEND_SRC)
 EXPORT_HOST_OBJS := $(patsubst %.c,build/.obj/export_host/%.o,$(EXPORT_HOST_SRCS))
-EXPORT_MEDIA_OBJS := $(if $(filter musicplayer,$(APP))$(EXPORT_MEDIA),build/.obj/export_host/host/media.o $(CODEC_OBJ),)
+EXPORT_MEDIA_OBJS := $(if $(filter musicplayer,$(APP))$(EXPORT_MEDIA),build/.obj/export_host/host/media.o $(CODEC_OPT_OBJ),)
 
 # Build Unravel once quietly into a static library so host rebuilds are sub-second & warning-clean
 build/unravel/%.o: third_party/unravel/%.c
@@ -56,6 +57,10 @@ build/treemap_ops.o: host/treemap_ops.c
 $(CODEC_OBJ): third_party/audio/codecs_impl.c
 	@mkdir -p build
 	$(CC) -O2 -w -ffunction-sections -fdata-sections -Iinclude -Ithird_party/audio -c $< -o $@
+
+$(CODEC_OPT_OBJ): third_party/audio/codecs_impl.c
+	@mkdir -p build
+	$(CC) -Os -w -ffunction-sections -fdata-sections -Iinclude -Ithird_party/audio -c $< -o $@
 
 build/.obj/fastc/%.o: %.c
 	@mkdir -p $(dir $@)

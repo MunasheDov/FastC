@@ -26,7 +26,6 @@
 #endif
 
 #define AUDIO_RING_FRAMES (HOST_AUDIO_SAMPLE_RATE * 2) /* 2 seconds */
-#define AUDIO_QUEUE_FRAMES (HOST_AUDIO_SAMPLE_RATE / 4)
 
 typedef struct {
     int started;
@@ -39,25 +38,23 @@ typedef struct {
     u64 xruns;
     u64 clips;
     f32 peak;          /* decaying peak */
+    f32 rms;
     f32 spectrum[32];
     u64 spectrum_frame; /* last analysis frame */
-    /* backend queue (frames ready to play, float interleaved) */
-    f32 *queue;
-    u64 q_head, q_tail, q_count; /* in frames */
 } AudioState;
 
 static AudioState g_audio;
 
 /* ---- Analysis: RMS/peak + 32-band log spectrum over the capture ring ---- */
 static void audio_analyze(void) {
-    AudioStats *st = NULL;
-    (void)st;
     if (!g_audio.ring) return;
     double sum_sq = 0.0;
     double peak = 0.0;
     u64 total = g_audio.frames_pushed;
     u64 avail = total < AUDIO_RING_FRAMES ? total : AUDIO_RING_FRAMES;
     if (avail == 0) {
+        g_audio.peak = 0.0f;
+        g_audio.rms = 0.0f;
         MemoryZero(g_audio.spectrum, sizeof(g_audio.spectrum));
         return;
     }
@@ -72,7 +69,7 @@ static void audio_analyze(void) {
         sum_sq += (double)m * (double)m;
     }
     g_audio.peak = (f32)peak;
-    double rms = sqrt(sum_sq / (double)avail);
+    g_audio.rms = (f32)sqrt(sum_sq / (double)avail);
     /* Band energies: Goertzel-ish DFT at band centers (32 probes, cheap). */
     for (int b = 0; b < 32; b++) {
         double f = 20.0 * pow(1000.0, (double)b / 31.0); /* 20Hz..20kHz log */
@@ -99,7 +96,6 @@ static void audio_analyze(void) {
         if (e > 1.0) e = 1.0;
         g_audio.spectrum[b] = (f32)e;
     }
-    (void)rms;
 }
 
 static void audio_capture_push(const f32 *samples, i32 frames, i32 channels) {
@@ -237,8 +233,7 @@ int audio_init(void) {
     if (g_audio.started) return 1;
     memset(&g_audio, 0, sizeof(g_audio));
     g_audio.ring = (f32 *)calloc((usize)AUDIO_RING_FRAMES * HOST_AUDIO_CHANNELS, sizeof(f32));
-    g_audio.queue = (f32 *)calloc((usize)AUDIO_QUEUE_FRAMES * HOST_AUDIO_CHANNELS, sizeof(f32));
-    if (!g_audio.ring || !g_audio.queue) return 0;
+    if (!g_audio.ring) return 0;
 
     int ok = 0;
     u32 bid = 5; /* null */
@@ -275,8 +270,6 @@ void audio_shutdown(void) {
     audio_backend_close();
     free(g_audio.ring);
     g_audio.ring = NULL;
-    free(g_audio.queue);
-    g_audio.queue = NULL;
     g_audio.started = 0;
 }
 
@@ -284,12 +277,7 @@ i32 host_audio_push(const f32 *samples, i32 frames, i32 channels) {
     if (!samples || frames <= 0 || channels < 1 || channels > 2) return 0;
     if (!g_audio.started) audio_init();
     audio_capture_push(samples, frames, channels);
-    /* Queue + immediate write attempt (non-blocking drop policy). */
-#if defined(AUDIO_BACKEND_LINUX)
     audio_backend_write(samples, frames);
-#else
-    audio_backend_write(samples, frames);
-#endif
     return frames;
 }
 
@@ -330,33 +318,16 @@ i32 host_audio_stats(AudioStats *out) {
     out->backend_id = g_audio.backend_id;
 #if defined(AUDIO_BACKEND_LINUX)
     out->running = g_alsa ? 1 : 0;
-#elif defined(AUDIO_BACKEND_WASAPI)
-    out->running = g_audio.started ? 1 : 0;
 #else
     out->running = g_audio.started ? 1 : 0;
 #endif
-    /* Analysis is recomputed on demand (cheap: strides over ring). */
     audio_analyze();
     out->frames_pushed = g_audio.frames_pushed;
     out->frames_dropped = g_audio.frames_dropped;
     out->xruns = g_audio.xruns;
     out->clips = g_audio.clips;
     out->peak = g_audio.peak;
-    /* RMS recomputed cheaply from spectrum band 0 is misleading; compute direct. */
-    {
-        double ss = 0.0;
-        u64 avail = g_audio.frames_pushed < AUDIO_RING_FRAMES ? g_audio.frames_pushed : AUDIO_RING_FRAMES;
-        if (avail > 0 && g_audio.ring) {
-            u64 start = g_audio.ring_pos >= avail ? g_audio.ring_pos - avail : 0;
-            for (u64 i = start; i < start + avail; i += 16) {
-                f32 l = g_audio.ring[(i % AUDIO_RING_FRAMES) * HOST_AUDIO_CHANNELS + 0];
-                f32 r = g_audio.ring[(i % AUDIO_RING_FRAMES) * HOST_AUDIO_CHANNELS + 1];
-                double m = 0.5 * ((double)l + (double)r);
-                ss += m * m;
-            }
-            out->rms = (f32)sqrt(ss / (double)(avail / 16 > 0 ? avail / 16 : 1));
-        }
-    }
+    out->rms = g_audio.rms;
     memcpy(out->spectrum, g_audio.spectrum, sizeof(out->spectrum));
     return 1;
 }
