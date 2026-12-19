@@ -234,7 +234,7 @@ def build_targets(info: dict, update_url: str, fallback_url: str, pubkey: str) -
 
     # Run app-declared CTest targets (including sharded suites like test-musicplayer-*) in parallel.
     for test_name in info["test"]:
-        run(["ctest", "--preset", "native", "-R", f"^{re.escape(test_name)}(-|$)", f"-j{os.cpu_count() or 4}"])
+        run(["ctest", "--preset", "native", "--output-on-failure", "-R", f"^{re.escape(test_name)}(-|$)", f"-j{os.cpu_count() or 4}"])
 
     return built
 

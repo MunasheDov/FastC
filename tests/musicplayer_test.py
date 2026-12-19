@@ -71,6 +71,8 @@ def write_pcm(path: Path, dur_sec: float, freq: float, rate: int = 48000):
 
 class FastCSession:
     def __init__(self, env):
+        run_env = dict(env)
+        run_env.setdefault("FASTC_NO_UPDATE_CHECK", "1")
         self.proc = subprocess.Popen(
             [str(FASTC_BIN), "--app", "apps/musicplayer", "--headless", "--no-watch", "--stdio"],
             cwd=ROOT,
@@ -78,7 +80,7 @@ class FastCSession:
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
-            env=env,
+            env=run_env,
         )
 
     def cmd(self, line: str) -> str:

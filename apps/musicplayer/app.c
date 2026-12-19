@@ -1029,7 +1029,7 @@ internal void mp_dispatch_action(App *app, AppState *st, const MediaAPI *m, cons
                 s8_copy_z(s8_from_cstr(uv->access_token), st->upd_tok_buf, sizeof(st->upd_tok_buf));
                 st->upd_url_loaded = 1;
             }
-            if (u && u->check_now && uv && uv->configured &&
+            if (u && u->check_now && uv && uv->configured && uv->auto_check &&
                 (uv->state == UPDATER_IDLE || uv->state == UPDATER_UP_TO_DATE || uv->state == UPDATER_ERROR)) {
                 u->check_now();
             }
@@ -1648,12 +1648,15 @@ internal void mp_draw_updater_modal(App *app, AppState *st) {
     }
 
     UIWidget *st_lbl = ui_label(app, "mp_upd_st", "%s", st_text);
+    st_lbl->width = ui_fill();
+    st_lbl->flags |= UI_ELLIPSIS;
     st_lbl->font_px = 13.0f;
     st_lbl->color = st_col;
 
     if (uv->notes[0] && (uv->state == UPDATER_AVAILABLE || uv->state == UPDATER_DOWNLOADING ||
                          uv->state == UPDATER_READY_RESTART)) {
         UIWidget *n_lbl = ui_label(app, "mp_upd_notes", "Notes: %s", uv->notes);
+        n_lbl->width = ui_fill();
         n_lbl->font_px = 12.5f;
         n_lbl->color = th->text_muted;
         n_lbl->flags |= UI_ELLIPSIS;
@@ -1664,6 +1667,8 @@ internal void mp_draw_updater_modal(App *app, AppState *st) {
         uv->fallback_url[0]
             ? "Custom Update Server Override (leave blank for default GitHub Releases):"
             : "Update Server Address or URL (paste IP:PORT, hostname, or full URL):");
+    ulbl->width = ui_fill();
+    ulbl->flags |= UI_ELLIPSIS;
     ulbl->font_px = 12.0f;
     ulbl->color = th->text_dim;
 
@@ -1701,6 +1706,8 @@ internal void mp_draw_updater_modal(App *app, AppState *st) {
 
     /* Optional Per-User Access Key (sent only to self-hosted server, never GitHub) */
     UIWidget *klbl = ui_label(app, "mp_upd_tok_lbl", "Personal Access Key (optional; required for private servers):");
+    klbl->width = ui_fill();
+    klbl->flags |= UI_ELLIPSIS;
     klbl->font_px = 12.0f;
     klbl->color = th->text_dim;
 
