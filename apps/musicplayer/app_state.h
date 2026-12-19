@@ -70,4 +70,5 @@ typedef struct {
     int last_muted;
     int last_loop_mode;
     int last_shuffle;
+    i32 scrub_was_playing;
 } AppState;

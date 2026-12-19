@@ -423,13 +423,16 @@ def run_tests():
             assert any(t.startswith("In ") and "Out " in t for t in wave_txts), f"audio strength graph popover did not appear on crop pin hover: {wave_txts}"
             assert "issues=0" in s.cmd("audit layout"), f"wave popover overlap detected: {s.cmd('audit layout')}"
 
-            # Drag upper seek rail -> audio strength graph popover also appears while scrubbing
+            # Drag upper seek rail -> audio cuts while holding/scrubbing & wave popover appears
             s.cmd(f"input mousedown {int(bar_x + bar_w * 0.50)} {rail_y}")
-            s.step(2)
+            s.step(3)
+            st_scrub = s.state()
+            assert st_scrub["drag_mode"] == "5", f"expected DRAG_SCRUB during hold: {st_scrub}"
             assert any("(" in t and "\u2013" in t for t in s.texts()), f"wave popover did not appear during scrubber drag: {s.texts()}"
             assert "issues=0" in s.cmd("audit layout"), "wave popover audit failed during scrub drag"
             s.cmd(f"input mouseup {int(bar_x + bar_w * 0.50)} {rail_y}")
-            s.step(2)
+            s.step(3)
+            assert s.state()["drag_mode"] == "0" and s.state()["scrub_was_playing"] == "0"
 
             # Mouse wheel over upper seek rail seeks cleanly within cropped bounds
             s.cmd(f"input move {int(bar_x + bar_w * 0.50)} {rail_y}")

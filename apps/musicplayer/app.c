@@ -1831,6 +1831,9 @@ void draw(App *app, AppState *st) {
         } else if (st->drag_mode == DRAG_PAINT_REMOVE) {
             mp_commit_paint_remove(app, st, m, v);
         } else if (st->drag_mode == DRAG_SCRUB) {
+            if (m->seek) m->seek(st->scrub_preview_sec);
+            if (st->scrub_was_playing && m->set_paused) m->set_paused(0);
+            st->scrub_was_playing = 0;
             mp_record_media_undo(app, st);
             if (m->undo_end_group) m->undo_end_group();
             mp_opt_pos(st, v, st->scrub_preview_sec);
@@ -2922,9 +2925,10 @@ void draw(App *app, AppState *st) {
                     st->crop_preview_end = eff_end;
                 } else {
                     st->drag_mode = DRAG_SCRUB;
+                    st->scrub_was_playing = (v->playing && !v->paused) ? 1 : 0;
                     st->scrub_preview_sec = Clamp(cur_cs, t, eff_end);
                     if (m->undo_begin_group) m->undo_begin_group();
-                    if (m->seek) m->seek(st->scrub_preview_sec);
+                    if (st->scrub_was_playing && m->set_paused) m->set_paused(1);
                     mp_opt_pos(st, v, st->scrub_preview_sec);
                     media_cmd_sent = 1;
                 }
@@ -2933,10 +2937,9 @@ void draw(App *app, AppState *st) {
         if (lheld) {
             f32 t = Clamp(0.0f, (mx - bar_x) / bar_w, 1.0f) * cur_dur;
             if (st->drag_mode == DRAG_SCRUB) {
+                /* Visual-only preview while holding/dragging; audio stays cut until release. */
                 st->scrub_preview_sec = Clamp(cur_cs, t, eff_end);
-                if (m->seek) m->seek(st->scrub_preview_sec);
                 mp_opt_pos(st, v, st->scrub_preview_sec);
-                media_cmd_sent = 1;
             } else if (st->drag_mode == DRAG_CROP_START) {
                 /* Visual-only preview while dragging (commits cleanly on release; zero seek stutter). */
                 f32 max_s = Max(0.0f, (st->crop_preview_end > 0.05f ? st->crop_preview_end : cur_dur) - 0.25f);
@@ -3028,8 +3031,9 @@ void draw(App *app, AppState *st) {
     }
 
     /* Focal Play/Pause button: calm neutral framed chrome matching every other button, crisp icon, no tooltip. */
+    b32 show_playing = (st->drag_mode == DRAG_SCRUB) ? (st->scrub_was_playing != 0) : (v->playing != 0);
     UIWidget *btn_play = ui_icon_button(app, "mp_play",
-                                        v->playing ? UI_ICON_PAUSE : UI_ICON_PLAY,
+                                        show_playing ? UI_ICON_PAUSE : UI_ICON_PLAY,
                                         UI_ROLE_SECONDARY, NULL);
     btn_play->width = ui_px((f32)Max(42, ctrl_h + 16));
     btn_play->height = ui_px((f32)ctrl_h);
