@@ -680,8 +680,11 @@ b32 update_server_publish(const char *root_dir, const char *app_name,
 
     u8 *signed_buf = NULL;
     usize signed_len = 0;
-    b32 sign_ok = update_server_sign_body((const u8 *)body.data, body.len, secret, key_id,
+    b32 sign_ok = 0;
+    if (!body.oom && body.data) {
+        sign_ok = update_server_sign_body((const u8 *)body.data, body.len, secret, key_id,
                                           &signed_buf, &signed_len);
+    }
     MemoryZero(secret, sizeof(secret));
     out_free(&body);
     if (!sign_ok) {
@@ -777,15 +780,25 @@ static void srv_recompute_user_up_to_date(UpdateServerUserInfo *u,
 }
 
 static b32 load_users_file_ex(const char *root_dir, UpdateServerUserInfo *out_users,
-                              u32 max_users, u32 *out_count, b32 *out_truncated) {
+                              u32 max_users, u32 *out_count, b32 *out_truncated,
+                              b32 *out_read_error) {
     if (out_count) *out_count = 0;
     if (out_truncated) *out_truncated = 0;
+    if (out_read_error) *out_read_error = 0;
     if (!root_dir || !root_dir[0] || !out_users || max_users == 0) return 0;
     char path[OS_PATH_MAX];
-    if (cstr_fmt(path, sizeof(path), "%s/.users.tsv", root_dir) >= OS_PATH_MAX) return 0;
+    if (cstr_fmt(path, sizeof(path), "%s/.users.tsv", root_dir) >= OS_PATH_MAX) {
+        if (out_read_error) *out_read_error = 1;
+        return 0;
+    }
+    if (!os_file_exists(path)) return 0;
     usize len = 0;
-    u8 *buf = os_file_read_alloc(path, 1024 * 1024, &len);
-    if (!buf) return 0;
+    u8 *buf = os_file_read_alloc(path, 4u * 1024u * 1024u, &len);
+    if (!buf) {
+        os_stderr_fmt("update_server: failed reading %s (file too large or unreadable)\n", path);
+        if (out_read_error) *out_read_error = 1;
+        return 0;
+    }
 
     u32 count = 0;
     b32 truncated = 0;
@@ -840,7 +853,7 @@ static b32 load_users_file_ex(const char *root_dir, UpdateServerUserInfo *out_us
 
 b32 update_server_load_users_file(const char *root_dir, UpdateServerUserInfo *out_users,
                                   u32 max_users, u32 *out_count) {
-    return load_users_file_ex(root_dir, out_users, max_users, out_count, NULL);
+    return load_users_file_ex(root_dir, out_users, max_users, out_count, NULL, NULL);
 }
 
 static b32 save_users_file(const char *root_dir, const UpdateServerUserInfo *users, u32 count) {
@@ -858,7 +871,11 @@ static b32 save_users_file(const char *root_dir, const UpdateServerUserInfo *use
                 u->last_app, u->last_version, u->bytes_transferred,
                 u->check_count, u->download_count, u->last_ip);
     }
-    b32 ok = os_file_write_atomic(path, o.data ? o.data : "", o.len);
+    if (!o.data || o.oom || o.len == 0) {
+        out_free(&o);
+        return 0;
+    }
+    b32 ok = os_file_write_atomic(path, o.data, o.len);
     out_free(&o);
     return ok;
 }
@@ -896,7 +913,12 @@ static void save_server_conf_locked(void) {
     char buf[128];
     i32 n = cstr_fmt(buf, sizeof(buf), "port=%u\nrequire_token=%d\n",
                      (u32)g_srv.view.port, g_srv.view.require_token ? 1 : 0);
-    if (n > 0) os_file_write_atomic(path, buf, (usize)n);
+    if (n > 0 && (usize)n < sizeof(buf)) {
+        if (!os_file_write_atomic(path, buf, (usize)n)) {
+            os_stderr_fmt("update_server: failed writing %s\n", path);
+            srv_note_error_locked("Failed writing .server.conf");
+        }
+    }
 }
 
 static void sync_users_to_view_locked(void) {
@@ -912,8 +934,13 @@ static void reload_users_locked(void) {
     g_srv.users_truncated = 0;
     g_srv.view.user_count = 0;
     if (!g_srv.view.root_dir[0]) return;
+    b32 read_err = 0;
     load_users_file_ex(g_srv.view.root_dir, g_srv.users,
-                       SRV_MAX_BACKEND_USERS, &g_srv.user_count, &g_srv.users_truncated);
+                       SRV_MAX_BACKEND_USERS, &g_srv.user_count, &g_srv.users_truncated, &read_err);
+    if (read_err) {
+        g_srv.users_truncated = 1;
+        srv_note_error_locked("Failed reading .users.tsv (file too large or unreadable)");
+    }
     for (u32 i = 0; i < g_srv.user_count; ++i) {
         srv_recompute_user_up_to_date(&g_srv.users[i], g_srv.view.apps, g_srv.view.app_count);
     }
@@ -955,7 +982,12 @@ b32 update_server_user_add(const char *root_dir, const char *name,
     b32 ok = 0;
     u32 count = 0;
     b32 truncated = 0;
-    load_users_file_ex(root_dir, list, SRV_MAX_BACKEND_USERS, &count, &truncated);
+    b32 read_err = 0;
+    load_users_file_ex(root_dir, list, SRV_MAX_BACKEND_USERS, &count, &truncated, &read_err);
+    if (read_err) {
+        srv_user_err(locked, "Failed reading .users.tsv; refusing to overwrite", err_buf, err_cap);
+        goto done;
+    }
     if (truncated) {
         srv_user_err(locked, "User database exceeds 256 entries; refusing to overwrite", err_buf, err_cap);
         goto done;
@@ -1024,7 +1056,12 @@ b32 update_server_user_set_revoked(const char *root_dir, const char *name_or_tok
     b32 ok = 0;
     u32 count = 0;
     b32 truncated = 0;
-    load_users_file_ex(root_dir, list, SRV_MAX_BACKEND_USERS, &count, &truncated);
+    b32 read_err = 0;
+    load_users_file_ex(root_dir, list, SRV_MAX_BACKEND_USERS, &count, &truncated, &read_err);
+    if (read_err) {
+        srv_user_err(locked, "Failed reading .users.tsv; refusing to overwrite", err_buf, err_cap);
+        goto done;
+    }
     if (truncated) {
         srv_user_err(locked, "User database exceeds 256 entries; refusing to overwrite", err_buf, err_cap);
         goto done;
@@ -1081,7 +1118,12 @@ b32 update_server_user_rename(const char *root_dir, const char *old_name,
     b32 ok = 0;
     u32 count = 0;
     b32 truncated = 0;
-    load_users_file_ex(root_dir, list, SRV_MAX_BACKEND_USERS, &count, &truncated);
+    b32 read_err = 0;
+    load_users_file_ex(root_dir, list, SRV_MAX_BACKEND_USERS, &count, &truncated, &read_err);
+    if (read_err) {
+        srv_user_err(locked, "Failed reading .users.tsv; refusing to overwrite", err_buf, err_cap);
+        goto done;
+    }
     if (truncated) {
         srv_user_err(locked, "User database exceeds 256 entries; refusing to overwrite", err_buf, err_cap);
         goto done;
@@ -1308,7 +1350,8 @@ static void handle_http_conn(OsTcpConn *c, const char *peer_ip, const char *root
     usize got = 0;
     i64 deadline_ms = os_now_ms() + SRV_HDR_TIMEOUT_MS;
     i32 fast_zeros = 0;
-    while (got < sizeof(req_buf) - 1) {
+    b32 bad_prefix = 0;
+    for (u32 iter = 0; iter < SRV_REQ_BUF_MAX && got < sizeof(req_buf) - 1; ++iter) {
         if (__atomic_load_n(&g_srv.stop_flag, __ATOMIC_ACQUIRE)) return;
         i64 rem_ms = deadline_ms - os_now_ms();
         if (rem_ms <= 0) break;
@@ -1327,9 +1370,18 @@ static void handle_http_conn(OsTcpConn *c, const char *peer_ip, const char *root
         fast_zeros = 0;
         got += (usize)r;
         req_buf[got] = '\0';
+        if ((u8)req_buf[0] < 0x20u || (u8)req_buf[0] >= 0x7Fu) {
+            bad_prefix = 1;
+            break;
+        }
         if (buf_has_hdr_end(req_buf, got)) break;
     }
     if (got == 0) return;
+    if (bad_prefix) {
+        send_http_simple(c, 400, "Bad Request", "text/plain", "Bad Request\n", 0);
+        srv_log_request(peer_ip, "", "?", "?", 400, 12);
+        return;
+    }
     req_buf[got] = '\0';
 
     /* Parse request line: METHOD SP PATH SP HTTP/1.x */
@@ -1372,6 +1424,12 @@ static void handle_http_conn(OsTcpConn *c, const char *peer_ip, const char *root
                 out_fmt(&idx, "/%s/manifest.txt v%s seq=%llu\n", a->app_name, a->version, a->seq);
             }
             os_mutex_unlock(g_srv.mu);
+        }
+        if (idx.oom) {
+            send_http_simple(c, 500, "Internal Server Error", "text/plain", "Out of memory\n", head_only);
+            srv_log_request(peer_ip, "", method, url_path, 500, head_only ? 0 : 14);
+            out_free(&idx);
+            return;
         }
         send_http_simple(c, 200, "OK", "text/plain; charset=utf-8", idx.data ? idx.data : "OK\n", head_only);
         srv_log_request(peer_ip, "", method, url_path, 200, head_only ? 0 : (u64)idx.len);

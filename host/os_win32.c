@@ -750,12 +750,20 @@ static b32 win_write_all_handle(HANDLE h, const void *data, usize len) {
     return 1;
 }
 
+static volatile LONG g_atomic_tmp_seq = 0;
+
 b32 os_file_write_atomic_parts(const char *path, const void *head, usize head_len,
                                const void *body, usize body_len) {
     if (!path || !path[0]) return 0;
     os_dir_ensure_parent(path);
+    u32 seq = (u32)InterlockedIncrement(&g_atomic_tmp_seq);
     char tmp_path[OS_PATH_MAX];
-    cstr_fmt(tmp_path, sizeof(tmp_path), "%s.tmp.%u", path, (u32)GetCurrentProcessId());
+    i32 tmp_n = cstr_fmt(tmp_path, sizeof(tmp_path), "%s.tmp.%u.%u.%u",
+                         path,
+                         (u32)GetCurrentProcessId(),
+                         (u32)GetCurrentThreadId(),
+                         seq);
+    if (tmp_n <= 0 || (usize)tmp_n >= sizeof(tmp_path)) return 0;
     wchar_t wtmp[OS_PATH_MAX];
     wchar_t wdst[OS_PATH_MAX];
     if (!utf8_to_wide_long(tmp_path, wtmp, OS_PATH_MAX) ||

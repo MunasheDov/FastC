@@ -97,12 +97,17 @@ b32   os_capture_file_stream(void (*fn)(void *fp, void *ctx), void *ctx,
 
 b32   os_file_write_handle(i32 handle, const void *data, usize len);
 
+enum {
+    OUTBUF_MAX_CAP = 64u * 1024u * 1024u,
+};
+
 /* Growable zero-libc byte output stream (memory buffer or direct stdout/stderr fd). */
 typedef struct {
     char *data;
     usize len;
     usize cap;
-    i32   fd; /* -1 = heap buffer, 1 = stdout, 2 = stderr */
+    i32   fd;  /* -1 = heap buffer, 1 = stdout, 2 = stderr */
+    b32   oom;
 } OutBuf;
 
 internal inline void out_init(OutBuf *o, usize initial_cap) {
@@ -110,11 +115,18 @@ internal inline void out_init(OutBuf *o, usize initial_cap) {
     o->len = 0;
     o->cap = 0;
     o->fd = -1;
+    o->oom = 0;
     if (initial_cap > 0) {
+        if (initial_cap > (usize)OUTBUF_MAX_CAP) {
+            o->oom = 1;
+            return;
+        }
         o->data = (char *)os_mem_alloc(initial_cap);
         if (o->data) {
             o->cap = initial_cap;
             o->data[0] = '\0';
+        } else {
+            o->oom = 1;
         }
     }
 }
@@ -124,6 +136,7 @@ internal inline void out_init_fd(OutBuf *o, i32 fd) {
     o->len = 0;
     o->cap = 0;
     o->fd = fd;
+    o->oom = 0;
 }
 
 internal inline void out_free(OutBuf *o) {
@@ -132,10 +145,11 @@ internal inline void out_free(OutBuf *o) {
     o->data = NULL;
     o->len = 0;
     o->cap = 0;
+    o->oom = 0;
 }
 
 internal inline void out_bytes(OutBuf *o, const void *src, usize n) {
-    if (!o || !src || n == 0) return;
+    if (!o || !src || n == 0 || o->oom) return;
     if (o->fd == 1) {
         os_stdout_write((const char *)src, n);
         return;
@@ -148,11 +162,29 @@ internal inline void out_bytes(OutBuf *o, const void *src, usize n) {
         os_file_write_handle(o->fd, src, n);
         return;
     }
-    if (o->len + n + 1 > o->cap) {
-        usize next = o->cap ? o->cap * 2 : 1024;
-        while (next < o->len + n + 1) next *= 2;
+    if (n >= (usize)OUTBUF_MAX_CAP || o->len >= (usize)OUTBUF_MAX_CAP - n) {
+        o->oom = 1;
+        return;
+    }
+    usize need = o->len + n + 1;
+    if (need > o->cap) {
+        usize next = o->cap ? o->cap : 1024;
+        for (u32 step = 0; step < 64 && next < need; step++) {
+            if (next >= (usize)OUTBUF_MAX_CAP / 2) {
+                next = (usize)OUTBUF_MAX_CAP;
+                break;
+            }
+            next *= 2;
+        }
+        if (next < need) {
+            o->oom = 1;
+            return;
+        }
         char *grown = (char *)os_mem_realloc(o->data, next);
-        OS_ASSERT(grown != NULL, "OutBuf allocation failed");
+        if (!grown) {
+            o->oom = 1;
+            return;
+        }
         o->data = grown;
         o->cap = next;
     }
@@ -162,6 +194,7 @@ internal inline void out_bytes(OutBuf *o, const void *src, usize n) {
 }
 
 internal inline void out_cstr(OutBuf *o, const char *s) {
+    if (!o || o->oom) return;
     if (s && s[0]) out_bytes(o, s, cstr_len(s));
 }
 
@@ -175,7 +208,7 @@ internal inline void out_flush(OutBuf *o) {
 
 internal inline void out_fmt(OutBuf *o, const char *fmt, ...) FASTC_PRINTF(2, 3);
 internal inline void out_fmt(OutBuf *o, const char *fmt, ...) {
-    if (!o || !fmt) return;
+    if (!o || !fmt || o->oom) return;
     char stack_buf[4096];
     va_list ap;
     va_start(ap, fmt);
@@ -185,9 +218,13 @@ internal inline void out_fmt(OutBuf *o, const char *fmt, ...) {
         out_bytes(o, stack_buf, need);
         return;
     }
+    if (need >= (usize)OUTBUF_MAX_CAP) {
+        o->oom = 1;
+        return;
+    }
     char *heap_buf = (char *)os_mem_alloc(need + 1);
     if (!heap_buf) {
-        out_bytes(o, stack_buf, sizeof(stack_buf) - 1);
+        o->oom = 1;
         return;
     }
     va_start(ap, fmt);

@@ -185,8 +185,14 @@ static b32 updater_config_file(const char *app_name, char out[OS_PATH_MAX], b32 
     return cstr_fmt(out, OS_PATH_MAX, "%s/updater.conf", dir) < OS_PATH_MAX;
 }
 
-static void updater_old_path(const char *exe_path, char out[OS_PATH_MAX]) {
-    cstr_fmt(out, OS_PATH_MAX, "%s.old", exe_path);
+static b32 updater_old_path(const char *exe_path, char out[OS_PATH_MAX]) {
+    if (!exe_path || !exe_path[0] || !out) return 0;
+    i32 n = cstr_fmt(out, OS_PATH_MAX, "%s.old", exe_path);
+    if (n <= 0 || n >= OS_PATH_MAX) {
+        out[0] = '\0';
+        return 0;
+    }
+    return 1;
 }
 
 static b32 updater_dir_of(const char *path, char out[OS_PATH_MAX]) {
@@ -293,16 +299,30 @@ static void add_version_quarantine(const char *app_name, const char *version) {
 
 static void save_user_config_locked(void) {
     char path[OS_PATH_MAX];
-    if (!updater_config_file(g_upd.app_name, path, 1)) return;
-    char buf[768];
+    if (!updater_config_file(g_upd.app_name, path, 1)) {
+        s8_copy_z(s8_lit("Failed resolving updater config path"),
+                  g_upd.view.error, sizeof(g_upd.view.error));
+        return;
+    }
     char pk_hex[65];
     pk_hex[0] = '\0';
     if (g_upd.have_pubkey1) fc_hex_encode(g_upd.pubkey1, 32, pk_hex);
-    i32 n = cstr_fmt(buf, sizeof(buf), "url=%s\nfallback_url=%s\nauto_check=%d\ntoken=%s\npubkey=%s\n",
-                     g_upd.view.feed_url, g_upd.view.fallback_url,
-                     g_upd.view.auto_check ? 1 : 0, g_upd.view.access_token, pk_hex);
-    if (n > 0 && (usize)n < sizeof(buf)) {
-        os_file_write_atomic(path, buf, (usize)n);
+    OutBuf o;
+    out_init(&o, 4096);
+    out_fmt(&o, "url=%s\nfallback_url=%s\nauto_check=%d\ntoken=%s\npubkey=%s\n",
+            g_upd.view.feed_url, g_upd.view.fallback_url,
+            g_upd.view.auto_check ? 1 : 0, g_upd.view.access_token, pk_hex);
+    if (o.oom || !o.data || o.len == 0) {
+        out_free(&o);
+        s8_copy_z(s8_lit("Failed formatting updater config"),
+                  g_upd.view.error, sizeof(g_upd.view.error));
+        return;
+    }
+    b32 ok = os_file_write_atomic(path, o.data, o.len);
+    out_free(&o);
+    if (!ok) {
+        s8_copy_z(s8_lit("Failed saving updater config"),
+                  g_upd.view.error, sizeof(g_upd.view.error));
     }
 }
 
@@ -320,7 +340,7 @@ static void load_user_config_locked(const char *default_url, const char *fallbac
     }
     char path[OS_PATH_MAX];
     if (updater_config_file(g_upd.app_name, path, 0)) {
-        char buf[1536];
+        char buf[4096];
         usize len = 0;
         if (os_file_read(path, buf, sizeof(buf) - 1, &len)) {
             buf[len] = '\0';
@@ -460,8 +480,9 @@ void updater_boot_begin(const char *app_name, const char *current_version,
     }
 
     char old_exe[OS_PATH_MAX];
-    if (g_boot_exe_path[0]) updater_old_path(g_boot_exe_path, old_exe);
-    else old_exe[0] = '\0';
+    if (!g_boot_exe_path[0] || !updater_old_path(g_boot_exe_path, old_exe)) {
+        old_exe[0] = '\0';
+    }
 
     if (attempts >= UPDATER_ROLLBACK_MAX_TRIES && old_exe[0] && os_file_exists(old_exe)) {
         /* New version failed to reach healthy startup twice — roll back automatically! */
@@ -526,8 +547,9 @@ void updater_boot_confirm(void) {
     }
     if (exe[0]) {
         char old_exe[OS_PATH_MAX];
-        updater_old_path(exe, old_exe);
-        if (os_file_exists(old_exe)) os_file_remove_or_defer(old_exe);
+        if (updater_old_path(exe, old_exe) && os_file_exists(old_exe)) {
+            os_file_remove_or_defer(old_exe);
+        }
     }
     char notice_path[OS_PATH_MAX];
     if (updater_state_file(app, "update_rollback_notice.txt", notice_path, 0)) {
@@ -1371,10 +1393,14 @@ b32 updater_commit_staged_swap(char *err_buf, usize err_cap) {
     os_mutex_unlock(g_upd.mu);
 
     char old_exe[OS_PATH_MAX];
-    updater_old_path(exe_path, old_exe);
+    if (!updater_old_path(exe_path, old_exe)) {
+        if (err_buf && err_cap > 0) cstr_fmt(err_buf, err_cap, "Executable path too long for backup");
+        return 0;
+    }
 
     /* Write boot health-check marker BEFORE swapping so a boot crash triggers automatic rollback. */
     char pend_path[OS_PATH_MAX];
+    pend_path[0] = '\0';
     if (updater_state_file(app_name, "update_pending.txt", pend_path, 1)) {
         char pbuf[256];
         i32 pn = cstr_fmt(pbuf, sizeof(pbuf), "from_version=%s\nto_version=%s\nattempts=0\n",
@@ -1382,19 +1408,21 @@ b32 updater_commit_staged_swap(char *err_buf, usize err_cap) {
         if (pn > 0 && (usize)pn < sizeof(pbuf)) {
             os_file_write_atomic(pend_path, pbuf, (usize)pn);
         }
+    } else {
+        pend_path[0] = '\0';
     }
 
     os_file_remove(old_exe);
 #ifdef _WIN32
     /* Win32 permits renaming a running .exe on the same volume, then moving .new into its slot. */
     if (!os_file_rename(exe_path, old_exe)) {
-        os_file_remove(pend_path);
+        if (pend_path[0]) os_file_remove(pend_path);
         if (err_buf && err_cap > 0) cstr_fmt(err_buf, err_cap, "Failed renaming running executable to .old");
         return 0;
     }
     if (!os_file_rename(staged, exe_path)) {
         os_file_rename(old_exe, exe_path);
-        os_file_remove(pend_path);
+        if (pend_path[0]) os_file_remove(pend_path);
         if (err_buf && err_cap > 0) cstr_fmt(err_buf, err_cap, "Failed moving staged binary into place");
         return 0;
     }
@@ -1409,14 +1437,14 @@ b32 updater_commit_staged_swap(char *err_buf, usize err_cap) {
         os_mem_free(cur_bytes);
         if (!copied) {
             os_file_remove(old_exe);
-            os_file_remove(pend_path);
+            if (pend_path[0]) os_file_remove(pend_path);
             if (err_buf && err_cap > 0) cstr_fmt(err_buf, err_cap, "Failed backing up current executable to .old");
             return 0;
         }
     }
     if (!os_file_rename(staged, exe_path)) {
         os_file_remove(old_exe);
-        os_file_remove(pend_path);
+        if (pend_path[0]) os_file_remove(pend_path);
         if (err_buf && err_cap > 0) cstr_fmt(err_buf, err_cap, "Atomic rename failed");
         return 0;
     }

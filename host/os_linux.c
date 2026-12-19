@@ -529,8 +529,10 @@ u8 *os_file_read_alloc(const char *path, usize max_bytes, usize *out_len) {
     int fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
     if (fd < 0) return NULL;
     struct stat st;
+    usize limit = max_bytes > 0 ? max_bytes : (256u * 1024u * 1024u);
+    if (limit >= (usize)(~(usize)0)) limit = (usize)(~(usize)0) - 1;
     if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size < 0 ||
-        (max_bytes > 0 && (usize)st.st_size > max_bytes)) {
+        (u64)st.st_size > (u64)limit) {
         close(fd);
         return NULL;
     }
@@ -567,10 +569,33 @@ b32 os_file_write_atomic_parts(const char *path, const void *head, usize head_le
     b32 ok = 1;
     if (head && head_len > 0 && !os_file_write_handle(fd, head, head_len)) ok = 0;
     if (ok && body && body_len > 0 && !os_file_write_handle(fd, body, body_len)) ok = 0;
+    if (ok && fsync(fd) != 0 && errno != EINVAL && errno != EROFS) ok = 0;
     if (close(fd) != 0) ok = 0;
     if (!ok || rename(temp, path) != 0) {
         unlink(temp);
         return 0;
+    }
+    char dir_path[OS_PATH_MAX];
+    const char *slash = cstr_find_last_char(path, '/');
+    if (slash) {
+        usize dn = (usize)(slash - path);
+        if (dn == 0) dn = 1;
+        if (dn < sizeof(dir_path)) {
+            MemoryCopy(dir_path, path, dn);
+            dir_path[dn] = '\0';
+        } else {
+            dir_path[0] = '\0';
+        }
+    } else {
+        dir_path[0] = '.';
+        dir_path[1] = '\0';
+    }
+    if (dir_path[0]) {
+        int dir_fd = open(dir_path, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+        if (dir_fd >= 0) {
+            (void)fsync(dir_fd);
+            close(dir_fd);
+        }
     }
     return 1;
 }
