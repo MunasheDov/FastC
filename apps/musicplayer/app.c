@@ -229,20 +229,26 @@ internal void mp_draw_scrubber(App *app, DrawRect bounds, void *raw) {
     DrawColor cs_col = hot_start ? pin_hot : pin_idle;
     DrawColor ce_col = hot_end   ? pin_hot : pin_idle;
 
-    f32 pin_y_center = (f32)bounds.y + 21.0f;
-    f32 pin_tip_y = pin_y_center - 5.0f;
+    i32 pin_y_center = bounds.y + 21;
+    f32 pin_tip_y = (f32)pin_y_center - 5.0f;
 
-    /* Start crop pin */
-    f32 s_lw = hot_start ? 1.5f : 1.0f;
-    app_rect(app, x_cs - s_lw * 0.5f, bar_y, s_lw, pin_tip_y - bar_y, cs_col);
-    app_icon(app, UI_ICON_PIN_UP,
-             draw_rect((i32)(x_cs + 0.5f) - 10, (i32)pin_y_center - 10, 20, 20), cs_col);
+    /* Start crop pin (snapped to exact integer pixel column so 1px needle & icon apex align 1:1) */
+    i32 ix_cs = (i32)(x_cs + 0.5f);
+    if (hot_start) {
+        app_rect(app, (f32)(ix_cs - 1), bar_y, 3.0f, pin_tip_y - bar_y,
+                 draw_color(cs_col.r, cs_col.g, cs_col.b, 85));
+    }
+    app_rect(app, (f32)ix_cs, bar_y, 1.0f, pin_tip_y - bar_y, cs_col);
+    app_icon(app, UI_ICON_PIN_UP, draw_rect(ix_cs - 10, pin_y_center - 10, 20, 20), cs_col);
 
     /* End crop pin */
-    f32 e_lw = hot_end ? 1.5f : 1.0f;
-    app_rect(app, x_ce - e_lw * 0.5f, bar_y, e_lw, pin_tip_y - bar_y, ce_col);
-    app_icon(app, UI_ICON_PIN_UP,
-             draw_rect((i32)(x_ce + 0.5f) - 10, (i32)pin_y_center - 10, 20, 20), ce_col);
+    i32 ix_ce = (i32)(x_ce + 0.5f);
+    if (hot_end) {
+        app_rect(app, (f32)(ix_ce - 1), bar_y, 3.0f, pin_tip_y - bar_y,
+                 draw_color(ce_col.r, ce_col.g, ce_col.b, 85));
+    }
+    app_rect(app, (f32)ix_ce, bar_y, 1.0f, pin_tip_y - bar_y, ce_col);
+    app_icon(app, UI_ICON_PIN_UP, draw_rect(ix_ce - 10, pin_y_center - 10, 20, 20), ce_col);
 
     /* Single sharp bright vertical playhead line flush with rail inner height (no knob) */
     b32 hot_scrub = (d->drag_mode == DRAG_SCRUB || d->hover_part == 1);

@@ -312,9 +312,11 @@ static float icon_sample_media(i32 id, float x, float y) {
             break;
         }
         case UI_ICON_PIN_UP: {
-            /* Circle base (r=4.0 at y=+2.6) with mathematically tangent sharp triangle top to (0,-6.2). */
-            float body = ic_sd_circle(x, y, 0.0f, 2.6f, 4.0f);
-            float tip  = ic_sd_tri(x, y, 0.0f, -6.2f, -3.56f, 0.78f, 3.56f, 0.78f, 0.0f);
+            /* Centered at x=+0.5 (exact pixel center of col 10) so a 1px vertical needle
+             * at screen x = r.x + 10 aligns bit-for-bit symmetrically with the sharp apex. */
+            float cx = 0.5f;
+            float body = ic_sd_circle(x, y, cx, 2.6f, 4.0f);
+            float tip  = ic_sd_tri(x, y, cx, -6.2f, cx - 3.56f, 0.78f, cx + 3.56f, 0.78f, 0.0f);
             d = ic_min(body, tip);
             break;
         }
