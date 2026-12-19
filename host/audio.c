@@ -210,6 +210,9 @@ static void audio_backend_close(void) {
 #include <mmdeviceapi.h>
 #include <audioclient.h>
 
+#ifndef AUDCLNT_STREAMFLAGS_EVENTCALLBACK
+#define AUDCLNT_STREAMFLAGS_EVENTCALLBACK 0x00040000u
+#endif
 #ifndef AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM
 #define AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM 0x80000000u
 #endif
@@ -411,6 +414,7 @@ typedef struct AudioStream {
 #elif defined(AUDIO_BACKEND_WASAPI)
     IAudioClient       *client;
     IAudioRenderClient *render;
+    HANDLE              event;
     u32                 buf_frames;
     int                 com_init;
     int                 started;
@@ -445,12 +449,14 @@ AudioStream *audio_stream_open(int headless) {
     }
 #elif defined(AUDIO_BACKEND_WASAPI)
     if (!want_null) {
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
         HRESULT hr = CoInitializeEx(NULL, COINIT_MULTITHREADED);
         if (SUCCEEDED(hr)) s->com_init = 1;
         IMMDeviceEnumerator *en = NULL;
         IMMDevice *dev = NULL;
         IAudioClient *client = NULL;
         IAudioRenderClient *render = NULL;
+        HANDLE ev = NULL;
         hr = CoCreateInstance(&FASTC_CLSID_MMDeviceEnumerator, NULL, CLSCTX_ALL,
                               &FASTC_IID_IMMDeviceEnumerator, (void **)&en);
         if (SUCCEEDED(hr) && en) {
@@ -472,10 +478,35 @@ AudioStream *audio_stream_open(int headless) {
             wf.Samples.wValidBitsPerSample = 32;
             wf.dwChannelMask = 3u; /* SPEAKER_FRONT_LEFT | SPEAKER_FRONT_RIGHT */
             wf.SubFormat = FASTC_SUBTYPE_IEEE_FLOAT;
-            REFERENCE_TIME dur = 600000; /* 60ms in 100ns units */
-            DWORD flags = AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
-            hr = IAudioClient_Initialize(client, AUDCLNT_SHAREMODE_SHARED, flags,
-                                         dur, 0, &wf.Format, NULL);
+            /* 160ms ring buffer eliminates Windows 15.6ms timer-granularity underrun crackles;
+             * IAudioClient_Stop+Reset still makes seek/pause/track-switch instantaneous. */
+            REFERENCE_TIME dur = 1600000;
+            DWORD base_flags = AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
+            ev = CreateEventW(NULL, FALSE, FALSE, NULL);
+            if (ev) {
+                hr = IAudioClient_Initialize(client, AUDCLNT_SHAREMODE_SHARED,
+                                             base_flags | AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
+                                             dur, 0, &wf.Format, NULL);
+                if (SUCCEEDED(hr)) {
+                    hr = IAudioClient_SetEventHandle(client, ev);
+                }
+                if (FAILED(hr)) {
+                    CloseHandle(ev);
+                    ev = NULL;
+                    IAudioClient_Release(client);
+                    client = NULL;
+                    if (dev) {
+                        hr = IMMDevice_Activate(dev, &FASTC_IID_IAudioClient, CLSCTX_ALL, NULL, (void **)&client);
+                    }
+                    if (SUCCEEDED(hr) && client) {
+                        hr = IAudioClient_Initialize(client, AUDCLNT_SHAREMODE_SHARED, base_flags,
+                                                     dur, 0, &wf.Format, NULL);
+                    }
+                }
+            } else {
+                hr = IAudioClient_Initialize(client, AUDCLNT_SHAREMODE_SHARED, base_flags,
+                                             dur, 0, &wf.Format, NULL);
+            }
             if (SUCCEEDED(hr)) {
                 UINT32 bf = 0;
                 IAudioClient_GetBufferSize(client, &bf);
@@ -486,9 +517,11 @@ AudioStream *audio_stream_open(int headless) {
         if (SUCCEEDED(hr) && client && render && s->buf_frames > 0) {
             s->client = client;
             s->render = render;
+            s->event = ev;
             IAudioClient_Start(client);
             s->started = 1;
         } else {
+            if (ev) CloseHandle(ev);
             if (render) IAudioRenderClient_Release(render);
             if (client) IAudioClient_Release(client);
         }
@@ -569,7 +602,8 @@ i32 audio_stream_write(AudioStream *s, const f32 *samples, i32 frames) {
             if (FAILED(IAudioClient_GetCurrentPadding(s->client, &pad))) break;
             u32 avail = (s->buf_frames > pad) ? (s->buf_frames - pad) : 0u;
             if (avail == 0u) {
-                Sleep(4);
+                if (s->event) WaitForSingleObject(s->event, 100);
+                else Sleep(8);
                 continue;
             }
             u32 want = (u32)(frames - written);
@@ -604,6 +638,10 @@ void audio_stream_close(AudioStream *s) {
     if (s->client) {
         IAudioClient_Release(s->client);
         s->client = NULL;
+    }
+    if (s->event) {
+        CloseHandle(s->event);
+        s->event = NULL;
     }
     if (s->com_init) {
         CoUninitialize();
