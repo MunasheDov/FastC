@@ -1,0 +1,66 @@
+{
+  "version": 3,
+  "cmakeMinimumRequired": {
+    "major": 3,
+    "minor": 20,
+    "patch": 0
+  },
+  "configurePresets": [
+    {
+      "name": "native",
+      "displayName": "Native Linux/FreeBSD (Clang + Ninja)",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/native",
+      "cacheVariables": {
+        "CMAKE_C_COMPILER": "clang"
+      }
+    },
+    {
+      "name": "native-cc",
+      "displayName": "Native Linux/FreeBSD (Default cc + Ninja)",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/native"
+    },
+    {
+      "name": "win64",
+      "displayName": "Windows x64 Standalone Cross-Build (MinGW-w64 + Ninja)",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/win64",
+      "toolchainFile": "${sourceDir}/cmake/toolchain-mingw64.cmake"
+    },
+    {
+      "name": "wasm32",
+      "displayName": "Freestanding WebAssembly (Clang wasm32 + Ninja)",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/wasm32",
+      "toolchainFile": "${sourceDir}/cmake/toolchain-wasm32.cmake"
+    }
+  ],
+  "buildPresets": [
+    {
+      "name": "native",
+      "configurePreset": "native"
+    },
+    {
+      "name": "win64",
+      "configurePreset": "win64"
+    },
+    {
+      "name": "wasm32",
+      "configurePreset": "wasm32"
+    }
+  ],
+  "testPresets": [
+    {
+      "name": "native",
+      "configurePreset": "native",
+      "output": {
+        "outputOnFailure": true
+      },
+      "execution": {
+        "noTestsAction": "error",
+        "stopOnFailure": false
+      }
+    }
+  ]
+}

@@ -63,7 +63,6 @@ extern float backend_measure_text(i32 font_tag, float font_px, const char *text,
 extern void  backend_set_clipboard(const char *text);
 
 /* Optional MediaAPI service (linked only when exporting media-enabled applets). */
-#ifdef _WIN32
 #ifdef FASTC_EXPORT_MEDIA
 extern int             media_init(int headless);
 extern void            media_shutdown(void);
@@ -100,17 +99,6 @@ static void            (*const g_media_poll_presence)(int, int) = NULL;
 #define media_needs_minimized_sync g_media_needs_min_sync
 #define media_handle_dropped_paths g_media_handle_drop
 #define media_poll_presence        g_media_poll_presence
-#else
-extern int             media_init(int headless) __attribute__((weak));
-extern void            media_shutdown(void) __attribute__((weak));
-extern const MediaAPI *media_api(void) __attribute__((weak));
-extern void            media_set_dir(const char *dir_path) __attribute__((weak));
-extern int             media_needs_redraw(void) __attribute__((weak));
-extern int             media_needs_minimized_sync(void) __attribute__((weak));
-extern int             media_handle_dropped_paths(const char *const *paths, u32 count,
-                                                  int has_pos, f32 drop_x, f32 drop_y) __attribute__((weak));
-extern void            media_poll_presence(int minimized, int focus_gained) __attribute__((weak));
-#endif
 
 #if defined(FASTC_EXPORT_MEDIA) && !defined(_WIN32)
 #include "mpris_linux.h"
@@ -189,7 +177,6 @@ static void export_mpris_push_state(void) {
 #endif
 
 /* Optional Auto-Updater service (linked when exporting updater-enabled apps). */
-#ifdef _WIN32
 #ifdef FASTC_EXPORT_UPDATER
 static void              (*const g_upd_boot_begin)(const char *, const char *, int, char **) = updater_boot_begin;
 static void              (*const g_upd_boot_confirm)(void) = updater_boot_confirm;
@@ -211,20 +198,6 @@ static b32               (*const g_upd_needs_redraw)(void) = NULL;
 #define fc_upd_shutdown     g_upd_shutdown
 #define fc_upd_api          g_upd_api
 #define fc_upd_needs_redraw g_upd_needs_redraw
-#else
-extern void              updater_boot_begin(const char *, const char *, int, char **) __attribute__((weak));
-extern void              updater_boot_confirm(void) __attribute__((weak));
-extern b32               updater_init(const UpdaterConfig *) __attribute__((weak));
-extern void              updater_shutdown(void) __attribute__((weak));
-extern const UpdaterAPI *updater_api(void) __attribute__((weak));
-extern b32               updater_needs_redraw(void) __attribute__((weak));
-#define fc_upd_boot_begin   updater_boot_begin
-#define fc_upd_boot_confirm updater_boot_confirm
-#define fc_upd_init         updater_init
-#define fc_upd_shutdown     updater_shutdown
-#define fc_upd_api          updater_api
-#define fc_upd_needs_redraw updater_needs_redraw
-#endif
 
 extern u32 app_api_version(void);
 extern u64 app_state_size(void);

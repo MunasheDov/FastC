@@ -1,0 +1,19 @@
+# Freestanding WebAssembly (wasm32) toolchain: clang --target=wasm32 -nostdlib (zero Emscripten/WASI).
+set(CMAKE_SYSTEM_NAME Generic)
+set(CMAKE_SYSTEM_PROCESSOR wasm32)
+
+if(DEFINED ENV{WASM_CC} AND NOT "$ENV{WASM_CC}" STREQUAL "")
+    set(CMAKE_C_COMPILER "$ENV{WASM_CC}")
+else()
+    set(CMAKE_C_COMPILER clang)
+endif()
+
+set(CMAKE_C_COMPILER_TARGET wasm32)
+set(CMAKE_TRY_COMPILE_TARGET_TYPE STATIC_LIBRARY)
+set(CMAKE_EXECUTABLE_SUFFIX_C ".wasm")
+
+set(CMAKE_FIND_ROOT_PATH_MODE_PROGRAM NEVER)
+set(CMAKE_FIND_ROOT_PATH_MODE_LIBRARY ONLY)
+set(CMAKE_FIND_ROOT_PATH_MODE_INCLUDE ONLY)
+
+set(FASTC_TARGET_PLATFORM "wasm" CACHE STRING "FastC target platform" FORCE)

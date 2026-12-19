@@ -31,7 +31,7 @@ PARALLEL_TARGETS = [
     ("gate:cross",      ["python3", "scripts/verify_gates.py", "--only", "cross", "--jobs", "1"]),
     ("gate:clang",      ["python3", "scripts/verify_gates.py", "--only", "clang", "--jobs", "1"]),
     ("gate:stale",      ["python3", "scripts/verify_gates.py", "--only", "stale", "--jobs", "1"]),
-    ("test-modules",    ["make", "test-modules"]),
+    ("test-modules",    ["ctest", "--test-dir", "build/native", "--output-on-failure", "-R", "^test-modules$"]),
     ("test-prof",       ["./build/prof-test", "./bin/prof_dump"]),
     ("test-decisions",  ["./build/decisions-test", "."]),
     ("test-ui",         ["./build/ui-test"]),
@@ -181,9 +181,27 @@ def main():
     t_total_start = time.monotonic()
     results = []
 
-    # Phase 1: Parallel incremental build of all binaries.
+    # Phase 1: Parallel incremental build of all binaries via CMake + Ninja.
     if not args.no_build:
-        build_res = run_cmd("build-tests", ["make", f"-j{jobs}", "build-tests"], timeout_s=max(args.timeout, 120.0))
+        native_dir = ROOT / "build" / "native"
+        if not (native_dir / "build.ninja").exists():
+            preset = "native" if subprocess.run(
+                ["sh", "-c", "command -v clang >/dev/null 2>&1"]
+            ).returncode == 0 else "native-cc"
+            cfg_res = run_cmd("cmake-configure", ["cmake", "--preset", preset], timeout_s=60.0)
+            results.append(cfg_res)
+            if not cfg_res["ok"]:
+                print(f"[FAIL] cmake-configure ({cfg_res['wall_ms']:.0f} ms)")
+                if cfg_res["stdout"]:
+                    print(cfg_res["stdout"][-2000:])
+                if cfg_res["stderr"]:
+                    print(cfg_res["stderr"][-2000:], file=sys.stderr)
+                return 1
+        build_res = run_cmd(
+            "build-tests",
+            ["cmake", "--build", str(native_dir), "--target", "build_tests", "-j", str(jobs)],
+            timeout_s=max(args.timeout, 120.0),
+        )
         results.append(build_res)
         if not build_res["ok"]:
             print(f"[FAIL] build-tests ({build_res['wall_ms']:.0f} ms)")
