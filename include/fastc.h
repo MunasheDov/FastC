@@ -99,6 +99,7 @@ typedef struct UIWidget {
     DrawColor border, border_hot; /* optional 1px enclosing border when .a > 0 */
     DrawColor color_hot, accent;
     f32 radius;      /* optional corner radius in px (0 = sharp or style default) */
+    f32 font_px;     /* optional per-widget font size override in px (0 = inherit app->text.size) */
     const char *text;
     const char *tooltip; /* optional hover tooltip (supports '\n' for secondary lines) */
     u32 flags;
@@ -169,6 +170,10 @@ void ui_begin(App *, UIWidget *);
 void ui_end(App *);
 void ui_push_size(App *, UISize width, UISize height);
 void ui_pop_size(App *);
+/* Pin font size (px) for all widgets authored inside the scope (e.g. a live-preview
+ * font-size dropdown that must keep its own size steady while previewing the app). */
+void ui_push_font_px(App *, f32 font_px);
+void ui_pop_font_px(App *);
 /* Override the implicit root viewport padding (defaults to 10px per frame). */
 void ui_set_root_padding(App *, f32 pad);
 /* Request a semantic OS mouse cursor (UICursor) for this frame; overrides built-in widget defaults. */
@@ -213,12 +218,13 @@ void fastc_shutdown(App *);
 void prof_begin(const char *name);
 void prof_end(void);
 
-/* Shared text width measurement with proportional fallback when measure_text is absent. */
-static inline f32 ui_measure_text(const App *app, i32 font_tag, const char *text, i32 len) {
+/* Shared text width measurement at explicit font size with proportional fallback. */
+static inline f32 ui_measure_text_px(const App *app, i32 font_tag, f32 font_px,
+                                     const char *text, i32 len) {
     if (!text) return 0.0f;
     if (len < 0) len = (i32)cstr_len(text);
     if (len <= 0) return 0.0f;
-    f32 fpx = (app && app->text.size > 0.0f) ? app->text.size : 14.0f;
+    f32 fpx = font_px > 0.0f ? font_px : ((app && app->text.size > 0.0f) ? app->text.size : 14.0f);
     if (app && app->host && app->host->measure_text) {
         return app->host->measure_text(font_tag, fpx, text, len);
     }
@@ -228,19 +234,24 @@ static inline f32 ui_measure_text(const App *app, i32 font_tag, const char *text
     return (f32)len * fpx * ratio;
 }
 
+static inline f32 ui_measure_text(const App *app, i32 font_tag, const char *text, i32 len) {
+    f32 fpx = (app && app->text.size > 0.0f) ? app->text.size : 14.0f;
+    return ui_measure_text_px(app, font_tag, fpx, text, len);
+}
+
 /* Shared UTF-8 ellipsis label fitter.
  * Pass known_full_w < 0 or ellipsis_w <= 0 to measure on demand; min_chars > 0 suppresses
  * unreadable stub labels on narrow treemap tiles. */
-static inline void ui_fit_ellipsis(const App *app, i32 font_tag, const char *src,
-                                   f32 max_w, f32 known_full_w, f32 ellipsis_w,
-                                   i32 min_chars, char *out, i32 cap) {
+static inline void ui_fit_ellipsis_px(const App *app, i32 font_tag, f32 font_px,
+                                      const char *src, f32 max_w, f32 known_full_w,
+                                      f32 ellipsis_w, i32 min_chars, char *out, i32 cap) {
     if (!out || cap <= 0) return;
     out[0] = '\0';
     if (!src || !src[0] || max_w <= 8.0f || cap < 5) return;
 
     i32 len = (i32)cstring8_length(src);
     if (len >= cap) len = cap - 1;
-    f32 fpx = (app && app->text.size > 0.0f) ? app->text.size : 14.0f;
+    f32 fpx = font_px > 0.0f ? font_px : ((app && app->text.size > 0.0f) ? app->text.size : 14.0f);
     b32 has_measure = (app && app->host && app->host->measure_text);
     f32 approx_char = (font_tag == FONT_MONO) ? FONT_MONO_ADVANCE
                     : (font_tag == 1)            ? 0.58f
@@ -299,5 +310,11 @@ static inline void ui_fit_ellipsis(const App *app, i32 font_tag, const char *src
     out[lo + 1] = '\x80';
     out[lo + 2] = '\xa6';
     out[lo + 3] = '\0';
+}
+
+static inline void ui_fit_ellipsis(const App *app, i32 font_tag, const char *src,
+                                   f32 max_w, f32 known_full_w, f32 ellipsis_w,
+                                   i32 min_chars, char *out, i32 cap) {
+    ui_fit_ellipsis_px(app, font_tag, 0.0f, src, max_w, known_full_w, ellipsis_w, min_chars, out, cap);
 }
 #endif

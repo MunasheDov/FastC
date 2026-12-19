@@ -1451,6 +1451,88 @@ int main(void) {
         fastc_shutdown(&a);
     }
 
+    /* Scoped per-widget font_px (ui_push_font_px / ui_pop_font_px):
+     * A live-preview font-size dropdown pinned to 14px keeps both its trigger and open
+     * popup items at 14px even when app.text.size previews 22px, while sibling widgets
+     * outside the scope inherit app.text.size (cmd.u.text.font_px == 0.0f). */
+    {
+        fastc_init(&a, &ds, NULL);
+        FrameInput fi = {0};
+        fi.screen_w = 640;
+        fi.screen_h = 480;
+        const char *sizes[3] = { "14 px", "18 px", "22 px" };
+        const f32 px_vals[3] = { 14.0f, 18.0f, 22.0f };
+        i32 val = 0, preview = 0;
+
+        /* Frame 1: lay out dropdown inside pinned 14px scope + sibling label outside. */
+        a.text.size = px_vals[preview];
+        fastc_begin(&a, &fi, NULL);
+        UIWidget *lbl = ui_label(&a, "app_lbl", "App Body");
+        lbl->height = ui_px(28);
+        ui_push_font_px(&a, 14.0f);
+        UIWidget *dd = ui_dropdown(&a, "font_dd", &val, &preview, sizes, 3);
+        dd->width = ui_px(90);
+        dd->height = ui_px(26);
+        ui_pop_font_px(&a);
+        fastc_end(&a);
+
+        int cx = 0, cy = 0;
+        assert(fastc_find_widget_center(&a, "font_dd", &cx, &cy));
+        fi.mouse_x = (f32)cx;
+        fi.mouse_y = (f32)cy;
+        fi.mouse_went_down = 1u << MOUSE_BUTTON_LEFT;
+        fi.mouse_held = 1u << MOUSE_BUTTON_LEFT;
+
+        /* Frame 2: click trigger to open popup. */
+        fastc_begin(&a, &fi, NULL);
+        lbl = ui_label(&a, "app_lbl", "App Body");
+        lbl->height = ui_px(28);
+        ui_push_font_px(&a, 14.0f);
+        dd = ui_dropdown(&a, "font_dd", &val, &preview, sizes, 3);
+        dd->width = ui_px(90);
+        dd->height = ui_px(26);
+        ui_pop_font_px(&a);
+        fastc_end(&a);
+
+        int ox = 0, oy = 0;
+        assert(fastc_find_widget_center(&a, "font_dd:22 px", &ox, &oy));
+        fi.mouse_went_down = 0;
+        fi.mouse_held = 0;
+        fi.mouse_x = (f32)ox;
+        fi.mouse_y = (f32)oy;
+
+        /* Frame 3: hover "22 px" -> preview becomes 2. Frame 4: draw with app.text.size = 22.0f. */
+        for (int step = 0; step < 2; ++step) {
+            a.text.size = px_vals[preview];
+            fastc_begin(&a, &fi, NULL);
+            lbl = ui_label(&a, "app_lbl", "App Body");
+            lbl->height = ui_px(28);
+            ui_push_font_px(&a, 14.0f);
+            dd = ui_dropdown(&a, "font_dd", &val, &preview, sizes, 3);
+            dd->width = ui_px(90);
+            dd->height = ui_px(26);
+            ui_pop_font_px(&a);
+            fastc_end(&a);
+        }
+        assert(preview == 2 && val == 0);
+        assert(a.text.size == 22.0f);
+
+        int saw_body = 0, saw_pinned = 0;
+        for (u32 i = 0; i < ds.cmd_count; ++i) {
+            if (ds.cmds[i].type != DRAW_CMD_TEXT) continue;
+            const char *txt = ds.text + ds.cmds[i].u.text.text_off;
+            if (ds.cmds[i].u.text.text_len == 8 && MemoryMatch(txt, "App Body", 8)) {
+                assert(ds.cmds[i].u.text.font_px == 0.0f);
+                saw_body++;
+            } else if (ds.cmds[i].u.text.text_len == 5 && MemoryMatch(txt, "22 px", 5)) {
+                assert(ds.cmds[i].u.text.font_px == 14.0f);
+                saw_pinned++;
+            }
+        }
+        assert(saw_body == 1 && saw_pinned >= 2); /* trigger label + popup item both pinned at 14px */
+        fastc_shutdown(&a);
+    }
+
     draw_stream_free(&ds);
 
     /* Freestanding cstr_fmt / sb_fmt formatting coverage. */

@@ -89,7 +89,7 @@ typedef struct {
     union {
         struct { DrawRect rect; } clip;
         struct { DrawRect rect; DrawColor color; } rect;
-        struct { i32 font_tag; DrawVec2 pos; DrawColor color; u32 text_off; u32 text_len; } text;
+        struct { i32 font_tag; f32 font_px; DrawVec2 pos; DrawColor color; u32 text_off; u32 text_len; } text;
         struct { DrawRect rect; i32 id; DrawColor color; } icon;
         struct { DrawSDFRect rect; } sdf;
     } u;
@@ -248,8 +248,8 @@ static inline void draw_stream_rect(DrawStream *ds, DrawRect r, DrawColor c) {
     draw_stream_rect_raw(ds, r, c);
 }
 
-static inline void draw_stream_text_raw(DrawStream *ds, i32 font_tag, DrawVec2 pos,
-                                        DrawColor c, const char *str, i32 len) {
+static inline void draw_stream_text_sized_raw(DrawStream *ds, i32 font_tag, f32 font_px,
+                                              DrawVec2 pos, DrawColor c, const char *str, i32 len) {
     FASTC_ASSERT(ds != NULL);
     if (!str) {
         str = "";
@@ -268,19 +268,30 @@ static inline void draw_stream_text_raw(DrawStream *ds, i32 font_tag, DrawVec2 p
     MemoryZero(cmd, sizeof(*cmd));
     cmd->type = DRAW_CMD_TEXT;
     cmd->u.text.font_tag = font_tag;
+    cmd->u.text.font_px = font_px;
     cmd->u.text.pos = pos;
     cmd->u.text.color = c;
     cmd->u.text.text_off = off;
     cmd->u.text.text_len = ulen;
 }
 
-static inline void draw_stream_text(DrawStream *ds, i32 font_tag, DrawVec2 pos,
-                                    DrawColor c, const char *str, i32 len) {
+static inline void draw_stream_text_raw(DrawStream *ds, i32 font_tag, DrawVec2 pos,
+                                        DrawColor c, const char *str, i32 len) {
+    draw_stream_text_sized_raw(ds, font_tag, 0.0f, pos, c, str, len);
+}
+
+static inline void draw_stream_text_sized(DrawStream *ds, i32 font_tag, f32 font_px,
+                                          DrawVec2 pos, DrawColor c, const char *str, i32 len) {
     if (!ds) return;
     DrawRect clip = draw_stream_top_clip(ds);
     if (clip.w <= 0 || clip.h <= 0) return;
     draw_stream_set_clip(ds, clip);
-    draw_stream_text_raw(ds, font_tag, pos, c, str, len);
+    draw_stream_text_sized_raw(ds, font_tag, font_px, pos, c, str, len);
+}
+
+static inline void draw_stream_text(DrawStream *ds, i32 font_tag, DrawVec2 pos,
+                                    DrawColor c, const char *str, i32 len) {
+    draw_stream_text_sized(ds, font_tag, 0.0f, pos, c, str, len);
 }
 
 static inline void draw_stream_sdf_raw(DrawStream *ds, DrawSDFRect r) {

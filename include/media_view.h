@@ -104,6 +104,7 @@ typedef struct {
     u32  loop_mode;        /* MediaLoopMode */
     b32  shuffle;
     f32  volume;           /* 0.0 .. 1.0 */
+    f32  font_px;          /* persisted UI font size in px (default 14.0) */
     f32  position_sec;     /* current playback position in full file */
     f32  duration_sec;     /* full file duration */
     f32  crop_start_sec;   /* active start trim */
@@ -158,6 +159,7 @@ typedef struct {
     void (*set_loop)(u32 loop_mode);
     void (*set_shuffle)(b32 shuffle);
     void (*set_volume)(f32 volume, b32 muted);
+    void (*set_font_px)(f32 font_px);
 
     /* Playlist editing (arbitrary size, grouped undo strokes, persisted automatically). */
     void (*undo_begin_group)(void);

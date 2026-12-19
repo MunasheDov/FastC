@@ -287,6 +287,7 @@ static void ctl_write_layout_hash(OutBuf *out, const DrawStream *stream) {
             } else if (cmd->type == DRAW_CMD_TEXT) {
                 const char *text = draw_stream_text_str(stream, cmd);
                 hash = fnv1a_bytes(hash, &cmd->u.text.font_tag, sizeof(cmd->u.text.font_tag));
+                hash = fnv1a_bytes(hash, &cmd->u.text.font_px, sizeof(cmd->u.text.font_px));
                 hash = fnv1a_bytes(hash, &cmd->u.text.pos, sizeof(cmd->u.text.pos));
                 hash = fnv1a_bytes(hash, &cmd->u.text.color, sizeof(cmd->u.text.color));
                 hash = fnv1a_bytes(hash, &cmd->u.text.text_len, sizeof(cmd->u.text.text_len));
@@ -415,12 +416,13 @@ static void ctl_write_layout_audit(OutBuf *out, const DrawStream *stream) {
                 while (trimmed_len > 0 && (unsigned char)text[trimmed_len - 1] <= 32) trimmed_len--;
                 if (trimmed_len == 0) continue;
                 text_runs++;
-                float measured_w = backend_measure_text(cmd->u.text.font_tag, font_px,
+                float run_px = cmd->u.text.font_px > 0.0f ? cmd->u.text.font_px : font_px;
+                float measured_w = backend_measure_text(cmd->u.text.font_tag, run_px,
                                                         text, (i32)trimmed_len);
                 float font_scale = audit_font_scale(cmd->u.text.font_tag);
                 int text_w = (int)(measured_w + 0.5f);
-                int text_h = (int)(font_px * font_scale + 0.5f);
-                int glyph_h = (int)(font_px * font_scale * ((cmd->u.text.font_tag == 5) ? 1.28f : 1.18f) + 0.5f);
+                int text_h = (int)(run_px * font_scale + 0.5f);
+                int glyph_h = (int)(run_px * font_scale * ((cmd->u.text.font_tag == 5) ? 1.28f : 1.18f) + 0.5f);
                 if (text_w < 1) text_w = 1;
                 if (text_h < 1) text_h = 1;
                 if (glyph_h < text_h) glyph_h = text_h;

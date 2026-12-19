@@ -772,8 +772,9 @@ static void render_draw_stream(const DrawStream *ds, int win_w, int win_h, float
                 break;
             }
             case DRAW_CMD_TEXT: {
+                float px = cmd->u.text.font_px > 0.0f ? cmd->u.text.font_px : font_px;
                 gl_draw_text(cmd->u.text.font_tag, (float)cmd->u.text.pos.x, (float)cmd->u.text.pos.y,
-                             font_px, draw_stream_text_str(ds, cmd), cmd->u.text.color);
+                             px, draw_stream_text_str(ds, cmd), cmd->u.text.color);
                 break;
             }
             case DRAW_CMD_ICON: {

@@ -103,8 +103,9 @@ struct UIStorage {
     UITree trees[2];
     int cur, in_frame;
     UIScope scopes[UI_MAX_SCOPES];
-    int depth, sizes, text_used, valid_previous;
+    int depth, sizes, font_px_depth, text_used, valid_previous;
     UISize widths[UI_MAX_SCOPES], heights[UI_MAX_SCOPES];
+    f32 font_px_stack[UI_MAX_SCOPES];
     char strings[UI_TEXT_BYTES];
     u64 next_lifetime, active, focus, hover;
     u64 last_click_target, last_click_ns;
@@ -242,8 +243,8 @@ void ui_blit_draw_stream(App *a, DrawRect bounds, const DrawStream *src) {
                 DrawVec2 pos = c->u.text.pos;
                 pos.x += bounds.x;
                 pos.y += bounds.y;
-                draw_stream_text_raw(ds, c->u.text.font_tag, pos, c->u.text.color,
-                                     src->text + c->u.text.text_off, (i32)c->u.text.text_len);
+                draw_stream_text_sized_raw(ds, c->u.text.font_tag, c->u.text.font_px, pos, c->u.text.color,
+                                           src->text + c->u.text.text_off, (i32)c->u.text.text_len);
                 break;
             }
             case DRAW_CMD_ICON: {
@@ -617,6 +618,9 @@ static UINode *build(App *app, UIKind kind, const char *key, int row, int intera
         n->w.width = u->widths[u->sizes - 1];
         n->w.height = u->heights[u->sizes - 1];
     }
+    if (u->font_px_depth > 0) {
+        n->w.font_px = u->font_px_stack[u->font_px_depth - 1];
+    }
 
     int was_interactive = interactive || (n->prev_match >= 0 && (prev->nodes[n->prev_match].w.flags & UI_INTERACTIVE));
     if (u->valid_previous && was_interactive && n->prev_match >= 0) {
@@ -866,6 +870,16 @@ void ui_pop_size(App *a) {
     UIStorage *u = a ? a->ui : NULL;
     if (!u || !u->in_frame || u->sizes <= 0) ui_fail("unmatched ui_pop_size");
     --u->sizes;
+}
+void ui_push_font_px(App *a, f32 font_px) {
+    UIStorage *u = a ? a->ui : NULL;
+    if (!u || !u->in_frame || u->font_px_depth >= UI_MAX_SCOPES) ui_fail("excessive ui_push_font_px");
+    u->font_px_stack[u->font_px_depth++] = font_px;
+}
+void ui_pop_font_px(App *a) {
+    UIStorage *u = a ? a->ui : NULL;
+    if (!u || !u->in_frame || u->font_px_depth <= 0) ui_fail("unmatched ui_pop_font_px");
+    --u->font_px_depth;
 }
 
 UISignal ui_signal(App *a, UIWidget *w) {
@@ -1133,13 +1147,14 @@ UIWidget *ui_dropdown_ex(App *a, const char *key, i32 *value, i32 *preview,
                                           : ((u->pending_dropdown_rect.w > 0 && u->pending_dropdown_rect.h > 0)
                                                  ? u->pending_dropdown_rect
                                                  : draw_rect(10, 40, 150, 26));
-        int row_h = Max(24, (int)a->text.size + 10);
+        f32 dd_fpx = (w->font_px > 0.0f) ? w->font_px : (a->text.size > 0.0f ? a->text.size : 14.0f);
+        int row_h = Max(24, (int)dd_fpx + 10);
         int row_step = row_h + 1;
         f32 max_tw = 0;
         for (i32 i = 0; i < count; i++) {
             const char *opt = options[i] ? options[i] : "";
             int len = (int)cstring8_length(opt);
-            f32 tw = ui_measure_text(a, FONT_BOLD, opt, len);
+            f32 tw = ui_measure_text_px(a, FONT_BOLD, dd_fpx, opt, len);
             if (tw > max_tw) max_tw = tw;
         }
         int pop_w = Max(tr.w, (int)max_tw + 24);
@@ -1327,8 +1342,13 @@ static DrawColor shade_rgb(DrawColor c, int delta) {
                     (u8)Clamp(0, (int)c.b + delta, 255), c.a);
 }
 
+static f32 widget_font_px(const App *a, const UIWidget *w) {
+    if (w && w->font_px > 0.0f) return w->font_px;
+    return (a && a->text.size > 0.0f) ? a->text.size : 14.0f;
+}
+
 static f32 measure_str(App *a, const UIWidget *w, const char *s, int len) {
-    return ui_measure_text(a, widget_font(w), s, len);
+    return ui_measure_text_px(a, widget_font(w), widget_font_px(a, w), s, len);
 }
 
 static f32 widget_pad_x(const UIWidget *w) {
@@ -1349,7 +1369,8 @@ static void draw_widget_text(App *a, DrawStream *ds, const UINode *n, DrawColor 
     if (!has_text && !has_icon && !has_checkbox) return;
 
     int pad_x = (int)widget_pad_x(&n->w);
-    int th = (int)(a->text.size * ((n->w.flags & UI_MONO) ? 1.24f : 1.16f) + 0.5f);
+    f32 fpx = widget_font_px(a, &n->w);
+    int th = (int)(fpx * ((n->w.flags & UI_MONO) ? 1.24f : 1.16f) + 0.5f);
     int ty = n->rect.y + Max(0, (n->rect.h - th) / 2);
     i32 ftag = widget_font(&n->w);
     int clip_right = (n->clip.w > 0) ? (n->clip.x + n->clip.w) : (n->rect.x + n->rect.w);
@@ -1364,11 +1385,11 @@ static void draw_widget_text(App *a, DrawStream *ds, const UINode *n, DrawColor 
             if ((n->w.flags & UI_ELLIPSIS) && measure_str(a, &n->w, s, len) > avail + 0.5f) {
                 if (avail > 14.0f) {
                     char tmp[256];
-                    ui_fit_ellipsis(a, ftag, s, avail, -1.0f, 0.0f, 0, tmp, (i32)sizeof(tmp));
-                    draw_stream_text(ds, ftag, draw_vec2(tx, ty), fg, tmp, -1);
+                    ui_fit_ellipsis_px(a, ftag, fpx, s, avail, -1.0f, 0.0f, 0, tmp, (i32)sizeof(tmp));
+                    draw_stream_text_sized(ds, ftag, n->w.font_px, draw_vec2(tx, ty), fg, tmp, -1);
                 }
             } else {
-                draw_stream_text(ds, ftag, draw_vec2(tx, ty), fg, s, -1);
+                draw_stream_text_sized(ds, ftag, n->w.font_px, draw_vec2(tx, ty), fg, s, -1);
             }
         }
         if (has_icon) {
@@ -1428,7 +1449,7 @@ static void draw_widget_text(App *a, DrawStream *ds, const UINode *n, DrawColor 
     char tmp[256];
     if ((n->w.flags & UI_ELLIPSIS) && measure_str(a, &n->w, s, len) > avail + 0.5f) {
         if (avail <= 14.0f) return;
-        ui_fit_ellipsis(a, ftag, s, avail, -1.0f, 0.0f, 0, tmp, (i32)sizeof(tmp));
+        ui_fit_ellipsis_px(a, ftag, fpx, s, avail, -1.0f, 0.0f, 0, tmp, (i32)sizeof(tmp));
         draw_s = tmp;
         draw_len = (int)cstring8_length(tmp);
     }
@@ -1445,7 +1466,7 @@ static void draw_widget_text(App *a, DrawStream *ds, const UINode *n, DrawColor 
             tx = n->rect.x + (vis_w - (int)(tw + 0.5f)) / 2;
         }
     }
-    draw_stream_text(ds, ftag, draw_vec2(tx, ty), fg, draw_s, draw_len);
+    draw_stream_text_sized(ds, ftag, n->w.font_px, draw_vec2(tx, ty), fg, draw_s, draw_len);
 }
 
 /* Iterative bottom-up intrinsic sizing: parent < child holds for every node. */
@@ -1457,8 +1478,9 @@ static void intrinsic_all(App *a, int axis) {
         f32 text = 0;
         if (n->w.text && (*n->w.text || (n->w.flags & UI_FOCUS_UNDERLINE))) {
             int len = (int)cstring8_length(n->w.text);
-            if (axis) text = (f32)(int)(a->text.size * ((n->w.flags & UI_MONO) ? 1.32f : 1.22f) + 0.5f);
-            else text = ui_measure_text(a, widget_font(&n->w), n->w.text, len);
+            f32 fpx = widget_font_px(a, &n->w);
+            if (axis) text = (f32)(int)(fpx * ((n->w.flags & UI_MONO) ? 1.32f : 1.22f) + 0.5f);
+            else text = ui_measure_text_px(a, widget_font(&n->w), fpx, n->w.text, len);
             if (!axis && (n->w.flags & UI_ICON_RIGHT)) text += 20.0f;
             else if (!axis && (n->w.flags & UI_DRAW_CHECKBOX)) text += 20.0f;
             else if (!axis && (n->w.icon > UI_ICON_NONE || n->w.icon == -1)) text += 18.0f;
@@ -1793,6 +1815,7 @@ void fastc_begin(App *a, FrameInput *in, Arena *arena) {
     u->overlay_text_used = 0;
     u->depth = 0;
     u->sizes = 0;
+    u->font_px_depth = 0;
     u->text_used = 0;
     u->in_frame = 1;
     cur->count = 1;

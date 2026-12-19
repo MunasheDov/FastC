@@ -152,6 +152,7 @@ typedef struct {
     u32            loop_mode;
     b32            shuffle;
     f32            volume;
+    f32            font_px;
     b32            muted;
     u32            cmd_mask;
     char           cmd_full_path[OS_PATH_MAX];
@@ -175,6 +176,7 @@ static MediaRuntime g_media = {
     .active_track_id = -1,
     .playlist_playing_idx = -1,
     .volume = 0.85f,
+    .font_px = 14.0f,
     .shuffle_rng = 0x51A7F3C9u,
 };
 
@@ -530,9 +532,10 @@ static void persist_state_locked(void) {
     if (g_media.view && g_media.view->music_dir[0]) {
         out_fmt(&out, "dir\t%s\n", g_media.view->music_dir);
     }
-    out_fmt(&out, "opt\t%u\t%d\t%.3f\t%d\t%u\t%d\n",
+    out_fmt(&out, "opt\t%u\t%d\t%.3f\t%d\t%u\t%d\t%.1f\n",
             g_media.loop_mode, g_media.shuffle ? 1 : 0, (f64)g_media.volume,
-            g_media.muted ? 1 : 0, g_media.sort_col, g_media.sort_desc ? 1 : 0);
+            g_media.muted ? 1 : 0, g_media.sort_col, g_media.sort_desc ? 1 : 0,
+            (f64)(g_media.font_px > 0.0f ? g_media.font_px : 14.0f));
     for (u32 i = 0; i < g_media.playlist_count; ++i) {
         out_fmt(&out, "pl\t%016llx\t%s\n",
                 (u64)g_media.playlist[i].content_hash,
@@ -672,13 +675,20 @@ static void load_persisted_state_locked(char *out_saved_dir, usize saved_dir_cap
             s8_cut_result t3 = s8_cut(t2.tail, '\t');
             s8_cut_result t4 = s8_cut(t3.tail, '\t');
             s8_cut_result t5 = s8_cut(t4.tail, '\t');
+            s8_cut_result t6 = t5.ok ? s8_cut(t5.tail, '\t') : (s8_cut_result){0};
             i64 lm = 0, sh = 0, mt = 0, sc = MEDIA_SORT_CREATED, sd = 1;
             if (s8_parse_i64(t1.head, &lm)) g_media.loop_mode = (u32)Clamp(0, (i32)lm, 2);
             if (s8_parse_i64(t2.head, &sh)) g_media.shuffle = sh ? 1 : 0;
             g_media.volume = Clamp(0.0f, parse_f32_s8(t3.head), 1.0f);
             if (s8_parse_i64(t4.head, &mt)) g_media.muted = mt ? 1 : 0;
             if (t5.ok && s8_parse_i64(t5.head, &sc)) g_media.sort_col = (u32)Clamp(0, (i32)sc, 3);
-            if (t5.ok && s8_parse_i64(t5.tail, &sd)) g_media.sort_desc = sd ? 1 : 0;
+            if (t6.ok) {
+                if (s8_parse_i64(t6.head, &sd)) g_media.sort_desc = sd ? 1 : 0;
+                f32 fp = parse_f32_s8(t6.tail);
+                if (fp >= 10.0f && fp <= 28.0f) g_media.font_px = fp;
+            } else if (t5.ok && s8_parse_i64(t5.tail, &sd)) {
+                g_media.sort_desc = sd ? 1 : 0;
+            }
         } else if (s8_eq(c0.head, s8_lit("pl"))) {
             s8_cut_result c1 = s8_cut(c0.tail, '\t');
             if (c1.ok && c1.tail.len > 0) {
@@ -842,6 +852,7 @@ static void publish_view_locked(void) {
     v->loop_mode = g_media.loop_mode;
     v->shuffle = g_media.shuffle;
     v->volume = g_media.volume;
+    v->font_px = g_media.font_px > 0.0f ? g_media.font_px : 14.0f;
     v->muted = g_media.muted;
     v->undo_cursor = (g_media.undo_cursor >= 0 && g_media.undo_cursor < g_media.undo_count)
         ? g_media.undo_snaps[g_media.undo_cursor].seq_id : 0;
@@ -1738,6 +1749,16 @@ void media_set_volume(f32 volume, b32 muted) {
     bump_view_rev();
 }
 
+void media_set_font_px(f32 font_px) {
+    if (!g_media.initialized) return;
+    os_mutex_lock(g_media.mu);
+    g_media.font_px = Clamp(10.0f, font_px, 28.0f);
+    if (g_media.view) g_media.view->font_px = g_media.font_px;
+    persist_state_locked();
+    os_mutex_unlock(g_media.mu);
+    bump_view_rev();
+}
+
 void media_undo_begin_group(void) {
     if (!g_media.initialized) return;
     os_mutex_lock(g_media.mu);
@@ -2080,6 +2101,7 @@ static MediaAPI g_media_api = {
     .set_loop = media_set_loop,
     .set_shuffle = media_set_shuffle,
     .set_volume = media_set_volume,
+    .set_font_px = media_set_font_px,
     .undo_begin_group = media_undo_begin_group,
     .undo_end_group = media_undo_end_group,
     .playlist_add_lib_row = media_playlist_add_lib_row,
@@ -2097,6 +2119,7 @@ int media_init(int headless) {
     if (g_media.initialized) return 1;
     g_media.headless = headless ? 1 : 0;
     g_media.volume = 0.85f;
+    g_media.font_px = 14.0f;
     g_media.muted = 0;
     g_media.stopping = 0;
     g_media.sort_col = MEDIA_SORT_CREATED;

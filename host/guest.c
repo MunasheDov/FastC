@@ -173,6 +173,7 @@ enum {
     MC_SYNC_UNDO = 26,
     MC_BROWSE_DIR = 27,
     MC_AUTO_CROP = 28,
+    MC_SET_FONT_PX = 29,
 };
 
 static void stage_media_cmd(u32 op, u32 a0, u32 a1, f32 f0, f32 f1, const char *str) {
@@ -205,6 +206,7 @@ static void gmedia_to_end(void)                         { stage_media_cmd(MC_TO_
 static void gmedia_set_loop(u32 m)                      { stage_media_cmd(MC_SET_LOOP, m, 0, 0, 0, NULL); }
 static void gmedia_set_shuffle(b32 sh)                  { stage_media_cmd(MC_SET_SHUFFLE, (u32)sh, 0, 0, 0, NULL); }
 static void gmedia_set_volume(f32 v, b32 m)             { stage_media_cmd(MC_SET_VOLUME, (u32)m, 0, v, 0, NULL); }
+static void gmedia_set_font_px(f32 fp)                  { stage_media_cmd(MC_SET_FONT_PX, 0, 0, fp, 0, NULL); }
 static void gmedia_undo_begin(void)                     { stage_media_cmd(MC_UNDO_BEGIN, 0, 0, 0, 0, NULL); }
 static void gmedia_undo_end(void)                       { stage_media_cmd(MC_UNDO_END, 0, 0, 0, 0, NULL); }
 static void gmedia_pl_add_lib(u32 idx)                  { stage_media_cmd(MC_PL_ADD_LIB, idx, 0, 0, 0, NULL); }
@@ -236,6 +238,7 @@ static MediaAPI guest_media = {
     .set_loop = gmedia_set_loop,
     .set_shuffle = gmedia_set_shuffle,
     .set_volume = gmedia_set_volume,
+    .set_font_px = gmedia_set_font_px,
     .undo_begin_group = gmedia_undo_begin,
     .undo_end_group = gmedia_undo_end,
     .playlist_add_lib_row = gmedia_pl_add_lib,
@@ -288,6 +291,7 @@ static void host_drain_media_cmds(const GuestShared *stage) {
             case MC_SET_LOOP:     media_set_loop(c.a0); break;
             case MC_SET_SHUFFLE:  media_set_shuffle((b32)c.a0); break;
             case MC_SET_VOLUME:   media_set_volume(c.f0, (b32)c.a0); break;
+            case MC_SET_FONT_PX:  media_set_font_px(c.f0); break;
             case MC_UNDO_BEGIN:   media_undo_begin_group(); break;
             case MC_UNDO_END:     media_undo_end_group(); break;
             case MC_PL_ADD_LIB:   media_playlist_add_lib_row(c.a0); break;
@@ -873,6 +877,7 @@ static int wire_cmd_pack(WireCmd *w, const DrawCmd *cmd, const DrawStream *ds) {
         case DRAW_CMD_TEXT:
             (void)ds;
             w->u.text.font_tag = cmd->u.text.font_tag;
+            w->u.text.font_px = cmd->u.text.font_px;
             w->u.text.x = cmd->u.text.pos.x;
             w->u.text.y = cmd->u.text.pos.y;
             w->u.text.rgba = ((u32)cmd->u.text.color.r | ((u32)cmd->u.text.color.g << 8) |
@@ -1561,6 +1566,7 @@ static int validate_frame(const unsigned char *p, u32 len) {
                     if (!isfinite(w.u.sdf.radii[j]) || w.u.sdf.radii[j] < 0) return 0;
                 break;
             case DRAW_CMD_TEXT:
+                if (!isfinite(w.u.text.font_px) || w.u.text.font_px < 0.0f || w.u.text.font_px > 128.0f) return 0;
                 if (w.u.text.str_len >= len - off || p[off+w.u.text.str_len] != 0) return 0;
                 text_used += (usize)w.u.text.str_len + 1u;
                 if (text_used > DRAW_STREAM_MAX_TEXT) return 0;
@@ -1996,8 +2002,9 @@ static void replay_wire_commands(const unsigned char *payload, u32 payload_len) 
                 if (sl >= (u32)(end - p) || p[sl] != '\0') return;
                 DrawColor c = draw_color(w->u.text.rgba & 0xFF, (w->u.text.rgba >> 8) & 0xFF,
                                       (w->u.text.rgba >> 16) & 0xFF, (w->u.text.rgba >> 24) & 0xFF);
-                draw_stream_text_raw(ds, w->u.text.font_tag, draw_vec2(w->u.text.x, w->u.text.y),
-                                     c, (const char *)p, (i32)sl);
+                draw_stream_text_sized_raw(ds, w->u.text.font_tag, w->u.text.font_px,
+                                           draw_vec2(w->u.text.x, w->u.text.y),
+                                           c, (const char *)p, (i32)sl);
                 p += (usize)sl + 1;
                 break;
             }

@@ -112,7 +112,7 @@ typedef struct {
     i32 type; /* DRAW_CMD_* */
     union {
         struct { i32 x, y, w, h; u32 rgba; } rect;          /* CLIP + RECT */
-        struct { i32 font_tag; i32 x, y; u32 rgba; u32 str_len; } text;
+        struct { i32 font_tag; f32 font_px; i32 x, y; u32 rgba; u32 str_len; } text;
         struct { i32 x, y, w, h; i32 icon_id; u32 rgba; } icon;
         struct {
             f32 x, y, w, h;
