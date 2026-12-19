@@ -1,5 +1,5 @@
 /*
- * Live-C Tetris Plugin (100% libc-free, Marshal-migratable, libtcc -b safe).
+ * Live-C Tetris Plugin (100% libc-free, schema-migratable, libtcc -b safe).
  * Controls:
  *   Left / Right (or A / D) : Move piece (with DAS/ARR)
  *   Up / X / W              : Rotate clockwise (SRS wall kicks)
@@ -19,11 +19,6 @@
 #include "fastc.h"
 #include "oklab.h"
 #include "app_state.h"
-
-/* Preserve const and lvalue access without crossing array boundaries.
-   Pass only side-effect-free indices. */
-#define CELL(s, i) (*((i) < 256 ? &(s)->board[i] : (i) < 512 ? \
-                      &(s)->board_mid[(i)-256] : &(s)->board_end[(i)-512]))
 
 /* ============================ RNG & 7-Bag ============================ */
 internal u32 xorshift32(u32 *state) {
@@ -125,10 +120,10 @@ internal b32 board_apply_resize(App *app, AppState *st, i32 new_w, i32 new_h, i3
         i32 sy = new_h - old_h + y; /* bottom-anchor both boards */
         if (sy < 0) continue;
         for (i32 x = 0; x < copy_w; x++) {
-            next[sy * new_w + x] = CELL(st, y * old_w + x);
+            next[sy * new_w + x] = st->board[y * old_w + x];
         }
     }
-    for (i32 i = 0; i < 640; i++) CELL(st, i) = next[i];
+    for (i32 i = 0; i < 640; i++) st->board[i] = next[i];
 
     st->cfg_board_w = new_w;
     st->cfg_board_h = new_h;
@@ -178,7 +173,7 @@ internal b32 piece_fits(App *app, const AppState *st, i32 type, i32 rot, i32 px,
             i32 bx = px + rx;
             i32 by = py + ry;
             if (bx < 0 || bx >= board_w(app, st) || by >= board_h(app, st)) return 0;
-            if (by >= 0 && CELL(st, by * board_w(app, st) + bx) != 0) return 0;
+            if (by >= 0 && st->board[by * board_w(app, st) + bx] != 0) return 0;
         }
     }
     return 1;
@@ -242,7 +237,7 @@ internal void reset_game(App *app, AppState *st) {
     st->applied_board_h = st->cfg_board_h;
     st->applied_board_hidden = st->cfg_board_hidden;
     /* Gameplay tunables: defaults on (re)start; preserved across hot reload
-       by Marshal migration (appended fields zero-fill, refilled below). */
+       by schema migration (appended fields zero-fill, refilled below). */
     st->cfg_das_delay        = 0.150f;
     st->cfg_arr_rate         = 0.040f;
     st->cfg_soft_drop_rate   = 0.040f;
@@ -393,7 +388,7 @@ internal b32 detect_tspin(App *app, const AppState *st) {
     for (i32 i = 0; i < 4; ++i) {
         i32 x = cx + CORNERS[i][0];
         i32 y = cy + CORNERS[i][1];
-        if (x < 0 || x >= bw || y < 0 || y >= bh || CELL(st, y * bw + x) != 0) blocked++;
+        if (x < 0 || x >= bw || y < 0 || y >= bh || st->board[y * bw + x] != 0) blocked++;
     }
     return blocked >= 3;
 }
@@ -413,14 +408,14 @@ internal void commit_line_clear(App *app, AppState *st) {
         if ((st->clear_row_mask & (1u << y)) != 0u) continue;
         if (dst_y != y) {
             for (i32 x = 0; x < bw; x++) {
-                CELL(st, dst_y * bw + x) = CELL(st, y * bw + x);
+                st->board[dst_y * bw + x] = st->board[y * bw + x];
             }
         }
         dst_y--;
     }
     while (dst_y >= 0) {
         for (i32 x = 0; x < bw; x++) {
-            CELL(st, dst_y * bw + x) = 0;
+            st->board[dst_y * bw + x] = 0;
         }
         dst_y--;
     }
@@ -481,7 +476,7 @@ internal void lock_piece(App *app, AppState *st) {
             i32 bx = st->cur_x + rx;
             i32 by = st->cur_y + ry;
             if (bx >= 0 && bx < board_w(app, st) && by >= 0 && by < board_h(app, st)) {
-                CELL(st, by * board_w(app, st) + bx) = (u8)(st->cur_type + 1);
+                st->board[by * board_w(app, st) + bx] = (u8)(st->cur_type + 1);
                 if (by >= board_hidden(app, st)) any_visible = 1;
             }
         }
@@ -501,7 +496,7 @@ internal void lock_piece(App *app, AppState *st) {
     for (i32 y = 0; y < board_h(app, st); y++) {
         b32 full = 1;
         for (i32 x = 0; x < board_w(app, st); x++) {
-            if (CELL(st, y * board_w(app, st) + x) == 0) {
+            if (st->board[y * board_w(app, st) + x] == 0) {
                 full = 0;
                 break;
             }
@@ -870,7 +865,7 @@ internal void tetris_board_draw(App *app, DrawRect bounds, void *data) {
     b32 danger = 0;
     for (i32 y = ctx->hidden; y < Min(ctx->bh, ctx->hidden + 4); ++y) {
         for (i32 x = 0; x < ctx->bw; ++x) {
-            if (CELL(st, y * ctx->bw + x) != 0) {
+            if (st->board[y * ctx->bw + x] != 0) {
                 danger = 1;
                 break;
             }
@@ -922,7 +917,7 @@ internal void tetris_board_draw(App *app, DrawRect bounds, void *data) {
             continue;
         }
         for (i32 x = 0; x < ctx->bw; ++x) {
-            i32 val = CELL(st, y * ctx->bw + x);
+            i32 val = st->board[y * ctx->bw + x];
             if (val <= 0) continue;
             f32 boost = 0.0f;
             if (st->lock_flash_timer > 0.0f &&

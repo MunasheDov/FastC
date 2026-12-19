@@ -1446,7 +1446,7 @@ internal void mp_draw_folder_modal(App *app, AppState *st, const MediaAPI *m, co
         return;
     }
     if (descend_selected && descend_idx >= 0 && descend_idx < count) {
-        char next_path[256];
+        char next_path[512];
         usize bdir_len = (usize)cstr_len(v->browse_dir);
         if (bdir_len > 0 && v->browse_dir[bdir_len - 1] == '/') {
             cstr_fmt(next_path, sizeof(next_path), "%s%s", v->browse_dir, v->browse_entries[descend_idx]);
@@ -2077,7 +2077,7 @@ internal void mp_draw_sf_picker_modal(App *app, AppState *st, const MediaAPI *m,
         if (can_add) {
             mp_parent_dir(base_dir, sizeof(base_dir));
         }
-        char next_path[256];
+        char next_path[512];
         usize bdir_len = (usize)cstr_len(base_dir);
         if (bdir_len > 0 && base_dir[bdir_len - 1] == '/') {
             cstr_fmt(next_path, sizeof(next_path), "%s%s", base_dir, v->browse_entries[pick_idx]);

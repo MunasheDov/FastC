@@ -55,7 +55,7 @@ Notes:
    - `loc=file:line` and `code:` (`>`) pinpoint the exact crashing line.
    - `analysis:` decodes bounds region/size/overshoot/`AppState` field or signal `si_code`/NULL offset.
    - `bt:` lists the symbolized module call stack (`#0 callee -> #1 caller`).
-4. Fix the root cause in `apps/<name>/app.c` (and `app_state.h` if needed; keep `AppState` flat and pointer-free, inline fields <= 256 bytes).
+4. Fix the root cause in `apps/<name>/app.c` (and `app_state.h` if needed; `AppState` is parsed by FastC's native C11 flat-POD schema engine `host/schema.c` / `FCSC` v1: pointer-free POD structs, nested POD structs, `#define`/`enum` array bounds, comments, no 256-byte field limit, and optional `@schema_version(N)` / `@rename_from(old)` annotations).
 5. Re-run the exact failing input sequence to verify no crash and expected `dump state` output.
 
 ## 5. Guest rules & verification

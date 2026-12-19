@@ -1,16 +1,16 @@
 /*
- * Pure-data Marshal-migratable state for the Live-C Tetris plugin.
- * Keep flat Dependable C types (no macros/pointers) so Unravel/Marshal
- * can migrate live state across schema changes automatically.
+ * Pure-data migratable state for the Live-C Tetris plugin.
+ * Parsed by FastC's native C11 flat-POD schema engine (host/schema.c / FCSC v1)
+ * so live state migrates across schema changes automatically.
  *
  * Constant placement (no #defines in app logic):
  *  - Array capacities below are MAXIMA (compile-time, sized for the largest
  *    supported board/queue). Live dimensions are AppState cfg_board_*
  *    fields: changing them at runtime (eval) resizes the playfield within
  *    capacity — contents are re-laid out (bottom-anchored), live pieces and
- *    clear state reset. Marshal migrates both dims and contents.
+ *    clear state reset. Schema migration preserves both dims and contents.
  *  - Gameplay tunables (DAS/ARR/lock/clear timing) also live as AppState
- *    fields: Marshal-migrated across reloads, inspectable via `dump state`,
+ *    fields: migrated across reloads, inspectable via `dump state`,
  *    tweakable live via `eval`.
  */
 
@@ -18,10 +18,7 @@ typedef struct {
     /* Board cells, row-major at LIVE width (cfg_board_w). Capacity is the
        max board (20x32=640); only w*h cells are live. Default 10x22 with
        2 hidden spawn rows (cfg_board_hidden). */
-    /* Marshal inline members are limited to 256 bytes each. */
-    u8 board[256];
-    u8 board_mid[256];
-    u8 board_end[128];
+    u8 board[640];
 
     /* Active falling piece */
     i32  cur_type;        /* 0..6: I, O, T, S, Z, J, L */

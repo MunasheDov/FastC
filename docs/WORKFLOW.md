@@ -48,9 +48,9 @@ Linux graphical sessions require OpenGL 3.3 compatibility; headless sessions nee
 For post-layout drawing call `ui_custom_draw(app, widget, fn, &ctx, sizeof(ctx))` each frame (safely copies `ctx` into frame storage) or set `widget->custom_draw` and `widget->draw_data` to live state. The callback receives `(App *, DrawRect bounds, void *data)` after `draw` returns. Submit only `app_rect` and `app_text` commands in screen coordinates; they are clipped to the visible widget and drawn before its children. Fully clipped widgets skip the callback.
 
 ## Current versus planned architecture
-Current: split Host/Guest runtime using Host-compiled sealed Linux modules, Guest-side loading and Marshal migration, Host-owned window/audio and input history, co-loaded manifest plugins, and serialized snapshots. Recovery is not a complete log of external effects.
+Current: split Host/Guest runtime using Host-compiled sealed Linux modules, Guest-side loading and native C11 flat-POD schema migration (`host/schema.c` / `FCSC` v1), Host-owned window/audio and input history, co-loaded manifest plugins, and serialized snapshots. Recovery is not a complete log of external effects.
 
-Use `inspect state` for the Host's last committed AppState, even after Guest death. Inline fields must fit the original Marshal codec (256 bytes per field); split larger arrays explicitly. Multi-plugin manifests/commands and restrictive sandboxing remain future work. `HOT_RELOAD_ARCHITECTURE.md` is a target design, not implemented behavior.
+Use `inspect state` for the Host's last committed AppState, even after Guest death. `AppState` is parsed by FastC's native C11 flat-POD schema engine (`host/schema.c` / `FCSC` v1): pointer-free POD structs, nested POD structs, `#define`/`enum` array bounds, comments, no 256-byte field limit, and optional `@schema_version(N)` / `@rename_from(old)` annotations. Multi-plugin manifests/commands and restrictive sandboxing remain future work. `HOT_RELOAD_ARCHITECTURE.md` is a target design, not implemented behavior.
 
 ## Agent onboarding acceptance criteria
 - A small feature-tour plugin demonstrating settings, persistent state, layout/styles, interaction/input, audio and service requests; group advanced facilities rather than burdening the minimal demo.

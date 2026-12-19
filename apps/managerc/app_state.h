@@ -1,5 +1,5 @@
 typedef struct {
-    u8 path[256];
+    u8 path[512];
     i32 files_offset;
     i32 source_offset;
     i32 cursor;
@@ -27,7 +27,7 @@ typedef struct {
     i32 find_all;
     u8 query[256];
     u8 last_query[256];
-    u8 last_path[256];
+    u8 last_path[512];
     u64 tok_revision;
     i32 tok_total;
     i32 tok_keywords;
@@ -103,8 +103,8 @@ typedef struct {
     i32 decision_pad2;
     u64 decision_edit_fp;
     u64 decision_sel_mask;
-    u8 decision_note[128];
-    u8 pending_source_path[128];
+    u8 decision_note[256];
+    u8 pending_source_path[512];
     u64 applied_options_revision;
     i32 options_open;
     i32 opt_git_diff_style;

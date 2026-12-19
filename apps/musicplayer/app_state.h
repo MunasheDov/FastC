@@ -50,14 +50,14 @@ typedef struct {
     float opt_pos;
     float opt_crop_start;
     float opt_crop_end;
-    char picker_path[256];
-    char last_browse_sent[256];
-    char last_music_dir[256];
+    char picker_path[512];
+    char last_browse_sent[512];
+    char last_music_dir[512];
     char palette_query[128];
     char filter_buf[128];
     char last_filter_sent[128];
     char title_buf[256];
-    char upd_url_buf[256];
+    char upd_url_buf[1024];
     char upd_tok_buf[64];
     int upd_url_loaded;
     int last_play_source;
