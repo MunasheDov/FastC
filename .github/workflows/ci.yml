@@ -59,6 +59,7 @@ jobs:
         run: |
           cmake --preset native -DCMAKE_C_COMPILER_LAUNCHER=ccache
           cmake --build build/native --target build_tests all_apps -j$(nproc)
+          python3 scripts/check_binary_portability.py --elf bin/musicplayer
 
       - name: Run CTest suite (unit, integration & gates)
         id: ctest
@@ -109,7 +110,40 @@ jobs:
         run: |
           cmake --preset win64 -DCMAKE_C_COMPILER_LAUNCHER=ccache
           cmake --build build/win64 --target all_apps -j$(nproc)
-          x86_64-w64-mingw32-objdump -h bin/musicplayer.exe | grep -q '\.rsrc'
+          python3 scripts/check_binary_portability.py --pe bin/musicplayer.exe
+
+  linux-glibc217:
+    name: Linux GLIBC 2.17 portable build (manylinux2014)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Install header-only X11/GL/FreeType packages on host
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libx11-dev libgl-dev libfreetype-dev
+
+      - name: Build musicplayer inside manylinux2014 (GLIBC 2.17)
+        run: |
+          mkdir -p build/linux-glibc217 bin
+          docker run --rm --user "$(id -u):$(id -g)" \
+            -v "$PWD:/work" \
+            -v /usr/include/X11:/ext_inc/X11:ro \
+            -v /usr/include/GL:/ext_inc/GL:ro \
+            -v /usr/include/KHR:/ext_inc/KHR:ro \
+            -v /usr/include/freetype2:/ext_inc/freetype2:ro \
+            -w /work \
+            quay.io/pypa/manylinux2014_x86_64 \
+            bash -ec '
+              cmake -S . -B build/linux-glibc217 -G "Unix Makefiles" \
+                -DCMAKE_C_COMPILER=gcc \
+                -DFASTC_EXTRA_INC=/ext_inc
+              cmake --build build/linux-glibc217 --target app_musicplayer -j"$(nproc)"
+            '
+          python3 scripts/check_binary_portability.py --elf bin/musicplayer --max-glibc 2.17
+          ./bin/musicplayer --version
 
   wasm32:
     name: WASM32 freestanding build

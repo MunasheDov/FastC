@@ -402,7 +402,7 @@ These are bigger bets worth evaluating once Layers 0–3 are in place:
 | Option | Build Speed & Caching | Cross-Compile (Linux/Win64/FreeBSD/WASM) | Ecosystem & Agent Ergonomics | Verdict |
 | :--- | :--- | :--- | :--- | :--- |
 | **1. Keep CMake + Ninja + `ccache` + `lld` + `UNITY_BUILD`** | Very fast warm builds (seconds) | Requires `clang` + `mingw-w64` + `lld` + FreeBSD sysroot separately | Already working; universal; `compile_commands.json` native | **Best near-term (Layer 1)** — 80% of the win with 10% of the churn. |
-| **2. CMake + Ninja using `zig cc` as compiler** | Built-in Zig content-addressed cache + fast incremental | **Exceptional:** One ~50 MB download cross-compiles Linux (glibc *or* portable musl!), Win64 (`x86_64-windows-gnu`), FreeBSD, and `wasm32-freestanding` identically on any host | Keeps existing `CMakeLists.txt` & CTest intact; **must keep `libtcc`** for runtime hot-reload JIT | **Best medium-term upgrade** if you want painless FreeBSD + portable musl Linux + Win64 releases from one hermetic toolchain (note: verify `zig rc` / `windres` for `.rc` icons and LTO binary size parity first). |
+| **2. CMake + Ninja using `zig cc` as compiler** | Built-in Zig content-addressed cache + fast incremental | **Exceptional:** One ~50 MB download cross-compiles Linux **pinned to `GLIBC 2.17`** (`x86_64-linux-gnu.2.17` — NOT musl, so glibc GPU drivers load!), Win64 (`x86_64-windows-gnu`), Win32 (`x86-windows-gnu`), FreeBSD, and `wasm32-freestanding` identically on any host | Keeps existing `CMakeLists.txt` & CTest intact; **must keep `libtcc`** for runtime hot-reload JIT | **Best medium-term upgrade** — solves GingerBill/Dale Weiler's Linux `GLIBC` pinning problem in one flag without a CentOS 7 chroot (once `libX11`/`libGL`/`libfreetype` are `dlopen`'d). |
 | **3. Rewrite in `build.zig` or Meson** | Fast | `build.zig` excels at cross-compile; Meson matches CMake | Introduces a new language/DSL (`build.zig` churns across Zig versions); loses CTest ecosystem | **Not worth the migration cost** unless adopting Zig beyond build scripts. |
 
 #### Option C: Pre-Baked Hermetic CI Container (`ghcr.io/munashedov/fastc-ci`)
@@ -417,7 +417,58 @@ These are bigger bets worth evaluating once Layers 0–3 are in place:
 
 ---
 
-## Part V — Prioritized Execution Matrix
+## Part V — Binary Portability (Linux GLIBC, 32-bit, Windows XP) & Release Packaging
+
+### 5.1 Where FastC Stands vs. GingerBill & Dale Weiler's Linux Binary Compatibility Thesis
+
+- **What FastC already gets right (aligned with Dale Weiler's "static non-system + dynamic system"):**
+  - Zero containers, Flatpak, AppImage, or XDG Desktop Portal shims.
+  - All non-system libraries (Opus, zstd, Monocypher, codecs, native WAV/schema/PNG/UI) are statically linked with `-Wl,--gc-sections`.
+  - Optional system libraries (`libasound.so.2`, `libfontconfig.so.1`, `libXext.so.6`, `libcurl.so.4`, `libdbus-1.so.3`, `libfaad`) are already loaded dynamically via `dlopen()`.
+  - `bin/musicplayer`'s `DT_NEEDED` list is already down to just **5** shared libraries: `libX11.so.6`, `libGL.so.1`, `libm.so.6`, `libfreetype.so.6`, `libc.so.6`.
+- **Where FastC currently fails (the exact problem GingerBill calls out):**
+  - `objdump -T bin/musicplayer` (built on Ubuntu 22.04) binds to **`GLIBC_2.34`** (`__libc_start_main`, `pthread_create`, `pthread_join`, `pthread_once`, `dlopen`, `dlsym`, `dlclose`), **`GLIBC_2.33`** (`stat`, `fstat`, `fstatat`), **`GLIBC_2.29`** (`exp`, `exp2`, `log`, `pow`), **`GLIBC_2.28`** (`statx`), and **`GLIBC_2.27`** (`memfd_create`, `powf`, `expf`, `exp2f`). GitHub Actions `ubuntu-24.04` binds even higher.
+  - **Result:** Today's Linux release binary refuses to start on Debian 11 (`glibc 2.31`), Ubuntu 20.04 (`2.31`), RHEL/Rocky/Alma 8 (`2.28`), CentOS 7 (`2.17`), or older distros—even though **zero** of those symbols actually require glibc > 2.17 (`statx`/`memfd_create` already have syscall/fallback paths in `host/os_linux.c`).
+- **Why `musl` does NOT solve this for GUI apps:** GingerBill and Dale Weiler are right—statically linking `musl` breaks `dlopen()` of the host's glibc-linked GPU drivers (`libGL.so.1` / Mesa / NVIDIA), making it unusable for hardware-accelerated desktop apps.
+- **Recommended FastC solution (zero Zig dependency, zero CentOS-7 yum/chroot maintenance):**
+  1. **`dlopen()` the last 3 desktop libraries** (`libX11.so.6`, `libGL.so.1`, `libfreetype.so.6` — FastC already has `stb_truetype` and pure-CPU `SwCanvas` software fallbacks!). Also invoke `statx`/`memfd_create` via raw `syscall(SYS_...)` in `host/os_linux.c` so glibc 2.27/2.28 wrappers are never bound. This reduces `bin/musicplayer`'s `DT_NEEDED` to **only `libc.so.6` + `libm.so.6`** (plus `libpthread`/`libdl` on glibc < 2.34), and lets it launch in software mode even on minimal machines without `libGL.so.1` or `libfreetype.so.6`.
+  2. **Build Linux releases inside `quay.io/pypa/manylinux2014_x86_64` (`GLIBC 2.17`, 2013):** Maintained by PyPA with modern GCC + CMake already pre-installed (no compiling GCC/LLVM from source, no Zig dependency). Because X11/GL/FreeType are `dlopen`'d, the container only needs read-only header mounts from the GitHub runner host—no CentOS 7 `yum` packages required.
+  3. **Add a hard CI ELF gate (`objdump -T` / `readelf -V`):** Fail CI/release if any Linux release binary requires `GLIBC > 2.17` or unexpected `DT_NEEDED` entries.
+
+### 5.2 32-Bit Target Readiness (`i686` Linux & `win-x86` Windows)
+
+- **Effort: Low (~1–2 days) for standalone apps (`musicplayer`); Medium (~3–4 days) for split-Host `fastc`.**
+- **Already clean:** `include/base.h` handles 32-bit `usize`/`uptr`; all wire/shared structs (`FrameInput`, `MediaView`, `UpdaterView`, `ProjectView`, `FcWireHeader`, `prof_wire.h`) are fixed-width POD; all 50 Win32 `GetProcAddress` typedefs already carry `WINAPI`/`CALLBACK`; `zstddeclib` already caps `windowLogMax` to `25` (32 MB) on 32-bit; standalone `musicplayer` uses <6 MiB VA.
+- **Exact gaps to close:**
+  1. Add `win-x86` and `linux-x86` target tags in `CMakeLists.txt`, `cmake/FastCApp.cmake`, `host/updater.c`, `host/update_server.c`, and `tools/fc_release.c` (prevents 32-bit clients from self-updating to 64-bit binaries).
+  2. Omit `-Wl,--high-entropy-va` (64-bit PE only) on `win-x86`; add `cmake/toolchain-mingw32.cmake` (`i686-w64-mingw32-gcc` or `zig cc -target x86-windows-gnu`).
+  3. Define `-D_FILE_OFFSET_BITS=64` on 32-bit Linux (prevents 2 GiB `off_t` file cap in `os_linux.c` & codecs).
+  4. For 32-bit Linux split-Host `fastc`: reduce `SCRATCH_DEFAULT_RESERVE` (64 MiB → 8–16 MiB) and `GuestShared` SHM on 32-bit, add `__i386__` (`REG_EIP`/`REG_EBP`) crash-signal extraction in `host/os_linux.c:2438`, and link `-latomic` / `-march=i686`.
+
+### 5.3 Legacy Windows Readiness (Vista SP2 & Windows XP SP3 / NT 5.1)
+
+- **Windows 7 SP1 (`0x0601`):** Already supported today.
+- **Windows Vista SP2 (`0x0600`):** Trivial (~1 hour) once `d3d11.dll` is loaded dynamically.
+- **Windows XP SP3 (`0x0501`):** **Moderate (~3–5 days) for a full offline / LAN-updating `musicplayer.exe`:**
+  - *Already XP-friendly:* `musicplayer.exe` already links **`msvcrt.dll`** (not UCRT), already has a pure-CPU **GDI `CreateDIBSection` software renderer**, and already dynamically loads/falls back for `SHGetKnownFolderPath`, `dwmapi.dll`, `ITaskbarList3`, DPI APIs, and `FindFirstFileExW`.
+  - *Exact 6 XP blockers:*
+    1. **Dynamic `d3d11.dll`:** Remove static `-ld3d11 -ldxgi`, `LoadLibraryW(L"d3d11.dll")`, and fall through to our existing GDI software renderer (~3h; also improves resilience on Vista & broken Win7 GPUs!).
+    2. **Sync primitives (`host/os_win32.c`):** Replace Vista+ `SRWLOCK` / `CONDITION_VARIABLE` with `CRITICAL_SECTION` + Win32 Event emulation under `#if _WIN32_WINNT < 0x0600` (~0.5–1d).
+    3. **MinGW `InitOnceExecuteOnce`:** Currently pulled in by MinGW's `posix`-threads `libgcc`; build the XP target with `win32`-threads MinGW-w64 (`i686-w64-mingw32-gcc-win32`, subsystem `5.1`, `_WIN32_WINNT=0x0501`).
+    4. **`SetProcessDPIAware`:** Resolve via `GetProcAddress` in `host/backend_win32_d3d11.c:2567` (5 min).
+    5. **Audio (`WASAPI` is Vista+):** Add a clean **`waveOut` (`winmm.dll`)** fallback (~1–2d; works Win95 → Win11).
+    6. **Networking / TLS realism:** Add `ws2_32` fallback for `inet_ntop`/`inet_pton` (~2h). Note that **XP's `winhttp.dll` only supports TLS 1.0**, whereas GitHub Releases mandates TLS 1.2+. Recommended: support Ed25519-signed plain-HTTP LAN updates (still tamper-proof!) or manual downloads on XP rather than bundling a 300 KB third-party TLS stack + CA root store.
+
+### 5.4 Release Packaging & Artifact Naming Options
+
+Because the auto-updater (`musicplayer-manifest.txt`) is decoupled from manual downloads (it fetches `.zst`/`.zpatch` and swaps directly into whatever filename the user is running), release naming is purely a human-UX decision:
+- **Option 1 (Recommended — Versioned Triplet Archives Wrapping Clean Binaries):** Publish `musicplayer-0.2.5-win-x64.zip` (extracts clean **`musicplayer.exe`**) and `musicplayer-0.2.5-linux-x64.tar.gz` (extracts clean **`musicplayer`** with `+x` executable bit preserved!). Scales cleanly to `win-x86`, `win-x86-xp`, `linux-arm64`, `freebsd-x64`.
+- **Option 2 (Platform-Tagged Raw Executables):** Publish `musicplayer-win-x64.exe` and `musicplayer-linux-x64` (no version in filename; version in OS tooltip + `--version` + in-app badge). Zero unzip step, but keeps `-win-x64` suffix and loses `+x` on Linux downloads.
+- **Option 3 (Split Human Page vs. OTA Channel — Pairable with Option 1):** Keep only the 2–4 clean user archives on the tagged `musicplayer-vX.Y.Z` release page, and store `.zst`/`.zpatch`/`manifest.txt` updater files exclusively on the rolling `musicplayer-latest` channel release so the human download page stays spotless.
+
+---
+
+## Part VI — Prioritized Execution Matrix
 
 | Layer | Work Package | Effort | CI / Test Speedup | Reliability / Hardening Gain | Complexity / LOC Impact |
 | :--- | :--- | :---: | :---: | :---: | :---: |

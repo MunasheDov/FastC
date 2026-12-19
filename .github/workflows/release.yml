@@ -117,6 +117,7 @@ jobs:
           PRIMARY_URL: ${{ secrets.FC_UPDATE_PRIMARY_URL }}
           FASTC_BUDGET_SCALE: "2.0"
           FASTC_CCACHE: "1"
+          FASTC_LINUX_CONTAINER: "quay.io/pypa/manylinux2014_x86_64"
         run: |
           ARGS=(--publish --app "${{ matrix.app }}" --repo "${{ github.repository }}")
           if [ -n "${{ steps.key.outputs.path }}" ]; then

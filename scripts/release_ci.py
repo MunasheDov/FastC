@@ -135,11 +135,48 @@ def seed_previous_channel(repo: str, app: str, rel_dir: Path):
                 zst_dst.unlink()
 
 
+def build_linux_in_container(container: str, app: str, version: str,
+                             update_url: str, fallback_url: str, pubkey: str) -> Path:
+    build_dir = ROOT / "build" / "linux-glibc217"
+    build_dir.mkdir(parents=True, exist_ok=True)
+    (ROOT / "bin").mkdir(parents=True, exist_ok=True)
+    uid = os.getuid()
+    gid = os.getgid()
+    cmd = [
+        "docker", "run", "--rm",
+        "--user", f"{uid}:{gid}",
+        "-v", f"{ROOT}:/work",
+        "-w", "/work",
+    ]
+    for sub in ("X11", "GL", "KHR", "freetype2"):
+        host_inc = Path("/usr/include") / sub
+        if host_inc.is_dir():
+            cmd.extend(["-v", f"{host_inc}:/ext_inc/{sub}:ro"])
+    cmake_args = [
+        "cmake", "-S", ".", "-B", "build/linux-glibc217", "-G", "Unix Makefiles",
+        "-DCMAKE_C_COMPILER=gcc",
+        "-DFASTC_EXTRA_INC=/ext_inc",
+        f"-DFASTC_APP_VERSION={version}",
+        f"-DFASTC_UPDATE_URL={update_url}",
+        f"-DFASTC_UPDATE_FALLBACK_URL={fallback_url}",
+        f"-DFASTC_UPDATE_PUBKEY={pubkey}",
+    ]
+    build_cmd = " ".join(subprocess.list2cmdline([a]) for a in cmake_args)
+    build_cmd += f" && cmake --build build/linux-glibc217 --target app_{app} -j{os.cpu_count() or 4}"
+    cmd.extend([container, "bash", "-ec", build_cmd])
+    run(cmd)
+    out_path = ROOT / "bin" / app
+    run([sys.executable, str(ROOT / "scripts" / "check_binary_portability.py"),
+         "--elf", str(out_path), "--max-glibc", "2.17"])
+    return out_path
+
+
 def build_targets(info: dict, update_url: str, fallback_url: str, pubkey: str) -> dict[str, Path]:
     app = info["app"]
     version = info["version"]
     targets = info["targets"]
     built: dict[str, Path] = {}
+    linux_container = os.environ.get("FASTC_LINUX_CONTAINER", "").strip()
 
     native_preset = "native" if shutil.which("clang") else "native-cc"
     ccache_defs = ["-DCMAKE_C_COMPILER_LAUNCHER=ccache"] if shutil.which("ccache") else []
@@ -154,7 +191,7 @@ def build_targets(info: dict, update_url: str, fallback_url: str, pubkey: str) -
     # Always ensure native fc_release (and fastc for app tests) exist.
     run(["cmake", "--preset", native_preset, *cmake_defs])
     native_targets = ["fc_release"]
-    if "linux-x64" in targets:
+    if "linux-x64" in targets and not linux_container:
         native_targets.append(f"app_{app}")
     for test_name in info["test"]:
         if test_name == "test-recovery" or test_name.startswith(("test-musicplayer", "test-project", "test-plugins")):
@@ -166,16 +203,25 @@ def build_targets(info: dict, update_url: str, fallback_url: str, pubkey: str) -
     run(["cmake", "--build", "build/native", "--target", *native_targets, f"-j{os.cpu_count() or 4}"])
 
     if "linux-x64" in targets:
-        built["linux-x64"] = ROOT / "bin" / app
+        if linux_container:
+            built["linux-x64"] = build_linux_in_container(
+                linux_container, app, version, update_url, fallback_url, pubkey
+            )
+        else:
+            out_path = ROOT / "bin" / app
+            run([sys.executable, str(ROOT / "scripts" / "check_binary_portability.py"),
+                 "--elf", str(out_path)])
+            built["linux-x64"] = out_path
 
     if "win-x64" in targets:
         run(["cmake", "--preset", "win64", *cmake_defs])
         run(["cmake", "--build", "build/win64", "--target", f"app_{app}", f"-j{os.cpu_count() or 4}"])
         exe_path = ROOT / "bin" / f"{app}.exe"
-        if (ROOT / "apps" / app / "icon.rc").exists() and shutil.which("x86_64-w64-mingw32-objdump"):
-            hdrs = subprocess.check_output(["x86_64-w64-mingw32-objdump", "-h", str(exe_path)], text=True)
-            if ".rsrc" not in hdrs:
-                raise RuntimeError(f"{exe_path} is missing PE .rsrc section (icon/VERSIONINFO not linked!)")
+        if shutil.which("x86_64-w64-mingw32-objdump"):
+            pe_args = [sys.executable, str(ROOT / "scripts" / "check_binary_portability.py"), "--pe", str(exe_path)]
+            if not (ROOT / "apps" / app / "icon.rc").exists():
+                pe_args.append("--no-rsrc")
+            run(pe_args)
         built["win-x64"] = exe_path
 
     if "wasm" in targets:
