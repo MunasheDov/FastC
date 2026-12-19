@@ -285,12 +285,10 @@ def main() -> int:
 
         repo = args.repo or "owner/repo"
         github_manifest_url = f"https://github.com/{repo}/releases/download/{args.app}-latest/{args.app}-manifest.txt"
-        if args.primary_url:
-            update_url = args.primary_url
-            fallback_url = github_manifest_url
-        else:
-            update_url = github_manifest_url
-            fallback_url = ""
+        # Always bake GitHub Releases as the built-in default fallback so users can leave the
+        # override address blank (using GitHub automatically) or enter a custom server override.
+        update_url = args.primary_url or ""
+        fallback_url = github_manifest_url
 
         key_path = Path(args.key) if args.key else None
         pubkey = read_pubkey_from_keyfile(key_path) if (key_path and key_path.exists()) else ""

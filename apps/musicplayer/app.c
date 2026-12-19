@@ -1554,7 +1554,9 @@ internal void mp_draw_updater_modal(App *app, AppState *st) {
         rb->color = th->warn;
     }
 
-    const char *st_text = "Enter a signed manifest URL to check for updates.";
+    const char *st_text = uv->configured
+        ? "Click Check Now to check for signed releases."
+        : "Enter a signed manifest URL to check for updates.";
     DrawColor st_col = th->text_muted;
     char st_dyn[192];
     if (uv->state == UPDATER_CHECKING) {
@@ -1604,8 +1606,11 @@ internal void mp_draw_updater_modal(App *app, AppState *st) {
         n_lbl->flags |= UI_ELLIPSIS;
     }
 
-    /* Editable Feed URL or IP:PORT (auto-expands host[:port] -> /musicplayer/manifest.txt) */
-    UIWidget *ulbl = ui_label(app, "mp_upd_url_lbl", "Update Server Address or URL (paste IP:PORT, hostname, or full URL):");
+    /* Editable Feed URL override (blank uses baked default GitHub Releases feed). */
+    UIWidget *ulbl = ui_label(app, "mp_upd_url_lbl", "%s",
+        uv->fallback_url[0]
+            ? "Custom Update Server Override (leave blank for default GitHub Releases):"
+            : "Update Server Address or URL (paste IP:PORT, hostname, or full URL):");
     ulbl->font_px = 12.0f;
     ulbl->color = th->text_dim;
 
@@ -1642,6 +1647,11 @@ internal void mp_draw_updater_modal(App *app, AppState *st) {
 
     if (uv->active_source_url[0]) {
         UIWidget *src_l = ui_label(app, "mp_upd_src", "Source: %s", uv->active_source_url);
+        src_l->flags |= UI_MONO | UI_ELLIPSIS;
+        src_l->font_px = 11.5f;
+        src_l->color = th->text_dim;
+    } else if (uv->fallback_url[0]) {
+        UIWidget *src_l = ui_label(app, "mp_upd_src", "Default: %s", uv->fallback_url);
         src_l->flags |= UI_MONO | UI_ELLIPSIS;
         src_l->font_px = 11.5f;
         src_l->color = th->text_dim;

@@ -8,6 +8,9 @@ function(fastc_parse_app_conf conf_path prefix)
     set(_targets "")
     set(_services "")
     set(_test "")
+    set(_update_url "")
+    set(_update_fallback_url "")
+    set(_update_pubkey "")
 
     if(EXISTS "${conf_path}")
         file(STRINGS "${conf_path}" _lines)
@@ -49,6 +52,12 @@ function(fastc_parse_app_conf conf_path prefix)
                     set(_services "${_clean}")
                 elseif(_k STREQUAL "test")
                     set(_test "${_v}")
+                elseif(_k STREQUAL "update_url")
+                    set(_update_url "${_v}")
+                elseif(_k STREQUAL "update_fallback_url")
+                    set(_update_fallback_url "${_v}")
+                elseif(_k STREQUAL "update_pubkey")
+                    set(_update_pubkey "${_v}")
                 endif()
             endif()
         endforeach()
@@ -59,8 +68,11 @@ function(fastc_parse_app_conf conf_path prefix)
     set(${prefix}_VERSION  "${_version}"  PARENT_SCOPE)
     set(${prefix}_RELEASE  "${_release}"  PARENT_SCOPE)
     set(${prefix}_TARGETS  "${_targets}"  PARENT_SCOPE)
-    set(${prefix}_SERVICES "${_services}" PARENT_SCOPE)
-    set(${prefix}_TEST     "${_test}"     PARENT_SCOPE)
+    set(${prefix}_SERVICES            "${_services}"            PARENT_SCOPE)
+    set(${prefix}_TEST                "${_test}"                PARENT_SCOPE)
+    set(${prefix}_UPDATE_URL          "${_update_url}"          PARENT_SCOPE)
+    set(${prefix}_UPDATE_FALLBACK_URL "${_update_fallback_url}" PARENT_SCOPE)
+    set(${prefix}_UPDATE_PUBKEY       "${_update_pubkey}"       PARENT_SCOPE)
 endfunction()
 
 function(fastc_add_standalone_app app_name)
@@ -182,13 +194,29 @@ function(fastc_add_standalone_app app_name)
         target_link_libraries(${_target} PRIVATE fc_updater_opt)
     endif()
 
+    if(NOT FASTC_UPDATE_URL STREQUAL "")
+        set(_eff_upd_url "${FASTC_UPDATE_URL}")
+    else()
+        set(_eff_upd_url "${_APP_UPDATE_URL}")
+    endif()
+    if(NOT FASTC_UPDATE_FALLBACK_URL STREQUAL "")
+        set(_eff_upd_fb "${FASTC_UPDATE_FALLBACK_URL}")
+    else()
+        set(_eff_upd_fb "${_APP_UPDATE_FALLBACK_URL}")
+    endif()
+    if(NOT FASTC_UPDATE_PUBKEY STREQUAL "")
+        set(_eff_upd_pk "${FASTC_UPDATE_PUBKEY}")
+    else()
+        set(_eff_upd_pk "${_APP_UPDATE_PUBKEY}")
+    endif()
+
     target_compile_definitions(${_target} PRIVATE
         "FASTC_APP_NAME=\"${app_name}\""
         "FASTC_APP_VERSION=\"${_ver}\""
-        "FASTC_UPDATE_URL=\"${FASTC_UPDATE_URL}\""
-        "FASTC_UPDATE_FALLBACK_URL=\"${FASTC_UPDATE_FALLBACK_URL}\""
+        "FASTC_UPDATE_URL=\"${_eff_upd_url}\""
+        "FASTC_UPDATE_FALLBACK_URL=\"${_eff_upd_fb}\""
         "FASTC_UPDATE_TOKEN=\"${FASTC_UPDATE_TOKEN}\""
-        "FASTC_UPDATE_PUBKEY=\"${FASTC_UPDATE_PUBKEY}\""
+        "FASTC_UPDATE_PUBKEY=\"${_eff_upd_pk}\""
     )
 
     if(FASTC_TARGET_PLATFORM STREQUAL "win-x64")
