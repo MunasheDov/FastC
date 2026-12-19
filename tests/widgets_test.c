@@ -581,6 +581,67 @@ static void test_command_palette_ex_widgets_and_history(void) {
     fastc_end(&app);
     assert(open == 1 && r.query_changed == 1 && s8_eq(s8_from_cstr(query), s8_lit("vol")));
 
+    /* Frame 6: clear query; click the LEFT LABEL of the dropdown row (full-row interactive!) -> opens dropdown! */
+    query[0] = '\0';
+    in = make_input(800, 600);
+    fastc_begin(&app, &in, NULL);
+    r = ui_command_palette_ex(&app, "cpex", &open, query, sizeof(query), &sel, items, 4, NULL);
+    fastc_end(&app);
+    assert(fastc_find_widget_center(&app, "cpex__l3", &cx, &cy));
+    in = make_input(800, 600);
+    in.mouse_x = (f32)cx;
+    in.mouse_y = (f32)cy;
+    in.mouse_went_down = (1u << MOUSE_BUTTON_LEFT);
+    in.mouse_held = (1u << MOUSE_BUTTON_LEFT);
+    fastc_begin(&app, &in, NULL);
+    r = ui_command_palette_ex(&app, "cpex", &open, query, sizeof(query), &sel, items, 4, NULL);
+    fastc_end(&app);
+    assert(ui_dropdown_is_open(&app) == 1);
+
+    /* Frame 7: render open dropdown menu and verify option is clickable (strictly above modal layer!). */
+    in = make_input(800, 600);
+    fastc_begin(&app, &in, NULL);
+    r = ui_command_palette_ex(&app, "cpex", &open, query, sizeof(query), &sel, items, 4, NULL);
+    fastc_end(&app);
+    assert(fastc_find_widget_center(&app, "cpex__dd40:One", &cx, &cy));
+
+    /* Smart wheel-routing heuristic: claiming scroll wheel locks slider wheel until mouse moves >= 6px! */
+    in = make_input(800, 600);
+    press_key(&in, KEY_ESCAPE); /* close dropdown */
+    fastc_begin(&app, &in, NULL);
+    r = ui_command_palette_ex(&app, "cpex", &open, query, sizeof(query), &sel, items, 4, NULL);
+    fastc_end(&app);
+    assert(fastc_find_widget_center(&app, "cpex__sl30", &cx, &cy));
+    f32 vol_before = vol_val;
+    in = make_input(800, 600);
+    in.time_ns = 1000000000ULL;
+    in.mouse_x = (f32)cx;
+    in.mouse_y = (f32)cy;
+    fastc_begin(&app, &in, NULL);
+    ui_scroll_claim_wheel(&app); /* simulate active list scroll gesture */
+    r = ui_command_palette_ex(&app, "cpex", &open, query, sizeof(query), &sel, items, 4, NULL);
+    fastc_end(&app);
+    in = make_input(800, 600);
+    in.time_ns = 1050000000ULL; /* 50ms later, stationary mouse over slider while scroll-locked */
+    in.mouse_x = (f32)cx;
+    in.mouse_y = (f32)cy;
+    in.wheel_y = 2.0f;
+    fastc_begin(&app, &in, NULL);
+    r = ui_command_palette_ex(&app, "cpex", &open, query, sizeof(query), &sel, items, 4, NULL);
+    fastc_end(&app);
+    assert(vol_val == vol_before); /* slider MUST NOT steal wheel during active scroll! */
+
+    /* Moving mouse >= 6px onto slider releases lock so wheel adjusts slider! */
+    in = make_input(800, 600);
+    in.time_ns = 1060000000ULL;
+    in.mouse_x = (f32)(cx + 8);
+    in.mouse_y = (f32)cy;
+    in.wheel_y = 1.0f;
+    fastc_begin(&app, &in, NULL);
+    r = ui_command_palette_ex(&app, "cpex", &open, query, sizeof(query), &sel, items, 4, NULL);
+    fastc_end(&app);
+    assert(vol_val > vol_before);
+
     fastc_shutdown(&app);
 }
 

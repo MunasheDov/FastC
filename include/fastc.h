@@ -228,6 +228,15 @@ b32 ui_pointer_in_floating(App *);
 b32 ui_pointer_in_popup(App *);
 /* Non-zero if a ui_dropdown popup menu is currently open (or was open at frame start). */
 b32 ui_dropdown_is_open(App *);
+/* Programmatically open or close a ui_dropdown widget (e.g. clicking its full parent row). */
+void ui_dropdown_toggle(App *, UIWidget *);
+/* Non-zero if the currently hovered interactive widget is a slider. */
+b32 ui_hover_is_slider(App *);
+/* Smart scroll-wheel ownership: scroll containers call ui_scroll_claim_wheel() when consuming
+ * wheel events; child wheel-capable widgets (sliders) yield wheel while locked until the user
+ * intentionally moves the pointer or pauses scrolling (~350 ms). */
+void ui_scroll_claim_wheel(App *);
+b32 ui_scroll_wheel_locked(App *);
 /* Non-zero if an interactive UI widget currently has pointer hover. */
 b32 ui_has_hover(App *);
 /* Non-zero if any textbox (or specifically `w`) currently has keyboard focus. */

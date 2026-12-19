@@ -147,6 +147,7 @@ typedef struct {
     b32 mode_btn_clicked;
     b32 query_changed;
     b32 enter_unhandled;         /* Enter pressed with 0 matches (e.g. direct URI) */
+    b32 animating;               /* 1 while smooth scroll is settling */
 } UIPaletteResult;
 
 UIPaletteResult ui_command_palette_ex(App *app, const char *key, b32 *open_flag,

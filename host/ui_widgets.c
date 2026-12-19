@@ -737,10 +737,12 @@ UIVListResult ui_vlist_update(App *app, UIVListState *st,
     if (st->selected < -1) st->selected = -1;
 
     if (can_interact && app->input.wheel_y != 0.0f &&
-        uiw_rect_contains(list_rect, app->input.mouse_x, app->input.mouse_y)) {
+        uiw_rect_contains(list_rect, app->input.mouse_x, app->input.mouse_y) &&
+        !(ui_hover_is_slider(app) && !ui_scroll_wheel_locked(app))) {
         f32 lines = get_scroll_lines(&app->input, Max(1, res.vis_rows));
         st->target_px = Clamp(0.0f, st->target_px - app->input.wheel_y * lines * (f32)rh, max_px);
         app->input.wheel_y = 0.0f;
+        ui_scroll_claim_wheel(app);
     }
 
     if (can_interact && allow_keys && !ui_has_text_focus(app)) {
@@ -794,20 +796,23 @@ UIVListResult ui_vlist_update(App *app, UIVListState *st,
 #define UIW_PALETTE_HIST_STR  128
 
 typedef struct {
-    const App *app;
-    u64        key_hash;
-    i32        scroll_top;
-    b32        dragging_sb;
-    f32        drag_grab_y;
-    DrawRect   sb_bounds;
-    b32        has_sb_bounds;
-    i32        active_slider_id;
+    const App    *app;
+    u64           key_hash;
+    UIVListState  vlist;
+    i32           sb_drag_mode;
+    i32           active_slider_id;
+    /* Cached fuzzy filter results (avoids re-scoring every frame while scrolling/hovering) */
+    u64           cache_qhash;
+    i32           cache_item_count;
+    b32           cache_prefiltered;
+    i32           cache_match_count;
+    i32           cache_order[FASTC_PALETTE_MAX_ITEMS];
     /* Bounded command/query history (Back / Forward) */
-    char       hist[UIW_PALETTE_HIST_CAP][UIW_PALETTE_HIST_STR];
-    i32        hist_count;
-    i32        hist_pos; /* 0..hist_count; hist_pos == hist_count means live draft */
-    char       hist_draft[UIW_PALETTE_HIST_STR];
-    b32        hist_in_nav;
+    char          hist[UIW_PALETTE_HIST_CAP][UIW_PALETTE_HIST_STR];
+    i32           hist_count;
+    i32           hist_pos; /* 0..hist_count; hist_pos == hist_count means live draft */
+    char          hist_draft[UIW_PALETTE_HIST_STR];
+    b32           hist_in_nav;
 } UIPaletteState;
 
 static UIPaletteState g_palette_states[UIW_PALETTE_STATE_CAP];
@@ -878,20 +883,15 @@ static b32 uiw_palette_hist_step(UIPaletteState *ps, i32 dir, char *query_buf, i
 }
 
 typedef struct {
-    UIPaletteState *ps;
-    f32             thumb_frac;
-    f32             scroll_frac;
-    b32             hot;
-    b32             dragging;
+    f32 thumb_frac;
+    f32 scroll_frac;
+    b32 hot;
+    b32 dragging;
 } UIPaletteSbDraw;
 
 static void uiw_draw_palette_scrollbar(App *app, DrawRect bounds, void *raw) {
     const UIPaletteSbDraw *d = (const UIPaletteSbDraw *)raw;
     if (!d || bounds.w <= 0 || bounds.h <= 0) return;
-    if (d->ps) {
-        d->ps->sb_bounds = bounds;
-        d->ps->has_sb_bounds = 1;
-    }
     const UITheme *th = ui_theme();
     app_rect(app, (f32)bounds.x, (f32)bounds.y, (f32)bounds.w, (f32)bounds.h, th->sunken_bg);
     f32 th_px = Max(22.0f, (f32)bounds.h * Clamp(0.05f, d->thumb_frac, 1.0f));
@@ -945,6 +945,7 @@ UIPaletteResult ui_command_palette_ex(App *app, const char *key, b32 *open_flag,
     res.mode_btn_clicked = 0;
     res.query_changed = 0;
     res.enter_unhandled = 0;
+    res.animating = 0;
 
     if (!app || !open_flag || !*open_flag || !query_buf || query_cap <= 0) {
         return res;
@@ -960,8 +961,9 @@ UIPaletteResult ui_command_palette_ex(App *app, const char *key, b32 *open_flag,
     b32 has_mode_btn = (cfg && cfg->mode_btn_label && cfg->mode_btn_label[0]) ? 1 : 0;
 
     if (!ui_modal_begin(app, base, pal_w, pal_max_h, title, open_flag)) {
-        ps->dragging_sb = 0;
-        ps->scroll_top = 0;
+        ps->sb_drag_mode = 0;
+        ps->vlist.scroll_px = 0.0f;
+        ps->vlist.target_px = 0.0f;
         ps->hist_pos = ps->hist_count;
         ps->hist_in_nav = 0;
         return res;
@@ -1052,11 +1054,13 @@ UIPaletteResult ui_command_palette_ex(App *app, const char *key, b32 *open_flag,
     if (hist_nav_back && uiw_palette_hist_step(ps, -1, query_buf, query_cap)) {
         res.query_changed = 1;
         if (selected_idx) *selected_idx = 0;
-        ps->scroll_top = 0;
+        ps->vlist.scroll_px = 0.0f;
+        ps->vlist.target_px = 0.0f;
     } else if (hist_nav_fwd && uiw_palette_hist_step(ps, +1, query_buf, query_cap)) {
         res.query_changed = 1;
         if (selected_idx) *selected_idx = 0;
-        ps->scroll_top = 0;
+        ps->vlist.scroll_px = 0.0f;
+        ps->vlist.target_px = 0.0f;
     }
 
     char tb_k[64];
@@ -1068,7 +1072,7 @@ UIPaletteResult ui_command_palette_ex(App *app, const char *key, b32 *open_flag,
     tb->background = th->sunken_bg;
     tb->border = th->border;
     tb->color = th->text;
-    tb->radius = 4.0f;
+    tb->radius = 0.0f;
 
     UISignal tb_sig = ui_signal(app, tb);
     if (tb_sig.changed) {
@@ -1076,13 +1080,17 @@ UIPaletteResult ui_command_palette_ex(App *app, const char *key, b32 *open_flag,
         ps->hist_pos = ps->hist_count;
         ps->hist_in_nav = 0;
         if (selected_idx) *selected_idx = 0;
-        ps->scroll_top = 0;
+        ps->vlist.scroll_px = 0.0f;
+        ps->vlist.target_px = 0.0f;
     }
 
-    /* Filter after ui_textbox so text typed on the same frame as Enter takes effect immediately. */
+    /* Filter after ui_textbox (cached by query hash + item_count so scrolling/hovering is O(1)). */
     i32 qlen = (i32)cstr_len(query_buf);
-    i32 order[FASTC_PALETTE_MAX_ITEMS];
-    i32 scores[FASTC_PALETTE_MAX_ITEMS];
+    u64 qhash = uiw_hash_key(query_buf);
+    b32 cache_valid = (!prefiltered && ps->cache_prefiltered == prefiltered &&
+                       ps->cache_qhash == qhash && ps->cache_item_count == item_count &&
+                       ps->cache_match_count >= 0 && ps->cache_match_count <= FASTC_PALETTE_MAX_ITEMS) ? 1 : 0;
+    i32 *order = ps->cache_order;
     i32 match_count = 0;
 
     if (items && item_count > 0) {
@@ -1090,9 +1098,15 @@ UIPaletteResult ui_command_palette_ex(App *app, const char *key, b32 *open_flag,
             match_count = Min(item_count, FASTC_PALETTE_MAX_ITEMS);
             for (i32 i = 0; i < match_count; ++i) {
                 order[i] = i;
-                scores[i] = 0;
             }
+            ps->cache_prefiltered = 1;
+            ps->cache_match_count = match_count;
+            ps->cache_item_count = item_count;
+            ps->cache_qhash = qhash;
+        } else if (cache_valid) {
+            match_count = ps->cache_match_count;
         } else {
+            i32 scores[FASTC_PALETTE_MAX_ITEMS];
             for (i32 i = 0; i < item_count; i++) {
                 const char *lbl = items[i].label ? items[i].label : "";
                 const char *cat = items[i].category ? items[i].category : "";
@@ -1144,7 +1158,14 @@ UIPaletteResult ui_command_palette_ex(App *app, const char *key, b32 *open_flag,
                     order[pos] = i;
                 }
             }
+            ps->cache_prefiltered = 0;
+            ps->cache_qhash = qhash;
+            ps->cache_item_count = item_count;
+            ps->cache_match_count = match_count;
         }
+    } else {
+        ps->cache_match_count = 0;
+        ps->cache_item_count = 0;
     }
 
     if (has_mode_btn) {
@@ -1190,23 +1211,30 @@ UIPaletteResult ui_command_palette_ex(App *app, const char *key, b32 *open_flag,
         sub->color = th->text_muted;
     }
 
-    /* Compute exact visible row count from actual modal height so bottom rows never clip. */
+    /* Exact card/list viewport geometry for unified smooth ui_vlist_update() scrolling. */
+    i32 sw = Max(0, app->input.screen_w);
     i32 sh = Max(0, app->input.screen_h);
+    f32 card_w = Min(pal_w, Max(120.0f, (f32)sw - 32.0f));
     f32 card_h = Min(pal_max_h, Max(120.0f, (f32)sh - 32.0f));
+    if (sw > 0 && card_w > (f32)sw) card_w = (f32)sw;
     if (sh > 0 && card_h > (f32)sh) card_h = (f32)sh;
-    /* Chrome: 36 (hdr) + 1 (sep) + 24 (body pad) + tb_h + (has_sub ? 26 : 0) + 8 (gap) + 1 (sep) + 8 (gap) */
-    i32 chrome_h = 78 + tb_h + (has_sub ? 26 : 0);
-    i32 list_avail = Max(row_h, (i32)card_h - chrome_h);
+    i32 card_x = Max(0, (i32)(((f32)sw - card_w) * 0.5f));
+    i32 card_y = Max(0, (i32)(((f32)sh - card_h) * 0.5f));
+    /* Top chrome above list: 36 (hdr) + 1 (sep) + 12 (body top pad) + tb_h + (has_sub ? 26 : 0) + 8 + 1 + 8 */
+    i32 top_chrome = 66 + tb_h + (has_sub ? 26 : 0);
+    i32 list_avail = Max(row_h, (i32)card_h - top_chrome - 12);
     i32 row_step = row_h + 2;
-    i32 max_vis = Clamp(1, (list_avail + 2) / Max(1, row_step), 10);
-    i32 max_scroll = Max(0, match_count - max_vis);
-    ps->scroll_top = Clamp(0, ps->scroll_top, max_scroll);
+    i32 max_vis = Max(1, list_avail / Max(1, row_step));
+    b32 show_sb = ((f32)match_count * (f32)row_step > (f32)list_avail + 0.5f) ? 1 : 0;
+    DrawRect list_rect = draw_rect(card_x + 12, card_y + top_chrome,
+                                   Max(20, (i32)card_w - 24), list_avail);
 
     i32 sel = selected_idx ? *selected_idx : 0;
     b32 kb_moved = 0;
     if (match_count <= 0) {
         sel = 0;
-        ps->scroll_top = 0;
+        ps->vlist.scroll_px = 0.0f;
+        ps->vlist.target_px = 0.0f;
     } else {
         sel = Clamp(0, sel, match_count - 1);
         if (!dd_open) {
@@ -1232,23 +1260,22 @@ UIPaletteResult ui_command_palette_ex(App *app, const char *key, b32 *open_flag,
                 uiw_clear_key_down(app, KEY_PAGEUP);
             }
             if (kb_moved) {
-                if (sel < ps->scroll_top) ps->scroll_top = sel;
-                else if (sel >= ps->scroll_top + max_vis) ps->scroll_top = sel - max_vis + 1;
-                ps->scroll_top = Clamp(0, ps->scroll_top, max_scroll);
-            }
-            if (app->input.wheel_y != 0.0f) {
-                f32 lines = get_scroll_lines(&app->input, max_vis);
-                f32 raw_d = -app->input.wheel_y * lines;
-                i32 delta = (i32)(raw_d >= 0.0f ? (raw_d + 0.5f) : (raw_d - 0.5f));
-                if (delta == 0) delta = (app->input.wheel_y < 0.0f) ? 1 : -1;
-                ps->scroll_top = Clamp(0, ps->scroll_top + delta, max_scroll);
-                app->input.wheel_y = 0.0f;
+                ui_vlist_ensure_visible(&ps->vlist, sel, match_count, row_step, (f32)list_avail);
             }
         }
     }
     if (selected_idx) *selected_idx = sel;
     if (match_count > 0) {
         res.highlighted_id = items[order[sel]].id;
+    }
+
+    UIVListResult vr = ui_vlist_update(app, &ps->vlist, match_count, row_step, (f32)list_avail,
+                                       list_rect, show_sb ? 10 : 0, !dd_open, 0,
+                                       &ps->sb_drag_mode, 1);
+    res.animating = vr.animating;
+    b32 dragging_sb = vr.thumb.dragging ? 1 : 0;
+    if (vr.thumb.hot || vr.thumb.dragging) {
+        ui_set_cursor(app, UI_CURSOR_HAND);
     }
 
     /* Keyboard interaction on the highlighted item (Enter / Left-Right nudge on inline settings). */
@@ -1262,6 +1289,7 @@ UIPaletteResult ui_command_palette_ex(App *app, const char *key, b32 *open_flag,
                     ? hi_it->float_step : ((hi_it->float_max - hi_it->float_min) * 0.05f);
                 f32 nv = Clamp(hi_it->float_min, *hi_it->float_val + (f32)nudge * step, hi_it->float_max);
                 if (nv != *hi_it->float_val) {
+                    undo_push(app, hi_it->float_val, sizeof(*hi_it->float_val));
                     *hi_it->float_val = nv;
                     res.changed_id = hi_it->id;
                     res.slider_released_id = hi_it->id;
@@ -1277,8 +1305,9 @@ UIPaletteResult ui_command_palette_ex(App *app, const char *key, b32 *open_flag,
                 did_trigger = 1;
                 uiw_palette_hist_push(ps, qlen > 0 ? query_buf : hi_it->label);
                 *open_flag = 0;
-                ps->dragging_sb = 0;
-                ps->scroll_top = 0;
+                ps->sb_drag_mode = 0;
+                ps->vlist.scroll_px = 0.0f;
+                ps->vlist.target_px = 0.0f;
             } else if (hi_it->kind == UI_PAL_TOGGLE && hi_it->bool_val) {
                 undo_push(app, hi_it->bool_val, sizeof(*hi_it->bool_val));
                 *hi_it->bool_val = !(*hi_it->bool_val);
@@ -1303,42 +1332,6 @@ UIPaletteResult ui_command_palette_ex(App *app, const char *key, b32 *open_flag,
     uiw_subkey(sep_k, sizeof(sep_k), base, "__sep");
     ui_separator_h(app, sep_k);
 
-    /* Scrollbar interaction (computed before row rendering so scroll_top is immediate with 0-frame lag). */
-    b32 show_sb = (match_count > max_vis) ? 1 : 0;
-    if (!show_sb || !mouse_button_is_held(&app->input, MOUSE_BUTTON_LEFT)) {
-        ps->dragging_sb = 0;
-    }
-    if (!dd_open && show_sb && ps->has_sb_bounds && ps->sb_bounds.h > 0) {
-        DrawRect sb = ps->sb_bounds;
-        f32 track_y = (f32)sb.y;
-        f32 track_h = (f32)sb.h;
-        f32 thumb_h = Max(22.0f, track_h * ((f32)max_vis / (f32)match_count));
-        if (thumb_h > track_h) thumb_h = track_h;
-        f32 travel = Max(1.0f, track_h - thumb_h);
-        f32 thumb_y = track_y + travel * ((f32)ps->scroll_top / (f32)Max(1, max_scroll));
-        f32 mx = app->input.mouse_x;
-        f32 my = app->input.mouse_y;
-        b32 in_sb = (mx >= (f32)sb.x - 2.0f && mx <= (f32)(sb.x + sb.w) + 2.0f &&
-                     my >= track_y && my <= track_y + track_h) ? 1 : 0;
-        if (in_sb && mouse_button_went_down(&app->input, MOUSE_BUTTON_LEFT)) {
-            ps->dragging_sb = 1;
-            if (my >= thumb_y && my <= thumb_y + thumb_h) {
-                ps->drag_grab_y = my - thumb_y;
-            } else {
-                ps->drag_grab_y = thumb_h * 0.5f;
-                f32 t = Clamp(0.0f, (my - track_y - ps->drag_grab_y) / travel, 1.0f);
-                ps->scroll_top = Clamp(0, (i32)(t * (f32)max_scroll + 0.5f), max_scroll);
-            }
-        }
-        if (ps->dragging_sb && mouse_button_is_held(&app->input, MOUSE_BUTTON_LEFT)) {
-            f32 t = Clamp(0.0f, (my - track_y - ps->drag_grab_y) / travel, 1.0f);
-            ps->scroll_top = Clamp(0, (i32)(t * (f32)max_scroll + 0.5f), max_scroll);
-            ui_set_cursor(app, UI_CURSOR_HAND);
-        } else if (in_sb) {
-            ui_set_cursor(app, UI_CURSOR_HAND);
-        }
-    }
-
     char brow_k[64];
     uiw_subkey(brow_k, sizeof(brow_k), base, "__brow");
     UIWidget *brow = ui_row(app, brow_k);
@@ -1354,6 +1347,7 @@ UIPaletteResult ui_command_palette_ex(App *app, const char *key, b32 *open_flag,
     list->height = ui_fill();
     list->padding = 0.0f;
     list->gap = 2.0f;
+    list->scroll_y = (f32)vr.scroll_offset_px;
     ui_begin(app, list);
 
     b32 mouse_moved = (app->input.mouse_dx != 0.0f || app->input.mouse_dy != 0.0f) ? 1 : 0;
@@ -1369,8 +1363,8 @@ UIPaletteResult ui_command_palette_ex(App *app, const char *key, b32 *open_flag,
         empty->flags |= UI_ALIGN_CENTER;
         empty->color = th->text_muted;
     } else {
-        i32 start = Clamp(0, ps->scroll_top, max_scroll);
-        i32 end = Min(match_count, start + max_vis);
+        i32 start = Clamp(0, vr.first_row, match_count);
+        i32 end = Clamp(start, vr.end_row, match_count);
         for (i32 r = start; r < end; r++) {
             const UIPaletteItem *it = &items[order[r]];
             b32 is_sel = (r == sel);
@@ -1385,7 +1379,7 @@ UIPaletteResult ui_command_palette_ex(App *app, const char *key, b32 *open_flag,
             row->pad_x = 8.0f;
             row->pad_y = 2.0f;
             row->gap = 8.0f;
-            row->radius = 3.0f;
+            row->radius = 0.0f; /* zero SDF shader switches per row */
             row->background = is_sel ? th->row_selected : th->popup_bg;
             row->bg_hot = th->row_hover;
             row->bg_active = th->chrome_active_bg;
@@ -1393,7 +1387,7 @@ UIPaletteResult ui_command_palette_ex(App *app, const char *key, b32 *open_flag,
 
             if (it->kind == UI_PAL_ACTION) {
                 UISignal rsig = ui_signal(app, row);
-                if (rsig.hovered && !ps->dragging_sb && !dd_open) {
+                if (rsig.hovered && !dragging_sb && !dd_open) {
                     ui_set_cursor(app, UI_CURSOR_HAND);
                     if (mouse_moved && selected_idx) {
                         *selected_idx = r;
@@ -1401,13 +1395,14 @@ UIPaletteResult ui_command_palette_ex(App *app, const char *key, b32 *open_flag,
                         res.highlighted_id = it->id;
                     }
                 }
-                if (rsig.clicked && !ps->dragging_sb && !dd_open && !did_trigger) {
+                if (rsig.clicked && !dragging_sb && !dd_open && !did_trigger) {
                     res.triggered_id = it->id;
                     did_trigger = 1;
                     uiw_palette_hist_push(ps, qlen > 0 ? query_buf : it->label);
                     *open_flag = 0;
-                    ps->dragging_sb = 0;
-                    ps->scroll_top = 0;
+                    ps->sb_drag_mode = 0;
+                    ps->vlist.scroll_px = 0.0f;
+                    ps->vlist.target_px = 0.0f;
                 }
             }
 
@@ -1426,7 +1421,7 @@ UIPaletteResult ui_command_palette_ex(App *app, const char *key, b32 *open_flag,
                 if (*it->bool_val) cb->flags |= UI_CHECKED;
                 if (is_sel) cb->color = th->text;
                 UISignal csig = ui_signal(app, cb);
-                if (csig.hovered && !ps->dragging_sb && !dd_open) {
+                if (csig.hovered && !dragging_sb && !dd_open) {
                     ui_set_cursor(app, UI_CURSOR_HAND);
                     if (mouse_moved && selected_idx) {
                         *selected_idx = r;
@@ -1434,7 +1429,7 @@ UIPaletteResult ui_command_palette_ex(App *app, const char *key, b32 *open_flag,
                         res.highlighted_id = it->id;
                     }
                 }
-                if (csig.clicked && !ps->dragging_sb && !dd_open) {
+                if (csig.clicked && !dragging_sb && !dd_open) {
                     undo_push(app, it->bool_val, sizeof(*it->bool_val));
                     *it->bool_val = !(*it->bool_val);
                     res.changed_id = it->id;
@@ -1443,20 +1438,37 @@ UIPaletteResult ui_command_palette_ex(App *app, const char *key, b32 *open_flag,
             } else if (it->kind == UI_PAL_SLIDER && it->float_val) {
                 char lbl_k[64];
                 uiw_subkey_idx(lbl_k, sizeof(lbl_k), base, "__l", r);
-                UIWidget *lbl = ui_label(app, lbl_k, "%s", it->label ? it->label : "");
+                UIWidget *lbl = ui_button(app, lbl_k, "%s", it->label ? it->label : "");
                 lbl->width = ui_fill();
                 lbl->height = ui_fill();
-                lbl->flags |= UI_ELLIPSIS | UI_ALIGN_LEFT;
+                lbl->pad_x = 0.0f;
+                lbl->pad_y = 0.0f;
+                lbl->flags = (lbl->flags & ~(u32)(UI_DRAW_BACKGROUND | UI_RAISED | UI_SUNKEN))
+                           | UI_ELLIPSIS | UI_ALIGN_LEFT | UI_INTERACTIVE;
                 if (is_sel) lbl->flags |= UI_BOLD;
                 lbl->color = is_sel ? th->text : th->text_muted;
+                UISignal lsig = ui_signal(app, lbl);
+                if (lsig.hovered && !dragging_sb && !dd_open) {
+                    ui_set_cursor(app, UI_CURSOR_HAND);
+                    if (mouse_moved && selected_idx) {
+                        *selected_idx = r;
+                        sel = r;
+                        res.highlighted_id = it->id;
+                    }
+                }
+                if (lsig.clicked && !dragging_sb && !dd_open && selected_idx) {
+                    *selected_idx = r;
+                    sel = r;
+                    res.highlighted_id = it->id;
+                }
 
                 char sl_k[64];
                 uiw_subkey_idx(sl_k, sizeof(sl_k), base, "__sl", it->id);
                 UIWidget *sl = ui_slider(app, sl_k, it->float_val, it->float_min, it->float_max);
-                sl->width = ui_px(176.0f);
+                sl->width = ui_px(200.0f);
                 sl->height = ui_fill();
                 UISignal ssig = ui_signal(app, sl);
-                if (ssig.hovered && !ps->dragging_sb && !dd_open && mouse_moved && selected_idx) {
+                if (ssig.hovered && !dragging_sb && !dd_open && mouse_moved && selected_idx) {
                     *selected_idx = r;
                     sel = r;
                     res.highlighted_id = it->id;
@@ -1478,14 +1490,36 @@ UIPaletteResult ui_command_palette_ex(App *app, const char *key, b32 *open_flag,
                     ps->active_slider_id = -1;
                 }
             } else if (it->kind == UI_PAL_DROPDOWN && it->enum_val && it->enum_options && it->enum_count > 0) {
+                /* Full-row interactive dropdown: clicking anywhere on the left label OR dropdown opens it! */
                 char lbl_k[64];
                 uiw_subkey_idx(lbl_k, sizeof(lbl_k), base, "__l", r);
-                UIWidget *lbl = ui_label(app, lbl_k, "%s", it->label ? it->label : "");
+                UIWidget *lbl = ui_button(app, lbl_k, "%s", it->label ? it->label : "");
                 lbl->width = ui_fill();
                 lbl->height = ui_fill();
-                lbl->flags |= UI_ELLIPSIS | UI_ALIGN_LEFT;
+                lbl->pad_x = 0.0f;
+                lbl->pad_y = 0.0f;
+                lbl->flags = (lbl->flags & ~(u32)(UI_DRAW_BACKGROUND | UI_RAISED | UI_SUNKEN))
+                           | UI_ELLIPSIS | UI_ALIGN_LEFT | UI_INTERACTIVE;
                 if (is_sel) lbl->flags |= UI_BOLD;
                 lbl->color = is_sel ? th->text : th->text_muted;
+                UISignal lsig = ui_signal(app, lbl);
+                b32 open_dd_from_lbl = 0;
+                if (lsig.hovered && !dragging_sb && !dd_open) {
+                    ui_set_cursor(app, UI_CURSOR_HAND);
+                    if (mouse_moved && selected_idx) {
+                        *selected_idx = r;
+                        sel = r;
+                        res.highlighted_id = it->id;
+                    }
+                }
+                if (lsig.clicked && !dragging_sb && !dd_open) {
+                    open_dd_from_lbl = 1;
+                    if (selected_idx) {
+                        *selected_idx = r;
+                        sel = r;
+                        res.highlighted_id = it->id;
+                    }
+                }
 
                 char dd_k[64];
                 uiw_subkey_idx(dd_k, sizeof(dd_k), base, "__dd", it->id);
@@ -1493,14 +1527,17 @@ UIPaletteResult ui_command_palette_ex(App *app, const char *key, b32 *open_flag,
                 UIWidget *dd = ui_dropdown(app, dd_k, it->enum_val, &live_idx,
                                            it->enum_options, it->enum_count);
                 if (dd) {
-                    dd->width = ui_px(176.0f);
+                    dd->width = ui_px(180.0f);
                     dd->height = ui_px((f32)Max(22, row_h - 4));
-                    dd->font_px = 13.0f;
                     UISignal dsig = ui_signal(app, dd);
-                    if (dsig.hovered && !ps->dragging_sb && !dd_open && mouse_moved && selected_idx) {
+                    if (dsig.hovered && !dragging_sb && !dd_open && mouse_moved && selected_idx) {
                         *selected_idx = r;
                         sel = r;
                         res.highlighted_id = it->id;
+                    }
+                    if (open_dd_from_lbl) {
+                        ui_dropdown_toggle(app, dd);
+                        res.animating = 1;
                     }
                     if (it->enum_preview) {
                         *it->enum_preview = live_idx;
@@ -1564,22 +1601,22 @@ UIPaletteResult ui_command_palette_ex(App *app, const char *key, b32 *open_flag,
         UIWidget *sb_w = ui_box(app, sb_k, UI_INTERACTIVE);
         sb_w->width = ui_px(10.0f);
         sb_w->height = ui_fill();
-        UISignal sb_sig = ui_signal(app, sb_w);
         UIPaletteSbDraw sbd;
         MemoryZero(&sbd, sizeof(sbd));
-        sbd.ps = ps;
-        sbd.thumb_frac = (f32)max_vis / (f32)Max(1, match_count);
-        sbd.scroll_frac = (f32)ps->scroll_top / (f32)Max(1, max_scroll);
-        sbd.hot = sb_sig.hovered;
-        sbd.dragging = ps->dragging_sb;
+        f32 content_px = (f32)match_count * (f32)row_step;
+        sbd.thumb_frac = (content_px > 1.0f) ? ((f32)list_avail / content_px) : 1.0f;
+        sbd.scroll_frac = (vr.max_scroll_px > 0.5f) ? (ps->vlist.scroll_px / vr.max_scroll_px) : 0.0f;
+        sbd.hot = vr.thumb.hot;
+        sbd.dragging = vr.thumb.dragging;
         ui_custom_draw(app, sb_w, uiw_draw_palette_scrollbar, &sbd, sizeof(sbd));
     }
 
     ui_end(app); /* brow */
     ui_modal_end(app);
     if (!*open_flag) {
-        ps->dragging_sb = 0;
-        ps->scroll_top = 0;
+        ps->sb_drag_mode = 0;
+        ps->vlist.scroll_px = 0.0f;
+        ps->vlist.target_px = 0.0f;
         ps->hist_pos = ps->hist_count;
         ps->hist_in_nav = 0;
     }

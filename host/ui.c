@@ -113,7 +113,9 @@ struct UIStorage {
     f32 font_px_stack[UI_MAX_SCOPES];
     char strings[UI_TEXT_BYTES];
     u64 next_lifetime, active, focus, hover;
-    int focus_is_text, hover_is_text;
+    int focus_is_text, hover_is_text, hover_is_slider;
+    u64 scroll_wheel_lock_ns;
+    f32 scroll_lock_x, scroll_lock_y;
     u64 last_click_target, last_click_ns;
     f32 last_click_x, last_click_y;
     u64 tooltip_hover, tooltip_target;
@@ -1193,6 +1195,46 @@ b32 ui_dropdown_is_open(App *a) {
     return (u->dropdown_open != 0 || u->dropdown_was_open) ? 1 : 0;
 }
 
+void ui_dropdown_toggle(App *a, UIWidget *w) {
+    if (!a || !a->ui || !w || (w->flags & UI_DISABLED)) return;
+    UIStorage *u = a->ui;
+    UINode *n = node(w);
+    if (u->dropdown_open == n->lifetime) {
+        u->dropdown_open = 0;
+        u->dropdown_kbd = -1;
+        u->dropdown_scroll = 0;
+        u->dropdown_pinned = 0;
+        u->dropdown_pin_font_px = 0.0f;
+    } else {
+        u->dropdown_open = n->lifetime;
+        u->dropdown_kbd = -1;
+        u->dropdown_scroll = 0;
+        u->dropdown_pinned = 0;
+        u->dropdown_pin_font_px = 0.0f;
+    }
+}
+
+b32 ui_hover_is_slider(App *a) {
+    if (!a || !a->ui) return 0;
+    return a->ui->hover_is_slider ? 1 : 0;
+}
+
+void ui_scroll_claim_wheel(App *a) {
+    if (!a || !a->ui) return;
+    UIStorage *u = a->ui;
+    u64 now = a->input.time_ns;
+    u->scroll_wheel_lock_ns = (now > 0u) ? (now + 350000000ULL) : 350000000ULL;
+    u->scroll_lock_x = a->input.mouse_x;
+    u->scroll_lock_y = a->input.mouse_y;
+}
+
+b32 ui_scroll_wheel_locked(App *a) {
+    if (!a || !a->ui) return 0;
+    const UIStorage *u = a->ui;
+    if (u->scroll_wheel_lock_ns == 0u) return 0;
+    return (a->input.time_ns < u->scroll_wheel_lock_ns) ? 1 : 0;
+}
+
 b32 ui_has_hover(App *a) {
     return (a && a->ui && a->ui->hover != 0) ? 1 : 0;
 }
@@ -1264,7 +1306,8 @@ UIWidget *ui_slider(App *a, const char *key, f32 *v, f32 low, f32 high) {
             n->signal.changed = 1;
             *v = next;
         }
-    } else if (n->signal.hovered && a->input.wheel_y != 0.0f && high > low && n->prev_match >= 0) {
+    } else if (n->signal.hovered && a->input.wheel_y != 0.0f && high > low &&
+               n->prev_match >= 0 && !ui_scroll_wheel_locked(a)) {
         const UINode *pn = &prev_tree(a->ui)->nodes[n->prev_match];
         if (!(pn->w.flags & UI_DISABLED)) {
             b32 fine = (a->input.modifiers & MODIFIER_SHIFT) != 0 || key_is_held(&a->input, KEY_SHIFT);
@@ -1275,6 +1318,7 @@ UIWidget *ui_slider(App *a, const char *key, f32 *v, f32 low, f32 high) {
                 n->signal.changed = 1;
                 *v = next;
             }
+            a->input.wheel_y = 0.0f;
         }
     }
     widget_text(a, w, "%.2f", (double)*v);
@@ -2315,9 +2359,9 @@ static void layout_all(App *a, DrawRect screen) {
         for (int i = n->first_child; i; i = cur->nodes[i].next_sibling) {
             UINode *c = &cur->nodes[i];
             if (c->w.flags & UI_POPUP) {
-                c->floating = Min(3, Max(n->floating + 1, 2));
+                c->floating = Min(5, Max(n->floating + 1, 2));
             } else if (c->w.flags & UI_FLOATING) {
-                c->floating = Min(3, n->floating + 1);
+                c->floating = Min(5, n->floating + 1);
             } else {
                 c->floating = n->floating;
             }
@@ -2514,6 +2558,16 @@ void fastc_invalidate_ui_cache(App *a) {
     u->valid_previous = 0;
     u->hover = 0;
     u->hover_is_text = 0;
+    u->hover_is_slider = 0;
+    if (u->scroll_wheel_lock_ns != 0u) {
+        f32 ldx = a->input.mouse_x - u->scroll_lock_x;
+        f32 ldy = a->input.mouse_y - u->scroll_lock_y;
+        if (a->input.time_ns >= u->scroll_wheel_lock_ns ||
+            (ldx * ldx + ldy * ldy) >= 36.0f ||
+            mouse_button_went_down(&a->input, MOUSE_BUTTON_LEFT)) {
+            u->scroll_wheel_lock_ns = 0u;
+        }
+    }
     u->active = 0;
     u->focus = 0;
     u->focus_is_text = 0;
@@ -2563,6 +2617,16 @@ void fastc_begin(App *a, FrameInput *in, Arena *arena) {
                         u->screen_w == a->input.screen_w && u->screen_h == a->input.screen_h;
     u->hover = 0;
     u->hover_is_text = 0;
+    u->hover_is_slider = 0;
+    if (u->scroll_wheel_lock_ns != 0u) {
+        f32 ldx = a->input.mouse_x - u->scroll_lock_x;
+        f32 ldy = a->input.mouse_y - u->scroll_lock_y;
+        if (a->input.time_ns >= u->scroll_wheel_lock_ns ||
+            (ldx * ldx + ldy * ldy) >= 36.0f ||
+            mouse_button_went_down(&a->input, MOUSE_BUTTON_LEFT)) {
+            u->scroll_wheel_lock_ns = 0u;
+        }
+    }
     u->tooltip_hover = 0;
     u->pointer_in_floating = 0;
     u->pointer_in_popup = 0;
@@ -2583,6 +2647,7 @@ void fastc_begin(App *a, FrameInput *in, Arena *arena) {
             if (p->w.flags & UI_INTERACTIVE) {
                 u->hover = p->lifetime;
                 u->hover_is_text = (p->kind == UI_KIND_TEXTBOX) ? 1 : 0;
+                u->hover_is_slider = (p->kind == UI_KIND_SLIDER) ? 1 : 0;
                 break;
             }
             if (p->w.flags & UI_FLOATING)
@@ -2674,8 +2739,8 @@ FrameOutput fastc_end(App *a) {
     const char *hovered_widget_tooltip = NULL;
     u64 hovered_widget_target = 0;
     int hovered_widget_floating = 0;
-    /* Keep paint and reverse hit-test order identical. */
-    for (int layer = 0; layer < 4; layer++) {
+    /* Keep paint and reverse hit-test order identical (6 layers: 0=base, 1=pane, 2=scrim, 3=modal, 4=dropdown, 5=nested). */
+    for (int layer = 0; layer < 6; layer++) {
         for (int i = 1; i < cur->count; i++) {
             UINode *n = &cur->nodes[i];
             if (n->floating != layer) continue;

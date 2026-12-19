@@ -91,20 +91,30 @@ static inline UIScrollThumb ui_scrollbar_update_px(const App *app,
     if (over && drag_mode && *drag_mode == 0 && travel > 0 &&
         mouse_button_went_down(&app->input, MOUSE_BUTTON_LEFT)) {
         *drag_mode = drag_id;
-        if (drag_grab) {
-            *drag_grab = (ly >= t.top && ly < t.top + t.size) ? (ly - t.top) : (t.size / 2);
+        b32 on_thumb = (ly >= t.top && ly < t.top + t.size) ? 1 : 0;
+        i32 grab = on_thumb ? (ly - t.top) : (t.size / 2);
+        if (drag_grab) *drag_grab = grab;
+        if (!on_thumb) {
+            i32 pos = Clamp(0, ly - grab, travel);
+            f32 px = Clamp(0.0f, (f32)pos * max_px / (f32)travel, max_px);
+            *cur_px = px;
+            *target_px = px;
+            t.top = (i32)((f32)travel * px / max_px + 0.5f);
         }
     }
 
-    if (drag_mode && *drag_mode == drag_id && travel > 0 &&
-        mouse_button_is_held(&app->input, MOUSE_BUTTON_LEFT)) {
-        i32 grab = drag_grab ? *drag_grab : (t.size / 2);
-        i32 pos = Clamp(0, ly - grab, travel);
-        f32 px = Clamp(0.0f, (f32)pos * max_px / (f32)travel, max_px);
-        *cur_px = px;
-        *target_px = px;
-        t.top = (i32)((f32)travel * px / max_px + 0.5f);
-        t.dragging = 1;
+    if (drag_mode && *drag_mode == drag_id) {
+        if (travel > 0 && mouse_button_is_held(&app->input, MOUSE_BUTTON_LEFT)) {
+            i32 grab = drag_grab ? *drag_grab : (t.size / 2);
+            i32 pos = Clamp(0, ly - grab, travel);
+            f32 px = Clamp(0.0f, (f32)pos * max_px / (f32)travel, max_px);
+            *cur_px = px;
+            *target_px = px;
+            t.top = (i32)((f32)travel * px / max_px + 0.5f);
+            t.dragging = 1;
+        } else if (!mouse_button_is_held(&app->input, MOUSE_BUTTON_LEFT)) {
+            *drag_mode = 0;
+        }
     }
 
     t.hot = over || t.dragging;
