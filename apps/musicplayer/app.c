@@ -2669,30 +2669,32 @@ internal void mp_draw_soundfonts_modal(App *app, AppState *st, const MediaAPI *m
     }
 }
 
-internal void mp_help_section_title(App *app, const char *key, const char *title) {
+internal void mp_help_section_title(App *app, const char *key, const char *title, b32 compact) {
     const UITheme *th = ui_theme();
     UIWidget *lbl = ui_label(app, key, "%s", title);
     lbl->width = ui_fill();
-    lbl->height = ui_px(18.0f);
-    lbl->font_px = 11.5f;
+    lbl->height = ui_px(compact ? 18.0f : 20.0f);
+    lbl->font_px = compact ? 11.5f : 12.0f;
     lbl->flags |= UI_BOLD | UI_ELLIPSIS;
     lbl->color = th->ok;
 }
 
 internal void mp_help_key_row(App *app, const char *rk, const char *kk, const char *dk,
-                              const char *keycap, const char *desc) {
+                              const char *keycap, const char *desc, b32 compact) {
     const UITheme *th = ui_theme();
+    f32 rh = compact ? 22.0f : 26.0f;
+    f32 ih = compact ? 20.0f : 24.0f;
     UIWidget *row = ui_row(app, rk);
     row->width = ui_fill();
-    row->height = ui_px(22.0f);
-    row->gap = 8.0f;
+    row->height = ui_px(rh);
+    row->gap = compact ? 8.0f : 10.0f;
     ui_begin(app, row);
     {
         UIWidget *kp = ui_label(app, kk, "%s", keycap);
-        kp->width = ui_px(92.0f);
-        kp->height = ui_px(20.0f);
-        kp->pad_x = 5.0f;
-        kp->font_px = 11.5f;
+        kp->width = ui_px(compact ? 100.0f : 112.0f);
+        kp->height = ui_px(ih);
+        kp->pad_x = 6.0f;
+        kp->font_px = compact ? 11.5f : 12.0f;
         kp->flags |= UI_MONO | UI_ALIGN_CENTER | UI_DRAW_BACKGROUND | UI_ELLIPSIS;
         kp->background = th->chrome_bg;
         kp->border = th->seam;
@@ -2700,20 +2702,20 @@ internal void mp_help_key_row(App *app, const char *rk, const char *kk, const ch
 
         UIWidget *dl = ui_label(app, dk, "%s", desc);
         dl->width = ui_fill();
-        dl->height = ui_px(20.0f);
-        dl->font_px = 12.5f;
+        dl->height = ui_px(ih);
+        dl->font_px = compact ? 12.0f : 13.0f;
         dl->flags |= UI_ELLIPSIS;
         dl->color = th->text_muted;
     }
     ui_end(app);
 }
 
-internal void mp_help_tip_line(App *app, const char *key, const char *text) {
+internal void mp_help_tip_line(App *app, const char *key, const char *text, b32 compact) {
     const UITheme *th = ui_theme();
     UIWidget *tl = ui_label(app, key, "\xe2\x80\xa2  %s", text);
     tl->width = ui_fill();
-    tl->height = ui_px(21.0f);
-    tl->font_px = 12.5f;
+    tl->height = ui_px(compact ? 20.0f : 24.0f);
+    tl->font_px = compact ? 12.0f : 13.0f;
     tl->flags |= UI_ELLIPSIS;
     tl->color = th->text_muted;
 }
@@ -2723,8 +2725,9 @@ internal void mp_draw_help_modal(App *app, AppState *st) {
     ui_push_font_px(app, 14.0f);
     i32 sw = Max(500, app->input.screen_w);
     i32 sh = Max(380, app->input.screen_h);
-    i32 mw = Clamp(460, sw - 40, 660);
-    i32 mh = Clamp(340, sh - 40, 412);
+    i32 mw = Clamp(560, sw - 48, 860);
+    i32 mh = Clamp(440, sh - 36, 550);
+    b32 compact = (mh < 530);
 
     b32 help_open = 1;
     b32 q_toggle = key_went_down(&app->input, '?') ||
@@ -2740,37 +2743,37 @@ internal void mp_draw_help_modal(App *app, AppState *st) {
     UIWidget *grid = ui_row(app, "mp_h_grid");
     grid->width = ui_fill();
     grid->height = ui_fill();
-    grid->gap = 12.0f;
+    grid->gap = compact ? 10.0f : 14.0f;
     ui_begin(app, grid);
     {
         /* Left Card: Core Controls & Organization */
         UIWidget *left = ui_column(app, "mp_h_left");
         left->width = ui_fill();
         left->height = ui_fill();
-        left->padding = 10.0f;
-        left->gap = 4.0f;
+        left->padding = compact ? 10.0f : 16.0f;
+        left->gap = compact ? 4.0f : 7.0f;
         left->flags |= UI_DRAW_BACKGROUND;
         left->background = th->sunken_bg;
         left->border = th->seam;
         ui_begin(app, left);
         {
-            mp_help_section_title(app, "mp_h_s1", "PLAYBACK");
-            mp_help_key_row(app, "mp_hr_1", "mp_hk_1", "mp_hd_1", "Space / K", "Play or pause");
-            mp_help_key_row(app, "mp_hr_2", "mp_hk_2", "mp_hd_2", "Left / Right", "Seek 5s  (J / L for 10s)");
-            mp_help_key_row(app, "mp_hr_3", "mp_hk_3", "mp_hd_3", "Shift+N / P", "Next or previous track");
-            mp_help_key_row(app, "mp_hr_4", "mp_hk_4", "mp_hd_4", "Up / Down", "Volume  (M to mute)");
-            mp_help_key_row(app, "mp_hr_5", "mp_hk_5", "mp_hd_5", "R  /  S", "Repeat mode  /  Shuffle");
+            mp_help_section_title(app, "mp_h_s1", "PLAYBACK", compact);
+            mp_help_key_row(app, "mp_hr_1", "mp_hk_1", "mp_hd_1", "Space / K", "Play or pause", compact);
+            mp_help_key_row(app, "mp_hr_2", "mp_hk_2", "mp_hd_2", "Left / Right", "Seek 5s  (J / L for 10s)", compact);
+            mp_help_key_row(app, "mp_hr_3", "mp_hk_3", "mp_hd_3", "Shift+N / P", "Next or previous track", compact);
+            mp_help_key_row(app, "mp_hr_4", "mp_hk_4", "mp_hd_4", "Up / Down", "Volume  (M to mute)", compact);
+            mp_help_key_row(app, "mp_hr_5", "mp_hk_5", "mp_hd_5", "R  /  S", "Repeat mode  /  Shuffle", compact);
 
             UIWidget *gap1 = ui_column(app, "mp_h_g1");
             gap1->width = ui_fill();
-            gap1->height = ui_px(6.0f);
+            gap1->height = ui_px(compact ? 6.0f : 12.0f);
 
-            mp_help_section_title(app, "mp_h_s2", "LIBRARY & PLAYLIST");
-            mp_help_key_row(app, "mp_hr_6", "mp_hk_6", "mp_hd_6", "Ctrl+F / /", "Search songs or SoundFonts");
-            mp_help_key_row(app, "mp_hr_7", "mp_hk_7", "mp_hd_7", "Gutter ->", "Click or drag to queue");
-            mp_help_key_row(app, "mp_hr_8", "mp_hk_8", "mp_hd_8", "Drag Row", "Reorder Playlist tracks");
-            mp_help_key_row(app, "mp_hr_9", "mp_hk_9", "mp_hd_9", "x  /  Del", "Remove queued or added item");
-            mp_help_key_row(app, "mp_hr_10", "mp_hk_10", "mp_hd_10", "Ctrl+Z / Y", "Undo or redo any edit");
+            mp_help_section_title(app, "mp_h_s2", "LIBRARY & PLAYLIST", compact);
+            mp_help_key_row(app, "mp_hr_6", "mp_hk_6", "mp_hd_6", "Ctrl+F / /", "Search songs or SoundFonts", compact);
+            mp_help_key_row(app, "mp_hr_7", "mp_hk_7", "mp_hd_7", "Gutter ->", "Click or drag to queue", compact);
+            mp_help_key_row(app, "mp_hr_8", "mp_hk_8", "mp_hd_8", "Drag Row", "Reorder Playlist tracks", compact);
+            mp_help_key_row(app, "mp_hr_9", "mp_hk_9", "mp_hd_9", "x  /  Del", "Remove queued or added item", compact);
+            mp_help_key_row(app, "mp_hr_10", "mp_hk_10", "mp_hd_10", "Ctrl+Z / Y", "Undo or redo any edit", compact);
         }
         ui_end(app);
 
@@ -2778,36 +2781,36 @@ internal void mp_draw_help_modal(App *app, AppState *st) {
         UIWidget *right = ui_column(app, "mp_h_right");
         right->width = ui_fill();
         right->height = ui_fill();
-        right->padding = 10.0f;
-        right->gap = 4.0f;
+        right->padding = compact ? 10.0f : 16.0f;
+        right->gap = compact ? 3.0f : 5.0f;
         right->flags |= UI_DRAW_BACKGROUND;
         right->background = th->sunken_bg;
         right->border = th->seam;
         ui_begin(app, right);
         {
-            mp_help_section_title(app, "mp_h_s3", "DRAG & DROP");
-            mp_help_tip_line(app, "mp_ht_1", "Drop a folder on Library to switch dirs");
-            mp_help_tip_line(app, "mp_ht_2", "Drop a folder or songs on Playlist to queue");
-            mp_help_tip_line(app, "mp_ht_3", "Drop .sf2 / .sf3 anywhere to add SoundFont");
+            mp_help_section_title(app, "mp_h_s3", "DRAG & DROP", compact);
+            mp_help_tip_line(app, "mp_ht_1", "Drop a folder on Library to switch dirs", compact);
+            mp_help_tip_line(app, "mp_ht_2", "Drop a folder or songs on Playlist to queue", compact);
+            mp_help_tip_line(app, "mp_ht_3", "Drop .sf2 / .sf3 anywhere to add SoundFont", compact);
 
             UIWidget *gap2 = ui_column(app, "mp_h_g2");
             gap2->width = ui_fill();
-            gap2->height = ui_px(6.0f);
+            gap2->height = ui_px(compact ? 6.0f : 10.0f);
 
-            mp_help_section_title(app, "mp_h_s4", "TRIMS, TAGS & MIDI");
-            mp_help_tip_line(app, "mp_ht_4", "Hover scrubber for waveform & trim handles");
-            mp_help_tip_line(app, "mp_ht_5", "Press I / O to trim start & end (non-destructive)");
-            mp_help_tip_line(app, "mp_ht_6", "Right-click headers to toggle tag columns");
-            mp_help_tip_line(app, "mp_ht_7", "MIDI tracks show a SoundFont picker below");
+            mp_help_section_title(app, "mp_h_s4", "TRIMS, TAGS & MIDI", compact);
+            mp_help_tip_line(app, "mp_ht_4", "Hover scrubber for waveform & trim handles", compact);
+            mp_help_tip_line(app, "mp_ht_5", "Press I / O to trim start & end (non-destructive)", compact);
+            mp_help_tip_line(app, "mp_ht_6", "Right-click headers to toggle tag columns", compact);
+            mp_help_tip_line(app, "mp_ht_7", "MIDI tracks show a SoundFont picker below", compact);
 
             UIWidget *gap3 = ui_column(app, "mp_h_g3");
             gap3->width = ui_fill();
-            gap3->height = ui_px(6.0f);
+            gap3->height = ui_px(compact ? 6.0f : 10.0f);
 
-            mp_help_section_title(app, "mp_h_s5", "QUICK ACCESS");
-            mp_help_key_row(app, "mp_hr_11", "mp_hk_11", "mp_hd_11", "Ctrl+O", "Open music folder");
-            mp_help_key_row(app, "mp_hr_12", "mp_hk_12", "mp_hd_12", "Ctrl+P", "Command Palette (all actions)");
-            mp_help_key_row(app, "mp_hr_13", "mp_hk_13", "mp_hd_13", "F1  /  ?", "Toggle this guide");
+            mp_help_section_title(app, "mp_h_s5", "QUICK ACCESS", compact);
+            mp_help_key_row(app, "mp_hr_11", "mp_hk_11", "mp_hd_11", "Ctrl+O", "Open music folder", compact);
+            mp_help_key_row(app, "mp_hr_12", "mp_hk_12", "mp_hd_12", "Ctrl+P", "Command Palette (all actions)", compact);
+            mp_help_key_row(app, "mp_hr_13", "mp_hk_13", "mp_hd_13", "F1  /  ?", "Toggle this guide", compact);
         }
         ui_end(app);
     }
