@@ -209,6 +209,8 @@ static HMODULE g_imm_mod = NULL;
 static int   g_headless = 0;
 static int   g_has_vsync = 0;
 static HWND  g_hwnd = NULL;
+static WindowGeometry g_win_geom;
+static b32   g_win_shown = 0;
 static int   g_cur_cursor = UI_CURSOR_DEFAULT;
 static char  g_last_title[256];
 static wchar_t g_high_surrogate = 0;
@@ -2213,6 +2215,63 @@ static void d3d_trim_memory(void) {
     SetProcessWorkingSetSize(GetCurrentProcess(), (SIZE_T)-1, (SIZE_T)-1);
 }
 
+static void win_sync_window_geometry(HWND hwnd) {
+    if (g_headless || !hwnd || !g_win_shown) return;
+    WINDOWPLACEMENT wp;
+    memset(&wp, 0, sizeof(wp));
+    wp.length = sizeof(wp);
+    if (!GetWindowPlacement(hwnd, &wp)) return;
+    b32 is_min = (IsIconic(hwnd) || wp.showCmd == SW_SHOWMINIMIZED) ? 1 : 0;
+    b32 is_max = (IsZoomed(hwnd) || wp.showCmd == SW_SHOWMAXIMIZED) ? 1 : 0;
+    WindowGeometry next = g_win_geom;
+    if (is_min) {
+        /* Never persist minimized state or -32000 coords; preserve pre-minimize normal
+         * rect and whether unminimizing would restore to maximized. */
+        next.maximized = (wp.flags & WPF_RESTORETOMAXIMIZED) ? 3 : 0;
+    } else if (is_max) {
+        next.maximized = 3;
+    } else {
+        next.maximized = 0;
+        RECT wrc;
+        if (GetWindowRect(hwnd, &wrc)) {
+            next.x = (i32)wrc.left;
+            next.y = (i32)wrc.top;
+            next.has_pos = 1;
+        }
+        RECT crc;
+        if (GetClientRect(hwnd, &crc)) {
+            i32 cw = (i32)(crc.right - crc.left);
+            i32 ch = (i32)(crc.bottom - crc.top);
+            if (cw >= HOST_WIN_MIN_W && ch >= HOST_WIN_MIN_H) {
+                next.w = cw;
+                next.h = ch;
+            }
+        }
+    }
+    if (memcmp(&next, &g_win_geom, sizeof(next)) != 0) {
+        g_win_geom = next;
+        g_rt.sup.win_geom = next;
+        g_rt.sup.win_geom_dirty = 1;
+        g_rt.sup.win_geom_dirty_sec = platform_now_sec();
+    }
+}
+
+int backend_get_window_geometry(WindowGeometry *out) {
+    if (!out) return 0;
+    if (!g_headless && g_hwnd && IsWindow(g_hwnd)) {
+        win_sync_window_geometry(g_hwnd);
+        *out = g_win_geom;
+        return 1;
+    }
+    out->x = g_rt.sup.win_geom.x;
+    out->y = g_rt.sup.win_geom.y;
+    out->w = g_rt.win_w >= HOST_WIN_MIN_W ? g_rt.win_w : 1280;
+    out->h = g_rt.win_h >= HOST_WIN_MIN_H ? g_rt.win_h : 800;
+    out->has_pos = g_rt.sup.win_geom.has_pos;
+    out->maximized = g_rt.sup.win_geom.maximized & 3;
+    return 1;
+}
+
 static LRESULT CALLBACK win_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     if (g_msg_taskbar_created != 0 && msg == g_msg_taskbar_created) {
         win_taskbar_init(hwnd);
@@ -2239,11 +2298,16 @@ static LRESULT CALLBACK win_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             }
             break;
         case WM_CLOSE:
+            win_sync_window_geometry(hwnd);
             g_rt.running = 0;
             PostQuitMessage(0);
             return 0;
         case WM_DESTROY:
             g_rt.running = 0;
+            return 0;
+        case WM_MOVE:
+        case WM_EXITSIZEMOVE:
+            win_sync_window_geometry(hwnd);
             return 0;
         case WM_DPICHANGED: {
             UINT new_dpi = HIWORD(wp);
@@ -2273,6 +2337,7 @@ static LRESULT CALLBACK win_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         }
         case WM_SIZE: {
             if (wp == SIZE_MINIMIZED) {
+                win_sync_window_geometry(hwnd);
                 d3d_trim_memory();
                 return 0;
             }
@@ -2286,6 +2351,7 @@ static LRESULT CALLBACK win_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 g_rt.in.pending_resized = 1;
                 g_rt.force_redraw = 1;
             }
+            win_sync_window_geometry(hwnd);
             return 0;
         }
         case WM_ACTIVATE:
@@ -2454,6 +2520,12 @@ int backend_init(int headless, int win_w, int win_h) {
     g_dpi_scale = 1.0f;
     g_phys_w = win_w;
     g_phys_h = win_h;
+    g_win_shown = 0;
+    memset(&g_win_geom, 0, sizeof(g_win_geom));
+    g_win_geom = g_rt.sup.win_geom;
+    if (g_win_geom.w < HOST_WIN_MIN_W) g_win_geom.w = win_w >= HOST_WIN_MIN_W ? win_w : 1280;
+    if (g_win_geom.h < HOST_WIN_MIN_H) g_win_geom.h = win_h >= HOST_WIN_MIN_H ? win_h : 800;
+    g_win_geom.maximized &= 3;
     init_fonts();
     if (headless) return 1;
 
@@ -2503,8 +2575,13 @@ int backend_init(int headless, int win_w, int win_h) {
     RegisterClassExW(&wc);
 
     DWORD style = WS_OVERLAPPEDWINDOW;
-    int req_phys_w = Max(320, (int)floorf((float)win_w * g_dpi_scale + 0.5f));
-    int req_phys_h = Max(240, (int)floorf((float)win_h * g_dpi_scale + 0.5f));
+    b32 restored = g_rt.sup.win_geometry_restored ? 1 : 0;
+    int req_phys_w = restored
+        ? Max(HOST_WIN_MIN_W, g_win_geom.w)
+        : Max(HOST_WIN_MIN_W, (int)floorf((float)g_win_geom.w * g_dpi_scale + 0.5f));
+    int req_phys_h = restored
+        ? Max(HOST_WIN_MIN_H, g_win_geom.h)
+        : Max(HOST_WIN_MIN_H, (int)floorf((float)g_win_geom.h * g_dpi_scale + 0.5f));
     RECT rc = { 0, 0, req_phys_w, req_phys_h };
     UINT init_dpi = (UINT)floorf(g_dpi_scale * 96.0f + 0.5f);
     int adj_ok = 0;
@@ -2517,9 +2594,17 @@ int backend_init(int headless, int win_w, int win_h) {
     if (!adj_ok) AdjustWindowRectEx(&rc, style, FALSE, 0);
     int full_w = rc.right - rc.left;
     int full_h = rc.bottom - rc.top;
-    POINT cur_pt = { 0, 0 };
-    GetCursorPos(&cur_pt);
-    HMONITOR hmon = MonitorFromPoint(cur_pt, MONITOR_DEFAULTTOPRIMARY);
+    HMONITOR hmon = NULL;
+    if (restored && g_win_geom.has_pos) {
+        POINT saved_pt;
+        saved_pt.x = g_win_geom.x + full_w / 2;
+        saved_pt.y = g_win_geom.y + full_h / 2;
+        hmon = MonitorFromPoint(saved_pt, MONITOR_DEFAULTTONEAREST);
+    } else {
+        POINT cur_pt = { 0, 0 };
+        GetCursorPos(&cur_pt);
+        hmon = MonitorFromPoint(cur_pt, MONITOR_DEFAULTTOPRIMARY);
+    }
     MONITORINFO mi;
     memset(&mi, 0, sizeof(mi));
     mi.cbSize = sizeof(mi);
@@ -2529,10 +2614,25 @@ int backend_init(int headless, int win_w, int win_h) {
     }
     int mon_w = work.right - work.left;
     int mon_h = work.bottom - work.top;
-    if (mon_w > 200 && full_w > mon_w - 40) full_w = mon_w - 40;
-    if (mon_h > 200 && full_h > mon_h - 60) full_h = mon_h - 60;
-    int wx = mon_w > full_w ? work.left + (mon_w - full_w) / 2 : work.left;
-    int wy = mon_h > full_h ? work.top + (mon_h - full_h) / 2 : work.top;
+    int wx = work.left;
+    int wy = work.top;
+    if (restored && g_win_geom.has_pos) {
+        if (mon_w > HOST_WIN_MIN_W && full_w > mon_w) full_w = mon_w;
+        if (mon_h > HOST_WIN_MIN_H && full_h > mon_h) full_h = mon_h;
+        wx = g_win_geom.x;
+        wy = g_win_geom.y;
+        int max_x = work.right - full_w;
+        int max_y = work.bottom - full_h;
+        if (max_x < work.left) max_x = work.left;
+        if (max_y < work.top) max_y = work.top;
+        wx = Clamp(work.left, wx, max_x);
+        wy = Clamp(work.top, wy, max_y);
+    } else {
+        if (mon_w > 200 && full_w > mon_w - 40) full_w = mon_w - 40;
+        if (mon_h > 200 && full_h > mon_h - 60) full_h = mon_h - 60;
+        wx = mon_w > full_w ? work.left + (mon_w - full_w) / 2 : work.left;
+        wy = mon_h > full_h ? work.top + (mon_h - full_h) / 2 : work.top;
+    }
 
     g_hwnd = CreateWindowExW(0, wc.lpszClassName, L"Music Player", style,
                              wx, wy, full_w, full_h, NULL, NULL, hinst, NULL);
@@ -2561,6 +2661,13 @@ int backend_init(int headless, int win_w, int win_h) {
         cw = Max(1, (int)(crect.right - crect.left));
         ch = Max(1, (int)(crect.bottom - crect.top));
     }
+    /* Capture normal (unmaximized) geometry before ShowWindow possibly maximizes. */
+    g_win_geom.x = wx;
+    g_win_geom.y = wy;
+    g_win_geom.w = Max(HOST_WIN_MIN_W, cw);
+    g_win_geom.h = Max(HOST_WIN_MIN_H, ch);
+    g_win_geom.has_pos = 1;
+    g_rt.sup.win_geom = g_win_geom;
 
     char sw_env[16];
     b32 force_sw = 0;
@@ -2582,12 +2689,17 @@ int backend_init(int headless, int win_w, int win_h) {
         sw_rebuild_icon_atlas();
     }
 
-    ShowWindow(g_hwnd, SW_SHOW);
+    ShowWindow(g_hwnd, g_win_geom.maximized ? SW_SHOWMAXIMIZED : SW_SHOW);
     UpdateWindow(g_hwnd);
+    if (GetClientRect(g_hwnd, &crect)) {
+        cw = Max(1, (int)(crect.right - crect.left));
+        ch = Max(1, (int)(crect.bottom - crect.top));
+    }
     g_phys_w = cw;
     g_phys_h = ch;
     g_rt.win_w = Max(1, (int)floorf((float)cw / g_dpi_scale + 0.5f));
     g_rt.win_h = Max(1, (int)floorf((float)ch / g_dpi_scale + 0.5f));
+    g_win_shown = 1;
     return 1;
 }
 

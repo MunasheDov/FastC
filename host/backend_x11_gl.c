@@ -2539,9 +2539,7 @@ int backend_init(int headless, int win_w, int win_h) {
         g_win_geom.w = (int)floorf((float)g_win_geom.w * g_dpi_scale + 0.5f);
         g_win_geom.h = (int)floorf((float)g_win_geom.h * g_dpi_scale + 0.5f);
     }
-#ifndef FASTC_STANDALONE
     host_window_clamp(&g_win_geom, g_work_x, g_work_y, g_work_w, g_work_h);
-#endif
     g_rt.sup.win_geom = g_win_geom;
     g_phys_w = g_win_geom.w;
     g_phys_h = g_win_geom.h;

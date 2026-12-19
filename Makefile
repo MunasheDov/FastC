@@ -90,7 +90,7 @@ BASE_CFLAGS  := -O2 -Wall -Wextra -Werror=format -Wno-format-zero-length -MMD -M
 FASTC_CFLAGS := $(BASE_CFLAGS) -DUSE_LIBTCC_JIT -DFASTC_TCC_DIR='"$(TCC_DIR)"'
 
 FASTC_SRCS := host/main.c host/os_linux.c host/scratch.c host/input.c host/jit_host.c host/cmd_core.c host/probes.c \
-              host/audio.c host/media.c host/media_state.c host/media_scan.c host/media_playback.c host/mpris_linux.c host/recorder.c host/guest.c host/fault_report.c host/handoff.c \
+              host/audio.c host/media.c host/media_state.c host/media_scan.c host/media_playback.c host/mpris_linux.c host/recorder.c host/guest.c host/fault_report.c host/window_state.c host/handoff.c \
               host/stdio_transport.c host/ui.c host/ui_widgets.c host/prof.c $(BACKEND_SRC) host/modules.c \
               host/plugins.c host/launcher.c host/project.c host/config_ini.c host/project_store.c \
               host/git.c host/decisions.c host/lanes.c host/updater.c host/update_server.c
@@ -103,7 +103,7 @@ UPDATE_FALLBACK_URL ?=
 UPDATE_TOKEN        ?=
 UPDATE_PUBKEY       ?=
 EXPORT_CFLAGS    := -Os -DFASTC_STANDALONE -ffunction-sections -fdata-sections -fno-asynchronous-unwind-tables -fno-unwind-tables -Wall -Wextra -Werror=format -Wno-format-zero-length -MMD -MP $(HOST_INC)
-EXPORT_HOST_SRCS := host/os_linux.c host/input.c host/ui.c host/ui_widgets.c host/audio.c $(BACKEND_SRC)
+EXPORT_HOST_SRCS := host/os_linux.c host/input.c host/window_state.c host/ui.c host/ui_widgets.c host/audio.c $(BACKEND_SRC)
 EXPORT_HOST_OBJS := $(patsubst %.c,build/.obj/export_host/%.o,$(EXPORT_HOST_SRCS))
 EXPORT_MEDIA_OBJS := $(if $(filter musicplayer,$(APP))$(EXPORT_MEDIA),build/.obj/export_host/host/media.o build/.obj/export_host/host/media_state.o build/.obj/export_host/host/media_scan.o build/.obj/export_host/host/media_playback.o build/.obj/export_host/host/mpris_linux.o $(CODEC_OPT_OBJ),)
 EXPORT_UPD_ON     := $(if $(filter musicplayer,$(APP))$(EXPORT_UPDATER),1,)
@@ -329,7 +329,7 @@ WIN_ICON_RES    := $(if $(wildcard apps/$(APP)/icon.rc),build/.obj/export_win/$(
 WIN_VER_BASE    := $(firstword $(subst -, ,$(APP_VERSION)))
 WIN_VER_CSV     := $(subst .,$(comma),$(WIN_VER_BASE)),0
 WIN_CFLAGS      := -Os -flto -D_WIN32_WINNT=0x0601 -DFASTC_STANDALONE $(if $(WIN_MEDIA_ON),-DFASTC_EXPORT_MEDIA,) $(if $(WIN_UPD_ON),-DFASTC_EXPORT_UPDATER,) -ffunction-sections -fdata-sections -Wall -Wextra -Werror=format -Wno-format-zero-length -MMD -MP -Ithird_party -Ithird_party/unravel -Ithird_party/stb -Ithird_party/updater -Iinclude -Ihost
-WIN_HOST_SRCS   := host/os_win32.c host/input.c host/ui.c host/ui_widgets.c host/text_ops.c host/audio.c host/backend_win32_d3d11.c
+WIN_HOST_SRCS   := host/os_win32.c host/input.c host/window_state.c host/ui.c host/ui_widgets.c host/text_ops.c host/audio.c host/backend_win32_d3d11.c
 WIN_HOST_OBJS   := $(patsubst %.c,build/.obj/export_win/%.o,$(WIN_HOST_SRCS))
 WIN_MEDIA_OBJS  := $(if $(WIN_MEDIA_ON),build/.obj/export_win/host/media.o build/.obj/export_win/host/media_state.o build/.obj/export_win/host/media_scan.o build/.obj/export_win/host/media_playback.o build/audio_codecs_win.o,)
 WIN_UPD_OBJS    := $(if $(WIN_UPD_ON),build/.obj/export_win/host/updater.o $(WIN_UPD_CRYPTO_OBJS),)

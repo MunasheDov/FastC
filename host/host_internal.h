@@ -365,6 +365,8 @@ void host_supervisor_handoff_export(const u8 **out_snap, usize *out_snap_len,
 int  host_supervisor_handoff_apply(u8 *snap, usize snap_len, u8 *undo, usize undo_len);
 void host_poll_binary_update(double now_sec);
 void host_window_clamp(WindowGeometry *geom, int work_x, int work_y, int work_w, int work_h);
+int  host_window_state_load_for(const char *app_name, WindowGeometry *out);
+int  host_window_state_save_for(const char *app_name, const WindowGeometry *geom);
 int  host_window_state_load(WindowGeometry *out);
 int  host_window_state_save(const WindowGeometry *geom);
 void launcher_init(int explicit_app, int fresh);

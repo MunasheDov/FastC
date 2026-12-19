@@ -316,7 +316,7 @@ int main(int argc, char **argv) {
     if (fc_upd_boot_begin) {
         fc_upd_boot_begin(FASTC_APP_NAME, FASTC_APP_VERSION, argc, argv);
     }
-    int headless = 0, win_w = 1280, win_h = 800, max_frames = 0;
+    int headless = 0, win_w = 1280, win_h = 800, max_frames = 0, explicit_size = 0;
     const char *media_dir_arg = NULL;
     u64 start_ns = now_ns();
     for (int i = 1; i < argc; i++) {
@@ -332,6 +332,7 @@ int main(int argc, char **argv) {
             if (ey && ey > ex + 1 && *ey == '\0') {
                 win_w = (int)pw;
                 win_h = (int)ph;
+                explicit_size = 1;
             }
         } else if (cstr_eq(argv[i], "--help") || cstr_eq(argv[i], "--usage")) {
             os_stdout_fmt("usage: %s [--dir <music_dir>] [--size WxH] [--headless] [--frames N]\n", argv[0]);
@@ -355,6 +356,26 @@ int main(int argc, char **argv) {
     cstr_fmt(g_rt.app_dir, sizeof(g_rt.app_dir), "%s", g_app_dir);
     cstr_fmt(g_rt.app_c_path, sizeof(g_rt.app_c_path), "%s/app.c", g_app_dir);
     cstr_fmt(g_rt.app_state_path, sizeof(g_rt.app_state_path), "%s/app_state.h", g_app_dir);
+
+    g_rt.sup.win_geom.w = win_w;
+    g_rt.sup.win_geom.h = win_h;
+    if (explicit_size) g_rt.sup.win_geometry_restored = 1;
+    if (!headless) {
+        WindowGeometry saved_geom;
+        if (host_window_state_load_for(FASTC_APP_NAME, &saved_geom)) {
+            if (explicit_size) {
+                saved_geom.w = win_w;
+                saved_geom.h = win_h;
+                saved_geom.maximized = 0;
+            }
+            g_rt.sup.win_geom = saved_geom;
+            win_w = saved_geom.w;
+            win_h = saved_geom.h;
+            g_rt.win_w = saved_geom.w;
+            g_rt.win_h = saved_geom.h;
+            g_rt.sup.win_geometry_restored = 1;
+        }
+    }
 
     if (!backend_init(headless, win_w, win_h)) {
         exit_code = 1;
@@ -515,6 +536,12 @@ int main(int argc, char **argv) {
             if (max_frames > 0 && frames_run >= max_frames) break;
         }
 
+        if (!headless && g_rt.sup.win_geom_dirty &&
+            (t0 - g_rt.sup.win_geom_dirty_sec) >= 1.5) {
+            host_window_state_save_for(FASTC_APP_NAME, &g_rt.sup.win_geom);
+            g_rt.sup.win_geom_dirty = 0;
+        }
+
         if (!minimized && ((media_needs_redraw && media_needs_redraw()) ||
                            (fc_upd_needs_redraw && fc_upd_needs_redraw()))) g_rt.force_redraw = 1;
         int active_loop = !minimized && (want_redraw || settle_frames > 0 || g_rt.force_redraw || max_frames > 0);
@@ -531,6 +558,13 @@ int main(int argc, char **argv) {
 
     host_clear_dropped_paths();
 cleanup:
+    if (!headless && backend_ready) {
+        WindowGeometry final_geom;
+        MemoryZero(&final_geom, sizeof(final_geom));
+        if (backend_get_window_geometry(&final_geom)) {
+            host_window_state_save_for(FASTC_APP_NAME, &final_geom);
+        }
+    }
     if (app_ready) app_shutdown(state);
     if (backend_ready) audio_shutdown();
     if (updater_ready && fc_upd_shutdown) fc_upd_shutdown();
