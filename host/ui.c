@@ -11,7 +11,7 @@ extern void fastc_prof_end(void) __attribute__((weak));
 static inline void ui_prof_begin(const char *name) { if (fastc_prof_begin) fastc_prof_begin(name); }
 static inline void ui_prof_end(void)               { if (fastc_prof_end) fastc_prof_end(); }
 
-#define UI_MAX_WIDGETS 1024
+#define UI_MAX_WIDGETS 2048
 #define UI_MAX_SCOPES 64
 #define UI_TEXT_BYTES (256 * 1024)
 #define UI_OVERLAY_CHUNK 2048
@@ -650,8 +650,9 @@ static UINode *build(App *app, UIKind kind, const char *key, int row, int intera
     n->w.height = row >= 0 ? ui_children_size() : ui_text_size();
     n->w.gap = 6;
     n->w.padding = interactive ? 6 : 0;
-    n->w.color = draw_color(235, 235, 235, 255);
-    n->w.background = draw_color(55, 59, 66, 255);
+    const UITheme *t = ui_theme();
+    n->w.color = t->text;
+    n->w.background = t->control_bg;
     if (interactive) n->w.flags = UI_INTERACTIVE | UI_DRAW_BACKGROUND;
     if (u->sizes) {
         n->w.width = u->widths[u->sizes - 1];
@@ -705,42 +706,262 @@ static const char *format_text(App *a, const char *fmt, va_list ap) {
     return p;
 }
 
-static UITheme g_ui_theme;
+static UITheme g_ui_themes[UI_THEME_COUNT];
+static UITheme g_ui_theme_active;
+static UIThemeId g_ui_theme_id;
 static int g_ui_theme_ready;
 
+static f32 ui__sqrtf(f32 x) {
+    if (x <= 0.0f) return 0.0f;
+    u32 u = oklab__f2u(x);
+    f32 y = oklab__u2f((u >> 1) + 0x1fc00000u);
+    y = 0.5f * (y + x / y);
+    y = 0.5f * (y + x / y);
+    y = 0.5f * (y + x / y);
+    return y;
+}
+
+static DrawColor ui__oklab_uc(f32 L, f32 C, f32 ua, f32 ub, u8 alpha) {
+    return oklab_to_srgb((Oklab){ .L = L, .a = C * ua, .b = C * ub }, alpha);
+}
+
+static void ui_init_themes(void) {
+    if (g_ui_theme_ready) return;
+    g_ui_theme_ready = 1;
+    const f32 deg = 3.14159265f / 180.0f;
+    f32 h_cool = 248.0f * deg;
+    f32 h_act  = 244.0f * deg;
+    f32 h_red  = 24.0f  * deg;
+    f32 h_ok   = 152.0f * deg;
+    f32 h_warn = 78.0f  * deg;
+    f32 h_warm = 86.0f  * deg;
+    f32 h_ink  = 250.0f * deg;
+    f32 h_mid  = 258.0f * deg;
+    f32 h_hc   = 225.0f * deg;
+
+    g_ui_themes[UI_THEME_SLATE_DARK] = (UITheme){
+        .canvas_bg         = oklch_to_srgb(0.165f, 0.010f, h_cool, 255),
+        .panel_bg          = oklch_to_srgb(0.205f, 0.011f, h_cool, 255),
+        .sunken_bg         = oklch_to_srgb(0.180f, 0.010f, h_cool, 255),
+        .chrome_bg         = oklch_to_srgb(0.232f, 0.012f, h_cool, 255),
+        .chrome_active_bg  = oklch_to_srgb(0.268f, 0.020f, h_act,  255),
+        .control_bg        = oklch_to_srgb(0.265f, 0.013f, h_cool, 255),
+        .control_hot_bg    = oklch_to_srgb(0.315f, 0.016f, h_cool, 255),
+        .control_active_bg = oklch_to_srgb(0.238f, 0.014f, h_cool, 255),
+        .primary_bg        = oklch_to_srgb(0.345f, 0.056f, h_act,  255),
+        .primary_hot_bg    = oklch_to_srgb(0.395f, 0.066f, h_act,  255),
+        .primary_border    = oklch_to_srgb(0.560f, 0.082f, h_act,  255),
+        .danger_bg         = oklch_to_srgb(0.335f, 0.085f, h_red,  255),
+        .danger_border     = oklch_to_srgb(0.540f, 0.125f, h_red,  255),
+        .seam              = oklch_to_srgb(0.295f, 0.013f, h_cool, 255),
+        .border            = oklch_to_srgb(0.355f, 0.015f, h_cool, 255),
+        .border_hot        = oklch_to_srgb(0.455f, 0.022f, h_cool, 255),
+        .focus_border      = oklch_to_srgb(0.565f, 0.078f, h_act,  255),
+        .accent_fill       = oklch_to_srgb(0.460f, 0.072f, h_act,  255),
+        .text              = oklch_to_srgb(0.915f, 0.008f, h_cool, 255),
+        .text_muted        = oklch_to_srgb(0.700f, 0.012f, h_cool, 255),
+        .text_dim          = oklch_to_srgb(0.500f, 0.010f, h_cool, 255),
+        .popup_bg          = oklch_to_srgb(0.228f, 0.013f, h_cool, 255),
+        .popup_border      = oklch_to_srgb(0.385f, 0.018f, h_cool, 255),
+        .ok                = oklch_to_srgb(0.680f, 0.120f, h_ok,   255),
+        .warn              = oklch_to_srgb(0.760f, 0.130f, h_warn, 255),
+        .err               = oklch_to_srgb(0.640f, 0.165f, h_red,  255),
+        .accent_subtle     = oklch_to_srgb(0.275f, 0.036f, h_act,  255),
+        .row_hover         = oklch_to_srgb(0.245f, 0.012f, h_cool, 255),
+        .row_selected      = oklch_to_srgb(0.295f, 0.044f, h_act,  255),
+        .row_playing       = oklch_to_srgb(0.265f, 0.042f, h_ok,   255),
+        .scrim             = draw_color(0, 0, 0, 140),
+        .text_on_accent    = oklch_to_srgb(0.960f, 0.006f, h_act,  255),
+        .is_light          = 0,
+    };
+
+    g_ui_themes[UI_THEME_PAPER_LIGHT] = (UITheme){
+        .canvas_bg         = oklch_to_srgb(0.965f, 0.008f, h_warm, 255),
+        .panel_bg          = oklch_to_srgb(0.985f, 0.005f, h_warm, 255),
+        .sunken_bg         = oklch_to_srgb(0.935f, 0.010f, h_warm, 255),
+        .chrome_bg         = oklch_to_srgb(0.925f, 0.009f, h_warm, 255),
+        .chrome_active_bg  = oklch_to_srgb(0.875f, 0.022f, h_cool, 255),
+        .control_bg        = oklch_to_srgb(0.955f, 0.007f, h_warm, 255),
+        .control_hot_bg    = oklch_to_srgb(0.905f, 0.012f, h_warm, 255),
+        .control_active_bg = oklch_to_srgb(0.860f, 0.016f, h_warm, 255),
+        .primary_bg        = oklch_to_srgb(0.460f, 0.115f, h_cool, 255),
+        .primary_hot_bg    = oklch_to_srgb(0.410f, 0.125f, h_cool, 255),
+        .primary_border    = oklch_to_srgb(0.360f, 0.110f, h_cool, 255),
+        .danger_bg         = oklch_to_srgb(0.480f, 0.155f, h_red,  255),
+        .danger_border     = oklch_to_srgb(0.390f, 0.145f, h_red,  255),
+        .seam              = oklch_to_srgb(0.870f, 0.010f, h_warm, 255),
+        .border            = oklch_to_srgb(0.790f, 0.012f, h_warm, 255),
+        .border_hot        = oklch_to_srgb(0.620f, 0.020f, h_warm, 255),
+        .focus_border      = oklch_to_srgb(0.470f, 0.130f, h_cool, 255),
+        .accent_fill       = oklch_to_srgb(0.480f, 0.120f, h_cool, 255),
+        .text              = oklch_to_srgb(0.210f, 0.012f, h_ink,  255),
+        .text_muted        = oklch_to_srgb(0.415f, 0.012f, h_ink,  255),
+        .text_dim          = oklch_to_srgb(0.575f, 0.010f, h_ink,  255),
+        .popup_bg          = oklch_to_srgb(0.990f, 0.004f, h_warm, 255),
+        .popup_border      = oklch_to_srgb(0.740f, 0.012f, h_warm, 255),
+        .ok                = oklch_to_srgb(0.480f, 0.125f, h_ok,   255),
+        .warn              = oklch_to_srgb(0.580f, 0.135f, h_warn, 255),
+        .err               = oklch_to_srgb(0.490f, 0.165f, h_red,  255),
+        .accent_subtle     = oklch_to_srgb(0.905f, 0.032f, h_cool, 255),
+        .row_hover         = oklch_to_srgb(0.925f, 0.009f, h_warm, 255),
+        .row_selected      = oklch_to_srgb(0.880f, 0.042f, h_cool, 255),
+        .row_playing       = oklch_to_srgb(0.905f, 0.042f, h_ok,   255),
+        .scrim             = draw_color(30, 28, 24, 96),
+        .text_on_accent    = oklch_to_srgb(0.985f, 0.004f, h_warm, 255),
+        .is_light          = 1,
+    };
+
+    g_ui_themes[UI_THEME_MIDNIGHT] = (UITheme){
+        .canvas_bg         = oklch_to_srgb(0.085f, 0.008f, h_mid,  255),
+        .panel_bg          = oklch_to_srgb(0.130f, 0.010f, h_mid,  255),
+        .sunken_bg         = oklch_to_srgb(0.065f, 0.007f, h_mid,  255),
+        .chrome_bg         = oklch_to_srgb(0.155f, 0.012f, h_mid,  255),
+        .chrome_active_bg  = oklch_to_srgb(0.205f, 0.025f, 252.0f * deg, 255),
+        .control_bg        = oklch_to_srgb(0.195f, 0.013f, h_mid,  255),
+        .control_hot_bg    = oklch_to_srgb(0.255f, 0.018f, h_mid,  255),
+        .control_active_bg = oklch_to_srgb(0.165f, 0.014f, h_mid,  255),
+        .primary_bg        = oklch_to_srgb(0.320f, 0.070f, 252.0f * deg, 255),
+        .primary_hot_bg    = oklch_to_srgb(0.375f, 0.082f, 252.0f * deg, 255),
+        .primary_border    = oklch_to_srgb(0.575f, 0.105f, 252.0f * deg, 255),
+        .danger_bg         = oklch_to_srgb(0.305f, 0.095f, h_red,  255),
+        .danger_border     = oklch_to_srgb(0.560f, 0.145f, h_red,  255),
+        .seam              = oklch_to_srgb(0.230f, 0.012f, h_mid,  255),
+        .border            = oklch_to_srgb(0.295f, 0.016f, h_mid,  255),
+        .border_hot        = oklch_to_srgb(0.425f, 0.026f, h_mid,  255),
+        .focus_border      = oklch_to_srgb(0.590f, 0.100f, 252.0f * deg, 255),
+        .accent_fill       = oklch_to_srgb(0.465f, 0.092f, 252.0f * deg, 255),
+        .text              = oklch_to_srgb(0.925f, 0.008f, h_mid,  255),
+        .text_muted        = oklch_to_srgb(0.695f, 0.014f, h_mid,  255),
+        .text_dim          = oklch_to_srgb(0.480f, 0.012f, h_mid,  255),
+        .popup_bg          = oklch_to_srgb(0.145f, 0.012f, h_mid,  255),
+        .popup_border      = oklch_to_srgb(0.340f, 0.020f, h_mid,  255),
+        .ok                = oklch_to_srgb(0.700f, 0.130f, h_ok,   255),
+        .warn              = oklch_to_srgb(0.780f, 0.140f, h_warn, 255),
+        .err               = oklch_to_srgb(0.660f, 0.175f, h_red,  255),
+        .accent_subtle     = oklch_to_srgb(0.215f, 0.040f, 252.0f * deg, 255),
+        .row_hover         = oklch_to_srgb(0.175f, 0.013f, h_mid,  255),
+        .row_selected      = oklch_to_srgb(0.245f, 0.052f, 252.0f * deg, 255),
+        .row_playing       = oklch_to_srgb(0.215f, 0.048f, h_ok,   255),
+        .scrim             = draw_color(0, 0, 0, 175),
+        .text_on_accent    = oklch_to_srgb(0.970f, 0.005f, 252.0f * deg, 255),
+        .is_light          = 0,
+    };
+
+    g_ui_themes[UI_THEME_HIGH_CONTRAST] = (UITheme){
+        .canvas_bg         = draw_color(0, 0, 0, 255),
+        .panel_bg          = draw_color(14, 14, 18, 255),
+        .sunken_bg         = draw_color(6, 6, 8, 255),
+        .chrome_bg         = draw_color(24, 24, 30, 255),
+        .chrome_active_bg  = oklch_to_srgb(0.340f, 0.095f, h_hc,   255),
+        .control_bg        = draw_color(32, 32, 38, 255),
+        .control_hot_bg    = draw_color(52, 54, 64, 255),
+        .control_active_bg = draw_color(22, 24, 30, 255),
+        .primary_bg        = oklch_to_srgb(0.390f, 0.125f, h_hc,   255),
+        .primary_hot_bg    = oklch_to_srgb(0.455f, 0.135f, h_hc,   255),
+        .primary_border    = oklch_to_srgb(0.750f, 0.140f, h_hc,   255),
+        .danger_bg         = oklch_to_srgb(0.380f, 0.145f, h_red,  255),
+        .danger_border     = oklch_to_srgb(0.740f, 0.195f, h_red,  255),
+        .seam              = draw_color(104, 108, 120, 255),
+        .border            = draw_color(156, 160, 174, 255),
+        .border_hot        = draw_color(235, 238, 245, 255),
+        .focus_border      = oklch_to_srgb(0.840f, 0.145f, h_warn, 255),
+        .accent_fill       = oklch_to_srgb(0.560f, 0.140f, h_hc,   255),
+        .text              = draw_color(255, 255, 255, 255),
+        .text_muted        = draw_color(218, 222, 230, 255),
+        .text_dim          = draw_color(170, 174, 184, 255),
+        .popup_bg          = draw_color(12, 12, 16, 255),
+        .popup_border      = draw_color(210, 214, 224, 255),
+        .ok                = oklch_to_srgb(0.800f, 0.175f, h_ok,   255),
+        .warn              = oklch_to_srgb(0.865f, 0.165f, h_warn, 255),
+        .err               = oklch_to_srgb(0.720f, 0.210f, h_red,  255),
+        .accent_subtle     = oklch_to_srgb(0.260f, 0.065f, h_hc,   255),
+        .row_hover         = draw_color(38, 40, 48, 255),
+        .row_selected      = oklch_to_srgb(0.320f, 0.090f, h_hc,   255),
+        .row_playing       = oklch_to_srgb(0.300f, 0.090f, h_ok,   255),
+        .scrim             = draw_color(0, 0, 0, 210),
+        .text_on_accent    = draw_color(255, 255, 255, 255),
+        .is_light          = 0,
+    };
+
+    g_ui_theme_id = UI_THEME_SLATE_DARK;
+    g_ui_theme_active = g_ui_themes[UI_THEME_SLATE_DARK];
+}
+
 const UITheme *ui_theme(void) {
-    if (!g_ui_theme_ready) {
-        g_ui_theme_ready = 1;
-        f32 h_cool = 248.0f * (3.14159265f / 180.0f);
-        f32 h_act  = 244.0f * (3.14159265f / 180.0f);
-        f32 h_red  = 24.0f  * (3.14159265f / 180.0f);
-        g_ui_theme = (UITheme){
-            .canvas_bg         = oklch_to_srgb(0.165f, 0.010f, h_cool, 255),
-            .panel_bg          = oklch_to_srgb(0.205f, 0.011f, h_cool, 255),
-            .sunken_bg         = oklch_to_srgb(0.180f, 0.010f, h_cool, 255),
-            .chrome_bg         = oklch_to_srgb(0.232f, 0.012f, h_cool, 255),
-            .chrome_active_bg  = oklch_to_srgb(0.268f, 0.020f, h_act,  255),
-            .control_bg        = oklch_to_srgb(0.265f, 0.013f, h_cool, 255),
-            .control_hot_bg    = oklch_to_srgb(0.315f, 0.016f, h_cool, 255),
-            .control_active_bg = oklch_to_srgb(0.238f, 0.014f, h_cool, 255),
-            .primary_bg        = oklch_to_srgb(0.345f, 0.056f, h_act,  255),
-            .primary_hot_bg    = oklch_to_srgb(0.395f, 0.066f, h_act,  255),
-            .primary_border    = oklch_to_srgb(0.560f, 0.082f, h_act,  255),
-            .danger_bg         = oklch_to_srgb(0.335f, 0.085f, h_red,  255),
-            .danger_border     = oklch_to_srgb(0.540f, 0.125f, h_red,  255),
-            .seam              = oklch_to_srgb(0.295f, 0.013f, h_cool, 255),
-            .border            = oklch_to_srgb(0.355f, 0.015f, h_cool, 255),
-            .border_hot        = oklch_to_srgb(0.455f, 0.022f, h_cool, 255),
-            .focus_border      = oklch_to_srgb(0.565f, 0.078f, h_act,  255),
-            .accent_fill       = oklch_to_srgb(0.460f, 0.072f, h_act,  255),
-            .text              = oklch_to_srgb(0.915f, 0.008f, h_cool, 255),
-            .text_muted        = oklch_to_srgb(0.700f, 0.012f, h_cool, 255),
-            .text_dim          = oklch_to_srgb(0.500f, 0.010f, h_cool, 255),
-            .popup_bg          = oklch_to_srgb(0.228f, 0.013f, h_cool, 255),
-            .popup_border      = oklch_to_srgb(0.385f, 0.018f, h_cool, 255),
-        };
+    ui_init_themes();
+    return &g_ui_theme_active;
+}
+
+const UITheme *ui_theme_preset(UIThemeId id) {
+    ui_init_themes();
+    if ((int)id < 0 || (int)id >= UI_THEME_COUNT) id = UI_THEME_SLATE_DARK;
+    return &g_ui_themes[id];
+}
+
+const char *ui_theme_preset_name(UIThemeId id) {
+    switch (id) {
+        case UI_THEME_SLATE_DARK:    return "Slate Dark";
+        case UI_THEME_PAPER_LIGHT:   return "Paper Light";
+        case UI_THEME_MIDNIGHT:      return "Midnight";
+        case UI_THEME_HIGH_CONTRAST: return "High Contrast";
+        default:                     return "Slate Dark";
     }
-    return &g_ui_theme;
+}
+
+UIThemeId ui_theme_active_id(void) {
+    ui_init_themes();
+    return g_ui_theme_id;
+}
+
+void ui_set_theme(const UITheme *theme) {
+    ui_init_themes();
+    if (!theme) return;
+    g_ui_theme_active = *theme;
+    for (int i = 0; i < UI_THEME_COUNT; i++) {
+        if (theme == &g_ui_themes[i]) {
+            g_ui_theme_id = (UIThemeId)i;
+            break;
+        }
+    }
+}
+
+void ui_set_theme_preset(UIThemeId id) {
+    ui_init_themes();
+    if ((int)id < 0 || (int)id >= UI_THEME_COUNT) id = UI_THEME_SLATE_DARK;
+    g_ui_theme_id = id;
+    g_ui_theme_active = g_ui_themes[id];
+}
+
+UITheme ui_theme_with_accent(const UITheme *base, DrawColor accent) {
+    ui_init_themes();
+    UITheme out = base ? *base : g_ui_theme_active;
+    Oklab lab = oklab_from_srgb(accent);
+    f32 c = ui__sqrtf(lab.a * lab.a + lab.b * lab.b);
+    f32 ua = c > 0.001f ? (lab.a / c) : 0.0f;
+    f32 ub = c > 0.001f ? (lab.b / c) : 0.0f;
+    f32 base_c = Clamp(0.0f, c, 0.22f);
+    if (out.is_light) {
+        out.primary_bg     = ui__oklab_uc(0.460f, Clamp(0.0f, base_c, 0.140f), ua, ub, 255);
+        out.primary_hot_bg = ui__oklab_uc(0.405f, Clamp(0.0f, base_c * 1.08f, 0.155f), ua, ub, 255);
+        out.primary_border = ui__oklab_uc(0.355f, Clamp(0.0f, base_c, 0.135f), ua, ub, 255);
+        out.focus_border   = ui__oklab_uc(0.470f, Clamp(0.0f, base_c * 1.10f, 0.160f), ua, ub, 255);
+        out.accent_fill    = ui__oklab_uc(0.480f, Clamp(0.0f, base_c, 0.150f), ua, ub, 255);
+        out.accent_subtle  = ui__oklab_uc(0.905f, Clamp(0.0f, base_c * 0.30f, 0.042f), ua, ub, 255);
+        out.row_selected   = ui__oklab_uc(0.875f, Clamp(0.0f, base_c * 0.38f, 0.055f), ua, ub, 255);
+    } else {
+        out.primary_bg     = ui__oklab_uc(0.345f, Clamp(0.0f, base_c * 0.72f, 0.095f), ua, ub, 255);
+        out.primary_hot_bg = ui__oklab_uc(0.395f, Clamp(0.0f, base_c * 0.85f, 0.115f), ua, ub, 255);
+        out.primary_border = ui__oklab_uc(0.560f, Clamp(0.0f, base_c, 0.145f), ua, ub, 255);
+        out.focus_border   = ui__oklab_uc(0.585f, Clamp(0.0f, base_c * 1.05f, 0.155f), ua, ub, 255);
+        out.accent_fill    = ui__oklab_uc(0.470f, Clamp(0.0f, base_c * 0.92f, 0.135f), ua, ub, 255);
+        out.accent_subtle  = ui__oklab_uc(0.270f, Clamp(0.0f, base_c * 0.42f, 0.050f), ua, ub, 255);
+        out.row_selected   = ui__oklab_uc(0.295f, Clamp(0.0f, base_c * 0.55f, 0.068f), ua, ub, 255);
+    }
+    Oklab pbg = oklab_from_srgb(out.primary_bg);
+    out.text_on_accent = pbg.L > 0.65f
+        ? ui__oklab_uc(0.180f, 0.008f, ua, ub, 255)
+        : ui__oklab_uc(0.970f, 0.005f, ua, ub, 255);
+    return out;
 }
 
 void ui_apply_role(UIWidget *w, UIRole role) {
@@ -774,22 +995,22 @@ void ui_apply_role(UIWidget *w, UIRole role) {
         w->flags |= UI_DRAW_BACKGROUND;
         w->background = t->primary_bg;
         w->bg_hot = t->primary_hot_bg;
-        w->bg_active = t->control_active_bg;
+        w->bg_active = t->is_light ? t->primary_border : t->control_active_bg;
         w->border = t->primary_border;
         w->border_hot = t->focus_border;
-        w->color = t->text;
-        w->color_hot = t->text;
+        w->color = t->text_on_accent;
+        w->color_hot = t->text_on_accent;
         w->radius = 3.0f;
     } else if (role == UI_ROLE_DANGER) {
         w->flags &= ~(u32)(UI_RAISED | UI_SUNKEN);
         w->flags |= UI_DRAW_BACKGROUND;
         w->background = t->danger_bg;
         w->bg_hot = t->danger_border;
-        w->bg_active = t->control_active_bg;
+        w->bg_active = t->is_light ? t->danger_border : t->control_active_bg;
         w->border = t->danger_border;
         w->border_hot = t->danger_border;
-        w->color = t->text;
-        w->color_hot = t->text;
+        w->color = t->text_on_accent;
+        w->color_hot = t->text_on_accent;
         w->radius = 3.0f;
     } else if (role == UI_ROLE_CHECKBOX) {
         w->flags &= ~(u32)(UI_RAISED | UI_SUNKEN);
@@ -1482,7 +1703,8 @@ UIWidget *ui_textbox(App *a, const char *key, char *buf, i32 cap) {
 
 static void dropdown_sep_draw(App *a, DrawRect b, void *data) {
     const char *title = (const char *)data;
-    DrawColor line_col = draw_color(58, 67, 82, 255);
+    const UITheme *t = ui_theme();
+    DrawColor line_col = t->seam;
     if (title && title[0]) {
         int len = (int)cstring8_length(title);
         f32 fpx = a->text.size > 0.0f ? a->text.size : 14.0f;
@@ -1490,7 +1712,7 @@ static void dropdown_sep_draw(App *a, DrawRect b, void *data) {
         int tx = b.x + 8;
         int th = (int)(fpx * 1.16f + 0.5f);
         int ty = b.y + Max(0, (b.h - th) / 2);
-        app_text(a, (f32)tx, (f32)ty, b, draw_color(122, 134, 152, 255), 0, "%s", title);
+        app_text(a, (f32)tx, (f32)ty, b, t->text_muted, 0, "%s", title);
         int lx = tx + (int)(tw + 0.5f) + 8;
         int lw = (b.x + b.w - 6) - lx;
         if (lw > 4) {
@@ -1646,8 +1868,12 @@ UIWidget *ui_dropdown_ex(App *a, const char *key, i32 *value, i32 *preview,
             item->radius = 2.5f;
             item->flags |= UI_ALIGN_LEFT | UI_ELLIPSIS;
             if (i == *value) item->flags |= UI_BOLD;
-            item->color = (i == *value) ? draw_color(246, 249, 255, 255) : draw_color(208, 217, 230, 255);
-            item->background = (i == *value) ? draw_color(38, 72, 118, 255) : draw_color(24, 28, 36, 255);
+            const UITheme *dt = ui_theme();
+            item->color = (i == *value) ? dt->text : dt->text_muted;
+            item->color_hot = dt->text;
+            item->background = (i == *value) ? dt->accent_subtle : dt->popup_bg;
+            item->bg_hot = dt->row_hover;
+            item->bg_active = dt->chrome_active_bg;
             UISignal sig = ui_signal(a, item);
             if (sig.hovered) hovered_idx = i;
             if (sig.pressed) {
@@ -1659,11 +1885,13 @@ UIWidget *ui_dropdown_ex(App *a, const char *key, i32 *value, i32 *preview,
 
         int kbd_moved = 0;
         if (key_went_down(&a->input, KEY_DOWN) || key_repeat(&a->input, KEY_DOWN)) {
-            u->dropdown_kbd = (u->dropdown_kbd < 0 ? *value : u->dropdown_kbd + 1) % count;
+            int cur = (u->dropdown_kbd < 0) ? *value : u->dropdown_kbd;
+            u->dropdown_kbd = (cur + 1) % count;
             kbd_moved = 1;
         }
         if (key_went_down(&a->input, KEY_UP) || key_repeat(&a->input, KEY_UP)) {
-            u->dropdown_kbd = (u->dropdown_kbd < 0 ? *value : u->dropdown_kbd + count - 1) % count;
+            int cur = (u->dropdown_kbd < 0) ? *value : u->dropdown_kbd;
+            u->dropdown_kbd = (cur + count - 1) % count;
             kbd_moved = 1;
         }
         if (kbd_moved && max_scroll > 0 && u->dropdown_kbd >= 0) {
@@ -1695,7 +1923,9 @@ UIWidget *ui_dropdown_ex(App *a, const char *key, i32 *value, i32 *preview,
             for (int c = node(popup)->first_child; c; c = cur->nodes[c].next_sibling) {
                 if (cur->nodes[c].kind != UI_KIND_BUTTON) continue;
                 if (opt_idx == live) {
-                    cur->nodes[c].w.background = draw_color(44, 82, 134, 255);
+                    const UITheme *dt = ui_theme();
+                    cur->nodes[c].w.background = dt->row_selected;
+                    cur->nodes[c].w.color = dt->text;
                     break;
                 }
                 opt_idx++;
@@ -1822,7 +2052,8 @@ static void draw_widget_text(App *a, DrawStream *ds, const UINode *n, DrawColor 
                 int sy = Max(n->rect.y + 2, ty - 1);
                 int sh = Min(n->rect.h - 4, th + 2);
                 if (sh < 4) sh = Max(3, th);
-                draw_stream_rect(ds, draw_rect(sx, sy, sw, sh), draw_color(68, 122, 184, 155));
+                DrawColor af = ui_theme()->accent_fill;
+                draw_stream_rect(ds, draw_rect(sx, sy, sw, sh), draw_color(af.r, af.g, af.b, 155));
             }
             if (len > 0) {
                 draw_stream_text_sized(ds, ftag, n->w.font_px,
@@ -2319,6 +2550,7 @@ FrameOutput fastc_end(App *a) {
     out.did_draw = 1;
     out.want_continuous_redraw = !a->window.event_driven;
     out.font_px = a->text.size;
+    out.theme_id = (i32)ui_theme_active_id();
     out.window_title = a->window.title;
     out.media_flags  = a->window.media_flags;
     out.window_size = a->window.size;
@@ -2340,7 +2572,7 @@ FrameOutput fastc_end(App *a) {
         ds->font_px = a->text.size;
         draw_stream_push_clip(ds, screen);
         draw_stream_set_clip(ds, screen);
-        draw_stream_rect(ds, screen, draw_color(27, 29, 34, 255));
+        draw_stream_rect(ds, screen, ui_theme()->canvas_bg);
     }
 
     cur->paint_count = 0;
@@ -2390,28 +2622,31 @@ FrameOutput fastc_end(App *a) {
             int disabled = (n->w.flags & UI_DISABLED) != 0;
             int hovered  = n->signal.hovered && !disabled;
             int pressed  = n->signal.held && !disabled;
+            const UITheme *t = ui_theme();
+            int dir = t->is_light ? -1 : 1;
             DrawColor bg = n->w.background;
             DrawColor bc = n->w.border;
             DrawColor fg = n->w.color;
             if (pressed) {
                 if (n->w.bg_active.a > 0) bg = n->w.bg_active;
-                else if (bg.a > 0) bg = shade_rgb(bg, -6);
+                else if (bg.a > 0) bg = shade_rgb(bg, t->is_light ? -20 : -6);
             } else if (hovered) {
                 if (n->w.bg_hot.a > 0) bg = n->w.bg_hot;
-                else if (bg.a > 0) bg = shade_rgb(bg, (n->w.flags & (UI_RAISED | UI_SUNKEN)) ? 12 : 20);
+                else if (bg.a > 0) bg = shade_rgb(bg, dir * ((n->w.flags & (UI_RAISED | UI_SUNKEN)) ? 12 : 20));
                 if (n->w.border_hot.a > 0) bc = n->w.border_hot;
-                else if (bc.a > 0) bc = shade_rgb(bc, +16);
+                else if (bc.a > 0) bc = shade_rgb(bc, dir * 16);
                 if (n->w.color_hot.a > 0) fg = n->w.color_hot;
             }
-            if (disabled && n->w.role != UI_ROLE_NONE) {
-                fg = ui_theme()->text_dim;
+            if (disabled) {
+                fg = t->text_dim;
             }
             int use_sdf_round = (n->w.radius >= 2.5f) && (bg.a > 0 || bc.a > 0);
             int styled = (n->w.flags & (UI_RAISED | UI_SUNKEN | UI_SHADOW)) ||
                          n->w.radius > 0.0f || bc.a > 0;
             if (n->w.flags & UI_SHADOW) {
                 f32 sr = (n->w.radius > 0.0f ? n->w.radius : 4.0f) + 2.0f;
-                DrawColor sc = draw_color(0, 0, 0, 130);
+                DrawColor scrim = t->scrim;
+                DrawColor sc = draw_color(scrim.r, scrim.g, scrim.b, (u8)(t->is_light ? 72 : 130));
                 draw_stream_sdf(ds, screen, (AppRect){
                     (f32)n->rect.x - 3.0f, (f32)n->rect.y + 4.0f,
                     (f32)n->rect.w + 6.0f, (f32)n->rect.h + 6.0f,
@@ -2421,7 +2656,6 @@ FrameOutput fastc_end(App *a) {
             draw_stream_push_clip(ds, n->clip);
             int track_slider = (n->kind == UI_KIND_SLIDER && ((n->w.flags & UI_NO_TEXT) || n->w.radius > 0.0f));
             if (track_slider) {
-                const UITheme *t = ui_theme();
                 int inset = (n->rect.w > 16) ? 4 : 2;
                 int tx = n->rect.x + inset;
                 int tw = Max(8, n->rect.w - inset * 2);
@@ -2447,8 +2681,8 @@ FrameOutput fastc_end(App *a) {
                 int lx = Clamp(tx + 1, tx + fw - lw / 2, Max(tx + 1, tx + tw - 1 - lw));
                 int ly = ty + 1;
                 DrawColor line_c = disabled ? t->text_dim
-                                 : (hovered || pressed) ? draw_color(134, 226, 255, 255)
-                                                        : draw_color(210, 238, 255, 255);
+                                 : (hovered || pressed) ? t->focus_border
+                                                        : t->text;
                 draw_stream_rect(ds, draw_rect(lx, ly, lw, lh), line_c);
             } else if (use_sdf_round) {
                 f32 rad = n->w.radius;
@@ -2509,7 +2743,9 @@ FrameOutput fastc_end(App *a) {
                             });
                         }
                         if ((n->w.flags & UI_RAISED) && !pressed && !disabled && r.w > 4 && r.h > 4) {
-                            DrawColor hi = draw_color(255, 255, 255, hovered ? 26 : 16);
+                            DrawColor hi_src = t->is_light ? t->panel_bg : t->text;
+                            DrawColor hi = draw_color(hi_src.r, hi_src.g, hi_src.b,
+                                                      (u8)(t->is_light ? (hovered ? 120 : 80) : (hovered ? 26 : 16)));
                             draw_stream_rect(ds, draw_rect(r.x + 2, r.y + 1, r.w - 4, 1), hi);
                         }
                     } else {
@@ -2518,9 +2754,9 @@ FrameOutput fastc_end(App *a) {
                 }
                 if (bc.a == 0 && (n->w.flags & (UI_RAISED | UI_SUNKEN))) {
                     if (n->w.flags & UI_RAISED)
-                        bc = disabled ? shade_rgb(bg, +8) : hovered ? shade_rgb(bg, +36) : shade_rgb(bg, +22);
+                        bc = disabled ? shade_rgb(bg, dir * 8) : hovered ? shade_rgb(bg, dir * 36) : shade_rgb(bg, dir * 22);
                     else
-                        bc = (u->focus == n->lifetime) ? ui_theme()->focus_border : shade_rgb(bg, +20);
+                        bc = (u->focus == n->lifetime) ? t->focus_border : shade_rgb(bg, dir * 20);
                 }
                 if (bc.a > 0 && r.w > 2 && r.h > 2) {
                     int ch = (n->w.flags & (UI_RAISED | UI_SUNKEN)) ? 1 : 0; /* subtle 1px corner chamfer */

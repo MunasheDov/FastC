@@ -2,6 +2,7 @@
 #include <assert.h>
 #define DRAW_STREAM_OPS
 #include "fastc.h"
+#include "oklab.h"
 #include "guest_ipc.h"
 extern int  fastc_ui_duplicate_count(const App *a);
 extern int  fastc_find_widget_center(const App *a, const char *query, int *out_x, int *out_y);
@@ -739,17 +740,15 @@ int main(void) {
         fi.mouse_x = 0;
         fi.mouse_y = 0;
         fi.keys_went_down[KEY_DOWN >> 5] |= 1u << (KEY_DOWN & 31);
-        /* First Down enters keyboard nav at current selection (0), second Down moves to 1. */
-        for (int step = 0; step < 2; ++step) {
-            fastc_begin(&a, &fi, NULL);
-            pane = ui_column(&a, "plugin_pane");
-            ui_begin(&a, pane);
-            dd = ui_dropdown(&a, "mode_dd", &val, &preview, opts, 3);
-            dd->width = ui_px(140);
-            dd->height = ui_px(26);
-            ui_end(&a);
-            fastc_end(&a);
-        }
+        /* Single Down press moves keyboard highlight directly from current selection (0) to 1. */
+        fastc_begin(&a, &fi, NULL);
+        pane = ui_column(&a, "plugin_pane");
+        ui_begin(&a, pane);
+        dd = ui_dropdown(&a, "mode_dd", &val, &preview, opts, 3);
+        dd->width = ui_px(140);
+        dd->height = ui_px(26);
+        ui_end(&a);
+        fastc_end(&a);
         assert(preview == 1);
         fi.keys_went_down[KEY_DOWN >> 5] = 0;
 
@@ -1014,8 +1013,8 @@ int main(void) {
         fi.mouse_held = 0;
         fi.mouse_x = 0;
         fi.mouse_y = 0;
-        /* First KEY_UP activates keyboard focus at *value=0, then 5 more wrap to 75 (past old 64 cap). */
-        for (int step = 0; step < 6; ++step) {
+        /* 5 KEY_UP presses wrap cleanly from *value=0 to 75 (past old 64 cap). */
+        for (int step = 0; step < 5; ++step) {
             MemoryZero(fi.keys_went_down, sizeof fi.keys_went_down);
             fi.keys_went_down[KEY_UP >> 5] |= 1u << (KEY_UP & 31);
             fastc_begin(&a, &fi, NULL);
@@ -1764,6 +1763,69 @@ int main(void) {
 
         fastc_shutdown(&ta);
         draw_stream_free(&tds);
+    }
+
+    /* Mutable UITheme presets, contrast checks, switching, and OKLab accent derivation. */
+    {
+        assert(ui_theme_active_id() == UI_THEME_SLATE_DARK);
+        for (int id = 0; id < UI_THEME_COUNT; ++id) {
+            const UITheme *p = ui_theme_preset((UIThemeId)id);
+            const char *name = ui_theme_preset_name((UIThemeId)id);
+            assert(p != NULL && name != NULL && name[0] != '\0');
+            assert(p->canvas_bg.a == 255 && p->panel_bg.a == 255 && p->text.a == 255);
+            assert(p->ok.a == 255 && p->warn.a == 255 && p->err.a == 255);
+            assert(p->accent_subtle.a == 255 && p->row_hover.a == 255);
+            assert(p->row_selected.a == 255 && p->row_playing.a == 255);
+            assert(p->text_on_accent.a == 255 && p->scrim.a > 0);
+            f32 bg_l = oklab_from_srgb(p->canvas_bg).L;
+            f32 fg_l = oklab_from_srgb(p->text).L;
+            if (id == UI_THEME_PAPER_LIGHT) {
+                assert(p->is_light == 1);
+                assert(bg_l > fg_l + 0.50f);
+            } else {
+                assert(p->is_light == 0);
+                assert(fg_l > bg_l + 0.50f);
+            }
+            /* Primary button text_on_accent must contrast cleanly with primary_bg. */
+            f32 pbg_l = oklab_from_srgb(p->primary_bg).L;
+            f32 pfg_l = oklab_from_srgb(p->text_on_accent).L;
+            assert((pfg_l - pbg_l > 0.35f) || (pbg_l - pfg_l > 0.35f));
+        }
+
+        /* Switching presets updates ui_theme() and ui_theme_active_id(). */
+        ui_set_theme_preset(UI_THEME_PAPER_LIGHT);
+        assert(ui_theme_active_id() == UI_THEME_PAPER_LIGHT);
+        assert(ui_theme()->is_light == 1);
+        assert(oklab_from_srgb(ui_theme()->canvas_bg).L > oklab_from_srgb(ui_theme()->text).L);
+
+        /* Deriving a custom accent updates accent tokens without corrupting canvas_bg/panel_bg/text. */
+        const UITheme *light_base = ui_theme_preset(UI_THEME_PAPER_LIGHT);
+        UITheme light_amber = ui_theme_with_accent(light_base, draw_color(210, 130, 24, 255));
+        assert(light_amber.canvas_bg.r == light_base->canvas_bg.r);
+        assert(light_amber.canvas_bg.g == light_base->canvas_bg.g);
+        assert(light_amber.canvas_bg.b == light_base->canvas_bg.b);
+        assert(light_amber.text.r == light_base->text.r && light_amber.text.b == light_base->text.b);
+        assert(light_amber.primary_bg.r > light_amber.primary_bg.b);
+        assert(light_amber.accent_fill.r > light_amber.accent_fill.b);
+        assert(light_amber.is_light == 1);
+
+        ui_set_theme(&light_amber);
+        assert(ui_theme()->primary_bg.r > ui_theme()->primary_bg.b);
+
+        const UITheme *dark_base = ui_theme_preset(UI_THEME_SLATE_DARK);
+        UITheme dark_green = ui_theme_with_accent(dark_base, draw_color(48, 190, 120, 255));
+        assert(dark_green.canvas_bg.r == dark_base->canvas_bg.r);
+        assert(dark_green.canvas_bg.g == dark_base->canvas_bg.g);
+        assert(dark_green.canvas_bg.b == dark_base->canvas_bg.b);
+        assert(dark_green.panel_bg.r == dark_base->panel_bg.r);
+        assert(dark_green.primary_bg.g > dark_green.primary_bg.r);
+        assert(dark_green.accent_fill.g > dark_green.accent_fill.r);
+        assert(oklab_from_srgb(dark_green.text_on_accent).L > oklab_from_srgb(dark_green.primary_bg).L + 0.40f);
+
+        /* Reset to default Slate Dark so subsequent runs/tests remain deterministic. */
+        ui_set_theme_preset(UI_THEME_SLATE_DARK);
+        assert(ui_theme_active_id() == UI_THEME_SLATE_DARK);
+        assert(ui_theme()->is_light == 0);
     }
 
     os_stdout_fmt("ui tests passed\n");

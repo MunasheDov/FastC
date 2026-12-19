@@ -59,6 +59,14 @@ typedef enum {
     UI_ROLE_DROPDOWN = 7,
 } UIRole;
 
+typedef enum {
+    UI_THEME_SLATE_DARK = 0,
+    UI_THEME_PAPER_LIGHT = 1,
+    UI_THEME_MIDNIGHT = 2,
+    UI_THEME_HIGH_CONTRAST = 3,
+    UI_THEME_COUNT = 4,
+} UIThemeId;
+
 typedef struct {
     DrawColor canvas_bg;
     DrawColor panel_bg;
@@ -83,8 +91,18 @@ typedef struct {
     DrawColor text_dim;
     DrawColor popup_bg;
     DrawColor popup_border;
+    DrawColor ok;
+    DrawColor warn;
+    DrawColor err;
+    DrawColor accent_subtle;
+    DrawColor row_hover;
+    DrawColor row_selected;
+    DrawColor row_playing;
+    DrawColor scrim;
+    DrawColor text_on_accent;
+    b32 is_light;
 } UITheme;
-/* Limits: 1023 authored widgets, 64 nested scopes/defaults, 256 KiB formatted
+/* Limits: 2047 authored widgets, 64 nested scopes/defaults, 256 KiB formatted
  * text per frame. Widget/scope exhaustion and invalid textbox buffers fail
  * deterministically with a diagnostic and abort; formatted text truncates.
  * Match scope operations and keep below the nesting limit.
@@ -147,6 +165,12 @@ UISize ui_percent(f32 fraction);
 UISize ui_text_size(void);
 UISize ui_children_size(void);
 const UITheme *ui_theme(void);
+const UITheme *ui_theme_preset(UIThemeId id);
+const char *ui_theme_preset_name(UIThemeId id);
+UIThemeId ui_theme_active_id(void);
+void ui_set_theme(const UITheme *theme);
+void ui_set_theme_preset(UIThemeId id);
+UITheme ui_theme_with_accent(const UITheme *base, DrawColor accent);
 void ui_apply_role(UIWidget *w, UIRole role);
 UIWidget *ui_box(App *, const char *key, u32 flags);
 UIWidget *ui_column(App *, const char *key);
