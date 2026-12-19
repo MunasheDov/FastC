@@ -1,9 +1,9 @@
 /*
  * Single compilation unit for zero-dep public-domain audio decoders:
- *   - dr_wav  (WAV)
+ *   - codec_wav (WAV: RIFF/RF64/Wave64)
  *   - dr_mp3  (MP3)
  *   - dr_flac (FLAC)
- *   - stb_vorbis (OGG Vorbis)
+ *   - stb_vorbis (OGG Vorbis; single build shared with midi_decoder.c & container_codecs.c)
  *   - raw PCM (.pcm / .raw: 48kHz stereo float32 or 44.1kHz stereo s16le fallback)
  *
  * Includes linear resampler to 48kHz stereo float32 for HostAudio output.
@@ -13,8 +13,6 @@
 #include "midi_decoder.h"
 #include "container_codecs.h"
 
-#define DR_WAV_IMPLEMENTATION
-#define DR_WAV_NO_STDIO
 #define DR_MP3_IMPLEMENTATION
 #define DR_MP3_NO_STDIO
 #define DR_MP3_NO_SIMD
@@ -22,14 +20,12 @@
 #define DR_FLAC_NO_STDIO
 #define DR_FLAC_NO_OGG
 #define DR_FLAC_NO_SIMD
-#define STB_VORBIS_NO_PUSHDATA_API
 #define STB_VORBIS_NO_INTEGER_CONVERSION
 #define STB_VORBIS_NO_COMMENTS
 #define STB_VORBIS_MAX_CHANNELS 8
-#define DRWAV_ASSERT(expression) ((void)0)
 #define DRMP3_ASSERT(expression) ((void)0)
 #define DRFLAC_ASSERT(expression) ((void)0)
-#include "dr_wav.h"
+#include "../../host/codec_wav.h"
 #include "dr_mp3.h"
 #include "dr_flac.h"
 #define int64  stbv_internal_int64
@@ -125,14 +121,14 @@ struct MediaDecoder {
     u64  cur_src_frame;
     f32  duration_sec;
 
-    drwav             wav;
+    FcWav             wav;
     drmp3             mp3;
     drflac           *flac;
     stb_vorbis       *ogg;
     MidiDecoder      *midi;
     ContainerDecoder *cont;
     FILE             *pcm_fp;
-    FILE             *owned_fp; /* Share-delete FILE* backing dr_wav/dr_mp3/dr_flac on Windows */
+    FILE             *owned_fp; /* Share-delete FILE* backing codec_wav/dr_mp3/dr_flac on Windows */
     int               pcm_is_f32;
 
     /* Source-rate stereo float buffer for linear resampling to 48kHz. */
@@ -192,15 +188,8 @@ static int codec_fp_tell_impl(FILE *fp, i64 *cursor) {
     *cursor = (i64)pos;
     return 1;
 }
-static drwav_bool32 codec_wav_seek(void *ud, int off, drwav_seek_origin orig) {
-    int oi = (orig == DRWAV_SEEK_CUR) ? 1 : (orig == DRWAV_SEEK_END) ? 2 : 0;
-    return codec_fp_seek_impl((FILE *)ud, (i64)off, oi) ? DRWAV_TRUE : DRWAV_FALSE;
-}
-static drwav_bool32 codec_wav_tell(void *ud, drwav_int64 *cur) {
-    i64 pos = 0;
-    if (!codec_fp_tell_impl((FILE *)ud, &pos)) return DRWAV_FALSE;
-    *cur = (drwav_int64)pos;
-    return DRWAV_TRUE;
+static b32 codec_wav_seek(void *ud, i64 off, i32 orig) {
+    return codec_fp_seek_impl((FILE *)ud, off, (int)orig) ? 1 : 0;
 }
 static drmp3_bool32 codec_mp3_seek(void *ud, int off, drmp3_seek_origin orig) {
     int oi = (orig == DRMP3_SEEK_CUR) ? 1 : (orig == DRMP3_SEEK_END) ? 2 : 0;
@@ -223,11 +212,11 @@ static drflac_bool32 codec_flac_tell(void *ud, drflac_int64 *cur) {
     return DRFLAC_TRUE;
 }
 
-static int codec_wav_init(drwav *w, const char *path, FILE **out_fp) {
+static int codec_wav_init(FcWav *w, const char *path, FILE **out_fp) {
     if (out_fp) *out_fp = NULL;
     FILE *fp = codec_fopen_rb(path);
     if (!fp) return 0;
-    if (!drwav_init(w, codec_fp_read, codec_wav_seek, codec_wav_tell, fp, NULL)) {
+    if (!fc_wav_init(w, codec_fp_read, codec_wav_seek, fp)) {
         fclose(fp);
         return 0;
     }
@@ -292,12 +281,11 @@ b32 media_codec_probe(const char *path, u8 fmt, f32 *out_duration_sec, u32 *out_
     if (!path || !path[0]) return 0;
 
     if (fmt == CODEC_FMT_WAV) {
-        drwav w;
+        FcWav w;
         FILE *fp = NULL;
         if (!codec_wav_init(&w, path, &fp)) return 0;
-        u32 rate = w.sampleRate > 0 ? w.sampleRate : 48000u;
-        f32 dur = (f32)((f64)w.totalPCMFrameCount / (f64)rate);
-        drwav_uninit(&w);
+        u32 rate = w.sample_rate > 0 ? w.sample_rate : 48000u;
+        f32 dur = (f32)((f64)w.total_pcm_frames / (f64)rate);
         if (fp) fclose(fp);
         if (out_duration_sec) *out_duration_sec = dur;
         if (out_sample_rate) *out_sample_rate = rate;
@@ -1511,15 +1499,14 @@ MediaDecoder *media_codec_open_ex(const char *path, u8 fmt, const char *soundfon
 
     if (fmt == CODEC_FMT_WAV) {
         if (!codec_wav_init(&d->wav, path, &d->owned_fp)) { free(d); return NULL; }
-        if (d->wav.channels == 0u || d->wav.channels > 64u) {
-            drwav_uninit(&d->wav);
+        if (d->wav.channels == 0u || d->wav.channels > FC_WAV_MAX_CHANNELS) {
             if (d->owned_fp) fclose(d->owned_fp);
             free(d);
             return NULL;
         }
-        d->src_rate = d->wav.sampleRate > 0 ? d->wav.sampleRate : 48000u;
+        d->src_rate = d->wav.sample_rate > 0 ? d->wav.sample_rate : 48000u;
         d->src_channels = d->wav.channels;
-        d->total_src_frames = d->wav.totalPCMFrameCount;
+        d->total_src_frames = d->wav.total_pcm_frames;
     } else if (fmt == CODEC_FMT_FLAC) {
         d->flac = codec_flac_open(path, &d->owned_fp);
         if (!d->flac) { free(d); return NULL; }
@@ -1666,7 +1653,7 @@ static i32 decode_raw_stereo(MediaDecoder *d, f32 *dst, i32 max_frames) {
     }
     i32 got = 0;
     if (d->fmt == CODEC_FMT_WAV) {
-        got = (i32)drwav_read_pcm_frames_f32(&d->wav, (drwav_uint64)max_frames, tmp);
+        got = (i32)fc_wav_read_f32(&d->wav, (u64)max_frames, tmp);
     } else if (d->fmt == CODEC_FMT_FLAC && d->flac) {
         got = (i32)drflac_read_pcm_frames_f32(d->flac, (drflac_uint64)max_frames, tmp);
     } else if (d->fmt == CODEC_FMT_MP3) {
@@ -1788,7 +1775,7 @@ b32 media_codec_seek_sec(MediaDecoder *d, f32 pos_sec) {
 
     b32 ok = 0;
     if (d->fmt == CODEC_FMT_WAV) {
-        ok = drwav_seek_to_pcm_frame(&d->wav, target) ? 1 : 0;
+        ok = fc_wav_seek_frame(&d->wav, target) ? 1 : 0;
     } else if (d->fmt == CODEC_FMT_FLAC && d->flac) {
         ok = drflac_seek_to_pcm_frame(d->flac, target) ? 1 : 0;
     } else if (d->fmt == CODEC_FMT_MP3) {
@@ -1883,8 +1870,7 @@ f32 media_codec_position_sec(const MediaDecoder *d) {
 
 void media_codec_close(MediaDecoder *d) {
     if (!d) return;
-    if (d->fmt == CODEC_FMT_WAV) drwav_uninit(&d->wav);
-    else if (d->fmt == CODEC_FMT_FLAC && d->flac) drflac_close(d->flac);
+    if (d->fmt == CODEC_FMT_FLAC && d->flac) drflac_close(d->flac);
     else if (d->fmt == CODEC_FMT_MP3) drmp3_uninit(&d->mp3);
     else if (d->fmt == CODEC_FMT_OGG && d->ogg) stb_vorbis_close(d->ogg);
     else if (d->fmt == CODEC_FMT_MIDI && d->midi) midi_decoder_close(d->midi);

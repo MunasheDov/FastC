@@ -8,8 +8,8 @@
  * Design rules:
  *   - ZERO hard link dependencies on libopus, libfaad, MFPlat, MFReadWrite, or ole32.
  *   - Pure-C bounded iterative parsers (NO recursion anywhere!).
- *   - WebM/Matroska A_VORBIS uses a private pushdata stb_vorbis instance (renamed
- *     symbols to avoid collision with codecs_impl.o).
+ *   - WebM/Matroska A_VORBIS uses the shared stb_vorbis pushdata API
+ *     (single compilation unit lives in codecs_impl.c).
  *   - Opus uses runtime-loaded libopus (or MF on Windows / ffmpeg on POSIX fallback).
  *   - MP4/M4A uses Media Foundation on Windows (loaded dynamically via LoadLibraryW),
  *     libopus/libfaad on POSIX (loaded via dlopen), with safe fork/execvp ffmpeg fallback.
@@ -57,50 +57,14 @@
 #include <unistd.h>
 #endif
 
-/* Private pushdata stb_vorbis build with renamed public symbols so linking with
- * codecs_impl.o (which builds pull-only stb_vorbis) has zero duplicate symbols. */
-#if defined(__clang__) || defined(__GNUC__)
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Wunused-function"
-#pragma GCC diagnostic ignored "-Wunused-parameter"
-#pragma GCC diagnostic ignored "-Wunused-variable"
-#pragma GCC diagnostic ignored "-Wsign-compare"
-#pragma GCC diagnostic ignored "-Wmissing-field-initializers"
-#endif
-
+/* Expose stb_vorbis pushdata declarations (single implementation lives in codecs_impl.c). */
+#define STB_VORBIS_HEADER_ONLY
 #define STB_VORBIS_NO_PULLDATA_API
 #define STB_VORBIS_NO_STDIO
 #define STB_VORBIS_NO_INTEGER_CONVERSION
 #define STB_VORBIS_NO_COMMENTS
 #define STB_VORBIS_MAX_CHANNELS 8
-#define int64  cc_stbv_internal_int64
-#define uint64 cc_stbv_internal_uint64
-#define stb_vorbis_get_info                   cc_stbv_get_info
-#define stb_vorbis_get_error                  cc_stbv_get_error
-#define stb_vorbis_close                      cc_stbv_close
-#define stb_vorbis_get_sample_offset          cc_stbv_get_sample_offset
-#define stb_vorbis_get_sample_offset64        cc_stbv_get_sample_offset64
-#define stb_vorbis_get_playback_sample_offset   cc_stbv_get_playback_sample_offset
-#define stb_vorbis_get_playback_sample_offset64 cc_stbv_get_playback_sample_offset64
-#define stb_vorbis_get_file_offset            cc_stbv_get_file_offset
-#define stb_vorbis_open_pushdata              cc_stbv_open_pushdata
-#define stb_vorbis_decode_frame_pushdata      cc_stbv_decode_frame_pushdata
-#define stb_vorbis_flush_pushdata             cc_stbv_flush_pushdata
-#ifndef NDEBUG
-#define FC_STBV_DEFINED_NDEBUG 1
-#define NDEBUG
-#endif
 #include "stb_vorbis.c"
-#ifdef FC_STBV_DEFINED_NDEBUG
-#undef NDEBUG
-#undef FC_STBV_DEFINED_NDEBUG
-#endif
-#undef int64
-#undef uint64
-
-#if defined(__clang__) || defined(__GNUC__)
-#pragma GCC diagnostic pop
-#endif
 
 /* ============================================================================
  * Constants
@@ -3299,8 +3263,8 @@ static i32 cc_mkv_fill(ContainerDecoder *d) {
             int vch = 0;
             f32 **vout = NULL;
             int vsamp = 0;
-            (void)cc_stbv_decode_frame_pushdata(d->vorbis, d->vorbis_page_buf, (int)w,
-                                                &vch, &vout, &vsamp);
+            (void)stb_vorbis_decode_frame_pushdata(d->vorbis, d->vorbis_page_buf, (int)w,
+                                                   &vch, &vout, &vsamp);
             if (vsamp <= 0 || !vout || vch <= 0) continue;
             d->vorbis_granule += (i64)vsamp;
             if (vsamp > CC_SRC_BUF_FRAMES) vsamp = CC_SRC_BUF_FRAMES;
@@ -3404,7 +3368,7 @@ static b32 cc_mkv_seek(ContainerDecoder *d, f32 pos_sec) {
         d->opus_skip_samples = (pos_sec <= 0.001f) ? (i64)d->opus_preskip : 0;
     }
     if (d->codec == CC_CODEC_VORBIS && d->vorbis) {
-        cc_stbv_flush_pushdata(d->vorbis);
+        stb_vorbis_flush_pushdata(d->vorbis);
     }
     d->seek_base_sec = (f64)pos_sec;
     d->out_frames_delivered = 0u;
@@ -3478,7 +3442,7 @@ static b32 cc_mkv_open(ContainerDecoder *d, const char *path) {
         hlen += cc_ogg_wrap_packet(serial, &pno, 0, 0u, 0u, vp[1], vl[1], hbuf + hlen, hcap - hlen);
         hlen += cc_ogg_wrap_packet(serial, &pno, 0, 0u, 0u, vp[2], vl[2], hbuf + hlen, hcap - hlen);
         int consumed = 0, verr = 0;
-        stb_vorbis *v = cc_stbv_open_pushdata(hbuf, (int)hlen, &consumed, &verr, NULL);
+        stb_vorbis *v = stb_vorbis_open_pushdata(hbuf, (int)hlen, &consumed, &verr, NULL);
         free(hbuf);
         if (!v) {
             free(pbuf);
@@ -3486,7 +3450,7 @@ static b32 cc_mkv_open(ContainerDecoder *d, const char *path) {
             fclose(fp);
             return 0;
         }
-        stb_vorbis_info vinfo = cc_stbv_get_info(v);
+        stb_vorbis_info vinfo = stb_vorbis_get_info(v);
         d->kind = CC_DEC_MKV;
         d->codec = CC_CODEC_VORBIS;
         d->fp = fp;
@@ -4274,7 +4238,7 @@ void container_decoder_close(ContainerDecoder *dec) {
     dec->opus_ms_buf = NULL;
 #endif
     if (dec->vorbis) {
-        cc_stbv_close(dec->vorbis);
+        stb_vorbis_close(dec->vorbis);
         dec->vorbis = NULL;
     }
     free(dec->vorbis_page_buf);
