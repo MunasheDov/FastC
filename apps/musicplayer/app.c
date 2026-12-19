@@ -440,10 +440,10 @@ internal void mp_draw_modal_sb(App *app, DrawRect bounds, void *raw) {
     app_rect(app, (f32)bounds.x + 1.0f, ty + 1.0f, Max(2.0f, (f32)bounds.w - 2.0f), Max(6.0f, th_px - 2.0f), col);
 }
 
-static DrawRect g_sfm_sb_bounds = { 0, 0, 0, 0 };
-static b32      g_sfm_has_sb_bounds = 0;
-static b32      g_sfm_dragging_sb = 0;
-static f32      g_sfm_drag_grab_y = 0.0f;
+static UIVListState g_sfm_vlist;
+static i32          g_sfm_drag_mode = 0;
+static DrawRect     g_sfm_sb_bounds = { 0, 0, 0, 0 };
+static b32          g_sfm_has_sb_bounds = 0;
 
 typedef struct {
     u32  kind;
@@ -1861,8 +1861,8 @@ internal void mp_draw_folder_modal(App *app, AppState *st, const MediaAPI *m, co
     }
 }
 
-internal void mp_draw_palette_modal(App *app, AppState *st, const MediaAPI *m, const MediaView *v,
-                                    const MpActionEnv *env) {
+internal b32 mp_draw_palette_modal(App *app, AppState *st, const MediaAPI *m, const MediaView *v,
+                                   const MpActionEnv *env) {
     static const MpPaletteCmd CMDS[] = {
         { MP_ACT_OPEN_FOLDER,    0,   "Open Music Folder...",         NULL      },
         { MP_ACT_RESCAN,         0,   "Rescan Music Folder",          NULL      },
@@ -2098,6 +2098,7 @@ internal void mp_draw_palette_modal(App *app, AppState *st, const MediaAPI *m, c
         ui_focus(app, NULL);
         mp_dispatch_action(app, st, m, v, CMDS[pres.triggered_id].action, CMDS[pres.triggered_id].arg, env);
     }
+    return pres.animating;
 }
 
 internal void mp_draw_updater_modal(App *app, AppState *st) {
@@ -2711,7 +2712,7 @@ internal void mp_draw_sf_picker_modal(App *app, AppState *st, const MediaAPI *m,
     }
 }
 
-internal void mp_draw_soundfonts_modal(App *app, AppState *st, const MediaAPI *m, const MediaView *v) {
+internal b32 mp_draw_soundfonts_modal(App *app, AppState *st, const MediaAPI *m, const MediaView *v) {
     const UITheme *th = ui_theme();
     ui_push_font_px(app, 14.0f);
     i32 sw = Max(500, app->input.screen_w);
@@ -2730,7 +2731,7 @@ internal void mp_draw_soundfonts_modal(App *app, AppState *st, const MediaAPI *m
             ui_focus(app, NULL);
         }
         ui_pop_font_px(app);
-        return;
+        return 0;
     }
 
     i32 def_n = 0;
@@ -2947,10 +2948,8 @@ internal void mp_draw_soundfonts_modal(App *app, AppState *st, const MediaAPI *m
     hdr->color = th->text_dim;
 
     i32 list_max_rows = active_midi ? 5 : 6;
-    i32 sf_max_scroll = Max(0, sf_vis_n - list_max_rows);
-    st->sf_modal_scroll = Clamp(0, st->sf_modal_scroll, sf_max_scroll);
+    b32 sf_kb_moved = 0;
     if (sf_vis_n > 0) {
-        b32 sf_kb_moved = 0;
         if (key_went_down(&app->input, KEY_DOWN) || key_repeat(&app->input, KEY_DOWN)) {
             st->sf_modal_choice = (st->sf_modal_choice + 1) % sf_vis_n;
             sf_kb_moved = 1;
@@ -2960,13 +2959,6 @@ internal void mp_draw_soundfonts_modal(App *app, AppState *st, const MediaAPI *m
             sf_kb_moved = 1;
         }
         st->sf_modal_choice = Clamp(0, st->sf_modal_choice, sf_vis_n - 1);
-        if (sf_kb_moved) {
-            if (st->sf_modal_choice < st->sf_modal_scroll) st->sf_modal_scroll = st->sf_modal_choice;
-            if (st->sf_modal_choice >= st->sf_modal_scroll + list_max_rows) {
-                st->sf_modal_scroll = st->sf_modal_choice - list_max_rows + 1;
-            }
-            st->sf_modal_scroll = Clamp(0, st->sf_modal_scroll, sf_max_scroll);
-        }
         if (key_went_down(&app->input, KEY_ENTER)) {
             const MediaSoundFontEntry *sel = &v->sf_entries[sf_vis_idx[st->sf_modal_choice]];
             if (!sel->missing && (active_midi || !cstr_eq(v->sf_default_ref, sel->path))) {
@@ -2986,51 +2978,20 @@ internal void mp_draw_soundfonts_modal(App *app, AppState *st, const MediaAPI *m
         st->sf_modal_choice = 0;
     }
 
+    const i32 sf_row_step = 28;
+    const f32 sf_view_h = (f32)(list_max_rows * sf_row_step);
     b32 sf_show_sb = (sf_vis_n > list_max_rows) ? 1 : 0;
-    if (sf_show_sb) {
-        if (app->input.wheel_y != 0.0f) {
-            f32 lines = get_scroll_lines(&app->input, list_max_rows);
-            f32 raw_d = -app->input.wheel_y * lines;
-            i32 delta = (i32)(raw_d >= 0.0f ? (raw_d + 0.5f) : (raw_d - 0.5f));
-            if (delta == 0) delta = (app->input.wheel_y < 0.0f) ? 1 : -1;
-            st->sf_modal_scroll = Clamp(0, st->sf_modal_scroll + delta, sf_max_scroll);
-        }
-        if (!mouse_button_is_held(&app->input, MOUSE_BUTTON_LEFT)) g_sfm_dragging_sb = 0;
-        if (g_sfm_has_sb_bounds && g_sfm_sb_bounds.h > 0) {
-            f32 ty0 = (f32)g_sfm_sb_bounds.y;
-            f32 th0 = (f32)g_sfm_sb_bounds.h;
-            f32 thumb_h = Max(20.0f, th0 * ((f32)list_max_rows / (f32)sf_vis_n));
-            if (thumb_h > th0) thumb_h = th0;
-            f32 travel = Max(1.0f, th0 - thumb_h);
-            f32 thumb_y = ty0 + travel * ((f32)st->sf_modal_scroll / (f32)Max(1, sf_max_scroll));
-            f32 mx0 = app->input.mouse_x;
-            f32 my0 = app->input.mouse_y;
-            b32 in_sb = (mx0 >= (f32)g_sfm_sb_bounds.x - 2.0f &&
-                         mx0 <= (f32)(g_sfm_sb_bounds.x + g_sfm_sb_bounds.w) + 2.0f &&
-                         my0 >= ty0 && my0 <= ty0 + th0) ? 1 : 0;
-            if (in_sb && mouse_button_went_down(&app->input, MOUSE_BUTTON_LEFT)) {
-                g_sfm_dragging_sb = 1;
-                if (my0 >= thumb_y && my0 <= thumb_y + thumb_h) {
-                    g_sfm_drag_grab_y = my0 - thumb_y;
-                } else {
-                    g_sfm_drag_grab_y = thumb_h * 0.5f;
-                    f32 t = Clamp(0.0f, (my0 - ty0 - g_sfm_drag_grab_y) / travel, 1.0f);
-                    st->sf_modal_scroll = Clamp(0, (i32)(t * (f32)sf_max_scroll + 0.5f), sf_max_scroll);
-                }
-            }
-            if (g_sfm_dragging_sb && mouse_button_is_held(&app->input, MOUSE_BUTTON_LEFT)) {
-                f32 t = Clamp(0.0f, (my0 - ty0 - g_sfm_drag_grab_y) / travel, 1.0f);
-                st->sf_modal_scroll = Clamp(0, (i32)(t * (f32)sf_max_scroll + 0.5f), sf_max_scroll);
-                ui_set_cursor(app, UI_CURSOR_HAND);
-            } else if (in_sb) {
-                ui_set_cursor(app, UI_CURSOR_HAND);
-            }
-        }
-        st->sf_modal_scroll = Clamp(0, st->sf_modal_scroll, sf_max_scroll);
-    } else {
-        st->sf_modal_scroll = 0;
-        g_sfm_dragging_sb = 0;
+    if (sf_kb_moved && sf_vis_n > 0) {
+        ui_vlist_ensure_visible(&g_sfm_vlist, st->sf_modal_choice, sf_vis_n, sf_row_step, sf_view_h);
     }
+    DrawRect sf_list_rect = g_sfm_has_sb_bounds
+        ? draw_rect(Max(0, g_sfm_sb_bounds.x - 600), g_sfm_sb_bounds.y, 610, g_sfm_sb_bounds.h)
+        : draw_rect(0, 0, app->input.screen_w, app->input.screen_h);
+    UIVListResult sf_vr = ui_vlist_update(app, &g_sfm_vlist, sf_vis_n, sf_row_step, sf_view_h,
+                                          sf_list_rect, sf_show_sb ? 10 : 0, 1, 0,
+                                          &g_sfm_drag_mode, 1);
+    if (sf_vr.thumb.hot || sf_vr.thumb.dragging) ui_set_cursor(app, UI_CURSOR_HAND);
+    st->sf_modal_scroll = sf_vr.first_row;
 
     UIWidget *sbrow = ui_row(app, "mp_sfm_brow");
     sbrow->width = ui_fill();
@@ -3042,6 +3003,7 @@ internal void mp_draw_soundfonts_modal(App *app, AppState *st, const MediaAPI *m
     slist->width = ui_fill();
     slist->height = ui_fill();
     slist->gap = 2;
+    slist->scroll_y = (f32)sf_vr.scroll_offset_px;
     ui_begin(app, slist);
     if (v->sf_count == 0u) {
         UIWidget *empty = ui_label(app, "mp_sfm_empty",
@@ -3058,10 +3020,11 @@ internal void mp_draw_soundfonts_modal(App *app, AppState *st, const MediaAPI *m
         empty->color = th->text_muted;
         empty->flags |= UI_ELLIPSIS;
     } else {
-        i32 end_i = Min(sf_vis_n, st->sf_modal_scroll + list_max_rows);
-        for (i32 vi = st->sf_modal_scroll; vi < end_i; ++vi) {
+        i32 start_i = Clamp(0, sf_vr.first_row, sf_vis_n);
+        i32 end_i = Clamp(start_i, sf_vr.end_row, sf_vis_n);
+        for (i32 vi = start_i; vi < end_i; ++vi) {
             const MediaSoundFontEntry *e = &v->sf_entries[sf_vis_idx[vi]];
-            i32 rel_row = vi - st->sf_modal_scroll;
+            i32 rel_row = vi - start_i;
             char rk[32];
             cstr_fmt(rk, sizeof(rk), "mp_sfr_%d", rel_row);
             UIWidget *row = ui_row(app, rk);
@@ -3140,13 +3103,13 @@ internal void mp_draw_soundfonts_modal(App *app, AppState *st, const MediaAPI *m
         UIWidget *sf_sb = ui_box(app, "mp_sfm_sb", UI_INTERACTIVE);
         sf_sb->width = ui_px(10.0f);
         sf_sb->height = ui_fill();
-        UISignal sb_sig = ui_signal(app, sf_sb);
         MpModalSbDraw sbd;
         MemoryZero(&sbd, sizeof(sbd));
-        sbd.thumb_frac = (f32)list_max_rows / (f32)Max(1, sf_vis_n);
-        sbd.scroll_frac = (f32)st->sf_modal_scroll / (f32)Max(1, sf_max_scroll);
-        sbd.hot = sb_sig.hovered;
-        sbd.dragging = g_sfm_dragging_sb;
+        f32 sf_content_px = (f32)sf_vis_n * (f32)sf_row_step;
+        sbd.thumb_frac = (sf_content_px > 1.0f) ? (sf_view_h / sf_content_px) : 1.0f;
+        sbd.scroll_frac = (sf_vr.max_scroll_px > 0.5f) ? (g_sfm_vlist.scroll_px / sf_vr.max_scroll_px) : 0.0f;
+        sbd.hot = sf_vr.thumb.hot;
+        sbd.dragging = sf_vr.thumb.dragging;
         sbd.out_bounds = &g_sfm_sb_bounds;
         sbd.out_has_bounds = &g_sfm_has_sb_bounds;
         ui_custom_draw(app, sf_sb, mp_draw_modal_sb, &sbd, sizeof(sbd));
@@ -3198,11 +3161,14 @@ internal void mp_draw_soundfonts_modal(App *app, AppState *st, const MediaAPI *m
             st->sf_filter_buf[0] = '\0';
             st->sf_modal_scroll = 0;
             st->sf_modal_choice = 0;
+            g_sfm_vlist.scroll_px = 0.0f;
+            g_sfm_vlist.target_px = 0.0f;
         } else {
             st->modal = MODAL_NONE;
             ui_focus(app, NULL);
         }
     }
+    return sf_vr.animating;
 }
 
 internal void mp_help_section_title(App *app, const char *key, const char *title, b32 compact) {
@@ -5952,11 +5918,11 @@ void draw(App *app, AppState *st) {
     if (st->modal == MODAL_FOLDER) {
         mp_draw_folder_modal(app, st, m, v);
     } else if (st->modal == MODAL_PALETTE) {
-        mp_draw_palette_modal(app, st, m, v, &act_env);
+        scroll_anim |= mp_draw_palette_modal(app, st, m, v, &act_env);
     } else if (st->modal == MODAL_UPDATER) {
         mp_draw_updater_modal(app, st);
     } else if (st->modal == MODAL_SOUNDFONTS) {
-        mp_draw_soundfonts_modal(app, st, m, v);
+        scroll_anim |= mp_draw_soundfonts_modal(app, st, m, v);
     } else if (st->modal == MODAL_SF_PICKER) {
         mp_draw_sf_picker_modal(app, st, m, v);
     } else if (st->modal == MODAL_HELP) {

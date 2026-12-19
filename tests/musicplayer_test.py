@@ -706,12 +706,12 @@ def shard_core(root_tmp: Path):
         s.step(2)
         w_pal_sc = s.widgets()
         assert "mp_m_pal__r0" not in w_pal_sc, f"Wheel down did not scroll Command Palette: {list(w_pal_sc.keys())}"
-        # Clicking near bottom of scrollbar jumps near the end of the 40 commands!
+        # Clicking near bottom of scrollbar smoothly jumps to the bottom of the 40 commands/settings!
         sb = w_pal_sc["mp_m_pal__sb"]
         s.cmd(f"input click {sb['cx']} {sb['y'] + sb['h'] - 8}")
-        s.step(2)
+        s.step(14)
         w_pal_bot = s.widgets()
-        assert any(k.startswith("mp_m_pal__r3") for k in w_pal_bot), (
+        assert "mp_m_pal__dd1009" in w_pal_bot or any(k.startswith("mp_m_pal__r3") for k in w_pal_bot), (
             f"Clicking bottom of Command Palette scrollbar did not jump to bottom: {list(w_pal_bot.keys())}"
         )
         # Multi-word out-of-order fuzzy search ("crop clear" -> "Clear Song Crop") + mouse click execution!

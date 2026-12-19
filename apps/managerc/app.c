@@ -1168,9 +1168,7 @@ void draw(App *app, AppState *st) {
     } else if (st->modal == MODAL_CONFIRM) {
         confirm_modal_draw(app, st, api);
     } else if (st->modal == MODAL_QUICK_JUMP || st->modal == MODAL_COMMAND_PALETTE) {
-        int prev_mouse_choice = g_palette.mouse_choice;
-        palette_draw(app, st, api);
-        palette_needs_settle = (g_palette.mouse_choice != prev_mouse_choice);
+        palette_needs_settle = palette_draw(app, st, api) ? 1 : 0;
     }
     treemap_preferences_flush(st, api);
     if (!g_drew_files_this_frame) st->files_velocity = 0.0f;

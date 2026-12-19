@@ -926,8 +926,8 @@ static int palette_command_is_active(const AppState *state, const PaletteResult 
     return 0;
 }
 
-static void palette_draw(App *app, AppState *state, const ProjectAPI *api) {
-    if (state->modal != MODAL_QUICK_JUMP && state->modal != MODAL_COMMAND_PALETTE) return;
+static b32 palette_draw(App *app, AppState *state, const ProjectAPI *api) {
+    if (state->modal != MODAL_QUICK_JUMP && state->modal != MODAL_COMMAND_PALETTE) return 0;
     if (state->palette_init) {
         state->palette_init = 0;
         g_palette.mouse_choice = -1;
@@ -1048,7 +1048,7 @@ static void palette_draw(App *app, AppState *state, const ProjectAPI *api) {
         g_palette.mouse_choice = -1;
         palette_rebuild_matches(app, state, api ? api->view : NULL);
         state->palette_matches = g_palette.match_count;
-        return;
+        return 1;
     }
 
     if (pres.query_changed) {
@@ -1085,7 +1085,7 @@ static void palette_draw(App *app, AppState *state, const ProjectAPI *api) {
 
     if (pres.mode_btn_clicked) {
         palette_open(state, is_commands ? MODAL_QUICK_JUMP : MODAL_COMMAND_PALETTE);
-        return;
+        return 1;
     }
     if (pres.enter_unhandled && has_typed_uri) {
         ViewNavVerb vrb = key_is_held(&app->input, KEY_CTRL)  ? VIEW_NAV_NEW_SPLIT
@@ -1094,7 +1094,7 @@ static void palette_draw(App *app, AppState *state, const ProjectAPI *api) {
         view_uri_navigate(app, state, api, state->active_pane, &typed_uri, vrb);
         state->modal = MODAL_NONE;
         g_palette.mouse_choice = -1;
-        return;
+        return 0;
     }
     if (pres.triggered_id >= 0 && pres.triggered_id < count) {
         if (has_typed_uri) {
@@ -1104,16 +1104,17 @@ static void palette_draw(App *app, AppState *state, const ProjectAPI *api) {
             view_uri_navigate(app, state, api, state->active_pane, &typed_uri, vrb);
             state->modal = MODAL_NONE;
             g_palette.mouse_choice = -1;
-            return;
+            return 0;
         }
         palette_activate_match(app, state, api, pres.triggered_id);
-        return;
+        return 0;
     }
     if (!pal_open) {
         state->modal = MODAL_NONE;
         g_palette.mouse_choice = -1;
         ui_focus(app, NULL);
     }
+    return pres.animating;
 }
 
 #endif /* MANAGERC_PALETTE_H */
