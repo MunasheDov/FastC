@@ -174,6 +174,9 @@ enum {
     MC_BROWSE_DIR = 27,
     MC_AUTO_CROP = 28,
     MC_SET_FONT_PX = 29,
+    MC_VERIFY_PRESENCE = 30,
+    MC_PRUNE_MISSING = 31,
+    MC_SET_PL_RECT = 32,
 };
 
 static void stage_media_cmd(u32 op, u32 a0, u32 a1, f32 f0, f32 f1, const char *str) {
@@ -218,6 +221,11 @@ static void gmedia_clear_crop(void)                     { stage_media_cmd(MC_CLE
 static void gmedia_auto_crop(void)                      { stage_media_cmd(MC_AUTO_CROP, 0, 0, 0, 0, NULL); }
 static void gmedia_sync_undo(i32 cur)                   { stage_media_cmd(MC_SYNC_UNDO, (u32)cur, 0, 0, 0, NULL); }
 static void gmedia_browse_dir(const char *s)            { stage_media_cmd(MC_BROWSE_DIR, 0, 0, 0, 0, s); }
+static void gmedia_verify_presence(void)                { stage_media_cmd(MC_VERIFY_PRESENCE, 0, 0, 0, 0, NULL); }
+static void gmedia_prune_missing(void)                  { stage_media_cmd(MC_PRUNE_MISSING, 0, 0, 0, 0, NULL); }
+static void gmedia_set_pl_rect(i32 x, i32 y, i32 w, i32 h) {
+    stage_media_cmd(MC_SET_PL_RECT, (u32)x, (u32)y, (f32)w, (f32)h, NULL);
+}
 
 static MediaAPI guest_media = {
     .view = NULL,
@@ -250,6 +258,9 @@ static MediaAPI guest_media = {
     .auto_crop = gmedia_auto_crop,
     .sync_undo_cursor = gmedia_sync_undo,
     .browse_dir = gmedia_browse_dir,
+    .verify_presence = gmedia_verify_presence,
+    .prune_missing = gmedia_prune_missing,
+    .set_playlist_rect = gmedia_set_pl_rect,
 };
 
 static MediaView *guest_media_map = NULL;
@@ -302,7 +313,10 @@ static void host_drain_media_cmds(const GuestShared *stage) {
             case MC_CLEAR_CROP:   media_clear_crop(); break;
             case MC_AUTO_CROP:    media_auto_crop(); break;
             case MC_SYNC_UNDO:    media_sync_undo_cursor((i32)c.a0); break;
-            case MC_BROWSE_DIR:   media_browse_dir(c.str); break;
+            case MC_BROWSE_DIR:      media_browse_dir(c.str); break;
+            case MC_VERIFY_PRESENCE: media_verify_presence(); break;
+            case MC_PRUNE_MISSING:   media_prune_missing(); break;
+            case MC_SET_PL_RECT:     media_set_playlist_rect((i32)c.a0, (i32)c.a1, (i32)c.f0, (i32)c.f1); break;
             default: break;
         }
     }

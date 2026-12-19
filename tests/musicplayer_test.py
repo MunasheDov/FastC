@@ -570,7 +570,25 @@ def run_tests():
             s.step(2)
             s.cmd("input click-widget mp_mf_open")
             s.wait_scan(4)
-            print("[9/14] Command Palette & Folder Picker modal browsing/switching: PASS")
+            # Filepath selection + paste replacement (including quoted path normalization) + folder drag-and-drop
+            s.cmd("input click-widget mp_open_folder")
+            s.step(2)
+            assert s.state()["modal"] == "1", "expected folder picker open"
+            s.ctrl_key("a")
+            s.cmd(f'input text "{mdir / "sub"}"')
+            s.step(3)
+            s.cmd("input key enter")
+            s.wait_scan(1)
+            assert s.state()["modal"] == "0", "Enter on valid pasted quoted folder path should open & close modal"
+            # Dropping a folder onto the window switches music_dir directly (and dismisses open folder modal)
+            s.cmd("input click-widget mp_open_folder")
+            s.step(2)
+            assert s.state()["modal"] == "1"
+            drop_r = s.cmd(f"input drop {mdir}")
+            assert "handled=1" in drop_r, f"expected folder drop handled=1: {drop_r}"
+            s.wait_scan(4)
+            assert s.state()["modal"] == "0", "dropping a folder onto the window should dismiss folder modal"
+            print("[9/14] Command Palette, Folder Picker selection/paste & folder drag-drop: PASS")
 
             # 9b. Live-preview Font Size dropdown (stable 14px self-size, hover preview, Esc revert, click commit, audit=0)
             s.cmd("input click-widget mp_font_dd")
@@ -640,8 +658,175 @@ def run_tests():
             saved_txt = state_file.read_text(encoding="utf-8")
             assert "リネーム後_renamed.wav" in saved_txt, f"state.ini did not auto-heal renamed track:\n{saved_txt}"
             print("[11/14] Persistence across restarts (playlist, crop, font size) & rename auto-healing: PASS")
+
+            # 11b. Drop loose external audio file into listing -> dedupe -> play -> persist across restart -> clear on folder switch
+            ext_dir = root_tmp / "ext_drops"
+            ext_dir.mkdir()
+            ext_wav = ext_dir / "pinned_bonus.wav"
+            write_wav(ext_wav, 3.0, 523.25)
+            drop_ext = s2.cmd(f"input drop {ext_wav}")
+            assert "handled=1" in drop_ext, f"dropping external audio file failed: {drop_ext}"
+            s2.step(3)
+            assert any("Music (5 " in t for t in s2.texts()), f"dropped external file not added to library: {s2.texts()}"
+            w_ext = s2.widgets()
+            ext_row_key = next((k for k, v in w_ext.items() if k.startswith("ln_") and "pinned_bonus.wav" in v["label"]), None)
+            assert ext_row_key is not None, f"pinned_bonus.wav row missing from widgets: {w_ext}"
+            # Re-dropping the exact same file must not duplicate it
+            drop_dup = s2.cmd(f"input drop {ext_wav}")
+            assert "handled=0" in drop_dup, f"duplicate drop should be ignored: {drop_dup}"
+            s2.step(2)
+            assert any("Music (5 " in t for t in s2.texts()), f"duplicate drop changed track count: {s2.texts()}"
+            # Single-click play on the external dropped track works seamlessly
+            er = w_ext[ext_row_key]
+            s2.cmd(f"input click {er['cx']} {er['cy']}")
+            s2.step(4)
+            assert "pinned_bonus.wav" in s2.state()["title_buf"], f"external track did not start playing: {s2.state()['title_buf']}"
         finally:
             s2.close()
+
+        # Verify ext\t persisted in state.ini and reloads across restart, then test missing-file detection + prune + folder switch
+        saved_ext = state_file.read_text(encoding="utf-8")
+        assert f"ext\t{ext_wav.resolve()}" in saved_ext, f"state.ini missing ext entry:\n{saved_ext}"
+        s2_ext = FastCSession(env)
+        try:
+            s2_ext.wait_scan(5)
+            assert any("pinned_bonus.wav" in v["label"] for k, v in s2_ext.widgets().items() if k.startswith("ln_")), (
+                "persisted external file did not survive restart"
+            )
+            # Delete pinned_bonus.wav on disk while running -> background verify detects it as missing!
+            ext_wav.unlink()
+            vr = s2_ext.cmd("input verify-media")
+            assert "verify_submitted=1" in vr, f"verify-media failed: {vr}"
+            detected = False
+            for _ in range(25):
+                s2_ext.step(2)
+                if any("missing" in t for t in s2_ext.texts()):
+                    detected = True
+                    break
+                time.sleep(0.02)
+            assert detected, f"deleted external file was not detected as missing: {s2_ext.texts()}"
+            assert "mp_miss_prune" in s2_ext.widgets(), f"Remove Missing button did not appear: {list(s2_ext.widgets().keys())}"
+            assert "issues=0" in s2_ext.cmd("audit layout"), f"missing-file notice bar failed layout audit: {s2_ext.cmd('audit layout')}"
+            # Clicking the missing row reports File not found cleanly without crashing
+            w_m = s2_ext.widgets()
+            miss_k = next(k for k, v in w_m.items() if k.startswith("ln_") and "pinned_bonus.wav" in v["label"])
+            s2_ext.cmd(f"input click {w_m[miss_k]['cx']} {w_m[miss_k]['cy']}")
+            s2_ext.step(3)
+            assert any("File not found:" in t for t in s2_ext.texts()), f"expected File not found banner: {s2_ext.texts()}"
+            # Restoring the file on disk and clicking it auto-heals missing -> 0 and plays immediately!
+            write_wav(ext_wav, 3.0, 523.25)
+            s2_ext.cmd(f"input click {w_m[miss_k]['cx']} {w_m[miss_k]['cy']}")
+            s2_ext.step(4)
+            assert "pinned_bonus.wav" in s2_ext.state()["title_buf"], f"restored file failed to play: {s2_ext.state()['title_buf']}"
+            assert "mp_miss_prune" not in s2_ext.widgets(), "notice bar should disappear once file is restored"
+            # Delete again, verify missing, click Remove Missing -> Ctrl+Z restores -> Ctrl+Y prunes again
+            ext_wav.unlink()
+            s2_ext.cmd("input verify-media")
+            for _ in range(25):
+                s2_ext.step(2)
+                if "mp_miss_prune" in s2_ext.widgets():
+                    break
+                time.sleep(0.02)
+            assert "mp_miss_prune" in s2_ext.widgets(), "expected Remove Missing button after second delete"
+            s2_ext.cmd("input click-widget mp_miss_prune")
+            s2_ext.step(3)
+            assert "mp_miss_prune" not in s2_ext.widgets(), "Remove Missing button should clear after pruning"
+            assert not any("pinned_bonus.wav" in v["label"] for k, v in s2_ext.widgets().items() if k.startswith("ln_")), (
+                "pruned missing track still present in library"
+            )
+            # Undo Remove Missing -> brings missing track back; Redo -> prunes again!
+            s2_ext.ctrl_key("z")
+            s2_ext.step(2)
+            assert "mp_miss_prune" in s2_ext.widgets(), "Ctrl+Z did not undo Remove Missing"
+            s2_ext.ctrl_key("y")
+            s2_ext.step(2)
+            assert "mp_miss_prune" not in s2_ext.widgets(), "Ctrl+Y did not redo Remove Missing"
+
+            # Auto-heal when a pinned external file is MOVED into music_dir (zero duplicates, zero missing!)
+            movable_ext = ext_dir / "moved_into_lib.wav"
+            write_wav(movable_ext, 2.0, 660.0)
+            assert "handled=1" in s2_ext.cmd(f"input drop {movable_ext}")
+            s2_ext.step(3)
+            # Move it from ext_dir into mdir (the active music directory!)
+            moved_dest = mdir / "moved_into_lib.wav"
+            shutil.move(str(movable_ext), str(moved_dest))
+            s2_ext.cmd("input verify-media")
+            healed_ok = False
+            for _ in range(25):
+                s2_ext.step(2)
+                saved_now = state_file.read_text(encoding="utf-8")
+                if "moved_into_lib.wav" not in saved_now and "mp_miss_prune" not in s2_ext.widgets():
+                    # Confirm it is still present once (not duplicated, not missing!) in library
+                    matches = [v["label"] for k, v in s2_ext.widgets().items()
+                               if k.startswith("ln_") and "moved_into_lib.wav" in v["label"]]
+                    if len(matches) == 1:
+                        healed_ok = True
+                        break
+                time.sleep(0.02)
+            assert healed_ok, f"moving pinned external file into music_dir did not auto-heal cleanly: {s2_ext.texts()}"
+            moved_dest.unlink()
+            s2_ext.cmd("input verify-media")
+            for _ in range(25):
+                s2_ext.step(2)
+                if "mp_miss_prune" in s2_ext.widgets():
+                    break
+                time.sleep(0.02)
+            s2_ext.cmd("input click-widget mp_miss_prune")
+            s2_ext.step(3)
+
+            # Drop a FOLDER directly onto the Playlist pane -> expands its audio files into Playlist + Ctrl+Z / Ctrl+Y!
+            album_dir = root_tmp / "dropped_album"
+            album_dir.mkdir()
+            write_wav(album_dir / "01_intro.wav", 2.0, 440.0)
+            write_wav(album_dir / "02_outro.wav", 3.0, 554.37)
+            w_pl = s2_ext.widgets()
+            pl_hdr = w_pl["mp_pl_clr"]
+            pl_drop_x = pl_hdr["cx"] - 40
+            pl_drop_y = pl_hdr["cy"] + 60
+            pl_before_n = sum(1 for k in w_pl if k.startswith("pn_"))
+            drop_alb = s2_ext.cmd(f"input drop-at {pl_drop_x} {pl_drop_y} {album_dir}")
+            assert "handled=1" in drop_alb, f"dropping folder onto playlist failed: {drop_alb}"
+            s2_ext.step(3)
+            w_pl_after = s2_ext.widgets()
+            pl_labels_after = [v["label"] for k, v in w_pl_after.items() if k.startswith("pn_")]
+            assert any("01_intro.wav" in lbl for lbl in pl_labels_after) and any("02_outro.wav" in lbl for lbl in pl_labels_after), (
+                f"folder dropped onto playlist did not add its tracks: {pl_labels_after}"
+            )
+            # music_dir must NOT have switched (original tracks still in library alongside pinned album tracks)
+            assert any("alpha_track.wav" in v["label"] for k, v in w_pl_after.items() if k.startswith("ln_")), (
+                "dropping folder onto playlist should NOT replace music_dir"
+            )
+            # Ctrl+Z undoes the entire folder-onto-playlist drop atomically; Ctrl+Y redoes it!
+            s2_ext.ctrl_key("z")
+            s2_ext.step(3)
+            pl_after_undo = [v["label"] for k, v in s2_ext.widgets().items() if k.startswith("pn_")]
+            assert len(pl_after_undo) == pl_before_n and not any("01_intro.wav" in lbl for lbl in pl_after_undo), (
+                f"Ctrl+Z did not undo folder-onto-playlist drop: {pl_after_undo}"
+            )
+            s2_ext.ctrl_key("y")
+            s2_ext.step(3)
+            pl_after_redo = [v["label"] for k, v in s2_ext.widgets().items() if k.startswith("pn_")]
+            assert any("01_intro.wav" in lbl for lbl in pl_after_redo) and any("02_outro.wav" in lbl for lbl in pl_after_redo), (
+                f"Ctrl+Y did not redo folder-onto-playlist drop: {pl_after_redo}"
+            )
+
+            # Dropping a folder onto the Library switches music_dir AND is undoable/redoable with Ctrl+Z / Ctrl+Y!
+            drop_sub = s2_ext.cmd(f"input drop {mdir / 'sub'}")
+            assert "handled=1" in drop_sub, f"folder switch drop failed: {drop_sub}"
+            s2_ext.wait_scan(1)
+            assert not any("01_intro.wav" in v["label"] for k, v in s2_ext.widgets().items() if k.startswith("ln_")), (
+                "switching folder should clear pinned external files"
+            )
+            s2_ext.ctrl_key("z")
+            s2_ext.wait_scan(6)  # 4 mdir tracks + 2 restored album tracks!
+            assert any("alpha_track.wav" in v["label"] for k, v in s2_ext.widgets().items() if k.startswith("ln_")), (
+                "Ctrl+Z did not undo folder drop back to previous music_dir"
+            )
+            s2_ext.ctrl_key("y")
+            s2_ext.wait_scan(1)
+            print("[11b/14] Drag-drop folder->playlist, auto-heal on move into music_dir & full Undo/Redo: PASS")
+        finally:
+            s2_ext.close()
 
         # 10b. Automatic Deadspace Auto-Crop + Explicit Clear Crop Override Persistence
         sil_dir = root_tmp / "sil_music"
@@ -972,7 +1157,60 @@ def run_tests():
         finally:
             s3.close()
 
-        # 11. Standalone export binary smoke test (if built, or build via make export)
+        # 12. 500-track CBR MP3 fast two-phase scan + persistent meta.tsv cache regression test
+        mp3_dir = root_tmp / "mp3_500"
+        mp3_state = root_tmp / "mp3_500_state"
+        mp3_dir.mkdir()
+        mp3_state.mkdir()
+        mp3_frame = b"\xff\xfb\xb0\x00" + (b"\x00" * 622)  # MPEG1 L3 192kbps 44.1kHz (626B)
+        base_mp3 = mp3_dir / "track_0000.mp3"
+        base_mp3.write_bytes(mp3_frame * 6890)  # ~4.3 MB (~3 min CBR MP3 without Xing tag)
+        for i in range(1, 500):
+            os.link(base_mp3, mp3_dir / f"track_{i:04d}.mp3")
+        env_500 = env.copy()
+        env_500["MUSICPLAYER_DIR"] = str(mp3_dir)
+        env_500["XDG_STATE_HOME"] = str(mp3_state)
+
+        t_cold = time.perf_counter()
+        s4 = FastCSession(env_500)
+        try:
+            s4.wait_scan(500)
+            cold_vis_ms = (time.perf_counter() - t_cold) * 1000.0
+            assert cold_vis_ms < 1500.0, f"500-MP3 cold first-visible took too long: {cold_vis_ms:.1f}ms"
+            got_full = False
+            for _ in range(120):
+                s4.step(2)
+                if any("Music (500 · 24:" in t or "Music (500 · 25:" in t for t in s4.texts()):
+                    got_full = True
+                    break
+                time.sleep(0.01)
+            assert got_full, f"500-MP3 Phase 2 durations did not complete: {s4.texts()[:8]}"
+            audit_500 = s4.cmd("audit layout")
+            assert "issues=0" in audit_500, f"500-MP3 layout audit failed: {audit_500}"
+        finally:
+            s4.close()
+
+        meta_cache = mp3_state / "musicplayer" / "meta.tsv"
+        assert meta_cache.exists() and meta_cache.stat().st_size > 10000, f"meta.tsv cache missing: {meta_cache}"
+
+        t_warm = time.perf_counter()
+        s5 = FastCSession(env_500)
+        try:
+            got_warm = False
+            for _ in range(40):
+                s5.step(2)
+                if any("Music (500 · 24:" in t or "Music (500 · 25:" in t for t in s5.texts()):
+                    got_warm = True
+                    break
+                time.sleep(0.01)
+            warm_ms = (time.perf_counter() - t_warm) * 1000.0
+            assert got_warm, f"500-MP3 warm cache did not load durations: {s5.texts()[:8]}"
+            assert warm_ms < 1000.0, f"500-MP3 warm cached load took too long: {warm_ms:.1f}ms"
+            print(f"[12/13] 500-MP3 phased scan (cold={cold_vis_ms:.0f}ms, warm={warm_ms:.0f}ms) & meta.tsv cache: PASS")
+        finally:
+            s5.close()
+
+        # 13. Standalone export binary smoke test (if built, or build via make export)
         standalone_bin = ROOT / "bin" / "musicplayer-standalone"
         if standalone_bin.exists():
             res = subprocess.run(
@@ -980,9 +1218,9 @@ def run_tests():
                 cwd=ROOT, env=env, capture_output=True, text=True, timeout=15,
             )
             assert res.returncode == 0, f"standalone export failed: rc={res.returncode} stderr={res.stderr}"
-            print("[12/12] Standalone export binary (--headless --dir --frames 8): PASS")
+            print("[13/13] Standalone export binary (--headless --dir --frames 8): PASS")
         else:
-            print("[12/12] Standalone export binary not built yet (skipped in fast test): SKIP")
+            print("[13/13] Standalone export binary not built yet (skipped in fast test): SKIP")
 
     print("MusicPlayer tests: ALL PASS")
 

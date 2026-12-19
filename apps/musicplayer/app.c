@@ -573,6 +573,9 @@ internal void mp_open_palette_modal(AppState *st) {
 
 internal void mp_parent_dir(char *path, usize cap) {
     usize n = (usize)cstr_len(path);
+    for (usize i = 0; i < n; ++i) {
+        if (path[i] == '\\') path[i] = '/';
+    }
     while (n > 1 && path[n - 1] == '/') {
         if (n == 3 && path[1] == ':') return;
         path[--n] = '\0';
@@ -727,6 +730,7 @@ typedef enum {
     MP_ACT_CROP_CLEAR,
     MP_ACT_CROP_AUTO,
     MP_ACT_PL_CLEAR,
+    MP_ACT_PRUNE_MISSING,
     MP_ACT_SORT_ADDED,
     MP_ACT_SORT_MOD,
     MP_ACT_SORT_NAME,
@@ -958,6 +962,13 @@ internal void mp_dispatch_action(App *app, AppState *st, const MediaAPI *m, cons
                 undo_commit(app);
             }
             break;
+        case MP_ACT_PRUNE_MISSING:
+            if (m->prune_missing) {
+                mp_record_media_undo(app, st);
+                m->prune_missing();
+                undo_commit(app);
+            }
+            break;
         case MP_ACT_SORT_ADDED:
             mp_set_sort(app, st, m, MEDIA_SORT_CREATED, 1, 0, 0);
             break;
@@ -1122,8 +1133,9 @@ internal void mp_draw_folder_modal(App *app, AppState *st, const MediaAPI *m, co
     meta->flags |= UI_ELLIPSIS;
     meta->color = th->text_muted;
 
-    /* Keyboard navigation inside folder list (supports Home/End/PgUp/PgDn too) */
+    /* Keyboard navigation inside folder list (Home/End stay with filepath when focused) */
     i32 count = (i32)v->browse_count;
+    b32 pbox_focused = ui_is_focused(app, pbox);
     if (count > 0) {
         if (key_went_down(&app->input, KEY_DOWN) || key_repeat(&app->input, KEY_DOWN))
             st->modal_choice = (st->modal_choice + 1) % count;
@@ -1133,8 +1145,8 @@ internal void mp_draw_folder_modal(App *app, AppState *st, const MediaAPI *m, co
             st->modal_choice = Min(count - 1, st->modal_choice + Max(1, max_rows - 1));
         if (key_went_down(&app->input, KEY_PAGEUP) || key_repeat(&app->input, KEY_PAGEUP))
             st->modal_choice = Max(0, st->modal_choice - Max(1, max_rows - 1));
-        if (key_went_down(&app->input, KEY_HOME)) st->modal_choice = 0;
-        if (key_went_down(&app->input, KEY_END))  st->modal_choice = count - 1;
+        if (!pbox_focused && key_went_down(&app->input, KEY_HOME)) st->modal_choice = 0;
+        if (!pbox_focused && key_went_down(&app->input, KEY_END))  st->modal_choice = count - 1;
         st->modal_choice = Clamp(0, st->modal_choice, count - 1);
         if (st->modal_choice < st->modal_scroll) st->modal_scroll = st->modal_choice;
         if (st->modal_choice >= st->modal_scroll + max_rows) st->modal_scroll = st->modal_choice - max_rows + 1;
@@ -1189,8 +1201,9 @@ internal void mp_draw_folder_modal(App *app, AppState *st, const MediaAPI *m, co
     }
     if (descend_selected && descend_idx >= 0 && descend_idx < count) {
         char next_path[256];
-        if (cstr_eq(v->browse_dir, "/")) {
-            cstr_fmt(next_path, sizeof(next_path), "/%s", v->browse_entries[descend_idx]);
+        usize bdir_len = (usize)cstr_len(v->browse_dir);
+        if (bdir_len > 0 && v->browse_dir[bdir_len - 1] == '/') {
+            cstr_fmt(next_path, sizeof(next_path), "%s%s", v->browse_dir, v->browse_entries[descend_idx]);
         } else {
             cstr_fmt(next_path, sizeof(next_path), "%s/%s", v->browse_dir, v->browse_entries[descend_idx]);
         }
@@ -1230,6 +1243,7 @@ internal void mp_draw_palette_modal(App *app, AppState *st, const MediaAPI *m, c
         { MP_ACT_CROP_AUTO,      0,   "Auto-Crop Deadspace",      NULL    },
         { MP_ACT_CROP_CLEAR,     0,   "Clear Song Crop",          NULL    },
         { MP_ACT_PL_CLEAR,       0,   "Clear Playlist",           NULL    },
+        { MP_ACT_PRUNE_MISSING,  0,   "Remove Missing Tracks",    NULL    },
         { MP_ACT_SORT_ADDED,     0,   "Sort by Recently Added",   NULL    },
         { MP_ACT_SORT_MOD,       0,   "Sort by Modified Date",    NULL    },
         { MP_ACT_SORT_NAME,      0,   "Sort by Name",             NULL    },
@@ -1417,6 +1431,26 @@ void setup(App *app, AppState *st) {
     }
 }
 
+internal void mp_format_expected_path(const MediaView *v, const MediaRow *row, char *out, usize cap) {
+    if (!out || cap == 0) return;
+    out[0] = '\0';
+    if (!row || !row->relpath[0]) return;
+    const char *rp = row->relpath;
+    b32 is_abs = (rp[0] == '/') ||
+                 (((rp[0] >= 'A' && rp[0] <= 'Z') || (rp[0] >= 'a' && rp[0] <= 'z')) &&
+                  rp[1] == ':' && (rp[2] == '/' || rp[2] == '\\'));
+    if (is_abs || !v || !v->music_dir[0]) {
+        s8_copy_z(s8_from_cstr(rp), out, cap);
+    } else {
+        usize mlen = (usize)cstr_len(v->music_dir);
+        if (v->music_dir[mlen - 1] == '/') {
+            cstr_fmt(out, cap, "%s%s", v->music_dir, rp);
+        } else {
+            cstr_fmt(out, cap, "%s/%s", v->music_dir, rp);
+        }
+    }
+}
+
 void draw(App *app, AppState *st) {
     const UITheme *th = ui_theme();
     const MediaAPI *m = (app->host && app->host->media) ? app->host->media : NULL;
@@ -1446,16 +1480,41 @@ void draw(App *app, AppState *st) {
         m->set_app_name("musicplayer");
     }
 
+    /* Detect external music_dir changes (e.g. dropping a folder onto the window):
+     * reset library scroll and dismiss the folder picker if it was open. */
+    if (v->music_dir[0]) {
+        if (!st->last_music_dir[0]) {
+            s8_copy_z(s8_from_cstr(v->music_dir), st->last_music_dir, sizeof(st->last_music_dir));
+        } else if (!cstr_eq(v->music_dir, st->last_music_dir)) {
+            s8_copy_z(s8_from_cstr(v->music_dir), st->last_music_dir, sizeof(st->last_music_dir));
+            st->lib_scroll = 0;
+            st->lib_scroll_px = 0.0f;
+            st->lib_scroll_target = 0.0f;
+            if (st->modal == MODAL_FOLDER) {
+                st->modal = MODAL_NONE;
+                ui_focus(app, NULL);
+            }
+        }
+    }
+
     /* Clear optimistic scrubber overrides once Host publishes a newer MediaView revision. */
     if (st->opt_mask && v->revision != st->opt_view_rev) {
         st->opt_mask = 0;
     }
     b32 media_cmd_sent = 0;
 
-    /* Unified Ctrl+Z / Ctrl+Y sync with Host dynamic playlist/crop snapshots. */
+    /* Unified Ctrl+Z / Ctrl+Y sync with Host dynamic playlist/crop/drop snapshots. */
     if (st->media_undo_cursor != st->synced_undo_cursor) {
         st->synced_undo_cursor = st->media_undo_cursor;
         if (m->sync_undo_cursor) m->sync_undo_cursor(st->media_undo_cursor);
+    } else if (v->undo_cursor != st->last_host_undo_cursor) {
+        if (v->undo_cursor > st->media_undo_cursor) {
+            undo_push(app, &st->media_undo_cursor, sizeof(st->media_undo_cursor));
+            st->media_undo_cursor = v->undo_cursor;
+            st->synced_undo_cursor = v->undo_cursor;
+            undo_commit(app);
+        }
+        st->last_host_undo_cursor = v->undo_cursor;
     }
 
     /* Sync initial persisted sort/loop/shuffle/volume once after first scan. */
@@ -1524,13 +1583,26 @@ void draw(App *app, AppState *st) {
     f32 my = app->input.mouse_y;
 
     /* Compute split & list viewport geometry up front so keymap list-nav has exact page sizes. */
+    b32 show_notice = (v->missing_tracks > 0u || v->playlist_missing > 0u ||
+                       (v->error_text[0] && v->total_tracks > 0u)) ? 1 : 0;
+    i32 notice_bar_h = show_notice ? Max(26, ctrl_h + 2) : 0;
     i32 main_y = view_y;
-    i32 main_h = Max(120, win_h - scrub_bar_h - trans_bar_h);
+    i32 main_h = Max(120, win_h - notice_bar_h - scrub_bar_h - trans_bar_h);
     i32 usable_w = Max(200, win_w - DIVIDER_W);
     i32 lib_w = Clamp(260, (i32)((f32)usable_w * st->split_ratio), Max(260, usable_w - 220));
     i32 pl_w = Max(200, usable_w - lib_w);
     i32 div_x = view_x + lib_w;
     i32 pl_x = view_x + lib_w + DIVIDER_W;
+
+    if (m->set_playlist_rect &&
+        (st->last_pl_rect[0] != pl_x || st->last_pl_rect[1] != main_y ||
+         st->last_pl_rect[2] != pl_w || st->last_pl_rect[3] != main_h)) {
+        st->last_pl_rect[0] = pl_x;
+        st->last_pl_rect[1] = main_y;
+        st->last_pl_rect[2] = pl_w;
+        st->last_pl_rect[3] = main_h;
+        m->set_playlist_rect(pl_x, main_y, pl_w, main_h);
+    }
 
     i32 col_hdr_y = main_y + pane_title_h;
     i32 lib_list_y = col_hdr_y + hdr_row_h;
@@ -1704,10 +1776,16 @@ void draw(App *app, AppState *st) {
     ui_begin(app, lib_banner);
     char lib_dur_s[32];
     mp_format_time(v->library_total_sec, lib_dur_s, sizeof(lib_dur_s));
-    char lib_hdr_buf[96];
-    if (v->filter_query[0]) {
+    char lib_hdr_buf[128];
+    if (v->filter_query[0] && v->missing_tracks > 0u) {
+        cstr_fmt(lib_hdr_buf, sizeof(lib_hdr_buf), "Music (%u / %u \xc2\xb7 %s \xc2\xb7 %u missing)",
+                 v->filtered_tracks, v->total_tracks, lib_dur_s, v->missing_tracks);
+    } else if (v->filter_query[0]) {
         cstr_fmt(lib_hdr_buf, sizeof(lib_hdr_buf), "Music (%u / %u \xc2\xb7 %s)",
                  v->filtered_tracks, v->total_tracks, lib_dur_s);
+    } else if (v->missing_tracks > 0u) {
+        cstr_fmt(lib_hdr_buf, sizeof(lib_hdr_buf), "Music (%u \xc2\xb7 %s \xc2\xb7 %u missing)",
+                 v->total_tracks, lib_dur_s, v->missing_tracks);
     } else {
         cstr_fmt(lib_hdr_buf, sizeof(lib_hdr_buf), "Music (%u \xc2\xb7 %s)",
                  v->total_tracks, lib_dur_s);
@@ -1914,14 +1992,17 @@ void draw(App *app, AppState *st) {
                       ? Clamp(0, (i32)(st->lib_scroll_px / (f32)list_row_h), (i32)v->filtered_tracks - 1)
                       : 0;
     st->lib_scroll = (i32)(st->lib_scroll_target / (f32)list_row_h + 0.5f);
-    if ((u32)lib_first_row != v->lib_offset && m->set_lib_window) {
-        m->set_lib_window((u32)lib_first_row);
+    b32 lib_win_miss = (lib_first_row < (i32)v->lib_offset) ||
+                       ((u32)(lib_first_row + lib_vis + 2) > v->lib_offset + v->lib_count &&
+                        v->lib_offset + v->lib_count < v->filtered_tracks);
+    if (lib_win_miss && m->set_lib_window) {
+        u32 next_off = (u32)Max(0, lib_first_row - 32);
+        m->set_lib_window(next_off);
     }
+    i32 lib_win_base = (lib_first_row >= (i32)v->lib_offset)
+                     ? Clamp(0, lib_first_row - (i32)v->lib_offset, (i32)v->lib_count)
+                     : 0;
     i32 lib_sub_px = (i32)(st->lib_scroll_px - (f32)(lib_first_row * list_row_h) + 0.5f);
-    i32 lib_row_lag = lib_first_row - (i32)v->lib_offset;
-    i32 lib_eff_sub_px = (lib_row_lag >= 0 && lib_row_lag <= 8)
-                       ? (lib_row_lag * list_row_h + lib_sub_px)
-                       : lib_sub_px;
 
     UIWidget *lib_body = ui_row(app, "mp_lib_body");
     mp_style_box(lib_body, lib_w, lib_list_h, 0.0f, th->panel_bg);
@@ -1931,7 +2012,7 @@ void draw(App *app, AppState *st) {
     UIWidget *lib_list = ui_column(app, "mp_lib_list");
     mp_style_box(lib_list, song_area_w, lib_list_h, 0.0f, th->panel_bg);
     lib_list->gap = 0;
-    lib_list->scroll_y = lib_eff_sub_px;
+    lib_list->scroll_y = lib_sub_px;
     ui_begin(app, lib_list);
 
     i32 lib_rows_to_draw = 0;
@@ -1950,12 +2031,12 @@ void draw(App *app, AppState *st) {
         emp->flags |= UI_ELLIPSIS;
         emp->color = th->text_muted;
     } else {
-        i32 extra = (lib_row_lag >= 0 && lib_row_lag <= 8) ? lib_row_lag : 0;
-        lib_rows_to_draw = Min(Min(lib_vis + 2 + extra, MEDIA_WINDOW_ROWS), (i32)v->lib_count);
+        i32 lib_avail = Max(0, (i32)v->lib_count - lib_win_base);
+        lib_rows_to_draw = Min(Min(lib_vis + 2, MEDIA_WINDOW_ROWS), lib_avail);
         for (i32 r = 0; r < lib_rows_to_draw; ++r) {
-            const MediaRow *row = &v->lib_rows[r];
-            u32 abs_idx = v->lib_offset + (u32)r;
-            i32 ry0 = lib_list_y + r * list_row_h - lib_eff_sub_px;
+            const MediaRow *row = &v->lib_rows[lib_win_base + r];
+            u32 abs_idx = v->lib_offset + (u32)(lib_win_base + r);
+            i32 ry0 = lib_list_y + r * list_row_h - lib_sub_px;
             b32 row_hov = (!modal_open && !popup_block &&
                            (st->drag_mode == DRAG_NONE || st->drag_mode == DRAG_PAINT_PL) &&
                            mx >= (f32)view_x && mx < (f32)(view_x + song_area_w) &&
@@ -1980,6 +2061,8 @@ void draw(App *app, AppState *st) {
 
             DrawColor no_bg = draw_color(0, 0, 0, 0);
             DrawColor play_fg = row_hov ? draw_color(198, 252, 226, 255) : draw_color(164, 238, 206, 255);
+            DrawColor miss_fg = draw_color(192, 126, 126, 255);
+            DrawColor miss_tag_fg = draw_color(224, 134, 128, 255);
 
             /* Full-row clickable columns: Name, Length, and Date all trigger play / Shift+Click add. */
             char nk[32];
@@ -1995,8 +2078,15 @@ void draw(App *app, AppState *st) {
             nb->bg_active = no_bg;
             nb->flags |= UI_ALIGN_LEFT | UI_ELLIPSIS;
             if (row->is_playing) nb->flags |= UI_BOLD;
-            nb->color = row->is_playing ? play_fg : th->text;
+            nb->color = row->missing    ? miss_fg
+                      : row->is_playing ? play_fg
+                                        : th->text;
             nb->color_hot = nb->color;
+            if (row->missing) {
+                char exp_p[MEDIA_PATH_MAX];
+                mp_format_expected_path(v, row, exp_p, sizeof(exp_p));
+                ui_tooltip(app, nb, "File not found\nExpected: %s", exp_p);
+            }
             if (modal_open) nb->flags |= UI_DISABLED;
             UISignal nsig = ui_signal(app, nb);
 
@@ -2010,7 +2100,13 @@ void draw(App *app, AppState *st) {
 
             /* Length column (clickable part of row) */
             char lbuf[24];
-            mp_format_time((f64)mp_row_effective_dur(row), lbuf, sizeof(lbuf));
+            if (row->missing) {
+                s8_copy_z(s8_lit("missing"), lbuf, sizeof(lbuf));
+            } else if (row->duration_sec <= 0.0f && v->scan_busy) {
+                s8_copy_z(s8_lit("--:--"), lbuf, sizeof(lbuf));
+            } else {
+                mp_format_time((f64)mp_row_effective_dur(row), lbuf, sizeof(lbuf));
+            }
             char lk[32];
             cstr_fmt(lk, sizeof(lk), "ll_%d", r);
             UIWidget *ll = ui_button(app, lk, "%s", lbuf);
@@ -2021,10 +2117,16 @@ void draw(App *app, AppState *st) {
             ll->bg_hot = no_bg;
             ll->bg_active = no_bg;
             ll->flags |= UI_MONO | UI_ALIGN_CENTER | UI_ELLIPSIS;
-            ll->color = row->has_crop   ? draw_color(240, 206, 134, 255)
+            ll->color = row->missing    ? miss_tag_fg
+                      : row->has_crop   ? draw_color(240, 206, 134, 255)
                       : row->is_playing ? play_fg
                                         : th->text_muted;
             ll->color_hot = ll->color;
+            if (row->missing) {
+                char exp_p[MEDIA_PATH_MAX];
+                mp_format_expected_path(v, row, exp_p, sizeof(exp_p));
+                ui_tooltip(app, ll, "File not found\nExpected: %s", exp_p);
+            }
             if (modal_open) ll->flags |= UI_DISABLED;
             UISignal lsig = ui_signal(app, ll);
 
@@ -2059,25 +2161,33 @@ void draw(App *app, AppState *st) {
             if (row_pressed) {
                 st->active_list = 0;
                 if (shift_held) {
-                    st->drag_mode = DRAG_PAINT_PL;
-                    st->paint_last_row = (i32)abs_idx;
-                    st->paint_dirty = 0;
-                    if (m->undo_begin_group) m->undo_begin_group();
-                    if (!row->in_playlist) {
-                        mp_record_media_undo(app, st);
-                        st->paint_dirty = 1;
-                        if (m->playlist_add_lib_row) m->playlist_add_lib_row(abs_idx);
+                    if (!row->missing) {
+                        st->drag_mode = DRAG_PAINT_PL;
+                        st->paint_last_row = (i32)abs_idx;
+                        st->paint_dirty = 0;
+                        if (m->undo_begin_group) m->undo_begin_group();
+                        if (!row->in_playlist) {
+                            mp_record_media_undo(app, st);
+                            st->paint_dirty = 1;
+                            if (m->playlist_add_lib_row) m->playlist_add_lib_row(abs_idx);
+                        }
                     }
                 } else {
-                    mp_record_media_undo(app, st);
-                    if (m->play_library_row) m->play_library_row(abs_idx);
-                    mp_opt_pos(st, v, 0.0f);
-                    media_cmd_sent = 1;
-                    if (st->split_ratio < 0.62f) {
-                        undo_push(app, &st->split_ratio, sizeof(st->split_ratio));
-                        st->split_ratio = 0.66f;
+                    if (row->missing) {
+                        /* Re-probe immediately on click: plays if file returned, otherwise reports missing. */
+                        if (m->play_library_row) m->play_library_row(abs_idx);
+                        media_cmd_sent = 1;
+                    } else {
+                        mp_record_media_undo(app, st);
+                        if (m->play_library_row) m->play_library_row(abs_idx);
+                        mp_opt_pos(st, v, 0.0f);
+                        media_cmd_sent = 1;
+                        if (st->split_ratio < 0.62f) {
+                            undo_push(app, &st->split_ratio, sizeof(st->split_ratio));
+                            st->split_ratio = 0.66f;
+                        }
+                        undo_commit(app);
                     }
-                    undo_commit(app);
                 }
             }
 
@@ -2127,11 +2237,11 @@ void draw(App *app, AppState *st) {
     UIWidget *gut_col = ui_column(app, "mp_lib_gut_col");
     mp_style_box(gut_col, GUTTER_W + GUTTER_SPLIT_GAP, lib_list_h, 0.0f, th->panel_bg);
     gut_col->gap = 0;
-    gut_col->scroll_y = lib_eff_sub_px;
+    gut_col->scroll_y = lib_sub_px;
     ui_begin(app, gut_col);
     for (i32 r = 0; r < lib_rows_to_draw; ++r) {
-        const MediaRow *row = &v->lib_rows[r];
-        u32 abs_idx = v->lib_offset + (u32)r;
+        const MediaRow *row = &v->lib_rows[lib_win_base + r];
+        u32 abs_idx = v->lib_offset + (u32)(lib_win_base + r);
         char grk[32];
         cstr_fmt(grk, sizeof(grk), "lgr_%d", r);
         UIWidget *grw = ui_row(app, grk);
@@ -2150,12 +2260,14 @@ void draw(App *app, AppState *st) {
         gut->width = ui_px((f32)GUTTER_W);
         gut->height = ui_px((f32)list_row_h);
         gut->color = row->in_playlist ? draw_color(134, 220, 184, 255) : th->text_dim;
-        gut->tooltip = row->in_playlist
-            ? "In Playlist"
-            : "Add to Playlist\nClick or drag down to paint multiple tracks";
-        if (modal_open) gut->flags |= UI_DISABLED;
+        gut->tooltip = row->missing
+            ? "File not found on disk"
+            : row->in_playlist
+                ? "In Playlist"
+                : "Add to Playlist\nClick or drag down to paint multiple tracks";
+        if (modal_open || row->missing) gut->flags |= UI_DISABLED;
         UISignal gsig = ui_signal(app, gut);
-        if (!modal_open && gsig.pressed) {
+        if (!modal_open && !row->missing && gsig.pressed) {
             st->active_list = 0;
             st->drag_mode = DRAG_PAINT_PL;
             st->paint_last_row = (i32)abs_idx;
@@ -2225,7 +2337,16 @@ void draw(App *app, AppState *st) {
 
     char pl_dur_s[32];
     mp_format_time(v->playlist_total_sec, pl_dur_s, sizeof(pl_dur_s));
-    UIWidget *pl_title = ui_label(app, "mp_pl_t", "Playlist (%u \xc2\xb7 %s)", v->playlist_count, pl_dur_s);
+    char pl_hdr_buf[128];
+    if (v->playlist_missing > 0u) {
+        cstr_fmt(pl_hdr_buf, sizeof(pl_hdr_buf), "Playlist (%u \xc2\xb7 %s \xc2\xb7 %u missing)",
+                 v->playlist_count, pl_dur_s, v->playlist_missing);
+    } else {
+        cstr_fmt(pl_hdr_buf, sizeof(pl_hdr_buf), "Playlist (%u \xc2\xb7 %s)",
+                 v->playlist_count, pl_dur_s);
+    }
+    UIWidget *pl_title = ui_label(app, "mp_pl_t", "%s", pl_hdr_buf);
+    pl_title->tooltip = "Playlist\nDrop a folder or audio files here to add them directly";
     pl_title->width = ui_fill();
     pl_title->height = ui_px((f32)title_ctrl_h);
     pl_title->pad_x = 4.0f;
@@ -2335,14 +2456,17 @@ void draw(App *app, AppState *st) {
                      ? Clamp(0, (i32)(st->pl_scroll_px / (f32)list_row_h), (i32)v->playlist_count - 1)
                      : 0;
     st->pl_scroll = (i32)(st->pl_scroll_target / (f32)list_row_h + 0.5f);
-    if ((u32)pl_first_row != v->pl_offset && m->set_pl_window) {
-        m->set_pl_window((u32)pl_first_row);
+    b32 pl_win_miss = (pl_first_row < (i32)v->pl_offset) ||
+                      ((u32)(pl_first_row + pl_vis + 2) > v->pl_offset + v->pl_count &&
+                       v->pl_offset + v->pl_count < v->playlist_count);
+    if (pl_win_miss && m->set_pl_window) {
+        u32 next_off = (u32)Max(0, pl_first_row - 32);
+        m->set_pl_window(next_off);
     }
+    i32 pl_win_base = (pl_first_row >= (i32)v->pl_offset)
+                    ? Clamp(0, pl_first_row - (i32)v->pl_offset, (i32)v->pl_count)
+                    : 0;
     i32 pl_sub_px = (i32)(st->pl_scroll_px - (f32)(pl_first_row * list_row_h) + 0.5f);
-    i32 pl_row_lag = pl_first_row - (i32)v->pl_offset;
-    i32 pl_eff_sub_px = (pl_row_lag >= 0 && pl_row_lag <= 8)
-                      ? (pl_row_lag * list_row_h + pl_sub_px)
-                      : pl_sub_px;
 
     UIWidget *pl_body = ui_row(app, "mp_pl_body");
     mp_style_box(pl_body, pl_w, pl_list_h, 0.0f, th->panel_bg);
@@ -2352,19 +2476,19 @@ void draw(App *app, AppState *st) {
     UIWidget *pl_list = ui_column(app, "mp_pl_list");
     mp_style_box(pl_list, pl_row_w, pl_list_h, 0.0f, th->panel_bg);
     pl_list->gap = 0;
-    pl_list->scroll_y = pl_eff_sub_px;
+    pl_list->scroll_y = pl_sub_px;
     ui_begin(app, pl_list);
 
     if (v->playlist_count > 0) {
-        i32 pl_extra = (pl_row_lag >= 0 && pl_row_lag <= 8) ? pl_row_lag : 0;
-        i32 rows_to_draw = Min(Min(pl_vis + 2 + pl_extra, MEDIA_WINDOW_ROWS), (i32)v->pl_count);
+        i32 pl_rows_avail = Max(0, (i32)v->pl_count - pl_win_base);
+        i32 rows_to_draw = Min(Min(pl_vis + 2, MEDIA_WINDOW_ROWS), pl_rows_avail);
         i32 pl_song_x0 = pl_x + GUTTER_SPLIT_GAP + GUTTER_W;
         i32 pl_song_x1 = pl_x + pl_row_w;
         for (i32 r = 0; r < rows_to_draw; ++r) {
-            const MediaRow *row = &v->pl_rows[r];
-            u32 pidx = v->pl_offset + (u32)r;
+            const MediaRow *row = &v->pl_rows[pl_win_base + r];
+            u32 pidx = v->pl_offset + (u32)(pl_win_base + r);
             b32 marked_rm = (st->drag_mode == DRAG_PAINT_REMOVE && mp_paint_rm_has(st, r));
-            i32 ry0 = pl_list_y + r * list_row_h - pl_eff_sub_px;
+            i32 ry0 = pl_list_y + r * list_row_h - pl_sub_px;
             b32 row_hov = (!modal_open && !popup_block &&
                            (st->drag_mode == DRAG_NONE || st->drag_mode == DRAG_PL_REORDER ||
                             st->drag_mode == DRAG_PAINT_REMOVE) &&
@@ -2411,13 +2535,15 @@ void draw(App *app, AppState *st) {
             if (!modal_open && rsig.pressed) {
                 st->active_list = 1;
                 st->drag_mode = DRAG_PAINT_REMOVE;
-                st->paint_rm_base = (i32)v->pl_offset;
+                st->paint_rm_base = (i32)v->pl_offset + pl_win_base;
                 st->paint_rm_start = r;
                 st->paint_last_row = r;
             }
 
             DrawColor no_bg = draw_color(0, 0, 0, 0);
             DrawColor play_fg = row_hov ? draw_color(198, 252, 226, 255) : draw_color(164, 238, 206, 255);
+            DrawColor miss_fg = draw_color(192, 126, 126, 255);
+            DrawColor miss_tag_fg = draw_color(224, 134, 128, 255);
 
             char nk[32];
             cstr_fmt(nk, sizeof(nk), "pn_%d", r);
@@ -2433,9 +2559,15 @@ void draw(App *app, AppState *st) {
             nb->flags |= UI_ALIGN_LEFT | UI_ELLIPSIS;
             if (row->is_playing) nb->flags |= UI_BOLD;
             nb->color = marked_rm       ? draw_color(240, 152, 148, 255)
+                      : row->missing    ? miss_fg
                       : row->is_playing ? play_fg
                                         : th->text;
             nb->color_hot = nb->color;
+            if (row->missing) {
+                char exp_p[MEDIA_PATH_MAX];
+                mp_format_expected_path(v, row, exp_p, sizeof(exp_p));
+                ui_tooltip(app, nb, "File not found\nExpected: %s", exp_p);
+            }
             if (modal_open) nb->flags |= UI_DISABLED;
             UISignal nsig = ui_signal(app, nb);
 
@@ -2447,7 +2579,11 @@ void draw(App *app, AppState *st) {
             ui_custom_draw(app, pdg, mp_draw_col_guide, &cdiv_pl_len_hot, sizeof(cdiv_pl_len_hot));
 
             char lbuf[24];
-            mp_format_time((f64)mp_row_effective_dur(row), lbuf, sizeof(lbuf));
+            if (row->missing) {
+                s8_copy_z(s8_lit("missing"), lbuf, sizeof(lbuf));
+            } else {
+                mp_format_time((f64)mp_row_effective_dur(row), lbuf, sizeof(lbuf));
+            }
             char lk[32];
             cstr_fmt(lk, sizeof(lk), "pl_%d", r);
             UIWidget *ll = ui_button(app, lk, "%s", lbuf);
@@ -2459,10 +2595,16 @@ void draw(App *app, AppState *st) {
             ll->bg_active = no_bg;
             ll->flags |= UI_MONO | UI_ALIGN_CENTER | UI_ELLIPSIS;
             ll->color = marked_rm       ? draw_color(240, 144, 140, 255)
+                      : row->missing    ? miss_tag_fg
                       : row->has_crop   ? draw_color(240, 206, 134, 255)
                       : row->is_playing ? play_fg
                                         : th->text_muted;
             ll->color_hot = ll->color;
+            if (row->missing) {
+                char exp_p[MEDIA_PATH_MAX];
+                mp_format_expected_path(v, row, exp_p, sizeof(exp_p));
+                ui_tooltip(app, ll, "File not found\nExpected: %s", exp_p);
+            }
             if (modal_open) ll->flags |= UI_DISABLED;
             UISignal lsig = ui_signal(app, ll);
 
@@ -2480,7 +2622,7 @@ void draw(App *app, AppState *st) {
                 st->active_list = 1;
                 if (shift_held) {
                     st->drag_mode = DRAG_PAINT_REMOVE;
-                    st->paint_rm_base = (i32)v->pl_offset;
+                    st->paint_rm_base = (i32)v->pl_offset + pl_win_base;
                     st->paint_rm_start = r;
                     st->paint_last_row = r;
                 } else {
@@ -2517,8 +2659,61 @@ void draw(App *app, AppState *st) {
     ui_end(app); /* mp_pl_pane */
     ui_end(app); /* mp_split */
 
+    /* ---- 1b. Quiet Tufte Missing-File / Error Notice Strip (0px when healthy) ---- */
+    if (show_notice) {
+        UIWidget *nbar = ui_row(app, "mp_notice_bar");
+        mp_style_box(nbar, 0, notice_bar_h, 3.0f, mp_oklab(0.22f, 0.032f, 0.012f, 255));
+        nbar->gap = 6;
+        nbar->border = mp_oklab(0.42f, 0.065f, 0.024f, 255);
+        ui_begin(app, nbar);
+
+        char nmsg[320];
+        if (v->error_text[0]) {
+            s8_copy_z(s8_from_cstr(v->error_text), nmsg, sizeof(nmsg));
+        } else {
+            u32 miss_n = Max(v->missing_tracks, v->playlist_missing);
+            cstr_fmt(nmsg, sizeof(nmsg), "%u song%s not found at expected path",
+                     miss_n, miss_n == 1u ? "" : "s");
+        }
+        UIWidget *nlbl = ui_label(app, "mp_notice_lbl", "%s", nmsg);
+        nlbl->width = ui_fill();
+        nlbl->height = ui_px((f32)(notice_bar_h - 6));
+        nlbl->pad_x = 6.0f;
+        nlbl->flags |= UI_ALIGN_LEFT | UI_ELLIPSIS;
+        nlbl->color = draw_color(236, 168, 164, 255);
+
+        i32 rescan_w = Max(64, (i32)(ui_measure_text_px(app, FONT_REGULAR, live_font_px, "Rescan", -1) + 16.0f));
+        UIWidget *btn_rs = ui_button(app, "mp_miss_rescan", "Rescan");
+        ui_apply_role(btn_rs, UI_ROLE_SECONDARY);
+        btn_rs->width = ui_px((f32)rescan_w);
+        btn_rs->height = ui_px((f32)(notice_bar_h - 6));
+        btn_rs->tooltip = "Rescan music folder to re-check files on disk";
+        if (modal_open) btn_rs->flags |= UI_DISABLED;
+        if (!modal_open && ui_clicked(app, btn_rs) && m->rescan) {
+            m->rescan();
+            media_cmd_sent = 1;
+        }
+
+        if (v->missing_tracks > 0u || v->playlist_missing > 0u) {
+            i32 prune_w = Max(112, (i32)(ui_measure_text_px(app, FONT_REGULAR, live_font_px, "Remove Missing", -1) + 16.0f));
+            UIWidget *btn_pr = ui_button(app, "mp_miss_prune", "Remove Missing");
+            ui_apply_role(btn_pr, UI_ROLE_DANGER);
+            btn_pr->width = ui_px((f32)prune_w);
+            btn_pr->height = ui_px((f32)(notice_bar_h - 6));
+            btn_pr->tooltip = "Remove missing entries from Library and Playlist";
+            if (modal_open) btn_pr->flags |= UI_DISABLED;
+            if (!modal_open && ui_clicked(app, btn_pr) && m->prune_missing) {
+                mp_record_media_undo(app, st);
+                m->prune_missing();
+                media_cmd_sent = 1;
+                undo_commit(app);
+            }
+        }
+        ui_end(app);
+    }
+
     /* ---- 2. Tufte-Minimal Scrubber + Crop Strip (Wheel-Scrollable!) ---- */
-    i32 scrub_y = main_y + main_h;
+    i32 scrub_y = main_y + main_h + notice_bar_h;
     UIWidget *scrub_bar = ui_row(app, "mp_scrub_bar");
     mp_style_box(scrub_bar, 0, scrub_bar_h, 3.0f, th->chrome_bg);
     scrub_bar->gap = 4;
@@ -2814,7 +3009,7 @@ void draw(App *app, AppState *st) {
     open_dir_btn->icon = UI_ICON_FOLDER;
     open_dir_btn->width = ui_px((f32)ico_btn_w);
     open_dir_btn->height = ui_px((f32)ctrl_h);
-    ui_tooltip(app, open_dir_btn, "Open Music Folder  (Ctrl+O)\nCurrent: %s",
+    ui_tooltip(app, open_dir_btn, "Open Music Folder  (Ctrl+O)\nDrop a folder on Library to switch, or on Playlist to add\nCurrent: %s",
                v->music_dir[0] ? v->music_dir : "(none)");
     if (modal_open) open_dir_btn->flags |= UI_DISABLED;
     if (!modal_open && ui_clicked(app, open_dir_btn)) {

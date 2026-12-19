@@ -18,6 +18,7 @@
 #include "recorder.h"
 #include "marshal.h"
 #include "project.h"
+#include "media.h"
 #ifdef USE_LIBTCC_JIT
 #include "plugins.h"
 #endif
@@ -1806,6 +1807,66 @@ static int cmd_handle_input(const CmdCtx *ctx) {
         }
         g_rt.force_redraw = 1;
         out_fmt(reply, "OK text_len=%u queued=%u\n", (unsigned)tlen, (unsigned)n);
+        return 1;
+    }
+    if (cstr_starts_with(cmd_line, "input drop-at ")) {
+        const char *p = cmd_line + 14;
+        const char *ex = NULL, *ey = NULL;
+        i64 dx = cstr_parse_i64_prefix(p, &ex);
+        if (!ex || ex == p || *ex != ' ') {
+            out_fmt(reply, "ERR bad_args cmd=input_drop_at expected=\"input drop-at <x> <y> <path>\"\n");
+            return 1;
+        }
+        while (*ex == ' ') ex++;
+        i64 dy = cstr_parse_i64_prefix(ex, &ey);
+        if (!ey || ey == ex || *ey != ' ') {
+            out_fmt(reply, "ERR bad_args cmd=input_drop_at expected=\"input drop-at <x> <y> <path>\"\n");
+            return 1;
+        }
+        const char *path = ey;
+        while (*path == ' ') path++;
+        if (!path[0]) {
+            out_fmt(reply, "ERR bad_args cmd=input_drop_at expected=\"input drop-at <x> <y> <path>\"\n");
+            return 1;
+        }
+        host_set_drop_pos((f32)dx, (f32)dy);
+        host_push_dropped_path(path);
+        char *drops[HOST_DROP_MAX];
+        u32 ndrops = host_take_dropped_paths(drops, HOST_DROP_MAX);
+        f32 fx = 0.0f, fy = 0.0f;
+        int has_pos = host_take_drop_pos(&fx, &fy);
+        int handled = 0;
+        if (ndrops > 0) {
+            handled = media_handle_dropped_paths((const char *const *)drops, ndrops, has_pos, fx, fy);
+            for (u32 di = 0; di < ndrops; ++di) os_mem_free(drops[di]);
+        }
+        g_rt.force_redraw = 1;
+        out_fmt(reply, "OK dropped=%u handled=%d x=%lld y=%lld\n", (unsigned)ndrops, handled, (i64)dx, (i64)dy);
+        return 1;
+    }
+    if (cstr_starts_with(cmd_line, "input drop ")) {
+        const char *path = cmd_line + 11;
+        while (*path == ' ') path++;
+        if (!path[0]) {
+            out_fmt(reply, "ERR bad_args cmd=input_drop expected=\"input drop <path>\"\n");
+            return 1;
+        }
+        host_push_dropped_path(path);
+        char *drops[HOST_DROP_MAX];
+        u32 ndrops = host_take_dropped_paths(drops, HOST_DROP_MAX);
+        int handled = 0;
+        if (ndrops > 0) {
+            handled = media_handle_dropped_paths((const char *const *)drops, ndrops, 0, 0.0f, 0.0f);
+            for (u32 di = 0; di < ndrops; ++di) os_mem_free(drops[di]);
+        }
+        g_rt.force_redraw = 1;
+        out_fmt(reply, "OK dropped=%u handled=%d\n", (unsigned)ndrops, handled);
+        return 1;
+    }
+    if (cstr_eq(cmd_line, "input verify-media")) {
+        media_verify_presence();
+        g_rt.force_redraw = 1;
+        out_fmt(reply, "OK verify_submitted=1\n");
         return 1;
     }
     return 0;

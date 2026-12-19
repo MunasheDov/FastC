@@ -40,29 +40,46 @@ extern void            media_shutdown(void);
 extern const MediaAPI *media_api(void);
 extern void            media_set_dir(const char *dir_path);
 extern int             media_needs_redraw(void);
+extern int             media_needs_minimized_sync(void);
+extern int             media_handle_dropped_paths(const char *const *paths, u32 count,
+                                                  int has_pos, f32 drop_x, f32 drop_y);
+extern void            media_poll_presence(int minimized, int focus_gained);
 static int             (*const g_media_init)(int) = media_init;
 static void            (*const g_media_shutdown)(void) = media_shutdown;
 static const MediaAPI *(*const g_media_api)(void) = media_api;
 static void            (*const g_media_set_dir)(const char *) = media_set_dir;
 static int             (*const g_media_needs_redraw)(void) = media_needs_redraw;
+static int             (*const g_media_needs_min_sync)(void) = media_needs_minimized_sync;
+static int             (*const g_media_handle_drop)(const char *const *, u32, int, f32, f32) = media_handle_dropped_paths;
+static void            (*const g_media_poll_presence)(int, int) = media_poll_presence;
 #else
 static int             (*const g_media_init)(int) = NULL;
 static void            (*const g_media_shutdown)(void) = NULL;
 static const MediaAPI *(*const g_media_api)(void) = NULL;
 static void            (*const g_media_set_dir)(const char *) = NULL;
 static int             (*const g_media_needs_redraw)(void) = NULL;
+static int             (*const g_media_needs_min_sync)(void) = NULL;
+static int             (*const g_media_handle_drop)(const char *const *, u32, int, f32, f32) = NULL;
+static void            (*const g_media_poll_presence)(int, int) = NULL;
 #endif
-#define media_init         g_media_init
-#define media_shutdown     g_media_shutdown
-#define media_api          g_media_api
-#define media_set_dir      g_media_set_dir
-#define media_needs_redraw g_media_needs_redraw
+#define media_init                 g_media_init
+#define media_shutdown             g_media_shutdown
+#define media_api                  g_media_api
+#define media_set_dir              g_media_set_dir
+#define media_needs_redraw         g_media_needs_redraw
+#define media_needs_minimized_sync g_media_needs_min_sync
+#define media_handle_dropped_paths g_media_handle_drop
+#define media_poll_presence        g_media_poll_presence
 #else
 extern int             media_init(int headless) __attribute__((weak));
 extern void            media_shutdown(void) __attribute__((weak));
 extern const MediaAPI *media_api(void) __attribute__((weak));
 extern void            media_set_dir(const char *dir_path) __attribute__((weak));
 extern int             media_needs_redraw(void) __attribute__((weak));
+extern int             media_needs_minimized_sync(void) __attribute__((weak));
+extern int             media_handle_dropped_paths(const char *const *paths, u32 count,
+                                                  int has_pos, f32 drop_x, f32 drop_y) __attribute__((weak));
+extern void            media_poll_presence(int minimized, int focus_gained) __attribute__((weak));
 #endif
 
 extern u32 app_api_version(void);
@@ -153,7 +170,7 @@ int main(int argc, char **argv) {
     DrawStream *ds = &g_rt.draw_stream;
     draw_stream_init(ds);
     Arena *arena = &g_rt.guest.frame_arena;
-    static unsigned char arena_mem[256 * 1024];
+    static unsigned char arena_mem[128 * 1024];
     *arena = arena_from_buffer(arena_mem, sizeof(arena_mem));
 
     os_install_quit_signals(&g_running);
@@ -165,6 +182,7 @@ int main(int argc, char **argv) {
     int frames_run = 0;
     int want_redraw = 1;
     int settle_frames = 0;
+    int was_minimized = 0;
 
     while (g_running) {
         double t0 = now_sec();
@@ -175,12 +193,31 @@ int main(int argc, char **argv) {
 
         backend_pump_events();
         if (!g_rt.running) break; /* Window manager requested close. */
+        {
+            char *drops[HOST_DROP_MAX];
+            u32 ndrops = host_take_dropped_paths(drops, HOST_DROP_MAX);
+            if (ndrops > 0) {
+                f32 dx = 0.0f, dy = 0.0f;
+                int has_pos = host_take_drop_pos(&dx, &dy);
+                if (media_handle_dropped_paths) {
+                    media_handle_dropped_paths((const char *const *)drops, ndrops, has_pos, dx, dy);
+                }
+                for (u32 di = 0; di < ndrops; ++di) os_mem_free(drops[di]);
+            }
+        }
 
         FrameInput in;
         MemoryZero(&in, sizeof(in));
         input_prefill_frame(&in, dt);
         int minimized = (!headless && backend_is_minimized()) ? 1 : 0;
-        int media_dirty = (media_needs_redraw && media_needs_redraw()) ? 1 : 0;
+        if (was_minimized && !minimized) g_rt.force_redraw = 1;
+        was_minimized = minimized;
+        if (media_poll_presence) {
+            media_poll_presence(minimized, host_take_window_focus());
+        }
+        int media_dirty = minimized
+            ? ((media_needs_minimized_sync && media_needs_minimized_sync()) ? 1 : 0)
+            : ((media_needs_redraw && media_needs_redraw()) ? 1 : 0);
         int should_step = (!minimized && (frames_run == 0 || max_frames > 0 || want_redraw ||
                                           settle_frames > 0 || in.has_events || g_rt.force_redraw || media_dirty))
                        || (minimized && (in.has_events || media_dirty));
@@ -222,6 +259,7 @@ int main(int argc, char **argv) {
         }
     }
 
+    host_clear_dropped_paths();
     app_shutdown(state);
     audio_shutdown();
     if (media_shutdown) media_shutdown();

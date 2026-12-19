@@ -26,6 +26,8 @@ typedef struct {
     float crop_preview_end;
     int media_undo_cursor;
     int synced_undo_cursor;
+    int last_host_undo_cursor;
+    int last_pl_rect[4];
     int last_scan_rev;
     int modal;
     int modal_choice;
@@ -49,6 +51,7 @@ typedef struct {
     float opt_crop_end;
     char picker_path[256];
     char last_browse_sent[256];
+    char last_music_dir[256];
     char palette_query[128];
     char filter_buf[128];
     char last_filter_sent[128];

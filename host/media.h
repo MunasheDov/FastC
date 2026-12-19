@@ -12,6 +12,9 @@ const MediaAPI  *media_api(void);
 const MediaView *media_view(void);
 int              media_shm_ro_fd(void);
 int              media_needs_redraw(void);
+/* Returns 1 only when minimized-visible metadata (track/playing/paused/nav) changed,
+ * ignoring steady 6Hz scrubber position ticks so minimized playback stays at ~0% CPU & flat RAM. */
+int              media_needs_minimized_sync(void);
 
 /* Direct Host dispatchers (also invoked by GuestShared command drain in host/guest.c). */
 void media_set_app_name(const char *app_name);
@@ -43,5 +46,11 @@ void media_clear_crop(void);
 void media_auto_crop(void);
 void media_sync_undo_cursor(i32 target_cursor);
 void media_browse_dir(const char *dir_or_prefix);
+void media_verify_presence(void);
+void media_poll_presence(int minimized, int focus_gained);
+void media_prune_missing(void);
+void media_set_playlist_rect(i32 x, i32 y, i32 w, i32 h);
+int  media_handle_dropped_paths(const char *const *paths, u32 count,
+                                int has_pos, f32 drop_x, f32 drop_y);
 
 #endif /* FASTC_HOST_MEDIA_H */

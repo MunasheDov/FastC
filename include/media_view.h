@@ -67,7 +67,8 @@ typedef struct {
     u8   in_playlist;             /* 1 if currently present in playlist */
     u8   is_playing;              /* 1 if this exact row/track is the active playback item */
     u8   has_crop;                /* 1 if non-destructive crop is active on this track */
-    u8   pad[4];
+    u8   missing;                 /* 1 if file is currently not found at expected path */
+    u8   pad[3];
 } MediaRow;
 
 typedef struct {
@@ -80,6 +81,8 @@ typedef struct {
     /* Library stats & windowed viewport (arbitrary total size, O(1) UI render). */
     u32  total_tracks;
     u32  filtered_tracks;
+    u32  missing_tracks;
+    u32  playlist_missing;
     f64  library_total_sec;
     u32  sort_col;
     b32  sort_desc;
@@ -180,6 +183,13 @@ typedef struct {
 
     /* Browse filesystem subdirectories for the Open Music Folder modal. */
     void (*browse_dir)(const char *dir_or_prefix);
+
+    /* Detect & clean up songs that are no longer present at their expected paths. */
+    void (*verify_presence)(void);
+    void (*prune_missing)(void);
+
+    /* Report live Playlist pane rect (logical px) for pane-aware OS drag-and-drop. */
+    void (*set_playlist_rect)(i32 x, i32 y, i32 w, i32 h);
 } MediaAPI;
 
 #endif /* FASTC_MEDIA_VIEW_H */
