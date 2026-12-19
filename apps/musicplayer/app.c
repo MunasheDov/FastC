@@ -32,17 +32,37 @@ enum {
 
 enum {
     ROOT_PAD         = 5,
-    PANE_TITLE_H     = 26,
-    HDR_ROW_H        = 24,
-    LIST_ROW_H       = 24,
-    SCRUB_BAR_H      = 30,
+    SCRUB_BAR_H      = 38,
     TRANS_BAR_H      = 34,
     GUTTER_W         = 24,
     GUTTER_SPLIT_GAP = 10, /* Safe breathing room between transfer/remove gutters and split handle. */
     COL_DIV_W        = 6,  /* Dedicated interactive column-resize handle between header columns. */
     DIVIDER_W        = 8,
     WAVE_POP_H       = 76,
+    MP_FONT_COUNT    = 9,
+    MP_FONT_DEFAULT  = 3,  /* 14 px */
 };
+
+static const f32 MP_FONT_SIZES[MP_FONT_COUNT] = {
+    11.0f, 12.0f, 13.0f, 14.0f, 15.0f, 16.0f, 18.0f, 20.0f, 22.0f
+};
+static const char *const MP_FONT_LABELS[MP_FONT_COUNT] = {
+    "11 px", "12 px", "13 px", "14 px", "15 px", "16 px", "18 px", "20 px", "22 px"
+};
+
+internal i32 mp_font_idx_for_px(f32 px) {
+    i32 best = MP_FONT_DEFAULT;
+    f32 best_d = 1e9f;
+    for (i32 i = 0; i < MP_FONT_COUNT; ++i) {
+        f32 d = MP_FONT_SIZES[i] - px;
+        if (d < 0.0f) d = -d;
+        if (d < best_d) {
+            best_d = d;
+            best = i;
+        }
+    }
+    return best;
+}
 
 /* Pure integer Howard Hinnant civil_from_days: formats Unix seconds as YYYY-MM-DD (zero libc). */
 internal void mp_format_date(i64 unix_sec, char *out, usize cap) {
@@ -141,8 +161,10 @@ internal void mp_draw_scrubber(App *app, DrawRect bounds, void *raw) {
     f32 pad_x = 10.0f;
     f32 bar_x = (f32)bounds.x + pad_x;
     f32 bar_w = Max(16.0f, (f32)bounds.w - pad_x * 2.0f);
-    f32 bar_h = 8.0f;
-    f32 bar_y = (f32)bounds.y + ((f32)bounds.h - bar_h) * 0.5f;
+    f32 bar_h = 7.0f;
+    /* Upper lane: seek rail + playhead. Lower lane: offset white crop pins (zero input conflict). */
+    f32 bar_y = (f32)bounds.y + 5.0f;
+    f32 pin_cy = (f32)bounds.y + 23.0f;
 
     /* Base track rail */
     AppRect *rail = app_rect(app, bar_x, bar_y, bar_w, bar_h, th->sunken_bg);
@@ -205,23 +227,35 @@ internal void mp_draw_scrubber(App *app, DrawRect bounds, void *raw) {
     border->border = 1.0f;
     border->radii[0] = border->radii[1] = border->radii[2] = border->radii[3] = 4.0f;
 
-    /* Draggable Start ([) and End (]) trim handles */
+    /* Offset draggable Start & End crop pins/knobs cleanly below the scrubber rail.
+     * Crisp white at rest, warm Tufte amber on hover/drag so seeking never fights cropping. */
     b32 hot_start = (d->drag_mode == DRAG_CROP_START || d->hover_part == 2);
     b32 hot_end   = (d->drag_mode == DRAG_CROP_END   || d->hover_part == 3);
-    DrawColor h_idle = draw_color(164, 174, 192, 210);
-    DrawColor h_hot  = mp_oklab(0.84f, -0.02f, 0.12f, 255);
-    DrawColor cs_col = (cs > 0.01f || hot_start) ? h_hot : h_idle;
-    DrawColor ce_col = (ce < dur - 0.02f || hot_end) ? h_hot : h_idle;
+    DrawColor pin_idle = draw_color(242, 245, 250, 240);
+    DrawColor pin_hot  = mp_oklab(0.84f, -0.02f, 0.12f, 255);
+    DrawColor pin_edge = draw_color(20, 23, 29, 230);
+    DrawColor cs_col = hot_start ? pin_hot : pin_idle;
+    DrawColor ce_col = hot_end   ? pin_hot : pin_idle;
 
-    /* Start handle '[' */
-    app_rect(app, x_cs - 1.5f, bar_y - 4.0f, 3.0f, bar_h + 8.0f, cs_col);
-    app_rect(app, x_cs - 1.5f, bar_y - 4.0f, 6.0f, 1.5f, cs_col);
-    app_rect(app, x_cs - 1.5f, bar_y + bar_h + 2.5f, 6.0f, 1.5f, cs_col);
+    /* Start crop pin (stem up to rail bottom + rounded knob offset below rail) */
+    f32 sw = hot_start ? 10.0f : 8.0f;
+    f32 sh = hot_start ? 11.0f : 10.0f;
+    app_rect(app, x_cs - 0.75f, bar_y + bar_h, 1.5f, (pin_cy - sh * 0.5f) - (bar_y + bar_h), cs_col);
+    AppRect *sk = app_rect(app, x_cs - sw * 0.5f, pin_cy - sh * 0.5f, sw, sh, cs_col);
+    sk->radii[0] = sk->radii[1] = sk->radii[2] = sk->radii[3] = 3.0f;
+    AppRect *sb = app_rect(app, x_cs - sw * 0.5f, pin_cy - sh * 0.5f, sw, sh, pin_edge);
+    sb->border = 1.0f;
+    sb->radii[0] = sb->radii[1] = sb->radii[2] = sb->radii[3] = 3.0f;
 
-    /* End handle ']' */
-    app_rect(app, x_ce - 1.5f, bar_y - 4.0f, 3.0f, bar_h + 8.0f, ce_col);
-    app_rect(app, x_ce - 4.5f, bar_y - 4.0f, 6.0f, 1.5f, ce_col);
-    app_rect(app, x_ce - 4.5f, bar_y + bar_h + 2.5f, 6.0f, 1.5f, ce_col);
+    /* End crop pin */
+    f32 ew = hot_end ? 10.0f : 8.0f;
+    f32 eh = hot_end ? 11.0f : 10.0f;
+    app_rect(app, x_ce - 0.75f, bar_y + bar_h, 1.5f, (pin_cy - eh * 0.5f) - (bar_y + bar_h), ce_col);
+    AppRect *ek = app_rect(app, x_ce - ew * 0.5f, pin_cy - eh * 0.5f, ew, eh, ce_col);
+    ek->radii[0] = ek->radii[1] = ek->radii[2] = ek->radii[3] = 3.0f;
+    AppRect *eb = app_rect(app, x_ce - ew * 0.5f, pin_cy - eh * 0.5f, ew, eh, pin_edge);
+    eb->border = 1.0f;
+    eb->radii[0] = eb->radii[1] = eb->radii[2] = eb->radii[3] = 3.0f;
 
     /* Rounded circular playhead thumb */
     f32 td = (d->drag_mode == DRAG_SCRUB || d->hover_part == 1) ? 13.0f : 11.0f;
@@ -1028,8 +1062,6 @@ void setup(App *app, AppState *st) {
     st->sort_col = MEDIA_SORT_CREATED;
     st->sort_desc = 1;
     st->date_mode = 0;
-    st->lib_selected = -1;
-    st->pl_selected = -1;
     st->paint_last_row = -1;
     st->pl_drag_from = -1;
     st->volume = 0.85f;
@@ -1037,6 +1069,9 @@ void setup(App *app, AppState *st) {
     st->loop_mode = MEDIA_LOOP_OFF;
     st->shuffle = 0;
     st->modal = MODAL_NONE;
+    st->font_idx = MP_FONT_DEFAULT;
+    st->font_preview_idx = MP_FONT_DEFAULT;
+    st->last_font_idx = MP_FONT_DEFAULT;
     s8_copy_z(s8_lit("Music Player"), st->title_buf, sizeof(st->title_buf));
 
     if (app->host && app->host->media && app->host->media->set_app_name) {
@@ -1055,6 +1090,9 @@ void draw(App *app, AppState *st) {
     if (st->col_len_w < 52.0f || st->col_len_w > 180.0f) st->col_len_w = 68.0f;
     if (st->col_date_w < 76.0f || st->col_date_w > 220.0f) st->col_date_w = 100.0f;
     if (st->col_pl_len_w < 52.0f || st->col_pl_len_w > 160.0f) st->col_pl_len_w = 62.0f;
+    if (st->font_idx < 0 || st->font_idx >= MP_FONT_COUNT) st->font_idx = MP_FONT_DEFAULT;
+    if (st->font_preview_idx < 0 || st->font_preview_idx >= MP_FONT_COUNT) st->font_preview_idx = st->font_idx;
+    if (st->last_font_idx < 0 || st->last_font_idx >= MP_FONT_COUNT) st->last_font_idx = st->font_idx;
 
     if (!m || !v) {
         UIWidget *root = ui_column(app, "mp_offline");
@@ -1086,11 +1124,30 @@ void draw(App *app, AppState *st) {
         st->shuffle = v->shuffle ? 1 : 0;
         st->volume = v->volume;
         st->muted = v->muted ? 1 : 0;
+        if (v->font_px >= 10.0f && v->font_px <= 28.0f) {
+            i32 fi = mp_font_idx_for_px(v->font_px);
+            st->font_idx = fi;
+            st->font_preview_idx = fi;
+            st->last_font_idx = fi;
+        }
         st->media_undo_cursor = v->undo_cursor;
         st->synced_undo_cursor = v->undo_cursor;
     } else if ((i32)v->sort_col != st->sort_col || (v->sort_desc ? 1 : 0) != st->sort_desc) {
         if (m->set_sort) m->set_sort((u32)st->sort_col, st->sort_desc);
     }
+
+    /* Persist committed font size changes (including Ctrl+Z / Ctrl+Y undo) and apply live preview size. */
+    if (st->font_idx != st->last_font_idx) {
+        st->last_font_idx = st->font_idx;
+        st->font_preview_idx = st->font_idx;
+        if (m->set_font_px) m->set_font_px(MP_FONT_SIZES[Clamp(0, st->font_idx, MP_FONT_COUNT - 1)]);
+    }
+    f32 live_font_px = MP_FONT_SIZES[Clamp(0, st->font_preview_idx, MP_FONT_COUNT - 1)];
+    app->text.size = live_font_px;
+    i32 pane_title_h = Max(26, (i32)(live_font_px * 1.80f + 0.5f));
+    i32 hdr_row_h    = Max(24, (i32)(live_font_px * 1.70f + 0.5f));
+    i32 list_row_h   = Max(22, (i32)(live_font_px * 1.65f + 0.5f));
+    i32 title_ctrl_h = pane_title_h - 6;
 
     /* Dynamic Window Title: app name + currently playing song. */
     if (v->has_track && v->track_name[0]) {
@@ -1155,12 +1212,6 @@ void draw(App *app, AppState *st) {
             st->shuffle = !st->shuffle;
             m->set_shuffle(st->shuffle);
             undo_commit(app);
-        } else if (key_went_down(&app->input, KEY_DELETE) && st->pl_selected >= 0 &&
-                   (u32)st->pl_selected < v->playlist_count && m->playlist_remove_row) {
-            mp_record_media_undo(app, st);
-            m->playlist_remove_row((u32)st->pl_selected);
-            undo_commit(app);
-            if (st->pl_selected > 0 && (u32)st->pl_selected >= v->playlist_count - 1u) st->pl_selected--;
         }
     }
 
@@ -1176,9 +1227,23 @@ void draw(App *app, AppState *st) {
 
     /* Release active drags cleanly & commit grouped undo strokes. */
     if (!lheld && st->drag_mode != DRAG_NONE) {
-        if (st->drag_mode == DRAG_PAINT_PL || st->drag_mode == DRAG_PL_REORDER) {
+        if (st->drag_mode == DRAG_PAINT_PL) {
             if (m->undo_end_group) m->undo_end_group();
             if (st->paint_dirty) undo_commit(app);
+            st->paint_dirty = 0;
+        } else if (st->drag_mode == DRAG_PL_REORDER) {
+            if (m->undo_end_group) m->undo_end_group();
+            if (st->paint_dirty) {
+                undo_commit(app);
+            } else if (st->pl_drag_from >= 0 && (u32)st->pl_drag_from < v->playlist_count) {
+                /* Clean single-click on a Playlist row plays immediately. */
+                if (m->play_playlist_row) m->play_playlist_row((u32)st->pl_drag_from);
+                if (st->split_ratio > 0.48f) {
+                    undo_push(app, &st->split_ratio, sizeof(st->split_ratio));
+                    st->split_ratio = 0.44f;
+                    undo_commit(app);
+                }
+            }
             st->paint_dirty = 0;
         } else if (st->drag_mode == DRAG_PAINT_REMOVE) {
             mp_commit_paint_remove(app, st, m, v);
@@ -1215,7 +1280,8 @@ void draw(App *app, AppState *st) {
     i32 div_x = view_x + lib_w;
     i32 pl_x = view_x + lib_w + DIVIDER_W;
 
-    i32 div_hot = (!modal_open && my >= (f32)main_y && my < (f32)(main_y + main_h) &&
+    b32 popup_block = ui_pointer_in_popup(app);
+    i32 div_hot = (!modal_open && !popup_block && my >= (f32)main_y && my < (f32)(main_y + main_h) &&
                    mx >= (f32)(div_x - 3) && mx <= (f32)(div_x + DIVIDER_W + 3));
     if (div_hot && ldown) {
         undo_push(app, &st->split_ratio, sizeof(st->split_ratio));
@@ -1238,7 +1304,7 @@ void draw(App *app, AppState *st) {
 
     /* Compact Music pane header with inline filter (eliminates dedicated top bar). */
     UIWidget *lib_banner = ui_row(app, "mp_lib_banner");
-    mp_style_box(lib_banner, lib_w, PANE_TITLE_H, 3.0f,
+    mp_style_box(lib_banner, lib_w, pane_title_h, 3.0f,
                  src_is_lib ? mp_oklab(0.27f, -0.02f, -0.04f, 255) : th->chrome_bg);
     lib_banner->gap = 4;
     lib_banner->border = src_is_lib ? th->focus_border : th->border;
@@ -1255,13 +1321,13 @@ void draw(App *app, AppState *st) {
     }
     UIWidget *lib_title = ui_label(app, "mp_lib_t", "%s", lib_hdr_buf);
     lib_title->width = ui_fill();
-    lib_title->height = ui_px(20);
+    lib_title->height = ui_px((f32)title_ctrl_h);
     lib_title->pad_x = 4.0f;
     lib_title->flags |= UI_BOLD | UI_ELLIPSIS;
     lib_title->color = src_is_lib ? draw_color(176, 228, 255, 255) : th->text;
     if (src_is_lib) {
         UIWidget *badge = ui_label(app, "mp_lib_badge", "LIBRARY");
-        badge->height = ui_px(20);
+        badge->height = ui_px((f32)title_ctrl_h);
         badge->flags |= UI_BOLD;
         badge->color = draw_color(134, 224, 192, 255);
     }
@@ -1269,12 +1335,12 @@ void draw(App *app, AppState *st) {
     UIWidget *search_ico = ui_label(app, "mp_flt_ico", "");
     search_ico->icon = UI_ICON_SEARCH;
     search_ico->width = ui_px(18);
-    search_ico->height = ui_px(20);
+    search_ico->height = ui_px((f32)title_ctrl_h);
     search_ico->color = th->text_dim;
 
     UIWidget *flt_box = ui_textbox(app, "mp_filter", st->filter_buf, (i32)sizeof(st->filter_buf));
     flt_box->width = ui_px(Clamp(96, lib_w / 3, 180));
-    flt_box->height = ui_px(20);
+    flt_box->height = ui_px((f32)title_ctrl_h);
     flt_box->background = th->sunken_bg;
     flt_box->border = th->border;
     flt_box->radius = 3.0f;
@@ -1288,8 +1354,8 @@ void draw(App *app, AppState *st) {
         UIWidget *clr_f = ui_button(app, "mp_flt_clr", "");
         ui_apply_role(clr_f, UI_ROLE_QUIET);
         clr_f->icon = UI_ICON_CLOSE;
-        clr_f->width = ui_px(20);
-        clr_f->height = ui_px(20);
+        clr_f->width = ui_px((f32)title_ctrl_h);
+        clr_f->height = ui_px((f32)title_ctrl_h);
         clr_f->tooltip = "Clear Filter";
         if (modal_open) clr_f->flags |= UI_DISABLED;
         if (!modal_open && ui_clicked(app, clr_f)) {
@@ -1301,18 +1367,20 @@ void draw(App *app, AppState *st) {
     ui_end(app);
 
     /* Column Layout: [Name | div | Length | div | Date | → Gutter | Safe Gap] */
+    i32 min_len_w = Max(52, (i32)(live_font_px * 3.7f));
+    i32 min_date_w = Max(76, (i32)(live_font_px * 5.4f));
     i32 cols_avail = Max(180, lib_w - GUTTER_W - GUTTER_SPLIT_GAP - COL_DIV_W * 2);
-    i32 max_date_w = Min(200, Max(76, cols_avail - 128));
-    i32 date_w = Clamp(76, (i32)st->col_date_w, max_date_w);
-    i32 max_len_w  = Min(160, Max(52, cols_avail - date_w - 64));
-    i32 len_w  = Clamp(52, (i32)st->col_len_w, max_len_w);
+    i32 max_date_w = Min(220, Max(min_date_w, cols_avail - min_len_w - 64));
+    i32 date_w = Clamp(min_date_w, (i32)st->col_date_w, max_date_w);
+    i32 max_len_w  = Min(170, Max(min_len_w, cols_avail - date_w - 64));
+    i32 len_w  = Clamp(min_len_w, (i32)st->col_len_w, max_len_w);
     i32 name_w = Max(56, cols_avail - len_w - date_w);
-    i32 col_hdr_y = main_y + PANE_TITLE_H;
+    i32 col_hdr_y = main_y + pane_title_h;
 
     /* Dedicated 6px interactive column-split dividers (exact 1:1 mouse tracking, zero sort collision). */
     f32 x_div_len  = (f32)(view_x + name_w);
     f32 x_div_date = (f32)(view_x + name_w + COL_DIV_W + len_w);
-    b32 in_lib_hdr = (!modal_open && my >= (f32)col_hdr_y && my < (f32)(col_hdr_y + HDR_ROW_H));
+    b32 in_lib_hdr = (!modal_open && !popup_block && my >= (f32)col_hdr_y && my < (f32)(col_hdr_y + hdr_row_h));
     i32 cdiv_len_hot  = (st->drag_mode == DRAG_COL_LEN) ||
                         (in_lib_hdr && mx >= x_div_len - 2.0f && mx <= x_div_len + (f32)COL_DIV_W + 2.0f);
     i32 cdiv_date_hot = (st->drag_mode == DRAG_COL_DATE) ||
@@ -1334,12 +1402,12 @@ void draw(App *app, AppState *st) {
     }
     if (st->drag_mode == DRAG_COL_LEN && lheld) {
         f32 dx = mx - st->drag_anchor_x;
-        st->col_len_w = Clamp(52.0f, st->drag_start_val - dx, (f32)max_len_w);
+        st->col_len_w = Clamp((f32)min_len_w, st->drag_start_val - dx, (f32)max_len_w);
     } else if (st->drag_mode == DRAG_COL_DATE && lheld) {
         /* Move ONLY the Length|Date seam: Name stays fixed while Length & Date trade width 1:1. */
         f32 dx = mx - st->drag_anchor_x;
-        f32 min_dx = Max(52.0f - st->drag_start_val2, st->drag_start_val - (f32)max_date_w);
-        f32 max_dx = Min(160.0f - st->drag_start_val2, st->drag_start_val - 76.0f);
+        f32 min_dx = Max((f32)min_len_w - st->drag_start_val2, st->drag_start_val - (f32)max_date_w);
+        f32 max_dx = Min(170.0f - st->drag_start_val2, st->drag_start_val - (f32)min_date_w);
         if (min_dx > max_dx) min_dx = max_dx = 0.0f;
         f32 eff_dx = Clamp(min_dx, dx, max_dx);
         st->col_date_w = st->drag_start_val - eff_dx;
@@ -1347,7 +1415,7 @@ void draw(App *app, AppState *st) {
     }
 
     UIWidget *col_hdr = ui_row(app, "mp_col_hdr");
-    mp_style_box(col_hdr, lib_w, HDR_ROW_H, 0.0f, th->chrome_bg);
+    mp_style_box(col_hdr, lib_w, hdr_row_h, 0.0f, th->chrome_bg);
     col_hdr->gap = 0;
     col_hdr->border = th->border;
     ui_begin(app, col_hdr);
@@ -1357,7 +1425,7 @@ void draw(App *app, AppState *st) {
                                  st->sort_col == MEDIA_SORT_NAME ? arrow : "");
     ui_apply_role(h_name, UI_ROLE_QUIET);
     h_name->width = ui_px((f32)name_w);
-    h_name->height = ui_px((f32)HDR_ROW_H);
+    h_name->height = ui_px((f32)hdr_row_h);
     h_name->pad_x = 8.0f;
     h_name->flags |= UI_ALIGN_LEFT | UI_ELLIPSIS;
     h_name->tooltip = "Sort by Name";
@@ -1377,7 +1445,7 @@ void draw(App *app, AppState *st) {
 
     UIWidget *cdiv_len = ui_column(app, "mp_cdiv_len");
     cdiv_len->width = ui_px((f32)COL_DIV_W);
-    cdiv_len->height = ui_px((f32)HDR_ROW_H);
+    cdiv_len->height = ui_px((f32)hdr_row_h);
     cdiv_len->tooltip = "Drag to resize Name / Length columns";
     ui_custom_draw(app, cdiv_len, mp_draw_col_divider, &cdiv_len_hot, sizeof(cdiv_len_hot));
 
@@ -1385,7 +1453,7 @@ void draw(App *app, AppState *st) {
                                 st->sort_col == MEDIA_SORT_LENGTH ? arrow : "");
     ui_apply_role(h_len, UI_ROLE_QUIET);
     h_len->width = ui_px((f32)len_w);
-    h_len->height = ui_px((f32)HDR_ROW_H);
+    h_len->height = ui_px((f32)hdr_row_h);
     h_len->flags |= UI_ELLIPSIS;
     h_len->tooltip = "Sort by Length";
     if (st->sort_col == MEDIA_SORT_LENGTH) h_len->flags |= UI_BOLD;
@@ -1404,7 +1472,7 @@ void draw(App *app, AppState *st) {
 
     UIWidget *cdiv_date = ui_column(app, "mp_cdiv_date");
     cdiv_date->width = ui_px((f32)COL_DIV_W);
-    cdiv_date->height = ui_px((f32)HDR_ROW_H);
+    cdiv_date->height = ui_px((f32)hdr_row_h);
     cdiv_date->tooltip = "Drag to resize Length / Date columns";
     ui_custom_draw(app, cdiv_date, mp_draw_col_divider, &cdiv_date_hot, sizeof(cdiv_date_hot));
 
@@ -1414,7 +1482,7 @@ void draw(App *app, AppState *st) {
                                  (u32)st->sort_col == date_sort_id ? arrow : "");
     ui_apply_role(h_date, UI_ROLE_QUIET);
     h_date->width = ui_px((f32)date_w);
-    h_date->height = ui_px((f32)HDR_ROW_H);
+    h_date->height = ui_px((f32)hdr_row_h);
     h_date->flags |= UI_ELLIPSIS;
     h_date->tooltip = "Sort by Date\nRight-click to switch Added / Modified";
     if ((u32)st->sort_col == date_sort_id) h_date->flags |= UI_BOLD;
@@ -1442,21 +1510,21 @@ void draw(App *app, AppState *st) {
     UIWidget *g_hdr = ui_label(app, "mp_g_hdr", "");
     g_hdr->icon = UI_ICON_ARROW_RIGHT;
     g_hdr->width = ui_px((f32)GUTTER_W);
-    g_hdr->height = ui_px((f32)HDR_ROW_H);
+    g_hdr->height = ui_px((f32)hdr_row_h);
     g_hdr->color = th->text_dim;
-    g_hdr->tooltip = "Transfer Gutter\nClick or drag down (or Shift+Drag rows) to paint tracks into Playlist";
+    g_hdr->tooltip = "Transfer Gutter\nClick or drag down (or Shift+Click/Drag rows) to add tracks to Playlist";
 
     UIWidget *g_gap_hdr = ui_column(app, "mp_g_gap_hdr");
     g_gap_hdr->width = ui_px((f32)GUTTER_SPLIT_GAP);
-    g_gap_hdr->height = ui_px((f32)HDR_ROW_H);
+    g_gap_hdr->height = ui_px((f32)hdr_row_h);
     ui_end(app);
 
     /* Virtualized Library Rows (O(visible rows)) */
-    i32 lib_list_y = col_hdr_y + HDR_ROW_H;
-    i32 lib_list_h = Max(LIST_ROW_H, main_h - PANE_TITLE_H - HDR_ROW_H);
-    i32 lib_vis = Clamp(1, lib_list_h / LIST_ROW_H, MEDIA_WINDOW_ROWS);
+    i32 lib_list_y = col_hdr_y + hdr_row_h;
+    i32 lib_list_h = Max(list_row_h, main_h - pane_title_h - hdr_row_h);
+    i32 lib_vis = Clamp(1, lib_list_h / list_row_h, MEDIA_WINDOW_ROWS);
     i32 lib_max_scroll = Max(0, (i32)v->filtered_tracks - lib_vis);
-    b32 in_lib = (!modal_open && mx >= (f32)view_x && mx < (f32)(view_x + lib_w) &&
+    b32 in_lib = (!modal_open && !popup_block && mx >= (f32)view_x && mx < (f32)(view_x + lib_w) &&
                   my >= (f32)lib_list_y && my < (f32)(lib_list_y + lib_list_h));
     if (in_lib && app->input.wheel_y != 0.0f) {
         st->lib_scroll -= (i32)(app->input.wheel_y * 3.0f);
@@ -1490,23 +1558,21 @@ void draw(App *app, AppState *st) {
         for (i32 r = 0; r < rows_to_draw; ++r) {
             const MediaRow *row = &v->lib_rows[r];
             u32 abs_idx = v->lib_offset + (u32)r;
-            b32 is_sel = (st->lib_selected == (i32)abs_idx);
 
             char rk[32];
             cstr_fmt(rk, sizeof(rk), "lr_%d", r);
             UIWidget *rw = ui_row(app, rk);
             DrawColor rbg = row->is_playing ? mp_oklab(0.32f, -0.03f, -0.04f, 255)
-                          : is_sel          ? draw_color(44, 56, 74, 255)
                           : (r & 1)         ? draw_color(31, 34, 40, 255)
                                             : th->panel_bg;
-            mp_style_box(rw, lib_w, LIST_ROW_H, 0.0f, rbg);
+            mp_style_box(rw, lib_w, list_row_h, 0.0f, rbg);
             rw->gap = 0;
             if (row->is_playing) {
                 ui_custom_draw(app, rw, mp_draw_playing_accent, NULL, 0);
             }
             ui_begin(app, rw);
 
-            /* Main clickable row button (Name, zero [trim] text clutter) */
+            /* Main clickable row button: single-click plays immediately, Shift+Click/Drag adds to Playlist. */
             char nk[32];
             cstr_fmt(nk, sizeof(nk), "ln_%d", r);
             UIWidget *nb = ui_button(app, nk, "%s%s",
@@ -1514,7 +1580,7 @@ void draw(App *app, AppState *st) {
                                      row->name);
             ui_apply_role(nb, UI_ROLE_QUIET);
             nb->width = ui_px((f32)name_w);
-            nb->height = ui_px((f32)LIST_ROW_H);
+            nb->height = ui_px((f32)list_row_h);
             nb->pad_x = 8.0f;
             nb->flags |= UI_ALIGN_LEFT | UI_ELLIPSIS;
             if (row->is_playing) nb->flags |= UI_BOLD;
@@ -1522,16 +1588,7 @@ void draw(App *app, AppState *st) {
             if (modal_open) nb->flags |= UI_DISABLED;
             UISignal nsig = ui_signal(app, nb);
 
-            if (!modal_open && nsig.double_clicked) {
-                st->lib_selected = (i32)abs_idx;
-                if (m->play_library_row) m->play_library_row(abs_idx);
-                if (st->split_ratio < 0.62f) {
-                    undo_push(app, &st->split_ratio, sizeof(st->split_ratio));
-                    st->split_ratio = 0.66f;
-                    undo_commit(app);
-                }
-            } else if (!modal_open && nsig.pressed) {
-                st->lib_selected = (i32)abs_idx;
+            if (!modal_open && nsig.pressed) {
                 if (shift_held) {
                     st->drag_mode = DRAG_PAINT_PL;
                     st->paint_last_row = (i32)abs_idx;
@@ -1542,6 +1599,13 @@ void draw(App *app, AppState *st) {
                         st->paint_dirty = 1;
                         if (m->playlist_add_lib_row) m->playlist_add_lib_row(abs_idx);
                     }
+                } else {
+                    if (m->play_library_row) m->play_library_row(abs_idx);
+                    if (st->split_ratio < 0.62f) {
+                        undo_push(app, &st->split_ratio, sizeof(st->split_ratio));
+                        st->split_ratio = 0.66f;
+                        undo_commit(app);
+                    }
                 }
             }
 
@@ -1550,7 +1614,7 @@ void draw(App *app, AppState *st) {
             cstr_fmt(d1k, sizeof(d1k), "ld1_%d", r);
             UIWidget *dg1 = ui_column(app, d1k);
             dg1->width = ui_px((f32)COL_DIV_W);
-            dg1->height = ui_px((f32)LIST_ROW_H);
+            dg1->height = ui_px((f32)list_row_h);
             ui_custom_draw(app, dg1, mp_draw_col_guide, &cdiv_len_hot, sizeof(cdiv_len_hot));
 
             /* Length column */
@@ -1560,7 +1624,7 @@ void draw(App *app, AppState *st) {
             cstr_fmt(lk, sizeof(lk), "ll_%d", r);
             UIWidget *ll = ui_label(app, lk, "%s", lbuf);
             ll->width = ui_px((f32)len_w);
-            ll->height = ui_px((f32)LIST_ROW_H);
+            ll->height = ui_px((f32)list_row_h);
             ll->flags |= UI_MONO | UI_ALIGN_CENTER | UI_ELLIPSIS;
             ll->color = row->has_crop ? draw_color(240, 206, 134, 255) : th->text_muted;
 
@@ -1569,7 +1633,7 @@ void draw(App *app, AppState *st) {
             cstr_fmt(d2k, sizeof(d2k), "ld2_%d", r);
             UIWidget *dg2 = ui_column(app, d2k);
             dg2->width = ui_px((f32)COL_DIV_W);
-            dg2->height = ui_px((f32)LIST_ROW_H);
+            dg2->height = ui_px((f32)list_row_h);
             ui_custom_draw(app, dg2, mp_draw_col_guide, &cdiv_date_hot, sizeof(cdiv_date_hot));
 
             /* Date column (Created or Modified) */
@@ -1579,7 +1643,7 @@ void draw(App *app, AppState *st) {
             cstr_fmt(dk, sizeof(dk), "ld_%d", r);
             UIWidget *dl = ui_label(app, dk, "%s", dbuf);
             dl->width = ui_px((f32)date_w);
-            dl->height = ui_px((f32)LIST_ROW_H);
+            dl->height = ui_px((f32)list_row_h);
             dl->flags |= UI_MONO | UI_ALIGN_CENTER | UI_ELLIPSIS;
             dl->color = th->text_dim;
 
@@ -1590,7 +1654,7 @@ void draw(App *app, AppState *st) {
             ui_apply_role(gut, UI_ROLE_QUIET);
             gut->icon = row->in_playlist ? UI_ICON_CHECK : UI_ICON_ARROW_RIGHT;
             gut->width = ui_px((f32)GUTTER_W);
-            gut->height = ui_px((f32)LIST_ROW_H);
+            gut->height = ui_px((f32)list_row_h);
             gut->color = row->in_playlist ? draw_color(134, 220, 184, 255) : th->text_dim;
             gut->tooltip = row->in_playlist
                 ? "In Playlist"
@@ -1640,7 +1704,7 @@ void draw(App *app, AppState *st) {
             cstr_fmt(sk, sizeof(sk), "ls_%d", r);
             UIWidget *safe_gap = ui_column(app, sk);
             safe_gap->width = ui_px((f32)GUTTER_SPLIT_GAP);
-            safe_gap->height = ui_px((f32)LIST_ROW_H);
+            safe_gap->height = ui_px((f32)list_row_h);
 
             ui_end(app);
         }
@@ -1661,7 +1725,7 @@ void draw(App *app, AppState *st) {
     ui_begin(app, pl_pane);
 
     UIWidget *pl_banner = ui_row(app, "mp_pl_hdr");
-    mp_style_box(pl_banner, pl_w, PANE_TITLE_H, 3.0f,
+    mp_style_box(pl_banner, pl_w, pane_title_h, 3.0f,
                  src_is_pl ? mp_oklab(0.27f, -0.02f, -0.04f, 255) : th->chrome_bg);
     pl_banner->gap = 4;
     pl_banner->border = src_is_pl ? th->focus_border : th->border;
@@ -1671,22 +1735,24 @@ void draw(App *app, AppState *st) {
     mp_format_time(v->playlist_total_sec, pl_dur_s, sizeof(pl_dur_s));
     UIWidget *pl_title = ui_label(app, "mp_pl_t", "Playlist (%u \xc2\xb7 %s)", v->playlist_count, pl_dur_s);
     pl_title->width = ui_fill();
-    pl_title->height = ui_px(20);
+    pl_title->height = ui_px((f32)title_ctrl_h);
     pl_title->pad_x = 4.0f;
     pl_title->flags |= UI_BOLD | UI_ELLIPSIS;
     pl_title->color = src_is_pl ? draw_color(176, 228, 255, 255) : th->text;
 
     if (src_is_pl) {
         UIWidget *pbadge = ui_label(app, "mp_pl_badge", "PLAYLIST");
-        pbadge->height = ui_px(20);
+        pbadge->height = ui_px((f32)title_ctrl_h);
         pbadge->flags |= UI_BOLD;
         pbadge->color = draw_color(134, 224, 192, 255);
     }
 
     UIWidget *pl_clr = ui_button(app, "mp_pl_clr", "Clear");
     ui_apply_role(pl_clr, UI_ROLE_QUIET);
-    pl_clr->width = ui_px(46);
-    pl_clr->height = ui_px(20);
+    f32 clr_w = ui_measure_text_px(app, FONT_REGULAR, live_font_px, "Clear", -1) + 16.0f;
+    pl_clr->width = ui_px(Max(46.0f, clr_w));
+    pl_clr->height = ui_px((f32)title_ctrl_h);
+    pl_clr->flags |= UI_ELLIPSIS;
     pl_clr->tooltip = "Clear Playlist\nRemove all tracks (Ctrl+Z to undo)";
     if (v->playlist_count == 0 || modal_open) pl_clr->flags |= UI_DISABLED;
     if (!modal_open && v->playlist_count > 0 && ui_clicked(app, pl_clr) && m->playlist_clear) {
@@ -1698,8 +1764,8 @@ void draw(App *app, AppState *st) {
 
     /* Mirrored Playlist Column Header: [Safe Gap | × Remove Gutter | Track | div | Length] */
     i32 pl_avail = Max(116, pl_w - GUTTER_SPLIT_GAP - GUTTER_W - COL_DIV_W);
-    i32 max_pl_len_w = Min(140, Max(52, pl_avail - 64));
-    i32 pl_len_w = Clamp(52, (i32)st->col_pl_len_w, max_pl_len_w);
+    i32 max_pl_len_w = Min(150, Max(min_len_w, pl_avail - 64));
+    i32 pl_len_w = Clamp(min_len_w, (i32)st->col_pl_len_w, max_pl_len_w);
     i32 pl_name_w = Max(56, pl_avail - pl_len_w);
 
     f32 x_div_pl_len = (f32)(pl_x + GUTTER_SPLIT_GAP + GUTTER_W + pl_name_w);
@@ -1713,51 +1779,51 @@ void draw(App *app, AppState *st) {
     }
     if (st->drag_mode == DRAG_COL_PL_LEN && lheld) {
         f32 dx = mx - st->drag_anchor_x;
-        st->col_pl_len_w = Clamp(52.0f, st->drag_start_val - dx, (f32)max_pl_len_w);
+        st->col_pl_len_w = Clamp((f32)min_len_w, st->drag_start_val - dx, (f32)max_pl_len_w);
     }
 
     UIWidget *pl_col = ui_row(app, "mp_pl_col");
-    mp_style_box(pl_col, pl_w, HDR_ROW_H, 0.0f, th->chrome_bg);
+    mp_style_box(pl_col, pl_w, hdr_row_h, 0.0f, th->chrome_bg);
     pl_col->gap = 0;
     pl_col->border = th->border;
     ui_begin(app, pl_col);
 
     UIWidget *pl_gap_hdr = ui_column(app, "mp_pl_gap_hdr");
     pl_gap_hdr->width = ui_px((f32)GUTTER_SPLIT_GAP);
-    pl_gap_hdr->height = ui_px((f32)HDR_ROW_H);
+    pl_gap_hdr->height = ui_px((f32)hdr_row_h);
 
     UIWidget *pc_rm = ui_label(app, "mp_pc_rm", "");
     pc_rm->icon = UI_ICON_CLOSE;
     pc_rm->width = ui_px((f32)GUTTER_W);
-    pc_rm->height = ui_px((f32)HDR_ROW_H);
+    pc_rm->height = ui_px((f32)hdr_row_h);
     pc_rm->color = th->text_dim;
-    pc_rm->tooltip = "Remove Gutter\nClick or drag down (or Shift+Drag rows) to paint-remove tracks";
+    pc_rm->tooltip = "Remove Gutter\nClick or drag down (or Shift+Click/Drag rows) to remove tracks";
 
     UIWidget *pc_trk = ui_label(app, "mp_pc_trk", "Track");
     pc_trk->width = ui_px((f32)pl_name_w);
-    pc_trk->height = ui_px((f32)HDR_ROW_H);
+    pc_trk->height = ui_px((f32)hdr_row_h);
     pc_trk->pad_x = 6.0f;
     pc_trk->flags |= UI_ALIGN_LEFT | UI_ELLIPSIS;
     pc_trk->color = th->text_muted;
 
     UIWidget *cdiv_pl_len = ui_column(app, "mp_cdiv_pl_len");
     cdiv_pl_len->width = ui_px((f32)COL_DIV_W);
-    cdiv_pl_len->height = ui_px((f32)HDR_ROW_H);
+    cdiv_pl_len->height = ui_px((f32)hdr_row_h);
     cdiv_pl_len->tooltip = "Drag to resize Track / Length columns";
     ui_custom_draw(app, cdiv_pl_len, mp_draw_col_divider, &cdiv_pl_len_hot, sizeof(cdiv_pl_len_hot));
 
     UIWidget *pc_len = ui_label(app, "mp_pc_len", "Length");
     pc_len->width = ui_px((f32)pl_len_w);
-    pc_len->height = ui_px((f32)HDR_ROW_H);
+    pc_len->height = ui_px((f32)hdr_row_h);
     pc_len->flags |= UI_ALIGN_CENTER | UI_ELLIPSIS;
     pc_len->color = th->text_muted;
     ui_end(app);
 
-    i32 pl_list_y = main_y + PANE_TITLE_H + HDR_ROW_H;
-    i32 pl_list_h = Max(LIST_ROW_H, main_h - PANE_TITLE_H - HDR_ROW_H);
-    i32 pl_vis = Clamp(1, pl_list_h / LIST_ROW_H, MEDIA_WINDOW_ROWS);
+    i32 pl_list_y = main_y + pane_title_h + hdr_row_h;
+    i32 pl_list_h = Max(list_row_h, main_h - pane_title_h - hdr_row_h);
+    i32 pl_vis = Clamp(1, pl_list_h / list_row_h, MEDIA_WINDOW_ROWS);
     i32 pl_max_scroll = Max(0, (i32)v->playlist_count - pl_vis);
-    b32 in_pl = (!modal_open && mx >= (f32)pl_x && mx < (f32)(view_x + win_w) &&
+    b32 in_pl = (!modal_open && !popup_block && mx >= (f32)pl_x && mx < (f32)(view_x + win_w) &&
                  my >= (f32)pl_list_y && my < (f32)(pl_list_y + pl_list_h));
     if (in_pl && app->input.wheel_y != 0.0f) {
         st->pl_scroll -= (i32)(app->input.wheel_y * 3.0f);
@@ -1777,7 +1843,6 @@ void draw(App *app, AppState *st) {
         for (i32 r = 0; r < rows_to_draw; ++r) {
             const MediaRow *row = &v->pl_rows[r];
             u32 pidx = v->pl_offset + (u32)r;
-            b32 is_sel = (st->pl_selected == (i32)pidx);
             b32 marked_rm = (st->drag_mode == DRAG_PAINT_REMOVE && mp_paint_rm_has(st, r));
 
             char rk[32];
@@ -1785,10 +1850,9 @@ void draw(App *app, AppState *st) {
             UIWidget *rw = ui_row(app, rk);
             DrawColor rbg = marked_rm       ? mp_oklab(0.28f, 0.07f, 0.02f, 255)
                           : row->is_playing ? mp_oklab(0.32f, -0.03f, -0.04f, 255)
-                          : is_sel          ? draw_color(44, 56, 74, 255)
                           : (r & 1)         ? draw_color(31, 34, 40, 255)
                                             : th->panel_bg;
-            mp_style_box(rw, pl_w, LIST_ROW_H, 0.0f, rbg);
+            mp_style_box(rw, pl_w, list_row_h, 0.0f, rbg);
             rw->gap = 0;
             if (row->is_playing && !marked_rm) {
                 ui_custom_draw(app, rw, mp_draw_playing_accent, NULL, 0);
@@ -1800,7 +1864,7 @@ void draw(App *app, AppState *st) {
             cstr_fmt(psk, sizeof(psk), "ps_%d", r);
             UIWidget *pl_gap = ui_column(app, psk);
             pl_gap->width = ui_px((f32)GUTTER_SPLIT_GAP);
-            pl_gap->height = ui_px((f32)LIST_ROW_H);
+            pl_gap->height = ui_px((f32)list_row_h);
 
             /* Mirrored × remove gutter: click or drag down to paint removals atomically */
             char xk[32];
@@ -1809,7 +1873,7 @@ void draw(App *app, AppState *st) {
             ui_apply_role(rm, UI_ROLE_QUIET);
             rm->icon = UI_ICON_CLOSE;
             rm->width = ui_px((f32)GUTTER_W);
-            rm->height = ui_px((f32)LIST_ROW_H);
+            rm->height = ui_px((f32)list_row_h);
             rm->color = marked_rm ? draw_color(255, 134, 130, 255) : th->text_dim;
             rm->tooltip = "Remove from Playlist\nClick or drag down to paint-remove multiple tracks";
             if (modal_open) rm->flags |= UI_DISABLED;
@@ -1830,7 +1894,7 @@ void draw(App *app, AppState *st) {
                                      row->name);
             ui_apply_role(nb, UI_ROLE_QUIET);
             nb->width = ui_px((f32)pl_name_w);
-            nb->height = ui_px((f32)LIST_ROW_H);
+            nb->height = ui_px((f32)list_row_h);
             nb->pad_x = 6.0f;
             nb->flags |= UI_ALIGN_LEFT | UI_ELLIPSIS;
             if (row->is_playing) nb->flags |= UI_BOLD;
@@ -1839,22 +1903,13 @@ void draw(App *app, AppState *st) {
                       : th->text;
             if (modal_open) nb->flags |= UI_DISABLED;
             UISignal nsig = ui_signal(app, nb);
-            if (!modal_open && nsig.double_clicked) {
-                st->pl_selected = (i32)pidx;
-                if (m->play_playlist_row) m->play_playlist_row(pidx);
-                if (st->split_ratio > 0.48f) {
-                    undo_push(app, &st->split_ratio, sizeof(st->split_ratio));
-                    st->split_ratio = 0.44f;
-                    undo_commit(app);
-                }
-            } else if (!modal_open && nsig.middle_clicked) {
+            if (!modal_open && nsig.middle_clicked) {
                 if (m->playlist_remove_row) {
                     mp_record_media_undo(app, st);
                     m->playlist_remove_row(pidx);
                     undo_commit(app);
                 }
             } else if (!modal_open && nsig.pressed) {
-                st->pl_selected = (i32)pidx;
                 if (shift_held) {
                     st->drag_mode = DRAG_PAINT_REMOVE;
                     st->paint_rm_base = (i32)v->pl_offset;
@@ -1890,7 +1945,6 @@ void draw(App *app, AppState *st) {
                     }
                     m->playlist_move_row((u32)st->pl_drag_from, pidx);
                     st->pl_drag_from = (i32)pidx;
-                    st->pl_selected = (i32)pidx;
                 }
             }
 
@@ -1898,7 +1952,7 @@ void draw(App *app, AppState *st) {
             cstr_fmt(pdk, sizeof(pdk), "pd_%d", r);
             UIWidget *pdg = ui_column(app, pdk);
             pdg->width = ui_px((f32)COL_DIV_W);
-            pdg->height = ui_px((f32)LIST_ROW_H);
+            pdg->height = ui_px((f32)list_row_h);
             ui_custom_draw(app, pdg, mp_draw_col_guide, &cdiv_pl_len_hot, sizeof(cdiv_pl_len_hot));
 
             char lbuf[24];
@@ -1907,7 +1961,7 @@ void draw(App *app, AppState *st) {
             cstr_fmt(lk, sizeof(lk), "pl_%d", r);
             UIWidget *ll = ui_label(app, lk, "%s", lbuf);
             ll->width = ui_px((f32)pl_len_w);
-            ll->height = ui_px((f32)LIST_ROW_H);
+            ll->height = ui_px((f32)list_row_h);
             ll->flags |= UI_MONO | UI_ALIGN_CENTER | UI_ELLIPSIS;
             ll->color = marked_rm ? draw_color(240, 144, 140, 255)
                       : row->has_crop ? draw_color(240, 206, 134, 255)
@@ -1938,10 +1992,12 @@ void draw(App *app, AppState *st) {
     b32 is_cropped = v->has_track && (cur_cs > 0.01f || (cur_ce > 0.05f && cur_ce < cur_dur - 0.02f));
 
     /* Reserve right-side width for tabular time + compact crop controls */
-    i32 time_w = 112;
+    f32 time_tw = ui_measure_text_px(app, FONT_MONO, live_font_px, "00:00 / 00:00", -1) + 16.0f;
+    i32 time_w = Max(112, (i32)time_tw);
     i32 crop_in_w = 24;
     i32 crop_out_w = 24;
-    i32 crop_clr_w = 74;
+    f32 crop_clr_tw = ui_measure_text_px(app, FONT_REGULAR, live_font_px, "Clear Crop", -1) + 16.0f;
+    i32 crop_clr_w = Max(74, (i32)crop_clr_tw);
     i32 right_total = time_w + crop_in_w + crop_out_w + crop_clr_w + 4 * 4;
     i32 s_x = view_x + 3;
     i32 s_w = Max(80, win_w - 6 - right_total);
@@ -1951,14 +2007,21 @@ void draw(App *app, AppState *st) {
     f32 bar_w = Max(16.0f, (f32)s_w - 20.0f);
     i32 hover_part = 0;
 
-    if (!modal_open && v->has_track && cur_dur > 0.01f) {
+    if (!modal_open && !popup_block && v->has_track && cur_dur > 0.01f) {
         f32 x_cs = bar_x + (Clamp(0.0f, cur_cs, cur_dur) / cur_dur) * bar_w;
         f32 x_ce = bar_x + (Clamp(0.0f, eff_end, cur_dur) / cur_dur) * bar_w;
         b32 in_scrub = (mx >= (f32)s_x && mx < (f32)(s_x + s_w) && my >= (f32)s_y && my < (f32)(s_y + s_h));
         if (in_scrub) {
-            if (mx >= x_cs - 8.0f && mx <= x_cs + 8.0f) hover_part = 2;
-            else if (mx >= x_ce - 8.0f && mx <= x_ce + 8.0f) hover_part = 3;
-            else hover_part = 1;
+            /* Two non-overlapping vertical hit lanes: upper seek rail vs lower offset crop pins. */
+            f32 pin_lane_y = (f32)s_y + 15.0f;
+            if (my < pin_lane_y) {
+                hover_part = 1;
+            } else {
+                f32 d_cs = (mx >= x_cs) ? (mx - x_cs) : (x_cs - mx);
+                f32 d_ce = (mx >= x_ce) ? (mx - x_ce) : (x_ce - mx);
+                if (d_cs <= 11.0f && d_cs <= d_ce) hover_part = 2;
+                else if (d_ce <= 11.0f) hover_part = 3;
+            }
 
             /* Mouse wheel adjustment on scrubber & trim handles (Shift for fine precision). */
             if (app->input.wheel_y != 0.0f && st->drag_mode == DRAG_NONE) {
@@ -1981,13 +2044,13 @@ void draw(App *app, AppState *st) {
                         m->set_crop(cur_cs, store_e, 1);
                         undo_commit(app);
                     }
-                } else if (m->seek) {
+                } else if (hover_part == 1 && m->seek) {
                     f32 delta = app->input.wheel_y * (shift_held ? 0.5f : 3.0f);
                     m->seek(Clamp(cur_cs, v->position_sec + delta, eff_end));
                 }
             }
 
-            if (ldown && st->drag_mode == DRAG_NONE) {
+            if (ldown && st->drag_mode == DRAG_NONE && hover_part != 0) {
                 f32 t = Clamp(0.0f, (mx - bar_x) / bar_w, 1.0f) * cur_dur;
                 if (hover_part == 2) {
                     st->drag_mode = DRAG_CROP_START;
@@ -2048,7 +2111,7 @@ void draw(App *app, AppState *st) {
     UIWidget *time_lbl = ui_label(app, "mp_time_lbl", "%s", time_buf);
     time_lbl->width = ui_px((f32)time_w);
     time_lbl->height = ui_px((f32)s_h);
-    time_lbl->flags |= UI_MONO | UI_ALIGN_CENTER;
+    time_lbl->flags |= UI_MONO | UI_ALIGN_CENTER | UI_ELLIPSIS;
     time_lbl->color = v->has_track ? th->text_muted : th->text_dim;
 
     UIWidget *in_btn = ui_button(app, "mp_crop_in", "");
@@ -2083,6 +2146,7 @@ void draw(App *app, AppState *st) {
     ui_apply_role(clr_crop, is_cropped ? UI_ROLE_SECONDARY : UI_ROLE_QUIET);
     clr_crop->width = ui_px((f32)crop_clr_w);
     clr_crop->height = ui_px((f32)s_h);
+    clr_crop->flags |= UI_ELLIPSIS;
     if (!is_cropped || modal_open) clr_crop->flags |= UI_DISABLED;
     UISignal clr_sig = ui_signal(app, clr_crop);
     if (!modal_open && is_cropped && clr_sig.clicked && m->clear_crop) {
@@ -2109,8 +2173,10 @@ void draw(App *app, AppState *st) {
 
     UIWidget *btn_back5 = ui_button(app, "mp_back5", "-5s");
     ui_apply_role(btn_back5, UI_ROLE_QUIET);
-    btn_back5->width = ui_px(32);
+    f32 back5_tw = ui_measure_text_px(app, FONT_REGULAR, live_font_px, "-5s", -1) + 14.0f;
+    btn_back5->width = ui_px(Max(32.0f, back5_tw));
     btn_back5->height = ui_px(26);
+    btn_back5->flags |= UI_ELLIPSIS;
     btn_back5->tooltip = "Seek Backward 5s  (Left)";
     if (!v->has_track || modal_open) btn_back5->flags |= UI_DISABLED;
     if (!modal_open && v->has_track && ui_clicked(app, btn_back5) && m->seek) m->seek(v->position_sec - 5.0f);
@@ -2135,8 +2201,10 @@ void draw(App *app, AppState *st) {
 
     UIWidget *btn_fwd5 = ui_button(app, "mp_fwd5", "+5s");
     ui_apply_role(btn_fwd5, UI_ROLE_QUIET);
-    btn_fwd5->width = ui_px(32);
+    f32 fwd5_tw = ui_measure_text_px(app, FONT_REGULAR, live_font_px, "+5s", -1) + 14.0f;
+    btn_fwd5->width = ui_px(Max(32.0f, fwd5_tw));
     btn_fwd5->height = ui_px(26);
+    btn_fwd5->flags |= UI_ELLIPSIS;
     btn_fwd5->tooltip = "Seek Forward 5s  (Right)";
     if (!v->has_track || modal_open) btn_fwd5->flags |= UI_DISABLED;
     if (!modal_open && v->has_track && ui_clicked(app, btn_fwd5) && m->seek) m->seek(v->position_sec + 5.0f);
@@ -2195,6 +2263,18 @@ void draw(App *app, AppState *st) {
     UIWidget *spacer = ui_column(app, "mp_trans_sp");
     spacer->width = ui_fill();
     spacer->height = ui_px(26);
+
+    /* Live-preview Font Size dropdown: pins its own trigger + popup to 14px while previewing the app live. */
+    i32 prev_font_preview = st->font_preview_idx;
+    ui_push_font_px(app, 14.0f);
+    UIWidget *font_dd = ui_dropdown(app, "mp_font_dd", &st->font_idx, &st->font_preview_idx,
+                                    MP_FONT_LABELS, MP_FONT_COUNT);
+    font_dd->width = ui_px(64);
+    font_dd->height = ui_px(26);
+    font_dd->tooltip = "Font Size\nHover to preview live, click to apply, Esc to revert";
+    if (modal_open) font_dd->flags |= UI_DISABLED;
+    ui_pop_font_px(app);
+    b32 font_changed = (st->font_preview_idx != prev_font_preview || st->font_idx != st->last_font_idx);
 
     /* Folder & Command Palette live cleanly in the transport bar dead space (no top bar needed). */
     UIWidget *open_dir_btn = ui_button(app, "mp_open_folder", "");
@@ -2308,8 +2388,9 @@ void draw(App *app, AppState *st) {
         mp_draw_palette_modal(app, st, m, v);
     }
 
-    /* Target VSync continuously while playing, scanning, analyzing, or dragging; zero idle CPU. */
+    /* Target VSync continuously while playing, scanning, analyzing, dragging, or live-previewing font size. */
     app->window.event_driven = (!v->playing && !v->scan_busy &&
                                 !(v->has_track && !v->wave_ready) &&
+                                !font_changed &&
                                 st->drag_mode == DRAG_NONE);
 }

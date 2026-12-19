@@ -121,15 +121,18 @@ class FastCSession:
                 }
         return res
 
-    def texts(self) -> list:
+    def texts_pos(self) -> list:
         rep = self.cmd("dump layout text")
         out = []
         pat = re.compile(r'^TEXT (-?\d+) (-?\d+) font=\d+ "(.*)"$')
         for ln in rep.splitlines():
             m = pat.match(ln)
             if m:
-                out.append(m.group(3))
+                out.append((int(m.group(1)), int(m.group(2)), m.group(3)))
         return out
+
+    def texts(self) -> list:
+        return [t for _, _, t in self.texts_pos()]
 
     def state(self) -> dict:
         rep = self.cmd("dump state")
@@ -154,6 +157,13 @@ class FastCSession:
         self.cmd(f"input key {key}")
         self.step(1)
         self.cmd("input keyup ctrl")
+        self.step(2)
+
+    def shift_click(self, x: int, y: int):
+        self.cmd("input keydown shift")
+        self.cmd(f"input click {x} {y}")
+        self.step(1)
+        self.cmd("input keyup shift")
         self.step(2)
 
     def close(self):
@@ -280,11 +290,11 @@ def run_tests():
             assert abs(float(s.state()["col_date_w"]) - date_before) < 1.0, "Length|Date drag undo failed"
             print("[2/12] Column sorting, Modified toggle, 1:1 column resize & undo: PASS")
 
-            # 3. Double-click to play song from library -> title updates & row lit up in lister
+            # 3. Single-click plays immediately from library (zero row-selection state!) -> title updates & row lit up
             w = s.widgets()
+            st0 = s.state()
+            assert "lib_selected" not in st0 and "pl_selected" not in st0, f"selection state should be removed: {st0.keys()}"
             r0 = w["ln_0"]  # 日本語曲.wav (4.0s)
-            s.cmd(f"input click {r0['cx']} {r0['cy']}")
-            s.step(1)
             s.cmd(f"input click {r0['cx']} {r0['cy']}")
             s.step(3)
             txts = s.texts()
@@ -292,7 +302,7 @@ def run_tests():
             assert any("\u25b8" in t and "日本語曲.wav" in t for t in txts), f"playing song not lit up in lister: {txts}"
             st = s.state()
             assert "Music Player" in st["title_buf"] and "日本語曲.wav" in st["title_buf"], f"bad title: {st['title_buf']}"
-            print("[3/12] Double-click library play, active row highlight & dynamic window title: PASS")
+            print("[3/14] Single-click library play, active row highlight & dynamic window title: PASS")
 
             # 4. Painting semantics via '+' gutter drag across rows 0..2 + atomic Ctrl+Z / Ctrl+Y
             w = s.widgets()
@@ -331,54 +341,77 @@ def run_tests():
             s.ctrl_key("z")
             assert any("Playlist (3 " in t and "00:11" in t for t in s.texts()), "Ctrl+Z did not restore paint-removed rows"
 
+            # Test Shift+Click transfer: adds in Library and removes in Playlist (both undoable via Ctrl+Z)
+            w = s.widgets()
+            r3 = w["ln_3"]  # alpha_track.wav (3s, not yet in playlist)
+            s.shift_click(r3["cx"], r3["cy"])
+            assert any("Playlist (4 " in t and "00:14" in t for t in s.texts()), f"Shift+Click library add failed: {s.texts()}"
+            w = s.widgets()
+            p3 = w["pn_3"]
+            s.shift_click(p3["cx"], p3["cy"])
+            assert any("Playlist (3 " in t and "00:11" in t for t in s.texts()), f"Shift+Click playlist remove failed: {s.texts()}"
+            s.ctrl_key("z")
+            assert any("Playlist (4 " in t and "00:14" in t for t in s.texts()), "Ctrl+Z did not undo Shift+Click playlist remove"
+            s.ctrl_key("z")
+            assert any("Playlist (3 " in t and "00:11" in t for t in s.texts()), "Ctrl+Z did not undo Shift+Click library add"
+
             # Test Clear + Ctrl+Z restore
             s.cmd("input click-widget mp_pl_clr")
             s.step(2)
             assert any("Playlist (0 " in t for t in s.texts()), "Clear did not empty playlist"
             s.ctrl_key("z")
             assert any("Playlist (3 " in t for t in s.texts()), "Ctrl+Z did not restore cleared playlist"
-            print("[4/12] Mirrored add/remove paint gutters, total runtime, Clear & unified Ctrl+Z/Y: PASS")
+            print("[4/14] Mirrored paint gutters, Shift+Click transfer, Clear & unified Ctrl+Z/Y: PASS")
 
-            # 5. Double-click playlist item -> switches to PLAYLIST badge & shifts split ratio
+            # 5. Single-click playlist item -> switches to PLAYLIST badge & shifts split ratio
             w = s.widgets()
             p0 = w["pn_0"]
-            s.cmd(f"input click {p0['cx']} {p0['cy']}")
-            s.step(1)
             s.cmd(f"input click {p0['cx']} {p0['cy']}")
             s.step(3)
             txts = s.texts()
             assert any("PLAYLIST" in t for t in txts), f"missing PLAYLIST indicator: {txts}"
             split_pl = float(s.state()["split_ratio"])
             assert split_pl < 0.50, f"expected split_ratio to shift toward playlist (<0.50), got {split_pl}"
-            print("[5/12] Playlist double-click playback indicator & split shift: PASS")
+            print("[5/14] Playlist single-click playback indicator & split shift: PASS")
 
-            # 6. Non-destructive Crop (scrubber seek + wave popover + wheel + Set In + Set Out) + Clear Crop + Undo/Redo + Volume Wheel
+            # 6. Two-lane Scrubber (upper seek rail vs lower offset white crop pins) + wave popover + wheel + Clear Crop + Undo
             # Pause playback so position stays deterministic at seek target
             s.cmd("input click-widget mp_play")
             s.step(2)
             w = s.widgets()
-            # Scrubber spans x=view_x+3 .. (mp_crop_in.x - 112 - 8) with 10px internal rail padding
+            # Scrubber spans x=view_x+3 .. (time_lbl.x - 4) with 10px internal rail padding
+            time_tx = next(x for x, _, t in s.texts_pos() if " / " in t)
             s_x = 5 + 3
-            s_w = (w["mp_crop_in"]["x"] - 112 - 8) - s_x
+            s_w = (time_tx - 12) - s_x
             bar_x = s_x + 10
             bar_w = s_w - 20
-            scrub_y = w["mp_crop_in"]["cy"]
-            s.cmd(f"input click {int(bar_x + bar_w * 0.25)} {scrub_y}")
+            rail_y = w["mp_crop_in"]["y"] + 8
+            pin_y = w["mp_crop_in"]["y"] + 23
+            # Drag lower-lane white start & end crop pins cleanly without seeking conflict!
+            s.cmd(f"input mousedown {int(bar_x)} {pin_y}")
+            s.step(1)
+            s.cmd(f"input move {int(bar_x + bar_w * 0.25)} {pin_y}")
+            s.step(1)
+            s.cmd(f"input mouseup {int(bar_x + bar_w * 0.25)} {pin_y}")
             s.step(2)
-            s.cmd("input click-widget mp_crop_in")
-            s.step(2)
-            # Seek to ~75% of 4.0s (= 3.0s) and press Set Out -> active length ~2.0s (saves ~2.0s)
-            s.cmd(f"input click {int(bar_x + bar_w * 0.75)} {scrub_y}")
-            s.step(2)
-            s.cmd("input click-widget mp_crop_out")
+            s.cmd(f"input mousedown {int(bar_x + bar_w)} {pin_y}")
+            s.step(1)
+            s.cmd(f"input move {int(bar_x + bar_w * 0.75)} {pin_y}")
+            s.step(1)
+            s.cmd(f"input mouseup {int(bar_x + bar_w * 0.75)} {pin_y}")
             s.step(2)
             w = s.widgets()
-            assert not w["mp_crop_clr"]["disabled"], "Clear Crop button should be enabled when cropped"
+            assert not w["mp_crop_clr"]["disabled"], "Clear Crop button should be enabled after offset pin drag"
             # No "[trim]" prefix in filenames!
             assert "[trim]" not in w["pn_0"]["label"], f"filename must not contain '[trim]': {w['pn_0']}"
             # Playlist total should drop from 11s to ~9s!
             txts = s.texts()
-            assert any("Playlist (3 " in t and "00:09" in t for t in txts), f"playlist total should reflect crop (00:09): {txts}"
+            assert any("Playlist (3 " in t and "00:09" in t for t in txts), f"playlist total should reflect pin crop (00:09): {txts}"
+
+            # Clicking upper seek rail directly above start pin (bar_x + 25%) seeks cleanly without moving crop pin!
+            s.cmd(f"input click {int(bar_x + bar_w * 0.50)} {rail_y}")
+            s.step(2)
+            assert any("00:01 / 00:02" in t for t in s.texts()), f"upper rail seek failed: {s.texts()}"
 
             # Hover Set In button -> Tufte audio strength graph popover appears above scrubber with 0 layout issues
             ci = w["mp_crop_in"]
@@ -387,18 +420,17 @@ def run_tests():
             wave_txts = s.texts()
             assert any(t.startswith("In ") and "Out " in t for t in wave_txts), f"audio strength graph popover did not appear on crop hover: {wave_txts}"
             assert "issues=0" in s.cmd("audit layout"), f"wave popover overlap detected: {s.cmd('audit layout')}"
-            assert "issues=0" in s.cmd("audit layout"), f"wave popover layout audit failed: {s.cmd('audit layout')}"
 
-            # Drag scrubber -> audio strength graph popover also appears while scrubbing
-            s.cmd(f"input mousedown {int(bar_x + bar_w * 0.50)} {scrub_y}")
+            # Drag upper seek rail -> audio strength graph popover also appears while scrubbing
+            s.cmd(f"input mousedown {int(bar_x + bar_w * 0.50)} {rail_y}")
             s.step(2)
             assert any("(" in t and "\u2013" in t for t in s.texts()), f"wave popover did not appear during scrubber drag: {s.texts()}"
             assert "issues=0" in s.cmd("audit layout"), "wave popover audit failed during scrub drag"
-            s.cmd(f"input mouseup {int(bar_x + bar_w * 0.50)} {scrub_y}")
+            s.cmd(f"input mouseup {int(bar_x + bar_w * 0.50)} {rail_y}")
             s.step(2)
 
-            # Mouse wheel over scrubber seeks cleanly within cropped bounds
-            s.cmd(f"input move {int(bar_x + bar_w * 0.50)} {scrub_y}")
+            # Mouse wheel over upper seek rail seeks cleanly within cropped bounds
+            s.cmd(f"input move {int(bar_x + bar_w * 0.50)} {rail_y}")
             s.step(1)
             s.cmd("input scroll 0 -1")
             s.step(2)
@@ -442,11 +474,9 @@ def run_tests():
             w_after = [s.widgets()[f"pn_{i}"]["label"].lstrip("\u25b8 ") for i in range(3)]
             assert w_after == w_before, f"shuffle must NOT reorder visible playlist: {w_before} vs {w_after}"
 
-            # Main Music lister: double-click ln_0 -> Shuffle visits all 4 tracks without repeat or reorder
+            # Main Music lister: single-click ln_0 -> Shuffle visits all 4 tracks without repeat or reorder
             lib_before = [s.widgets()[f"ln_{i}"]["label"].lstrip("\u25b8 ") for i in range(4)]
             r0 = s.widgets()["ln_0"]
-            s.cmd(f"input click {r0['cx']} {r0['cy']}")
-            s.step(1)
             s.cmd(f"input click {r0['cx']} {r0['cy']}")
             s.step(2)
             lib_seen = set()
@@ -497,7 +527,46 @@ def run_tests():
             s.step(2)
             s.cmd("input click-widget mp_mf_open")
             s.wait_scan(4)
-            print("[9/12] Command Palette & Folder Picker modal browsing/switching: PASS")
+            print("[9/14] Command Palette & Folder Picker modal browsing/switching: PASS")
+
+            # 9b. Live-preview Font Size dropdown (stable 14px self-size, hover preview, Esc revert, click commit, audit=0)
+            s.cmd("input click-widget mp_font_dd")
+            s.step(2)
+            w_dd = s.widgets()
+            assert "mp_font_dd:22 px" in w_dd, f"font dropdown menu did not open: {list(w_dd.keys())}"
+            dd_h_before = w_dd["mp_font_dd:22 px"]["h"]
+            opt22 = w_dd["mp_font_dd:22 px"]
+            s.cmd(f"input move {opt22['cx']} {opt22['cy']}")
+            s.step(3)
+            st_prev = s.state()
+            assert st_prev["font_preview_idx"] == "8" and st_prev["font_idx"] == "3", (
+                f"expected live hover preview=8 committed=3, got {st_prev['font_preview_idx']} / {st_prev['font_idx']}"
+            )
+            w_dd_after = s.widgets()
+            assert w_dd_after["mp_font_dd:22 px"]["h"] == dd_h_before, (
+                f"font dropdown menu must keep steady height during 22px preview: {dd_h_before} -> {w_dd_after['mp_font_dd:22 px']['h']}"
+            )
+            assert "issues=0" in s.cmd("audit layout"), f"22px live preview failed layout audit: {s.cmd('audit layout')}"
+            # Esc cancels live preview cleanly
+            s.cmd("input key esc")
+            s.step(2)
+            st_esc = s.state()
+            assert st_esc["font_preview_idx"] == "3" and st_esc["font_idx"] == "3", (
+                f"Esc did not revert font preview: {st_esc['font_preview_idx']} / {st_esc['font_idx']}"
+            )
+            # Re-open and commit 18 px (index 6) -> persists across restart!
+            s.cmd("input click-widget mp_font_dd")
+            s.step(2)
+            s.cmd("input click-widget mp_font_dd:18 px")
+            s.step(3)
+            assert s.state()["font_idx"] == "6", f"expected font_idx=6 after clicking 18 px: {s.state()['font_idx']}"
+            assert "issues=0" in s.cmd("audit layout"), f"18px committed font failed layout audit: {s.cmd('audit layout')}"
+            # Undo & Redo font size via Ctrl+Z / Ctrl+Y (leaving 18 px committed for persistence test)
+            s.ctrl_key("z")
+            assert s.state()["font_idx"] == "3", f"Ctrl+Z did not undo font size: {s.state()['font_idx']}"
+            s.ctrl_key("y")
+            assert s.state()["font_idx"] == "6", f"Ctrl+Y did not redo font size: {s.state()['font_idx']}"
+            print("[10/14] Stable live-preview Font Size dropdown (hover, Esc revert, commit, undo, audit=0): PASS")
         finally:
             s.close()
 
@@ -523,10 +592,11 @@ def run_tests():
             assert any("Playlist (3 " in t and "00:09" in t for t in s2.texts()), (
                 f"rename resilience failed to preserve crop duration: {s2.texts()}"
             )
-            # And state.ini should have auto-healed the renamed filename on disk
+            # And state.ini should have auto-healed the renamed filename AND persisted 18 px font size
+            assert s2.state()["font_idx"] == "6", f"persisted font_idx=6 (18 px) not restored across restart: {s2.state()['font_idx']}"
             saved_txt = state_file.read_text(encoding="utf-8")
             assert "リネーム後_renamed.wav" in saved_txt, f"state.ini did not auto-heal renamed track:\n{saved_txt}"
-            print("[10/13] Persistence across restarts & content-hash rename auto-healing: PASS")
+            print("[11/14] Persistence across restarts (playlist, crop, font size) & rename auto-healing: PASS")
         finally:
             s2.close()
 
@@ -546,8 +616,6 @@ def run_tests():
             s_auto.wait_scan(1)
             w_a = s_auto.widgets()
             r0 = w_a["ln_0"]
-            s_auto.cmd(f"input click {r0['cx']} {r0['cy']}")
-            s_auto.step(1)
             s_auto.cmd(f"input click {r0['cx']} {r0['cy']}")
             # Wait briefly for background MediaAnalyze to finish waveform + tail auto-crop
             auto_ok = False
@@ -581,8 +649,6 @@ def run_tests():
         try:
             s_auto2.wait_scan(1)
             r0 = s_auto2.widgets()["ln_0"]
-            s_auto2.cmd(f"input click {r0['cx']} {r0['cy']}")
-            s_auto2.step(1)
             s_auto2.cmd(f"input click {r0['cx']} {r0['cy']}")
             for _ in range(10):
                 s_auto2.step(2)

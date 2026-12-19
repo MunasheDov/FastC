@@ -86,15 +86,36 @@ Prioritized roadmap items deferred while we upgrade UI visual quality and text r
 - [x] Build ManagerC's unified `ViewerRegistry` capability ranker (`apps/managerc/actions.h`) and declarative `(trigger, require_ctx, forbid_ctx) -> (ActionId, Placement)` keymap engine (`apps/managerc/keymap.h`) with per-frame `ContextBits` (preventing bare-key leaks inside `CTX_TEXT_INPUT`).
 - [x] Migrate ManagerC's scattered keyboard/mouse handlers (`app.c`, `palette.h`, `treemap`, `decision_view.h`, `miller_view.h`, `table_view.h`, `source.h`), auto-generate right-click `"Open in <Viewer>"` menus and footer/palette hotkey hints from the single keymap & capability registry, and keep text URIs strictly as an edge adapter (`managerc.ini` `[viewers]` overrides + Command Palette/CLI).
 
-### Milestone 7 — Old World–Style Immediate-Mode Rich Tooltips
+### Milestone 7 — Completed: Music Player UX Polish & Stable Live Font-Size Dropdown
+- [x] Replace scrubber-overlapping `[`/`]` crop brackets with dedicated **white** draggable crop pins/knobs cleanly offset from the scrubber rail (no input ambiguity with seeking; accent on hover/drag).
+- [x] Remove unused selection semantics in the Music & Playlist listers: single-click plays immediately, gutter drag-paints transfers, and `Shift+click` transfers (add/remove) cleanly with undo.
+- [x] Add per-widget `UIWidget.font_px` override (`ui_push_font_px`/`ui_pop_font_px`) in `host/ui.c` + a live-preview **Font Size** dropdown in Music Player whose own trigger and popup stay at a steady 14px font size while the rest of the app scales live on hover/arrow-keys (reverting cleanly on Esc/cancel, persisted + undoable).
+
+### Milestone 8 — Gemini Helium Music Player Audit, Background Efficiency & Binary Size Diet
+- [ ] Run Gemini Helium subagent audits on `apps/musicplayer/`, `host/media.c`, and `export/` for fudging/shortcuts, missed reuse of existing platform libraries/utilities, semantic compression opportunities, and standalone binary symbol bloat (`nm --size-sort`).
+- [ ] Fix background/idle resource consumption in `export/main.c` and `host/media.c` (proper `event_driven` sleep on X11 event fd + wake pipe when idle; verify low idle CPU% and RSS).
+- [ ] Apply semantic compression and binary-size reductions to produce the leanest practical zero-dep `bin/musicplayer-standalone`.
+
+### Milestone 9 — Native Windows Standalone Build (`make export-win`)
+- [ ] Implement Win32 platform layer (`host/os_win32.c`: UTF-8↔UTF-16 filesystem/dirs, threads/mutex/cond/workers, clock) and Win32/WGL/WASAPI backend (`host/backend_win32_gl.c` + WASAPI in `host/audio.c`).
+- [ ] Cross-compile zero-dependency `bin/musicplayer-standalone.exe` via `x86_64-w64-mingw32-gcc` for direct copying & testing on Windows.
+
+### Milestone 10 — Auto-Updater Research & Architecture
+- [ ] Audit original `/home/munashe/Projects/ManagerC` auto-updating system.
+- [ ] Research modern & uncommon update mechanisms online (Sparkle/Velopack/TUF, `bsdiff`/`Courgette`/`zstd --patch-from`, advanced rsync-family & CDC HTTP range protocols like `zsync`/`casync`/`desync`/`FastCDC`, atomic Linux `rename`+`execv` vs Windows rename-running-`.exe`) and produce `docs/AUTO_UPDATER_RESEARCH.md`.
+
+### Milestone 11 — Auto-Updater Implementation
+- [ ] Implement the chosen signed, atomic, delta/chunk-efficient updater as an optional platform module for ManagerC and exported standalone apps.
+
+### Milestone 12 — Old World–Style Immediate-Mode Rich Tooltips
 - [ ] Add an immediate-mode C rich-flow builder (`ui_rich_*` emitting binary `RichSpan[]` — text, styled spans, inline vector icons, `DRAW_IMAGE` textures, custom draws, and `TargetRef` links) in `host/ui.c` + `host/backend_x11_gl.c` (no string markup DSL).
 - [ ] Add mouse-wheel scrolling for tall tooltips (linter violations, git diffs, decision details).
 - [ ] Add Old World–style tooltip pinning/stacking (lock-in-place via hover delay / middle-click / hotkey so cursor can enter, scroll, hover `TargetRef` links for nested child tooltips via `ViewerCap`, click/middle-click links via `action_dispatch`, and pop layers with `Esc`).
 - [ ] Support promoting a pinned tooltip into a persistent floating panel or window/tab (`ACT_OPEN` + `PLACE_FLOATING` / `PLACE_NEW_TAB`).
 
-### Milestone 8 — Performance Observability Plugins (Perf Trend Graph + Spall Viewer)
-- [ ] **8A. Multi-Run Perf Trend Graph plugin:** Automatically archive compact per-zone/per-frame traces from the canonical `gate:perf` battery (`make test-all` / `make gate`), and visualize the last N runs as an unfilled overlaid multi-trace line graph where recency maps to Oklab luminance (newest in near-white, older runs fading out).
-- [ ] **8B. Native Spall Trace Viewer plugin:** Native C flamegraph & spike-table viewer plugin in ManagerC backed by our zero-dep Spall v3 parser (`tools/prof_dump.c`), registering `extensions=".spall"` via `ViewerCap`.
+### Milestone 13 — Performance Observability Plugins (Perf Trend Graph + Spall Viewer)
+- [ ] **13A. Multi-Run Perf Trend Graph plugin:** Automatically archive compact per-zone/per-frame traces from the canonical `gate:perf` battery (`make test-all` / `make gate`), and visualize the last N runs as an unfilled overlaid multi-trace line graph where recency maps to Oklab luminance (newest in near-white, older runs fading out).
+- [ ] **13B. Native Spall Trace Viewer plugin:** Native C flamegraph & spike-table viewer plugin in ManagerC backed by our zero-dep Spall v3 parser (`tools/prof_dump.c`), registering `extensions=".spall"` via `ViewerCap`.
 
 ---
 
