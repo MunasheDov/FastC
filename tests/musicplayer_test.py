@@ -2130,7 +2130,119 @@ def shard_tags(root_tmp: Path):
         str2.wait_scan(1)
         str2.step(3)
         assert any("SameSizeArtist" in t for t in str2.texts()), f"refreshed tag not persisted in meta.tsv across restart: {str2.texts()[:25]}"
-        print("[18/18] Live tag refresh (mtime/size auto-detect, same-size/mtime force-rescan & meta.tsv update): PASS")
+
+        # 18b. Live file rename + simultaneous tag-edit+rename + subfolder rename + Undo/Redo integrity!
+        sub_dir = tr_dir / "album_sub"
+        sub_dir.mkdir(parents=True, exist_ok=True)
+        sub_a = sub_dir / "sub_alpha.wav"
+        write_tagged_wav(sub_a, 1.5, [("IART", "SubArtist"), ("IPRD", "SubAlbum")])
+        str2.cmd("input verify-media")
+        for _ in range(30):
+            str2.step(2)
+            if any("sub_alpha.wav" in t or "SubArtist" in t for t in str2.texts()):
+                break
+            time.sleep(0.02)
+
+        # Play track_edit.wav, add it to Playlist, and set a Crop (3 undo steps!)
+        str2.cmd("input click-widget mp_sort_filename")
+        str2.step(2)
+        # Switch to Minimal+Artist or keep Album profile; find row for track_edit.wav
+        w_tr = str2.widgets()
+        tr_row = None
+        for rk, rv in w_tr.items():
+            if rk.startswith("ln_") and "track_edit.wav" in rv["label"]:
+                tr_row = rk.split("_")[1]
+                break
+        assert tr_row is not None, f"track_edit.wav row not found: {w_tr}"
+        str2.cmd(f"input click-widget ln_{tr_row}")
+        str2.step(4)
+        assert "track_edit.wav" in str2.state()["title_buf"], f"Active title wrong: {str2.state()['title_buf']}"
+        str2.cmd(f"input click-widget lg_{tr_row}")
+        str2.step(3)
+        assert any("Playlist (1" in t for t in str2.texts()), f"Track not queued in Playlist: {str2.texts()[:25]}"
+        # Advance playhead slightly and press 'i' to record a manual Crop in undo history
+        str2.cmd("input key right")
+        str2.step(2)
+        str2.cmd("input key i")
+        str2.step(3)
+
+        # (A) Pure rename of active playing track -> Library, Playlist, and Window Title ALL refresh live!
+        tr_renamed = tr_dir / "renamed_song.wav"
+        tr_wav.rename(tr_renamed)
+        assert "verify_submitted=1" in str2.cmd("input verify-media")
+        got_ren = False
+        for _ in range(40):
+            str2.step(2)
+            if "renamed_song.wav" in str2.state()["title_buf"]:
+                got_ren = True
+                break
+            time.sleep(0.02)
+        assert got_ren, f"Active track window title did not refresh on rename: {str2.state()['title_buf']}"
+        tx_ren = " | ".join(str2.texts())
+        assert "renamed_song.wav" in tx_ren and "track_edit.wav" not in tx_ren and "missing" not in tx_ren.lower(), (
+            f"Rename left stale name or missing flag: {tx_ren}"
+        )
+
+        # (B) Simultaneous atomic tag-edit + rename (new file + unlink old -> hash, size, inode, name ALL change!)
+        tr_retagged = tr_dir / "mp3tag_renamed.wav"
+        write_tagged_wav(tr_retagged, 2.0, [("IART", "Renamed Maestro"), ("IPRD", "Final Edition")])
+        tr_renamed.unlink()
+        assert "verify_submitted=1" in str2.cmd("input verify-media")
+        got_retag = False
+        for _ in range(40):
+            str2.step(2)
+            tx_cur = " | ".join(str2.texts())
+            if "mp3tag_renamed.wav" in str2.state()["title_buf"] and "Renamed Maestro" in tx_cur:
+                got_retag = True
+                break
+            time.sleep(0.02)
+        assert got_retag, f"Simultaneous tag-edit+rename did not heal & refresh live: title={str2.state()['title_buf']} tx={str2.texts()[:25]}"
+        tx_rt = " | ".join(str2.texts())
+        assert "Final Edition" in tx_rt and "missing" not in tx_rt.lower(), (
+            f"Simultaneous tag-edit+rename left missing flag or stale tags: {tx_rt}"
+        )
+
+        # (C) Subfolder rename + new file added inside subfolder -> detected live via subdirs_mtime_sig!
+        sub_b = sub_dir / "sub_beta.wav"
+        sub_a.rename(sub_b)
+        st_sub = sub_dir.stat()
+        os.utime(sub_dir, ns=(st_sub.st_atime_ns, st_sub.st_mtime_ns + 2_000_000_000))
+        assert "verify_submitted=1" in str2.cmd("input verify-media")
+        got_sub = False
+        for _ in range(40):
+            str2.step(2)
+            tx_sub = " | ".join(str2.texts())
+            if "sub_beta.wav" in tx_sub and "sub_alpha.wav" not in tx_sub and "missing" not in tx_sub.lower():
+                got_sub = True
+                break
+            time.sleep(0.02)
+        assert got_sub, f"Subfolder rename did not refresh live: {str2.texts()[:25]}"
+
+        # (D) Undo / Redo integrity after live rename + tag edit:
+        # Undo Crop -> Undo Seek -> Undo Playlist add -> Redo Playlist add -> Redo Seek -> Redo Crop;
+        # every step must stay cleanly bound to mp3tag_renamed.wav with zero missing rows!
+        str2.ctrl_key("z")  # undo Crop
+        str2.step(3)
+        str2.ctrl_key("z")  # undo Seek (+5s)
+        str2.step(3)
+        str2.ctrl_key("z")  # undo Playlist add
+        str2.step(3)
+        assert any("Playlist (0" in t for t in str2.texts()), f"Ctrl+Z after rename failed to undo playlist add: {str2.texts()[:25]}"
+        str2.ctrl_key("y")  # redo Playlist add -> must restore mp3tag_renamed.wav (NOT dead track_edit.wav!)
+        str2.step(3)
+        tx_redo = " | ".join(str2.texts())
+        assert "Playlist (1" in tx_redo and "mp3tag_renamed.wav" in tx_redo and "missing" not in tx_redo.lower(), (
+            f"Ctrl+Y after rename restored stale/missing entry: {tx_redo}"
+        )
+        str2.ctrl_key("y")  # redo Seek
+        str2.step(3)
+        str2.ctrl_key("y")  # redo Crop
+        str2.step(3)
+        assert "mp3tag_renamed.wav" in str2.state()["title_buf"], (
+            f"Ctrl+Y corrupted active track after rename: {str2.state()['title_buf']}"
+        )
+        assert "issues=0" in str2.cmd("audit layout"), f"Layout audit failed after rename+undo/redo: {str2.cmd('audit layout')}"
+        print("[18/18] Live tag refresh, live rename, atomic re-tag+rename, subfolder rename & Undo/Redo sync: PASS")
     finally:
         str2.close()
 

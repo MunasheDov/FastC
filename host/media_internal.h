@@ -50,6 +50,8 @@ typedef struct {
     i64        created_sec;
     i64        modified_sec;
     i64        modified_nsec;
+    u64        dev;
+    u64        ino;
     u64        file_size;
     u64        content_hash;
     f32        auto_crop_start;
@@ -249,6 +251,8 @@ typedef struct {
     volatile i32   verify_inflight;
     u64            last_verify_ns;
     i64            music_dir_mtime;
+    i64            music_dir_mtime_nsec;
+    u64            subdirs_mtime_sig;
     b32            music_dir_missing;
     i32            pl_rect_x;
     i32            pl_rect_y;
@@ -415,8 +419,12 @@ void media_remove_ext_path_locked(const char *abs_path);
 b32  media_has_ext_path_locked(const char *abs_path);
 void media_rewrite_relpath_refs_locked(const char *old_rel, const char *new_rel,
                                        i32 new_tid, b32 new_is_ext);
+void media_rewrite_track_identity_locked(const char *old_rel, const char *new_rel,
+                                         u64 old_hash, u64 new_hash,
+                                         i32 new_tid, b32 new_is_ext);
 i32  media_heal_moved_track_locked(const char *rel_or_abs, b32 is_ext, const char *name,
-                                   u64 file_size, i64 ctime_sec, i64 mtime_sec,
+                                   u64 file_size, i64 ctime_sec, i64 mtime_sec, i64 mtime_nsec,
+                                   u64 dev, u64 ino,
                                    f32 dur, u32 rate, u64 hash, u8 fmt,
                                    const MediaCodecTags *tags);
 b32  media_dedupe_missing_external_against_live_locked(void);
@@ -475,6 +483,8 @@ void media_sf_upsert_override_locked(const char *relpath, u64 content_hash,
 void media_sf_remove_override_locked(const char *relpath, u64 content_hash);
 TrackSoundFontOverride *media_sf_find_override_locked(const char *relpath, u64 content_hash);
 void media_sf_rewrite_track_relpath_locked(const char *old_rel, const char *new_rel);
+void media_sf_rewrite_track_identity_locked(const char *old_rel, const char *new_rel,
+                                            u64 old_hash, u64 new_hash);
 void media_sf_discover_and_heal_locked(b32 *out_healed);
 void media_sf_resolve_for_track_locked(const char *relpath, u64 content_hash,
                                        char *out_path, usize path_cap,

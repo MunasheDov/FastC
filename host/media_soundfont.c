@@ -207,18 +207,30 @@ void media_sf_remove_override_locked(const char *relpath, u64 content_hash) {
     g_media.sf_override_count--;
 }
 
-void media_sf_rewrite_track_relpath_locked(const char *old_rel, const char *new_rel) {
-    if (!old_rel || !old_rel[0] || !new_rel || !new_rel[0]) return;
+void media_sf_rewrite_track_identity_locked(const char *old_rel, const char *new_rel,
+                                            u64 old_hash, u64 new_hash) {
+    if (!old_rel || !old_rel[0]) return;
+    const char *dst_rel = (new_rel && new_rel[0]) ? new_rel : old_rel;
+    b32 path_changed = !cstr_eq(old_rel, dst_rel) ? 1 : 0;
+    b32 hash_changed = (new_hash != 0ULL && new_hash != old_hash) ? 1 : 0;
+    if (!path_changed && !hash_changed) return;
     for (u32 i = 0; i < g_media.sf_override_count; ++i) {
         if (g_media.sf_overrides[i].relpath &&
             media_path_eq(g_media.sf_overrides[i].relpath, old_rel)) {
-            char *dup_rel = os_strdup(new_rel);
-            if (dup_rel) {
-                os_mem_free(g_media.sf_overrides[i].relpath);
-                g_media.sf_overrides[i].relpath = dup_rel;
+            if (path_changed) {
+                char *dup_rel = os_strdup(dst_rel);
+                if (dup_rel) {
+                    os_mem_free(g_media.sf_overrides[i].relpath);
+                    g_media.sf_overrides[i].relpath = dup_rel;
+                }
             }
+            if (hash_changed) g_media.sf_overrides[i].content_hash = new_hash;
         }
     }
+}
+
+void media_sf_rewrite_track_relpath_locked(const char *old_rel, const char *new_rel) {
+    media_sf_rewrite_track_identity_locked(old_rel, new_rel, 0ULL, 0ULL);
 }
 
 /* ---- Auto-Discovery & Self-Healing ---- */
@@ -354,6 +366,44 @@ static void media_sf_rewrite_sf_refs_locked(const char *old_path, const char *ne
             }
             if (new_hash != 0ULL) g_media.sf_overrides[i].sf_hash = new_hash;
             if (new_size != 0ULL) g_media.sf_overrides[i].sf_size = new_size;
+        }
+    }
+    /* Keep Undo/Redo snapshots in sync with renamed/relocated SoundFonts so Ctrl+Z/Y never restores dead paths. */
+    for (i32 u = 0; u < g_media.undo_count; ++u) {
+        MediaUndoSnap *s = &g_media.undo_snaps[u];
+        if (s->sf_default_ref[0] && media_path_eq(s->sf_default_ref, old_path)) {
+            s8_copy_z(s8_from_cstr(new_path), s->sf_default_ref, sizeof(s->sf_default_ref));
+        }
+        for (u32 i = 0; i < s->sf_user_count; ++i) {
+            if (s->sf_users[i].path && media_path_eq(s->sf_users[i].path, old_path)) {
+                char *dup_p = os_strdup(new_path);
+                if (dup_p) {
+                    os_mem_free(s->sf_users[i].path);
+                    s->sf_users[i].path = dup_p;
+                }
+                if (new_hash != 0ULL) s->sf_users[i].content_hash = new_hash;
+                if (new_size != 0ULL) s->sf_users[i].file_size = new_size;
+            }
+        }
+        for (u32 i = 0; i < s->sf_hidden_count; ++i) {
+            if (s->sf_hidden[i] && media_path_eq(s->sf_hidden[i], old_path)) {
+                char *dup_p = os_strdup(new_path);
+                if (dup_p) {
+                    os_mem_free(s->sf_hidden[i]);
+                    s->sf_hidden[i] = dup_p;
+                }
+            }
+        }
+        for (u32 i = 0; i < s->sf_override_count; ++i) {
+            if (s->sf_overrides[i].sf_ref && media_path_eq(s->sf_overrides[i].sf_ref, old_path)) {
+                char *dup_ref = os_strdup(new_path);
+                if (dup_ref) {
+                    os_mem_free(s->sf_overrides[i].sf_ref);
+                    s->sf_overrides[i].sf_ref = dup_ref;
+                }
+                if (new_hash != 0ULL) s->sf_overrides[i].sf_hash = new_hash;
+                if (new_size != 0ULL) s->sf_overrides[i].sf_size = new_size;
+            }
         }
     }
 }
@@ -554,7 +604,9 @@ void media_sf_discover_and_heal_locked(b32 *out_healed) {
             i32 cand = media_sf_find_heal_candidate_locked(g_media.sf_default_ref, 0ULL, 0ULL);
             if (cand >= 0) {
                 const SoundFontItem *hit = &g_media.sf_catalog[cand];
-                s8_copy_z(s8_from_cstr(hit->path), g_media.sf_default_ref, sizeof(g_media.sf_default_ref));
+                char old_def[MEDIA_PATH_MAX];
+                s8_copy_z(s8_from_cstr(g_media.sf_default_ref), old_def, sizeof(old_def));
+                media_sf_rewrite_sf_refs_locked(old_def, hit->path, hit->content_hash, hit->file_size);
                 healed = 1;
             }
         }
@@ -567,15 +619,9 @@ void media_sf_discover_and_heal_locked(b32 *out_healed) {
             i32 cand = media_sf_find_heal_candidate_locked(ov->sf_ref, ov->sf_hash, ov->sf_size);
             if (cand >= 0) {
                 SoundFontItem *hit = &g_media.sf_catalog[cand];
-                {
-                    char *dup_ref = os_strdup(hit->path);
-                    if (dup_ref) {
-                        os_mem_free(ov->sf_ref);
-                        ov->sf_ref = dup_ref;
-                    }
-                }
-                if (hit->content_hash != 0ULL) ov->sf_hash = hit->content_hash;
-                ov->sf_size = hit->file_size;
+                char old_ref[MEDIA_PATH_MAX];
+                s8_copy_z(s8_from_cstr(ov->sf_ref), old_ref, sizeof(old_ref));
+                media_sf_rewrite_sf_refs_locked(old_ref, hit->path, hit->content_hash, hit->file_size);
                 healed = 1;
             }
         } else if (ov->sf_hash == 0ULL) {

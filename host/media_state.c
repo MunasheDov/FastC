@@ -540,67 +540,148 @@ b32 media_has_ext_path_locked(const char *abs_path) {
     return 0;
 }
 
-void media_rewrite_relpath_refs_locked(const char *old_rel, const char *new_rel, i32 new_tid, b32 new_is_ext) {
-    if (!old_rel || !old_rel[0] || !new_rel || !new_rel[0]) return;
+void media_rewrite_track_identity_locked(const char *old_rel, const char *new_rel,
+                                         u64 old_hash, u64 new_hash,
+                                         i32 new_tid, b32 new_is_ext) {
+    if (!old_rel || !old_rel[0]) return;
+    const char *dst_rel = (new_rel && new_rel[0]) ? new_rel : old_rel;
+    b32 path_changed = !cstr_eq(old_rel, dst_rel) ? 1 : 0;
+    b32 hash_changed = (new_hash != 0ULL && new_hash != old_hash) ? 1 : 0;
+    if (!path_changed && !hash_changed) return;
+
     for (u32 i = 0; i < g_media.playlist_count; ++i) {
         if (g_media.playlist[i].relpath && media_path_eq(g_media.playlist[i].relpath, old_rel)) {
-            char *dup = os_strdup(new_rel);
-            if (dup) {
-                os_mem_free(g_media.playlist[i].relpath);
-                g_media.playlist[i].relpath = dup;
+            if (path_changed) {
+                char *dup = os_strdup(dst_rel);
+                if (dup) {
+                    os_mem_free(g_media.playlist[i].relpath);
+                    g_media.playlist[i].relpath = dup;
+                }
             }
+            if (hash_changed) g_media.playlist[i].content_hash = new_hash;
             if (new_tid >= 0) g_media.playlist[i].track_id = new_tid;
         }
     }
     for (u32 i = 0; i < g_media.crop_count; ++i) {
         if (g_media.crops[i].relpath && media_path_eq(g_media.crops[i].relpath, old_rel)) {
-            char *dup = os_strdup(new_rel);
-            if (dup) {
-                os_mem_free(g_media.crops[i].relpath);
-                g_media.crops[i].relpath = dup;
+            if (path_changed) {
+                char *dup = os_strdup(dst_rel);
+                if (dup) {
+                    os_mem_free(g_media.crops[i].relpath);
+                    g_media.crops[i].relpath = dup;
+                }
+            }
+            if (hash_changed) g_media.crops[i].content_hash = new_hash;
+        }
+    }
+    media_sf_rewrite_track_identity_locked(old_rel, dst_rel, old_hash, new_hash);
+
+    if (g_media.view && g_media.view->has_track) {
+        b32 is_active = ((new_tid >= 0 && g_media.active_track_id == new_tid) ||
+                         (g_media.view->track_relpath[0] &&
+                          media_path_eq(g_media.view->track_relpath, old_rel))) ? 1 : 0;
+        if (is_active) {
+            if (path_changed) {
+                s8_copy_z(s8_from_cstr(dst_rel), g_media.view->track_relpath, sizeof(g_media.view->track_relpath));
+                const char *bn = media_basename(dst_rel);
+                s8_copy_z(s8_from_cstr(bn && bn[0] ? bn : dst_rel),
+                          g_media.view->track_name, sizeof(g_media.view->track_name));
+            }
+            if (hash_changed) {
+                g_media.view->track_hash = new_hash;
+                if (g_media.view->wave_ready && g_media.view->wave_track_hash == old_hash) {
+                    g_media.view->wave_track_hash = new_hash;
+                }
             }
         }
     }
-    media_sf_rewrite_track_relpath_locked(old_rel, new_rel);
+
     for (i32 u = 0; u < g_media.undo_count; ++u) {
         MediaUndoSnap *s = &g_media.undo_snaps[u];
         for (u32 i = 0; i < s->playlist_count; ++i) {
             if (s->playlist[i].relpath && media_path_eq(s->playlist[i].relpath, old_rel)) {
-                char *dup = os_strdup(new_rel);
-                if (dup) {
-                    os_mem_free(s->playlist[i].relpath);
-                    s->playlist[i].relpath = dup;
+                if (path_changed) {
+                    char *dup = os_strdup(dst_rel);
+                    if (dup) {
+                        os_mem_free(s->playlist[i].relpath);
+                        s->playlist[i].relpath = dup;
+                    }
                 }
+                if (hash_changed) s->playlist[i].content_hash = new_hash;
                 if (new_tid >= 0) s->playlist[i].track_id = new_tid;
             }
         }
         for (u32 i = 0; i < s->crop_count; ++i) {
             if (s->crops[i].relpath && media_path_eq(s->crops[i].relpath, old_rel)) {
-                char *dup = os_strdup(new_rel);
-                if (dup) {
-                    os_mem_free(s->crops[i].relpath);
-                    s->crops[i].relpath = dup;
+                if (path_changed) {
+                    char *dup = os_strdup(dst_rel);
+                    if (dup) {
+                        os_mem_free(s->crops[i].relpath);
+                        s->crops[i].relpath = dup;
+                    }
                 }
+                if (hash_changed) s->crops[i].content_hash = new_hash;
+            }
+        }
+        for (u32 i = 0; i < s->sf_override_count; ++i) {
+            if (s->sf_overrides[i].relpath && media_path_eq(s->sf_overrides[i].relpath, old_rel)) {
+                if (path_changed) {
+                    char *dup = os_strdup(dst_rel);
+                    if (dup) {
+                        os_mem_free(s->sf_overrides[i].relpath);
+                        s->sf_overrides[i].relpath = dup;
+                    }
+                }
+                if (hash_changed) s->sf_overrides[i].content_hash = new_hash;
             }
         }
         if (s->active_relpath[0] && media_path_eq(s->active_relpath, old_rel)) {
-            s8_copy_z(s8_from_cstr(new_rel), s->active_relpath, sizeof(s->active_relpath));
-        }
-        u32 ew = 0;
-        for (u32 i = 0; i < s->ext_count; ++i) {
-            if (s->ext_paths[i] && media_path_eq(s->ext_paths[i], old_rel)) {
-                os_mem_free(s->ext_paths[i]);
-                if (new_is_ext) {
-                    char *dup = os_strdup(new_rel);
-                    if (dup) s->ext_paths[ew++] = dup;
-                }
-            } else {
-                if (ew != i) s->ext_paths[ew] = s->ext_paths[i];
-                ew++;
+            if (path_changed) {
+                s8_copy_z(s8_from_cstr(dst_rel), s->active_relpath, sizeof(s->active_relpath));
             }
+            if (hash_changed) s->active_hash = new_hash;
         }
-        s->ext_count = ew;
+        if (path_changed) {
+            u32 ew = 0;
+            for (u32 i = 0; i < s->ext_count; ++i) {
+                if (s->ext_paths[i] && media_path_eq(s->ext_paths[i], old_rel)) {
+                    os_mem_free(s->ext_paths[i]);
+                    if (new_is_ext) {
+                        char *dup = os_strdup(dst_rel);
+                        if (dup) s->ext_paths[ew++] = dup;
+                    }
+                } else {
+                    if (ew != i) s->ext_paths[ew] = s->ext_paths[i];
+                    ew++;
+                }
+            }
+            s->ext_count = ew;
+        }
     }
+}
+
+void media_rewrite_relpath_refs_locked(const char *old_rel, const char *new_rel, i32 new_tid, b32 new_is_ext) {
+    media_rewrite_track_identity_locked(old_rel, new_rel, 0ULL, 0ULL, new_tid, new_is_ext);
+}
+
+static b32 media_same_parent_dir(const char *a, const char *b) {
+    if (!a || !b) return 0;
+    const char *sa = cstr_find_last_char(a, '/');
+    const char *sb = cstr_find_last_char(b, '/');
+    usize la = sa ? (usize)(sa - a) : 0u;
+    usize lb = sb ? (usize)(sb - b) : 0u;
+    if (la != lb) return 0;
+    if (la == 0u) return 1;
+    for (usize i = 0; i < la; ++i) {
+        u8 ca = (u8)a[i];
+        u8 cb = (u8)b[i];
+#ifdef _WIN32
+        if (ascii_lower(ca) != ascii_lower(cb)) return 0;
+#else
+        if (ca != cb) return 0;
+#endif
+    }
+    return 1;
 }
 
 b32 media_basename_eq(const char *a, const char *b) {
@@ -615,14 +696,31 @@ b32 media_basename_eq(const char *a, const char *b) {
 #endif
 }
 
-/* Heal an existing missing TrackItem in-place if a live file matches by content_hash or (basename + size). */
+/* Heal an existing missing TrackItem in-place if a live file matches by:
+ *   0) exact (dev, ino) (survives simultaneous rename + in-place tag edits on POSIX)
+ *   1) exact content_hash (survives rename & move across directories)
+ *   2) same basename + compatible size (survives move without rename)
+ *   3) unique missing track with same format + exact file_size (before Phase 2 hashed it)
+ *   4) unique missing track in same parent dir with same format + duration within 0.15s +
+ *      size delta <= 256 KiB (survives atomic tag-editor write+rename that alters hash/size) */
 i32 media_heal_moved_track_locked(const char *rel_or_abs, b32 is_ext, const char *name,
-                                         u64 file_size, i64 ctime_sec, i64 mtime_sec,
-                                         f32 dur, u32 rate, u64 hash, u8 fmt,
-                                         const MediaCodecTags *tags) {
+                                  u64 file_size, i64 ctime_sec, i64 mtime_sec, i64 mtime_nsec,
+                                  u64 dev, u64 ino,
+                                  f32 dur, u32 rate, u64 hash, u8 fmt,
+                                  const MediaCodecTags *tags) {
     if (!rel_or_abs || !rel_or_abs[0]) return -1;
     i32 match = -1;
-    if (hash != 0ULL) {
+    if (dev != 0ULL || ino != 0ULL) {
+        for (u32 i = 0; i < g_media.track_count; ++i) {
+            const TrackItem *t = &g_media.tracks[i];
+            if (t->missing && (t->dev != 0ULL || t->ino != 0ULL) &&
+                t->dev == dev && t->ino == ino) {
+                match = (i32)i;
+                break;
+            }
+        }
+    }
+    if (match < 0 && hash != 0ULL) {
         for (u32 i = 0; i < g_media.track_count; ++i) {
             if (g_media.tracks[i].missing && g_media.tracks[i].content_hash == hash) {
                 match = (i32)i;
@@ -641,11 +739,44 @@ i32 media_heal_moved_track_locked(const char *rel_or_abs, b32 is_ext, const char
             }
         }
     }
+    if (match < 0 && file_size > 0ULL) {
+        i32 cand = -1;
+        u32 hits = 0u;
+        for (u32 i = 0; i < g_media.track_count; ++i) {
+            const TrackItem *t = &g_media.tracks[i];
+            if (!t->missing || t->format != fmt || t->file_size != file_size) continue;
+            if (dur > 0.1f && t->duration_sec > 0.1f) {
+                f32 dd = t->duration_sec - dur;
+                if (dd < -0.15f || dd > 0.15f) continue;
+            }
+            cand = (i32)i;
+            hits++;
+        }
+        if (hits == 1u) match = cand;
+    }
+    if (match < 0 && dur > 0.1f && file_size > 0ULL) {
+        i32 cand = -1;
+        u32 hits = 0u;
+        for (u32 i = 0; i < g_media.track_count; ++i) {
+            const TrackItem *t = &g_media.tracks[i];
+            if (!t->missing || !t->relpath || t->format != fmt) continue;
+            if (!media_same_parent_dir(t->relpath, rel_or_abs)) continue;
+            if (t->duration_sec <= 0.1f) continue;
+            f32 dd = t->duration_sec - dur;
+            if (dd < -0.15f || dd > 0.15f) continue;
+            u64 sdiff = (t->file_size >= file_size) ? (t->file_size - file_size) : (file_size - t->file_size);
+            if (sdiff > 262144ULL) continue;
+            cand = (i32)i;
+            hits++;
+        }
+        if (hits == 1u) match = cand;
+    }
     if (match < 0) return -1;
 
     TrackItem *t = &g_media.tracks[match];
     char old_rel[MEDIA_PATH_MAX];
     s8_copy_z(s8_from_cstr(t->relpath ? t->relpath : ""), old_rel, sizeof(old_rel));
+    u64 old_hash = t->content_hash;
 
     if (t->is_external && old_rel[0]) media_remove_ext_path_locked(old_rel);
     if (is_ext) media_push_ext_path_locked(rel_or_abs);
@@ -668,18 +799,25 @@ i32 media_heal_moved_track_locked(const char *rel_or_abs, b32 is_ext, const char
     t->file_size = file_size;
     t->created_sec = ctime_sec > 0 ? ctime_sec : mtime_sec;
     t->modified_sec = mtime_sec;
+    t->modified_nsec = mtime_nsec;
+    if (dev != 0ULL || ino != 0ULL) {
+        t->dev = dev;
+        t->ino = ino;
+    }
     if (dur > 0.0f) {
         g_media.library_total_sec += (f64)(dur - old_dur);
+        if (g_media.library_total_sec < 0.0) g_media.library_total_sec = 0.0;
         t->duration_sec = dur;
+        if (g_media.active_track_id == match && g_media.view && g_media.view->has_track) {
+            g_media.view->duration_sec = dur;
+        }
     }
     if (rate > 0u) t->sample_rate = rate;
     if (hash != 0ULL) t->content_hash = hash;
     if (tags) media_apply_track_tags(t, tags);
     t->meta_ready = 1u;
 
-    if (old_rel[0] && !media_path_eq(old_rel, rel_or_abs)) {
-        media_rewrite_relpath_refs_locked(old_rel, rel_or_abs, match, is_ext);
-    }
+    media_rewrite_track_identity_locked(old_rel, rel_or_abs, old_hash, t->content_hash, match, is_ext);
     return match;
 }
 
@@ -1851,14 +1989,27 @@ void media_restore_undo_snap_locked(i32 idx) {
             if (present) {
                 f32 d = 0.0f;
                 u32 sr = 48000u;
-                media_codec_probe(ep, fmt, &d, &sr);
+                u64 h = 0ULL;
+                MediaCodecTags tags;
+                MemoryZero(&tags, sizeof(tags));
+                u8 *sc = (u8 *)os_mem_alloc(65536u);
+                if (sc) {
+                    media_codec_probe_fast(ep, fmt, est.size, sc, &d, &sr, &h, &tags);
+                    os_mem_free(sc);
+                } else {
+                    media_codec_probe(ep, fmt, &d, &sr);
+                    h = media_hash_audio_file_fast(ep, est.size);
+                }
                 t->duration_sec = d;
                 t->sample_rate = sr;
                 t->file_size = est.size;
                 t->created_sec = est.ctime_sec > 0 ? est.ctime_sec : est.mtime_sec;
                 t->modified_sec = est.mtime_sec;
                 t->modified_nsec = est.mtime_nsec;
-                t->content_hash = media_hash_audio_file_fast(ep, est.size);
+                t->dev = est.dev;
+                t->ino = est.ino;
+                t->content_hash = h;
+                media_apply_track_tags(t, &tags);
                 g_media.library_total_sec += (f64)d;
             } else {
                 t->missing = 1u;
@@ -1868,6 +2019,7 @@ void media_restore_undo_snap_locked(i32 idx) {
         }
         if (tracks_changed) {
             media_rebuild_track_indices_locked();
+            media_rebuild_custom_tag_keys_locked();
             media_rebuild_filtered_sorted_locked();
         }
     }

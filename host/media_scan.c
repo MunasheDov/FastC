@@ -135,6 +135,44 @@ static void media_serialize_meta_cache_locked(const char *root, OutBuf *out) {
  *   filter, and play tracks instantly.
  * Phase 2 (cache misses only): Single-open O(1) header probe + FNV-1a hash prioritized by the
  *   visible viewport, batch-committed every 32 files / 60ms, then atomically persisted to meta.tsv. */
+static u64 media_compute_subdirs_sig(const char *root, char *const *rels, u32 count) {
+    if (!root || !root[0] || !rels || count == 0u) return 0ULL;
+    u64 seen[64];
+    u32 seen_n = 0u;
+    u64 sig = FNV1A_64_OFFSET;
+    for (u32 i = 0; i < count && seen_n < 64u; ++i) {
+        const char *rp = rels[i];
+        if (!rp || !rp[0] || media_path_is_abs(rp)) continue;
+        const char *sl = cstr_find_last_char(rp, '/');
+        if (!sl || sl == rp) continue;
+        usize dlen = (usize)(sl - rp);
+        u64 dh = fnv1a_bytes(FNV1A_64_OFFSET, rp, dlen);
+        b32 dup = 0;
+        for (u32 j = 0; j < seen_n; ++j) {
+            if (seen[j] == dh) {
+                dup = 1;
+                break;
+            }
+        }
+        if (dup) continue;
+        seen[seen_n++] = dh;
+        char sub[OS_PATH_MAX];
+        if (dlen >= sizeof(sub)) continue;
+        MemoryCopy(sub, rp, dlen);
+        sub[dlen] = '\0';
+        char full[OS_PATH_MAX];
+        if (!media_format_full_path(root, sub, full, sizeof(full))) continue;
+        OsStat st;
+        if (os_stat(full, &st) && st.exists && st.is_dir) {
+            u64 pair[3] = { dh, (u64)st.mtime_sec, (u64)st.mtime_nsec };
+            sig = fnv1a_bytes(sig, pair, sizeof(pair));
+        } else {
+            sig = fnv1a_bytes(sig, &dh, sizeof(dh));
+        }
+    }
+    return sig;
+}
+
 static void media_run_verify_job(void) {
     if (!g_media.initialized || !g_media.view) {
         __atomic_store_n(&g_media.verify_inflight, 0, __ATOMIC_RELEASE);
@@ -146,6 +184,8 @@ static void media_run_verify_job(void) {
     char app_name[64] = "";
     b32 prev_dir_missing = 0;
     i64 prev_dir_mtime = 0;
+    i64 prev_dir_mtime_nsec = 0;
+    u64 prev_subdirs_sig = 0ULL;
     b32 had_pl_missing = 0;
     u32 snap_count = 0;
     char **snap_paths = NULL;
@@ -170,6 +210,8 @@ static void media_run_verify_job(void) {
     s8_copy_z(s8_from_cstr(g_media.app_name), app_name, sizeof(app_name));
     prev_dir_missing = g_media.music_dir_missing;
     prev_dir_mtime = g_media.music_dir_mtime;
+    prev_dir_mtime_nsec = g_media.music_dir_mtime_nsec;
+    prev_subdirs_sig = g_media.subdirs_mtime_sig;
     for (u32 i = 0; i < g_media.playlist_count; ++i) {
         if (g_media.playlist[i].track_id < 0) {
             had_pl_missing = 1;
@@ -242,14 +284,21 @@ static void media_run_verify_job(void) {
 
     b32 now_dir_missing = 0;
     i64 now_dir_mtime = prev_dir_mtime;
+    i64 now_dir_mtime_nsec = prev_dir_mtime_nsec;
+    u64 now_subdirs_sig = prev_subdirs_sig;
     if (root[0]) {
         OsStat dst;
         if (!os_stat(root, &dst) || !dst.exists || !dst.is_dir) {
             now_dir_missing = 1;
         } else {
             now_dir_mtime = dst.mtime_sec;
+            now_dir_mtime_nsec = dst.mtime_nsec;
+            now_subdirs_sig = media_compute_subdirs_sig(root, snap_rels, snap_count);
         }
     }
+    b32 dir_ts_changed = (now_dir_mtime != prev_dir_mtime ||
+                          now_dir_mtime_nsec != prev_dir_mtime_nsec ||
+                          now_subdirs_sig != prev_subdirs_sig) ? 1 : 0;
 
     u8 *new_missing = snap_count ? (u8 *)os_mem_alloc((usize)snap_count) : NULL;
     u8 *reprobed_flag = NULL;
@@ -259,6 +308,8 @@ static void media_run_verify_job(void) {
     u64 *reprobed_size = NULL;
     i64 *reprobed_mtime = NULL;
     i64 *reprobed_mtime_nsec = NULL;
+    u64 *reprobed_dev = NULL;
+    u64 *reprobed_ino = NULL;
     MediaCodecTags *reprobed_tags = NULL;
     u32 changed = (now_dir_missing != prev_dir_missing) ? 1u : 0u;
     b32 any_missing_now = had_pl_missing;
@@ -291,10 +342,13 @@ static void media_run_verify_job(void) {
                     reprobed_size = (u64 *)os_mem_calloc(snap_count, sizeof(u64));
                     reprobed_mtime = (i64 *)os_mem_calloc(snap_count, sizeof(i64));
                     reprobed_mtime_nsec = (i64 *)os_mem_calloc(snap_count, sizeof(i64));
+                    reprobed_dev = (u64 *)os_mem_calloc(snap_count, sizeof(u64));
+                    reprobed_ino = (u64 *)os_mem_calloc(snap_count, sizeof(u64));
                     reprobed_tags = (MediaCodecTags *)os_mem_calloc(snap_count, sizeof(MediaCodecTags));
                 }
                 if (reprobed_flag && reprobed_dur && reprobed_rate && reprobed_hash &&
-                    reprobed_size && reprobed_mtime && reprobed_mtime_nsec && reprobed_tags) {
+                    reprobed_size && reprobed_mtime && reprobed_mtime_nsec &&
+                    reprobed_dev && reprobed_ino && reprobed_tags) {
                     f32 d = 0.0f;
                     u32 sr = 48000u;
                     u64 h = 0ULL;
@@ -307,13 +361,15 @@ static void media_run_verify_job(void) {
                     reprobed_size[i] = fst.size;
                     reprobed_mtime[i] = fst.mtime_sec;
                     reprobed_mtime_nsec[i] = fst.mtime_nsec;
+                    reprobed_dev[i] = fst.dev;
+                    reprobed_ino[i] = fst.ino;
                 }
             }
         }
     }
 
     /* Discover files newly moved into music_dir (or returned to a known external path) whenever
-     * any track/playlist item is missing OR music_dir's directory timestamp changed. */
+     * any track/playlist item is missing OR music_dir / any tracked subfolder timestamp changed. */
     typedef struct {
         char *rel_or_abs;
         char *name;
@@ -323,18 +379,29 @@ static void media_run_verify_job(void) {
         i64   ctime_sec;
         i64   mtime_sec;
         i64   mtime_nsec;
+        u64   dev;
+        u64   ino;
         f32   dur;
         u32   rate;
         u64   hash;
         MediaCodecTags tags;
     } DiscoveredFile;
 
+    typedef struct {
+        u32   track_idx;
+        char *new_rel;
+        char *new_name;
+    } CaseRenameItem;
+
     DiscoveredFile *disc = NULL;
     u32 disc_count = 0;
     u32 disc_cap = 0;
+    CaseRenameItem *case_renames = NULL;
+    u32 case_rename_count = 0;
+    u32 case_rename_cap = 0;
 
     b32 should_walk_root = (root[0] && !now_dir_missing &&
-                            (any_missing_now || now_dir_mtime != prev_dir_mtime)) ? 1 : 0;
+                            (any_missing_now || dir_ts_changed)) ? 1 : 0;
     if (should_walk_root && __atomic_load_n(&g_media.scan_gen, __ATOMIC_ACQUIRE) == start_gen && !g_media.stopping) {
         /* Build fast lookup of currently-present relative paths so we only probe genuinely untracked files. */
         u32 known_cap = 64u;
@@ -431,6 +498,24 @@ static void media_run_verify_job(void) {
                             i32 idx = kht[slot];
                             if (khash[idx] == rh && snap_rels[idx] && media_path_eq(snap_rels[idx], child_rel)) {
                                 known = 1;
+                                /* Detect case-only renames on case-insensitive filesystems (Windows NTFS). */
+                                if (!cstr_eq(snap_rels[idx], child_rel)) {
+                                    if (case_rename_count == case_rename_cap) {
+                                        u32 ncap = case_rename_cap ? case_rename_cap * 2u : 8u;
+                                        CaseRenameItem *grown = (CaseRenameItem *)os_mem_realloc(
+                                            case_renames, (usize)ncap * sizeof(*grown));
+                                        if (grown) {
+                                            case_renames = grown;
+                                            case_rename_cap = ncap;
+                                        }
+                                    }
+                                    if (case_rename_count < case_rename_cap) {
+                                        case_renames[case_rename_count].track_idx = (u32)idx;
+                                        case_renames[case_rename_count].new_rel = os_strdup(child_rel);
+                                        case_renames[case_rename_count].new_name = os_strdup(ename);
+                                        case_rename_count++;
+                                    }
+                                }
                                 break;
                             }
                             slot = (slot + 1u) & kmask;
@@ -466,6 +551,8 @@ static void media_run_verify_job(void) {
                         df->ctime_sec = st.ctime_sec > 0 ? st.ctime_sec : st.mtime_sec;
                         df->mtime_sec = st.mtime_sec;
                         df->mtime_nsec = st.mtime_nsec;
+                        df->dev = st.dev;
+                        df->ino = st.ino;
                         df->dur = dur;
                         df->rate = rate;
                         df->hash = hash;
@@ -518,6 +605,8 @@ static void media_run_verify_job(void) {
         df->ctime_sec = fst.ctime_sec > 0 ? fst.ctime_sec : fst.mtime_sec;
         df->mtime_sec = fst.mtime_sec;
         df->mtime_nsec = fst.mtime_nsec;
+        df->dev = fst.dev;
+        df->ino = fst.ino;
         df->dur = dur;
         df->rate = rate;
         df->hash = hash;
@@ -529,11 +618,13 @@ static void media_run_verify_job(void) {
     OutBuf verify_cache_out;
     out_init(&verify_cache_out, 0);
 
-    if (changed > 0u || disc_count > 0u || now_dir_mtime != prev_dir_mtime) {
+    if (changed > 0u || disc_count > 0u || case_rename_count > 0u || dir_ts_changed) {
         os_mutex_lock(g_media.mu);
         if (__atomic_load_n(&g_media.scan_gen, __ATOMIC_ACQUIRE) == start_gen &&
             g_media.track_count == snap_count) {
             g_media.music_dir_mtime = now_dir_mtime;
+            g_media.music_dir_mtime_nsec = now_dir_mtime_nsec;
+            g_media.subdirs_mtime_sig = now_subdirs_sig;
             b32 any_applied = 0;
             b32 structural = 0;
             b32 healed_paths = 0;
@@ -546,30 +637,66 @@ static void media_run_verify_job(void) {
                         any_applied = 1;
                     }
                     if (!new_missing[i] && reprobed_flag && reprobed_flag[i]) {
+                        u64 old_hash = t->content_hash;
                         f32 old_dur = t->duration_sec;
                         f32 new_dur = (reprobed_dur[i] > 0.0f) ? reprobed_dur[i] : old_dur;
                         if (new_dur != old_dur) {
-                            g_media.library_total_sec += (f64)new_dur - (f64)old_dur;
+                            f32 dd = new_dur - old_dur;
+                            g_media.library_total_sec += (f64)dd;
                             if (g_media.library_total_sec < 0.0) g_media.library_total_sec = 0.0;
                             t->duration_sec = new_dur;
-                        }
-                        if (reprobed_rate[i] > 0u) t->sample_rate = reprobed_rate[i];
-                        if (reprobed_hash[i] != 0ULL) {
-                            t->content_hash = reprobed_hash[i];
+                            if (dd < -0.1f || dd > 0.1f) t->auto_analyzed = 0u;
                             if (g_media.active_track_id == (i32)i && g_media.view && g_media.view->has_track) {
-                                g_media.view->track_hash = reprobed_hash[i];
+                                g_media.view->duration_sec = new_dur;
                             }
                         }
+                        if (reprobed_rate[i] > 0u) t->sample_rate = reprobed_rate[i];
+                        if (reprobed_hash[i] != 0ULL) t->content_hash = reprobed_hash[i];
                         t->file_size = reprobed_size[i];
                         t->modified_sec = reprobed_mtime[i];
                         t->modified_nsec = reprobed_mtime_nsec[i];
+                        if (reprobed_dev && reprobed_ino && (reprobed_dev[i] != 0ULL || reprobed_ino[i] != 0ULL)) {
+                            t->dev = reprobed_dev[i];
+                            t->ino = reprobed_ino[i];
+                        }
                         if (reprobed_tags) media_apply_track_tags(t, &reprobed_tags[i]);
                         t->meta_ready = 1u;
+                        if (reprobed_hash[i] != 0ULL && reprobed_hash[i] != old_hash) {
+                            media_rewrite_track_identity_locked(t->relpath, t->relpath,
+                                                                old_hash, reprobed_hash[i],
+                                                                (i32)i, t->is_external);
+                            healed_paths = 1;
+                        }
                         any_applied = 1;
                         structural = 1;
                         meta_cache_dirty = 1;
                     }
                 }
+            }
+            for (u32 c = 0; c < case_rename_count; ++c) {
+                u32 idx = case_renames[c].track_idx;
+                if (idx >= g_media.track_count || !case_renames[c].new_rel || !case_renames[c].new_rel[0]) continue;
+                TrackItem *t = &g_media.tracks[idx];
+                char old_rel[MEDIA_PATH_MAX];
+                s8_copy_z(s8_from_cstr(t->relpath ? t->relpath : ""), old_rel, sizeof(old_rel));
+                char *dup_rel = os_strdup(case_renames[c].new_rel);
+                char *dup_name = os_strdup(case_renames[c].new_name ? case_renames[c].new_name
+                                                                    : media_basename(case_renames[c].new_rel));
+                if (dup_rel) {
+                    os_mem_free(t->relpath);
+                    t->relpath = dup_rel;
+                    t->relpath_hash = media_path_hash(dup_rel);
+                }
+                if (dup_name) {
+                    os_mem_free(t->name);
+                    t->name = dup_name;
+                }
+                media_rewrite_track_identity_locked(old_rel, t->relpath, t->content_hash, t->content_hash,
+                                                    (i32)idx, t->is_external);
+                any_applied = 1;
+                structural = 1;
+                healed_paths = 1;
+                meta_cache_dirty = 1;
             }
             for (u32 d = 0; d < disc_count; ++d) {
                 const DiscoveredFile *df = &disc[d];
@@ -584,12 +711,14 @@ static void media_run_verify_job(void) {
                 }
                 i32 healed_tid = media_heal_moved_track_locked(
                     df->rel_or_abs, df->is_ext, df->name,
-                    df->size, df->ctime_sec, df->mtime_sec,
+                    df->size, df->ctime_sec, df->mtime_sec, df->mtime_nsec,
+                    df->dev, df->ino,
                     df->dur, df->rate, df->hash, df->fmt, &df->tags);
                 if (healed_tid >= 0) {
                     any_applied = 1;
                     structural = 1;
                     healed_paths = 1;
+                    meta_cache_dirty = 1;
                     continue;
                 }
                 /* Brand-new file in music_dir (or restored playlist file): add to tracks. */
@@ -612,6 +741,8 @@ static void media_run_verify_job(void) {
                     t->created_sec = df->ctime_sec;
                     t->modified_sec = df->mtime_sec;
                     t->modified_nsec = df->mtime_nsec;
+                    t->dev = df->dev;
+                    t->ino = df->ino;
                     t->file_size = df->size;
                     t->content_hash = df->hash;
                     t->crop_idx = -1;
@@ -666,16 +797,17 @@ static void media_run_verify_job(void) {
         os_mutex_unlock(g_media.mu);
     }
 
-    /* Check SoundFont presence & heal relocated SoundFonts if anything changed. */
+    /* Check SoundFont presence, size changes & heal relocated SoundFonts if anything changed. */
     {
-        b32 root_dir_changed = (now_dir_mtime != prev_dir_mtime || now_dir_missing != prev_dir_missing) ? 1 : 0;
+        b32 root_dir_changed = (dir_ts_changed || now_dir_missing != prev_dir_missing) ? 1 : 0;
         os_mutex_lock(g_media.mu);
         b32 sf_dirty = root_dir_changed;
         if (!sf_dirty) {
             for (u32 i = 0; i < g_media.sf_catalog_count; ++i) {
                 OsStat sst;
                 b32 live = (os_stat(g_media.sf_catalog[i].path, &sst) && sst.exists && sst.is_file) ? 1 : 0;
-                if ((live ? 0u : 1u) != g_media.sf_catalog[i].missing) {
+                if ((live ? 0u : 1u) != g_media.sf_catalog[i].missing ||
+                    (live && sst.size != g_media.sf_catalog[i].file_size)) {
                     sf_dirty = 1;
                     break;
                 }
@@ -695,6 +827,14 @@ static void media_run_verify_job(void) {
         media_meta_cache_save_text(app_name, verify_cache_out.data, verify_cache_out.len);
     }
     out_free(&verify_cache_out);
+
+    if (case_renames) {
+        for (u32 i = 0; i < case_rename_count; ++i) {
+            os_mem_free(case_renames[i].new_rel);
+            os_mem_free(case_renames[i].new_name);
+        }
+        os_mem_free(case_renames);
+    }
 
     if (snap_paths) {
         for (u32 i = 0; i < snap_count; ++i) os_mem_free(snap_paths[i]);
@@ -729,6 +869,8 @@ static void media_run_verify_job(void) {
     os_mem_free(reprobed_size);
     os_mem_free(reprobed_mtime);
     os_mem_free(reprobed_mtime_nsec);
+    os_mem_free(reprobed_dev);
+    os_mem_free(reprobed_ino);
     os_mem_free(reprobed_tags);
     __atomic_store_n(&g_media.verify_inflight, 0, __ATOMIC_RELEASE);
 }
@@ -974,6 +1116,8 @@ void media_scan_job(const void *raw_req, void *user_ctx) {
                         t->created_sec = st.ctime_sec > 0 ? st.ctime_sec : st.mtime_sec;
                         t->modified_sec = st.mtime_sec;
                         t->modified_nsec = st.mtime_nsec;
+                        t->dev = st.dev;
+                        t->ino = st.ino;
                         t->file_size = st.size;
                         t->format = fmt;
                         t->crop_idx = -1;
@@ -1043,6 +1187,8 @@ void media_scan_job(const void *raw_req, void *user_ctx) {
             t->created_sec = est.ctime_sec > 0 ? est.ctime_sec : est.mtime_sec;
             t->modified_sec = est.mtime_sec;
             t->modified_nsec = est.mtime_nsec;
+            t->dev = est.dev;
+            t->ino = est.ino;
             t->file_size = est.size;
             t->missing = 0u;
             if (ce) {
@@ -1328,7 +1474,17 @@ void media_scan_job(const void *raw_req, void *user_ctx) {
             OsStat rdst;
             if (os_stat(root, &rdst) && rdst.exists && rdst.is_dir) {
                 g_media.music_dir_mtime = rdst.mtime_sec;
+                g_media.music_dir_mtime_nsec = rdst.mtime_nsec;
                 g_media.music_dir_missing = 0;
+                char **rel_list = g_media.track_count
+                    ? (char **)os_mem_alloc((usize)g_media.track_count * sizeof(char *)) : NULL;
+                if (rel_list) {
+                    for (u32 ri = 0; ri < g_media.track_count; ++ri) rel_list[ri] = g_media.tracks[ri].relpath;
+                    g_media.subdirs_mtime_sig = media_compute_subdirs_sig(root, rel_list, g_media.track_count);
+                    os_mem_free(rel_list);
+                } else {
+                    g_media.subdirs_mtime_sig = 0ULL;
+                }
             }
         }
         g_media.view->scan_busy = 0u;
@@ -1868,7 +2024,8 @@ int media_handle_dropped_paths(const char *const *paths, u32 count,
             if (tid < 0) {
                 tid = media_heal_moved_track_locked(
                     rel_buf, is_ext, media_basename(full),
-                    st.size, st.ctime_sec > 0 ? st.ctime_sec : st.mtime_sec, st.mtime_sec,
+                    st.size, st.ctime_sec > 0 ? st.ctime_sec : st.mtime_sec, st.mtime_sec, st.mtime_nsec,
+                    st.dev, st.ino,
                     dur, rate, hash, fmt, &tags);
                 if (tid >= 0) mutated++;
             }
@@ -1893,6 +2050,8 @@ int media_handle_dropped_paths(const char *const *paths, u32 count,
                     t->created_sec = st.ctime_sec > 0 ? st.ctime_sec : st.mtime_sec;
                     t->modified_sec = st.mtime_sec;
                     t->modified_nsec = st.mtime_nsec;
+                    t->dev = st.dev;
+                    t->ino = st.ino;
                     t->file_size = st.size;
                     t->content_hash = hash;
                     t->crop_idx = -1;
@@ -2033,7 +2192,8 @@ int media_handle_dropped_paths(const char *const *paths, u32 count,
         if (media_resolve_track_id_locked(rel_buf, 0ULL, NULL) < 0) {
             i32 healed = media_heal_moved_track_locked(
                 rel_buf, is_ext, media_basename(full),
-                st.size, st.ctime_sec > 0 ? st.ctime_sec : st.mtime_sec, st.mtime_sec,
+                st.size, st.ctime_sec > 0 ? st.ctime_sec : st.mtime_sec, st.mtime_sec, st.mtime_nsec,
+                st.dev, st.ino,
                 dur, rate, hash, fmt, &tags);
             if (healed >= 0) {
                 added++;
@@ -2057,6 +2217,8 @@ int media_handle_dropped_paths(const char *const *paths, u32 count,
                     t->created_sec = st.ctime_sec > 0 ? st.ctime_sec : st.mtime_sec;
                     t->modified_sec = st.mtime_sec;
                     t->modified_nsec = st.mtime_nsec;
+                    t->dev = st.dev;
+                    t->ino = st.ino;
                     t->file_size = st.size;
                     t->content_hash = hash;
                     t->crop_idx = -1;
