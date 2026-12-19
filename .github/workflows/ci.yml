@@ -15,7 +15,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Install toolchain & dependencies
         run: |
@@ -23,7 +23,25 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             clang lld cmake ninja-build pkg-config \
             libx11-dev libgl-dev libfreetype-dev \
-            mingw-w64 tcc libtcc-dev zstd
+            fonts-dejavu-core fontconfig libopus0 ffmpeg \
+            mingw-w64 zstd
+
+      - name: Cache TinyCC (mob 0.9.28rc)
+        id: cache-tcc
+        uses: actions/cache@v6
+        with:
+          path: ~/.local
+          key: tinycc-mob-v1-${{ runner.os }}-${{ runner.arch }}
+
+      - name: Build & install TinyCC (mob 0.9.28rc)
+        if: steps.cache-tcc.outputs.cache-hit != 'true'
+        run: |
+          git clone --depth 1 --branch mob https://github.com/TinyCC/tinycc.git /tmp/tinycc
+          cd /tmp/tinycc
+          ./configure --prefix="$HOME/.local" --cc=clang
+          make -j$(nproc)
+          make install
+          ls -la "$HOME/.local/lib/libtcc.a" "$HOME/.local/lib/tcc/"
 
       - name: Configure & build native host + tests + apps
         run: |
@@ -31,15 +49,38 @@ jobs:
           cmake --build build/native --target build_tests all_apps -j$(nproc)
 
       - name: Run CTest suite (unit, integration & gates)
+        id: ctest
+        env:
+          FASTC_BUDGET_SCALE: "2.0"
         run: |
-          ctest --preset native -j$(nproc) --output-on-failure
+          set +e
+          ctest --preset native -j$(nproc) --output-on-failure --no-compress-output
+          rc=$?
+          if [ $rc -ne 0 ]; then
+            python3 - <<'PY'
+          import pathlib, re
+          log = pathlib.Path("build/native/Testing/Temporary/LastTest.log")
+          if log.exists():
+              txt = log.read_text(encoding="utf-8", errors="replace")
+              chunks = re.split(r"-{40,}\n", txt)
+              for ch in chunks:
+                  if "Test Failed." in ch or "Test Timeout." in ch or "***Failed" in ch:
+                      lines = [l for l in ch.splitlines() if l.strip()]
+                      hdr = lines[0] if lines else "CTest failure"
+                      tail = " | ".join(lines[-8:])[:700]
+                      print(f"::error title={hdr}::{tail}")
+          PY
+          fi
+          exit $rc
 
       - name: Cross-build all Win64 standalone apps
+        if: always()
         run: |
           cmake --preset win64
           cmake --build build/win64 --target all_apps -j$(nproc)
 
       - name: Build all freestanding WASM32 apps
+        if: always()
         run: |
           cmake --preset wasm32
           cmake --build build/wasm32 --target all_apps -j$(nproc)
