@@ -1946,49 +1946,34 @@ FrameOutput fastc_end(App *a) {
             int track_slider = (n->kind == UI_KIND_SLIDER && ((n->w.flags & UI_NO_TEXT) || n->w.radius > 0.0f));
             if (track_slider) {
                 const UITheme *t = ui_theme();
-                f32 inset = (n->rect.w > 16) ? 5.0f : 2.0f;
-                f32 tx = (f32)n->rect.x + inset;
-                f32 tw = Max(8.0f, (f32)n->rect.w - inset * 2.0f);
-                f32 th = Min(10.0f, Max(6.0f, (f32)n->rect.h - 10.0f));
-                f32 ty = (f32)n->rect.y + ((f32)n->rect.h - th) * 0.5f;
-                f32 tr = 1.0f;
+                int inset = (n->rect.w > 16) ? 4 : 2;
+                int tx = n->rect.x + inset;
+                int tw = Max(8, n->rect.w - inset * 2);
+                int th = Min(10, Max(6, n->rect.h - 10));
+                int ty = n->rect.y + (n->rect.h - th) / 2;
                 DrawColor rail_bg = t->sunken_bg;
                 DrawColor rail_bd = hovered ? t->border_hot : t->border;
-                draw_stream_sdf(ds, n->clip, (AppRect){
-                    tx, ty, tw, th,
-                    {rail_bg, rail_bg, rail_bg, rail_bg}, {tr, tr, tr, tr}, 0.0f, 0.75f
-                });
+                draw_stream_rect(ds, draw_rect(tx, ty, tw, th), rail_bg);
                 f32 p = Clamp(0.0f, n->progress, 1.0f);
-                f32 fw = tw * p;
-                if (fw > 1.0f) {
+                int fw = (int)((f32)tw * p + 0.5f);
+                if (fw > 0) {
                     DrawColor fill_c = (n->w.accent.a > 0) ? n->w.accent : t->focus_border;
                     if (disabled) fill_c = t->border;
-                    draw_stream_sdf(ds, n->clip, (AppRect){
-                        tx, ty, fw, th,
-                        {fill_c, fill_c, fill_c, fill_c}, {tr, tr, tr, tr}, 0.0f, 0.75f
-                    });
+                    draw_stream_rect(ds, draw_rect(tx, ty, fw, th), fill_c);
                 }
-                draw_stream_sdf(ds, n->clip, (AppRect){
-                    tx, ty, tw, th,
-                    {rail_bd, rail_bd, rail_bd, rail_bd}, {tr, tr, tr, tr}, 1.0f, 0.65f
-                });
-                f32 kw = (hovered || pressed) ? 8.0f : 7.0f;
-                f32 kh = Min((f32)n->rect.h - 4.0f, (hovered || pressed) ? 18.0f : 16.0f);
-                f32 kr = 1.0f;
-                f32 kx = tx + fw - kw * 0.5f;
-                f32 ky = (f32)n->rect.y + ((f32)n->rect.h - kh) * 0.5f;
-                DrawColor knob_c = disabled ? t->text_dim
-                                 : (hovered || pressed) ? draw_color(246, 250, 255, 255)
-                                                        : draw_color(222, 230, 240, 255);
-                DrawColor knob_bd = draw_color(20, 23, 29, 235);
-                draw_stream_sdf(ds, n->clip, (AppRect){
-                    kx, ky, kw, kh,
-                    {knob_c, knob_c, knob_c, knob_c}, {kr, kr, kr, kr}, 0.0f, 0.75f
-                });
-                draw_stream_sdf(ds, n->clip, (AppRect){
-                    kx, ky, kw, kh,
-                    {knob_bd, knob_bd, knob_bd, knob_bd}, {kr, kr, kr, kr}, 1.0f, 0.65f
-                });
+                draw_stream_rect(ds, draw_rect(tx, ty, tw, 1), rail_bd);
+                draw_stream_rect(ds, draw_rect(tx, ty + th - 1, tw, 1), rail_bd);
+                draw_stream_rect(ds, draw_rect(tx, ty, 1, th), rail_bd);
+                draw_stream_rect(ds, draw_rect(tx + tw - 1, ty, 1, th), rail_bd);
+                /* Single sharp bright vertical indicator line flush with bar inner height. */
+                int lw = (hovered || pressed) ? 3 : 2;
+                int lh = Max(2, th - 2);
+                int lx = Clamp(tx + 1, tx + fw - lw / 2, Max(tx + 1, tx + tw - 1 - lw));
+                int ly = ty + 1;
+                DrawColor line_c = disabled ? t->text_dim
+                                 : (hovered || pressed) ? draw_color(134, 226, 255, 255)
+                                                        : draw_color(210, 238, 255, 255);
+                draw_stream_rect(ds, draw_rect(lx, ly, lw, lh), line_c);
             } else if (use_sdf_round) {
                 f32 rad = n->w.radius;
                 if ((n->w.flags & UI_DRAW_BACKGROUND) && bg.a > 0) {
