@@ -77,10 +77,12 @@ typedef struct {
     i32 col_menu_x;
     i32 col_menu_y;
     i32 col_drag_slot;
-    f32 col_widths[9];
-    f32 last_col_widths[9];
+    f32 col_widths[10];
+    f32 last_col_widths[10];
     char custom_col_key[32];
     char last_custom_col_key[32];
     b32 normalize;
     b32 last_normalize;
+    b32 autoplay_on_launch;
+    b32 last_autoplay_on_launch;
 } AppState;

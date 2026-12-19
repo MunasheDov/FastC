@@ -232,9 +232,10 @@ def run_tests():
             assert "alpha_track.wav" in labels, f"English WAV missing: {labels}"
             print("[1/13] CJK/Cyrillic/WAV/PCM scan, idle time/knob, subtle pad & audit=0: PASS")
 
-            # 2. Column sorting (Name, Length, Right-click Date toggle) + column resize + undo
-            s.cmd("input click-widget mp_sort_name")
+            # 2. Column sorting (Filename, Length, Right-click Date toggle) + column resize + undo
+            s.cmd("input click-widget mp_sort_filename")
             s.step(2)
+            assert "Filename" in s.widgets()["mp_sort_filename"]["label"], f"expected Filename header: {s.widgets()['mp_sort_filename']}"
             w = s.widgets()
             assert w["ln_0"]["label"] == "alpha_track.wav", f"expected alpha_track.wav first by name asc, got {w['ln_0']}"
 
@@ -275,9 +276,9 @@ def run_tests():
             col_undone = s.widgets()["mp_sort_len"]["w"]
             assert abs(col_undone - col_before) <= 1, f"column resize undo failed: {col_undone} vs {col_before}"
 
-            # Drag Length|Date divider right by +20px: Name stays fixed while Length grows and Date shrinks 1:1
+            # Drag Length|Date divider right by +20px: Filename stays fixed while Length grows and Date shrinks 1:1
             w = s.widgets()
-            name_w_before = w["mp_sort_name"]["w"]
+            name_w_before = w["mp_sort_filename"]["w"]
             len_before = w["mp_sort_len"]["w"]
             date_before = w["mp_sort_date"]["w"]
             dd_x = w["mp_sort_date"]["x"] - 3
@@ -289,8 +290,8 @@ def run_tests():
             s.cmd(f"input mouseup {dd_x + 20} {dd_y}")
             s.step(2)
             w_after_dd = s.widgets()
-            assert abs(w_after_dd["mp_sort_name"]["w"] - name_w_before) <= 1, (
-                f"Length|Date drag must not shift Name column: {name_w_before} -> {w_after_dd['mp_sort_name']['w']}"
+            assert abs(w_after_dd["mp_sort_filename"]["w"] - name_w_before) <= 1, (
+                f"Length|Date drag must not shift Filename column: {name_w_before} -> {w_after_dd['mp_sort_filename']['w']}"
             )
             assert w_after_dd["mp_sort_date"]["w"] < date_before - 15, "Date column should shrink"
             assert w_after_dd["mp_sort_len"]["w"] > len_before + 15, "Length column should grow 1:1"
@@ -1404,7 +1405,7 @@ def run_tests():
             st1.cmd("input key enter")
             st1.step(3)
             w_full = st1.widgets()
-            for ck in ("mp_sort_title", "mp_sort_artist", "mp_sort_album", "mp_sort_genre", "mp_sort_year", "mp_sort_len"):
+            for ck in ("mp_sort_filename", "mp_sort_tag_name", "mp_sort_title", "mp_sort_artist", "mp_sort_album", "mp_sort_genre", "mp_sort_year", "mp_sort_len"):
                 assert ck in w_full, f"Full Tags profile missing {ck}: {list(w_full.keys())}"
             assert "issues=0" in st1.cmd("audit layout"), f"Full Tags layout audit failed: {st1.cmd('audit layout')}"
 
@@ -1420,10 +1421,11 @@ def run_tests():
             assert w_desc["ln_4"]["label"] == "t5_untagged.wav", f"Untagged must stay last on Artist desc: {w_desc['ln_4']}"
 
             # Right-click column header -> enable custom tag column ('mood' is top frequency key -> mp_cm_x_0)
-            hdr_n = w_desc["mp_sort_name"]
+            hdr_n = w_desc["mp_sort_filename"]
             st1.cmd(f"input rclick {hdr_n['cx']} {hdr_n['cy']}")
             st1.step(2)
             w_cm = st1.widgets()
+            assert "mp_cm_filename" in w_cm and "mp_cm_tag_name" in w_cm, f"Filename/Name checkboxes missing: {list(w_cm.keys())}"
             assert "mp_cm_x_0" in w_cm, f"Custom tag checkbox missing in right-click column menu: {list(w_cm.keys())}"
             st1.cmd("input click-widget mp_cm_x_0")
             st1.step(2)
@@ -1434,12 +1436,24 @@ def run_tests():
             assert "Mood" in w_cust["mp_sort_custom"]["label"], f"Expected Mood custom header: {w_cust['mp_sort_custom']}"
             assert "issues=0" in st1.cmd("audit layout"), f"Custom tag column layout audit failed: {st1.cmd('audit layout')}"
 
-            # Switch to Artist profile via dropdown click, enable custom Mood column, resize Artist column, and restart!
+            # Switch to Artist profile via dropdown click (uses tag-based Name column, hides Filename!):
+            # verify tagged tracks show Title tag and untagged track falls back to filename cleanly!
             st1.cmd("input click-widget mp_col_profile_dd")
             st1.step(2)
             st1.cmd("input click-widget mp_col_profile_dd:Artist")
             st1.step(2)
-            hdr_n2 = st1.widgets()["mp_sort_name"]
+            w_art = st1.widgets()
+            assert "mp_sort_tag_name" in w_art and "mp_sort_filename" not in w_art, (
+                f"Artist profile should show tag-based Name and hide Filename: {list(w_art.keys())}"
+            )
+            st1.cmd("input click-widget mp_sort_tag_name")
+            st1.step(2)
+            w_tn = st1.widgets()
+            tn_labels = [w_tn[f"ln_{i}"]["label"] for i in range(5)]
+            assert "Starlight" in tn_labels and "t5_untagged.wav" in tn_labels, (
+                f"Tag-based Name column must show Title tags and fallback to Filename: {tn_labels}"
+            )
+            hdr_n2 = w_tn["mp_sort_tag_name"]
             st1.cmd(f"input rclick {hdr_n2['cx']} {hdr_n2['cy']}")
             st1.step(2)
             st1.cmd("input click-widget mp_cm_x_0")
@@ -1484,21 +1498,20 @@ def run_tests():
             print("[14/14] Audio tags (MP3/FLAC/WAV + custom), filtering, sorting, live profiles & restart persistence: PASS")
 
             # 15a. Song-click Undo/Redo + Normalize Undo/Redo + Clear Filter Undo/Redo + Font Dropdown Pinning
-            w15 = st2.widgets()
-            s_a_label = w15["ln_0"]["label"]
-            s_b_label = w15["ln_1"]["label"]
             st2.cmd("input click-widget ln_0")
             st2.step(3)
-            assert s_a_label in st2.state()["title_buf"], f"Song A did not play: {st2.state()['title_buf']}"
+            tb_a = st2.state()["title_buf"]
+            assert tb_a != '"Music Player"', f"Song A did not play: {tb_a}"
             st2.cmd("input click-widget ln_1")
             st2.step(3)
-            assert s_b_label in st2.state()["title_buf"], f"Song B did not play: {st2.state()['title_buf']}"
+            tb_b = st2.state()["title_buf"]
+            assert tb_b != tb_a and tb_b != '"Music Player"', f"Song B did not play: {tb_b} vs {tb_a}"
             st2.ctrl_key("z")
             st2.step(3)
-            assert s_a_label in st2.state()["title_buf"], f"Ctrl+Z did not return to Song A: {st2.state()['title_buf']}"
+            assert st2.state()["title_buf"] == tb_a, f"Ctrl+Z did not return to Song A: {st2.state()['title_buf']} vs {tb_a}"
             st2.ctrl_key("y")
             st2.step(3)
-            assert s_b_label in st2.state()["title_buf"], f"Ctrl+Y did not redo back to Song B: {st2.state()['title_buf']}"
+            assert st2.state()["title_buf"] == tb_b, f"Ctrl+Y did not redo back to Song B: {st2.state()['title_buf']} vs {tb_b}"
 
             # Normalize toggle undo/redo
             norm0 = int(st2.state()["normalize"])
@@ -1547,8 +1560,40 @@ def run_tests():
             st2.cmd("input key esc")
             st2.step(2)
             assert w_dd0["mp_font_dd"]["label"] == st2.widgets()["mp_font_dd"]["label"], "Esc did not revert font preview"
+
+            # Hide ALL visible columns (Name, Artist, Length, Date, Mood) -> col_mask == 0!
+            hdr_all = st2.widgets()["mp_sort_tag_name"]
+            st2.cmd(f"input rclick {hdr_all['cx']} {hdr_all['cy']}")
+            st2.step(2)
+            for cbk in ("mp_cm_tag_name", "mp_cm_artist", "mp_cm_len", "mp_cm_date", "mp_cm_x_0"):
+                st2.cmd(f"input click-widget {cbk}")
+                st2.step(1)
+            st2.cmd("input key esc")
+            st2.step(2)
+            w_zero = st2.widgets()
+            assert "mp_sort_empty" in w_zero, f"Hiding all columns should show recovery header: {list(w_zero.keys())}"
+            assert st2.state()["col_mask"] == "0", f"Expected col_mask=0 when all columns hidden: {st2.state()['col_mask']}"
+            assert "issues=0" in st2.cmd("audit layout"), f"All-hidden columns audit failed: {st2.cmd('audit layout')}"
         finally:
             st2.close()
+
+        # Restart with ALL columns hidden: col_mask=0 must persist (never snap back) and click restores menu!
+        st3 = FastCSession(env_tag)
+        try:
+            st3.wait_scan(5)
+            st3.step(2)
+            assert st3.state()["col_mask"] == "0", f"col_mask=0 did not persist across restart: {st3.state()['col_mask']}"
+            assert "mp_sort_empty" in st3.widgets(), "Recovery header missing after restart with all columns hidden"
+            st3.cmd("input click-widget mp_sort_empty")
+            st3.step(2)
+            assert "mp_cm_filename" in st3.widgets(), "Clicking empty header did not reopen column menu"
+            st3.cmd("input click-widget mp_cm_filename")
+            st3.step(2)
+            st3.cmd("input key esc")
+            st3.step(2)
+            assert "mp_sort_filename" in st3.widgets(), "Restoring Filename column from empty state failed"
+        finally:
+            st3.close()
 
         # 15b. Additional formats: MIDI (.mid), Opus (.opus & .oga), M4A (.m4a), MP4 audio (.mp4), WebM audio (.webm)
         fmt_dir = root_tmp / "extra_formats"
@@ -1688,7 +1733,7 @@ def run_tests():
             assert "M4A Singer" in mfmt and "MP4 Band" in mfmt, f"M4A/MP4 tags missing: {mfmt}"
             assert "WebM Creator" in mfmt, f"WebM tags missing: {mfmt}"
             # Click MIDI track and WebM track to verify real playback & Ctrl+Z undo back to MIDI!
-            sfmt.cmd("input click-widget mp_sort_name")
+            sfmt.cmd("input click-widget mp_sort_filename")
             sfmt.step(2)
             sfmt.cmd("input click-widget ln_0")
             sfmt.step(4)
@@ -1786,7 +1831,7 @@ def run_tests():
                     assert 0.0 < dur_val <= 3600.01, f"MIDI bomb duration not capped: {dur_val}"
 
             # Sort by name so 01_padded_tone.wav is row 0; play it and verify auto-crop skips leading silence!
-            sedge.cmd("input click-widget mp_sort_name")
+            sedge.cmd("input click-widget mp_sort_filename")
             sedge.step(2)
             sedge.cmd("input click-widget ln_0")
             for _ in range(30):
@@ -1852,7 +1897,7 @@ def run_tests():
         srp1 = FastCSession(env_rp)
         try:
             srp1.wait_scan(3)
-            srp1.cmd("input click-widget mp_sort_name")
+            srp1.cmd("input click-widget mp_sort_filename")
             srp1.step(2)
             # Play 02_beta.wav (row 1), seek to ~50% (~4s), then close
             srp1.cmd("input click-widget ln_1")
@@ -1876,8 +1921,9 @@ def run_tests():
         rp_ini = rp_state / "musicplayer" / "state.ini"
         rp_txt = rp_ini.read_text(encoding="utf-8")
         assert "\nplay\t1\t-1\t" in rp_txt and "02_beta.wav" in rp_txt, f"state.ini missing saved Library play line:\n{rp_txt}"
+        assert "\t0.000\t02_beta.wav" in rp_txt, f"state.ini must not persist non-zero scrubber offset:\n{rp_txt}"
 
-        # Restart without MUSICPLAYER_DIR (uses saved dir from state.ini): restores 02_beta.wav cued & paused at ~4s!
+        # Restart without MUSICPLAYER_DIR: restores 02_beta.wav cued & paused at 00:00 (NOT mid-track ~4s)!
         env_rp_resume = dict(env)
         env_rp_resume.pop("MUSICPLAYER_DIR", None)
         env_rp_resume["XDG_STATE_HOME"] = str(rp_state)
@@ -1891,8 +1937,8 @@ def run_tests():
                 time.sleep(0.02)
             tb = srp2.state()["title_buf"]
             assert "02_beta.wav" in tb and "[Paused]" in tb, f"saved track not restored cued & paused: {tb}"
-            assert any(("00:03 /" in t or "00:04 /" in t or "00:05 /" in t) for t in srp2.texts()), (
-                f"saved playback position not restored: {srp2.texts()[:20]}"
+            assert any("00:00 /" in t for t in srp2.texts()), (
+                f"restored track must start at beginning (00:00), not scrubber offset: {srp2.texts()[:20]}"
             )
             assert "issues=0" in srp2.cmd("audit layout"), f"restored song layout audit failed: {srp2.cmd('audit layout')}"
             # Space resumes playback cleanly
@@ -1912,6 +1958,20 @@ def run_tests():
             srp2.step(3)
             assert "02_beta.wav" in srp2.state()["title_buf"], f"Ctrl+Z after restored track failed: {srp2.state()['title_buf']}"
 
+            # Toggle "Auto-Play on Launch" in Command Palette (+ verify Ctrl+Z / Ctrl+Y undo!)
+            srp2.ctrl_key("p")
+            srp2.cmd("input text Auto-Play on Launch")
+            srp2.step(2)
+            srp2.cmd("input key enter")
+            srp2.step(2)
+            assert srp2.state()["autoplay_on_launch"] == "1", f"Auto-Play toggle failed: {srp2.state()['autoplay_on_launch']}"
+            srp2.ctrl_key("z")
+            srp2.step(2)
+            assert srp2.state()["autoplay_on_launch"] == "0", "Ctrl+Z did not undo Auto-Play toggle"
+            srp2.ctrl_key("y")
+            srp2.step(2)
+            assert srp2.state()["autoplay_on_launch"] == "1", "Ctrl+Y did not redo Auto-Play toggle"
+
             # Add 01_alpha.wav & 03_gamma.wav to Playlist, play 03_gamma.wav from Playlist (pn_1), then close
             srp2.cmd(f"input click-widget lg_{alpha_idx}")
             srp2.step(2)
@@ -1925,8 +1985,9 @@ def run_tests():
 
         rp_txt2 = rp_ini.read_text(encoding="utf-8")
         assert "\nplay\t2\t1\t" in rp_txt2 and "03_gamma.wav" in rp_txt2, f"state.ini missing saved Playlist play line:\n{rp_txt2}"
+        assert "\nautoplay\t1\n" in rp_txt2, f"state.ini missing autoplay=1:\n{rp_txt2}"
 
-        # Rename 03_gamma.wav while closed -> restart restores 03_gamma_renamed.wav via content hash!
+        # Rename 03_gamma.wav while closed -> restart restores 03_gamma_renamed.wav via content hash AND auto-plays!
         (rp_dir / "03_gamma.wav").rename(rp_dir / "03_gamma_renamed.wav")
         srp3 = FastCSession(env_rp_resume)
         try:
@@ -1937,9 +1998,10 @@ def run_tests():
                     break
                 time.sleep(0.02)
             tb3 = srp3.state()["title_buf"]
-            assert "03_gamma_renamed.wav" in tb3 and "[Paused]" in tb3, (
-                f"renamed saved playlist track did not restore via content hash: {tb3}"
+            assert "03_gamma_renamed.wav" in tb3 and "[Paused]" not in tb3, (
+                f"renamed saved playlist track did not restore & auto-play on launch: {tb3}"
             )
+            assert srp3.state()["autoplay_on_launch"] == "1", "autoplay_on_launch did not persist across restart"
         finally:
             srp3.close()
 
@@ -1954,7 +2016,7 @@ def run_tests():
             assert not any("File not found:" in t for t in srp4.texts()), (
                 f"deleted saved track should not show startup error banner: {srp4.texts()[:20]}"
             )
-            print("[17/17] Active song persistence (Library, seek pos, paused cue, Space resume, Playlist+rename hash, deleted fallback): PASS")
+            print("[17/17] Active song persistence (start at 00:00, paused cue, Auto-Play on Launch + undo, Playlist+rename hash, deleted fallback): PASS")
         finally:
             srp4.close()
 
