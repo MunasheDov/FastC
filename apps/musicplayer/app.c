@@ -161,25 +161,32 @@ internal void mp_draw_scrubber(App *app, DrawRect bounds, void *raw) {
     f32 pad_x = 10.0f;
     f32 bar_x = (f32)bounds.x + pad_x;
     f32 bar_w = Max(16.0f, (f32)bounds.w - pad_x * 2.0f);
-    f32 bar_h = 7.0f;
-    /* Upper lane: seek rail + playhead. Lower lane: offset white crop pins (zero input conflict). */
-    f32 bar_y = (f32)bounds.y + 5.0f;
+    f32 bar_h = 8.0f;
+    f32 rail_r = 1.0f;
+    /* Upper lane: crisp seek rail + rectangular playhead. Lower lane: offset white crop pins. */
+    f32 bar_y = (f32)bounds.y + 4.0f;
     f32 pin_cy = (f32)bounds.y + 23.0f;
+    DrawColor knob_edge = draw_color(20, 23, 29, 235);
 
     /* Base track rail */
     AppRect *rail = app_rect(app, bar_x, bar_y, bar_w, bar_h, th->sunken_bg);
-    rail->radii[0] = rail->radii[1] = rail->radii[2] = rail->radii[3] = 4.0f;
+    rail->radii[0] = rail->radii[1] = rail->radii[2] = rail->radii[3] = rail_r;
 
     if (!d->has_track || d->duration <= 0.01f) {
         AppRect *border = app_rect(app, bar_x, bar_y, bar_w, bar_h, th->border);
         border->border = 1.0f;
-        border->radii[0] = border->radii[1] = border->radii[2] = border->radii[3] = 4.0f;
-        /* Always show the rounded playhead knob (resting cleanly at rail start when idle). */
-        f32 td = 11.0f;
-        f32 tr = td * 0.5f;
-        AppRect *thumb = app_rect(app, bar_x - tr, bar_y + (bar_h - td) * 0.5f, td, td,
-                                  draw_color(134, 144, 160, 220));
-        thumb->radii[0] = thumb->radii[1] = thumb->radii[2] = thumb->radii[3] = tr;
+        border->radii[0] = border->radii[1] = border->radii[2] = border->radii[3] = rail_r;
+        /* Always show the rectangular playhead knob (resting cleanly at rail start when idle). */
+        f32 kw = 7.0f;
+        f32 kh = 14.0f;
+        f32 kr = 1.0f;
+        f32 kx = bar_x - kw * 0.5f;
+        f32 ky = bar_y + (bar_h - kh) * 0.5f;
+        AppRect *thumb = app_rect(app, kx, ky, kw, kh, draw_color(142, 152, 168, 225));
+        thumb->radii[0] = thumb->radii[1] = thumb->radii[2] = thumb->radii[3] = kr;
+        AppRect *tbd = app_rect(app, kx, ky, kw, kh, knob_edge);
+        tbd->border = 1.0f;
+        tbd->radii[0] = tbd->radii[1] = tbd->radii[2] = tbd->radii[3] = kr;
         return;
     }
 
@@ -195,14 +202,14 @@ internal void mp_draw_scrubber(App *app, DrawRect bounds, void *raw) {
     /* Active uncropped region */
     if (x_ce > x_cs + 1.0f) {
         AppRect *act = app_rect(app, x_cs, bar_y, x_ce - x_cs, bar_h, draw_color(52, 60, 74, 255));
-        act->radii[0] = act->radii[1] = act->radii[2] = act->radii[3] = 3.0f;
+        act->radii[0] = act->radii[1] = act->radii[2] = act->radii[3] = rail_r;
     }
 
     /* Played progress fill inside active region */
     if (x_pos > x_cs + 0.5f) {
         DrawColor fill_col = mp_oklab(0.68f, -0.05f, -0.10f, 255);
         AppRect *prog = app_rect(app, x_cs, bar_y, x_pos - x_cs, bar_h, fill_col);
-        prog->radii[0] = prog->radii[1] = prog->radii[2] = prog->radii[3] = 3.0f;
+        prog->radii[0] = prog->radii[1] = prog->radii[2] = prog->radii[3] = rail_r;
     }
 
     /* Grayed-out cropped slices (head & tail) with crisp hatch ticks */
@@ -225,46 +232,53 @@ internal void mp_draw_scrubber(App *app, DrawRect bounds, void *raw) {
     /* Rail hairline */
     AppRect *border = app_rect(app, bar_x, bar_y, bar_w, bar_h, th->border);
     border->border = 1.0f;
-    border->radii[0] = border->radii[1] = border->radii[2] = border->radii[3] = 4.0f;
+    border->radii[0] = border->radii[1] = border->radii[2] = border->radii[3] = rail_r;
 
-    /* Offset draggable Start & End crop pins/knobs cleanly below the scrubber rail.
-     * Crisp white at rest, warm Tufte amber on hover/drag so seeking never fights cropping. */
+    /* Offset draggable Start & End crop pins cleanly below the scrubber rail.
+     * Sharp white rectangles at rest, warm Tufte amber on hover/drag. */
     b32 hot_start = (d->drag_mode == DRAG_CROP_START || d->hover_part == 2);
     b32 hot_end   = (d->drag_mode == DRAG_CROP_END   || d->hover_part == 3);
     DrawColor pin_idle = draw_color(242, 245, 250, 240);
     DrawColor pin_hot  = mp_oklab(0.84f, -0.02f, 0.12f, 255);
-    DrawColor pin_edge = draw_color(20, 23, 29, 230);
     DrawColor cs_col = hot_start ? pin_hot : pin_idle;
     DrawColor ce_col = hot_end   ? pin_hot : pin_idle;
+    f32 pin_r = 1.0f;
 
-    /* Start crop pin (stem up to rail bottom + rounded knob offset below rail) */
-    f32 sw = hot_start ? 10.0f : 8.0f;
+    /* Start crop pin (stem up to rail bottom + crisp rectangular knob offset below rail) */
+    f32 sw = hot_start ? 9.0f : 7.0f;
     f32 sh = hot_start ? 11.0f : 10.0f;
     app_rect(app, x_cs - 0.75f, bar_y + bar_h, 1.5f, (pin_cy - sh * 0.5f) - (bar_y + bar_h), cs_col);
     AppRect *sk = app_rect(app, x_cs - sw * 0.5f, pin_cy - sh * 0.5f, sw, sh, cs_col);
-    sk->radii[0] = sk->radii[1] = sk->radii[2] = sk->radii[3] = 3.0f;
-    AppRect *sb = app_rect(app, x_cs - sw * 0.5f, pin_cy - sh * 0.5f, sw, sh, pin_edge);
+    sk->radii[0] = sk->radii[1] = sk->radii[2] = sk->radii[3] = pin_r;
+    AppRect *sb = app_rect(app, x_cs - sw * 0.5f, pin_cy - sh * 0.5f, sw, sh, knob_edge);
     sb->border = 1.0f;
-    sb->radii[0] = sb->radii[1] = sb->radii[2] = sb->radii[3] = 3.0f;
+    sb->radii[0] = sb->radii[1] = sb->radii[2] = sb->radii[3] = pin_r;
 
     /* End crop pin */
-    f32 ew = hot_end ? 10.0f : 8.0f;
+    f32 ew = hot_end ? 9.0f : 7.0f;
     f32 eh = hot_end ? 11.0f : 10.0f;
     app_rect(app, x_ce - 0.75f, bar_y + bar_h, 1.5f, (pin_cy - eh * 0.5f) - (bar_y + bar_h), ce_col);
     AppRect *ek = app_rect(app, x_ce - ew * 0.5f, pin_cy - eh * 0.5f, ew, eh, ce_col);
-    ek->radii[0] = ek->radii[1] = ek->radii[2] = ek->radii[3] = 3.0f;
-    AppRect *eb = app_rect(app, x_ce - ew * 0.5f, pin_cy - eh * 0.5f, ew, eh, pin_edge);
+    ek->radii[0] = ek->radii[1] = ek->radii[2] = ek->radii[3] = pin_r;
+    AppRect *eb = app_rect(app, x_ce - ew * 0.5f, pin_cy - eh * 0.5f, ew, eh, knob_edge);
     eb->border = 1.0f;
-    eb->radii[0] = eb->radii[1] = eb->radii[2] = eb->radii[3] = 3.0f;
+    eb->radii[0] = eb->radii[1] = eb->radii[2] = eb->radii[3] = pin_r;
 
-    /* Rounded circular playhead thumb */
-    f32 td = (d->drag_mode == DRAG_SCRUB || d->hover_part == 1) ? 13.0f : 11.0f;
-    f32 tr = td * 0.5f;
-    DrawColor thumb_col = (d->drag_mode == DRAG_SCRUB || d->hover_part == 1)
+    /* Crisp rectangular playhead knob matching volume slider & crop pins */
+    b32 hot_scrub = (d->drag_mode == DRAG_SCRUB || d->hover_part == 1);
+    f32 kw = hot_scrub ? 8.0f : 7.0f;
+    f32 kh = hot_scrub ? 16.0f : 14.0f;
+    f32 kr = 1.0f;
+    f32 kx = x_pos - kw * 0.5f;
+    f32 ky = bar_y + (bar_h - kh) * 0.5f;
+    DrawColor thumb_col = hot_scrub
         ? draw_color(250, 252, 255, 255)
-        : draw_color(224, 234, 248, 255);
-    AppRect *thumb = app_rect(app, x_pos - tr, bar_y + (bar_h - td) * 0.5f, td, td, thumb_col);
-    thumb->radii[0] = thumb->radii[1] = thumb->radii[2] = thumb->radii[3] = tr;
+        : draw_color(222, 230, 240, 255);
+    AppRect *thumb = app_rect(app, kx, ky, kw, kh, thumb_col);
+    thumb->radii[0] = thumb->radii[1] = thumb->radii[2] = thumb->radii[3] = kr;
+    AppRect *tbd = app_rect(app, kx, ky, kw, kh, knob_edge);
+    tbd->border = 1.0f;
+    tbd->radii[0] = tbd->radii[1] = tbd->radii[2] = tbd->radii[3] = kr;
 }
 
 /* ---- Blick-Style Frequency-Tinted Peak + RMS Audio Strength Graph Popover ---- */
@@ -2275,7 +2289,7 @@ void draw(App *app, AppState *st) {
     btn_play->icon = v->playing ? UI_ICON_PAUSE : UI_ICON_PLAY;
     btn_play->width = ui_px(42);
     btn_play->height = ui_px(26);
-    btn_play->radius = 4.0f;
+    btn_play->radius = 2.0f;
     if (modal_open) btn_play->flags |= UI_DISABLED;
     if (!modal_open && ui_clicked(app, btn_play)) {
         if (v->has_track) {
@@ -2424,7 +2438,7 @@ void draw(App *app, AppState *st) {
     UIWidget *vol_sl = ui_slider(app, "mp_vol", &st->volume, 0.0f, 1.0f);
     vol_sl->width = ui_px(114);
     vol_sl->height = ui_px(26);
-    vol_sl->radius = 4.0f;
+    vol_sl->radius = 1.0f;
     vol_sl->flags |= UI_NO_TEXT;
     vol_sl->accent = st->muted ? th->border : mp_oklab(0.68f, -0.05f, -0.10f, 255);
     if (modal_open) vol_sl->flags |= UI_DISABLED;

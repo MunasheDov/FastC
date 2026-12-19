@@ -1943,15 +1943,15 @@ FrameOutput fastc_end(App *a) {
                 });
             }
             draw_stream_push_clip(ds, n->clip);
-            int pill_slider = (n->kind == UI_KIND_SLIDER && n->w.radius >= 2.5f);
-            if (pill_slider) {
+            int track_slider = (n->kind == UI_KIND_SLIDER && ((n->w.flags & UI_NO_TEXT) || n->w.radius > 0.0f));
+            if (track_slider) {
                 const UITheme *t = ui_theme();
-                f32 inset = (n->rect.w > 16) ? 6.0f : 2.0f;
+                f32 inset = (n->rect.w > 16) ? 5.0f : 2.0f;
                 f32 tx = (f32)n->rect.x + inset;
                 f32 tw = Max(8.0f, (f32)n->rect.w - inset * 2.0f);
-                f32 th = 6.0f;
+                f32 th = Min(10.0f, Max(6.0f, (f32)n->rect.h - 10.0f));
                 f32 ty = (f32)n->rect.y + ((f32)n->rect.h - th) * 0.5f;
-                f32 tr = th * 0.5f;
+                f32 tr = 1.0f;
                 DrawColor rail_bg = t->sunken_bg;
                 DrawColor rail_bd = hovered ? t->border_hot : t->border;
                 draw_stream_sdf(ds, n->clip, (AppRect){
@@ -1972,16 +1972,22 @@ FrameOutput fastc_end(App *a) {
                     tx, ty, tw, th,
                     {rail_bd, rail_bd, rail_bd, rail_bd}, {tr, tr, tr, tr}, 1.0f, 0.65f
                 });
-                f32 kd = (hovered || pressed) ? 12.0f : 10.0f;
-                f32 kr = kd * 0.5f;
-                f32 kx = tx + fw - kr;
-                f32 ky = (f32)n->rect.y + ((f32)n->rect.h - kd) * 0.5f;
+                f32 kw = (hovered || pressed) ? 8.0f : 7.0f;
+                f32 kh = Min((f32)n->rect.h - 4.0f, (hovered || pressed) ? 18.0f : 16.0f);
+                f32 kr = 1.0f;
+                f32 kx = tx + fw - kw * 0.5f;
+                f32 ky = (f32)n->rect.y + ((f32)n->rect.h - kh) * 0.5f;
                 DrawColor knob_c = disabled ? t->text_dim
                                  : (hovered || pressed) ? draw_color(246, 250, 255, 255)
-                                                        : draw_color(216, 224, 236, 255);
+                                                        : draw_color(222, 230, 240, 255);
+                DrawColor knob_bd = draw_color(20, 23, 29, 235);
                 draw_stream_sdf(ds, n->clip, (AppRect){
-                    kx, ky, kd, kd,
+                    kx, ky, kw, kh,
                     {knob_c, knob_c, knob_c, knob_c}, {kr, kr, kr, kr}, 0.0f, 0.75f
+                });
+                draw_stream_sdf(ds, n->clip, (AppRect){
+                    kx, ky, kw, kh,
+                    {knob_bd, knob_bd, knob_bd, knob_bd}, {kr, kr, kr, kr}, 1.0f, 0.65f
                 });
             } else if (use_sdf_round) {
                 f32 rad = n->w.radius;
@@ -2065,7 +2071,7 @@ FrameOutput fastc_end(App *a) {
             } else {
                 if ((n->w.flags & UI_DRAW_BACKGROUND) && bg.a > 0) draw_stream_rect(ds, n->rect, bg);
             }
-            if (n->progress >= 0 && !pill_slider) {
+            if (n->progress >= 0 && !track_slider) {
                 DrawRect r = n->rect;
                 r.w = (int)(r.w * n->progress);
                 draw_stream_rect(ds, r, ui_theme()->accent_fill);
