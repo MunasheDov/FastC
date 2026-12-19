@@ -2,6 +2,27 @@
 
 FastC is a fault-isolated C11 desktop application host, hot-reload runtime, widget toolkit, and standalone single-binary exporter targeting Linux, FreeBSD, Windows x64, and freestanding WebAssembly.
 
+## Applets
+
+Each applet lives under `apps/<name>/` with its own declarative `app.conf` manifest and documentation.
+
+### [Music Player](apps/musicplayer/README.md)
+
+Fast, zero-dependency desktop audio player with built-in WAV, FLAC, MP3, Ogg Vorbis, Opus, OPL3 MIDI, WebM, and M4A playback, per-track trim crops, structured tag search, customizable columns, live-preview themes, and Ed25519-signed delta auto-updates.
+
+- **[Download Latest Release](https://github.com/MunasheDov/FastC/releases)** (`musicplayer.exe` for Windows x64, `musicplayer` for Linux x64) · **[Features & Shortcuts →](apps/musicplayer/README.md)**
+
+[![Music Player](docs/screenshots/musicplayer.png)](apps/musicplayer/README.md)
+
+### Other Applets
+
+| Applet | Directory | Targets | Description |
+| :--- | :--- | :--- | :--- |
+| **Music Player** | [`apps/musicplayer/`](apps/musicplayer/README.md) | Linux x64, Windows x64 | Zero-dependency desktop audio player (`release = true`) |
+| **ManagerC** | [`apps/managerc/`](apps/managerc/) | FastC Host | Project browser, codebase treemap, decision review IDE & self-hosted update server plugin |
+| **Tetris** | [`apps/tetris/`](apps/tetris/) | Linux x64, Windows x64, WASM32 | Standalone & freestanding WebAssembly Tetris applet |
+| **Examples** | [`apps/demo/`](apps/demo/), [`apps/controlpad/`](apps/controlpad/), [`apps/features/`](apps/features/) | FastC Host, Standalone | Minimal widget, hot-reload, and fault-recovery showcase applets |
+
 ## Repository Layout
 
 ```text
@@ -12,7 +33,7 @@ FastC is a fault-isolated C11 desktop application host, hot-reload runtime, widg
 ├── include/                 # Public C11 headers (App, UI, Widgets, Media, Updater, Base)
 ├── host/                    # Supervised runtime, X11/D3D11/CPU renderers, media & updater services
 ├── export/                  # Zero-dependency standalone & freestanding WASM32 entrypoints
-├── third_party/             # Vendored C libraries (audio codecs, OPL3, Monocypher, zstd, stb, Unravel)
+├── third_party/             # Vendored C libraries (audio codecs, libopus, OPL3, Monocypher, zstd, stb, Unravel)
 ├── tools/                   # CLI utilities (fc_release, fc_update_server, prof_dump)
 ├── plugins/                 # Shared ManagerC/Host plugins (applet_preview, update_server, recorder, host_control)
 ├── apps/                    # Applets & examples (each configured declaratively via app.conf)
@@ -50,7 +71,7 @@ make wasm APP=tetris              # -> bin/tetris.wasm
 
 ### Testing & Gates
 ```bash
-make test-all                     # Build + run all 22 suites in parallel (logs test_timings.tsv)
+make test-all                     # Build + run all 23 suites in parallel (logs test_timings.tsv)
 ctest --preset native -j$(nproc)  # Run via CTest directly (-L unit|integration|gate, -R <name>)
 make lint                         # C style & platform-boundary static checker
 make gate                         # Layout, visual-effect, perf budget, clang & cross-target gates
@@ -73,7 +94,7 @@ description = Fast, zero-dependency desktop audio player
 
 ### Automated Per-Applet GitHub Releases
 - Pushing a `version =` bump in any `apps/<name>/app.conf` with `release = true` (or pushing tag `<name>-v<version>`, or triggering **Release Applets** manually) automatically builds, tests, signs, and publishes:
-  1. An immutable release `<name>-v<version>` with downloadable binaries and manifest.
+  1. An immutable release `<name>-v<version>` with clean, version-free downloadable binaries (`musicplayer.exe`, `musicplayer`).
   2. A rolling channel release `<name>-latest` serving `<name>-manifest.txt`, `.zst` payloads, and `zstd --patch-from` deltas at a permanent, collision-free URL:
      `https://github.com/<owner>/<repo>/releases/download/<name>-latest/<name>-manifest.txt`
 - **GitHub Actions Secrets (optional):**
