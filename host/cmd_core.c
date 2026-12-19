@@ -1861,6 +1861,55 @@ static int cmd_handle_input(const CmdCtx *ctx) {
         out_fmt(reply, "OK dropped=%u handled=%d\n", (unsigned)ndrops, handled);
         return 1;
     }
+    if (cstr_starts_with(cmd_line, "input drag-hover ")) {
+        const char *p = cmd_line + 17;
+        const char *ex = NULL, *ey = NULL;
+        i64 dx = cstr_parse_i64_prefix(p, &ex);
+        if (!ex || ex == p || *ex != ' ') {
+            out_fmt(reply, "ERR bad_args cmd=input_drag_hover expected=\"input drag-hover <x> <y> [path1|path2...]\"\n");
+            return 1;
+        }
+        while (*ex == ' ') ex++;
+        i64 dy = cstr_parse_i64_prefix(ex, &ey);
+        if (!ey || ey == ex) {
+            out_fmt(reply, "ERR bad_args cmd=input_drag_hover expected=\"input drag-hover <x> <y> [path1|path2...]\"\n");
+            return 1;
+        }
+        const char *rest = ey;
+        while (*rest == ' ') rest++;
+        char *paths[HOST_DROP_MAX];
+        u32 n = 0u;
+        if (rest[0]) {
+            const char *cur = rest;
+            while (*cur && n < HOST_DROP_MAX) {
+                const char *sep = cur;
+                while (*sep && *sep != '|') sep++;
+                usize len = (usize)(sep - cur);
+                while (len > 0u && cur[len - 1u] == ' ') len--;
+                if (len > 0u) {
+                    char *dup = (char *)os_mem_alloc(len + 1u);
+                    if (dup) {
+                        MemoryCopy(dup, cur, len);
+                        dup[len] = '\0';
+                        paths[n++] = dup;
+                    }
+                }
+                cur = (*sep == '|') ? (sep + 1) : sep;
+                while (*cur == ' ') cur++;
+            }
+        }
+        media_drag_hover_update((const char *const *)paths, n, 1, (f32)dx, (f32)dy);
+        for (u32 i = 0; i < n; ++i) os_mem_free(paths[i]);
+        g_rt.force_redraw = 1;
+        out_fmt(reply, "OK drag_hover=1 paths=%u x=%lld y=%lld\n", (unsigned)n, (i64)dx, (i64)dy);
+        return 1;
+    }
+    if (cstr_eq(cmd_line, "input drag-leave")) {
+        media_drag_hover_clear();
+        g_rt.force_redraw = 1;
+        out_fmt(reply, "OK drag_hover=0\n");
+        return 1;
+    }
     if (cstr_eq(cmd_line, "input verify-media")) {
         media_verify_presence();
         g_rt.force_redraw = 1;

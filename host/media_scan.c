@@ -1385,11 +1385,18 @@ void media_set_dir(const char *dir_path) {
     media_set_dir_internal(dir_path, 1);
 }
 
-/* Iteratively expand any dropped folders + loose audio files into a flat sorted list of full paths. */
-static u32 media_collect_dropped_audio(const char *const *paths, u32 count, char ***out_files) {
+/* Iteratively expand any dropped folders + loose audio files into a flat sorted list of full paths,
+ * optionally also collecting .sf2/.sf3 SoundFonts found inside dropped folders. */
+static u32 media_collect_dropped_items(const char *const *paths, u32 count,
+                                       char ***out_files,
+                                       char ***out_sfs, u32 *out_sf_count) {
     *out_files = NULL;
+    if (out_sfs) *out_sfs = NULL;
+    if (out_sf_count) *out_sf_count = 0u;
     char **files = NULL;
     u32 fcount = 0, fcap = 0;
+    char **sfs = NULL;
+    u32 scount = 0, scap = 0;
 
     for (u32 i = 0; i < count; ++i) {
         if (!paths[i] || !paths[i][0]) continue;
@@ -1472,6 +1479,19 @@ static u32 media_collect_dropped_audio(const char *const *paths, u32 count, char
                             }
                             char *dup = os_strdup(child);
                             if (dup) files[fcount++] = dup;
+                        } else if (out_sfs && cst.is_file && media_is_soundfont_filename(ename) && scount < 32u) {
+                            if (scount == scap) {
+                                u32 ncap = scap ? scap * 2u : 8u;
+                                char **grown = (char **)os_mem_realloc(sfs, (usize)ncap * sizeof(char *));
+                                if (grown) {
+                                    sfs = grown;
+                                    scap = ncap;
+                                }
+                            }
+                            if (scount < scap) {
+                                char *dup = os_strdup(child);
+                                if (dup) sfs[scount++] = dup;
+                            }
                         }
                     }
                     os_dir_close(d);
@@ -1495,7 +1515,223 @@ static u32 media_collect_dropped_audio(const char *const *paths, u32 count, char
         }
     }
     *out_files = files;
+    if (out_sfs) *out_sfs = sfs;
+    if (out_sf_count) *out_sf_count = scount;
     return fcount;
+}
+
+void media_drag_hover_clear(void) {
+    if (!g_media.initialized || !g_media.view) return;
+    os_mutex_lock(g_media.mu);
+    if (g_media.view->drag_hover_active) {
+        g_media.view->drag_hover_active = 0;
+        g_media.view->drag_hover_known = 0;
+        g_media.view->drag_hover_capped = 0;
+        g_media.view->drag_hover_items = 0u;
+        g_media.view->drag_hover_folders = 0u;
+        g_media.view->drag_hover_audio = 0u;
+        g_media.view->drag_hover_sf = 0u;
+        g_media.view->drag_hover_ignored = 0u;
+        g_media.view->drag_hover_audio_sample_n = 0u;
+        g_media.view->drag_hover_sf_sample_n = 0u;
+        g_media.view->drag_hover_first_folder[0] = '\0';
+        media_bump_view_rev();
+    }
+    os_mutex_unlock(g_media.mu);
+}
+
+void media_drag_hover_update(const char *const *paths, u32 count,
+                             b32 paths_changed, f32 x, f32 y) {
+    if (!g_media.initialized || !g_media.view) return;
+    if (!paths_changed) {
+        os_mutex_lock(g_media.mu);
+        g_media.view->drag_hover_active = 1;
+        g_media.view->drag_hover_x = x;
+        g_media.view->drag_hover_y = y;
+        media_bump_view_rev();
+        os_mutex_unlock(g_media.mu);
+        return;
+    }
+
+    b32 known = (paths && count > 0u) ? 1 : 0;
+    b32 capped = 0;
+    u32 folders = 0u;
+    u32 audio = 0u;
+    u32 sfs = 0u;
+    u32 ignored = 0u;
+    u32 audio_sn = 0u;
+    u32 sf_sn = 0u;
+    char first_folder[96];
+    char audio_samples[3][64];
+    char sf_samples[2][64];
+    first_folder[0] = '\0';
+    MemoryZero(audio_samples, sizeof(audio_samples));
+    MemoryZero(sf_samples, sizeof(sf_samples));
+
+    if (known) {
+        enum {
+            HOVER_MAX_DIRS    = 64,
+            HOVER_MAX_ENTRIES = 2048,
+            HOVER_MAX_DEPTH   = 6,
+        };
+        const u64 budget_ns = 12ULL * 1000ULL * 1000ULL;
+        u64 t0 = os_now_ns();
+        u32 total_entries = 0u;
+        u32 total_dirs = 0u;
+
+        for (u32 i = 0; i < count; ++i) {
+            if (!paths[i] || !paths[i][0]) continue;
+            char norm[OS_PATH_MAX], resolved[OS_PATH_MAX];
+            media_normalize_input_path(paths[i], norm, sizeof(norm));
+            if (!norm[0]) continue;
+            OsStat st;
+            if (!os_stat(norm, &st) || !st.exists) {
+                ignored++;
+                continue;
+            }
+            const char *canon = os_path_realpath(norm, resolved, sizeof(resolved)) ? resolved : norm;
+            if (st.is_file) {
+                const char *bn = media_basename(canon);
+                if (media_is_soundfont_filename(bn)) {
+                    sfs++;
+                    if (sf_sn < 2u) {
+                        media_sf_stem_from_path(canon, sf_samples[sf_sn], sizeof(sf_samples[sf_sn]));
+                        if (!sf_samples[sf_sn][0]) {
+                            s8_copy_z(s8_from_cstr(bn), sf_samples[sf_sn], sizeof(sf_samples[sf_sn]));
+                        }
+                        sf_sn++;
+                    }
+                } else if (media_detect_audio_format(bn) != MEDIA_FMT_UNKNOWN) {
+                    audio++;
+                    if (audio_sn < 3u) {
+                        s8_copy_z(s8_from_cstr(bn), audio_samples[audio_sn], sizeof(audio_samples[audio_sn]));
+                        audio_sn++;
+                    }
+                } else {
+                    ignored++;
+                }
+            } else if (st.is_dir) {
+                folders++;
+                if (!first_folder[0]) {
+                    const char *dn = media_basename(canon);
+                    s8_copy_z(s8_from_cstr(dn && dn[0] ? dn : canon), first_folder, sizeof(first_folder));
+                }
+                if (capped) continue;
+                MediaVisitedSet visited = {0};
+                media_visited_add(&visited, canon, &st);
+                u32 dir_cap = 32u, sp = 0u;
+                MediaDirStackItem *dir_stack =
+                    (MediaDirStackItem *)os_mem_alloc((usize)dir_cap * sizeof(*dir_stack));
+                if (dir_stack) {
+                    char *seed = os_strdup(canon);
+                    if (seed) {
+                        dir_stack[sp].path = seed;
+                        dir_stack[sp].depth = 0u;
+                        sp++;
+                    }
+                }
+                while (dir_stack && sp > 0u) {
+                    if (total_dirs >= HOVER_MAX_DIRS || total_entries >= HOVER_MAX_ENTRIES ||
+                        (os_now_ns() - t0) > budget_ns) {
+                        capped = 1;
+                        break;
+                    }
+                    total_dirs++;
+                    MediaDirStackItem item = dir_stack[--sp];
+                    char *cur = item.path;
+                    OsDir *d = os_dir_open(cur);
+                    if (d) {
+                        char ename[512];
+                        OsStat cst;
+                        while (os_dir_next_stat(d, ename, sizeof(ename), &cst)) {
+                            total_entries++;
+                            if (total_entries >= HOVER_MAX_ENTRIES || (os_now_ns() - t0) > budget_ns) {
+                                capped = 1;
+                                break;
+                            }
+                            if (ename[0] == '.' || !cst.exists) continue;
+                            if (cst.is_dir) {
+                                if (item.depth >= HOVER_MAX_DEPTH) continue;
+                                char child[OS_PATH_MAX];
+                                usize clen = (usize)cstr_len(cur);
+                                if (clen > 0u && cur[clen - 1u] == '/') {
+                                    if (cstr_fmt(child, sizeof(child), "%s%s", cur, ename) >= sizeof(child)) continue;
+                                } else {
+                                    if (cstr_fmt(child, sizeof(child), "%s/%s", cur, ename) >= sizeof(child)) continue;
+                                }
+                                if (!media_visited_add(&visited, child, &cst)) continue;
+                                if (sp == dir_cap && dir_cap < HOVER_MAX_DIRS) {
+                                    u32 ndc = dir_cap * 2u;
+                                    MediaDirStackItem *grown = (MediaDirStackItem *)os_mem_realloc(
+                                        dir_stack, (usize)ndc * sizeof(*grown));
+                                    if (grown) {
+                                        dir_stack = grown;
+                                        dir_cap = ndc;
+                                    }
+                                }
+                                if (sp < dir_cap) {
+                                    char *dup = os_strdup(child);
+                                    if (dup) {
+                                        dir_stack[sp].path = dup;
+                                        dir_stack[sp].depth = item.depth + 1u;
+                                        sp++;
+                                    }
+                                }
+                            } else if (cst.is_file) {
+                                if (media_is_soundfont_filename(ename)) {
+                                    sfs++;
+                                    if (sf_sn < 2u) {
+                                        media_sf_stem_from_path(ename, sf_samples[sf_sn], sizeof(sf_samples[sf_sn]));
+                                        if (!sf_samples[sf_sn][0]) {
+                                            s8_copy_z(s8_from_cstr(ename), sf_samples[sf_sn], sizeof(sf_samples[sf_sn]));
+                                        }
+                                        sf_sn++;
+                                    }
+                                } else if (media_detect_audio_format(ename) != MEDIA_FMT_UNKNOWN) {
+                                    audio++;
+                                    if (audio_sn < 3u) {
+                                        s8_copy_z(s8_from_cstr(ename), audio_samples[audio_sn], sizeof(audio_samples[audio_sn]));
+                                        audio_sn++;
+                                    }
+                                } else {
+                                    ignored++;
+                                }
+                            }
+                        }
+                        os_dir_close(d);
+                    }
+                    os_mem_free(cur);
+                }
+                while (dir_stack && sp > 0u) os_mem_free(dir_stack[--sp].path);
+                os_mem_free(dir_stack);
+                media_visited_free(&visited);
+            }
+        }
+    }
+
+    os_mutex_lock(g_media.mu);
+    MediaView *v = g_media.view;
+    v->drag_hover_active = 1;
+    v->drag_hover_known = known;
+    v->drag_hover_capped = capped;
+    v->drag_hover_items = count;
+    v->drag_hover_x = x;
+    v->drag_hover_y = y;
+    v->drag_hover_folders = folders;
+    v->drag_hover_audio = audio;
+    v->drag_hover_sf = sfs;
+    v->drag_hover_ignored = ignored;
+    v->drag_hover_audio_sample_n = audio_sn;
+    v->drag_hover_sf_sample_n = sf_sn;
+    s8_copy_z(s8_from_cstr(first_folder), v->drag_hover_first_folder, sizeof(v->drag_hover_first_folder));
+    for (u32 k = 0; k < 3u; ++k) {
+        s8_copy_z(s8_from_cstr(audio_samples[k]), v->drag_hover_audio_samples[k], sizeof(v->drag_hover_audio_samples[k]));
+    }
+    for (u32 k = 0; k < 2u; ++k) {
+        s8_copy_z(s8_from_cstr(sf_samples[k]), v->drag_hover_sf_samples[k], sizeof(v->drag_hover_sf_samples[k]));
+    }
+    media_bump_view_rev();
+    os_mutex_unlock(g_media.mu);
 }
 
 int media_handle_dropped_paths(const char *const *paths, u32 count,
@@ -1546,10 +1782,38 @@ int media_handle_dropped_paths(const char *const *paths, u32 count,
     /* Case 1: Dropped onto Playlist pane -> expand any folders + audio files and append to Playlist! */
     if (on_playlist) {
         char **audio_files = NULL;
-        u32 acount = media_collect_dropped_audio(paths, count, &audio_files);
+        char **dir_sfs = NULL;
+        u32 dir_sf_count = 0u;
+        u32 acount = media_collect_dropped_items(paths, count, &audio_files, &dir_sfs, &dir_sf_count);
+        b32 dir_sf_added = 0;
+        if (dir_sf_count > 0u) {
+            b32 sf_need_reload = 0;
+            os_mutex_lock(g_media.mu);
+            dir_sf_added = media_sf_handle_dropped_locked((const char *const *)dir_sfs, dir_sf_count,
+                                                          has_pos ? 1 : 0, drop_x, drop_y,
+                                                          &sf_need_reload);
+            if (dir_sf_added) {
+                if (sf_need_reload) media_hot_reload_active_midi_locked();
+                if (acount == 0u) {
+                    media_record_undo_point_locked(MEDIA_SNAP_STRUCTURAL);
+                    media_persist_state_locked();
+                    media_publish_view_locked();
+                }
+            }
+            os_mutex_unlock(g_media.mu);
+            for (u32 si = 0; si < dir_sf_count; ++si) os_mem_free(dir_sfs[si]);
+            os_mem_free(dir_sfs);
+        }
         if (acount == 0u) {
             os_mem_free(audio_files);
-            return 0;
+            if (!dir_sf_added) {
+                os_mutex_lock(g_media.mu);
+                media_set_toast_locked(MEDIA_TOAST_INFO,
+                                       "No supported audio or SoundFont files found", "", 0, -1.0f, -1.0f);
+                media_publish_view_locked();
+                os_mutex_unlock(g_media.mu);
+            }
+            return dir_sf_added ? 1 : 0;
         }
         u8 *scratch = (u8 *)os_mem_alloc(65536u);
         int mutated = 0;
@@ -1831,6 +2095,11 @@ int media_handle_dropped_paths(const char *const *paths, u32 count,
         os_mutex_unlock(g_media.mu);
         return 1;
     }
+    os_mutex_lock(g_media.mu);
+    media_set_toast_locked(MEDIA_TOAST_INFO,
+                           "No supported audio or SoundFont files found", "", 0, -1.0f, -1.0f);
+    media_publish_view_locked();
+    os_mutex_unlock(g_media.mu);
     return 0;
 }
 

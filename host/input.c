@@ -162,6 +162,78 @@ void host_clear_dropped_paths(void) {
     g_dropped_count = 0;
 }
 
+static char *g_hover_paths[HOST_DROP_MAX];
+static u32   g_hover_count = 0;
+static b32   g_hover_active = 0;
+static b32   g_hover_dirty = 0;
+static b32   g_hover_paths_changed = 0;
+static f32   g_hover_x = 0.0f;
+static f32   g_hover_y = 0.0f;
+
+static void host_drag_hover_free_paths(void) {
+    for (u32 i = 0; i < g_hover_count; ++i) {
+        os_mem_free(g_hover_paths[i]);
+        g_hover_paths[i] = NULL;
+    }
+    g_hover_count = 0;
+}
+
+void host_drag_hover_begin(const char *const *paths, u32 count, f32 x, f32 y) {
+    host_drag_hover_free_paths();
+    if (paths && count > 0u) {
+        u32 n = Min(count, (u32)HOST_DROP_MAX);
+        for (u32 i = 0; i < n; ++i) {
+            if (!paths[i] || !paths[i][0]) continue;
+            char *dup = os_strdup(paths[i]);
+            if (dup) g_hover_paths[g_hover_count++] = dup;
+        }
+    }
+    g_hover_active = 1;
+    g_hover_x = x;
+    g_hover_y = y;
+    g_hover_paths_changed = 1;
+    g_hover_dirty = 1;
+    g_rt.force_redraw = 1;
+}
+
+void host_drag_hover_move(f32 x, f32 y) {
+    if (!g_hover_active) {
+        g_hover_active = 1;
+        g_hover_paths_changed = 1;
+    }
+    if (g_hover_x != x || g_hover_y != y || g_hover_paths_changed) {
+        g_hover_x = x;
+        g_hover_y = y;
+        g_hover_dirty = 1;
+        g_rt.force_redraw = 1;
+    }
+}
+
+void host_drag_hover_end(void) {
+    if (!g_hover_active && g_hover_count == 0u) return;
+    host_drag_hover_free_paths();
+    g_hover_active = 0;
+    g_hover_paths_changed = 0;
+    g_hover_dirty = 1;
+    g_rt.force_redraw = 1;
+}
+
+b32 host_poll_drag_hover(b32 *out_active, b32 *out_paths_changed,
+                         f32 *out_x, f32 *out_y,
+                         const char *const **out_paths, u32 *out_count) {
+    if (!g_hover_dirty) return 0;
+    g_hover_dirty = 0;
+    b32 pc = g_hover_paths_changed;
+    g_hover_paths_changed = 0;
+    if (out_active) *out_active = g_hover_active;
+    if (out_paths_changed) *out_paths_changed = pc;
+    if (out_x) *out_x = g_hover_x;
+    if (out_y) *out_y = g_hover_y;
+    if (out_paths) *out_paths = (const char *const *)g_hover_paths;
+    if (out_count) *out_count = g_hover_count;
+    return 1;
+}
+
 static int g_window_focus_gained = 0;
 
 void host_note_window_focus(void) {

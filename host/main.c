@@ -556,11 +556,27 @@ static void host_run_event_loop(int launch, int mcp_stdio_on) {
         }
         if (!g_rt.running) break;
         {
+            b32 dh_active = 0, dh_paths_changed = 0;
+            f32 dh_x = 0.0f, dh_y = 0.0f;
+            const char *const *dh_paths = NULL;
+            u32 dh_count = 0u;
+            if (host_poll_drag_hover(&dh_active, &dh_paths_changed, &dh_x, &dh_y, &dh_paths, &dh_count)) {
+                if (dh_active) {
+                    media_drag_hover_update(dh_paths_changed ? dh_paths : NULL,
+                                            dh_paths_changed ? dh_count : 0u,
+                                            dh_paths_changed, dh_x, dh_y);
+                } else {
+                    media_drag_hover_clear();
+                }
+            }
+        }
+        {
             char *drops[HOST_DROP_MAX];
             u32 ndrops = host_take_dropped_paths(drops, HOST_DROP_MAX);
             if (ndrops > 0) {
                 f32 dx = 0.0f, dy = 0.0f;
                 int has_pos = host_take_drop_pos(&dx, &dy);
+                media_drag_hover_clear();
                 media_handle_dropped_paths((const char *const *)drops, ndrops, has_pos, dx, dy);
                 for (u32 di = 0; di < ndrops; ++di) os_mem_free(drops[di]);
             }

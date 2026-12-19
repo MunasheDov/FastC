@@ -280,6 +280,23 @@ typedef struct {
     b32  picker_fallback_default;  /* set_as_default for SoundFont */
     b32  native_picker_busy;
     u32  has_external_tracks;      /* 1 if any user-added external song exists in Library */
+
+    /* Live OS drag-hover preview state (updated on DragEnter/DragOver/DragLeave & XDND). */
+    b32  drag_hover_active;        /* 1 while dragging OS files/folders over window */
+    b32  drag_hover_known;         /* 1 if OS provided file paths during hover */
+    b32  drag_hover_capped;        /* 1 if folder preview hit safety cap (display "N+") */
+    u32  drag_hover_items;         /* top-level dragged item count */
+    f32  drag_hover_x;             /* logical cursor x */
+    f32  drag_hover_y;             /* logical cursor y */
+    u32  drag_hover_folders;       /* top-level folders */
+    u32  drag_hover_audio;         /* supported audio files (direct + inside folders) */
+    u32  drag_hover_sf;            /* .sf2/.sf3 SoundFonts (direct + inside folders) */
+    u32  drag_hover_ignored;       /* non-audio / non-SoundFont files that will be skipped */
+    u32  drag_hover_audio_sample_n;
+    u32  drag_hover_sf_sample_n;
+    char drag_hover_first_folder[96];
+    char drag_hover_audio_samples[3][64];
+    char drag_hover_sf_samples[2][64];
 } MediaView;
 
 typedef struct {

@@ -304,6 +304,12 @@ void        host_set_drop_pos(f32 x, f32 y);
 int         host_take_drop_pos(f32 *out_x, f32 *out_y);
 u32         host_take_dropped_paths(char **out_paths, u32 cap);
 void        host_clear_dropped_paths(void);
+void        host_drag_hover_begin(const char *const *paths, u32 count, f32 x, f32 y);
+void        host_drag_hover_move(f32 x, f32 y);
+void        host_drag_hover_end(void);
+b32         host_poll_drag_hover(b32 *out_active, b32 *out_paths_changed,
+                                 f32 *out_x, f32 *out_y,
+                                 const char *const **out_paths, u32 *out_count);
 void        host_note_window_focus(void);
 int         host_take_window_focus(void);
 void  jit_shutdown_all(void);

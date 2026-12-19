@@ -591,9 +591,10 @@ static Atom       g_atom_paste, g_paste_target;
 static Atom       g_atom_xdnd_aware, g_atom_xdnd_enter, g_atom_xdnd_pos;
 static Atom       g_atom_xdnd_status, g_atom_xdnd_leave, g_atom_xdnd_drop;
 static Atom       g_atom_xdnd_fin, g_atom_xdnd_sel, g_atom_xdnd_copy;
-static Atom       g_atom_uri_list, g_atom_xdnd_prop;
+static Atom       g_atom_uri_list, g_atom_xdnd_prop, g_atom_xdnd_hover_prop;
 static Window     g_xdnd_src = None;
 static int        g_xdnd_accept = 0;
+static int        g_xdnd_hover_requested = 0;
 static f32        g_xdnd_x = 0.0f;
 static f32        g_xdnd_y = 0.0f;
 static int        g_xdnd_has_pos = 0;
@@ -3249,6 +3250,7 @@ int backend_init(int headless, int win_w, int win_h) {
     g_atom_xdnd_copy   = XInternAtom(g_dpy, "XdndActionCopy", False);
     g_atom_uri_list    = XInternAtom(g_dpy, "text/uri-list", False);
     g_atom_xdnd_prop   = XInternAtom(g_dpy, "FASTC_XDND", False);
+    g_atom_xdnd_hover_prop = XInternAtom(g_dpy, "FASTC_XDND_HOVER", False);
     {
         Atom xdnd_ver = 5;
         XChangeProperty(g_dpy, g_win, g_atom_xdnd_aware, XA_ATOM, 32,
@@ -3716,8 +3718,75 @@ static void xdnd_send_finished(Window src, int accepted) {
     XFlush(g_dpy);
 }
 
+static u32 xdnd_parse_uri_list(const unsigned char *data, usize count, char **out_paths, u32 cap) {
+    if (!data || count == 0u || !out_paths || cap == 0u) return 0u;
+    u32 out_n = 0u;
+    const char *p = (const char *)data;
+    const char *end = p + count;
+    while (p < end && out_n < cap) {
+        while (p < end && (*p == '\r' || *p == '\n')) p++;
+        const char *ls = p;
+        while (p < end && *p != '\r' && *p != '\n') p++;
+        usize llen = (usize)(p - ls);
+        if (llen == 0u || ls[0] == '#') continue;
+        const char *body = NULL;
+        if (llen >= 7u && memcmp(ls, "file://", 7) == 0) {
+            body = ls + 7;
+            if ((usize)(p - body) >= 9u && memcmp(body, "localhost", 9) == 0 && body[9] == '/') {
+                body += 9;
+            }
+            if (body >= p || *body != '/') continue;
+        } else {
+            continue;
+        }
+        char path[OS_PATH_MAX];
+        usize out = 0u;
+        for (const char *q = body; q < p && out + 1u < sizeof(path); ++q) {
+            if (*q == '%' && q + 2 < p) {
+                int hi = hex_val((unsigned char)q[1]);
+                int lo = hex_val((unsigned char)q[2]);
+                if (hi >= 0 && lo >= 0) {
+                    path[out++] = (char)((hi << 4) | lo);
+                    q += 2;
+                    continue;
+                }
+            }
+            path[out++] = *q;
+        }
+        path[out] = '\0';
+        if (out > 0u) {
+            char *dup = os_strdup(path);
+            if (dup) out_paths[out_n++] = dup;
+        }
+    }
+    return out_n;
+}
+
+static void xdnd_receive_hover(const XSelectionEvent *ev) {
+    if (ev->property != g_atom_xdnd_hover_prop || g_xdnd_src == None) return;
+    Atom type;
+    int format;
+    usize count = 0u, remaining = 0u;
+    unsigned char *data = NULL;
+    if (XGetWindowProperty(g_dpy, g_win, g_atom_xdnd_hover_prop, 0, 16384,
+                           False, AnyPropertyType, &type, &format, &count, &remaining, &data) == Success &&
+        format == 8 && data && count > 0u) {
+        char *paths[HOST_DROP_MAX];
+        u32 n = xdnd_parse_uri_list(data, count, paths, HOST_DROP_MAX);
+        if (n > 0u) {
+            f32 hx = g_xdnd_has_pos ? g_xdnd_x : g_rt.in.mouse_pos.x;
+            f32 hy = g_xdnd_has_pos ? g_xdnd_y : g_rt.in.mouse_pos.y;
+            host_drag_hover_begin((const char *const *)paths, n, hx, hy);
+            for (u32 i = 0; i < n; ++i) os_mem_free(paths[i]);
+        }
+    }
+    if (data) XFree(data);
+    XDeleteProperty(g_dpy, g_win, g_atom_xdnd_hover_prop);
+}
+
 static void xdnd_receive_drop(const XSelectionEvent *ev) {
     int accepted = 0;
+    host_drag_hover_end();
     if (ev->property == g_atom_xdnd_prop) {
         Atom type;
         int format;
@@ -3725,45 +3794,14 @@ static void xdnd_receive_drop(const XSelectionEvent *ev) {
         unsigned char *data = NULL;
         if (XGetWindowProperty(g_dpy, g_win, g_atom_xdnd_prop, 0, 16384,
                                False, AnyPropertyType, &type, &format, &count, &remaining, &data) == Success &&
-            format == 8 && data && count > 0) {
+            format == 8 && data && count > 0u) {
             if (g_xdnd_has_pos) host_set_drop_pos(g_xdnd_x, g_xdnd_y);
-            const char *p = (const char *)data;
-            const char *end = p + count;
-            while (p < end) {
-                while (p < end && (*p == '\r' || *p == '\n')) p++;
-                const char *ls = p;
-                while (p < end && *p != '\r' && *p != '\n') p++;
-                usize llen = (usize)(p - ls);
-                if (llen == 0 || ls[0] == '#') continue;
-                const char *body = NULL;
-                if (llen >= 7 && memcmp(ls, "file://", 7) == 0) {
-                    body = ls + 7;
-                    if ((usize)(p - body) >= 9 && memcmp(body, "localhost", 9) == 0 && body[9] == '/') {
-                        body += 9;
-                    }
-                    if (body >= p || *body != '/') continue;
-                } else {
-                    continue;
-                }
-                char path[OS_PATH_MAX];
-                usize out = 0;
-                for (const char *q = body; q < p && out + 1 < sizeof(path); ++q) {
-                    if (*q == '%' && q + 2 < p) {
-                        int hi = hex_val((unsigned char)q[1]);
-                        int lo = hex_val((unsigned char)q[2]);
-                        if (hi >= 0 && lo >= 0) {
-                            path[out++] = (char)((hi << 4) | lo);
-                            q += 2;
-                            continue;
-                        }
-                    }
-                    path[out++] = *q;
-                }
-                path[out] = '\0';
-                if (out > 0) {
-                    host_push_dropped_path(path);
-                    accepted = 1;
-                }
+            char *paths[HOST_DROP_MAX];
+            u32 n = xdnd_parse_uri_list(data, count, paths, HOST_DROP_MAX);
+            for (u32 i = 0; i < n; ++i) {
+                host_push_dropped_path(paths[i]);
+                os_mem_free(paths[i]);
+                accepted = 1;
             }
         }
         if (data) XFree(data);
@@ -3772,6 +3810,7 @@ static void xdnd_receive_drop(const XSelectionEvent *ev) {
     xdnd_send_finished(g_xdnd_src, accepted);
     g_xdnd_src = None;
     g_xdnd_accept = 0;
+    g_xdnd_hover_requested = 0;
     g_xdnd_has_pos = 0;
 }
 
@@ -3800,6 +3839,7 @@ void backend_pump_events(void) {
                 } else if (ev.xclient.message_type == g_atom_xdnd_enter) {
                     g_xdnd_src = (Window)ev.xclient.data.l[0];
                     g_xdnd_accept = 0;
+                    g_xdnd_hover_requested = 0;
                     if (ev.xclient.data.l[1] & 1L) {
                         /* More than 3 types: query XdndTypeList on source window. */
                         Atom type;
@@ -3823,6 +3863,9 @@ void backend_pump_events(void) {
                             if ((Atom)ev.xclient.data.l[i] == g_atom_uri_list) g_xdnd_accept = 1;
                         }
                     }
+                    if (g_xdnd_accept) {
+                        host_drag_hover_begin(NULL, 0u, g_rt.in.mouse_pos.x, g_rt.in.mouse_pos.y);
+                    }
                 } else if (ev.xclient.message_type == g_atom_xdnd_pos) {
                     Window src = (Window)ev.xclient.data.l[0];
                     if (src != None) g_xdnd_src = src;
@@ -3835,12 +3878,27 @@ void backend_pump_events(void) {
                         g_xdnd_y = (f32)ly / g_dpi_scale;
                         g_xdnd_has_pos = 1;
                     }
+                    if (g_xdnd_accept) {
+                        host_drag_hover_move(g_xdnd_x, g_xdnd_y);
+                        if (!g_xdnd_hover_requested && g_xdnd_src != None) {
+                            g_xdnd_hover_requested = 1;
+                            Time t = (Time)ev.xclient.data.l[3];
+                            XDeleteProperty(g_dpy, g_win, g_atom_xdnd_hover_prop);
+                            XConvertSelection(g_dpy, g_atom_xdnd_sel, g_atom_uri_list,
+                                              g_atom_xdnd_hover_prop, g_win, t ? t : CurrentTime);
+                            XFlush(g_dpy);
+                        }
+                    }
                     xdnd_send_status(g_xdnd_src, g_xdnd_accept);
                 } else if (ev.xclient.message_type == g_atom_xdnd_leave) {
+                    host_drag_hover_end();
                     g_xdnd_src = None;
                     g_xdnd_accept = 0;
+                    g_xdnd_hover_requested = 0;
                     g_xdnd_has_pos = 0;
                 } else if (ev.xclient.message_type == g_atom_xdnd_drop) {
+                    host_drag_hover_end();
+                    g_xdnd_hover_requested = 0;
                     Window src = (Window)ev.xclient.data.l[0];
                     if (src != None) g_xdnd_src = src;
                     if (g_xdnd_accept && g_xdnd_src != None) {
@@ -4040,7 +4098,11 @@ void backend_pump_events(void) {
             }
             case SelectionNotify:
                 if (ev.xselection.selection == g_atom_xdnd_sel) {
-                    xdnd_receive_drop(&ev.xselection);
+                    if (ev.xselection.property == g_atom_xdnd_hover_prop) {
+                        xdnd_receive_hover(&ev.xselection);
+                    } else {
+                        xdnd_receive_drop(&ev.xselection);
+                    }
                 } else {
                     receive_paste(&ev.xselection);
                 }

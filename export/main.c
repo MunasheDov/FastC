@@ -51,6 +51,9 @@ typedef struct FastCAppMeta {
     i32             (*media_needs_minimized_sync)(void);
     i32             (*media_handle_dropped_paths)(const char *const *paths, u32 count,
                                                   i32 has_pos, f32 drop_x, f32 drop_y);
+    void            (*media_drag_hover_update)(const char *const *paths, u32 count,
+                                               b32 paths_changed, f32 x, f32 y);
+    void            (*media_drag_hover_clear)(void);
     void            (*media_poll_presence)(i32 minimized, i32 focus_gained);
 #ifndef _WIN32
     b32  (*mpris_init)(const char *identity, const MprisCallbacks *cb);
@@ -414,11 +417,29 @@ int main(int argc, char **argv) {
         backend_pump_events();
         if (!g_rt.running) break; /* Window manager requested close. */
         {
+            b32 dh_active = 0, dh_paths_changed = 0;
+            f32 dh_x = 0.0f, dh_y = 0.0f;
+            const char *const *dh_paths = NULL;
+            u32 dh_count = 0u;
+            if (host_poll_drag_hover(&dh_active, &dh_paths_changed, &dh_x, &dh_y, &dh_paths, &dh_count)) {
+                if (dh_active) {
+                    if (meta->media_drag_hover_update) {
+                        meta->media_drag_hover_update(dh_paths_changed ? dh_paths : NULL,
+                                                      dh_paths_changed ? dh_count : 0u,
+                                                      dh_paths_changed, dh_x, dh_y);
+                    }
+                } else {
+                    if (meta->media_drag_hover_clear) meta->media_drag_hover_clear();
+                }
+            }
+        }
+        {
             char *drops[HOST_DROP_MAX];
             u32 ndrops = host_take_dropped_paths(drops, HOST_DROP_MAX);
             if (ndrops > 0) {
                 f32 dx = 0.0f, dy = 0.0f;
                 int has_pos = host_take_drop_pos(&dx, &dy);
+                if (meta->media_drag_hover_clear) meta->media_drag_hover_clear();
                 if (meta->media_handle_dropped_paths) {
                     meta->media_handle_dropped_paths((const char *const *)drops, ndrops, has_pos, dx, dy);
                 }

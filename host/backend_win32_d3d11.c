@@ -2493,6 +2493,7 @@ static LRESULT CALLBACK win_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         }
         case WM_DROPFILES: {
+            host_drag_hover_end();
             HDROP hdrop = (HDROP)wp;
             POINT dpt = { 0, 0 };
             if (DragQueryPoint(hdrop, &dpt)) {
@@ -2566,6 +2567,223 @@ static LRESULT CALLBACK win_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 }
 
 /* ---- Backend Public API ---- */
+/* ---- Win32 OLE IDropTarget for live drag-hover preview (dynamic ole32.dll, zero extra DLL imports) ---- */
+typedef HRESULT (WINAPI *PFN_OleInitialize)(LPVOID);
+typedef void    (WINAPI *PFN_OleUninitialize)(void);
+typedef HRESULT (WINAPI *PFN_RegisterDragDrop)(HWND, IDropTarget *);
+typedef HRESULT (WINAPI *PFN_RevokeDragDrop)(HWND);
+typedef void    (WINAPI *PFN_ReleaseStgMedium)(STGMEDIUM *);
+
+static HMODULE              g_ole_mod = NULL;
+static PFN_OleUninitialize  g_ole_uninit = NULL;
+static PFN_RevokeDragDrop   g_ole_revoke_drop = NULL;
+static PFN_ReleaseStgMedium g_ole_release_stg = NULL;
+static int                  g_ole_init = 0;
+static int                  g_drop_registered = 0;
+
+static const GUID FC_IID_IUnknown = {
+    0x00000000u, 0x0000u, 0x0000u, { 0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46 }
+};
+static const GUID FC_IID_IDropTarget = {
+    0x00000122u, 0x0000u, 0x0000u, { 0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46 }
+};
+
+typedef struct {
+    IDropTarget iface;
+    u32         ref_count;
+} FcWinDropTarget;
+
+static void win_drop_screen_to_logical(POINTL pt, f32 *out_x, f32 *out_y) {
+    POINT cpt;
+    cpt.x = pt.x;
+    cpt.y = pt.y;
+    if (g_hwnd) ScreenToClient(g_hwnd, &cpt);
+    f32 s = (g_dpi_scale > 0.01f) ? g_dpi_scale : 1.0f;
+    if (out_x) *out_x = (f32)cpt.x / s;
+    if (out_y) *out_y = (f32)cpt.y / s;
+}
+
+static u32 win_extract_hdrop_paths(IDataObject *pDataObj, char **out_paths, u32 cap) {
+    if (!pDataObj || !out_paths || cap == 0u) return 0u;
+    FORMATETC fmt;
+    memset(&fmt, 0, sizeof(fmt));
+    fmt.cfFormat = CF_HDROP;
+    fmt.dwAspect = DVASPECT_CONTENT;
+    fmt.lindex = -1;
+    fmt.tymed = TYMED_HGLOBAL;
+    STGMEDIUM stg;
+    memset(&stg, 0, sizeof(stg));
+    if (FAILED(IDataObject_GetData(pDataObj, &fmt, &stg))) return 0u;
+    u32 out_n = 0u;
+    if (stg.tymed == TYMED_HGLOBAL && stg.hGlobal) {
+        HDROP hdrop = (HDROP)GlobalLock(stg.hGlobal);
+        if (hdrop) {
+            UINT count = DragQueryFileW(hdrop, 0xFFFFFFFFu, NULL, 0);
+            for (UINT i = 0; i < count && out_n < cap; ++i) {
+                UINT wlen = DragQueryFileW(hdrop, i, NULL, 0);
+                if (wlen == 0u || wlen >= 4096u) continue;
+                wchar_t wbuf[4096];
+                if (DragQueryFileW(hdrop, i, wbuf, (UINT)ArrayCount(wbuf)) > 0u) {
+                    char u8buf[OS_PATH_MAX];
+                    int n = WideCharToMultiByte(CP_UTF8, 0, wbuf, -1, u8buf, (int)sizeof(u8buf), NULL, NULL);
+                    if (n > 1) {
+                        char *dup = os_strdup(u8buf);
+                        if (dup) out_paths[out_n++] = dup;
+                    }
+                }
+            }
+            GlobalUnlock(stg.hGlobal);
+        }
+    }
+    if (g_ole_release_stg) g_ole_release_stg(&stg);
+    else if (stg.pUnkForRelease) IUnknown_Release(stg.pUnkForRelease);
+    else if (stg.tymed == TYMED_HGLOBAL && stg.hGlobal) GlobalFree(stg.hGlobal);
+    return out_n;
+}
+
+static HRESULT STDMETHODCALLTYPE fc_dt_query_interface(IDropTarget *self, REFIID riid, void **ppv) {
+    if (!ppv) return E_POINTER;
+    if (memcmp(riid, &FC_IID_IUnknown, sizeof(GUID)) == 0 ||
+        memcmp(riid, &FC_IID_IDropTarget, sizeof(GUID)) == 0) {
+        *ppv = self;
+        IDropTarget_AddRef(self);
+        return S_OK;
+    }
+    *ppv = NULL;
+    return E_NOINTERFACE;
+}
+
+static ULONG STDMETHODCALLTYPE fc_dt_add_ref(IDropTarget *self) {
+    FcWinDropTarget *dt = (FcWinDropTarget *)self;
+    return (ULONG)(++dt->ref_count);
+}
+
+static ULONG STDMETHODCALLTYPE fc_dt_release(IDropTarget *self) {
+    FcWinDropTarget *dt = (FcWinDropTarget *)self;
+    if (dt->ref_count > 1u) dt->ref_count--;
+    return (ULONG)dt->ref_count;
+}
+
+static HRESULT STDMETHODCALLTYPE fc_dt_drag_enter(IDropTarget *self, IDataObject *pDataObj,
+                                                  DWORD grfKeyState, POINTL pt, DWORD *pdwEffect) {
+    (void)self;
+    (void)grfKeyState;
+    f32 lx = 0.0f, ly = 0.0f;
+    win_drop_screen_to_logical(pt, &lx, &ly);
+    char *paths[HOST_DROP_MAX];
+    u32 n = win_extract_hdrop_paths(pDataObj, paths, HOST_DROP_MAX);
+    if (n > 0u) {
+        host_drag_hover_begin((const char *const *)paths, n, lx, ly);
+        for (u32 i = 0; i < n; ++i) os_mem_free(paths[i]);
+        if (pdwEffect) {
+            *pdwEffect = (*pdwEffect & DROPEFFECT_COPY) ? DROPEFFECT_COPY
+                       : (*pdwEffect & DROPEFFECT_LINK) ? DROPEFFECT_LINK : DROPEFFECT_COPY;
+        }
+    } else {
+        if (pdwEffect) *pdwEffect = DROPEFFECT_NONE;
+    }
+    return S_OK;
+}
+
+static HRESULT STDMETHODCALLTYPE fc_dt_drag_over(IDropTarget *self, DWORD grfKeyState,
+                                                 POINTL pt, DWORD *pdwEffect) {
+    (void)self;
+    (void)grfKeyState;
+    f32 lx = 0.0f, ly = 0.0f;
+    win_drop_screen_to_logical(pt, &lx, &ly);
+    host_drag_hover_move(lx, ly);
+    if (pdwEffect) {
+        *pdwEffect = (*pdwEffect & DROPEFFECT_COPY) ? DROPEFFECT_COPY
+                   : (*pdwEffect & DROPEFFECT_LINK) ? DROPEFFECT_LINK : DROPEFFECT_COPY;
+    }
+    return S_OK;
+}
+
+static HRESULT STDMETHODCALLTYPE fc_dt_drag_leave(IDropTarget *self) {
+    (void)self;
+    host_drag_hover_end();
+    return S_OK;
+}
+
+static HRESULT STDMETHODCALLTYPE fc_dt_drop(IDropTarget *self, IDataObject *pDataObj,
+                                            DWORD grfKeyState, POINTL pt, DWORD *pdwEffect) {
+    (void)self;
+    (void)grfKeyState;
+    host_drag_hover_end();
+    f32 lx = 0.0f, ly = 0.0f;
+    win_drop_screen_to_logical(pt, &lx, &ly);
+    char *paths[HOST_DROP_MAX];
+    u32 n = win_extract_hdrop_paths(pDataObj, paths, HOST_DROP_MAX);
+    if (n > 0u) {
+        host_set_drop_pos(lx, ly);
+        for (u32 i = 0; i < n; ++i) {
+            host_push_dropped_path(paths[i]);
+            os_mem_free(paths[i]);
+        }
+        if (pdwEffect) *pdwEffect = DROPEFFECT_COPY;
+    } else {
+        if (pdwEffect) *pdwEffect = DROPEFFECT_NONE;
+    }
+    return S_OK;
+}
+
+static IDropTargetVtbl g_fc_drop_target_vtbl = {
+    fc_dt_query_interface,
+    fc_dt_add_ref,
+    fc_dt_release,
+    fc_dt_drag_enter,
+    fc_dt_drag_over,
+    fc_dt_drag_leave,
+    fc_dt_drop
+};
+
+static FcWinDropTarget g_fc_drop_target = {
+    { &g_fc_drop_target_vtbl },
+    1u
+};
+
+static void win_drop_target_init(HWND hwnd) {
+    g_drop_registered = 0;
+    if (!g_ole_mod) g_ole_mod = LoadLibraryW(L"ole32.dll");
+    if (g_ole_mod) {
+        PFN_OleInitialize fn_init = (PFN_OleInitialize)(void *)GetProcAddress(g_ole_mod, "OleInitialize");
+        g_ole_uninit = (PFN_OleUninitialize)(void *)GetProcAddress(g_ole_mod, "OleUninitialize");
+        PFN_RegisterDragDrop fn_reg = (PFN_RegisterDragDrop)(void *)GetProcAddress(g_ole_mod, "RegisterDragDrop");
+        g_ole_revoke_drop = (PFN_RevokeDragDrop)(void *)GetProcAddress(g_ole_mod, "RevokeDragDrop");
+        g_ole_release_stg = (PFN_ReleaseStgMedium)(void *)GetProcAddress(g_ole_mod, "ReleaseStgMedium");
+        if (fn_init && fn_reg) {
+            HRESULT hr_ole = fn_init(NULL);
+            if (hr_ole == S_OK || hr_ole == S_FALSE) {
+                g_ole_init = 1;
+                if (SUCCEEDED(fn_reg(hwnd, &g_fc_drop_target.iface))) {
+                    g_drop_registered = 1;
+                }
+            }
+        }
+    }
+    if (!g_drop_registered) {
+        DragAcceptFiles(hwnd, TRUE);
+    }
+}
+
+static void win_drop_target_shutdown(HWND hwnd) {
+    if (g_drop_registered && hwnd && g_ole_revoke_drop) {
+        g_ole_revoke_drop(hwnd);
+        g_drop_registered = 0;
+    }
+    if (g_ole_init && g_ole_uninit) {
+        g_ole_uninit();
+        g_ole_init = 0;
+    }
+    if (g_ole_mod) {
+        FreeLibrary(g_ole_mod);
+        g_ole_mod = NULL;
+    }
+    g_ole_uninit = NULL;
+    g_ole_revoke_drop = NULL;
+    g_ole_release_stg = NULL;
+}
+
 int backend_init(int headless, int win_w, int win_h) {
     g_headless = headless;
     g_dpi_scale = 1.0f;
@@ -2696,7 +2914,7 @@ int backend_init(int headless, int win_w, int win_h) {
         MessageBoxW(NULL, L"Failed to create application window.", L"FastC Error", MB_OK | MB_ICONERROR);
         return 0;
     }
-    DragAcceptFiles(g_hwnd, TRUE);
+    win_drop_target_init(g_hwnd);
     g_dpi_scale = win_query_dpi_scale(g_hwnd);
 
     /* Opt into Windows 10/11 dark title bar without hard-linking dwmapi.dll. */
@@ -2765,6 +2983,7 @@ void backend_shutdown(void) {
         sw_release_dib();
         win_taskbar_release();
         if (g_hwnd) {
+            win_drop_target_shutdown(g_hwnd);
             DestroyWindow(g_hwnd);
             g_hwnd = NULL;
         }
