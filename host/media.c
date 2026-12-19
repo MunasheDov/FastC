@@ -127,6 +127,7 @@ typedef struct {
     u32           *shuffle_order;
     u32            shuffle_len;
     u32            shuffle_pos;
+    u32            shuffle_source;
     u32            shuffle_rng;
 
     /* Dynamic undo/redo snapshots (arbitrary playlist/crop count). */
@@ -468,15 +469,24 @@ static void rebuild_filtered_sorted_locked(void) {
     }
 }
 
-/* ---- Dynamic No-Repeat Shuffle Bag ----
- * anchor_first=1: places ref_pl_idx at slot 0 (currently playing track; Next visits 1..n-1).
- * anchor_first=0: excludes ref_pl_idx from slot 0 (fresh bag wrap; avoids back-to-back repeat). */
-static void rebuild_shuffle_bag_locked(i32 ref_pl_idx, b32 anchor_first) {
-    u32 n = g_media.playlist_count;
+static i32 active_library_filtered_idx_locked(void) {
+    if (g_media.active_track_id < 0) return -1;
+    for (u32 i = 0; i < g_media.filtered_count; ++i) {
+        if (g_media.filtered[i] == (u32)g_media.active_track_id) return (i32)i;
+    }
+    return -1;
+}
+
+/* ---- Dynamic No-Repeat Shuffle Bag (supports both Playlist and Library) ----
+ * anchor_first=1: places ref_idx at slot 0 (currently playing track; Next visits 1..n-1).
+ * anchor_first=0: excludes ref_idx from slot 0 (fresh bag wrap; avoids back-to-back repeat). */
+static void rebuild_shuffle_bag_locked(u32 source, i32 ref_idx, b32 anchor_first) {
+    u32 n = (source == MEDIA_SOURCE_LIBRARY) ? g_media.filtered_count : g_media.playlist_count;
     os_mem_free(g_media.shuffle_order);
     g_media.shuffle_order = NULL;
     g_media.shuffle_len = 0;
     g_media.shuffle_pos = 0;
+    g_media.shuffle_source = source;
     if (n == 0u) return;
     g_media.shuffle_order = (u32 *)os_mem_alloc((usize)n * sizeof(u32));
     if (!g_media.shuffle_order) return;
@@ -487,17 +497,17 @@ static void rebuild_shuffle_bag_locked(i32 ref_pl_idx, b32 anchor_first) {
         g_media.shuffle_order[i] = g_media.shuffle_order[j];
         g_media.shuffle_order[j] = tmp;
     }
-    if (ref_pl_idx >= 0 && (u32)ref_pl_idx < n && n > 1u) {
+    if (ref_idx >= 0 && (u32)ref_idx < n && n > 1u) {
         if (anchor_first) {
             for (u32 i = 0; i < n; ++i) {
-                if (g_media.shuffle_order[i] == (u32)ref_pl_idx) {
+                if (g_media.shuffle_order[i] == (u32)ref_idx) {
                     u32 tmp = g_media.shuffle_order[0];
                     g_media.shuffle_order[0] = g_media.shuffle_order[i];
                     g_media.shuffle_order[i] = tmp;
                     break;
                 }
             }
-        } else if (g_media.shuffle_order[0] == (u32)ref_pl_idx) {
+        } else if (g_media.shuffle_order[0] == (u32)ref_idx) {
             u32 tmp = g_media.shuffle_order[0];
             g_media.shuffle_order[0] = g_media.shuffle_order[n - 1u];
             g_media.shuffle_order[n - 1u] = tmp;
@@ -781,7 +791,11 @@ static void restore_undo_snap_locked(i32 idx) {
     }
     g_media.undo_cursor = idx;
     rebind_playlist_ids_locked();
-    rebuild_shuffle_bag_locked(g_media.playlist_playing_idx, 1);
+    if (g_media.play_source == MEDIA_SOURCE_LIBRARY) {
+        rebuild_shuffle_bag_locked(MEDIA_SOURCE_LIBRARY, active_library_filtered_idx_locked(), 1);
+    } else {
+        rebuild_shuffle_bag_locked(MEDIA_SOURCE_PLAYLIST, g_media.playlist_playing_idx, 1);
+    }
     persist_state_locked();
 
     /* Re-apply active track's crop immediately to live audio thread and UI telemetry. */
@@ -971,68 +985,77 @@ static void queue_open_track_locked(u32 tid, u32 source, i32 pl_idx, f32 start_o
     os_cond_signal(g_media.cv);
 }
 
-static void advance_playlist_locked(int direction, int from_eof) {
-    if (g_media.play_source != MEDIA_SOURCE_PLAYLIST || g_media.playlist_count == 0u) {
-        if (from_eof && g_media.loop_mode == MEDIA_LOOP_ONE && g_media.active_track_id >= 0) {
-            queue_open_track_locked((u32)g_media.active_track_id, g_media.play_source,
-                                    g_media.playlist_playing_idx, -1.0f);
-        }
-        return;
-    }
-    if (from_eof && g_media.loop_mode == MEDIA_LOOP_ONE && g_media.playlist_playing_idx >= 0) {
-        i32 tid = g_media.playlist[g_media.playlist_playing_idx].track_id;
-        if (tid >= 0) {
-            queue_open_track_locked((u32)tid, MEDIA_SOURCE_PLAYLIST, g_media.playlist_playing_idx, -1.0f);
+static void advance_track_locked(int direction, int from_eof) {
+    u32 src = g_media.play_source;
+    if (from_eof && g_media.loop_mode == MEDIA_LOOP_ONE && g_media.active_track_id >= 0) {
+        if (src == MEDIA_SOURCE_PLAYLIST && g_media.playlist_playing_idx >= 0 &&
+            (u32)g_media.playlist_playing_idx < g_media.playlist_count) {
+            i32 tid = g_media.playlist[g_media.playlist_playing_idx].track_id;
+            if (tid >= 0) {
+                queue_open_track_locked((u32)tid, MEDIA_SOURCE_PLAYLIST, g_media.playlist_playing_idx, -1.0f);
+            }
+        } else if ((u32)g_media.active_track_id < g_media.track_count) {
+            queue_open_track_locked((u32)g_media.active_track_id, src, g_media.playlist_playing_idx, -1.0f);
         }
         return;
     }
 
-    u32 n = g_media.playlist_count;
-    i32 next_pl = -1;
+    if (src != MEDIA_SOURCE_PLAYLIST && src != MEDIA_SOURCE_LIBRARY) return;
+    u32 n = (src == MEDIA_SOURCE_PLAYLIST) ? g_media.playlist_count : g_media.filtered_count;
+    if (n == 0u) return;
+
+    i32 cur = (src == MEDIA_SOURCE_PLAYLIST) ? g_media.playlist_playing_idx : active_library_filtered_idx_locked();
+    i32 next_idx = -1;
     if (g_media.shuffle) {
-        if (g_media.shuffle_len != n || !g_media.shuffle_order) {
-            rebuild_shuffle_bag_locked(g_media.playlist_playing_idx, 1);
+        if (g_media.shuffle_source != src || g_media.shuffle_len != n || !g_media.shuffle_order) {
+            rebuild_shuffle_bag_locked(src, cur, 1);
         }
         if (direction >= 0) {
             g_media.shuffle_pos++;
             if (g_media.shuffle_pos >= g_media.shuffle_len) {
                 if (g_media.loop_mode == MEDIA_LOOP_ALL || !from_eof) {
-                    rebuild_shuffle_bag_locked(g_media.playlist_playing_idx, 0);
+                    rebuild_shuffle_bag_locked(src, cur, 0);
                 } else {
                     return;
                 }
             }
             if (g_media.shuffle_order && g_media.shuffle_pos < g_media.shuffle_len) {
-                next_pl = (i32)g_media.shuffle_order[g_media.shuffle_pos];
+                next_idx = (i32)g_media.shuffle_order[g_media.shuffle_pos];
             }
         } else {
             if (g_media.shuffle_pos > 0u) g_media.shuffle_pos--;
             else if (g_media.shuffle_len > 0u) g_media.shuffle_pos = g_media.shuffle_len - 1u;
             if (g_media.shuffle_order && g_media.shuffle_pos < g_media.shuffle_len) {
-                next_pl = (i32)g_media.shuffle_order[g_media.shuffle_pos];
+                next_idx = (i32)g_media.shuffle_order[g_media.shuffle_pos];
             }
         }
     } else {
-        i32 cur = g_media.playlist_playing_idx;
         if (cur < 0) cur = 0;
         if (direction >= 0) {
-            if ((u32)(cur + 1) < n) next_pl = cur + 1;
-            else if (g_media.loop_mode == MEDIA_LOOP_ALL || !from_eof) next_pl = 0;
+            if ((u32)(cur + 1) < n) next_idx = cur + 1;
+            else if (g_media.loop_mode == MEDIA_LOOP_ALL || !from_eof) next_idx = 0;
             else return;
         } else {
-            if (cur > 0) next_pl = cur - 1;
-            else next_pl = (i32)(n - 1u);
+            if (cur > 0) next_idx = cur - 1;
+            else next_idx = (i32)(n - 1u);
         }
     }
 
-    /* Skip any missing files cleanly (bounded by n). */
-    for (u32 tries = 0; tries < n && next_pl >= 0; ++tries) {
-        i32 tid = g_media.playlist[next_pl].track_id;
-        if (tid >= 0 && (u32)tid < g_media.track_count) {
-            queue_open_track_locked((u32)tid, MEDIA_SOURCE_PLAYLIST, next_pl, -1.0f);
-            return;
+    if (src == MEDIA_SOURCE_PLAYLIST) {
+        /* Skip any missing files cleanly (bounded by n). */
+        for (u32 tries = 0; tries < n && next_idx >= 0; ++tries) {
+            i32 tid = g_media.playlist[next_idx].track_id;
+            if (tid >= 0 && (u32)tid < g_media.track_count) {
+                queue_open_track_locked((u32)tid, MEDIA_SOURCE_PLAYLIST, next_idx, -1.0f);
+                return;
+            }
+            next_idx = (i32)(((u32)next_idx + 1u) % n);
         }
-        next_pl = (i32)(((u32)next_pl + 1u) % n);
+    } else if (next_idx >= 0 && (u32)next_idx < g_media.filtered_count) {
+        u32 tid = g_media.filtered[next_idx];
+        if (tid < g_media.track_count) {
+            queue_open_track_locked(tid, MEDIA_SOURCE_LIBRARY, -1, -1.0f);
+        }
     }
 }
 
@@ -1460,7 +1483,7 @@ static void media_playback_thread(void *arg) {
             if (hit_end) {
                 is_playing = 0;
                 g_media.view->playing = 0;
-                advance_playlist_locked(+1, 1);
+                advance_track_locked(+1, 1);
             }
             os_mutex_unlock(g_media.mu);
             bump_view_rev();
@@ -1573,6 +1596,9 @@ void media_play_library_row(u32 filtered_idx) {
     os_mutex_lock(g_media.mu);
     if (filtered_idx < g_media.filtered_count) {
         u32 tid = g_media.filtered[filtered_idx];
+        if (g_media.shuffle) {
+            rebuild_shuffle_bag_locked(MEDIA_SOURCE_LIBRARY, (i32)filtered_idx, 1);
+        }
         queue_open_track_locked(tid, MEDIA_SOURCE_LIBRARY, -1, -1.0f);
     }
     os_mutex_unlock(g_media.mu);
@@ -1585,7 +1611,7 @@ void media_play_playlist_row(u32 pl_idx) {
         i32 tid = g_media.playlist[pl_idx].track_id;
         if (tid >= 0 && (u32)tid < g_media.track_count) {
             if (g_media.shuffle) {
-                rebuild_shuffle_bag_locked((i32)pl_idx, 1);
+                rebuild_shuffle_bag_locked(MEDIA_SOURCE_PLAYLIST, (i32)pl_idx, 1);
             }
             queue_open_track_locked((u32)tid, MEDIA_SOURCE_PLAYLIST, (i32)pl_idx, -1.0f);
         }
@@ -1640,9 +1666,10 @@ void media_to_start(void) {
     if (!g_media.initialized) return;
     os_mutex_lock(g_media.mu);
     f32 cs = g_media.view->crop_start_sec;
-    if (g_media.play_source == MEDIA_SOURCE_PLAYLIST &&
-        g_media.view->position_sec <= cs + 2.0f && g_media.playlist_count > 1u) {
-        advance_playlist_locked(-1, 0);
+    if (g_media.view->position_sec <= cs + 2.0f &&
+        ((g_media.play_source == MEDIA_SOURCE_PLAYLIST && g_media.playlist_count > 1u) ||
+         (g_media.play_source == MEDIA_SOURCE_LIBRARY && g_media.filtered_count > 1u))) {
+        advance_track_locked(-1, 0);
     } else if (g_media.view->has_track) {
         g_media.cmd_seek_sec = cs;
         g_media.cmd_mask |= MEDIA_CMD_BIT_SEEK;
@@ -1656,8 +1683,9 @@ void media_to_start(void) {
 void media_to_end(void) {
     if (!g_media.initialized) return;
     os_mutex_lock(g_media.mu);
-    if (g_media.play_source == MEDIA_SOURCE_PLAYLIST && g_media.playlist_count > 0u) {
-        advance_playlist_locked(+1, 0);
+    if ((g_media.play_source == MEDIA_SOURCE_PLAYLIST && g_media.playlist_count > 0u) ||
+        (g_media.play_source == MEDIA_SOURCE_LIBRARY && g_media.filtered_count > 0u)) {
+        advance_track_locked(+1, 0);
     } else if (g_media.view->has_track) {
         f32 ce = (g_media.view->crop_end_sec > g_media.view->crop_start_sec + 0.05f)
             ? g_media.view->crop_end_sec : g_media.view->duration_sec;
@@ -1684,7 +1712,13 @@ void media_set_shuffle(b32 shuffle) {
     if (!g_media.initialized) return;
     os_mutex_lock(g_media.mu);
     g_media.shuffle = shuffle ? 1 : 0;
-    if (g_media.shuffle) rebuild_shuffle_bag_locked(g_media.playlist_playing_idx, 1);
+    if (g_media.shuffle) {
+        if (g_media.play_source == MEDIA_SOURCE_LIBRARY) {
+            rebuild_shuffle_bag_locked(MEDIA_SOURCE_LIBRARY, active_library_filtered_idx_locked(), 1);
+        } else {
+            rebuild_shuffle_bag_locked(MEDIA_SOURCE_PLAYLIST, g_media.playlist_playing_idx, 1);
+        }
+    }
     persist_state_locked();
     publish_view_locked();
     os_mutex_unlock(g_media.mu);
@@ -1754,7 +1788,9 @@ void media_playlist_add_lib_row(u32 filtered_idx) {
         }
         if (!dup) {
             push_playlist_entry_locked(t->relpath, t->content_hash, (i32)tid);
-            if (g_media.shuffle) rebuild_shuffle_bag_locked(g_media.playlist_playing_idx, 1);
+            if (g_media.shuffle && g_media.play_source == MEDIA_SOURCE_PLAYLIST) {
+                rebuild_shuffle_bag_locked(MEDIA_SOURCE_PLAYLIST, g_media.playlist_playing_idx, 1);
+            }
             mark_mutated_locked();
         }
     }
@@ -1772,7 +1808,9 @@ void media_playlist_remove_row(u32 pl_idx) {
         g_media.playlist_count--;
         if (g_media.playlist_playing_idx == (i32)pl_idx) g_media.playlist_playing_idx = -1;
         else if (g_media.playlist_playing_idx > (i32)pl_idx) g_media.playlist_playing_idx--;
-        if (g_media.shuffle) rebuild_shuffle_bag_locked(g_media.playlist_playing_idx, 1);
+        if (g_media.shuffle && g_media.play_source == MEDIA_SOURCE_PLAYLIST) {
+            rebuild_shuffle_bag_locked(MEDIA_SOURCE_PLAYLIST, g_media.playlist_playing_idx, 1);
+        }
         mark_mutated_locked();
     }
     os_mutex_unlock(g_media.mu);
@@ -1808,7 +1846,9 @@ void media_playlist_clear(void) {
         g_media.playlist_count = g_media.playlist_cap = 0;
         g_media.playlist_playing_idx = -1;
         g_media.pl_offset = 0;
-        rebuild_shuffle_bag_locked(-1, 0);
+        if (g_media.play_source == MEDIA_SOURCE_PLAYLIST) {
+            rebuild_shuffle_bag_locked(MEDIA_SOURCE_PLAYLIST, -1, 0);
+        }
         mark_mutated_locked();
     }
     os_mutex_unlock(g_media.mu);

@@ -1212,7 +1212,7 @@ void draw(App *app, AppState *st) {
     lib_title->flags |= UI_BOLD | UI_ELLIPSIS;
     lib_title->color = src_is_lib ? draw_color(176, 228, 255, 255) : th->text;
     if (src_is_lib) {
-        UIWidget *badge = ui_label(app, "mp_lib_badge", "SINGLE");
+        UIWidget *badge = ui_label(app, "mp_lib_badge", "LIBRARY");
         badge->height = ui_px(20);
         badge->flags |= UI_BOLD;
         badge->color = draw_color(134, 224, 192, 255);
@@ -2056,7 +2056,7 @@ void draw(App *app, AppState *st) {
     btn_start->icon = UI_ICON_SKIP_PREV;
     btn_start->width = ui_px(30);
     btn_start->height = ui_px(26);
-    btn_start->tooltip = "Previous / Restart  (Home)\nJump to track start, or previous playlist track within 2s";
+    btn_start->tooltip = "Previous / Restart  (Home)";
     if (modal_open) btn_start->flags |= UI_DISABLED;
     if (!modal_open && ui_clicked(app, btn_start) && m->to_start) m->to_start();
 
@@ -2099,7 +2099,7 @@ void draw(App *app, AppState *st) {
     btn_end->icon = UI_ICON_SKIP_NEXT;
     btn_end->width = ui_px(30);
     btn_end->height = ui_px(26);
-    btn_end->tooltip = "Next Track / End  (End)\nAdvance playlist, or jump near end of single track";
+    btn_end->tooltip = "Next Track  (End)";
     if (modal_open) btn_end->flags |= UI_DISABLED;
     if (!modal_open && ui_clicked(app, btn_end) && m->to_end) m->to_end();
 
@@ -2111,9 +2111,9 @@ void draw(App *app, AppState *st) {
     DrawColor active_ico = mp_oklab(0.78f, -0.08f, -0.08f, 255);
 
     static const char *const LOOP_TIPS[3] = {
-        "Repeat: Off  (L)\nCycle repeat mode (Off / All / One)",
-        "Repeat: All  (L)\nLoop entire playlist",
-        "Repeat: One  (L)\nRepeat current track"
+        "Repeat: Off  (L)",
+        "Repeat: All  (L)",
+        "Repeat: One  (L)"
     };
     UIWidget *btn_loop = ui_button(app, "mp_loop", "");
     ui_apply_role(btn_loop, st->loop_mode ? UI_ROLE_SECONDARY : UI_ROLE_QUIET);
@@ -2136,9 +2136,7 @@ void draw(App *app, AppState *st) {
     btn_shuf->width = ui_px(30);
     btn_shuf->height = ui_px(26);
     if (st->shuffle) btn_shuf->color = active_ico;
-    btn_shuf->tooltip = st->shuffle
-        ? "Shuffle: On  (S)\nRandom no-repeat order without reordering playlist"
-        : "Shuffle: Off  (S)\nRandom no-repeat order without reordering playlist";
+    btn_shuf->tooltip = st->shuffle ? "Shuffle: On  (S)" : "Shuffle: Off  (S)";
     if (modal_open) btn_shuf->flags |= UI_DISABLED;
     if (!modal_open && ui_clicked(app, btn_shuf)) {
         undo_push(app, &st->shuffle, sizeof(st->shuffle));
@@ -2185,7 +2183,6 @@ void draw(App *app, AppState *st) {
     btn_mute->icon = st->muted ? UI_ICON_VOLUME_MUTE : UI_ICON_VOLUME;
     btn_mute->width = ui_px(28);
     btn_mute->height = ui_px(26);
-    btn_mute->tooltip = st->muted ? "Unmute  (M)" : "Mute  (M)";
     if (modal_open) btn_mute->flags |= UI_DISABLED;
     if (!modal_open && ui_clicked(app, btn_mute)) {
         undo_push(app, &st->muted, sizeof(st->muted));
@@ -2201,8 +2198,6 @@ void draw(App *app, AppState *st) {
     vol_sl->radius = 4.0f;
     vol_sl->flags |= UI_NO_TEXT;
     vol_sl->accent = st->muted ? th->border : mp_oklab(0.68f, -0.05f, -0.10f, 255);
-    ui_tooltip(app, vol_sl, "Volume: %d%%\nDrag or scroll wheel to adjust (Shift for fine)",
-               (i32)(st->volume * 100.0f + 0.5f));
     if (modal_open) vol_sl->flags |= UI_DISABLED;
     if (!modal_open && st->volume != prev_vol && m->set_volume) {
         m->set_volume(st->volume, st->muted);

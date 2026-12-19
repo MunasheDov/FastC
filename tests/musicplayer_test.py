@@ -280,7 +280,7 @@ def run_tests():
             assert abs(float(s.state()["col_date_w"]) - date_before) < 1.0, "Length|Date drag undo failed"
             print("[2/12] Column sorting, Modified toggle, 1:1 column resize & undo: PASS")
 
-            # 3. Double-click to play single song from library -> title updates & row lit up in lister
+            # 3. Double-click to play song from library -> title updates & row lit up in lister
             w = s.widgets()
             r0 = w["ln_0"]  # 日本語曲.wav (4.0s)
             s.cmd(f"input click {r0['cx']} {r0['cy']}")
@@ -288,7 +288,7 @@ def run_tests():
             s.cmd(f"input click {r0['cx']} {r0['cy']}")
             s.step(3)
             txts = s.texts()
-            assert any("SINGLE" in t for t in txts), f"missing SINGLE source badge: {txts}"
+            assert any("LIBRARY" in t for t in txts), f"missing LIBRARY source badge: {txts}"
             assert any("\u25b8" in t and "日本語曲.wav" in t for t in txts), f"playing song not lit up in lister: {txts}"
             st = s.state()
             assert "Music Player" in st["title_buf"] and "日本語曲.wav" in st["title_buf"], f"bad title: {st['title_buf']}"
@@ -427,7 +427,7 @@ def run_tests():
             assert any("Playlist (3 " in t and "00:09" in t for t in s.texts()), "Ctrl+Z should restore 00:09 cropped total"
             print("[6/13] Non-destructive crop, wave popover, scrubber/slider wheel, Clear Crop & Undo: PASS")
 
-            # 7. Loop & No-Repeat Shuffle (without reordering visible playlist)
+            # 7. Loop & No-Repeat Shuffle (in both Playlist AND main Music lister without reordering!)
             w_before = [s.widgets()[f"pn_{i}"]["label"].lstrip("\u25b8 ") for i in range(3)]
             s.cmd("input click-widget mp_loop")      # Loop: All
             s.cmd("input click-widget mp_shuffle")   # Shuffle ON
@@ -440,7 +440,23 @@ def run_tests():
             assert len(seen_titles) == 3, f"no-repeat shuffle repeated a track within 1 cycle: {seen_titles}"
             w_after = [s.widgets()[f"pn_{i}"]["label"].lstrip("\u25b8 ") for i in range(3)]
             assert w_after == w_before, f"shuffle must NOT reorder visible playlist: {w_before} vs {w_after}"
-            print("[7/13] Loop & no-repeat Shuffle without reordering visible playlist: PASS")
+
+            # Main Music lister: double-click ln_0 -> Shuffle visits all 4 tracks without repeat or reorder
+            lib_before = [s.widgets()[f"ln_{i}"]["label"].lstrip("\u25b8 ") for i in range(4)]
+            r0 = s.widgets()["ln_0"]
+            s.cmd(f"input click {r0['cx']} {r0['cy']}")
+            s.step(1)
+            s.cmd(f"input click {r0['cx']} {r0['cy']}")
+            s.step(2)
+            lib_seen = set()
+            for _ in range(4):
+                lib_seen.add(s.state()["title_buf"])
+                s.cmd("input click-widget mp_to_end")
+                s.step(2)
+            assert len(lib_seen) == 4, f"library shuffle failed to visit all 4 tracks without repeat: {lib_seen}"
+            lib_after = [s.widgets()[f"ln_{i}"]["label"].lstrip("\u25b8 ") for i in range(4)]
+            assert lib_after == lib_before, f"library shuffle must NOT reorder visible lister: {lib_before} vs {lib_after}"
+            print("[7/13] Loop & no-repeat Shuffle in both Playlist & Music lister: PASS")
 
             # 8. Textbox focus blocks bare-key hotkeys (typing 's'/'m'/'l' into Filter)
             shuf_before = s.state()["shuffle"]
