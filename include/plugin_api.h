@@ -51,6 +51,7 @@ typedef struct {
 #include "recorder_view.h"
 #include "host_control_view.h"
 #include "media_view.h"
+#include "updater_view.h"
 
 /* Flat-POD binary target reference (real source of truth; text URIs are edge adapters). */
 typedef enum {
@@ -187,6 +188,7 @@ typedef struct {
     i32   (*plugin_viewer_caps)(const char *name, ViewerCap *out_cap);
     const HostControlAPI *control;
     const MediaAPI *media;
+    const UpdaterAPI *updater;
 } HostAPI;
 
 
