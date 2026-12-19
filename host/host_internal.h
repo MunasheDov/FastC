@@ -364,6 +364,7 @@ u32  host_control_revision(void);
 void host_control_set_preview_status(const char *path, int active, int gen, const char *err);
 const char *host_control_preview_path(void);
 int  host_control_preview_active(void);
+int  host_control_preview_gen(void);
 void host_control_fill_view(HostControlView *out);
 int  host_preview_load(const char *path, int is_reload);
 void host_preview_unload(void);

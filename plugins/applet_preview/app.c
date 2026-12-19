@@ -172,14 +172,29 @@ i32 plugin_draw_header(AppState *state, App *app, PluginPaneHeaderParams *params
                 ctrl->preview_unload();
             }
         }
-        if (params->middle_budget >= 476) {
+        if (params->middle_budget >= 456) {
             StrBuf fkb = sb_from_buf(key, sizeof(key));
             sb_fmt(&fkb, "ap_stat_%u", params->instance_id);
-            UIWidget *st = ui_label(app, sb_cstr_out(&fkb),
-                                    state->focused ? "FOCUSED · gen %d" : "LIVE · gen %d",
-                                    v->preview_gen);
-            st->height = ui_px(22);
-            st->color = state->focused ? draw_color(134, 224, 192, 255) : ui_theme()->text_muted;
+            if (v->preview_error[0]) {
+                UIWidget *st = ui_button(app, sb_cstr_out(&fkb), "STALE \xc2\xb7 gen %d", v->preview_gen);
+                ui_apply_role(st, UI_ROLE_QUIET);
+                st->height = ui_px(22);
+                st->pad_x = 6.0f;
+                st->flags |= UI_BOLD;
+                st->color = draw_color(232, 118, 114, 255);
+                st->bg_hot = draw_color(72, 34, 36, 255);
+                st->border_hot = draw_color(178, 76, 76, 220);
+                ui_tooltip(app, st, "Compile failed (still running gen %d):\n%s\nClick to retry",
+                           v->preview_gen, v->preview_error);
+                if (locked) st->flags |= UI_DISABLED;
+                if (!locked && ui_clicked(app, st) && ctrl->preview_reload) ctrl->preview_reload();
+            } else {
+                UIWidget *st = ui_label(app, sb_cstr_out(&fkb),
+                                        state->focused ? "FOCUSED \xc2\xb7 gen %d" : "LIVE \xc2\xb7 gen %d",
+                                        v->preview_gen);
+                st->height = ui_px(22);
+                st->color = state->focused ? draw_color(134, 224, 192, 255) : ui_theme()->text_muted;
+            }
         }
     }
 
@@ -204,8 +219,12 @@ void plugin_draw_pane_ex(AppState *state, App *app, PluginPaneParams *params) {
     root->padding = 0.0f;
     root->flags |= UI_DRAW_BACKGROUND;
     root->background = th->canvas_bg;
-    if (v && v->preview_active && state->focused) {
-        root->border = th->focus_border;
+    if (v && v->preview_active) {
+        if (v->preview_error[0]) {
+            root->border = draw_color(178, 76, 76, 220);
+        } else if (state->focused) {
+            root->border = th->focus_border;
+        }
     }
     ui_begin(app, root);
 
@@ -216,7 +235,8 @@ void plugin_draw_pane_ex(AppState *state, App *app, PluginPaneParams *params) {
         return;
     }
 
-    if (v->preview_error[0]) {
+    /* Only replace the canvas with an error card if no working generation is active. */
+    if (!v->preview_active && v->preview_error[0]) {
         state->focused = 0;
         UIWidget *card = ui_column(app, "ap_err_card");
         card->width = ui_fill();

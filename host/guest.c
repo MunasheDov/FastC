@@ -2775,6 +2775,15 @@ int host_switch_app(const char *canonical_path) {
     return host_supervisor_respawn_with_replay() == 0;
 }
 
+static void preview_report_error(const char *canon, const char *err) {
+    /* Keep the previously working generation alive in the Guest if the same applet fails to recompile. */
+    if (canon && canon[0] && host_control_preview_active() && cstr_eq(host_control_preview_path(), canon)) {
+        host_control_set_preview_status(canon, 1, host_control_preview_gen(), err);
+    } else {
+        host_control_set_preview_status(canon ? canon : "", 0, 0, err);
+    }
+}
+
 int host_preview_load(const char *path, int is_reload) {
 #ifdef USE_LIBTCC_JIT
     if (!host_supervisor_alive()) {
@@ -2790,13 +2799,13 @@ int host_preview_load(const char *path, int is_reload) {
     if (!os_path_realpath(path, canon, sizeof(canon))) {
         char err[512];
         cstr_fmt(err, sizeof(err), "Cannot resolve preview directory '%s' (path does not exist or permission denied)", path);
-        host_control_set_preview_status(path, 0, 0, err);
+        preview_report_error(path, err);
         host_log_event(HOST_LOG_ERROR, "preview", "%s", err);
         return 0;
     }
     if (os_path_realpath(g_rt.app_dir, active_canon, sizeof(active_canon)) && cstr_eq(canon, active_canon)) {
         const char *msg = "Cannot embed the currently running Host app inside itself — use 'New Window' instead.";
-        host_control_set_preview_status(canon, 0, 0, msg);
+        preview_report_error(canon, msg);
         host_log_event(HOST_LOG_WARN, "preview", "%s", msg);
         return 0;
     }
@@ -2806,20 +2815,20 @@ int host_preview_load(const char *path, int is_reload) {
     if (!os_file_readable(app_c)) {
         char err[512];
         cstr_fmt(err, sizeof(err), "Missing or unreadable '%s/app.c'", canon);
-        host_control_set_preview_status(canon, 0, 0, err);
+        preview_report_error(canon, err);
         host_log_event(HOST_LOG_ERROR, "preview", "%s", err);
         return 0;
     }
     if (!os_file_readable(state_h)) {
         char err[512];
         cstr_fmt(err, sizeof(err), "Missing or unreadable '%s/app_state.h'", canon);
-        host_control_set_preview_status(canon, 0, 0, err);
+        preview_report_error(canon, err);
         host_log_event(HOST_LOG_ERROR, "preview", "%s", err);
         return 0;
     }
     char err[4096] = "";
     if (!schema_text_is_valid(state_h, err, sizeof(err))) {
-        host_control_set_preview_status(canon, 0, 0, err[0] ? err : "Invalid AppState schema");
+        preview_report_error(canon, err[0] ? err : "Invalid AppState schema");
         host_log_event(HOST_LOG_ERROR, "preview", "Schema error in '%s': %s", canon, err);
         return 0;
     }
@@ -2827,14 +2836,14 @@ int host_preview_load(const char *path, int is_reload) {
     if (!schema || !*schema) {
         os_mem_free(schema);
         const char *msg = "Could not parse AppState struct from app_state.h";
-        host_control_set_preview_status(canon, 0, 0, msg);
+        preview_report_error(canon, msg);
         host_log_event(HOST_LOG_ERROR, "preview", "%s (%s)", msg, state_h);
         return 0;
     }
     int fd = module_compile(canon, NULL, g_rt.use_bounds, err, sizeof(err));
     if (fd < 0) {
         os_mem_free(schema);
-        host_control_set_preview_status(canon, 0, 0, err[0] ? err : "TCC compilation failed");
+        preview_report_error(canon, err[0] ? err : "TCC compilation failed");
         host_log_event(HOST_LOG_ERROR, "preview", "Compile failed for '%s': %s", canon, err);
         return 0;
     }
@@ -2844,7 +2853,7 @@ int host_preview_load(const char *path, int is_reload) {
     if (!payload) {
         os_mem_free(schema);
         os_fd_close(fd);
-        host_control_set_preview_status(canon, 0, 0, "Out of memory staging preview module IPC");
+        preview_report_error(canon, "Out of memory staging preview module IPC");
         return 0;
     }
     PreviewModuleMsgHeader hdr;
@@ -2859,7 +2868,7 @@ int host_preview_load(const char *path, int is_reload) {
     os_mem_free(payload);
     os_fd_close(fd);
     if (sent < 0) {
-        host_control_set_preview_status(canon, 0, 0, "IPC transfer of preview module to Guest failed");
+        preview_report_error(canon, "IPC transfer of preview module to Guest failed");
         host_log_event(HOST_LOG_ERROR, "preview", "IPC send failed for preview '%s'", canon);
         return 0;
     }
@@ -2867,7 +2876,7 @@ int host_preview_load(const char *path, int is_reload) {
     unsigned char *pl = NULL;
     if (ipc_recv_timeout(g_rt.guest_ipc_fd, &t, &pl, &l, 3000) < 0 || t != GMSG_REPLY || !pl) {
         os_mem_free(pl);
-        host_control_set_preview_status(canon, 0, 0, "Timed out waiting for Guest to activate preview applet");
+        preview_report_error(canon, "Timed out waiting for Guest to activate preview applet");
         host_log_event(HOST_LOG_ERROR, "preview", "Guest activation timeout for '%s'", canon);
         return 0;
     }
@@ -2878,7 +2887,7 @@ int host_preview_load(const char *path, int is_reload) {
     os_mem_free(pl);
     if (!cstr_starts_with(reply, "OK ")) {
         const char *msg = cstr_starts_with(reply, "ERR ") ? reply + 4 : reply;
-        host_control_set_preview_status(canon, 0, 0, msg);
+        preview_report_error(canon, msg);
         host_log_event(HOST_LOG_ERROR, "preview", "Preview activation failed for '%s': %s", canon, msg);
         return 0;
     }

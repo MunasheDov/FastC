@@ -103,6 +103,7 @@ void host_control_set_preview_status(const char *path, int active_flag, int gen,
 
 const char *host_control_preview_path(void) { return preview_path; }
 int host_control_preview_active(void) { return preview_is_active; }
+int host_control_preview_gen(void) { return preview_generation; }
 
 int launcher_visible(void) { return visible; }
 int launcher_count(void) { return count; }
