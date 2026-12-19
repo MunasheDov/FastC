@@ -1028,7 +1028,47 @@ def shard_core(root_tmp: Path):
         srp4.cmd("input key esc")
         srp4.step(2)
         assert srp4.state()["modal"] == "0", "Esc did not close Quick Guide"
-        print("[17/17] Active song persistence + Updater Clear + Quick Guide Help Card (F1/?/Palette): PASS")
+
+        # Shift+/ (+ '?' WM_CHAR on same OR next frame) must open Quick Guide cleanly with ZERO flicker!
+        srp4.cmd("input keydown shift")
+        srp4.cmd("input key /")
+        srp4.cmd("input text ?")
+        srp4.step(1)
+        srp4.cmd("input keyup shift")
+        srp4.step(2)
+        assert srp4.state()["modal"] == "6", f"Shift+/ flickered or failed to open Quick Guide: {srp4.state()['modal']}"
+        # Delayed '?' text char (e.g. WM_CHAR arriving one frame after WM_KEYDOWN) must NOT close Quick Guide!
+        srp4.cmd("input text ?")
+        srp4.step(2)
+        assert srp4.state()["modal"] == "6", "Trailing '?' WM_CHAR should not double-toggle Quick Guide"
+        # Bare '/' while Quick Guide is open must NOT close it
+        srp4.cmd("input key /")
+        srp4.step(2)
+        assert srp4.state()["modal"] == "6", "Bare '/' should not close Quick Guide"
+        # Shift+/ again closes Quick Guide cleanly (even if '?' WM_CHAR accompanies it)
+        srp4.cmd("input keydown shift")
+        srp4.cmd("input key /")
+        srp4.cmd("input text ?")
+        srp4.step(1)
+        srp4.cmd("input keyup shift")
+        srp4.step(2)
+        assert srp4.state()["modal"] == "0", f"Shift+/ did not close Quick Guide: {srp4.state()['modal']}"
+        # Bare '/' when closed focuses Search filter (NOT Help) and typing '?' inside Search stays in Search
+        srp4.cmd("input key /")
+        srp4.step(2)
+        assert srp4.state()["modal"] == "0", "Bare '/' opened Help instead of Search"
+        srp4.cmd("input keydown shift")
+        srp4.cmd("input key /")
+        srp4.cmd("input text ?")
+        srp4.step(1)
+        srp4.cmd("input keyup shift")
+        srp4.step(2)
+        assert srp4.state()["modal"] == "0", "Typing '?' in focused Search filter must not open Help"
+        assert "?" in srp4.state()["filter_buf"], f"'?' did not type into Search filter: {srp4.state()['filter_buf']}"
+        srp4.cmd("input key backspace")
+        srp4.cmd("input key esc")
+        srp4.step(2)
+        print("[17/17] Active song persistence + Updater Clear + Quick Guide Help Card (F1/Shift+/?/Search): PASS")
     finally:
         srp4.close()
 

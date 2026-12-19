@@ -1120,6 +1120,7 @@ enum {
     MP_CTX_TEXT_INPUT    = (1u << 3),
     MP_CTX_LIST_LIBRARY  = (1u << 4),
     MP_CTX_LIST_PLAYLIST = (1u << 5),
+    MP_CTX_HELP_OPEN     = (1u << 6),
 };
 
 typedef enum {
@@ -1174,9 +1175,13 @@ static const KeymapBinding MP_KEYMAP[] = {
     { KM_KEY('p', MODIFIER_CTRL, 0),            MP_CTX_GLOBAL, 0,                             MP_ACT_COMMAND_PALETTE, 0, 0 },
     { KM_KEY('f', MODIFIER_CTRL, 0),            MP_CTX_GLOBAL, MP_CTX_MODAL | MP_CTX_POPUP,   MP_ACT_FOCUS_FILTER,    0, 0 },
     { KM_KEY('/', 0, 0),                        MP_CTX_GLOBAL, MP_FORBID_BARE,                MP_ACT_FOCUS_FILTER,    0, 0 },
-    { KM_KEY(KEY_F1, 0, 0),                     MP_CTX_GLOBAL, 0,                             MP_ACT_OPEN_HELP,       0, 0 },
-    { KM_KEY('/', MODIFIER_SHIFT, 0),           MP_CTX_GLOBAL, MP_FORBID_BARE,                MP_ACT_OPEN_HELP,       0, 0 },
-    { KM_KEY('?', 0, 0),                        MP_CTX_GLOBAL, MP_FORBID_BARE,                MP_ACT_OPEN_HELP,       0, 0 },
+    { KM_KEY(KEY_F1, 0, 0),                     MP_CTX_GLOBAL,    0,                             MP_ACT_OPEN_HELP,       0, 0 },
+    { KM_KEY('/', MODIFIER_SHIFT, 0),           MP_CTX_GLOBAL,    MP_FORBID_BARE,                MP_ACT_OPEN_HELP,       0, 0 },
+    { KM_KEY('?', 0, 0),                        MP_CTX_GLOBAL,    MP_FORBID_BARE,                MP_ACT_OPEN_HELP,       0, 0 },
+    { KM_KEY('?', MODIFIER_SHIFT, 0),           MP_CTX_GLOBAL,    MP_FORBID_BARE,                MP_ACT_OPEN_HELP,       0, 0 },
+    { KM_KEY('/', MODIFIER_SHIFT, 0),           MP_CTX_HELP_OPEN, 0,                             MP_ACT_OPEN_HELP,       0, 0 },
+    { KM_KEY('?', 0, 0),                        MP_CTX_HELP_OPEN, 0,                             MP_ACT_OPEN_HELP,       0, 0 },
+    { KM_KEY('?', MODIFIER_SHIFT, 0),           MP_CTX_HELP_OPEN, 0,                             MP_ACT_OPEN_HELP,       0, 0 },
 
     /* Hardware media keys & OS taskbar thumbnail Prev/Play/Next buttons (always active) */
     { KM_KEY(KEY_MEDIA_PLAY_PAUSE, 0, 0),       MP_CTX_GLOBAL, 0,                             MP_ACT_PLAY_PAUSE,      0, 0 },
@@ -2893,9 +2898,6 @@ internal void mp_draw_help_modal(App *app, AppState *st) {
     b32 compact = (mh < 530);
 
     b32 help_open = 1;
-    b32 q_toggle = key_went_down(&app->input, '?') ||
-                   (((app->input.modifiers & MODIFIER_SHIFT) != 0 || key_is_held(&app->input, KEY_SHIFT)) &&
-                    key_went_down(&app->input, '/'));
     if (!ui_modal_begin(app, "mp_m_help", (f32)mw, (f32)mh, "Quick Guide", &help_open)) {
         st->modal = MODAL_NONE;
         ui_focus(app, NULL);
@@ -2994,7 +2996,7 @@ internal void mp_draw_help_modal(App *app, AppState *st) {
         UIWidget *done = ui_button(app, "mp_h_done", "Got it");
         ui_apply_role(done, UI_ROLE_PRIMARY);
         done->height = ui_px(26.0f);
-        if (ui_clicked(app, done) || q_toggle) help_open = 0;
+        if (ui_clicked(app, done)) help_open = 0;
     }
     ui_end(app);
 
@@ -3702,6 +3704,7 @@ void draw(App *app, AppState *st) {
     };
     u32 mp_ctx = MP_CTX_GLOBAL
                | (modal_open ? MP_CTX_MODAL : 0u)
+               | ((st->modal == MODAL_HELP) ? MP_CTX_HELP_OPEN : 0u)
                | (popup_block ? MP_CTX_POPUP : 0u)
                | (ui_has_text_focus(app) ? MP_CTX_TEXT_INPUT : 0u)
                | ((st->active_list == 1) ? MP_CTX_LIST_PLAYLIST : MP_CTX_LIST_LIBRARY);
