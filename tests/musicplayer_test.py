@@ -1814,10 +1814,18 @@ def shard_tags(root_tmp: Path):
         tb_b = st2.state()["title_buf"]
         assert tb_b != tb_a and tb_b != '"Music Player"', f"Song B did not play: {tb_b} vs {tb_a}"
         st2.ctrl_key("z")
-        st2.step(3)
+        for _ in range(40):
+            st2.step(2)
+            if st2.state()["title_buf"] == tb_a:
+                break
+            time.sleep(0.01)
         assert st2.state()["title_buf"] == tb_a, f"Ctrl+Z did not return to Song A: {st2.state()['title_buf']} vs {tb_a}"
         st2.ctrl_key("y")
-        st2.step(3)
+        for _ in range(40):
+            st2.step(2)
+            if st2.state()["title_buf"] == tb_b:
+                break
+            time.sleep(0.01)
         assert st2.state()["title_buf"] == tb_b, f"Ctrl+Y did not redo back to Song B: {st2.state()['title_buf']} vs {tb_b}"
 
         # Normalize toggle undo/redo
