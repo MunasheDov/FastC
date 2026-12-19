@@ -114,12 +114,13 @@ Prioritized roadmap items deferred while we upgrade UI visual quality and text r
 - [x] Upgrade audio & scrolling ergonomics: perceptual cubic volume curve with smooth gain ramp (`host/media.c`), event-driven WASAPI with `FILE_SHARE_DELETE` and resampler seam fix (`host/audio.c`, `third_party/audio/codecs_impl.c`), and smooth sub-pixel scrolling respecting OS system scroll speed (`os_system_scroll_lines`) across Music Player and ManagerC.
 - [x] Music Player UX & OS integration: seamless playlist/library playback transitions, unified playback Undo/Redo, auto-scroll to active track, framed neutral transport buttons, modal backdrop-click dismissal (Command Palette & Folder Picker), OS media keys (`KEY_MEDIA_*`), Windows `ITaskbarList3` taskbar thumbnail preview controls (`Prev`, `Play/Pause`, `Next`, active even when minimized via `backend_sync_window()`), and seeded/synced shuffle `Next`/`Prev`.
 
-### Milestone 12 — Auto-Updater Research & Architecture
-- [ ] Audit original `/home/munashe/Projects/ManagerC` auto-updating system.
-- [ ] Research modern & uncommon update mechanisms online (Sparkle/Velopack/TUF, `bsdiff`/`Courgette`/`zstd --patch-from`, advanced rsync-family & CDC HTTP range protocols like `zsync`/`casync`/`desync`/`FastCDC`, atomic Linux `rename`+`execv` vs Windows rename-running-`.exe`) and produce `docs/AUTO_UPDATER_RESEARCH.md`.
+### Milestone 12 — Completed: Auto-Updater Research & Architecture
+- [x] Audit original `/home/munashe/Projects/ManagerC` auto-updating system.
+- [x] Research modern & uncommon update mechanisms online (Sparkle/Velopack/TUF, `bsdiff`/`Courgette`/`zstd --patch-from`, advanced rsync-family & CDC HTTP range protocols like `zsync`/`casync`/`desync`/`FastCDC`, atomic Linux `rename`+`execv` vs Windows rename-running-`.exe`) and produce `docs/AUTO_UPDATER_RESEARCH.md`.
 
-### Milestone 13 — Auto-Updater Implementation
-- [ ] Implement the chosen signed, atomic, delta/chunk-efficient updater as an optional platform module for ManagerC and exported standalone apps.
+### Milestone 13 — Completed: Auto-Updater & Self-Hosted Update Server Implementation
+- [x] Implement the signed, atomic, delta-capable auto-updater (`third_party/updater/` Monocypher 4.0.3 Ed25519 + SHA-256 + single-file `zstddeclib.c`, dynamic `WinHTTP` / `dlopen(libcurl)` in `host/os_*.c`, TUF-lite `host/updater.c` with `zstd --patch-from` deltas, atomic swap, direct relaunch, and 2-attempt crash-loop auto-rollback + quarantine) as an optional platform module wired into `apps/musicplayer` (`bin/musicplayer.exe` + Linux standalone) and `apps/managerc` (`bin/fastc`).
+- [x] Build the self-hosted HTTP/1.1 update server & Ed25519 release publisher (`host/update_server.c`, `bin/fc_update_server`, `bin/fc_release`, and ManagerC `plugins/update_server/` panel with configurable port persisted in `.server.conf`, per-user revocable keys/telemetry, HTTPS→HTTP→GitHub fallback, and relative-URL manifests so personal IPs/ports/keys are never committed), verified end-to-end by `make test-updater`.
 
 ### Milestone 14 — Old World–Style Immediate-Mode Rich Tooltips
 - [ ] Add an immediate-mode C rich-flow builder (`ui_rich_*` emitting binary `RichSpan[]` — text, styled spans, inline vector icons, `DRAW_IMAGE` textures, custom draws, and `TargetRef` links) in `host/ui.c` + `host/backend_x11_gl.c` (no string markup DSL).

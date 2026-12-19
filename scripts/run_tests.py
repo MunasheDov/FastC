@@ -26,6 +26,7 @@ PARALLEL_TARGETS = [
     ("gate:layout",     ["python3", "scripts/verify_gates.py", "--only", "layout", "--jobs", "1"]),
     ("test-plugins",    ["python3", "tests/multi_plugin_test.py"]),
     ("test-musicplayer", ["python3", "tests/musicplayer_test.py"]),
+    ("test-updater",    ["python3", "tests/updater_test.py"]),
     ("gate:style",      ["python3", "scripts/verify_gates.py", "--only", "style", "--jobs", "1"]),
     ("gate:clang",      ["python3", "scripts/verify_gates.py", "--only", "clang", "--jobs", "1"]),
     ("gate:stale",      ["python3", "scripts/verify_gates.py", "--only", "stale", "--jobs", "1"]),
