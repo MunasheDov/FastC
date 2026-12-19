@@ -88,7 +88,8 @@ typedef struct {
  * text per frame. Widget/scope exhaustion and invalid textbox buffers fail
  * deterministically with a diagnostic and abort; formatted text truncates.
  * Match scope operations and keep below the nesting limit.
- * Textbox is append/backspace-only (no selection, cursor navigation or IME).
+ * Textbox supports caret movement, mouse/keyboard selection, horizontal scroll,
+ * and Ctrl+A / Ctrl+C / Ctrl+X / Ctrl+V clipboard editing (no IME).
  * Built-in value editors apply input during construction; UI_DISABLED must
  * have been set on the preceding frame to suppress those edits.
  * Editable frame-scoped description. Geometry and identity stay UI-owned.

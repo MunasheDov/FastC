@@ -232,7 +232,7 @@ enum {
     MODIFIER_ALT   = 4
 };
 
-#define HOST_TEXT_INPUT_MAX 64
+#define HOST_TEXT_INPUT_MAX 256
 
 /*
  * Interchangeable InputPort payload, prefilled by the host once per frame

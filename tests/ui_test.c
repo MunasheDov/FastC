@@ -8,6 +8,14 @@ extern int  fastc_find_widget_center(const App *a, const char *query, int *out_x
 extern void fastc_ui_state_save(const App *a, UIStateSnapshot *out);
 extern void fastc_ui_state_restore(App *a, const UIStateSnapshot *in);
 extern void fastc_invalidate_ui_cache(App *a);
+static char g_ui_test_clip[512];
+static void ui_test_set_clipboard(const char *text) {
+    if (!text) {
+        g_ui_test_clip[0] = '\0';
+        return;
+    }
+    s8_copy_z(s8_from_cstr(text), g_ui_test_clip, sizeof(g_ui_test_clip));
+}
 static UIWidget *scene(App *a) {
     UIWidget *col=ui_column(a, "column");
     col->width=ui_fill();
@@ -1598,6 +1606,164 @@ int main(void) {
         sb_fmt(&sb, "a=%d", 1);
         sb_fmt(&sb, " b=%s", "two");
         assert(cstr_eq(sb_cstr_out(&sb), "a=1 b=two"));
+    }
+
+    /* Textbox selection, caret navigation, mouse drag/double/triple click, and Ctrl+A/C/X/V. */
+    {
+        DrawStream tds;
+        draw_stream_init(&tds);
+        HostAPI thost;
+        MemoryZero(&thost, sizeof(thost));
+        thost.api_version = PLATFORM_PLUGIN_API_VERSION;
+        thost.struct_size = (u32)sizeof(thost);
+        thost.set_clipboard = ui_test_set_clipboard;
+
+        App ta;
+        fastc_init(&ta, &tds, &thost);
+        ta.text.size = 16.0f;
+        char path[256] = "C:/Users/Alice/Music";
+        undo_bind(&ta, path, sizeof(path));
+
+        FrameInput fi = {0};
+        fi.screen_w = 400;
+        fi.screen_h = 200;
+        fi.time_ns = 100000000ULL;
+
+        /* Frame 1: author mono textbox and focus it. */
+        fastc_begin(&ta, &fi, NULL);
+        UIWidget *tb = ui_textbox(&ta, "path", path, (i32)sizeof(path));
+        tb->flags |= UI_MONO;
+        tb->width = ui_px(300);
+        tb->height = ui_px(28);
+        ui_focus(&ta, tb);
+        fastc_end(&ta);
+
+        /* Ctrl+A -> Ctrl+C copies entire path. */
+        g_ui_test_clip[0] = '\0';
+        fi = (FrameInput){ .screen_w = 400, .screen_h = 200, .modifiers = MODIFIER_CTRL };
+        fi.keys_went_down['a' >> 5] |= 1u << ('a' & 31);
+        fastc_begin(&ta, &fi, NULL);
+        tb = ui_textbox(&ta, "path", path, (i32)sizeof(path));
+        tb->flags |= UI_MONO;
+        tb->width = ui_px(300);
+        tb->height = ui_px(28);
+        fastc_end(&ta);
+
+        fi = (FrameInput){ .screen_w = 400, .screen_h = 200, .modifiers = MODIFIER_CTRL };
+        fi.keys_went_down['c' >> 5] |= 1u << ('c' & 31);
+        fastc_begin(&ta, &fi, NULL);
+        tb = ui_textbox(&ta, "path", path, (i32)sizeof(path));
+        tb->flags |= UI_MONO;
+        tb->width = ui_px(300);
+        tb->height = ui_px(28);
+        fastc_end(&ta);
+        assert(cstr_eq(g_ui_test_clip, "C:/Users/Alice/Music"));
+
+        /* Typing/pasting with full selection replaces the entire buffer! */
+        fi = (FrameInput){ .screen_w = 400, .screen_h = 200 };
+        const char *pasted = "/home/bob/tracks";
+        fi.text_len = (u32)cstr_len(pasted);
+        MemoryCopy(fi.text, pasted, fi.text_len);
+        fastc_begin(&ta, &fi, NULL);
+        tb = ui_textbox(&ta, "path", path, (i32)sizeof(path));
+        tb->flags |= UI_MONO;
+        tb->width = ui_px(300);
+        tb->height = ui_px(28);
+        fastc_end(&ta);
+        assert(cstr_eq(path, "/home/bob/tracks"));
+
+        /* Ctrl+Shift+Left selects last word ("tracks"), Ctrl+X cuts it to clipboard. */
+        fi = (FrameInput){ .screen_w = 400, .screen_h = 200, .modifiers = MODIFIER_CTRL | MODIFIER_SHIFT };
+        fi.keys_went_down[KEY_LEFT >> 5] |= 1u << (KEY_LEFT & 31);
+        fastc_begin(&ta, &fi, NULL);
+        tb = ui_textbox(&ta, "path", path, (i32)sizeof(path));
+        tb->flags |= UI_MONO;
+        tb->width = ui_px(300);
+        tb->height = ui_px(28);
+        fastc_end(&ta);
+
+        fi = (FrameInput){ .screen_w = 400, .screen_h = 200, .modifiers = MODIFIER_CTRL };
+        fi.keys_went_down['x' >> 5] |= 1u << ('x' & 31);
+        fastc_begin(&ta, &fi, NULL);
+        tb = ui_textbox(&ta, "path", path, (i32)sizeof(path));
+        tb->flags |= UI_MONO;
+        tb->width = ui_px(300);
+        tb->height = ui_px(28);
+        fastc_end(&ta);
+        assert(cstr_eq(g_ui_test_clip, "tracks"));
+        assert(cstr_eq(path, "/home/bob/"));
+
+        /* Home -> Right -> Delete removes 'h' ("/ome/bob/"), then typing 'h' inserts mid-string. */
+        fi = (FrameInput){ .screen_w = 400, .screen_h = 200 };
+        fi.keys_went_down[KEY_HOME >> 5] |= 1u << (KEY_HOME & 31);
+        fastc_begin(&ta, &fi, NULL);
+        tb = ui_textbox(&ta, "path", path, (i32)sizeof(path));
+        tb->flags |= UI_MONO;
+        tb->width = ui_px(300);
+        tb->height = ui_px(28);
+        fastc_end(&ta);
+
+        fi = (FrameInput){ .screen_w = 400, .screen_h = 200 };
+        fi.keys_went_down[KEY_RIGHT >> 5] |= 1u << (KEY_RIGHT & 31);
+        fastc_begin(&ta, &fi, NULL);
+        tb = ui_textbox(&ta, "path", path, (i32)sizeof(path));
+        tb->flags |= UI_MONO;
+        tb->width = ui_px(300);
+        tb->height = ui_px(28);
+        fastc_end(&ta);
+
+        fi = (FrameInput){ .screen_w = 400, .screen_h = 200 };
+        fi.keys_went_down[KEY_DELETE >> 5] |= 1u << (KEY_DELETE & 31);
+        fastc_begin(&ta, &fi, NULL);
+        tb = ui_textbox(&ta, "path", path, (i32)sizeof(path));
+        tb->flags |= UI_MONO;
+        tb->width = ui_px(300);
+        tb->height = ui_px(28);
+        fastc_end(&ta);
+        assert(cstr_eq(path, "/ome/bob/"));
+
+        fi = (FrameInput){ .screen_w = 400, .screen_h = 200, .text_len = 1 };
+        fi.text[0] = 'h';
+        fastc_begin(&ta, &fi, NULL);
+        tb = ui_textbox(&ta, "path", path, (i32)sizeof(path));
+        tb->flags |= UI_MONO;
+        tb->width = ui_px(300);
+        tb->height = ui_px(28);
+        fastc_end(&ta);
+        assert(cstr_eq(path, "/home/bob/"));
+
+        /* Double-click over "home" (x around 10+6+30=46) selects "home", Ctrl+C copies "home". */
+        fi = (FrameInput){ .screen_w = 400, .screen_h = 200, .time_ns = 200000000ULL,
+                           .mouse_x = 42.0f, .mouse_y = 24.0f,
+                           .mouse_went_down = 1u << MOUSE_BUTTON_LEFT,
+                           .mouse_held = 1u << MOUSE_BUTTON_LEFT };
+        fastc_begin(&ta, &fi, NULL);
+        tb = ui_textbox(&ta, "path", path, (i32)sizeof(path));
+        tb->flags |= UI_MONO;
+        tb->width = ui_px(300);
+        tb->height = ui_px(28);
+        fastc_end(&ta);
+
+        fi.time_ns = 300000000ULL;
+        fastc_begin(&ta, &fi, NULL);
+        tb = ui_textbox(&ta, "path", path, (i32)sizeof(path));
+        tb->flags |= UI_MONO;
+        tb->width = ui_px(300);
+        tb->height = ui_px(28);
+        fastc_end(&ta);
+
+        fi = (FrameInput){ .screen_w = 400, .screen_h = 200, .modifiers = MODIFIER_CTRL };
+        fi.keys_went_down['c' >> 5] |= 1u << ('c' & 31);
+        fastc_begin(&ta, &fi, NULL);
+        tb = ui_textbox(&ta, "path", path, (i32)sizeof(path));
+        tb->flags |= UI_MONO;
+        tb->width = ui_px(300);
+        tb->height = ui_px(28);
+        fastc_end(&ta);
+        assert(cstr_eq(g_ui_test_clip, "home"));
+
+        fastc_shutdown(&ta);
+        draw_stream_free(&tds);
     }
 
     os_stdout_fmt("ui tests passed\n");

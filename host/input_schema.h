@@ -42,7 +42,7 @@ static const InputSchemaField INPUT_SCHEMA_FIELDS[] = {
     { "u32",  "uint32", "mouse_went_down",  ""   },
     { "u32",  "uint32", "mouse_went_up",    ""   },
     { "u32",  "uint32", "modifiers",        ""   },
-    { "u8",   "uint8",  "text",             "[64]" },
+    { "u8",   "uint8",  "text",             "[256]" },
     { "u32",  "uint32", "text_len",         ""   },
     { "u8",   "uint8",  "has_events",       ""   },
     { "u8",   "uint8",  "resized",          ""   },
