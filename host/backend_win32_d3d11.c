@@ -2086,6 +2086,7 @@ static int vk_to_keycode(WPARAM vk) {
         case VK_OEM_COMMA:  return ',';
         case VK_OEM_PERIOD: return '.';
         case VK_OEM_2:      return '/';
+        case VK_F1:         return KEY_F1;
         case VK_MEDIA_PREV_TRACK: return KEY_MEDIA_PREV;
         case VK_MEDIA_PLAY_PAUSE: return KEY_MEDIA_PLAY_PAUSE;
         case VK_MEDIA_NEXT_TRACK: return KEY_MEDIA_NEXT;

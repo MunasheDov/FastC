@@ -2700,6 +2700,8 @@ static int keysym_to_keycode(KeySym ks) {
         case XK_comma:     return ',';
         case XK_period:    return '.';
         case XK_slash:     return '/';
+        case XK_question:  return '?';
+        case XK_F1:        return KEY_F1;
         default:           return KEY_NONE;
     }
 }

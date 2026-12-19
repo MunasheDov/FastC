@@ -33,6 +33,7 @@ enum {
     MODAL_UPDATER    = 3,
     MODAL_SOUNDFONTS = 4,
     MODAL_SF_PICKER  = 5,
+    MODAL_HELP       = 6,
 };
 
 enum {
@@ -1016,6 +1017,7 @@ typedef enum {
     MP_ACT_OPEN_UPDATER,
     MP_ACT_OPEN_SOUNDFONTS,
     MP_ACT_ADD_SOUNDFONT,
+    MP_ACT_OPEN_HELP,
 } MpActionId;
 
 #define MP_FORBID_BARE (MP_CTX_MODAL | MP_CTX_POPUP | MP_CTX_TEXT_INPUT)
@@ -1026,6 +1028,9 @@ static const KeymapBinding MP_KEYMAP[] = {
     { KM_KEY('p', MODIFIER_CTRL, 0),            MP_CTX_GLOBAL, 0,                             MP_ACT_COMMAND_PALETTE, 0, 0 },
     { KM_KEY('f', MODIFIER_CTRL, 0),            MP_CTX_GLOBAL, MP_CTX_MODAL | MP_CTX_POPUP,   MP_ACT_FOCUS_FILTER,    0, 0 },
     { KM_KEY('/', 0, 0),                        MP_CTX_GLOBAL, MP_FORBID_BARE,                MP_ACT_FOCUS_FILTER,    0, 0 },
+    { KM_KEY(KEY_F1, 0, 0),                     MP_CTX_GLOBAL, 0,                             MP_ACT_OPEN_HELP,       0, 0 },
+    { KM_KEY('/', MODIFIER_SHIFT, 0),           MP_CTX_GLOBAL, MP_FORBID_BARE,                MP_ACT_OPEN_HELP,       0, 0 },
+    { KM_KEY('?', 0, 0),                        MP_CTX_GLOBAL, MP_FORBID_BARE,                MP_ACT_OPEN_HELP,       0, 0 },
 
     /* Hardware media keys & OS taskbar thumbnail Prev/Play/Next buttons (always active) */
     { KM_KEY(KEY_MEDIA_PLAY_PAUSE, 0, 0),       MP_CTX_GLOBAL, 0,                             MP_ACT_PLAY_PAUSE,      0, 0 },
@@ -1146,6 +1151,16 @@ internal void mp_dispatch_action(App *app, AppState *st, const MediaAPI *m, cons
                 mp_open_sf_picker_modal(st, m, v, MODAL_NONE, active_midi ? 0 : 1);
             }
         } break;
+        case MP_ACT_OPEN_HELP:
+            if (st->modal == MODAL_HELP) {
+                st->modal = MODAL_NONE;
+                ui_focus(app, NULL);
+            } else if (st->modal == MODAL_NONE) {
+                st->col_menu_open = 0;
+                st->modal = MODAL_HELP;
+                ui_focus(app, NULL);
+            }
+            break;
         case MP_ACT_PLAY_PAUSE:
             if (v->has_track) {
                 mp_record_media_undo(app, st);
@@ -1612,6 +1627,7 @@ internal void mp_draw_palette_modal(App *app, AppState *st, const MediaAPI *m, c
         { MP_ACT_COL_PROFILE,    MP_PROFILE_FULL,    "Columns: Full Tags Profile (All Standard + Length)", NULL },
         { MP_ACT_OPEN_SOUNDFONTS, 0,                 "MIDI SoundFonts / Synth Settings...",                NULL },
         { MP_ACT_ADD_SOUNDFONT,   0,                 "Add MIDI SoundFont File (.sf2 / .sf3)...",           NULL },
+        { MP_ACT_OPEN_HELP,       0,                 "Quick Guide & Shortcuts",                            "F1 / ?" },
         { MP_ACT_OPEN_UPDATER,   0,                  "Check for Updates / Settings",                       NULL },
     };
     const i32 total_cmds = (i32)(sizeof(CMDS) / sizeof(CMDS[0]));
@@ -2650,6 +2666,177 @@ internal void mp_draw_soundfonts_modal(App *app, AppState *st, const MediaAPI *m
             st->modal = MODAL_NONE;
             ui_focus(app, NULL);
         }
+    }
+}
+
+internal void mp_help_section_title(App *app, const char *key, const char *title) {
+    const UITheme *th = ui_theme();
+    UIWidget *lbl = ui_label(app, key, "%s", title);
+    lbl->width = ui_fill();
+    lbl->height = ui_px(18.0f);
+    lbl->font_px = 11.5f;
+    lbl->flags |= UI_BOLD | UI_ELLIPSIS;
+    lbl->color = th->ok;
+}
+
+internal void mp_help_key_row(App *app, const char *rk, const char *kk, const char *dk,
+                              const char *keycap, const char *desc) {
+    const UITheme *th = ui_theme();
+    UIWidget *row = ui_row(app, rk);
+    row->width = ui_fill();
+    row->height = ui_px(22.0f);
+    row->gap = 8.0f;
+    ui_begin(app, row);
+    {
+        UIWidget *kp = ui_label(app, kk, "%s", keycap);
+        kp->width = ui_px(92.0f);
+        kp->height = ui_px(20.0f);
+        kp->pad_x = 5.0f;
+        kp->font_px = 11.5f;
+        kp->flags |= UI_MONO | UI_ALIGN_CENTER | UI_DRAW_BACKGROUND | UI_ELLIPSIS;
+        kp->background = th->chrome_bg;
+        kp->border = th->seam;
+        kp->color = th->text;
+
+        UIWidget *dl = ui_label(app, dk, "%s", desc);
+        dl->width = ui_fill();
+        dl->height = ui_px(20.0f);
+        dl->font_px = 12.5f;
+        dl->flags |= UI_ELLIPSIS;
+        dl->color = th->text_muted;
+    }
+    ui_end(app);
+}
+
+internal void mp_help_tip_line(App *app, const char *key, const char *text) {
+    const UITheme *th = ui_theme();
+    UIWidget *tl = ui_label(app, key, "\xe2\x80\xa2  %s", text);
+    tl->width = ui_fill();
+    tl->height = ui_px(21.0f);
+    tl->font_px = 12.5f;
+    tl->flags |= UI_ELLIPSIS;
+    tl->color = th->text_muted;
+}
+
+internal void mp_draw_help_modal(App *app, AppState *st) {
+    const UITheme *th = ui_theme();
+    ui_push_font_px(app, 14.0f);
+    i32 sw = Max(500, app->input.screen_w);
+    i32 sh = Max(380, app->input.screen_h);
+    i32 mw = Clamp(460, sw - 40, 660);
+    i32 mh = Clamp(340, sh - 40, 412);
+
+    b32 help_open = 1;
+    b32 q_toggle = key_went_down(&app->input, '?') ||
+                   (((app->input.modifiers & MODIFIER_SHIFT) != 0 || key_is_held(&app->input, KEY_SHIFT)) &&
+                    key_went_down(&app->input, '/'));
+    if (!ui_modal_begin(app, "mp_m_help", (f32)mw, (f32)mh, "Quick Guide", &help_open)) {
+        st->modal = MODAL_NONE;
+        ui_focus(app, NULL);
+        ui_pop_font_px(app);
+        return;
+    }
+
+    UIWidget *grid = ui_row(app, "mp_h_grid");
+    grid->width = ui_fill();
+    grid->height = ui_fill();
+    grid->gap = 12.0f;
+    ui_begin(app, grid);
+    {
+        /* Left Card: Core Controls & Organization */
+        UIWidget *left = ui_column(app, "mp_h_left");
+        left->width = ui_fill();
+        left->height = ui_fill();
+        left->padding = 10.0f;
+        left->gap = 4.0f;
+        left->flags |= UI_DRAW_BACKGROUND;
+        left->background = th->sunken_bg;
+        left->border = th->seam;
+        ui_begin(app, left);
+        {
+            mp_help_section_title(app, "mp_h_s1", "PLAYBACK");
+            mp_help_key_row(app, "mp_hr_1", "mp_hk_1", "mp_hd_1", "Space / K", "Play or pause");
+            mp_help_key_row(app, "mp_hr_2", "mp_hk_2", "mp_hd_2", "Left / Right", "Seek 5s  (J / L for 10s)");
+            mp_help_key_row(app, "mp_hr_3", "mp_hk_3", "mp_hd_3", "Shift+N / P", "Next or previous track");
+            mp_help_key_row(app, "mp_hr_4", "mp_hk_4", "mp_hd_4", "Up / Down", "Volume  (M to mute)");
+            mp_help_key_row(app, "mp_hr_5", "mp_hk_5", "mp_hd_5", "R  /  S", "Repeat mode  /  Shuffle");
+
+            UIWidget *gap1 = ui_column(app, "mp_h_g1");
+            gap1->width = ui_fill();
+            gap1->height = ui_px(6.0f);
+
+            mp_help_section_title(app, "mp_h_s2", "LIBRARY & PLAYLIST");
+            mp_help_key_row(app, "mp_hr_6", "mp_hk_6", "mp_hd_6", "Ctrl+F / /", "Search songs or SoundFonts");
+            mp_help_key_row(app, "mp_hr_7", "mp_hk_7", "mp_hd_7", "Gutter ->", "Click or drag to queue");
+            mp_help_key_row(app, "mp_hr_8", "mp_hk_8", "mp_hd_8", "Drag Row", "Reorder Playlist tracks");
+            mp_help_key_row(app, "mp_hr_9", "mp_hk_9", "mp_hd_9", "x  /  Del", "Remove queued or added item");
+            mp_help_key_row(app, "mp_hr_10", "mp_hk_10", "mp_hd_10", "Ctrl+Z / Y", "Undo or redo any edit");
+        }
+        ui_end(app);
+
+        /* Right Card: Drag & Drop, Audio Tools & Quick Access */
+        UIWidget *right = ui_column(app, "mp_h_right");
+        right->width = ui_fill();
+        right->height = ui_fill();
+        right->padding = 10.0f;
+        right->gap = 4.0f;
+        right->flags |= UI_DRAW_BACKGROUND;
+        right->background = th->sunken_bg;
+        right->border = th->seam;
+        ui_begin(app, right);
+        {
+            mp_help_section_title(app, "mp_h_s3", "DRAG & DROP");
+            mp_help_tip_line(app, "mp_ht_1", "Drop a folder on Library to switch dirs");
+            mp_help_tip_line(app, "mp_ht_2", "Drop a folder or songs on Playlist to queue");
+            mp_help_tip_line(app, "mp_ht_3", "Drop .sf2 / .sf3 anywhere to add SoundFont");
+
+            UIWidget *gap2 = ui_column(app, "mp_h_g2");
+            gap2->width = ui_fill();
+            gap2->height = ui_px(6.0f);
+
+            mp_help_section_title(app, "mp_h_s4", "TRIMS, TAGS & MIDI");
+            mp_help_tip_line(app, "mp_ht_4", "Hover scrubber for waveform & trim handles");
+            mp_help_tip_line(app, "mp_ht_5", "Press I / O to trim start & end (non-destructive)");
+            mp_help_tip_line(app, "mp_ht_6", "Right-click headers to toggle tag columns");
+            mp_help_tip_line(app, "mp_ht_7", "MIDI tracks show a SoundFont picker below");
+
+            UIWidget *gap3 = ui_column(app, "mp_h_g3");
+            gap3->width = ui_fill();
+            gap3->height = ui_px(6.0f);
+
+            mp_help_section_title(app, "mp_h_s5", "QUICK ACCESS");
+            mp_help_key_row(app, "mp_hr_11", "mp_hk_11", "mp_hd_11", "Ctrl+O", "Open music folder");
+            mp_help_key_row(app, "mp_hr_12", "mp_hk_12", "mp_hd_12", "Ctrl+P", "Command Palette (all actions)");
+            mp_help_key_row(app, "mp_hr_13", "mp_hk_13", "mp_hd_13", "F1  /  ?", "Toggle this guide");
+        }
+        ui_end(app);
+    }
+    ui_end(app);
+
+    UIWidget *frow = ui_row(app, "mp_h_foot");
+    frow->width = ui_fill();
+    frow->height = ui_px(26.0f);
+    frow->gap = 8.0f;
+    ui_begin(app, frow);
+    {
+        UIWidget *hint = ui_label(app, "mp_h_hint", "Press F1, ?, or Esc to close");
+        hint->width = ui_fill();
+        hint->height = ui_px(24.0f);
+        hint->font_px = 12.0f;
+        hint->color = th->text_dim;
+
+        UIWidget *done = ui_button(app, "mp_h_done", "Got it");
+        ui_apply_role(done, UI_ROLE_PRIMARY);
+        done->height = ui_px(26.0f);
+        if (ui_clicked(app, done) || q_toggle) help_open = 0;
+    }
+    ui_end(app);
+
+    ui_modal_end(app);
+    ui_pop_font_px(app);
+    if (!help_open && st->modal == MODAL_HELP) {
+        st->modal = MODAL_NONE;
+        ui_focus(app, NULL);
     }
 }
 
@@ -5089,7 +5276,7 @@ void draw(App *app, AppState *st) {
     b32 font_changed = (st->font_preview_idx != prev_font_preview || st->font_idx != st->last_font_idx ||
                         theme_changed);
 
-    /* Folder & Command Palette framed buttons in transport bar dead space. */
+    /* Folder, Command Palette & Help framed buttons in transport bar dead space. */
     UIWidget *open_dir_btn = ui_icon_button(app, "mp_open_folder", UI_ICON_FOLDER, UI_ROLE_SECONDARY, NULL);
     open_dir_btn->width = ui_px((f32)ico_btn_w);
     open_dir_btn->height = ui_px((f32)ctrl_h);
@@ -5097,7 +5284,7 @@ void draw(App *app, AppState *st) {
                v->music_dir[0] ? v->music_dir : "(none)");
     if (modal_open) open_dir_btn->flags |= UI_DISABLED;
     if (!modal_open && ui_clicked(app, open_dir_btn)) {
-        mp_open_folder_modal(st, m, v);
+        mp_dispatch_action(app, st, m, v, MP_ACT_OPEN_FOLDER, 0, &act_env);
     }
 
     UIWidget *cmd_btn = ui_icon_button(app, "mp_cmd_btn", UI_ICON_COMMAND, UI_ROLE_SECONDARY,
@@ -5107,6 +5294,17 @@ void draw(App *app, AppState *st) {
     if (modal_open) cmd_btn->flags |= UI_DISABLED;
     if (!modal_open && ui_clicked(app, cmd_btn)) {
         mp_open_palette_modal(st);
+    }
+
+    UIWidget *help_btn = ui_button(app, "mp_help_btn", "?");
+    ui_apply_role(help_btn, UI_ROLE_SECONDARY);
+    help_btn->width = ui_px((f32)ico_btn_w);
+    help_btn->height = ui_px((f32)ctrl_h);
+    help_btn->flags |= UI_BOLD | UI_ALIGN_CENTER;
+    help_btn->tooltip = "Quick Guide & Shortcuts  (F1 or ?)";
+    if (modal_open) help_btn->flags |= UI_DISABLED;
+    if (!modal_open && ui_clicked(app, help_btn)) {
+        mp_dispatch_action(app, st, m, v, MP_ACT_OPEN_HELP, 0, &act_env);
     }
 
     ui_separator_v(app, "mp_tsep2", (f32)ctrl_h);
@@ -5212,6 +5410,8 @@ void draw(App *app, AppState *st) {
         mp_draw_soundfonts_modal(app, st, m, v);
     } else if (st->modal == MODAL_SF_PICKER) {
         mp_draw_sf_picker_modal(app, st, m, v);
+    } else if (st->modal == MODAL_HELP) {
+        mp_draw_help_modal(app, st);
     }
 
     /* Non-blocking Tufte Toast & Animated SoundFont Drop-to-Dropdown Pill. */

@@ -214,6 +214,7 @@ enum {
     KEY_MEDIA_PLAY_PAUSE = 25,
     KEY_MEDIA_NEXT       = 26,
     KEY_ESCAPE           = 27,
+    KEY_F1               = 28,
     KEY_SPACE            = 32
 };
 

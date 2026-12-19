@@ -1003,7 +1003,32 @@ def shard_core(root_tmp: Path):
         assert "issues=0" in srp4.cmd("audit layout"), "Updater modal layout audit failed after Clear"
         srp4.cmd("input key esc")
         srp4.step(2)
-        print("[17/17] Active song persistence + Updater modal Clear buttons: PASS")
+
+        # Quick Guide / Help Card: '?' button, F1 toggle, Esc dismiss, Command Palette & Got it
+        srp4.cmd("input click-widget mp_help_btn")
+        srp4.step(2)
+        assert srp4.state()["modal"] == "6", f"Help button did not open Quick Guide: {srp4.state()['modal']}"
+        assert "issues=0" in srp4.cmd("audit layout"), f"Quick Guide layout audit failed: {srp4.cmd('audit layout')}"
+        srp4.cmd("input key f1")
+        srp4.step(2)
+        assert srp4.state()["modal"] == "0", "F1 did not dismiss Quick Guide"
+        srp4.cmd("input key f1")
+        srp4.step(2)
+        assert srp4.state()["modal"] == "6", "F1 did not reopen Quick Guide"
+        srp4.cmd("input click-widget mp_h_done")
+        srp4.step(2)
+        assert srp4.state()["modal"] == "0", "Got it button did not close Quick Guide"
+        srp4.ctrl_key("p")
+        srp4.step(2)
+        srp4.cmd("input text Quick Guide")
+        srp4.step(2)
+        srp4.cmd("input key enter")
+        srp4.step(2)
+        assert srp4.state()["modal"] == "6", "Command Palette Quick Guide did not open modal"
+        srp4.cmd("input key esc")
+        srp4.step(2)
+        assert srp4.state()["modal"] == "0", "Esc did not close Quick Guide"
+        print("[17/17] Active song persistence + Updater Clear + Quick Guide Help Card (F1/?/Palette): PASS")
     finally:
         srp4.close()
 

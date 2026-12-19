@@ -107,6 +107,7 @@ static inline void keymap_format_trigger(const KeyTrigger *t, char *out, i32 cap
         case KEY_TAB:       sb_cstr(&sb, "Tab"); break;
         case KEY_ENTER:     sb_cstr(&sb, "Enter"); break;
         case KEY_ESCAPE:    sb_cstr(&sb, "Esc"); break;
+        case KEY_F1:        sb_cstr(&sb, "F1"); break;
         case KEY_BACKSPACE: sb_cstr(&sb, "Backspace"); break;
         case KEY_DELETE:    sb_cstr(&sb, "Del"); break;
         case KEY_LEFT:      sb_cstr(&sb, "Left"); break;
