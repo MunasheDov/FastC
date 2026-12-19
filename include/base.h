@@ -88,31 +88,62 @@ typedef u64 uint64;
 #define SLLStackPush_N(f, n, next) ((n)->next = (f), (f) = (n))
 #define SLLStackPush(f, n) SLLStackPush_N(f, n, next)
 
+#if (defined(__GNUC__) || defined(__clang__)) && !defined(__TINYC__)
+typedef u64 __attribute__((__may_alias__)) base_u64_alias;
+#endif
+
 /* Freestanding memory helpers */
 internal inline void base_mem_zero(void *ptr, u64 size) {
+#if (defined(__GNUC__) || defined(__clang__)) && !defined(__TINYC__) && !defined(__wasm__)
+    if (size > 0) __builtin_memset(ptr, 0, (usize)size);
+#else
     u8 *p = (u8 *)ptr;
     u64 i = 0;
-    if ((((uptr)p) & 7u) == 0u) {
+#if defined(__TINYC__)
+    if (size >= 8u && (((uptr)p) & 7u) == 0u) {
         u64 *w = (u64 *)ptr;
         u64 n = size >> 3;
         for (u64 k = 0; k < n; k++) w[k] = 0;
         i = n << 3;
     }
+#elif defined(__GNUC__) || defined(__clang__)
+    if (size >= 8u && (((uptr)p) & 7u) == 0u) {
+        base_u64_alias *w = (base_u64_alias *)ptr;
+        u64 n = size >> 3;
+        for (u64 k = 0; k < n; k++) w[k] = 0;
+        i = n << 3;
+    }
+#endif
     for (; i < size; i++) p[i] = 0;
+#endif
 }
 
 internal inline void base_mem_copy(void *dst, const void *src, u64 size) {
+#if (defined(__GNUC__) || defined(__clang__)) && !defined(__TINYC__) && !defined(__wasm__)
+    if (size > 0) __builtin_memcpy(dst, src, (usize)size);
+#else
     u8 *d = (u8 *)dst;
     const u8 *s = (const u8 *)src;
     u64 i = 0;
-    if (((((uptr)d) | ((uptr)s)) & 7u) == 0u) {
+#if defined(__TINYC__)
+    if (size >= 8u && ((((uptr)d) | ((uptr)s)) & 7u) == 0u) {
         u64 *dw = (u64 *)dst;
         const u64 *sw = (const u64 *)src;
         u64 n = size >> 3;
         for (u64 k = 0; k < n; k++) dw[k] = sw[k];
         i = n << 3;
     }
+#elif defined(__GNUC__) || defined(__clang__)
+    if (size >= 8u && ((((uptr)d) | ((uptr)s)) & 7u) == 0u) {
+        base_u64_alias *dw = (base_u64_alias *)dst;
+        const base_u64_alias *sw = (const base_u64_alias *)src;
+        u64 n = size >> 3;
+        for (u64 k = 0; k < n; k++) dw[k] = sw[k];
+        i = n << 3;
+    }
+#endif
     for (; i < size; i++) d[i] = s[i];
+#endif
 }
 
 internal inline void base_mem_move(void *dst, const void *src, u64 size) {
@@ -477,14 +508,25 @@ internal inline i64 cstr_parse_i64_prefix(const char *s, const char **out_end) {
     } else if (*p == '+') {
         p++;
     }
+    u64 limit = neg ? 9223372036854775808ULL : 9223372036854775807ULL;
     u64 acc = 0;
+    b32 overflow = 0;
     const char *digits_start = p;
     while (*p >= '0' && *p <= '9') {
-        acc = acc * 10ULL + (u64)(*p - '0');
+        u64 digit = (u64)(*p - '0');
+        if (!overflow) {
+            if (acc > (limit - digit) / 10ULL) {
+                acc = limit;
+                overflow = 1;
+            } else {
+                acc = acc * 10ULL + digit;
+            }
+        }
         p++;
     }
     if (out_end) *out_end = (p == digits_start) ? s : p;
-    return neg ? -(i64)acc : (i64)acc;
+    if (neg) return (acc == 0) ? 0 : (-(i64)(acc - 1ULL) - 1);
+    return (i64)acc;
 }
 
 internal inline f64 cstr_parse_f64_prefix(const char *s, const char **out_end) {
@@ -690,15 +732,19 @@ internal inline b32 s8_parse_i64(s8 s, i64 *out) {
         i++;
     }
     if (i >= s.len) return 0;
+    u64 limit = neg ? 9223372036854775808ULL : 9223372036854775807ULL;
     u64 acc = 0;
     for (; i < s.len; i++) {
         u8 ch = s.data[i];
         if (ch < '0' || ch > '9') return 0;
         u64 digit = (u64)(ch - '0');
-        if (acc > (9223372036854775807ULL - digit) / 10ULL) return 0;
+        if (acc > (limit - digit) / 10ULL) return 0;
         acc = acc * 10ULL + digit;
     }
-    if (out) *out = neg ? -(i64)acc : (i64)acc;
+    if (out) {
+        if (neg) *out = (acc == 0) ? 0 : (-(i64)(acc - 1ULL) - 1);
+        else *out = (i64)acc;
+    }
     return 1;
 }
 
@@ -911,15 +957,29 @@ internal inline void sb_s64(StrBuf *sb, i64 v) {
 }
 
 internal inline void sb_f64(StrBuf *sb, f64 v, i32 decimals) {
+    if (decimals < 0) decimals = 0;
+    if (decimals > 9) decimals = 9;
+    if (v != v) {
+        sb_cstr(sb, "nan");
+        return;
+    }
     if (v < 0.0) {
         sb_char(sb, '-');
         v = -v;
     }
+    if (v > 1e15) {
+        sb_cstr(sb, "inf");
+        return;
+    }
     u64 mult = 1;
-    for (i32 i = 0; i < decimals; i++) mult *= 10;
-    u64 scaled = (u64)(v * (f64)mult + 0.5);
-    u64 whole  = scaled / mult;
-    u64 frac   = scaled % mult;
+    for (i32 i = 0; i < decimals; i++) mult *= 10ULL;
+    u64 whole  = (u64)v;
+    f64 frac_f = v - (f64)whole;
+    u64 frac   = (u64)(frac_f * (f64)mult + 0.5);
+    if (frac >= mult) {
+        frac -= mult;
+        whole += 1ULL;
+    }
     sb_u64(sb, whole);
     if (decimals > 0) {
         sb_char(sb, '.');
@@ -1068,7 +1128,8 @@ internal inline usize sb_vfmt(StrBuf *sb, const char *fmt, va_list ap) {
         } else if (spec == 'd' || spec == 'i') {
             i64 val = 0;
             if (len_mod == 2) val = va_arg(ap, i64);
-            else if (len_mod == 1 || len_mod == 3) val = (i64)va_arg(ap, isize);
+            else if (len_mod == 3) val = (i64)va_arg(ap, isize);
+            else if (len_mod == 1) val = (i64)va_arg(ap, long);
             else val = (i64)va_arg(ap, i32);
             char sign = 0;
             u64 mag = 0;
@@ -1124,8 +1185,10 @@ internal inline usize sb_vfmt(StrBuf *sb, const char *fmt, va_list ap) {
                 val = (u64)(uptr)va_arg(ap, void *);
             } else if (len_mod == 2) {
                 val = va_arg(ap, u64);
-            } else if (len_mod == 1 || len_mod == 3) {
+            } else if (len_mod == 3) {
                 val = (u64)va_arg(ap, usize);
+            } else if (len_mod == 1) {
+                val = (u64)va_arg(ap, unsigned long);
             } else {
                 val = (u64)va_arg(ap, u32);
             }
@@ -1192,9 +1255,13 @@ internal inline usize sb_vfmt(StrBuf *sb, const char *fmt, va_list ap) {
                     else if (flag_plus) sb_char(&fb, '+');
                     u64 mult = 1;
                     for (i32 i = 0; i < dec; i++) mult *= 10ULL;
-                    u64 scaled = (u64)(val * (f64)mult + 0.5);
-                    u64 whole = scaled / mult;
-                    u64 frac = scaled % mult;
+                    u64 whole = (u64)val;
+                    f64 frac_f = val - (f64)whole;
+                    u64 frac = (u64)(frac_f * (f64)mult + 0.5);
+                    if (frac >= mult) {
+                        frac -= mult;
+                        whole += 1ULL;
+                    }
                     sb_u64(&fb, whole);
                     if (dec > 0) {
                         sb_char(&fb, '.');
@@ -1299,13 +1366,13 @@ internal inline void fmt_bytes_iec(u64 bytes, char *out, u64 cap) {
 }
 
 /* Howard Hinnant civil-from-days UTC date formatter (YYYY-MM-DD, libc-free). */
-internal inline void fmt_utc_date(u32 unix_sec, char *out, u64 cap) {
+internal inline void fmt_utc_date(i64 unix_sec, char *out, u64 cap) {
     StrBuf sb = sb_from_buf(out, cap);
-    if (unix_sec == 0) {
+    if (unix_sec <= 0) {
         sb_cstr(&sb, "unknown");
         return;
     }
-    i64 z = (i64)(unix_sec / 86400u) + 719468;
+    i64 z = unix_sec / 86400 + 719468;
     i64 era = (z >= 0 ? z : z - 146096) / 146097;
     u64 doe = (u64)(z - era * 146097);
     u64 yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;

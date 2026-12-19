@@ -102,7 +102,7 @@ static inline int is_c_keyword(const char *s, int n) {
 i32 fastc_lex_c(const char *src, i32 len, u8 *tags, u32 *starts, i32 cap, FastcTokStats *out_stats) {
     FastcTokStats st = {0};
     if (!src || len <= 0 || !tags || !starts || cap <= 0) {
-        if (starts && cap >= 0) starts[0] = 0;
+        if (starts && cap > 0) starts[0] = 0;
         if (out_stats) *out_stats = st;
         return 0;
     }
@@ -242,7 +242,7 @@ i32 fastc_lex_c(const char *src, i32 len, u8 *tags, u32 *starts, i32 cap, FastcT
         st.total++;
         i++;
     }
-    starts[sc] = (u32)len;
+    if (sc <= cap) starts[sc] = (u32)len;
     if (out_stats) *out_stats = st;
     return sc;
 }
@@ -251,7 +251,7 @@ i32 fastc_index_lines(const char *src, i32 len, i32 *line_off, i32 *line_cols, u
                       i32 cap, i32 *out_capped) {
     if (out_capped) *out_capped = 0;
     if (!src || len <= 0 || !line_off || !line_cols || !line_ascii || cap <= 0) {
-        if (line_off && cap >= 0) line_off[0] = 0;
+        if (line_off && cap > 0) line_off[0] = 0;
         return 0;
     }
     const u8 *p = (const u8 *)src;
@@ -283,7 +283,7 @@ i32 fastc_index_lines(const char *src, i32 len, i32 *line_off, i32 *line_cols, u
         line_ascii[lines] = ascii;
         ++lines;
     }
-    line_off[lines] = len;
+    if (lines <= cap) line_off[lines] = len;
     return lines;
 }
 

@@ -329,7 +329,7 @@ size_t marshal_member_pack(uint8 *data, MarshalTypeID type, uint32 vector, char 
 	if(default_value)
 	{
 #ifndef MARSHAL_LITTLE_ENDIAN
-		marshal_generated_conversion_write((uint8 *)range, d, (uint8)((type << 4) | type), vector);
+		marshal_generated_conversion_write((uint8 *)default_value, d, (uint8)((type << 4) | type), vector);
 #else
 		memcpy(d, default_value, vector << type_size);
 #endif
@@ -446,7 +446,7 @@ size_t marshal_member_pack_new(uint8 *data, MarshalStructMember *member)
 #ifndef MARSHAL_LITTLE_ENDIAN
 			marshal_generated_conversion_write((uint8 *)&member->range, d, (uint8)((MARSHAL_TYPE_REAL64 << 4) | MARSHAL_TYPE_REAL64), 2);
 #else
-			memcpy(d, range, sizeof(double) * 2);
+			memcpy(d, &member->range, sizeof(double) * 2);
 #endif
 			d += sizeof(double) * 2;
 		} else
@@ -454,7 +454,7 @@ size_t marshal_member_pack_new(uint8 *data, MarshalStructMember *member)
 #ifndef MARSHAL_LITTLE_ENDIAN
 			marshal_generated_conversion_write((uint8 *)&member->range, d, (uint8)((member->type << 4) | member->type), 2);
 #else
-			memcpy(d, range, marshal_type_size[type] << 1);
+			memcpy(d, &member->range, marshal_type_size[member->type] << 1);
 #endif
 			d += marshal_type_size[member->type] << 1;
 		}
@@ -465,7 +465,7 @@ size_t marshal_member_pack_new(uint8 *data, MarshalStructMember *member)
 #ifndef MARSHAL_LITTLE_ENDIAN
 		marshal_generated_conversion_write((uint8 *)&member->default_value, d, (uint8)((member->type << 4) | member->type), member->vector);
 #else
-		memcpy(d, default_value, vector << type_size);
+		memcpy(d, &member->default_value, member->vector << type_size);
 #endif
 		d += array_size;
 	}
@@ -639,7 +639,7 @@ size_t marshal_member_unpack(uint8 *data, MarshalTypeID *type, uint32 *vector, c
 	}
 	if(header & (1 << MARSHAL_MPEB_RANGE_ENABLE) && range)
 	{
-		if(type >= MARSHAL_TYPE_BOUND_UINT8 && type <= MARSHAL_TYPE_BOUND_UINT64)
+		if(*type >= MARSHAL_TYPE_BOUND_UINT8 && *type <= MARSHAL_TYPE_BOUND_UINT64)
 		{
 			d -= sizeof(double) * 2;
 #ifndef MARSHAL_LITTLE_ENDIAN
@@ -653,7 +653,7 @@ size_t marshal_member_unpack(uint8 *data, MarshalTypeID *type, uint32 *vector, c
 #ifndef MARSHAL_LITTLE_ENDIAN
 			marshal_generated_conversion_read(d, (uint8 *)range, (uint8)((*type << 4) | *type), 2);
 #else
-			memcpy(range, d, marshal_type_size[type] << 1);
+			memcpy(range, d, marshal_type_size[*type] << 1);
 #endif
 		}
 	}
@@ -722,7 +722,7 @@ size_t marshal_member_unpack_new(uint8 *data, MarshalStructMember *member)
 		else
 			memcpy(d, &member->default_value, data_size);
 #else
-		memcpy(member->default_value, d, data_size);
+		memcpy(&member->default_value, d, data_size);
 #endif
 	}
 

@@ -32,7 +32,16 @@ typedef struct {
     i32 punct;
 } FastcTokStats;
 
+/* Buffer contract: when cap > 0, `tags` must hold at least `cap` elements and
+ * `starts` must hold at least `cap + 1` elements (the trailing sentinel is
+ * written at `starts[return_value]`, at most `starts[cap]`). When cap <= 0,
+ * no output array element is written and 0 is returned. */
 i32 fastc_lex_c(const char *src, i32 len, u8 *tags, u32 *starts, i32 cap, FastcTokStats *out_stats);
+/* Buffer contract: when cap > 0, `line_cols` and `line_ascii` must hold at
+ * least `cap` elements and `line_off` must hold at least `cap + 1` elements
+ * (the trailing sentinel is written at `line_off[return_value]`, at most
+ * `line_off[cap]`). When cap <= 0, no output array element is written and 0
+ * is returned. */
 i32 fastc_index_lines(const char *src, i32 len, i32 *line_off, i32 *line_cols, u8 *line_ascii,
                       i32 cap, i32 *out_capped);
 i32 fastc_wrap_prefix(const char *src, const i32 *line_off, const i32 *line_cols,

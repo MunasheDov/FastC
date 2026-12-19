@@ -14,6 +14,12 @@ extern void marshal_generated_conversion_read_integer(uint8 *read, uint8 *write,
 extern void marshal_generated_conversion_write_integer(uint8 *read, uint8 *write, uint8 types, size_t vector, uint64 mult, uint64 divide, uint64 add, uint64 subtract, uint64 second_mult, uint64 second_div);
 extern void marshal_generated_conversion_read_write_integer(uint8 *read, uint8 *write, uint8 types, size_t vector, uint64 mult, uint64 divide, uint64 add, uint64 subtract, uint64 second_mult, uint64 second_div);
 
+#if !defined(MARSHAL_LITTLE_ENDIAN) && !defined(MARSHAL_BIG_ENDIAN)
+#if (defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__) || defined(_WIN32) || defined(__x86_64__) || defined(__i386__) || defined(__aarch64__) || defined(__wasm__)
+#define MARSHAL_LITTLE_ENDIAN
+#endif
+#endif
+
 #ifndef MARSHAL_GEN_CONVERT
 
 #ifdef MARSHAL_LITTLE_ENDIAN
