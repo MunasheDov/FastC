@@ -8,7 +8,7 @@
  *                 [--budget <zone>=<max_ms>] [--budget-steady <zone>=<max_ms>]
  *                 [--budget-avg <zone>=<avg_ms>] [--quiet]
  */
-#include "spall.h"
+#include "../host/prof_wire.h"
 
 #include <stdint.h>
 

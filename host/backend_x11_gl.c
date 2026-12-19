@@ -31,8 +31,7 @@
 #include "stb_truetype.h"
 #endif
 #ifndef FASTC_STANDALONE
-#define STB_IMAGE_WRITE_IMPLEMENTATION
-#include "stb_image_write.h"
+#include "png_write.h"
 #endif
 
 #include "backend_x11_sdf.h"
@@ -2181,8 +2180,26 @@ int backend_save_screenshot(const char *path, int w, int h) {
             ok = 1;
         }
     } else {
-        stbi_flip_vertically_on_write(top_down ? 0 : 1);
-        ok = stbi_write_png(path, w, h, 3, pix, w * 3) != 0;
+        if (!top_down) {
+            u8 swap_buf[4096];
+            for (i32 y = 0; y < h / 2; y++) {
+                u8 *top = pix + (usize)y * row_bytes;
+                u8 *bot = pix + (usize)(h - 1 - y) * row_bytes;
+                usize rem = row_bytes;
+                usize off = 0;
+                while (rem > 0) {
+                    usize n = rem < sizeof(swap_buf) ? rem : sizeof(swap_buf);
+                    MemoryCopy(swap_buf, top + off, n);
+                    MemoryCopy(top + off, bot + off, n);
+                    MemoryCopy(bot + off, swap_buf, n);
+                    off += n;
+                    rem -= n;
+                }
+            }
+        }
+        if (w <= FC_PNG_MAX_DIM && h <= FC_PNG_MAX_DIM) {
+            ok = fc_write_png_rgb8(path, w, h, pix, (i32)row_bytes) ? 1 : 0;
+        }
     }
     free(pix);
     return ok;

@@ -10,7 +10,7 @@
  */
 #include "fastc_prof.h"
 #include "os.h"
-#include "spall.h"
+#include "prof_wire.h"
 
 #include <stdatomic.h>
 
