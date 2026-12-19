@@ -35,6 +35,9 @@ typedef struct {
     int font_idx;
     int font_preview_idx;
     int last_font_idx;
+    int active_list;
+    int scroll_drag_grab;
+    int filter_focus_req;
     u32 opt_view_rev;
     u32 opt_mask;
     float opt_pos;

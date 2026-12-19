@@ -698,9 +698,102 @@ def run_tests():
                 s3.step(1)
             s3.step(2)
             assert int(s3.state()["lib_scroll"]) >= 130, f"failed to scroll past window 128: {s3.state()['lib_scroll']}"
+
+            # Home / End / PageUp / PageDown list navigation via shared keymap
+            s3.cmd("input key home")
+            s3.step(2)
+            assert int(s3.state()["lib_scroll"]) == 0, f"Home failed to jump to top: {s3.state()['lib_scroll']}"
+            s3.cmd("input key pagedown")
+            s3.step(2)
+            pg1 = int(s3.state()["lib_scroll"])
+            assert pg1 >= 10, f"PageDown did not advance by a page: {pg1}"
+            s3.cmd("input key pageup")
+            s3.step(2)
+            assert int(s3.state()["lib_scroll"]) == 0, f"PageUp did not return to top: {s3.state()['lib_scroll']}"
+            s3.cmd("input key end")
+            s3.step(2)
+            end_scroll = int(s3.state()["lib_scroll"])
+            assert end_scroll >= 200, f"End did not jump to bottom: {end_scroll}"
+
+            # Right-side scrollbar thumb drag: sits cleanly between Date column and + transfer gutter
+            s3.cmd("input key home")
+            s3.step(2)
+            w3 = s3.widgets()
+            sb_x = w3["ld_0"]["x"] + w3["ld_0"]["w"] + 5
+            sb_y_top = w3["ld_0"]["y"] + 10
+            sb_y_mid = sb_y_top + 240
+            # Verify scrollbar sits strictly left of the + transfer gutter (zero interference!)
+            assert sb_x + 5 < w3["lg_0"]["x"], f"Scrollbar overlaps + gutter: sb_x={sb_x} vs lg_0={w3['lg_0']}"
+            s3.cmd(f"input mousedown {sb_x} {sb_y_top}")
+            s3.step(1)
+            s3.cmd(f"input move {sb_x} {sb_y_mid}")
+            s3.step(1)
+            s3.cmd(f"input mouseup {sb_x} {sb_y_mid}")
+            s3.step(2)
+            assert int(s3.state()["lib_scroll"]) > 40, f"Scrollbar drag failed: {s3.state()['lib_scroll']}"
+            assert any("Playlist (0" in t for t in s3.texts()), "Scrollbar drag accidentally added to Playlist!"
+
+            # Full-row click on Length & Date columns plays the song directly
+            s3.cmd("input click-widget ll_1")
+            s3.step(3)
+            t_len = s3.state()["title_buf"]
+            assert "track_" in t_len, f"Clicking Length column did not play track: {t_len}"
+            s3.cmd("input click-widget ld_2")
+            s3.step(3)
+            t_date = s3.state()["title_buf"]
+            assert "track_" in t_date and t_date != t_len, f"Clicking Date column did not switch track: {t_date} vs {t_len}"
+
+            # YouTube-style hotkeys: K play/pause, Up/Down volume, M mute, R repeat, / filter + Esc unfocus
+            vol0 = float(s3.state()["volume"])
+            s3.cmd("input key down")
+            s3.step(2)
+            vol1 = float(s3.state()["volume"])
+            assert vol1 < vol0 - 0.03, f"Down key did not decrease volume: {vol0} -> {vol1}"
+            s3.cmd("input key up")
+            s3.step(2)
+            assert abs(float(s3.state()["volume"]) - vol0) < 0.02, "Up key did not restore volume"
+            s3.cmd("input key k")
+            s3.step(2)
+            assert "[Paused]" in s3.state()["title_buf"], f"K hotkey did not pause: {s3.state()['title_buf']}"
+            s3.cmd("input key k")
+            s3.step(2)
+            assert "[Paused]" not in s3.state()["title_buf"], f"K hotkey did not resume: {s3.state()['title_buf']}"
+            s3.cmd("input key r")
+            s3.step(2)
+            assert int(s3.state()["loop_mode"]) == 1, f"R hotkey did not cycle loop: {s3.state()['loop_mode']}"
+            s3.cmd("input key m")
+            s3.step(2)
+            assert int(s3.state()["muted"]) == 1, "M hotkey did not toggle mute"
+            s3.cmd("input key /")
+            s3.step(2)
+            s3.cmd("input text k")
+            s3.step(2)
+            assert s3.state()["filter_buf"].strip('"') == "k", f"'/' did not focus filter box: {s3.state()['filter_buf']}"
+            assert "[Paused]" not in s3.state()["title_buf"], "Typing 'k' in filter box leaked to K pause hotkey!"
+            s3.cmd("input key esc")
+            s3.step(2)
+            s3.cmd("input key k")
+            s3.step(2)
+            assert "[Paused]" in s3.state()["title_buf"], "Esc did not unfocus filter box for K hotkey!"
+
+            # Max font size (22 px) scaling layout audit (main UI + Command Palette + Folder Picker)
+            s3.cmd("input click-widget mp_font_dd")
+            s3.step(2)
+            s3.cmd("input click-widget mp_font_dd:22 px")
+            s3.step(3)
             audit_big = s3.cmd("audit layout")
-            assert "issues=0" in audit_big, f"big library layout audit failed: {audit_big}"
-            print("[11/12] Arbitrary-size library (260 tracks > 128 window) scroll & audit=0: PASS")
+            assert "issues=0" in audit_big, f"22px big library layout audit failed: {audit_big}"
+            s3.ctrl_key("p")
+            s3.step(2)
+            audit_pal22 = s3.cmd("audit layout")
+            assert "issues=0" in audit_pal22, f"22px palette layout audit failed: {audit_pal22}"
+            s3.cmd("input key esc")
+            s3.step(1)
+            s3.ctrl_key("o")
+            s3.step(2)
+            audit_fld22 = s3.cmd("audit layout")
+            assert "issues=0" in audit_fld22, f"22px folder picker layout audit failed: {audit_fld22}"
+            print("[11/12] 260-track Home/End/PgUp/PgDn, right scrollbar isolation, full-row click, YouTube hotkeys & 22px audit=0: PASS")
         finally:
             s3.close()
 
