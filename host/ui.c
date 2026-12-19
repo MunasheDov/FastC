@@ -1187,6 +1187,12 @@ b32 ui_pointer_in_popup(App *a) {
     return (u->pointer_in_popup || u->dropdown_open != 0 || u->dropdown_was_open) ? 1 : 0;
 }
 
+b32 ui_dropdown_is_open(App *a) {
+    if (!a || !a->ui) return 0;
+    const UIStorage *u = a->ui;
+    return (u->dropdown_open != 0 || u->dropdown_was_open) ? 1 : 0;
+}
+
 b32 ui_has_hover(App *a) {
     return (a && a->ui && a->ui->hover != 0) ? 1 : 0;
 }
@@ -1243,10 +1249,13 @@ UIWidget *ui_slider(App *a, const char *key, f32 *v, f32 low, f32 high) {
     UINode *n = build(a, UI_KIND_SLIDER, key, -1, 1);
     UIWidget *w = &n->w;
     if (!a->ui->sizes) w->width = ui_px(180);
+    if ((n->signal.hovered || n->signal.held) && !(w->flags & UI_DISABLED)) {
+        ui_set_cursor(a, n->signal.held ? UI_CURSOR_GRABBING : UI_CURSOR_GRAB);
+    }
     if ((n->signal.held || n->signal.pressed) && n->prev_match >= 0) {
         const UINode *pn = &prev_tree(a->ui)->nodes[n->prev_match];
         DrawRect r = pn->rect;
-        f32 inset = (pn->w.radius >= 2.5f && r.w > 16) ? 6.0f : 0.0f;
+        f32 inset = (r.w > 16) ? 4.0f : 2.0f;
         f32 span = (f32)r.w - inset * 2.0f;
         f32 t = span > 0.0f ? (a->input.mouse_x - ((f32)r.x + inset)) / span : 0.0f;
         f32 next = low + Clamp(0, t, 1) * (high - low);
@@ -2743,7 +2752,7 @@ FrameOutput fastc_end(App *a) {
                 });
             }
             draw_stream_push_clip(ds, n->clip);
-            int track_slider = (n->kind == UI_KIND_SLIDER && ((n->w.flags & UI_NO_TEXT) || n->w.radius > 0.0f));
+            int track_slider = (n->kind == UI_KIND_SLIDER);
             if (track_slider) {
                 int inset = (n->rect.w > 16) ? 4 : 2;
                 int tx = n->rect.x + inset;
@@ -2756,7 +2765,7 @@ FrameOutput fastc_end(App *a) {
                 f32 p = Clamp(0.0f, n->progress, 1.0f);
                 int fw = (int)((f32)tw * p + 0.5f);
                 if (fw > 0) {
-                    DrawColor fill_c = (n->w.accent.a > 0) ? n->w.accent : t->focus_border;
+                    DrawColor fill_c = (n->w.accent.a > 0) ? n->w.accent : t->accent_fill;
                     if (disabled) fill_c = t->border;
                     draw_stream_rect(ds, draw_rect(tx, ty, fw, th), fill_c);
                 }
@@ -2862,9 +2871,9 @@ FrameOutput fastc_end(App *a) {
                 r.w = (int)(r.w * n->progress);
                 draw_stream_rect(ds, r, ui_theme()->accent_fill);
             }
-            if ((!(n->w.flags & UI_NO_TEXT) && n->w.text && *n->w.text) ||
+            if (!track_slider && ((!(n->w.flags & UI_NO_TEXT) && n->w.text && *n->w.text) ||
                 n->w.icon > UI_ICON_NONE || (n->w.flags & UI_DRAW_CHECKBOX) ||
-                (n->kind == UI_KIND_TEXTBOX && u->focus == n->lifetime && !disabled))
+                (n->kind == UI_KIND_TEXTBOX && u->focus == n->lifetime && !disabled)))
                 draw_widget_text(a, ds, n, fg, hovered, disabled);
             if ((n->w.flags & UI_FOCUS_UNDERLINE) && u->focus == n->lifetime) {
                 DrawRect line = n->rect;

@@ -295,7 +295,7 @@ b32 ui_modal_begin(App *app, const char *key, f32 width_px, f32 max_height_px,
 
     b32 ptr_in_card = (app->input.mouse_x >= (f32)cx && app->input.mouse_x < (f32)cx + cw &&
                        app->input.mouse_y >= (f32)cy && app->input.mouse_y < (f32)cy + ch) ? 1 : 0;
-    if (ui_signal(app, scrim).clicked && !ptr_in_card) {
+    if (ui_signal(app, scrim).clicked && !ptr_in_card && !ui_dropdown_is_open(app)) {
         *open_flag = 0;
         scrim->flags |= UI_DISABLED;
         scrim->flags &= ~(u32)UI_DRAW_BACKGROUND;
@@ -787,7 +787,11 @@ UIVListResult ui_vlist_update(App *app, UIVListState *st,
     return res;
 }
 
-/* --- Fuzzy Command Palette --- */
+/* --- Unified Fuzzy Command Palette (Actions, Inline Settings, History) --- */
+
+#define UIW_PALETTE_STATE_CAP 8
+#define UIW_PALETTE_HIST_CAP  32
+#define UIW_PALETTE_HIST_STR  128
 
 typedef struct {
     const App *app;
@@ -797,9 +801,15 @@ typedef struct {
     f32        drag_grab_y;
     DrawRect   sb_bounds;
     b32        has_sb_bounds;
+    i32        active_slider_id;
+    /* Bounded command/query history (Back / Forward) */
+    char       hist[UIW_PALETTE_HIST_CAP][UIW_PALETTE_HIST_STR];
+    i32        hist_count;
+    i32        hist_pos; /* 0..hist_count; hist_pos == hist_count means live draft */
+    char       hist_draft[UIW_PALETTE_HIST_STR];
+    b32        hist_in_nav;
 } UIPaletteState;
 
-#define UIW_PALETTE_STATE_CAP 8
 static UIPaletteState g_palette_states[UIW_PALETTE_STATE_CAP];
 static i32 g_palette_state_next = 0;
 
@@ -815,7 +825,56 @@ static UIPaletteState *uiw_palette_state_get(const App *app, const char *base) {
     MemoryZero(&g_palette_states[slot], sizeof(g_palette_states[slot]));
     g_palette_states[slot].app = app;
     g_palette_states[slot].key_hash = kh;
+    g_palette_states[slot].active_slider_id = -1;
     return &g_palette_states[slot];
+}
+
+static void uiw_palette_hist_push(UIPaletteState *ps, const char *entry) {
+    if (!ps || !entry || !entry[0]) return;
+    /* Deduplicate consecutive identical entries. */
+    if (ps->hist_count > 0 &&
+        s8_eq(s8_from_cstr(ps->hist[ps->hist_count - 1]), s8_from_cstr(entry))) {
+        ps->hist_pos = ps->hist_count;
+        ps->hist_in_nav = 0;
+        return;
+    }
+    if (ps->hist_count >= UIW_PALETTE_HIST_CAP) {
+        for (i32 i = 1; i < UIW_PALETTE_HIST_CAP; ++i) {
+            s8_copy_z(s8_from_cstr(ps->hist[i]), ps->hist[i - 1], UIW_PALETTE_HIST_STR);
+        }
+        ps->hist_count = UIW_PALETTE_HIST_CAP - 1;
+    }
+    s8_copy_z(s8_from_cstr(entry), ps->hist[ps->hist_count], UIW_PALETTE_HIST_STR);
+    ps->hist_count++;
+    ps->hist_pos = ps->hist_count;
+    ps->hist_in_nav = 0;
+}
+
+static b32 uiw_palette_hist_step(UIPaletteState *ps, i32 dir, char *query_buf, i32 query_cap) {
+    if (!ps || !query_buf || query_cap <= 0 || ps->hist_count <= 0) return 0;
+    if (dir < 0) {
+        if (ps->hist_pos <= 0) return 0;
+        if (!ps->hist_in_nav) {
+            s8_copy_z(s8_from_cstr(query_buf), ps->hist_draft, sizeof(ps->hist_draft));
+            ps->hist_in_nav = 1;
+        }
+        ps->hist_pos--;
+        s8_copy_z(s8_from_cstr(ps->hist[ps->hist_pos]), query_buf, (usize)query_cap);
+        return 1;
+    }
+    if (dir > 0) {
+        if (!ps->hist_in_nav || ps->hist_pos >= ps->hist_count) return 0;
+        ps->hist_pos++;
+        if (ps->hist_pos >= ps->hist_count) {
+            ps->hist_pos = ps->hist_count;
+            ps->hist_in_nav = 0;
+            s8_copy_z(s8_from_cstr(ps->hist_draft), query_buf, (usize)query_cap);
+        } else {
+            s8_copy_z(s8_from_cstr(ps->hist[ps->hist_pos]), query_buf, (usize)query_cap);
+        }
+        return 1;
+    }
+    return 0;
 }
 
 typedef struct {
@@ -874,41 +933,135 @@ static i32 uiw_palette_fuzzy_score(const char *query, i32 qlen, const char *text
     return words > 0 ? (sum / words) : -1;
 }
 
-i32 ui_command_palette(App *app, const char *key, b32 *open_flag,
-                       char *query_buf, i32 query_cap, i32 *selected_idx,
-                       const UICommandItem *items, i32 item_count) {
+UIPaletteResult ui_command_palette_ex(App *app, const char *key, b32 *open_flag,
+                                      char *query_buf, i32 query_cap, i32 *selected_idx,
+                                      const UIPaletteItem *items, i32 item_count,
+                                      const UIPaletteConfig *cfg) {
+    UIPaletteResult res;
+    res.triggered_id = -1;
+    res.changed_id = -1;
+    res.slider_released_id = -1;
+    res.highlighted_id = -1;
+    res.mode_btn_clicked = 0;
+    res.query_changed = 0;
+    res.enter_unhandled = 0;
+
     if (!app || !open_flag || !*open_flag || !query_buf || query_cap <= 0) {
-        return -1;
+        return res;
     }
 
     const char *base = (key && key[0]) ? key : "cmd_palette";
     UIPaletteState *ps = uiw_palette_state_get(app, base);
-    const f32 pal_w = 560.0f;
-    const f32 pal_max_h = 412.0f;
-    if (!ui_modal_begin(app, base, pal_w, pal_max_h, "Command Palette", open_flag)) {
+    const char *title = (cfg && cfg->title && cfg->title[0]) ? cfg->title : "Command Palette";
+    f32 pal_w = (cfg && cfg->width_px > 0.0f) ? cfg->width_px : 580.0f;
+    f32 pal_max_h = (cfg && cfg->max_height_px > 0.0f) ? cfg->max_height_px : 428.0f;
+    b32 prefiltered = (cfg && cfg->prefiltered) ? 1 : 0;
+    b32 has_sub = (cfg && cfg->subtitle && cfg->subtitle[0]) ? 1 : 0;
+    b32 has_mode_btn = (cfg && cfg->mode_btn_label && cfg->mode_btn_label[0]) ? 1 : 0;
+
+    if (!ui_modal_begin(app, base, pal_w, pal_max_h, title, open_flag)) {
         ps->dragging_sb = 0;
         ps->scroll_top = 0;
-        return -1;
+        ps->hist_pos = ps->hist_count;
+        ps->hist_in_nav = 0;
+        return res;
     }
 
     const UITheme *th = ui_theme();
-    i32 triggered_id = -1;
+    if (cfg && cfg->light_scrim && g_modal_depth > 0) {
+        UIWidget *scrim = g_modal_stack[g_modal_depth - 1].scrim;
+        if (scrim) {
+            scrim->background = draw_color(th->scrim.r, th->scrim.g, th->scrim.b,
+                                           (u8)(th->scrim.a / 2));
+        }
+    }
+
+    b32 dd_open = ui_dropdown_is_open(app);
     b32 did_trigger = 0;
 
+    /* Search row: [History Back] [History Forward] [Textbox] [Mode Switch?] [Match Count] */
     char qrow_k[64];
     uiw_subkey(qrow_k, sizeof(qrow_k), base, "__qrow");
     UIWidget *qrow = ui_row(app, qrow_k);
     qrow->width = ui_fill();
-    qrow->gap = 8.0f;
+    qrow->gap = 6.0f;
     ui_begin(app, qrow);
+
+    b32 can_back = (ps->hist_pos > 0) ? 1 : 0;
+    b32 can_fwd  = (ps->hist_in_nav && ps->hist_pos < ps->hist_count) ? 1 : 0;
+    b32 hist_nav_back = 0;
+    b32 hist_nav_fwd = 0;
+
+    char hb_k[64];
+    uiw_subkey(hb_k, sizeof(hb_k), base, "__hback");
+    UIWidget *hb = ui_button(app, hb_k, "\xe2\x80\xb9");
+    ui_apply_role(hb, UI_ROLE_QUIET);
+    f32 pal_fpx_init = (hb->font_px > 0.0f) ? hb->font_px : (app->text.size > 0.0f ? app->text.size : 14.0f);
+    i32 row_h = Max(28, (i32)(pal_fpx_init * 1.45f) + 8);
+    i32 tb_h  = Max(30, row_h + 2);
+    qrow->height = ui_px((f32)tb_h);
+    hb->width = ui_px(24.0f);
+    hb->height = ui_px((f32)tb_h);
+    hb->pad_x = 0.0f;
+    hb->tooltip = "Previous in history (Alt+Left / Mouse Back)";
+    if (!can_back) {
+        hb->flags |= UI_DISABLED;
+        hb->color = th->text_dim;
+    } else if (ui_clicked(app, hb)) {
+        hist_nav_back = 1;
+    }
+
+    char hf_k[64];
+    uiw_subkey(hf_k, sizeof(hf_k), base, "__hfwd");
+    UIWidget *hf = ui_button(app, hf_k, "\xe2\x80\xba");
+    ui_apply_role(hf, UI_ROLE_QUIET);
+    hf->width = ui_px(24.0f);
+    hf->height = ui_px((f32)tb_h);
+    hf->pad_x = 0.0f;
+    hf->tooltip = "Next in history (Alt+Right / Mouse Forward)";
+    if (!can_fwd) {
+        hf->flags |= UI_DISABLED;
+        hf->color = th->text_dim;
+    } else if (ui_clicked(app, hf)) {
+        hist_nav_fwd = 1;
+    }
+
+    /* Keyboard & mouse back/forward history navigation (suppressed while dropdown open). */
+    if (!dd_open) {
+        b32 alt_held = ((app->input.modifiers & MODIFIER_ALT) != 0 || key_is_held(&app->input, KEY_ALT)) ? 1 : 0;
+        b32 ctrl_held = ((app->input.modifiers & MODIFIER_CTRL) != 0 || key_is_held(&app->input, KEY_CTRL)) ? 1 : 0;
+        if (mouse_button_went_down(&app->input, MOUSE_BUTTON_BACK) || app->input.nav_back ||
+            (alt_held && key_went_down(&app->input, KEY_LEFT)) ||
+            (ctrl_held && key_went_down(&app->input, KEY_UP))) {
+            if (can_back) {
+                hist_nav_back = 1;
+                uiw_clear_key_down(app, KEY_LEFT);
+                uiw_clear_key_down(app, KEY_UP);
+            }
+        } else if (mouse_button_went_down(&app->input, MOUSE_BUTTON_FORWARD) || app->input.nav_forward ||
+                   (alt_held && key_went_down(&app->input, KEY_RIGHT)) ||
+                   (ctrl_held && key_went_down(&app->input, KEY_DOWN))) {
+            if (can_fwd) {
+                hist_nav_fwd = 1;
+                uiw_clear_key_down(app, KEY_RIGHT);
+                uiw_clear_key_down(app, KEY_DOWN);
+            }
+        }
+    }
+
+    if (hist_nav_back && uiw_palette_hist_step(ps, -1, query_buf, query_cap)) {
+        res.query_changed = 1;
+        if (selected_idx) *selected_idx = 0;
+        ps->scroll_top = 0;
+    } else if (hist_nav_fwd && uiw_palette_hist_step(ps, +1, query_buf, query_cap)) {
+        res.query_changed = 1;
+        if (selected_idx) *selected_idx = 0;
+        ps->scroll_top = 0;
+    }
 
     char tb_k[64];
     uiw_subkey(tb_k, sizeof(tb_k), base, "__q");
     UIWidget *tb = ui_textbox(app, tb_k, query_buf, query_cap);
-    f32 pal_fpx = (tb->font_px > 0.0f) ? tb->font_px : (app->text.size > 0.0f ? app->text.size : 14.0f);
-    i32 row_h = Max(28, (i32)(pal_fpx * 1.45f) + 8);
-    i32 tb_h  = Max(30, row_h + 2);
-    qrow->height = ui_px((f32)tb_h);
     tb->width = ui_fill();
     tb->height = ui_px((f32)tb_h);
     tb->flags |= UI_MONO;
@@ -917,6 +1070,15 @@ i32 ui_command_palette(App *app, const char *key, b32 *open_flag,
     tb->color = th->text;
     tb->radius = 4.0f;
 
+    UISignal tb_sig = ui_signal(app, tb);
+    if (tb_sig.changed) {
+        res.query_changed = 1;
+        ps->hist_pos = ps->hist_count;
+        ps->hist_in_nav = 0;
+        if (selected_idx) *selected_idx = 0;
+        ps->scroll_top = 0;
+    }
+
     /* Filter after ui_textbox so text typed on the same frame as Enter takes effect immediately. */
     i32 qlen = (i32)cstr_len(query_buf);
     i32 order[FASTC_PALETTE_MAX_ITEMS];
@@ -924,55 +1086,86 @@ i32 ui_command_palette(App *app, const char *key, b32 *open_flag,
     i32 match_count = 0;
 
     if (items && item_count > 0) {
-        for (i32 i = 0; i < item_count; i++) {
-            const char *lbl = items[i].label ? items[i].label : "";
-            const char *cat = items[i].category ? items[i].category : "";
-            i32 score = 0;
-            if (qlen == 0) {
-                if (match_count >= FASTC_PALETTE_MAX_ITEMS) break;
-                order[match_count] = i;
-                scores[match_count] = 0;
-                match_count++;
-                continue;
+        if (prefiltered) {
+            match_count = Min(item_count, FASTC_PALETTE_MAX_ITEMS);
+            for (i32 i = 0; i < match_count; ++i) {
+                order[i] = i;
+                scores[i] = 0;
             }
-            i32 llen = (i32)cstr_len(lbl);
-            i32 ls = uiw_palette_fuzzy_score(query_buf, qlen, lbl, llen);
-            i32 cs = -1;
-            if (cat[0]) {
-                cs = uiw_palette_fuzzy_score(query_buf, qlen, cat, (i32)cstr_len(cat));
-            }
-            if (ls < 0 && cs < 0) continue;
-            score = (ls >= 0) ? ls : (cs / 2);
-            if (ls >= 0 && cs >= 0) score += 20;
+        } else {
+            for (i32 i = 0; i < item_count; i++) {
+                const char *lbl = items[i].label ? items[i].label : "";
+                const char *cat = items[i].category ? items[i].category : "";
+                i32 score = 0;
+                if (qlen == 0) {
+                    if (match_count >= FASTC_PALETTE_MAX_ITEMS) break;
+                    order[match_count] = i;
+                    scores[match_count] = 0;
+                    match_count++;
+                    continue;
+                }
+                i32 llen = (i32)cstr_len(lbl);
+                i32 ls = uiw_palette_fuzzy_score(query_buf, qlen, lbl, llen);
+                i32 cs = -1;
+                if (cat[0]) {
+                    cs = uiw_palette_fuzzy_score(query_buf, qlen, cat, (i32)cstr_len(cat));
+                }
+                i32 os = -1;
+                if (items[i].kind == UI_PAL_DROPDOWN && items[i].enum_options && items[i].enum_count > 0) {
+                    for (i32 oi = 0; oi < items[i].enum_count && oi < 32; ++oi) {
+                        const char *opt = items[i].enum_options[oi];
+                        if (!opt || !opt[0]) continue;
+                        i32 s = uiw_palette_fuzzy_score(query_buf, qlen, opt, (i32)cstr_len(opt));
+                        if (s > os) os = s;
+                    }
+                }
+                if (ls < 0 && cs < 0 && os < 0) continue;
+                score = (ls >= 0) ? ls : ((os >= 0) ? (os - 10) : (cs / 2));
+                if (ls >= 0 && cs >= 0) score += 20;
+                if (os >= 0 && os > score) score = os;
 
-            /* Iterative insertion sort descending by score, bounded at 128 items. */
-            if (match_count < FASTC_PALETTE_MAX_ITEMS) {
-                i32 pos = match_count++;
-                while (pos > 0 && scores[pos - 1] < score) {
-                    scores[pos] = scores[pos - 1];
-                    order[pos] = order[pos - 1];
-                    pos--;
+                if (match_count < FASTC_PALETTE_MAX_ITEMS) {
+                    i32 pos = match_count++;
+                    while (pos > 0 && scores[pos - 1] < score) {
+                        scores[pos] = scores[pos - 1];
+                        order[pos] = order[pos - 1];
+                        pos--;
+                    }
+                    scores[pos] = score;
+                    order[pos] = i;
+                } else if (score > scores[FASTC_PALETTE_MAX_ITEMS - 1]) {
+                    i32 pos = FASTC_PALETTE_MAX_ITEMS - 1;
+                    while (pos > 0 && scores[pos - 1] < score) {
+                        scores[pos] = scores[pos - 1];
+                        order[pos] = order[pos - 1];
+                        pos--;
+                    }
+                    scores[pos] = score;
+                    order[pos] = i;
                 }
-                scores[pos] = score;
-                order[pos] = i;
-            } else if (score > scores[FASTC_PALETTE_MAX_ITEMS - 1]) {
-                i32 pos = FASTC_PALETTE_MAX_ITEMS - 1;
-                while (pos > 0 && scores[pos - 1] < score) {
-                    scores[pos] = scores[pos - 1];
-                    order[pos] = order[pos - 1];
-                    pos--;
-                }
-                scores[pos] = score;
-                order[pos] = i;
             }
+        }
+    }
+
+    if (has_mode_btn) {
+        char mb_k[64];
+        uiw_subkey(mb_k, sizeof(mb_k), base, "__mode");
+        UIWidget *mb = ui_button(app, mb_k, "%s", cfg->mode_btn_label);
+        ui_apply_role(mb, UI_ROLE_QUIET);
+        mb->width = ui_text_size();
+        mb->height = ui_px((f32)tb_h);
+        mb->pad_x = 8.0f;
+        mb->font_px = 12.0f;
+        if (ui_clicked(app, mb)) {
+            res.mode_btn_clicked = 1;
         }
     }
 
     char cnt_k[64];
     uiw_subkey(cnt_k, sizeof(cnt_k), base, "__cnt");
-    UIWidget *cnt_lbl = (qlen > 0)
+    UIWidget *cnt_lbl = (!prefiltered && qlen > 0)
         ? ui_label(app, cnt_k, "%d / %d", match_count, item_count)
-        : ui_label(app, cnt_k, "%d", item_count);
+        : ui_label(app, cnt_k, "%d", match_count);
     cnt_lbl->width = ui_text_size();
     cnt_lbl->height = ui_px((f32)tb_h);
     cnt_lbl->pad_x = 4.0f;
@@ -982,22 +1175,28 @@ i32 ui_command_palette(App *app, const char *key, b32 *open_flag,
 
     ui_end(app); /* qrow */
 
-    if (!ui_has_text_focus(app)) {
+    if (!dd_open && !ui_has_text_focus(app) && ps->active_slider_id < 0) {
         ui_focus(app, tb);
     }
 
-    UISignal tb_sig = ui_signal(app, tb);
-    if (tb_sig.changed) {
-        if (selected_idx) *selected_idx = 0;
-        ps->scroll_top = 0;
+    if (has_sub) {
+        char sub_k[64];
+        uiw_subkey(sub_k, sizeof(sub_k), base, "__sub");
+        UIWidget *sub = ui_label(app, sub_k, "%s", cfg->subtitle);
+        sub->width = ui_fill();
+        sub->height = ui_px(18.0f);
+        sub->font_px = 12.0f;
+        sub->flags |= UI_ELLIPSIS | UI_ALIGN_LEFT;
+        sub->color = th->text_muted;
     }
 
     /* Compute exact visible row count from actual modal height so bottom rows never clip. */
     i32 sh = Max(0, app->input.screen_h);
     f32 card_h = Min(pal_max_h, Max(120.0f, (f32)sh - 32.0f));
     if (sh > 0 && card_h > (f32)sh) card_h = (f32)sh;
-    /* Chrome: 36 (hdr) + 1 (sep) + 24 (body pad) + tb_h + 8 (gap) + 1 (sep) + 8 (gap) = 78 + tb_h */
-    i32 list_avail = Max(row_h, (i32)card_h - (78 + tb_h));
+    /* Chrome: 36 (hdr) + 1 (sep) + 24 (body pad) + tb_h + (has_sub ? 26 : 0) + 8 (gap) + 1 (sep) + 8 (gap) */
+    i32 chrome_h = 78 + tb_h + (has_sub ? 26 : 0);
+    i32 list_avail = Max(row_h, (i32)card_h - chrome_h);
     i32 row_step = row_h + 2;
     i32 max_vis = Clamp(1, (list_avail + 2) / Max(1, row_step), 10);
     i32 max_scroll = Max(0, match_count - max_vis);
@@ -1010,45 +1209,93 @@ i32 ui_command_palette(App *app, const char *key, b32 *open_flag,
         ps->scroll_top = 0;
     } else {
         sel = Clamp(0, sel, match_count - 1);
-        if (key_went_down(&app->input, KEY_DOWN) || key_repeat(&app->input, KEY_DOWN)) {
-            sel = (sel + 1) % match_count;
-            kb_moved = 1;
-            uiw_clear_key_down(app, KEY_DOWN);
-        } else if (key_went_down(&app->input, KEY_UP) || key_repeat(&app->input, KEY_UP)) {
-            sel = (sel + match_count - 1) % match_count;
-            kb_moved = 1;
-            uiw_clear_key_down(app, KEY_UP);
-        } else if (key_went_down(&app->input, KEY_PAGEDOWN) || key_repeat(&app->input, KEY_PAGEDOWN)) {
-            sel = Min(match_count - 1, sel + max_vis);
-            kb_moved = 1;
-            uiw_clear_key_down(app, KEY_PAGEDOWN);
-        } else if (key_went_down(&app->input, KEY_PAGEUP) || key_repeat(&app->input, KEY_PAGEUP)) {
-            sel = Max(0, sel - max_vis);
-            kb_moved = 1;
-            uiw_clear_key_down(app, KEY_PAGEUP);
-        }
-        if (kb_moved) {
-            if (sel < ps->scroll_top) ps->scroll_top = sel;
-            else if (sel >= ps->scroll_top + max_vis) ps->scroll_top = sel - max_vis + 1;
-            ps->scroll_top = Clamp(0, ps->scroll_top, max_scroll);
-        }
-        if (app->input.wheel_y != 0.0f) {
-            f32 lines = get_scroll_lines(&app->input, max_vis);
-            f32 raw_d = -app->input.wheel_y * lines;
-            i32 delta = (i32)(raw_d >= 0.0f ? (raw_d + 0.5f) : (raw_d - 0.5f));
-            if (delta == 0) delta = (app->input.wheel_y < 0.0f) ? 1 : -1;
-            ps->scroll_top = Clamp(0, ps->scroll_top + delta, max_scroll);
-            app->input.wheel_y = 0.0f;
+        if (!dd_open) {
+            b32 tab_dn = key_went_down(&app->input, KEY_TAB) ? 1 : 0;
+            b32 shift_held = ((app->input.modifiers & MODIFIER_SHIFT) != 0 || key_is_held(&app->input, KEY_SHIFT)) ? 1 : 0;
+            if (key_went_down(&app->input, KEY_DOWN) || key_repeat(&app->input, KEY_DOWN) || (tab_dn && !shift_held)) {
+                sel = (sel + 1) % match_count;
+                kb_moved = 1;
+                uiw_clear_key_down(app, KEY_DOWN);
+                if (tab_dn) uiw_clear_key_down(app, KEY_TAB);
+            } else if (key_went_down(&app->input, KEY_UP) || key_repeat(&app->input, KEY_UP) || (tab_dn && shift_held)) {
+                sel = (sel + match_count - 1) % match_count;
+                kb_moved = 1;
+                uiw_clear_key_down(app, KEY_UP);
+                if (tab_dn) uiw_clear_key_down(app, KEY_TAB);
+            } else if (key_went_down(&app->input, KEY_PAGEDOWN) || key_repeat(&app->input, KEY_PAGEDOWN)) {
+                sel = Min(match_count - 1, sel + max_vis);
+                kb_moved = 1;
+                uiw_clear_key_down(app, KEY_PAGEDOWN);
+            } else if (key_went_down(&app->input, KEY_PAGEUP) || key_repeat(&app->input, KEY_PAGEUP)) {
+                sel = Max(0, sel - max_vis);
+                kb_moved = 1;
+                uiw_clear_key_down(app, KEY_PAGEUP);
+            }
+            if (kb_moved) {
+                if (sel < ps->scroll_top) ps->scroll_top = sel;
+                else if (sel >= ps->scroll_top + max_vis) ps->scroll_top = sel - max_vis + 1;
+                ps->scroll_top = Clamp(0, ps->scroll_top, max_scroll);
+            }
+            if (app->input.wheel_y != 0.0f) {
+                f32 lines = get_scroll_lines(&app->input, max_vis);
+                f32 raw_d = -app->input.wheel_y * lines;
+                i32 delta = (i32)(raw_d >= 0.0f ? (raw_d + 0.5f) : (raw_d - 0.5f));
+                if (delta == 0) delta = (app->input.wheel_y < 0.0f) ? 1 : -1;
+                ps->scroll_top = Clamp(0, ps->scroll_top + delta, max_scroll);
+                app->input.wheel_y = 0.0f;
+            }
         }
     }
     if (selected_idx) *selected_idx = sel;
+    if (match_count > 0) {
+        res.highlighted_id = items[order[sel]].id;
+    }
 
-    if (match_count > 0 && key_went_down(&app->input, KEY_ENTER)) {
-        triggered_id = items[order[sel]].id;
-        did_trigger = 1;
-        *open_flag = 0;
-        ps->dragging_sb = 0;
-        ps->scroll_top = 0;
+    /* Keyboard interaction on the highlighted item (Enter / Left-Right nudge on inline settings). */
+    if (!dd_open && match_count > 0) {
+        const UIPaletteItem *hi_it = &items[order[sel]];
+        if (hi_it->kind == UI_PAL_SLIDER && hi_it->float_val && qlen == 0) {
+            i32 nudge = (key_went_down(&app->input, KEY_RIGHT) || key_repeat(&app->input, KEY_RIGHT) ? 1 : 0)
+                      - (key_went_down(&app->input, KEY_LEFT)  || key_repeat(&app->input, KEY_LEFT)  ? 1 : 0);
+            if (nudge != 0) {
+                f32 step = (hi_it->float_step > 0.0f)
+                    ? hi_it->float_step : ((hi_it->float_max - hi_it->float_min) * 0.05f);
+                f32 nv = Clamp(hi_it->float_min, *hi_it->float_val + (f32)nudge * step, hi_it->float_max);
+                if (nv != *hi_it->float_val) {
+                    *hi_it->float_val = nv;
+                    res.changed_id = hi_it->id;
+                    res.slider_released_id = hi_it->id;
+                }
+                uiw_clear_key_down(app, KEY_LEFT);
+                uiw_clear_key_down(app, KEY_RIGHT);
+            }
+        }
+        if (key_went_down(&app->input, KEY_ENTER)) {
+            uiw_clear_key_down(app, KEY_ENTER);
+            if (hi_it->kind == UI_PAL_ACTION) {
+                res.triggered_id = hi_it->id;
+                did_trigger = 1;
+                uiw_palette_hist_push(ps, qlen > 0 ? query_buf : hi_it->label);
+                *open_flag = 0;
+                ps->dragging_sb = 0;
+                ps->scroll_top = 0;
+            } else if (hi_it->kind == UI_PAL_TOGGLE && hi_it->bool_val) {
+                undo_push(app, hi_it->bool_val, sizeof(*hi_it->bool_val));
+                *hi_it->bool_val = !(*hi_it->bool_val);
+                res.changed_id = hi_it->id;
+                if (qlen > 0) uiw_palette_hist_push(ps, query_buf);
+            } else if (hi_it->kind == UI_PAL_DROPDOWN && hi_it->enum_val && hi_it->enum_count > 0) {
+                undo_push(app, hi_it->enum_val, sizeof(*hi_it->enum_val));
+                i32 nv = (*hi_it->enum_val + 1) % hi_it->enum_count;
+                *hi_it->enum_val = nv;
+                if (hi_it->enum_preview) *hi_it->enum_preview = nv;
+                res.changed_id = hi_it->id;
+                if (qlen > 0) uiw_palette_hist_push(ps, query_buf);
+            }
+        }
+    } else if (!dd_open && match_count == 0 && key_went_down(&app->input, KEY_ENTER)) {
+        res.enter_unhandled = 1;
+        if (qlen > 0) uiw_palette_hist_push(ps, query_buf);
         uiw_clear_key_down(app, KEY_ENTER);
     }
 
@@ -1061,7 +1308,7 @@ i32 ui_command_palette(App *app, const char *key, b32 *open_flag,
     if (!show_sb || !mouse_button_is_held(&app->input, MOUSE_BUTTON_LEFT)) {
         ps->dragging_sb = 0;
     }
-    if (show_sb && ps->has_sb_bounds && ps->sb_bounds.h > 0) {
+    if (!dd_open && show_sb && ps->has_sb_bounds && ps->sb_bounds.h > 0) {
         DrawRect sb = ps->sb_bounds;
         f32 track_y = (f32)sb.y;
         f32 track_h = (f32)sb.h;
@@ -1110,6 +1357,7 @@ i32 ui_command_palette(App *app, const char *key, b32 *open_flag,
     ui_begin(app, list);
 
     b32 mouse_moved = (app->input.mouse_dx != 0.0f || app->input.mouse_dy != 0.0f) ? 1 : 0;
+    b32 any_slider_held = 0;
 
     if (match_count == 0) {
         char empty_k[64];
@@ -1124,13 +1372,14 @@ i32 ui_command_palette(App *app, const char *key, b32 *open_flag,
         i32 start = Clamp(0, ps->scroll_top, max_scroll);
         i32 end = Min(match_count, start + max_vis);
         for (i32 r = start; r < end; r++) {
-            const UICommandItem *it = &items[order[r]];
+            const UIPaletteItem *it = &items[order[r]];
             b32 is_sel = (r == sel);
 
             char row_k[64];
             uiw_subkey_idx(row_k, sizeof(row_k), base, "__r", r);
-            UIWidget *row = ui_box(app, row_k,
-                                   UI_LAYOUT_ROW | UI_INTERACTIVE | UI_DRAW_BACKGROUND);
+            u32 row_flags = UI_LAYOUT_ROW | UI_DRAW_BACKGROUND;
+            if (it->kind == UI_PAL_ACTION) row_flags |= UI_INTERACTIVE;
+            UIWidget *row = ui_box(app, row_k, row_flags);
             row->width = ui_fill();
             row->height = ui_px((f32)row_h);
             row->pad_x = 8.0f;
@@ -1142,55 +1391,169 @@ i32 ui_command_palette(App *app, const char *key, b32 *open_flag,
             row->bg_active = th->chrome_active_bg;
             row->border = is_sel ? th->focus_border : draw_color(0, 0, 0, 0);
 
-            UISignal rsig = ui_signal(app, row);
-            if (rsig.hovered && !ps->dragging_sb) {
-                ui_set_cursor(app, UI_CURSOR_HAND);
-                if (mouse_moved && selected_idx) {
-                    *selected_idx = r;
-                    sel = r;
+            if (it->kind == UI_PAL_ACTION) {
+                UISignal rsig = ui_signal(app, row);
+                if (rsig.hovered && !ps->dragging_sb && !dd_open) {
+                    ui_set_cursor(app, UI_CURSOR_HAND);
+                    if (mouse_moved && selected_idx) {
+                        *selected_idx = r;
+                        sel = r;
+                        res.highlighted_id = it->id;
+                    }
                 }
-            }
-            if (rsig.clicked && !ps->dragging_sb && !did_trigger) {
-                triggered_id = it->id;
-                did_trigger = 1;
-                *open_flag = 0;
-                ps->dragging_sb = 0;
-                ps->scroll_top = 0;
+                if (rsig.clicked && !ps->dragging_sb && !dd_open && !did_trigger) {
+                    res.triggered_id = it->id;
+                    did_trigger = 1;
+                    uiw_palette_hist_push(ps, qlen > 0 ? query_buf : it->label);
+                    *open_flag = 0;
+                    ps->dragging_sb = 0;
+                    ps->scroll_top = 0;
+                }
             }
 
             ui_begin(app, row);
 
-            if (it->category && it->category[0]) {
-                char cat_k[64];
-                uiw_subkey_idx(cat_k, sizeof(cat_k), base, "__c", r);
-                UIWidget *cat = ui_label(app, cat_k, "%s", it->category);
-                cat->width = ui_text_size();
-                cat->height = ui_fill();
-                cat->color = th->text_dim;
-            }
+            if (it->kind == UI_PAL_TOGGLE && it->bool_val) {
+                char cb_k[64];
+                uiw_subkey_idx(cb_k, sizeof(cb_k), base, "__cb", it->id);
+                UIWidget *cb = ui_button(app, cb_k, "%s", it->label ? it->label : "");
+                ui_apply_role(cb, UI_ROLE_CHECKBOX);
+                cb->width = ui_fill();
+                cb->height = ui_fill();
+                cb->pad_x = 4.0f;
+                cb->pad_y = 1.0f;
+                cb->flags |= UI_ELLIPSIS;
+                if (*it->bool_val) cb->flags |= UI_CHECKED;
+                if (is_sel) cb->color = th->text;
+                UISignal csig = ui_signal(app, cb);
+                if (csig.hovered && !ps->dragging_sb && !dd_open) {
+                    ui_set_cursor(app, UI_CURSOR_HAND);
+                    if (mouse_moved && selected_idx) {
+                        *selected_idx = r;
+                        sel = r;
+                        res.highlighted_id = it->id;
+                    }
+                }
+                if (csig.clicked && !ps->dragging_sb && !dd_open) {
+                    undo_push(app, it->bool_val, sizeof(*it->bool_val));
+                    *it->bool_val = !(*it->bool_val);
+                    res.changed_id = it->id;
+                    if (qlen > 0) uiw_palette_hist_push(ps, query_buf);
+                }
+            } else if (it->kind == UI_PAL_SLIDER && it->float_val) {
+                char lbl_k[64];
+                uiw_subkey_idx(lbl_k, sizeof(lbl_k), base, "__l", r);
+                UIWidget *lbl = ui_label(app, lbl_k, "%s", it->label ? it->label : "");
+                lbl->width = ui_fill();
+                lbl->height = ui_fill();
+                lbl->flags |= UI_ELLIPSIS | UI_ALIGN_LEFT;
+                if (is_sel) lbl->flags |= UI_BOLD;
+                lbl->color = is_sel ? th->text : th->text_muted;
 
-            char lbl_k[64];
-            uiw_subkey_idx(lbl_k, sizeof(lbl_k), base, "__l", r);
-            UIWidget *lbl = ui_label(app, lbl_k, "%s", it->label ? it->label : "");
-            lbl->width = ui_fill();
-            lbl->height = ui_fill();
-            lbl->flags |= UI_ELLIPSIS | UI_ALIGN_LEFT;
-            if (is_sel) lbl->flags |= UI_BOLD;
-            lbl->color = is_sel ? th->text : th->text_muted;
+                char sl_k[64];
+                uiw_subkey_idx(sl_k, sizeof(sl_k), base, "__sl", it->id);
+                UIWidget *sl = ui_slider(app, sl_k, it->float_val, it->float_min, it->float_max);
+                sl->width = ui_px(176.0f);
+                sl->height = ui_fill();
+                UISignal ssig = ui_signal(app, sl);
+                if (ssig.hovered && !ps->dragging_sb && !dd_open && mouse_moved && selected_idx) {
+                    *selected_idx = r;
+                    sel = r;
+                    res.highlighted_id = it->id;
+                }
+                if (ssig.changed) {
+                    res.changed_id = it->id;
+                    if (ssig.held) {
+                        ps->active_slider_id = it->id;
+                    } else {
+                        res.slider_released_id = it->id;
+                    }
+                    if (qlen > 0) uiw_palette_hist_push(ps, query_buf);
+                }
+                if (ssig.held) {
+                    any_slider_held = 1;
+                    ps->active_slider_id = it->id;
+                } else if (ps->active_slider_id == it->id) {
+                    res.slider_released_id = it->id;
+                    ps->active_slider_id = -1;
+                }
+            } else if (it->kind == UI_PAL_DROPDOWN && it->enum_val && it->enum_options && it->enum_count > 0) {
+                char lbl_k[64];
+                uiw_subkey_idx(lbl_k, sizeof(lbl_k), base, "__l", r);
+                UIWidget *lbl = ui_label(app, lbl_k, "%s", it->label ? it->label : "");
+                lbl->width = ui_fill();
+                lbl->height = ui_fill();
+                lbl->flags |= UI_ELLIPSIS | UI_ALIGN_LEFT;
+                if (is_sel) lbl->flags |= UI_BOLD;
+                lbl->color = is_sel ? th->text : th->text_muted;
 
-            if (it->hint && it->hint[0]) {
-                char hnt_k[64];
-                uiw_subkey_idx(hnt_k, sizeof(hnt_k), base, "__h", r);
-                UIWidget *hnt = ui_label(app, hnt_k, "%s", it->hint);
-                hnt->width = ui_text_size();
-                hnt->height = ui_fill();
-                hnt->pad_x = 2.0f;
-                hnt->flags |= UI_MONO;
-                hnt->color = th->text_muted;
+                char dd_k[64];
+                uiw_subkey_idx(dd_k, sizeof(dd_k), base, "__dd", it->id);
+                i32 live_idx = *it->enum_val;
+                UIWidget *dd = ui_dropdown(app, dd_k, it->enum_val, &live_idx,
+                                           it->enum_options, it->enum_count);
+                if (dd) {
+                    dd->width = ui_px(176.0f);
+                    dd->height = ui_px((f32)Max(22, row_h - 4));
+                    dd->font_px = 13.0f;
+                    UISignal dsig = ui_signal(app, dd);
+                    if (dsig.hovered && !ps->dragging_sb && !dd_open && mouse_moved && selected_idx) {
+                        *selected_idx = r;
+                        sel = r;
+                        res.highlighted_id = it->id;
+                    }
+                    if (it->enum_preview) {
+                        *it->enum_preview = live_idx;
+                    }
+                    if (dsig.changed) {
+                        res.changed_id = it->id;
+                        if (qlen > 0) uiw_palette_hist_push(ps, query_buf);
+                    }
+                }
+            } else {
+                if (it->category && it->category[0]) {
+                    char cat_k[64];
+                    uiw_subkey_idx(cat_k, sizeof(cat_k), base, "__c", r);
+                    UIWidget *cat = ui_label(app, cat_k, "%s", it->category);
+                    cat->width = ui_text_size();
+                    cat->height = ui_fill();
+                    cat->color = th->text_dim;
+                }
+
+                char lbl_k[64];
+                uiw_subkey_idx(lbl_k, sizeof(lbl_k), base, "__l", r);
+                const char *pfx = it->checked ? "\xe2\x9c\x93 " : (it->is_dir ? "\xe2\x96\xb8 " : "");
+                UIWidget *lbl = ui_label(app, lbl_k, "%s%s", pfx, it->label ? it->label : "");
+                lbl->width = ui_fill();
+                lbl->height = ui_fill();
+                lbl->flags |= UI_ELLIPSIS | UI_ALIGN_LEFT;
+                if (is_sel) lbl->flags |= UI_BOLD;
+                if (it->is_dir && !is_sel) {
+                    lbl->color = th->focus_border;
+                } else {
+                    lbl->color = is_sel ? th->text : th->text_muted;
+                }
+
+                if (it->hint && it->hint[0]) {
+                    char hnt_k[64];
+                    uiw_subkey_idx(hnt_k, sizeof(hnt_k), base, "__h", r);
+                    UIWidget *hnt = ui_label(app, hnt_k, "%s", it->hint);
+                    hnt->width = ui_text_size();
+                    hnt->height = ui_fill();
+                    hnt->pad_x = 2.0f;
+                    hnt->flags |= UI_MONO;
+                    hnt->color = th->text_muted;
+                }
             }
 
             ui_end(app);
         }
+    }
+
+    if (!any_slider_held && !mouse_button_is_held(&app->input, MOUSE_BUTTON_LEFT) &&
+        ps->active_slider_id >= 0) {
+        res.slider_released_id = ps->active_slider_id;
+        ps->active_slider_id = -1;
     }
 
     ui_end(app); /* list */
@@ -1217,8 +1580,30 @@ i32 ui_command_palette(App *app, const char *key, b32 *open_flag,
     if (!*open_flag) {
         ps->dragging_sb = 0;
         ps->scroll_top = 0;
+        ps->hist_pos = ps->hist_count;
+        ps->hist_in_nav = 0;
     }
-    return did_trigger ? triggered_id : -1;
+    if (!did_trigger) res.triggered_id = -1;
+    return res;
+}
+
+i32 ui_command_palette(App *app, const char *key, b32 *open_flag,
+                       char *query_buf, i32 query_cap, i32 *selected_idx,
+                       const UICommandItem *items, i32 item_count) {
+    UIPaletteItem conv[FASTC_PALETTE_MAX_ITEMS];
+    i32 n = Clamp(0, item_count, FASTC_PALETTE_MAX_ITEMS);
+    for (i32 i = 0; i < n; ++i) {
+        MemoryZero(&conv[i], sizeof(conv[i]));
+        conv[i].label = items[i].label;
+        conv[i].hint = items[i].hint;
+        conv[i].category = items[i].category;
+        conv[i].id = items[i].id;
+        conv[i].kind = (u8)UI_PAL_ACTION;
+    }
+    UIPaletteResult res = ui_command_palette_ex(app, key, open_flag,
+                                                query_buf, query_cap, selected_idx,
+                                                conv, n, NULL);
+    return res.triggered_id;
 }
 
 /* --- Live-Preview Theme Dropdown --- */

@@ -226,6 +226,8 @@ b32 ui_pointer_in_floating(App *);
 /* Non-zero if the pointer is over a Layer 2+ popup/drawer/modal (UI_POPUP) or a
  * dropdown menu is open; excludes Layer 1 floating workspace panes. */
 b32 ui_pointer_in_popup(App *);
+/* Non-zero if a ui_dropdown popup menu is currently open (or was open at frame start). */
+b32 ui_dropdown_is_open(App *);
 /* Non-zero if an interactive UI widget currently has pointer hover. */
 b32 ui_has_hover(App *);
 /* Non-zero if any textbox (or specifically `w`) currently has keyboard focus. */

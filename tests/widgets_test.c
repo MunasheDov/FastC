@@ -470,6 +470,120 @@ static void test_keybind_sheet(void) {
     fastc_shutdown(&app);
 }
 
+static void test_command_palette_ex_widgets_and_history(void) {
+    App app;
+    DrawStream ds;
+    MemoryZero(&ds, sizeof(ds));
+    fastc_init(&app, &ds, NULL);
+
+    static const char *const k_modes[3] = { "Off", "All", "One" };
+    b32 flag_val = 0;
+    f32 vol_val = 0.50f;
+    i32 mode_val = 0;
+    i32 mode_prev = 0;
+
+    UIPaletteItem items[4];
+    MemoryZero(items, sizeof(items));
+    items[0].label = "Run Action";
+    items[0].id = 10;
+    items[0].kind = (u8)UI_PAL_ACTION;
+
+    items[1].label = "Setting: Shuffle";
+    items[1].id = 20;
+    items[1].kind = (u8)UI_PAL_TOGGLE;
+    items[1].bool_val = &flag_val;
+
+    items[2].label = "Setting: Volume";
+    items[2].id = 30;
+    items[2].kind = (u8)UI_PAL_SLIDER;
+    items[2].float_val = &vol_val;
+    items[2].float_min = 0.0f;
+    items[2].float_max = 1.0f;
+    items[2].float_step = 0.1f;
+
+    items[3].label = "Setting: Repeat";
+    items[3].id = 40;
+    items[3].kind = (u8)UI_PAL_DROPDOWN;
+    items[3].enum_val = &mode_val;
+    items[3].enum_preview = &mode_prev;
+    items[3].enum_options = k_modes;
+    items[3].enum_count = 3;
+
+    b32 open = 1;
+    char query[64];
+    MemoryZero(query, sizeof(query));
+    i32 sel = 0;
+
+    /* Frame 0: open palette and verify inline widgets render without duplicate keys. */
+    FrameInput in = make_input(800, 600);
+    fastc_begin(&app, &in, NULL);
+    UIPaletteResult r = ui_command_palette_ex(&app, "cpex", &open, query, sizeof(query), &sel, items, 4, NULL);
+    fastc_end(&app);
+    assert(open == 1 && r.triggered_id == -1 && fastc_ui_duplicate_count(&app) == 0);
+
+    /* Frame 1: click inline checkbox (id 20) -> toggles flag_val, palette stays open! */
+    i32 cx = 0, cy = 0;
+    assert(fastc_find_widget_center(&app, "cpex__cb20", &cx, &cy));
+    in = make_input(800, 600);
+    in.mouse_x = (f32)cx;
+    in.mouse_y = (f32)cy;
+    in.mouse_went_down = (1u << MOUSE_BUTTON_LEFT);
+    in.mouse_held = (1u << MOUSE_BUTTON_LEFT);
+    fastc_begin(&app, &in, NULL);
+    r = ui_command_palette_ex(&app, "cpex", &open, query, sizeof(query), &sel, items, 4, NULL);
+    fastc_end(&app);
+    assert(open == 1 && r.changed_id == 20 && flag_val == 1);
+
+    /* Frame 2: verify inline slider & dropdown exist; select slider and nudge Right. */
+    assert(fastc_find_widget_center(&app, "cpex__sl30", &cx, &cy));
+    assert(fastc_find_widget_center(&app, "cpex__dd40", &cx, &cy));
+    sel = 2;
+    in = make_input(800, 600);
+    press_key(&in, KEY_RIGHT);
+    fastc_begin(&app, &in, NULL);
+    r = ui_command_palette_ex(&app, "cpex", &open, query, sizeof(query), &sel, items, 4, NULL);
+    fastc_end(&app);
+    assert(open == 1 && r.changed_id == 30 && vol_val > 0.55f);
+
+    /* Frame 3: type "run" and press Enter -> executes action (id 10) and records "run" in history. */
+    in = make_input(800, 600);
+    in.text[0] = 'r';
+    in.text[1] = 'u';
+    in.text[2] = 'n';
+    in.text_len = 3;
+    press_key(&in, KEY_ENTER);
+    fastc_begin(&app, &in, NULL);
+    r = ui_command_palette_ex(&app, "cpex", &open, query, sizeof(query), &sel, items, 4, NULL);
+    fastc_end(&app);
+    assert(open == 0 && r.triggered_id == 10);
+
+    /* Frame 4: reopen palette with draft "vol", press Alt+Left -> restores "run" from history! */
+    open = 1;
+    sel = 0;
+    query[0] = 'v';
+    query[1] = 'o';
+    query[2] = 'l';
+    query[3] = '\0';
+    in = make_input(800, 600);
+    in.modifiers = MODIFIER_ALT;
+    press_key(&in, KEY_LEFT);
+    fastc_begin(&app, &in, NULL);
+    r = ui_command_palette_ex(&app, "cpex", &open, query, sizeof(query), &sel, items, 4, NULL);
+    fastc_end(&app);
+    assert(open == 1 && r.query_changed == 1 && s8_eq(s8_from_cstr(query), s8_lit("run")));
+
+    /* Frame 5: press Alt+Right -> restores draft "vol"! */
+    in = make_input(800, 600);
+    in.modifiers = MODIFIER_ALT;
+    press_key(&in, KEY_RIGHT);
+    fastc_begin(&app, &in, NULL);
+    r = ui_command_palette_ex(&app, "cpex", &open, query, sizeof(query), &sel, items, 4, NULL);
+    fastc_end(&app);
+    assert(open == 1 && r.query_changed == 1 && s8_eq(s8_from_cstr(query), s8_lit("vol")));
+
+    fastc_shutdown(&app);
+}
+
 i32 main(void) {
     test_icons_and_separators();
     test_modal_dismiss_and_nesting();
@@ -477,6 +591,7 @@ i32 main(void) {
     test_toast_and_scrubber();
     test_vlist();
     test_command_palette();
+    test_command_palette_ex_widgets_and_history();
     test_theme_dropdown_live_preview();
     test_keybind_sheet();
     return 0;

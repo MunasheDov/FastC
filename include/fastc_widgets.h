@@ -94,13 +94,65 @@ UIVListResult ui_vlist_update(App *app, UIVListState *st,
 void ui_vlist_ensure_visible(UIVListState *st, i32 row,
                              i32 total_rows, i32 row_h, f32 view_h);
 
-/* --- Fuzzy Command Palette --- */
+/* --- Unified Fuzzy Command Palette (Actions, Inline Settings, History) --- */
 typedef struct {
     const char *label;
     const char *hint;
     const char *category;
     i32 id;
 } UICommandItem;
+
+typedef enum {
+    UI_PAL_ACTION   = 0,  /* standard clickable / Enter-triggerable command */
+    UI_PAL_TOGGLE   = 1,  /* inline checkbox widget (stays open on toggle) */
+    UI_PAL_SLIDER   = 2,  /* inline track-style slider widget (stays open on drag/wheel/nudge) */
+    UI_PAL_DROPDOWN = 3,  /* inline live-preview dropdown widget (stays open on select) */
+} UIPaletteItemKind;
+
+typedef struct {
+    const char *label;
+    const char *hint;
+    const char *category;
+    i32         id;
+    u8          kind;          /* UIPaletteItemKind */
+    u8          checked;       /* active checkmark on UI_PAL_ACTION */
+    u8          is_dir;        /* accent color for directory entries */
+    u8          _pad;
+    b32        *bool_val;      /* UI_PAL_TOGGLE */
+    f32        *float_val;     /* UI_PAL_SLIDER */
+    f32         float_min;
+    f32         float_max;
+    f32         float_step;    /* optional keyboard nudge step (0 = 5% of range) */
+    i32        *enum_val;      /* UI_PAL_DROPDOWN committed index */
+    i32        *enum_preview;  /* optional UI_PAL_DROPDOWN live-preview index */
+    const char *const *enum_options;
+    i32         enum_count;
+} UIPaletteItem;
+
+typedef struct {
+    const char *title;           /* NULL -> "Command Palette" */
+    const char *subtitle;        /* optional status/URI line below search box */
+    const char *mode_btn_label;  /* optional header switch button label */
+    f32         width_px;        /* 0 -> 580 */
+    f32         max_height_px;   /* 0 -> 428 */
+    b32         prefiltered;     /* 1 -> items already filtered/ordered by caller */
+    b32         light_scrim;     /* 1 -> translucent scrim for live visual previews */
+} UIPaletteConfig;
+
+typedef struct {
+    i32 triggered_id;            /* >= 0 if an action was executed (palette closes) */
+    i32 changed_id;              /* >= 0 if an inline setting widget changed value */
+    i32 slider_released_id;      /* >= 0 if an inline slider finished a drag */
+    i32 highlighted_id;          /* >= 0 id of currently highlighted item */
+    b32 mode_btn_clicked;
+    b32 query_changed;
+    b32 enter_unhandled;         /* Enter pressed with 0 matches (e.g. direct URI) */
+} UIPaletteResult;
+
+UIPaletteResult ui_command_palette_ex(App *app, const char *key, b32 *open_flag,
+                                      char *query_buf, i32 query_cap, i32 *selected_idx,
+                                      const UIPaletteItem *items, i32 item_count,
+                                      const UIPaletteConfig *cfg);
 
 i32 ui_command_palette(App *app, const char *key, b32 *open_flag,
                        char *query_buf, i32 query_cap, i32 *selected_idx,
