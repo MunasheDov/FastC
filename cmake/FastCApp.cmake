@@ -13,6 +13,7 @@ function(fastc_parse_app_conf conf_path prefix)
     set(_update_pubkey "")
 
     if(EXISTS "${conf_path}")
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${conf_path}")
         file(STRINGS "${conf_path}" _lines)
         foreach(_line IN LISTS _lines)
             string(STRIP "${_line}" _line)
