@@ -1875,37 +1875,50 @@ internal void mp_draw_palette_modal(App *app, AppState *st, const MediaAPI *m, c
         { MP_ACT_SEEK_PCT,       0,   "Jump to Track Start (0%)",     "0-9"     },
         { MP_ACT_NEXT_TRACK,     0,   "Next Track",                   NULL      },
         { MP_ACT_PREV_TRACK,     0,   "Previous / Restart Track",     NULL      },
-        { MP_ACT_SHUFFLE,        0,   "Toggle Shuffle",               NULL      },
-        { MP_ACT_LOOP,           0,   "Cycle Repeat Mode",            NULL      },
-        { MP_ACT_MUTE,           0,   "Mute / Unmute",                NULL      },
-        { MP_ACT_NORMALIZE,      0,   "Toggle Loudness Normalize",    NULL      },
-        { MP_ACT_AUTOPLAY,       0,   "Auto-Play on Launch",          NULL      },
         { MP_ACT_CROP_IN,        0,   "Set Crop Start (In)",          NULL      },
         { MP_ACT_CROP_OUT,       0,   "Set Crop End (Out)",           NULL      },
         { MP_ACT_CROP_AUTO,      0,   "Auto-Crop Deadspace",          NULL      },
         { MP_ACT_CROP_CLEAR,     0,   "Clear Song Crop",              NULL      },
         { MP_ACT_PL_CLEAR,       0,   "Clear Playlist",               NULL      },
         { MP_ACT_PRUNE_MISSING,  0,   "Remove Missing Tracks",        NULL      },
-        { MP_ACT_SORT_ADDED,     0,                  "Sort by Recently Added",                           NULL },
-        { MP_ACT_SORT_MOD,       0,                  "Sort by Modified Date",                            NULL },
-        { MP_ACT_SORT_NAME,      0,                  "Sort by Filename",                                 NULL },
-        { MP_ACT_SORT_TAG_NAME,  0,                  "Sort by Name (Tag)",                               NULL },
-        { MP_ACT_SORT_LEN,       0,                  "Sort by Length",                                   NULL },
-        { MP_ACT_SORT_ARTIST,    0,                  "Sort by Artist / Author",                          NULL },
-        { MP_ACT_SORT_ALBUM,     0,                  "Sort by Album",                                    NULL },
-        { MP_ACT_SORT_TITLE,     0,                  "Sort by Title",                                    NULL },
-        { MP_ACT_SORT_GENRE,     0,                  "Sort by Genre",                                    NULL },
-        { MP_ACT_SORT_YEAR,      0,                  "Sort by Year",                                     NULL },
-        { MP_ACT_COL_PROFILE,    MP_PROFILE_MINIMAL, "Columns: Minimal Profile (Filename, Length, Date)", NULL },
-        { MP_ACT_COL_PROFILE,    MP_PROFILE_ARTIST,  "Columns: Artist Profile (Name, Artist, Length)",   NULL },
-        { MP_ACT_COL_PROFILE,    MP_PROFILE_ALBUM,   "Columns: Album Profile (Name, Artist, Album)",     NULL },
-        { MP_ACT_COL_PROFILE,    MP_PROFILE_FULL,    "Columns: Full Tags Profile (All Standard + Length)", NULL },
-        { MP_ACT_OPEN_SOUNDFONTS, 0,                 "MIDI SoundFonts / Synth Settings...",                NULL },
-        { MP_ACT_ADD_SOUNDFONT,   0,                 "Add MIDI SoundFont File (.sf2 / .sf3)...",           NULL },
-        { MP_ACT_OPEN_HELP,       0,                 "Quick Guide & Shortcuts",                            "F1 / ?" },
-        { MP_ACT_OPEN_UPDATER,   0,                  "Check for Updates / Settings",                       NULL },
+        { MP_ACT_SORT_ADDED,     0,   "Sort by Recently Added",       NULL      },
+        { MP_ACT_SORT_MOD,       0,   "Sort by Modified Date",        NULL      },
+        { MP_ACT_SORT_NAME,      0,   "Sort by Filename",             NULL      },
+        { MP_ACT_SORT_TAG_NAME,  0,   "Sort by Name (Tag)",           NULL      },
+        { MP_ACT_SORT_LEN,       0,   "Sort by Length",               NULL      },
+        { MP_ACT_SORT_ARTIST,    0,   "Sort by Artist / Author",      NULL      },
+        { MP_ACT_SORT_ALBUM,     0,   "Sort by Album",                NULL      },
+        { MP_ACT_SORT_TITLE,     0,   "Sort by Title",                NULL      },
+        { MP_ACT_SORT_GENRE,     0,   "Sort by Genre",                NULL      },
+        { MP_ACT_SORT_YEAR,      0,   "Sort by Year",                 NULL      },
+        { MP_ACT_OPEN_SOUNDFONTS, 0,  "MIDI SoundFonts / Synth Settings...", NULL },
+        { MP_ACT_ADD_SOUNDFONT,   0,  "Add MIDI SoundFont File (.sf2 / .sf3)...", NULL },
+        { MP_ACT_OPEN_HELP,       0,  "Quick Guide & Shortcuts",      "F1 / ?"  },
+        { MP_ACT_OPEN_UPDATER,   0,   "Check for Updates / Settings", NULL      },
     };
     const i32 total_cmds = (i32)(sizeof(CMDS) / sizeof(CMDS[0]));
+
+    static const char *const k_theme_opts[UI_THEME_COUNT] = {
+        "Slate Dark", "Paper Light", "Midnight", "High Contrast"
+    };
+    static const char *const k_repeat_opts[3] = {
+        "Off", "Repeat All", "Repeat One"
+    };
+    static const char *const k_profile_opts[MP_PROFILE_COUNT] = {
+        "Minimal", "Artist", "Album", "Full Tags"
+    };
+
+    enum {
+        MP_PAL_SET_VOLUME   = 1001,
+        MP_PAL_SET_MUTE     = 1002,
+        MP_PAL_SET_SHUFFLE  = 1003,
+        MP_PAL_SET_NORM     = 1004,
+        MP_PAL_SET_AUTOPLAY = 1005,
+        MP_PAL_SET_REPEAT   = 1006,
+        MP_PAL_SET_THEME    = 1007,
+        MP_PAL_SET_FONT     = 1008,
+        MP_PAL_SET_PROFILE  = 1009,
+    };
 
     if (st->modal_focus_req) {
         ui_focus(app, NULL);
@@ -1913,15 +1926,12 @@ internal void mp_draw_palette_modal(App *app, AppState *st, const MediaAPI *m, c
     }
 
     char hints[48][24];
-    UICommandItem items[48];
-    for (i32 i = 0; i < total_cmds; ++i) {
-        if (CMDS[i].action == MP_ACT_NORMALIZE) {
-            s8_copy_z(st->normalize ? s8_lit("ON") : s8_lit("OFF"), hints[i], sizeof(hints[i]));
-        } else if (CMDS[i].action == MP_ACT_AUTOPLAY) {
-            s8_copy_z(st->autoplay_on_launch ? s8_lit("ON") : s8_lit("OFF"), hints[i], sizeof(hints[i]));
-        } else if (CMDS[i].action == MP_ACT_COL_PROFILE) {
-            s8_copy_z((st->col_profile_idx == CMDS[i].arg) ? s8_lit("ACTIVE") : s8_lit(""), hints[i], sizeof(hints[i]));
-        } else if (CMDS[i].action == MP_ACT_OPEN_SOUNDFONTS) {
+    UIPaletteItem items[48];
+    i32 n = 0;
+
+    for (i32 i = 0; i < total_cmds && n < 48; ++i) {
+        MemoryZero(&items[n], sizeof(items[n]));
+        if (CMDS[i].action == MP_ACT_OPEN_SOUNDFONTS) {
             const char *gname = v->sf_global_resolved_name[0] ? v->sf_global_resolved_name : "OPL3 FM";
             s8_copy_z(s8_from_cstr(gname), hints[i], sizeof(hints[i]));
         } else if (CMDS[i].extra_hint && CMDS[i].extra_hint[0]) {
@@ -1929,27 +1939,164 @@ internal void mp_draw_palette_modal(App *app, AppState *st, const MediaAPI *m, c
         } else {
             mp_format_shortcut(CMDS[i].action, hints[i], (i32)sizeof(hints[i]));
         }
-        items[i].label = CMDS[i].label;
-        items[i].hint = hints[i][0] ? hints[i] : NULL;
-        items[i].category = NULL;
-        items[i].id = i;
+        items[n].label = CMDS[i].label;
+        items[n].hint = hints[i][0] ? hints[i] : NULL;
+        items[n].id = i;
+        items[n].kind = (u8)UI_PAL_ACTION;
+        n++;
     }
+
+    /* Real inline setting & config widgets inside the Command Palette! */
+    i32 prof_val = Clamp(0, st->col_profile_idx, MP_PROFILE_COUNT - 1);
+    i32 prof_prev = prof_val;
+
+    if (n < 48) {
+        MemoryZero(&items[n], sizeof(items[n]));
+        items[n].label = "Setting: Volume";
+        items[n].category = "Audio";
+        items[n].id = MP_PAL_SET_VOLUME;
+        items[n].kind = (u8)UI_PAL_SLIDER;
+        items[n].float_val = &st->volume;
+        items[n].float_min = 0.0f;
+        items[n].float_max = 1.0f;
+        items[n].float_step = 0.05f;
+        n++;
+    }
+    if (n < 48) {
+        MemoryZero(&items[n], sizeof(items[n]));
+        items[n].label = "Setting: Mute Audio";
+        items[n].category = "Audio";
+        items[n].id = MP_PAL_SET_MUTE;
+        items[n].kind = (u8)UI_PAL_TOGGLE;
+        items[n].bool_val = &st->muted;
+        n++;
+    }
+    if (n < 48) {
+        MemoryZero(&items[n], sizeof(items[n]));
+        items[n].label = "Setting: Shuffle Playback";
+        items[n].category = "Playback";
+        items[n].id = MP_PAL_SET_SHUFFLE;
+        items[n].kind = (u8)UI_PAL_TOGGLE;
+        items[n].bool_val = &st->shuffle;
+        n++;
+    }
+    if (n < 48) {
+        MemoryZero(&items[n], sizeof(items[n]));
+        items[n].label = "Setting: Repeat Mode";
+        items[n].category = "Playback";
+        items[n].id = MP_PAL_SET_REPEAT;
+        items[n].kind = (u8)UI_PAL_DROPDOWN;
+        items[n].enum_val = &st->loop_mode;
+        items[n].enum_options = k_repeat_opts;
+        items[n].enum_count = 3;
+        n++;
+    }
+    if (n < 48) {
+        MemoryZero(&items[n], sizeof(items[n]));
+        items[n].label = "Setting: Loudness Normalize";
+        items[n].category = "Audio";
+        items[n].id = MP_PAL_SET_NORM;
+        items[n].kind = (u8)UI_PAL_TOGGLE;
+        items[n].bool_val = &st->normalize;
+        n++;
+    }
+    if (n < 48) {
+        MemoryZero(&items[n], sizeof(items[n]));
+        items[n].label = "Setting: Auto-Play on Launch";
+        items[n].category = "Playback";
+        items[n].id = MP_PAL_SET_AUTOPLAY;
+        items[n].kind = (u8)UI_PAL_TOGGLE;
+        items[n].bool_val = &st->autoplay_on_launch;
+        n++;
+    }
+    if (n < 48) {
+        MemoryZero(&items[n], sizeof(items[n]));
+        items[n].label = "Setting: Theme";
+        items[n].category = "Appearance";
+        items[n].id = MP_PAL_SET_THEME;
+        items[n].kind = (u8)UI_PAL_DROPDOWN;
+        items[n].enum_val = &st->theme_idx;
+        items[n].enum_preview = &st->theme_preview;
+        items[n].enum_options = k_theme_opts;
+        items[n].enum_count = UI_THEME_COUNT;
+        n++;
+    }
+    if (n < 48) {
+        MemoryZero(&items[n], sizeof(items[n]));
+        items[n].label = "Setting: Font Size";
+        items[n].category = "Appearance";
+        items[n].id = MP_PAL_SET_FONT;
+        items[n].kind = (u8)UI_PAL_DROPDOWN;
+        items[n].enum_val = &st->font_idx;
+        items[n].enum_preview = &st->font_preview_idx;
+        items[n].enum_options = MP_FONT_LABELS;
+        items[n].enum_count = MP_FONT_COUNT;
+        n++;
+    }
+    if (n < 48) {
+        MemoryZero(&items[n], sizeof(items[n]));
+        items[n].label = "Setting: Column Profile";
+        items[n].category = "Columns";
+        items[n].id = MP_PAL_SET_PROFILE;
+        items[n].kind = (u8)UI_PAL_DROPDOWN;
+        items[n].enum_val = &prof_val;
+        items[n].enum_preview = &prof_prev;
+        items[n].enum_options = k_profile_opts;
+        items[n].enum_count = MP_PROFILE_COUNT;
+        n++;
+    }
+
+    UIPaletteConfig pcfg;
+    MemoryZero(&pcfg, sizeof(pcfg));
+    pcfg.title = "Command Palette";
+    pcfg.width_px = 580.0f;
+    pcfg.max_height_px = 428.0f;
+    pcfg.light_scrim = 1;
 
     b32 pal_open = 1;
     ui_push_font_px(app, 14.0f);
-    i32 run_idx = ui_command_palette(app, "mp_m_pal", &pal_open,
-                                     st->palette_query, (i32)sizeof(st->palette_query),
-                                     &st->modal_choice, items, total_cmds);
+    UIPaletteResult pres = ui_command_palette_ex(app, "mp_m_pal", &pal_open,
+                                                 st->palette_query, (i32)sizeof(st->palette_query),
+                                                 &st->modal_choice, items, n, &pcfg);
     ui_pop_font_px(app);
+
+    /* Apply inline setting changes immediately. */
+    if (pres.changed_id == MP_PAL_SET_VOLUME || pres.changed_id == MP_PAL_SET_MUTE) {
+        st->last_volume = st->volume;
+        st->last_muted = st->muted;
+        if (m && m->set_volume) m->set_volume(st->volume, st->muted);
+    } else if (pres.changed_id == MP_PAL_SET_SHUFFLE) {
+        st->last_shuffle = st->shuffle;
+        if (m && m->set_shuffle) m->set_shuffle(st->shuffle);
+    } else if (pres.changed_id == MP_PAL_SET_REPEAT) {
+        st->last_loop_mode = st->loop_mode;
+        if (m && m->set_loop) m->set_loop((u32)st->loop_mode);
+    } else if (pres.changed_id == MP_PAL_SET_NORM) {
+        st->last_normalize = st->normalize;
+        if (m && m->set_normalize) m->set_normalize(st->normalize);
+    } else if (pres.changed_id == MP_PAL_SET_AUTOPLAY) {
+        if (m && m->set_autoplay) m->set_autoplay(st->autoplay_on_launch);
+    } else if (pres.changed_id == MP_PAL_SET_THEME) {
+        st->theme_last = st->theme_idx;
+        st->theme_preview = st->theme_idx;
+        ui_set_theme_preset((UIThemeId)st->theme_idx);
+        if (m && m->set_theme_id) m->set_theme_id(st->theme_idx);
+    } else if (pres.changed_id == MP_PAL_SET_FONT) {
+        st->last_font_idx = st->font_idx;
+        st->font_preview_idx = st->font_idx;
+        if (m && m->set_font_px) m->set_font_px(MP_FONT_SIZES[Clamp(0, st->font_idx, MP_FONT_COUNT - 1)]);
+    } else if (pres.changed_id == MP_PAL_SET_PROFILE) {
+        mp_dispatch_action(app, st, m, v, MP_ACT_COL_PROFILE, prof_val, env);
+    }
 
     if (!pal_open) {
         st->modal = MODAL_NONE;
         ui_focus(app, NULL);
     }
-    if (run_idx >= 0 && run_idx < total_cmds) {
+    if (pres.triggered_id >= 0 && pres.triggered_id < total_cmds) {
         st->modal = MODAL_NONE;
         ui_focus(app, NULL);
-        mp_dispatch_action(app, st, m, v, CMDS[run_idx].action, CMDS[run_idx].arg, env);
+        mp_dispatch_action(app, st, m, v, CMDS[pres.triggered_id].action, CMDS[pres.triggered_id].arg, env);
     }
 }
 

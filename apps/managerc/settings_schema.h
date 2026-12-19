@@ -472,6 +472,7 @@ static void settings_draw_slider_row(App *app, AppState *st, const ProjectAPI *a
     if (def->tooltip) lbl->tooltip = def->tooltip;
 
     UIWidget *sl = ui_slider(app, skey, val, def->min_val, def->max_val);
+    sl->flags |= UI_NO_TEXT;
     sl->width = ui_fill();
     sl->height = ui_px(22);
     sl->padding = 4;
@@ -546,113 +547,5 @@ static void settings_draw_bool_row(App *app, AppState *st, const ProjectAPI *api
     ui_end(app);
 }
 
-/* Inline setting row inside the Command Palette (raddbg + File Pilot style):
- * renders a live slider, classical checkbox, or enum cycler directly inside the row! */
-static void settings_draw_palette_row(App *app, AppState *st, const ProjectAPI *api,
-                                      const SettingDef *def, int row_idx, int is_selected,
-                                      int *out_hovered, int *out_interacted) {
-    char rkey[40], lkey[40], ckey[40];
-    cstr_fmt(rkey, sizeof rkey, "pal_srow_%d", row_idx);
-    cstr_fmt(lkey, sizeof lkey, "pal_slbl_%d", row_idx);
-    cstr_fmt(ckey, sizeof ckey, "pal_sctl_%d", row_idx);
-
-    UIWidget *row = ui_row(app, rkey);
-    style(row, 0, 26, 2, is_selected ? ACTIVE_BG : EDGE_BG);
-    row->pad_x = 6.0f;
-    row->pad_y = 2.0f;
-    row->gap = 8;
-    row->flags |= UI_INTERACTIVE;
-    UISignal rsig = ui_signal(app, row);
-    if (rsig.hovered && out_hovered) *out_hovered = 1;
-    ui_begin(app, row);
-
-    if (def->kind == SETTING_BOOL) {
-        int cur = setting_get_bool(st, def->id);
-        UIWidget *cb = ui_button(app, ckey, "%s", def->palette_title);
-        ui_apply_role(cb, UI_ROLE_CHECKBOX);
-        cb->width = ui_fill();
-        cb->height = ui_px(22);
-        cb->pad_x = 4.0f;
-        cb->pad_y = 1.0f;
-        cb->flags |= UI_ELLIPSIS;
-        if (cur) cb->flags |= UI_CHECKED;
-        if (is_selected) cb->color = LIGHT_FG;
-        UISignal csig = ui_signal(app, cb);
-        if (csig.hovered && out_hovered) *out_hovered = 1;
-        if (ui_clicked(app, cb)) {
-            setting_apply_bool(app, st, api, def->id, !cur);
-            if (out_interacted) *out_interacted = 1;
-        }
-    } else if (def->kind == SETTING_FLOAT) {
-        f32 *ptr = setting_float_ptr(st, def->id);
-        UIWidget *lbl = ui_label(app, lkey, "%s", def->palette_title);
-        lbl->width = ui_fill();
-        lbl->height = ui_px(22);
-        lbl->padding = 2;
-        lbl->flags |= UI_ELLIPSIS;
-        lbl->color = LIGHT_FG;
-
-        if (ptr) {
-            UIWidget *sl = ui_slider(app, ckey, ptr, def->min_val, def->max_val);
-            sl->width = ui_px(156);
-            sl->height = ui_px(20);
-            sl->padding = 3;
-            sl->background = SUNKEN_BG;
-            sl->color = LIGHT_FG;
-            UISignal ssig = ui_signal(app, sl);
-            if (ssig.hovered && out_hovered) *out_hovered = 1;
-            if (def->dirty_bit >= 0) {
-                if (ssig.changed) {
-                    g_settings_dirty_mask |= (1u << (u32)def->dirty_bit);
-                    if (out_interacted) *out_interacted = 1;
-                }
-                if ((g_settings_dirty_mask & (1u << (u32)def->dirty_bit)) && !ssig.held) {
-                    g_settings_dirty_mask &= ~(1u << (u32)def->dirty_bit);
-                    settings_send_fixed(api, def->ini_section, def->ini_key, *ptr, def->decimals);
-                }
-            }
-            if (def->id == SET_FONT_SIZE && app) {
-                app->text.size = Clamp(def->min_val, *ptr, def->max_val);
-            }
-        }
-    } else if (def->kind == SETTING_ENUM) {
-        i32 *ptr = setting_enum_ptr(st, def->id);
-        i32 cur = ptr ? Clamp(0, *ptr, Max(1, def->enum_count) - 1) : 0;
-        UIWidget *lbl = ui_label(app, lkey, "%s", def->palette_title);
-        lbl->width = ui_fill();
-        lbl->height = ui_px(22);
-        lbl->padding = 2;
-        lbl->flags |= UI_ELLIPSIS;
-        lbl->color = LIGHT_FG;
-
-        const char *val_lbl = (def->enum_labels && cur < def->enum_count) ? def->enum_labels[cur] : "";
-        UIWidget *btn = ui_button(app, ckey, "\xe2\x80\xb9 %s \xe2\x80\xba", val_lbl);
-        ui_apply_role(btn, UI_ROLE_SECONDARY);
-        btn->width = ui_px(148);
-        btn->height = ui_px(20);
-        btn->pad_x = 6.0f;
-        btn->pad_y = 1.0f;
-        btn->flags |= UI_ELLIPSIS;
-        UISignal bsig = ui_signal(app, btn);
-        if (bsig.hovered && out_hovered) *out_hovered = 1;
-        if (ui_clicked(app, btn) && def->enum_count > 0) {
-            setting_apply_enum(app, st, api, def, (cur + 1) % def->enum_count);
-            if (out_interacted) *out_interacted = 1;
-        }
-    } else {
-        UIWidget *btn = ui_button(app, ckey, "%s", def->palette_title);
-        ui_apply_role(btn, UI_ROLE_QUIET);
-        btn->width = ui_fill();
-        btn->height = ui_px(22);
-        btn->flags |= UI_ALIGN_LEFT | UI_ELLIPSIS;
-        UISignal bsig = ui_signal(app, btn);
-        if (bsig.hovered && out_hovered) *out_hovered = 1;
-        if (ui_clicked(app, btn)) {
-            setting_run_action(st, api, def->id);
-            if (out_interacted) *out_interacted = 1;
-        }
-    }
-    ui_end(app);
-}
 
 #endif /* MANAGERC_SETTINGS_SCHEMA_H */

@@ -831,26 +831,6 @@ static void palette_rebuild_matches(const App *app, AppState *state, const Proje
     prof_end();
 }
 
-static int palette_edit_query(App *app, AppState *state, int skip_text_input) {
-    ModalLineEdit edit = {
-        .buffer = (char *)state->palette_query,
-        .capacity = (int)sizeof(state->palette_query),
-        .cursor = &state->palette_cursor,
-        .select_all = &state->palette_select_all,
-        .record_undo = 0,
-        .skip_text_input = skip_text_input,
-        .allow_copy = 0,
-        .word_break_on_space = 1,
-    };
-    int changed = modal_edit_line(app, &edit);
-    if (changed) {
-        state->palette_choice = 0;
-        state->palette_first = 0;
-        g_palette.mouse_choice = -1;
-    }
-    return changed;
-}
-
 static void palette_activate_match(App *app, AppState *state, const ProjectAPI *api, int index) {
     if (index < 0 || index >= g_palette.match_count) return;
     PaletteResult chosen = g_palette.matches[index];
@@ -903,102 +883,33 @@ static void palette_activate_match(App *app, AppState *state, const ProjectAPI *
     }
 }
 
-/* Process palette keyboard input and apply live preview before treemap_pane draws. */
+/* Rebuild matches and apply live preview before treemap_pane draws.
+ * Actual modal rendering, textbox input, scrolling, scrollbar, history back/forward,
+ * and inline setting widgets are handled by the unified ui_command_palette_ex() widget. */
 static void palette_update_input(App *app, AppState *state, const ProjectAPI *api,
                                  i32 *live_metric, i32 *live_color) {
     if (state->modal != MODAL_QUICK_JUMP && state->modal != MODAL_COMMAND_PALETTE) return;
     const ProjectView *view = api->view;
 
-    if (key_went_down(&app->input, KEY_ESCAPE)) {
-        state->modal = MODAL_NONE;
-        g_palette.mouse_choice = -1;
-        return;
-    }
-
-    int first_frame = state->palette_init;
-    if (first_frame) {
+    if (state->palette_init) {
         state->palette_init = 0;
-        g_palette.last_mouse_x = app->input.mouse_x;
-        g_palette.last_mouse_y = app->input.mouse_y;
-    }
-
-    palette_edit_query(app, state, first_frame);
-
-    /* Typing '>' at the start of Quick-Jump switches directly into Command Palette. */
-    if (state->modal == MODAL_QUICK_JUMP && state->palette_query[0] == '>') {
-        char *query = (char *)state->palette_query;
-        int length = (int)cstring8_length(query);
-        MemoryMove(query, query + 1, (u64)length);
-        state->palette_cursor = Max(0, state->palette_cursor - 1);
-        state->modal = MODAL_COMMAND_PALETTE;
-        state->palette_choice = 0;
-        state->palette_first = 0;
         g_palette.mouse_choice = -1;
+        ui_focus(app, NULL);
     }
 
     palette_rebuild_matches(app, state, view);
     state->palette_matches = g_palette.match_count;
 
     int count = g_palette.match_count;
-    int tab_delta = pressed(app, KEY_TAB) ? (key_is_held(&app->input, KEY_SHIFT) ? -1 : 1) : 0;
-    int delta = pressed(app, KEY_DOWN) - pressed(app, KEY_UP) + tab_delta;
     if (count > 0) {
         state->palette_choice = Clamp(0, state->palette_choice, count - 1);
-        if (delta != 0) {
-            state->palette_choice = (state->palette_choice + delta + count) % count;
-            g_palette.mouse_choice = -1;
-        }
-        int sel = (g_palette.mouse_choice >= 0 && g_palette.mouse_choice < count)
-                  ? g_palette.mouse_choice : state->palette_choice;
-        if (state->modal == MODAL_COMMAND_PALETTE && g_palette.matches[sel].result_kind == PAL_RES_SETTING) {
-            int allow_lr = (state->palette_query[0] == '\0') || key_is_held(&app->input, KEY_ALT);
-            int nudge = allow_lr ? (pressed(app, KEY_RIGHT) - pressed(app, KEY_LEFT)) : 0;
-            if (nudge != 0) {
-                int sid = Clamp(0, g_palette.matches[sel].argument, SETTING_COUNT - 1);
-                const SettingDef *def = &SETTINGS_SCHEMA[sid];
-                if (def->kind == SETTING_FLOAT) {
-                    setting_nudge_float(app, state, api, def, nudge);
-                } else if (def->kind == SETTING_ENUM && def->enum_count > 0) {
-                    i32 *ptr = setting_enum_ptr(state, def->id);
-                    i32 cur = ptr ? Clamp(0, *ptr, def->enum_count - 1) : 0;
-                    setting_apply_enum(app, state, api, def, (cur + nudge + def->enum_count) % def->enum_count);
-                } else if (def->kind == SETTING_BOOL) {
-                    setting_apply_bool(app, state, api, def->id, nudge > 0 ? 1 : 0);
-                }
-            }
-        }
     } else {
         state->palette_choice = 0;
     }
 
-    if (key_went_down(&app->input, KEY_ENTER)) {
-        ViewURI direct_uri;
-        if (view_uri_parse((const char *)state->palette_query, &direct_uri)) {
-            ViewNavVerb vrb = key_is_held(&app->input, KEY_CTRL)  ? VIEW_NAV_NEW_SPLIT
-                            : key_is_held(&app->input, KEY_SHIFT) ? VIEW_NAV_NEW_TAB
-                                                                  : VIEW_NAV_IN_PLACE;
-            view_uri_navigate(app, state, api, state->active_pane, &direct_uri, vrb);
-            state->modal = MODAL_NONE;
-            g_palette.mouse_choice = -1;
-            return;
-        }
-        if (count > 0) {
-            int active = (g_palette.mouse_choice >= 0 && g_palette.mouse_choice < count)
-                         ? g_palette.mouse_choice : state->palette_choice;
-            palette_activate_match(app, state, api, active);
-            *live_metric = state->metric;
-            *live_color = state->color_mode;
-            state->preview_metric = *live_metric;
-            state->preview_color = *live_color;
-            return;
-        }
-    }
-
     /* Live preview for Metric and Color commands while browsing Command Palette. */
     if (state->modal == MODAL_COMMAND_PALETTE && count > 0) {
-        int active = (g_palette.mouse_choice >= 0 && g_palette.mouse_choice < count)
-                     ? g_palette.mouse_choice : state->palette_choice;
-        const PaletteResult *highlighted = &g_palette.matches[active];
+        const PaletteResult *highlighted = &g_palette.matches[state->palette_choice];
         if (highlighted->command_id == CMD_SET_METRIC) {
             *live_metric = Clamp(0, highlighted->argument, METRIC_COUNT - 1);
             state->preview_metric = *live_metric;
@@ -1017,211 +928,191 @@ static int palette_command_is_active(const AppState *state, const PaletteResult 
 
 static void palette_draw(App *app, AppState *state, const ProjectAPI *api) {
     if (state->modal != MODAL_QUICK_JUMP && state->modal != MODAL_COMMAND_PALETTE) return;
+    if (state->palette_init) {
+        state->palette_init = 0;
+        g_palette.mouse_choice = -1;
+        ui_focus(app, NULL);
+        /* Prevent the Enter/keystroke that opened the palette mid-frame (e.g. Find -> Quick-Jump)
+         * from immediately executing item 0 on the same frame. */
+        app->input.keys_went_down[KEY_ENTER >> 5] &= ~(1u << (KEY_ENTER & 31));
+        palette_rebuild_matches(app, state, api ? api->view : NULL);
+        state->palette_matches = g_palette.match_count;
+    }
     int is_commands = (state->modal == MODAL_COMMAND_PALETTE);
-    int screen_w = app->input.screen_w;
-    int screen_h = app->input.screen_h;
-    int width = Clamp(300, screen_w - 40, 620);
-    int count = g_palette.match_count;
-    int row_pitch = is_commands ? 31 : 29;
-    int visible_rows = Clamp(0, (screen_h - 160) / row_pitch, Min(count, 10));
-    int height = Clamp(110, screen_h - 60, 118 + visible_rows * row_pitch);
-    int frame_x = (screen_w - width) / 2;
-    int frame_y = Clamp(46, screen_h / 9, Max(46, screen_h - height - 20));
+    int count = Clamp(0, g_palette.match_count, PALETTE_MAX_RESULTS);
 
-    int active = (g_palette.mouse_choice >= 0 && g_palette.mouse_choice < count)
-                 ? g_palette.mouse_choice : state->palette_choice;
-    if (visible_rows > 0) {
-        state->palette_first = Clamp(0, Clamp(state->palette_choice - visible_rows + 1,
-                                              state->palette_first, state->palette_choice),
-                                     count - visible_rows);
-    } else {
-        state->palette_first = 0;
-    }
+    UIPaletteItem items[PALETTE_MAX_RESULTS];
+    b32 bool_vals[PALETTE_MAX_RESULTS];
+    i32 enum_vals[PALETTE_MAX_RESULTS];
+    i32 enum_prevs[PALETTE_MAX_RESULTS];
+    char qj_labels[PALETTE_MAX_RESULTS][256];
 
-    int mouse_moved = (app->input.mouse_x != g_palette.last_mouse_x ||
-                       app->input.mouse_y != g_palette.last_mouse_y);
-    g_palette.last_mouse_x = app->input.mouse_x;
-    g_palette.last_mouse_y = app->input.mouse_y;
+    for (int i = 0; i < count; ++i) {
+        const PaletteResult *m = &g_palette.matches[i];
+        MemoryZero(&items[i], sizeof(items[i]));
+        items[i].id = i;
+        bool_vals[i] = 0;
+        enum_vals[i] = 0;
+        enum_prevs[i] = 0;
 
-    const UITheme *t = ui_theme();
-    /* Lighter scrim in Command Palette so live-previewed treemap changes stay legible. */
-    UIWidget *shade = ui_column(app, "palette_shade");
-    DrawColor shade_bg = draw_color(t->scrim.r, t->scrim.g, t->scrim.b,
-                                    is_commands ? (u8)(t->scrim.a / 2) : t->scrim.a);
-    style(shade, screen_w, screen_h, 0, shade_bg);
-    shade->flags |= UI_FLOATING | UI_POPUP | UI_INTERACTIVE;
-    shade->x = 0;
-    shade->y = 0;
-
-    UIWidget *frame = ui_column(app, "palette_frame");
-    style(frame, width, height, 1, SEAM_BG);
-    frame->flags |= UI_FLOATING | UI_POPUP | UI_SHADOW;
-    frame->x = frame_x;
-    frame->y = frame_y;
-    frame->radius = 5.0f;
-    frame->border = t->popup_border;
-    ui_begin(app, frame);
-
-    UIWidget *box = ui_column(app, "palette_box");
-    style(box, 0, 0, 10, PANEL_BG);
-    box->radius = 4.0f;
-    box->gap = 5;
-    ui_begin(app, box);
-
-    UIWidget *header = ui_row(app, "palette_hdr");
-    style(header, 0, 24, 0, PANEL_BG);
-    header->gap = 6;
-    ui_begin(app, header);
-    UIWidget *title = ui_label(app, "palette_title", "%s",
-                               is_commands ? "Command Palette" : "Go to File or Folder");
-    style(title, 0, 24, 2, PANEL_BG);
-    title->flags |= UI_BOLD;
-    int switch_mode = btn_quiet(app, ui_button(app, "palette_switch",
-                                               is_commands ? "Files  Ctrl+P" : "Commands  >"),
-                                112, 0, 0);
-    int close_btn = btn_quiet(app, ui_button(app, "palette_close", "Esc"), 44, 0, 0);
-    ui_end(app);
-
-    const char *query = (const char *)state->palette_query;
-    int position = Clamp(0, state->palette_cursor, (int)cstring8_length(query));
-    int start = position;
-    float cell = app->text.size * FONT_MONO_ADVANCE;
-    int room = Max(1, (int)((float)(width - 38) / cell));
-    while (start && room-- > 0) start = modal_utf8_step(query, start, -1);
-
-    UIWidget *field = ui_row(app, "palette_input");
-    style(field, 0, 30, 6, state->palette_select_all ? ACTIVE_BG : SUNKEN_BG);
-    field->flags |= UI_SUNKEN;
-    ui_begin(app, field);
-    if (is_commands) {
-        UIWidget *prompt = ui_label(app, "palette_prompt", "> ");
-        prompt->flags |= UI_MONO | UI_BOLD;
-        prompt->width = ui_text_size();
-        prompt->color = t->focus_border;
-    }
-    if (position > start) {
-        UIWidget *left = ui_label(app, "palette_prefix", "%.*s", position - start, query + start);
-        left->flags |= UI_MONO;
-        left->width = ui_text_size();
-        left->color = LIGHT_FG;
-    }
-    style(ui_column(app, "palette_caret"), 2, 18, 0, LIGHT_FG);
-    UIWidget *right = ui_label(app, "palette_suffix", "%s",
-                               *query ? (query + position)
-                                      : (is_commands ? "Type a command or view://uri (Up/Down previews)"
-                                                     : "File, tab, >command, @project, or view://uri"));
-    right->flags |= UI_MONO | UI_ELLIPSIS;
-    right->color = *query ? LIGHT_FG : MUTED_FG;
-    ui_end(app);
-
-    ViewURI typed_uri;
-    int has_typed_uri = view_uri_parse(query, &typed_uri);
-    char cur_uri[160];
-    view_uri_format_pane(api ? api->view : NULL, state, state->active_pane, cur_uri, (int)sizeof cur_uri);
-    UIWidget *meta = has_typed_uri
-        ? ui_label(app, "palette_meta", "Open View URI  \xc2\xb7  Enter: here  \xc2\xb7  Shift+Enter: tab  \xc2\xb7  Ctrl+Enter: split")
-        : ui_label(app, "palette_meta", "%d %s  \xc2\xb7  %s",
-                   count, count == 1 ? "match" : "matches", cur_uri[0] ? cur_uri : "Enter run  \xc2\xb7  Esc close");
-    style(meta, 0, 18, 2, PANEL_BG);
-    meta->flags &= ~(u32)UI_DRAW_BACKGROUND;
-    meta->flags |= UI_ELLIPSIS;
-    meta->color = has_typed_uri ? t->focus_border : MUTED_FG;
-
-    int clicked_index = -1;
-    int hovered_index = -1;
-    for (int row = 0; row < visible_rows; ++row) {
-        int index = state->palette_first + row;
-        const PaletteResult *item = &g_palette.matches[index];
-        int is_selected = (index == active);
-
-        if (is_commands && item->result_kind == PAL_RES_SETTING) {
-            int sid = Clamp(0, item->argument, SETTING_COUNT - 1);
-            int row_hov = 0;
-            int row_interacted = 0;
-            settings_draw_palette_row(app, state, api, &SETTINGS_SCHEMA[sid], row, is_selected,
-                                      &row_hov, &row_interacted);
-            if (row_hov) hovered_index = index;
-            if (row_interacted && SETTINGS_SCHEMA[sid].kind == SETTING_HUE_EXT) {
-                state->modal = MODAL_NONE;
-                g_palette.mouse_choice = -1;
-                int ptm = pane_primary_treemap(state);
-                if (ptm >= 0) {
-                    g_tm_options_pane = ptm;
-                    g_tm_options_just_opened = 1;
+        if (is_commands && m->result_kind == PAL_RES_SETTING) {
+            int sid = Clamp(0, m->argument, SETTING_COUNT - 1);
+            const SettingDef *def = &SETTINGS_SCHEMA[sid];
+            items[i].label = def->palette_title;
+            if (def->kind == SETTING_BOOL) {
+                bool_vals[i] = setting_get_bool(state, def->id) ? 1 : 0;
+                items[i].kind = (u8)UI_PAL_TOGGLE;
+                items[i].bool_val = &bool_vals[i];
+            } else if (def->kind == SETTING_FLOAT) {
+                f32 *ptr = setting_float_ptr(state, def->id);
+                if (ptr) {
+                    items[i].kind = (u8)UI_PAL_SLIDER;
+                    items[i].float_val = ptr;
+                    items[i].float_min = def->min_val;
+                    items[i].float_max = def->max_val;
+                    items[i].float_step = def->step;
+                } else {
+                    items[i].kind = (u8)UI_PAL_ACTION;
                 }
+            } else if (def->kind == SETTING_ENUM && def->enum_labels && def->enum_count > 0) {
+                i32 *ptr = setting_enum_ptr(state, def->id);
+                enum_vals[i] = ptr ? Clamp(0, *ptr, def->enum_count - 1) : 0;
+                enum_prevs[i] = enum_vals[i];
+                items[i].kind = (u8)UI_PAL_DROPDOWN;
+                items[i].enum_val = &enum_vals[i];
+                items[i].enum_preview = &enum_prevs[i];
+                items[i].enum_options = def->enum_labels;
+                items[i].enum_count = def->enum_count;
+            } else {
+                items[i].kind = (u8)UI_PAL_ACTION;
             }
             continue;
         }
 
-        char row_key[32];
-        StrBuf kb = sb_from_buf(row_key, sizeof(row_key));
-        sb_cstr(&kb, "palette_row_");
-        sb_u64(&kb, (u64)(u32)row);
-
-        char row_text[256];
-        StrBuf tb = sb_from_buf(row_text, sizeof(row_text));
+        items[i].kind = (u8)UI_PAL_ACTION;
         if (is_commands) {
-            sb_cstr(&tb, palette_command_is_active(state, item) ? "\xe2\x9c\x93 " : "  ");
-            sb_cstr(&tb, item->title);
-            if (item->shortcut[0]) {
-                sb_cstr(&tb, "   [");
-                sb_cstr(&tb, item->shortcut);
-                sb_char(&tb, ']');
-            }
+            items[i].label = m->title;
+            items[i].hint = m->shortcut[0] ? m->shortcut : NULL;
+            items[i].checked = palette_command_is_active(state, m) ? 1u : 0u;
         } else {
-            sb_cstr(&tb, item->is_dir ? "\xe2\x96\xb8 " : "  ");
-            sb_cstr(&tb, item->title);
-            if (item->subtitle[0]) {
-                sb_cstr(&tb, "   \xc2\xb7   ");
-                sb_cstr(&tb, item->subtitle);
+            StrBuf lb = sb_from_buf(qj_labels[i], sizeof(qj_labels[i]));
+            sb_cstr(&lb, m->title);
+            if (m->subtitle[0]) {
+                sb_cstr(&lb, "   \xc2\xb7   ");
+                sb_cstr(&lb, m->subtitle);
             }
-            if (item->shortcut[0]) {
-                sb_cstr(&tb, "   (");
-                sb_cstr(&tb, item->shortcut);
-                sb_char(&tb, ')');
-            }
+            items[i].label = qj_labels[i];
+            items[i].hint = m->shortcut[0] ? m->shortcut : NULL;
+            items[i].is_dir = m->is_dir ? 1u : 0u;
         }
-
-        UIWidget *button = ui_button(app, row_key, "%s", row_text);
-        style(button, 0, 24, 6, is_selected ? ACTIVE_BG : EDGE_BG);
-        button->flags |= UI_ELLIPSIS | UI_ALIGN_LEFT;
-        if (!is_commands && item->is_dir && !is_selected) {
-            button->color = t->focus_border;
-        } else if (is_selected) {
-            button->color = t->text_on_accent;
-        }
-        UISignal signal = ui_signal(app, button);
-        if (signal.hovered) hovered_index = index;
-        if (ui_clicked(app, button)) clicked_index = index;
     }
 
-    ui_end(app);
-    ui_end(app);
-
-    if (mouse_moved && hovered_index >= 0) {
-        g_palette.mouse_choice = hovered_index;
+    const char *query = (const char *)state->palette_query;
+    ViewURI typed_uri;
+    int has_typed_uri = view_uri_parse(query, &typed_uri);
+    char cur_uri[160];
+    view_uri_format_pane(api ? api->view : NULL, state, state->active_pane, cur_uri, (int)sizeof cur_uri);
+    char sub_buf[192];
+    if (has_typed_uri) {
+        cstr_fmt(sub_buf, sizeof(sub_buf),
+                 "Open View URI  \xc2\xb7  Enter: here  \xc2\xb7  Shift+Enter: tab  \xc2\xb7  Ctrl+Enter: split");
+    } else {
+        cstr_fmt(sub_buf, sizeof(sub_buf), "%s",
+                 cur_uri[0] ? cur_uri : "Enter run  \xc2\xb7  Alt+Left/Right history  \xc2\xb7  Esc close");
     }
-    if (close_btn) {
+
+    UIPaletteConfig pcfg;
+    MemoryZero(&pcfg, sizeof(pcfg));
+    pcfg.title = is_commands ? "Command Palette" : "Go to File or Folder";
+    pcfg.subtitle = sub_buf;
+    pcfg.mode_btn_label = is_commands ? "Files  Ctrl+P" : "Commands  >";
+    pcfg.width_px = 620.0f;
+    pcfg.max_height_px = 452.0f;
+    pcfg.prefiltered = 1;
+    pcfg.light_scrim = is_commands ? 1 : 0;
+
+    b32 pal_open = 1;
+    UIPaletteResult pres = ui_command_palette_ex(app, "mc_pal", &pal_open,
+                                                 (char *)state->palette_query,
+                                                 (i32)sizeof(state->palette_query),
+                                                 &state->palette_choice,
+                                                 items, count, &pcfg);
+
+    /* Typing '>' at the start of Quick-Jump switches directly into Command Palette. */
+    if (pres.query_changed && state->modal == MODAL_QUICK_JUMP && state->palette_query[0] == '>') {
+        char *q = (char *)state->palette_query;
+        int len = (int)cstring8_length(q);
+        MemoryMove(q, q + 1, (u64)len);
+        state->modal = MODAL_COMMAND_PALETTE;
+        state->palette_choice = 0;
+        g_palette.mouse_choice = -1;
+        palette_rebuild_matches(app, state, api ? api->view : NULL);
+        state->palette_matches = g_palette.match_count;
+        return;
+    }
+
+    if (pres.query_changed) {
+        palette_rebuild_matches(app, state, api ? api->view : NULL);
+        state->palette_matches = g_palette.match_count;
+    }
+
+    /* Apply inline setting changes (toggle / slider / live-preview dropdown). */
+    if (is_commands && pres.changed_id >= 0 && pres.changed_id < count &&
+        g_palette.matches[pres.changed_id].result_kind == PAL_RES_SETTING) {
+        int idx = pres.changed_id;
+        int sid = Clamp(0, g_palette.matches[idx].argument, SETTING_COUNT - 1);
+        const SettingDef *def = &SETTINGS_SCHEMA[sid];
+        if (def->kind == SETTING_BOOL) {
+            setting_apply_bool(app, state, api, def->id, bool_vals[idx]);
+        } else if (def->kind == SETTING_FLOAT) {
+            f32 *ptr = setting_float_ptr(state, def->id);
+            if (def->id == SET_FONT_SIZE && ptr && app) {
+                app->text.size = Clamp(def->min_val, *ptr, def->max_val);
+            }
+        } else if (def->kind == SETTING_ENUM) {
+            setting_apply_enum(app, state, api, def, enum_vals[idx]);
+        }
+    }
+    if (is_commands && pres.slider_released_id >= 0 && pres.slider_released_id < count &&
+        g_palette.matches[pres.slider_released_id].result_kind == PAL_RES_SETTING) {
+        int sid = Clamp(0, g_palette.matches[pres.slider_released_id].argument, SETTING_COUNT - 1);
+        const SettingDef *def = &SETTINGS_SCHEMA[sid];
+        f32 *ptr = setting_float_ptr(state, def->id);
+        if (def->kind == SETTING_FLOAT && ptr && def->dirty_bit >= 0) {
+            settings_send_fixed(api, def->ini_section, def->ini_key, *ptr, def->decimals);
+        }
+    }
+
+    if (pres.mode_btn_clicked) {
+        palette_open(state, is_commands ? MODAL_QUICK_JUMP : MODAL_COMMAND_PALETTE);
+        return;
+    }
+    if (pres.enter_unhandled && has_typed_uri) {
+        ViewNavVerb vrb = key_is_held(&app->input, KEY_CTRL)  ? VIEW_NAV_NEW_SPLIT
+                        : key_is_held(&app->input, KEY_SHIFT) ? VIEW_NAV_NEW_TAB
+                                                              : VIEW_NAV_IN_PLACE;
+        view_uri_navigate(app, state, api, state->active_pane, &typed_uri, vrb);
         state->modal = MODAL_NONE;
         g_palette.mouse_choice = -1;
         return;
     }
-    if (switch_mode) {
-        palette_open(state, is_commands ? MODAL_QUICK_JUMP : MODAL_COMMAND_PALETTE);
-        return;
-    }
-    if (clicked_index >= 0) {
-        palette_activate_match(app, state, api, clicked_index);
-        return;
-    }
-    if (mouse_button_went_down(&app->input, MOUSE_BUTTON_LEFT)) {
-        f32 mx = app->input.mouse_x;
-        f32 my = app->input.mouse_y;
-        if (mx < (f32)frame_x || mx >= (f32)(frame_x + width) ||
-            my < (f32)frame_y || my >= (f32)(frame_y + height)) {
+    if (pres.triggered_id >= 0 && pres.triggered_id < count) {
+        if (has_typed_uri) {
+            ViewNavVerb vrb = key_is_held(&app->input, KEY_CTRL)  ? VIEW_NAV_NEW_SPLIT
+                            : key_is_held(&app->input, KEY_SHIFT) ? VIEW_NAV_NEW_TAB
+                                                                  : VIEW_NAV_IN_PLACE;
+            view_uri_navigate(app, state, api, state->active_pane, &typed_uri, vrb);
             state->modal = MODAL_NONE;
             g_palette.mouse_choice = -1;
+            return;
         }
+        palette_activate_match(app, state, api, pres.triggered_id);
+        return;
+    }
+    if (!pal_open) {
+        state->modal = MODAL_NONE;
+        g_palette.mouse_choice = -1;
+        ui_focus(app, NULL);
     }
 }
 

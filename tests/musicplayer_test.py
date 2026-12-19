@@ -723,7 +723,39 @@ def shard_core(root_tmp: Path):
         s.cmd("input click-widget mp_m_pal__r0")
         s.step(2)
         assert s.state()["modal"] == "0", "Clicking Command Palette row did not execute & close modal"
-        print("[9/14] Command Palette (scrollbar, wheel, mouse click, fuzzy), Folder Picker & drag-drop: PASS")
+        # Reopen Command Palette: test History Back ("crop clear") & Forward, plus inline setting widgets (checkbox, slider, dropdown)!
+        s.ctrl_key("p")
+        s.step(2)
+        assert "mp_m_pal__hback" in s.widgets(), f"History back button missing: {list(s.widgets().keys())}"
+        s.cmd("input click-widget mp_m_pal__hback")
+        s.step(2)
+        assert s.state()["palette_query"].strip('"') == "crop clear", (
+            f"History Back did not restore 'crop clear': {s.state()['palette_query']}"
+        )
+        s.cmd("input click-widget mp_m_pal__hfwd")
+        s.step(2)
+        assert s.state()["palette_query"].strip('"') == "", (
+            f"History Forward did not restore empty draft: {s.state()['palette_query']}"
+        )
+        # Filter to inline setting widgets ("setting"): verify Volume slider, Shuffle checkbox, Theme dropdown!
+        s.cmd("input text setting")
+        s.step(2)
+        w_pal_set = s.widgets()
+        assert "mp_m_pal__sl1001" in w_pal_set, f"Inline Volume slider missing in palette: {list(w_pal_set.keys())}"
+        assert "mp_m_pal__cb1003" in w_pal_set, f"Inline Shuffle checkbox missing in palette: {list(w_pal_set.keys())}"
+        assert "mp_m_pal__dd1007" in w_pal_set, f"Inline Theme dropdown missing in palette: {list(w_pal_set.keys())}"
+        shuf_before = s.state()["shuffle"]
+        s.cmd("input click-widget mp_m_pal__cb1003")
+        s.step(2)
+        assert s.state()["modal"] == "2", "Toggling inline checkbox should keep Command Palette open"
+        assert s.state()["shuffle"] != shuf_before, "Inline Shuffle checkbox did not toggle shuffle state"
+        # Restore shuffle & close palette
+        s.cmd("input click-widget mp_m_pal__cb1003")
+        s.step(2)
+        s.cmd("input key esc")
+        s.step(2)
+        assert s.state()["modal"] == "0"
+        print("[9/14] Command Palette (scrollbar, wheel, mouse, inline settings, history, fuzzy), Folder Picker & drag-drop: PASS")
 
         # 9b. Live-preview Font Size dropdown (stable 14px self-size, hover preview, Esc revert, click commit, audit=0)
         s.cmd("input click-widget mp_font_dd")
@@ -963,6 +995,8 @@ def shard_core(root_tmp: Path):
         srp2.ctrl_key("y")
         srp2.step(2)
         assert srp2.state()["autoplay_on_launch"] == "1", "Ctrl+Y did not redo Auto-Play toggle"
+        srp2.cmd("input key esc")
+        srp2.step(2)
 
         # Add 01_alpha.wav & 03_gamma.wav to Playlist, play 03_gamma.wav from Playlist (pn_1), then close
         srp2.cmd(f"input click-widget lg_{alpha_idx}")
@@ -1892,12 +1926,17 @@ def shard_tags(root_tmp: Path):
         st1.step(2)
         assert "mp_sort_artist" not in st1.widgets(), "Esc did not revert live-previewed Artist profile"
 
-        # Command Palette: switch to Full Tags profile
+        # Command Palette: switch to Full Tags profile via real inline Column Profile dropdown!
         st1.ctrl_key("p")
         st1.cmd("input text Full Tags")
         st1.step(2)
-        st1.cmd("input key enter")
-        st1.step(3)
+        assert "mp_m_pal__dd1009" in st1.widgets(), f"Column Profile dropdown missing in palette: {list(st1.widgets().keys())}"
+        st1.cmd("input click-widget mp_m_pal__dd1009")
+        st1.step(2)
+        st1.cmd("input click-widget mp_m_pal__dd1009:Full Tags")
+        st1.step(2)
+        st1.cmd("input key esc")
+        st1.step(2)
         w_full = st1.widgets()
         for ck in ("mp_sort_filename", "mp_sort_tag_name", "mp_sort_title", "mp_sort_artist", "mp_sort_album", "mp_sort_genre", "mp_sort_year", "mp_sort_len"):
             assert ck in w_full, f"Full Tags profile missing {ck}: {list(w_full.keys())}"
@@ -2376,8 +2415,8 @@ def shard_tags(root_tmp: Path):
         mdat = box(b"mdat", b"\x00" * 64)
         path.write_bytes(ftyp + mdat + moov)
 
-    # 4) WebM/Matroska with V_VP9 video track + A_PCM/INT/LIT audio track + Matroska Tags
-    def write_test_webm(path: Path, artist: str, title: str):
+    # 4) WebM/Matroska with V_VP9 video track (incl. >64 KiB video frame + video-only Cues) + A_PCM/INT/LIT audio + Tags
+    def write_test_webm(path: Path, artist: str, title: str, include_duration: bool = True):
         def vint_sz(n: int) -> bytes:
             if n < 0x7F:
                 return bytes([0x80 | n])
@@ -2387,9 +2426,10 @@ def shard_tags(root_tmp: Path):
         def elem(eid: bytes, body: bytes) -> bytes:
             return eid + vint_sz(len(body)) + body
         ebml = elem(b"\x1A\x45\xDF\xA3", elem(b"\x42\x82", b"webm"))
-        info = elem(b"\x15\x49\xA9\x66",
-                    elem(b"\x2A\xD7\xB1", struct.pack(">I", 1000000)) +
-                    elem(b"\x44\x89", struct.pack(">d", 1000.0)))
+        info_body = elem(b"\x2A\xD7\xB1", struct.pack(">I", 1000000))
+        if include_duration:
+            info_body += elem(b"\x44\x89", struct.pack(">d", 1000.0))
+        info = elem(b"\x15\x49\xA9\x66", info_body)
         vtrack = elem(b"\xAE",
                       elem(b"\xD7", b"\x01") +
                       elem(b"\x83", b"\x01") +
@@ -2407,14 +2447,16 @@ def shard_tags(root_tmp: Path):
         st_art = elem(b"\x67\xC8", elem(b"\x45\xA3", b"ARTIST") + elem(b"\x44\x87", artist.encode("utf-8")))
         st_tit = elem(b"\x67\xC8", elem(b"\x45\xA3", b"TITLE") + elem(b"\x44\x87", title.encode("utf-8")))
         tags = elem(b"\x12\x54\xC3\x67", elem(b"\x73\x73", st_art + st_tit))
-        # 1 cluster with 20ms stereo s16le 440Hz tone on track 2
+        # Interleave a 72 KiB VP9 video frame on track 1 BEFORE audio blocks across 2 clusters (0ms & 1200ms)
+        vblk = elem(b"\xA3", b"\x81\x00\x00\x80" + (b"\xAA" * 73728))
         pcm = bytearray()
         for i in range(960):
             sv = int(8000 * math.sin(2.0 * math.pi * 440.0 * i / 48000.0))
             pcm += struct.pack("<hh", sv, sv)
         sblk = elem(b"\xA3", b"\x82\x00\x00\x00" + bytes(pcm))
-        cluster = elem(b"\x1F\x43\xB6\x75", elem(b"\xE7", b"\x00") + sblk)
-        seg = elem(b"\x18\x53\x80\x67", info + tracks + tags + cluster)
+        cluster0 = elem(b"\x1F\x43\xB6\x75", elem(b"\xE7", b"\x00") + vblk + sblk * 8)
+        cluster1 = elem(b"\x1F\x43\xB6\x75", elem(b"\xE7", struct.pack(">H", 1200)) + sblk * 8)
+        seg = elem(b"\x18\x53\x80\x67", info + tracks + tags + cluster0 + cluster1)
         path.write_bytes(ebml + seg)
 
     write_test_midi(fmt_dir / "01_opl_song.mid")
@@ -2422,14 +2464,15 @@ def shard_tags(root_tmp: Path):
     write_test_ogg_opus(fmt_dir / "03_stream.oga", "Oga Artist", "Calm", 144000)
     write_test_mp4(fmt_dir / "04_audio.m4a", "M4A Singer", "M4A Song", False)
     write_test_mp4(fmt_dir / "05_video_audio.mp4", "MP4 Band", "Video Song", True)
-    write_test_webm(fmt_dir / "06_clip.webm", "WebM Creator", "WebM Audio")
+    write_test_webm(fmt_dir / "06_clip.webm", "WebM Creator", "WebM Audio", include_duration=True)
+    write_test_webm(fmt_dir / "07_nodur.webm", "WebM Live", "Streamed WebM", include_duration=False)
 
     env_fmt = dict(env)
     env_fmt["MUSICPLAYER_DIR"] = str(fmt_dir)
     env_fmt["XDG_STATE_HOME"] = str(fmt_state)
     sfmt = FastCSession(env_fmt)
     try:
-        sfmt.wait_scan(6)
+        sfmt.wait_scan(7)
         for _ in range(40):
             sfmt.step(2)
             if (fmt_state / "musicplayer" / "meta.tsv").exists():
@@ -2441,6 +2484,12 @@ def shard_tags(root_tmp: Path):
         assert "Oga Artist" in mfmt, f".oga Opus tags missing: {mfmt}"
         assert "M4A Singer" in mfmt and "MP4 Band" in mfmt, f"M4A/MP4 tags missing: {mfmt}"
         assert "WebM Creator" in mfmt, f"WebM tags missing: {mfmt}"
+        assert "07_nodur.webm" in mfmt and "WebM Live" in mfmt, f"Duration-less WebM missing from meta.tsv: {mfmt}"
+        # Verify duration-less WebM recovered duration from tail cluster (> 1.0s)!
+        nodur_line = [ln for ln in mfmt.splitlines() if "07_nodur.webm" in ln]
+        assert nodur_line and float(nodur_line[0].split("\t")[3]) >= 1.0, (
+            f"Duration-less WebM failed tail-cluster duration recovery: {nodur_line}"
+        )
         # Click MIDI, real Opus (with 100 KiB multi-page OpusTags cover art!), and WebM tracks
         sfmt.cmd("input click-widget mp_sort_filename")
         sfmt.step(2)
@@ -2487,8 +2536,8 @@ def shard_tags(root_tmp: Path):
         assert set_filter_and_count('artist:"Opus Artist"') == 1, "Double-quoted artist:\"Opus Artist\" did not match exactly 1 track"
         assert set_filter_and_count("artist:'M4A Singer'") == 1, "Single-quoted artist:'M4A Singer' did not match exactly 1 track"
         assert set_filter_and_count('"WebM Creator"') == 1, "Quoted plain phrase \"WebM Creator\" did not match exactly 1 track"
-        assert set_filter_and_count('-artist:"Opus Artist"') == 5, "Negated quoted -artist:\"Opus Artist\" did not match 5 tracks"
-        assert set_filter_and_count('artist:"') == 6, "Unclosed artist:\" while typing falsely hid tagged tracks"
+        assert set_filter_and_count('-artist:"Opus Artist"') == 6, "Negated quoted -artist:\"Opus Artist\" did not match 6 tracks"
+        assert set_filter_and_count('artist:"') == 7, "Unclosed artist:\" while typing falsely hid tagged tracks"
         assert set_filter_and_count('artist:""') == 1, "Closed empty artist:\"\" did not match exactly 1 untagged MIDI track"
         set_filter_and_count("")
 

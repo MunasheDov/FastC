@@ -1251,13 +1251,13 @@ with tempfile.TemporaryDirectory() as tmp:
                     cmd('step 2')
                     assert state_fields()['modal'] == '0', state_fields()
 
-                    # Exercise Command Palette inline settings (Ctrl+Shift+P -> font -> pal_sctl_0).
+                    # Exercise unified Command Palette inline settings (Ctrl+Shift+P -> font -> mc_pal__sl*).
                     chord('p', shift=True)
                     assert state_fields()['modal'] == '3', state_fields()
                     cmd('input text font')
                     cmd('step 1')
                     pal_w = cmd('dump layout widgets')
-                    assert 'WIDGET "pal_sctl_0"' in pal_w, pal_w
+                    assert 'WIDGET "mc_pal__sl' in pal_w, pal_w
                     cmd('input key esc')
                     cmd('step 1')
                     assert state_fields()['modal'] == '0', state_fields()
