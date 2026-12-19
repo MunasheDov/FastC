@@ -274,6 +274,9 @@ void   os_file_close_handle(i32 handle);
 
 OsDir *os_dir_open(const char *path);
 b32    os_dir_next(OsDir *dir, char *name_out, usize name_cap, b32 *out_is_dir);
+/* Fast directory iteration with inline metadata (Win32: zero extra syscalls from WIN32_FIND_DATAW;
+ * Linux: single dirfd-relative statx/fstatat). Skips "." and "..". */
+b32    os_dir_next_stat(OsDir *dir, char *name_out, usize name_cap, OsStat *out_stat);
 void   os_dir_close(OsDir *dir);
 
 /* --- Synchronization & Threads (Linux: pthreads | Win32: SRWLOCK/CONDITION_VARIABLE/CreateThread) --- */

@@ -12,16 +12,18 @@
 #include "codecs_impl.h"
 
 #define DR_WAV_IMPLEMENTATION
+#define DR_WAV_NO_STDIO
 #define DR_MP3_IMPLEMENTATION
+#define DR_MP3_NO_STDIO
+#define DR_MP3_NO_SIMD
 #define DR_FLAC_IMPLEMENTATION
+#define DR_FLAC_NO_STDIO
 #define DR_FLAC_NO_OGG
+#define DR_FLAC_NO_SIMD
 #define STB_VORBIS_NO_PUSHDATA_API
 #define STB_VORBIS_NO_INTEGER_CONVERSION
-#ifndef _WIN32
-#define DR_WAV_NO_WCHAR
-#define DR_MP3_NO_WCHAR
-#define DR_FLAC_NO_WCHAR
-#endif
+#define STB_VORBIS_NO_COMMENTS
+#define STB_VORBIS_MAX_CHANNELS 8
 #include "dr_wav.h"
 #include "dr_mp3.h"
 #include "dr_flac.h"
@@ -116,55 +118,60 @@ static FILE *codec_fopen_rb(const char *path) {
 #endif
 }
 
-#ifdef _WIN32
 static size_t codec_fp_read(void *ud, void *out, size_t n) {
     return fread(out, 1, n, (FILE *)ud);
 }
-static int codec_fp_seek_impl(FILE *fp, int offset, int origin_idx) {
+static int codec_fp_seek_impl(FILE *fp, i64 offset, int origin_idx) {
     int whence = (origin_idx == 1) ? SEEK_CUR : (origin_idx == 2) ? SEEK_END : SEEK_SET;
+#ifdef _WIN32
     return _fseeki64(fp, (__int64)offset, whence) == 0 ? 1 : 0;
+#else
+    return fseeko(fp, (off_t)offset, whence) == 0 ? 1 : 0;
+#endif
 }
-static int codec_fp_tell_impl(FILE *fp, long long *cursor) {
+static int codec_fp_tell_impl(FILE *fp, i64 *cursor) {
+#ifdef _WIN32
     __int64 pos = _ftelli64(fp);
+#else
+    off_t pos = ftello(fp);
+#endif
     if (pos < 0) return 0;
-    *cursor = (long long)pos;
+    *cursor = (i64)pos;
     return 1;
 }
 static drwav_bool32 codec_wav_seek(void *ud, int off, drwav_seek_origin orig) {
     int oi = (orig == DRWAV_SEEK_CUR) ? 1 : (orig == DRWAV_SEEK_END) ? 2 : 0;
-    return codec_fp_seek_impl((FILE *)ud, off, oi) ? DRWAV_TRUE : DRWAV_FALSE;
+    return codec_fp_seek_impl((FILE *)ud, (i64)off, oi) ? DRWAV_TRUE : DRWAV_FALSE;
 }
 static drwav_bool32 codec_wav_tell(void *ud, drwav_int64 *cur) {
-    long long pos = 0;
+    i64 pos = 0;
     if (!codec_fp_tell_impl((FILE *)ud, &pos)) return DRWAV_FALSE;
     *cur = (drwav_int64)pos;
     return DRWAV_TRUE;
 }
 static drmp3_bool32 codec_mp3_seek(void *ud, int off, drmp3_seek_origin orig) {
     int oi = (orig == DRMP3_SEEK_CUR) ? 1 : (orig == DRMP3_SEEK_END) ? 2 : 0;
-    return codec_fp_seek_impl((FILE *)ud, off, oi) ? DRMP3_TRUE : DRMP3_FALSE;
+    return codec_fp_seek_impl((FILE *)ud, (i64)off, oi) ? DRMP3_TRUE : DRMP3_FALSE;
 }
 static drmp3_bool32 codec_mp3_tell(void *ud, drmp3_int64 *cur) {
-    long long pos = 0;
+    i64 pos = 0;
     if (!codec_fp_tell_impl((FILE *)ud, &pos)) return DRMP3_FALSE;
     *cur = (drmp3_int64)pos;
     return DRMP3_TRUE;
 }
 static drflac_bool32 codec_flac_seek(void *ud, int off, drflac_seek_origin orig) {
     int oi = (orig == DRFLAC_SEEK_CUR) ? 1 : (orig == DRFLAC_SEEK_END) ? 2 : 0;
-    return codec_fp_seek_impl((FILE *)ud, off, oi) ? DRFLAC_TRUE : DRFLAC_FALSE;
+    return codec_fp_seek_impl((FILE *)ud, (i64)off, oi) ? DRFLAC_TRUE : DRFLAC_FALSE;
 }
 static drflac_bool32 codec_flac_tell(void *ud, drflac_int64 *cur) {
-    long long pos = 0;
+    i64 pos = 0;
     if (!codec_fp_tell_impl((FILE *)ud, &pos)) return DRFLAC_FALSE;
     *cur = (drflac_int64)pos;
     return DRFLAC_TRUE;
 }
-#endif
 
 static int codec_wav_init(drwav *w, const char *path, FILE **out_fp) {
     if (out_fp) *out_fp = NULL;
-#ifdef _WIN32
     FILE *fp = codec_fopen_rb(path);
     if (!fp) return 0;
     if (!drwav_init(w, codec_fp_read, codec_wav_seek, codec_wav_tell, fp, NULL)) {
@@ -173,14 +180,10 @@ static int codec_wav_init(drwav *w, const char *path, FILE **out_fp) {
     }
     if (out_fp) *out_fp = fp;
     return 1;
-#else
-    return drwav_init_file(w, path, NULL) ? 1 : 0;
-#endif
 }
 
 static drflac *codec_flac_open(const char *path, FILE **out_fp) {
     if (out_fp) *out_fp = NULL;
-#ifdef _WIN32
     FILE *fp = codec_fopen_rb(path);
     if (!fp) return NULL;
     drflac *f = drflac_open(codec_fp_read, codec_flac_seek, codec_flac_tell, fp, NULL);
@@ -190,14 +193,10 @@ static drflac *codec_flac_open(const char *path, FILE **out_fp) {
     }
     if (out_fp) *out_fp = fp;
     return f;
-#else
-    return drflac_open_file(path, NULL);
-#endif
 }
 
 static int codec_mp3_init(drmp3 *m, const char *path, FILE **out_fp) {
     if (out_fp) *out_fp = NULL;
-#ifdef _WIN32
     FILE *fp = codec_fopen_rb(path);
     if (!fp) return 0;
     if (!drmp3_init(m, codec_fp_read, codec_mp3_seek, codec_mp3_tell, NULL, fp, NULL)) {
@@ -206,21 +205,14 @@ static int codec_mp3_init(drmp3 *m, const char *path, FILE **out_fp) {
     }
     if (out_fp) *out_fp = fp;
     return 1;
-#else
-    return drmp3_init_file(m, path, NULL) ? 1 : 0;
-#endif
 }
 
 static stb_vorbis *codec_ogg_open(const char *path, int *err) {
-#ifdef _WIN32
     FILE *fp = codec_fopen_rb(path);
     if (!fp) return NULL;
     stb_vorbis *v = stb_vorbis_open_file(fp, 1, err, NULL);
     if (!v) fclose(fp);
     return v;
-#else
-    return stb_vorbis_open_filename(path, err, NULL);
-#endif
 }
 
 static int probe_pcm_file(const char *path, u64 *out_frames, u32 *out_rate, int *out_is_f32) {
@@ -304,6 +296,314 @@ b32 media_codec_probe(const char *path, u8 fmt, f32 *out_duration_sec, u32 *out_
         return 1;
     }
     return 0;
+}
+
+static u16 rd_u16_le(const u8 *p) {
+    return (u16)p[0] | ((u16)p[1] << 8);
+}
+
+static u32 rd_u32_le(const u8 *p) {
+    return (u32)p[0] | ((u32)p[1] << 8) | ((u32)p[2] << 16) | ((u32)p[3] << 24);
+}
+
+static u32 rd_u32_be(const u8 *p) {
+    return ((u32)p[0] << 24) | ((u32)p[1] << 16) | ((u32)p[2] << 8) | (u32)p[3];
+}
+
+static u64 rd_u64_le(const u8 *p) {
+    return (u64)rd_u32_le(p) | ((u64)rd_u32_le(p + 4) << 32);
+}
+
+typedef struct {
+    u32 sample_rate;
+    u32 bitrate_kbps;
+    u32 frame_bytes;
+    u32 spf;
+    int mpeg1;
+    int mono;
+} Mp3FrameHdr;
+
+static int parse_mp3_hdr(const u8 *b, Mp3FrameHdr *out) {
+    if (b[0] != 0xFFu || (b[1] & 0xE0u) != 0xE0u) return 0;
+    u32 ver   = (b[1] >> 3) & 3u;
+    u32 layer = (b[1] >> 1) & 3u;
+    u32 br_i  = (b[2] >> 4) & 15u;
+    u32 sr_i  = (b[2] >> 2) & 3u;
+    u32 pad   = (b[2] >> 1) & 1u;
+    u32 mode  = (b[3] >> 6) & 3u;
+    if (ver == 1u || layer == 0u || br_i == 0u || br_i == 15u || sr_i == 3u) return 0;
+
+    static const u16 SR_TBL[4][3] = {
+        { 11025, 12000,  8000 }, /* MPEG 2.5 */
+        {     0,     0,     0 },
+        { 22050, 24000, 16000 }, /* MPEG 2 */
+        { 44100, 48000, 32000 }, /* MPEG 1 */
+    };
+    static const u16 BR_V1_L1[16] = { 0,32,64,96,128,160,192,224,256,288,320,352,384,416,448,0 };
+    static const u16 BR_V1_L2[16] = { 0,32,48,56, 64, 80, 96,112,128,160,192,224,256,320,384,0 };
+    static const u16 BR_V1_L3[16] = { 0,32,40,48, 56, 64, 80, 96,112,128,160,192,224,256,320,0 };
+    static const u16 BR_V2_L1[16] = { 0,32,48,56, 64, 80, 96,112,128,144,160,176,192,224,256,0 };
+    static const u16 BR_V2_L23[16]= { 0, 8,16,24, 32, 40, 48, 56, 64, 80, 96,112,128,144,160,0 };
+
+    u32 sr = SR_TBL[ver][sr_i];
+    if (sr == 0u) return 0;
+    int mpeg1 = (ver == 3u);
+    u32 br = 0u;
+    if (mpeg1) {
+        br = (layer == 3u) ? BR_V1_L1[br_i] : (layer == 2u) ? BR_V1_L2[br_i] : BR_V1_L3[br_i];
+    } else {
+        br = (layer == 3u) ? BR_V2_L1[br_i] : BR_V2_L23[br_i];
+    }
+    if (br == 0u) return 0;
+
+    u32 spf = 1152u;
+    u32 fsz = 0u;
+    if (layer == 3u) {
+        spf = 384u;
+        fsz = (12u * br * 1000u / sr + pad) * 4u;
+    } else if (layer == 2u) {
+        spf = 1152u;
+        fsz = 144u * br * 1000u / sr + pad;
+    } else {
+        spf = mpeg1 ? 1152u : 576u;
+        fsz = (mpeg1 ? 144u : 72u) * br * 1000u / sr + pad;
+    }
+    if (fsz < 16u || fsz > 8192u) return 0;
+    out->sample_rate = sr;
+    out->bitrate_kbps = br;
+    out->frame_bytes = fsz;
+    out->spf = spf;
+    out->mpeg1 = mpeg1;
+    out->mono = (mode == 3u);
+    return 1;
+}
+
+static int probe_wav_buf(const u8 *buf, usize got, f32 *out_dur, u32 *out_rate) {
+    if (got < 44u || memcmp(buf, "RIFF", 4) != 0 || memcmp(buf + 8, "WAVE", 4) != 0) return 0;
+    u16 fmt_tag = 0;
+    u16 block_align = 0;
+    u32 rate = 0;
+    int have_fmt = 0;
+    usize off = 12u;
+    while (off + 8u <= got) {
+        const u8 *cid = buf + off;
+        u32 csz = rd_u32_le(buf + off + 4u);
+        off += 8u;
+        if (memcmp(cid, "fmt ", 4) == 0 && csz >= 16u && off + 16u <= got) {
+            fmt_tag = rd_u16_le(buf + off);
+            rate = rd_u32_le(buf + off + 4u);
+            block_align = rd_u16_le(buf + off + 12u);
+            have_fmt = 1;
+        } else if (memcmp(cid, "data", 4) == 0) {
+            if (have_fmt && (fmt_tag == 1u || fmt_tag == 3u) && rate > 0u && block_align > 0u) {
+                *out_dur = (f32)((f64)csz / ((f64)block_align * (f64)rate));
+                *out_rate = rate;
+                return 1;
+            }
+            return 0;
+        }
+        u64 step = (u64)csz + (u64)(csz & 1u);
+        if (step > got - off) break;
+        off += (usize)step;
+    }
+    return 0;
+}
+
+static int probe_flac_buf(const u8 *buf, usize got, f32 *out_dur, u32 *out_rate) {
+    if (got < 42u || memcmp(buf, "fLaC", 4) != 0) return 0;
+    u8 btype = buf[4] & 0x7Fu;
+    u32 blen = ((u32)buf[5] << 16) | ((u32)buf[6] << 8) | (u32)buf[7];
+    if (btype != 0u || blen < 34u) return 0;
+    u32 rate = ((u32)buf[18] << 12) | ((u32)buf[19] << 4) | ((u32)buf[20] >> 4);
+    u64 total = (((u64)(buf[21] & 0x0Fu)) << 32) |
+                ((u64)buf[22] << 24) | ((u64)buf[23] << 16) |
+                ((u64)buf[24] << 8)  | (u64)buf[25];
+    if (rate == 0u || total == 0u) return 0;
+    *out_dur = (f32)((f64)total / (f64)rate);
+    *out_rate = rate;
+    return 1;
+}
+
+static int probe_mp3_fast(FILE *fp, const u8 *buf, usize got, u64 file_size,
+                          f32 *out_dur, u32 *out_rate) {
+    u64 audio_off = 0;
+    /* Skip one or more leading ID3v2 tags cleanly. */
+    if (got >= 10u && memcmp(buf, "ID3", 3) == 0 &&
+        buf[3] != 0xFFu && buf[4] != 0xFFu &&
+        (buf[6] & 0x80u) == 0 && (buf[7] & 0x80u) == 0 &&
+        (buf[8] & 0x80u) == 0 && (buf[9] & 0x80u) == 0) {
+        u64 tag_sz = ((u64)buf[6] << 21) | ((u64)buf[7] << 14) | ((u64)buf[8] << 7) | (u64)buf[9];
+        audio_off = 10u + tag_sz + ((buf[5] & 0x10u) ? 10u : 0u);
+    }
+
+    u8 tail_hdr[16384];
+    const u8 *scan = buf;
+    usize scan_len = got;
+    u64 scan_base = 0;
+    if (audio_off < got) {
+        scan = buf + (usize)audio_off;
+        scan_len = got - (usize)audio_off;
+        scan_base = audio_off;
+    } else if (fp && audio_off < file_size) {
+        if (!codec_fp_seek_impl(fp, (i64)audio_off, 0)) return 0;
+        scan_len = fread(tail_hdr, 1, sizeof(tail_hdr), fp);
+        scan = tail_hdr;
+        scan_base = audio_off;
+    } else {
+        return 0;
+    }
+    if (scan_len < 32u) return 0;
+
+    /* Find first valid MPEG frame confirmed by a valid second frame immediately after it. */
+    usize first_off = 0;
+    Mp3FrameHdr h0;
+    int found = 0;
+    usize limit = scan_len > 4u ? scan_len - 4u : 0u;
+    for (usize i = 0; i < limit; ++i) {
+        if (scan[i] != 0xFFu) continue;
+        if (!parse_mp3_hdr(scan + i, &h0)) continue;
+        if (i + h0.frame_bytes + 4u <= scan_len) {
+            Mp3FrameHdr h1;
+            if (parse_mp3_hdr(scan + i + h0.frame_bytes, &h1) &&
+                h1.sample_rate == h0.sample_rate) {
+                first_off = i;
+                found = 1;
+                break;
+            }
+        }
+    }
+    if (!found) return 0;
+
+    /* 1. Exact VBR/LAME Xing or Info tag inside first frame. */
+    usize side = h0.mpeg1 ? (h0.mono ? 17u : 32u) : (h0.mono ? 9u : 17u);
+    usize xoff = first_off + 4u + side;
+    if (xoff + 12u <= first_off + h0.frame_bytes && xoff + 12u <= scan_len) {
+        if (memcmp(scan + xoff, "Xing", 4) == 0 || memcmp(scan + xoff, "Info", 4) == 0) {
+            u32 flags = rd_u32_be(scan + xoff + 4u);
+            if (flags & 1u) {
+                u32 frames = rd_u32_be(scan + xoff + 8u);
+                if (frames > 0u) {
+                    *out_dur = (f32)(((f64)frames * (f64)h0.spf) / (f64)h0.sample_rate);
+                    *out_rate = h0.sample_rate;
+                    return 1;
+                }
+            }
+        }
+    }
+    /* 2. Exact VBRI tag inside first frame (Fraunhofer encoder). */
+    usize voff = first_off + 4u + 32u;
+    if (voff + 18u <= first_off + h0.frame_bytes && voff + 18u <= scan_len &&
+        memcmp(scan + voff, "VBRI", 4) == 0) {
+        u32 frames = rd_u32_be(scan + voff + 14u);
+        if (frames > 0u) {
+            *out_dur = (f32)(((f64)frames * (f64)h0.spf) / (f64)h0.sample_rate);
+            *out_rate = h0.sample_rate;
+            return 1;
+        }
+    }
+    /* 3. Fast O(1) CBR check: verify 4..16 consecutive frames share the same bitrate. */
+    usize cur = first_off;
+    int valid_frames = 0;
+    int is_cbr = 1;
+    while (valid_frames < 16 && cur + 4u <= scan_len) {
+        Mp3FrameHdr hf;
+        if (!parse_mp3_hdr(scan + cur, &hf) || hf.sample_rate != h0.sample_rate) break;
+        if (hf.bitrate_kbps != h0.bitrate_kbps) {
+            is_cbr = 0;
+            break;
+        }
+        valid_frames++;
+        cur += hf.frame_bytes;
+    }
+    if (is_cbr && valid_frames >= 4 && file_size > scan_base + first_off) {
+        u64 audio_bytes = file_size - (scan_base + first_off);
+        if (audio_bytes > 128u) audio_bytes -= 128u; /* conservative ID3v1 adjustment */
+        *out_dur = (f32)((f64)audio_bytes * 8.0 / ((f64)h0.bitrate_kbps * 1000.0));
+        *out_rate = h0.sample_rate;
+        return 1;
+    }
+    return 0;
+}
+
+static int probe_ogg_fast(FILE *fp, u8 *buf, usize got, u64 file_size,
+                          f32 *out_dur, u32 *out_rate) {
+    if (!fp || got < 64u || memcmp(buf, "OggS", 4) != 0) return 0;
+    usize segs = (usize)buf[26];
+    usize pay = 27u + segs;
+    if (pay + 30u > got || memcmp(buf + pay, "\x01vorbis", 7) != 0) return 0;
+    u32 rate = rd_u32_le(buf + pay + 12u);
+    if (rate == 0u) return 0;
+
+    u64 tail_off = file_size > 65536u ? (file_size - 65536u) : 0u;
+    if (tail_off > 0u) {
+        if (!codec_fp_seek_impl(fp, (i64)tail_off, 0)) return 0;
+        got = fread(buf, 1, 65536u, fp);
+    }
+    if (got < 27u) return 0;
+    for (isize i = (isize)got - 27; i >= 0; --i) {
+        if (buf[i] == 'O' && buf[i + 1] == 'g' && buf[i + 2] == 'g' && buf[i + 3] == 'S' &&
+            buf[i + 4] == 0u) {
+            i64 gran = (i64)rd_u64_le(buf + i + 6);
+            if (gran > 0) {
+                *out_dur = (f32)((f64)gran / (f64)rate);
+                *out_rate = rate;
+                return 1;
+            }
+        }
+    }
+    return 0;
+}
+
+b32 media_codec_probe_fast(const char *path, u8 fmt, u64 file_size,
+                           u8 *scratch_64k,
+                           f32 *out_duration_sec, u32 *out_sample_rate, u64 *out_hash) {
+    if (out_duration_sec) *out_duration_sec = 0.0f;
+    if (out_sample_rate) *out_sample_rate = 48000u;
+    if (out_hash) *out_hash = 0ULL;
+    if (!path || !path[0] || !scratch_64k) return 0;
+
+    FILE *fp = codec_fopen_rb(path);
+    if (!fp) return 0;
+    if (file_size == 0u) {
+        if (codec_fp_seek_impl(fp, 0, 2)) {
+            i64 end_pos = 0;
+            if (codec_fp_tell_impl(fp, &end_pos) && end_pos > 0) file_size = (u64)end_pos;
+            codec_fp_seek_impl(fp, 0, 0);
+        }
+    }
+    usize got = fread(scratch_64k, 1, 65536u, fp);
+
+    /* Exact same FNV-1a 64-bit hash as hash_audio_file_fast(path, file_size). */
+    u64 h = fnv1a_bytes(FNV1A_64_OFFSET, &file_size, sizeof(file_size));
+    if (got > 0u) h = fnv1a_bytes(h, scratch_64k, got);
+    if (out_hash) *out_hash = h ? h : 1ULL;
+
+    f32 dur = 0.0f;
+    u32 rate = 48000u;
+    int fast_ok = 0;
+    if (fmt == CODEC_FMT_PCM) {
+        int is_f32 = (strstr(path, "f32") != NULL || strstr(path, "F32") != NULL);
+        rate = is_f32 ? 48000u : 44100u;
+        u64 bpf = is_f32 ? 8u : 4u;
+        dur = (f32)((f64)(file_size / bpf) / (f64)rate);
+        fast_ok = 1;
+    } else if (fmt == CODEC_FMT_WAV) {
+        fast_ok = probe_wav_buf(scratch_64k, got, &dur, &rate);
+    } else if (fmt == CODEC_FMT_FLAC) {
+        fast_ok = probe_flac_buf(scratch_64k, got, &dur, &rate);
+    } else if (fmt == CODEC_FMT_MP3) {
+        fast_ok = probe_mp3_fast(fp, scratch_64k, got, file_size, &dur, &rate);
+    } else if (fmt == CODEC_FMT_OGG) {
+        fast_ok = probe_ogg_fast(fp, scratch_64k, got, file_size, &dur, &rate);
+    }
+    fclose(fp);
+
+    if (!fast_ok) {
+        if (!media_codec_probe(path, fmt, &dur, &rate)) return 0;
+    }
+    if (out_duration_sec) *out_duration_sec = dur;
+    if (out_sample_rate) *out_sample_rate = rate;
+    return 1;
 }
 
 MediaDecoder *media_codec_open(const char *path, u8 fmt, f32 *out_duration_sec, u32 *out_sample_rate) {

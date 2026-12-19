@@ -15,6 +15,14 @@ typedef struct MediaDecoder MediaDecoder;
  * fmt: MediaFormat (1=WAV, 2=MP3, 3=FLAC, 4=OGG, 5=PCM). Returns 1 on success. */
 b32           media_codec_probe(const char *path, u8 fmt, f32 *out_duration_sec, u32 *out_sample_rate);
 
+/* Single-open fast header-only probe + 64KiB FNV-1a content hash using a caller-owned
+ * >= 65536-byte scratch buffer. Handles WAV, FLAC, MP3 (Xing/Info/VBRI/CBR), OGG, and PCM
+ * in O(1) I/O without full-file scans or decoder allocations (falls back to media_codec_probe
+ * only for exotic / tagless-VBR files). */
+b32           media_codec_probe_fast(const char *path, u8 fmt, u64 file_size,
+                                     u8 *scratch_64k,
+                                     f32 *out_duration_sec, u32 *out_sample_rate, u64 *out_hash);
+
 /* Open a streaming decoder outputting resampled 48kHz interleaved float32 stereo. */
 MediaDecoder *media_codec_open(const char *path, u8 fmt, f32 *out_duration_sec, u32 *out_sample_rate);
 b32           media_codec_seek_sec(MediaDecoder *dec, f32 pos_sec);

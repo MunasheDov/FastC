@@ -471,7 +471,7 @@ b32 os_file_write_atomic(const char *path, const void *data, usize len) {
     }
     CloseHandle(h);
     if (ok) {
-        ok = MoveFileExW(wtmp, wdst, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) ? 1 : 0;
+        ok = MoveFileExW(wtmp, wdst, MOVEFILE_REPLACE_EXISTING) ? 1 : 0;
     }
     if (!ok) DeleteFileW(wtmp);
     free(wtmp);
@@ -484,6 +484,10 @@ struct OsDir {
     WIN32_FIND_DATAW data;
     b32              has_first;
 };
+
+#ifndef FIND_FIRST_EX_LARGE_FETCH
+#define FIND_FIRST_EX_LARGE_FETCH 0x00000002
+#endif
 
 OsDir *os_dir_open(const char *path) {
     if (!path || !path[0]) return NULL;
@@ -505,7 +509,11 @@ OsDir *os_dir_open(const char *path) {
         free(wglob);
         return NULL;
     }
-    d->find = FindFirstFileW(wglob, &d->data);
+    d->find = FindFirstFileExW(wglob, FindExInfoBasic, &d->data, FindExSearchNameMatch, NULL,
+                               FIND_FIRST_EX_LARGE_FETCH);
+    if (d->find == INVALID_HANDLE_VALUE) {
+        d->find = FindFirstFileW(wglob, &d->data);
+    }
     free(wglob);
     if (d->find == INVALID_HANDLE_VALUE) {
         os_mem_free(d);
@@ -515,7 +523,7 @@ OsDir *os_dir_open(const char *path) {
     return d;
 }
 
-b32 os_dir_next(OsDir *dir, char *name_out, usize name_cap, b32 *out_is_dir) {
+b32 os_dir_next_stat(OsDir *dir, char *name_out, usize name_cap, OsStat *out_stat) {
     if (!dir || !name_out || name_cap == 0) return 0;
     for (;;) {
         if (dir->has_first) {
@@ -529,11 +537,27 @@ b32 os_dir_next(OsDir *dir, char *name_out, usize name_cap, b32 *out_is_dir) {
             continue;
         }
         if (!win_wide_to_utf8(dir->data.cFileName, name_out, name_cap)) continue;
-        if (out_is_dir) {
-            *out_is_dir = (dir->data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+        if (out_stat) {
+            MemoryZero(out_stat, sizeof(*out_stat));
+            out_stat->exists = 1;
+            out_stat->is_dir = (dir->data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+            out_stat->is_file = !out_stat->is_dir;
+            out_stat->is_symlink = (dir->data.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
+            out_stat->owned_by_user = 1;
+            out_stat->size = ((u64)dir->data.nFileSizeHigh << 32) | (u64)dir->data.nFileSizeLow;
+            out_stat->ctime_sec = win_filetime_to_unix_sec(dir->data.ftCreationTime);
+            out_stat->mtime_sec = win_filetime_to_unix_sec(dir->data.ftLastWriteTime);
+            if (out_stat->ctime_sec <= 0) out_stat->ctime_sec = out_stat->mtime_sec;
         }
         return 1;
     }
+}
+
+b32 os_dir_next(OsDir *dir, char *name_out, usize name_cap, b32 *out_is_dir) {
+    OsStat st;
+    if (!os_dir_next_stat(dir, name_out, name_cap, out_is_dir ? &st : NULL)) return 0;
+    if (out_is_dir) *out_is_dir = st.is_dir;
+    return 1;
 }
 
 void os_dir_close(OsDir *dir) {

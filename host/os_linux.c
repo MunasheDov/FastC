@@ -645,6 +645,52 @@ b32 os_dir_next(OsDir *dir, char *name_out, usize name_cap, b32 *out_is_dir) {
     return 1;
 }
 
+b32 os_dir_next_stat(OsDir *dir, char *name_out, usize name_cap, OsStat *out_stat) {
+    if (!dir || !dir->handle || !name_out || name_cap == 0) return 0;
+    int dfd = dirfd(dir->handle);
+    for (;;) {
+        struct dirent *ent = readdir(dir->handle);
+        if (!ent) return 0;
+        if (ent->d_name[0] == '.' &&
+            (ent->d_name[1] == '\0' || (ent->d_name[1] == '.' && ent->d_name[2] == '\0'))) {
+            continue;
+        }
+        s8_copy_z(s8_from_cstr(ent->d_name), name_out, name_cap);
+        if (out_stat) {
+            MemoryZero(out_stat, sizeof(*out_stat));
+            if (dfd >= 0) {
+#if defined(STATX_BTIME)
+                struct statx stx;
+                if (statx(dfd, ent->d_name, 0, STATX_BASIC_STATS | STATX_BTIME, &stx) == 0) {
+                    out_stat->exists = 1;
+                    out_stat->is_dir = S_ISDIR(stx.stx_mode) ? 1 : 0;
+                    out_stat->is_file = S_ISREG(stx.stx_mode) ? 1 : 0;
+                    out_stat->is_symlink = (ent->d_type == DT_LNK) ? 1 : 0;
+                    out_stat->owned_by_user = (stx.stx_uid == geteuid()) ? 1 : 0;
+                    out_stat->size = (u64)stx.stx_size;
+                    out_stat->ino = (u64)stx.stx_ino;
+                    out_stat->mtime_sec = (i64)stx.stx_mtime.tv_sec;
+                    out_stat->mtime_nsec = (i64)stx.stx_mtime.tv_nsec;
+                    if ((stx.stx_mask & STATX_BTIME) && stx.stx_btime.tv_sec > 0) {
+                        out_stat->ctime_sec = (i64)stx.stx_btime.tv_sec;
+                    } else {
+                        out_stat->ctime_sec = (i64)stx.stx_ctime.tv_sec;
+                    }
+                    if (out_stat->ctime_sec <= 0) out_stat->ctime_sec = out_stat->mtime_sec;
+                    return 1;
+                }
+#endif
+                struct stat st;
+                if (fstatat(dfd, ent->d_name, &st, 0) == 0) {
+                    fill_stat(&st, out_stat);
+                    if (out_stat->ctime_sec <= 0) out_stat->ctime_sec = out_stat->mtime_sec;
+                }
+            }
+        }
+        return 1;
+    }
+}
+
 void os_dir_close(OsDir *dir) {
     if (!dir) return;
     if (dir->handle) closedir(dir->handle);
