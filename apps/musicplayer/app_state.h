@@ -90,4 +90,18 @@ typedef struct {
     i32 sf_picker_return_modal;
     b32 sf_picker_set_default;
     i32 sf_modal_scroll;
+    i32 sf_modal_choice;
+    i32 sf_filter_focus_req;
+    char sf_filter_buf[128];
+    u32 last_picker_fb_seq;
+    u32 last_toast_seq;
+    u32 toast_kind;
+    f32 toast_timer;
+    f32 toast_duration;
+    char toast_text[160];
+    char toast_badge[64];
+    f32 sf_fly_t;
+    f32 sf_fly_x0;
+    f32 sf_fly_y0;
+    f32 sf_dd_rect[4];
 } AppState;

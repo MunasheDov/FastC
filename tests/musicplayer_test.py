@@ -1166,6 +1166,44 @@ def shard_media(root_tmp: Path):
             f"Ctrl+Y did not redo folder-onto-playlist drop: {pl_after_redo}"
         )
 
+        # User-added (external) songs show a remove '×' button (folder songs do NOT) and support full Ctrl+Z / Ctrl+Y!
+        w_ext_rm = s2_ext.widgets()
+        intro_row_idx = next(
+            int(k.split("_", 1)[1]) for k, v in w_ext_rm.items()
+            if k.startswith("ln_") and "01_intro.wav" in v["label"]
+        )
+        alpha_row_idx = next(
+            int(k.split("_", 1)[1]) for k, v in w_ext_rm.items()
+            if k.startswith("ln_") and "alpha_track.wav" in v["label"]
+        )
+        assert f"lx_{intro_row_idx}" in w_ext_rm, f"External song missing remove button: {sorted(k for k in w_ext_rm if k.startswith('lx_'))}"
+        assert f"lx_{alpha_row_idx}" not in w_ext_rm, "Folder-backed music_dir song must NOT have a remove button!"
+        assert "issues=0" in s2_ext.cmd("audit layout"), f"Layout audit failed with external remove column: {s2_ext.cmd('audit layout')}"
+        s2_ext.cmd(f"input click-widget lx_{intro_row_idx}")
+        s2_ext.step(3)
+        assert (album_dir / "01_intro.wav").exists(), "Removing an added song must NEVER delete the file on disk"
+        assert not any("01_intro.wav" in v["label"] for k, v in s2_ext.widgets().items() if k.startswith("ln_")), (
+            "Clicking lx_<row> did not remove external song from Library"
+        )
+        assert not any("01_intro.wav" in v["label"] for k, v in s2_ext.widgets().items() if k.startswith("pn_")), (
+            "Removing external song should also remove its Playlist reference"
+        )
+        assert "Removed added song" in s2_ext.state()["toast_text"], f"Expected removal toast: {s2_ext.state()['toast_text']}"
+        assert "issues=0" in s2_ext.cmd("audit layout"), f"Layout audit failed while removal toast visible: {s2_ext.cmd('audit layout')}"
+        # Ctrl+Z restores removed external song & playlist entry; Ctrl+Y removes again; then Ctrl+Z keeps it for folder switch test
+        s2_ext.ctrl_key("z")
+        s2_ext.step(3)
+        assert any("01_intro.wav" in v["label"] for k, v in s2_ext.widgets().items() if k.startswith("ln_")), (
+            "Ctrl+Z did not restore removed external song"
+        )
+        s2_ext.ctrl_key("y")
+        s2_ext.step(3)
+        assert not any("01_intro.wav" in v["label"] for k, v in s2_ext.widgets().items() if k.startswith("ln_")), (
+            "Ctrl+Y did not re-remove external song"
+        )
+        s2_ext.ctrl_key("z")
+        s2_ext.step(3)
+
         # Dropping a folder onto the Library switches music_dir AND is undoable/redoable with Ctrl+Z / Ctrl+Y!
         drop_sub = s2_ext.cmd(f"input drop {mdir / 'sub'}")
         assert "handled=1" in drop_sub, f"folder switch drop failed: {drop_sub}"
@@ -2420,15 +2458,55 @@ def shard_tags(root_tmp: Path):
             f"Ctrl+Y did not redo SoundFont override: {ssf1.widgets()['mp_sf_dd']}"
         )
 
-        # Open MIDI SoundFonts modal via Command Palette & verify layout audit
+        # Open MIDI SoundFonts modal via Command Palette, test Ctrl+F search, Esc-clears-filter, and Remove + Undo/Redo
         ssf1.ctrl_key("p")
         ssf1.step(2)
         ssf1.cmd("input text MIDI SoundFonts")
         ssf1.step(2)
         ssf1.cmd("input key enter")
         ssf1.step(3)
-        assert "mp_sf_def_dd" in ssf1.widgets(), f"MIDI SoundFonts modal did not open: {list(ssf1.widgets().keys())}"
+        w_sfm = ssf1.widgets()
+        assert "mp_sf_def_dd" in w_sfm and "mp_sfm_filter" in w_sfm, (
+            f"MIDI SoundFonts modal/search did not open: {list(w_sfm.keys())}"
+        )
         assert "issues=0" in ssf1.cmd("audit layout"), f"MIDI SoundFonts modal layout audit failed: {ssf1.cmd('audit layout')}"
+        # Ctrl+F focuses SoundFont search box and filters live
+        ssf1.ctrl_key("f")
+        ssf1.step(1)
+        ssf1.cmd("input text CustomBrass")
+        ssf1.step(2)
+        w_sfm_flt = ssf1.widgets()
+        sf_btns = [v["label"] for k, v in w_sfm_flt.items() if k.startswith("mp_sfb_")]
+        assert len(sf_btns) == 1 and "CustomBrass" in sf_btns[0], f"SoundFont search filter failed: {sf_btns}"
+        assert "mp_sfx_0" in w_sfm_flt, f"Remove button missing on filtered SoundFont: {w_sfm_flt.keys()}"
+        # First Esc clears the SoundFont search filter while keeping the modal open
+        ssf1.cmd("input key esc")
+        ssf1.step(2)
+        assert ssf1.state()["modal"] == "4" and ssf1.state()["sf_filter_buf"].strip('"') == "", (
+            f"Esc should clear SoundFont filter first: modal={ssf1.state()['modal']} q={ssf1.state()['sf_filter_buf']}"
+        )
+        # Remove SoundFont via × button -> disappears & toast shows -> Ctrl+Z restores -> Ctrl+Y removes -> Ctrl+Z restores!
+        sf_count_before = sum(1 for k in ssf1.widgets() if k.startswith("mp_sfb_"))
+        assert sf_count_before >= 1
+        ssf1.cmd("input click-widget mp_sfx_0")
+        ssf1.step(3)
+        sf_count_after_rm = sum(1 for k in ssf1.widgets() if k.startswith("mp_sfb_"))
+        assert sf_count_after_rm == sf_count_before - 1, (
+            f"SoundFont remove button did not remove entry: {sf_count_before} -> {sf_count_after_rm}"
+        )
+        assert "Removed SoundFont" in ssf1.state()["toast_text"], f"Expected SoundFont removal toast: {ssf1.state()['toast_text']}"
+        ssf1.ctrl_key("z")
+        ssf1.step(3)
+        assert sum(1 for k in ssf1.widgets() if k.startswith("mp_sfb_")) == sf_count_before, (
+            "Ctrl+Z did not restore removed SoundFont"
+        )
+        ssf1.ctrl_key("y")
+        ssf1.step(3)
+        assert sum(1 for k in ssf1.widgets() if k.startswith("mp_sfb_")) == sf_count_before - 1, (
+            "Ctrl+Y did not re-remove SoundFont"
+        )
+        ssf1.ctrl_key("z")
+        ssf1.step(3)
         ssf1.cmd("input click-widget mp_sfm_done")
         ssf1.step(2)
     finally:
@@ -2473,6 +2551,21 @@ def shard_tags(root_tmp: Path):
         ssf2.step(4)
         assert "01_midi_alpha.mid" in ssf2.state()["title_buf"], (
             f"Mouse Forward did not redo to next song: {ssf2.state()['title_buf']}"
+        )
+        # Drop a second valid .sf2 onto the window -> verify toast & animated drop-to-dropdown pill + audit=0!
+        sf_drop_file = sf_ext_dir / "DroppedOrgan.sf2"
+        write_minimal_sf2(sf_drop_file, "DroppedOrgan", 659.25)
+        drop_sf = ssf2.cmd(f"input drop-at 420 260 {sf_drop_file}")
+        assert "handled=1" in drop_sf, f"Dropping .sf2 onto window failed: {drop_sf}"
+        ssf2.step(2)
+        assert "DroppedOrgan" in ssf2.state()["toast_text"], (
+            f"SoundFont drop did not emit toast: {ssf2.state()['toast_text']}"
+        )
+        assert float(ssf2.state()["sf_fly_t"]) > 0.0, (
+            f"SoundFont drop did not trigger flying pill animation: {ssf2.state()['sf_fly_t']}"
+        )
+        assert "issues=0" in ssf2.cmd("audit layout"), (
+            f"Layout audit failed during SoundFont drop toast/animation: {ssf2.cmd('audit layout')}"
         )
         # Corrupt/truncated .sf2 dropped onto window must not crash and must stay cleanly playable
         bad_sf = sf_ext_dir / "CorruptTrunc.sf2"
