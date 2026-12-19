@@ -1075,6 +1075,7 @@ static int build_frame_payload(const FrameOutput *out, unsigned char **out_buf, 
     hdr.want_hand_cursor = out->want_hand_cursor;
     hdr.cursor_kind = out->cursor_kind;
     hdr.theme_id = out->theme_id;
+    hdr.tooltip_theme_id = out->tooltip_theme_id;
     hdr.media_flags = out->media_flags;
     hdr.font_px = out->font_px;
     hdr.window_width = out->window_size.x;
@@ -2333,6 +2334,7 @@ int host_supervisor_step(const FrameInput *in, FrameOutput *out, int *crashed) {
             out->want_hand_cursor = h->want_hand_cursor;
             out->cursor_kind = h->cursor_kind;
             out->theme_id = h->theme_id;
+            out->tooltip_theme_id = h->tooltip_theme_id;
             ui_set_theme_preset((UIThemeId)Clamp(0, h->theme_id, UI_THEME_COUNT - 1));
             out->media_flags = h->media_flags;
             out->font_px = h->font_px;

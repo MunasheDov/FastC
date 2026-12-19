@@ -382,9 +382,10 @@ typedef struct {
     i32         did_draw;
     i32         want_continuous_redraw;
     i32         want_hand_cursor;
-    i32         cursor_kind; /* UICursor */
-    i32         theme_id;    /* UIThemeId */
-    u32         media_flags; /* WINDOW_MEDIA_* OS taskbar transport state */
+    i32         cursor_kind;      /* UICursor */
+    i32         theme_id;         /* UIThemeId */
+    i32         tooltip_theme_id; /* UIThemeId for tooltip overlay (supports embedded previews) */
+    u32         media_flags;      /* WINDOW_MEDIA_* OS taskbar transport state */
     f32         font_px;
     const char *window_title;
     Vec2        window_size; /* desired pixels; nonpositive dimensions mean no request */

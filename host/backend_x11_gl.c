@@ -1660,7 +1660,7 @@ static void render_overlays(const FrameOutput *out, Vec2 mp, int win_w, int win_
         if (y + bh > win_h - 6) y = floorf(mp.y - bh - 10.0f);
         if (x < 6) x = 6;
         if (y < 6) y = 6;
-        const UITheme *th = ui_theme();
+        const UITheme *th = ui_theme_preset((UIThemeId)Clamp(0, out->tooltip_theme_id, UI_THEME_COUNT - 1));
         DrawColor shadow = draw_color(0, 0, 0, th->is_light ? 44 : 128);
         DrawColor fill = draw_color(th->popup_bg.r, th->popup_bg.g, th->popup_bg.b, 248);
         DrawColor border = th->popup_border;
@@ -2027,6 +2027,9 @@ static void render_launcher(int w, int h) {
 
 void backend_present(const DrawStream *ds, const FrameOutput *out, Vec2 mp, int win_w, int win_h) {
     if (g_headless) return;
+    if (out) {
+        ui_set_theme_preset((UIThemeId)Clamp(0, out->theme_id, UI_THEME_COUNT - 1));
+    }
 #ifdef USE_LIBTCC_JIT
     if (launcher_visible()) {
         backend_set_cursor(UI_CURSOR_DEFAULT);

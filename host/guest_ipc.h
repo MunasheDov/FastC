@@ -95,6 +95,7 @@ typedef struct {
     i32  want_hand_cursor;
     i32  cursor_kind;
     i32  theme_id;
+    i32  tooltip_theme_id;
     f32  font_px;
     f32  window_width;
     f32  window_height;

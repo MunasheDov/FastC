@@ -990,7 +990,7 @@ i32 preview_applet_draw(void *parent_app_ptr, i32 x, i32 y, i32 w, i32 h, i32 fo
         ui_set_cursor(parent_app, sub_out.cursor_kind);
     }
     if (hovered && sub_out.tooltip_text && sub_out.tooltip_text[0]) {
-        ui_forward_tooltip(parent_app, sub_out.tooltip_text);
+        ui_forward_tooltip_themed(parent_app, sub_out.tooltip_text, sub_out.tooltip_theme_id);
     }
 
     UIWidget *surface = ui_column(parent_app, "preview_surface");

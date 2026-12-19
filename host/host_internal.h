@@ -423,6 +423,7 @@ void  host_publish_status_snapshot(void);
 
 /* ---- host/ui.c (Internal host-only helpers) ---- */
 void  ui_forward_tooltip(App *a, const char *text);
+void  ui_forward_tooltip_themed(App *a, const char *text, i32 theme_id);
 
 /* ---- backend_x11_gl.c (Window, GL, Fonts, Textures, Input, Screenshots, Headless) ---- */
 int   backend_init(int headless, int win_w, int win_h);

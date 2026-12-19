@@ -119,6 +119,7 @@ struct UIStorage {
     u64 tooltip_hover, tooltip_target;
     f32 tooltip_hover_sec, tooltip_warm_sec;
     int tooltip_visible;
+    int forwarded_tooltip_theme;
     char explicit_tooltip[2048];
     char forwarded_tooltip[2048];
     char active_tooltip[2048];
@@ -1093,13 +1094,19 @@ void ui_set_tooltip(App *a, const char *fmt, ...) {
     }
 }
 
-void ui_forward_tooltip(App *a, const char *text) {
+void ui_forward_tooltip_themed(App *a, const char *text, i32 theme_id) {
     if (!a || !a->ui || !a->ui->in_frame) return;
     if (text && text[0]) {
         s8_copy_z(s8_from_cstr(text), a->ui->forwarded_tooltip, sizeof(a->ui->forwarded_tooltip));
+        a->ui->forwarded_tooltip_theme = (int)theme_id;
     } else {
         a->ui->forwarded_tooltip[0] = '\0';
+        a->ui->forwarded_tooltip_theme = -1;
     }
+}
+
+void ui_forward_tooltip(App *a, const char *text) {
+    ui_forward_tooltip_themed(a, text, -1);
 }
 
 void ui_begin(App *a, UIWidget *w) {
@@ -2433,6 +2440,7 @@ void fastc_invalidate_ui_cache(App *a) {
     u->tooltip_visible = 0;
     u->explicit_tooltip[0] = '\0';
     u->forwarded_tooltip[0] = '\0';
+    u->forwarded_tooltip_theme = -1;
     u->cursor_override = -1;
     u->active_tooltip[0] = '\0';
     u->dropdown_open = 0;
@@ -2477,6 +2485,7 @@ void fastc_begin(App *a, FrameInput *in, Arena *arena) {
     u->dropdown_was_open = (u->dropdown_open != 0 || u->pending_dropdown_path[0] != '\0');
     u->explicit_tooltip[0] = '\0';
     u->forwarded_tooltip[0] = '\0';
+    u->forwarded_tooltip_theme = -1;
     u->cursor_override = -1;
     if (!u->valid_previous) u->active = 0;
     if (u->valid_previous) {
@@ -2551,6 +2560,7 @@ FrameOutput fastc_end(App *a) {
     out.want_continuous_redraw = !a->window.event_driven;
     out.font_px = a->text.size;
     out.theme_id = (i32)ui_theme_active_id();
+    out.tooltip_theme_id = out.theme_id;
     out.window_title = a->window.title;
     out.media_flags  = a->window.media_flags;
     out.window_size = a->window.size;
@@ -2883,6 +2893,7 @@ FrameOutput fastc_end(App *a) {
 
     if (u->forwarded_tooltip[0] && (!out.tooltip_text || !out.tooltip_text[0])) {
         out.tooltip_text = u->forwarded_tooltip;
+        if (u->forwarded_tooltip_theme >= 0) out.tooltip_theme_id = u->forwarded_tooltip_theme;
     }
     if (u->cursor_override >= UI_CURSOR_DEFAULT && u->cursor_override < UI_CURSOR_COUNT) {
         out.cursor_kind = u->cursor_override;
