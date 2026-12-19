@@ -1,37 +1,42 @@
 # Music Player
 
-A relatively simple music player.
+A fast, lightweight desktop music player for Windows and Linux.
 
 ![Music Player](../../docs/screenshots/musicplayer.png)
 
 ## Download
 
-Pre-built standalone binaries are published automatically on [GitHub Releases](https://github.com/MunasheDov/FastC/releases):
+Grab the latest standalone executable from [GitHub Releases](https://github.com/MunasheDov/FastC/releases) (`musicplayer.exe` for Windows, `musicplayer` for Linux). No installer or extra files are required.
 
-- **Windows x64:** `musicplayer.exe` (~800 KB single executable, zero external DLLs, D3D11 + CPU software rendering fallback)
-- **Linux x64:** `musicplayer` (~930 KB single executable, OpenGL 3.3 + CPU software rendering fallback, ALSA/PipeWire + MPRIS2 media keys)
+Once installed, the player can update itself from the version readout in the bottom bar or through the Command Palette (`Ctrl+P`).
 
-Existing installations update automatically via Ed25519-signed `zstd --patch-from` binary deltas (`Ctrl+P` → **Check for Updates / Settings**, or click the `v0.x.y` readout in the transport bar).
+## What You Can Do
 
-## Highlights
-
-- **Supports:** WAV, FLAC, MP3, Ogg Vorbis, **Opus** (`.opus`, `.oga`, WebM `A_OPUS`, multichannel downmix via built-in Xiph `libopus`), OPL3 FM MIDI (`.mid`), WebM/Matroska, and MP4/M4A.
-- **Dual-pane Library & Playlist:** Drag a folder onto the Library pane to switch directories, or drop folders/files onto the Playlist pane to queue them directly. Paint-add or paint-remove tracks by dragging across the transfer gutters (`→` / `×`).
-- **Non-destructive per-track trim crops:** Drag the start/end handles on the scrubber (or mouse-wheel over them; hold `Shift` for fine precision) to skip intros/outros without touching the audio file.
-- **Tag search & customizable columns:** Filter by filename or structured queries (`artist:`, `album:`, `title:`, `genre:`, `year:2000-2009`, `missing:artist`, `-negate`, or custom tag keys). Right-click any column header to show, hide, or resize any column, or switch column profiles live.
+- **Supported formats:** WAV, FLAC, MP3, Ogg Vorbis, Opus, MIDI (`.mid`), WebM, and MP4/M4A.
+- **Drag and drop:** Drop a folder onto the Library to switch your music directory, or drop folders and songs onto the Playlist to queue them directly. Dropping individual songs onto the Library pins them alongside your current folder without moving files; you can remove pinned songs later with `×` or `Delete` (your files on disk are never touched). Non-audio files in dropped folders are skipped automatically.
+- **Fast playlist editing:** Drag across the transfer arrows (`→`) or remove buttons (`×`) to add or remove multiple tracks in one stroke. Drag rows inside the Playlist to reorder them.
+- **Non-destructive track trims:** Hover the scrubber to reveal the waveform and drag the start or end handles to skip intros and outros without modifying the audio file. You can also press `I` and `O` during playback to set the trim points, use the scroll wheel over a handle, or hold `Shift` for fine adjustments.
+- **Tag search and columns:** Press `/` or `Ctrl+F` to filter by filename or tag queries such as `artist:`, `album:`, `title:`, `genre:`, `year:2000-2009`, `missing:artist`, or `-term` to exclude matches. Right-click any column header to show, hide, or resize columns, or switch column profiles from the top bar.
+- **MIDI SoundFonts:** MIDI tracks play out of the box and also support custom `.sf2` and `.sf3` SoundFonts. Drop a SoundFont anywhere onto the window to add it, or use the SoundFont picker in the bottom bar while a MIDI track is loaded to choose a SoundFont for that song or set a global default. Press `Ctrl+F` inside the SoundFonts window to search, or remove any SoundFont from the list with `×` or `Delete`.
+- **Automatic cleanup and undo:** If songs are moved or deleted on disk, missing entries are flagged and automatically heal if moved back into your music folder. Almost every change—playlist edits, folder switches, trims, column changes, and removals—can be undone and redone with `Ctrl+Z` and `Ctrl+Y`.
 
 ## Keyboard Shortcuts
 
+Press `F1` or `?` at any time in the app to open the Quick Guide.
+
 | Shortcut | Action |
 | :--- | :--- |
-| `Space` / `K` | Play / Pause |
-| `Left` / `Right` | Seek `-5s` / `+5s` (`J` / `L` for `-10s` / `+10s`) |
-| `Shift+P` / `Shift+N` | Previous / Next track |
-| `R` / `S` / `M` | Cycle Repeat / Toggle Shuffle / Mute |
-| `/` or `Ctrl+F` | Focus track filter |
+| `Space` / `K` | Play or pause |
+| `Left` / `Right` | Seek 5 seconds (`J` / `L` for 10 seconds) |
+| `Shift+P` / `Shift+N` | Previous or next track |
+| `Up` / `Down` | Volume (`M` to mute) |
+| `I` / `O` | Set trim start or end point |
+| `R` / `S` | Cycle repeat mode / toggle shuffle |
+| `/` or `Ctrl+F` | Search songs (or SoundFonts when that window is open) |
 | `Ctrl+O` | Open music folder |
-| `Ctrl+P` | Command Palette (auto-play on launch, auto-crop, updates, sort, profiles) |
-| `Ctrl+Z` / `Ctrl+Y` | Undo / Redo (playlist edits, crops, folder switches, column changes) |
+| `Ctrl+P` | Command Palette (all actions and settings) |
+| `Ctrl+Z` / `Ctrl+Y` | Undo or redo |
+| `F1` / `?` | Toggle Quick Guide |
 
 ## Build from Source
 
@@ -39,9 +44,9 @@ Existing installations update automatically via Ed25519-signed `zstd --patch-fro
 # Linux standalone -> bin/musicplayer
 make export APP=musicplayer
 
-# Windows x64 standalone -> bin/musicplayer.exe (requires mingw-w64)
+# Windows x64 standalone -> bin/musicplayer.exe
 make export-win APP=musicplayer
 
-# Run inside the hot-reloading FastC host
+# Run inside the FastC host
 ./bin/fastc --app apps/musicplayer
 ```

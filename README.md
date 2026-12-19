@@ -8,7 +8,7 @@ Each applet lives under `apps/<name>/` with its own declarative `app.conf` manif
 
 ### [Music Player](apps/musicplayer/README.md)
 
-Fast, zero-dependency desktop audio player with built-in WAV, FLAC, MP3, Ogg Vorbis, Opus, OPL3 MIDI, WebM, and M4A playback, per-track trim crops, structured tag search, customizable columns, live-preview themes, and Ed25519-signed delta auto-updates.
+Fast, lightweight desktop audio player with built-in WAV, FLAC, MP3, Ogg Vorbis, Opus, MIDI (with `.sf2`/`.sf3` SoundFont support), WebM, and M4A playback, drag-and-drop library/playlist management, non-destructive track trims, structured tag search, customizable columns, live-preview themes, in-app Quick Guide (`F1`/`?`), and built-in auto-updates.
 
 - **[Download Latest Release](https://github.com/MunasheDov/FastC/releases)** (`musicplayer.exe` for Windows x64, `musicplayer` for Linux x64) · **[Features & Shortcuts →](apps/musicplayer/README.md)**
 
@@ -33,7 +33,7 @@ Fast, zero-dependency desktop audio player with built-in WAV, FLAC, MP3, Ogg Vor
 ├── include/                 # Public C11 headers (App, UI, Widgets, Media, Updater, Base)
 ├── host/                    # Supervised runtime, X11/D3D11/CPU renderers, media & updater services
 ├── export/                  # Zero-dependency standalone & freestanding WASM32 entrypoints
-├── third_party/             # Vendored C libraries (audio codecs, libopus, OPL3, Monocypher, zstd, stb, Unravel)
+├── third_party/             # Vendored C libraries (audio codecs, libopus, OPL3, TSF, Monocypher, zstd, stb)
 ├── tools/                   # CLI utilities (fc_release, fc_update_server, prof_dump)
 ├── plugins/                 # Shared ManagerC/Host plugins (applet_preview, update_server, recorder, host_control)
 ├── apps/                    # Applets & examples (each configured declaratively via app.conf)
@@ -71,7 +71,7 @@ make wasm APP=tetris              # -> bin/tetris.wasm
 
 ### Testing & Gates
 ```bash
-make test-all                     # Build + run all 23 suites in parallel (logs test_timings.tsv)
+make test-all                     # Build + run all 25 suites in parallel (logs test_timings.tsv)
 ctest --preset native -j$(nproc)  # Run via CTest directly (-L unit|integration|gate, -R <name>)
 make lint                         # C style & platform-boundary static checker
 make gate                         # Layout, visual-effect, perf budget, clang & cross-target gates
