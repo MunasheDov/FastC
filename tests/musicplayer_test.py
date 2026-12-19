@@ -379,14 +379,17 @@ def run_tests():
             s.cmd("input click-widget mp_play")
             s.step(2)
             w = s.widgets()
+            assert "mp_crop_in" not in w and "mp_crop_out" not in w, f"crop In/Out buttons should be dropped: {list(w.keys())}"
             # Scrubber spans x=view_x+3 .. (time_lbl.x - 4) with 10px internal rail padding
             time_tx = next(x for x, _, t in s.texts_pos() if " / " in t)
             s_x = 5 + 3
             s_w = (time_tx - 12) - s_x
             bar_x = s_x + 10
             bar_w = s_w - 20
-            rail_y = w["mp_crop_in"]["y"] + 8
-            pin_y = w["mp_crop_in"]["y"] + 23
+            # mp_crop_clr sits vertically centered inside scrub_bar (height = scrub_bar_h - 6)
+            scrub_y_top = w["mp_crop_clr"]["y"] - 5
+            rail_y = scrub_y_top + 8
+            pin_y = scrub_y_top + 23
             # Drag lower-lane white start & end crop pins cleanly without seeking conflict!
             s.cmd(f"input mousedown {int(bar_x)} {pin_y}")
             s.step(1)
@@ -408,17 +411,16 @@ def run_tests():
             txts = s.texts()
             assert any("Playlist (3 " in t and "00:09" in t for t in txts), f"playlist total should reflect pin crop (00:09): {txts}"
 
-            # Clicking upper seek rail directly above start pin (bar_x + 25%) seeks cleanly without moving crop pin!
+            # Clicking upper seek rail directly above start pin (bar_x + 50%) seeks cleanly without moving crop pin!
             s.cmd(f"input click {int(bar_x + bar_w * 0.50)} {rail_y}")
             s.step(2)
             assert any("00:01 / 00:02" in t for t in s.texts()), f"upper rail seek failed: {s.texts()}"
 
-            # Hover Set In button -> Tufte audio strength graph popover appears above scrubber with 0 layout issues
-            ci = w["mp_crop_in"]
-            s.cmd(f"input move {ci['cx']} {ci['cy']}")
+            # Hover start crop pin -> Tufte audio strength graph popover appears above scrubber with 0 layout issues
+            s.cmd(f"input move {int(bar_x + bar_w * 0.25)} {pin_y}")
             s.step(3)
             wave_txts = s.texts()
-            assert any(t.startswith("In ") and "Out " in t for t in wave_txts), f"audio strength graph popover did not appear on crop hover: {wave_txts}"
+            assert any(t.startswith("In ") and "Out " in t for t in wave_txts), f"audio strength graph popover did not appear on crop pin hover: {wave_txts}"
             assert "issues=0" in s.cmd("audit layout"), f"wave popover overlap detected: {s.cmd('audit layout')}"
 
             # Drag upper seek rail -> audio strength graph popover also appears while scrubbing
@@ -825,7 +827,107 @@ def run_tests():
             s3.step(2)
             audit_fld22 = s3.cmd("audit layout")
             assert "issues=0" in audit_fld22, f"22px folder picker layout audit failed: {audit_fld22}"
-            print("[11/12] 260-track Home/End/PgUp/PgDn, right scrollbar isolation, full-row click, YouTube hotkeys & 22px audit=0: PASS")
+            s3.cmd("input key esc")
+            s3.step(1)
+
+            # 11b. Seamless context transitions, Library auto-scroll, remove-next & playback Undo/Redo!
+            s3.cmd("input click-widget mp_font_dd")
+            s3.step(2)
+            s3.cmd("input click-widget mp_font_dd:14 px")
+            s3.step(3)
+            # Clear filter and jump to top of 260-track library
+            if "mp_flt_clr" in s3.widgets():
+                s3.cmd("input click-widget mp_flt_clr")
+                s3.step(2)
+            s3.cmd("input key home")
+            s3.step(16)
+            # Play row 0 (track A) in Library, then switch to row 1 (track B), then Ctrl+Z -> back to track A!
+            w3 = s3.widgets()
+            t_a_name = w3["ln_0"]["label"].lstrip("\u25b8 ")
+            t_b_name = w3["ln_1"]["label"].lstrip("\u25b8 ")
+            s3.cmd("input click-widget ln_0")
+            s3.step(3)
+            assert t_a_name in s3.state()["title_buf"], f"expected {t_a_name} playing: {s3.state()['title_buf']}"
+            assert any("LIBRARY" in t for t in s3.texts()), "expected LIBRARY badge"
+            s3.cmd("input click-widget ln_1")
+            s3.step(3)
+            assert t_b_name in s3.state()["title_buf"], f"expected {t_b_name} playing: {s3.state()['title_buf']}"
+            # Undo track switch -> returns to track A! Redo -> back to track B!
+            s3.ctrl_key("z")
+            assert t_a_name in s3.state()["title_buf"], f"Ctrl+Z did not undo track switch back to {t_a_name}: {s3.state()['title_buf']}"
+            s3.ctrl_key("y")
+            assert t_b_name in s3.state()["title_buf"], f"Ctrl+Y did not redo track switch to {t_b_name}: {s3.state()['title_buf']}"
+            # Pause via K -> Ctrl+Z resumes -> Ctrl+Y pauses again
+            s3.cmd("input key k")
+            s3.step(2)
+            assert "[Paused]" in s3.state()["title_buf"], "K did not pause"
+            s3.ctrl_key("z")
+            assert "[Paused]" not in s3.state()["title_buf"], "Ctrl+Z did not undo pause state"
+            s3.ctrl_key("y")
+            assert "[Paused]" in s3.state()["title_buf"], "Ctrl+Y did not redo pause state"
+            s3.cmd("input key k")  # resume
+            s3.step(2)
+
+            # Adding currently playing Library track (ln_1 = track B) to Playlist shifts context to PLAYLIST seamlessly!
+            s3.cmd("input click-widget lg_1")
+            s3.step(3)
+            assert any("PLAYLIST" in t for t in s3.texts()), f"Adding playing song did not shift context to PLAYLIST: {s3.texts()[:12]}"
+            assert t_b_name in s3.state()["title_buf"], f"Adding playing song interrupted/changed track: {s3.state()['title_buf']}"
+            # Undo add -> removes from playlist AND shifts context seamlessly back to LIBRARY!
+            s3.ctrl_key("z")
+            assert any("LIBRARY" in t for t in s3.texts()), f"Ctrl+Z add did not shift back to LIBRARY: {s3.texts()[:12]}"
+            assert t_b_name in s3.state()["title_buf"], "Ctrl+Z add changed active track"
+            s3.ctrl_key("y")  # re-add track B -> PLAYLIST (1)
+            assert any("PLAYLIST" in t for t in s3.texts()), "Ctrl+Y did not restore PLAYLIST context"
+
+            # Add track A (lg_0) as 2nd playlist item: Playlist = [track B (playing), track A]
+            s3.cmd("input click-widget lg_0")
+            s3.step(3)
+            assert any("Playlist (2 " in t for t in s3.texts()), f"expected 2 tracks in playlist: {s3.texts()[:12]}"
+            # Remove currently playing song (px_0 = track B) -> MUST advance to next playlist song (track A)!
+            s3.cmd("input click-widget px_0")
+            s3.step(3)
+            assert any("Playlist (1 " in t for t in s3.texts()), "expected 1 track remaining after remove"
+            assert any("PLAYLIST" in t for t in s3.texts()), "expected PLAYLIST context to remain active"
+            assert t_a_name in s3.state()["title_buf"], f"Removing playing song did not advance to next playlist song {t_a_name}: {s3.state()['title_buf']}"
+            # Undo remove -> restores track B AND resumes playing track B!
+            s3.ctrl_key("z")
+            assert any("Playlist (2 " in t for t in s3.texts()), "Ctrl+Z did not restore removed playlist track"
+            assert t_b_name in s3.state()["title_buf"], f"Ctrl+Z remove did not restore playing track {t_b_name}: {s3.state()['title_buf']}"
+
+            # Scroll Library far away to the bottom (row 200+) so track B (row 1) is completely off-screen!
+            s3.cmd("input move 200 300")
+            s3.step(1)
+            s3.cmd("input key end")
+            s3.step(18)
+            assert int(s3.state()["lib_scroll"]) >= 200, f"failed to scroll library away: {s3.state()['lib_scroll']}"
+            # Clear Playlist while playing track B from Playlist -> seamless shift to LIBRARY + auto-scroll Library into view!
+            s3.cmd("input click-widget mp_pl_clr")
+            s3.step(20)
+            assert any("LIBRARY" in t for t in s3.texts()), f"Clear Playlist did not shift to LIBRARY: {s3.texts()[:12]}"
+            assert t_b_name in s3.state()["title_buf"], f"Clear Playlist changed active track: {s3.state()['title_buf']}"
+            assert int(s3.state()["lib_scroll"]) <= 5, f"Clear Playlist did not auto-scroll Library to show playing song: {s3.state()['lib_scroll']}"
+
+            # Undo Clear -> restores Playlist [B, A], remove A (px_1) so only B remains, scroll Library far away,
+            # then remove LAST playing song B (px_0) -> seamless shift to LIBRARY + auto-scroll Library into view!
+            s3.ctrl_key("z")
+            s3.step(3)
+            assert any("PLAYLIST" in t for t in s3.texts()), "Ctrl+Z Clear did not restore PLAYLIST context"
+            s3.cmd("input click-widget px_1")
+            s3.step(3)
+            assert any("Playlist (1 " in t for t in s3.texts()), "expected 1 song left in playlist"
+            s3.cmd("input move 200 300")
+            s3.step(1)
+            s3.cmd("input key end")
+            s3.step(18)
+            assert int(s3.state()["lib_scroll"]) >= 200, "failed to scroll library to bottom before removing last song"
+            s3.cmd("input click-widget px_0")
+            s3.step(20)
+            assert any("Playlist (0 " in t for t in s3.texts()), "removing last song did not empty playlist"
+            assert any("LIBRARY" in t for t in s3.texts()), f"removing last playing song did not shift to LIBRARY: {s3.texts()[:12]}"
+            assert t_b_name in s3.state()["title_buf"], f"removing last playing song changed track: {s3.state()['title_buf']}"
+            assert int(s3.state()["lib_scroll"]) <= 5, f"removing last playing song did not auto-scroll Library: {s3.state()['lib_scroll']}"
+            print("[11/13] 260-track scroll, seamless add/clear/remove-next/remove-last + auto-scroll, playback Undo/Redo & 22px audit=0: PASS")
         finally:
             s3.close()
 

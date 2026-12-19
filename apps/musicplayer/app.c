@@ -272,7 +272,6 @@ typedef struct {
     f32 crop_end;
     i32 drag_mode;
     i32 hover_part;
-    i32 hover_btn; /* 0=none, 1=in_btn, 2=out_btn */
     b32 wave_ready;
     u8  thresh_u8;
     u8  peak[MEDIA_WAVE_BINS];
@@ -451,9 +450,7 @@ internal void mp_draw_wave_popover(App *app, DrawRect bounds, void *raw) {
         cstr_fmt(info, sizeof(info), "Full track \xc2\xb7 %s", d_s);
     }
 
-    const char *right_lbl = (d->hover_btn == 1) ? "Set Crop Start (I)"
-                          : (d->hover_btn == 2) ? "Set Crop End (O)"
-                          : "-42 dB";
+    const char *right_lbl = "-42 dB";
     f32 info_w = ui_measure_text_px(app, FONT_MONO, fpx, info, -1);
     f32 right_w = ui_measure_text_px(app, FONT_REGULAR, fpx, right_lbl, -1);
     b32 show_right = (info_w + 16.0f + right_w <= plot_w);
@@ -607,6 +604,7 @@ internal b32 mp_str_contains_ci(const char *hay, const char *needle) {
 internal void mp_toggle_shuffle(App *app, AppState *st, const MediaAPI *m) {
     undo_push(app, &st->shuffle, sizeof(st->shuffle));
     st->shuffle = !st->shuffle;
+    st->last_shuffle = st->shuffle;
     undo_commit(app);
     if (m->set_shuffle) m->set_shuffle(st->shuffle);
 }
@@ -614,6 +612,7 @@ internal void mp_toggle_shuffle(App *app, AppState *st, const MediaAPI *m) {
 internal void mp_cycle_loop(App *app, AppState *st, const MediaAPI *m) {
     undo_push(app, &st->loop_mode, sizeof(st->loop_mode));
     st->loop_mode = (st->loop_mode + 1) % 3;
+    st->last_loop_mode = st->loop_mode;
     undo_commit(app);
     if (m->set_loop) m->set_loop((u32)st->loop_mode);
 }
@@ -621,6 +620,7 @@ internal void mp_cycle_loop(App *app, AppState *st, const MediaAPI *m) {
 internal void mp_toggle_mute(App *app, AppState *st, const MediaAPI *m) {
     undo_push(app, &st->muted, sizeof(st->muted));
     st->muted = !st->muted;
+    st->last_muted = st->muted;
     undo_commit(app);
     if (m->set_volume) m->set_volume(st->volume, st->muted);
 }
@@ -829,14 +829,20 @@ internal void mp_dispatch_action(App *app, AppState *st, const MediaAPI *m, cons
             break;
         case MP_ACT_PLAY_PAUSE:
             if (v->has_track) {
+                mp_record_media_undo(app, st);
                 if (m->set_paused) m->set_paused(v->playing ? 1 : 0);
+                undo_commit(app);
                 if (env && env->media_cmd_sent) *env->media_cmd_sent = 1;
             } else if (v->playlist_count > 0 && m->play_playlist_row) {
+                mp_record_media_undo(app, st);
                 m->play_playlist_row(0);
+                undo_commit(app);
                 mp_opt_pos(st, v, 0.0f);
                 if (env && env->media_cmd_sent) *env->media_cmd_sent = 1;
             } else if (v->filtered_tracks > 0 && m->play_library_row) {
+                mp_record_media_undo(app, st);
                 m->play_library_row(0);
+                undo_commit(app);
                 mp_opt_pos(st, v, 0.0f);
                 if (env && env->media_cmd_sent) *env->media_cmd_sent = 1;
             }
@@ -844,7 +850,9 @@ internal void mp_dispatch_action(App *app, AppState *st, const MediaAPI *m, cons
         case MP_ACT_SEEK_REL:
             if (v->has_track && v->duration_sec > 0.01f && m->seek) {
                 f32 next_p = Clamp(cur_cs, cur_pos + (f32)arg, eff_end);
+                mp_record_media_undo(app, st);
                 m->seek(next_p);
+                undo_commit(app);
                 mp_opt_pos(st, v, next_p);
                 if (env && env->media_cmd_sent) *env->media_cmd_sent = 1;
             }
@@ -854,7 +862,9 @@ internal void mp_dispatch_action(App *app, AppState *st, const MediaAPI *m, cons
                 f32 span = Max(0.0f, eff_end - cur_cs);
                 f32 frac = Clamp(0.0f, (f32)arg / 100.0f, 0.99f);
                 f32 next_p = Clamp(cur_cs, cur_cs + span * frac, eff_end);
+                mp_record_media_undo(app, st);
                 m->seek(next_p);
+                undo_commit(app);
                 mp_opt_pos(st, v, next_p);
                 if (env && env->media_cmd_sent) *env->media_cmd_sent = 1;
             }
@@ -866,6 +876,8 @@ internal void mp_dispatch_action(App *app, AppState *st, const MediaAPI *m, cons
                 undo_push(app, &st->muted, sizeof(st->muted));
                 st->volume = next_v;
                 if (arg > 0 && st->muted) st->muted = 0;
+                st->last_volume = st->volume;
+                st->last_muted = st->muted;
                 undo_commit(app);
                 if (m->set_volume) m->set_volume(st->volume, st->muted);
                 if (env && env->media_cmd_sent) *env->media_cmd_sent = 1;
@@ -873,14 +885,22 @@ internal void mp_dispatch_action(App *app, AppState *st, const MediaAPI *m, cons
             break;
         }
         case MP_ACT_NEXT_TRACK:
-            if (m->to_end) m->to_end();
-            mp_opt_pos(st, v, 0.0f);
-            if (env && env->media_cmd_sent) *env->media_cmd_sent = 1;
+            if (v->has_track) {
+                mp_record_media_undo(app, st);
+                if (m->to_end) m->to_end();
+                undo_commit(app);
+                mp_opt_pos(st, v, 0.0f);
+                if (env && env->media_cmd_sent) *env->media_cmd_sent = 1;
+            }
             break;
         case MP_ACT_PREV_TRACK:
-            if (m->to_start) m->to_start();
-            mp_opt_pos(st, v, cur_cs);
-            if (env && env->media_cmd_sent) *env->media_cmd_sent = 1;
+            if (v->has_track) {
+                mp_record_media_undo(app, st);
+                if (m->to_start) m->to_start();
+                undo_commit(app);
+                mp_opt_pos(st, v, cur_cs);
+                if (env && env->media_cmd_sent) *env->media_cmd_sent = 1;
+            }
             break;
         case MP_ACT_SHUFFLE:
             mp_toggle_shuffle(app, st, m);
@@ -1015,7 +1035,7 @@ internal void mp_draw_folder_modal(App *app, AppState *st, const MediaAPI *m, co
     tlbl->color = th->text;
 
     UIWidget *cancel_btn = ui_button(app, "mp_mf_cancel", "Cancel");
-    ui_apply_role(cancel_btn, UI_ROLE_QUIET);
+    ui_apply_role(cancel_btn, UI_ROLE_SECONDARY);
     cancel_btn->width = ui_px((f32)cancel_w);
     cancel_btn->height = ui_px((f32)(m_ctrl_h - 2));
     cancel_btn->tooltip = "Close dialog  (Esc)";
@@ -1345,6 +1365,13 @@ void setup(App *app, AppState *st) {
     st->muted = 0;
     st->loop_mode = MEDIA_LOOP_OFF;
     st->shuffle = 0;
+    st->last_volume = st->volume;
+    st->last_muted = st->muted;
+    st->last_loop_mode = st->loop_mode;
+    st->last_shuffle = st->shuffle;
+    st->last_play_source = MEDIA_SOURCE_NONE;
+    st->last_lib_playing_idx = -1;
+    st->last_pl_playing_idx = -1;
     st->modal = MODAL_NONE;
     st->font_idx = MP_FONT_DEFAULT;
     st->font_preview_idx = MP_FONT_DEFAULT;
@@ -1407,6 +1434,10 @@ void draw(App *app, AppState *st) {
         st->shuffle = v->shuffle ? 1 : 0;
         st->volume = v->volume;
         st->muted = v->muted ? 1 : 0;
+        st->last_loop_mode = st->loop_mode;
+        st->last_shuffle = st->shuffle;
+        st->last_volume = st->volume;
+        st->last_muted = st->muted;
         if (v->font_px >= 10.0f && v->font_px <= 28.0f) {
             i32 fi = mp_font_idx_for_px(v->font_px);
             st->font_idx = fi;
@@ -1415,8 +1446,24 @@ void draw(App *app, AppState *st) {
         }
         st->media_undo_cursor = v->undo_cursor;
         st->synced_undo_cursor = v->undo_cursor;
-    } else if ((i32)v->sort_col != st->sort_col || (v->sort_desc ? 1 : 0) != st->sort_desc) {
-        if (m->set_sort) m->set_sort((u32)st->sort_col, st->sort_desc);
+    } else {
+        if ((i32)v->sort_col != st->sort_col || (v->sort_desc ? 1 : 0) != st->sort_desc) {
+            if (m->set_sort) m->set_sort((u32)st->sort_col, st->sort_desc);
+        }
+        /* Propagate Ctrl+Z / Ctrl+Y restored playback toggles & volume back to Host audio engine. */
+        if (st->loop_mode != st->last_loop_mode) {
+            st->last_loop_mode = st->loop_mode;
+            if (m->set_loop) m->set_loop((u32)st->loop_mode);
+        }
+        if (st->shuffle != st->last_shuffle) {
+            st->last_shuffle = st->shuffle;
+            if (m->set_shuffle) m->set_shuffle(st->shuffle);
+        }
+        if (st->volume != st->last_volume || st->muted != st->last_muted) {
+            st->last_volume = st->volume;
+            st->last_muted = st->muted;
+            if (m->set_volume) m->set_volume(st->volume, st->muted);
+        }
     }
 
     /* Persist committed font size changes (including Ctrl+Z / Ctrl+Y undo) and apply live preview size. */
@@ -1473,6 +1520,33 @@ void draw(App *app, AppState *st) {
     f32 pl_content_px = (f32)((i32)v->playlist_count * list_row_h);
     f32 pl_max_px = Max(0.0f, pl_content_px - (f32)pl_list_h);
 
+    /* Auto-scroll Library or Playlist into view when playback context shifts or track changes off-screen
+     * (e.g., removing the last playing song from Playlist, clearing Playlist, or Undo/Redo). */
+    if (v->has_track && v->play_source == MEDIA_SOURCE_LIBRARY && v->lib_playing_idx >= 0 &&
+        st->drag_mode != DRAG_LIB_SCROLL &&
+        (st->last_play_source != (i32)v->play_source || st->last_lib_playing_idx != v->lib_playing_idx)) {
+        f32 row_top = (f32)(v->lib_playing_idx * list_row_h);
+        f32 row_bot = row_top + (f32)list_row_h;
+        if (row_top < st->lib_scroll_target || row_bot > st->lib_scroll_target + (f32)lib_list_h) {
+            f32 dst = Clamp(0.0f, row_top - (f32)lib_list_h * 0.4f, lib_max_px);
+            ui_scroll_jump_smooth(&st->lib_scroll_px, &st->lib_scroll_target, dst,
+                                  lib_max_px, (f32)(5 * list_row_h));
+        }
+    } else if (v->has_track && v->play_source == MEDIA_SOURCE_PLAYLIST && v->playlist_playing_idx >= 0 &&
+               st->drag_mode != DRAG_PL_SCROLL &&
+               (st->last_play_source != (i32)v->play_source || st->last_pl_playing_idx != v->playlist_playing_idx)) {
+        f32 row_top = (f32)(v->playlist_playing_idx * list_row_h);
+        f32 row_bot = row_top + (f32)list_row_h;
+        if (row_top < st->pl_scroll_target || row_bot > st->pl_scroll_target + (f32)pl_list_h) {
+            f32 dst = Clamp(0.0f, row_top - (f32)pl_list_h * 0.4f, pl_max_px);
+            ui_scroll_jump_smooth(&st->pl_scroll_px, &st->pl_scroll_target, dst,
+                                  pl_max_px, (f32)(5 * list_row_h));
+        }
+    }
+    st->last_play_source = (i32)v->play_source;
+    st->last_lib_playing_idx = v->lib_playing_idx;
+    st->last_pl_playing_idx = v->playlist_playing_idx;
+
     b32 modal_open = (st->modal != MODAL_NONE);
     b32 popup_block = ui_pointer_in_popup(app);
 
@@ -1524,22 +1598,26 @@ void draw(App *app, AppState *st) {
             if (st->paint_dirty) {
                 undo_commit(app);
             } else if (st->pl_drag_from >= 0 && (u32)st->pl_drag_from < v->playlist_count) {
-                /* Clean single-click on a Playlist row plays immediately. */
+                /* Clean single-click on a Playlist row plays immediately (undoable with split shift). */
+                mp_record_media_undo(app, st);
                 if (m->play_playlist_row) m->play_playlist_row((u32)st->pl_drag_from);
                 mp_opt_pos(st, v, 0.0f);
                 media_cmd_sent = 1;
                 if (st->split_ratio > 0.48f) {
                     undo_push(app, &st->split_ratio, sizeof(st->split_ratio));
                     st->split_ratio = 0.44f;
-                    undo_commit(app);
                 }
+                undo_commit(app);
             }
             st->paint_dirty = 0;
         } else if (st->drag_mode == DRAG_PAINT_REMOVE) {
             mp_commit_paint_remove(app, st, m, v);
         } else if (st->drag_mode == DRAG_SCRUB) {
+            mp_record_media_undo(app, st);
+            if (m->undo_end_group) m->undo_end_group();
             mp_opt_pos(st, v, st->scrub_preview_sec);
             media_cmd_sent = 1;
+            undo_commit(app);
         } else if (st->drag_mode == DRAG_CROP_START || st->drag_mode == DRAG_CROP_END) {
             mp_record_media_undo(app, st);
             if (m->set_crop) m->set_crop(st->crop_preview_start, st->crop_preview_end, 1);
@@ -1646,7 +1724,7 @@ void draw(App *app, AppState *st) {
     }
     if (st->filter_buf[0]) {
         UIWidget *clr_f = ui_button(app, "mp_flt_clr", "");
-        ui_apply_role(clr_f, UI_ROLE_QUIET);
+        ui_apply_role(clr_f, UI_ROLE_SECONDARY);
         clr_f->icon = UI_ICON_CLOSE;
         clr_f->width = ui_px((f32)title_ctrl_h);
         clr_f->height = ui_px((f32)title_ctrl_h);
@@ -1966,14 +2044,15 @@ void draw(App *app, AppState *st) {
                         if (m->playlist_add_lib_row) m->playlist_add_lib_row(abs_idx);
                     }
                 } else {
+                    mp_record_media_undo(app, st);
                     if (m->play_library_row) m->play_library_row(abs_idx);
                     mp_opt_pos(st, v, 0.0f);
                     media_cmd_sent = 1;
                     if (st->split_ratio < 0.62f) {
                         undo_push(app, &st->split_ratio, sizeof(st->split_ratio));
                         st->split_ratio = 0.66f;
-                        undo_commit(app);
                     }
+                    undo_commit(app);
                 }
             }
 
@@ -2136,9 +2215,9 @@ void draw(App *app, AppState *st) {
     }
 
     UIWidget *pl_clr = ui_button(app, "mp_pl_clr", "Clear");
-    ui_apply_role(pl_clr, UI_ROLE_QUIET);
-    f32 clr_w = ui_measure_text_px(app, FONT_REGULAR, live_font_px, "Clear", -1) + 16.0f;
-    pl_clr->width = ui_px(Max(46.0f, clr_w));
+    ui_apply_role(pl_clr, UI_ROLE_SECONDARY);
+    f32 clr_w = ui_measure_text_px(app, FONT_REGULAR, live_font_px, "Clear", -1) + 18.0f;
+    pl_clr->width = ui_px(Max(48.0f, clr_w));
     pl_clr->height = ui_px((f32)title_ctrl_h);
     pl_clr->flags |= UI_ELLIPSIS;
     pl_clr->tooltip = "Clear Playlist\nRemove all tracks (Ctrl+Z to undo)";
@@ -2426,14 +2505,12 @@ void draw(App *app, AppState *st) {
     b32 is_cropped = 0;
     mp_effective_playhead(st, v, &cur_cs, &cur_ce, &eff_end, &cur_pos, &is_cropped);
 
-    /* Reserve right-side width for tabular time + compact crop controls */
+    /* Reserve right-side width for tabular time + subtle Clear Crop button */
     f32 time_tw = ui_measure_text_px(app, FONT_MONO, live_font_px, "00:00 / 00:00", -1) + 16.0f;
     i32 time_w = Max(112, (i32)time_tw);
-    i32 crop_in_w = Max(24, ctrl_h);
-    i32 crop_out_w = Max(24, ctrl_h);
-    f32 crop_clr_tw = ui_measure_text_px(app, FONT_REGULAR, live_font_px, "Clear Crop", -1) + 18.0f;
-    i32 crop_clr_w = Max(76, (i32)crop_clr_tw);
-    i32 right_total = time_w + crop_in_w + crop_out_w + crop_clr_w + 4 * 4;
+    f32 crop_clr_tw = ui_measure_text_px(app, FONT_REGULAR, live_font_px, "Clear Crop", -1) + 16.0f;
+    i32 crop_clr_w = Max(72, (i32)crop_clr_tw);
+    i32 right_total = time_w + crop_clr_w + 4 * 2;
     i32 s_x = view_x + 3;
     i32 s_w = Max(80, win_w - 6 - right_total);
     i32 s_y = scrub_y + 3;
@@ -2486,7 +2563,9 @@ void draw(App *app, AppState *st) {
                 } else if (hover_part == 1 && m->seek) {
                     f32 delta = app->input.wheel_y * (shift_held ? 0.5f : 3.0f);
                     f32 next_p = Clamp(cur_cs, cur_pos + delta, eff_end);
+                    mp_record_media_undo(app, st);
                     m->seek(next_p);
+                    undo_commit(app);
                     mp_opt_pos(st, v, next_p);
                     media_cmd_sent = 1;
                 }
@@ -2505,6 +2584,7 @@ void draw(App *app, AppState *st) {
                 } else {
                     st->drag_mode = DRAG_SCRUB;
                     st->scrub_preview_sec = Clamp(cur_cs, t, eff_end);
+                    if (m->undo_begin_group) m->undo_begin_group();
                     if (m->seek) m->seek(st->scrub_preview_sec);
                     mp_opt_pos(st, v, st->scrub_preview_sec);
                     media_cmd_sent = 1;
@@ -2553,42 +2633,20 @@ void draw(App *app, AppState *st) {
     time_lbl->flags |= UI_MONO | UI_ALIGN_CENTER | UI_ELLIPSIS;
     time_lbl->color = v->has_track ? th->text_muted : th->text_dim;
 
-    UIWidget *in_btn = ui_button(app, "mp_crop_in", "");
-    ui_apply_role(in_btn, UI_ROLE_QUIET);
-    in_btn->icon = UI_ICON_CROP_IN;
-    in_btn->width = ui_px((f32)crop_in_w);
-    in_btn->height = ui_px((f32)s_h);
-    if (!v->has_track) in_btn->tooltip = "Set Crop Start  (I)";
-    if (!v->has_track || modal_open) in_btn->flags |= UI_DISABLED;
-    UISignal in_sig = ui_signal(app, in_btn);
-    if (!modal_open && v->has_track && in_sig.clicked && m->set_crop) {
-        mp_record_media_undo(app, st);
-        m->set_crop(cur_pos, cur_ce, 1);
-        mp_opt_crop(st, v, cur_pos, cur_ce);
-        media_cmd_sent = 1;
-        undo_commit(app);
-    }
-
-    UIWidget *out_btn = ui_button(app, "mp_crop_out", "");
-    ui_apply_role(out_btn, UI_ROLE_QUIET);
-    out_btn->icon = UI_ICON_CROP_OUT;
-    out_btn->width = ui_px((f32)crop_out_w);
-    out_btn->height = ui_px((f32)s_h);
-    if (!v->has_track) out_btn->tooltip = "Set Crop End  (O)";
-    if (!v->has_track || modal_open) out_btn->flags |= UI_DISABLED;
-    UISignal out_sig = ui_signal(app, out_btn);
-    if (!modal_open && v->has_track && out_sig.clicked && m->set_crop) {
-        mp_record_media_undo(app, st);
-        m->set_crop(cur_cs, cur_pos, 1);
-        mp_opt_crop(st, v, cur_cs, cur_pos);
-        media_cmd_sent = 1;
-        undo_commit(app);
-    }
-
+    /* Subtle framed Clear Crop button centered vertically inside the scrubber strip. */
+    i32 clr_h = Clamp(20, ctrl_h - 4, s_h);
+    UIWidget *clr_wrap = ui_column(app, "mp_crop_clr_wrap");
+    clr_wrap->width = ui_px((f32)crop_clr_w);
+    clr_wrap->height = ui_px((f32)s_h);
+    clr_wrap->pad_y = (f32)Max(0, (s_h - clr_h) / 2);
+    ui_begin(app, clr_wrap);
     UIWidget *clr_crop = ui_button(app, "mp_crop_clr", "Clear Crop");
-    ui_apply_role(clr_crop, is_cropped ? UI_ROLE_SECONDARY : UI_ROLE_QUIET);
+    ui_apply_role(clr_crop, UI_ROLE_PILL);
+    clr_crop->background = th->panel_bg;
+    clr_crop->border = is_cropped ? th->border : th->seam;
+    clr_crop->color = is_cropped ? th->text_muted : th->text_dim;
     clr_crop->width = ui_px((f32)crop_clr_w);
-    clr_crop->height = ui_px((f32)s_h);
+    clr_crop->height = ui_px((f32)clr_h);
     clr_crop->flags |= UI_ELLIPSIS;
     if (!is_cropped || modal_open) clr_crop->flags |= UI_DISABLED;
     UISignal clr_sig = ui_signal(app, clr_crop);
@@ -2599,9 +2657,10 @@ void draw(App *app, AppState *st) {
         media_cmd_sent = 1;
         undo_commit(app);
     }
+    ui_end(app); /* mp_crop_clr_wrap */
     ui_end(app); /* mp_scrub_bar */
 
-    /* ---- 3. Compact Transport Bar + Folder/Palette in Dead Space + Wheel-Scrollable Volume ---- */
+    /* ---- 3. Compact Transport Bar + Framed Action Buttons + Wheel-Scrollable Volume ---- */
     i32 ico_btn_w = Max(28, ctrl_h + 2);
     UIWidget *trans = ui_row(app, "mp_trans");
     mp_style_box(trans, 0, trans_bar_h, 4.0f, th->chrome_active_bg);
@@ -2609,20 +2668,20 @@ void draw(App *app, AppState *st) {
     ui_begin(app, trans);
 
     UIWidget *btn_start = ui_button(app, "mp_to_start", "");
-    ui_apply_role(btn_start, UI_ROLE_QUIET);
+    ui_apply_role(btn_start, UI_ROLE_SECONDARY);
     btn_start->icon = UI_ICON_SKIP_PREV;
     btn_start->width = ui_px((f32)ico_btn_w);
     btn_start->height = ui_px((f32)ctrl_h);
     btn_start->tooltip = "Previous / Restart  (Shift+P)";
-    if (modal_open) btn_start->flags |= UI_DISABLED;
-    if (!modal_open && ui_clicked(app, btn_start)) {
+    if (!v->has_track || modal_open) btn_start->flags |= UI_DISABLED;
+    if (!modal_open && v->has_track && ui_clicked(app, btn_start)) {
         mp_dispatch_action(app, st, m, v, MP_ACT_PREV_TRACK, 0, &act_env);
     }
 
     UIWidget *btn_back5 = ui_button(app, "mp_back5", "-5s");
-    ui_apply_role(btn_back5, UI_ROLE_QUIET);
+    ui_apply_role(btn_back5, UI_ROLE_SECONDARY);
     f32 back5_tw = ui_measure_text_px(app, FONT_REGULAR, live_font_px, "-5s", -1) + 14.0f;
-    btn_back5->width = ui_px(Max(32.0f, back5_tw));
+    btn_back5->width = ui_px(Max(34.0f, back5_tw));
     btn_back5->height = ui_px((f32)ctrl_h);
     btn_back5->flags |= UI_ELLIPSIS;
     btn_back5->tooltip = "Seek Backward 5s  (Left · J for -10s)";
@@ -2631,22 +2690,21 @@ void draw(App *app, AppState *st) {
         mp_dispatch_action(app, st, m, v, MP_ACT_SEEK_REL, -5, &act_env);
     }
 
-    /* Focal Play/Pause button: calm neutral elevated chrome (no loud blue highlight), crisp icon, no tooltip. */
+    /* Focal Play/Pause button: calm neutral framed chrome matching every other button, crisp icon, no tooltip. */
     UIWidget *btn_play = ui_button(app, "mp_play", "");
     ui_apply_role(btn_play, UI_ROLE_SECONDARY);
     btn_play->icon = v->playing ? UI_ICON_PAUSE : UI_ICON_PLAY;
     btn_play->width = ui_px((f32)Max(42, ctrl_h + 16));
     btn_play->height = ui_px((f32)ctrl_h);
-    btn_play->radius = 2.0f;
     if (modal_open) btn_play->flags |= UI_DISABLED;
     if (!modal_open && ui_clicked(app, btn_play)) {
         mp_dispatch_action(app, st, m, v, MP_ACT_PLAY_PAUSE, 0, &act_env);
     }
 
     UIWidget *btn_fwd5 = ui_button(app, "mp_fwd5", "+5s");
-    ui_apply_role(btn_fwd5, UI_ROLE_QUIET);
+    ui_apply_role(btn_fwd5, UI_ROLE_SECONDARY);
     f32 fwd5_tw = ui_measure_text_px(app, FONT_REGULAR, live_font_px, "+5s", -1) + 14.0f;
-    btn_fwd5->width = ui_px(Max(32.0f, fwd5_tw));
+    btn_fwd5->width = ui_px(Max(34.0f, fwd5_tw));
     btn_fwd5->height = ui_px((f32)ctrl_h);
     btn_fwd5->flags |= UI_ELLIPSIS;
     btn_fwd5->tooltip = "Seek Forward 5s  (Right · L for +10s)";
@@ -2656,13 +2714,13 @@ void draw(App *app, AppState *st) {
     }
 
     UIWidget *btn_end = ui_button(app, "mp_to_end", "");
-    ui_apply_role(btn_end, UI_ROLE_QUIET);
+    ui_apply_role(btn_end, UI_ROLE_SECONDARY);
     btn_end->icon = UI_ICON_SKIP_NEXT;
     btn_end->width = ui_px((f32)ico_btn_w);
     btn_end->height = ui_px((f32)ctrl_h);
     btn_end->tooltip = "Next Track  (Shift+N)";
-    if (modal_open) btn_end->flags |= UI_DISABLED;
-    if (!modal_open && ui_clicked(app, btn_end)) {
+    if (!v->has_track || modal_open) btn_end->flags |= UI_DISABLED;
+    if (!modal_open && v->has_track && ui_clicked(app, btn_end)) {
         mp_dispatch_action(app, st, m, v, MP_ACT_NEXT_TRACK, 0, &act_env);
     }
 
@@ -2672,6 +2730,7 @@ void draw(App *app, AppState *st) {
     ui_custom_draw(app, tsep1, mp_draw_bar_sep, NULL, 0);
 
     DrawColor active_ico = mp_oklab(0.78f, -0.08f, -0.08f, 255);
+    DrawColor active_bg  = mp_oklab(0.32f, -0.025f, -0.045f, 255);
 
     static const char *const LOOP_TIPS[3] = {
         "Repeat: Off  (R)",
@@ -2679,21 +2738,31 @@ void draw(App *app, AppState *st) {
         "Repeat: One  (R)"
     };
     UIWidget *btn_loop = ui_button(app, "mp_loop", "");
-    ui_apply_role(btn_loop, st->loop_mode ? UI_ROLE_SECONDARY : UI_ROLE_QUIET);
+    ui_apply_role(btn_loop, UI_ROLE_SECONDARY);
     btn_loop->icon = (st->loop_mode == MEDIA_LOOP_ONE) ? UI_ICON_REPEAT_ONE : UI_ICON_REPEAT;
     btn_loop->width = ui_px((f32)ico_btn_w);
     btn_loop->height = ui_px((f32)ctrl_h);
-    if (st->loop_mode) btn_loop->color = active_ico;
+    if (st->loop_mode) {
+        btn_loop->background = active_bg;
+        btn_loop->border = th->focus_border;
+        btn_loop->color = active_ico;
+        btn_loop->color_hot = active_ico;
+    }
     btn_loop->tooltip = LOOP_TIPS[Clamp(0, st->loop_mode, 2)];
     if (modal_open) btn_loop->flags |= UI_DISABLED;
     if (!modal_open && ui_clicked(app, btn_loop)) mp_dispatch_action(app, st, m, v, MP_ACT_LOOP, 0, &act_env);
 
     UIWidget *btn_shuf = ui_button(app, "mp_shuffle", "");
-    ui_apply_role(btn_shuf, st->shuffle ? UI_ROLE_SECONDARY : UI_ROLE_QUIET);
+    ui_apply_role(btn_shuf, UI_ROLE_SECONDARY);
     btn_shuf->icon = UI_ICON_SHUFFLE;
     btn_shuf->width = ui_px((f32)ico_btn_w);
     btn_shuf->height = ui_px((f32)ctrl_h);
-    if (st->shuffle) btn_shuf->color = active_ico;
+    if (st->shuffle) {
+        btn_shuf->background = active_bg;
+        btn_shuf->border = th->focus_border;
+        btn_shuf->color = active_ico;
+        btn_shuf->color_hot = active_ico;
+    }
     btn_shuf->tooltip = st->shuffle ? "Shuffle: On  (S)" : "Shuffle: Off  (S)";
     if (modal_open) btn_shuf->flags |= UI_DISABLED;
     if (!modal_open && ui_clicked(app, btn_shuf)) mp_dispatch_action(app, st, m, v, MP_ACT_SHUFFLE, 0, &act_env);
@@ -2714,9 +2783,9 @@ void draw(App *app, AppState *st) {
     ui_pop_font_px(app);
     b32 font_changed = (st->font_preview_idx != prev_font_preview || st->font_idx != st->last_font_idx);
 
-    /* Folder & Command Palette live cleanly in the transport bar dead space (no top bar needed). */
+    /* Folder & Command Palette framed buttons in transport bar dead space. */
     UIWidget *open_dir_btn = ui_button(app, "mp_open_folder", "");
-    ui_apply_role(open_dir_btn, UI_ROLE_QUIET);
+    ui_apply_role(open_dir_btn, UI_ROLE_SECONDARY);
     open_dir_btn->icon = UI_ICON_FOLDER;
     open_dir_btn->width = ui_px((f32)ico_btn_w);
     open_dir_btn->height = ui_px((f32)ctrl_h);
@@ -2728,7 +2797,7 @@ void draw(App *app, AppState *st) {
     }
 
     UIWidget *cmd_btn = ui_button(app, "mp_cmd_btn", "");
-    ui_apply_role(cmd_btn, UI_ROLE_QUIET);
+    ui_apply_role(cmd_btn, UI_ROLE_SECONDARY);
     cmd_btn->icon = UI_ICON_COMMAND;
     cmd_btn->width = ui_px((f32)ico_btn_w);
     cmd_btn->height = ui_px((f32)ctrl_h);
@@ -2744,7 +2813,7 @@ void draw(App *app, AppState *st) {
     ui_custom_draw(app, tsep2, mp_draw_bar_sep, NULL, 0);
 
     UIWidget *btn_mute = ui_button(app, "mp_mute", "");
-    ui_apply_role(btn_mute, st->muted ? UI_ROLE_DANGER : UI_ROLE_QUIET);
+    ui_apply_role(btn_mute, st->muted ? UI_ROLE_DANGER : UI_ROLE_SECONDARY);
     btn_mute->icon = st->muted ? UI_ICON_VOLUME_MUTE : UI_ICON_VOLUME;
     btn_mute->width = ui_px((f32)ico_btn_w);
     btn_mute->height = ui_px((f32)ctrl_h);
@@ -2758,8 +2827,9 @@ void draw(App *app, AppState *st) {
     vol_sl->flags |= UI_NO_TEXT;
     vol_sl->accent = st->muted ? th->border : mp_oklab(0.68f, -0.05f, -0.10f, 255);
     if (modal_open) vol_sl->flags |= UI_DISABLED;
-    if (!modal_open && st->volume != prev_vol && m->set_volume) {
-        m->set_volume(st->volume, st->muted);
+    if (!modal_open && st->volume != prev_vol) {
+        st->last_volume = st->volume;
+        if (m->set_volume) m->set_volume(st->volume, st->muted);
     }
 
     ui_end(app); /* mp_trans */
@@ -2784,7 +2854,7 @@ void draw(App *app, AppState *st) {
                       st->drag_mode == DRAG_CROP_START ||
                       st->drag_mode == DRAG_CROP_END ||
                       hover_part == 2 || hover_part == 3 ||
-                      in_sig.hovered || out_sig.hovered || clr_sig.hovered));
+                      clr_sig.hovered));
     if (show_wave) {
         UIWidget *wpop = ui_column(app, "mp_wave_pop");
         wpop->flags |= UI_FLOATING | UI_POPUP | UI_PASS_THROUGH | UI_SHADOW;
@@ -2800,7 +2870,6 @@ void draw(App *app, AppState *st) {
         wdata.crop_end = cur_ce;
         wdata.drag_mode = st->drag_mode;
         wdata.hover_part = hover_part;
-        wdata.hover_btn = in_sig.hovered ? 1 : (out_sig.hovered ? 2 : 0);
         wdata.wave_ready = v->wave_ready;
         wdata.thresh_u8 = v->wave_thresh_u8;
         if (v->wave_ready) {

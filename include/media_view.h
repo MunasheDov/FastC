@@ -93,6 +93,7 @@ typedef struct {
     u32  pl_offset;
     u32  pl_count;
     i32  playlist_playing_idx; /* -1 if not playing from playlist */
+    i32  lib_playing_idx;      /* filtered index in library of active track, or -1 */
     u32  crop_count;
 
     /* Live streaming playback state (updated at ~10ms audio chunk cadence). */
