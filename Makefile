@@ -200,10 +200,10 @@ WIN_WINDRES     ?= x86_64-w64-mingw32-windres
 WIN_MEDIA_ON    := $(if $(filter musicplayer,$(APP))$(EXPORT_MEDIA),1,)
 WIN_ICON_RES    := $(if $(wildcard apps/$(APP)/icon.rc),build/.obj/export_win/$(APP)/icon.res,)
 WIN_CFLAGS      := -Os -D_WIN32_WINNT=0x0601 -DFASTC_STANDALONE $(if $(WIN_MEDIA_ON),-DFASTC_EXPORT_MEDIA,) -ffunction-sections -Wall -Wextra -Werror=format -Wno-format-zero-length -MMD -MP -Ithird_party -Ithird_party/unravel -Ithird_party/stb -Iinclude -Ihost
-WIN_HOST_SRCS   := host/os_win32.c host/input.c host/ui.c host/audio.c host/backend_win32_gl.c
+WIN_HOST_SRCS   := host/os_win32.c host/input.c host/ui.c host/audio.c host/backend_win32_d3d11.c
 WIN_HOST_OBJS   := $(patsubst %.c,build/.obj/export_win/%.o,$(WIN_HOST_SRCS))
 WIN_MEDIA_OBJS  := $(if $(WIN_MEDIA_ON),build/.obj/export_win/host/media.o build/audio_codecs_win.o,)
-WIN_LIBS        := -lopengl32 -lgdi32 -luser32 -lole32 -lm
+WIN_LIBS        := -ld3d11 -ldxgi -lgdi32 -luser32 -lole32 -lm
 
 build/.obj/export_win/%.o: %.c
 	@mkdir -p $(dir $@)

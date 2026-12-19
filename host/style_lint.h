@@ -46,6 +46,7 @@ static inline b32 style_lint_is_os_layer_file(const char *rel_path) {
         "host/os_linux.c",
         "host/os_win32.c",
         "host/backend_x11_gl.c",
+        "host/backend_win32_d3d11.c",
         "host/audio.c",
         "export/backend_wasm.c",
         "export/freestanding.c",

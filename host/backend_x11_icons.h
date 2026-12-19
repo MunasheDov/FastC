@@ -19,7 +19,9 @@ enum {
     ICON_ATLAS_H  = ICON_ATLAS_ROWS * ICON_PITCH_PX,
 };
 
+#ifndef FASTC_ICONS_NO_GL
 static GLuint g_icon_atlas_tex = 0;
+#endif
 
 static float ic_min(float a, float b) { return a < b ? a : b; }
 static float ic_max(float a, float b) { return a > b ? a : b; }
@@ -326,11 +328,8 @@ static float icon_sample_media(i32 id, float x, float y) {
     return d <= 0.0f ? 1.0f : tint;
 }
 
-static void icon_atlas_init(void) {
-    if (g_headless || g_icon_atlas_tex) return;
-    unsigned char *rgba = (unsigned char *)os_mem_calloc((usize)ICON_ATLAS_W * ICON_ATLAS_H, 4u);
-    if (!rgba) return;
-
+/* Rasterize the full RGBA8 icon atlas (ICON_ATLAS_W * ICON_ATLAS_H * 4 bytes, zeroed by caller). */
+static void icon_atlas_render_rgba(unsigned char *rgba) {
     const float half_cell = (float)ICON_CELL_PX * 0.5f;
     static const float OFF[4] = { 0.125f, 0.375f, 0.625f, 0.875f };
 
@@ -365,6 +364,14 @@ static void icon_atlas_init(void) {
             }
         }
     }
+}
+
+#ifndef FASTC_ICONS_NO_GL
+static void icon_atlas_init(void) {
+    if (g_headless || g_icon_atlas_tex) return;
+    unsigned char *rgba = (unsigned char *)os_mem_calloc((usize)ICON_ATLAS_W * ICON_ATLAS_H, 4u);
+    if (!rgba) return;
+    icon_atlas_render_rgba(rgba);
 
     glGenTextures(1, &g_icon_atlas_tex);
     glBindTexture(GL_TEXTURE_2D, g_icon_atlas_tex);
@@ -415,5 +422,6 @@ static void gl_draw_ui_icon(i32 icon_id, DrawRect r, DrawColor c) {
     glVertex2f(x0, y1);
     glEnd();
 }
+#endif /* FASTC_ICONS_NO_GL */
 
 #endif /* FASTC_BACKEND_X11_ICONS_H */
