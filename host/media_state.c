@@ -809,7 +809,7 @@ f32 media_effective_track_duration_locked(u32 tid, f32 *out_cs, f32 *out_ce,
         raw_ce = t->auto_crop_end;
         is_auto = 1;
     }
-    f32 cs = Clamp(0.0f, raw_cs, Max(0.0f, dur - 0.05f));
+    f32 cs = clamp_f32(0.0f, raw_cs, Max(0.0f, dur - 0.05f));
     f32 ce = (raw_ce > cs + 0.05f && (dur <= 0.0f || raw_ce < dur - 0.01f))
         ? raw_ce : 0.0f;
     u8 cropped = (cs > 0.01f || ce > 0.0f) ? 1u : 0u;
@@ -1283,7 +1283,13 @@ void media_persist_state_locked(void) {
                 (u64)g_media.restore_play_hash,
                 g_media.restore_play_relpath);
     }
-    os_file_write_atomic(path, out.data ? out.data : "", out.len);
+    if (!out.oom && out.data && out.len > 0) {
+        if (!os_file_write_atomic(path, out.data, out.len)) {
+            os_stderr_fmt("media: failed to save state to %s\n", path);
+        }
+    } else if (out.oom) {
+        os_stderr_fmt("media: out of memory serializing state to %s\n", path);
+    }
     out_free(&out);
 }
 
@@ -1307,8 +1313,10 @@ void media_push_playlist_entry_locked(const char *relpath, u64 hash, i32 tid) {
         g_media.playlist = grown;
         g_media.playlist_cap = next_cap;
     }
+    char *dup = os_strdup(relpath);
+    if (!dup) return;
     PlaylistEntry *e = &g_media.playlist[g_media.playlist_count++];
-    e->relpath = os_strdup(relpath);
+    e->relpath = dup;
     e->content_hash = hash;
     e->track_id = tid;
     if (tid >= 0 && (u32)tid < g_media.track_count) {
@@ -1338,9 +1346,11 @@ void media_upsert_crop_entry_locked(const char *relpath, u64 hash, f32 cs, f32 c
         g_media.crops = grown;
         g_media.crop_cap = next_cap;
     }
+    char *dup = os_strdup(relpath);
+    if (!dup) return;
     u32 idx = g_media.crop_count++;
     CropEntry *e = &g_media.crops[idx];
-    e->relpath = os_strdup(relpath);
+    e->relpath = dup;
     e->content_hash = hash;
     e->crop_start_sec = cs;
     e->crop_end_sec = ce;
@@ -1411,7 +1421,7 @@ void media_load_persisted_state_locked(char *out_saved_dir, usize saved_dir_cap)
             i64 lm = 0, sh = 0, mt = 0, sc = MEDIA_SORT_CREATED, sd = 1, th = 0, nm = 0;
             if (s8_parse_i64(t1.head, &lm)) g_media.loop_mode = (u32)Clamp(0, (i32)lm, 2);
             if (s8_parse_i64(t2.head, &sh)) g_media.shuffle = sh ? 1 : 0;
-            g_media.volume = Clamp(0.0f, media_parse_f32_s8(t3.head), 1.0f);
+            g_media.volume = clamp_f32(0.0f, media_parse_f32_s8(t3.head), 1.0f);
             if (s8_parse_i64(t4.head, &mt)) g_media.muted = mt ? 1 : 0;
             if (t5.ok && s8_parse_i64(t5.head, &sc)) g_media.sort_col = (u32)Clamp(0, (i32)sc, (i32)MEDIA_SORT_TAG_NAME);
             if (t6.ok) {
@@ -1880,7 +1890,7 @@ void media_restore_undo_snap_locked(i32 idx) {
                     f32 dur = g_media.view->duration_sec > 0.0f
                             ? g_media.view->duration_sec : g_media.tracks[tid].duration_sec;
                     f32 eff_end = (ce > cs + 0.05f) ? ce : dur;
-                    f32 clamped = Clamp(cs, s->position_sec, Max(cs, eff_end));
+                    f32 clamped = clamp_f32(cs, s->position_sec, Max(cs, eff_end));
                     f32 diff = clamped - g_media.view->position_sec;
                     if (diff < 0.0f) diff = -diff;
                     if (diff > 0.05f) {
@@ -2096,7 +2106,9 @@ void media_meta_cache_save_text(const char *app_name, const char *data, usize le
     char path[OS_PATH_MAX];
     if (!os_app_data_dir(app, dir, sizeof(dir))) return;
     if (cstr_fmt(path, sizeof(path), "%s/meta.tsv", dir) >= sizeof(path)) return;
-    os_file_write_atomic(path, data, len);
+    if (!os_file_write_atomic(path, data, len)) {
+        os_stderr_fmt("media: failed to save metadata cache to %s\n", path);
+    }
 }
 
 void media_normalize_input_path(const char *src, char *dst, usize cap) {

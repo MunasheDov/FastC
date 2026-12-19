@@ -49,6 +49,27 @@ typedef struct {
 } AudioState;
 
 static AudioState g_audio;
+static OsMutex *g_audio_mu = NULL;
+
+static i16 audio_f32_to_i16(f32 v) {
+    if (!(v >= -1.0f)) {
+        return (v < -1.0f) ? (i16)-32767 : (i16)0;
+    }
+    if (v > 1.0f) return (i16)32767;
+    return (i16)(v * 32767.0f);
+}
+
+static f32 audio_sanitize_sample(f32 v, u64 *clips) {
+    if (!(v >= -1.0f)) {
+        if (clips) (*clips)++;
+        return (v < -1.0f) ? -1.0f : 0.0f;
+    }
+    if (v > 1.0f) {
+        if (clips) (*clips)++;
+        return 1.0f;
+    }
+    return v;
+}
 
 /* ---- Analysis: RMS/peak + 32-band log spectrum over the capture ring ---- */
 static void audio_analyze(void) {
@@ -104,33 +125,27 @@ static void audio_analyze(void) {
 }
 
 static void audio_capture_push(const f32 *samples, i32 frames, i32 channels) {
-    if (!g_audio.ring) return;
+    OsMutex *mu = __atomic_load_n(&g_audio_mu, __ATOMIC_ACQUIRE);
+    if (!mu || !samples || frames <= 0) return;
+    os_mutex_lock(mu);
+    if (!g_audio.ring) {
+        os_mutex_unlock(mu);
+        return;
+    }
     for (i32 i = 0; i < frames; i++) {
-        f32 l = 0.0f, r = 0.0f;
+        f32 l = 0.0f;
+        f32 r = 0.0f;
         if (channels >= 1) l = samples[i * channels + 0];
         r = channels >= 2 ? samples[i * channels + 1] : l;
-        if (l > 1.0f) {
-            l = 1.0f;
-            g_audio.clips++;
-        }
-        if (l < -1.0f) {
-            l = -1.0f;
-            g_audio.clips++;
-        }
-        if (r > 1.0f) {
-            r = 1.0f;
-            g_audio.clips++;
-        }
-        if (r < -1.0f) {
-            r = -1.0f;
-            g_audio.clips++;
-        }
+        l = audio_sanitize_sample(l, &g_audio.clips);
+        r = audio_sanitize_sample(r, &g_audio.clips);
         u64 pos = g_audio.ring_pos % AUDIO_RING_FRAMES;
         g_audio.ring[pos * HOST_AUDIO_CHANNELS + 0] = l;
         g_audio.ring[pos * HOST_AUDIO_CHANNELS + 1] = r;
         g_audio.ring_pos++;
     }
     g_audio.frames_pushed += (u64)frames;
+    os_mutex_unlock(mu);
 }
 
 /* ---- Real-time pacing helper when no live audio device is available ---- */
@@ -150,14 +165,6 @@ static void audio_pace_realtime(u64 *io_next_ns, i32 frames) {
     }
     *io_next_ns = next;
 }
-
-#if (defined(__linux__) || defined(__FreeBSD__)) && !defined(FASTC_AUDIO_NULL)
-static i16 audio_f32_to_i16(f32 v) {
-    if (v > 1.0f) v = 1.0f;
-    else if (v < -1.0f) v = -1.0f;
-    return (i16)(v * 32767.0f);
-}
-#endif
 
 /* ================= Platform backends ================= */
 #if defined(__linux__) && !defined(FASTC_AUDIO_NULL)
@@ -212,6 +219,7 @@ static int alsa_load_lib(void) {
     if (!g_alsa_api.open || !g_alsa_api.close || !g_alsa_api.set_params ||
         !g_alsa_api.avail || !g_alsa_api.recover || !g_alsa_api.writei ||
         !g_alsa_api.drop || !g_alsa_api.prepare) {
+        dlclose(lib);
         return 0;
     }
     g_alsa_api.lib = lib;
@@ -901,6 +909,12 @@ int audio_init(void) {
     memset(&g_audio, 0, sizeof(g_audio));
     g_audio.ring = (f32 *)calloc((usize)AUDIO_RING_FRAMES * HOST_AUDIO_CHANNELS, sizeof(f32));
     if (!g_audio.ring) return 0;
+    OsMutex *mu = os_mutex_create();
+    if (!mu) {
+        free(g_audio.ring);
+        g_audio.ring = NULL;
+        return 0;
+    }
 
     int ok = 0;
     u32 bid = 5; /* null */
@@ -940,14 +954,21 @@ int audio_init(void) {
     (void)force;
     g_audio.backend_id = ok ? bid : 5;
     g_audio.started = 1;
+    __atomic_store_n(&g_audio_mu, mu, __ATOMIC_RELEASE);
     return 1;
 }
 
 void audio_shutdown(void) {
+    OsMutex *mu = __atomic_exchange_n(&g_audio_mu, NULL, __ATOMIC_ACQ_REL);
+    if (mu) os_mutex_lock(mu);
     audio_backend_close();
     free(g_audio.ring);
     g_audio.ring = NULL;
     g_audio.started = 0;
+    if (mu) {
+        os_mutex_unlock(mu);
+        os_mutex_destroy(mu);
+    }
 }
 
 i32 host_audio_push(const f32 *samples, i32 frames, i32 channels) {
@@ -1002,6 +1023,8 @@ i32 host_audio_stats(AudioStats *out) {
 #else
     out->running = g_audio.started ? 1 : 0;
 #endif
+    OsMutex *mu = __atomic_load_n(&g_audio_mu, __ATOMIC_ACQUIRE);
+    if (mu) os_mutex_lock(mu);
     audio_analyze();
     out->frames_pushed = g_audio.frames_pushed;
     out->frames_dropped = g_audio.frames_dropped;
@@ -1010,52 +1033,93 @@ i32 host_audio_stats(AudioStats *out) {
     out->peak = g_audio.peak;
     out->rms = g_audio.rms;
     memcpy(out->spectrum, g_audio.spectrum, sizeof(out->spectrum));
+    if (mu) os_mutex_unlock(mu);
     return 1;
 }
 
 /* Dump capture ring (last ~2s, chronological) as 16-bit PCM WAV. */
 int audio_dump_wav(const char *path) {
-    if (!path || !g_audio.ring || g_audio.frames_pushed == 0) return 0;
+    if (!path) return 0;
+    OsMutex *mu = __atomic_load_n(&g_audio_mu, __ATOMIC_ACQUIRE);
+    if (!mu) return 0;
+    os_mutex_lock(mu);
+    if (!g_audio.ring || g_audio.frames_pushed == 0) {
+        os_mutex_unlock(mu);
+        return 0;
+    }
+    u64 avail = g_audio.frames_pushed < AUDIO_RING_FRAMES ? g_audio.frames_pushed : AUDIO_RING_FRAMES;
+    u64 start = g_audio.ring_pos >= avail ? g_audio.ring_pos - avail : 0;
+    usize snap_floats = (usize)avail * HOST_AUDIO_CHANNELS;
+    f32 *snap = (f32 *)malloc(snap_floats * sizeof(f32));
+    if (!snap) {
+        os_mutex_unlock(mu);
+        return 0;
+    }
+    for (u64 i = 0; i < avail; i++) {
+        u64 pos = (start + i) % AUDIO_RING_FRAMES;
+        for (int c = 0; c < HOST_AUDIO_CHANNELS; c++) {
+            snap[i * HOST_AUDIO_CHANNELS + c] = g_audio.ring[pos * HOST_AUDIO_CHANNELS + c];
+        }
+    }
+    os_mutex_unlock(mu);
 #ifdef _WIN32
     wchar_t wpath[4096];
-    if (!wasapi_utf8_to_wide_long(path, wpath, 4096)) return 0;
+    if (!wasapi_utf8_to_wide_long(path, wpath, 4096)) {
+        free(snap);
+        return 0;
+    }
     FILE *f = _wfopen(wpath, L"wb");
 #else
     FILE *f = fopen(path, "wb");
 #endif
-    if (!f) return 0;
-    u64 avail = g_audio.frames_pushed < AUDIO_RING_FRAMES ? g_audio.frames_pushed : AUDIO_RING_FRAMES;
-    u64 start = g_audio.ring_pos >= avail ? g_audio.ring_pos - avail : 0;
+    if (!f) {
+        free(snap);
+        return 0;
+    }
     u32 data_bytes = (u32)(avail * HOST_AUDIO_CHANNELS * 2);
     u32 riff_size = 36 + data_bytes;
-    /* RIFF header */
-    fwrite("RIFF", 1, 4, f);
-    fwrite(&riff_size, 4, 1, f);
-    fwrite("WAVE", 1, 4, f);
-    fwrite("fmt ", 1, 4, f);
     u32 fmt_size = 16;
-    u16 fmt = 1, chans = HOST_AUDIO_CHANNELS;
+    u16 fmt = 1;
+    u16 chans = HOST_AUDIO_CHANNELS;
     u32 rate = HOST_AUDIO_SAMPLE_RATE;
     u32 byte_rate = rate * chans * 2;
-    u16 block_align = (u16)(chans * 2), bits = 16;
-    fwrite(&fmt_size, 4, 1, f);
-    fwrite(&fmt, 2, 1, f);
-    fwrite(&chans, 2, 1, f);
-    fwrite(&rate, 4, 1, f);
-    fwrite(&byte_rate, 4, 1, f);
-    fwrite(&block_align, 2, 1, f);
-    fwrite(&bits, 2, 1, f);
-    fwrite("data", 1, 4, f);
-    fwrite(&data_bytes, 4, 1, f);
-    for (u64 i = start; i < start + avail; i++) {
-        for (int c = 0; c < HOST_AUDIO_CHANNELS; c++) {
-            f32 s = g_audio.ring[(i % AUDIO_RING_FRAMES) * HOST_AUDIO_CHANNELS + c];
-            i16 v = (i16)(s * 32767.0f);
-            fwrite(&v, 2, 1, f);
-        }
+    u16 block_align = (u16)(chans * 2);
+    u16 bits = 16;
+    int ok = 1;
+    /* RIFF header */
+    if (fwrite("RIFF", 1, 4, f) != 4 ||
+        fwrite(&riff_size, 4, 1, f) != 1 ||
+        fwrite("WAVE", 1, 4, f) != 4 ||
+        fwrite("fmt ", 1, 4, f) != 4 ||
+        fwrite(&fmt_size, 4, 1, f) != 1 ||
+        fwrite(&fmt, 2, 1, f) != 1 ||
+        fwrite(&chans, 2, 1, f) != 1 ||
+        fwrite(&rate, 4, 1, f) != 1 ||
+        fwrite(&byte_rate, 4, 1, f) != 1 ||
+        fwrite(&block_align, 2, 1, f) != 1 ||
+        fwrite(&bits, 2, 1, f) != 1 ||
+        fwrite("data", 1, 4, f) != 4 ||
+        fwrite(&data_bytes, 4, 1, f) != 1) {
+        ok = 0;
     }
-    fclose(f);
-    return 1;
+    i16 pcm_buf[1024 * HOST_AUDIO_CHANNELS];
+    u64 written = 0;
+    while (ok && written < avail) {
+        u64 chunk = avail - written;
+        if (chunk > 1024u) chunk = 1024u;
+        for (u64 i = 0; i < chunk * HOST_AUDIO_CHANNELS; i++) {
+            pcm_buf[i] = audio_f32_to_i16(snap[written * HOST_AUDIO_CHANNELS + i]);
+        }
+        usize samples = (usize)(chunk * HOST_AUDIO_CHANNELS);
+        if (fwrite(pcm_buf, sizeof(i16), samples, f) != samples) {
+            ok = 0;
+            break;
+        }
+        written += chunk;
+    }
+    if (fclose(f) != 0) ok = 0;
+    free(snap);
+    return ok;
 }
 
 /* ---- Dedicated Low-Latency Streaming Audio Output (for Media Playback Thread) ----

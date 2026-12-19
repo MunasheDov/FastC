@@ -78,6 +78,11 @@ typedef u64 uint64;
 #define Min(a, b)      (((a) < (b)) ? (a) : (b))
 #define Max(a, b)      (((a) > (b)) ? (a) : (b))
 #define Clamp(a, x, b) (((x) < (a)) ? (a) : (((x) > (b)) ? (b) : (x)))
+internal inline f32 clamp_f32(f32 lo, f32 x, f32 hi) {
+    if (!(x >= lo)) return lo;
+    if (x > hi) return hi;
+    return x;
+}
 #define ArrayCount(a)  (sizeof(a) / sizeof((a)[0]))
 #define AlignPow2(x, b) (((x) + (b) - 1) & (~((b) - 1)))
 

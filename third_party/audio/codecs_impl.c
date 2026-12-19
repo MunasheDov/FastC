@@ -26,12 +26,23 @@
 #define STB_VORBIS_NO_INTEGER_CONVERSION
 #define STB_VORBIS_NO_COMMENTS
 #define STB_VORBIS_MAX_CHANNELS 8
+#define DRWAV_ASSERT(expression) ((void)0)
+#define DRMP3_ASSERT(expression) ((void)0)
+#define DRFLAC_ASSERT(expression) ((void)0)
 #include "dr_wav.h"
 #include "dr_mp3.h"
 #include "dr_flac.h"
 #define int64  stbv_internal_int64
 #define uint64 stbv_internal_uint64
+#ifndef NDEBUG
+#define FC_STBV_DEFINED_NDEBUG 1
+#define NDEBUG
+#endif
 #include "stb_vorbis.c"
+#ifdef FC_STBV_DEFINED_NDEBUG
+#undef NDEBUG
+#undef FC_STBV_DEFINED_NDEBUG
+#endif
 #undef int64
 #undef uint64
 
@@ -1805,7 +1816,12 @@ b32 media_codec_seek_sec(MediaDecoder *d, f32 pos_sec) {
 i32 media_codec_read_48k_stereo(MediaDecoder *d, f32 *out_stereo, i32 out_frames) {
     if (!d || !out_stereo || out_frames <= 0) return 0;
     if (d->src_rate == CODEC_OUT_RATE) {
-        return decode_raw_stereo(d, out_stereo, out_frames);
+        i32 got = decode_raw_stereo(d, out_stereo, out_frames);
+        for (i32 i = 0; i < got * 2; ++i) {
+            f32 s = out_stereo[i];
+            if (!(s >= -1e6f && s <= 1e6f)) out_stereo[i] = 0.0f;
+        }
+        return got;
     }
 
     f64 step = (f64)d->src_rate / (f64)CODEC_OUT_RATE;
@@ -1839,8 +1855,12 @@ i32 media_codec_read_48k_stereo(MediaDecoder *d, f32 *out_stereo, i32 out_frames
         f32 r0 = d->src_buf[idx * 2 + 1];
         f32 l1 = (idx + 1 < d->src_len) ? d->src_buf[(idx + 1) * 2 + 0] : l0;
         f32 r1 = (idx + 1 < d->src_len) ? d->src_buf[(idx + 1) * 2 + 1] : r0;
-        out_stereo[produced * 2 + 0] = l0 + (l1 - l0) * frac;
-        out_stereo[produced * 2 + 1] = r0 + (r1 - r0) * frac;
+        f32 ol = l0 + (l1 - l0) * frac;
+        f32 or_s = r0 + (r1 - r0) * frac;
+        if (!(ol >= -1e6f && ol <= 1e6f)) ol = 0.0f;
+        if (!(or_s >= -1e6f && or_s <= 1e6f)) or_s = 0.0f;
+        out_stereo[produced * 2 + 0] = ol;
+        out_stereo[produced * 2 + 1] = or_s;
         produced++;
         d->src_cursor += step;
     }

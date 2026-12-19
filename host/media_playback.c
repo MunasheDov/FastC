@@ -376,7 +376,7 @@ f32 media_compute_norm_gain(const TrackWave *w) {
     if (w->thresh_u8 > 8u) {
         f32 thresh_norm = media_wave_u8_to_lin(w->thresh_u8);
         if (thresh_norm > 1e-4f) {
-            est_peak = Clamp(0.05f, MEDIA_AUTO_RMS_THRESH / thresh_norm, 1.0f);
+            est_peak = clamp_f32(0.05f, MEDIA_AUTO_RMS_THRESH / thresh_norm, 1.0f);
         }
     }
 
@@ -398,7 +398,7 @@ f32 media_compute_norm_gain(const TrackWave *w) {
     f32 max_peak = media_wave_u8_to_lin(max_peak_u8) * est_peak;
     if (track_rms < 1e-4f || max_peak < 1e-4f) return 1.0f;
 
-    f32 gain = Clamp(MEDIA_NORM_GAIN_MIN, MEDIA_NORM_TARGET_RMS / track_rms, MEDIA_NORM_GAIN_MAX);
+    f32 gain = clamp_f32(MEDIA_NORM_GAIN_MIN, MEDIA_NORM_TARGET_RMS / track_rms, MEDIA_NORM_GAIN_MAX);
     if (gain * max_peak > MEDIA_NORM_PEAK_CEIL) {
         gain = MEDIA_NORM_PEAK_CEIL / max_peak;
     }
@@ -410,7 +410,7 @@ f32 media_compute_norm_gain(const TrackWave *w) {
  * 100% = 0 dB, 70% = -9.3 dB, 50% = -18.1 dB, 35% = -27.3 dB, 10% = -60 dB, 0% = silence. */
 static f32 media_volume_to_gain(f32 vol, b32 muted) {
     if (muted) return 0.0f;
-    f32 v = Clamp(0.0f, vol, 1.0f);
+    f32 v = clamp_f32(0.0f, vol, 1.0f);
     return v * v * v;
 }
 
@@ -560,10 +560,10 @@ void media_playback_thread(void *arg) {
                         probed_auto = 1;
                     }
                 }
-                crop_start = Clamp(0.0f, arg_cs, Max(0.0f, cur_dur - 0.05f));
+                crop_start = clamp_f32(0.0f, arg_cs, Max(0.0f, cur_dur - 0.05f));
                 crop_end = (arg_ce > crop_start + 0.05f && arg_ce <= cur_dur) ? arg_ce : 0.0f;
                 f32 eff_end = (crop_end > 0.0f) ? crop_end : cur_dur;
-                f32 start_pos = Clamp(crop_start, arg_open_start, eff_end);
+                f32 start_pos = clamp_f32(crop_start, arg_open_start, eff_end);
                 if (start_pos > 0.001f || ran_head_probe) {
                     media_codec_seek_sec(dec, start_pos);
                 }
@@ -618,7 +618,7 @@ void media_playback_thread(void *arg) {
             }
         }
         if ((mask & MEDIA_CMD_BIT_CROP) && !(mask & MEDIA_CMD_BIT_OPEN)) {
-            crop_start = Clamp(0.0f, arg_cs, Max(0.0f, cur_dur - 0.05f));
+            crop_start = clamp_f32(0.0f, arg_cs, Max(0.0f, cur_dur - 0.05f));
             crop_end = (arg_ce > crop_start + 0.05f && arg_ce <= cur_dur) ? arg_ce : 0.0f;
             if (dec) {
                 f32 pos = media_codec_position_sec(dec);
@@ -629,7 +629,7 @@ void media_playback_thread(void *arg) {
                 f32 tail_tol = arg_crop_is_auto ? 0.05f : 0.0f;
                 b32 out_of_bounds = (pos + head_tol < crop_start) || (pos > eff_end + tail_tol);
                 if (out_of_bounds) {
-                    f32 next_pos = Clamp(crop_start, pos, eff_end);
+                    f32 next_pos = clamp_f32(crop_start, pos, eff_end);
                     audio_stream_stop(stream);
                     media_codec_seek_sec(dec, next_pos);
                     if (is_playing && !is_paused && !((mask & MEDIA_CMD_BIT_PAUSE) && arg_paused)) {
@@ -653,7 +653,7 @@ void media_playback_thread(void *arg) {
         }
         if ((mask & MEDIA_CMD_BIT_SEEK) && dec) {
             f32 eff_end = (crop_end > crop_start + 0.05f) ? crop_end : cur_dur;
-            f32 clamped = Clamp(crop_start, arg_seek, eff_end);
+            f32 clamped = clamp_f32(crop_start, arg_seek, eff_end);
             audio_stream_stop(stream);
             media_codec_seek_sec(dec, clamped);
             if (is_playing && !is_paused) {
@@ -722,8 +722,12 @@ void media_playback_thread(void *arg) {
                     if (fade_out_len > 0 && i >= got - fade_out_len) {
                         env *= (f32)(got - i) / (f32)fade_out_len;
                     }
-                    chunk[i * 2 + 0] = Clamp(-1.0f, chunk[i * 2 + 0] * env, 1.0f);
-                    chunk[i * 2 + 1] = Clamp(-1.0f, chunk[i * 2 + 1] * env, 1.0f);
+                    f32 ol = chunk[i * 2 + 0] * env;
+                    f32 or_s = chunk[i * 2 + 1] * env;
+                    if (!(ol >= -1e6f && ol <= 1e6f)) ol = 0.0f;
+                    if (!(or_s >= -1e6f && or_s <= 1e6f)) or_s = 0.0f;
+                    chunk[i * 2 + 0] = clamp_f32(-1.0f, ol, 1.0f);
+                    chunk[i * 2 + 1] = clamp_f32(-1.0f, or_s, 1.0f);
                 }
                 if (got > 0) {
                     audio_stream_write(stream, chunk, got);
@@ -903,7 +907,7 @@ void media_seek(f32 pos_sec) {
         if (g_media.undo_group_depth == 0) media_stamp_live_playback_on_current_snap_locked();
         f32 cs = g_media.view->crop_start_sec;
         f32 ce = (g_media.view->crop_end_sec > cs + 0.05f) ? g_media.view->crop_end_sec : g_media.view->duration_sec;
-        f32 clamped = Clamp(cs, pos_sec, Max(cs, ce));
+        f32 clamped = clamp_f32(cs, pos_sec, Max(cs, ce));
         g_media.cmd_seek_sec = clamped;
         g_media.cmd_mask |= MEDIA_CMD_BIT_SEEK;
         g_media.view->position_sec = clamped;
@@ -988,7 +992,7 @@ void media_set_shuffle(b32 shuffle) {
 void media_set_volume(f32 volume, b32 muted) {
     if (!g_media.initialized) return;
     os_mutex_lock(g_media.mu);
-    g_media.volume = Clamp(0.0f, volume, 1.0f);
+    g_media.volume = clamp_f32(0.0f, volume, 1.0f);
     g_media.muted = muted ? 1 : 0;
     g_media.cmd_mask |= MEDIA_CMD_BIT_VOLUME;
     g_media.view->volume = g_media.volume;
@@ -1007,7 +1011,7 @@ void media_set_crop(f32 crop_start_sec, f32 crop_end_sec, b32 record_undo) {
         g_media.auto_crop_resume_playing = 0;
         const TrackItem *t = &g_media.tracks[g_media.active_track_id];
         f32 dur = g_media.view->duration_sec > 0.0f ? g_media.view->duration_sec : t->duration_sec;
-        f32 cs = Clamp(0.0f, crop_start_sec, Max(0.0f, dur - 0.1f));
+        f32 cs = clamp_f32(0.0f, crop_start_sec, Max(0.0f, dur - 0.1f));
         f32 ce = (crop_end_sec > cs + 0.1f && crop_end_sec < dur - 0.02f) ? crop_end_sec : 0.0f;
         u8 cleared = (cs <= 0.01f && ce <= 0.01f) ? 1u : 0u;
         media_upsert_crop_entry_locked(t->relpath, t->content_hash, cs, ce, cleared);

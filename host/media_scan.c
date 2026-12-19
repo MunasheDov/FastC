@@ -691,7 +691,7 @@ static void media_run_verify_job(void) {
         os_mutex_unlock(g_media.mu);
     }
 
-    if (verify_cache_out.data && verify_cache_out.len > 0) {
+    if (!verify_cache_out.oom && verify_cache_out.data && verify_cache_out.len > 0) {
         media_meta_cache_save_text(app_name, verify_cache_out.data, verify_cache_out.len);
     }
     out_free(&verify_cache_out);
@@ -1340,7 +1340,7 @@ void media_scan_job(const void *raw_req, void *user_ctx) {
     }
     os_mutex_unlock(g_media.mu);
 
-    if (cache_out.data && cache_out.len > 0) {
+    if (!cache_out.oom && cache_out.data && cache_out.len > 0) {
         media_meta_cache_save_text(app_name, cache_out.data, cache_out.len);
     }
     out_free(&cache_out);

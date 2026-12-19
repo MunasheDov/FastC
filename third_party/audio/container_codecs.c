@@ -86,7 +86,15 @@
 #define stb_vorbis_open_pushdata              cc_stbv_open_pushdata
 #define stb_vorbis_decode_frame_pushdata      cc_stbv_decode_frame_pushdata
 #define stb_vorbis_flush_pushdata             cc_stbv_flush_pushdata
+#ifndef NDEBUG
+#define FC_STBV_DEFINED_NDEBUG 1
+#define NDEBUG
+#endif
 #include "stb_vorbis.c"
+#ifdef FC_STBV_DEFINED_NDEBUG
+#undef NDEBUG
+#undef FC_STBV_DEFINED_NDEBUG
+#endif
 #undef int64
 #undef uint64
 

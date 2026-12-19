@@ -976,7 +976,15 @@ static int tsf_decode_ogg(const tsf_u8 *pSmpl, const tsf_u8 *pSmplEnd, float** p
 		if (n_samples <= 0) continue;
 		#endif
 
-		if (!outputs || !outputs[0]) { stb_vorbis_close(v); return 0; }
+		if (!outputs || !outputs[0])
+		{
+			TSF_FREE(res);
+			*pRes = TSF_NULL;
+			*pResNum = 0;
+			*pResMax = 0;
+			stb_vorbis_close(v);
+			return 0;
+		}
 		if ((tsf_u32)n_samples > TSF_MAX_SAMPLES - resNum)
 		{
 			TSF_FREE(res);
@@ -1025,6 +1033,8 @@ static int tsf_decode_ogg(const tsf_u8 *pSmpl, const tsf_u8 *pSmplEnd, float** p
 				stb_vorbis_close(v);
 				return 0;
 			}
+			*pRes = res;
+			*pResMax = resMax;
 		}
 		TSF_MEMCPY(res + resNum - (tsf_u32)n_samples, outputs[0], (unsigned int)n_samples * sizeof(float));
 	}
@@ -1806,9 +1816,14 @@ TSFDEF void tsf_set_volume(tsf* f, float global_volume)
 
 TSFDEF int tsf_set_max_voices(tsf* f, int max_voices)
 {
-	int i = f->voiceNum;
-	int newVoiceNum = (f->voiceNum > max_voices ? f->voiceNum : max_voices);
-	struct tsf_voice *newVoices = (struct tsf_voice*)TSF_REALLOC(f->voices, newVoiceNum * sizeof(struct tsf_voice));
+	int i;
+	int newVoiceNum;
+	struct tsf_voice *newVoices;
+	if (!f || max_voices <= 0 || max_voices > 4096) return 0;
+	i = f->voiceNum;
+	newVoiceNum = (f->voiceNum > max_voices ? f->voiceNum : max_voices);
+	if (newVoiceNum <= 0 || newVoiceNum > 4096) return 0;
+	newVoices = (struct tsf_voice*)TSF_REALLOC(f->voices, (unsigned int)newVoiceNum * sizeof(struct tsf_voice));
 	if (!newVoices) return 0;
 	f->voices = newVoices;
 	f->voiceNum = f->maxVoiceNum = newVoiceNum;
@@ -1869,11 +1884,13 @@ TSFDEF int tsf_note_on(tsf* f, int preset_index, int key, float vel)
 			{
 				// Allocate more voices so we don't need to kill one off.
 				struct tsf_voice* newVoices;
-				f->voiceNum += 4;
-				newVoices = (struct tsf_voice*)TSF_REALLOC(f->voices, f->voiceNum * sizeof(struct tsf_voice));
+				int newVoiceNum = f->voiceNum + 4;
+				if (f->voiceNum < 0 || f->voiceNum > 4092) return 0;
+				newVoices = (struct tsf_voice*)TSF_REALLOC(f->voices, (unsigned int)newVoiceNum * sizeof(struct tsf_voice));
 				if (!newVoices) return 0;
 				f->voices = newVoices;
-				voice = &f->voices[f->voiceNum - 4];
+				voice = &f->voices[f->voiceNum];
+				f->voiceNum = newVoiceNum;
 				voice[1].playingPreset = voice[2].playingPreset = voice[3].playingPreset = -1;
 			}
 		}
@@ -2032,6 +2049,7 @@ static void tsf_channel_setup_voice(tsf* f, struct tsf_voice* v)
 static struct tsf_channel* tsf_channel_init(tsf* f, int channel)
 {
 	int i;
+	if (!f || channel < 0 || channel > 1024) return TSF_NULL;
 	if (f->channels && channel < f->channels->channelNum) return &f->channels->channels[channel];
 	if (!f->channels)
 	{

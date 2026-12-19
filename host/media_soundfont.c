@@ -59,9 +59,11 @@ void media_sf_upsert_user_locked(const char *path, u64 hash, u64 size) {
         g_media.sf_users = grown;
         g_media.sf_user_cap = next_cap;
     }
+    char *dup_path = os_strdup(path);
+    if (!dup_path) return;
     SoundFontUserEntry *e = &g_media.sf_users[g_media.sf_user_count++];
     MemoryZero(e, sizeof(*e));
-    e->path = os_strdup(path);
+    e->path = dup_path;
     e->content_hash = hash;
     e->file_size = size;
 }
@@ -132,11 +134,18 @@ void media_sf_upsert_override_locked(const char *relpath, u64 content_hash,
         g_media.sf_overrides = grown;
         g_media.sf_override_cap = next_cap;
     }
+    char *dup_rel = os_strdup(relpath ? relpath : "");
+    char *dup_ref = os_strdup(sf_ref);
+    if (!dup_rel || !dup_ref) {
+        os_mem_free(dup_rel);
+        os_mem_free(dup_ref);
+        return;
+    }
     TrackSoundFontOverride *e = &g_media.sf_overrides[g_media.sf_override_count++];
     MemoryZero(e, sizeof(*e));
-    e->relpath = os_strdup(relpath ? relpath : "");
+    e->relpath = dup_rel;
     e->content_hash = content_hash;
-    e->sf_ref = os_strdup(sf_ref);
+    e->sf_ref = dup_ref;
     e->sf_hash = sf_hash;
     e->sf_size = sf_size;
 }
