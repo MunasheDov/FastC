@@ -1,6 +1,6 @@
 # Music Player
 
-Fast, single-binary desktop audio player built on FastC with zero external runtime dependencies.
+A relatively simple music player.
 
 ![Music Player](../../docs/screenshots/musicplayer.png)
 
@@ -15,12 +15,10 @@ Existing installations update automatically via Ed25519-signed `zstd --patch-fro
 
 ## Highlights
 
-- **Built-in codecs (zero external DLLs):** WAV, FLAC, MP3, Ogg Vorbis, **Opus** (`.opus`, `.oga`, WebM `A_OPUS`, multichannel downmix via built-in Xiph `libopus`), OPL3 FM MIDI (`.mid`), WebM/Matroska, and MP4/M4A.
-- **Fast two-phase directory scanning:** Instant UI listing backed by a persistent metadata cache (`meta.tsv`), live missing-file detection, and automatic relocation self-healing.
+- **Supports:** WAV, FLAC, MP3, Ogg Vorbis, **Opus** (`.opus`, `.oga`, WebM `A_OPUS`, multichannel downmix via built-in Xiph `libopus`), OPL3 FM MIDI (`.mid`), WebM/Matroska, and MP4/M4A.
 - **Dual-pane Library & Playlist:** Drag a folder onto the Library pane to switch directories, or drop folders/files onto the Playlist pane to queue them directly. Paint-add or paint-remove tracks by dragging across the transfer gutters (`→` / `×`).
 - **Non-destructive per-track trim crops:** Drag the start/end handles on the scrubber (or mouse-wheel over them; hold `Shift` for fine precision) to skip intros/outros without touching the audio file.
 - **Tag search & customizable columns:** Filter by filename or structured queries (`artist:`, `album:`, `title:`, `genre:`, `year:2000-2009`, `missing:artist`, `-negate`, or custom tag keys). Right-click any column header to show, hide, or resize any column, or switch column profiles live.
-- **Restrained Tufte UI:** 4 live-preview themes, live-preview font scaling (`11 px`–`22 px`), full `Ctrl+Z` / `Ctrl+Y` undo/redo, and optional auto-play on launch (`Ctrl+P`).
 
 ## Keyboard Shortcuts
 
