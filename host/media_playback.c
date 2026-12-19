@@ -3,6 +3,7 @@
 void media_apply_crop_cmd_locked(f32 cs, f32 ce, b32 is_auto) {
     g_media.cmd_crop_start = cs;
     g_media.cmd_crop_end = ce;
+    g_media.cmd_crop_is_auto = is_auto ? 1 : 0;
     g_media.cmd_mask |= MEDIA_CMD_BIT_CROP;
     if (g_media.view) {
         g_media.view->crop_start_sec = cs;
@@ -35,7 +36,10 @@ b32 media_queue_open_track_locked(u32 tid, u32 source, i32 pl_idx, f32 start_ove
     b32 is_auto = 0;
     media_effective_track_duration_locked(tid, &cs, &ce, NULL, &is_auto);
     const CropEntry *ce_entry = media_find_crop_locked(t->relpath, t->content_hash);
-    b32 need_head_probe = (!ce_entry && t->auto_analyzed == 0 && start_override < 0.0f) ? 1 : 0;
+    b32 need_head_probe = (!ce_entry && t->auto_analyzed == 0 && start_override <= 0.01f) ? 1 : 0;
+    u32 agen = __atomic_add_fetch(&g_media.analyze_gen, 1u, __ATOMIC_ACQ_REL);
+    g_media.auto_crop_pending = 0;
+    g_media.auto_crop_resume_playing = 0;
 
     g_media.play_source = source;
     g_media.active_track_id = (i32)tid;
@@ -89,6 +93,7 @@ b32 media_queue_open_track_locked(u32 tid, u32 source, i32 pl_idx, f32 start_ove
             s8_copy_z(s8_from_cstr(g_media.cmd_full_path), areq.full_path, sizeof(areq.full_path));
             s8_copy_z(s8_from_cstr(t->relpath), areq.relpath, sizeof(areq.relpath));
             areq.content_hash = t->content_hash;
+            areq.gen = agen;
             areq.format = t->format;
             os_worker_submit(g_media.analyzer, &areq);
         }
@@ -211,10 +216,30 @@ void media_analyze_job(const void *raw_req, void *user_ctx) {
     MemoryZero(&w, sizeof(w));
     f32 auto_cs = 0.0f;
     f32 auto_ce = 0.0f;
-    if (!media_codec_analyze(req->full_path, req->format,
-                             w.peak, w.rms, w.freq, MEDIA_WAVE_BINS,
-                             MEDIA_AUTO_RMS_THRESH, MEDIA_AUTO_MARGIN_SEC,
-                             MEDIA_AUTO_MIN_SILENCE, &w.thresh_u8, &auto_cs, &auto_ce)) {
+    b32 ok = media_codec_analyze_ex(req->full_path, req->format,
+                                    w.peak, w.rms, w.freq, MEDIA_WAVE_BINS,
+                                    MEDIA_AUTO_RMS_THRESH, MEDIA_AUTO_MARGIN_SEC,
+                                    MEDIA_AUTO_MIN_SILENCE, &w.thresh_u8, &auto_cs, &auto_ce,
+                                    &g_media.analyze_gen, req->gen);
+    if (!ok) {
+        /* If an explicit Auto-Crop paused playback while analyzing and failed/cancelled,
+         * resume cleanly so playback is never stranded paused. */
+        os_mutex_lock(g_media.mu);
+        if (g_media.auto_crop_pending &&
+            __atomic_load_n(&g_media.analyze_gen, __ATOMIC_ACQUIRE) == req->gen) {
+            b32 resume = g_media.auto_crop_resume_playing;
+            g_media.auto_crop_pending = 0;
+            g_media.auto_crop_resume_playing = 0;
+            if (resume && g_media.view && g_media.view->has_track) {
+                g_media.cmd_paused = 0;
+                g_media.cmd_mask |= MEDIA_CMD_BIT_PAUSE;
+                g_media.view->paused = 0;
+                g_media.view->playing = 1;
+                os_cond_signal(g_media.cv);
+                media_publish_view_locked();
+            }
+        }
+        os_mutex_unlock(g_media.mu);
         return;
     }
 
@@ -239,12 +264,29 @@ void media_analyze_job(const void *raw_req, void *user_ctx) {
             g_media.view->wave_track_hash = t->content_hash;
             g_media.view->wave_ready = 1;
 
+            b32 was_explicit_auto = g_media.auto_crop_pending;
+            b32 resume_after = g_media.auto_crop_resume_playing;
+            g_media.auto_crop_pending = 0;
+            g_media.auto_crop_resume_playing = 0;
+
             /* Only apply automatic crop if user has neither manually cropped nor cleared crop. */
             if (!media_find_crop_locked(t->relpath, t->content_hash)) {
                 f32 cs = 0.0f, ce = 0.0f;
                 b32 is_auto = 0;
                 media_effective_track_duration_locked((u32)tid, &cs, &ce, NULL, &is_auto);
+                /* Explicit Auto-Crop uses exact clamp (is_auto=0 on cmd); background analysis
+                 * uses tolerance-guarded auto update so active playback never stutters. */
                 media_apply_crop_cmd_locked(cs, ce, is_auto);
+                if (was_explicit_auto) {
+                    g_media.cmd_crop_is_auto = 0;
+                }
+            }
+            if (was_explicit_auto && resume_after && g_media.view->has_track) {
+                g_media.cmd_paused = 0;
+                g_media.cmd_mask |= MEDIA_CMD_BIT_PAUSE;
+                g_media.view->paused = 0;
+                g_media.view->playing = 1;
+                os_cond_signal(g_media.cv);
             }
         }
         media_publish_view_locked();
@@ -360,6 +402,7 @@ void media_playback_thread(void *arg) {
         f32 arg_open_start = 0.0f, arg_seek = 0.0f, arg_cs = 0.0f, arg_ce = 0.0f;
         b32 arg_paused = 0;
         b32 arg_probe_head = 0;
+        b32 arg_crop_is_auto = 0;
         if (mask & MEDIA_CMD_BIT_OPEN) {
             s8_copy_z(s8_from_cstr(g_media.cmd_full_path), open_full, sizeof(open_full));
             s8_copy_z(s8_from_cstr(g_media.cmd_relpath), open_rel, sizeof(open_rel));
@@ -374,6 +417,7 @@ void media_playback_thread(void *arg) {
         if (mask & MEDIA_CMD_BIT_CROP) {
             arg_cs = g_media.cmd_crop_start;
             arg_ce = g_media.cmd_crop_end;
+            arg_crop_is_auto = g_media.cmd_crop_is_auto;
         }
         if (mask & MEDIA_CMD_BIT_SEEK) arg_seek = g_media.cmd_seek_sec;
         if (mask & MEDIA_CMD_BIT_PAUSE) arg_paused = g_media.cmd_paused;
@@ -440,11 +484,15 @@ void media_playback_thread(void *arg) {
             } else {
                 cur_dur = dur;
                 b32 probed_auto = 0;
+                b32 ran_head_probe = 0;
                 if (arg_probe_head && arg_cs <= 0.01f) {
                     f32 head_trim = 0.0f;
-                    if (media_codec_find_lead_silence(open_full, open_fmt,
-                                                      MEDIA_AUTO_RMS_THRESH, MEDIA_AUTO_MARGIN_SEC,
-                                                      MEDIA_AUTO_MIN_SILENCE, &head_trim) &&
+                    ran_head_probe = 1;
+                    /* Probe directly on the open decoder while stream is stopped (zero double-open,
+                     * zero audio output during head auto-crop). */
+                    if (media_codec_find_lead_silence_on(dec,
+                                                         MEDIA_AUTO_RMS_THRESH, MEDIA_AUTO_MARGIN_SEC,
+                                                         MEDIA_AUTO_MIN_SILENCE, &head_trim) &&
                         head_trim > 0.01f) {
                         arg_cs = head_trim;
                         arg_open_start = head_trim;
@@ -455,7 +503,9 @@ void media_playback_thread(void *arg) {
                 crop_end = (arg_ce > crop_start + 0.05f && arg_ce <= cur_dur) ? arg_ce : 0.0f;
                 f32 eff_end = (crop_end > 0.0f) ? crop_end : cur_dur;
                 f32 start_pos = Clamp(crop_start, arg_open_start, eff_end);
-                if (start_pos > 0.001f) media_codec_seek_sec(dec, start_pos);
+                if (start_pos > 0.001f || ran_head_probe) {
+                    media_codec_seek_sec(dec, start_pos);
+                }
                 b32 open_paused = ((mask & MEDIA_CMD_BIT_PAUSE) && arg_paused) ? 1 : 0;
                 if (!open_paused) {
                     audio_stream_prepare(stream);
@@ -494,11 +544,16 @@ void media_playback_thread(void *arg) {
             if (dec) {
                 f32 pos = media_codec_position_sec(dec);
                 f32 eff_end = (crop_end > crop_start + 0.05f) ? crop_end : cur_dur;
-                if (pos < crop_start || pos > eff_end) {
+                /* Background auto-crop arrival tolerates small codec seek-granularity jitter so
+                 * already-playing audio never stutters on an identical or near-identical head trim. */
+                f32 head_tol = arg_crop_is_auto ? 0.12f : 0.0f;
+                f32 tail_tol = arg_crop_is_auto ? 0.05f : 0.0f;
+                b32 out_of_bounds = (pos + head_tol < crop_start) || (pos > eff_end + tail_tol);
+                if (out_of_bounds) {
                     f32 next_pos = Clamp(crop_start, pos, eff_end);
                     audio_stream_stop(stream);
                     media_codec_seek_sec(dec, next_pos);
-                    if (is_playing && !is_paused) {
+                    if (is_playing && !is_paused && !((mask & MEDIA_CMD_BIT_PAUSE) && arg_paused)) {
                         audio_stream_prepare(stream);
                         fade_in_pos = 0;
                         fade_in_len = 288;
@@ -553,13 +608,23 @@ void media_playback_thread(void *arg) {
         }
 
         if (dec && is_playing && !is_paused) {
+            f32 pos_before = media_codec_position_sec(dec);
             i32 got = media_codec_read_48k_stereo(dec, chunk, MEDIA_CHUNK_FRAMES);
             f32 pos = media_codec_position_sec(dec);
             f32 eff_end = (crop_end > crop_start + 0.05f) ? crop_end : cur_dur;
             int hit_end = (got <= 0) || (eff_end > 0.0f && pos >= eff_end - 0.005f);
 
             if (got > 0) {
+                /* Never bleed audio past crop_end: trim final chunk to exact boundary + smooth fade-out. */
+                if (hit_end && eff_end > 0.0f && pos_before < eff_end) {
+                    i32 allow = (i32)((eff_end - pos_before) * 48000.0f + 0.5f);
+                    if (allow < 0) allow = 0;
+                    if (allow < got) got = allow;
+                } else if (hit_end && eff_end > 0.0f && pos_before >= eff_end) {
+                    got = 0;
+                }
                 f32 target_gain = media_volume_to_gain(vol, muted) * norm_gain;
+                i32 fade_out_len = (hit_end && got > 0) ? Min(got, 288) : 0;
                 for (i32 i = 0; i < got; ++i) {
                     f32 dg = target_gain - cur_gain;
                     if (dg > 1e-5f || dg < -1e-5f) cur_gain += dg * 0.006f;
@@ -569,10 +634,15 @@ void media_playback_thread(void *arg) {
                         env *= (f32)(fade_in_pos + 1) / (f32)fade_in_len;
                         fade_in_pos++;
                     }
+                    if (fade_out_len > 0 && i >= got - fade_out_len) {
+                        env *= (f32)(got - i) / (f32)fade_out_len;
+                    }
                     chunk[i * 2 + 0] = Clamp(-1.0f, chunk[i * 2 + 0] * env, 1.0f);
                     chunk[i * 2 + 1] = Clamp(-1.0f, chunk[i * 2 + 1] * env, 1.0f);
                 }
-                audio_stream_write(stream, chunk, got);
+                if (got > 0) {
+                    audio_stream_write(stream, chunk, got);
+                }
             }
 
             os_mutex_lock(g_media.mu);
@@ -585,6 +655,7 @@ void media_playback_thread(void *arg) {
                     g_media.view->playing = 0;
                     media_advance_track_locked(+1, 1);
                     g_media.eof_advanced = 1;
+                    media_persist_state_locked();
                 }
             }
             os_mutex_unlock(g_media.mu);
@@ -651,10 +722,11 @@ u8 media_resolve_removed_playing_locked(i32 removed_idx, b32 was_paused) {
 void media_play_library_row(u32 filtered_idx) {
     if (!g_media.initialized) return;
     os_mutex_lock(g_media.mu);
+    g_media.restore_play_pending = 0;
     if (filtered_idx < g_media.filtered_count) {
         u32 tid = g_media.filtered[filtered_idx];
+        if (g_media.undo_group_depth == 0) media_stamp_live_playback_on_current_snap_locked();
         if (media_queue_open_track_locked(tid, MEDIA_SOURCE_LIBRARY, -1, -1.0f)) {
-            if (g_media.undo_group_depth == 0) media_stamp_live_playback_on_current_snap_locked();
             if (g_media.shuffle) {
                 media_rebuild_shuffle_bag_locked(MEDIA_SOURCE_LIBRARY, (i32)filtered_idx, 1);
             }
@@ -669,11 +741,12 @@ void media_play_library_row(u32 filtered_idx) {
 void media_play_playlist_row(u32 pl_idx) {
     if (!g_media.initialized) return;
     os_mutex_lock(g_media.mu);
+    g_media.restore_play_pending = 0;
     if (pl_idx < g_media.playlist_count) {
         i32 tid = g_media.playlist[pl_idx].track_id;
         if (tid >= 0 && (u32)tid < g_media.track_count) {
+            if (g_media.undo_group_depth == 0) media_stamp_live_playback_on_current_snap_locked();
             if (media_queue_open_track_locked((u32)tid, MEDIA_SOURCE_PLAYLIST, (i32)pl_idx, -1.0f)) {
-                if (g_media.undo_group_depth == 0) media_stamp_live_playback_on_current_snap_locked();
                 if (g_media.shuffle) {
                     media_rebuild_shuffle_bag_locked(MEDIA_SOURCE_PLAYLIST, (i32)pl_idx, 1);
                 }
@@ -703,6 +776,8 @@ void media_set_paused(b32 paused) {
     if (!g_media.initialized) return;
     os_mutex_lock(g_media.mu);
     if (g_media.view && g_media.view->has_track) {
+        g_media.auto_crop_pending = 0;
+        g_media.auto_crop_resume_playing = 0;
         if (g_media.undo_group_depth == 0) media_stamp_live_playback_on_current_snap_locked();
         g_media.cmd_paused = paused ? 1 : 0;
         g_media.cmd_mask |= MEDIA_CMD_BIT_PAUSE;
@@ -718,6 +793,10 @@ void media_set_paused(b32 paused) {
 void media_stop(void) {
     if (!g_media.initialized) return;
     os_mutex_lock(g_media.mu);
+    g_media.restore_play_pending = 0;
+    __atomic_add_fetch(&g_media.analyze_gen, 1u, __ATOMIC_ACQ_REL);
+    g_media.auto_crop_pending = 0;
+    g_media.auto_crop_resume_playing = 0;
     if (g_media.undo_group_depth == 0) media_stamp_live_playback_on_current_snap_locked();
     g_media.play_source = MEDIA_SOURCE_NONE;
     g_media.active_track_id = -1;
@@ -839,6 +918,8 @@ void media_set_crop(f32 crop_start_sec, f32 crop_end_sec, b32 record_undo) {
     if (!g_media.initialized) return;
     os_mutex_lock(g_media.mu);
     if (g_media.active_track_id >= 0 && (u32)g_media.active_track_id < g_media.track_count) {
+        g_media.auto_crop_pending = 0;
+        g_media.auto_crop_resume_playing = 0;
         const TrackItem *t = &g_media.tracks[g_media.active_track_id];
         f32 dur = g_media.view->duration_sec > 0.0f ? g_media.view->duration_sec : t->duration_sec;
         f32 cs = Clamp(0.0f, crop_start_sec, Max(0.0f, dur - 0.1f));
@@ -856,6 +937,8 @@ void media_clear_crop(void) {
     if (!g_media.initialized) return;
     os_mutex_lock(g_media.mu);
     if (g_media.active_track_id >= 0 && (u32)g_media.active_track_id < g_media.track_count) {
+        g_media.auto_crop_pending = 0;
+        g_media.auto_crop_resume_playing = 0;
         const TrackItem *t = &g_media.tracks[g_media.active_track_id];
         /* Record explicit cleared override so auto-crop deadspace does NOT re-apply. */
         media_upsert_crop_entry_locked(t->relpath, t->content_hash, 0.0f, 0.0f, 1u);
@@ -887,17 +970,30 @@ void media_auto_crop(void) {
             MemoryZero(&areq, sizeof(areq));
             if (media_format_full_path(g_media.view->music_dir, t->relpath,
                                        areq.full_path, sizeof(areq.full_path))) {
+                u32 agen = __atomic_add_fetch(&g_media.analyze_gen, 1u, __ATOMIC_ACQ_REL);
                 s8_copy_z(s8_from_cstr(t->relpath), areq.relpath, sizeof(areq.relpath));
                 areq.content_hash = t->content_hash;
+                areq.gen = agen;
                 areq.format = t->format;
+                /* Silence audio while auto-crop analyzes so zero cropped deadspace leaks to speakers. */
+                g_media.auto_crop_pending = 1;
+                g_media.auto_crop_resume_playing = (g_media.view->playing && !g_media.view->paused) ? 1 : 0;
+                if (g_media.auto_crop_resume_playing) {
+                    g_media.cmd_paused = 1;
+                    g_media.cmd_mask |= MEDIA_CMD_BIT_PAUSE;
+                    os_cond_signal(g_media.cv);
+                }
                 os_worker_submit(g_media.analyzer, &areq);
             }
+            media_mark_mutated_locked(MEDIA_SNAP_STRUCTURAL);
+        } else {
+            f32 cs = 0.0f, ce = 0.0f;
+            b32 is_auto = 0;
+            media_effective_track_duration_locked(tid, &cs, &ce, NULL, &is_auto);
+            media_apply_crop_cmd_locked(cs, ce, is_auto);
+            g_media.cmd_crop_is_auto = 0;
+            media_mark_mutated_locked(MEDIA_SNAP_STRUCTURAL);
         }
-        f32 cs = 0.0f, ce = 0.0f;
-        b32 is_auto = 0;
-        media_effective_track_duration_locked(tid, &cs, &ce, NULL, &is_auto);
-        media_apply_crop_cmd_locked(cs, ce, is_auto);
-        media_mark_mutated_locked(MEDIA_SNAP_STRUCTURAL);
     }
     os_mutex_unlock(g_media.mu);
 }

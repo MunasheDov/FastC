@@ -620,6 +620,11 @@ b32 os_path_realpath(const char *path, char *out, usize cap) {
     return 1;
 }
 
+static i64 win_filetime_to_unix_nsec(FILETIME ft) {
+    u64 v = ((u64)ft.dwHighDateTime << 32) | (u64)ft.dwLowDateTime;
+    return (i64)((v % 10000000ULL) * 100ULL);
+}
+
 static void win_fill_stat_fad(OsStat *out, const WIN32_FILE_ATTRIBUTE_DATA *fad,
                               const wchar_t *wpath) {
     out->exists = 1;
@@ -635,6 +640,7 @@ static void win_fill_stat_fad(OsStat *out, const WIN32_FILE_ATTRIBUTE_DATA *fad,
     out->size = ((u64)fad->nFileSizeHigh << 32) | (u64)fad->nFileSizeLow;
     out->ctime_sec = win_filetime_to_unix_sec(fad->ftCreationTime);
     out->mtime_sec = win_filetime_to_unix_sec(fad->ftLastWriteTime);
+    out->mtime_nsec = win_filetime_to_unix_nsec(fad->ftLastWriteTime);
     if (out->ctime_sec <= 0) out->ctime_sec = out->mtime_sec;
 }
 
@@ -839,6 +845,7 @@ b32 os_dir_next_stat(OsDir *dir, char *name_out, usize name_cap, OsStat *out_sta
             out_stat->size = ((u64)dir->data.nFileSizeHigh << 32) | (u64)dir->data.nFileSizeLow;
             out_stat->ctime_sec = win_filetime_to_unix_sec(dir->data.ftCreationTime);
             out_stat->mtime_sec = win_filetime_to_unix_sec(dir->data.ftLastWriteTime);
+            out_stat->mtime_nsec = win_filetime_to_unix_nsec(dir->data.ftLastWriteTime);
             if (out_stat->ctime_sec <= 0) out_stat->ctime_sec = out_stat->mtime_sec;
         }
         return 1;

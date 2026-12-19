@@ -14,13 +14,19 @@
  */
 
 enum {
-    MEDIA_WINDOW_ROWS = 128,
-    MEDIA_NAME_MAX    = 192,
-    MEDIA_PATH_MAX    = 384,
-    MEDIA_QUERY_MAX   = 128,
-    MEDIA_BROWSE_MAX  = 64,
-    MEDIA_WAVE_BINS   = 1024,
-    MEDIA_VIEW_MAP_BYTES = 256 * 1024,
+    MEDIA_WINDOW_ROWS     = 128,
+    MEDIA_NAME_MAX        = 192,
+    MEDIA_PATH_MAX        = 384,
+    MEDIA_QUERY_MAX       = 128,
+    MEDIA_BROWSE_MAX      = 64,
+    MEDIA_WAVE_BINS       = 1024,
+    MEDIA_TAG_STR_MAX     = 96,
+    MEDIA_TAG_GENRE_MAX   = 48,
+    MEDIA_TAG_EXTRA_MAX   = 256,
+    MEDIA_CUSTOM_KEY_MAX  = 32,
+    MEDIA_CUSTOM_KEYS_CAP = 16,
+    MEDIA_COL_COUNT       = 9,
+    MEDIA_VIEW_MAP_BYTES  = 512 * 1024,
 };
 
 typedef enum {
@@ -30,6 +36,10 @@ typedef enum {
     MEDIA_FMT_FLAC    = 3,
     MEDIA_FMT_OGG     = 4,
     MEDIA_FMT_PCM     = 5,
+    MEDIA_FMT_OPUS    = 6,
+    MEDIA_FMT_MP4     = 7,
+    MEDIA_FMT_WEBM    = 8,
+    MEDIA_FMT_MIDI    = 9,
 } MediaFormat;
 
 typedef enum {
@@ -37,7 +47,38 @@ typedef enum {
     MEDIA_SORT_LENGTH   = 1,
     MEDIA_SORT_CREATED  = 2,
     MEDIA_SORT_MODIFIED = 3,
+    MEDIA_SORT_ARTIST   = 4,
+    MEDIA_SORT_ALBUM    = 5,
+    MEDIA_SORT_TITLE    = 6,
+    MEDIA_SORT_GENRE    = 7,
+    MEDIA_SORT_YEAR     = 8,
+    MEDIA_SORT_CUSTOM   = 9,
 } MediaSortCol;
+
+/* Persisted Library column bitmask & width slot indices. */
+enum {
+    MEDIA_COL_IDX_PL_LEN = 0,
+    MEDIA_COL_IDX_ARTIST = 1,
+    MEDIA_COL_IDX_ALBUM  = 2,
+    MEDIA_COL_IDX_TITLE  = 3,
+    MEDIA_COL_IDX_GENRE  = 4,
+    MEDIA_COL_IDX_YEAR   = 5,
+    MEDIA_COL_IDX_LENGTH = 6,
+    MEDIA_COL_IDX_DATE   = 7,
+    MEDIA_COL_IDX_CUSTOM = 8,
+
+    MEDIA_COL_NAME       = 1u << 0, /* Name column is always visible */
+    MEDIA_COL_ARTIST     = 1u << MEDIA_COL_IDX_ARTIST,
+    MEDIA_COL_ALBUM      = 1u << MEDIA_COL_IDX_ALBUM,
+    MEDIA_COL_TITLE      = 1u << MEDIA_COL_IDX_TITLE,
+    MEDIA_COL_GENRE      = 1u << MEDIA_COL_IDX_GENRE,
+    MEDIA_COL_YEAR       = 1u << MEDIA_COL_IDX_YEAR,
+    MEDIA_COL_LENGTH     = 1u << MEDIA_COL_IDX_LENGTH,
+    MEDIA_COL_DATE       = 1u << MEDIA_COL_IDX_DATE,
+    MEDIA_COL_CUSTOM     = 1u << MEDIA_COL_IDX_CUSTOM,
+    MEDIA_COL_DEFAULT    = MEDIA_COL_NAME | MEDIA_COL_LENGTH | MEDIA_COL_DATE,
+    MEDIA_COL_ALL_BITS   = (1u << MEDIA_COL_COUNT) - 1u,
+};
 
 typedef enum {
     MEDIA_LOOP_OFF = 0,
@@ -68,7 +109,13 @@ typedef struct {
     u8   is_playing;              /* 1 if this exact row/track is the active playback item */
     u8   has_crop;                /* 1 if non-destructive crop is active on this track */
     u8   missing;                 /* 1 if file is currently not found at expected path */
-    u8   pad[3];
+    u16  year;                    /* parsed 4-digit tag year, or 0 if untagged */
+    u8   pad[1];
+    char artist[MEDIA_TAG_STR_MAX];
+    char album[MEDIA_TAG_STR_MAX];
+    char title[MEDIA_TAG_STR_MAX];
+    char genre[MEDIA_TAG_GENRE_MAX];
+    char extra_tags[MEDIA_TAG_EXTRA_MAX]; /* lowercase key=value pairs separated by '\x1f' */
 } MediaRow;
 
 typedef struct {
@@ -142,6 +189,16 @@ typedef struct {
 
     i32  theme_id;
     b32  normalize;
+
+    /* Discovered extended/custom tag keys across the library (sorted by frequency). */
+    u32  custom_tag_key_count;
+    char custom_tag_keys[MEDIA_CUSTOM_KEYS_CAP][MEDIA_CUSTOM_KEY_MAX];
+
+    /* Persisted user column settings (visibility bitmask, date mode, custom column, widths). */
+    u32  col_mask;
+    i32  col_date_mode; /* 0 = Added, 1 = Modified */
+    char custom_col_key[MEDIA_CUSTOM_KEY_MAX];
+    f32  col_widths[MEDIA_COL_COUNT];
 } MediaView;
 
 typedef struct {
@@ -197,6 +254,10 @@ typedef struct {
     /* Persisted UI theme index and ReplayGain-style loudness normalization toggle. */
     void (*set_theme_id)(i32 theme_id);
     void (*set_normalize)(b32 enabled);
+
+    /* Persisted library column visibility, date mode, custom tag column, and column widths. */
+    void (*set_columns)(u32 col_mask, i32 date_mode, const char *custom_col_key);
+    void (*set_col_width)(u32 col_idx, f32 width_px);
 } MediaAPI;
 
 #endif /* FASTC_MEDIA_VIEW_H */

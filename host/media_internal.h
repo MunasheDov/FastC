@@ -49,6 +49,7 @@ typedef struct {
     u32        sample_rate;
     i64        created_sec;
     i64        modified_sec;
+    i64        modified_nsec;
     u64        file_size;
     u64        content_hash;
     f32        auto_crop_start;
@@ -61,6 +62,12 @@ typedef struct {
     u8         in_playlist;   /* cached membership flag for O(1) viewport publish */
     u8         is_external;   /* 1 if pinned outside music_dir (relpath holds absolute path) */
     u8         missing;       /* 1 if file is currently not found at expected path */
+    u16        year;          /* 4-digit tag year or 0 */
+    char      *artist;        /* nullable UTF-8 Artist / Author tag */
+    char      *album;         /* nullable UTF-8 Album tag */
+    char      *title;         /* nullable UTF-8 Title tag */
+    char      *genre;         /* nullable UTF-8 Genre tag */
+    char      *extra_tags;    /* nullable packed lowercase key=value\x1f... pairs */
 } TrackItem;
 
 typedef struct {
@@ -112,8 +119,9 @@ enum {
 };
 
 enum {
-    MEDIA_SCAN_FULL   = 0,
-    MEDIA_SCAN_VERIFY = 1,
+    MEDIA_SCAN_FULL         = 0,
+    MEDIA_SCAN_VERIFY       = 1,
+    MEDIA_SCAN_RESCAN_FORCE = 2,
 };
 
 typedef struct {
@@ -125,6 +133,7 @@ typedef struct {
     char full_path[OS_PATH_MAX];
     char relpath[MEDIA_PATH_MAX];
     u64  content_hash;
+    u32  gen;
     u8   format;
 } MediaAnalyzeReq;
 
@@ -138,6 +147,12 @@ typedef struct {
     f32   duration_sec;
     u32   sample_rate;
     u64   content_hash;
+    u16   year;
+    char *artist;
+    char *album;
+    char *title;
+    char *genre;
+    char *extra_tags;
 } MetaCacheEntry;
 
 typedef struct {
@@ -189,6 +204,7 @@ typedef struct {
     OsThread      *play_thread;
     volatile i32   stopping;
     volatile u32   scan_gen;
+    volatile u32   analyze_gen;
     volatile i32   verify_inflight;
     u64            last_verify_ns;
     i64            music_dir_mtime;
@@ -241,12 +257,18 @@ typedef struct {
     b32            eof_advanced;
     int            state_loaded;
 
-    /* Sort/filter/viewport state. */
+    /* Sort/filter/viewport & persisted column state. */
     u32            sort_col;
     b32            sort_desc;
     char           filter_query[MEDIA_QUERY_MAX];
     u32            lib_offset;
     u32            pl_offset;
+    u32            col_mask;
+    i32            col_date_mode;
+    char           custom_col_key[MEDIA_CUSTOM_KEY_MAX];
+    f32            col_widths[MEDIA_COL_COUNT];
+    u32            custom_tag_key_count;
+    char           custom_tag_keys[MEDIA_CUSTOM_KEYS_CAP][MEDIA_CUSTOM_KEY_MAX];
 
     /* Playback state & pending command to audio thread. */
     u32            play_source;
@@ -270,8 +292,19 @@ typedef struct {
     f32            cmd_seek_sec;
     f32            cmd_crop_start;
     f32            cmd_crop_end;
+    b32            cmd_crop_is_auto;
     b32            cmd_paused;
     b32            cmd_probe_auto_head;
+    b32            auto_crop_pending;
+    b32            auto_crop_resume_playing;
+
+    /* Pending playback restore loaded from state.ini (resolved once library scan completes). */
+    b32            restore_play_pending;
+    u32            restore_play_source;
+    i32            restore_play_pl_idx;
+    u64            restore_play_hash;
+    f32            restore_play_pos_sec;
+    char           restore_play_relpath[MEDIA_PATH_MAX];
 } MediaRuntime;
 
 extern MediaRuntime g_media;
@@ -300,6 +333,12 @@ u32  media_next_rng_u32(void);
 u64  media_parse_hex_u64(s8 tok);
 f32  media_parse_f32_s8(s8 tok);
 
+void media_free_track_tags(TrackItem *t);
+void media_apply_track_tags(TrackItem *t, const MediaCodecTags *tags);
+void media_copy_track_tags(TrackItem *dst, const TrackItem *src);
+b32  media_extra_tag_lookup(const char *extra_tags, const char *key, char *out, usize cap);
+void media_rebuild_custom_tag_keys_locked(void);
+void media_init_default_columns_locked(void);
 void media_free_track_array(TrackItem *arr, u32 count);
 void media_free_playlist_entries(PlaylistEntry *arr, u32 count);
 void media_free_crop_entries(CropEntry *arr, u32 count);
@@ -316,7 +355,8 @@ void media_rewrite_relpath_refs_locked(const char *old_rel, const char *new_rel,
                                        i32 new_tid, b32 new_is_ext);
 i32  media_heal_moved_track_locked(const char *rel_or_abs, b32 is_ext, const char *name,
                                    u64 file_size, i64 ctime_sec, i64 mtime_sec,
-                                   f32 dur, u32 rate, u64 hash, u8 fmt);
+                                   f32 dur, u32 rate, u64 hash, u8 fmt,
+                                   const MediaCodecTags *tags);
 b32  media_dedupe_missing_external_against_live_locked(void);
 void media_ensure_track_hash_locked(u32 tid);
 CropEntry *media_find_crop_locked(const char *relpath, u64 content_hash);

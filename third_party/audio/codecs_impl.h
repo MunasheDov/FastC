@@ -11,17 +11,33 @@
 
 typedef struct MediaDecoder MediaDecoder;
 
+enum {
+    MEDIA_CODEC_TAG_STR_MAX   = 96,
+    MEDIA_CODEC_TAG_GENRE_MAX = 48,
+    MEDIA_CODEC_TAG_EXTRA_MAX = 256,
+};
+
+typedef struct {
+    char artist[MEDIA_CODEC_TAG_STR_MAX];
+    char album[MEDIA_CODEC_TAG_STR_MAX];
+    char title[MEDIA_CODEC_TAG_STR_MAX];
+    char genre[MEDIA_CODEC_TAG_GENRE_MAX];
+    char extra_tags[MEDIA_CODEC_TAG_EXTRA_MAX]; /* packed lowercase key=value pairs separated by '\x1f' */
+    u16  year;
+} MediaCodecTags;
+
 /* Probe duration and native sample rate without decoding the entire file (where possible).
  * fmt: MediaFormat (1=WAV, 2=MP3, 3=FLAC, 4=OGG, 5=PCM). Returns 1 on success. */
 b32           media_codec_probe(const char *path, u8 fmt, f32 *out_duration_sec, u32 *out_sample_rate);
 
-/* Single-open fast header-only probe + 64KiB FNV-1a content hash using a caller-owned
- * >= 65536-byte scratch buffer. Handles WAV, FLAC, MP3 (Xing/Info/VBRI/CBR), OGG, and PCM
- * in O(1) I/O without full-file scans or decoder allocations (falls back to media_codec_probe
- * only for exotic / tagless-VBR files). */
+/* Single-open fast header-only probe + 64KiB FNV-1a content hash + audio tag extraction
+ * using a caller-owned >= 65536-byte scratch buffer. Handles WAV (LIST/INFO + id3),
+ * FLAC (VORBIS_COMMENT), MP3 (ID3v2.2/2.3/2.4 + ID3v1), OGG (Vorbis comments), and PCM
+ * in O(1) I/O without full-file scans or decoder allocations. out_tags may be NULL. */
 b32           media_codec_probe_fast(const char *path, u8 fmt, u64 file_size,
                                      u8 *scratch_64k,
-                                     f32 *out_duration_sec, u32 *out_sample_rate, u64 *out_hash);
+                                     f32 *out_duration_sec, u32 *out_sample_rate, u64 *out_hash,
+                                     MediaCodecTags *out_tags);
 
 /* Open a streaming decoder outputting resampled 48kHz interleaved float32 stereo. */
 MediaDecoder *media_codec_open(const char *path, u8 fmt, f32 *out_duration_sec, u32 *out_sample_rate);
@@ -35,6 +51,11 @@ void          media_codec_close(MediaDecoder *dec);
 b32           media_codec_find_lead_silence(const char *path, u8 fmt,
                                             f32 rms_thresh, f32 margin_sec, f32 min_silence_sec,
                                             f32 *out_auto_start);
+/* Same prefix scan running directly on an already-open decoder (zero second file open / zero
+ * double process spawn). Caller must seek the decoder after this call before playing. */
+b32           media_codec_find_lead_silence_on(MediaDecoder *dec,
+                                               f32 rms_thresh, f32 margin_sec, f32 min_silence_sec,
+                                               f32 *out_auto_start);
 
 /* Full native-rate single-pass analysis: Blick-style frequency-tinted Peak + RMS
  * audio strength envelopes [0..255], proportional silence-floor level, plus exact
@@ -43,5 +64,11 @@ b32           media_codec_analyze(const char *path, u8 fmt,
                                   u8 *out_peak, u8 *out_rms, u8 *out_freq, i32 bin_count,
                                   f32 rms_thresh, f32 margin_sec, f32 min_silence_sec,
                                   u8 *out_thresh_u8, f32 *out_auto_start, f32 *out_auto_end);
+/* Cancellable variant: aborts early and returns 0 when *cancel_gen != expected_gen. */
+b32           media_codec_analyze_ex(const char *path, u8 fmt,
+                                     u8 *out_peak, u8 *out_rms, u8 *out_freq, i32 bin_count,
+                                     f32 rms_thresh, f32 margin_sec, f32 min_silence_sec,
+                                     u8 *out_thresh_u8, f32 *out_auto_start, f32 *out_auto_end,
+                                     const volatile u32 *cancel_gen, u32 expected_gen);
 
 #endif /* FASTC_AUDIO_CODECS_IMPL_H */

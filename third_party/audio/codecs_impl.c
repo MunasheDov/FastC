@@ -10,6 +10,8 @@
  */
 
 #include "codecs_impl.h"
+#include "midi_decoder.h"
+#include "container_codecs.h"
 
 #define DR_WAV_IMPLEMENTATION
 #define DR_WAV_NO_STDIO
@@ -96,6 +98,10 @@ enum {
     CODEC_FMT_FLAC = 3,
     CODEC_FMT_OGG  = 4,
     CODEC_FMT_PCM  = 5,
+    CODEC_FMT_OPUS = 6,
+    CODEC_FMT_MP4  = 7,
+    CODEC_FMT_WEBM = 8,
+    CODEC_FMT_MIDI = 9,
     CODEC_OUT_RATE = 48000,
     CODEC_SRC_BUF_FRAMES = 1024,
 };
@@ -108,13 +114,15 @@ struct MediaDecoder {
     u64  cur_src_frame;
     f32  duration_sec;
 
-    drwav       wav;
-    drmp3       mp3;
-    drflac     *flac;
-    stb_vorbis *ogg;
-    FILE       *pcm_fp;
-    FILE       *owned_fp; /* Share-delete FILE* backing dr_wav/dr_mp3/dr_flac on Windows */
-    int         pcm_is_f32;
+    drwav             wav;
+    drmp3             mp3;
+    drflac           *flac;
+    stb_vorbis       *ogg;
+    MidiDecoder      *midi;
+    ContainerDecoder *cont;
+    FILE             *pcm_fp;
+    FILE             *owned_fp; /* Share-delete FILE* backing dr_wav/dr_mp3/dr_flac on Windows */
+    int               pcm_is_f32;
 
     /* Source-rate stereo float buffer for linear resampling to 48kHz. */
     f32  src_buf[CODEC_SRC_BUF_FRAMES * 2];
@@ -312,14 +320,55 @@ b32 media_codec_probe(const char *path, u8 fmt, f32 *out_duration_sec, u32 *out_
     if (fmt == CODEC_FMT_OGG) {
         int err = 0;
         stb_vorbis *v = codec_ogg_open(path, &err);
-        if (!v) return 0;
-        stb_vorbis_info info = stb_vorbis_get_info(v);
-        u32 rate = info.sample_rate > 0 ? info.sample_rate : 44100u;
-        f32 dur = stb_vorbis_stream_length_in_seconds(v);
-        stb_vorbis_close(v);
-        if (out_duration_sec) *out_duration_sec = dur;
-        if (out_sample_rate) *out_sample_rate = rate;
-        return 1;
+        if (v) {
+            stb_vorbis_info info = stb_vorbis_get_info(v);
+            u32 rate = info.sample_rate > 0 ? info.sample_rate : 44100u;
+            f32 dur = stb_vorbis_stream_length_in_seconds(v);
+            stb_vorbis_close(v);
+            if (out_duration_sec) *out_duration_sec = dur;
+            if (out_sample_rate) *out_sample_rate = rate;
+            return 1;
+        }
+        /* .ogg/.oga may carry an Opus stream instead of Vorbis. */
+        fmt = CODEC_FMT_OPUS;
+    }
+    if (fmt == CODEC_FMT_OPUS || fmt == CODEC_FMT_MP4 || fmt == CODEC_FMT_WEBM) {
+        FILE *fp = codec_fopen_rb(path);
+        if (!fp) return 0;
+        u64 fsz = 0u;
+        if (codec_fp_seek_impl(fp, 0, 2)) {
+            i64 ep = 0;
+            if (codec_fp_tell_impl(fp, &ep) && ep > 0) fsz = (u64)ep;
+            codec_fp_seek_impl(fp, 0, 0);
+        }
+        u8 *buf = (u8 *)malloc(65536u);
+        b32 ok = 0;
+        if (buf) {
+            usize got = fread(buf, 1, 65536u, fp);
+            ok = container_probe_fast(path, fmt, fp, buf, got, fsz, out_duration_sec, out_sample_rate, NULL);
+            free(buf);
+        }
+        fclose(fp);
+        return ok;
+    }
+    if (fmt == CODEC_FMT_MIDI) {
+        FILE *fp = codec_fopen_rb(path);
+        if (!fp) return 0;
+        u64 fsz = 0u;
+        if (codec_fp_seek_impl(fp, 0, 2)) {
+            i64 ep = 0;
+            if (codec_fp_tell_impl(fp, &ep) && ep > 0) fsz = (u64)ep;
+            codec_fp_seek_impl(fp, 0, 0);
+        }
+        u8 *buf = (u8 *)malloc(65536u);
+        b32 ok = 0;
+        if (buf) {
+            usize got = fread(buf, 1, 65536u, fp);
+            ok = midi_probe_fast(buf, got, fp, fsz, out_duration_sec, out_sample_rate, NULL);
+            free(buf);
+        }
+        fclose(fp);
+        return ok;
     }
     if (fmt == CODEC_FMT_PCM) {
         u64 frames = 0;
@@ -619,12 +668,763 @@ static int probe_ogg_fast(FILE *fp, u8 *buf, usize got, u64 file_size,
     return 0;
 }
 
+/* ================= Zero-Dependency Single-Open Audio Tag Parser =================
+ * Extracts standard 5 tags (Artist, Album, Title, Genre, Year) plus arbitrary
+ * extended/custom key=value tags from MP3 (ID3v2.2/2.3/2.4 + ID3v1), FLAC
+ * (VORBIS_COMMENT), OGG Vorbis (comment header), and WAV (LIST/INFO + id3). */
+
+static const char *const ID3V1_GENRES[148] = {
+    "Blues", "Classic Rock", "Country", "Dance", "Disco", "Funk", "Grunge", "Hip-Hop",
+    "Jazz", "Metal", "New Age", "Oldies", "Other", "Pop", "R&B", "Rap",
+    "Reggae", "Rock", "Techno", "Industrial", "Alternative", "Ska", "Death Metal", "Pranks",
+    "Soundtrack", "Euro-Techno", "Ambient", "Trip-Hop", "Vocal", "Jazz+Funk", "Fusion", "Trance",
+    "Classical", "Instrumental", "Acid", "House", "Game", "Sound Clip", "Gospel", "Noise",
+    "Alt. Rock", "Bass", "Soul", "Punk", "Space", "Meditative", "Instrumental Pop", "Instrumental Rock",
+    "Ethnic", "Gothic", "Darkwave", "Techno-Industrial", "Electronic", "Pop-Folk", "Eurodance", "Dream",
+    "Southern Rock", "Comedy", "Cult", "Gangsta", "Top 40", "Christian Rap", "Pop/Funk", "Jungle",
+    "Native American", "Cabaret", "New Wave", "Psychedelic", "Rave", "Showtunes", "Trailer", "Lo-Fi",
+    "Tribal", "Acid Punk", "Acid Jazz", "Polka", "Retro", "Musical", "Rock & Roll", "Hard Rock",
+    "Folk", "Folk-Rock", "National Folk", "Swing", "Fast Fusion", "Bebop", "Latin", "Revival",
+    "Celtic", "Bluegrass", "Avantgarde", "Gothic Rock", "Progressive Rock", "Psychedelic Rock", "Symphonic Rock", "Slow Rock",
+    "Big Band", "Chorus", "Easy Listening", "Acoustic", "Humour", "Speech", "Chanson", "Opera",
+    "Chamber Music", "Sonata", "Symphony", "Booty Bass", "Primus", "Porn Groove", "Satire", "Slow Jam",
+    "Club", "Tango", "Samba", "Folklore", "Ballad", "Power Ballad", "Rhythmic Soul", "Freestyle",
+    "Duet", "Punk Rock", "Drum Solo", "A Cappella", "Euro-House", "Dance Hall", "Goa", "Drum & Bass",
+    "Club-House", "Hardcore", "Terror", "Indie", "BritPop", "Negerpunk", "Polsk Punk", "Beat",
+    "Christian Gangsta Rap", "Heavy Metal", "Black Metal", "Crossover", "Contemporary Christian", "Christian Rock",
+    "Merengue", "Salsa", "Thrash Metal", "Anime", "JPop", "Synthpop"
+};
+
+static u8 tag_ascii_lower(u8 c) {
+    return (c >= 'A' && c <= 'Z') ? (u8)(c + 32u) : c;
+}
+
+static int tag_eq_ci(const char *a, const char *b) {
+    if (!a || !b) return 0;
+    while (*a && *b) {
+        if (tag_ascii_lower((u8)*a) != tag_ascii_lower((u8)*b)) return 0;
+        a++;
+        b++;
+    }
+    return *a == '\0' && *b == '\0';
+}
+
+static int tag_starts_with_ci(const char *s, const char *prefix) {
+    if (!s || !prefix) return 0;
+    while (*prefix) {
+        if (tag_ascii_lower((u8)*s) != tag_ascii_lower((u8)*prefix)) return 0;
+        s++;
+        prefix++;
+    }
+    return 1;
+}
+
+static usize tag_utf8_encode(u32 cp, char *out, usize cap) {
+    if (cp == 0u || cp > 0x10FFFFu || (cp >= 0xD800u && cp <= 0xDFFFu)) cp = 0xFFFDu;
+    if (cp < 0x80u) {
+        if (cap < 1u) return 0u;
+        out[0] = (char)cp;
+        return 1u;
+    } else if (cp < 0x800u) {
+        if (cap < 2u) return 0u;
+        out[0] = (char)(0xC0u | (cp >> 6));
+        out[1] = (char)(0x80u | (cp & 0x3Fu));
+        return 2u;
+    } else if (cp < 0x10000u) {
+        if (cap < 3u) return 0u;
+        out[0] = (char)(0xE0u | (cp >> 12));
+        out[1] = (char)(0x80u | ((cp >> 6) & 0x3Fu));
+        out[2] = (char)(0x80u | (cp & 0x3Fu));
+        return 3u;
+    }
+    if (cap < 4u) return 0u;
+    out[0] = (char)(0xF0u | (cp >> 18));
+    out[1] = (char)(0x80u | ((cp >> 12) & 0x3Fu));
+    out[2] = (char)(0x80u | ((cp >> 6) & 0x3Fu));
+    out[3] = (char)(0x80u | (cp & 0x3Fu));
+    return 4u;
+}
+
+/* Sanitize a UTF-8 tag value: trim whitespace/control chars, collapse internal tabs/newlines/0x1f. */
+static void tag_sanitize_utf8(const u8 *src, usize len, char *out, usize cap) {
+    if (!out || cap == 0u) return;
+    out[0] = '\0';
+    if (!src || len == 0u) return;
+    /* Stop at first NUL byte. */
+    usize n = 0u;
+    while (n < len && src[n] != 0u) n++;
+    usize s = 0u;
+    while (s < n && (src[s] <= 0x20u)) s++;
+    while (n > s && (src[n - 1u] <= 0x20u)) n--;
+    usize w = 0u;
+    int prev_space = 0;
+    for (usize i = s; i < n && w + 1u < cap; ++i) {
+        u8 c = src[i];
+        if (c < 0x20u || c == 0x7Fu) {
+            if (!prev_space && w > 0u) {
+                out[w++] = ' ';
+                prev_space = 1;
+            }
+        } else {
+            out[w++] = (char)c;
+            prev_space = (c == ' ') ? 1 : 0;
+        }
+    }
+    while (w > 0u && out[w - 1u] == ' ') w--;
+    /* Avoid splitting a trailing multi-byte UTF-8 sequence when truncated. */
+    while (w > 0u && (((u8)out[w - 1u] & 0xC0u) == 0x80u)) {
+        usize start = w - 1u;
+        while (start > 0u && (((u8)out[start] & 0xC0u) == 0x80u)) start--;
+        u8 lead = (u8)out[start];
+        usize expected = (lead >= 0xF0u) ? 4u : (lead >= 0xE0u) ? 3u : (lead >= 0xC0u) ? 2u : 1u;
+        if (w - start < expected) {
+            w = start;
+            break;
+        }
+        break;
+    }
+    if (w > 0u && ((u8)out[w - 1u] >= 0xC0u)) w--;
+    out[w] = '\0';
+}
+
+static void tag_decode_latin1(const u8 *src, usize len, char *out, usize cap) {
+    if (!out || cap == 0u) return;
+    char tmp[384];
+    usize w = 0u;
+    for (usize i = 0u; i < len && src[i] != 0u && w + 3u < sizeof(tmp); ++i) {
+        w += tag_utf8_encode((u32)src[i], tmp + w, sizeof(tmp) - 1u - w);
+    }
+    tag_sanitize_utf8((const u8 *)tmp, w, out, cap);
+}
+
+static void tag_decode_utf16(const u8 *src, usize len, int big_endian, char *out, usize cap) {
+    if (!out || cap == 0u) return;
+    out[0] = '\0';
+    if (!src || len < 2u) return;
+    usize pos = 0u;
+    if (src[0] == 0xFFu && src[1] == 0xFEu) {
+        big_endian = 0;
+        pos = 2u;
+    } else if (src[0] == 0xFEu && src[1] == 0xFFu) {
+        big_endian = 1;
+        pos = 2u;
+    }
+    char tmp[384];
+    usize w = 0u;
+    while (pos + 2u <= len && w + 5u < sizeof(tmp)) {
+        u16 cu = big_endian
+            ? (u16)(((u16)src[pos] << 8) | (u16)src[pos + 1u])
+            : (u16)(((u16)src[pos + 1u] << 8) | (u16)src[pos]);
+        pos += 2u;
+        if (cu == 0u) break;
+        u32 cp = (u32)cu;
+        if (cu >= 0xD800u && cu <= 0xDBFFu && pos + 2u <= len) {
+            u16 lo = big_endian
+                ? (u16)(((u16)src[pos] << 8) | (u16)src[pos + 1u])
+                : (u16)(((u16)src[pos + 1u] << 8) | (u16)src[pos]);
+            if (lo >= 0xDC00u && lo <= 0xDFFFu) {
+                cp = 0x10000u + (((u32)(cu - 0xD800u) << 10) | (u32)(lo - 0xDC00u));
+                pos += 2u;
+            }
+        }
+        w += tag_utf8_encode(cp, tmp + w, sizeof(tmp) - 1u - w);
+    }
+    tag_sanitize_utf8((const u8 *)tmp, w, out, cap);
+}
+
+static void tag_decode_id3_text(u8 enc, const u8 *src, usize len, char *out, usize cap) {
+    if (!out || cap == 0u) return;
+    out[0] = '\0';
+    if (!src || len == 0u) return;
+    if (enc == 0u) tag_decode_latin1(src, len, out, cap);
+    else if (enc == 1u) tag_decode_utf16(src, len, 0, out, cap);
+    else if (enc == 2u) tag_decode_utf16(src, len, 1, out, cap);
+    else tag_sanitize_utf8(src, len, out, cap);
+}
+
+static usize tag_id3_find_nul(u8 enc, const u8 *src, usize len, usize *out_term_len) {
+    if (enc == 1u || enc == 2u) {
+        *out_term_len = 2u;
+        for (usize i = 0u; i + 1u < len; i += 2u) {
+            if (src[i] == 0u && src[i + 1u] == 0u) return i;
+        }
+        return len;
+    }
+    *out_term_len = 1u;
+    for (usize i = 0u; i < len; ++i) {
+        if (src[i] == 0u) return i;
+    }
+    return len;
+}
+
+static u16 tag_parse_year(const char *s) {
+    if (!s) return 0u;
+    for (usize i = 0u; s[i] && s[i + 1] && s[i + 2] && s[i + 3]; ++i) {
+        if (s[i] >= '0' && s[i] <= '9' &&
+            s[i + 1] >= '0' && s[i + 1] <= '9' &&
+            s[i + 2] >= '0' && s[i + 2] <= '9' &&
+            s[i + 3] >= '0' && s[i + 3] <= '9') {
+            u32 y = (u32)(s[i] - '0') * 1000u + (u32)(s[i + 1] - '0') * 100u +
+                    (u32)(s[i + 2] - '0') * 10u + (u32)(s[i + 3] - '0');
+            if (y >= 1000u && y <= 2999u) return (u16)y;
+        }
+    }
+    return 0u;
+}
+
+static void tag_decode_id3_genre(const char *raw, char *out, usize cap) {
+    if (!out || cap == 0u) return;
+    out[0] = '\0';
+    if (!raw || !raw[0]) return;
+    const char *p = raw;
+    if (p[0] == '(') {
+        p++;
+        u32 idx = 0u;
+        int digits = 0;
+        while (*p >= '0' && *p <= '9' && digits < 4) {
+            idx = idx * 10u + (u32)(*p - '0');
+            p++;
+            digits++;
+        }
+        if (digits > 0 && *p == ')') {
+            p++;
+            while (*p == ' ') p++;
+            if (*p) {
+                tag_sanitize_utf8((const u8 *)p, strlen(p), out, cap);
+                return;
+            }
+            if (idx < 148u) {
+                tag_sanitize_utf8((const u8 *)ID3V1_GENRES[idx], strlen(ID3V1_GENRES[idx]), out, cap);
+                return;
+            }
+        }
+    }
+    /* Pure numeric genre like "17" (ID3v2.4 TCON convention). */
+    u32 num = 0u;
+    int all_digits = 1;
+    int nd = 0;
+    for (const char *q = raw; *q; ++q) {
+        if (*q >= '0' && *q <= '9' && nd < 4) {
+            num = num * 10u + (u32)(*q - '0');
+            nd++;
+        } else {
+            all_digits = 0;
+            break;
+        }
+    }
+    if (all_digits && nd > 0 && num < 148u) {
+        tag_sanitize_utf8((const u8 *)ID3V1_GENRES[num], strlen(ID3V1_GENRES[num]), out, cap);
+        return;
+    }
+    tag_sanitize_utf8((const u8 *)raw, strlen(raw), out, cap);
+}
+
+static void tag_set_or_join(char *dst, usize cap, const char *val) {
+    if (!dst || cap == 0u || !val || !val[0]) return;
+    if (!dst[0]) {
+        usize n = strlen(val);
+        if (n >= cap) n = cap - 1u;
+        memcpy(dst, val, n);
+        dst[n] = '\0';
+        return;
+    }
+    /* Avoid duplicate join if already present. */
+    if (strstr(dst, val) != NULL) return;
+    usize cur = strlen(dst);
+    usize add = strlen(val);
+    if (cur + 2u + add < cap) {
+        dst[cur] = ',';
+        dst[cur + 1u] = ' ';
+        memcpy(dst + cur + 2u, val, add + 1u);
+    }
+}
+
+static void tag_extra_append(MediaCodecTags *t, const char *raw_key, const char *val) {
+    if (!t || !raw_key || !raw_key[0] || !val || !val[0]) return;
+    char key[32];
+    usize kw = 0u;
+    for (usize i = 0u; raw_key[i] && kw + 1u < sizeof(key); ++i) {
+        u8 c = (u8)raw_key[i];
+        if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-') {
+            key[kw++] = (char)c;
+        } else if (c >= 'A' && c <= 'Z') {
+            key[kw++] = (char)(c + 32u);
+        } else if (c == ' ' || c == '.' || c == '/') {
+            if (kw > 0u && key[kw - 1u] != '_') key[kw++] = '_';
+        }
+    }
+    while (kw > 0u && key[kw - 1u] == '_') kw--;
+    key[kw] = '\0';
+    if (kw == 0u) return;
+
+    /* Skip noisy machine/encoder technical tags. */
+    if (tag_starts_with_ci(key, "replaygain") ||
+        tag_starts_with_ci(key, "itun") ||
+        tag_starts_with_ci(key, "accuraterip") ||
+        tag_starts_with_ci(key, "ctdb") ||
+        tag_eq_ci(key, "encoder") ||
+        tag_eq_ci(key, "encoded_by") ||
+        tag_eq_ci(key, "encoding_settings") ||
+        tag_eq_ci(key, "tool") ||
+        tag_eq_ci(key, "vendor") ||
+        tag_eq_ci(key, "major_brand") ||
+        tag_eq_ci(key, "minor_version") ||
+        tag_eq_ci(key, "compatible_brands") ||
+        tag_eq_ci(key, "tsse") ||
+        tag_eq_ci(key, "tenc")) {
+        return;
+    }
+
+    /* Deduplicate existing key= in extra_tags. */
+    const char *p = t->extra_tags;
+    while (*p) {
+        const char *sep = strchr(p, '\x1f');
+        const char *eq = strchr(p, '=');
+        if (eq && (!sep || eq < sep)) {
+            usize elen = (usize)(eq - p);
+            if (elen == kw && memcmp(p, key, kw) == 0) return;
+        }
+        if (!sep) break;
+        p = sep + 1;
+    }
+
+    usize cur = strlen(t->extra_tags);
+    usize vlen = strlen(val);
+    usize need = (cur > 0u ? 1u : 0u) + kw + 1u + vlen;
+    if (cur + need >= sizeof(t->extra_tags)) {
+        /* Try storing truncated value if at least 8 chars fit. */
+        usize avail = (cur + (cur > 0u ? 1u : 0u) + kw + 1u < sizeof(t->extra_tags))
+            ? (sizeof(t->extra_tags) - 1u - cur - (cur > 0u ? 1u : 0u) - kw - 1u) : 0u;
+        if (avail < 8u) return;
+        vlen = avail;
+        while (vlen > 0u && (((u8)val[vlen - 1u] & 0xC0u) == 0x80u)) vlen--;
+        if (vlen > 0u && ((u8)val[vlen - 1u] >= 0xC0u)) vlen--;
+        if (vlen == 0u) return;
+    }
+    if (cur > 0u) t->extra_tags[cur++] = '\x1f';
+    memcpy(t->extra_tags + cur, key, kw);
+    cur += kw;
+    t->extra_tags[cur++] = '=';
+    memcpy(t->extra_tags + cur, val, vlen);
+    cur += vlen;
+    t->extra_tags[cur] = '\0';
+}
+
+static void tag_apply_kv(MediaCodecTags *t, const char *key, const char *val, char *album_artist_out, usize aa_cap) {
+    if (!t || !key || !key[0] || !val || !val[0]) return;
+    if (tag_eq_ci(key, "artist") || tag_eq_ci(key, "author") || tag_eq_ci(key, "performer")) {
+        tag_set_or_join(t->artist, sizeof(t->artist), val);
+    } else if (tag_eq_ci(key, "albumartist") || tag_eq_ci(key, "album_artist") || tag_eq_ci(key, "album artist")) {
+        if (album_artist_out && aa_cap > 0u && !album_artist_out[0]) {
+            tag_set_or_join(album_artist_out, aa_cap, val);
+        }
+    } else if (tag_eq_ci(key, "album")) {
+        if (!t->album[0]) tag_set_or_join(t->album, sizeof(t->album), val);
+    } else if (tag_eq_ci(key, "title")) {
+        if (!t->title[0]) tag_set_or_join(t->title, sizeof(t->title), val);
+    } else if (tag_eq_ci(key, "genre")) {
+        if (!t->genre[0]) tag_set_or_join(t->genre, sizeof(t->genre), val);
+    } else if (tag_eq_ci(key, "date") || tag_eq_ci(key, "year") || tag_eq_ci(key, "originaldate")) {
+        if (t->year == 0u) t->year = tag_parse_year(val);
+    } else {
+        tag_extra_append(t, key, val);
+    }
+}
+
+static void tag_finalize_album_artist(MediaCodecTags *t, const char *album_artist) {
+    if (!t || !album_artist || !album_artist[0]) return;
+    if (!t->artist[0]) {
+        tag_set_or_join(t->artist, sizeof(t->artist), album_artist);
+    } else if (!tag_eq_ci(t->artist, album_artist)) {
+        tag_extra_append(t, "album_artist", album_artist);
+    }
+}
+
+/* Shared Vorbis Comment parser (FLAC VORBIS_COMMENT block & OGG \x03vorbis packet). */
+static void parse_vorbis_comments(const u8 *data, usize len, MediaCodecTags *out) {
+    if (!data || len < 8u || !out) return;
+    u32 vendor_len = rd_u32_le(data);
+    usize off = 4u;
+    if ((u64)vendor_len > len - off) return;
+    off += (usize)vendor_len;
+    if (off + 4u > len) return;
+    u32 count = rd_u32_le(data + off);
+    off += 4u;
+    if (count > 256u) count = 256u;
+
+    char album_artist[MEDIA_CODEC_TAG_STR_MAX] = "";
+    for (u32 i = 0u; i < count && off + 4u <= len; ++i) {
+        u32 clen = rd_u32_le(data + off);
+        off += 4u;
+        if ((u64)clen > len - off) break;
+        const u8 *entry = data + off;
+        off += (usize)clen;
+        const u8 *eq = (const u8 *)memchr(entry, '=', (usize)clen);
+        if (!eq || eq == entry) continue;
+        usize klen = (usize)(eq - entry);
+        usize vlen = (usize)clen - klen - 1u;
+        if (klen >= 64u || vlen == 0u) continue;
+        char kbuf[64];
+        memcpy(kbuf, entry, klen);
+        kbuf[klen] = '\0';
+        char vbuf[MEDIA_CODEC_TAG_STR_MAX];
+        tag_sanitize_utf8(eq + 1, vlen, vbuf, sizeof(vbuf));
+        if (vbuf[0]) tag_apply_kv(out, kbuf, vbuf, album_artist, sizeof(album_artist));
+    }
+    tag_finalize_album_artist(out, album_artist);
+}
+
+static int tag_read_span(FILE *fp, const u8 *buf, usize got, u64 off, u8 *dst, usize n) {
+    if (n == 0u) return 1;
+    if (off + (u64)n <= (u64)got) {
+        memcpy(dst, buf + (usize)off, n);
+        return 1;
+    }
+    if (!fp) return 0;
+    if (!codec_fp_seek_impl(fp, (i64)off, 0)) return 0;
+    return fread(dst, 1, n, fp) == n;
+}
+
+static void parse_id3v2_frames(FILE *fp, const u8 *buf, usize got, u64 tag_start, u64 file_size, MediaCodecTags *out) {
+    u8 hdr[10];
+    if (!tag_read_span(fp, buf, got, tag_start, hdr, 10u)) return;
+    if (memcmp(hdr, "ID3", 3) != 0) return;
+    u8 ver = hdr[3];
+    if (ver < 2u || ver > 4u) return;
+    if ((hdr[6] & 0x80u) || (hdr[7] & 0x80u) || (hdr[8] & 0x80u) || (hdr[9] & 0x80u)) return;
+    u64 tag_sz = ((u64)hdr[6] << 21) | ((u64)hdr[7] << 14) | ((u64)hdr[8] << 7) | (u64)hdr[9];
+    u64 tag_end = tag_start + 10u + tag_sz;
+    if (file_size > 0u && tag_end > file_size) tag_end = file_size;
+
+    u64 pos = tag_start + 10u;
+    /* Skip optional extended header (v2.3 / v2.4). */
+    if (ver >= 3u && (hdr[5] & 0x40u) && pos + 4u <= tag_end) {
+        u8 ex[4];
+        if (tag_read_span(fp, buf, got, pos, ex, 4u)) {
+            u32 ex_sz = (ver == 4u)
+                ? (((u32)(ex[0] & 0x7Fu) << 21) | ((u32)(ex[1] & 0x7Fu) << 14) |
+                   ((u32)(ex[2] & 0x7Fu) << 7)  | (u32)(ex[3] & 0x7Fu))
+                : rd_u32_be(ex);
+            pos += (ver == 4u) ? (u64)ex_sz : (4u + (u64)ex_sz);
+        }
+    }
+
+    char album_artist[MEDIA_CODEC_TAG_STR_MAX] = "";
+    u8 fbuf[1024];
+    int guard = 0;
+    while (pos < tag_end && guard++ < 256) {
+        char fid[5] = {0, 0, 0, 0, 0};
+        u32 fsz = 0u;
+        u64 fhdr_len = (ver == 2u) ? 6u : 10u;
+        if (pos + fhdr_len > tag_end) break;
+        u8 fh[10];
+        if (!tag_read_span(fp, buf, got, pos, fh, (usize)fhdr_len)) break;
+        if (fh[0] == 0u) break; /* padding */
+        if (ver == 2u) {
+            memcpy(fid, fh, 3u);
+            fsz = ((u32)fh[3] << 16) | ((u32)fh[4] << 8) | (u32)fh[5];
+        } else {
+            memcpy(fid, fh, 4u);
+            if (ver == 4u) {
+                fsz = ((u32)(fh[4] & 0x7Fu) << 21) | ((u32)(fh[5] & 0x7Fu) << 14) |
+                      ((u32)(fh[6] & 0x7Fu) << 7)  | (u32)(fh[7] & 0x7Fu);
+            } else {
+                fsz = rd_u32_be(fh + 4u);
+            }
+        }
+        pos += fhdr_len;
+        if (fsz == 0u || (u64)fsz > tag_end - pos) break;
+
+        /* Skip binary frames (APIC/PIC/PRIV/GEOB/UFID/USLT/SYLT/etc.) without reading them! */
+        int is_text = (fid[0] == 'T');
+        int is_comm = (strcmp(fid, "COMM") == 0 || strcmp(fid, "COM") == 0);
+        if ((is_text || is_comm) && fsz > 1u) {
+            usize to_read = (fsz < sizeof(fbuf)) ? (usize)fsz : (sizeof(fbuf) - 1u);
+            if (tag_read_span(fp, buf, got, pos, fbuf, to_read)) {
+                u8 enc = fbuf[0];
+                if (enc <= 3u) {
+                    if (strcmp(fid, "TXXX") == 0 || strcmp(fid, "TXX") == 0) {
+                        usize tlen = 1u;
+                        usize dlen = tag_id3_find_nul(enc, fbuf + 1u, to_read - 1u, &tlen);
+                        char desc[64], val[MEDIA_CODEC_TAG_STR_MAX];
+                        tag_decode_id3_text(enc, fbuf + 1u, dlen, desc, sizeof(desc));
+                        if (1u + dlen + tlen < to_read) {
+                            tag_decode_id3_text(enc, fbuf + 1u + dlen + tlen,
+                                                to_read - (1u + dlen + tlen), val, sizeof(val));
+                            if (desc[0] && val[0]) {
+                                tag_apply_kv(out, desc, val, album_artist, sizeof(album_artist));
+                            }
+                        }
+                    } else if (is_comm && to_read > 5u) {
+                        usize tlen = 1u;
+                        usize dlen = tag_id3_find_nul(enc, fbuf + 4u, to_read - 4u, &tlen);
+                        char desc[64], val[MEDIA_CODEC_TAG_STR_MAX];
+                        tag_decode_id3_text(enc, fbuf + 4u, dlen, desc, sizeof(desc));
+                        if (!tag_starts_with_ci(desc, "itun") && 4u + dlen + tlen < to_read) {
+                            tag_decode_id3_text(enc, fbuf + 4u + dlen + tlen,
+                                                to_read - (4u + dlen + tlen), val, sizeof(val));
+                            if (val[0]) tag_extra_append(out, "comment", val);
+                        }
+                    } else {
+                        char val[MEDIA_CODEC_TAG_STR_MAX];
+                        tag_decode_id3_text(enc, fbuf + 1u, to_read - 1u, val, sizeof(val));
+                        if (val[0]) {
+                            if (strcmp(fid, "TPE1") == 0 || strcmp(fid, "TP1") == 0) {
+                                tag_set_or_join(out->artist, sizeof(out->artist), val);
+                            } else if (strcmp(fid, "TPE2") == 0 || strcmp(fid, "TP2") == 0) {
+                                if (!album_artist[0]) tag_set_or_join(album_artist, sizeof(album_artist), val);
+                            } else if (strcmp(fid, "TALB") == 0 || strcmp(fid, "TAL") == 0) {
+                                if (!out->album[0]) tag_set_or_join(out->album, sizeof(out->album), val);
+                            } else if (strcmp(fid, "TIT2") == 0 || strcmp(fid, "TT2") == 0) {
+                                if (!out->title[0]) tag_set_or_join(out->title, sizeof(out->title), val);
+                            } else if (strcmp(fid, "TCON") == 0 || strcmp(fid, "TCO") == 0) {
+                                if (!out->genre[0]) tag_decode_id3_genre(val, out->genre, sizeof(out->genre));
+                            } else if (strcmp(fid, "TDRC") == 0 || strcmp(fid, "TYER") == 0 ||
+                                       strcmp(fid, "TYE") == 0 || strcmp(fid, "TDRL") == 0) {
+                                if (out->year == 0u) out->year = tag_parse_year(val);
+                            } else if (strcmp(fid, "TCOM") == 0 || strcmp(fid, "TCM") == 0) {
+                                tag_extra_append(out, "composer", val);
+                            } else if (strcmp(fid, "TPUB") == 0 || strcmp(fid, "TPB") == 0) {
+                                tag_extra_append(out, "publisher", val);
+                            } else if (strcmp(fid, "TRCK") == 0 || strcmp(fid, "TRK") == 0) {
+                                tag_extra_append(out, "track", val);
+                            } else if (strcmp(fid, "TPOS") == 0 || strcmp(fid, "TPA") == 0) {
+                                tag_extra_append(out, "disc", val);
+                            } else if (strcmp(fid, "TBPM") == 0 || strcmp(fid, "TBP") == 0) {
+                                tag_extra_append(out, "bpm", val);
+                            } else if (strcmp(fid, "TKEY") == 0 || strcmp(fid, "TKE") == 0) {
+                                tag_extra_append(out, "key", val);
+                            } else if (strcmp(fid, "TMOO") == 0) {
+                                tag_extra_append(out, "mood", val);
+                            } else if (strcmp(fid, "TLAN") == 0 || strcmp(fid, "TLA") == 0) {
+                                tag_extra_append(out, "language", val);
+                            } else if (strcmp(fid, "TIT1") == 0 || strcmp(fid, "TT1") == 0) {
+                                tag_extra_append(out, "grouping", val);
+                            } else if (strcmp(fid, "TIT3") == 0 || strcmp(fid, "TT3") == 0) {
+                                tag_extra_append(out, "subtitle", val);
+                            } else if (strcmp(fid, "TEXT") == 0 || strcmp(fid, "TXT") == 0) {
+                                tag_extra_append(out, "lyricist", val);
+                            } else if (strcmp(fid, "TPE3") == 0 || strcmp(fid, "TP3") == 0) {
+                                tag_extra_append(out, "conductor", val);
+                            } else if (strcmp(fid, "TPE4") == 0 || strcmp(fid, "TP4") == 0) {
+                                tag_extra_append(out, "remixer", val);
+                            } else if (strcmp(fid, "TCOP") == 0 || strcmp(fid, "TCR") == 0) {
+                                tag_extra_append(out, "copyright", val);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        pos += (u64)fsz;
+    }
+    tag_finalize_album_artist(out, album_artist);
+}
+
+static void extract_mp3_tags(FILE *fp, const u8 *buf, usize got, u64 file_size, MediaCodecTags *out) {
+    if (!out) return;
+    if (got >= 10u && memcmp(buf, "ID3", 3) == 0) {
+        parse_id3v2_frames(fp, buf, got, 0u, file_size, out);
+    }
+    /* ID3v1 fallback if standard fields are still missing. */
+    if ((!out->artist[0] || !out->title[0] || !out->album[0]) && file_size >= 128u) {
+        u8 v1[128];
+        if (tag_read_span(fp, buf, got, file_size - 128u, v1, 128u) && memcmp(v1, "TAG", 3) == 0) {
+            char tmp[64];
+            if (!out->title[0]) {
+                tag_decode_latin1(v1 + 3u, 30u, tmp, sizeof(tmp));
+                if (tmp[0]) tag_set_or_join(out->title, sizeof(out->title), tmp);
+            }
+            if (!out->artist[0]) {
+                tag_decode_latin1(v1 + 33u, 30u, tmp, sizeof(tmp));
+                if (tmp[0]) tag_set_or_join(out->artist, sizeof(out->artist), tmp);
+            }
+            if (!out->album[0]) {
+                tag_decode_latin1(v1 + 63u, 30u, tmp, sizeof(tmp));
+                if (tmp[0]) tag_set_or_join(out->album, sizeof(out->album), tmp);
+            }
+            if (out->year == 0u) {
+                char yb[5];
+                memcpy(yb, v1 + 93u, 4u);
+                yb[4] = '\0';
+                out->year = tag_parse_year(yb);
+            }
+            if (!out->genre[0] && v1[127] < 148u) {
+                tag_set_or_join(out->genre, sizeof(out->genre), ID3V1_GENRES[v1[127]]);
+            }
+        }
+    }
+}
+
+static void extract_flac_tags(FILE *fp, const u8 *buf, usize got, u64 file_size, MediaCodecTags *out) {
+    if (!out || got < 8u || memcmp(buf, "fLaC", 4) != 0) return;
+    u64 pos = 4u;
+    for (int blk = 0; blk < 64; ++blk) {
+        u8 bh[4];
+        if (!tag_read_span(fp, buf, got, pos, bh, 4u)) break;
+        int is_last = (bh[0] & 0x80u) != 0u;
+        u8 btype = bh[0] & 0x7Fu;
+        u32 blen = ((u32)bh[1] << 16) | ((u32)bh[2] << 8) | (u32)bh[3];
+        pos += 4u;
+        if (file_size > 0u && (u64)blen > file_size - pos) break;
+        if (btype == 4u && blen >= 8u) {
+            if (pos + (u64)blen <= (u64)got) {
+                parse_vorbis_comments(buf + (usize)pos, (usize)blen, out);
+            } else if (fp) {
+                usize cap = (blen <= 65536u) ? (usize)blen : 65536u;
+                u8 *tmp = (u8 *)malloc(cap);
+                if (tmp) {
+                    if (tag_read_span(fp, buf, got, pos, tmp, cap)) {
+                        parse_vorbis_comments(tmp, cap, out);
+                    }
+                    free(tmp);
+                }
+            }
+            break;
+        }
+        pos += (u64)blen;
+        if (is_last) break;
+    }
+}
+
+static void extract_ogg_tags(const u8 *buf, usize got, MediaCodecTags *out) {
+    if (!out || got < 64u || memcmp(buf, "OggS", 4) != 0) return;
+    /* Walk Ogg pages in the initial 64KiB buffer to assemble the \x03vorbis comment packet. */
+    usize off = 0u;
+    u8 *pkt = NULL;
+    usize pkt_len = 0u;
+    usize pkt_cap = 0u;
+    int collecting = 0;
+    for (int page = 0; page < 16 && off + 27u <= got; ++page) {
+        if (memcmp(buf + off, "OggS", 4) != 0) break;
+        u8 segs = buf[off + 26u];
+        if (off + 27u + (usize)segs > got) break;
+        const u8 *ltab = buf + off + 27u;
+        usize pay = off + 27u + (usize)segs;
+        usize pay_total = 0u;
+        for (u8 s = 0u; s < segs; ++s) pay_total += (usize)ltab[s];
+        if (pay + pay_total > got) break;
+
+        usize pcur = pay;
+        for (u8 s = 0u; s < segs; ++s) {
+            usize slen = (usize)ltab[s];
+            if (!collecting) {
+                if (slen >= 7u && memcmp(buf + pcur, "\x03vorbis", 7) == 0) {
+                    collecting = 1;
+                    pkt_cap = 16384u;
+                    pkt = (u8 *)malloc(pkt_cap);
+                    if (!pkt) return;
+                    usize copy = (slen <= pkt_cap) ? slen : pkt_cap;
+                    memcpy(pkt, buf + pcur, copy);
+                    pkt_len = copy;
+                }
+            } else if (pkt && pkt_len < pkt_cap) {
+                usize copy = (pkt_len + slen <= pkt_cap) ? slen : (pkt_cap - pkt_len);
+                memcpy(pkt + pkt_len, buf + pcur, copy);
+                pkt_len += copy;
+            }
+            pcur += slen;
+            if (collecting && slen < 255u) {
+                /* Packet complete. */
+                if (pkt && pkt_len > 7u) parse_vorbis_comments(pkt + 7u, pkt_len - 7u, out);
+                free(pkt);
+                return;
+            }
+        }
+        off = pay + pay_total;
+    }
+    if (pkt) {
+        if (pkt_len > 7u) parse_vorbis_comments(pkt + 7u, pkt_len - 7u, out);
+        free(pkt);
+    }
+}
+
+static void parse_wav_info_list(const u8 *data, usize len, MediaCodecTags *out) {
+    usize off = 0u;
+    while (off + 8u <= len) {
+        const u8 *cid = data + off;
+        u32 csz = rd_u32_le(data + off + 4u);
+        off += 8u;
+        if ((u64)csz > len - off) break;
+        char val[MEDIA_CODEC_TAG_STR_MAX];
+        tag_sanitize_utf8(data + off, (usize)csz, val, sizeof(val));
+        if (val[0]) {
+            if (memcmp(cid, "IART", 4) == 0) {
+                tag_set_or_join(out->artist, sizeof(out->artist), val);
+            } else if (memcmp(cid, "IPRD", 4) == 0) {
+                if (!out->album[0]) tag_set_or_join(out->album, sizeof(out->album), val);
+            } else if (memcmp(cid, "INAM", 4) == 0) {
+                if (!out->title[0]) tag_set_or_join(out->title, sizeof(out->title), val);
+            } else if (memcmp(cid, "IGNR", 4) == 0) {
+                if (!out->genre[0]) tag_set_or_join(out->genre, sizeof(out->genre), val);
+            } else if (memcmp(cid, "ICRD", 4) == 0) {
+                if (out->year == 0u) out->year = tag_parse_year(val);
+            } else if (memcmp(cid, "ICMT", 4) == 0) {
+                tag_extra_append(out, "comment", val);
+            } else if (memcmp(cid, "ICOP", 4) == 0) {
+                tag_extra_append(out, "copyright", val);
+            } else if (memcmp(cid, "IKEY", 4) == 0) {
+                tag_extra_append(out, "keywords", val);
+            } else if (memcmp(cid, "ISBJ", 4) == 0) {
+                tag_extra_append(out, "subject", val);
+            } else if (memcmp(cid, "ITRK", 4) == 0 || memcmp(cid, "IPRT", 4) == 0) {
+                tag_extra_append(out, "track", val);
+            } else if (memcmp(cid, "ICMP", 4) == 0) {
+                tag_extra_append(out, "composer", val);
+            } else if (memcmp(cid, "ISFT", 4) != 0 && memcmp(cid, "ITCH", 4) != 0) {
+                char k4[5] = { (char)cid[0], (char)cid[1], (char)cid[2], (char)cid[3], '\0' };
+                tag_extra_append(out, k4, val);
+            }
+        }
+        u64 step = (u64)csz + (u64)(csz & 1u);
+        if (step > len - off) break;
+        off += (usize)step;
+    }
+}
+
+static void extract_wav_tags(FILE *fp, const u8 *buf, usize got, u64 file_size, MediaCodecTags *out) {
+    if (!out || got < 12u || memcmp(buf, "RIFF", 4) != 0 || memcmp(buf + 8u, "WAVE", 4) != 0) return;
+    u64 pos = 12u;
+    u64 limit = (file_size > 0u) ? file_size : (u64)got;
+    for (int ci = 0; ci < 64 && pos + 8u <= limit; ++ci) {
+        u8 ch[8];
+        if (!tag_read_span(fp, buf, got, pos, ch, 8u)) break;
+        u32 csz = rd_u32_le(ch + 4u);
+        pos += 8u;
+        if ((u64)csz > limit - pos) break;
+        if (memcmp(ch, "LIST", 4) == 0 && csz >= 4u && csz <= 32768u) {
+            u8 ltype[4];
+            if (tag_read_span(fp, buf, got, pos, ltype, 4u) && memcmp(ltype, "INFO", 4) == 0) {
+                usize ilen = (usize)(csz - 4u);
+                if (pos + 4u + (u64)ilen <= (u64)got) {
+                    parse_wav_info_list(buf + (usize)(pos + 4u), ilen, out);
+                } else if (fp) {
+                    u8 *tmp = (u8 *)malloc(ilen);
+                    if (tmp) {
+                        if (tag_read_span(fp, buf, got, pos + 4u, tmp, ilen)) {
+                            parse_wav_info_list(tmp, ilen, out);
+                        }
+                        free(tmp);
+                    }
+                }
+            }
+        } else if ((memcmp(ch, "id3 ", 4) == 0 || memcmp(ch, "ID3 ", 4) == 0) && csz >= 10u) {
+            parse_id3v2_frames(fp, buf, got, pos, pos + (u64)csz, out);
+        }
+        u64 step = (u64)csz + (u64)(csz & 1u);
+        if (step > limit - pos) break;
+        pos += step;
+    }
+}
+
 b32 media_codec_probe_fast(const char *path, u8 fmt, u64 file_size,
                            u8 *scratch_64k,
-                           f32 *out_duration_sec, u32 *out_sample_rate, u64 *out_hash) {
+                           f32 *out_duration_sec, u32 *out_sample_rate, u64 *out_hash,
+                           MediaCodecTags *out_tags) {
     if (out_duration_sec) *out_duration_sec = 0.0f;
     if (out_sample_rate) *out_sample_rate = 48000u;
     if (out_hash) *out_hash = 0ULL;
+    if (out_tags) memset(out_tags, 0, sizeof(*out_tags));
     if (!path || !path[0] || !scratch_64k) return 0;
 
     FILE *fp = codec_fopen_rb(path);
@@ -643,29 +1443,46 @@ b32 media_codec_probe_fast(const char *path, u8 fmt, u64 file_size,
     if (got > 0u) h = fnv1a_bytes(h, scratch_64k, got);
     if (out_hash) *out_hash = h ? h : 1ULL;
 
+    u8 eff_fmt = fmt;
+    if (eff_fmt == CODEC_FMT_OGG && got > 0u && container_ogg_is_opus(scratch_64k, got)) {
+        eff_fmt = CODEC_FMT_OPUS;
+    }
+
+    /* Extract tags while scratch_64k holds the initial 64KiB (before OGG tail seek). */
+    if (out_tags && got > 0u) {
+        if (eff_fmt == CODEC_FMT_MP3)       extract_mp3_tags(fp, scratch_64k, got, file_size, out_tags);
+        else if (eff_fmt == CODEC_FMT_FLAC) extract_flac_tags(fp, scratch_64k, got, file_size, out_tags);
+        else if (eff_fmt == CODEC_FMT_OGG)  extract_ogg_tags(scratch_64k, got, out_tags);
+        else if (eff_fmt == CODEC_FMT_WAV)  extract_wav_tags(fp, scratch_64k, got, file_size, out_tags);
+    }
+
     f32 dur = 0.0f;
     u32 rate = 48000u;
     int fast_ok = 0;
-    if (fmt == CODEC_FMT_PCM) {
+    if (eff_fmt == CODEC_FMT_PCM) {
         const char *base = codec_basename(path);
         int is_f32 = (strstr(base, "f32") != NULL || strstr(base, "F32") != NULL);
         rate = is_f32 ? 48000u : 44100u;
         u64 bpf = is_f32 ? 8u : 4u;
         dur = (f32)((f64)(file_size / bpf) / (f64)rate);
         fast_ok = 1;
-    } else if (fmt == CODEC_FMT_WAV) {
+    } else if (eff_fmt == CODEC_FMT_WAV) {
         fast_ok = probe_wav_buf(scratch_64k, got, &dur, &rate);
-    } else if (fmt == CODEC_FMT_FLAC) {
+    } else if (eff_fmt == CODEC_FMT_FLAC) {
         fast_ok = probe_flac_buf(scratch_64k, got, &dur, &rate);
-    } else if (fmt == CODEC_FMT_MP3) {
+    } else if (eff_fmt == CODEC_FMT_MP3) {
         fast_ok = probe_mp3_fast(fp, scratch_64k, got, file_size, &dur, &rate);
-    } else if (fmt == CODEC_FMT_OGG) {
+    } else if (eff_fmt == CODEC_FMT_OGG) {
         fast_ok = probe_ogg_fast(fp, scratch_64k, got, file_size, &dur, &rate);
+    } else if (eff_fmt == CODEC_FMT_OPUS || eff_fmt == CODEC_FMT_MP4 || eff_fmt == CODEC_FMT_WEBM) {
+        fast_ok = container_probe_fast(path, eff_fmt, fp, scratch_64k, got, file_size, &dur, &rate, out_tags);
+    } else if (eff_fmt == CODEC_FMT_MIDI) {
+        fast_ok = midi_probe_fast(scratch_64k, got, fp, file_size, &dur, &rate, out_tags);
     }
     fclose(fp);
 
     if (!fast_ok) {
-        if (!media_codec_probe(path, fmt, &dur, &rate)) return 0;
+        if (!media_codec_probe(path, eff_fmt, &dur, &rate)) return 0;
     }
     if (out_duration_sec) *out_duration_sec = dur;
     if (out_sample_rate) *out_sample_rate = rate;
@@ -713,6 +1530,28 @@ MediaDecoder *media_codec_open(const char *path, u8 fmt, f32 *out_duration_sec, 
         d->src_channels = d->mp3.channels;
         d->total_src_frames = drmp3_get_pcm_frame_count(&d->mp3);
     } else if (fmt == CODEC_FMT_OGG) {
+        /* Peek first 64 bytes: if Ogg stream is OpusHead, route to Opus container decoder. */
+        u8 hdr[64];
+        usize hgot = 0u;
+        FILE *pfp = codec_fopen_rb(path);
+        if (pfp) {
+            hgot = fread(hdr, 1, sizeof(hdr), pfp);
+            fclose(pfp);
+        }
+        if (hgot > 0u && container_ogg_is_opus(hdr, hgot)) {
+            f32 cdur = 0.0f;
+            u32 crate = 48000u;
+            d->cont = container_decoder_open(path, CONTAINER_FMT_OPUS, &cdur, &crate);
+            if (!d->cont) { free(d); return NULL; }
+            d->fmt = CODEC_FMT_OPUS;
+            d->src_rate = CODEC_OUT_RATE;
+            d->src_channels = 2u;
+            d->duration_sec = cdur;
+            d->total_src_frames = (u64)((f64)cdur * (f64)CODEC_OUT_RATE);
+            if (out_duration_sec) *out_duration_sec = d->duration_sec;
+            if (out_sample_rate) *out_sample_rate = crate > 0u ? crate : CODEC_OUT_RATE;
+            return d;
+        }
         int err = 0;
         d->ogg = codec_ogg_open(path, &err);
         if (!d->ogg) { free(d); return NULL; }
@@ -725,6 +1564,30 @@ MediaDecoder *media_codec_open(const char *path, u8 fmt, f32 *out_duration_sec, 
         d->src_rate = info.sample_rate > 0 ? info.sample_rate : 44100u;
         d->src_channels = (u32)info.channels;
         d->total_src_frames = (u64)stb_vorbis_stream_length_in_samples(d->ogg);
+    } else if (fmt == CODEC_FMT_OPUS || fmt == CODEC_FMT_MP4 || fmt == CODEC_FMT_WEBM) {
+        f32 cdur = 0.0f;
+        u32 crate = 48000u;
+        d->cont = container_decoder_open(path, fmt, &cdur, &crate);
+        if (!d->cont) { free(d); return NULL; }
+        d->src_rate = CODEC_OUT_RATE;
+        d->src_channels = 2u;
+        d->duration_sec = cdur;
+        d->total_src_frames = (u64)((f64)cdur * (f64)CODEC_OUT_RATE);
+        if (out_duration_sec) *out_duration_sec = d->duration_sec;
+        if (out_sample_rate) *out_sample_rate = crate > 0u ? crate : CODEC_OUT_RATE;
+        return d;
+    } else if (fmt == CODEC_FMT_MIDI) {
+        f32 mdur = 0.0f;
+        u32 mrate = 49716u;
+        d->midi = midi_decoder_open(path, &mdur, &mrate);
+        if (!d->midi) { free(d); return NULL; }
+        d->src_rate = CODEC_OUT_RATE;
+        d->src_channels = 2u;
+        d->duration_sec = mdur;
+        d->total_src_frames = (u64)((f64)mdur * (f64)CODEC_OUT_RATE);
+        if (out_duration_sec) *out_duration_sec = d->duration_sec;
+        if (out_sample_rate) *out_sample_rate = mrate > 0u ? mrate : CODEC_OUT_RATE;
+        return d;
     } else if (fmt == CODEC_FMT_PCM) {
         if (!probe_pcm_file(path, &d->total_src_frames, &d->src_rate, &d->pcm_is_f32)) {
             free(d);
@@ -759,6 +1622,18 @@ static i32 decode_raw_stereo(MediaDecoder *d, f32 *dst, i32 max_frames) {
     }
     if (max_frames > buf_frames) max_frames = buf_frames;
 
+    if (d->fmt == CODEC_FMT_MIDI && d->midi) {
+        i32 got = midi_decoder_read_48k_stereo(d->midi, dst, max_frames);
+        if (got <= 0) d->eof = 1;
+        else d->cur_src_frame += (u64)got;
+        return got;
+    }
+    if ((d->fmt == CODEC_FMT_OPUS || d->fmt == CODEC_FMT_MP4 || d->fmt == CODEC_FMT_WEBM) && d->cont) {
+        i32 got = container_decoder_read_48k_stereo(d->cont, dst, max_frames);
+        if (got <= 0) d->eof = 1;
+        else d->cur_src_frame += (u64)got;
+        return got;
+    }
     i32 got = 0;
     if (d->fmt == CODEC_FMT_WAV) {
         got = (i32)drwav_read_pcm_frames_f32(&d->wav, (drwav_uint64)max_frames, tmp);
@@ -862,6 +1737,22 @@ b32 media_codec_seek_sec(MediaDecoder *d, f32 pos_sec) {
     if (!d) return 0;
     if (pos_sec < 0.0f) pos_sec = 0.0f;
     if (d->duration_sec > 0.0f && pos_sec > d->duration_sec) pos_sec = d->duration_sec;
+    if (d->fmt == CODEC_FMT_MIDI && d->midi) {
+        b32 ok = midi_decoder_seek_sec(d->midi, pos_sec);
+        if (ok) {
+            d->cur_src_frame = (u64)((f64)pos_sec * (f64)CODEC_OUT_RATE);
+            d->eof = 0;
+        }
+        return ok;
+    }
+    if ((d->fmt == CODEC_FMT_OPUS || d->fmt == CODEC_FMT_MP4 || d->fmt == CODEC_FMT_WEBM) && d->cont) {
+        b32 ok = container_decoder_seek_sec(d->cont, pos_sec);
+        if (ok) {
+            d->cur_src_frame = (u64)((f64)pos_sec * (f64)CODEC_OUT_RATE);
+            d->eof = 0;
+        }
+        return ok;
+    }
     u64 target = (u64)((f64)pos_sec * (f64)d->src_rate);
     if (d->total_src_frames > 0 && target > d->total_src_frames) target = d->total_src_frames;
 
@@ -938,7 +1829,12 @@ i32 media_codec_read_48k_stereo(MediaDecoder *d, f32 *out_stereo, i32 out_frames
 }
 
 f32 media_codec_position_sec(const MediaDecoder *d) {
-    if (!d || d->src_rate == 0) return 0.0f;
+    if (!d) return 0.0f;
+    if (d->fmt == CODEC_FMT_MIDI && d->midi) return midi_decoder_position_sec(d->midi);
+    if ((d->fmt == CODEC_FMT_OPUS || d->fmt == CODEC_FMT_MP4 || d->fmt == CODEC_FMT_WEBM) && d->cont) {
+        return container_decoder_position_sec(d->cont);
+    }
+    if (d->src_rate == 0) return 0.0f;
     f64 buffered = (f64)d->src_len - d->src_cursor;
     if (buffered < 0.0) buffered = 0.0;
     f64 cur = (f64)d->cur_src_frame - buffered;
@@ -952,6 +1848,10 @@ void media_codec_close(MediaDecoder *d) {
     else if (d->fmt == CODEC_FMT_FLAC && d->flac) drflac_close(d->flac);
     else if (d->fmt == CODEC_FMT_MP3) drmp3_uninit(&d->mp3);
     else if (d->fmt == CODEC_FMT_OGG && d->ogg) stb_vorbis_close(d->ogg);
+    else if (d->fmt == CODEC_FMT_MIDI && d->midi) midi_decoder_close(d->midi);
+    else if ((d->fmt == CODEC_FMT_OPUS || d->fmt == CODEC_FMT_MP4 || d->fmt == CODEC_FMT_WEBM) && d->cont) {
+        container_decoder_close(d->cont);
+    }
     else if (d->fmt == CODEC_FMT_PCM && d->pcm_fp) fclose(d->pcm_fp);
     if (d->owned_fp) fclose(d->owned_fp);
     free(d);
@@ -979,15 +1879,14 @@ static u8 amp_to_u8_curved(f32 norm_amp) {
     return (u8)v;
 }
 
-b32 media_codec_find_lead_silence(const char *path, u8 fmt,
-                                  f32 rms_thresh, f32 margin_sec, f32 min_silence_sec,
-                                  f32 *out_auto_start) {
+b32 media_codec_find_lead_silence_on(MediaDecoder *d,
+                                     f32 rms_thresh, f32 margin_sec, f32 min_silence_sec,
+                                     f32 *out_auto_start) {
     if (out_auto_start) *out_auto_start = 0.0f;
-    f32 dur = 0.0f;
-    u32 sr = 48000u;
-    MediaDecoder *d = media_codec_open(path, fmt, &dur, &sr);
     if (!d) return 0;
-    if (sr == 0u) sr = 48000u;
+    /* decode_raw_stereo() outputs at d->src_rate (48000 Hz for MIDI/Opus/MP4/WebM). */
+    u32 sr = d->src_rate > 0u ? d->src_rate : 48000u;
+    f32 dur = d->duration_sec;
 
     f32 buf[CODEC_SRC_BUF_FRAMES * 2];
     u64 max_frames = (u64)sr * 60u; /* cap prefix probe to 60s */
@@ -1002,13 +1901,12 @@ b32 media_codec_find_lead_silence(const char *path, u8 fmt,
         }
         seen += (u64)got;
     }
-    media_codec_close(d);
 
     if (found && out_auto_start) {
         f32 lead_sec = (f32)((f64)seen / (f64)sr);
         if (lead_sec > min_silence_sec) {
             f32 trim = lead_sec - margin_sec;
-            if (trim > 0.05f && (dur <= 0.0f || trim < dur - 0.25f)) {
+            if (trim > 0.05f && (dur <= 0.0f || trim < dur - 0.35f)) {
                 *out_auto_start = trim;
             }
         }
@@ -1016,10 +1914,24 @@ b32 media_codec_find_lead_silence(const char *path, u8 fmt,
     return 1;
 }
 
-b32 media_codec_analyze(const char *path, u8 fmt,
-                        u8 *out_peak, u8 *out_rms, u8 *out_freq, i32 bin_count,
-                        f32 rms_thresh, f32 margin_sec, f32 min_silence_sec,
-                        u8 *out_thresh_u8, f32 *out_auto_start, f32 *out_auto_end) {
+b32 media_codec_find_lead_silence(const char *path, u8 fmt,
+                                  f32 rms_thresh, f32 margin_sec, f32 min_silence_sec,
+                                  f32 *out_auto_start) {
+    if (out_auto_start) *out_auto_start = 0.0f;
+    f32 dur = 0.0f;
+    u32 sr = 48000u;
+    MediaDecoder *d = media_codec_open(path, fmt, &dur, &sr);
+    if (!d) return 0;
+    b32 ok = media_codec_find_lead_silence_on(d, rms_thresh, margin_sec, min_silence_sec, out_auto_start);
+    media_codec_close(d);
+    return ok;
+}
+
+b32 media_codec_analyze_ex(const char *path, u8 fmt,
+                           u8 *out_peak, u8 *out_rms, u8 *out_freq, i32 bin_count,
+                           f32 rms_thresh, f32 margin_sec, f32 min_silence_sec,
+                           u8 *out_thresh_u8, f32 *out_auto_start, f32 *out_auto_end,
+                           const volatile u32 *cancel_gen, u32 expected_gen) {
     if (out_auto_start) *out_auto_start = 0.0f;
     if (out_auto_end) *out_auto_end = 0.0f;
     if (out_thresh_u8) *out_thresh_u8 = 0u;
@@ -1027,13 +1939,21 @@ b32 media_codec_analyze(const char *path, u8 fmt,
     if (out_rms  && bin_count > 0) memset(out_rms,  0, (size_t)bin_count);
     if (out_freq && bin_count > 0) memset(out_freq, 128, (size_t)bin_count);
 
+    if (cancel_gen && __atomic_load_n(cancel_gen, __ATOMIC_ACQUIRE) != expected_gen) {
+        return 0;
+    }
+
     f32 dur = 0.0f;
-    u32 sr = 48000u;
-    MediaDecoder *d = media_codec_open(path, fmt, &dur, &sr);
+    u32 native_sr = 48000u;
+    MediaDecoder *d = media_codec_open(path, fmt, &dur, &native_sr);
     if (!d) return 0;
-    if (sr == 0u) sr = 48000u;
+    /* decode_raw_stereo() outputs at d->src_rate (48000 Hz for MIDI/Opus/MP4/WebM). */
+    u32 sr = d->src_rate > 0u ? d->src_rate : (native_sr > 0u ? native_sr : 48000u);
 
     u64 total_est = d->total_src_frames;
+    if (total_est == 0u && dur > 0.0f) {
+        total_est = (u64)((f64)dur * (f64)sr);
+    }
     f32 *bin_peak = NULL;
     f64 *bin_sq   = NULL;
     f64 *bin_low  = NULL;
@@ -1058,12 +1978,20 @@ b32 media_codec_analyze(const char *path, u8 fmt,
 
     f32 buf[CODEC_SRC_BUF_FRAMES * 2];
     u64 frame_pos = 0;
+    u64 max_analyze_frames = (u64)sr * 3600u; /* safety cap: 1 hour max prevents runaway/corrupt hangs */
     u64 first_audible = 0;
     u64 last_audible = 0;
     b32 any_audible = 0;
+    b32 cancelled = 0;
     f32 global_peak = 0.0f;
+    u32 blk_count = 0u;
 
-    for (;;) {
+    while (frame_pos < max_analyze_frames) {
+        if (cancel_gen && ((blk_count++ & 15u) == 0u) &&
+            __atomic_load_n(cancel_gen, __ATOMIC_ACQUIRE) != expected_gen) {
+            cancelled = 1;
+            break;
+        }
         i32 got = decode_raw_stereo(d, buf, CODEC_SRC_BUF_FRAMES);
         if (got <= 0) break;
         f32 block_rms = stereo_block_rms(buf, got);
@@ -1109,6 +2037,16 @@ b32 media_codec_analyze(const char *path, u8 fmt,
 
     f32 actual_dur = (frame_pos > 0u) ? (f32)((f64)frame_pos / (f64)sr) : dur;
     media_codec_close(d);
+
+    if (cancelled) {
+        free(bin_peak);
+        free(bin_sq);
+        free(bin_low);
+        free(bin_mid);
+        free(bin_high);
+        free(bin_n);
+        return 0;
+    }
 
     f32 norm_ref = global_peak > 0.05f ? global_peak : 1.0f;
     if (out_thresh_u8) *out_thresh_u8 = amp_to_u8_curved(rms_thresh / norm_ref);
@@ -1162,4 +2100,14 @@ b32 media_codec_analyze(const char *path, u8 fmt,
         if (out_auto_end) *out_auto_end = ce;
     }
     return 1;
+}
+
+b32 media_codec_analyze(const char *path, u8 fmt,
+                        u8 *out_peak, u8 *out_rms, u8 *out_freq, i32 bin_count,
+                        f32 rms_thresh, f32 margin_sec, f32 min_silence_sec,
+                        u8 *out_thresh_u8, f32 *out_auto_start, f32 *out_auto_end) {
+    return media_codec_analyze_ex(path, fmt, out_peak, out_rms, out_freq, bin_count,
+                                  rms_thresh, margin_sec, min_silence_sec,
+                                  out_thresh_u8, out_auto_start, out_auto_end,
+                                  NULL, 0u);
 }

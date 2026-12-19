@@ -70,7 +70,12 @@ u8 media_detect_audio_format(const char *name) {
     if (media_cstr_ends_with_ci(name, ".mp3"))  return MEDIA_FMT_MP3;
     if (media_cstr_ends_with_ci(name, ".flac")) return MEDIA_FMT_FLAC;
     if (media_cstr_ends_with_ci(name, ".wav"))  return MEDIA_FMT_WAV;
-    if (media_cstr_ends_with_ci(name, ".ogg"))  return MEDIA_FMT_OGG;
+    if (media_cstr_ends_with_ci(name, ".ogg") || media_cstr_ends_with_ci(name, ".oga")) return MEDIA_FMT_OGG;
+    if (media_cstr_ends_with_ci(name, ".opus")) return MEDIA_FMT_OPUS;
+    if (media_cstr_ends_with_ci(name, ".m4a") || media_cstr_ends_with_ci(name, ".mp4")) return MEDIA_FMT_MP4;
+    if (media_cstr_ends_with_ci(name, ".webm") || media_cstr_ends_with_ci(name, ".weba") ||
+        media_cstr_ends_with_ci(name, ".mka"))  return MEDIA_FMT_WEBM;
+    if (media_cstr_ends_with_ci(name, ".mid") || media_cstr_ends_with_ci(name, ".midi")) return MEDIA_FMT_MIDI;
     if (media_cstr_ends_with_ci(name, ".pcm") || media_cstr_ends_with_ci(name, ".raw") ||
         media_cstr_ends_with_ci(name, ".f32"))  return MEDIA_FMT_PCM;
     return MEDIA_FMT_UNKNOWN;
@@ -100,6 +105,162 @@ u32 media_next_rng_u32(void) {
     return x;
 }
 
+/* ---- Tag & Column Helpers ---- */
+void media_free_track_tags(TrackItem *t) {
+    if (!t) return;
+    os_mem_free(t->artist);
+    os_mem_free(t->album);
+    os_mem_free(t->title);
+    os_mem_free(t->genre);
+    os_mem_free(t->extra_tags);
+    t->artist = NULL;
+    t->album = NULL;
+    t->title = NULL;
+    t->genre = NULL;
+    t->extra_tags = NULL;
+    t->year = 0u;
+}
+
+void media_apply_track_tags(TrackItem *t, const MediaCodecTags *tags) {
+    if (!t) return;
+    media_free_track_tags(t);
+    if (!tags) return;
+    if (tags->artist[0])     t->artist     = os_strdup(tags->artist);
+    if (tags->album[0])      t->album      = os_strdup(tags->album);
+    if (tags->title[0])      t->title      = os_strdup(tags->title);
+    if (tags->genre[0])      t->genre      = os_strdup(tags->genre);
+    if (tags->extra_tags[0]) t->extra_tags = os_strdup(tags->extra_tags);
+    t->year = tags->year;
+}
+
+void media_copy_track_tags(TrackItem *dst, const TrackItem *src) {
+    if (!dst) return;
+    media_free_track_tags(dst);
+    if (!src) return;
+    if (src->artist && src->artist[0])         dst->artist     = os_strdup(src->artist);
+    if (src->album && src->album[0])           dst->album      = os_strdup(src->album);
+    if (src->title && src->title[0])           dst->title      = os_strdup(src->title);
+    if (src->genre && src->genre[0])           dst->genre      = os_strdup(src->genre);
+    if (src->extra_tags && src->extra_tags[0]) dst->extra_tags = os_strdup(src->extra_tags);
+    dst->year = src->year;
+}
+
+b32 media_extra_tag_lookup(const char *extra_tags, const char *key, char *out, usize cap) {
+    if (out && cap > 0u) out[0] = '\0';
+    if (!extra_tags || !extra_tags[0] || !key || !key[0]) return 0;
+    usize klen = (usize)cstr_len(key);
+    const char *p = extra_tags;
+    while (*p) {
+        const char *sep = cstr_find_char(p, '\x1f');
+        const char *end = sep ? sep : (p + cstr_len(p));
+        const char *eq = cstr_find_char(p, '=');
+        if (eq && eq < end && (usize)(eq - p) == klen) {
+            b32 eq_ci = 1;
+            for (usize i = 0u; i < klen; ++i) {
+                if (ascii_lower((u8)p[i]) != ascii_lower((u8)key[i])) {
+                    eq_ci = 0;
+                    break;
+                }
+            }
+            if (eq_ci) {
+                const char *vstart = eq + 1;
+                usize vlen = (usize)(end - vstart);
+                if (out && cap > 0u) {
+                    usize copy = (vlen < cap - 1u) ? vlen : (cap - 1u);
+                    if (copy > 0u) MemoryCopy(out, vstart, copy);
+                    out[copy] = '\0';
+                }
+                return vlen > 0u ? 1 : 0;
+            }
+        }
+        if (!sep) break;
+        p = sep + 1;
+    }
+    return 0;
+}
+
+void media_rebuild_custom_tag_keys_locked(void) {
+    typedef struct {
+        char key[MEDIA_CUSTOM_KEY_MAX];
+        u32  count;
+    } KeyCount;
+    enum { KEY_TALLY_MAX = 64 };
+    KeyCount tally[KEY_TALLY_MAX];
+    u32 nkeys = 0u;
+
+    for (u32 i = 0u; i < g_media.track_count; ++i) {
+        const char *ex = g_media.tracks[i].extra_tags;
+        if (!ex || !ex[0]) continue;
+        const char *p = ex;
+        while (*p) {
+            const char *sep = cstr_find_char(p, '\x1f');
+            const char *end = sep ? sep : (p + cstr_len(p));
+            const char *eq = cstr_find_char(p, '=');
+            if (eq && eq > p && eq < end) {
+                usize klen = (usize)(eq - p);
+                if (klen > 0u && klen < MEDIA_CUSTOM_KEY_MAX) {
+                    char kbuf[MEDIA_CUSTOM_KEY_MAX];
+                    MemoryCopy(kbuf, p, klen);
+                    kbuf[klen] = '\0';
+                    i32 hit = -1;
+                    for (u32 k = 0u; k < nkeys; ++k) {
+                        if (cstr_eq(tally[k].key, kbuf)) {
+                            hit = (i32)k;
+                            break;
+                        }
+                    }
+                    if (hit >= 0) {
+                        tally[hit].count++;
+                    } else if (nkeys < KEY_TALLY_MAX) {
+                        s8_copy_z(s8_from_cstr(kbuf), tally[nkeys].key, sizeof(tally[nkeys].key));
+                        tally[nkeys].count = 1u;
+                        nkeys++;
+                    }
+                }
+            }
+            if (!sep) break;
+            p = sep + 1;
+        }
+    }
+
+    /* Insertion-sort keys by frequency desc, then alphabetical asc. */
+    for (u32 i = 1u; i < nkeys; ++i) {
+        KeyCount cur = tally[i];
+        u32 j = i;
+        while (j > 0u &&
+               (tally[j - 1u].count < cur.count ||
+                (tally[j - 1u].count == cur.count && media_cstr_cmp_ci(tally[j - 1u].key, cur.key) > 0))) {
+            tally[j] = tally[j - 1u];
+            j--;
+        }
+        tally[j] = cur;
+    }
+
+    u32 out_n = Min(nkeys, (u32)MEDIA_CUSTOM_KEYS_CAP);
+    g_media.custom_tag_key_count = out_n;
+    for (u32 i = 0u; i < out_n; ++i) {
+        s8_copy_z(s8_from_cstr(tally[i].key), g_media.custom_tag_keys[i], sizeof(g_media.custom_tag_keys[i]));
+    }
+    for (u32 i = out_n; i < (u32)MEDIA_CUSTOM_KEYS_CAP; ++i) {
+        g_media.custom_tag_keys[i][0] = '\0';
+    }
+}
+
+void media_init_default_columns_locked(void) {
+    g_media.col_mask = MEDIA_COL_DEFAULT;
+    g_media.col_date_mode = 0;
+    g_media.custom_col_key[0] = '\0';
+    g_media.col_widths[MEDIA_COL_IDX_PL_LEN] = 64.0f;
+    g_media.col_widths[MEDIA_COL_IDX_ARTIST] = 136.0f;
+    g_media.col_widths[MEDIA_COL_IDX_ALBUM]  = 144.0f;
+    g_media.col_widths[MEDIA_COL_IDX_TITLE]  = 160.0f;
+    g_media.col_widths[MEDIA_COL_IDX_GENRE]  = 96.0f;
+    g_media.col_widths[MEDIA_COL_IDX_YEAR]   = 56.0f;
+    g_media.col_widths[MEDIA_COL_IDX_LENGTH] = 70.0f;
+    g_media.col_widths[MEDIA_COL_IDX_DATE]   = 114.0f;
+    g_media.col_widths[MEDIA_COL_IDX_CUSTOM] = 110.0f;
+}
+
 /* ---- Dynamic Free Helpers ---- */
 void media_free_track_array(TrackItem *arr, u32 count) {
     if (!arr) return;
@@ -107,6 +268,7 @@ void media_free_track_array(TrackItem *arr, u32 count) {
         os_mem_free(arr[i].name);
         os_mem_free(arr[i].relpath);
         os_mem_free(arr[i].wave);
+        media_free_track_tags(&arr[i]);
     }
     os_mem_free(arr);
 }
@@ -451,7 +613,8 @@ b32 media_basename_eq(const char *a, const char *b) {
 /* Heal an existing missing TrackItem in-place if a live file matches by content_hash or (basename + size). */
 i32 media_heal_moved_track_locked(const char *rel_or_abs, b32 is_ext, const char *name,
                                          u64 file_size, i64 ctime_sec, i64 mtime_sec,
-                                         f32 dur, u32 rate, u64 hash, u8 fmt) {
+                                         f32 dur, u32 rate, u64 hash, u8 fmt,
+                                         const MediaCodecTags *tags) {
     if (!rel_or_abs || !rel_or_abs[0]) return -1;
     i32 match = -1;
     if (hash != 0ULL) {
@@ -500,6 +663,7 @@ i32 media_heal_moved_track_locked(const char *rel_or_abs, b32 is_ext, const char
     }
     if (rate > 0u) t->sample_rate = rate;
     if (hash != 0ULL) t->content_hash = hash;
+    if (tags) media_apply_track_tags(t, tags);
     t->meta_ready = 1u;
 
     if (old_rel[0] && !media_path_eq(old_rel, rel_or_abs)) {
@@ -549,6 +713,7 @@ b32 media_dedupe_missing_external_against_live_locked(void) {
             os_mem_free(m->name);
             os_mem_free(m->relpath);
             os_mem_free(m->wave);
+            media_free_track_tags(m);
             if (g_media.active_track_id == (i32)i) next_active = -1;
             healed = 1;
         } else {
@@ -658,7 +823,9 @@ b32 media_rebind_playlist_ids_locked(void) {
         if (g_media.playlist[i].relpath != before) healed = 1;
         if (g_media.playlist[i].track_id >= 0 &&
             g_media.tracks[g_media.playlist[i].track_id].content_hash != 0ULL) {
-            g_media.playlist[i].content_hash = g_media.tracks[g_media.playlist[i].track_id].content_hash;
+            u64 nh = g_media.tracks[g_media.playlist[i].track_id].content_hash;
+            if (g_media.playlist[i].content_hash != 0ULL && g_media.playlist[i].content_hash != nh) healed = 1;
+            g_media.playlist[i].content_hash = nh;
         }
     }
     for (u32 i = 0; i < g_media.crop_count; ++i) {
@@ -670,7 +837,9 @@ b32 media_rebind_playlist_ids_locked(void) {
         if (g_media.crops[i].relpath != before) healed = 1;
         if (tid >= 0) {
             if (g_media.tracks[tid].content_hash != 0ULL) {
-                g_media.crops[i].content_hash = g_media.tracks[tid].content_hash;
+                u64 nh = g_media.tracks[tid].content_hash;
+                if (g_media.crops[i].content_hash != 0ULL && g_media.crops[i].content_hash != nh) healed = 1;
+                g_media.crops[i].content_hash = nh;
             }
         }
     }
@@ -678,23 +847,243 @@ b32 media_rebind_playlist_ids_locked(void) {
     return healed;
 }
 
+/* ---- Tag-Aware Filter Query Matcher ----
+ * Supports whitespace-separated AND terms, "quoted phrases", -negation,
+ * standard field prefixes (artist:/author:/a:, album:, title:, genre:, year:YYYY[-YYYY],
+ * name:/file:, missing:<field>), and arbitrary extended/custom <key>:<value> queries.
+ * Plain terms (no prefix) match filename, relpath, all 5 standard tags, and custom tags. */
+static b32 filter_year_matches(u16 year, const char *val) {
+    if (!val || !val[0]) return year == 0u;
+    if (year == 0u) return 0;
+    s8 sv = s8_from_cstr(val);
+    if (sv.len >= 2 && sv.data[0] == '>' && sv.data[1] == '=') {
+        i64 lo = 0;
+        return s8_parse_i64(s8_from_parts(sv.data + 2, sv.len - 2), &lo) && (i64)year >= lo;
+    }
+    if (sv.len >= 2 && sv.data[0] == '<' && sv.data[1] == '=') {
+        i64 hi = 0;
+        return s8_parse_i64(s8_from_parts(sv.data + 2, sv.len - 2), &hi) && (i64)year <= hi;
+    }
+    s8_cut_result rng = s8_cut(sv, '-');
+    if (rng.ok) {
+        i64 lo = 0;
+        i64 hi = 9999;
+        b32 has_lo = (rng.head.len > 0) ? s8_parse_i64(rng.head, &lo) : 1;
+        b32 has_hi = (rng.tail.len > 0) ? s8_parse_i64(rng.tail, &hi) : 1;
+        if (has_lo && has_hi) return (i64)year >= lo && (i64)year <= hi;
+    }
+    i64 exact = 0;
+    if (s8_parse_i64(sv, &exact)) return (i64)year == exact;
+    char ybuf[12];
+    cstr_fmt(ybuf, sizeof(ybuf), "%u", (u32)year);
+    return media_cstr_contains_ci(ybuf, val) ? 1 : 0;
+}
+
+static b32 filter_field_is_empty(const TrackItem *t, const char *field) {
+    if (!field || !field[0]) return 0;
+    if (media_cstr_cmp_ci(field, "artist") == 0 || media_cstr_cmp_ci(field, "author") == 0 ||
+        media_cstr_cmp_ci(field, "a") == 0) {
+        return (!t->artist || !t->artist[0]) ? 1 : 0;
+    }
+    if (media_cstr_cmp_ci(field, "album") == 0) return (!t->album || !t->album[0]) ? 1 : 0;
+    if (media_cstr_cmp_ci(field, "title") == 0) return (!t->title || !t->title[0]) ? 1 : 0;
+    if (media_cstr_cmp_ci(field, "genre") == 0) return (!t->genre || !t->genre[0]) ? 1 : 0;
+    if (media_cstr_cmp_ci(field, "year") == 0)  return (t->year == 0u) ? 1 : 0;
+    if (media_cstr_cmp_ci(field, "tags") == 0) {
+        return ((!t->artist || !t->artist[0]) && (!t->album || !t->album[0]) &&
+                (!t->title || !t->title[0]) && (!t->genre || !t->genre[0]) &&
+                t->year == 0u && (!t->extra_tags || !t->extra_tags[0])) ? 1 : 0;
+    }
+    return !media_extra_tag_lookup(t->extra_tags, field, NULL, 0u);
+}
+
+static b32 filter_term_matches(const TrackItem *t, const char *key, b32 has_key,
+                               const char *val, b32 empty_quoted) {
+    if (has_key) {
+        if (media_cstr_cmp_ci(key, "missing") == 0 || media_cstr_cmp_ci(key, "no") == 0) {
+            return filter_field_is_empty(t, val);
+        }
+        if (empty_quoted) {
+            return filter_field_is_empty(t, key);
+        }
+        if (!val[0]) return 1;
+        if (media_cstr_cmp_ci(key, "artist") == 0 || media_cstr_cmp_ci(key, "author") == 0 ||
+            media_cstr_cmp_ci(key, "a") == 0) {
+            return (t->artist && media_cstr_contains_ci(t->artist, val)) ? 1 : 0;
+        }
+        if (media_cstr_cmp_ci(key, "album") == 0) {
+            return (t->album && media_cstr_contains_ci(t->album, val)) ? 1 : 0;
+        }
+        if (media_cstr_cmp_ci(key, "title") == 0) {
+            return (t->title && media_cstr_contains_ci(t->title, val)) ? 1 : 0;
+        }
+        if (media_cstr_cmp_ci(key, "genre") == 0) {
+            return (t->genre && media_cstr_contains_ci(t->genre, val)) ? 1 : 0;
+        }
+        if (media_cstr_cmp_ci(key, "year") == 0) {
+            return filter_year_matches(t->year, val);
+        }
+        if (media_cstr_cmp_ci(key, "name") == 0 || media_cstr_cmp_ci(key, "file") == 0) {
+            return (media_cstr_contains_ci(t->name, val) || media_cstr_contains_ci(t->relpath, val)) ? 1 : 0;
+        }
+        /* Arbitrary extended/custom tag key lookup (e.g., mood:chill, composer:bach, bpm:120). */
+        char ex_val[MEDIA_TAG_STR_MAX];
+        if (!media_extra_tag_lookup(t->extra_tags, key, ex_val, sizeof(ex_val))) return 0;
+        if (val[0] == '*' && val[1] == '\0') return ex_val[0] != '\0';
+        return media_cstr_contains_ci(ex_val, val) ? 1 : 0;
+    }
+    if (!val[0]) return 1;
+    if (media_cstr_contains_ci(t->name, val)) return 1;
+    if (media_cstr_contains_ci(t->relpath, val)) return 1;
+    if (t->artist && media_cstr_contains_ci(t->artist, val)) return 1;
+    if (t->album && media_cstr_contains_ci(t->album, val)) return 1;
+    if (t->title && media_cstr_contains_ci(t->title, val)) return 1;
+    if (t->genre && media_cstr_contains_ci(t->genre, val)) return 1;
+    if (t->year > 0u) {
+        char ybuf[12];
+        cstr_fmt(ybuf, sizeof(ybuf), "%u", (u32)t->year);
+        if (media_cstr_contains_ci(ybuf, val)) return 1;
+    }
+    if (t->extra_tags && media_cstr_contains_ci(t->extra_tags, val)) return 1;
+    return 0;
+}
+
+static b32 media_track_matches_filter(const TrackItem *t, const char *q) {
+    if (!q || !q[0]) return 1;
+    const char *p = q;
+    while (*p) {
+        while (*p == ' ' || *p == '\t') p++;
+        if (!*p) break;
+        b32 neg = 0;
+        if (*p == '-' && p[1] && p[1] != ' ' && p[1] != '\t') {
+            neg = 1;
+            p++;
+        }
+        char key[32];
+        char val[128];
+        key[0] = '\0';
+        val[0] = '\0';
+        b32 has_key = 0;
+        b32 empty_quoted = 0;
+
+        /* Check for field: prefix before quotes or spaces. */
+        const char *scan = p;
+        while (*scan && *scan != ' ' && *scan != '\t' && *scan != ':' &&
+               *scan != '"' && *scan != '\'') {
+            scan++;
+        }
+        if (*scan == ':' && scan > p && (usize)(scan - p) < sizeof(key)) {
+            usize kl = (usize)(scan - p);
+            MemoryCopy(key, p, kl);
+            key[kl] = '\0';
+            has_key = 1;
+            p = scan + 1;
+        }
+        if (*p == '"' || *p == '\'') {
+            char qch = *p++;
+            usize vw = 0u;
+            while (*p && *p != qch) {
+                if (*p == '\\' && (p[1] == qch || p[1] == '\\')) {
+                    p++;
+                }
+                if (vw + 1u < sizeof(val)) {
+                    val[vw++] = *p;
+                }
+                p++;
+            }
+            val[vw] = '\0';
+            b32 closed = (*p == qch) ? 1 : 0;
+            if (closed) p++;
+            if (vw == 0u && closed) empty_quoted = 1;
+        } else {
+            usize vw = 0u;
+            while (*p && *p != ' ' && *p != '\t') {
+                if (vw + 1u < sizeof(val)) {
+                    val[vw++] = *p;
+                }
+                p++;
+            }
+            val[vw] = '\0';
+        }
+        b32 hit = filter_term_matches(t, key, has_key, val, empty_quoted);
+        if (neg) hit = !hit;
+        if (!hit) return 0;
+    }
+    return 1;
+}
+
 /* ---- Iterative Heapsort (O(N log N), zero recursion, handles 100,000+ tracks) ---- */
+static int track_cmp_tag_str(const char *sa, const char *sb, b32 desc) {
+    b32 ea = (!sa || !sa[0]) ? 1 : 0;
+    b32 eb = (!sb || !sb[0]) ? 1 : 0;
+    /* Keep untagged tracks pinned at the bottom in both ascending and descending sort. */
+    if (ea != eb) return ea ? 1 : -1;
+    if (ea && eb) return 0;
+    int c = media_cstr_cmp_ci(sa, sb);
+    return desc ? -c : c;
+}
+
 static int track_cmp_locked(u32 ia, u32 ib) {
     const TrackItem *a = &g_media.tracks[ia];
     const TrackItem *b = &g_media.tracks[ib];
+    u32 sc = g_media.sort_col;
+    b32 desc = g_media.sort_desc;
+
+    if (sc == MEDIA_SORT_ARTIST) {
+        int c = track_cmp_tag_str(a->artist, b->artist, desc);
+        if (c != 0) return c;
+        c = track_cmp_tag_str(a->album, b->album, 0);
+        if (c != 0) return c;
+        return media_cstr_cmp_ci(a->name, b->name);
+    }
+    if (sc == MEDIA_SORT_ALBUM) {
+        int c = track_cmp_tag_str(a->album, b->album, desc);
+        if (c != 0) return c;
+        return media_cstr_cmp_ci(a->name, b->name);
+    }
+    if (sc == MEDIA_SORT_TITLE) {
+        int c = track_cmp_tag_str(a->title, b->title, desc);
+        if (c != 0) return c;
+        return media_cstr_cmp_ci(a->name, b->name);
+    }
+    if (sc == MEDIA_SORT_GENRE) {
+        int c = track_cmp_tag_str(a->genre, b->genre, desc);
+        if (c != 0) return c;
+        return media_cstr_cmp_ci(a->name, b->name);
+    }
+    if (sc == MEDIA_SORT_YEAR) {
+        b32 ea = (a->year == 0u) ? 1 : 0;
+        b32 eb = (b->year == 0u) ? 1 : 0;
+        if (ea != eb) return ea ? 1 : -1;
+        if (!ea && a->year != b->year) {
+            int c = (a->year < b->year) ? -1 : 1;
+            return desc ? -c : c;
+        }
+        return media_cstr_cmp_ci(a->name, b->name);
+    }
+    if (sc == MEDIA_SORT_CUSTOM) {
+        char va[MEDIA_TAG_STR_MAX];
+        char vb[MEDIA_TAG_STR_MAX];
+        media_extra_tag_lookup(a->extra_tags, g_media.custom_col_key, va, sizeof(va));
+        media_extra_tag_lookup(b->extra_tags, g_media.custom_col_key, vb, sizeof(vb));
+        int c = track_cmp_tag_str(va, vb, desc);
+        if (c != 0) return c;
+        return media_cstr_cmp_ci(a->name, b->name);
+    }
+
     int cmp = 0;
-    if (g_media.sort_col == MEDIA_SORT_LENGTH) {
+    if (sc == MEDIA_SORT_LENGTH) {
         if (a->duration_sec < b->duration_sec) cmp = -1;
         else if (a->duration_sec > b->duration_sec) cmp = 1;
-    } else if (g_media.sort_col == MEDIA_SORT_CREATED) {
+    } else if (sc == MEDIA_SORT_CREATED) {
         if (a->created_sec < b->created_sec) cmp = -1;
         else if (a->created_sec > b->created_sec) cmp = 1;
-    } else if (g_media.sort_col == MEDIA_SORT_MODIFIED) {
+    } else if (sc == MEDIA_SORT_MODIFIED) {
         if (a->modified_sec < b->modified_sec) cmp = -1;
         else if (a->modified_sec > b->modified_sec) cmp = 1;
     }
     if (cmp == 0) cmp = media_cstr_cmp_ci(a->name, b->name);
-    return g_media.sort_desc ? -cmp : cmp;
+    return desc ? -cmp : cmp;
 }
 
 static void sift_down_locked(u32 *arr, u32 start, u32 end) {
@@ -724,8 +1113,7 @@ void media_rebuild_filtered_sorted_locked(void) {
     u32 count = 0;
     const char *q = g_media.filter_query;
     for (u32 i = 0; i < g_media.track_count; ++i) {
-        if (!q[0] || media_cstr_contains_ci(g_media.tracks[i].name, q) ||
-            media_cstr_contains_ci(g_media.tracks[i].relpath, q)) {
+        if (media_track_matches_filter(&g_media.tracks[i], q)) {
             g_media.filtered[count++] = i;
         }
     }
@@ -814,6 +1202,15 @@ void media_persist_state_locked(void) {
             g_media.muted ? 1 : 0, g_media.sort_col, g_media.sort_desc ? 1 : 0,
             (f64)(g_media.font_px > 0.0f ? g_media.font_px : 14.0f),
             g_media.theme_id, g_media.normalize ? 1 : 0);
+    out_fmt(&out, "cols\t%u\t%d\t%s\n",
+            g_media.col_mask ? g_media.col_mask : (u32)MEDIA_COL_DEFAULT,
+            g_media.col_date_mode ? 1 : 0,
+            g_media.custom_col_key);
+    out_fmt(&out, "colw");
+    for (u32 i = 0u; i < MEDIA_COL_COUNT; ++i) {
+        out_fmt(&out, "\t%.1f", (f64)g_media.col_widths[i]);
+    }
+    out_fmt(&out, "\n");
     for (u32 i = 0; i < g_media.playlist_count; ++i) {
         out_fmt(&out, "pl\t%016llx\t%s\n",
                 (u64)g_media.playlist[i].content_hash,
@@ -831,6 +1228,25 @@ void media_persist_state_locked(void) {
                     (f64)g_media.crops[i].crop_end_sec,
                     g_media.crops[i].relpath ? g_media.crops[i].relpath : "");
         }
+    }
+    if (g_media.view && g_media.view->has_track &&
+        g_media.active_track_id >= 0 && (u32)g_media.active_track_id < g_media.track_count) {
+        const TrackItem *t = &g_media.tracks[g_media.active_track_id];
+        if (t->relpath && t->relpath[0]) {
+            out_fmt(&out, "play\t%u\t%d\t%016llx\t%.3f\t%s\n",
+                    g_media.play_source,
+                    g_media.playlist_playing_idx,
+                    (u64)t->content_hash,
+                    (f64)g_media.view->position_sec,
+                    t->relpath);
+        }
+    } else if (g_media.restore_play_pending && g_media.restore_play_relpath[0]) {
+        out_fmt(&out, "play\t%u\t%d\t%016llx\t%.3f\t%s\n",
+                g_media.restore_play_source,
+                g_media.restore_play_pl_idx,
+                (u64)g_media.restore_play_hash,
+                (f64)g_media.restore_play_pos_sec,
+                g_media.restore_play_relpath);
     }
     os_file_write_atomic(path, out.data ? out.data : "", out.len);
     out_free(&out);
@@ -917,6 +1333,12 @@ void media_load_persisted_state_locked(char *out_saved_dir, usize saved_dir_cap)
     g_media.crops = NULL;
     g_media.crop_count = g_media.crop_cap = 0;
     media_free_ext_paths_locked();
+    g_media.restore_play_pending = 0;
+    g_media.restore_play_source = MEDIA_SOURCE_NONE;
+    g_media.restore_play_pl_idx = -1;
+    g_media.restore_play_hash = 0ULL;
+    g_media.restore_play_pos_sec = 0.0f;
+    g_media.restore_play_relpath[0] = '\0';
 
     s8 rem = s8_from_parts(data, (isize)bytes);
     while (rem.len > 0) {
@@ -950,7 +1372,7 @@ void media_load_persisted_state_locked(char *out_saved_dir, usize saved_dir_cap)
             if (s8_parse_i64(t2.head, &sh)) g_media.shuffle = sh ? 1 : 0;
             g_media.volume = Clamp(0.0f, media_parse_f32_s8(t3.head), 1.0f);
             if (s8_parse_i64(t4.head, &mt)) g_media.muted = mt ? 1 : 0;
-            if (t5.ok && s8_parse_i64(t5.head, &sc)) g_media.sort_col = (u32)Clamp(0, (i32)sc, 3);
+            if (t5.ok && s8_parse_i64(t5.head, &sc)) g_media.sort_col = (u32)Clamp(0, (i32)sc, (i32)MEDIA_SORT_CUSTOM);
             if (t6.ok) {
                 if (s8_parse_i64(t6.head, &sd)) g_media.sort_desc = sd ? 1 : 0;
                 if (t7.ok) {
@@ -968,6 +1390,31 @@ void media_load_persisted_state_locked(char *out_saved_dir, usize saved_dir_cap)
                 }
             } else if (t5.ok && s8_parse_i64(t5.tail, &sd)) {
                 g_media.sort_desc = sd ? 1 : 0;
+            }
+        } else if (s8_eq(c0.head, s8_lit("cols"))) {
+            s8_cut_result c1 = s8_cut(c0.tail, '\t');
+            s8_cut_result c2 = c1.ok ? s8_cut(c1.tail, '\t') : (s8_cut_result){0};
+            i64 cm = MEDIA_COL_DEFAULT;
+            i64 dm = 0;
+            if (s8_parse_i64(c1.ok ? c1.head : c0.tail, &cm)) {
+                g_media.col_mask = (((u32)cm) & MEDIA_COL_ALL_BITS) | MEDIA_COL_NAME;
+            }
+            if (c1.ok) {
+                if (s8_parse_i64(c2.ok ? c2.head : c1.tail, &dm)) {
+                    g_media.col_date_mode = dm ? 1 : 0;
+                }
+                if (c2.ok) {
+                    s8_copy_z(c2.tail, g_media.custom_col_key, sizeof(g_media.custom_col_key));
+                }
+            }
+        } else if (s8_eq(c0.head, s8_lit("colw"))) {
+            s8 rem_w = c0.tail;
+            for (u32 i = 0u; i < MEDIA_COL_COUNT && rem_w.len > 0; ++i) {
+                s8_cut_result cw = s8_cut(rem_w, '\t');
+                f32 wv = media_parse_f32_s8(cw.ok ? cw.head : rem_w);
+                if (wv >= 40.0f && wv <= 420.0f) g_media.col_widths[i] = wv;
+                if (!cw.ok) break;
+                rem_w = cw.tail;
             }
         } else if (s8_eq(c0.head, s8_lit("pl"))) {
             s8_cut_result c1 = s8_cut(c0.tail, '\t');
@@ -997,6 +1444,25 @@ void media_load_persisted_state_locked(char *out_saved_dir, usize saved_dir_cap)
                 s8_copy_z(c1.tail, rel, sizeof(rel));
                 u64 h = media_parse_hex_u64(c1.head);
                 media_upsert_crop_entry_locked(rel, h, 0.0f, 0.0f, 1u);
+            }
+        } else if (s8_eq(c0.head, s8_lit("play"))) {
+            s8_cut_result c1 = s8_cut(c0.tail, '\t');
+            s8_cut_result c2 = c1.ok ? s8_cut(c1.tail, '\t') : (s8_cut_result){0};
+            s8_cut_result c3 = c2.ok ? s8_cut(c2.tail, '\t') : (s8_cut_result){0};
+            s8_cut_result c4 = c3.ok ? s8_cut(c3.tail, '\t') : (s8_cut_result){0};
+            if (c1.ok && c2.ok && c3.ok && c4.ok && c4.tail.len > 0) {
+                i64 src = MEDIA_SOURCE_LIBRARY;
+                i64 pidx = -1;
+                if (s8_parse_i64(c1.head, &src) && s8_parse_i64(c2.head, &pidx)) {
+                    u32 usrc = (src == MEDIA_SOURCE_PLAYLIST) ? (u32)MEDIA_SOURCE_PLAYLIST : (u32)MEDIA_SOURCE_LIBRARY;
+                    g_media.restore_play_source = usrc;
+                    g_media.restore_play_pl_idx = (usrc == MEDIA_SOURCE_PLAYLIST && pidx >= 0) ? (i32)pidx : -1;
+                    g_media.restore_play_hash = media_parse_hex_u64(c3.head);
+                    f32 pos = media_parse_f32_s8(c4.head);
+                    g_media.restore_play_pos_sec = (pos > 0.0f) ? pos : 0.0f;
+                    s8_copy_z(c4.tail, g_media.restore_play_relpath, sizeof(g_media.restore_play_relpath));
+                    g_media.restore_play_pending = g_media.restore_play_relpath[0] ? 1 : 0;
+                }
             }
         }
     }
@@ -1140,6 +1606,12 @@ void media_restore_undo_snap_locked(i32 idx) {
                                  s->crops[i].cleared);
     }
     media_free_ext_paths_locked();
+    g_media.restore_play_pending = 0;
+    g_media.restore_play_source = MEDIA_SOURCE_NONE;
+    g_media.restore_play_pl_idx = -1;
+    g_media.restore_play_hash = 0ULL;
+    g_media.restore_play_pos_sec = 0.0f;
+    g_media.restore_play_relpath[0] = '\0';
     for (u32 i = 0; i < s->ext_count; ++i) {
         if (s->ext_paths[i] && s->ext_paths[i][0]) media_push_ext_path_locked(s->ext_paths[i]);
     }
@@ -1161,6 +1633,7 @@ void media_restore_undo_snap_locked(i32 idx) {
                 os_mem_free(t->name);
                 os_mem_free(t->relpath);
                 os_mem_free(t->wave);
+                media_free_track_tags(t);
                 if (g_media.active_track_id == (i32)i) next_active = -1;
                 tracks_changed = 1;
             } else {
@@ -1207,6 +1680,7 @@ void media_restore_undo_snap_locked(i32 idx) {
                 t->file_size = est.size;
                 t->created_sec = est.ctime_sec > 0 ? est.ctime_sec : est.mtime_sec;
                 t->modified_sec = est.mtime_sec;
+                t->modified_nsec = est.mtime_nsec;
                 t->content_hash = media_hash_audio_file_fast(ep, est.size);
                 g_media.library_total_sec += (f64)d;
             } else {
@@ -1325,7 +1799,14 @@ void media_restore_undo_snap_locked(i32 idx) {
 
 void media_meta_cache_free(MetaCache *mc) {
     if (!mc) return;
-    for (u32 i = 0; i < mc->count; ++i) os_mem_free(mc->entries[i].relpath);
+    for (u32 i = 0; i < mc->count; ++i) {
+        os_mem_free(mc->entries[i].relpath);
+        os_mem_free(mc->entries[i].artist);
+        os_mem_free(mc->entries[i].album);
+        os_mem_free(mc->entries[i].title);
+        os_mem_free(mc->entries[i].genre);
+        os_mem_free(mc->entries[i].extra_tags);
+    }
     os_mem_free(mc->entries);
     os_mem_free(mc->ht);
     MemoryZero(mc, sizeof(*mc));
@@ -1353,7 +1834,8 @@ static void meta_cache_rebuild_ht(MetaCache *mc) {
 }
 
 static void meta_cache_push(MetaCache *mc, const char *relpath, u64 size, i64 mtime,
-                            f32 dur, u32 rate, u64 hash) {
+                            f32 dur, u32 rate, u64 hash, u16 year,
+                            s8 artist, s8 album, s8 title, s8 genre, s8 extra_tags) {
     if (!relpath || !relpath[0]) return;
     if (mc->count == mc->cap) {
         u32 ncap = mc->cap ? mc->cap * 2u : 256u;
@@ -1363,6 +1845,7 @@ static void meta_cache_push(MetaCache *mc, const char *relpath, u64 size, i64 mt
         mc->cap = ncap;
     }
     MetaCacheEntry *e = &mc->entries[mc->count++];
+    MemoryZero(e, sizeof(*e));
     e->relpath = os_strdup(relpath);
     e->relpath_hash = media_path_hash(relpath);
     e->file_size = size;
@@ -1370,6 +1853,28 @@ static void meta_cache_push(MetaCache *mc, const char *relpath, u64 size, i64 mt
     e->duration_sec = dur;
     e->sample_rate = rate > 0u ? rate : 48000u;
     e->content_hash = hash;
+    e->year = year;
+    char tb[MEDIA_TAG_EXTRA_MAX];
+    if (artist.len > 0) {
+        s8_copy_z(artist, tb, sizeof(tb));
+        e->artist = os_strdup(tb);
+    }
+    if (album.len > 0) {
+        s8_copy_z(album, tb, sizeof(tb));
+        e->album = os_strdup(tb);
+    }
+    if (title.len > 0) {
+        s8_copy_z(title, tb, sizeof(tb));
+        e->title = os_strdup(tb);
+    }
+    if (genre.len > 0) {
+        s8_copy_z(genre, tb, sizeof(tb));
+        e->genre = os_strdup(tb);
+    }
+    if (extra_tags.len > 0) {
+        s8_copy_z(extra_tags, tb, sizeof(tb));
+        e->extra_tags = os_strdup(tb);
+    }
 }
 
 const MetaCacheEntry *media_meta_cache_find(const MetaCache *mc, const char *relpath, u64 rh,
@@ -1408,7 +1913,7 @@ void media_meta_cache_load(MetaCache *mc, const char *app_name, const char *root
     if (hline.len > 0 && hline.data[hline.len - 1] == '\r') hline.len--;
     s8_cut_result hc = s8_cut(hline, '\t');
     char hdr_root[OS_PATH_MAX];
-    if (hc.ok && s8_eq(hc.head, s8_lit("# FastC MediaMeta v1")) &&
+    if (hc.ok && s8_eq(hc.head, s8_lit("# FastC MediaMeta v2")) &&
         hc.tail.len < (isize)sizeof(hdr_root) &&
         (s8_copy_z(hc.tail, hdr_root, sizeof(hdr_root)), media_path_eq(hdr_root, root))) {
         while (rem.len > 0) {
@@ -1422,17 +1927,29 @@ void media_meta_cache_load(MetaCache *mc, const char *app_name, const char *root
             s8_cut_result c2 = s8_cut(c1.tail, '\t');
             s8_cut_result c3 = s8_cut(c2.tail, '\t');
             s8_cut_result c4 = s8_cut(c3.tail, '\t');
-            if (!c0.ok || !c1.ok || !c2.ok || !c3.ok || !c4.ok || c4.tail.len == 0) continue;
+            s8_cut_result c5 = s8_cut(c4.tail, '\t');
+            s8_cut_result c6 = s8_cut(c5.tail, '\t');
+            s8_cut_result c7 = s8_cut(c6.tail, '\t');
+            s8_cut_result c8 = s8_cut(c7.tail, '\t');
+            s8_cut_result c9 = s8_cut(c8.tail, '\t');
+            s8_cut_result c10 = s8_cut(c9.tail, '\t');
+            if (!c0.ok || !c1.ok || !c2.ok || !c3.ok || !c4.ok ||
+                !c5.ok || !c6.ok || !c7.ok || !c8.ok || !c9.ok || !c10.ok ||
+                c10.tail.len == 0) continue;
             i64 fsz = 0;
             i64 mtime = 0;
             i64 rate = 48000;
+            i64 yr = 0;
             if (!s8_parse_i64(c0.head, &fsz) || !s8_parse_i64(c1.head, &mtime)) continue;
             f32 dur = media_parse_f32_s8(c2.head);
             s8_parse_i64(c3.head, &rate);
             u64 chash = media_parse_hex_u64(c4.head);
+            s8_parse_i64(c5.head, &yr);
             char rel[OS_PATH_MAX];
-            s8_copy_z(c4.tail, rel, sizeof(rel));
-            meta_cache_push(mc, rel, (u64)fsz, mtime, dur, (u32)(rate > 0 ? rate : 48000), chash);
+            s8_copy_z(c10.tail, rel, sizeof(rel));
+            meta_cache_push(mc, rel, (u64)fsz, mtime, dur, (u32)(rate > 0 ? rate : 48000), chash,
+                            (u16)((yr >= 0 && yr <= 9999) ? yr : 0),
+                            c6.head, c7.head, c8.head, c9.head, c10.head);
         }
         meta_cache_rebuild_ht(mc);
     }

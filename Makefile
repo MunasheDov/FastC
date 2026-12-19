@@ -79,8 +79,8 @@ UNRAVEL_LIB  := build/libunravel.a
 KERNEL_SAN_FLAGS := $(if $(IS_CLANG),-fsanitize=array-bounds$(comma)object-size -fsanitize-trap=array-bounds$(comma)object-size,-fsanitize=array-bounds -fsanitize-trap=array-bounds)
 KERNEL_CFLAGS := -O2 -ffunction-sections -fdata-sections $(KERNEL_SAN_FLAGS) -Wall -Wextra -Werror=format -MMD -MP
 KERNEL_OBJS   := build/text_ops.o build/treemap_ops.o
-CODEC_OBJ     := build/audio_codecs.o
-CODEC_OPT_OBJ := build/audio_codecs_opt.o
+CODEC_OBJ     := build/audio_codecs.o build/audio_midi.o build/audio_container.o
+CODEC_OPT_OBJ := build/audio_codecs_opt.o build/audio_midi_opt.o build/audio_container_opt.o
 UPD_CRYPTO_OBJS     := build/upd_monocypher.o build/upd_ed25519.o build/upd_zstddeclib.o build/upd_crypto.o
 WIN_UPD_CRYPTO_OBJS := build/win_upd_monocypher.o build/win_upd_ed25519.o build/win_upd_zstddeclib.o build/win_upd_crypto.o
 
@@ -125,11 +125,27 @@ build/treemap_ops.o: host/treemap_ops.c
 	@mkdir -p build
 	$(CC) $(KERNEL_CFLAGS) -Iinclude -c $< -o $@
 
-$(CODEC_OBJ): third_party/audio/codecs_impl.c
+build/audio_codecs.o: third_party/audio/codecs_impl.c third_party/audio/midi_decoder.h third_party/audio/container_codecs.h
 	@mkdir -p build
 	$(CC) -O2 -w -ffunction-sections -fdata-sections -Iinclude -Ithird_party/audio -c $< -o $@
 
-$(CODEC_OPT_OBJ): third_party/audio/codecs_impl.c
+build/audio_midi.o: third_party/audio/midi_decoder.c third_party/audio/midi_decoder.h third_party/audio/opl.h
+	@mkdir -p build
+	$(CC) -O2 -w -ffunction-sections -fdata-sections -Iinclude -Ithird_party/audio -c $< -o $@
+
+build/audio_container.o: third_party/audio/container_codecs.c third_party/audio/container_codecs.h
+	@mkdir -p build
+	$(CC) -O2 -w -ffunction-sections -fdata-sections -Iinclude -Ithird_party/audio -c $< -o $@
+
+build/audio_codecs_opt.o: third_party/audio/codecs_impl.c third_party/audio/midi_decoder.h third_party/audio/container_codecs.h
+	@mkdir -p build
+	$(CC) -Os -w -ffunction-sections -fdata-sections -fno-asynchronous-unwind-tables -fno-unwind-tables -Iinclude -Ithird_party/audio -c $< -o $@
+
+build/audio_midi_opt.o: third_party/audio/midi_decoder.c third_party/audio/midi_decoder.h third_party/audio/opl.h
+	@mkdir -p build
+	$(CC) -Os -w -ffunction-sections -fdata-sections -fno-asynchronous-unwind-tables -fno-unwind-tables -Iinclude -Ithird_party/audio -c $< -o $@
+
+build/audio_container_opt.o: third_party/audio/container_codecs.c third_party/audio/container_codecs.h
 	@mkdir -p build
 	$(CC) -Os -w -ffunction-sections -fdata-sections -fno-asynchronous-unwind-tables -fno-unwind-tables -Iinclude -Ithird_party/audio -c $< -o $@
 
@@ -331,7 +347,7 @@ WIN_VER_CSV     := $(subst .,$(comma),$(WIN_VER_BASE)),0
 WIN_CFLAGS      := -Os -flto -D_WIN32_WINNT=0x0601 -DFASTC_STANDALONE $(if $(WIN_MEDIA_ON),-DFASTC_EXPORT_MEDIA,) $(if $(WIN_UPD_ON),-DFASTC_EXPORT_UPDATER,) -ffunction-sections -fdata-sections -Wall -Wextra -Werror=format -Wno-format-zero-length -MMD -MP -Ithird_party -Ithird_party/unravel -Ithird_party/stb -Ithird_party/updater -Iinclude -Ihost
 WIN_HOST_SRCS   := host/os_win32.c host/input.c host/window_state.c host/ui.c host/ui_widgets.c host/text_ops.c host/audio.c host/backend_win32_d3d11.c
 WIN_HOST_OBJS   := $(patsubst %.c,build/.obj/export_win/%.o,$(WIN_HOST_SRCS))
-WIN_MEDIA_OBJS  := $(if $(WIN_MEDIA_ON),build/.obj/export_win/host/media.o build/.obj/export_win/host/media_state.o build/.obj/export_win/host/media_scan.o build/.obj/export_win/host/media_playback.o build/audio_codecs_win.o,)
+WIN_MEDIA_OBJS  := $(if $(WIN_MEDIA_ON),build/.obj/export_win/host/media.o build/.obj/export_win/host/media_state.o build/.obj/export_win/host/media_scan.o build/.obj/export_win/host/media_playback.o build/audio_codecs_win.o build/audio_midi_win.o build/audio_container_win.o,)
 WIN_UPD_OBJS    := $(if $(WIN_UPD_ON),build/.obj/export_win/host/updater.o $(WIN_UPD_CRYPTO_OBJS),)
 WIN_LIBS        := -ld3d11 -ldxgi -lgdi32 -luser32 -lshell32 -lole32 -lm
 
@@ -339,9 +355,17 @@ build/.obj/export_win/%.o: %.c
 	@mkdir -p $(dir $@)
 	$(WIN_CC) $(WIN_CFLAGS) -c $< -o $@
 
-build/audio_codecs_win.o: third_party/audio/codecs_impl.c
+build/audio_codecs_win.o: third_party/audio/codecs_impl.c third_party/audio/midi_decoder.h third_party/audio/container_codecs.h
 	@mkdir -p build
 	$(WIN_CC) -Os -flto -w -ffunction-sections -fdata-sections -Iinclude -Ithird_party/audio -c $< -o $@
+
+build/audio_midi_win.o: third_party/audio/midi_decoder.c third_party/audio/midi_decoder.h third_party/audio/opl.h
+	@mkdir -p build
+	$(WIN_CC) -Os -flto -w -ffunction-sections -fdata-sections -Iinclude -Ithird_party/audio -c $< -o $@
+
+build/audio_container_win.o: third_party/audio/container_codecs.c third_party/audio/container_codecs.h
+	@mkdir -p build
+	$(WIN_CC) -Os -flto -D_WIN32_WINNT=0x0601 -w -ffunction-sections -fdata-sections -Iinclude -Ithird_party/audio -c $< -o $@
 
 build/.obj/export_win/$(APP)/main.o: export/main.c
 	@mkdir -p $(dir $@)
