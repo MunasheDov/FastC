@@ -383,6 +383,7 @@ typedef struct {
     i32         want_continuous_redraw;
     i32         want_hand_cursor;
     i32         cursor_kind; /* UICursor */
+    i32         theme_id;    /* UIThemeId */
     u32         media_flags; /* WINDOW_MEDIA_* OS taskbar transport state */
     f32         font_px;
     const char *window_title;

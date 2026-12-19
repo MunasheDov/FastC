@@ -686,6 +686,77 @@ static void jit_stop_bg_clang(void) {
     }
 }
 
+/* ---- HostAPI -b Bounds Registration (single source of truth) ---- */
+HostApiBoundsSnap host_api_bounds_snap(const HostAPI *host) {
+    HostApiBoundsSnap snap;
+    MemoryZero(&snap, sizeof(snap));
+    if (!host) return snap;
+    snap.host = host;
+    if (host->project) {
+        snap.project = host->project;
+        snap.project_view = host->project->view;
+    }
+    if (host->recorder) {
+        snap.recorder = host->recorder;
+        snap.recorder_status = host->recorder->status;
+    }
+    if (host->control) {
+        snap.control = host->control;
+        snap.control_view = host->control->view;
+    }
+    if (host->media) {
+        snap.media = host->media;
+        snap.media_view = host->media->view;
+    }
+    if (host->updater) {
+        snap.updater = host->updater;
+        snap.updater_view = host->updater->view;
+        snap.server_view = host->updater->server_view;
+    }
+    return snap;
+}
+
+b32 host_api_bounds_snap_eq(const HostApiBoundsSnap *a, const HostApiBoundsSnap *b) {
+    if (!a || !b) return a == b;
+    return a->host == b->host &&
+           a->project == b->project &&
+           a->project_view == b->project_view &&
+           a->recorder == b->recorder &&
+           a->recorder_status == b->recorder_status &&
+           a->control == b->control &&
+           a->control_view == b->control_view &&
+           a->media == b->media &&
+           a->media_view == b->media_view &&
+           a->updater == b->updater &&
+           a->updater_view == b->updater_view &&
+           a->server_view == b->server_view;
+}
+
+void host_api_register_bounds(const HostAPI *host, ModuleBoundRegFn reg) {
+    if (!host || !reg) return;
+    HostApiBoundsSnap snap = host_api_bounds_snap(host);
+    struct {
+        const void *ptr;
+        usize size;
+    } regions[] = {
+        { snap.host,            sizeof(*host) },
+        { snap.project,         sizeof(*host->project) },
+        { snap.project_view,    sizeof(*host->project->view) },
+        { snap.recorder,        sizeof(*host->recorder) },
+        { snap.recorder_status, sizeof(*host->recorder->status) },
+        { snap.control,         sizeof(*host->control) },
+        { snap.control_view,    sizeof(*host->control->view) },
+        { snap.media,           sizeof(*host->media) },
+        { snap.media_view,      sizeof(*host->media->view) },
+        { snap.updater,         sizeof(*host->updater) },
+        { snap.updater_view,    sizeof(*host->updater->view) },
+        { snap.server_view,     sizeof(*host->updater->server_view) },
+    };
+    for (usize i = 0; i < (sizeof(regions) / sizeof(regions[0])); ++i) {
+        if (regions[i].ptr) reg((void *)regions[i].ptr, regions[i].size);
+    }
+}
+
 /* ---- Shared Guest Module Loader & Direct App Entry ---- */
 #ifdef USE_LIBTCC_JIT
 static int g_next_gen = 0;
@@ -708,30 +779,7 @@ void loaded_module_register_host_bounds(const LoadedModule *mod, const HostAPI *
     if (!mod || !mod->bounds || !mod->bound_reg) return;
     ModuleBoundRegFn reg = mod->bound_reg;
     if (mod->state && mod->state_size > 0) reg(mod->state, mod->state_size);
-    if (host) {
-        reg((void *)host, sizeof(*host));
-        if (host->project) {
-            reg((void *)host->project, sizeof(*host->project));
-            if (host->project->view) reg((void *)host->project->view, sizeof(*host->project->view));
-        }
-        if (host->recorder) {
-            reg((void *)host->recorder, sizeof(*host->recorder));
-            if (host->recorder->status) reg((void *)host->recorder->status, sizeof(*host->recorder->status));
-        }
-        if (host->control) {
-            reg((void *)host->control, sizeof(*host->control));
-            if (host->control->view) reg((void *)host->control->view, sizeof(*host->control->view));
-        }
-        if (host->media) {
-            reg((void *)host->media, sizeof(*host->media));
-            if (host->media->view) reg((void *)host->media->view, sizeof(*host->media->view));
-        }
-        if (host->updater) {
-            reg((void *)host->updater, sizeof(*host->updater));
-            if (host->updater->view) reg((void *)host->updater->view, sizeof(*host->updater->view));
-            if (host->updater->server_view) reg((void *)host->updater->server_view, sizeof(*host->updater->server_view));
-        }
-    }
+    host_api_register_bounds(host, reg);
 }
 
 int loaded_module_prepare(LoadedModule *out, int fd, const char *schema,

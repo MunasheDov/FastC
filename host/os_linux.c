@@ -2409,6 +2409,11 @@ void os_child_terminate(i64 pid, b32 force_kill) {
     kill((pid_t)pid, force_kill ? SIGKILL : SIGTERM);
 }
 
+void os_reap_orphan_children(void) {
+    int st = 0;
+    while (waitpid(-1, &st, WNOHANG) > 0) {}
+}
+
 static OsCrashHandlerFn g_os_crash_handler = NULL;
 static u8 g_os_crash_altstack[32768];
 

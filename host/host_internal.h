@@ -243,6 +243,26 @@ void  jit_populate_compile_error(int failed_gen, int kept_gen, const char *err_t
 void  jit_load_source_snippet(CrashOverlay *ov, const char *file, int target_line);
 typedef void (*ModuleBoundRegFn)(void *p, usize size);
 
+/* Snapshot of every HostAPI and sub-API/view pointer registered with -b bounds checks. */
+typedef struct HostApiBoundsSnap {
+    const HostAPI *host;
+    const void *project;
+    const void *project_view;
+    const void *recorder;
+    const void *recorder_status;
+    const void *control;
+    const void *control_view;
+    const void *media;
+    const void *media_view;
+    const void *updater;
+    const void *updater_view;
+    const void *server_view;
+} HostApiBoundsSnap;
+
+HostApiBoundsSnap host_api_bounds_snap(const HostAPI *host);
+b32   host_api_bounds_snap_eq(const HostApiBoundsSnap *a, const HostApiBoundsSnap *b);
+void  host_api_register_bounds(const HostAPI *host, ModuleBoundRegFn reg);
+
 /* Shared dynamic-module lifetime owned by both primary Guest app and aux plugins. */
 typedef struct LoadedModule {
     void *handle;

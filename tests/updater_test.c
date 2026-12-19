@@ -11,11 +11,12 @@
 #include "os.h"
 #include "updater.h"
 
-/* Patchable marker so tests can build distinct v1.0.0 / v1.1.0 / v1.2.0 ELF binaries with realistic shared code. */
-static const char k_version_marker[48] = "FC_UPD_TEST_VER=1.0.0\0xxxxxxxxxxxxxxxxxxxxxxxx";
+/* Patchable marker in mutable .data so -O2 never constant-folds binary-patched v1.0.0 / v1.1.0 / v1.2.0 markers. */
+char k_version_marker[48] = "FC_UPD_TEST_VER=1.0.0\0xxxxxxxxxxxxxxxxxxxxxxxx";
 
 static const char *current_marker_ver(void) {
-    return k_version_marker + 16;
+    char *volatile p = k_version_marker;
+    return p + 16;
 }
 
 int main(int argc, char **argv) {

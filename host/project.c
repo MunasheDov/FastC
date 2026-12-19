@@ -1935,6 +1935,43 @@ static void refresh(void)
     fastc_prof_end();
 }
 
+static inline u64 poll_mix64(u64 h, u64 v)
+{
+    return (h ^ v) * 1099511628211ULL;
+}
+
+static u64 hash_stat_path(u64 h, const char *path)
+{
+    if (!path || !path[0]) return h;
+    OsStat st;
+    if (!os_stat(path, &st) || !st.exists) return poll_mix64(h, 0ULL);
+    h = poll_mix64(h, st.ino);
+    h = poll_mix64(h, st.size);
+    h = poll_mix64(h, (u64)st.mtime_sec);
+    h = poll_mix64(h, (u64)st.mtime_nsec);
+    return h;
+}
+
+static u64 compute_fast_poll_stamp(void)
+{
+    u64 h = 14695981039346656037ULL;
+    h = hash_stat_path(h, current.root);
+    char buf[2048];
+    if (current.directory[0] &&
+        cstr_fmt(buf, sizeof(buf), "%s/%s", current.root, current.directory) < sizeof(buf)) {
+        h = hash_stat_path(h, buf);
+    }
+    if (current.selected[0] &&
+        cstr_fmt(buf, sizeof(buf), "%s/%s", current.root, current.selected) < sizeof(buf)) {
+        h = hash_stat_path(h, buf);
+    }
+    h = poll_mix64(h, compute_git_stamp(current.root));
+    return h;
+}
+
+static u64 last_fast_poll_stamp = 0;
+static i64 full_refresh_deadline = 0;
+
 const ProjectView *project_current(void)
 {
     i64 ms = os_now_ms();
@@ -1942,6 +1979,8 @@ const ProjectView *project_current(void)
         char paths[8][1024];
         if ((project_store_recent(paths) <= 0 || !open_project(paths[0], 0)) &&
             !open_project(".", 1)) fail("Cannot open working directory");
+        last_fast_poll_stamp = compute_fast_poll_stamp();
+        full_refresh_deadline = ms + 2000;
     } else if (*current.root && (metric_worker_has_update() ||
                                  git_service_has_update(applied_git_sequence) ||
                                  git_service_has_diff_update(applied_diff_sequence) ||
@@ -1965,8 +2004,15 @@ const ProjectView *project_current(void)
         if ((!MemoryMatch(&next, &current, sizeof next))) publish();
         return &current;
     } else if (ms < deadline) return &current;
-    else if (*current.root) refresh();
-    deadline = ms + (current.tree_count >= 512 ? 2000 : 200);
+    else if (*current.root) {
+        u64 fast_stamp = compute_fast_poll_stamp();
+        if (fast_stamp != last_fast_poll_stamp || ms >= full_refresh_deadline) {
+            refresh();
+            last_fast_poll_stamp = compute_fast_poll_stamp();
+            full_refresh_deadline = ms + 2000;
+        }
+    }
+    deadline = ms + 200;
     return &current;
 }
 

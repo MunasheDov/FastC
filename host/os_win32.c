@@ -2433,3 +2433,6 @@ b32 os_local_lan_ip(char *out, usize cap) {
     }
     return 0;
 }
+
+void os_reap_orphan_children(void) {
+}

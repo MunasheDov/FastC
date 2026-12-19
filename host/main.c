@@ -14,6 +14,7 @@
 #include "recorder.h"
 #include "project_store.h"
 #include "media.h"
+#include "mpris_linux.h"
 #include "updater.h"
 #include "update_server.h"
 
@@ -346,6 +347,79 @@ typedef struct {
 } WatchState;
 
 static WatchState g_watch_state;
+static b32 g_host_mpris_ready = 0;
+static b32 g_host_mpris_tried = 0;
+
+static void host_mpris_play_pause(void *ctx) {
+    (void)ctx;
+    const MediaAPI *m = media_api();
+    if (!m || !m->view) return;
+    media_set_paused(!m->view->paused);
+    g_rt.force_redraw = 1;
+}
+
+static void host_mpris_play(void *ctx) {
+    (void)ctx;
+    media_set_paused(0);
+    g_rt.force_redraw = 1;
+}
+
+static void host_mpris_pause(void *ctx) {
+    (void)ctx;
+    media_set_paused(1);
+    g_rt.force_redraw = 1;
+}
+
+static void host_mpris_stop(void *ctx) {
+    (void)ctx;
+    media_stop();
+    g_rt.force_redraw = 1;
+}
+
+static void host_mpris_next(void *ctx) {
+    (void)ctx;
+    media_to_end();
+    g_rt.force_redraw = 1;
+}
+
+static void host_mpris_prev(void *ctx) {
+    (void)ctx;
+    media_to_start();
+    g_rt.force_redraw = 1;
+}
+
+static void host_mpris_tick(void) {
+    if (g_rt.headless) return;
+    const MediaAPI *m = media_api();
+    if (!m || !m->view) return;
+    const MediaView *v = m->view;
+    if (!g_host_mpris_ready && !g_host_mpris_tried && (v->total_tracks > 0 || v->has_track)) {
+        g_host_mpris_tried = 1;
+        MprisCallbacks cb;
+        MemoryZero(&cb, sizeof(cb));
+        cb.on_play_pause = host_mpris_play_pause;
+        cb.on_play = host_mpris_play;
+        cb.on_pause = host_mpris_pause;
+        cb.on_stop = host_mpris_stop;
+        cb.on_next = host_mpris_next;
+        cb.on_prev = host_mpris_prev;
+        g_host_mpris_ready = mpris_init("FastC Music Player", &cb) ? 1 : 0;
+    }
+    if (!g_host_mpris_ready) return;
+    mpris_poll();
+    MprisState ms;
+    MemoryZero(&ms, sizeof(ms));
+    ms.has_track = v->has_track;
+    ms.playing = v->playing;
+    ms.paused = v->paused;
+    ms.can_nav = (v->playlist_count > 1 || v->filtered_tracks > 1) ? 1 : 0;
+    ms.track_hash = v->track_hash;
+    ms.duration_sec = (f64)v->duration_sec;
+    ms.position_sec = (f64)v->position_sec;
+    ms.title = v->track_name;
+    ms.artist = "";
+    mpris_update(&ms);
+}
 
 static void watch_refresh_manifest(void) {
     char conf_path[1024];
@@ -515,6 +589,7 @@ static void host_run_event_loop(int launch, int mcp_stdio_on) {
         }
         if (host_supervisor_alive()) {
             media_poll_presence(0, host_take_window_focus());
+            host_mpris_tick();
             u32 cur_srv_rev = update_server_revision();
             if (host_project_needs_redraw() || media_needs_redraw() ||
                 updater_needs_redraw() || cur_srv_rev != last_srv_rev) {
@@ -636,6 +711,10 @@ static int host_shutdown_and_restart(int launch, int mcp_stdio_on,
     host_clear_dropped_paths();
     update_server_shutdown();
     updater_shutdown();
+    if (g_host_mpris_ready) {
+        mpris_shutdown();
+        g_host_mpris_ready = 0;
+    }
     media_shutdown();
     recorder_shutdown();
     audio_shutdown();
@@ -740,6 +819,7 @@ int main(int argc, char **argv) {
 
     g_rt.status_path = opts.status_out_path ? opts.status_out_path : default_status_path;
     g_rt.status_fd   = os_file_open_append(g_rt.status_path, 1);
+    os_reap_orphan_children();
     os_install_quit_signals(&g_rt.running);
 
     if (!backend_init(g_rt.headless, g_rt.win_w, g_rt.win_h)) {

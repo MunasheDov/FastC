@@ -417,6 +417,7 @@ i64   os_spawn_detached(const char *exe_path, const char *const *argv,
 b32   os_child_try_reap(i64 pid, i32 *out_status);
 b32   os_child_wait(i64 pid, i32 *out_status);
 void  os_child_terminate(i64 pid, b32 force_kill);
+void  os_reap_orphan_children(void);
 
 typedef struct {
     i32  kind; /* 2=SEGV, 3=BUS, 4=ABRT, 5=FPE, 6=ILL */

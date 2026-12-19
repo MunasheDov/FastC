@@ -299,6 +299,8 @@ enum {
     MC_VERIFY_PRESENCE = 30,
     MC_PRUNE_MISSING = 31,
     MC_SET_PL_RECT = 32,
+    MC_SET_THEME_ID = 33,
+    MC_SET_NORMALIZE = 34,
 };
 
 static void stage_media_cmd(u32 op, u32 a0, u32 a1, f32 f0, f32 f1, const char *str) {
@@ -348,6 +350,8 @@ static void gmedia_prune_missing(void)                  { stage_media_cmd(MC_PRU
 static void gmedia_set_pl_rect(i32 x, i32 y, i32 w, i32 h) {
     stage_media_cmd(MC_SET_PL_RECT, (u32)x, (u32)y, (f32)w, (f32)h, NULL);
 }
+static void gmedia_set_theme_id(i32 tid)                { stage_media_cmd(MC_SET_THEME_ID, (u32)tid, 0, 0, 0, NULL); }
+static void gmedia_set_normalize(b32 en)                { stage_media_cmd(MC_SET_NORMALIZE, (u32)en, 0, 0, 0, NULL); }
 
 static MediaAPI guest_media = {
     .view = NULL,
@@ -383,6 +387,8 @@ static MediaAPI guest_media = {
     .verify_presence = gmedia_verify_presence,
     .prune_missing = gmedia_prune_missing,
     .set_playlist_rect = gmedia_set_pl_rect,
+    .set_theme_id = gmedia_set_theme_id,
+    .set_normalize = gmedia_set_normalize,
 };
 
 static MediaView *guest_media_map = NULL;
@@ -439,6 +445,8 @@ static void host_drain_media_cmds(const GuestShared *stage) {
             case MC_VERIFY_PRESENCE: media_verify_presence(); break;
             case MC_PRUNE_MISSING:   media_prune_missing(); break;
             case MC_SET_PL_RECT:     media_set_playlist_rect((i32)c.a0, (i32)c.a1, (i32)c.f0, (i32)c.f1); break;
+            case MC_SET_THEME_ID:    media_set_theme_id((i32)c.a0); break;
+            case MC_SET_NORMALIZE:   media_set_normalize((b32)c.a0); break;
             default: break;
         }
     }
@@ -1066,6 +1074,7 @@ static int build_frame_payload(const FrameOutput *out, unsigned char **out_buf, 
     hdr.want_continuous_redraw = out->want_continuous_redraw;
     hdr.want_hand_cursor = out->want_hand_cursor;
     hdr.cursor_kind = out->cursor_kind;
+    hdr.theme_id = out->theme_id;
     hdr.media_flags = out->media_flags;
     hdr.font_px = out->font_px;
     hdr.window_width = out->window_size.x;
@@ -2323,6 +2332,8 @@ int host_supervisor_step(const FrameInput *in, FrameOutput *out, int *crashed) {
             out->want_continuous_redraw = h->want_continuous_redraw;
             out->want_hand_cursor = h->want_hand_cursor;
             out->cursor_kind = h->cursor_kind;
+            out->theme_id = h->theme_id;
+            ui_set_theme_preset((UIThemeId)Clamp(0, h->theme_id, UI_THEME_COUNT - 1));
             out->media_flags = h->media_flags;
             out->font_px = h->font_px;
             out->window_size.x = h->window_width;
