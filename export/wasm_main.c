@@ -34,7 +34,7 @@ static int g_inited = 0;
 static double g_last_ms = 0.0;
 
 extern double wasm_js_now_ms(void) __attribute__((weak));
-extern void *wasm_js_audio_push(const float *samples, int frames, int channels)
+extern void wasm_js_audio_push(const float *samples, int frames, int channels)
     __attribute__((weak));
 
 static double host_now_ms(void) {

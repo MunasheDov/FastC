@@ -1,8 +1,8 @@
 /*
  * freestanding.c - Minimal libc surface for clang --target=wasm32 builds.
  * Only what the export TUs actually reference: bump malloc/free, memcpy/
- * memset/memmove/strlen/str*, clock_gettime/poll/signal shims, rand seed.
- * Everything else is expected to be weak-imported from the JS host.
+ * memset/memmove/strlen/str*, ctype helpers, and FastC OS memory shims.
+ * Everything else is expected to be imported from the JS host.
  */
 
 #include <stddef.h>
@@ -10,31 +10,65 @@
 #include <stdarg.h>
 #include <string.h>
 
+typedef __SIZE_TYPE__    usize;
+typedef __PTRDIFF_TYPE__ isize;
+typedef __INT64_TYPE__   i64;
+typedef __UINT64_TYPE__  u64;
+typedef __UINTPTR_TYPE__ uptr;
+typedef unsigned int     u32;
+
 /* --- Bump allocator over a static heap (export frames are short-lived;
        leak-per-frame growth is capped by process/session lifetime). --- */
 static unsigned char g_heap[8 * 1024 * 1024];
 static usize g_heap_pos = 0;
 
-static void *bump_alloc(usize n, usize align) {
+/* 16-byte aligned allocation header placed immediately before each returned
+   pointer so realloc() knows the exact previous allocation size. */
+typedef struct {
+    usize alloc_size;
+    unsigned char pad[16 - sizeof(usize)];
+} BumpHeader;
+
+_Static_assert(sizeof(BumpHeader) == 16, "BumpHeader must be 16 bytes");
+
+static void *bump_alloc(usize requested, usize actual, usize align) {
+    if (align < 16) align = 16;
+    if (actual > sizeof(g_heap) - sizeof(BumpHeader)) return NULL;
     usize p = (g_heap_pos + (align - 1)) & ~(align - 1);
-    if (p + n > sizeof(g_heap)) return NULL;
-    g_heap_pos = p + n;
-    return g_heap + p;
+    if (p > sizeof(g_heap) - sizeof(BumpHeader)) return NULL;
+    usize data_off = p + sizeof(BumpHeader);
+    if (actual > sizeof(g_heap) - data_off) return NULL;
+    BumpHeader *hdr = (BumpHeader *)(g_heap + p);
+    hdr->alloc_size = requested;
+    g_heap_pos = data_off + actual;
+    return g_heap + data_off;
 }
 
-void *malloc(usize n) { return bump_alloc(n ? n : 1, 16); }
+void *malloc(usize n) {
+    return bump_alloc(n, n ? n : 1, 16);
+}
 void free(void *p) { (void)p; /* bump allocator: no-op */ }
 void *calloc(usize count, usize size) {
+    if (size != 0 && count > sizeof(g_heap) / size) return NULL;
     usize total = count * size;
     void *p = malloc(total);
-    if (p) memset(p, 0, total);
+    if (p && total > 0) memset(p, 0, total);
     return p;
 }
 void *realloc(void *ptr, usize n) {
     if (!ptr) return malloc(n);
+    if (n == 0) return NULL;
+    const unsigned char *raw = (const unsigned char *)ptr;
+    usize old_size = 0;
+    if (raw >= g_heap + sizeof(BumpHeader) && raw <= g_heap + sizeof(g_heap)) {
+        const BumpHeader *hdr = ((const BumpHeader *)ptr) - 1;
+        old_size = hdr->alloc_size;
+    }
+    if (n <= old_size) return ptr;
     void *np = malloc(n);
     if (!np) return NULL;
-    memcpy(np, ptr, n > 4096 ? 4096 : n);
+    usize copy = old_size < n ? old_size : n;
+    if (copy > 0) memcpy(np, ptr, copy);
     return np;
 }
 char *strdup(const char *s) {
@@ -98,7 +132,8 @@ char *strchr(const char *s, int c) {
 }
 char *strstr(const char *h, const char *n) {
     if (!*n) return (char *)h;
-    for (; *h; h++) if (strncmp(h, n, strlen(n)) == 0) return (char *)h;
+    usize nlen = strlen(n);
+    for (; *h; h++) if (strncmp(h, n, nlen) == 0) return (char *)h;
     return NULL;
 }
 char *strtok_r(char *s, const char *delim, char **save) {
