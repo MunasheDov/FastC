@@ -60,6 +60,7 @@ add_custom_target(all_apps)
 if(FASTC_TARGET_PLATFORM STREQUAL "wasm")
     add_library(fc_wasm_runtime OBJECT
         export/wasm_main.c
+        export/guest_adapter.c
         export/backend_wasm.c
         export/freestanding.c
         export/wasm-shim.c
@@ -102,37 +103,46 @@ if(FASTC_TARGET_PLATFORM STREQUAL "win-x64")
         "${CMAKE_SOURCE_DIR}/host"
     )
     set(FASTC_WIN_EXPORT_FLAGS
-        -Os -flto -D_WIN32_WINNT=0x0601 -DFASTC_STANDALONE
+        -Os -flto=auto -D_WIN32_WINNT=0x0601 -DFASTC_STANDALONE
         -ffunction-sections -fdata-sections
         -Wall -Wextra -Werror=format -Wno-format-zero-length
     )
 
     include(OpusSources)
-    add_library(fc_opus_opt STATIC ${FC_OPUS_SRCS})
-    target_include_directories(fc_opus_opt PRIVATE ${FC_OPUS_INCLUDES})
-    target_compile_definitions(fc_opus_opt PRIVATE ${FC_OPUS_DEFS})
-    target_compile_options(fc_opus_opt PRIVATE
-        -Os -flto -D_WIN32_WINNT=0x0601 -w -ffunction-sections -fdata-sections
+    add_library(fc_opus STATIC ${FC_OPUS_SRCS})
+    target_include_directories(fc_opus PRIVATE ${FC_OPUS_INCLUDES})
+    target_compile_definitions(fc_opus PRIVATE ${FC_OPUS_DEFS})
+    target_compile_options(fc_opus PRIVATE
+        -Os -flto=auto -D_WIN32_WINNT=0x0601 -w -ffunction-sections -fdata-sections
+    )
+    set_target_properties(fc_opus PROPERTIES
+        UNITY_BUILD ON
+        UNITY_BUILD_BATCH_SIZE 16
+    )
+    set_source_files_properties(third_party/opus/celt/celt_decoder.c PROPERTIES
+        SKIP_UNITY_BUILD_INCLUSION ON
     )
 
-    add_library(fc_thirdparty_codecs_opt STATIC ${FC_AUDIO_CODEC_SRCS})
-    target_include_directories(fc_thirdparty_codecs_opt PRIVATE include third_party/audio third_party/opus/include)
-    target_compile_definitions(fc_thirdparty_codecs_opt PRIVATE FASTC_HAS_BUILTIN_OPUS=1)
-    target_compile_options(fc_thirdparty_codecs_opt PRIVATE
-        -Os -flto -D_WIN32_WINNT=0x0601 -w -ffunction-sections -fdata-sections
+    add_library(fc_thirdparty_codecs STATIC ${FC_AUDIO_CODEC_SRCS})
+    target_include_directories(fc_thirdparty_codecs PRIVATE include third_party/audio third_party/opus/include)
+    target_compile_definitions(fc_thirdparty_codecs PRIVATE FASTC_HAS_BUILTIN_OPUS=1)
+    target_compile_options(fc_thirdparty_codecs PRIVATE
+        -Os -flto=auto -D_WIN32_WINNT=0x0601 -w -ffunction-sections -fdata-sections
     )
-    target_link_libraries(fc_thirdparty_codecs_opt PUBLIC fc_opus_opt)
+    target_link_libraries(fc_thirdparty_codecs PUBLIC fc_opus)
 
     add_library(fc_thirdparty_updater STATIC ${FC_UPDATER_3P_SRCS})
     target_include_directories(fc_thirdparty_updater PRIVATE include third_party/updater)
     target_compile_options(fc_thirdparty_updater PRIVATE
-        -Os -flto -w -ffunction-sections -fdata-sections
+        -Os -flto=auto -w -ffunction-sections -fdata-sections
     )
     set_source_files_properties(third_party/updater/zstddeclib.c PROPERTIES
         COMPILE_DEFINITIONS "ZSTD_LEGACY_SUPPORT=0;ZSTD_NO_UNUSED_FUNCTIONS=1;ZSTD_STRIP_ERROR_STRINGS=1"
     )
 
     add_library(fc_export_host STATIC
+        export/main.c
+        export/guest_adapter.c
         host/os_win32.c
         host/input.c
         host/window_state.c
@@ -149,7 +159,7 @@ if(FASTC_TARGET_PLATFORM STREQUAL "win-x64")
     add_library(fc_media_opt STATIC ${FC_MEDIA_SRCS})
     target_include_directories(fc_media_opt PRIVATE ${FASTC_WIN_INCLUDES})
     target_compile_options(fc_media_opt PRIVATE ${FASTC_WIN_EXPORT_FLAGS})
-    target_link_libraries(fc_media_opt PUBLIC fc_thirdparty_codecs_opt)
+    target_link_libraries(fc_media_opt PUBLIC fc_thirdparty_codecs)
 
     add_library(fc_updater_opt STATIC host/updater.c)
     target_include_directories(fc_updater_opt PRIVATE ${FASTC_WIN_INCLUDES})
@@ -250,6 +260,12 @@ endif()
 
 set(FASTC_X11_LIBS ${FASTC_OS_LOCAL_LIB} -Wl,--as-needed -lX11 -lGL -lm -lpthread ${FASTC_FT_LIBS})
 
+# Optional LLD linker on native Linux/FreeBSD (falls back cleanly to default ld).
+find_program(FASTC_LLD_EXECUTABLE ld.lld)
+if(FASTC_LLD_EXECUTABLE)
+    add_link_options(-fuse-ld=lld)
+endif()
+
 # ---- Shared static libraries ----
 
 # 1. Unravel / Marshal (compiled quietly once)
@@ -259,39 +275,37 @@ target_include_directories(fc_unravel PRIVATE third_party/unravel)
 target_compile_options(fc_unravel PRIVATE -O0 -w)
 
 # 2. Bounds-sanitized kernel ops (OBJECT so -rdynamic exports them to JIT plugins)
+# Omit -ffunction-sections/-fdata-sections so --gc-sections on fastc keeps all
+# plugin-callable kernel symbols alive.
 add_library(fc_kernels OBJECT host/text_ops.c host/treemap_ops.c)
 target_include_directories(fc_kernels PRIVATE include)
 target_compile_options(fc_kernels PRIVATE
-    -O2 -ffunction-sections -fdata-sections ${FASTC_KERNEL_SAN_FLAGS} -Wall -Wextra -Werror=format
+    -O2 ${FASTC_KERNEL_SAN_FLAGS} -Wall -Wextra -Werror=format
 )
 
-# 3. Audio codecs (-O2 for host, -Os for size-optimized standalone exports)
+# 3. Audio codecs (single size-optimized library shared across host & standalone exports)
 include(OpusSources)
 add_library(fc_opus STATIC ${FC_OPUS_SRCS})
 target_include_directories(fc_opus PRIVATE ${FC_OPUS_INCLUDES})
 target_compile_definitions(fc_opus PRIVATE ${FC_OPUS_DEFS})
-target_compile_options(fc_opus PRIVATE -O2 -w -ffunction-sections -fdata-sections)
-
-add_library(fc_opus_opt STATIC ${FC_OPUS_SRCS})
-target_include_directories(fc_opus_opt PRIVATE ${FC_OPUS_INCLUDES})
-target_compile_definitions(fc_opus_opt PRIVATE ${FC_OPUS_DEFS})
-target_compile_options(fc_opus_opt PRIVATE
+target_compile_options(fc_opus PRIVATE
     -Os -w -ffunction-sections -fdata-sections -fno-asynchronous-unwind-tables -fno-unwind-tables
+)
+set_target_properties(fc_opus PROPERTIES
+    UNITY_BUILD ON
+    UNITY_BUILD_BATCH_SIZE 16
+)
+set_source_files_properties(third_party/opus/celt/celt_decoder.c PROPERTIES
+    SKIP_UNITY_BUILD_INCLUSION ON
 )
 
 add_library(fc_thirdparty_codecs STATIC ${FC_AUDIO_CODEC_SRCS})
 target_include_directories(fc_thirdparty_codecs PRIVATE include third_party/audio third_party/opus/include)
 target_compile_definitions(fc_thirdparty_codecs PRIVATE FASTC_HAS_BUILTIN_OPUS=1)
-target_compile_options(fc_thirdparty_codecs PRIVATE -O2 -w -ffunction-sections -fdata-sections)
-target_link_libraries(fc_thirdparty_codecs PUBLIC fc_opus)
-
-add_library(fc_thirdparty_codecs_opt STATIC ${FC_AUDIO_CODEC_SRCS})
-target_include_directories(fc_thirdparty_codecs_opt PRIVATE include third_party/audio third_party/opus/include)
-target_compile_definitions(fc_thirdparty_codecs_opt PRIVATE FASTC_HAS_BUILTIN_OPUS=1)
-target_compile_options(fc_thirdparty_codecs_opt PRIVATE
+target_compile_options(fc_thirdparty_codecs PRIVATE
     -Os -w -ffunction-sections -fdata-sections -fno-asynchronous-unwind-tables -fno-unwind-tables
 )
-target_link_libraries(fc_thirdparty_codecs_opt PUBLIC fc_opus_opt)
+target_link_libraries(fc_thirdparty_codecs PUBLIC fc_opus)
 
 # 4. Updater crypto + zstd decoder (shared across host, CLI tools, exports, and tests)
 add_library(fc_thirdparty_updater STATIC ${FC_UPDATER_3P_SRCS})
@@ -303,73 +317,100 @@ set_source_files_properties(third_party/updater/zstddeclib.c PROPERTIES
     COMPILE_DEFINITIONS "ZSTD_LEGACY_SUPPORT=0;ZSTD_NO_UNUSED_FUNCTIONS=1;ZSTD_STRIP_ERROR_STRINGS=1"
 )
 
-# 5. Standalone export runtime libraries
-add_library(fc_export_host STATIC
+# 5. Shared host core, UI, audio, media, and updater libraries
+add_library(fc_host_core STATIC
     host/os_linux.c
-    host/input.c
+    host/prof.c
+    host/scratch.c
     host/window_state.c
+    host/config_ini.c
+    host/decisions.c
+)
+target_include_directories(fc_host_core PUBLIC ${FASTC_HOST_INCLUDES})
+target_compile_options(fc_host_core PRIVATE ${FASTC_BASE_FLAGS} -ffunction-sections -fdata-sections)
+target_link_libraries(fc_host_core PUBLIC ${FASTC_OS_DL_LIB} pthread)
+
+# Omit -ffunction-sections/-fdata-sections so --gc-sections on fastc keeps every
+# plugin-callable ui_* / widget symbol alive for runtime-loaded JIT plugins.
+add_library(fc_host_ui STATIC
     host/ui.c
     host/ui_widgets.c
-    host/audio.c
-    ${FASTC_BACKEND_SRC}
+    host/input.c
 )
-target_include_directories(fc_export_host PUBLIC ${FASTC_HOST_INCLUDES})
-target_compile_options(fc_export_host PRIVATE ${FASTC_EXPORT_FLAGS})
-target_link_libraries(fc_export_host PUBLIC ${FASTC_X11_LIBS} ${FASTC_OS_DL_LIB})
+target_include_directories(fc_host_ui PUBLIC ${FASTC_HOST_INCLUDES})
+target_compile_options(fc_host_ui PRIVATE ${FASTC_BASE_FLAGS})
+target_link_libraries(fc_host_ui PUBLIC fc_host_core)
+
+add_library(fc_host_audio STATIC host/audio.c)
+target_include_directories(fc_host_audio PUBLIC ${FASTC_HOST_INCLUDES})
+target_compile_options(fc_host_audio PRIVATE ${FASTC_BASE_FLAGS} -ffunction-sections -fdata-sections)
+target_link_libraries(fc_host_audio PUBLIC fc_host_core)
 
 add_library(fc_media_opt STATIC ${FC_MEDIA_SRCS})
 target_include_directories(fc_media_opt PRIVATE ${FASTC_HOST_INCLUDES})
 target_compile_options(fc_media_opt PRIVATE ${FASTC_EXPORT_FLAGS})
-target_link_libraries(fc_media_opt PUBLIC fc_thirdparty_codecs_opt)
+target_link_libraries(fc_media_opt PUBLIC fc_thirdparty_codecs fc_host_core)
 
-add_library(fc_updater_opt STATIC host/updater.c)
+add_library(fc_updater_opt STATIC host/updater.c host/update_server.c)
 target_include_directories(fc_updater_opt PRIVATE ${FASTC_HOST_INCLUDES})
 target_compile_options(fc_updater_opt PRIVATE ${FASTC_EXPORT_FLAGS})
-target_link_libraries(fc_updater_opt PUBLIC fc_thirdparty_updater)
+target_link_libraries(fc_updater_opt PUBLIC fc_thirdparty_updater fc_host_core)
+
+# 6. Standalone export runtime (export/main.c & export/guest_adapter.c compiled ONCE)
+add_library(fc_export_host STATIC
+    export/main.c
+    export/guest_adapter.c
+    ${FASTC_BACKEND_SRC}
+)
+target_include_directories(fc_export_host PUBLIC ${FASTC_HOST_INCLUDES})
+target_compile_options(fc_export_host PRIVATE ${FASTC_EXPORT_FLAGS})
+target_link_libraries(fc_export_host PUBLIC
+    fc_host_core fc_host_ui fc_host_audio ${FASTC_X11_LIBS} ${FASTC_OS_DL_LIB}
+)
 
 # ---- Primary Host binary: bin/fastc ----
 add_executable(fastc
-    host/main.c host/os_linux.c host/scratch.c host/input.c host/jit_host.c host/cmd_core.c
-    host/probes.c host/audio.c ${FC_MEDIA_SRCS} host/recorder.c host/guest.c host/fault_report.c
-    host/window_state.c host/handoff.c host/stdio_transport.c host/ui.c host/ui_widgets.c
-    host/prof.c ${FASTC_BACKEND_SRC} host/modules.c host/plugins.c host/launcher.c
-    host/project.c host/config_ini.c host/project_store.c host/git.c host/decisions.c
-    host/lanes.c host/updater.c host/update_server.c
+    host/main.c host/jit_host.c host/cmd_core.c host/probes.c host/recorder.c
+    host/guest.c host/fault_report.c host/handoff.c host/stdio_transport.c
+    ${FASTC_BACKEND_SRC} host/modules.c host/plugins.c host/launcher.c
+    host/project.c host/project_store.c host/git.c host/lanes.c
 )
 target_include_directories(fastc PRIVATE ${FASTC_HOST_INCLUDES})
 target_compile_definitions(fastc PRIVATE
     USE_LIBTCC_JIT=1
     "FASTC_TCC_DIR=\"${FASTC_TCC_DIR}\""
 )
-target_compile_options(fastc PRIVATE ${FASTC_BASE_FLAGS})
-target_link_options(fastc PRIVATE -rdynamic ${FASTC_OS_ATOMIC_LINK})
+target_compile_options(fastc PRIVATE ${FASTC_BASE_FLAGS} -ffunction-sections -fdata-sections)
+target_link_options(fastc PRIVATE -rdynamic -Wl,--gc-sections ${FASTC_OS_ATOMIC_LINK})
 target_link_libraries(fastc PRIVATE
-    fc_kernels fc_thirdparty_codecs fc_thirdparty_updater fc_unravel
-    ${FASTC_TCC_LIB} ${FASTC_X11_LIBS} ${FASTC_OS_DL_LIB}
+    fc_kernels fc_host_core -Wl,--whole-archive fc_host_ui -Wl,--no-whole-archive
+    fc_host_audio fc_media_opt fc_updater_opt
+    fc_unravel ${FASTC_TCC_LIB} ${FASTC_X11_LIBS} ${FASTC_OS_DL_LIB}
 )
 set_target_properties(fastc PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_SOURCE_DIR}/bin"
 )
 
 # ---- CLI tools: bin/prof_dump, bin/fc_release, bin/fc_update_server ----
-add_executable(prof_dump tools/prof_dump.c host/os_linux.c)
+add_executable(prof_dump tools/prof_dump.c)
 target_include_directories(prof_dump PRIVATE ${FASTC_HOST_INCLUDES})
-target_compile_options(prof_dump PRIVATE -O2 -Wall -Wextra -Werror=format)
-target_link_libraries(prof_dump PRIVATE ${FASTC_OS_DL_LIB} pthread)
+target_compile_options(prof_dump PRIVATE -O2 -ffunction-sections -fdata-sections -Wall -Wextra -Werror=format)
+target_link_options(prof_dump PRIVATE -Wl,--gc-sections)
+target_link_libraries(prof_dump PRIVATE fc_host_core)
 set_target_properties(prof_dump PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_SOURCE_DIR}/bin")
 
-add_executable(fc_release tools/fc_release.c host/update_server.c host/os_linux.c)
+add_executable(fc_release tools/fc_release.c)
 target_include_directories(fc_release PRIVATE ${FASTC_HOST_INCLUDES})
-target_compile_options(fc_release PRIVATE -O2 -Wall -Wextra -Werror=format)
+target_compile_options(fc_release PRIVATE -O2 -ffunction-sections -fdata-sections -Wall -Wextra -Werror=format)
 target_link_options(fc_release PRIVATE -Wl,--gc-sections)
-target_link_libraries(fc_release PRIVATE fc_thirdparty_updater ${FASTC_OS_DL_LIB} pthread)
+target_link_libraries(fc_release PRIVATE fc_updater_opt fc_host_core)
 set_target_properties(fc_release PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_SOURCE_DIR}/bin")
 
-add_executable(fc_update_server tools/fc_update_server.c host/update_server.c host/os_linux.c)
+add_executable(fc_update_server tools/fc_update_server.c)
 target_include_directories(fc_update_server PRIVATE ${FASTC_HOST_INCLUDES})
-target_compile_options(fc_update_server PRIVATE -O2 -Wall -Wextra -Werror=format)
+target_compile_options(fc_update_server PRIVATE -O2 -ffunction-sections -fdata-sections -Wall -Wextra -Werror=format)
 target_link_options(fc_update_server PRIVATE -Wl,--gc-sections)
-target_link_libraries(fc_update_server PRIVATE fc_thirdparty_updater ${FASTC_OS_DL_LIB} pthread)
+target_link_libraries(fc_update_server PRIVATE fc_updater_opt fc_host_core)
 set_target_properties(fc_update_server PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_SOURCE_DIR}/bin")
 
 # ---- Auto-discovered standalone apps (from apps/*/app.conf) ----

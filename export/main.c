@@ -14,6 +14,9 @@
 
 #include "host_internal.h"
 #include "updater.h"
+#ifndef _WIN32
+#include "mpris_linux.h"
+#endif
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -21,32 +24,49 @@
 #include <windows.h>
 #include <shellapi.h>
 #endif
-#ifdef FASTC_HAS_APP_ICON
-#include "icon_x11.h"
-#endif
 #include "os.h"
 
-#ifndef FASTC_APP_NAME
-#define FASTC_APP_NAME "fastc-app"
+/* Per-app metadata and optional service hooks emitted into gen/<app>_meta.c.
+ * Allows export/main.c to be compiled ONCE per platform while apps without
+ * media/updater leave those pointers NULL and avoid linking those libraries. */
+typedef struct FastCAppMeta {
+    const char *app_name;
+    const char *app_version;
+    const char *update_url;
+    const char *update_fallback_url;
+    const char *update_token;
+    const char *update_pubkey;
+    const char *update_pubkey2;
+    const char *mpris_identity;
+    const u32  *icon_argb;
+    i32         icon_w;
+    i32         icon_h;
+    u32         has_media;
+    u32         has_updater;
+    i32             (*media_init)(i32 headless);
+    void            (*media_shutdown)(void);
+    const MediaAPI *(*media_api)(void);
+    void            (*media_set_dir)(const char *dir_path);
+    i32             (*media_needs_redraw)(void);
+    i32             (*media_needs_minimized_sync)(void);
+    i32             (*media_handle_dropped_paths)(const char *const *paths, u32 count,
+                                                  i32 has_pos, f32 drop_x, f32 drop_y);
+    void            (*media_poll_presence)(i32 minimized, i32 focus_gained);
+#ifndef _WIN32
+    b32  (*mpris_init)(const char *identity, const MprisCallbacks *cb);
+    void (*mpris_poll)(void);
+    void (*mpris_update)(const MprisState *st);
+    void (*mpris_shutdown)(void);
 #endif
-#ifndef FASTC_APP_VERSION
-#define FASTC_APP_VERSION "0.1.0"
-#endif
-#ifndef FASTC_UPDATE_URL
-#define FASTC_UPDATE_URL ""
-#endif
-#ifndef FASTC_UPDATE_FALLBACK_URL
-#define FASTC_UPDATE_FALLBACK_URL ""
-#endif
-#ifndef FASTC_UPDATE_TOKEN
-#define FASTC_UPDATE_TOKEN ""
-#endif
-#ifndef FASTC_UPDATE_PUBKEY
-#define FASTC_UPDATE_PUBKEY ""
-#endif
-#ifndef FASTC_UPDATE_PUBKEY2
-#define FASTC_UPDATE_PUBKEY2 ""
-#endif
+    void              (*updater_boot_begin)(const char *app_name, const char *version, i32 argc, char **argv);
+    void              (*updater_boot_confirm)(void);
+    b32               (*updater_init)(const UpdaterConfig *cfg);
+    void              (*updater_shutdown)(void);
+    const UpdaterAPI *(*updater_api)(void);
+    b32               (*updater_needs_redraw)(void);
+} FastCAppMeta;
+
+extern const FastCAppMeta g_fastc_app_meta;
 
 /* Backend + prefill share PlatformRuntime (host/host_internal.h). */
 PlatformRuntime g_rt;
@@ -62,50 +82,10 @@ extern void  backend_present(const DrawStream *ds, const FrameOutput *out, Vec2 
 extern float backend_measure_text(i32 font_tag, float font_px, const char *text, i32 len);
 extern void  backend_set_clipboard(const char *text);
 
-/* Optional MediaAPI service (linked only when exporting media-enabled applets). */
-#ifdef FASTC_EXPORT_MEDIA
-extern int             media_init(int headless);
-extern void            media_shutdown(void);
-extern const MediaAPI *media_api(void);
-extern void            media_set_dir(const char *dir_path);
-extern int             media_needs_redraw(void);
-extern int             media_needs_minimized_sync(void);
-extern int             media_handle_dropped_paths(const char *const *paths, u32 count,
-                                                  int has_pos, f32 drop_x, f32 drop_y);
-extern void            media_poll_presence(int minimized, int focus_gained);
-static int             (*const g_media_init)(int) = media_init;
-static void            (*const g_media_shutdown)(void) = media_shutdown;
-static const MediaAPI *(*const g_media_api)(void) = media_api;
-static void            (*const g_media_set_dir)(const char *) = media_set_dir;
-static int             (*const g_media_needs_redraw)(void) = media_needs_redraw;
-static int             (*const g_media_needs_min_sync)(void) = media_needs_minimized_sync;
-static int             (*const g_media_handle_drop)(const char *const *, u32, int, f32, f32) = media_handle_dropped_paths;
-static void            (*const g_media_poll_presence)(int, int) = media_poll_presence;
-#else
-static int             (*const g_media_init)(int) = NULL;
-static void            (*const g_media_shutdown)(void) = NULL;
-static const MediaAPI *(*const g_media_api)(void) = NULL;
-static void            (*const g_media_set_dir)(const char *) = NULL;
-static int             (*const g_media_needs_redraw)(void) = NULL;
-static int             (*const g_media_needs_min_sync)(void) = NULL;
-static int             (*const g_media_handle_drop)(const char *const *, u32, int, f32, f32) = NULL;
-static void            (*const g_media_poll_presence)(int, int) = NULL;
-#endif
-#define media_init                 g_media_init
-#define media_shutdown             g_media_shutdown
-#define media_api                  g_media_api
-#define media_set_dir              g_media_set_dir
-#define media_needs_redraw         g_media_needs_redraw
-#define media_needs_minimized_sync g_media_needs_min_sync
-#define media_handle_dropped_paths g_media_handle_drop
-#define media_poll_presence        g_media_poll_presence
-
-#if defined(FASTC_EXPORT_MEDIA) && !defined(_WIN32)
-#include "mpris_linux.h"
-
+#ifndef _WIN32
 static void export_mpris_play_pause(void *ctx) {
     (void)ctx;
-    const MediaAPI *m = media_api ? media_api() : NULL;
+    const MediaAPI *m = g_fastc_app_meta.media_api ? g_fastc_app_meta.media_api() : NULL;
     if (m && m->view && m->set_paused) {
         m->set_paused(!m->view->paused);
         g_rt.force_redraw = 1;
@@ -114,7 +94,7 @@ static void export_mpris_play_pause(void *ctx) {
 
 static void export_mpris_play(void *ctx) {
     (void)ctx;
-    const MediaAPI *m = media_api ? media_api() : NULL;
+    const MediaAPI *m = g_fastc_app_meta.media_api ? g_fastc_app_meta.media_api() : NULL;
     if (m && m->set_paused) {
         m->set_paused(0);
         g_rt.force_redraw = 1;
@@ -123,7 +103,7 @@ static void export_mpris_play(void *ctx) {
 
 static void export_mpris_pause(void *ctx) {
     (void)ctx;
-    const MediaAPI *m = media_api ? media_api() : NULL;
+    const MediaAPI *m = g_fastc_app_meta.media_api ? g_fastc_app_meta.media_api() : NULL;
     if (m && m->set_paused) {
         m->set_paused(1);
         g_rt.force_redraw = 1;
@@ -132,7 +112,7 @@ static void export_mpris_pause(void *ctx) {
 
 static void export_mpris_stop(void *ctx) {
     (void)ctx;
-    const MediaAPI *m = media_api ? media_api() : NULL;
+    const MediaAPI *m = g_fastc_app_meta.media_api ? g_fastc_app_meta.media_api() : NULL;
     if (m && m->stop) {
         m->stop();
         g_rt.force_redraw = 1;
@@ -141,7 +121,7 @@ static void export_mpris_stop(void *ctx) {
 
 static void export_mpris_next(void *ctx) {
     (void)ctx;
-    const MediaAPI *m = media_api ? media_api() : NULL;
+    const MediaAPI *m = g_fastc_app_meta.media_api ? g_fastc_app_meta.media_api() : NULL;
     if (m && m->to_end) {
         m->to_end();
         g_rt.force_redraw = 1;
@@ -150,7 +130,7 @@ static void export_mpris_next(void *ctx) {
 
 static void export_mpris_prev(void *ctx) {
     (void)ctx;
-    const MediaAPI *m = media_api ? media_api() : NULL;
+    const MediaAPI *m = g_fastc_app_meta.media_api ? g_fastc_app_meta.media_api() : NULL;
     if (m && m->to_start) {
         m->to_start();
         g_rt.force_redraw = 1;
@@ -158,7 +138,8 @@ static void export_mpris_prev(void *ctx) {
 }
 
 static void export_mpris_push_state(void) {
-    const MediaAPI *m = media_api ? media_api() : NULL;
+    if (!g_fastc_app_meta.media_api || !g_fastc_app_meta.mpris_update) return;
+    const MediaAPI *m = g_fastc_app_meta.media_api();
     if (!m || !m->view) return;
     const MediaView *v = m->view;
     MprisState ms;
@@ -172,32 +153,9 @@ static void export_mpris_push_state(void) {
     ms.position_sec = (f64)v->position_sec;
     ms.title = v->track_name;
     ms.artist = "";
-    mpris_update(&ms);
+    g_fastc_app_meta.mpris_update(&ms);
 }
 #endif
-
-/* Optional Auto-Updater service (linked when exporting updater-enabled apps). */
-#ifdef FASTC_EXPORT_UPDATER
-static void              (*const g_upd_boot_begin)(const char *, const char *, int, char **) = updater_boot_begin;
-static void              (*const g_upd_boot_confirm)(void) = updater_boot_confirm;
-static b32               (*const g_upd_init)(const UpdaterConfig *) = updater_init;
-static void              (*const g_upd_shutdown)(void) = updater_shutdown;
-static const UpdaterAPI *(*const g_upd_api)(void) = updater_api;
-static b32               (*const g_upd_needs_redraw)(void) = updater_needs_redraw;
-#else
-static void              (*const g_upd_boot_begin)(const char *, const char *, int, char **) = NULL;
-static void              (*const g_upd_boot_confirm)(void) = NULL;
-static b32               (*const g_upd_init)(const UpdaterConfig *) = NULL;
-static void              (*const g_upd_shutdown)(void) = NULL;
-static const UpdaterAPI *(*const g_upd_api)(void) = NULL;
-static b32               (*const g_upd_needs_redraw)(void) = NULL;
-#endif
-#define fc_upd_boot_begin   g_upd_boot_begin
-#define fc_upd_boot_confirm g_upd_boot_confirm
-#define fc_upd_init         g_upd_init
-#define fc_upd_shutdown     g_upd_shutdown
-#define fc_upd_api          g_upd_api
-#define fc_upd_needs_redraw g_upd_needs_redraw
 
 extern u32 app_api_version(void);
 extern u64 app_state_size(void);
@@ -279,15 +237,18 @@ int main(int argc, char **argv) {
     void *state = NULL;
     DrawStream *ds = NULL;
     int backend_ready = 0;
+    const FastCAppMeta *meta = &g_fastc_app_meta;
+    const char *app_name = (meta->app_name && meta->app_name[0]) ? meta->app_name : "fastc-app";
+    const char *app_version = (meta->app_version && meta->app_version[0]) ? meta->app_version : "0.1.0";
     int media_ready = 0;
-#if defined(FASTC_EXPORT_MEDIA) && !defined(_WIN32)
+#ifndef _WIN32
     int mpris_ready = 0;
 #endif
     int updater_ready = 0;
     int app_ready = 0;
 
-    if (fc_upd_boot_begin) {
-        fc_upd_boot_begin(FASTC_APP_NAME, FASTC_APP_VERSION, argc, argv);
+    if (meta->updater_boot_begin) {
+        meta->updater_boot_begin(app_name, app_version, argc, argv);
     }
     int headless = 0, win_w = 1280, win_h = 800, max_frames = 0, explicit_size = 0;
     const char *media_dir_arg = NULL;
@@ -308,7 +269,7 @@ int main(int argc, char **argv) {
                 explicit_size = 1;
             }
         } else if (cstr_eq(argv[i], "--version") || cstr_eq(argv[i], "-V")) {
-            os_stdout_fmt("%s %s\n", FASTC_APP_NAME, FASTC_APP_VERSION);
+            os_stdout_fmt("%s %s\n", app_name, app_version);
             goto cleanup;
         } else if (cstr_eq(argv[i], "--help") || cstr_eq(argv[i], "--usage")) {
             os_stdout_fmt("usage: %s [--dir <music_dir>] [--size WxH] [--headless] [--frames N] [--version]\n", argv[0]);
@@ -338,7 +299,7 @@ int main(int argc, char **argv) {
     if (explicit_size) g_rt.sup.win_geometry_restored = 1;
     if (!headless) {
         WindowGeometry saved_geom;
-        if (host_window_state_load_for(FASTC_APP_NAME, &saved_geom)) {
+        if (host_window_state_load_for(app_name, &saved_geom)) {
             if (explicit_size) {
                 saved_geom.w = win_w;
                 saved_geom.h = win_h;
@@ -358,9 +319,9 @@ int main(int argc, char **argv) {
         goto cleanup;
     }
     backend_ready = 1;
-#ifdef FASTC_HAS_APP_ICON
-    backend_set_window_icon(FASTC_APP_ICON_ARGB, FASTC_APP_ICON_W, FASTC_APP_ICON_H);
-#endif
+    if (meta->icon_argb && meta->icon_w > 0 && meta->icon_h > 0) {
+        backend_set_window_icon(meta->icon_argb, meta->icon_w, meta->icon_h);
+    }
 
     HostAPI host;
     MemoryZero(&host, sizeof(host));
@@ -371,12 +332,12 @@ int main(int argc, char **argv) {
     host.audio_push = host_audio_push;
     host.audio_tone = host_audio_tone;
     host.audio_stats = host_audio_stats;
-    if (media_init && media_api) {
-        media_init(headless);
+    if (meta->media_init && meta->media_api) {
+        meta->media_init(headless);
         media_ready = 1;
-        host.media = media_api();
-#if defined(FASTC_EXPORT_MEDIA) && !defined(_WIN32)
-        if (!headless) {
+        host.media = meta->media_api();
+#ifndef _WIN32
+        if (!headless && meta->mpris_init) {
             MprisCallbacks mcb;
             MemoryZero(&mcb, sizeof(mcb));
             mcb.on_play_pause = export_mpris_play_pause;
@@ -385,25 +346,26 @@ int main(int argc, char **argv) {
             mcb.on_stop = export_mpris_stop;
             mcb.on_next = export_mpris_next;
             mcb.on_prev = export_mpris_prev;
-            mpris_ready = mpris_init("Music Player", &mcb) ? 1 : 0;
+            const char *mpris_name = (meta->mpris_identity && meta->mpris_identity[0]) ? meta->mpris_identity : app_name;
+            mpris_ready = meta->mpris_init(mpris_name, &mcb) ? 1 : 0;
         }
 #endif
     }
-    if (fc_upd_init && fc_upd_api) {
+    if (meta->updater_init && meta->updater_api) {
         UpdaterConfig ucfg;
         MemoryZero(&ucfg, sizeof(ucfg));
-        ucfg.app_name = FASTC_APP_NAME;
-        ucfg.current_version = FASTC_APP_VERSION;
-        ucfg.default_feed_url = FASTC_UPDATE_URL;
-        ucfg.fallback_feed_url = FASTC_UPDATE_FALLBACK_URL;
-        ucfg.access_token = FASTC_UPDATE_TOKEN;
-        ucfg.pubkey1_hex = FASTC_UPDATE_PUBKEY;
-        ucfg.pubkey2_hex = FASTC_UPDATE_PUBKEY2;
+        ucfg.app_name = app_name;
+        ucfg.current_version = app_version;
+        ucfg.default_feed_url = meta->update_url ? meta->update_url : "";
+        ucfg.fallback_feed_url = meta->update_fallback_url ? meta->update_fallback_url : "";
+        ucfg.access_token = meta->update_token ? meta->update_token : "";
+        ucfg.pubkey1_hex = meta->update_pubkey ? meta->update_pubkey : "";
+        ucfg.pubkey2_hex = meta->update_pubkey2 ? meta->update_pubkey2 : "";
         ucfg.argc = argc;
         ucfg.argv = argv;
-        if (fc_upd_init(&ucfg)) {
+        if (meta->updater_init(&ucfg)) {
             updater_ready = 1;
-            host.updater = fc_upd_api();
+            host.updater = meta->updater_api();
         }
     }
 
@@ -434,7 +396,7 @@ int main(int argc, char **argv) {
 
     app_init(state, ds, &host);
     app_ready = 1;
-    if (media_dir_arg && media_set_dir) media_set_dir(media_dir_arg);
+    if (media_dir_arg && meta->media_set_dir) meta->media_set_dir(media_dir_arg);
 
     double prev_t = now_sec();
     int frames_run = 0;
@@ -457,8 +419,8 @@ int main(int argc, char **argv) {
             if (ndrops > 0) {
                 f32 dx = 0.0f, dy = 0.0f;
                 int has_pos = host_take_drop_pos(&dx, &dy);
-                if (media_handle_dropped_paths) {
-                    media_handle_dropped_paths((const char *const *)drops, ndrops, has_pos, dx, dy);
+                if (meta->media_handle_dropped_paths) {
+                    meta->media_handle_dropped_paths((const char *const *)drops, ndrops, has_pos, dx, dy);
                 }
                 for (u32 di = 0; di < ndrops; ++di) os_mem_free(drops[di]);
             }
@@ -470,19 +432,19 @@ int main(int argc, char **argv) {
         int minimized = (!headless && backend_is_minimized()) ? 1 : 0;
         if (was_minimized && !minimized) g_rt.force_redraw = 1;
         was_minimized = minimized;
-        if (media_poll_presence) {
-            media_poll_presence(minimized, host_take_window_focus());
+        if (meta->media_poll_presence) {
+            meta->media_poll_presence(minimized, host_take_window_focus());
         }
-#if defined(FASTC_EXPORT_MEDIA) && !defined(_WIN32)
-        if (mpris_ready) {
-            mpris_poll();
+#ifndef _WIN32
+        if (mpris_ready && meta->mpris_poll) {
+            meta->mpris_poll();
             export_mpris_push_state();
         }
 #endif
         int media_dirty = minimized
-            ? ((media_needs_minimized_sync && media_needs_minimized_sync()) ? 1 : 0)
-            : (((media_needs_redraw && media_needs_redraw()) ||
-                (fc_upd_needs_redraw && fc_upd_needs_redraw())) ? 1 : 0);
+            ? ((meta->media_needs_minimized_sync && meta->media_needs_minimized_sync()) ? 1 : 0)
+            : (((meta->media_needs_redraw && meta->media_needs_redraw()) ||
+                (meta->updater_needs_redraw && meta->updater_needs_redraw())) ? 1 : 0);
         int should_step = (!minimized && (frames_run == 0 || max_frames > 0 || want_redraw ||
                                           settle_frames > 0 || in.has_events || g_rt.force_redraw || media_dirty))
                        || (minimized && (in.has_events || media_dirty));
@@ -508,18 +470,18 @@ int main(int argc, char **argv) {
             }
             input_commit_frame(&in);
             frames_run++;
-            if (frames_run == 1 && fc_upd_boot_confirm) fc_upd_boot_confirm();
+            if (frames_run == 1 && meta->updater_boot_confirm) meta->updater_boot_confirm();
             if (max_frames > 0 && frames_run >= max_frames) break;
         }
 
         if (!headless && g_rt.sup.win_geom_dirty &&
             (t0 - g_rt.sup.win_geom_dirty_sec) >= 1.5) {
-            host_window_state_save_for(FASTC_APP_NAME, &g_rt.sup.win_geom);
+            host_window_state_save_for(app_name, &g_rt.sup.win_geom);
             g_rt.sup.win_geom_dirty = 0;
         }
 
-        if (!minimized && ((media_needs_redraw && media_needs_redraw()) ||
-                           (fc_upd_needs_redraw && fc_upd_needs_redraw()))) g_rt.force_redraw = 1;
+        if (!minimized && ((meta->media_needs_redraw && meta->media_needs_redraw()) ||
+                           (meta->updater_needs_redraw && meta->updater_needs_redraw()))) g_rt.force_redraw = 1;
         int active_loop = !minimized && (want_redraw || settle_frames > 0 || g_rt.force_redraw || max_frames > 0);
         int vsync_paced = did_present && backend_has_vsync();
         double elapsed = now_sec() - t0;
@@ -538,16 +500,16 @@ cleanup:
         WindowGeometry final_geom;
         MemoryZero(&final_geom, sizeof(final_geom));
         if (backend_get_window_geometry(&final_geom)) {
-            host_window_state_save_for(FASTC_APP_NAME, &final_geom);
+            host_window_state_save_for(app_name, &final_geom);
         }
     }
     if (app_ready) app_shutdown(state);
-    if (backend_ready) audio_shutdown();
-    if (updater_ready && fc_upd_shutdown) fc_upd_shutdown();
-#if defined(FASTC_EXPORT_MEDIA) && !defined(_WIN32)
-    if (mpris_ready) mpris_shutdown();
+    if (updater_ready && meta->updater_shutdown) meta->updater_shutdown();
+#ifndef _WIN32
+    if (mpris_ready && meta->mpris_shutdown) meta->mpris_shutdown();
 #endif
-    if (media_ready && media_shutdown) media_shutdown();
+    if (media_ready && meta->media_shutdown) meta->media_shutdown();
+    if (backend_ready) audio_shutdown();
     if (ds) draw_stream_free(ds);
     if (arena_mem) {
 #ifdef _WIN32

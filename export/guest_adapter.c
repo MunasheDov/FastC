@@ -1,30 +1,31 @@
 /* Shared native/freestanding-WASM bridge for the setup/draw guest API.
- * Compile with the selected app directory on the include path. Runtime UI
- * storage belongs to this single-app host, never to persistent AppState.
+ * Compiled once per platform; per-app generated *_meta.c supplies the
+ * type-safe AppState size and setup/draw thunks so this TU never depends
+ * on any individual app's app_state.h.
  */
 #define DRAW_STREAM_OPS
 #include "fastc.h"
-#include "app_state.h"
 
-extern void setup(App *, AppState *) __attribute__((weak));
-extern void draw(App *, AppState *);
+extern u64  fastc_app_state_size(void);
+extern void fastc_app_setup(App *, void *);
+extern void fastc_app_draw(App *, void *);
 
 static App guest;
 
 u32 app_api_version(void) { return PLATFORM_PLUGIN_API_VERSION; }
-u64 app_state_size(void) { return (u64)sizeof(AppState); }
+u64 app_state_size(void) { return fastc_app_state_size(); }
 
 void app_init(void *state, DrawStream *ds, const HostAPI *host) {
     draw_stream_reset(ds);
     fastc_init(&guest, ds, host);
-    if (setup) setup(&guest, (AppState *)state);
+    fastc_app_setup(&guest, state);
 }
 
 FrameOutput app_step(void *state, Arena *arena, DrawStream *ds, FrameInput in) {
     (void)ds;
-    undo_bind(&guest, state, sizeof(AppState));
+    undo_bind(&guest, state, (usize)fastc_app_state_size());
     fastc_begin(&guest, &in, arena);
-    draw(&guest, (AppState *)state);
+    fastc_app_draw(&guest, state);
     return fastc_end(&guest);
 }
 

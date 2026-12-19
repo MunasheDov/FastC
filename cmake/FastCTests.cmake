@@ -4,68 +4,67 @@ function(fastc_add_c_test target_name)
     cmake_parse_arguments(ARG "" "" "SRCS;LIBS;COMPILE_OPTS;LINK_OPTS" ${ARGN})
     add_executable(${target_name} EXCLUDE_FROM_ALL ${ARG_SRCS})
     target_include_directories(${target_name} PRIVATE ${FASTC_HOST_INCLUDES})
-    target_compile_options(${target_name} PRIVATE ${FASTC_BASE_FLAGS} ${ARG_COMPILE_OPTS})
-    target_link_options(${target_name} PRIVATE ${ARG_LINK_OPTS})
-    target_link_libraries(${target_name} PRIVATE ${ARG_LIBS} ${FASTC_OS_DL_LIB} pthread)
+    target_compile_options(${target_name} PRIVATE
+        ${FASTC_BASE_FLAGS} -ffunction-sections -fdata-sections ${ARG_COMPILE_OPTS}
+    )
+    target_link_options(${target_name} PRIVATE -Wl,--gc-sections ${ARG_LINK_OPTS})
+    target_link_libraries(${target_name} PRIVATE ${ARG_LIBS} fc_host_core)
     set_target_properties(${target_name} PROPERTIES
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_SOURCE_DIR}/build"
     )
 endfunction()
 
 fastc_add_c_test(prof-test
-    SRCS tests/prof_test.c host/prof.c host/os_linux.c
+    SRCS tests/prof_test.c
 )
 
 fastc_add_c_test(module-probe
-    SRCS tools/module_probe.c host/ui.c host/os_linux.c
-    LIBS ${FASTC_TCC_LIB} m
+    SRCS tools/module_probe.c
+    LIBS fc_host_ui ${FASTC_TCC_LIB} m
     LINK_OPTS -rdynamic ${FASTC_OS_ATOMIC_LINK}
 )
 
 fastc_add_c_test(recovery-fault-test
-    SRCS tests/recovery_fault_test.c host/os_linux.c
+    SRCS tests/recovery_fault_test.c
     LIBS ${FASTC_TCC_LIB} m
 )
 
 fastc_add_c_test(guest-render-test
-    SRCS tests/guest_render_test.c host/scratch.c host/prof.c host/os_linux.c
+    SRCS tests/guest_render_test.c
     LIBS m
-    COMPILE_OPTS -ffunction-sections -fdata-sections
-    LINK_OPTS -Wl,--gc-sections
 )
 
 fastc_add_c_test(scratch-test
-    SRCS tests/scratch_test.c host/scratch.c host/os_linux.c
+    SRCS tests/scratch_test.c
 )
 
 fastc_add_c_test(ui-test
-    SRCS tests/ui_test.c host/ui.c host/os_linux.c
-    LIBS m
+    SRCS tests/ui_test.c
+    LIBS fc_host_ui m
 )
 
 fastc_add_c_test(widgets-test
-    SRCS tests/widgets_test.c host/ui_widgets.c host/ui.c host/text_ops.c host/os_linux.c
-    LIBS m
+    SRCS tests/widgets_test.c
+    LIBS fc_host_ui fc_kernels m
 )
 
 fastc_add_c_test(sw-render-test
-    SRCS tests/sw_render_test.c host/ui.c host/os_linux.c
-    LIBS m
+    SRCS tests/sw_render_test.c
+    LIBS fc_host_ui m
 )
 
 fastc_add_c_test(treemap-test
-    SRCS tests/treemap_test.c host/os_linux.c
+    SRCS tests/treemap_test.c
     LIBS m
 )
 
 fastc_add_c_test(decisions-test
-    SRCS tests/decisions_test.c host/decisions.c host/scratch.c host/os_linux.c host/prof.c
+    SRCS tests/decisions_test.c
 )
 
 fastc_add_c_test(updater-test
-    SRCS tests/updater_test.c host/updater.c host/update_server.c host/os_linux.c
-    LIBS fc_thirdparty_updater
-    LINK_OPTS -Wl,--gc-sections
+    SRCS tests/updater_test.c
+    LIBS fc_updater_opt
 )
 
 add_custom_target(build_tests
@@ -83,7 +82,7 @@ endif()
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
 
 function(fastc_register_test name)
-    cmake_parse_arguments(ARG "SERIAL" "TIMEOUT;COST" "COMMAND;LABELS" ${ARGN})
+    cmake_parse_arguments(ARG "SERIAL;ALLOW_CLANG" "TIMEOUT;COST" "COMMAND;LABELS" ${ARGN})
     add_test(NAME "${name}"
         COMMAND ${ARG_COMMAND}
         WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
@@ -95,6 +94,9 @@ function(fastc_register_test name)
         TIMEOUT "${ARG_TIMEOUT}"
         LABELS "${ARG_LABELS}"
     )
+    if(NOT ARG_ALLOW_CLANG)
+        set_tests_properties("${name}" PROPERTIES ENVIRONMENT "FASTC_NO_CLANG=1")
+    endif()
     if(ARG_SERIAL)
         set_tests_properties("${name}" PROPERTIES RUN_SERIAL TRUE)
     endif()
@@ -134,17 +136,19 @@ fastc_register_test(test-modules
     LABELS unit
 )
 
-# Integration tests
-fastc_register_test(test-project     COMMAND "${Python3_EXECUTABLE}" tests/project_test.py      LABELS integration COST 60)
-fastc_register_test(test-recovery    COMMAND "${Python3_EXECUTABLE}" tests/recovery_test.py     LABELS integration COST 55)
-fastc_register_test(test-plugins     COMMAND "${Python3_EXECUTABLE}" tests/multi_plugin_test.py LABELS integration COST 45)
-fastc_register_test(test-musicplayer COMMAND "${Python3_EXECUTABLE}" tests/musicplayer_test.py  LABELS integration COST 40)
-fastc_register_test(test-updater     COMMAND "${Python3_EXECUTABLE}" tests/updater_test.py      LABELS integration COST 35)
+# Integration tests (3 parallel musicplayer shards start first at COST 80)
+fastc_register_test(test-musicplayer-core  COMMAND "${Python3_EXECUTABLE}" tests/musicplayer_test.py --shard core  LABELS integration COST 80)
+fastc_register_test(test-musicplayer-media COMMAND "${Python3_EXECUTABLE}" tests/musicplayer_test.py --shard media LABELS integration COST 80)
+fastc_register_test(test-musicplayer-tags  COMMAND "${Python3_EXECUTABLE}" tests/musicplayer_test.py --shard tags  LABELS integration COST 80)
+fastc_register_test(test-project           COMMAND "${Python3_EXECUTABLE}" tests/project_test.py                   LABELS integration COST 60)
+fastc_register_test(test-recovery          COMMAND "${Python3_EXECUTABLE}" tests/recovery_test.py                  LABELS integration COST 55)
+fastc_register_test(test-plugins           COMMAND "${Python3_EXECUTABLE}" tests/multi_plugin_test.py              LABELS integration COST 45)
+fastc_register_test(test-updater           COMMAND "${Python3_EXECUTABLE}" tests/updater_test.py                   LABELS integration COST 35)
 
 # Verification gates
 fastc_register_test(gate:layout    COMMAND "${Python3_EXECUTABLE}" scripts/verify_gates.py --only layout --jobs 1    LABELS gate COST 50)
 fastc_register_test(gate:style     COMMAND "${Python3_EXECUTABLE}" scripts/verify_gates.py --only style --jobs 1     LABELS gate COST 20)
 fastc_register_test(gate:cross     COMMAND "${Python3_EXECUTABLE}" scripts/verify_gates.py --only cross --jobs 1     LABELS gate COST 25)
-fastc_register_test(gate:clang     COMMAND "${Python3_EXECUTABLE}" scripts/verify_gates.py --only clang --jobs 1     LABELS gate COST 20)
+fastc_register_test(gate:clang     COMMAND "${Python3_EXECUTABLE}" scripts/verify_gates.py --only clang --jobs 1     LABELS gate ALLOW_CLANG COST 20)
 fastc_register_test(gate:stale     COMMAND "${Python3_EXECUTABLE}" scripts/verify_gates.py --only stale --jobs 1     LABELS gate COST 15)
 fastc_register_test(gate:contracts COMMAND "${Python3_EXECUTABLE}" scripts/verify_gates.py --only contracts --jobs 1 LABELS gate COST 10)
