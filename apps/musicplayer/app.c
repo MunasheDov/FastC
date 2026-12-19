@@ -788,10 +788,11 @@ internal void mp_format_shortcut(MpActionId action, char *out, i32 cap) {
 }
 
 typedef struct {
+    i32 list_row_h;
     i32 lib_vis;
-    i32 lib_max_scroll;
+    f32 lib_max_px;
     i32 pl_vis;
-    i32 pl_max_scroll;
+    f32 pl_max_px;
     b32 *media_cmd_sent;
 } MpActionEnv;
 
@@ -948,15 +949,19 @@ internal void mp_dispatch_action(App *app, AppState *st, const MediaAPI *m, cons
         case MP_ACT_LIST_END:
         case MP_ACT_LIST_PAGE_UP:
         case MP_ACT_LIST_PAGE_DOWN:
-            if (env) {
-                i32 *scroll = (st->active_list == 1) ? &st->pl_scroll : &st->lib_scroll;
-                i32 vis     = (st->active_list == 1) ? env->pl_vis : env->lib_vis;
-                i32 max_sc  = (st->active_list == 1) ? env->pl_max_scroll : env->lib_max_scroll;
-                i32 page    = Max(1, vis - 1);
-                if (action == MP_ACT_LIST_HOME)           *scroll = 0;
-                else if (action == MP_ACT_LIST_END)       *scroll = max_sc;
-                else if (action == MP_ACT_LIST_PAGE_UP)   *scroll = Clamp(0, *scroll - page, max_sc);
-                else if (action == MP_ACT_LIST_PAGE_DOWN) *scroll = Clamp(0, *scroll + page, max_sc);
+            if (env && env->list_row_h > 0) {
+                f32 *cur_px = (st->active_list == 1) ? &st->pl_scroll_px     : &st->lib_scroll_px;
+                f32 *tgt_px = (st->active_list == 1) ? &st->pl_scroll_target : &st->lib_scroll_target;
+                i32 vis     = (st->active_list == 1) ? env->pl_vis           : env->lib_vis;
+                f32 max_px  = (st->active_list == 1) ? env->pl_max_px        : env->lib_max_px;
+                f32 page_px = (f32)(Max(1, vis - 1) * env->list_row_h);
+                f32 glide   = (f32)(5 * env->list_row_h);
+                f32 dst     = *tgt_px;
+                if (action == MP_ACT_LIST_HOME)           dst = 0.0f;
+                else if (action == MP_ACT_LIST_END)       dst = max_px;
+                else if (action == MP_ACT_LIST_PAGE_UP)   dst = *tgt_px - page_px;
+                else if (action == MP_ACT_LIST_PAGE_DOWN) dst = *tgt_px + page_px;
+                ui_scroll_jump_smooth(cur_px, tgt_px, dst, max_px, glide);
             }
             break;
         default:
@@ -1098,7 +1103,8 @@ internal void mp_draw_folder_modal(App *app, AppState *st, const MediaAPI *m, co
         st->modal_scroll = 0;
     }
     if (app->input.wheel_y != 0.0f && count > max_rows) {
-        st->modal_scroll = Clamp(0, st->modal_scroll - (i32)(app->input.wheel_y * 2.0f), count - max_rows);
+        f32 lines = get_scroll_lines(&app->input, max_rows);
+        st->modal_scroll = Clamp(0, st->modal_scroll - (i32)(app->input.wheel_y * lines), count - max_rows);
     }
 
     b32 descend_selected = key_went_down(&app->input, KEY_TAB) && count > 0;
@@ -1335,7 +1341,7 @@ void setup(App *app, AppState *st) {
     st->paint_last_row = -1;
     st->paint_rm_start = -1;
     st->pl_drag_from = -1;
-    st->volume = 0.85f;
+    st->volume = 0.65f;
     st->muted = 0;
     st->loop_mode = MEDIA_LOOP_OFF;
     st->shuffle = 0;
@@ -1458,12 +1464,14 @@ void draw(App *app, AppState *st) {
     i32 lib_list_y = col_hdr_y + hdr_row_h;
     i32 lib_list_h = Max(list_row_h, main_h - pane_title_h - hdr_row_h);
     i32 lib_vis = Clamp(1, lib_list_h / list_row_h, MEDIA_WINDOW_ROWS);
-    i32 lib_max_scroll = Max(0, (i32)v->filtered_tracks - lib_vis);
+    f32 lib_content_px = (f32)((i32)v->filtered_tracks * list_row_h);
+    f32 lib_max_px = Max(0.0f, lib_content_px - (f32)lib_list_h);
 
     i32 pl_list_y = lib_list_y;
     i32 pl_list_h = lib_list_h;
     i32 pl_vis = Clamp(1, pl_list_h / list_row_h, MEDIA_WINDOW_ROWS);
-    i32 pl_max_scroll = Max(0, (i32)v->playlist_count - pl_vis);
+    f32 pl_content_px = (f32)((i32)v->playlist_count * list_row_h);
+    f32 pl_max_px = Max(0.0f, pl_content_px - (f32)pl_list_h);
 
     b32 modal_open = (st->modal != MODAL_NONE);
     b32 popup_block = ui_pointer_in_popup(app);
@@ -1481,10 +1489,11 @@ void draw(App *app, AppState *st) {
 
     /* Unified declarative keymap dispatch (shared include/fastc_keymap.h). */
     MpActionEnv act_env = {
+        .list_row_h = list_row_h,
         .lib_vis = lib_vis,
-        .lib_max_scroll = lib_max_scroll,
+        .lib_max_px = lib_max_px,
         .pl_vis = pl_vis,
-        .pl_max_scroll = pl_max_scroll,
+        .pl_max_px = pl_max_px,
         .media_cmd_sent = &media_cmd_sent,
     };
     u32 mp_ctx = MP_CTX_GLOBAL
@@ -1652,7 +1661,7 @@ void draw(App *app, AppState *st) {
     ui_end(app);
 
     /* Column Layout: [Name | div | Length | div | Date | (sb + gap) | → Gutter | Safe Gap] */
-    b32 lib_has_sb = (lib_max_scroll > 0);
+    b32 lib_has_sb = (lib_max_px > 0.5f);
     i32 lib_sb_w   = lib_has_sb ? SCROLLBAR_W : 0;
     i32 lib_sb_gap = lib_has_sb ? SCROLLBAR_GUTTER_GAP : 0;
     i32 min_len_w  = Max(52, (i32)(ui_measure_text_px(app, FONT_MONO, live_font_px, "00:00", -1) + 10.0f));
@@ -1785,21 +1794,31 @@ void draw(App *app, AppState *st) {
     g_gap_hdr->height = ui_px((f32)hdr_row_h);
     ui_end(app);
 
-    /* Virtualized Library Rows (O(visible rows)) + Right-Side Overflow Scrollbar */
+    /* Virtualized Library Rows (O(visible rows)) + Smooth Sub-Pixel Scroll + Right-Side Scrollbar */
     b32 in_lib = (!modal_open && !popup_block && mx >= (f32)view_x && mx < (f32)(view_x + lib_w) &&
                   my >= (f32)lib_list_y && my < (f32)(lib_list_y + lib_list_h));
     if (in_lib && st->drag_mode == DRAG_NONE && app->input.wheel_y != 0.0f) {
-        st->lib_scroll -= (i32)(app->input.wheel_y * 3.0f);
+        f32 lines = get_scroll_lines(&app->input, lib_vis);
+        st->lib_scroll_target = Clamp(0.0f, st->lib_scroll_target - app->input.wheel_y * lines * (f32)list_row_h, lib_max_px);
     }
     i32 lib_sb_x = view_x + song_area_w;
-    UIScrollThumb lib_thumb = ui_scrollbar_update_rows(
+    UIScrollThumb lib_thumb = ui_scrollbar_update_px(
         app, lib_sb_x, lib_list_y, SCROLLBAR_W, lib_list_h,
-        (i32)v->filtered_tracks, lib_vis, &st->lib_scroll,
+        lib_content_px, (f32)lib_list_h, &st->lib_scroll_px, &st->lib_scroll_target,
         !modal_open && !popup_block, &st->drag_mode, DRAG_LIB_SCROLL, &st->scroll_drag_grab);
-    st->lib_scroll = Clamp(0, st->lib_scroll, lib_max_scroll);
-    if ((u32)st->lib_scroll != v->lib_offset && m->set_lib_window) {
-        m->set_lib_window((u32)st->lib_scroll);
+    b32 scroll_anim = ui_scroll_smooth_step(&st->lib_scroll_px, &st->lib_scroll_target, lib_max_px, app->input.dt);
+    i32 lib_first_row = (v->filtered_tracks > 0)
+                      ? Clamp(0, (i32)(st->lib_scroll_px / (f32)list_row_h), (i32)v->filtered_tracks - 1)
+                      : 0;
+    st->lib_scroll = (i32)(st->lib_scroll_target / (f32)list_row_h + 0.5f);
+    if ((u32)lib_first_row != v->lib_offset && m->set_lib_window) {
+        m->set_lib_window((u32)lib_first_row);
     }
+    i32 lib_sub_px = (i32)(st->lib_scroll_px - (f32)(lib_first_row * list_row_h) + 0.5f);
+    i32 lib_row_lag = lib_first_row - (i32)v->lib_offset;
+    i32 lib_eff_sub_px = (lib_row_lag >= 0 && lib_row_lag <= 8)
+                       ? (lib_row_lag * list_row_h + lib_sub_px)
+                       : lib_sub_px;
 
     UIWidget *lib_body = ui_row(app, "mp_lib_body");
     mp_style_box(lib_body, lib_w, lib_list_h, 0.0f, th->panel_bg);
@@ -1809,6 +1828,7 @@ void draw(App *app, AppState *st) {
     UIWidget *lib_list = ui_column(app, "mp_lib_list");
     mp_style_box(lib_list, song_area_w, lib_list_h, 0.0f, th->panel_bg);
     lib_list->gap = 0;
+    lib_list->scroll_y = lib_eff_sub_px;
     ui_begin(app, lib_list);
 
     i32 lib_rows_to_draw = 0;
@@ -1827,14 +1847,16 @@ void draw(App *app, AppState *st) {
         emp->flags |= UI_ELLIPSIS;
         emp->color = th->text_muted;
     } else {
-        lib_rows_to_draw = Min(lib_vis, (i32)v->lib_count);
+        i32 extra = (lib_row_lag >= 0 && lib_row_lag <= 8) ? lib_row_lag : 0;
+        lib_rows_to_draw = Min(Min(lib_vis + 2 + extra, MEDIA_WINDOW_ROWS), (i32)v->lib_count);
         for (i32 r = 0; r < lib_rows_to_draw; ++r) {
             const MediaRow *row = &v->lib_rows[r];
             u32 abs_idx = v->lib_offset + (u32)r;
-            i32 ry0 = lib_list_y + r * list_row_h;
+            i32 ry0 = lib_list_y + r * list_row_h - lib_eff_sub_px;
             b32 row_hov = (!modal_open && !popup_block &&
                            (st->drag_mode == DRAG_NONE || st->drag_mode == DRAG_PAINT_PL) &&
                            mx >= (f32)view_x && mx < (f32)(view_x + song_area_w) &&
+                           my >= (f32)lib_list_y && my < (f32)(lib_list_y + lib_list_h) &&
                            my >= (f32)ry0 && my < (f32)(ry0 + list_row_h));
             if (row_hov) any_song_row_hov = 1;
 
@@ -1844,7 +1866,7 @@ void draw(App *app, AppState *st) {
             DrawColor rbg = (row->is_playing && row_hov) ? mp_oklab(0.39f, -0.060f, 0.016f, 255)
                           : row->is_playing              ? mp_oklab(0.32f, -0.045f, 0.010f, 255)
                           : row_hov                      ? th->control_hot_bg
-                          : (r & 1)                      ? draw_color(31, 34, 40, 255)
+                          : (abs_idx & 1u)               ? draw_color(31, 34, 40, 255)
                                                          : th->panel_bg;
             mp_style_box(rw, song_area_w, list_row_h, 0.0f, rbg);
             rw->gap = 0;
@@ -1892,6 +1914,7 @@ void draw(App *app, AppState *st) {
             ui_apply_role(ll, UI_ROLE_QUIET);
             ll->width = ui_px((f32)len_w);
             ll->height = ui_px((f32)list_row_h);
+            ll->pad_x = 3.0f;
             ll->bg_hot = no_bg;
             ll->bg_active = no_bg;
             ll->flags |= UI_MONO | UI_ALIGN_CENTER | UI_ELLIPSIS;
@@ -1919,6 +1942,7 @@ void draw(App *app, AppState *st) {
             ui_apply_role(dl, UI_ROLE_QUIET);
             dl->width = ui_px((f32)date_w);
             dl->height = ui_px((f32)list_row_h);
+            dl->pad_x = 3.0f;
             dl->bg_hot = no_bg;
             dl->bg_active = no_bg;
             dl->flags |= UI_MONO | UI_ALIGN_CENTER | UI_ELLIPSIS;
@@ -1999,6 +2023,7 @@ void draw(App *app, AppState *st) {
     UIWidget *gut_col = ui_column(app, "mp_lib_gut_col");
     mp_style_box(gut_col, GUTTER_W + GUTTER_SPLIT_GAP, lib_list_h, 0.0f, th->panel_bg);
     gut_col->gap = 0;
+    gut_col->scroll_y = lib_eff_sub_px;
     ui_begin(app, gut_col);
     for (i32 r = 0; r < lib_rows_to_draw; ++r) {
         const MediaRow *row = &v->lib_rows[r];
@@ -2007,7 +2032,7 @@ void draw(App *app, AppState *st) {
         cstr_fmt(grk, sizeof(grk), "lgr_%d", r);
         UIWidget *grw = ui_row(app, grk);
         DrawColor gbg = row->is_playing ? mp_oklab(0.32f, -0.045f, 0.010f, 255)
-                      : (r & 1)         ? draw_color(31, 34, 40, 255)
+                      : (abs_idx & 1u)  ? draw_color(31, 34, 40, 255)
                                         : th->panel_bg;
         mp_style_box(grw, GUTTER_W + GUTTER_SPLIT_GAP, list_row_h, 0.0f, gbg);
         grw->gap = 0;
@@ -2126,7 +2151,7 @@ void draw(App *app, AppState *st) {
     ui_end(app);
 
     /* Mirrored Playlist Column Header: [Safe Gap | × Remove Gutter | Track | div | Length | (sb)] */
-    b32 pl_has_sb = (pl_max_scroll > 0);
+    b32 pl_has_sb = (pl_max_px > 0.5f);
     i32 pl_sb_w   = pl_has_sb ? SCROLLBAR_W : 0;
     i32 pl_avail  = Max(116, pl_w - GUTTER_SPLIT_GAP - GUTTER_W - pl_sb_w - COL_DIV_W);
     i32 max_pl_len_w = Min(160, Max(min_len_w, pl_avail - 64));
@@ -2193,17 +2218,27 @@ void draw(App *app, AppState *st) {
     b32 in_pl = (!modal_open && !popup_block && mx >= (f32)pl_x && mx < (f32)(view_x + win_w) &&
                  my >= (f32)pl_list_y && my < (f32)(pl_list_y + pl_list_h));
     if (in_pl && st->drag_mode == DRAG_NONE && app->input.wheel_y != 0.0f) {
-        st->pl_scroll -= (i32)(app->input.wheel_y * 3.0f);
+        f32 lines = get_scroll_lines(&app->input, pl_vis);
+        st->pl_scroll_target = Clamp(0.0f, st->pl_scroll_target - app->input.wheel_y * lines * (f32)list_row_h, pl_max_px);
     }
     i32 pl_sb_x = pl_x + pl_row_w;
-    UIScrollThumb pl_thumb = ui_scrollbar_update_rows(
+    UIScrollThumb pl_thumb = ui_scrollbar_update_px(
         app, pl_sb_x, pl_list_y, SCROLLBAR_W, pl_list_h,
-        (i32)v->playlist_count, pl_vis, &st->pl_scroll,
+        pl_content_px, (f32)pl_list_h, &st->pl_scroll_px, &st->pl_scroll_target,
         !modal_open && !popup_block, &st->drag_mode, DRAG_PL_SCROLL, &st->scroll_drag_grab);
-    st->pl_scroll = Clamp(0, st->pl_scroll, pl_max_scroll);
-    if ((u32)st->pl_scroll != v->pl_offset && m->set_pl_window) {
-        m->set_pl_window((u32)st->pl_scroll);
+    scroll_anim |= ui_scroll_smooth_step(&st->pl_scroll_px, &st->pl_scroll_target, pl_max_px, app->input.dt);
+    i32 pl_first_row = (v->playlist_count > 0)
+                     ? Clamp(0, (i32)(st->pl_scroll_px / (f32)list_row_h), (i32)v->playlist_count - 1)
+                     : 0;
+    st->pl_scroll = (i32)(st->pl_scroll_target / (f32)list_row_h + 0.5f);
+    if ((u32)pl_first_row != v->pl_offset && m->set_pl_window) {
+        m->set_pl_window((u32)pl_first_row);
     }
+    i32 pl_sub_px = (i32)(st->pl_scroll_px - (f32)(pl_first_row * list_row_h) + 0.5f);
+    i32 pl_row_lag = pl_first_row - (i32)v->pl_offset;
+    i32 pl_eff_sub_px = (pl_row_lag >= 0 && pl_row_lag <= 8)
+                      ? (pl_row_lag * list_row_h + pl_sub_px)
+                      : pl_sub_px;
 
     UIWidget *pl_body = ui_row(app, "mp_pl_body");
     mp_style_box(pl_body, pl_w, pl_list_h, 0.0f, th->panel_bg);
@@ -2213,21 +2248,24 @@ void draw(App *app, AppState *st) {
     UIWidget *pl_list = ui_column(app, "mp_pl_list");
     mp_style_box(pl_list, pl_row_w, pl_list_h, 0.0f, th->panel_bg);
     pl_list->gap = 0;
+    pl_list->scroll_y = pl_eff_sub_px;
     ui_begin(app, pl_list);
 
     if (v->playlist_count > 0) {
-        i32 rows_to_draw = Min(pl_vis, (i32)v->pl_count);
+        i32 pl_extra = (pl_row_lag >= 0 && pl_row_lag <= 8) ? pl_row_lag : 0;
+        i32 rows_to_draw = Min(Min(pl_vis + 2 + pl_extra, MEDIA_WINDOW_ROWS), (i32)v->pl_count);
         i32 pl_song_x0 = pl_x + GUTTER_SPLIT_GAP + GUTTER_W;
         i32 pl_song_x1 = pl_x + pl_row_w;
         for (i32 r = 0; r < rows_to_draw; ++r) {
             const MediaRow *row = &v->pl_rows[r];
             u32 pidx = v->pl_offset + (u32)r;
             b32 marked_rm = (st->drag_mode == DRAG_PAINT_REMOVE && mp_paint_rm_has(st, r));
-            i32 ry0 = pl_list_y + r * list_row_h;
+            i32 ry0 = pl_list_y + r * list_row_h - pl_eff_sub_px;
             b32 row_hov = (!modal_open && !popup_block &&
                            (st->drag_mode == DRAG_NONE || st->drag_mode == DRAG_PL_REORDER ||
                             st->drag_mode == DRAG_PAINT_REMOVE) &&
                            mx >= (f32)pl_song_x0 && mx < (f32)pl_song_x1 &&
+                           my >= (f32)pl_list_y && my < (f32)(pl_list_y + pl_list_h) &&
                            my >= (f32)ry0 && my < (f32)(ry0 + list_row_h));
             if (row_hov) any_song_row_hov = 1;
 
@@ -2238,7 +2276,7 @@ void draw(App *app, AppState *st) {
                           : (row->is_playing && row_hov) ? mp_oklab(0.39f, -0.060f, 0.016f, 255)
                           : row->is_playing              ? mp_oklab(0.32f, -0.045f, 0.010f, 255)
                           : row_hov                      ? th->control_hot_bg
-                          : (r & 1)                      ? draw_color(31, 34, 40, 255)
+                          : (pidx & 1u)                  ? draw_color(31, 34, 40, 255)
                                                          : th->panel_bg;
             mp_style_box(rw, pl_row_w, list_row_h, 0.0f, rbg);
             rw->gap = 0;
@@ -2312,6 +2350,7 @@ void draw(App *app, AppState *st) {
             ui_apply_role(ll, UI_ROLE_QUIET);
             ll->width = ui_px((f32)pl_len_w);
             ll->height = ui_px((f32)list_row_h);
+            ll->pad_x = 3.0f;
             ll->bg_hot = no_bg;
             ll->bg_active = no_bg;
             ll->flags |= UI_MONO | UI_ALIGN_CENTER | UI_ELLIPSIS;
@@ -2795,9 +2834,9 @@ void draw(App *app, AppState *st) {
         mp_draw_palette_modal(app, st, m, v, &act_env);
     }
 
-    /* Target VSync continuously while playing, scanning, analyzing, dragging, or applying live UI/media updates. */
+    /* Target VSync continuously while playing, scanning, analyzing, scrolling, dragging, or applying live updates. */
     app->window.event_driven = (!v->playing && !v->scan_busy &&
                                 !(v->has_track && !v->wave_ready) &&
-                                !font_changed && !media_cmd_sent &&
+                                !font_changed && !media_cmd_sent && !scroll_anim &&
                                 st->drag_mode == DRAG_NONE);
 }

@@ -691,12 +691,39 @@ def run_tests():
         s3 = FastCSession(env_big)
         try:
             s3.wait_scan(260)
+            # Smooth sub-pixel scrolling + OS scroll speed config (FASTC_SCROLL_LINES=7)
+            s3.cmd("input key home")
+            s3.step(18)
+            assert abs(float(s3.state()["lib_scroll_px"])) < 0.5, f"Home smooth scroll did not settle: {s3.state()['lib_scroll_px']}"
+            s3.cmd("input move 200 300")
+            s3.cmd("input scroll 0 -1")
+            s3.step(1)
+            px1 = float(s3.state()["lib_scroll_px"])
+            tgt1 = float(s3.state()["lib_scroll_target"])
+            assert 0.5 < px1 < tgt1, f"Scroll should glide smoothly (0 < px < target), got px={px1} target={tgt1}"
+            s3.step(20)
+            px_end = float(s3.state()["lib_scroll_px"])
+            assert abs(px_end - tgt1) < 1.0, f"Smooth scroll did not settle to target: px={px_end} target={tgt1}"
+            # Verify FASTC_SCROLL_LINES=7 scales wheel distance cleanly
+            env_fast = env_big.copy()
+            env_fast["FASTC_SCROLL_LINES"] = "7"
+            s_fast = FastCSession(env_fast)
+            try:
+                s_fast.wait_scan(260)
+                s_fast.cmd("input move 200 300")
+                s_fast.cmd("input scroll 0 -1")
+                s_fast.step(1)
+                tgt_fast = float(s_fast.state()["lib_scroll_target"])
+                assert tgt_fast > tgt1 * 1.9, f"FASTC_SCROLL_LINES=7 did not scale scroll distance: default={tgt1} vs fast={tgt_fast}"
+            finally:
+                s_fast.close()
+
             # Scroll past row 128 using mouse wheel over library list
             s3.cmd("input move 200 300")
             for _ in range(55):
                 s3.cmd("input scroll 0 -1")
                 s3.step(1)
-            s3.step(2)
+            s3.step(18)
             assert int(s3.state()["lib_scroll"]) >= 130, f"failed to scroll past window 128: {s3.state()['lib_scroll']}"
 
             # Home / End / PageUp / PageDown list navigation via shared keymap

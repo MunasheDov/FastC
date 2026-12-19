@@ -9,6 +9,10 @@ typedef struct {
     int date_mode;
     int lib_scroll;
     int pl_scroll;
+    float lib_scroll_px;
+    float lib_scroll_target;
+    float pl_scroll_px;
+    float pl_scroll_target;
     int drag_mode;
     int paint_last_row;
     int pl_drag_from;

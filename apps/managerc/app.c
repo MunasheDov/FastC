@@ -162,7 +162,8 @@ static Thumb scroll(App *app, AppState *st, int id, int right, int y, int view,
     } else if (!st->modal) {
         f32 wheel = hovered && !st->drag ? app->input.wheel_y : 0.0f;
         if (*velocity * wheel > 0.0f) *velocity = 0.0f;
-        f32 speed = *velocity - wheel * 6.0f * (f32)pitch / 0.09f;
+        f32 lines = get_scroll_lines(&app->input, Max(1, view / Max(1, pitch)));
+        f32 speed = *velocity - wheel * lines * (f32)pitch / 0.09f;
         f32 next = speed * 0.09f / (0.09f + Clamp(0.0f, app->input.dt, 0.1f));
         if (next > -1.0f && next < 1.0f) next = 0.0f;
         pos += (speed - next) * 0.09f;
