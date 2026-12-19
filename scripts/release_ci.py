@@ -189,12 +189,15 @@ def publish_github(repo: str, info: dict, staging_app_dir: Path, extra_raw_files
     tag = f"{app}-v{ver}"
     channel_tag = f"{app}-latest"
 
-    # Collect release assets: signed manifest + compressed/delta payloads + raw binaries for manual download.
+    # Collect updater channel assets (signed manifest + compressed/delta payloads) for <app>-latest,
+    # and keep the human-facing <app>-v<version> release strictly clean with version-free binaries.
     channel_assets = sorted(
         p for p in staging_app_dir.iterdir()
         if p.is_file() and not p.name.startswith(".")
     )
-    version_assets = list(channel_assets) + [p for p in extra_raw_files if p.exists()]
+    version_assets = [p for p in extra_raw_files if p.exists()]
+    if not version_assets:
+        version_assets = list(channel_assets)
 
     notes = (
         f"## {info['name']} v{ver}\n\n"
@@ -336,7 +339,8 @@ def main() -> int:
                 ])
                 signed = True
 
-            # Stage human-friendly raw filenames (e.g. musicplayer-0.2.0-win-x64.exe) for manual downloads.
+            # Stage clean version-free binary filenames (musicplayer.exe, musicplayer, <app>.wasm)
+            # for manual downloads; version metadata is embedded inside PE VERSIONINFO & the app UI.
             extra_raw = []
             raw_dir = Path(tmp) / "raw"
             raw_dir.mkdir()
@@ -344,11 +348,13 @@ def main() -> int:
                 if not path.exists():
                     continue
                 if plat == "win-x64":
-                    dst = raw_dir / f"{args.app}-{info['version']}-win-x64.exe"
+                    dst = raw_dir / f"{args.app}.exe"
+                elif plat == "linux-x64":
+                    dst = raw_dir / args.app
                 elif plat == "wasm":
-                    dst = raw_dir / f"{args.app}-{info['version']}.wasm"
+                    dst = raw_dir / f"{args.app}.wasm"
                 else:
-                    dst = raw_dir / f"{args.app}-{info['version']}-{plat}"
+                    dst = raw_dir / f"{args.app}-{plat}"
                 shutil.copy2(path, dst)
                 extra_raw.append(dst)
 
