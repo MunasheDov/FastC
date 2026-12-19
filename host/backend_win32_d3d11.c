@@ -183,7 +183,7 @@ static HCURSOR g_win_cursors[UI_CURSOR_COUNT];
 
 /* ---- Dynamic Unicode / CJK / Cyrillic Font Atlas (Memory-Mapped + Lazy Fallback) ---- */
 #define FONT_ATLAS_W    512
-#define FONT_ATLAS_H    256
+#define FONT_ATLAS_H    512
 #define FONT_GLYPH_CAP  1024
 #define FONT_SLOTS      (FONT_MONO + 1)
 #define WIN_FB_MAX      8
@@ -330,7 +330,7 @@ static const BakedGlyph *stb_get_glyph(BakedFont *bf, u32 cp) {
                 }
             }
             if (!gid && cp != '?') gid = stbtt_FindGlyphIndex(fi, '?');
-            float sc = stbtt_ScaleForPixelHeight(fi, bf->baked_px);
+            float sc = stbtt_ScaleForMappingEmToPixels(fi, bf->baked_px);
             int adv_i = 0, lsb_i = 0;
             stbtt_GetGlyphHMetrics(fi, gid, &adv_i, &lsb_i);
 
@@ -441,10 +441,12 @@ static void bake_font(BakedFont *bf, float px) {
     }
     memset(bf->glyphs, 0, sizeof(bf->glyphs));
     bf->baked_px = px;
-    bf->scale = stbtt_ScaleForPixelHeight(&bf->info, px);
-    int asc = 0, desc = 0, gap = 0;
-    stbtt_GetFontVMetrics(&bf->info, &asc, &desc, &gap);
-    bf->ascent = ceilf((float)asc * bf->scale);
+    bf->scale = stbtt_ScaleForMappingEmToPixels(&bf->info, px);
+    int cx0 = 0, cy0 = 0, cx1 = 0, cy1 = 0;
+    stbtt_GetCodepointBitmapBox(&bf->info, 'H', bf->scale, bf->scale, &cx0, &cy0, &cx1, &cy1);
+    float cap_h = (cy1 > cy0) ? (float)(-cy0) : (px * 0.72f);
+    float box_h = px * (bf->is_mono ? 1.24f : 1.16f);
+    bf->ascent = floorf((box_h + cap_h) * 0.5f + 0.5f);
     if (bf->ascent < 1.0f) bf->ascent = floorf(px * 0.8f);
     bf->pack_x = 1;
     bf->pack_y = 1;
