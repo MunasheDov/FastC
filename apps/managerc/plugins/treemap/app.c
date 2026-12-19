@@ -1684,8 +1684,9 @@ static void tm_style_widget(UIWidget *w, i32 width, i32 height, i32 pad, DrawCol
 
 static void tm_toolbar_bg_draw(App *app, DrawRect bounds, void *data) {
     (void)data;
-    app_rect(app, (f32)bounds.x, (f32)bounds.y, (f32)bounds.w, (f32)bounds.h, (DrawColor){25, 29, 37, 255});
-    app_rect(app, (f32)bounds.x, (f32)(bounds.y + bounds.h - 1), (f32)bounds.w, 1.0f, TM_SEAM_BG);
+    const UITheme *t = ui_theme();
+    app_rect(app, (f32)bounds.x, (f32)bounds.y, (f32)bounds.w, (f32)bounds.h, t->chrome_bg);
+    app_rect(app, (f32)bounds.x, (f32)(bounds.y + bounds.h - 1), (f32)bounds.w, 1.0f, t->seam);
 }
 
 static i32 tm_basename_pos(const char *s) {
@@ -1789,8 +1790,9 @@ static void tm_draw_hidden_popover(App *app, AppState *st, const ProjectView *v,
     pop->padding = (f32)pad;
     pop->gap = 4;
     pop->radius = 5.0f;
-    pop->background = (DrawColor){24, 28, 36, 248};
-    pop->border = (DrawColor){68, 78, 94, 255};
+    const UITheme *t = ui_theme();
+    pop->background = draw_color(t->popup_bg.r, t->popup_bg.g, t->popup_bg.b, 248);
+    pop->border = t->popup_border;
     ui_begin(app, pop);
 
     tm_widget_key(wkey, is_primary, pane_index, "tm_hp_hdr");
@@ -1836,7 +1838,7 @@ static void tm_draw_hidden_popover(App *app, AppState *st, const ProjectView *v,
         chip->flags |= UI_ALIGN_LEFT | UI_ELLIPSIS;
         chip->background = TM_EDGE_BG;
         chip->border = ui_theme()->border;
-        chip->color = is_dir ? (DrawColor){142, 196, 248, 255} : TM_LIGHT_FG;
+        chip->color = is_dir ? ui_theme()->focus_border : TM_LIGHT_FG;
         ui_tooltip(app, chip, "Restore hidden %s %s", is_dir ? "folder" : "file", hname);
         if (ui_clicked(app, chip)) remove_slot = i;
     }
@@ -2266,8 +2268,9 @@ static void tm_draw_find_bar(App *app, AppState *st, const ProjectAPI *api,
     bar->padding = 4;
     bar->gap = 6;
     bar->radius = 5.0f;
-    bar->background = (DrawColor){24, 28, 36, 248};
-    bar->border = (DrawColor){86, 128, 174, 255};
+    const UITheme *t = ui_theme();
+    bar->background = draw_color(t->popup_bg.r, t->popup_bg.g, t->popup_bg.b, 248);
+    bar->border = t->focus_border;
     ui_begin(app, bar);
 
     UIWidget *field = ui_row(app, "tm_find_input");
@@ -2303,8 +2306,8 @@ static void tm_draw_find_bar(App *app, AppState *st, const ProjectAPI *api,
     cnt->height = ui_px(26);
     cnt->padding = 4;
     cnt->color = !g_tm_find.query[0] ? TM_DIM_FG
-               : g_tm_find.match_count > 0 ? (DrawColor){142, 212, 255, 255}
-               : (DrawColor){240, 148, 148, 255};
+               : g_tm_find.match_count > 0 ? t->focus_border
+               : t->err;
     ui_tooltip(app, cnt, g_tm_find.match_count == 1
                          ? "1 match \xc2\xb7 Press Enter to open"
                          : "%d matches \xc2\xb7 Press Enter to pick in Command Palette",
@@ -2354,15 +2357,16 @@ static void tm_draw_overflow_popup(App *app, AppState *st, i32 pane_index, i32 c
     pop->padding = (f32)pad;
     pop->gap = 2;
     pop->radius = 4.0f;
-    pop->background = (DrawColor){24, 28, 36, 255};
-    pop->border = (DrawColor){66, 76, 92, 255};
+    const UITheme *t = ui_theme();
+    pop->background = t->popup_bg;
+    pop->border = t->popup_border;
     ui_begin(app, pop);
 
     i32 any_clicked = 0;
     if (!plan->show_nav) {
         cstr_fmt(key, sizeof key, "p%d_tm_ov_back", pane_index);
         UIWidget *b = ui_button(app, key, "\xe2\x80\xb9  Back");
-        tm_style_widget(b, 0, row_h, 6, (DrawColor){24, 28, 36, 255});
+        tm_style_widget(b, 0, row_h, 6, t->popup_bg);
         b->flags |= UI_ALIGN_LEFT | UI_ELLIPSIS;
         if (!can_back) {
             b->flags |= UI_DISABLED;
@@ -2375,7 +2379,7 @@ static void tm_draw_overflow_popup(App *app, AppState *st, i32 pane_index, i32 c
 
         cstr_fmt(key, sizeof key, "p%d_tm_ov_fwd", pane_index);
         UIWidget *f = ui_button(app, key, "\xe2\x80\xba  Forward");
-        tm_style_widget(f, 0, row_h, 6, (DrawColor){24, 28, 36, 255});
+        tm_style_widget(f, 0, row_h, 6, t->popup_bg);
         f->flags |= UI_ALIGN_LEFT | UI_ELLIPSIS;
         if (!can_fwd) {
             f->flags |= UI_DISABLED;
@@ -2389,7 +2393,7 @@ static void tm_draw_overflow_popup(App *app, AppState *st, i32 pane_index, i32 c
     if (cur_zoom != 0 && !plan->show_full_crumbs) {
         cstr_fmt(key, sizeof key, "p%d_tm_ov_root", pane_index);
         UIWidget *r = ui_button(app, key, "Zoom to project root");
-        tm_style_widget(r, 0, row_h, 6, (DrawColor){24, 28, 36, 255});
+        tm_style_widget(r, 0, row_h, 6, t->popup_bg);
         r->flags |= UI_ALIGN_LEFT | UI_ELLIPSIS;
         if (ui_clicked(app, r)) {
             any_clicked = 1;
@@ -2433,7 +2437,7 @@ static void tm_draw_overflow_popup(App *app, AppState *st, i32 pane_index, i32 c
         cstr_fmt(key, sizeof key, "p%d_tm_ov_color", pane_index);
         UIWidget *cb = ui_button(app, key, "Color: %s",
                                  COLOR_LABELS[Clamp(0, st->pane_color[pane_index], COLOR_MODE_COUNT - 1)]);
-        tm_style_widget(cb, 0, row_h, 6, (DrawColor){24, 28, 36, 255});
+        tm_style_widget(cb, 0, row_h, 6, t->popup_bg);
         cb->flags |= UI_ALIGN_LEFT | UI_ELLIPSIS;
         if (ui_clicked(app, cb)) {
             any_clicked = 1;
@@ -2447,7 +2451,7 @@ static void tm_draw_overflow_popup(App *app, AppState *st, i32 pane_index, i32 c
         cstr_fmt(key, sizeof key, "p%d_tm_ov_metric", pane_index);
         UIWidget *mb = ui_button(app, key, "Metric: %s",
                                  TM_UI_METRIC_LABELS[tm_metric_to_ui(st->pane_metric[pane_index])]);
-        tm_style_widget(mb, 0, row_h, 6, (DrawColor){24, 28, 36, 255});
+        tm_style_widget(mb, 0, row_h, 6, t->popup_bg);
         mb->flags |= UI_ALIGN_LEFT | UI_ELLIPSIS;
         if (ui_clicked(app, mb)) {
             any_clicked = 1;
@@ -3013,7 +3017,7 @@ i32 plugin_draw_header(AppState *state, App *app, PluginPaneHeaderParams *params
         summary->width = ui_text_size();
         summary->height = ui_px(24);
         summary->padding = 4;
-        summary->color = is_preview ? (DrawColor){145, 198, 252, 255} : TM_MUTED_FG;
+        summary->color = is_preview ? ui_theme()->focus_border : TM_MUTED_FG;
         ui_tooltip(app, summary, "%d visible files totaling %s", tm->file_count, total_buf);
     }
 

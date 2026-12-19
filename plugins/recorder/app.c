@@ -22,7 +22,7 @@ static void rec_style(UIWidget *w, int width, int height, int pad, DrawColor bg)
     w->padding = (float)pad;
     w->flags |= UI_DRAW_BACKGROUND;
     w->background = bg;
-    w->color = (DrawColor){230, 235, 242, 255};
+    w->color = ui_theme()->text;
 }
 
 void plugin_setup(AppState *state, const HostAPI *host) {
@@ -167,7 +167,7 @@ static void rec_draw_body(AppState *state, App *app, i32 w, i32 locked, i32 with
         st_line->width = ui_fill();
         st_line->height = ui_px(22);
         st_line->flags |= UI_BOLD | UI_ELLIPSIS;
-        st_line->color = is_rec ? (DrawColor){248, 142, 146, 255} : light_fg;
+        st_line->color = is_rec ? t->err : light_fg;
 
         char size_str[32];
         fmt_bytes_iec(rs->bytes_written, size_str, sizeof(size_str));
@@ -207,7 +207,7 @@ static void rec_draw_body(AppState *state, App *app, i32 w, i32 locked, i32 with
             UIWidget *err_line = ui_label(app, "rec_err", "Error: %s", rs->last_error);
             err_line->width = ui_fill();
             err_line->height = ui_px(20);
-            err_line->color = (DrawColor){246, 152, 148, 255};
+            err_line->color = t->err;
             err_line->flags |= UI_ELLIPSIS;
         }
     }

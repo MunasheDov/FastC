@@ -50,7 +50,8 @@ static void hotspots_draw_canvas(App *app, DrawRect bounds, void *data) {
     if (!ctx || !ctx->view || bounds.w < 40 || bounds.h < 40) return;
     const ProjectView *view = ctx->view;
 
-    app_rect(app, (f32)bounds.x, (f32)bounds.y, (f32)bounds.w, (f32)bounds.h, (DrawColor){14, 17, 22, 255});
+    const UITheme *t = ui_theme();
+    app_rect(app, (f32)bounds.x, (f32)bounds.y, (f32)bounds.w, (f32)bounds.h, t->sunken_bg);
 
     int pad_left = 48;
     int pad_right = 20;
@@ -62,8 +63,8 @@ static void hotspots_draw_canvas(App *app, DrawRect bounds, void *data) {
     int plot_h = Max(1, bounds.h - pad_top - pad_bottom);
 
     /* Tufte range-frame axes (minimal hairlines, no heavy box). */
-    DrawColor axis_col = (DrawColor){56, 66, 82, 255};
-    DrawColor grid_col = (DrawColor){24, 29, 38, 255};
+    DrawColor axis_col = t->border_hot;
+    DrawColor grid_col = t->seam;
     for (int step = 1; step <= 3; ++step) {
         f32 gy = (f32)plot_y + (f32)plot_h * (f32)step / 4.0f;
         app_rect(app, (f32)plot_x, gy, (f32)plot_w, 1.0f, grid_col);
@@ -102,13 +103,14 @@ static void hotspots_draw_canvas(App *app, DrawRect bounds, void *data) {
         f32 size = is_hot ? 9.0f : (yv > 0.0f ? 6.0f : 4.0f);
         DrawColor dot_col;
         if (is_hot) {
-            dot_col = (DrawColor){248, 224, 132, 255};
+            dot_col = t->warn;
         } else if (node->git_status != PROJECT_GIT_NONE) {
-            dot_col = oklch_to_srgb(0.68f, 0.145f, 0.55f, 255);
+            dot_col = oklch_to_srgb(t->is_light ? 0.56f : 0.68f, 0.145f, 0.55f, 255);
         } else if (ny > 0.01f) {
-            dot_col = oklch_to_srgb(0.46f + 0.24f * ny, 0.06f + 0.10f * ny, 0.95f - 0.65f * ny, 255);
+            f32 base_l = t->is_light ? (0.58f - 0.18f * ny) : (0.46f + 0.24f * ny);
+            dot_col = oklch_to_srgb(base_l, 0.06f + 0.10f * ny, 0.95f - 0.65f * ny, 255);
         } else {
-            dot_col = (DrawColor){72, 86, 108, 210};
+            dot_col = draw_color(t->text_dim.r, t->text_dim.g, t->text_dim.b, 200);
         }
         app_rect(app, px - size * 0.5f, py - size * 0.5f, size, size, dot_col);
 
@@ -133,8 +135,8 @@ static void hotspots_draw_canvas(App *app, DrawRect bounds, void *data) {
     }
 
     /* Pass 2: axis labels & direct outlier annotations. */
-    DrawColor dim = (DrawColor){112, 124, 144, 255};
-    DrawColor bright = (DrawColor){216, 224, 236, 255};
+    DrawColor dim = t->text_dim;
+    DrawColor bright = t->text;
     app_text(app, (f32)(bounds.x + 8), (f32)plot_y, bounds, dim, UI_MONO, "%d", (int)(max_y + 0.5f));
     app_text(app, (f32)(bounds.x + 8), (f32)(plot_y + plot_h - 12), bounds, dim, UI_MONO, "0");
     app_text(app, (f32)plot_x, (f32)(plot_y + plot_h + 8), bounds, dim, 0,

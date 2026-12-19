@@ -26,7 +26,7 @@ static i32 hc_match_filter(u8 level, i32 filter) {
 static void hc_draw_wrapped_error(App *app, DrawRect bounds, void *data) {
     const char *text = (const char *)data;
     if (!text || !text[0] || bounds.w <= 16 || bounds.h <= 12) return;
-    DrawColor fg = draw_color(255, 176, 166, 255);
+    DrawColor fg = ui_theme()->err;
     i32 approx_chars = Max(18, (i32)((f32)(bounds.w - 8) / 7.6f));
     i32 line_h = 16;
     i32 max_lines = Max(1, bounds.h / line_h);
@@ -199,7 +199,7 @@ static void hc_draw_apps_card(AppState *state, App *app, const HostControlAPI *c
             row->gap = 6;
             row->radius = 3.0f;
             row->flags |= UI_DRAW_BACKGROUND;
-            row->background = e->is_active ? draw_color(34, 48, 66, 255) : th->control_bg;
+            row->background = e->is_active ? th->row_selected : th->control_bg;
             row->border = e->is_active ? th->focus_border : th->border;
             ui_begin(app, row);
 
@@ -218,7 +218,7 @@ static void hc_draw_apps_card(AppState *state, App *app, const HostControlAPI *c
             title->width = ui_fill();
             title->height = ui_px(18);
             title->flags |= UI_BOLD | UI_ELLIPSIS;
-            title->color = e->is_active ? draw_color(142, 224, 196, 255) : th->text;
+            title->color = e->is_active ? th->ok : th->text;
 
             StrBuf pkb = sb_from_buf(key, sizeof(key));
             sb_fmt(&pkb, "hc_app_p_%u_%d", inst, i);
@@ -374,8 +374,8 @@ static void hc_draw_log_card(AppState *state, App *app, const HostControlView *v
             lbl->width = ui_fill();
             lbl->height = ui_px((f32)row_h);
             lbl->flags |= UI_MONO | UI_ELLIPSIS;
-            lbl->color = e->level == HOST_LOG_ERROR ? draw_color(255, 152, 142, 255)
-                       : e->level == HOST_LOG_WARN  ? draw_color(246, 204, 120, 255)
+            lbl->color = e->level == HOST_LOG_ERROR ? th->err
+                       : e->level == HOST_LOG_WARN  ? th->warn
                        : th->text_muted;
             lbl->tooltip = e->message;
         }
@@ -419,8 +419,8 @@ void plugin_draw_pane_ex(AppState *state, App *app, PluginPaneParams *params) {
         StrBuf ekb = sb_from_buf(key, sizeof(key));
         sb_fmt(&ekb, "hc_err_%u", inst);
         UIWidget *err_box = ui_column(app, sb_cstr_out(&ekb));
-        hc_panel_box(err_box, avail_w, err_h, 8.0f, draw_color(52, 26, 28, 255));
-        err_box->border = draw_color(224, 96, 92, 255);
+        hc_panel_box(err_box, avail_w, err_h, 8.0f, th->danger_bg);
+        err_box->border = th->danger_border;
         err_box->radius = 4.0f;
         err_box->gap = 4;
         ui_begin(app, err_box);
@@ -438,7 +438,7 @@ void plugin_draw_pane_ex(AppState *state, App *app, PluginPaneParams *params) {
         et->width = ui_fill();
         et->height = ui_px(22);
         et->flags |= UI_BOLD | UI_ELLIPSIS;
-        et->color = draw_color(255, 134, 126, 255);
+        et->color = th->err;
 
         if (v->last_error_detail[0]) {
             StrBuf ckb = sb_from_buf(key, sizeof(key));

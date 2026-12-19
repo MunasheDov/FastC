@@ -91,12 +91,15 @@ static int graph_is_hidden_in_treemap(const ProjectView *view, const char *serie
     return 0;
 }
 
-/* Unified single-hue Oklab ramp with rising lightness/chroma and subtle hue shift. */
+/* Unified single-hue Oklab ramp with lightness/chroma adaptation for dark and light themes. */
 static DrawColor graph_band_color(int band_index, int band_count, int is_dep) {
     f32 t = band_count > 1 ? (f32)band_index / (f32)(band_count - 1) : 1.0f;
     t = Clamp(0.0f, t, 1.0f);
-    f32 l = 0.34f + 0.42f * t;
-    f32 c = is_dep ? (0.058f + 0.088f * t) : (0.072f + 0.092f * t);
+    b32 light = ui_theme()->is_light;
+    f32 l = light ? (0.80f - 0.40f * t) : (0.34f + 0.42f * t);
+    f32 c = is_dep
+        ? (light ? (0.045f + 0.085f * t) : (0.058f + 0.088f * t))
+        : (light ? (0.058f + 0.098f * t) : (0.072f + 0.092f * t));
     f32 hue_deg = is_dep ? (272.0f - 20.0f * t) : (242.0f - 28.0f * t);
     return oklch_to_srgb(l, c, hue_deg * 0.01745329252f, 255);
 }
@@ -105,16 +108,25 @@ static DrawColor graph_band_color(int band_index, int band_count, int is_dep) {
 static DrawColor graph_layer_color(int layer_idx, int layer_count, int is_dep, int is_edge) {
     f32 t = layer_count > 1 ? (f32)layer_idx / (f32)(layer_count - 1) : 0.0f;
     t = Clamp(0.0f, t, 1.0f);
+    b32 light = ui_theme()->is_light;
     if (!is_dep) {
         /* Own code: rich cobalt-cerulean anchored at bottom. */
-        f32 l = (is_edge ? 0.72f : 0.46f) + 0.14f * t;
-        f32 c = (is_edge ? 0.135f : 0.105f) - 0.018f * t;
+        f32 l = light
+            ? ((is_edge ? 0.40f : 0.62f) - 0.14f * t)
+            : ((is_edge ? 0.72f : 0.46f) + 0.14f * t);
+        f32 c = light
+            ? ((is_edge ? 0.135f : 0.110f) - 0.012f * t)
+            : ((is_edge ? 0.135f : 0.105f) - 0.018f * t);
         f32 hue = 236.0f - 24.0f * t;
         return oklch_to_srgb(l, Max(0.04f, c), hue * 0.01745329252f, 255);
     }
     /* Libraries layered above own code: stepped indigo-slate to muted periwinkle-teal. */
-    f32 l = (is_edge ? 0.64f : 0.34f) + 0.18f * t;
-    f32 c = (is_edge ? 0.095f : 0.058f) + 0.025f * t;
+    f32 l = light
+        ? ((is_edge ? 0.50f : 0.74f) - 0.16f * t)
+        : ((is_edge ? 0.64f : 0.34f) + 0.18f * t);
+    f32 c = light
+        ? ((is_edge ? 0.088f : 0.055f) + 0.022f * t)
+        : ((is_edge ? 0.095f : 0.058f) + 0.025f * t);
     f32 hue = 266.0f - 18.0f * t;
     return oklch_to_srgb(l, c, hue * 0.01745329252f, 255);
 }
@@ -343,11 +355,12 @@ static f32 graph_sample_value(const GraphDrawData *ctx, const GraphStrip *strip,
 
 /* Draw single full-height stacked proportional hill graph (Own code layered with libraries). */
 static void graph_draw_layered(App *app, DrawRect bounds, const GraphDrawData *ctx) {
-    DrawColor axis_col  = (DrawColor){54, 64, 80, 255};
-    DrawColor grid_col  = (DrawColor){24, 30, 40, 255};
-    DrawColor muted_fg  = (DrawColor){148, 160, 178, 255};
-    DrawColor dim_fg    = (DrawColor){106, 118, 136, 255};
-    DrawColor light_fg  = (DrawColor){232, 238, 246, 255};
+    const UITheme *theme = ui_theme();
+    DrawColor axis_col  = theme->border;
+    DrawColor grid_col  = theme->seam;
+    DrawColor muted_fg  = theme->text_muted;
+    DrawColor dim_fg    = theme->text_dim;
+    DrawColor light_fg  = theme->text;
 
     int pad_left = 54;
     int right_label_w = bounds.w >= 480 ? Clamp(140, bounds.w / 4, 196) : 0;
@@ -425,7 +438,8 @@ static void graph_draw_layered(App *app, DrawRect bounds, const GraphDrawData *c
     if (ctx->hovered_point >= 0 && ctx->hovered_point < ctx->point_count) {
         f32 hx_frac = graph_point_x_fraction(ctx, ctx->hovered_point);
         f32 hx = (f32)plot_x + hx_frac * (f32)Max(1, plot_w - 1);
-        app_rect(app, hx, (f32)plot_y, 1.0f, (f32)plot_h, (DrawColor){242, 248, 255, 200});
+        DrawColor crosshair_col = draw_color(theme->text.r, theme->text.g, theme->text.b, 200);
+        app_rect(app, hx, (f32)plot_y, 1.0f, (f32)plot_h, crosshair_col);
     }
 
     /* Pass 2: Y-axis ticks, X-axis endpoints, and collision-free direct right-edge layer labels. */
@@ -523,13 +537,14 @@ static void graph_draw_canvas(App *app, DrawRect bounds, void *data) {
     const GraphDrawData *ctx = (const GraphDrawData *)data;
     if (!ctx || bounds.w < 60 || bounds.h < 40) return;
 
-    DrawColor well_bg   = (DrawColor){14, 17, 22, 255};
-    DrawColor strip_bg  = (DrawColor){18, 22, 29, 255};
-    DrawColor strip_hov = (DrawColor){24, 30, 40, 255};
-    DrawColor hair_col  = (DrawColor){34, 41, 53, 255};
-    DrawColor muted_fg  = (DrawColor){148, 160, 178, 255};
-    DrawColor dim_fg    = (DrawColor){98, 110, 128, 255};
-    DrawColor light_fg  = (DrawColor){228, 234, 242, 255};
+    const UITheme *theme = ui_theme();
+    DrawColor well_bg   = theme->canvas_bg;
+    DrawColor strip_bg  = theme->panel_bg;
+    DrawColor strip_hov = theme->row_hover;
+    DrawColor hair_col  = theme->seam;
+    DrawColor muted_fg  = theme->text_muted;
+    DrawColor dim_fg    = theme->text_dim;
+    DrawColor light_fg  = theme->text;
 
     app_rect(app, (f32)bounds.x, (f32)bounds.y, (f32)bounds.w, (f32)bounds.h, well_bg);
 
@@ -570,10 +585,18 @@ static void graph_draw_canvas(App *app, DrawRect bounds, void *data) {
         own_band[b] = graph_band_color(b, bands, 0);
         dep_band[b] = graph_band_color(b, bands, 1);
     }
-    DrawColor lin_own_fill = oklch_to_srgb(0.42f, 0.095f, 232.0f * 0.01745329252f, 255);
-    DrawColor lin_own_edge = oklch_to_srgb(0.74f, 0.145f, 222.0f * 0.01745329252f, 255);
-    DrawColor lin_dep_fill = oklch_to_srgb(0.40f, 0.072f, 266.0f * 0.01745329252f, 255);
-    DrawColor lin_dep_edge = oklch_to_srgb(0.68f, 0.115f, 256.0f * 0.01745329252f, 255);
+    DrawColor lin_own_fill = theme->is_light
+        ? oklch_to_srgb(0.72f, 0.088f, 232.0f * 0.01745329252f, 255)
+        : oklch_to_srgb(0.42f, 0.095f, 232.0f * 0.01745329252f, 255);
+    DrawColor lin_own_edge = theme->is_light
+        ? oklch_to_srgb(0.44f, 0.145f, 226.0f * 0.01745329252f, 255)
+        : oklch_to_srgb(0.74f, 0.145f, 222.0f * 0.01745329252f, 255);
+    DrawColor lin_dep_fill = theme->is_light
+        ? oklch_to_srgb(0.76f, 0.062f, 266.0f * 0.01745329252f, 255)
+        : oklch_to_srgb(0.40f, 0.072f, 266.0f * 0.01745329252f, 255);
+    DrawColor lin_dep_edge = theme->is_light
+        ? oklch_to_srgb(0.48f, 0.115f, 260.0f * 0.01745329252f, 255)
+        : oklch_to_srgb(0.68f, 0.115f, 256.0f * 0.01745329252f, 255);
 
     int slices = Min(plot_w / 2, 200);
     if (slices < 16) slices = Max(1, plot_w / 2);
@@ -658,7 +681,8 @@ static void graph_draw_canvas(App *app, DrawRect bounds, void *data) {
     if (ctx->hovered_point >= 0 && ctx->hovered_point < ctx->point_count) {
         f32 hx_frac = graph_point_x_fraction(ctx, ctx->hovered_point);
         f32 hx = (f32)plot_x + hx_frac * (f32)Max(1, plot_w - 1);
-        app_rect(app, hx, (f32)bounds.y, 1.0f, (f32)bounds.h, (DrawColor){240, 246, 255, 190});
+        DrawColor crosshair_col = draw_color(theme->text.r, theme->text.g, theme->text.b, 190);
+        app_rect(app, hx, (f32)bounds.y, 1.0f, (f32)bounds.h, crosshair_col);
     }
 
     /* Pass 2: direct Tufte labels and live values. */
@@ -676,7 +700,10 @@ static void graph_draw_canvas(App *app, DrawRect bounds, void *data) {
         char fitted[56];
         ui_fit_ellipsis(app, 0, st->label, (f32)(label_w - 10), -1.0f, 0.0f, 0, fitted, (int)sizeof(fitted));
 
-        DrawColor lcol = st->is_hero ? light_fg : (st->is_dep ? (DrawColor){168, 174, 214, 255} : muted_fg);
+        DrawColor dep_fg = theme->is_light
+            ? oklch_to_srgb(0.44f, 0.075f, 270.0f * 0.01745329252f, 255)
+            : oklch_to_srgb(0.74f, 0.068f, 272.0f * 0.01745329252f, 255);
+        DrawColor lcol = st->is_hero ? light_fg : (st->is_dep ? dep_fg : muted_fg);
         u32 lflags = st->is_hero ? UI_BOLD : 0;
         if (st->is_hero && sh >= 48) {
             int y0 = sy + 12;
@@ -964,7 +991,8 @@ static void graph_draw_footer(App *app, const ProjectView *v, i32 hover_pt, i32 
     footer->width = ui_fill();
     footer->height = ui_px((f32)footer_h);
     footer->flags |= UI_ELLIPSIS;
-    footer->color = (hover_pt >= 0) ? (DrawColor){228, 234, 242, 255} : (DrawColor){98, 110, 128, 255};
+    const UITheme *th = ui_theme();
+    footer->color = (hover_pt >= 0) ? th->text : th->text_dim;
 }
 
 static void graph_draw_body(AppState *state, App *app, i32 x, i32 y, i32 w, i32 h,

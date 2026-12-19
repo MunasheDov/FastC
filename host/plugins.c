@@ -38,15 +38,7 @@ typedef struct {
     int outbox_head;
     int outbox_count;
     char outbox[FASTC_PLUGIN_OUTBOX_CAP][FASTC_PLUGIN_MSG_MAX];
-    const HostAPI *bound_host;
-    const void *bound_project_view;
-    const void *bound_recorder_status;
-    const void *bound_control_view;
-    const void *bound_media;
-    const void *bound_media_view;
-    const void *bound_updater;
-    const void *bound_updater_view;
-    const void *bound_server_view;
+    HostApiBoundsSnap bound_snap;
     const void *bound_app;
     int bound_stage_ok;
 } AuxPluginSlot;
@@ -255,15 +247,7 @@ int plugins_activate_slot(int slot_id, const char *name, const char *dir, int fd
     slot->query_fn = query_fn;
     slot->call_fn = call_fn;
     slot->viewer_caps_fn = vcaps_fn;
-    slot->bound_host = NULL;
-    slot->bound_project_view = NULL;
-    slot->bound_recorder_status = NULL;
-    slot->bound_control_view = NULL;
-    slot->bound_media = NULL;
-    slot->bound_media_view = NULL;
-    slot->bound_updater = NULL;
-    slot->bound_updater_view = NULL;
-    slot->bound_server_view = NULL;
+    MemoryZero(&slot->bound_snap, sizeof(slot->bound_snap));
     slot->bound_app = NULL;
     slot->bound_stage_ok = 0;
     if (!was_active) {
@@ -580,33 +564,10 @@ typedef struct {
 static PluginApiStage g_plugin_stage;
 
 static void register_plugin_stage_bounds(AuxPluginSlot *slot) {
-    const void *pv = (aux_active_host && aux_active_host->project) ? (const void *)aux_active_host->project->view : NULL;
-    const void *rs = (aux_active_host && aux_active_host->recorder) ? (const void *)aux_active_host->recorder->status : NULL;
-    const void *cv = (aux_active_host && aux_active_host->control) ? (const void *)aux_active_host->control->view : NULL;
-    const void *md = aux_active_host ? (const void *)aux_active_host->media : NULL;
-    const void *mv = (aux_active_host && aux_active_host->media) ? (const void *)aux_active_host->media->view : NULL;
-    const void *up = aux_active_host ? (const void *)aux_active_host->updater : NULL;
-    const void *uv = (aux_active_host && aux_active_host->updater) ? (const void *)aux_active_host->updater->view : NULL;
-    const void *sv = (aux_active_host && aux_active_host->updater) ? (const void *)aux_active_host->updater->server_view : NULL;
-    if (slot->bound_host != aux_active_host ||
-        slot->bound_project_view != pv ||
-        slot->bound_recorder_status != rs ||
-        slot->bound_control_view != cv ||
-        slot->bound_media != md ||
-        slot->bound_media_view != mv ||
-        slot->bound_updater != up ||
-        slot->bound_updater_view != uv ||
-        slot->bound_server_view != sv) {
+    HostApiBoundsSnap snap = host_api_bounds_snap(aux_active_host);
+    if (!host_api_bounds_snap_eq(&slot->bound_snap, &snap)) {
         loaded_module_register_host_bounds(&slot->mod, aux_active_host);
-        slot->bound_host = aux_active_host;
-        slot->bound_project_view = pv;
-        slot->bound_recorder_status = rs;
-        slot->bound_control_view = cv;
-        slot->bound_media = md;
-        slot->bound_media_view = mv;
-        slot->bound_updater = up;
-        slot->bound_updater_view = uv;
-        slot->bound_server_view = sv;
+        slot->bound_snap = snap;
     }
     if (!slot->bound_stage_ok && slot->mod.bound_reg) {
         slot->mod.bound_reg(&g_plugin_stage, sizeof g_plugin_stage);
@@ -950,6 +911,13 @@ static void preview_blit_custom_draw(App *parent_app, DrawRect bounds, void *dat
     (void)data;
     if (!g_preview.active || !g_preview.app_ready) return;
     ui_blit_draw_stream(parent_app, bounds, &g_preview.ds);
+    if (g_preview.focused && bounds.w > 2 && bounds.h > 2) {
+        DrawColor fc = ui_theme()->focus_border;
+        app_rect(parent_app, (f32)bounds.x, (f32)bounds.y, (f32)bounds.w, 1.0f, fc);
+        app_rect(parent_app, (f32)bounds.x, (f32)(bounds.y + bounds.h - 1), (f32)bounds.w, 1.0f, fc);
+        app_rect(parent_app, (f32)bounds.x, (f32)bounds.y, 1.0f, (f32)bounds.h, fc);
+        app_rect(parent_app, (f32)(bounds.x + bounds.w - 1), (f32)bounds.y, 1.0f, (f32)bounds.h, fc);
+    }
 }
 
 i32 preview_applet_draw(void *parent_app_ptr, i32 x, i32 y, i32 w, i32 h, i32 focused, i32 hovered) {
@@ -1010,9 +978,13 @@ i32 preview_applet_draw(void *parent_app_ptr, i32 x, i32 y, i32 w, i32 h, i32 fo
     g_preview.frame_arena = arena_from_buffer(g_preview.arena_mem, g_preview.arena_cap);
     draw_stream_reset(&g_preview.ds);
     undo_bind(&g_preview.app, g_preview.mod.state, g_preview.mod.state_size);
+    UITheme saved_theme = *ui_theme();
+    UIThemeId saved_theme_id = ui_theme_active_id();
     fastc_begin(&g_preview.app, &sub_in, &g_preview.frame_arena);
     g_preview.procs.draw(&g_preview.app, g_preview.mod.state);
     FrameOutput sub_out = fastc_end(&g_preview.app);
+    ui_set_theme_preset(saved_theme_id);
+    ui_set_theme(&saved_theme);
 
     if (hovered || mouse_button_is_held(&parent_app->input, MOUSE_BUTTON_LEFT)) {
         ui_set_cursor(parent_app, sub_out.cursor_kind);

@@ -73,7 +73,7 @@ i32 plugin_draw_header(AppState *state, App *app, PluginPaneHeaderParams *params
         UIWidget *pill = ui_label(app, "us_hdr_pill",
                                   sv->running ? "Listening :%u" : "Stopped (:%u)", (u32)show_port);
         ui_apply_role(pill, UI_ROLE_PILL);
-        pill->color = sv->running ? draw_color(134, 226, 162, 255) : draw_color(168, 174, 186, 255);
+        pill->color = sv->running ? ui_theme()->ok : ui_theme()->text_muted;
 
         if (!locked && upd->server_start && upd->server_stop) {
             UIWidget *btn = ui_button(app, "us_hdr_toggle", "%s", sv->running ? "Stop" : "Start");
@@ -142,7 +142,7 @@ void plugin_draw_pane_ex(AppState *state, App *app, PluginPaneParams *params) {
         UIWidget *tl = ui_label(app, "us_title", "Self-Hosted Update Endpoint  (%s)",
                                 sv->running ? "LIVE" : "STOPPED");
         tl->flags |= UI_BOLD;
-        tl->color = sv->running ? draw_color(134, 226, 162, 255) : th->text;
+        tl->color = sv->running ? th->ok : th->text;
         tl->width = ui_fill();
 
         UIWidget *plbl = ui_label(app, "us_port_lbl", "Port:");
@@ -229,7 +229,7 @@ void plugin_draw_pane_ex(AppState *state, App *app, PluginPaneParams *params) {
             }
             kl->flags |= UI_MONO;
             kl->font_px = 12.0f;
-            kl->color = sv->pubkey_hex[0] ? draw_color(142, 200, 255, 255) : draw_color(240, 185, 110, 255);
+            kl->color = sv->pubkey_hex[0] ? th->focus_border : th->warn;
             kl->width = ui_fill();
 
             if (sv->pubkey_hex[0]) {
@@ -251,7 +251,7 @@ void plugin_draw_pane_ex(AppState *state, App *app, PluginPaneParams *params) {
         if (sv->last_error[0]) {
             UIWidget *el = ui_label(app, "us_err", "%s", sv->last_error);
             el->font_px = 12.0f;
-            el->color = draw_color(255, 148, 138, 255);
+            el->color = th->err;
         } else if (sv->last_status[0]) {
             UIWidget *sl = ui_label(app, "us_st", "%s", sv->last_status);
             sl->font_px = 12.0f;
@@ -416,12 +416,10 @@ void plugin_draw_pane_ex(AppState *state, App *app, PluginPaneParams *params) {
                     DrawColor st_col = th->text_dim;
                     if (u->revoked) {
                         st_tag = "REVOKED";
-                        st_col = draw_color(255, 134, 126, 255);
+                        st_col = th->err;
                     } else if (u->last_version[0]) {
                         st_tag = u->up_to_date ? "Up to date" : "Behind";
-                        st_col = u->up_to_date
-                            ? draw_color(134, 226, 162, 255)
-                            : draw_color(240, 196, 118, 255);
+                        st_col = u->up_to_date ? th->ok : th->warn;
                     }
                     char lk[32];
                     cstr_fmt(lk, sizeof(lk), "us_ul_%u", i);
@@ -533,9 +531,7 @@ void plugin_draw_pane_ex(AppState *state, App *app, PluginPaneParams *params) {
                                     e->peer_ip, e->method, e->status, bs, e->path);
             ll->flags |= UI_MONO;
             ll->font_px = 11.5f;
-            ll->color = (e->status >= 200 && e->status < 300)
-                ? draw_color(176, 214, 186, 255)
-                : draw_color(240, 174, 130, 255);
+            ll->color = (e->status >= 200 && e->status < 300) ? th->ok : th->warn;
         }
     }
     ui_end(app);

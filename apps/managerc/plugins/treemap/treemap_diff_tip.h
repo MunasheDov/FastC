@@ -54,18 +54,32 @@ typedef struct {
 
 static TmDiffTipState g_tm_diff_tip;
 
+static i32 g_tm_dt_theme = -1;
+
 static void tm_dt_init_colors(void) {
-    if (g_tm_diff_tip.colors_ready) return;
+    i32 tid = (i32)ui_theme_active_id();
+    if (g_tm_diff_tip.colors_ready && g_tm_dt_theme == tid) return;
     g_tm_diff_tip.colors_ready = 1;
-    g_tm_diff_tip.bg_add   = oklch_to_srgb(0.24f, 0.044f, tm_deg_to_rad(152.0f), 255);
-    g_tm_diff_tip.bg_del   = oklch_to_srgb(0.24f, 0.052f, tm_deg_to_rad(26.0f), 255);
-    g_tm_diff_tip.bg_hunk  = oklch_to_srgb(0.24f, 0.038f, tm_deg_to_rad(242.0f), 255);
-    g_tm_diff_tip.bar_add  = oklch_to_srgb(0.56f, 0.135f, tm_deg_to_rad(152.0f), 255);
-    g_tm_diff_tip.bar_del  = oklch_to_srgb(0.56f, 0.160f, tm_deg_to_rad(26.0f), 255);
-    g_tm_diff_tip.bar_hunk = oklch_to_srgb(0.56f, 0.120f, tm_deg_to_rad(242.0f), 255);
-    g_tm_diff_tip.fg_add   = (DrawColor){168, 232, 186, 255};
-    g_tm_diff_tip.fg_del   = (DrawColor){246, 166, 162, 255};
-    g_tm_diff_tip.fg_hunk  = (DrawColor){154, 194, 246, 255};
+    g_tm_dt_theme = tid;
+    const UITheme *t = ui_theme();
+    if (t->is_light) {
+        g_tm_diff_tip.bg_add   = oklch_to_srgb(0.93f, 0.036f, tm_deg_to_rad(152.0f), 255);
+        g_tm_diff_tip.bg_del   = oklch_to_srgb(0.93f, 0.040f, tm_deg_to_rad(26.0f), 255);
+        g_tm_diff_tip.bg_hunk  = oklch_to_srgb(0.92f, 0.030f, tm_deg_to_rad(242.0f), 255);
+        g_tm_diff_tip.bar_add  = t->ok;
+        g_tm_diff_tip.bar_del  = t->err;
+        g_tm_diff_tip.bar_hunk = t->focus_border;
+    } else {
+        g_tm_diff_tip.bg_add   = oklch_to_srgb(0.24f, 0.044f, tm_deg_to_rad(152.0f), 255);
+        g_tm_diff_tip.bg_del   = oklch_to_srgb(0.24f, 0.052f, tm_deg_to_rad(26.0f), 255);
+        g_tm_diff_tip.bg_hunk  = oklch_to_srgb(0.24f, 0.038f, tm_deg_to_rad(242.0f), 255);
+        g_tm_diff_tip.bar_add  = oklch_to_srgb(0.56f, 0.135f, tm_deg_to_rad(152.0f), 255);
+        g_tm_diff_tip.bar_del  = oklch_to_srgb(0.56f, 0.160f, tm_deg_to_rad(26.0f), 255);
+        g_tm_diff_tip.bar_hunk = oklch_to_srgb(0.56f, 0.120f, tm_deg_to_rad(242.0f), 255);
+    }
+    g_tm_diff_tip.fg_add   = t->ok;
+    g_tm_diff_tip.fg_del   = t->err;
+    g_tm_diff_tip.fg_hunk  = t->focus_border;
 }
 
 static i32 tm_dt_starts_with(const char *line, i32 len, const char *prefix) {
@@ -398,10 +412,11 @@ static void tm_diff_tip_draw_cb(App *app, DrawRect bounds, void *data) {
     i32 tip_w = bounds.w;
     i32 tip_h = bounds.h;
 
+    const UITheme *t = ui_theme();
     app_rect(app, (f32)(tx + 1), (f32)(ty + 1), (f32)(tip_w - 2), (f32)(TM_DIFF_TIP_HEADER_H - 1),
-             (DrawColor){26, 32, 42, 255});
+             t->chrome_bg);
     app_rect(app, (f32)(tx + 1), (f32)(ty + TM_DIFF_TIP_HEADER_H), (f32)(tip_w - 2), 1.0f,
-             (DrawColor){48, 57, 72, 255});
+             t->seam);
 
     i32 body_y = ty + TM_DIFF_TIP_HEADER_H + 4;
     i32 max_rows = Min(entry->line_count, Max(0, (tip_h - TM_DIFF_TIP_HEADER_H - 28) / TM_DIFF_TIP_ROW_PITCH));
@@ -447,10 +462,10 @@ static void tm_diff_tip_draw_cb(App *app, DrawRect bounds, void *data) {
     }
     f32 st_w = ui_measure_text(app, FONT_REGULAR, st_lbl, -1);
     right_cursor -= (i32)(st_w + 0.5f);
-    DrawColor st_col = ctx->status_code == PROJECT_GIT_ADDED ? (DrawColor){146, 224, 168, 255}
-                     : ctx->status_code == PROJECT_GIT_UNTRACKED ? (DrawColor){142, 196, 248, 255}
-                     : ctx->status_code == PROJECT_GIT_CONFLICT ? (DrawColor){246, 152, 148, 255}
-                     : (DrawColor){242, 200, 132, 255};
+    DrawColor st_col = ctx->status_code == PROJECT_GIT_ADDED ? t->ok
+                     : ctx->status_code == PROJECT_GIT_UNTRACKED ? t->focus_border
+                     : ctx->status_code == PROJECT_GIT_CONFLICT ? t->err
+                     : t->warn;
     if (right_cursor > tx + 90) {
         app_text(app, (f32)right_cursor, (f32)(ty + 6), hdr_clip, st_col, 0, "%s", st_lbl);
         right_cursor -= 10;
@@ -462,7 +477,7 @@ static void tm_diff_tip_draw_cb(App *app, DrawRect bounds, void *data) {
                     (f32)title_max_w, path_w, 0.0f, 4, fitted_path, (i32)sizeof fitted_path);
     const char *title_str = fitted_path[0] ? fitted_path : entry->relpath;
     DrawRect title_clip = draw_rect(tx + 10, ty + 2, title_max_w, TM_DIFF_TIP_HEADER_H - 2);
-    app_text(app, (f32)(tx + 10), (f32)(ty + 6), title_clip, (DrawColor){230, 235, 242, 255}, UI_BOLD, "%s", title_str);
+    app_text(app, (f32)(tx + 10), (f32)(ty + 6), title_clip, t->text, UI_BOLD, "%s", title_str);
 
     i32 text_y_off = Max(0, (TM_DIFF_TIP_ROW_PITCH - (i32)fpx) / 2);
     DrawRect body_clip = draw_rect(tx + 8, body_y, tip_w - 14, max_rows * TM_DIFF_TIP_ROW_PITCH);
@@ -471,14 +486,14 @@ static void tm_diff_tip_draw_cb(App *app, DrawRect bounds, void *data) {
         DrawColor fg = kind == 1 ? g_tm_diff_tip.fg_add
                      : kind == 2 ? g_tm_diff_tip.fg_del
                      : kind == 3 ? g_tm_diff_tip.fg_hunk
-                     : (DrawColor){186, 196, 212, 255};
+                     : t->text_muted;
         f32 ry = (f32)(body_y + row * TM_DIFF_TIP_ROW_PITCH + text_y_off);
         app_text(app, (f32)(tx + 10), ry, body_clip, fg, UI_MONO, "%s", entry->lines[row]);
     }
     i32 foot_y = ty + tip_h - 19;
-    app_rect(app, (f32)(tx + 1), (f32)(foot_y - 3), (f32)(tip_w - 2), 1.0f, (DrawColor){40, 48, 60, 255});
+    app_rect(app, (f32)(tx + 1), (f32)(foot_y - 3), (f32)(tip_w - 2), 1.0f, t->seam);
     DrawRect foot_clip = draw_rect(tx + 10, foot_y, tip_w - 20, 16);
-    app_text(app, (f32)(tx + 10), (f32)foot_y, foot_clip, (DrawColor){138, 150, 168, 255}, 0,
+    app_text(app, (f32)(tx + 10), (f32)foot_y, foot_clip, t->text_dim, 0,
              "Click: open  \xc2\xb7  Mid: new tab  \xc2\xb7  Right-click: menu");
 }
 
@@ -542,8 +557,9 @@ static void tm_diff_tip_emit_floating(App *app, i32 pane_index, i32 locked, i32 
     tip->y = ty;
     tip->width = ui_px((f32)tip_w);
     tip->height = ui_px((f32)tip_h);
-    tip->background = (DrawColor){16, 20, 27, 250};
-    tip->border = (DrawColor){82, 96, 118, 255};
+    const UITheme *t = ui_theme();
+    tip->background = draw_color(t->popup_bg.r, t->popup_bg.g, t->popup_bg.b, 250);
+    tip->border = t->popup_border;
     TmDiffTipDrawCtx draw_ctx = {
         .slot = g_tm_diff_tip.active_slot,
         .status_code = g_tm_diff_tip.status_code,
