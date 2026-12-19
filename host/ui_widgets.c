@@ -269,6 +269,17 @@ b32 ui_modal_begin(App *app, const char *key, f32 width_px, f32 max_height_px,
     i32 sw = Max(0, app->input.screen_w);
     i32 sh = Max(0, app->input.screen_h);
 
+    f32 cw = Min(width_px > 0.0f ? width_px : 460.0f,
+                 Max(120.0f, (f32)sw - 32.0f));
+    f32 ch = Min(max_height_px > 0.0f ? max_height_px : 360.0f,
+                 Max(120.0f, (f32)sh - 32.0f));
+    if (sw > 0 && cw > (f32)sw) cw = (f32)sw;
+    if (sh > 0 && ch > (f32)sh) ch = (f32)sh;
+    i32 cx = (i32)(((f32)sw - cw) * 0.5f);
+    i32 cy = (i32)(((f32)sh - ch) * 0.5f);
+    if (cx < 0) cx = 0;
+    if (cy < 0) cy = 0;
+
     char scrim_k[64];
     uiw_subkey(scrim_k, sizeof(scrim_k), base, "__scrim");
     UIWidget *scrim = ui_box(app, scrim_k,
@@ -282,7 +293,9 @@ b32 ui_modal_begin(App *app, const char *key, f32 width_px, f32 max_height_px,
     scrim->gap = 0.0f;
     scrim->background = th->scrim;
 
-    if (ui_signal(app, scrim).clicked) {
+    b32 ptr_in_card = (app->input.mouse_x >= (f32)cx && app->input.mouse_x < (f32)cx + cw &&
+                       app->input.mouse_y >= (f32)cy && app->input.mouse_y < (f32)cy + ch) ? 1 : 0;
+    if (ui_signal(app, scrim).clicked && !ptr_in_card) {
         *open_flag = 0;
         scrim->flags |= UI_DISABLED;
         scrim->flags &= ~(u32)UI_DRAW_BACKGROUND;
@@ -292,17 +305,6 @@ b32 ui_modal_begin(App *app, const char *key, f32 width_px, f32 max_height_px,
     }
 
     ui_begin(app, scrim);
-
-    f32 cw = Min(width_px > 0.0f ? width_px : 460.0f,
-                 Max(120.0f, (f32)sw - 32.0f));
-    f32 ch = Min(max_height_px > 0.0f ? max_height_px : 360.0f,
-                 Max(120.0f, (f32)sh - 32.0f));
-    if (sw > 0 && cw > (f32)sw) cw = (f32)sw;
-    if (sh > 0 && ch > (f32)sh) ch = (f32)sh;
-    i32 cx = (i32)(((f32)sw - cw) * 0.5f);
-    i32 cy = (i32)(((f32)sh - ch) * 0.5f);
-    if (cx < 0) cx = 0;
-    if (cy < 0) cy = 0;
 
     char card_k[64];
     uiw_subkey(card_k, sizeof(card_k), base, "__card");
@@ -787,6 +789,91 @@ UIVListResult ui_vlist_update(App *app, UIVListState *st,
 
 /* --- Fuzzy Command Palette --- */
 
+typedef struct {
+    const App *app;
+    u64        key_hash;
+    i32        scroll_top;
+    b32        dragging_sb;
+    f32        drag_grab_y;
+    DrawRect   sb_bounds;
+    b32        has_sb_bounds;
+} UIPaletteState;
+
+#define UIW_PALETTE_STATE_CAP 8
+static UIPaletteState g_palette_states[UIW_PALETTE_STATE_CAP];
+static i32 g_palette_state_next = 0;
+
+static UIPaletteState *uiw_palette_state_get(const App *app, const char *base) {
+    u64 kh = uiw_hash_key(base);
+    for (i32 i = 0; i < UIW_PALETTE_STATE_CAP; ++i) {
+        if (g_palette_states[i].app == app && g_palette_states[i].key_hash == kh) {
+            return &g_palette_states[i];
+        }
+    }
+    i32 slot = g_palette_state_next % UIW_PALETTE_STATE_CAP;
+    g_palette_state_next++;
+    MemoryZero(&g_palette_states[slot], sizeof(g_palette_states[slot]));
+    g_palette_states[slot].app = app;
+    g_palette_states[slot].key_hash = kh;
+    return &g_palette_states[slot];
+}
+
+typedef struct {
+    UIPaletteState *ps;
+    f32             thumb_frac;
+    f32             scroll_frac;
+    b32             hot;
+    b32             dragging;
+} UIPaletteSbDraw;
+
+static void uiw_draw_palette_scrollbar(App *app, DrawRect bounds, void *raw) {
+    const UIPaletteSbDraw *d = (const UIPaletteSbDraw *)raw;
+    if (!d || bounds.w <= 0 || bounds.h <= 0) return;
+    if (d->ps) {
+        d->ps->sb_bounds = bounds;
+        d->ps->has_sb_bounds = 1;
+    }
+    const UITheme *th = ui_theme();
+    app_rect(app, (f32)bounds.x, (f32)bounds.y, (f32)bounds.w, (f32)bounds.h, th->sunken_bg);
+    f32 th_px = Max(22.0f, (f32)bounds.h * Clamp(0.05f, d->thumb_frac, 1.0f));
+    if (th_px > (f32)bounds.h) th_px = (f32)bounds.h;
+    f32 travel = Max(0.0f, (f32)bounds.h - th_px);
+    f32 ty = (f32)bounds.y + travel * Clamp(0.0f, d->scroll_frac, 1.0f);
+    DrawColor col = d->dragging ? th->focus_border : (d->hot ? th->text_muted : th->border);
+    app_rect(app, (f32)bounds.x + 1.0f, ty + 1.0f, Max(2.0f, (f32)bounds.w - 2.0f), Max(6.0f, th_px - 2.0f), col);
+}
+
+static i32 uiw_palette_fuzzy_score(const char *query, i32 qlen, const char *text, i32 tlen) {
+    if (!query || qlen <= 0) return 0;
+    if (!text || tlen <= 0) return -1;
+    i32 direct = fastc_fuzzy_score(query, qlen, text, tlen);
+    if (direct >= 0) return direct + 40;
+    /* Multi-word out-of-order fallback (e.g. "crop clear" matches "Clear Song Crop"). */
+    b32 has_space = 0;
+    for (i32 i = 0; i < qlen; ++i) {
+        if (query[i] == ' ') {
+            has_space = 1;
+            break;
+        }
+    }
+    if (!has_space) return -1;
+    i32 sum = 0;
+    i32 words = 0;
+    i32 p = 0;
+    while (p < qlen && words < 8) {
+        while (p < qlen && query[p] == ' ') p++;
+        if (p >= qlen) break;
+        i32 ws = p;
+        while (p < qlen && query[p] != ' ') p++;
+        i32 wl = p - ws;
+        i32 s = fastc_fuzzy_score(query + ws, wl, text, tlen);
+        if (s < 0) return -1;
+        sum += s;
+        words++;
+    }
+    return words > 0 ? (sum / words) : -1;
+}
+
 i32 ui_command_palette(App *app, const char *key, b32 *open_flag,
                        char *query_buf, i32 query_cap, i32 *selected_idx,
                        const UICommandItem *items, i32 item_count) {
@@ -795,9 +882,12 @@ i32 ui_command_palette(App *app, const char *key, b32 *open_flag,
     }
 
     const char *base = (key && key[0]) ? key : "cmd_palette";
+    UIPaletteState *ps = uiw_palette_state_get(app, base);
     const f32 pal_w = 560.0f;
-    const f32 pal_max_h = 384.0f;
+    const f32 pal_max_h = 412.0f;
     if (!ui_modal_begin(app, base, pal_w, pal_max_h, "Command Palette", open_flag)) {
+        ps->dragging_sb = 0;
+        ps->scroll_top = 0;
         return -1;
     }
 
@@ -805,12 +895,20 @@ i32 ui_command_palette(App *app, const char *key, b32 *open_flag,
     i32 triggered_id = -1;
     b32 did_trigger = 0;
 
+    char qrow_k[64];
+    uiw_subkey(qrow_k, sizeof(qrow_k), base, "__qrow");
+    UIWidget *qrow = ui_row(app, qrow_k);
+    qrow->width = ui_fill();
+    qrow->gap = 8.0f;
+    ui_begin(app, qrow);
+
     char tb_k[64];
     uiw_subkey(tb_k, sizeof(tb_k), base, "__q");
     UIWidget *tb = ui_textbox(app, tb_k, query_buf, query_cap);
     f32 pal_fpx = (tb->font_px > 0.0f) ? tb->font_px : (app->text.size > 0.0f ? app->text.size : 14.0f);
     i32 row_h = Max(28, (i32)(pal_fpx * 1.45f) + 8);
     i32 tb_h  = Max(30, row_h + 2);
+    qrow->height = ui_px((f32)tb_h);
     tb->width = ui_fill();
     tb->height = ui_px((f32)tb_h);
     tb->flags |= UI_MONO;
@@ -819,15 +917,7 @@ i32 ui_command_palette(App *app, const char *key, b32 *open_flag,
     tb->color = th->text;
     tb->radius = 4.0f;
 
-    if (!ui_has_text_focus(app)) {
-        ui_focus(app, tb);
-    }
-
-    UISignal tb_sig = ui_signal(app, tb);
-    if (tb_sig.changed && selected_idx) {
-        *selected_idx = 0;
-    }
-
+    /* Filter after ui_textbox so text typed on the same frame as Enter takes effect immediately. */
     i32 qlen = (i32)cstr_len(query_buf);
     i32 order[FASTC_PALETTE_MAX_ITEMS];
     i32 scores[FASTC_PALETTE_MAX_ITEMS];
@@ -846,14 +936,14 @@ i32 ui_command_palette(App *app, const char *key, b32 *open_flag,
                 continue;
             }
             i32 llen = (i32)cstr_len(lbl);
-            i32 ls = fastc_fuzzy_score(query_buf, qlen, lbl, llen);
-            i32 cs = 0;
+            i32 ls = uiw_palette_fuzzy_score(query_buf, qlen, lbl, llen);
+            i32 cs = -1;
             if (cat[0]) {
-                cs = fastc_fuzzy_score(query_buf, qlen, cat, (i32)cstr_len(cat));
+                cs = uiw_palette_fuzzy_score(query_buf, qlen, cat, (i32)cstr_len(cat));
             }
-            score = (ls > 0) ? ls : (cs > 0 ? cs / 2 : 0);
-            if (score <= 0) continue;
-            if (ls > 0 && cs > 0) score += 2;
+            if (ls < 0 && cs < 0) continue;
+            score = (ls >= 0) ? ls : (cs / 2);
+            if (ls >= 0 && cs >= 0) score += 20;
 
             /* Iterative insertion sort descending by score, bounded at 128 items. */
             if (match_count < FASTC_PALETTE_MAX_ITEMS) {
@@ -878,20 +968,76 @@ i32 ui_command_palette(App *app, const char *key, b32 *open_flag,
         }
     }
 
+    char cnt_k[64];
+    uiw_subkey(cnt_k, sizeof(cnt_k), base, "__cnt");
+    UIWidget *cnt_lbl = (qlen > 0)
+        ? ui_label(app, cnt_k, "%d / %d", match_count, item_count)
+        : ui_label(app, cnt_k, "%d", item_count);
+    cnt_lbl->width = ui_text_size();
+    cnt_lbl->height = ui_px((f32)tb_h);
+    cnt_lbl->pad_x = 4.0f;
+    cnt_lbl->font_px = 12.0f;
+    cnt_lbl->flags |= UI_MONO;
+    cnt_lbl->color = th->text_dim;
+
+    ui_end(app); /* qrow */
+
+    if (!ui_has_text_focus(app)) {
+        ui_focus(app, tb);
+    }
+
+    UISignal tb_sig = ui_signal(app, tb);
+    if (tb_sig.changed) {
+        if (selected_idx) *selected_idx = 0;
+        ps->scroll_top = 0;
+    }
+
+    /* Compute exact visible row count from actual modal height so bottom rows never clip. */
+    i32 sh = Max(0, app->input.screen_h);
+    f32 card_h = Min(pal_max_h, Max(120.0f, (f32)sh - 32.0f));
+    if (sh > 0 && card_h > (f32)sh) card_h = (f32)sh;
+    /* Chrome: 36 (hdr) + 1 (sep) + 24 (body pad) + tb_h + 8 (gap) + 1 (sep) + 8 (gap) = 78 + tb_h */
+    i32 list_avail = Max(row_h, (i32)card_h - (78 + tb_h));
+    i32 row_step = row_h + 2;
+    i32 max_vis = Clamp(1, (list_avail + 2) / Max(1, row_step), 10);
+    i32 max_scroll = Max(0, match_count - max_vis);
+    ps->scroll_top = Clamp(0, ps->scroll_top, max_scroll);
+
     i32 sel = selected_idx ? *selected_idx : 0;
+    b32 kb_moved = 0;
     if (match_count <= 0) {
         sel = 0;
+        ps->scroll_top = 0;
     } else {
         sel = Clamp(0, sel, match_count - 1);
         if (key_went_down(&app->input, KEY_DOWN) || key_repeat(&app->input, KEY_DOWN)) {
             sel = (sel + 1) % match_count;
+            kb_moved = 1;
             uiw_clear_key_down(app, KEY_DOWN);
         } else if (key_went_down(&app->input, KEY_UP) || key_repeat(&app->input, KEY_UP)) {
             sel = (sel + match_count - 1) % match_count;
+            kb_moved = 1;
             uiw_clear_key_down(app, KEY_UP);
-        } else if (app->input.wheel_y != 0.0f) {
-            i32 step = (app->input.wheel_y < 0.0f) ? 1 : -1;
-            sel = Clamp(0, sel + step, match_count - 1);
+        } else if (key_went_down(&app->input, KEY_PAGEDOWN) || key_repeat(&app->input, KEY_PAGEDOWN)) {
+            sel = Min(match_count - 1, sel + max_vis);
+            kb_moved = 1;
+            uiw_clear_key_down(app, KEY_PAGEDOWN);
+        } else if (key_went_down(&app->input, KEY_PAGEUP) || key_repeat(&app->input, KEY_PAGEUP)) {
+            sel = Max(0, sel - max_vis);
+            kb_moved = 1;
+            uiw_clear_key_down(app, KEY_PAGEUP);
+        }
+        if (kb_moved) {
+            if (sel < ps->scroll_top) ps->scroll_top = sel;
+            else if (sel >= ps->scroll_top + max_vis) ps->scroll_top = sel - max_vis + 1;
+            ps->scroll_top = Clamp(0, ps->scroll_top, max_scroll);
+        }
+        if (app->input.wheel_y != 0.0f) {
+            f32 lines = get_scroll_lines(&app->input, max_vis);
+            f32 raw_d = -app->input.wheel_y * lines;
+            i32 delta = (i32)(raw_d >= 0.0f ? (raw_d + 0.5f) : (raw_d - 0.5f));
+            if (delta == 0) delta = (app->input.wheel_y < 0.0f) ? 1 : -1;
+            ps->scroll_top = Clamp(0, ps->scroll_top + delta, max_scroll);
             app->input.wheel_y = 0.0f;
         }
     }
@@ -901,12 +1047,58 @@ i32 ui_command_palette(App *app, const char *key, b32 *open_flag,
         triggered_id = items[order[sel]].id;
         did_trigger = 1;
         *open_flag = 0;
+        ps->dragging_sb = 0;
+        ps->scroll_top = 0;
         uiw_clear_key_down(app, KEY_ENTER);
     }
 
     char sep_k[64];
     uiw_subkey(sep_k, sizeof(sep_k), base, "__sep");
     ui_separator_h(app, sep_k);
+
+    /* Scrollbar interaction (computed before row rendering so scroll_top is immediate with 0-frame lag). */
+    b32 show_sb = (match_count > max_vis) ? 1 : 0;
+    if (!show_sb || !mouse_button_is_held(&app->input, MOUSE_BUTTON_LEFT)) {
+        ps->dragging_sb = 0;
+    }
+    if (show_sb && ps->has_sb_bounds && ps->sb_bounds.h > 0) {
+        DrawRect sb = ps->sb_bounds;
+        f32 track_y = (f32)sb.y;
+        f32 track_h = (f32)sb.h;
+        f32 thumb_h = Max(22.0f, track_h * ((f32)max_vis / (f32)match_count));
+        if (thumb_h > track_h) thumb_h = track_h;
+        f32 travel = Max(1.0f, track_h - thumb_h);
+        f32 thumb_y = track_y + travel * ((f32)ps->scroll_top / (f32)Max(1, max_scroll));
+        f32 mx = app->input.mouse_x;
+        f32 my = app->input.mouse_y;
+        b32 in_sb = (mx >= (f32)sb.x - 2.0f && mx <= (f32)(sb.x + sb.w) + 2.0f &&
+                     my >= track_y && my <= track_y + track_h) ? 1 : 0;
+        if (in_sb && mouse_button_went_down(&app->input, MOUSE_BUTTON_LEFT)) {
+            ps->dragging_sb = 1;
+            if (my >= thumb_y && my <= thumb_y + thumb_h) {
+                ps->drag_grab_y = my - thumb_y;
+            } else {
+                ps->drag_grab_y = thumb_h * 0.5f;
+                f32 t = Clamp(0.0f, (my - track_y - ps->drag_grab_y) / travel, 1.0f);
+                ps->scroll_top = Clamp(0, (i32)(t * (f32)max_scroll + 0.5f), max_scroll);
+            }
+        }
+        if (ps->dragging_sb && mouse_button_is_held(&app->input, MOUSE_BUTTON_LEFT)) {
+            f32 t = Clamp(0.0f, (my - track_y - ps->drag_grab_y) / travel, 1.0f);
+            ps->scroll_top = Clamp(0, (i32)(t * (f32)max_scroll + 0.5f), max_scroll);
+            ui_set_cursor(app, UI_CURSOR_HAND);
+        } else if (in_sb) {
+            ui_set_cursor(app, UI_CURSOR_HAND);
+        }
+    }
+
+    char brow_k[64];
+    uiw_subkey(brow_k, sizeof(brow_k), base, "__brow");
+    UIWidget *brow = ui_row(app, brow_k);
+    brow->width = ui_fill();
+    brow->height = ui_fill();
+    brow->gap = show_sb ? 6.0f : 0.0f;
+    ui_begin(app, brow);
 
     char list_k[64];
     uiw_subkey(list_k, sizeof(list_k), base, "__list");
@@ -916,6 +1108,8 @@ i32 ui_command_palette(App *app, const char *key, b32 *open_flag,
     list->padding = 0.0f;
     list->gap = 2.0f;
     ui_begin(app, list);
+
+    b32 mouse_moved = (app->input.mouse_dx != 0.0f || app->input.mouse_dy != 0.0f) ? 1 : 0;
 
     if (match_count == 0) {
         char empty_k[64];
@@ -927,16 +1121,7 @@ i32 ui_command_palette(App *app, const char *key, b32 *open_flag,
         empty->flags |= UI_ALIGN_CENTER;
         empty->color = th->text_muted;
     } else {
-        /* Compute exact visible row count from actual modal height so bottom rows never clip. */
-        i32 sh = Max(0, app->input.screen_h);
-        f32 card_h = Min(pal_max_h, Max(120.0f, (f32)sh - 32.0f));
-        if (sh > 0 && card_h > (f32)sh) card_h = (f32)sh;
-        /* Chrome: 36 (hdr) + 1 (sep) + 24 (body pad) + tb_h + 8 (gap) + 1 (sep) + 8 (gap) = 78 + tb_h */
-        i32 list_avail = Max(row_h, (i32)card_h - (78 + tb_h));
-        i32 row_step = row_h + 2;
-        i32 max_vis = Clamp(1, (list_avail + 2) / Max(1, row_step), 9);
-        i32 start = 0;
-        if (sel >= max_vis) start = sel - max_vis + 1;
+        i32 start = Clamp(0, ps->scroll_top, max_scroll);
         i32 end = Min(match_count, start + max_vis);
         for (i32 r = start; r < end; r++) {
             const UICommandItem *it = &items[order[r]];
@@ -958,13 +1143,19 @@ i32 ui_command_palette(App *app, const char *key, b32 *open_flag,
             row->border = is_sel ? th->focus_border : draw_color(0, 0, 0, 0);
 
             UISignal rsig = ui_signal(app, row);
-            if (rsig.hovered && selected_idx) {
-                *selected_idx = r;
+            if (rsig.hovered && !ps->dragging_sb) {
+                ui_set_cursor(app, UI_CURSOR_HAND);
+                if (mouse_moved && selected_idx) {
+                    *selected_idx = r;
+                    sel = r;
+                }
             }
-            if (rsig.clicked && !did_trigger) {
+            if (rsig.clicked && !ps->dragging_sb && !did_trigger) {
                 triggered_id = it->id;
                 did_trigger = 1;
                 *open_flag = 0;
+                ps->dragging_sb = 0;
+                ps->scroll_top = 0;
             }
 
             ui_begin(app, row);
@@ -1003,7 +1194,30 @@ i32 ui_command_palette(App *app, const char *key, b32 *open_flag,
     }
 
     ui_end(app); /* list */
+
+    if (show_sb) {
+        char sb_k[64];
+        uiw_subkey(sb_k, sizeof(sb_k), base, "__sb");
+        UIWidget *sb_w = ui_box(app, sb_k, UI_INTERACTIVE);
+        sb_w->width = ui_px(10.0f);
+        sb_w->height = ui_fill();
+        UISignal sb_sig = ui_signal(app, sb_w);
+        UIPaletteSbDraw sbd;
+        MemoryZero(&sbd, sizeof(sbd));
+        sbd.ps = ps;
+        sbd.thumb_frac = (f32)max_vis / (f32)Max(1, match_count);
+        sbd.scroll_frac = (f32)ps->scroll_top / (f32)Max(1, max_scroll);
+        sbd.hot = sb_sig.hovered;
+        sbd.dragging = ps->dragging_sb;
+        ui_custom_draw(app, sb_w, uiw_draw_palette_scrollbar, &sbd, sizeof(sbd));
+    }
+
+    ui_end(app); /* brow */
     ui_modal_end(app);
+    if (!*open_flag) {
+        ps->dragging_sb = 0;
+        ps->scroll_top = 0;
+    }
     return did_trigger ? triggered_id : -1;
 }
 
