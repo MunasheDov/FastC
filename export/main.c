@@ -13,6 +13,9 @@
 #include <math.h>
 
 #include "host_internal.h"
+#ifdef FASTC_HAS_APP_ICON
+#include "icon_x11.h"
+#endif
 #include "os.h"
 
 /* Backend + prefill share PlatformRuntime (host/host_internal.h). */
@@ -120,6 +123,9 @@ int main(int argc, char **argv) {
     cstr_fmt(g_rt.app_state_path, sizeof(g_rt.app_state_path), "%s/app_state.h", g_app_dir);
 
     if (!backend_init(headless, win_w, win_h)) return 1;
+#ifdef FASTC_HAS_APP_ICON
+    backend_set_window_icon(FASTC_APP_ICON_ARGB, FASTC_APP_ICON_W, FASTC_APP_ICON_H);
+#endif
 
     HostAPI host;
     MemoryZero(&host, sizeof(host));

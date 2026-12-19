@@ -174,9 +174,10 @@ gate: bin/fastc bin/prof_dump
 # Standalone export: link the app directly (no libtcc/IPC/supervisor/Unravel/agent code).
 # Usage: make export APP=tetris   ->   bin/tetris-standalone
 APP ?= demo
-build/.obj/export/$(APP)/main.o: export/main.c
+EXPORT_ICON_FLAG := $(if $(wildcard apps/$(APP)/icon_x11.h),-DFASTC_HAS_APP_ICON,)
+build/.obj/export/$(APP)/main.o: export/main.c $(wildcard apps/$(APP)/icon_x11.h)
 	@mkdir -p $(dir $@)
-	$(CC) $(EXPORT_CFLAGS) -Iapps/$(APP) -c $< -o $@
+	$(CC) $(EXPORT_CFLAGS) $(EXPORT_ICON_FLAG) -Iapps/$(APP) -c $< -o $@
 
 build/.obj/export/$(APP)/guest_adapter.o: export/guest_adapter.c
 	@mkdir -p $(dir $@)
@@ -195,7 +196,9 @@ export: bin/$(APP)-standalone
 # Native Windows standalone cross-build (zero external DLLs; copy .exe straight to Windows):
 #   make export-win APP=musicplayer   ->   bin/musicplayer-standalone.exe
 WIN_CC          ?= x86_64-w64-mingw32-gcc
+WIN_WINDRES     ?= x86_64-w64-mingw32-windres
 WIN_MEDIA_ON    := $(if $(filter musicplayer,$(APP))$(EXPORT_MEDIA),1,)
+WIN_ICON_RES    := $(if $(wildcard apps/$(APP)/icon.rc),build/.obj/export_win/$(APP)/icon.res,)
 WIN_CFLAGS      := -Os -D_WIN32_WINNT=0x0601 -DFASTC_STANDALONE $(if $(WIN_MEDIA_ON),-DFASTC_EXPORT_MEDIA,) -ffunction-sections -Wall -Wextra -Werror=format -Wno-format-zero-length -MMD -MP -Ithird_party -Ithird_party/unravel -Ithird_party/stb -Iinclude -Ihost
 WIN_HOST_SRCS   := host/os_win32.c host/input.c host/ui.c host/audio.c host/backend_win32_gl.c
 WIN_HOST_OBJS   := $(patsubst %.c,build/.obj/export_win/%.o,$(WIN_HOST_SRCS))
@@ -222,7 +225,11 @@ build/.obj/export_win/$(APP)/app.o: apps/$(APP)/app.c
 	@mkdir -p $(dir $@)
 	$(WIN_CC) $(WIN_CFLAGS) -Iapps/$(APP) -c $< -o $@
 
-bin/$(APP)-standalone.exe: build/.obj/export_win/$(APP)/main.o build/.obj/export_win/$(APP)/guest_adapter.o build/.obj/export_win/$(APP)/app.o $(WIN_HOST_OBJS) $(WIN_MEDIA_OBJS)
+build/.obj/export_win/$(APP)/icon.res: apps/$(APP)/icon.rc $(wildcard apps/$(APP)/icon.ico)
+	@mkdir -p $(dir $@)
+	$(WIN_WINDRES) -I apps/$(APP) -O coff -i $< -o $@
+
+bin/$(APP)-standalone.exe: build/.obj/export_win/$(APP)/main.o build/.obj/export_win/$(APP)/guest_adapter.o build/.obj/export_win/$(APP)/app.o $(WIN_HOST_OBJS) $(WIN_MEDIA_OBJS) $(WIN_ICON_RES)
 	@mkdir -p bin
 	$(WIN_CC) -mwindows -Wl,--gc-sections -s -static-libgcc -o $@ $^ $(WIN_LIBS)
 
