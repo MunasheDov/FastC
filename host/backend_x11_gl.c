@@ -2941,6 +2941,8 @@ static int backend_mouse_button_index(unsigned int button) {
     if (button == 1) return MOUSE_BUTTON_LEFT;
     if (button == 2) return MOUSE_BUTTON_MIDDLE;
     if (button == 3) return MOUSE_BUTTON_RIGHT;
+    if (button == 8) return MOUSE_BUTTON_BACK;
+    if (button == 9) return MOUSE_BUTTON_FORWARD;
     return MOUSE_BUTTON_NONE;
 }
 
@@ -3421,6 +3423,7 @@ void backend_pump_events(void) {
                     u32 bit = 1u << btn;
                     if ((g_rt.in.held_mouse & bit) == 0) g_rt.in.pending_mouse_down |= bit;
                     g_rt.in.held_mouse |= bit;
+                    g_rt.force_redraw = 1;
                 } else if (ev.xbutton.button == 4) {
                     g_rt.in.pending_wheel_y += 1.0f;
                 } else if (ev.xbutton.button == 5) {
@@ -3429,8 +3432,7 @@ void backend_pump_events(void) {
                     g_rt.in.pending_wheel_x -= 1.0f;
                 } else if (ev.xbutton.button == 7) {
                     g_rt.in.pending_wheel_x += 1.0f;
-                } else if (ev.xbutton.button == 8) g_rt.in.pending_nav_back = 1;
-                else if (ev.xbutton.button == 9) g_rt.in.pending_nav_forward = 1;
+                }
                 if (ev.xbutton.state & ControlMask) platform_key_mask_set(g_rt.in.held_keys, KEY_CTRL);
                 if (ev.xbutton.state & Mod1Mask) platform_key_mask_set(g_rt.in.held_keys, KEY_ALT);
                 if (ev.xbutton.state & ShiftMask) platform_key_mask_set(g_rt.in.held_keys, KEY_SHIFT);
@@ -3445,6 +3447,7 @@ void backend_pump_events(void) {
 #endif
                     if ((g_rt.in.held_mouse & bit) != 0) g_rt.in.pending_mouse_up |= bit;
                     g_rt.in.held_mouse &= ~bit;
+                    g_rt.force_redraw = 1;
                 }
                 break;
             }

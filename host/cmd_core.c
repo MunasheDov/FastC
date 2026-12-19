@@ -33,6 +33,8 @@ void ctl_write_help(OutBuf *out, const char *topic) {
             "  input click <x> <y>           Inject left mouse click (went_down+went_up) at window coordinates\n"
             "  input rclick <x> <y>          Inject right mouse click at window coordinates\n"
             "  input mclick <x> <y>          Inject middle mouse click at window coordinates\n"
+            "  input mouse-back              Inject mouse Back button click (Undo)\n"
+            "  input mouse-forward           Inject mouse Forward button click (Redo)\n"
             "  input click-widget <key|lbl>  Resolve live widget center by key or label and inject left click\n"
             "  input move <x> <y>            Move mouse pointer to window coordinates (hover/preview)\n"
             "  input hover-widget <key|lbl>  Resolve live widget center by key or label and move pointer there\n"
@@ -91,7 +93,7 @@ void ctl_write_help(OutBuf *out, const char *topic) {
     } else if (cstr_eq(topic, "probe")) {
         out_fmt(out, "OK cmd=probe\n  syntax: probe set <slot:0..7> <max_hits> <C statements returning b32> | probe list | probe clear [slot]\n  vars:   AppState *st, FrameInput *in, StrBuf *out (append hit text)\n  example: probe set 0 5 if (st->score > 1000) { sb_cstr(out, \"score high\"); return 1; }\nEND\n");
     } else if (cstr_eq(topic, "input")) {
-        out_fmt(out, "OK cmd=input\n  syntax: input click <x> <y> | input click-widget <key|label> | input move <x> <y> | input hover-widget <key|label> | input mousedown|mouseup <x> <y> | input scroll <dx> <dy> | input key|keydown|keyup <name> | input text <str>\n  example: input click-widget increment\nEND\n");
+        out_fmt(out, "OK cmd=input\n  syntax: input click <x> <y> | input rclick <x> <y> | input mclick <x> <y> | input mouse-back | input mouse-forward | input click-widget <key|label> | input move <x> <y> | input hover-widget <key|label> | input mousedown|mouseup <x> <y> | input scroll <dx> <dy> | input key|keydown|keyup <name> | input text <str>\n  example: input click-widget increment\nEND\n");
     } else if (cstr_eq(topic, "audio_stats") || cstr_eq(topic, "audio_tone") || cstr_eq(topic, "audio_dump")) {
         out_fmt(out, "OK cmd=audio\n  syntax: audio_stats | audio_tone <hz> <ms> <vol> | audio_dump <path.wav>\nEND\n");
     } else if (cstr_eq(topic, "warnings")) {
@@ -1686,6 +1688,20 @@ static int cmd_handle_input(const CmdCtx *ctx) {
         } else {
             out_fmt(reply, "ERR bad_args cmd=input_rclick expected=\"input rclick <x:int> <y:int>\" hint=\"help input\"\n");
         }
+        return 1;
+    }
+    if (cstr_eq(cmd_line, "input mouse-back")) {
+        g_rt.in.pending_mouse_down |= (1u << MOUSE_BUTTON_BACK);
+        g_rt.in.pending_mouse_up |= (1u << MOUSE_BUTTON_BACK);
+        g_rt.force_redraw = 1;
+        out_fmt(reply, "OK mouse-back\n");
+        return 1;
+    }
+    if (cstr_eq(cmd_line, "input mouse-forward")) {
+        g_rt.in.pending_mouse_down |= (1u << MOUSE_BUTTON_FORWARD);
+        g_rt.in.pending_mouse_up |= (1u << MOUSE_BUTTON_FORWARD);
+        g_rt.force_redraw = 1;
+        out_fmt(reply, "OK mouse-forward\n");
         return 1;
     }
     if (cstr_starts_with(cmd_line, "input mclick ")) {

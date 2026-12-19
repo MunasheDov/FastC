@@ -498,9 +498,13 @@ export async function startFastcWasm(canvas, wasmUrl, opts = {}) {
   canvas.addEventListener('mousemove', (e) => ex.fastc_inject_mouse(e.offsetX, e.offsetY, 0, 1));
   canvas.addEventListener('mousedown', (e) => {
     canvas.focus();
+    if (e.button === 3 || e.button === 4) e.preventDefault();
     ex.fastc_inject_mouse(e.offsetX, e.offsetY, e.button + 1, 1);
   });
-  canvas.addEventListener('mouseup', (e) => ex.fastc_inject_mouse(e.offsetX, e.offsetY, e.button + 1, 0));
+  canvas.addEventListener('mouseup', (e) => {
+    if (e.button === 3 || e.button === 4) e.preventDefault();
+    ex.fastc_inject_mouse(e.offsetX, e.offsetY, e.button + 1, 0);
+  });
   canvas.addEventListener('wheel', (e) => {
     e.preventDefault();
     ex.fastc_inject_wheel(-e.deltaX, -e.deltaY);

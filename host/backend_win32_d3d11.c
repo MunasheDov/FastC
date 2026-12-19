@@ -2432,6 +2432,32 @@ static LRESULT CALLBACK win_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             g_rt.in.pending_mouse_up |= (1u << MOUSE_BUTTON_RIGHT);
             g_rt.force_redraw = 1;
             return 0;
+        case WM_XBUTTONDOWN: {
+            UINT xb = GET_XBUTTON_WPARAM(wp);
+            i32 btn = (xb == XBUTTON1) ? MOUSE_BUTTON_BACK : ((xb == XBUTTON2) ? MOUSE_BUTTON_FORWARD : MOUSE_BUTTON_NONE);
+            if (btn != MOUSE_BUTTON_NONE) {
+                u32 bit = 1u << btn;
+                win_set_mouse(lp);
+                if ((g_rt.in.held_mouse & bit) == 0) g_rt.in.pending_mouse_down |= bit;
+                g_rt.in.held_mouse |= bit;
+                g_rt.force_redraw = 1;
+                return TRUE;
+            }
+            break;
+        }
+        case WM_XBUTTONUP: {
+            UINT xb = GET_XBUTTON_WPARAM(wp);
+            i32 btn = (xb == XBUTTON1) ? MOUSE_BUTTON_BACK : ((xb == XBUTTON2) ? MOUSE_BUTTON_FORWARD : MOUSE_BUTTON_NONE);
+            if (btn != MOUSE_BUTTON_NONE) {
+                u32 bit = 1u << btn;
+                win_set_mouse(lp);
+                if ((g_rt.in.held_mouse & bit) != 0) g_rt.in.pending_mouse_up |= bit;
+                g_rt.in.held_mouse &= ~bit;
+                g_rt.force_redraw = 1;
+                return TRUE;
+            }
+            break;
+        }
         case WM_SETTINGCHANGE:
             g_rt.in.scroll_lines = os_system_scroll_lines();
             return 0;

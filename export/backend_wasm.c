@@ -193,7 +193,7 @@ __attribute__((export_name("fastc_inject_mouse")))
 void wasm_inject_mouse(int x, int y, int button, int down) {
     g_rt.in.mouse_pos.x = (float)x;
     g_rt.in.mouse_pos.y = (float)y;
-    if (button >= 1 && button <= 3) {
+    if (button >= MOUSE_BUTTON_LEFT && button <= MOUSE_BUTTON_FORWARD) {
         u32 bit = 1u << button;
         if (down) {
             if ((g_rt.in.held_mouse & bit) == 0) g_rt.in.pending_mouse_down |= bit;

@@ -220,10 +220,12 @@ enum {
 
 /* Mouse buttons (bit indices into FrameInput.mouse_held/went_down/went_up) */
 enum {
-    MOUSE_BUTTON_NONE   = 0,
-    MOUSE_BUTTON_LEFT   = 1,
-    MOUSE_BUTTON_RIGHT  = 2,
-    MOUSE_BUTTON_MIDDLE = 3
+    MOUSE_BUTTON_NONE    = 0,
+    MOUSE_BUTTON_LEFT    = 1,
+    MOUSE_BUTTON_RIGHT   = 2,
+    MOUSE_BUTTON_MIDDLE  = 3,
+    MOUSE_BUTTON_BACK    = 4,
+    MOUSE_BUTTON_FORWARD = 5
 };
 
 /* Modifier bits in FrameInput.modifiers (held set, either side) */
@@ -305,15 +307,15 @@ internal inline b32 key_repeat(const FrameInput *in, i32 key) {
     return in ? input_bit_test(in->keys_repeat, key) : 0;
 }
 internal inline b32 mouse_button_is_held(const FrameInput *in, i32 button) {
-    if (!in || button <= 0 || button > 3) return 0;
+    if (!in || button <= 0 || button > MOUSE_BUTTON_FORWARD) return 0;
     return (in->mouse_held & (1u << button)) != 0;
 }
 internal inline b32 mouse_button_went_down(const FrameInput *in, i32 button) {
-    if (!in || button <= 0 || button > 3) return 0;
+    if (!in || button <= 0 || button > MOUSE_BUTTON_FORWARD) return 0;
     return (in->mouse_went_down & (1u << button)) != 0;
 }
 internal inline b32 mouse_button_went_up(const FrameInput *in, i32 button) {
-    if (!in || button <= 0 || button > 3) return 0;
+    if (!in || button <= 0 || button > MOUSE_BUTTON_FORWARD) return 0;
     return (in->mouse_went_up & (1u << button)) != 0;
 }
 internal inline Vec2 get_mouse_position(const FrameInput *in) {

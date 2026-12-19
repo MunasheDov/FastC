@@ -1828,6 +1828,83 @@ int main(void) {
         assert(ui_theme()->is_light == 0);
     }
 
+    /* Mouse Back/Forward buttons trigger Undo/Redo cleanly and yield to active left-mouse drag. */
+    {
+        typedef struct {
+            i32 val;
+        } MouseUndoState;
+        DrawStream mds;
+        draw_stream_init(&mds);
+        App ma;
+        fastc_init(&ma, &mds, NULL);
+        MouseUndoState ms = { 10 };
+        undo_bind(&ma, &ms, sizeof(ms));
+
+        undo_push(&ma, &ms.val, sizeof(ms.val));
+        ms.val = 20;
+        undo_commit(&ma);
+
+        undo_push(&ma, &ms.val, sizeof(ms.val));
+        ms.val = 30;
+        undo_commit(&ma);
+
+        /* Active left-mouse drag suppresses Mouse Back undo. */
+        FrameInput fi = (FrameInput){ .screen_w = 320, .screen_h = 240,
+                                      .mouse_held = 1u << MOUSE_BUTTON_LEFT,
+                                      .mouse_went_down = 1u << MOUSE_BUTTON_BACK };
+        fastc_begin(&ma, &fi, NULL);
+        fastc_end(&ma);
+        assert(ms.val == 30);
+
+        /* Simultaneous Back+Forward press is a no-op. */
+        fi = (FrameInput){ .screen_w = 320, .screen_h = 240,
+                           .mouse_went_down = (1u << MOUSE_BUTTON_BACK) | (1u << MOUSE_BUTTON_FORWARD) };
+        fastc_begin(&ma, &fi, NULL);
+        fastc_end(&ma);
+        assert(ms.val == 30);
+
+        /* Pending edit is committed before Mouse Back undoes. */
+        undo_push(&ma, &ms.val, sizeof(ms.val));
+        ms.val = 40;
+        fi = (FrameInput){ .screen_w = 320, .screen_h = 240,
+                           .mouse_went_down = 1u << MOUSE_BUTTON_BACK };
+        fastc_begin(&ma, &fi, NULL);
+        fastc_end(&ma);
+        assert(ms.val == 30);
+
+        /* Two more Mouse Back clicks undo back to 20, then 10. */
+        fastc_begin(&ma, &fi, NULL);
+        fastc_end(&ma);
+        assert(ms.val == 20);
+        fastc_begin(&ma, &fi, NULL);
+        fastc_end(&ma);
+        assert(ms.val == 10);
+
+        /* Active left-mouse drag suppresses Mouse Forward redo. */
+        fi = (FrameInput){ .screen_w = 320, .screen_h = 240,
+                           .mouse_held = 1u << MOUSE_BUTTON_LEFT,
+                           .mouse_went_down = 1u << MOUSE_BUTTON_FORWARD };
+        fastc_begin(&ma, &fi, NULL);
+        fastc_end(&ma);
+        assert(ms.val == 10);
+
+        /* Mouse Forward restores 20, then 30, then 40. */
+        fi = (FrameInput){ .screen_w = 320, .screen_h = 240,
+                           .mouse_went_down = 1u << MOUSE_BUTTON_FORWARD };
+        fastc_begin(&ma, &fi, NULL);
+        fastc_end(&ma);
+        assert(ms.val == 20);
+        fastc_begin(&ma, &fi, NULL);
+        fastc_end(&ma);
+        assert(ms.val == 30);
+        fastc_begin(&ma, &fi, NULL);
+        fastc_end(&ma);
+        assert(ms.val == 40);
+
+        fastc_shutdown(&ma);
+        draw_stream_free(&mds);
+    }
+
     os_stdout_fmt("ui tests passed\n");
     return 0;
 }

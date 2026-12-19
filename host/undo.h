@@ -28,16 +28,24 @@ static void undo_clear(Undo *h) {
 }
 
 static int undo_history_uses_slot(const Undo *h, u32 slot) {
-    for (usize p = 0; p < h->used;) {
+    if (!h->data) return 0;
+    usize used = Min(h->used, h->capacity);
+    for (usize p = 0; p < used;) {
+        if (used - p < sizeof(usize)) break;
         int pending = (p == h->end);
         usize len = undo_length(h->data + p);
+        if (len <= sizeof(usize) || len > used - p) break;
+        if (!pending && len < 2 * sizeof(usize)) break;
         usize end = p + len;
         usize limit = pending ? end : end - sizeof(usize);
-        p += sizeof(usize);
-        while (p < limit) {
-            UndoBlock b = undo_block(h->data + p);
+        usize bp = p + sizeof(usize);
+        while (bp < limit) {
+            if (limit - bp < sizeof(UndoBlock)) break;
+            UndoBlock b = undo_block(h->data + bp);
+            bp += sizeof b;
             if (b.slot == slot) return 1;
-            p += sizeof b + b.size;
+            if (b.size > limit - bp) break;
+            bp += b.size;
         }
         p = end;
     }
@@ -47,8 +55,8 @@ static int undo_history_uses_slot(const Undo *h, u32 slot) {
 static int undo_ensure_slot(Undo *h, int slot) {
     if (slot < 0 || slot >= UNDO_SLOTS_LIMIT) return 0;
     if (slot < h->target_cap) return 1;
-    int next_cap = h->target_cap ? h->target_cap * 2 : 8;
-    while (next_cap <= slot) next_cap *= 2;
+    int next_cap = h->target_cap > 0 ? h->target_cap * 2 : 8;
+    while (next_cap <= slot && next_cap < UNDO_SLOTS_LIMIT) next_cap *= 2;
     if (next_cap > UNDO_SLOTS_LIMIT) next_cap = UNDO_SLOTS_LIMIT;
     UndoTarget *grown = (UndoTarget *)os_mem_realloc(h->targets, (usize)next_cap * sizeof(*grown));
     if (!grown) os_abort();
@@ -113,12 +121,26 @@ void undo_commit(App *a) {
     h->owner = 0;
     h->slider = 0;
     if (h->used == h->end) return;
+    if (!h->data || h->cursor > h->end || h->end > h->used || h->used > h->capacity ||
+        h->used - h->end < sizeof(usize)) {
+        undo_clear(h);
+        return;
+    }
     usize start = h->cursor;
     usize write = start + sizeof(usize);
     for (usize p = h->end + sizeof(usize); p < h->used;) {
+        if (h->used - p < sizeof(UndoBlock)) {
+            undo_clear(h);
+            return;
+        }
         UndoBlock b = undo_block(h->data + p);
+        if (b.size > h->used - (p + sizeof b)) {
+            undo_clear(h);
+            return;
+        }
         if (b.slot < (u32)h->target_cap && h->targets[b.slot].state &&
-            b.offset + b.size <= h->targets[b.slot].size &&
+            b.offset <= h->targets[b.slot].size &&
+            b.size <= h->targets[b.slot].size - b.offset &&
             !MemoryMatch(h->data + p + sizeof b, h->targets[b.slot].state + b.offset, b.size)) {
             MemoryMove(h->data + write, h->data + p, sizeof b + b.size);
             write += sizeof b + b.size;
@@ -128,11 +150,27 @@ void undo_commit(App *a) {
     h->used = h->end;
     if (write == start + sizeof(usize)) return;
     usize len = write + sizeof(usize) - start;
+    if (len > UNDO_LIMIT || write > h->capacity || h->capacity - write < sizeof(usize)) {
+        undo_clear(h);
+        return;
+    }
     MemoryCopy(h->data + start, &len, sizeof len);
     MemoryCopy(h->data + write, &len, sizeof len);
+    usize total = start + len;
     usize skip = 0;
-    while (start + len - skip > UNDO_LIMIT) skip += undo_length(h->data + skip);
-    h->used = h->end = h->cursor = start + len - skip;
+    while (total - skip > UNDO_LIMIT) {
+        if (total - skip < sizeof(usize)) {
+            undo_clear(h);
+            return;
+        }
+        usize gl = undo_length(h->data + skip);
+        if (gl <= sizeof(usize) || gl > total - skip) {
+            undo_clear(h);
+            return;
+        }
+        skip += gl;
+    }
+    h->used = h->end = h->cursor = total - skip;
     if (skip) MemoryMove(h->data, h->data + skip, h->used);
 }
 
@@ -151,19 +189,37 @@ static void undo_track(App *a, u64 owner, int slider, void *ptr, usize size) {
     while (off < stop) {
         usize next = stop;
         if (p < h->used) {
+            if (!h->data || h->used > h->capacity || h->used - p < sizeof(UndoBlock)) {
+                undo_clear(h);
+                return;
+            }
             UndoBlock b = undo_block(h->data + p);
+            if (b.size > h->used - (p + sizeof b)) {
+                undo_clear(h);
+                return;
+            }
             if (b.slot < slot) {
                 p += sizeof b + b.size;
                 continue;
             }
             if (b.slot == slot && b.offset <= off) {
-                off = Max(off, b.offset + b.size);
+                usize bend = (b.size <= (usize)-1 - b.offset) ? (b.offset + b.size) : stop;
+                usize next_off = Max(off, bend);
+                if (next_off == off) {
+                    p += sizeof b + b.size;
+                    continue;
+                }
+                off = next_off;
                 p += sizeof b + b.size;
                 continue;
             }
             if (b.slot == slot) {
                 next = Min(next, b.offset);
             }
+        }
+        if (next <= off) {
+            undo_clear(h);
+            return;
         }
         UndoBlock b = { slot, 0, off, next - off };
         if (b.size > UNDO_LIMIT || h->used - h->end + sizeof b + b.size + 2 * sizeof(usize) > UNDO_LIMIT) {
@@ -190,23 +246,79 @@ void undo_push(App *a, void *ptr, usize size) {
 
 static void undo_shortcuts(App *a) {
     FrameInput *in = &a->input;
-    if (!(in->modifiers & MODIFIER_CTRL) && !key_is_held(in, KEY_CTRL)) return;
-    int y = key_went_down(in, 'y');
-    if (!y && !key_went_down(in, 'z')) return;
-    int redo = y || (in->modifiers & MODIFIER_SHIFT) || key_is_held(in, KEY_SHIFT);
-    in->text_len = 0;
+    b32 ctrl = ((in->modifiers & MODIFIER_CTRL) != 0) || key_is_held(in, KEY_CTRL);
+    b32 key_undo = 0;
+    b32 key_redo = 0;
+    if (ctrl) {
+        b32 y = key_went_down(in, 'y');
+        if (y || key_went_down(in, 'z')) {
+            if (y || (in->modifiers & MODIFIER_SHIFT) || key_is_held(in, KEY_SHIFT)) key_redo = 1;
+            else key_undo = 1;
+        }
+    }
+    b32 mouse_back = 0;
+    b32 mouse_fwd = 0;
+    if (!mouse_button_is_held(in, MOUSE_BUTTON_LEFT)) {
+        mouse_back = mouse_button_went_down(in, MOUSE_BUTTON_BACK);
+        mouse_fwd = mouse_button_went_down(in, MOUSE_BUTTON_FORWARD);
+    }
+    b32 redo = 0;
+    if (key_undo || key_redo) {
+        redo = key_redo;
+        in->text_len = 0;
+    } else if (mouse_back && !mouse_fwd) {
+        redo = 0;
+    } else if (mouse_fwd && !mouse_back) {
+        redo = 1;
+    } else {
+        return;
+    }
     a->ui->active = 0;
     undo_commit(a);
     Undo *h = &a->ui->undo;
+    if (!h->data || h->cursor > h->end || h->end > h->used || h->used > h->capacity) {
+        undo_clear(h);
+        return;
+    }
     if (redo ? h->cursor == h->end : !h->cursor) return;
     usize start = h->cursor;
-    if (!redo) start -= undo_length(h->data + start - sizeof(usize));
-    usize end = start + undo_length(h->data + start);
-    for (usize p = start + sizeof(usize); p < end - sizeof(usize);) {
+    if (!redo) {
+        if (start < sizeof(usize)) {
+            undo_clear(h);
+            return;
+        }
+        usize gl = undo_length(h->data + start - sizeof(usize));
+        if (gl < 2 * sizeof(usize) || gl > start) {
+            undo_clear(h);
+            return;
+        }
+        start -= gl;
+    }
+    if (h->end - start < sizeof(usize)) {
+        undo_clear(h);
+        return;
+    }
+    usize glen = undo_length(h->data + start);
+    if (glen < 2 * sizeof(usize) || glen > h->end - start) {
+        undo_clear(h);
+        return;
+    }
+    usize end = start + glen;
+    usize body_end = end - sizeof(usize);
+    for (usize p = start + sizeof(usize); p < body_end;) {
+        if (body_end - p < sizeof(UndoBlock)) {
+            undo_clear(h);
+            return;
+        }
         UndoBlock b = undo_block(h->data + p);
         p += sizeof b;
+        if (b.size > body_end - p) {
+            undo_clear(h);
+            return;
+        }
         if (b.slot < (u32)h->target_cap && h->targets[b.slot].state &&
-            b.offset + b.size <= h->targets[b.slot].size) {
+            b.offset <= h->targets[b.slot].size &&
+            b.size <= h->targets[b.slot].size - b.offset) {
             u8 *dst = h->targets[b.slot].state;
             for (usize i = 0; i < b.size; i++) {
                 u8 temp = h->data[p + i];
