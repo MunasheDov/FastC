@@ -681,9 +681,14 @@ def run_tests():
         big_state = root_tmp / "big_state"
         big_dir.mkdir()
         big_state.mkdir()
-        tiny_pcm = struct.pack("<hh", 1000, -1000) * 4800  # 0.1s valid raw PCM
+        # 3.0s valid 8 kHz mono 8-bit WAV (~24 KB each) so tracks never hit EOF mid-hotkey-test
+        n_samp = 24000
+        wav_hdr = struct.pack("<4sI4s4sIHHIIHH4sI",
+                              b"RIFF", 36 + n_samp, b"WAVE", b"fmt ", 16,
+                              1, 1, 8000, 8000, 1, 8, b"data", n_samp)
+        tiny_wav = wav_hdr + bytes([140, 116] * (n_samp // 2))
         for idx in range(260):
-            (big_dir / f"track_{idx:04d}.pcm").write_bytes(tiny_pcm)
+            (big_dir / f"track_{idx:04d}.wav").write_bytes(tiny_wav)
         env_big = os.environ.copy()
         env_big["MUSICPLAYER_DIR"] = str(big_dir)
         env_big["XDG_STATE_HOME"] = str(big_state)
