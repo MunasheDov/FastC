@@ -1730,11 +1730,13 @@ internal void mp_draw_updater_modal(App *app, AppState *st) {
 
     if (uv->active_source_url[0]) {
         UIWidget *src_l = ui_label(app, "mp_upd_src", "Source: %s", uv->active_source_url);
+        src_l->width = ui_fill();
         src_l->flags |= UI_MONO | UI_ELLIPSIS;
         src_l->font_px = 11.5f;
         src_l->color = th->text_dim;
     } else if (uv->fallback_url[0]) {
         UIWidget *src_l = ui_label(app, "mp_upd_src", "Default: %s", uv->fallback_url);
+        src_l->width = ui_fill();
         src_l->flags |= UI_MONO | UI_ELLIPSIS;
         src_l->font_px = 11.5f;
         src_l->color = th->text_dim;

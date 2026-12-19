@@ -970,9 +970,15 @@ def shard_core(root_tmp: Path):
         # Updater modal: Clear buttons for Custom Update Server Override & Personal Access Key
         srp4.cmd("input click-widget mp_ver_btn")
         srp4.step(2)
+        if "mp_upd_clear_url" in srp4.widgets():
+            srp4.cmd("input click-widget mp_upd_clear_url")
+            srp4.step(1)
+        if "mp_upd_clear_tok" in srp4.widgets():
+            srp4.cmd("input click-widget mp_upd_clear_tok")
+            srp4.step(1)
         srp4.cmd("input click-widget mp_upd_url_tb")
         srp4.step(1)
-        srp4.cmd("input text http://127.0.0.1:47155/musicplayer/manifest.txt")
+        srp4.cmd("input text http://127.0.0.1:47155/mp")
         srp4.step(1)
         srp4.cmd("input click-widget mp_upd_tok_tb")
         srp4.step(1)
