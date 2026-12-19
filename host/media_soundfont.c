@@ -33,6 +33,51 @@ void media_free_sf_user_entries(SoundFontUserEntry *arr, u32 count) {
     os_mem_free(arr);
 }
 
+void media_free_sf_hidden(char **arr, u32 count) {
+    if (!arr) return;
+    for (u32 i = 0; i < count; ++i) {
+        os_mem_free(arr[i]);
+    }
+    os_mem_free(arr);
+}
+
+b32 media_sf_is_hidden_locked(const char *path) {
+    if (!path || !path[0]) return 0;
+    for (u32 i = 0; i < g_media.sf_hidden_count; ++i) {
+        if (g_media.sf_hidden[i] && media_path_eq(g_media.sf_hidden[i], path)) return 1;
+    }
+    return 0;
+}
+
+void media_sf_add_hidden_locked(const char *path) {
+    if (!path || !path[0]) return;
+    if (media_sf_is_hidden_locked(path)) return;
+    if (g_media.sf_hidden_count == g_media.sf_hidden_cap) {
+        u32 next_cap = g_media.sf_hidden_cap ? g_media.sf_hidden_cap * 2u : 16u;
+        char **grown = (char **)os_mem_realloc(g_media.sf_hidden, (usize)next_cap * sizeof(*grown));
+        if (!grown) return;
+        g_media.sf_hidden = grown;
+        g_media.sf_hidden_cap = next_cap;
+    }
+    char *dup = os_strdup(path);
+    if (!dup) return;
+    g_media.sf_hidden[g_media.sf_hidden_count++] = dup;
+}
+
+void media_sf_unhide_locked(const char *path) {
+    if (!path || !path[0]) return;
+    u32 w = 0u;
+    for (u32 i = 0; i < g_media.sf_hidden_count; ++i) {
+        if (g_media.sf_hidden[i] && media_path_eq(g_media.sf_hidden[i], path)) {
+            os_mem_free(g_media.sf_hidden[i]);
+        } else {
+            if (w != i) g_media.sf_hidden[w] = g_media.sf_hidden[i];
+            w++;
+        }
+    }
+    g_media.sf_hidden_count = w;
+}
+
 void media_free_sf_overrides(TrackSoundFontOverride *arr, u32 count) {
     if (!arr) return;
     for (u32 i = 0; i < count; ++i) {
@@ -209,6 +254,7 @@ static void media_sf_catalog_add_or_merge_locked(const char *raw_path, const cha
     if (!norm[0]) return;
     const char *canon = (!missing && os_path_realpath(norm, resolved, sizeof(resolved))) ? resolved : norm;
     if (cstr_len(canon) >= MEDIA_PATH_MAX) return;
+    if (source != MEDIA_SF_SRC_USER_ADDED && media_sf_is_hidden_locked(canon)) return;
 
     u8 prio = media_sf_name_priority(entry_name && entry_name[0] ? entry_name : media_basename(canon), base_prio);
 
@@ -797,6 +843,7 @@ void media_soundfont_add(const char *path, b32 apply_to_active, b32 set_as_defau
     u64 hash = media_hash_audio_file_fast(use_p, st.size);
 
     os_mutex_lock(g_media.mu);
+    media_sf_unhide_locked(use_p);
     media_sf_upsert_user_locked(use_p, hash, st.size);
     b32 healed = 0;
     media_sf_discover_and_heal_locked(&healed);
@@ -817,6 +864,13 @@ void media_soundfont_add(const char *path, b32 apply_to_active, b32 set_as_defau
         cstr_starts_with(g_media.view->error_text, "SoundFont not found:")) {
         g_media.view->error_text[0] = '\0';
     }
+    {
+        char stem[MEDIA_SF_NAME_MAX];
+        char msg[160];
+        media_sf_stem_from_path(use_p, stem, sizeof(stem));
+        cstr_fmt(msg, sizeof(msg), "SoundFont added: %s", stem[0] ? stem : media_basename(use_p));
+        media_set_toast_locked(MEDIA_TOAST_SF, msg, stem, 0, -1.0f, -1.0f);
+    }
     media_hot_reload_active_midi_locked();
     media_mark_mutated_locked(MEDIA_SNAP_STRUCTURAL);
     os_mutex_unlock(g_media.mu);
@@ -832,6 +886,13 @@ void media_soundfont_remove(const char *path) {
 
     os_mutex_lock(g_media.mu);
     b32 changed = 0;
+    b32 was_in_catalog = 0;
+    for (u32 i = 0; i < g_media.sf_catalog_count; ++i) {
+        if (media_path_eq(g_media.sf_catalog[i].path, use_p)) {
+            was_in_catalog = 1;
+            break;
+        }
+    }
     u32 w = 0u;
     for (u32 i = 0; i < g_media.sf_user_count; ++i) {
         if (g_media.sf_users[i].path && media_path_eq(g_media.sf_users[i].path, use_p)) {
@@ -843,6 +904,12 @@ void media_soundfont_remove(const char *path) {
         }
     }
     g_media.sf_user_count = w;
+
+    /* Also hide auto-discovered copies of this path (system/user/music_dir) so Remove always removes it. */
+    if (was_in_catalog && !media_sf_is_hidden_locked(use_p)) {
+        media_sf_add_hidden_locked(use_p);
+        changed = 1;
+    }
 
     if (g_media.sf_default_ref[0] && media_path_eq(g_media.sf_default_ref, use_p)) {
         g_media.sf_default_ref[0] = '\0';
@@ -862,6 +929,12 @@ void media_soundfont_remove(const char *path) {
     g_media.sf_override_count = ow;
 
     if (changed) {
+        char stem[MEDIA_SF_NAME_MAX];
+        char msg[160];
+        media_sf_stem_from_path(use_p, stem, sizeof(stem));
+        cstr_fmt(msg, sizeof(msg), "Removed SoundFont: %s  (Ctrl+Z to undo)",
+                 stem[0] ? stem : media_basename(use_p));
+        media_set_toast_locked(MEDIA_TOAST_INFO, msg, "", 0, -1.0f, -1.0f);
         b32 healed = 0;
         media_sf_discover_and_heal_locked(&healed);
         media_hot_reload_active_midi_locked();
@@ -907,12 +980,17 @@ void media_soundfont_set_track(const char *sf_ref) {
     os_mutex_unlock(g_media.mu);
 }
 
-b32 media_sf_handle_dropped_locked(const char *const *paths, u32 count, b32 *out_need_reload) {
+b32 media_sf_handle_dropped_locked(const char *const *paths, u32 count,
+                                   b32 has_pos, f32 drop_x, f32 drop_y,
+                                   b32 *out_need_reload) {
     if (out_need_reload) *out_need_reload = 0;
     if (!paths || count == 0u) return 0;
     char first_sf[MEDIA_PATH_MAX];
+    char first_bad[MEDIA_SF_NAME_MAX];
     first_sf[0] = '\0';
+    first_bad[0] = '\0';
     u32 added = 0u;
+    u32 invalid = 0u;
     for (u32 i = 0; i < count; ++i) {
         if (!paths[i] || !paths[i][0]) continue;
         char norm[OS_PATH_MAX];
@@ -921,24 +999,54 @@ b32 media_sf_handle_dropped_locked(const char *const *paths, u32 count, b32 *out
         if (!norm[0] || !media_is_soundfont_filename(norm)) continue;
         OsStat st;
         if (!os_stat(norm, &st) || !st.exists || !st.is_file) continue;
-        if (!media_codec_probe_soundfont(norm)) continue;
+        if (!media_codec_probe_soundfont(norm)) {
+            if (!first_bad[0]) s8_copy_z(s8_from_cstr(media_basename(norm)), first_bad, sizeof(first_bad));
+            invalid++;
+            continue;
+        }
         const char *use_p = os_path_realpath(norm, resolved, sizeof(resolved)) ? resolved : norm;
+        if (cstr_len(use_p) >= MEDIA_PATH_MAX) continue;
         u64 hash = media_hash_audio_file_fast(use_p, st.size);
+        media_sf_unhide_locked(use_p);
         media_sf_upsert_user_locked(use_p, hash, st.size);
         if (!first_sf[0]) {
             s8_copy_z(s8_from_cstr(use_p), first_sf, sizeof(first_sf));
         }
         added++;
     }
-    if (added == 0u) return 0;
+    if (added == 0u) {
+        if (invalid > 0u) {
+            char msg[160];
+            cstr_fmt(msg, sizeof(msg), "Invalid SoundFont file: %s", first_bad[0] ? first_bad : ".sf2/.sf3");
+            media_set_toast_locked(MEDIA_TOAST_ERR, msg, "", 0, -1.0f, -1.0f);
+            media_publish_view_locked();
+        }
+        return 0;
+    }
     b32 healed = 0;
     media_sf_discover_and_heal_locked(&healed);
+    b32 applied_active = 0;
     if (g_media.active_track_id >= 0 && (u32)g_media.active_track_id < g_media.track_count &&
         g_media.tracks[g_media.active_track_id].format == MEDIA_FMT_MIDI) {
         media_sf_set_track_ref_internal_locked(first_sf);
         if (out_need_reload) *out_need_reload = 1;
+        applied_active = 1;
     } else {
         s8_copy_z(s8_from_cstr(first_sf), g_media.sf_default_ref, sizeof(g_media.sf_default_ref));
+    }
+    {
+        char stem[MEDIA_SF_NAME_MAX];
+        char msg[160];
+        media_sf_stem_from_path(first_sf, stem, sizeof(stem));
+        if (added == 1u) {
+            cstr_fmt(msg, sizeof(msg), applied_active ? "SoundFont added & active: %s"
+                                                      : "SoundFont added as default: %s",
+                     stem[0] ? stem : media_basename(first_sf));
+        } else {
+            cstr_fmt(msg, sizeof(msg), "Added %u SoundFonts (%s...)", added,
+                     stem[0] ? stem : media_basename(first_sf));
+        }
+        media_set_toast_locked(MEDIA_TOAST_SF, msg, stem, has_pos, drop_x, drop_y);
     }
     return 1;
 }

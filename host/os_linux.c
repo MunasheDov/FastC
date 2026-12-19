@@ -3883,3 +3883,246 @@ b32 os_local_lan_ip(char *out, usize cap) {
     }
     return ok;
 }
+
+/* ---- Native OS File / Folder Picker Dialogs (Linux: zenity / kdialog / yad, fallback to built-in) ---- */
+
+static b32 linux_find_exe_in_path(const char *name, char *out, usize cap) {
+    if (!name || !name[0] || !out || cap == 0) return 0;
+    const char *path_env = getenv("PATH");
+    if (!path_env || !path_env[0]) path_env = "/usr/local/bin:/usr/bin:/bin";
+    s8 rem = s8_from_cstr(path_env);
+    for (u32 iter = 0u; iter < 128u && rem.len > 0; ++iter) {
+        s8_cut_result c = s8_cut(rem, ':');
+        s8 dir = c.ok ? c.head : rem;
+        rem = c.ok ? c.tail : s8_from_parts(NULL, 0);
+        if (dir.len <= 0) continue;
+        char dir_z[OS_PATH_MAX];
+        if ((usize)dir.len >= sizeof(dir_z)) continue;
+        s8_copy_z(dir, dir_z, sizeof(dir_z));
+        if (cstr_fmt(out, cap, "%s/%s", dir_z, name) < cap && access(out, X_OK) == 0) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static OsPickResult linux_run_picker_cmd(const char *exe, const char *const *argv,
+                                         char *out_path, usize out_cap) {
+    int pfd[2];
+    if (pipe(pfd) != 0) return OS_PICK_UNAVAILABLE;
+    pid_t pid = fork();
+    if (pid < 0) {
+        close(pfd[0]);
+        close(pfd[1]);
+        return OS_PICK_UNAVAILABLE;
+    }
+    if (pid == 0) {
+        close(pfd[0]);
+        dup2(pfd[1], STDOUT_FILENO);
+        close(pfd[1]);
+        int devnull = open("/dev/null", O_RDWR);
+        if (devnull >= 0) {
+            dup2(devnull, STDIN_FILENO);
+            dup2(devnull, STDERR_FILENO);
+            close(devnull);
+        }
+        execv(exe, (char *const *)argv);
+        _exit(127);
+    }
+    close(pfd[1]);
+    char buf[OS_PATH_MAX];
+    usize got = 0u;
+    for (u32 iter = 0u; iter < 4096u && got + 1u < sizeof(buf); ++iter) {
+        isize n = read(pfd[0], buf + got, sizeof(buf) - 1u - got);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        if (n == 0) break;
+        got += (usize)n;
+    }
+    close(pfd[0]);
+    int status = 0;
+    while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+    if (!WIFEXITED(status)) return OS_PICK_CANCELLED;
+    int code = WEXITSTATUS(status);
+    if (code == 127) return OS_PICK_UNAVAILABLE;
+    if (code != 0) return OS_PICK_CANCELLED;
+    while (got > 0u && (buf[got - 1u] == '\n' || buf[got - 1u] == '\r')) got--;
+    buf[got] = '\0';
+    if (got == 0u || got >= out_cap) return OS_PICK_CANCELLED;
+    s8_copy_z(s8_from_parts(buf, (isize)got), out_path, out_cap);
+    return OS_PICK_SELECTED;
+}
+
+static b32 linux_native_picker_allowed(void) {
+    char env[16];
+    if (os_env_get("FASTC_NATIVE_PICKER", env, sizeof(env)) && env[0] == '0') return 0;
+    const char *disp = getenv("DISPLAY");
+    const char *way  = getenv("WAYLAND_DISPLAY");
+    if ((!disp || !disp[0]) && (!way || !way[0])) return 0;
+    return 1;
+}
+
+static void linux_build_space_patterns(const char *semicolon_exts, char *out, usize cap) {
+    if (!out || cap == 0u) return;
+    out[0] = '\0';
+    if (!semicolon_exts || !semicolon_exts[0]) return;
+    usize pos = 0u;
+    for (const char *p = semicolon_exts; *p && pos + 2u < cap; ++p) {
+        char c = (*p == ';') ? ' ' : *p;
+        out[pos++] = c;
+    }
+    out[pos] = '\0';
+}
+
+OsPickResult os_pick_folder_dialog(const char *title, const char *start_dir,
+                                   char *out_path, usize out_cap) {
+    if (!out_path || out_cap == 0u) return OS_PICK_UNAVAILABLE;
+    out_path[0] = '\0';
+    if (!linux_native_picker_allowed()) return OS_PICK_UNAVAILABLE;
+
+    const char *ttl = (title && title[0]) ? title : "Select Folder";
+    char start_slash[OS_PATH_MAX];
+    start_slash[0] = '\0';
+    if (start_dir && start_dir[0]) {
+        usize slen = cstr_len(start_dir);
+        if (slen > 0u && start_dir[slen - 1u] == '/') {
+            s8_copy_z(s8_from_cstr(start_dir), start_slash, sizeof(start_slash));
+        } else {
+            cstr_fmt(start_slash, sizeof(start_slash), "%s/", start_dir);
+        }
+    }
+
+    char exe[OS_PATH_MAX];
+    if (linux_find_exe_in_path("zenity", exe, sizeof(exe))) {
+        char arg_title[256];
+        char arg_file[OS_PATH_MAX + 16];
+        cstr_fmt(arg_title, sizeof(arg_title), "--title=%s", ttl);
+        const char *argv[8];
+        i32 n = 0;
+        argv[n++] = exe;
+        argv[n++] = "--file-selection";
+        argv[n++] = "--directory";
+        argv[n++] = arg_title;
+        if (start_slash[0]) {
+            cstr_fmt(arg_file, sizeof(arg_file), "--filename=%s", start_slash);
+            argv[n++] = arg_file;
+        }
+        argv[n] = NULL;
+        return linux_run_picker_cmd(exe, argv, out_path, out_cap);
+    }
+    if (linux_find_exe_in_path("kdialog", exe, sizeof(exe))) {
+        const char *argv[8];
+        i32 n = 0;
+        argv[n++] = exe;
+        argv[n++] = "--title";
+        argv[n++] = ttl;
+        argv[n++] = "--getexistingdirectory";
+        argv[n++] = (start_dir && start_dir[0]) ? start_dir : ".";
+        argv[n] = NULL;
+        return linux_run_picker_cmd(exe, argv, out_path, out_cap);
+    }
+    if (linux_find_exe_in_path("yad", exe, sizeof(exe))) {
+        char arg_title[256];
+        char arg_file[OS_PATH_MAX + 16];
+        cstr_fmt(arg_title, sizeof(arg_title), "--title=%s", ttl);
+        const char *argv[8];
+        i32 n = 0;
+        argv[n++] = exe;
+        argv[n++] = "--file";
+        argv[n++] = "--directory";
+        argv[n++] = arg_title;
+        if (start_slash[0]) {
+            cstr_fmt(arg_file, sizeof(arg_file), "--filename=%s", start_slash);
+            argv[n++] = arg_file;
+        }
+        argv[n] = NULL;
+        return linux_run_picker_cmd(exe, argv, out_path, out_cap);
+    }
+    return OS_PICK_UNAVAILABLE;
+}
+
+OsPickResult os_pick_file_dialog(const char *title, const char *start_dir,
+                                 const char *filter_name, const char *filter_exts,
+                                 char *out_path, usize out_cap) {
+    if (!out_path || out_cap == 0u) return OS_PICK_UNAVAILABLE;
+    out_path[0] = '\0';
+    if (!linux_native_picker_allowed()) return OS_PICK_UNAVAILABLE;
+
+    const char *ttl = (title && title[0]) ? title : "Select File";
+    char start_slash[OS_PATH_MAX];
+    start_slash[0] = '\0';
+    if (start_dir && start_dir[0]) {
+        usize slen = cstr_len(start_dir);
+        if (slen > 0u && start_dir[slen - 1u] == '/') {
+            s8_copy_z(s8_from_cstr(start_dir), start_slash, sizeof(start_slash));
+        } else {
+            cstr_fmt(start_slash, sizeof(start_slash), "%s/", start_dir);
+        }
+    }
+
+    char pats[128];
+    linux_build_space_patterns(filter_exts, pats, sizeof(pats));
+    char exe[OS_PATH_MAX];
+    if (linux_find_exe_in_path("zenity", exe, sizeof(exe))) {
+        char arg_title[256];
+        char arg_file[OS_PATH_MAX + 16];
+        char arg_flt[256];
+        cstr_fmt(arg_title, sizeof(arg_title), "--title=%s", ttl);
+        const char *argv[10];
+        i32 n = 0;
+        argv[n++] = exe;
+        argv[n++] = "--file-selection";
+        argv[n++] = arg_title;
+        if (start_slash[0]) {
+            cstr_fmt(arg_file, sizeof(arg_file), "--filename=%s", start_slash);
+            argv[n++] = arg_file;
+        }
+        if (filter_name && filter_name[0] && pats[0]) {
+            cstr_fmt(arg_flt, sizeof(arg_flt), "--file-filter=%s | %s", filter_name, pats);
+            argv[n++] = arg_flt;
+            argv[n++] = "--file-filter=All Files | *";
+        }
+        argv[n] = NULL;
+        return linux_run_picker_cmd(exe, argv, out_path, out_cap);
+    }
+    if (linux_find_exe_in_path("kdialog", exe, sizeof(exe))) {
+        char arg_flt[256];
+        const char *argv[8];
+        i32 n = 0;
+        argv[n++] = exe;
+        argv[n++] = "--title";
+        argv[n++] = ttl;
+        argv[n++] = "--getopenfilename";
+        argv[n++] = (start_dir && start_dir[0]) ? start_dir : ".";
+        if (filter_name && filter_name[0] && pats[0]) {
+            cstr_fmt(arg_flt, sizeof(arg_flt), "%s (%s)", filter_name, pats);
+            argv[n++] = arg_flt;
+        }
+        argv[n] = NULL;
+        return linux_run_picker_cmd(exe, argv, out_path, out_cap);
+    }
+    if (linux_find_exe_in_path("yad", exe, sizeof(exe))) {
+        char arg_title[256];
+        char arg_file[OS_PATH_MAX + 16];
+        char arg_flt[256];
+        cstr_fmt(arg_title, sizeof(arg_title), "--title=%s", ttl);
+        const char *argv[10];
+        i32 n = 0;
+        argv[n++] = exe;
+        argv[n++] = "--file";
+        argv[n++] = arg_title;
+        if (start_slash[0]) {
+            cstr_fmt(arg_file, sizeof(arg_file), "--filename=%s", start_slash);
+            argv[n++] = arg_file;
+        }
+        if (filter_name && filter_name[0] && pats[0]) {
+            cstr_fmt(arg_flt, sizeof(arg_flt), "--file-filter=%s | %s", filter_name, pats);
+            argv[n++] = arg_flt;
+        }
+        argv[n] = NULL;
+        return linux_run_picker_cmd(exe, argv, out_path, out_cap);
+    }
+    return OS_PICK_UNAVAILABLE;
+}

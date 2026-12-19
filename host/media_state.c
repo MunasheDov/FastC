@@ -291,6 +291,7 @@ void media_free_undo_snap(MediaUndoSnap *s) {
     media_free_playlist_entries(s->playlist, s->playlist_count);
     media_free_crop_entries(s->crops, s->crop_count);
     media_free_sf_user_entries(s->sf_users, s->sf_user_count);
+    media_free_sf_hidden(s->sf_hidden, s->sf_hidden_count);
     media_free_sf_overrides(s->sf_overrides, s->sf_override_count);
     for (u32 i = 0; i < s->ext_count; ++i) os_mem_free(s->ext_paths[i]);
     os_mem_free(s->ext_paths);
@@ -1256,6 +1257,11 @@ void media_persist_state_locked(void) {
                     g_media.sf_users[i].path);
         }
     }
+    for (u32 i = 0; i < g_media.sf_hidden_count; ++i) {
+        if (g_media.sf_hidden[i] && g_media.sf_hidden[i][0]) {
+            out_fmt(&out, "sfhide\t%s\n", g_media.sf_hidden[i]);
+        }
+    }
     for (u32 i = 0; i < g_media.sf_override_count; ++i) {
         if (g_media.sf_overrides[i].sf_ref && g_media.sf_overrides[i].sf_ref[0]) {
             out_fmt(&out, "sft\t%016llx\t%016llx\t%llu\t%s\t%s\n",
@@ -1380,6 +1386,9 @@ void media_load_persisted_state_locked(char *out_saved_dir, usize saved_dir_cap)
     media_free_sf_user_entries(g_media.sf_users, g_media.sf_user_count);
     g_media.sf_users = NULL;
     g_media.sf_user_count = g_media.sf_user_cap = 0;
+    media_free_sf_hidden(g_media.sf_hidden, g_media.sf_hidden_count);
+    g_media.sf_hidden = NULL;
+    g_media.sf_hidden_count = g_media.sf_hidden_cap = 0;
     media_free_sf_overrides(g_media.sf_overrides, g_media.sf_override_count);
     g_media.sf_overrides = NULL;
     g_media.sf_override_count = g_media.sf_override_cap = 0;
@@ -1517,6 +1526,12 @@ void media_load_persisted_state_locked(char *out_saved_dir, usize saved_dir_cap)
                 s8_copy_z(c2.tail, pbuf, sizeof(pbuf));
                 if (pbuf[0]) media_sf_upsert_user_locked(pbuf, h, sz);
             }
+        } else if (s8_eq(c0.head, s8_lit("sfhide"))) {
+            if (c0.tail.len > 0) {
+                char pbuf[OS_PATH_MAX];
+                s8_copy_z(c0.tail, pbuf, sizeof(pbuf));
+                if (pbuf[0]) media_sf_add_hidden_locked(pbuf);
+            }
         } else if (s8_eq(c0.head, s8_lit("sft"))) {
             s8_cut_result c1 = s8_cut(c0.tail, '\t');
             s8_cut_result c2 = c1.ok ? s8_cut(c1.tail, '\t') : (s8_cut_result){0};
@@ -1632,6 +1647,15 @@ static void capture_undo_snap_locked(MediaUndoSnap *dst, u8 snap_kind) {
             }
         }
     }
+    if (g_media.sf_hidden_count > 0u) {
+        dst->sf_hidden = (char **)os_mem_calloc(g_media.sf_hidden_count, sizeof(char *));
+        if (dst->sf_hidden) {
+            dst->sf_hidden_count = g_media.sf_hidden_count;
+            for (u32 i = 0; i < g_media.sf_hidden_count; ++i) {
+                dst->sf_hidden[i] = os_strdup(g_media.sf_hidden[i]);
+            }
+        }
+    }
     if (g_media.sf_override_count > 0u) {
         dst->sf_overrides = (TrackSoundFontOverride *)os_mem_calloc(
             g_media.sf_override_count, sizeof(TrackSoundFontOverride));
@@ -1725,11 +1749,22 @@ void media_restore_undo_snap_locked(i32 idx) {
     media_free_sf_user_entries(g_media.sf_users, g_media.sf_user_count);
     g_media.sf_users = NULL;
     g_media.sf_user_count = g_media.sf_user_cap = 0;
+    media_free_sf_hidden(g_media.sf_hidden, g_media.sf_hidden_count);
+    g_media.sf_hidden = NULL;
+    g_media.sf_hidden_count = g_media.sf_hidden_cap = 0;
     for (u32 i = 0; i < s->sf_user_count; ++i) {
         if (s->sf_users[i].path && s->sf_users[i].path[0]) {
             media_sf_upsert_user_locked(s->sf_users[i].path,
                                         s->sf_users[i].content_hash,
                                         s->sf_users[i].file_size);
+        }
+    }
+    media_free_sf_hidden(g_media.sf_hidden, g_media.sf_hidden_count);
+    g_media.sf_hidden = NULL;
+    g_media.sf_hidden_count = g_media.sf_hidden_cap = 0;
+    for (u32 i = 0; i < s->sf_hidden_count; ++i) {
+        if (s->sf_hidden[i] && s->sf_hidden[i][0]) {
+            media_sf_add_hidden_locked(s->sf_hidden[i]);
         }
     }
     media_free_sf_overrides(g_media.sf_overrides, g_media.sf_override_count);

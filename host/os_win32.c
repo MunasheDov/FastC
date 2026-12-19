@@ -2451,3 +2451,197 @@ b32 os_local_lan_ip(char *out, usize cap) {
 
 void os_reap_orphan_children(void) {
 }
+
+/* ---- Native OS File / Folder Picker Dialogs (Win32 COM IFileOpenDialog, zero extra DLL imports) ---- */
+
+typedef struct {
+    const wchar_t *pszName;
+    const wchar_t *pszSpec;
+} FcComDlgFilterSpec;
+
+typedef struct FcIShellItem FcIShellItem;
+typedef struct {
+    HRESULT (STDMETHODCALLTYPE *QueryInterface)(FcIShellItem *self, const FcGuid *riid, void **ppv);
+    ULONG   (STDMETHODCALLTYPE *AddRef)(FcIShellItem *self);
+    ULONG   (STDMETHODCALLTYPE *Release)(FcIShellItem *self);
+    HRESULT (STDMETHODCALLTYPE *BindToHandler)(FcIShellItem *self, void *pbc, const FcGuid *bhid, const FcGuid *riid, void **ppv);
+    HRESULT (STDMETHODCALLTYPE *GetParent)(FcIShellItem *self, FcIShellItem **ppsi);
+    HRESULT (STDMETHODCALLTYPE *GetDisplayName)(FcIShellItem *self, DWORD sigdn, LPWSTR *ppszName);
+    HRESULT (STDMETHODCALLTYPE *GetAttributes)(FcIShellItem *self, DWORD mask, DWORD *pOut);
+    HRESULT (STDMETHODCALLTYPE *Compare)(FcIShellItem *self, FcIShellItem *psi, DWORD hint, int *pOrder);
+} FcIShellItemVtbl;
+
+struct FcIShellItem {
+    const FcIShellItemVtbl *lpVtbl;
+};
+
+typedef struct FcIFileDialog FcIFileDialog;
+typedef struct {
+    HRESULT (STDMETHODCALLTYPE *QueryInterface)(FcIFileDialog *self, const FcGuid *riid, void **ppv);
+    ULONG   (STDMETHODCALLTYPE *AddRef)(FcIFileDialog *self);
+    ULONG   (STDMETHODCALLTYPE *Release)(FcIFileDialog *self);
+    HRESULT (STDMETHODCALLTYPE *Show)(FcIFileDialog *self, HWND hwndOwner);
+    HRESULT (STDMETHODCALLTYPE *SetFileTypes)(FcIFileDialog *self, UINT cFileTypes, const FcComDlgFilterSpec *rgFilterSpec);
+    HRESULT (STDMETHODCALLTYPE *SetFileTypeIndex)(FcIFileDialog *self, UINT iFileType);
+    HRESULT (STDMETHODCALLTYPE *GetFileTypeIndex)(FcIFileDialog *self, UINT *piFileType);
+    HRESULT (STDMETHODCALLTYPE *Advise)(FcIFileDialog *self, void *pfde, DWORD *pdwCookie);
+    HRESULT (STDMETHODCALLTYPE *Unadvise)(FcIFileDialog *self, DWORD dwCookie);
+    HRESULT (STDMETHODCALLTYPE *SetOptions)(FcIFileDialog *self, DWORD fos);
+    HRESULT (STDMETHODCALLTYPE *GetOptions)(FcIFileDialog *self, DWORD *pfos);
+    HRESULT (STDMETHODCALLTYPE *SetDefaultFolder)(FcIFileDialog *self, FcIShellItem *psi);
+    HRESULT (STDMETHODCALLTYPE *SetFolder)(FcIFileDialog *self, FcIShellItem *psi);
+    HRESULT (STDMETHODCALLTYPE *GetFolder)(FcIFileDialog *self, FcIShellItem **ppsi);
+    HRESULT (STDMETHODCALLTYPE *GetCurrentSelection)(FcIFileDialog *self, FcIShellItem **ppsi);
+    HRESULT (STDMETHODCALLTYPE *SetFileName)(FcIFileDialog *self, LPCWSTR pszName);
+    HRESULT (STDMETHODCALLTYPE *GetFileName)(FcIFileDialog *self, LPWSTR *pszName);
+    HRESULT (STDMETHODCALLTYPE *SetTitle)(FcIFileDialog *self, LPCWSTR pszTitle);
+    HRESULT (STDMETHODCALLTYPE *SetOkButtonLabel)(FcIFileDialog *self, LPCWSTR pszText);
+    HRESULT (STDMETHODCALLTYPE *SetFileNameLabel)(FcIFileDialog *self, LPCWSTR pszLabel);
+    HRESULT (STDMETHODCALLTYPE *GetResult)(FcIFileDialog *self, FcIShellItem **ppsi);
+} FcIFileDialogVtbl;
+
+struct FcIFileDialog {
+    const FcIFileDialogVtbl *lpVtbl;
+};
+
+static b32 win_native_picker_disabled(void) {
+    char env[16];
+    if (os_env_get("FASTC_NATIVE_PICKER", env, sizeof(env)) && env[0] == '0') return 1;
+    return 0;
+}
+
+static OsPickResult win_run_file_open_dialog(b32 pick_folder, const char *title, const char *start_dir,
+                                             const char *filter_name, const char *filter_exts,
+                                             char *out_path, usize out_cap) {
+    if (!out_path || out_cap == 0) return OS_PICK_UNAVAILABLE;
+    out_path[0] = '\0';
+    if (win_native_picker_disabled()) return OS_PICK_UNAVAILABLE;
+
+    typedef HRESULT (WINAPI *FnCoInitEx)(void *, DWORD);
+    typedef void    (WINAPI *FnCoUninit)(void);
+    typedef HRESULT (WINAPI *FnCoCreateInst)(const FcGuid *, void *, DWORD, const FcGuid *, void **);
+    typedef void    (WINAPI *FnCoTaskFree)(void *);
+    typedef HRESULT (WINAPI *FnSHCreateItem)(LPCWSTR, void *, const FcGuid *, void **);
+
+    HMODULE h_ole = LoadLibraryW(L"ole32.dll");
+    if (!h_ole) return OS_PICK_UNAVAILABLE;
+    FnCoInitEx pCoInit = (FnCoInitEx)(void *)GetProcAddress(h_ole, "CoInitializeEx");
+    FnCoUninit pCoUninit = (FnCoUninit)(void *)GetProcAddress(h_ole, "CoUninitialize");
+    FnCoCreateInst pCoCreate = (FnCoCreateInst)(void *)GetProcAddress(h_ole, "CoCreateInstance");
+    FnCoTaskFree pCoFree = (FnCoTaskFree)(void *)GetProcAddress(h_ole, "CoTaskMemFree");
+    if (!pCoInit || !pCoUninit || !pCoCreate || !pCoFree) {
+        FreeLibrary(h_ole);
+        return OS_PICK_UNAVAILABLE;
+    }
+
+    static const FcGuid k_clsid_file_open = {
+        0xdc1c5a9cu, 0xe88au, 0x4ddeu, { 0xa5u, 0xa1u, 0x60u, 0xf8u, 0x2au, 0x20u, 0xaeu, 0xf7u }
+    };
+    static const FcGuid k_iid_file_open = {
+        0xd57c7288u, 0xd4adu, 0x4768u, { 0xbeu, 0x02u, 0x9du, 0x96u, 0x95u, 0x32u, 0xd9u, 0x60u }
+    };
+    static const FcGuid k_iid_shell_item = {
+        0x43826d1eu, 0xe718u, 0x42eeu, { 0xbcu, 0x55u, 0xa1u, 0xe2u, 0x61u, 0xc3u, 0x7bu, 0xfeu }
+    };
+
+    /* COINIT_APARTMENTTHREADED (0x2) | COINIT_DISABLE_OLE1DDE (0x4) */
+    HRESULT hr_com = pCoInit(NULL, 0x2u | 0x4u);
+    b32 did_com_init = (hr_com == S_OK || hr_com == S_FALSE) ? 1 : 0;
+
+    FcIFileDialog *dlg = NULL;
+    HRESULT hr = pCoCreate(&k_clsid_file_open, NULL, 0x1u, &k_iid_file_open, (void **)&dlg);
+    if (FAILED(hr) || !dlg) {
+        if (did_com_init) pCoUninit();
+        FreeLibrary(h_ole);
+        return OS_PICK_UNAVAILABLE;
+    }
+
+    DWORD opts = 0;
+    dlg->lpVtbl->GetOptions(dlg, &opts);
+    /* FOS_FORCEFILESYSTEM (0x40) | FOS_PATHMUSTEXIST (0x800) | FOS_PICKFOLDERS (0x20) | FOS_FILEMUSTEXIST (0x1000) */
+    opts |= 0x40u | 0x800u | (pick_folder ? 0x20u : 0x1000u);
+    dlg->lpVtbl->SetOptions(dlg, opts);
+
+    if (title && title[0]) {
+        wchar_t *tw = win_utf8_to_wide_alloc(title);
+        if (tw) {
+            dlg->lpVtbl->SetTitle(dlg, tw);
+            free(tw);
+        }
+    }
+
+    if (!pick_folder && filter_name && filter_name[0] && filter_exts && filter_exts[0]) {
+        wchar_t *fn_w = win_utf8_to_wide_alloc(filter_name);
+        wchar_t *fe_w = win_utf8_to_wide_alloc(filter_exts);
+        if (fn_w && fe_w) {
+            FcComDlgFilterSpec specs[2];
+            specs[0].pszName = fn_w;
+            specs[0].pszSpec = fe_w;
+            specs[1].pszName = L"All Files (*.*)";
+            specs[1].pszSpec = L"*.*";
+            dlg->lpVtbl->SetFileTypes(dlg, 2u, specs);
+            dlg->lpVtbl->SetFileTypeIndex(dlg, 1u);
+        }
+        free(fn_w);
+        free(fe_w);
+    }
+
+    HMODULE h_shell = NULL;
+    if (start_dir && start_dir[0]) {
+        h_shell = LoadLibraryW(L"shell32.dll");
+        FnSHCreateItem pSHItem = h_shell
+            ? (FnSHCreateItem)(void *)GetProcAddress(h_shell, "SHCreateItemFromParsingName")
+            : NULL;
+        if (pSHItem) {
+            wchar_t *sw = win_utf8_to_wide_alloc(start_dir);
+            if (sw) {
+                for (wchar_t *p = sw; *p; ++p) {
+                    if (*p == L'/') *p = L'\\';
+                }
+                FcIShellItem *folder_item = NULL;
+                if (SUCCEEDED(pSHItem(sw, NULL, &k_iid_shell_item, (void **)&folder_item)) && folder_item) {
+                    dlg->lpVtbl->SetFolder(dlg, folder_item);
+                    folder_item->lpVtbl->Release(folder_item);
+                }
+                free(sw);
+            }
+        }
+    }
+
+    OsPickResult res = OS_PICK_CANCELLED;
+    HRESULT show_hr = dlg->lpVtbl->Show(dlg, NULL);
+    if (SUCCEEDED(show_hr)) {
+        FcIShellItem *item = NULL;
+        if (SUCCEEDED(dlg->lpVtbl->GetResult(dlg, &item)) && item) {
+            LPWSTR psz = NULL;
+            /* SIGDN_FILESYSPATH = 0x80058000 */
+            if (SUCCEEDED(item->lpVtbl->GetDisplayName(item, 0x80058000u, &psz)) && psz) {
+                if (win_wide_to_utf8(psz, out_path, out_cap) && out_path[0]) {
+                    win_norm_slashes(out_path);
+                    res = OS_PICK_SELECTED;
+                }
+                pCoFree(psz);
+            }
+            item->lpVtbl->Release(item);
+        }
+    } else if (show_hr != (HRESULT)0x800704C7u) {
+        res = OS_PICK_UNAVAILABLE;
+    }
+
+    dlg->lpVtbl->Release(dlg);
+    if (h_shell) FreeLibrary(h_shell);
+    if (did_com_init) pCoUninit();
+    FreeLibrary(h_ole);
+    return res;
+}
+
+OsPickResult os_pick_folder_dialog(const char *title, const char *start_dir,
+                                   char *out_path, usize out_cap) {
+    return win_run_file_open_dialog(1, title, start_dir, NULL, NULL, out_path, out_cap);
+}
+
+OsPickResult os_pick_file_dialog(const char *title, const char *start_dir,
+                                 const char *filter_name, const char *filter_exts,
+                                 char *out_path, usize out_cap) {
+    return win_run_file_open_dialog(0, title, start_dir, filter_name, filter_exts, out_path, out_cap);
+}

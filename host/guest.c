@@ -309,6 +309,8 @@ enum {
     MC_SF_REMOVE = 41,
     MC_SF_SET_DEFAULT = 42,
     MC_SF_SET_TRACK = 43,
+    MC_REMOVE_EXT_LIB_ROW = 44,
+    MC_OPEN_NATIVE_PICKER = 45,
 };
 
 static void stage_media_cmd(u32 op, u32 a0, u32 a1, f32 f0, f32 f1, const char *str) {
@@ -377,6 +379,11 @@ static void gmedia_sf_add(const char *p, b32 act, b32 def) {
 static void gmedia_sf_remove(const char *p)             { stage_media_cmd(MC_SF_REMOVE, 0, 0, 0, 0, p); }
 static void gmedia_sf_set_default(const char *r)        { stage_media_cmd(MC_SF_SET_DEFAULT, 0, 0, 0, 0, r); }
 static void gmedia_sf_set_track(const char *r)          { stage_media_cmd(MC_SF_SET_TRACK, 0, 0, 0, 0, r); }
+static void gmedia_remove_ext_lib_row(u32 idx)          { stage_media_cmd(MC_REMOVE_EXT_LIB_ROW, idx, 0, 0, 0, NULL); }
+static void gmedia_open_native_picker(u32 mode, const char *start_dir, b32 apply_to_active, b32 set_as_default) {
+    u32 flags = (apply_to_active ? 1u : 0u) | (set_as_default ? 2u : 0u);
+    stage_media_cmd(MC_OPEN_NATIVE_PICKER, mode, flags, 0, 0, start_dir);
+}
 
 static MediaAPI guest_media = {
     .view = NULL,
@@ -423,6 +430,8 @@ static MediaAPI guest_media = {
     .soundfont_remove = gmedia_sf_remove,
     .soundfont_set_default = gmedia_sf_set_default,
     .soundfont_set_track = gmedia_sf_set_track,
+    .remove_external_lib_row = gmedia_remove_ext_lib_row,
+    .open_native_picker = gmedia_open_native_picker,
 };
 
 static MediaView *guest_media_map = NULL;
@@ -490,6 +499,10 @@ static void host_drain_media_cmds(const GuestShared *stage) {
             case MC_SF_REMOVE:       media_soundfont_remove(c.str); break;
             case MC_SF_SET_DEFAULT:  media_soundfont_set_default(c.str); break;
             case MC_SF_SET_TRACK:    media_soundfont_set_track(c.str); break;
+            case MC_REMOVE_EXT_LIB_ROW: media_remove_external_lib_row(c.a0); break;
+            case MC_OPEN_NATIVE_PICKER:
+                media_open_native_picker(c.a0, c.str, (c.a1 & 1u) ? 1 : 0, (c.a1 & 2u) ? 1 : 0);
+                break;
             default: break;
         }
     }

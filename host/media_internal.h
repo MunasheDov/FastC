@@ -133,6 +133,8 @@ typedef struct {
     char                   sf_default_ref[MEDIA_PATH_MAX];
     SoundFontUserEntry    *sf_users;
     u32                    sf_user_count;
+    char                 **sf_hidden;
+    u32                    sf_hidden_count;
     TrackSoundFontOverride *sf_overrides;
     u32                    sf_override_count;
     /* Full playback state for unified Ctrl+Z / Ctrl+Y. */
@@ -237,6 +239,7 @@ typedef struct {
 
     OsAsyncWorker *scanner;
     OsAsyncWorker *analyzer;
+    OsAsyncWorker *picker_worker;
     OsMutex       *mu;
     OsCond        *cv;
     OsThread      *play_thread;
@@ -283,6 +286,9 @@ typedef struct {
     SoundFontUserEntry     *sf_users;
     u32                     sf_user_count;
     u32                     sf_user_cap;
+    char                  **sf_hidden;
+    u32                     sf_hidden_count;
+    u32                     sf_hidden_cap;
     TrackSoundFontOverride *sf_overrides;
     u32                     sf_override_count;
     u32                     sf_override_cap;
@@ -366,6 +372,8 @@ extern MediaRuntime g_media;
 /* ---- host/media.c ---- */
 void media_bump_view_rev(void);
 void media_publish_view_locked(void);
+void media_set_toast_locked(u32 kind, const char *text, const char *badge,
+                            b32 has_pos, f32 drop_x, f32 drop_y);
 void media_set_theme_id(i32 theme_id);
 void media_set_normalize(b32 enabled);
 
@@ -456,8 +464,12 @@ void media_playback_thread(void *arg);
 b32  media_is_soundfont_filename(const char *name);
 void media_sf_stem_from_path(const char *path, char *out, usize cap);
 void media_free_sf_user_entries(SoundFontUserEntry *arr, u32 count);
+void media_free_sf_hidden(char **arr, u32 count);
 void media_free_sf_overrides(TrackSoundFontOverride *arr, u32 count);
 void media_sf_upsert_user_locked(const char *path, u64 hash, u64 size);
+b32  media_sf_is_hidden_locked(const char *path);
+void media_sf_add_hidden_locked(const char *path);
+void media_sf_unhide_locked(const char *path);
 void media_sf_upsert_override_locked(const char *relpath, u64 content_hash,
                                      const char *sf_ref, u64 sf_hash, u64 sf_size);
 void media_sf_remove_override_locked(const char *relpath, u64 content_hash);
@@ -470,6 +482,8 @@ void media_sf_resolve_for_track_locked(const char *relpath, u64 content_hash,
                                        b32 *out_is_override, b32 *out_missing,
                                        char *out_override_ref, usize ov_cap);
 void media_sf_publish_view_locked(void);
-b32  media_sf_handle_dropped_locked(const char *const *paths, u32 count, b32 *out_need_reload);
+b32  media_sf_handle_dropped_locked(const char *const *paths, u32 count,
+                                    b32 has_pos, f32 drop_x, f32 drop_y,
+                                    b32 *out_need_reload);
 
 #endif /* FASTC_HOST_MEDIA_INTERNAL_H */

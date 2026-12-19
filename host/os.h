@@ -509,4 +509,17 @@ b32          os_tcp_write_all(OsTcpConn *conn, const void *data, usize len, i32 
 void         os_tcp_close(OsTcpConn *conn);
 b32          os_local_lan_ip(char *out, usize cap);
 
+/* --- Native OS File / Folder Picker Dialogs (blocking — call from worker thread) --- */
+typedef enum {
+    OS_PICK_UNAVAILABLE = 0, /* headless or no native dialog available -> use built-in fallback */
+    OS_PICK_SELECTED    = 1, /* user picked a path (written as normalized UTF-8 to out_path) */
+    OS_PICK_CANCELLED   = 2, /* user explicitly cancelled the native dialog */
+} OsPickResult;
+
+OsPickResult os_pick_folder_dialog(const char *title, const char *start_dir,
+                                   char *out_path, usize out_cap);
+OsPickResult os_pick_file_dialog(const char *title, const char *start_dir,
+                                 const char *filter_name, const char *filter_exts,
+                                 char *out_path, usize out_cap);
+
 #endif /* FASTC_OS_H */

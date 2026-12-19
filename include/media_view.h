@@ -37,6 +37,14 @@ typedef enum {
 } MediaBrowseMode;
 
 typedef enum {
+    MEDIA_TOAST_INFO = 0,
+    MEDIA_TOAST_OK   = 1,
+    MEDIA_TOAST_WARN = 2,
+    MEDIA_TOAST_ERR  = 3,
+    MEDIA_TOAST_SF   = 4,
+} MediaToastKind;
+
+typedef enum {
     MEDIA_SF_SRC_SYSTEM     = 0,
     MEDIA_SF_SRC_USER_DIR   = 1,
     MEDIA_SF_SRC_MUSIC_DIR  = 2,
@@ -146,7 +154,7 @@ typedef struct {
     u8   has_crop;                /* 1 if non-destructive crop is active on this track */
     u8   missing;                 /* 1 if file is currently not found at expected path */
     u16  year;                    /* parsed 4-digit tag year, or 0 if untagged */
-    u8   pad[1];
+    u8   is_external;             /* 1 if pinned user-added song outside music_dir */
     char artist[MEDIA_TAG_STR_MAX];
     char album[MEDIA_TAG_STR_MAX];
     char title[MEDIA_TAG_STR_MAX];
@@ -256,6 +264,22 @@ typedef struct {
     char track_sf_effective_path[MEDIA_PATH_MAX];
     char track_sf_effective_name[MEDIA_SF_NAME_MAX];
     MediaSoundFontEntry sf_entries[MEDIA_SF_MAX];
+
+    /* Host-originated transient toast & SoundFont drop animation feedback. */
+    u32  toast_seq;
+    u32  toast_kind;               /* MediaToastKind */
+    f32  toast_drop_x;             /* logical px drop x, or -1.0f if not from drag-drop */
+    f32  toast_drop_y;             /* logical px drop y, or -1.0f if not from drag-drop */
+    char toast_text[160];
+    char toast_badge[64];
+
+    /* Non-blocking native OS picker fallback signal (triggers built-in modal when unavailable/headless). */
+    u32  picker_fallback_seq;
+    u32  picker_fallback_mode;     /* MediaBrowseMode */
+    b32  picker_fallback_apply;    /* apply_to_active for SoundFont */
+    b32  picker_fallback_default;  /* set_as_default for SoundFont */
+    b32  native_picker_busy;
+    u32  has_external_tracks;      /* 1 if any user-added external song exists in Library */
 } MediaView;
 
 typedef struct {
@@ -324,6 +348,11 @@ typedef struct {
     void (*soundfont_remove)(const char *path);
     void (*soundfont_set_default)(const char *sf_ref);
     void (*soundfont_set_track)(const char *sf_ref);
+
+    /* Remove a user-added (pinned external) song from Library (undoable, never deletes file). */
+    void (*remove_external_lib_row)(u32 filtered_idx);
+    /* Open native OS folder/SoundFont picker off-thread; signals built-in fallback if unavailable. */
+    void (*open_native_picker)(u32 mode, const char *start_dir, b32 apply_to_active, b32 set_as_default);
 } MediaAPI;
 
 #endif /* FASTC_MEDIA_VIEW_H */

@@ -1517,7 +1517,9 @@ int media_handle_dropped_paths(const char *const *paths, u32 count,
     {
         b32 sf_need_reload = 0;
         os_mutex_lock(g_media.mu);
-        b32 sf_dropped = media_sf_handle_dropped_locked(paths, count, &sf_need_reload);
+        b32 sf_dropped = media_sf_handle_dropped_locked(paths, count,
+                                                        has_pos ? 1 : 0, drop_x, drop_y,
+                                                        &sf_need_reload);
         if (sf_dropped) {
             if (sf_need_reload) media_hot_reload_active_midi_locked();
             media_record_undo_point_locked(MEDIA_SNAP_STRUCTURAL);
