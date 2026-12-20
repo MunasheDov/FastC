@@ -6,7 +6,10 @@
 - [ ] **2. Tiered testing and conservative change selection.** [Rollout and acceptance](docs/NATIVE_TEST_PLAN.md#2-test-tiers). Make the frequent path cheap while retaining explicit exhaustive verification.
 - [ ] **3. Keep local builds lean.** [Toolchain footprint](docs/NATIVE_TEST_PLAN.md#3-toolchain-footprint). Keep ordinary pushes CI-free.
 
-## Future fast-subagent experiment
+## Future fast-subagent experiments
+
+- [ ] **Music Player output device dropdown.** Split backend enumeration, live default/hotplug notifications, mock-device scenarios and UI into independent tasks. Use stable endpoint IDs and a System default option. Refresh off the UI thread, preview safely, roll back on Esc, and handle disconnected outputs with visible fallback and recovery. Test unplug/replug and default changes during playback.
+- [ ] **Remove GPU rendering from Music Player.** Use the existing software renderer, omit GPU backend dependencies from its standalone builds, and leave other apps unchanged. Compare rendering fidelity, frame latency, idle CPU, memory and executable size on Linux and Windows.
 
 - [ ] **ManagerC binary cost treemap lens.** Give small agents separate tasks: extract byte attribution from release linker maps, reconcile totals including unattributed bytes, then reuse the existing treemap for file/module cost and regression deltas. Compare correctness, latency and context use against a baseline. Keep analysis data outside shipped binaries.
 
