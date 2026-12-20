@@ -455,21 +455,21 @@ UIPaletteResult ui_command_palette_ex(App *app, const char *key, b32 *open_flag,
         if (!dd_open) {
             b32 tab_dn = key_went_down(&app->input, KEY_TAB) ? 1 : 0;
             b32 shift_held = ((app->input.modifiers & MODIFIER_SHIFT) != 0 || key_is_held(&app->input, KEY_SHIFT)) ? 1 : 0;
-            if (key_went_down(&app->input, KEY_DOWN) || key_repeat(&app->input, KEY_DOWN) || (tab_dn && !shift_held)) {
+            if (key_down_or_repeat(&app->input, KEY_DOWN) || (tab_dn && !shift_held)) {
                 sel = (sel + 1) % match_count;
                 kb_moved = 1;
                 uiw_clear_key_down(app, KEY_DOWN);
                 if (tab_dn) uiw_clear_key_down(app, KEY_TAB);
-            } else if (key_went_down(&app->input, KEY_UP) || key_repeat(&app->input, KEY_UP) || (tab_dn && shift_held)) {
+            } else if (key_down_or_repeat(&app->input, KEY_UP) || (tab_dn && shift_held)) {
                 sel = (sel + match_count - 1) % match_count;
                 kb_moved = 1;
                 uiw_clear_key_down(app, KEY_UP);
                 if (tab_dn) uiw_clear_key_down(app, KEY_TAB);
-            } else if (key_went_down(&app->input, KEY_PAGEDOWN) || key_repeat(&app->input, KEY_PAGEDOWN)) {
+            } else if (key_down_or_repeat(&app->input, KEY_PAGEDOWN)) {
                 sel = Min(match_count - 1, sel + max_vis);
                 kb_moved = 1;
                 uiw_clear_key_down(app, KEY_PAGEDOWN);
-            } else if (key_went_down(&app->input, KEY_PAGEUP) || key_repeat(&app->input, KEY_PAGEUP)) {
+            } else if (key_down_or_repeat(&app->input, KEY_PAGEUP)) {
                 sel = Max(0, sel - max_vis);
                 kb_moved = 1;
                 uiw_clear_key_down(app, KEY_PAGEUP);
@@ -497,8 +497,8 @@ UIPaletteResult ui_command_palette_ex(App *app, const char *key, b32 *open_flag,
     if (!dd_open && match_count > 0) {
         const UIPaletteItem *hi_it = &items[order[sel]];
         if (hi_it->kind == UI_PAL_SLIDER && hi_it->float_val && qlen == 0) {
-            i32 nudge = (key_went_down(&app->input, KEY_RIGHT) || key_repeat(&app->input, KEY_RIGHT) ? 1 : 0)
-                      - (key_went_down(&app->input, KEY_LEFT)  || key_repeat(&app->input, KEY_LEFT)  ? 1 : 0);
+            i32 nudge = (key_down_or_repeat(&app->input, KEY_RIGHT) ? 1 : 0)
+                      - (key_down_or_repeat(&app->input, KEY_LEFT)  ? 1 : 0);
             if (nudge != 0) {
                 f32 step = (hi_it->float_step > 0.0f)
                     ? hi_it->float_step : ((hi_it->float_max - hi_it->float_min) * 0.05f);

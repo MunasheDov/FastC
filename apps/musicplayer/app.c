@@ -1667,19 +1667,19 @@ internal void mp_picker_list_scroll(App *app, AppState *st, UIWidget *pbox, i32 
     b32 pbox_focused = ui_is_focused(app, pbox);
     if (count > 0) {
         b32 kb_moved = 0;
-        if (key_went_down(&app->input, KEY_DOWN) || key_repeat(&app->input, KEY_DOWN)) {
+        if (key_down_or_repeat(&app->input, KEY_DOWN)) {
             st->modal_choice = (st->modal_choice + 1) % count;
             kb_moved = 1;
         }
-        if (key_went_down(&app->input, KEY_UP) || key_repeat(&app->input, KEY_UP)) {
+        if (key_down_or_repeat(&app->input, KEY_UP)) {
             st->modal_choice = (st->modal_choice + count - 1) % count;
             kb_moved = 1;
         }
-        if (key_went_down(&app->input, KEY_PAGEDOWN) || key_repeat(&app->input, KEY_PAGEDOWN)) {
+        if (key_down_or_repeat(&app->input, KEY_PAGEDOWN)) {
             st->modal_choice = Min(count - 1, st->modal_choice + Max(1, max_rows - 1));
             kb_moved = 1;
         }
-        if (key_went_down(&app->input, KEY_PAGEUP) || key_repeat(&app->input, KEY_PAGEUP)) {
+        if (key_down_or_repeat(&app->input, KEY_PAGEUP)) {
             st->modal_choice = Max(0, st->modal_choice - Max(1, max_rows - 1));
             kb_moved = 1;
         }
@@ -2995,11 +2995,11 @@ internal b32 mp_draw_soundfonts_modal(App *app, AppState *st, const MediaAPI *m,
     i32 list_max_rows = active_midi ? 5 : 6;
     b32 sf_kb_moved = 0;
     if (sf_vis_n > 0) {
-        if (key_went_down(&app->input, KEY_DOWN) || key_repeat(&app->input, KEY_DOWN)) {
+        if (key_down_or_repeat(&app->input, KEY_DOWN)) {
             st->sf_modal_choice = (st->sf_modal_choice + 1) % sf_vis_n;
             sf_kb_moved = 1;
         }
-        if (key_went_down(&app->input, KEY_UP) || key_repeat(&app->input, KEY_UP)) {
+        if (key_down_or_repeat(&app->input, KEY_UP)) {
             st->sf_modal_choice = (st->sf_modal_choice + sf_vis_n - 1) % sf_vis_n;
             sf_kb_moved = 1;
         }

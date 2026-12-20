@@ -270,7 +270,7 @@ UIWidget *ui_textbox(App *a, const char *key, char *buf, i32 cap) {
         }
 
         /* Caret movement & Shift-selection. */
-        if (key_went_down(&a->input, KEY_LEFT) || key_repeat(&a->input, KEY_LEFT)) {
+        if (key_down_or_repeat(&a->input, KEY_LEFT)) {
             u->tb_dragging = 0;
             if (!shift && has_sel && !ctrl) {
                 u->tb_caret = sel_lo;
@@ -280,7 +280,7 @@ UIWidget *ui_textbox(App *a, const char *key, char *buf, i32 cap) {
                 if (!shift) u->tb_anchor = u->tb_caret;
             }
         }
-        if (key_went_down(&a->input, KEY_RIGHT) || key_repeat(&a->input, KEY_RIGHT)) {
+        if (key_down_or_repeat(&a->input, KEY_RIGHT)) {
             u->tb_dragging = 0;
             if (!shift && has_sel && !ctrl) {
                 u->tb_caret = sel_hi;
@@ -305,7 +305,7 @@ UIWidget *ui_textbox(App *a, const char *key, char *buf, i32 cap) {
         sel_lo = Min(u->tb_caret, u->tb_anchor);
         sel_hi = Max(u->tb_caret, u->tb_anchor);
         has_sel = (sel_hi > sel_lo);
-        if (key_went_down(&a->input, KEY_BACKSPACE) || key_repeat(&a->input, KEY_BACKSPACE)) {
+        if (key_down_or_repeat(&a->input, KEY_BACKSPACE)) {
             u->tb_dragging = 0;
             if (has_sel) {
                 ui_core_undo_track(a, n->lifetime, 0, buf, cap);
@@ -325,7 +325,7 @@ UIWidget *ui_textbox(App *a, const char *key, char *buf, i32 cap) {
         sel_lo = Min(u->tb_caret, u->tb_anchor);
         sel_hi = Max(u->tb_caret, u->tb_anchor);
         has_sel = (sel_hi > sel_lo);
-        if (key_went_down(&a->input, KEY_DELETE) || key_repeat(&a->input, KEY_DELETE)) {
+        if (key_down_or_repeat(&a->input, KEY_DELETE)) {
             u->tb_dragging = 0;
             if (has_sel) {
                 ui_core_undo_track(a, n->lifetime, 0, buf, cap);
@@ -646,12 +646,12 @@ static UIWidget *ui_dropdown_impl(App *a, const char *key, i32 *value, i32 *prev
         ui_end(a);
 
         int kbd_moved = 0;
-        if (key_went_down(&a->input, KEY_DOWN) || key_repeat(&a->input, KEY_DOWN)) {
+        if (key_down_or_repeat(&a->input, KEY_DOWN)) {
             int cur = (u->dropdown_kbd < 0) ? *value : u->dropdown_kbd;
             u->dropdown_kbd = (cur + 1) % count;
             kbd_moved = 1;
         }
-        if (key_went_down(&a->input, KEY_UP) || key_repeat(&a->input, KEY_UP)) {
+        if (key_down_or_repeat(&a->input, KEY_UP)) {
             int cur = (u->dropdown_kbd < 0) ? *value : u->dropdown_kbd;
             u->dropdown_kbd = (cur + count - 1) % count;
             kbd_moved = 1;

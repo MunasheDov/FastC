@@ -6,7 +6,7 @@
 #include "app_state.h"
 
 static inline i32 pressed(App *app, i32 key) {
-    return key_went_down(&app->input, key) || key_repeat(&app->input, key);
+    return key_down_or_repeat(&app->input, key);
 }
 #include "../../modal_input.h"
 

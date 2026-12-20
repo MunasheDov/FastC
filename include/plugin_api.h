@@ -298,6 +298,10 @@ internal inline b32 key_went_up(const FrameInput *in, i32 key) {
 internal inline b32 key_repeat(const FrameInput *in, i32 key) {
     return in ? input_bit_test(in->keys_repeat, key) : 0;
 }
+/* Repeatable navigation/edit actions only. Activation and cancel use key_went_down. */
+internal inline b32 key_down_or_repeat(const FrameInput *in, i32 key) {
+    return key_went_down(in, key) || key_repeat(in, key);
+}
 internal inline b32 mouse_button_is_held(const FrameInput *in, i32 button) {
     if (!in || button <= 0 || button > MOUSE_BUTTON_FORWARD) return 0;
     return (in->mouse_held & (1u << button)) != 0;

@@ -649,6 +649,12 @@ static void test_command_palette_ex_widgets_and_history(void) {
 }
 
 i32 main(void) {
+    FrameInput keys = {0};
+    assert(!key_down_or_repeat(&keys, KEY_DOWN));
+    keys.keys_repeat[KEY_DOWN >> 5] = 1u << (KEY_DOWN & 31);
+    assert(key_down_or_repeat(&keys, KEY_DOWN));
+    assert(!key_went_down(&keys, KEY_DOWN));
+    assert(!key_down_or_repeat(&keys, KEY_UP));
     test_icons_and_separators();
     test_modal_dismiss_and_nesting();
     test_splitter_and_divider();

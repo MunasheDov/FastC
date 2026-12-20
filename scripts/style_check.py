@@ -211,6 +211,13 @@ def main():
 
     for p in collect_files():
         rel, f = check_file(p)
+        if rel.startswith('host/ui/'):
+            if p.parent != ROOT / 'host/ui' and p.suffix == '.c':
+                print(f'{rel}: nested source outside shared UI build glob', file=sys.stderr)
+                return 1
+            if len(p.read_bytes().splitlines()) >= 1000:
+                print(f'{rel}: keep shared UI owners below 1000 lines', file=sys.stderr)
+                return 1
         per_file[rel] = {k: len(v) for k, v in f.items()}
         for k, items in f.items():
             totals[k] += len(items)

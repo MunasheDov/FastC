@@ -58,17 +58,17 @@ UIVListResult ui_vlist_update(App *app, UIVListState *st,
         i32 cur = st->selected;
         i32 next = cur;
         i32 page = Max(1, res.vis_rows - 1);
-        if (key_went_down(&app->input, KEY_DOWN) || key_repeat(&app->input, KEY_DOWN)) {
+        if (key_down_or_repeat(&app->input, KEY_DOWN)) {
             next = (cur < 0) ? 0 : Clamp(0, cur + 1, n - 1);
-        } else if (key_went_down(&app->input, KEY_UP) || key_repeat(&app->input, KEY_UP)) {
+        } else if (key_down_or_repeat(&app->input, KEY_UP)) {
             next = (cur < 0) ? 0 : Clamp(0, cur - 1, n - 1);
         } else if (key_went_down(&app->input, KEY_HOME)) {
             next = 0;
         } else if (key_went_down(&app->input, KEY_END)) {
             next = n - 1;
-        } else if (key_went_down(&app->input, KEY_PAGEDOWN) || key_repeat(&app->input, KEY_PAGEDOWN)) {
+        } else if (key_down_or_repeat(&app->input, KEY_PAGEDOWN)) {
             next = (cur < 0) ? 0 : Clamp(0, cur + page, n - 1);
-        } else if (key_went_down(&app->input, KEY_PAGEUP) || key_repeat(&app->input, KEY_PAGEUP)) {
+        } else if (key_down_or_repeat(&app->input, KEY_PAGEUP)) {
             next = (cur < 0) ? 0 : Clamp(0, cur - page, n - 1);
         }
         if (next != cur) {

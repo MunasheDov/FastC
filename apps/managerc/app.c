@@ -127,7 +127,7 @@ static int g_tm_find_active;
 static u32 g_tm_pane_overflow_mask[15];
 
 static int pressed(App *app, int key) {
-    return key_went_down(&app->input, key) || key_repeat(&app->input, key);
+    return key_down_or_repeat(&app->input, key);
 }
 
 static void send_path(const ProjectAPI *api, const char *op, String8 path) {
