@@ -3,32 +3,45 @@
 
 # App / Window
 APP_TITLE	ミュージックプレーヤー
-OFFLINE_MSG	メディアサービスを利用できません
+TITLE_PAUSED_PREFIX	[一時停止] 
+OFFLINE_MSG	この環境ではメディアサービスを利用できません。
 
 # Library & Playlist Headers
 LIB_TITLE	ライブラリ
 LIB_SCANNING	読み込み中...
 LIB_MISSING_SUFFIX	件が見つかりません
+BADGE_LIBRARY	ライブラリ
+BADGE_PLAYLIST	プレイリスト
 PL_TITLE	プレイリスト
 PL_EMPTY_HINT	→ をクリック、または曲・フォルダをここへドロップ
-LIB_EMPTY_HINT	フォルダを開くか、音声ファイルをドロップしてください
+LIB_EMPTY_HINT	  音声ファイルが見つかりません。フォルダを開いてください (Ctrl+O)。
+LIB_SCAN_EMPTY_HINT	  音楽フォルダをスキャン中...
+LIB_ALL_HIDDEN_HDR	すべての列が非表示 — クリックまたは右クリックで表示
+LIB_ALL_HIDDEN_MSG	  すべての列が非表示です。見出しをクリックするか表示列プリセットを選んでください。
 BTN_CLEAR	クリア
 BTN_RESCAN	再スキャン
 BTN_REMOVE_MISSING	欠損曲を削除
 MISSING_TAG	不明
 COL_TRACK	トラック
+NOTICE_MISSING_ONE	%u 曲が見つかりません
+NOTICE_MISSING_MANY	%u 曲が見つかりません
 
 # Column Names
 COL_FILENAME	ファイル名
 COL_NAME	曲名
 COL_TITLE	タイトル
 COL_ARTIST	アーティスト
+COL_ARTIST_AUTHOR	アーティスト / 作者
 COL_ALBUM	アルバム
 COL_GENRE	ジャンル
 COL_YEAR	年
 COL_LENGTH	時間
+COL_DATE	日付
 COL_ADDED	追加日
 COL_MODIFIED	更新日
+COL_TAG_FALLBACK	タグ
+COL_MENU_DATE_SHOWS	日付の表示: %s
+COL_MENU_CUSTOM_TAGS	カスタムタグ
 
 # Column Profiles
 PROF_MINIMAL	シンプル
@@ -37,7 +50,7 @@ PROF_ALBUM	アルバム
 PROF_FULL	すべて表示
 PROF_CUSTOM	カスタム
 
-# Themes
+# Themes / Styles
 THEME_SLATE_DARK	スレートダーク
 THEME_PAPER_LIGHT	ペーパーライト
 THEME_MIDNIGHT	ミッドナイト
@@ -51,25 +64,75 @@ REPEAT_ONE	1曲リピート
 # Transport Bar
 BTN_CLEAR_CROP	トリム解除
 BTN_NORM	正規化
-TIP_TO_START	曲の先頭へ (0)
-TIP_BACK5	5秒戻る (←)
+TIP_TO_START	前の曲へ / 先頭から再生  (Shift+P)
+TIP_BACK5	5秒戻る  (← · J で -10秒)
 TIP_PLAY_PAUSE	再生 / 一時停止 (Space / K)
-TIP_FWD5	5秒進む (→)
-TIP_TO_END	次の曲へ
+TIP_FWD5	5秒進む  (→ · L で +10秒)
+TIP_TO_END	次の曲へ  (Shift+N)
 TIP_LOOP	リピートモード切替
+TIP_LOOP_OFF	リピート: オフ  (R)
+TIP_LOOP_ALL	リピート: 全曲  (R)
+TIP_LOOP_ONE	リピート: 1曲  (R)
 TIP_SHUFFLE	シャッフル再生
+TIP_SHUFFLE_ON	シャッフル: オン  (S)
+TIP_SHUFFLE_OFF	シャッフル: オフ  (S)
 TIP_NORM	ラウドネス正規化
-TIP_MUTE	ミュート切替 (M)
-TIP_THEME	テーマ (ホバーでプレビュー)
-TIP_FONT	文字サイズ (ホバーでプレビュー)
-TIP_LANG	表示言語 (ホバーでプレビュー)
-TIP_OPEN_FOLDER	音楽フォルダを開く (Ctrl+O)\nフォルダや音声ファイルのドロップにも対応しています
-TIP_PALETTE	コマンドパレット (Ctrl+P)\n操作・設定・ショートカットを検索
-TIP_HELP	クイックガイド & ショートカット (F1 / ?)
-TIP_FILTER	曲を検索 (Ctrl+F / /)\nあいまい検索・tag:値・"フレーズ"・-除外 に対応
+TIP_NORM_ON	ラウドネス正規化: オン\n曲ごとの音量差を ReplayGain 方式で自動調整します
+TIP_NORM_OFF	ラウドネス正規化: オフ\n曲ごとの音量差を ReplayGain 方式で自動調整します
+TIP_MUTE	ミュート切替  (M)
+TIP_THEME	テーマ  (ホバーでプレビュー)
+TIP_FONT	文字サイズ  (ホバーでプレビュー)
+TIP_LANG	表示言語  (ホバーでプレビュー)
+TIP_OPEN_FOLDER	音楽フォルダを開く  (Ctrl+O)\nライブラリへドロップで切替、プレイリストへドロップで追加\n現在: %s
+NONE_PAREN	(未選択)
+TIP_PALETTE	コマンドパレット  (Ctrl+P)\n操作・設定・ショートカットを検索
+TIP_HELP	クイックガイド & ショートカット  (F1 / ?)
+TIP_FILTER	曲を検索  (/ または Ctrl+F)\nファイル名やタグで検索: artist:"久石譲", album:, title:, genre:, year:2000-2009, missing:artist, -除外, カスタム key:値
+TIP_CLEAR_FILTER	検索をクリア
+TIP_COL_PROFILE	表示列プリセット\nホバーでライブプレビュー · クリックで適用 · 列見出し右クリックで個別設定
+TIP_COL_EMPTY	クリックまたは右クリックで表示する列を選択
+TIP_COL_RESIZE	ドラッグして列幅を調整
+TIP_COL_SORT	%s で並べ替え\n右クリックで表示列を選択
+TIP_COL_TAG_NAME	タグ基準の曲名 (Title タグ、未設定時はファイル名)
+TIP_TRANSFER_GUTTER	追加ガター\nクリックまたは下へドラッグ (または Shift+クリック/ドラッグ) でプレイリストに追加
+TIP_EXT_REMOVE	追加した曲をライブラリから削除 (ディスク上のファイルは残ります)\nCtrl+Z で元に戻す
+TIP_ROW_MISSING_DISK	ディスク上にファイルが見つかりません
+TIP_ROW_IN_PLAYLIST	プレイリストに追加済み
+TIP_ROW_ADD_PL	プレイリストに追加\nクリックまたは下へドラッグして複数曲を連続追加
+TIP_PL_HEADER	プレイリスト\nフォルダや音声ファイルをここへドロップして直接追加
+TIP_PL_CLEAR	プレイリストをクリア\nすべての曲を削除 (Ctrl+Z で元に戻す)
+TIP_PL_RM_GUTTER	削除ガター\nクリックまたは下へドラッグ (または Shift+クリック/ドラッグ) で曲を削除
+TIP_PL_COL_RESIZE	ドラッグしてトラック / 時間列の幅を調整
+TIP_PL_ROW_RM	プレイリストから削除\nクリックまたは下へドラッグして複数曲を連続削除
+TIP_NOTICE_RESCAN	音楽フォルダを再スキャンしてディスク上のファイルを確認
+TIP_NOTICE_PRUNE	見つからない曲をライブラリとプレイリストから削除
+TIP_UPD_PILL	ミュージックプレーヤー v%s — ソフトウェアアップデート\nクリックしてリリースノート確認・ダウンロード・適用
+TIP_VER_BTN	ミュージックプレーヤー v%s\nクリックしてソフトウェアアップデートと設定を開く
+PILL_UPD_RESTART	再起動 v%s
+PILL_UPD_DOWNLOADING	更新中 %d%%
+PILL_UPD_READY	v%s あり
+PILL_UPD_ROLLED_BACK	ロールバック済
+
+# Track Row Tooltips
+TIP_TRACK_MISSING_HDR	ファイルが見つかりません\n想定パス: 
+TIP_TRACK_ARTIST	アーティスト: 
+TIP_TRACK_ALBUM	アルバム: 
+TIP_TRACK_YEAR	年: %u
+TIP_TRACK_GENRE	ジャンル: 
+TIP_TRACK_CROP	\nトリム: 
+TIP_TRACK_EXTERNAL	\n外部から追加済み · × をクリックまたは Delete キーで削除
+
+# Waveform Popover
+WAVE_ANALYZING	音量を解析中...
+WAVE_CROP_RANGE	開始 %s · 終了 %s · %s
+WAVE_FULL_TRACK	全編 · %s
 
 # Command Palette & Actions
 PAL_TITLE	コマンドパレット
+PAL_TIP_HIST_BACK	前の履歴へ (Alt+← / マウス戻る)
+PAL_TIP_HIST_FWD	次の履歴へ (Alt+→ / マウス進む)
+PAL_EMPTY	コマンドがありません
+PAL_NO_MATCH	一致するコマンドがありません
 CMD_OPEN_FOLDER	音楽フォルダを開く...
 CMD_RESCAN	音楽フォルダを再スキャン
 CMD_FOCUS_FILTER	曲を検索
@@ -125,29 +188,153 @@ BTN_DONE	完了
 BTN_CLOSE	閉じる
 BTN_CANCEL	キャンセル
 BTN_OPEN	開く
+BTN_ADD	追加
+BTN_SAVE	保存
 BTN_UP	上へ
 BTN_BROWSE	参照...
+TIP_MODAL_CLOSE	閉じる (Esc)
+TIP_PARENT_DIR	親フォルダへ移動
+TIP_CLOSE_DIALOG	ダイアログを閉じる  (Esc)
 
 # Folder Picker Modal
 MODAL_FOLDER_TITLE	音楽フォルダを開く
 MODAL_FOLDER_OPEN_HERE	このフォルダを開く
+TIP_FOLDER_OPEN	このフォルダを音楽ライブラリとして開く  (Enter)
+MODAL_FOLDER_META	音声ファイル %u 件  ·  サブフォルダ %u 件
+MODAL_FOLDER_META_1A	音声ファイル %u 件  ·  サブフォルダ %u 件
+MODAL_FOLDER_META_1S	音声ファイル %u 件  ·  サブフォルダ %u 件
+MODAL_FOLDER_META_1A1S	音声ファイル %u 件  ·  サブフォルダ %u 件
+MODAL_FOLDER_MATCH_ONE	一致するサブフォルダ %u 件  (Tab で補完)
+MODAL_FOLDER_MATCH_MANY	一致するサブフォルダ %u 件  (Tab で補完)
+MODAL_FOLDER_NONE	  サブフォルダはありません
 
-# SoundFonts Modal
+# SoundFonts & MIDI
+SF_SRC_SYSTEM	システム
+SF_SRC_MISSING	欠損
+SF_SRC_ADDED	追加済
+SF_SRC_MUSIC_DIR	音楽フォルダ
+SF_SRC_USER	ユーザー
+SF_OPL3_BUILT_IN	OPL3 FM (内蔵)
+SF_DEFAULT_FMT	デフォルト (%s)
+SF_AUTO_FMT	自動 (%s)
+SF_MISSING_FMT	%s (不明)
+SF_ADD_OPT	+ サウンドフォントを追加...
+SF_SET_DEFAULT	デフォルトに設定
+SF_USE_DEFAULT	デフォルトを使用
+SF_TIP_OPL3_BODY	OPL3 FM  ·  内蔵  ·  49.7 kHz\nYamaha YMF262 互換 FM 音源 (サンプル用メモリ不要)
+SF_TIP_PRESET_ONE	  ·  %u プリセット
+SF_TIP_PRESET_MANY	  ·  %u プリセット
+SF_TIP_AUTHOR	\n作者: 
+SF_TIP_NOTES	\nメモ: 
+SF_TIP_MISSING_HEAL	\nファイルが見つかりません — 元の場所へ戻すか「再スキャン」で修復
+SF_TIP_USE_GLOBAL	この曲にデフォルト音源を使用
+SF_TIP_USE_OPL3_SONG	クリックしてこの曲で内蔵 OPL3 FM 音源を使用
+SF_TIP_USE_SONG	クリックしてこの曲で使用
+SF_TIP_BROWSE_ADD	.sf2 または .sf3 サウンドフォントファイルを参照して追加
+SF_TIP_PICK_HINT	クリックでこの曲の音源を選択 · 右クリックまたは Ctrl+P でデフォルト設定
+SF_TIP_CHOSEN_MISSING	選択したサウンドフォントが見つかりません — フォールバックを使用中\n%s
+SF_TIP_MAKE_DEFAULT	このサウンドフォントを全 MIDI 曲のデフォルトに設定
+SF_TIP_AUTO_HINT	システム内で見つかった最優先のサウンドフォントを自動選択
+SF_TIP_SET_OPL3_DEF	内蔵 OPL3 FM 音源をデフォルトに設定
+SF_TIP_SET_DEF	クリックしてデフォルトに設定
+SF_TIP_DEF_DESC	個別設定のない MIDI 曲で使用するデフォルト音源
+SF_TIP_USE_ACTIVE_MIDI	クリックして再生中の MIDI 曲で使用
+SF_TIP_FILTER	名前・バンク・作者・パスでサウンドフォントを検索  (Ctrl+F)
+SF_TIP_FILTER_CLR	検索をクリア  (Esc)
+SF_TIP_REMOVE	一覧からサウンドフォントを削除 (ディスク上のファイルは残ります)\nCtrl+Z で元に戻す
+SF_TIP_RESCAN	システムとユーザーのサウンドフォントフォルダを再スキャンして移動先を修復
 MODAL_SF_TITLE	MIDI サウンドフォント
-MODAL_SF_DEFAULT_LBL	デフォルト音源
+MODAL_SF_DEFAULT_LBL	デフォルト音源:
 MODAL_SF_TRACK_LBL	このMIDI曲の音源
+MODAL_SF_ACTIVE_FMT	再生中 MIDI: %s  ·  %s%s
+MODAL_SF_PER_SONG	曲ごとの個別設定
+MODAL_SF_USING_DEF	デフォルト音源を使用中
+MODAL_SF_FALLBACK_SUF	 (欠損のためフォールバック中)
+MODAL_SF_HDR_MATCH	一致するサウンドフォント (%d / %u 件)  ·  Ctrl+F で検索
+MODAL_SF_HDR_ALL	サウンドフォント (%u 件)  ·  Ctrl+F で検索  ·  .sf2 / .sf3 のドロップ対応
 MODAL_SF_ADD	.sf2 / .sf3 を追加...
 MODAL_SF_EMPTY	.sf2 / .sf3 が見つかりません — 内蔵 OPL3 FM 音源を使用します。
 MODAL_SF_NO_MATCH	"%s" に一致するサウンドフォントがありません。
 MODAL_SF_PICKER_TITLE	MIDI サウンドフォントを追加 (.sf2 / .sf3)
+MODAL_SF_PICKER_READY	サウンドフォントを追加できます  (Enter で確定)
+MODAL_SF_PICKER_ONE	フォルダ内のサウンドフォント %u 件  ·  フォルダで移動、ファイルで選択
+MODAL_SF_PICKER_MANY	フォルダ内のサウンドフォント %u 件  ·  フォルダで移動、ファイルで選択
+MODAL_SF_PICKER_NONE	  サブフォルダや .sf2/.sf3 ファイルはありません
+MODAL_SF_PICKER_SET_DEF	すべての MIDI ファイルのデフォルトに設定
 MODAL_SF_SEARCH	検索:
 
 # Updater Modal
-MODAL_UPD_TITLE	ソフトウェアアップデート
+MODAL_UPD_TITLE	ソフトウェアアップデート  (v%s)
+MODAL_UPD_NOT_LINKED	このビルドには自動アップデーターが含まれていません。
+MODAL_UPD_ROLLED_BACK	自動復旧しました: 起動エラーのため v%s からロールバックしました。
+MODAL_UPD_IDLE_CFG	「今すぐ確認」をクリックして署名済みリリースを確認してください。
+MODAL_UPD_IDLE_UNCFG	アップデートを確認するには署名済みマニフェスト URL を入力してください。
+MODAL_UPD_CHECKING	署名済みマニフェストを確認中...
+MODAL_UPD_UP_TO_DATE	最新の署名済みリリースを使用中です。
+MODAL_UPD_AVAIL	アップデート v%s が利用可能です  (%.1f KB %s)
+MODAL_UPD_DL_PROG	v%s をダウンロード中...  %d%%  (%.1f / %.1f KB)
+MODAL_UPD_APPLYING	Ed25519 + SHA-256 を検証して適用準備中...
+MODAL_UPD_READY_MSG	v%s の検証が完了しました — 再起動して適用してください。
+MODAL_UPD_FAILED	アップデートの確認に失敗しました。
+MODAL_UPD_NOTES	変更点: %s
+MODAL_UPD_URL_OVR	カスタム更新サーバー (空欄で標準の GitHub Releases を使用):
+MODAL_UPD_URL_DIRECT	更新サーバーのアドレスまたは URL (IP:PORT、ホスト名、URL):
+MODAL_UPD_TOK_LBL	個人アクセスキー (任意・プライベートサーバー用):
+MODAL_UPD_SRC	取得元: %s
+MODAL_UPD_DEF	標準: %s
+MODAL_UPD_AUTO_CB	起動時に静かに確認する (最大 24 時間に 1 回)
 MODAL_UPD_CHECK	今すぐ確認
 MODAL_UPD_DOWNLOAD	アップデートをダウンロード
 MODAL_UPD_RESTART	再起動して適用
-MODAL_UPD_UP_TO_DATE	最新バージョンです。
+
+# Drag & Drop Hover Overlay
+DROP_BADGE_SF	サウンドフォント
+DROP_BADGE_UNSUP	非対応
+DROP_SF_ONE	サウンドフォントを追加
+DROP_SF_MANY	サウンドフォントを %u%s 件追加
+DROP_SF_ACTIVATE	再生中の MIDI 曲にすぐ適用されます
+DROP_SF_REGISTER	MIDI サウンドフォント一覧に登録されます
+DROP_SKIP_ONE	音声以外のファイル %u%s 件はスキップされます
+DROP_SKIP_MANY	音声以外のファイル %u%s 件はスキップされます
+DROP_UNSUP_TITLE	対応する音声またはサウンドフォントがありません
+DROP_UNSUP_ONE	非対応ファイル %u%s 件は無視されます
+DROP_UNSUP_MANY	非対応ファイル %u%s 件は無視されます
+DROP_UNSUP_FMTS	対応形式: MP3, FLAC, OGG, Opus, WAV, MIDI, M4A, WebM, SF2/SF3
+DROP_UNK_PL_TITLE	フォルダまたは曲をプレイリストに追加
+DROP_UNK_PL_L1	音声ファイルはプレイリストへ追加、サウンドフォント (.sf2/.sf3) は登録されます
+DROP_UNK_PL_L2	音声以外のファイルは自動でスキップされます
+DROP_UNK_LIB_HINT	ここへドロップでフォルダ切替または曲を追加
+DROP_UNK_LIB_TITLE	ライブラリフォルダを切替または曲を追加
+DROP_UNK_LIB_L1	フォルダはライブラリ切替、単体の曲はライブラリに追加されます
+DROP_UNK_LIB_L2	サウンドフォント (.sf2/.sf3) は MIDI 一覧に登録されます
+DROP_UNK_PL_HINT	ここへドロップでプレイリストに追加
+DROP_QUEUE_FOLDER_NAMED	フォルダ "%s" をプレイリストに追加
+DROP_QUEUE_FOLDERS	%u 件のフォルダをプレイリストに追加
+DROP_OTHER_SWITCH_LIB	ここへドロップでライブラリフォルダを切替
+DROP_SWITCH_LIB_NAMED	ライブラリを "%s" に切替
+DROP_SWITCH_LIB	ライブラリフォルダを切替
+DROP_OTHER_QUEUE_FOLDER	ここへドロップでフォルダをプレイリストに追加
+DROP_QUEUE_SONG_ONE	1 曲をプレイリストに追加
+DROP_QUEUE_SONG_MANY	%u%s 曲をプレイリストに追加
+DROP_OTHER_PIN_LIB	ここへドロップでライブラリに追加
+DROP_ADD_SONG_ONE	1 曲をライブラリに追加
+DROP_ADD_SONG_MANY	%u%s 曲をライブラリに追加
+DROP_OTHER_QUEUE_SONGS	ここへドロップでプレイリストに追加
+DROP_AUDIO_LIST_ONE	音声 %u%s 件 (%s%s)
+DROP_AUDIO_LIST_MANY	音声 %u%s 件 (%s%s)
+DROP_AUDIO_QUEUE_ONE	音声 %u%s 件をプレイリストに追加
+DROP_AUDIO_QUEUE_MANY	音声 %u%s 件をプレイリストに追加
+DROP_AUDIO_LOAD_ONE	音声 %u%s 件を読み込みます
+DROP_AUDIO_LOAD_MANY	音声 %u%s 件を読み込みます
+DROP_NO_AUDIO_IN_DIR	このフォルダに音声ファイルが見つかりません
+DROP_MORE_FMT	%s, %s ほか %u%s 件
+DROP_SF_EXTRA_LIST	+ サウンドフォント %u%s 件 (%s) → MIDI 一覧
+DROP_SF_EXTRA_ONE_LIST	+ サウンドフォント %u%s 件 (%s) → MIDI 一覧
+DROP_SF_EXTRA	+ サウンドフォント %u%s 件 → MIDI 一覧
+DROP_SF_EXTRA_ONE	+ サウンドフォント %u%s 件 → MIDI 一覧
+DROP_FOOT_PL	ライブラリフォルダを変更せずにプレイリスト末尾へ追加します
+DROP_FOOT_LIB_DIR	ライブラリフォルダを切り替えます (Ctrl+Z で元に戻す)
+DROP_FOOT_LIB_PIN	現在のフォルダに追加表示されます (ファイルは移動しません)
 
 # Quick Guide / Help Modal
 HELP_TITLE	クイックガイド

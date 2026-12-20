@@ -259,6 +259,12 @@ b32 ui_col_divider(App *app, const char *key, f32 *col_w,
 
 /* --- Modal Dialogs --- */
 
+static const char *g_modal_close_tip = NULL;
+
+void ui_widgets_set_close_tooltip(const char *tooltip) {
+    g_modal_close_tip = (tooltip && tooltip[0]) ? tooltip : NULL;
+}
+
 b32 ui_modal_begin(App *app, const char *key, f32 width_px, f32 max_height_px,
                    const char *title, b32 *open_flag) {
     if (!app || !open_flag || !*open_flag) return 0;
@@ -347,7 +353,8 @@ b32 ui_modal_begin(App *app, const char *key, f32 width_px, f32 max_height_px,
 
     char close_k[64];
     uiw_subkey(close_k, sizeof(close_k), base, "__close");
-    UIWidget *close_btn = ui_icon_button(app, close_k, UI_ICON_CLOSE, UI_ROLE_QUIET, "Close (Esc)");
+    const char *close_tip = (g_modal_close_tip && g_modal_close_tip[0]) ? g_modal_close_tip : "Close (Esc)";
+    UIWidget *close_btn = ui_icon_button(app, close_k, UI_ICON_CLOSE, UI_ROLE_QUIET, close_tip);
     if (close_btn) {
         close_btn->width = ui_px(26.0f);
         close_btn->height = ui_px(26.0f);
@@ -1005,7 +1012,9 @@ UIPaletteResult ui_command_palette_ex(App *app, const char *key, b32 *open_flag,
     hb->width = ui_px(24.0f);
     hb->height = ui_px((f32)tb_h);
     hb->pad_x = 0.0f;
-    hb->tooltip = "Previous in history (Alt+Left / Mouse Back)";
+    hb->tooltip = (cfg && cfg->tip_hist_back && cfg->tip_hist_back[0])
+        ? cfg->tip_hist_back
+        : "Previous in history (Alt+Left / Mouse Back)";
     if (!can_back) {
         hb->flags |= UI_DISABLED;
         hb->color = th->text_dim;
@@ -1020,7 +1029,9 @@ UIPaletteResult ui_command_palette_ex(App *app, const char *key, b32 *open_flag,
     hf->width = ui_px(24.0f);
     hf->height = ui_px((f32)tb_h);
     hf->pad_x = 0.0f;
-    hf->tooltip = "Next in history (Alt+Right / Mouse Forward)";
+    hf->tooltip = (cfg && cfg->tip_hist_fwd && cfg->tip_hist_fwd[0])
+        ? cfg->tip_hist_fwd
+        : "Next in history (Alt+Right / Mouse Forward)";
     if (!can_fwd) {
         hf->flags |= UI_DISABLED;
         hf->color = th->text_dim;
@@ -1356,8 +1367,14 @@ UIPaletteResult ui_command_palette_ex(App *app, const char *key, b32 *open_flag,
     if (match_count == 0) {
         char empty_k[64];
         uiw_subkey(empty_k, sizeof(empty_k), base, "__empty");
+        const char *empty_str = (cfg && cfg->empty_label && cfg->empty_label[0])
+            ? cfg->empty_label
+            : "No commands";
+        const char *nomatch_str = (cfg && cfg->no_match_label && cfg->no_match_label[0])
+            ? cfg->no_match_label
+            : "No matching commands";
         UIWidget *empty = ui_label(app, empty_k, "%s",
-                                   (item_count <= 0) ? "No commands" : "No matching commands");
+                                   (item_count <= 0) ? empty_str : nomatch_str);
         empty->width = ui_fill();
         empty->height = ui_px((f32)row_h);
         empty->flags |= UI_ALIGN_CENTER;
@@ -1675,8 +1692,12 @@ i32 ui_command_palette(App *app, const char *key, b32 *open_flag,
 
 /* --- Live-Preview Theme Dropdown --- */
 
-b32 ui_theme_dropdown(App *app, const char *key, i32 *committed_id, i32 *preview_id) {
-    if (!app || !committed_id) return 0;
+UIWidget *ui_theme_dropdown_ex(App *app, const char *key,
+                               i32 *committed_id, i32 *preview_id,
+                               const char *const *labels, const char *tooltip,
+                               b32 *out_changed) {
+    if (out_changed) *out_changed = 0;
+    if (!app || !committed_id) return NULL;
 
     static const char *const k_theme_names[UI_THEME_COUNT] = {
         "Slate Dark",
@@ -1690,12 +1711,22 @@ b32 ui_theme_dropdown(App *app, const char *key, i32 *committed_id, i32 *preview
 
     UIWidget *dd = ui_dropdown(app, key ? key : "theme_dd",
                                committed_id, &local_preview,
-                               k_theme_names, UI_THEME_COUNT);
+                               labels ? labels : k_theme_names, UI_THEME_COUNT);
+    if (dd && tooltip && tooltip[0]) {
+        dd->tooltip = tooltip;
+    }
     b32 changed = dd ? ui_signal(app, dd).changed : 0;
+    if (out_changed) *out_changed = changed;
 
     local_preview = Clamp(0, local_preview, UI_THEME_COUNT - 1);
     if (preview_id) *preview_id = local_preview;
     ui_set_theme_preset((UIThemeId)local_preview);
+    return dd;
+}
+
+b32 ui_theme_dropdown(App *app, const char *key, i32 *committed_id, i32 *preview_id) {
+    b32 changed = 0;
+    ui_theme_dropdown_ex(app, key, committed_id, preview_id, NULL, NULL, &changed);
     return changed;
 }
 

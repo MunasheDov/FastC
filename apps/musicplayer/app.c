@@ -791,6 +791,7 @@ typedef struct {
     i32 drag_mode;
     i32 hover_part;
     b32 wave_ready;
+    i32 lang_idx;
     u8  thresh_u8;
     u8  peak[MEDIA_WAVE_BINS];
     u8  rms[MEDIA_WAVE_BINS];
@@ -937,7 +938,7 @@ internal void mp_draw_wave_popover(App *app, DrawRect bounds, void *raw) {
         }
     } else {
         app_text(app, plot_x + 4.0f, plot_top + Max(0.0f, (plot_h - fpx * 1.16f) * 0.5f),
-                 bounds, th->text_dim, 0, "Analyzing audio strength...");
+                 bounds, th->text_dim, 0, "%s", mp_tr(d->lang_idx, MP_STR_WAVE_ANALYZING));
     }
 
     /* Crisp vertical hairlines aligned 1:1 with scrubber handles & playhead below. */
@@ -968,10 +969,10 @@ internal void mp_draw_wave_popover(App *app, DrawRect bounds, void *raw) {
             cstr_fmt(info, sizeof(info), "%s / %s", p_s, d_s);
         }
     } else if (cropped) {
-        cstr_fmt(info, sizeof(info), "In %s \xc2\xb7 Out %s \xc2\xb7 %s",
+        cstr_fmt(info, sizeof(info), mp_tr(d->lang_idx, MP_STR_WAVE_CROP_RANGE),
                  cs_s, ce_s, act_s);
     } else {
-        cstr_fmt(info, sizeof(info), "Full track \xc2\xb7 %s", d_s);
+        cstr_fmt(info, sizeof(info), mp_tr(d->lang_idx, MP_STR_WAVE_FULL_TRACK), d_s);
     }
 
     const char *right_lbl = "-42 dB";
@@ -1686,7 +1687,7 @@ internal void mp_draw_folder_modal(App *app, AppState *st, const MediaAPI *m, co
     ui_apply_role(up_btn, UI_ROLE_SECONDARY);
     up_btn->width = ui_px((f32)Max(32, m_ctrl_h + 6));
     up_btn->height = ui_px((f32)m_ctrl_h);
-    up_btn->tooltip = "Go to parent directory";
+    up_btn->tooltip = mp_t(st, MP_STR_TIP_PARENT_DIR);
     if (ui_clicked(app, up_btn)) {
         mp_parent_dir(st->picker_path, sizeof(st->picker_path));
         st->modal_choice = 0;
@@ -1716,12 +1717,14 @@ internal void mp_draw_folder_modal(App *app, AppState *st, const MediaAPI *m, co
     /* Status / summary line */
     char info[128];
     if (v->browse_valid) {
-        cstr_fmt(info, sizeof(info), "%u audio file%s  \xc2\xb7  %u subfolder%s",
-                 v->browse_audio_count, v->browse_audio_count == 1u ? "" : "s",
-                 v->browse_count, v->browse_count == 1u ? "" : "s");
+        MpStrId fid = (v->browse_audio_count == 1u)
+            ? ((v->browse_count == 1u) ? MP_STR_MODAL_FOLDER_META_1A1S : MP_STR_MODAL_FOLDER_META_1A)
+            : ((v->browse_count == 1u) ? MP_STR_MODAL_FOLDER_META_1S : MP_STR_MODAL_FOLDER_META);
+        cstr_fmt(info, sizeof(info), mp_t(st, fid),
+                 v->browse_audio_count, v->browse_count);
     } else {
-        cstr_fmt(info, sizeof(info), "%u matching subfolder%s  (Tab to complete)",
-                 v->browse_count, v->browse_count == 1u ? "" : "s");
+        MpStrId mid = (v->browse_count == 1u) ? MP_STR_MODAL_FOLDER_MATCH_ONE : MP_STR_MODAL_FOLDER_MATCH_MANY;
+        cstr_fmt(info, sizeof(info), mp_t(st, mid), v->browse_count);
     }
     UIWidget *meta = ui_label(app, "mp_mf_meta", "%s", info);
     meta->width = ui_fill();
@@ -1782,7 +1785,7 @@ internal void mp_draw_folder_modal(App *app, AppState *st, const MediaAPI *m, co
     list->gap = 0;
     ui_begin(app, list);
     if (count == 0) {
-        UIWidget *none = ui_label(app, "mp_mf_none", "  No subfolders");
+        UIWidget *none = ui_label(app, "mp_mf_none", "%s", mp_t(st, MP_STR_MODAL_FOLDER_NONE));
         none->width = ui_fill();
         none->height = ui_px((f32)m_row_h);
         none->color = th->text_dim;
@@ -1822,13 +1825,13 @@ internal void mp_draw_folder_modal(App *app, AppState *st, const MediaAPI *m, co
     ui_apply_role(cancel_btn, UI_ROLE_SECONDARY);
     cancel_btn->width = ui_px((f32)cancel_w);
     cancel_btn->height = ui_px((f32)m_ctrl_h);
-    cancel_btn->tooltip = "Close dialog  (Esc)";
+    cancel_btn->tooltip = mp_t(st, MP_STR_TIP_CLOSE_DIALOG);
 
     UIWidget *open_btn = ui_button(app, "mp_mf_open", "%s", mp_t(st, MP_STR_BTN_OPEN));
     ui_apply_role(open_btn, UI_ROLE_PRIMARY);
     open_btn->width = ui_px((f32)open_w);
     open_btn->height = ui_px((f32)m_ctrl_h);
-    open_btn->tooltip = "Use this directory as your music library  (Enter)";
+    open_btn->tooltip = mp_t(st, MP_STR_TIP_FOLDER_OPEN);
     if (!v->browse_valid) open_btn->flags |= UI_DISABLED;
     ui_end(app);
 
@@ -2087,6 +2090,10 @@ internal b32 mp_draw_palette_modal(App *app, AppState *st, const MediaAPI *m, co
     pcfg.width_px = 580.0f;
     pcfg.max_height_px = 428.0f;
     pcfg.light_scrim = 1;
+    pcfg.tip_hist_back = mp_t(st, MP_STR_PAL_TIP_HIST_BACK);
+    pcfg.tip_hist_fwd = mp_t(st, MP_STR_PAL_TIP_HIST_FWD);
+    pcfg.empty_label = mp_t(st, MP_STR_PAL_EMPTY);
+    pcfg.no_match_label = mp_t(st, MP_STR_PAL_NO_MATCH);
 
     b32 pal_open = 1;
     i32 prev_pal_lang = st->lang_idx;
@@ -2154,7 +2161,7 @@ internal void mp_draw_updater_modal(App *app, AppState *st) {
     const UpdaterView *uv = u ? u->view : NULL;
 
     char title_buf[96];
-    cstr_fmt(title_buf, sizeof(title_buf), "Software Updates  (v%s)",
+    cstr_fmt(title_buf, sizeof(title_buf), mp_t(st, MP_STR_MODAL_UPD_TITLE),
              (uv && uv->current_version[0]) ? uv->current_version : "0.1.0");
 
     b32 upd_open = 1;
@@ -2167,7 +2174,7 @@ internal void mp_draw_updater_modal(App *app, AppState *st) {
     }
 
     if (!u || !uv) {
-        UIWidget *na = ui_label(app, "mp_upd_na", "Auto-updater is not linked in this build.");
+        UIWidget *na = ui_label(app, "mp_upd_na", "%s", mp_t(st, MP_STR_MODAL_UPD_NOT_LINKED));
         na->color = th->text_muted;
         ui_modal_end(app);
         ui_pop_font_px(app);
@@ -2187,26 +2194,26 @@ internal void mp_draw_updater_modal(App *app, AppState *st) {
     /* Status summary */
     if (uv->rolled_back) {
         UIWidget *rb = ui_label(app, "mp_upd_rb",
-                                "Recovered automatically: rolled back from v%s after startup failure.",
+                                mp_t(st, MP_STR_MODAL_UPD_ROLLED_BACK),
                                 uv->rolled_back_from);
         rb->font_px = 12.5f;
         rb->color = th->warn;
     }
 
     const char *st_text = uv->configured
-        ? "Click Check Now to check for signed releases."
-        : "Enter a signed manifest URL to check for updates.";
+        ? mp_t(st, MP_STR_MODAL_UPD_IDLE_CFG)
+        : mp_t(st, MP_STR_MODAL_UPD_IDLE_UNCFG);
     DrawColor st_col = th->text_muted;
     char st_dyn[192];
     if (uv->state == UPDATER_CHECKING) {
-        st_text = "Checking signed manifest...";
+        st_text = mp_t(st, MP_STR_MODAL_UPD_CHECKING);
         st_col = th->text;
     } else if (uv->state == UPDATER_UP_TO_DATE) {
-        st_text = "You are on the latest signed release.";
+        st_text = mp_t(st, MP_STR_MODAL_UPD_UP_TO_DATE);
         st_col = th->ok;
     } else if (uv->state == UPDATER_AVAILABLE) {
         u64 sz = uv->using_delta ? uv->delta_size : uv->full_size;
-        cstr_fmt(st_dyn, sizeof(st_dyn), "Update v%s available  (%.1f KB %s)",
+        cstr_fmt(st_dyn, sizeof(st_dyn), mp_t(st, MP_STR_MODAL_UPD_AVAIL),
                  uv->available_version, (f64)sz / 1024.0,
                  uv->using_delta ? "zstd delta" : "zstd");
         st_text = st_dyn;
@@ -2215,21 +2222,21 @@ internal void mp_draw_updater_modal(App *app, AppState *st) {
         i32 pct = uv->download_total > 0
             ? (i32)((uv->download_bytes * 100u) / uv->download_total)
             : 0;
-        cstr_fmt(st_dyn, sizeof(st_dyn), "Downloading v%s...  %d%%  (%.1f / %.1f KB)",
+        cstr_fmt(st_dyn, sizeof(st_dyn), mp_t(st, MP_STR_MODAL_UPD_DL_PROG),
                  uv->available_version, pct,
                  (f64)uv->download_bytes / 1024.0, (f64)uv->download_total / 1024.0);
         st_text = st_dyn;
         st_col = th->text;
     } else if (uv->state == UPDATER_APPLYING) {
-        st_text = "Verifying Ed25519 + SHA-256 and staging update...";
+        st_text = mp_t(st, MP_STR_MODAL_UPD_APPLYING);
         st_col = th->text;
     } else if (uv->state == UPDATER_READY_RESTART) {
-        cstr_fmt(st_dyn, sizeof(st_dyn), "v%s verified and staged \xe2\x80\x94 restart to apply.",
+        cstr_fmt(st_dyn, sizeof(st_dyn), mp_t(st, MP_STR_MODAL_UPD_READY_MSG),
                  uv->available_version);
         st_text = st_dyn;
         st_col = th->ok;
     } else if (uv->state == UPDATER_ERROR) {
-        st_text = uv->error[0] ? uv->error : "Update check failed.";
+        st_text = uv->error[0] ? uv->error : mp_t(st, MP_STR_MODAL_UPD_FAILED);
         st_col = th->err;
     }
 
@@ -2241,7 +2248,7 @@ internal void mp_draw_updater_modal(App *app, AppState *st) {
 
     if (uv->notes[0] && (uv->state == UPDATER_AVAILABLE || uv->state == UPDATER_DOWNLOADING ||
                          uv->state == UPDATER_READY_RESTART)) {
-        UIWidget *n_lbl = ui_label(app, "mp_upd_notes", "Notes: %s", uv->notes);
+        UIWidget *n_lbl = ui_label(app, "mp_upd_notes", mp_t(st, MP_STR_MODAL_UPD_NOTES), uv->notes);
         n_lbl->width = ui_fill();
         n_lbl->font_px = 12.5f;
         n_lbl->color = th->text_muted;
@@ -2251,8 +2258,8 @@ internal void mp_draw_updater_modal(App *app, AppState *st) {
     /* Editable Feed URL override (blank uses baked default GitHub Releases feed). */
     UIWidget *ulbl = ui_label(app, "mp_upd_url_lbl", "%s",
         uv->fallback_url[0]
-            ? "Custom Update Server Override (leave blank for default GitHub Releases):"
-            : "Update Server Address or URL (paste IP:PORT, hostname, or full URL):");
+            ? mp_t(st, MP_STR_MODAL_UPD_URL_OVR)
+            : mp_t(st, MP_STR_MODAL_UPD_URL_DIRECT));
     ulbl->width = ui_fill();
     ulbl->flags |= UI_ELLIPSIS;
     ulbl->font_px = 12.0f;
@@ -2270,7 +2277,7 @@ internal void mp_draw_updater_modal(App *app, AppState *st) {
         utb->font_px = 12.5f;
 
         if (st->upd_url_buf[0] || uv->feed_url[0]) {
-            UIWidget *clb = ui_button(app, "mp_upd_clear_url", "Clear");
+            UIWidget *clb = ui_button(app, "mp_upd_clear_url", "%s", mp_t(st, MP_STR_BTN_CLEAR));
             ui_apply_role(clb, UI_ROLE_SECONDARY);
             clb->height = ui_px(26);
             if (ui_clicked(app, clb)) {
@@ -2280,7 +2287,7 @@ internal void mp_draw_updater_modal(App *app, AppState *st) {
             }
         }
 
-        UIWidget *svb = ui_button(app, "mp_upd_save_url", "Save");
+        UIWidget *svb = ui_button(app, "mp_upd_save_url", "%s", mp_t(st, MP_STR_BTN_SAVE));
         ui_apply_role(svb, UI_ROLE_SECONDARY);
         svb->height = ui_px(26);
         if (ui_clicked(app, svb)) {
@@ -2291,7 +2298,7 @@ internal void mp_draw_updater_modal(App *app, AppState *st) {
     ui_end(app);
 
     /* Optional Per-User Access Key (sent only to self-hosted server, never GitHub) */
-    UIWidget *klbl = ui_label(app, "mp_upd_tok_lbl", "Personal Access Key (optional; required for private servers):");
+    UIWidget *klbl = ui_label(app, "mp_upd_tok_lbl", "%s", mp_t(st, MP_STR_MODAL_UPD_TOK_LBL));
     klbl->width = ui_fill();
     klbl->flags |= UI_ELLIPSIS;
     klbl->font_px = 12.0f;
@@ -2309,7 +2316,7 @@ internal void mp_draw_updater_modal(App *app, AppState *st) {
         ktb->font_px = 12.5f;
 
         if (st->upd_tok_buf[0] || uv->access_token[0]) {
-            UIWidget *ctb = ui_button(app, "mp_upd_clear_tok", "Clear");
+            UIWidget *ctb = ui_button(app, "mp_upd_clear_tok", "%s", mp_t(st, MP_STR_BTN_CLEAR));
             ui_apply_role(ctb, UI_ROLE_SECONDARY);
             ctb->height = ui_px(26);
             if (ui_clicked(app, ctb)) {
@@ -2322,13 +2329,13 @@ internal void mp_draw_updater_modal(App *app, AppState *st) {
     ui_end(app);
 
     if (uv->active_source_url[0]) {
-        UIWidget *src_l = ui_label(app, "mp_upd_src", "Source: %s", uv->active_source_url);
+        UIWidget *src_l = ui_label(app, "mp_upd_src", mp_t(st, MP_STR_MODAL_UPD_SRC), uv->active_source_url);
         src_l->width = ui_fill();
         src_l->flags |= UI_MONO | UI_ELLIPSIS;
         src_l->font_px = 11.5f;
         src_l->color = th->text_dim;
     } else if (uv->fallback_url[0]) {
-        UIWidget *src_l = ui_label(app, "mp_upd_src", "Default: %s", uv->fallback_url);
+        UIWidget *src_l = ui_label(app, "mp_upd_src", mp_t(st, MP_STR_MODAL_UPD_DEF), uv->fallback_url);
         src_l->width = ui_fill();
         src_l->flags |= UI_MONO | UI_ELLIPSIS;
         src_l->font_px = 11.5f;
@@ -2337,7 +2344,7 @@ internal void mp_draw_updater_modal(App *app, AppState *st) {
 
     /* Auto-check toggle */
     b32 ac = uv->auto_check;
-    UIWidget *ac_cb = ui_checkbox(app, "mp_upd_auto_cb", &ac, "Check quietly on startup (at most once every 24h)");
+    UIWidget *ac_cb = ui_checkbox(app, "mp_upd_auto_cb", &ac, mp_t(st, MP_STR_MODAL_UPD_AUTO_CB));
     ac_cb->font_px = 12.5f;
     if (ac != uv->auto_check && u->set_auto_check) {
         u->set_auto_check(ac);
@@ -2417,13 +2424,13 @@ static const char *g_mp_def_tips[MEDIA_SF_MAX + 2];
 static char g_mp_def_refs[MEDIA_SF_MAX + 2][MEDIA_PATH_MAX];
 static char g_mp_sf_tip_scratch[640];
 
-internal const char *mp_sf_src_label(const MediaSoundFontEntry *e) {
-    if (!e) return "System";
-    if (e->missing) return "Missing";
-    if (e->source == MEDIA_SF_SRC_USER_ADDED) return "Added";
-    if (e->source == MEDIA_SF_SRC_MUSIC_DIR) return "Music Dir";
-    if (e->source == MEDIA_SF_SRC_USER_DIR) return "User";
-    return "System";
+internal const char *mp_sf_src_label(const AppState *st, const MediaSoundFontEntry *e) {
+    if (!e) return mp_t(st, MP_STR_SF_SRC_SYSTEM);
+    if (e->missing) return mp_t(st, MP_STR_SF_SRC_MISSING);
+    if (e->source == MEDIA_SF_SRC_USER_ADDED) return mp_t(st, MP_STR_SF_SRC_ADDED);
+    if (e->source == MEDIA_SF_SRC_MUSIC_DIR) return mp_t(st, MP_STR_SF_SRC_MUSIC_DIR);
+    if (e->source == MEDIA_SF_SRC_USER_DIR) return mp_t(st, MP_STR_SF_SRC_USER);
+    return mp_t(st, MP_STR_SF_SRC_SYSTEM);
 }
 
 internal b32 mp_path_eq(const char *a, const char *b) {
@@ -2453,23 +2460,22 @@ internal const MediaSoundFontEntry *mp_find_sf_entry(const MediaView *v, const c
     return NULL;
 }
 
-internal void mp_format_opl3_tooltip(const char *action_hint, char *out, usize cap) {
+internal void mp_format_opl3_tooltip(const AppState *st, const char *action_hint, char *out, usize cap) {
     if (!out || cap == 0u) return;
     StrBuf sb = sb_from_buf(out, (u64)cap);
-    sb_cstr(&sb, "OPL3 FM  \xc2\xb7  Built-in  \xc2\xb7  49.7 kHz\n"
-                 "Dual-operator Yamaha YMF262 FM synthesis (zero sample RAM)");
+    sb_cstr(&sb, mp_t(st, MP_STR_SF_TIP_OPL3_BODY));
     if (action_hint && action_hint[0]) {
         sb_char(&sb, '\n');
         sb_cstr(&sb, action_hint);
     }
 }
 
-internal void mp_format_sf_tooltip(const MediaSoundFontEntry *e, const char *action_hint,
+internal void mp_format_sf_tooltip(const AppState *st, const MediaSoundFontEntry *e, const char *action_hint,
                                    char *out, usize cap) {
     if (!out || cap == 0u) return;
     out[0] = '\0';
     if (!e) {
-        mp_format_opl3_tooltip(action_hint, out, cap);
+        mp_format_opl3_tooltip(st, action_hint, out, cap);
         return;
     }
 
@@ -2484,14 +2490,14 @@ internal void mp_format_sf_tooltip(const MediaSoundFontEntry *e, const char *act
         sb_cstr(&sb, vbuf);
     }
     if (!e->missing && e->preset_count > 0u) {
-        char pbuf[40];
-        cstr_fmt(pbuf, sizeof(pbuf), "  \xc2\xb7  %u preset%s",
-                 e->preset_count, (e->preset_count == 1u) ? "" : "s");
+        char pbuf[48];
+        MpStrId pid = (e->preset_count == 1u) ? MP_STR_SF_TIP_PRESET_ONE : MP_STR_SF_TIP_PRESET_MANY;
+        cstr_fmt(pbuf, sizeof(pbuf), mp_t(st, pid), e->preset_count);
         sb_cstr(&sb, pbuf);
     }
     sb_cstr(&sb, "  \xc2\xb7  ");
     if (e->missing) {
-        sb_cstr(&sb, "Missing");
+        sb_cstr(&sb, mp_t(st, MP_STR_SF_SRC_MISSING));
     } else {
         char sz_buf[24];
         mp_format_bytes_short(e->file_size, sz_buf, sizeof(sz_buf));
@@ -2499,11 +2505,11 @@ internal void mp_format_sf_tooltip(const MediaSoundFontEntry *e, const char *act
     }
 
     if (e->author[0]) {
-        sb_cstr(&sb, "\nAuthor: ");
+        sb_cstr(&sb, mp_t(st, MP_STR_SF_TIP_AUTHOR));
         sb_cstr(&sb, e->author);
     }
     if (e->comment[0]) {
-        sb_cstr(&sb, "\nNotes: ");
+        sb_cstr(&sb, mp_t(st, MP_STR_SF_TIP_NOTES));
         usize clen = (usize)cstr_len(e->comment);
         if (clen > 108u) {
             char note[112];
@@ -2523,12 +2529,12 @@ internal void mp_format_sf_tooltip(const MediaSoundFontEntry *e, const char *act
     }
 
     sb_char(&sb, '\n');
-    sb_cstr(&sb, mp_sf_src_label(e));
+    sb_cstr(&sb, mp_sf_src_label(st, e));
     sb_cstr(&sb, ": ");
     sb_cstr(&sb, e->path);
 
     if (e->missing) {
-        sb_cstr(&sb, "\nFile missing \xe2\x80\x94 move back or click Rescan to heal");
+        sb_cstr(&sb, mp_t(st, MP_STR_SF_TIP_MISSING_HEAL));
     } else if (action_hint && action_hint[0]) {
         sb_char(&sb, '\n');
         sb_cstr(&sb, action_hint);
@@ -2542,8 +2548,8 @@ internal void mp_draw_sf_picker_modal(App *app, AppState *st, const MediaAPI *m,
     i32 m_ctrl_h = 26;
     i32 m_row_h  = 24;
     i32 m_meta_h = 20;
-    i32 cancel_w = Max(64, (i32)(ui_measure_text_px(app, FONT_REGULAR, fpx, "Cancel", -1) + 20.0f));
-    i32 add_w    = Max(72, (i32)(ui_measure_text_px(app, FONT_REGULAR, fpx, "Add", -1) + 24.0f));
+    i32 cancel_w = Max(64, (i32)(ui_measure_text_px(app, FONT_REGULAR, fpx, mp_t(st, MP_STR_BTN_CANCEL), -1) + 20.0f));
+    i32 add_w    = Max(72, (i32)(ui_measure_text_px(app, FONT_REGULAR, fpx, mp_t(st, MP_STR_BTN_ADD), -1) + 24.0f));
 
     i32 sw = Max(480, app->input.screen_w);
     i32 sh = Max(360, app->input.screen_h);
@@ -2554,7 +2560,7 @@ internal void mp_draw_sf_picker_modal(App *app, AppState *st, const MediaAPI *m,
     i32 fh = Clamp(260, chrome_h + vis_rows * m_row_h, sh - 32);
 
     b32 modal_alive = 1;
-    if (!ui_modal_begin(app, "mp_m_sfpick", (f32)fw, (f32)fh, "Add MIDI SoundFont (.sf2 / .sf3)", &modal_alive)) {
+    if (!ui_modal_begin(app, "mp_m_sfpick", (f32)fw, (f32)fh, mp_t(st, MP_STR_MODAL_SF_PICKER_TITLE), &modal_alive)) {
         st->modal = st->sf_picker_return_modal;
         ui_focus(app, NULL);
         ui_pop_font_px(app);
@@ -2571,7 +2577,7 @@ internal void mp_draw_sf_picker_modal(App *app, AppState *st, const MediaAPI *m,
     ui_apply_role(up_btn, UI_ROLE_SECONDARY);
     up_btn->width = ui_px((f32)Max(32, m_ctrl_h + 6));
     up_btn->height = ui_px((f32)m_ctrl_h);
-    up_btn->tooltip = "Go to parent directory";
+    up_btn->tooltip = mp_t(st, MP_STR_TIP_PARENT_DIR);
     if (ui_clicked(app, up_btn)) {
         mp_parent_dir(st->picker_path, sizeof(st->picker_path));
         st->modal_choice = 0;
@@ -2600,10 +2606,10 @@ internal void mp_draw_sf_picker_modal(App *app, AppState *st, const MediaAPI *m,
 
     char info[160];
     if (v->browse_valid && v->browse_mode == MEDIA_BROWSE_SOUNDFONT) {
-        cstr_fmt(info, sizeof(info), "Ready to add SoundFont  (Enter to confirm)");
+        s8_copy_z(s8_from_cstr(mp_t(st, MP_STR_MODAL_SF_PICKER_READY)), info, sizeof(info));
     } else {
-        cstr_fmt(info, sizeof(info), "%u SoundFont%s in folder  \xc2\xb7  Click folder to browse or file to select",
-                 v->browse_audio_count, v->browse_audio_count == 1u ? "" : "s");
+        MpStrId sfid = (v->browse_audio_count == 1u) ? MP_STR_MODAL_SF_PICKER_ONE : MP_STR_MODAL_SF_PICKER_MANY;
+        cstr_fmt(info, sizeof(info), mp_t(st, sfid), v->browse_audio_count);
     }
     UIWidget *meta = ui_label(app, "mp_sfp_meta", "%s", info);
     meta->width = ui_fill();
@@ -2663,7 +2669,7 @@ internal void mp_draw_sf_picker_modal(App *app, AppState *st, const MediaAPI *m,
     list->gap = 0;
     ui_begin(app, list);
     if (count == 0) {
-        UIWidget *none = ui_label(app, "mp_sfp_none", "  No subfolders or .sf2/.sf3 files");
+        UIWidget *none = ui_label(app, "mp_sfp_none", "%s", mp_t(st, MP_STR_MODAL_SF_PICKER_NONE));
         none->width = ui_fill();
         none->height = ui_px((f32)m_row_h);
         none->color = th->text_dim;
@@ -2692,7 +2698,7 @@ internal void mp_draw_sf_picker_modal(App *app, AppState *st, const MediaAPI *m,
 
     b32 set_def = st->sf_picker_set_default;
     UIWidget *def_cb = ui_checkbox(app, "mp_sfp_def_cb", &set_def,
-                                   "Set as Global Default for all MIDI files");
+                                   mp_t(st, MP_STR_MODAL_SF_PICKER_SET_DEF));
     def_cb->font_px = 12.5f;
     st->sf_picker_set_default = set_def ? 1 : 0;
 
@@ -2706,13 +2712,14 @@ internal void mp_draw_sf_picker_modal(App *app, AppState *st, const MediaAPI *m,
     fsp->width = ui_fill();
     fsp->height = ui_px((f32)m_ctrl_h);
 
-    UIWidget *cancel_btn = ui_button(app, "mp_sfp_cancel", "Cancel");
+    UIWidget *cancel_btn = ui_button(app, "mp_sfp_cancel", "%s", mp_t(st, MP_STR_BTN_CANCEL));
     ui_apply_role(cancel_btn, UI_ROLE_SECONDARY);
     cancel_btn->width = ui_px((f32)cancel_w);
     cancel_btn->height = ui_px((f32)m_ctrl_h);
+    cancel_btn->tooltip = mp_t(st, MP_STR_TIP_CLOSE_DIALOG);
 
     b32 can_add = (v->browse_valid && v->browse_mode == MEDIA_BROWSE_SOUNDFONT) ? 1 : 0;
-    UIWidget *add_btn = ui_button(app, "mp_sfp_add", "Add");
+    UIWidget *add_btn = ui_button(app, "mp_sfp_add", "%s", mp_t(st, MP_STR_BTN_ADD));
     ui_apply_role(add_btn, UI_ROLE_PRIMARY);
     add_btn->width = ui_px((f32)add_w);
     add_btn->height = ui_px((f32)m_ctrl_h);
@@ -2787,16 +2794,16 @@ internal b32 mp_draw_soundfonts_modal(App *app, AppState *st, const MediaAPI *m,
     const MediaSoundFontEntry *auto_e = mp_find_sf_entry(v, v->sf_auto_path);
     b32 auto_is_opl3 = (auto_e == NULL) ? 1 : 0;
 
-    cstr_fmt(g_mp_def_lbl_buf[def_n], sizeof(g_mp_def_lbl_buf[def_n]), "Auto (%s)",
+    cstr_fmt(g_mp_def_lbl_buf[def_n], sizeof(g_mp_def_lbl_buf[def_n]), mp_t(st, MP_STR_SF_AUTO_FMT),
              v->sf_auto_name[0] ? v->sf_auto_name : "OPL3 FM");
     g_mp_def_lbls[def_n] = g_mp_def_lbl_buf[def_n];
     {
-        const char *auto_hint = "Auto-select highest-priority SoundFont found on this system";
+        const char *auto_hint = mp_t(st, MP_STR_SF_TIP_AUTO_HINT);
         if (auto_e) {
-            mp_format_sf_tooltip(auto_e, auto_hint,
+            mp_format_sf_tooltip(st, auto_e, auto_hint,
                                  g_mp_sf_tip_buf[def_n], sizeof(g_mp_sf_tip_buf[def_n]));
         } else {
-            mp_format_opl3_tooltip(auto_hint,
+            mp_format_opl3_tooltip(st, auto_hint,
                                    g_mp_sf_tip_buf[def_n], sizeof(g_mp_sf_tip_buf[def_n]));
         }
         g_mp_def_tips[def_n] = g_mp_sf_tip_buf[def_n];
@@ -2806,9 +2813,9 @@ internal b32 mp_draw_soundfonts_modal(App *app, AppState *st, const MediaAPI *m,
 
     b32 def_is_opl3_explicit = cstr_eq(v->sf_default_ref, MEDIA_SF_OPL3_REF);
     if (!auto_is_opl3 || def_is_opl3_explicit) {
-        s8_copy_z(s8_lit("OPL3 FM (Built-in)"), g_mp_def_lbl_buf[def_n], sizeof(g_mp_def_lbl_buf[def_n]));
+        s8_copy_z(s8_from_cstr(mp_t(st, MP_STR_SF_OPL3_BUILT_IN)), g_mp_def_lbl_buf[def_n], sizeof(g_mp_def_lbl_buf[def_n]));
         g_mp_def_lbls[def_n] = g_mp_def_lbl_buf[def_n];
-        mp_format_opl3_tooltip("Set built-in OPL3 FM synth as Global Default",
+        mp_format_opl3_tooltip(st, mp_t(st, MP_STR_SF_TIP_SET_OPL3_DEF),
                                g_mp_sf_tip_buf[def_n], sizeof(g_mp_sf_tip_buf[def_n]));
         g_mp_def_tips[def_n] = g_mp_sf_tip_buf[def_n];
         s8_copy_z(s8_lit(MEDIA_SF_OPL3_REF), g_mp_def_refs[def_n], sizeof(g_mp_def_refs[def_n]));
@@ -2821,12 +2828,12 @@ internal b32 mp_draw_soundfonts_modal(App *app, AppState *st, const MediaAPI *m,
         b32 is_explicit = (v->sf_default_ref[0] && cstr_eq(v->sf_default_ref, e->path)) ? 1 : 0;
         if (auto_e && cstr_eq(auto_e->path, e->path) && !is_explicit) continue;
         if (e->missing) {
-            cstr_fmt(g_mp_def_lbl_buf[def_n], sizeof(g_mp_def_lbl_buf[def_n]), "%s (missing)", e->name);
+            cstr_fmt(g_mp_def_lbl_buf[def_n], sizeof(g_mp_def_lbl_buf[def_n]), mp_t(st, MP_STR_SF_MISSING_FMT), e->name);
         } else {
             s8_copy_z(s8_from_cstr(e->name), g_mp_def_lbl_buf[def_n], sizeof(g_mp_def_lbl_buf[def_n]));
         }
         g_mp_def_lbls[def_n] = g_mp_def_lbl_buf[def_n];
-        mp_format_sf_tooltip(e, "Click to set as Global Default",
+        mp_format_sf_tooltip(st, e, mp_t(st, MP_STR_SF_TIP_SET_DEF),
                              g_mp_sf_tip_buf[def_n], sizeof(g_mp_sf_tip_buf[def_n]));
         g_mp_def_tips[def_n] = g_mp_sf_tip_buf[def_n];
         s8_copy_z(s8_from_cstr(e->path), g_mp_def_refs[def_n], sizeof(g_mp_def_refs[def_n]));
@@ -2840,7 +2847,7 @@ internal b32 mp_draw_soundfonts_modal(App *app, AppState *st, const MediaAPI *m,
     drow->gap = 8;
     ui_begin(app, drow);
     {
-        UIWidget *dlbl = ui_label(app, "mp_sfm_dlbl", "Global Default:");
+        UIWidget *dlbl = ui_label(app, "mp_sfm_dlbl", "%s", mp_t(st, MP_STR_MODAL_SF_DEFAULT_LBL));
         dlbl->height = ui_px(26);
         dlbl->color = th->text_muted;
 
@@ -2854,12 +2861,12 @@ internal b32 mp_draw_soundfonts_modal(App *app, AppState *st, const MediaAPI *m,
             const MediaSoundFontEntry *cur_e = (cur_ref && !cstr_eq(cur_ref, MEDIA_SF_OPL3_REF))
                                                    ? mp_find_sf_entry(v, cur_ref)
                                                    : NULL;
-            const char *dhint = "Default synth used for MIDI tracks without a per-song override";
+            const char *dhint = mp_t(st, MP_STR_SF_TIP_DEF_DESC);
             if (cur_e) {
-                mp_format_sf_tooltip(cur_e, dhint,
+                mp_format_sf_tooltip(st, cur_e, dhint,
                                      g_mp_sf_tip_scratch, sizeof(g_mp_sf_tip_scratch));
             } else {
-                mp_format_opl3_tooltip(dhint,
+                mp_format_opl3_tooltip(st, dhint,
                                        g_mp_sf_tip_scratch, sizeof(g_mp_sf_tip_scratch));
             }
             ui_tooltip(app, ddd, "%s", g_mp_sf_tip_scratch);
@@ -2881,10 +2888,10 @@ internal b32 mp_draw_soundfonts_modal(App *app, AppState *st, const MediaAPI *m,
         ui_begin(app, trow);
         {
             const char *eff_n = v->track_sf_effective_name[0] ? v->track_sf_effective_name : "OPL3 FM";
-            UIWidget *tlbl = ui_label(app, "mp_sfm_tlbl", "Active MIDI: %s  \xc2\xb7  %s%s",
+            UIWidget *tlbl = ui_label(app, "mp_sfm_tlbl", mp_t(st, MP_STR_MODAL_SF_ACTIVE_FMT),
                                       eff_n,
-                                      v->track_sf_is_override ? "Per-song override" : "Using Global Default",
-                                      v->track_sf_missing ? " (missing, using fallback)" : "");
+                                      v->track_sf_is_override ? mp_t(st, MP_STR_MODAL_SF_PER_SONG) : mp_t(st, MP_STR_MODAL_SF_USING_DEF),
+                                      v->track_sf_missing ? mp_t(st, MP_STR_MODAL_SF_FALLBACK_SUF) : "");
             tlbl->width = ui_fill();
             tlbl->height = ui_px(22);
             tlbl->font_px = 12.5f;
@@ -2892,7 +2899,7 @@ internal b32 mp_draw_soundfonts_modal(App *app, AppState *st, const MediaAPI *m,
             tlbl->color = v->track_sf_missing ? th->err : (v->track_sf_is_override ? th->ok : th->text_muted);
 
             if (v->track_sf_is_override) {
-                UIWidget *clr = ui_button(app, "mp_sfm_tclr", "Use Default");
+                UIWidget *clr = ui_button(app, "mp_sfm_tclr", "%s", mp_t(st, MP_STR_SF_USE_DEFAULT));
                 ui_apply_role(clr, UI_ROLE_QUIET);
                 clr->height = ui_px(22);
                 clr->font_px = 12.0f;
@@ -2927,7 +2934,7 @@ internal b32 mp_draw_soundfonts_modal(App *app, AppState *st, const MediaAPI *m,
         ftb->width = ui_fill();
         ftb->height = ui_px(24);
         ftb->font_px = 12.5f;
-        ftb->tooltip = "Filter SoundFonts by name, bank, author, or path  (Ctrl+F)";
+        ftb->tooltip = mp_t(st, MP_STR_SF_TIP_FILTER);
         if (st->sf_filter_focus_req) {
             ui_focus(app, ftb);
             st->sf_filter_focus_req = 0;
@@ -2937,7 +2944,7 @@ internal b32 mp_draw_soundfonts_modal(App *app, AppState *st, const MediaAPI *m,
             ui_apply_role(fclr, UI_ROLE_QUIET);
             fclr->width = ui_px(24);
             fclr->height = ui_px(24);
-            fclr->tooltip = "Clear SoundFont filter  (Esc)";
+            fclr->tooltip = mp_t(st, MP_STR_SF_TIP_FILTER_CLR);
             if (ui_clicked(app, fclr)) {
                 st->sf_filter_buf[0] = '\0';
                 st->sf_modal_scroll = 0;
@@ -2981,11 +2988,11 @@ internal b32 mp_draw_soundfonts_modal(App *app, AppState *st, const MediaAPI *m,
 
     char hdr_buf[160];
     if (sf_has_q) {
-        cstr_fmt(hdr_buf, sizeof(hdr_buf), "Matching SoundFonts (%d of %u)  \xc2\xb7  Ctrl+F to search",
+        cstr_fmt(hdr_buf, sizeof(hdr_buf), mp_t(st, MP_STR_MODAL_SF_HDR_MATCH),
                  sf_vis_n, v->sf_count);
     } else {
         cstr_fmt(hdr_buf, sizeof(hdr_buf),
-                 "SoundFonts (%u)  \xc2\xb7  Ctrl+F to search  \xc2\xb7  Drop .sf2 / .sf3 anytime",
+                 mp_t(st, MP_STR_MODAL_SF_HDR_ALL),
                  v->sf_count);
     }
     UIWidget *hdr = ui_label(app, "mp_sfm_hdr", "%s", hdr_buf);
@@ -3059,7 +3066,7 @@ internal b32 mp_draw_soundfonts_modal(App *app, AppState *st, const MediaAPI *m,
         empty->font_px = 12.5f;
         empty->color = th->text_muted;
     } else if (sf_vis_n == 0) {
-        UIWidget *empty = ui_label(app, "mp_sfm_empty", "%s: \"%s\"", mp_t(st, MP_STR_MODAL_SF_EMPTY), st->sf_filter_buf);
+        UIWidget *empty = ui_label(app, "mp_sfm_empty", mp_t(st, MP_STR_MODAL_SF_NO_MATCH), st->sf_filter_buf);
         empty->width = ui_fill();
         empty->height = ui_px(26);
         empty->font_px = 12.5f;
@@ -3083,7 +3090,7 @@ internal b32 mp_draw_soundfonts_modal(App *app, AppState *st, const MediaAPI *m,
             }
             ui_begin(app, row);
 
-            const char *src_lbl = mp_sf_src_label(e);
+            const char *src_lbl = mp_sf_src_label(st, e);
             char sz_buf[24];
             if (e->missing) s8_copy_z(s8_lit("--"), sz_buf, sizeof(sz_buf));
             else mp_format_bytes_short(e->file_size, sz_buf, sizeof(sz_buf));
@@ -3100,9 +3107,9 @@ internal b32 mp_draw_soundfonts_modal(App *app, AppState *st, const MediaAPI *m,
             btn->flags |= UI_ALIGN_LEFT | UI_ELLIPSIS;
             if (is_eff) btn->flags |= UI_BOLD;
             btn->color = e->missing ? th->err : (is_eff ? th->ok : th->text);
-            mp_format_sf_tooltip(e,
-                                 active_midi ? "Click to use for active MIDI track"
-                                             : "Click to set as Global Default",
+            mp_format_sf_tooltip(st, e,
+                                 active_midi ? mp_t(st, MP_STR_SF_TIP_USE_ACTIVE_MIDI)
+                                             : mp_t(st, MP_STR_SF_TIP_SET_DEF),
                                  g_mp_sf_tip_scratch, sizeof(g_mp_sf_tip_scratch));
             ui_tooltip(app, btn, "%s", g_mp_sf_tip_scratch);
             if (e->missing) btn->flags |= UI_DISABLED;
@@ -3135,7 +3142,7 @@ internal b32 mp_draw_soundfonts_modal(App *app, AppState *st, const MediaAPI *m,
             rm->height = ui_px(24);
             rm->color = th->text_dim;
             rm->color_hot = th->err;
-            rm->tooltip = "Remove SoundFont from list (file on disk is kept)\nCtrl+Z to undo";
+            rm->tooltip = mp_t(st, MP_STR_SF_TIP_REMOVE);
             if (ui_clicked(app, rm) && m->soundfont_remove) {
                 mp_record_media_undo(app, st);
                 m->soundfont_remove(e->path);
@@ -3171,7 +3178,7 @@ internal b32 mp_draw_soundfonts_modal(App *app, AppState *st, const MediaAPI *m,
         UIWidget *rsb = ui_button(app, "mp_sfm_rescan", "%s", mp_t(st, MP_STR_BTN_RESCAN));
         ui_apply_role(rsb, UI_ROLE_SECONDARY);
         rsb->height = ui_px(26);
-        rsb->tooltip = "Rescan system & user SoundFont directories and heal moved files";
+        rsb->tooltip = mp_t(st, MP_STR_SF_TIP_RESCAN);
         if (ui_clicked(app, rsb) && m->soundfont_rescan) {
             m->soundfont_rescan();
         }
@@ -3471,8 +3478,8 @@ internal void mp_format_expected_path(const MediaView *v, const MediaRow *row, c
 
 /* Concise Tufte multi-line hover tooltip: shows all 5 standard tags + custom/extended tags
  * on both Library and Playlist rows even when tag columns are hidden. */
-internal b32 mp_format_track_tooltip(const MediaView *v, const MediaRow *row, b32 always_show_name,
-                                     char *out, usize cap) {
+internal b32 mp_format_track_tooltip(const AppState *st, const MediaView *v, const MediaRow *row,
+                                     b32 always_show_name, char *out, usize cap) {
     if (!out || cap == 0u || !row) return 0;
     out[0] = '\0';
     b32 has_tags = mp_row_has_tags(row);
@@ -3482,7 +3489,7 @@ internal b32 mp_format_track_tooltip(const MediaView *v, const MediaRow *row, b3
     if (row->missing) {
         char exp_p[MEDIA_PATH_MAX];
         mp_format_expected_path(v, row, exp_p, sizeof(exp_p));
-        sb_cstr(&sb, "File not found\nExpected: ");
+        sb_cstr(&sb, mp_t(st, MP_STR_TIP_TRACK_MISSING_HDR));
         sb_cstr(&sb, exp_p);
     } else if (row->title[0]) {
         sb_cstr(&sb, row->title);
@@ -3497,13 +3504,13 @@ internal b32 mp_format_track_tooltip(const MediaView *v, const MediaRow *row, b3
         sb_char(&sb, '\n');
         b32 first = 1;
         if (row->artist[0]) {
-            sb_cstr(&sb, "Artist: ");
+            sb_cstr(&sb, mp_t(st, MP_STR_TIP_TRACK_ARTIST));
             sb_cstr(&sb, row->artist);
             first = 0;
         }
         if (row->album[0]) {
             if (!first) sb_cstr(&sb, "  \xc2\xb7  ");
-            sb_cstr(&sb, "Album: ");
+            sb_cstr(&sb, mp_t(st, MP_STR_TIP_TRACK_ALBUM));
             sb_cstr(&sb, row->album);
             if (row->year > 0u) {
                 char yb[12];
@@ -3513,14 +3520,14 @@ internal b32 mp_format_track_tooltip(const MediaView *v, const MediaRow *row, b3
             first = 0;
         } else if (row->year > 0u) {
             if (!first) sb_cstr(&sb, "  \xc2\xb7  ");
-            char yb[20];
-            cstr_fmt(yb, sizeof(yb), "Year: %u", (u32)row->year);
+            char yb[24];
+            cstr_fmt(yb, sizeof(yb), mp_t(st, MP_STR_TIP_TRACK_YEAR), (u32)row->year);
             sb_cstr(&sb, yb);
             first = 0;
         }
         if (row->genre[0]) {
             if (!first) sb_cstr(&sb, "  \xc2\xb7  ");
-            sb_cstr(&sb, "Genre: ");
+            sb_cstr(&sb, mp_t(st, MP_STR_TIP_TRACK_GENRE));
             sb_cstr(&sb, row->genre);
         }
     }
@@ -3555,13 +3562,13 @@ internal b32 mp_format_track_tooltip(const MediaView *v, const MediaRow *row, b3
         mp_format_time((f64)row->crop_start_sec, cs_s, sizeof(cs_s));
         f32 eff_end = (row->crop_end_sec > row->crop_start_sec + 0.05f) ? row->crop_end_sec : row->duration_sec;
         mp_format_time((f64)eff_end, ce_s, sizeof(ce_s));
-        sb_cstr(&sb, "\nCrop: ");
+        sb_cstr(&sb, mp_t(st, MP_STR_TIP_TRACK_CROP));
         sb_cstr(&sb, cs_s);
         sb_cstr(&sb, " \xe2\x80\x93 ");
         sb_cstr(&sb, ce_s);
     }
     if (row->is_external) {
-        sb_cstr(&sb, "\nAdded externally \xc2\xb7 click \xc3\x97 or press Delete to remove");
+        sb_cstr(&sb, mp_t(st, MP_STR_TIP_TRACK_EXTERNAL));
     }
     return out[0] != '\0' ? 1 : 0;
 }
@@ -3572,16 +3579,16 @@ internal void mp_draw_col_menu(App *app, AppState *st, const MediaAPI *m, const 
     const f32 menu_fpx = 13.0f;
     ui_push_font_px(app, menu_fpx);
 
-    static const struct { u32 bit; const char *key; const char *label; } STD_COLS[9] = {
-        { MEDIA_COL_FILENAME, "mp_cm_filename", "Filename"        },
-        { MEDIA_COL_TAG_NAME, "mp_cm_tag_name", "Name"            },
-        { MEDIA_COL_ARTIST,   "mp_cm_artist",   "Artist / Author" },
-        { MEDIA_COL_ALBUM,    "mp_cm_album",    "Album"           },
-        { MEDIA_COL_TITLE,    "mp_cm_title",    "Title"           },
-        { MEDIA_COL_GENRE,    "mp_cm_genre",    "Genre"           },
-        { MEDIA_COL_YEAR,     "mp_cm_year",     "Year"            },
-        { MEDIA_COL_LENGTH,   "mp_cm_len",      "Length"          },
-        { MEDIA_COL_DATE,     "mp_cm_date",     "Date"            },
+    static const struct { u32 bit; const char *key; MpStrId label_id; } STD_COLS[9] = {
+        { MEDIA_COL_FILENAME, "mp_cm_filename", MP_STR_COL_FILENAME      },
+        { MEDIA_COL_TAG_NAME, "mp_cm_tag_name", MP_STR_COL_NAME          },
+        { MEDIA_COL_ARTIST,   "mp_cm_artist",   MP_STR_COL_ARTIST_AUTHOR },
+        { MEDIA_COL_ALBUM,    "mp_cm_album",    MP_STR_COL_ALBUM         },
+        { MEDIA_COL_TITLE,    "mp_cm_title",    MP_STR_COL_TITLE         },
+        { MEDIA_COL_GENRE,    "mp_cm_genre",    MP_STR_COL_GENRE         },
+        { MEDIA_COL_YEAR,     "mp_cm_year",     MP_STR_COL_YEAR          },
+        { MEDIA_COL_LENGTH,   "mp_cm_len",      MP_STR_COL_LENGTH        },
+        { MEDIA_COL_DATE,     "mp_cm_date",     MP_STR_COL_DATE          },
     };
 
     i32 row_h = 24;
@@ -3609,9 +3616,13 @@ internal void mp_draw_col_menu(App *app, AppState *st, const MediaAPI *m, const 
     }
     i32 menu_h = pad_px * 2 + inner_h + 2;
 
-    f32 max_tw = ui_measure_text_px(app, FONT_REGULAR, menu_fpx, "Date shows: Modified", -1);
+    char dm_mod_buf[64], dm_add_buf[64];
+    cstr_fmt(dm_mod_buf, sizeof(dm_mod_buf), mp_t(st, MP_STR_COL_MENU_DATE_SHOWS), mp_t(st, MP_STR_COL_MODIFIED));
+    cstr_fmt(dm_add_buf, sizeof(dm_add_buf), mp_t(st, MP_STR_COL_MENU_DATE_SHOWS), mp_t(st, MP_STR_COL_ADDED));
+    f32 max_tw = Max(ui_measure_text_px(app, FONT_REGULAR, menu_fpx, dm_mod_buf, -1),
+                     ui_measure_text_px(app, FONT_REGULAR, menu_fpx, dm_add_buf, -1));
     for (i32 i = 0; i < 9; ++i) {
-        f32 tw = ui_measure_text_px(app, FONT_REGULAR, menu_fpx, STD_COLS[i].label, -1) + 22.0f;
+        f32 tw = ui_measure_text_px(app, FONT_REGULAR, menu_fpx, mp_t(st, STD_COLS[i].label_id), -1) + 22.0f;
         if (tw > max_tw) max_tw = tw;
     }
     for (i32 i = 0; i < custom_n; ++i) {
@@ -3653,12 +3664,12 @@ internal void mp_draw_col_menu(App *app, AppState *st, const MediaAPI *m, const 
     for (i32 i = 0; i < 9; ++i) {
         b32 on = (st->col_mask & STD_COLS[i].bit) != 0u;
         b32 prev = on;
-        UIWidget *cb = ui_checkbox(app, STD_COLS[i].key, &on, STD_COLS[i].label);
+        UIWidget *cb = ui_checkbox(app, STD_COLS[i].key, &on, mp_t(st, STD_COLS[i].label_id));
         cb->width = ui_fill();
         cb->height = ui_px((f32)row_h);
         cb->flags |= UI_ELLIPSIS;
         if (STD_COLS[i].bit == MEDIA_COL_TAG_NAME) {
-            cb->tooltip = "Tag-based Name (Title tag, falls back to Filename)";
+            cb->tooltip = mp_t(st, MP_STR_TIP_COL_TAG_NAME);
         }
         if (on != prev) {
             undo_push(app, &st->col_mask, sizeof(st->col_mask));
@@ -3672,8 +3683,8 @@ internal void mp_draw_col_menu(App *app, AppState *st, const MediaAPI *m, const 
         }
     }
 
-    UIWidget *dm_btn = ui_button(app, "mp_cm_dmode", "Date shows: %s",
-                                 st->date_mode ? "Modified" : "Added");
+    UIWidget *dm_btn = ui_button(app, "mp_cm_dmode", "%s",
+                                 st->date_mode ? dm_mod_buf : dm_add_buf);
     ui_apply_role(dm_btn, UI_ROLE_QUIET);
     dm_btn->width = ui_fill();
     dm_btn->height = ui_px((f32)row_h);
@@ -3696,7 +3707,7 @@ internal void mp_draw_col_menu(App *app, AppState *st, const MediaAPI *m, const 
 
     if (custom_n > 0) {
         ui_separator_h(app, "mp_cm_sep");
-        UIWidget *chdr = ui_label(app, "mp_cm_chdr", "Custom Tags");
+        UIWidget *chdr = ui_label(app, "mp_cm_chdr", "%s", mp_t(st, MP_STR_COL_MENU_CUSTOM_TAGS));
         chdr->width = ui_fill();
         chdr->height = ui_px((f32)chdr_h);
         chdr->pad_x = 4.0f;
@@ -3745,6 +3756,7 @@ void draw(App *app, AppState *st) {
     const MediaView *v = m ? m->view : NULL;
 
     if (!st->initialized) setup(app, st);
+    ui_widgets_set_close_tooltip(mp_t(st, MP_STR_TIP_MODAL_CLOSE));
     ui_set_root_padding(app, (f32)ROOT_PAD);
     if (st->split_ratio < 0.25f || st->split_ratio > 0.80f) st->split_ratio = 0.62f;
     st->col_mask &= MEDIA_COL_ALL_BITS;
@@ -3770,7 +3782,7 @@ void draw(App *app, AppState *st) {
         UIWidget *root = ui_column(app, "mp_offline");
         mp_style_box(root, 0, 0, 20.0f, th->canvas_bg);
         ui_begin(app, root);
-        UIWidget *lbl = ui_label(app, "mp_no_media", "Media service unavailable in this runtime.");
+        UIWidget *lbl = ui_label(app, "mp_no_media", "%s", mp_t(st, MP_STR_OFFLINE_MSG));
         lbl->color = th->text_muted;
         ui_end(app);
         return;
@@ -4261,7 +4273,7 @@ void draw(App *app, AppState *st) {
     lib_title->flags |= UI_BOLD | UI_ELLIPSIS;
     lib_title->color = th->text;
     if (src_is_lib) {
-        UIWidget *badge = ui_label(app, "mp_lib_badge", "LIBRARY");
+        UIWidget *badge = ui_label(app, "mp_lib_badge", "%s", mp_t(st, MP_STR_BADGE_LIBRARY));
         badge->height = ui_px((f32)title_ctrl_h);
         badge->flags |= UI_BOLD;
         badge->color = th->ok;
@@ -4290,7 +4302,7 @@ void draw(App *app, AppState *st) {
     prof_dd->background = th->panel_bg;
     prof_dd->border = th->seam;
     prof_dd->color = th->text_muted;
-    prof_dd->tooltip = "Column Profile\nHover to preview live · Click to apply · Right-click column headers to customize";
+    prof_dd->tooltip = mp_t(st, MP_STR_TIP_COL_PROFILE);
     if (modal_open) prof_dd->flags |= UI_DISABLED;
     ui_pop_font_px(app);
     if (!modal_open && prof_choice != st->col_profile_idx && prof_choice < MP_PROFILE_COUNT) {
@@ -4323,7 +4335,7 @@ void draw(App *app, AppState *st) {
     flt_box->background = th->sunken_bg;
     flt_box->border = th->border;
     flt_box->radius = 3.0f;
-    flt_box->tooltip = "Filter Tracks  (/ or Ctrl+F)\nSearch filename or tags: artist:\"joe hisaishi\", album:, title:, genre:, year:2000-2009, missing:artist, -negate, or custom key:value";
+    flt_box->tooltip = mp_t(st, MP_STR_TIP_FILTER);
     if (modal_open) flt_box->flags |= UI_DISABLED;
     if (!modal_open && st->filter_focus_req) {
         ui_focus(app, flt_box);
@@ -4334,7 +4346,7 @@ void draw(App *app, AppState *st) {
         if (m->set_filter) m->set_filter(st->filter_buf);
     }
     if (st->filter_buf[0]) {
-        UIWidget *clr_f = ui_icon_button(app, "mp_flt_clr", UI_ICON_CLOSE, UI_ROLE_SECONDARY, "Clear Filter");
+        UIWidget *clr_f = ui_icon_button(app, "mp_flt_clr", UI_ICON_CLOSE, UI_ROLE_SECONDARY, mp_t(st, MP_STR_TIP_CLEAR_FILTER));
         clr_f->width = ui_px((f32)title_ctrl_h);
         clr_f->height = ui_px((f32)title_ctrl_h);
         if (modal_open) clr_f->flags |= UI_DISABLED;
@@ -4476,14 +4488,14 @@ void draw(App *app, AppState *st) {
     const char *arrow = st->sort_desc ? " \xe2\x96\xbe" : " \xe2\x96\xb4";
     u32 date_sort_id = st->date_mode ? MEDIA_SORT_MODIFIED : MEDIA_SORT_CREATED;
     if (vis_count == 0) {
-        UIWidget *hempty = ui_button(app, "mp_sort_empty", "All columns hidden \xe2\x80\x94 click or right-click to show");
+        UIWidget *hempty = ui_button(app, "mp_sort_empty", "%s", mp_t(st, MP_STR_LIB_ALL_HIDDEN_HDR));
         ui_apply_role(hempty, UI_ROLE_QUIET);
         hempty->width = ui_px((f32)song_area_w);
         hempty->height = ui_px((f32)hdr_row_h);
         hempty->pad_x = 8.0f;
         hempty->flags |= UI_ALIGN_LEFT | UI_ELLIPSIS;
         hempty->color = th->text_dim;
-        hempty->tooltip = "Click or right-click to choose visible columns";
+        hempty->tooltip = mp_t(st, MP_STR_TIP_COL_EMPTY);
         if (modal_open) hempty->flags |= UI_DISABLED;
         UISignal esig = ui_signal(app, hempty);
         if (!modal_open && (esig.clicked || esig.right_clicked)) {
@@ -4496,7 +4508,7 @@ void draw(App *app, AppState *st) {
                 UIWidget *cdiv = ui_column(app, cd->div_key);
                 cdiv->width = ui_px((f32)COL_DIV_W);
                 cdiv->height = ui_px((f32)hdr_row_h);
-                cdiv->tooltip = "Drag to resize column";
+                cdiv->tooltip = mp_t(st, MP_STR_TIP_COL_RESIZE);
                 ui_custom_draw(app, cdiv, mp_draw_col_divider, &vis_div_hot[k], sizeof(vis_div_hot[k]));
             }
 
@@ -4515,7 +4527,7 @@ void draw(App *app, AppState *st) {
                 lbl = st->date_mode ? mp_t(st, MP_STR_COL_MODIFIED) : mp_t(st, MP_STR_COL_ADDED);
             } else if (cd->bit == MEDIA_COL_CUSTOM) {
                 mp_format_tag_key_label(st->custom_col_key, lbl_buf, sizeof(lbl_buf));
-                lbl = lbl_buf[0] ? lbl_buf : "Tag";
+                lbl = lbl_buf[0] ? lbl_buf : mp_t(st, MP_STR_COL_TAG_FALLBACK);
             }
             UIWidget *hb = ui_button(app, cd->hdr_key, "%s%s",
                                      lbl, (u32)st->sort_col == col_sort ? arrow : "");
@@ -4524,7 +4536,7 @@ void draw(App *app, AppState *st) {
             hb->height = ui_px((f32)hdr_row_h);
             hb->pad_x = (k == 0) ? 8.0f : (cd->is_mono ? 4.0f : 6.0f);
             hb->flags |= ((k == 0 || !cd->is_mono) ? UI_ALIGN_LEFT : 0u) | UI_ELLIPSIS;
-            ui_tooltip(app, hb, "Sort by %s\nRight-click to choose columns", lbl);
+            ui_tooltip(app, hb, mp_t(st, MP_STR_TIP_COL_SORT), lbl);
             if ((u32)st->sort_col == col_sort) hb->flags |= UI_BOLD;
             if (modal_open) hb->flags |= UI_DISABLED;
             UISignal hsig = ui_signal(app, hb);
@@ -4553,7 +4565,7 @@ void draw(App *app, AppState *st) {
     g_hdr->width = ui_px((f32)GUTTER_W);
     g_hdr->height = ui_px((f32)hdr_row_h);
     g_hdr->color = th->text_dim;
-    g_hdr->tooltip = "Transfer Gutter\nClick or drag down (or Shift+Click/Drag rows) to add tracks to Playlist";
+    g_hdr->tooltip = mp_t(st, MP_STR_TIP_TRANSFER_GUTTER);
 
     UIWidget *g_gap_hdr = ui_column(app, "mp_g_gap_hdr");
     g_gap_hdr->width = ui_px((f32)GUTTER_SPLIT_GAP);
@@ -4610,8 +4622,7 @@ void draw(App *app, AppState *st) {
 
     i32 lib_rows_to_draw = 0;
     if (vis_count == 0) {
-        UIWidget *hid = ui_label(app, "mp_lib_hidden",
-            "  All columns hidden. Click the header or choose a column profile to show tracks.");
+        UIWidget *hid = ui_label(app, "mp_lib_hidden", "%s", mp_t(st, MP_STR_LIB_ALL_HIDDEN_MSG));
         hid->width = ui_fill();
         hid->height = ui_px((f32)(list_row_h + 4));
         hid->flags |= UI_ELLIPSIS;
@@ -4623,9 +4634,9 @@ void draw(App *app, AppState *st) {
         err->flags |= UI_ELLIPSIS;
         err->color = th->err;
     } else if (v->filtered_tracks == 0) {
-        UIWidget *emp = ui_label(app, "mp_lib_empty",
-            v->scan_busy ? "  Scanning music directory..."
-                         : "  No audio files found. Open a folder (Ctrl+O).");
+        UIWidget *emp = ui_label(app, "mp_lib_empty", "%s",
+            v->scan_busy ? mp_t(st, MP_STR_LIB_SCAN_EMPTY_HINT)
+                         : mp_t(st, MP_STR_LIB_EMPTY_HINT));
         emp->width = ui_fill();
         emp->height = ui_px((f32)(list_row_h + 4));
         emp->flags |= UI_ELLIPSIS;
@@ -4666,7 +4677,7 @@ void draw(App *app, AppState *st) {
 
             char tip_buf[512];
             b32 always_tip = ((live_col_mask & MEDIA_COL_FILENAME) == 0u);
-            b32 has_tip = mp_format_track_tooltip(v, row, always_tip, tip_buf, sizeof(tip_buf));
+            b32 has_tip = mp_format_track_tooltip(st, v, row, always_tip, tip_buf, sizeof(tip_buf));
 
             b32 any_cell_pressed = 0;
             b32 any_cell_hovered = 0;
@@ -4706,7 +4717,7 @@ void draw(App *app, AppState *st) {
                         mp_lookup_extra_tag(row->extra_tags, st->custom_col_key, cell_buf, sizeof(cell_buf));
                     } else if (cd->bit == MEDIA_COL_LENGTH) {
                         if (row->missing) {
-                            s8_copy_z(s8_lit("missing"), cell_buf, sizeof(cell_buf));
+                            s8_copy_z(s8_from_cstr(mp_t(st, MP_STR_MISSING_TAG)), cell_buf, sizeof(cell_buf));
                         } else if (row->duration_sec <= 0.0f && v->scan_busy) {
                             s8_copy_z(s8_lit("--:--"), cell_buf, sizeof(cell_buf));
                         } else {
@@ -4870,7 +4881,7 @@ void draw(App *app, AppState *st) {
                 xbtn->padding = 0.0f;
                 xbtn->color = th->text_dim;
                 xbtn->color_hot = th->err;
-                xbtn->tooltip = "Remove added song from library (file on disk is kept)\nCtrl+Z to undo";
+                xbtn->tooltip = mp_t(st, MP_STR_TIP_EXT_REMOVE);
                 if (modal_open) xbtn->flags |= UI_DISABLED;
                 if (!modal_open && ui_clicked(app, xbtn) && m->remove_external_lib_row) {
                     mp_record_media_undo(app, st);
@@ -4893,10 +4904,10 @@ void draw(App *app, AppState *st) {
                                        row->in_playlist ? UI_ICON_CHECK : UI_ICON_ARROW_RIGHT,
                                        UI_ROLE_QUIET,
                                        row->missing
-                                           ? "File not found on disk"
+                                           ? mp_t(st, MP_STR_TIP_ROW_MISSING_DISK)
                                            : row->in_playlist
-                                               ? "In Playlist"
-                                               : "Add to Playlist\nClick or drag down to paint multiple tracks");
+                                               ? mp_t(st, MP_STR_TIP_ROW_IN_PLAYLIST)
+                                               : mp_t(st, MP_STR_TIP_ROW_ADD_PL));
         gut->width = ui_px((f32)GUTTER_W);
         gut->height = ui_px((f32)list_row_h);
         gut->padding = 0.0f;
@@ -4983,7 +4994,7 @@ void draw(App *app, AppState *st) {
                  pl_name, v->playlist_count, pl_dur_s);
     }
     UIWidget *pl_title = ui_label(app, "mp_pl_t", "%s", pl_hdr_buf);
-    pl_title->tooltip = "Playlist\nDrop a folder or audio files here to add them directly";
+    pl_title->tooltip = mp_t(st, MP_STR_TIP_PL_HEADER);
     pl_title->width = ui_fill();
     pl_title->height = ui_px((f32)title_ctrl_h);
     pl_title->pad_x = 4.0f;
@@ -4991,7 +5002,7 @@ void draw(App *app, AppState *st) {
     pl_title->color = th->text;
 
     if (src_is_pl) {
-        UIWidget *pbadge = ui_label(app, "mp_pl_badge", "PLAYLIST");
+        UIWidget *pbadge = ui_label(app, "mp_pl_badge", "%s", mp_t(st, MP_STR_BADGE_PLAYLIST));
         pbadge->height = ui_px((f32)title_ctrl_h);
         pbadge->flags |= UI_BOLD;
         pbadge->color = th->ok;
@@ -5004,7 +5015,7 @@ void draw(App *app, AppState *st) {
     pl_clr->width = ui_px(Max(48.0f, clr_w));
     pl_clr->height = ui_px((f32)title_ctrl_h);
     pl_clr->flags |= UI_ELLIPSIS;
-    pl_clr->tooltip = "Clear Playlist\nRemove all tracks (Ctrl+Z to undo)";
+    pl_clr->tooltip = mp_t(st, MP_STR_TIP_PL_CLEAR);
     if (v->playlist_count == 0 || modal_open) pl_clr->flags |= UI_DISABLED;
     if (!modal_open && v->playlist_count > 0 && ui_clicked(app, pl_clr) && m->playlist_clear) {
         mp_record_media_undo(app, st);
@@ -5051,7 +5062,7 @@ void draw(App *app, AppState *st) {
     pc_rm->width = ui_px((f32)GUTTER_W);
     pc_rm->height = ui_px((f32)hdr_row_h);
     pc_rm->color = th->text_dim;
-    pc_rm->tooltip = "Remove Gutter\nClick or drag down (or Shift+Click/Drag rows) to remove tracks";
+    pc_rm->tooltip = mp_t(st, MP_STR_TIP_PL_RM_GUTTER);
 
     UIWidget *pc_trk = ui_label(app, "mp_pc_trk", "%s", mp_t(st, MP_STR_COL_TRACK));
     pc_trk->width = ui_px((f32)pl_name_w);
@@ -5063,7 +5074,7 @@ void draw(App *app, AppState *st) {
     UIWidget *cdiv_pl_len = ui_column(app, "mp_cdiv_pl_len");
     cdiv_pl_len->width = ui_px((f32)COL_DIV_W);
     cdiv_pl_len->height = ui_px((f32)hdr_row_h);
-    cdiv_pl_len->tooltip = "Drag to resize Track / Length columns";
+    cdiv_pl_len->tooltip = mp_t(st, MP_STR_TIP_PL_COL_RESIZE);
     ui_custom_draw(app, cdiv_pl_len, mp_draw_col_divider, &cdiv_pl_len_hot, sizeof(cdiv_pl_len_hot));
 
     UIWidget *pc_len = ui_label(app, "mp_pc_len", "%s", mp_t(st, MP_STR_COL_LENGTH));
@@ -5163,7 +5174,7 @@ void draw(App *app, AppState *st) {
             char xk[32];
             cstr_fmt(xk, sizeof(xk), "px_%d", r);
             UIWidget *rm = ui_icon_button(app, xk, UI_ICON_CLOSE, UI_ROLE_QUIET,
-                                          "Remove from Playlist\nClick or drag down to paint-remove multiple tracks");
+                                          mp_t(st, MP_STR_TIP_PL_ROW_RM));
             rm->width = ui_px((f32)GUTTER_W);
             rm->height = ui_px((f32)list_row_h);
             rm->padding = 0.0f;
@@ -5184,7 +5195,7 @@ void draw(App *app, AppState *st) {
             DrawColor miss_tag_fg = th->err;
 
             char pl_tip[512];
-            b32 has_pl_tip = mp_format_track_tooltip(v, row, 0, pl_tip, sizeof(pl_tip));
+            b32 has_pl_tip = mp_format_track_tooltip(st, v, row, 0, pl_tip, sizeof(pl_tip));
             char nk[32];
             cstr_fmt(nk, sizeof(nk), "pn_%d", r);
             UIWidget *nb = ui_button(app, nk, "%s%s",
@@ -5216,7 +5227,7 @@ void draw(App *app, AppState *st) {
 
             char lbuf[24];
             if (row->missing) {
-                s8_copy_z(s8_lit("missing"), lbuf, sizeof(lbuf));
+                s8_copy_z(s8_from_cstr(mp_t(st, MP_STR_MISSING_TAG)), lbuf, sizeof(lbuf));
             } else {
                 mp_format_time((f64)mp_row_effective_dur(row), lbuf, sizeof(lbuf));
             }
@@ -5304,8 +5315,8 @@ void draw(App *app, AppState *st) {
             s8_copy_z(s8_from_cstr(v->error_text), nmsg, sizeof(nmsg));
         } else {
             u32 miss_n = Max(v->missing_tracks, v->playlist_missing);
-            cstr_fmt(nmsg, sizeof(nmsg), "%u song%s not found at expected path",
-                     miss_n, miss_n == 1u ? "" : "s");
+            MpStrId mid = (miss_n == 1u) ? MP_STR_NOTICE_MISSING_ONE : MP_STR_NOTICE_MISSING_MANY;
+            cstr_fmt(nmsg, sizeof(nmsg), mp_t(st, mid), miss_n);
         }
         UIWidget *nlbl = ui_label(app, "mp_notice_lbl", "%s", nmsg);
         nlbl->width = ui_fill();
@@ -5320,7 +5331,7 @@ void draw(App *app, AppState *st) {
         ui_apply_role(btn_rs, UI_ROLE_SECONDARY);
         btn_rs->width = ui_px((f32)rescan_w);
         btn_rs->height = ui_px((f32)(notice_bar_h - 6));
-        btn_rs->tooltip = "Rescan music folder to re-check files on disk";
+        btn_rs->tooltip = mp_t(st, MP_STR_TIP_NOTICE_RESCAN);
         if (modal_open) btn_rs->flags |= UI_DISABLED;
         if (!modal_open && ui_clicked(app, btn_rs) && m->rescan) {
             m->rescan();
@@ -5334,7 +5345,7 @@ void draw(App *app, AppState *st) {
             ui_apply_role(btn_pr, UI_ROLE_DANGER);
             btn_pr->width = ui_px((f32)prune_w);
             btn_pr->height = ui_px((f32)(notice_bar_h - 6));
-            btn_pr->tooltip = "Remove missing entries from Library and Playlist";
+            btn_pr->tooltip = mp_t(st, MP_STR_TIP_NOTICE_PRUNE);
             if (modal_open) btn_pr->flags |= UI_DISABLED;
             if (!modal_open && ui_clicked(app, btn_pr) && m->prune_missing) {
                 mp_record_media_undo(app, st);
@@ -5523,7 +5534,7 @@ void draw(App *app, AppState *st) {
     ui_begin(app, trans);
 
     UIWidget *btn_start = ui_icon_button(app, "mp_to_start", UI_ICON_SKIP_PREV, UI_ROLE_SECONDARY,
-                                         "Previous / Restart  (Shift+P)");
+                                         mp_t(st, MP_STR_TIP_TO_START));
     btn_start->width = ui_px((f32)ico_btn_w);
     btn_start->height = ui_px((f32)ctrl_h);
     if (!v->has_track || modal_open) btn_start->flags |= UI_DISABLED;
@@ -5537,7 +5548,7 @@ void draw(App *app, AppState *st) {
     btn_back5->width = ui_px(Max(34.0f, back5_tw));
     btn_back5->height = ui_px((f32)ctrl_h);
     btn_back5->flags |= UI_ELLIPSIS;
-    btn_back5->tooltip = "Seek Backward 5s  (Left \xc2\xb7 J for -10s)";
+    btn_back5->tooltip = mp_t(st, MP_STR_TIP_BACK5);
     if (!v->has_track || modal_open) btn_back5->flags |= UI_DISABLED;
     if (!modal_open && v->has_track && ui_clicked(app, btn_back5)) {
         mp_dispatch_action(app, st, m, v, MP_ACT_SEEK_REL, -5, &act_env);
@@ -5561,14 +5572,14 @@ void draw(App *app, AppState *st) {
     btn_fwd5->width = ui_px(Max(34.0f, fwd5_tw));
     btn_fwd5->height = ui_px((f32)ctrl_h);
     btn_fwd5->flags |= UI_ELLIPSIS;
-    btn_fwd5->tooltip = "Seek Forward 5s  (Right \xc2\xb7 L for +10s)";
+    btn_fwd5->tooltip = mp_t(st, MP_STR_TIP_FWD5);
     if (!v->has_track || modal_open) btn_fwd5->flags |= UI_DISABLED;
     if (!modal_open && v->has_track && ui_clicked(app, btn_fwd5)) {
         mp_dispatch_action(app, st, m, v, MP_ACT_SEEK_REL, +5, &act_env);
     }
 
     UIWidget *btn_end = ui_icon_button(app, "mp_to_end", UI_ICON_SKIP_NEXT, UI_ROLE_SECONDARY,
-                                       "Next Track  (Shift+N)");
+                                       mp_t(st, MP_STR_TIP_TO_END));
     btn_end->width = ui_px((f32)ico_btn_w);
     btn_end->height = ui_px((f32)ctrl_h);
     if (!v->has_track || modal_open) btn_end->flags |= UI_DISABLED;
@@ -5578,15 +5589,15 @@ void draw(App *app, AppState *st) {
 
     ui_separator_v(app, "mp_tsep1", (f32)ctrl_h);
 
-    static const char *const LOOP_TIPS[3] = {
-        "Repeat: Off  (R)",
-        "Repeat: All  (R)",
-        "Repeat: One  (R)"
+    const char *loop_tips[3] = {
+        mp_t(st, MP_STR_TIP_LOOP_OFF),
+        mp_t(st, MP_STR_TIP_LOOP_ALL),
+        mp_t(st, MP_STR_TIP_LOOP_ONE),
     };
     UIWidget *btn_loop = ui_icon_toggle_button(app, "mp_loop",
                                                (st->loop_mode == MEDIA_LOOP_ONE) ? UI_ICON_REPEAT_ONE : UI_ICON_REPEAT,
                                                st->loop_mode != MEDIA_LOOP_OFF,
-                                               LOOP_TIPS[Clamp(0, st->loop_mode, 2)]);
+                                               loop_tips[Clamp(0, st->loop_mode, 2)]);
     btn_loop->width = ui_px((f32)ico_btn_w);
     btn_loop->height = ui_px((f32)ctrl_h);
     if (modal_open) btn_loop->flags |= UI_DISABLED;
@@ -5594,7 +5605,7 @@ void draw(App *app, AppState *st) {
 
     UIWidget *btn_shuf = ui_icon_toggle_button(app, "mp_shuffle", UI_ICON_SHUFFLE,
                                                st->shuffle != 0,
-                                               st->shuffle ? "Shuffle: On  (S)" : "Shuffle: Off  (S)");
+                                               st->shuffle ? mp_t(st, MP_STR_TIP_SHUFFLE_ON) : mp_t(st, MP_STR_TIP_SHUFFLE_OFF));
     btn_shuf->width = ui_px((f32)ico_btn_w);
     btn_shuf->height = ui_px((f32)ctrl_h);
     if (modal_open) btn_shuf->flags |= UI_DISABLED;
@@ -5618,8 +5629,8 @@ void draw(App *app, AppState *st) {
         btn_norm->color_hot = th->text;
     }
     btn_norm->tooltip = st->normalize
-        ? "Loudness Normalize: On\nReplayGain-style level matching across tracks"
-        : "Loudness Normalize: Off\nReplayGain-style level matching across tracks";
+        ? mp_t(st, MP_STR_TIP_NORM_ON)
+        : mp_t(st, MP_STR_TIP_NORM_OFF);
     if (modal_open) btn_norm->flags |= UI_DISABLED;
     if (!modal_open && ui_clicked(app, btn_norm)) mp_dispatch_action(app, st, m, v, MP_ACT_NORMALIZE, 0, &act_env);
 
@@ -5640,16 +5651,16 @@ void draw(App *app, AppState *st) {
         }
         b32 g_is_opl3 = (ge == NULL) ? 1 : 0;
 
-        cstr_fmt(g_mp_sf_lbl_buf[sf_n], sizeof(g_mp_sf_lbl_buf[sf_n]), "Default (%s)",
+        cstr_fmt(g_mp_sf_lbl_buf[sf_n], sizeof(g_mp_sf_lbl_buf[sf_n]), mp_t(st, MP_STR_SF_DEFAULT_FMT),
                  v->sf_global_resolved_name[0] ? v->sf_global_resolved_name : "OPL3 FM");
         g_mp_sf_lbls[sf_n] = g_mp_sf_lbl_buf[sf_n];
         {
-            const char *ghint = "Use Global Default for this song";
+            const char *ghint = mp_t(st, MP_STR_SF_TIP_USE_GLOBAL);
             if (ge) {
-                mp_format_sf_tooltip(ge, ghint,
+                mp_format_sf_tooltip(st, ge, ghint,
                                      g_mp_sf_tip_buf[sf_n], sizeof(g_mp_sf_tip_buf[sf_n]));
             } else {
-                mp_format_opl3_tooltip(ghint,
+                mp_format_opl3_tooltip(st, ghint,
                                        g_mp_sf_tip_buf[sf_n], sizeof(g_mp_sf_tip_buf[sf_n]));
             }
             g_mp_sf_tips[sf_n] = g_mp_sf_tip_buf[sf_n];
@@ -5659,9 +5670,9 @@ void draw(App *app, AppState *st) {
 
         b32 ovr_is_opl3 = (v->track_sf_is_override && cstr_eq(v->track_sf_override_ref, MEDIA_SF_OPL3_REF)) ? 1 : 0;
         if (!g_is_opl3) {
-            s8_copy_z(s8_lit("OPL3 FM (Built-in)"), g_mp_sf_lbl_buf[sf_n], sizeof(g_mp_sf_lbl_buf[sf_n]));
+            s8_copy_z(s8_from_cstr(mp_t(st, MP_STR_SF_OPL3_BUILT_IN)), g_mp_sf_lbl_buf[sf_n], sizeof(g_mp_sf_lbl_buf[sf_n]));
             g_mp_sf_lbls[sf_n] = g_mp_sf_lbl_buf[sf_n];
-            mp_format_opl3_tooltip("Click to use built-in OPL3 FM for this song",
+            mp_format_opl3_tooltip(st, mp_t(st, MP_STR_SF_TIP_USE_OPL3_SONG),
                                    g_mp_sf_tip_buf[sf_n], sizeof(g_mp_sf_tip_buf[sf_n]));
             g_mp_sf_tips[sf_n] = g_mp_sf_tip_buf[sf_n];
             s8_copy_z(s8_lit(MEDIA_SF_OPL3_REF), g_mp_sf_refs[sf_n], sizeof(g_mp_sf_refs[sf_n]));
@@ -5674,12 +5685,12 @@ void draw(App *app, AppState *st) {
             if (ge && mp_path_eq(ge->path, e->path)) continue;
             b32 is_ovr = (v->track_sf_is_override && mp_path_eq(v->track_sf_override_ref, e->path)) ? 1 : 0;
             if (e->missing) {
-                cstr_fmt(g_mp_sf_lbl_buf[sf_n], sizeof(g_mp_sf_lbl_buf[sf_n]), "%s (missing)", e->name);
+                cstr_fmt(g_mp_sf_lbl_buf[sf_n], sizeof(g_mp_sf_lbl_buf[sf_n]), mp_t(st, MP_STR_SF_MISSING_FMT), e->name);
             } else {
                 s8_copy_z(s8_from_cstr(e->name), g_mp_sf_lbl_buf[sf_n], sizeof(g_mp_sf_lbl_buf[sf_n]));
             }
             g_mp_sf_lbls[sf_n] = g_mp_sf_lbl_buf[sf_n];
-            mp_format_sf_tooltip(e, "Click to use for this song",
+            mp_format_sf_tooltip(st, e, mp_t(st, MP_STR_SF_TIP_USE_SONG),
                                  g_mp_sf_tip_buf[sf_n], sizeof(g_mp_sf_tip_buf[sf_n]));
             g_mp_sf_tips[sf_n] = g_mp_sf_tip_buf[sf_n];
             s8_copy_z(s8_from_cstr(e->path), g_mp_sf_refs[sf_n], sizeof(g_mp_sf_refs[sf_n]));
@@ -5688,9 +5699,9 @@ void draw(App *app, AppState *st) {
         }
 
         i32 add_idx = sf_n;
-        s8_copy_z(s8_lit("+ Add SoundFont..."), g_mp_sf_lbl_buf[sf_n], sizeof(g_mp_sf_lbl_buf[sf_n]));
+        s8_copy_z(s8_from_cstr(mp_t(st, MP_STR_SF_ADD_OPT)), g_mp_sf_lbl_buf[sf_n], sizeof(g_mp_sf_lbl_buf[sf_n]));
         g_mp_sf_lbls[sf_n] = g_mp_sf_lbl_buf[sf_n];
-        s8_copy_z(s8_lit("Browse for a .sf2 or .sf3 SoundFont file to add to the library"),
+        s8_copy_z(s8_from_cstr(mp_t(st, MP_STR_SF_TIP_BROWSE_ADD)),
                   g_mp_sf_tip_buf[sf_n], sizeof(g_mp_sf_tip_buf[sf_n]));
         g_mp_sf_tips[sf_n] = g_mp_sf_tip_buf[sf_n];
         g_mp_sf_refs[sf_n][0] = '\0';
@@ -5720,16 +5731,16 @@ void draw(App *app, AppState *st) {
         }
         {
             const MediaSoundFontEntry *eff_e = mp_find_sf_entry(v, v->track_sf_effective_path);
-            const char *thint = "Click to pick for this song \xc2\xb7 Right-click or Ctrl+P for Global Default";
+            const char *thint = mp_t(st, MP_STR_SF_TIP_PICK_HINT);
             if (eff_e) {
-                mp_format_sf_tooltip(eff_e, thint,
+                mp_format_sf_tooltip(st, eff_e, thint,
                                      g_mp_sf_tip_scratch, sizeof(g_mp_sf_tip_scratch));
             } else {
-                mp_format_opl3_tooltip(thint,
+                mp_format_opl3_tooltip(st, thint,
                                        g_mp_sf_tip_scratch, sizeof(g_mp_sf_tip_scratch));
             }
             if (v->track_sf_missing) {
-                ui_tooltip(app, sf_dd, "Chosen SoundFont missing \xe2\x80\x94 using fallback\n%s",
+                ui_tooltip(app, sf_dd, mp_t(st, MP_STR_SF_TIP_CHOSEN_MISSING),
                            g_mp_sf_tip_scratch);
             } else {
                 ui_tooltip(app, sf_dd, "%s", g_mp_sf_tip_scratch);
@@ -5766,13 +5777,14 @@ void draw(App *app, AppState *st) {
                                    (ge && mp_path_eq(ge->path, v->track_sf_override_ref)))) ? 1 : 0;
         if (v->track_sf_is_override && !ovr_matches_global && !v->track_sf_missing && win_w >= 860) {
             ui_push_font_px(app, 12.0f);
-            f32 sd_w = ui_measure_text_px(app, FONT_REGULAR, 12.0f, "Set Default", -1) + 14.0f;
-            UIWidget *btn_sd = ui_button(app, "mp_sf_set_def", "Set Default");
+            const char *sd_lbl = mp_t(st, MP_STR_SF_SET_DEFAULT);
+            f32 sd_w = ui_measure_text_px(app, FONT_REGULAR, 12.0f, sd_lbl, -1) + 14.0f;
+            UIWidget *btn_sd = ui_button(app, "mp_sf_set_def", "%s", sd_lbl);
             ui_apply_role(btn_sd, UI_ROLE_QUIET);
             btn_sd->width = ui_px(Max(68.0f, sd_w));
             btn_sd->height = ui_px((f32)ctrl_h);
             btn_sd->color = th->text_muted;
-            btn_sd->tooltip = "Make this SoundFont the Global Default for all MIDI files";
+            btn_sd->tooltip = mp_t(st, MP_STR_SF_TIP_MAKE_DEFAULT);
             if (modal_open) btn_sd->flags |= UI_DISABLED;
             if (!modal_open && ui_clicked(app, btn_sd) && m->soundfont_set_default && m->soundfont_set_track) {
                 mp_record_media_undo(app, st);
@@ -5804,18 +5816,18 @@ void draw(App *app, AppState *st) {
 #endif
     if (uview && (uview->state == UPDATER_AVAILABLE || uview->state == UPDATER_DOWNLOADING ||
                   uview->state == UPDATER_READY_RESTART || uview->rolled_back)) {
-        char ulbl[40];
+        char ulbl[48];
         if (uview->state == UPDATER_READY_RESTART) {
-            cstr_fmt(ulbl, sizeof(ulbl), "Restart v%s", uview->available_version);
+            cstr_fmt(ulbl, sizeof(ulbl), mp_t(st, MP_STR_PILL_UPD_RESTART), uview->available_version);
         } else if (uview->state == UPDATER_DOWNLOADING) {
             i32 pct = uview->download_total > 0
                 ? (i32)((uview->download_bytes * 100u) / uview->download_total)
                 : 0;
-            cstr_fmt(ulbl, sizeof(ulbl), "Updating %d%%", pct);
+            cstr_fmt(ulbl, sizeof(ulbl), mp_t(st, MP_STR_PILL_UPD_DOWNLOADING), pct);
         } else if (uview->state == UPDATER_AVAILABLE) {
-            cstr_fmt(ulbl, sizeof(ulbl), "v%s ready", uview->available_version);
+            cstr_fmt(ulbl, sizeof(ulbl), mp_t(st, MP_STR_PILL_UPD_READY), uview->available_version);
         } else {
-            cstr_fmt(ulbl, sizeof(ulbl), "Rolled back");
+            s8_copy_z(s8_from_cstr(mp_t(st, MP_STR_PILL_UPD_ROLLED_BACK)), ulbl, sizeof(ulbl));
         }
         ui_push_font_px(app, 13.0f);
         UIWidget *upill = ui_button(app, "mp_upd_pill", "%s", ulbl);
@@ -5824,7 +5836,7 @@ void draw(App *app, AppState *st) {
         upill->color = (uview->state == UPDATER_READY_RESTART)
             ? th->text_on_accent
             : (uview->rolled_back ? th->warn : th->ok);
-        ui_tooltip(app, upill, "Music Player v%s — Software Update\nClick to view release notes, download, or apply", ver_str);
+        ui_tooltip(app, upill, mp_t(st, MP_STR_TIP_UPD_PILL), ver_str);
         if (modal_open) upill->flags |= UI_DISABLED;
         if (!modal_open && ui_clicked(app, upill)) {
             if (uview->state == UPDATER_READY_RESTART && uapi->apply_and_restart) {
@@ -5846,7 +5858,7 @@ void draw(App *app, AppState *st) {
         vbtn->flags |= UI_MONO | UI_ALIGN_CENTER | UI_ELLIPSIS;
         vbtn->color = th->text_dim;
         vbtn->color_hot = th->text_muted;
-        ui_tooltip(app, vbtn, "Music Player v%s\nClick to open Software Updates & Settings", ver_str);
+        ui_tooltip(app, vbtn, mp_t(st, MP_STR_TIP_VER_BTN), ver_str);
         if (modal_open) vbtn->flags |= UI_DISABLED;
         if (!modal_open && ui_clicked(app, vbtn)) {
             mp_dispatch_action(app, st, m, v, MP_ACT_OPEN_UPDATER, 0, &act_env);
@@ -5854,12 +5866,24 @@ void draw(App *app, AppState *st) {
         ui_pop_font_px(app);
     }
 
-    /* Live-preview Theme dropdown: pinned to 14px, previews all 4 Tufte presets live. */
+    /* Live-preview Theme dropdown: pinned to 14px, localized style names, previews all 4 Tufte presets live. */
     i32 prev_theme_preview = st->theme_preview;
-    f32 theme_dd_w = (win_w < 700) ? 92.0f : 118.0f;
+    const char *theme_labels[UI_THEME_COUNT] = {
+        mp_t(st, MP_STR_THEME_SLATE_DARK),
+        mp_t(st, MP_STR_THEME_PAPER_LIGHT),
+        mp_t(st, MP_STR_THEME_MIDNIGHT),
+        mp_t(st, MP_STR_THEME_HIGH_CONTRAST),
+    };
     ui_push_font_px(app, 14.0f);
+    i32 cur_th_lbl = Clamp(0, st->theme_preview, UI_THEME_COUNT - 1);
+    f32 theme_tw = ui_measure_text_px(app, FONT_REGULAR, 14.0f, theme_labels[cur_th_lbl], -1) + 32.0f;
+    f32 theme_dd_w = (win_w < 700) ? 92.0f : Clamp(118.0f, theme_tw, 148.0f);
     ui_push_size(app, ui_px(theme_dd_w), ui_px((f32)ctrl_h));
-    if (ui_theme_dropdown(app, "mp_theme_dd", &st->theme_idx, &st->theme_preview)) {
+    b32 theme_committed = 0;
+    UIWidget *theme_dd = ui_theme_dropdown_ex(app, "mp_theme_dd", &st->theme_idx, &st->theme_preview,
+                                              theme_labels, mp_t(st, MP_STR_TIP_THEME), &theme_committed);
+    if (theme_dd && modal_open) theme_dd->flags |= UI_DISABLED;
+    if (!modal_open && theme_committed) {
         if (m->set_theme_id) m->set_theme_id(st->theme_idx);
     }
     ui_pop_size(app);
@@ -5907,15 +5931,15 @@ void draw(App *app, AppState *st) {
     UIWidget *open_dir_btn = ui_icon_button(app, "mp_open_folder", UI_ICON_FOLDER, UI_ROLE_SECONDARY, NULL);
     open_dir_btn->width = ui_px((f32)ico_btn_w);
     open_dir_btn->height = ui_px((f32)ctrl_h);
-    ui_tooltip(app, open_dir_btn, "Open Music Folder  (Ctrl+O)\nDrop a folder on Library to switch, or on Playlist to add\nCurrent: %s",
-               v->music_dir[0] ? v->music_dir : "(none)");
+    ui_tooltip(app, open_dir_btn, mp_t(st, MP_STR_TIP_OPEN_FOLDER),
+               v->music_dir[0] ? v->music_dir : mp_t(st, MP_STR_NONE_PAREN));
     if (modal_open) open_dir_btn->flags |= UI_DISABLED;
     if (!modal_open && ui_clicked(app, open_dir_btn)) {
         mp_dispatch_action(app, st, m, v, MP_ACT_OPEN_FOLDER, 0, &act_env);
     }
 
     UIWidget *cmd_btn = ui_icon_button(app, "mp_cmd_btn", UI_ICON_COMMAND, UI_ROLE_SECONDARY,
-                                       "Command Palette  (Ctrl+P)\nSwitch folders, control playback, or sort");
+                                       mp_t(st, MP_STR_TIP_PALETTE));
     cmd_btn->width = ui_px((f32)ico_btn_w);
     cmd_btn->height = ui_px((f32)ctrl_h);
     if (modal_open) cmd_btn->flags |= UI_DISABLED;
@@ -5928,7 +5952,7 @@ void draw(App *app, AppState *st) {
     help_btn->width = ui_px((f32)ico_btn_w);
     help_btn->height = ui_px((f32)ctrl_h);
     help_btn->flags |= UI_BOLD | UI_ALIGN_CENTER;
-    help_btn->tooltip = "Quick Guide & Shortcuts  (F1 or ?)";
+    help_btn->tooltip = mp_t(st, MP_STR_TIP_HELP);
     if (modal_open) help_btn->flags |= UI_DISABLED;
     if (!modal_open && ui_clicked(app, help_btn)) {
         mp_dispatch_action(app, st, m, v, MP_ACT_OPEN_HELP, 0, &act_env);
@@ -5939,7 +5963,7 @@ void draw(App *app, AppState *st) {
     UIWidget *btn_mute = ui_icon_button(app, "mp_mute",
                                         st->muted ? UI_ICON_VOLUME_MUTE : UI_ICON_VOLUME,
                                         st->muted ? UI_ROLE_DANGER : UI_ROLE_SECONDARY,
-                                        NULL);
+                                        mp_t(st, MP_STR_TIP_MUTE));
     btn_mute->width = ui_px((f32)ico_btn_w);
     btn_mute->height = ui_px((f32)ctrl_h);
     if (modal_open) btn_mute->flags |= UI_DISABLED;
@@ -5996,6 +6020,7 @@ void draw(App *app, AppState *st) {
         wdata.drag_mode = st->drag_mode;
         wdata.hover_part = hover_part;
         wdata.wave_ready = v->wave_ready;
+        wdata.lang_idx = mp_live_lang(st);
         wdata.thresh_u8 = v->wave_thresh_u8;
         if (v->wave_ready) {
             MemoryCopy(wdata.peak, v->wave_peak, MEDIA_WAVE_BINS);
@@ -6131,7 +6156,7 @@ void draw(App *app, AppState *st) {
             s8_copy_z(s8_from_cstr(v->drag_hover_sf_samples[0]), sf_list, sizeof(sf_list));
         } else if (v->drag_hover_sf_sample_n >= 2u) {
             if (ns > 2u) {
-                cstr_fmt(sf_list, sizeof(sf_list), "%s, %s +%u%s more",
+                cstr_fmt(sf_list, sizeof(sf_list), mp_t(st, MP_STR_DROP_MORE_FMT),
                          v->drag_hover_sf_samples[0], v->drag_hover_sf_samples[1], ns - 2u, plus);
             } else {
                 cstr_fmt(sf_list, sizeof(sf_list), "%s, %s",
@@ -6153,113 +6178,115 @@ void draw(App *app, AppState *st) {
         }
 
         if (sf_only) {
-            s8_copy_z(s8_lit("SOUNDFONT"), dd.badge, sizeof(dd.badge));
-            if (ns == 1u) s8_copy_z(s8_lit("Add SoundFont"), dd.title, sizeof(dd.title));
-            else cstr_fmt(dd.title, sizeof(dd.title), "Add %u%s SoundFonts", ns, plus);
+            s8_copy_z(s8_from_cstr(mp_t(st, MP_STR_DROP_BADGE_SF)), dd.badge, sizeof(dd.badge));
+            if (ns == 1u) s8_copy_z(s8_from_cstr(mp_t(st, MP_STR_DROP_SF_ONE)), dd.title, sizeof(dd.title));
+            else cstr_fmt(dd.title, sizeof(dd.title), mp_t(st, MP_STR_DROP_SF_MANY), ns, plus);
             if (sf_list[0]) s8_copy_z(s8_from_cstr(sf_list), dd.line1, sizeof(dd.line1));
             if (v->has_track && v->track_format == MEDIA_FMT_MIDI) {
-                s8_copy_z(s8_lit("Activates immediately on the current MIDI track"), dd.line2, sizeof(dd.line2));
+                s8_copy_z(s8_from_cstr(mp_t(st, MP_STR_DROP_SF_ACTIVATE)), dd.line2, sizeof(dd.line2));
             } else {
-                s8_copy_z(s8_lit("Registers in the MIDI SoundFont picker"), dd.line2, sizeof(dd.line2));
+                s8_copy_z(s8_from_cstr(mp_t(st, MP_STR_DROP_SF_REGISTER)), dd.line2, sizeof(dd.line2));
             }
             if (ni > 0u) {
-                cstr_fmt(dd.line3, sizeof(dd.line3), "%u%s non-audio %s will be skipped",
-                         ni, plus, (ni == 1u && !v->drag_hover_capped) ? "file" : "files");
+                MpStrId skid = (ni == 1u && !v->drag_hover_capped) ? MP_STR_DROP_SKIP_ONE : MP_STR_DROP_SKIP_MANY;
+                cstr_fmt(dd.line3, sizeof(dd.line3), mp_t(st, skid), ni, plus);
             }
         } else if (none_ok) {
-            s8_copy_z(s8_lit("UNSUPPORTED"), dd.badge, sizeof(dd.badge));
-            s8_copy_z(s8_lit("No Supported Audio or SoundFont Files"), dd.title, sizeof(dd.title));
-            cstr_fmt(dd.line1, sizeof(dd.line1), "%u%s unsupported %s will be ignored",
-                     ni > 0u ? ni : v->drag_hover_items, plus,
-                     ((ni > 0u ? ni : v->drag_hover_items) == 1u && !v->drag_hover_capped) ? "file" : "files");
-            s8_copy_z(s8_lit("Supports MP3, FLAC, OGG, Opus, WAV, MIDI, M4A, WebM, SF2/SF3"),
-                      dd.line2, sizeof(dd.line2));
+            u32 n_ign = ni > 0u ? ni : v->drag_hover_items;
+            MpStrId uid = (n_ign == 1u && !v->drag_hover_capped) ? MP_STR_DROP_UNSUP_ONE : MP_STR_DROP_UNSUP_MANY;
+            s8_copy_z(s8_from_cstr(mp_t(st, MP_STR_DROP_BADGE_UNSUP)), dd.badge, sizeof(dd.badge));
+            s8_copy_z(s8_from_cstr(mp_t(st, MP_STR_DROP_UNSUP_TITLE)), dd.title, sizeof(dd.title));
+            cstr_fmt(dd.line1, sizeof(dd.line1), mp_t(st, uid), n_ign, plus);
+            s8_copy_z(s8_from_cstr(mp_t(st, MP_STR_DROP_UNSUP_FMTS)), dd.line2, sizeof(dd.line2));
         } else if (!known) {
-            s8_copy_z(on_pl ? s8_lit("PLAYLIST") : s8_lit("LIBRARY"), dd.badge, sizeof(dd.badge));
+            s8_copy_z(s8_from_cstr(mp_t(st, on_pl ? MP_STR_BADGE_PLAYLIST : MP_STR_BADGE_LIBRARY)), dd.badge, sizeof(dd.badge));
             if (on_pl) {
-                s8_copy_z(s8_lit("Queue Folders or Songs in Playlist"), dd.title, sizeof(dd.title));
-                s8_copy_z(s8_lit("Audio files are queued; SoundFonts (.sf2/.sf3) are added"), dd.line1, sizeof(dd.line1));
-                s8_copy_z(s8_lit("Non-audio files are skipped automatically"), dd.line2, sizeof(dd.line2));
-                s8_copy_z(s8_lit("LIBRARY"), dd.other_title, sizeof(dd.other_title));
-                s8_copy_z(s8_lit("Drop here to switch folder or pin songs"), dd.other_hint, sizeof(dd.other_hint));
+                s8_copy_z(s8_from_cstr(mp_t(st, MP_STR_DROP_UNK_PL_TITLE)), dd.title, sizeof(dd.title));
+                s8_copy_z(s8_from_cstr(mp_t(st, MP_STR_DROP_UNK_PL_L1)), dd.line1, sizeof(dd.line1));
+                s8_copy_z(s8_from_cstr(mp_t(st, MP_STR_DROP_UNK_PL_L2)), dd.line2, sizeof(dd.line2));
+                s8_copy_z(s8_from_cstr(mp_t(st, MP_STR_BADGE_LIBRARY)), dd.other_title, sizeof(dd.other_title));
+                s8_copy_z(s8_from_cstr(mp_t(st, MP_STR_DROP_UNK_LIB_HINT)), dd.other_hint, sizeof(dd.other_hint));
             } else {
-                s8_copy_z(s8_lit("Switch Library Folder or Add Songs"), dd.title, sizeof(dd.title));
-                s8_copy_z(s8_lit("Folders switch your Library; loose songs pin alongside it"), dd.line1, sizeof(dd.line1));
-                s8_copy_z(s8_lit("SoundFonts (.sf2/.sf3) register in the MIDI picker"), dd.line2, sizeof(dd.line2));
-                s8_copy_z(s8_lit("PLAYLIST"), dd.other_title, sizeof(dd.other_title));
-                s8_copy_z(s8_lit("Drop here to queue folders or songs instead"), dd.other_hint, sizeof(dd.other_hint));
+                s8_copy_z(s8_from_cstr(mp_t(st, MP_STR_DROP_UNK_LIB_TITLE)), dd.title, sizeof(dd.title));
+                s8_copy_z(s8_from_cstr(mp_t(st, MP_STR_DROP_UNK_LIB_L1)), dd.line1, sizeof(dd.line1));
+                s8_copy_z(s8_from_cstr(mp_t(st, MP_STR_DROP_UNK_LIB_L2)), dd.line2, sizeof(dd.line2));
+                s8_copy_z(s8_from_cstr(mp_t(st, MP_STR_BADGE_PLAYLIST)), dd.other_title, sizeof(dd.other_title));
+                s8_copy_z(s8_from_cstr(mp_t(st, MP_STR_DROP_UNK_PL_HINT)), dd.other_hint, sizeof(dd.other_hint));
             }
         } else {
-            s8_copy_z(on_pl ? s8_lit("PLAYLIST") : s8_lit("LIBRARY"), dd.badge, sizeof(dd.badge));
+            s8_copy_z(s8_from_cstr(mp_t(st, on_pl ? MP_STR_BADGE_PLAYLIST : MP_STR_BADGE_LIBRARY)), dd.badge, sizeof(dd.badge));
             if (nf > 0u) {
                 if (on_pl) {
                     if (nf == 1u && v->drag_hover_first_folder[0]) {
-                        cstr_fmt(dd.title, sizeof(dd.title), "Queue Folder \"%s\" in Playlist", v->drag_hover_first_folder);
+                        cstr_fmt(dd.title, sizeof(dd.title), mp_t(st, MP_STR_DROP_QUEUE_FOLDER_NAMED), v->drag_hover_first_folder);
                     } else {
-                        cstr_fmt(dd.title, sizeof(dd.title), "Queue %u Folders in Playlist", nf);
+                        cstr_fmt(dd.title, sizeof(dd.title), mp_t(st, MP_STR_DROP_QUEUE_FOLDERS), nf);
                     }
-                    s8_copy_z(s8_lit("LIBRARY"), dd.other_title, sizeof(dd.other_title));
-                    s8_copy_z(s8_lit("Drop here to switch Library folder instead"), dd.other_hint, sizeof(dd.other_hint));
+                    s8_copy_z(s8_from_cstr(mp_t(st, MP_STR_BADGE_LIBRARY)), dd.other_title, sizeof(dd.other_title));
+                    s8_copy_z(s8_from_cstr(mp_t(st, MP_STR_DROP_OTHER_SWITCH_LIB)), dd.other_hint, sizeof(dd.other_hint));
                 } else {
                     if (v->drag_hover_first_folder[0]) {
-                        cstr_fmt(dd.title, sizeof(dd.title), "Switch Library to \"%s\"", v->drag_hover_first_folder);
+                        cstr_fmt(dd.title, sizeof(dd.title), mp_t(st, MP_STR_DROP_SWITCH_LIB_NAMED), v->drag_hover_first_folder);
                     } else {
-                        s8_copy_z(s8_lit("Switch Library Folder"), dd.title, sizeof(dd.title));
+                        s8_copy_z(s8_from_cstr(mp_t(st, MP_STR_DROP_SWITCH_LIB)), dd.title, sizeof(dd.title));
                     }
-                    s8_copy_z(s8_lit("PLAYLIST"), dd.other_title, sizeof(dd.other_title));
-                    s8_copy_z(s8_lit("Drop here to queue folder in Playlist instead"), dd.other_hint, sizeof(dd.other_hint));
+                    s8_copy_z(s8_from_cstr(mp_t(st, MP_STR_BADGE_PLAYLIST)), dd.other_title, sizeof(dd.other_title));
+                    s8_copy_z(s8_from_cstr(mp_t(st, MP_STR_DROP_OTHER_QUEUE_FOLDER)), dd.other_hint, sizeof(dd.other_hint));
                 }
             } else {
                 if (on_pl) {
-                    if (na == 1u) s8_copy_z(s8_lit("Queue 1 Song in Playlist"), dd.title, sizeof(dd.title));
-                    else cstr_fmt(dd.title, sizeof(dd.title), "Queue %u%s Songs in Playlist", na, plus);
-                    s8_copy_z(s8_lit("LIBRARY"), dd.other_title, sizeof(dd.other_title));
-                    s8_copy_z(s8_lit("Drop here to pin songs in Library instead"), dd.other_hint, sizeof(dd.other_hint));
+                    if (na == 1u) s8_copy_z(s8_from_cstr(mp_t(st, MP_STR_DROP_QUEUE_SONG_ONE)), dd.title, sizeof(dd.title));
+                    else cstr_fmt(dd.title, sizeof(dd.title), mp_t(st, MP_STR_DROP_QUEUE_SONG_MANY), na, plus);
+                    s8_copy_z(s8_from_cstr(mp_t(st, MP_STR_BADGE_LIBRARY)), dd.other_title, sizeof(dd.other_title));
+                    s8_copy_z(s8_from_cstr(mp_t(st, MP_STR_DROP_OTHER_PIN_LIB)), dd.other_hint, sizeof(dd.other_hint));
                 } else {
-                    if (na == 1u) s8_copy_z(s8_lit("Add 1 Song to Library"), dd.title, sizeof(dd.title));
-                    else cstr_fmt(dd.title, sizeof(dd.title), "Add %u%s Songs to Library", na, plus);
-                    s8_copy_z(s8_lit("PLAYLIST"), dd.other_title, sizeof(dd.other_title));
-                    s8_copy_z(s8_lit("Drop here to queue songs in Playlist instead"), dd.other_hint, sizeof(dd.other_hint));
+                    if (na == 1u) s8_copy_z(s8_from_cstr(mp_t(st, MP_STR_DROP_ADD_SONG_ONE)), dd.title, sizeof(dd.title));
+                    else cstr_fmt(dd.title, sizeof(dd.title), mp_t(st, MP_STR_DROP_ADD_SONG_MANY), na, plus);
+                    s8_copy_z(s8_from_cstr(mp_t(st, MP_STR_BADGE_PLAYLIST)), dd.other_title, sizeof(dd.other_title));
+                    s8_copy_z(s8_from_cstr(mp_t(st, MP_STR_DROP_OTHER_QUEUE_SONGS)), dd.other_hint, sizeof(dd.other_hint));
                 }
             }
 
             if (na > 0u) {
+                b32 one_a = (na == 1u && !v->drag_hover_capped) ? 1 : 0;
                 if (nf == 0u && na <= 3u && au_list[0]) {
                     s8_copy_z(s8_from_cstr(au_list), dd.line1, sizeof(dd.line1));
                 } else if (au_list[0]) {
-                    cstr_fmt(dd.line1, sizeof(dd.line1), "%u%s audio %s (%s%s)",
-                             na, plus, (na == 1u && !v->drag_hover_capped) ? "file" : "files",
+                    cstr_fmt(dd.line1, sizeof(dd.line1), mp_t(st, one_a ? MP_STR_DROP_AUDIO_LIST_ONE : MP_STR_DROP_AUDIO_LIST_MANY),
+                             na, plus,
                              au_list, (na > v->drag_hover_audio_sample_n || v->drag_hover_capped) ? ", ..." : "");
                 } else {
-                    cstr_fmt(dd.line1, sizeof(dd.line1), "%u%s audio %s will be %s",
-                             na, plus, (na == 1u && !v->drag_hover_capped) ? "file" : "files",
-                             on_pl ? "queued" : "loaded");
+                    MpStrId alid = on_pl
+                        ? (one_a ? MP_STR_DROP_AUDIO_QUEUE_ONE : MP_STR_DROP_AUDIO_QUEUE_MANY)
+                        : (one_a ? MP_STR_DROP_AUDIO_LOAD_ONE : MP_STR_DROP_AUDIO_LOAD_MANY);
+                    cstr_fmt(dd.line1, sizeof(dd.line1), mp_t(st, alid), na, plus);
                 }
             } else if (nf > 0u) {
-                s8_copy_z(s8_lit("No audio files found in this folder"), dd.line1, sizeof(dd.line1));
+                s8_copy_z(s8_from_cstr(mp_t(st, MP_STR_DROP_NO_AUDIO_IN_DIR)), dd.line1, sizeof(dd.line1));
             }
 
             if (ns > 0u) {
+                b32 one_s = (ns == 1u && !v->drag_hover_capped) ? 1 : 0;
                 if (sf_list[0]) {
-                    cstr_fmt(dd.line2, sizeof(dd.line2), "+ %u%s %s (%s) -> MIDI picker",
-                             ns, plus, (ns == 1u && !v->drag_hover_capped) ? "SoundFont" : "SoundFonts", sf_list);
+                    cstr_fmt(dd.line2, sizeof(dd.line2), mp_t(st, one_s ? MP_STR_DROP_SF_EXTRA_ONE_LIST : MP_STR_DROP_SF_EXTRA_LIST),
+                             ns, plus, sf_list);
                 } else {
-                    cstr_fmt(dd.line2, sizeof(dd.line2), "+ %u%s %s -> MIDI picker",
-                             ns, plus, (ns == 1u && !v->drag_hover_capped) ? "SoundFont" : "SoundFonts");
+                    cstr_fmt(dd.line2, sizeof(dd.line2), mp_t(st, one_s ? MP_STR_DROP_SF_EXTRA_ONE : MP_STR_DROP_SF_EXTRA),
+                             ns, plus);
                 }
                 if (ni > 0u) {
-                    cstr_fmt(dd.line3, sizeof(dd.line3), "%u%s non-audio %s will be skipped",
-                             ni, plus, (ni == 1u && !v->drag_hover_capped) ? "file" : "files");
+                    MpStrId skid = (ni == 1u && !v->drag_hover_capped) ? MP_STR_DROP_SKIP_ONE : MP_STR_DROP_SKIP_MANY;
+                    cstr_fmt(dd.line3, sizeof(dd.line3), mp_t(st, skid), ni, plus);
                 }
             } else if (ni > 0u) {
-                cstr_fmt(dd.line2, sizeof(dd.line2), "%u%s non-audio %s will be skipped",
-                         ni, plus, (ni == 1u && !v->drag_hover_capped) ? "file" : "files");
+                MpStrId skid = (ni == 1u && !v->drag_hover_capped) ? MP_STR_DROP_SKIP_ONE : MP_STR_DROP_SKIP_MANY;
+                cstr_fmt(dd.line2, sizeof(dd.line2), mp_t(st, skid), ni, plus);
             } else if (on_pl) {
-                s8_copy_z(s8_lit("Appends to Playlist without changing your Library folder"), dd.line2, sizeof(dd.line2));
+                s8_copy_z(s8_from_cstr(mp_t(st, MP_STR_DROP_FOOT_PL)), dd.line2, sizeof(dd.line2));
             } else if (nf > 0u) {
-                s8_copy_z(s8_lit("Switches the Library directory (Ctrl+Z to undo)"), dd.line2, sizeof(dd.line2));
+                s8_copy_z(s8_from_cstr(mp_t(st, MP_STR_DROP_FOOT_LIB_DIR)), dd.line2, sizeof(dd.line2));
             } else {
-                s8_copy_z(s8_lit("Pinned alongside your current folder (files are not moved)"), dd.line2, sizeof(dd.line2));
+                s8_copy_z(s8_from_cstr(mp_t(st, MP_STR_DROP_FOOT_LIB_PIN)), dd.line2, sizeof(dd.line2));
             }
         }
 
@@ -6274,10 +6301,11 @@ void draw(App *app, AppState *st) {
 
     /* Dynamic Window Title & OS Taskbar Media State (computed after actions/buttons for zero lag). */
     if (v->has_track && v->track_name[0]) {
-        cstr_fmt(st->title_buf, sizeof(st->title_buf), "Music Player \xe2\x80\x94 %s%s",
-                 v->paused ? "[Paused] " : "", v->track_name);
+        cstr_fmt(st->title_buf, sizeof(st->title_buf), "%s \xe2\x80\x94 %s%s",
+                 mp_t(st, MP_STR_APP_TITLE),
+                 v->paused ? mp_t(st, MP_STR_TITLE_PAUSED_PREFIX) : "", v->track_name);
     } else {
-        s8_copy_z(s8_lit("Music Player"), st->title_buf, sizeof(st->title_buf));
+        s8_copy_z(s8_from_cstr(mp_t(st, MP_STR_APP_TITLE)), st->title_buf, sizeof(st->title_buf));
     }
     app->window.title = st->title_buf;
     app->window.media_flags = WINDOW_MEDIA_ENABLED

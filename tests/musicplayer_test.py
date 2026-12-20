@@ -3023,12 +3023,42 @@ def shard_tags(root_tmp: Path):
         si.cmd("input key esc")
         si.step(2)
 
-        # Verify Main view, Quick Guide, and SoundFonts modal in Japanese all pass audit layout with 0 issues
+        # Verify Main view, localized style/theme names, tooltips, Quick Guide & modal close tooltip in Japanese
+        assert si.widgets()["mp_theme_dd"]["label"] == "スレートダーク", (
+            f"Theme dropdown trigger not localized to Japanese: {si.widgets()['mp_theme_dd']}"
+        )
+        si.cmd("input click-widget mp_theme_dd")
+        si.step(2)
+        w_th = si.widgets()
+        for ja_th in ("スレートダーク", "ペーパーライト", "ミッドナイト", "ハイコントラスト"):
+            assert f"mp_theme_dd:{ja_th}" in w_th, f"Missing localized theme option {ja_th}: {list(w_th.keys())}"
+        assert "issues=0" in si.cmd("audit layout"), f"Layout audit failed with Japanese theme dropdown open: {si.cmd('audit layout')}"
+        si.cmd("input key esc")
+        si.step(2)
+
+        w_main = si.widgets()
+        for wk, expected_tip in (
+            ("mp_theme_dd", "テーマ"),
+            ("mp_loop", "リピート"),
+            ("mp_open_folder", "音楽フォルダを開く"),
+            ("mp_col_profile_dd", "表示列プリセット"),
+            ("mp_filter", "曲を検索"),
+        ):
+            cx, cy = w_main[wk]["cx"], w_main[wk]["cy"]
+            si.cmd(f"input move {cx} {cy}")
+            si.step(40, 20)
+            tip = si.cmd("dump tooltip")
+            assert expected_tip in tip, f"Tooltip for {wk} not localized to Japanese: {tip}"
+
         assert "issues=0" in si.cmd("audit layout"), f"Layout audit failed in Japanese Main view: {si.cmd('audit layout')}"
         si.cmd("input click-widget mp_help_btn")
         si.step(2)
         help_ja = " | ".join(si.texts())
         assert "クイックガイド" in help_ja and "再生操作" in help_ja, f"Help modal not localized to Japanese: {help_ja}"
+        hclose = si.widgets()["mp_m_help__close"]
+        si.cmd(f"input move {hclose['cx']} {hclose['cy']}")
+        si.step(40, 20)
+        assert "閉じる" in si.cmd("dump tooltip"), f"Modal close tooltip not localized: {si.cmd('dump tooltip')}"
         assert "issues=0" in si.cmd("audit layout"), f"Layout audit failed in Japanese Quick Guide: {si.cmd('audit layout')}"
         si.cmd("input key esc")
         si.step(2)

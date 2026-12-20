@@ -3,32 +3,45 @@
 
 # App / Window
 APP_TITLE	Music Player
-OFFLINE_MSG	Media service unavailable
+TITLE_PAUSED_PREFIX	[Paused] 
+OFFLINE_MSG	Media service unavailable in this runtime.
 
 # Library & Playlist Headers
 LIB_TITLE	Music
 LIB_SCANNING	scanning...
 LIB_MISSING_SUFFIX	missing
+BADGE_LIBRARY	LIBRARY
+BADGE_PLAYLIST	PLAYLIST
 PL_TITLE	Playlist
 PL_EMPTY_HINT	Click → or drag songs/folders here
-LIB_EMPTY_HINT	Open a folder or drop audio files here
+LIB_EMPTY_HINT	  No audio files found. Open a folder (Ctrl+O).
+LIB_SCAN_EMPTY_HINT	  Scanning music directory...
+LIB_ALL_HIDDEN_HDR	All columns hidden — click or right-click to show
+LIB_ALL_HIDDEN_MSG	  All columns hidden. Click the header or choose a column profile to show tracks.
 BTN_CLEAR	Clear
 BTN_RESCAN	Rescan
 BTN_REMOVE_MISSING	Remove Missing
 MISSING_TAG	missing
 COL_TRACK	Track
+NOTICE_MISSING_ONE	%u song not found at expected path
+NOTICE_MISSING_MANY	%u songs not found at expected path
 
 # Column Names
 COL_FILENAME	Filename
 COL_NAME	Name
 COL_TITLE	Title
 COL_ARTIST	Artist
+COL_ARTIST_AUTHOR	Artist / Author
 COL_ALBUM	Album
 COL_GENRE	Genre
 COL_YEAR	Year
 COL_LENGTH	Length
+COL_DATE	Date
 COL_ADDED	Added
 COL_MODIFIED	Modified
+COL_TAG_FALLBACK	Tag
+COL_MENU_DATE_SHOWS	Date shows: %s
+COL_MENU_CUSTOM_TAGS	Custom Tags
 
 # Column Profiles
 PROF_MINIMAL	Minimal
@@ -37,7 +50,7 @@ PROF_ALBUM	Album
 PROF_FULL	Full Tags
 PROF_CUSTOM	Custom
 
-# Themes
+# Themes / Styles
 THEME_SLATE_DARK	Slate Dark
 THEME_PAPER_LIGHT	Paper Light
 THEME_MIDNIGHT	Midnight
@@ -51,25 +64,75 @@ REPEAT_ONE	Repeat One
 # Transport Bar
 BTN_CLEAR_CROP	Clear Crop
 BTN_NORM	Norm
-TIP_TO_START	Jump to start (0)
-TIP_BACK5	Seek backward 5s (Left)
+TIP_TO_START	Previous / Restart  (Shift+P)
+TIP_BACK5	Seek Backward 5s  (Left · J for -10s)
 TIP_PLAY_PAUSE	Play / Pause (Space / K)
-TIP_FWD5	Seek forward 5s (Right)
-TIP_TO_END	Next track
+TIP_FWD5	Seek Forward 5s  (Right · L for +10s)
+TIP_TO_END	Next Track  (Shift+N)
 TIP_LOOP	Repeat mode
+TIP_LOOP_OFF	Repeat: Off  (R)
+TIP_LOOP_ALL	Repeat: All  (R)
+TIP_LOOP_ONE	Repeat: One  (R)
 TIP_SHUFFLE	Shuffle playback
+TIP_SHUFFLE_ON	Shuffle: On  (S)
+TIP_SHUFFLE_OFF	Shuffle: Off  (S)
 TIP_NORM	Loudness normalization
-TIP_MUTE	Mute / Unmute (M)
-TIP_THEME	Theme (hover to preview)
-TIP_FONT	Font size (hover to preview)
-TIP_LANG	Language (hover to preview)
-TIP_OPEN_FOLDER	Open music folder (Ctrl+O)\nYou can also drop folders or audio files onto the window
-TIP_PALETTE	Command Palette (Ctrl+P)\nActions, settings, and shortcuts
-TIP_HELP	Quick Guide & Shortcuts (F1 / ?)
-TIP_FILTER	Filter tracks (Ctrl+F or /)\nSupports fuzzy search, tag:value, "phrases", and -exclude
+TIP_NORM_ON	Loudness Normalize: On\nReplayGain-style level matching across tracks
+TIP_NORM_OFF	Loudness Normalize: Off\nReplayGain-style level matching across tracks
+TIP_MUTE	Mute / Unmute  (M)
+TIP_THEME	Theme  (hover to preview)
+TIP_FONT	Font size  (hover to preview)
+TIP_LANG	Language  (hover to preview)
+TIP_OPEN_FOLDER	Open Music Folder  (Ctrl+O)\nDrop a folder on Library to switch, or on Playlist to add\nCurrent: %s
+NONE_PAREN	(none)
+TIP_PALETTE	Command Palette  (Ctrl+P)\nActions, settings, and shortcuts
+TIP_HELP	Quick Guide & Shortcuts  (F1 or ?)
+TIP_FILTER	Filter Tracks  (/ or Ctrl+F)\nSearch filename or tags: artist:"joe hisaishi", album:, title:, genre:, year:2000-2009, missing:artist, -negate, or custom key:value
+TIP_CLEAR_FILTER	Clear Filter
+TIP_COL_PROFILE	Column Profile\nHover to preview live · Click to apply · Right-click column headers to customize
+TIP_COL_EMPTY	Click or right-click to choose visible columns
+TIP_COL_RESIZE	Drag to resize column
+TIP_COL_SORT	Sort by %s\nRight-click to choose columns
+TIP_COL_TAG_NAME	Tag-based Name (Title tag, falls back to Filename)
+TIP_TRANSFER_GUTTER	Transfer Gutter\nClick or drag down (or Shift+Click/Drag rows) to add tracks to Playlist
+TIP_EXT_REMOVE	Remove added song from library (file on disk is kept)\nCtrl+Z to undo
+TIP_ROW_MISSING_DISK	File not found on disk
+TIP_ROW_IN_PLAYLIST	In Playlist
+TIP_ROW_ADD_PL	Add to Playlist\nClick or drag down to paint multiple tracks
+TIP_PL_HEADER	Playlist\nDrop a folder or audio files here to add them directly
+TIP_PL_CLEAR	Clear Playlist\nRemove all tracks (Ctrl+Z to undo)
+TIP_PL_RM_GUTTER	Remove Gutter\nClick or drag down (or Shift+Click/Drag rows) to remove tracks
+TIP_PL_COL_RESIZE	Drag to resize Track / Length columns
+TIP_PL_ROW_RM	Remove from Playlist\nClick or drag down to paint-remove multiple tracks
+TIP_NOTICE_RESCAN	Rescan music folder to re-check files on disk
+TIP_NOTICE_PRUNE	Remove missing entries from Library and Playlist
+TIP_UPD_PILL	Music Player v%s — Software Update\nClick to view release notes, download, or apply
+TIP_VER_BTN	Music Player v%s\nClick to open Software Updates & Settings
+PILL_UPD_RESTART	Restart v%s
+PILL_UPD_DOWNLOADING	Updating %d%%
+PILL_UPD_READY	v%s ready
+PILL_UPD_ROLLED_BACK	Rolled back
+
+# Track Row Tooltips
+TIP_TRACK_MISSING_HDR	File not found\nExpected: 
+TIP_TRACK_ARTIST	Artist: 
+TIP_TRACK_ALBUM	Album: 
+TIP_TRACK_YEAR	Year: %u
+TIP_TRACK_GENRE	Genre: 
+TIP_TRACK_CROP	\nCrop: 
+TIP_TRACK_EXTERNAL	\nAdded externally · click × or press Delete to remove
+
+# Waveform Popover
+WAVE_ANALYZING	Analyzing audio strength...
+WAVE_CROP_RANGE	In %s · Out %s · %s
+WAVE_FULL_TRACK	Full track · %s
 
 # Command Palette & Actions
 PAL_TITLE	Command Palette
+PAL_TIP_HIST_BACK	Previous in history (Alt+Left / Mouse Back)
+PAL_TIP_HIST_FWD	Next in history (Alt+Right / Mouse Forward)
+PAL_EMPTY	No commands
+PAL_NO_MATCH	No matching commands
 CMD_OPEN_FOLDER	Open Music Folder...
 CMD_RESCAN	Rescan Music Folder
 CMD_FOCUS_FILTER	Filter Tracks
@@ -125,29 +188,153 @@ BTN_DONE	Done
 BTN_CLOSE	Close
 BTN_CANCEL	Cancel
 BTN_OPEN	Open
+BTN_ADD	Add
+BTN_SAVE	Save
 BTN_UP	Up
 BTN_BROWSE	Browse...
+TIP_MODAL_CLOSE	Close (Esc)
+TIP_PARENT_DIR	Go to parent directory
+TIP_CLOSE_DIALOG	Close dialog  (Esc)
 
 # Folder Picker Modal
 MODAL_FOLDER_TITLE	Open Music Folder
 MODAL_FOLDER_OPEN_HERE	Open This Folder
+TIP_FOLDER_OPEN	Use this directory as your music library  (Enter)
+MODAL_FOLDER_META	%u audio files  ·  %u subfolders
+MODAL_FOLDER_META_1A	%u audio file  ·  %u subfolders
+MODAL_FOLDER_META_1S	%u audio files  ·  %u subfolder
+MODAL_FOLDER_META_1A1S	%u audio file  ·  %u subfolder
+MODAL_FOLDER_MATCH_ONE	%u matching subfolder  (Tab to complete)
+MODAL_FOLDER_MATCH_MANY	%u matching subfolders  (Tab to complete)
+MODAL_FOLDER_NONE	  No subfolders
 
-# SoundFonts Modal
+# SoundFonts & MIDI
+SF_SRC_SYSTEM	System
+SF_SRC_MISSING	Missing
+SF_SRC_ADDED	Added
+SF_SRC_MUSIC_DIR	Music Dir
+SF_SRC_USER	User
+SF_OPL3_BUILT_IN	OPL3 FM (Built-in)
+SF_DEFAULT_FMT	Default (%s)
+SF_AUTO_FMT	Auto (%s)
+SF_MISSING_FMT	%s (missing)
+SF_ADD_OPT	+ Add SoundFont...
+SF_SET_DEFAULT	Set Default
+SF_USE_DEFAULT	Use Default
+SF_TIP_OPL3_BODY	OPL3 FM  ·  Built-in  ·  49.7 kHz\nDual-operator Yamaha YMF262 FM synthesis (zero sample RAM)
+SF_TIP_PRESET_ONE	  ·  %u preset
+SF_TIP_PRESET_MANY	  ·  %u presets
+SF_TIP_AUTHOR	\nAuthor: 
+SF_TIP_NOTES	\nNotes: 
+SF_TIP_MISSING_HEAL	\nFile missing — move back or click Rescan to heal
+SF_TIP_USE_GLOBAL	Use Global Default for this song
+SF_TIP_USE_OPL3_SONG	Click to use built-in OPL3 FM for this song
+SF_TIP_USE_SONG	Click to use for this song
+SF_TIP_BROWSE_ADD	Browse for a .sf2 or .sf3 SoundFont file to add to the library
+SF_TIP_PICK_HINT	Click to pick for this song · Right-click or Ctrl+P for Global Default
+SF_TIP_CHOSEN_MISSING	Chosen SoundFont missing — using fallback\n%s
+SF_TIP_MAKE_DEFAULT	Make this SoundFont the Global Default for all MIDI files
+SF_TIP_AUTO_HINT	Auto-select highest-priority SoundFont found on this system
+SF_TIP_SET_OPL3_DEF	Set built-in OPL3 FM synth as Global Default
+SF_TIP_SET_DEF	Click to set as Global Default
+SF_TIP_DEF_DESC	Default synth used for MIDI tracks without a per-song override
+SF_TIP_USE_ACTIVE_MIDI	Click to use for active MIDI track
+SF_TIP_FILTER	Filter SoundFonts by name, bank, author, or path  (Ctrl+F)
+SF_TIP_FILTER_CLR	Clear SoundFont filter  (Esc)
+SF_TIP_REMOVE	Remove SoundFont from list (file on disk is kept)\nCtrl+Z to undo
+SF_TIP_RESCAN	Rescan system & user SoundFont directories and heal moved files
 MODAL_SF_TITLE	MIDI SoundFonts
-MODAL_SF_DEFAULT_LBL	Global Default
+MODAL_SF_DEFAULT_LBL	Global Default:
 MODAL_SF_TRACK_LBL	This MIDI Track
+MODAL_SF_ACTIVE_FMT	Active MIDI: %s  ·  %s%s
+MODAL_SF_PER_SONG	Per-song override
+MODAL_SF_USING_DEF	Using Global Default
+MODAL_SF_FALLBACK_SUF	 (missing, using fallback)
+MODAL_SF_HDR_MATCH	Matching SoundFonts (%d of %u)  ·  Ctrl+F to search
+MODAL_SF_HDR_ALL	SoundFonts (%u)  ·  Ctrl+F to search  ·  Drop .sf2 / .sf3 anytime
 MODAL_SF_ADD	Add .sf2 / .sf3...
 MODAL_SF_EMPTY	No .sf2 / .sf3 files found yet — using built-in OPL3 FM synth.
 MODAL_SF_NO_MATCH	No SoundFonts match "%s".
 MODAL_SF_PICKER_TITLE	Add MIDI SoundFont (.sf2 / .sf3)
+MODAL_SF_PICKER_READY	Ready to add SoundFont  (Enter to confirm)
+MODAL_SF_PICKER_ONE	%u SoundFont in folder  ·  Click folder to browse or file to select
+MODAL_SF_PICKER_MANY	%u SoundFonts in folder  ·  Click folder to browse or file to select
+MODAL_SF_PICKER_NONE	  No subfolders or .sf2/.sf3 files
+MODAL_SF_PICKER_SET_DEF	Set as Global Default for all MIDI files
 MODAL_SF_SEARCH	Search:
 
 # Updater Modal
-MODAL_UPD_TITLE	Software Update
+MODAL_UPD_TITLE	Software Updates  (v%s)
+MODAL_UPD_NOT_LINKED	Auto-updater is not linked in this build.
+MODAL_UPD_ROLLED_BACK	Recovered automatically: rolled back from v%s after startup failure.
+MODAL_UPD_IDLE_CFG	Click Check Now to check for signed releases.
+MODAL_UPD_IDLE_UNCFG	Enter a signed manifest URL to check for updates.
+MODAL_UPD_CHECKING	Checking signed manifest...
+MODAL_UPD_UP_TO_DATE	You are on the latest signed release.
+MODAL_UPD_AVAIL	Update v%s available  (%.1f KB %s)
+MODAL_UPD_DL_PROG	Downloading v%s...  %d%%  (%.1f / %.1f KB)
+MODAL_UPD_APPLYING	Verifying Ed25519 + SHA-256 and staging update...
+MODAL_UPD_READY_MSG	v%s verified and staged — restart to apply.
+MODAL_UPD_FAILED	Update check failed.
+MODAL_UPD_NOTES	Notes: %s
+MODAL_UPD_URL_OVR	Custom Update Server Override (leave blank for default GitHub Releases):
+MODAL_UPD_URL_DIRECT	Update Server Address or URL (paste IP:PORT, hostname, or full URL):
+MODAL_UPD_TOK_LBL	Personal Access Key (optional; required for private servers):
+MODAL_UPD_SRC	Source: %s
+MODAL_UPD_DEF	Default: %s
+MODAL_UPD_AUTO_CB	Check quietly on startup (at most once every 24h)
 MODAL_UPD_CHECK	Check Now
 MODAL_UPD_DOWNLOAD	Download Update
 MODAL_UPD_RESTART	Restart & Apply
-MODAL_UPD_UP_TO_DATE	You are on the latest signed release.
+
+# Drag & Drop Hover Overlay
+DROP_BADGE_SF	SOUNDFONT
+DROP_BADGE_UNSUP	UNSUPPORTED
+DROP_SF_ONE	Add SoundFont
+DROP_SF_MANY	Add %u%s SoundFonts
+DROP_SF_ACTIVATE	Activates immediately on the current MIDI track
+DROP_SF_REGISTER	Registers in the MIDI SoundFont picker
+DROP_SKIP_ONE	%u%s non-audio file will be skipped
+DROP_SKIP_MANY	%u%s non-audio files will be skipped
+DROP_UNSUP_TITLE	No Supported Audio or SoundFont Files
+DROP_UNSUP_ONE	%u%s unsupported file will be ignored
+DROP_UNSUP_MANY	%u%s unsupported files will be ignored
+DROP_UNSUP_FMTS	Supports MP3, FLAC, OGG, Opus, WAV, MIDI, M4A, WebM, SF2/SF3
+DROP_UNK_PL_TITLE	Queue Folders or Songs in Playlist
+DROP_UNK_PL_L1	Audio files are queued; SoundFonts (.sf2/.sf3) are added
+DROP_UNK_PL_L2	Non-audio files are skipped automatically
+DROP_UNK_LIB_HINT	Drop here to switch folder or pin songs
+DROP_UNK_LIB_TITLE	Switch Library Folder or Add Songs
+DROP_UNK_LIB_L1	Folders switch your Library; loose songs pin alongside it
+DROP_UNK_LIB_L2	SoundFonts (.sf2/.sf3) register in the MIDI picker
+DROP_UNK_PL_HINT	Drop here to queue folders or songs instead
+DROP_QUEUE_FOLDER_NAMED	Queue Folder "%s" in Playlist
+DROP_QUEUE_FOLDERS	Queue %u Folders in Playlist
+DROP_OTHER_SWITCH_LIB	Drop here to switch Library folder instead
+DROP_SWITCH_LIB_NAMED	Switch Library to "%s"
+DROP_SWITCH_LIB	Switch Library Folder
+DROP_OTHER_QUEUE_FOLDER	Drop here to queue folder in Playlist instead
+DROP_QUEUE_SONG_ONE	Queue 1 Song in Playlist
+DROP_QUEUE_SONG_MANY	Queue %u%s Songs in Playlist
+DROP_OTHER_PIN_LIB	Drop here to pin songs in Library instead
+DROP_ADD_SONG_ONE	Add 1 Song to Library
+DROP_ADD_SONG_MANY	Add %u%s Songs to Library
+DROP_OTHER_QUEUE_SONGS	Drop here to queue songs in Playlist instead
+DROP_AUDIO_LIST_ONE	%u%s audio file (%s%s)
+DROP_AUDIO_LIST_MANY	%u%s audio files (%s%s)
+DROP_AUDIO_QUEUE_ONE	%u%s audio file will be queued
+DROP_AUDIO_QUEUE_MANY	%u%s audio files will be queued
+DROP_AUDIO_LOAD_ONE	%u%s audio file will be loaded
+DROP_AUDIO_LOAD_MANY	%u%s audio files will be loaded
+DROP_NO_AUDIO_IN_DIR	No audio files found in this folder
+DROP_MORE_FMT	%s, %s +%u%s more
+DROP_SF_EXTRA_LIST	+ %u%s SoundFonts (%s) -> MIDI picker
+DROP_SF_EXTRA_ONE_LIST	+ %u%s SoundFont (%s) -> MIDI picker
+DROP_SF_EXTRA	+ %u%s SoundFonts -> MIDI picker
+DROP_SF_EXTRA_ONE	+ %u%s SoundFont -> MIDI picker
+DROP_FOOT_PL	Appends to Playlist without changing your Library folder
+DROP_FOOT_LIB_DIR	Switches the Library directory (Ctrl+Z to undo)
+DROP_FOOT_LIB_PIN	Pinned alongside your current folder (files are not moved)
 
 # Quick Guide / Help Modal
 HELP_TITLE	Quick Guide

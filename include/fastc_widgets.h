@@ -32,6 +32,7 @@ b32 ui_col_divider(App *app, const char *key, f32 *col_w,
                    b32 invert_dx, i32 *drag_mode, i32 drag_id);
 
 /* --- Modal Dialogs (dimmed scrim, centered card, Esc + backdrop dismiss) --- */
+void ui_widgets_set_close_tooltip(const char *tooltip);
 b32 ui_modal_begin(App *app, const char *key, f32 width_px, f32 max_height_px,
                    const char *title, b32 *open_flag);
 void ui_modal_end(App *app);
@@ -139,6 +140,10 @@ typedef struct {
     f32         max_height_px;   /* 0 -> 428 */
     b32         prefiltered;     /* 1 -> items already filtered/ordered by caller */
     b32         light_scrim;     /* 1 -> translucent scrim for live visual previews */
+    const char *tip_hist_back;   /* NULL -> "Previous in history (Alt+Left / Mouse Back)" */
+    const char *tip_hist_fwd;    /* NULL -> "Next in history (Alt+Right / Mouse Forward)" */
+    const char *empty_label;     /* NULL -> "No commands" */
+    const char *no_match_label;  /* NULL -> "No matching commands" */
 } UIPaletteConfig;
 
 typedef struct {
@@ -162,6 +167,10 @@ i32 ui_command_palette(App *app, const char *key, b32 *open_flag,
                        const UICommandItem *items, i32 item_count);
 
 /* --- Live-Preview Theme Dropdown --- */
+UIWidget *ui_theme_dropdown_ex(App *app, const char *key,
+                               i32 *committed_id, i32 *preview_id,
+                               const char *const *labels, const char *tooltip,
+                               b32 *out_changed);
 b32 ui_theme_dropdown(App *app, const char *key, i32 *committed_id, i32 *preview_id);
 
 /* --- Keyboard Shortcut Cheatsheet Modal --- */
