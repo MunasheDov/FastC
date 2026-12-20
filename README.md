@@ -2,6 +2,8 @@
 
 FastC is a fault-isolated C11 desktop application host, hot-reload runtime, widget toolkit, and standalone single-binary exporter targeting Linux, FreeBSD, Windows x64, and freestanding WebAssembly.
 
+[Documentation index](docs/INDEX.md) · [Development workflow](docs/WORKFLOW.md) · [UI guide](docs/UI.md)
+
 ## Applets
 
 Each applet lives under `apps/<name>/` with its own declarative `app.conf` manifest and documentation.
@@ -32,6 +34,7 @@ Fast, lightweight desktop audio player with built-in WAV, FLAC, MP3, Ogg Vorbis,
 ├── cmake/                   # Cross-toolchains, app.conf discovery, CTest suite registration
 ├── include/                 # Public C11 headers (App, UI, Widgets, Media, Updater, Base)
 ├── host/                    # Supervised runtime, X11/D3D11/CPU renderers, media & updater services
+│   └── ui/                  # UI core and reusable widgets
 ├── export/                  # Zero-dependency standalone & freestanding WASM32 entrypoints
 ├── third_party/             # Vendored C libraries (audio codecs, libopus, OPL3, TSF, Monocypher, zstd, stb)
 ├── tools/                   # CLI utilities (fc_release, fc_update_server, prof_dump)
@@ -71,8 +74,8 @@ make wasm APP=tetris              # -> bin/tetris.wasm
 
 ### Testing & Gates
 ```bash
-make test-all                     # Build + run all 25 suites in parallel (logs test_timings.tsv)
-ctest --preset native -j$(nproc)  # Run via CTest directly (-L unit|integration|gate, -R <name>)
+make test-all                     # Build + run all suites in parallel (logs test_timings.tsv)
+ctest --preset native --no-tests=error -j$(nproc)  # Run via CTest directly (-L unit|integration|gate, -R <name>)
 make lint                         # C style & platform-boundary static checker
 make gate                         # Layout, visual-effect, perf budget, clang & cross-target gates
 ```
@@ -101,4 +104,4 @@ description = Fast, zero-dependency desktop audio player
   - `FC_UPDATE_SIGNING_KEY`: contents of `~/.config/fastc/update_signing.key` (from `./bin/fc_release keygen`) to enable Ed25519-signed delta releases.
   - `FC_UPDATE_PRIMARY_URL`: optional self-hosted primary manifest URL (GitHub automatically becomes `UPDATE_FALLBACK_URL`).
 
-See [docs/AUTO_UPDATER_GUIDE.md](docs/AUTO_UPDATER_GUIDE.md) for self-hosting and key management details, and [AGENTS.md](AGENTS.md) for the headless inspection and verification workflow.
+See [docs/AUTO_UPDATER_GUIDE.md](docs/AUTO_UPDATER_GUIDE.md) for self-hosting and key management details, and [agent reference](docs/AGENTS.md) for the headless inspection and verification workflow.

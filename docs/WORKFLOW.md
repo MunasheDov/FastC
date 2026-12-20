@@ -1,5 +1,7 @@
 # FastC: start here
 
+[Task index](INDEX.md) · [Headless commands and C rules](AGENTS.md) · [Required UI discovery and tests](UI.md)
+
 FastC runs editable C apps in a supervised Guest. Keep the Host alive while changing an app. Default split mode provides process crash isolation, not a security sandbox.
 
 ## ManagerC project browser
@@ -14,7 +16,7 @@ Run `bin/fastc` or `tools/run-host.sh` without an app to reopen the last success
 1. `bin/fastc --usage`: launch options.
 2. Stdio `help`: command index; `help <command>`: syntax and examples.
 3. `apps/demo/app.c`: minimal current guest API; `apps/controlpad/app.c`: broader widget/audio example.
-4. `include/fastc.h`: widget API and lifetime/limit contracts.
+4. Before UI work, run `find host/ui -type f` and `python3 scripts/reuse.py host/ui vlist scroll` (adapt terms). Inspect the implementation and a caller; check `include/fastc.h` and `include/fastc_widgets.h` for contracts.
 5. `docs/RECOVERY_CONTRACT.md`: recovery guarantees and limits.
 
 `usage [topic]` aliases `help [topic]`. `apps/features/app.c` is the concise feature tour (settings, state, layout, widgets, input and explicit audio). Advanced services remain discoverable through help/API headers. Do not infer commands from architecture proposals.
