@@ -7,6 +7,7 @@
 | Inspect headlessly, debug a crash or change HostAPI | [Agent reference](AGENTS.md) · [Repository rules](../AGENTS.md) |
 | Build or change UI | [UI guide](UI.md) · [Core API](../include/fastc.h) · [Composite widgets](../include/fastc_widgets.h) |
 | Measure performance | [Benchmarks](BENCHMARKS.md) |
+| Plan native scenarios, test tiers and lean CI toolchains | [Verification roadmap](NATIVE_TEST_PLAN.md) (proposed) |
 
 ## Background, not runtime contracts
 

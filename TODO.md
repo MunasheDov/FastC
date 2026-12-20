@@ -1,6 +1,10 @@
 # FastC & ManagerC — High-ROI Roadmap TODO
 
-Prioritized roadmap items deferred while we upgrade UI visual quality and text rendering first.
+## Next up — verification and build cost (in order)
+
+- [ ] **1. Native C scenario harness and memory-first fixtures.** [Implementation plan](docs/NATIVE_TEST_PLAN.md#1-native-scenarios). Prove warm isolation, deterministic media time, failure diagnostics and parity with representative Python scenarios before retiring them.
+- [ ] **2. Tiered testing and conservative change selection.** [Rollout and acceptance](docs/NATIVE_TEST_PLAN.md#2-test-tiers). Make the frequent path cheap while retaining explicit exhaustive verification.
+- [ ] **3. Reduce CI toolchain requirements.** [Toolchain experiment](docs/NATIVE_TEST_PLAN.md#3-toolchain-footprint). Eliminate unnecessary installs and compare lean target-specific toolchains on clean runners before adopting new infrastructure.
 
 ## 0. Completed: UI Look & Feel + Text Rendering (FreeType + Classic Desktop Chrome)
 - [x] Upgrade text rendering pipeline (FreeType2 `FT_LOAD_TARGET_LIGHT` hinted UTF-8 glyph atlas with kerning, dark-mode gamma alpha LUT, `JetBrainsMono` fallback, and bundled `Roboto` + `JetBrainsMono` fonts).
