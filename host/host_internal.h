@@ -358,6 +358,8 @@ int   host_supervisor_alive(void);
 const ProjectView *host_project_view(void);
 int   host_project_needs_redraw(void);
 int host_timeline_seek(u64 target);
+void host_timeline_resume(void);
+const char *host_fixture(const char *name, int save);
 int host_switch_app(const char *canonical_path);
 int host_save_blob(void);
 int host_resume_blob(const void *data, usize len);

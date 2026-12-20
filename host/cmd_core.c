@@ -47,6 +47,7 @@ void ctl_write_help(OutBuf *out, const char *topic) {
             "  project                       ManagerC source selection and status (usage project)\n"
             "  apps [show|index]             List, toggle Ctrl+P or switch app (graphical split)\n"
             "  plugins                       List active loaded plugin descriptors, ABI, and capabilities\n"
+            "  fixture save|restore NAME     Headless split demo checkpoint (usage fixture)\n"
             "  timeline                      pause, rewind [tick], replay [tick], resume (usage timeline)\n"
             "  diff [state]                  Changes between last two committed split ticks\n"
             "  inspect [state]               Host committed AppState with tick and generation\n"
@@ -74,6 +75,11 @@ void ctl_write_help(OutBuf *out, const char *topic) {
         out_fmt(out, "OK cmd=apps\n  apps lists apps; apps show toggles Ctrl+P; apps <index> queues switch.\nEND\n");
     } else if (cstr_eq(topic, "plugins")) {
         out_fmt(out, "OK cmd=plugins\n  syntax: plugins\n  reply:  OK plugins=<N> + PLUGIN slot=.. name=.. abi=.. gen=.. state_bytes=.. bounds=.. caps=.. app=..\nEND\n");
+    } else if (cstr_eq(topic, "fixture")) {
+        out_fmt(out, "OK cmd=fixture\n  fixture save NAME | fixture restore NAME\n"
+                     "  Running headless split apps/demo only. NAME: 1-31 letters, digits, _ or -.\n"
+                     "  One session-local checkpoint. Replacement, automatic snapshots or reload invalidate it.\n"
+                     "  Restore resets staged input, restores undo and discards future ticks. Repeatable until expiry.\nEND\n");
     } else if (cstr_eq(topic, "timeline") || cstr_eq(topic, "pause") || cstr_eq(topic, "rewind") || cstr_eq(topic, "replay") || cstr_eq(topic, "resume")) {
         out_fmt(out, "OK cmd=timeline\n  timeline | pause | rewind [absolute_tick] | replay [absolute_tick] | resume\n  Split only. Rewind defaults to snapshot; replay defaults to tip. Both leave execution paused.\n  Resume discards future inputs after cursor. Inspect with inspect state.\nEND\n");
     } else if (cstr_eq(topic, "diff")) {
@@ -1005,6 +1011,23 @@ static int cmd_handle_apps(const CmdCtx *ctx) {
 }
 #endif
 
+static int cmd_handle_fixture(const CmdCtx *ctx) {
+    const char *rest = ctx->cmd_line;
+    char name[33];
+    int save = cstr_eq(ctx->arg, "save");
+    if (ctx->argc != 3 || (!save && !cstr_eq(ctx->arg, "restore")) ||
+        !parse_one_word(rest, NULL, 0, &rest) || !parse_one_word(rest, NULL, 0, &rest) ||
+        !parse_one_word(rest, name, sizeof name, &rest) || parse_one_word(rest, NULL, 0, NULL)) {
+        out_fmt(ctx->reply, "ERR usage_fixture\n");
+        return 1;
+    }
+    const char *error = host_fixture(name, save);
+    if (error) out_fmt(ctx->reply, "ERR fixture_%s\n", error);
+    else out_fmt(ctx->reply, "OK fixture %s name=%s tick=%llu gen=%d\n",
+                 ctx->arg, name, (u64)g_rt.committed_tick, g_rt.active_gen);
+    return 1;
+}
+
 static int cmd_handle_timeline(const CmdCtx *ctx) {
     OutBuf *reply = ctx->reply;
     int rewind_cmd = cstr_eq(ctx->verb, "rewind");
@@ -1030,11 +1053,7 @@ static int cmd_handle_timeline(const CmdCtx *ctx) {
                 out_fmt(reply, "ERR not_paused\n");
                 return 1;
             }
-            int discard = (int)(tip - cursor);
-            g_rt.sup.history_head = (g_rt.sup.history_head + INPUT_HISTORY_MAX - discard) % INPUT_HISTORY_MAX;
-            g_rt.sup.history_len -= discard;
-            g_rt.sup.history_total = cursor;
-            g_rt.sup.timeline_paused = 0;
+            host_timeline_resume();
         } else {
             u64 target = ctx->argc == 2 ? arg_val : rewind_cmd ? g_rt.sup.state_snapshot_frame : replay ? tip : cursor;
             if ((rewind_cmd && target > cursor) || (replay && target < cursor) || host_timeline_seek(target)) {
@@ -2010,6 +2029,7 @@ static const CmdDispatch g_cmd_table[] = {
     { "project",       0, cmd_handle_project },
     { "apps",          0, cmd_handle_apps },
 #endif
+    { "fixture",       1, cmd_handle_fixture },
     { "rewind",        0, cmd_handle_timeline },
     { "replay",        0, cmd_handle_timeline },
     { "pause",         0, cmd_handle_timeline },

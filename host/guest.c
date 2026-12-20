@@ -2008,16 +2008,18 @@ static int load_manifest_plugins(int sock) {
     return 0;
 }
 
-static int valid_dynamic_plugin_name(const char *name) {
-    if (!name || !*name || cstr_eq(name, "app")) return 0;
-    usize length = 0;
-    while (name[length]) {
-        unsigned char c = (unsigned char)name[length];
-        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
-              (c >= '0' && c <= '9') || c == '_' || c == '-')) return 0;
-        if (++length >= 32) return 0;
+static int valid_session_name(const char *name) {
+    if (!name || !*name) return 0;
+    for (usize i = 0; i < 32; i++) {
+        u8 c = (u8)name[i];
+        if (!c) return 1;
+        if (!ascii_is_alnum(c) && c != '_' && c != '-') return 0;
     }
-    return 1;
+    return 0;
+}
+
+static int valid_dynamic_plugin_name(const char *name) {
+    return valid_session_name(name) && !cstr_eq(name, "app");
 }
 
 static int compile_app_module(char **schema, char *err, usize cap) {
@@ -2287,6 +2289,15 @@ static int read_crash_status(void) {
     return -1;
 }
 
+/* Tick alone cannot distinguish checkpoint replacement at the same cursor. */
+static u64 checkpoint_serial;
+static struct {
+    char name[32];
+    int gen;
+    u64 serial;
+    u64 tick;
+} fixture;
+
 static void host_capture_snapshot(void) {
     fastc_prof_begin("host_capture_snapshot");
     if (ipc_send_timeout(g_rt.guest_ipc_fd, GMSG_SNAPSHOT, NULL, 0, 1000) < 0) {
@@ -2331,6 +2342,7 @@ static void host_capture_snapshot(void) {
     checkpoint_undo.data = history;
     checkpoint_undo.bytes = n;
     os_mem_free(g_rt.sup.state_snapshot);
+    checkpoint_serial++;
     g_rt.sup.state_snapshot = pl;
     g_rt.sup.state_snapshot_len = l;
     g_rt.sup.state_snapshot_frame = g_rt.committed_tick;
@@ -2924,6 +2936,54 @@ int host_timeline_seek(u64 target) {
     return 0;
 }
 
+void host_timeline_resume(void) {
+    u64 cursor = g_rt.committed_tick, tip = g_rt.sup.history_total;
+    int discard = (int)(tip - cursor);
+    g_rt.sup.history_head = (g_rt.sup.history_head + INPUT_HISTORY_MAX - discard) % INPUT_HISTORY_MAX;
+    g_rt.sup.history_len -= discard;
+    g_rt.sup.history_total = cursor;
+    g_rt.sup.timeline_paused = 0;
+}
+
+const char *host_fixture(const char *name, int save) {
+    if (!valid_session_name(name)) return "invalid_name";
+    char demo[OS_PATH_MAX], app[OS_PATH_MAX];
+    if (!g_rt.headless || !os_path_realpath("apps/demo", demo, sizeof demo) ||
+        !os_path_realpath(g_rt.app_dir, app, sizeof app) || !cstr_eq(demo, app) ||
+        !host_supervisor_alive() || g_rt.sup.overlay.active || g_rt.sup.timeline_paused)
+        return "unsupported";
+    if (save) {
+        if (committed.gen != g_rt.active_gen || !host_save_blob()) return "snapshot_failed";
+        s8_copy_z(s8_from_cstr(name), fixture.name, sizeof fixture.name);
+        fixture.gen = committed.gen;
+        fixture.serial = checkpoint_serial;
+        fixture.tick = committed.tick;
+        return NULL;
+    }
+    if (!cstr_eq(name, fixture.name)) return "not_found";
+    if (fixture.gen != g_rt.active_gen || fixture.gen != committed.gen) return "stale_generation";
+    u64 tick = fixture.tick;
+    if (!g_rt.sup.state_snapshot || fixture.serial != checkpoint_serial ||
+        tick != g_rt.sup.state_snapshot_frame || tick > g_rt.committed_tick ||
+        tick > g_rt.sup.history_total || g_rt.sup.history_total - tick > (u64)g_rt.sup.history_len)
+        return "expired";
+
+    /* Unlike an ordinary seek, restore undo and Guest input even at the same tick. */
+    if (replay_range(tick, tick, 1) < 0) return "restore_failed";
+    host_timeline_resume();
+    g_rt.sup.frames_since_snapshot = 0;
+    MemoryZero(&g_rt.in, sizeof g_rt.in);
+    host_clear_dropped_paths();
+    GuestSnapshotHeader snapshot;
+    MemoryCopy(&snapshot, g_rt.sup.state_snapshot, sizeof snapshot);
+    if (snapshot.has_prev_input) {
+        input_commit_frame(&snapshot.prev_input);
+        g_rt.in.mouse_pos.x = snapshot.prev_input.mouse_x;
+        g_rt.in.mouse_pos.y = snapshot.prev_input.mouse_y;
+    }
+    return NULL;
+}
+
 int host_supervisor_respawn_with_replay(void) {
     u64 base = g_rt.sup.state_snapshot ? g_rt.sup.state_snapshot_frame : 0;
     u64 target = projects.initial && g_rt.sup.timeline_paused ? g_rt.committed_tick : g_rt.sup.history_total;
@@ -3113,6 +3173,7 @@ int host_switch_app(const char *canonical_path) {
     g_wire_len = 0;
     probes_shutdown_all();
     reset_session_input();
+    MemoryZero(&fixture, sizeof fixture);
     os_mem_free(committed.pair);
     MemoryZero(&committed, sizeof(committed));
     runner_schema[0] = 0;
