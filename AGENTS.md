@@ -78,6 +78,8 @@ Notes:
 - **Adding a new `HostAPI` service:** Register its pointers in `host_api_register_bounds()` + `HostApiBoundsSnap` (`host/jit_host.c` / `host/host_internal.h`), pad guest copies with `_bcheck_pad_*` guards (`host/guest.c`), and wire it in `export/main.c`.
 - **Software rendering test mode:** Set `FASTC_SW_RENDER=1` to force pure-CPU software rendering on both Linux/FreeBSD (`XImage`) and Windows (`CreateDIBSection` GDI, works in Wine).
 
+- Before handing off C/H edits, run `make repetition` (or `make repetition BASE=<starting-commit>` after commits). Review new pairs for shared rules or data tables; explain intentional independence rather than extracting helpers just to lower a score. `python3 scripts/repetition.py scan .` refreshes ManagerC's Repetition lens.
+
 ## 6. UI & data display style
 - Use Edward Tufte's *The Visual Display of Quantitative Information* as the guiding inspiration for UI design and data display:
   - **Maximize data-ink ratio:** Spend pixels on real data, not decorative borders, heavy chrome, or chartjunk.
