@@ -85,6 +85,7 @@ static const char *const OPT_COLOR_KEYS[COLOR_MODE_COUNT] = {
     "git_diff",
     "coupling",
     "linter",
+    "repetition",
 };
 
 static const char *const OPT_THEME_LABELS[UI_THEME_COUNT] = {

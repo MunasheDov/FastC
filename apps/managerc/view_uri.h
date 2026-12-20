@@ -131,6 +131,7 @@ static i32 view_uri_parse(const char *raw, ViewURI *out) {
             else if (view_uri_match_prefix(qp, "lens=recency")) out->color_mode = COLOR_RECENCY;
             else if (view_uri_match_prefix(qp, "lens=coupling")) out->color_mode = COLOR_COUPLING;
             else if (view_uri_match_prefix(qp, "lens=linter")) out->color_mode = COLOR_LINT_HEAT;
+            else if (view_uri_match_prefix(qp, "lens=repetition")) out->color_mode = COLOR_REPETITION;
             else if (view_uri_match_prefix(qp, "metric=lines")) out->metric = METRIC_LINES;
             else if (view_uri_match_prefix(qp, "metric=code")) out->metric = METRIC_CODE_LINES;
             else if (view_uri_match_prefix(qp, "metric=statements")) out->metric = METRIC_STATEMENTS;

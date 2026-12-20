@@ -907,6 +907,13 @@ static void tm_effective_diff_counts(const ProjectView *v, i32 node_idx,
     if (out_max_total) *out_max_total = max_tot;
 }
 
+static DrawColor tm_repeat_color(const ProjectTreeNode *n) {
+    if (!n->repeat_kind) return TM_SUNKEN_BG;
+    treemap_ensure_coupling_ramp();
+    i32 bucket = (i32)(tm_repeat_fraction(n) * (TREEMAP_COLOR_LUT_SIZE - 1) + 0.5f);
+    return g_tm_palettes.coupling_ramp[bucket];
+}
+
 static DrawColor tm_file_base_color(const TreemapCache *tm, const ProjectView *v, const ProjectTreeNode *n,
                                     const char *name, i32 node_idx, i32 color_mode) {
     treemap_init_palettes();
@@ -983,6 +990,8 @@ static DrawColor tm_file_base_color(const TreemapCache *tm, const ProjectView *v
         DrawColor c = g_tm_palettes.git_diff_colors[status];
         return (status != PROJECT_GIT_NONE && cboost != 1.0f) ? oklab_adjust(c, 0.0f, cboost) : c;
     }
+
+    if (color_mode == COLOR_REPETITION) return tm_repeat_color(n);
 
     if (color_mode == COLOR_COUPLING) {
         treemap_ensure_coupling_ramp();
@@ -1126,6 +1135,11 @@ static void tm_dir_wrapper_colors(const TreemapCache *tm, const ProjectView *v, 
             hdr    = oklch_to_srgb(0.32f + d * 0.020f, 0.068f, hue, 255);
             border = oklch_to_srgb(0.48f + d * 0.015f, 0.088f, hue, 255);
         }
+    } else if (color_mode == COLOR_REPETITION && v && node_idx >= 0 && node_idx < v->tree_count) {
+        i32 dep = Clamp(0, depth, 5);
+        hdr = tm_repeat_color(&v->tree[node_idx]);
+        body = oklab_lerp(g_tm_palettes.dir_neutral_body[dep], hdr, 0.2f);
+        border = g_tm_palettes.dir_neutral_border[dep];
     } else if (color_mode == COLOR_GIT_DIFF && tm_effective_git_available(v) &&
                node_idx >= 0 && node_idx < v->tree_count) {
         i32 dir_dirty = 0;
@@ -1472,6 +1486,9 @@ static void tm_rebuild_layout(App *app, TreemapCache *tm, const ProjectView *v, 
                         sb_cstr(&hb, "  \xc2\xb7  ");
                         sb_u64(&hb, (u64)dir_dirty);
                         sb_cstr(&hb, " dirty");
+                    } else if (color_mode == COLOR_REPETITION) {
+                        sb_cstr(&hb, "  \xc2\xb7  ");
+                        tm_repeat_counts(&hb, pn);
                     } else if (color_mode == COLOR_LINT_HEAT && pn->lint_total > 0) {
                         sb_cstr(&hb, "  \xc2\xb7  ");
                         sb_u64(&hb, (u64)pn->lint_total);
@@ -1537,6 +1554,8 @@ static void tm_rebuild_layout(App *app, TreemapCache *tm, const ProjectView *v, 
                     } else {
                         sb_cstr(&sb, git_status_label(tm_effective_file_status(v, ni)));
                     }
+                } else if (color_mode == COLOR_REPETITION) {
+                    tm_repeat_counts(&sb, pn);
                 } else if (color_mode == COLOR_COUPLING) {
                     if (pn->fan_in == 0 && pn->fan_out == 0) {
                         sb_cstr(&sb, "isolated");
@@ -2087,7 +2106,20 @@ static void tm_update_readout_and_tooltip(App *app, const ProjectAPI *api,
     readout_text[0] = '\0';
 
     i32 inspect_idx = tm->hover_node;
-    if (inspect_idx >= 0 && inspect_idx < v->tree_count) {
+    if (pane_live_color == COLOR_REPETITION && v->tree_count > 0) {
+        if (inspect_idx < 0) inspect_idx = tm_find_by_relpath(v, v->selected);
+        if (inspect_idx <= 0 || inspect_idx >= v->tree_count) inspect_idx = 0;
+        char summary[1152];
+        char path[1024];
+        tm_repeat_summary(v, &v->tree[inspect_idx], summary, sizeof(summary));
+        tm_relpath(v, inspect_idx, path, sizeof(path));
+        const char *label = inspect_idx ? path : root_base;
+        cstr_fmt(readout_text, sizeof(readout_text), "%s  %s", summary, label);
+        if (can_interact && tm->hover_node >= 0 && !g_tm_ctx.outer_ov_open &&
+            g_tm_ov_open_pane < 0 && g_tm_hidden_pop_pane < 0) {
+            ui_set_tooltip(app, "%s\n%s", label, summary);
+        }
+    } else if (inspect_idx >= 0 && inspect_idx < v->tree_count) {
         const ProjectTreeNode *in = &v->tree[inspect_idx];
         char rpath[1024];
         if (inspect_idx == 0) cstr_fmt(rpath, sizeof rpath, "%s", *root_base ? root_base : "/");

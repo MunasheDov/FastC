@@ -208,7 +208,7 @@ int project_store_save_preferences(const char *root, const ProjectPreferences *p
     out_fmt(&out, "root=%s\nmetric=%d\ncolor_mode=%d\nhide_wrappers=%d\nhide_binaries=%d\n",
             canonical_root,
             clamp_int(preferences->metric, 0, 3),
-            clamp_int(preferences->color_mode, 0, 6),
+            clamp_int(preferences->color_mode, 0, 7),
             preferences->hide_wrappers ? 1 : 0,
             preferences->hide_binaries ? 1 : 0);
 
@@ -264,7 +264,7 @@ int project_store_load_preferences(const char *root, ProjectPreferences *prefere
         } else if (s8_eq(kv.head, s8_lit("metric")) && s8_parse_i64(kv.tail, &num)) {
             parsed.metric = clamp_int((int)num, 0, 3);
         } else if (s8_eq(kv.head, s8_lit("color_mode")) && s8_parse_i64(kv.tail, &num)) {
-            parsed.color_mode = clamp_int((int)num, 0, 6);
+            parsed.color_mode = clamp_int((int)num, 0, 7);
         } else if (s8_eq(kv.head, s8_lit("hide_wrappers")) && s8_parse_i64(kv.tail, &num)) {
             parsed.hide_wrappers = num != 0;
         } else if (s8_eq(kv.head, s8_lit("hide_binaries")) && s8_parse_i64(kv.tail, &num)) {

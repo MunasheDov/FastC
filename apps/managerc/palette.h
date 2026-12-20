@@ -73,6 +73,7 @@ static const ManagerCommandSpec STATIC_COMMANDS[] = {
     { CMD_SET_COLOR_MODE,      COLOR_GIT_DIFF,      "Color: Git diff",                 "" },
     { CMD_SET_COLOR_MODE,      COLOR_COUPLING,      "Color: Coupling",                 "" },
     { CMD_SET_COLOR_MODE,      COLOR_LINT_HEAT,     "Color: Linter",                   "" },
+    { CMD_SET_COLOR_MODE,      COLOR_REPETITION,    "Color: Repetition",               "" },
     { CMD_ZOOM_ROOT,           0,                   "Navigation: Zoom to Project Root", "" },
     { CMD_NAV_BACK,            0,                   "Navigation: Back",                "Alt+Left" },
     { CMD_NAV_FORWARD,         0,                   "Navigation: Forward",             "Alt+Right" },

@@ -42,7 +42,8 @@ enum {
     COLOR_GIT_DIFF = 4,
     COLOR_COUPLING = 5,
     COLOR_LINT_HEAT = 6,
-    COLOR_MODE_COUNT = 7,
+    COLOR_REPETITION = 7,
+    COLOR_MODE_COUNT = 8,
 };
 
 static const char *const COLOR_LABELS[COLOR_MODE_COUNT] = {
@@ -53,6 +54,7 @@ static const char *const COLOR_LABELS[COLOR_MODE_COUNT] = {
     "Git diff",
     "Coupling",
     "Linter",
+    "Repetition",
 };
 
 enum {
@@ -265,6 +267,32 @@ static inline i32 tm_relpath(const ProjectView *v, i32 idx, char *out, i32 cap) 
         sb_cstr(&sb, tm_node_name(v, chain[i]));
     }
     return (i32)sb.len;
+}
+
+static inline f32 tm_repeat_fraction(const ProjectTreeNode *n) {
+    return n->repeat_total ? Min(1.0f, (f32)n->repeat_tokens / (f32)n->repeat_total) : 0.0f;
+}
+
+static inline void tm_repeat_counts(StrBuf *sb, const ProjectTreeNode *n) {
+    if (!n->repeat_kind) {
+        sb_cstr(sb, "unknown");
+        return;
+    }
+    sb_fmt(sb, "%u/%u", n->repeat_tokens, n->repeat_total);
+}
+
+static inline void tm_repeat_summary(const ProjectView *v, const ProjectTreeNode *n, char *out, i32 cap) {
+    StrBuf sb = sb_from_buf(out, (u64)cap);
+    sb_cstr(&sb, "Repetition: ");
+    tm_repeat_counts(&sb, n);
+    if (!n->repeat_kind) return;
+    sb_fmt(&sb, " tokens (%d%%)", (i32)(100.0f * tm_repeat_fraction(n) + 0.5f));
+    if (n->repeat_tokens && n->repeat_peer > 0 && n->repeat_peer < v->tree_count) {
+        char peer[1024];
+        tm_relpath(v, n->repeat_peer, peer, sizeof(peer));
+        const char *kind = n->repeat_kind == 2 ? "exact" : n->repeat_kind == 3 ? "renamed" : "partial";
+        sb_fmt(&sb, "  %s L%u -> %s:%u", kind, n->repeat_line, peer, n->repeat_peer_line);
+    }
 }
 
 static inline i32 tm_find_by_relpath(const ProjectView *v, const char *rel) {

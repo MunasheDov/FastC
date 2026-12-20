@@ -13,7 +13,8 @@ enum {
     TABLE_COL_CODE = 6,
     TABLE_COL_STMTS = 7,
     TABLE_COL_STATUS = 8,
-    TABLE_COL_COUNT = 9,
+    TABLE_COL_REPEAT = 9,
+    TABLE_COL_COUNT = 10,
     TABLE_ROW_PITCH = 22,
     TABLE_HEADER_H = 26,
 };
@@ -28,6 +29,7 @@ static const char *const TABLE_COL_LABELS[TABLE_COL_COUNT] = {
     "Code",
     "Stmts",
     "Git",
+    "Repeat",
 };
 
 static const int TABLE_COL_WIDTHS[TABLE_COL_COUNT] = {
@@ -40,6 +42,7 @@ static const int TABLE_COL_WIDTHS[TABLE_COL_COUNT] = {
     54,
     54,
     64,
+    84,
 };
 
 typedef struct {
@@ -112,6 +115,7 @@ static unsigned table_node_sort_value(const ProjectTreeNode *node, int column) {
         case TABLE_COL_FAN_IN:  return node->fan_in;
         case TABLE_COL_FAN_OUT: return node->fan_out;
         case TABLE_COL_STATUS:  return node->git_status;
+        case TABLE_COL_REPEAT:  return node->repeat_tokens;
         default:                return 0;
     }
 }
@@ -249,6 +253,9 @@ static void table_custom_draw(App *app, DrawRect bounds, void *data) {
             char cell_text[32];
             if (col == TABLE_COL_BYTES) {
                 tm_format_metric(node->bytes, METRIC_BYTES, cell_text, sizeof(cell_text));
+            } else if (col == TABLE_COL_REPEAT && !node->repeat_kind) {
+                cstr_fmt(cell_text, sizeof(cell_text), "?");
+                if (!selected) ccol = DIM_FG;
             } else if (col == TABLE_COL_STATUS) {
                 if (node->git_status == PROJECT_GIT_NONE) {
                     cell_text[0] = '-';
@@ -286,6 +293,7 @@ static const char *const TABLE_COL_TOOLTIPS[TABLE_COL_COUNT] = {
     "Sort by non-blank, non-comment code lines",
     "Sort by C/H statement count",
     "Sort by working-tree Git status",
+    "Sort by repeated token count (? = unknown)",
 };
 
 static PaneHeaderAction table_view_pane(App *app, AppState *state, const ProjectAPI *api,
@@ -300,7 +308,13 @@ static PaneHeaderAction table_view_pane(App *app, AppState *state, const Project
     pane_header_begin(app, state, pane_index, width, locked);
     char key[64];
     pane_make_key(key, pane_index, "tbl_info");
-    UIWidget *info = ui_label(app, key, " %d files  \xc2\xb7  sorted by %s %s",
+    int selected_node = tm_find_by_relpath(view, view->selected);
+    char summary[1152] = {0};
+    if (selected_node > 0 && sort_col == TABLE_COL_REPEAT) {
+        tm_repeat_summary(view, &view->tree[selected_node], summary, sizeof(summary));
+    }
+    UIWidget *info = summary[0] ? ui_label(app, key, " %s", summary)
+                               : ui_label(app, key, " %d files  \xc2\xb7  sorted by %s %s",
                               g_table_cache.row_count,
                               TABLE_COL_LABELS[sort_col],
                               sort_desc ? "\xe2\x96\xbe" : "\xe2\x96\xb4");
@@ -308,7 +322,8 @@ static PaneHeaderAction table_view_pane(App *app, AppState *state, const Project
     info->flags &= ~(u32)UI_DRAW_BACKGROUND;
     info->flags |= UI_ELLIPSIS;
     info->color = MUTED_FG;
-    ui_tooltip(app, info, "%d files  \xc2\xb7  sorted by %s (%s)",
+    if (summary[0]) ui_tooltip(app, info, "%s\n%s", view->selected, summary);
+    else ui_tooltip(app, info, "%d files  \xc2\xb7  sorted by %s (%s)",
                g_table_cache.row_count, TABLE_COL_LABELS[sort_col],
                sort_desc ? "descending" : "ascending");
     PaneHeaderAction header_action = pane_header_end(app, state, pane_index, width, locked, 0);
@@ -411,9 +426,10 @@ static PaneHeaderAction table_view_pane(App *app, AppState *state, const Project
         const char *relpath = g_table_cache.path_pool + g_table_cache.path_offset[node_index];
         char byte_buf[32];
         tm_format_metric(node->bytes, METRIC_BYTES, byte_buf, sizeof(byte_buf));
-        ui_set_tooltip(app, "%s\n%u lines  \xc2\xb7  %u code  \xc2\xb7  %u stmts  \xc2\xb7  %s\n%u commits  \xc2\xb7  %u in / %u out",
+        tm_repeat_summary(view, node, summary, sizeof(summary));
+        ui_set_tooltip(app, "%s\n%u lines  \xc2\xb7  %u code  \xc2\xb7  %u stmts  \xc2\xb7  %s\n%u commits  \xc2\xb7  %u in / %u out\n%s",
                        relpath, node->lines, node->code_lines, node->statements, byte_buf,
-                       node->git_commits, node->fan_in, node->fan_out);
+                       node->git_commits, node->fan_in, node->fan_out, summary);
     }
 
     if (hover_row >= 0 && mouse_button_went_down(&app->input, MOUSE_BUTTON_RIGHT)) {
@@ -455,7 +471,7 @@ static PaneHeaderAction table_view_pane(App *app, AppState *state, const Project
         .row_count = g_table_cache.row_count,
         .sort_col = sort_col,
         .hover_row = hover_row,
-        .selected_node = tm_find_by_relpath(view, view->selected),
+        .selected_node = selected_node,
         .file_col_w = file_w,
         .show_cols = show_cols,
     };
