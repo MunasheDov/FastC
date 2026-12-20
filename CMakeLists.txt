@@ -1,6 +1,8 @@
 cmake_minimum_required(VERSION 3.20)
 project(FastC LANGUAGES C)
 
+file(GLOB FC_SHARED_UI CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/host/ui/*.c")
+
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 set(CMAKE_C_EXTENSIONS ON)
@@ -64,8 +66,7 @@ if(FASTC_TARGET_PLATFORM STREQUAL "wasm")
         export/backend_wasm.c
         export/freestanding.c
         export/wasm-shim.c
-        host/ui.c
-        host/ui_widgets.c
+        ${FC_SHARED_UI}
         host/text_ops.c
         host/treemap_ops.c
     )
@@ -144,8 +145,7 @@ if(FASTC_TARGET_PLATFORM STREQUAL "win-x64")
         host/os_win32.c
         host/input.c
         host/window_state.c
-        host/ui.c
-        host/ui_widgets.c
+        ${FC_SHARED_UI}
         host/text_ops.c
         host/audio.c
         host/backend_win32_d3d11.c
@@ -334,8 +334,7 @@ target_link_libraries(fc_host_core PUBLIC ${FASTC_OS_DL_LIB} pthread)
 # Omit -ffunction-sections/-fdata-sections so --gc-sections on fastc keeps every
 # plugin-callable ui_* / widget symbol alive for runtime-loaded JIT plugins.
 add_library(fc_host_ui STATIC
-    host/ui.c
-    host/ui_widgets.c
+    ${FC_SHARED_UI}
     host/input.c
 )
 target_include_directories(fc_host_ui PUBLIC ${FASTC_HOST_INCLUDES})

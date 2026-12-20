@@ -469,6 +469,7 @@ def gate_style():
 
 
 def gate_cross():
+    ui_sources = sorted(str(p) for p in Path('host/ui').glob('*.c'))
     """Read-only (-fsyntax-only) cross-target compile checks: zero writes to build/."""
     failures = []
     checks = []
@@ -485,8 +486,7 @@ def gate_cross():
             "host/os_win32.c",
             "host/window_state.c",
             "host/input.c",
-            "host/ui.c",
-            "host/ui_widgets.c",
+            *ui_sources,
             "host/text_ops.c",
             "host/audio.c",
             "host/backend_win32_d3d11.c",
@@ -537,8 +537,7 @@ def gate_cross():
             "export/wasm-shim.c",
             "apps/tetris/app.c",
             "export/guest_adapter.c",
-            "host/ui.c",
-            "host/ui_widgets.c",
+            *ui_sources,
             "host/text_ops.c",
             "host/treemap_ops.c",
         ]
