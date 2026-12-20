@@ -6,7 +6,7 @@ FastC runs editable C apps (`apps/<name>/app.c` + `app_state.h`) inside an isola
 ```bash
 make fastc                          # or: cmake --preset native && cmake --build build/native --target fastc
 make test-all                       # full parallel suite + test_timings.tsv
-ctest --preset native -j$(nproc)    # direct CTest run (supports -R <regex>, -L unit|integration|gate, --rerun-failed)
+cmake --preset native && cmake --build build/native --target build_tests && ctest --preset native --no-tests=error -j$(nproc)  # direct CTest run
 make export APP=musicplayer         # Linux/FreeBSD standalone -> bin/musicplayer
 make export-win APP=musicplayer     # Win64 standalone -> bin/musicplayer.exe
 make wasm APP=tetris                # Freestanding WASM32 -> bin/tetris.wasm
@@ -66,7 +66,7 @@ Notes:
 - `ui_clicked` fires on press. Use `undo_push(app, ptr, size)` before mutating `AppState`.
 - `make test-modules` tests `apps/demo` across two generations with a fixed click at `(50, 70)` on `+ Increment` (keep the `+ Increment` button covering `(50, 70)`).
 - Headless verification gates: `make gate` (checks `audit layout`, frame-1 visual-effect `dump layout hash`, Spall latency budgets via `bin/prof_dump --budget`, async `clang` errors, `redirects`/`.managerc_contracts`, style lint, and read-only cross-target `win64`/`wasm32`/`wasm_host.js` syntax checks).
-- Full test suite (parallel, logs per-target wall times to `test_timings.tsv`): `make test-all` (or `ctest --preset native -j$(nproc)` / `ctest --preset native -R '^test-musicplayer$'`).
+- Full test suite (parallel, logs per-target wall times to `test_timings.tsv`): `make test-all` (or `cmake --preset native && cmake --build build/native --target build_tests && ctest --preset native --no-tests=error -j$(nproc)`). For MusicPlayer's three shards, use `ctest --preset native --no-tests=error -R '^test-musicplayer-'` after building `build_tests`.
 - Deeper docs (only if needed): `docs/WORKFLOW.md`, `docs/RECOVERY_CONTRACT.md`, `include/fastc.h`.
 
 ### C Style, Portability & HostAPI Checklist

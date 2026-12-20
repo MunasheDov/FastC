@@ -47,6 +47,18 @@ Linux graphical sessions require OpenGL 3.3 compatibility; headless sessions nee
 
 For post-layout drawing call `ui_custom_draw(app, widget, fn, &ctx, sizeof(ctx))` each frame (safely copies `ctx` into frame storage) or set `widget->custom_draw` and `widget->draw_data` to live state. The callback receives `(App *, DrawRect bounds, void *data)` after `draw` returns. Submit only `app_rect` and `app_text` commands in screen coordinates; they are clipped to the visible widget and drawn before its children. Fully clipped widgets skip the callback.
 
+## Verification and safety
+Run `make test-all` after relevant changes. For direct CTest runs, configure and build test targets first, then use `--no-tests=error` so an empty selector cannot pass silently:
+
+```bash
+cmake --preset native
+cmake --build build/native --target build_tests
+ctest --preset native --no-tests=error -j$(nproc)
+ctest --preset native --no-tests=error -R '^test-musicplayer-'
+```
+
+The MusicPlayer suite is three tests (`test-musicplayer-*`), not a single `test-musicplayer` test. Use native export with `make export APP=demo`; WASM requires its linker toolchain. Bounds checking and process isolation aid debugging, but are not a security sandbox. Read RECOVERY_CONTRACT.md: replay does not roll back external effects. Do not advertise universal crash recovery.
+
 ## Current versus planned architecture
 Current: split Host/Guest runtime using Host-compiled sealed Linux modules, Guest-side loading and native C11 flat-POD schema migration (`host/schema.c` / `FCSC` v1), Host-owned window/audio and input history, co-loaded manifest plugins, and serialized snapshots. Recovery is not a complete log of external effects.
 

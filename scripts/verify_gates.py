@@ -145,6 +145,13 @@ def parse_audit(reply):
     return int(fields.get("issues", "-1")), fields, issues
 
 
+def parse_demo_counter(reply):
+    match = re.search(r"^counter = (\d+)$", reply, re.MULTILINE)
+    if not match:
+        raise AssertionError(f"missing demo counter in reply: {reply!r}")
+    return int(match.group(1))
+
+
 def wait_managerc_ready(session, timeout=8.0):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
@@ -246,6 +253,15 @@ def gate_stale_frames():
                 failures.append((label, f"frame-1 DrawStream hash unchanged ({h0}) after clicking {widget_key}", []))
             else:
                 checks.append(f"{label} ({h0[:10]}->{h1[:10]})")
+            if app_dir == "apps/demo":
+                counter = parse_demo_counter(s.ok("dump state"))
+                rendered = s.ok("dump layout text")
+                if counter != 1:
+                    failures.append((label + "/state", f"expected counter=1 after increment, got {counter}", []))
+                elif not re.search(r"Counter: 1\b", rendered):
+                    failures.append((label + "/render", 'rendered text missing "Counter: 1"', []))
+                else:
+                    checks.append(f"{label} (state counter=1, rendered Counter: 1)")
         finally:
             s.close()
 
@@ -460,7 +476,7 @@ def gate_cross():
     # 1. Windows x64 cross-check (mirrors WIN_CFLAGS in Makefile, minus -flto/-MMD/-MP).
     mingw = shutil.which("x86_64-w64-mingw32-gcc")
     if not mingw:
-        checks.append("cross:win64 OK (skipped: mingw not installed)")
+        checks.append("cross:win64 SKIP (mingw not installed)")
     else:
         win_srcs = [
             "export/main.c",
@@ -512,7 +528,7 @@ def gate_cross():
     # 2. WASM32 freestanding cross-check (mirrors `wasm` target in Makefile).
     clang = shutil.which("clang")
     if not clang:
-        checks.append("cross:wasm32 OK (skipped: clang not installed)")
+        checks.append("cross:wasm32 SKIP (clang not installed)")
     else:
         wasm_srcs = [
             "export/wasm_main.c",
@@ -559,7 +575,7 @@ def gate_cross():
         else:
             checks.append("cross:wasm_host_js (ok)")
     else:
-        checks.append("cross:wasm_host_js OK (skipped: node not installed)")
+        checks.append("cross:wasm_host_js SKIP (node not installed)")
 
     return failures, checks
 
@@ -631,12 +647,14 @@ def main():
 
     for name in selected:
         failures, checks, dt_ms = results[name]
-        total_checks.extend(checks)
+        skipped = [item for item in checks if ' SKIP ' in item]
+        passed = [item for item in checks if item not in skipped]
+        total_checks.extend(passed)
         total_failures.extend(failures)
-        status = "FAIL" if failures else "PASS"
-        print(f"[{status}] {name:<10s} ({len(checks)} ok, {len(failures)} fail, {dt_ms:.0f} ms)")
+        status = 'FAIL' if failures else 'PARTIAL' if skipped else 'PASS'
+        print(f"[{status}] {name:<10s} ({len(passed)} ok, {len(skipped)} skipped, {len(failures)} fail, {dt_ms:.0f} ms)")
         for item in checks:
-            if name == "perf":
+            if name == 'perf' or item in skipped:
                 print(f"  {item}")
         for label, summary, details in failures:
             print(f"  FAIL {label}: {summary}")
