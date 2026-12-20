@@ -14,7 +14,7 @@ void media_apply_crop_cmd_locked(f32 cs, f32 ce, b32 is_auto) {
 }
 
 b32 media_queue_open_track_locked(u32 tid, u32 source, i32 pl_idx, f32 start_override) {
-    if (tid >= g_media.track_count) return 0;
+    if (tid >= g_media.track_count || g_media.view->audio_output == MEDIA_AUDIO_UNAVAILABLE) return 0;
     TrackItem *t = &g_media.tracks[tid];
     char full_check[OS_PATH_MAX];
     OsStat fst;
@@ -73,7 +73,7 @@ b32 media_queue_open_track_locked(u32 tid, u32 source, i32 pl_idx, f32 start_ove
 
     /* Optimistic immediate UI telemetry update (zero-latency visual feedback!). */
     g_media.view->has_track = 1;
-    g_media.view->playing = 1;
+    g_media.view->playing = media_audio_ready_locked();
     g_media.view->paused = 0;
     g_media.view->duration_sec = t->duration_sec;
     g_media.view->position_sec = g_media.cmd_open_start_sec;
@@ -156,6 +156,7 @@ void media_hot_reload_active_midi_locked(void) {
 }
 
 void media_advance_track_locked(int direction, int from_eof) {
+    if (g_media.view->audio_output == MEDIA_AUDIO_UNAVAILABLE) return;
     u32 src = g_media.play_source;
     if (from_eof && g_media.loop_mode == MEDIA_LOOP_ONE && g_media.active_track_id >= 0) {
         if (src == MEDIA_SOURCE_PLAYLIST && g_media.playlist_playing_idx >= 0 &&
@@ -282,11 +283,7 @@ void media_analyze_job(const void *raw_req, void *user_ctx) {
             g_media.auto_crop_pending = 0;
             g_media.auto_crop_resume_playing = 0;
             if (resume && g_media.view && g_media.view->has_track) {
-                g_media.cmd_paused = 0;
-                g_media.cmd_mask |= MEDIA_CMD_BIT_PAUSE;
-                g_media.view->paused = 0;
-                g_media.view->playing = 1;
-                os_cond_signal(g_media.cv);
+                media_queue_pause_locked(0);
                 media_publish_view_locked();
             }
         }
@@ -333,11 +330,7 @@ void media_analyze_job(const void *raw_req, void *user_ctx) {
                 }
             }
             if (was_explicit_auto && resume_after && g_media.view->has_track) {
-                g_media.cmd_paused = 0;
-                g_media.cmd_mask |= MEDIA_CMD_BIT_PAUSE;
-                g_media.view->paused = 0;
-                g_media.view->playing = 1;
-                os_cond_signal(g_media.cv);
+                media_queue_pause_locked(0);
             }
         }
         media_publish_view_locked();
@@ -414,9 +407,31 @@ static f32 media_volume_to_gain(f32 vol, b32 muted) {
     return v * v * v;
 }
 
+/* Terminal for this playback worker. Keep the diagnostic across rescans and track changes. */
+void media_audio_failed_locked(const char *stage) {
+    MediaView *v = g_media.view;
+    if (v->audio_output == MEDIA_AUDIO_UNAVAILABLE) return;
+    v->audio_output = MEDIA_AUDIO_UNAVAILABLE;
+    v->playing = 0;
+    v->paused = v->has_track;
+    g_media.cmd_mask = 0;
+    g_media.auto_crop_resume_playing = 0;
+    os_stderr_fmt("media: %s (%s)\n", MEDIA_AUDIO_UNAVAILABLE_TEXT, stage);
+    media_bump_view_rev();
+}
+
 void media_playback_thread(void *arg) {
     (void)arg;
     AudioStream *stream = audio_stream_open(g_media.headless);
+    os_mutex_lock(g_media.mu);
+    if (stream) {
+        g_media.view->audio_output = audio_stream_is_headless(stream) ? MEDIA_AUDIO_HEADLESS : MEDIA_AUDIO_REAL;
+        media_bump_view_rev();
+    } else {
+        media_audio_failed_locked("open");
+    }
+    os_mutex_unlock(g_media.mu);
+    if (!stream) return;
     MediaDecoder *dec = NULL;
     f32 chunk[MEDIA_CHUNK_FRAMES * 2];
 
@@ -729,8 +744,11 @@ void media_playback_thread(void *arg) {
                     chunk[i * 2 + 0] = clamp_f32(-1.0f, ol, 1.0f);
                     chunk[i * 2 + 1] = clamp_f32(-1.0f, or_s, 1.0f);
                 }
-                if (got > 0) {
-                    audio_stream_write(stream, chunk, got);
+                if (got > 0 && audio_stream_write(stream, chunk, got) != got) {
+                    os_mutex_lock(g_media.mu);
+                    media_audio_failed_locked("write");
+                    os_mutex_unlock(g_media.mu);
+                    break;
                 }
             }
 
@@ -861,6 +879,15 @@ void media_play_playlist_row(u32 pl_idx) {
     os_mutex_unlock(g_media.mu);
 }
 
+void media_queue_pause_locked(b32 paused) {
+    if (g_media.view->audio_output == MEDIA_AUDIO_UNAVAILABLE) return;
+    g_media.cmd_paused = paused ? 1 : 0;
+    g_media.cmd_mask |= MEDIA_CMD_BIT_PAUSE;
+    g_media.view->paused = g_media.cmd_paused;
+    g_media.view->playing = media_audio_ready_locked() && !g_media.cmd_paused;
+    os_cond_signal(g_media.cv);
+}
+
 void media_set_paused(b32 paused) {
     if (!g_media.initialized) return;
     os_mutex_lock(g_media.mu);
@@ -868,12 +895,7 @@ void media_set_paused(b32 paused) {
         g_media.auto_crop_pending = 0;
         g_media.auto_crop_resume_playing = 0;
         if (g_media.undo_group_depth == 0) media_stamp_live_playback_on_current_snap_locked();
-        g_media.cmd_paused = paused ? 1 : 0;
-        g_media.cmd_mask |= MEDIA_CMD_BIT_PAUSE;
-        /* Optimistic immediate UI update. */
-        g_media.view->paused = g_media.cmd_paused;
-        g_media.view->playing = (g_media.view->has_track && !g_media.cmd_paused) ? 1 : 0;
-        os_cond_signal(g_media.cv);
+        media_queue_pause_locked(paused);
         media_mark_mutated_locked(MEDIA_SNAP_PLAYBACK);
     }
     os_mutex_unlock(g_media.mu);

@@ -299,7 +299,17 @@ typedef struct {
     char drag_hover_audio_samples[3][64];
     char drag_hover_sf_samples[2][64];
     char lang_code[16];
+    u32 audio_output; /* MediaAudioOutput; independent of scan/decoder errors */
 } MediaView;
+
+typedef enum {
+    MEDIA_AUDIO_PENDING,
+    MEDIA_AUDIO_REAL,
+    MEDIA_AUDIO_HEADLESS,
+    MEDIA_AUDIO_UNAVAILABLE
+} MediaAudioOutput;
+
+#define MEDIA_AUDIO_UNAVAILABLE_TEXT "Audio output unavailable"
 
 typedef struct {
     const MediaView *view;

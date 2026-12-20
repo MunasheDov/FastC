@@ -26,3 +26,12 @@ b32 scenario_musicplayer(void) {
     CHECK("dump state modal", "modal = 0\n");
     return 1;
 }
+
+b32 scenario_no_audio(void) {
+    STEP();
+    CHECK("dump layout text", "Audio output unavailable");
+    KEY("space");
+    STEP();
+    CHECK("dump layout text", "Audio output unavailable");
+    return 1;
+}

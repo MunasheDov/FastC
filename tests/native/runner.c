@@ -11,6 +11,8 @@ typedef struct {
 } Scenario;
 
 static const Scenario cases[] = {
+    {"demo.restore", "demo", scenario_restore},
+    {"musicplayer.no-audio", "musicplayer", scenario_no_audio},
     {"demo.counter", "demo", scenario_demo},
     {"musicplayer.font-cancel", "musicplayer", scenario_musicplayer},
 };
@@ -42,7 +44,7 @@ static b32 execute(const Scenario *test, i32 repeat, i32 seed) {
     generation = 1;
     tick = 0;
     requests = 0;
-    b32 ok = session_start(test->app) && expect_reply("step 1", "OK steps=1 ", __FILE__, __LINE__) && healthy();
+    b32 ok = session_start(test->app, test->run == scenario_no_audio) && expect_reply("step 1", "OK steps=1 ", __FILE__, __LINE__) && healthy();
     u64 ready = session_us();
     i32 trial = 0;
     for (; ok && trial < repeat; trial++) {

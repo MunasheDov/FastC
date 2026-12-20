@@ -882,6 +882,7 @@ int media_init(int headless) {
         g_media.picker_worker = os_worker_create("MediaPicker", sizeof(MediaPickerReq), media_picker_job, NULL);
     }
     g_media.play_thread = os_thread_spawn(media_playback_thread, NULL);
+    if (!g_media.play_thread) media_audio_failed_locked("thread creation");
     g_media.initialized = 1;
     g_media.state_loaded = 0;
     return 1;

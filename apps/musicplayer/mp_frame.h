@@ -361,7 +361,8 @@ static b32 mp_begin_frame(App *app, AppState *st, MpFrame *f) {
     f->my = app->input.mouse_y;
 
     /* Compute split & list viewport geometry up front so keymap list-nav has exact page sizes. */
-    f->show_notice = (f->v->missing_tracks > 0u || f->v->playlist_missing > 0u ||
+    f->show_notice = (f->v->audio_output == MEDIA_AUDIO_UNAVAILABLE ||
+                       f->v->missing_tracks > 0u || f->v->playlist_missing > 0u ||
                        (f->v->error_text[0] && f->v->total_tracks > 0u)) ? 1 : 0;
     f->notice_bar_h = f->show_notice ? Max(26, f->ctrl_h + 2) : 0;
     f->main_y = f->view_y;

@@ -1143,7 +1143,13 @@ typedef struct AudioStream {
     int headless_null;
 } AudioStream;
 
+int audio_stream_is_headless(const AudioStream *s) {
+    return s && s->headless_null;
+}
+
 AudioStream *audio_stream_open(int headless) {
+    const char *fail = getenv("FASTC_TEST_NO_AUDIO");
+    if (fail && strcmp(fail, "1") == 0) return NULL;
     AudioStream *s = (AudioStream *)calloc(1, sizeof(*s));
     if (!s) return NULL;
     const char *force = getenv("FASTC_AUDIO");
@@ -1170,7 +1176,17 @@ AudioStream *audio_stream_open(int headless) {
         s->last_reopen_ns = os_now_ns();
     }
 #endif
-    return s;
+    if (want_null) return s;
+#if defined(AUDIO_BACKEND_LINUX)
+    if (s->pcm) return s;
+#elif defined(AUDIO_BACKEND_OSS)
+    if (s->fd >= 0) return s;
+#elif defined(AUDIO_BACKEND_WASAPI)
+    if (s->wasapi.client) return s;
+    wasapi_dev_close(&s->wasapi, 1);
+#endif
+    free(s);
+    return NULL;
 }
 
 void audio_stream_stop(AudioStream *s) {
@@ -1207,8 +1223,7 @@ void audio_stream_prepare(AudioStream *s) {
     }
 #elif defined(AUDIO_BACKEND_WASAPI)
     if (s->wasapi.client && !s->wasapi.started) {
-        IAudioClient_Start(s->wasapi.client);
-        s->wasapi.started = 1;
+        s->wasapi.started = SUCCEEDED(IAudioClient_Start(s->wasapi.client));
     }
 #endif
 }
@@ -1221,14 +1236,11 @@ void audio_stream_flush(AudioStream *s) {
 i32 audio_stream_write(AudioStream *s, const f32 *samples, i32 frames) {
     if (!s || !samples || frames <= 0) return 0;
     audio_capture_push(samples, frames, HOST_AUDIO_CHANNELS);
-#if defined(AUDIO_BACKEND_LINUX)
-    if (!s->headless_null && !s->pcm) {
-        u64 now = os_now_ns();
-        if (now - s->last_reopen_ns >= 500000000ULL) {
-            s->pcm = alsa_open_pcm(60000u, &s->is_s16);
-            s->last_reopen_ns = now;
-        }
+    if (s->headless_null) {
+        audio_pace_realtime(&s->pace_next_ns, frames);
+        return frames;
     }
+#if defined(AUDIO_BACKEND_LINUX)
     if (s->pcm) {
         i32 written = 0;
         int guard = 0;
@@ -1248,39 +1260,16 @@ i32 audio_stream_write(AudioStream *s, const f32 *samples, i32 frames) {
             }
             written += (i32)w;
         }
-        if (!s->pcm && !s->headless_null && written < frames) {
-            audio_pace_realtime(&s->pace_next_ns, frames - written);
-            return frames;
-        }
-        return written;
+        return s->pcm ? written : 0;
     }
 #elif defined(AUDIO_BACKEND_OSS)
-    if (!s->headless_null && s->fd < 0) {
-        u64 now = os_now_ns();
-        if (now - s->last_reopen_ns >= 500000000ULL) {
-            s->fd = oss_open_fd();
-            s->last_reopen_ns = now;
-        }
-    }
-    if (s->fd >= 0) {
-        i32 w = oss_write_f32(s->fd, samples, frames);
-        if (w < 0) {
-            close(s->fd);
-            s->fd = -1;
-            s->last_reopen_ns = os_now_ns();
-            if (!s->headless_null) audio_pace_realtime(&s->pace_next_ns, frames);
-            return frames;
-        }
-        return w;
-    }
+    if (s->fd >= 0) return oss_write_f32(s->fd, samples, frames);
 #elif defined(AUDIO_BACKEND_WASAPI)
-    if (!s->headless_null) {
-        return wasapi_dev_write(&s->wasapi, samples, frames, 1,
-                                &s->last_reopen_ns, 0, &s->pace_next_ns, 1600000);
-    }
+    i32 written = wasapi_dev_write(&s->wasapi, samples, frames, 1,
+                                   &s->last_reopen_ns, 0, &s->pace_next_ns, 1600000);
+    return s->wasapi.client ? written : 0;
 #endif
-    audio_pace_realtime(&s->pace_next_ns, frames);
-    return frames;
+    return 0;
 }
 
 void audio_stream_close(AudioStream *s) {

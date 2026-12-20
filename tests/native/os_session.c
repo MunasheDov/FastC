@@ -115,7 +115,7 @@ static b32 read_reply(u64 deadline) {
     return 0;
 }
 
-b32 session_start(const char *app) {
+b32 session_start(const char *app, b32 no_audio) {
     int in_pipe[2] = {-1, -1};
     int out_pipe[2] = {-1, -1};
     char template[] = "/tmp/fastc-session-XXXXXX";
@@ -154,6 +154,7 @@ b32 session_start(const char *app) {
         (void)setenv("XDG_CONFIG_HOME", config, 1);
         (void)setenv("XDG_STATE_HOME", state, 1);
         (void)setenv("XDG_CACHE_HOME", cache, 1);
+        if (setenv("FASTC_TEST_NO_AUDIO", no_audio ? "1" : "0", 1)) _exit(126);
         execl("bin/fastc", "bin/fastc", "--app", app_path, "--headless",
               "--no-watch", "--stdio", NULL);
         _exit(127);

@@ -2191,18 +2191,11 @@ void media_restore_undo_snap_locked(i32 idx) {
                         g_media.view->position_sec = clamped;
                     }
                     if (s->paused != prev_paused) {
-                        g_media.cmd_paused = s->paused ? 1 : 0;
-                        g_media.cmd_mask |= MEDIA_CMD_BIT_PAUSE;
-                        g_media.view->paused = g_media.cmd_paused;
-                        g_media.view->playing = g_media.cmd_paused ? 0 : 1;
+                        media_queue_pause_locked(s->paused);
                     }
                     os_cond_signal(g_media.cv);
                 } else if (s->paused != prev_paused && g_media.view) {
-                    g_media.cmd_paused = s->paused ? 1 : 0;
-                    g_media.cmd_mask |= MEDIA_CMD_BIT_PAUSE;
-                    g_media.view->paused = g_media.cmd_paused;
-                    g_media.view->playing = g_media.cmd_paused ? 0 : 1;
-                    os_cond_signal(g_media.cv);
+                    media_queue_pause_locked(s->paused);
                 }
             } else {
                 media_queue_open_track_locked((u32)tid, use_src, use_pl_idx, s->position_sec);

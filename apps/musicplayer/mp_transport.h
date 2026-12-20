@@ -10,7 +10,10 @@ static void mp_draw_transport(App *app, AppState *st, MpFrame *f) {
         ui_begin(app, nbar);
 
         char nmsg[320];
-        if (f->v->error_text[0]) {
+        b32 unavailable = f->v->audio_output == MEDIA_AUDIO_UNAVAILABLE;
+        if (unavailable) {
+            s8_copy_z(s8_lit(MEDIA_AUDIO_UNAVAILABLE_TEXT), nmsg, sizeof(nmsg));
+        } else if (f->v->error_text[0]) {
             s8_copy_z(s8_from_cstr(f->v->error_text), nmsg, sizeof(nmsg));
         } else {
             u32 miss_n = Max(f->v->missing_tracks, f->v->playlist_missing);
@@ -24,17 +27,19 @@ static void mp_draw_transport(App *app, AppState *st, MpFrame *f) {
         nlbl->flags |= UI_ALIGN_LEFT | UI_ELLIPSIS;
         nlbl->color = f->th->text_on_accent;
 
-        const char *rs_lbl = mp_t(st, MP_STR_BTN_RESCAN);
-        i32 rescan_w = Max(64, (i32)(ui_measure_text_px(app, FONT_REGULAR, f->live_font_px, rs_lbl, -1) + 16.0f));
-        UIWidget *btn_rs = ui_button(app, "mp_miss_rescan", "%s", rs_lbl);
-        ui_apply_role(btn_rs, UI_ROLE_SECONDARY);
-        btn_rs->width = ui_px((f32)rescan_w);
-        btn_rs->height = ui_px((f32)(f->notice_bar_h - 6));
-        btn_rs->tooltip = mp_t(st, MP_STR_TIP_NOTICE_RESCAN);
-        if (f->modal_open) btn_rs->flags |= UI_DISABLED;
-        if (!f->modal_open && ui_clicked(app, btn_rs) && f->m->rescan) {
-            f->m->rescan();
-            f->media_cmd_sent = 1;
+        if (!unavailable || f->v->missing_tracks || f->v->playlist_missing) {
+            const char *rs_lbl = mp_t(st, MP_STR_BTN_RESCAN);
+            i32 rescan_w = Max(64, (i32)(ui_measure_text_px(app, FONT_REGULAR, f->live_font_px, rs_lbl, -1) + 16.0f));
+            UIWidget *btn_rs = ui_button(app, "mp_miss_rescan", "%s", rs_lbl);
+            ui_apply_role(btn_rs, UI_ROLE_SECONDARY);
+            btn_rs->width = ui_px((f32)rescan_w);
+            btn_rs->height = ui_px((f32)(f->notice_bar_h - 6));
+            btn_rs->tooltip = mp_t(st, MP_STR_TIP_NOTICE_RESCAN);
+            if (f->modal_open) btn_rs->flags |= UI_DISABLED;
+            if (!f->modal_open && ui_clicked(app, btn_rs) && f->m->rescan) {
+                f->m->rescan();
+                f->media_cmd_sent = 1;
+            }
         }
 
         if (f->v->missing_tracks > 0u || f->v->playlist_missing > 0u) {

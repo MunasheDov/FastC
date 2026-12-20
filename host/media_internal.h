@@ -8,6 +8,7 @@
 /* Low-latency audio stream helpers defined in host/audio.c. */
 typedef struct AudioStream AudioStream;
 extern AudioStream *audio_stream_open(int headless);
+extern int          audio_stream_is_headless(const AudioStream *s);
 extern void         audio_stream_stop(AudioStream *s);
 extern void         audio_stream_prepare(AudioStream *s);
 extern void         audio_stream_flush(AudioStream *s);
@@ -378,6 +379,13 @@ extern MediaRuntime g_media;
 
 /* ---- host/media.c ---- */
 void media_bump_view_rev(void);
+void media_queue_pause_locked(b32 paused);
+void media_audio_failed_locked(const char *stage);
+
+static inline b32 media_audio_ready_locked(void) {
+    u32 output = g_media.view->audio_output;
+    return output == MEDIA_AUDIO_REAL || output == MEDIA_AUDIO_HEADLESS;
+}
 void media_publish_view_locked(void);
 void media_set_toast_locked(u32 kind, const char *text, const char *badge,
                             b32 has_pos, f32 drop_x, f32 drop_y);

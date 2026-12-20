@@ -1,7 +1,9 @@
 #pragma once
 #include "base.h"
 
-b32 session_start(const char *app);
+b32 session_start(const char *app, b32 no_audio);
+b32 scenario_restore(void);
+b32 scenario_no_audio(void);
 const char *session_request(const char *cmd);
 b32 session_stop(void);
 u64 session_us(void);
