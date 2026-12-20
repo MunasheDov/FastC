@@ -1,0 +1,4 @@
+session,model,condition,worker_s,requests,peak_context_k,input_tokens,output_tokens,reported_tools,ranking_strategy,failed,cases
+20261220-084450-e4b2,gpt-5.6-luna,ordinary,21.6,3,8.9,,,grep+read,local_bounded_insertion,0,18224
+20261220-084517-8b39,gpt-5.6-luna,hint_rank_pool_skips_zero,25.0,5,8.2,,,grep+read+grep+read,local_full_insertion,0,18224
+20261220-084549-b8c7,gpt-5.6-luna,require_rank_pool,21.3,4,8.3,,,grep+read,slot_zero_adapter,0,18224
