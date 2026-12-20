@@ -55,6 +55,20 @@ class Repetition(unittest.TestCase):
             r.scan(self.root)
         self.assertEqual(len(report.read_text().splitlines()), 4)
 
+    def test_declarations_and_lookup(self):
+        import reuse
+        fields = ''.join(f'i32 pane_{i}[15];' for i in range(80))
+        self.write('apps/a/state.h', 'struct State {' + fields + '};')
+        self.write('include/ui.h', 'void ui_vlist_update(int rows);\n    void (*open_picker)(int id);')
+        self.write('apps/a/app.c', 'internal void picker_list_scroll(int rows) {}')
+        self.write('apps/b/app.c', 'void other_picker_list_scroll(void) {}')
+        files = dict(r.sources(self.root))
+        r.detect(files)
+        self.assertEqual(files['apps/a/state.h'].row()[2], 0)
+        hits = sorted(reuse.lookup(self.root, ['picker', 'list', 'scroll'], 'apps/a'))
+        self.assertEqual(len(hits), 3)
+        self.assertIn('picker_list_scroll', hits[0][-1])
+
     def test_verify(self):
         for edit in [BLOCK.replace('total >', 'z >'), BLOCK.replace('total >', 'x >'),
                      BLOCK.replace('>', '>='), BLOCK.replace('42', '43')]:

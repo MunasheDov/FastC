@@ -15,6 +15,7 @@ import tempfile
 
 
 MIN = 36
+OPERATIONS = set("if while for switch return break continue ++ -- = += -= *= /= %= |= ^= &= <<= >>=".split())
 BUCKET = 160
 MAX_PAIRS = 1_500_000
 MAX_STEPS = 16_000_000
@@ -73,6 +74,15 @@ class Source:
                 self.tokens.append(word)
                 self.shape.append(None if m.lastgroup == 'id' and word not in KEYWORDS else word)
             line += word.count('\n')
+        # A declaration run can have many distinct field names but no behavior.
+        # Require a control/assignment signal in each seed before indexing it.
+        self.windows = []
+        last_op = -MIN
+        for end, token in enumerate(self.tokens):
+            if token in OPERATIONS:
+                last_op = end
+            if end >= MIN-1 and end-last_op < MIN:
+                self.windows.append(end-MIN+1)
         self.covered = bytearray(len(self.tokens))
         self.best = (0, False)
         self.location = ('-', 0, 0, 'none')
@@ -117,7 +127,7 @@ def detect(files, notify=None):
     pairs, steps = MAX_PAIRS, MAX_STEPS
     for path in sorted(files):
         a = files[path]
-        for i in range(len(a.tokens) - MIN + 1):
+        for i in a.windows:
             key = hash(tuple(a.shape[i:i+MIN]))
             bucket = index.setdefault(key, [])
             if len(bucket) >= BUCKET:
@@ -198,11 +208,11 @@ def check(root, base):
             data = git('cat-file', 'blob', old.split(b'\t', 1)[0].split()[2])
             if not GENERATED.search(data[:512]):
                 before = Source(p, data)
-                delta.subtract(pattern(before, i) for i in range(len(before.tokens)-MIN+1))
+                delta.subtract(pattern(before, i) for i in before.windows)
         if p not in files:
             continue
         s = files[p]
-        delta.update(pattern(s, i) for i in range(len(s.tokens)-MIN+1))
+        delta.update(pattern(s, i) for i in s.windows)
         if not old:
             added[p] = set(s.lines)
         else:

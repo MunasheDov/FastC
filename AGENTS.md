@@ -2,6 +2,8 @@
 
 FastC runs editable C apps (`apps/<name>/app.c` + `app_state.h`) inside an isolated split-mode Guest supervised by the Host (`bin/fastc`). Bounds traps and fatal signals kill only the Guest; the Host stays alive and emits symbolized diagnostics (file, line, memory/signal analysis, 5-line code snippet, and module call stack).
 
+**Before implementing a feature or adding a helper**, search the live symbol index: `python3 scripts/reuse.py apps/musicplayer picker list scroll` (replace scope and capability words; shared `include/` is always searched). Inspect the closest implementation and a caller. Reuse or extend the owner when behavior matches; if not, explain the difference briefly. Name new helpers for their operation, not their first caller. This lexical lookup misses macros and unusual declarations; also search call sites on a miss.
+
 ## 1. Build & Test (CMake + Ninja + CTest; thin `Makefile` shim)
 ```bash
 make fastc                          # or: cmake --preset native && cmake --build build/native --target fastc
