@@ -1662,6 +1662,51 @@ typedef struct {
     const char *extra_hint; /* optional non-keymap hint override (e.g. "0-9") */
 } MpPaletteCmd;
 
+/* Shared folder/SoundFont selection and scrolling; callers own Tab and activation. */
+internal void mp_picker_list_scroll(App *app, AppState *st, UIWidget *pbox, i32 count, i32 max_rows) {
+    b32 pbox_focused = ui_is_focused(app, pbox);
+    if (count > 0) {
+        b32 kb_moved = 0;
+        if (key_went_down(&app->input, KEY_DOWN) || key_repeat(&app->input, KEY_DOWN)) {
+            st->modal_choice = (st->modal_choice + 1) % count;
+            kb_moved = 1;
+        }
+        if (key_went_down(&app->input, KEY_UP) || key_repeat(&app->input, KEY_UP)) {
+            st->modal_choice = (st->modal_choice + count - 1) % count;
+            kb_moved = 1;
+        }
+        if (key_went_down(&app->input, KEY_PAGEDOWN) || key_repeat(&app->input, KEY_PAGEDOWN)) {
+            st->modal_choice = Min(count - 1, st->modal_choice + Max(1, max_rows - 1));
+            kb_moved = 1;
+        }
+        if (key_went_down(&app->input, KEY_PAGEUP) || key_repeat(&app->input, KEY_PAGEUP)) {
+            st->modal_choice = Max(0, st->modal_choice - Max(1, max_rows - 1));
+            kb_moved = 1;
+        }
+        if (!pbox_focused && key_went_down(&app->input, KEY_HOME)) {
+            st->modal_choice = 0;
+            kb_moved = 1;
+        }
+        if (!pbox_focused && key_went_down(&app->input, KEY_END)) {
+            st->modal_choice = count - 1;
+            kb_moved = 1;
+        }
+        st->modal_choice = Clamp(0, st->modal_choice, count - 1);
+        if (kb_moved) {
+            if (st->modal_choice < st->modal_scroll) st->modal_scroll = st->modal_choice;
+            if (st->modal_choice >= st->modal_scroll + max_rows) st->modal_scroll = st->modal_choice - max_rows + 1;
+        }
+        st->modal_scroll = Clamp(0, st->modal_scroll, Max(0, count - max_rows));
+    } else {
+        st->modal_choice = 0;
+        st->modal_scroll = 0;
+    }
+    if (app->input.wheel_y != 0.0f && count > max_rows) {
+        f32 lines = get_scroll_lines(&app->input, max_rows);
+        st->modal_scroll = Clamp(0, st->modal_scroll - (i32)(app->input.wheel_y * lines), count - max_rows);
+    }
+}
+
 internal void mp_draw_folder_modal(App *app, AppState *st, const MediaAPI *m, const MediaView *v) {
     const UITheme *th = ui_theme();
     ui_push_font_px(app, 14.0f);
@@ -1746,47 +1791,7 @@ internal void mp_draw_folder_modal(App *app, AppState *st, const MediaAPI *m, co
 
     /* Keyboard navigation inside folder list (Home/End stay with filepath when focused) */
     i32 count = (i32)v->browse_count;
-    b32 pbox_focused = ui_is_focused(app, pbox);
-    if (count > 0) {
-        b32 kb_moved = 0;
-        if (key_went_down(&app->input, KEY_DOWN) || key_repeat(&app->input, KEY_DOWN)) {
-            st->modal_choice = (st->modal_choice + 1) % count;
-            kb_moved = 1;
-        }
-        if (key_went_down(&app->input, KEY_UP) || key_repeat(&app->input, KEY_UP)) {
-            st->modal_choice = (st->modal_choice + count - 1) % count;
-            kb_moved = 1;
-        }
-        if (key_went_down(&app->input, KEY_PAGEDOWN) || key_repeat(&app->input, KEY_PAGEDOWN)) {
-            st->modal_choice = Min(count - 1, st->modal_choice + Max(1, max_rows - 1));
-            kb_moved = 1;
-        }
-        if (key_went_down(&app->input, KEY_PAGEUP) || key_repeat(&app->input, KEY_PAGEUP)) {
-            st->modal_choice = Max(0, st->modal_choice - Max(1, max_rows - 1));
-            kb_moved = 1;
-        }
-        if (!pbox_focused && key_went_down(&app->input, KEY_HOME)) {
-            st->modal_choice = 0;
-            kb_moved = 1;
-        }
-        if (!pbox_focused && key_went_down(&app->input, KEY_END)) {
-            st->modal_choice = count - 1;
-            kb_moved = 1;
-        }
-        st->modal_choice = Clamp(0, st->modal_choice, count - 1);
-        if (kb_moved) {
-            if (st->modal_choice < st->modal_scroll) st->modal_scroll = st->modal_choice;
-            if (st->modal_choice >= st->modal_scroll + max_rows) st->modal_scroll = st->modal_choice - max_rows + 1;
-        }
-        st->modal_scroll = Clamp(0, st->modal_scroll, Max(0, count - max_rows));
-    } else {
-        st->modal_choice = 0;
-        st->modal_scroll = 0;
-    }
-    if (app->input.wheel_y != 0.0f && count > max_rows) {
-        f32 lines = get_scroll_lines(&app->input, max_rows);
-        st->modal_scroll = Clamp(0, st->modal_scroll - (i32)(app->input.wheel_y * lines), count - max_rows);
-    }
+    mp_picker_list_scroll(app, st, pbox, count, max_rows);
 
     b32 descend_selected = key_went_down(&app->input, KEY_TAB) && count > 0;
     i32 descend_idx = st->modal_choice;
@@ -2644,47 +2649,7 @@ internal void mp_draw_sf_picker_modal(App *app, AppState *st, const MediaAPI *m,
     meta->color = (v->browse_valid && v->browse_mode == MEDIA_BROWSE_SOUNDFONT) ? th->ok : th->text_muted;
 
     i32 count = (i32)v->browse_count;
-    b32 pbox_focused = ui_is_focused(app, pbox);
-    if (count > 0) {
-        b32 kb_moved = 0;
-        if (key_went_down(&app->input, KEY_DOWN) || key_repeat(&app->input, KEY_DOWN)) {
-            st->modal_choice = (st->modal_choice + 1) % count;
-            kb_moved = 1;
-        }
-        if (key_went_down(&app->input, KEY_UP) || key_repeat(&app->input, KEY_UP)) {
-            st->modal_choice = (st->modal_choice + count - 1) % count;
-            kb_moved = 1;
-        }
-        if (key_went_down(&app->input, KEY_PAGEDOWN) || key_repeat(&app->input, KEY_PAGEDOWN)) {
-            st->modal_choice = Min(count - 1, st->modal_choice + Max(1, max_rows - 1));
-            kb_moved = 1;
-        }
-        if (key_went_down(&app->input, KEY_PAGEUP) || key_repeat(&app->input, KEY_PAGEUP)) {
-            st->modal_choice = Max(0, st->modal_choice - Max(1, max_rows - 1));
-            kb_moved = 1;
-        }
-        if (!pbox_focused && key_went_down(&app->input, KEY_HOME)) {
-            st->modal_choice = 0;
-            kb_moved = 1;
-        }
-        if (!pbox_focused && key_went_down(&app->input, KEY_END)) {
-            st->modal_choice = count - 1;
-            kb_moved = 1;
-        }
-        st->modal_choice = Clamp(0, st->modal_choice, count - 1);
-        if (kb_moved) {
-            if (st->modal_choice < st->modal_scroll) st->modal_scroll = st->modal_choice;
-            if (st->modal_choice >= st->modal_scroll + max_rows) st->modal_scroll = st->modal_choice - max_rows + 1;
-        }
-        st->modal_scroll = Clamp(0, st->modal_scroll, Max(0, count - max_rows));
-    } else {
-        st->modal_choice = 0;
-        st->modal_scroll = 0;
-    }
-    if (app->input.wheel_y != 0.0f && count > max_rows) {
-        f32 lines = get_scroll_lines(&app->input, max_rows);
-        st->modal_scroll = Clamp(0, st->modal_scroll - (i32)(app->input.wheel_y * lines), count - max_rows);
-    }
+    mp_picker_list_scroll(app, st, pbox, count, max_rows);
 
     b32 pick_entry = key_went_down(&app->input, KEY_TAB) && count > 0;
     i32 pick_idx = st->modal_choice;
