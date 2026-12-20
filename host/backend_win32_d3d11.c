@@ -2129,8 +2129,20 @@ static void queue_utf8_cp(u32 cp) {
 #ifndef WM_IME_STARTCOMPOSITION
 #define WM_IME_STARTCOMPOSITION 0x010D
 #endif
+#ifndef WM_IME_COMPOSITION
+#define WM_IME_COMPOSITION 0x010F
+#endif
 #ifndef CFS_POINT
 #define CFS_POINT 0x0002
+#endif
+#ifndef CFS_FORCE_POSITION
+#define CFS_FORCE_POSITION 0x0020
+#endif
+#ifndef CFS_CANDIDATEPOS
+#define CFS_CANDIDATEPOS 0x0040
+#endif
+#ifndef CFS_EXCLUDE
+#define CFS_EXCLUDE 0x0080
 #endif
 
 typedef HANDLE FASTC_HIMC;
@@ -2139,14 +2151,32 @@ typedef struct {
     POINT ptCurrentPos;
     RECT  rcArea;
 } FASTC_COMPOSITIONFORM;
+typedef struct {
+    DWORD dwIndex;
+    DWORD dwStyle;
+    POINT ptCurrentPos;
+    RECT  rcArea;
+} FASTC_CANDIDATEFORM;
 typedef FASTC_HIMC (WINAPI *PFN_ImmGetContext)(HWND);
 typedef BOOL (WINAPI *PFN_ImmSetCompositionWindow)(FASTC_HIMC, FASTC_COMPOSITIONFORM *);
+typedef BOOL (WINAPI *PFN_ImmSetCandidateWindow)(FASTC_HIMC, FASTC_CANDIDATEFORM *);
+typedef BOOL (WINAPI *PFN_ImmSetCompositionFontW)(FASTC_HIMC, LOGFONTW *);
 typedef BOOL (WINAPI *PFN_ImmReleaseContext)(HWND, FASTC_HIMC);
+
+static b32 g_ime_active = 0;
+static i32 g_ime_x = 0;
+static i32 g_ime_y = 0;
+static i32 g_ime_h = 18;
+static i32 g_ime_last_px = -1;
+static i32 g_ime_last_py = -1;
+static i32 g_ime_last_ph = -1;
 
 static void win_position_ime_window(HWND hwnd) {
     static b32 s_imm_tried = 0;
     static PFN_ImmGetContext s_get_ctx = NULL;
     static PFN_ImmSetCompositionWindow s_set_comp = NULL;
+    static PFN_ImmSetCandidateWindow s_set_cand = NULL;
+    static PFN_ImmSetCompositionFontW s_set_font = NULL;
     static PFN_ImmReleaseContext s_rel_ctx = NULL;
     if (!hwnd) return;
     if (!s_imm_tried) {
@@ -2155,22 +2185,57 @@ static void win_position_ime_window(HWND hwnd) {
         if (g_imm_mod) {
             s_get_ctx = (PFN_ImmGetContext)(void *)GetProcAddress(g_imm_mod, "ImmGetContext");
             s_set_comp = (PFN_ImmSetCompositionWindow)(void *)GetProcAddress(g_imm_mod, "ImmSetCompositionWindow");
+            s_set_cand = (PFN_ImmSetCandidateWindow)(void *)GetProcAddress(g_imm_mod, "ImmSetCandidateWindow");
+            s_set_font = (PFN_ImmSetCompositionFontW)(void *)GetProcAddress(g_imm_mod, "ImmSetCompositionFontW");
             s_rel_ctx = (PFN_ImmReleaseContext)(void *)GetProcAddress(g_imm_mod, "ImmReleaseContext");
         }
     }
     if (!s_get_ctx || !s_set_comp || !s_rel_ctx) return;
     FASTC_HIMC himc = s_get_ctx(hwnd);
     if (!himc) return;
-    FASTC_COMPOSITIONFORM cf;
-    memset(&cf, 0, sizeof(cf));
-    cf.dwStyle = CFS_POINT;
-    int px = (int)floorf(g_rt.in.mouse_pos.x * g_dpi_scale + 0.5f);
-    int py = (int)floorf(g_rt.in.mouse_pos.y * g_dpi_scale + 0.5f);
+    f32 src_x = g_ime_active ? (f32)g_ime_x : g_rt.in.mouse_pos.x;
+    f32 src_y = g_ime_active ? (f32)g_ime_y : g_rt.in.mouse_pos.y;
+    f32 src_h = (g_ime_active && g_ime_h > 4) ? (f32)g_ime_h : 18.0f;
+    int px = (int)floorf(src_x * g_dpi_scale + 0.5f);
+    int py = (int)floorf(src_y * g_dpi_scale + 0.5f);
+    int ph = Max(12, (int)floorf(src_h * g_dpi_scale + 0.5f));
     int max_x = g_phys_w > 16 ? g_phys_w - 16 : 0;
     int max_y = g_phys_h > 16 ? g_phys_h - 16 : 0;
-    cf.ptCurrentPos.x = Clamp(0, px, max_x);
-    cf.ptCurrentPos.y = Clamp(0, py, max_y);
+    px = Clamp(0, px, max_x);
+    py = Clamp(0, py, max_y);
+
+    FASTC_COMPOSITIONFORM cf;
+    memset(&cf, 0, sizeof(cf));
+    cf.dwStyle = CFS_FORCE_POSITION;
+    cf.ptCurrentPos.x = px;
+    cf.ptCurrentPos.y = py;
     s_set_comp(himc, &cf);
+
+    if (s_set_cand) {
+        FASTC_CANDIDATEFORM cand;
+        memset(&cand, 0, sizeof(cand));
+        cand.dwIndex = 0u;
+        cand.dwStyle = CFS_EXCLUDE;
+        cand.ptCurrentPos.x = px;
+        cand.ptCurrentPos.y = py + ph;
+        cand.rcArea.left = px;
+        cand.rcArea.top = py;
+        cand.rcArea.right = px + 2;
+        cand.rcArea.bottom = py + ph + 2;
+        s_set_cand(himc, &cand);
+    }
+
+    if (s_set_font) {
+        LOGFONTW lf;
+        memset(&lf, 0, sizeof(lf));
+        lf.lfHeight = -ph;
+        lf.lfCharSet = DEFAULT_CHARSET;
+        s_set_font(himc, &lf);
+    }
+
+    g_ime_last_px = px;
+    g_ime_last_py = py;
+    g_ime_last_ph = ph;
     s_rel_ctx(hwnd, himc);
 }
 
@@ -2407,6 +2472,7 @@ static LRESULT CALLBACK win_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             win_reset_input_state();
             return 0;
         case WM_IME_STARTCOMPOSITION:
+        case WM_IME_COMPOSITION:
             win_position_ime_window(hwnd);
             break;
         case WM_SETCURSOR:
@@ -3052,6 +3118,18 @@ void backend_present(const DrawStream *ds, const FrameOutput *out, Vec2 mp, int 
         ui_set_theme_preset((UIThemeId)Clamp(0, out->theme_id, UI_THEME_COUNT - 1));
         backend_sync_window(out);
         backend_set_cursor(out->cursor_kind);
+        g_ime_active = out->ime_active ? 1 : 0;
+        g_ime_x = out->ime_x;
+        g_ime_y = out->ime_y;
+        g_ime_h = out->ime_h;
+        if (g_ime_active && g_hwnd) {
+            int px = (int)floorf((f32)g_ime_x * g_dpi_scale + 0.5f);
+            int py = (int)floorf((f32)g_ime_y * g_dpi_scale + 0.5f);
+            int ph = Max(12, (int)floorf((f32)g_ime_h * g_dpi_scale + 0.5f));
+            if (px != g_ime_last_px || py != g_ime_last_py || ph != g_ime_last_ph) {
+                win_position_ime_window(g_hwnd);
+            }
+        }
     }
     float font_px = (out && out->font_px > 0.0f) ? out->font_px : 14.0f;
     if (g_sw_mode) {

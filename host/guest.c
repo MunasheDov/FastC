@@ -1130,6 +1130,10 @@ static int build_frame_payload(const FrameOutput *out, unsigned char **out_buf, 
     hdr.want_continuous_redraw = out->want_continuous_redraw;
     hdr.want_hand_cursor = out->want_hand_cursor;
     hdr.cursor_kind = out->cursor_kind;
+    hdr.ime_active = out->ime_active;
+    hdr.ime_x = out->ime_x;
+    hdr.ime_y = out->ime_y;
+    hdr.ime_h = out->ime_h;
     hdr.theme_id = out->theme_id;
     hdr.tooltip_theme_id = out->tooltip_theme_id;
     hdr.media_flags = out->media_flags;
@@ -2391,6 +2395,10 @@ int host_supervisor_step(const FrameInput *in, FrameOutput *out, int *crashed) {
             out->want_continuous_redraw = h->want_continuous_redraw;
             out->want_hand_cursor = h->want_hand_cursor;
             out->cursor_kind = h->cursor_kind;
+            out->ime_active = h->ime_active;
+            out->ime_x = h->ime_x;
+            out->ime_y = h->ime_y;
+            out->ime_h = h->ime_h;
             out->theme_id = h->theme_id;
             out->tooltip_theme_id = h->tooltip_theme_id;
             ui_set_theme_preset((UIThemeId)Clamp(0, h->theme_id, UI_THEME_COUNT - 1));

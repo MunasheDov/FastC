@@ -116,6 +116,7 @@ struct UIStorage {
     int focus_is_text, hover_is_text, hover_is_slider;
     u64 scroll_wheel_lock_ns;
     f32 scroll_lock_x, scroll_lock_y;
+    int ime_active, ime_x, ime_y, ime_h;
     u64 last_click_target, last_click_ns;
     f32 last_click_x, last_click_y;
     u64 tooltip_hover, tooltip_target;
@@ -2182,6 +2183,10 @@ static void draw_widget_text(App *a, DrawStream *ds, const UINode *n, DrawColor 
             int ch = Min(n->rect.h - 4, th + 2);
             if (ch < 4) ch = Max(3, th);
             draw_stream_rect(ds, draw_rect(cx, cy, 1, ch), ui_theme()->text);
+            u->ime_active = 1;
+            u->ime_x = cx;
+            u->ime_y = cy;
+            u->ime_h = ch;
             draw_stream_pop_clip(ds);
         } else if (len > 0) {
             draw_stream_push_clip(ds, inner_clip);
@@ -2735,6 +2740,7 @@ FrameOutput fastc_end(App *a) {
     }
 
     cur->paint_count = 0;
+    u->ime_active = 0;
     int active_alive = 0, focus_alive = 0, dropdown_alive = 0;
     const char *hovered_widget_tooltip = NULL;
     u64 hovered_widget_target = 0;
@@ -3063,6 +3069,10 @@ FrameOutput fastc_end(App *a) {
     u->pending_dropdown_rect = draw_rect(0, 0, 0, 0);
     u->pending_focus_path[0] = '\0';
     u->frame_arena = NULL;
+    out.ime_active = u->ime_active;
+    out.ime_x = u->ime_x;
+    out.ime_y = u->ime_y;
+    out.ime_h = u->ime_h;
     u->in_frame = 0;
     u->screen_w = a->input.screen_w;
     u->screen_h = a->input.screen_h;

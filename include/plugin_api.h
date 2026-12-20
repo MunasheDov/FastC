@@ -384,6 +384,10 @@ typedef struct {
     const char *window_title;
     Vec2        window_size; /* desired pixels; nonpositive dimensions mean no request */
     const char *tooltip_text;
+    i32         ime_active;  /* 1 when a textbox has focus and reports caret rect */
+    i32         ime_x;       /* caret X in logical client pixels */
+    i32         ime_y;       /* caret top Y in logical client pixels */
+    i32         ime_h;       /* caret / line height in logical client pixels */
 } FrameOutput;
 
 struct App;

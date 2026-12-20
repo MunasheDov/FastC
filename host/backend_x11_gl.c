@@ -88,6 +88,8 @@ static struct {
     Status (*send_event)(Display *, Window, Bool, isize, XEvent *);
     XErrorHandler (*set_error_handler)(XErrorHandler);
     void (*set_ic_focus)(XIC);
+    char *(*set_ic_values)(XIC, ...);
+    XVaNestedList (*va_create_nested_list)(int, ...);
     char *(*set_locale_modifiers)(const char *);
     int (*set_selection_owner)(Display *, Atom, Window, Time);
     void (*set_wm_normal_hints)(Display *, Window, XSizeHints *);
@@ -154,6 +156,8 @@ static b32 x11_load(void) {
     FC_LOAD_OPT(g_x11.lib, g_x11.filter_event, "XFilterEvent");
     FC_LOAD_OPT(g_x11.lib, g_x11.open_im, "XOpenIM");
     FC_LOAD_OPT(g_x11.lib, g_x11.set_ic_focus, "XSetICFocus");
+    FC_LOAD_OPT(g_x11.lib, g_x11.set_ic_values, "XSetICValues");
+    FC_LOAD_OPT(g_x11.lib, g_x11.va_create_nested_list, "XVaCreateNestedList");
     FC_LOAD_OPT(g_x11.lib, g_x11.set_locale_modifiers, "XSetLocaleModifiers");
     FC_LOAD_OPT(g_x11.lib, g_x11.unset_ic_focus, "XUnsetICFocus");
     FC_LOAD_OPT(g_x11.lib, g_x11.utf8_lookup_string, "Xutf8LookupString");
@@ -547,6 +551,8 @@ static Window     g_win        = 0;
 static GLXContext g_glc        = NULL;
 static XIM        g_xim        = NULL;
 static XIC        g_xic        = NULL;
+static i32        g_ime_last_x = -1;
+static i32        g_ime_last_y = -1;
 static volatile int g_x11_last_error = 0;
 static b32        g_sw_mode    = 0;
 static GC         g_sw_gc      = 0;
@@ -2547,6 +2553,22 @@ void backend_present(const DrawStream *ds, const FrameOutput *out, Vec2 mp, int 
             : (out->want_hand_cursor ? UI_CURSOR_HAND : UI_CURSOR_DEFAULT);
     backend_set_cursor(cur);
 #endif
+    if (out && out->ime_active && g_xic && g_x11.set_ic_values && g_x11.va_create_nested_list) {
+        i32 sx = Clamp(0, (i32)((f32)out->ime_x * g_dpi_scale + 0.5f), Max(0, g_phys_w - 4));
+        i32 sy = Clamp(0, (i32)((f32)(out->ime_y + out->ime_h) * g_dpi_scale + 0.5f), Max(0, g_phys_h - 4));
+        if (sx != g_ime_last_x || sy != g_ime_last_y) {
+            XPoint spot;
+            spot.x = (short)sx;
+            spot.y = (short)sy;
+            XVaNestedList preedit_attr = g_x11.va_create_nested_list(0, XNSpotLocation, &spot, NULL);
+            if (preedit_attr) {
+                g_x11.set_ic_values(g_xic, XNPreeditAttributes, preedit_attr, NULL);
+                XFree(preedit_attr);
+            }
+            g_ime_last_x = sx;
+            g_ime_last_y = sy;
+        }
+    }
     render_flush_all();
 #ifndef FASTC_STANDALONE
     {

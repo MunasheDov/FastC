@@ -107,6 +107,10 @@ typedef struct {
     i32  clang_gen;
     i32  clang_warns;
     i32  clang_errs;
+    i32  ime_active;
+    i32  ime_x;
+    i32  ime_y;
+    i32  ime_h;
 } FrameWireHeader;
 /* Payload after header: title bytes, tooltip bytes, then cmd_count WireCmds. */
 
