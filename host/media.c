@@ -808,6 +808,11 @@ static MediaAPI g_media_api = {
     .soundfont_set_track = media_soundfont_set_track,
     .remove_external_lib_row = media_remove_external_lib_row,
     .open_native_picker = media_open_native_picker,
+    .lookup_extra_tag = media_lookup_extra_tag,
+    .row_has_tags = media_row_has_tags,
+    .row_effective_dur = media_row_effective_dur,
+    .format_expected_path = media_format_expected_path,
+    .rank_soundfonts = media_rank_soundfonts,
     .set_lang = media_set_lang,
 };
 

@@ -6,6 +6,12 @@
 /* Host-side arbitrary-size media library, playlist, crop store, and real-time audio engine.
  * Shared cleanly between split-mode Host (host/guest.c) and standalone export (export/main.c). */
 
+b32 media_lookup_extra_tag(const char *extra, const char *key, char *out, usize cap);
+b32 media_row_has_tags(const MediaRow *r);
+f32 media_row_effective_dur(const MediaRow *r);
+void media_format_expected_path(const MediaView *v, const MediaRow *row, char *out, usize cap);
+i32 media_rank_soundfonts(const MediaView *v, const char *query, i32 sf_vis_idx[MEDIA_SF_MAX]);
+
 int              media_init(int headless);
 void             media_shutdown(void);
 const MediaAPI  *media_api(void);

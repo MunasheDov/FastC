@@ -43,6 +43,7 @@ set(FC_UPDATER_3P_SRCS
 )
 
 set(FC_MEDIA_SRCS
+    host/media_queries.c
     host/media.c
     host/media_state.c
     host/media_scan.c

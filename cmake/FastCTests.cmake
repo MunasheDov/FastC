@@ -43,6 +43,11 @@ fastc_add_c_test(ui-test
     LIBS fc_host_ui m
 )
 
+fastc_add_c_test(media-queries-test
+    SRCS tests/media_queries_test.c
+    LIBS fc_media_opt
+)
+
 fastc_add_c_test(widgets-test
     SRCS tests/widgets_test.c
     LIBS fc_host_ui fc_kernels m
@@ -74,7 +79,7 @@ fastc_add_c_test(updater-test
 add_custom_target(build_tests
     DEPENDS
         fastc prof_dump fc_release fc_update_server
-        ui-test widgets-test sw-render-test scratch-test treemap-test
+        media-queries-test ui-test widgets-test sw-render-test scratch-test treemap-test
         decisions-test schema-test guest-render-test prof-test module-probe
         recovery-fault-test updater-test
 )
@@ -119,6 +124,7 @@ fastc_register_test(gate:perf
 
 # Unit tests
 fastc_register_test(test-ui         COMMAND "${CMAKE_SOURCE_DIR}/build/ui-test"            LABELS unit)
+fastc_register_test(test-media-queries COMMAND "${CMAKE_SOURCE_DIR}/build/media-queries-test" LABELS unit)
 fastc_register_test(test-widgets    COMMAND "${CMAKE_SOURCE_DIR}/build/widgets-test"       LABELS unit)
 fastc_register_test(test-sw-render  COMMAND "${CMAKE_SOURCE_DIR}/build/sw-render-test"     LABELS unit)
 fastc_register_test(test-scratch    COMMAND "${CMAKE_SOURCE_DIR}/build/scratch-test"       LABELS unit)

@@ -375,6 +375,13 @@ typedef struct {
     void (*open_native_picker)(u32 mode, const char *start_dir, b32 apply_to_active, b32 set_as_default);
     /* Persisted UI language code (e.g., "en", "ja"). */
     void (*set_lang)(const char *code);
+
+    /* Pure queries run locally over the caller’s snapshot, without IPC. */
+    b32 (*lookup_extra_tag)(const char *extra, const char *key, char *out, usize cap);
+    b32 (*row_has_tags)(const MediaRow *r);
+    f32 (*row_effective_dur)(const MediaRow *r);
+    void (*format_expected_path)(const MediaView *v, const MediaRow *row, char *out, usize cap);
+    i32 (*rank_soundfonts)(const MediaView *v, const char *query, i32 sf_vis_idx[MEDIA_SF_MAX]);
 } MediaAPI;
 
 #endif /* FASTC_MEDIA_VIEW_H */
