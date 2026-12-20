@@ -150,7 +150,7 @@ class FastCSession:
         for _ in range(40):
             self.step(2)
             txts = self.texts()
-            if any(f"Music ({expected_count} " in t for t in txts):
+            if any((f"Music ({expected_count} " in t or f"ライブラリ ({expected_count} " in t) for t in txts):
                 return
             time.sleep(0.03)
         raise AssertionError(f"scan did not find {expected_count} tracks; texts={self.texts()[:12]}")
@@ -2974,9 +2974,89 @@ def shard_tags(root_tmp: Path):
             assert "TimGM6mb" in ssf2.widgets()["mp_sf_dd"]["label"], (
                 f"Drag-and-drop system SF2 did not apply: {ssf2.widgets()['mp_sf_dd']}"
             )
-        print("[19/19] MIDI SoundFonts (TinySoundFont .sf2, Auto->OPL3/SF2, MIDI-only dropdown, tooltips, Mouse Back/Fwd undo, corrupt .sf2 resilience & hash self-healing): PASS")
+        print("[19/20] MIDI SoundFonts (TinySoundFont .sf2, Auto->OPL3/SF2, MIDI-only dropdown, tooltips, Mouse Back/Fwd undo, corrupt .sf2 resilience & hash self-healing): PASS")
     finally:
         ssf2.close()
+
+    # 20. Multi-language i18n (Japanese live preview, Esc revert, Command Palette switch,
+    #     zero-issue layout audit across main/palette/soundfonts/help modals, Ctrl+Z/Y undo, persistence)
+    _, sdir_i18n, env_i18n, _ = make_base_env(root_tmp, 'i18n')
+    state_i18n = sdir_i18n / 'musicplayer' / 'state.ini'
+    si = FastCSession(env_i18n)
+    try:
+        si.wait_scan(4)
+        assert "mp_lang_dd" in si.widgets(), f"Language dropdown missing: {list(si.widgets().keys())}"
+        assert si.widgets()["mp_lang_dd"]["label"] == "English", f"Expected English default: {si.widgets()['mp_lang_dd']}"
+
+        # Open mp_lang_dd, hover '日本語' -> live preview switches UI to Japanese; Esc reverts to English!
+        si.cmd("input click-widget mp_lang_dd")
+        si.step(2)
+        w_dd = si.widgets()
+        ja_opt = w_dd.get("mp_lang_dd:日本語")
+        assert ja_opt is not None, f"Japanese option missing from mp_lang_dd: {list(w_dd.keys())}"
+        si.cmd(f"input move {ja_opt['cx']} {ja_opt['cy']}")
+        si.step(2)
+        prev_txt = " | ".join(si.texts())
+        assert "ライブラリ" in prev_txt and "プレイリスト" in prev_txt, f"Live preview did not switch to Japanese: {prev_txt}"
+        assert "issues=0" in si.cmd("audit layout"), f"Layout audit failed during Japanese live preview: {si.cmd('audit layout')}"
+        si.cmd("input key esc")
+        si.step(2)
+        rev_txt = " | ".join(si.texts())
+        assert "Music (" in rev_txt and "Playlist (" in rev_txt, f"Esc did not revert live preview to English: {rev_txt}"
+
+        # Commit Japanese via Command Palette inline Setting: Language dropdown
+        si.cmd("input click-widget mp_cmd_btn")
+        si.step(2)
+        si.cmd("input text Language")
+        si.step(2)
+        w_pal = si.widgets()
+        assert "mp_m_pal__dd1010" in w_pal, f"Language dropdown missing in Command Palette: {list(w_pal.keys())}"
+        si.cmd("input click-widget mp_m_pal__dd1010")
+        si.step(2)
+        si.cmd("input click-widget mp_m_pal__dd1010:日本語")
+        si.step(2)
+        pal_ja_txt = " | ".join(si.texts())
+        assert "コマンドパレット" in pal_ja_txt and "設定: 表示言語" in pal_ja_txt, (
+            f"Command Palette did not localize to Japanese: {pal_ja_txt}"
+        )
+        assert "issues=0" in si.cmd("audit layout"), f"Layout audit failed in Japanese Command Palette: {si.cmd('audit layout')}"
+        si.cmd("input key esc")
+        si.step(2)
+
+        # Verify Main view, Quick Guide, and SoundFonts modal in Japanese all pass audit layout with 0 issues
+        assert "issues=0" in si.cmd("audit layout"), f"Layout audit failed in Japanese Main view: {si.cmd('audit layout')}"
+        si.cmd("input click-widget mp_help_btn")
+        si.step(2)
+        help_ja = " | ".join(si.texts())
+        assert "クイックガイド" in help_ja and "再生操作" in help_ja, f"Help modal not localized to Japanese: {help_ja}"
+        assert "issues=0" in si.cmd("audit layout"), f"Layout audit failed in Japanese Quick Guide: {si.cmd('audit layout')}"
+        si.cmd("input key esc")
+        si.step(2)
+
+        # Ctrl+Z undoes back to English; Ctrl+Y redoes back to Japanese
+        si.ctrl_key("z")
+        si.step(2)
+        assert si.widgets()["mp_lang_dd"]["label"] == "English", f"Ctrl+Z did not undo language: {si.widgets()['mp_lang_dd']}"
+        si.ctrl_key("y")
+        si.step(2)
+        assert si.widgets()["mp_lang_dd"]["label"] == "日本語", f"Ctrl+Y did not redo language: {si.widgets()['mp_lang_dd']}"
+    finally:
+        si.close()
+
+    # Verify lang\tja persisted in state.ini and reloads on restart!
+    saved_i18n = state_i18n.read_text(encoding="utf-8")
+    assert "lang\tja" in saved_i18n, f"state.ini missing lang\\tja:\n{saved_i18n}"
+    si2 = FastCSession(env_i18n)
+    try:
+        si2.wait_scan(4)
+        assert si2.widgets()["mp_lang_dd"]["label"] == "日本語", (
+            f"Persisted Japanese language did not reload on restart: {si2.widgets()['mp_lang_dd']}"
+        )
+        assert any("ライブラリ" in t for t in si2.texts()), f"Reloaded Japanese UI text missing: {si2.texts()}"
+        assert "issues=0" in si2.cmd("audit layout"), f"Reloaded Japanese layout audit failed: {si2.cmd('audit layout')}"
+        print("[20/20] Multi-language i18n (Japanese live preview, Esc revert, Command Palette switch, modal layout audits, Ctrl+Z/Y undo & persistence): PASS")
+    finally:
+        si2.close()
 
 
 

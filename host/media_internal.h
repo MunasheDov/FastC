@@ -342,6 +342,7 @@ typedef struct {
     f32            volume;
     f32            font_px;
     i32            theme_id;
+    char           lang_code[16];
     b32            normalize;
     b32            autoplay_on_launch;
     f32            active_norm_gain;
@@ -379,6 +380,7 @@ void media_publish_view_locked(void);
 void media_set_toast_locked(u32 kind, const char *text, const char *badge,
                             b32 has_pos, f32 drop_x, f32 drop_y);
 void media_set_theme_id(i32 theme_id);
+void media_set_lang(const char *code);
 void media_set_normalize(b32 enabled);
 
 /* ---- host/media_state.c ---- */

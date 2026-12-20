@@ -297,6 +297,7 @@ typedef struct {
     char drag_hover_first_folder[96];
     char drag_hover_audio_samples[3][64];
     char drag_hover_sf_samples[2][64];
+    char lang_code[16];
 } MediaView;
 
 typedef struct {
@@ -370,6 +371,8 @@ typedef struct {
     void (*remove_external_lib_row)(u32 filtered_idx);
     /* Open native OS folder/SoundFont picker off-thread; signals built-in fallback if unavailable. */
     void (*open_native_picker)(u32 mode, const char *start_dir, b32 apply_to_active, b32 set_as_default);
+    /* Persisted UI language code (e.g., "en", "ja"). */
+    void (*set_lang)(const char *code);
 } MediaAPI;
 
 #endif /* FASTC_MEDIA_VIEW_H */

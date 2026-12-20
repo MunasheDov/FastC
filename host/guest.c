@@ -311,6 +311,7 @@ enum {
     MC_SF_SET_TRACK = 43,
     MC_REMOVE_EXT_LIB_ROW = 44,
     MC_OPEN_NATIVE_PICKER = 45,
+    MC_SET_LANG = 46,
 };
 
 static void stage_media_cmd(u32 op, u32 a0, u32 a1, f32 f0, f32 f1, const char *str) {
@@ -384,6 +385,7 @@ static void gmedia_open_native_picker(u32 mode, const char *start_dir, b32 apply
     u32 flags = (apply_to_active ? 1u : 0u) | (set_as_default ? 2u : 0u);
     stage_media_cmd(MC_OPEN_NATIVE_PICKER, mode, flags, 0, 0, start_dir);
 }
+static void gmedia_set_lang(const char *code)           { stage_media_cmd(MC_SET_LANG, 0, 0, 0, 0, code); }
 
 static MediaAPI guest_media = {
     .view = NULL,
@@ -432,6 +434,7 @@ static MediaAPI guest_media = {
     .soundfont_set_track = gmedia_sf_set_track,
     .remove_external_lib_row = gmedia_remove_ext_lib_row,
     .open_native_picker = gmedia_open_native_picker,
+    .set_lang = gmedia_set_lang,
 };
 
 static MediaView *guest_media_map = NULL;
@@ -502,6 +505,9 @@ static void host_drain_media_cmds(const GuestShared *stage) {
             case MC_REMOVE_EXT_LIB_ROW: media_remove_external_lib_row(c.a0); break;
             case MC_OPEN_NATIVE_PICKER:
                 media_open_native_picker(c.a0, c.str, (c.a1 & 1u) ? 1 : 0, (c.a1 & 2u) ? 1 : 0);
+                break;
+            case MC_SET_LANG:
+                media_set_lang(c.str);
                 break;
             default: break;
         }
