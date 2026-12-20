@@ -129,4 +129,12 @@ jobs:
           if [ "${{ inputs.dry_run }}" = "true" ]; then
             ARGS+=(--dry-run)
           fi
-          python3 scripts/release_ci.py "${ARGS[@]}"
+          set +e
+          python3 scripts/release_ci.py "${ARGS[@]}" 2>&1 | tee "${RUNNER_TEMP}/release.log"
+          RC=${PIPESTATUS[0]}
+          if [ "$RC" -ne 0 ]; then
+            tail -n 40 "${RUNNER_TEMP}/release.log" | while IFS= read -r line; do
+              echo "::error::${line}"
+            done
+          fi
+          exit "$RC"
