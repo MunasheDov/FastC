@@ -278,6 +278,15 @@ function drawUiIcon(ctx, id, x, y, w, h, rgba) {
       ctx.beginPath(); ctx.arc(0.5, 2.6, 4, 0, Math.PI * 2); ctx.fill();
       ctx.beginPath(); ctx.moveTo(0.5, -6.2); ctx.lineTo(-3.06, 0.78); ctx.lineTo(4.06, 0.78); ctx.closePath(); ctx.fill();
       break;
+    case 30: // UI_ICON_GEAR
+      ctx.lineWidth = 2.0;
+      ctx.beginPath(); ctx.arc(0, 0, 3.6, 0, Math.PI * 2); ctx.stroke();
+      ctx.lineWidth = 2.1;
+      for (let ti = 0; ti < 8; ti++) {
+        const a = (ti * Math.PI) / 4;
+        seg(Math.cos(a) * 3.9, Math.sin(a) * 3.9, Math.cos(a) * 5.8, Math.sin(a) * 5.8);
+      }
+      break;
     default:
       break;
   }

@@ -69,6 +69,7 @@ void media_publish_view_locked(void) {
     s8_copy_z(s8_from_cstr(g_media.lang_code[0] ? g_media.lang_code : "en"), v->lang_code, sizeof(v->lang_code));
     v->normalize = g_media.normalize;
     v->autoplay_on_launch = g_media.autoplay_on_launch;
+    v->show_seek_btns = g_media.show_seek_btns;
     v->muted = g_media.muted;
     v->col_mask = g_media.col_mask & MEDIA_COL_ALL_BITS;
     v->col_date_mode = g_media.col_date_mode ? 1 : 0;
@@ -332,6 +333,16 @@ void media_set_autoplay(b32 enabled) {
     os_mutex_lock(g_media.mu);
     g_media.autoplay_on_launch = enabled ? 1 : 0;
     if (g_media.view) g_media.view->autoplay_on_launch = g_media.autoplay_on_launch;
+    media_persist_state_locked();
+    os_mutex_unlock(g_media.mu);
+    media_bump_view_rev();
+}
+
+void media_set_show_seek_btns(b32 enabled) {
+    if (!g_media.initialized) return;
+    os_mutex_lock(g_media.mu);
+    g_media.show_seek_btns = enabled ? 1 : 0;
+    if (g_media.view) g_media.view->show_seek_btns = g_media.show_seek_btns;
     media_persist_state_locked();
     os_mutex_unlock(g_media.mu);
     media_bump_view_rev();
@@ -786,6 +797,7 @@ static MediaAPI g_media_api = {
     .set_theme_id = media_set_theme_id,
     .set_normalize = media_set_normalize,
     .set_autoplay = media_set_autoplay,
+    .set_show_seek_btns = media_set_show_seek_btns,
     .set_columns = media_set_columns,
     .set_col_width = media_set_col_width,
     .browse_files = media_browse_files,
@@ -812,6 +824,7 @@ int media_init(int headless) {
     g_media.lang_explicit = 0;
     g_media.normalize = 0;
     g_media.autoplay_on_launch = 0;
+    g_media.show_seek_btns = 0;
     g_media.active_norm_gain = 1.0f;
     g_media.muted = 0;
     g_media.stopping = 0;
@@ -850,6 +863,7 @@ int media_init(int headless) {
     s8_copy_z(s8_from_cstr(g_media.lang_code), g_media.view->lang_code, sizeof(g_media.view->lang_code));
     g_media.view->normalize = g_media.normalize;
     g_media.view->autoplay_on_launch = g_media.autoplay_on_launch;
+    g_media.view->show_seek_btns = g_media.show_seek_btns;
     g_media.view->col_mask = g_media.col_mask;
     g_media.view->col_date_mode = g_media.col_date_mode;
     for (u32 i = 0u; i < MEDIA_COL_COUNT; ++i) g_media.view->col_widths[i] = g_media.col_widths[i];

@@ -307,8 +307,16 @@ def shard_core(root_tmp: Path):
         assert w["mp_open_folder"]["y"] > 740 and w["mp_cmd_btn"]["y"] > 740, (
             f"Folder & Palette buttons should sit in bottom transport bar: {w['mp_open_folder']} {w['mp_cmd_btn']}"
         )
-        # Transfer gutter must sit to the right of Date column, next to split with >=10px buffer
-        assert w["lg_0"]["x"] > w["mp_sort_date"]["x"], f"transfer gutter should be next to split: {w['lg_0']} vs {w['mp_sort_date']}"
+        # Default Minimal profile shows only Name column; -5s/+5s and Norm are tucked into Options
+        assert "mp_sort_tag_name" in w and "mp_sort_date" not in w and "mp_sort_len" not in w, (
+            f"Minimal profile should show only Name column: {list(w.keys())}"
+        )
+        assert "mp_back5" not in w and "mp_fwd5" not in w and "mp_norm" not in w, (
+            f"-5s/+5s and Norm should not clutter main transport bar by default: {list(w.keys())}"
+        )
+        assert "mp_options_btn" in w and "mp_ver_btn" in w, f"Options gear or version button missing: {list(w.keys())}"
+        # Transfer gutter must sit to the right of Library column, next to split with >=10px buffer
+        assert w["lg_0"]["x"] > w["mp_sort_tag_name"]["x"], f"transfer gutter should be next to split: {w['lg_0']} vs {w['mp_sort_tag_name']}"
         labels = [w[f"ln_{i}"]["label"] for i in range(4)]
         assert "日本語曲.wav" in labels, f"CJK filename missing: {labels}"
         assert "Кириллица_трек.wav" in labels, f"Cyrillic filename missing: {labels}"
@@ -316,7 +324,15 @@ def shard_core(root_tmp: Path):
         assert "alpha_track.wav" in labels, f"English WAV missing: {labels}"
         print("[1/13] CJK/Cyrillic/WAV/PCM scan, idle time/knob, subtle pad & audit=0: PASS")
 
-        # 2. Column sorting (Filename, Length, Right-click Date toggle) + column resize + undo
+        # 2. Right-click Name header -> enable Filename, Length, Date -> test column sorting, Modified toggle & resize + undo
+        nm_w = w["mp_sort_tag_name"]
+        s.cmd(f"input rclick {nm_w['cx']} {nm_w['cy']}")
+        s.step(2)
+        for cbk in ("mp_cm_filename", "mp_cm_len", "mp_cm_date", "mp_cm_tag_name"):
+            s.cmd(f"input click-widget {cbk}")
+            s.step(1)
+        s.cmd("input key esc")
+        s.step(2)
         s.cmd("input click-widget mp_sort_filename")
         s.step(2)
         assert "Filename" in s.widgets()["mp_sort_filename"]["label"], f"expected Filename header: {s.widgets()['mp_sort_filename']}"
@@ -757,7 +773,20 @@ def shard_core(root_tmp: Path):
         assert s.state()["modal"] == "0"
         print("[9/14] Command Palette (scrollbar, wheel, mouse, inline settings, history, fuzzy), Folder Picker & drag-drop: PASS")
 
-        # 9b. Live-preview Font Size dropdown (stable 14px self-size, hover preview, Esc revert, click commit, audit=0)
+        # 9b. Options modal: Live-preview Font Size dropdown + Seek Buttons toggle + MIDI button (audit=0)
+        s.cmd("input click-widget mp_options_btn")
+        s.step(2)
+        assert "mp_opt_seek_btns" in s.widgets() and "mp_opt_midi" in s.widgets(), (
+            f"Options modal missing expected controls: {list(s.widgets().keys())}"
+        )
+        # Toggle -5s/+5s seek buttons ON -> verify they appear, then Ctrl+Z reverts OFF
+        s.cmd("input click-widget mp_opt_seek_btns")
+        s.step(2)
+        assert "mp_back5" in s.widgets() and "mp_fwd5" in s.widgets(), "Show -5s/+5s toggle did not show seek buttons"
+        s.ctrl_key("z")
+        s.step(2)
+        assert "mp_back5" not in s.widgets() and "mp_fwd5" not in s.widgets(), "Ctrl+Z did not hide seek buttons"
+
         s.cmd("input click-widget mp_font_dd")
         s.step(2)
         w_dd = s.widgets()
@@ -793,6 +822,8 @@ def shard_core(root_tmp: Path):
         s.ctrl_key("z")
         assert s.state()["font_idx"] == "3", f"Ctrl+Z did not undo font size: {s.state()['font_idx']}"
         s.ctrl_key("y")
+        s.cmd("input key esc")
+        s.step(2)
         assert s.state()["font_idx"] == "6", f"Ctrl+Y did not redo font size: {s.state()['font_idx']}"
         print("[10/14] Stable live-preview Font Size dropdown (hover, Esc revert, commit, undo, audit=0): PASS")
     finally:
@@ -921,7 +952,7 @@ def shard_core(root_tmp: Path):
     srp1 = FastCSession(env_rp)
     try:
         srp1.wait_scan(3)
-        srp1.cmd("input click-widget mp_sort_filename")
+        srp1.cmd("input click-widget mp_sort_tag_name")
         srp1.step(2)
         # Play 02_beta.wav (row 1), seek to ~50% (~4s), then close
         srp1.cmd("input click-widget ln_1")
@@ -1432,17 +1463,17 @@ def shard_media(root_tmp: Path):
         end_scroll = int(s3.state()["lib_scroll"])
         assert end_scroll >= 200, f"End did not jump to bottom: {end_scroll}"
 
-        # Right-side scrollbar thumb drag: sits cleanly between Date column and + transfer gutter
+        # Right-side scrollbar thumb drag: sits cleanly between Library column and + transfer gutter
         s3.cmd("input key home")
         w3 = {}
         for _ in range(15):
             s3.step(2)
             w3 = s3.widgets()
-            if "ld_0" in w3 and "lg_0" in w3:
+            if "ln_0" in w3 and "lg_0" in w3:
                 break
-        assert "ld_0" in w3 and "lg_0" in w3, f"row 0 did not reload after Home: {list(w3.keys())[:20]}"
-        sb_x = w3["ld_0"]["x"] + w3["ld_0"]["w"] + 5
-        sb_y_top = w3["ld_0"]["y"] + 10
+        assert "ln_0" in w3 and "lg_0" in w3, f"row 0 did not reload after Home: {list(w3.keys())[:20]}"
+        sb_x = w3["ln_0"]["x"] + w3["ln_0"]["w"] + 5
+        sb_y_top = w3["ln_0"]["y"] + 10
         sb_y_mid = sb_y_top + 240
         # Verify scrollbar sits strictly left of the + transfer gutter (zero interference!)
         assert sb_x + 5 < w3["lg_0"]["x"], f"Scrollbar overlaps + gutter: sb_x={sb_x} vs lg_0={w3['lg_0']}"
@@ -1455,15 +1486,15 @@ def shard_media(root_tmp: Path):
         assert int(s3.state()["lib_scroll"]) > 40, f"Scrollbar drag failed: {s3.state()['lib_scroll']}"
         assert any("Playlist (0" in t for t in s3.texts()), "Scrollbar drag accidentally added to Playlist!"
 
-        # Full-row click on Length & Date columns plays the song directly
-        s3.cmd("input click-widget ll_1")
+        # Clicking rows plays the song directly
+        s3.cmd("input click-widget ln_1")
         s3.step(3)
         t_len = s3.state()["title_buf"]
-        assert "track_" in t_len, f"Clicking Length column did not play track: {t_len}"
-        s3.cmd("input click-widget ld_2")
+        assert "track_" in t_len, f"Clicking row 1 did not play track: {t_len}"
+        s3.cmd("input click-widget ln_2")
         s3.step(3)
         t_date = s3.state()["title_buf"]
-        assert "track_" in t_date and t_date != t_len, f"Clicking Date column did not switch track: {t_date} vs {t_len}"
+        assert "track_" in t_date and t_date != t_len, f"Clicking row 2 did not switch track: {t_date} vs {t_len}"
 
         # YouTube-style hotkeys: K play/pause, Up/Down volume, M mute, R repeat, / filter + Esc unfocus
         vol0 = float(s3.state()["volume"])
@@ -1498,11 +1529,15 @@ def shard_media(root_tmp: Path):
         s3.step(2)
         assert "[Paused]" in s3.state()["title_buf"], "Esc did not unfocus filter box for K hotkey!"
 
-        # Max font size (22 px) scaling layout audit (main UI + Command Palette + Folder Picker)
+        # Max font size (22 px) scaling layout audit (main UI + Options + Command Palette + Folder Picker)
+        s3.cmd("input click-widget mp_options_btn")
+        s3.step(2)
         s3.cmd("input click-widget mp_font_dd")
         s3.step(2)
         s3.cmd("input click-widget mp_font_dd:22 px")
         s3.step(3)
+        s3.cmd("input key esc")
+        s3.step(2)
         audit_big = s3.cmd("audit layout")
         assert "issues=0" in audit_big, f"22px big library layout audit failed: {audit_big}"
         s3.ctrl_key("p")
@@ -1519,10 +1554,14 @@ def shard_media(root_tmp: Path):
         s3.step(1)
 
         # 11b. Seamless context transitions, Library auto-scroll, remove-next & playback Undo/Redo!
+        s3.cmd("input click-widget mp_options_btn")
+        s3.step(2)
         s3.cmd("input click-widget mp_font_dd")
         s3.step(2)
         s3.cmd("input click-widget mp_font_dd:14 px")
         s3.step(3)
+        s3.cmd("input key esc")
+        s3.step(2)
         # Clear filter and jump to top of 260-track library
         if "mp_flt_clr" in s3.widgets():
             s3.cmd("input click-widget mp_flt_clr")
@@ -1727,7 +1766,7 @@ def shard_media(root_tmp: Path):
                 assert 0.0 < dur_val <= 3600.01, f"MIDI bomb duration not capped: {dur_val}"
 
         # Sort by name so 01_padded_tone.wav is row 0; play it and verify auto-crop skips leading silence!
-        sedge.cmd("input click-widget mp_sort_filename")
+        sedge.cmd("input click-widget mp_sort_tag_name")
         sedge.step(2)
         sedge.cmd("input click-widget ln_0")
         for _ in range(30):
@@ -1859,10 +1898,12 @@ def shard_tags(root_tmp: Path):
         assert "Alice Composer" in meta_txt and "坂本龍一" in meta_txt and "Charlie Wave" in meta_txt
         assert "mood=Chill" in meta_txt and "composer=Johann Bach" in meta_txt
 
-        # Default profile is Minimal: zero tag columns shown by default, subtle profile dropdown present
+        # Default profile is Minimal: only Name column shown, profile dropdown lives inside right-click column menu
         w = st1.widgets()
-        assert "mp_sort_artist" not in w, "Artist column must be hidden in default Minimal profile"
-        assert "mp_col_profile_dd" in w, "Column Profile dropdown missing from Library banner"
+        assert "mp_sort_tag_name" in w and "mp_sort_artist" not in w and "mp_sort_len" not in w, (
+            f"Minimal profile must show only Name column: {list(w.keys())}"
+        )
+        assert "mp_col_profile_dd" not in w, "Column Profile dropdown should be inside right-click menu, not main banner"
         assert "issues=0" in st1.cmd("audit layout"), f"Default tag layout audit failed"
 
         def set_filter(q: str):
@@ -1880,7 +1921,7 @@ def shard_tags(root_tmp: Path):
         # Plain & prefixed tag filtering (author:/artist:/a:, album:"...", genre:, year range, custom key:, -neg, missing:)
         set_filter("author:alice")
         assert any("Music (1 / 5" in t for t in st1.texts()), f"author:alice failed: {st1.texts()[:6]}"
-        assert st1.widgets()["ln_0"]["label"] == "t1_starlight.mp3"
+        assert st1.widgets()["ln_0"]["label"] == "Starlight"
 
         set_filter("genre:rock")
         assert any("Music (1 / 5" in t for t in st1.texts()), f"genre:rock (ID3v1 (17)) failed: {st1.texts()[:6]}"
@@ -1904,7 +1945,7 @@ def shard_tags(root_tmp: Path):
         # Fuzzy finding in Library Track Filter (unquoted free-text & tag values)
         set_filter("strl")
         assert any("Music (1 / 5" in t for t in st1.texts()), f"fuzzy 'strl' did not match Starlight: {st1.texts()[:8]}"
-        assert st1.widgets()["ln_0"]["label"] == "t1_starlight.mp3"
+        assert st1.widgets()["ln_0"]["label"] == "Starlight"
         set_filter("author:alc")
         assert any("Music (1 / 5" in t for t in st1.texts()), f"fuzzy 'author:alc' did not match Alice: {st1.texts()[:8]}"
         set_filter("skmt")
@@ -1913,7 +1954,11 @@ def shard_tags(root_tmp: Path):
         set_filter("")
         assert any("Music (5 ·" in t for t in st1.texts()), f"filter clear failed: {st1.texts()[:6]}"
 
-        # Live-preview Column Profile dropdown: hover Artist previews live, Esc reverts cleanly!
+        # Live-preview Column Profile dropdown inside right-click column menu: hover Artist previews live, Esc reverts!
+        hdr0 = st1.widgets()["mp_sort_tag_name"]
+        st1.cmd(f"input rclick {hdr0['cx']} {hdr0['cy']}")
+        st1.step(2)
+        assert "mp_col_profile_dd" in st1.widgets(), f"Column Profile dropdown missing at top of right-click menu: {list(st1.widgets().keys())}"
         st1.cmd("input click-widget mp_col_profile_dd")
         st1.step(2)
         w_dd = st1.widgets()
@@ -1922,6 +1967,8 @@ def shard_tags(root_tmp: Path):
         st1.cmd(f"input move {art_opt['cx']} {art_opt['cy']}")
         st1.step(2)
         assert "mp_sort_artist" in st1.widgets(), "hovering Artist profile did not live-preview Artist column"
+        st1.cmd("input key esc")
+        st1.step(2)
         st1.cmd("input key esc")
         st1.step(2)
         assert "mp_sort_artist" not in st1.widgets(), "Esc did not revert live-previewed Artist profile"
@@ -1969,11 +2016,16 @@ def shard_tags(root_tmp: Path):
         assert "Mood" in w_cust["mp_sort_custom"]["label"], f"Expected Mood custom header: {w_cust['mp_sort_custom']}"
         assert "issues=0" in st1.cmd("audit layout"), f"Custom tag column layout audit failed: {st1.cmd('audit layout')}"
 
-        # Switch to Artist profile via dropdown click (uses tag-based Name column, hides Filename!):
+        # Switch to Artist profile via right-click column menu dropdown:
         # verify tagged tracks show Title tag and untagged track falls back to filename cleanly!
+        hdr_c = st1.widgets()["mp_sort_filename"]
+        st1.cmd(f"input rclick {hdr_c['cx']} {hdr_c['cy']}")
+        st1.step(2)
         st1.cmd("input click-widget mp_col_profile_dd")
         st1.step(2)
         st1.cmd("input click-widget mp_col_profile_dd:Artist")
+        st1.step(2)
+        st1.cmd("input key esc")
         st1.step(2)
         w_art = st1.widgets()
         assert "mp_sort_tag_name" in w_art and "mp_sort_filename" not in w_art, (
@@ -2058,17 +2110,21 @@ def shard_tags(root_tmp: Path):
             time.sleep(0.01)
         assert st2.state()["title_buf"] == tb_b, f"Ctrl+Y did not redo back to Song B: {st2.state()['title_buf']} vs {tb_b}"
 
-        # Normalize toggle undo/redo
+        # Normalize toggle undo/redo (inside Options modal)
         norm0 = int(st2.state()["normalize"])
+        st2.cmd("input click-widget mp_options_btn")
+        st2.step(2)
         st2.cmd("input click-widget mp_norm")
         st2.step(2)
-        assert int(st2.state()["normalize"]) == (1 - norm0), "Normalize button did not toggle"
+        assert int(st2.state()["normalize"]) == (1 - norm0), "Normalize checkbox did not toggle"
         st2.ctrl_key("z")
         st2.step(2)
         assert int(st2.state()["normalize"]) == norm0, "Ctrl+Z did not undo Normalize"
         st2.ctrl_key("y")
         st2.step(2)
         assert int(st2.state()["normalize"]) == (1 - norm0), "Ctrl+Y did not redo Normalize"
+        st2.cmd("input key esc")
+        st2.step(2)
 
         # Clear Filter button undo/redo
         st2.cmd("input click-widget mp_filter")
@@ -2088,7 +2144,9 @@ def shard_tags(root_tmp: Path):
         st2.step(2)
         assert st2.state()["filter_buf"].strip('"') == "", f"Ctrl+Y did not redo Clear Filter: {st2.state()['filter_buf']}"
 
-        # Dropdown trigger & popup pinning during live font-size reflow
+        # Dropdown trigger & popup pinning during live font-size reflow (inside Options modal)
+        st2.cmd("input click-widget mp_options_btn")
+        st2.step(2)
         st2.cmd("input click-widget mp_font_dd")
         st2.step(2)
         w_dd0 = st2.widgets()
@@ -2105,6 +2163,8 @@ def shard_tags(root_tmp: Path):
         st2.cmd("input key esc")
         st2.step(2)
         assert w_dd0["mp_font_dd"]["label"] == st2.widgets()["mp_font_dd"]["label"], "Esc did not revert font preview"
+        st2.cmd("input key esc")
+        st2.step(2)
 
         # Hide ALL visible columns (Name, Artist, Length, Date, Mood) -> col_mask == 0!
         hdr_all = st2.widgets()["mp_sort_tag_name"]
@@ -2171,10 +2231,15 @@ def shard_tags(root_tmp: Path):
     str1 = FastCSession(env_tr)
     try:
         str1.wait_scan(1)
-        # Switch to Album profile so Artist/Album columns are visible
+        # Switch to Album profile via right-click column menu so Artist/Album columns are visible
+        hdr_tr = str1.widgets()["mp_sort_tag_name"]
+        str1.cmd(f"input rclick {hdr_tr['cx']} {hdr_tr['cy']}")
+        str1.step(2)
         str1.cmd("input click-widget mp_col_profile_dd")
         str1.step(2)
         str1.cmd("input click-widget mp_col_profile_dd:Album")
+        str1.step(2)
+        str1.cmd("input key esc")
         str1.step(3)
         assert any("Old Artist" in t for t in str1.texts()), f"initial tag missing: {str1.texts()[:25]}"
 
@@ -2235,7 +2300,7 @@ def shard_tags(root_tmp: Path):
             time.sleep(0.02)
 
         # Play track_edit.wav, add it to Playlist, and set a Crop (3 undo steps!)
-        str2.cmd("input click-widget mp_sort_filename")
+        str2.cmd("input click-widget mp_sort_tag_name")
         str2.step(2)
         # Switch to Minimal+Artist or keep Album profile; find row for track_edit.wav
         w_tr = str2.widgets()
@@ -2495,7 +2560,7 @@ def shard_tags(root_tmp: Path):
             f"Duration-less WebM failed tail-cluster duration recovery: {nodur_line}"
         )
         # Click MIDI, real Opus (with 100 KiB multi-page OpusTags cover art!), and WebM tracks
-        sfmt.cmd("input click-widget mp_sort_filename")
+        sfmt.cmd("input click-widget mp_sort_tag_name")
         sfmt.step(2)
         assert "mp_ver_btn" in sfmt.widgets(), f"In-app version indicator missing from transport bar: {list(sfmt.widgets().keys())}"
         assert "issues=0" in sfmt.cmd("audit layout"), f"Version indicator layout audit failed: {sfmt.cmd('audit layout')}"
@@ -2638,7 +2703,7 @@ def shard_tags(root_tmp: Path):
     ssf0 = FastCSession(env_sf0)
     try:
         ssf0.wait_scan(3)
-        ssf0.cmd("input click-widget mp_sort_filename")
+        ssf0.cmd("input click-widget mp_sort_tag_name")
         ssf0.step(2)
         # Play WAV (row 2): SoundFont dropdown must NOT appear
         ssf0.cmd("input click-widget ln_2")
@@ -2989,7 +3054,9 @@ def shard_tags(root_tmp: Path):
     si = FastCSession(env_i18n)
     try:
         si.wait_scan(4)
-        assert "mp_lang_dd" in si.widgets(), f"Language dropdown missing: {list(si.widgets().keys())}"
+        si.cmd("input click-widget mp_options_btn")
+        si.step(2)
+        assert "mp_lang_dd" in si.widgets(), f"Language dropdown missing in Options: {list(si.widgets().keys())}"
         assert si.widgets()["mp_lang_dd"]["label"] == "English", f"Expected English default: {si.widgets()['mp_lang_dd']}"
 
         # Open mp_lang_dd, hover '日本語' -> live preview switches UI to Japanese; Esc reverts to English!
@@ -3007,6 +3074,8 @@ def shard_tags(root_tmp: Path):
         si.step(2)
         rev_txt = " | ".join(si.texts())
         assert "Music (" in rev_txt and "Playlist (" in rev_txt, f"Esc did not revert live preview to English: {rev_txt}"
+        si.cmd("input key esc")
+        si.step(2)
 
         # Commit Japanese via Command Palette inline Setting: Language dropdown
         si.cmd("input click-widget mp_cmd_btn")
@@ -3027,7 +3096,9 @@ def shard_tags(root_tmp: Path):
         si.cmd("input key esc")
         si.step(2)
 
-        # Verify Main view, localized style/theme names, tooltips, Quick Guide & modal close tooltip in Japanese
+        # Verify Options modal localized style/theme names & tooltips in Japanese
+        si.cmd("input click-widget mp_options_btn")
+        si.step(2)
         assert si.widgets()["mp_theme_dd"]["label"] == "スレートダーク", (
             f"Theme dropdown trigger not localized to Japanese: {si.widgets()['mp_theme_dd']}"
         )
@@ -3039,13 +3110,14 @@ def shard_tags(root_tmp: Path):
         assert "issues=0" in si.cmd("audit layout"), f"Layout audit failed with Japanese theme dropdown open: {si.cmd('audit layout')}"
         si.cmd("input key esc")
         si.step(2)
+        si.cmd("input key esc")
+        si.step(2)
 
         w_main = si.widgets()
         for wk, expected_tip in (
-            ("mp_theme_dd", "テーマ"),
+            ("mp_options_btn", "オプション"),
             ("mp_loop", "リピート"),
             ("mp_open_folder", "音楽フォルダを開く"),
-            ("mp_col_profile_dd", "表示列プリセット"),
             ("mp_filter", "曲を検索"),
         ):
             cx, cy = w_main[wk]["cx"], w_main[wk]["cy"]
@@ -3070,10 +3142,10 @@ def shard_tags(root_tmp: Path):
         # Ctrl+Z undoes back to English; Ctrl+Y redoes back to Japanese
         si.ctrl_key("z")
         si.step(2)
-        assert si.widgets()["mp_lang_dd"]["label"] == "English", f"Ctrl+Z did not undo language: {si.widgets()['mp_lang_dd']}"
+        assert any("Music (" in t for t in si.texts()), f"Ctrl+Z did not undo language: {si.texts()[:8]}"
         si.ctrl_key("y")
         si.step(2)
-        assert si.widgets()["mp_lang_dd"]["label"] == "日本語", f"Ctrl+Y did not redo language: {si.widgets()['mp_lang_dd']}"
+        assert any("ライブラリ" in t for t in si.texts()), f"Ctrl+Y did not redo language: {si.texts()[:8]}"
     finally:
         si.close()
 
@@ -3083,9 +3155,6 @@ def shard_tags(root_tmp: Path):
     si2 = FastCSession(env_i18n)
     try:
         si2.wait_scan(4)
-        assert si2.widgets()["mp_lang_dd"]["label"] == "日本語", (
-            f"Persisted Japanese language did not reload on restart: {si2.widgets()['mp_lang_dd']}"
-        )
         assert any("ライブラリ" in t for t in si2.texts()), f"Reloaded Japanese UI text missing: {si2.texts()}"
         assert "issues=0" in si2.cmd("audit layout"), f"Reloaded Japanese layout audit failed: {si2.cmd('audit layout')}"
     finally:
@@ -3100,9 +3169,6 @@ def shard_tags(root_tmp: Path):
     sos = FastCSession(env_ja)
     try:
         sos.wait_scan(4)
-        assert sos.widgets()["mp_lang_dd"]["label"] == "日本語", (
-            f"OS locale ja_JP.UTF-8 was not auto-detected: {sos.widgets()['mp_lang_dd']}"
-        )
         assert any("ライブラリ" in t for t in sos.texts()), f"Auto-detected Japanese UI text missing: {sos.texts()}"
         # Trigger a non-lang save (shuffle) and verify state.ini still does NOT freeze lang\t!
         sos.cmd("input click-widget mp_shuffle")
@@ -3111,7 +3177,9 @@ def shard_tags(root_tmp: Path):
             assert "\nlang\t" not in ("\n" + state_os.read_text(encoding="utf-8")), (
                 f"Auto-detected OS lang should not be frozen into state.ini:\n{state_os.read_text(encoding='utf-8')}"
             )
-        # Now manually switch to English -> persists lang\ten explicitly
+        # Now manually switch to English via Options -> persists lang\ten explicitly
+        sos.cmd("input click-widget mp_options_btn")
+        sos.step(2)
         sos.cmd("input click-widget mp_lang_dd")
         sos.step(2)
         sos.cmd("input click-widget mp_lang_dd:English")
@@ -3126,8 +3194,8 @@ def shard_tags(root_tmp: Path):
     sos2 = FastCSession(env_ja)
     try:
         sos2.wait_scan(4)
-        assert sos2.widgets()["mp_lang_dd"]["label"] == "English", (
-            f"Explicit English override was clobbered by LC_ALL=ja_JP.UTF-8: {sos2.widgets()['mp_lang_dd']}"
+        assert any("Music (" in t for t in sos2.texts()), (
+            f"Explicit English override was clobbered by LC_ALL=ja_JP.UTF-8: {sos2.texts()[:8]}"
         )
         print("[20/20] Multi-language i18n (OS auto-detect, manual override, Japanese live preview, Esc revert, Command Palette switch, modal layout audits, Ctrl+Z/Y undo & persistence): PASS")
     finally:

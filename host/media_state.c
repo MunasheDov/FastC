@@ -1452,6 +1452,7 @@ void media_persist_state_locked(void) {
             g_media.col_date_mode ? 1 : 0,
             g_media.custom_col_key);
     out_fmt(&out, "autoplay\t%d\n", g_media.autoplay_on_launch ? 1 : 0);
+    out_fmt(&out, "seek_btns\t%d\n", g_media.show_seek_btns ? 1 : 0);
     if (g_media.lang_explicit && g_media.lang_code[0]) {
         out_fmt(&out, "lang\t%s\n", g_media.lang_code);
     }
@@ -1703,6 +1704,11 @@ void media_load_persisted_state_locked(char *out_saved_dir, usize saved_dir_cap)
             i64 ap = 0;
             if (s8_parse_i64(c0.tail, &ap)) {
                 g_media.autoplay_on_launch = ap ? 1 : 0;
+            }
+        } else if (s8_eq(c0.head, s8_lit("seek_btns"))) {
+            i64 sbv = 0;
+            if (s8_parse_i64(c0.tail, &sbv)) {
+                g_media.show_seek_btns = sbv ? 1 : 0;
             }
         } else if (s8_eq(c0.head, s8_lit("lang"))) {
             if (c0.tail.len > 0) {

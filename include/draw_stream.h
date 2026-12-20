@@ -78,6 +78,7 @@ typedef enum {
     UI_ICON_COMMAND = 27,
     UI_ICON_ARROW_RIGHT = 28,
     UI_ICON_PIN_UP = 29,
+    UI_ICON_GEAR = 30,
 } UIIcon;
 
 #define DRAW_STREAM_CLIP_STACK_MAX 64

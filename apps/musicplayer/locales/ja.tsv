@@ -87,6 +87,16 @@ TIP_OPEN_FOLDER	音楽フォルダを開く  (Ctrl+O)\nライブラリへドロ�
 NONE_PAREN	(未選択)
 TIP_PALETTE	コマンドパレット  (Ctrl+P)\n操作・設定・ショートカットを検索
 TIP_HELP	クイックガイド & ショートカット  (F1 / ?)
+TIP_OPTIONS	オプション  (テーマ・文字サイズ・言語・再生・MIDI)
+MODAL_OPT_TITLE	オプション
+OPT_THEME_LBL	テーマ
+OPT_FONT_LBL	文字サイズ
+OPT_LANG_LBL	表示言語
+OPT_NORM_CB	ラウドネス正規化 (ReplayGain 方式)
+OPT_AUTOPLAY_CB	起動時に自動再生
+OPT_SEEK_BTNS_CB	-5s / +5s シークボタンを表示
+OPT_MIDI_BTN	MIDI サウンドフォント / 音源設定...
+CMD_OPEN_OPTIONS	オプション...
 TIP_FILTER	曲を検索  (/ または Ctrl+F)\nファイル名やタグで検索: artist:"久石譲", album:, title:, genre:, year:2000-2009, missing:artist, -除外, カスタム key:値
 TIP_CLEAR_FILTER	検索をクリア
 TIP_COL_PROFILE	表示列プリセット\nホバーでライブプレビュー · クリックで適用 · 列見出し右クリックで個別設定
@@ -172,6 +182,7 @@ SET_SHUFFLE	設定: シャッフル再生
 SET_REPEAT	設定: リピートモード
 SET_NORM	設定: ラウドネス正規化
 SET_AUTOPLAY	設定: 起動時に自動再生
+SET_SEEK_BTNS	設定: -5s / +5s ボタンを表示
 SET_THEME	設定: テーマ
 SET_FONT	設定: 文字サイズ
 SET_PROFILE	設定: 表示列プリセット

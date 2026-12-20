@@ -120,7 +120,7 @@ enum {
     MEDIA_COL_DATE       = 1u << MEDIA_COL_IDX_DATE,
     MEDIA_COL_CUSTOM     = 1u << MEDIA_COL_IDX_CUSTOM,
     MEDIA_COL_TAG_NAME   = 1u << MEDIA_COL_IDX_TAG_NAME, /* Tag-based display Name (Title tag, fallback filename) */
-    MEDIA_COL_DEFAULT    = MEDIA_COL_FILENAME | MEDIA_COL_LENGTH | MEDIA_COL_DATE,
+    MEDIA_COL_DEFAULT    = MEDIA_COL_TAG_NAME,
     MEDIA_COL_ALL_BITS   = (1u << MEDIA_COL_COUNT) - 1u,
 };
 
@@ -234,6 +234,7 @@ typedef struct {
     i32  theme_id;
     b32  normalize;
     b32  autoplay_on_launch;
+    b32  show_seek_btns;
 
     /* Discovered extended/custom tag keys across the library (sorted by frequency). */
     u32  custom_tag_key_count;
@@ -350,10 +351,11 @@ typedef struct {
     /* Report live Playlist pane rect (logical px) for pane-aware OS drag-and-drop. */
     void (*set_playlist_rect)(i32 x, i32 y, i32 w, i32 h);
 
-    /* Persisted UI theme index, loudness normalization, and auto-play on launch toggles. */
+    /* Persisted UI theme index, loudness normalization, auto-play on launch, and seek buttons toggles. */
     void (*set_theme_id)(i32 theme_id);
     void (*set_normalize)(b32 enabled);
     void (*set_autoplay)(b32 enabled);
+    void (*set_show_seek_btns)(b32 enabled);
 
     /* Persisted library column visibility, date mode, custom tag column, and column widths. */
     void (*set_columns)(u32 col_mask, i32 date_mode, const char *custom_col_key);

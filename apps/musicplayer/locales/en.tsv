@@ -87,6 +87,16 @@ TIP_OPEN_FOLDER	Open Music Folder  (Ctrl+O)\nDrop a folder on Library to switch,
 NONE_PAREN	(none)
 TIP_PALETTE	Command Palette  (Ctrl+P)\nActions, settings, and shortcuts
 TIP_HELP	Quick Guide & Shortcuts  (F1 or ?)
+TIP_OPTIONS	Options  (Theme, font size, language, playback & MIDI)
+MODAL_OPT_TITLE	Options
+OPT_THEME_LBL	Theme
+OPT_FONT_LBL	Font Size
+OPT_LANG_LBL	Language
+OPT_NORM_CB	Loudness Normalize (ReplayGain-style)
+OPT_AUTOPLAY_CB	Auto-Play on Launch
+OPT_SEEK_BTNS_CB	Show -5s / +5s Seek Buttons
+OPT_MIDI_BTN	MIDI SoundFonts / Synth Settings...
+CMD_OPEN_OPTIONS	Options...
 TIP_FILTER	Filter Tracks  (/ or Ctrl+F)\nSearch filename or tags: artist:"joe hisaishi", album:, title:, genre:, year:2000-2009, missing:artist, -negate, or custom key:value
 TIP_CLEAR_FILTER	Clear Filter
 TIP_COL_PROFILE	Column Profile\nHover to preview live · Click to apply · Right-click column headers to customize
@@ -172,6 +182,7 @@ SET_SHUFFLE	Setting: Shuffle Playback
 SET_REPEAT	Setting: Repeat Mode
 SET_NORM	Setting: Loudness Normalize
 SET_AUTOPLAY	Setting: Auto-Play on Launch
+SET_SEEK_BTNS	Setting: Show -5s / +5s Buttons
 SET_THEME	Setting: Theme
 SET_FONT	Setting: Font Size
 SET_PROFILE	Setting: Column Profile

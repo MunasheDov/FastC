@@ -312,6 +312,7 @@ enum {
     MC_REMOVE_EXT_LIB_ROW = 44,
     MC_OPEN_NATIVE_PICKER = 45,
     MC_SET_LANG = 46,
+    MC_SET_SHOW_SEEK_BTNS = 47,
 };
 
 static void stage_media_cmd(u32 op, u32 a0, u32 a1, f32 f0, f32 f1, const char *str) {
@@ -368,6 +369,7 @@ static void gmedia_set_pl_rect(i32 x, i32 y, i32 w, i32 h) {
 static void gmedia_set_theme_id(i32 tid)                { stage_media_cmd(MC_SET_THEME_ID, (u32)tid, 0, 0, 0, NULL); }
 static void gmedia_set_normalize(b32 en)                { stage_media_cmd(MC_SET_NORMALIZE, (u32)en, 0, 0, 0, NULL); }
 static void gmedia_set_autoplay(b32 en)                 { stage_media_cmd(MC_SET_AUTOPLAY, (u32)en, 0, 0, 0, NULL); }
+static void gmedia_set_show_seek_btns(b32 en)           { stage_media_cmd(MC_SET_SHOW_SEEK_BTNS, (u32)en, 0, 0, 0, NULL); }
 static void gmedia_set_columns(u32 mask, i32 dm, const char *ckey) {
     stage_media_cmd(MC_SET_COLUMNS, mask, (u32)dm, 0, 0, ckey);
 }
@@ -424,6 +426,7 @@ static MediaAPI guest_media = {
     .set_theme_id = gmedia_set_theme_id,
     .set_normalize = gmedia_set_normalize,
     .set_autoplay = gmedia_set_autoplay,
+    .set_show_seek_btns = gmedia_set_show_seek_btns,
     .set_columns = gmedia_set_columns,
     .set_col_width = gmedia_set_col_width,
     .browse_files = gmedia_browse_files,
@@ -494,6 +497,7 @@ static void host_drain_media_cmds(const GuestShared *stage) {
             case MC_SET_THEME_ID:    media_set_theme_id((i32)c.a0); break;
             case MC_SET_NORMALIZE:   media_set_normalize((b32)c.a0); break;
             case MC_SET_AUTOPLAY:    media_set_autoplay((b32)c.a0); break;
+            case MC_SET_SHOW_SEEK_BTNS: media_set_show_seek_btns((b32)c.a0); break;
             case MC_SET_COLUMNS:     media_set_columns(c.a0, (i32)c.a1, c.str); break;
             case MC_SET_COL_WIDTH:   media_set_col_width(c.a0, c.f0); break;
             case MC_BROWSE_FILES:    media_browse_files(c.str, c.a0); break;

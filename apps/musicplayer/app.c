@@ -43,6 +43,7 @@ enum {
     MODAL_SOUNDFONTS = 4,
     MODAL_SF_PICKER  = 5,
     MODAL_HELP       = 6,
+    MODAL_OPTIONS    = 7,
 };
 
 enum {
@@ -82,8 +83,8 @@ typedef struct {
 } MpColProfile;
 
 static const MpColProfile MP_COL_PROFILES[MP_PROFILE_COUNT] = {
-    { "Minimal", "Columns: Minimal (Filename, Length, Date)",
-      MEDIA_COL_FILENAME | MEDIA_COL_LENGTH | MEDIA_COL_DATE },
+    { "Minimal", "Columns: Minimal (Name)",
+      MEDIA_COL_TAG_NAME },
     { "Artist",  "Columns: Artist (Name, Artist, Length, Date)",
       MEDIA_COL_TAG_NAME | MEDIA_COL_ARTIST | MEDIA_COL_LENGTH | MEDIA_COL_DATE },
     { "Album",   "Columns: Album (Name, Artist, Album, Length)",
@@ -1281,6 +1282,7 @@ typedef enum {
     MP_ACT_OPEN_SOUNDFONTS,
     MP_ACT_ADD_SOUNDFONT,
     MP_ACT_OPEN_HELP,
+    MP_ACT_OPEN_OPTIONS,
 } MpActionId;
 
 #define MP_FORBID_BARE (MP_CTX_MODAL | MP_CTX_POPUP | MP_CTX_TEXT_INPUT)
@@ -1425,6 +1427,16 @@ internal void mp_dispatch_action(App *app, AppState *st, const MediaAPI *m, cons
             } else if (st->modal == MODAL_NONE) {
                 st->col_menu_open = 0;
                 st->modal = MODAL_HELP;
+                ui_focus(app, NULL);
+            }
+            break;
+        case MP_ACT_OPEN_OPTIONS:
+            if (st->modal == MODAL_OPTIONS) {
+                st->modal = MODAL_NONE;
+                ui_focus(app, NULL);
+            } else if (st->modal == MODAL_NONE) {
+                st->col_menu_open = 0;
+                st->modal = MODAL_OPTIONS;
                 ui_focus(app, NULL);
             }
             break;
@@ -1909,6 +1921,7 @@ internal b32 mp_draw_palette_modal(App *app, AppState *st, const MediaAPI *m, co
         { MP_ACT_OPEN_SOUNDFONTS, 0,  MP_STR_CMD_OPEN_SOUNDFONTS, NULL      },
         { MP_ACT_ADD_SOUNDFONT,   0,  MP_STR_CMD_ADD_SOUNDFONT,   NULL      },
         { MP_ACT_OPEN_HELP,       0,  MP_STR_CMD_OPEN_HELP,       "F1 / ?"  },
+        { MP_ACT_OPEN_OPTIONS,    0,  MP_STR_CMD_OPEN_OPTIONS,    NULL      },
         { MP_ACT_OPEN_UPDATER,   0,   MP_STR_CMD_OPEN_UPDATER,    NULL      },
     };
     const i32 total_cmds = (i32)(sizeof(CMDS) / sizeof(CMDS[0]));
@@ -1942,6 +1955,7 @@ internal b32 mp_draw_palette_modal(App *app, AppState *st, const MediaAPI *m, co
         MP_PAL_SET_FONT     = 1008,
         MP_PAL_SET_PROFILE  = 1009,
         MP_PAL_SET_LANG     = 1010,
+        MP_PAL_SET_SEEK_BTNS = 1011,
     };
 
     if (st->modal_focus_req) {
@@ -2037,6 +2051,15 @@ internal b32 mp_draw_palette_modal(App *app, AppState *st, const MediaAPI *m, co
     }
     if (n < 48) {
         MemoryZero(&items[n], sizeof(items[n]));
+        items[n].label = mp_t(st, MP_STR_SET_SEEK_BTNS);
+        items[n].category = mp_t(st, MP_STR_CAT_PLAYBACK);
+        items[n].id = MP_PAL_SET_SEEK_BTNS;
+        items[n].kind = (u8)UI_PAL_TOGGLE;
+        items[n].bool_val = &st->show_seek_btns;
+        n++;
+    }
+    if (n < 48) {
+        MemoryZero(&items[n], sizeof(items[n]));
         items[n].label = mp_t(st, MP_STR_SET_THEME);
         items[n].category = mp_t(st, MP_STR_CAT_APPEARANCE);
         items[n].id = MP_PAL_SET_THEME;
@@ -2119,6 +2142,9 @@ internal b32 mp_draw_palette_modal(App *app, AppState *st, const MediaAPI *m, co
         if (m && m->set_normalize) m->set_normalize(st->normalize);
     } else if (pres.changed_id == MP_PAL_SET_AUTOPLAY) {
         if (m && m->set_autoplay) m->set_autoplay(st->autoplay_on_launch);
+    } else if (pres.changed_id == MP_PAL_SET_SEEK_BTNS) {
+        st->last_show_seek_btns = st->show_seek_btns;
+        if (m && m->set_show_seek_btns) m->set_show_seek_btns(st->show_seek_btns);
     } else if (pres.changed_id == MP_PAL_SET_THEME) {
         st->theme_last = st->theme_idx;
         st->theme_preview = st->theme_idx;
@@ -3395,6 +3421,188 @@ internal void mp_draw_help_modal(App *app, AppState *st) {
     }
 }
 
+internal b32 mp_draw_options_modal(App *app, AppState *st, const MediaAPI *m) {
+    const UITheme *th = ui_theme();
+    ui_push_font_px(app, 14.0f);
+    i32 sw = Max(460, app->input.screen_w);
+    i32 sh = Max(360, app->input.screen_h);
+    i32 mw = Clamp(380, sw - 48, 430);
+    i32 mh = Clamp(320, sh - 40, 356);
+
+    b32 opt_open = 1;
+    if (!ui_modal_begin(app, "mp_m_options", (f32)mw, (f32)mh, mp_t(st, MP_STR_MODAL_OPT_TITLE), &opt_open)) {
+        st->modal = MODAL_NONE;
+        ui_focus(app, NULL);
+        ui_pop_font_px(app);
+        return 0;
+    }
+
+    b32 live_changed = 0;
+    const f32 lbl_w = 110.0f;
+    const f32 row_h = 28.0f;
+
+    /* Theme (live-preview, localized) */
+    i32 prev_theme_pre = st->theme_preview;
+    const char *theme_labels[UI_THEME_COUNT] = {
+        mp_t(st, MP_STR_THEME_SLATE_DARK),
+        mp_t(st, MP_STR_THEME_PAPER_LIGHT),
+        mp_t(st, MP_STR_THEME_MIDNIGHT),
+        mp_t(st, MP_STR_THEME_HIGH_CONTRAST),
+    };
+    UIWidget *r_th = ui_row(app, "mp_opt_r_th");
+    r_th->width = ui_fill();
+    r_th->height = ui_px(row_h);
+    r_th->gap = 8;
+    ui_begin(app, r_th);
+    {
+        UIWidget *l = ui_label(app, "mp_opt_l_th", "%s", mp_t(st, MP_STR_OPT_THEME_LBL));
+        l->width = ui_px(lbl_w);
+        l->height = ui_px(row_h);
+        l->color = th->text_muted;
+
+        ui_push_size(app, ui_fill(), ui_px(row_h));
+        b32 th_comm = 0;
+        ui_theme_dropdown_ex(app, "mp_theme_dd", &st->theme_idx, &st->theme_preview,
+                             theme_labels, mp_t(st, MP_STR_TIP_THEME), &th_comm);
+        ui_pop_size(app);
+        if (th_comm && m && m->set_theme_id) {
+            m->set_theme_id(st->theme_idx);
+        }
+    }
+    ui_end(app);
+    if (st->theme_preview != prev_theme_pre || st->theme_idx != st->theme_last) live_changed = 1;
+
+    /* Font Size (live-preview, pinned to 14px) */
+    i32 prev_font_pre = st->font_preview_idx;
+    UIWidget *r_fn = ui_row(app, "mp_opt_r_fn");
+    r_fn->width = ui_fill();
+    r_fn->height = ui_px(row_h);
+    r_fn->gap = 8;
+    ui_begin(app, r_fn);
+    {
+        UIWidget *l = ui_label(app, "mp_opt_l_fn", "%s", mp_t(st, MP_STR_OPT_FONT_LBL));
+        l->width = ui_px(lbl_w);
+        l->height = ui_px(row_h);
+        l->color = th->text_muted;
+
+        UIWidget *font_dd = ui_dropdown(app, "mp_font_dd", &st->font_idx, &st->font_preview_idx,
+                                        MP_FONT_LABELS, MP_FONT_COUNT);
+        font_dd->width = ui_fill();
+        font_dd->height = ui_px(row_h);
+        font_dd->tooltip = mp_t(st, MP_STR_TIP_FONT);
+    }
+    ui_end(app);
+    if (st->font_preview_idx != prev_font_pre || st->font_idx != st->last_font_idx) live_changed = 1;
+
+    /* Language (live-preview, native endonyms) */
+    i32 prev_lang_pre = st->lang_preview_idx;
+    i32 prev_lang_idx = st->lang_idx;
+    UIWidget *r_lg = ui_row(app, "mp_opt_r_lg");
+    r_lg->width = ui_fill();
+    r_lg->height = ui_px(row_h);
+    r_lg->gap = 8;
+    ui_begin(app, r_lg);
+    {
+        UIWidget *l = ui_label(app, "mp_opt_l_lg", "%s", mp_t(st, MP_STR_OPT_LANG_LBL));
+        l->width = ui_px(lbl_w);
+        l->height = ui_px(row_h);
+        l->color = th->text_muted;
+
+        UIWidget *lang_dd = ui_dropdown(app, "mp_lang_dd", &st->lang_idx, &st->lang_preview_idx,
+                                        MP_LOCALE_NAMES, MP_LOCALE_COUNT);
+        lang_dd->width = ui_fill();
+        lang_dd->height = ui_px(row_h);
+        lang_dd->tooltip = mp_t(st, MP_STR_TIP_LANG);
+    }
+    ui_end(app);
+    if (st->lang_idx != prev_lang_idx) {
+        i32 next_lang = Clamp(0, st->lang_idx, MP_LOCALE_COUNT - 1);
+        st->lang_idx = prev_lang_idx;
+        undo_push(app, &st->lang_idx, sizeof(st->lang_idx));
+        st->lang_idx = next_lang;
+        st->last_lang_idx = next_lang;
+        st->lang_preview_idx = next_lang;
+        undo_commit(app);
+        if (m && m->set_lang) m->set_lang(MP_LOCALES[next_lang].code);
+    }
+    if (st->lang_preview_idx != prev_lang_pre || st->lang_idx != prev_lang_idx) live_changed = 1;
+
+    ui_separator_h(app, "mp_opt_sep1");
+
+    /* Playback & UI Toggles (all persisted + undoable) */
+    b32 norm_val = st->normalize ? 1 : 0;
+    UIWidget *cb_norm = ui_checkbox(app, "mp_norm", &norm_val, mp_t(st, MP_STR_OPT_NORM_CB));
+    cb_norm->width = ui_fill();
+    cb_norm->height = ui_px(24.0f);
+    cb_norm->tooltip = st->normalize ? mp_t(st, MP_STR_TIP_NORM_ON) : mp_t(st, MP_STR_TIP_NORM_OFF);
+    if (norm_val != (st->normalize ? 1 : 0)) {
+        undo_push(app, &st->normalize, sizeof(st->normalize));
+        st->normalize = norm_val ? 1 : 0;
+        st->last_normalize = st->normalize;
+        undo_commit(app);
+        if (m && m->set_normalize) m->set_normalize(st->normalize);
+    }
+
+    b32 ap_val = st->autoplay_on_launch ? 1 : 0;
+    UIWidget *cb_ap = ui_checkbox(app, "mp_opt_autoplay", &ap_val, mp_t(st, MP_STR_OPT_AUTOPLAY_CB));
+    cb_ap->width = ui_fill();
+    cb_ap->height = ui_px(24.0f);
+    if (ap_val != (st->autoplay_on_launch ? 1 : 0)) {
+        undo_push(app, &st->autoplay_on_launch, sizeof(st->autoplay_on_launch));
+        st->autoplay_on_launch = ap_val ? 1 : 0;
+        st->last_autoplay_on_launch = st->autoplay_on_launch;
+        undo_commit(app);
+        if (m && m->set_autoplay) m->set_autoplay(st->autoplay_on_launch);
+    }
+
+    b32 sb_val = st->show_seek_btns ? 1 : 0;
+    UIWidget *cb_sb = ui_checkbox(app, "mp_opt_seek_btns", &sb_val, mp_t(st, MP_STR_OPT_SEEK_BTNS_CB));
+    cb_sb->width = ui_fill();
+    cb_sb->height = ui_px(24.0f);
+    if (sb_val != (st->show_seek_btns ? 1 : 0)) {
+        undo_push(app, &st->show_seek_btns, sizeof(st->show_seek_btns));
+        st->show_seek_btns = sb_val ? 1 : 0;
+        st->last_show_seek_btns = st->show_seek_btns;
+        undo_commit(app);
+        if (m && m->set_show_seek_btns) m->set_show_seek_btns(st->show_seek_btns);
+    }
+
+    ui_separator_h(app, "mp_opt_sep2");
+
+    /* Bottom action row: MIDI SoundFonts settings + Done */
+    UIWidget *frow = ui_row(app, "mp_opt_foot");
+    frow->width = ui_fill();
+    frow->height = ui_px(28.0f);
+    frow->gap = 8;
+    ui_begin(app, frow);
+    {
+        UIWidget *midi_btn = ui_button(app, "mp_opt_midi", "%s", mp_t(st, MP_STR_OPT_MIDI_BTN));
+        ui_apply_role(midi_btn, UI_ROLE_SECONDARY);
+        midi_btn->height = ui_px(26.0f);
+        if (ui_clicked(app, midi_btn)) {
+            mp_open_soundfonts_modal(st, m);
+        }
+
+        UIWidget *sp = ui_column(app, "mp_opt_sp");
+        sp->width = ui_fill();
+        sp->height = ui_px(26.0f);
+
+        UIWidget *done_btn = ui_button(app, "mp_opt_done", "%s", mp_t(st, MP_STR_BTN_DONE));
+        ui_apply_role(done_btn, UI_ROLE_PRIMARY);
+        done_btn->height = ui_px(26.0f);
+        if (ui_clicked(app, done_btn)) opt_open = 0;
+    }
+    ui_end(app);
+
+    ui_modal_end(app);
+    ui_pop_font_px(app);
+    if (!opt_open && st->modal == MODAL_OPTIONS) {
+        st->modal = MODAL_NONE;
+        ui_focus(app, NULL);
+    }
+    return live_changed;
+}
+
 void setup(App *app, AppState *st) {
     app->window.title = "Music Player";
     app->window.size = (Vec2){ 1200.0f, 760.0f };
@@ -3598,8 +3806,8 @@ internal void mp_draw_col_menu(App *app, AppState *st, const MediaAPI *m, const 
     i32 sw = Max(320, app->input.screen_w);
     i32 sh = Max(240, app->input.screen_h);
 
-    /* Base section: 9 standard checkboxes + 1 "Date shows" button. */
-    i32 base_inner_h = 10 * row_h + 9 * gap_px;
+    /* Base section: 1 profile dropdown + 1px sep + 9 standard checkboxes + 1 "Date shows" button. */
+    i32 base_inner_h = row_h + gap_px + 1 + gap_px + 10 * row_h + 9 * gap_px;
     i32 custom_avail = Min((i32)v->custom_tag_key_count, 8);
     i32 custom_n = 0;
     if (custom_avail > 0) {
@@ -3637,13 +3845,15 @@ internal void mp_draw_col_menu(App *app, AppState *st, const MediaAPI *m, const 
     i32 mx0 = Clamp(6, st->col_menu_x, Max(6, sw - menu_w - 6));
     i32 my0 = Clamp(6, st->col_menu_y, Max(6, sh - menu_h - 6));
 
-    b32 click_outside = !just_opened &&
+    b32 dd_open = ui_dropdown_is_open(app);
+    b32 click_outside = !just_opened && !dd_open &&
                         (mouse_button_went_down(&app->input, MOUSE_BUTTON_LEFT) ||
                          mouse_button_went_down(&app->input, MOUSE_BUTTON_RIGHT)) &&
                         (app->input.mouse_x < (f32)mx0 || app->input.mouse_x >= (f32)(mx0 + menu_w) ||
                          app->input.mouse_y < (f32)my0 || app->input.mouse_y >= (f32)(my0 + menu_h));
-    if (key_went_down(&app->input, KEY_ESCAPE) || click_outside) {
+    if ((!dd_open && key_went_down(&app->input, KEY_ESCAPE)) || click_outside) {
         st->col_menu_open = 0;
+        st->col_profile_preview = st->col_profile_idx;
         ui_pop_font_px(app);
         return;
     }
@@ -3660,6 +3870,37 @@ internal void mp_draw_col_menu(App *app, AppState *st, const MediaAPI *m, const 
     pop->border = th->border;
     pop->radius = 4.0f;
     ui_begin(app, pop);
+
+    /* Live-preview Column Profile dropdown at the top of the column menu. */
+    i32 prof_choice = st->col_profile_idx;
+    i32 prof_count = (st->col_profile_idx == MP_PROFILE_CUSTOM) ? (MP_PROFILE_COUNT + 1) : MP_PROFILE_COUNT;
+    const char *prof_lbls[MP_PROFILE_COUNT + 1] = {
+        mp_t(st, MP_STR_PROF_MINIMAL),
+        mp_t(st, MP_STR_PROF_ARTIST),
+        mp_t(st, MP_STR_PROF_ALBUM),
+        mp_t(st, MP_STR_PROF_FULL),
+        mp_t(st, MP_STR_PROF_CUSTOM),
+    };
+    UIWidget *prof_dd = ui_dropdown(app, "mp_col_profile_dd", &prof_choice, &st->col_profile_preview,
+                                    prof_lbls, prof_count);
+    prof_dd->width = ui_fill();
+    prof_dd->height = ui_px((f32)row_h);
+    prof_dd->background = th->panel_bg;
+    prof_dd->border = th->seam;
+    prof_dd->color = th->text_muted;
+    prof_dd->tooltip = mp_t(st, MP_STR_TIP_COL_PROFILE);
+    if (prof_choice != st->col_profile_idx && prof_choice >= 0 && prof_choice < MP_PROFILE_COUNT) {
+        u32 next_mask = MP_COL_PROFILES[prof_choice].mask;
+        undo_push(app, &st->col_mask, sizeof(st->col_mask));
+        undo_push(app, &st->col_profile_idx, sizeof(st->col_profile_idx));
+        st->col_mask = next_mask;
+        st->last_col_mask = next_mask;
+        st->col_profile_idx = prof_choice;
+        st->col_profile_preview = prof_choice;
+        undo_commit(app);
+        if (m->set_columns) m->set_columns(st->col_mask, st->date_mode, st->custom_col_key);
+    }
+    ui_separator_h(app, "mp_cm_psep");
 
     for (i32 i = 0; i < 9; ++i) {
         b32 on = (st->col_mask & STD_COLS[i].bit) != 0u;
@@ -3909,12 +4150,14 @@ void draw(App *app, AppState *st) {
         st->shuffle = v->shuffle ? 1 : 0;
         st->normalize = v->normalize ? 1 : 0;
         st->autoplay_on_launch = v->autoplay_on_launch ? 1 : 0;
+        st->show_seek_btns = v->show_seek_btns ? 1 : 0;
         st->volume = v->volume;
         st->muted = v->muted ? 1 : 0;
         st->last_loop_mode = st->loop_mode;
         st->last_shuffle = st->shuffle;
         st->last_normalize = st->normalize;
         st->last_autoplay_on_launch = st->autoplay_on_launch;
+        st->last_show_seek_btns = st->show_seek_btns;
         st->last_volume = st->volume;
         st->last_muted = st->muted;
         if (v->font_px >= 10.0f && v->font_px <= 28.0f) {
@@ -3980,6 +4223,10 @@ void draw(App *app, AppState *st) {
         if (st->autoplay_on_launch != st->last_autoplay_on_launch) {
             st->last_autoplay_on_launch = st->autoplay_on_launch;
             if (m->set_autoplay) m->set_autoplay(st->autoplay_on_launch);
+        }
+        if (st->show_seek_btns != st->last_show_seek_btns) {
+            st->last_show_seek_btns = st->show_seek_btns;
+            if (m->set_show_seek_btns) m->set_show_seek_btns(st->show_seek_btns);
         }
         if (st->volume != st->last_volume || st->muted != st->last_muted) {
             st->last_volume = st->volume;
@@ -4279,45 +4526,10 @@ void draw(App *app, AppState *st) {
         badge->color = th->ok;
     }
 
-    /* Subtle live-preview Column Profile dropdown (hover previews columns live; Esc reverts). */
-    i32 prev_prof_idx = st->col_profile_idx;
-    i32 prof_choice = st->col_profile_idx;
-    i32 prev_prof_pre = st->col_profile_preview;
-    i32 prof_count = (st->col_profile_idx == MP_PROFILE_CUSTOM) ? (MP_PROFILE_COUNT + 1) : MP_PROFILE_COUNT;
-    const char *prof_lbls[MP_PROFILE_COUNT + 1] = {
-        mp_t(st, MP_STR_PROF_MINIMAL),
-        mp_t(st, MP_STR_PROF_ARTIST),
-        mp_t(st, MP_STR_PROF_ALBUM),
-        mp_t(st, MP_STR_PROF_FULL),
-        mp_t(st, MP_STR_PROF_CUSTOM),
-    };
-    ui_push_font_px(app, 12.5f);
-    f32 prof_tw = ui_measure_text_px(app, FONT_REGULAR, 12.5f, prof_lbls[Clamp(0, prof_choice, MP_PROFILE_COUNT)], -1);
-    f32 cust_tw = ui_measure_text_px(app, FONT_REGULAR, 12.5f, prof_lbls[MP_PROFILE_CUSTOM], -1);
-    f32 prof_dd_w = Max(84.0f, Max(prof_tw, cust_tw) + 34.0f);
-    UIWidget *prof_dd = ui_dropdown(app, "mp_col_profile_dd", &prof_choice, &st->col_profile_preview,
-                                    prof_lbls, prof_count);
-    prof_dd->width = ui_px(prof_dd_w);
-    prof_dd->height = ui_px((f32)title_ctrl_h);
-    prof_dd->background = th->panel_bg;
-    prof_dd->border = th->seam;
-    prof_dd->color = th->text_muted;
-    prof_dd->tooltip = mp_t(st, MP_STR_TIP_COL_PROFILE);
-    if (modal_open) prof_dd->flags |= UI_DISABLED;
-    ui_pop_font_px(app);
-    if (!modal_open && prof_choice != st->col_profile_idx && prof_choice < MP_PROFILE_COUNT) {
-        u32 next_mask = MP_COL_PROFILES[prof_choice].mask;
-        undo_push(app, &st->col_mask, sizeof(st->col_mask));
-        undo_push(app, &st->col_profile_idx, sizeof(st->col_profile_idx));
-        st->col_mask = next_mask;
-        st->last_col_mask = next_mask;
-        st->col_profile_idx = prof_choice;
-        st->col_profile_preview = prof_choice;
-        undo_commit(app);
-        if (m->set_columns) m->set_columns(st->col_mask, st->date_mode, st->custom_col_key);
-    }
-    b32 prof_preview_changed = (st->col_profile_preview != prev_prof_pre || st->col_profile_idx != prev_prof_idx);
-    u32 live_col_mask = (st->col_profile_preview >= 0 && st->col_profile_preview < MP_PROFILE_COUNT &&
+    /* Live-preview column mask (driven by mp_col_profile_dd inside right-click column menu). */
+    b32 prof_preview_changed = (st->col_profile_preview != st->col_profile_idx);
+    u32 live_col_mask = (st->col_menu_open &&
+                         st->col_profile_preview >= 0 && st->col_profile_preview < MP_PROFILE_COUNT &&
                          st->col_profile_preview != st->col_profile_idx)
                         ? MP_COL_PROFILES[st->col_profile_preview].mask
                         : st->col_mask;
@@ -5542,16 +5754,18 @@ void draw(App *app, AppState *st) {
         mp_dispatch_action(app, st, m, v, MP_ACT_PREV_TRACK, 0, &act_env);
     }
 
-    UIWidget *btn_back5 = ui_button(app, "mp_back5", "-5s");
-    ui_apply_role(btn_back5, UI_ROLE_SECONDARY);
-    f32 back5_tw = ui_measure_text_px(app, FONT_REGULAR, live_font_px, "-5s", -1) + 14.0f;
-    btn_back5->width = ui_px(Max(34.0f, back5_tw));
-    btn_back5->height = ui_px((f32)ctrl_h);
-    btn_back5->flags |= UI_ELLIPSIS;
-    btn_back5->tooltip = mp_t(st, MP_STR_TIP_BACK5);
-    if (!v->has_track || modal_open) btn_back5->flags |= UI_DISABLED;
-    if (!modal_open && v->has_track && ui_clicked(app, btn_back5)) {
-        mp_dispatch_action(app, st, m, v, MP_ACT_SEEK_REL, -5, &act_env);
+    if (st->show_seek_btns) {
+        UIWidget *btn_back5 = ui_button(app, "mp_back5", "-5s");
+        ui_apply_role(btn_back5, UI_ROLE_SECONDARY);
+        f32 back5_tw = ui_measure_text_px(app, FONT_REGULAR, live_font_px, "-5s", -1) + 14.0f;
+        btn_back5->width = ui_px(Max(34.0f, back5_tw));
+        btn_back5->height = ui_px((f32)ctrl_h);
+        btn_back5->flags |= UI_ELLIPSIS;
+        btn_back5->tooltip = mp_t(st, MP_STR_TIP_BACK5);
+        if (!v->has_track || modal_open) btn_back5->flags |= UI_DISABLED;
+        if (!modal_open && v->has_track && ui_clicked(app, btn_back5)) {
+            mp_dispatch_action(app, st, m, v, MP_ACT_SEEK_REL, -5, &act_env);
+        }
     }
 
     /* Focal Play/Pause button: calm neutral framed chrome matching every other button, crisp icon, no tooltip. */
@@ -5566,16 +5780,18 @@ void draw(App *app, AppState *st) {
         mp_dispatch_action(app, st, m, v, MP_ACT_PLAY_PAUSE, 0, &act_env);
     }
 
-    UIWidget *btn_fwd5 = ui_button(app, "mp_fwd5", "+5s");
-    ui_apply_role(btn_fwd5, UI_ROLE_SECONDARY);
-    f32 fwd5_tw = ui_measure_text_px(app, FONT_REGULAR, live_font_px, "+5s", -1) + 14.0f;
-    btn_fwd5->width = ui_px(Max(34.0f, fwd5_tw));
-    btn_fwd5->height = ui_px((f32)ctrl_h);
-    btn_fwd5->flags |= UI_ELLIPSIS;
-    btn_fwd5->tooltip = mp_t(st, MP_STR_TIP_FWD5);
-    if (!v->has_track || modal_open) btn_fwd5->flags |= UI_DISABLED;
-    if (!modal_open && v->has_track && ui_clicked(app, btn_fwd5)) {
-        mp_dispatch_action(app, st, m, v, MP_ACT_SEEK_REL, +5, &act_env);
+    if (st->show_seek_btns) {
+        UIWidget *btn_fwd5 = ui_button(app, "mp_fwd5", "+5s");
+        ui_apply_role(btn_fwd5, UI_ROLE_SECONDARY);
+        f32 fwd5_tw = ui_measure_text_px(app, FONT_REGULAR, live_font_px, "+5s", -1) + 14.0f;
+        btn_fwd5->width = ui_px(Max(34.0f, fwd5_tw));
+        btn_fwd5->height = ui_px((f32)ctrl_h);
+        btn_fwd5->flags |= UI_ELLIPSIS;
+        btn_fwd5->tooltip = mp_t(st, MP_STR_TIP_FWD5);
+        if (!v->has_track || modal_open) btn_fwd5->flags |= UI_DISABLED;
+        if (!modal_open && v->has_track && ui_clicked(app, btn_fwd5)) {
+            mp_dispatch_action(app, st, m, v, MP_ACT_SEEK_REL, +5, &act_env);
+        }
     }
 
     UIWidget *btn_end = ui_icon_button(app, "mp_to_end", UI_ICON_SKIP_NEXT, UI_ROLE_SECONDARY,
@@ -5610,29 +5826,6 @@ void draw(App *app, AppState *st) {
     btn_shuf->height = ui_px((f32)ctrl_h);
     if (modal_open) btn_shuf->flags |= UI_DISABLED;
     if (!modal_open && ui_clicked(app, btn_shuf)) mp_dispatch_action(app, st, m, v, MP_ACT_SHUFFLE, 0, &act_env);
-
-    /* Compact ReplayGain-style loudness normalize toggle (direct label, theme-aware active state). */
-    const char *norm_lbl = mp_t(st, MP_STR_BTN_NORM);
-    UIWidget *btn_norm = ui_button(app, "mp_norm", "%s", norm_lbl);
-    ui_apply_role(btn_norm, UI_ROLE_QUIET);
-    f32 norm_tw = ui_measure_text_px(app, FONT_REGULAR, live_font_px, norm_lbl, -1) + 14.0f;
-    btn_norm->width = ui_px(Max(42.0f, norm_tw));
-    btn_norm->height = ui_px((f32)ctrl_h);
-    btn_norm->flags |= UI_ELLIPSIS | UI_ALIGN_CENTER;
-    if (st->normalize) {
-        btn_norm->background = th->accent_subtle;
-        btn_norm->bg_hot = th->row_selected;
-        btn_norm->bg_active = th->chrome_active_bg;
-        btn_norm->border = th->focus_border;
-        btn_norm->border_hot = th->focus_border;
-        btn_norm->color = th->text;
-        btn_norm->color_hot = th->text;
-    }
-    btn_norm->tooltip = st->normalize
-        ? mp_t(st, MP_STR_TIP_NORM_ON)
-        : mp_t(st, MP_STR_TIP_NORM_OFF);
-    if (modal_open) btn_norm->flags |= UI_DISABLED;
-    if (!modal_open && ui_clicked(app, btn_norm)) mp_dispatch_action(app, st, m, v, MP_ACT_NORMALIZE, 0, &act_env);
 
     /* MIDI-only SoundFont selector (0px chrome when playing non-MIDI formats).
      * Commits on click/Enter only (no hover disk loads). Right-click opens Global/Manager modal. */
@@ -5846,7 +6039,7 @@ void draw(App *app, AppState *st) {
             }
         }
         ui_pop_font_px(app);
-    } else if (win_w >= (i32)(830.0f + live_font_px * 6.0f)) {
+    } else if (win_w >= 560) {
         char vlbl[32];
         cstr_fmt(vlbl, sizeof(vlbl), "v%s", ver_str);
         ui_push_font_px(app, 12.0f);
@@ -5866,68 +6059,19 @@ void draw(App *app, AppState *st) {
         ui_pop_font_px(app);
     }
 
-    /* Live-preview Theme dropdown: pinned to 14px, localized style names, previews all 4 Tufte presets live. */
-    i32 prev_theme_preview = st->theme_preview;
-    const char *theme_labels[UI_THEME_COUNT] = {
-        mp_t(st, MP_STR_THEME_SLATE_DARK),
-        mp_t(st, MP_STR_THEME_PAPER_LIGHT),
-        mp_t(st, MP_STR_THEME_MIDNIGHT),
-        mp_t(st, MP_STR_THEME_HIGH_CONTRAST),
-    };
-    ui_push_font_px(app, 14.0f);
-    i32 cur_th_lbl = Clamp(0, st->theme_preview, UI_THEME_COUNT - 1);
-    f32 theme_tw = ui_measure_text_px(app, FONT_REGULAR, 14.0f, theme_labels[cur_th_lbl], -1) + 32.0f;
-    f32 theme_dd_w = (win_w < 700) ? 92.0f : Clamp(118.0f, theme_tw, 148.0f);
-    ui_push_size(app, ui_px(theme_dd_w), ui_px((f32)ctrl_h));
-    b32 theme_committed = 0;
-    UIWidget *theme_dd = ui_theme_dropdown_ex(app, "mp_theme_dd", &st->theme_idx, &st->theme_preview,
-                                              theme_labels, mp_t(st, MP_STR_TIP_THEME), &theme_committed);
-    if (theme_dd && modal_open) theme_dd->flags |= UI_DISABLED;
-    if (!modal_open && theme_committed) {
-        if (m->set_theme_id) m->set_theme_id(st->theme_idx);
+    b32 font_changed = (st->font_idx != st->last_font_idx ||
+                        st->lang_idx != st->last_lang_idx ||
+                        st->theme_idx != st->theme_last);
+
+    /* Options (Gear), Folder, Command Palette & Help framed buttons in transport bar. */
+    UIWidget *opt_btn = ui_icon_button(app, "mp_options_btn", UI_ICON_GEAR, UI_ROLE_SECONDARY,
+                                       mp_t(st, MP_STR_TIP_OPTIONS));
+    opt_btn->width = ui_px((f32)ico_btn_w);
+    opt_btn->height = ui_px((f32)ctrl_h);
+    if (modal_open) opt_btn->flags |= UI_DISABLED;
+    if (!modal_open && ui_clicked(app, opt_btn)) {
+        mp_dispatch_action(app, st, m, v, MP_ACT_OPEN_OPTIONS, 0, &act_env);
     }
-    ui_pop_size(app);
-    ui_pop_font_px(app);
-    b32 theme_changed = (st->theme_preview != prev_theme_preview || st->theme_idx != st->theme_last);
-
-    /* Live-preview Font Size dropdown: pins its own trigger + popup to 14px while previewing the app live. */
-    i32 prev_font_preview = st->font_preview_idx;
-    ui_push_font_px(app, 14.0f);
-    UIWidget *font_dd = ui_dropdown(app, "mp_font_dd", &st->font_idx, &st->font_preview_idx,
-                                    MP_FONT_LABELS, MP_FONT_COUNT);
-    font_dd->width = ui_px(64);
-    font_dd->height = ui_px((f32)ctrl_h);
-    font_dd->tooltip = mp_t(st, MP_STR_TIP_FONT);
-    if (modal_open) font_dd->flags |= UI_DISABLED;
-    ui_pop_font_px(app);
-
-    /* Live-preview Language dropdown: native endonyms ("English", "日本語"), previews entire UI live. */
-    i32 prev_lang_preview = st->lang_preview_idx;
-    i32 prev_lang_idx = st->lang_idx;
-    f32 lang_dd_w = (win_w < 760) ? 74.0f : 86.0f;
-    ui_push_font_px(app, 14.0f);
-    UIWidget *lang_dd = ui_dropdown(app, "mp_lang_dd", &st->lang_idx, &st->lang_preview_idx,
-                                    MP_LOCALE_NAMES, MP_LOCALE_COUNT);
-    lang_dd->width = ui_px(lang_dd_w);
-    lang_dd->height = ui_px((f32)ctrl_h);
-    lang_dd->tooltip = mp_t(st, MP_STR_TIP_LANG);
-    if (modal_open) lang_dd->flags |= UI_DISABLED;
-    ui_pop_font_px(app);
-    if (!modal_open && st->lang_idx != prev_lang_idx) {
-        i32 next_lang = Clamp(0, st->lang_idx, MP_LOCALE_COUNT - 1);
-        st->lang_idx = prev_lang_idx;
-        undo_push(app, &st->lang_idx, sizeof(st->lang_idx));
-        st->lang_idx = next_lang;
-        st->last_lang_idx = next_lang;
-        st->lang_preview_idx = next_lang;
-        undo_commit(app);
-        if (m->set_lang) m->set_lang(MP_LOCALES[next_lang].code);
-    }
-    b32 font_changed = (st->font_preview_idx != prev_font_preview || st->font_idx != st->last_font_idx ||
-                        st->lang_preview_idx != prev_lang_preview || st->lang_idx != prev_lang_idx ||
-                        theme_changed);
-
-    /* Folder, Command Palette & Help framed buttons in transport bar dead space. */
     UIWidget *open_dir_btn = ui_icon_button(app, "mp_open_folder", UI_ICON_FOLDER, UI_ROLE_SECONDARY, NULL);
     open_dir_btn->width = ui_px((f32)ico_btn_w);
     open_dir_btn->height = ui_px((f32)ctrl_h);
@@ -6064,6 +6208,8 @@ void draw(App *app, AppState *st) {
         mp_draw_sf_picker_modal(app, st, m, v);
     } else if (st->modal == MODAL_HELP) {
         mp_draw_help_modal(app, st);
+    } else if (st->modal == MODAL_OPTIONS) {
+        font_changed |= mp_draw_options_modal(app, st, m);
     }
 
     /* Non-blocking Tufte Toast (bottom-right) & Animated SoundFont Drop-to-Dropdown Pill. */

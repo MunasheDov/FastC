@@ -89,6 +89,8 @@ typedef struct {
     b32 last_normalize;
     b32 autoplay_on_launch;
     b32 last_autoplay_on_launch;
+    b32 show_seek_btns;
+    b32 last_show_seek_btns;
     i32 sf_dd_preview;
     i32 sf_def_preview;
     i32 sf_picker_return_modal;

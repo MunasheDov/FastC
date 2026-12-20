@@ -346,6 +346,7 @@ typedef struct {
     b32            lang_explicit;
     b32            normalize;
     b32            autoplay_on_launch;
+    b32            show_seek_btns;
     f32            active_norm_gain;
     b32            muted;
     u32            cmd_mask;

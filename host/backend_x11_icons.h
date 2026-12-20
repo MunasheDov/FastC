@@ -326,6 +326,19 @@ static float icon_sample_media(i32 id, float x, float y) {
             d = ic_min(body, tip);
             break;
         }
+        case UI_ICON_GEAR: {
+            /* Crisp 8-tooth settings gear centered at (0, 0) with clean inner bore. */
+            float body = ic_sd_circle(x, y, 0.0f, 0.0f, 4.6f);
+            static const float GX[8] = { 1.0f, 0.70710678f, 0.0f, -0.70710678f, -1.0f, -0.70710678f, 0.0f, 0.70710678f };
+            static const float GY[8] = { 0.0f, 0.70710678f, 1.0f,  0.70710678f,  0.0f, -0.70710678f, -1.0f, -0.70710678f };
+            for (i32 ti = 0; ti < 8; ++ti) {
+                float tooth = ic_sd_seg(x, y, GX[ti] * 3.8f, GY[ti] * 3.8f, GX[ti] * 5.7f, GY[ti] * 5.7f, 1.05f);
+                body = ic_min(body, tooth);
+            }
+            float hole = ic_sd_circle(x, y, 0.0f, 0.0f, 2.15f);
+            d = ic_max(body, -hole);
+            break;
+        }
         default:
             return 0.0f;
     }
