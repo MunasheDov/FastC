@@ -1,0 +1,2 @@
+    if (col == st->sort_col && !toggle_same && desc == st->sort_desc &&
+        (set_date_mode < 0 || st->date_mode == set_date_mode)) return;

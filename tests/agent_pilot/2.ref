@@ -1,0 +1,1 @@
+            st->toggles = (st->toggles & ~(1 << i)) | (value << i);

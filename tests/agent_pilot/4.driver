@@ -1,0 +1,24 @@
+#include "fastc.h"
+#include "app_state.h"
+#include "media_view.h"
+#include "solution.h"
+static i32 calls, sent;
+static void record_sort(u32 col, b32 desc) {
+    calls++;
+    sent = col * 10 + desc;
+}
+void setup(App *app, AppState *st) {}
+void draw(App *app, AppState *st) {
+    MediaAPI m = {0};
+    m.set_sort = record_sort;
+    if (ui_signal(app, ui_button(app, "date", "Modified")).pressed)
+        mp_set_sort(app, st, &m, 2, 1, 0, 1);
+    if (ui_signal(app, ui_button(app, "name", "Name")).pressed)
+        mp_set_sort(app, st, &m, 0, 0, 0, -1);
+    if (ui_signal(app, ui_button(app, "header", "Header")).pressed)
+        mp_set_sort(app, st, &m, 0, 0, 1, -1);
+    if (ui_signal(app, ui_button(app, "mode", "Date mode")).pressed)
+        mp_set_sort(app, st, &m, 0, 0, 0, 1);
+    st->calls = calls;
+    st->sent = sent;
+}

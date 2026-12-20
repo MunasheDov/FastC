@@ -1,0 +1,25 @@
+#include "fastc.h"
+#include "app_state.h"
+static UITheme palette;
+#define ui_theme() (&palette)
+#include "solution.h"
+#undef ui_theme
+
+void setup(App *app, AppState *st) {}
+void draw(App *app, AppState *st) {
+    palette.text = draw_color(20, 40, 60, 200);
+    palette.text_muted = draw_color(100, 120, 140, 255);
+    const i32 kinds[] = {TOK_COMMENT, TOK_PUNCT, TOK_KEYWORD, TOK_COMMENT, TOK_PUNCT, 250};
+    for (i32 i = 0; i < 6; i++) {
+        char key[3] = {'k', (char)('0' + i), 0};
+        if (ui_signal(app, ui_button(app, key, "%d", i)).pressed) {
+            palette.is_light = i & 1;
+            if (i >= 3) palette.text = draw_color(201, 102, 17, 255);
+            DrawColor c = tok_color(kinds[i]);
+            st->red = c.r;
+            st->green = c.g;
+            st->blue = c.b;
+            st->alpha = c.a;
+        }
+    }
+}

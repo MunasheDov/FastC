@@ -1,0 +1,6 @@
+typedef struct {
+    i32 red;
+    i32 green;
+    i32 blue;
+    i32 alpha;
+} AppState;
