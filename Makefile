@@ -4,7 +4,7 @@
 #   ctest --preset native -j$(nproc)
 
 .PHONY: all fastc prof-dump fc-release fc-update-server build-tests \
-        test test-all ctest lint gate \
+        test test-all ctest lint repetition gate \
         test-ui test-widgets test-sw-render test-scratch test-treemap test-decisions \
         test-render test-prof test-recovery test-project test-plugins test-modules \
         test-musicplayer test-updater \
@@ -78,6 +78,10 @@ ctest: build-tests
 
 lint:
 	python3 scripts/style_check.py
+
+# Advisory only; include staged, unstaged and new C sources.
+repetition:
+	python3 scripts/repetition.py check . --base "$${BASE:-HEAD}"
 
 gate: fastc prof-dump
 	python3 scripts/verify_gates.py
