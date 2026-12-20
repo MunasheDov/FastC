@@ -1,10 +1,17 @@
 # FastC & ManagerC — High-ROI Roadmap TODO
 
-## Next up — verification and build cost (in order)
+## Next up — Python removal is the near-term priority
 
-- [ ] **1. Native C scenario harness and memory-first fixtures.** [Implementation plan](docs/NATIVE_TEST_PLAN.md#1-native-scenarios). Prove warm isolation, deterministic media time, failure diagnostics and parity with representative Python scenarios before retiring them.
-- [ ] **2. Tiered testing and conservative change selection.** [Rollout and acceptance](docs/NATIVE_TEST_PLAN.md#2-test-tiers). Make the frequent path cheap while retaining explicit exhaustive verification.
-- [ ] **3. Keep local builds lean.** [Toolchain footprint](docs/NATIVE_TEST_PLAN.md#3-toolchain-footprint). Keep ordinary pushes CI-free.
+- [ ] **1. Remove Python from the verification path.** [Native migration plan](docs/NATIVE_TEST_PLAN.md). Port every scenario and gate to C/CTest, with seeded-defect parity, timing evidence, and a Python-free checkout acceptance test; do not delete Python until parity is proven.
+- [ ] **2. Native C scenario harness and memory-first fixtures.** [Native scenarios](docs/NATIVE_TEST_PLAN.md#1-native-scenarios). Prove warm isolation, deterministic media time, failure diagnostics and parity with representative Python scenarios.
+- [ ] **3. Tiered CTest/gates and conservative change selection.** [Test tiers and gates](docs/NATIVE_TEST_PLAN.md#2-test-tiers-and-gates). Make the frequent path cheap while retaining explicit exhaustive verification and recorded timing budgets.
+- [ ] **4. Keep local builds lean and portable.** [Toolchain, packaging and release](docs/NATIVE_TEST_PLAN.md#3-toolchain-footprint). Keep ordinary pushes CI-free; release artifacts must not require Python.
+
+### Python removal inventory (migration ledger)
+
+- [ ] **Tests to port:** `tests/musicplayer_test.py` (three shards), `project_test.py`, `recovery_test.py`, `multi_plugin_test.py`, and `updater_test.py`; retain `repetition_test.py` only until its C replacement is accepted.
+- [ ] **Runners/gates to port:** `scripts/run_tests.py`, `verify_gates.py`, `style_check.py`, `repetition.py`, and `check_binary_portability.py`, plus their `Makefile`, `cmake/FastCTests.cmake`, and release workflow callers.
+- [ ] **Generators/tools to decide and port:** `gen_musicplayer_icon.py`, `gen_i18n.py`, `record_git_demo.py`, `view_prof.py`, `release_ci.py`, `agent_pilot.py`, and `reuse.py`; provide checked-in/generated C or shell replacements where they affect build, packaging, agent discovery, or release, and explicitly classify interactive-only tools.
 
 ## Future fast-subagent experiments
 

@@ -1,6 +1,12 @@
-# FastC verification roadmap
+# FastC verification roadmap — Python removal priority
 
-First slice implemented: [commands](WORKFLOW.md#native-scenarios-posix) and [measurements](BENCHMARKS.md). Counter and font preview/cancel run with explicit cleanup, not snapshot restoration. Remaining checklist items describe the full requirements, including broader controls, parity and virtual media time. Keep CMake, Ninja, CTest and the split Host/Guest. Goal: adding unrelated coverage must not lengthen the ordinary edit loop. Measure end-to-end cost and coverage, not just harness CPU time. The Alien Legacy reference is `tests/test_harness.h`, `src/platform/host_main.cpp` and `docs/VERIFICATION_WORKFLOW.md` on the mounted project. Borrow its warm scenarios, named snapshots and virtual clock; no dependency on that checkout, game data or C++.
+First slice implemented: [commands](WORKFLOW.md#native-scenarios-posix) and [measurements](BENCHMARKS.md). Counter and font preview/cancel run with explicit cleanup, not snapshot restoration. The near-term objective is a Python-free checkout: CMake/Ninja/CTest, the split Host/Guest, C scenario binaries, native gates, generators, agent discovery, packaging and release must work without Python installed. Keep the full Python baseline only as a parity oracle until every assertion and seeded defect has a native replacement; then delete scripts/tests and their callers in one reviewed change. Measure end-to-end cost and coverage, not just harness CPU time. The Alien Legacy reference is `tests/test_harness.h`, `src/platform/host_main.cpp` and `docs/VERIFICATION_WORKFLOW.md` on the mounted project. Borrow its warm scenarios, named snapshots and virtual clock; no dependency on that checkout, game data or C++.
+
+## 0. Migration inventory and acceptance
+
+- [ ] Inventory and map callers before each deletion: tests (`musicplayer_test.py`, `project_test.py`, `recovery_test.py`, `multi_plugin_test.py`, `updater_test.py`, `repetition_test.py`), runners/gates (`run_tests.py`, `verify_gates.py`, `style_check.py`, `repetition.py`, `check_binary_portability.py`), generators/tools (`gen_musicplayer_icon.py`, `gen_i18n.py`, `record_git_demo.py`, `view_prof.py`, `release_ci.py`, `agent_pilot.py`, `reuse.py`), and all Makefile/CMake/release/agent-documentation references. Every entry gets a native C or deliberately documented shell replacement, or an explicit interactive-only disposition.
+- [ ] Add a `python-free` configure/build/test/release check in CTest (run in an environment with `python`, `python3`, and `PYTHON` unavailable): native scenarios, all required gates, generated assets, agent discovery/index generation, package assembly and manifest/signature validation must pass. This is the deletion gate; absence of Python is a tested requirement, not merely an optional path.
+- [ ] Keep a parity matrix mapping each Python assertion, fixture, generator output and gate decision to its replacement. Run both suites on identical fixtures and seeded failures; require matching pass/fail decisions, diagnostics and meaningful state, and record wall/CPU median and p95. Delete Python only after the matrix is complete, review evidence is archived, and no caller remains.
 
 ## 1. Native scenarios
 
@@ -29,15 +35,24 @@ Deliver each milestone independently. Don't wait for a general scripting framewo
 
 - [ ] Extract only repeatedly used process, fixture, timing, path and report operations into a small C tool library built on project strings/arenas and OS wrappers. No Python or libtcc bootstrap requirement for native tests. Migrate remaining scenarios in batches: layout, ManagerC, plugins, recovery, updater. Track skips, retained external dependencies and parity evidence. Update agent instructions and `docs/WORKFLOW.md` after commands ship. Keep the full baseline until parity is demonstrated; generators and release scripts are separate migration decisions.
 
-## 2. Test tiers
+## 1E. Staged parity and deletion
+
+- [ ] **Stage 1 — inventory/control:** register every Python caller, fixture and assertion; freeze baseline outputs and 30 warm/five cold timing samples. Native demo and Music Player slices run independently in CTest.
+- [ ] **Stage 2 — scenario parity:** port media (core/media/tags), recovery, project/layout, plugins and updater in that order. Include cold/fresh/warm/reversed/shuffled runs, seeded defects, negative assertions, diagnostics and replay commands; compare the parity matrix before advancing.
+- [ ] **Stage 3 — gates and tooling:** port style, repetition, portability, layout/stale/contracts/perf/clang gates and the parallel runner; register one CTest test per fixture group with explicit timeout, COST, resource class and labels. Emit `test_timings.tsv` with revision, toolchain, jobs, cold/warm, wall, CPU, median/p95 and profiler-overhead fields. Missing tools, empty selections or stale data fail closed.
+- [ ] **Stage 4 — agents and generators:** provide native agent discovery/index queries and checked-in deterministic generators for icons, i18n and release inputs; ensure generated output is reproducible and checked in or regenerated by CTest. Classify `view_prof.py`/`record_git_demo.py` as replaced or interactive-only with no build/release dependency.
+- [ ] **Stage 5 — portability/package/release:** exercise Linux, FreeBSD, Windows and WASM syntax/build checks; assemble standalone packages and updater manifests/signatures without Python, and run the explicit release checklist on release rehearsals. Ordinary pushes stay local and CI-free; hosted builds remain tag/manual only.
+- [ ] **Stage 6 — deletion:** remove Python CTest/Makefile/CMake/release/agent callers, then scripts and tests, only after the Python-free checkout gate passes on a clean tree and parity evidence is reviewed. Verify `grep`/dependency scans find no Python runtime, shebang or `.py` build dependency; document any intentionally retained human-only utility outside the release path.
+
+## 2. Test tiers and gates
 
 - [ ] Register component, resource class, timeout, fixture, affected inputs and expected duration once in CMake/CTest. `make check`: all tiny native tests plus affected warm scenarios (target <2 s incremental). `make test`: ordinary native regression. `make test-all`: existing exhaustive local checks, no result cache. `make test-platforms`: actual builds and portability checks. Separate opt-in soak/stress. Preserve existing aliases and show what each run omitted.
 - [ ] Always rebuild selected targets. Start with conservative path ownership plus compiler dependencies, JIT headers, app manifests, generated inputs, deletions, renames and untracked files. Unknown input, missing merge base or stale dependency data means broad selection. Print why each group ran. No empty green selections, no missing tool reported as pass. Isolate performance checks from parallel contention.
 - [ ] Run selector in report-only mode alongside exhaustive local checks first. Replay historical regressions and seed faults across components. Require no missed known failures before making selection the default. Keep exhaustive pre-release checks, compare misses and automatically broaden on mismatch. Track median and p95 feedback and aggregate runner seconds. Never cache non-hermetic results.
 
-## 3. Toolchain footprint
+## 3. Toolchain footprint, portability, packaging and release
 
-Keep local application builds independent of unrelated cross-target toolchains. Measure cold and warm local build times and install size before experimenting with portable SDKs. Reserve hosted builds for release tags and manual rehearsals. Use the [release checklist](../README.md#releases) on explicit request.
+Keep local application builds independent of unrelated cross-target toolchains. Measure cold and warm local build times and install size before experimenting with portable SDKs. Native tests and gates must run with only the declared C compiler, CMake/Ninja/CTest and platform tools; Python is never an implicit bootstrap. Verify Linux/FreeBSD/Windows/WASM compile paths, package contents, generated assets, reproducible manifests, signatures and install/upgrade/rollback behavior. Reserve hosted builds for release tags and manual rehearsals. Use the [release checklist](../README.md#releases) on explicit request; a release is blocked unless the Python-free acceptance gate passes.
 
 ## 4. State-boundary and recovery audit
 
