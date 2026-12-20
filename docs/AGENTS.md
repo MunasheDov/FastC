@@ -16,7 +16,7 @@ make export-win APP=musicplayer     # Win64 standalone -> bin/musicplayer.exe
 make wasm APP=tetris                # Freestanding WASM32 -> bin/tetris.wasm
 ```
 - **Adding a new source file:** Add it once in `CMakeLists.txt` (shared `FC_*_SRCS` / library target) — it automatically propagates to `fastc`, standalone exports, Win64, and tests.
-- **Adding a new applet:** Create `apps/<name>/app.c`, `app_state.h`, and `app.conf` (`release = true|false`, `targets`, `services`, `version`). CMake auto-discovers `apps/*/app.conf`. `release = true` is eligibility only; follow the [local release checklist](../README.md#local-releases) on explicit request.
+- **Adding a new applet:** Create `apps/<name>/app.c`, `app_state.h`, and `app.conf` (`release = true|false`, `targets`, `services`, `version`). CMake auto-discovers `apps/*/app.conf`. `release = true` is eligibility only; follow the [release checklist](../README.md#releases) on explicit request.
 
 ## 2. Drive an app headlessly over stdio (fast, deterministic, scripted)
 Send newline-separated commands (or `;`-batched on one line) and finish with `host_stop`. Each command reply ends with `END`:

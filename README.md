@@ -94,16 +94,16 @@ test        = test-musicplayer     # Optional CTest target gated before publishi
 description = Fast, zero-dependency desktop audio player
 ```
 
-### Local releases
+### Releases
 
-GitHub hosts source and release assets; ordinary pushes do not build or publish. Only on an explicit release request, bump the app manifest version, commit, verify locally (`make test-all`), and push that exact commit to main. Confirm the remote default branch points to HEAD and the new version tag is unused. Check that `gh` is installed and authenticated and the original updater signing key is available locally. Never commit the key or silently replace it.
+Ordinary pushes do not run CI. Only on an explicit release request, bump Music Player's manifest version, commit, run `make test-all`, push main, then push the matching unused `musicplayer-v<version>` tag at that commit. **That tag publishes.** Actions → Music Player release → Run workflow is an unsigned packaging rehearsal only.
+
+The [release job](.github/workflows/release.yml) needs the original `FC_UPDATE_SIGNING_KEY` secret, optional `FC_UPDATE_PRIMARY_URL`, and writable Actions contents permission. It verifies the previous signed channel and patch bases, builds single-executable Linux (glibc 2.17 ceiling) and Windows archives, and updates `musicplayer-latest`. Check both downloads, manifest sequence and delta entries after publication. Never replace the signing key to unblock a release.
 
 Local build and packaging rehearsal (no publication):
 
 ```sh
 python3 scripts/release_ci.py --publish --app musicplayer --repo MunasheDov/FastC --dry-run
 ```
-
-For publication replace `--dry-run` with `--key /path/to/original-signing.key` and supply `--primary-url` if configured. The local script builds Linux and Windows, runs app tests, packages archives, and publishes `<app>-v<version>` and the signed `<app>-latest` update channel. Verify the tag points to the tested commit, downloads and updater manifest. GitHub supplies source archives from the tag.
 
 See [docs/AUTO_UPDATER_GUIDE.md](docs/AUTO_UPDATER_GUIDE.md) for self-hosting and key management details, and [agent reference](docs/AGENTS.md) for the headless inspection and verification workflow.

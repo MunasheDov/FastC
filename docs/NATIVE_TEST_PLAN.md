@@ -37,4 +37,4 @@ Deliver each milestone independently. Don't wait for a general scripting framewo
 
 ## 3. Toolchain footprint
 
-Keep local application builds independent of unrelated cross-target toolchains. Measure cold and warm local build times and install size before experimenting with portable SDKs. No hosted CI jobs. Use the [local release checklist](../README.md#local-releases) on explicit request.
+Keep local application builds independent of unrelated cross-target toolchains. Measure cold and warm local build times and install size before experimenting with portable SDKs. Reserve hosted builds for release tags and manual rehearsals. Use the [release checklist](../README.md#releases) on explicit request.

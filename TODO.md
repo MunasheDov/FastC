@@ -4,7 +4,11 @@
 
 - [ ] **1. Native C scenario harness and memory-first fixtures.** [Implementation plan](docs/NATIVE_TEST_PLAN.md#1-native-scenarios). Prove warm isolation, deterministic media time, failure diagnostics and parity with representative Python scenarios before retiring them.
 - [ ] **2. Tiered testing and conservative change selection.** [Rollout and acceptance](docs/NATIVE_TEST_PLAN.md#2-test-tiers). Make the frequent path cheap while retaining explicit exhaustive verification.
-- [ ] **3. Keep local builds lean.** [Toolchain footprint](docs/NATIVE_TEST_PLAN.md#3-toolchain-footprint). No hosted CI required.
+- [ ] **3. Keep local builds lean.** [Toolchain footprint](docs/NATIVE_TEST_PLAN.md#3-toolchain-footprint). Keep ordinary pushes CI-free.
+
+## Future fast-subagent experiment
+
+- [ ] **ManagerC binary cost treemap lens.** Give small agents separate tasks: extract byte attribution from release linker maps, reconcile totals including unattributed bytes, then reuse the existing treemap for file/module cost and regression deltas. Compare correctness, latency and context use against a baseline. Keep analysis data outside shipped binaries.
 
 ## 0. Completed: UI Look & Feel + Text Rendering (FreeType + Classic Desktop Chrome)
 - [x] Upgrade text rendering pipeline (FreeType2 `FT_LOAD_TARGET_LIGHT` hinted UTF-8 glyph atlas with kerning, dark-mode gamma alpha LUT, `JetBrainsMono` fallback, and bundled `Roboto` + `JetBrainsMono` fonts).

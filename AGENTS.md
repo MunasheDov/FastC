@@ -6,7 +6,7 @@
 - Keep `AppState` pointer-free POD, widget pointers frame-local, and manual edits undoable. Never assume setup runs on reload.
 - Run relevant tests and `make test-all` for code changes. Before handing off C/H edits run `make repetition` and review new pairs.
 
-- Release only on an explicit release bump/publish request: follow [local releases](README.md#local-releases). Ordinary pushes do not publish.
+- Release only on an explicit release bump/publish request: follow [releases](README.md#releases). Ordinary pushes do not publish.
 
 ## Route by task
 

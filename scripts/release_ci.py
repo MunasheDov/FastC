@@ -43,6 +43,7 @@ def parse_app_conf(conf_path: Path) -> dict:
         "services": [],
         "test": [],
         "description": "",
+        "update_pubkey": "",
     }
     for raw in conf_path.read_text(encoding="utf-8").splitlines():
         line = raw.strip()
@@ -91,7 +92,7 @@ def read_pubkey_from_keyfile(key_path: Path) -> str:
     raise RuntimeError(f"Could not find 64-hex public= key in {key_path}")
 
 
-def seed_previous_channel(repo: str, app: str, rel_dir: Path):
+def seed_previous_channel(repo: str, app: str, rel_dir: Path, pubkey: str):
     """Download prior <app>-latest manifest & .zst archives so deltas and seq continue cleanly."""
     app_dir = rel_dir / app
     archive_dir = app_dir / ".archive"
@@ -100,15 +101,12 @@ def seed_previous_channel(repo: str, app: str, rel_dir: Path):
 
     base_url = f"https://github.com/{repo}/releases/download/{app}-latest"
     manifest_url = f"{base_url}/{app}-manifest.txt"
-    try:
-        with urllib.request.urlopen(manifest_url, timeout=20) as resp:
-            manifest_txt = resp.read().decode("utf-8", errors="replace")
-    except urllib.error.URLError as e:
-        print(f"[info] No previous {app}-latest manifest found ({e}); starting at seq=1")
-        return
-
-    (app_dir / "manifest.txt").write_text(manifest_txt, encoding="utf-8")
-    (app_dir / f"{app}-manifest.txt").write_text(manifest_txt, encoding="utf-8")
+    manifest = app_dir / f"{app}-manifest.txt"
+    with urllib.request.urlopen(manifest_url, timeout=20) as resp:
+        manifest.write_bytes(resp.read())
+    run([str(ROOT / "bin" / "fc_release"), "verify", "--manifest", str(manifest), "--pubkey", pubkey])
+    manifest_txt = manifest.read_text(encoding="utf-8")
+    shutil.copyfile(manifest, app_dir / "manifest.txt")
 
     # Parse version and [target.<plat>] url= entries to hydrate .archive/<plat>-<ver>.bin.
     prev_ver = ""
@@ -124,18 +122,14 @@ def seed_previous_channel(repo: str, app: str, rel_dir: Path):
         elif cur_target and line.startswith("url=") and prev_ver:
             fname = Path(line.split("=", 1)[1].strip()).name
             zst_dst = app_dir / fname
-            try:
-                urllib.request.urlretrieve(f"{base_url}/{fname}", zst_dst)
-            except Exception as e:
-                print(f"[warn] Could not fetch prior archive {fname}: {e}")
-                continue
+            urllib.request.urlretrieve(f"{base_url}/{fname}", zst_dst)
             arch_out = archive_dir / f"{cur_target}-{prev_ver}.bin"
-            if shutil.which("zstd"):
-                res = subprocess.run(["zstd", "-d", "-q", "-f", str(zst_dst), "-o", str(arch_out)])
-                if res.returncode != 0 and arch_out.exists():
-                    arch_out.unlink()
-            if zst_dst.exists():
-                zst_dst.unlink()
+            run(["zstd", "-d", "-q", "-f", str(zst_dst), "-o", str(arch_out)])
+            zst_dst.unlink()
+        elif cur_target and line.startswith("raw_sha256="):
+            if hashlib.sha256(arch_out.read_bytes()).hexdigest() != line.split("=", 1)[1]:
+                raise RuntimeError(f"Wrong patch base for {cur_target}")
+    return prev_ver
 
 
 def build_linux_in_container(container: str, app: str, version: str,
@@ -234,7 +228,7 @@ def build_targets(info: dict, update_url: str, fallback_url: str, pubkey: str) -
 
     # Run app-declared CTest targets (including sharded suites like test-musicplayer-*) in parallel.
     for test_name in info["test"]:
-        run(["ctest", "--preset", "native", "--output-on-failure", "-R", f"^{re.escape(test_name)}(-|$)", f"-j{os.cpu_count() or 4}"])
+        run(["ctest", "--preset", "native", "--output-on-failure", "--no-tests=error", "-R", f"^{re.escape(test_name)}(-|$)", f"-j{os.cpu_count() or 4}"])
 
     return built
 
@@ -294,7 +288,11 @@ def publish_github(repo: str, info: dict, staging_app_dir: Path, extra_raw_files
             stderr=subprocess.DEVNULL,
         ).returncode == 0
         if ch_exists:
-            run(["gh", "release", "upload", channel_tag, "--repo", repo, "--clobber", *[str(p) for p in channel_assets]])
+            # Do not advertise downloads until all payloads exist.
+            for manifests in (False, True):
+                batch = [str(p) for p in channel_assets if (p.suffix == ".txt") == manifests]
+                if batch:
+                    run(["gh", "release", "upload", channel_tag, "--repo", repo, "--clobber", *batch])
             run([
                 "gh", "release", "edit", channel_tag,
                 "--repo", repo,
@@ -366,13 +364,19 @@ def main() -> int:
         key_path = Path(args.key) if args.key else None
         pubkey = read_pubkey_from_keyfile(key_path) if (key_path and key_path.exists()) else ""
 
+        if not args.dry_run and args.app == "musicplayer":
+            if not pubkey or pubkey != info["update_pubkey"]:
+                raise RuntimeError("Music Player requires the existing updater signing key")
+
         built = build_targets(info, update_url, fallback_url, pubkey)
 
         with tempfile.TemporaryDirectory(prefix=f"fc-rel-{args.app}-") as tmp:
             rel_dir = Path(tmp) / "releases"
             rel_dir.mkdir()
-            if not args.dry_run and args.repo:
-                seed_previous_channel(args.repo, args.app, rel_dir)
+            if not args.dry_run and args.repo and pubkey:
+                previous = seed_previous_channel(args.repo, args.app, rel_dir, pubkey)
+                if tuple(map(int, previous.split("."))) >= tuple(map(int, info["version"].split("."))):
+                    raise RuntimeError("Release version must advance the update channel")
 
             staging_app_dir = rel_dir / args.app
             staging_app_dir.mkdir(parents=True, exist_ok=True)
