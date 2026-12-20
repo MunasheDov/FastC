@@ -46,7 +46,6 @@ Fast, lightweight desktop audio player with built-in WAV, FLAC, MP3, Ogg Vorbis,
 │   └── demo|controlpad|features/
 ├── tests/                   # C unit tests, pixel-ink checks, headless UI & updater suites
 ├── scripts/                 # Style linter, verification gates, timing runner & release orchestrator
-└── .github/workflows/       # CI (ci.yml) & automatic per-applet releases (release.yml)
 ```
 
 ## Quick Start
@@ -95,13 +94,16 @@ test        = test-musicplayer     # Optional CTest target gated before publishi
 description = Fast, zero-dependency desktop audio player
 ```
 
-### Automated Per-Applet GitHub Releases
-- Pushing a `version =` bump in any `apps/<name>/app.conf` with `release = true` (or pushing tag `<name>-v<version>`, or triggering **Release Applets** manually) automatically builds, tests, signs, and publishes:
-  1. An immutable release `<name>-v<version>` with clean, version-free downloadable binaries (`musicplayer.exe`, `musicplayer`).
-  2. A rolling channel release `<name>-latest` serving `<name>-manifest.txt`, `.zst` payloads, and `zstd --patch-from` deltas at a permanent, collision-free URL:
-     `https://github.com/<owner>/<repo>/releases/download/<name>-latest/<name>-manifest.txt`
-- **GitHub Actions Secrets (optional):**
-  - `FC_UPDATE_SIGNING_KEY`: contents of `~/.config/fastc/update_signing.key` (from `./bin/fc_release keygen`) to enable Ed25519-signed delta releases.
-  - `FC_UPDATE_PRIMARY_URL`: optional self-hosted primary manifest URL (GitHub automatically becomes `UPDATE_FALLBACK_URL`).
+### Local releases
+
+GitHub hosts source and release assets; ordinary pushes do not build or publish. Only on an explicit release request, bump the app manifest version, commit, verify locally (`make test-all`), and push that exact commit to main. Confirm the remote default branch points to HEAD and the new version tag is unused. Check that `gh` is installed and authenticated and the original updater signing key is available locally. Never commit the key or silently replace it.
+
+Local build and packaging rehearsal (no publication):
+
+```sh
+python3 scripts/release_ci.py --publish --app musicplayer --repo MunasheDov/FastC --dry-run
+```
+
+For publication replace `--dry-run` with `--key /path/to/original-signing.key` and supply `--primary-url` if configured. The local script builds Linux and Windows, runs app tests, packages archives, and publishes `<app>-v<version>` and the signed `<app>-latest` update channel. Verify the tag points to the tested commit, downloads and updater manifest. GitHub supplies source archives from the tag.
 
 See [docs/AUTO_UPDATER_GUIDE.md](docs/AUTO_UPDATER_GUIDE.md) for self-hosting and key management details, and [agent reference](docs/AGENTS.md) for the headless inspection and verification workflow.

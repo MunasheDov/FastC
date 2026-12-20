@@ -16,7 +16,7 @@ make export-win APP=musicplayer     # Win64 standalone -> bin/musicplayer.exe
 make wasm APP=tetris                # Freestanding WASM32 -> bin/tetris.wasm
 ```
 - **Adding a new source file:** Add it once in `CMakeLists.txt` (shared `FC_*_SRCS` / library target) — it automatically propagates to `fastc`, standalone exports, Win64, and tests.
-- **Adding a new applet:** Create `apps/<name>/app.c`, `app_state.h`, and `app.conf` (`release = true|false`, `targets`, `services`, `version`). CMake auto-discovers `apps/*/app.conf`, and GitHub Actions (`.github/workflows/release.yml`) automatically releases any `release = true` app when its `version` is bumped.
+- **Adding a new applet:** Create `apps/<name>/app.c`, `app_state.h`, and `app.conf` (`release = true|false`, `targets`, `services`, `version`). CMake auto-discovers `apps/*/app.conf`. `release = true` is eligibility only; follow the [local release checklist](../README.md#local-releases) on explicit request.
 
 ## 2. Drive an app headlessly over stdio (fast, deterministic, scripted)
 Send newline-separated commands (or `;`-batched on one line) and finish with `host_stop`. Each command reply ends with `END`:
@@ -84,7 +84,9 @@ Notes:
 
 - Before handing off C/H edits, run `make repetition` (or `make repetition BASE=<starting-commit>` after commits). Review new pairs for shared rules or data tables; explain intentional independence rather than extracting helpers just to lower a score. `python3 scripts/repetition.py scan .` refreshes ManagerC's Repetition lens.
 
-## Interactive sessions`make fastc`; launch `tools/run-host.sh apps/demo` or `bin/fastc --app apps/demo --stdio`. Keep a persistent Host for app iteration; restart for platform changes, not guest edits. A controller holds ordinary stdin open. Replies use stdout; diagnostics stderr. EOF stops input, not the GUI; `host_stop` ends the session. There is no FIFO ownership/reopening, MCP, or UDP transport.
+## Interactive sessions
+
+`make fastc`; launch `tools/run-host.sh apps/demo` or `bin/fastc --app apps/demo --stdio`. Keep a persistent Host for app iteration; restart for platform changes, not guest edits. A controller holds ordinary stdin open. Replies use stdout; diagnostics stderr. EOF stops input, not the GUI; `host_stop` ends the session. There is no FIFO ownership/reopening, MCP, or UDP transport.
 
 ## Guest code
 Use fastc.h and app_state.h. AppState is flat pointer-free C11 POD data. Export optional setup(App *, AppState *) and draw(App *, AppState *). No manual ABI size/version exports, globals for fonts, or microui initialization. Recursion is banned: always use iterative traversals with explicit bounded limits. UI helpers accept App * and return frame-scoped widget pointers. Host settings are separate from AppState. Setup is not rerun on hot reload. Check `include/fastc.h` for current limits. For UI and data display, follow Edward Tufte's *The Visual Display of Quantitative Information* (high data-ink ratio, minimal chrome/chartjunk, proportional visual encodings, direct labeling, and restrained purposeful color), and ensure dropdowns always preview live on hover.
