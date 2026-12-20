@@ -1830,7 +1830,7 @@ def shard_tags(root_tmp: Path):
         "LABEL=Alfa",
     ])
     # 4) WAV with trailing LIST/INFO
-    write_tagged_wav(tag_dir / "t4_warm.wav", 1.2, [
+    write_tagged_wav(tag_dir / "t4_warm.wav", 3.0, [
         ("IART", "Charlie Wave"),
         ("IPRD", "Studio Sessions"),
         ("INAM", "Warm Tape"),
@@ -1839,7 +1839,7 @@ def shard_tags(root_tmp: Path):
         ("ICMT", "Recorded live"),
     ])
     # 5) Untagged WAV (must sink to bottom when sorting by tags)
-    write_wav(tag_dir / "t5_untagged.wav", 1.0, 330.0)
+    write_wav(tag_dir / "t5_untagged.wav", 3.0, 330.0)
 
     env_tag = dict(env)
     env_tag["MUSICPLAYER_DIR"] = str(tag_dir)
@@ -2031,11 +2031,15 @@ def shard_tags(root_tmp: Path):
         print("[14/14] Audio tags (MP3/FLAC/WAV + custom), filtering, sorting, live profiles & restart persistence: PASS")
 
         # 15a. Song-click Undo/Redo + Normalize Undo/Redo + Clear Filter Undo/Redo + Font Dropdown Pinning
-        st2.cmd("input click-widget ln_0")
+        # Pick the two 3s WAV tracks (avoiding header-only 0-frame FLAC/short MP3 stubs that hit EOF immediately).
+        wav_rows = [k for k, v in sorted(w_re.items())
+                    if k.startswith("ln_") and ("Warm Tape" in v["label"] or "t5_untagged" in v["label"])]
+        assert len(wav_rows) == 2, f"Expected two WAV rows for undo/redo test: {w_re}"
+        st2.cmd(f"input click-widget {wav_rows[0]}")
         st2.step(3)
         tb_a = st2.state()["title_buf"]
         assert tb_a != '"Music Player"', f"Song A did not play: {tb_a}"
-        st2.cmd("input click-widget ln_1")
+        st2.cmd(f"input click-widget {wav_rows[1]}")
         st2.step(3)
         tb_b = st2.state()["title_buf"]
         assert tb_b != tb_a and tb_b != '"Music Player"', f"Song B did not play: {tb_b} vs {tb_a}"
