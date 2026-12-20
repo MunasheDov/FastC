@@ -500,6 +500,8 @@ static void test_command_palette_ex_widgets_and_history(void) {
     items[2].float_min = 0.0f;
     items[2].float_max = 1.0f;
     items[2].float_step = 0.1f;
+    items[2].float_scale = 100.0f;
+    items[2].float_fmt = "%.0f%%";
 
     items[3].label = "Setting: Repeat";
     items[3].id = 40;
@@ -514,12 +516,13 @@ static void test_command_palette_ex_widgets_and_history(void) {
     MemoryZero(query, sizeof(query));
     i32 sel = 0;
 
-    /* Frame 0: open palette and verify inline widgets render without duplicate keys. */
+    /* Frame 0: open palette and verify inline widgets render without duplicate keys + IME caret rect! */
     FrameInput in = make_input(800, 600);
     fastc_begin(&app, &in, NULL);
     UIPaletteResult r = ui_command_palette_ex(&app, "cpex", &open, query, sizeof(query), &sel, items, 4, NULL);
-    fastc_end(&app);
+    FrameOutput out0 = fastc_end(&app);
     assert(open == 1 && r.triggered_id == -1 && fastc_ui_duplicate_count(&app) == 0);
+    assert(out0.ime_active == 1 && out0.ime_x > 0 && out0.ime_y > 0 && out0.ime_h >= 8);
 
     /* Frame 1: click inline checkbox (id 20) -> toggles flag_val, palette stays open! */
     i32 cx = 0, cy = 0;

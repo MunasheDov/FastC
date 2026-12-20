@@ -971,6 +971,19 @@ static b32 palette_draw(App *app, AppState *state, const ProjectAPI *api) {
                     items[i].float_min = def->min_val;
                     items[i].float_max = def->max_val;
                     items[i].float_step = def->step;
+                    if (def->id == SET_FONT_SIZE) {
+                        items[i].float_fmt = "%.0f px";
+                    } else if (def->id == SET_GIT_DIFF_CENTER_HUE) {
+                        items[i].float_fmt = "%.0f\xc2\xb0";
+                    } else if (def->id == SET_ANIM_SPEED) {
+                        items[i].float_fmt = "%.1fx";
+                    } else if (def->decimals == 0) {
+                        items[i].float_fmt = "%.0f";
+                    } else if (def->decimals == 1) {
+                        items[i].float_fmt = "%.1f";
+                    } else {
+                        items[i].float_fmt = "%.2f";
+                    }
                 } else {
                     items[i].kind = (u8)UI_PAL_ACTION;
                 }

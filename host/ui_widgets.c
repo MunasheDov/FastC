@@ -1465,8 +1465,9 @@ UIPaletteResult ui_command_palette_ex(App *app, const char *key, b32 *open_flag,
                 char sl_k[64];
                 uiw_subkey_idx(sl_k, sizeof(sl_k), base, "__sl", it->id);
                 UIWidget *sl = ui_slider(app, sl_k, it->float_val, it->float_min, it->float_max);
-                sl->width = ui_px(200.0f);
+                sl->width = ui_px(164.0f);
                 sl->height = ui_fill();
+                sl->flags |= UI_NO_TEXT;
                 UISignal ssig = ui_signal(app, sl);
                 if (ssig.hovered && !dragging_sb && !dd_open && mouse_moved && selected_idx) {
                     *selected_idx = r;
@@ -1489,6 +1490,35 @@ UIPaletteResult ui_command_palette_ex(App *app, const char *key, b32 *open_flag,
                     res.slider_released_id = it->id;
                     ps->active_slider_id = -1;
                 }
+
+                char sv_k[64];
+                uiw_subkey_idx(sv_k, sizeof(sv_k), base, "__sv", it->id);
+                char sv_buf[32];
+                f32 disp_val = (*it->float_val) * ((it->float_scale != 0.0f) ? it->float_scale : 1.0f);
+                const char *vfmt = (it->float_fmt && it->float_fmt[0]) ? it->float_fmt : "%.2f";
+                /* Format using bounded safe helper (supports %.0f..%.2f with optional suffix/%%). */
+                if (cstr_eq(vfmt, "%.0f%%")) {
+                    cstr_fmt(sv_buf, sizeof(sv_buf), "%.0f%%", (f64)disp_val);
+                } else if (cstr_eq(vfmt, "%.0f px")) {
+                    cstr_fmt(sv_buf, sizeof(sv_buf), "%.0f px", (f64)disp_val);
+                } else if (cstr_eq(vfmt, "%.0f\xc2\xb0")) {
+                    cstr_fmt(sv_buf, sizeof(sv_buf), "%.0f\xc2\xb0", (f64)disp_val);
+                } else if (cstr_eq(vfmt, "%.0f")) {
+                    cstr_fmt(sv_buf, sizeof(sv_buf), "%.0f", (f64)disp_val);
+                } else if (cstr_eq(vfmt, "%.1f")) {
+                    cstr_fmt(sv_buf, sizeof(sv_buf), "%.1f", (f64)disp_val);
+                } else if (cstr_eq(vfmt, "%.1fx")) {
+                    cstr_fmt(sv_buf, sizeof(sv_buf), "%.1fx", (f64)disp_val);
+                } else if (cstr_eq(vfmt, "%.2fx")) {
+                    cstr_fmt(sv_buf, sizeof(sv_buf), "%.2fx", (f64)disp_val);
+                } else {
+                    cstr_fmt(sv_buf, sizeof(sv_buf), "%.2f", (f64)disp_val);
+                }
+                UIWidget *sv = ui_label(app, sv_k, "%s", sv_buf);
+                sv->width = ui_px(52.0f);
+                sv->height = ui_fill();
+                sv->flags |= UI_MONO | UI_ALIGN_CENTER;
+                sv->color = is_sel ? th->text : th->text_muted;
             } else if (it->kind == UI_PAL_DROPDOWN && it->enum_val && it->enum_options && it->enum_count > 0) {
                 /* Full-row interactive dropdown: clicking anywhere on the left label OR dropdown opens it! */
                 char lbl_k[64];

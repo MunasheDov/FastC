@@ -123,6 +123,8 @@ typedef struct {
     f32         float_min;
     f32         float_max;
     f32         float_step;    /* optional keyboard nudge step (0 = 5% of range) */
+    f32         float_scale;   /* optional display multiplier (0 -> 1.0, e.g. 100.0 for %) */
+    const char *float_fmt;     /* optional printf format for value readout (e.g. "%.0f%%", "%.0f px") */
     i32        *enum_val;      /* UI_PAL_DROPDOWN committed index */
     i32        *enum_preview;  /* optional UI_PAL_DROPDOWN live-preview index */
     const char *const *enum_options;

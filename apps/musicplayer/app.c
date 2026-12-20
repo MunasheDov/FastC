@@ -1960,6 +1960,8 @@ internal b32 mp_draw_palette_modal(App *app, AppState *st, const MediaAPI *m, co
         items[n].float_min = 0.0f;
         items[n].float_max = 1.0f;
         items[n].float_step = 0.05f;
+        items[n].float_scale = 100.0f;
+        items[n].float_fmt = "%.0f%%";
         n++;
     }
     if (n < 48) {
