@@ -1,5 +1,19 @@
 # FastC: start here
 
+## Native scenarios (POSIX)
+
+From the repository root, for an explicitly Python-free subset:
+
+```sh
+cmake --preset native -B build/scenarios -DFASTC_NATIVE_SCENARIOS_ONLY=ON
+cmake --build build/scenarios --target fc_scenarios
+ctest --test-dir build/scenarios --no-tests=error
+bin/fc_scenarios --list
+bin/fc_scenarios --id musicplayer.font-cancel --repeat 6
+```
+
+`--group demo` selects the counter fixture. `--seed 1` rotates fixture order. Repeats use the same isolated Host; scenarios must restore their own preconditions. JSON lines report microseconds; setup is shared across repeats. Use the printed replay on failure. Both groups also run under `make test-all`.
+
 [Task index](INDEX.md) · [Headless commands and C rules](AGENTS.md) · [Required UI discovery and tests](UI.md)
 
 FastC runs editable C apps in a supervised Guest. Keep the Host alive while changing an app. Default split mode provides process crash isolation, not a security sandbox.

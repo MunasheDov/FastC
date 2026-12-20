@@ -51,6 +51,8 @@ LIBC_CALL_RE = re.compile(
 )
 
 OS_LAYER_FILES = {
+    "tests/native/os_session.c",
+    "tests/native/runner.c",  # test executable CLI and stdio boundary
     "host/os_linux.c",
     "host/os_win32.c",
     "host/backend_x11_gl.c",

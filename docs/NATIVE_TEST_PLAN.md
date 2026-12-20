@@ -1,6 +1,6 @@
 # FastC verification roadmap
 
-Proposal, not current commands. Keep CMake, Ninja, CTest and the split Host/Guest. Goal: adding unrelated coverage must not lengthen the ordinary edit loop. Measure end-to-end cost and coverage, not just harness CPU time. The Alien Legacy reference is `tests/test_harness.h`, `src/platform/host_main.cpp` and `docs/VERIFICATION_WORKFLOW.md` on the mounted project. Borrow its warm scenarios, named snapshots and virtual clock; no dependency on that checkout, game data or C++.
+First slice implemented: [commands](WORKFLOW.md#native-scenarios-posix) and [measurements](BENCHMARKS.md). Counter and font preview/cancel run with explicit cleanup, not snapshot restoration. Remaining checklist items describe the full requirements, including broader controls, parity and virtual media time. Keep CMake, Ninja, CTest and the split Host/Guest. Goal: adding unrelated coverage must not lengthen the ordinary edit loop. Measure end-to-end cost and coverage, not just harness CPU time. The Alien Legacy reference is `tests/test_harness.h`, `src/platform/host_main.cpp` and `docs/VERIFICATION_WORKFLOW.md` on the mounted project. Borrow its warm scenarios, named snapshots and virtual clock; no dependency on that checkout, game data or C++.
 
 ## 1. Native scenarios
 

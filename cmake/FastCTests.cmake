@@ -76,20 +76,37 @@ fastc_add_c_test(updater-test
     LIBS fc_updater_opt
 )
 
+# Native scenario harness: keep these fixtures independent of Python and the
+# full host test stack.  Each group remains independently runnable by CTest.
+add_executable(fc_scenarios
+    tests/native/runner.c
+    tests/native/os_session.c
+    tests/native/scenarios/demo.c
+    tests/native/scenarios/musicplayer.c
+)
+target_include_directories(fc_scenarios PRIVATE
+    "${CMAKE_SOURCE_DIR}/tests/native"
+    "${CMAKE_SOURCE_DIR}/include"
+)
+target_compile_options(fc_scenarios PRIVATE ${FASTC_BASE_FLAGS})
+add_dependencies(fc_scenarios fastc)
+set_target_properties(fc_scenarios PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_SOURCE_DIR}/bin"
+)
+
 add_custom_target(build_tests
     DEPENDS
         fastc prof_dump fc_release fc_update_server
         media-queries-test ui-test widgets-test sw-render-test scratch-test treemap-test
         decisions-test schema-test guest-render-test prof-test module-probe
-        recovery-fault-test updater-test
+        recovery-fault-test updater-test fc_scenarios
 )
 if(TARGET app_demo)
     add_dependencies(build_tests app_demo)
 endif()
 
 # ---- CTest registrations ----
-find_package(Python3 REQUIRED COMPONENTS Interpreter)
-
+option(FASTC_NATIVE_SCENARIOS_ONLY "Configure only the Python-free native scenario slice" OFF)
 function(fastc_register_test name)
     cmake_parse_arguments(ARG "SERIAL;ALLOW_CLANG" "TIMEOUT;COST" "COMMAND;LABELS" ${ARGN})
     add_test(NAME "${name}"
@@ -113,6 +130,21 @@ function(fastc_register_test name)
         set_tests_properties("${name}" PROPERTIES COST "${ARG_COST}")
     endif()
 endfunction()
+
+fastc_register_test(test-scenarios-demo
+    COMMAND "${CMAKE_SOURCE_DIR}/bin/fc_scenarios" --group demo
+    LABELS native scenarios
+)
+fastc_register_test(test-scenarios-musicplayer
+    COMMAND "${CMAKE_SOURCE_DIR}/bin/fc_scenarios" --group musicplayer
+    LABELS native scenarios
+)
+
+if(FASTC_NATIVE_SCENARIOS_ONLY)
+    message(STATUS "Only native scenarios registered; not the full suite")
+    return()
+endif()
+find_package(Python3 REQUIRED COMPONENTS Interpreter)
 
 # Latency-sensitive perf gate runs alone so parallel load never skews budgets.
 fastc_register_test(gate:perf

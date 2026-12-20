@@ -75,6 +75,8 @@ PARALLEL_TARGETS = [
     ("test-render",            ["./build/guest-render-test"]),
     ("test-recovery-c",        ["./build/recovery-fault-test"]),
     ("gate:contracts",         ["python3", "scripts/verify_gates.py", "--only", "contracts", "--jobs", "1"]),
+    ("test-scenarios-demo", ["./bin/fc_scenarios", "--group", "demo"]),
+    ("test-scenarios-musicplayer", ["./bin/fc_scenarios", "--group", "musicplayer"]),
 ]
 
 PERF_TARGET = ("gate:perf", ["python3", "scripts/verify_gates.py", "--only", "perf", "--jobs", "1"])

@@ -1,5 +1,14 @@
 INFOAPP & LIVE-C PLATFORM BENCHMARKS
 ====================================
+
+### First native scenarios (Linux, native preset)
+
+Five independent `bin/fc_scenarios --group NAME --repeat 6` launches per fixture after building. Setup includes first step and health check; count setup once per process. Timed bodies include final status, not shutdown. Median setup / median and nearest-rank p95 body over 30 trials:
+
+- demo: 90.5 ms / 13.2 and 43.3 ms (26 requests including forced reload).
+- musicplayer: 117.7 ms / 168.9 and 212.5 ms (29 requests, font preview and cancel only).
+
+Not a comparison with the entire Python suite. No equivalent Python timing or virtual audio yet.
 Machine: Linux x86_64 (4-core VirtualBox VM, DISPLAY=:0.0)
 Compilers: Odin (master), tcc 0.9.28rc + libtcc.a, gcc 11.4, clang
 

@@ -1,0 +1,28 @@
+#include "test_api.h"
+
+b32 scenario_musicplayer(void) {
+    CHECK("step 1", "OK");
+    CHECK("dump layout widgets", "mp_options_btn");
+    CLICK("mp_options_btn");
+    STEP();
+    CHECK("dump state modal", "modal = 7\n");
+    CHECK("dump layout widgets", "mp_font_dd");
+
+    CLICK("mp_font_dd");
+    STEP();
+    CHECK("dump layout widgets", "mp_font_dd:22 px");
+    for (i32 i = 0; i < 5; ++i) {
+        KEY("down");
+        STEP();
+    }
+    CHECK("dump state font_preview_idx", "font_preview_idx = 8\n");
+    CHECK("dump state font_idx", "font_idx = 3\n");
+    KEY("esc");
+    STEP();
+    CHECK("dump state font_preview_idx", "font_preview_idx = 3\n");
+    CHECK("dump state font_idx", "font_idx = 3\n");
+    CLICK("mp_opt_done");
+    STEP();
+    CHECK("dump state modal", "modal = 0\n");
+    return 1;
+}
