@@ -89,7 +89,12 @@ target_include_directories(fc_scenarios PRIVATE
     "${CMAKE_SOURCE_DIR}/include"
 )
 target_compile_options(fc_scenarios PRIVATE ${FASTC_BASE_FLAGS})
-add_dependencies(fc_scenarios fastc)
+add_executable(fc_pcm tests/native/pcm_cli.c)
+target_include_directories(fc_pcm PRIVATE "${CMAKE_SOURCE_DIR}/include")
+target_compile_options(fc_pcm PRIVATE -O2)
+target_link_libraries(fc_pcm PRIVATE m)
+set_target_properties(fc_pcm PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_SOURCE_DIR}/bin")
+add_dependencies(fc_scenarios fastc fc_pcm)
 set_target_properties(fc_scenarios PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_SOURCE_DIR}/bin"
 )
@@ -131,6 +136,7 @@ function(fastc_register_test name)
     endif()
 endfunction()
 
+fastc_register_test(test-musicplayer-pcm COMMAND "$<TARGET_FILE:fc_pcm>" LABELS native unit)
 fastc_register_test(test-scenarios-demo
     COMMAND "${CMAKE_SOURCE_DIR}/bin/fc_scenarios" --group demo
     LABELS native scenarios

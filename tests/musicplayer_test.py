@@ -17,56 +17,26 @@ FASTC_BIN = ROOT / "bin" / "fastc"
 
 
 def write_wav(path: Path, dur_sec: float, freq: float, rate: int = 48000):
-    n = int(dur_sec * rate)
-    samples = bytearray()
-    for i in range(n):
-        v = int(9000 * math.sin(2.0 * math.pi * freq * i / rate))
-        samples += struct.pack("<hh", v, v)
-    data_sz = len(samples)
-    hdr = struct.pack(
-        "<4sI4s4sIHHIIHH4sI",
-        b"RIFF", 36 + data_sz, b"WAVE",
-        b"fmt ", 16, 1, 2, rate, rate * 4, 4, 16,
-        b"data", data_sz,
-    )
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with open(path, "wb") as f:
-        f.write(hdr)
-        f.write(samples)
+    write_wav_padded(path, 0, dur_sec, 0, freq, rate)
 
 
 def write_wav_padded(path: Path, lead_sil: float, tone_dur: float, trail_sil: float,
                      freq: float, rate: int = 48000):
-    n_lead = int(lead_sil * rate)
-    n_tone = int(tone_dur * rate)
-    n_trail = int(trail_sil * rate)
-    samples = bytearray(b"\x00\x00\x00\x00" * n_lead)
-    for i in range(n_tone):
-        v = int(9000 * math.sin(2.0 * math.pi * freq * i / rate))
-        samples += struct.pack("<hh", v, v)
-    samples += b"\x00\x00\x00\x00" * n_trail
-    data_sz = len(samples)
-    hdr = struct.pack(
-        "<4sI4s4sIHHIIHH4sI",
-        b"RIFF", 36 + data_sz, b"WAVE",
-        b"fmt ", 16, 1, 2, rate, rate * 4, 4, 16,
-        b"data", data_sz,
-    )
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with open(path, "wb") as f:
-        f.write(hdr)
-        f.write(samples)
+    write_pcm(path, tone_dur, freq, rate, lead_sil, trail_sil, wav=True)
 
 
-def write_pcm(path: Path, dur_sec: float, freq: float, rate: int = 48000):
-    n = int(dur_sec * rate)
-    samples = bytearray()
-    for i in range(n):
-        v = int(9000 * math.sin(2.0 * math.pi * freq * i / rate))
-        samples += struct.pack("<hh", v, v)
+def write_pcm(path: Path, dur_sec: float, freq: float, rate: int = 48000,
+              lead=0, trail=0, *, wav=False):
+    counts = [int(sec * rate) for sec in (lead, dur_sec, trail)]
+    size = sum(counts) * 4
     path.parent.mkdir(parents=True, exist_ok=True)
-    with open(path, "wb") as f:
-        f.write(samples)
+    with path.open("wb") as f:
+        if wav:
+            f.write(struct.pack("<4sI4s4sIHHIIHH4sI", b"RIFF", 36 + size, b"WAVE",
+                                b"fmt ", 16, 1, 2, rate, rate * 4, 4, 16, b"data", size))
+            f.flush()
+        subprocess.run([ROOT / "bin/fc_pcm", *map(str, counts), str(rate), str(freq)],
+                       stdout=f, check=True, timeout=5)
 
 
 class FastCSession:
