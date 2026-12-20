@@ -4,6 +4,18 @@ A fast, lightweight desktop music player for Windows and Linux.
 
 ![Music Player](../../docs/screenshots/musicplayer.png)
 
+## Source map
+
+`app.c` initializes state and orchestrates one frame. Its private headers compile together for both live editing and standalone builds; they are not independently loaded plugins. Keep declarations before callers. `mp_frame.h` prepares the stack-local frame and handles input; `mp_library.h`, `mp_playlist.h`, `mp_transport.h`, then `mp_frame_end.h` consume it in order. Finalize scrubber visuals after transport actions.
+
+- `mp_presentation.h`, `mp_columns.h`: labels, formatting, column profiles, menus and tooltips.
+- `mp_actions.h`, `mp_palette.h`: shortcuts, command dispatch and search UI.
+- `mp_overlays.h`, `mp_waveform.h`: custom rendering and drag feedback.
+- `mp_pickers.h`, `mp_soundfonts.h`: browsing and MIDI selection. Native [media queries](../../host/media_queries.c) own ranking, extra-tag lookup and row calculations via `MediaAPI`.
+- `mp_help.h`, `mp_options.h`, `mp_updater.h`: dialogs. Keep UI state here; external operations belong to services.
+
+Consider a standalone waveform analysis plugin only if it needs independent caching or reload. The current drawing code depends on frame-local data and does not warrant its own plugin lifecycle.
+
 ## Download
 
 Grab the latest standalone executable from [GitHub Releases](https://github.com/MunasheDov/FastC/releases) (`musicplayer.exe` for Windows, `musicplayer` for Linux). No installer or extra files are required.
