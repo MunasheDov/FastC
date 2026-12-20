@@ -295,8 +295,9 @@ void media_set_lang(const char *code) {
     clean[n] = '\0';
     if (n == 0u) s8_copy_z(s8_lit("en"), clean, sizeof(clean));
     os_mutex_lock(g_media.mu);
-    if (!cstr_eq(g_media.lang_code, clean)) {
+    if (!g_media.lang_explicit || !cstr_eq(g_media.lang_code, clean)) {
         s8_copy_z(s8_from_cstr(clean), g_media.lang_code, sizeof(g_media.lang_code));
+        g_media.lang_explicit = 1;
         if (g_media.view) {
             s8_copy_z(s8_from_cstr(g_media.lang_code), g_media.view->lang_code, sizeof(g_media.view->lang_code));
         }
@@ -807,7 +808,8 @@ int media_init(int headless) {
     g_media.volume = 0.65f;
     g_media.font_px = 14.0f;
     g_media.theme_id = 0;
-    s8_copy_z(s8_lit("en"), g_media.lang_code, sizeof(g_media.lang_code));
+    os_default_lang(g_media.lang_code, sizeof(g_media.lang_code));
+    g_media.lang_explicit = 0;
     g_media.normalize = 0;
     g_media.autoplay_on_launch = 0;
     g_media.active_norm_gain = 1.0f;

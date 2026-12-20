@@ -287,6 +287,38 @@ void os_env_unset(const char *name) {
     unsetenv(name);
 }
 
+b32 os_default_lang(char *out, usize cap) {
+    if (!out || cap < 3u) return 0;
+    s8_copy_z(s8_lit("en"), out, cap);
+    static const char *const k_vars[4] = { "LC_ALL", "LC_MESSAGES", "LANG", "LANGUAGE" };
+    for (u32 vi = 0u; vi < 4u; ++vi) {
+        const char *val = getenv(k_vars[vi]);
+        if (!val || !val[0]) continue;
+        char tok[16];
+        u32 n = 0u;
+        for (u32 i = 0u; val[i] && n + 1u < sizeof(tok); ++i) {
+            u8 c = (u8)val[i];
+            if (c == ':' || c == '_' || c == '-' || c == '.' || c == '@') break;
+            if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')) {
+                tok[n++] = (char)ascii_lower(c);
+            } else {
+                n = 0u;
+                break;
+            }
+        }
+        tok[n] = '\0';
+        if (n >= 2u && !cstr_eq(tok, "posix")) {
+            s8_copy_z(s8_from_cstr(tok), out, cap);
+            return 1;
+        }
+        if (n == 1u && tok[0] == 'c') {
+            s8_copy_z(s8_lit("en"), out, cap);
+            return 1;
+        }
+    }
+    return 1;
+}
+
 b32 os_config_dir(char *out, usize cap) {
     if (!out || cap == 0) return 0;
     const char *xdg = getenv("XDG_CONFIG_HOME");

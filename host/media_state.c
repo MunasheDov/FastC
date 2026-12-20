@@ -1452,7 +1452,7 @@ void media_persist_state_locked(void) {
             g_media.col_date_mode ? 1 : 0,
             g_media.custom_col_key);
     out_fmt(&out, "autoplay\t%d\n", g_media.autoplay_on_launch ? 1 : 0);
-    if (g_media.lang_code[0]) {
+    if (g_media.lang_explicit && g_media.lang_code[0]) {
         out_fmt(&out, "lang\t%s\n", g_media.lang_code);
     }
     out_fmt(&out, "colw");
@@ -1707,6 +1707,7 @@ void media_load_persisted_state_locked(char *out_saved_dir, usize saved_dir_cap)
         } else if (s8_eq(c0.head, s8_lit("lang"))) {
             if (c0.tail.len > 0) {
                 s8_copy_z(c0.tail, g_media.lang_code, sizeof(g_media.lang_code));
+                g_media.lang_explicit = 1;
             }
         } else if (s8_eq(c0.head, s8_lit("colw"))) {
             s8 rem_w = c0.tail;

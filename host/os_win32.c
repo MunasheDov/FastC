@@ -547,6 +547,58 @@ b32 os_app_data_dir(const char *app_name, char *out, usize cap) {
     return 1;
 }
 
+typedef int (WINAPI *PFN_LCIDToLocaleName)(LCID, LPWSTR, int, DWORD);
+typedef int (WINAPI *PFN_GetUserDefaultLocaleName)(LPWSTR, int);
+
+b32 os_default_lang(char *out, usize cap) {
+    if (!out || cap < 3u) return 0;
+    s8_copy_z(s8_lit("en"), out, cap);
+
+    WCHAR wbuf[85];
+    wbuf[0] = 0;
+    HMODULE k32 = GetModuleHandleA("kernel32.dll");
+    LANGID ui_lang = GetUserDefaultUILanguage();
+
+    if (k32) {
+        PFN_LCIDToLocaleName p_lcid =
+            (PFN_LCIDToLocaleName)(void *)GetProcAddress(k32, "LCIDToLocaleName");
+        if (p_lcid) {
+            p_lcid(MAKELCID(ui_lang, SORT_DEFAULT), wbuf, 85, 0);
+        }
+        if (!wbuf[0]) {
+            PFN_GetUserDefaultLocaleName p_loc =
+                (PFN_GetUserDefaultLocaleName)(void *)GetProcAddress(k32, "GetUserDefaultLocaleName");
+            if (p_loc) p_loc(wbuf, 85);
+        }
+    }
+
+    if (wbuf[0]) {
+        char tok[16];
+        u32 n = 0u;
+        for (u32 i = 0u; i < 84u && wbuf[i] && n + 1u < sizeof(tok); ++i) {
+            WCHAR wc = wbuf[i];
+            if (wc == L'-' || wc == L'_' || wc == L'.' || wc == L'@') break;
+            if ((wc >= L'a' && wc <= L'z') || (wc >= L'A' && wc <= L'Z')) {
+                tok[n++] = (char)ascii_lower((u8)wc);
+            } else {
+                n = 0u;
+                break;
+            }
+        }
+        tok[n] = '\0';
+        if (n >= 2u) {
+            s8_copy_z(s8_from_cstr(tok), out, cap);
+            return 1;
+        }
+    }
+
+    /* Windows XP fallback via PRIMARYLANGID(GetUserDefaultUILanguage()). */
+    if (PRIMARYLANGID(ui_lang) == LANG_JAPANESE) {
+        s8_copy_z(s8_lit("ja"), out, cap);
+    }
+    return 1;
+}
+
 typedef struct {
     DWORD Data1;
     WORD  Data2;

@@ -3054,9 +3054,50 @@ def shard_tags(root_tmp: Path):
         )
         assert any("ライブラリ" in t for t in si2.texts()), f"Reloaded Japanese UI text missing: {si2.texts()}"
         assert "issues=0" in si2.cmd("audit layout"), f"Reloaded Japanese layout audit failed: {si2.cmd('audit layout')}"
-        print("[20/20] Multi-language i18n (Japanese live preview, Esc revert, Command Palette switch, modal layout audits, Ctrl+Z/Y undo & persistence): PASS")
     finally:
         si2.close()
+
+    # Verify OS locale auto-detection (LC_ALL=ja_JP.UTF-8) when user has NOT set language manually,
+    # and that an explicit manual switch to English overrides the OS locale on restart!
+    _, sdir_os, env_os_base, _ = make_base_env(root_tmp, 'i18n_os')
+    state_os = sdir_os / 'musicplayer' / 'state.ini'
+    env_ja = dict(env_os_base)
+    env_ja["LC_ALL"] = "ja_JP.UTF-8"
+    sos = FastCSession(env_ja)
+    try:
+        sos.wait_scan(4)
+        assert sos.widgets()["mp_lang_dd"]["label"] == "日本語", (
+            f"OS locale ja_JP.UTF-8 was not auto-detected: {sos.widgets()['mp_lang_dd']}"
+        )
+        assert any("ライブラリ" in t for t in sos.texts()), f"Auto-detected Japanese UI text missing: {sos.texts()}"
+        # Trigger a non-lang save (shuffle) and verify state.ini still does NOT freeze lang\t!
+        sos.cmd("input click-widget mp_shuffle")
+        sos.step(2)
+        if state_os.exists():
+            assert "\nlang\t" not in ("\n" + state_os.read_text(encoding="utf-8")), (
+                f"Auto-detected OS lang should not be frozen into state.ini:\n{state_os.read_text(encoding='utf-8')}"
+            )
+        # Now manually switch to English -> persists lang\ten explicitly
+        sos.cmd("input click-widget mp_lang_dd")
+        sos.step(2)
+        sos.cmd("input click-widget mp_lang_dd:English")
+        sos.step(2)
+        assert sos.widgets()["mp_lang_dd"]["label"] == "English", "Manual switch to English failed"
+    finally:
+        sos.close()
+
+    assert "lang\ten" in state_os.read_text(encoding="utf-8"), (
+        f"Manual English override missing from state.ini:\n{state_os.read_text(encoding='utf-8')}"
+    )
+    sos2 = FastCSession(env_ja)
+    try:
+        sos2.wait_scan(4)
+        assert sos2.widgets()["mp_lang_dd"]["label"] == "English", (
+            f"Explicit English override was clobbered by LC_ALL=ja_JP.UTF-8: {sos2.widgets()['mp_lang_dd']}"
+        )
+        print("[20/20] Multi-language i18n (OS auto-detect, manual override, Japanese live preview, Esc revert, Command Palette switch, modal layout audits, Ctrl+Z/Y undo & persistence): PASS")
+    finally:
+        sos2.close()
 
 
 

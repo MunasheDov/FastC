@@ -343,6 +343,7 @@ typedef struct {
     f32            font_px;
     i32            theme_id;
     char           lang_code[16];
+    b32            lang_explicit;
     b32            normalize;
     b32            autoplay_on_launch;
     f32            active_norm_gain;

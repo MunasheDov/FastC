@@ -274,6 +274,8 @@ b32   os_config_dir(char *out, usize cap); /* Linux: $XDG_CONFIG_HOME or ~/.conf
 b32   os_state_dir(char *out, usize cap);  /* Linux: $XDG_STATE_HOME or ~/.local/state | Win32: %LOCALAPPDATA% */
 b32   os_app_data_dir(const char *app_name, char *out, usize cap);
 b32   os_music_dir(char *out, usize cap);
+/* Detects OS UI display language as a lowercase primary BCP-47 tag (e.g. "en", "ja"). */
+b32   os_default_lang(char *out, usize cap);
 
 /* --- Filesystem & Directory Iteration (UTF-8) --- */
 b32    os_cwd(char *out, usize cap);
