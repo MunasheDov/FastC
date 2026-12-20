@@ -795,6 +795,16 @@ static int cmd_handle_project(const CmdCtx *ctx) {
         out_fmt(reply, "OK tree_count=%d truncated=%d scanning=%d bytes=%u lines=%u code_lines=%u statements=%u max_fan_in=%u max_fan_out=%u lint_total=%u lint_files=%u lint_max=%u\n",
                 v->tree_count, v->tree_truncated, v->tree_scanning, tb, tl, tc, ts, v->max_fan_in, v->max_fan_out,
                 v->lint_total_violations, v->lint_files_with_issues, v->lint_max_file);
+    } else if (cstr_eq(op, "repetition") || cstr_starts_with(op, "repetition ")) {
+        int index = op[10] ? project_tree_lookup(v, s8_from_cstr(op + 11)) : 0;
+        if (index < 0 || index >= v->tree_count) {
+            out_fmt(reply, "ERR unknown_path\n");
+        } else {
+            const ProjectTreeNode *n = &v->tree[index];
+            out_fmt(reply, "OK index=%d repeat_total=%u repeat_tokens=%u repeat_kind=%u repeat_line=%u repeat_peer=%d repeat_peer_line=%u\n",
+                    index, n->repeat_total, n->repeat_tokens, n->repeat_kind, n->repeat_line,
+                    n->repeat_peer, n->repeat_peer_line);
+        }
     } else if (cstr_eq(op, "lint")) {
         out_fmt(reply, "OK total=%u files=%u max_file=%u legacy_types=%u raw_long=%u cramped_comma=%u multi_stmt=%u libc_calls=%u posix_includes=%u target=%s\n",
                 v->lint_total_violations, v->lint_files_with_issues, v->lint_max_file,

@@ -119,7 +119,7 @@ typedef struct {
     float git_diff_center_hue;   /* 0..360 deg (distinct non-gray ramp midpoint) */
     float git_diff_center_chroma;/* 0.05..0.18 */
     int   default_metric;        /* 0..3 */
-    int   default_color_mode;    /* 0..5 */
+    int   default_color_mode;    /* 0..7 */
     int   hide_wrappers;         /* 0|1 */
     int   hide_binaries;         /* 0|1 */
     float chroma_boost;          /* 0.60..1.50 */
@@ -159,6 +159,9 @@ typedef struct {
     unsigned lines;
     unsigned code_lines;
     unsigned statements;
+    unsigned repeat_total, repeat_tokens, repeat_line, repeat_peer_line;
+    int repeat_peer;       /* tree index or -1 */
+    unsigned repeat_kind;  /* 0 unknown, 1 clean, 2 exact, 3 renamed, 4 partial */
     unsigned char git_status;
     unsigned char lint_checked;
     unsigned short git_commits;
@@ -197,7 +200,7 @@ typedef struct {
 } ProjectHistorySeries;
 
 #define PROJECT_META_PAGE_BYTES (208u * 4096u)
-#define PROJECT_TREE_PAGE_BYTES (392u * 4096u)
+#define PROJECT_TREE_PAGE_BYTES (488u * 4096u)
 #define PROJECT_VIEW_MAP_BYTES  (PROJECT_META_PAGE_BYTES + PROJECT_TREE_PAGE_BYTES)
 
 #define PROJECT_VIEW_META_FIELDS \

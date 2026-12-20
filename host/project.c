@@ -1203,6 +1203,99 @@ static void save_persisted_metrics(const char *root, const ProjectView *view)
     fastc_prof_end();
 }
 
+int project_tree_lookup(const ProjectView *view, s8 path)
+{
+    int index = 0;
+    for (int depth = 0; depth < PROJECT_TREE_DEPTH_MAX; ++depth) {
+        s8_cut_result part = s8_cut(path, '/');
+        index = view->tree[index].first_child;
+        while (index >= 0) {
+            const ProjectTreeNode *node = &view->tree[index];
+            if (s8_eq(part.head, s8_from_parts(view->tree_names + node->name_off, node->name_len))) break;
+            index = node->next_sibling;
+        }
+        if (index < 0 || !part.ok) return index;
+        path = part.tail;
+    }
+    return -1;
+}
+
+#define REPEAT_REPORT ".fastc-repetition.tsv"
+
+/* Coverage is a union over matches, not just the displayed peer. Reject the
+   entire snapshot on a stale or missing row until the user reruns scan. */
+static b32 parse_repetition(ProjectView *view, const OsStat *report, s8 rest)
+{
+    while (rest.len) {
+        s8_cut_result line = s8_cut(rest, '\n');
+        if (!line.ok) return 0;
+        rest = line.tail;
+        s8 field[7];
+        for (int i = 0; i < 7; ++i) {
+            s8_cut_result col = s8_cut(line.head, '\t');
+            if (col.ok != (i < 6)) return 0;
+            field[i] = col.head;
+            line.head = col.tail;
+        }
+        int index = project_tree_lookup(view, field[0]);
+        if (index <= 0) return 0;
+        ProjectTreeNode *node = &view->tree[index];
+        const TreeNodeMetricKey *key = &tree_node_keys[index];
+        if (!key->valid || node->repeat_kind || key->mtime_sec > report->mtime_sec ||
+            (key->mtime_sec == report->mtime_sec && key->mtime_nsec > report->mtime_nsec)) return 0;
+
+        i64 total, tokens, start, other;
+        if (!s8_parse_i64(field[1], &total) || total < 0 || total > 0xffffffffu ||
+            !s8_parse_i64(field[2], &tokens) || tokens < 0 || tokens > total ||
+            !s8_parse_i64(field[4], &start) || start < 0 || start > 0xffffffffu ||
+            !s8_parse_i64(field[5], &other) || other < 0 || other > 0xffffffffu) return 0;
+        unsigned kind = s8_eq(field[6], s8_lit("none")) ? 1 :
+                        s8_eq(field[6], s8_lit("exact")) ? 2 :
+                        s8_eq(field[6], s8_lit("renamed")) ? 3 :
+                        s8_eq(field[6], s8_lit("partial")) ? 4 : 0;
+        if (!kind) return 0;
+        if (tokens) {
+            int peer = project_tree_lookup(view, field[3]);
+            if (kind == 1 || !start || !other || peer <= 0 || view->tree[peer].is_dir) return 0;
+            node->repeat_peer = peer;
+        } else if ((kind != 1 && kind != 4) || start || other || !s8_eq(field[3], s8_lit("-"))) {
+            return 0;
+        }
+        node->repeat_kind = kind;
+        node->repeat_total = (unsigned)total;
+        node->repeat_tokens = (unsigned)tokens;
+        node->repeat_line = (unsigned)start;
+        node->repeat_peer_line = (unsigned)other;
+    }
+    for (int i = 1; i < view->tree_count; ++i) {
+        int peer = view->tree[i].repeat_peer;
+        if (peer >= 0 && !view->tree[peer].repeat_tokens) return 0;
+    }
+    return 1;
+}
+
+static void load_repetition(ProjectView *view)
+{
+    char path[OS_PATH_MAX];
+    static char buf[4 * 1024 * 1024];
+    OsStat report;
+    usize len = 0;
+    if (cstr_fmt(path, sizeof path, "%s/" REPEAT_REPORT, view->root) >= sizeof path ||
+        !os_lstat(path, &report) || !report.is_file || report.size > sizeof buf ||
+        !os_file_read_prefix(path, buf, sizeof buf, &len, NULL) || len != report.size) return;
+    if (!parse_repetition(view, &report, s8_from_parts(buf, (isize)len))) {
+        for (int i = 1; i < view->tree_count; ++i) {
+            ProjectTreeNode *node = &view->tree[i];
+            node->repeat_kind = 0;
+            node->repeat_total = 0;
+            node->repeat_tokens = 0;
+            node->repeat_line = 0;
+            node->repeat_peer_line = 0;
+            node->repeat_peer = -1;
+        }
+    }
+}
+
 static void aggregate_tree_directories(ProjectView *view)
 {
     view->lint_max_file = 0;
@@ -1217,6 +1310,9 @@ static void aggregate_tree_directories(ProjectView *view)
             node->lines = 0;
             node->code_lines = 0;
             node->statements = 0;
+            node->repeat_kind = 0;
+            node->repeat_total = 0;
+            node->repeat_tokens = 0;
             node->fan_in = 0;
             node->fan_out = 0;
             node->lint_checked = 0;
@@ -1245,6 +1341,9 @@ static void aggregate_tree_directories(ProjectView *view)
             p->lines = sat_add_u32(p->lines, c->lines);
             p->code_lines = sat_add_u32(p->code_lines, c->code_lines);
             p->statements = sat_add_u32(p->statements, c->statements);
+            p->repeat_total = sat_add_u32(p->repeat_total, c->repeat_total);
+            p->repeat_tokens = sat_add_u32(p->repeat_tokens, c->repeat_tokens);
+            p->repeat_kind = Max(p->repeat_kind, c->repeat_kind);
             p->fan_in = sat_add_u16(p->fan_in, c->fan_in);
             p->fan_out = sat_add_u16(p->fan_out, c->fan_out);
             if (c->lint_checked == PROJECT_LINT_STATUS_CHECKED ||
@@ -1339,6 +1438,7 @@ static void scan_tree(int allow_async_dispatch)
 
     next.tree[0] = (ProjectTreeNode){
         .parent = -1,
+        .repeat_peer = -1,
         .first_child = -1,
         .next_sibling = -1,
         .name_off = 0,
@@ -1390,6 +1490,7 @@ static void scan_tree(int allow_async_dispatch)
             int is_directory = entry_stat.is_dir != 0;
             int is_regular = entry_stat.is_file != 0;
             if (!is_directory && !is_regular) continue;
+            if (!work.node_index && cstr_eq(entry_name, REPEAT_REPORT)) continue;
             if (is_directory && entry_name[0] == '.') continue;
             if (child_count == SCAN_CHILDREN_MAX) {
                 next.tree_truncated = 1;
@@ -1420,6 +1521,7 @@ static void scan_tree(int allow_async_dispatch)
 
             ProjectTreeNode *node = &next.tree[node_index];
             node->parent = work.node_index;
+            node->repeat_peer = -1;
             node->first_child = -1;
             node->next_sibling = -1;
             node->name_off = name_offset;
@@ -1518,6 +1620,7 @@ static void scan_tree(int allow_async_dispatch)
     }
 
     compute_tree_coupling(&next);
+    load_repetition(&next);
     aggregate_tree_directories(&next);
     if (measured_inline) {
         save_persisted_metrics(next.root, &next);
@@ -1786,6 +1889,7 @@ static int browse(const char *relative)
     char entry_full[OS_PATH_MAX];
     while (os_dir_next(dir, name, sizeof(name), NULL)) {
         if (cstr_eq(name, ".") || cstr_eq(name, "..")) continue;
+        if (!directory[0] && cstr_eq(name, REPEAT_REPORT)) continue;
         if (cstr_fmt(entry_full, sizeof(entry_full), "%s/%s", path, name) >= sizeof(entry_full)) continue;
         OsStat st;
         if (!os_lstat(entry_full, &st) || (!st.is_file && !st.is_dir)) continue;
@@ -2071,7 +2175,7 @@ static int parse_preferences_command(const char *arguments, ProjectPreferences *
     }
     parsed.loaded = 1;
     parsed.metric = values[0] < 0 ? 0 : (values[0] > 3 ? 3 : values[0]);
-    parsed.color_mode = values[1] < 0 ? 0 : (values[1] > 6 ? 6 : values[1]);
+    parsed.color_mode = values[1] < 0 ? 0 : (values[1] > 7 ? 7 : values[1]);
     parsed.hide_wrappers = values[2] != 0;
     parsed.hide_binaries = values[3] != 0;
 

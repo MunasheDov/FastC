@@ -32,7 +32,7 @@ static const char MANAGERC_INI_TEMPLATE[] =
     "[treemap]\n"
     "# default_metric: code_lines | bytes\n"
     "# default_metric = code_lines\n"
-    "# default_color: file_type | directory | activity_heat | recency | git_diff | coupling\n"
+    "# default_color: file_type | directory | activity_heat | recency | git_diff | coupling | linter | repetition\n"
     "# default_color = file_type\n"
     "# chroma_boost: 0.60 .. 1.50\n"
     "# chroma_boost = 1.00\n"
@@ -239,6 +239,7 @@ static void apply_ini_kv(const char *path, int lineno,
             else if (s8_eq_nocase(val, s8_lit("git_diff"))) options->default_color_mode = 4;
             else if (s8_eq_nocase(val, s8_lit("coupling"))) options->default_color_mode = 5;
             else if (s8_eq_nocase(val, s8_lit("linter"))) options->default_color_mode = 6;
+            else if (s8_eq_nocase(val, s8_lit("repetition"))) options->default_color_mode = 7;
             else record_diag(diag, diag_cap, path, lineno, s8_lit("invalid treemap.default_color"));
         } else if (s8_eq(key, s8_lit("chroma_boost"))) {
             float v = 0.0f;

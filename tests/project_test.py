@@ -1,5 +1,5 @@
 """Integration check: run after make fastc."""
-import os, re, subprocess, tempfile, time
+import os, re, subprocess, sys, tempfile, time
 from pathlib import Path
 
 with tempfile.TemporaryDirectory() as tmp:
@@ -341,8 +341,16 @@ with tempfile.TemporaryDirectory() as tmp:
                     cmd('input click-widget wrappers_toggle')
                     cmd('step 1')
                     cmd('step 1')
+                    cmd('input click-widget color_mode')
+                    cmd('step 1')
+                    cmd('input hover-widget color_mode:Repetition')
+                    cmd('step 1')
+                    preview = state_fields()
+                    assert preview['preview_color'] == '7' and preview['color_mode'] == '1', preview
+                    cmd('input click-widget color_mode:Repetition')
+                    cmd('step 2')
                     prefs_info = cmd('project prefs')
-                    assert 'loaded=1 metric=3 color_mode=1 hide_wrappers=1 hide_binaries=1 hidden=1' in prefs_info, prefs_info
+                    assert 'loaded=1 metric=3 color_mode=7 hide_wrappers=1 hide_binaries=1 hidden=1' in prefs_info, prefs_info
                     assert 'HIDDEN sub\n' in prefs_info, prefs_info
 
                     cmd('project select test.c')
@@ -354,12 +362,42 @@ with tempfile.TemporaryDirectory() as tmp:
                     assert idle_after == idle_before, (idle_before, idle_after)
                 else:
                     restored = state_fields()
-                    assert restored['metric'] == '3' and restored['color_mode'] == '1', restored
+                    assert restored['metric'] == '3' and restored['color_mode'] == '7', restored
                     assert restored['hide_wrappers'] == '1' and restored['hide_binaries'] == '1', restored
                     assert restored['hidden_count'] == '1', restored
                     src.unlink()
                     time.sleep(.3)
                     assert 'unavailable' in cmd('project status')
+
+                    # Import a real snapshot and reject stale union coverage on rescan.
+                    clones = Path(tmp) / 'clones'
+                    folder = clones / 'lib'
+                    folder.mkdir(parents=True)
+                    body = 'int f(int x) { ' + ''.join(f'x += {i}; ' for i in range(12)) + 'return x; }'
+                    peer = folder / 'second file.c'
+                    (folder / 'first.c').write_text(body)
+                    peer.write_text('\n' + body)
+                    subprocess.run([sys.executable, 'scripts/repetition.py', 'scan', clones], check=True)
+
+                    def repetition(path=''):
+                        info = cmd(('project repetition ' + path).rstrip())
+                        return {k: int(v) for k, v in re.findall(r'(\w+)=(-?\d+)', info)}
+
+                    cmd('project open ' + str(clones))
+                    cmd('step 2')
+                    first = repetition('lib/first.c')
+                    assert first['repeat_kind'] == 2 and first['repeat_tokens'] == first['repeat_total'] > 0, first
+                    assert first['repeat_peer'] == repetition('lib/second file.c')['index'], first
+                    assert (first['repeat_line'], first['repeat_peer_line']) == (1, 2), first
+                    assert repetition('lib')['repeat_tokens'] == repetition()['repeat_total'] == 2 * first['repeat_total']
+                    peer.write_text('int changed;')
+                    cmd('project open ' + str(clones))
+                    cmd('step 1')
+                    assert repetition('lib/first.c')['repeat_kind'] == 0
+                    peer.unlink()
+                    cmd('project open ' + str(clones))
+                    cmd('step 1')
+                    assert repetition()['repeat_tokens'] == 0
 
                     # Exercise Git metadata service and live-preview Git color lenses on a real repository.
                     git_root = Path(tmp) / 'git repo'
