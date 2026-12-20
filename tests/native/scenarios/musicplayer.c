@@ -35,3 +35,23 @@ b32 scenario_no_audio(void) {
     CHECK("dump layout text", "Audio output unavailable");
     return 1;
 }
+
+b32 scenario_clock(void) {
+    CHECK("step 10", "OK steps=10 ");
+    CHECK("dump layout widgets", "clock.wav");
+    CLICK("ln_0");
+    CHECK("step 4", "OK steps=4 ");
+    CHECK("dump state title_buf", "clock.wav");
+    CHECK("media-clock 0", "OK frames=0 paused=0 playing=1\n");
+    CHECK("media-clock 48001", "OK frames=48001 paused=0 playing=1\n");
+    KEY("space");
+    STEP();
+    CHECK("media-clock 480000", "OK frames=48001 paused=1 playing=0\n");
+    KEY("space");
+    STEP();
+    CHECK("media-clock 0", "OK frames=48001 paused=0 playing=1\n");
+    CHECK("media-clock 23999", "OK frames=72000 paused=0 playing=1\n");
+    STEP();
+    CHECK("media-clock 0", "OK frames=72000 paused=0 playing=1\n");
+    return 1;
+}

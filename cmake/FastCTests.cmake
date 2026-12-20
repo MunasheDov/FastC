@@ -94,6 +94,7 @@ target_include_directories(fc_pcm PRIVATE "${CMAKE_SOURCE_DIR}/include")
 target_compile_options(fc_pcm PRIVATE -O2)
 target_link_libraries(fc_pcm PRIVATE m)
 set_target_properties(fc_pcm PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_SOURCE_DIR}/bin")
+target_link_libraries(fc_scenarios PRIVATE m)
 add_dependencies(fc_scenarios fastc fc_pcm)
 set_target_properties(fc_scenarios PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_SOURCE_DIR}/bin"

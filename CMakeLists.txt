@@ -351,6 +351,10 @@ add_library(fc_media_opt STATIC ${FC_MEDIA_SRCS})
 target_include_directories(fc_media_opt PRIVATE ${FASTC_HOST_INCLUDES})
 target_compile_options(fc_media_opt PRIVATE ${FASTC_EXPORT_FLAGS})
 target_link_libraries(fc_media_opt PUBLIC fc_thirdparty_codecs fc_host_core)
+add_library(fc_media_clock STATIC ${FC_MEDIA_SRCS})
+target_include_directories(fc_media_clock PRIVATE ${FASTC_HOST_INCLUDES})
+target_compile_options(fc_media_clock PRIVATE ${FASTC_EXPORT_FLAGS} -UFASTC_STANDALONE)
+target_link_libraries(fc_media_clock PUBLIC fc_thirdparty_codecs fc_host_core)
 
 add_library(fc_updater_opt STATIC host/updater.c host/update_server.c)
 target_include_directories(fc_updater_opt PRIVATE ${FASTC_HOST_INCLUDES})
@@ -385,7 +389,7 @@ target_compile_options(fastc PRIVATE ${FASTC_BASE_FLAGS} -ffunction-sections -fd
 target_link_options(fastc PRIVATE -rdynamic -Wl,--gc-sections ${FASTC_OS_ATOMIC_LINK})
 target_link_libraries(fastc PRIVATE
     fc_kernels fc_host_core -Wl,--whole-archive fc_host_ui -Wl,--no-whole-archive
-    fc_host_audio fc_media_opt fc_updater_opt
+    fc_host_audio fc_media_clock fc_updater_opt
     ${FASTC_TCC_LIB} ${FASTC_X11_LIBS} ${FASTC_OS_DL_LIB}
 )
 set_target_properties(fastc PROPERTIES

@@ -12,6 +12,7 @@ typedef struct {
 
 static const Scenario cases[] = {
     {"demo.restore", "demo", scenario_restore},
+    {"musicplayer.clock", "musicplayer", scenario_clock},
     {"musicplayer.no-audio", "musicplayer", scenario_no_audio},
     {"demo.counter", "demo", scenario_demo},
     {"musicplayer.font-cancel", "musicplayer", scenario_musicplayer},
@@ -40,20 +41,28 @@ static b32 healthy(void) {
 }
 
 static b32 execute(const Scenario *test, i32 repeat, i32 seed) {
-    u64 begin = session_us();
-    generation = 1;
-    tick = 0;
-    requests = 0;
-    b32 ok = session_start(test->app, test->run == scenario_no_audio) && expect_reply("step 1", "OK steps=1 ", __FILE__, __LINE__) && healthy();
-    u64 ready = session_us();
+    b32 clocked = test->run == scenario_clock;
+    b32 ok = 1;
+    u64 setup = 0;
     i32 trial = 0;
     for (; ok && trial < repeat; trial++) {
+        if (!trial || clocked) {
+            u64 begin = session_us();
+            generation = 1;
+            tick = 0;
+            requests = 0;
+            ok = session_start(test->app, test->run == scenario_no_audio, clocked) &&
+                 expect_reply("step 1", "OK steps=1 ", __FILE__, __LINE__) && healthy();
+            setup = session_us() - begin;
+        }
         u64 start = session_us();
         i32 before = requests;
-        ok = test->run() && healthy();
+        ok = ok && test->run() && healthy();
+        u64 elapsed = session_us() - start;
+        if (clocked && !session_stop()) ok = 0;
         printf("{\"id\":\"%s\",\"trial\":%d,\"ok\":%d,\"setup_us\":%llu,\"run_us\":%llu,\"requests\":%d}\n",
-               test->id, trial + 1, ok, (u64)(ready - begin),
-               (u64)(session_us() - start), requests - before);
+               test->id, trial + 1, ok, setup,
+               elapsed, requests - before);
     }
     if (!session_stop()) ok = 0;
     if (!ok) fprintf(stderr, "fixture=%s replay: bin/fc_scenarios --id %s --seed %d --repeat %d\n",

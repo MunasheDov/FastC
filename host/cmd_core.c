@@ -47,6 +47,7 @@ void ctl_write_help(OutBuf *out, const char *topic) {
             "  project                       ManagerC source selection and status (usage project)\n"
             "  apps [show|index]             List, toggle Ctrl+P or switch app (graphical split)\n"
             "  plugins                       List active loaded plugin descriptors, ABI, and capabilities\n"
+            "  media-clock N                 Headless test: advance 0..480000 sample frames at 48 kHz\n"
             "  fixture save|restore NAME     Headless split demo checkpoint (usage fixture)\n"
             "  timeline                      pause, rewind [tick], replay [tick], resume (usage timeline)\n"
             "  diff [state]                  Changes between last two committed split ticks\n"
@@ -1010,6 +1011,21 @@ static int cmd_handle_apps(const CmdCtx *ctx) {
     return 1;
 }
 #endif
+
+static int cmd_handle_media_clock(const CmdCtx *ctx) {
+    const char *end = NULL;
+    i64 n = ctx->argc == 2 ? cstr_parse_i64_prefix(ctx->arg, &end) : -1;
+    u64 total;
+    b32 paused, playing;
+    if (!end || *end || end == ctx->arg || n < 0 || n > 480000) {
+        out_fmt(ctx->reply, "ERR usage_media_clock\n");
+    } else if (!g_rt.headless || !media_clock_step((u32)n, &total, &paused, &playing)) {
+        out_fmt(ctx->reply, "ERR clock_unavailable\n");
+    } else {
+        out_fmt(ctx->reply, "OK frames=%llu paused=%d playing=%d\n", total, paused, playing);
+    }
+    return 1;
+}
 
 static int cmd_handle_fixture(const CmdCtx *ctx) {
     const char *rest = ctx->cmd_line;
@@ -2029,6 +2045,7 @@ static const CmdDispatch g_cmd_table[] = {
     { "project",       0, cmd_handle_project },
     { "apps",          0, cmd_handle_apps },
 #endif
+    { "media-clock",   1, cmd_handle_media_clock },
     { "fixture",       1, cmd_handle_fixture },
     { "rewind",        0, cmd_handle_timeline },
     { "replay",        0, cmd_handle_timeline },

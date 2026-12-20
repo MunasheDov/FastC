@@ -351,6 +351,12 @@ typedef struct {
     f32            active_norm_gain;
     b32            muted;
     u32            cmd_mask;
+#ifndef FASTC_STANDALONE
+    b32 virtual_clock;
+    b32 clock_idle;
+    u32 clock_credit;
+    u64 clock_frames;
+#endif
     char           cmd_full_path[OS_PATH_MAX];
     char           cmd_relpath[MEDIA_PATH_MAX];
     char           cmd_name[MEDIA_NAME_MAX];

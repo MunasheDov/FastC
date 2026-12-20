@@ -822,6 +822,10 @@ int media_init(int headless) {
     g_media.shm_rw_fd = -1;
     g_media.shm_ro_fd = -1;
     g_media.headless = headless ? 1 : 0;
+#ifndef FASTC_STANDALONE
+    char mode[8];
+    g_media.virtual_clock = headless && os_env_get("FASTC_TEST_CLOCK", mode, sizeof mode) && cstr_eq(mode, "1");
+#endif
     g_media.volume = 0.65f;
     g_media.font_px = 14.0f;
     g_media.theme_id = 0;

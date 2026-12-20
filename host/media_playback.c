@@ -420,6 +420,34 @@ void media_audio_failed_locked(const char *stage) {
     media_bump_view_rev();
 }
 
+#ifndef FASTC_STANDALONE
+/* A request finishes only after all pending control messages and samples settle. */
+b32 media_clock_step(u32 frames, u64 *total, b32 *paused, b32 *playing) {
+    if (!g_media.virtual_clock || !g_media.mu) return 0;
+    os_mutex_lock(g_media.mu);
+    g_media.clock_credit = frames;
+    g_media.clock_idle = 0;
+    os_cond_signal(g_media.cv);
+    u64 deadline = os_now_ns() + 2000000000ull;
+    for (i32 i = 0; i < 2000 && os_now_ns() < deadline; i++) {
+        if (g_media.stopping || g_media.view->audio_output == MEDIA_AUDIO_UNAVAILABLE) break;
+        if (g_media.clock_idle && !g_media.cmd_mask) {
+            *total = g_media.clock_frames;
+            *paused = g_media.view->paused;
+            *playing = g_media.view->playing;
+            os_mutex_unlock(g_media.mu);
+            return 1;
+        }
+        os_mutex_unlock(g_media.mu);
+        os_sleep_ms(1);
+        os_mutex_lock(g_media.mu);
+    }
+    g_media.clock_credit = 0;
+    os_mutex_unlock(g_media.mu);
+    return 0;
+}
+#endif
+
 void media_playback_thread(void *arg) {
     (void)arg;
     AudioStream *stream = audio_stream_open(g_media.headless);
@@ -451,13 +479,29 @@ void media_playback_thread(void *arg) {
 
     for (;;) {
         os_mutex_lock(g_media.mu);
-        while (!g_media.stopping && g_media.cmd_mask == 0u && (!is_playing || is_paused || !dec)) {
+        i32 limit = MEDIA_CHUNK_FRAMES;
+        while (!g_media.stopping && !g_media.cmd_mask) {
+            b32 ready = is_playing && !is_paused && dec;
+#ifndef FASTC_STANDALONE
+            if (g_media.virtual_clock) {
+                if (ready && g_media.clock_credit) break;
+                g_media.clock_credit = 0;
+                g_media.clock_idle = 1;
+            } else
+#endif
+            if (ready) break;
             os_cond_wait(g_media.cv, g_media.mu);
         }
         if (g_media.stopping) {
             os_mutex_unlock(g_media.mu);
             break;
         }
+#ifndef FASTC_STANDALONE
+        if (g_media.virtual_clock) {
+            g_media.clock_idle = 0;
+            limit = Min(limit, (i32)g_media.clock_credit);
+        }
+#endif
         u32 mask = g_media.cmd_mask;
         g_media.cmd_mask = 0u;
         char open_full[OS_PATH_MAX];
@@ -707,9 +751,9 @@ void media_playback_thread(void *arg) {
             media_bump_view_rev();
         }
 
-        if (dec && is_playing && !is_paused) {
+        if (limit && dec && is_playing && !is_paused) {
             f32 pos_before = media_codec_position_sec(dec);
-            i32 got = media_codec_read_48k_stereo(dec, chunk, MEDIA_CHUNK_FRAMES);
+            i32 got = media_codec_read_48k_stereo(dec, chunk, limit);
             f32 pos = media_codec_position_sec(dec);
             f32 eff_end = (crop_end > crop_start + 0.05f) ? crop_end : cur_dur;
             int hit_end = (got <= 0) || (eff_end > 0.0f && pos >= eff_end - 0.005f);
@@ -753,6 +797,14 @@ void media_playback_thread(void *arg) {
             }
 
             os_mutex_lock(g_media.mu);
+#ifndef FASTC_STANDALONE
+            if (g_media.virtual_clock) {
+                u32 consumed = got > 0 ? (u32)got : 0;
+                g_media.clock_frames += consumed;
+                g_media.clock_credit -= Min(consumed, g_media.clock_credit);
+                if (!consumed) g_media.clock_credit = 0;
+            }
+#endif
             /* Do not clobber a freshly queued open/seek/stop/crop with a pre-command position. */
             if (!(g_media.cmd_mask & (MEDIA_CMD_BIT_OPEN | MEDIA_CMD_BIT_SEEK |
                                       MEDIA_CMD_BIT_STOP | MEDIA_CMD_BIT_CROP))) {

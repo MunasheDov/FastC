@@ -1,5 +1,6 @@
 #define _POSIX_C_SOURCE 200809L
 #include "test_api.h"
+#include "pcm.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -115,7 +116,29 @@ static b32 read_reply(u64 deadline) {
     return 0;
 }
 
-b32 session_start(const char *app, b32 no_audio) {
+static b32 clock_fixture(const char *dir) {
+    enum { RATE = 48000, FRAMES = RATE * 8, BYTES = FRAMES * 4 };
+    static u8 pcm[BYTES];
+    _Static_assert(FRAMES <= PCM_LIMIT, "clock fixture exceeds fc_pcm capacity");
+    u8 header[44] = "RIFF\0\0\0\0WAVEfmt \020\0\0\0\1\0\2\0"
+                    "\0\0\0\0\0\0\0\0\4\0\020\0data";
+    for (u32 i = 0; i < 4; ++i) {
+        header[4 + i] = (u8)((36 + BYTES) >> (8 * i));
+        header[24 + i] = (u8)(RATE >> (8 * i));
+        header[28 + i] = (u8)((RATE * 4) >> (8 * i));
+        header[40 + i] = (u8)(BYTES >> (8 * i));
+    }
+    if (!fixture_pcm(pcm, sizeof pcm, 0, FRAMES, 0, 440, RATE)) return 0;
+    char path[384];
+    snprintf(path, sizeof path, "%s/clock.wav", dir);
+    if (mkdir(dir, 0700)) return 0;
+    FILE *file = fopen(path, "wb");
+    if (!file) return 0;
+    b32 ok = fwrite(header, sizeof header, 1, file) && fwrite(pcm, sizeof pcm, 1, file);
+    return fclose(file) == 0 && ok;
+}
+
+b32 session_start(const char *app, b32 no_audio, b32 clocked) {
     int in_pipe[2] = {-1, -1};
     int out_pipe[2] = {-1, -1};
     char template[] = "/tmp/fastc-session-XXXXXX";
@@ -140,6 +163,9 @@ b32 session_start(const char *app, b32 no_audio) {
     (void)snprintf(cache, sizeof(cache), "%s/cache", session.root);
     if (mkdir(config, 0700) != 0 || mkdir(state, 0700) != 0 || mkdir(cache, 0700) != 0) goto error;
     (void)snprintf(app_path, sizeof(app_path), "apps/%s", app);
+    char music[320];
+    snprintf(music, sizeof music, "%s/music", session.root);
+    if (clocked && !clock_fixture(music)) goto error;
     session.pid = fork();
     if (session.pid < 0) goto error;
     if (session.pid == 0) {
@@ -155,6 +181,8 @@ b32 session_start(const char *app, b32 no_audio) {
         (void)setenv("XDG_STATE_HOME", state, 1);
         (void)setenv("XDG_CACHE_HOME", cache, 1);
         if (setenv("FASTC_TEST_NO_AUDIO", no_audio ? "1" : "0", 1)) _exit(126);
+        if (setenv("FASTC_TEST_CLOCK", clocked ? "1" : "0", 1)) _exit(126);
+        if (clocked && setenv("MUSICPLAYER_DIR", music, 1)) _exit(126);
         execl("bin/fastc", "bin/fastc", "--app", app_path, "--headless",
               "--no-watch", "--stdio", NULL);
         _exit(127);

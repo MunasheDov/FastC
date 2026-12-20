@@ -1141,6 +1141,9 @@ typedef struct AudioStream {
 #endif
     u64 pace_next_ns;
     int headless_null;
+#ifndef FASTC_STANDALONE
+    int unpaced;
+#endif
 } AudioStream;
 
 int audio_stream_is_headless(const AudioStream *s) {
@@ -1155,6 +1158,11 @@ AudioStream *audio_stream_open(int headless) {
     const char *force = getenv("FASTC_AUDIO");
     int want_null = (headless && (!force || strcmp(force, "force") != 0)) ||
                     (force && strcmp(force, "null") == 0);
+#ifndef FASTC_STANDALONE
+    const char *clock_mode = getenv("FASTC_TEST_CLOCK");
+    s->unpaced = headless && clock_mode && !strcmp(clock_mode, "1");
+    if (s->unpaced) want_null = 1;
+#endif
     s->headless_null = want_null;
 #if defined(AUDIO_BACKEND_LINUX)
     if (!want_null) {
@@ -1237,6 +1245,9 @@ i32 audio_stream_write(AudioStream *s, const f32 *samples, i32 frames) {
     if (!s || !samples || frames <= 0) return 0;
     audio_capture_push(samples, frames, HOST_AUDIO_CHANNELS);
     if (s->headless_null) {
+#ifndef FASTC_STANDALONE
+        if (s->unpaced) return frames;
+#endif
         audio_pace_realtime(&s->pace_next_ns, frames);
         return frames;
     }
