@@ -1,0 +1,180 @@
+@lang_code	ja
+@lang_name	日本語
+
+# App / Window
+APP_TITLE	ミュージックプレーヤー
+OFFLINE_MSG	メディアサービスを利用できません
+
+# Library & Playlist Headers
+LIB_TITLE	ライブラリ
+LIB_SCANNING	読み込み中...
+LIB_MISSING_SUFFIX	件が見つかりません
+PL_TITLE	プレイリスト
+PL_EMPTY_HINT	→ をクリック、または曲・フォルダをここへドロップ
+LIB_EMPTY_HINT	フォルダを開くか、音声ファイルをドロップしてください
+BTN_CLEAR	クリア
+BTN_RESCAN	再スキャン
+BTN_REMOVE_MISSING	欠損曲を削除
+MISSING_TAG	不明
+COL_TRACK	トラック
+
+# Column Names
+COL_FILENAME	ファイル名
+COL_NAME	曲名
+COL_TITLE	タイトル
+COL_ARTIST	アーティスト
+COL_ALBUM	アルバム
+COL_GENRE	ジャンル
+COL_YEAR	年
+COL_LENGTH	時間
+COL_ADDED	追加日
+COL_MODIFIED	更新日
+
+# Column Profiles
+PROF_MINIMAL	シンプル
+PROF_ARTIST	アーティスト
+PROF_ALBUM	アルバム
+PROF_FULL	すべて表示
+PROF_CUSTOM	カスタム
+
+# Themes
+THEME_SLATE_DARK	スレートダーク
+THEME_PAPER_LIGHT	ペーパーライト
+THEME_MIDNIGHT	ミッドナイト
+THEME_HIGH_CONTRAST	ハイコントラスト
+
+# Repeat Modes
+REPEAT_OFF	オフ
+REPEAT_ALL	全曲リピート
+REPEAT_ONE	1曲リピート
+
+# Transport Bar
+BTN_CLEAR_CROP	トリム解除
+BTN_NORM	正規化
+TIP_TO_START	曲の先頭へ (0)
+TIP_BACK5	5秒戻る (←)
+TIP_PLAY_PAUSE	再生 / 一時停止 (Space / K)
+TIP_FWD5	5秒進む (→)
+TIP_TO_END	次の曲へ
+TIP_LOOP	リピートモード切替
+TIP_SHUFFLE	シャッフル再生
+TIP_NORM	ラウドネス正規化
+TIP_MUTE	ミュート切替 (M)
+TIP_THEME	テーマ (ホバーでプレビュー)
+TIP_FONT	文字サイズ (ホバーでプレビュー)
+TIP_LANG	表示言語 (ホバーでプレビュー)
+TIP_OPEN_FOLDER	音楽フォルダを開く (Ctrl+O)\nフォルダや音声ファイルのドロップにも対応しています
+TIP_PALETTE	コマンドパレット (Ctrl+P)\n操作・設定・ショートカットを検索
+TIP_HELP	クイックガイド & ショートカット (F1 / ?)
+TIP_FILTER	曲を検索 (Ctrl+F / /)\nあいまい検索・tag:値・"フレーズ"・-除外 に対応
+
+# Command Palette & Actions
+PAL_TITLE	コマンドパレット
+CMD_OPEN_FOLDER	音楽フォルダを開く...
+CMD_RESCAN	音楽フォルダを再スキャン
+CMD_FOCUS_FILTER	曲を検索
+CMD_PLAY_PAUSE	再生 / 一時停止
+CMD_SEEK_BACK10	10秒戻る
+CMD_SEEK_FWD10	10秒進む
+CMD_SEEK_BACK5	5秒戻る
+CMD_SEEK_FWD5	5秒進む
+CMD_JUMP_START	曲の先頭へ移動 (0%)
+CMD_NEXT_TRACK	次の曲へ
+CMD_PREV_TRACK	前の曲へ / 先頭から再生
+CMD_CROP_IN	トリム開始位置を設定 (In)
+CMD_CROP_OUT	トリム終了位置を設定 (Out)
+CMD_CROP_AUTO	無音部分を自動トリム
+CMD_CROP_CLEAR	曲のトリムを解除
+CMD_PL_CLEAR	プレイリストをクリア
+CMD_PRUNE_MISSING	見つからない曲を削除
+CMD_SORT_ADDED	追加日順で並べ替え
+CMD_SORT_MOD	更新日順で並べ替え
+CMD_SORT_NAME	ファイル名順で並べ替え
+CMD_SORT_TAG_NAME	曲名 (タグ) 順で並べ替え
+CMD_SORT_LEN	再生時間順で並べ替え
+CMD_SORT_ARTIST	アーティスト順で並べ替え
+CMD_SORT_ALBUM	アルバム順で並べ替え
+CMD_SORT_TITLE	タイトル順で並べ替え
+CMD_SORT_GENRE	ジャンル順で並べ替え
+CMD_SORT_YEAR	年順で並べ替え
+CMD_OPEN_SOUNDFONTS	MIDI サウンドフォント / 音源設定...
+CMD_ADD_SOUNDFONT	MIDI サウンドフォントを追加 (.sf2 / .sf3)...
+CMD_OPEN_HELP	クイックガイド & ショートカット
+CMD_OPEN_UPDATER	アップデートの確認 / 設定
+
+# Command Palette Settings
+SET_VOLUME	設定: 音量
+SET_MUTE	設定: ミュート
+SET_SHUFFLE	設定: シャッフル再生
+SET_REPEAT	設定: リピートモード
+SET_NORM	設定: ラウドネス正規化
+SET_AUTOPLAY	設定: 起動時に自動再生
+SET_THEME	設定: テーマ
+SET_FONT	設定: 文字サイズ
+SET_PROFILE	設定: 表示列プリセット
+SET_LANG	設定: 表示言語
+
+# Palette Categories
+CAT_AUDIO	音声
+CAT_PLAYBACK	再生
+CAT_APPEARANCE	外観
+CAT_COLUMNS	表示列
+
+# Modals Common
+BTN_DONE	完了
+BTN_CLOSE	閉じる
+BTN_CANCEL	キャンセル
+BTN_OPEN	開く
+BTN_UP	上へ
+BTN_BROWSE	参照...
+
+# Folder Picker Modal
+MODAL_FOLDER_TITLE	音楽フォルダを開く
+MODAL_FOLDER_OPEN_HERE	このフォルダを開く
+
+# SoundFonts Modal
+MODAL_SF_TITLE	MIDI サウンドフォント
+MODAL_SF_DEFAULT_LBL	デフォルト音源
+MODAL_SF_TRACK_LBL	このMIDI曲の音源
+MODAL_SF_ADD	.sf2 / .sf3 を追加...
+MODAL_SF_EMPTY	.sf2 / .sf3 が見つかりません — 内蔵 OPL3 FM 音源を使用します。
+MODAL_SF_NO_MATCH	"%s" に一致するサウンドフォントがありません。
+MODAL_SF_PICKER_TITLE	MIDI サウンドフォントを追加 (.sf2 / .sf3)
+MODAL_SF_SEARCH	検索:
+
+# Updater Modal
+MODAL_UPD_TITLE	ソフトウェアアップデート
+MODAL_UPD_CHECK	今すぐ確認
+MODAL_UPD_DOWNLOAD	アップデートをダウンロード
+MODAL_UPD_RESTART	再起動して適用
+MODAL_UPD_UP_TO_DATE	最新バージョンです。
+
+# Quick Guide / Help Modal
+HELP_TITLE	クイックガイド
+HELP_SEC_PLAYBACK	再生操作
+HELP_SEC_LIBRARY	ライブラリ & プレイリスト
+HELP_SEC_DROP	ドラッグ & ドロップ
+HELP_SEC_CROP	トリム・タグ・MIDI
+HELP_SEC_GENERAL	クイックアクセス
+HELP_PLAY_PAUSE	再生 / 一時停止
+HELP_SEEK5	5秒シーク (J / L で10秒)
+HELP_PREV_NEXT	次 / 前の曲へ
+HELP_VOLUME	音量調整 (M でミュート)
+HELP_REPEAT_SHUFFLE	リピート切替 / シャッフル
+HELP_FILTER	曲やサウンドフォントを検索
+HELP_GUTTER_ADD	クリック・ドラッグで再生リストへ追加
+HELP_REORDER	ドラッグでプレイリストを並べ替え
+HELP_REMOVE	再生リストや追加済みの曲を削除
+HELP_UNDO	操作を元に戻す / やり直し
+HELP_DROP_LIB	ライブラリにフォルダをドロップで切替
+HELP_DROP_PL	プレイリストにフォルダや曲をドロップで追加
+HELP_DROP_SF	.sf2 / .sf3 をドロップでサウンドフォント追加
+HELP_TIP_HOVER	シークバーにカーソルで波形とトリムを表示
+HELP_TIP_IO	I / O キーで開始・終了位置を非破壊トリム
+HELP_TIP_HDR	列見出しを右クリックでタグ列を表示切替
+HELP_TIP_MIDI	MIDI曲の再生中は下部に音源選択を表示
+HELP_OPEN_FOLDER	音楽フォルダを開く
+HELP_PALETTE	コマンドパレット (全操作・設定)
+HELP_HELP	このガイドを表示 / 閉じる
+HELP_FOOT_HINT	F1・?・Esc キーで閉じます
+HELP_GOT_IT	閉じる

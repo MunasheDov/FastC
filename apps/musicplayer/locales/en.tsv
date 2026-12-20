@@ -1,0 +1,180 @@
+@lang_code	en
+@lang_name	English
+
+# App / Window
+APP_TITLE	Music Player
+OFFLINE_MSG	Media service unavailable
+
+# Library & Playlist Headers
+LIB_TITLE	Music
+LIB_SCANNING	scanning...
+LIB_MISSING_SUFFIX	missing
+PL_TITLE	Playlist
+PL_EMPTY_HINT	Click → or drag songs/folders here
+LIB_EMPTY_HINT	Open a folder or drop audio files here
+BTN_CLEAR	Clear
+BTN_RESCAN	Rescan
+BTN_REMOVE_MISSING	Remove Missing
+MISSING_TAG	missing
+COL_TRACK	Track
+
+# Column Names
+COL_FILENAME	Filename
+COL_NAME	Name
+COL_TITLE	Title
+COL_ARTIST	Artist
+COL_ALBUM	Album
+COL_GENRE	Genre
+COL_YEAR	Year
+COL_LENGTH	Length
+COL_ADDED	Added
+COL_MODIFIED	Modified
+
+# Column Profiles
+PROF_MINIMAL	Minimal
+PROF_ARTIST	Artist
+PROF_ALBUM	Album
+PROF_FULL	Full Tags
+PROF_CUSTOM	Custom
+
+# Themes
+THEME_SLATE_DARK	Slate Dark
+THEME_PAPER_LIGHT	Paper Light
+THEME_MIDNIGHT	Midnight
+THEME_HIGH_CONTRAST	High Contrast
+
+# Repeat Modes
+REPEAT_OFF	Off
+REPEAT_ALL	Repeat All
+REPEAT_ONE	Repeat One
+
+# Transport Bar
+BTN_CLEAR_CROP	Clear Crop
+BTN_NORM	Norm
+TIP_TO_START	Jump to start (0)
+TIP_BACK5	Seek backward 5s (Left)
+TIP_PLAY_PAUSE	Play / Pause (Space / K)
+TIP_FWD5	Seek forward 5s (Right)
+TIP_TO_END	Next track
+TIP_LOOP	Repeat mode
+TIP_SHUFFLE	Shuffle playback
+TIP_NORM	Loudness normalization
+TIP_MUTE	Mute / Unmute (M)
+TIP_THEME	Theme (hover to preview)
+TIP_FONT	Font size (hover to preview)
+TIP_LANG	Language (hover to preview)
+TIP_OPEN_FOLDER	Open music folder (Ctrl+O)\nYou can also drop folders or audio files onto the window
+TIP_PALETTE	Command Palette (Ctrl+P)\nActions, settings, and shortcuts
+TIP_HELP	Quick Guide & Shortcuts (F1 / ?)
+TIP_FILTER	Filter tracks (Ctrl+F or /)\nSupports fuzzy search, tag:value, "phrases", and -exclude
+
+# Command Palette & Actions
+PAL_TITLE	Command Palette
+CMD_OPEN_FOLDER	Open Music Folder...
+CMD_RESCAN	Rescan Music Folder
+CMD_FOCUS_FILTER	Filter Tracks
+CMD_PLAY_PAUSE	Play / Pause
+CMD_SEEK_BACK10	Seek Backward 10s
+CMD_SEEK_FWD10	Seek Forward 10s
+CMD_SEEK_BACK5	Seek Backward 5s
+CMD_SEEK_FWD5	Seek Forward 5s
+CMD_JUMP_START	Jump to Track Start (0%)
+CMD_NEXT_TRACK	Next Track
+CMD_PREV_TRACK	Previous / Restart Track
+CMD_CROP_IN	Set Crop Start (In)
+CMD_CROP_OUT	Set Crop End (Out)
+CMD_CROP_AUTO	Auto-Crop Deadspace
+CMD_CROP_CLEAR	Clear Song Crop
+CMD_PL_CLEAR	Clear Playlist
+CMD_PRUNE_MISSING	Remove Missing Tracks
+CMD_SORT_ADDED	Sort by Recently Added
+CMD_SORT_MOD	Sort by Modified Date
+CMD_SORT_NAME	Sort by Filename
+CMD_SORT_TAG_NAME	Sort by Name (Tag)
+CMD_SORT_LEN	Sort by Length
+CMD_SORT_ARTIST	Sort by Artist / Author
+CMD_SORT_ALBUM	Sort by Album
+CMD_SORT_TITLE	Sort by Title
+CMD_SORT_GENRE	Sort by Genre
+CMD_SORT_YEAR	Sort by Year
+CMD_OPEN_SOUNDFONTS	MIDI SoundFonts / Synth Settings...
+CMD_ADD_SOUNDFONT	Add MIDI SoundFont File (.sf2 / .sf3)...
+CMD_OPEN_HELP	Quick Guide & Shortcuts
+CMD_OPEN_UPDATER	Check for Updates / Settings
+
+# Command Palette Settings
+SET_VOLUME	Setting: Volume
+SET_MUTE	Setting: Mute Audio
+SET_SHUFFLE	Setting: Shuffle Playback
+SET_REPEAT	Setting: Repeat Mode
+SET_NORM	Setting: Loudness Normalize
+SET_AUTOPLAY	Setting: Auto-Play on Launch
+SET_THEME	Setting: Theme
+SET_FONT	Setting: Font Size
+SET_PROFILE	Setting: Column Profile
+SET_LANG	Setting: Language
+
+# Palette Categories
+CAT_AUDIO	Audio
+CAT_PLAYBACK	Playback
+CAT_APPEARANCE	Appearance
+CAT_COLUMNS	Columns
+
+# Modals Common
+BTN_DONE	Done
+BTN_CLOSE	Close
+BTN_CANCEL	Cancel
+BTN_OPEN	Open
+BTN_UP	Up
+BTN_BROWSE	Browse...
+
+# Folder Picker Modal
+MODAL_FOLDER_TITLE	Open Music Folder
+MODAL_FOLDER_OPEN_HERE	Open This Folder
+
+# SoundFonts Modal
+MODAL_SF_TITLE	MIDI SoundFonts
+MODAL_SF_DEFAULT_LBL	Global Default
+MODAL_SF_TRACK_LBL	This MIDI Track
+MODAL_SF_ADD	Add .sf2 / .sf3...
+MODAL_SF_EMPTY	No .sf2 / .sf3 files found yet — using built-in OPL3 FM synth.
+MODAL_SF_NO_MATCH	No SoundFonts match "%s".
+MODAL_SF_PICKER_TITLE	Add MIDI SoundFont (.sf2 / .sf3)
+MODAL_SF_SEARCH	Search:
+
+# Updater Modal
+MODAL_UPD_TITLE	Software Update
+MODAL_UPD_CHECK	Check Now
+MODAL_UPD_DOWNLOAD	Download Update
+MODAL_UPD_RESTART	Restart & Apply
+MODAL_UPD_UP_TO_DATE	You are on the latest signed release.
+
+# Quick Guide / Help Modal
+HELP_TITLE	Quick Guide
+HELP_SEC_PLAYBACK	PLAYBACK
+HELP_SEC_LIBRARY	LIBRARY & PLAYLIST
+HELP_SEC_DROP	DRAG & DROP
+HELP_SEC_CROP	TRIMS, TAGS & MIDI
+HELP_SEC_GENERAL	QUICK ACCESS
+HELP_PLAY_PAUSE	Play or pause
+HELP_SEEK5	Seek 5s  (J / L for 10s)
+HELP_PREV_NEXT	Next or previous track
+HELP_VOLUME	Volume  (M to mute)
+HELP_REPEAT_SHUFFLE	Repeat mode  /  Shuffle
+HELP_FILTER	Search songs or SoundFonts
+HELP_GUTTER_ADD	Click or drag to queue
+HELP_REORDER	Reorder Playlist tracks
+HELP_REMOVE	Remove queued or added item
+HELP_UNDO	Undo or redo any edit
+HELP_DROP_LIB	Drop a folder on Library to switch dirs
+HELP_DROP_PL	Drop a folder or songs on Playlist to queue
+HELP_DROP_SF	Drop .sf2 / .sf3 anywhere to add SoundFont
+HELP_TIP_HOVER	Hover scrubber for waveform & trim handles
+HELP_TIP_IO	Press I / O to trim start & end (non-destructive)
+HELP_TIP_HDR	Right-click headers to toggle tag columns
+HELP_TIP_MIDI	MIDI tracks show a SoundFont picker below
+HELP_OPEN_FOLDER	Open music folder
+HELP_PALETTE	Command Palette (all actions)
+HELP_HELP	Toggle this guide
+HELP_FOOT_HINT	Press F1, ?, or Esc to close
+HELP_GOT_IT	Got it
