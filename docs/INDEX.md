@@ -11,7 +11,7 @@
 
 ## Background, not runtime contracts
 
-- Design: [Host/Guest](HOST_GUEST.md), [module milestone](HOST_MODULE_MILESTONE.md), [hot reload](HOT_RELOAD_ARCHITECTURE.md), [reload discipline](RELOAD_DISCIPLINE.md), [reload remedies](RELOAD_REMEDIES.md).
+- Design: [module milestone](HOST_MODULE_MILESTONE.md), [hot reload](HOT_RELOAD_ARCHITECTURE.md).
 - UI: [hashless identity](HASHLESS_IMGUI.md), [Guest API plan](GUEST_API_PLAN.md), [ManagerC design](UI_DESIGN_SYNTHESIS.md).
-- Reviews: [MusicPlayer](MUSICPLAYER_AAR.md), [compatibility](COMPATIBILITY_AUDIT.md), [testing and CI](TESTING_AND_CI_AUDIT.md), [updater research](AUTO_UPDATER_RESEARCH.md).
+- Research: [updater research](AUTO_UPDATER_RESEARCH.md).
 - Pilots: [agent iteration](AGENT_PILOT.md), [ManagerC](MANAGERC_PILOT.md).

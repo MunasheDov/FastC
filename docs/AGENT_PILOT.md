@@ -10,7 +10,7 @@ Next experiment: give matched tasks to old/new onboarding cohorts, preconfigure 
 
 ## FastC pilot 1 — can a bounded worker iterate quickly?
 
-[Run rows, in launch order](agent_pilot/runs.csv) · [frozen scenarios](../scripts/agent_pilot.py) · revision 826c53a with verification docs/gates pending. Serial fresh subagents, no parent repairs or trial merges. `qwen4` and `invalid/qwen4` were rejected before dispatch; substituted gpt-5.6-luna with approval. No model size or price assumptions. Earlier Gemini audit in TODO and subagent notes in MUSICPLAYER_AAR are qualitative; test_timings.tsv is not an agent log.
+[Run rows, in launch order](agent_pilot/runs.csv) · [frozen scenarios](../scripts/agent_pilot.py) · revision 826c53a with verification docs/gates pending. Serial fresh subagents, no parent repairs or trial merges. `qwen4` and `invalid/qwen4` were rejected before dispatch; substituted gpt-5.6-luna with approval. No model size or price assumptions. Earlier Gemini audit in TODO and subagent notes are qualitative; test_timings.tsv is not an agent log.
 
 |Arm|Accepted|Worker seconds incl failures|Seconds per accepted|Median first post-edit check|
 |---|---:|---:|---:|---:|

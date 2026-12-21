@@ -4,7 +4,7 @@
 /*
  * Host<->Guest IPC protocol (socketpair, framed messages).
  * Frame: { u32 type; u32 len; u8 payload[len] } len<=16MB, little-endian host.
- * See docs/HOST_GUEST.md. Message ids are append-only.
+ * Message ids are append-only.
  */
 
 #include "plugin_api.h"
