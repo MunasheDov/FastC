@@ -1,4 +1,6 @@
-# C test harnesses (built into build/) and CTest suite registration.
+# C test harnesses (built into <build>/tests) and CTest suite registration.
+
+set(FASTC_TEST_OUT_DIR "${CMAKE_BINARY_DIR}/tests")
 
 function(fastc_add_c_test target_name)
     cmake_parse_arguments(ARG "" "" "SRCS;LIBS;COMPILE_OPTS;LINK_OPTS" ${ARGN})
@@ -10,7 +12,7 @@ function(fastc_add_c_test target_name)
     target_link_options(${target_name} PRIVATE -Wl,--gc-sections ${ARG_LINK_OPTS})
     target_link_libraries(${target_name} PRIVATE ${ARG_LIBS} fc_host_core)
     set_target_properties(${target_name} PROPERTIES
-        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_SOURCE_DIR}/build"
+        RUNTIME_OUTPUT_DIRECTORY "${FASTC_TEST_OUT_DIR}"
     )
 endfunction()
 
@@ -183,26 +185,26 @@ fastc_register_test(gate:perf
 )
 
 # Unit tests
-fastc_register_test(test-ui         COMMAND "${CMAKE_SOURCE_DIR}/build/ui-test"            LABELS unit)
-fastc_register_test(test-media-queries COMMAND "${CMAKE_SOURCE_DIR}/build/media-queries-test" LABELS unit)
-fastc_register_test(test-widgets    COMMAND "${CMAKE_SOURCE_DIR}/build/widgets-test"       LABELS unit)
-fastc_register_test(test-sw-render  COMMAND "${CMAKE_SOURCE_DIR}/build/sw-render-test"     LABELS unit)
-fastc_register_test(test-scratch    COMMAND "${CMAKE_SOURCE_DIR}/build/scratch-test"       LABELS unit)
-fastc_register_test(test-treemap    COMMAND "${CMAKE_SOURCE_DIR}/build/treemap-test"       LABELS unit)
-fastc_register_test(test-decisions  COMMAND "${CMAKE_SOURCE_DIR}/build/decisions-test" .   LABELS unit)
-fastc_register_test(test-schema     COMMAND "${CMAKE_SOURCE_DIR}/build/schema-test"        LABELS unit)
-fastc_register_test(test-render     COMMAND "${CMAKE_SOURCE_DIR}/build/guest-render-test"  LABELS unit)
-fastc_register_test(test-prof       COMMAND "${CMAKE_SOURCE_DIR}/build/prof-test" "${CMAKE_SOURCE_DIR}/bin/prof_dump" LABELS unit)
-fastc_register_test(test-recovery-c COMMAND "${CMAKE_SOURCE_DIR}/build/recovery-fault-test" LABELS unit)
+fastc_register_test(test-ui         COMMAND "$<TARGET_FILE:ui-test>"            LABELS unit)
+fastc_register_test(test-media-queries COMMAND "$<TARGET_FILE:media-queries-test>" LABELS unit)
+fastc_register_test(test-widgets    COMMAND "$<TARGET_FILE:widgets-test>"       LABELS unit)
+fastc_register_test(test-sw-render  COMMAND "$<TARGET_FILE:sw-render-test>"     LABELS unit)
+fastc_register_test(test-scratch    COMMAND "$<TARGET_FILE:scratch-test>"       LABELS unit)
+fastc_register_test(test-treemap    COMMAND "$<TARGET_FILE:treemap-test>"       LABELS unit)
+fastc_register_test(test-decisions  COMMAND "$<TARGET_FILE:decisions-test>" .   LABELS unit)
+fastc_register_test(test-schema     COMMAND "$<TARGET_FILE:schema-test>"        LABELS unit)
+fastc_register_test(test-render     COMMAND "$<TARGET_FILE:guest-render-test>"  LABELS unit)
+fastc_register_test(test-prof       COMMAND "$<TARGET_FILE:prof-test>" "${CMAKE_SOURCE_DIR}/bin/prof_dump" LABELS unit)
+fastc_register_test(test-recovery-c COMMAND "$<TARGET_FILE:recovery-fault-test>" LABELS unit)
 
 fastc_register_test(test-modules
     COMMAND sh -ec "
-        ./build/module-probe
-        FASTC_PROBE_DEMO=1 timeout 10 ./build/module-probe
-        FASTC_PROBE_DEMO=1 FASTC_BOUNDS_OBJECT=\"${FASTC_TCC_DIR}/bcheck.o\" FASTC_BACKTRACE_OBJECT=\"${FASTC_TCC_DIR}/bt-exe.o\" timeout 10 ./build/module-probe --bounds
-        FASTC_BOUNDS_OBJECT=\"${FASTC_TCC_DIR}/bcheck.o\" FASTC_BACKTRACE_OBJECT=\"${FASTC_TCC_DIR}/bt-exe.o\" ./build/module-probe --bounds
-        rc=0; FASTC_BOUNDS_OBJECT=\"${FASTC_TCC_DIR}/bcheck.o\" FASTC_BACKTRACE_OBJECT=\"${FASTC_TCC_DIR}/bt-exe.o\" FASTC_PROBE_FAULT=stack ./build/module-probe --bounds || rc=\$?; test \$rc -eq 75
-        rc=0; FASTC_BOUNDS_OBJECT=\"${FASTC_TCC_DIR}/bcheck.o\" FASTC_BACKTRACE_OBJECT=\"${FASTC_TCC_DIR}/bt-exe.o\" FASTC_PROBE_FAULT=state ./build/module-probe --bounds || rc=\$?; test \$rc -eq 75
+        ${FASTC_TEST_OUT_DIR}/module-probe
+        FASTC_PROBE_DEMO=1 timeout 10 ${FASTC_TEST_OUT_DIR}/module-probe
+        FASTC_PROBE_DEMO=1 FASTC_BOUNDS_OBJECT=\"${FASTC_TCC_DIR}/bcheck.o\" FASTC_BACKTRACE_OBJECT=\"${FASTC_TCC_DIR}/bt-exe.o\" timeout 10 ${FASTC_TEST_OUT_DIR}/module-probe --bounds
+        FASTC_BOUNDS_OBJECT=\"${FASTC_TCC_DIR}/bcheck.o\" FASTC_BACKTRACE_OBJECT=\"${FASTC_TCC_DIR}/bt-exe.o\" ${FASTC_TEST_OUT_DIR}/module-probe --bounds
+        rc=0; FASTC_BOUNDS_OBJECT=\"${FASTC_TCC_DIR}/bcheck.o\" FASTC_BACKTRACE_OBJECT=\"${FASTC_TCC_DIR}/bt-exe.o\" FASTC_PROBE_FAULT=stack ${FASTC_TEST_OUT_DIR}/module-probe --bounds || rc=\$?; test \$rc -eq 75
+        rc=0; FASTC_BOUNDS_OBJECT=\"${FASTC_TCC_DIR}/bcheck.o\" FASTC_BACKTRACE_OBJECT=\"${FASTC_TCC_DIR}/bt-exe.o\" FASTC_PROBE_FAULT=state ${FASTC_TEST_OUT_DIR}/module-probe --bounds || rc=\$?; test \$rc -eq 75
     "
     LABELS unit
 )

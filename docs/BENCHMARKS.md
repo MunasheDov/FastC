@@ -3,11 +3,11 @@ INFOAPP & LIVE-C PLATFORM BENCHMARKS
 
 ### Direct library queries (Linux, native preset)
 
-`make check-library` rebuilds and runs 18 filter/sort cases against production logic on five immutable tracks with fresh result storage. No Host, device, scan or pipe. Incremental command: 29 ms; `build/library-test --bench`: 9.79 µs per matrix over 10,000 rotations. Four repeated UI filter sequences moved to this layer. Real parsing, input, rendering and sort interactions remain in the tags shard. One before/after shard pair (12.81 s / 12.42 s) does not establish a suite speedup.
+`make check-library` rebuilds and runs 18 filter/sort cases against production logic on five immutable tracks with fresh result storage. No Host, device, scan or pipe. Incremental command: 29 ms; `build/native/tests/library-test --bench`: 9.79 µs per matrix over 10,000 rotations. Four repeated UI filter sequences moved to this layer. Real parsing, input, rendering and sort interactions remain in the tags shard. One before/after shard pair (12.81 s / 12.42 s) does not establish a suite speedup.
 
 ### Direct metadata parsing (Linux, native preset)
 
-`build/metadata-test` parses byte-exact in-memory MP3 (ID3v2.3/v2.4 + ID3v1), FLAC Vorbis, Ogg Vorbis and WAV INFO fixtures, plus every truncated prefix and null/zero inputs, into fresh caller-owned `MediaCodecTags`: no Host, files, decoder allocations or pipes. CTest registration `test-musicplayer-metadata` (label `unit`) runs in under 10 ms; `build/metadata-test --bench`: 4.9 µs per matrix over 10,000 runs. The Python tags shard still exercises real files, scanning, UI interaction and decoder paths; this is additive coverage, not a whole-suite speedup claim.
+`build/native/tests/metadata-test` parses byte-exact in-memory MP3 (ID3v2.3/v2.4 + ID3v1), FLAC Vorbis, Ogg Vorbis and WAV INFO fixtures, plus every truncated prefix and null/zero inputs, into fresh caller-owned `MediaCodecTags`: no Host, files, decoder allocations or pipes. CTest registration `test-musicplayer-metadata` (label `unit`) runs in under 10 ms; `build/native/tests/metadata-test --bench`: 4.9 µs per matrix over 10,000 runs. The Python tags shard still exercises real files, scanning, UI interaction and decoder paths; this is additive coverage, not a whole-suite speedup claim.
 
 ### Verification tiers (Linux, native preset, warm build)
 

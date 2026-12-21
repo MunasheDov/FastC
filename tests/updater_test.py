@@ -15,7 +15,7 @@ import urllib.request
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 FC_RELEASE = ROOT / "bin/fc_release"
 FC_SERVER = ROOT / "bin/fc_update_server"
-UPD_HARNESS = ROOT / "build/updater-test"
+UPD_HARNESS = ROOT / "build/native/tests/updater-test"
 
 
 def run(cmd, env=None, check=True):

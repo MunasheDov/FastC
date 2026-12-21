@@ -134,7 +134,7 @@ test-plugins: fastc
 .PHONY: check-library
 check-library: $(NATIVE_DIR)/build.ninja
 	cmake --build $(NATIVE_DIR) --target library-test
-	./build/library-test
+	./$(NATIVE_DIR)/tests/library-test
 
 test-musicplayer: fastc
 	cmake --build $(NATIVE_DIR) --target check_player_inputs
