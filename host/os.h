@@ -319,6 +319,8 @@ b32    os_dir_next(OsDir *dir, char *name_out, usize name_cap, b32 *out_is_dir);
  * Linux: single dirfd-relative statx/fstatat). Skips "." and "..". */
 b32    os_dir_next_stat(OsDir *dir, char *name_out, usize name_cap, OsStat *out_stat);
 void   os_dir_close(OsDir *dir);
+b32    os_temp_dir_create(const char *name, char *out, usize cap);
+b32    os_dir_remove_tree(const char *path);
 
 /* --- Synchronization & Threads (Linux: pthreads | Win32: SRWLOCK/CONDITION_VARIABLE/CreateThread) --- */
 OsMutex   *os_mutex_create(void);
@@ -457,6 +459,7 @@ b32   os_ipc_write_all(i32 fd, const void *buf, usize len);
 b32   os_ipc_read_all(i32 fd, void *buf, usize len);
 b32   os_ipc_write_deadline(i32 fd, const void *buf, usize len, u64 deadline_ns);
 b32   os_ipc_read_deadline(i32 fd, void *buf, usize len, u64 deadline_ns);
+isize os_ipc_read_some_deadline(i32 fd, void *buf, usize cap, u64 deadline_ns);
 b32   os_ipc_poll_readable(i32 fd, i32 timeout_ms);
 void  os_ipc_shutdown(i32 fd);
 
@@ -467,9 +470,18 @@ i64   os_spawn_guest(const char *exe_path, const char *app_dir,
  * failure returns -1 with an exact human-readable error message in err_buf. */
 i64   os_spawn_detached(const char *exe_path, const char *const *argv,
                         char *err_buf, usize err_cap);
+/* Spawn a direct child (new process group). Optional socket-pair stdio: when
+ * out_stdin_fd/out_stdout_fd are non-NULL, writes to *out_stdin_fd reach the
+ * child's stdin and *out_stdout_fd reads its stdout; otherwise stdio is inherited.
+ * env_kv is NULL or a NULL-terminated {"KEY=VAL", ...} list overriding the env. */
+i64   os_child_spawn(const char *const *argv, const char *const *env_kv,
+                     i32 *out_stdin_fd, i32 *out_stdout_fd,
+                     char *err_buf, usize err_cap);
 b32   os_child_try_reap(i64 pid, i32 *out_status);
 b32   os_child_wait(i64 pid, i32 *out_status);
 void  os_child_terminate(i64 pid, b32 force_kill);
+void  os_child_terminate_group(i64 pid, b32 force_kill);
+b32   os_child_status_ok(i32 status);
 void  os_reap_orphan_children(void);
 
 typedef struct {

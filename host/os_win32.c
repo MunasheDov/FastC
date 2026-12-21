@@ -925,6 +925,126 @@ void os_dir_close(OsDir *dir) {
     os_mem_free(dir);
 }
 
+b32 os_temp_dir_create(const char *name, char *out, usize cap) {
+    if (!out || cap == 0) return 0;
+    out[0] = '\0';
+    wchar_t temp_w[OS_PATH_MAX];
+    DWORD temp_len = GetTempPathW(OS_PATH_MAX, temp_w);
+    if (temp_len == 0 || temp_len >= OS_PATH_MAX) return 0;
+    char base[OS_PATH_MAX];
+    if (!win_wide_to_utf8(temp_w, base, sizeof(base))) return 0;
+    win_norm_slashes(base);
+    usize base_len = cstr_len(base);
+    while (base_len > 1 && base[base_len - 1] == '/') base[--base_len] = '\0';
+    char label[48];
+    usize label_len = 0;
+    const char *source = (name && name[0]) ? name : "fastc";
+    for (usize i = 0; source[i] && i < 32 && label_len + 1 < sizeof(label); ++i) {
+        u8 c = (u8)source[i];
+        if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+            c == '-' || c == '_') {
+            label[label_len++] = (char)c;
+        }
+    }
+    if (label_len == 0) {
+        s8_copy_z(s8_lit("fastc"), label, sizeof(label));
+    } else {
+        label[label_len] = '\0';
+    }
+    for (i32 attempt = 0; attempt < 32; ++attempt) {
+        u8 rnd_bytes[8];
+        if (!os_random_bytes(rnd_bytes, sizeof(rnd_bytes))) return 0;
+        u64 rnd = 0;
+        MemoryCopy(&rnd, rnd_bytes, sizeof(rnd));
+        usize len = cstr_fmt(out, cap, "%s/%s-%016llx", base, label, rnd);
+        if (len >= cap) return 0;
+        wchar_t wpath[OS_PATH_MAX];
+        if (!utf8_to_wide_long(out, wpath, OS_PATH_MAX)) return 0;
+        if (CreateDirectoryW(wpath, NULL)) return 1;
+        if (GetLastError() != ERROR_ALREADY_EXISTS) return 0;
+    }
+    out[0] = '\0';
+    return 0;
+}
+
+b32 os_dir_remove_tree(const char *path) {
+    if (!path || !path[0]) return 0;
+    OsStat st;
+    if (!os_lstat(path, &st)) return 1;
+    wchar_t check_w[OS_PATH_MAX];
+    if (!utf8_to_wide_long(path, check_w, OS_PATH_MAX)) return 0;
+    if (!st.is_dir || st.is_symlink) return win32_delete_file_retry(check_w) ? 1 : 0;
+    enum { DEPTH_MAX = 64, ENTRY_MAX = 100000 };
+    typedef struct {
+        char path[OS_PATH_MAX];
+        OsDir *dir;
+    } RemoveFrame;
+    RemoveFrame *stack = (RemoveFrame *)os_mem_alloc(sizeof(RemoveFrame) * DEPTH_MAX);
+    if (!stack) return 0;
+    if (cstr_fmt(stack[0].path, sizeof(stack[0].path), "%s", path) >= sizeof(stack[0].path)) {
+        os_mem_free(stack);
+        return 0;
+    }
+    stack[0].dir = os_dir_open(path);
+    if (!stack[0].dir) {
+        os_mem_free(stack);
+        return 0;
+    }
+    usize depth = 1;
+    usize entries = 0;
+    b32 ok = 1;
+    while (depth > 0) {
+        RemoveFrame *frame = &stack[depth - 1];
+        char name[256];
+        OsStat entry;
+        b32 descended = 0;
+        while (frame->dir && entries < ENTRY_MAX &&
+               os_dir_next_stat(frame->dir, name, sizeof(name), &entry)) {
+            entries++;
+            char child[OS_PATH_MAX];
+            usize len = cstr_fmt(child, sizeof(child), "%s/%s", frame->path, name);
+            if (len >= sizeof(child)) {
+                ok = 0;
+                continue;
+            }
+            if (entry.is_dir && !entry.is_symlink) {
+                if (depth >= DEPTH_MAX) {
+                    ok = 0;
+                    continue;
+                }
+                OsDir *child_dir = os_dir_open(child);
+                if (!child_dir) {
+                    ok = 0;
+                    continue;
+                }
+                s8_copy_z(s8_from_cstr(child), stack[depth].path, sizeof(stack[depth].path));
+                stack[depth].dir = child_dir;
+                depth++;
+                descended = 1;
+                break;
+            }
+            wchar_t child_w[OS_PATH_MAX];
+            if (!utf8_to_wide_long(child, child_w, OS_PATH_MAX) ||
+                !win32_delete_file_retry(child_w)) {
+                ok = 0;
+            }
+        }
+        if (descended) continue;
+        if (frame->dir) {
+            os_dir_close(frame->dir);
+            frame->dir = NULL;
+        }
+        wchar_t dir_w[OS_PATH_MAX];
+        if (!utf8_to_wide_long(frame->path, dir_w, OS_PATH_MAX) ||
+            !RemoveDirectoryW(dir_w)) {
+            ok = 0;
+        }
+        depth--;
+    }
+    os_mem_free(stack);
+    return ok;
+}
+
 /* ---- Synchronization & Threads ---- */
 struct OsMutex {
     SRWLOCK lock;
@@ -1439,6 +1559,35 @@ i64 os_spawn_detached(const char *exe_path, const char *const *argv,
     CloseHandle(pi.hThread);
     CloseHandle(pi.hProcess);
     return pid;
+}
+
+/* Piped child-process primitives are only used by the native POSIX test harness. */
+i64 os_child_spawn(const char *const *argv, const char *const *env_kv,
+                   i32 *out_stdin_fd, i32 *out_stdout_fd,
+                   char *err_buf, usize err_cap) {
+    (void)argv;
+    (void)env_kv;
+    if (out_stdin_fd) *out_stdin_fd = -1;
+    if (out_stdout_fd) *out_stdout_fd = -1;
+    if (err_buf && err_cap > 0) cstr_fmt(err_buf, err_cap, "piped child spawn unavailable on Win32");
+    return -1;
+}
+
+void os_child_terminate_group(i64 pid, b32 force_kill) {
+    (void)pid;
+    (void)force_kill;
+}
+
+b32 os_child_status_ok(i32 status) {
+    return status == 0;
+}
+
+isize os_ipc_read_some_deadline(i32 fd, void *buf, usize cap, u64 deadline_ns) {
+    (void)fd;
+    (void)buf;
+    (void)cap;
+    (void)deadline_ns;
+    return 0;
 }
 
 /* ---- HTTP/HTTPS Client (Dynamic WinHTTP — zero static deps, Schannel TLS + system proxy) ---- */

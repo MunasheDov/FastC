@@ -87,22 +87,29 @@ add_executable(fc_scenarios
 target_include_directories(fc_scenarios PRIVATE
     "${CMAKE_SOURCE_DIR}/tests/native"
     "${CMAKE_SOURCE_DIR}/include"
+    "${CMAKE_SOURCE_DIR}/host"
 )
 target_compile_options(fc_scenarios PRIVATE ${FASTC_BASE_FLAGS})
 add_executable(fc_pcm tests/native/pcm_cli.c)
-target_include_directories(fc_pcm PRIVATE "${CMAKE_SOURCE_DIR}/include")
+target_include_directories(fc_pcm PRIVATE
+    "${CMAKE_SOURCE_DIR}/include"
+    "${CMAKE_SOURCE_DIR}/host"
+)
 target_compile_options(fc_pcm PRIVATE -O2)
-target_link_libraries(fc_pcm PRIVATE m)
+target_link_libraries(fc_pcm PRIVATE fc_host_core m)
 set_target_properties(fc_pcm PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_SOURCE_DIR}/bin")
-target_link_libraries(fc_scenarios PRIVATE m)
+target_link_libraries(fc_scenarios PRIVATE fc_host_core m)
 add_dependencies(fc_scenarios fastc fc_pcm)
 set_target_properties(fc_scenarios PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_SOURCE_DIR}/bin"
 )
 
 add_executable(fc_standalone_test tests/native/os_standalone.c tests/native/os_session.c)
-target_include_directories(fc_standalone_test PRIVATE "${CMAKE_SOURCE_DIR}/include")
-target_link_libraries(fc_standalone_test PRIVATE m)
+target_include_directories(fc_standalone_test PRIVATE
+    "${CMAKE_SOURCE_DIR}/include"
+    "${CMAKE_SOURCE_DIR}/host"
+)
+target_link_libraries(fc_standalone_test PRIVATE fc_host_core m)
 set_target_properties(fc_standalone_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_SOURCE_DIR}/bin")
 fastc_add_c_test(library-test SRCS tests/native/scenarios/library.c LIBS fc_media_clock m)
 add_custom_target(check_player_inputs DEPENDS library-test fc_scenarios fc_standalone_test app_musicplayer fc_pcm fastc)

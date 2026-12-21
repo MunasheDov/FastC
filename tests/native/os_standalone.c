@@ -1,21 +1,14 @@
-#define _POSIX_C_SOURCE 200809L
 #include "test_api.h"
-#include <poll.h>
-#include <signal.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-#include <sys/stat.h>
-#include <sys/wait.h>
-#include <unistd.h>
+#include "os.h"
 
-static char root[] = "/tmp/fc-player-XXXXXX";
-static char library[128], extra[128], socket_path[128], ini[128];
-static pid_t owner;
+static char root[512];
+static char library[512];
+static char extra[512];
+static char socket_path[512];
+static char ini[512];
+static i64 owner;
 
-static pid_t launch(b32 single, const char *frames, b32 forward) {
-    pid_t pid = fork();
-    if (pid) return pid;
+static i64 launch(b32 single, const char *frames, b32 forward) {
     const char *args[12] = {"bin/musicplayer", "--headless", "--dir", library};
     i32 n = 4;
     if (single) args[n++] = "--single-instance";
@@ -24,90 +17,101 @@ static pid_t launch(b32 single, const char *frames, b32 forward) {
         args[n++] = frames;
     }
     if (forward) args[n++] = extra;
-    execv(args[0], (char *const *)args);
-    _exit(127);
+    args[n] = NULL;
+    char error[256];
+    return os_child_spawn(args, NULL, NULL, NULL, error, sizeof(error));
 }
 
 static b32 run(b32 single, const char *frames, b32 forward) {
-    pid_t pid = launch(single, frames, forward);
+    i64 pid = launch(single, frames, forward);
     if (pid <= 0) return 0;
     for (i32 n = 0; n < 1000; n++) {
-        int status;
-        if (waitpid(pid, &status, WNOHANG) == pid) return WIFEXITED(status) && !WEXITSTATUS(status);
-        poll(NULL, 0, 5);
+        i32 status = 0;
+        if (os_child_try_reap(pid, &status)) return os_child_status_ok(status);
+        os_sleep_ms(5);
     }
-    kill(pid, SIGKILL);
-    waitpid(pid, NULL, 0);
+    os_child_terminate(pid, 1);
+    i32 status = 0;
+    (void)os_child_wait(pid, &status);
     return 0;
 }
 
 static b32 queued(void) {
     for (i32 i = 0; i < 200; i++) {
-        FILE *f = fopen(ini, "rb");
-        if (f) {
-            char text[16384];
-            text[fread(text, 1, sizeof text - 1, f)] = 0;
-            fclose(f);
-            if (strstr(text, "\nplay\t2\t0\t") && strstr(text, "pl\t") &&
-                strstr(text, "01_first.wav") && strstr(text, "02_second.wav")) return 1;
+        char text[16384];
+        usize length = 0;
+        b32 truncated = 0;
+        if (os_file_read_prefix(ini, text, sizeof(text) - 1, &length, &truncated)) {
+            text[length] = '\0';
+            if (cstr_find(text, "\nplay\t2\t0\t") && cstr_find(text, "pl\t") &&
+                cstr_find(text, "01_first.wav") && cstr_find(text, "02_second.wav")) {
+                return 1;
+            }
         }
-        poll(NULL, 0, 10);
+        os_sleep_ms(10);
     }
     return 0;
 }
 
 static b32 alive(void) {
-    if (owner > 0 && waitpid(owner, NULL, WNOHANG) == 0) return 1;
+    if (owner > 0 && !os_child_try_reap(owner, NULL)) return 1;
     owner = 0;
     return 0;
 }
 
 #define REQUIRE(expr) do { if (!(expr)) return #expr; } while (0)
 static const char *exercise(void) {
-    snprintf(library, sizeof library, "%s/library", root);
-    snprintf(extra, sizeof extra, "%s/extra", root);
-    snprintf(ini, sizeof ini, "%s/musicplayer/state.ini", root);
+    if (cstr_fmt(library, sizeof(library), "%s/library", root) >= sizeof(library)) return "library path";
+    if (cstr_fmt(extra, sizeof(extra), "%s/extra", root) >= sizeof(extra)) return "extra path";
+    if (cstr_fmt(ini, sizeof(ini), "%s/musicplayer/state.ini", root) >= sizeof(ini)) return "ini path";
     REQUIRE(session_wavs(library, "lib", "track"));
     REQUIRE(session_wavs(extra, "02_second", "01_first"));
-    REQUIRE(!setenv("HOME", root, 1));
-    REQUIRE(!setenv("XDG_CONFIG_HOME", root, 1));
-    REQUIRE(!setenv("XDG_CACHE_HOME", root, 1));
-    REQUIRE(!setenv("XDG_STATE_HOME", root, 1));
-    REQUIRE(!setenv("MUSICPLAYER_DIR", library, 1));
-    REQUIRE(!setenv("FASTC_NO_UPDATE_CHECK", "1", 1));
-    REQUIRE(!setenv("FASTC_AUDIO", "null", 1));
+    REQUIRE(os_env_set("HOME", root));
+    REQUIRE(os_env_set("XDG_CONFIG_HOME", root));
+    REQUIRE(os_env_set("XDG_CACHE_HOME", root));
+    REQUIRE(os_env_set("XDG_STATE_HOME", root));
+    REQUIRE(os_env_set("MUSICPLAYER_DIR", library));
+    REQUIRE(os_env_set("FASTC_NO_UPDATE_CHECK", "1"));
+    REQUIRE(os_env_set("FASTC_AUDIO", "null"));
     REQUIRE(run(0, "8", 0));
     REQUIRE(run(0, "60", 1));
     REQUIRE(queued());
-    char handoff[128];
-    snprintf(handoff, sizeof handoff, "%s/handoff", root);
-    REQUIRE(!mkdir(handoff, 0700));
-    REQUIRE(!setenv("XDG_STATE_HOME", handoff, 1));
-    snprintf(socket_path, sizeof socket_path, "%s/handoff/musicplayer/instance.sock", root);
-    snprintf(ini, sizeof ini, "%s/handoff/musicplayer/state.ini", root);
+    char handoff[512];
+    if (cstr_fmt(handoff, sizeof(handoff), "%s/handoff", root) >= sizeof(handoff)) return "handoff path";
+    REQUIRE(os_dir_ensure(handoff));
+    REQUIRE(os_env_set("XDG_STATE_HOME", handoff));
+    if (cstr_fmt(socket_path, sizeof(socket_path), "%s/handoff/musicplayer/instance.sock", root) >=
+        sizeof(socket_path)) {
+        return "socket path";
+    }
+    if (cstr_fmt(ini, sizeof(ini), "%s/handoff/musicplayer/state.ini", root) >= sizeof(ini)) {
+        return "handoff ini path";
+    }
     owner = launch(1, NULL, 0);
-    for (i32 n = 0; n < 400 && access(socket_path, F_OK) && alive(); n++) poll(NULL, 0, 5);
-    REQUIRE(alive() && !access(socket_path, F_OK));
+    for (i32 n = 0; n < 400 && !os_file_exists(socket_path) && alive(); n++) os_sleep_ms(5);
+    REQUIRE(alive() && os_file_exists(socket_path));
     REQUIRE(run(1, "2", 1));
     REQUIRE(queued() && alive());
     REQUIRE(run(1, "2", 0) && alive());
-    REQUIRE(!kill(owner, SIGKILL));
-    REQUIRE(waitpid(owner, NULL, 0) == owner);
+    os_child_terminate(owner, 1);
+    i32 status = 0;
+    REQUIRE(os_child_wait(owner, &status));
     owner = 0;
-    REQUIRE(!access(socket_path, F_OK));
+    REQUIRE(os_file_exists(socket_path));
     REQUIRE(run(1, "2", 0));
-    REQUIRE(access(socket_path, F_OK) != 0);
+    REQUIRE(!os_file_exists(socket_path));
     return NULL;
 }
 
 int main(void) {
-    if (!mkdtemp(root)) return 1;
+    if (!os_temp_dir_create("fc-player", root, sizeof(root))) return 1;
     const char *error = exercise();
     if (owner > 0) {
-        kill(owner, SIGKILL);
-        waitpid(owner, NULL, 0);
+        os_child_terminate(owner, 1);
+        i32 status = 0;
+        (void)os_child_wait(owner, &status);
     }
     session_remove_root(root);
-    if (error) fprintf(stderr, "musicplayer.standalone failed: %s\n", error);
+    if (error) os_stderr_fmt("musicplayer.standalone failed: %s\n", error);
     return error != NULL;
 }

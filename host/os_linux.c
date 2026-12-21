@@ -771,6 +771,106 @@ void os_dir_close(OsDir *dir) {
     free(dir);
 }
 
+b32 os_temp_dir_create(const char *name, char *out, usize cap) {
+    if (!out || cap == 0) return 0;
+    out[0] = '\0';
+    char label[48];
+    usize label_len = 0;
+    const char *source = (name && name[0]) ? name : "fastc";
+    for (usize i = 0; source[i] && i < 32 && label_len + 1 < sizeof(label); ++i) {
+        u8 c = (u8)source[i];
+        if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+            c == '-' || c == '_') {
+            label[label_len++] = (char)c;
+        }
+    }
+    if (label_len == 0) {
+        s8_copy_z(s8_lit("fastc"), label, sizeof(label));
+    } else {
+        label[label_len] = '\0';
+    }
+    const char *base = getenv("TMPDIR");
+    if (!base || base[0] != '/') base = "/tmp";
+    for (i32 attempt = 0; attempt < 32; ++attempt) {
+        u64 rnd = os_random_u64();
+        usize len = cstr_fmt(out, cap, "%s/%s-%08llx%08llx", base, label,
+                             (u64)(u32)(rnd >> 32), (u64)(u32)rnd);
+        if (len >= cap) return 0;
+        if (mkdir(out, 0700) == 0) return 1;
+        if (errno != EEXIST) return 0;
+    }
+    out[0] = '\0';
+    return 0;
+}
+
+b32 os_dir_remove_tree(const char *path) {
+    if (!path || !path[0]) return 0;
+    OsStat st;
+    if (!os_lstat(path, &st)) return 1;
+    if (!st.is_dir || st.is_symlink) return unlink(path) == 0;
+    enum { DEPTH_MAX = 64, ENTRY_MAX = 100000 };
+    typedef struct {
+        char path[OS_PATH_MAX];
+        OsDir *dir;
+    } RemoveFrame;
+    RemoveFrame *stack = (RemoveFrame *)os_mem_alloc(sizeof(RemoveFrame) * DEPTH_MAX);
+    if (!stack) return 0;
+    if (cstr_fmt(stack[0].path, sizeof(stack[0].path), "%s", path) >= sizeof(stack[0].path)) {
+        os_mem_free(stack);
+        return 0;
+    }
+    stack[0].dir = os_dir_open(path);
+    if (!stack[0].dir) {
+        os_mem_free(stack);
+        return 0;
+    }
+    usize depth = 1;
+    usize entries = 0;
+    b32 ok = 1;
+    while (depth > 0) {
+        RemoveFrame *frame = &stack[depth - 1];
+        char name[256];
+        OsStat entry;
+        b32 descended = 0;
+        while (frame->dir && entries < ENTRY_MAX &&
+               os_dir_next_stat(frame->dir, name, sizeof(name), &entry)) {
+            entries++;
+            char child[OS_PATH_MAX];
+            usize len = cstr_fmt(child, sizeof(child), "%s/%s", frame->path, name);
+            if (len >= sizeof(child)) {
+                ok = 0;
+                continue;
+            }
+            if (entry.is_dir && !entry.is_symlink) {
+                if (depth >= DEPTH_MAX) {
+                    ok = 0;
+                    continue;
+                }
+                OsDir *child_dir = os_dir_open(child);
+                if (!child_dir) {
+                    ok = 0;
+                    continue;
+                }
+                s8_copy_z(s8_from_cstr(child), stack[depth].path, sizeof(stack[depth].path));
+                stack[depth].dir = child_dir;
+                depth++;
+                descended = 1;
+                break;
+            }
+            if (unlink(child) != 0) ok = 0;
+        }
+        if (descended) continue;
+        if (frame->dir) {
+            os_dir_close(frame->dir);
+            frame->dir = NULL;
+        }
+        if (rmdir(frame->path) != 0) ok = 0;
+        depth--;
+    }
+    os_mem_free(stack);
+    return ok;
+}
+
 /* --- Synchronization & Threads --- */
 
 struct OsMutex {
@@ -2523,17 +2623,23 @@ b32 os_ipc_read_all(i32 fd, void *buf, usize len) {
     return 1;
 }
 
+static b32 os_poll_deadline_fd(i32 fd, short events, u64 deadline_ns) {
+    for (;;) {
+        u64 now = os_now_ns();
+        if (now >= deadline_ns) return 0;
+        struct pollfd f = { .fd = fd, .events = events, .revents = 0 };
+        int ms = (int)((deadline_ns - now + 999999ULL) / 1000000ULL);
+        int r = poll(&f, 1, ms);
+        if (r < 0 && errno == EINTR) continue;
+        return r > 0 && (f.revents & events) != 0;
+    }
+}
+
 b32 os_ipc_write_deadline(i32 fd, const void *buf, usize len, u64 deadline_ns) {
     if (fd < 0) return 0;
     const u8 *p = (const u8 *)buf;
     while (len > 0) {
-        u64 now = os_now_ns();
-        if (now >= deadline_ns) return 0;
-        struct pollfd f = { .fd = fd, .events = POLLOUT, .revents = 0 };
-        int ms = (int)((deadline_ns - now + 999999ULL) / 1000000ULL);
-        int r = poll(&f, 1, ms);
-        if (r < 0 && errno == EINTR) continue;
-        if (r <= 0) return 0;
+        if (!os_poll_deadline_fd(fd, POLLOUT, deadline_ns)) return 0;
         isize n = send(fd, p, len, MSG_DONTWAIT | MSG_NOSIGNAL);
         if (n < 0 && (errno == EINTR || errno == EAGAIN)) continue;
         if (n <= 0) return 0;
@@ -2547,13 +2653,7 @@ b32 os_ipc_read_deadline(i32 fd, void *buf, usize len, u64 deadline_ns) {
     if (fd < 0) return 0;
     u8 *p = (u8 *)buf;
     while (len > 0) {
-        u64 now = os_now_ns();
-        if (now >= deadline_ns) return 0;
-        struct pollfd f = { .fd = fd, .events = POLLIN, .revents = 0 };
-        int ms = (int)((deadline_ns - now + 999999ULL) / 1000000ULL);
-        int r = poll(&f, 1, ms);
-        if (r < 0 && errno == EINTR) continue;
-        if (r <= 0) return 0;
+        if (!os_poll_deadline_fd(fd, POLLIN, deadline_ns)) return 0;
         isize n = recv(fd, p, len, MSG_DONTWAIT);
         if (n < 0 && (errno == EINTR || errno == EAGAIN)) continue;
         if (n <= 0) return 0;
@@ -2561,6 +2661,16 @@ b32 os_ipc_read_deadline(i32 fd, void *buf, usize len, u64 deadline_ns) {
         len -= (usize)n;
     }
     return 1;
+}
+
+isize os_ipc_read_some_deadline(i32 fd, void *buf, usize cap, u64 deadline_ns) {
+    if (fd < 0 || !buf || cap == 0) return 0;
+    for (;;) {
+        if (!os_poll_deadline_fd(fd, POLLIN, deadline_ns)) return 0;
+        isize n = recv(fd, buf, cap, MSG_DONTWAIT);
+        if (n < 0 && (errno == EINTR || errno == EAGAIN)) continue;
+        return n;
+    }
 }
 
 b32 os_ipc_poll_readable(i32 fd, i32 timeout_ms) {
@@ -2663,6 +2773,121 @@ i64 os_spawn_detached(const char *exe_path, const char *const *argv,
     return 1;
 }
 
+static void os_close_fd_pair_safe(int pair[2]) {
+    if (pair[0] >= 0) close(pair[0]);
+    if (pair[1] >= 0) close(pair[1]);
+    pair[0] = -1;
+    pair[1] = -1;
+}
+
+static void os_child_report_failure(i32 err_fd, i32 code) {
+    isize ignored = write(err_fd, &code, sizeof(code));
+    (void)ignored;
+    _exit(127);
+}
+
+i64 os_child_spawn(const char *const *argv, const char *const *env_kv,
+                   i32 *out_stdin_fd, i32 *out_stdout_fd,
+                   char *err_buf, usize err_cap) {
+    if (err_buf && err_cap > 0) err_buf[0] = '\0';
+    if (out_stdin_fd) *out_stdin_fd = -1;
+    if (out_stdout_fd) *out_stdout_fd = -1;
+    if (!argv || !argv[0] || !argv[0][0]) {
+        if (err_buf && err_cap > 0) cstr_fmt(err_buf, err_cap, "missing child argv");
+        return -1;
+    }
+    int stdin_pair[2] = { -1, -1 };
+    int stdout_pair[2] = { -1, -1 };
+    int err_pipe[2] = { -1, -1 };
+    if (out_stdin_fd && socketpair(AF_UNIX, SOCK_STREAM, 0, stdin_pair) != 0) {
+        if (err_buf && err_cap > 0) cstr_fmt(err_buf, err_cap, "socketpair failed: %s", strerror(errno));
+        return -1;
+    }
+    if (out_stdout_fd && socketpair(AF_UNIX, SOCK_STREAM, 0, stdout_pair) != 0) {
+        if (err_buf && err_cap > 0) cstr_fmt(err_buf, err_cap, "socketpair failed: %s", strerror(errno));
+        os_close_fd_pair_safe(stdin_pair);
+        return -1;
+    }
+    if (pipe2(err_pipe, O_CLOEXEC) != 0) {
+        if (err_buf && err_cap > 0) cstr_fmt(err_buf, err_cap, "pipe2 failed: %s", strerror(errno));
+        os_close_fd_pair_safe(stdin_pair);
+        os_close_fd_pair_safe(stdout_pair);
+        return -1;
+    }
+    pid_t pid = fork();
+    if (pid < 0) {
+        int saved = errno;
+        if (err_buf && err_cap > 0) cstr_fmt(err_buf, err_cap, "fork failed: %s", strerror(saved));
+        os_close_fd_pair_safe(stdin_pair);
+        os_close_fd_pair_safe(stdout_pair);
+        os_close_fd_pair_safe(err_pipe);
+        return -1;
+    }
+    if (pid == 0) {
+        close(err_pipe[0]);
+        (void)setpgid(0, 0);
+        if (out_stdin_fd) {
+            dup2(stdin_pair[1], STDIN_FILENO);
+            close(stdin_pair[0]);
+            if (stdin_pair[1] > STDERR_FILENO) close(stdin_pair[1]);
+        }
+        if (out_stdout_fd) {
+            dup2(stdout_pair[1], STDOUT_FILENO);
+            close(stdout_pair[0]);
+            if (stdout_pair[1] > STDERR_FILENO) close(stdout_pair[1]);
+        }
+        if (env_kv) {
+            for (i32 i = 0; env_kv[i]; ++i) {
+                const char *kv = env_kv[i];
+                const char *eq = cstr_find_char(kv, '=');
+                char key[128];
+                if (!eq || eq == kv) os_child_report_failure(err_pipe[1], EINVAL);
+                usize key_len = (usize)(eq - kv);
+                if (key_len >= sizeof(key)) os_child_report_failure(err_pipe[1], ENAMETOOLONG);
+                MemoryCopy(key, kv, key_len);
+                key[key_len] = '\0';
+                if (setenv(key, eq + 1, 1) != 0) os_child_report_failure(err_pipe[1], errno);
+            }
+        }
+        execvp(argv[0], (char *const *)argv);
+        os_child_report_failure(err_pipe[1], errno);
+    }
+    if (out_stdin_fd) {
+        close(stdin_pair[1]);
+        *out_stdin_fd = stdin_pair[0];
+    }
+    if (out_stdout_fd) {
+        close(stdout_pair[1]);
+        *out_stdout_fd = stdout_pair[0];
+    }
+    (void)setpgid(pid, pid);
+    close(err_pipe[1]);
+    int child_errno = 0;
+    isize n = 0;
+    do {
+        n = read(err_pipe[0], &child_errno, sizeof(child_errno));
+    } while (n < 0 && errno == EINTR);
+    close(err_pipe[0]);
+    if (n == (isize)sizeof(child_errno)) {
+        if (err_buf && err_cap > 0) {
+            cstr_fmt(err_buf, err_cap, "spawn('%s') failed: %s", argv[0], strerror(child_errno));
+        }
+        if (out_stdin_fd && *out_stdin_fd >= 0) {
+            close(*out_stdin_fd);
+            *out_stdin_fd = -1;
+        }
+        if (out_stdout_fd && *out_stdout_fd >= 0) {
+            close(*out_stdout_fd);
+            *out_stdout_fd = -1;
+        }
+        kill(pid, SIGKILL);
+        int status = 0;
+        while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+        return -1;
+    }
+    return (i64)pid;
+}
+
 b32 os_child_try_reap(i64 pid, i32 *out_status) {
     if (pid <= 0) return 0;
     int status = 0;
@@ -2691,6 +2916,17 @@ b32 os_child_wait(i64 pid, i32 *out_status) {
 void os_child_terminate(i64 pid, b32 force_kill) {
     if (pid <= 0) return;
     kill((pid_t)pid, force_kill ? SIGKILL : SIGTERM);
+}
+
+void os_child_terminate_group(i64 pid, b32 force_kill) {
+    if (pid <= 0) return;
+    int signal_number = force_kill ? SIGKILL : SIGTERM;
+    kill(-(pid_t)pid, signal_number);
+    kill((pid_t)pid, signal_number);
+}
+
+b32 os_child_status_ok(i32 status) {
+    return WIFEXITED(status) && WEXITSTATUS(status) == 0;
 }
 
 void os_reap_orphan_children(void) {
