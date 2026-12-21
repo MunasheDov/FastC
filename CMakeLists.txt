@@ -28,6 +28,18 @@ set(FASTC_UPDATE_TOKEN        "" CACHE STRING "Baked per-user revocable update t
 set(FASTC_UPDATE_PUBKEY       "" CACHE STRING "Baked Ed25519 signing public key (64 hex)")
 option(FASTC_EXPORT_MEDIA   "Force-link MediaAPI into standalone exports" OFF)
 option(FASTC_EXPORT_UPDATER "Force-link UpdaterAPI into standalone exports" OFF)
+option(FASTC_EXPORT_TREEMAP "Force-link treemap services into standalone exports" OFF)
+
+set(FC_TREEMAP_SRCS
+    host/fs_index.c
+    host/app_store.c
+    host/file_ops.c
+    host/preview.c
+    host/image_decode.c
+    host/binary_info.c
+    host/treemap_services.c
+    host/treemap_ctl.c
+)
 
 # ---- Common source lists (single source of truth across host, exports, and tests) ----
 set(FC_EXPORT_SRCS
@@ -170,6 +182,10 @@ if(FASTC_TARGET_PLATFORM STREQUAL "win-x64")
     target_include_directories(fc_updater_opt PRIVATE ${FASTC_WIN_INCLUDES})
     target_compile_options(fc_updater_opt PRIVATE ${FASTC_WIN_EXPORT_FLAGS})
     target_link_libraries(fc_updater_opt PUBLIC fc_thirdparty_updater)
+
+    add_library(fc_treemap_opt STATIC ${FC_TREEMAP_SRCS})
+    target_include_directories(fc_treemap_opt PRIVATE ${FASTC_WIN_INCLUDES})
+    target_compile_options(fc_treemap_opt PRIVATE ${FASTC_WIN_EXPORT_FLAGS})
 
     include(FastCApp)
     file(GLOB _app_confs CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/apps/*/app.conf")
@@ -362,6 +378,11 @@ add_library(fc_updater_opt STATIC host/updater.c host/update_server.c)
 target_include_directories(fc_updater_opt PRIVATE ${FASTC_HOST_INCLUDES})
 target_compile_options(fc_updater_opt PRIVATE ${FASTC_EXPORT_FLAGS})
 target_link_libraries(fc_updater_opt PUBLIC fc_thirdparty_updater fc_host_core)
+
+add_library(fc_treemap_opt STATIC ${FC_TREEMAP_SRCS})
+target_include_directories(fc_treemap_opt PRIVATE ${FASTC_HOST_INCLUDES} "${CMAKE_SOURCE_DIR}/third_party/stb")
+target_compile_options(fc_treemap_opt PRIVATE ${FASTC_EXPORT_FLAGS})
+target_link_libraries(fc_treemap_opt PUBLIC fc_host_core)
 
 # 6. Standalone export runtime (export/main.c & export/guest_adapter.c compiled ONCE)
 add_library(fc_export_host STATIC

@@ -26,7 +26,7 @@ typedef enum {
 } UIKind;
 
 typedef struct {
-    u8 kind; /* 0 = rect, 1 = text, 2 = icon */
+    u8 kind; /* 0 = rect, 1 = text, 2 = icon, 3 = image */
     union {
         AppRect rect;
         struct {
@@ -41,7 +41,13 @@ typedef struct {
             DrawRect rect;
             DrawColor color;
         } icon;
+        struct {
+            u32 image_id;
+            DrawRect rect;
+            DrawColor tint;
+        } image;
     } u;
+    u32 pad;
 } UIOverlay;
 
 typedef struct UINode {

@@ -326,6 +326,43 @@ static inline void sw_canvas_blit_r8_mask(SwCanvas *c, const u8 *atlas, i32 atla
     sw_canvas_blit_alpha_mask(c, atlas, atlas_w, atlas_h, src_x, src_y, w, h, dst_x, dst_y, 1, 0, col);
 }
 
+static inline void sw_canvas_draw_rgba(SwCanvas *c, const u8 *rgba, i32 src_w, i32 src_h,
+                                       i32 stride, f32 x, f32 y, f32 w, f32 h, DrawColor tint) {
+    if (!c || !c->pixels || !rgba || src_w <= 0 || src_h <= 0 || !(w > 0.0f && h > 0.0f)) return;
+    f32 s = c->dpi_scale;
+    i32 dx0 = (i32)floorf(x * s + 0.5f);
+    i32 dy0 = (i32)floorf(y * s + 0.5f);
+    i32 dx1 = (i32)floorf((x + w) * s + 0.5f);
+    i32 dy1 = (i32)floorf((y + h) * s + 0.5f);
+    if (dx1 <= dx0) dx1 = dx0 + 1;
+    if (dy1 <= dy0) dy1 = dy0 + 1;
+    i32 cx0 = Max(c->clip_x0, dx0);
+    i32 cy0 = Max(c->clip_y0, dy0);
+    i32 cx1 = Min(c->clip_x1, dx1);
+    i32 cy1 = Min(c->clip_y1, dy1);
+    if (cx1 <= cx0 || cy1 <= cy0) return;
+    i32 dw = dx1 - dx0;
+    i32 dh = dy1 - dy0;
+    for (i32 py = cy0; py < cy1; ++py) {
+        i32 sy = (i32)(((i64)(py - dy0) * src_h) / dh);
+        if (sy < 0) sy = 0;
+        if (sy >= src_h) sy = src_h - 1;
+        u32 *row = c->pixels + (usize)py * (usize)c->w;
+        const u8 *srow = rgba + (usize)sy * (usize)stride;
+        for (i32 px = cx0; px < cx1; ++px) {
+            i32 sx = (i32)(((i64)(px - dx0) * src_w) / dw);
+            if (sx < 0) sx = 0;
+            if (sx >= src_w) sx = src_w - 1;
+            const u8 *p = srow + (usize)sx * 4u;
+            u32 r = (u32)p[0] * (u32)tint.r / 255u;
+            u32 g = (u32)p[1] * (u32)tint.g / 255u;
+            u32 b = (u32)p[2] * (u32)tint.b / 255u;
+            u32 a = (u32)p[3] * (u32)tint.a / 255u;
+            row[px] = sw_canvas_blend_px(row[px], r, g, b, a);
+        }
+    }
+}
+
 static inline void sw_canvas_draw_icon_atlas(SwCanvas *c, const u8 *atlas, i32 atlas_w, i32 atlas_h,
                                              i32 cell_px, i32 pad_px, i32 cols, i32 max_slots,
                                              i32 icon_id, DrawRect r, DrawColor col) {

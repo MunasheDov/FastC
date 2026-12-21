@@ -173,6 +173,10 @@ void backend_set_clipboard(const char *text) {
     /* Clipboard bridge is a JS host concern (navigator.clipboard). */
 }
 
+void backend_set_image_provider(BackendImageFn fn) {
+    (void)fn;
+}
+
 /* ---- JS host injection points (called from wasm_host.js) ---- */
 /* These write the same pending queues the X11 backend fills. */
 __attribute__((export_name("fastc_inject_key")))

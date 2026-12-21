@@ -21,6 +21,7 @@ Fast, lightweight desktop audio player with built-in WAV, FLAC, MP3, Ogg Vorbis,
 | Applet | Directory | Targets | Description |
 | :--- | :--- | :--- | :--- |
 | **Music Player** | [`apps/musicplayer/`](apps/musicplayer/README.md) | Linux x64, Windows x64 | Zero-dependency desktop audio player (`release = true`) |
+| **Treemap** | [`apps/treemap/`](apps/treemap/README.md) | Linux x64, Windows x64 | Fast disk treemap with previews, file operations, and agent control (`release = true`) |
 | **ManagerC** | [`apps/managerc/`](apps/managerc/) | FastC Host | Project browser, codebase treemap, decision review IDE & self-hosted update server plugin |
 | **Tetris** | [`apps/tetris/`](apps/tetris/) | Linux x64, Windows x64, WASM32 | Standalone & freestanding WebAssembly Tetris applet |
 | **Examples** | [`apps/demo/`](apps/demo/), [`apps/controlpad/`](apps/controlpad/), [`apps/features/`](apps/features/) | FastC Host, Standalone | Minimal widget, hot-reload, and fault-recovery showcase applets |

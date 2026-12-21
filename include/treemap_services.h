@@ -1,0 +1,50 @@
+#ifndef FASTC_TREEMAP_SERVICES_H
+#define FASTC_TREEMAP_SERVICES_H
+
+#include "base.h"
+#include "file_index_api.h"
+#include "file_ops_api.h"
+#include "preview_api.h"
+#include "app_store_api.h"
+
+/* Combined optional service bundle for standalone apps (currently treemap).
+ * Linked only when an app declares `services = treemap, ...` in app.conf. */
+
+enum {
+    TM_SERVICES_API_VERSION = 1u,
+    TM_UI_STATE_PATH_MAX = 512,
+};
+
+typedef struct {
+    i32 lens;
+    i32 preview_enabled;
+    i32 viewer_open;
+    char zoom[TM_UI_STATE_PATH_MAX];
+    char selected[TM_UI_STATE_PATH_MAX];
+    char viewer[TM_UI_STATE_PATH_MAX];
+} TreemapUiState;
+
+typedef struct TreemapServices {
+    u32 api_version;
+    u32 struct_size;
+    const FileIndexAPI *files;
+    const FileOpsAPI *ops;
+    const PreviewAPI *preview;
+    const AppStoreAPI *store;
+    /* Opens a root across the index, file-ops and preview services. */
+    i32 (*set_root)(const char *root);
+    const char *(*current_root)(void);
+    /* True when a root-relative path is an executable regular file. */
+    i32 (*can_launch)(const char *relpath);
+    /* UI/control bridge: commands are queued by host services and drained by
+     * the app each frame. See host/treemap_ctl.h for the wire grammar. */
+    i32 (*poll_control)(char *out, u32 cap, u64 *out_seq); /* out: one request line; returns 1 if present */
+    void (*answer_control)(u64 seq, const char *json);
+    i32 (*control_pending)(void);
+    i32 (*needs_redraw)(void);
+    i32 (*quit_requested)(void);
+    void (*publish_ui)(const TreemapUiState *ui);
+    i32 (*get_ui)(TreemapUiState *out);
+} TreemapServices;
+
+#endif

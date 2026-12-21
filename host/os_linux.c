@@ -657,6 +657,39 @@ b32 os_file_rename(const char *src_path, const char *dst_path) {
     return rename(src_path, dst_path) == 0;
 }
 
+b32 os_file_rename_noreplace(const char *src_path, const char *dst_path) {
+    if (!src_path || !dst_path || !src_path[0] || !dst_path[0]) return 0;
+#if defined(SYS_renameat2) && defined(RENAME_NOREPLACE)
+    if (syscall(SYS_renameat2, AT_FDCWD, src_path, AT_FDCWD, dst_path, RENAME_NOREPLACE) == 0) return 1;
+    if (errno != ENOSYS && errno != EINVAL) return 0;
+#endif
+    if (os_file_exists(dst_path)) return 0;
+    return rename(src_path, dst_path) == 0;
+}
+
+b32 os_file_mkdir(const char *path) {
+    if (!path || !path[0]) return 0;
+    if (mkdir(path, 0755) == 0) return 1;
+    if (errno == EEXIST) {
+        OsStat st;
+        return os_stat(path, &st) && st.is_dir;
+    }
+    return 0;
+}
+
+b32 os_symlink_read(const char *path, char *out, usize cap) {
+    if (!path || !path[0] || !out || cap < 2) return 0;
+    isize n = readlink(path, out, cap - 1);
+    if (n <= 0 || (usize)n >= cap) return 0;
+    out[n] = '\0';
+    return 1;
+}
+
+b32 os_symlink_create(const char *target, const char *link_path) {
+    if (!target || !target[0] || !link_path || !link_path[0]) return 0;
+    return symlink(target, link_path) == 0;
+}
+
 i32 os_file_open_append(const char *path, b32 create_truncate) {
     if (!path || !path[0]) return -1;
     int flags = O_WRONLY | O_APPEND | O_CLOEXEC;
@@ -2722,8 +2755,9 @@ i64 os_spawn_guest(const char *exe_path, const char *app_dir,
     return (i64)pid;
 }
 
-i64 os_spawn_detached(const char *exe_path, const char *const *argv,
-                      char *err_buf, usize err_cap) {
+static i64 os_spawn_detached_impl(const char *exe_path, const char *cwd,
+                                  const char *const *argv,
+                                  char *err_buf, usize err_cap) {
     if (err_buf && err_cap > 0) err_buf[0] = '\0';
     if (!exe_path || !exe_path[0] || !argv || !argv[0]) {
         if (err_buf && err_cap > 0) cstr_fmt(err_buf, err_cap, "missing executable path or argv");
@@ -2754,6 +2788,12 @@ i64 os_spawn_detached(const char *exe_path, const char *const *argv,
             _exit(127);
         }
         if (grand > 0) _exit(0);
+        if (cwd && cwd[0] && chdir(cwd) != 0) {
+            int e = errno;
+            isize ignored = write(err_pipe[1], &e, sizeof(e));
+            (void)ignored;
+            _exit(127);
+        }
         int devnull = open("/dev/null", O_RDONLY);
         if (devnull >= 0) {
             dup2(devnull, STDIN_FILENO);
@@ -2781,6 +2821,17 @@ i64 os_spawn_detached(const char *exe_path, const char *const *argv,
         return -1;
     }
     return 1;
+}
+
+i64 os_spawn_detached(const char *exe_path, const char *const *argv,
+                      char *err_buf, usize err_cap) {
+    return os_spawn_detached_impl(exe_path, NULL, argv, err_buf, err_cap);
+}
+
+i64 os_spawn_detached_cwd(const char *exe_path, const char *cwd,
+                          const char *const *argv,
+                          char *err_buf, usize err_cap) {
+    return os_spawn_detached_impl(exe_path, cwd, argv, err_buf, err_cap);
 }
 
 static void os_close_fd_pair_safe(int pair[2]) {

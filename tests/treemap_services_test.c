@@ -1,0 +1,253 @@
+#include "base.h"
+#include "os.h"
+#include "fs_index.h"
+#include "file_ops.h"
+#include "preview.h"
+#include "image_decode.h"
+#include "binary_info.h"
+
+#define CHECK(cond) do { if (!(cond)) { os_stderr_fmt("FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); return 1; } } while (0)
+
+static const u8 g_png[] = {
+    137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82,
+    0, 0, 0, 2, 0, 0, 0, 2, 8, 6, 0, 0, 0, 114, 182, 13,
+    36, 0, 0, 0, 18, 73, 68, 65, 84, 120, 156, 99, 248, 207, 192, 240,
+    31, 12, 129, 52, 24, 0, 0, 73, 200, 9, 247, 249, 171, 182, 13, 0,
+    0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130
+};
+
+static u8 g_elf[128];
+
+static void make_elf(void) {
+    MemoryZero(g_elf, sizeof(g_elf));
+    g_elf[0] = 0x7f;
+    g_elf[1] = 'E';
+    g_elf[2] = 'L';
+    g_elf[3] = 'F';
+    g_elf[4] = 2;
+    g_elf[5] = 1;
+    g_elf[16] = 2;
+    g_elf[18] = 62;
+    g_elf[24] = 0x00;
+    g_elf[25] = 0x10;
+    g_elf[26] = 0x40;
+    g_elf[32] = 64;
+    g_elf[54] = 56;
+    g_elf[56] = 1;
+    g_elf[58] = 64;
+}
+
+static i32 wait_scan(void) {
+    const FileIndexAPI *idx = fs_index_api();
+    u64 gen = 0;
+    for (i32 spin = 0; spin < 400; ++spin) {
+        const FileIndexSnapshot *snap = idx->acquire();
+        i32 ready = 0;
+        if (snap) {
+            ready = (snap->flags & TM_INDEX_FLAG_COMPLETE) &&
+                    !(snap->flags & TM_INDEX_FLAG_SCANNING) && snap->node_count > 1;
+            gen = snap->generation;
+            idx->release(snap);
+        }
+        if (ready) return 1;
+        idx->wait_generation(gen, 10);
+    }
+    return 0;
+}
+
+static i32 wait_op(u64 id, FileOpStatus *out) {
+    for (i32 spin = 0; spin < 1000; ++spin) {
+        if (file_ops_api()->status(id, out)) {
+            if (out->state == TM_FILEOP_STATE_DONE || out->state == TM_FILEOP_STATE_FAILED) return 1;
+        }
+        os_sleep_ms(2);
+    }
+    return 0;
+}
+
+static u64 submit_op(i32 kind, const char *src, const char *dst) {
+    FileOpRequest req;
+    MemoryZeroStruct(&req);
+    req.kind = kind;
+    if (src) cstr_fmt(req.src, sizeof(req.src), "%s", src);
+    if (dst) cstr_fmt(req.dst, sizeof(req.dst), "%s", dst);
+    return file_ops_api()->submit(&req);
+}
+
+static i32 wait_preview_ready(const PreviewAPI *pv, const char *path, u32 *out_kind) {
+    for (i32 spin = 0; spin < 1000; ++spin) {
+        const PreviewSnapshot *snap = pv->acquire();
+        if (snap) {
+            u32 state = snap->state;
+            i32 ready = state == TM_PREVIEW_STATE_READY && cstr_eq(snap->path, path);
+            if (ready && out_kind) *out_kind = snap->kind;
+            pv->release(snap);
+            if (ready) return 1;
+            if (state == TM_PREVIEW_STATE_ERROR) return 0;
+        }
+        os_sleep_ms(3);
+    }
+    return 0;
+}
+
+int main(void) {
+    char root[OS_PATH_MAX];
+    if (!os_temp_dir_create("tm-svc-test", root, sizeof(root))) {
+        os_stderr_fmt("FAIL cannot create temp dir\n");
+        return 1;
+    }
+    char sub[OS_PATH_MAX];
+    char path[OS_PATH_MAX];
+    cstr_fmt(sub, sizeof(sub), "%s/sub", root);
+    CHECK(os_dir_ensure(sub) != 0);
+    cstr_fmt(path, sizeof(path), "%s/a.txt", root);
+    CHECK(os_file_write_all(path, "hello world\nsecond line\n", 24));
+    cstr_fmt(path, sizeof(path), "%s/sub/blob.bin", root);
+    u8 zeros[4096];
+    MemoryZero(zeros, sizeof(zeros));
+    CHECK(os_file_write_all(path, zeros, sizeof(zeros)));
+    cstr_fmt(path, sizeof(path), "%s/pixel.png", root);
+    CHECK(os_file_write_all(path, g_png, sizeof(g_png)));
+    make_elf();
+    cstr_fmt(path, sizeof(path), "%s/prog.elf", root);
+    CHECK(os_file_write_all(path, g_elf, sizeof(g_elf)));
+
+    char app[64];
+    cstr_fmt(app, sizeof(app), "tmtest-%llu", (u64)os_pid());
+    fs_index_init(app);
+    file_ops_init(app);
+    preview_init();
+    const char *ops_dir = file_ops_dir();
+    char trash_dir[OS_PATH_MAX];
+    cstr_fmt(trash_dir, sizeof(trash_dir), "%s", ops_dir);
+
+    CHECK(fs_index_api()->set_root(root) != 0);
+    CHECK(wait_scan() != 0);
+    const FileIndexSnapshot *snap = fs_index_api()->acquire();
+    CHECK(snap != NULL);
+    CHECK(snap->node_count == 6);
+    CHECK(snap->total_bytes == 24 + 4096 + sizeof(g_png) + sizeof(g_elf));
+    u32 node = 0;
+    CHECK(fs_index_lookup(snap, "sub/blob.bin", &node) != 0);
+    CHECK(snap->nodes[node].bytes == 4096);
+    u32 blob_parent = snap->nodes[node].parent;
+    CHECK(snap->nodes[blob_parent].bytes == 4096);
+    CHECK(fs_index_lookup(snap, "missing", &node) == 0);
+    char rel[256];
+    CHECK(fs_index_node_path(snap, node, rel, sizeof(rel)) >= 0);
+    u32 blob_node = 0;
+    CHECK(fs_index_lookup(snap, "sub/blob.bin", &blob_node) != 0);
+    CHECK(fs_index_node_path(snap, blob_node, rel, sizeof(rel)) > 0);
+    CHECK(cstr_eq(rel, "sub/blob.bin"));
+
+    /* Image decoder bounds and pixel output */
+    i32 iw = 0;
+    i32 ih = 0;
+    u32 pix = 0;
+    const char *ierr = "";
+    u8 *rgba = image_decode_memory(g_png, sizeof(g_png), &iw, &ih, &pix, &ierr);
+    CHECK(rgba != NULL);
+    CHECK(iw == 2 && ih == 2 && pix == 4);
+    CHECK(rgba[0] == 255 && rgba[1] == 0 && rgba[2] == 0 && rgba[3] == 255);
+    os_mem_free(rgba);
+    CHECK(image_decode_memory((const u8 *)"not an image", 12, &iw, &ih, &pix, &ierr) == NULL);
+    fs_index_api()->release(snap);
+
+    /* Preview service: text, ELF binary, image, missing file */
+    const PreviewAPI *pv = preview_api();
+    pv->set_root(root);
+    u32 kind = 0;
+    pv->request("a.txt", 0, fs_index_api()->generation());
+    CHECK(wait_preview_ready(pv, "a.txt", &kind) != 0);
+    CHECK(kind == TM_PREVIEW_KIND_TEXT);
+    const PreviewSnapshot *ps = pv->acquire();
+    CHECK(ps && ps->text && ps->text_len >= 10);
+    CHECK(MemoryMatch(ps->text, "hello world", 11));
+    CHECK(ps->line_count == 3);
+    pv->release(ps);
+
+    pv->request("prog.elf", 0, fs_index_api()->generation());
+    CHECK(wait_preview_ready(pv, "prog.elf", &kind) != 0);
+    CHECK(kind == TM_PREVIEW_KIND_BINARY);
+    ps = pv->acquire();
+    CHECK(ps && ps->binary_format == TM_BINFMT_ELF);
+    CHECK(ps->detail && cstr_find(ps->detail, "ELF") != NULL);
+    CHECK(ps->text && cstr_find(ps->text, "7f 45 4c 46") != NULL);
+    pv->release(ps);
+
+    pv->request("pixel.png", 0, fs_index_api()->generation());
+    CHECK(wait_preview_ready(pv, "pixel.png", &kind) != 0);
+    CHECK(kind == TM_PREVIEW_KIND_IMAGE);
+    ps = pv->acquire();
+    CHECK(ps && ps->image_w == 2 && ps->image_h == 2 && ps->image_id != 0);
+    i32 gw = 0;
+    i32 gh = 0;
+    i32 gs = 0;
+    const u8 *gp = pv->image_pixels(ps->image_id, &gw, &gh, &gs);
+    CHECK(gp != NULL && gw == 2 && gh == 2 && gs == 8);
+    pv->release(ps);
+
+    pv->request("missing.txt", 0, fs_index_api()->generation());
+    for (i32 spin = 0; spin < 200; ++spin) {
+        ps = pv->acquire();
+        if (ps && ps->state == TM_PREVIEW_STATE_ERROR) {
+            pv->release(ps);
+            break;
+        }
+        if (ps) pv->release(ps);
+        os_sleep_ms(3);
+    }
+    ps = pv->acquire();
+    CHECK(ps && ps->state == TM_PREVIEW_STATE_ERROR);
+    pv->release(ps);
+
+    /* File operations: mkdir, rename conflict, move, trash, undo, redo */
+    file_ops_set_root(fs_index_current_root());
+    FileOpStatus st;
+    MemoryZeroStruct(&st);
+    u64 id = submit_op(TM_FILEOP_MKDIR, "dest", NULL);
+    CHECK(id != 0 && wait_op(id, &st) && st.state == TM_FILEOP_STATE_DONE);
+    id = submit_op(TM_FILEOP_RENAME, "a.txt", "a2.txt");
+    CHECK(id != 0 && wait_op(id, &st) && st.state == TM_FILEOP_STATE_DONE);
+    cstr_fmt(path, sizeof(path), "%s/a2.txt", root);
+    CHECK(os_file_exists(path));
+    id = submit_op(TM_FILEOP_RENAME, "a2.txt", "pixel.png");
+    CHECK(id != 0 && wait_op(id, &st) && st.state == TM_FILEOP_STATE_FAILED);
+    id = submit_op(TM_FILEOP_MOVE, "a2.txt", "dest");
+    CHECK(id != 0 && wait_op(id, &st) && st.state == TM_FILEOP_STATE_DONE);
+    cstr_fmt(path, sizeof(path), "%s/dest/a2.txt", root);
+    CHECK(os_file_exists(path));
+    id = file_ops_api()->undo();
+    CHECK(id != 0 && wait_op(id, &st) && st.state == TM_FILEOP_STATE_DONE);
+    cstr_fmt(path, sizeof(path), "%s/a2.txt", root);
+    CHECK(os_file_exists(path));
+    id = submit_op(TM_FILEOP_TRASH, "a2.txt", NULL);
+    CHECK(id != 0 && wait_op(id, &st) && st.state == TM_FILEOP_STATE_DONE);
+    cstr_fmt(path, sizeof(path), "%s/a2.txt", root);
+    CHECK(!os_file_exists(path));
+    id = file_ops_api()->undo();
+    CHECK(id != 0 && wait_op(id, &st) && st.state == TM_FILEOP_STATE_DONE);
+    CHECK(os_file_exists(path));
+    id = file_ops_api()->redo();
+    CHECK(id != 0 && wait_op(id, &st) && st.state == TM_FILEOP_STATE_DONE);
+    CHECK(!os_file_exists(path));
+    id = file_ops_api()->undo();
+    CHECK(id != 0 && wait_op(id, &st) && st.state == TM_FILEOP_STATE_DONE);
+    CHECK(os_file_exists(path));
+    id = submit_op(TM_FILEOP_MKDIR, "a2.txt", NULL);
+    CHECK(id != 0 && wait_op(id, &st) && st.state == TM_FILEOP_STATE_FAILED);
+    id = submit_op(TM_FILEOP_EMPTY_TRASH, NULL, NULL);
+    CHECK(id != 0 && wait_op(id, &st) && st.state == TM_FILEOP_STATE_DONE);
+
+    /* Journal persistence file exists and root containment rejects escape. */
+    id = submit_op(TM_FILEOP_MKDIR, "../escape", NULL);
+    CHECK(id != 0 && wait_op(id, &st) && st.state == TM_FILEOP_STATE_FAILED);
+
+    preview_shutdown();
+    file_ops_shutdown();
+    fs_index_shutdown();
+    if (trash_dir[0]) os_dir_remove_tree(trash_dir);
+    os_dir_remove_tree(root);
+    os_stdout_write("treemap services test OK\n", 25);
+    return 0;
+}

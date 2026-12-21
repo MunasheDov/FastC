@@ -142,6 +142,18 @@ static const char D3D_QUAD_HLSL[] =
     "    return float4(i.col.rgb, i.col.a * tex0.Sample(smp0, i.uv).r);\n"
     "}\n";
 
+static const char D3D_IMG_PS_HLSL[] =
+    "Texture2D tex0 : register(t0);\n"
+    "SamplerState smp0 : register(s0);\n"
+    "struct PSIn {\n"
+    "    float4 pos : SV_Position;\n"
+    "    float2 uv  : TEXCOORD0;\n"
+    "    float4 col : COLOR0;\n"
+    "};\n"
+    "float4 ps_main(PSIn i) : SV_Target {\n"
+    "    return tex0.Sample(smp0, i.uv) * i.col;\n"
+    "}\n";
+
 /* ---- D3D11 Core State ---- */
 #define SDF_BATCH_CAP   512
 #define QUAD_BATCH_CAP  1024
@@ -184,6 +196,17 @@ static ID3D11ShaderResourceView *g_quad_srv   = NULL;
 
 static ID3D11Texture2D          *g_white_tex  = NULL;
 static ID3D11ShaderResourceView *g_white_srv  = NULL;
+static ID3D11PixelShader        *g_img_ps     = NULL;
+static b32                       g_quad_image_mode = 0;
+static BackendImageFn            g_img_provider = NULL;
+#define WIN_IMG_CACHE_MAX 8
+typedef struct {
+    u32 id;
+    ID3D11Texture2D *tex;
+    ID3D11ShaderResourceView *srv;
+} WinImgEntry;
+static WinImgEntry g_img_cache[WIN_IMG_CACHE_MAX];
+static u32 g_img_cache_next = 0;
 static ID3D11Texture2D          *g_icon_tex   = NULL;
 static ID3D11ShaderResourceView *g_icon_srv   = NULL;
 static int   g_icon_cell_px = ICON_DESIGN_PX;
@@ -840,8 +863,16 @@ static void d3d_release_all(void) {
     if (g_white_tex) ID3D11Texture2D_Release(g_white_tex);
     if (g_quad_vb) ID3D11Buffer_Release(g_quad_vb);
     if (g_quad_il) ID3D11InputLayout_Release(g_quad_il);
+    if (g_img_ps) ID3D11PixelShader_Release(g_img_ps);
     if (g_quad_ps) ID3D11PixelShader_Release(g_quad_ps);
     if (g_quad_vs) ID3D11VertexShader_Release(g_quad_vs);
+    for (int ii = 0; ii < WIN_IMG_CACHE_MAX; ++ii) {
+        if (g_img_cache[ii].srv) ID3D11ShaderResourceView_Release(g_img_cache[ii].srv);
+        if (g_img_cache[ii].tex) ID3D11Texture2D_Release(g_img_cache[ii].tex);
+        g_img_cache[ii].srv = NULL;
+        g_img_cache[ii].tex = NULL;
+        g_img_cache[ii].id = 0;
+    }
     if (g_sdf_vb) ID3D11Buffer_Release(g_sdf_vb);
     if (g_sdf_il) ID3D11InputLayout_Release(g_sdf_il);
     if (g_sdf_ps) ID3D11PixelShader_Release(g_sdf_ps);
@@ -861,6 +892,7 @@ static void d3d_release_all(void) {
     g_quad_il = g_sdf_il = NULL;
     g_quad_ps = g_sdf_ps = NULL;
     g_quad_vs = g_sdf_vs = NULL;
+    g_img_ps = NULL;
     g_sampler = NULL;
     g_depth_off = NULL;
     g_rast = NULL;
@@ -947,7 +979,7 @@ static int d3d_init_pipelines(void) {
         return 0;
     }
 
-    ID3DBlob *sdf_vs_b = NULL, *sdf_ps_b = NULL, *quad_vs_b = NULL, *quad_ps_b = NULL;
+    ID3DBlob *sdf_vs_b = NULL, *sdf_ps_b = NULL, *quad_vs_b = NULL, *quad_ps_b = NULL, *img_ps_b = NULL;
     HRESULT hr = d3d_compile_shader(fn_compile, D3D_SDF_HLSL, sizeof(D3D_SDF_HLSL) - 1,
                                     "sdf.hlsl", "vs_main", "vs_4_0", &sdf_vs_b);
     if (SUCCEEDED(hr)) {
@@ -961,6 +993,10 @@ static int d3d_init_pipelines(void) {
     if (SUCCEEDED(hr)) {
         hr = d3d_compile_shader(fn_compile, D3D_QUAD_HLSL, sizeof(D3D_QUAD_HLSL) - 1,
                                 "quad.hlsl", "ps_main", "ps_4_0", &quad_ps_b);
+    }
+    if (SUCCEEDED(hr)) {
+        (void)d3d_compile_shader(fn_compile, D3D_IMG_PS_HLSL, sizeof(D3D_IMG_PS_HLSL) - 1,
+                                 "image.hlsl", "ps_main", "ps_4_0", &img_ps_b);
     }
 
     int ok = 0;
@@ -1004,6 +1040,12 @@ static int d3d_init_pipelines(void) {
                                                 ID3D10Blob_GetBufferPointer(quad_vs_b),
                                                 ID3D10Blob_GetBufferSize(quad_vs_b), &g_quad_il);
         }
+        if (SUCCEEDED(hr) && img_ps_b) {
+            if (FAILED(ID3D11Device_CreatePixelShader(g_dev, ID3D10Blob_GetBufferPointer(img_ps_b),
+                                                      ID3D10Blob_GetBufferSize(img_ps_b), NULL, &g_img_ps))) {
+                g_img_ps = NULL;
+            }
+        }
         ok = SUCCEEDED(hr);
     }
 
@@ -1011,6 +1053,7 @@ static int d3d_init_pipelines(void) {
     if (sdf_ps_b) ID3D10Blob_Release(sdf_ps_b);
     if (quad_vs_b) ID3D10Blob_Release(quad_vs_b);
     if (quad_ps_b) ID3D10Blob_Release(quad_ps_b);
+    if (img_ps_b) ID3D10Blob_Release(img_ps_b);
     /* Immediately unload d3dcompiler_47.dll so it takes zero resident RAM after startup! */
     FreeLibrary(mod);
     if (!ok) return 0;
@@ -1393,12 +1436,14 @@ static void quad_flush(void) {
         ID3D11DeviceContext_IASetVertexBuffers(g_ctx, 0, 1, &g_quad_vb, &stride, &offset);
         ID3D11DeviceContext_IASetPrimitiveTopology(g_ctx, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
         ID3D11DeviceContext_VSSetShader(g_ctx, g_quad_vs, NULL, 0);
-        ID3D11DeviceContext_PSSetShader(g_ctx, g_quad_ps, NULL, 0);
+        ID3D11PixelShader *ps = (g_quad_image_mode && g_img_ps) ? g_img_ps : g_quad_ps;
+        ID3D11DeviceContext_PSSetShader(g_ctx, ps, NULL, 0);
         ID3D11DeviceContext_PSSetShaderResources(g_ctx, 0, 1, &srv);
         ID3D11DeviceContext_PSSetSamplers(g_ctx, 0, 1, &g_sampler);
         ID3D11DeviceContext_DrawInstanced(g_ctx, 4, g_quad_count, 0, 0);
     }
     g_quad_count = 0;
+    g_quad_image_mode = 0;
 }
 
 static void render_flush_all(void) {
@@ -1434,6 +1479,71 @@ static void d3d_push_quad(ID3D11ShaderResourceView *srv,
     g_quad_srv = srv;
     if (g_quad_count == QUAD_BATCH_CAP) quad_flush();
     g_quad_batch[g_quad_count++] = (D3DQuadInst){ x0, y0, x1, y1, u0, v0, u1, v1, ctop, cbot };
+}
+
+static ID3D11ShaderResourceView *d3d_image_srv(u32 image_id) {
+    if (!g_img_provider || image_id == 0 || !g_dev) return NULL;
+    for (u32 i = 0; i < WIN_IMG_CACHE_MAX; ++i) {
+        if (g_img_cache[i].id == image_id && g_img_cache[i].srv) return g_img_cache[i].srv;
+    }
+    i32 w = 0;
+    i32 h = 0;
+    i32 stride = 0;
+    const u8 *pixels = g_img_provider(image_id, &w, &h, &stride);
+    if (!pixels || w <= 0 || h <= 0 || stride <= 0) return NULL;
+    u32 slot = g_img_cache_next % WIN_IMG_CACHE_MAX;
+    g_img_cache_next++;
+    if (g_img_cache[slot].srv) {
+        ID3D11ShaderResourceView_Release(g_img_cache[slot].srv);
+        g_img_cache[slot].srv = NULL;
+    }
+    if (g_img_cache[slot].tex) {
+        ID3D11Texture2D_Release(g_img_cache[slot].tex);
+        g_img_cache[slot].tex = NULL;
+    }
+    D3D11_TEXTURE2D_DESC td;
+    memset(&td, 0, sizeof(td));
+    td.Width = (UINT)w;
+    td.Height = (UINT)h;
+    td.MipLevels = 1;
+    td.ArraySize = 1;
+    td.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    td.SampleDesc.Count = 1;
+    td.Usage = D3D11_USAGE_IMMUTABLE;
+    td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    D3D11_SUBRESOURCE_DATA init;
+    memset(&init, 0, sizeof(init));
+    init.pSysMem = pixels;
+    init.SysMemPitch = (UINT)stride;
+    if (FAILED(ID3D11Device_CreateTexture2D(g_dev, &td, &init, &g_img_cache[slot].tex)) ||
+        !g_img_cache[slot].tex) {
+        g_img_cache[slot].tex = NULL;
+        return NULL;
+    }
+    if (FAILED(ID3D11Device_CreateShaderResourceView(g_dev, (ID3D11Resource *)g_img_cache[slot].tex,
+                                                     NULL, &g_img_cache[slot].srv))) {
+        ID3D11Texture2D_Release(g_img_cache[slot].tex);
+        g_img_cache[slot].tex = NULL;
+        return NULL;
+    }
+    g_img_cache[slot].id = image_id;
+    return g_img_cache[slot].srv;
+}
+
+static void d3d_draw_image(const DrawCmd *cmd) {
+    if (!cmd || cmd->u.image.image_id == 0) return;
+    ID3D11ShaderResourceView *srv = d3d_image_srv(cmd->u.image.image_id);
+    if (!srv) return;
+    float s = g_dpi_scale;
+    float x0 = floorf((float)cmd->u.image.rect.x * s + 0.5f);
+    float y0 = floorf((float)cmd->u.image.rect.y * s + 0.5f);
+    float x1 = floorf((float)(cmd->u.image.rect.x + cmd->u.image.rect.w) * s + 0.5f);
+    float y1 = floorf((float)(cmd->u.image.rect.y + cmd->u.image.rect.h) * s + 0.5f);
+    if (x1 <= x0 || y1 <= y0) return;
+    if (g_quad_count) quad_flush();
+    d3d_push_quad(srv, x0, y0, x1, y1, cmd->u.image.u0, cmd->u.image.v0,
+                  cmd->u.image.u1, cmd->u.image.v1, cmd->u.image.tint, cmd->u.image.tint);
+    g_quad_image_mode = 1;
 }
 
 static void d3d_draw_rect_grad(float x, float y, float w, float h, DrawColor top, DrawColor bot) {
@@ -1657,6 +1767,9 @@ static void render_draw_stream(const DrawStream *ds, int win_w, int win_h, float
                 }
                 break;
             }
+            case DRAW_CMD_IMAGE:
+                d3d_draw_image(cmd);
+                break;
         }
     }
     render_flush_all();
@@ -1775,6 +1888,18 @@ static void sw_render_frame(const DrawStream *ds, const FrameOutput *out, Vec2 m
                     }
                     break;
                 }
+                case DRAW_CMD_IMAGE: {
+                    if (!g_img_provider || cmd->u.image.image_id == 0) break;
+                    i32 iw = 0, ih = 0, istride = 0;
+                    const u8 *ip = g_img_provider(cmd->u.image.image_id, &iw, &ih, &istride);
+                    if (ip && iw > 0 && ih > 0) {
+                        sw_canvas_draw_rgba(&g_sw_canvas, ip, iw, ih, istride,
+                                            (f32)cmd->u.image.rect.x, (f32)cmd->u.image.rect.y,
+                                            (f32)cmd->u.image.rect.w, (f32)cmd->u.image.rect.h,
+                                            cmd->u.image.tint);
+                    }
+                    break;
+                }
             }
         }
     }
@@ -1788,6 +1913,10 @@ static void sw_render_frame(const DrawStream *ds, const FrameOutput *out, Vec2 m
 }
 
 /* ---- Win32 Clipboard, Cursor & Window Title ---- */
+void backend_set_image_provider(BackendImageFn fn) {
+    g_img_provider = fn;
+}
+
 void backend_set_clipboard(const char *text) {
     if (g_headless || !text) return;
     int wlen = MultiByteToWideChar(CP_UTF8, 0, text, -1, NULL, 0);

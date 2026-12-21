@@ -49,6 +49,7 @@ Notes:
 - To read ManagerC decision feedback (human redirects, explain questions, and locked `.managerc_contracts`) for any repo, run `./bin/fastc redirects [repo_path]` (or `./bin/fastc ctl "project redirects"` against a live window). Pass `--check` to exit non-zero if unresolved redirects or questions exist.
 - Keep stderr (`2>&1` or a log file) only if you need `COMPILE_OK`/`GUEST_CRASH` status lines; all command replies go to stdout.
 - To keep one Host alive across edits, run `./bin/fastc --app apps/<name> --headless --no-watch` in a background process (or pipe), edit `app.c`, then send `reload` (which recompiles and respawns if the Guest died) instead of restarting the Host.
+- Standalone applets with a treemap service also expose `bin/treemap ctl <cmd>`, `bin/treemap query --root <dir> <cmd>`, and `bin/treemap --headless --stdio`; see [apps/treemap/README.md](../apps/treemap/README.md) for the JSON command set and socket override `FASTC_TREEMAP_CTL_SOCK`.
 
 ## 3. Core commands
 | Command | Purpose |

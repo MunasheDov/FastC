@@ -304,6 +304,10 @@ b32    os_file_write_all(const char *path, const void *data, usize len);
 b32    os_file_remove(const char *path);
 b32    os_file_remove_or_defer(const char *path);
 b32    os_file_rename(const char *src_path, const char *dst_path);
+b32    os_file_rename_noreplace(const char *src_path, const char *dst_path);
+b32    os_file_mkdir(const char *path);
+b32    os_symlink_read(const char *path, char *out, usize cap);
+b32    os_symlink_create(const char *target, const char *link_path);
 b32    os_file_hardlink(const char *existing_path, const char *new_path);
 b32    os_file_make_executable(const char *path);
 b32    os_file_read_range(const char *path, u64 offset, void *dst, usize len, usize *out_len);
@@ -471,6 +475,9 @@ i64   os_spawn_guest(const char *exe_path, const char *app_dir,
  * failure returns -1 with an exact human-readable error message in err_buf. */
 i64   os_spawn_detached(const char *exe_path, const char *const *argv,
                         char *err_buf, usize err_cap);
+i64   os_spawn_detached_cwd(const char *exe_path, const char *cwd,
+                            const char *const *argv,
+                            char *err_buf, usize err_cap);
 /* Spawn a direct child (new process group). Optional socket-pair stdio: when
  * out_stdin_fd/out_stdout_fd are non-NULL, writes to *out_stdin_fd reach the
  * child's stdin and *out_stdout_fd reads its stdout; otherwise stdio is inherited.

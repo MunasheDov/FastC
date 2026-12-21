@@ -84,8 +84,11 @@ static const char quad_fragment[] =
     "uniform int u_textured;\n"
     "out vec4 result;\n"
     "void main() {\n"
-    "    if (u_textured != 0) {\n"
+    "    if (u_textured == 1) {\n"
     "        result = vec4(v_col.rgb, v_col.a * texture(u_tex, v_uv).a);\n"
+    "    } else if (u_textured == 2) {\n"
+    "        vec4 t = texture(u_tex, v_uv);\n"
+    "        result = vec4(v_col.rgb * t.rgb, v_col.a * t.a);\n"
     "    } else {\n"
     "        result = v_col;\n"
     "    }\n"
@@ -258,12 +261,12 @@ static void sdf_flush(void) {
     g_sdf.count = 0;
 }
 
-static void quad_flush_verts(const CoreQuadVert *verts, i32 vert_count, GLuint tex) {
+static void quad_flush_verts(const CoreQuadVert *verts, i32 vert_count, GLuint tex, i32 mode) {
     if (!verts || vert_count <= 0) return;
     GLsizeiptr bytes = (GLsizeiptr)vert_count * (GLsizeiptr)sizeof(CoreQuadVert);
     glUseProgram(g_sdf.quad_program);
     glUniform2f(g_sdf.quad_u_viewport, g_sdf.vp_w, g_sdf.vp_h);
-    glUniform1i(g_sdf.quad_u_textured, tex ? 1 : 0);
+    glUniform1i(g_sdf.quad_u_textured, tex ? mode : 0);
     if (tex) {
         glActiveTexture(GL_TEXTURE0);
         glBindTexture(GL_TEXTURE_2D, tex);

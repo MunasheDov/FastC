@@ -1,13 +1,17 @@
-name: Music Player release
+name: FastC applet release
 on:
   push:
-    tags: ['musicplayer-v*']
-  workflow_dispatch: {} # rehearsal only
+    tags: ['musicplayer-v*', 'treemap-v*']
+  workflow_dispatch:
+    inputs:
+      app:
+        description: 'Applet directory name (rehearsal only)'
+        default: 'musicplayer'
 
 permissions:
   contents: write
 concurrency:
-  group: musicplayer-release
+  group: applet-release-${{ github.ref_name }}
   cancel-in-progress: false
 
 jobs:
@@ -25,8 +29,10 @@ jobs:
       - name: Check release tag before provisioning
         if: github.event_name == 'push'
         run: |
-          version=$(awk '$1 == "version" {print $3}' apps/musicplayer/app.conf)
-          test "$GITHUB_REF_NAME" = "musicplayer-v$version"
+          app="${GITHUB_REF_NAME%%-v*}"
+          test -f "apps/$app/app.conf"
+          version=$(awk '$1 == "version" {print $3}' "apps/$app/app.conf")
+          test "$GITHUB_REF_NAME" = "$app-v$version"
       - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
         id: tcc
         with:
@@ -68,7 +74,12 @@ jobs:
           SIGNING_KEY: ${{ github.event_name == 'push' && secrets.FC_UPDATE_SIGNING_KEY || '' }}
           PRIMARY_URL: ${{ secrets.FC_UPDATE_PRIMARY_URL }}
         run: |
-          args=(--publish --app musicplayer --repo "$GITHUB_REPOSITORY")
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            app="${GITHUB_REF_NAME%%-v*}"
+          else
+            app="${{ inputs.app }}"
+          fi
+          args=(--publish --app "$app" --repo "$GITHUB_REPOSITORY")
           if [[ "$GITHUB_EVENT_NAME" == push ]]; then
             : "${SIGNING_KEY:?Missing FC_UPDATE_SIGNING_KEY}"
             key="$RUNNER_TEMP/update_signing.key"

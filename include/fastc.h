@@ -151,6 +151,8 @@ AppRect *app_rect(App *, f32 x, f32 y, f32 w, f32 h, DrawColor color);
 void app_text(App *, f32 x, f32 y, DrawRect clip, DrawColor color, u32 flags, const char *format, ...) FASTC_PRINTF(7, 8);
 /* Vector UI icon overlay in submission order with app_rect / app_text. */
 void app_icon(App *, i32 icon_id, DrawRect rect, DrawColor color);
+/* Image overlay: draws RGBA texture `image_id` (from PreviewAPI) stretched to rect. */
+void app_image(App *, u32 image_id, DrawRect rect, DrawColor tint);
 /* Attach a custom_draw callback with an optional frame-scoped copy of `data`
  * (safe to pass stack-local structs; valid through fastc_end). */
 void ui_custom_draw(App *, UIWidget *, void (*fn)(App *, DrawRect bounds, void *data),

@@ -450,5 +450,7 @@ void  backend_present(const DrawStream *ds, const FrameOutput *out, Vec2 mp, int
 int   backend_save_screenshot(const char *path, int win_w, int win_h);
 float backend_measure_text(i32 font_tag, float font_px, const char *text, i32 len);
 void  backend_set_clipboard(const char *text);
+typedef const u8 *(*BackendImageFn)(u32 image_id, i32 *out_w, i32 *out_h, i32 *out_stride);
+void  backend_set_image_provider(BackendImageFn fn);
 
 #endif /* HOST_INTERNAL_H */

@@ -255,8 +255,13 @@ int main(int argc, char **argv) {
 
     int headless = 0, win_w = 1280, win_h = 800, max_frames = 0, explicit_size = 0;
     int opt_new_instance = 0, opt_force_instance = 0;
+    int stdio_mode = 0, no_ctl = 0;
+    int treemap_ready = 0;
+    const TreemapServices *tms = NULL;
     i64 updated_from_pid = -1;
     const char *media_dir_arg = NULL;
+    const char *root_arg = NULL;
+    const char *ctl_socket_arg = NULL;
     char **startup_paths = (char **)os_mem_calloc((usize)(argc > 0 ? argc : 1), sizeof(char *));
     u32 startup_path_count = 0u;
     int end_opts = 0;
@@ -268,6 +273,14 @@ int main(int argc, char **argv) {
             g_app_dir = argv[++i];
         } else if (!end_opts && cstr_eq(argv[i], "--dir") && i + 1 < argc) {
             media_dir_arg = argv[++i];
+        } else if (!end_opts && cstr_eq(argv[i], "--root") && i + 1 < argc) {
+            root_arg = argv[++i];
+        } else if (!end_opts && cstr_eq(argv[i], "--ctl-socket") && i + 1 < argc) {
+            ctl_socket_arg = argv[++i];
+        } else if (!end_opts && cstr_eq(argv[i], "--no-ctl")) {
+            no_ctl = 1;
+        } else if (!end_opts && cstr_eq(argv[i], "--stdio")) {
+            stdio_mode = 1;
         } else if (!end_opts && cstr_eq(argv[i], "--frames") && i + 1 < argc) {
             max_frames = (int)cstr_parse_i64_prefix(argv[++i], NULL);
         } else if (!end_opts && cstr_eq(argv[i], "--headless")) {
@@ -292,11 +305,22 @@ int main(int argc, char **argv) {
             os_stdout_fmt("%s %s\n", app_name, app_version);
             goto cleanup;
         } else if (!end_opts && (cstr_eq(argv[i], "--help") || cstr_eq(argv[i], "--usage"))) {
-            os_stdout_fmt("usage: %s [--dir <music_dir>] [--size WxH] [--headless] [--frames N] [--new-instance] [--version] [--] [file|folder ...]\n", argv[0]);
+            os_stdout_fmt("usage: %s [--dir <dir>] [--root <dir>] [--size WxH] [--headless] [--stdio] [--frames N] [--new-instance] [--no-ctl] [--ctl-socket <path>] [--version] [--] [path ...]\n"
+                          "       %s ctl [--json] <command...>\n"
+                          "       %s query --root <dir> [--wait ms] [--json] <command...>\n",
+                          argv[0], argv[0], argv[0]);
             goto cleanup;
         } else if (startup_paths && (end_opts || argv[i][0] != '-') &&
                    startup_path_count < (u32)argc) {
             startup_paths[startup_path_count++] = argv[i];
+        }
+    }
+
+    if (meta->has_treemap && meta->treemap_cli) {
+        int cli_rc = meta->treemap_cli(argc, argv);
+        if (cli_rc >= 0) {
+            exit_code = cli_rc;
+            goto cleanup;
         }
     }
 
@@ -395,6 +419,17 @@ int main(int argc, char **argv) {
     host.audio_tone = host_audio_tone;
     host.audio_stats = host_audio_stats;
     host.asset_get = export_asset_get;
+    if (meta->has_treemap && meta->treemap_init) {
+        meta->treemap_init(app_name, headless, stdio_mode, no_ctl ? 0 : 1, ctl_socket_arg);
+        treemap_ready = 1;
+        tms = meta->treemap_api ? meta->treemap_api() : NULL;
+        host.treemap = tms;
+        if (tms) {
+            const char *root = root_arg ? root_arg : (startup_path_count > 0u ? startup_paths[0] : NULL);
+            if (root && tms->set_root) tms->set_root(root);
+            if (tms->preview) backend_set_image_provider(tms->preview->image_pixels);
+        }
+    }
     if (meta->media_init && meta->media_api) {
         meta->media_init(headless);
         media_ready = 1;
@@ -482,7 +517,7 @@ int main(int argc, char **argv) {
     int settle_frames = 0;
     int was_minimized = 0;
 
-    while (g_running) {
+    while (g_running && !(meta->has_treemap && meta->treemap_quit_requested && meta->treemap_quit_requested())) {
         double t0 = now_sec();
         float dt = (float)(t0 - prev_t);
         if (dt > 0.1f) dt = 0.1f;
@@ -518,6 +553,10 @@ int main(int argc, char **argv) {
                 if (meta->media_handle_dropped_paths) {
                     meta->media_handle_dropped_paths((const char *const *)drops, ndrops, has_pos, dx, dy);
                 }
+                if (tms && tms->set_root && ndrops > 0) {
+                    tms->set_root(drops[0]);
+                    g_rt.force_redraw = 1;
+                }
                 for (u32 di = 0; di < ndrops; ++di) os_mem_free(drops[di]);
             }
         }
@@ -542,6 +581,9 @@ int main(int argc, char **argv) {
                     if (meta->media_handle_file_args((const char *const *)req.paths, req.path_count)) {
                         g_rt.force_redraw = 1;
                     }
+                }
+                if (req.path_count > 0u && tms && tms->set_root) {
+                    if (tms->set_root(req.paths[0])) g_rt.force_redraw = 1;
                 }
             }
         }
@@ -584,6 +626,12 @@ int main(int argc, char **argv) {
             ? ((meta->media_needs_minimized_sync && meta->media_needs_minimized_sync()) ? 1 : 0)
             : (((meta->media_needs_redraw && meta->media_needs_redraw()) ||
                 (meta->updater_needs_redraw && meta->updater_needs_redraw())) ? 1 : 0);
+        if (meta->has_treemap && meta->treemap_needs_redraw && meta->treemap_needs_redraw()) {
+            g_rt.force_redraw = 1;
+        }
+        if (tms && tms->control_pending && tms->control_pending()) {
+            g_rt.force_redraw = 1;
+        }
         int should_step = (!minimized && (frames_run == 0 || max_frames > 0 || want_redraw ||
                                           settle_frames > 0 || in.has_events || g_rt.force_redraw || media_dirty))
                        || (minimized && (in.has_events || media_dirty));
@@ -653,6 +701,8 @@ cleanup:
         }
     }
     if (app_ready) app_shutdown(state);
+    if (treemap_ready && meta->treemap_shutdown) meta->treemap_shutdown();
+    treemap_ready = 0;
     if (updater_ready && meta->updater_shutdown) meta->updater_shutdown();
 #ifndef _WIN32
     if (mpris_ready && meta->mpris_shutdown) meta->mpris_shutdown();

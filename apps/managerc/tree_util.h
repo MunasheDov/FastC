@@ -3,6 +3,7 @@
 
 #include "oklab.h"
 #include "project_view.h"
+#include "treemap_lens.h"
 
 enum {
     METRIC_LINES = 0,
@@ -35,27 +36,18 @@ static inline i32 tm_metric_from_ui(i32 ui_idx) {
 }
 
 enum {
-    COLOR_FILE_TYPE = 0,
-    COLOR_DIRECTORY = 1,
-    COLOR_ACTIVITY_HEAT = 2,
-    COLOR_RECENCY = 3,
-    COLOR_GIT_DIFF = 4,
-    COLOR_COUPLING = 5,
-    COLOR_LINT_HEAT = 6,
-    COLOR_REPETITION = 7,
-    COLOR_MODE_COUNT = 8,
+    COLOR_FILE_TYPE = TREEMAP_LENS_FILE_TYPE,
+    COLOR_DIRECTORY = TREEMAP_LENS_DIRECTORY,
+    COLOR_ACTIVITY_HEAT = TREEMAP_LENS_ACTIVITY,
+    COLOR_RECENCY = TREEMAP_LENS_RECENCY,
+    COLOR_GIT_DIFF = TREEMAP_LENS_GIT_DIFF,
+    COLOR_COUPLING = TREEMAP_LENS_COUPLING,
+    COLOR_LINT_HEAT = TREEMAP_LENS_LINTER,
+    COLOR_REPETITION = TREEMAP_LENS_REPETITION,
+    COLOR_MODE_COUNT = TREEMAP_LENS_COUNT,
 };
 
-static const char *const COLOR_LABELS[COLOR_MODE_COUNT] = {
-    "File type",
-    "Directory",
-    "Activity heat",
-    "Recency",
-    "Git diff",
-    "Coupling",
-    "Linter",
-    "Repetition",
-};
+#define COLOR_LABELS TREEMAP_LENS_LABELS
 
 enum {
     TM_HIDDEN_MAX = 32,

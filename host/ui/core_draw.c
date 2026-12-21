@@ -115,6 +115,15 @@ void ui_blit_draw_stream(App *a, DrawRect bounds, const DrawStream *src) {
                 draw_stream_icon_raw(ds, c->u.icon.id, r, c->u.icon.color);
                 break;
             }
+            case DRAW_CMD_IMAGE: {
+                if (cur_clip.w <= 0 || cur_clip.h <= 0) break;
+                DrawRect r = c->u.image.rect;
+                r.x += bounds.x;
+                r.y += bounds.y;
+                draw_stream_image_raw(ds, c->u.image.image_id, r, c->u.image.u0, c->u.image.v0,
+                                      c->u.image.u1, c->u.image.v1, c->u.image.tint);
+                break;
+            }
             default: break;
         }
     }
@@ -244,6 +253,21 @@ void app_icon(App *a, i32 icon_id, DrawRect rect, DrawColor color) {
     ov->u.icon.color = color;
 }
 
+void app_image(App *a, u32 image_id, DrawRect rect, DrawColor tint) {
+    if (!a || !a->ui || image_id == 0) return;
+    UIStorage *u = a->ui;
+    if (!u->in_frame) ui_fail("app_image outside active frame");
+    if (u->in_custom_draw && u->overlay_count >= UI_OVERLAY_CHUNK &&
+        (u->overlay_count % UI_OVERLAY_CHUNK) == 0) {
+        flush_custom_overlays(u);
+    }
+    UIOverlay *ov = ui_overlay_slot(u, u->overlay_count++);
+    ov->kind = 3;
+    ov->u.image.image_id = image_id;
+    ov->u.image.rect = rect;
+    ov->u.image.tint = tint;
+}
+
 static void draw_range(UIStorage *u, int first, DrawRect screen) {
     DrawStream *ds = u->ds;
     if (!ds || first == u->overlay_count || screen.w <= 0 || screen.h <= 0) return;
@@ -271,6 +295,11 @@ static void draw_range(UIStorage *u, int first, DrawRect screen) {
         } else if (ov->kind == 2 && ov->u.icon.id > UI_ICON_NONE) {
             draw_stream_set_clip(ds, screen);
             draw_stream_icon_raw(ds, ov->u.icon.id, ov->u.icon.rect, ov->u.icon.color);
+        } else if (ov->kind == 3 && ov->u.image.image_id != 0) {
+            DrawRect ir = intersect(ov->u.image.rect, screen);
+            if (ir.w <= 0 || ir.h <= 0) continue;
+            draw_stream_set_clip(ds, screen);
+            draw_stream_image_raw(ds, ov->u.image.image_id, ir, 0.0f, 0.0f, 1.0f, 1.0f, ov->u.image.tint);
         }
     }
 }

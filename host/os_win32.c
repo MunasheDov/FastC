@@ -397,6 +397,9 @@ void os_abort(void) {
     ExitProcess(1);
 }
 
+#define WIN_HANDLE_SLOTS 64
+static HANDLE g_win_handle_slots[WIN_HANDLE_SLOTS];
+
 b32 os_file_write_handle(i32 handle, const void *data, usize len) {
     if (handle == 1) {
         os_stdout_write((const char *)data, len);
@@ -406,7 +409,44 @@ b32 os_file_write_handle(i32 handle, const void *data, usize len) {
         os_stderr_write((const char *)data, len);
         return 1;
     }
-    return 0;
+    if (handle < 3 || handle >= 3 + WIN_HANDLE_SLOTS) return 0;
+    HANDLE h = g_win_handle_slots[handle - 3];
+    if (!h || h == INVALID_HANDLE_VALUE) return 0;
+    const u8 *p = (const u8 *)data;
+    usize left = len;
+    while (left > 0) {
+        DWORD chunk = (DWORD)(left > 0x40000000u ? 0x40000000u : left);
+        DWORD wrote = 0;
+        if (!WriteFile(h, p, chunk, &wrote, NULL) || wrote == 0) return 0;
+        p += wrote;
+        left -= (usize)wrote;
+    }
+    return 1;
+}
+
+i32 os_file_open_append(const char *path, b32 create_truncate) {
+    if (!path || !path[0]) return -1;
+    wchar_t w[OS_PATH_MAX];
+    if (!utf8_to_wide_long(path, w, OS_PATH_MAX)) return -1;
+    HANDLE h = CreateFileW(w, FILE_APPEND_DATA, FILE_SHARE_READ, NULL,
+                           create_truncate ? CREATE_ALWAYS : OPEN_ALWAYS,
+                           FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE) return -1;
+    for (i32 i = 0; i < WIN_HANDLE_SLOTS; ++i) {
+        if (!g_win_handle_slots[i]) {
+            g_win_handle_slots[i] = h;
+            return i + 3;
+        }
+    }
+    CloseHandle(h);
+    return -1;
+}
+
+void os_file_close_handle(i32 handle) {
+    if (handle < 3 || handle >= 3 + WIN_HANDLE_SLOTS) return;
+    HANDLE h = g_win_handle_slots[handle - 3];
+    if (h && h != INVALID_HANDLE_VALUE) CloseHandle(h);
+    g_win_handle_slots[handle - 3] = NULL;
 }
 
 /* ---- Quit Signals & Clock ---- */
@@ -1416,6 +1456,50 @@ b32 os_file_rename(const char *src_path, const char *dst_path) {
     return win32_move_file_retry(sw, dw, MOVEFILE_REPLACE_EXISTING) ? 1 : 0;
 }
 
+b32 os_file_rename_noreplace(const char *src_path, const char *dst_path) {
+    if (!src_path || !src_path[0] || !dst_path || !dst_path[0]) return 0;
+    wchar_t sw[OS_PATH_MAX];
+    wchar_t dw[OS_PATH_MAX];
+    if (!utf8_to_wide_long(src_path, sw, OS_PATH_MAX) ||
+        !utf8_to_wide_long(dst_path, dw, OS_PATH_MAX)) {
+        return 0;
+    }
+    return win32_move_file_retry(sw, dw, 0) ? 1 : 0;
+}
+
+b32 os_file_mkdir(const char *path) {
+    if (!path || !path[0]) return 0;
+    wchar_t w[OS_PATH_MAX];
+    if (!utf8_to_wide_long(path, w, OS_PATH_MAX)) return 0;
+    if (CreateDirectoryW(w, NULL)) return 1;
+    if (GetLastError() == ERROR_ALREADY_EXISTS) {
+        DWORD attrs = GetFileAttributesW(w);
+        return attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY) ? 1 : 0;
+    }
+    return 0;
+}
+
+b32 os_symlink_read(const char *path, char *out, usize cap) {
+    (void)path;
+    (void)out;
+    (void)cap;
+    return 0;
+}
+
+b32 os_symlink_create(const char *target, const char *link_path) {
+    if (!target || !target[0] || !link_path || !link_path[0]) return 0;
+    wchar_t tw[OS_PATH_MAX];
+    wchar_t lw[OS_PATH_MAX];
+    if (!utf8_to_wide_long(target, tw, OS_PATH_MAX) ||
+        !utf8_to_wide_long(link_path, lw, OS_PATH_MAX)) {
+        return 0;
+    }
+    DWORD attrs = GetFileAttributesW(tw);
+    DWORD flags = (attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY))
+        ? SYMBOLIC_LINK_FLAG_DIRECTORY : 0;
+    return CreateSymbolicLinkW(lw, tw, flags) ? 1 : 0;
+}
+
 b32 os_random_bytes(u8 *dst, usize len) {
     if (!dst || len == 0) return 0;
     typedef BOOLEAN (WINAPI *RtlGenRandomFn)(PVOID, ULONG);
@@ -1531,8 +1615,9 @@ static void win_append_quoted_arg(OutBuf *o, const char *arg) {
     out_char(o, '"');
 }
 
-i64 os_spawn_detached(const char *exe_path, const char *const *argv,
-                      char *err_buf, usize err_cap) {
+static i64 os_spawn_detached_impl(const char *exe_path, const char *cwd,
+                                  const char *const *argv,
+                                  char *err_buf, usize err_cap) {
     if (err_buf && err_cap > 0) err_buf[0] = '\0';
     if (!exe_path || !exe_path[0]) {
         if (err_buf && err_cap > 0) cstr_fmt(err_buf, err_cap, "Empty executable path");
@@ -1550,10 +1635,12 @@ i64 os_spawn_detached(const char *exe_path, const char *const *argv,
     }
     wchar_t *exe_w = win_utf8_to_wide_alloc(exe_path);
     wchar_t *cmd_w = win_utf8_to_wide_alloc(cmd.data ? cmd.data : exe_path);
+    wchar_t *cwd_w = (cwd && cwd[0]) ? win_utf8_to_wide_alloc(cwd) : NULL;
     out_free(&cmd);
-    if (!exe_w || !cmd_w) {
+    if (!exe_w || !cmd_w || ((cwd && cwd[0]) && !cwd_w)) {
         free(exe_w);
         free(cmd_w);
+        free(cwd_w);
         if (err_buf && err_cap > 0) cstr_fmt(err_buf, err_cap, "Out of memory encoding command line");
         return -1;
     }
@@ -1564,10 +1651,11 @@ i64 os_spawn_detached(const char *exe_path, const char *const *argv,
     si.cb = sizeof(si);
     BOOL ok = CreateProcessW(exe_w, cmd_w, NULL, NULL, FALSE,
                              CREATE_NEW_PROCESS_GROUP | DETACHED_PROCESS,
-                             NULL, NULL, &si, &pi);
+                             NULL, cwd_w, &si, &pi);
     DWORD gle = ok ? 0 : GetLastError();
     free(exe_w);
     free(cmd_w);
+    free(cwd_w);
     if (!ok) {
         if (err_buf && err_cap > 0) cstr_fmt(err_buf, err_cap, "CreateProcessW failed (err %u)", (u32)gle);
         return -1;
@@ -1576,6 +1664,17 @@ i64 os_spawn_detached(const char *exe_path, const char *const *argv,
     CloseHandle(pi.hThread);
     CloseHandle(pi.hProcess);
     return pid;
+}
+
+i64 os_spawn_detached(const char *exe_path, const char *const *argv,
+                      char *err_buf, usize err_cap) {
+    return os_spawn_detached_impl(exe_path, NULL, argv, err_buf, err_cap);
+}
+
+i64 os_spawn_detached_cwd(const char *exe_path, const char *cwd,
+                          const char *const *argv,
+                          char *err_buf, usize err_cap) {
+    return os_spawn_detached_impl(exe_path, cwd, argv, err_buf, err_cap);
 }
 
 /* Piped child-process primitives are only used by the native POSIX test harness. */
@@ -3081,4 +3180,364 @@ void os_instance_server_close(OsInstanceServer *srv) {
         srv->mutex = NULL;
     }
     os_mem_free(srv);
+}
+
+/* ---- Additional OS primitives required by standalone services ---- */
+isize os_stdin_read(void *dst, usize cap) {
+    if (!dst || cap == 0) return 0;
+    HANDLE h = GetStdHandle(STD_INPUT_HANDLE);
+    if (!h || h == INVALID_HANDLE_VALUE) return -1;
+    DWORD got = 0;
+    DWORD want = (DWORD)(cap > 0x40000000u ? 0x40000000u : cap);
+    if (!ReadFile(h, dst, want, &got, NULL)) return -1;
+    return (isize)got;
+}
+
+b32 os_cwd(char *out, usize cap) {
+    if (!out || cap == 0) return 0;
+    wchar_t w[OS_PATH_MAX];
+    DWORD n = GetCurrentDirectoryW(OS_PATH_MAX, w);
+    if (n == 0 || n >= OS_PATH_MAX) return 0;
+    if (!win_wide_to_utf8(w, out, cap)) return 0;
+    for (usize i = 0; out[i]; ++i) {
+        if (out[i] == '\\') out[i] = '/';
+    }
+    return 1;
+}
+
+b32 os_file_executable(const char *path) {
+    if (!path || !path[0]) return 0;
+    OsStat st;
+    if (!os_stat(path, &st) || !st.is_file) return 0;
+    const char *dot = path;
+    const char *last = NULL;
+    while (*dot) {
+        if (*dot == '.') last = dot;
+        dot++;
+    }
+    if (!last) return 0;
+    return cstr_eq_nocase(last, ".exe") || cstr_eq_nocase(last, ".bat") ||
+           cstr_eq_nocase(last, ".cmd") || cstr_eq_nocase(last, ".com");
+}
+
+static DWORD WINAPI win_detached_thread(LPVOID raw) {
+    OsThread *t = (OsThread *)raw;
+    if (!t) return 0;
+    OsThreadFn fn = t->fn;
+    void *arg = t->arg;
+    if (t->handle) CloseHandle(t->handle);
+    os_mem_free(t);
+    if (fn) fn(arg);
+    return 0;
+}
+
+b32 os_thread_spawn_detached(OsThreadFn fn, void *arg) {
+    if (!fn) return 0;
+    OsThread *t = (OsThread *)os_mem_calloc(1, sizeof(*t));
+    if (!t) return 0;
+    t->fn = fn;
+    t->arg = arg;
+    HANDLE h = CreateThread(NULL, 0, win_detached_thread, t, 0, NULL);
+    if (!h) {
+        os_mem_free(t);
+        return 0;
+    }
+    t->handle = h;
+    return 1;
+}
+
+static b32 win_exec_capture_impl(const char *cwd, const char *const *argv,
+                                 const char *const *env_kv, u32 timeout_ms,
+                                 usize max_bytes, u8 **out_buf, usize *out_len,
+                                 i32 *out_exit_code) {
+    (void)env_kv;
+    if (out_buf) *out_buf = NULL;
+    if (out_len) *out_len = 0;
+    if (out_exit_code) *out_exit_code = -1;
+    if (!argv || !argv[0] || !argv[0][0]) return 0;
+    OutBuf cmd;
+    out_init(&cmd, 256);
+    for (i32 i = 0; argv[i]; ++i) {
+        if (i > 0) out_char(&cmd, ' ');
+        win_append_quoted_arg(&cmd, argv[i]);
+    }
+    if (cmd.oom) {
+        out_free(&cmd);
+        return 0;
+    }
+    SECURITY_ATTRIBUTES sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.nLength = sizeof(sa);
+    sa.bInheritHandle = TRUE;
+    HANDLE rd = NULL;
+    HANDLE wr = NULL;
+    if (!CreatePipe(&rd, &wr, &sa, 0)) {
+        out_free(&cmd);
+        return 0;
+    }
+    SetHandleInformation(rd, HANDLE_FLAG_INHERIT, 0);
+    wchar_t *cmd_w = win_utf8_to_wide_alloc(cmd.data ? cmd.data : argv[0]);
+    wchar_t *cwd_w = (cwd && cwd[0]) ? win_utf8_to_wide_alloc(cwd) : NULL;
+    out_free(&cmd);
+    if (!cmd_w || ((cwd && cwd[0]) && !cwd_w)) {
+        free(cmd_w);
+        free(cwd_w);
+        CloseHandle(rd);
+        CloseHandle(wr);
+        return 0;
+    }
+    STARTUPINFOW si;
+    PROCESS_INFORMATION pi;
+    MemoryZero(&si, sizeof(si));
+    MemoryZero(&pi, sizeof(pi));
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESTDHANDLES;
+    si.hStdOutput = wr;
+    si.hStdError = wr;
+    si.hStdInput = NULL;
+    BOOL ok = CreateProcessW(NULL, cmd_w, NULL, NULL, TRUE, CREATE_NO_WINDOW,
+                             NULL, cwd_w, &si, &pi);
+    free(cmd_w);
+    free(cwd_w);
+    CloseHandle(wr);
+    if (!ok) {
+        CloseHandle(rd);
+        return 0;
+    }
+    usize cap = max_bytes > 0 ? max_bytes : (16u * 1024u * 1024u);
+    u8 *buf = (u8 *)os_mem_alloc(cap + 1);
+    if (!buf) {
+        CloseHandle(rd);
+        TerminateProcess(pi.hProcess, 1);
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+        return 0;
+    }
+    usize used = 0;
+    i64 deadline = os_now_ms() + (i64)(timeout_ms ? timeout_ms : 5000u);
+    DWORD exit_code = 0;
+    i32 exited = 0;
+    for (u32 spin = 0; spin < 200000; ++spin) {
+        DWORD avail = 0;
+        if (PeekNamedPipe(rd, NULL, 0, NULL, &avail, NULL) && avail > 0) {
+            u8 tmp[4096];
+            DWORD want = avail > sizeof(tmp) ? (DWORD)sizeof(tmp) : avail;
+            DWORD got = 0;
+            if (ReadFile(rd, tmp, want, &got, NULL) && got > 0) {
+                usize take = used + got < cap ? got : (used < cap ? cap - used : 0);
+                if (take > 0) MemoryCopy(buf + used, tmp, take);
+                used += take;
+                continue;
+            }
+        }
+        if (WaitForSingleObject(pi.hProcess, 5) == WAIT_OBJECT_0) {
+            exited = 1;
+            DWORD left = 0;
+            while (PeekNamedPipe(rd, NULL, 0, NULL, &left, NULL) && left > 0) {
+                u8 tmp[4096];
+                DWORD want = left > sizeof(tmp) ? (DWORD)sizeof(tmp) : left;
+                DWORD got = 0;
+                if (!ReadFile(rd, tmp, want, &got, NULL) || got == 0) break;
+                usize take = used + got < cap ? got : (used < cap ? cap - used : 0);
+                if (take > 0) MemoryCopy(buf + used, tmp, take);
+                used += take;
+            }
+            break;
+        }
+        if (os_now_ms() >= deadline) break;
+    }
+    if (!exited) {
+        TerminateProcess(pi.hProcess, 1);
+        WaitForSingleObject(pi.hProcess, 100);
+    }
+    GetExitCodeProcess(pi.hProcess, &exit_code);
+    CloseHandle(rd);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    buf[used] = 0;
+    if (out_buf) *out_buf = buf;
+    else os_mem_free(buf);
+    if (out_len) *out_len = used;
+    if (out_exit_code) *out_exit_code = exited ? (i32)exit_code : -1;
+    return exited != 0;
+}
+
+b32 os_exec_capture(const char *cwd, const char *const *argv, const char *const *env_kv,
+                    u32 timeout_ms, usize max_bytes, u8 **out_buf, usize *out_len,
+                    i32 *out_exit_code) {
+    return win_exec_capture_impl(cwd, argv, env_kv, timeout_ms, max_bytes,
+                                 out_buf, out_len, out_exit_code);
+}
+
+b32 os_exec_capture_merged(const char *cwd, const char *const *argv, const char *const *env_kv,
+                           u32 timeout_ms, usize max_bytes, u8 **out_buf, usize *out_len,
+                           i32 *out_exit_code) {
+    return win_exec_capture_impl(cwd, argv, env_kv, timeout_ms, max_bytes,
+                                 out_buf, out_len, out_exit_code);
+}
+
+/* Local IPC over per-user named pipes; the socket path acts as a marker file. */
+struct OsLocalConn {
+    HANDLE h;
+};
+
+struct OsLocalServer {
+    HANDLE h;
+    volatile i32 stop;
+    char pipe[OS_PATH_MAX];
+    char marker[OS_PATH_MAX];
+};
+
+static void win_pipe_name(const char *path, char *out, usize cap) {
+    u64 h = FNV1A_64_OFFSET;
+    if (path) {
+        for (const char *p = path; *p; ++p) {
+            h ^= (u64)(u8)*p;
+            h *= FNV1A_64_PRIME;
+        }
+    }
+    cstr_fmt(out, cap, "\\\\.\\pipe\\fastc-ctl-%016llx", h);
+}
+
+static HANDLE win_pipe_create(const char *pipe_name) {
+    wchar_t w[OS_PATH_MAX];
+    if (!utf8_to_wide_long(pipe_name, w, OS_PATH_MAX)) return INVALID_HANDLE_VALUE;
+    return CreateNamedPipeW(w, PIPE_ACCESS_DUPLEX,
+                            PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
+                            8, 65536, 65536, 0, NULL);
+}
+
+OsLocalServer *os_local_server_open(const char *socket_path, const char *latest_link_path) {
+    (void)latest_link_path;
+    if (!socket_path || !socket_path[0]) return NULL;
+    char pipe[OS_PATH_MAX];
+    win_pipe_name(socket_path, pipe, sizeof(pipe));
+    HANDLE h = win_pipe_create(pipe);
+    if (h == INVALID_HANDLE_VALUE) return NULL;
+    OsLocalServer *srv = (OsLocalServer *)os_mem_calloc(1, sizeof(*srv));
+    if (!srv) {
+        CloseHandle(h);
+        return NULL;
+    }
+    srv->h = h;
+    cstr_fmt(srv->pipe, sizeof(srv->pipe), "%s", pipe);
+    cstr_fmt(srv->marker, sizeof(srv->marker), "%s", socket_path);
+    os_file_write_all(socket_path, pipe, (usize)cstr_len(pipe));
+    return srv;
+}
+
+OsLocalConn *os_local_server_accept(OsLocalServer *srv, i32 timeout_ms) {
+    if (!srv || srv->stop || srv->h == INVALID_HANDLE_VALUE) return NULL;
+    HANDLE ev = CreateEventW(NULL, TRUE, FALSE, NULL);
+    if (!ev) return NULL;
+    OVERLAPPED ov;
+    memset(&ov, 0, sizeof(ov));
+    ov.hEvent = ev;
+    BOOL ok = ConnectNamedPipe(srv->h, &ov);
+    DWORD err = ok ? 0 : GetLastError();
+    if (!ok && err == ERROR_IO_PENDING) {
+        DWORD wait = WaitForSingleObject(ev, timeout_ms > 0 ? (DWORD)timeout_ms : 0);
+        if (wait != WAIT_OBJECT_0) {
+            CancelIoEx(srv->h, &ov);
+            CloseHandle(ev);
+            return NULL;
+        }
+        DWORD dummy = 0;
+        ok = GetOverlappedResult(srv->h, &ov, &dummy, FALSE);
+        if (!ok) {
+            CloseHandle(ev);
+            return NULL;
+        }
+    } else if (!ok && err != ERROR_PIPE_CONNECTED) {
+        CloseHandle(ev);
+        return NULL;
+    }
+    CloseHandle(ev);
+    HANDLE connected = srv->h;
+    srv->h = win_pipe_create(srv->pipe);
+    OsLocalConn *conn = (OsLocalConn *)os_mem_calloc(1, sizeof(*conn));
+    if (!conn) {
+        CloseHandle(connected);
+        return NULL;
+    }
+    conn->h = connected;
+    return conn;
+}
+
+void os_local_server_stop(OsLocalServer *srv) {
+    if (!srv) return;
+    srv->stop = 1;
+    if (srv->h != INVALID_HANDLE_VALUE) CancelIoEx(srv->h, NULL);
+}
+
+void os_local_server_close(OsLocalServer *srv) {
+    if (!srv) return;
+    if (srv->h != INVALID_HANDLE_VALUE && srv->h) CloseHandle(srv->h);
+    if (srv->marker[0]) os_file_remove(srv->marker);
+    os_mem_free(srv);
+}
+
+OsLocalConn *os_local_connect(const char *socket_path, char *err_buf, usize err_cap) {
+    if (err_buf && err_cap) err_buf[0] = '\0';
+    if (!socket_path || !socket_path[0]) return NULL;
+    char pipe[OS_PATH_MAX];
+    win_pipe_name(socket_path, pipe, sizeof(pipe));
+    wchar_t w[OS_PATH_MAX];
+    if (!utf8_to_wide_long(pipe, w, OS_PATH_MAX)) return NULL;
+    HANDLE h = CreateFileW(w, GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING, 0, NULL);
+    if (h == INVALID_HANDLE_VALUE) {
+        if (err_buf && err_cap) cstr_fmt(err_buf, err_cap, "named pipe unavailable");
+        return NULL;
+    }
+    OsLocalConn *conn = (OsLocalConn *)os_mem_calloc(1, sizeof(*conn));
+    if (!conn) {
+        CloseHandle(h);
+        return NULL;
+    }
+    conn->h = h;
+    return conn;
+}
+
+isize os_local_read(OsLocalConn *conn, void *buf, usize cap) {
+    if (!conn || !buf || cap == 0) return 0;
+    DWORD got = 0;
+    DWORD want = (DWORD)(cap > 0x40000000u ? 0x40000000u : cap);
+    if (!ReadFile(conn->h, buf, want, &got, NULL)) return 0;
+    return (isize)got;
+}
+
+b32 os_local_write_all(OsLocalConn *conn, const void *data, usize len) {
+    if (!conn) return 0;
+    const u8 *p = (const u8 *)data;
+    usize left = len;
+    while (left > 0) {
+        DWORD chunk = (DWORD)(left > 0x40000000u ? 0x40000000u : left);
+        DWORD wrote = 0;
+        if (!WriteFile(conn->h, p, chunk, &wrote, NULL) || wrote == 0) return 0;
+        p += wrote;
+        left -= (usize)wrote;
+    }
+    return 1;
+}
+
+void os_local_shutdown_write(OsLocalConn *conn) {
+    (void)conn;
+}
+
+void os_local_close(OsLocalConn *conn) {
+    if (!conn) return;
+    if (conn->h && conn->h != INVALID_HANDLE_VALUE) CloseHandle(conn->h);
+    os_mem_free(conn);
+}
+
+b32 os_file_stamp(const char *path, OsFileStamp *out) {
+    if (out) MemoryZeroStruct(out);
+    if (!path || !path[0] || !out) return 0;
+    wchar_t w[OS_PATH_MAX];
+    if (!utf8_to_wide_long(path, w, OS_PATH_MAX)) return 0;
+    WIN32_FILE_ATTRIBUTE_DATA fad;
+    if (!GetFileAttributesExW(w, GetFileExInfoStandard, &fad)) return 0;
+    out->sec = win_filetime_to_unix_sec(fad.ftLastWriteTime);
+    out->nsec = win_filetime_to_unix_nsec(fad.ftLastWriteTime);
+    return 1;
 }

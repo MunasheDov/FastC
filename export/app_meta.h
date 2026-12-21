@@ -3,6 +3,7 @@
 
 #include "host_internal.h"
 #include "updater.h"
+#include "treemap_services.h"
 #ifndef _WIN32
 #include "mpris_linux.h"
 #endif
@@ -50,6 +51,14 @@ typedef struct FastCAppMeta {
     void              (*updater_shutdown)(void);
     const UpdaterAPI *(*updater_api)(void);
     b32               (*updater_needs_redraw)(void);
+    u32                has_treemap;
+    void              (*treemap_init)(const char *app_name, i32 headless, i32 stdio_mode,
+                                      i32 ctl_enabled, const char *socket_override);
+    void              (*treemap_shutdown)(void);
+    const TreemapServices *(*treemap_api)(void);
+    i32               (*treemap_needs_redraw)(void);
+    i32               (*treemap_quit_requested)(void);
+    i32               (*treemap_cli)(i32 argc, char **argv);
 } FastCAppMeta;
 
 extern const FastCAppMeta g_fastc_app_meta;

@@ -7,6 +7,7 @@
  */
 
 #include "base.h"
+#include "treemap_services.h"
 #include "draw_stream.h"
 
 #define PLATFORM_PLUGIN_API_VERSION 2
@@ -190,6 +191,8 @@ typedef struct {
     const UpdaterAPI *updater;
     /* Read-only app asset bytes (e.g. "mp_i18n.fcbin"); pointer valid for module lifetime. */
     const void *(*asset_get)(const char *name, usize *out_len);
+    /* Optional combined standalone services (file index, ops, preview, store, agent bridge). */
+    const TreemapServices *treemap;
 } HostAPI;
 
 

@@ -1,0 +1,62 @@
+# Treemap
+
+Fast standalone disk treemap with previews, file management, and an agent control interface. Built as a single executable for Linux x64 and Windows x64 (`linux-x64`, `win-x64`).
+
+- **Treemap:** squarified layout over a background directory index (up to 250k entries, 64 levels deep), bounded and coalesced scanning, no filesystem I/O on the draw thread.
+- **Navigation:** click a folder tile to zoom, click a file tile to open the viewer, and use mouse Back / Alt+Left / Esc to return. Breadcrumbs and Back/Forward history preserve zoom.
+- **Preview (optional):** `Preview` toggles a right-hand panel. Hover a tile for a moment or select it with the keyboard to preview. Clicking inside the panel expands it full-window; Back returns to the treemap.
+- **Preview kinds:** text with C-family syntax highlighting (more languages can be added as lexer providers), Git diff against `HEAD` when the Git diff lens is active, images (PNG/JPEG/BMP/GIF; decoded off-thread), executable/binary summaries (ELF, PE, scripts) with hex and strings, and directory summaries.
+- **Search:** `/` or `Ctrl+F` opens find over visible tiles. Enter with one match opens it; Enter with several matches opens the command palette pre-filled with the search so it can be refined. `Ctrl+P`/`Ctrl+K` opens Quick Open / command mode (`>` prefix lists commands such as lens switches, rename, move, trash, undo/redo, rescan, empty trash).
+- **Recents and favorites:** the start screen lists recent and pinned folders; pin/unpin the current root from the toolbar, context menu, or palette. State is stored under the app state directory (`treemap/settings.bin`).
+- **File operations:** context menu (right click a tile) for Rename, Move to folder, Move to Trash, Delete permanently, Preview, Run executable (for executable files), and folder pinning. Moves/renames never overwrite. Delete defaults to an app-managed trash with persisted undo/redo; permanent deletion requires explicit confirmation. `Ctrl+Z` / `Ctrl+Y` undo/redo file operations when the most recent action was a file operation.
+- **Executables:** double-click an executable in the preview (or use Run) to launch it detached in its own session with its folder as working directory. Single clicks never launch.
+- **Animation:** layout changes fade/shrink deleted tiles and grow new tiles, with bounded work (512 animated tiles max); disable or tune speed with `anim_speed_pct` in the persisted settings or the palette's animation toggle.
+- **Git lens:** Git diff stays selectable everywhere. Outside a repository (or without `git`) a notice bar is shown and tiles render neutral.
+
+## Build and run
+
+```sh
+make export APP=treemap          # -> bin/treemap
+make export-win APP=treemap      # -> bin/treemap.exe
+./bin/treemap [--root <folder>]  # opens the UI; a positional folder works too
+```
+
+`--headless --stdio` runs without opening a window and serves the same newline/JSON command loop on stdin/stdout. `--no-ctl` disables the local socket; `--ctl-socket <path>` overrides its location (default `<state>/treemap/ctl.sock`).
+
+## Agent control
+
+Requests are one text line each; responses are one JSON object per line. The local socket is user-only (`0600`). Read queries are answered directly from the in-memory index without touching the filesystem. Mutations run on the file-ops worker, are journaled/undoable, and trigger a rescan when complete.
+
+```sh
+./bin/treemap ctl status
+./bin/treemap ctl sizes src --limit 20 --sort bytes
+./bin/treemap ctl top --files --limit 10
+./bin/treemap ctl stat path/to/file
+./bin/treemap ctl search config --limit 25
+./bin/treemap ctl stats --under src
+./bin/treemap ctl open src/main.c
+./bin/treemap ctl move old.txt archive
+./bin/treemap ctl delete build/out.log     # moves to trash; add --permanent for permanent delete
+./bin/treemap ctl undo
+./bin/treemap ctl quit
+```
+
+One-shot queries without a running UI (scans the root, answers, exits):
+
+```sh
+./bin/treemap query --root . top --files --limit 10
+./bin/treemap query --root . sizes src --limit 20
+./bin/treemap query --root . stats
+```
+
+`treemap ctl` honours `FASTC_TREEMAP_CTL_SOCK` to target a non-default socket. UI commands (`open`, `zoom`, `selection`, `lens`, `metric`, `preview on|off|<path>`, `root <dir>`, `pin`, `unpin`, `show`) are queued to the app thread and acknowledged; host queries (`status`, `sizes`, `children`, `top`, `stat`, `search`, `stats`, `read`, `op`, `rescan`) are served immediately. Mutating commands: `move <src> <dst-dir>`, `rename <path> <new-name>`, `delete [--permanent] <path>`, `mkdir <path>`, `launch <path>`, `undo`, `redo`, `empty-trash`.
+
+Response fields always include `ok`, and query responses include `root`, `generation`, `scanning`, and `truncated`. Results are capped (default 25, maximum 1000 items, 256 KiB per response); use `--offset`/`--limit` for paging. Paths are relative to the open root and are checked to remain inside it; symlinks are operated on as links.
+
+## Limits and notes
+
+- Index caps: 250,000 nodes, 12 MiB of names, depth 64, 8,192 children per directory. Exceeding a cap sets `truncated` and shows it in control responses; scanning never blocks the UI.
+- Preview text is capped at 1 MiB (truncated notice shown), diffs at 1 MiB, images at 64 MiB / 40 MP / 16,384 px, binary sample 256 KiB, hex 64 KiB, strings 32 KiB.
+- Direct changes to the open root are detected by a bounded 300 ms stamp check and rescanned automatically; deeper external changes are picked up by Rescan (toolbar, `r`, palette, `treemap ctl rescan`). File operations performed through the app or agent rescan automatically. Mutations are also appended to `<state>/treemap/audit.log` (rotated at 1 MiB).
+- Git diff preview is read-only (`git diff HEAD`); staging/editing is out of scope.
+- `release = true` in `app.conf` makes the app eligible for the release workflow (`treemap-v<version>` tag); publishing only happens on an explicit release request.

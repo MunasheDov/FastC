@@ -69,6 +69,19 @@ fastc_add_c_test(treemap-test
     LIBS m
 )
 
+fastc_add_c_test(treemap-services-test
+    SRCS tests/treemap_services_test.c
+    LIBS fc_treemap_opt m
+)
+
+fastc_add_c_test(treemap-standalone-test
+    SRCS tests/treemap_standalone_test.c
+    COMPILE_OPTS -DFASTC_TREEMAP_BIN=\"${CMAKE_SOURCE_DIR}/bin/treemap\"
+)
+if(TARGET app_treemap)
+    add_dependencies(treemap-standalone-test app_treemap)
+endif()
+
 fastc_add_c_test(decisions-test
     SRCS tests/decisions_test.c
 )
@@ -135,7 +148,7 @@ fastc_add_c_test(musicplayer-tags-test
 )
 add_dependencies(musicplayer-tags-test fastc)
 add_custom_target(check_units DEPENDS metadata-test library-test fc_pcm media-queries-test ui-test
-    widgets-test sw-render-test scratch-test treemap-test decisions-test schema-test guest-render-test
+    widgets-test sw-render-test scratch-test treemap-test treemap-services-test decisions-test schema-test guest-render-test
     prof-test prof_dump module-probe recovery-fault-test repetition reuse repetition-test style_check gen_musicplayer_icon)
 add_dependencies(check_units style_lint)
 add_custom_target(check_dev DEPENDS check_units fc_scenarios)
@@ -143,9 +156,10 @@ add_custom_target(check_player_inputs DEPENDS metadata-test library-test fc_scen
 add_custom_target(build_tests
     DEPENDS
         fastc prof_dump style_check fc_gates gen_i18n gen_musicplayer_icon repetition reuse fc_release fc_update_server
-        media-queries-test ui-test widgets-test sw-render-test scratch-test treemap-test
+        media-queries-test ui-test widgets-test sw-render-test scratch-test treemap-test treemap-services-test
         decisions-test schema-test guest-render-test prof-test module-probe
         recovery-fault-test repetition-test updater-test fc_scenarios check_player_inputs
+        treemap-standalone-test
         musicplayer-core-test musicplayer-media-test musicplayer-tags-test
 )
 if(TARGET app_demo)
@@ -226,6 +240,8 @@ fastc_register_test(test-widgets    COMMAND "$<TARGET_FILE:widgets-test>"       
 fastc_register_test(test-sw-render  COMMAND "$<TARGET_FILE:sw-render-test>"     LABELS unit)
 fastc_register_test(test-scratch    COMMAND "$<TARGET_FILE:scratch-test>"       LABELS unit)
 fastc_register_test(test-treemap    COMMAND "$<TARGET_FILE:treemap-test>"       LABELS unit)
+fastc_register_test(test-treemap-services COMMAND "$<TARGET_FILE:treemap-services-test>" LABELS unit)
+fastc_register_test(test-treemap-standalone COMMAND "$<TARGET_FILE:treemap-standalone-test>" LABELS native integration)
 fastc_register_test(test-decisions  COMMAND "$<TARGET_FILE:decisions-test>" .   LABELS unit)
 fastc_register_test(test-schema     COMMAND "$<TARGET_FILE:schema-test>"        LABELS unit)
 fastc_register_test(test-render     COMMAND "$<TARGET_FILE:guest-render-test>"  LABELS unit)

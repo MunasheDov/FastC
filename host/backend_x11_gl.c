@@ -1398,6 +1398,95 @@ static int          g_text_count = 0;
 static GLuint       g_text_tex   = 0;
 static CoreQuadVert g_quad_verts[TEXT_BATCH_CAP * 6];
 
+#define IMG_CACHE_MAX 8
+typedef struct { u32 id; GLuint tex; i32 w, h; } ImgCacheEntry;
+static ImgCacheEntry g_img_cache[IMG_CACHE_MAX];
+static u32 g_img_cache_next = 0;
+static BackendImageFn g_img_provider = NULL;
+
+void backend_set_image_provider(BackendImageFn fn) {
+    g_img_provider = fn;
+}
+
+static void solid_flush(void);
+static void text_flush(void);
+
+static GLuint gl_image_lookup(u32 image_id, const u8 **out_pixels, i32 *out_stride) {
+    if (out_pixels) *out_pixels = NULL;
+    if (out_stride) *out_stride = 0;
+    if (!g_img_provider || image_id == 0) return 0;
+    i32 w = 0, h = 0, stride = 0;
+    const u8 *pixels = g_img_provider(image_id, &w, &h, &stride);
+    if (!pixels || w <= 0 || h <= 0 || stride <= 0) return 0;
+    for (u32 i = 0; i < IMG_CACHE_MAX; ++i) {
+        if (g_img_cache[i].id == image_id && g_img_cache[i].tex) {
+            if (out_pixels) *out_pixels = pixels;
+            if (out_stride) *out_stride = stride;
+            return g_img_cache[i].tex;
+        }
+    }
+    u32 slot = g_img_cache_next % IMG_CACHE_MAX;
+    g_img_cache_next++;
+    if (g_img_cache[slot].tex) glDeleteTextures(1, &g_img_cache[slot].tex);
+    GLuint tex = 0;
+    glGenTextures(1, &tex);
+    if (!tex) return 0;
+    glBindTexture(GL_TEXTURE_2D, tex);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+    g_img_cache[slot].id = image_id;
+    g_img_cache[slot].tex = tex;
+    g_img_cache[slot].w = w;
+    g_img_cache[slot].h = h;
+    if (out_pixels) *out_pixels = pixels;
+    if (out_stride) *out_stride = stride;
+    return tex;
+}
+
+static void gl_draw_image(const DrawCmd *cmd) {
+    if (!cmd || cmd->u.image.image_id == 0) return;
+    if (g_sw_mode) {
+        i32 w = 0, h = 0, stride = 0;
+        const u8 *pixels = g_img_provider ? g_img_provider(cmd->u.image.image_id, &w, &h, &stride) : NULL;
+        if (!pixels || w <= 0 || h <= 0) return;
+        const float s = g_dpi_scale;
+        DrawColor tint = cmd->u.image.tint;
+        sw_canvas_draw_rgba(&g_sw_canvas, pixels, w, h, stride,
+                            (f32)cmd->u.image.rect.x, (f32)cmd->u.image.rect.y,
+                            (f32)cmd->u.image.rect.w, (f32)cmd->u.image.rect.h, tint);
+        (void)s;
+        return;
+    }
+    if (g_text_count) text_flush();
+    if (g_solid_count) solid_flush();
+    if (g_sdf.count) sdf_flush();
+    i32 iw = 0, ih = 0, stride = 0;
+    GLuint tex = gl_image_lookup(cmd->u.image.image_id, NULL, &stride);
+    if (!tex) return;
+    float s = g_dpi_scale;
+    float x0 = floorf((float)cmd->u.image.rect.x * s + 0.5f);
+    float y0 = floorf((float)cmd->u.image.rect.y * s + 0.5f);
+    float x1 = floorf((float)(cmd->u.image.rect.x + cmd->u.image.rect.w) * s + 0.5f);
+    float y1 = floorf((float)(cmd->u.image.rect.y + cmd->u.image.rect.h) * s + 0.5f);
+    if (x1 <= x0 || y1 <= y0) return;
+    DrawColor tint = cmd->u.image.tint;
+    CoreQuadVert *v = g_quad_verts;
+    int vcount = 0;
+    v[vcount++] = (CoreQuadVert){ x0, y0, cmd->u.image.u0, cmd->u.image.v0, tint };
+    v[vcount++] = (CoreQuadVert){ x1, y0, cmd->u.image.u1, cmd->u.image.v0, tint };
+    v[vcount++] = (CoreQuadVert){ x1, y1, cmd->u.image.u1, cmd->u.image.v1, tint };
+    v[vcount++] = (CoreQuadVert){ x0, y0, cmd->u.image.u0, cmd->u.image.v0, tint };
+    v[vcount++] = (CoreQuadVert){ x1, y1, cmd->u.image.u1, cmd->u.image.v1, tint };
+    v[vcount++] = (CoreQuadVert){ x0, y1, cmd->u.image.u0, cmd->u.image.v1, tint };
+    quad_flush_verts(v, vcount, tex, 2);
+    (void)iw;
+    (void)ih;
+}
+
 /* Built-in 5x7 ASCII bitmap fallback (column-major, LSB = top row). */
 static const u8 g_fallback_5x7[95][5] = {
     {0x00, 0x00, 0x00, 0x00, 0x00}, {0x00, 0x00, 0x5f, 0x00, 0x00},
@@ -1685,7 +1774,7 @@ static void solid_flush(void) {
         g_quad_verts[vcount++] = (CoreQuadVert){ x1, y1, 0.0f, 0.0f, q->bot };
         g_quad_verts[vcount++] = (CoreQuadVert){ x0, y1, 0.0f, 0.0f, q->bot };
     }
-    quad_flush_verts(g_quad_verts, vcount, 0);
+    quad_flush_verts(g_quad_verts, vcount, 0, 0);
     g_solid_count = 0;
 }
 
@@ -1705,7 +1794,7 @@ static void text_flush(void) {
         g_quad_verts[vcount++] = (CoreQuadVert){ q->x1, q->y1, q->s1, q->t1, q->c };
         g_quad_verts[vcount++] = (CoreQuadVert){ q->x0, q->y1, q->s0, q->t1, q->c };
     }
-    quad_flush_verts(g_quad_verts, vcount, g_text_tex);
+    quad_flush_verts(g_quad_verts, vcount, g_text_tex, 1);
     g_text_count = 0;
 }
 
@@ -2109,6 +2198,10 @@ static void render_draw_stream(const DrawStream *ds, int win_w, int win_h, float
                 if (cmd->u.icon.id > UI_ICON_NONE) {
                     gl_draw_ui_icon(cmd->u.icon.id, cmd->u.icon.rect, cmd->u.icon.color, g_dpi_scale);
                 }
+                break;
+            }
+            case DRAW_CMD_IMAGE: {
+                gl_draw_image(cmd);
                 break;
             }
         }

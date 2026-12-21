@@ -45,6 +45,7 @@ enum {
     DRAW_CMD_TEXT = 3,
     DRAW_CMD_ICON = 4,
     DRAW_CMD_SDF  = 5,
+    DRAW_CMD_IMAGE = 6,
 };
 
 typedef enum {
@@ -94,6 +95,7 @@ typedef struct {
         struct { i32 font_tag; f32 font_px; DrawVec2 pos; DrawColor color; u32 text_off; u32 text_len; } text;
         struct { DrawRect rect; i32 id; DrawColor color; } icon;
         struct { DrawSDFRect rect; } sdf;
+        struct { DrawRect rect; u32 image_id; u32 pad; f32 u0, v0, u1, v1; DrawColor tint; } image;
     } u;
 } DrawCmd;
 
@@ -322,6 +324,19 @@ static inline void draw_stream_icon(DrawStream *ds, DrawRect clip, i32 id, DrawR
     if (!ds || id == UI_ICON_NONE || r.w <= 0 || r.h <= 0 || clip.w <= 0 || clip.h <= 0) return;
     draw_stream_set_clip(ds, clip);
     draw_stream_icon_raw(ds, id, r, c);
+}
+
+static inline void draw_stream_image_raw(DrawStream *ds, u32 image_id, DrawRect r,
+                                         f32 u0, f32 v0, f32 u1, f32 v1, DrawColor tint) {
+    DrawCmd *cmd = ds__push_cmd(ds, DRAW_CMD_IMAGE);
+    if (!cmd) return;
+    cmd->u.image.rect = r;
+    cmd->u.image.image_id = image_id;
+    cmd->u.image.u0 = u0;
+    cmd->u.image.v0 = v0;
+    cmd->u.image.u1 = u1;
+    cmd->u.image.v1 = v1;
+    cmd->u.image.tint = tint;
 }
 
 static inline const char *draw_stream_text_str(const DrawStream *ds, const DrawCmd *cmd) {
