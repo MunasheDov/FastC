@@ -10,7 +10,10 @@ typedef struct {
     b32 (*run)(void);
 } Scenario;
 
+static b32 scan_cache(void);
+
 static const Scenario cases[] = {
+    {"musicplayer.scan-cache", "musicplayer", scan_cache},
     {"demo.restore", "demo", scenario_restore},
     {"musicplayer.import", "musicplayer", scenario_import},
     {"musicplayer.clock", "musicplayer", scenario_clock},
@@ -41,6 +44,38 @@ static b32 healthy(void) {
     return 1;
 }
 
+static b32 scan_phase(const char *root, b32 warm) {
+    u64 begin = session_us();
+    if (!session_start("musicplayer", 0, 0, root)) return 0;
+    u64 visible = 0;
+    for (i32 i = 0; i < (warm ? 40 : 160); i++) {
+        CHECK("step 2", "OK steps=2 ");
+        const char *text = session_request("dump layout text");
+        requests++;
+        if (!text || strncmp(text, "OK", 2)) return 0;
+        u64 elapsed = session_us() - begin;
+        if (!visible && strstr(text, "Music (500 ")) visible = elapsed;
+        if (strstr(text, "Music (500 · 24:") || strstr(text, "Music (500 · 25:")) {
+            fprintf(stderr, "scan warm=%d visible_us=%llu complete_us=%llu\n", warm, visible, elapsed);
+            if (!warm) CHECK("audit layout", "issues=0");
+            return healthy() && (warm ? elapsed < 1000000 : visible && visible < 1500000);
+        }
+    }
+    fprintf(stderr, "scan timed out: warm=%d visible_us=%llu\n", warm, visible);
+    return 0;
+}
+
+static b32 scan_cache(void) {
+    char root[] = "/tmp/fastc-scan-XXXXXX";
+    generation = 1;
+    tick = 0;
+    b32 ok = session_mp3_library(root) && scan_phase(root, 0) && session_stop() &&
+             session_has_cache(root) && scan_phase(root, 1);
+    if (!session_stop()) ok = 0;
+    session_remove_root(root);
+    return ok;
+}
+
 static b32 execute(const Scenario *test, i32 repeat, i32 seed) {
     b32 clocked = test->run == scenario_clock;
     b32 ok = 1;
@@ -48,18 +83,18 @@ static b32 execute(const Scenario *test, i32 repeat, i32 seed) {
     i32 trial = 0;
     for (; ok && trial < repeat; trial++) {
         if (trial && test->run == scenario_import && !session_stop()) return 0;
-        if (!trial || test->run == scenario_import) {
+        if (test->run != scan_cache && (!trial || test->run == scenario_import)) {
             u64 begin = session_us();
             generation = 1;
             tick = 0;
             requests = 0;
-            ok = session_start(test->app, test->run == scenario_no_audio, clocked || test->run == scenario_import) &&
+            ok = session_start(test->app, test->run == scenario_no_audio, clocked || test->run == scenario_import, NULL) &&
                  expect_reply("step 1", "OK steps=1 ", __FILE__, __LINE__) && healthy();
             setup = session_us() - begin;
         }
         u64 start = session_us();
         i32 before = requests;
-        ok = ok && test->run() && healthy();
+        ok = ok && test->run() && (test->run == scan_cache || healthy());
         u64 elapsed = session_us() - start;
         printf("{\"id\":\"%s\",\"trial\":%d,\"ok\":%d,\"setup_us\":%llu,\"run_us\":%llu,\"requests\":%d}\n",
                test->id, trial + 1, ok, setup,

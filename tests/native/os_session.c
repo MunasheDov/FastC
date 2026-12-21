@@ -145,7 +145,7 @@ b32 session_wavs(const char *dir, const char *first, const char *second) {
     return 1;
 }
 
-b32 session_start(const char *app, b32 no_audio, b32 clocked) {
+b32 session_start(const char *app, b32 no_audio, b32 clocked, const char *fixture) {
     int in_pipe[2] = {-1, -1};
     int out_pipe[2] = {-1, -1};
     char template[] = "/tmp/fastc-session-XXXXXX";
@@ -166,12 +166,12 @@ b32 session_start(const char *app, b32 no_audio, b32 clocked) {
         return 0;
     }
     (void)snprintf(config, sizeof(config), "%s/config", session.root);
-    (void)snprintf(state, sizeof(state), "%s/state", session.root);
+    (void)snprintf(state, sizeof(state), "%s/state", fixture ? fixture : session.root);
     (void)snprintf(cache, sizeof(cache), "%s/cache", session.root);
-    if (mkdir(config, 0700) != 0 || mkdir(state, 0700) != 0 || mkdir(cache, 0700) != 0) goto error;
+    if (mkdir(config, 0700) != 0 || (!fixture && mkdir(state, 0700) != 0) || mkdir(cache, 0700) != 0) goto error;
     (void)snprintf(app_path, sizeof(app_path), "apps/%s", app);
     char music[320];
-    snprintf(music, sizeof music, "%s/music", session.root);
+    snprintf(music, sizeof music, "%s/music", fixture ? fixture : session.root);
     if (clocked && !session_wavs(music, "clock", "second")) goto error;
     session.pid = fork();
     if (session.pid < 0) goto error;
@@ -185,11 +185,11 @@ b32 session_start(const char *app, b32 no_audio, b32 clocked) {
         close(out_pipe[1]);
         (void)setenv("HOME", session.root, 1);
         (void)setenv("XDG_CONFIG_HOME", config, 1);
-        (void)setenv("XDG_STATE_HOME", state, 1);
+        if (setenv("XDG_STATE_HOME", state, 1)) _exit(126);
         (void)setenv("XDG_CACHE_HOME", cache, 1);
         if (setenv("FASTC_TEST_NO_AUDIO", no_audio ? "1" : "0", 1)) _exit(126);
         if (setenv("FASTC_TEST_CLOCK", clocked ? "1" : "0", 1)) _exit(126);
-        if (clocked && setenv("MUSICPLAYER_DIR", music, 1)) _exit(126);
+        if ((clocked || fixture) && setenv("MUSICPLAYER_DIR", music, 1)) _exit(126);
         execl("bin/fastc", "bin/fastc", "--app", app_path, "--headless",
               "--no-watch", "--stdio", NULL);
         _exit(127);
@@ -256,4 +256,37 @@ b32 session_stop(void) {
 
 u64 session_us(void) {
     return now_us();
+}
+
+b32 session_mp3_library(char *root) {
+    char path[320], base[320];
+    if (!mkdtemp(root)) {
+        root[0] = 0;
+        return 0;
+    }
+    snprintf(path, sizeof path, "%s/state", root);
+    if (mkdir(path, 0700)) return 0;
+    snprintf(path, sizeof path, "%s/music", root);
+    if (mkdir(path, 0700)) return 0;
+    snprintf(base, sizeof base, "%s/music/track_0000.mp3", root);
+    FILE *file = fopen(base, "wb");
+    if (!file) return 0;
+    const u8 frame[626] = {0xff, 0xfb, 0xb0};
+    for (i32 i = 0; i < 6890; i++) {
+        if (!fwrite(frame, sizeof frame, 1, file)) break;
+    }
+    b32 ok = !ferror(file);
+    if (fclose(file) || !ok) return 0;
+    for (i32 i = 1; i < 500; i++) {
+        snprintf(path, sizeof path, "%s/music/track_%04d.mp3", root, i);
+        if (link(base, path)) return 0;
+    }
+    return 1;
+}
+
+b32 session_has_cache(const char *root) {
+    char path[320];
+    struct stat st;
+    snprintf(path, sizeof path, "%s/state/musicplayer/meta.tsv", root);
+    return !stat(path, &st) && st.st_size > 10000;
 }

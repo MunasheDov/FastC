@@ -1,7 +1,9 @@
 #pragma once
 #include "base.h"
 
-b32 session_start(const char *app, b32 no_audio, b32 clocked);
+b32 session_start(const char *app, b32 no_audio, b32 clocked, const char *fixture);
+b32 session_mp3_library(char *root);
+b32 session_has_cache(const char *root);
 b32 scenario_restore(void);
 b32 scenario_clock(void);
 b32 scenario_import(void);

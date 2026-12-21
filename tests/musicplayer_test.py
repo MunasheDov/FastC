@@ -1629,60 +1629,6 @@ def shard_media(root_tmp: Path):
         s3.close()
 
 
-    # 12. 500-track CBR MP3 fast two-phase scan + persistent meta.tsv cache regression test
-    mp3_dir = root_tmp / "mp3_500"
-    mp3_state = root_tmp / "mp3_500_state"
-    mp3_dir.mkdir()
-    mp3_state.mkdir()
-    mp3_frame = b"\xff\xfb\xb0\x00" + (b"\x00" * 622)  # MPEG1 L3 192kbps 44.1kHz (626B)
-    base_mp3 = mp3_dir / "track_0000.mp3"
-    base_mp3.write_bytes(mp3_frame * 6890)  # ~4.3 MB (~3 min CBR MP3 without Xing tag)
-    for i in range(1, 500):
-        os.link(base_mp3, mp3_dir / f"track_{i:04d}.mp3")
-    env_500 = env.copy()
-    env_500["MUSICPLAYER_DIR"] = str(mp3_dir)
-    env_500["XDG_STATE_HOME"] = str(mp3_state)
-
-    t_cold = time.perf_counter()
-    s4 = FastCSession(env_500)
-    try:
-        s4.wait_scan(500)
-        cold_vis_ms = (time.perf_counter() - t_cold) * 1000.0
-        assert cold_vis_ms < 1500.0, f"500-MP3 cold first-visible took too long: {cold_vis_ms:.1f}ms"
-        got_full = False
-        for _ in range(120):
-            s4.step(2)
-            if any("Music (500 · 24:" in t or "Music (500 · 25:" in t for t in s4.texts()):
-                got_full = True
-                break
-            time.sleep(0.01)
-        assert got_full, f"500-MP3 Phase 2 durations did not complete: {s4.texts()[:8]}"
-        audit_500 = s4.cmd("audit layout")
-        assert "issues=0" in audit_500, f"500-MP3 layout audit failed: {audit_500}"
-    finally:
-        s4.close()
-
-    meta_cache = mp3_state / "musicplayer" / "meta.tsv"
-    assert meta_cache.exists() and meta_cache.stat().st_size > 10000, f"meta.tsv cache missing: {meta_cache}"
-
-    t_warm = time.perf_counter()
-    s5 = FastCSession(env_500)
-    try:
-        got_warm = False
-        for _ in range(40):
-            s5.step(2)
-            if any("Music (500 · 24:" in t or "Music (500 · 25:" in t for t in s5.texts()):
-                got_warm = True
-                break
-            time.sleep(0.01)
-        warm_ms = (time.perf_counter() - t_warm) * 1000.0
-        assert got_warm, f"500-MP3 warm cache did not load durations: {s5.texts()[:8]}"
-        assert warm_ms < 1000.0, f"500-MP3 warm cached load took too long: {warm_ms:.1f}ms"
-        print(f"[12/13] 500-MP3 phased scan (cold={cold_vis_ms:.0f}ms, warm={warm_ms:.0f}ms) & meta.tsv cache: PASS")
-    finally:
-        s5.close()
-
-
     # 16. Auto-crop silence/no-glitch + pathological corrupt/bomb files stress test
     edge_dir = root_tmp / "edge_cases"
     edge_state = root_tmp / "edge_state"
