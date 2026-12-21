@@ -598,8 +598,13 @@ void draw(App *app, AppState *st) {
         (directory / 'app.c').write_text(APP)
 
 def window_geometry_persistence(directory):
-    if not os.environ.get('DISPLAY'):
+    # This checks a real window manager's geometry, not headless layout.
+    # Never use the developer's display implicitly during ordinary verification.
+    if os.environ.get('FASTC_TEST_WINDOW_GEOMETRY') != '1':
+        print('window geometry: SKIP (opt-in: FASTC_TEST_WINDOW_GEOMETRY=1)')
         return
+    if not os.environ.get('DISPLAY'):
+        raise RuntimeError('window geometry test requires an X11 DISPLAY')
     state_home = directory / 'xdg_win'
     wconf = state_home / 'fastc' / 'window.conf'
     wconf.parent.mkdir(parents=True, exist_ok=True)
