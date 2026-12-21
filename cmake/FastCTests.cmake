@@ -122,7 +122,7 @@ add_custom_target(check_dev DEPENDS check_units fc_scenarios)
 add_custom_target(check_player_inputs DEPENDS metadata-test library-test fc_scenarios fc_standalone_test app_musicplayer fc_pcm fastc)
 add_custom_target(build_tests
     DEPENDS
-        fastc prof_dump style_check fc_gates fc_release fc_update_server
+        fastc prof_dump style_check fc_gates gen_i18n fc_release fc_update_server
         media-queries-test ui-test widgets-test sw-render-test scratch-test treemap-test
         decisions-test schema-test guest-render-test prof-test module-probe
         recovery-fault-test updater-test fc_scenarios check_player_inputs
@@ -186,6 +186,11 @@ fastc_register_test(gate:perf
 
 # Unit tests
 fastc_register_test(test-ui         COMMAND "$<TARGET_FILE:ui-test>"            LABELS unit)
+fastc_register_test(test-musicplayer-i18n
+    COMMAND $<TARGET_FILE:gen_i18n> --check --locales-dir apps/musicplayer/locales
+            --out apps/musicplayer/mp_i18n_gen.h --prefix Mp
+    LABELS unit)
+set_tests_properties(test-musicplayer-i18n PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
 fastc_register_test(test-media-queries COMMAND "$<TARGET_FILE:media-queries-test>" LABELS unit)
 fastc_register_test(test-widgets    COMMAND "$<TARGET_FILE:widgets-test>"       LABELS unit)
 fastc_register_test(test-sw-render  COMMAND "$<TARGET_FILE:sw-render-test>"     LABELS unit)

@@ -418,6 +418,12 @@ target_link_options(fc_gates PRIVATE -Wl,--gc-sections)
 target_link_libraries(fc_gates PRIVATE fc_host_core)
 set_target_properties(fc_gates PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_SOURCE_DIR}/bin")
 
+add_executable(gen_i18n tools/gen_i18n.c)
+target_include_directories(gen_i18n PRIVATE ${FASTC_HOST_INCLUDES})
+target_compile_options(gen_i18n PRIVATE -O2 -Wall -Wextra -Werror=format)
+target_link_libraries(gen_i18n PRIVATE fc_host_core)
+set_target_properties(gen_i18n PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_SOURCE_DIR}/bin")
+
 add_executable(fc_release tools/fc_release.c)
 target_include_directories(fc_release PRIVATE ${FASTC_HOST_INCLUDES})
 target_compile_options(fc_release PRIVATE -O2 -ffunction-sections -fdata-sections -Wall -Wextra -Werror=format)
