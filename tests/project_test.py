@@ -377,7 +377,7 @@ with tempfile.TemporaryDirectory() as tmp:
                     peer = folder / 'second file.c'
                     (folder / 'first.c').write_text(body)
                     peer.write_text('\n' + body)
-                    subprocess.run([sys.executable, 'scripts/repetition.py', 'scan', clones], check=True)
+                    subprocess.run([str(Path(__file__).resolve().parents[1] / 'bin' / 'repetition'), 'scan', clones], check=True)
 
                     def repetition(path=''):
                         info = cmd(('project repetition ' + path).rstrip())

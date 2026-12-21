@@ -31,6 +31,10 @@ fastc_add_c_test(recovery-fault-test
     LIBS ${FASTC_TCC_LIB} m
 )
 
+fastc_add_c_test(repetition-test
+    SRCS tests/repetition_test.c
+)
+
 fastc_add_c_test(guest-render-test
     SRCS tests/guest_render_test.c
     LIBS m
@@ -117,15 +121,15 @@ fastc_add_c_test(library-test SRCS tests/native/scenarios/library.c LIBS fc_medi
 fastc_add_c_test(metadata-test SRCS tests/native/scenarios/metadata.c LIBS fc_thirdparty_codecs m)
 add_custom_target(check_units DEPENDS metadata-test library-test fc_pcm media-queries-test ui-test
     widgets-test sw-render-test scratch-test treemap-test decisions-test schema-test guest-render-test
-    prof-test prof_dump module-probe recovery-fault-test)
+    prof-test prof_dump module-probe recovery-fault-test repetition reuse repetition-test)
 add_custom_target(check_dev DEPENDS check_units fc_scenarios)
 add_custom_target(check_player_inputs DEPENDS metadata-test library-test fc_scenarios fc_standalone_test app_musicplayer fc_pcm fastc)
 add_custom_target(build_tests
     DEPENDS
-        fastc prof_dump style_check fc_gates gen_i18n fc_release fc_update_server
+        fastc prof_dump style_check fc_gates gen_i18n repetition reuse fc_release fc_update_server
         media-queries-test ui-test widgets-test sw-render-test scratch-test treemap-test
         decisions-test schema-test guest-render-test prof-test module-probe
-        recovery-fault-test updater-test fc_scenarios check_player_inputs
+        recovery-fault-test repetition-test updater-test fc_scenarios check_player_inputs
 )
 if(TARGET app_demo)
     add_dependencies(build_tests app_demo)
@@ -186,6 +190,10 @@ fastc_register_test(gate:perf
 
 # Unit tests
 fastc_register_test(test-ui         COMMAND "$<TARGET_FILE:ui-test>"            LABELS unit)
+fastc_register_test(test-repetition
+    COMMAND "$<TARGET_FILE:repetition-test>"
+    LABELS unit)
+set_tests_properties(test-repetition PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
 fastc_register_test(test-musicplayer-i18n
     COMMAND $<TARGET_FILE:gen_i18n> --check --locales-dir apps/musicplayer/locales
             --out apps/musicplayer/mp_i18n_gen.h --prefix Mp

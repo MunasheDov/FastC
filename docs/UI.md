@@ -6,7 +6,7 @@ Run both commands from the repository root. Replace the example terms with the i
 
 ```sh
 find host/ui -type f
-python3 scripts/reuse.py host/ui vlist scroll
+bin/reuse host/ui vlist scroll
 ```
 
 Read the closest implementation **and a caller**, not just the header. For example, compare `ui_vlist_update` in `host/ui/vlist.c` with the SoundFont list in `apps/musicplayer/app.c`: the caller supplies geometry and drag state, disables list keys and uses the returned first row. Search call sites if the index misses a macro. Extend the owner rather than copying behavior into an app.

@@ -4,7 +4,7 @@
 
 FastC runs editable C apps (`apps/<name>/app.c` + `app_state.h`) inside an isolated split-mode Guest supervised by the Host (`bin/fastc`). Bounds traps and fatal signals kill only the Guest; the Host stays alive and emits symbolized diagnostics (file, line, memory/signal analysis, 5-line code snippet, and module call stack).
 
-**Before implementing a feature or adding a helper**, search the live symbol index: `python3 scripts/reuse.py apps/musicplayer picker list scroll` (replace scope and capability words; shared `include/` is always searched). Inspect the closest implementation and a caller. Reuse or extend the owner when behavior matches; if not, explain the difference briefly. Name new helpers for their operation, not their first caller. This lexical lookup misses macros and unusual declarations; also search call sites on a miss.
+**Before implementing a feature or adding a helper**, search the live symbol index: `bin/reuse apps/musicplayer picker list scroll` (replace scope and capability words; shared `include/` is always searched). Inspect the closest implementation and a caller. Reuse or extend the owner when behavior matches; if not, explain the difference briefly. Name new helpers for their operation, not their first caller. This lexical lookup misses macros and unusual declarations; also search call sites on a miss.
 
 ## 1. Build & Test (CMake + Ninja + CTest; thin `Makefile` shim)
 
@@ -91,7 +91,7 @@ Notes:
 - **Adding a new `HostAPI` service:** Register its pointers in `host_api_register_bounds()` + `HostApiBoundsSnap` (`host/jit_host.c` / `host/host_internal.h`), pad guest copies with `_bcheck_pad_*` guards (`host/guest.c`), and wire it in `export/main.c`.
 - **Software rendering test mode:** Set `FASTC_SW_RENDER=1` to force pure-CPU software rendering on both Linux/FreeBSD (`XImage`) and Windows (`CreateDIBSection` GDI, works in Wine).
 
-- Before handing off C/H edits, run `make repetition` (or `make repetition BASE=<starting-commit>` after commits). Review new pairs for shared rules or data tables; explain intentional independence rather than extracting helpers just to lower a score. `python3 scripts/repetition.py scan .` refreshes ManagerC's Repetition lens.
+- Before handing off C/H edits, run `make repetition` (or `make repetition BASE=<starting-commit>` after commits). Review new pairs for shared rules or data tables; explain intentional independence rather than extracting helpers just to lower a score. `bin/repetition scan .` refreshes ManagerC's Repetition lens.
 
 ## Interactive sessions
 

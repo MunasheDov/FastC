@@ -19,11 +19,10 @@ Status legend: `done`, `next`, `queued`.
 
 ## Remaining, ordered
 
-1. [next] **Repetition and reuse tooling:** port `scripts/repetition.py` to
-   `bin/repetition` (`scan`, `check`, report format, git delta semantics), port
-   `tests/repetition_test.py` to native CTest checks, then port `scripts/reuse.py`
-   to a native/shell symbol lookup. Delete all three Python files and update
-   Makefile/docs/ManagerC report generators.
+1. [done] **Repetition and reuse tooling:** `scripts/repetition.py` →
+   native `bin/repetition` (`scan`, `check`, report and git delta parity),
+   `tests/repetition_test.py` → native CTest `test-repetition`, and
+   `scripts/reuse.py` → native `bin/reuse`. Python files and callers removed.
 2. [queued] **Release orchestration:** port `scripts/release_ci.py` to shell/C
    (Linux/FreeBSD/Win64/WASM packaging, signing, manifest checks, container
    paths). Rehearse against a local temp release dir and the explicit release

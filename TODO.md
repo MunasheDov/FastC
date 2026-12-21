@@ -9,9 +9,9 @@
 
 ### Python removal inventory (migration ledger)
 
-- [ ] **Tests to port:** `tests/musicplayer_test.py` (three shards), `project_test.py`, `recovery_test.py`, `multi_plugin_test.py`, and `updater_test.py`; retain `repetition_test.py` only until its C replacement is accepted.
-- [ ] **Runners/gates to port:** ``bin/fc_gates`, `scripts/check_cross.sh`, `bin/style_check`` and `scripts/repetition.py`, plus their `Makefile`, `cmake/FastCTests.cmake`, and release workflow callers. (`scripts/style_check.py`, `scripts/run_tests.py`, and `scripts/check_binary_portability.py` are retired: native `bin/style_check`, `scripts/run_tests.sh`, and `scripts/portability_check.sh`.)
-- [ ] **Generators/tools to decide and port:** `gen_musicplayer_icon.py`, `gen_i18n.py`, `record_git_demo.py`, `view_prof.py`, `release_ci.py`, `agent_pilot.py`, and `reuse.py`; provide checked-in/generated C or shell replacements where they affect build, packaging, agent discovery, or release, and explicitly classify interactive-only tools.
+- [ ] **Tests to port:** `tests/musicplayer_test.py` (three shards), `project_test.py`, `recovery_test.py`, `multi_plugin_test.py`, and `updater_test.py`.
+- [ ] **Runners/gates to port:** ``bin/repetition` and `bin/reuse`, plus their `Makefile`, `cmake/FastCTests.cmake`, and release workflow callers. (`scripts/style_check.py`, `scripts/run_tests.py`, and `scripts/check_binary_portability.py` are retired: native `bin/style_check`, `scripts/run_tests.sh`, and `scripts/portability_check.sh`.)
+- [ ] **Generators/tools to decide and port:** `gen_musicplayer_icon.py`, `record_git_demo.py`, `view_prof.py`, `release_ci.py`, and `agent_pilot.py`; provide checked-in/generated C or shell replacements where they affect build, packaging, agent discovery, or release, and explicitly classify interactive-only tools.
 
 ## Future fast-subagent experiments
 

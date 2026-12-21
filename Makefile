@@ -104,8 +104,9 @@ lint: style-check
 	./bin/style_check
 
 # Advisory only; include staged, unstaged and new C sources.
-repetition:
-	python3 scripts/repetition.py check . --base "$${BASE:-HEAD}"
+repetition: $(NATIVE_DIR)/build.ninja
+	@cmake --build $(NATIVE_DIR) --target repetition >/dev/null
+	./bin/repetition check . --base "$${BASE:-HEAD}"
 
 gate: fastc prof-dump style-check fc-gates
 	ctest --preset native --no-tests=error --output-on-failure -j$(shell nproc 2>/dev/null || echo 4) -L '^gate$$'
