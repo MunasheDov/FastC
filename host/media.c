@@ -378,11 +378,11 @@ void media_set_col_width(u32 col_idx, f32 width_px) {
     media_bump_view_rev();
 }
 
-void media_undo_begin_group(void) {
+static void media_undo_begin_group_ex(b32 stamp_live) {
     if (!g_media.initialized) return;
     os_mutex_lock(g_media.mu);
     if (g_media.undo_group_depth == 0) {
-        media_stamp_live_playback_on_current_snap_locked();
+        if (stamp_live) media_stamp_live_playback_on_current_snap_locked();
         g_media.undo_group_dirty = 0;
         g_media.undo_group_snap_kind = MEDIA_SNAP_STRUCTURAL;
         g_media.group_removed_playing_idx = -1;
@@ -390,6 +390,14 @@ void media_undo_begin_group(void) {
     }
     g_media.undo_group_depth++;
     os_mutex_unlock(g_media.mu);
+}
+
+void media_undo_begin_group(void) {
+    media_undo_begin_group_ex(1);
+}
+
+void media_undo_begin_group_quiet(void) {
+    media_undo_begin_group_ex(0);
 }
 
 void media_undo_end_group(void) {

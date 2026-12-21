@@ -1818,6 +1818,19 @@ def shard_media(root_tmp: Path):
         assert any("01_first.wav" in v["label"] for k, v in s_launch.widgets().items() if k.startswith("ln_")), (
             "startup args did not pin external files in Library"
         )
+        cursor_after_launch = s_launch.state()["media_undo_cursor"]
+        rep_readd = s_launch.cmd(
+            f"input file-args {args_extra}/01_first.wav|{args_extra}/02_later.wav"
+        )
+        assert "file_args=1" in rep_readd, f"repeat startup file args failed: {rep_readd}"
+        s_launch.step(3)
+        assert s_launch.state()["media_undo_cursor"] == cursor_after_launch, (
+            f"Re-launching the same song created a duplicate undo event: "
+            f"{cursor_after_launch} -> {s_launch.state()['media_undo_cursor']}"
+        )
+        assert any("Playlist (2 " in t for t in s_launch.texts()), (
+            f"Re-launching the same song changed the playlist: {s_launch.texts()}"
+        )
         # One Ctrl+Z undoes both the queue/library additions and the auto-play start.
         s_launch.ctrl_key("z")
         s_launch.step(3)

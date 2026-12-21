@@ -2302,10 +2302,26 @@ int media_handle_dropped_paths(const char *const *paths, u32 count,
 
 int media_handle_file_args(const char *const *paths, u32 count) {
     if (!g_media.initialized || !paths || count == 0u) return 0;
-    media_undo_begin_group();
+    media_undo_begin_group_quiet();
     i32 first_pl_idx = -1;
-    media_append_paths_to_playlist(paths, count, 0, 0.0f, 0.0f, &first_pl_idx);
-    if (first_pl_idx >= 0) media_play_playlist_row((u32)first_pl_idx);
+    int added = media_append_paths_to_playlist(paths, count, 0, 0.0f, 0.0f, &first_pl_idx);
+    if (first_pl_idx >= 0) {
+        b32 same_active = 0;
+        if (!added) {
+            os_mutex_lock(g_media.mu);
+            if (g_media.play_source == MEDIA_SOURCE_PLAYLIST &&
+                g_media.playlist_playing_idx == first_pl_idx &&
+                (u32)first_pl_idx < g_media.playlist_count) {
+                i32 tid = g_media.playlist[first_pl_idx].track_id;
+                if (tid >= 0 && g_media.active_track_id == tid) same_active = 1;
+            }
+            os_mutex_unlock(g_media.mu);
+        }
+        if (!same_active) media_stamp_live_playback_on_current_snap_locked();
+        media_play_playlist_row_ex((u32)first_pl_idx, !same_active);
+    } else if (added) {
+        media_stamp_live_playback_on_current_snap_locked();
+    }
     media_undo_end_group();
     return first_pl_idx >= 0 ? 1 : 0;
 }

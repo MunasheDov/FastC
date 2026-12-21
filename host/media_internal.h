@@ -463,6 +463,8 @@ b32  media_playlist_has_track_locked(i32 tid, const char *rel);
 void media_persist_state_locked(void);
 void media_load_persisted_state_locked(char *out_saved_dir, usize saved_dir_cap);
 void media_stamp_live_playback_on_current_snap_locked(void);
+void media_undo_begin_group_quiet(void);
+void media_play_playlist_row_ex(u32 pl_idx, b32 record_undo);
 void media_record_undo_point_locked(u8 snap_kind);
 void media_init_undo_baseline_locked(void);
 void media_mark_mutated_locked(u8 snap_kind);
