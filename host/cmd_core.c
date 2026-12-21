@@ -55,6 +55,7 @@ void ctl_write_help(OutBuf *out, const char *topic) {
             "  fault                         Symbolized location, memory/signal analysis, source snippet, and backtrace\n"
             "  dump settings                 Desired title, text size, window size, event_driven\n"
             "  set settings <k> <val>        Edit live App settings (text.size, window.size, window.title, window.event_driven)\n"
+            "  dump undo                     List Host media snapshots around the cursor\n"
             "  dump input                    Print last completed FrameInput snapshot\n"
             "  dump layout [all|text|rects|widgets|hash] Dump draw commands, widget hitboxes, or 64-bit frame hash\n"
             "  audit layout                  Check duplicate keys, out-of-viewport widgets/text, and overlapping labels\n"
@@ -90,7 +91,7 @@ void ctl_write_help(OutBuf *out, const char *topic) {
     } else if (cstr_eq(topic, "fault")) {
         out_fmt(out, "OK cmd=fault\n  syntax: fault\n  reply:  OK fault none | OK fault kind=.. loc=file:line func=.. (+ msg, analysis, trigger, code snippet, symbolized backtrace)\nEND\n");
     } else if (cstr_eq(topic, "dump")) {
-        out_fmt(out, "OK cmd=dump\n  syntax: dump state [field] | dump settings | dump input | dump layout [all|text|rects|widgets|hash]\n  example: dump layout hash\nEND\n");
+        out_fmt(out, "OK cmd=dump\n  syntax: dump state [field] | dump settings | dump input | dump undo | dump layout [all|text|rects|widgets|hash]\n  example: dump layout hash\nEND\n");
     } else if (cstr_eq(topic, "audit")) {
         out_fmt(out, "OK cmd=audit\n  syntax: audit layout\n  reply:  OK issues=<N> duplicates=.. widget_oob=.. text_oob=.. text_overlaps=.. (+ ISSUE lines) END\nEND\n");
     } else if (cstr_eq(topic, "set")) {
@@ -1360,6 +1361,21 @@ static int cmd_handle_dump_set(const CmdCtx *ctx) {
                 g_rt.guest.plugin_name[0] ? g_rt.guest.plugin_name : "app", g_rt.active_gen,
                 (u64)g_rt.guest.app_state_sz, g_rt.use_bounds, g_rt.app_dir);
 #endif
+        return 1;
+    }
+    if (cstr_eq(cmd_line, "dump undo")) {
+        MediaUndoListing list;
+        media_list_undo(&list);
+        i32 seq = list.cursor >= list.first && list.cursor < list.first + list.shown ? list.rows[list.cursor - list.first].seq : -1;
+        out_fmt(reply, "OK undo cursor=%d seq=%d count=%d first=%d shown=%d\n",
+                list.cursor, seq, list.count, list.first, list.shown);
+        for (i32 i = 0; i < list.shown; ++i) {
+            const MediaUndoRow *row = &list.rows[i];
+            out_fmt(reply, "index=%d seq=%d kind=%s playlist_count=%u crop_count=%u has_track=%d track=0x%016llx\n",
+                    list.first + i, row->seq, row->playback ? "playback" : "structural",
+                    row->playlist_count, row->crop_count, row->has_track, (u64)row->track_hash);
+        }
+        out_fmt(reply, "END\n");
         return 1;
     }
     if (cstr_eq(cmd_line, "dump layout") || cstr_eq(cmd_line, "dump layout all")) {

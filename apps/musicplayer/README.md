@@ -16,6 +16,14 @@ A fast, lightweight desktop music player for Windows and Linux.
 
 Consider a standalone waveform analysis plugin only if it needs independent caching or reload. The current drawing code depends on frame-local data and does not warrant its own plugin lifecycle.
 
+## Media undo
+
+`mp_presentation.h` records a media action by pushing the old `AppState.media_undo_cursor` and advancing it once. Pair one such advance with one Host snapshot, not one per row in a gesture. In [media.c](../../host/media.c), groups nest: the outermost end records one snapshot for a dirty group and none for an unchanged group. A playback change promotes the group to playback. Crossing a playback step restores transport state; structural edits can keep an unchanged track playing.
+
+`mp_frame.h` sends a cursor restored by Ctrl+Z/Y to `sync_undo_cursor` and picks up Host-originated advances. `MediaView.undo_cursor` and `undo_max` are **sequence numbers**, not array indices. [media_state.c](../../host/media_state.c) starts at sequence zero, evicts old snapshots without renumbering, and discards redo on a new edit, reusing the next sequence. Sync prefers an exact match, then the greatest retained sequence no higher than requested. With no such match, a nonpositive request selects the oldest snapshot; a positive request leaves history unchanged.
+
+Use `dump undo` ([cmd_core.c](../../host/cmd_core.c)) to inspect up to 32 committed Host snapshots around the current entry without changing playback. `cursor` is the zero-based retained index; compare `seq` with `dump state media_undo_cursor`. `count` includes redo, and `first` and `shown` describe the returned window. Each row lists the step kind, playlist and crop counts, track presence and saved track hash. Empty history reports `cursor=-1 seq=-1`.
+
 ## Download
 
 Grab the latest standalone executable from [GitHub Releases](https://github.com/MunasheDov/FastC/releases) (`musicplayer.exe` for Windows, `musicplayer` for Linux). No installer or extra files are required.

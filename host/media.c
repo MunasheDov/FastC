@@ -551,6 +551,32 @@ void media_playlist_clear(void) {
     os_mutex_unlock(g_media.mu);
 }
 
+/* Copy only scalar metadata; formatting must not hold the playback lock. */
+void media_list_undo(MediaUndoListing *out) {
+    MemoryZero(out, sizeof(*out));
+    out->cursor = -1;
+    if (!g_media.initialized) return;
+    os_mutex_lock(g_media.mu);
+    out->count = g_media.undo_count;
+    out->cursor = g_media.undo_cursor;
+    i32 cap = (i32)(sizeof(out->rows) / sizeof(out->rows[0]));
+    out->first = out->cursor - cap / 2;
+    if (out->first + cap > out->count) out->first = out->count - cap;
+    if (out->first < 0) out->first = 0;
+    for (i32 i = 0; i < cap && out->first + i < out->count; ++i) {
+        const MediaUndoSnap *snap = &g_media.undo_snaps[out->first + i];
+        MediaUndoRow *row = &out->rows[i];
+        row->seq = snap->seq_id;
+        row->playlist_count = snap->playlist_count;
+        row->crop_count = snap->crop_count;
+        row->playback = snap->snap_kind == MEDIA_SNAP_PLAYBACK;
+        row->has_track = snap->has_track;
+        row->track_hash = snap->active_hash;
+        out->shown++;
+    }
+    os_mutex_unlock(g_media.mu);
+}
+
 void media_sync_undo_cursor(i32 target_cursor) {
     if (!g_media.initialized) return;
     os_mutex_lock(g_media.mu);

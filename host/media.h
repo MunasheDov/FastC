@@ -57,6 +57,21 @@ void media_playlist_clear(void);
 void media_set_crop(f32 crop_start_sec, f32 crop_end_sec, b32 record_undo);
 void media_clear_crop(void);
 void media_auto_crop(void);
+typedef struct {
+    i32 seq;
+    u32 playlist_count;
+    u32 crop_count;
+    b32 playback;
+    b32 has_track;
+    u64 track_hash;
+} MediaUndoRow;
+
+typedef struct {
+    i32 cursor, count, first, shown;
+    MediaUndoRow rows[32];
+} MediaUndoListing;
+
+void media_list_undo(MediaUndoListing *out);
 void media_sync_undo_cursor(i32 target_cursor);
 void media_browse_dir(const char *dir_or_prefix);
 void media_browse_files(const char *dir_or_prefix, u32 mode);
