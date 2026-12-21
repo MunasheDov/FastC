@@ -3,7 +3,7 @@
 #   cmake --preset native && cmake --build --preset native
 #   ctest --preset native -j$(nproc)
 
-.PHONY: all fastc prof-dump style-check fc-release fc-update-server build-tests \
+.PHONY: all fastc prof-dump style-check fc-gates fc-release fc-update-server build-tests \
         check test test-all test-platforms ctest lint repetition gate \
         test-ui test-widgets test-sw-render test-scratch test-treemap test-decisions \
         test-render test-prof test-recovery test-project test-plugins test-modules \
@@ -47,6 +47,9 @@ prof-dump: $(NATIVE_DIR)/build.ninja
 
 style-check: $(NATIVE_DIR)/build.ninja
 	cmake --build $(NATIVE_DIR) --target style_check
+
+fc-gates: $(NATIVE_DIR)/build.ninja
+	cmake --build $(NATIVE_DIR) --target fc_gates
 
 
 fc-release: $(NATIVE_DIR)/build.ninja
@@ -104,8 +107,8 @@ lint: style-check
 repetition:
 	python3 scripts/repetition.py check . --base "$${BASE:-HEAD}"
 
-gate: fastc prof-dump style-check
-	python3 scripts/verify_gates.py
+gate: fastc prof-dump style-check fc-gates
+	ctest --preset native --no-tests=error --output-on-failure -j$(shell nproc 2>/dev/null || echo 4) -L '^gate$$'
 
 test-ui: build-tests
 	ctest --preset native -R '^test-ui$$'

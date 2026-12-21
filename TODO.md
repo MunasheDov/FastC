@@ -10,7 +10,7 @@
 ### Python removal inventory (migration ledger)
 
 - [ ] **Tests to port:** `tests/musicplayer_test.py` (three shards), `project_test.py`, `recovery_test.py`, `multi_plugin_test.py`, and `updater_test.py`; retain `repetition_test.py` only until its C replacement is accepted.
-- [ ] **Runners/gates to port:** `scripts/verify_gates.py` and `scripts/repetition.py`, plus their `Makefile`, `cmake/FastCTests.cmake`, and release workflow callers. (`scripts/style_check.py`, `scripts/run_tests.py`, and `scripts/check_binary_portability.py` are retired: native `bin/style_check`, `scripts/run_tests.sh`, and `scripts/portability_check.sh`.)
+- [ ] **Runners/gates to port:** ``bin/fc_gates`, `scripts/check_cross.sh`, `bin/style_check`` and `scripts/repetition.py`, plus their `Makefile`, `cmake/FastCTests.cmake`, and release workflow callers. (`scripts/style_check.py`, `scripts/run_tests.py`, and `scripts/check_binary_portability.py` are retired: native `bin/style_check`, `scripts/run_tests.sh`, and `scripts/portability_check.sh`.)
 - [ ] **Generators/tools to decide and port:** `gen_musicplayer_icon.py`, `gen_i18n.py`, `record_git_demo.py`, `view_prof.py`, `release_ci.py`, `agent_pilot.py`, and `reuse.py`; provide checked-in/generated C or shell replacements where they affect build, packaging, agent discovery, or release, and explicitly classify interactive-only tools.
 
 ## Future fast-subagent experiments
@@ -61,13 +61,13 @@
 
 ## 9. Completed: Native C Moldable Workbench & Programmatic Verification Gates
 - [x] Define a clean `ViewPlugin` pane contract (`plugin_draw_pane`, `plugin_query`, `plugin_info`, live `plugin load` / `reload plugin` / `plugin unload` via `fastc ctl` or `plugins.conf`) so any single-file C visualization or analysis plugin compiles via TCC and hot-loads live into ManagerC with crash isolation and Marshal state migration; shipped Tufte Hotspots & Coupling scatter plot (`apps/managerc/plugins/hotspots/`), hot-reloadable Decision Scanner (`apps/managerc/plugins/decision_scanner/`), and WebM Video Recorder (`apps/managerc/plugins/recorder/`).
-- [x] Pair with programmatic headless verification gates (`make gate` / `scripts/verify_gates.py`): Spall latency budgets (`bin/prof_dump --budget` / `--budget-steady` / `--budget-avg`), `audit layout` (duplicate sibling keys, out-of-viewport widgets/text, opaque-occlusion-aware text overlaps), frame-1 visual-effect stale-frame detection (`dump layout hash`), async `clang` zero-error check, and `fastc redirects --check` + `.managerc_contracts` integrity validation.
+- [x] Pair with programmatic headless verification gates (`make gate` / ``bin/fc_gates`, `scripts/check_cross.sh`, `bin/style_check``): Spall latency budgets (`bin/prof_dump --budget` / `--budget-steady` / `--budget-avg`), `audit layout` (duplicate sibling keys, out-of-viewport widgets/text, opaque-occlusion-aware text overlaps), frame-1 visual-effect stale-frame detection (`dump layout hash`), async `clang` zero-error check, and `fastc redirects --check` + `.managerc_contracts` integrity validation.
 
 ## 10. Completed: Style/Boundary Cleanup, Linter Lens, Plugin UI Restore & Fast Test Suite
 - [x] Normalized typedefs (`i8..i64`, `u8..u64`, `f32/f64`, `b32`, `isize/usize/uptr`, `s8`), eliminated libc calls outside OS boundary files, added `FASTC_PRINTF` / `-Werror=format`, and pushed all POSIX includes out of `host/`, `include/`, `apps/`, and `export/` behind `host/os.h` + `host/os_linux.c`.
 - [x] Added native zero-libc C linter (`host/style_lint.h`) + ManagerC `Linter` Oklab heat map lens with line-level violation tooltips.
 - [x] Added app-owned auxiliary plugin state + key-path `UIStateSnapshot` (open dropdowns, keyboard highlight, scroll, trigger rect, focus) restoration across restarts, crashes, and hot-reloads (`GuestSnapshotHeader` v2).
-- [x] Converted `Makefile` to incremental `.o` builds under `build/.obj/` (`-MMD -MP`), parallelized `scripts/verify_gates.py`, and added parallel `make test-all` with `test_timings.tsv` logging (`25.0s -> 6.7s`).
+- [x] Converted `Makefile` to incremental `.o` builds under `build/.obj/` (`-MMD -MP`), parallelized ``bin/fc_gates`, `scripts/check_cross.sh`, `bin/style_check``, and added parallel `make test-all` with `test_timings.tsv` logging (`25.0s -> 6.7s`).
 
 ---
 

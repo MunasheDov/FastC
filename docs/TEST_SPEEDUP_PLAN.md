@@ -48,7 +48,7 @@ tiered local verification, native style checker and parallel gate workers.
      mapped in a parity matrix and seeded defects fail the native replacement.
 
 2. **Native verification gates and runner:**
-   - Port `scripts/verify_gates.py` orchestration and remaining gates
+   - Port `native gate tools` orchestration and remaining gates
      (`layout`, `stale`, `contracts`, `perf`, `clang`, `cross`) into native
      C/CMake or thin C helpers; keep `gate:perf` isolated on idle cores.
    - `scripts/run_tests.sh` now drives CTest directly for `test-all` with

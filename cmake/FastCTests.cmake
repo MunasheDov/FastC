@@ -122,7 +122,7 @@ add_custom_target(check_dev DEPENDS check_units fc_scenarios)
 add_custom_target(check_player_inputs DEPENDS metadata-test library-test fc_scenarios fc_standalone_test app_musicplayer fc_pcm fastc)
 add_custom_target(build_tests
     DEPENDS
-        fastc prof_dump style_check fc_release fc_update_server
+        fastc prof_dump style_check fc_gates fc_release fc_update_server
         media-queries-test ui-test widgets-test sw-render-test scratch-test treemap-test
         decisions-test schema-test guest-render-test prof-test module-probe
         recovery-fault-test updater-test fc_scenarios check_player_inputs
@@ -178,7 +178,7 @@ find_package(Python3 REQUIRED COMPONENTS Interpreter)
 
 # Latency-sensitive perf gate runs alone so parallel load never skews budgets.
 fastc_register_test(gate:perf
-    COMMAND "${Python3_EXECUTABLE}" scripts/verify_gates.py --only perf --jobs 1
+    COMMAND $<TARGET_FILE:fc_gates> perf
     LABELS gate perf
     SERIAL
     COST 100
@@ -219,9 +219,9 @@ fastc_register_test(test-plugins           COMMAND "${Python3_EXECUTABLE}" tests
 fastc_register_test(test-updater           COMMAND "${Python3_EXECUTABLE}" tests/updater_test.py                   LABELS integration COST 35)
 
 # Verification gates
-fastc_register_test(gate:layout    COMMAND "${Python3_EXECUTABLE}" scripts/verify_gates.py --only layout --jobs 4    LABELS gate COST 50)
-fastc_register_test(gate:style     COMMAND "${Python3_EXECUTABLE}" scripts/verify_gates.py --only style --jobs 1     LABELS gate COST 20)
-fastc_register_test(gate:cross     COMMAND "${Python3_EXECUTABLE}" scripts/verify_gates.py --only cross --jobs 4     LABELS gate COST 25)
-fastc_register_test(gate:clang     COMMAND "${Python3_EXECUTABLE}" scripts/verify_gates.py --only clang --jobs 4     LABELS gate ALLOW_CLANG COST 20)
-fastc_register_test(gate:stale     COMMAND "${Python3_EXECUTABLE}" scripts/verify_gates.py --only stale --jobs 1     LABELS gate COST 15)
-fastc_register_test(gate:contracts COMMAND "${Python3_EXECUTABLE}" scripts/verify_gates.py --only contracts --jobs 1 LABELS gate COST 10)
+fastc_register_test(gate:layout    COMMAND $<TARGET_FILE:fc_gates> layout --jobs 4    LABELS gate COST 50)
+fastc_register_test(gate:style     COMMAND $<TARGET_FILE:style_check>                LABELS gate COST 20)
+fastc_register_test(gate:cross     COMMAND "${CMAKE_SOURCE_DIR}/scripts/check_cross.sh" --jobs 4 LABELS gate COST 25)
+fastc_register_test(gate:clang     COMMAND $<TARGET_FILE:fc_gates> clang --jobs 4     LABELS gate ALLOW_CLANG COST 20)
+fastc_register_test(gate:stale     COMMAND $<TARGET_FILE:fc_gates> stale              LABELS gate COST 15)
+fastc_register_test(gate:contracts COMMAND $<TARGET_FILE:fc_gates> contracts          LABELS gate COST 10)
