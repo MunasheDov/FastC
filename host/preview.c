@@ -61,6 +61,276 @@ typedef struct {
 
 static PrevState g_prev;
 
+enum {
+    PV_GIT_TABLE_CAP = 8192,
+    PV_GIT_ENTRY_MAX = 4096,
+    PV_GIT_PATHS_MAX = 512 * 1024,
+    PV_GIT_PATH_MAX = 1024,
+};
+
+typedef struct {
+    u64 hash;
+    u32 path_off;
+    u16 path_len;
+    u8 status;
+    u8 used;
+    u32 added;
+    u32 deleted;
+    u32 commits;
+    u32 last_commit;
+} PvGitEntry;
+
+static PvGitEntry g_git_tab[PV_GIT_TABLE_CAP];
+static char g_git_paths[PV_GIT_PATHS_MAX];
+static u32 g_git_paths_used;
+static TmGitSummary g_git_sum;
+static u64 g_git_revision;
+static u32 g_git_entry_count;
+
+static void pv_lock(void);
+static void pv_unlock(void);
+
+static u64 git_hash_path(const char *path, u32 len) {
+    u64 h = FNV1A_64_OFFSET;
+    for (u32 i = 0; i < len; ++i) {
+        h ^= (u64)(u8)path[i];
+        h *= FNV1A_64_PRIME;
+    }
+    return h ? h : 1ULL;
+}
+
+static i32 git_table_find(PvGitEntry *tab, const char *paths, u32 used,
+                          const char *path, u32 len, u32 *out_slot) {
+    if (!tab || !path || len == 0 || len > 65535u) return 0;
+    u64 h = git_hash_path(path, len);
+    u32 slot = (u32)(h & (PV_GIT_TABLE_CAP - 1));
+    for (u32 probe = 0; probe < PV_GIT_TABLE_CAP; ++probe) {
+        u32 at = (slot + probe) & (PV_GIT_TABLE_CAP - 1);
+        PvGitEntry *e = &tab[at];
+        if (!e->used) {
+            if (out_slot) *out_slot = at;
+            return 0;
+        }
+        if (e->hash == h && e->path_len == (u16)len &&
+            e->path_off + len <= used && MemoryMatch(paths + e->path_off, path, len)) {
+            if (out_slot) *out_slot = at;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static i32 git_table_put(PvGitEntry *tab, char *paths, u32 *used, u32 *count,
+                         const char *path, u32 len, u8 status, u32 added, u32 deleted,
+                         TmGitSummary *sum) {
+    u32 slot = 0;
+    i32 found = git_table_find(tab, paths, *used, path, len, &slot);
+    if (found) {
+        PvGitEntry *e = &tab[slot];
+        if (status != 0) {
+            u8 old = e->status;
+            e->status = status;
+            if (sum && old != status) {
+                if (old == TM_GIT_MODIFIED) sum->modified--;
+                else if (old == TM_GIT_ADDED) sum->added--;
+                else if (old == TM_GIT_UNTRACKED) sum->untracked--;
+                else if (old == TM_GIT_CONFLICT) sum->conflict--;
+                if (status == TM_GIT_MODIFIED) sum->modified++;
+                else if (status == TM_GIT_ADDED) sum->added++;
+                else if (status == TM_GIT_UNTRACKED) sum->untracked++;
+                else if (status == TM_GIT_CONFLICT) sum->conflict++;
+            }
+        }
+        if (added > e->added) e->added = added;
+        if (deleted > e->deleted) e->deleted = deleted;
+        if (sum && added + deleted > sum->max_diff) sum->max_diff = added + deleted;
+        return 0;
+    }
+    if (*count >= PV_GIT_ENTRY_MAX || *used + len + 1u > PV_GIT_PATHS_MAX) {
+        if (sum) sum->truncated = 1u;
+        return 0;
+    }
+    PvGitEntry *e = &tab[slot];
+    e->hash = git_hash_path(path, len);
+    e->path_off = *used;
+    e->path_len = (u16)len;
+    e->status = status;
+    e->used = 1;
+    e->added = added;
+    e->deleted = deleted;
+    MemoryCopy(paths + *used, path, len);
+    paths[*used + len] = '\0';
+    *used += len + 1u;
+    (*count)++;
+    if (sum) {
+        if (status == TM_GIT_MODIFIED) sum->modified++;
+        else if (status == TM_GIT_ADDED) sum->added++;
+        else if (status == TM_GIT_UNTRACKED) sum->untracked++;
+        else if (status == TM_GIT_CONFLICT) sum->conflict++;
+        if (added + deleted > sum->max_diff) sum->max_diff = added + deleted;
+    }
+    return 1;
+}
+
+static u8 git_status_from_xy(u8 x, u8 y) {
+    if (x == '?' && y == '?') return TM_GIT_UNTRACKED;
+    if (x == 'U' || y == 'U' || (x == 'A' && y == 'A') || (x == 'D' && y == 'D')) return TM_GIT_CONFLICT;
+    if (x == 'A' || y == 'A') return TM_GIT_ADDED;
+    return TM_GIT_MODIFIED;
+}
+
+static void pv_git_build_snapshot(const char *root, u64 token) {
+    PvGitEntry *tab = (PvGitEntry *)os_mem_calloc(PV_GIT_TABLE_CAP, sizeof(PvGitEntry));
+    char *paths = (char *)os_mem_calloc(1, PV_GIT_PATHS_MAX);
+    if (!tab || !paths) {
+        os_mem_free(tab);
+        os_mem_free(paths);
+        return;
+    }
+    u32 used = 0;
+    u32 count = 0;
+    TmGitSummary sum;
+    MemoryZeroStruct(&sum);
+
+    const char *st_argv[] = { "git", "-C", root, "status", "--porcelain=v1", "-z", NULL };
+    char *st_buf = NULL;
+    usize st_len = 0;
+    if (os_exec_git(root, st_argv, &st_buf, &st_len, 2u * 1024u * 1024u, 4000) == 0 && st_buf) {
+        usize pos = 0;
+        while (pos < st_len) {
+            const char *rec = st_buf + pos;
+            usize rec_len = 0;
+            while (pos + rec_len < st_len && rec[pos + rec_len] != '\0') rec_len++;
+            pos += rec_len + 1;
+            if (rec_len >= 4 && rec[2] == ' ') {
+                u8 x = (u8)rec[0];
+                u8 y = (u8)rec[1];
+                const char *path = rec + 3;
+                u32 plen = (u32)(rec_len - 3);
+                if (path[0]) {
+                    u8 st = git_status_from_xy(x, y);
+                    git_table_put(tab, paths, &used, &count, path, plen, st, 0, 0, &sum);
+                }
+                if (x == 'R' || x == 'C' || y == 'R' || y == 'C') {
+                    if (pos < st_len) {
+                        usize old_len = 0;
+                        while (pos + old_len < st_len && st_buf[pos + old_len] != '\0') old_len++;
+                        pos += old_len + 1;
+                    }
+                }
+            }
+        }
+    }
+    os_mem_free(st_buf);
+
+    const char *ns_argv[] = { "git", "-C", root, "diff", "--numstat", "HEAD", "--", NULL };
+    char *ns_buf = NULL;
+    usize ns_len = 0;
+    if (os_exec_git(root, ns_argv, &ns_buf, &ns_len, 4u * 1024u * 1024u, 4000) == 0 && ns_buf) {
+        const char *p = ns_buf;
+        const char *end = ns_buf + ns_len;
+        while (p < end) {
+            const char *line = p;
+            while (p < end && *p != '\n') p++;
+            usize len = (usize)(p - line);
+            if (p < end) p++;
+            if (len < 5) continue;
+            const char *q = line;
+            u32 added = 0, deleted = 0;
+            if (*q >= '0' && *q <= '9') {
+                const char *e = NULL;
+                added = (u32)cstr_parse_u64_prefix(q, 10, &e);
+                q = e;
+            } else if (*q == '-') {
+                q++;
+            } else {
+                continue;
+            }
+            if (q >= line + len || *q != '\t') continue;
+            q++;
+            if (q < line + len && *q >= '0' && *q <= '9') {
+                const char *e = NULL;
+                deleted = (u32)cstr_parse_u64_prefix(q, 10, &e);
+                q = e;
+            } else if (q < line + len && *q == '-') {
+                q++;
+            } else {
+                continue;
+            }
+            if (q >= line + len || *q != '\t') continue;
+            q++;
+            const char *path = q;
+            const char *line_end = line + len;
+            while (line_end > path && (line_end[-1] == '\r')) line_end--;
+            u32 plen = (u32)(line_end - path);
+            if (plen == 0) continue;
+            const char *arrow = NULL;
+            for (u32 i = 0; i + 4 <= plen; ++i) {
+                if (path[i] == '=' && path[i + 1] == '>' && path[i + 2] == ' ') {
+                    arrow = path + i + 3;
+                    break;
+                }
+            }
+            if (arrow) {
+                plen = (u32)(line_end - arrow);
+                path = arrow;
+            }
+            git_table_put(tab, paths, &used, &count, path, plen, 0, added, deleted, &sum);
+        }
+    }
+    os_mem_free(ns_buf);
+
+    const char *log_argv[] = { "git", "-C", root, "log", "--format=@%ct", "--name-only",
+                               "-n", "500", "--", NULL };
+    char *log_buf = NULL;
+    usize log_len = 0;
+    if (os_exec_git(root, log_argv, &log_buf, &log_len, 4u * 1024u * 1024u, 5000) == 0 && log_buf) {
+        const char *p = log_buf;
+        const char *end = log_buf + log_len;
+        u32 stamp = 0;
+        while (p < end) {
+            const char *line = p;
+            while (p < end && *p != '\n') p++;
+            usize len = (usize)(p - line);
+            if (p < end) p++;
+            while (len > 0 && line[len - 1] == '\r') len--;
+            if (len == 0) continue;
+            if (line[0] == '@') {
+                const char *e = NULL;
+                stamp = (u32)cstr_parse_u64_prefix(line + 1, 10, &e);
+                continue;
+            }
+            if (len > 1024 || stamp == 0) continue;
+            u32 slot = 0;
+            if (!git_table_find(tab, paths, used, line, (u32)len, &slot)) {
+                git_table_put(tab, paths, &used, &count, line, (u32)len, 0, 0, 0, &sum);
+                if (!git_table_find(tab, paths, used, line, (u32)len, &slot)) continue;
+            }
+            PvGitEntry *e = &tab[slot];
+            if (e->commits < 65535u) e->commits++;
+            if (e->last_commit == 0) e->last_commit = stamp;
+            if (e->commits > sum.max_commits) sum.max_commits = e->commits;
+        }
+    }
+    os_mem_free(log_buf);
+    sum.now = (u32)os_wall_unix_sec();
+
+    pv_lock();
+    if (__atomic_load_n(&g_prev.repo_token, __ATOMIC_RELAXED) == token) {
+        MemoryCopy(g_git_tab, tab, sizeof(g_git_tab));
+        MemoryCopy(g_git_paths, paths, used ? used : 1);
+        g_git_paths_used = used;
+        g_git_entry_count = count;
+        g_git_sum = sum;
+        g_git_revision++;
+        if (g_git_revision == 0) g_git_revision = 1;
+        g_prev.dirty = 1;
+    }
+    pv_unlock();
+    os_mem_free(tab);
+    os_mem_free(paths);
+}
+
 static void pv_lock(void) {
     if (g_prev.mu) os_mutex_lock(g_prev.mu);
 }
@@ -539,12 +809,29 @@ static void pv_repo_probe_thread(void *arg) {
     }
     os_mem_free(buf);
     pv_lock();
-    if (g_prev.repo_token == token) {
+    i32 current = (g_prev.repo_token == token) ? 1 : 0;
+    if (current) {
         g_prev.repo_state = state;
         cstr_fmt(g_prev.repo_branch, sizeof(g_prev.repo_branch), "%s", branch);
         g_prev.dirty = 1;
     }
     pv_unlock();
+    if (!current) return;
+    if (state) {
+        pv_git_build_snapshot(root, token);
+    } else {
+        pv_lock();
+        if (g_prev.repo_token == token) {
+            MemoryZero(g_git_tab, sizeof(g_git_tab));
+            g_git_paths_used = 0;
+            g_git_entry_count = 0;
+            MemoryZeroStruct(&g_git_sum);
+            g_git_revision++;
+            if (g_git_revision == 0) g_git_revision = 1;
+            g_prev.dirty = 1;
+        }
+        pv_unlock();
+    }
 }
 
 static void pv_set_root(const char *root) {
@@ -556,6 +843,12 @@ static void pv_set_root(const char *root) {
     __atomic_store_n(&g_prev.repo_token, token, __ATOMIC_RELAXED);
     g_prev.repo_state = 0;
     g_prev.repo_branch[0] = '\0';
+    MemoryZero(g_git_tab, sizeof(g_git_tab));
+    g_git_paths_used = 0;
+    g_git_entry_count = 0;
+    MemoryZeroStruct(&g_git_sum);
+    g_git_revision++;
+    if (g_git_revision == 0) g_git_revision = 1;
     g_prev.req_token++;
     g_prev.dirty = 1;
     pv_unlock();
@@ -600,6 +893,63 @@ static i32 pv_repo_state(char *branch, u32 branch_cap) {
     return state;
 }
 
+static i32 pv_git_file(const char *relpath, TmGitFileInfo *out) {
+    if (out) MemoryZeroStruct(out);
+    if (!g_prev.mu) return 0;
+    pv_lock();
+    i32 repo = g_prev.repo_state;
+    if (repo && out && relpath) {
+        u32 len = (u32)cstr_len(relpath);
+        u32 slot = 0;
+        if (g_git_entry_count > 0 && git_table_find(g_git_tab, g_git_paths, g_git_paths_used,
+                                                     relpath, len, &slot)) {
+            const PvGitEntry *e = &g_git_tab[slot];
+            out->status = e->status;
+            out->added = e->added;
+            out->deleted = e->deleted;
+            out->commits = e->commits;
+            out->last_commit = e->last_commit;
+        }
+    }
+    pv_unlock();
+    return repo;
+}
+
+static i32 pv_git_summary(TmGitSummary *out) {
+    if (out) MemoryZeroStruct(out);
+    if (!g_prev.mu) return 0;
+    pv_lock();
+    if (out) *out = g_git_sum;
+    i32 repo = g_prev.repo_state;
+    pv_unlock();
+    return repo;
+}
+
+static u64 pv_git_revision(void) {
+    u64 rev = 0;
+    if (!g_prev.mu) return 0;
+    pv_lock();
+    rev = g_git_revision;
+    pv_unlock();
+    return rev;
+}
+
+static void pv_git_refresh(void) {
+    if (!g_prev.mu) return;
+    char root[TM_INDEX_PATH_MAX];
+    u64 token = 0;
+    pv_lock();
+    if (!g_prev.root_valid || !g_prev.root[0]) {
+        pv_unlock();
+        return;
+    }
+    cstr_fmt(root, sizeof(root), "%s", g_prev.root);
+    token = ++g_prev.repo_token;
+    __atomic_store_n(&g_prev.repo_token, token, __ATOMIC_RELAXED);
+    pv_unlock();
+    os_thread_spawn_detached(pv_repo_probe_thread, (void *)(uptr)(u64)token);
+}
+
 static void pv_request_syntax(u32 first_line, u32 line_count) {
     (void)first_line;
     (void)line_count;
@@ -616,6 +966,10 @@ static PreviewAPI g_preview_api = {
     .image_pixels = pv_image_pixels,
     .needs_redraw = pv_needs_redraw,
     .repo_state = pv_repo_state,
+    .git_file = pv_git_file,
+    .git_summary = pv_git_summary,
+    .git_revision = pv_git_revision,
+    .git_refresh = pv_git_refresh,
     .request_syntax = pv_request_syntax,
 };
 

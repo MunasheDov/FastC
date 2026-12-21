@@ -22,6 +22,14 @@ typedef struct {
     i32 metric_preview;
     i32 theme;
     i32 theme_preview;
+    i32 hidden_count;
+    i32 hide_wrappers;
+    i32 hide_binaries;
+    i32 git_modified;
+    i32 git_added;
+    i32 git_untracked;
+    i32 git_conflict;
+    i32 git_max_diff;
     i32 preview_enabled;
     i32 viewer_open;
     i32 modal;

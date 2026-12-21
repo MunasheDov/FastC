@@ -95,6 +95,17 @@ int main(void) {
     cstr_fmt(path, sizeof(path), "%s/sub/big.bin", root);
     CHECK(!os_file_exists(path));
 
+    /* Folder tile for header/double-click zoom and body/file behavior checks. */
+    char dir_a[OS_PATH_MAX];
+    cstr_fmt(dir_a, sizeof(dir_a), "%s/dirA", root);
+    CHECK(os_dir_ensure(dir_a) != 0);
+    cstr_fmt(path, sizeof(path), "%s/dirA/big.dat", root);
+    u8 big_folder[50000];
+    MemoryZero(big_folder, sizeof(big_folder));
+    CHECK(os_file_write_all(path, big_folder, sizeof(big_folder)));
+    cstr_fmt(path, sizeof(path), "%s/dirA/small.txt", root);
+    CHECK(os_file_write_all(path, "small\n", 7));
+
     /* Running UI (headless) over the local control socket. */
     const char *app_argv[] = { FASTC_TREEMAP_BIN, "--headless", "--root", root, "--ctl-socket", sock, NULL };
     char spawn_err[160];
@@ -151,6 +162,57 @@ int main(void) {
     os_sleep_ms(200);
     CHECK(run_cmd(c_status, env_ctl, out, sizeof(out)) == 0);
     CHECK(cstr_find(out, "\"preview_enabled\":false") != NULL);
+
+    /* Folder tiles: header click zooms, clicking a child file opens the file, and H hides paths. */
+    const char *c_lens_file[] = { FASTC_TREEMAP_BIN, "ctl", "lens", "File type", NULL };
+    CHECK(run_cmd(c_lens_file, env_ctl, out, sizeof(out)) == 0);
+    os_sleep_ms(200);
+    const char *c_hdr_click[] = { FASTC_TREEMAP_BIN, "ctl", "click", "200", "52", NULL };
+    CHECK(run_cmd(c_hdr_click, env_ctl, out, sizeof(out)) == 0);
+    os_sleep_ms(350);
+    CHECK(run_cmd(c_status, env_ctl, out, sizeof(out)) == 0);
+    CHECK(cstr_find(out, "\"zoom\":\"dirA\"") != NULL);
+    const char *c_zoom_root[] = { FASTC_TREEMAP_BIN, "ctl", "zoom", "root", NULL };
+    CHECK(run_cmd(c_zoom_root, env_ctl, out, sizeof(out)) == 0);
+    os_sleep_ms(350);
+    const char *c_hover_body[] = { FASTC_TREEMAP_BIN, "ctl", "hover", "200", "300", NULL };
+    CHECK(run_cmd(c_hover_body, env_ctl, out, sizeof(out)) == 0);
+    os_sleep_ms(250);
+    CHECK(run_cmd(c_status, env_ctl, out, sizeof(out)) == 0);
+    CHECK(cstr_find(out, "\"hover\":\"dirA/big.dat\"") != NULL);
+    const char *c_body_click[] = { FASTC_TREEMAP_BIN, "ctl", "click", "200", "300", NULL };
+    CHECK(run_cmd(c_body_click, env_ctl, out, sizeof(out)) == 0);
+    os_sleep_ms(350);
+    CHECK(run_cmd(c_status, env_ctl, out, sizeof(out)) == 0);
+    CHECK(cstr_find(out, "\"viewer_open\":true") != NULL);
+    CHECK(run_cmd(c_back, env_ctl, out, sizeof(out)) == 0);
+    os_sleep_ms(200);
+
+    const char *c_key_h[] = { FASTC_TREEMAP_BIN, "ctl", "key", "h", NULL };
+    CHECK(run_cmd(c_hover_body, env_ctl, out, sizeof(out)) == 0);
+    os_sleep_ms(200);
+    CHECK(run_cmd(c_key_h, env_ctl, out, sizeof(out)) == 0);
+    os_sleep_ms(350);
+    CHECK(run_cmd(c_status, env_ctl, out, sizeof(out)) == 0);
+    CHECK(cstr_find(out, "\"hidden_count\":1") != NULL);
+    const char *c_hidden_btn[] = { FASTC_TREEMAP_BIN, "ctl", "click", "755", "22", NULL };
+    const char *c_hidden_item[] = { FASTC_TREEMAP_BIN, "ctl", "click", "1000", "84", NULL };
+    CHECK(run_cmd(c_hidden_btn, env_ctl, out, sizeof(out)) == 0);
+    os_sleep_ms(250);
+    CHECK(run_cmd(c_hidden_item, env_ctl, out, sizeof(out)) == 0);
+    os_sleep_ms(350);
+    CHECK(run_cmd(c_status, env_ctl, out, sizeof(out)) == 0);
+    CHECK(cstr_find(out, "\"hidden_count\":0") != NULL);
+
+    const char *c_folders_btn[] = { FASTC_TREEMAP_BIN, "ctl", "click", "674", "22", NULL };
+    CHECK(run_cmd(c_folders_btn, env_ctl, out, sizeof(out)) == 0);
+    os_sleep_ms(300);
+    CHECK(run_cmd(c_status, env_ctl, out, sizeof(out)) == 0);
+    CHECK(cstr_find(out, "\"hide_wrappers\":true") != NULL);
+    CHECK(run_cmd(c_folders_btn, env_ctl, out, sizeof(out)) == 0);
+    os_sleep_ms(300);
+    CHECK(run_cmd(c_status, env_ctl, out, sizeof(out)) == 0);
+    CHECK(cstr_find(out, "\"hide_wrappers\":false") != NULL);
 
     /* Multiple find matches hand off to the palette, which opens the highlighted result on Enter. */
     cstr_fmt(path, sizeof(path), "%s/matchA.txt", root);

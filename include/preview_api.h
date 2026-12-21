@@ -9,6 +9,33 @@
  * payloads are bounded; images are decoded off the UI thread. */
 
 enum {
+    TM_GIT_NONE = 0,
+    TM_GIT_MODIFIED = 1,
+    TM_GIT_ADDED = 2,
+    TM_GIT_UNTRACKED = 3,
+    TM_GIT_CONFLICT = 4,
+};
+
+typedef struct {
+    u32 status;
+    u32 added;
+    u32 deleted;
+    u32 commits;
+    u32 last_commit;
+} TmGitFileInfo;
+
+typedef struct {
+    u32 modified;
+    u32 added;
+    u32 untracked;
+    u32 conflict;
+    u32 max_diff;
+    u32 max_commits;
+    u32 now;
+    u32 truncated;
+} TmGitSummary;
+
+enum {
     TM_PREVIEW_KIND_NONE = 0,
     TM_PREVIEW_KIND_TEXT = 1,
     TM_PREVIEW_KIND_IMAGE = 2,
@@ -84,6 +111,11 @@ typedef struct {
     /* Cached Git repository detection for the open root (probed off-thread).
      * Returns 1 inside a work tree, 0 otherwise; branch is optional. */
     i32 (*repo_state)(char *branch, u32 branch_cap);
+    /* Git working-tree status for the open root (probed off-thread). */
+    i32 (*git_file)(const char *relpath, TmGitFileInfo *out);
+    i32 (*git_summary)(TmGitSummary *out);
+    u64 (*git_revision)(void);
+    void (*git_refresh)(void);
     /* Request syntax tokenization for the current text preview (C first). */
     void (*request_syntax)(u32 first_line, u32 line_count);
 } PreviewAPI;

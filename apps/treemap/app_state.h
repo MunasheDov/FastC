@@ -9,6 +9,8 @@ enum {
     TM_APP_RECENT_MAX = 12,
     TM_APP_NAV_MAX = 32,
     TM_APP_QUERY_MAX = 256,
+    TM_HIDDEN_MAX = 32,
+    TM_HIDDEN_PATH_MAX = 256,
 };
 
 enum {
@@ -31,6 +33,7 @@ enum {
 enum {
     TM_MENU_NONE = 0,
     TM_MENU_CONTEXT = 2,
+    TM_MENU_HIDDEN = 3,
 };
 
 typedef struct {
@@ -43,6 +46,17 @@ typedef struct {
     i32 theme_preview;
     i32 theme_last;
     i32 preview_enabled;
+    i32 hide_wrappers;
+    i32 hide_binaries;
+    i32 hidden_count;
+    char hidden_paths[TM_HIDDEN_MAX][TM_HIDDEN_PATH_MAX];
+    i32 git_diff_style;
+    i32 git_diff_style_preview;
+    i32 git_diff_log_scale;
+    f32 git_diff_intensity;
+    f32 git_diff_center_hue;
+    f32 git_diff_center_chroma;
+    f32 chroma_boost;
     f32 split_ratio;
     f32 anim_speed;
 
@@ -91,6 +105,7 @@ typedef struct {
     i32 menu_y;
     char menu_path[TM_APP_PATH_MAX];
     i32 menu_is_dir;
+    i32 menu_just_opened;
     i32 menu_sel;
 
     i32 modal;
@@ -130,9 +145,21 @@ typedef struct {
 
     i32 splitter_drag;
     i32 anim_active;
-    i32 cv_x, cv_y, cv_w, cv_h, cv_valid;
-    i32 pv_x, pv_y, pv_w, pv_h, pv_valid;
-    i32 vw_x, vw_y, vw_w, vw_h, vw_valid;
+    i32 cv_x;
+    i32 cv_y;
+    i32 cv_w;
+    i32 cv_h;
+    i32 cv_valid;
+    i32 pv_x;
+    i32 pv_y;
+    i32 pv_w;
+    i32 pv_h;
+    i32 pv_valid;
+    i32 vw_x;
+    i32 vw_y;
+    i32 vw_w;
+    i32 vw_h;
+    i32 vw_valid;
 
     char root_input[TM_APP_PATH_MAX];
     i32 start_scroll;

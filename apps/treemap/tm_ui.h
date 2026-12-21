@@ -11,11 +11,25 @@ enum {
     TM_PAL_SET_METRIC = 2003,
     TM_PAL_SET_PREVIEW = 2004,
     TM_PAL_SET_ANIM = 2005,
+    TM_PAL_SET_HIDE_WRAPPERS = 2006,
+    TM_PAL_SET_HIDE_BINARIES = 2007,
+    TM_PAL_SET_GIT_STYLE = 2008,
+    TM_PAL_SET_GIT_LOG = 2009,
+    TM_PAL_SET_GIT_INTENSITY = 2010,
+    TM_PAL_SET_GIT_HUE = 2011,
+    TM_PAL_SET_GIT_CHROMA = 2012,
+    TM_PAL_SET_CHROMA_BOOST = 2013,
 };
 
 static const char *const TM_METRIC_LABELS[TM_METRIC_COUNT] = {
     "Bytes",
     "File count",
+};
+
+static const char *const g_tm_diff_style_labels[TM_DIFF_STYLE_COUNT] = {
+    "Intensity",
+    "Magnitude",
+    "Diverging",
 };
 
 typedef struct {
@@ -58,6 +72,7 @@ static void tm_ui_reset_previews(AppState *st) {
     st->lens_preview = st->lens;
     st->metric_preview = st->metric;
     st->theme_preview = st->theme_idx;
+    st->git_diff_style_preview = st->git_diff_style;
 }
 
 static void tm_ui_apply_theme(AppState *st) {
@@ -197,6 +212,75 @@ static void tm_ui_open_folder_modal(App *app, AppState *st) {
     ui_focus(app, NULL);
 }
 
+static i32 tm_hidden_has(const AppState *st, const char *path) {
+    i32 n = Clamp(0, st->hidden_count, TM_HIDDEN_MAX);
+    for (i32 i = 0; i < n; ++i) {
+        if (cstr_eq(st->hidden_paths[i], path)) return i;
+    }
+    return -1;
+}
+
+static void tm_hidden_add(App *app, AppState *st, const char *path) {
+    if (!path || !path[0] || cstr_eq(path, st->zoom_path)) return;
+    if (cstr_len(path) >= TM_HIDDEN_PATH_MAX) return;
+    if (tm_hidden_has(st, path) >= 0) return;
+    if (st->hidden_count >= TM_HIDDEN_MAX) {
+        tm_set_toast(st, tm_now_ms(&app->input), "Hidden path limit reached (32)");
+        return;
+    }
+    undo_push(app, &st->hidden_count, sizeof(st->hidden_count));
+    undo_push(app, st->hidden_paths, sizeof(st->hidden_paths));
+    cstr_fmt(st->hidden_paths[st->hidden_count], sizeof(st->hidden_paths[0]), "%s", path);
+    st->hidden_count++;
+    undo_commit(app);
+    st->hover_valid = 0;
+    st->preview_req_valid = 0;
+    if (st->selected_valid &&
+        (cstr_eq(st->selected_path, path) || cstr_starts_with(st->selected_path, path))) {
+        st->selected_valid = 0;
+    }
+    g_layout_valid = 0;
+    tm_mark_persist(st);
+    tm_set_toast(st, tm_now_ms(&app->input), "Tile hidden (Show all hidden paths to restore)");
+}
+
+static void tm_hidden_remove_at(App *app, AppState *st, i32 slot) {
+    i32 n = Clamp(0, st->hidden_count, TM_HIDDEN_MAX);
+    if (slot < 0 || slot >= n) return;
+    undo_push(app, &st->hidden_count, sizeof(st->hidden_count));
+    undo_push(app, st->hidden_paths, sizeof(st->hidden_paths));
+    for (i32 i = slot + 1; i < n; ++i) {
+        cstr_fmt(st->hidden_paths[i - 1], sizeof(st->hidden_paths[0]), "%s", st->hidden_paths[i]);
+    }
+    st->hidden_count = n - 1;
+    undo_commit(app);
+    g_layout_valid = 0;
+    st->preview_req_valid = 0;
+    tm_mark_persist(st);
+}
+
+static void tm_hidden_clear(App *app, AppState *st) {
+    if (st->hidden_count <= 0) return;
+    undo_push(app, &st->hidden_count, sizeof(st->hidden_count));
+    undo_push(app, st->hidden_paths, sizeof(st->hidden_paths));
+    st->hidden_count = 0;
+    undo_commit(app);
+    g_layout_valid = 0;
+    st->preview_req_valid = 0;
+    tm_mark_persist(st);
+}
+
+static void tm_parent_path(const char *path, char *out, u32 cap) {
+    out[0] = '\0';
+    if (!path || !path[0]) return;
+    const char *slash = cstr_find_last_char(path, '/');
+    if (!slash || slash == path) return;
+    usize n = (usize)(slash - path);
+    if (n >= cap) n = cap - 1;
+    MemoryCopy(out, path, n);
+    out[n] = '\0';
+}
+
 /* ---- Pointer input (processed during draw before widgets build, using the
  * previous frame's custom-draw bounds; layout is rebuilt against them first) ---- */
 static i32 tm_ui_anims_active(void) {
@@ -251,7 +335,7 @@ static void tm_ui_handle_pointer(App *app, AppState *st, const TreemapServices *
     if (st->cv_valid) {
         DrawRect cv = draw_rect(st->cv_x, st->cv_y, st->cv_w, st->cv_h);
         if (tm_ui_layout_pending(st, snap)) {
-            tm_rebuild_layout(st, svc, snap, cv, now_ms, tm_ui_metric(st));
+            tm_rebuild_layout(app, st, svc, snap, cv, now_ms, tm_ui_metric(st));
         }
         i32 hover_tile = -1;
         if (!over_popup && tm_rect_contains(cv, mx, my)) {
@@ -280,16 +364,28 @@ static void tm_ui_handle_pointer(App *app, AppState *st, const TreemapServices *
             st->hover_path[0] = '\0';
         }
         if (hover_tile >= 0 && !over_popup) {
-            i32 is_dir = (snap->nodes[(u32)g_tiles[hover_tile].node_index].flags & TM_NODE_DIR) != 0;
+            TreemapTile *ht = &g_tiles[hover_tile];
+            i32 is_dir = (snap->nodes[(u32)ht->node_index].flags & TM_NODE_DIR) != 0;
+            if (!ui_has_text_focus(app) && key_went_down(in, 'h') && hpath[0]) {
+                char target[TM_HIDDEN_PATH_MAX];
+                target[0] = '\0';
+                if (key_is_held(in, KEY_SHIFT) && !is_dir) tm_parent_path(hpath, target, sizeof(target));
+                else cstr_fmt(target, sizeof(target), "%s", hpath);
+                if (target[0]) tm_hidden_add(app, st, target);
+                tm_ui_consume_key(in, 'h');
+            }
             if (mouse_button_went_down(in, MOUSE_BUTTON_LEFT) && hpath[0]) {
+                i32 dbl = cstr_eq(st->last_click_path, hpath) && now_ms > st->last_click_ms &&
+                          now_ms - st->last_click_ms < 450;
+                cstr_fmt(st->last_click_path, sizeof(st->last_click_path), "%s", hpath);
+                st->last_click_ms = now_ms;
                 cstr_fmt(st->selected_path, sizeof(st->selected_path), "%s", hpath);
                 st->selected_valid = 1;
                 st->preview_req_valid = 0;
                 if (is_dir) {
-                    tm_nav_enter(st, hpath);
+                    i32 header_hit = my < ht->y + ht->header_h;
+                    if (header_hit || dbl) tm_nav_enter(st, hpath);
                 } else {
-                    cstr_fmt(st->last_click_path, sizeof(st->last_click_path), "%s", hpath);
-                    st->last_click_ms = now_ms;
                     tm_text_click_open(st, svc, hpath);
                 }
             }
@@ -298,6 +394,7 @@ static void tm_ui_handle_pointer(App *app, AppState *st, const TreemapServices *
                 st->selected_valid = 1;
                 st->preview_req_valid = 0;
                 st->menu_kind = TM_MENU_CONTEXT;
+                st->menu_just_opened = 1;
                 st->menu_x = (i32)mx;
                 st->menu_y = (i32)my;
                 cstr_fmt(st->menu_path, sizeof(st->menu_path), "%s", hpath);
@@ -338,7 +435,9 @@ static void tm_ui_sync(App *app, AppState *st, const TreemapServices *svc, u64 n
     FrameInput *in = &app->input;
     const char *svc_root = svc->current_root ? svc->current_root() : "";
     if (svc_root && svc_root[0] && !cstr_eq(st->root, svc_root)) {
+        tm_root_prefs_store(st);
         cstr_fmt(st->root, sizeof(st->root), "%s", svc_root);
+        tm_root_prefs_apply(st, svc_root);
         cstr_fmt(st->last_root, sizeof(st->last_root), "%s", svc_root);
         st->zoom_path[0] = '\0';
         st->nav_len = 1;
@@ -383,6 +482,7 @@ static void tm_ui_sync(App *app, AppState *st, const TreemapServices *svc, u64 n
         if (snap->generation != st->index_gen) {
             st->index_gen = snap->generation;
             st->palette_dirty = 1;
+            if (svc->preview && svc->preview->git_refresh) svc->preview->git_refresh();
         }
         st->scanning = (snap->flags & TM_INDEX_FLAG_SCANNING) ||
                        !(snap->flags & TM_INDEX_FLAG_COMPLETE) ||
@@ -401,6 +501,10 @@ static void tm_ui_sync(App *app, AppState *st, const TreemapServices *svc, u64 n
             cstr_fmt(st->git_branch, sizeof(st->git_branch), "%s", branch);
             st->preview_req_valid = 0;
         }
+    }
+    if (svc->preview && svc->preview->git_revision &&
+        svc->preview->git_revision() != g_git_data_rev) {
+        g_layout_valid = 0;
     }
     if (svc->ops) {
         st->can_undo = svc->ops->can_undo() > 0;
@@ -624,31 +728,34 @@ static void tm_canvas_draw(App *app, DrawRect bounds, void *data) {
                g_layout_w != bounds.w || g_layout_h != bounds.h ||
                g_layout_x != bounds.x || g_layout_y != bounds.y ||
                g_layout_metric != metric_eff || !cstr_eq(g_layout_zoom, st->zoom_path);
-    if (need) tm_rebuild_layout(st, svc, snap, bounds, now_ms, metric_eff);
-
-    f32 mx = in->mouse_x;
-    f32 my = in->mouse_y;
-    i32 hover_tile = -1;
-    if (tm_rect_contains(bounds, mx, my)) {
-        for (i32 i = (i32)g_tile_count - 1; i >= 0; --i) {
-            TreemapTile *t = &g_tiles[i];
-            if (mx >= t->x && my >= t->y && mx < t->x + t->w && my < t->y + t->h) {
-                hover_tile = i;
-                break;
-            }
-        }
+    if (need) tm_rebuild_layout(app, st, svc, snap, bounds, now_ms, metric_eff);
+    if (!g_label_valid || g_label_lens != lens_eff || g_label_metric != metric_eff ||
+        g_label_git_rev != g_git_data_rev) {
+        tm_relabel_tiles(app, st, svc, snap, lens_eff, metric_eff);
     }
-    char hover_path[TM_APP_PATH_MAX];
-    hover_path[0] = '\0';
-    if (hover_tile >= 0) {
-        tm_node_path(svc, snap, (u32)g_tiles[hover_tile].node_index, hover_path, sizeof(hover_path));
+
+    i32 find_hl = st->find_open && st->find_query[0];
+    f32 pulse = 0.0f;
+    if (find_hl) {
+        g_find_pulse_t += Clamp(0.0f, in->dt, 0.1f);
+        if (g_find_pulse_t > 1000.0f) g_find_pulse_t = 0.0f;
+        i32 k = (i32)g_find_pulse_t;
+        f32 frac = g_find_pulse_t - (f32)k;
+        f32 tri = frac < 0.5f ? (frac * 2.0f) : ((1.0f - frac) * 2.0f);
+        pulse = tri * tri * (3.0f - 2.0f * tri);
+    } else {
+        g_find_pulse_t = 0.0f;
     }
 
     app_rect(app, (f32)bounds.x, (f32)bounds.y, (f32)bounds.w, (f32)bounds.h, th->sunken_bg);
     if (g_tile_count == 0) {
-        const char *msg = st->scanning ? "Scanning folder..." : "No files in this folder";
-        app_text(app, (f32)(bounds.x + 16), (f32)(bounds.y + 16), bounds, th->text_muted, 0, "%s", msg);
+        const char *msg = st->scanning ? "Scanning folder metrics..."
+                         : (st->hide_binaries && tm_ui_metric(st) == TM_METRIC_BYTES
+                                ? "No visible files in this folder"
+                                : "No visible files with a positive weight in this folder");
+        app_text(app, (f32)(bounds.x + 14), (f32)(bounds.y + 16), bounds, th->text_muted, 0, "%s", msg);
     }
+    b32 is_light = th->is_light;
     for (u32 i = 0; i < g_tile_count; ++i) {
         TreemapTile *t = &g_tiles[i];
         f32 x = 0.0f, y = 0.0f, w = 0.0f, h = 0.0f;
@@ -665,12 +772,14 @@ static void tm_canvas_draw(App *app, DrawRect bounds, void *data) {
         path[0] = '\0';
         tm_node_path(svc, snap, node, path, sizeof(path));
         i32 is_dir = (snap->nodes[node].flags & TM_NODE_DIR) != 0;
-        DrawColor fill = tm_tile_color(st, lens_eff, snap, node, path, is_dir);
-        if (alpha_f < 1.0f) fill.a = (u8)((f32)fill.a * alpha_f);
+        tm_ensure_node_colors(st, lens_eff, snap, node, t->depth);
+        DrawColor body = g_node_body[node];
+        DrawColor hdr = g_node_hdr[node];
+        DrawColor border = g_node_border[node];
         i32 is_hover = st->hover_valid && cstr_eq(path, st->hover_path);
         i32 is_sel = st->selected_valid && cstr_eq(path, st->selected_path);
         i32 is_find = 0;
-        if (st->find_open && st->find_query[0]) {
+        if (find_hl) {
             char find_name[256];
             tm_node_name(snap, node, find_name, sizeof(find_name));
             is_find = tm_ci_contains(find_name, st->find_query);
@@ -679,43 +788,81 @@ static void tm_canvas_draw(App *app, DrawRect bounds, void *data) {
         f32 iy = y;
         f32 iw = w > 2.0f ? w - 1.0f : w;
         f32 ih = h > 2.0f ? h - 1.0f : h;
-        if (is_dir && t->header_h >= 12.0f && ih > t->header_h + 1.0f) {
-            DrawColor hdr = oklab_adjust(fill, th->is_light ? -0.05f : 0.06f, 1.12f);
-            app_rect(app, ix, iy, iw, ih, fill);
-            app_rect(app, ix + 1.0f, iy + 1.0f, Max(0.0f, iw - 2.0f), t->header_h - 1.0f, hdr);
-            app_rect(app, ix + 1.0f, iy + t->header_h, Max(0.0f, iw - 2.0f), 1.0f,
-                     oklab_adjust(fill, th->is_light ? -0.10f : 0.10f, 1.0f));
+        if (alpha_f < 1.0f) {
+            body.a = (u8)((f32)body.a * alpha_f);
+            hdr.a = (u8)((f32)hdr.a * alpha_f);
+            border.a = (u8)((f32)border.a * alpha_f);
+        }
+        if (is_dir) {
+            if (is_find) {
+                hdr = oklab_adjust(hdr, is_light ? (-0.06f - 0.05f * pulse) : (+0.09f + 0.07f * pulse), 1.25f);
+                border = oklab_lerp(border, th->focus_border, 0.55f + 0.35f * pulse);
+            } else if (find_hl) {
+                hdr = oklab_adjust(hdr, is_light ? +0.04f : -0.05f, 0.55f);
+            }
+            if (is_hover) {
+                hdr = oklab_adjust(hdr, is_light ? -0.055f : +0.08f, 1.25f);
+                border = oklab_adjust(border, is_light ? -0.14f : +0.16f, 1.30f);
+            }
+            if (is_sel) border = oklab_lerp(border, th->focus_border, 0.85f);
+            if (alpha_f < 1.0f) {
+                hdr.a = (u8)((f32)hdr.a * alpha_f);
+                border.a = (u8)((f32)border.a * alpha_f);
+            }
+            app_rect(app, ix, iy, iw, ih, border);
+            if (iw > 2.0f && ih > 2.0f) app_rect(app, ix + 1.0f, iy + 1.0f, iw - 2.0f, ih - 2.0f, body);
+            if (t->header_h >= 12.0f && iw > 2.0f && ih > t->header_h + 1.0f) {
+                app_rect(app, ix + 1.0f, iy + 1.0f, Max(0.0f, iw - 2.0f), t->header_h - 1.0f, hdr);
+                app_rect(app, ix + 1.0f, iy + t->header_h, Max(0.0f, iw - 2.0f), 1.0f, border);
+            }
+            if (is_sel && alpha_f > 0.5f) {
+                app_rect(app, ix, iy, iw, 2.0f, th->focus_border);
+                app_rect(app, ix, iy + ih - 2.0f, iw, 2.0f, th->focus_border);
+                app_rect(app, ix, iy, 2.0f, ih, th->focus_border);
+                app_rect(app, ix + iw - 2.0f, iy, 2.0f, ih, th->focus_border);
+            }
         } else {
+            DrawColor fill = body;
+            if (is_find) fill = oklab_adjust(fill, is_light ? (-0.06f - 0.06f * pulse) : (+0.08f + 0.09f * pulse), 1.18f);
+            else if (find_hl) fill = oklab_adjust(fill, is_light ? +0.05f : -0.09f, 0.42f);
+            if (is_hover) fill = oklab_adjust(fill, is_light ? -0.06f : +0.09f, 1.18f);
+            if (alpha_f < 1.0f) fill.a = (u8)((f32)fill.a * alpha_f);
             app_rect(app, ix, iy, iw, ih, fill);
+            if (is_find && alpha_f > 0.5f) {
+                DrawColor edge = oklab_lerp(th->focus_border, th->text, pulse * 0.55f);
+                f32 bw = (iw >= 8.0f && ih >= 8.0f) ? 2.0f : 1.0f;
+                app_rect(app, ix, iy, iw, bw, edge);
+                app_rect(app, ix, iy + ih - bw, iw, bw, edge);
+                app_rect(app, ix, iy, bw, ih, edge);
+                app_rect(app, ix + iw - bw, iy, bw, ih, edge);
+            } else if (is_sel || is_hover) {
+                DrawColor edge = is_sel ? th->focus_border
+                                        : oklab_adjust(fill, is_light ? -0.24f : +0.24f, 1.10f);
+                app_rect(app, ix, iy, iw, 1.0f, edge);
+                app_rect(app, ix, iy + ih - 1.0f, iw, 1.0f, edge);
+                app_rect(app, ix, iy, 1.0f, ih, edge);
+                app_rect(app, ix + iw - 1.0f, iy, 1.0f, ih, edge);
+            }
         }
-        if (is_find && alpha_f > 0.5f) {
-            DrawColor edge = oklab_lerp(th->focus_border, th->text, 0.4f);
-            app_rect(app, ix, iy, iw, 2.0f, edge);
-            app_rect(app, ix, iy + ih - 2.0f, iw, 2.0f, edge);
-            app_rect(app, ix, iy, 2.0f, ih, edge);
-            app_rect(app, ix + iw - 2.0f, iy, 2.0f, ih, edge);
-        }
-        if (is_sel || is_hover) {
-            DrawColor edge = is_sel ? th->focus_border : tm_alpha(th->text, 190);
-            app_rect(app, ix, iy, iw, 2.0f, edge);
-            app_rect(app, ix, iy + ih - 2.0f, iw, 2.0f, edge);
-            app_rect(app, ix, iy, 2.0f, ih, edge);
-            app_rect(app, ix + iw - 2.0f, iy, 2.0f, ih, edge);
-        }
-        DrawColor fg = tm_theme_text_on(fill);
-        DrawRect clip = draw_rect((i32)ix + 1, (i32)iy + 1, Max(0, (i32)iw - 2), Max(0, (i32)ih - 2));
-        if (alpha_f > 0.45f) {
-            if (is_dir) {
-                if (t->header_h >= 14.0f && iw > 32.0f && g_labels[i][0]) {
-                    DrawRect hc = draw_rect((i32)ix + 4, (i32)iy + 1, Max(0, (i32)iw - 8),
-                                            Max(0, (i32)t->header_h - 1));
-                    app_text(app, ix + 5.0f, iy + 2.0f, hc, fg, UI_BOLD, "%s", g_labels[i]);
-                }
-            } else if (ih >= 20.0f && iw > 28.0f && g_labels[i][0]) {
-                app_text(app, ix + 5.0f, iy + 3.0f, clip, fg, 0, "%s", g_labels[i]);
-                if (ih >= 38.0f && iw > 54.0f && g_subs[i][0]) {
-                    app_text(app, ix + 5.0f, iy + 19.0f, clip, tm_alpha(fg, 205), 0, "%s", g_subs[i]);
-                }
+        if (alpha_f <= 0.45f) continue;
+        if (is_dir) {
+            if (t->header_h >= 14.0f && iw >= 24.0f && g_labels[i][0]) {
+                DrawRect hclip = draw_rect((i32)ix + 4, (i32)iy + 1, Max(0, (i32)iw - 8),
+                                           Max(0, (i32)t->header_h - 1));
+                DrawColor hcol = (is_hover || is_find) ? th->text
+                               : find_hl ? th->text_dim : th->text;
+                app_text(app, ix + 5.0f, iy + 3.0f, hclip, hcol, UI_BOLD, "%s", g_labels[i]);
+            }
+        } else if (ih >= 22.0f && g_labels[i][0]) {
+            DrawRect tclip = draw_rect((i32)ix + 4, (i32)iy + 1, Max(0, (i32)iw - 8), Max(0, (i32)ih - 2));
+            f32 ty = ih >= 26.0f ? iy + 4.0f : iy + 2.0f;
+            DrawColor fg = (is_hover || is_find) ? th->text
+                         : find_hl ? th->text_dim : th->text;
+            app_text(app, ix + 5.0f, ty, tclip, fg, is_find ? UI_BOLD : 0, "%s", g_labels[i]);
+            if (ih >= 40.0f && g_subs[i][0]) {
+                DrawColor sub = (is_hover || is_find) ? th->text
+                              : find_hl ? th->text_dim : th->text_muted;
+                app_text(app, ix + 5.0f, ty + 17.0f, tclip, sub, 0, "%s", g_subs[i]);
             }
         }
     }
@@ -736,30 +883,6 @@ static void tm_canvas_draw(App *app, DrawRect bounds, void *data) {
                      draw_rect((i32)(cx - w * 0.5f), (i32)(cy - h * 0.5f), (i32)w, (i32)h),
                      tm_alpha(tm_theme_text_on(gh->color), (u8)((f32)255 * (1.0f - k))), 0, "%s", gh->label);
         }
-    }
-
-    if (hover_tile >= 0 && hover_path[0]) {
-        u32 node = (u32)g_tiles[hover_tile].node_index;
-        char name[256];
-        tm_node_name(snap, node, name, sizeof(name));
-        char sz[32];
-        treemap_fmt_size(snap->nodes[node].bytes, sz, sizeof(sz));
-        char readout[640];
-        if (snap->nodes[node].flags & TM_NODE_DIR) {
-            cstr_fmt(readout, sizeof(readout), "%s   \xc2\xb7   %s   \xc2\xb7   %u files   \xc2\xb7   %u folders",
-                     hover_path[0] ? hover_path : name, sz, snap->nodes[node].file_count,
-                     snap->nodes[node].dir_count);
-        } else {
-            cstr_fmt(readout, sizeof(readout), "%s   \xc2\xb7   %s", hover_path[0] ? hover_path : name, sz);
-        }
-        f32 tw = ui_measure_text_px(app, FONT_REGULAR, 13.0f, readout, -1);
-        i32 rw = Clamp(120, (i32)tw + 22, Max(140, bounds.w - 20));
-        i32 rh = 26;
-        i32 rx = bounds.x + 10;
-        i32 ry = bounds.y + bounds.h - rh - 10;
-        app_rect(app, (f32)rx, (f32)ry, (f32)rw, (f32)rh, tm_alpha(th->popup_bg, 235));
-        app_rect(app, (f32)rx, (f32)ry, (f32)rw, 1.0f, th->popup_border);
-        app_text(app, (f32)(rx + 10), (f32)(ry + 5), draw_rect(rx, ry, rw, rh), th->text, 0, "%s", readout);
     }
 
     svc->files->release(snap);
@@ -832,6 +955,53 @@ static void tm_ui_toolbar(App *app, AppState *st, const TreemapServices *svc,
     if (tm_ui_clicked(app, st, cpath)) {
         if (st->zoom_path[0]) tm_nav_enter(st, "");
         else tm_ui_open_folder_modal(app, st);
+    }
+
+    {
+        b32 show_folders = st->hide_wrappers ? 0 : 1;
+        UIWidget *cb_f = ui_checkbox(app, "tm_show_folders", &show_folders, "Folders");
+        cb_f->width = ui_px(72.0f);
+        cb_f->height = ui_px(30.0f);
+        cb_f->tooltip = "Show folder wrappers (uncheck for flat file tiles)";
+        tm_ui_disable(cb_f, blocked);
+        if (!blocked && show_folders != (st->hide_wrappers ? 0 : 1)) {
+            undo_push(app, &st->hide_wrappers, sizeof(st->hide_wrappers));
+            st->hide_wrappers = show_folders ? 0 : 1;
+            undo_commit(app);
+            g_layout_valid = 0;
+            tm_mark_persist(st);
+        }
+        b32 show_bins = st->hide_binaries ? 0 : 1;
+        UIWidget *cb_b = ui_checkbox(app, "tm_show_bins", &show_bins, "Bins");
+        cb_b->width = ui_px(58.0f);
+        cb_b->height = ui_px(30.0f);
+        cb_b->tooltip = "Show binary files in the Bytes treemap";
+        tm_ui_disable(cb_b, blocked);
+        if (!blocked && show_bins != (st->hide_binaries ? 0 : 1)) {
+            undo_push(app, &st->hide_binaries, sizeof(st->hide_binaries));
+            st->hide_binaries = show_bins ? 0 : 1;
+            undo_commit(app);
+            g_layout_valid = 0;
+            tm_mark_persist(st);
+        }
+    }
+
+    if (st->hidden_count > 0) {
+        char hidden_label[32];
+        cstr_fmt(hidden_label, sizeof(hidden_label), "Hidden %d", Clamp(0, st->hidden_count, TM_HIDDEN_MAX));
+        UIWidget *hidden_btn = ui_button(app, "tm_hidden_btn", "%s", hidden_label);
+        ui_apply_role(hidden_btn, UI_ROLE_SECONDARY);
+        hidden_btn->width = ui_px(82.0f);
+        hidden_btn->height = ui_px(30.0f);
+        hidden_btn->tooltip = "Hidden paths (click to show or unhide)";
+        tm_ui_disable(hidden_btn, blocked);
+        if (tm_ui_clicked(app, st, hidden_btn)) {
+            st->menu_kind = TM_MENU_HIDDEN;
+            st->menu_just_opened = 1;
+            st->menu_x = Max(8, app->input.screen_w - 324);
+            st->menu_y = 42;
+            ui_focus(app, NULL);
+        }
     }
 
     i32 old_lens = st->lens;
@@ -981,7 +1151,106 @@ static void tm_ui_find_row(App *app, AppState *st, const TreemapServices *svc,
     }
 }
 
-/* ---- Start screen and main area ---- */
+static void tm_ui_readout(App *app, AppState *st, const TreemapServices *svc,
+                          const FileIndexSnapshot *snap, i32 lens, i32 metric) {
+    (void)lens;
+    const UITheme *th = ui_theme();
+    UIWidget *bar = ui_row(app, "tm_readout");
+    bar->width = ui_fill();
+    bar->height = ui_px(26.0f);
+    bar->padding = 0.0f;
+    bar->gap = 6.0f;
+    ui_begin(app, bar);
+    char info[640];
+    info[0] = '\0';
+    const FileIndexNode *hn = NULL;
+    u32 hnode = 0;
+    if (st->hover_valid && snap && svc && svc->files &&
+        tm_lookup_node(svc, snap, st->hover_path, &hnode) && hnode < snap->node_count) {
+        hn = &snap->nodes[hnode];
+    }
+    if (hn) {
+        const char *path = st->hover_path[0] ? st->hover_path : "/";
+        char sz[32];
+        treemap_fmt_size(hn->bytes, sz, sizeof(sz));
+        f64 total = g_layout_root_total > 0.0 ? g_layout_root_total : 1.0;
+        f64 hw = (metric == TM_METRIC_FILES)
+            ? (f64)((hn->flags & TM_NODE_DIR) ? hn->file_count : 1u) : (f64)hn->bytes;
+        i32 pct10 = (i32)(hw * 1000.0 / total + 0.5);
+        StrBuf sb = sb_from_buf(info, sizeof(info));
+        if (hn->flags & TM_NODE_DIR) {
+            sb_fmt(&sb, "%s   \xc2\xb7   %s (%d.%d%%)   \xc2\xb7   %u files   \xc2\xb7   %u folders",
+                   path, sz, pct10 / 10, pct10 % 10, hn->file_count, hn->dir_count);
+            if (st->git_repo && g_git_dirty_count[hnode] > 0) {
+                sb_fmt(&sb, "   \xc2\xb7   %u dirty", g_git_dirty_count[hnode]);
+            }
+        } else {
+            sb_fmt(&sb, "%s   \xc2\xb7   %s   \xc2\xb7   %d.%d%%", path, sz, pct10 / 10, pct10 % 10);
+            if (st->git_repo && g_git_commits_node[hnode] > 0) {
+                sb_fmt(&sb, "   \xc2\xb7   %u %s", g_git_commits_node[hnode],
+                       g_git_commits_node[hnode] == 1 ? "commit" : "commits");
+            }
+            if (st->git_repo && g_git_last_node[hnode] > 0) {
+                char age[32];
+                tm_relative_age(g_git_sum_app.now, g_git_last_node[hnode], age, sizeof(age));
+                sb_fmt(&sb, "   \xc2\xb7   %s", age);
+            }
+            if (st->git_repo && g_git_status_node[hnode] != TM_GIT_NONE) {
+                u32 add = g_git_add_node[hnode];
+                u32 del = g_git_del_node[hnode];
+                if (add + del > 0) sb_fmt(&sb, "   \xc2\xb7   %s +%u / -%u",
+                                          tm_git_status_label(g_git_status_node[hnode]), add, del);
+                else sb_fmt(&sb, "   \xc2\xb7   %s", tm_git_status_label(g_git_status_node[hnode]));
+            }
+        }
+    } else if (snap && snap->node_count > 0) {
+        char sz[32];
+        treemap_fmt_size(snap->total_bytes, sz, sizeof(sz));
+        u32 files = snap->nodes[0].file_count;
+        StrBuf sb = sb_from_buf(info, sizeof(info));
+        sb_fmt(&sb, "%u %s   \xc2\xb7   %s", files, files == 1 ? "file" : "files", sz);
+        if (st->hidden_count > 0) sb_fmt(&sb, "   \xc2\xb7   %d hidden", st->hidden_count);
+    }
+    UIWidget *lbl = ui_label(app, "tm_readout_info", " %s", info[0] ? info : " ");
+    lbl->width = ui_fill();
+    lbl->height = ui_fill();
+    lbl->flags |= UI_ELLIPSIS | UI_ALIGN_LEFT;
+    lbl->color = hn ? th->text : th->text_muted;
+    if (info[0]) lbl->tooltip = info;
+    if (hn && info[0]) ui_set_tooltip(app, "%s", info);
+    if (svc && svc->preview && svc->preview->repo_state) {
+        char branch[64];
+        branch[0] = '\0';
+        i32 repo = svc->preview->repo_state(branch, sizeof(branch));
+        if (repo) {
+            char git_buf[160];
+            StrBuf gb = sb_from_buf(git_buf, sizeof(git_buf));
+            sb_fmt(&gb, "git:%s", branch[0] ? branch : "HEAD");
+            TmGitSummary gs;
+            MemoryZeroStruct(&gs);
+            if (svc->preview->git_summary) svc->preview->git_summary(&gs);
+            u32 dirty = gs.modified + gs.added + gs.untracked + gs.conflict;
+            if (dirty > 0) {
+                if (gs.modified > 0) sb_fmt(&gb, " \xc2\xb7 %u mod", gs.modified);
+                if (gs.added > 0) sb_fmt(&gb, " \xc2\xb7 %u add", gs.added);
+                if (gs.untracked > 0) sb_fmt(&gb, " \xc2\xb7 %u new", gs.untracked);
+                if (gs.conflict > 0) sb_fmt(&gb, " \xc2\xb7 %u conflict", gs.conflict);
+            } else {
+                sb_cstr(&gb, " \xc2\xb7 clean");
+            }
+            UIWidget *git_lbl = ui_label(app, "tm_git_badge", "%s", git_buf);
+            git_lbl->width = ui_text_size();
+            git_lbl->height = ui_fill();
+            git_lbl->padding = 6.0f;
+            git_lbl->flags |= UI_ELLIPSIS;
+            git_lbl->color = th->text_muted;
+            git_lbl->tooltip = "Git working tree status";
+        }
+    }
+    ui_end(app);
+}
+
+/* ---- Start screen and main area ---- *//* ---- Start screen and main area ---- */
 static void tm_ui_start(App *app, AppState *st, const TreemapServices *svc) {
     const UITheme *th = ui_theme();
     u64 now_ms = tm_now_ms(&app->input);
@@ -1369,7 +1638,7 @@ static void tm_ui_confirm_modal(App *app, AppState *st, const TreemapServices *s
 static void tm_ui_options_modal(App *app, AppState *st, u64 now_ms) {
     const UITheme *th = ui_theme();
     b32 open = 1;
-    if (!ui_modal_begin(app, "tm_options_modal", 470.0f, 360.0f, "Options", &open)) {
+    if (!ui_modal_begin(app, "tm_options_modal", 470.0f, 610.0f, "Options", &open)) {
         st->modal = TM_MODAL_NONE;
         ui_focus(app, NULL);
         return;
@@ -1458,6 +1727,152 @@ static void tm_ui_options_modal(App *app, AppState *st, u64 now_ms) {
         changed = 1;
     }
 
+    b32 fw_val = st->hide_wrappers ? 1 : 0;
+    UIWidget *cb_fw = ui_checkbox(app, "tm_opt_hide_wrappers", &fw_val,
+                                  "Hide folder wrappers (flat file tiles)");
+    cb_fw->width = ui_fill();
+    cb_fw->height = ui_px(26.0f);
+    if (fw_val != (st->hide_wrappers ? 1 : 0)) {
+        undo_push(app, &st->hide_wrappers, sizeof(st->hide_wrappers));
+        st->hide_wrappers = fw_val ? 1 : 0;
+        undo_commit(app);
+        g_layout_valid = 0;
+        changed = 1;
+    }
+    b32 fb_val = st->hide_binaries ? 1 : 0;
+    UIWidget *cb_fb = ui_checkbox(app, "tm_opt_hide_binaries", &fb_val,
+                                  "Hide binary files (bytes metric excludes them)");
+    cb_fb->width = ui_fill();
+    cb_fb->height = ui_px(26.0f);
+    if (fb_val != (st->hide_binaries ? 1 : 0)) {
+        undo_push(app, &st->hide_binaries, sizeof(st->hide_binaries));
+        st->hide_binaries = fb_val ? 1 : 0;
+        undo_commit(app);
+        g_layout_valid = 0;
+        changed = 1;
+    }
+
+    static const char *const diff_styles[TM_DIFF_STYLE_COUNT] = { "Intensity", "Magnitude", "Diverging" };
+    UIWidget *rg = ui_row(app, "tm_opt_r_gitstyle");
+    rg->width = ui_fill();
+    rg->height = ui_px(row_h);
+    rg->padding = 0.0f;
+    rg->gap = 8.0f;
+    ui_begin(app, rg);
+    UIWidget *lg = ui_label(app, "tm_opt_l_gitstyle", "Git diff style");
+    lg->width = ui_px(lbl_w);
+    lg->height = ui_fill();
+    lg->color = th->text_muted;
+    i32 old_style = st->git_diff_style;
+    UIWidget *gdd = ui_dropdown(app, "tm_opt_gitstyle", &st->git_diff_style, &st->git_diff_style_preview,
+                                diff_styles, TM_DIFF_STYLE_COUNT);
+    gdd->width = ui_fill();
+    gdd->height = ui_px(row_h);
+    gdd->tooltip = "Modified files: intensity ramp, magnitude ramp, or add/delete diverging";
+    if (st->git_diff_style != old_style) changed = 1;
+    ui_end(app);
+
+    b32 log_val = st->git_diff_log_scale ? 1 : 0;
+    UIWidget *cb_log = ui_checkbox(app, "tm_opt_gitlog", &log_val, "Log-scale diff magnitude");
+    cb_log->width = ui_fill();
+    cb_log->height = ui_px(26.0f);
+    if (log_val != (st->git_diff_log_scale ? 1 : 0)) {
+        st->git_diff_log_scale = log_val ? 1 : 0;
+        changed = 1;
+    }
+
+    UIWidget *ri = ui_row(app, "tm_opt_r_gitint");
+    ri->width = ui_fill();
+    ri->height = ui_px(row_h);
+    ri->padding = 0.0f;
+    ri->gap = 8.0f;
+    ui_begin(app, ri);
+    UIWidget *li = ui_label(app, "tm_opt_l_gitint", "Diff intensity");
+    li->width = ui_px(lbl_w);
+    li->height = ui_fill();
+    li->color = th->text_muted;
+    f32 old_int = st->git_diff_intensity;
+    UIWidget *sli = ui_slider(app, "tm_opt_gitint", &st->git_diff_intensity, 0.50f, 1.50f);
+    sli->width = ui_fill();
+    sli->height = ui_px(row_h);
+    if (f32_abs(st->git_diff_intensity - old_int) > 0.0005f) changed = 1;
+    char ibuf[24];
+    cstr_fmt(ibuf, sizeof(ibuf), "%.2f", st->git_diff_intensity);
+    UIWidget *il = ui_label(app, "tm_opt_gitint_val", "%s", ibuf);
+    il->width = ui_px(48.0f);
+    il->height = ui_fill();
+    il->color = th->text_muted;
+    ui_end(app);
+
+    UIWidget *rh = ui_row(app, "tm_opt_r_githue");
+    rh->width = ui_fill();
+    rh->height = ui_px(row_h);
+    rh->padding = 0.0f;
+    rh->gap = 8.0f;
+    ui_begin(app, rh);
+    UIWidget *lh = ui_label(app, "tm_opt_l_githue", "Diff mid hue");
+    lh->width = ui_px(lbl_w);
+    lh->height = ui_fill();
+    lh->color = th->text_muted;
+    f32 old_hue = st->git_diff_center_hue;
+    UIWidget *slh = ui_slider(app, "tm_opt_githue", &st->git_diff_center_hue, 0.0f, 360.0f);
+    slh->width = ui_fill();
+    slh->height = ui_px(row_h);
+    if (f32_abs(st->git_diff_center_hue - old_hue) > 0.05f) changed = 1;
+    char hbuf[24];
+    cstr_fmt(hbuf, sizeof(hbuf), "%.0f", st->git_diff_center_hue);
+    UIWidget *hl = ui_label(app, "tm_opt_githue_val", "%s", hbuf);
+    hl->width = ui_px(48.0f);
+    hl->height = ui_fill();
+    hl->color = th->text_muted;
+    ui_end(app);
+
+    UIWidget *rc = ui_row(app, "tm_opt_r_gitchroma");
+    rc->width = ui_fill();
+    rc->height = ui_px(row_h);
+    rc->padding = 0.0f;
+    rc->gap = 8.0f;
+    ui_begin(app, rc);
+    UIWidget *lc = ui_label(app, "tm_opt_l_gitchroma", "Diff mid chroma");
+    lc->width = ui_px(lbl_w);
+    lc->height = ui_fill();
+    lc->color = th->text_muted;
+    f32 old_chr = st->git_diff_center_chroma;
+    UIWidget *slc = ui_slider(app, "tm_opt_gitchroma", &st->git_diff_center_chroma, 0.05f, 0.18f);
+    slc->width = ui_fill();
+    slc->height = ui_px(row_h);
+    if (f32_abs(st->git_diff_center_chroma - old_chr) > 0.0005f) changed = 1;
+    char cbuf[24];
+    cstr_fmt(cbuf, sizeof(cbuf), "%.3f", st->git_diff_center_chroma);
+    UIWidget *cl = ui_label(app, "tm_opt_gitchroma_val", "%s", cbuf);
+    cl->width = ui_px(48.0f);
+    cl->height = ui_fill();
+    cl->color = th->text_muted;
+    ui_end(app);
+
+    UIWidget *rb = ui_row(app, "tm_opt_r_chroma");
+    rb->width = ui_fill();
+    rb->height = ui_px(row_h);
+    rb->padding = 0.0f;
+    rb->gap = 8.0f;
+    ui_begin(app, rb);
+    UIWidget *lb = ui_label(app, "tm_opt_l_chroma", "Chroma boost");
+    lb->width = ui_px(lbl_w);
+    lb->height = ui_fill();
+    lb->color = th->text_muted;
+    f32 old_boost = st->chroma_boost;
+    UIWidget *slb = ui_slider(app, "tm_opt_chroma", &st->chroma_boost, 0.60f, 1.50f);
+    slb->width = ui_fill();
+    slb->height = ui_px(row_h);
+    if (f32_abs(st->chroma_boost - old_boost) > 0.0005f) changed = 1;
+    char bbuf[24];
+    cstr_fmt(bbuf, sizeof(bbuf), "%.2f", st->chroma_boost);
+    UIWidget *bl = ui_label(app, "tm_opt_chroma_val", "%s", bbuf);
+    bl->width = ui_px(48.0f);
+    bl->height = ui_fill();
+    bl->color = th->text_muted;
+    ui_end(app);
+
     UIWidget *r4 = ui_row(app, "tm_opt_r_anim");
     r4->width = ui_fill();
     r4->height = ui_px(row_h);
@@ -1510,12 +1925,20 @@ static void tm_ui_options_modal(App *app, AppState *st, u64 now_ms) {
         open = 0;
     }
     ui_modal_end(app);
-    if (changed) tm_mark_persist(st);
+    if (changed) {
+        tm_mark_persist(st);
+        g_color_serial++;
+        if (g_color_serial == 0) g_color_serial = 1;
+    }
+    if (st->git_diff_style_preview != st->git_diff_style && !open) {
+        st->git_diff_style_preview = st->git_diff_style;
+    }
     if (!open) {
         if (st->modal == TM_MODAL_OPTIONS) st->modal = TM_MODAL_NONE;
         st->lens_preview = st->lens;
         st->metric_preview = st->metric;
         st->theme_preview = st->theme_idx;
+        st->git_diff_style_preview = st->git_diff_style;
         tm_ui_apply_theme(st);
         ui_focus(app, NULL);
     }
@@ -1547,7 +1970,7 @@ static void tm_ui_modal(App *app, AppState *st, const TreemapServices *svc, u64 
         tm_ui_options_modal(app, st, now_ms);
     } else if (st->modal == TM_MODAL_HELP) {
         static const UIKeybindEntry entries[] = {
-            { "Click", "Open folder / file in viewer; mouse Back returns" },
+            { "Click", "Open file; folder header or double-click folder zooms; mouse Back returns" },
             { "Double-click", "Run executable in viewer" },
             { "Ctrl+F / /", "Find files and tiles" },
             { "Ctrl+P / Ctrl+K", "Command palette and quick open" },
@@ -1558,6 +1981,8 @@ static void tm_ui_modal(App *app, AppState *st, const TreemapServices *svc, u64 
             { "Ctrl+,", "Options" },
             { "F1 / ?", "Keyboard shortcuts" },
             { "Delete", "Move selected item to Trash" },
+            { "H / Shift+H", "Hide hovered tile / parent folder" },
+            { "Folders / Bins", "Toolbar toggles for folder wrappers and binary files" },
             { "Ctrl+Z / Ctrl+Y", "Undo / redo file operation" },
             { "Arrows", "Move selection between tiles" },
             { "Esc", "Back / close overlay" },
@@ -1629,6 +2054,81 @@ static void tm_ui_palette(App *app, AppState *st, const TreemapServices *svc, u6
     items[n].bool_val = &st->preview_enabled;
     n++;
     MemoryZero(&items[n], sizeof(items[n]));
+    items[n].label = "Hide folder wrappers";
+    items[n].category = "View";
+    items[n].id = TM_PAL_SET_HIDE_WRAPPERS;
+    items[n].kind = UI_PAL_TOGGLE;
+    items[n].bool_val = &st->hide_wrappers;
+    n++;
+    MemoryZero(&items[n], sizeof(items[n]));
+    items[n].label = "Hide binary files";
+    items[n].category = "View";
+    items[n].id = TM_PAL_SET_HIDE_BINARIES;
+    items[n].kind = UI_PAL_TOGGLE;
+    items[n].bool_val = &st->hide_binaries;
+    n++;
+    MemoryZero(&items[n], sizeof(items[n]));
+    items[n].label = "Git diff style";
+    items[n].category = "View";
+    items[n].id = TM_PAL_SET_GIT_STYLE;
+    items[n].kind = UI_PAL_DROPDOWN;
+    items[n].enum_val = &st->git_diff_style;
+    items[n].enum_preview = &st->git_diff_style_preview;
+    items[n].enum_options = g_tm_diff_style_labels;
+    items[n].enum_count = TM_DIFF_STYLE_COUNT;
+    n++;
+    MemoryZero(&items[n], sizeof(items[n]));
+    items[n].label = "Log-scale diff magnitude";
+    items[n].category = "View";
+    items[n].id = TM_PAL_SET_GIT_LOG;
+    items[n].kind = UI_PAL_TOGGLE;
+    items[n].bool_val = &st->git_diff_log_scale;
+    n++;
+    MemoryZero(&items[n], sizeof(items[n]));
+    items[n].label = "Diff intensity";
+    items[n].category = "View";
+    items[n].id = TM_PAL_SET_GIT_INTENSITY;
+    items[n].kind = UI_PAL_SLIDER;
+    items[n].float_val = &st->git_diff_intensity;
+    items[n].float_min = 0.50f;
+    items[n].float_max = 1.50f;
+    items[n].float_step = 0.05f;
+    items[n].float_fmt = "%.2f";
+    n++;
+    MemoryZero(&items[n], sizeof(items[n]));
+    items[n].label = "Diff mid hue";
+    items[n].category = "View";
+    items[n].id = TM_PAL_SET_GIT_HUE;
+    items[n].kind = UI_PAL_SLIDER;
+    items[n].float_val = &st->git_diff_center_hue;
+    items[n].float_min = 0.0f;
+    items[n].float_max = 360.0f;
+    items[n].float_step = 5.0f;
+    items[n].float_fmt = "%.0f deg";
+    n++;
+    MemoryZero(&items[n], sizeof(items[n]));
+    items[n].label = "Diff mid chroma";
+    items[n].category = "View";
+    items[n].id = TM_PAL_SET_GIT_CHROMA;
+    items[n].kind = UI_PAL_SLIDER;
+    items[n].float_val = &st->git_diff_center_chroma;
+    items[n].float_min = 0.05f;
+    items[n].float_max = 0.18f;
+    items[n].float_step = 0.005f;
+    items[n].float_fmt = "%.3f";
+    n++;
+    MemoryZero(&items[n], sizeof(items[n]));
+    items[n].label = "Chroma boost";
+    items[n].category = "View";
+    items[n].id = TM_PAL_SET_CHROMA_BOOST;
+    items[n].kind = UI_PAL_SLIDER;
+    items[n].float_val = &st->chroma_boost;
+    items[n].float_min = 0.60f;
+    items[n].float_max = 1.50f;
+    items[n].float_step = 0.05f;
+    items[n].float_fmt = "%.2f";
+    n++;
+    MemoryZero(&items[n], sizeof(items[n]));
     items[n].label = "Animation speed";
     items[n].category = "View";
     items[n].id = TM_PAL_SET_ANIM;
@@ -1672,6 +2172,12 @@ static void tm_ui_palette(App *app, AppState *st, const TreemapServices *svc, u6
             tm_ui_apply_theme(st);
         } else if (pres.changed_id == TM_PAL_SET_LENS) {
             st->preview_req_valid = 0;
+        } else if (pres.changed_id == TM_PAL_SET_HIDE_WRAPPERS ||
+                   pres.changed_id == TM_PAL_SET_HIDE_BINARIES) {
+            g_layout_valid = 0;
+        } else if (pres.changed_id >= TM_PAL_SET_GIT_STYLE) {
+            g_color_serial++;
+            if (g_color_serial == 0) g_color_serial = 1;
         }
     }
     if (pres.triggered_id >= 0) {
@@ -1701,7 +2207,98 @@ static void tm_ui_palette(App *app, AppState *st, const TreemapServices *svc, u6
 }
 
 /* ---- Context menu, toast ---- */
+static void tm_ui_hidden_popover(App *app, AppState *st, u64 now_ms) {
+    FrameInput *in = &app->input;
+    i32 cnt = Clamp(0, st->hidden_count, TM_HIDDEN_MAX);
+    const char *labels[TM_HIDDEN_MAX];
+    i32 n = 0;
+    for (i32 i = 0; i < cnt; ++i) labels[n++] = st->hidden_paths[i];
+    i32 mw = 320;
+    i32 mh = Min(Max(120, n * 25 + 56), Max(140, app->input.screen_h - 60));
+    i32 mx = Clamp(4, st->menu_x, Max(4, app->input.screen_w - mw - 4));
+    i32 my = Clamp(4, st->menu_y, Max(4, app->input.screen_h - mh - 4));
+    DrawRect mr = draw_rect(mx, my, mw, mh);
+    if (key_went_down(in, KEY_ESCAPE)) {
+        st->menu_kind = TM_MENU_NONE;
+        tm_ui_consume_key(in, KEY_ESCAPE);
+        return;
+    }
+    if (st->menu_just_opened) {
+        st->menu_just_opened = 0;
+    } else if (mouse_button_went_down(in, MOUSE_BUTTON_LEFT) &&
+               !tm_rect_contains(mr, in->mouse_x, in->mouse_y)) {
+        st->menu_kind = TM_MENU_NONE;
+        return;
+    }
+    UIWidget *menu = ui_column(app, "tm_hidden_menu");
+    menu->flags |= UI_FLOATING | UI_POPUP | UI_DRAW_BACKGROUND | UI_SHADOW;
+    menu->x = mx;
+    menu->y = my;
+    menu->width = ui_px((f32)mw);
+    menu->height = ui_px((f32)mh);
+    menu->padding = 6.0f;
+    menu->gap = 2.0f;
+    menu->radius = 4.0f;
+    menu->background = ui_theme()->popup_bg;
+    menu->border = ui_theme()->popup_border;
+    ui_begin(app, menu);
+    UIWidget *title = ui_label(app, "tm_hidden_title", "Hidden paths (%d)", cnt);
+    title->width = ui_fill();
+    title->height = ui_px(22.0f);
+    title->flags |= UI_BOLD | UI_ALIGN_LEFT;
+    title->color = ui_theme()->text_muted;
+    i32 rows = (mh - 52) / 25;
+    if (rows < 1) rows = 1;
+    i32 picked = -1;
+    i32 clear_all = 0;
+    for (i32 i = 0; i < n && i < rows; ++i) {
+        char key[32];
+        cstr_fmt(key, sizeof(key), "tm_hidden_item_%d", i);
+        UIWidget *b = ui_button(app, key, "%s", labels[i]);
+        ui_apply_role(b, UI_ROLE_QUIET);
+        b->width = ui_fill();
+        b->height = ui_px(23.0f);
+        b->padding = 5.0f;
+        b->flags |= UI_ALIGN_LEFT | UI_ELLIPSIS;
+        b->tooltip = labels[i];
+        if (ui_clicked(app, b)) picked = i;
+    }
+    if (n > rows) {
+        UIWidget *more = ui_label(app, "tm_hidden_more", "... %d more", n - rows);
+        more->width = ui_fill();
+        more->height = ui_px(18.0f);
+        more->color = ui_theme()->text_dim;
+        more->flags |= UI_ALIGN_LEFT | UI_ELLIPSIS;
+    }
+    UIWidget *row = ui_row(app, "tm_hidden_row");
+    row->width = ui_fill();
+    row->height = ui_px(24.0f);
+    row->padding = 0.0f;
+    row->gap = 4.0f;
+    ui_begin(app, row);
+    UIWidget *all = ui_button(app, "tm_hidden_all", "Show all");
+    ui_apply_role(all, UI_ROLE_PRIMARY);
+    all->width = ui_fill();
+    all->height = ui_px(23.0f);
+    all->tooltip = "Unhide every hidden path";
+    if (ui_clicked(app, all)) clear_all = 1;
+    ui_end(app);
+    ui_end(app);
+    if (clear_all) {
+        tm_hidden_clear(app, st);
+        st->menu_kind = TM_MENU_NONE;
+    } else if (picked >= 0) {
+        tm_hidden_remove_at(app, st, picked);
+        if (st->hidden_count <= 0) st->menu_kind = TM_MENU_NONE;
+    }
+    (void)now_ms;
+}
+
 static void tm_ui_context_menu(App *app, AppState *st, const TreemapServices *svc, u64 now_ms) {
+    if (st->menu_kind == TM_MENU_HIDDEN) {
+        tm_ui_hidden_popover(app, st, now_ms);
+        return;
+    }
     if (st->menu_kind != TM_MENU_CONTEXT) return;
     FrameInput *in = &app->input;
     i32 can_run = !st->menu_is_dir && svc->can_launch && svc->can_launch(st->menu_path);
@@ -1738,8 +2335,10 @@ static void tm_ui_context_menu(App *app, AppState *st, const TreemapServices *sv
         tm_ui_consume_key(in, KEY_ESCAPE);
         return;
     }
-    if (mouse_button_went_down(in, MOUSE_BUTTON_LEFT) &&
-        !tm_rect_contains(mr, in->mouse_x, in->mouse_y)) {
+    if (st->menu_just_opened) {
+        st->menu_just_opened = 0;
+    } else if (mouse_button_went_down(in, MOUSE_BUTTON_LEFT) &&
+               !tm_rect_contains(mr, in->mouse_x, in->mouse_y)) {
         st->menu_kind = TM_MENU_NONE;
         return;
     }
@@ -1857,6 +2456,7 @@ static void tm_ui_frame(App *app, AppState *st) {
         st->lens_preview = st->lens;
         st->metric_preview = st->metric;
         if (st->theme_preview != st->theme_idx) st->theme_preview = st->theme_idx;
+        st->git_diff_style_preview = st->git_diff_style;
     }
     if (st->theme_idx != st->theme_last) {
         st->theme_last = st->theme_idx;
@@ -1899,6 +2499,7 @@ static void tm_ui_frame(App *app, AppState *st) {
         } else {
             tm_ui_find_row(app, st, svc, snap, blocked);
             tm_ui_main(app, st, svc, blocked);
+            tm_ui_readout(app, st, svc, snap, tm_ui_lens(st), tm_ui_metric(st));
         }
     }
     ui_end(app);
@@ -1922,6 +2523,7 @@ static void tm_ui_frame(App *app, AppState *st) {
         now_ms < st->hover_since_ms + 110ULL) {
         app->window.event_driven = 0;
     }
+    if (st->find_open && st->find_query[0]) app->window.event_driven = 0;
     if (svc->publish_ui) {
         TreemapUiState ui;
         MemoryZeroStruct(&ui);
@@ -1931,6 +2533,14 @@ static void tm_ui_frame(App *app, AppState *st) {
         ui.metric_preview = st->metric_preview;
         ui.theme = st->theme_idx;
         ui.theme_preview = st->theme_preview;
+        ui.hidden_count = st->hidden_count;
+        ui.hide_wrappers = st->hide_wrappers;
+        ui.hide_binaries = st->hide_binaries;
+        ui.git_modified = (i32)g_git_sum_app.modified;
+        ui.git_added = (i32)g_git_sum_app.added;
+        ui.git_untracked = (i32)g_git_sum_app.untracked;
+        ui.git_conflict = (i32)g_git_sum_app.conflict;
+        ui.git_max_diff = (i32)g_git_sum_app.max_diff;
         ui.preview_enabled = st->preview_enabled;
         ui.viewer_open = st->viewer_open;
         ui.modal = st->modal;
