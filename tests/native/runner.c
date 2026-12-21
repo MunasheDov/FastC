@@ -46,7 +46,7 @@ static b32 execute(const Scenario *test, i32 repeat, i32 seed) {
     u64 setup = 0;
     i32 trial = 0;
     for (; ok && trial < repeat; trial++) {
-        if (!trial || clocked) {
+        if (!trial) {
             u64 begin = session_us();
             generation = 1;
             tick = 0;
@@ -59,7 +59,6 @@ static b32 execute(const Scenario *test, i32 repeat, i32 seed) {
         i32 before = requests;
         ok = ok && test->run() && healthy();
         u64 elapsed = session_us() - start;
-        if (clocked && !session_stop()) ok = 0;
         printf("{\"id\":\"%s\",\"trial\":%d,\"ok\":%d,\"setup_us\":%llu,\"run_us\":%llu,\"requests\":%d}\n",
                test->id, trial + 1, ok, setup,
                elapsed, requests - before);

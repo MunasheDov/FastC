@@ -354,6 +354,7 @@ typedef struct {
 #ifndef FASTC_STANDALONE
     b32 virtual_clock;
     b32 clock_idle;
+    OsCond *clock_done;
     u32 clock_credit;
     u64 clock_frames;
 #endif

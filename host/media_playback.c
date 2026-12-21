@@ -422,8 +422,8 @@ void media_audio_failed_locked(const char *stage) {
 
 #ifndef FASTC_STANDALONE
 /* A request finishes only after all pending control messages and samples settle. */
-b32 media_clock_step(u32 frames, u64 *total, b32 *paused, b32 *playing) {
-    if (!g_media.virtual_clock || !g_media.mu) return 0;
+b32 media_clock_step(u32 frames, b32 reset, u64 *total, b32 *paused, b32 *playing, u64 *position) {
+    if (!g_media.virtual_clock || !g_media.mu || !g_media.clock_done) return 0;
     os_mutex_lock(g_media.mu);
     g_media.clock_credit = frames;
     g_media.clock_idle = 0;
@@ -432,15 +432,18 @@ b32 media_clock_step(u32 frames, u64 *total, b32 *paused, b32 *playing) {
     for (i32 i = 0; i < 2000 && os_now_ns() < deadline; i++) {
         if (g_media.stopping || g_media.view->audio_output == MEDIA_AUDIO_UNAVAILABLE) break;
         if (g_media.clock_idle && !g_media.cmd_mask) {
+            if (reset) g_media.clock_frames = 0;
             *total = g_media.clock_frames;
+            *position = (u64)(g_media.view->position_sec * 48000.0 + 0.5);
             *paused = g_media.view->paused;
             *playing = g_media.view->playing;
             os_mutex_unlock(g_media.mu);
             return 1;
         }
-        os_mutex_unlock(g_media.mu);
-        os_sleep_ms(1);
-        os_mutex_lock(g_media.mu);
+        u64 now = os_now_ns();
+        if (now >= deadline) break;
+        u32 ms = (u32)((deadline - now + 999999) / 1000000);
+        if (!os_cond_wait_ms(g_media.clock_done, g_media.mu, ms)) break;
     }
     g_media.clock_credit = 0;
     os_mutex_unlock(g_media.mu);
@@ -487,6 +490,7 @@ void media_playback_thread(void *arg) {
                 if (ready && g_media.clock_credit) break;
                 g_media.clock_credit = 0;
                 g_media.clock_idle = 1;
+                os_cond_signal(g_media.clock_done);
             } else
 #endif
             if (ready) break;

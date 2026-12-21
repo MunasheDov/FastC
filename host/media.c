@@ -880,6 +880,9 @@ int media_init(int headless) {
 
     g_media.mu = os_mutex_create();
     g_media.cv = os_cond_create();
+#ifndef FASTC_STANDALONE
+    if (g_media.virtual_clock) g_media.clock_done = os_cond_create();
+#endif
     g_media.scanner = os_worker_create("MediaScan", sizeof(MediaScanReq), media_scan_job, NULL);
     g_media.analyzer = os_worker_create("MediaAnalyze", sizeof(MediaAnalyzeReq), media_analyze_job, NULL);
     if (!g_media.headless) {
@@ -956,6 +959,9 @@ void media_shutdown(void) {
 
     if (g_media.cv) {
         os_cond_destroy(g_media.cv);
+#ifndef FASTC_STANDALONE
+        if (g_media.clock_done) os_cond_destroy(g_media.clock_done);
+#endif
         g_media.cv = NULL;
     }
     if (g_media.mu) {

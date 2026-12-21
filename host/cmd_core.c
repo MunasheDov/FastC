@@ -47,7 +47,7 @@ void ctl_write_help(OutBuf *out, const char *topic) {
             "  project                       ManagerC source selection and status (usage project)\n"
             "  apps [show|index]             List, toggle Ctrl+P or switch app (graphical split)\n"
             "  plugins                       List active loaded plugin descriptors, ABI, and capabilities\n"
-            "  media-clock N                 Headless test: advance 0..480000 sample frames at 48 kHz\n"
+            "  media-clock N|reset           Headless: advance 0..480000 frames at 48 kHz or zero output count\n"
             "  fixture save|restore NAME     Headless split demo checkpoint (usage fixture)\n"
             "  timeline                      pause, rewind [tick], replay [tick], resume (usage timeline)\n"
             "  diff [state]                  Changes between last two committed split ticks\n"
@@ -1015,14 +1015,15 @@ static int cmd_handle_apps(const CmdCtx *ctx) {
 static int cmd_handle_media_clock(const CmdCtx *ctx) {
     const char *end = NULL;
     i64 n = ctx->argc == 2 ? cstr_parse_i64_prefix(ctx->arg, &end) : -1;
-    u64 total;
+    u64 total, position;
     b32 paused, playing;
-    if (!end || *end || end == ctx->arg || n < 0 || n > 480000) {
+    b32 reset = ctx->argc == 2 && cstr_eq(ctx->arg, "reset");
+    if (!reset && (!end || *end || end == ctx->arg || n < 0 || n > 480000)) {
         out_fmt(ctx->reply, "ERR usage_media_clock\n");
-    } else if (!g_rt.headless || !media_clock_step((u32)n, &total, &paused, &playing)) {
+    } else if (!g_rt.headless || !media_clock_step(reset ? 0 : (u32)n, reset, &total, &paused, &playing, &position)) {
         out_fmt(ctx->reply, "ERR clock_unavailable\n");
     } else {
-        out_fmt(ctx->reply, "OK frames=%llu paused=%d playing=%d\n", total, paused, playing);
+        out_fmt(ctx->reply, "OK frames=%llu paused=%d playing=%d position=%llu\n", total, paused, playing, position);
     }
     return 1;
 }
@@ -1650,6 +1651,32 @@ static void cmd_input_widget_action(OutBuf *reply, const char *raw, int is_click
     out_fmt(reply, "OK %s_widget=%s pos=%d,%d\n", is_click ? "click" : "hover", key, cx, cy);
 }
 
+static u32 input_parse_pipe_paths(const char *rest, char **paths, u32 cap) {
+    u32 n = 0u;
+    const char *cur = rest;
+    while (cur && *cur && n < cap) {
+        const char *sep = cur;
+        while (*sep && *sep != '|') sep++;
+        usize len = (usize)(sep - cur);
+        while (len > 0u && cur[len - 1u] == ' ') len--;
+        if (len > 0u) {
+            char *dup = (char *)os_mem_alloc(len + 1u);
+            if (dup) {
+                MemoryCopy(dup, cur, len);
+                dup[len] = '\0';
+                paths[n++] = dup;
+            }
+        }
+        cur = (*sep == '|') ? (sep + 1) : sep;
+        while (*cur == ' ') cur++;
+    }
+    return n;
+}
+
+static void input_free_paths(char **paths, u32 n) {
+    for (u32 i = 0; i < n; ++i) os_mem_free(paths[i]);
+}
+
 static int cmd_handle_input(const CmdCtx *ctx) {
     OutBuf *reply = ctx->reply;
     const char *cmd_line = ctx->cmd_line;
@@ -1906,6 +1933,21 @@ static int cmd_handle_input(const CmdCtx *ctx) {
         out_fmt(reply, "OK dropped=%u handled=%d\n", (unsigned)ndrops, handled);
         return 1;
     }
+    if (cstr_starts_with(cmd_line, "input file-args ")) {
+        const char *rest = cmd_line + 16;
+        while (*rest == ' ') rest++;
+        if (!rest[0]) {
+            out_fmt(reply, "ERR bad_args cmd=input_file_args expected=\"input file-args <path1|path2...>\"\n");
+            return 1;
+        }
+        char *paths[HOST_DROP_MAX];
+        u32 n = input_parse_pipe_paths(rest, paths, HOST_DROP_MAX);
+        int handled = media_handle_file_args((const char *const *)paths, n);
+        input_free_paths(paths, n);
+        g_rt.force_redraw = 1;
+        out_fmt(reply, "OK file_args=%d paths=%u\n", handled, (unsigned)n);
+        return 1;
+    }
     if (cstr_starts_with(cmd_line, "input drag-hover ")) {
         const char *p = cmd_line + 17;
         const char *ex = NULL, *ey = NULL;
@@ -1923,28 +1965,9 @@ static int cmd_handle_input(const CmdCtx *ctx) {
         const char *rest = ey;
         while (*rest == ' ') rest++;
         char *paths[HOST_DROP_MAX];
-        u32 n = 0u;
-        if (rest[0]) {
-            const char *cur = rest;
-            while (*cur && n < HOST_DROP_MAX) {
-                const char *sep = cur;
-                while (*sep && *sep != '|') sep++;
-                usize len = (usize)(sep - cur);
-                while (len > 0u && cur[len - 1u] == ' ') len--;
-                if (len > 0u) {
-                    char *dup = (char *)os_mem_alloc(len + 1u);
-                    if (dup) {
-                        MemoryCopy(dup, cur, len);
-                        dup[len] = '\0';
-                        paths[n++] = dup;
-                    }
-                }
-                cur = (*sep == '|') ? (sep + 1) : sep;
-                while (*cur == ' ') cur++;
-            }
-        }
+        u32 n = rest[0] ? input_parse_pipe_paths(rest, paths, HOST_DROP_MAX) : 0u;
         media_drag_hover_update((const char *const *)paths, n, 1, (f32)dx, (f32)dy);
-        for (u32 i = 0; i < n; ++i) os_mem_free(paths[i]);
+        input_free_paths(paths, n);
         g_rt.force_redraw = 1;
         out_fmt(reply, "OK drag_hover=1 paths=%u x=%lld y=%lld\n", (unsigned)n, (i64)dx, (i64)dy);
         return 1;

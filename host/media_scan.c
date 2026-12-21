@@ -1890,6 +1890,201 @@ void media_drag_hover_update(const char *const *paths, u32 count,
     os_mutex_unlock(g_media.mu);
 }
 
+static int media_append_paths_to_playlist(const char *const *paths, u32 count,
+                                          int has_pos, f32 drop_x, f32 drop_y,
+                                          i32 *out_first_pl_idx) {
+    if (out_first_pl_idx) *out_first_pl_idx = -1;
+
+    char cur_root[MEDIA_PATH_MAX] = "";
+    os_mutex_lock(g_media.mu);
+    if (g_media.view) s8_copy_z(s8_from_cstr(g_media.view->music_dir), cur_root, sizeof(cur_root));
+    os_mutex_unlock(g_media.mu);
+
+    char **audio_files = NULL;
+    char **dir_sfs = NULL;
+    u32 dir_sf_count = 0u;
+    u32 acount = media_collect_dropped_items(paths, count, &audio_files, &dir_sfs, &dir_sf_count);
+    b32 dir_sf_added = 0;
+    if (dir_sf_count > 0u) {
+        b32 sf_need_reload = 0;
+        os_mutex_lock(g_media.mu);
+        dir_sf_added = media_sf_handle_dropped_locked((const char *const *)dir_sfs, dir_sf_count,
+                                                      has_pos ? 1 : 0, drop_x, drop_y,
+                                                      &sf_need_reload);
+        if (dir_sf_added) {
+            if (sf_need_reload) media_hot_reload_active_midi_locked();
+            if (acount == 0u) media_mark_mutated_locked(MEDIA_SNAP_STRUCTURAL);
+        }
+        os_mutex_unlock(g_media.mu);
+        for (u32 si = 0; si < dir_sf_count; ++si) os_mem_free(dir_sfs[si]);
+        os_mem_free(dir_sfs);
+    }
+    if (acount == 0u) {
+        os_mem_free(audio_files);
+        if (!dir_sf_added) {
+            os_mutex_lock(g_media.mu);
+            media_set_toast_locked(MEDIA_TOAST_INFO,
+                                   "No supported audio or SoundFont files found", "", 0, -1.0f, -1.0f);
+            media_publish_view_locked();
+            os_mutex_unlock(g_media.mu);
+        }
+        return dir_sf_added ? 1 : 0;
+    }
+
+    u8 *scratch = (u8 *)os_mem_alloc(65536u);
+    int mutated = 0;
+    char first_rel[MEDIA_PATH_MAX] = "";
+    u64 first_hash = 0ULL;
+    b32 have_first = 0;
+    for (u32 i = 0; i < acount; ++i) {
+        const char *full = audio_files[i];
+        if (!full || !full[0]) continue;
+        OsStat st;
+        if (!os_stat(full, &st) || !st.exists || !st.is_file) continue;
+        u8 fmt = media_detect_audio_format(full);
+        if (fmt == MEDIA_FMT_UNKNOWN) continue;
+
+        char rel_buf[MEDIA_PATH_MAX];
+        b32 is_ext = 1;
+        if (cur_root[0] && media_relpath_under_root(cur_root, full, rel_buf, sizeof(rel_buf))) {
+            is_ext = 0;
+        } else {
+            s8_copy_z(s8_from_cstr(full), rel_buf, sizeof(rel_buf));
+        }
+
+        os_mutex_lock(g_media.mu);
+        i32 existing_tid = media_resolve_track_id_locked(rel_buf, 0ULL, NULL);
+        if (existing_tid >= 0 && (u32)existing_tid < g_media.track_count) {
+            TrackItem *et = &g_media.tracks[existing_tid];
+            if (!have_first && et->relpath) {
+                s8_copy_z(s8_from_cstr(et->relpath), first_rel, sizeof(first_rel));
+                first_hash = et->content_hash;
+                have_first = 1;
+            }
+            if (et->missing) {
+                et->missing = 0u;
+                mutated++;
+            }
+            if (!media_playlist_has_track_locked(existing_tid, et->relpath)) {
+                media_ensure_track_hash_locked((u32)existing_tid);
+                media_push_playlist_entry_locked(et->relpath, et->content_hash, existing_tid);
+                mutated++;
+            }
+            os_mutex_unlock(g_media.mu);
+            continue;
+        }
+        os_mutex_unlock(g_media.mu);
+
+        f32 dur = 0.0f;
+        u32 rate = 48000u;
+        u64 hash = 0ULL;
+        MediaCodecTags tags;
+        MemoryZero(&tags, sizeof(tags));
+        if (scratch) {
+            media_codec_probe_fast(full, fmt, st.size, scratch, &dur, &rate, &hash, &tags);
+        } else {
+            media_codec_probe(full, fmt, &dur, &rate);
+            hash = media_hash_audio_file_fast(full, st.size);
+        }
+
+        os_mutex_lock(g_media.mu);
+        i32 tid = media_resolve_track_id_locked(rel_buf, 0ULL, NULL);
+        if (tid < 0) {
+            tid = media_heal_moved_track_locked(
+                rel_buf, is_ext, media_basename(full),
+                st.size, st.ctime_sec > 0 ? st.ctime_sec : st.mtime_sec, st.mtime_sec, st.mtime_nsec,
+                st.dev, st.ino,
+                dur, rate, hash, fmt, &tags);
+            if (tid >= 0) mutated++;
+        }
+        if (tid < 0) {
+            if (g_media.track_count == g_media.track_cap) {
+                u32 next_cap = g_media.track_cap ? g_media.track_cap * 2u : 64u;
+                TrackItem *grown = (TrackItem *)os_mem_realloc(g_media.tracks, (usize)next_cap * sizeof(*grown));
+                if (grown) {
+                    g_media.tracks = grown;
+                    g_media.track_cap = next_cap;
+                }
+            }
+            if (g_media.track_count < g_media.track_cap) {
+                tid = (i32)g_media.track_count;
+                TrackItem *t = &g_media.tracks[g_media.track_count++];
+                MemoryZero(t, sizeof(*t));
+                t->name = os_strdup(media_basename(full));
+                t->relpath = os_strdup(rel_buf);
+                t->relpath_hash = media_path_hash(rel_buf);
+                t->duration_sec = dur;
+                t->sample_rate = rate;
+                t->created_sec = st.ctime_sec > 0 ? st.ctime_sec : st.mtime_sec;
+                t->modified_sec = st.mtime_sec;
+                t->modified_nsec = st.mtime_nsec;
+                t->dev = st.dev;
+                t->ino = st.ino;
+                t->file_size = st.size;
+                t->content_hash = hash;
+                t->crop_idx = -1;
+                t->format = fmt;
+                media_apply_track_tags(t, &tags);
+                t->meta_ready = 1u;
+                t->is_external = is_ext ? 1u : 0u;
+                g_media.library_total_sec += (f64)dur;
+                if (is_ext) media_push_ext_path_locked(full);
+                mutated++;
+            }
+        }
+        if (tid >= 0 && (u32)tid < g_media.track_count) {
+            const TrackItem *t = &g_media.tracks[tid];
+            if (!have_first && t->relpath) {
+                s8_copy_z(s8_from_cstr(t->relpath), first_rel, sizeof(first_rel));
+                first_hash = t->content_hash;
+                have_first = 1;
+            }
+            if (!media_playlist_has_track_locked(tid, t->relpath)) {
+                media_push_playlist_entry_locked(t->relpath, t->content_hash, tid);
+                mutated++;
+            }
+        }
+        os_mutex_unlock(g_media.mu);
+    }
+    os_mem_free(scratch);
+    for (u32 i = 0; i < acount; ++i) os_mem_free(audio_files[i]);
+    os_mem_free(audio_files);
+
+    if (mutated > 0) {
+        os_mutex_lock(g_media.mu);
+        media_rebuild_track_indices_locked();
+        media_rebind_playlist_ids_locked();
+        media_rebuild_custom_tag_keys_locked();
+        media_rebuild_filtered_sorted_locked();
+        if (g_media.shuffle) {
+            if (g_media.play_source == MEDIA_SOURCE_PLAYLIST) {
+                media_rebuild_shuffle_bag_locked(MEDIA_SOURCE_PLAYLIST, g_media.playlist_playing_idx, 1);
+            } else if (g_media.play_source == MEDIA_SOURCE_LIBRARY) {
+                media_rebuild_shuffle_bag_locked(MEDIA_SOURCE_LIBRARY, media_active_library_filtered_idx_locked(), 1);
+            }
+        }
+        g_media.view->scan_revision++;
+        media_mark_mutated_locked(MEDIA_SNAP_STRUCTURAL);
+        os_mutex_unlock(g_media.mu);
+    }
+
+    if (have_first && out_first_pl_idx) {
+        os_mutex_lock(g_media.mu);
+        for (u32 j = 0; j < g_media.playlist_count; ++j) {
+            const PlaylistEntry *pe = &g_media.playlist[j];
+            b32 rel_match = (first_rel[0] && pe->relpath &&
+                             media_path_eq(pe->relpath, first_rel)) ? 1 : 0;
+            b32 hash_match = (first_hash != 0ULL && pe->content_hash == first_hash) ? 1 : 0;
+            if (rel_match || hash_match) {
+                *out_first_pl_idx = (i32)j;
+                break;
+            }
+        }
+        os_mutex_unlock(g_media.mu);
+    }
+    return mutated > 0 ? 1 : 0;
+}
+
 int media_handle_dropped_paths(const char *const *paths, u32 count,
                                int has_pos, f32 drop_x, f32 drop_y) {
     if (!g_media.initialized || !paths || count == 0) return 0;
@@ -1935,169 +2130,9 @@ int media_handle_dropped_paths(const char *const *paths, u32 count,
         }
     }
 
-    /* Case 1: Dropped onto Playlist pane -> expand any folders + audio files and append to Playlist! */
+    /* Case 1: Dropped onto Playlist pane -> expand any folders + audio files and append to Playlist. */
     if (on_playlist) {
-        char **audio_files = NULL;
-        char **dir_sfs = NULL;
-        u32 dir_sf_count = 0u;
-        u32 acount = media_collect_dropped_items(paths, count, &audio_files, &dir_sfs, &dir_sf_count);
-        b32 dir_sf_added = 0;
-        if (dir_sf_count > 0u) {
-            b32 sf_need_reload = 0;
-            os_mutex_lock(g_media.mu);
-            dir_sf_added = media_sf_handle_dropped_locked((const char *const *)dir_sfs, dir_sf_count,
-                                                          has_pos ? 1 : 0, drop_x, drop_y,
-                                                          &sf_need_reload);
-            if (dir_sf_added) {
-                if (sf_need_reload) media_hot_reload_active_midi_locked();
-                if (acount == 0u) {
-                    media_record_undo_point_locked(MEDIA_SNAP_STRUCTURAL);
-                    media_persist_state_locked();
-                    media_publish_view_locked();
-                }
-            }
-            os_mutex_unlock(g_media.mu);
-            for (u32 si = 0; si < dir_sf_count; ++si) os_mem_free(dir_sfs[si]);
-            os_mem_free(dir_sfs);
-        }
-        if (acount == 0u) {
-            os_mem_free(audio_files);
-            if (!dir_sf_added) {
-                os_mutex_lock(g_media.mu);
-                media_set_toast_locked(MEDIA_TOAST_INFO,
-                                       "No supported audio or SoundFont files found", "", 0, -1.0f, -1.0f);
-                media_publish_view_locked();
-                os_mutex_unlock(g_media.mu);
-            }
-            return dir_sf_added ? 1 : 0;
-        }
-        u8 *scratch = (u8 *)os_mem_alloc(65536u);
-        int mutated = 0;
-        for (u32 i = 0; i < acount; ++i) {
-            const char *full = audio_files[i];
-            if (!full || !full[0]) continue;
-            OsStat st;
-            if (!os_stat(full, &st) || !st.exists || !st.is_file) continue;
-            u8 fmt = media_detect_audio_format(full);
-            if (fmt == MEDIA_FMT_UNKNOWN) continue;
-
-            char rel_buf[MEDIA_PATH_MAX];
-            b32 is_ext = 1;
-            if (cur_root[0] && media_relpath_under_root(cur_root, full, rel_buf, sizeof(rel_buf))) {
-                is_ext = 0;
-            } else {
-                s8_copy_z(s8_from_cstr(full), rel_buf, sizeof(rel_buf));
-            }
-
-            os_mutex_lock(g_media.mu);
-            i32 existing_tid = media_resolve_track_id_locked(rel_buf, 0ULL, NULL);
-            if (existing_tid >= 0 && (u32)existing_tid < g_media.track_count) {
-                TrackItem *et = &g_media.tracks[existing_tid];
-                if (et->missing) {
-                    et->missing = 0u;
-                    mutated++;
-                }
-                if (!media_playlist_has_track_locked(existing_tid, et->relpath)) {
-                    media_ensure_track_hash_locked((u32)existing_tid);
-                    media_push_playlist_entry_locked(et->relpath, et->content_hash, existing_tid);
-                    mutated++;
-                }
-                os_mutex_unlock(g_media.mu);
-                continue;
-            }
-            os_mutex_unlock(g_media.mu);
-
-            f32 dur = 0.0f;
-            u32 rate = 48000u;
-            u64 hash = 0ULL;
-            MediaCodecTags tags;
-            MemoryZero(&tags, sizeof(tags));
-            if (scratch) {
-                media_codec_probe_fast(full, fmt, st.size, scratch, &dur, &rate, &hash, &tags);
-            } else {
-                media_codec_probe(full, fmt, &dur, &rate);
-                hash = media_hash_audio_file_fast(full, st.size);
-            }
-
-            os_mutex_lock(g_media.mu);
-            i32 tid = media_resolve_track_id_locked(rel_buf, 0ULL, NULL);
-            if (tid < 0) {
-                tid = media_heal_moved_track_locked(
-                    rel_buf, is_ext, media_basename(full),
-                    st.size, st.ctime_sec > 0 ? st.ctime_sec : st.mtime_sec, st.mtime_sec, st.mtime_nsec,
-                    st.dev, st.ino,
-                    dur, rate, hash, fmt, &tags);
-                if (tid >= 0) mutated++;
-            }
-            if (tid < 0) {
-                if (g_media.track_count == g_media.track_cap) {
-                    u32 next_cap = g_media.track_cap ? g_media.track_cap * 2u : 64u;
-                    TrackItem *grown = (TrackItem *)os_mem_realloc(g_media.tracks, (usize)next_cap * sizeof(*grown));
-                    if (grown) {
-                        g_media.tracks = grown;
-                        g_media.track_cap = next_cap;
-                    }
-                }
-                if (g_media.track_count < g_media.track_cap) {
-                    tid = (i32)g_media.track_count;
-                    TrackItem *t = &g_media.tracks[g_media.track_count++];
-                    MemoryZero(t, sizeof(*t));
-                    t->name = os_strdup(media_basename(full));
-                    t->relpath = os_strdup(rel_buf);
-                    t->relpath_hash = media_path_hash(rel_buf);
-                    t->duration_sec = dur;
-                    t->sample_rate = rate;
-                    t->created_sec = st.ctime_sec > 0 ? st.ctime_sec : st.mtime_sec;
-                    t->modified_sec = st.mtime_sec;
-                    t->modified_nsec = st.mtime_nsec;
-                    t->dev = st.dev;
-                    t->ino = st.ino;
-                    t->file_size = st.size;
-                    t->content_hash = hash;
-                    t->crop_idx = -1;
-                    t->format = fmt;
-                    media_apply_track_tags(t, &tags);
-                    t->meta_ready = 1u;
-                    t->is_external = is_ext ? 1u : 0u;
-                    g_media.library_total_sec += (f64)dur;
-                    if (is_ext) media_push_ext_path_locked(full);
-                    mutated++;
-                }
-            }
-            if (tid >= 0 && (u32)tid < g_media.track_count) {
-                const TrackItem *t = &g_media.tracks[tid];
-                if (!media_playlist_has_track_locked(tid, t->relpath)) {
-                    media_push_playlist_entry_locked(t->relpath, t->content_hash, tid);
-                    mutated++;
-                }
-            }
-            os_mutex_unlock(g_media.mu);
-        }
-        os_mem_free(scratch);
-        for (u32 i = 0; i < acount; ++i) os_mem_free(audio_files[i]);
-        os_mem_free(audio_files);
-
-        if (mutated > 0) {
-            os_mutex_lock(g_media.mu);
-            media_rebuild_track_indices_locked();
-            media_rebind_playlist_ids_locked();
-            media_rebuild_custom_tag_keys_locked();
-            media_rebuild_filtered_sorted_locked();
-            if (g_media.shuffle) {
-                if (g_media.play_source == MEDIA_SOURCE_PLAYLIST) {
-                    media_rebuild_shuffle_bag_locked(MEDIA_SOURCE_PLAYLIST, g_media.playlist_playing_idx, 1);
-                } else if (g_media.play_source == MEDIA_SOURCE_LIBRARY) {
-                    media_rebuild_shuffle_bag_locked(MEDIA_SOURCE_LIBRARY, media_active_library_filtered_idx_locked(), 1);
-                }
-            }
-            media_record_undo_point_locked(MEDIA_SNAP_STRUCTURAL);
-            media_persist_state_locked();
-            g_media.view->scan_revision++;
-            media_publish_view_locked();
-            os_mutex_unlock(g_media.mu);
-            return 1;
-        }
-        return 0;
+        return media_append_paths_to_playlist(paths, count, has_pos, drop_x, drop_y, NULL);
     }
 
     /* Case 2: Dropped onto Library (or outside Playlist) — folder switches music_dir; files add to Library. */
@@ -2263,6 +2298,16 @@ int media_handle_dropped_paths(const char *const *paths, u32 count,
     media_publish_view_locked();
     os_mutex_unlock(g_media.mu);
     return 0;
+}
+
+int media_handle_file_args(const char *const *paths, u32 count) {
+    if (!g_media.initialized || !paths || count == 0u) return 0;
+    media_undo_begin_group();
+    i32 first_pl_idx = -1;
+    media_append_paths_to_playlist(paths, count, 0, 0.0f, 0.0f, &first_pl_idx);
+    if (first_pl_idx >= 0) media_play_playlist_row((u32)first_pl_idx);
+    media_undo_end_group();
+    return first_pl_idx >= 0 ? 1 : 0;
 }
 
 static void media_rescan_internal(b32 force_reprobe) {

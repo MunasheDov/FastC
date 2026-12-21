@@ -248,6 +248,7 @@ void fastc_app_draw(App *app, void *state) {
     .media_needs_redraw = NULL,
     .media_needs_minimized_sync = NULL,
     .media_handle_dropped_paths = NULL,
+    .media_handle_file_args = NULL,
     .media_drag_hover_update = NULL,
     .media_drag_hover_clear = NULL,
     .media_poll_presence = NULL,")
@@ -269,6 +270,7 @@ extern i32             media_needs_redraw(void);
 extern i32             media_needs_minimized_sync(void);
 extern i32             media_handle_dropped_paths(const char *const *paths, u32 count,
                                                   i32 has_pos, f32 drop_x, f32 drop_y);
+extern i32             media_handle_file_args(const char *const *paths, u32 count);
 extern void            media_drag_hover_update(const char *const *paths, u32 count,
                                                b32 paths_changed, f32 x, f32 y);
 extern void            media_drag_hover_clear(void);
@@ -282,6 +284,7 @@ extern void            media_poll_presence(i32 minimized, i32 focus_gained);
     .media_needs_redraw = media_needs_redraw,
     .media_needs_minimized_sync = media_needs_minimized_sync,
     .media_handle_dropped_paths = media_handle_dropped_paths,
+    .media_handle_file_args = media_handle_file_args,
     .media_drag_hover_update = media_drag_hover_update,
     .media_drag_hover_clear = media_drag_hover_clear,
     .media_poll_presence = media_poll_presence,")
@@ -357,6 +360,7 @@ typedef struct FastCAppMeta {
     i32             (*media_needs_minimized_sync)(void);
     i32             (*media_handle_dropped_paths)(const char *const *paths, u32 count,
                                                   i32 has_pos, f32 drop_x, f32 drop_y);
+    i32             (*media_handle_file_args)(const char *const *paths, u32 count);
     void            (*media_drag_hover_update)(const char *const *paths, u32 count,
                                                b32 paths_changed, f32 x, f32 y);
     void            (*media_drag_hover_clear)(void);

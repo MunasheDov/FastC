@@ -329,6 +329,7 @@ void       os_mutex_unlock(OsMutex *m);
 OsCond    *os_cond_create(void);
 void       os_cond_destroy(OsCond *c);
 void       os_cond_wait(OsCond *c, OsMutex *m);
+b32        os_cond_wait_ms(OsCond *c, OsMutex *m, u32 ms);
 void       os_cond_signal(OsCond *c);
 void       os_cond_broadcast(OsCond *c);
 

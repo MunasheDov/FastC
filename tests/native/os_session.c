@@ -130,12 +130,15 @@ static b32 clock_fixture(const char *dir) {
     }
     if (!fixture_pcm(pcm, sizeof pcm, 0, FRAMES, 0, 440, RATE)) return 0;
     char path[384];
-    snprintf(path, sizeof path, "%s/clock.wav", dir);
     if (mkdir(dir, 0700)) return 0;
-    FILE *file = fopen(path, "wb");
-    if (!file) return 0;
-    b32 ok = fwrite(header, sizeof header, 1, file) && fwrite(pcm, sizeof pcm, 1, file);
-    return fclose(file) == 0 && ok;
+    for (i32 i = 0; i < 2; i++) {
+        snprintf(path, sizeof path, "%s/%s.wav", dir, i ? "second" : "clock");
+        FILE *file = fopen(path, "wb");
+        if (!file) return 0;
+        b32 ok = fwrite(header, sizeof header, 1, file) && fwrite(pcm, sizeof pcm, 1, file);
+        if (fclose(file) || !ok) return 0;
+    }
+    return 1;
 }
 
 b32 session_start(const char *app, b32 no_audio, b32 clocked) {

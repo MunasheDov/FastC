@@ -1787,6 +1787,107 @@ def shard_media(root_tmp: Path):
         sedge.close()
 
 
+    # 12b. Launch-time file/folder args queue + auto-play as one undo/redo-able action
+    args_music = root_tmp / "launch_args_music"
+    args_state = root_tmp / "launch_args_state"
+    args_extra = root_tmp / "launch_args_extra"
+    args_music.mkdir(parents=True, exist_ok=True)
+    args_state.mkdir(parents=True, exist_ok=True)
+    args_extra.mkdir(parents=True, exist_ok=True)
+    write_wav(args_music / "library_song.wav", 8.0, 440.0)
+    write_wav(args_extra / "02_later.wav", 8.0, 329.6)
+    write_wav(args_extra / "01_first.wav", 8.0, 261.6)
+    write_wav(args_extra / "03_new.wav", 8.0, 493.9)
+    env_launch = os.environ.copy()
+    env_launch["MUSICPLAYER_DIR"] = str(args_music)
+    env_launch["XDG_STATE_HOME"] = str(args_state)
+    env_launch["FASTC_NO_CLANG"] = "1"
+    s_launch = FastCSession(env_launch)
+    try:
+        s_launch.wait_scan(1)
+        # Simulate `musicplayer <folder>`: append sorted audio files to Playlist and play the first.
+        rep_args = s_launch.cmd(f"input file-args {args_extra}/01_first.wav|{args_extra}/02_later.wav")
+        assert "file_args=1" in rep_args, f"startup file args failed: {rep_args}"
+        s_launch.step(3)
+        assert "01_first.wav" in s_launch.state()["title_buf"], (
+            f"startup args did not play first file: {s_launch.state()['title_buf']}"
+        )
+        assert any("Playlist (2 " in t for t in s_launch.texts()), (
+            f"startup args did not queue both files: {s_launch.texts()}"
+        )
+        assert any("01_first.wav" in v["label"] for k, v in s_launch.widgets().items() if k.startswith("ln_")), (
+            "startup args did not pin external files in Library"
+        )
+        # One Ctrl+Z undoes both the queue/library additions and the auto-play start.
+        s_launch.ctrl_key("z")
+        s_launch.step(3)
+        assert "01_first.wav" not in s_launch.state()["title_buf"], (
+            f"Ctrl+Z did not stop startup playback: {s_launch.state()['title_buf']}"
+        )
+        assert any("Playlist (0 " in t for t in s_launch.texts()), (
+            f"Ctrl+Z did not undo startup playlist additions: {s_launch.texts()}"
+        )
+        assert not any("01_first.wav" in v["label"] or "02_later.wav" in v["label"]
+                       for k, v in s_launch.widgets().items() if k.startswith("ln_")), (
+            "Ctrl+Z did not remove startup-added external tracks from Library"
+        )
+        s_launch.ctrl_key("z")
+        s_launch.step(2)
+        assert "01_first.wav" not in s_launch.state()["title_buf"], (
+            "Extra Ctrl+Z should be a no-op after undoing startup args"
+        )
+        s_launch.ctrl_key("y")
+        s_launch.step(3)
+        assert "01_first.wav" in s_launch.state()["title_buf"], (
+            f"Ctrl+Y did not redo startup args playback: {s_launch.state()['title_buf']}"
+        )
+        assert any("Playlist (2 " in t for t in s_launch.texts()), (
+            f"Ctrl+Y did not redo startup playlist additions: {s_launch.texts()}"
+        )
+        assert "issues=0" in s_launch.cmd("audit layout"), (
+            f"Layout audit failed after startup args redo: {s_launch.cmd('audit layout')}"
+        )
+    finally:
+        s_launch.close()
+
+    # Relaunch with persisted playlist/playback + another startup file arg, then undo/redo:
+    # undo restores the persisted session baseline, redo restores the newly launched track.
+    s_launch2 = FastCSession(env_launch)
+    try:
+        s_launch2.wait_scan(3)
+        s_launch2.step(4)
+        assert any("Playlist (2 " in t for t in s_launch2.texts()), (
+            f"persisted startup playlist missing: {s_launch2.texts()}"
+        )
+        rep_args2 = s_launch2.cmd(f"input file-args {args_extra}/03_new.wav")
+        assert "file_args=1" in rep_args2, f"relaunch file arg failed: {rep_args2}"
+        s_launch2.step(3)
+        assert "03_new.wav" in s_launch2.state()["title_buf"], (
+            f"relaunch file arg did not play: {s_launch2.state()['title_buf']}"
+        )
+        assert any("Playlist (3 " in t for t in s_launch2.texts()), (
+            f"relaunch file arg did not queue: {s_launch2.texts()}"
+        )
+        s_launch2.ctrl_key("z")
+        s_launch2.step(3)
+        assert any("Playlist (2 " in t for t in s_launch2.texts()), (
+            f"Ctrl+Z did not restore persisted playlist: {s_launch2.texts()}"
+        )
+        assert "03_new.wav" not in s_launch2.state()["title_buf"], (
+            f"Ctrl+Z did not stop relaunch-added playback: {s_launch2.state()['title_buf']}"
+        )
+        s_launch2.ctrl_key("y")
+        s_launch2.step(3)
+        assert "03_new.wav" in s_launch2.state()["title_buf"], (
+            f"Ctrl+Y did not redo relaunch playback: {s_launch2.state()['title_buf']}"
+        )
+        assert any("Playlist (3 " in t for t in s_launch2.texts()), (
+            f"Ctrl+Y did not redo relaunch queue additions: {s_launch2.texts()}"
+        )
+        print("[12b/16] Launch-time file/folder args queue + single-step Undo/Redo: PASS")
+    finally:
+        s_launch2.close()
+
     mdir, _, env, _ = make_base_env(root_tmp, 'smoke')
     # 13. Standalone export binary smoke test (if built, or build via make export)
     standalone_bin = ROOT / "bin" / "musicplayer"
@@ -1796,7 +1897,31 @@ def shard_media(root_tmp: Path):
             cwd=ROOT, env=env, capture_output=True, text=True, timeout=15,
         )
         assert res.returncode == 0, f"standalone export failed: rc={res.returncode} stderr={res.stderr}"
-        print("[13/13] Standalone export binary (--headless --dir --frames 8): PASS")
+
+        # Positional folder arg: recursively append sorted audio files and play the first.
+        arg_dir = root_tmp / "smoke_arg_folder"
+        arg_dir.mkdir(parents=True, exist_ok=True)
+        write_wav(arg_dir / "02_second.wav", 8.0, 329.6)
+        write_wav(arg_dir / "01_first.wav", 8.0, 261.6)
+        args_state = root_tmp / "state_smoke_args"
+        args_state.mkdir(parents=True, exist_ok=True)
+        env_args = dict(env)
+        env_args["XDG_STATE_HOME"] = str(args_state)
+        res_args = subprocess.run(
+            [str(standalone_bin), "--headless", "--dir", str(mdir), "--frames", "60", str(arg_dir)],
+            cwd=ROOT, env=env_args, capture_output=True, text=True, timeout=15,
+        )
+        assert res_args.returncode == 0, (
+            f"standalone positional path failed: rc={res_args.returncode} stderr={res_args.stderr}"
+        )
+        args_ini = (args_state / "musicplayer" / "state.ini").read_text(encoding="utf-8")
+        assert "\nplay\t2\t0\t" in args_ini and "01_first.wav" in args_ini, (
+            f"standalone positional args did not play first queued file:\n{args_ini}"
+        )
+        assert "pl\t" in args_ini and "02_second.wav" in args_ini, (
+            f"standalone positional args did not append recursively:\n{args_ini}"
+        )
+        print("[13/13] Standalone export binary (--dir, --frames, positional folder): PASS")
     else:
         print("[13/13] Standalone export binary not built yet (skipped in fast test): SKIP")
 

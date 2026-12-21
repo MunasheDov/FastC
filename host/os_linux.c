@@ -834,6 +834,15 @@ void os_cond_wait(OsCond *c, OsMutex *m) {
     if (c && m) pthread_cond_wait(&c->cv, &m->mu);
 }
 
+b32 os_cond_wait_ms(OsCond *c, OsMutex *m, u32 ms) {
+    struct timespec ts;
+    if (clock_gettime(CLOCK_REALTIME, &ts)) return 0;
+    u64 ns = (u64)ts.tv_nsec + (u64)ms * 1000000;
+    ts.tv_sec += ns / 1000000000;
+    ts.tv_nsec = ns % 1000000000;
+    return pthread_cond_timedwait(&c->cv, &m->mu, &ts) == 0;
+}
+
 void os_cond_signal(OsCond *c) {
     if (c) pthread_cond_signal(&c->cv);
 }

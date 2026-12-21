@@ -69,13 +69,14 @@ void media_remove_external_lib_row(u32 filtered_idx);
 void media_open_native_picker(u32 mode, const char *start_dir, b32 apply_to_active, b32 set_as_default);
 void media_verify_presence(void);
 #ifndef FASTC_STANDALONE
-b32 media_clock_step(u32 frames, u64 *total, b32 *paused, b32 *playing);
+b32 media_clock_step(u32 frames, b32 reset, u64 *total, b32 *paused, b32 *playing, u64 *position);
 #endif
 void media_poll_presence(int minimized, int focus_gained);
 void media_prune_missing(void);
 void media_set_playlist_rect(i32 x, i32 y, i32 w, i32 h);
 int  media_handle_dropped_paths(const char *const *paths, u32 count,
                                 int has_pos, f32 drop_x, f32 drop_y);
+int  media_handle_file_args(const char *const *paths, u32 count);
 void media_drag_hover_update(const char *const *paths, u32 count,
                              b32 paths_changed, f32 x, f32 y);
 void media_drag_hover_clear(void);

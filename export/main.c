@@ -51,6 +51,7 @@ typedef struct FastCAppMeta {
     i32             (*media_needs_minimized_sync)(void);
     i32             (*media_handle_dropped_paths)(const char *const *paths, u32 count,
                                                   i32 has_pos, f32 drop_x, f32 drop_y);
+    i32             (*media_handle_file_args)(const char *const *paths, u32 count);
     void            (*media_drag_hover_update)(const char *const *paths, u32 count,
                                                b32 paths_changed, f32 x, f32 y);
     void            (*media_drag_hover_clear)(void);
@@ -255,13 +256,22 @@ int main(int argc, char **argv) {
     }
     int headless = 0, win_w = 1280, win_h = 800, max_frames = 0, explicit_size = 0;
     const char *media_dir_arg = NULL;
+    char **startup_paths = (char **)os_mem_calloc((usize)(argc > 0 ? argc : 1), sizeof(char *));
+    u32 startup_path_count = 0u;
+    int end_opts = 0;
     u64 start_ns = now_ns();
     for (int i = 1; i < argc; i++) {
-        if (cstr_eq(argv[i], "--app") && i + 1 < argc) g_app_dir = argv[++i];
-        else if (cstr_eq(argv[i], "--dir") && i + 1 < argc) media_dir_arg = argv[++i];
-        else if (cstr_eq(argv[i], "--frames") && i + 1 < argc) max_frames = (int)cstr_parse_i64_prefix(argv[++i], NULL);
-        else if (cstr_eq(argv[i], "--headless")) headless = 1;
-        else if (cstr_eq(argv[i], "--size") && i + 1 < argc) {
+        if (!end_opts && cstr_eq(argv[i], "--")) {
+            end_opts = 1;
+        } else if (!end_opts && cstr_eq(argv[i], "--app") && i + 1 < argc) {
+            g_app_dir = argv[++i];
+        } else if (!end_opts && cstr_eq(argv[i], "--dir") && i + 1 < argc) {
+            media_dir_arg = argv[++i];
+        } else if (!end_opts && cstr_eq(argv[i], "--frames") && i + 1 < argc) {
+            max_frames = (int)cstr_parse_i64_prefix(argv[++i], NULL);
+        } else if (!end_opts && cstr_eq(argv[i], "--headless")) {
+            headless = 1;
+        } else if (!end_opts && cstr_eq(argv[i], "--size") && i + 1 < argc) {
             const char *s = argv[++i];
             const char *ex = NULL, *ey = NULL;
             i64 pw = cstr_parse_i64_prefix(s, &ex);
@@ -271,12 +281,15 @@ int main(int argc, char **argv) {
                 win_h = (int)ph;
                 explicit_size = 1;
             }
-        } else if (cstr_eq(argv[i], "--version") || cstr_eq(argv[i], "-V")) {
+        } else if (!end_opts && (cstr_eq(argv[i], "--version") || cstr_eq(argv[i], "-V"))) {
             os_stdout_fmt("%s %s\n", app_name, app_version);
             goto cleanup;
-        } else if (cstr_eq(argv[i], "--help") || cstr_eq(argv[i], "--usage")) {
-            os_stdout_fmt("usage: %s [--dir <music_dir>] [--size WxH] [--headless] [--frames N] [--version]\n", argv[0]);
+        } else if (!end_opts && (cstr_eq(argv[i], "--help") || cstr_eq(argv[i], "--usage"))) {
+            os_stdout_fmt("usage: %s [--dir <music_dir>] [--size WxH] [--headless] [--frames N] [--version] [--] [file|folder ...]\n", argv[0]);
             goto cleanup;
+        } else if (startup_paths && (end_opts || argv[i][0] != '-') &&
+                   startup_path_count < (u32)argc) {
+            startup_paths[startup_path_count++] = argv[i];
         }
     }
 
@@ -397,9 +410,17 @@ int main(int argc, char **argv) {
 
     os_install_quit_signals(&g_running);
 
+    const MediaAPI *startup_media_api = (media_ready && meta->media_api) ? meta->media_api() : NULL;
+    const MediaView *startup_media_view = (startup_media_api && startup_media_api->view) ? startup_media_api->view : NULL;
+    u32 startup_scan_base = startup_media_view ? startup_media_view->scan_revision : 0u;
+    int startup_paths_pending = (startup_path_count > 0u && meta->media_handle_file_args) ? 1 : 0;
+
     app_init(state, ds, &host);
     app_ready = 1;
-    if (media_dir_arg && meta->media_set_dir) meta->media_set_dir(media_dir_arg);
+    if (media_dir_arg && meta->media_set_dir) {
+        if (startup_media_view) startup_scan_base = startup_media_view->scan_revision;
+        meta->media_set_dir(media_dir_arg);
+    }
 
     double prev_t = now_sec();
     int frames_run = 0;
@@ -444,6 +465,15 @@ int main(int argc, char **argv) {
                     meta->media_handle_dropped_paths((const char *const *)drops, ndrops, has_pos, dx, dy);
                 }
                 for (u32 di = 0; di < ndrops; ++di) os_mem_free(drops[di]);
+            }
+        }
+        if (startup_paths_pending && meta->media_handle_file_args) {
+            const MediaView *mv = startup_media_view;
+            if (!mv || mv->scan_revision != startup_scan_base || mv->music_dir[0] == '\0') {
+                if (meta->media_handle_file_args((const char *const *)startup_paths, startup_path_count)) {
+                    g_rt.force_redraw = 1;
+                }
+                startup_paths_pending = 0;
             }
         }
 
@@ -517,6 +547,7 @@ int main(int argc, char **argv) {
 
     host_clear_dropped_paths();
 cleanup:
+    os_mem_free(startup_paths);
     if (!headless && backend_ready) {
         WindowGeometry final_geom;
         MemoryZero(&final_geom, sizeof(final_geom));

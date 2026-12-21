@@ -972,6 +972,10 @@ void os_cond_wait(OsCond *c, OsMutex *m) {
     if (c && m) SleepConditionVariableSRW(&c->cv, &m->lock, INFINITE, 0);
 }
 
+b32 os_cond_wait_ms(OsCond *c, OsMutex *m, u32 ms) {
+    return SleepConditionVariableSRW(&c->cv, &m->lock, ms, 0) != 0;
+}
+
 void os_cond_signal(OsCond *c) {
     if (c) WakeConditionVariable(&c->cv);
 }
