@@ -113,7 +113,7 @@ target_include_directories(fc_standalone_test PRIVATE
 )
 target_link_libraries(fc_standalone_test PRIVATE fc_host_core m)
 set_target_properties(fc_standalone_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_SOURCE_DIR}/bin")
-fastc_add_c_test(library-test SRCS tests/native/scenarios/library.c LIBS fc_media_clock m)
+fastc_add_c_test(library-test SRCS tests/native/scenarios/library.c LIBS fc_media_opt m)
 fastc_add_c_test(metadata-test SRCS tests/native/scenarios/metadata.c LIBS fc_thirdparty_codecs m)
 add_custom_target(check_units DEPENDS metadata-test library-test fc_pcm media-queries-test ui-test
     widgets-test sw-render-test scratch-test treemap-test decisions-test schema-test guest-render-test

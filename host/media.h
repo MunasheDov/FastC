@@ -83,9 +83,7 @@ void media_soundfont_set_track(const char *sf_ref);
 void media_remove_external_lib_row(u32 filtered_idx);
 void media_open_native_picker(u32 mode, const char *start_dir, b32 apply_to_active, b32 set_as_default);
 void media_verify_presence(void);
-#ifndef FASTC_STANDALONE
 b32 media_clock_step(u32 frames, b32 reset, u64 *total, b32 *paused, b32 *playing, u64 *position);
-#endif
 void media_poll_presence(int minimized, int focus_gained);
 void media_prune_missing(void);
 void media_set_playlist_rect(i32 x, i32 y, i32 w, i32 h);

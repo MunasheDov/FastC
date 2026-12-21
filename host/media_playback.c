@@ -420,7 +420,6 @@ void media_audio_failed_locked(const char *stage) {
     media_bump_view_rev();
 }
 
-#ifndef FASTC_STANDALONE
 /* A request finishes only after all pending control messages and samples settle. */
 b32 media_clock_step(u32 frames, b32 reset, u64 *total, b32 *paused, b32 *playing, u64 *position) {
     if (!g_media.virtual_clock || !g_media.mu || !g_media.clock_done) return 0;
@@ -449,7 +448,6 @@ b32 media_clock_step(u32 frames, b32 reset, u64 *total, b32 *paused, b32 *playin
     os_mutex_unlock(g_media.mu);
     return 0;
 }
-#endif
 
 void media_playback_thread(void *arg) {
     (void)arg;
@@ -485,14 +483,12 @@ void media_playback_thread(void *arg) {
         i32 limit = MEDIA_CHUNK_FRAMES;
         while (!g_media.stopping && !g_media.cmd_mask) {
             b32 ready = is_playing && !is_paused && dec;
-#ifndef FASTC_STANDALONE
             if (g_media.virtual_clock) {
                 if (ready && g_media.clock_credit) break;
                 g_media.clock_credit = 0;
                 g_media.clock_idle = 1;
                 os_cond_signal(g_media.clock_done);
             } else
-#endif
             if (ready) break;
             os_cond_wait(g_media.cv, g_media.mu);
         }
@@ -500,12 +496,10 @@ void media_playback_thread(void *arg) {
             os_mutex_unlock(g_media.mu);
             break;
         }
-#ifndef FASTC_STANDALONE
         if (g_media.virtual_clock) {
             g_media.clock_idle = 0;
             limit = Min(limit, (i32)g_media.clock_credit);
         }
-#endif
         u32 mask = g_media.cmd_mask;
         g_media.cmd_mask = 0u;
         char open_full[OS_PATH_MAX];
@@ -801,14 +795,12 @@ void media_playback_thread(void *arg) {
             }
 
             os_mutex_lock(g_media.mu);
-#ifndef FASTC_STANDALONE
             if (g_media.virtual_clock) {
                 u32 consumed = got > 0 ? (u32)got : 0;
                 g_media.clock_frames += consumed;
                 g_media.clock_credit -= Min(consumed, g_media.clock_credit);
                 if (!consumed) g_media.clock_credit = 0;
             }
-#endif
             /* Do not clobber a freshly queued open/seek/stop/crop with a pre-command position. */
             if (!(g_media.cmd_mask & (MEDIA_CMD_BIT_OPEN | MEDIA_CMD_BIT_SEEK |
                                       MEDIA_CMD_BIT_STOP | MEDIA_CMD_BIT_CROP))) {
