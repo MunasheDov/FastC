@@ -435,6 +435,12 @@ target_compile_options(gen_i18n PRIVATE -O2 -Wall -Wextra -Werror=format)
 target_link_libraries(gen_i18n PRIVATE fc_host_core)
 set_target_properties(gen_i18n PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_SOURCE_DIR}/bin")
 
+add_executable(gen_musicplayer_icon tools/gen_musicplayer_icon.c)
+target_include_directories(gen_musicplayer_icon PRIVATE ${FASTC_HOST_INCLUDES})
+target_compile_options(gen_musicplayer_icon PRIVATE -O2 -Wall -Wextra -Werror=format)
+target_link_libraries(gen_musicplayer_icon PRIVATE fc_host_core m)
+set_target_properties(gen_musicplayer_icon PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_SOURCE_DIR}/bin")
+
 add_executable(repetition tools/repetition.c)
 target_include_directories(repetition PRIVATE ${FASTC_HOST_INCLUDES})
 target_compile_options(repetition PRIVATE -O2 -ffunction-sections -fdata-sections -Wall -Wextra -Werror=format)

@@ -1,8 +1,0 @@
-    if (kind == TOK_COMMENT || kind == TOK_PUNCT) {
-        DrawColor a = t->text_muted;
-        DrawColor b = t->text;
-        i32 w = kind == TOK_COMMENT ? 1 : 3;
-        return draw_color(((4 - w) * a.r + w * b.r) / 4,
-                          ((4 - w) * a.g + w * b.g) / 4,
-                          ((4 - w) * a.b + w * b.b) / 4, b.a);
-    }

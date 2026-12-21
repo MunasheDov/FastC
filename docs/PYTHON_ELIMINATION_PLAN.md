@@ -23,20 +23,23 @@ Status legend: `done`, `next`, `queued`.
    native `bin/repetition` (`scan`, `check`, report and git delta parity),
    `tests/repetition_test.py` → native CTest `test-repetition`, and
    `scripts/reuse.py` → native `bin/reuse`. Python files and callers removed.
-2. [queued] **Release orchestration:** port `scripts/release_ci.py` to shell/C
-   (Linux/FreeBSD/Win64/WASM packaging, signing, manifest checks, container
-   paths). Rehearse against a local temp release dir and the explicit release
-   checklist; update the GitHub workflow to call the native runner.
-3. [queued] **Generators and human tools:**
+2. [done] **Release orchestration:** `scripts/release_ci.py` → native shell
+   `scripts/release_ci.sh` (Linux/FreeBSD/Win64/WASM packaging, signing,
+   manifest checks, container paths). `.github/workflows/release.yml` and the
+   README rehearsal call the shell runner; dry-run rehearsal passed locally.
+3. [done] **Generators and human tools:**
    - [done] `gen_i18n.py` → native `bin/gen_i18n`, with `test-musicplayer-i18n`
      checking the checked-in header reproduces byte-for-byte.
-   - `gen_musicplayer_icon.py` → native generator or explicitly documented
-     interactive-only tool outside build/release.
-   - `view_prof.py`, `record_git_demo.py` → native replacements or documented
-     interactive-only utilities with no build/release dependency.
-   - `agent_pilot.py` + `tests/agent_pilot_test.py` → either native harness test
-     or archived and removed from the repository path.
-4. [queued] **Integration test shards, in dependency order:**
+   - [done] `gen_musicplayer_icon.py` → native `bin/gen_musicplayer_icon`
+     (`--check` verifies `icon.ico` and `icon_rgba.bin`; CTest
+     `test-musicplayer-icon`).
+   - [done] `view_prof.py`, `record_git_demo.py` → deleted (no build, test, or
+     release callers; interactive-only utilities).
+   - [done] `agent_pilot.py` + `tests/agent_pilot_test.py` + `tests/agent_pilot/`
+     → archived and removed from the repository path (experiment-only harness).
+4. [queued] **Integration test shards, in dependency order:** All remaining
+   `tests/*.py` files are active CTest integration shards (`find_package(Python3
+   REQUIRED)` in `cmake/FastCTests.cmake`); port them without dropping coverage:
    - `tests/updater_test.py` → native C updater integration test using existing
      `fc_release`/`fc_update_server`/harness binaries and a native HTTP fixture
      (raw client requests, long 302 redirects, tamper/rollback/quarantine cases).

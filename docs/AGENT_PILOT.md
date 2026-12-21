@@ -10,7 +10,7 @@ Next experiment: give matched tasks to old/new onboarding cohorts, preconfigure 
 
 ## FastC pilot 1 — can a bounded worker iterate quickly?
 
-[Run rows, in launch order](agent_pilot/runs.csv) · [frozen scenarios](../scripts/agent_pilot.py) · revision 826c53a with verification docs/gates pending. Serial fresh subagents, no parent repairs or trial merges. `qwen4` and `invalid/qwen4` were rejected before dispatch; substituted gpt-5.6-luna with approval. No model size or price assumptions. Earlier Gemini audit in TODO and subagent notes are qualitative; test_timings.tsv is not an agent log.
+[Run rows, in launch order](agent_pilot/runs.csv) · archived frozen scenarios (harness removed from the repository path) · revision 826c53a with verification docs/gates pending. Serial fresh subagents, no parent repairs or trial merges. `qwen4` and `invalid/qwen4` were rejected before dispatch; substituted gpt-5.6-luna with approval. No model size or price assumptions. Earlier Gemini audit in TODO and subagent notes are qualitative; test_timings.tsv is not an agent log.
 
 |Arm|Accepted|Worker seconds incl failures|Seconds per accepted|Median first post-edit check|
 |---|---:|---:|---:|---:|
@@ -26,9 +26,9 @@ Across matched successes 1/2/4, warm checks saved 141/159/154 ms, while worker t
 
 CSV: sum worker_s by arm and divide by pass count; timings are Prospero task durations and runner milliseconds, not inference costs. Add both grade times/1000 to each worker duration for serial service time excluding queueing (grading was batched). Blank = unavailable. Prefix is SHA256 of final editable source, including unchanged 1C. No reliable per-trial inference counts, clone deltas, patch sizes or parent timing recorded.
 
-## Repeat on Linux
+## Archived harness
 
-Build `make fastc`. Use a new absolute empty scratch directory accessible to every worker. `python3 scripts/agent_pilot.py prepare "$ROOT"`; start `python3 scripts/agent_pilot.py serve "$ROOT"` separately. Assign one fresh worker per ID to its TASK, then independently `python3 scripts/agent_pilot.py grade "$ROOT" 1A` etc.; `python3 scripts/agent_pilot.py stop "$ROOT"`. Local checks.jsonl records source hashes, failures, generations and timings; join by trial to worker reports, retain aborts, never publish private prompts. Verify with `python3 tests/agent_pilot_test.py` and the native repetition test in `make test-all` separately from `make test-all`.
+The Linux pilot harness (`scripts/agent_pilot.py`, `tests/agent_pilot_test.py`, and `tests/agent_pilot/` fixtures) was an experiment-only tool with no build, test, or release caller. It has been removed from the repository path along with the other retired Python scripts; only the recorded results in `agent_pilot/*.csv` and this summary remain.
 
 Implementation assignments outside experiment (seconds/requests): Luna docs and gates 115/22 (parent corrected skip counting and rendered boundary); default detector 690/55; UI 211/31; Host integration 181/20; pilot harness 290/23. First three concurrent. Parent integrated and independently tested. Do not pool these with trials.
 

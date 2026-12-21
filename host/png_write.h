@@ -108,7 +108,7 @@ static inline b32 fc_png_zlib_write(FcPngZlibWriter *zw, const u8 *src, usize le
     return 1;
 }
 
-static b32 fc_write_png_rgb8(const char *path, i32 w, i32 h, const u8 *rgb, i32 stride_bytes) {
+static inline b32 fc_write_png_rgb8(const char *path, i32 w, i32 h, const u8 *rgb, i32 stride_bytes) {
     if (!path || !path[0] || !rgb) return 0;
     if (w <= 0 || h <= 0 || w > FC_PNG_MAX_DIM || h > FC_PNG_MAX_DIM) return 0;
     if (stride_bytes < w * 3) return 0;

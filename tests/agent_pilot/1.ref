@@ -1,4 +1,0 @@
-    if (ui_signal(app, ui_button(app, "step", "Step")).pressed) {
-        undo_push(app, &state->step_size, sizeof(state->step_size));
-        state->step_size = state->step_size == 1 ? 2 : state->step_size == 2 ? 5 : 1;
-    }

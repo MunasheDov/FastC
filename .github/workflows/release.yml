@@ -40,7 +40,7 @@ jobs:
           docker pull --quiet "$FASTC_LINUX_CONTAINER" &
           image=$!
           packages=()
-          for pkg in ninja-build libx11-dev libgl-dev libfreetype-dev fonts-dejavu-core fontconfig libopus0 gcc-mingw-w64-x86-64-posix zstd; do
+          for pkg in ninja-build libx11-dev libgl-dev libfreetype-dev fonts-dejavu-core fontconfig libopus0 gcc-mingw-w64-x86-64-posix zstd zip; do
             if ! dpkg-query -W -f='${Status}' "$pkg" 2>/dev/null | grep -qx 'install ok installed'; then
               packages+=("$pkg")
             fi
@@ -79,4 +79,4 @@ jobs:
           else
             args+=(--dry-run)
           fi
-          python3 scripts/release_ci.py "${args[@]}" --primary-url "$PRIMARY_URL"
+          scripts/release_ci.sh "${args[@]}" --primary-url "$PRIMARY_URL"

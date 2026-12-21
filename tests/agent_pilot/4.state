@@ -1,7 +1,0 @@
-typedef struct {
-    i32 sort_col;
-    i32 sort_desc;
-    i32 date_mode;
-    i32 calls;
-    i32 sent;
-} AppState;

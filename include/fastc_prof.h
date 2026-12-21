@@ -10,8 +10,7 @@
  *   rotating the previous run to prev_run.spall).
  * - Split-mode Guest calls fastc_prof_attach(path) to append its chunks into the
  *   exact same .spall file on the same monotonic timeline.
- * - Inspect traces with `bin/prof_dump <trace.spall> [--spikes <ms>] [--zone <sub]]`
- *   or visually with `./scripts/view_prof.py`.
+ * - Inspect traces with `bin/prof_dump <trace.spall> [--spikes <ms>] [--zone <sub]]`.
  */
 
 int         fastc_prof_init(const char *path);

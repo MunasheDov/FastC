@@ -121,13 +121,13 @@ fastc_add_c_test(library-test SRCS tests/native/scenarios/library.c LIBS fc_medi
 fastc_add_c_test(metadata-test SRCS tests/native/scenarios/metadata.c LIBS fc_thirdparty_codecs m)
 add_custom_target(check_units DEPENDS metadata-test library-test fc_pcm media-queries-test ui-test
     widgets-test sw-render-test scratch-test treemap-test decisions-test schema-test guest-render-test
-    prof-test prof_dump module-probe recovery-fault-test repetition reuse repetition-test style_check)
+    prof-test prof_dump module-probe recovery-fault-test repetition reuse repetition-test style_check gen_musicplayer_icon)
 add_dependencies(check_units style_lint)
 add_custom_target(check_dev DEPENDS check_units fc_scenarios)
 add_custom_target(check_player_inputs DEPENDS metadata-test library-test fc_scenarios fc_standalone_test app_musicplayer fc_pcm fastc)
 add_custom_target(build_tests
     DEPENDS
-        fastc prof_dump style_check fc_gates gen_i18n repetition reuse fc_release fc_update_server
+        fastc prof_dump style_check fc_gates gen_i18n gen_musicplayer_icon repetition reuse fc_release fc_update_server
         media-queries-test ui-test widgets-test sw-render-test scratch-test treemap-test
         decisions-test schema-test guest-render-test prof-test module-probe
         recovery-fault-test repetition-test updater-test fc_scenarios check_player_inputs
@@ -200,6 +200,11 @@ fastc_register_test(test-musicplayer-i18n
             --bin apps/musicplayer/mp_i18n.fcbin --ids apps/musicplayer/mp_i18n_ids.h --prefix Mp
     LABELS unit)
 set_tests_properties(test-musicplayer-i18n PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
+fastc_register_test(test-musicplayer-icon
+    COMMAND $<TARGET_FILE:gen_musicplayer_icon> --check
+            --ico apps/musicplayer/icon.ico --blob apps/musicplayer/icon_rgba.bin
+    LABELS unit)
+set_tests_properties(test-musicplayer-icon PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
 fastc_register_test(test-media-queries COMMAND "$<TARGET_FILE:media-queries-test>" LABELS unit)
 fastc_register_test(test-widgets    COMMAND "$<TARGET_FILE:widgets-test>"       LABELS unit)
 fastc_register_test(test-sw-render  COMMAND "$<TARGET_FILE:sw-render-test>"     LABELS unit)

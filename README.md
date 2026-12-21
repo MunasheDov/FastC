@@ -37,7 +37,7 @@ Fast, lightweight desktop audio player with built-in WAV, FLAC, MP3, Ogg Vorbis,
 │   └── ui/                  # UI core and reusable widgets
 ├── export/                  # Zero-dependency standalone & freestanding WASM32 entrypoints
 ├── third_party/             # Vendored C libraries (audio codecs, libopus, OPL3, TSF, Monocypher, zstd, stb)
-├── tools/                   # CLI utilities (fc_release, fc_update_server, prof_dump)
+├── tools/                   # Native CLI utilities (fc_release, fc_update_server, fc_gates, gen_i18n, gen_musicplayer_icon, prof_dump, repetition, reuse, style_check)
 ├── plugins/                 # Shared ManagerC/Host plugins (applet_preview, update_server, recorder, host_control)
 ├── apps/                    # Applets & examples (each configured declaratively via app.conf)
 │   ├── musicplayer/         #   Zero-latency desktop audio player (release = true)
@@ -45,7 +45,7 @@ Fast, lightweight desktop audio player with built-in WAV, FLAC, MP3, Ogg Vorbis,
 │   ├── tetris/              #   Standalone/WASM Tetris applet
 │   └── demo|controlpad|features/
 ├── tests/                   # C unit tests, pixel-ink checks, headless UI & updater suites
-├── scripts/                 # Style linter, verification gates, timing runner & release orchestrator
+├── scripts/                 # Check wrappers, portability checks, timing runner & release orchestrator
 ```
 
 ## Quick Start
@@ -106,7 +106,7 @@ The [release job](.github/workflows/release.yml) needs the original `FC_UPDATE_S
 Local build and packaging rehearsal (no publication):
 
 ```sh
-python3 scripts/release_ci.py --publish --app musicplayer --repo MunasheDov/FastC --dry-run
+scripts/release_ci.sh --publish --app musicplayer --repo MunasheDov/FastC --dry-run
 ```
 
 See [docs/AUTO_UPDATER_GUIDE.md](docs/AUTO_UPDATER_GUIDE.md) for self-hosting and key management details, and [agent reference](docs/AGENTS.md) for the headless inspection and verification workflow.
