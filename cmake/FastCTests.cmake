@@ -112,7 +112,12 @@ target_include_directories(fc_standalone_test PRIVATE
 target_link_libraries(fc_standalone_test PRIVATE fc_host_core m)
 set_target_properties(fc_standalone_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_SOURCE_DIR}/bin")
 fastc_add_c_test(library-test SRCS tests/native/scenarios/library.c LIBS fc_media_clock m)
-add_custom_target(check_player_inputs DEPENDS library-test fc_scenarios fc_standalone_test app_musicplayer fc_pcm fastc)
+fastc_add_c_test(metadata-test SRCS tests/native/scenarios/metadata.c LIBS fc_thirdparty_codecs m)
+add_custom_target(check_units DEPENDS metadata-test library-test fc_pcm media-queries-test ui-test
+    widgets-test sw-render-test scratch-test treemap-test decisions-test schema-test guest-render-test
+    prof-test prof_dump module-probe recovery-fault-test)
+add_custom_target(check_dev DEPENDS check_units fc_scenarios)
+add_custom_target(check_player_inputs DEPENDS metadata-test library-test fc_scenarios fc_standalone_test app_musicplayer fc_pcm fastc)
 add_custom_target(build_tests
     DEPENDS
         fastc prof_dump fc_release fc_update_server
@@ -151,6 +156,7 @@ function(fastc_register_test name)
 endfunction()
 
 fastc_register_test(test-musicplayer-standalone COMMAND "$<TARGET_FILE:fc_standalone_test>" LABELS native integration)
+fastc_register_test(test-musicplayer-metadata COMMAND "$<TARGET_FILE:metadata-test>" LABELS native unit)
 fastc_register_test(test-musicplayer-library COMMAND "$<TARGET_FILE:library-test>" LABELS native unit)
 fastc_register_test(test-musicplayer-pcm COMMAND "$<TARGET_FILE:fc_pcm>" LABELS native unit)
 fastc_register_test(test-scenarios-demo

@@ -73,7 +73,10 @@ make wasm APP=tetris              # -> bin/tetris.wasm
 
 ### Testing & Gates
 ```bash
+make check                        # All units + change-selected native scenarios
+make test                         # All units + all native scenarios
 make test-all                     # Build + run all suites in parallel (logs test_timings.tsv)
+make test-platforms               # Rebuild and verify Linux + Win64 MusicPlayer exports
 ctest --preset native --no-tests=error -j$(nproc)  # Run via CTest directly (-L unit|integration|gate, -R <name>)
 make lint                         # C style & platform-boundary static checker
 make gate                         # Layout, visual-effect, perf budget, clang & cross-target gates

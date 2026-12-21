@@ -1416,6 +1416,21 @@ static void extract_wav_tags(FILE *fp, const u8 *buf, usize got, u64 file_size, 
     }
 }
 
+static void extract_tags(FILE *fp, u8 fmt, const u8 *buf, usize got, u64 file_size, MediaCodecTags *out_tags) {
+    if (out_tags && got > 0u) {
+        if (fmt == CODEC_FMT_MP3)       extract_mp3_tags(fp, buf, got, file_size, out_tags);
+        else if (fmt == CODEC_FMT_FLAC) extract_flac_tags(fp, buf, got, file_size, out_tags);
+        else if (fmt == CODEC_FMT_OGG)  extract_ogg_tags(buf, got, out_tags);
+        else if (fmt == CODEC_FMT_WAV)  extract_wav_tags(fp, buf, got, file_size, out_tags);
+    }
+}
+
+void media_codec_tags_memory(u8 fmt, const u8 *data, usize size, MediaCodecTags *out) {
+    if (!out) return;
+    memset(out, 0, sizeof(*out));
+    if (data) extract_tags(NULL, fmt, data, size, size, out);
+}
+
 b32 media_codec_probe_fast(const char *path, u8 fmt, u64 file_size,
                            u8 *scratch_64k,
                            f32 *out_duration_sec, u32 *out_sample_rate, u64 *out_hash,
@@ -1448,12 +1463,7 @@ b32 media_codec_probe_fast(const char *path, u8 fmt, u64 file_size,
     }
 
     /* Extract tags while scratch_64k holds the initial 64KiB (before OGG tail seek). */
-    if (out_tags && got > 0u) {
-        if (eff_fmt == CODEC_FMT_MP3)       extract_mp3_tags(fp, scratch_64k, got, file_size, out_tags);
-        else if (eff_fmt == CODEC_FMT_FLAC) extract_flac_tags(fp, scratch_64k, got, file_size, out_tags);
-        else if (eff_fmt == CODEC_FMT_OGG)  extract_ogg_tags(scratch_64k, got, out_tags);
-        else if (eff_fmt == CODEC_FMT_WAV)  extract_wav_tags(fp, scratch_64k, got, file_size, out_tags);
-    }
+    extract_tags(fp, eff_fmt, scratch_64k, got, file_size, out_tags);
 
     f32 dur = 0.0f;
     u32 rate = 48000u;

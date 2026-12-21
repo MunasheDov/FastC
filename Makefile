@@ -4,7 +4,7 @@
 #   ctest --preset native -j$(nproc)
 
 .PHONY: all fastc prof-dump fc-release fc-update-server build-tests \
-        test test-all ctest lint repetition gate \
+        check test test-all test-platforms ctest lint repetition gate \
         test-ui test-widgets test-sw-render test-scratch test-treemap test-decisions \
         test-render test-prof test-recovery test-project test-plugins test-modules \
         test-musicplayer test-updater \
@@ -78,7 +78,17 @@ wasm:
 test-all:
 	python3 scripts/run_tests.py
 
-test: test-all
+check: $(NATIVE_DIR)/build.ninja
+	@scripts/check.sh $(NATIVE_DIR)
+
+test: $(NATIVE_DIR)/build.ninja
+	@echo 'Development: units and native scenarios only; use make test-all for integration and gates.'
+	cmake --build $(NATIVE_DIR) --target check_dev
+	ctest --preset native --no-tests=error -j$$(nproc) -L '^(unit|scenarios)$$'
+
+test-platforms: APP = musicplayer
+test-platforms: export export-win
+	python3 scripts/check_binary_portability.py --elf bin/$(APP) --pe bin/$(APP).exe
 
 ctest: build-tests
 	ctest --preset native -j$$(nproc)

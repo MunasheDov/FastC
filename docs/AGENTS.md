@@ -14,7 +14,10 @@ FastC runs editable C apps (`apps/<name>/app.c` + `app_state.h`) inside an isola
 - Only when requested: `make install-local APP=musicplayer` replaces the executable, icon and desktop entry under `~/.local` via same-directory renames; use `PREFIX` to stage elsewhere. It does not migrate or remove state.
 ```bash
 make fastc                          # or: cmake --preset native && cmake --build build/native --target fastc
+make check                          # units + change-selected native scenarios; prints selection reason
+make test                           # units + all native scenarios (no integration/gates)
 make test-all                       # full parallel suite + test_timings.tsv
+make test-platforms                 # rebuild/check Linux + Win64 MusicPlayer exports
 cmake --preset native && cmake --build build/native --target build_tests && ctest --preset native --no-tests=error -j$(nproc)  # direct CTest run
 make export APP=musicplayer         # Linux/FreeBSD standalone -> bin/musicplayer
 make export-win APP=musicplayer     # Win64 standalone -> bin/musicplayer.exe

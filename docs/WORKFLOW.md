@@ -66,7 +66,16 @@ Linux graphical sessions require OpenGL 3.3 compatibility; headless sessions nee
 For post-layout drawing call `ui_custom_draw(app, widget, fn, &ctx, sizeof(ctx))` each frame (safely copies `ctx` into frame storage) or set `widget->custom_draw` and `widget->draw_data` to live state. The callback receives `(App *, DrawRect bounds, void *data)` after `draw` returns. Submit only `app_rect` and `app_text` commands in screen coordinates; they are clipped to the visible widget and drawn before its children. Fully clipped widgets skip the callback.
 
 ## Verification and safety
-Run `make test-all` after relevant changes. For direct CTest runs, configure and build test targets first, then use `--no-tests=error` so an empty selector cannot pass silently:
+Choose the lightest tier that covers your change, and run `make test-all` before handing off C changes:
+
+```bash
+make check                          # all units + change-selected native scenarios; prints why
+make test                           # all units + all native scenarios
+make test-all                       # full integration suite + gates + timings
+make test-platforms                 # rebuild and check Linux + Win64 exports
+```
+
+`make check` is conservative: documentation/unit-only edits run every unit test; demo or musicplayer edits build and run only that scenario group; deletions, mixed groups, shared files, unknown paths or a missing base run all native scenarios. It prints the selected groups and reason, always rebuilds selected targets, and omits integration and gates. For direct CTest runs, configure and build test targets first, then use `--no-tests=error` so an empty selector cannot pass silently:
 
 ```bash
 cmake --preset native

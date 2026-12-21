@@ -30,6 +30,9 @@ typedef struct {
  * fmt: MediaFormat (1=WAV, 2=MP3, 3=FLAC, 4=OGG, 5=PCM). Returns 1 on success. */
 b32           media_codec_probe(const char *path, u8 fmt, f32 *out_duration_sec, u32 *out_sample_rate);
 
+/* Complete in-memory MP3/FLAC/WAV/Vorbis input. No file fallback. */
+void media_codec_tags_memory(u8 fmt, const u8 *data, usize size, MediaCodecTags *out);
+
 /* Single-open fast header-only probe + 64KiB FNV-1a content hash + audio tag extraction
  * using a caller-owned >= 65536-byte scratch buffer. Handles WAV (LIST/INFO + id3),
  * FLAC (VORBIS_COMMENT), MP3 (ID3v2.2/2.3/2.4 + ID3v1), OGG (Vorbis comments), and PCM
