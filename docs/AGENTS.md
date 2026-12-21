@@ -82,7 +82,8 @@ Notes:
 - Deeper docs (only if needed): `docs/WORKFLOW.md`, `docs/RECOVERY_CONTRACT.md`, `include/fastc.h`.
 
 ### C Style, Portability & HostAPI Checklist
-- **Style rules (`scripts/style_check.py`, `make lint`):**
+- **Style rules (`bin/style_check`, `scripts/style_check.py`, `make lint`):**
+  - `make lint` and `gate:style` use the native `bin/style_check` mirror in `host/style_lint.h`; the Python script remains the reference/fallback.
   - Use Wellons short types (`u8..u64`, `i8..i64`, `f32`/`f64`, `b32`, `usize`, `isize`, `uptr`) — NO `size_t`/`ssize_t`/`uint32_t`/`long`.
   - Put a space after `,` in code (no `foo(a,b)`).
   - One statement per line outside `for (...)` headers (no `{ a(); b(); }`).

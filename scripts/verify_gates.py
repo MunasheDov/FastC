@@ -487,8 +487,13 @@ def gate_contracts(repo_path, skip_redirects):
 def gate_style():
     failures = []
     checks = []
+    native = ROOT / "bin/style_check"
+    if native.is_file() and os.access(native, os.X_OK):
+        cmd = [str(native)]
+    else:
+        cmd = ["python3", str(ROOT / "scripts/style_check.py")]
     proc = subprocess.run(
-        ["python3", str(ROOT / "scripts/style_check.py")],
+        cmd,
         cwd=ROOT, capture_output=True, text=True, timeout=30,
     )
     if proc.returncode != 0:
@@ -499,17 +504,24 @@ def gate_style():
     return failures, checks
 
 
-def gate_cross():
+def gate_cross(jobs=1):
     ui_sources = sorted(str(p) for p in Path('host/ui').glob('*.c'))
     """Read-only (-fsyntax-only) cross-target compile checks: zero writes to build/."""
     failures = []
     checks = []
+    tasks = []
+
+    def add_chunks(group, base_cmd, srcs):
+        workers = max(1, min(jobs, len(srcs))) if jobs > 1 else 1
+        for index in range(workers):
+            chunk = srcs[index::workers]
+            if chunk:
+                tasks.append((group, base_cmd + chunk))
 
     # 1. Windows x64 cross-check (mirrors WIN_CFLAGS in Makefile, minus -flto/-MMD/-MP).
     mingw = shutil.which("x86_64-w64-mingw32-gcc")
-    if not mingw:
-        checks.append("cross:win64 SKIP (mingw not installed)")
-    else:
+    win_srcs = []
+    if mingw:
         win_srcs = [
             "export/main.c",
             "export/guest_adapter.c",
@@ -547,20 +559,15 @@ def gate_cross():
             "-Iinclude",
             "-Ihost",
             "-Iapps/musicplayer",
-            *win_srcs,
         ]
-        proc = subprocess.run(win_cmd, cwd=ROOT, capture_output=True, text=True, timeout=60)
-        diag = [ln for ln in (proc.stderr or proc.stdout).splitlines() if ln.strip()]
-        if proc.returncode != 0:
-            failures.append(("cross:win64", f"mingw exited {proc.returncode} ({len(diag)} diag lines)", diag[:12]))
-        else:
-            checks.append(f"cross:win64 ({len(win_srcs)} TUs ok)")
+        add_chunks("win64", win_cmd, win_srcs)
+    else:
+        checks.append("cross:win64 SKIP (mingw not installed)")
 
     # 2. WASM32 freestanding cross-check (mirrors `wasm` target in Makefile).
     clang = shutil.which("clang")
-    if not clang:
-        checks.append("cross:wasm32 SKIP (clang not installed)")
-    else:
+    wasm_srcs = []
+    if clang:
         wasm_srcs = [
             "export/wasm_main.c",
             "export/backend_wasm.c",
@@ -586,26 +593,54 @@ def gate_cross():
             "-Ihost",
             "-Ithird_party/stb",
             "-Iapps/tetris",
-            *wasm_srcs,
         ]
-        proc = subprocess.run(wasm_cmd, cwd=ROOT, capture_output=True, text=True, timeout=60)
-        diag = [ln for ln in (proc.stderr or proc.stdout).splitlines() if ln.strip()]
-        if proc.returncode != 0:
-            failures.append(("cross:wasm32", f"clang wasm32 exited {proc.returncode} ({len(diag)} diag lines)", diag[:12]))
-        else:
-            checks.append(f"cross:wasm32 ({len(wasm_srcs)} TUs ok)")
+        add_chunks("wasm32", wasm_cmd, wasm_srcs)
+    else:
+        checks.append("cross:wasm32 SKIP (clang not installed)")
 
     # 3. JavaScript syntax check for export/wasm_host.js (if node is installed).
     node = shutil.which("node")
     if node:
-        proc = subprocess.run([node, "--check", "export/wasm_host.js"], cwd=ROOT, capture_output=True, text=True, timeout=15)
-        diag = [ln for ln in (proc.stderr or proc.stdout).splitlines() if ln.strip()]
-        if proc.returncode != 0:
-            failures.append(("cross:wasm_host_js", f"node --check exited {proc.returncode}", diag[:12]))
-        else:
-            checks.append("cross:wasm_host_js (ok)")
+        tasks.append(("wasm_host_js", [node, "--check", "export/wasm_host.js"]))
     else:
         checks.append("cross:wasm_host_js SKIP (node not installed)")
+
+    results = {}
+    def run_task(item):
+        group, cmd = item
+        proc = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True, timeout=60)
+        diag = [ln for ln in (proc.stderr or proc.stdout).splitlines() if ln.strip()]
+        return group, proc.returncode, diag
+
+    workers = max(1, min(jobs, len(tasks) or 1))
+    if workers > 1 and len(tasks) > 1:
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            outcomes = list(pool.map(run_task, tasks))
+    else:
+        outcomes = [run_task(task) for task in tasks]
+    for group, returncode, diag in outcomes:
+        entry = results.setdefault(group, [0, []])
+        if returncode != 0:
+            entry[0] = returncode
+            entry[1].extend(diag)
+    if mingw:
+        if "win64" in results and results["win64"][0] != 0:
+            diag = results["win64"][1]
+            failures.append(("cross:win64", f"mingw exited {results['win64'][0]} ({len(diag)} diag lines)", diag[:12]))
+        else:
+            checks.append(f"cross:win64 ({len(win_srcs)} TUs ok)")
+    if clang:
+        if "wasm32" in results and results["wasm32"][0] != 0:
+            diag = results["wasm32"][1]
+            failures.append(("cross:wasm32", f"clang wasm32 exited {results['wasm32'][0]} ({len(diag)} diag lines)", diag[:12]))
+        else:
+            checks.append(f"cross:wasm32 ({len(wasm_srcs)} TUs ok)")
+    if node:
+        if "wasm_host_js" in results and results["wasm_host_js"][0] != 0:
+            diag = results["wasm_host_js"][1]
+            failures.append(("cross:wasm_host_js", f"node --check exited {results['wasm_host_js'][0]}", diag[:12]))
+        else:
+            checks.append("cross:wasm_host_js (ok)")
 
     return failures, checks
 
@@ -642,7 +677,7 @@ def main():
 
     # Run non-perf gates in parallel; keep `perf` isolated so Spall budgets run on idle cores.
     parallel_gates = [g for g in selected if g != "perf"]
-    inner_jobs = jobs if len(parallel_gates) == 1 else 1
+    inner_jobs = jobs
 
     runners = {
         "layout": lambda: gate_layout(inner_jobs),
@@ -651,7 +686,7 @@ def main():
         "clang": lambda: gate_clang(inner_jobs),
         "contracts": lambda: gate_contracts(args.repo, args.skip_redirects),
         "style": gate_style,
-        "cross": gate_cross,
+        "cross": lambda: gate_cross(inner_jobs),
     }
 
     def run_one(name):

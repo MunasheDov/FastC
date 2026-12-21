@@ -18,6 +18,7 @@ import time
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_TSV = ROOT / "test_timings.tsv"
 TSV_HEADER = "timestamp\tgit_sha\tdirty\tjobs\ttarget\twall_ms\tstatus\n"
+GATE_JOBS = str(max(1, os.cpu_count() or 4))
 
 def find_tcc_dir():
     cache_path = ROOT / "build" / "native" / "CMakeCache.txt"
@@ -56,12 +57,12 @@ PARALLEL_TARGETS = [
     ("test-musicplayer-tags",  ["python3", "tests/musicplayer_test.py", "--shard", "tags"]),
     ("test-project",           ["python3", "tests/project_test.py"]),
     ("test-recovery",          ["python3", "tests/recovery_test.py"]),
-    ("gate:layout",            ["python3", "scripts/verify_gates.py", "--only", "layout", "--jobs", "1"]),
+    ("gate:layout",            ["python3", "scripts/verify_gates.py", "--only", "layout", "--jobs", GATE_JOBS]),
     ("test-plugins",           ["python3", "tests/multi_plugin_test.py"]),
     ("test-updater",           ["python3", "tests/updater_test.py"]),
-    ("gate:style",             ["python3", "scripts/verify_gates.py", "--only", "style", "--jobs", "1"]),
-    ("gate:cross",             ["python3", "scripts/verify_gates.py", "--only", "cross", "--jobs", "1"]),
-    ("gate:clang",             ["python3", "scripts/verify_gates.py", "--only", "clang", "--jobs", "1"]),
+    ("gate:style",             ["python3", "scripts/verify_gates.py", "--only", "style", "--jobs", GATE_JOBS]),
+    ("gate:cross",             ["python3", "scripts/verify_gates.py", "--only", "cross", "--jobs", GATE_JOBS]),
+    ("gate:clang",             ["python3", "scripts/verify_gates.py", "--only", "clang", "--jobs", GATE_JOBS]),
     ("gate:stale",             ["python3", "scripts/verify_gates.py", "--only", "stale", "--jobs", "1"]),
     ("test-modules",           test_modules_cmd()),
     ("test-prof",              ["./build/prof-test", "./bin/prof_dump"]),

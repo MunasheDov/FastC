@@ -408,6 +408,13 @@ target_link_options(prof_dump PRIVATE -Wl,--gc-sections)
 target_link_libraries(prof_dump PRIVATE fc_host_core)
 set_target_properties(prof_dump PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_SOURCE_DIR}/bin")
 
+add_executable(style_check tools/style_check.c)
+target_include_directories(style_check PRIVATE ${FASTC_HOST_INCLUDES})
+target_compile_options(style_check PRIVATE -O2 -ffunction-sections -fdata-sections -Wall -Wextra -Werror=format)
+target_link_options(style_check PRIVATE -Wl,--gc-sections)
+target_link_libraries(style_check PRIVATE fc_host_core)
+set_target_properties(style_check PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_SOURCE_DIR}/bin")
+
 add_executable(fc_release tools/fc_release.c)
 target_include_directories(fc_release PRIVATE ${FASTC_HOST_INCLUDES})
 target_compile_options(fc_release PRIVATE -O2 -ffunction-sections -fdata-sections -Wall -Wextra -Werror=format)

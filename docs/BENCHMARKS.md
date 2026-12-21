@@ -11,7 +11,7 @@ INFOAPP & LIVE-C PLATFORM BENCHMARKS
 
 ### Verification tiers (Linux, native preset, warm build)
 
-Measured with targets already built: `make check` units-only (no changed paths) 0.13 s; `make check` with shared changes (all native scenarios) ~2.3–2.5 s; `make test` (units + all native scenarios) ~2.2 s; `make test-all` ~20 s (integration and gates); `make test-platforms` ~18 s (Linux + Win64 exports and portability checks). `make check` prints the selected groups and reason, rebuilds selected targets and omits integration/gates.
+Measured with targets already built: `make check` units-only (no changed paths) 0.06–0.13 s; `make check` with shared changes (all native scenarios) ~2.3–2.5 s; `make test` (units + all native scenarios) ~2.2 s; `make test-all` ~19 s (integration and gates after direct metadata, native style and parallel gate workers; down from ~22 s); `make test-platforms` ~10 s warm and ~18 s with full export rebuilds. `bin/style_check` runs in ~0.18 s versus ~3.6 s for the Python reference (`gate:style` 0.2–0.25 s); parallel cross-target workers run in ~1.9 s standalone (`gate:cross` ~3.7 s under full suite load), and clang direct checks ~0.5 s standalone. `make check` prints the selected groups and reason, rebuilds selected targets and omits integration/gates. Remaining work is tracked in [TEST_SPEEDUP_PLAN.md](TEST_SPEEDUP_PLAN.md).
 
 ### PCM fixtures (Linux, native preset)
 
