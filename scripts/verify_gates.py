@@ -366,7 +366,7 @@ def gate_perf(budget_scale):
     return failures, checks
 
 
-def gate_clang():
+def gate_clang(jobs=1):
     failures = []
     checks = []
     # Run 1 async-clang check on apps/demo to verify Host jit_start_bg_clang IPC.
@@ -414,7 +414,8 @@ def gate_clang():
                 continue
             direct_targets.append((f"{prefix}/{pdir.name}", pdir, app_c))
 
-    for label, pdir, app_c in direct_targets:
+    def check_direct(target):
+        label, pdir, app_c = target
         proc = subprocess.run(
             [
                 "clang", "-fsyntax-only", "-Wall", "-Wextra",
@@ -428,10 +429,14 @@ def gate_clang():
             text=True,
         )
         diag_lines = [l for l in proc.stderr.splitlines() if l.strip()]
-        if proc.returncode != 0 or any("warning:" in l or "error:" in l for l in diag_lines):
-            failures.append((label, f"clang exited {proc.returncode} ({len(diag_lines)} diag lines)", diag_lines[:12]))
-        else:
-            checks.append(f"{label} (errors=0, warnings=0)")
+        return label, proc.returncode, diag_lines
+
+    with ThreadPoolExecutor(max_workers=min(jobs, len(direct_targets) or 1)) as pool:
+        for label, code, lines in pool.map(check_direct, direct_targets):
+            if code or any("warning:" in line or "error:" in line for line in lines):
+                failures.append((label, f"clang exited {code} ({len(lines)} diag lines)", lines[:12]))
+            else:
+                checks.append(f"{label} (errors=0, warnings=0)")
     return failures, checks
 
 
@@ -637,13 +642,13 @@ def main():
 
     # Run non-perf gates in parallel; keep `perf` isolated so Spall budgets run on idle cores.
     parallel_gates = [g for g in selected if g != "perf"]
-    layout_jobs = jobs if len(parallel_gates) == 1 else 1
+    inner_jobs = jobs if len(parallel_gates) == 1 else 1
 
     runners = {
-        "layout": lambda: gate_layout(layout_jobs),
+        "layout": lambda: gate_layout(inner_jobs),
         "stale": gate_stale_frames,
         "perf": lambda: gate_perf(args.budget_scale),
-        "clang": gate_clang,
+        "clang": lambda: gate_clang(inner_jobs),
         "contracts": lambda: gate_contracts(args.repo, args.skip_redirects),
         "style": gate_style,
         "cross": gate_cross,
