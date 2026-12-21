@@ -56,12 +56,19 @@ build-tests: $(NATIVE_DIR)/build.ninja
 
 # Standalone exports (read services/targets/version from apps/$(APP)/app.conf)
 export:
-	cmake --preset $(NATIVE_PRESET) $(EXPORT_CMAKE_ARGS)
-	cmake --build $(NATIVE_DIR) --target app_$(APP)
+	@cmake --preset $(NATIVE_PRESET) $(EXPORT_CMAKE_ARGS) >/dev/null
+	@cmake --build $(NATIVE_DIR) --target app_$(APP)
 
 export-win:
-	cmake --preset win64 $(EXPORT_CMAKE_ARGS)
-	cmake --build $(WIN64_DIR) --target app_$(APP)
+	@cmake --preset win64 $(EXPORT_CMAKE_ARGS) >/dev/null
+	@cmake --build $(WIN64_DIR) --target app_$(APP)
+
+.PHONY: install-local smoke-win
+install-local: export
+	@scripts/install_local.sh '$(APP)'
+
+smoke-win: export-win
+	@scripts/smoke_win.sh '$(APP)'
 
 wasm:
 	cmake --preset wasm32

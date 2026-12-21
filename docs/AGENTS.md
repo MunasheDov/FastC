@@ -7,6 +7,11 @@ FastC runs editable C apps (`apps/<name>/app.c` + `app_state.h`) inside an isola
 **Before implementing a feature or adding a helper**, search the live symbol index: `python3 scripts/reuse.py apps/musicplayer picker list scroll` (replace scope and capability words; shared `include/` is always searched). Inspect the closest implementation and a caller. Reuse or extend the owner when behavior matches; if not, explain the difference briefly. Name new helpers for their operation, not their first caller. This lexical lookup misses macros and unusual declarations; also search call sites on a miss.
 
 ## 1. Build & Test (CMake + Ninja + CTest; thin `Makefile` shim)
+
+- [Standalone lifecycle and hook checklist](STANDALONE_RUNTIME.md). `make test-musicplayer` refreshes export and fixtures. For focused runs after building: `ctest --preset native --no-tests=error -R '^test-musicplayer-media$'` or `bin/fc_scenarios --id musicplayer.import`.
+- `dump undo` inspects [media snapshot identities and grouping](../apps/musicplayer/README.md). Never validate by opening windows on the user's desktop without explicit permission.
+- `make smoke-win APP=musicplayer` builds and probes startup and single-instance forwarding in a disposable Wine prefix. Use prefix storage, not a LOCALAPPDATA override; convert Unix paths via `winepath -w` in that prefix (typically `Z:\\...`).
+- Only when requested: `make install-local APP=musicplayer` replaces the executable, icon and desktop entry under `~/.local` via same-directory renames; use `PREFIX` to stage elsewhere. It does not migrate or remove state.
 ```bash
 make fastc                          # or: cmake --preset native && cmake --build build/native --target fastc
 make test-all                       # full parallel suite + test_timings.tsv

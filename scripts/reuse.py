@@ -41,8 +41,10 @@ if __name__ == '__main__':
     ap.add_argument('terms', nargs='+')
     args = ap.parse_args()
     scope = (ROOT / args.scope).resolve()
+    if scope.is_file():
+        scope = scope.parent
     if not scope.is_relative_to(ROOT) or not scope.is_dir():
-        ap.error('expected an existing project directory')
+        ap.error('expected a project directory or file, e.g. host/media_scan.c track')
     terms = sorted(set(re.findall('[a-z0-9]+', ' '.join(args.terms).lower())))
     hits = sorted(lookup(ROOT, terms, scope.relative_to(ROOT).as_posix()))
     for _, _, path, line, sig in hits[:10]:

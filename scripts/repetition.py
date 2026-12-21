@@ -240,6 +240,8 @@ def check(root, base):
 
     detect(files, advise)
     for (path, line), (n, peer, other, kind) in sorted(warnings.items())[:MAX_WARNINGS]:
+        if {path, peer} == {'host/os_linux.c', 'host/os_win32.c'}:
+            kind += ' platform-mirror'
         print(f'{path}:{line}: warning: new {kind} repetition ({n} tokens) with {peer}:{other}')
     partial = any(s.partial for s in files.values())
     print(f'repetition: {len(warnings)} warnings (showing up to {MAX_WARNINGS})' +
