@@ -4,6 +4,10 @@
 
 ---
 
+**Historical snapshot, not current CI status.** The findings, failure rates and recommendations below describe `9e5c7e3`. They are not a fresh verification of the current tree.
+
+**Perf gate follow-up:** A checkout run showed a 16.75 ms maximum but only 2.95 ms steady for `tm_rebuild_layout`. Switching projects during profiling produced a 10.95 ms steady failure: a second cold layout can count as steady. This does not establish the cause of every reported ~15 ms spike. `python3 scripts/verify_gates.py --only perf` now seeds the recent project before launching the measured process, verifies a complete 605-node tree (576 varied C files plus the real stb header and directories), then exercises the same toggles, tab and source selection. This isolates layout from checkout growth and Git activity; it does not measure repository switching or Git workloads. The full measured startup remains in the trace. `prof_dump` still reports the overall maximum and enforces 8 ms on the maximum after the first layout, without retries or trimming.
+
 ## Executive Summary
 
 FastC already has unusually strong foundations for a C desktop project—split-mode crash isolation, deterministic headless stepping, layout audits, and Ed25519-signed delta updates—but the audit uncovered a sharp **effort-to-assurance mismatch**:

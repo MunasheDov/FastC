@@ -158,8 +158,9 @@ def wait_managerc_ready(session, timeout=8.0):
         session.ok("step 1")
         tree = session.ok("project tree")
         if "scanning=0" in tree:
-            return
+            return tree
         time.sleep(0.03)
+    raise TimeoutError("ManagerC project scan did not finish")
 
 
 def _layout_small_app(app_name):
@@ -289,14 +290,39 @@ def gate_perf(budget_scale):
     checks = []
     with tempfile.TemporaryDirectory(prefix="fastc-gate-prof-") as td:
         trace_path = Path(td) / "managerc.spall"
+        # Keep build products, local history and the growing trace out of the scan.
+        project = Path(td) / "project"
+        source = Path("third_party/stb/stb_truetype.h")
+        (project / source.parent).mkdir(parents=True)
+        shutil.copyfile(ROOT / source, project / source)
+        for module in range(24):
+            folder = project / "src" / f"module_{module:02}"
+            folder.mkdir(parents=True)
+            for unit in range(24):
+                lines = 8 + (module * 13 + unit * 37) % 192
+                (folder / f"unit_{unit:02}.c").write_text("".join(
+                    f"int value_{module}_{unit}_{i}(void) {{ return {i}; }}\n" for i in range(lines)
+                ))
+        # Seed ManagerC's recent project via its own store. Switching roots in
+        # the trace would charge a second cold tree to the steady budget.
+        seed = HeadlessSession("apps/managerc", work_dir=td, env={"FASTC_NO_PROF": "1", "FASTC_NO_CLANG": "1"})
+        try:
+            seed.ok(f"project open {project}")
+        finally:
+            seed.close()
         s = HeadlessSession(
             "apps/managerc",
+            work_dir=td,
             size="1280x800",
             env={"FASTC_PROF_PATH": str(trace_path), "FASTC_NO_PROF": "0", "FASTC_NO_CLANG": "1"},
         )
         try:
-            wait_managerc_ready(s)
-            # Warm treemap stepping + large 256 KiB source file click + tokenize + index.
+            tree = wait_managerc_ready(s)
+            if f"root={project.resolve()}" not in s.ok("project status").splitlines():
+                raise RuntimeError("ManagerC did not restore perf fixture")
+            if "tree_count=605 truncated=0" not in tree:
+                raise RuntimeError(f"incomplete perf fixture: {tree}")
+            checks.append(f"perf:fixture {tree.splitlines()[0]}")
             s.ok("step 5")
             s.ok("input click-widget wrappers_toggle")
             s.ok("step 3")
@@ -304,7 +330,7 @@ def gate_perf(budget_scale):
             s.ok("step 3")
             s.ok("input click-widget p0_new_tab")
             s.ok("step 2")
-            s.ok("project select third_party/stb/stb_truetype.h")
+            s.ok(f"project select {source.as_posix()}")
             s.ok("step 3")
         finally:
             s.close()
