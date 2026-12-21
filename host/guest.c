@@ -532,7 +532,7 @@ enum {
     PROJECT_SWAP_META = 1u,
     PROJECT_SWAP_TREE = 2u,
     PROJECT_META_POOL_SLOTS = 256u,
-    PROJECT_TREE_POOL_SLOTS = 32u,
+    PROJECT_TREE_POOL_SLOTS = 128u,
     PROJECT_FD_MARKER = 'P',
 };
 
@@ -770,6 +770,22 @@ static void bind_version(ProjectVersion **slot, ProjectVersion *version) {
     }
     *slot = version;
     if (slot == &projects.cursor && version) host_sync_view_map(version);
+}
+
+static void project_ring_clear(void) {
+    for (int i = 0; i < INPUT_HISTORY_MAX; ++i) {
+        bind_version(&projects.ring[i].version, NULL);
+        projects.ring[i].tick = 0;
+    }
+}
+
+static void project_ring_release_through(u64 tick) {
+    for (int i = 0; i < INPUT_HISTORY_MAX; ++i) {
+        if (projects.ring[i].version && projects.ring[i].tick <= tick) {
+            bind_version(&projects.ring[i].version, NULL);
+            projects.ring[i].tick = 0;
+        }
+    }
 }
 
 const ProjectView *host_project_view(void) {
@@ -2208,7 +2224,9 @@ void host_supervisor_note_frame(const FrameInput *in) {
     if (projects.initial) {
         int slot = g_rt.sup.history_head;
         projects.ring[slot].tick = g_rt.sup.history_total + 1;
-        bind_version(&projects.ring[slot].version, latest_version());
+        ProjectVersion *version = latest_version();
+        if (!version) version = projects.latest ? projects.latest : projects.cursor;
+        bind_version(&projects.ring[slot].version, version);
     }
 #endif
     g_rt.sup.history_ring[g_rt.sup.history_head] = *in;
@@ -2347,6 +2365,7 @@ static void host_capture_snapshot(void) {
     g_rt.sup.state_snapshot_len = l;
     g_rt.sup.state_snapshot_frame = g_rt.committed_tick;
     bind_version(&projects.checkpoint, projects.cursor);
+    project_ring_release_through(g_rt.sup.state_snapshot_frame);
     g_rt.sup.frames_since_snapshot = 0;
     fastc_prof_end();
 }
@@ -2939,7 +2958,13 @@ int host_timeline_seek(u64 target) {
 void host_timeline_resume(void) {
     u64 cursor = g_rt.committed_tick, tip = g_rt.sup.history_total;
     int discard = (int)(tip - cursor);
-    g_rt.sup.history_head = (g_rt.sup.history_head + INPUT_HISTORY_MAX - discard) % INPUT_HISTORY_MAX;
+    int start = (g_rt.sup.history_head + INPUT_HISTORY_MAX - discard) % INPUT_HISTORY_MAX;
+    for (int i = 0; i < discard; ++i) {
+        int slot = (start + i) % INPUT_HISTORY_MAX;
+        bind_version(&projects.ring[slot].version, NULL);
+        projects.ring[slot].tick = 0;
+    }
+    g_rt.sup.history_head = start;
     g_rt.sup.history_len -= discard;
     g_rt.sup.history_total = cursor;
     g_rt.sup.timeline_paused = 0;
@@ -3137,7 +3162,7 @@ void host_supervisor_shutdown(void) {
     bind_version(&projects.checkpoint, NULL);
     bind_version(&projects.cursor, NULL);
     bind_version(&projects.latest, NULL);
-    for (int i = 0; i < INPUT_HISTORY_MAX; ++i) bind_version(&projects.ring[i].version, NULL);
+    project_ring_clear();
     if (projects.host_view_map) {
         os_shm_unmap(projects.host_view_map, PROJECT_VIEW_MAP_BYTES);
         projects.host_view_map = NULL;
@@ -3161,6 +3186,7 @@ static void reset_session_input(void) {
     g_rt.sup.history_head = g_rt.sup.history_len = 0;
     g_rt.sup.history_total = g_rt.committed_tick = 0;
     g_rt.sup.timeline_paused = 0;
+    project_ring_clear();
     g_rt.force_redraw = 1;
 }
 
