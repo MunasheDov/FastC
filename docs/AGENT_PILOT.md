@@ -1,4 +1,14 @@
-# FastC pilot 1 — can a bounded worker iterate quickly?
+# FastC agent pilots
+
+## Cold-start verification trial at a360299
+
+[Six results](agent_pilot/cold.csv). Fresh gpt-5.6-luna sessions in parallel local clones (managed worktrees unavailable). No parent conversation, solution hints or follow-up coaching; harness and project instructions still apply. Orders supplied task, clone, preserve coverage/no new Python dependencies, commit locally, report discovery/failed attempts/checks and aim for 24 requests. Harness request totals are not guaranteed to equal tool calls. Peak context is not token spend. Worker benchmarks ran under concurrent load; prior pilots used different tasks, so this cannot establish onboarding causality.
+
+All six committed, four tested the intended workload, one reported the full suite. All three player agents missed fixture prerequisites initially. Four reported missing Git identity (clone setup, not product friction). No worker delivered native migration; the order asked for a small cost reduction, not a port. ManagerC optimized the wrong gate. Selection missed native player scenarios. Tags claimed 17.94→13.72 s but duplicated response parsing; playback halved maximum polls, not measured requests, and slowed down. Core retained PCM without a cap. No unchanged merges. Adapted Clang parallelism to avoid nested pools: isolated 14-check gate at jobs 1/4 alternated 1170/532 and 1149/510 ms. Full runner retains jobs 1 internally.
+
+Next experiment: give matched tasks to old/new onboarding cohorts, preconfigure Git identity, provide one build-and-run target per shard, and require a named workload plus paired timings and a negative coverage check. Record discovery commands directly rather than inferring doc usage from self-reports.
+
+## FastC pilot 1 — can a bounded worker iterate quickly?
 
 [Run rows, in launch order](agent_pilot/runs.csv) · [frozen scenarios](../scripts/agent_pilot.py) · revision 826c53a with verification docs/gates pending. Serial fresh subagents, no parent repairs or trial merges. `qwen4` and `invalid/qwen4` were rejected before dispatch; substituted gpt-5.6-luna with approval. No model size or price assumptions. Earlier Gemini audit in TODO and subagent notes in MUSICPLAYER_AAR are qualitative; test_timings.tsv is not an agent log.
 

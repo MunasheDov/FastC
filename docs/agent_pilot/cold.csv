@@ -1,0 +1,7 @@
+task,worker_seconds,peak_context_k,requests,candidate,worker_check,decision
+tags,270,64,27,14782d7,tags passed,hold duplicate reader and uncontrolled timing
+playback,208,38,25,e70400a,media passed,reject slower and shorter polling window
+core,305,36,26,1f47a3c,full suite passed,reject unbounded PCM retention without clear gain
+project,171,24,27,2b4ef02,cross gate only,reject wrong target and cached exhaustive checks
+gates,131,21,19,bacd12d,clang passed,adapt focused parallel gate only
+selection,185,25,25,f966102,ownership checks only,reject missing native scenarios and gates
