@@ -195,8 +195,8 @@ fastc_register_test(test-repetition
     LABELS unit)
 set_tests_properties(test-repetition PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
 fastc_register_test(test-musicplayer-i18n
-    COMMAND $<TARGET_FILE:gen_i18n> --check --locales-dir apps/musicplayer/locales
-            --out apps/musicplayer/mp_i18n_gen.h --prefix Mp
+    COMMAND $<TARGET_FILE:gen_i18n> --check --csv apps/musicplayer/locales.csv
+            --bin apps/musicplayer/mp_i18n.fcbin --ids apps/musicplayer/mp_i18n_ids.h --prefix Mp
     LABELS unit)
 set_tests_properties(test-musicplayer-i18n PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
 fastc_register_test(test-media-queries COMMAND "$<TARGET_FILE:media-queries-test>" LABELS unit)

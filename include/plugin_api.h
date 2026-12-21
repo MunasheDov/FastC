@@ -9,7 +9,7 @@
 #include "base.h"
 #include "draw_stream.h"
 
-#define PLATFORM_PLUGIN_API_VERSION 1
+#define PLATFORM_PLUGIN_API_VERSION 2
 
 /* Font slot IDs passed to DrawStream and host->measure_text(). */
 enum {
@@ -188,6 +188,8 @@ typedef struct {
     const HostControlAPI *control;
     const MediaAPI *media;
     const UpdaterAPI *updater;
+    /* Read-only app asset bytes (e.g. "mp_i18n.fcbin"); pointer valid for module lifetime. */
+    const void *(*asset_get)(const char *name, usize *out_len);
 } HostAPI;
 
 

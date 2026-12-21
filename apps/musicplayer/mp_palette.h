@@ -207,8 +207,8 @@ internal b32 mp_draw_palette_modal(App *app, AppState *st, const MediaAPI *m, co
         items[n].kind = (u8)UI_PAL_DROPDOWN;
         items[n].enum_val = &st->lang_idx;
         items[n].enum_preview = &st->lang_preview_idx;
-        items[n].enum_options = MP_LOCALE_NAMES;
-        items[n].enum_count = MP_LOCALE_COUNT;
+        items[n].enum_options = mp_i18n_names();
+        items[n].enum_count = mp_i18n_count();
         n++;
     }
     if (n < 48) {
@@ -272,7 +272,7 @@ internal b32 mp_draw_palette_modal(App *app, AppState *st, const MediaAPI *m, co
         st->font_preview_idx = st->font_idx;
         if (m && m->set_font_px) m->set_font_px(MP_FONT_SIZES[Clamp(0, st->font_idx, MP_FONT_COUNT - 1)]);
     } else if (pres.changed_id == MP_PAL_SET_LANG) {
-        i32 next_lang = Clamp(0, st->lang_idx, MP_LOCALE_COUNT - 1);
+        i32 next_lang = Clamp(0, st->lang_idx, mp_i18n_count() - 1);
         if (next_lang != prev_pal_lang) {
             st->lang_idx = prev_pal_lang;
             undo_push(app, &st->lang_idx, sizeof(st->lang_idx));
@@ -281,7 +281,7 @@ internal b32 mp_draw_palette_modal(App *app, AppState *st, const MediaAPI *m, co
         }
         st->last_lang_idx = next_lang;
         st->lang_preview_idx = next_lang;
-        if (m && m->set_lang) m->set_lang(MP_LOCALES[next_lang].code);
+        if (m && m->set_lang) m->set_lang(mp_i18n_code(next_lang));
     } else if (pres.changed_id == MP_PAL_SET_PROFILE) {
         mp_dispatch_action(app, st, m, v, MP_ACT_COL_PROFILE, prof_val, env);
     }

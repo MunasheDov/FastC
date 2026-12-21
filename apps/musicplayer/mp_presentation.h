@@ -1,5 +1,5 @@
 internal i32 mp_live_lang(const AppState *st) {
-    return Clamp(0, st ? st->lang_preview_idx : 0, MP_LOCALE_COUNT - 1);
+    return Clamp(0, st ? st->lang_preview_idx : 0, mp_i18n_count() - 1);
 }
 
 internal const char *mp_t(const AppState *st, MpStrId id) {

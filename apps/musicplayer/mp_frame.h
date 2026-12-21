@@ -331,10 +331,10 @@ static b32 mp_begin_frame(App *app, AppState *st, MpFrame *f) {
 
     /* Persist committed language changes (including Ctrl+Z / Ctrl+Y undo). */
     if (st->lang_idx != st->last_lang_idx) {
-        st->lang_idx = Clamp(0, st->lang_idx, MP_LOCALE_COUNT - 1);
+        st->lang_idx = Clamp(0, st->lang_idx, mp_i18n_count() - 1);
         st->last_lang_idx = st->lang_idx;
         st->lang_preview_idx = st->lang_idx;
-        if (f->m->set_lang) f->m->set_lang(MP_LOCALES[st->lang_idx].code);
+        if (f->m->set_lang) f->m->set_lang(mp_i18n_code(st->lang_idx));
     }
 
     /* Persist committed font size changes (including Ctrl+Z / Ctrl+Y undo) and apply live preview size. */

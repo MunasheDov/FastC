@@ -313,6 +313,7 @@ b32         host_poll_drag_hover(b32 *out_active, b32 *out_paths_changed,
 void        host_note_window_focus(void);
 int         host_take_window_focus(void);
 void  jit_shutdown_all(void);
+void  jit_asset_cache_clear(void);
 
 /* ---- ui.c widget inspection (live layout queries for agents/tests) ---- */
 int   fastc_ui_duplicate_count(const App *a);

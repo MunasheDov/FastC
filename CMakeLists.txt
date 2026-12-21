@@ -1,5 +1,6 @@
 cmake_minimum_required(VERSION 3.20)
 project(FastC LANGUAGES C)
+enable_language(ASM)
 
 file(GLOB FC_SHARED_UI CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/host/ui/*.c")
 

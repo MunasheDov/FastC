@@ -10,7 +10,7 @@
 #include "oklab.h"
 #include "fastc_keymap.h"
 #include "app_state.h"
-#include "mp_i18n_gen.h"
+#include "mp_i18n.h"
 
 #include "mp_presentation.h"
 #include "mp_overlays.h"
@@ -24,6 +24,7 @@
 #include "mp_options.h"
 
 void setup(App *app, AppState *st) {
+    mp_i18n_bind(app);
     app->window.title = "Music Player";
     app->window.size = (Vec2){ 1200.0f, 760.0f };
     app->text.size = 14.0f;
@@ -93,6 +94,7 @@ void setup(App *app, AppState *st) {
 #include "mp_frame_end.h"
 
 void draw(App *app, AppState *st) {
+    mp_i18n_bind(app);
     MpFrame frame = {0};
     if (!mp_begin_frame(app, st, &frame)) return;
     mp_draw_library(app, st, &frame);

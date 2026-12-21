@@ -21,6 +21,7 @@
 #endif
 #include "os.h"
 #include "instance.h"
+#include "fc_icon.h"
 
 /* Backend + prefill share PlatformRuntime (host/host_internal.h). */
 PlatformRuntime g_rt;
@@ -71,6 +72,16 @@ static b32 forwarded_pending_set(ForwardPending *pending, const InstanceRequest 
     pending->scan_base = scan_base;
     pending->active = pending->count > 0;
     return 1;
+}
+
+static const void *export_asset_get(const char *name, usize *out_len) {
+    if (out_len) *out_len = 0;
+    if (!name) return NULL;
+    if (cstr_eq(name, "mp_i18n.fcbin") && g_fastc_app_meta.i18n_blob) {
+        if (out_len) *out_len = g_fastc_app_meta.i18n_blob_len;
+        return g_fastc_app_meta.i18n_blob;
+    }
+    return NULL;
 }
 
 #ifndef _WIN32
@@ -369,8 +380,9 @@ int main(int argc, char **argv) {
         goto cleanup;
     }
     backend_ready = 1;
-    if (meta->icon_argb && meta->icon_w > 0 && meta->icon_h > 0) {
-        backend_set_window_icon(meta->icon_argb, meta->icon_w, meta->icon_h);
+    FcIcon export_icon;
+    if (fc_icon_decode(meta->icon_blob, meta->icon_blob_len, &export_icon)) {
+        backend_set_window_icon(export_icon.argb, export_icon.w, export_icon.h);
     }
 
     HostAPI host;
@@ -382,6 +394,7 @@ int main(int argc, char **argv) {
     host.audio_push = host_audio_push;
     host.audio_tone = host_audio_tone;
     host.audio_stats = host_audio_stats;
+    host.asset_get = export_asset_get;
     if (meta->media_init && meta->media_api) {
         meta->media_init(headless);
         media_ready = 1;

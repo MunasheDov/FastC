@@ -71,3 +71,20 @@ make export-win APP=musicplayer
 # Run inside the FastC host
 ./bin/fastc --app apps/musicplayer
 ```
+
+## Localization and assets
+
+`locales.csv` is the spreadsheet-friendly translation matrix (first row is
+`key,<locale>...`, second row `@lang_name`). `bin/gen_i18n --csv
+apps/musicplayer/locales.csv --bin apps/musicplayer/mp_i18n.fcbin --ids
+apps/musicplayer/mp_i18n_ids.h --prefix Mp` regenerates the packed FCI1 catalog
+and the enum-only ID header; add `--check` to verify they are up to date (CTest
+`test-musicplayer-i18n` does this). `mp_i18n.h` is the handwritten thin lookup
+wrapper over `include/fc_i18n.h`; it reads bytes through the HostAPI asset
+service, so app source contains no generated string tables.
+
+`icon.ico` is the canonical Windows resource icon (`icon.rc` embeds it).
+`icon_rgba.bin` is the packed ICN1 ARGB blob for X11/FreeBSD. Standalone
+exports embed these binary files with generated `.S` `.incbin` shims and the
+handwritten `include/fc_icon.h` decoder; the editable Guest reads
+`mp_i18n.fcbin` from the app directory through HostAPI `asset_get`.

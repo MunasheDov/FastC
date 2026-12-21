@@ -1,0 +1,342 @@
+key,en,ja
+@lang_name,English,日本語
+APP_TITLE,Music Player,ミュージックプレーヤー
+TITLE_PAUSED_PREFIX,[Paused] ,[一時停止] 
+OFFLINE_MSG,Media service unavailable in this runtime.,この環境ではメディアサービスを利用できません。
+LIB_TITLE,Music,ライブラリ
+LIB_SCANNING,scanning...,読み込み中...
+LIB_MISSING_SUFFIX,missing,件が見つかりません
+BADGE_LIBRARY,LIBRARY,ライブラリ
+BADGE_PLAYLIST,PLAYLIST,プレイリスト
+PL_TITLE,Playlist,プレイリスト
+PL_EMPTY_HINT,Click → or drag songs/folders here,→ をクリック、または曲・フォルダをここへドロップ
+LIB_EMPTY_HINT,  No audio files found. Open a folder (Ctrl+O).,  音声ファイルが見つかりません。フォルダを開いてください (Ctrl+O)。
+LIB_SCAN_EMPTY_HINT,  Scanning music directory...,  音楽フォルダをスキャン中...
+LIB_ALL_HIDDEN_HDR,All columns hidden — click or right-click to show,すべての列が非表示 — クリックまたは右クリックで表示
+LIB_ALL_HIDDEN_MSG,  All columns hidden. Click the header or choose a column profile to show tracks.,  すべての列が非表示です。見出しをクリックするか表示列プリセットを選んでください。
+BTN_CLEAR,Clear,クリア
+BTN_RESCAN,Rescan,再スキャン
+BTN_REMOVE_MISSING,Remove Missing,欠損曲を削除
+MISSING_TAG,missing,不明
+COL_TRACK,Track,トラック
+NOTICE_MISSING_ONE,%u song not found at expected path,%u 曲が見つかりません
+NOTICE_MISSING_MANY,%u songs not found at expected path,%u 曲が見つかりません
+COL_FILENAME,Filename,ファイル名
+COL_NAME,Name,曲名
+COL_TITLE,Title,タイトル
+COL_ARTIST,Artist,アーティスト
+COL_ARTIST_AUTHOR,Artist / Author,アーティスト / 作者
+COL_ALBUM,Album,アルバム
+COL_GENRE,Genre,ジャンル
+COL_YEAR,Year,年
+COL_LENGTH,Length,時間
+COL_DATE,Date,日付
+COL_ADDED,Added,追加日
+COL_MODIFIED,Modified,更新日
+COL_TAG_FALLBACK,Tag,タグ
+COL_MENU_DATE_SHOWS,Date shows: %s,日付の表示: %s
+COL_MENU_CUSTOM_TAGS,Custom Tags,カスタムタグ
+PROF_MINIMAL,Minimal,シンプル
+PROF_ARTIST,Artist,アーティスト
+PROF_ALBUM,Album,アルバム
+PROF_FULL,Full Tags,すべて表示
+PROF_CUSTOM,Custom,カスタム
+THEME_SLATE_DARK,Slate Dark,スレートダーク
+THEME_PAPER_LIGHT,Paper Light,ペーパーライト
+THEME_MIDNIGHT,Midnight,ミッドナイト
+THEME_HIGH_CONTRAST,High Contrast,ハイコントラスト
+REPEAT_OFF,Off,オフ
+REPEAT_ALL,Repeat All,全曲リピート
+REPEAT_ONE,Repeat One,1曲リピート
+BTN_CLEAR_CROP,Clear Crop,トリム解除
+BTN_NORM,Norm,正規化
+TIP_TO_START,Previous / Restart  (Shift+P),前の曲へ / 先頭から再生  (Shift+P)
+TIP_BACK5,Seek Backward 5s  (Left · J for -10s),5秒戻る  (← · J で -10秒)
+TIP_PLAY_PAUSE,Play / Pause (Space / K),再生 / 一時停止 (Space / K)
+TIP_FWD5,Seek Forward 5s  (Right · L for +10s),5秒進む  (→ · L で +10秒)
+TIP_TO_END,Next Track  (Shift+N),次の曲へ  (Shift+N)
+TIP_LOOP,Repeat mode,リピートモード切替
+TIP_LOOP_OFF,Repeat: Off  (R),リピート: オフ  (R)
+TIP_LOOP_ALL,Repeat: All  (R),リピート: 全曲  (R)
+TIP_LOOP_ONE,Repeat: One  (R),リピート: 1曲  (R)
+TIP_SHUFFLE,Shuffle playback,シャッフル再生
+TIP_SHUFFLE_ON,Shuffle: On  (S),シャッフル: オン  (S)
+TIP_SHUFFLE_OFF,Shuffle: Off  (S),シャッフル: オフ  (S)
+TIP_NORM,Loudness normalization,ラウドネス正規化
+TIP_NORM_ON,Loudness Normalize: On\nReplayGain-style level matching across tracks,ラウドネス正規化: オン\n曲ごとの音量差を ReplayGain 方式で自動調整します
+TIP_NORM_OFF,Loudness Normalize: Off\nReplayGain-style level matching across tracks,ラウドネス正規化: オフ\n曲ごとの音量差を ReplayGain 方式で自動調整します
+TIP_MUTE,Mute / Unmute  (M),ミュート切替  (M)
+TIP_THEME,Theme  (hover to preview),テーマ  (ホバーでプレビュー)
+TIP_FONT,Font size  (hover to preview),文字サイズ  (ホバーでプレビュー)
+TIP_LANG,Language  (hover to preview),表示言語  (ホバーでプレビュー)
+TIP_OPEN_FOLDER,"Open Music Folder  (Ctrl+O)\nDrop a folder on Library to switch, or on Playlist to add\nCurrent: %s",音楽フォルダを開く  (Ctrl+O)\nライブラリへドロップで切替、プレイリストへドロップで追加\n現在: %s
+NONE_PAREN,(none),(未選択)
+TIP_PALETTE,"Command Palette  (Ctrl+P)\nActions, settings, and shortcuts",コマンドパレット  (Ctrl+P)\n操作・設定・ショートカットを検索
+TIP_HELP,Quick Guide & Shortcuts  (F1 or ?),クイックガイド & ショートカット  (F1 / ?)
+TIP_OPTIONS,"Options  (Theme, font size, language, playback & MIDI)",オプション  (テーマ・文字サイズ・言語・再生・MIDI)
+MODAL_OPT_TITLE,Options,オプション
+OPT_THEME_LBL,Theme,テーマ
+OPT_FONT_LBL,Font Size,文字サイズ
+OPT_LANG_LBL,Language,表示言語
+OPT_NORM_CB,Loudness Normalize (ReplayGain-style),ラウドネス正規化 (ReplayGain 方式)
+OPT_AUTOPLAY_CB,Auto-Play on Launch,起動時に自動再生
+OPT_SEEK_BTNS_CB,Show -5s / +5s Seek Buttons,-5s / +5s シークボタンを表示
+OPT_MIDI_BTN,MIDI SoundFonts / Synth Settings...,MIDI サウンドフォント / 音源設定...
+CMD_OPEN_OPTIONS,Options...,オプション...
+TIP_FILTER,"Filter Tracks  (/ or Ctrl+F)\nSearch filename or tags: artist:""joe hisaishi"", album:, title:, genre:, year:2000-2009, missing:artist, -negate, or custom key:value","曲を検索  (/ または Ctrl+F)\nファイル名やタグで検索: artist:""久石譲"", album:, title:, genre:, year:2000-2009, missing:artist, -除外, カスタム key:値"
+TIP_CLEAR_FILTER,Clear Filter,検索をクリア
+TIP_COL_PROFILE,Column Profile\nHover to preview live · Click to apply · Right-click column headers to customize,表示列プリセット\nホバーでライブプレビュー · クリックで適用 · 列見出し右クリックで個別設定
+TIP_COL_EMPTY,Click or right-click to choose visible columns,クリックまたは右クリックで表示する列を選択
+TIP_COL_RESIZE,Drag to resize column,ドラッグして列幅を調整
+TIP_COL_SORT,Sort by %s\nRight-click to choose columns,%s で並べ替え\n右クリックで表示列を選択
+TIP_COL_TAG_NAME,"Tag-based Name (Title tag, falls back to Filename)",タグ基準の曲名 (Title タグ、未設定時はファイル名)
+TIP_TRANSFER_GUTTER,Transfer Gutter\nClick or drag down (or Shift+Click/Drag rows) to add tracks to Playlist,追加ガター\nクリックまたは下へドラッグ (または Shift+クリック/ドラッグ) でプレイリストに追加
+TIP_EXT_REMOVE,Remove added song from library (file on disk is kept)\nCtrl+Z to undo,追加した曲をライブラリから削除 (ディスク上のファイルは残ります)\nCtrl+Z で元に戻す
+TIP_ROW_MISSING_DISK,File not found on disk,ディスク上にファイルが見つかりません
+TIP_ROW_IN_PLAYLIST,In Playlist,プレイリストに追加済み
+TIP_ROW_ADD_PL,Add to Playlist\nClick or drag down to paint multiple tracks,プレイリストに追加\nクリックまたは下へドラッグして複数曲を連続追加
+TIP_PL_HEADER,Playlist\nDrop a folder or audio files here to add them directly,プレイリスト\nフォルダや音声ファイルをここへドロップして直接追加
+TIP_PL_CLEAR,Clear Playlist\nRemove all tracks (Ctrl+Z to undo),プレイリストをクリア\nすべての曲を削除 (Ctrl+Z で元に戻す)
+TIP_PL_RM_GUTTER,Remove Gutter\nClick or drag down (or Shift+Click/Drag rows) to remove tracks,削除ガター\nクリックまたは下へドラッグ (または Shift+クリック/ドラッグ) で曲を削除
+TIP_PL_COL_RESIZE,Drag to resize Track / Length columns,ドラッグしてトラック / 時間列の幅を調整
+TIP_PL_ROW_RM,Remove from Playlist\nClick or drag down to paint-remove multiple tracks,プレイリストから削除\nクリックまたは下へドラッグして複数曲を連続削除
+TIP_NOTICE_RESCAN,Rescan music folder to re-check files on disk,音楽フォルダを再スキャンしてディスク上のファイルを確認
+TIP_NOTICE_PRUNE,Remove missing entries from Library and Playlist,見つからない曲をライブラリとプレイリストから削除
+TIP_UPD_PILL,"Music Player v%s — Software Update\nClick to view release notes, download, or apply",ミュージックプレーヤー v%s — ソフトウェアアップデート\nクリックしてリリースノート確認・ダウンロード・適用
+TIP_VER_BTN,Music Player v%s\nClick to open Software Updates & Settings,ミュージックプレーヤー v%s\nクリックしてソフトウェアアップデートと設定を開く
+PILL_UPD_RESTART,Restart v%s,再起動 v%s
+PILL_UPD_DOWNLOADING,Updating %d%%,更新中 %d%%
+PILL_UPD_READY,v%s ready,v%s あり
+PILL_UPD_ROLLED_BACK,Rolled back,ロールバック済
+TIP_TRACK_MISSING_HDR,File not found\nExpected: ,ファイルが見つかりません\n想定パス: 
+TIP_TRACK_ARTIST,Artist: ,アーティスト: 
+TIP_TRACK_ALBUM,Album: ,アルバム: 
+TIP_TRACK_YEAR,Year: %u,年: %u
+TIP_TRACK_GENRE,Genre: ,ジャンル: 
+TIP_TRACK_CROP,\nCrop: ,\nトリム: 
+TIP_TRACK_EXTERNAL,\nAdded externally · click × or press Delete to remove,\n外部から追加済み · × をクリックまたは Delete キーで削除
+WAVE_ANALYZING,Analyzing audio strength...,音量を解析中...
+WAVE_CROP_RANGE,In %s · Out %s · %s,開始 %s · 終了 %s · %s
+WAVE_FULL_TRACK,Full track · %s,全編 · %s
+PAL_TITLE,Command Palette,コマンドパレット
+PAL_TIP_HIST_BACK,Previous in history (Alt+Left / Mouse Back),前の履歴へ (Alt+← / マウス戻る)
+PAL_TIP_HIST_FWD,Next in history (Alt+Right / Mouse Forward),次の履歴へ (Alt+→ / マウス進む)
+PAL_EMPTY,No commands,コマンドがありません
+PAL_NO_MATCH,No matching commands,一致するコマンドがありません
+CMD_OPEN_FOLDER,Open Music Folder...,音楽フォルダを開く...
+CMD_RESCAN,Rescan Music Folder,音楽フォルダを再スキャン
+CMD_FOCUS_FILTER,Filter Tracks,曲を検索
+CMD_PLAY_PAUSE,Play / Pause,再生 / 一時停止
+CMD_SEEK_BACK10,Seek Backward 10s,10秒戻る
+CMD_SEEK_FWD10,Seek Forward 10s,10秒進む
+CMD_SEEK_BACK5,Seek Backward 5s,5秒戻る
+CMD_SEEK_FWD5,Seek Forward 5s,5秒進む
+CMD_JUMP_START,Jump to Track Start (0%),曲の先頭へ移動 (0%)
+CMD_NEXT_TRACK,Next Track,次の曲へ
+CMD_PREV_TRACK,Previous / Restart Track,前の曲へ / 先頭から再生
+CMD_CROP_IN,Set Crop Start (In),トリム開始位置を設定 (In)
+CMD_CROP_OUT,Set Crop End (Out),トリム終了位置を設定 (Out)
+CMD_CROP_AUTO,Auto-Crop Deadspace,無音部分を自動トリム
+CMD_CROP_CLEAR,Clear Song Crop,曲のトリムを解除
+CMD_PL_CLEAR,Clear Playlist,プレイリストをクリア
+CMD_PRUNE_MISSING,Remove Missing Tracks,見つからない曲を削除
+CMD_SORT_ADDED,Sort by Recently Added,追加日順で並べ替え
+CMD_SORT_MOD,Sort by Modified Date,更新日順で並べ替え
+CMD_SORT_NAME,Sort by Filename,ファイル名順で並べ替え
+CMD_SORT_TAG_NAME,Sort by Name (Tag),曲名 (タグ) 順で並べ替え
+CMD_SORT_LEN,Sort by Length,再生時間順で並べ替え
+CMD_SORT_ARTIST,Sort by Artist / Author,アーティスト順で並べ替え
+CMD_SORT_ALBUM,Sort by Album,アルバム順で並べ替え
+CMD_SORT_TITLE,Sort by Title,タイトル順で並べ替え
+CMD_SORT_GENRE,Sort by Genre,ジャンル順で並べ替え
+CMD_SORT_YEAR,Sort by Year,年順で並べ替え
+CMD_OPEN_SOUNDFONTS,MIDI SoundFonts / Synth Settings...,MIDI サウンドフォント / 音源設定...
+CMD_ADD_SOUNDFONT,Add MIDI SoundFont File (.sf2 / .sf3)...,MIDI サウンドフォントを追加 (.sf2 / .sf3)...
+CMD_OPEN_HELP,Quick Guide & Shortcuts,クイックガイド & ショートカット
+CMD_OPEN_UPDATER,Check for Updates / Settings,アップデートの確認 / 設定
+SET_VOLUME,Setting: Volume,設定: 音量
+SET_MUTE,Setting: Mute Audio,設定: ミュート
+SET_SHUFFLE,Setting: Shuffle Playback,設定: シャッフル再生
+SET_REPEAT,Setting: Repeat Mode,設定: リピートモード
+SET_NORM,Setting: Loudness Normalize,設定: ラウドネス正規化
+SET_AUTOPLAY,Setting: Auto-Play on Launch,設定: 起動時に自動再生
+SET_SEEK_BTNS,Setting: Show -5s / +5s Buttons,設定: -5s / +5s ボタンを表示
+SET_THEME,Setting: Theme,設定: テーマ
+SET_FONT,Setting: Font Size,設定: 文字サイズ
+SET_PROFILE,Setting: Column Profile,設定: 表示列プリセット
+SET_LANG,Setting: Language,設定: 表示言語
+CAT_AUDIO,Audio,音声
+CAT_PLAYBACK,Playback,再生
+CAT_APPEARANCE,Appearance,外観
+CAT_COLUMNS,Columns,表示列
+BTN_DONE,Done,完了
+BTN_CLOSE,Close,閉じる
+BTN_CANCEL,Cancel,キャンセル
+BTN_OPEN,Open,開く
+BTN_ADD,Add,追加
+BTN_SAVE,Save,保存
+BTN_UP,Up,上へ
+BTN_BROWSE,Browse...,参照...
+TIP_MODAL_CLOSE,Close (Esc),閉じる (Esc)
+TIP_PARENT_DIR,Go to parent directory,親フォルダへ移動
+TIP_CLOSE_DIALOG,Close dialog  (Esc),ダイアログを閉じる  (Esc)
+MODAL_FOLDER_TITLE,Open Music Folder,音楽フォルダを開く
+MODAL_FOLDER_OPEN_HERE,Open This Folder,このフォルダを開く
+TIP_FOLDER_OPEN,Use this directory as your music library  (Enter),このフォルダを音楽ライブラリとして開く  (Enter)
+MODAL_FOLDER_META,%u audio files  ·  %u subfolders,音声ファイル %u 件  ·  サブフォルダ %u 件
+MODAL_FOLDER_META_1A,%u audio file  ·  %u subfolders,音声ファイル %u 件  ·  サブフォルダ %u 件
+MODAL_FOLDER_META_1S,%u audio files  ·  %u subfolder,音声ファイル %u 件  ·  サブフォルダ %u 件
+MODAL_FOLDER_META_1A1S,%u audio file  ·  %u subfolder,音声ファイル %u 件  ·  サブフォルダ %u 件
+MODAL_FOLDER_MATCH_ONE,%u matching subfolder  (Tab to complete),一致するサブフォルダ %u 件  (Tab で補完)
+MODAL_FOLDER_MATCH_MANY,%u matching subfolders  (Tab to complete),一致するサブフォルダ %u 件  (Tab で補完)
+MODAL_FOLDER_NONE,  No subfolders,  サブフォルダはありません
+SF_SRC_SYSTEM,System,システム
+SF_SRC_MISSING,Missing,欠損
+SF_SRC_ADDED,Added,追加済
+SF_SRC_MUSIC_DIR,Music Dir,音楽フォルダ
+SF_SRC_USER,User,ユーザー
+SF_OPL3_BUILT_IN,OPL3 FM (Built-in),OPL3 FM (内蔵)
+SF_DEFAULT_FMT,Default (%s),デフォルト (%s)
+SF_AUTO_FMT,Auto (%s),自動 (%s)
+SF_MISSING_FMT,%s (missing),%s (不明)
+SF_ADD_OPT,+ Add SoundFont...,+ サウンドフォントを追加...
+SF_SET_DEFAULT,Set Default,デフォルトに設定
+SF_USE_DEFAULT,Use Default,デフォルトを使用
+SF_TIP_OPL3_BODY,OPL3 FM  ·  Built-in  ·  49.7 kHz\nDual-operator Yamaha YMF262 FM synthesis (zero sample RAM),OPL3 FM  ·  内蔵  ·  49.7 kHz\nYamaha YMF262 互換 FM 音源 (サンプル用メモリ不要)
+SF_TIP_PRESET_ONE,  ·  %u preset,  ·  %u プリセット
+SF_TIP_PRESET_MANY,  ·  %u presets,  ·  %u プリセット
+SF_TIP_AUTHOR,\nAuthor: ,\n作者: 
+SF_TIP_NOTES,\nNotes: ,\nメモ: 
+SF_TIP_MISSING_HEAL,\nFile missing — move back or click Rescan to heal,\nファイルが見つかりません — 元の場所へ戻すか「再スキャン」で修復
+SF_TIP_USE_GLOBAL,Use Global Default for this song,この曲にデフォルト音源を使用
+SF_TIP_USE_OPL3_SONG,Click to use built-in OPL3 FM for this song,クリックしてこの曲で内蔵 OPL3 FM 音源を使用
+SF_TIP_USE_SONG,Click to use for this song,クリックしてこの曲で使用
+SF_TIP_BROWSE_ADD,Browse for a .sf2 or .sf3 SoundFont file to add to the library,.sf2 または .sf3 サウンドフォントファイルを参照して追加
+SF_TIP_PICK_HINT,Click to pick for this song · Right-click or Ctrl+P for Global Default,クリックでこの曲の音源を選択 · 右クリックまたは Ctrl+P でデフォルト設定
+SF_TIP_CHOSEN_MISSING,Chosen SoundFont missing — using fallback\n%s,選択したサウンドフォントが見つかりません — フォールバックを使用中\n%s
+SF_TIP_MAKE_DEFAULT,Make this SoundFont the Global Default for all MIDI files,このサウンドフォントを全 MIDI 曲のデフォルトに設定
+SF_TIP_AUTO_HINT,Auto-select highest-priority SoundFont found on this system,システム内で見つかった最優先のサウンドフォントを自動選択
+SF_TIP_SET_OPL3_DEF,Set built-in OPL3 FM synth as Global Default,内蔵 OPL3 FM 音源をデフォルトに設定
+SF_TIP_SET_DEF,Click to set as Global Default,クリックしてデフォルトに設定
+SF_TIP_DEF_DESC,Default synth used for MIDI tracks without a per-song override,個別設定のない MIDI 曲で使用するデフォルト音源
+SF_TIP_USE_ACTIVE_MIDI,Click to use for active MIDI track,クリックして再生中の MIDI 曲で使用
+SF_TIP_FILTER,"Filter SoundFonts by name, bank, author, or path  (Ctrl+F)",名前・バンク・作者・パスでサウンドフォントを検索  (Ctrl+F)
+SF_TIP_FILTER_CLR,Clear SoundFont filter  (Esc),検索をクリア  (Esc)
+SF_TIP_REMOVE,Remove SoundFont from list (file on disk is kept)\nCtrl+Z to undo,一覧からサウンドフォントを削除 (ディスク上のファイルは残ります)\nCtrl+Z で元に戻す
+SF_TIP_RESCAN,Rescan system & user SoundFont directories and heal moved files,システムとユーザーのサウンドフォントフォルダを再スキャンして移動先を修復
+MODAL_SF_TITLE,MIDI SoundFonts,MIDI サウンドフォント
+MODAL_SF_DEFAULT_LBL,Global Default:,デフォルト音源:
+MODAL_SF_TRACK_LBL,This MIDI Track,このMIDI曲の音源
+MODAL_SF_ACTIVE_FMT,Active MIDI: %s  ·  %s%s,再生中 MIDI: %s  ·  %s%s
+MODAL_SF_PER_SONG,Per-song override,曲ごとの個別設定
+MODAL_SF_USING_DEF,Using Global Default,デフォルト音源を使用中
+MODAL_SF_FALLBACK_SUF," (missing, using fallback)", (欠損のためフォールバック中)
+MODAL_SF_HDR_MATCH,Matching SoundFonts (%d of %u)  ·  Ctrl+F to search,一致するサウンドフォント (%d / %u 件)  ·  Ctrl+F で検索
+MODAL_SF_HDR_ALL,SoundFonts (%u)  ·  Ctrl+F to search  ·  Drop .sf2 / .sf3 anytime,サウンドフォント (%u 件)  ·  Ctrl+F で検索  ·  .sf2 / .sf3 のドロップ対応
+MODAL_SF_ADD,Add .sf2 / .sf3...,.sf2 / .sf3 を追加...
+MODAL_SF_EMPTY,No .sf2 / .sf3 files found yet — using built-in OPL3 FM synth.,.sf2 / .sf3 が見つかりません — 内蔵 OPL3 FM 音源を使用します。
+MODAL_SF_NO_MATCH,"No SoundFonts match ""%s"".","""%s"" に一致するサウンドフォントがありません。"
+MODAL_SF_PICKER_TITLE,Add MIDI SoundFont (.sf2 / .sf3),MIDI サウンドフォントを追加 (.sf2 / .sf3)
+MODAL_SF_PICKER_READY,Ready to add SoundFont  (Enter to confirm),サウンドフォントを追加できます  (Enter で確定)
+MODAL_SF_PICKER_ONE,%u SoundFont in folder  ·  Click folder to browse or file to select,フォルダ内のサウンドフォント %u 件  ·  フォルダで移動、ファイルで選択
+MODAL_SF_PICKER_MANY,%u SoundFonts in folder  ·  Click folder to browse or file to select,フォルダ内のサウンドフォント %u 件  ·  フォルダで移動、ファイルで選択
+MODAL_SF_PICKER_NONE,  No subfolders or .sf2/.sf3 files,  サブフォルダや .sf2/.sf3 ファイルはありません
+MODAL_SF_PICKER_SET_DEF,Set as Global Default for all MIDI files,すべての MIDI ファイルのデフォルトに設定
+MODAL_SF_SEARCH,Search:,検索:
+MODAL_UPD_TITLE,Software Updates  (v%s),ソフトウェアアップデート  (v%s)
+MODAL_UPD_NOT_LINKED,Auto-updater is not linked in this build.,このビルドには自動アップデーターが含まれていません。
+MODAL_UPD_ROLLED_BACK,Recovered automatically: rolled back from v%s after startup failure.,自動復旧しました: 起動エラーのため v%s からロールバックしました。
+MODAL_UPD_IDLE_CFG,Click Check Now to check for signed releases.,「今すぐ確認」をクリックして署名済みリリースを確認してください。
+MODAL_UPD_IDLE_UNCFG,Enter a signed manifest URL to check for updates.,アップデートを確認するには署名済みマニフェスト URL を入力してください。
+MODAL_UPD_CHECKING,Checking signed manifest...,署名済みマニフェストを確認中...
+MODAL_UPD_UP_TO_DATE,You are on the latest signed release.,最新の署名済みリリースを使用中です。
+MODAL_UPD_AVAIL,Update v%s available  (%.1f KB %s),アップデート v%s が利用可能です  (%.1f KB %s)
+MODAL_UPD_DL_PROG,Downloading v%s...  %d%%  (%.1f / %.1f KB),v%s をダウンロード中...  %d%%  (%.1f / %.1f KB)
+MODAL_UPD_APPLYING,Verifying Ed25519 + SHA-256 and staging update...,Ed25519 + SHA-256 を検証して適用準備中...
+MODAL_UPD_READY_MSG,v%s verified and staged — restart to apply.,v%s の検証が完了しました — 再起動して適用してください。
+MODAL_UPD_FAILED,Update check failed.,アップデートの確認に失敗しました。
+MODAL_UPD_NOTES,Notes: %s,変更点: %s
+MODAL_UPD_URL_OVR,Custom Update Server Override (leave blank for default GitHub Releases):,カスタム更新サーバー (空欄で標準の GitHub Releases を使用):
+MODAL_UPD_URL_DIRECT,"Update Server Address or URL (paste IP:PORT, hostname, or full URL):",更新サーバーのアドレスまたは URL (IP:PORT、ホスト名、URL):
+MODAL_UPD_TOK_LBL,Personal Access Key (optional; required for private servers):,個人アクセスキー (任意・プライベートサーバー用):
+MODAL_UPD_SRC,Source: %s,取得元: %s
+MODAL_UPD_DEF,Default: %s,標準: %s
+MODAL_UPD_AUTO_CB,Check quietly on startup (at most once every 24h),起動時に静かに確認する (最大 24 時間に 1 回)
+MODAL_UPD_CHECK,Check Now,今すぐ確認
+MODAL_UPD_DOWNLOAD,Download Update,アップデートをダウンロード
+MODAL_UPD_RESTART,Restart & Apply,再起動して適用
+DROP_BADGE_SF,SOUNDFONT,サウンドフォント
+DROP_BADGE_UNSUP,UNSUPPORTED,非対応
+DROP_SF_ONE,Add SoundFont,サウンドフォントを追加
+DROP_SF_MANY,Add %u%s SoundFonts,サウンドフォントを %u%s 件追加
+DROP_SF_ACTIVATE,Activates immediately on the current MIDI track,再生中の MIDI 曲にすぐ適用されます
+DROP_SF_REGISTER,Registers in the MIDI SoundFont picker,MIDI サウンドフォント一覧に登録されます
+DROP_SKIP_ONE,%u%s non-audio file will be skipped,音声以外のファイル %u%s 件はスキップされます
+DROP_SKIP_MANY,%u%s non-audio files will be skipped,音声以外のファイル %u%s 件はスキップされます
+DROP_UNSUP_TITLE,No Supported Audio or SoundFont Files,対応する音声またはサウンドフォントがありません
+DROP_UNSUP_ONE,%u%s unsupported file will be ignored,非対応ファイル %u%s 件は無視されます
+DROP_UNSUP_MANY,%u%s unsupported files will be ignored,非対応ファイル %u%s 件は無視されます
+DROP_UNSUP_FMTS,"Supports MP3, FLAC, OGG, Opus, WAV, MIDI, M4A, WebM, SF2/SF3","対応形式: MP3, FLAC, OGG, Opus, WAV, MIDI, M4A, WebM, SF2/SF3"
+DROP_UNK_PL_TITLE,Queue Folders or Songs in Playlist,フォルダまたは曲をプレイリストに追加
+DROP_UNK_PL_L1,Audio files are queued; SoundFonts (.sf2/.sf3) are added,音声ファイルはプレイリストへ追加、サウンドフォント (.sf2/.sf3) は登録されます
+DROP_UNK_PL_L2,Non-audio files are skipped automatically,音声以外のファイルは自動でスキップされます
+DROP_UNK_LIB_HINT,Drop here to switch folder or pin songs,ここへドロップでフォルダ切替または曲を追加
+DROP_UNK_LIB_TITLE,Switch Library Folder or Add Songs,ライブラリフォルダを切替または曲を追加
+DROP_UNK_LIB_L1,Folders switch your Library; loose songs pin alongside it,フォルダはライブラリ切替、単体の曲はライブラリに追加されます
+DROP_UNK_LIB_L2,SoundFonts (.sf2/.sf3) register in the MIDI picker,サウンドフォント (.sf2/.sf3) は MIDI 一覧に登録されます
+DROP_UNK_PL_HINT,Drop here to queue folders or songs instead,ここへドロップでプレイリストに追加
+DROP_QUEUE_FOLDER_NAMED,"Queue Folder ""%s"" in Playlist","フォルダ ""%s"" をプレイリストに追加"
+DROP_QUEUE_FOLDERS,Queue %u Folders in Playlist,%u 件のフォルダをプレイリストに追加
+DROP_OTHER_SWITCH_LIB,Drop here to switch Library folder instead,ここへドロップでライブラリフォルダを切替
+DROP_SWITCH_LIB_NAMED,"Switch Library to ""%s""","ライブラリを ""%s"" に切替"
+DROP_SWITCH_LIB,Switch Library Folder,ライブラリフォルダを切替
+DROP_OTHER_QUEUE_FOLDER,Drop here to queue folder in Playlist instead,ここへドロップでフォルダをプレイリストに追加
+DROP_QUEUE_SONG_ONE,Queue 1 Song in Playlist,1 曲をプレイリストに追加
+DROP_QUEUE_SONG_MANY,Queue %u%s Songs in Playlist,%u%s 曲をプレイリストに追加
+DROP_OTHER_PIN_LIB,Drop here to pin songs in Library instead,ここへドロップでライブラリに追加
+DROP_ADD_SONG_ONE,Add 1 Song to Library,1 曲をライブラリに追加
+DROP_ADD_SONG_MANY,Add %u%s Songs to Library,%u%s 曲をライブラリに追加
+DROP_OTHER_QUEUE_SONGS,Drop here to queue songs in Playlist instead,ここへドロップでプレイリストに追加
+DROP_AUDIO_LIST_ONE,%u%s audio file (%s%s),音声 %u%s 件 (%s%s)
+DROP_AUDIO_LIST_MANY,%u%s audio files (%s%s),音声 %u%s 件 (%s%s)
+DROP_AUDIO_QUEUE_ONE,%u%s audio file will be queued,音声 %u%s 件をプレイリストに追加
+DROP_AUDIO_QUEUE_MANY,%u%s audio files will be queued,音声 %u%s 件をプレイリストに追加
+DROP_AUDIO_LOAD_ONE,%u%s audio file will be loaded,音声 %u%s 件を読み込みます
+DROP_AUDIO_LOAD_MANY,%u%s audio files will be loaded,音声 %u%s 件を読み込みます
+DROP_NO_AUDIO_IN_DIR,No audio files found in this folder,このフォルダに音声ファイルが見つかりません
+DROP_MORE_FMT,"%s, %s +%u%s more","%s, %s ほか %u%s 件"
+DROP_SF_EXTRA_LIST,+ %u%s SoundFonts (%s) -> MIDI picker,+ サウンドフォント %u%s 件 (%s) → MIDI 一覧
+DROP_SF_EXTRA_ONE_LIST,+ %u%s SoundFont (%s) -> MIDI picker,+ サウンドフォント %u%s 件 (%s) → MIDI 一覧
+DROP_SF_EXTRA,+ %u%s SoundFonts -> MIDI picker,+ サウンドフォント %u%s 件 → MIDI 一覧
+DROP_SF_EXTRA_ONE,+ %u%s SoundFont -> MIDI picker,+ サウンドフォント %u%s 件 → MIDI 一覧
+DROP_FOOT_PL,Appends to Playlist without changing your Library folder,ライブラリフォルダを変更せずにプレイリスト末尾へ追加します
+DROP_FOOT_LIB_DIR,Switches the Library directory (Ctrl+Z to undo),ライブラリフォルダを切り替えます (Ctrl+Z で元に戻す)
+DROP_FOOT_LIB_PIN,Pinned alongside your current folder (files are not moved),現在のフォルダに追加表示されます (ファイルは移動しません)
+HELP_TITLE,Quick Guide,クイックガイド
+HELP_SEC_PLAYBACK,PLAYBACK,再生操作
+HELP_SEC_LIBRARY,LIBRARY & PLAYLIST,ライブラリ & プレイリスト
+HELP_SEC_DROP,DRAG & DROP,ドラッグ & ドロップ
+HELP_SEC_CROP,"TRIMS, TAGS & MIDI",トリム・タグ・MIDI
+HELP_SEC_GENERAL,QUICK ACCESS,クイックアクセス
+HELP_PLAY_PAUSE,Play or pause,再生 / 一時停止
+HELP_SEEK5,Seek 5s  (J / L for 10s),5秒シーク (J / L で10秒)
+HELP_PREV_NEXT,Next or previous track,次 / 前の曲へ
+HELP_VOLUME,Volume  (M to mute),音量調整 (M でミュート)
+HELP_REPEAT_SHUFFLE,Repeat mode  /  Shuffle,リピート切替 / シャッフル
+HELP_FILTER,Search songs or SoundFonts,曲やサウンドフォントを検索
+HELP_GUTTER_ADD,Click or drag to queue,クリック・ドラッグで再生リストへ追加
+HELP_REORDER,Reorder Playlist tracks,ドラッグでプレイリストを並べ替え
+HELP_REMOVE,Remove queued or added item,再生リストや追加済みの曲を削除
+HELP_UNDO,Undo or redo any edit,操作を元に戻す / やり直し
+HELP_DROP_LIB,Drop a folder on Library to switch dirs,ライブラリにフォルダをドロップで切替
+HELP_DROP_PL,Drop a folder or songs on Playlist to queue,プレイリストにフォルダや曲をドロップで追加
+HELP_DROP_SF,Drop .sf2 / .sf3 anywhere to add SoundFont,.sf2 / .sf3 をドロップでサウンドフォント追加
+HELP_TIP_HOVER,Hover scrubber for waveform & trim handles,シークバーにカーソルで波形とトリムを表示
+HELP_TIP_IO,Press I / O to trim start & end (non-destructive),I / O キーで開始・終了位置を非破壊トリム
+HELP_TIP_HDR,Right-click headers to toggle tag columns,列見出しを右クリックでタグ列を表示切替
+HELP_TIP_MIDI,MIDI tracks show a SoundFont picker below,MIDI曲の再生中は下部に音源選択を表示
+HELP_OPEN_FOLDER,Open music folder,音楽フォルダを開く
+HELP_PALETTE,Command Palette (all actions),コマンドパレット (全操作・設定)
+HELP_HELP,Toggle this guide,このガイドを表示 / 閉じる
+HELP_FOOT_HINT,"Press F1, ?, or Esc to close",F1・?・Esc キーで閉じます
+HELP_GOT_IT,Got it,閉じる

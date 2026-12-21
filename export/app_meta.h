@@ -19,9 +19,10 @@ typedef struct FastCAppMeta {
     const char *update_pubkey;
     const char *update_pubkey2;
     const char *mpris_identity;
-    const u32  *icon_argb;
-    i32         icon_w;
-    i32         icon_h;
+    const u8   *icon_blob;
+    usize       icon_blob_len;
+    const u8   *i18n_blob;
+    usize       i18n_blob_len;
     u32         has_media;
     u32         has_updater;
     i32             (*media_init)(i32 headless);

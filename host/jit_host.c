@@ -74,6 +74,59 @@ void jit_host_swap_arena(void) {
     g_rt.guest.frame_arena = arena_from_buffer(g_rt.guest.frame_arenas[g_rt.guest.frame_arena_idx], FRAME_ARENA_SIZE);
 }
 
+/* ---- Read-only app asset cache (Guest-side file provider for editable apps) ---- */
+enum { HOST_ASSET_MAX = 8, HOST_ASSET_NAME = 64 };
+typedef struct {
+    char dir[OS_PATH_MAX];
+    char name[HOST_ASSET_NAME];
+    u8 *data;
+    usize len;
+} HostAssetCacheEntry;
+static HostAssetCacheEntry g_host_assets[HOST_ASSET_MAX];
+
+void jit_asset_cache_clear(void) {
+    for (i32 i = 0; i < HOST_ASSET_MAX; i++) {
+        os_mem_free(g_host_assets[i].data);
+        MemoryZeroStruct(&g_host_assets[i]);
+    }
+}
+
+static const void *host_asset_get(const char *name, usize *out_len) {
+    if (out_len) *out_len = 0;
+    if (!name || !name[0] || (usize)cstr_len(name) >= HOST_ASSET_NAME) return NULL;
+    for (const char *p = name; *p; p++) {
+        if (!((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') || (*p >= '0' && *p <= '9') ||
+              *p == '_' || *p == '-' || *p == '.')) return NULL;
+    }
+    if (cstr_find(name, "..")) return NULL;
+    const char *dir = g_rt.app_dir;
+    for (i32 i = 0; i < HOST_ASSET_MAX; i++) {
+        HostAssetCacheEntry *e = &g_host_assets[i];
+        if (!e->data) continue;
+        if (cstr_eq(e->dir, dir) && cstr_eq(e->name, name)) {
+            if (out_len) *out_len = e->len;
+            return e->data;
+        }
+    }
+    char path[OS_PATH_MAX];
+    if (cstr_fmt(path, sizeof(path), "%s/%s", dir, name) >= sizeof(path)) return NULL;
+    usize len = 0;
+    u8 *data = os_file_read_alloc(path, 32u * 1024u * 1024u, &len);
+    if (!data) return NULL;
+    for (i32 i = 0; i < HOST_ASSET_MAX; i++) {
+        HostAssetCacheEntry *e = &g_host_assets[i];
+        if (e->data) continue;
+        s8_copy_z(s8_from_cstr(dir), e->dir, sizeof(e->dir));
+        s8_copy_z(s8_from_cstr(name), e->name, sizeof(e->name));
+        e->data = data;
+        e->len = len;
+        if (out_len) *out_len = len;
+        return data;
+    }
+    os_mem_free(data);
+    return NULL;
+}
+
 void jit_host_init_host_api(void) {
     MemoryZero(&g_rt.host_api, sizeof(g_rt.host_api));
     g_rt.host_api.api_version    = PLATFORM_PLUGIN_API_VERSION;
@@ -83,6 +136,7 @@ void jit_host_init_host_api(void) {
     g_rt.host_api.audio_push     = host_audio_push;
     g_rt.host_api.audio_tone     = host_audio_tone;
     g_rt.host_api.audio_stats    = host_audio_stats;
+    g_rt.host_api.asset_get      = host_asset_get;
 #ifdef USE_LIBTCC_JIT
     g_rt.host_api.plugin_count   = plugins_api_count;
     g_rt.host_api.plugin_state_copy = plugins_api_state_copy;
@@ -606,6 +660,7 @@ static void jit_guest_init(void *state, DrawStream *ds, const HostAPI *host) {
 }
 
 void jit_guest_reloaded(void) {
+    jit_asset_cache_clear();
     if (!g_rt.guest.app.ui) fastc_init(&g_rt.guest.app, &g_rt.draw_stream, &g_rt.host_api);
     draw_stream_reset(&g_rt.draw_stream);
     fastc_reset_ui(&g_rt.guest.app);
@@ -703,6 +758,7 @@ int jit_activate_module(int fd, const char *schema, int initial, char *err, usiz
 
 void jit_shutdown_all(void) {
     jit_stop_bg_clang();
+    jit_asset_cache_clear();
 }
 #else
 void jit_register_bounds(void *state, u64 sz, DrawStream *ds, const HostAPI *host, Arena *arena) {
@@ -713,6 +769,7 @@ void jit_register_bounds(void *state, u64 sz, DrawStream *ds, const HostAPI *hos
     (void)arena;
 }
 void jit_guest_reloaded(void) {}
+void jit_asset_cache_clear(void) {}
 FrameOutput jit_guest_step(const FrameInput *in, int *out_crashed) {
     (void)in;
     if (out_crashed) *out_crashed = 1;

@@ -86,21 +86,21 @@ internal b32 mp_draw_options_modal(App *app, AppState *st, const MediaAPI *m) {
         l->color = th->text_muted;
 
         UIWidget *lang_dd = ui_dropdown(app, "mp_lang_dd", &st->lang_idx, &st->lang_preview_idx,
-                                        MP_LOCALE_NAMES, MP_LOCALE_COUNT);
+                                        mp_i18n_names(), mp_i18n_count());
         lang_dd->width = ui_fill();
         lang_dd->height = ui_px(row_h);
         lang_dd->tooltip = mp_t(st, MP_STR_TIP_LANG);
     }
     ui_end(app);
     if (st->lang_idx != prev_lang_idx) {
-        i32 next_lang = Clamp(0, st->lang_idx, MP_LOCALE_COUNT - 1);
+        i32 next_lang = Clamp(0, st->lang_idx, mp_i18n_count() - 1);
         st->lang_idx = prev_lang_idx;
         undo_push(app, &st->lang_idx, sizeof(st->lang_idx));
         st->lang_idx = next_lang;
         st->last_lang_idx = next_lang;
         st->lang_preview_idx = next_lang;
         undo_commit(app);
-        if (m && m->set_lang) m->set_lang(MP_LOCALES[next_lang].code);
+        if (m && m->set_lang) m->set_lang(mp_i18n_code(next_lang));
     }
     if (st->lang_preview_idx != prev_lang_pre || st->lang_idx != prev_lang_idx) live_changed = 1;
 

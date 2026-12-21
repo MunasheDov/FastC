@@ -82,6 +82,25 @@ function(fastc_c_escape raw_str out_var)
     set(${out_var} "${_esc}" PARENT_SCOPE)
 endfunction()
 
+function(fastc_embed_blob app_name sym blob_path out_asm_var out_decl_var)
+    get_filename_component(_abs "${blob_path}" ABSOLUTE BASE_DIR "${CMAKE_SOURCE_DIR}")
+    string(REPLACE "\\" "\\\\" _esc "${_abs}")
+    string(REPLACE "\"" "\\\"" _esc "${_esc}")
+    file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/gen")
+    set(_asm "${CMAKE_CURRENT_BINARY_DIR}/gen/${app_name}_${sym}.S")
+    if(FASTC_TARGET_PLATFORM STREQUAL "win-x64")
+        set(_section ".section .rdata,\"dr\"")
+        set(_stack "")
+    else()
+        set(_section ".section .rodata")
+        set(_stack ".section .note.GNU-stack,\"\",@progbits")
+    endif()
+    set(_content "${_section}\n.balign 16\n.globl ${sym}\n${sym}:\n.incbin \"${_esc}\"\n.globl ${sym}_end\n${sym}_end:\n${_stack}\n")
+    file(GENERATE OUTPUT "${_asm}" CONTENT "${_content}")
+    set(${out_asm_var} "${_asm}" PARENT_SCOPE)
+    set(${out_decl_var} "extern const u8 ${sym}[];\n" PARENT_SCOPE)
+endfunction()
+
 function(fastc_add_standalone_app app_name)
     set(_app_dir "${CMAKE_SOURCE_DIR}/apps/${app_name}")
     set(_conf "${_app_dir}/app.conf")
@@ -226,16 +245,24 @@ void fastc_app_draw(App *app, void *state) {
     fastc_c_escape("${_eff_upd_pk}" _esc_upd_pk)
     fastc_c_escape("${_mpris_id}" _esc_mpris)
 
-    set(_has_icon FALSE)
-    if(NOT FASTC_TARGET_PLATFORM STREQUAL "win-x64" AND EXISTS "${_app_dir}/icon_x11.h")
-        set(_has_icon TRUE)
+    set(_asset_decls "")
+    set(_icon_fields "    .icon_blob = NULL,\n    .icon_blob_len = 0u,")
+    if(NOT FASTC_TARGET_PLATFORM STREQUAL "win-x64" AND EXISTS "${_app_dir}/icon_rgba.bin")
+        file(SIZE "${_app_dir}/icon_rgba.bin" _icon_len)
+        fastc_embed_blob("${app_name}" "FASTC_APP_ICON_BLOB" "${_app_dir}/icon_rgba.bin"
+                         _icon_asm _icon_decl)
+        list(APPEND _extra_srcs "${_icon_asm}")
+        string(APPEND _asset_decls "${_icon_decl}")
+        set(_icon_fields "    .icon_blob = FASTC_APP_ICON_BLOB,\n    .icon_blob_len = ${_icon_len}u,")
     endif()
-
-    set(_icon_inc "")
-    set(_icon_fields "    .icon_argb = NULL,\n    .icon_w = 0,\n    .icon_h = 0,")
-    if(_has_icon)
-        set(_icon_inc "#include \"icon_x11.h\"\n")
-        set(_icon_fields "    .icon_argb = FASTC_APP_ICON_ARGB,\n    .icon_w = FASTC_APP_ICON_W,\n    .icon_h = FASTC_APP_ICON_H,")
+    set(_i18n_fields "    .i18n_blob = NULL,\n    .i18n_blob_len = 0u,")
+    if(EXISTS "${_app_dir}/mp_i18n.fcbin")
+        file(SIZE "${_app_dir}/mp_i18n.fcbin" _i18n_len)
+        fastc_embed_blob("${app_name}" "FASTC_APP_I18N_BLOB" "${_app_dir}/mp_i18n.fcbin"
+                         _i18n_asm _i18n_decl)
+        list(APPEND _extra_srcs "${_i18n_asm}")
+        string(APPEND _asset_decls "${_i18n_decl}")
+        set(_i18n_fields "    .i18n_blob = FASTC_APP_I18N_BLOB,\n    .i18n_blob_len = ${_i18n_len}u,")
     endif()
 
     set(_media_decls "")
@@ -321,7 +348,7 @@ extern void            media_poll_presence(i32 minimized, i32 focus_gained);
 #include \"app_meta.h\"
 #include \"fastc.h\"
 #include \"app_state.h\"
-${_icon_inc}
+${_asset_decls}
 extern void setup(App *, AppState *) __attribute__((weak));
 extern void draw(App *, AppState *);
 
@@ -344,6 +371,7 @@ const FastCAppMeta g_fastc_app_meta = {
     .update_pubkey2 = \"\",
     .mpris_identity = \"${_esc_mpris}\",
 ${_icon_fields}
+${_i18n_fields}
     .has_media = ${_has_media_val},
     .has_updater = ${_has_upd_val},
 ${_media_fields}
