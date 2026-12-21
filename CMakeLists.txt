@@ -29,6 +29,12 @@ option(FASTC_EXPORT_MEDIA   "Force-link MediaAPI into standalone exports" OFF)
 option(FASTC_EXPORT_UPDATER "Force-link UpdaterAPI into standalone exports" OFF)
 
 # ---- Common source lists (single source of truth across host, exports, and tests) ----
+set(FC_EXPORT_SRCS
+    export/main.c
+    export/instance.c
+    export/guest_adapter.c
+)
+
 set(FC_AUDIO_CODEC_SRCS
     third_party/audio/codecs_impl.c
     third_party/audio/midi_decoder.c
@@ -141,9 +147,7 @@ if(FASTC_TARGET_PLATFORM STREQUAL "win-x64")
     )
 
     add_library(fc_export_host STATIC
-        export/main.c
-        export/instance.c
-        export/guest_adapter.c
+        ${FC_EXPORT_SRCS}
         host/os_win32.c
         host/input.c
         host/window_state.c
@@ -364,9 +368,7 @@ target_link_libraries(fc_updater_opt PUBLIC fc_thirdparty_updater fc_host_core)
 
 # 6. Standalone export runtime (export/main.c & export/guest_adapter.c compiled ONCE)
 add_library(fc_export_host STATIC
-    export/main.c
-    export/instance.c
-    export/guest_adapter.c
+    ${FC_EXPORT_SRCS}
     ${FASTC_BACKEND_SRC}
 )
 target_include_directories(fc_export_host PUBLIC ${FASTC_HOST_INCLUDES})

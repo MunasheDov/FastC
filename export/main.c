@@ -1,22 +1,17 @@
 /*
  * export/main.c - Standalone export runtime ("platform_min").
  *
- * Links an app's app.c DIRECTLY (no libtcc, no IPC, no MCP/UDP/agent code):
+ * Links an app's app.c DIRECTLY (no libtcc, no guest IPC, no MCP/UDP/agent code):
  * guest_adapter.c bridges setup/draw to the runtime entry points in-process.
  * Reuses the X11/GL backend + HostAPI services (measure/clipboard/rng/
  * scoped saves) with a minimal frame loop. Build with:
  *   make export APP=tetris        ->  bin/<app>
- * Windows/WASM: same shape (swap backend_x11_gl.c for a platform backend;
- * the seam is backend_init/present/pump/measure only).
+ * Windows uses the D3D11 backend. WASM uses export/wasm_main.c.
  */
 
 #include <math.h>
 
-#include "host_internal.h"
-#include "updater.h"
-#ifndef _WIN32
-#include "mpris_linux.h"
-#endif
+#include "app_meta.h"
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -26,52 +21,6 @@
 #endif
 #include "os.h"
 #include "instance.h"
-
-/* Per-app metadata and optional service hooks emitted into gen/<app>_meta.c.
- * Allows export/main.c to be compiled ONCE per platform while apps without
- * media/updater leave those pointers NULL and avoid linking those libraries. */
-typedef struct FastCAppMeta {
-    const char *app_name;
-    const char *app_version;
-    const char *update_url;
-    const char *update_fallback_url;
-    const char *update_token;
-    const char *update_pubkey;
-    const char *update_pubkey2;
-    const char *mpris_identity;
-    const u32  *icon_argb;
-    i32         icon_w;
-    i32         icon_h;
-    u32         has_media;
-    u32         has_updater;
-    i32             (*media_init)(i32 headless);
-    void            (*media_shutdown)(void);
-    const MediaAPI *(*media_api)(void);
-    void            (*media_set_dir)(const char *dir_path);
-    i32             (*media_needs_redraw)(void);
-    i32             (*media_needs_minimized_sync)(void);
-    i32             (*media_handle_dropped_paths)(const char *const *paths, u32 count,
-                                                  i32 has_pos, f32 drop_x, f32 drop_y);
-    i32             (*media_handle_file_args)(const char *const *paths, u32 count);
-    void            (*media_drag_hover_update)(const char *const *paths, u32 count,
-                                               b32 paths_changed, f32 x, f32 y);
-    void            (*media_drag_hover_clear)(void);
-    void            (*media_poll_presence)(i32 minimized, i32 focus_gained);
-#ifndef _WIN32
-    b32  (*mpris_init)(const char *identity, const MprisCallbacks *cb);
-    void (*mpris_poll)(void);
-    void (*mpris_update)(const MprisState *st);
-    void (*mpris_shutdown)(void);
-#endif
-    void              (*updater_boot_begin)(const char *app_name, const char *version, i32 argc, char **argv);
-    void              (*updater_boot_confirm)(void);
-    b32               (*updater_init)(const UpdaterConfig *cfg);
-    void              (*updater_shutdown)(void);
-    const UpdaterAPI *(*updater_api)(void);
-    b32               (*updater_needs_redraw)(void);
-} FastCAppMeta;
-
-extern const FastCAppMeta g_fastc_app_meta;
 
 /* Backend + prefill share PlatformRuntime (host/host_internal.h). */
 PlatformRuntime g_rt;
