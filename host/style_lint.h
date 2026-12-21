@@ -3,9 +3,8 @@
 
 /*
  * Native zero-libc, zero-recursion Chris Wellons style & boundary linter.
- * Mirrors scripts/style_check.py 1:1 so ManagerC's Linter heat map lens and
- * hover tooltips report identical per-file counts and line-level violations
- * at native speed during project metric scans.
+ * Shared by bin/style_check, ManagerC's Linter heat map lens and line-level
+ * violation tooltips, and project-texture scans.
  */
 
 #include "base.h"

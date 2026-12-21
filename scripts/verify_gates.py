@@ -488,12 +488,11 @@ def gate_style():
     failures = []
     checks = []
     native = ROOT / "bin/style_check"
-    if native.is_file() and os.access(native, os.X_OK):
-        cmd = [str(native)]
-    else:
-        cmd = ["python3", str(ROOT / "scripts/style_check.py")]
+    if not native.is_file() or not os.access(native, os.X_OK):
+        failures.append(("style:lint", "missing bin/style_check; run `make style-check`", []))
+        return failures, checks
     proc = subprocess.run(
-        cmd,
+        [str(native)],
         cwd=ROOT, capture_output=True, text=True, timeout=30,
     )
     if proc.returncode != 0:

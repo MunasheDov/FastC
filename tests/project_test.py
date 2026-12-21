@@ -497,7 +497,7 @@ with tempfile.TemporaryDirectory() as tmp:
                     cmd(f'input move {int(m_vendor.group(1)) + 8} {int(m_vendor.group(2)) + 4}')
                     cmd('step 1')
                     hover_txt = cmd('dump layout text')
-                    assert 'excluded by scripts/style_check' in hover_txt, hover_txt
+                    assert 'excluded by style_check' in hover_txt, hover_txt
                     cmd('input click-widget color_mode')
                     cmd('step 1')
                     cmd('input hover-widget color_mode:Activity heat')

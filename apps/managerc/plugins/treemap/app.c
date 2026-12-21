@@ -844,16 +844,16 @@ static void tm_format_lint_summary(const ProjectTreeNode *n, char *out, i32 cap)
         return;
     }
     if (n->lint_checked == PROJECT_LINT_STATUS_EXCLUDED) {
-        sb_cstr(&sb, "excluded by scripts/style_check.py (SKIP_DIRS)");
+        sb_cstr(&sb, "excluded by style_check (SKIP_DIRS)");
         return;
     }
     if (n->lint_total == 0) {
         if (n->lint_checked == PROJECT_LINT_STATUS_OS_LAYER) {
-            sb_cstr(&sb, "clean (0 violations) \xc2\xb7 libc/POSIX accepted by scripts/style_check.py (OS_LAYER_FILES)");
+            sb_cstr(&sb, "clean (0 violations) \xc2\xb7 libc/POSIX accepted by style_check (OS_LAYER_FILES)");
         } else if (n->lint_checked == PROJECT_LINT_STATUS_OS_TEST) {
-            sb_cstr(&sb, "clean (0 violations) \xc2\xb7 POSIX includes accepted by scripts/style_check.py (OS_TEST_HARNESS_FILES)");
+            sb_cstr(&sb, "clean (0 violations) \xc2\xb7 POSIX includes accepted by style_check (OS_TEST_HARNESS_FILES)");
         } else if (n->lint_checked == PROJECT_LINT_STATUS_BASE_EXEMPT) {
-            sb_cstr(&sb, "clean (0 violations) \xc2\xb7 legacy_types/raw_long accepted by scripts/style_check.py");
+            sb_cstr(&sb, "clean (0 violations) \xc2\xb7 legacy_types/raw_long accepted by style_check");
         } else {
             sb_cstr(&sb, "clean (0 violations)");
         }
@@ -875,11 +875,11 @@ static void tm_format_lint_summary(const ProjectTreeNode *n, char *out, i32 cap)
     }
     sb_char(&sb, ')');
     if (n->lint_checked == PROJECT_LINT_STATUS_OS_LAYER) {
-        sb_cstr(&sb, " \xc2\xb7 libc/POSIX accepted by scripts/style_check.py (OS_LAYER_FILES)");
+        sb_cstr(&sb, " \xc2\xb7 libc/POSIX accepted by style_check (OS_LAYER_FILES)");
     } else if (n->lint_checked == PROJECT_LINT_STATUS_OS_TEST) {
-        sb_cstr(&sb, " \xc2\xb7 POSIX includes accepted by scripts/style_check.py (OS_TEST_HARNESS_FILES)");
+        sb_cstr(&sb, " \xc2\xb7 POSIX includes accepted by style_check (OS_TEST_HARNESS_FILES)");
     } else if (n->lint_checked == PROJECT_LINT_STATUS_BASE_EXEMPT) {
-        sb_cstr(&sb, " \xc2\xb7 legacy_types/raw_long accepted by scripts/style_check.py");
+        sb_cstr(&sb, " \xc2\xb7 legacy_types/raw_long accepted by style_check");
     }
 }
 
