@@ -1921,7 +1921,105 @@ def shard_media(root_tmp: Path):
         assert "pl\t" in args_ini and "02_second.wav" in args_ini, (
             f"standalone positional args did not append recursively:\n{args_ini}"
         )
-        print("[13/13] Standalone export binary (--dir, --frames, positional folder): PASS")
+
+        # Single-instance handoff: a second launch forwards paths to the live owner and exits.
+        handoff_music = root_tmp / "handoff_music"
+        handoff_extra = root_tmp / "handoff_extra"
+        handoff_state = root_tmp / "handoff_state"
+        handoff_music.mkdir(parents=True, exist_ok=True)
+        handoff_extra.mkdir(parents=True, exist_ok=True)
+        handoff_state.mkdir(parents=True, exist_ok=True)
+        write_wav(handoff_music / "lib.wav", 8.0, 440.0)
+        write_wav(handoff_extra / "02_second.wav", 8.0, 329.6)
+        write_wav(handoff_extra / "01_first.wav", 8.0, 261.6)
+        env_handoff = dict(env)
+        env_handoff["MUSICPLAYER_DIR"] = str(handoff_music)
+        env_handoff["XDG_STATE_HOME"] = str(handoff_state)
+        env_handoff["FASTC_NO_UPDATE_CHECK"] = "1"
+        owner = subprocess.Popen(
+            [str(standalone_bin), "--headless", "--single-instance", "--dir", str(handoff_music)],
+            cwd=ROOT, env=env_handoff, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        )
+        sock_path = handoff_state / "musicplayer" / "instance.sock"
+        try:
+            for _ in range(100):
+                if sock_path.exists() or owner.poll() is not None:
+                    break
+                time.sleep(0.02)
+            assert owner.poll() is None and sock_path.exists(), (
+                f"single-instance owner failed to start: rc={owner.poll()} socket={sock_path.exists()}"
+            )
+            send = subprocess.run(
+                [str(standalone_bin), "--headless", "--single-instance", "--frames", "2",
+                 "--dir", str(handoff_music), str(handoff_extra)],
+                cwd=ROOT, env=env_handoff, capture_output=True, text=True, timeout=5,
+            )
+            assert send.returncode == 0, f"handoff sender failed: rc={send.returncode} stderr={send.stderr}"
+            assert owner.poll() is None, "handoff sender must not replace the live owner"
+            state_ini = handoff_state / "musicplayer" / "state.ini"
+            got_forward = False
+            for _ in range(80):
+                if state_ini.exists():
+                    txt = state_ini.read_text(encoding="utf-8")
+                    if "01_first.wav" in txt and "02_second.wav" in txt:
+                        got_forward = True
+                        break
+                time.sleep(0.02)
+            assert got_forward, (
+                f"owner did not process forwarded paths: "
+                f"{state_ini.read_text() if state_ini.exists() else 'missing'}"
+            )
+            txt = state_ini.read_text(encoding="utf-8")
+            assert "\nplay\t2\t0\t" in txt and "01_first.wav" in txt, (
+                f"forwarded paths did not start playback:\n{txt}"
+            )
+            assert "pl\t" in txt and "02_second.wav" in txt, (
+                f"forwarded paths missing from playlist:\n{txt}"
+            )
+            activate = subprocess.run(
+                [str(standalone_bin), "--headless", "--single-instance", "--frames", "2"],
+                cwd=ROOT, env=env_handoff, capture_output=True, text=True, timeout=5,
+            )
+            assert activate.returncode == 0, (
+                f"activate-only handoff failed: rc={activate.returncode} stderr={activate.stderr}"
+            )
+            assert owner.poll() is None, "activate-only sender must not replace the live owner"
+        finally:
+            owner.terminate()
+            try:
+                owner.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                owner.kill()
+                owner.wait()
+
+        # A SIGKILLed owner leaves a stale socket; the next launch must reclaim it cleanly.
+        owner2 = subprocess.Popen(
+            [str(standalone_bin), "--headless", "--single-instance", "--dir", str(handoff_music)],
+            cwd=ROOT, env=env_handoff, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        )
+        try:
+            for _ in range(100):
+                if sock_path.exists() or owner2.poll() is not None:
+                    break
+                time.sleep(0.02)
+            assert owner2.poll() is None and sock_path.exists(), "stale-recovery owner failed to start"
+            owner2.kill()
+            owner2.wait(timeout=3)
+        finally:
+            if owner2.poll() is None:
+                owner2.kill()
+                owner2.wait()
+        assert sock_path.exists(), "SIGKILL should leave a stale socket for reclaim coverage"
+        reclaim = subprocess.run(
+            [str(standalone_bin), "--headless", "--single-instance", "--frames", "2",
+             "--dir", str(handoff_music)],
+            cwd=ROOT, env=env_handoff, capture_output=True, text=True, timeout=5,
+        )
+        assert reclaim.returncode == 0, (
+            f"stale socket reclaim failed: rc={reclaim.returncode} stderr={reclaim.stderr}"
+        )
+        assert not sock_path.exists(), "owner cleanup should remove its instance socket"
+        print("[13/13] Standalone export binary (--dir, --frames, positional folder, handoff): PASS")
     else:
         print("[13/13] Standalone export binary not built yet (skipped in fast test): SKIP")
 

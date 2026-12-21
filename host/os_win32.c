@@ -2701,3 +2701,218 @@ OsPickResult os_pick_file_dialog(const char *title, const char *start_dir,
                                  char *out_path, usize out_cap) {
     return win_run_file_open_dialog(0, title, start_dir, filter_name, filter_exts, out_path, out_cap);
 }
+
+/* --- Single-Instance Handoff (per-user mutex + hidden WM_COPYDATA window) --- */
+
+enum { WIN_INSTANCE_QUEUE_MAX = 8 };
+
+struct OsInstanceServer {
+    HWND    hwnd;
+    HANDLE  mutex;
+    wchar_t cls_name[40];
+    u32     queue_head;
+    u32     queue_count;
+    u8     *queue_msg[WIN_INSTANCE_QUEUE_MAX];
+    u32     queue_len[WIN_INSTANCE_QUEUE_MAX];
+};
+
+static b32 win_instance_names(const char *app_name, wchar_t *cls_name, usize cls_cap,
+                              char *mutex_name, usize mutex_cap) {
+    if (!app_name || !app_name[0]) return 0;
+    u64 h = fnv1a_cstr(FNV1A_64_OFFSET, app_name);
+    char state_dir[OS_PATH_MAX];
+    if (os_state_dir(state_dir, sizeof(state_dir))) h = fnv1a_cstr(h, state_dir);
+    h = fnv1a_cstr(h ^ (h >> 32), app_name);
+    usize mn = cstr_fmt(mutex_name, mutex_cap, "Local\\FastC_Instance_%016llx", h);
+    if (mn == 0 || mn >= mutex_cap) return 0;
+    if (cls_cap < 27) return 0;
+    const wchar_t prefix[] = L"FastCInst_";
+    usize pos = 0;
+    for (usize i = 0; prefix[i]; ++i) cls_name[pos++] = prefix[i];
+    char hex[17];
+    cstr_fmt(hex, sizeof(hex), "%016llx", h);
+    for (usize i = 0; i < 16; ++i) cls_name[pos++] = (wchar_t)hex[i];
+    cls_name[pos] = L'\0';
+    return 1;
+}
+
+static LRESULT CALLBACK win_instance_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    if (msg == WM_NCCREATE) {
+        CREATESTRUCTW *cs = (CREATESTRUCTW *)lp;
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, (LONG_PTR)cs->lpCreateParams);
+        return DefWindowProcW(hwnd, msg, wp, lp);
+    }
+    OsInstanceServer *srv = (OsInstanceServer *)(void *)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
+    if (msg == WM_COPYDATA && srv) {
+        const COPYDATASTRUCT *cd = (const COPYDATASTRUCT *)lp;
+        if (!cd || !cd->lpData || cd->cbData == 0 || cd->cbData > OS_INSTANCE_MSG_MAX) return FALSE;
+        u8 *copy = (u8 *)os_mem_alloc((usize)cd->cbData);
+        if (!copy) return FALSE;
+        MemoryCopy(copy, cd->lpData, (usize)cd->cbData);
+        if (srv->queue_count >= WIN_INSTANCE_QUEUE_MAX) {
+            u32 old = srv->queue_head;
+            if (srv->queue_msg[old]) os_mem_free(srv->queue_msg[old]);
+            srv->queue_msg[old] = NULL;
+            srv->queue_len[old] = 0;
+            srv->queue_head = (srv->queue_head + 1u) % WIN_INSTANCE_QUEUE_MAX;
+            srv->queue_count--;
+        }
+        u32 slot = (srv->queue_head + srv->queue_count) % WIN_INSTANCE_QUEUE_MAX;
+        srv->queue_msg[slot] = copy;
+        srv->queue_len[slot] = (u32)cd->cbData;
+        srv->queue_count++;
+        return TRUE;
+    }
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+static b32 win_instance_try_send(const wchar_t *cls_name, const void *msg, usize len) {
+    HWND target = FindWindowW(cls_name, NULL);
+    if (!target) return 0;
+    DWORD owner_pid = 0;
+    GetWindowThreadProcessId(target, &owner_pid);
+    if (owner_pid) AllowSetForegroundWindow(owner_pid);
+    COPYDATASTRUCT cd;
+    MemoryZero(&cd, sizeof(cd));
+    cd.dwData = 0x46434950u;
+    cd.cbData = (DWORD)len;
+    cd.lpData = (void *)msg;
+    DWORD_PTR result = 0;
+    LRESULT ok = SendMessageTimeoutW(target, WM_COPYDATA, 0, (LPARAM)&cd,
+                                     SMTO_ABORTIFHUNG | SMTO_BLOCK, 1000u, &result);
+    return ok != 0 && result != 0;
+}
+
+int os_instance_try_forward_or_claim(const char *app_name, const void *msg, usize len,
+                                     OsInstanceServer **out_server,
+                                     char *err_buf, usize err_cap) {
+    if (err_buf && err_cap > 0) err_buf[0] = '\0';
+    if (out_server) *out_server = NULL;
+    if (!app_name || !app_name[0] || !msg || len == 0 || len > OS_INSTANCE_MSG_MAX || !out_server) {
+        if (err_buf && err_cap > 0) cstr_fmt(err_buf, err_cap, "invalid_instance_request");
+        return OS_INSTANCE_FAILED;
+    }
+    wchar_t cls_name[40];
+    char mutex_name[80];
+    if (!win_instance_names(app_name, cls_name, ArrayCount(cls_name), mutex_name, sizeof(mutex_name))) {
+        if (err_buf && err_cap > 0) cstr_fmt(err_buf, err_cap, "instance_name_unavailable");
+        return OS_INSTANCE_FAILED;
+    }
+    wchar_t *mutex_w = win_utf8_to_wide_alloc(mutex_name);
+    if (!mutex_w) {
+        if (err_buf && err_cap > 0) cstr_fmt(err_buf, err_cap, "instance_name_unavailable");
+        return OS_INSTANCE_FAILED;
+    }
+    HANDLE mutex = NULL;
+    for (int attempt = 0; attempt < 50; ++attempt) {
+        if (attempt > 0) Sleep(20);
+        if (win_instance_try_send(cls_name, msg, len)) {
+            free(mutex_w);
+            return OS_INSTANCE_FORWARDED;
+        }
+        HANDLE handle = CreateMutexW(NULL, FALSE, mutex_w);
+        DWORD mutex_err = GetLastError();
+        if (!handle) {
+            free(mutex_w);
+            if (err_buf && err_cap > 0) cstr_fmt(err_buf, err_cap, "instance_lock_failed");
+            return OS_INSTANCE_FAILED;
+        }
+        if (mutex_err != ERROR_ALREADY_EXISTS) {
+            mutex = handle;
+            break;
+        }
+        CloseHandle(handle);
+    }
+    free(mutex_w);
+    if (!mutex) {
+        if (err_buf && err_cap > 0) cstr_fmt(err_buf, err_cap, "instance_busy_unreachable");
+        return OS_INSTANCE_FAILED;
+    }
+
+    HINSTANCE hinst = GetModuleHandleW(NULL);
+    WNDCLASSEXW wc;
+    MemoryZero(&wc, sizeof(wc));
+    wc.cbSize = sizeof(wc);
+    wc.lpfnWndProc = win_instance_wnd_proc;
+    wc.hInstance = hinst;
+    wc.lpszClassName = cls_name;
+    ATOM atom = RegisterClassExW(&wc);
+    if (!atom && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) {
+        CloseHandle(mutex);
+        if (err_buf && err_cap > 0) cstr_fmt(err_buf, err_cap, "instance_window_class_failed");
+        return OS_INSTANCE_FAILED;
+    }
+    OsInstanceServer *srv = (OsInstanceServer *)os_mem_calloc(1, sizeof(*srv));
+    if (!srv) {
+        if (atom) UnregisterClassW(cls_name, hinst);
+        CloseHandle(mutex);
+        if (err_buf && err_cap > 0) cstr_fmt(err_buf, err_cap, "instance_alloc_failed");
+        return OS_INSTANCE_FAILED;
+    }
+    srv->mutex = mutex;
+    {
+        usize n = 0;
+        while (cls_name[n] && n + 1 < ArrayCount(srv->cls_name)) {
+            srv->cls_name[n] = cls_name[n];
+            n++;
+        }
+        srv->cls_name[n] = L'\0';
+    }
+    srv->hwnd = CreateWindowExW(0, cls_name, L"", 0, 0, 0, 0, 0, HWND_MESSAGE,
+                                NULL, hinst, srv);
+    if (!srv->hwnd) {
+        if (atom) UnregisterClassW(cls_name, hinst);
+        CloseHandle(mutex);
+        os_mem_free(srv);
+        if (err_buf && err_cap > 0) cstr_fmt(err_buf, err_cap, "instance_window_failed");
+        return OS_INSTANCE_FAILED;
+    }
+    *out_server = srv;
+    return OS_INSTANCE_OWNER;
+}
+
+isize os_instance_server_poll(OsInstanceServer *srv, void *buf, usize cap) {
+    if (!srv || !srv->hwnd) return 0;
+    MSG msg;
+    for (u32 i = 0; i < 8u; ++i) {
+        if (!PeekMessageW(&msg, srv->hwnd, 0, 0, PM_REMOVE)) break;
+        TranslateMessage(&msg);
+        DispatchMessageW(&msg);
+    }
+    if (srv->queue_count == 0) return 0;
+    u32 slot = srv->queue_head;
+    u8 *data = srv->queue_msg[slot];
+    u32 len = srv->queue_len[slot];
+    srv->queue_msg[slot] = NULL;
+    srv->queue_len[slot] = 0;
+    srv->queue_head = (srv->queue_head + 1u) % WIN_INSTANCE_QUEUE_MAX;
+    srv->queue_count--;
+    isize delivered = (isize)len;
+    if (buf && cap >= len) MemoryCopy(buf, data, len);
+    else delivered = -1;
+    os_mem_free(data);
+    return delivered;
+}
+
+void os_instance_server_close(OsInstanceServer *srv) {
+    if (!srv) return;
+    HINSTANCE hinst = GetModuleHandleW(NULL);
+    if (srv->hwnd) {
+        DestroyWindow(srv->hwnd);
+        srv->hwnd = NULL;
+    }
+    if (srv->cls_name[0]) {
+        UnregisterClassW(srv->cls_name, hinst);
+        srv->cls_name[0] = L'\0';
+    }
+    for (u32 i = 0; i < WIN_INSTANCE_QUEUE_MAX; ++i) {
+        if (srv->queue_msg[i]) os_mem_free(srv->queue_msg[i]);
+        srv->queue_msg[i] = NULL;
+        srv->queue_len[i] = 0;
+    }
+    if (srv->mutex) {
+        CloseHandle(srv->mutex);
+        srv->mutex = NULL;
+    }
+    os_mem_free(srv);
+}

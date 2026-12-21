@@ -83,7 +83,9 @@ static struct {
     int (*peek_event)(Display *, XEvent *);
     int (*pending)(Display *);
     int (*put_image)(Display *, Drawable, GC, XImage *, int, int, int, int, unsigned int, unsigned int);
+    int (*raise_window)(Display *, Window);
     int (*resize_window)(Display *, Window, unsigned int, unsigned int);
+    int (*set_input_focus)(Display *, Window, int, Time);
     char *(*resource_manager_string)(Display *);
     Status (*send_event)(Display *, Window, Bool, isize, XEvent *);
     XErrorHandler (*set_error_handler)(XErrorHandler);
@@ -150,6 +152,8 @@ static b32 x11_load(void) {
     FC_LOAD_REQ(g_x11.lib, g_x11.translate_coordinates, "XTranslateCoordinates", ok);
 
     FC_LOAD_OPT(g_x11.lib, g_x11.extended_max_request_size, "XExtendedMaxRequestSize");
+    FC_LOAD_OPT(g_x11.lib, g_x11.raise_window, "XRaiseWindow");
+    FC_LOAD_OPT(g_x11.lib, g_x11.set_input_focus, "XSetInputFocus");
     FC_LOAD_OPT(g_x11.lib, g_x11.close_im, "XCloseIM");
     FC_LOAD_OPT(g_x11.lib, g_x11.create_ic, "XCreateIC");
     FC_LOAD_OPT(g_x11.lib, g_x11.destroy_ic, "XDestroyIC");
@@ -570,7 +574,7 @@ static Atom       g_wm_delete  = 0;
 static Atom       g_atom_clip, g_atom_utf8, g_atom_targets, g_atom_string, g_atom_incr;
 static Atom       g_atom_wm_state, g_atom_max_horz, g_atom_max_vert;
 static Atom       g_atom_frame_extents, g_atom_workarea;
-static Atom       g_atom_net_wm_name, g_atom_net_wm_icon_name;
+static Atom       g_atom_net_wm_name, g_atom_net_wm_icon_name, g_atom_active_window;
 
 static int x11_error_handler(Display *dpy, XErrorEvent *ev) {
     (void)dpy;
@@ -1336,6 +1340,27 @@ static void x11_apply_utf8_title(const char *title) {
             XChangeProperty(g_dpy, g_win, icon_name, utf8, 8, PropModeReplace, (const unsigned char *)title, len);
         }
     }
+}
+
+void backend_activate_window(void) {
+    if (g_headless || !g_dpy || !g_win) return;
+    XMapWindow(g_dpy, g_win);
+    if (g_atom_active_window != None) {
+        XEvent ev;
+        memset(&ev, 0, sizeof(ev));
+        ev.xclient.type = ClientMessage;
+        ev.xclient.window = g_win;
+        ev.xclient.message_type = g_atom_active_window;
+        ev.xclient.format = 32;
+        ev.xclient.data.l[0] = 1;
+        ev.xclient.data.l[1] = CurrentTime;
+        ev.xclient.data.l[2] = 0;
+        XSendEvent(g_dpy, RootWindow(g_dpy, DefaultScreen(g_dpy)), False,
+                   SubstructureRedirectMask | SubstructureNotifyMask, &ev);
+    }
+    if (g_x11.raise_window) g_x11.raise_window(g_dpy, g_win);
+    if (g_x11.set_input_focus) g_x11.set_input_focus(g_dpy, g_win, RevertToParent, CurrentTime);
+    XFlush(g_dpy);
 }
 
 void backend_set_window_title(const char *title) {
@@ -3039,6 +3064,7 @@ int backend_init(int headless, int win_w, int win_h) {
     g_atom_workarea      = XInternAtom(g_dpy, "_NET_WORKAREA", False);
     g_atom_net_wm_name   = XInternAtom(g_dpy, "_NET_WM_NAME", False);
     g_atom_net_wm_icon_name = XInternAtom(g_dpy, "_NET_WM_ICON_NAME", False);
+    g_atom_active_window = XInternAtom(g_dpy, "_NET_ACTIVE_WINDOW", False);
 
     query_desktop_workarea(screen, &g_work_x, &g_work_y, &g_work_w, &g_work_h);
     if (!g_suppress_initial_app_resize && g_dpi_scale > 1.01f) {

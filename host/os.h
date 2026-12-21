@@ -423,6 +423,23 @@ b32            os_local_write_all(OsLocalConn *conn, const void *data, usize len
 void           os_local_shutdown_write(OsLocalConn *conn);
 void           os_local_close(OsLocalConn *conn);
 
+/* --- Single-Instance Handoff (Linux: AF_UNIX | Win32: hidden window) ---
+ * Forward one complete opaque message to a live per-user owner, or claim
+ * ownership and return a pollable server. Messages are bounded by
+ * OS_INSTANCE_MSG_MAX. Ownership is crash-safe; stale endpoints are reclaimed. */
+typedef struct OsInstanceServer OsInstanceServer;
+enum {
+    OS_INSTANCE_MSG_MAX  = 64 * 1024,
+    OS_INSTANCE_FAILED    = -1,
+    OS_INSTANCE_OWNER     = 0,
+    OS_INSTANCE_FORWARDED = 1,
+};
+int   os_instance_try_forward_or_claim(const char *app_name, const void *msg, usize len,
+                                       OsInstanceServer **out_server,
+                                       char *err_buf, usize err_cap);
+isize os_instance_server_poll(OsInstanceServer *srv, void *buf, usize cap);
+void  os_instance_server_close(OsInstanceServer *srv);
+
 /* --- Split-Guest Shared Memory, Framed IPC, Process Supervision & Crash Capture --- */
 void  os_fd_close(i32 fd);
 

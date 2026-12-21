@@ -24,6 +24,7 @@ extern void fastc_prof_flush(void) __attribute__((weak));
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/file.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -2162,6 +2163,239 @@ void os_local_close(OsLocalConn *conn) {
     if (!conn) return;
     if (conn->fd >= 0) close(conn->fd);
     free(conn);
+}
+
+/* --- Single-Instance Handoff (AF_UNIX + crash-safe flock ownership) --- */
+
+struct OsInstanceServer {
+    OsLocalServer *local;
+    int            lock_fd;
+    OsLocalConn   *client;
+    u8             len_hdr[4];
+    u32            len_have;
+    u32            msg_len;
+    u8            *msg;
+    u32            msg_got;
+};
+
+static b32 instance_slug(const char *app_name, char *out, usize cap) {
+    if (!app_name || !app_name[0] || cap < 2) return 0;
+    usize w = 0;
+    for (usize i = 0; app_name[i] && w + 1 < cap; ++i) {
+        char c = app_name[i];
+        b32 safe = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                   (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.';
+        out[w++] = safe ? c : '_';
+    }
+    out[w] = '\0';
+    return w > 0;
+}
+
+static b32 instance_paths(const char *app_name, char *sock_path, usize sock_cap,
+                          char *lock_path, usize lock_cap) {
+    char slug[64];
+    if (!instance_slug(app_name, slug, sizeof(slug))) return 0;
+    char dir[OS_PATH_MAX];
+    if (!os_app_data_dir(slug, dir, sizeof(dir))) return 0;
+    usize sn = cstr_fmt(sock_path, sock_cap, "%s/instance.sock", dir);
+    usize ln = cstr_fmt(lock_path, lock_cap, "%s/instance.lock", dir);
+    if (sn == 0 || sn >= sock_cap || ln == 0 || ln >= lock_cap) return 0;
+    struct sockaddr_un address;
+    return sn < sizeof(address.sun_path);
+}
+
+static void instance_put_len(u8 *dst, u32 len) {
+    dst[0] = (u8)(len & 0xFFu);
+    dst[1] = (u8)((len >> 8) & 0xFFu);
+    dst[2] = (u8)((len >> 16) & 0xFFu);
+    dst[3] = (u8)((len >> 24) & 0xFFu);
+}
+
+static u32 instance_get_len(const u8 *src) {
+    return (u32)src[0] | ((u32)src[1] << 8) | ((u32)src[2] << 16) | ((u32)src[3] << 24);
+}
+
+static b32 instance_try_send(const char *sock_path, const void *msg, usize len) {
+    char err[128];
+    OsLocalConn *conn = os_local_connect(sock_path, err, sizeof(err));
+    if (!conn) return 0;
+    u8 hdr[4];
+    instance_put_len(hdr, (u32)len);
+    b32 ok = os_local_write_all(conn, hdr, sizeof(hdr)) &&
+             os_local_write_all(conn, msg, len);
+    os_local_close(conn);
+    return ok;
+}
+
+static int instance_lock_open(const char *lock_path, b32 *out_busy) {
+    if (out_busy) *out_busy = 0;
+    int fd = open(lock_path, O_CREAT | O_RDWR | O_CLOEXEC, 0600);
+    if (fd < 0) return -1;
+    for (int tries = 0; tries < 8; ++tries) {
+        if (flock(fd, LOCK_EX | LOCK_NB) == 0) return fd;
+        if (errno == EINTR) continue;
+        if (errno == EWOULDBLOCK || errno == EAGAIN) {
+            if (out_busy) *out_busy = 1;
+            close(fd);
+            return -1;
+        }
+        close(fd);
+        return -1;
+    }
+    close(fd);
+    return -1;
+}
+
+static void instance_client_reset(OsInstanceServer *srv) {
+    if (srv->client) {
+        os_local_close(srv->client);
+        srv->client = NULL;
+    }
+    srv->len_have = 0;
+    srv->msg_len = 0;
+    srv->msg_got = 0;
+}
+
+int os_instance_try_forward_or_claim(const char *app_name, const void *msg, usize len,
+                                     OsInstanceServer **out_server,
+                                     char *err_buf, usize err_cap) {
+    if (err_buf && err_cap > 0) err_buf[0] = '\0';
+    if (out_server) *out_server = NULL;
+    if (!app_name || !app_name[0] || !msg || len == 0 || len > OS_INSTANCE_MSG_MAX || !out_server) {
+        if (err_buf && err_cap > 0) cstr_fmt(err_buf, err_cap, "invalid_instance_request");
+        return OS_INSTANCE_FAILED;
+    }
+    char sock_path[OS_PATH_MAX];
+    char lock_path[OS_PATH_MAX];
+    if (!instance_paths(app_name, sock_path, sizeof(sock_path), lock_path, sizeof(lock_path))) {
+        if (err_buf && err_cap > 0) cstr_fmt(err_buf, err_cap, "instance_path_unavailable");
+        return OS_INSTANCE_FAILED;
+    }
+    int lock_fd = -1;
+    for (int attempt = 0; attempt < 50; ++attempt) {
+        if (attempt > 0) os_sleep_ms(20);
+        if (instance_try_send(sock_path, msg, len)) return OS_INSTANCE_FORWARDED;
+        b32 busy = 0;
+        lock_fd = instance_lock_open(lock_path, &busy);
+        if (lock_fd >= 0) break;
+        if (!busy) {
+            if (err_buf && err_cap > 0) cstr_fmt(err_buf, err_cap, "instance_lock_failed");
+            return OS_INSTANCE_FAILED;
+        }
+    }
+    if (lock_fd < 0) {
+        if (err_buf && err_cap > 0) cstr_fmt(err_buf, err_cap, "instance_busy_unreachable");
+        return OS_INSTANCE_FAILED;
+    }
+
+    OsLocalServer *local = os_local_server_open(sock_path, NULL);
+    if (!local) {
+        (void)flock(lock_fd, LOCK_UN);
+        close(lock_fd);
+        if (err_buf && err_cap > 0) cstr_fmt(err_buf, err_cap, "instance_listen_failed");
+        return OS_INSTANCE_FAILED;
+    }
+    OsInstanceServer *srv = (OsInstanceServer *)os_mem_calloc(1, sizeof(*srv));
+    if (!srv) {
+        os_local_server_close(local);
+        (void)flock(lock_fd, LOCK_UN);
+        close(lock_fd);
+        if (err_buf && err_cap > 0) cstr_fmt(err_buf, err_cap, "instance_alloc_failed");
+        return OS_INSTANCE_FAILED;
+    }
+    srv->lock_fd = lock_fd;
+    srv->local = local;
+    srv->msg = (u8 *)os_mem_alloc(OS_INSTANCE_MSG_MAX);
+    if (!srv->msg) {
+        os_instance_server_close(srv);
+        if (err_buf && err_cap > 0) cstr_fmt(err_buf, err_cap, "instance_alloc_failed");
+        return OS_INSTANCE_FAILED;
+    }
+    *out_server = srv;
+    return OS_INSTANCE_OWNER;
+}
+
+isize os_instance_server_poll(OsInstanceServer *srv, void *buf, usize cap) {
+    if (!srv || !srv->local || !srv->msg) return 0;
+    for (u32 pass = 0; pass < 8; ++pass) {
+        if (!srv->client) {
+            OsLocalConn *conn = os_local_server_accept(srv->local, 0);
+            if (!conn) return 0;
+            srv->client = conn;
+            srv->len_have = 0;
+            srv->msg_len = 0;
+            srv->msg_got = 0;
+        }
+        int fd = srv->client->fd;
+        if (srv->len_have < 4) {
+            isize n = recv(fd, srv->len_hdr + srv->len_have, 4 - srv->len_have, MSG_DONTWAIT);
+            if (n > 0) {
+                srv->len_have += (u32)n;
+                if (srv->len_have == 4) {
+                    u32 len = instance_get_len(srv->len_hdr);
+                    if (len == 0 || len > OS_INSTANCE_MSG_MAX) {
+                        instance_client_reset(srv);
+                        return -1;
+                    }
+                    srv->msg_len = len;
+                }
+            } else if (n == 0) {
+                instance_client_reset(srv);
+                return 0;
+            } else if (errno == EINTR) {
+                continue;
+            } else if (errno == EAGAIN || errno == EWOULDBLOCK) {
+                return 0;
+            } else {
+                instance_client_reset(srv);
+                return 0;
+            }
+            if (srv->len_have < 4) return 0;
+        }
+        if (srv->msg_got < srv->msg_len) {
+            isize n = recv(fd, srv->msg + srv->msg_got, srv->msg_len - srv->msg_got, MSG_DONTWAIT);
+            if (n > 0) {
+                srv->msg_got += (u32)n;
+            } else if (n == 0) {
+                instance_client_reset(srv);
+                return 0;
+            } else if (errno == EINTR) {
+                continue;
+            } else if (errno == EAGAIN || errno == EWOULDBLOCK) {
+                return 0;
+            } else {
+                instance_client_reset(srv);
+                return 0;
+            }
+        }
+        if (srv->msg_got == srv->msg_len) {
+            isize delivered = (isize)srv->msg_len;
+            if (buf && cap >= srv->msg_len) MemoryCopy(buf, srv->msg, srv->msg_len);
+            else delivered = -1;
+            instance_client_reset(srv);
+            return delivered;
+        }
+    }
+    return 0;
+}
+
+void os_instance_server_close(OsInstanceServer *srv) {
+    if (!srv) return;
+    instance_client_reset(srv);
+    if (srv->local) {
+        os_local_server_close(srv->local);
+        srv->local = NULL;
+    }
+    if (srv->msg) {
+        os_mem_free(srv->msg);
+        srv->msg = NULL;
+    }
+    if (srv->lock_fd >= 0) {
+        (void)flock(srv->lock_fd, LOCK_UN);
+        close(srv->lock_fd);
+        srv->lock_fd = -1;
+    }
+    os_mem_free(srv);
 }
 
 /* --- Split-Guest Shared Memory, Framed IPC, Process Supervision & Crash Capture --- */

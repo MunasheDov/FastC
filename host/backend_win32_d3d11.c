@@ -1867,6 +1867,14 @@ static void win_paste_clipboard(void) {
     CloseClipboard();
 }
 
+void backend_activate_window(void) {
+    if (g_headless || !g_hwnd) return;
+    if (IsIconic(g_hwnd)) ShowWindow(g_hwnd, SW_RESTORE);
+    else ShowWindow(g_hwnd, SW_SHOW);
+    BringWindowToTop(g_hwnd);
+    SetForegroundWindow(g_hwnd);
+}
+
 void backend_set_window_title(const char *title) {
     if (g_headless || !g_hwnd || !title || !title[0]) return;
     usize nbytes = win_utf8_prefix((const unsigned char *)title, strlen(title), sizeof(g_last_title) - 1);

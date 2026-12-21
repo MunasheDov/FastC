@@ -25,6 +25,7 @@
 #include <shellapi.h>
 #endif
 #include "os.h"
+#include "instance.h"
 
 /* Per-app metadata and optional service hooks emitted into gen/<app>_meta.c.
  * Allows export/main.c to be compiled ONCE per platform while apps without
@@ -85,6 +86,43 @@ extern void  backend_sync_window(const FrameOutput *out);
 extern void  backend_present(const DrawStream *ds, const FrameOutput *out, Vec2 mp, int win_w, int win_h);
 extern float backend_measure_text(i32 font_tag, float font_px, const char *text, i32 len);
 extern void  backend_set_clipboard(const char *text);
+extern void  backend_activate_window(void);
+
+typedef struct {
+    b32    active;
+    u32    scan_base;
+    u32    count;
+    char  *paths[INSTANCE_MAX_PATHS];
+} ForwardPending;
+
+static void forwarded_pending_clear(ForwardPending *pending) {
+    if (!pending) return;
+    for (u32 i = 0; i < pending->count; ++i) {
+        os_mem_free(pending->paths[i]);
+        pending->paths[i] = NULL;
+    }
+    pending->count = 0;
+    pending->active = 0;
+}
+
+static b32 forwarded_pending_set(ForwardPending *pending, const InstanceRequest *req, u32 scan_base) {
+    if (!pending || !req) return 0;
+    forwarded_pending_clear(pending);
+    if (req->path_count > (u32)INSTANCE_MAX_PATHS) return 0;
+    for (u32 i = 0; i < req->path_count; ++i) {
+        usize len = (usize)cstr_len(req->paths[i]);
+        char *copy = (char *)os_mem_alloc(len + 1);
+        if (!copy) {
+            forwarded_pending_clear(pending);
+            return 0;
+        }
+        MemoryCopy(copy, req->paths[i], len + 1);
+        pending->paths[pending->count++] = copy;
+    }
+    pending->scan_base = scan_base;
+    pending->active = pending->count > 0;
+    return 1;
+}
 
 #ifndef _WIN32
 static void export_mpris_play_pause(void *ctx) {
@@ -250,11 +288,14 @@ int main(int argc, char **argv) {
 #endif
     int updater_ready = 0;
     int app_ready = 0;
+    OsInstanceServer *instance_srv = NULL;
+    u8 *instance_buf = NULL;
+    ForwardPending forwarded_pending;
+    MemoryZero(&forwarded_pending, sizeof(forwarded_pending));
 
-    if (meta->updater_boot_begin) {
-        meta->updater_boot_begin(app_name, app_version, argc, argv);
-    }
     int headless = 0, win_w = 1280, win_h = 800, max_frames = 0, explicit_size = 0;
+    int opt_new_instance = 0, opt_force_instance = 0;
+    i64 updated_from_pid = -1;
     const char *media_dir_arg = NULL;
     char **startup_paths = (char **)os_mem_calloc((usize)(argc > 0 ? argc : 1), sizeof(char *));
     u32 startup_path_count = 0u;
@@ -271,6 +312,12 @@ int main(int argc, char **argv) {
             max_frames = (int)cstr_parse_i64_prefix(argv[++i], NULL);
         } else if (!end_opts && cstr_eq(argv[i], "--headless")) {
             headless = 1;
+        } else if (!end_opts && cstr_eq(argv[i], "--new-instance")) {
+            opt_new_instance = 1;
+        } else if (!end_opts && cstr_eq(argv[i], "--single-instance")) {
+            opt_force_instance = 1;
+        } else if (!end_opts && cstr_eq(argv[i], "--updated-from-pid") && i + 1 < argc) {
+            updated_from_pid = cstr_parse_i64_prefix(argv[++i], NULL);
         } else if (!end_opts && cstr_eq(argv[i], "--size") && i + 1 < argc) {
             const char *s = argv[++i];
             const char *ex = NULL, *ey = NULL;
@@ -285,7 +332,7 @@ int main(int argc, char **argv) {
             os_stdout_fmt("%s %s\n", app_name, app_version);
             goto cleanup;
         } else if (!end_opts && (cstr_eq(argv[i], "--help") || cstr_eq(argv[i], "--usage"))) {
-            os_stdout_fmt("usage: %s [--dir <music_dir>] [--size WxH] [--headless] [--frames N] [--version] [--] [file|folder ...]\n", argv[0]);
+            os_stdout_fmt("usage: %s [--dir <music_dir>] [--size WxH] [--headless] [--frames N] [--new-instance] [--version] [--] [file|folder ...]\n", argv[0]);
             goto cleanup;
         } else if (startup_paths && (end_opts || argv[i][0] != '-') &&
                    startup_path_count < (u32)argc) {
@@ -297,6 +344,44 @@ int main(int argc, char **argv) {
         os_stderr_fmt("ERR standalone api_version mismatch\n");
         exit_code = 1;
         goto cleanup;
+    }
+
+    if (updated_from_pid > 0 && meta->updater_boot_begin) {
+        meta->updater_boot_begin(app_name, app_version, argc, argv);
+    }
+
+    if ((!headless || opt_force_instance) && !opt_new_instance && app_name[0]) {
+        u32 forward_count = startup_path_count;
+        if (forward_count > (u32)INSTANCE_MAX_PATHS) forward_count = (u32)INSTANCE_MAX_PATHS;
+        usize inst_len = 0;
+        for (u32 tries = 0; tries <= forward_count; ++tries) {
+            inst_len = instance_encode(NULL, 0, media_dir_arg,
+                                       (const char *const *)startup_paths, forward_count);
+            if (inst_len > 0) break;
+            if (forward_count == 0u) break;
+            forward_count--;
+        }
+        if (inst_len > 0 && inst_len <= (usize)OS_INSTANCE_MSG_MAX) {
+            instance_buf = (u8 *)os_mem_alloc(inst_len);
+            if (instance_buf &&
+                instance_encode(instance_buf, inst_len, media_dir_arg,
+                                (const char *const *)startup_paths, forward_count) == inst_len) {
+                char inst_err[128];
+                int inst_res = os_instance_try_forward_or_claim(app_name, instance_buf, inst_len,
+                                                                &instance_srv, inst_err, sizeof(inst_err));
+                os_mem_free(instance_buf);
+                instance_buf = NULL;
+                if (inst_res == OS_INSTANCE_FORWARDED) {
+                    exit_code = 0;
+                    goto cleanup;
+                }
+                if (inst_res != OS_INSTANCE_OWNER) instance_srv = NULL;
+            }
+        }
+    }
+
+    if (updated_from_pid <= 0 && meta->updater_boot_begin) {
+        meta->updater_boot_begin(app_name, app_version, argc, argv);
     }
 
     /* Initialize Host runtime state BEFORE backend_init (backend updates g_rt.win_w/h & win_geom). */
@@ -421,6 +506,13 @@ int main(int argc, char **argv) {
         if (startup_media_view) startup_scan_base = startup_media_view->scan_revision;
         meta->media_set_dir(media_dir_arg);
     }
+    if (instance_srv) {
+        instance_buf = (u8 *)os_mem_alloc(OS_INSTANCE_MSG_MAX);
+        if (!instance_buf) {
+            os_instance_server_close(instance_srv);
+            instance_srv = NULL;
+        }
+    }
 
     double prev_t = now_sec();
     int frames_run = 0;
@@ -465,6 +557,40 @@ int main(int argc, char **argv) {
                     meta->media_handle_dropped_paths((const char *const *)drops, ndrops, has_pos, dx, dy);
                 }
                 for (u32 di = 0; di < ndrops; ++di) os_mem_free(drops[di]);
+            }
+        }
+        if (instance_srv && instance_buf) {
+            for (u32 ipoll = 0; ipoll < 4u; ++ipoll) {
+                isize got = os_instance_server_poll(instance_srv, instance_buf, OS_INSTANCE_MSG_MAX);
+                if (got <= 0) break;
+                InstanceRequest req;
+                if (!instance_decode((const char *)instance_buf, (usize)got, &req)) continue;
+                if (!headless) backend_activate_window();
+                g_rt.force_redraw = 1;
+                b32 dir_changed = 0;
+                if (req.dir[0] && meta->media_set_dir && startup_media_view &&
+                    !cstr_eq(startup_media_view->music_dir, req.dir)) {
+                    u32 scan_base = startup_media_view->scan_revision;
+                    forwarded_pending_clear(&forwarded_pending);
+                    meta->media_set_dir(req.dir);
+                    dir_changed = 1;
+                    if (req.path_count > 0u) forwarded_pending_set(&forwarded_pending, &req, scan_base);
+                }
+                if (!dir_changed && req.path_count > 0u && meta->media_handle_file_args) {
+                    if (meta->media_handle_file_args((const char *const *)req.paths, req.path_count)) {
+                        g_rt.force_redraw = 1;
+                    }
+                }
+            }
+        }
+        if (forwarded_pending.active && meta->media_handle_file_args) {
+            const MediaView *mv = startup_media_view;
+            if (!mv || mv->scan_revision != forwarded_pending.scan_base || mv->music_dir[0] == '\0') {
+                if (meta->media_handle_file_args((const char *const *)forwarded_pending.paths,
+                                                 forwarded_pending.count)) {
+                    g_rt.force_redraw = 1;
+                }
+                forwarded_pending_clear(&forwarded_pending);
             }
         }
         if (startup_paths_pending && meta->media_handle_file_args) {
@@ -547,6 +673,15 @@ int main(int argc, char **argv) {
 
     host_clear_dropped_paths();
 cleanup:
+    forwarded_pending_clear(&forwarded_pending);
+    if (instance_srv) {
+        os_instance_server_close(instance_srv);
+        instance_srv = NULL;
+    }
+    if (instance_buf) {
+        os_mem_free(instance_buf);
+        instance_buf = NULL;
+    }
     os_mem_free(startup_paths);
     if (!headless && backend_ready) {
         WindowGeometry final_geom;

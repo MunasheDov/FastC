@@ -142,6 +142,7 @@ if(FASTC_TARGET_PLATFORM STREQUAL "win-x64")
 
     add_library(fc_export_host STATIC
         export/main.c
+        export/instance.c
         export/guest_adapter.c
         host/os_win32.c
         host/input.c
@@ -364,6 +365,7 @@ target_link_libraries(fc_updater_opt PUBLIC fc_thirdparty_updater fc_host_core)
 # 6. Standalone export runtime (export/main.c & export/guest_adapter.c compiled ONCE)
 add_library(fc_export_host STATIC
     export/main.c
+    export/instance.c
     export/guest_adapter.c
     ${FASTC_BACKEND_SRC}
 )
