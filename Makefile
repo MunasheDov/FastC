@@ -111,7 +111,8 @@ test-project: fastc
 test-plugins: fastc
 	ctest --preset native -R '^test-plugins$$'
 test-musicplayer: fastc
-	ctest --preset native -j$$(nproc) -R '^test-musicplayer(-|$$)'
+	cmake --build $(NATIVE_DIR) --target check_player_inputs
+	ctest --preset native --no-tests=error -j$$(nproc) -R '^test-musicplayer(-|$$)'
 test-updater: build-tests
 	ctest --preset native -R '^test-updater$$'
 

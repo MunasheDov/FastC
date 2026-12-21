@@ -6,11 +6,13 @@ From the repository root, for an explicitly Python-free subset:
 
 ```sh
 cmake --preset native -B build/scenarios -DFASTC_NATIVE_SCENARIOS_ONLY=ON
-cmake --build build/scenarios --target fc_scenarios
+cmake --build build/scenarios --target fc_scenarios check_player_inputs
 ctest --test-dir build/scenarios --no-tests=error
 bin/fc_scenarios --list
 bin/fc_scenarios --id musicplayer.font-cancel --repeat 6
 ```
+
+`make test-musicplayer` rebuilds the Linux export and runs the native standalone handoff test plus PCM and player shards. For just the standalone test: `cmake --build build/native --target check_player_inputs && bin/fc_standalone_test`. Use isolated headless sessions, not GUI windows on the user’s desktop, unless explicitly requested.
 
 `--group demo` selects the counter fixture. `--seed 1` rotates fixture order. Repeats use the same isolated Host; scenarios must restore their own preconditions. JSON lines report microseconds; setup is shared across repeats. Use the printed replay on failure. Both groups also run under `make test-all`.
 

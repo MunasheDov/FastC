@@ -8,6 +8,8 @@ b32 scenario_no_audio(void);
 const char *session_request(const char *cmd);
 b32 session_stop(void);
 u64 session_us(void);
+b32 session_wavs(const char *dir, const char *first, const char *second);
+void session_remove_root(char *root);
 
 b32 scenario_demo(void);
 b32 scenario_musicplayer(void);

@@ -75,6 +75,7 @@ PARALLEL_TARGETS = [
     ("test-render",            ["./build/guest-render-test"]),
     ("test-recovery-c",        ["./build/recovery-fault-test"]),
     ("gate:contracts",         ["python3", "scripts/verify_gates.py", "--only", "contracts", "--jobs", "1"]),
+    ("test-musicplayer-standalone", ["./bin/fc_standalone_test"]),
     ("test-musicplayer-pcm", ["./bin/fc_pcm"]),
     ("test-scenarios-demo", ["./bin/fc_scenarios", "--group", "demo"]),
     ("test-scenarios-musicplayer", ["./bin/fc_scenarios", "--group", "musicplayer"]),

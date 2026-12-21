@@ -100,12 +100,17 @@ set_target_properties(fc_scenarios PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_SOURCE_DIR}/bin"
 )
 
+add_executable(fc_standalone_test tests/native/os_standalone.c tests/native/os_session.c)
+target_include_directories(fc_standalone_test PRIVATE "${CMAKE_SOURCE_DIR}/include")
+target_link_libraries(fc_standalone_test PRIVATE m)
+set_target_properties(fc_standalone_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_SOURCE_DIR}/bin")
+add_custom_target(check_player_inputs DEPENDS fc_standalone_test app_musicplayer fc_pcm fastc)
 add_custom_target(build_tests
     DEPENDS
         fastc prof_dump fc_release fc_update_server
         media-queries-test ui-test widgets-test sw-render-test scratch-test treemap-test
         decisions-test schema-test guest-render-test prof-test module-probe
-        recovery-fault-test updater-test fc_scenarios
+        recovery-fault-test updater-test fc_scenarios check_player_inputs
 )
 if(TARGET app_demo)
     add_dependencies(build_tests app_demo)
@@ -137,6 +142,7 @@ function(fastc_register_test name)
     endif()
 endfunction()
 
+fastc_register_test(test-musicplayer-standalone COMMAND "$<TARGET_FILE:fc_standalone_test>" LABELS native integration)
 fastc_register_test(test-musicplayer-pcm COMMAND "$<TARGET_FILE:fc_pcm>" LABELS native unit)
 fastc_register_test(test-scenarios-demo
     COMMAND "${CMAKE_SOURCE_DIR}/bin/fc_scenarios" --group demo

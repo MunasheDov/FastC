@@ -191,7 +191,7 @@ def build_targets(info: dict, update_url: str, fallback_url: str, pubkey: str) -
     if "linux-x64" in targets and not linux_container:
         native_targets.append(f"app_{app}")
     if any(t.startswith("test-musicplayer") for t in info["test"]):
-        native_targets.append("fc_pcm")
+        native_targets.extend(["fc_pcm", "fc_standalone_test"])
     for test_name in info["test"]:
         if test_name == "test-recovery" or test_name.startswith(("test-musicplayer", "test-project", "test-plugins")):
             tgt = "fastc"

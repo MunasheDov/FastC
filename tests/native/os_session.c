@@ -36,12 +36,12 @@ static u64 now_us(void) {
     return (u64)ts.tv_sec * 1000000ULL + (u64)ts.tv_nsec / 1000ULL;
 }
 
-static void remove_root(void) {
+void session_remove_root(char *root) {
     char command[512];
-    if (!session.root[0]) return;
-    (void)snprintf(command, sizeof(command), "rm -rf -- '%s'", session.root);
+    if (!root[0]) return;
+    (void)snprintf(command, sizeof(command), "rm -rf -- '%s'", root);
     (void)system(command);
-    session.root[0] = '\0';
+    root[0] = '\0';
 }
 
 static void kill_child(void) {
@@ -62,7 +62,7 @@ static void fail_session(void) {
     session.input = -1;
     session.output = -1;
     kill_child();
-    remove_root();
+    session_remove_root(session.root);
     session.live = 0;
 }
 
@@ -116,7 +116,7 @@ static b32 read_reply(u64 deadline) {
     return 0;
 }
 
-static b32 clock_fixture(const char *dir) {
+b32 session_wavs(const char *dir, const char *first, const char *second) {
     enum { RATE = 48000, FRAMES = RATE * 8, BYTES = FRAMES * 4 };
     static u8 pcm[BYTES];
     _Static_assert(FRAMES <= PCM_LIMIT, "clock fixture exceeds fc_pcm capacity");
@@ -132,7 +132,7 @@ static b32 clock_fixture(const char *dir) {
     char path[384];
     if (mkdir(dir, 0700)) return 0;
     for (i32 i = 0; i < 2; i++) {
-        snprintf(path, sizeof path, "%s/%s.wav", dir, i ? "second" : "clock");
+        snprintf(path, sizeof path, "%s/%s.wav", dir, i ? second : first);
         FILE *file = fopen(path, "wb");
         if (!file) return 0;
         b32 ok = fwrite(header, sizeof header, 1, file) && fwrite(pcm, sizeof pcm, 1, file);
@@ -158,7 +158,7 @@ b32 session_start(const char *app, b32 no_audio, b32 clocked) {
     if (pipe(in_pipe) != 0 || pipe(out_pipe) != 0) {
         if (in_pipe[0] >= 0) close(in_pipe[0]);
         if (in_pipe[1] >= 0) close(in_pipe[1]);
-        remove_root();
+        session_remove_root(session.root);
         return 0;
     }
     (void)snprintf(config, sizeof(config), "%s/config", session.root);
@@ -168,7 +168,7 @@ b32 session_start(const char *app, b32 no_audio, b32 clocked) {
     (void)snprintf(app_path, sizeof(app_path), "apps/%s", app);
     char music[320];
     snprintf(music, sizeof music, "%s/music", session.root);
-    if (clocked && !clock_fixture(music)) goto error;
+    if (clocked && !session_wavs(music, "clock", "second")) goto error;
     session.pid = fork();
     if (session.pid < 0) goto error;
     if (session.pid == 0) {
@@ -245,7 +245,7 @@ b32 session_stop(void) {
             okay = 0;
         }
     }
-    remove_root();
+    session_remove_root(session.root);
     session.live = 0;
     return okay;
 }
