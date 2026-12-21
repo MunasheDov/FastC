@@ -48,6 +48,7 @@ prof-dump: $(NATIVE_DIR)/build.ninja
 style-check: $(NATIVE_DIR)/build.ninja
 	cmake --build $(NATIVE_DIR) --target style_check
 
+
 fc-release: $(NATIVE_DIR)/build.ninja
 	cmake --build $(NATIVE_DIR) --target fc_release
 
@@ -91,7 +92,7 @@ test: $(NATIVE_DIR)/build.ninja
 
 test-platforms: APP = musicplayer
 test-platforms: export export-win
-	python3 scripts/check_binary_portability.py --elf bin/$(APP) --pe bin/$(APP).exe
+	@scripts/portability_check.sh --elf bin/$(APP) --pe bin/$(APP).exe
 
 ctest: build-tests
 	ctest --preset native -j$$(nproc)

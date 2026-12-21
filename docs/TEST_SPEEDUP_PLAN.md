@@ -20,6 +20,9 @@ tiered local verification, native style checker and parallel gate workers.
 - **Parallel gate workers:** layout, cross-target and clang gates distribute
   independent worker processes across available cores; cross was ~5.5 s and is
   ~1.9 s standalone.
+- **Native portability gate:** `scripts/portability_check.sh` validates ELF DT_NEEDED /
+  glibc ceiling and Win64 PE imports/`.rsrc`/hardening; `make test-platforms`
+  and release packaging use it instead of the retired Python script.
 
 ## Remaining work, ordered by ROI
 

@@ -163,7 +163,7 @@ def build_linux_in_container(container: str, app: str, version: str,
     cmd.extend([container, "bash", "-ec", build_cmd])
     run(cmd)
     out_path = ROOT / "bin" / app
-    run([sys.executable, str(ROOT / "scripts" / "check_binary_portability.py"),
+    run([str(ROOT / "scripts" / "portability_check.sh"),
          "--elf", str(out_path), "--max-glibc", "2.17"])
     return out_path
 
@@ -208,8 +208,7 @@ def build_targets(info: dict, update_url: str, fallback_url: str, pubkey: str) -
             )
         else:
             out_path = ROOT / "bin" / app
-            run([sys.executable, str(ROOT / "scripts" / "check_binary_portability.py"),
-                 "--elf", str(out_path)])
+            run([str(ROOT / "scripts" / "portability_check.sh"), "--elf", str(out_path)])
             built["linux-x64"] = out_path
 
     if "win-x64" in targets:
@@ -217,7 +216,7 @@ def build_targets(info: dict, update_url: str, fallback_url: str, pubkey: str) -
         run(["cmake", "--build", "build/win64", "--target", f"app_{app}", f"-j{os.cpu_count() or 4}"])
         exe_path = ROOT / "bin" / f"{app}.exe"
         if shutil.which("x86_64-w64-mingw32-objdump"):
-            pe_args = [sys.executable, str(ROOT / "scripts" / "check_binary_portability.py"), "--pe", str(exe_path)]
+            pe_args = [str(ROOT / "scripts" / "portability_check.sh"), "--pe", str(exe_path)]
             if not (ROOT / "apps" / app / "icon.rc").exists():
                 pe_args.append("--no-rsrc")
             run(pe_args)
