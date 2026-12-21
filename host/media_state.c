@@ -1268,11 +1268,11 @@ static int track_cmp_tag_str(const char *sa, const char *sb, b32 desc) {
     return desc ? -c : c;
 }
 
-static int track_cmp_locked(u32 ia, u32 ib) {
-    const TrackItem *a = &g_media.tracks[ia];
-    const TrackItem *b = &g_media.tracks[ib];
-    u32 sc = g_media.sort_col;
-    b32 desc = g_media.sort_desc;
+static int track_cmp(const MediaLibraryQuery *lib, u32 ia, u32 ib) {
+    const TrackItem *a = &lib->tracks[ia];
+    const TrackItem *b = &lib->tracks[ib];
+    u32 sc = lib->column;
+    b32 desc = lib->descending;
 
     if (sc == MEDIA_SORT_ARTIST) {
         int c = track_cmp_tag_str(a->artist, b->artist, desc);
@@ -1309,8 +1309,8 @@ static int track_cmp_locked(u32 ia, u32 ib) {
     if (sc == MEDIA_SORT_CUSTOM) {
         char va[MEDIA_TAG_STR_MAX];
         char vb[MEDIA_TAG_STR_MAX];
-        media_extra_tag_lookup(a->extra_tags, g_media.custom_col_key, va, sizeof(va));
-        media_extra_tag_lookup(b->extra_tags, g_media.custom_col_key, vb, sizeof(vb));
+        media_extra_tag_lookup(a->extra_tags, lib->custom_key, va, sizeof(va));
+        media_extra_tag_lookup(b->extra_tags, lib->custom_key, vb, sizeof(vb));
         int c = track_cmp_tag_str(va, vb, desc);
         if (c != 0) return c;
         return media_cstr_cmp_ci(a->name, b->name);
@@ -1335,19 +1335,41 @@ static int track_cmp_locked(u32 ia, u32 ib) {
     return desc ? -cmp : cmp;
 }
 
-static void sift_down_locked(u32 *arr, u32 start, u32 end) {
+static void sift_down(const MediaLibraryQuery *lib, u32 *arr, u32 start, u32 end) {
     u32 root = start;
-    while (root * 2u + 1u <= end) {
+    for (u32 depth = 0; depth < 32 && root < (end + 1u) / 2u; ++depth) {
         u32 child = root * 2u + 1u;
         u32 swap_idx = root;
-        if (track_cmp_locked(arr[swap_idx], arr[child]) < 0) swap_idx = child;
-        if (child + 1u <= end && track_cmp_locked(arr[swap_idx], arr[child + 1u]) < 0) swap_idx = child + 1u;
+        if (track_cmp(lib, arr[swap_idx], arr[child]) < 0) swap_idx = child;
+        if (child + 1u <= end && track_cmp(lib, arr[swap_idx], arr[child + 1u]) < 0) swap_idx = child + 1u;
         if (swap_idx == root) return;
         u32 tmp = arr[root];
         arr[root] = arr[swap_idx];
         arr[swap_idx] = tmp;
         root = swap_idx;
     }
+}
+
+u32 media_library_query(const MediaLibraryQuery *lib, const char *q, u32 *ids, u32 capacity) {
+    if (capacity < lib->count) return 0;
+    u32 count = 0;
+    for (u32 i = 0; i < lib->count; ++i) {
+        if (media_track_matches_filter(&lib->tracks[i], q)) {
+            ids[count++] = i;
+        }
+    }
+    if (count > 1u) {
+        for (i64 start = (i64)(count / 2u) - 1; start >= 0; --start) {
+            sift_down(lib, ids, (u32)start, count - 1u);
+        }
+        for (u32 end = count - 1u; end > 0u; --end) {
+            u32 tmp = ids[end];
+            ids[end] = ids[0];
+            ids[0] = tmp;
+            sift_down(lib, ids, 0u, end - 1u);
+        }
+    }
+    return count;
 }
 
 void media_rebuild_filtered_sorted_locked(void) {
@@ -1360,25 +1382,9 @@ void media_rebuild_filtered_sorted_locked(void) {
         g_media.filtered = nb;
         g_media.filtered_cap = next_cap;
     }
-    u32 count = 0;
-    const char *q = g_media.filter_query;
-    for (u32 i = 0; i < g_media.track_count; ++i) {
-        if (media_track_matches_filter(&g_media.tracks[i], q)) {
-            g_media.filtered[count++] = i;
-        }
-    }
-    g_media.filtered_count = count;
-    if (count > 1u) {
-        for (i64 start = (i64)(count / 2u) - 1; start >= 0; --start) {
-            sift_down_locked(g_media.filtered, (u32)start, count - 1u);
-        }
-        for (u32 end = count - 1u; end > 0u; --end) {
-            u32 tmp = g_media.filtered[end];
-            g_media.filtered[end] = g_media.filtered[0];
-            g_media.filtered[0] = tmp;
-            sift_down_locked(g_media.filtered, 0u, end - 1u);
-        }
-    }
+    MediaLibraryQuery lib = {g_media.tracks, g_media.track_count, g_media.sort_col,
+                             g_media.sort_desc, g_media.custom_col_key};
+    g_media.filtered_count = media_library_query(&lib, g_media.filter_query, g_media.filtered, g_media.filtered_cap);
 }
 
 i32 media_active_library_filtered_idx_locked(void) {

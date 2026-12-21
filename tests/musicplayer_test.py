@@ -1943,9 +1943,7 @@ def shard_tags(root_tmp: Path):
         set_filter("genre:rock")
         assert any("Music (1 / 5" in t for t in st1.texts()), f"genre:rock (ID3v1 (17)) failed: {st1.texts()[:6]}"
 
-        set_filter("year:2020-2024")
-        assert any("Music (2 / 5" in t for t in st1.texts()), f"year:2020-2024 failed: {st1.texts()[:6]}"
-
+        # Query combinations and fuzzy permutations run directly in library-test.
         set_filter("mood:chill")
         assert any("Music (2 / 5" in t for t in st1.texts()), f"custom mood:chill failed: {st1.texts()[:6]}"
 
@@ -1956,17 +1954,10 @@ def shard_tags(root_tmp: Path):
         assert any("Music (1 / 5" in t for t in st1.texts()), f"missing:artist failed: {st1.texts()[:6]}"
         assert st1.widgets()["ln_0"]["label"] == "t5_untagged.wav"
 
-        set_filter("-artist:bob mood:chill")
-        assert any("Music (2 / 5" in t for t in st1.texts()), f"combined -artist:bob mood:chill failed: {st1.texts()[:6]}"
-
         # Fuzzy finding in Library Track Filter (unquoted free-text & tag values)
         set_filter("strl")
         assert any("Music (1 / 5" in t for t in st1.texts()), f"fuzzy 'strl' did not match Starlight: {st1.texts()[:8]}"
         assert st1.widgets()["ln_0"]["label"] == "Starlight"
-        set_filter("author:alc")
-        assert any("Music (1 / 5" in t for t in st1.texts()), f"fuzzy 'author:alc' did not match Alice: {st1.texts()[:8]}"
-        set_filter("skmt")
-        assert any("Music (1 / 5" in t for t in st1.texts()), f"fuzzy 'skmt' did not match sakamoto: {st1.texts()[:8]}"
 
         set_filter("")
         assert any("Music (5 ·" in t for t in st1.texts()), f"filter clear failed: {st1.texts()[:6]}"

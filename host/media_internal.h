@@ -454,6 +454,14 @@ CropEntry *media_find_crop_locked(const char *relpath, u64 content_hash);
 f32  media_effective_track_duration_locked(u32 tid, f32 *out_cs, f32 *out_ce,
                                            u8 *out_has_crop, b32 *out_is_auto);
 b32  media_rebind_playlist_ids_locked(void);
+typedef struct {
+    const TrackItem *tracks;
+    u32 count, column;
+    b32 descending;
+    const char *custom_key;
+} MediaLibraryQuery;
+/* Writes matching track IDs into caller storage, without touching service state. */
+u32 media_library_query(const MediaLibraryQuery *lib, const char *filter, u32 *ids, u32 capacity);
 void media_rebuild_filtered_sorted_locked(void);
 i32  media_active_library_filtered_idx_locked(void);
 void media_rebuild_shuffle_bag_locked(u32 source, i32 ref_idx, b32 anchor_first);

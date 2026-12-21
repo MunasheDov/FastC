@@ -117,6 +117,11 @@ test-project: fastc
 	ctest --preset native -R '^test-project$$'
 test-plugins: fastc
 	ctest --preset native -R '^test-plugins$$'
+.PHONY: check-library
+check-library: $(NATIVE_DIR)/build.ninja
+	cmake --build $(NATIVE_DIR) --target library-test
+	./build/library-test
+
 test-musicplayer: fastc
 	cmake --build $(NATIVE_DIR) --target check_player_inputs
 	ctest --preset native --no-tests=error -j$$(nproc) -R '^test-musicplayer(-|$$)'

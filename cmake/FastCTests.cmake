@@ -104,7 +104,8 @@ add_executable(fc_standalone_test tests/native/os_standalone.c tests/native/os_s
 target_include_directories(fc_standalone_test PRIVATE "${CMAKE_SOURCE_DIR}/include")
 target_link_libraries(fc_standalone_test PRIVATE m)
 set_target_properties(fc_standalone_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_SOURCE_DIR}/bin")
-add_custom_target(check_player_inputs DEPENDS fc_scenarios fc_standalone_test app_musicplayer fc_pcm fastc)
+fastc_add_c_test(library-test SRCS tests/native/scenarios/library.c LIBS fc_media_clock m)
+add_custom_target(check_player_inputs DEPENDS library-test fc_scenarios fc_standalone_test app_musicplayer fc_pcm fastc)
 add_custom_target(build_tests
     DEPENDS
         fastc prof_dump fc_release fc_update_server
@@ -143,6 +144,7 @@ function(fastc_register_test name)
 endfunction()
 
 fastc_register_test(test-musicplayer-standalone COMMAND "$<TARGET_FILE:fc_standalone_test>" LABELS native integration)
+fastc_register_test(test-musicplayer-library COMMAND "$<TARGET_FILE:library-test>" LABELS native unit)
 fastc_register_test(test-musicplayer-pcm COMMAND "$<TARGET_FILE:fc_pcm>" LABELS native unit)
 fastc_register_test(test-scenarios-demo
     COMMAND "${CMAKE_SOURCE_DIR}/bin/fc_scenarios" --group demo
