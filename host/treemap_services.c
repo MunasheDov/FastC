@@ -12,6 +12,8 @@ static char g_watch_root[TM_INDEX_ROOT_MAX];
 static OsFileStamp g_watch_stamp;
 static i64 g_watch_check_ms;
 static i32 g_watch_valid;
+static char g_default_root[OS_PATH_MAX];
+static i32 g_default_root_ready;
 
 static void svc_watch_refresh(void) {
     g_watch_valid = 0;
@@ -37,6 +39,19 @@ static i32 svc_set_root(const char *root) {
 
 static const char *svc_current_root(void) {
     return fs_index_current_root();
+}
+
+static const char *svc_default_root(void) {
+    if (!g_default_root_ready) {
+        g_default_root[0] = '\0';
+        if (!os_cwd(g_default_root, sizeof(g_default_root)) || !g_default_root[0]) {
+            if (!os_env_get("HOME", g_default_root, sizeof(g_default_root)) || !g_default_root[0]) {
+                if (!os_env_get("USERPROFILE", g_default_root, sizeof(g_default_root))) g_default_root[0] = '\0';
+            }
+        }
+        g_default_root_ready = 1;
+    }
+    return g_default_root;
 }
 
 static i32 svc_can_launch(const char *relpath) {
@@ -101,6 +116,7 @@ void treemap_services_init(const char *app_name, i32 headless, i32 stdio_mode,
     g_services.store = app_store_api();
     g_services.set_root = svc_set_root;
     g_services.current_root = svc_current_root;
+    g_services.default_root = svc_default_root;
     g_services.can_launch = svc_can_launch;
     g_services.poll_control = treemap_ctl_poll_ui;
     g_services.answer_control = treemap_ctl_answer;

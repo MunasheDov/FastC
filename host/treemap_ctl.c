@@ -1038,7 +1038,7 @@ static i32 ctl_is_ui_command(const char *cmd) {
     return cstr_eq(cmd, "open") || cstr_eq(cmd, "zoom") || cstr_eq(cmd, "selection") ||
            cstr_eq(cmd, "lens") || cstr_eq(cmd, "metric") || cstr_eq(cmd, "preview") ||
            cstr_eq(cmd, "root") || cstr_eq(cmd, "pin") || cstr_eq(cmd, "unpin") ||
-           cstr_eq(cmd, "show");
+           cstr_eq(cmd, "show") || cstr_eq(cmd, "click") || cstr_eq(cmd, "type");
 }
 
 static void ctl_exec_ui(StrBuf *sb, const char *line) {

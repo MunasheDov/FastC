@@ -115,6 +115,24 @@ int main(void) {
     CHECK(run_cmd(c_lens, env_ctl, out, sizeof(out)) == 0);
     CHECK(run_cmd(c_status, env_ctl, out, sizeof(out)) == 0);
     CHECK(cstr_find(out, "\"lens\":4") != NULL);
+    /* Close the viewer, then use the toolbar Open dialog: relative paths resolve from root. */
+    const char *c_back_click[] = { FASTC_TREEMAP_BIN, "ctl", "click", "38", "17", NULL };
+    CHECK(run_cmd(c_back_click, env_ctl, out, sizeof(out)) == 0);
+    os_sleep_ms(150);
+    const char *c_open_click[] = { FASTC_TREEMAP_BIN, "ctl", "click", "909", "19", NULL };
+    CHECK(run_cmd(c_open_click, env_ctl, out, sizeof(out)) == 0);
+    os_sleep_ms(150);
+    const char *c_type_sub[] = { FASTC_TREEMAP_BIN, "ctl", "type", "sub", NULL };
+    CHECK(run_cmd(c_type_sub, env_ctl, out, sizeof(out)) == 0);
+    os_sleep_ms(150);
+    const char *c_ok_click[] = { FASTC_TREEMAP_BIN, "ctl", "click", "858", "465", NULL };
+    CHECK(run_cmd(c_ok_click, env_ctl, out, sizeof(out)) == 0);
+    os_sleep_ms(250);
+    CHECK(run_cmd(c_status, env_ctl, out, sizeof(out)) == 0);
+    char subroot[OS_PATH_MAX];
+    cstr_fmt(subroot, sizeof(subroot), "%s/sub", root);
+    CHECK(cstr_find(out, subroot) != NULL);
+
     const char *c_quit[] = { FASTC_TREEMAP_BIN, "ctl", "quit", NULL };
     CHECK(run_cmd(c_quit, env_ctl, out, sizeof(out)) == 0);
     i32 child_status = 0;
@@ -126,6 +144,55 @@ int main(void) {
 
     char app_state[OS_PATH_MAX];
     cstr_fmt(app_state, sizeof(app_state), "%s/treemap", state_home);
+
+    /* Relaunch without --root: opens the last directory (root/sub). */
+    os_file_remove(sock);
+    const char *last_argv[] = { FASTC_TREEMAP_BIN, "--headless", "--ctl-socket", sock, NULL };
+    pid = os_child_spawn(last_argv, env_query, NULL, NULL, spawn_err, sizeof(spawn_err));
+    CHECK(pid > 0);
+    CHECK(wait_for_file(sock, 4000) != 0);
+    CHECK(run_cmd(c_status, env_ctl, out, sizeof(out)) == 0);
+    CHECK(cstr_find(out, "\"root\":\"") != NULL);
+    CHECK(cstr_find(out, subroot) != NULL);
+    CHECK(run_cmd(c_quit, env_ctl, out, sizeof(out)) == 0);
+    child_status = 0;
+    if (!os_child_wait(pid, &child_status)) {
+        os_child_terminate(pid, 1);
+        os_child_wait(pid, &child_status);
+    }
+    os_child_terminate(pid, 1);
+
+    /* First-ever launch with no saved directory opens the current working dir. */
+    char orig_cwd[OS_PATH_MAX];
+    CHECK(os_cwd(orig_cwd, sizeof(orig_cwd)) != 0);
+    char fresh_state[OS_PATH_MAX];
+    if (!os_temp_dir_create("tm-standalone-fresh", fresh_state, sizeof(fresh_state))) return 1;
+    char env_fresh_state[OS_PATH_MAX + 32];
+    cstr_fmt(env_fresh_state, sizeof(env_fresh_state), "XDG_STATE_HOME=%s", fresh_state);
+    char sock2[OS_PATH_MAX];
+    cstr_fmt(sock2, sizeof(sock2), "%s/ctl.sock", fresh_state);
+    char env_sock2[OS_PATH_MAX + 40];
+    cstr_fmt(env_sock2, sizeof(env_sock2), "FASTC_TREEMAP_CTL_SOCK=%s", sock2);
+    const char *env_ctl2[] = { env_fresh_state, env_sock2, NULL };
+    CHECK(os_chdir(root) != 0);
+    os_file_remove(sock2);
+    const char *fresh_argv[] = { FASTC_TREEMAP_BIN, "--headless", "--ctl-socket", sock2, NULL };
+    pid = os_child_spawn(fresh_argv, env_ctl2, NULL, NULL, spawn_err, sizeof(spawn_err));
+    CHECK(os_chdir(orig_cwd) != 0);
+    CHECK(pid > 0);
+    CHECK(wait_for_file(sock2, 4000) != 0);
+    CHECK(run_cmd(c_status, env_ctl2, out, sizeof(out)) == 0);
+    CHECK(cstr_find(out, "\"root\":\"") != NULL);
+    CHECK(cstr_find(out, "tm-standalone-root") != NULL);
+    CHECK(run_cmd(c_quit, env_ctl2, out, sizeof(out)) == 0);
+    child_status = 0;
+    if (!os_child_wait(pid, &child_status)) {
+        os_child_terminate(pid, 1);
+        os_child_wait(pid, &child_status);
+    }
+    os_child_terminate(pid, 1);
+
+    os_dir_remove_tree(fresh_state);
     os_dir_remove_tree(app_state);
     os_dir_remove_tree(root);
     os_dir_remove_tree(state_home);

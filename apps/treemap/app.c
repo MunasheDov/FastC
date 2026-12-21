@@ -490,11 +490,52 @@ static i32 tm_nav_forward(AppState *st) {
     return 0;
 }
 
+static void tm_path_expand(const TreemapServices *svc, AppState *st, const char *in,
+                           char *out, usize cap) {
+    out[0] = '\0';
+    if (!in || cap == 0) return;
+    while (*in == ' ' || *in == '\t') in++;
+    usize len = (usize)cstr_len(in);
+    while (len > 0 && (in[len - 1] == ' ' || in[len - 1] == '\t')) len--;
+    if (len >= 2 && ((in[0] == '"' && in[len - 1] == '"') || (in[0] == '\'' && in[len - 1] == '\''))) {
+        in++;
+        len -= 2;
+    }
+    if (len == 0) return;
+    char buf[TM_APP_PATH_MAX];
+    usize n = len < sizeof(buf) - 1 ? len : sizeof(buf) - 1;
+    MemoryCopy(buf, in, n);
+    buf[n] = '\0';
+    if (buf[0] == '~' && (buf[1] == '/' || buf[1] == '\\' || buf[1] == '\0')) {
+        const char *home = (svc && svc->default_root) ? svc->default_root() : "";
+        if (home && home[0]) {
+            cstr_fmt(out, cap, "%s%s", home, buf + 1);
+            return;
+        }
+    }
+    i32 absolute = buf[0] == '/' || buf[0] == '\\' || (buf[0] && buf[1] == ':');
+    if (!absolute && st && st->root[0]) {
+        cstr_fmt(out, cap, "%s/%s", st->root, buf);
+        return;
+    }
+    if (!absolute && svc && svc->default_root) {
+        const char *home = svc->default_root();
+        if (home && home[0]) {
+            cstr_fmt(out, cap, "%s/%s", home, buf);
+            return;
+        }
+    }
+    cstr_fmt(out, cap, "%s", buf);
+}
+
 static i32 tm_open_root(AppState *st, const TreemapServices *svc, const char *path, u64 now) {
     (void)now;
     if (!svc || !svc->set_root || !path || !path[0]) return 0;
-    if (!svc->set_root(path)) return 0;
-    const char *resolved = (svc->current_root ? svc->current_root() : path);
+    char expanded[TM_APP_PATH_MAX];
+    tm_path_expand(svc, st, path, expanded, sizeof(expanded));
+    if (!expanded[0]) return 0;
+    if (!svc->set_root(expanded)) return 0;
+    const char *resolved = (svc->current_root ? svc->current_root() : expanded);
     if (!resolved || !resolved[0]) return 0;
     cstr_fmt(st->root, sizeof(st->root), "%s", resolved);
     cstr_fmt(st->last_root, sizeof(st->last_root), "%s", resolved);
@@ -525,6 +566,10 @@ static i32 tm_open_root(AppState *st, const TreemapServices *svc, const char *pa
 /* ---- Text editing ---- */
 static void tm_edit_text(FrameInput *in, char *buf, usize cap) {
     usize len = (usize)cstr_len(buf);
+    if ((in->modifiers & MODIFIER_CTRL) && key_went_down(in, 'u')) {
+        buf[0] = '\0';
+        return;
+    }
     if (key_went_down(in, KEY_BACKSPACE) && len > 0) {
         len--;
         while (len > 0 && (((u8)buf[len] & 0xc0u) == 0x80u)) len--;
@@ -1082,11 +1127,15 @@ static void tm_submit_simple(AppState *st, const TreemapServices *svc, i32 kind,
 
 static void tm_modal_confirm(AppState *st, const TreemapServices *svc, u64 now) {
     if (st->modal == TM_MODAL_ROOT) {
-        if (st->modal_input[0] && tm_open_root(st, svc, st->modal_input, now)) {
+        if (!st->modal_input[0]) {
+            tm_set_toast(st, now, "Enter a folder path");
+            return;
+        }
+        if (tm_open_root(st, svc, st->modal_input, now)) {
             st->modal = TM_MODAL_NONE;
             st->focus_field = TM_FOCUS_NONE;
         } else {
-            tm_set_toast(st, now, "Unable to open folder");
+            tm_set_toast(st, now, "Unable to open that folder");
         }
     } else if (st->modal == TM_MODAL_RENAME) {
         if (!st->modal_input[0] || cstr_find(st->modal_input, "/") || cstr_find(st->modal_input, "\\")) {
@@ -1520,8 +1569,13 @@ static void tm_draw_modal(App *app, AppState *st, DrawRect b) {
         }
     } else {
         app_rect(app, (f32)(mx + 18), (f32)(my + 62), (f32)(mw - 36), 32.0f, th->sunken_bg);
-        app_text(app, (f32)(mx + 26), (f32)(my + 70), draw_rect(mx, my, mw, 40), th->text, 0, "%s",
-                 st->modal_input);
+        if (st->modal_input[0]) {
+            app_text(app, (f32)(mx + 26), (f32)(my + 70), draw_rect(mx, my, mw, 40), th->text, 0, "%s",
+                     st->modal_input);
+        } else {
+            app_text(app, (f32)(mx + 26), (f32)(my + 70), draw_rect(mx, my, mw, 40), th->text_dim, 0,
+                     "Folder path...");
+        }
         if (st->focus_field == TM_FOCUS_MODAL) {
             f32 w = app->host && app->host->measure_text
                 ? app->host->measure_text(0, (f32)app->text.size, st->modal_input,
@@ -1531,6 +1585,10 @@ static void tm_draw_modal(App *app, AppState *st, DrawRect b) {
         if (st->modal == TM_MODAL_MOVE) {
             app_text(app, (f32)(mx + 18), (f32)(my + 100), draw_rect(mx, my, mw, 30), th->text_dim, 0,
                      "Destination folder relative to root; use . for root.");
+        } else if (st->modal == TM_MODAL_ROOT) {
+            app_text(app, (f32)(mx + 18), (f32)(my + 100), draw_rect(mx, my, mw, 30), th->text_dim, 0,
+                     "Current: %s  (relative paths resolve from here; Ctrl+U clears)",
+                     st->modal_path[0] ? st->modal_path : st->root);
         }
     }
     DrawRect cancel = draw_rect(mx + mw - 200, my + mh - 44, 84, 28);
@@ -1596,6 +1654,40 @@ static void tm_exec_control(App *app, AppState *st, const TreemapServices *svc, 
     char **args = argv + 1;
     i32 nargs = argc - 1;
     u64 now = tm_now_ms(&app->input);
+    if (cstr_eq(cmd, "click")) {
+        i32 ai = tm_arg_pos(nargs, args, 0);
+        i32 bi = tm_arg_pos(nargs, args, 1);
+        if (ai < 0 || bi < 0) {
+            cstr_fmt(reply, reply_cap, "{\"ok\":false,\"error\":\"click requires x and y\"}");
+            return;
+        }
+        const char *ex = NULL;
+        i64 cx = cstr_parse_i64_prefix(args[ai], &ex);
+        i64 cy = cstr_parse_i64_prefix(args[bi], &ex);
+        app->input.mouse_x = (f32)cx;
+        app->input.mouse_y = (f32)cy;
+        app->input.mouse_went_down |= (1u << MOUSE_BUTTON_LEFT);
+        app->input.has_events = 1;
+        cstr_fmt(reply, reply_cap, "clicked %lld %lld", cx, cy);
+        return;
+    }
+    if (cstr_eq(cmd, "type")) {
+        const char *rest = line;
+        while (*rest == ' ') rest++;
+        if (cstr_starts_with(rest, "type")) rest += 4;
+        if (*rest == ' ') rest++;
+        u32 tlen = (u32)cstr_len(rest);
+        if (tlen > 0) {
+            u32 room = (u32)((i32)sizeof(app->input.text) - (i32)app->input.text_len - 1);
+            if (room > tlen) room = tlen;
+            MemoryCopy(app->input.text + app->input.text_len, rest, room);
+            app->input.text_len += room;
+            app->input.text[app->input.text_len] = '\0';
+            app->input.has_events = 1;
+        }
+        cstr_fmt(reply, reply_cap, "typed");
+        return;
+    }
     if (cstr_eq(cmd, "open") || cstr_eq(cmd, "zoom") || cstr_eq(cmd, "selection")) {
         i32 ai = tm_arg_pos(nargs, args, 0);
         if (ai < 0) {
@@ -1928,8 +2020,12 @@ static void tm_render(App *app, DrawRect bounds, void *data) {
         }
         if (mouse_button_went_down(in, MOUSE_BUTTON_LEFT)) {
             if (tm_rect_contains(input, in->mouse_x, in->mouse_y)) st->focus_field = TM_FOCUS_ROOT;
-            if (tm_rect_contains(openbtn, in->mouse_x, in->mouse_y) && st->root_input[0]) {
-                if (!tm_open_root(st, svc, st->root_input, now_ms)) tm_set_toast(st, now_ms, "Unable to open folder");
+            if (tm_rect_contains(openbtn, in->mouse_x, in->mouse_y)) {
+                if (!st->root_input[0]) {
+                    tm_set_toast(st, now_ms, "Enter a folder path first");
+                } else if (!tm_open_root(st, svc, st->root_input, now_ms)) {
+                    tm_set_toast(st, now_ms, "Unable to open that folder");
+                }
             }
             i32 cy = input.y + 58 + 24;
             for (i32 i = 0; i < st->fav_count && i < 8; ++i, cy += 27) {
@@ -2329,7 +2425,8 @@ static void tm_render(App *app, DrawRect bounds, void *data) {
                 st->focus_field = TM_FOCUS_PALETTE;
             } else if (tm_rect_contains(c.folder, mx, my)) {
                 st->modal = TM_MODAL_ROOT;
-                cstr_fmt(st->modal_input, sizeof(st->modal_input), "%s", st->root);
+                cstr_fmt(st->modal_path, sizeof(st->modal_path), "%s", st->root);
+                st->modal_input[0] = '\0';
                 st->focus_field = TM_FOCUS_MODAL;
             } else if (st->find_open && tm_rect_contains(draw_rect(c.canvas.x + (c.canvas.w - Min(460, Max(260, c.canvas.w - 40))) / 2, c.canvas.y + 8, Min(460, Max(260, c.canvas.w - 40)), 32), mx, my)) {
                 st->focus_field = TM_FOCUS_FIND;
@@ -2618,8 +2715,17 @@ void setup(App *app, AppState *st) {
     st->lens = Clamp(0, st->lens, TREEMAP_LENS_COUNT - 1);
     st->preview_split_pct = Clamp(18, st->preview_split_pct, 70);
     st->anim_speed_pct = Clamp(0, st->anim_speed_pct, 300);
-    if (svc && svc->current_root) {
+    if (svc && svc->current_root && svc->set_root) {
         const char *r = svc->current_root();
+        if (!r || !r[0]) {
+            const char *fallback = st->last_root[0] ? st->last_root
+                                 : (svc->default_root ? svc->default_root() : "");
+            if (fallback && fallback[0] && !svc->set_root(fallback)) {
+                const char *cwd = svc->default_root ? svc->default_root() : "";
+                if (cwd && cwd[0] && !cstr_eq(cwd, fallback)) svc->set_root(cwd);
+            }
+            r = svc->current_root();
+        }
         if (r && r[0]) {
             cstr_fmt(st->root, sizeof(st->root), "%s", r);
             cstr_fmt(st->last_root, sizeof(st->last_root), "%s", r);
@@ -2629,19 +2735,11 @@ void setup(App *app, AppState *st) {
             st->zoom_path[0] = '\0';
             tm_recent_add(st, r);
             tm_mark_persist(st);
-        } else if (st->last_root[0] && svc->set_root && svc->set_root(st->last_root)) {
-            const char *rr = svc->current_root ? svc->current_root() : st->last_root;
-            if (rr && rr[0]) {
-                cstr_fmt(st->root, sizeof(st->root), "%s", rr);
-                cstr_fmt(st->last_root, sizeof(st->last_root), "%s", rr);
-                st->nav_len = 1;
-                st->nav_pos = 0;
-                st->nav[0][0] = '\0';
-                st->zoom_path[0] = '\0';
-                tm_recent_add(st, rr);
-                tm_mark_persist(st);
-            }
         }
+    }
+    if (!st->root[0] && !st->root_input[0] && svc && svc->default_root) {
+        const char *fallback = svc->default_root();
+        if (fallback && fallback[0]) cstr_fmt(st->root_input, sizeof(st->root_input), "%s", fallback);
     }
     st->focus_field = st->root[0] ? TM_FOCUS_NONE : TM_FOCUS_ROOT;
 }

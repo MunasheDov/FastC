@@ -34,6 +34,8 @@ typedef struct TreemapServices {
     /* Opens a root across the index, file-ops and preview services. */
     i32 (*set_root)(const char *root);
     const char *(*current_root)(void);
+    /* Suggested starting folder (cwd, or home fallback). */
+    const char *(*default_root)(void);
     /* True when a root-relative path is an executable regular file. */
     i32 (*can_launch)(const char *relpath);
     /* UI/control bridge: commands are queued by host services and drained by
