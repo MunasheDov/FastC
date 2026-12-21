@@ -17,10 +17,21 @@ enum {
 
 typedef struct {
     i32 lens;
+    i32 lens_preview;
+    i32 metric;
+    i32 metric_preview;
+    i32 theme;
+    i32 theme_preview;
     i32 preview_enabled;
     i32 viewer_open;
+    i32 modal;
+    i32 find_open;
+    i32 find_count;
+    i32 palette_open;
+    i32 menu_kind;
     char zoom[TM_UI_STATE_PATH_MAX];
     char selected[TM_UI_STATE_PATH_MAX];
+    char hover[TM_UI_STATE_PATH_MAX];
     char viewer[TM_UI_STATE_PATH_MAX];
 } TreemapUiState;
 

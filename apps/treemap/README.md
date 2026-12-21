@@ -2,7 +2,7 @@
 
 Fast standalone disk treemap with previews, file management, and an agent control interface. Built as a single executable for Linux x64 and Windows x64 (`linux-x64`, `win-x64`).
 
-- **Treemap:** squarified layout over a background directory index (up to 250k entries, 64 levels deep), bounded and coalesced scanning, no filesystem I/O on the draw thread.
+- **Treemap:** squarified layout over a background directory index (up to 250k entries, 64 levels deep), bounded and coalesced scanning, no filesystem I/O on the draw thread. Toolbar dropdowns for Color lens and Tile area metric are live-preview widgets: hover or arrow through options to preview the treemap, Enter/click commits, Esc reverts. The Options modal (gear / Ctrl+,) exposes theme, lens, metric, preview panel, animation speed, and trash management; F1 opens the shortcut sheet.
 - **Navigation:** click a folder tile to zoom, click a file tile to open the viewer, and use mouse Back / Alt+Left / Esc to return. Breadcrumbs and Back/Forward history preserve zoom.
 - **Preview (optional):** `Preview` toggles a right-hand panel. Hover a tile for a moment or select it with the keyboard to preview. Clicking inside the panel expands it full-window; Back returns to the treemap.
 - **Preview kinds:** text with C-family syntax highlighting (more languages can be added as lexer providers), Git diff against `HEAD` when the Git diff lens is active, images (PNG/JPEG/BMP/GIF; decoded off-thread), executable/binary summaries (ELF, PE, scripts) with hex and strings, and directory summaries.
@@ -49,7 +49,7 @@ One-shot queries without a running UI (scans the root, answers, exits):
 ./bin/treemap query --root . stats
 ```
 
-`treemap ctl` honours `FASTC_TREEMAP_CTL_SOCK` to target a non-default socket. UI commands (`open`, `zoom`, `selection`, `lens`, `metric`, `preview on|off|<path>`, `root <dir>`, `pin`, `unpin`, `show`, `click <x> <y>`, `type <text>`) are queued to the app thread and acknowledged; host queries (`status`, `sizes`, `children`, `top`, `stat`, `search`, `stats`, `read`, `op`, `rescan`) are served immediately. Mutating commands: `move <src> <dst-dir>`, `rename <path> <new-name>`, `delete [--permanent] <path>`, `mkdir <path>`, `launch <path>`, `undo`, `redo`, `empty-trash`.
+`treemap ctl` honours `FASTC_TREEMAP_CTL_SOCK` to target a non-default socket. UI commands (`open`, `zoom`, `selection`, `lens`, `metric`, `preview on|off|<path>`, `root <dir>`, `pin`, `unpin`, `show`, `back`, and synthetic input `hover <x> <y>`, `click <x> <y>`, `rclick <x> <y>`, `type <text>`, `key <name>`) are queued or injected through the same input pipeline as real input; host queries (`status`, `sizes`, `children`, `top`, `stat`, `search`, `stats`, `read`, `op`, `rescan`) are served immediately. Mutating commands: `move <src> <dst-dir>`, `rename <path> <new-name>`, `delete [--permanent] <path>`, `mkdir <path>`, `launch <path>`, `undo`, `redo`, `empty-trash`.
 
 Response fields always include `ok`, and query responses include `root`, `generation`, `scanning`, and `truncated`. Results are capped (default 25, maximum 1000 items, 256 KiB per response); use `--offset`/`--limit` for paging. Paths are relative to the open root and are checked to remain inside it; symlinks are operated on as links.
 

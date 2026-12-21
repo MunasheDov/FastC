@@ -18,29 +18,33 @@ enum {
     TM_MODAL_MOVE = 3,
     TM_MODAL_PERM_DELETE = 4,
     TM_MODAL_EMPTY_TRASH = 5,
+    TM_MODAL_OPTIONS = 6,
+    TM_MODAL_HELP = 7,
 };
 
 enum {
-    TM_FOCUS_NONE = 0,
-    TM_FOCUS_FIND = 1,
-    TM_FOCUS_PALETTE = 2,
-    TM_FOCUS_MODAL = 3,
-    TM_FOCUS_ROOT = 4,
+    TM_METRIC_BYTES = 0,
+    TM_METRIC_FILES = 1,
+    TM_METRIC_COUNT = 2,
 };
 
 enum {
     TM_MENU_NONE = 0,
-    TM_MENU_LENS = 1,
     TM_MENU_CONTEXT = 2,
 };
 
 typedef struct {
     i32 initialized;
     i32 lens;
+    i32 lens_preview;
+    i32 metric;
+    i32 metric_preview;
+    i32 theme_idx;
+    i32 theme_preview;
+    i32 theme_last;
     i32 preview_enabled;
-    i32 preview_split_pct;
-    i32 anim_speed_pct;
-    i32 options_open;
+    f32 split_ratio;
+    f32 anim_speed;
 
     char last_root[TM_APP_PATH_MAX];
     i32 fav_count;
@@ -104,8 +108,11 @@ typedef struct {
     i32 palette_sel;
     i32 palette_count;
     i32 palette_dirty;
+    i32 palette_focus_req;
 
-    i32 focus_field;
+    i32 modal_focus_req;
+    i32 find_focus_req;
+    i32 toast_role;
 
     char toast[192];
     u64 toast_until_ms;
@@ -123,9 +130,11 @@ typedef struct {
 
     i32 splitter_drag;
     i32 anim_active;
+    i32 cv_x, cv_y, cv_w, cv_h, cv_valid;
+    i32 pv_x, pv_y, pv_w, pv_h, pv_valid;
+    i32 vw_x, vw_y, vw_w, vw_h, vw_valid;
 
     char root_input[TM_APP_PATH_MAX];
-    char root_input_focus;
     i32 start_scroll;
     i32 view_wait_frames;
 } AppState;

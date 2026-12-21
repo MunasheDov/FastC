@@ -7,6 +7,7 @@
 #include "file_ops.h"
 #include "preview.h"
 #include "os.h"
+#include "host_internal.h"
 
 /* Local agent control surface for the standalone treemap.
  *
@@ -814,6 +815,16 @@ static void ctl_cmd_status(StrBuf *sb) {
     if (treemap_ctl_get_ui(&ui)) {
         j_key(sb, "lens");
         sb_u64(sb, (u64)(ui.lens >= 0 ? ui.lens : 0));
+        j_key(sb, "lens_preview");
+        sb_u64(sb, (u64)(ui.lens_preview >= 0 ? ui.lens_preview : 0));
+        j_key(sb, "metric");
+        sb_u64(sb, (u64)(ui.metric >= 0 ? ui.metric : 0));
+        j_key(sb, "metric_preview");
+        sb_u64(sb, (u64)(ui.metric_preview >= 0 ? ui.metric_preview : 0));
+        j_key(sb, "theme");
+        sb_u64(sb, (u64)(ui.theme >= 0 ? ui.theme : 0));
+        j_key(sb, "theme_preview");
+        sb_u64(sb, (u64)(ui.theme_preview >= 0 ? ui.theme_preview : 0));
         j_key(sb, "preview_enabled");
         j_bool(sb, ui.preview_enabled != 0);
         j_key(sb, "viewer_open");
@@ -822,8 +833,20 @@ static void ctl_cmd_status(StrBuf *sb) {
         j_quote(sb, ui.zoom);
         j_key(sb, "selection");
         j_quote(sb, ui.selected);
+        j_key(sb, "hover");
+        j_quote(sb, ui.hover);
         j_key(sb, "viewer");
         j_quote(sb, ui.viewer);
+        j_key(sb, "modal");
+        sb_u64(sb, (u64)(ui.modal >= 0 ? ui.modal : 0));
+        j_key(sb, "find_open");
+        j_bool(sb, ui.find_open != 0);
+        j_key(sb, "find_count");
+        sb_u64(sb, (u64)(ui.find_count >= 0 ? ui.find_count : 0));
+        j_key(sb, "palette_open");
+        j_bool(sb, ui.palette_open != 0);
+        j_key(sb, "menu_kind");
+        sb_u64(sb, (u64)(ui.menu_kind >= 0 ? ui.menu_kind : 0));
     }
     if (snap) idx->release(snap);
     sb_char(sb, '}');
@@ -1038,7 +1061,8 @@ static i32 ctl_is_ui_command(const char *cmd) {
     return cstr_eq(cmd, "open") || cstr_eq(cmd, "zoom") || cstr_eq(cmd, "selection") ||
            cstr_eq(cmd, "lens") || cstr_eq(cmd, "metric") || cstr_eq(cmd, "preview") ||
            cstr_eq(cmd, "root") || cstr_eq(cmd, "pin") || cstr_eq(cmd, "unpin") ||
-           cstr_eq(cmd, "show") || cstr_eq(cmd, "click") || cstr_eq(cmd, "type");
+           cstr_eq(cmd, "show") || cstr_eq(cmd, "click") || cstr_eq(cmd, "type") ||
+           cstr_eq(cmd, "hover") || cstr_eq(cmd, "key") || cstr_eq(cmd, "back");
 }
 
 static void ctl_exec_ui(StrBuf *sb, const char *line) {
@@ -1088,6 +1112,92 @@ static void ctl_exec_ui(StrBuf *sb, const char *line) {
     ctl_unlock();
 }
 
+static i32 ctl_key_code(const char *kn) {
+    if (!kn) return 0;
+    if (cstr_eq(kn, "esc") || cstr_eq(kn, "escape")) return KEY_ESCAPE;
+    if (cstr_eq(kn, "enter")) return KEY_ENTER;
+    if (cstr_eq(kn, "delete")) return KEY_DELETE;
+    if (cstr_eq(kn, "backspace")) return KEY_BACKSPACE;
+    if (cstr_eq(kn, "tab")) return KEY_TAB;
+    if (cstr_eq(kn, "space")) return KEY_SPACE;
+    if (cstr_eq(kn, "up")) return KEY_UP;
+    if (cstr_eq(kn, "down")) return KEY_DOWN;
+    if (cstr_eq(kn, "left")) return KEY_LEFT;
+    if (cstr_eq(kn, "right")) return KEY_RIGHT;
+    if (cstr_eq(kn, "pageup")) return KEY_PAGEUP;
+    if (cstr_eq(kn, "pagedown")) return KEY_PAGEDOWN;
+    if (cstr_eq(kn, "home")) return KEY_HOME;
+    if (cstr_eq(kn, "end")) return KEY_END;
+    if (cstr_eq(kn, "f1")) return KEY_F1;
+    if (kn[0] && !kn[1]) return (u8)kn[0];
+    return 0;
+}
+
+/* Synthetic input is injected into the host staging state so the normal
+ * input_prefill_frame()/fastc_begin() hover + focus pipeline sees it exactly
+ * like real mouse/keyboard input. */
+static i32 ctl_inject_input(char *work, StrBuf *sb) {
+    char orig[CTL_LINE_MAX];
+    cstr_fmt(orig, sizeof(orig), "%s", work);
+    char *argv[CTL_ARGS_MAX];
+    i32 argc = ctl_split_args(work, argv, CTL_ARGS_MAX);
+    if (argc <= 0) return 0;
+    const char *cmd = argv[0];
+    if (cstr_eq(cmd, "hover")) {
+        if (argc < 3) return 0;
+        i64 x = cstr_parse_i64_prefix(argv[1], NULL);
+        i64 y = cstr_parse_i64_prefix(argv[2], NULL);
+        g_rt.in.mouse_pos.x = (f32)x;
+        g_rt.in.mouse_pos.y = (f32)y;
+        g_rt.force_redraw = 1;
+        sb_cstr(sb, "{\"ok\":true,\"cmd\":\"hover\"}");
+        return 1;
+    }
+    if (cstr_eq(cmd, "click") || cstr_eq(cmd, "rclick")) {
+        if (argc < 3) return 0;
+        i64 x = cstr_parse_i64_prefix(argv[1], NULL);
+        i64 y = cstr_parse_i64_prefix(argv[2], NULL);
+        u32 bit = cstr_eq(cmd, "rclick") ? (1u << MOUSE_BUTTON_RIGHT) : (1u << MOUSE_BUTTON_LEFT);
+        g_rt.in.mouse_pos.x = (f32)x;
+        g_rt.in.mouse_pos.y = (f32)y;
+        g_rt.in.pending_mouse_down |= bit;
+        g_rt.in.pending_mouse_up |= bit;
+        g_rt.force_redraw = 1;
+        if (cstr_eq(cmd, "rclick")) sb_cstr(sb, "{\"ok\":true,\"cmd\":\"rclick\"}");
+        else sb_cstr(sb, "{\"ok\":true,\"cmd\":\"click\"}");
+        return 1;
+    }
+    if (cstr_eq(cmd, "type")) {
+        const char *rest = orig;
+        while (*rest == ' ') rest++;
+        if (cstr_starts_with(rest, "type")) rest += 4;
+        if (*rest == ' ') rest++;
+        usize len = (usize)cstr_len(rest);
+        u32 room = (u32)(HOST_TEXT_INPUT_MAX - g_rt.in.pending_text_len);
+        u32 take = (u32)(len < room ? len : room);
+        if (take > 0) {
+            MemoryCopy(g_rt.in.pending_text + g_rt.in.pending_text_len, rest, take);
+            g_rt.in.pending_text_len += take;
+        }
+        g_rt.force_redraw = 1;
+        sb_cstr(sb, "{\"ok\":true,\"cmd\":\"type\"}");
+        return 1;
+    }
+    if (cstr_eq(cmd, "key")) {
+        if (argc < 2) return 0;
+        i32 key = ctl_key_code(argv[1]);
+        if (key <= 0 || key >= 128) {
+            sb_cstr(sb, "{\"ok\":false,\"error\":\"unknown key\"}");
+            return 1;
+        }
+        g_rt.in.pending_keys_down[key >> 5] |= (1u << (key & 31));
+        g_rt.force_redraw = 1;
+        sb_cstr(sb, "{\"ok\":true,\"cmd\":\"key\"}");
+        return 1;
+    }
+    return 0;
+}
+
 static void ctl_execute_line(char *line, char *out, u32 cap, i32 allow_ui) {
     if (!out || cap < 64) return;
     out[0] = '\0';
@@ -1103,6 +1213,12 @@ static void ctl_execute_line(char *line, char *out, u32 cap, i32 allow_ui) {
     char **args = argv + 1;
     i32 nargs = argc - 1;
     StrBuf sb = sb_from_buf(out, cap);
+    if (cstr_eq(cmd, "hover") || cstr_eq(cmd, "click") || cstr_eq(cmd, "rclick") ||
+        cstr_eq(cmd, "type") || cstr_eq(cmd, "key")) {
+        char inj_work[CTL_LINE_MAX];
+        cstr_fmt(inj_work, sizeof(inj_work), "%s", line ? line : "");
+        if (ctl_inject_input(inj_work, &sb)) return;
+    }
     if (cstr_eq(cmd, "help")) {
         sb_cstr(&sb, "{\"ok\":true,\"cmd\":\"help\",\"commands\":[\"status\",\"stat\",\"sizes\",\"children\",\"top\",\"search\",\"stats\",\"read\",\"op\",\"rescan\",\"move\",\"rename\",\"delete\",\"mkdir\",\"launch\",\"undo\",\"redo\",\"empty-trash\",\"open\",\"zoom\",\"selection\",\"lens\",\"metric\",\"preview\",\"root\",\"pin\",\"unpin\",\"show\",\"quit\"]}");
         return;
