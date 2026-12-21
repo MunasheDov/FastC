@@ -43,8 +43,9 @@ tiered local verification, native style checker and parallel gate workers.
    - Port `scripts/verify_gates.py` orchestration and remaining gates
      (`layout`, `stale`, `contracts`, `perf`, `clang`, `cross`) into native
      C/CMake or thin C helpers; keep `gate:perf` isolated on idle cores.
-   - Port `scripts/run_tests.py` scheduling/timing to native tooling with
-     median/p95 and per-target CPU data; emit the same `test_timings.tsv`.
+   - `scripts/run_tests.sh` now drives CTest directly for `test-all` with
+     JUnit-derived `test_timings.tsv`; follow with median/p95 and per-target
+     CPU data in the timing log.
 
 3. **Affected-test selection beyond `make check`:**
    - Extend conservative path ownership and dependency inputs to integration

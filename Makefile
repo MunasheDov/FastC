@@ -78,8 +78,8 @@ wasm:
 	cmake --build $(WASM_DIR) --target app_$(APP)
 
 # Testing & verification
-test-all:
-	python3 scripts/run_tests.py
+test-all: $(NATIVE_DIR)/build.ninja
+	@scripts/run_tests.sh
 
 check: $(NATIVE_DIR)/build.ninja
 	@scripts/check.sh $(NATIVE_DIR)

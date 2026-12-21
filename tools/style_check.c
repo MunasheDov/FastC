@@ -3,9 +3,9 @@
 #include "style_lint.h"
 
 /*
- * Native mirror of scripts/style_check.py using host/style_lint.h.
+ * Native FastC style & boundary checker using host/style_lint.h.
  * Scans the same roots, enforces the shared-UI ownership limits, and prints
- * the same summary totals. Rules are locked at zero by style_baseline.json.
+ * the summary totals. Rules are locked at zero.
  */
 
 enum {
