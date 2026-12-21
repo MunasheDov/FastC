@@ -4,7 +4,7 @@
 
 FastC runs editable C apps (`apps/<name>/app.c` + `app_state.h`) inside an isolated split-mode Guest supervised by the Host (`bin/fastc`). Bounds traps and fatal signals kill only the Guest; the Host stays alive and emits symbolized diagnostics (file, line, memory/signal analysis, 5-line code snippet, and module call stack).
 
-**Before implementing a feature or adding a helper**, search the live symbol index: `bin/reuse apps/musicplayer picker list scroll` (replace scope and capability words; shared `include/` is always searched). Inspect the closest implementation and a caller. Reuse or extend the owner when behavior matches; if not, explain the difference briefly. Name new helpers for their operation, not their first caller. This lexical lookup misses macros and unusual declarations; also search call sites on a miss.
+**Before implementing a feature or adding a helper**, search the live symbol index: `bin/reuse apps/musicplayer picker list scroll` (replace scope and capability words; shared `include/` is always searched). Inspect the closest implementation and a caller. Reuse or extend the owner when behavior matches; if not, explain the difference briefly. Name new helpers for their operation, not their first caller. This lexical lookup misses macros and unusual declarations; also search call sites on a miss. See [Checking, lint and reuse stages](#checking-lint-and-reuse-stages) for all check stages and invocations.
 
 ## 1. Build & Test (CMake + Ninja + CTest; thin `Makefile` shim)
 
@@ -13,11 +13,11 @@ FastC runs editable C apps (`apps/<name>/app.c` + `app_state.h`) inside an isola
 - `make smoke-win APP=musicplayer` builds and probes startup and single-instance forwarding in a disposable Wine prefix. Use prefix storage, not a LOCALAPPDATA override; convert Unix paths via `winepath -w` in that prefix (typically `Z:\\...`).
 - Only when requested: `make install-local APP=musicplayer` replaces the executable, icon and desktop entry under `~/.local` via same-directory renames; use `PREFIX` to stage elsewhere. It does not migrate or remove state.
 ```bash
-make fastc                          # or: cmake --preset native && cmake --build build/native --target fastc
-make check                          # units + change-selected native scenarios; prints selection reason
+make fastc                          # build host (runs style_lint; violations fail with path:line)
+make check                          # build + style lint + repetition advisory + units + change-selected scenarios
 make test                           # units + all native scenarios (no integration/gates)
-make test-all                       # full parallel suite + test_timings.tsv
-make test-platforms                 # rebuild/check Linux + Win64 MusicPlayer exports
+make test-all                       # full parallel suite + gates + repetition advisory + test_timings.tsv
+make test-platforms                 # rebuild/check Linux + Win64 MusicPlayer exports + portability checks
 cmake --preset native && cmake --build build/native --target build_tests && ctest --preset native --no-tests=error -j$(nproc)  # direct CTest run
 make export APP=musicplayer         # Linux/FreeBSD standalone -> bin/musicplayer
 make export-win APP=musicplayer     # Win64 standalone -> bin/musicplayer.exe
@@ -25,6 +25,18 @@ make wasm APP=tetris                # Freestanding WASM32 -> bin/tetris.wasm
 ```
 - **Adding a new source file:** Add it once in `CMakeLists.txt` (shared `FC_*_SRCS` / library target) — it automatically propagates to `fastc`, standalone exports, Win64, and tests.
 - **Adding a new applet:** Create `apps/<name>/app.c`, `app_state.h`, and `app.conf` (`release = true|false`, `targets`, `services`, `version`). CMake auto-discovers `apps/*/app.conf`. `release = true` is eligibility only; follow the [release checklist](../README.md#releases) on explicit request.
+
+### Checking, lint and reuse stages
+
+Normally use only `make check` while editing and `make test-all` before handoff: `make check` builds affected targets, runs the style linter via the `style_lint` build dependency, prints repetition advisories, and runs unit tests plus change-selected native scenarios. `make fastc` and `make build-tests` also run `style_lint` during the build. `BASE=<commit>` overrides the git baseline for both change selection and repetition (default `HEAD`; set it to the starting commit after committing work).
+
+| Stage | Command | What it reports / how to use it |
+| :--- | :--- | :--- |
+| Reuse discovery | `bin/reuse <scope> <terms...>` | Lexical name search returning up to 10 `path:line: signature` matches from `include/` plus the scope. Scope is a directory, or a file (its parent directory). Terms split on non-alphanumerics, case-insensitive, up to 16 terms; no match prints a hint and succeeds. Use before adding helpers/UI; inspect the closest implementation and a caller, then extend the owner or explain why it differs. Misses macros and unusual declarations, so search call sites too. |
+| Style lint | `bin/style_check`, `make lint`, `gate:style`, automatic in builds | Hard-failing, zero-baseline scan of C/H files under `include`, `host`, `apps`, `plugins`, `export`, `tools`, and `tests` (skips `third_party/`, `export/wasm-shim/`, `build/`, `bin/`; enforces the `<1000` line and flat source rules for `host/ui/`). Rules: `legacy_types`, `raw_long`, `cramped_comma`, `multi_stmt`, `libc_calls`, `posix_includes`. Failures print `path: rule=count...` plus up to 16 `Lnn: tag snippet` detail lines per file (first 40 files), then `STYLE LINT FAIL`; exit 1. `host/style_lint.h` is shared with ManagerC's Linter lens. |
+| Repetition advisory | `bin/repetition check . --base REV` (`make repetition BASE=<rev>`) | Advisory (exit 0) scan of changed/new C/H files for new repeated token runs (at least 36 tokens, exact or renamed). Prints up to 20 `path:line: warning: new exact\|renamed repetition (N tokens) with peer:line` lines plus a summary. Review shared rules/data tables or explain intentional independence; do not extract helpers only to lower the count. Runs in `make check` and `make test-all`. `bin/repetition scan .` refreshes the ignored `.fastc-repetition.tsv` snapshot for ManagerC's Color → Repetition lens and `project repetition <path>`. |
+| Test / gate tiers | `make check`, `make test`, `make test-all`, `make test-platforms`, `make gate` | `make check`: units + change-selected native scenarios, conservative path selection, prints the selection reason; docs/unit-only changes run all units; demo or musicplayer changes run that scenario group; shared files, deletions, mixed groups, or unknown base run all scenarios. `make test`: units + all native scenarios. `make test-all`: `scripts/run_tests.sh` builds `build_tests`, runs all CTest tests (units, scenarios, integration, gates), logs wall times to `test_timings.tsv`, and prints the repetition advisory. `make test-platforms`: rebuilds Linux/Win64 MusicPlayer exports and runs `scripts/portability_check.sh` (ELF `DT_NEEDED`/glibc ceiling, Win64 PE imports/`.rsrc`/hardening). `make gate`: seven gate CTests. |
+| Individual gates | `ctest --preset native -R '^gate:(layout\|stale\|contracts\|perf\|clang\|style\|cross)$'`; `bin/fc_gates <layout\|stale\|perf\|clang\|contracts>`; `scripts/check_cross.sh` | `gate:layout` headless `audit layout` (`demo`, `features`, `controlpad`, `tetris`, `managerc` sizes); `gate:stale` frame-1 `dump layout hash`; `gate:perf` Spall latency budgets via `bin/prof_dump --budget`; `gate:clang` async warnings plus `clang -fsyntax-only` checks; `gate:contracts` `bin/fastc redirects --check` and `.managerc_contracts`; `gate:style` `bin/style_check`; `gate:cross` read-only Win64/WASM32/`wasm_host.js` syntax checks (skips missing tools). Use individual gates only for focused diagnosis. |
 
 ## 2. Drive an app headlessly over stdio (fast, deterministic, scripted)
 Send newline-separated commands (or `;`-batched on one line) and finish with `host_stop`. Each command reply ends with `END`:
@@ -77,21 +89,19 @@ Notes:
   - Every non-event-loop `while`/`for` loop must have a statically verifiable upper bound (no unbounded `while (1)` / `for (;;)` or loops whose iteration count depends solely on untrusted file/network/user input without an explicit constant cap and strict forward-progress check).
 - `ui_clicked` fires on press. Use `undo_push(app, ptr, size)` before mutating `AppState`.
 - `make test-modules` tests `apps/demo` across two generations with a fixed click at `(50, 70)` on `+ Increment` (keep the `+ Increment` button covering `(50, 70)`).
-- Headless verification gates: `make gate` (checks `audit layout`, frame-1 visual-effect `dump layout hash`, Spall latency budgets via `bin/prof_dump --budget`, async `clang` errors, `redirects`/`.managerc_contracts`, style lint, and read-only cross-target `win64`/`wasm32`/`wasm_host.js` syntax checks).
-- Full test suite (parallel, logs per-target wall times to `test_timings.tsv`): `make test-all` (or `cmake --preset native && cmake --build build/native --target build_tests && ctest --preset native --no-tests=error -j$(nproc)`). For MusicPlayer's three shards, use `ctest --preset native --no-tests=error -R '^test-musicplayer-'` after building `build_tests`.
+- Verification stages and gates are described in [Checking, lint and reuse stages](#checking-lint-and-reuse-stages). `make check` is the normal local check; `make test-all` is the full handoff check (integration, gates and `test_timings.tsv`; repetition advisory included). For MusicPlayer's three shards, use `ctest --preset native --no-tests=error -R '^test-musicplayer-'` after building `build_tests`.
 - Deeper docs (only if needed): `docs/WORKFLOW.md`, `docs/RECOVERY_CONTRACT.md`, `include/fastc.h`.
 
 ### C Style, Portability & HostAPI Checklist
-- **Style rules (`bin/style_check`, `make lint`, `host/style_lint.h`):**
-  - `make lint` and `gate:style` run the native `bin/style_check`; ManagerC's Linter lens shares the same `host/style_lint.h` rules.
+- **Style rules (`bin/style_check`, `host/style_lint.h`):**
+  - `bin/style_check` is run automatically by `make fastc`/`make check`/`make test-all`; `make lint` and `gate:style` run it directly. ManagerC's Linter lens shares the same `host/style_lint.h` rules.
   - Use Wellons short types (`u8..u64`, `i8..i64`, `f32`/`f64`, `b32`, `usize`, `isize`, `uptr`) — NO `size_t`/`ssize_t`/`uint32_t`/`long`.
   - Put a space after `,` in code (no `foo(a,b)`).
   - One statement per line outside `for (...)` headers (no `{ a(); b(); }`).
   - Keep libc headers/calls and POSIX/X11/OS headers quarantined inside OS/backend layer files (`host/os_linux.c`, `host/os_win32.c`, `host/backend_x11_gl.c`, `host/backend_win32_d3d11.c`, `host/audio.c`, `export/backend_wasm.c`, `export/freestanding.c`, `export/wasm-shim.c`).
 - **Adding a new `HostAPI` service:** Register its pointers in `host_api_register_bounds()` + `HostApiBoundsSnap` (`host/jit_host.c` / `host/host_internal.h`), pad guest copies with `_bcheck_pad_*` guards (`host/guest.c`), and wire it in `export/main.c`.
 - **Software rendering test mode:** Set `FASTC_SW_RENDER=1` to force pure-CPU software rendering on both Linux/FreeBSD (`XImage`) and Windows (`CreateDIBSection` GDI, works in Wine).
-
-- Before handing off C/H edits, run `make repetition` (or `make repetition BASE=<starting-commit>` after commits). Review new pairs for shared rules or data tables; explain intentional independence rather than extracting helpers just to lower a score. `bin/repetition scan .` refreshes ManagerC's Repetition lens.
+- Before handing off C/H edits, run `make test-all` (use `BASE=<starting-commit>` with `make check`/`make test-all` after commits) and review the repetition advisory output.
 
 ## Interactive sessions
 

@@ -69,13 +69,13 @@ For post-layout drawing call `ui_custom_draw(app, widget, fn, &ctx, sizeof(ctx))
 Choose the lightest tier that covers your change, and run `make test-all` before handing off C changes:
 
 ```bash
-make check                          # all units + change-selected native scenarios; prints why
+make check                          # build + style lint + repetition advisory + units + change-selected native scenarios
 make test                           # all units + all native scenarios
-make test-all                       # full integration suite + gates + timings
-make test-platforms                 # rebuild and check Linux + Win64 exports
+make test-all                       # build + full integration suite + gates + repetition advisory + timings
+make test-platforms                 # rebuild and check Linux + Win64 exports + portability checks
 ```
 
-`make check` is conservative: documentation/unit-only edits run every unit test; demo or musicplayer edits build and run only that scenario group; deletions, mixed groups, shared files, unknown paths or a missing base run all native scenarios. It prints the selected groups and reason, always rebuilds selected targets, and omits integration and gates. For direct CTest runs, configure and build test targets first, then use `--no-tests=error` so an empty selector cannot pass silently:
+`make check` is conservative: documentation/unit-only edits run every unit test; demo or musicplayer edits build and run only that scenario group; deletions, mixed groups, shared files, unknown paths or a missing base run all native scenarios. It prints the selected groups and reason, always rebuilds selected targets, runs the style linter (via `style_lint` on the build), prints the repetition advisory, and omits integration and full gates. Set `BASE=<commit>` to check/review committed work against that baseline. `make fastc` and `make build-tests` also run the style linter during the build and fail with `path:line` violations. See [Checking, lint and reuse stages](AGENTS.md#checking-lint-and-reuse-stages) for the tools, gates and reuse lookup. For direct CTest runs, configure and build test targets first, then use `--no-tests=error` so an empty selector cannot pass silently:
 
 ```bash
 cmake --preset native

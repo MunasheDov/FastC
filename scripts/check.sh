@@ -54,13 +54,22 @@ fi
 jobs=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)
 ctest_args=(--test-dir "$build" --no-tests=error --output-on-failure -j"$jobs")
 if [[ $groups == none ]]; then
-    echo "check: units only ($reason); no native scenarios selected; use make test-all for integration and gates."
+    echo "check: units only ($reason); no native scenarios selected; style and repetition included; use make test-all for integration and gates."
     cmake --build "$build" --target check_units
-    ctest "${ctest_args[@]}" -L '^unit$'
 else
-    echo "check: units + native scenarios ($groups: $reason); integration and gates omitted, use make test-all."
+    echo "check: units + native scenarios ($groups: $reason); style and repetition included; integration and gates omitted, use make test-all."
     cmake --build "$build" --target check_dev
-    ctest "${ctest_args[@]}" -L '^unit$'
+fi
+
+if git rev-parse --verify --quiet "$base^{commit}" >/dev/null; then
+    echo "check: repetition advisory (base $base)"
+    ./bin/repetition check . --base "$base" || true
+else
+    echo "check: repetition advisory skipped (unknown base $base)"
+fi
+
+ctest "${ctest_args[@]}" -L '^unit$'
+if [[ $groups != none ]]; then
     if [[ $groups == all ]]; then
         ctest "${ctest_args[@]}" -L '^scenarios$'
     else

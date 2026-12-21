@@ -412,6 +412,16 @@ target_link_options(style_check PRIVATE -Wl,--gc-sections)
 target_link_libraries(style_check PRIVATE fc_host_core)
 set_target_properties(style_check PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_SOURCE_DIR}/bin")
 
+add_custom_target(style_lint
+    COMMAND $<TARGET_FILE:style_check>
+    WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+    COMMENT "Checking C style and platform boundaries"
+    USES_TERMINAL
+    VERBATIM
+)
+add_dependencies(style_lint style_check)
+add_dependencies(fastc style_lint)
+
 add_executable(fc_gates tools/fc_gates.c)
 target_include_directories(fc_gates PRIVATE ${FASTC_HOST_INCLUDES})
 target_compile_options(fc_gates PRIVATE -O2 -ffunction-sections -fdata-sections -Wall -Wextra -Werror=format)

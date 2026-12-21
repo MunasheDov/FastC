@@ -13,10 +13,16 @@ enum {
     SCAN_PATH_CAP = 1024,
     SCAN_FILE_CAP = 8 * 1024 * 1024,
     SCAN_REPORT_FILES_MAX = 40,
+    SCAN_DETAIL_CAP = 4096,
+    SCAN_DETAIL_MAX = 16,
 };
 
 static const char *const SCAN_ROOTS[] = {
     "include", "host", "apps", "plugins", "export", "tools", "tests",
+};
+
+static const char *const RULE_NAMES[PROJECT_LINT_RULE_COUNT] = {
+    "legacy_types", "raw_long", "cramped_comma", "multi_stmt", "libc_calls", "posix_includes",
 };
 
 static i32 scan_style_file(const char *path, const char *rel,
@@ -49,7 +55,9 @@ static i32 scan_style_file(const char *path, const char *rel,
     }
     u16 counts[PROJECT_LINT_RULE_COUNT];
     u8 checked = 0;
-    style_lint_scan_buffer(rel, buf, len, counts, &checked, NULL, 0);
+    char detail[SCAN_DETAIL_CAP];
+    StrBuf dsb = sb_from_buf(detail, sizeof(detail));
+    style_lint_scan_buffer(rel, buf, len, counts, &checked, &dsb, SCAN_DETAIL_MAX);
     os_mem_free(buf);
     b32 has_violations = 0;
     for (i32 rule = 0; rule < PROJECT_LINT_RULE_COUNT; rule++) {
@@ -58,11 +66,12 @@ static i32 scan_style_file(const char *path, const char *rel,
     }
     if (has_violations) {
         if (*reported_files < SCAN_REPORT_FILES_MAX) {
-            if (*reported_files == 0u) os_stderr_fmt("  %s:", rel);
-            else os_stderr_fmt("\n  %s:", rel);
+            os_stderr_fmt("%s:", rel);
             for (i32 rule = 0; rule < PROJECT_LINT_RULE_COUNT; rule++) {
-                if (counts[rule] > 0u) os_stderr_fmt(" rule[%d]=%u", rule, (u32)counts[rule]);
+                if (counts[rule] > 0u) os_stderr_fmt(" %s=%u", RULE_NAMES[rule], (u32)counts[rule]);
             }
+            os_stderr_fmt("\n");
+            if (detail[0]) os_stderr_fmt("%s\n", detail);
             (*reported_files)++;
         } else {
             (*suppressed_files)++;
@@ -129,13 +138,9 @@ static i32 scan_style_tree(void) {
         os_dir_close(dir);
     }
     os_mem_free(queue);
-    if (reported_files > 0u) {
-        os_stderr_fmt("\n");
-        if (suppressed_files > 0u) os_stderr_fmt("  (+%u more files)\n", (u32)suppressed_files);
+    if (reported_files > 0u && suppressed_files > 0u) {
+        os_stderr_fmt("  (+%u more files)\n", (u32)suppressed_files);
     }
-    static const char *const RULE_NAMES[PROJECT_LINT_RULE_COUNT] = {
-        "legacy_types", "raw_long", "cramped_comma", "multi_stmt", "libc_calls", "posix_includes",
-    };
     if (failed) return 1;
     b32 regression = 0;
     for (i32 rule = 0; rule < PROJECT_LINT_RULE_COUNT; rule++) {

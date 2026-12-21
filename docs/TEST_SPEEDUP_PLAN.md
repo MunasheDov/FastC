@@ -10,13 +10,15 @@ tiered local verification, native style checker and parallel gate workers.
 - **Direct metadata parsing:** `bin/metadata-test` parses MP3 (ID3v2.3/v2.4 +
   ID3v1), FLAC Vorbis, Ogg Vorbis and WAV INFO memory fixtures, all truncated
   prefixes and null inputs (~5 µs/matrix). Registered as a unit CTest.
-- **Tiered local checks:** `make check` (all units + change-selected native
-  scenarios, with selection reason), `make test` (all units + all native
-  scenarios), `make test-all` (integration + gates + timings), and
+- **Tiered local checks:** `make check` (build + style lint + repetition
+  advisory + all units + change-selected native scenarios, with selection
+  reason), `make test` (all units + all native scenarios), `make test-all`
+  (integration + gates + repetition advisory + timings), and
   `make test-platforms` (Linux/Win64 export rebuild + portability checks).
 - **Native style gate:** `bin/style_check` enforces the style/boundary rules via
-  `host/style_lint.h`; `make lint` and `gate:style` use it (~0.18 s versus the
-  retired ~3.6 s Python scan).
+  `host/style_lint.h` and prints `path:line` details; `make lint`, `gate:style`,
+  and native builds (`style_lint`) run it (~0.18 s versus the retired ~3.6 s
+  Python scan).
 - **Parallel gate workers:** layout, cross-target and clang gates distribute
   independent worker processes across available cores; cross was ~5.5 s and is
   ~1.9 s standalone.

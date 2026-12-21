@@ -121,7 +121,8 @@ fastc_add_c_test(library-test SRCS tests/native/scenarios/library.c LIBS fc_medi
 fastc_add_c_test(metadata-test SRCS tests/native/scenarios/metadata.c LIBS fc_thirdparty_codecs m)
 add_custom_target(check_units DEPENDS metadata-test library-test fc_pcm media-queries-test ui-test
     widgets-test sw-render-test scratch-test treemap-test decisions-test schema-test guest-render-test
-    prof-test prof_dump module-probe recovery-fault-test repetition reuse repetition-test)
+    prof-test prof_dump module-probe recovery-fault-test repetition reuse repetition-test style_check)
+add_dependencies(check_units style_lint)
 add_custom_target(check_dev DEPENDS check_units fc_scenarios)
 add_custom_target(check_player_inputs DEPENDS metadata-test library-test fc_scenarios fc_standalone_test app_musicplayer fc_pcm fastc)
 add_custom_target(build_tests

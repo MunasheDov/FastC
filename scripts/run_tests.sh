@@ -58,6 +58,16 @@ fi
 
 ctest_args=(--test-dir "$build" --no-tests=error --output-on-failure
             --output-junit "$junit" -j "$jobs" --timeout "$timeout_s")
+if [[ -z $only && -x "$root/bin/repetition" ]]; then
+    base=${BASE:-HEAD}
+    if git -C "$root" rev-parse --verify --quiet "$base^{commit}" >/dev/null; then
+        echo "repetition advisory (base $base):"
+        (cd "$root" && ./bin/repetition check . --base "$base") || true
+    else
+        echo "repetition advisory skipped (unknown base $base)"
+    fi
+fi
+
 if [[ -n $only ]]; then
     regex=$(printf '%s' "$only" | awk -F, '{
         out = ""
