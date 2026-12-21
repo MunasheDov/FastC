@@ -24,10 +24,11 @@ tiered local verification, native style checker and parallel gate workers.
 ## Remaining work, ordered by ROI
 
 1. **Heavy Python integration shards (~45 s CPU, ~15 s wall floor):**
-   - `test-musicplayer-tags` (~15 s): real-file scan/tag refresh/rename,
-     SoundFont routing and i18n UI coverage. Add direct metadata/live-refresh
-     and SoundFont resolution fixtures, keeping real-file coverage in a small
-     boundary shard.
+   - `test-musicplayer-tags` (~15 s; splitting into more Python shards was
+     tried and regressed wall time due scan/process overhead): real-file
+     scan/tag refresh/rename, SoundFont routing and i18n UI coverage. Add
+     direct metadata/live-refresh and SoundFont resolution fixtures, keeping
+     real-file coverage in a small boundary shard.
    - `test-musicplayer-media` (~8–10 s): direct playlist, queue, undo/redo,
      crop and playback-service tests using synthetic tracks and the virtual
      clock; replace UI re-tests already covered by those services.
