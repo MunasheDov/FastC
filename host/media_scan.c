@@ -1995,7 +1995,10 @@ static int media_append_paths_to_playlist(const char *const *paths, u32 count,
                 st.size, st.ctime_sec > 0 ? st.ctime_sec : st.mtime_sec, st.mtime_sec, st.mtime_nsec,
                 st.dev, st.ino,
                 dur, rate, hash, fmt, &tags);
-            if (tid >= 0) mutated++;
+            if (tid >= 0) {
+                mutated++;
+                media_rebuild_track_indices_locked();
+            }
         }
         if (tid < 0) {
             if (g_media.track_count == g_media.track_cap) {
@@ -2028,6 +2031,12 @@ static int media_append_paths_to_playlist(const char *const *paths, u32 count,
                 t->meta_ready = 1u;
                 t->is_external = is_ext ? 1u : 0u;
                 g_media.library_total_sec += (f64)dur;
+                /* Later arguments can overlap a folder already processed in this batch. */
+                if (g_media.track_count > (g_media.rel_ht_mask + 1u) / 2u) {
+                    media_rebuild_track_indices_locked();
+                } else {
+                    media_index_track_locked((u32)tid);
+                }
                 if (is_ext) media_push_ext_path_locked(full);
                 mutated++;
             }

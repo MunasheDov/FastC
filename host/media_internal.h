@@ -431,6 +431,7 @@ void media_free_crop_entries(CropEntry *arr, u32 count);
 void media_free_undo_snap(MediaUndoSnap *s);
 void media_free_track_indices_locked(void);
 void media_rebuild_track_indices_locked(void);
+void media_index_track_locked(u32 id);
 i32  media_resolve_track_id_locked(const char *relpath, u64 content_hash, char **io_relpath);
 void media_sync_track_flags_locked(void);
 void media_free_ext_paths_locked(void);

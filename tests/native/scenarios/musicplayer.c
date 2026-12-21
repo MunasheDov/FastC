@@ -72,5 +72,26 @@ b32 scenario_clock(void) {
     STEP();
     CHECK("dump state loop_mode", "loop_mode = 0\n");
     CHECK("media-clock 0", "paused=0 playing=1 position=0\n");
+
+    return 1;
+}
+
+b32 scenario_import(void) {
+    CHECK("step 5", "OK steps=5 ");
+    CHECK("dump undo", "OK undo cursor=");
+    /* Start with an indexed library; playlist membership alone masks duplicates. */
+    CHECK("dump layout text", "Music (2 ");
+    char dir[320];
+    char cmd[768];
+    cstr_fmt(dir, sizeof dir, "%s/import", session_root());
+    if (!session_wavs(dir, "one", "two")) return 0;
+    cstr_fmt(cmd, sizeof cmd, "input file-args %s/one.wav|%s/one.wav", dir, dir);
+    CHECK(cmd, "OK file_args=1 paths=2");
+    STEP();
+    CHECK("dump layout text", "Music (3 ");
+    cstr_fmt(cmd, sizeof cmd, "input file-args %s|%s/two.wav", dir, dir);
+    CHECK(cmd, "OK file_args=1 paths=2");
+    STEP();
+    CHECK("dump layout text", "Music (4 ");
     return 1;
 }

@@ -30,6 +30,10 @@ typedef struct Session {
 
 static Session session;
 
+const char *session_root(void) {
+    return session.root;
+}
+
 static u64 now_us(void) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);

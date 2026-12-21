@@ -332,25 +332,30 @@ void media_rebuild_track_indices_locked(void) {
         rht[i] = -1;
         hht[i] = -1;
     }
-    u32 mask = cap - 1u;
-    for (u32 i = 0; i < n; ++i) {
-        TrackItem *t = &g_media.tracks[i];
-        if (t->relpath_hash == 0ULL && t->relpath) t->relpath_hash = media_path_hash(t->relpath);
-        if (t->relpath_hash != 0ULL) {
-            u32 slot = (u32)(t->relpath_hash ^ (t->relpath_hash >> 32)) & mask;
-            while (rht[slot] >= 0) slot = (slot + 1u) & mask;
-            rht[slot] = (i32)i;
-        }
-        if (t->content_hash != 0ULL) {
-            u32 slot = (u32)(t->content_hash ^ (t->content_hash >> 32)) & mask;
-            while (hht[slot] >= 0) slot = (slot + 1u) & mask;
-            hht[slot] = (i32)i;
-        }
-    }
     g_media.rel_ht = rht;
-    g_media.rel_ht_mask = mask;
+    g_media.rel_ht_mask = cap - 1u;
     g_media.hash_ht = hht;
-    g_media.hash_ht_mask = mask;
+    g_media.hash_ht_mask = cap - 1u;
+    for (u32 i = 0; i < n; ++i) media_index_track_locked(i);
+}
+
+static void insert_track_slot(i32 *table, u32 mask, u64 hash, u32 id) {
+    if (!hash) return;
+    u32 slot = (u32)(hash ^ (hash >> 32)) & mask;
+    for (u32 probe = 0; probe <= mask; ++probe) {
+        if (table[slot] < 0) {
+            table[slot] = (i32)id;
+            return;
+        }
+        slot = (slot + 1u) & mask;
+    }
+}
+
+void media_index_track_locked(u32 id) {
+    TrackItem *t = &g_media.tracks[id];
+    if (!t->relpath_hash && t->relpath) t->relpath_hash = media_path_hash(t->relpath);
+    insert_track_slot(g_media.rel_ht, g_media.rel_ht_mask, t->relpath_hash, id);
+    insert_track_slot(g_media.hash_ht, g_media.hash_ht_mask, t->content_hash, id);
 }
 
 /* ---- Track Identity Resolution: O(1) Hash Lookup (Exact Name First, Content Hash Fallback) ---- */

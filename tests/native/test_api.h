@@ -4,6 +4,8 @@
 b32 session_start(const char *app, b32 no_audio, b32 clocked);
 b32 scenario_restore(void);
 b32 scenario_clock(void);
+b32 scenario_import(void);
+const char *session_root(void);
 b32 scenario_no_audio(void);
 const char *session_request(const char *cmd);
 b32 session_stop(void);
