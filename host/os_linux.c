@@ -406,6 +406,16 @@ b32 os_file_stamp(const char *path, OsFileStamp *out) {
     return 1;
 }
 
+b32 os_file_set_time(const char *path, i64 mtime_sec, i64 mtime_nsec) {
+    if (!path || !path[0]) return 0;
+    struct timespec times[2];
+    times[0].tv_sec = 0;
+    times[0].tv_nsec = UTIME_OMIT;
+    times[1].tv_sec = (i64)mtime_sec;
+    times[1].tv_nsec = mtime_nsec;
+    return utimensat(AT_FDCWD, path, times, 0) == 0;
+}
+
 b32 os_path_realpath(const char *path, char *out, usize cap) {
     if (!path || !out || cap == 0) return 0;
     char *resolved = realpath(path, NULL);

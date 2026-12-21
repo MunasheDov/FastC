@@ -7,7 +7,7 @@ FastC benchmarks
 
 ### Direct metadata parsing (Linux, native preset)
 
-`build/native/tests/metadata-test` parses byte-exact in-memory MP3 (ID3v2.3/v2.4 + ID3v1), FLAC Vorbis, Ogg Vorbis and WAV INFO fixtures, plus every truncated prefix and null/zero inputs, into fresh caller-owned `MediaCodecTags`: no Host, files, decoder allocations or pipes. CTest registration `test-musicplayer-metadata` (label `unit`) runs in under 10 ms; `build/native/tests/metadata-test --bench`: 4.9 µs per matrix over 10,000 runs. The Python tags shard still exercises real files, scanning, UI interaction and decoder paths; this is additive coverage, not a whole-suite speedup claim.
+`build/native/tests/metadata-test` parses byte-exact in-memory MP3 (ID3v2.3/v2.4 + ID3v1), FLAC Vorbis, Ogg Vorbis and WAV INFO fixtures, plus every truncated prefix and null/zero inputs, into fresh caller-owned `MediaCodecTags`: no Host, files, decoder allocations or pipes. CTest registration `test-musicplayer-metadata` (label `unit`) runs in under 10 ms; `build/native/tests/metadata-test --bench`: 4.9 µs per matrix over 10,000 runs. The native tags shard (`tests/native/musicplayer_tags.c`) exercises real files, scanning, UI interaction and decoder paths.
 
 ### Verification tiers (Linux, native preset, warm build)
 

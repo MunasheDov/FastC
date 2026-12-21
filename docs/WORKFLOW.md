@@ -84,7 +84,7 @@ ctest --preset native --no-tests=error -j$(nproc)
 ctest --preset native --no-tests=error -R '^test-musicplayer-'
 ```
 
-The MusicPlayer suite is three tests (`test-musicplayer-*`), not a single `test-musicplayer` test. Use native export with `make export APP=demo`; WASM requires its linker toolchain. Bounds checking and process isolation aid debugging, but are not a security sandbox. Read RECOVERY_CONTRACT.md: replay does not roll back external effects. Do not advertise universal crash recovery.
+MusicPlayer tests are named `test-musicplayer-*` (three integration shards plus native units/scenarios); there is no single `test-musicplayer` test. Use native export with `make export APP=demo`; WASM requires its linker toolchain. Bounds checking and process isolation aid debugging, but are not a security sandbox. Read RECOVERY_CONTRACT.md: replay does not roll back external effects. Do not advertise universal crash recovery.
 
 ## Current versus planned architecture
 Current: split Host/Guest runtime using Host-compiled sealed Linux modules, Guest-side loading and native C11 flat-POD schema migration (`host/schema.c` / `FCSC` v1), Host-owned window/audio and input history, co-loaded manifest plugins, and serialized snapshots. Recovery is not a complete log of external effects.

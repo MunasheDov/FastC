@@ -283,6 +283,7 @@ b32    os_file_exists(const char *path);
 b32    os_file_readable(const char *path);
 b32    os_file_executable(const char *path);
 b32    os_file_stamp(const char *path, OsFileStamp *out);
+b32    os_file_set_time(const char *path, i64 mtime_sec, i64 mtime_nsec);
 b32    os_path_realpath(const char *path, char *out, usize cap);
 b32    os_dir_ensure(const char *dir_path);
 b32    os_dir_ensure_parent(const char *file_path);

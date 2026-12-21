@@ -9,7 +9,8 @@
 
 ### Python removal inventory (migration ledger)
 
-- [ ] **Tests to port:** `tests/musicplayer_test.py` (three shards), `project_test.py`, `recovery_test.py`, `multi_plugin_test.py`, and `updater_test.py` (all still registered CTest integration shards).
+- [ ] **Tests to port:** `project_test.py`, `recovery_test.py`, `multi_plugin_test.py`, and `updater_test.py` (still registered CTest integration shards).
+- [x] **MusicPlayer shards:** `tests/musicplayer_test.py` core/media/tags → `tests/native/musicplayer_{core,media,tags}.c` with shared `mp_harness` / `mp_fixtures`; Python shard removed.
 - [x] **Runners/gates:** native `bin/repetition`, `bin/reuse`, `bin/style_check`, `bin/fc_gates`, `scripts/run_tests.sh`, `scripts/portability_check.sh`, and `scripts/check.sh`; Python runners and callers retired.
 - [x] **Generators/tools:** `gen_i18n.py` → `bin/gen_i18n`; `gen_musicplayer_icon.py` → `bin/gen_musicplayer_icon`; `release_ci.py` → `scripts/release_ci.sh`; `record_git_demo.py`, `view_prof.py`, `agent_pilot.py`, `tests/agent_pilot_test.py`, and `tests/agent_pilot/` removed.
 

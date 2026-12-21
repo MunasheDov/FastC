@@ -708,6 +708,23 @@ b32 os_stat(const char *path, OsStat *out) {
     return 1;
 }
 
+b32 os_file_set_time(const char *path, i64 mtime_sec, i64 mtime_nsec) {
+    if (!path || !path[0]) return 0;
+    wchar_t wpath[OS_PATH_MAX];
+    if (!utf8_to_wide_long(path, wpath, OS_PATH_MAX)) return 0;
+    HANDLE h = CreateFileW(wpath, FILE_WRITE_ATTRIBUTES,
+                           FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                           NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    u64 ticks = ((u64)mtime_sec + 11644473600ULL) * 10000000ULL + (u64)mtime_nsec / 100ULL;
+    FILETIME ft;
+    ft.dwLowDateTime = (DWORD)(ticks & 0xFFFFFFFFu);
+    ft.dwHighDateTime = (DWORD)(ticks >> 32);
+    b32 ok = SetFileTime(h, NULL, NULL, &ft) ? 1 : 0;
+    CloseHandle(h);
+    return ok;
+}
+
 b32 os_lstat(const char *path, OsStat *out) {
     if (!out) return 0;
     MemoryZero(out, sizeof(*out));

@@ -119,18 +119,34 @@ target_link_libraries(fc_standalone_test PRIVATE fc_host_core m)
 set_target_properties(fc_standalone_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_SOURCE_DIR}/bin")
 fastc_add_c_test(library-test SRCS tests/native/scenarios/library.c LIBS fc_media_opt m)
 fastc_add_c_test(metadata-test SRCS tests/native/scenarios/metadata.c LIBS fc_thirdparty_codecs m)
+fastc_add_c_test(musicplayer-core-test
+    SRCS tests/native/musicplayer_core.c tests/native/mp_harness.c tests/native/mp_fixtures.c
+    LIBS m
+)
+add_dependencies(musicplayer-core-test fastc)
+fastc_add_c_test(musicplayer-media-test
+    SRCS tests/native/musicplayer_media.c tests/native/mp_harness.c tests/native/mp_fixtures.c
+    LIBS m
+)
+add_dependencies(musicplayer-media-test fastc)
+fastc_add_c_test(musicplayer-tags-test
+    SRCS tests/native/musicplayer_tags.c tests/native/mp_harness.c tests/native/mp_fixtures.c
+    LIBS m
+)
+add_dependencies(musicplayer-tags-test fastc)
 add_custom_target(check_units DEPENDS metadata-test library-test fc_pcm media-queries-test ui-test
     widgets-test sw-render-test scratch-test treemap-test decisions-test schema-test guest-render-test
     prof-test prof_dump module-probe recovery-fault-test repetition reuse repetition-test style_check gen_musicplayer_icon)
 add_dependencies(check_units style_lint)
 add_custom_target(check_dev DEPENDS check_units fc_scenarios)
-add_custom_target(check_player_inputs DEPENDS metadata-test library-test fc_scenarios fc_standalone_test app_musicplayer fc_pcm fastc)
+add_custom_target(check_player_inputs DEPENDS metadata-test library-test fc_scenarios fc_standalone_test app_musicplayer fc_pcm fastc musicplayer-core-test musicplayer-media-test musicplayer-tags-test)
 add_custom_target(build_tests
     DEPENDS
         fastc prof_dump style_check fc_gates gen_i18n gen_musicplayer_icon repetition reuse fc_release fc_update_server
         media-queries-test ui-test widgets-test sw-render-test scratch-test treemap-test
         decisions-test schema-test guest-render-test prof-test module-probe
         recovery-fault-test repetition-test updater-test fc_scenarios check_player_inputs
+        musicplayer-core-test musicplayer-media-test musicplayer-tags-test
 )
 if(TARGET app_demo)
     add_dependencies(build_tests app_demo)
@@ -229,9 +245,9 @@ fastc_register_test(test-modules
 )
 
 # Integration tests (3 parallel musicplayer shards start first at COST 80)
-fastc_register_test(test-musicplayer-core  COMMAND "${Python3_EXECUTABLE}" tests/musicplayer_test.py --shard core  LABELS integration COST 80)
-fastc_register_test(test-musicplayer-media COMMAND "${Python3_EXECUTABLE}" tests/musicplayer_test.py --shard media LABELS integration COST 80)
-fastc_register_test(test-musicplayer-tags  COMMAND "${Python3_EXECUTABLE}" tests/musicplayer_test.py --shard tags  LABELS integration COST 80)
+fastc_register_test(test-musicplayer-core  COMMAND "$<TARGET_FILE:musicplayer-core-test>" LABELS integration COST 80)
+fastc_register_test(test-musicplayer-media COMMAND "$<TARGET_FILE:musicplayer-media-test>" LABELS integration COST 80)
+fastc_register_test(test-musicplayer-tags  COMMAND "$<TARGET_FILE:musicplayer-tags-test>" LABELS integration COST 80)
 fastc_register_test(test-project           COMMAND "${Python3_EXECUTABLE}" tests/project_test.py                   LABELS integration COST 60)
 fastc_register_test(test-recovery          COMMAND "${Python3_EXECUTABLE}" tests/recovery_test.py                  LABELS integration COST 55)
 fastc_register_test(test-plugins           COMMAND "${Python3_EXECUTABLE}" tests/multi_plugin_test.py              LABELS integration COST 45)

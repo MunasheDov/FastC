@@ -33,21 +33,15 @@ tiered local verification, native style checker and parallel gate workers.
 
 ## Remaining work, ordered by ROI
 
-1. **Heavy Python integration shards (~45 s CPU, ~15 s wall floor):**
-   - `test-musicplayer-tags` (~15 s; splitting into more Python shards was
-     tried and regressed wall time due scan/process overhead): real-file
-     scan/tag refresh/rename, SoundFont routing and i18n UI coverage. Add
-     direct metadata/live-refresh and SoundFont resolution fixtures, keeping
-     real-file coverage in a small boundary shard.
-   - `test-musicplayer-media` (~8–10 s): direct playlist, queue, undo/redo,
-     crop and playback-service tests using synthetic tracks and the virtual
-     clock; replace UI re-tests already covered by those services.
-   - `test-musicplayer-core` (~8–10 s): in-process app simulation with reusable
-     named baselines/state snapshots for layout, input, undo and settings.
-   - `test-project` (~8–10 s): memory-backed ManagerC project fixtures and
-     direct project-service assertions (revisions, scans, scanner batching).
-   - Keep Python shards as the parity oracle until replacement assertions are
-     mapped in a parity matrix and seeded defects fail the native replacement.
+1. **Heavy integration shards:**
+   - [done] Native MusicPlayer shards: `tests/musicplayer_test.py`
+     core/media/tags → `tests/native/musicplayer_{core,media,tags}.c` with
+     shared `mp_harness` / `mp_fixtures`; CTest names preserved and Python
+     shard removed.
+   - Remaining Python shards: `test-project`, `test-recovery`, `test-plugins`,
+     and `test-updater` (~8–10 s each): port to native fixtures/scenarios and
+     keep Python shards as the parity oracle until replacement assertions map
+     and seeded defects fail the native replacement.
 
 2. **Native verification gates and runner:**
    - Port `native gate tools` orchestration and remaining gates

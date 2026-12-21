@@ -89,7 +89,7 @@ Notes:
   - Every non-event-loop `while`/`for` loop must have a statically verifiable upper bound (no unbounded `while (1)` / `for (;;)` or loops whose iteration count depends solely on untrusted file/network/user input without an explicit constant cap and strict forward-progress check).
 - `ui_clicked` fires on press. Use `undo_push(app, ptr, size)` before mutating `AppState`.
 - `make test-modules` tests `apps/demo` across two generations with a fixed click at `(50, 70)` on `+ Increment` (keep the `+ Increment` button covering `(50, 70)`).
-- Verification stages and gates are described in [Checking, lint and reuse stages](#checking-lint-and-reuse-stages). `make check` is the normal local check; `make test-all` is the full handoff check (integration, gates and `test_timings.tsv`; repetition advisory included). For MusicPlayer's three shards, use `ctest --preset native --no-tests=error -R '^test-musicplayer-'` after building `build_tests`.
+- Verification stages and gates are described in [Checking, lint and reuse stages](#checking-lint-and-reuse-stages). `make check` is the normal local check; `make test-all` is the full handoff check (integration, gates and `test_timings.tsv`; repetition advisory included). For MusicPlayer tests, use `ctest --preset native --no-tests=error -R '^test-musicplayer-'` after building `build_tests`.
 - Deeper docs (only if needed): `docs/WORKFLOW.md`, `docs/RECOVERY_CONTRACT.md`, `include/fastc.h`.
 
 ### C Style, Portability & HostAPI Checklist

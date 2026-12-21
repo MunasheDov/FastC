@@ -48,9 +48,10 @@ Status legend: `done`, `next`, `queued`.
    - `tests/multi_plugin_test.py` → native plugin matrix/scenario checks.
    - `tests/project_test.py` → memory-backed ManagerC project fixtures plus
      direct project-service assertions; keep only boundary coverage.
-   - `tests/musicplayer_test.py` core/media/tags → direct native service tests
-     (playlist/undo/crop/playback/soundfont/i18n) plus a small Host-boundary
-     scenario shard; delete each Python shard after assertion parity.
+   - [done] `tests/musicplayer_test.py` core/media/tags → native C shards
+     `tests/native/musicplayer_{core,media,tags}.c` with shared
+     `mp_harness` / `mp_fixtures`; CTest names `test-musicplayer-*` preserved
+     and the Python file deleted.
 5. [queued] **Python-free acceptance gate:** add a CTest gate that runs
    configure/build/test/release checks with `python`/`python3`/`PYTHON` removed
    from PATH; add parity matrix and seeded-defect evidence; then delete remaining
