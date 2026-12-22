@@ -26,8 +26,7 @@ enum {
     TM_PERSIST_VERSION = 5u,
     TM_COLOR_HUE_STEP = 37,
     TM_PREFS_ROOTS_MAX = 4,
-    TM_DIR_COLOR_SEED_DEFAULT = 0x5EED1234,
-    TM_DIR_PALETTE_SLOTS = 24,
+    TM_DIR_COLOR_SEED_DEFAULT = 0,
 };
 
 enum {
@@ -197,6 +196,7 @@ static u32 g_tile_count;
 static char g_labels[TM_TILE_CAP][64];
 static char g_subs[TM_TILE_CAP][48];
 static DrawColor g_tile_colors[TM_TILE_CAP];
+static i16 g_node_rank[TM_INDEX_MAX_NODES];
 static u8 g_node_subdepth[TM_INDEX_MAX_NODES];
 static u8 g_hidden_mask[TM_INDEX_MAX_NODES];
 static f64 g_layout_root_total;
@@ -498,51 +498,18 @@ static u32 tm_next_dir_color_seed(u32 seed, u64 now_ms) {
     return next;
 }
 
-static u64 tm_full_path_hash(const TreemapServices *svc, const FileIndexSnapshot *snap, u32 node) {
-    char rel[TM_INDEX_PATH_MAX];
-    rel[0] = '\0';
-    if (snap && node != 0) tm_node_path(svc, snap, node, rel, sizeof(rel));
-    const char *root = snap && snap->root[0] ? snap->root : "";
-    u64 h = fnv1a_cstr(FNV1A_64_OFFSET, root);
-    if (rel[0]) {
-        usize rlen = (usize)cstr_len(root);
-        i32 has_slash = rlen > 0 && (root[rlen - 1] == '/' || root[rlen - 1] == '\\');
-        if (!has_slash) {
-            u8 sep = '/';
-            h = fnv1a_bytes(h, &sep, 1);
-        }
-        h = fnv1a_cstr(h, rel);
-    }
-    return h;
+static f32 tm_dir_seed_rotation(u32 seed) {
+    if (!seed) return 0.0f;
+    return (f32)(hash64_u64((u64)seed ^ 0x9E3779B97F4A7C15ULL) % 36000ULL) * 0.01f;
 }
 
-/* Directory lens hue family: the top-level directory under the open root owns
- * an evenly spaced palette hue derived from its full path and the persisted
- * seed; nested directories and files inherit it shifted by depth like before. */
-static f32 tm_dir_family_hue_deg(const AppState *st, const TreemapServices *svc,
-                                 const FileIndexSnapshot *snap, u32 family_node) {
-    u32 seed = st && st->dir_color_seed ? st->dir_color_seed : (u32)TM_DIR_COLOR_SEED_DEFAULT;
-    u64 h = tm_full_path_hash(svc, snap, family_node);
-    u64 mixed = hash64_u64(h ^ ((u64)seed * 0x9e3779b97f4a7c15ULL));
-    u32 slot = (u32)(mixed % (u64)TM_DIR_PALETTE_SLOTS);
-    f32 rotate = (f32)(hash64_u64((u64)seed ^ 0x9E3779B97F4A7C15ULL) % 36000ULL) * 0.01f;
-    f32 step = 360.0f / (f32)TM_DIR_PALETTE_SLOTS;
-    return 235.0f + rotate + (f32)slot * step;
-}
-
-static u32 tm_dir_family_node(const FileIndexSnapshot *snap, u32 node, i32 is_dir) {
-    if (!snap || node == 0 || node >= snap->node_count) return 0xffffffffu;
-    u32 cur = node;
-    for (i32 depth = 0; depth < TM_INDEX_DEPTH_MAX; ++depth) {
-        u32 parent = snap->nodes[cur].parent;
-        if (parent == 0xffffffffu) return 0xffffffffu;
-        if (parent == 0) {
-            if (cur == node && !is_dir) return 0xffffffffu;
-            return cur;
-        }
-        cur = parent;
-    }
-    return 0xffffffffu;
+/* Directory lens: directories at the current level take golden-angle hues
+ * across the full circle so siblings stay distinguishable; descendants inherit
+ * the family hue shifted by depth. The persisted seed rotates the circle. */
+static f32 tm_dir_hue_deg(const AppState *st, i32 rank, i32 subdep) {
+    u32 seed = st ? st->dir_color_seed : 0u;
+    return 235.0f + tm_dir_seed_rotation(seed) +
+           (f32)rank * 137.508f + (f32)Min(subdep, 4) * 14.0f;
 }
 
 static void tm_dir_neutral_colors(i32 depth, DrawColor *body, DrawColor *hdr, DrawColor *border) {
@@ -609,7 +576,7 @@ static DrawColor tm_repeat_color(const TmLensNode *ln, i32 light) {
 }
 
 static void tm_dir_wrapper_colors(const AppState *st, const FileIndexSnapshot *snap, u32 node,
-                                  i32 lens, i32 depth, f32 dir_hue, i32 have_dir_hue,
+                                  i32 lens, i32 depth, i32 rank, i32 subdep,
                                   DrawColor *body, DrawColor *hdr, DrawColor *border) {
     i32 dep = Clamp(0, depth, 5);
     i32 light = ui_theme()->is_light ? 1 : 0;
@@ -620,7 +587,8 @@ static void tm_dir_wrapper_colors(const AppState *st, const FileIndexSnapshot *s
     const TmLensNode *ln = NULL;
     if (snap && node < TM_INDEX_MAX_NODES && g_lens_gen == snap->generation) ln = &g_lens_nodes[node];
     if (lens == TREEMAP_LENS_DIRECTORY) {
-        f32 hue = have_dir_hue ? dir_hue : 235.0f;
+        i32 r = rank < 0 ? 0 : rank;
+        f32 hue = tm_dir_hue_deg(st, r, subdep);
         f32 d = (f32)dep;
         if (light) {
             *body = tm_color_lch(0.945f - d * 0.018f, 0.022f, hue, 255);
@@ -1183,7 +1151,7 @@ static void tm_relabel_tiles(App *app, const AppState *st, const TreemapServices
     }
 }
 
-static void tm_ensure_node_colors(const TreemapServices *svc, const AppState *st, i32 lens,
+static void tm_ensure_node_colors(const AppState *st, i32 lens,
                                   const FileIndexSnapshot *snap, u32 node, i32 depth) {
     i32 tid = (i32)ui_theme_active_id();
     if (lens != g_color_lens || tid != g_color_theme) {
@@ -1201,19 +1169,10 @@ static void tm_ensure_node_colors(const TreemapServices *svc, const AppState *st
     if (g_lens_gen == snap->generation && node < TM_INDEX_MAX_NODES) ln = &g_lens_nodes[node];
     i32 is_bin = ln ? (ln->binary != 0) : tm_is_binary_name(name);
     i32 light = ui_theme()->is_light ? 1 : 0;
+    i32 rank = g_node_rank[node];
     i32 subdep = g_node_subdepth[node];
-    f32 dir_hue = 0.0f;
-    i32 have_dir_hue = 0;
-    if (lens == TREEMAP_LENS_DIRECTORY) {
-        u32 family = tm_dir_family_node(snap, node, is_dir);
-        if (family != 0xffffffffu) {
-            dir_hue = tm_dir_family_hue_deg(st, svc, snap, family) +
-                      (f32)Min(subdep, 4) * 14.0f;
-            have_dir_hue = 1;
-        }
-    }
     if (is_dir) {
-        tm_dir_wrapper_colors(st, snap, node, lens, depth, dir_hue, have_dir_hue,
+        tm_dir_wrapper_colors(st, snap, node, lens, depth, rank, subdep,
                               &g_node_body[node], &g_node_hdr[node], &g_node_border[node]);
         g_node_color_tag[node] = g_color_serial;
         return;
@@ -1222,20 +1181,20 @@ static void tm_ensure_node_colors(const TreemapServices *svc, const AppState *st
     f32 cboost = Clamp(0.60f, st->chroma_boost > 0.0f ? st->chroma_boost : 1.0f, 1.50f);
     switch (lens) {
         case TREEMAP_LENS_DIRECTORY: {
-            if (!have_dir_hue) {
+            if (rank < 0) {
                 col = light ? tm_color_lch(0.88f, 0.022f, 252.0f, 255)
                             : tm_color_lch(0.45f, 0.032f, 252.0f, 255);
-                break;
+            } else {
+                i32 clamped_depth = Min(subdep, 4);
+                f32 hue = tm_dir_hue_deg(st, rank, clamped_depth);
+                f32 L = light ? Clamp(0.77f, 0.86f - (f32)clamped_depth * 0.018f, 0.89f)
+                              : Clamp(0.38f, 0.48f - (f32)clamped_depth * 0.018f, 0.54f);
+                f32 base_c = light ? (is_bin ? 0.038f : 0.082f)
+                                   : (is_bin ? 0.055f : 0.112f);
+                f32 C = light ? Clamp(0.025f, base_c * cboost, 0.15f)
+                              : Clamp(0.03f, base_c * cboost, 0.21f);
+                col = tm_color_lch(L, C, hue, 255);
             }
-            i32 clamped_depth = Min(subdep, 4);
-            f32 hue = dir_hue;
-            f32 L = light ? Clamp(0.77f, 0.86f - (f32)clamped_depth * 0.018f, 0.89f)
-                          : Clamp(0.38f, 0.48f - (f32)clamped_depth * 0.018f, 0.54f);
-            f32 base_c = light ? (is_bin ? 0.038f : 0.082f)
-                               : (is_bin ? 0.055f : 0.112f);
-            f32 C = light ? Clamp(0.025f, base_c * cboost, 0.15f)
-                          : Clamp(0.03f, base_c * cboost, 0.21f);
-            col = tm_color_lch(L, C, hue, 255);
             break;
         }
         case TREEMAP_LENS_ACTIVITY: {
@@ -1693,6 +1652,7 @@ static void tm_rebuild_layout(App *app, AppState *st, const TreemapServices *svc
 
     for (u32 i = 0; i < count; ++i) {
         g_hidden_mask[i] = 0;
+        g_node_rank[i] = -1;
         g_node_subdepth[i] = 0;
     }
     if (snap && zoom_node < count) {
@@ -1705,20 +1665,24 @@ static void tm_rebuild_layout(App *app, AppState *st, const TreemapServices *svc
         }
         u32 head = 0;
         u32 tail = 0;
+        i32 rank = 0;
         for (u32 c = snap->nodes[zoom_node].first_child; c != 0xffffffffu && c < count;
              c = snap->nodes[c].next_sibling) {
             if (g_hidden_mask[c]) continue;
             if (snap->nodes[c].flags & TM_NODE_DIR) {
+                g_node_rank[c] = (i16)rank++;
                 g_node_subdepth[c] = 0;
                 if (tail < TM_INDEX_MAX_NODES) g_visit[tail++] = (i32)c;
             }
         }
         while (head < tail) {
             u32 u = (u32)g_visit[head++];
+            i16 urank = g_node_rank[u];
             u8 udep = g_node_subdepth[u];
             for (u32 c = snap->nodes[u].first_child; c != 0xffffffffu && c < count;
                  c = snap->nodes[c].next_sibling) {
                 if (g_hidden_mask[c]) continue;
+                g_node_rank[c] = urank;
                 if (snap->nodes[c].flags & TM_NODE_DIR) {
                     g_node_subdepth[c] = (u8)Min(255, (i32)udep + 1);
                     if (tail < TM_INDEX_MAX_NODES) g_visit[tail++] = (i32)c;
@@ -1848,7 +1812,7 @@ static void tm_rebuild_layout(App *app, AppState *st, const TreemapServices *svc
         tm_node_name(snap, node, name, sizeof(name));
         const FileIndexNode *n = &snap->nodes[node];
         i32 is_dir = (n->flags & TM_NODE_DIR) != 0;
-        tm_ensure_node_colors(svc, st, st->lens, snap, node, t->depth);
+        tm_ensure_node_colors(st, st->lens, snap, node, t->depth);
         g_tile_colors[i] = g_node_body[node];
         (void)is_dir;
         if (anim) {

@@ -897,7 +897,7 @@ static void tm_canvas_draw(App *app, DrawRect bounds, void *data) {
         path[0] = '\0';
         tm_node_path(svc, snap, node, path, sizeof(path));
         i32 is_dir = (snap->nodes[node].flags & TM_NODE_DIR) != 0;
-        tm_ensure_node_colors(svc, st, lens_eff, snap, node, t->depth);
+        tm_ensure_node_colors(st, lens_eff, snap, node, t->depth);
         DrawColor body = g_node_body[node];
         DrawColor hdr = g_node_hdr[node];
         DrawColor border = g_node_border[node];
