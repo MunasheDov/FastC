@@ -305,7 +305,8 @@ static void scan_job_run(ScanJob *job) {
             children[child_count].bytes = is_file ? st.size : 0;
             children[child_count].mtime_sec = st.mtime_sec > 0 ? (u64)st.mtime_sec : 0;
             children[child_count].flags = is_dir ? TM_NODE_DIR
-                : (is_symlink ? TM_NODE_SYMLINK : 0);
+                : (is_symlink ? TM_NODE_SYMLINK
+                              : (st.is_executable ? TM_NODE_EXECUTABLE : 0));
             child_count++;
         }
         os_dir_close(dir);

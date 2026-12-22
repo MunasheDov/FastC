@@ -1,6 +1,7 @@
 #include "base.h"
 #include "os.h"
 #include "fs_index.h"
+#include "line_count.h"
 #include "file_ops.h"
 #include "preview.h"
 #include "image_decode.h"
@@ -17,6 +18,7 @@ static const u8 g_png[] = {
 };
 
 static u8 g_elf[128];
+static u32 g_line_counts[TM_INDEX_MAX_NODES];
 
 static void make_elf(void) {
     MemoryZero(g_elf, sizeof(g_elf));
@@ -111,10 +113,14 @@ int main(void) {
     make_elf();
     cstr_fmt(path, sizeof(path), "%s/prog.elf", root);
     CHECK(os_file_write_all(path, g_elf, sizeof(g_elf)));
+    cstr_fmt(path, sizeof(path), "%s/tool.sh", root);
+    CHECK(os_file_write_all(path, "#!/bin/sh\necho hi\n", 18));
+    CHECK(os_file_make_executable(path) != 0);
 
     char app[64];
     cstr_fmt(app, sizeof(app), "tmtest-%llu", (u64)os_pid());
     fs_index_init(app);
+    line_count_init();
     file_ops_init(app);
     preview_init();
     const char *ops_dir = file_ops_dir();
@@ -125,8 +131,14 @@ int main(void) {
     CHECK(wait_scan() != 0);
     const FileIndexSnapshot *snap = fs_index_api()->acquire();
     CHECK(snap != NULL);
-    CHECK(snap->node_count == 6);
-    CHECK(snap->total_bytes == 24 + 4096 + sizeof(g_png) + sizeof(g_elf));
+    CHECK(snap->node_count == 7);
+    CHECK(snap->total_bytes == 24 + 4096 + sizeof(g_png) + sizeof(g_elf) + 18);
+    u32 tool_node = 0;
+    CHECK(fs_index_lookup(snap, "tool.sh", &tool_node) != 0);
+    CHECK((snap->nodes[tool_node].flags & TM_NODE_EXECUTABLE) != 0);
+    u32 txt_node = 0;
+    CHECK(fs_index_lookup(snap, "a.txt", &txt_node) != 0);
+    CHECK((snap->nodes[txt_node].flags & TM_NODE_EXECUTABLE) == 0);
     u32 node = 0;
     CHECK(fs_index_lookup(snap, "sub/blob.bin", &node) != 0);
     CHECK(snap->nodes[node].bytes == 4096);
@@ -152,6 +164,37 @@ int main(void) {
     os_mem_free(rgba);
     CHECK(image_decode_memory((const u8 *)"not an image", 12, &iw, &ih, &pix, &ierr) == NULL);
     fs_index_api()->release(snap);
+
+    /* Line counter: text files count logical lines, binary files yield zero;
+     * text executables keep their line counts and results are generation-bound. */
+    const LineCountAPI *lc = line_count_api();
+    CHECK(lc && lc->request && lc->copy);
+    lc->request();
+    u64 lgen = 0;
+    u32 lcount = 0;
+    i32 lrun = 0;
+    for (i32 spin = 0; spin < 2000; ++spin) {
+        lgen = 0;
+        if (lc->copy(g_line_counts, TM_INDEX_MAX_NODES, &lgen, &lcount, &lrun) &&
+            lgen == fs_index_api()->generation()) break;
+        lc->request();
+        os_sleep_ms(2);
+    }
+    CHECK(lgen == fs_index_api()->generation());
+    CHECK(g_line_counts[txt_node] == 2);
+    CHECK(g_line_counts[tool_node] == 2);
+    u32 bin_node = 0;
+    u32 png_node = 0;
+    u32 elf_node = 0;
+    snap = fs_index_api()->acquire();
+    CHECK(snap != NULL);
+    CHECK(fs_index_lookup(snap, "sub/blob.bin", &bin_node) != 0);
+    CHECK(fs_index_lookup(snap, "pixel.png", &png_node) != 0);
+    CHECK(fs_index_lookup(snap, "prog.elf", &elf_node) != 0);
+    fs_index_api()->release(snap);
+    CHECK(g_line_counts[bin_node] == 0);
+    CHECK(g_line_counts[png_node] == 0);
+    CHECK(g_line_counts[elf_node] == 0);
 
     /* Preview service: text, ELF binary, image, missing file */
     const PreviewAPI *pv = preview_api();
@@ -245,6 +288,7 @@ int main(void) {
 
     preview_shutdown();
     file_ops_shutdown();
+    line_count_shutdown();
     fs_index_shutdown();
     if (trash_dir[0]) os_dir_remove_tree(trash_dir);
     os_dir_remove_tree(root);

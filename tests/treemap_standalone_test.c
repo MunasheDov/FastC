@@ -31,12 +31,44 @@ static i32 wait_for_file(const char *path, u32 timeout_ms) {
     return 0;
 }
 
+static i32 wait_ctl_has(const char *const *env, const char *const *argv,
+                        const char *needle, u32 timeout_ms) {
+    char out[8192];
+    i64 deadline = os_now_ms() + (i64)timeout_ms;
+    for (i32 spin = 0; spin < 400; ++spin) {
+        if (run_cmd(argv, env, out, sizeof(out)) == 0 && cstr_find(out, needle)) return 1;
+        if (os_now_ms() >= deadline) break;
+        os_sleep_ms(25);
+    }
+    return 0;
+}
+
+static i32 write_lines(const char *path, i32 count) {
+    char buf[512];
+    usize off = 0;
+    for (i32 i = 0; i < count && off + 5 < sizeof(buf); ++i) {
+        MemoryCopy(buf + off, "line\n", 5);
+        off += 5;
+    }
+    return os_file_write_all(path, buf, off);
+}
+
 int main(void) {
     char root[OS_PATH_MAX];
     char state_home[OS_PATH_MAX];
     if (!os_temp_dir_create("tm-standalone-root", root, sizeof(root))) return 1;
     if (!os_temp_dir_create("tm-standalone-state", state_home, sizeof(state_home))) return 1;
     char path[OS_PATH_MAX];
+    char lines_root[OS_PATH_MAX];
+    if (!os_temp_dir_create("tm-standalone-lines", lines_root, sizeof(lines_root))) return 1;
+    cstr_fmt(path, sizeof(path), "%s/plain.txt", lines_root);
+    CHECK(write_lines(path, 10) != 0);
+    cstr_fmt(path, sizeof(path), "%s/notes.txt", lines_root);
+    CHECK(write_lines(path, 30) != 0);
+    cstr_fmt(path, sizeof(path), "%s/exec-tool", lines_root);
+    CHECK(write_lines(path, 5) != 0);
+    CHECK(os_file_make_executable(path) != 0);
+
     char sub[OS_PATH_MAX];
     cstr_fmt(sub, sizeof(sub), "%s/sub", root);
     CHECK(os_dir_ensure(sub) != 0);
@@ -208,17 +240,11 @@ int main(void) {
     const char *c_ctrl_z[] = { FASTC_TREEMAP_BIN, "ctl", "key", "ctrl+z", NULL };
     const char *c_ctrl_y[] = { FASTC_TREEMAP_BIN, "ctl", "key", "ctrl+y", NULL };
     CHECK(run_cmd(c_ctrl_z, env_ctl, out, sizeof(out)) == 0);
-    os_sleep_ms(200);
-    CHECK(run_cmd(c_status, env_ctl, out, sizeof(out)) == 0);
-    CHECK(cstr_find(out, "\"preview_enabled\":false") != NULL);
+    CHECK(wait_ctl_has(env_ctl, c_status, "\"preview_enabled\":false", 1500) != 0);
     CHECK(run_cmd(c_ctrl_y, env_ctl, out, sizeof(out)) == 0);
-    os_sleep_ms(200);
-    CHECK(run_cmd(c_status, env_ctl, out, sizeof(out)) == 0);
-    CHECK(cstr_find(out, "\"preview_enabled\":true") != NULL);
+    CHECK(wait_ctl_has(env_ctl, c_status, "\"preview_enabled\":true", 1500) != 0);
     CHECK(run_cmd(c_click_prev, env_ctl, out, sizeof(out)) == 0);
-    os_sleep_ms(200);
-    CHECK(run_cmd(c_status, env_ctl, out, sizeof(out)) == 0);
-    CHECK(cstr_find(out, "\"preview_enabled\":false") != NULL);
+    CHECK(wait_ctl_has(env_ctl, c_status, "\"preview_enabled\":false", 1500) != 0);
 
     /* Ctrl+Z/Y undo and redo file operations when those happened most recently. */
     const char *c_del_undo[] = { FASTC_TREEMAP_BIN, "ctl", "delete", "undo-me.txt", NULL };
@@ -361,6 +387,36 @@ int main(void) {
     CHECK(run_cmd(c_rescan, env_ctl, out, sizeof(out)) == 0);
     os_sleep_ms(500);
 
+    /* Line count metric sizes by off-thread line counts; Bins hides executables. */
+    const char *c_root_lines[] = { FASTC_TREEMAP_BIN, "ctl", "root", lines_root, NULL };
+    const char *c_metric_lines[] = { FASTC_TREEMAP_BIN, "ctl", "metric", "lines", NULL };
+    const char *c_metric_bytes[] = { FASTC_TREEMAP_BIN, "ctl", "metric", "bytes", NULL };
+    const char *c_bins_btn[] = { FASTC_TREEMAP_BIN, "ctl", "click", "753", "22", NULL };
+    const char *c_root_back[] = { FASTC_TREEMAP_BIN, "ctl", "root", root, NULL };
+    CHECK(run_cmd(c_root_lines, env_ctl, out, sizeof(out)) == 0);
+    os_sleep_ms(450);
+    CHECK(run_cmd(c_metric_lines, env_ctl, out, sizeof(out)) == 0);
+    CHECK(wait_ctl_has(env_ctl, c_status, "\"line_ready\":true", 3000) != 0);
+    CHECK(run_cmd(c_status, env_ctl, out, sizeof(out)) == 0);
+    CHECK(cstr_find(out, "\"metric\":2") != NULL);
+    CHECK(cstr_find(out, "\"tile_count\":3") != NULL);
+    CHECK(run_cmd(c_metric_bytes, env_ctl, out, sizeof(out)) == 0);
+    os_sleep_ms(300);
+    CHECK(run_cmd(c_status, env_ctl, out, sizeof(out)) == 0);
+    CHECK(cstr_find(out, "\"tile_count\":3") != NULL);
+    CHECK(run_cmd(c_bins_btn, env_ctl, out, sizeof(out)) == 0);
+    os_sleep_ms(300);
+    CHECK(run_cmd(c_status, env_ctl, out, sizeof(out)) == 0);
+    CHECK(cstr_find(out, "\"hide_binaries\":true") != NULL);
+    CHECK(cstr_find(out, "\"tile_count\":2") != NULL);
+    CHECK(run_cmd(c_bins_btn, env_ctl, out, sizeof(out)) == 0);
+    os_sleep_ms(300);
+    CHECK(run_cmd(c_status, env_ctl, out, sizeof(out)) == 0);
+    CHECK(cstr_find(out, "\"hide_binaries\":false") != NULL);
+    CHECK(cstr_find(out, "\"tile_count\":3") != NULL);
+    CHECK(run_cmd(c_root_back, env_ctl, out, sizeof(out)) == 0);
+    os_sleep_ms(400);
+
     /* Toolbar Open: built-in folder browser descends with Tab, typed paths resolve from root. */
     const char *c_open_click[] = { FASTC_TREEMAP_BIN, "ctl", "click", "1191", "22", NULL };
     const char *c_ctrl_a[] = { FASTC_TREEMAP_BIN, "ctl", "key", "ctrl+a", NULL };
@@ -457,6 +513,7 @@ int main(void) {
 
     os_dir_remove_tree(fresh_state);
     os_dir_remove_tree(app_state);
+    os_dir_remove_tree(lines_root);
     os_dir_remove_tree(root);
     os_dir_remove_tree(state_home);
     os_stdout_write("treemap standalone test OK\n", 27);

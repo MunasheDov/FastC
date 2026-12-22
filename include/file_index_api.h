@@ -27,6 +27,7 @@ enum {
     TM_NODE_SYMLINK   = 1u << 1,
     TM_NODE_ERROR     = 1u << 2,
     TM_NODE_TRUNCATED = 1u << 3,
+    TM_NODE_EXECUTABLE = 1u << 4,
 };
 
 typedef struct {

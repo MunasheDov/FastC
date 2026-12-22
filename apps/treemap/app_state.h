@@ -27,7 +27,8 @@ enum {
 enum {
     TM_METRIC_BYTES = 0,
     TM_METRIC_FILES = 1,
-    TM_METRIC_COUNT = 2,
+    TM_METRIC_LINES = 2,
+    TM_METRIC_COUNT = 3,
 };
 
 enum {

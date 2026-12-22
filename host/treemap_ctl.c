@@ -821,6 +821,12 @@ static void ctl_cmd_status(StrBuf *sb) {
         sb_u64(sb, (u64)(ui.metric >= 0 ? ui.metric : 0));
         j_key(sb, "metric_preview");
         sb_u64(sb, (u64)(ui.metric_preview >= 0 ? ui.metric_preview : 0));
+        j_key(sb, "line_ready");
+        j_bool(sb, ui.line_ready != 0);
+        j_key(sb, "line_running");
+        j_bool(sb, ui.line_running != 0);
+        j_key(sb, "tile_count");
+        sb_u64(sb, (u64)(ui.tile_count >= 0 ? ui.tile_count : 0));
         j_key(sb, "theme");
         sb_u64(sb, (u64)(ui.theme >= 0 ? ui.theme : 0));
         j_key(sb, "theme_preview");

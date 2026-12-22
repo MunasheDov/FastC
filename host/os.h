@@ -22,6 +22,7 @@ typedef struct {
     b32 is_dir;
     b32 is_file;
     b32 is_symlink;
+    b32 is_executable;
     b32 owned_by_user;
     u64 size;
     u64 dev;

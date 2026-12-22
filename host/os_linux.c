@@ -460,6 +460,7 @@ static void fill_stat(const struct stat *st, OsStat *out) {
     out->is_dir = S_ISDIR(st->st_mode) ? 1 : 0;
     out->is_file = S_ISREG(st->st_mode) ? 1 : 0;
     out->is_symlink = S_ISLNK(st->st_mode) ? 1 : 0;
+    out->is_executable = (S_ISREG(st->st_mode) && (st->st_mode & 0111)) ? 1 : 0;
     out->owned_by_user = (st->st_uid == geteuid()) ? 1 : 0;
     out->size = st->st_size > 0 ? (u64)st->st_size : 0;
     out->dev = (u64)st->st_dev;
@@ -782,6 +783,7 @@ b32 os_dir_next_stat(OsDir *dir, char *name_out, usize name_cap, OsStat *out_sta
                     out_stat->is_dir = S_ISDIR(stx.stx_mode) ? 1 : 0;
                     out_stat->is_file = S_ISREG(stx.stx_mode) ? 1 : 0;
                     out_stat->is_symlink = (ent->d_type == DT_LNK) ? 1 : 0;
+                    out_stat->is_executable = (S_ISREG(stx.stx_mode) && (stx.stx_mode & 0111)) ? 1 : 0;
                     out_stat->owned_by_user = (stx.stx_uid == geteuid()) ? 1 : 0;
                     out_stat->size = (u64)stx.stx_size;
                     out_stat->dev = ((u64)stx.stx_dev_major << 32) | (u64)stx.stx_dev_minor;

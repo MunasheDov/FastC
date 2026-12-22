@@ -717,6 +717,31 @@ static i64 win_filetime_to_unix_nsec(FILETIME ft) {
     return (i64)((v % 10000000ULL) * 100ULL);
 }
 
+static i32 win_ext_eq_w(const wchar_t *dot, const wchar_t *ext) {
+    while (*dot && *ext) {
+        wchar_t a = *dot;
+        wchar_t b = *ext;
+        if (a >= L'A' && a <= L'Z') a += 32;
+        if (b >= L'A' && b <= L'Z') b += 32;
+        if (a != b) return 0;
+        dot++;
+        ext++;
+    }
+    return *dot == 0 && *ext == 0;
+}
+
+static i32 win_exec_name_w(const wchar_t *name) {
+    if (!name) return 0;
+    const wchar_t *dot = NULL;
+    for (const wchar_t *p = name; *p; ++p) {
+        if (*p == L'/' || *p == L'\\') dot = NULL;
+        else if (*p == L'.') dot = p;
+    }
+    if (!dot) return 0;
+    return win_ext_eq_w(dot, L".exe") || win_ext_eq_w(dot, L".bat") ||
+           win_ext_eq_w(dot, L".cmd") || win_ext_eq_w(dot, L".com");
+}
+
 static void win_fill_stat_fad(OsStat *out, const WIN32_FILE_ATTRIBUTE_DATA *fad,
                               const wchar_t *wpath) {
     out->exists = 1;
@@ -728,6 +753,7 @@ static void win_fill_stat_fad(OsStat *out, const WIN32_FILE_ATTRIBUTE_DATA *fad,
     } else {
         out->is_symlink = 0;
     }
+    out->is_executable = (!out->is_dir && win_exec_name_w(wpath)) ? 1 : 0;
     out->owned_by_user = 1;
     out->size = ((u64)fad->nFileSizeHigh << 32) | (u64)fad->nFileSizeLow;
     out->ctime_sec = win_filetime_to_unix_sec(fad->ftCreationTime);
@@ -958,6 +984,7 @@ b32 os_dir_next_stat(OsDir *dir, char *name_out, usize name_cap, OsStat *out_sta
             out_stat->is_file = !out_stat->is_dir;
             out_stat->is_symlink = win32_is_symlink_reparse(dir->data.dwFileAttributes,
                                                             dir->data.dwReserved0);
+            out_stat->is_executable = (!out_stat->is_dir && win_exec_name_w(dir->data.cFileName)) ? 1 : 0;
             out_stat->owned_by_user = 1;
             out_stat->size = ((u64)dir->data.nFileSizeHigh << 32) | (u64)dir->data.nFileSizeLow;
             out_stat->ctime_sec = win_filetime_to_unix_sec(dir->data.ftCreationTime);

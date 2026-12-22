@@ -1,6 +1,7 @@
 #include "treemap_services.h"
 #include "fs_index.h"
 #include "file_ops.h"
+#include "line_count.h"
 #include "preview.h"
 #include "app_store.h"
 #include "treemap_ctl.h"
@@ -356,6 +357,7 @@ static i32 svc_needs_redraw(void) {
     i32 dirty = 0;
     if (fs_index_api()->needs_redraw()) dirty = 1;
     if (file_ops_needs_redraw()) dirty = 1;
+    if (line_count_needs_redraw()) dirty = 1;
     if (preview_needs_redraw()) dirty = 1;
     if (treemap_ctl_needs_redraw()) dirty = 1;
     if (g_browse_worker && os_worker_busy(g_browse_worker)) dirty = 1;
@@ -397,6 +399,7 @@ void treemap_services_init(const char *app_name, i32 headless, i32 stdio_mode,
     g_watch_valid = 0;
     g_watch_root[0] = '\0';
     file_ops_init(app_name);
+    line_count_init();
     preview_init();
     treemap_ctl_init(app_name, headless, stdio_mode, ctl_enabled, socket_override);
 
@@ -417,6 +420,7 @@ void treemap_services_init(const char *app_name, i32 headless, i32 stdio_mode,
     g_services.struct_size = (u32)sizeof(TreemapServices);
     g_services.files = fs_index_api();
     g_services.ops = file_ops_api();
+    g_services.lines = line_count_api();
     g_services.preview = preview_api();
     g_services.store = app_store_api();
     g_services.set_root = svc_set_root;
@@ -456,6 +460,7 @@ void treemap_services_shutdown(void) {
     treemap_ctl_shutdown();
     preview_shutdown();
     file_ops_shutdown();
+    line_count_shutdown();
     fs_index_shutdown();
     app_store_shutdown();
     MemoryZeroStruct(&g_services);

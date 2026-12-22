@@ -25,6 +25,7 @@ enum {
 static const char *const TM_METRIC_LABELS[TM_METRIC_COUNT] = {
     "Bytes",
     "File count",
+    "Line count",
 };
 
 static const char *const g_tm_diff_style_labels[TM_DIFF_STYLE_COUNT] = {
@@ -555,6 +556,22 @@ static void tm_ui_sync(App *app, AppState *st, const TreemapServices *svc, u64 n
         st->node_count = snap->node_count;
         st->scan_ms = snap->scan_ms;
     }
+    if (svc->lines) {
+        if (tm_ui_metric(st) == TM_METRIC_LINES && svc->lines->request) svc->lines->request();
+        if (svc->lines->revision && svc->lines->revision() != g_line_rev) {
+            u64 lgen = 0;
+            u32 lcount = 0;
+            i32 lrun = 0;
+            u64 lrev = svc->lines->revision();
+            if (svc->lines->copy(g_line_counts, TM_INDEX_MAX_NODES, &lgen, &lcount, &lrun)) {
+                g_line_rev = lrev;
+                if (g_line_gen != lgen) {
+                    g_line_gen = lgen;
+                    g_layout_valid = 0;
+                }
+            }
+        }
+    }
     if (svc->preview && svc->preview->repo_state) {
         char branch[64];
         branch[0] = '\0';
@@ -829,10 +846,13 @@ static void tm_canvas_draw(App *app, DrawRect bounds, void *data) {
 
     app_rect(app, (f32)bounds.x, (f32)bounds.y, (f32)bounds.w, (f32)bounds.h, th->sunken_bg);
     if (g_tile_count == 0) {
+        i32 lines_waiting = tm_ui_metric(st) == TM_METRIC_LINES &&
+                            (!snap || g_line_gen != snap->generation);
         const char *msg = st->scanning ? "Scanning folder metrics..."
+                         : (lines_waiting ? "Counting lines in files..."
                          : (st->hide_binaries && tm_ui_metric(st) == TM_METRIC_BYTES
                                 ? "No visible files in this folder"
-                                : "No visible files with a positive weight in this folder");
+                                : "No visible files with a positive weight in this folder"));
         app_text(app, (f32)(bounds.x + 14), (f32)(bounds.y + 16), bounds, th->text_muted, 0, "%s", msg);
     }
     b32 is_light = th->is_light;
@@ -1055,7 +1075,7 @@ static void tm_ui_toolbar(App *app, AppState *st, const TreemapServices *svc,
         UIWidget *cb_b = ui_checkbox(app, "tm_show_bins", &show_bins, "Bins");
         cb_b->width = ui_px(58.0f);
         cb_b->height = ui_px(30.0f);
-        cb_b->tooltip = "Show binary files in the Bytes treemap";
+        cb_b->tooltip = "Show binary files and executables in the Bytes treemap";
         tm_ui_disable(cb_b, blocked);
         if (!blocked && show_bins != (st->hide_binaries ? 0 : 1)) {
             undo_push(app, &st->hide_binaries, sizeof(st->hide_binaries));
@@ -1258,19 +1278,47 @@ static void tm_ui_readout(App *app, AppState *st, const TreemapServices *svc,
         const char *path = st->hover_path[0] ? st->hover_path : "/";
         char sz[32];
         treemap_fmt_size(hn->bytes, sz, sizeof(sz));
+        i32 line_ready = snap && g_line_gen == snap->generation;
+        u32 line_count = 0;
+        i32 line_known = 0;
+        if (hn->flags & TM_NODE_DIR) {
+            if (line_ready && hnode < TM_INDEX_MAX_NODES) {
+                line_count = (u32)(g_agg[hnode] + 0.5);
+                line_known = 1;
+            }
+        } else if (line_ready && hnode < TM_INDEX_MAX_NODES &&
+                   g_line_counts[hnode] != TM_LINE_UNKNOWN) {
+            line_count = g_line_counts[hnode];
+            line_known = 1;
+        }
         f64 total = g_layout_root_total > 0.0 ? g_layout_root_total : 1.0;
-        f64 hw = (metric == TM_METRIC_FILES)
-            ? (f64)((hn->flags & TM_NODE_DIR) ? hn->file_count : 1u) : (f64)hn->bytes;
+        f64 hw = (f64)hn->bytes;
+        if (metric == TM_METRIC_FILES) {
+            hw = (f64)((hn->flags & TM_NODE_DIR) ? hn->file_count : 1u);
+        } else if (metric == TM_METRIC_LINES) {
+            if (hn->flags & TM_NODE_DIR) hw = line_known ? (f64)line_count : (f64)hn->file_count;
+            else hw = line_known ? (f64)line_count : 1.0;
+        }
         i32 pct10 = (i32)(hw * 1000.0 / total + 0.5);
         StrBuf sb = sb_from_buf(info, sizeof(info));
         if (hn->flags & TM_NODE_DIR) {
             sb_fmt(&sb, "%s   \xc2\xb7   %s (%d.%d%%)   \xc2\xb7   %u files   \xc2\xb7   %u folders",
                    path, sz, pct10 / 10, pct10 % 10, hn->file_count, hn->dir_count);
+            if (line_known) {
+                sb_fmt(&sb, "   \xc2\xb7   %u %s", line_count, line_count == 1 ? "line" : "lines");
+            } else if (metric == TM_METRIC_LINES) {
+                sb_fmt(&sb, "   \xc2\xb7   counting lines...");
+            }
             if (st->git_repo && g_git_dirty_count[hnode] > 0) {
                 sb_fmt(&sb, "   \xc2\xb7   %u dirty", g_git_dirty_count[hnode]);
             }
         } else {
             sb_fmt(&sb, "%s   \xc2\xb7   %s   \xc2\xb7   %d.%d%%", path, sz, pct10 / 10, pct10 % 10);
+            if (line_known) {
+                sb_fmt(&sb, "   \xc2\xb7   %u %s", line_count, line_count == 1 ? "line" : "lines");
+            } else if (metric == TM_METRIC_LINES) {
+                sb_fmt(&sb, "   \xc2\xb7   counting lines...");
+            }
             if (st->git_repo && g_git_commits_node[hnode] > 0) {
                 sb_fmt(&sb, "   \xc2\xb7   %u %s", g_git_commits_node[hnode],
                        g_git_commits_node[hnode] == 1 ? "commit" : "commits");
@@ -1294,6 +1342,14 @@ static void tm_ui_readout(App *app, AppState *st, const TreemapServices *svc,
         u32 files = snap->nodes[0].file_count;
         StrBuf sb = sb_from_buf(info, sizeof(info));
         sb_fmt(&sb, "%u %s   \xc2\xb7   %s", files, files == 1 ? "file" : "files", sz);
+        if (metric == TM_METRIC_LINES) {
+            if (snap && g_line_gen == snap->generation) {
+                u32 lines = (u32)(g_layout_root_total + 0.5);
+                sb_fmt(&sb, "   \xc2\xb7   %u %s", lines, lines == 1 ? "line" : "lines");
+            } else {
+                sb_fmt(&sb, "   \xc2\xb7   counting lines...");
+            }
+        }
         if (st->hidden_count > 0) sb_fmt(&sb, "   \xc2\xb7   %d hidden", st->hidden_count);
     }
     UIWidget *lbl = ui_label(app, "tm_readout_info", " %s", info[0] ? info : " ");
@@ -2073,7 +2129,7 @@ static void tm_ui_options_modal(App *app, AppState *st, u64 now_ms) {
                                 TM_METRIC_LABELS, TM_METRIC_COUNT);
     mdd->width = ui_fill();
     mdd->height = ui_px(row_h);
-    mdd->tooltip = "Area proportional to bytes or file count (live preview)";
+    mdd->tooltip = "Area proportional to bytes, file count, or line count (live preview)";
     if (st->metric != old_metric) {
         st->metric_preview = st->metric;
         changed = 1;
@@ -2105,7 +2161,7 @@ static void tm_ui_options_modal(App *app, AppState *st, u64 now_ms) {
     }
     b32 fb_val = st->hide_binaries ? 1 : 0;
     UIWidget *cb_fb = ui_checkbox(app, "tm_opt_hide_binaries", &fb_val,
-                                  "Hide binary files (bytes metric excludes them)");
+                                  "Hide binary files and executables (bytes metric excludes them)");
     cb_fb->width = ui_fill();
     cb_fb->height = ui_px(26.0f);
     if (fb_val != (st->hide_binaries ? 1 : 0)) {
@@ -2444,7 +2500,7 @@ static void tm_ui_palette(App *app, AppState *st, const TreemapServices *svc, u6
     items[n].bool_val = &st->hide_wrappers;
     n++;
     MemoryZero(&items[n], sizeof(items[n]));
-    items[n].label = "Hide binary files";
+    items[n].label = "Hide binary files and executables";
     items[n].category = "View";
     items[n].id = TM_PAL_SET_HIDE_BINARIES;
     items[n].kind = UI_PAL_TOGGLE;
@@ -3026,6 +3082,9 @@ static void tm_ui_frame(App *app, AppState *st) {
         ui.lens_preview = st->lens_preview;
         ui.metric = st->metric;
         ui.metric_preview = st->metric_preview;
+        ui.line_ready = (st->index_gen && g_line_gen == st->index_gen) ? 1 : 0;
+        ui.line_running = (svc->lines && svc->lines->running) ? svc->lines->running() : 0;
+        ui.tile_count = (i32)g_tile_count;
         ui.theme = st->theme_idx;
         ui.theme_preview = st->theme_preview;
         ui.hidden_count = st->hidden_count;

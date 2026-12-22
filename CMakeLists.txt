@@ -32,6 +32,7 @@ option(FASTC_EXPORT_TREEMAP "Force-link treemap services into standalone exports
 
 set(FC_TREEMAP_SRCS
     host/fs_index.c
+    host/line_count.c
     host/app_store.c
     host/file_ops.c
     host/preview.c

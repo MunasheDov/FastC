@@ -4,6 +4,7 @@
 #include "base.h"
 #include "file_index_api.h"
 #include "file_ops_api.h"
+#include "line_count_api.h"
 #include "preview_api.h"
 #include "app_store_api.h"
 
@@ -11,7 +12,7 @@
  * Linked only when an app declares `services = treemap, ...` in app.conf. */
 
 enum {
-    TM_SERVICES_API_VERSION = 2u,
+    TM_SERVICES_API_VERSION = 3u,
     TM_UI_STATE_PATH_MAX = 512,
     TM_BROWSE_MAX = 128,
     TM_BROWSE_NAME_MAX = 128,
@@ -35,6 +36,9 @@ typedef struct {
     i32 lens_preview;
     i32 metric;
     i32 metric_preview;
+    i32 line_ready;
+    i32 line_running;
+    i32 tile_count;
     i32 theme;
     i32 theme_preview;
     i32 hidden_count;
@@ -63,6 +67,7 @@ typedef struct TreemapServices {
     u32 struct_size;
     const FileIndexAPI *files;
     const FileOpsAPI *ops;
+    const LineCountAPI *lines;
     const PreviewAPI *preview;
     const AppStoreAPI *store;
     /* Opens a root across the index, file-ops and preview services. */
